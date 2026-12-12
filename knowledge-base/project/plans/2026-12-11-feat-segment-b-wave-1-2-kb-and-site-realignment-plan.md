@@ -163,6 +163,8 @@ These four rulings are binding inputs to the rest of this plan.
 - **The generator stays stopped until Wave 2b.** The Segment B queue rows and the restored STEP 1b growth-plan call move from Wave 1 to Wave 2b. Ruling 5's side effect follows: one "[CI] Cron artifact staleness detected" issue around 2026-12-24 if 2b is not live by then, closed automatically when articles resume.
 - **Wave 2a may be built in parallel with Wave 1.** It shares no files with Wave 1. The only ordering rule left is that 2a is live in production before 2b merges.
 - Outreach templates written in Wave 1 carry "do not send before Wave 2b is live".
+- **Merge-order gate:** the price takedown is merged and live on soleur.ai before Wave 1 merges (a Wave 1 acceptance criterion checks the live page).
+- **Competitive-analysis rows:** until Wave 2b merges, `cron-competitive-analysis.ts` writes new queue rows to the deferred file only, so the generator cannot restart before 2b (CTO plan-review gap); Wave 2b lifts the rule.
 
 ## Files to Edit / Create
 
@@ -181,11 +183,11 @@ Create:
 
 - `knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md`: the moved rows verbatim, with a header saying they are deferred until the Phase 2+ vision content resumes. The name deliberately avoids the `seo-refresh-queue` substring; before merge, `git grep -n 'marketing/archive' apps/web-platform/server plugins/soleur/skills plugins/soleur/agents` must show no consumer that reads this folder.
 
-### Price takedown (new branch `feat-segment-b-price-takedown`; as soon as possible, independent of Wave 1)
+### Price takedown (new branch `feat-segment-b-price-takedown`; merged and live on soleur.ai before Wave 1 merges)
 
 Edit (copy only; no layout change beyond removing the tier cards):
 
-- `plugins/soleur/docs/pages/pricing.njk`: remove the $49/$149/$499 and Enterprise cards, the $95,000/mo comparison and its footnote, and FAQ answers about BYOK billing; keep the waitlist form (`#waitlist`) and say hosted plans are being reworked for the beta. Edit the visible FAQ and its JSON-LD together.
+- `plugins/soleur/docs/pages/pricing.njk`: remove the $49/$149/$499 and Enterprise cards, the $95,000/mo comparison and its footnote, FAQ answers about BYOK billing, and the "early access and founder pricing" promise; say hosted plans are being reworked for the beta; keep "Pricing" in the title; add the `#existing-customers` line near the top (the app's at-capacity banner points here). Keep the waitlist form (`#waitlist`), with new signups tagged `beta-updates` instead of `pricing-waitlist`. Edit the visible FAQ and its JSON-LD together.
 - `plugins/soleur/docs/pages/pricing.njk` frontmatter: `title`, `description` (it renders into the meta tag), and `ogImage: pricing-og.png` with `ogImageAlt` ("Every department. One price.", and the image shows a price): drop the image reference or point it at the default social image; a grep cannot see text inside an image.
 - `plugins/soleur/docs/pages/getting-started.njk`: remove "founder pricing starts at $49/month" from the FAQ answer and its JSON-LD twin.
 - `plugins/soleur/docs/_includes/base.njk`: remove the priced Offer from the SoftwareApplication JSON-LD.
@@ -197,20 +199,20 @@ Edit (copy only; no layout change beyond removing the tier cards):
 Edit (rewrite to Segment B primary, Company-as-a-Service as the Phase 2+ vision, core team of 4 plus advisors, BSL 1.1):
 
 - `knowledge-base/overview/vision.md`
-- `knowledge-base/marketing/brand-guide.md` (keep every `##` heading and the Blog channel-note structure pinned by `plugins/soleur/test/blog-audience-contract.test.ts`; add the banned-claims list and the claim-plus-control rule)
+- `knowledge-base/marketing/brand-guide.md` (keep every `##` heading and the Blog channel-note structure pinned by `plugins/soleur/test/blog-audience-contract.test.ts`; add the banned-claims list and the claim-plus-control rule; apply the copywriter's list: positioning reason, hero tone, scoping words allowed, no agent counts on the homepage, retire "Stop hiring. Start delegating.", reverse the beachhead table, plugin and "agentic software factory" exceptions)
 - `knowledge-base/marketing/marketing-strategy.md`
-- `knowledge-base/marketing/content-strategy.md` (source of the new queue rows)
+- `knowledge-base/marketing/content-strategy.md` (source of the new queue rows, written in the customer's search words: "technical cofounder", "fractional CTO alternative", "maintain my Lovable app")
 - `knowledge-base/marketing/recruitment-messaging-templates.md` (drop the "non-engineering 70%" pitch)
 - `knowledge-base/product/pricing-strategy.md` (no public prices; principles only: founder-set hard cap, no automatic overage, third parties billed to the founder or passed through at cost; terms per partner)
 - `knowledge-base/product/business-validation.md` (Segment B is an unvalidated hypothesis; the test is 3 design partners passing the acceptance test; the June Company-as-a-Service verdict becomes history)
-- `knowledge-base/product/roadmap.md` (keep the `| Phase N` row prefix and `N open, N closed` text; record the soft freeze, "Linear plans, GitHub executes", and the parked marquee track)
+- `knowledge-base/product/roadmap.md` (keep the `| Phase N` row prefix and `N open, N closed` text; record the soft freeze, "Linear plans, GitHub executes", and the parked marquee track). `cron-growth-audit.ts` also writes this file (its Step 5.6), so rebase on `origin/main` immediately before merge and re-run `roadmap-reconcile.sh`.
 - `knowledge-base/finance/cost-model.md` (mark the BYOK per-user model void; COGS now includes inference, sandbox compute and human time)
 - `knowledge-base/product/competitive-intelligence.md`
 - `knowledge-base/sales/battlecards/tier-0-cursor.md` (rewrite for Segment B)
 - `knowledge-base/sales/battlecards/tier-0-anthropic-cowork.md`, `tier-3-nanocorp.md`, `tier-3-notion-ai.md`, `tier-3-paperclip.md`, `tier-3-polsia.md`, `tier-3-tanka.md` (header note: Phase 2+ vision competitor; not used for Segment B deals)
 - `knowledge-base/marketing/distribution-content/2026-12-07-company-notes-disappear-when-you-rephrase.md`, `2026-12-08-kb-semantic-stage3-hosted-ga.md` (`status: parked`; dates already passed)
 - `knowledge-base/marketing/campaign-calendar.md` (regenerated view reflects the parked files and the pause)
-- `apps/web-platform/server/inngest/functions/cron-competitive-analysis.ts` and its test (prompt, before its 2027-01-01 run): queue rows it adds go to the deferred file unless the competitor is in the Segment B set of `competitive-intelligence.md`; `pricing-strategy.md` edits never add a public price; battlecards follow the Segment B tiers. Keep every string its test pins.
+- `apps/web-platform/server/inngest/functions/cron-competitive-analysis.ts` and its test (prompt, before its 2027-01-01 09:00 UTC run; if Wave 1 has not merged by 2026-12-30, this edit ships alone, as Wave 0 did): until Wave 2b merges, every queue row it adds goes to the deferred file, so the generator does not restart early (Ruling 6); `pricing-strategy.md` edits never add a public price; battlecards follow the Segment B tiers. Keep every string its test pins.
 
 Create:
 
@@ -231,59 +233,77 @@ Outside the repo (agent-executed with the Notion and GitHub tools; each write is
 - Notion, designer workspace: post the alignment pack.
 - GitHub milestone "Phase 4: Validate + Scale": rewrite the description and exit criteria to match `roadmap.md` (the current text still tests "$49/month" willingness to pay).
 
+Other crons that touch these files, with their disposition: `cron-growth-execution.ts` (Priority 1 rows are all `[DONE]`, so it exits with "No stale pages found"); `cron-seo-aeo-audit` (Mondays 11:00, auto-merging SEO PRs under `plugins/soleur/docs/`): left running, because its edits are keyword and schema fixes on pages that stay consistently old-positioning until 2b; any collision with Wave 2b's `base.njk` or `site.json` edits is resolved at 2b's rebase, and Guard 1 then covers its later PRs. `campaign-calendar`, `feature-tweet` and `social-distribute` read the brand guide but publish nothing on their own while the generator is stopped.
+
 ### Wave 2a — application intake route (new branch; may run in parallel with Wave 1; merged and live in production before Wave 2b)
 
-Route behaviour (from the spec-flow review): every outcome answers with a **303 redirect, never JSON**, because a plain HTML form shows a JSON body as a dead end. Success goes to `https://soleur.ai/apply/received/`; a regulated-data answer goes to `/apply/not-a-fit/` with nothing stored or logged; a rate limit, validation failure, wrong origin or failed insert goes to `/apply/error/?r=rate|invalid|unavailable`; a honeypot hit goes silently to `/apply/received/`. A failed insert never lands on the received page. No personal data ever goes in a query string. A second form on the not-a-fit page posts `intent=regulated-waitlist` (a hidden field) with only an email and the opt-in box; the route sends it to Buttondown double opt-in with the `regulated-waitlist` tag and redirects to `/apply/check-inbox/`. A repeat submission from the same email is accepted without a second row: the route lower-cases the email, the column carries `CHECK (email = lower(email))` and a plain unique constraint (not an expression index, which PostgREST `on_conflict` cannot target), and the insert ignores duplicates and redirects to received. A raw Supabase error is never passed to a logger, because a duplicate-key error's details contain the email; only the error code is reported. The whole handler is wrapped so that a thrown error or an oversized body still answers 303 to the error page. The docs site serves `Referrer-Policy: strict-origin-when-cross-origin` (checked 2026-12-11 with `curl -sI https://soleur.ai/`), so browsers send `Origin: https://soleur.ai` on the form POST; a stricter policy would send `Origin: null` and reject every applicant, so the browser test below guards it. Each stored application triggers a team notice with no personal data ("1 new Beta Tester application") through the existing Discord webhook helper used by `_cron-shared.ts` (confirm the export at work time); a notice failure reports through `warnSilentFallback` and never affects the applicant's redirect. The honeypot field keeps its existing name; the product URL field is named `product_url`, never `url`.
+Route behaviour, every outcome a **303 redirect, never JSON** (a plain HTML form shows a JSON body as a dead end):
+
+| Input | Redirect | Side effects |
+|---|---|---|
+| Honeypot filled (checked first, before any other validation) | `https://soleur.ai/apply/received/` | none |
+| Missing, null or foreign `Origin` | `/apply/error/` | `warnSilentFallback` with `{ reason: "origin" }` only; never `rejectCsrf`, which answers 403 JSON |
+| Rate limited (`cf-connecting-ip` only) | `/apply/error/` | none |
+| Body over the size cap, a non-string field, a repeated key, a value outside the contract | `/apply/error/` | none |
+| Regulated data "yes" | `/apply/not-a-fit/` | if the opt-in box is ticked, Buttondown double opt-in with the email and tag `regulated-waitlist` only; nothing stored, nothing logged with the email |
+| Valid application | `/apply/received/` | one insert; Buttondown (`beta-applicant` tag) only if the opt-in box is ticked; the team notice |
+| Insert fails or anything throws | `/apply/error/` | Sentry with the error code only, never the raw Supabase error (its details can contain the email) |
+
+The error page is one static page (no reason parameter) that lists the common causes in plain words: an answer missing ("if you picked Something else, describe it"), too many tries, a browser privacy setting, and a contact address. A repeat submission from the same email simply adds a second row; the team sees both. The email is lower-cased before insert. The body is read only after checking `content-length` against a cap, each field must be a string, and the contract is parsed once at module load. The team notice is an email to the ops address through the existing Resend client (`getResend()` in `server/notifications.ts`; Resend is already a modeled sub-processor), per AP-005 (email for ops, not Discord). It is awaited inside `try/catch`, carries no personal data ("1 new Beta Tester application"); a failure reports through `warnSilentFallback` with the error code only and never changes the redirect. The docs site serves `Referrer-Policy: strict-origin-when-cross-origin` (checked 2026-12-11 with `curl -sI https://soleur.ai/`), so browsers send `Origin: https://soleur.ai`. The product URL field is named `product_url`, never `url` (the honeypot's name).
 
 Create:
 
 - `apps/web-platform/app/api/apply/route.ts` (HTTP-method exports only, per `cq-nextjs-route-files-http-only-exports`)
-- `apps/web-platform/app/api/apply/apply.ts` (allow-lists, length caps, throttle, not-a-fit decision, Buttondown opt-in call; mirrors `app/api/waitlist/waitlist.ts`)
-- `apps/web-platform/app/api/apply/apply-form-contract.json` (the single form contract: field names, allowed values, required flags, length caps). Wave 2a's route and tests read it; Wave 2b's `pricing.njk` (through an Eleventy data file) and its tests read the same file, so the two deployables cannot drift.
+- `apps/web-platform/app/api/apply/apply.ts` (contract parsing, caps, throttle, not-a-fit decision, Buttondown and notice calls; mirrors `app/api/waitlist/waitlist.ts`)
+- `apps/web-platform/app/api/apply/apply-form-contract.json` (field names, allowed values, required flags, length caps, and the four redirect targets). It is a **test oracle**: the route validates against it, and a Wave 2b docs test asserts that the built `/pricing/` form and the built `/apply/*` pages match it. Changes are additive first (the server accepts old and new values before the page changes), recorded in the ADR. Add its path to the docs filter in `.github/workflows/ci.yml` so a contract-only change runs the docs tests.
 - `apps/web-platform/supabase/migrations/200_beta_applications.sql` and `200_beta_applications.down.sql` (ordinal provisional). ADR-344 is already claimed on a pushed branch (`feat-one-shot-keyward-b3-git-data-unavailable-13891`), so ordinals are checked across all refs, not only `origin/main`, at the last rebase: `git fetch -q origin && git for-each-ref --format='%(refname)' refs/remotes/origin | xargs -I{} git ls-tree --name-only {} <dir>/ | sort -u | tail`, for both the migrations and the ADR directory.
 - `apps/web-platform/test/api-apply-route.test.ts`
-- `apps/web-platform/test/migration-200-beta-applications.test.ts` (static SQL checks, like `migration-122-inbox-item.test.ts`: `ENABLE ROW LEVEL SECURITY`, no `CREATE POLICY` for anon or authenticated, `REVOKE ALL … FROM anon, authenticated`, the `CHECK (email = lower(email))` and the plain unique constraint)
-- Behaviour is proved separately by a rolled-back probe against the **dev** Supabase project, run in the Wave 2a work phase and recorded in the spec folder: `BEGIN; SET LOCAL ROLE anon; SELECT … ; ROLLBACK;` (and the same for `authenticated` and for insert), plus one service-role upsert with `ignoreDuplicates` on the email column to confirm PostgREST accepts the conflict target.
+- `apps/web-platform/test/migration-200-beta-applications.test.ts` (static SQL checks, like `migration-122-inbox-item.test.ts`: `ENABLE ROW LEVEL SECURITY`, no `CREATE POLICY` for anon or authenticated, `REVOKE ALL … FROM anon, authenticated`, and a lawful-basis annotation on every column)
+- Behaviour is proved separately by a rolled-back probe against the **dev** Supabase project, run in the Wave 2a work phase and recorded in the spec folder: `BEGIN; SET LOCAL ROLE anon; SELECT … ; ROLLBACK;`, the same for `authenticated` and for INSERT, UPDATE and DELETE, and one service-role insert.
+- `apps/web-platform/server/ops-notice.ts` (one exported function that sends the fixed-text ops email through `getResend()`; importing it pulls in neither the cron module nor Octokit).
 - `knowledge-base/engineering/architecture/decisions/ADR-345-beta-application-intake.md` (ordinal provisional)
 
 Edit:
 
 - `apps/web-platform/lib/routes.ts` (add `/api/apply` to the public, unauthenticated paths next to `/api/waitlist`; today the path answers 307 to /login)
-- `apps/web-platform/lib/auth/validate-origin.ts` and its test: `validateOrigin(request, allowedOrigins = PRODUCTION_ORIGINS)` gains an optional allow-list parameter; `PRODUCTION_ORIGINS` is unchanged (Ruling 1). The apply route calls it with `["https://soleur.ai"]`, so `lib/auth/csrf-coverage.test.ts` (which fails any POST route that does not call `validateOrigin`) passes without an `EXEMPT_ROUTES` entry.
-- `apps/web-platform/app/api/waitlist/waitlist.ts` (only if the Buttondown subscribe helper needs a tag parameter; no behaviour change for the waitlist)
-- `docs/legal/privacy-policy.md` and its mirror `plugins/soleur/docs/pages/legal/privacy-policy.md`, plus `apps/web-platform/lib/legal/legal-doc-shas.ts` (the privacy policy is SHA-pinned)
-- `knowledge-base/legal/article-30-register.md` (new processing activity: Beta Tester applications; amend Processing Activity 6 for the `beta-applicant` and `regulated-waitlist` tags)
+- `apps/web-platform/lib/auth/validate-origin.ts` and its test: `validateOrigin(request, extraOrigins?: ReadonlySet<string>)` checks against `getAllowedOrigins()` merged with `extraOrigins`, so every existing caller keeps today's behaviour, including the development origins. The apply route passes `new Set(["https://soleur.ai"])` plus, in development, the local docs origin, and rejects a missing Origin itself (as `/api/waitlist` does). `PRODUCTION_ORIGINS` is unchanged (Ruling 1); `lib/auth/csrf-coverage.test.ts` passes without an `EXEMPT_ROUTES` entry.
+- `apps/web-platform/app/api/waitlist/waitlist.ts`: the Buttondown helper takes a `tag` parameter (`"pricing-waitlist" | "beta-updates" | "beta-applicant" | "regulated-waitlist"`) and an option to omit `ip_address`; the apply route never sends the IP (Ruling 1). The waitlist route's behaviour is unchanged.
+- `docs/legal/privacy-policy.md` and its mirror `plugins/soleur/docs/pages/legal/privacy-policy.md`, plus `apps/web-platform/lib/legal/legal-doc-shas.ts`. `check-tc-document-sha.sh` asks for a TC_VERSION assessment on any change: the new section covers applicants, who are not account holders, so it does not change what existing users agreed to and does not bump TC_VERSION; the assessment is written in the PR.
+- `knowledge-base/legal/article-30-register.md` (new processing activity: Beta Tester applications; amend Processing Activity 6 for the `beta-updates`, `beta-applicant` and `regulated-waitlist` tags)
 - `knowledge-base/legal/compliance-posture.md` (add the missing Buttondown row to Vendor DPA Status; see GDPR findings)
 - `knowledge-base/engineering/architecture/diagrams/model.c4` and `views.c4` (see Architecture Decision)
 
 ### Wave 2b — soleur.ai rewrite (new branch after Wave 2a is live)
 
+First step, before any page is built: `soleur:product:design:ux-design-lead` updates `design-partner-application.pen` with the error page, the simplified not-a-fit page (no second form; it says "if you ticked the box, check your inbox to confirm"), the inline not-a-fit state on /pricing, and the pricing column with the commercial-model paragraph, FAQ and existing-customers line (overriding designer note 07, which allowed only "Pricing, one to one"). The operator approves the updated frames before build (`wg-ui-feature-requires-pen-wireframe`).
+
 Edit:
 
-- `plugins/soleur/docs/index.njk` (new hero and How it works section per `homepage-hero-ai-engineering-department.pen`; drop or reframe the `#departments` fan-out demo). Calls to action: Apply in the hero and the nav; How it works as a scroll link; the self-hosted link in the footer only. The waitlist form leaves the hero and becomes one line below How it works ("Not ready? Get beta updates").
-- `knowledge-base/marketing/seo-refresh-queue.md` (add Segment B rows with no `generated_date`) and `apps/web-platform/server/inngest/functions/cron-content-generator.ts` with its test (restore the STEP 1b growth-plan call with a Segment B fallback string). Moved here from Wave 1 by Ruling 6.
-- `plugins/soleur/docs/pages/pricing.njk` (Beta Tester application per `design-partner-application.pen`: no prices; the form posting to `https://app.soleur.ai/api/apply`; an `#existing-customers` line near the top; `id="waitlist"` kept as an alias anchor on the apply section so old links still land; an FAQ and FAQPage JSON-LD edited together). The commercial model in words: one monthly plan that includes a set amount of AI CTO work; extra work billed by use, only after you approve it, never above the monthly limit you set; hosting, domains and email services in your name, or passed through at cost; "No public prices during beta. We agree scope and terms with you on a call, before any paid work." Form, in this order: product name (required); product URL (optional); stage, including "early paying customers" and confirming it is a SaaS product (required); MRR band, set to $0 for pre-launch (required); team size band (required); developer on the team (optional, information only); code on GitHub in the founder's own account, with "Not sure" (required); hosting, with "I don't know" (required); regulated data (required; "Yes" shows the not-a-fit notice at once with JS on); trigger, with free text required only for "Something else" (required); launch date (optional); email (required, last). Real radio inputs and `maxlength` equal to the server caps, so the form works with JS off.
-- `plugins/soleur/docs/pages/about.njk` (core team of 4 plus advisors), `pages/ai-cto.njk` (main pillar, with service boundaries)
-- `plugins/soleur/docs/pages/vision.njk`, `company-as-a-service.njk`, `agents.njk`, `skills.njk` (framed as the Phase 2+ vision)
-- `plugins/soleur/docs/pages/getting-started.njk`, `claude-code-plugins.njk` (self-hosted BSL 1.1 plugin; remove the "$49/month" FAQ answer and its JSON-LD twin)
-- `plugins/soleur/docs/llms.txt.njk` (keep the Getting Started line), `_data/site.json` (tagline, description, `author.bio`, `nav` including the mobile menu, `primaryCta`, footer with "Developers: self-hosted plugin docs"; the wireframe's Security nav item points at the service-boundaries anchor on `/ai-cto/`), `_data/stats.js`, `_data/fanoutDemo.js`, `_data/pillars.js`
-- `plugins/soleur/docs/_includes/base.njk` (JSON-LD: remove the priced Offer; CSP `form-action` adds `https://app.soleur.ai` and keeps `'self'`, because Chrome checks `form-action` across the redirect back; critical CSS for the new hero and nav), `_includes/page-freshness.njk`
+- `plugins/soleur/docs/index.njk` (new hero and How it works section per `homepage-hero-ai-engineering-department.pen`; drop or reframe the `#departments` fan-out demo). Calls to action: Apply in the hero and the nav; How it works as a scroll link; the self-hosted link in the footer only. The waitlist form leaves the hero and becomes one quiet text line below How it works ("Not ready? Get beta updates", tag `beta-updates`).
+- `knowledge-base/marketing/seo-refresh-queue.md` (add Segment B rows with no `generated_date`), `apps/web-platform/server/inngest/functions/cron-content-generator.ts` with its test (restore the STEP 1b growth-plan call with a Segment B fallback string; the test asserts inside the prompt text, not the whole source file, because a code comment also says "STEP 1b"), and `cron-competitive-analysis.ts` (lift the "rows go to the deferred file" rule). Moved here from Wave 1 by Ruling 6.
+- `plugins/soleur/docs/pages/pricing.njk` (Beta Tester application per the updated `design-partner-application.pen`: no prices; the form posting to `https://app.soleur.ai/api/apply`; the `#existing-customers` line kept; `id="waitlist"` kept as an alias anchor on the apply section so old links still land; an FAQ and FAQPage JSON-LD edited together). The commercial model in words: one monthly plan that includes a set amount of AI CTO work; extra work billed by use, only after you approve it, never above the monthly limit you set; hosting, domains and email services in your name, or passed through at cost; "No public prices during beta. We agree scope and terms with you on a call, before any paid work." Form, in this order: product name (required); product URL (optional); stage, including "early paying customers" and confirming it is a SaaS product (required); MRR band, set to $0 for pre-launch (required); team size band (required); developer on the team (optional, information only); code on GitHub in the founder's own account, with "Not sure" (required); hosting, with "I don't know" (required); regulated data (required; "Yes" shows the not-a-fit notice at once with JS on); trigger, with free text required only for "Something else" (required); launch date (optional); email (required, last); the opt-in box for beta updates (never pre-ticked). Real radio inputs and `maxlength` equal to the server caps, so the form works with JS off. The point-of-collection notice (controller, purpose, retention, rights, privacy-policy link) sits above the submit button.
+- `plugins/soleur/docs/pages/about.njk` (core team of 4 plus advisors), `pages/ai-cto.njk` (main pillar, with a service-boundaries section whose heading includes "Security")
+- `plugins/soleur/docs/pages/vision.njk`, `company-as-a-service.njk`, `agents.njk`, `skills.njk`: keep the URLs and H1s, do not noindex or redirect; add a Phase 2+ vision banner and a link to `/ai-cto/`.
+- `plugins/soleur/docs/pages/getting-started.njk`, `claude-code-plugins.njk` (self-hosted BSL 1.1 plugin; the price was already removed by the takedown PR)
+- `plugins/soleur/docs/llms.txt.njk` (new positioning; keep the Getting Started line), `_data/site.json` (tagline, description, `author.bio`, `nav` including the mobile menu, `primaryCta`, footer with "Developers: self-hosted plugin docs"; nav and footer "Security" point at the service-boundaries anchor on `/ai-cto/`), `_data/stats.js`, `_data/fanoutDemo.js`, `_data/pillars.js`
+- `plugins/soleur/docs/_includes/base.njk` (CSP `form-action` adds `https://app.soleur.ai` and keeps `'self'`, because Chrome checks `form-action` across the redirect back; critical CSS for the new hero and nav), `_includes/page-freshness.njk`
 - `README.md` (first line under the title)
-- Tests and gates: `plugins/soleur/test/seo-aeo-drift-guard.test.ts`, `marketing-content-drift.test.ts`, `fanout-demo-drift.test.ts`, `plugins/soleur/docs/scripts/screenshot-gate-routes.json`, and the JSON-LD fixture stub for any new `site.json` key
+- Tests and gates: `plugins/soleur/test/seo-aeo-drift-guard.test.ts` (remove the price pins the takedown added, which Guard 1 now owns, and update the positioning pins), `marketing-content-drift.test.ts`, `fanout-demo-drift.test.ts`, `plugins/soleur/docs/scripts/screenshot-gate-routes.json`, and the JSON-LD fixture stub for any new `site.json` key
 
 Create:
 
-- `plugins/soleur/docs/pages/apply-received.njk`, `apply-not-a-fit.njk`, `apply-error.njk`, `apply-check-inbox.njk` (the redirect targets; generic copy with no personal data, so the wireframe's "reply to `you@company.com`" and product-name lines become "the email you gave us"; all four `noindex` and kept out of the sitemap). Received states a reply time in business days (Mon–Fri, CET) and that production access needs a signed agreement first. Not a fit yet carries one reason, its own opt-in form, the self-hosted link, "Picked Yes by mistake? Go back" and a contact address. Error links back to `/pricing/#apply` and gives a contact address.
-- `plugins/soleur/docs/js/apply-form.js` (progressive enhancement; the server decides either way): the inline not-a-fit notice, a pending state on the submit button, saving the answers except the email to `sessionStorage` before submit and restoring them on `/pricing/`, and Plausible events with no answer values as properties: `Apply CTA Click` (location), `Apply Form Start`, `Apply Section Reached` (section), `Apply Form Submit`, `Regulated Waitlist Optin`, `Self-host Click` (location); the result pages count as page-view goals. The docs site has no external JS today (its three inline scripts are CSP-hashed), so also edit `eleventy.config.js` to pass `plugins/soleur/docs/js/` through; `script-src 'self'` already allows the file, so no new hash is needed.
-- `plugins/soleur/test/segment-b-positioning-guard.test.ts` (see Guard Contract), registered wherever `scripts/lint-orphan-test-suites.sh` requires
+- `plugins/soleur/docs/pages/apply-received.njk`, `apply-not-a-fit.njk`, `apply-error.njk` (the redirect targets; generic copy with no personal data, so the wireframe's "reply to `you@company.com`" and product-name lines become "the email you gave us"; all three `noindex` and kept out of the sitemap). Received says "We reply within 2 business days (Mon–Fri, CET)", that a repeat submission is fine and the team sees the latest, and that production access needs a signed agreement first. Not a fit yet carries one reason, "if you ticked the box, check your inbox to confirm", the self-hosted link, "Picked Yes by mistake? Go back" and a contact address. Error lists the common causes and a contact address and links back to `/pricing/#apply`.
+- `plugins/soleur/docs/js/apply-form.js` (progressive enhancement; the server decides either way): the inline not-a-fit notice, a pending state on the submit button, and one Plausible event, `Apply Form Start`; the result pages count as page-view goals. The docs site has no external JS today (its three inline scripts are CSP-hashed), so also edit `eleventy.config.js` to pass `plugins/soleur/docs/js/` through; `script-src 'self'` already allows the file, so no new hash is needed.
+- `plugins/soleur/test/apply-form-contract.test.ts` (reads `apps/web-platform/app/api/apply/apply-form-contract.json`; asserts the built `/pricing/` form's names, values, `required` and `maxlength`, and that every redirect target is a built page)
+- `plugins/soleur/test/segment-b-positioning-guard.test.ts` (see Guard Contract; reuses the existing `_site/` build through the `SEO_AEO_SKIP_BUILD` pattern rather than starting a second Eleventy build, which would worsen #3531), registered wherever `scripts/lint-orphan-test-suites.sh` requires
 
-After merge (Wave 2b): notify the existing waitlist. The agent drafts the email through the Buttondown API as a draft addressed to the `pricing-waitlist` tag; sending it to subscribers waits for the operator's go-ahead, because it is an outbound message to people outside the company.
+After merge (Wave 2b): notify the existing waitlist. The agent drafts the email through the Buttondown API as a draft to the `pricing-waitlist` and `homepage-waitlist` tags: sent in a named founder's name; says plainly that the $49 hosted tier is not coming in that form and releases the "founder pricing" promise; offers two paths (apply if you fit, or keep using the free self-hosted plugin); unsubscribe link at the top. Before the draft is written, `soleur:legal:clo` confirms the message fits what those subscribers consented to. Sending waits for the operator's go-ahead, because it goes to people outside the company.
 
 Not edited, with the reason recorded:
 
 - `plugins/soleur/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`: they describe the self-hosted CLI plugin, which still ships every department. Accurate as written.
 - Blog posts that name competitor prices or the historical BYOK layer (`blog/2026-03-26-soleur-vs-polsia.md`, `blog/2026-04-23-agents-that-use-apis-not-browsers.md`): dated records, not Soleur offers.
-- Secondary pages still using old positioning (`ai-cmo.njk`, `ai-agents-for-solo-founders.njk`, `solo-founder-ai-stack.njk`, `agentic-engineering.njk`, `compare-soleur-vs-*.njk`, `community.njk`, `glossary.njk`): none states a Soleur price; they get the new `page-freshness` footer now and a full pass in #14001.
+- Secondary pages still using old positioning (`ai-cmo.njk`, `ai-agents-for-solo-founders.njk`, `solo-founder-ai-stack.njk`, `agentic-engineering.njk`, `compare-soleur-vs-*.njk`, `community.njk`, `glossary.njk`): none states a Soleur price; they get the new `page-freshness` footer now and a full pass in #14001, ordered by traffic.
 
 ## Open Code-Review Overlap
 
@@ -333,12 +353,12 @@ CPO sign-off is required at plan time before `soleur:work` begins on Wave 2a or 
 
 ### `GDPR-Art-17` — erasure by email
 
-**Severity:** Suggestion. **Article:** Art. 17. No foreign key to `public.users` (applicants are not users), so the FK check does not fire. Record the erasure route in the privacy policy: a request to the contact address deletes the row by lower-cased email through the service role, and removes the Buttondown subscriber if one exists.
+**Severity:** Suggestion. **Article:** Art. 17. No foreign key to `public.users` (applicants are not users), so the FK check does not fire. Record the erasure route in the privacy policy: a request to the contact address deletes every row with that lower-cased email through the service role, and removes the Buttondown subscriber if one exists.
 
 ### `GDPR-Chapter-V` — Buttondown has no Vendor DPA row
 
 **Severity:** Important (pre-existing gap, widened by this plan). **Articles:** 44–49. **Location:** `knowledge-base/legal/compliance-posture.md` § Vendor DPA Status lists no Buttondown row, although Processing Activity 6 and the privacy policy already use it.
-**What to do:** Wave 2a adds the row (SCCs only, per `2026-03-18-buttondown-gdpr-transfer-mechanism-sccs-only.md`) and amends Processing Activity 6 for the `beta-applicant` and `regulated-waitlist` tags. Supabase (eu-west-1) and Plausible (EU) add no transfer. The Discord team notice carries no personal data, so Discord receives none.
+**What to do:** Wave 2a adds the row (SCCs only, per `2026-03-18-buttondown-gdpr-transfer-mechanism-sccs-only.md`) and amends Processing Activity 6 for the `beta-applicant` and `regulated-waitlist` tags. Supabase (eu-west-1) and Plausible (EU) add no transfer. The team notice is a fixed-text email through Resend (already a sub-processor) with no personal data. The apply route calls the Buttondown helper without `ip_address`, so Buttondown receives only the email and a tag.
 
 ### `GDPR-Art-9` — no special-category column
 
@@ -347,7 +367,7 @@ CPO sign-off is required at plan time before `soleur:work` begins on Wave 2a or 
 ### Layer checks (advisory)
 
 - **LC (Art. 13):** the form shows, at the point of collection, who the controller is, the purpose, the retention period, the rights, and a link to the privacy policy. The opt-in box is never pre-ticked.
-- **F (frontend):** `sessionStorage` holds the answers, never the email, only to restore the form after a failed submit; it is strictly necessary for a service the user asked for. Plausible events carry no answer values.
+- **F (frontend):** `apply-form.js` writes no browser storage. The one Plausible event (`Apply Form Start`) carries no answer values.
 - **AP (API):** rate limit keyed on `cf-connecting-ip` only, honeypot, allow-lists, length caps, generic errors, and 303 redirects that never put personal data in a query string.
 - **Art. 35:** no DPIA trigger (small scale, no special-category data, no profiling). The Article 30 entry records that reasoning.
 
@@ -371,9 +391,18 @@ failure_modes:
   - mode: "Buttondown opt-in call fails"
     detection: "warnSilentFallback with feature=beta-apply, op=buttondown (no email)"
     alert_route: "Sentry"
-  - mode: "Origin rejected or rate limited"
-    detection: "rejectCsrf log line / 429 response; no personal data"
-    alert_route: "none (expected abuse control); a spike shows in Sentry breadcrumbs"
+  - mode: "Origin missing, null or foreign"
+    detection: "warnSilentFallback with feature=beta-apply, op=origin, reason only (no email, no answers); the route never calls rejectCsrf"
+    alert_route: "Sentry; a burst after a docs change means real applicants are being rejected (for example a stricter Referrer-Policy)"
+  - mode: "Rate limited"
+    detection: "303 to /apply/error/; counted in the throttle, no log line"
+    alert_route: "none (expected abuse control)"
+  - mode: "CSP form-action loses https://app.soleur.ai (browser blocks every submission; the server sees nothing)"
+    detection: "segment-b-positioning-guard pins form-action in the built base layout (mutation row 8)"
+    alert_route: "failed required check on the docs PR that drops it"
+  - mode: "Team notice email fails"
+    detection: "warnSilentFallback with feature=beta-apply, op=notice, Resend error code only"
+    alert_route: "Sentry; the applicant's redirect is unaffected"
   - mode: "Route missing or behind the auth middleware after deploy"
     detection: "discoverability probe returns 404 or a 307 to /login instead of 405"
     alert_route: "Wave 2a post-merge verification blocks Wave 2b"
@@ -406,6 +435,18 @@ in_transit:
     cert_verification: "on"
     does_not_defend: "a compromised browser or extension on the applicant's machine"
     disclosed_as: "docs/legal/privacy-policy.md Section 11 (Security)"
+  - connection: "Cloudflare edge -> web-platform origin"
+    enforced_at: "Cloudflare SSL mode Strict for app.soleur.ai (rule 'Strict SSL for app.soleur.ai' in seo-config-rules.tf)"
+    tls: "HTTPS, origin certificate verified by Cloudflare"
+    cert_verification: "on"
+    does_not_defend: "Cloudflare itself reading the request in clear at the edge (covered by its DPA)"
+    disclosed_as: "docs/legal/privacy-policy.md Section 11 (Security)"
+  - connection: "web-platform server -> Resend (team notice, no personal data)"
+    enforced_at: "apps/web-platform/server/ops-notice.ts through the existing Resend client"
+    tls: "HTTPS"
+    cert_verification: "on"
+    does_not_defend: "nothing personal is sent, so there is nothing to defend"
+    disclosed_as: "not applicable: no personal data"
   - connection: "web-platform server -> Supabase (insert)"
     enforced_at: "existing service-role Supabase client used by other server routes (HTTPS to the project URL)"
     tls: "HTTPS"
@@ -413,7 +454,7 @@ in_transit:
     does_not_defend: "misuse of the service-role key by the server process itself"
     disclosed_as: "docs/legal/privacy-policy.md Section 11 (Security)"
   - connection: "web-platform server -> Buttondown API (opt-in only)"
-    enforced_at: "apps/web-platform/app/api/waitlist/waitlist.ts (existing subscribe helper, reused)"
+    enforced_at: "apps/web-platform/app/api/waitlist/waitlist.ts (existing subscribe helper, given a tag parameter; the apply route omits ip_address)"
     tls: "HTTPS"
     cert_verification: "on"
     does_not_defend: "Buttondown's own handling of the email after receipt (covered by its DPA and SCCs)"
@@ -424,7 +465,7 @@ in_transit:
 
 ### ADR
 
-Create `ADR-345-beta-application-intake.md` (ordinal provisional; `soleur:ship` re-checks it) via `soleur:architecture` in Wave 2a. Decision: the static soleur.ai form posts cross-origin to a web-platform route that stores answers in a deny-all-RLS Supabase table, with Buttondown receiving only an email and a tag on explicit opt-in; no admin screen; applications are not imported into the beta CRM (ADR-102) automatically. Alternatives Considered: Buttondown-only storage (answers would sit in a marketing vendor), a hosted form vendor such as Tally or Typeform (a new sub-processor), and a mailto link (no screening, no structure).
+Create `ADR-345-beta-application-intake.md` (ordinal provisional; `soleur:ship` re-checks it) via `soleur:architecture` in Wave 2a. Decision: the static soleur.ai form posts cross-origin to a web-platform route that stores answers in a deny-all-RLS Supabase table, with Buttondown receiving only an email and a tag on explicit opt-in; no admin screen; applications are not imported into the beta CRM (ADR-102) automatically. The ADR also records: the second origin allow-list (`validateOrigin`'s `extraOrigins` parameter, merged with the default set), the shared `apply-form-contract.json` and its additive-first change rule, the ops email notice (AP-005), and Supabase Studio access as the widest path to applicant data (revisit with an admin screen at about 20 applications a week or a second reviewer). Alternatives Considered: Buttondown-only storage (answers would sit in a marketing vendor), a hosted form vendor such as Tally or Typeform (a new sub-processor), a mailto link (no screening, no structure), and an `EXEMPT_ROUTES` entry instead of the allow-list parameter (it would remove origin checking from the route).
 
 ### C4 views
 
@@ -433,7 +474,7 @@ Checked against `model.c4`, `views.c4` and `spec.c4`:
 - External human actor: the applicant is already modeled as `betaContact` ("Beta Tester / Prospect"). Its description gains the application path.
 - External system: **Buttondown is not modeled** (0 matches in all three files), although `/api/waitlist` and the docs newsletter forms already send to it. Add `buttondown = system "Buttondown"` tagged `#external`.
 - Container and store: `webapp` and the `supabase` database exist; add the `beta_applications` store to the Supabase listing.
-- New edges: `betaContact -> webapp` (application form POST from soleur.ai), `webapp -> supabase` (insert, service role only), `webapp -> buttondown` (opt-in email and tag), `betaContact -> buttondown` (docs newsletter and waitlist forms, existing but unmodeled).
+- New edges: `betaContact -> webapp` (application form POST, submitted from the Cloudflare-hosted soleur.ai page), `webapp -> supabase` (insert, service role only), `webapp -> buttondown` (opt-in email and tag), `webapp -> resend` (ops notice, no personal data), `betaContact -> buttondown` (docs newsletter and waitlist forms, existing but unmodeled). If the docs site is modeled as its own element at work time, the form edge starts there instead.
 - Add the `include` lines in `views.c4` so the new element renders. Then run `apps/web-platform/test/c4-code-syntax.test.ts`, `c4-render.test.ts` and `plugins/soleur/test/c4-count-parity.test.sh`.
 
 ### Sequencing
@@ -444,9 +485,9 @@ The ADR and C4 edits ship in the Wave 2a PR, with the route they describe.
 
 ### Guard 1 — Segment B positioning guard (`plugins/soleur/test/segment-b-positioning-guard.test.ts`, Wave 2b)
 
-**Property.** No page that the soleur.ai build publishes after the Wave 2b merge states a Soleur price, carries a priced Offer in JSON-LD, presents Company-as-a-Service as Soleur's current offer outside the Phase 2+ vision pages, or makes a banned claim.
+**Property.** No page that the soleur.ai build publishes after the Wave 2b merge states a Soleur price, carries a priced Offer in JSON-LD, presents Company-as-a-Service as Soleur's current offer outside the Phase 2+ vision pages, or makes a banned claim; and the built CSP `form-action` keeps `https://app.soleur.ai`. Banned claims include, outside the vision pages: "fully autonomous", "24/7", "replace your CTO", "automatic rollback", compliance claims, "secures", "runs your", "billion-dollar", "Stop hiring", "8 departments" and "60+ agents".
 
-**Assembly.** The chokepoint is the Eleventy build output (`_site/`), not the sources: every rendered `.html` file, `llms.txt`, and every `<script type="application/ld+json">` block inside them. Scanning output covers text injected by `_data/*.js`, `site.json`, `_includes/*.njk` and page frontmatter alike. The vision pages (`/vision/`, `/company-as-a-service/`, `/agents/`, `/skills/`) are exempt from the Company-as-a-Service rule only while they carry the Phase 2+ vision marker. Blog posts are in scope when their frontmatter `date` is on or after the Wave 2b merge date; older posts are dated records. The set of required pages (`/`, `/pricing/`, `/about/`, `/ai-cto/`, `/llms.txt`) is asserted by identity, not by count.
+**Assembly.** The chokepoint is the Eleventy build output (`_site/`), not the sources: every rendered `.html` file, `llms.txt`, and every `<script type="application/ld+json">` block inside them. Scanning output covers text injected by `_data/*.js`, `site.json`, `_includes/*.njk` and page frontmatter alike. The vision pages (`/vision/`, `/company-as-a-service/`, `/agents/`, `/skills/`) are exempt from the Company-as-a-Service rule only while they carry the Phase 2+ vision marker. Blog posts are in scope when their frontmatter `date` is on or after the Wave 2b merge date; older posts are dated records. A second input covers what the build does not publish: files under `knowledge-base/marketing/distribution-content/` with a `publish_date` after the cutoff and `status` other than `parked`, and `knowledge-base/sales/segment-b-outreach-templates.md`. The guard reuses the existing `_site/` build (`SEO_AEO_SKIP_BUILD` pattern). Guard 1 is the only owner of the price rule: Wave 2b deletes the price pins the takedown PR added to `seo-aeo-drift-guard.test.ts`. The set of required pages (`/`, `/pricing/`, `/about/`, `/ai-cto/`, `/llms.txt`) is asserted by identity, not by count.
 
 **Mutation matrix.**
 
@@ -459,6 +500,8 @@ The ADR and C4 edits ship in the Wave 2a PR, with the route they describe.
 | 5 | Remove the Phase 2+ marker from `/company-as-a-service/` while it still says Company-as-a-Service | RED |
 | 6 | Add a blog post dated after the cutoff that says "Soleur is the Company-as-a-Service platform" | RED |
 | 7 | Move a banned phrase from page body into `site.json` `description` (reaches every page's meta) | RED |
+| 8 | Remove `https://app.soleur.ai` from `form-action` in `_includes/base.njk` | RED |
+| 9 | Add a distribution-content file dated after the cutoff, `status: draft`, saying "Stop hiring. Start delegating." | RED |
 
 **Harness rows.**
 
@@ -469,7 +512,7 @@ The ADR and C4 edits ship in the Wave 2a PR, with the route they describe.
 | H3 | Must-PASS: a pre-cutoff comparison post that quotes a competitor's $49 price | PASS |
 | H4 | The suite exits non-zero when it scans 0 files | RED |
 
-**Anchor.** The banned list lives in the test and is cross-checked by set identity against the banned-claims section of `knowledge-base/marketing/brand-guide.md`. A weakening must edit both files, in two domains; one diff can still do it, so this proves consistency, not integrity. Review is the real anchor.
+**Anchor.** The banned list lives in the test; the brand guide's banned-claims section is its human-readable copy. No cross-check: one diff could edit both, so it would prove nothing (plan-review cut). Review is the anchor.
 
 ## Deferrals
 
@@ -531,7 +574,13 @@ Copy changes to the approved wireframes, raised by the copywriter and the CPO, d
 | Wave 2a privacy policy, mirror, SHAs, Article 30, Buttondown vendor row | ask 11 | asked |
 | ADR-345 and C4 edits | — | inferred — justification: `wg-architecture-decision-is-a-plan-deliverable`; new storage and a new cross-origin edge |
 | Wave 2b pages, `site.json`, `base.njk`, `llms.txt`, README | asks 5, 16 | asked |
-| Result pages (received, not a fit, error, check inbox) and `apply-form.js` | spec FR2 "with a kind 'not a fit yet' state" | asked (error and check-inbox pages inferred — justification: dependency; a plain form post needs a landing page for every outcome) |
+| Result pages (received, not a fit, error) and `apply-form.js` | spec FR2 "with a kind 'not a fit yet' state" | asked (error page inferred — justification: dependency; a plain form post needs a landing page for every outcome) |
+| Wireframe update for the error page, not-a-fit page, inline notice and pricing column | — | inferred — justification: `wg-ui-feature-requires-pen-wireframe`; these states have no approved frame |
+| `apply-form-contract.json` and `apply-form-contract.test.ts` | — | inferred — justification: dependency; two deployables share one form and nothing else stops them drifting |
+| `validateOrigin` `extraOrigins` parameter | — | inferred — justification: dependency; Ruling 1 forbids adding soleur.ai to `PRODUCTION_ORIGINS`, and `csrf-coverage.test.ts` fails any POST route without `validateOrigin` |
+| Ops email notice (`ops-notice.ts`) | — | inferred — justification: Ruling 1 "may also send a notice"; Operator Decision 4 makes the operator the reviewer, who needs to know an application arrived |
+| `cron-competitive-analysis.ts` prompt edit | ask 3 (paused until Segment B core pages ship) | asked — its next run would otherwise add selectable rows and restart the generator before 2b |
+| Plausible `Apply Form Start` event | — | inferred — justification: #14003 decides the wizard after about 30 form starts; nothing else counts them |
 | Segment B positioning guard | ask 5 "with passing drift-guard tests" | asked |
 | `eleventy.config.js` passthrough | — | inferred — justification: dependency; the docs site serves no external JS today |
 | Waitlist email draft | ask 14 | asked |
@@ -562,9 +611,12 @@ Copy changes to the approved wireframes, raised by the copywriter and the CPO, d
 
 - [ ] The built site has no `$49`, `$149`, `$499` or `$95,000` on `/pricing/` or `/getting-started/`, no price in `llms.txt`, and no JSON-LD Offer with a `price`.
 - [ ] `seo-aeo-drift-guard.test.ts`, `marketing-content-drift.test.ts` and the screenshot gate pass with the updated pins.
+- [ ] `/pricing/` no longer promises "founder pricing", keeps "Pricing" in its title, carries the `#existing-customers` line, and its waitlist form tags new signups `beta-updates`.
 
 ### Wave 1
 
+- [ ] Before merge: the price takedown is live (`curl -s https://soleur.ai/pricing/ | grep -c -E '\$(49|149|499)'` prints `0`).
+- [ ] `cron-competitive-analysis.ts`'s prompt sends new queue rows to the deferred file, never adds a public price, and its test passes with every existing pin.
 - [ ] The nine canonical docs and the battlecards describe Segment B as primary and Company-as-a-Service only as the Phase 2+ vision; each carries an updated `last_reviewed`.
 - [ ] `blog-audience-contract.test.ts` passes (brand-guide headings unchanged); `roadmap-reconcile.sh` parses `roadmap.md`.
 - [ ] `business-validation.md` states Segment B as an unvalidated hypothesis with the 3-partner acceptance test.
@@ -577,11 +629,17 @@ Copy changes to the approved wireframes, raised by the copywriter and the CPO, d
 
 ### Wave 2a
 
-- [ ] Route tests cover every redirect in the Wave 2a behaviour table (received, not a fit, error with each reason, honeypot, check inbox) and assert that no response body is JSON.
+- [ ] Route tests cover every row of the Wave 2a behaviour table, assert that no response is JSON and no response is a 403, and assert `rejectCsrf` is never called.
+- [ ] `validate-origin.test.ts`: with no `extraOrigins`, every existing caller's result is unchanged in both production and development; with `extraOrigins`, the extra origin passes and the development origins still pass in development.
+- [ ] A body over the size cap, a non-string field and a repeated key each answer 303 to the error page without reading the whole body.
+- [ ] The Buttondown helper is called with the right tag and without `ip_address`; the `/api/waitlist` tests still pass unchanged.
+- [ ] The ops notice is awaited; a failing Resend call still answers 303 to received and reports the error code only.
+- [ ] `.github/workflows/ci.yml`'s docs filter includes `apps/web-platform/app/api/apply/apply-form-contract.json`.
+- [ ] The PR body records the TC_VERSION assessment for the privacy-policy change (applicants are not account holders; no bump).
 - [ ] The regulated-data path performs no insert and no log or Sentry call that carries the email (test asserts both).
 - [ ] `migration-200-beta-applications.test.ts` passes its static SQL checks.
-- [ ] The rolled-back dev-project probe shows anon and authenticated cannot SELECT, INSERT, UPDATE or DELETE, the service role can insert, a repeat upsert keeps one row, and a mixed-case email is rejected by the CHECK; its output is saved in `knowledge-base/project/specs/feat-segment-b-icp-mvp-realignment/wave-2a-rls-probe.md`.
-- [ ] A duplicate submission and a forced insert error each produce a Sentry/log payload with no email (test inspects the captured payload), and a test passes an event whose message and request body contain an email and the free text through `scrubSentryEvent` (`server/sentry-scrub.ts`) and finds neither.
+- [ ] The rolled-back dev-project probe shows anon and authenticated cannot SELECT, INSERT, UPDATE or DELETE, and the service role can insert; its output is saved in `knowledge-base/project/specs/feat-segment-b-icp-mvp-realignment/wave-2a-rls-probe.md`.
+- [ ] A forced insert error produces a Sentry/log payload with no email (test inspects the captured payload), and a test passes an event whose message and request body contain an email and the free text through `scrubSentryEvent` (`server/sentry-scrub.ts`) and finds neither.
 - [ ] Every column carries a `-- LAWFUL_BASIS:` annotation; the CLO's retention period appears in the migration comment, the ADR, the privacy policy and the Article 30 entry.
 - [ ] Privacy policy and its mirror are updated together and `legal-doc-shas-guard.test.ts` passes; the Buttondown Vendor DPA row exists.
 - [ ] ADR-345 is written; the C4 tests and `c4-count-parity.test.sh` pass.
@@ -594,19 +652,21 @@ Copy changes to the approved wireframes, raised by the copywriter and the CPO, d
 
 ### Wave 2b
 
-- [ ] The homepage hero and How it works match the approved wireframe with Operator Decisions 1, 3 and 4 applied.
+- [ ] Before build: `design-partner-application.pen` carries frames for the error page, the simplified not-a-fit page, the inline not-a-fit state and the expanded pricing column, and the operator approved them.
+- [ ] The homepage hero and How it works match the approved wireframe with Operator Decisions 1-4 applied; `/pricing/` and the three `/apply/*` pages match the updated frames.
 - [ ] CMO and CLO reviewed the hero sub-line (Operator Decision 2); their verdict is recorded in `specs/feat-segment-b-icp-mvp-realignment/signoffs.md`.
 - [ ] `segment-b-positioning-guard.test.ts` passes, and each mutation-matrix and harness row was driven red (or green for must-PASS rows) once during development, recorded in `specs/feat-segment-b-icp-mvp-realignment/guard-1-mutations.md`.
 - [ ] The application form works with JavaScript off (Playwright run with JS disabled reaches the received page against a local app).
-- [ ] `pricing.njk`'s form fields are rendered from `apply-form-contract.json`; a test fails if a field name, allowed value or cap differs between the page and the contract.
+- [ ] `apply-form-contract.test.ts` passes: the built `/pricing/` form's names, allowed values, `required` flags and `maxlength` equal the contract, and every redirect target in the contract is a built page.
 - [ ] `/apply/*` pages are `noindex` and absent from `sitemap.xml`; every nav and footer link resolves to a built page.
-- [ ] The Segment B queue rows exist and the generator's STEP 1b growth-plan call is restored.
+- [ ] The Segment B queue rows exist, the generator's STEP 1b growth-plan call is restored (its test asserts inside the prompt text), and `cron-competitive-analysis.ts` no longer routes rows to the deferred file.
+- [ ] The vision pages keep their URLs and H1s, carry the Phase 2+ banner and link to `/ai-cto/`; the `/ai-cto/` service-boundaries heading contains "Security".
 - [ ] `soleur:engineering:review:user-impact-reviewer` ran on the PR.
 
 #### Wave 2b post-merge
 
 - [ ] Playwright on the live site fills the form on `https://soleur.ai/pricing/`, sets the honeypot field, submits, and lands on `/apply/received/` (proves the Origin header, CSP `form-action` across the redirect, and the deployed form contract) without storing a row.
-- [ ] The waitlist email exists as a Buttondown draft; sending it waited for the operator's go-ahead.
+- [ ] The CLO confirmed the waitlist email fits the subscribers' consent; the email exists as a Buttondown draft in a named founder's name, releases the founder-pricing promise and offers both paths; sending it waited for the operator's go-ahead.
 - [ ] The next content-generator run after the merge opens an article PR whose topic is a Segment B queue row, and Guard 1 passes on it.
 
 ## Domain Review
@@ -661,8 +721,8 @@ Non-Product domains are carried forward from the brainstorm's Domain Assessments
 
 #### Findings
 
-- **spec-flow-analyzer:** 4 P0 gaps, all folded into Wave 2a/2b: JSON error bodies would strand a plain-form user (now 303 redirects everywhere, plus an error page); a down app leaves a dead end (answers saved to `sessionStorage`); result pages cannot show the email or product name without leaking them into URLs (generic copy); the not-a-fit opt-in had no email to send (its own small form). P1/P2 folded: no-JS form, reply time, `#waitlist` alias anchor, Security nav target, dedupe by email, `noindex`, CSP `'self'` kept. The app `/pricing` link issue is pre-existing (#14002).
-- **CPO:** sign-off withheld until the plan carried User-Brand Impact, Guard Contract, Deferrals and acceptance criteria (now written); conditions folded: price takedown before Wave 1 merges, generator off until 2b, 2a in parallel (Ruling 6), team notice always sent, reply time and Gate A line on the received page, `business-validation.md` as an unvalidated hypothesis, deferral issues filed. Hero sub-line "secures and runs": CMO and CLO review before Wave 2b (Operator Decision 2). CPO sign-off is re-requested at plan review.
+- **spec-flow-analyzer:** 4 P0 gaps, all folded into Wave 2a/2b: JSON error bodies would strand a plain-form user (now 303 redirects everywhere, plus an error page); a down app leaves a dead end (the error page now lists causes and a contact address; saving answers in `sessionStorage` was cut at plan review); result pages cannot show the email or product name without leaking them into URLs (generic copy); the not-a-fit opt-in had no email to send (now the main form's opt-in box, sent in the same POST). P1/P2 folded: no-JS form, reply time, `#waitlist` alias anchor, Security nav target, `noindex`, CSP `'self'` kept. The app `/pricing` link issue is pre-existing (#14002).
+- **CPO:** sign-off withheld until the plan carried User-Brand Impact, Guard Contract, Deferrals and acceptance criteria (now written); conditions folded: price takedown before Wave 1 merges, generator off until 2b, 2a in parallel (Ruling 6), team notice always sent, reply time and Gate A line on the received page, `business-validation.md` as an unvalidated hypothesis, deferral issues filed. Hero sub-line "secures and runs": CMO and CLO review before Wave 2b (Operator Decision 2). At plan review the CPO granted sign-off (recorded in `signoffs.md`).
 - **copywriter:** brand-guide rules that the Wave 1 rewrite must change (positioning reason, hero tone, hedge ban, agent counts, "Stop hiring. Start delegating.", beachhead table, plugin exception, "agentic software factory" exception); copy tensions resolved as Operator Decisions 1-3; the banned-phrase set feeds Guard 1; the commercial model wording is in the Wave 2b pricing entry.
 - **conversion-optimizer:** field order and required/optional split, `product_url` instead of `url` (honeypot clash), "I don't know" hosting option, CTA hierarchy, waitlist moved below How it works, Plausible event names, and no wizard in Wave 2b (#14003).
 
@@ -670,7 +730,7 @@ Non-Product domains are carried forward from the brainstorm's Domain Assessments
 
 - Wave 0: unit test on the prompt string (no old fallback; stop path present; eight pins intact).
 - Price takedown: drift-guard suites against a fresh `npm run docs:build`; a grep of `_site/` for `$49|$149|$499` returns nothing on the price pages.
-- Wave 2a, `api-apply-route.test.ts`: valid application → 303 received and one insert; regulated "yes" → 303 not-a-fit, no insert, no Sentry/log call with the email; each invalid field → 303 error `r=invalid`; over-length free text → `r=invalid`; wrong Origin → `r=invalid` or `rejectCsrf` redirect; 6th request in the window → `r=rate`; honeypot filled → 303 received, no insert; insert throws → 303 `r=unavailable` and a Sentry event with the error code only; opt-in ticked → Buttondown called with email and tag only; `intent=regulated-waitlist` → Buttondown with `regulated-waitlist`, 303 check-inbox; notice failure → still 303 received.
-- Wave 2a, `migration-200-beta-applications.test.ts`: RLS denies anon and authenticated for all four verbs; service role inserts; duplicate lower-cased email keeps one row.
+- Wave 2a, `api-apply-route.test.ts`: valid application → 303 received, one insert, one ops notice; regulated "yes" → 303 not-a-fit, no insert, no Sentry/log call with the email; regulated "yes" with the opt-in ticked → Buttondown with `regulated-waitlist` only; each invalid field → 303 error; over-length free text → 303 error; missing, `null` or foreign Origin → 303 error, `warnSilentFallback` with the reason only, `rejectCsrf` not called; 6th request in the window → 303 error; honeypot filled (with every other field invalid) → 303 received, no insert; insert throws → 303 error and a Sentry event with the error code only; opt-in ticked → Buttondown called with email and `beta-applicant`, no `ip_address`; notice failure → still 303 received; oversized body, non-string field, repeated key → 303 error.
+- Wave 2a, `migration-200-beta-applications.test.ts`: static SQL checks only (RLS enabled, no policy for anon or authenticated, `REVOKE ALL`, a lawful-basis annotation per column). Behaviour is the dev-project probe.
 - Wave 2b, Guard 1: every mutation-matrix and harness row above.
-- Wave 2b, browser: Playwright with JS on and off, against the local build and a local app, through apply → received, apply (regulated) → not-a-fit, and the error page; screenshot gate on `/`, `/pricing/`, `/apply/received/`. Against production, only the honeypot path.
+- Wave 2b, browser: Playwright with JS on and off, against the local build and a local app, through apply → received, apply (regulated) → not-a-fit, and the error page (JS off, "Something else" with no text); screenshot gate on `/`, `/pricing/`, `/apply/received/`. Against production, only the honeypot path.
