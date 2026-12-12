@@ -148,23 +148,23 @@ variables {
 }
 
 # ── F1: the role map ─────────────────────────────────────────────────────────────────────────────────────────────
-run "holder_is_bastion" {
+run "default_holder_is_web_1" {
   command = plan
   plan_options {
     target = [cloudflare_zero_trust_tunnel_cloudflared_config.web]
   }
-  # J-b2 (#12867): local.jump_holder is bastion; J-c drains it back to web-1.
+  # J-c (#12867): drains local.jump_holder back to web-1 (the one web-1 literal of this file).
   assert {
-    condition     = local.jump_holder == "bastion"
-    error_message = "J-b2 holds the value: local.jump_holder is bastion."
+    condition     = local.jump_holder == "web-1"
+    error_message = "J-c drains the value back: local.jump_holder is web-1."
   }
   assert {
-    condition     = local.jump_holder_private_ip == local.bastion_private_ip
-    error_message = "The bastion holder resolves to local.bastion_private_ip (10.0.1.70)."
+    condition     = local.jump_holder_private_ip == var.web_hosts[local.jump_holder].private_ip
+    error_message = "The web-1 holder resolves to web-1's private address."
   }
   assert {
-    condition     = one([for r in cloudflare_zero_trust_tunnel_cloudflared_config.web.config[0].ingress_rule : r.service if startswith(coalesce(r.hostname, "-"), "ssh.")]) == "ssh://${local.bastion_private_ip}:22"
-    error_message = "The ssh. ingress renders ssh://<bastion private ip>:22 (10.0.1.70)."
+    condition     = one([for r in cloudflare_zero_trust_tunnel_cloudflared_config.web.config[0].ingress_rule : r.service if startswith(coalesce(r.hostname, "-"), "ssh.")]) == "ssh://${var.web_hosts[local.jump_holder].private_ip}:22"
+    error_message = "The ssh. ingress renders ssh://<web-1 private ip>:22."
   }
   assert {
     condition     = local.jump_role_private_ips["bastion"] == "10.0.1.70" && local.jump_role_private_ips["bastion"] == local.bastion_private_ip
