@@ -260,6 +260,9 @@ _plugin-vendored/**
 !_plugin-vendored/**/*.yaml
 !_plugin-vendored/**/*.sh
 !_plugin-vendored/**/*.txt
+# Exact-path bang for the zero-dep Node ESM provider-pack hydrator (#14052, ADR-346).
+# Never widen to `!**/*.mjs` (dockerfile-kb-semantic-weights.test.ts + cron-write-execute-census.test.ts).
+!_plugin-vendored/scripts/sync-providers.mjs
 # The workflows also `rm -f` this file after vendoring; last-match-wins makes
 # this line the in-context backstop (the **/*.json bang above would match it).
 _plugin-vendored/.mcp.json

@@ -414,3 +414,37 @@ vercel/next.js (docs: eslint.config.mjs example)
     the two documented configs combined). All other text in the skill is
     Soleur's own; upstream skills and docs are linked, not copied. Full
     licence text: skills/nextjs-react/references/nextjs-license.txt.
+
+--------------------------------------------------------------------------------
+
+cloudflare/skills (external hydrated provider pack — not committed in git)
+  License: Apache-2.0
+  URL: https://github.com/cloudflare/skills
+  Pinned in: plugins/soleur/providers.lock.json (id: cloudflare)
+  Description: Upstream Apache-2.0 Cloudflare platform skills (25 markdown skills)
+    hydrated on demand on CLI harnesses and baked read-only at image-build time
+    for hosted Concierge via plugins/soleur/scripts/sync-providers.mjs.
+  Modifications: Executable scripts excluded; upstream feedback-filing sections
+    (`## Skill feedback`, `## Cloudflare product feedback`,
+    `references/skill-feedback.md`) stripped with prominent Apache-2.0 §4(b)
+    modification notices on every modified file; upstream `LICENSE` preserved
+    verbatim inside each hydrated pack. Independent of and not endorsed by
+    Cloudflare, Inc.
+  Full licence text: licenses/Apache-2.0.txt
+
+--------------------------------------------------------------------------------
+
+aws/agent-toolkit-for-aws (external hydrated provider pack — not committed in git)
+  License: Apache-2.0
+  Copyright: Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+  URL: https://github.com/aws/agent-toolkit-for-aws
+  Pinned in: plugins/soleur/providers.lock.json (id: aws-core)
+  Description: Upstream Apache-2.0 AWS Core skills (`plugins/aws-core/skills/**`,
+    29 markdown skills) hydrated on demand on CLI harnesses and baked read-only
+    at image-build time for hosted Concierge via
+    plugins/soleur/scripts/sync-providers.mjs.
+  Modifications: Markdown-only allowlist (excludes non-`.md` hooks, scripts,
+    `aws-startup-advisor`, and non-core plugins); upstream `LICENSE` and
+    `NOTICE` preserved verbatim inside each hydrated pack. Independent of and
+    not endorsed by Amazon Web Services, Inc.
+  Full licence text: licenses/Apache-2.0.txt

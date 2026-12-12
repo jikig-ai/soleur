@@ -3,6 +3,8 @@ import type {
   PreToolUseHookInput,
 } from "@anthropic-ai/claude-agent-sdk";
 import { isPathInWorkspace } from "./sandbox";
+import { isReadOnlyProviderPath } from "./provider-path";
+import { getProvidersPath } from "./plugin-path";
 import { containsSensitiveEnvAccess } from "./bash-sandbox";
 import { isFileTool, pathFieldsEscape } from "./tool-path-checker";
 import { patternEscapesWorkspace } from "./tool-pattern-checker";
@@ -29,7 +31,13 @@ export function createSandboxHook(workspacePath: string): HookCallback {
       // Empty path is allowed through -- Glob/Grep default to CWD (workspacePath),
       // and Read/Write/Edit require file_path so the SDK rejects empty values. EVERY present
       // location field is checked, not just the first truthy one (#10455).
-      const pathEscapes = pathFieldsEscape(toolInput ?? {}, (p) => isPathInWorkspace(p, workspacePath));
+      const providersPath = getProvidersPath();
+      const pathEscapes = pathFieldsEscape(
+        toolInput ?? {},
+        (p) =>
+          isPathInWorkspace(p, workspacePath) ||
+          isReadOnlyProviderPath(toolName, p, providersPath),
+      );
       const patternEscapes = !pathEscapes && patternEscapesWorkspace(toolName, toolInput ?? {});
       if (pathEscapes || patternEscapes) {
         // A distinct reason: an absolute Glob pattern is an attempt to ENUMERATE a directory (the egress

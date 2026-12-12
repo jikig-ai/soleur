@@ -1157,5 +1157,51 @@ jobs:
           echo "skill-security-scan: $scanned verdict(s) produced from $requested queued path(s)."
           exit $fail
 
+  provider-skills-lockfile-guard:
+    name: Provider Skills Lockfile & Scan Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect provider lockfile or hydrator changes
+        id: detect
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          CHANGED="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}" -- \
+            plugins/soleur/providers.lock.json \
+            plugins/soleur/scripts/sync-providers.mjs || true)"
+          if [ -n "$CHANGED" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node.js
+        if: steps.detect.outputs.changed == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Verify pinned provider packs and run security scan
+        if: steps.detect.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          rc=0
+          node plugins/soleur/scripts/sync-providers.mjs verify --scan --jobs 8 || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::provider-skills-lockfile-guard failed (rc=$rc)"
+            exit "$rc"
+          fi
+
   # constraint-gates + auto-close-scan are member steps of `quality-advisory`
   # above (#12089 consolidation).

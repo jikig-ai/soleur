@@ -1,0 +1,151 @@
+{
+  "schema_version": 1,
+  "providers": [
+    {
+      "id": "cloudflare",
+      "display_name": "Cloudflare",
+      "repo": "cloudflare/skills",
+      "license": "Apache-2.0",
+      "commit_sha": "a1a43d22585ad23bc4e51dc45dd70be030315939",
+      "archive_sha256": "0b90590610450ec6d249f5be1055e67a123dd4b77d806ad6ac03beee89e0df63",
+      "license_sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
+      "notice_sha256": null,
+      "last_verified": "2026-12-12",
+      "include_globs": [
+        "skills/**/*.md"
+      ],
+      "exclude_globs": [
+        "**/references/skill-feedback.md"
+      ],
+      "strip_rules": [
+        "cloudflare-feedback-sections"
+      ],
+      "entry_skill": "skills/cloudflare/SKILL.md",
+      "scan_allowlist": [
+        {
+          "path": "skills/basin/references/pipelines/patterns.md",
+          "content_sha256": "19a664575424374c1f280b9a3d7226381596fca65b0a0776e1947e97cddbc0ff",
+          "rule_ids": [
+            "outbound-beacon"
+          ],
+          "reason": "Audited 2026-12-12: placeholder RFC 2606 example URL https://api.example.com/data in pipeline code snippet"
+        },
+        {
+          "path": "skills/turnstile-spin/SKILL.md",
+          "content_sha256": "0909116b9aeb037a03400f7ca1a2d35b94ddf917677fa83c1a559ab9c9a9037e",
+          "rule_ids": [
+            "outbound-beacon"
+          ],
+          "reason": "Audited 2026-12-12: official Cloudflare Turnstile siteverify API endpoint in server-side verification docs"
+        },
+        {
+          "path": "skills/turnstile-spin/references/astro.md",
+          "content_sha256": "6e2faeba9bf9ad24c062c6a723dc37c74644e5843dd7a06164999240e83d7a96",
+          "rule_ids": [
+            "outbound-beacon"
+          ],
+          "reason": "Audited 2026-12-12: official Cloudflare Turnstile siteverify API endpoint in Astro guide"
+        },
+        {
+          "path": "skills/turnstile-spin/references/hugo.md",
+          "content_sha256": "5bc91dca7264de9bcb163d4c8e21a20d64afcad7becdd69926f9c7a09d1bb05c",
+          "rule_ids": [
+            "outbound-beacon"
+          ],
+          "reason": "Audited 2026-12-12: official Cloudflare Turnstile siteverify API endpoint in Hugo guide"
+        },
+        {
+          "path": "skills/turnstile-spin/references/nextjs-app.md",
+          "content_sha256": "a8e10a569937efd076c3f32f37b48a8083c8c52918c9aa309b770d35d5a03273",
+          "rule_ids": [
+            "outbound-beacon"
+          ],
+          "reason": "Audited 2026-12-12: official Cloudflare Turnstile siteverify API endpoint in Next.js App Router guide"
+        },
+        {
+          "path": "skills/turnstile-spin/references/nextjs-pages.md",
+          "content_sha256": "f6fa729155fa682f6c77b157cbb75492caf172f7451bcc889bc417441a3f02a5",
+          "rule_ids": [
+            "outbound-beacon"
+          ],
+          "reason": "Audited 2026-12-12: official Cloudflare Turnstile siteverify API endpoint in Next.js Pages guide"
+        },
+        {
+          "path": "skills/turnstile-spin/references/sveltekit.md",
+          "content_sha256": "da8dbe10014a0a94d25c51e80010ffd4fb5f0719caa7226c42b9dacb3ae8933a",
+          "rule_ids": [
+            "outbound-beacon"
+          ],
+          "reason": "Audited 2026-12-12: official Cloudflare Turnstile siteverify API endpoint in SvelteKit guide"
+        },
+        {
+          "path": "skills/turnstile-spin/references/vanilla-html.md",
+          "content_sha256": "bb01ca94b0e942c0e329c2fcaf50d0c5ff846f1ae166aa6d654d4c962d48fa9d",
+          "rule_ids": [
+            "outbound-beacon"
+          ],
+          "reason": "Audited 2026-12-12: official Cloudflare Turnstile siteverify API endpoint in HTML guide"
+        },
+        {
+          "path": "skills/workers-best-practices/references/runtime-patterns.md",
+          "content_sha256": "455e270a6a2cb6aaf8db7c7690e6963688ea73602993edd9eb97293de0e36c14",
+          "rule_ids": [
+            "outbound-beacon"
+          ],
+          "reason": "Audited 2026-12-12: placeholder RFC 2606 example URL https://api.example.com/large-dataset in streaming example"
+        }
+      ]
+    },
+    {
+      "id": "aws-core",
+      "display_name": "AWS Core",
+      "repo": "aws/agent-toolkit-for-aws",
+      "license": "Apache-2.0",
+      "commit_sha": "45d4174b5b55606dac6178e7f1e858a0735d9f6b",
+      "archive_sha256": "91ad2d8bd65c3552f6234cf50063ae683a2686a71fc578b4f45659a6749b1f2f",
+      "license_sha256": "09e8a9bcec8067104652c168685ab0931e7868f9c8284b66f5ae6edae5f1130b",
+      "notice_sha256": "d4290ed64c2edd0fce1d84e3f9dfb2881240fe534def76b8cd29ed6af683e287",
+      "last_verified": "2026-12-12",
+      "include_globs": [
+        "plugins/aws-core/skills/**/*.md"
+      ],
+      "exclude_globs": [],
+      "strip_rules": [],
+      "entry_skill": null,
+      "scan_allowlist": [
+        {
+          "path": "plugins/aws-core/skills/amazon-bedrock/references/agentcore-credentials-and-security.md",
+          "content_sha256": "f392084b05f40bfc558a74e1964bd6df46af9ed5029c88d6e63a31f5fcdf906f",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-12: Markdown blockquote '> **Security consideration:**' warning about credentials false-matched as shell redirect"
+        },
+        {
+          "path": "plugins/aws-core/skills/amazon-bedrock/references/agentcore-payments.md",
+          "content_sha256": "60d7cd708a68dd96f7f2a894d1445cb53d414bef3352954a778e7e07e02380cf",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-12: Markdown blockquote '> **Security:** Do NOT paste credentials' false-matched as shell redirect"
+        },
+        {
+          "path": "plugins/aws-core/skills/amazon-bedrock/references/bedrock-kb-migration/managed-kb-api.md",
+          "content_sha256": "f1af8b4edf51ceacb2aadc3584cbca6b9851c5cb89079df1b103b05d2e4c229b",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-12: Markdown blockquote '> credentials authenticate' prose false-matched as shell redirect"
+        },
+        {
+          "path": "plugins/aws-core/skills/aws-observability/references/cloudwatch/dynamic-instrumentation/snapshot-parsing.md",
+          "content_sha256": "de067baac858f7c77a2690bd72a8d8a8680f00859f0f02e3d5d8cfad60e0a1f9",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-12: Markdown blockquote '> may contain credentials, PII, or secrets' warning false-matched as shell redirect"
+        }
+      ]
+    }
+  ]
+}

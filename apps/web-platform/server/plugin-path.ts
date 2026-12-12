@@ -17,6 +17,31 @@
 import path from "node:path";
 
 export const SOLEUR_PLUGIN_PATH_DEFAULT = "/app/shared/plugins/soleur";
+export const SOLEUR_PROVIDERS_PATH_DEFAULT = "/usr/local/share/soleur/providers";
+const PROVIDERS_ALLOWED_PREFIXES = ["/usr/local/share/soleur/"] as const;
+
+export function getProvidersPath(): string {
+  const override = process.env.SOLEUR_PROVIDERS_PATH;
+  if (!override) return SOLEUR_PROVIDERS_PATH_DEFAULT;
+  if (isPluginPathTestEnv()) {
+    return override;
+  }
+  const resolved = path.resolve(override);
+  if (
+    path.isAbsolute(override) &&
+    PROVIDERS_ALLOWED_PREFIXES.some((prefix) => resolved.startsWith(prefix))
+  ) {
+    return resolved;
+  }
+  // eslint-disable-next-line no-console -- import-time fallback warning;
+  // pino logger isn't bootstrapped this early in some call sites.
+  console.warn(
+    `[plugin-path] Rejecting SOLEUR_PROVIDERS_PATH=${JSON.stringify(override)} ` +
+      `(must resolve under one of: ${PROVIDERS_ALLOWED_PREFIXES.join(", ")}). ` +
+      `Falling back to default ${SOLEUR_PROVIDERS_PATH_DEFAULT}.`,
+  );
+  return SOLEUR_PROVIDERS_PATH_DEFAULT;
+}
 
 /**
  * Canonical test-env bypass predicate for the plugin-path guard family —

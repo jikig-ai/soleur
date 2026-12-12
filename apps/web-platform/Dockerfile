@@ -245,6 +245,20 @@ COPY scripts/bake-kb-semantic-weights.mjs /tmp/kb-bake/scripts/bake-kb-semantic-
 COPY lib/kb-semantic/embedder.mjs lib/kb-semantic/paths.mjs lib/kb-semantic/NOTICE /tmp/kb-bake/lib/kb-semantic/
 RUN node /tmp/kb-bake/scripts/bake-kb-semantic-weights.mjs /usr/local/share/soleur/models && rm -rf /tmp/kb-bake
 
+# Multi-provider external skill packs (#14052, ADR-346): hydrate SHA256-verified,
+# markdown-only, feedback-stripped upstream provider packs at image-build time
+# and bake read-only (0555/0444, root-owned) under /usr/local/share/soleur/providers/
+# (inside agent-outer-wrap's /usr ro-bind; zero runtime egress). Kept ABOVE
+# WORKDIR /app and ARG BUILD_VERSION/BUILD_SHA per CACHE-ORDERING INVARIANT so
+# this layer stays cached across releases unless providers.lock.json changes.
+COPY _plugin-vendored/providers.lock.json /tmp/providers-bake/providers.lock.json
+COPY _plugin-vendored/scripts/sync-providers.mjs /tmp/providers-bake/sync-providers.mjs
+RUN node /tmp/providers-bake/sync-providers.mjs hydrate \
+      --dest /usr/local/share/soleur/providers \
+      --lock /tmp/providers-bake/providers.lock.json \
+    && chmod -R a+rX,a-w /usr/local/share/soleur/providers \
+    && rm -rf /tmp/providers-bake
+
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000

@@ -13,6 +13,7 @@ Out-of-scope:
 - Code dependencies installed via package managers (`npm`, `bun`, `cargo`). Those are pinned via lockfiles and audited via `npm audit` / `bun audit`.
 - Service-vendor data flows (Hetzner, Supabase, Stripe, Cloudflare, Resend, Doppler) — those are governed by signed DPAs in `compliance-posture.md` §Vendor DPA Status.
 - Content the team writes from scratch and credits as inspired-by.
+- Out-of-git hydrated third-party provider skill packs pinned in `plugins/soleur/providers.lock.json` (zero upstream bytes committed to git; governed by `ADR-346-multi-provider-external-skill-packs.md`, hydrated via `plugins/soleur/scripts/sync-providers.mjs`, and synced weekly via human-reviewed PRs in `.github/workflows/scheduled-provider-skills-sync.yml`).
 
 ## 2. NOTICE Schema
 

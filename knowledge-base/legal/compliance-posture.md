@@ -189,6 +189,17 @@ The `gdpr-gate` skill incorporates upstream-vendored detection rules under permi
 
 NOTICEs-of-record: `plugins/soleur/skills/gdpr-gate/NOTICE` and `plugins/soleur/skills/legal-generate/NOTICE` (YAML frontmatter is the canonical machine-readable form). Drift-detection cron: `apps/web-platform/server/inngest/functions/cron-content-vendor-drift.ts` (an Inngest function since the TR9 Phase-2 migration; the workflow it replaced, `.github/workflows/scheduled-content-vendor-drift.yml`, no longer exists -- the Sentry monitor slug keeps the old name). Operator runbook: `knowledge-base/engineering/operations/runbooks/vendor-pin-drift-resolution.md`.
 
+### External Hydrated Provider Skill Packs (Out-of-Git Lockfile Tier)
+
+Source: `plugins/soleur/providers.lock.json` and `knowledge-base/engineering/architecture/decisions/ADR-346-multi-provider-external-skill-packs.md`.
+
+External third-party cloud provider skill packs are **not** committed to this repository; they are pinned by 40-char commit SHA, tarball SHA-256, `LICENSE` SHA-256, and nullable `NOTICE` SHA-256 in `plugins/soleur/providers.lock.json`, hydrated read-only as markdown-only documentation (executables and upstream feedback-filing directives deterministically stripped with Apache-2.0 §4(b) modification notices), scanned by `skill-security-scan`, and updated weekly via human-reviewed PRs (`.github/workflows/scheduled-provider-skills-sync.yml`, no auto-merge). Upstream `LICENSE` and `NOTICE` are preserved verbatim under their original permissive licenses (BUSL-1.1 carve-out in `plugins/soleur/LICENSE`).
+
+| Provider ID | Upstream | License | Pinned Commit | Scope | Last Verified | Status |
+|---|---|---|---|---|---|---|
+| `cloudflare` | github.com/cloudflare/skills | Apache-2.0 | `a1a43d2` | 25 markdown skills (`skills/**/*.md`, feedback stripped) | 2026-12-12 | active |
+| `aws-core` | github.com/aws/agent-toolkit-for-aws | Apache-2.0 | `45d4174` | 29 markdown skills (`plugins/aws-core/skills/**/*.md`, verbatim `NOTICE`) | 2026-12-12 | active |
+
 ## Active Compliance Items
 
 <!--
