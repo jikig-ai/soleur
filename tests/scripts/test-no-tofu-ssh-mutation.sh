@@ -56,6 +56,8 @@
 #   G2-D7-6c override (`-o Port=2222`) planted in a `G2_DIAL_TESTS`-only file  RED (T4 DIAL/OVR independence)
 #   G2-D7-6d stale zero-hit entry in `G2_OVR_TESTS`                            RED (stale allowlist)
 #   G2-D7-6e stale zero-hit entry in `OVERRIDE_EXEMPT`                         RED (stale exemption)
+#   G2-TSV-* TSV allow-list loader fail-closed rows (missing file, extra tab,  RED once per row
+#            trailing tab, unknown arm, unsafe pathspec wildcard, empty arm)
 #   G2-S3-*  bundled flags (-NL, -fNL, -nW, -nJ, -no), attached -Jjump,        RED once per pattern
 #            quoted -W "10.0.1.11:22", -W web-2:22, -o LocalForward, $PORT
 #   G2-S7-1  Terraform `.tf.json` `"bastion_host":`                            RED (tf bastion census)
@@ -372,6 +374,20 @@ printf 'ovr\tapps/web-platform/package.json\tmutation G2-D7-6d (zero hits)\n' >>
 _row_red "G2-D7-6d stale zero-hit entry in G2_OVR_TESTS" "guard 2 override test allow-list entry 'apps/web-platform/package.json' has 0 override hit(s)"
 sed -i '/^OVERRIDE_EXEMPT=(/a \  "apps/web-platform/package.json|mutation G2-D7-6e (zero hits)"' "$GUARD"
 _row_red "G2-D7-6e stale zero-hit entry in OVERRIDE_EXEMPT" "guard 2 override exemption 'apps/web-platform/package.json' has 0 override hit(s)"
+
+# TD-TSV-2 & SEC-ESC-01: TSV allow-list loader fail-closed mutation rows
+rm -f "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
+_row_red "G2-TSV-1 missing allowlist TSV" "guard 2 test allow-list file 'tests/scripts/test-no-tofu-ssh-allowlist.tsv' is missing or unreadable."
+printf 'dial\t\tapps/web-platform/package.json\tconsecutive tabs\n' >> "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
+_row_red "G2-TSV-2a consecutive-tab row in allowlist TSV" "expected exactly 3 tab-separated fields"
+printf 'dial\tapps/web-platform/package.json\ttrailing tab\t\n' >> "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
+_row_red "G2-TSV-2b trailing-tab row in allowlist TSV" "expected exactly 3 tab-separated fields"
+printf 'bogus\tapps/web-platform/package.json\tunknown arm\n' >> "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
+_row_red "G2-TSV-3 unknown arm in allowlist TSV" "unknown arm 'bogus'"
+printf 'dial\tscripts/*.sh\twildcard path\n' >> "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
+_row_red "G2-TSV-4 wildcard pathspec in allowlist TSV" "unsafe path 'scripts/*.sh'"
+sed -i '/^ovr\t/d' "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
+_row_red "G2-TSV-5 empty ovr arm in allowlist TSV" "has 0 ovr entries."
 
 # SEC-03 & SEC-07: bundled short flags, attached -J, quoted/fleet -W, -o LocalForward, $PORT, .tf.json bastion_host
 _plant scripts/zz-g2-s3-1.sh "ssh -""NL 127.0.0.1:2232:10.0.1.11:22 jump"

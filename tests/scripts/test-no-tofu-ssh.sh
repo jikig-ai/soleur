@@ -195,37 +195,51 @@ OVERRIDE_EXEMPT=(
 # Every entry must exist on disk AND produce >=1 hit on its own arm; a stale zero-hit entry is RED.
 G2_ALLOWLIST_REL="tests/scripts/test-no-tofu-ssh-allowlist.tsv"
 G2_ALLOWLIST_FILE="$ROOT/$G2_ALLOWLIST_REL"
-G2_DIAL_TESTS=()
-G2_OVR_TESTS=()
-if [[ ! -r "$G2_ALLOWLIST_FILE" ]]; then
+G2_DIAL_PATHS=()
+G2_OVR_PATHS=()
+if [[ ! -f "$G2_ALLOWLIST_FILE" || ! -r "$G2_ALLOWLIST_FILE" ]]; then
   _red "guard 2 test allow-list file '$G2_ALLOWLIST_REL' is missing or unreadable."
 else
   _g2_lineno=0
   while IFS= read -r _g2_line || [[ -n "$_g2_line" ]]; do
     _g2_lineno=$((_g2_lineno + 1))
     [[ -z "$_g2_line" || "$_g2_line" == \#* ]] && continue
-    IFS=$'\t' read -r _g2_arm _g2_path _g2_reason _g2_extra <<<"$_g2_line"
-    if [[ -z "$_g2_arm" || -z "$_g2_path" || -z "$_g2_reason" || -n "$_g2_extra" ]]; then
-      _red "guard 2 test allow-list ${G2_ALLOWLIST_REL}:${_g2_lineno}: expected 3 tab-separated fields (arm, path, reason)."
+    # Count literal tabs without IFS whitespace splitting so leading/trailing/consecutive tabs are rejected.
+    _g2_tabs="${_g2_line//[^$'\t']/}"
+    if (( ${#_g2_tabs} != 2 )); then
+      _red "guard 2 test allow-list ${G2_ALLOWLIST_REL}:${_g2_lineno}: expected exactly 3 tab-separated fields (arm, path, reason)."
       continue
     fi
+    _g2_arm="${_g2_line%%$'\t'*}"
+    _g2_rest="${_g2_line#*$'\t'}"
+    _g2_path="${_g2_rest%%$'\t'*}"
+    _g2_reason="${_g2_rest#*$'\t'}"
+    if [[ -z "$_g2_arm" || -z "$_g2_path" || -z "$_g2_reason" ]]; then
+      _red "guard 2 test allow-list ${G2_ALLOWLIST_REL}:${_g2_lineno}: empty arm, path, or reason field."
+      continue
+    fi
+    case "$_g2_path" in
+      /*|*..*|*\|*|*:*|*\**|*\?*|*\[*|*\]*|*[[:space:]]*)
+        _red "guard 2 test allow-list ${G2_ALLOWLIST_REL}:${_g2_lineno}: unsafe path '$_g2_path' (must be a literal repo-relative path)."
+        continue ;;
+    esac
     case "$_g2_arm" in
-      dial) G2_DIAL_TESTS+=("${_g2_path}|${_g2_reason}") ;;
-      ovr)  G2_OVR_TESTS+=("${_g2_path}|${_g2_reason}") ;;
+      dial) G2_DIAL_PATHS+=("$_g2_path") ;;
+      ovr)  G2_OVR_PATHS+=("$_g2_path") ;;
       *)    _red "guard 2 test allow-list ${G2_ALLOWLIST_REL}:${_g2_lineno}: unknown arm '$_g2_arm' (expected dial or ovr)." ;;
     esac
   done <"$G2_ALLOWLIST_FILE"
-  (( ${#G2_DIAL_TESTS[@]} > 0 )) || _red "guard 2 test allow-list ${G2_ALLOWLIST_REL} has 0 dial entries."
-  (( ${#G2_OVR_TESTS[@]} > 0 )) || _red "guard 2 test allow-list ${G2_ALLOWLIST_REL} has 0 ovr entries."
+  (( ${#G2_DIAL_PATHS[@]} > 0 )) || _red "guard 2 test allow-list ${G2_ALLOWLIST_REL} has 0 dial entries."
+  (( ${#G2_OVR_PATHS[@]} > 0 )) || _red "guard 2 test allow-list ${G2_ALLOWLIST_REL} has 0 ovr entries."
 fi
 
 BASE_PATHSPEC=(-- . ':(exclude)knowledge-base/**' ':(exclude)*.md')
-for _x in "${DIAL_EXEMPT[@]}"; do BASE_PATHSPEC+=(":(exclude)$_x"); done
+for _x in "${DIAL_EXEMPT[@]}"; do BASE_PATHSPEC+=(":(exclude,literal)$_x"); done
 DIAL_PATHSPEC=("${BASE_PATHSPEC[@]}")
-for _x in "${G2_DIAL_TESTS[@]}"; do DIAL_PATHSPEC+=(":(exclude)${_x%%|*}"); done
+for _x in "${G2_DIAL_PATHS[@]}"; do DIAL_PATHSPEC+=(":(exclude,literal)$_x"); done
 OVR_PATHSPEC=("${BASE_PATHSPEC[@]}")
-for _x in "${OVERRIDE_EXEMPT[@]}"; do OVR_PATHSPEC+=(":(exclude)${_x%%|*}"); done
-for _x in "${G2_OVR_TESTS[@]}"; do OVR_PATHSPEC+=(":(exclude)${_x%%|*}"); done
+for _x in "${OVERRIDE_EXEMPT[@]}"; do OVR_PATHSPEC+=(":(exclude,literal)${_x%%|*}"); done
+for _x in "${G2_OVR_PATHS[@]}"; do OVR_PATHSPEC+=(":(exclude,literal)$_x"); done
 
 # Patterns, split so pattern definitions never match themselves.
 # OpenSSH getopt accepts bundled boolean short flags before option-taking flags (-NL, -fNL, -nW, -nJ, -no, -np, -nl).
@@ -259,26 +273,37 @@ P_TF_BASTION="(^|[^A-Za-z0-9_])(bastion_""host[[:space:]]*=|\"bastion_""host\"[[
 P_ROLE="(^|[^A-Za-z0-9_])(ju""mp[[:space:]]*=|\"ju""mp\"[[:space:]]*:)[[:space:]]*(true|false)"
 P_HJUMP="(^|[^A-Za-z0-9_])h\\.ju""mp([^A-Za-z0-9_]|\$)"
 
-G2_DIAL_PATHS=()
-for _x in "${G2_DIAL_TESTS[@]}"; do G2_DIAL_PATHS+=("${_x%%|*}"); done
 G2_OVR_EXEMPT_PATHS=()
 for _x in "${OVERRIDE_EXEMPT[@]}"; do G2_OVR_EXEMPT_PATHS+=("${_x%%|*}"); done
-G2_OVR_PATHS=()
-for _x in "${G2_OVR_TESTS[@]}"; do G2_OVR_PATHS+=("${_x%%|*}"); done
 G2_OVR_ALL_PATHS=("${G2_OVR_EXEMPT_PATHS[@]}" "${G2_OVR_PATHS[@]}")
+G2_DIAL_LIT=()
+for _x in "${G2_DIAL_PATHS[@]}"; do G2_DIAL_LIT+=(":(literal)$_x"); done
+G2_OVR_ALL_LIT=()
+for _x in "${G2_OVR_ALL_PATHS[@]}"; do G2_OVR_ALL_LIT+=(":(literal)$_x"); done
 
 (git -C "$ROOT" ls-files --cached --others --exclude-standard "${DIAL_PATHSPEC[@]}" | wc -l | tr -d ' ' >"$_SCAN_TMP/g2_dial_scanned") & _PIDS+=($!)
 (_git_grep --untracked -I -i -E --no-color -o -z "${DIAL_PATTERNS_A[@]}" "${DIAL_PATHSPEC[@]}" >"$_SCAN_TMP/g2_dial_a") & _PIDS+=($!)
 (_git_grep --untracked -I -i -E -l -z -e 'W' --and -e ':' --and \( "${DIAL_PATTERNS_W[@]}" \) "${DIAL_PATHSPEC[@]}" | _grep_o_files "${DIAL_PATTERNS_W[@]}" >"$_SCAN_TMP/g2_dial_w") & _PIDS+=($!)
 (_git_grep --untracked -I -i -E -l -z \( -e 'root' -e '22' \) --and \( "${DIAL_PATTERNS_B[@]}" \) "${DIAL_PATHSPEC[@]}" | _grep_o_files "${DIAL_PATTERNS_B[@]}" >"$_SCAN_TMP/g2_dial_b") & _PIDS+=($!)
 (_git_grep --untracked -I -i -E -l -z -e 'L' --and -e ':' --and \( "${DIAL_PATTERNS_C[@]}" \) "${DIAL_PATHSPEC[@]}" | _grep_o_files "${DIAL_PATTERNS_C[@]}" >"$_SCAN_TMP/g2_dial_c") & _PIDS+=($!)
-(git -C "$ROOT" ls-files -z --cached --others --exclude-standard -- "${G2_DIAL_PATHS[@]}" >"$_SCAN_TMP/g2_dial_exist") & _PIDS+=($!)
-(_git_grep --untracked -I -i -l -z -E "${DIAL_PATTERNS[@]}" -- "${G2_DIAL_PATHS[@]}" >"$_SCAN_TMP/g2_dial_hit") & _PIDS+=($!)
+if (( ${#G2_DIAL_LIT[@]} > 0 )); then
+  (git -C "$ROOT" ls-files -z --cached --others --exclude-standard -- "${G2_DIAL_LIT[@]}" >"$_SCAN_TMP/g2_dial_exist") & _PIDS+=($!)
+  (_git_grep --untracked -I -i -l -z -E "${DIAL_PATTERNS[@]}" -- "${G2_DIAL_LIT[@]}" >"$_SCAN_TMP/g2_dial_hit") & _PIDS+=($!)
+else
+  : >"$_SCAN_TMP/g2_dial_exist"
+  : >"$_SCAN_TMP/g2_dial_hit"
+fi
 (_git_grep --untracked -I -i -n -E --no-color \( "${P_OVR_PRE[@]}" \) --and -e "$P_OVR" "${OVR_PATHSPEC[@]}" >"$_SCAN_TMP/g2_ovr_o") & _PIDS+=($!)
 (_git_grep --untracked -I -n -E --no-color -e 'J' --and -e "$P_J" "${OVR_PATHSPEC[@]}" >"$_SCAN_TMP/g2_ovr_j") & _PIDS+=($!)
-(git -C "$ROOT" ls-files -z --cached --others --exclude-standard -- "${G2_OVR_ALL_PATHS[@]}" >"$_SCAN_TMP/g2_ovr_exist") & _PIDS+=($!)
-(_git_grep --untracked -I -i -l -z -E -e "$P_OVR" -- "${G2_OVR_ALL_PATHS[@]}" >"$_SCAN_TMP/g2_ovr_hit_o") & _PIDS+=($!)
-(_git_grep --untracked -I -l -z -E -e "$P_J" -- "${G2_OVR_ALL_PATHS[@]}" >"$_SCAN_TMP/g2_ovr_hit_j") & _PIDS+=($!)
+if (( ${#G2_OVR_ALL_LIT[@]} > 0 )); then
+  (git -C "$ROOT" ls-files -z --cached --others --exclude-standard -- "${G2_OVR_ALL_LIT[@]}" >"$_SCAN_TMP/g2_ovr_exist") & _PIDS+=($!)
+  (_git_grep --untracked -I -i -l -z -E -e "$P_OVR" -- "${G2_OVR_ALL_LIT[@]}" >"$_SCAN_TMP/g2_ovr_hit_o") & _PIDS+=($!)
+  (_git_grep --untracked -I -l -z -E -e "$P_J" -- "${G2_OVR_ALL_LIT[@]}" >"$_SCAN_TMP/g2_ovr_hit_j") & _PIDS+=($!)
+else
+  : >"$_SCAN_TMP/g2_ovr_exist"
+  : >"$_SCAN_TMP/g2_ovr_hit_o"
+  : >"$_SCAN_TMP/g2_ovr_hit_j"
+fi
 (_git_grep --untracked -I -i -n -E --no-color -e "$P_TF_BASTION" -- '*.tf' '*.tftest.hcl' '*.tf.json' >"$_SCAN_TMP/g2_tf_bastion") & _PIDS+=($!)
 (git -C "$ROOT" ls-files --cached --others --exclude-standard -- '*.tf' '*.tftest.hcl' '*.tf.json' '*.test.sh' | wc -l | tr -d ' ' >"$_SCAN_TMP/g2_census_scanned") & _PIDS+=($!)
 (_git_grep --untracked -I -n -E --no-color -e "$P_ROLE" -e "$P_HJUMP" -- '*.tf' '*.tftest.hcl' '*.tf.json' '*.test.sh' >"$_SCAN_TMP/g2_role") & _PIDS+=($!)
@@ -497,9 +522,9 @@ while IFS= read -r -d '' _p; do _G2_DIAL_EXIST["$_p"]=1; done <"$_SCAN_TMP/g2_di
 while IFS= read -r -d '' _p; do _G2_DIAL_HIT["$_p"]=1; done <"$_SCAN_TMP/g2_dial_hit"
 for _p in "${G2_DIAL_PATHS[@]}"; do
   if [[ -z "${_G2_DIAL_EXIST[$_p]:-}" ]]; then
-    _red "guard 2 dial test allow-list entry '$_p' names no file in the tree: a stale exemption is a hole; delete it from G2_DIAL_TESTS in ${SELF_REL}."
+    _red "guard 2 dial test allow-list entry '$_p' names no file in the tree: a stale exemption is a hole; delete it from ${G2_ALLOWLIST_REL}."
   elif [[ -z "${_G2_DIAL_HIT[$_p]:-}" ]]; then
-    _red "guard 2 dial test allow-list entry '$_p' has 0 dial hit(s): a stale zero-hit exemption is a hole; delete it from G2_DIAL_TESTS in ${SELF_REL}."
+    _red "guard 2 dial test allow-list entry '$_p' has 0 dial hit(s): a stale zero-hit exemption is a hole; delete it from ${G2_ALLOWLIST_REL}."
   fi
 done
 
@@ -523,9 +548,9 @@ for _p in "${G2_OVR_EXEMPT_PATHS[@]}"; do
 done
 for _p in "${G2_OVR_PATHS[@]}"; do
   if [[ -z "${_G2_OVR_EXIST[$_p]:-}" ]]; then
-    _red "guard 2 override test allow-list entry '$_p' names no file in the tree: a stale exemption is a hole; delete it from G2_OVR_TESTS in ${SELF_REL}."
+    _red "guard 2 override test allow-list entry '$_p' names no file in the tree: a stale exemption is a hole; delete it from ${G2_ALLOWLIST_REL}."
   elif [[ -z "${_G2_OVR_HIT[$_p]:-}" ]]; then
-    _red "guard 2 override test allow-list entry '$_p' has 0 override hit(s): a stale zero-hit exemption is a hole; delete it from G2_OVR_TESTS in ${SELF_REL}."
+    _red "guard 2 override test allow-list entry '$_p' has 0 override hit(s): a stale zero-hit exemption is a hole; delete it from ${G2_ALLOWLIST_REL}."
   fi
 done
 
