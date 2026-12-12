@@ -21,6 +21,7 @@ vi.hoisted(() => {
 });
 
 import {
+  CONTENT_GENERATOR_PROMPT,
   cronContentGenerator,
   KILL_ESCALATION_MS,
   MAX_TURN_DURATION_MS,
@@ -111,6 +112,46 @@ describe("CONTENT_GENERATOR_PROMPT — anchor strings (regression-detection)", (
     ])("contains %s (%s)", (anchor) => {
       expect(SUT_SOURCE).toContain(anchor);
     });
+  });
+});
+
+describe("CONTENT_GENERATOR_PROMPT — STEP 1b Wave 0 queue hold (#13980)", () => {
+  // Read the exported CONTENT_GENERATOR_PROMPT value directly (eliminating
+  // raw-file comment exposure per cq-assert-anchor-not-bare-token). Capture the
+  // entire contiguous STEP 1 → STEP 1b region up to STEP 2 so no unpinned gap
+  // exists between STEP 1 and the STEP 1b entry condition. Residual: an added
+  // contradicting sentence placed outside STEP 1 / STEP 1b is caught by
+  // prompt-wide negative checks below.
+  // window-assembly: step1Region — contiguous STEP 1 through STEP 1b prompt section up to STEP 2 in CONTENT_GENERATOR_PROMPT (complete against STEP 1/1b selection and hold directives; prompt-wide negative checks below cover outside STEP 1)
+  const step1RegionMatch = CONTENT_GENERATOR_PROMPT.match(
+    /^STEP 1 —[\s\S]*?(?=\n\nSTEP 2 —)/m,
+  );
+  const step1Region = step1RegionMatch ? step1RegionMatch[0] : "";
+
+  it("extracts the contiguous STEP 1 through STEP 1b region without STEP 2 bleed", () => {
+    expect(CONTENT_GENERATOR_PROMPT.length).toBeGreaterThan(0);
+    expect(step1Region.length).toBeGreaterThan(0);
+    expect(step1Region).not.toContain("STEP 2 —");
+  });
+
+  it("prompt no longer contains the old Company-as-a-Service fallback or growth-plan invocation", () => {
+    expect(CONTENT_GENERATOR_PROMPT.length).toBeGreaterThan(0);
+    expect(CONTENT_GENERATOR_PROMPT).not.toContain(
+      "Company-as-a-Service content for solo founders",
+    );
+    expect(CONTENT_GENERATOR_PROMPT).not.toMatch(/soleur:growth[- ]plan/i);
+  });
+
+  it("exact-matches STEP 1 selection guards, the hold entry condition, and STEP 1b directives", () => {
+    const lines = step1Region.split("\n").map((l) => l.trim());
+    expect(lines).toEqual([
+      "STEP 1 — Select topic from queue:",
+      'Read knowledge-base/marketing/seo-refresh-queue.md and identify the highest-priority open item without a "generated_date" annotation (skip sections/rows marked [DONE] or Done, skip Priority 3 Monitoring and Refresh Schedule, and NEVER read knowledge-base/marketing/archive/). Priority order: Priority 1 first, then Priority 2 pillar, then Priority 2 comparison.',
+      "",
+      "If ALL open items have a generated_date or the queue carries an active hold banner:",
+      "STEP 1b — Queue hold (Ref #13980): do NOT run growth planning or invent a topic while the Segment B realignment is in progress.",
+      'Create issue "[Scheduled] Content Generator - {{RUN_DATE}}" with label "scheduled-content-generator" and milestone "Post-MVP / Later" noting that the content queue is held until Wave 2b ships, and stop.',
+    ]);
   });
 });
 

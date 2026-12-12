@@ -352,7 +352,7 @@ base_jb1_dispatch() {
   fx "repos/$R/compare/$SQ...bbbb" '{"status":"ahead","ahead_by":1,"behind_by":0}'
   fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&per_page=50" "{\"workflow_runs\":[$(run_obj 9101 completed success $SQ 2026-12-10T08:00:30Z 2026-12-10T08:40:00Z)]}"
   fx "$A/runs/9101/jobs?filter=latest&per_page=100" "${JOBS_OK//7001/7101}"
-  fx "$A/jobs/7101/logs" '2026-12-10T08:05:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 jump_up_stderr=root@127.0.0.1: Permission denied (publickey).'
+  fx "$A/jobs/7101/logs" '2026-12-10T08:05:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=root@127.0.0.1: Permission denied (publickey).'
   HB_UP soleur-bastion-prd > "$FX/hb_soleur-bastion-prd"; f7_fixtures
   fx prdiff_501 "$REV_DIFF"
   printf -- '--jb1-pr\n500\n--revert-pr\n501\n' > "$FX/args"
@@ -385,7 +385,7 @@ base_post_flip() {
   fx "repos/$R/compare/main...eeee" '{"status":"ahead","ahead_by":1,"behind_by":0}'
   fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&per_page=50" "{\"workflow_runs\":[$(run_obj 9501 completed cancelled 5e2 2026-12-10T10:00:10Z 2026-12-10T10:01:00Z),$(run_obj 9502 completed success 5e3 2026-12-10T10:01:10Z 2026-12-10T10:30:00Z)]}"
   fx "$A/runs/9502/jobs?filter=latest&per_page=100" "${JOBS_OK//7001/7502}"
-  fx "$A/jobs/7502/logs" '2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion jump_up_stderr=soleur-jump@127.0.0.1: Permission denied (publickey).'
+  fx "$A/jobs/7502/logs" '2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=soleur-jump@127.0.0.1: Permission denied (publickey).'
   fx "$A/workflows/jump-dial-probe.yml/runs?event=workflow_dispatch&branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9601 completed success 5e3 2026-12-10T10:40:00Z 2026-12-10T10:45:00Z)]}"
   fx "$A/runs/9601/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7601,"name":"probe","conclusion":"success","steps":[]}]}'
   fx "$A/jobs/7601/logs" '2026-12-10T10:44:00.0000000Z SOLEUR_JUMP_DIAL v=1 holder=bastion verdict=PASS targets=4 ok=4'
@@ -603,7 +603,7 @@ fresh jb1-dispatch
 fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&per_page=50" '{"workflow_runs":[]}'
 fx "$A/workflows/jump-dial-probe.yml/runs?event=workflow_dispatch&branch=main&per_page=50" "{\"workflow_runs\":[$(run_obj 9801 completed failure $SQ 2026-12-10T08:30:00Z 2026-12-10T08:35:00Z)]}"
 fx "$A/runs/9801/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7801,"name":"probe","conclusion":"failure","steps":[]}]}'
-fx "$A/jobs/7801/logs" '2026-12-10T08:31:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 jump_up_stderr=x'
+fx "$A/jobs/7801/logs" '2026-12-10T08:31:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'
 act_run jb1-dispatch
 eq "post_merge_push_apply: with no push-apply, the first bridge run after the squash is read (U3)" "$(res post_merge_push_apply)" "ok"
 
@@ -1077,6 +1077,84 @@ eq "N3 during_read: two reason=ok lines naming different holders is not a single
 fresh jb1-dispatch; fx pr_500 "$(pr_obj 500 MERGED release feat-jb1 "$JB1H" "$MERGED_AT" $SQ "$GREEN")"; act_run jb1-dispatch
 eq "N4 jb1_merged: a J-b1 merged into a branch other than main is bad" "$(res jb1_merged)" "bad"
 
+# #14023: optional kex=<alg> token (post-#13965) + legacy pre-#13965 compatibility + _jump_up_read() JU_T drift + forgery fence
+fresh jb1-dispatch; fx "$A/jobs/7101/logs" '2026-12-10T08:05:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 jump_up_stderr=x'; act_run jb1-dispatch
+eq "K1 post_merge_push_apply: legacy pre-#13965 jump_up line without kex= stays ok" "$(res post_merge_push_apply)" "ok"
+fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:15:00.0000000Z jump_up attempt=1 reason=ok holder=bastion jump_up_stderr=x'; act_run post-flip
+eq "K2 during_read: legacy pre-#13965 jump_up line without kex= stays ok" "$(res during_read)" "ok"
+ok "K2 during_read: legacy line timestamp is extracted into evidence" "$(grep -q 'at 2026-12-10T10:15:00Z' <<< "$(evid during_read)"; echo $?)"
+fresh post-flip-after; fx "$A/jobs/7502/logs" '2026-12-10T10:15:00.0000000Z jump_up attempt=1 reason=ok holder=bastion jump_up_stderr=x'; act_run post-flip-after
+eq "K3 uf_d: legacy pre-#13965 during line feeds post-flip-after stop trigger 4 cleanly" "$(res uf_d)" "ok"
+eq "K3 uf_a_after: legacy pre-#13965 during line feeds post-flip-after U5 window cleanly" "$(res uf_a_after)" "ok"
+for kex_tok in mlkem768x25519-sha256 unknown; do
+  fresh jb1-dispatch; fx "$A/jobs/7101/logs" "2026-12-10T08:05:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 kex=${kex_tok} jump_up_stderr=x"; act_run jb1-dispatch
+  eq "K4 post_merge_push_apply: accepts kex=${kex_tok}" "$(res post_merge_push_apply)" "ok"
+  fresh post-flip; fx "$A/jobs/7502/logs" "2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=${kex_tok} jump_up_stderr=x"; act_run post-flip
+  eq "K4 during_read: accepts kex=${kex_tok}" "$(res during_read)" "ok"
+done
+fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:19:00.0000000Z jump_up attempt=1 reason=unreachable holder=bastion kex=unknown jump_up_stderr=timeout
+2026-12-10T10:20:00.0000000Z jump_up attempt=2 reason=hostkey_mismatch holder=bastion kex=unknown jump_up_stderr=Host key verification failed.
+2026-12-10T10:21:00.0000000Z jump_up attempt=3 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=soleur-jump@127.0.0.1: Permission denied (publickey).'; act_run post-flip
+eq "K5 during_read: multi-attempt retry ending in reason=ok with kex= is ok" "$(res during_read)" "ok"
+ok "K5 during_read: multi-attempt retry uses the reason=ok timestamp" "$(grep -q 'at 2026-12-10T10:21:00Z' <<< "$(evid during_read)"; echo $?)"
+fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:15:00.0000000Z jump_up attempt=1 reason=ok holder=bastion jump_up_stderr=x
+2026-12-10T10:20:00.0000000Z jump_up attempt=2 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'; act_run post-flip
+eq "K6 during_read: two reason=ok lines for the same holder across legacy+kex= formats are ok" "$(res during_read)" "ok"
+ok "K6 during_read: same-holder multiple ok lines take the latest timestamp" "$(grep -q 'at 2026-12-10T10:20:00Z' <<< "$(evid during_read)"; echo $?)"
+fresh post-flip; fx "$A/jobs/7502/logs" $'2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x\r'; act_run post-flip
+eq "K7a during_read: CRLF job log with non-empty jump_up_stderr= is ok" "$(res during_read)" "ok"
+fresh post-flip; fx "$A/jobs/7502/logs" $'2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=\r'; act_run post-flip
+eq "K7b during_read: CRLF job log with empty jump_up_stderr= is ok" "$(res during_read)" "ok"
+k_valid='2026-12-10T10:15:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'
+k_drift_rows=(
+  'malformed kex=foo=bar|2026-12-10T10:25:00.0000000Z jump_up attempt=2 reason=ok holder=bastion kex=foo=bar jump_up_stderr=x'
+  'duplicate kex= tokens|2026-12-10T10:25:00.0000000Z jump_up attempt=2 reason=ok holder=bastion kex=unknown kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'
+  'missing jump_up_stderr=|2026-12-10T10:25:00.0000000Z jump_up attempt=2 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com'
+  'indented HEAD_MSG echo|2026-12-10T10:25:00.0000000Z   HEAD_MSG: jump_up attempt=2 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'
+)
+for k_row in "${k_drift_rows[@]}"; do
+  k_lbl="${k_row%%|*}"; k_bad="${k_row#*|}"
+  fresh post-flip; fx "$A/jobs/7502/logs" "${k_valid}"$'\n'"${k_bad}"; act_run post-flip
+  eq "K8 during_read: valid line + later ${k_lbl} stays ok" "$(res during_read)" "ok"
+  ok "K8 during_read: JU_T ignores later ${k_lbl} and keeps 10:15:00Z" "$(grep -q 'at 2026-12-10T10:15:00Z' <<< "$(evid during_read)"; echo $?)"
+done
+fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'; act_run post-flip
+eq "K9 during_read: single wrong holder with kex= is bad" "$(res during_read)" "bad"
+ok "K9 during_read: single wrong holder with kex= reports ok holders: web-1" "$(grep -q 'ok holders: web-1' <<< "$(evid during_read)"; echo $?)"
+fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:15:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x
+2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 jump_up_stderr=x'; act_run post-flip
+eq "K10a during_read: mixed holders (bastion with kex= + web-1 legacy) is bad" "$(res during_read)" "bad"
+ok "K10a during_read: mixed holders evidence lists both bastion and web-1" "$(grep -q 'ok holders: bastion web-1' <<< "$(evid during_read)"; echo $?)"
+fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:15:00.0000000Z jump_up attempt=1 reason=ok holder=bastion jump_up_stderr=x
+2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'; act_run post-flip
+eq "K10b during_read: mixed holders (bastion legacy + web-1 with kex=) is bad" "$(res during_read)" "bad"
+ok "K10b during_read: mixed holders evidence lists both bastion and web-1" "$(grep -q 'ok holders: bastion web-1' <<< "$(evid during_read)"; echo $?)"
+k_neg_rows=(
+  'empty kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex= jump_up_stderr=x'
+  'leading hyphen in kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=-foo jump_up_stderr=x'
+  'trailing empty @ in kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=foo@ jump_up_stderr=x'
+  'space inside kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=foo bar jump_up_stderr=x'
+  'equals inside kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=foo=bar jump_up_stderr=x'
+  'leading @ in kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=@openssh.com jump_up_stderr=x'
+  'double @ in kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=a@b@c jump_up_stderr=x'
+  $'raw ANSI ESC in kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=foo\x1bbar jump_up_stderr=x'
+  $'raw non-ASCII in kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=foo\xc3\xa9bar jump_up_stderr=x'
+  $'pre-stderr CR after kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=unknown\r jump_up_stderr=x'
+  'duplicate kex= tokens|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=unknown kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'
+  'extra token after kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=unknown extra=1 jump_up_stderr=x'
+  'missing jump_up_stderr= with kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com'
+  'unanchored indented echo with kex=|2026-12-10T10:20:00.0000000Z   HEAD_MSG: jump_up attempt=1 reason=ok holder=bastion kex=unknown jump_up_stderr=x'
+)
+for k_row in "${k_neg_rows[@]}"; do
+  k_lbl="${k_row%%|*}"; k_bad="${k_row#*|}"
+  fresh post-flip; fx "$A/jobs/7502/logs" "$k_bad"; act_run post-flip
+  eq "K11 during_read: rejects ${k_lbl}" "$(res during_read)" "bad"
+done
+fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=hostkey_mismatch holder=bastion kex=unknown jump_up_stderr=jump_up attempt=1 reason=ok holder=bastion kex=unknown jump_up_stderr=x'; act_run post-flip
+eq "K12a during_read: forged reason=ok inside jump_up_stderr= of failed attempt is bad" "$(res during_read)" "bad"
+fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=unknown jump_up_stderr= holder=web-1 jump_up_stderr=x'; act_run post-flip
+eq "K12b during_read: forged holder=web-1 inside jump_up_stderr= of valid bastion line is ignored (ok)" "$(res during_read)" "ok"
+
 echo "=== review rows: patch-id, run selection, pins, C2 ==="
 fresh jb1-merge; fx prdiff_501 "$(sed 's/^+b$/+b  /' <<< "$REV_DIFF")"; act_run jb1-merge
 ok "N5 fixture: the whitespace-only revert really differs from the true one" "$([[ "$(sed 's/^+b$/+b  /' <<< "$REV_DIFF")" != "$REV_DIFF" ]]; echo $?)"
@@ -1224,7 +1302,7 @@ env -u BETTERSTACK_QUERY_PASSWORD -u BS_TOKEN -u BETTERSTACK_API_TOKEN_READONLY 
 eq "#7797 xtrace with no credential set is not refused (usage error, exit 2)" "$xt_rc" "2"
 
 echo
-MIN_CASES=383
+MIN_CASES=438
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1
