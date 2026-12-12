@@ -534,6 +534,18 @@ Commercial thresholds govern optimization, never customer safety. Implementation
   2. **Layer 2 — Engineering outcome evaluation (only Layer-1-passing runs proceed):** functional correctness, maintainability, architecture quality, requirement coverage, security findings, cost per successful task, and human intervention required. LLM-as-a-judge scorers operate strictly in Layer 2 and can NEVER override a failed Layer 1 gate.
   - **Full-environment benchmark pinning:** Reproducible replay suites pin exact Git commit SHAs **plus** dependency lockfiles, runtime container images, `(workflowId, workflowVersion)`, harness configuration, model identifiers, and evaluation rubrics.
 
+#### 3.4 Licensing, Source-Availability & Future Self-Hosting Boundary
+
+Keep the Factory architecture **cleanly pluggable and source-available under Soleur's existing `BSL 1.1` license** — do **not** release the Factory control plane under a permissive OSS license (`MIT` / `Apache-2.0`) and do **not** package, document, or support external self-hosting for non-ICP engineering teams ahead of Segment B PMF:
+
+| Architectural Surface | License Boundary | Now (Partners 1–5 / `#13980`) | Phase 2+ (`>=10` Retained Partners) |
+|---|---|---|---|
+| **Provider contracts & workflow schemas** (`OrchestratorProvider`, `RuntimeProvider`, `AgentHarnessProvider`, `WorkflowDefinition`) | Internal TypeScript modules in `jikig-ai/soleur` (`BSL 1.1`; pure interface/spec package may optionally be published under `Apache-2.0` later if external community adapters are desired) | Internal swap seams only — zero public SemVer stability promise | Freeze stable v1 contracts only after production battle-testing across paying customers |
+| **Factory Control Plane** (Persistent AI CTO memory curation, fenced Main Guard, typed approvals, Trusted Execution Boundary, async `Compound & Forensics`) | **`BSL 1.1` (Source-Available)** — NEVER permissive `MIT`/`Apache-2.0` | Built and operated exclusively for Soleur's hosted Segment B product (`app.soleur.ai`) | Non-ICP teams may self-host for internal non-competing use under `BSL 1.1` or license **Paid Enterprise Self-Hosted / VPC** — hosted competitors remain blocked |
+| **Managed Multi-Tenant Hosting, Operations & Support** | Commercial SaaS | **100% of team GTM & support focus** (Segment B founders) | Primary revenue engine; self-hosted `BSL 1.1` adoption serves as a paid Enterprise VPC funnel rather than a free support sink |
+
+**Rationale:** (1) Protects the core reliability/safety moat from immediate hosted-competitor forks; (2) avoids freezing immature public plugin interfaces before Pilots #1–5 validate them in production; (3) prevents a 4-person team from absorbing an uncompensated non-ICP self-hosting support tax (Helm/Docker packaging, third-party adapters, issue triage) during `#13980`; and (4) preserves full optionality for a Phase 2+ Self-Hosted `BSL 1.1` / Enterprise VPC expansion track.
+
 ### 4. Architecture Acceptance Checklist (`proposed` -> `accepted` Promotion Gate)
 
 Before promoting `ADR-344` from `proposed` to `accepted` and selecting a production `OrchestratorProvider`, the following **33 scenarios** MUST be specified as executable conformance/failure-injection tests and verified during the provider spike:
