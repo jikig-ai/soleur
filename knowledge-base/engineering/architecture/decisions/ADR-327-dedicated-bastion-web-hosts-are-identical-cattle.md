@@ -778,15 +778,20 @@ J-c stays minimal (R3).
   `JB_ARM_RUN` record for `jump-dial-probe.yml` `arm=via-web-2` run `48910818094` (`verdict=PASS`, `hops=3 targets=3 ok=3`).
 - **Drain-PR keeper (R13).** Under the 2026-12-07 amendment ("At every later merge or dispatch while `jump_holder` is the
   bastion, the drain PR is rebased on `main` with green checks"), `.github/workflows/jump-drain-keeper.yml` runs on
-  every push to `main`: inert unless `local.jump_holder == "bastion"`, otherwise checks that J-c's base is `main`, its
-  diff sets `web-1`, and its checks are green, then runs `gh pr update-branch` with a scoped `soleur-infra` App token
-  (`contents:write`, `pull_requests:write`) so PR checks trigger, and opens or updates one deduplicated `action-required`
+  every push to `main` (and `workflow_dispatch` on `main`): inert unless `local.jump_holder == "bastion"`, cleanly
+  defers on the initial flip push (`HEAD~1 != bastion`, awaiting the R3 `rebase --onto` rebuild), and otherwise checks
+  that the single same-repo J-c/J-e drain PR is open and non-draft on `main`, its diff sets `web-1`, and its checks
+  have no failures, then runs `gh pr update-branch` with a scoped `soleur-infra` App token (`contents:write`,
+  `pull_requests:write`, revoked on exit) so PR checks trigger, and opens or updates one deduplicated `action-required`
   issue on conflict, empty diff, or red checks. **Crons and dispatches do not move `main`, so the last keeper run covers
-  them.**
+  them** (any post-update check regression surfaces on the next push to `main`, via manual `workflow_dispatch`, and
+  before any `#12867` merge or F7 dispatch via `--act later-act` `it_jc_green`).
 - **Guard 2, R11, R12.** `terraform-target-parity.test.ts` pins that `cloudflare_zero_trust_tunnel_cloudflared_config.web`'s
-  dependency closure reaches no bastion resource and that the non-SSH `Terraform apply` precedes and is ungated by the
-  SSH bridge (R5). `bastion.test.sh` enforces the R11 birth-input lock freeze (`jump_holder_committed`) while
-  `local.jump_holder == "bastion"`. The narrow J-c dispatch route (R12) is tracked in #14046.
+  dependency closure reaches no bastion resource and that the non-SSH plan/apply steps precede and are ungated by the
+  SSH bridge (R5). `bastion.test.sh` enforces the R11/U7 birth-input freeze (`jump_holder_committed`) while
+  `local.jump_holder == "bastion"`, pinning both `bastion-jump-inputs.lock`'s sha256 and `tls_private_key.ci_ssh`'s
+  block sha256 in `ci-ssh-key.tf` (inert while web-1 holds the jump). The narrow J-c dispatch route (R12) is tracked
+  in #14046.
 - **Bastion `PerSourcePenalties` at OpenSSH ≥ 9.8 (not set now).** Because every CI SSH session reaches the bastion's
   `sshd` from the connector holder (`10.0.1.11`, web-2), OpenSSH ≥ 9.8 `PerSourcePenalties` would penalize `10.0.1.11`
   on repeated unauthenticated banner probes (`jump_up`). Ubuntu 24.04 ships OpenSSH 9.6, so `PerSourcePenaltyExemptList

@@ -27,11 +27,11 @@ This PR (**J-b2**) flips `apps/web-platform/infra/tunnel.tf` `local.jump_holder`
 All carried from the archived governing plan (`20261210-232415-2026-12-08-feat-jump-holder-flip-j-b-and-drain-j-c-plan.md`) and #14009 (`20261211-184814-2026-12-10-docs-ci-key-moves-with-jump-flip-plan.md`):
 
 - **U1 (Ruled by CTO agent, 2026-12-10):** `local.jump_holder` in `tunnel.tf` flips `"web-1"` -> `"bastion"`; `jump-holder-role.tftest.hcl` turns `default_holder_is_web_1` into `holder_is_bastion`; `web-hosts-generic.test.sh` flips the holder row, re-pins singular `WEB_HOST_PRIVATE_IP` workflow literals to web-1 (#12867 review note 2026-12-11), and drops `KEY_CEIL` by the measured literal decrease (`430 -> 428`).
-- **R3 (Ruled by CTO agent, 2026-12-08):** Docs (ADR-220, ADR-114, ADR-327, `encryption-posture-ledger.json`, `model.c4`, `breach-access-log-investigation.md`) are worded against `local.jump_holder` naming both admissible values (`web-1` and `bastion`), so J-c touches no ADR body, ledger, or C4 file (only `tunnel.tf`, `jump-holder-role.tftest.hcl`, `web-hosts-generic.test.sh`, and one dated ADR-327 sentence).
+- **R3 (Ruled by CTO agent, 2026-12-08):** Docs (ADR-220, ADR-114, ADR-327, `encryption-posture-ledger.json`, `model.c4`, `breach-access-log-investigation.md`) are worded against `local.jump_holder` naming both admissible values (`web-1` and `bastion`), so J-c touches no ADR body, ledger, or C4 file (only `tunnel.tf`, `jump-holder-role.tftest.hcl`, `web-hosts-generic.test.sh`, `scripts/lib/jump-holder.test.sh`, and one dated ADR-327 sentence).
 - **R5 / Guard 2 (Ruled by CTO agent, 2026-12-08):** `plugins/soleur/test/terraform-target-parity.test.ts` adds Guard 2 assertions: (a) transitive dependency closure (`refClosure` + `tlsDependencyClosure`) of `cloudflare_zero_trust_tunnel_cloudflared_config.web` holds no `hcloud_*`/`tls_*` bastion address; (b) `apply-web-platform-infra.yml`'s non-SSH `Terraform apply` (tunnel write) precedes `CF Tunnel SSH bridge (gated)` and has no `if:` on the bridge's outcome, with mutation rows M1–M5 and anti-vacuity harness rows.
 - **R6 / JB-EVIDENCE (Ruled by CTO agent, 2026-12-10):** Append the verbatim `JB_ARM_RUN` line from #12867 (run `48910818094`) to `knowledge-base/engineering/operations/jump-flip-evidence.md`.
 - **R10 (Ruled by CTO agent, 2026-12-08):** J-b2 precedes C-b's activation replace.
-- **R11 (Ruled by CTO agent, 2026-12-08):** `apps/web-platform/infra/bastion.test.sh` sources `scripts/lib/jump-holder.sh` (`jump_holder_committed`) and adds a freeze row that fails RED when the committed holder is `bastion` and `bastion-jump-inputs.lock` drifts from derived values (pinned by `scripts/jump-flip-preflight.sh` `it_r11_lock_row`).
+- **R11 / U7 (Ruled by CTO agent, 2026-12-08 / 2026-12-10):** `apps/web-platform/infra/bastion.test.sh` sources `scripts/lib/jump-holder.sh` (`jump_holder_committed`) and adds a freeze row that fails RED when the committed holder is `bastion` and either `bastion-jump-inputs.lock` drifts from derived values or its J-b2 pinned sha256 (`20506d46...`), or `tls_private_key.ci_ssh` in `ci-ssh-key.tf` drifts from its J-b2 pinned sha256 (`6b7f46df...`); inert while non-bastion (pinned by `scripts/jump-flip-preflight.sh` `it_r11_lock_row`).
 - **R12 (Ruled by CTO agent, 2026-12-08):** Narrow J-c dispatch route tracked in #14046 with both concrete triggers.
 - **R13 (Ruled by CTO agent, 2026-12-08):** `.github/workflows/jump-drain-keeper.yml` + `scripts/jump-drain-keeper.sh` + `scripts/jump-drain-keeper.test.sh`: push-to-main keeper using `./.github/actions/mint-infra-app-token` (`environment: infra-privileged`, `contents:write` + `pull_requests:write`), inert unless committed holder is `bastion`, verifies J-c's base is `main` and diff sets `web-1`, runs `gh pr update-branch` with the App token, and opens/updates one deduplicated `action-required` issue via `GITHUB_TOKEN` on conflict, empty diff, or red checks.
 - **CTO triage #13764 (2026-12-10):** Fix `"bridge NATs the holder's public IP"` wording in `model.c4`, ADR-327 J-a addendum, and `scripts/encryption-posture-ledger.json` (`connections[10]`), and fix `"every web-2 resource is reached through the -L forward"` in `model.c4`.
@@ -66,7 +66,9 @@ All carried from the archived governing plan (`20261210-232415-2026-12-08-feat-j
 Carried from the CPO-signed-off archived governing plan (`single-user incident`, CPO sign-off yes-with-changes 2026-12-08):
 
 - **If this lands broken, the user experiences:** CI deploys and git-data/LUKS operations on `app.soleur.ai` fail until J-c is merged (~59 min push-apply budget); if the Cloudflare Tunnel config write fails or corrupts `deploy.`/`registry.`, production deploys stall.
-- **If this leaks, the user's data / workflow / money is exposed via:** No new secret is minted; `jump-drain-keeper.yml` mints a narrow `soleur-infra` token (`contents:write`, `pull_requests:write` on `soleur` only) inside main-only `environment: infra-privileged`.
+- **If this leaks, the user's data / workflow / money is exposed via:**
+  - **SSH jump MITM / bastion compromise:** CI SSH sessions traverse `soleur-bastion` as `soleur-jump` carrying access to web-host live founder sessions and runtime env secrets, `git-data` founder workspace repositories (`git-data-cutover.yml`), and `WORKSPACES_LUKS_BOOT_TOKEN` (sent over SSH stdin in `workspaces-luks-cutover.yml`). Mitigated by end-to-end target host-key pinning on every hop (`StrictHostKeyChecking yes`, committed pins for bastion/web-1/web-2 and Terraform-minted ED25519 pin for git-data) plus `PermitOpen`, `ForceCommand /usr/sbin/nologin`, `from=10.0.1.11`, and uid-bound nftables egress.
+  - **Keeper workflow token:** No new secret is minted; `jump-drain-keeper.yml` mints a narrow `soleur-infra` token (`contents:write`, `pull_requests:write` on `soleur` only, revoked on exit) inside main-only `environment: infra-privileged`.
 - **Brand-survival threshold:** `single-user incident` (inherited CPO sign-off; mandatory `soleur:engineering:review:user-impact-reviewer` at review time).
 
 ## Observability
@@ -120,11 +122,22 @@ Carried from `## Holds carried to J-b2 and J-c` of the archived governing plan:
   Gate: pr-merged 13763
 - Hold: #13764 P3 sweep PR (#14031) merged before J-b2 flip
   Gate: pr-merged 14031
-- Hold: No F7 workflow in flight at merge (`apply-deploy-pipeline-fix.yml`, `apply-web-platform-infra.yml`, `cf-lb-overlay.yml`, `git-data-cutover.yml`, `inngest-key-rotate.yml`, `inngest-provision-rehearsal.yml`, `jump-dial-probe.yml`, `key-rotate.yml`, `scheduled-terraform-drift.yml`, `web-platform-release.yml`, `workspaces-luks-cutover.yml`, `workspaces-luks-verify.yml`)
+- Hold: No F7 workflow in flight at merge
   Gate: no-inflight-run apply-deploy-pipeline-fix.yml
+  Gate: no-inflight-run apply-web-platform-infra.yml
+  Gate: no-inflight-run cf-lb-overlay.yml
+  Gate: no-inflight-run git-data-cutover.yml
+  Gate: no-inflight-run inngest-key-rotate.yml
+  Gate: no-inflight-run inngest-provision-rehearsal.yml
+  Gate: no-inflight-run jump-dial-probe.yml
+  Gate: no-inflight-run key-rotate.yml
+  Gate: no-inflight-run scheduled-terraform-drift.yml
+  Gate: no-inflight-run web-platform-release.yml
+  Gate: no-inflight-run workspaces-luks-cutover.yml
+  Gate: no-inflight-run workspaces-luks-verify.yml
 - Hold: Operator-authorizes: `gh pr ready <J-c PR>` before `--act jb2-merge` (J-c opens as a draft; `rc3` and `jc_green` read a draft `unverified`; CTO review D3).
 - Hold: Operator-authorizes: merge J-b2 and dispatch UF-d in one typed go naming both commands: `gh pr merge <J-b2 PR> --squash` and `gh workflow run jump-dial-probe.yml --ref main -f arm=holder` (between them: "during" read, J-c rebuilt via `git rebase --onto` and green, `--act post-flip`; after UF-d: `--act post-flip-after` in U5 window).
-- Hold: Operator-authorizes: merge J-c (`gh pr merge <J-c PR> --squash`) when a stop trigger fires (given in advance by the owner on 2026-12-08 strictly for stop triggers; any other J-c merge requires a new typed go).
+- Hold: Operator-authorizes: merge J-c (`gh pr merge <J-c PR> --squash`) when a stop trigger fires (under ADR-342 / `hr-menu-option-ack-not-prod-write-auth`, merging J-c still requires a fresh typed `go` naming the exact command unless a valid `delegation-verify.sh` Standing Delegation + Production Envelope is active; the 2026-12-08 advance note does not bypass the local pre-merge hook).
 - Hold: Operator-authorizes: any `manual-rerun` dispatch or cancellation of J-b2's apply run under classified outcomes.
 
 ## Acceptance Criteria
