@@ -302,3 +302,23 @@ That stopped being true: a bare `[FAIL]` line is display-only now, and the failu
 `RED`/`UNACCOUNTED` line, a runner breakdown line with at least one failed suite, or (when the runner
 printed no breakdown at all) a `[FAIL]` line plus a terminal `=== P/N suites passed ===` marker with
 `P < N`. The killed arm is unchanged. See the filer step in `.github/workflows/main-health-monitor.yml`.
+
+## Addendum — 2026-12-12 (#12728)
+
+Decision item 5 ("The runner never names what terminated it") is narrowed **only** for the measured
+parallel signal-drain case in `scripts/test-all.sh` (`_pj_resolve_run_mode` → `_pj_drain` →
+`_pj_render` → `_run_suite_verdict`):
+
+- When parallel mode catches `SIGINT` or `SIGTERM` (first-signal locked in `_pj_sig_name`, defaulting
+  to `unknown`), `_pj_drain` emits
+  `[parallel] RUNNER_SIGNAL_DRAIN signal=<SIGINT|SIGTERM|unknown> runner_pid=<pid> live=<N> queued=<Q> unaccounted=<U> — runner interrupted; issuing SIGTERM to live workers and marking queued suites UNACCOUNTED`
+  to **both stdout and stderr** before signalling live workers.
+- For each live worker that has not yet written its `.rc` sidecar and to which `_pj_drain`
+  successfully sends `kill -TERM`, `_pj_term_by_runner[j]` records the caught runner signal and
+  `_run_suite_verdict` replaces `"this runner did not measure what terminated it, and exit <rc> is
+  also what a suite calling exit(<rc>) reports."` with
+  `"runner received <SIG> and _pj_drain issued SIGTERM to this live worker (an outer wrapper may also have signalled the process group)."`.
+- The `[KILLED] <label> (exit=N, signal-shaped 128+n = SIGNAME, Nms) — UNRESOLVED, not a failure:`
+  prefix, exit code `3`, and `main-health-monitor.yml` parsing contract are unchanged. All non-drain
+  `[KILLED]` lines (serial mode, standalone `selfterm`, and workers that exited signal-shaped before
+  `_pj_drain` signalled them) remain byte-identical.

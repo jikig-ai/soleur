@@ -48,15 +48,15 @@
 # Output contract:
 #   human:  `Ran X of the repo's N test files affected by this change:
 #           passed.` (N is the repo-wide census, not the affected subset) —
-#           never the words "tests verified"; beside it the literal verdict
-#           `affected-suite gate passed.`
+#           never "tests verified"; beside it `affected-suite gate passed.`
 #   inert:  `NO_TESTS_AFFECTED inert_rule=<pat>` + `No tests ran: docs-only change.`
-#   marker: `AFFECTED_GATE ran=<X> of=<N> skipped=<Y>
-#           mode=<selected|full|custom|explain|none|help> reason=<…> stack=<…>
-#           ci=<file|none>` on every verdict path including refusals; counts
-#           are `-` on paths that produce no honest count (delegated runner,
-#           opaque test_command, refusals) — a delegated or custom rc 0 still
-#           prints `affected-suite gate passed.`
+#   budget: `AFFECTED_GATE_BUDGET_EXPIRED budget_s=<N> runner_rc=124 signal=SIGTERM`
+#           on stdout when an armed budget kills the delegated runner (rc 124).
+#   marker: `AFFECTED_GATE ran=<X> of=<N> skipped=<Y> mode=<selected|full|custom|
+#           explain|none|help> reason=<…> stack=<…> ci=<file|none>` on every
+#           verdict path including refusals; counts are `-` where no honest count
+#           exists (delegated runner, opaque test_command, refusals) — a delegated
+#           or custom rc 0 still prints `affected-suite gate passed.`
 #
 # `.soleur-test-gate.json` (repo root, committed, every key optional; unknown
 # key / malformed JSON / wrong type → rc 4 reason=bad-config key=<k>):
@@ -623,16 +623,30 @@ if [[ -n "$RUNNER" ]]; then
   case "$rc" in
     0)   finish 0 "$_dmode" delegated runner "$CI_NAME" - - - ;;
     124|137)
-      (( rc == 137 )) && echo "affected-tests: the runner exited 137 (SIGKILL — OOM or kill escalation), not necessarily budget expiry; deferral still applies." >&2
       if [[ "$AFFECTED_BUDGET_ACTIVE" == 1 && "$CI_NAME" != none ]]; then
+        if [[ "$rc" -eq 124 ]]; then
+          printf 'AFFECTED_GATE_BUDGET_EXPIRED budget_s=%s runner_rc=124 signal=SIGTERM — wall-clock budget expired; timeout sent SIGTERM to %s\n' \
+            "$CFG_BUDGET_SECONDS" "$RUNNER"
+        fi
         # (#12013) A red the runner printed before the kill is still a red: a non-zero rc the runner
         # classed `failed` (it never records a named-signal exit, ADR-177), stamped strictly before the
         # deadline (a worker that turns the kill's TERM into exit 1 lands after it). Malformed or
         # missing records resolve to nothing, so the deferral below is the unchanged default.
         if affected_sidecar_red "$PROVISIONAL_FILE" "$AFFECTED_DEADLINE"; then
+          if [[ "$rc" -eq 137 ]]; then
+            echo "affected-tests: the runner exited 137 (SIGKILL — OOM or kill escalation), not necessarily budget expiry; deferral suppressed by provisional failure before deadline." >&2
+          fi
+          printf 'affected-tests: provisional failure recorded before the %ss budget deadline — deferral does not apply (reason=failed-before-budget).\n' \
+            "$CFG_BUDGET_SECONDS"
           finish 1 "$_dmode" failed-before-budget runner "$CI_NAME" - - -
         fi
+        if [[ "$rc" -eq 137 ]]; then
+          echo "affected-tests: the runner exited 137 (SIGKILL — OOM or kill escalation), not necessarily budget expiry; deferral still applies." >&2
+        fi
         finish 6 "$_dmode" budget-deferred runner "$CI_NAME" - - -
+      fi
+      if [[ "$rc" -eq 137 ]]; then
+        echo "affected-tests: the runner exited 137 (SIGKILL — OOM or kill escalation); budget deferral is not active." >&2
       fi
       finish 1 "$_dmode" failed runner "$CI_NAME" - - - ;;
     3)   finish 1 "$_dmode" runner-signal runner "$CI_NAME" - - - ;;

@@ -114,6 +114,10 @@ The `SOLEUR_SUBAGENT=1` exit-4 path is a deliberate-export convention, not harne
   [Content trigger](#content-trigger)); parse the line by field name.
 - `NO_TESTS_AFFECTED` + `No tests ran: docs-only change.` for an all-inert diff
   (adapter arm only — a capability-positive runner decides inertness itself).
+- `AFFECTED_GATE_BUDGET_EXPIRED budget_s=<N> runner_rc=124 signal=SIGTERM — wall-clock budget expired; timeout sent SIGTERM to <RUNNER>`
+  on stdout when an armed wall-clock budget kills the delegated runner with
+  `rc 124` (emitted on both `budget-deferred` and `failed-before-budget`
+  outcomes so the caller can attribute the runner's `SIGTERM`).
 - `--explain` prints the selection and per-path reasons without running; under
   `test_command` it reports `mode=custom` plus the configured command, and under
   a capable runner it reports `mode=delegated` (the runner's own

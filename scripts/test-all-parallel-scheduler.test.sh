@@ -44,7 +44,7 @@ REPO_ROOT="$(pwd)"
 export REPO_ROOT
 
 PASSES=0; FAILURES=0
-MIN_PASSES_FLOOR=85   # the full green count; raise it in the same edit that adds an arm
+MIN_PASSES_FLOOR=95   # the full green count (85 + 10 for A11 #12728); raise it in the same edit that adds an arm
 pass() { PASSES=$((PASSES + 1)); printf '[pass] %s\n' "$1"; }
 fail() { FAILURES=$((FAILURES + 1)); printf '[FAIL] %s\n' "$1"; }
 dump() { sed 's/^/    /' <<<"${1:-}"; }
@@ -127,6 +127,24 @@ EOF
 cat > "$FIXTURES/ok.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "fixture ok"
+exit 0
+EOF
+assert_fixture_dir "$FIXTURES"
+cat > "$FIXTURES/live_wait.sh" <<'EOF'
+#!/usr/bin/env bash
+# Signals readiness via $1, then stays live until _pj_drain sends SIGTERM (bounded so no orphan lingers).
+: > "${1:?ready file required}"
+sleep 5
+exit 0
+EOF
+cat > "$FIXTURES/sig_after.sh" <<'EOF'
+#!/usr/bin/env bash
+# Waits for $SIG_WAIT_READY (proving sibling worker is live), then signals $SIG_RUNNER_TARGET.
+for _i in $(seq 1 80); do
+  [[ -e "${SIG_WAIT_READY:?}" ]] && break
+  sleep 0.05
+done
+kill -"${SIG_NAME:-TERM}" "${SIG_RUNNER_TARGET:?}"
 exit 0
 EOF
 chmod +x "$FIXTURES"/*.sh
@@ -258,6 +276,9 @@ lane_declare "qA" "artifact:bfX artifact:bfW" "backfill fixture: first queued, b
 lane_declare "s1" "artifact:bfX" "backfill fixture: skips on X alone (whole-set dedupe arm)"
 lane_declare "qB" "artifact:bfY" "backfill fixture: second queued, blocked by live Y"
 lane_declare "qC" "artifact:bfW" "backfill fixture: conflicts ONLY with the queued qA (W), not with anything live"
+lane_declare "starA11" "*" "A11 parked star barrier"
+lane_declare "a11mix_self" "artifact:a11mix" "A11c selfterm runs before sig_after"
+lane_declare "a11mix_sig" "artifact:a11mix" "A11c signals runner only after selfterm finishes"
 '''
 calls = {
     "clean":     [("indA","indA.sh"),("indB","indB.sh"),("indC","indC.sh")],
@@ -291,11 +312,44 @@ calls = {
     "bf3":       [("holdQ","holdQ.sh"),("starS","starS.sh"),("indA","indA2.sh")],
     "torn":      [("holdT","holdT.sh"),("headT","headT.sh")],
     "many":      [("starS","starS.sh")] + [(f"ok{i}","ok.sh") for i in range(60)],
+    "a11term":   [("starA11","ok.sh"),("w1",f"live_wait.sh {fixtures}/a11term.r1"),("w2",f"live_wait.sh {fixtures}/a11term.r2"),("post1","ok.sh"),("post2","ok.sh")],
+    "a11int":    [("starA11","ok.sh"),("w1",f"live_wait.sh {fixtures}/a11int.r1"),("w2",f"live_wait.sh {fixtures}/a11int.r2"),("post1","ok.sh"),("post2","ok.sh")],
+    "a11mix":    [("a11mix_self","selfterm.sh"),("slowL",f"live_wait.sh {fixtures}/a11mix.r1"),("a11mix_sig","sig_after.sh")],
 }[arm]
 extra = {
     # The runner's own pid, so the sigred fixture really interrupts the RUNNER (not its worker wrapper).
     "sigred": '''
 export SIGRED_TARGET=$$
+''',
+    # A11a: fire SIGTERM at the runner once both live workers touch their ready files (while pool is saturated and post1/post2 are unregistered).
+    "a11term": '''
+_a11_runner=$$
+(
+  for _i in $(seq 1 100); do
+    [[ -e "''' + fixtures + '''/a11term.r1" && -e "''' + fixtures + '''/a11term.r2" ]] && break
+    sleep 0.05
+  done
+  sleep 0.1
+  kill -TERM "$_a11_runner" 2>/dev/null || true
+) >/dev/null 2>&1 &
+''',
+    # A11b: fire SIGINT at the runner once both live workers touch their ready files.
+    "a11int": '''
+_a11_runner=$$
+(
+  for _i in $(seq 1 100); do
+    [[ -e "''' + fixtures + '''/a11int.r1" && -e "''' + fixtures + '''/a11int.r2" ]] && break
+    sleep 0.05
+  done
+  sleep 0.1
+  kill -INT "$_a11_runner" 2>/dev/null || true
+) >/dev/null 2>&1 &
+''',
+    # A11c: a11mix_sig shares a lane with a11mix_self so it starts only after selfterm has completed, then waits for slowL to start and TERMs the runner.
+    "a11mix": '''
+export SIG_RUNNER_TARGET=$$
+export SIG_NAME=TERM
+export SIG_WAIT_READY="''' + fixtures + '''/a11mix.r1"
 ''',
     # Drive the sidecar writer for a spread of rcs and print the runner's own class for each.
     "couple": '''
@@ -319,7 +373,9 @@ extra["starsig"] = extra["sigred"]   # star arms reuse the interrupt and torn-re
 extra["starorn"] = extra["torn"]
 extra_body = extra.get(arm, "")
 body = prelude + extra_body + "".join(
-    f'run_suite "{label}" bash "{fixtures}/{script}"\n' for label, script in calls
+    (f'run_suite "{label}" bash "{fixtures}/{script.split()[0]}" {" ".join(script.split()[1:])}\n'
+     if " " in script else f'run_suite "{label}" bash "{fixtures}/{script}"\n')
+    for label, script in calls
 ) + "_pj_drain\n"
 s = s[:i] + body + s[j:]
 
@@ -1128,6 +1184,94 @@ if [[ "${JB2_RC:-0}" == "2" ]]; then
   pass "A6 — a malformed --jobs/SOLEUR_TEST_JOBS refuses before doing work (exit 2)"
 else
   fail "A6 — malformed knob exited ${JB2_RC:-?}, expected 2"; dump "$JB2_OUT"
+fi
+
+# --- A11: runner signal-drain attribution (#12728) ---------------------------
+# Split stdout/stderr capture so Guard 2 Mutation #1 (dropping stdout while keeping stderr) fails loud.
+run_arm_split() {  # <arm> [jobs-env]
+  local arm="$1" jobs="${2-2}"
+  assert_fixture_dir "$TMP"
+  assert_fixture_dir "$FIXTURES"
+  local sb="$TMP/runner-split-${arm}-${jobs}.sh"
+  local outf="$TMP/split-${arm}.out" errf="$TMP/split-${arm}.err"
+  ARM_STDOUT=""; ARM_STDERR=""; ARM_RC=0
+  rm -f "$outf" "$errf" "$FIXTURES/${arm}.r1" "$FIXTURES/${arm}.r2"
+  build_sandbox "$sb" "$arm" >/dev/null || { fail "split sandbox build failed: $arm"; return 1; }
+  (
+    cd "$REPO_ROOT" && env -u CI -u SOLEUR_PJ_FIFO SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
+      TEST_TIMING_LOG=/dev/null TEST_GROUP=all \
+      ${jobs:+SOLEUR_TEST_JOBS="$jobs"} timeout 60 bash "$sb"
+  ) >"$outf" 2>"$errf" || ARM_RC=$?
+  ARM_STDOUT="$(cat "$outf" 2>/dev/null || true)"
+  ARM_STDERR="$(cat "$errf" 2>/dev/null || true)"
+  return 0
+}
+
+# A11a (TS1): SIGTERM with 2 live workers, 1 parked star (queued=1), 2 post-signal registrations (unaccounted=2).
+run_arm_split a11term 2 || true
+_a11_re='^\[parallel\] RUNNER_SIGNAL_DRAIN signal=SIGTERM runner_pid=[0-9]+ live=2 queued=1 unaccounted=2 — runner interrupted; issuing SIGTERM to live workers and marking queued suites UNACCOUNTED$'
+if grep -qE "$_a11_re" <<<"$ARM_STDOUT"; then
+  pass "A11a — SIGTERM drain emits RUNNER_SIGNAL_DRAIN on stdout with exact live/queued/unaccounted counts"
+else
+  fail "A11a — stdout lacks RUNNER_SIGNAL_DRAIN (rc=$ARM_RC)"; dump "$ARM_STDOUT"
+fi
+if grep -qE "$_a11_re" <<<"$ARM_STDERR"; then
+  pass "A11a — SIGTERM drain emits RUNNER_SIGNAL_DRAIN on stderr with exact live/queued/unaccounted counts"
+else
+  fail "A11a — stderr lacks RUNNER_SIGNAL_DRAIN (rc=$ARM_RC)"; dump "$ARM_STDERR"
+fi
+if grep -qE '^\[KILLED\] w1 \(exit=143, signal-shaped 128\+15 = SIGTERM, [0-9]+ms\) — UNRESOLVED, not a failure: runner received SIGTERM and _pj_drain issued SIGTERM to this live worker \(an outer wrapper may also have signalled the process group\)\.' <<<"$ARM_STDERR" \
+   && grep -qE '^\[KILLED\] w2 \(exit=143, signal-shaped 128\+15 = SIGTERM, [0-9]+ms\) — UNRESOLVED, not a failure: runner received SIGTERM and _pj_drain issued SIGTERM to this live worker \(an outer wrapper may also have signalled the process group\)\.' <<<"$ARM_STDERR"; then
+  pass "A11a — drain-killed live workers report measured runner SIGTERM drain clause instead of did-not-measure"
+else
+  fail "A11a — w1/w2 missing measured drain [KILLED] wording"; dump "$ARM_STDERR"
+fi
+if ! grep -q 'this runner did not measure what terminated it' <<<"$ARM_STDERR"; then
+  pass "A11a — drain-killed workers do not emit did-not-measure wording"
+else
+  fail "A11a — drain-killed run still emitted did-not-measure"; dump "$ARM_STDERR"
+fi
+if grep -qE '^\[UNACCOUNTED\] starA11 ' <<<"$ARM_STDERR" \
+   && grep -qE '^\[UNACCOUNTED\] post1 ' <<<"$ARM_STDERR" \
+   && grep -qE '^\[UNACCOUNTED\] post2 ' <<<"$ARM_STDERR"; then
+  pass "A11a — parked star and post-signal registrations render [UNACCOUNTED]"
+else
+  fail "A11a — expected [UNACCOUNTED] lines for starA11/post1/post2"; dump "$ARM_STDERR"
+fi
+
+# A11b (TS2): SIGINT sets signal=SIGINT on both streams and runner received SIGINT on drain-killed workers.
+run_arm_split a11int 2 || true
+_a11_int_re='^\[parallel\] RUNNER_SIGNAL_DRAIN signal=SIGINT runner_pid=[0-9]+ live=2 queued=1 unaccounted=2 — runner interrupted; issuing SIGTERM to live workers and marking queued suites UNACCOUNTED$'
+if grep -qE "$_a11_int_re" <<<"$ARM_STDOUT" && grep -qE "$_a11_int_re" <<<"$ARM_STDERR"; then
+  pass "A11b — SIGINT drain emits RUNNER_SIGNAL_DRAIN signal=SIGINT on both stdout and stderr"
+else
+  fail "A11b — stdout or stderr lacks signal=SIGINT marker (rc=$ARM_RC)"; dump "STDOUT:\n$ARM_STDOUT\nSTDERR:\n$ARM_STDERR"
+fi
+if grep -qE '^\[KILLED\] w1 \(exit=143, signal-shaped 128\+15 = SIGTERM, [0-9]+ms\) — UNRESOLVED, not a failure: runner received SIGINT and _pj_drain issued SIGTERM to this live worker ' <<<"$ARM_STDERR"; then
+  pass "A11b — drain-killed worker attributes runner received SIGINT"
+else
+  fail "A11b — drain-killed worker missing runner received SIGINT"; dump "$ARM_STDERR"
+fi
+
+# A11c (TS3): selfterm completes before runner receives SIGTERM -> selfterm keeps did-not-measure, slowL gets drain clause.
+run_arm_split a11mix 2 || true
+if grep -qE '^\[KILLED\] a11mix_self \(exit=143, signal-shaped 128\+15 = SIGTERM, [0-9]+ms\) — UNRESOLVED, not a failure: this runner did not measure what terminated it, and exit 143 is also what a suite calling exit\(143\) reports\.' <<<"$ARM_STDERR"; then
+  pass "A11c — pre-signal selfterm worker keeps byte-identical did-not-measure [KILLED] wording"
+else
+  fail "A11c — pre-signal selfterm lost did-not-measure wording"; dump "$ARM_STDERR"
+fi
+if grep -qE '^\[KILLED\] slowL \(exit=143, signal-shaped 128\+15 = SIGTERM, [0-9]+ms\) — UNRESOLVED, not a failure: runner received SIGTERM and _pj_drain issued SIGTERM to this live worker \(an outer wrapper may also have signalled the process group\)\.' <<<"$ARM_STDERR"; then
+  pass "A11c — live worker terminated by _pj_drain carries measured runner-drain [KILLED] wording"
+else
+  fail "A11c — slowL missing measured runner-drain [KILLED] wording"; dump "$ARM_STDERR"
+fi
+
+# A11d (TS4): clean parallel run emits zero RUNNER_SIGNAL_DRAIN lines on stdout or stderr.
+run_arm_split clean 4 || true
+if [[ "$ARM_RC" == "0" ]] && ! grep -q 'RUNNER_SIGNAL_DRAIN' <<<"$ARM_STDOUT" && ! grep -q 'RUNNER_SIGNAL_DRAIN' <<<"$ARM_STDERR"; then
+  pass "A11d — clean parallel run emits zero RUNNER_SIGNAL_DRAIN lines on stdout or stderr"
+else
+  fail "A11d — clean run rc=$ARM_RC or unexpectedly emitted RUNNER_SIGNAL_DRAIN"; dump "$ARM_STDERR"
 fi
 
 # --- Done --------------------------------------------------------------------

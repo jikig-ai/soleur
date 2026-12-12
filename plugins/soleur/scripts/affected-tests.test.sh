@@ -718,6 +718,41 @@ _run_gate() { # <PATH> <repo> <kind:gate|explain|selfcheck> [gate args…]
 run_gate()      { _run_gate "$BIN:$BASEPATH" "$@"; }
 run_gate_path() { local p="$1"; shift; _run_gate "$p" "$@"; }
 
+OUT_STDOUT=""; OUT_STDERR=""
+_run_gate_split() { # <PATH> <repo> <kind:gate|explain|selfcheck> [gate args…]
+  local p="$1" repo="$2" kind="$3"; shift 3
+  assert_fixture_dir "$TESTROOT"
+  RSEQ=$((RSEQ + 1))
+  ( cd "$repo" && env -u CLAUDE_PLUGIN_ROOT ${RUN_UNSET_CI:+-u CI} \
+      PATH="$p" \
+      FAKE_LOG="$CALLS" FAKE_DIR="$TESTROOT" ${RUN_TMPDIR:+TMPDIR="$RUN_TMPDIR"} \
+      REAL_NODE="$REAL_NODE" REAL_PY="$REAL_PY" REAL_GIT="$REAL_GIT" \
+      bash "$SUT" "$@" ) > "$TESTROOT/outs/$RSEQ.stdout" 2> "$TESTROOT/outs/$RSEQ.stderr"
+  RC=$?
+  cat "$TESTROOT/outs/$RSEQ.stdout" "$TESTROOT/outs/$RSEQ.stderr" > "$TESTROOT/outs/$RSEQ.out"
+  OUT="$(cat "$TESTROOT/outs/$RSEQ.out")"
+  OUT_STDOUT="$(cat "$TESTROOT/outs/$RSEQ.stdout")"
+  OUT_STDERR="$(cat "$TESTROOT/outs/$RSEQ.stderr")"
+  printf '%s\t%s\t%s\n' "$kind" "$RC" "$TESTROOT/outs/$RSEQ.out" >> "$RUNS"
+}
+run_gate_split() { _run_gate_split "$BIN:$BASEPATH" "$@"; }
+want_stdout() { # <label> <ere>
+  if grep -qE "$2" <<<"$OUT_STDOUT"; then pass "$1"
+  else fail "$1 — stdout lacks /$2/ :: $(tail -n 5 "$TESTROOT/outs/$RSEQ.stdout" 2>/dev/null | tr '\n' '|')"; fi
+}
+want_no_stdout() { # <label> <ere>
+  if grep -qE "$2" <<<"$OUT_STDOUT"; then fail "$1 — stdout unexpectedly matches /$2/"
+  else pass "$1"; fi
+}
+want_stderr() { # <label> <ere>
+  if grep -qE "$2" <<<"$OUT_STDERR"; then pass "$1"
+  else fail "$1 — stderr lacks /$2/ :: $(tail -n 5 "$TESTROOT/outs/$RSEQ.stderr" 2>/dev/null | tr '\n' '|')"; fi
+}
+want_no_stderr() { # <label> <ere>
+  if grep -qE "$2" <<<"$OUT_STDERR"; then fail "$1 — stderr unexpectedly matches /$2/"
+  else pass "$1"; fi
+}
+
 # --- verdict helpers ----------------------------------------------------------
 want_rc() {
   if [[ "$RC" == "$1" ]]; then pass "$2"
@@ -2634,6 +2669,53 @@ for _needle in \
 done
 unset _contract _exit_sec _rs_sec _needle
 
+# --- F4o-F4r: budget-expiry attribution & rc=137 scoping (#12728) -------------
+# Split stdout/stderr capture pins both stream placement and suppression of misleading deferral wording.
+f4_run_split() { # <repo> <sidecar-text> [runner-rc]
+  reset_fakes; export FAKE_RUNNER_RC="${3:-124}" FAKE_RUNNER_SIDECAR="$2"; run_gate_split "$1" gate
+}
+R_F4S="$(mk_f4_repo f4split)"
+# F4o: armed 60 s budget + rc=124 + timely provisional red -> stdout carries AFFECTED_GATE_BUDGET_EXPIRED and failed-before-budget explanation.
+f4_run_split "$R_F4S" 'suite-a\t1\t@NOW\n' 124
+want_rc 1 "F4o: armed rc=124 + timely sidecar red exits 1"
+want_field "F4o: reason is failed-before-budget" reason 'failed-before-budget'
+want_stdout "F4o: stdout emits AFFECTED_GATE_BUDGET_EXPIRED on failed-before-budget" '^AFFECTED_GATE_BUDGET_EXPIRED budget_s=60 runner_rc=124 signal=SIGTERM — wall-clock budget expired; timeout sent SIGTERM to scripts/test-all\.sh$'
+want_stdout "F4o: stdout explains provisional failure before budget deadline" 'provisional failure recorded before the 60s budget deadline — deferral does not apply \(reason=failed-before-budget\)\.'
+# F4p: armed 60 s budget + rc=124 + empty sidecar -> stdout carries AFFECTED_GATE_BUDGET_EXPIRED and AFFECTED_GATE_BUDGET_DEFERRED.
+f4_run_split "$R_F4S" '' 124
+want_rc 6 "F4p: armed rc=124 + empty sidecar exits 6"
+want_field "F4p: reason is budget-deferred" reason 'budget-deferred'
+want_stdout "F4p: stdout emits AFFECTED_GATE_BUDGET_EXPIRED on budget-deferred" '^AFFECTED_GATE_BUDGET_EXPIRED budget_s=60 runner_rc=124 signal=SIGTERM — wall-clock budget expired; timeout sent SIGTERM to scripts/test-all\.sh$'
+want_stdout "F4p: stdout emits AFFECTED_GATE_BUDGET_DEFERRED" 'AFFECTED_GATE_BUDGET_DEFERRED'
+# F4q: armed 60 s budget + rc=137 (sidecar red vs empty sidecar).
+f4_run_split "$R_F4S" 'suite-a\t1\t@NOW\n' 137
+want_rc 1 "F4q: armed rc=137 + timely sidecar red exits 1"
+want_field "F4q: reason is failed-before-budget" reason 'failed-before-budget'
+want_no_stdout "F4q: rc=137 does not emit AFFECTED_GATE_BUDGET_EXPIRED" 'AFFECTED_GATE_BUDGET_EXPIRED'
+want_stdout "F4q: rc=137 failed-before-budget prints budget deadline explanation on stdout" 'provisional failure recorded before the 60s budget deadline — deferral does not apply \(reason=failed-before-budget\)\.'
+want_stderr "F4q: rc=137 failed-before-budget notes deferral suppressed on stderr" 'exited 137 .*deferral suppressed by provisional failure before deadline\.'
+want_no_stderr "F4q: rc=137 failed-before-budget never claims deferral still applies" 'deferral still applies'
+f4_run_split "$R_F4S" '' 137
+want_rc 6 "F4q2: armed rc=137 + empty sidecar exits 6"
+want_no_stdout "F4q2: rc=137 budget-deferred does not emit AFFECTED_GATE_BUDGET_EXPIRED" 'AFFECTED_GATE_BUDGET_EXPIRED'
+want_stderr "F4q2: rc=137 budget-deferred retains deferral still applies on stderr" 'exited 137 .*deferral still applies\.'
+# F4r: unarmed budget (no CI) + rc=124 and rc=137.
+R_F4U="$(mk_repo f4unarmed)"; write_runner_capable "$R_F4U"; seed_js "$R_F4U"
+write_config "$R_F4U" '{"budget_seconds": 60}'
+seal_base "$R_F4U"; commit_chg "$R_F4U" src/f4u.js "f4u"
+f4_run_split "$R_F4U" '' 124
+want_rc 1 "F4r: unarmed rc=124 exits 1"
+want_field "F4r: unarmed rc=124 reason is failed" reason 'failed'
+want_no_stdout "F4r: unarmed rc=124 does not emit AFFECTED_GATE_BUDGET_EXPIRED" 'AFFECTED_GATE_BUDGET_EXPIRED'
+want_no_stderr "F4r: unarmed rc=124 does not claim deferral still applies" 'deferral still applies'
+f4_run_split "$R_F4U" '' 137
+want_rc 1 "F4r2: unarmed rc=137 exits 1"
+want_field "F4r2: unarmed rc=137 reason is failed" reason 'failed'
+want_no_stdout "F4r2: unarmed rc=137 does not emit AFFECTED_GATE_BUDGET_EXPIRED" 'AFFECTED_GATE_BUDGET_EXPIRED'
+want_stderr "F4r2: unarmed rc=137 notes budget deferral is not active on stderr" 'exited 137 .*budget deferral is not active\.'
+want_no_stderr "F4r2: unarmed rc=137 never claims deferral still applies" 'deferral still applies'
+unset R_F4S R_F4U
+
 # ============================ cross-run contract ===============================
 # G1-10: every run path emits the marker — a second exit site that fires before the
 # emit leaves a run with no AFFECTED_GATE line, and these loops catch it.
@@ -2673,6 +2755,7 @@ unset _kind _rc _of _xfail _badword
 # depend on a host binary (jq): it is a floor, so a deleted block of rows reddens it.
 # +28 for F4n/F4n2 (the contended runner-signal contract section, #13353 retro).
 # +26 for U0-U6 (the unmerged-index refusal, J-a Guard 4).
-print_results "${AFFECTED_TESTS_MIN_ASSERTIONS:-553}"
+# +26 for F4o-F4r (budget-expiry attribution and rc=137 deferral scoping, #12728).
+print_results "${AFFECTED_TESTS_MIN_ASSERTIONS:-579}"
 
 
