@@ -21,6 +21,7 @@ vi.hoisted(() => {
 });
 
 import {
+  CONTENT_GENERATOR_PROMPT,
   cronContentGenerator,
   KILL_ESCALATION_MS,
   MAX_TURN_DURATION_MS,
@@ -115,32 +116,45 @@ describe("CONTENT_GENERATOR_PROMPT — anchor strings (regression-detection)", (
 });
 
 describe("CONTENT_GENERATOR_PROMPT — STEP 1b Wave 0 queue hold (#13980)", () => {
-  // Capture CONTENT_GENERATOR_PROMPT's template literal body rather than the
-  // whole file so comments elsewhere in cron-content-generator.ts cannot
-  // satisfy or confuse STEP 1b assertions (cq-assert-anchor-not-bare-token).
-  const promptMatch = SUT_SOURCE.match(
-    /const CONTENT_GENERATOR_PROMPT = `([\s\S]*?)`;/,
+  // Read the exported CONTENT_GENERATOR_PROMPT value directly (eliminating
+  // raw-file comment exposure per cq-assert-anchor-not-bare-token). Residual:
+  // an added contradicting sentence placed outside STEP 1 / STEP 1b is caught
+  // by negative prompt-wide checks below.
+  const step1Match = CONTENT_GENERATOR_PROMPT.match(
+    /^STEP 1 —[\s\S]*?(?=\n\nIf ALL open items)/m,
   );
-  const promptBody = promptMatch ? promptMatch[1] : "";
-  const step1bMatch = promptBody.match(/STEP 1b —[\s\S]*?\nSTEP 2 —/);
+  const step1 = step1Match ? step1Match[0] : "";
+  const step1bMatch = CONTENT_GENERATOR_PROMPT.match(
+    /^  STEP 1b —[\s\S]*?(?=\n\nSTEP 2 —)/m,
+  );
   const step1b = step1bMatch ? step1bMatch[0] : "";
 
-  it("extracts CONTENT_GENERATOR_PROMPT and its STEP 1b block", () => {
-    expect(promptBody.length).toBeGreaterThan(0);
+  it("extracts STEP 1 and STEP 1b cleanly from the exported prompt", () => {
+    expect(CONTENT_GENERATOR_PROMPT.length).toBeGreaterThan(0);
+    expect(step1.length).toBeGreaterThan(0);
     expect(step1b.length).toBeGreaterThan(0);
+    expect(step1b).not.toContain("STEP 2 —");
   });
 
-  it("prompt no longer contains the old Company-as-a-Service fallback string", () => {
-    expect(promptBody).not.toContain(
+  it("prompt no longer contains the old Company-as-a-Service fallback or growth-plan invocation", () => {
+    expect(CONTENT_GENERATOR_PROMPT.length).toBeGreaterThan(0);
+    expect(CONTENT_GENERATOR_PROMPT).not.toContain(
       "Company-as-a-Service content for solo founders",
     );
+    expect(CONTENT_GENERATOR_PROMPT).not.toMatch(/soleur:growth[- ]plan/i);
   });
 
-  it("STEP 1b files the scheduled audit issue and stops without calling /soleur:growth plan", () => {
-    expect(step1b).not.toContain("/soleur:growth plan");
-    expect(step1b).toContain("[Scheduled] Content Generator - {{RUN_DATE}}");
-    expect(step1b).toContain("scheduled-content-generator");
-    expect(step1b).toMatch(/\bstop\b/i);
+  it("STEP 1 skips [DONE]/monitoring sections and forbids reading marketing/archive", () => {
+    expect(step1).toContain("skip sections/rows marked [DONE] or Done");
+    expect(step1).toContain("NEVER read knowledge-base/marketing/archive/");
+  });
+
+  it("STEP 1b exact-matches the unconditional Wave 0 hold directives", () => {
+    const lines = step1b.split("\n").map((l) => l.trim());
+    expect(lines).toEqual([
+      "STEP 1b — Queue hold (Ref #13980): do NOT run growth planning or invent a topic while the Segment B realignment is in progress.",
+      'Create issue "[Scheduled] Content Generator - {{RUN_DATE}}" with label "scheduled-content-generator" and milestone "Post-MVP / Later" noting that the content queue is held until Wave 2b ships, and stop.',
+    ]);
   });
 });
 

@@ -1,7 +1,6 @@
 ---
 last_updated: 2026-12-12
 last_reviewed: 2026-12-12
-review_cadence: event-driven
 owner: CMO
 status: deferred
 ---
@@ -70,3 +69,5 @@ These topic rows were moved verbatim out of `knowledge-base/marketing/seo-refres
 | **Soleur vs. CrewAI** (`blog/2026-05-07-soleur-vs-crewai.md`) | H + F | **H:** line 77 "Claude Code plugin" and "Claude API credits" imply Claude-Code-only; reword to the seven-harness reality (public names only) and "your model provider credits". **F:** 47.8k stars / $18M Series A figures dated April-June. | P3 |
 | **Soleur vs. NanoCorp** (no page exists) | F | Still a "Create" item from 2026-06-08. NanoCorp metrics are contradictory/unverified; do not create until figures can be re-verified. | P3 (blocked on verification) |
 | **Best Claude Code Plugins 2026** (blog) | H + F | Plugin counts (186 official, claude-skills 337) are June figures; alirezarezvani's "12+ tools" vs. Soleur's multi-harness support (public copy names five: Claude Code, Grok Build, Codex, Devin CLI, OpenCode) must be restated. Avoid framing Soleur as a Claude-Code-only plugin. | P3 |
+
+**Original sequencing note (deferred with the 11 rows above, Ref #13980):** (1) Cursor and Devin pages now (both are in the AEO audit sample; the Cursor price re-check deadline is 2026-12-31). (2) Re-verify competitor figures before regenerating anything: the CI report warns not to use Tier 3 metrics in comparison pages until re-checked with web access. (3) H-type edits (harness framing) need no external data and can proceed immediately.

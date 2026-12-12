@@ -18,7 +18,7 @@ This document tracks pages that need SEO updates, new pages that should be creat
 
 > **[2026-09-15 Growth execution review]** Verified all Priority 1 stale-page items (§1.1–1.7) directly against live page source (`plugins/soleur/docs/index.njk`, `pages/agents.njk`, `pages/skills.njk`, `pages/getting-started.njk`, `pages/vision.njk`, `llms.txt.njk`, `blog/why-most-agentic-tools-plateau.md`). Every listed fix (FAQ + JSON-LD, meta description rewrites, keyword additions, citations, `updated` frontmatter) is present in the rendered source. Section headers previously read `[PARTIALLY DONE]`/`[NEW]` despite every row already showing **Done** — corrected to `[DONE]` to match actual state. No keyword-injection or meta-rewrite work was applied this run because none was outstanding.
 
-> **[2026-12-12 Wave 0 queue hold — Ref #13980]** Every topic row without a `generated_date` across Priority 2 and all three `Stale Comparison Pages Flagged for Regeneration` sections was moved verbatim to `knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md` while the Segment B ICP & MVP realignment is in progress. No selectable topics remain in this queue until Wave 2b adds Segment B rows; `cron-content-generator.ts` STEP 1b files the scheduled audit issue and stops.
+> **[2026-12-12 Wave 0 queue hold — Ref #13980]** Every topic row without a `generated_date` across Priority 2 and all three `Stale Comparison Pages Flagged for Regeneration` sections was moved verbatim to `knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md` while the Segment B ICP & MVP realignment is in progress. No selectable topics remain in this queue until Wave 2b adds Segment B rows; `cron-content-generator.ts` STEP 1b files the scheduled audit issue and stops. Upstream writers (`cron-competitive-analysis` / `programmatic-seo-specialist`) must NOT append Company-as-a-Service comparison rows here while this hold is active.
 
 ---
 
@@ -239,9 +239,7 @@ Flagged by the scheduled Tier 0/3 competitive-intelligence scan (`competitive-in
 
 Staleness types: **H** = multi-harness framing (competitor framed purely as an alternative, or Soleur implied Claude-Code-only); **F** = stale competitor figures (not re-verified since 2026-06-08 or earlier).
 
-_All 11 rows without `generated_date` deferred to `knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md` (Ref #13980)._
-
-**Sequencing:** (1) Cursor and Devin pages now (both are in the AEO audit sample; the Cursor price re-check deadline is 2026-12-31). (2) Re-verify competitor figures before regenerating anything: the CI report warns not to use Tier 3 metrics in comparison pages until re-checked with web access. (3) H-type edits (harness framing) need no external data and can proceed immediately.
+_All 11 rows without `generated_date` and their sequencing note were deferred to `knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md` (Ref #13980)._
 
 _Flagged: 2026-12-01. Sources: competitive-intelligence.md (2026-12-01, Tier 0/3), audits/soleur-ai/2026-11-30-aeo-audit.md, audits/soleur-ai/2026-11-30-content-audit.md (#7179), plugins/soleur/lib/harness.ts._
 
@@ -249,7 +247,7 @@ _Flagged: 2026-12-01. Sources: competitive-intelligence.md (2026-12-01, Tier 0/3
 
 ## Auto-Discovered Topics
 
-Topics discovered via `/soleur:growth plan` when the queue was exhausted.
+Topics previously discovered via growth planning when the queue was exhausted (paused during the Wave 0 hold, Ref #13980).
 
 | Topic | Keywords | Source | Generated Date |
 |-------|----------|--------|----------------|
