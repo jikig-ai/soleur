@@ -141,7 +141,7 @@ const CLAUDE_CODE_FLAGS = [
 // "[Scheduled] Competitive Analysis", "scheduled-competitive-analysis",
 // "competitive-intelligence.md") asserted by the test suite to catch
 // silent paraphrasing across plan→work cycles.
-const COMPETITIVE_ANALYSIS_PROMPT = `IMPORTANT: This is an automated CI workflow. The AGENTS.md rule
+export const COMPETITIVE_ANALYSIS_PROMPT = `IMPORTANT: This is an automated CI workflow. The AGENTS.md rule
 Do NOT push directly to main.
 
 MILESTONE RULE: Every gh issue create command must include --milestone "Post-MVP / Later".
@@ -151,9 +151,14 @@ After your analysis is complete, create a GitHub issue titled
 "[Scheduled] Competitive Analysis - {{RUN_DATE}}"
 with the label "scheduled-competitive-analysis" summarizing your findings.
 
+SEGMENT B WAVE 1 HOLD (#13980 — active until Wave 2b merges):
+- Queue hold: Do NOT edit or append rows to knowledge-base/marketing/seo-refresh-queue.md. Route every new or stale comparison queue row exclusively to knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md so cron-content-generator stays paused until Wave 2b ships.
+- Pricing guard: NEVER add a public Soleur price, dollar tier table, or "$49/$149/$499" figure to knowledge-base/product/pricing-strategy.md — commercial terms during beta are principles-only and agreed per partner.
+- Battlecards: follow the Segment B Tier 0 primary deal alternatives (Dev Agencies & Freelancers, Fractional CTOs, DIY AI Builders, Devin/Cofounder, Cursor) and keep Tier 3 CaaS battlecards marked as Phase 2+ vision competitors.
+
 PERSISTENCE: Do NOT run git add, git commit, git push, or gh pr create/merge.
 The platform commits and opens a PR for your changes automatically after the run.
-Only changes under knowledge-base/product/competitive-intelligence.md and knowledge-base/product/competitive-intelligence/ (the report index + its shard files), knowledge-base/marketing/content-strategy.md, knowledge-base/product/pricing-strategy.md, knowledge-base/sales/battlecards/, and knowledge-base/marketing/seo-refresh-queue.md are persisted — keep all edits inside those paths.
+Only changes under knowledge-base/product/competitive-intelligence.md and knowledge-base/product/competitive-intelligence/ (the report index + its shard files), knowledge-base/marketing/content-strategy.md, knowledge-base/product/pricing-strategy.md, knowledge-base/sales/battlecards/, and knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md are persisted — keep all edits inside those paths.
 Creating the analysis issue above is REQUIRED: the platform only persists your changes after it verifies the issue exists.
 `;
 
@@ -192,7 +197,10 @@ export const COMPETITIVE_ANALYSIS_ALLOWED_PATHS = [
   "knowledge-base/marketing/content-strategy.md",
   "knowledge-base/product/pricing-strategy.md",
   "knowledge-base/sales/battlecards/",
-  "knowledge-base/marketing/seo-refresh-queue.md",
+  // #13980 Wave 1 hold (CTO Ruling 6): until Wave 2b merges, queue rows route
+  // to the deferred file and seo-refresh-queue.md is withheld from persistence
+  // so cron-content-generator cannot restart early.
+  "knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md",
 ] as const;
 
 // Spawn-env allowlist (NOT a denylist). PR-5 shape verbatim — the keys

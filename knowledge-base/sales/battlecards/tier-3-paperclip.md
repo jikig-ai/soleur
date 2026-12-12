@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-01
-last_reviewed: 2026-06-02
+last_updated: 2026-12-12
+last_reviewed: 2026-12-12
 review_cadence: monthly
 owner: CRO
 depends_on:
@@ -11,6 +11,8 @@ convergence_risk: Medium
 ---
 
 # Battlecard: Paperclip
+
+> **[2026-12-12 Phase 2+ vision competitor — NOT used for Segment B deals (#13980)]** Soleur's active beachhead is **Segment B (Your AI Engineering Department, led by a persistent AI CTO, for non-technical founders with an existing SaaS)**. Paperclip is tracked strictly for Soleur's **Phase 2+ Company-as-a-Service vision** and is not part of active Segment B deal cycles.
 
 > **[2026-12-01 Staleness note]** Competitor figures on this card were last verified 2026-05-30 and must be re-checked before use in a live deal.
 

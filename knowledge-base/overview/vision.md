@@ -1,5 +1,7 @@
 ---
-last_updated: 2026-09-25
+last_updated: 2026-12-12
+last_reviewed: 2026-12-12
+review_cadence: quarterly
 owner: CPO
 depends_on:
   - knowledge-base/marketing/brand-guide.md
@@ -8,107 +10,94 @@ depends_on:
 
 # Vision
 
-> "The first billion-dollar company run by one person isn't science fiction. It's an engineering problem. We're solving it."
+> "Your AI Engineering Department — led by a persistent AI CTO that takes your existing SaaS from MVP to production, with you in control of every change and every dollar."
 
 ---
 
 ## Mission
 
-Soleur exists to solve one engineering problem: enabling a single founder to build, ship, and scale a billion-dollar company.
+Soleur gives non-technical founders and small teams an accountable **AI Engineering Department**, led by a persistent **AI CTO**, that takes over the ongoing engineering of an existing SaaS product — making it safer to launch, delivering founder-approved features and fixes, verifying releases, and supporting scoped maintenance without requiring the founder to recruit or manage an engineering team.
 
-We are building the **Company-as-a-Service platform** — a full-stack AI organization that reviews, plans, builds, remembers, and self-improves. Every decision the founder makes teaches the system. Every feature or project gets better and faster than the last.
+Engineering ownership means accountable execution of agreed work within written service and support boundaries — never a transfer of legal, product, or infrastructure ownership. The founder keeps their source code, GitHub repositories, cloud accounts, domains, and final approval authority over every consequential change.
 
 The name Soleur is a portmanteau of Solo and Solar — entrepreneur energy and light to better the world.
 
 ---
 
-## Target Audience
+## Beachhead & Long-Term Trajectory
 
-### Primary: Technical Builders (Beachhead)
+### Primary Beachhead: Segment B (MVP → Production)
 
-Solo founders who code, use AI development tools, and think in systems. They understand agents, workflows, and software architecture. They refuse to accept that scale requires headcount.
+**Target:** Non-technical solo founders or small teams (`≤5` people) with an existing SaaS product (pre-revenue or `≤$10K` MRR) who need to launch safely, fix what breaks, and ship ongoing improvements without hiring an agency or full-time engineering team. Having an in-house developer or freelancer is not a disqualifier — some founders want an outside technical view and structured delivery.
 
-**Channels:** Hacker News, GitHub, Discord, docs
+**Core offer:** A persistent AI CTO backed by specialized engineering agents and human review from the Soleur team during beta. Soleur connects to the founder's GitHub repository, runs a read-only production-readiness assessment, builds a prioritized remediation and feature roadmap with time and cost estimates, implements approved changes through tests and security checks, ships through the founder's existing CI/CD (tenant-owned GitHub Actions + Environments), and monitors production with Mon–Fri CET business-hours escalation.
 
-**Proof points that resonate:** agent count, merged PR velocity, the brainstorm-plan-implement-review-compound lifecycle, architectural decisions
+**Channels:** Direct founder/angel/VC/incubator introductions, `soleur.ai`, LinkedIn, X/Twitter, founder-language blog content.
 
-### Secondary: Non-Technical Founders
+### Follow-Up Segment: Segment A (Idea → MVP)
 
-Founders who use AI tools (ChatGPT, Notion) but do not code. They want business leverage, not technical leverage. They experience the pain of doing 8 jobs alone but lack the vocabulary to describe it in engineering terms.
+Non-technical founders who have an idea but no codebase yet and want an opinionated, supported stack to build their first SaaS MVP. Addressed after Segment B validates with 3–5 design partners passing the end-to-end acceptance test.
 
-**Channels:** Blog, website, LinkedIn, X/Twitter, onboarding content
+### Phase 2+ Long-Term Vision: Company-as-a-Service (CaaS)
 
-**Proof points that resonate:** hours saved per week, departments covered, "the AI that already knows your business"
+Once Soleur proves reliable, accountable AI engineering delivery for Segment B founders, the platform expands horizontally across the rest of the company — marketing, legal, operations, product, finance, sales, and support — sharing the same compounding, git-tracked institutional memory. The 8-department Company-as-a-Service platform remains our explicit **Phase 2+ long-term vision**, not the current beta offer.
 
-### Qualifying Signal (Both Segments)
+### Secondary Channel: Self-Hosted CLI Plugin (BSL 1.1)
 
-- **Think in billions.** Not lifestyle entrepreneurs — founders who set out to build something that scales.
-- **At or approaching the hire/don't-hire fork.** The highest-value cohort is $10K–50K MRR founders deciding whether headcount is the only path to growth.
-- **Already using AI tools but frustrated by context loss.** The memory and compounding story lands hardest with founders who have tried ChatGPT and hit the "blank context every session" ceiling.
+Technical builders who live in terminal coding harnesses can self-host Soleur's full multi-domain agent library under the **BSL 1.1** license. It is linked from the site footer and GitHub as a developer-facing secondary surface, not the primary commercial funnel.
 
 ---
 
 ## Value Proposition
 
-### Primary Framing: "Stop hiring. Start delegating."
+### Claim-Plus-Control Positioning
 
-You are doing 8 jobs. Soleur helps you tackle 7 of them — marketing campaigns, legal contracts, competitive analysis, financial planning — delegated to AI agents that remember everything about your business.
+Every capability claim Soleur makes is paired with the control that backs it:
 
-### Memory-First Variant (A/B candidate)
+- **Persistent AI CTO + coordinated engineering agents** — paired with **human review by the Soleur team during beta**.
+- **Ships features, fixes bugs, and closes readiness gaps** — paired with **"You approve every change before it ships"** (plan, cost, time, and risk shown before work runs).
+- **Managed execution without hiring an agency or full-time engineers** — paired with **founder-set monthly spending limits with a hard cap and zero automatic overage**.
+- **Works directly in your existing codebase and hosting** — paired with **full founder ownership** of source code, GitHub org, cloud accounts, and domains.
+- **Watches your app and fixes what breaks, with your approval** — paired with **Mon–Fri, CET business-hours response** during beta (never "24/7" or "fully autonomous").
 
-The AI that already knows your business. Every time you use Soleur, it learns more about your company. Your marketing agent knows your brand guide. Your legal agent knows your compliance requirements. Your product agent knows your competitive landscape. One compounding knowledge base across 8 departments.
+### Commercial Model Principles (No Public Prices During Beta)
 
-### For Technical Founders
+Commercial terms are agreed one-to-one with each beta partner before any paid work begins. Every engagement follows three principles:
 
-60+ agents. 60+ skills. 420+ merged PRs — all shipped by one founder using the same platform they are selling. The system runs every department from strategy to shipping. You decide. Agents execute. Knowledge compounds.
+1. **Monthly AI CTO plan** including a set amount of AI CTO work and ongoing architectural continuity.
+2. **Capped metered execution** for extra engineering work — billed by use, only after founder approval, and never above the monthly hard cap the founder sets.
+3. **Transparent third-party infrastructure** — hosting, domains, and email providers remain in the founder's own accounts (or are passed through at cost).
 
-### Trust Scaffolding (required on all framings)
-
-All value framings must pair with trust signals: "human-in-the-loop," "starting point, not final answer," "your expertise, amplified." The #1 conversion objection across all founder segments is "What if the output is wrong?" — address it in every first-contact surface.
+*(Bring-Your-Own-Key encryption remains a technical architecture option and exception path under `ADR-004`, not the primary commercial model for Segment B.)*
 
 ---
 
 ## Key Differentiators
 
-### 1. Compounding Knowledge Base
+### 1. Continuous Engineering Relationship & Compounding Memory
 
-Every interaction teaches the system. Agents write structured learnings back to a shared knowledge base — a git-tracked directory of markdown files the founder can read and edit directly. No hosted vector database, no opaque black box — markdown stays canonical, backed by a disposable local index for semantic recall. The marketing agent knows what the legal agent decided. Context flows everywhere. This is what separates Soleur from "just use ChatGPT."
+Freelancers rotate and chat tools forget everything between prompts. Soleur maintains a git-tracked knowledge base inside the founder's repository — architecture decisions, readiness findings, incident history, and domain context — backed by local semantic recall (`ADR-337`) with zero third-party search vendors. Every approved task makes the next assessment, plan, and review faster and safer.
 
-### 2. Full AI Organization, Not a Copilot
+### 2. Accountable Lifecycle, Not Isolated Code Generation
 
-Soleur is not an assistant that helps you write. It is a full AI organization running 8 departments simultaneously:
+DIY AI builders generate prototypes quickly and leave founders stranded when production breaks. Soleur runs an end-to-end engineering lifecycle — read-only assessment, plain-language plan with cost/time/risk estimate, founder approval, sandboxed implementation, regression tests, multi-specialist code and security review, release verification, and post-deploy health checks.
 
-| Department | Coverage |
-|------------|----------|
-| Engineering | Plan, implement, review, test, ship |
-| Product | Spec, validate, roadmap, UX audit |
-| Marketing | SEO, content, copy, social, campaigns |
-| Sales | Pipeline, outbound, deal architecture |
-| Legal | Document generation, compliance audit, GDPR gate |
-| Finance | Budget, revenue, reporting |
-| Operations | Infra, provisioning, vendor research |
-| Support | Ticket triage, community management |
+### 3. Founder Ownership & Explicit Service Boundaries
 
-### 3. Agent-Native Architecture
+No proprietary lock-in, no revenue share, and no black-box cloud custody of customer credentials. Deploys flow through the founder's own GitHub Actions and Environments (`ADR-030` Approach A). Service boundaries, regulated-data exclusions (no government, health, or fintech/crypto workloads during beta), and offboarding terms are written down before production work begins.
 
-Anything a user can do, an agent can do. Anything a user can see, an agent can see. This agent-user parity is a hard architectural constraint — not a goal. The platform is designed from the ground up for autonomous operation, not as a chatbot with an API bolt-on.
+### 4. Team-Backed Beta Execution
 
-### 4. Self-Improving System
+Soleur is built and operated by a **core team of 4 plus advisors** (not a solo side project). During beta, human engineers review AI CTO output and handle business-hours escalations while the platform earns autonomy through measured evidence.
 
-The platform is designed, built, and shipped by Soleur — using Soleur. Every release is proof of the thesis. The system improves its own skills, agents, and workflows. Institutional knowledge compounds with each session. What took 5 hours in month one takes 20 minutes in month six.
+### 5. PWA-First Web Experience
 
-### 5. Delivery-Agnostic Access
-
-PWA-first architecture delivers the full agent capability from any device — web browser, mobile, desktop — without installation friction. The cloud CLI engine preserves 100% of orchestration value while the web platform provides visibility and control. Accessible anywhere the founder is, not only at a development terminal.
-
-### 6. BYOK and Data Sovereignty
-
-Bring Your Own Key (BYOK) encryption model ensures tenant data stays under operator control. Built-in GDPR/CCPA compliance gates and per-tenant data sovereignty from day one — not bolted on after growth.
+Founders review readiness checklists, discuss tradeoffs with their AI CTO, and approve consequential changes from any browser or mobile device. Notifications via email or Slack deep-link straight to the authenticated approval card in the web app.
 
 ---
 
 ## Long-Term Horizon
 
-The billion-dollar solo company is the benchmark. Every architectural decision, every agent, every skill is evaluated against whether it moves a single founder meaningfully closer to that threshold. The platform does not compete with team-based SaaS tools. It replaces the need for a team.
+First: prove that an AI Engineering Department led by a persistent AI CTO can safely take over, launch, and maintain real SaaS products for non-technical founders (3–5 design partners passing the Segment B acceptance test).
 
-When Soleur is complete, the constraint on company scale will be the quality of the founder's judgment — not the size of their payroll.
+Next: expand to Segment A (idea to production-ready MVP on an opinionated stack) and, in Phase 2+, grow into the full Company-as-a-Service platform where the same compounding knowledge base connects engineering to every other business department.

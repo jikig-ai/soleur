@@ -25,6 +25,7 @@ vi.hoisted(() => {
 import {
   cronCompetitiveAnalysis,
   COMPETITIVE_ANALYSIS_ALLOWED_PATHS,
+  COMPETITIVE_ANALYSIS_PROMPT,
   KILL_ESCALATION_MS,
   MAX_TURN_DURATION_MS,
 } from "@/server/inngest/functions/cron-competitive-analysis";
@@ -146,8 +147,27 @@ describe("#5111 — handler-side persistence (safeCommitAndPr migration)", () =>
       "knowledge-base/marketing/content-strategy.md",
       "knowledge-base/product/pricing-strategy.md",
       "knowledge-base/sales/battlecards/",
-      "knowledge-base/marketing/seo-refresh-queue.md",
+      "knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md",
     ]);
+  });
+
+  it("Segment B Wave 1 hold (#13980): routes queue rows to deferred file, forbids public Soleur prices, and follows Segment B tiers", () => {
+    expect(COMPETITIVE_ANALYSIS_PROMPT).toContain(
+      "knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md",
+    );
+    expect(COMPETITIVE_ANALYSIS_PROMPT).toContain(
+      "Do NOT edit or append rows to knowledge-base/marketing/seo-refresh-queue.md",
+    );
+    expect(COMPETITIVE_ANALYSIS_PROMPT).toContain(
+      "NEVER add a public Soleur price",
+    );
+    expect(COMPETITIVE_ANALYSIS_PROMPT).toContain("Segment B");
+    // Mechanical enforcement: seo-refresh-queue.md is withheld from allowedPaths until Wave 2b
+    expect(
+      COMPETITIVE_ANALYSIS_ALLOWED_PATHS.includes(
+        "knowledge-base/marketing/seo-refresh-queue.md" as never,
+      ),
+    ).toBe(false);
   });
 });
 

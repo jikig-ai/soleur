@@ -3,7 +3,8 @@ title: "Your AI Team Remembers Past Company Decisions by Meaning"
 type: announcement
 publish_date: 2026-12-11
 channels: discord, x, linkedin-personal
-status: scheduled
+status: parked
+parked_reason: "Segment B Wave 1 realignment (#13980): paused legacy CaaS/solo-founder social distribution until Wave 2b ships; publish_date already passed."
 pr_reference: "#13716"
 ---
 

@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-01
-last_reviewed: 2026-06-02
+last_updated: 2026-12-12
+last_reviewed: 2026-12-12
 review_cadence: monthly
 owner: CRO
 depends_on:
@@ -11,6 +11,8 @@ convergence_risk: Critical
 ---
 
 # Battlecard: Anthropic Cowork Plugins
+
+> **[2026-12-12 Phase 2+ vision competitor — NOT used for Segment B deals (#13980)]** Soleur's active beachhead is **Segment B (Your AI Engineering Department, led by a persistent AI CTO, for non-technical founders with an existing SaaS)**. Anthropic Cowork is tracked strictly for Soleur's **Phase 2+ Company-as-a-Service vision** and is not part of active Segment B deal cycles. For active Segment B battlecards, see `tier-0-dev-agencies-freelancers.md`, `tier-0-fractional-cto.md`, `tier-0-diy-ai-builders.md`, `tier-0-devin-cofounder.md`, and `tier-0-cursor.md`.
 
 > **[2026-12-01 Staleness note]** Competitor figures on this card were last verified 2026-03-12 (reviewed 2026-06-02) and must be re-checked before use in a live deal.
 

@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-09-25
-last_reviewed: 2026-06-01
+last_updated: 2026-12-12
+last_reviewed: 2026-12-12
 review_cadence: quarterly
 owner: CMO
 depends_on:
@@ -13,174 +13,185 @@ depends_on:
 
 ### Mission
 
-Soleur exists to solve one engineering problem: enabling a single founder to build, ship, and scale a billion-dollar company. We are building the Company-as-a-Service platform -- a full-stack AI organization that reviews, plans, builds, remembers, and self-improves. Every decision the founder makes teaches the system. Every feature or project gets better and faster than the last.
+Soleur gives non-technical founders and small teams an accountable **AI Engineering Department**, led by a persistent **AI CTO**, that takes over ongoing engineering of an existing SaaS product — making it safer to launch, delivering founder-approved improvements, verifying releases, and supporting scoped maintenance without hiring or managing an engineering team.
 
-The name Soleur is a portmanteau of Solo and Solar -- entrepreneur energy and light to better the world.
+Our **Phase 2+ long-term vision** is the full **Company-as-a-Service (CaaS)** platform — expanding from engineering to every business department over one compounding, git-tracked knowledge base. Public messaging leads with the Segment B AI Engineering Department offer today; Company-as-a-Service stays framed explicitly as the Phase 2+ vision.
+
+The name Soleur is a portmanteau of Solo and Solar — entrepreneur energy and light to better the world.
 
 ### Target Audience
 
-Solo founders who think in billions. Technical builders who refuse to accept that scale requires headcount. People who see the billion-dollar solo company not as science fiction, but as an engineering problem waiting to be solved.
+**Primary beachhead (Segment B):** Non-technical solo founders and small teams (`≤5` people) with an existing SaaS product (pre-revenue or `≤$10K` MRR) who built an MVP with a freelancer, agency, or DIY AI tool (Lovable, Bolt, Cursor) and now need to get to production safely, fix what breaks, and ship ongoing features without hiring a full-time engineering team. Having an in-house developer or freelancer is not a disqualifier — some founders want an outside view and structured engineering delivery.
+
+**Follow-up (Segment A):** Non-technical founders going from idea to MVP on a supported stack.
+
+**Secondary (Self-hosted BSL 1.1 CLI):** Technical builders who want to self-host Soleur's multi-domain agent library inside terminal coding harnesses. Linked from the footer and GitHub only — never the primary commercial CTA.
 
 ### Who Is Soleur For?
 
 | Segment | Description | Default channels |
 |---------|-------------|-----------------|
-| Technical builders | Founders who code, use Claude Code, think in systems. The beachhead audience. | HN, GitHub, Discord, docs |
-| Non-technical founders | Founders who use AI tools (ChatGPT, Notion) but don't code. Want business leverage, not technical leverage. | Blog, website, LinkedIn, X/Twitter, onboarding content |
+| Non-technical founders & small teams (≤5) | Founders with an existing SaaS MVP who want an accountable AI Engineering Department without hiring engineers. **The primary beachhead (Segment B).** | Website (`soleur.ai`), Blog, LinkedIn, X/Twitter, angel/VC/incubator intros, onboarding content |
+| Technical builders | Developers who code, use terminal AI harnesses, and want the self-hosted BSL 1.1 CLI library. **Secondary audience.** | GitHub, Discord, HN, docs (linked from site footer) |
 
-The blog is written for non-technical founders by default (see `### Blog` under Channel Notes). Technical write-ups live on GitHub or in the docs, not on the blog. This reverses the 2026-03-29 routing (#1004), which sent the blog to technical builders; it changed on 2026-09-25 (#8774) after a mechanism-first post was rejected for losing its non-technical reader.
+The blog is written for non-technical founders by default (see `### Blog` under Channel Notes). Technical write-ups live on GitHub or in the docs, not on the blog. This reflects the 2026-09-25 routing decision (#8774) and aligns directly with the Segment B beachhead.
 
 ### Positioning
 
-Soleur is not a copilot. Not an assistant. It is a full AI organization -- 60+ agents, 60+ skills, and compounding knowledge -- that operates as every department from strategy to shipping. The brand energy mirrors Tesla and SpaceX: audacious, mission-driven, future-focused. We lead with the ambitious platform vision, never the plugin description.
+**Why this positioning:** Real founder and advisor interviews showed that non-technical founders with an existing SaaS feel acute, immediate engineering pain — launch anxiety, fragile freelancer/DIY codebases, security questionnaires, and broken releases — and are willing to talk about an accountable engineering partner today. Broad "Company-as-a-Service across 8 departments" positioning required too much category education and anchored Soleur against `$20–$49` consumer tools. Leading with **Your AI Engineering Department, led by a persistent AI CTO** matches the founder's immediate problem, preserves full founder control, and builds the bridge to the Phase 2+ multi-department vision.
 
-**Tagline:** The Company-as-a-Service Platform
+**Primary positioning statement:** Soleur is **Your AI Engineering Department** — led by a persistent AI CTO that assesses your existing SaaS, builds a production-readiness roadmap, ships approved features and fixes, and monitors your app with human review during beta. You keep your code, cloud accounts, and approval over every change.
 
-**Thesis:** "The first billion-dollar company run by one person isn't science fiction. It's an engineering problem. We're solving it."
+**Tagline (primary):** Your AI Engineering Department
 
-**General thesis (non-technical channels):** "Running a company alone shouldn't mean doing everything alone. Soleur gives you a full team of AI specialists -- marketing, legal, operations, finance -- that learn your business and work together."
+**Hero sub-line:** The technical co-founder you never had to hire: an AI CTO that ships, fixes and maintains your SaaS. *(CMO review 2026-12-11 replaced "secures and runs" pending final CLO check in `signoffs.md`.)*
 
-> **[2026-03-22 Business Validation Review]** The positioning statement, tagline, and thesis remain valid -- user research confirmed the CaaS vision resonates strongly with founders. However, "terminal-first workflow" is no longer a positioning asset. The positioning must be delivery-agnostic: accessible from any device, not tied to a specific development environment. The phrase "operates as every department from strategy to shipping" holds. What changes is the access surface, not the mission. When the web platform ships, positioning language should emphasize "accessible anywhere" alongside the existing "full AI organization" framing. No changes to mission or thesis required.
+**Control line:** You approve every change before it ships.
+
+**Phase 2+ vision tagline (vision pages only):** The Company-as-a-Service Platform — retained exclusively on `/vision/`, `/company-as-a-service/`, `/agents/`, and `/skills/` alongside an explicit Phase 2+ vision banner.
+
+**Retired taglines (do not use in new copy):**
+- ~~"Stop hiring. Start delegating."~~ — retired; too broad and tied to the old CaaS replacement pitch.
+- ~~"Build a Billion-Dollar Company. Alone."~~ — retired from primary surfaces; mismatches Segment B small-team founders and reads as hype.
+- ~~"One platform. 8 departments."~~ / ~~"60+ agents across 8 departments"~~ — retired from homepage and primary Segment B copy.
 
 ## Founder
 
-- **Name:** Jean Deruelle
-- **Role:** Founder & CEO
-- **Company:** Jikigai (legal entity), operating Soleur (product)
+- **Founder & CEO:** Jean Deruelle
+- **Core Team:** Core team of 4 engineers and builders (Jean, Oleg, Alex, Nicco) plus advisors
+- **Company:** Jikigai (legal entity, France), operating Soleur (product)
 
-Use this section as the authoritative source when any skill or agent needs to attribute content, generate About pages, produce author schema, or write LinkedIn Personal posts in the founder's voice. Never infer the founder's name from org names, GitHub handles, or domain slugs.
+Use this section as the authoritative source when any skill or agent needs to attribute content, generate About pages, produce author schema, or write LinkedIn Personal posts in the founder's voice. Never describe Soleur as a "one-person company" or "built by one founder" on current product surfaces — represent the core team of 4 plus advisors accurately. Never infer names from org slugs or GitHub handles.
 
 ## Voice
 
 ### Brand Voice
 
-Ambitious-inspiring. Bold, forward-looking, energizing. The voice of Soleur is the voice of someone who has already seen the future and is building it right now. We speak like Vercel markets -- with conviction, precision, and an undercurrent of inevitability.
+Grounded, reassuring, concrete, and precise. We speak like a seasoned CTO who respects a non-technical founder's intelligence and never oversells. Confident without hype, honest about boundaries, and explicit about what the founder controls.
 
-**Core adjectives:** Bold. Forward-looking. Energizing. Mission-driven. Precise.
+**Core adjectives:** Grounded. Accountable. Clear. Concrete. Honest.
 
 ### Tone Spectrum
 
 | Context | Tone | Example |
 |---------|------|---------|
-| Marketing / Hero | Maximum ambition, declarative | "Build a Billion-Dollar Company. Alone." |
-| Product announcements | Confident, concrete | "60+ agents. Every department. From idea to shipped." |
-| Technical docs | Clear, precise, no fluff | "The compound skill chains two agents sequentially." |
-| Community / Discord | Direct, collaborative, still bold | "Shipped. Try it and tell us what breaks." |
-| Error messages | Honest, actionable | "Agent failed. Here's the log. Here's the fix." |
-| Non-technical founders | Clear, outcome-focused, no jargon | "Your AI marketing team writes copy, plans campaigns, and tracks competitors -- without you hiring anyone." |
+| Marketing / Hero | Clear, reassuring, concrete — capability paired with control | "Your AI Engineering Department. You approve every change before it ships." |
+| Product / Beta updates | Concrete, honest about scope | "Your AI CTO reviews the codebase, flags go-live blockers, and estimates cost before writing code." |
+| Technical docs (self-hosted BSL 1.1) | Clear, precise, no fluff | "The compound skill chains two agents sequentially." |
+| Community / Discord | Direct, collaborative, grounded | "Shipped. Try it and tell us what breaks." |
+| Error messages | Honest, actionable | "We couldn't save your application. Check for missing answers or email hello@soleur.ai." |
+| Non-technical founders (Blog / Sales) | Plain language, outcome-focused, zero jargon | "Before your first customer signs on, you need to know what could break — and what it costs to fix." |
+
+### Claim-Plus-Control Rule & Banned Claims
+
+**Claim-plus-control rule (mandatory on every Segment B surface):** Every capability claim must sit next to the control that governs it:
+- Ships features and fixes → **You approve every change before it ships.**
+- Managed execution → **Founder-set monthly spending limit, hard cap, no automatic overage.**
+- AI CTO + specialized engineering agents → **Human review by the Soleur team during beta.**
+- Takes over ongoing engineering → **You keep full ownership of your code, GitHub repo, cloud accounts, and domains.**
+- Watches your app and fixes what breaks → **Mon–Fri, CET business-hours response during beta.**
+
+**Banned claims (never use outside explicitly badged Phase 2+ vision pages; enforced by Guard 1 in Wave 2b):**
+- `"fully autonomous"` — Soleur is founder-approved and human-reviewed during beta.
+- `"24/7"` — beta escalation is Mon–Fri, CET business hours (negated mentions like *"in business hours, not 24/7"* are permitted).
+- `"replace your CTO"` — position as *"the technical co-founder you never had to hire"* or *"your AI Engineering Department"*, not replacing a human executive.
+- `"automatic rollback"` — Soleur uses feature flags and fix-forward in founder UX; backend safety nets are not promised as founder-facing automatic rollback.
+- Compliance certifications (`"SOC 2 certified"`, `"ISO 27001"`, `"HIPAA compliant"`, `"GDPR certified"`) — Soleur identifies technical readiness gaps and never certifies legal or regulatory compliance.
+- Uncontrolled absolute verbs (`"secures your SaaS"`, `"runs your company"` / `"runs your SaaS"`) — use scoped verbs (`"ships, fixes and maintains your SaaS"`).
+- Legacy CaaS primary copy on non-vision pages: `"billion-dollar"`, `"Stop hiring"`, `"8 departments"`, `"60+ agents"`, `"Company-as-a-Service"` presented as the current beta offer.
+- Public prices (`$49`, `$149`, `$499`, `$95,000/mo`, `"founder pricing"`) — no public prices during beta; commercial terms are agreed per partner.
 
 ### Do's and Don'ts
 
 **Do:**
 
-- Lead with what becomes possible, not what the tool does
-- Use declarative statements ("Build at scale" not "Try building at scale")
-- Frame the founder as the decision-maker, the system as the executor
-- Use concrete numbers when available (60+ agents, 60+ skills)
-- When referencing a public tool, platform, company, or product by name in marketing content, include its official website URL and/or verified social media handle if available. This increases credibility, helps readers discover the referenced entity, and invites engagement from the referenced party (retweets, quotes, shares). Verify handles via the entity's official website or verified account — never guess. If the handle cannot be verified, include the website URL only. Do not include handles for competitors in comparison posts.
+- Pair every capability claim with its concrete control (approvals, spending cap, human review during beta, founder ownership)
+- Use honest scoping words when boundaries matter (`"during beta"`, `"within agreed service boundaries"`, `"Mon–Fri, CET business hours"`, `"on supported stacks"`) — accuracy beats bravado
+- Frame the founder as the owner and decision-maker, Soleur as the accountable engineering department
+- Use `"Beta Tester"` on public CTAs and application copy (`"Apply as a Beta Tester"`); keep `"design partner"` as the internal term for the first 3–5 hand-picked accounts
+- When referencing a public tool, platform, company, or product by name in marketing content, include its official website URL and/or verified social media handle if available. Verify handles via the entity's official website or verified account — never guess. Do not include handles for competitors in comparison posts
+- Write `"we"` when speaking as Soleur, `"you"` when addressing the founder
+- Keep sentences short, plain, and jargon-free for non-technical founders
 
-> **Numbers: soft floors in prose.** Use "60+ agents" and "60+ skills" in static documentation and marketing prose. The live site renders exact counts from the filesystem via `{{ stats.agents }}` / `{{ stats.skills }}` -- never duplicate the exact count in prose, where it will drift as new agents and skills ship. Soft floors stay accurate across releases.
-
-> **[2026-10-06 Homepage computed counts (#9579)]** Pages that set `summaryCounts: computed` in their frontmatter (the homepage only) render the live `{{ stats.agents }}` / `{{ stats.skills }}` counts in prose, because the hero, the FAQ answer, the final CTA and the page summary would otherwise contradict the stat strip beside them. Pricing, about, vision, agents, skills, blog posts and static prose keep the soft floor. The stats line quoted under the 2026-03-22 Business Validation note below is a static-prose use and keeps the floor. Pinned by "#9579 Guard 2" in `plugins/soleur/test/seo-aeo-drift-guard.test.ts`; do not quote an exact count in this guide (`marketing-content-drift.test.ts` Test 1 rejects stale literals).
-
-- Write like the future is already here
-- Use "we" when speaking as Soleur, "you" when addressing the founder
-- Keep sentences short and punchy in marketing copy
-- When writing for non-technical founders: define technical terms on first use, lead with business outcomes, use "your AI team" instead of "60+ agents," and explain concepts in business terms (e.g., "knowledge base" = "your company's institutional memory")
+> **No agent counts on the homepage or primary Segment B pages.** Do not put `"60+ agents"`, `"60+ skills"`, or exact agent counts on the homepage, `/pricing/`, `/ai-cto/`, or Segment B sales copy — non-technical founders buy accountable engineering outcomes, not agent headcount. On the secondary Phase 2+ vision and developer catalog pages (`/agents/`, `/skills/`, `/getting-started/`), use soft floors (`"60+ agents"`, `"60+ skills"`) in static prose and never hardcode exact counts that drift (`marketing-content-drift.test.ts` Test 1).
 
 **Don't:**
 
-- Say "AI-powered" or "leverage AI" -- the entire platform is AI; saying it is redundant
-- Use "just" or "simply" -- these minimize the ambition
-- Say "assistant" or "copilot" -- Soleur is an organization, not a helper
-- Say "terminal-first" or "CLI-native" as a positioning advantage -- the delivery pivot requires device-agnostic language [added 2026-03-22, per business validation]
-- Hedge with "might," "could," or "potentially"
-- Use startup jargon ("disrupt," "synergy," "move the needle")
-- Over-explain -- trust the reader's intelligence
-- Use emojis in formal marketing copy (acceptable in Discord)
-- Call it a "plugin" or "tool" in public-facing content -- it is a platform. **Exception:** "plugin" is permitted in literal CLI commands (`claude plugin install`), in legal documents where "Plugin" is a defined term, and in technical documentation describing the installation mechanism
-- Assert a competitor's revenue, ARR, or customer count as fact in published copy [added 2026-07-20, per #6768 -- second stale-figure incident on a published surface]. Cite verifiable signals instead -- funding rounds, headcount, or public pricing. Vendor-reported metrics get explicit attribution ("Polsia reports...", "third-party estimates range from...") or get omitted. This applies to rendered copy **and** to machine-ingested structured data (JSON-LD `acceptedAnswer`, `og:description`), which answer engines quote verbatim with no page context
+- Say `"AI-powered"` or `"leverage AI"` — redundant
+- Use `"just"` or `"simply"` to minimize complex engineering work
+- Say `"assistant"` or `"copilot"` — Soleur is an AI Engineering Department, not a code-completion helper
+- Use startup hype (`"disrupt"`, `"synergy"`, `"move the needle"`, `"world's first"`, `"billion-dollar"`)
+- Make unbacked autonomy, uptime, security, or compliance promises (see **Banned claims** above)
+- Use `"terminal-first"` or `"CLI-native"` as a primary positioning asset
+- Call the hosted product a `"plugin"` or `"tool"` in public-facing Segment B copy. **Exception:** `"plugin"` is permitted for the self-hosted BSL 1.1 CLI library (footer/GitHub links, `/getting-started/`, `/claude-code-plugins/`, literal CLI install commands, and legal documents where `"Plugin"` is a defined term)
+- Use `"agentic software factory"` in the homepage hero or first-contact sales headlines — Segment B founders do not search for that phrase. **Exception:** `"agentic software factory"` is permitted for search/explanatory framing in the How it works section heading (`"We operate the agentic software factory for you"`) and methodology articles
+- Assert a competitor's revenue, ARR, or customer count as fact in published copy [added 2026-07-20, per #6768]. Cite verifiable signals instead (funding rounds, headcount, public pricing), or attribute vendor-reported metrics explicitly. Applies to rendered copy **and** JSON-LD / meta tags
+- Use emojis in formal marketing copy (sparingly acceptable in Discord)
 
 ### Audience Voice Profiles
 
-Two registers share the same brand identity (bold, mission-driven, precise). They differ in vocabulary, explanation depth, and proof points.
+Two registers share the same brand identity (grounded, accountable, clear). They differ in vocabulary, explanation depth, and proof points.
 
-**Technical register** (default for HN, GitHub, Discord, docs):
+**Technical register** (default for GitHub, Discord, HN, self-hosted BSL 1.1 docs):
 
-- Use engineering metaphors and developer-native terms freely
-- Proof points: "420+ merged PRs," "60+ agents, 60+ skills," "brainstorm-plan-implement-review-compound lifecycle"
-- Assume the reader understands agents, CLI, workflows, and software development concepts
-- "Trust the reader's intelligence" applies -- don't over-explain
+- Use engineering terms, architecture references, and BSL 1.1 CLI details directly
+- Proof points: git-tracked knowledge base, tenant-owned GitHub Actions + Environments (`ADR-030`), multi-specialist review gates, local semantic recall (`ADR-337`)
+- Assume the reader understands repos, PRs, CI/CD, and agent harnesses — be direct and factual
 
-**General register** (default for the blog, website, LinkedIn, X/Twitter, onboarding content):
+**General register** (default for the blog, website, LinkedIn, X/Twitter, Segment B sales & onboarding content):
 
-- Plain language -- no jargon without immediate definition in the same sentence
-- Proof points: "saves 15+ hours/week on marketing, legal, and ops," "handles 7 of the 8 jobs you're doing alone," "remembers everything about your business"
-- Use business analogies: "your AI team" not "60+ agents," "your company's memory" not "compounding knowledge base," "AI specialists" not "domain leader agents"
+- Plain language — zero unexplained technical jargon; define any unavoidable term in the same sentence
+- Proof points: readiness checklist before launch, cost/time/risk estimate before work starts, founder-set monthly spending cap, human review during beta, you keep your code and cloud accounts
+- Use business terms: `"your AI Engineering Department"` or `"your AI CTO"` instead of `"agents"`, `"your product's engineering memory"` instead of `"compounding knowledge base"`, `"go-live safety checklist"` instead of `"CI/CD & security audit"`
 - Key term glossary for inline definitions:
-  - **Agents** = "AI specialists that handle specific business functions"
-  - **Skills** = "workflows the AI team follows to get things done"
-  - **Knowledge base** = "your company's institutional memory -- everything your AI team learns stays and compounds"
-  - **Compounding** = "gets smarter the more you use it"
-  - **Cross-domain coherence** = "your marketing agent knows what your legal agent decided"
-- "Explain, don't dumb down" -- maintain confidence and precision, just use accessible vocabulary
+  - **AI CTO** = "your dedicated technical lead that turns business priorities into scoped engineering plans and explains every risk and cost in plain language"
+  - **Knowledge base / engineering memory** = "the written record of your architecture, past decisions, and fixes — stored in your own repository so nothing is lost between tasks"
+  - **Approval card** = "the plain-language summary of what will change, why, estimated cost, time, and risk that you approve before work ships"
+  - **Feature flag** = "a switch that lets new changes be turned on safely or turned off immediately without breaking live users"
+- "Explain, don't dumb down" — treat the founder as a sharp business owner who should not have to become an engineer to ship reliable software
 
 ### Value Proposition Framings
 
-> **[2026-03-26 Synthetic Research Review]** Tested three framings against 10 synthetic founder personas. Pain-point framing won 7/10. CaaS framing requires market education a bootstrapped company can't afford. Tool-replacement failed for pre-revenue founders (6/10 of the cohort) who don't have tool spend to replace. These findings are hypotheses to validate in real interviews.
+**Primary framing (Segment B beachhead):** `"Your AI Engineering Department"`
 
-**Primary framing (pain-point):** "Stop hiring, start delegating"
+- Use: Homepage hero, `/pricing/` (Beta Tester application), `/ai-cto/`, outbound introductions
+- Pitch: "You built an MVP. Now you need to launch it safely, fix what breaks, and keep shipping — without hiring an agency or full-time engineering team. Soleur gives you a persistent AI CTO that assesses your codebase, plans every change with a cost and time estimate, and ships only what you approve."
+- Control pair: "You approve every change before it ships. You set the monthly spending limit. You keep your code and cloud accounts. Human engineers review the work during beta."
 
-- Use: Landing page hero, outbound messaging, first-contact copy
-- Pitch: "You're doing 8 jobs. Soleur helps you tackle 7 of them — marketing campaigns, legal contracts, competitive analysis, financial planning — delegated to AI agents that remember everything about your business."
-- Why: Near-universal problem recognition. "You're doing 8 jobs" describes every solo founder's lived experience. Softened claim ("helps you tackle" not "handles") for pragmatist credibility.
-- Segment: Best for $10K-50K MRR founders at the hire/don't-hire fork
+**Memory-continuity variant:** `"An AI CTO that remembers your product"`
 
-**Memory-first variant (recommended for A/B test):** "The AI that already knows your business"
+- Use: Follow-up messaging, `/ai-cto/`, comparison against freelancers and DIY chat tools
+- Pitch: "Freelancers rotate and chat tools start blank every morning. Your AI CTO keeps a permanent engineering record in your own GitHub repository — architecture, past bugs, security checks, and every decision you approved."
 
-- Use: A/B test against primary framing on landing page
-- Pitch: "Every time you use Soleur, it learns more about your company. Your marketing agent knows your brand guide. Your legal agent knows your compliance requirements. Your product agent knows your competitive landscape. One compounding knowledge base across 8 departments."
-- Why: "Memory" / persistent context generated the strongest unprompted positive reactions across 4 personas. This is the feature that separates Soleur from "just use ChatGPT." Not one of the three tested framings — emerged from cross-cutting analysis.
-- Segment: Best for pre-revenue enthusiasts who already use ChatGPT and are frustrated by context loss
-
-**CaaS framing (secondary, education-heavy):** "Your AI company" — retain for deep content (blog posts, case studies) where there's space to explain the concept. Not suitable for headlines or first-contact messaging.
-
-**Tool-replacement framing (retire as primary):** "One platform, 8 departments" — demote to secondary proof point on the pricing page for later-stage founders. Not suitable for headlines. The $765-3,190/month comparison only resonates with $15K+ MRR founders with established tool stacks.
-
-**Trust scaffolding (add to all framings):** All three framings lacked trust signals. Add phrases like "human-in-the-loop," "starting point, not final answer," or "your expertise, amplified" to address the #1 objection across 8/10 personas: "What if the output is wrong?"
+**Phase 2+ vision framing (vision pages only):** `"Company-as-a-Service"` — retained strictly on `/vision/`, `/company-as-a-service/`, `/agents/`, and `/skills/` with an explicit Phase 2+ banner explaining that today's product starts with the AI Engineering Department.
 
 ### Example Phrases
 
-**Announcements:**
+**Hero & product descriptions:**
 
-- "Every department. From idea to shipped."
-- "Your AI organization just got smarter."
-- "One founder. Full-stack AI. No compromises."
-
-**Product descriptions:**
-
-- "You decide. Agents execute. Knowledge compounds."
-- "Not a copilot. Not an assistant. A full AI organization that reviews, plans, builds, remembers, and self-improves."
-- "Designed, built, and shipped by Soleur -- using Soleur."
-- "Stop hiring. Start delegating." _[Added 2026-03-26: lead pain-point framing]_
-- "The AI that already knows your business." _[Added 2026-03-26: memory-first variant for A/B testing]_
+- "Your AI Engineering Department."
+- "The technical co-founder you never had to hire: an AI CTO that ships, fixes and maintains your SaaS."
+- "You approve every change before it ships."
+- "Watches your app and fixes what breaks, with your approval. During beta the Soleur team responds Mon–Fri, CET business hours."
+- "No public prices during beta. We agree scope and terms with you on a call, before any paid work."
+- "You set the monthly limit. No automatic overage."
 
 **Community replies:**
 
-- "Shipped. Let us know what you build with it."
+- "Shipped. Let us know what breaks."
 - "Good catch. Fix is in, deploying now."
 - "That's the right instinct. Here's how to wire it up."
 
 **Error / system messages:**
 
-- "Agent failed on step 3. Logs attached. Retrying with fallback."
-- "Knowledge base updated. 4 new learnings captured."
+- "We couldn't save your application. Check that every required answer is filled in, or email hello@soleur.ai."
+- "Knowledge base updated. Architecture notes and readiness checklist refreshed."
 
 ## Visual Direction
 
 ### Color Palette
 
-The visual identity follows the **Solar Forge** direction: raw power being shaped by one person's judgment. Energy against darkness. Two formally-approved palettes ship together: **Solar Forge** (dark, default) and **Solar Radiance** (light, forge at dawn). The system theme toggle picks between them; never invert tokens at runtime.
+The visual identity follows the **Solar Forge** direction: clarity and craft shaped by founder judgment. Two formally-approved palettes ship together: **Solar Forge** (dark, default) and **Solar Radiance** (light, forge at dawn). As Amélie's Figma V1 design system rolls out (Wave 4), the palette evolves toward cleaner, mobile-first **WCAG 2.2 AA** compliance with light/dark parity, rounded cards in the web app, and higher-contrast secondary text while keeping the dark + gold Solar Forge DNA. The system theme toggle picks between palettes; never invert tokens at runtime.
 
 #### Solar Forge (dark, default)
 
@@ -193,7 +204,7 @@ The visual identity follows the **Solar Forge** direction: raw power being shape
 | Gold Gradient Start | `#D4B36A` | CTAs, buttons (left/top) |
 | Gold Gradient End | `#B8923E` | CTAs, buttons (right/bottom) |
 | Text Primary | `#FFFFFF` | Headlines, body text |
-| Text Secondary | `#848484` | Subheadlines, descriptions |
+| Text Secondary | `#848484` | Subheadlines, descriptions *(WCAG AA contrast improvement planned in Figma V1)* |
 | Text Tertiary | `#6A6A6A` | Captions, metadata, timestamps |
 
 #### Solar Radiance (light)
@@ -222,7 +233,7 @@ The visual identity follows the **Solar Forge** direction: raw power being shape
 
 | Token | Hex | oklch | Usage |
 |-------|-----|-------|-------|
-| `--border-default` | `#D8C9A6` | `oklch(0.835 0.045 88)` | Subtle dividers, card borders. Decorative -- exempt from WCAG 1.4.11 (3:1 only required when the border is the sole indicator of a UI component boundary). |
+| `--border-default` | `#D8C9A6` | `oklch(0.835 0.045 88)` | Subtle dividers, card borders. Decorative -- exempt from WCAG 1.4.11. |
 | `--border-emphasized` | `#9B8857` | `oklch(0.610 0.058 84)` | Active inputs, focused tabs, structural rules where the border conveys state. Hits 3.0-3.2:1 across all surfaces. |
 
 **Accents**
@@ -250,42 +261,39 @@ Body text target ≥ 4.5:1, large text & UI components ≥ 3:1. All ratios sRGB-
 
 `--text-on-accent` (`#1A1612`) on the CTA gradient: **8.00:1** at the start stop, **6.18:1** at the end stop -- AA body throughout the gradient.
 
-`--border-emphasized` on `--bg-surface-2` is 2.74:1 (below 3:1). Mitigation: when the emphasized border is the sole indicator of a UI state, also apply a thicker stroke (2px) or pair with a `--accent-gold-fg` accent. Designer review required before shipping a component that places emphasized borders directly on surface-2.
+`--border-emphasized` on `--bg-surface-2` is 2.74:1 (below 3:1). Mitigation: pair with a 2px stroke or `--accent-gold-fg` accent when the border is the sole state indicator.
 
 ### Typography
 
-Scope-aware typography: the **marketing surface** (Eleventy site at `plugins/soleur/docs/**`, X/LinkedIn banners, landing pages) leads with Cormorant Garamond headlines; the **web-platform dashboard** (`apps/web-platform/**`) uses Inter app-wide for headlines and body to match the operator-tool reading. The serif is a marketing differentiator, not a dashboard requirement (#3556).
+Scope-aware typography: the **marketing surface** (`plugins/soleur/docs/**`, social banners, landing pages) leads with Cormorant Garamond headlines; the **web-platform app** (`apps/web-platform/**`) uses Inter app-wide for headlines and body to match a clean, mobile-first founder interface (#3556).
 
 | Role | Font | Weight | Notes |
 |------|------|--------|-------|
-| Headlines (marketing site, banners, landing) | Cormorant Garamond | 500 | Serif -- deliberately distinguishes from every dev tool |
-| Headlines (web-platform dashboard) | Inter | 500-600 | Operator surface; sans-only by design (#3556) |
+| Headlines (marketing site, banners, landing) | Cormorant Garamond | 500 | Serif -- distinguishes Soleur from generic developer tools |
+| Headlines (web-platform app) | Inter | 500-600 | Clean founder-first UI; sans-only by design (#3556) |
 | UI / Body | Inter | 400-600 | Clean, legible, industry standard |
-| Data / Code | JetBrains Mono | 400 | Monospace for technical content |
+| Data / Code | JetBrains Mono | 400 | Monospace for technical docs and developer surfaces |
 | Section Labels | Inter | 600 | 12px, letterSpacing 3, gold color, ALL CAPS |
 | Logo Wordmark | Inter | 500 | letterSpacing 4, spaced-out "SOLEUR" |
 
 ### Style
 
-- **Metaphor (dark / Solar Forge):** A forge. Raw power being shaped by one person's judgment. Energy against darkness.
-- **Metaphor (light / Solar Radiance):** A forge at dawn. Same forge, same gold, first light catching the metal. Embers visible as warmth, not blaze. The ambition is unchanged -- the moment is emergence, not eruption. Cream is parchment, not paper; gold is sunlit, not lit-from-behind.
-- **Corners:** Sharp (0px border-radius) in both palettes. Architectural precision. No rounded corners.
-- **Logo:** Gold Circle -- a circular gold stroke containing a serif "S", paired with the spaced-out "SOLEUR" wordmark. In Solar Radiance, the stroke uses `--accent-gold-fg` (`#9C7A2E`) so the logo reads cleanly against cream; the wordmark uses `--text-primary`.
-- **Imagery (dark):** Dark backgrounds with gold accents. Minimal, structural. No stock photos of people shaking hands.
-- **Imagery (light):** Cream/parchment backgrounds with bronzed-gold accents. Same minimal, structural language -- never beige corporate, never airy "wellness app." If a screenshot or render is shipped in both modes, the composition stays identical and only the surface tokens swap. No stock photos.
-- **Motion:** Subtle, purposeful. No bouncing or playful animations. Dark mode reads as "light emerging from darkness"; light mode reads as "structure catching daylight" -- the same restraint, mirrored.
-- **Density:** Generous whitespace. Let the content breathe. The emptiness is part of the power. Holds in both palettes.
+- **Metaphor (dark / Solar Forge):** Crafted engineering under founder judgment. Warm gold against dark obsidian.
+- **Metaphor (light / Solar Radiance):** Forge at dawn. Warm cream parchment (`#FBF7EE`) with bronzed gold accents (`#9C7A2E`).
+- **Corners:** Marketing site uses sharp architectural geometry; Figma V1 web app adopts soft rounded cards for warmer mobile-first usability while preserving Solar Forge tokens.
+- **Logo:** Gold Circle -- a circular gold stroke containing a serif "S", paired with the spaced-out "SOLEUR" wordmark.
+- **Imagery:** Minimal, structural, authentic UI previews. No stock photos of people shaking hands.
+- **Motion:** Subtle, purposeful. No bouncing or playful animations.
+- **Density:** Generous whitespace. Let the content breathe on both desktop and mobile viewports.
 
 ## Channel Notes
 
 ### Discord
 
-- Tone shifts slightly casual but retains the boldness. Direct, collaborative, builder-to-builder.
+- Tone shifts slightly casual while staying grounded and builder-to-builder.
 - Emojis are acceptable sparingly -- prefer structural ones (arrows, checkmarks) over decorative ones.
 - Keep messages concise. If it needs a wall of text, link to docs instead.
-- Announcements should still carry the brand energy: declarative, concrete, forward-looking.
-- Engage with the community as equals who are building the future together.
-- Example announcement: "New: SEO + AEO for your docs site. One skill, three sub-commands. Ship it."
+- Engage with the community as equals building reliable software.
 - Example reply: "Good question. The compound skill handles that -- docs here: [link]"
 
 #### Release Digest
@@ -294,225 +302,120 @@ Automated weekly post to #releases (Fridays). These are operational rules for un
 
 - **Format:** 3-5 highlight bullets, each one sentence in the shape "what shipped + why it matters to a founder." Close with exactly one remainder line: "…plus N more releases, vA → vB." Total post ≤2000 characters. No @-mentions, no contributor names, no commit hashes, no links unless they appear in the release notes.
 - **Selection rubric:** rank candidate releases by (1) founder impact — something a user can now do, stop doing, or stop worrying about; (2) breadth — affects most users, not one niche config; (3) novelty — new capability beats fix beats chore. Never rank by commit count, diff size, or release frequency.
-- **Tone:** declarative, concrete, builder-to-builder. Lead each bullet with the outcome, not the component name. State only what shipped — no roadmap promises, no hype adjectives ("game-changing," "massive"), no "just/simply," no "AI-powered." Use a number only if it appears verbatim in the source release notes. Structural emoji (arrows, checkmarks) sparingly; decorative emoji never.
-- **Example highlight:** "Release notifications now land in Slack instead of Discord DMs — your team sees ships where they already work."
+- **Tone:** concrete, builder-to-builder. Lead each bullet with the outcome, not the component name. State only what shipped — no roadmap promises, no hype adjectives ("game-changing," "massive"), no "just/simply," no "AI-powered." Use a number only if it appears verbatim in the source release notes. Structural emoji (arrows, checkmarks) sparingly; decorative emoji never.
 - **Quiet week (zero user-facing releases — internal-infra-only weeks count as quiet):** post one line only, e.g. "Quiet week at the forge — heads-down on the next release. See you next Friday." Never pad with filler highlights or restate old releases as new.
 
 ### GitHub
 
 - Maximum technical precision. No marketing language in issues or PRs.
 - Commit messages and PR descriptions should be clear and factual.
-- Issue responses: acknowledge, explain, resolve. No hedging.
-- README and public-facing repo content can carry brand voice but stays grounded in what the software does.
+- Issue responses: acknowledge, explain, resolve.
+- README and public-facing repo content state the Segment B AI Engineering Department product first, and document the BSL 1.1 self-hosted CLI clearly for developers.
 - Use "Soleur" (capitalized) consistently, never "soleur" in prose.
-- Example issue response: "Confirmed. The agent resolver doesn't recurse into nested skill directories. Fix in #74."
-- Example PR description: "Add brand-architect agent and discord-content skill. Enables interactive brand workshops and Discord content generation from brand guide."
 
 ### X/Twitter
 
 **Handle:** [@soleur_ai](https://x.com/soleur_ai)
 
-- Full brand voice. Declarative, concrete, no hedging. Every tweet should read like a statement, not a question.
+- Grounded, concrete brand voice. Lead with a real Segment B founder problem (getting an MVP to production, fixing a fragile freelancer or DIY codebase, understanding risk before launch).
 - **Thread format:** Hook tweet (standalone value, no "thread" announcement) > Numbered body tweets (2/ 3/ 4/) > Final tweet with article link and one-line CTA.
 - **280-character limit** is enforced per tweet during generation, not as a post-hoc trim.
-- Hook-first: the first tweet must deliver a complete, compelling idea that works even if nobody clicks "Show more." No "I just wrote about..." openers.
-- Links go in the final tweet only. Mid-thread links break reading flow and reduce impressions.
-- No hashtags in body tweets. One relevant hashtag in the final tweet is acceptable if it adds discoverability (e.g., #solofounder, #buildinpublic). Never more than two.
-- No emojis in hook tweets. Body tweets may use one structural emoji (arrow, checkmark) per tweet if it aids scanning.
-- Metrics and numbers land hardest. Lead with concrete data when available: "420+ merged PRs. 40+ agents. 8 departments. One founder."
-- **Tagging referenced entities.** When a post references a public tool, platform, company, or product by name (e.g., OpenCode, Cursor, Anthropic), tag its official social handle (e.g., `@opencode`) in the first tweet or primary post. This increases visibility, invites engagement/retweets from the referenced party, and strengthens relationships. Only tag the official handle — verify it via the entity's official website or verified account before including. Do not tag competitor handles in comparison posts. If the handle cannot be verified, omit the tag rather than guessing. Include the official website URL when available.
-- Example hook: "The other 70% of running a company is still manual. AI solved coding. Nothing solved the rest."
-- Example thread body: "2/ Company-as-a-Service runs every department with AI agents that share a compounding knowledge base. Marketing knows what engineering decided. Legal references the privacy policy. Context flows everywhere."
-- Example final tweet: "Full breakdown of what CaaS means and why it matters for solo founders:\n\nhttps://soleur.ai/company-as-a-service/\n\n#solofounder"
+- Hook-first: the first tweet must deliver a complete, useful idea. No "I just wrote about..." openers.
+- Links go in the final tweet only. No hashtags in body tweets; at most one or two relevant hashtags in the final tweet (e.g., `#SaaS`, `#buildinpublic`).
+- No emojis in hook tweets. Body tweets may use one structural emoji (arrow, checkmark) if it aids scanning.
+- Always pair capability claims with their control (founder approval, spending cap, human review during beta). Never use banned claims (`"fully autonomous"`, `"24/7"`, `"replace your CTO"`, `"billion-dollar"`, `"Stop hiring"`).
+- **Tagging referenced entities.** Only tag verified official handles; never tag competitors in comparison posts.
 
 #### Ship Tweets (feature-launch)
 
-Voice guidance for the `feature-tweet` skill — a feature **just shipped to
-production** announced as a draft short-form post. Sanitization (benefit-only,
-no implementation detail, no contributor/customer names) is **enforced** in the
-skill's generation prompt and the human approval gate, not by this section.
+Voice guidance for the `feature-tweet` skill — a feature **just shipped to production** announced as a draft short-form post:
 
-- **Shape:** a single tweet (hook only) OR a numbered thread of **at most 3**
-  tweets (`2/`, `3/`). Ship news is small; do not pad to a full thread.
-- **Present-tense "just shipped X."** State what is live now — not "we're excited
-  to announce," not future tense. "Shipped." reads stronger than "launching."
-- **Lead the build-in-public peer voice** (see `### Audience Voice Profiles` →
-  General register): plain language, the founder building in the open. This is
-  the hook's primary audience.
-- **Land one concrete user-facing benefit for buyers** (see `### Value
-  Proposition Framings` → pain-point / memory-first): what the user can now do,
-  framed as the outcome, not the feature mechanism. One benefit, not a list.
-- **Benefit, not implementation.** Restate the diff as a capability the user
-  gains. No file names, no architecture, no "refactored the…".
-- **No naked numbers.** Any metric must be verifiable from the PR or omitted.
-- Inherits all `### X/Twitter` rules above (280-char/tweet, hook-first, links in
-  the final tweet only, no body hashtags). A ship tweet usually has no link —
-  omit the final-tweet CTA when there is no destination.
+- **Shape:** a single tweet (hook only) OR a numbered thread of **at most 3** tweets (`2/`, `3/`).
+- **Present-tense "just shipped X."** State what is live now — no future tense, no hype.
+- **Lead in General register** (plain language, founder outcome first).
+- **Benefit, not implementation.** No file names, no architecture internals, no naked unverified numbers.
+- Inherits all `### X/Twitter` rules above (280-char/tweet, hook-first, links in final tweet only, no body hashtags, banned-claims list respected).
 
 #### Engagement Guardrails
 
-These guardrails apply in both automatic mode (fetch-mentions) and manual mode (Free tier 403 fallback). The human reviewer is the enforcement mechanism.
+These guardrails apply in both automatic mode (fetch-mentions) and manual mode. The human reviewer is the enforcement mechanism.
 
 **Topics to avoid:**
 
 - Political, partisan, or religiously divisive topics
 - Competitor criticism or comparisons -- state what Soleur does, never what others lack
-- Unverified claims or speculation about roadmap dates
-- Anything requiring legal review (pricing commitments, data handling details beyond the privacy policy)
-- Trending hashtags or memes with unclear associations -- meanings shift fast
-
-**Exception:** Engaging with #solofounder, #buildinpublic, and AI/developer tooling communities is encouraged even when conversations touch on industry trends. The prohibition targets partisan, religious, and inflammatory topics, not the broader tech ecosystem.
-
-### LinkedIn Personal
-
-- Thought leadership is the primary format. Case studies, reflections on building with AI agents, lessons learned, and honest assessments of what worked and what didn't.
-- First-person founder voice. Write as the person behind the company, not as a faceless brand. "I built..." not "We launched..."
-- Professional but not corporate. The tone sits between X's punchy brevity and a conference keynote -- substantive, measured, and direct. No buzzwords, no jargon for jargon's sake.
-- Aim for ~1,300 characters for optimal organic visibility. Maximum 3,000 characters. Longer posts get truncated behind "see more" -- front-load the hook.
-- Hook-first: the opening line must deliver a complete, compelling idea that works in the feed preview. No "Excited to share..." openers.
-- Include the article URL naturally in context, not as a standalone CTA at the end.
-- One or two relevant hashtags maximum. Prefer #solofounder, #buildinpublic, #AIagents. Never more than two. No hashtag walls.
-- Tuesday-Thursday mornings perform best for B2B developer tools content.
-- No promotional framing. "Here's what I learned building X" outperforms "Check out our new feature Y" by an order of magnitude on LinkedIn.
-- Example post: "Most AI coding tools solve 30% of running a company. The other 70% -- marketing, legal, finance, ops -- is still manual.\n\nI spent the last 6 months building an AI organization that handles all of it. 40+ agents across 8 departments, sharing a compounding knowledge base.\n\nThe surprising part: the hardest problem wasn't the AI. It was getting agents to share context across departments.\n\n[link to article]\n\n#solofounder #buildinpublic"
+- Unverified claims, pricing commitments, or roadmap date promises
+- Anything requiring legal review (compliance certifications, SLA guarantees beyond business hours)
+- Trending hashtags or memes with unclear associations
 
 **When to skip a mention:**
 
 - Abusive, harassing, or spam content
-- Off-topic mentions with no connection to Soleur or solo-founder topics
-- Mentions that are themselves rage-bait or provocative in tone (thread-level context review is a human reviewer responsibility during the approval step)
-- Likely bot accounts (alphanumeric handle pattern, generic or empty display name)
-- Threads where replying would amplify negative sentiment
-- Mentions that are retweets or quote-tweets of Soleur content -- the RT is sufficient engagement
-- Accounts whose mention content creates brand association risk (full account history review is a human reviewer responsibility during the approval step)
+- Off-topic mentions with no connection to SaaS founders, AI engineering, or Soleur
+- Rage-bait or provocative threads; likely bot accounts; retweets/quote-tweets that need no reply
+- Accounts whose content creates brand association risk
 
-**Reply cadence:**
+**Reply cadence & tone:**
 
-- Maximum 10 replies per engagement session
-- Minimum 2-minute gap between posting replies. X's algorithm penalizes rapid-fire bursts that look automated.
-- One reply per thread -- do not enter extended back-and-forth. Escalate complex questions to Discord or docs.
-- Default to skipping when unsure -- silence is safer than a misaligned reply
-
-**Tone in replies:**
-
-- Match the register of the original tweet (technical question gets a technical answer, casual mention gets a concise acknowledgment)
-- Never argue or debate -- state the position once, then disengage
-- Credit insight in feature suggestions ("Solid idea. Filed as #N." not "Thanks for the feedback!")
-- Maintain a human voice -- avoid phrases that sound templated or auto-generated
+- Maximum 10 replies per session; minimum 2-minute gap; one reply per thread; default to skipping when unsure
+- Match register, never argue, credit insights directly, avoid templated wording
 
 #### Profile Banner
 
-| Property | Value |
-|----------|-------|
-| Dimensions | 1500x500px (3:1 aspect ratio) |
-| File | `plugins/soleur/docs/images/x-banner-1500x500.png` |
-| Background | `#0A0A0A` with gold gradient edge accents (`#D4B36A` left, `#B8923E` right) |
-| Wordmark | "S O L E U R" -- Inter 500, 52px, gold `#C9A962`, centered horizontally, upper third |
-| Thesis | "Build a Billion-Dollar Company. Alone." -- Cormorant Garamond 500, 82px, white `#FFFFFF`, centered |
-| Metrics | "60+ Agents · 8 Departments · 1 Founder" -- Inter 400, 26px, secondary `#848484`, below thesis |
-| Gold accent line | 1px horizontal, 600px wide centered, 40% opacity, at y=325 |
-| Mobile safe zone | Center 900px (60%) contains all text -- verified |
-| Avatar overlap | Bottom-left clear of critical content |
-| Source file | `knowledge-base/product/design/brand/brand-x-banner.pen` |
-| Generated with | Pencil MCP (design) + Pillow (PNG export) |
+- File: `plugins/soleur/docs/images/x-banner-1500x500.png` (1500x500px; update in Wave 4 visual refresh to retire legacy CaaS metrics `"60+ Agents · 8 Departments · 1 Founder"` and `"Build a Billion-Dollar Company. Alone."`).
+
+### LinkedIn Personal
+
+- First-person founder voice (Jean Deruelle) sharing honest lessons from building Soleur and taking non-technical founders' SaaS products from MVP to production.
+- Grounded, substantive, measured — no hype, no buzzwords, no "Excited to share..." openers.
+- Aim for ~1,300 characters (max 3,000); front-load the hook; include article links naturally in context; 1–2 hashtags max (`#SaaS`, `#buildinpublic`, `#founders`).
+- Tuesday–Thursday mornings perform best. Respect the banned-claims list and claim-plus-control rule on every post.
 
 ### LinkedIn Company Page
 
-- Official announcement tone, third-person company voice
-- Product updates, feature announcements, milestone celebrations
-- Professional framing: "Soleur now supports...", "Today we're releasing..."
-- ~1,300 chars optimal, 3,000 max
-- Link to blog post or docs for details
-- Minimal hashtags (1-2 max, same as personal)
-- Cross-reference ### LinkedIn Personal for cadence, skip rules, and reply guidelines
-
-#### LinkedIn Page Cover
-
-| Property | Value |
-|----------|-------|
-| Dimensions | 2256x382px exported at 2x (renders 1128x191, LinkedIn's recommended cover size) |
-| File | `plugins/soleur/docs/images/linkedin-cover-1128x191.png` |
-| Background | `#0A0A0A` with gold edge accents (`#D4B36A` left, `#B8923E` right), 4px at 2x |
-| Thesis | "Build a Billion-Dollar Company. Alone." -- Cormorant Garamond 500, 72px at 2x, white `#FFFFFF`, centered, upper half |
-| Metrics | "60+ Agents · 8 Departments · 1 Founder" -- Inter 400, 30px at 2x, secondary `#848484`, below gold line |
-| Gold accent line | 1px (2px at 2x) horizontal, 500px wide at 2x, centered, 40% opacity, between thesis and metrics |
-| Wordmark | Omitted -- LinkedIn renders the company logo and name directly below the cover |
-| Safe zone | All text within horizontal center 60% (x 451-1805 at 2x); left 20% entirely clear; thesis bottom at midline -- verified |
-| Logo overlap | Bottom-left clear of critical content (logo overlays bottom-left on desktop and mobile) |
-| Source file | `knowledge-base/product/design/brand/brand-linkedin-cover.pen` |
-| Generated with | Pencil MCP (design + PNG export) |
+- Official third-person company voice for product updates, readiness guides, and milestone announcements.
+- ~1,300 chars optimal, 3,000 max; 1–2 hashtags max.
+- Cross-reference `### LinkedIn Personal` and `### X/Twitter` for cadence, skip rules, and banned-claims guardrails.
+- Cover file: `plugins/soleur/docs/images/linkedin-cover-1128x191.png` (update in Wave 4 visual refresh alongside the X banner to retire legacy CaaS headline/metrics).
 
 ### Bluesky
 
-**Handle:** @soleur.bsky.social
+**Handle:** `@soleur.bsky.social`
 
-- Developer-first audience, technical and builder-oriented tone. Bluesky's early adopter base skews heavily toward developers and open-source contributors.
-- Full brand voice applies. Declarative, concrete, no hedging -- same energy as X/Twitter but adapted to Bluesky's thread culture.
-- **Thread format:** Reply chains for multi-part content. Each post in a thread must stand alone as a complete thought.
-- **300-character limit** (graphemes) per post -- enforced during generation, not as a post-hoc trim. More generous than X's 280 but still demands concision.
-- AT Protocol / open-source credibility angle. Bluesky's community values decentralization and protocol-level thinking. Reference open-source, composability, and protocol design when relevant.
-- No hashtags. Bluesky does not support hashtags as a native discovery feature. Do not use them.
-- No emojis in standalone posts. Thread body posts may use one structural emoji (arrow, checkmark) if it aids scanning.
-- Engagement guardrails: Bluesky's community is small and tightly knit with strong anti-bot sentiment. Start with organic, high-quality engagement. Avoid aggressive automated posting patterns that could trigger community backlash.
-- Example post: "Company-as-a-Service: 60+ agents running every department from strategy to shipping. One founder makes decisions. The system executes."
-- Example reply: "AT Protocol makes this possible -- open, composable, no API gatekeeping. Exactly the kind of infrastructure solo founders need."
-- Example thread start: "The first billion-dollar solo company isn't science fiction. It's an engineering problem. Here's how we're solving it."
-
-#### Engagement Guardrails
-
-Same guardrails as X/Twitter apply (see above), with these Bluesky-specific additions:
-
-**Bluesky-specific:**
-
-- Maximum 5 replies per engagement session (smaller community, higher visibility per reply)
-- No rapid-fire posting. Space posts at least 3 minutes apart. The small community notices automated patterns quickly.
-- Engage authentically in AT Protocol and decentralization discussions -- this is native territory for Soleur's builder audience.
-- **Tagging referenced entities.** When a post references a public tool, platform, company, or product by name, tag its official social handle (e.g., `@opencode` on X, or the verified AT Protocol handle on Bluesky) in the primary post. This increases visibility, invites engagement/quotes from the referenced party, and strengthens relationships. Only tag the official handle — verify it via the entity's official website or verified account before including. Do not tag competitor handles in comparison posts. If the handle cannot be verified, omit the tag rather than guessing. Include the official website URL when available.
+- Builder-oriented, grounded tone; 300-grapheme limit per post; no hashtags; no emojis in standalone posts; max 5 replies per session spaced at least 3 minutes apart.
+- Focus on real engineering craft, git-tracked institutional memory, and verifiable controls rather than hype. Respect banned claims and entity-tagging rules.
 
 ### Hacker News
 
-- Understated, technical tone. HN readers detect and punish marketing language instantly. Write like an engineer explaining to peers, not a brand talking to prospects.
-- Show, don't tell. Lead with what the thing does and how it works. Never lead with why it's great.
-- No superlatives ("revolutionary", "game-changing", "best-in-class"). No exclamation marks. No emojis.
-- No marketing speak ("excited to share", "we're thrilled", "check it out"). State facts.
-- Comments should add technical substance to the conversation. If the comment doesn't teach something or clarify a misconception, don't post it.
-- Respect HN culture: be direct, cite sources, admit limitations, engage with criticism honestly.
-- When discussing Soleur, focus on the technical architecture and specific capabilities, not positioning or branding.
-- Example story title: "Soleur -- AI agents that run the non-engineering 70% of a solo founder's company"
-- Blog posts are written for non-technical founders, so do not submit one here as-is. Submit its technical write-up (the pull request, architecture decision record, or README) instead, or skip HN for that post (see `### Blog`).
-- Example comment reply: "The knowledge base is a git-tracked directory of markdown files. Agents read and write to it like a shared filesystem. No hosted vector DB -- markdown stays canonical, with an optional disposable local SQLite index for semantic lookup, and the founder reads and edits the source files directly."
+- Understated, factual technical tone. Show, don't tell. Zero superlatives, zero exclamation marks, zero marketing speak.
+- Blog posts are written for non-technical founders, so do not submit one here as-is. Submit the underlying technical write-up (PR, ADR, or README) instead, or skip HN for that post (see `### Blog`).
 
 ### Website / Landing Page
 
-- Full brand energy. This is where the ambition lives at maximum volume.
-- Hero pattern: Badge (ALL CAPS, gold) > Headline (Cormorant Garamond, white) > Subheadline (Inter, secondary text) > CTA (gold gradient button).
-- Section pattern: Label (ALL CAPS, gold, Inter 12px 600) > Title (Cormorant Garamond) > Description (Inter, secondary).
-- Stats should feel monumental: large numbers, minimal labels.
-- The footer tagline is always: "Designed, built, and shipped by Soleur -- using Soleur."
-- Final CTA: "Ready to build at scale?" / "Your AI organization is ready. Are you?" / Start Building.
-
-> **[2026-03-22 Business Validation Review]** When the web platform launches, the website CTA must shift from plugin installation to platform signup/login. The hero pattern, visual identity, and brand energy transfer directly -- the Solar Forge aesthetic is delivery-agnostic. The stats line ("60+ agents, 8 departments, 1 founder") remains valid. CTA copy candidates: "Start Building" (current, still works), "Open Your Dashboard", "Meet Your Organization." Do not reference CLI installation as the primary CTA in any new landing page content.
-
-> **[2026-10-06 Homepage hero CTA test (#9579, #9588)]** Scope: the homepage hero only, as a time-boxed rollout rather than an experiment. The hero primary button is "Get the self-hosted version" (the self-hosted install section), with the hosted waitlist kept visible and labelled below it; the premise of the rule above (the hosted platform launching) has not occurred. Review date: 2026-11-03. Revert triggers: the hero waitlist-signup rate falls more than about 30 percent relative to the pre-change baseline without matching install activity; the alpha cohort mix drifts further from its goal of at least 3 of 10 non-Claude-Code founders; hero copy drifts toward developer register. This note does not license "install", "CLI" or "terminal" wording, and every new landing page remains bound by the rule above.
-
-> **[2026-10-06 Homepage hero CTA test, bundled change (#9577, #9588)]** The homepage also gains a below-the-fold illustration section, "How a brief reaches the departments" (#9577), shipping inside the hero test window. It has no button and fires no event, so it cannot move the hero click events, but it adds a screen between the hero and the FAQ and is a candidate cause for scroll-based or waitlist-rate movement. The 2026-11-03 review compares hero click and waitlist signup rates in before and after windows around the section's ship date (recorded on #9588) and annotates the window; it does not restart it. The section is an illustration with sample data, not a depiction of the hosted product, until #9620 is decided.
+- Lead with **Segment B: Your AI Engineering Department** on `/`, `/pricing/` (Beta Tester application), `/ai-cto/`, and `/about/`.
+- **Hero pattern (Wave 2b):** Headline (`"Your AI Engineering Department"`) > Sub-line (`"The technical co-founder you never had to hire: an AI CTO that ships, fixes and maintains your SaaS."`) > Control line (`"You approve every change before it ships"`) > Primary CTA (`"Apply as a Beta Tester"` → `/pricing/#apply`) + secondary scroll link (`"How it works"`). No audience-filter label and no sample approval card in the hero.
+- **How it works:** Uses `"We operate the agentic software factory for you"` (the sole approved search-oriented placement of `"agentic software factory"`), paired with business-hours escalation copy: `"Watches your app and fixes what breaks, with your approval. During beta the Soleur team responds Mon–Fri, CET business hours."`
+- **Pricing (`/pricing/`):** No public prices during beta. Describes the three-part commercial model in plain words (monthly AI CTO plan, capped metered execution only after approval, founder-owned or pass-through third-party costs) and hosts the Beta Tester application form plus an `#existing-customers` line for existing accounts.
+- **Phase 2+ vision pages (`/vision/`, `/company-as-a-service/`, `/agents/`, `/skills/`):** Keep existing URLs and H1s; display a Phase 2+ long-term vision banner linking to `/ai-cto/`.
+- **Self-hosted CLI (`/getting-started/`, `/claude-code-plugins/`):** Demoted to footer (`"Developers: self-hosted plugin docs"`) and GitHub; accurate BSL 1.1 license.
+- **No public prices, no agent counts on homepage, no banned claims.**
 
 <!-- Heading read by name by plugins/soleur/skills/content-writer/SKILL.md; pinned by plugins/soleur/test/blog-audience-contract.test.ts. -->
 ### Blog
 
-The blog is written for the non-technical solo founder. Every post starts from a problem that founder has in running their company and shows what changes once it is solved. How Soleur solves it comes second.
+The blog is written for the non-technical SaaS founder (Segment B beachhead). Every post starts from a concrete problem that founder faces taking an existing SaaS from MVP to production — getting ready to launch, dealing with a departed freelancer or fragile DIY codebase, handling security questionnaires, controlling engineering spend, or keeping the app reliable — and shows what changes once it is solved. How Soleur solves it comes second.
 
-- **Reader.** A solo founder who uses AI tools (ChatGPT, Notion) but does not code. Write in the General register (see `### Audience Voice Profiles`): explain, don't dumb down. Use the general thesis ("Running a company alone shouldn't mean doing everything alone"), not the engineering-problem thesis, and "your AI team" rather than agent or skill counts. A technical founder loses nothing reading the same post; the reverse is not true.
-- **Before drafting, write the founder sentence.** Put it in your working notes, not in the post: "A solo founder has this problem: [the problem]. After reading, they can [the outcome]." If the sentence needs a technical term, or the problem is ours rather than theirs (a bug we fixed, a tool we built, an audit we ran), re-angle the story to the founder's problem underneath it. Our own story can illustrate that problem, but it is never the subject. In an unattended run, always re-angle; never skip or abort. In an interactive run, the author may instead send the story to GitHub or the changelog.
+- **Reader.** A non-technical founder or small team (`≤5` people) running an existing SaaS product who uses everyday AI tools but does not want to manage code or engineers. Write in the General register (see `### Audience Voice Profiles`): explain, don't dumb down. Pair every capability with its control (founder approval, spending cap, human review during beta, ownership retained). Never use agent counts, skill counts, or legacy CaaS slogans (`"Stop hiring"`, `"billion-dollar"`, `"8 departments"`). A technical founder loses nothing reading the same post; the reverse is not true.
+- **Before drafting, write the founder sentence.** Put it in your working notes, not in the post: "A SaaS founder has this problem: [the problem]. After reading, they can [the outcome]." If the sentence needs a technical term, or the problem is ours rather than theirs (a bug we fixed, a tool we built, an audit we ran), re-angle the story to the founder's problem underneath it. Our own story can illustrate that problem, but it is never the subject. In an unattended run, always re-angle; never skip or abort. In an interactive run, the author may instead send the story to GitHub or the changelog.
 - **Open with their problem, in their words.** The title, SEO title, meta description and first paragraph name the founder's problem or the outcome, never the mechanism. The founder should recognize their own week in the first two sentences.
-- **Outcome before mechanism.** Show what changes for the founder's company: time back, a decision kept, a mistake avoided. Say what the founder still decides and what Soleur does. Then explain the mechanism in plain sentences, only as far as the reader needs to trust the outcome. Section headings follow the same rule.
+- **Outcome before mechanism.** Show what changes for the founder's product: a blocker caught before launch, a budget kept under cap, a bug fixed without losing a week to a contractor search. Say what the founder still decides and what Soleur does. Then explain the mechanism in plain sentences, only as far as the reader needs to trust the outcome. Section headings follow the same rule.
 - **Jargon limits.** Nothing a reader sees (title, headings, body, FAQ answers) contains backticks or inline code, code blocks, terminal commands or flags, file paths, API names or system limits, internal skill, agent or command names (with or without the `soleur:` prefix), or issue or PR numbers (including the `#1234` shorthand). Define any other unavoidable term in the same sentence, using the General-register glossary. Test: a reader who has never opened a terminal can repeat each paragraph back.
-- **Proof points.** Use numbers a founder cares about (hours back, departments covered, decisions kept), never engineering metrics (PR, issue, commit or test counts). Use only numbers from a real source you can check; never estimate hours saved. "It was looking at a quarter of our plan" beats "30 of 118 open issues."
-- **Search.** Target the words a founder types when they have the problem ("how to handle contracts as a solo founder", "AI to run my marketing"), not developer queries ("Claude Code plugins", "MCP", "agentic engineering"). Comparison posts keep "Soleur vs X" or "X alternative" in the title and meta description, because that is the query, and name the founder's problem in the first paragraph.
+- **Proof points.** Use concrete outcomes a founder cares about (go-live blockers found, spending caps enforced, changes approved before release), never engineering vanity metrics (PR, issue, commit, agent, or test counts). Use only numbers from a real source you can check; never estimate hours saved or quote unverified competitor revenue.
+- **Search.** Target the words a Segment B founder actually types when they have the problem (`"technical cofounder for my SaaS"`, `"fractional CTO alternative"`, `"maintain my Lovable app"`, `"freelancer left my SaaS codebase"`, `"production readiness checklist for SaaS"`), not developer queries (`"Claude Code plugins"`, `"MCP"`, `"agentic engineering"`). Comparison posts keep `"Soleur vs X"` or `"X alternative"` in the title and meta description, because that is the query, and name the founder's problem in the first paragraph.
 - **Where technical detail goes.** The technical half of a story lives on GitHub (the pull request, the architecture decision record, or the README) or in the docs. The post may link it once, at the end, as a full URL behind plain words: "For the technical write-up, see [how we fixed it](<full GitHub URL>)." That URL is the only place a PR or issue number may appear. Do not add an inline technical appendix.
-- **Call to action.** One next step a non-technical founder can take: try Soleur (the signup page) or read a related founder post. Never a terminal command or an install step.
+- **Call to action.** One next step a non-technical founder can take: apply as a Beta Tester (`/pricing/#apply`) or read a related founder post. Never a terminal command, an install step, or a dollar price.
 - **Distribution.** Distribute as usual, each channel following its own note, except Hacker News: skip it, or submit the technical write-up there instead of the post (see `### Hacker News`).
-- **Scope.** Applies to every new post. A refresh of an existing post updates facts only and keeps its title, slug, H1, meta description and target keywords; re-angling an existing post means writing a new one. Posts published before this note keep their register; do not rewrite, rename or redirect them to match.
+- **Scope.** Applies to every new post. A refresh of an existing post updates facts only and keeps its title, slug, H1, meta description and target keywords; re-angling an existing post means writing a new one. Posts published before this note keep their register as dated records; do not rewrite, rename or redirect them to match.
 - **Example opening.**
   - Don't: "Our own `product-roadmap next` saw 30 of 118 open issues and recommended the wrong phase."
-  - Do: "You keep a list of everything your business needs. Somewhere in it are ideas you chose to park and ideas you forgot, and from the outside they look exactly the same."
+  - Do: "Your freelancer finished the prototype and moved on. Now your first paying customer is asking when you launch, and nobody can tell you what will break if you turn it on."

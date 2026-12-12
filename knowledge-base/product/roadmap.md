@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-11-18
-last_reviewed: 2026-07-06
+last_updated: 2026-12-12
+last_reviewed: 2026-12-12
 review_cadence: weekly
 owner: CPO
 depends_on:
@@ -13,18 +13,24 @@ depends_on:
 
 ## Strategic Context
 
-The CaaS thesis is validated: solo founders want an AI organization that runs every department. The delivery surface is wrong: no one wants to install a Claude Code plugin. The market wants a **cross-platform cloud service** accessible from web, mobile, and desktop.
+**2026-12-12 Segment B Beachhead Realignment (`#13980`):** Following beta-tester and advisor interviews, Soleur's primary beachhead shifts from broad 8-department Company-as-a-Service to **Segment B: Your AI Engineering Department, led by a persistent AI CTO**, taking over ongoing engineering of existing SaaS MVPs for non-technical founders and small teams (`≤5` people, pre-revenue or `≤$10K` MRR). The 8-department **Company-as-a-Service** platform remains our explicit **Phase 2+ long-term vision**, and **Segment A (Idea → MVP)** is the follow-up segment. The self-hosted **BSL 1.1** CLI plugin stays available for technical builders via footer/GitHub links, not as the primary commercial funnel. Soleur is built and operated by a **core team of 4 plus advisors**.
 
-This roadmap pivots from plugin-first to **cloud-first**. The CLI plugin remains as a power-user option. The cloud platform (app.soleur.ai) becomes the primary product.
+### Program Governance (Reconciliation 2026-12-11)
+
+- **Soft freeze:** No new off-ICP engineering work starts (multi-harness adapters, team workspaces, CaaS-vision skills such as CRM, email triage, invoice, marketing, and community, or the multi-host cutover beyond its current rung). In-flight work finishes cleanly.
+- **Linear plans, GitHub executes (`#14004`):** Linear holds team-facing epics and cycles; GitHub issues stay the execution unit for agents and PR automation, linked from Linear; `roadmap.md` summarizes Linear milestones and GitHub Phase state.
+- **Marquee-customer track parked:** `$10K–$100K/mo` enterprise marquee deals are parked as a strategic risk and re-evaluated after the Jan–Feb 2027 funding decision or once 3 true Segment B design partners pass the acceptance test.
+- **Design tooling (Figma + `.pen` mirror):** Amélie's Figma is the design-system source for her Wave 4 V1 cutover; agents continue producing `.pen` wireframes for agent-built surfaces (`wg-ui-feature-requires-pen-wireframe` unchanged).
+- **Deploy substrate (`ADR-030` Approach A):** Partners 1–5 deploy exclusively via tenant-owned GitHub Actions + Environments (zero stored customer cloud credentials) on TypeScript/JavaScript and Python web monoliths; founder UX uses feature flags + fix-forward while backend CI/migration safety stays internal.
 
 ### Strategic Themes
 
 | # | Theme | Rationale |
-|---|-------|-----------|
-| **T1** | **Ship the Cloud Platform** | The web platform is the product. Mobile-first, PWA for all three surfaces (web, mobile, desktop). No native apps for MVP. |
-| **T2** | **Secure Before Beta** | No external user touches PII or API keys on an unaudited platform. Security is table stakes, not a feature. |
-| **T3** | **Make the Moat Visible** | Compounding cross-domain knowledge is the structural advantage. If users cannot see what agents produced (plans, brainstorms, brand guides), the value is invisible. |
-| **T4** | **Validate + Scale** | Recruit founders, prove the thesis with real usage, activate payments. Triggered by user count, not calendar. |
+|---|---|---|
+| **T1** | **Prove Segment B Takeover (Waves 0–2)** | Align canonical KB and `soleur.ai` to Segment B, remove `$49/$149/$499` BYOK tiers, ship `/api/apply` Beta Tester intake, and ship partner-mode in `app.soleur.ai` (`FR2b`) as the bridge to Figma V1. |
+| **T2** | **Clear Legal, Trust & Spend Gates (Wave 3)** | Legal **Gate A** before any design partner touches production (signed partner agreement, Art. 28 DPA, access/service boundaries). **Gate B / Paid Partner #2+**: Anthropic ZDR, Better Stack DPA (`#7529`), French-counsel MSA/ToS v3, MFA AAL2, real-time credit/cap ledger + kill switch, least-privilege customer GitHub App, pre-LLM redaction, off-hot-path WORM audit log, Takeover & Offboarding Runbook. |
+| **T3** | **Cut Over to Figma V1 (Wave 4)** | Replace the 31-route CaaS UI with Amélie's 6-destination founder architecture (`Home`, `CTO`, `Roadmap`, `To approve`, `Product`, `Settings`), WCAG 2.2 AA mobile-first PWA. |
+| **T4** | **Validate 3–5 Design Partners → Expand** | Convert 10–17 external readiness assessments into 3–5 true Segment B design partners passing the end-to-end acceptance test, validate direct unit economics at 100% credit redemption, then unlock Segment A and Phase 2+ CaaS. |
 
 ### Architecture Decision: PWA-First
 
@@ -67,7 +73,7 @@ This roadmap was reviewed by CTO, CLO, CFO, and CMO before finalization.
 
 ---
 
-## Current State (2026-11-18)
+## Current State (2026-12-12)
 
 <!-- markdownlint-disable MD038 MD037 -->
 <!-- #7927: MD038 on this table is cosmetic. Verified with the repo's own markdown-it:
@@ -77,15 +83,15 @@ This roadmap was reviewed by CTO, CLO, CFO, and CMO before finalization.
      cannot be used: GFM discards anything past a row's closing pipe. -->
 | Dimension | Status |
 |-----------|--------|
-| Financial posture | Product COGS **$380.07/mo, break-even 8 users** at both $49 and $48 Stripe-net. All-in burn **>= $1,319.92/mo** (a floor: some CI and cron usage is unmetered), **break-even >= 27 users** at $49 and **>= 28** at $48. Source: [finance/cost-model.md](../finance/cost-model.md)`@2026-11-16` (Better Stack cost-record fix, PR #12813: COGS 359.47 → 380.07). The cost model's own break-even and margin tables still read the old totals until its next monthly review. Two pending changes move a boundary: the Better Stack license cut (#12827) lowers cost ($48 break-even to 27); unpausing 4 heartbeats raises it (COGS break-even to 9). BYOK eliminates per-user LLM cost (load-bearing architectural commitment). |
+| Financial posture | **BYOK per-user `$49/mo` model VOID for Segment B (`#13980`).** Baseline fixed platform floor: **$381.36/mo** infrastructure COGS and **>= $1,321.21/mo** all-in fixed + R&D floor (`expenses.md@2026-12-09`). Under Soleur-managed Segment B execution, per-partner direct COGS now includes variable LLM inference, sandbox compute, observability, unbillable retry overhead, and shadow-priced human engineering/review time — to be measured empirically across design partners 1–5 (`finance/cost-model.md`). |
 | Phase 1 (Close the Loop) | Complete. Milestone closed. 0 open, 15 closed. |
 | Phase 2 (Secure for Beta) | Complete. Milestone closed. 0 open, 20 closed. |
 | Phase 3 (Make it Sticky) | Complete. Milestone closed. 0 open, 175 closed. QA Gate (#2108) closed 2026-05-26. Agent work visualization (#2004) moved to Phase 4. KB chat sidebar (#2345) shipped PR #2347. |
-| Phase 4 (Validate + Scale) | In progress; counts are not frozen here — derive them from the milestone itself: `gh api repos/jikig-ai/soleur/milestones --paginate -q '.[] | select(.title=="Phase 4: Validate + Scale") | "open=\(.open_issues) closed=\(.closed_issues)"'`. (The search/issues API lags the milestone counters and its `is:issue` filter never matched this title.) Marketing Gate and Multi-User Readiness Gate issues are all closed. Team invites (MU4) and owner-funded co-member runs (MU4.1) ship behind flags `FLAG_TEAM_WORKSPACE_INVITE` and `FLAG_BYOK_DELEGATIONS`, both default off. **Validation (4.1-4.5):** 2 of 10 recruited (#1439); #1440-#1443 not started. **Isolation (4.6-4.6b):** epic #9842 and #673 open. The runtime research (4.6a) is done: keep bwrap for now, and its production rollout is #11637 (open). Session telemetry (4.6b, #12601) is not started. See the rows. **Other:** 4.14 (#11910) waits on the Art. 28(3) annex (draft PR #12182). 4.13 (#9588) is overdue. #2004 agent work visualization and #2719 skill security scan are open. Internal-tooling issues live in the Phase 4 milestone for sequencing but are not customer-facing roadmap rows. |
+| Phase 4 (Validate + Scale) | In progress — realigned to **Segment B Design-Partner Validation (`#13980`, Waves 0–4)** under soft freeze on off-ICP work; counts are not frozen here — derive them from the milestone itself: `gh api repos/jikig-ai/soleur/milestones --paginate -q '.[] | select(.title=="Phase 4: Validate + Scale") | "open=\(.open_issues) closed=\(.closed_issues)"'`. Active program: Wave 0 content-queue hold, Price takedown, Wave 1 canonical KB + Notion/Amélie alignment, Wave 2a `/api/apply` intake route, Wave 2b `soleur.ai` rewrite + partner mode (`FR2b`), Wave 3 Paid Partner #2+ trust/legal/billing gates, Wave 4 Amélie Figma V1 cutover. **Isolation (4.6–4.6b):** bwrap retained for partners 1–5; gVisor (`#9842`) deferred until 5+ concurrent tenants (`ADR-325`). **Governance:** Linear plans (`#14004`), GitHub executes; marquee-customer track parked. |
 | Phase 5 (Desktop Native App) | Defined. 6 open, 0 closed. Trigger-gated on user demand. All 6 issues (5.1–5.6) in Phase 5 milestone. |
-| Post-MVP / Later | counts are not frozen here — derive them from the milestone itself: `gh api repos/jikig-ai/soleur/milestones --paginate -q '.[] | select(.title=="Post-MVP / Later") | "open=\(.open_issues) closed=\(.closed_issues)"'`. (The search/issues API lags the milestone counters and its `is:issue` filter never matched this title.) (+5 competitive-parity bets CP1-CP5 vs Viktor, intake 2026-05-30) |
-| Beta users | **2 recorded.** Alpha tester #1 (Skouer) onboarded 2026-08-06 on the self-hosted CLI plugin (record: [validation/2026-08-06-alpha-onboarding-motion-start.md](validation/2026-08-06-alpha-onboarding-motion-start.md)). Alpha tester #2 recorded 2026-09-28 on #1439, hosted web platform, onboarding pending (GitHub connect gated on the Art. 28(3) instrument). Per-tester runbook: [alpha-tester-onboarding.md](../engineering/operations/runbooks/alpha-tester-onboarding.md). Recruitment mix: 1 Claude Code user / 1 non-CC (#1439 requires ≥3 of 10 non-CC). |
-| Pricing gates passed | 0 of 5 |
+| Post-MVP / Later | counts are not frozen here — derive them from the milestone itself: `gh api repos/jikig-ai/soleur/milestones --paginate -q '.[] | select(.title=="Post-MVP / Later") | "open=\(.open_issues) closed=\(.closed_issues)"'`. (Includes parked Phase 2+ CaaS items and secondary site refresh `#14001`.) |
+| Beta / Design-Partner cohort | **0 true Segment B design partners validated (2 non-ICP learning exceptions recorded).** Early testers **Skouer** (onboarded 2026-08-06, self-hosted CLI on Clever Cloud + PostgREST) and **Network Sealant** (recorded 2026-09-28, Segment A greenfield profile) remain active learning pilots explicitly tagged as **non-ICP exceptions** in Segment B metrics (`sales/segment-b-qualification-scorecard.md`). Target: 10–17 external assessments → 3–5 true Segment B design partners passing the acceptance test. |
+| Pricing gates passed | 0 of 5 (Segment B — no public prices during beta) |
 <!-- markdownlint-enable MD038 MD037 -->
 
 ---
@@ -328,11 +334,12 @@ Before recruiting founders, the platform must handle multiple users signing up a
 
 ### Phase 4: Validate + Scale
 
-**Objective:** Recruit founders, prove the CaaS thesis with real usage, activate payments. Triggered by readiness, not calendar.
+**Objective (Realigned 2026-12-12, `#13980`):** Validate the **Segment B AI Engineering Department** beachhead by taking 3–5 true Segment B design partners (non-technical founders/small teams `≤5` with an existing SaaS MVP, non-regulated) through the end-to-end takeover acceptance test, clearing Legal Gate A before production work and Wave 3 trust/legal/billing P0 gates before Paid Partner #2+, and validating direct unit economics before public pricing.
 
 | # | Feature | Priority | Trigger | Status |
 |---|---------|----------|---------|--------|
-| 4.1 | Recruit 10 solo founders (mixed channels) | P1 | Phase 2 + Marketing Gate + Multi-User Gate complete | [#1439](https://github.com/jikig-ai/soleur/issues/1439) **In progress — 2 of 10.** Alpha tester #1 onboarded 2026-08-06 on the self-hosted CLI. Tester #2 recorded 2026-09-28 (not a Claude Code user; hosted onboarding pending). Mix is 1 Claude Code user / 1 non-CC against #1439's `≥3 of 10 non-CC` requirement. |
+| 4.0 | **Segment B ICP & MVP Realignment (Waves 0–4)** — Wave 0 queue hold, Price takedown, Wave 1 canonical KB + Notion/Amélie pack, Wave 2a `/api/apply` intake, Wave 2b `soleur.ai` rewrite + partner mode (`FR2b`), Wave 3 Paid Partner #2+ trust/legal/billing P0s, Wave 4 Amélie Figma V1 cutover | **P0** | Active now | [#13980](https://github.com/jikig-ai/soleur/issues/13980) **In progress** (Waves 0–2 underway; Linear epics tracked in [#14004](https://github.com/jikig-ai/soleur/issues/14004); secondary site pass [#14001](https://github.com/jikig-ai/soleur/issues/14001)) |
+| 4.1 | Source 10–17 external Segment B readiness assessments → 3–5 true Segment B design partners (excluding non-ICP learning exceptions Skouer & Network Sealant) | P1 | Wave 2b `soleur.ai` live + Legal Gate A ready | [#1439](https://github.com/jikig-ai/soleur/issues/1439) **Realigned — 0 true Segment B partners yet** (2 non-ICP learning exceptions recorded: Skouer CLI, Network Sealant Segment A) |
 | 4.1a | Listicle outreach campaign (zero presence on high-traffic AI tool lists) | P1 | Marketing Gate complete | [#2073](https://github.com/jikig-ai/soleur/issues/2073) Done |
 | 4.2 | Problem interviews (no demo) | P1 | 10 founders recruited | [#1440](https://github.com/jikig-ai/soleur/issues/1440) Not started |
 | 4.3 | Guided onboarding with top 5 | P1 | 5+ pass problem interviews | [#1441](https://github.com/jikig-ai/soleur/issues/1441) Not started |
@@ -350,29 +357,22 @@ Before recruiting founders, the platform must handle multiple users signing up a
 | 4.13 | Evaluate the homepage hero CTA rollout (self-hosted install as the primary button, hosted waitlist kept visible; metrics and decision rule in the issue) | P2 | 14 to 28 days after the #9579 hero change ships (review date 2026-11-03) | [#9588](https://github.com/jikig-ai/soleur/issues/9588) Overdue: the 2026-11-03 review date passed with no decision recorded on the issue |
 | 4.14 | launch-check skill: production-readiness and Soleur-baseline gap analysis for customer repos, read-only analysis with an opt-in, confirm-gated issue step (PR-A: skill + report; PR-B: severity-ranked epic with sub-issues) | P2 | After 4.12 (the run against a customer repo needs the executed Art. 28(3) instrument) | [#11910](https://github.com/jikig-ai/soleur/issues/11910) In progress. PR-A [#11867](https://github.com/jikig-ai/soleur/pull/11867) merged 2026-11-03, PR-B [#11949](https://github.com/jikig-ai/soleur/pull/11949) merged 2026-11-04. First customer run (Mode 2, decided 2026-11-05) waits on the executed Art. 28(3) annex, draft PR [#12182](https://github.com/jikig-ai/soleur/pull/12182): an AI-prepared draft with open counsel items, which the owner chose to proceed with without qualified counsel review. |
 
-**Recruitment channels:** Claude Code Discord, GitHub (developers with business-operations repos), IndieHackers, X/Twitter solopreneur network, direct network.
+**Sourcing channels (Segment B):** Angel investors, VCs to portfolio companies, startup incubators, warm founder network, LinkedIn, and `soleur.ai/pricing/#apply` (after Wave 2b ships).
 
-**Recruitment mix constraint (CMO review):** At least 3 of 10 founders must NOT be current Claude Code users. If all recruits come from the Claude Code ecosystem, you validate the plugin-to-cloud migration path, not the cloud platform value proposition from cold.
+**Validation protocol (Segment B):**
 
-**Validation protocol:**
+1. **Eligibility & read-only assessment:** Screen via `segment-b-qualification-scorecard.md` (existing SaaS, non-regulated, founder-owned GitHub, TypeScript/JS or Python monolith); deliver read-only Production Readiness Checklist.
+2. **Manual go/no-go + Legal Gate A:** Soleur founders approve takeover feasibility; execute design-partner agreement, Art. 28 DPA (`tenant-dpa-register.md`), and access/service-boundaries schedule before touching production.
+3. **Approved delivery loop:** Run readiness fixes and feature requests through founder-approved plans (cost/time/risk), automated tests/security review, deploy via tenant GitHub Actions + Environments, and Mon–Fri CET business-hours escalation.
+4. **Continuity & unit-economics check:** Verify persistent AI CTO memory across tasks and measure the 5 CFO direct-COGS metrics at 100% credit redemption.
 
-1. Problem interview first (no demo). Does the founder independently describe multi-domain pain?
-2. Guided onboarding with top 5. Observe which domain leader they choose first.
-3. 2-week unassisted usage. Track: returns, KB growth, non-engineering agent usage.
-4. Exit interview. What worked? What's missing? Would they pay $49/month?
+**Exit criteria (Phase 4 — Segment B):**
 
-**What we learn:**
-
-- If every user only uses the engineering domain, the CaaS thesis is wrong.
-- If users engage multiple domains but ignore the KB, the compounding thesis is wrong.
-- If users engage multiple domains AND return to the KB, the thesis holds.
-
-**Exit criteria:**
-
-- 10 founders recruited, 5+ use 2+ domains for 2+ weeks
-- 3+ express willingness to pay $49/month
-- Container isolation handles 5+ concurrent users
-- Rate limiting prevents abuse
+- 3–5 true Segment B design partners (excluding Skouer and Network Sealant) pass the end-to-end takeover acceptance test
+- 0 unapproved consequential actions (hard requirement)
+- Wave 3 Paid Partner #2+ gates cleared (Anthropic ZDR, Better Stack DPA, French-counsel MSA/ToS v3 + Customer DPA, MFA AAL2, internal real-time credit/cap ledger + kill switch, least-privilege customer GitHub App, Takeover & Offboarding Runbook)
+- 3+ partners validate ongoing willingness to pay under the 3-part commercial model with measured direct COGS
+- Container isolation (`#9842` / `ADR-325`) triggered when concurrent tenants reach 5+
 
 ---
 
@@ -493,15 +493,15 @@ Work ruled out of this roadmap. Each line links an issue closed as not planned a
 
 ## Pricing
 
-**Hypothesis:** $49/month + BYOK. Stripe in test mode until 4 of 5 pricing gates pass.
+**Model (Segment B):** No public prices during beta. Commercial terms are agreed per partner under three principles: (1) monthly AI CTO plan with bundled work, (2) capped metered engineering execution only after founder approval and never above the founder's monthly hard cap, and (3) third-party infrastructure billed directly to the founder or passed through at cost. The legacy `$49/$149/$499` BYOK tiers are retired from public positioning and migrate in Wave 3.
 
 | Gate | Criteria | Status |
 |------|----------|--------|
-| Demand validation | 10+ solo founders used the platform for 2+ weeks | Not started |
-| Multi-domain validation | 5+ users engaged with 2+ non-engineering domains | Not started |
-| Willingness-to-pay signal | 3+ founders say they would pay $49/month | Not started |
-| Infrastructure cost model | Hosting costs per-user understood, margin positive | Partial. Affordability documented in [finance/cost-model.md](../finance/cost-model.md) ($380.07/mo COGS, break-even 8 users; all-in floor >= $1,319.92/mo, break-even >= 27 users at $49 — `@2026-11-16`; its margin tables are re-derived at the next monthly review). Buildability pending CPO/CTO assessment. |
-| Cowork differentiation clear | Users articulate why Soleur is worth paying for vs. free Cowork plugins | Not started |
+| Acceptance test proven | 3–5 true Segment B design partners pass the end-to-end takeover acceptance test | Not started |
+| Managed unit economics verified | Direct COGS (inference + sandbox + observability + retries + shadow-priced human hours) measured at 100% credit redemption (`finance/cost-model.md`) | Not started |
+| Willingness-to-pay validated | 3+ design partners convert to paid monthly terms under the 3-part model | Not started |
+| Spend governance live | Internal real-time credit/cap ledger, hard cap enforcement, and persistent kill switch deployed (Wave 3) | Not started |
+| Legal & tax gates cleared | French-counsel MSA/ToS v3, Customer DPA, Anthropic ZDR, and EU/US tax treatment confirmed (Wave 3) | Not started |
 
 Full analysis: `knowledge-base/product/pricing-strategy.md`.
 
