@@ -156,7 +156,7 @@
 #   I tunnel-connections  figures connector_count and per-connector client_id (lowercase UUID), colos (matching [A-Za-z]{3}[0-9]{0,2}
 #                       or "invalid"), opened_at (earliest RFC 3339 UTC timestamp or null) and conn_count. origin_ip is never
 #                       selected or printed. Counts only entries with (.conns | length) > 0; active entries require uniform
-#                       lowercase UUID conns[].client_id.
+#                       lowercase UUID conns[].client_id. Consumed by scripts/jump-flip-preflight.sh (connector_census).
 #   F analytics-health  figures rows and the per-hour count, avg_ms, p50_ms and p90_ms. Evidence only, never a gate: ALWAYS an
 #                       `Unverified:` line (like E), never `Checked:`, even after the first sanctioned read. `rows: 0` is not
 #                       "no data problem" and never "no errors": a wrong filter returns nothing too.
@@ -571,7 +571,7 @@ sub_change_history() {
 sub_tunnel_connections() {
   cf_get "$BASE/accounts/$CF_ACCOUNT_ID/cfd_tunnel/$CF_TUNNEL_ID/connections"
   guard_body '.success == true and (.result | type) == "array" and all(.result[]; type == "object" and (.conns == null or ((.conns | type) == "array" and all(.conns[]; type == "object")))) and all(.result[] | select((.conns | type) == "array" and (.conns | length) > 0); all(.conns[]; (.client_id | type) == "string" and (.client_id | test("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z"))) and (([.conns[].client_id] | unique | length) == 1))'
-  project '[.result[] | select((.conns | type) == "array" and (.conns | length) > 0) | {client_id: .conns[0].client_id, colos: ([.conns[] | (.colo_name | tcolo)] | unique), opened_at: ([.conns[].opened_at | strings | select(test(rfc))] | min_by(tkey)), conn_count: (.conns | length)}] | sort_by([.client_id, (.opened_at // "")]) | {subcommand: "tunnel-connections", connector_count: length, connectors: .}'
+  project '[.result[] | select((.conns | type) == "array" and (.conns | length) > 0) | {client_id: .conns[0].client_id, colos: ([.conns[] | (.colo_name | tcolo)] | unique), opened_at: ([.conns[].opened_at | strings | select(test(rfc))] | min_by(tkey)), conn_count: (.conns | length)}] | sort_by([.client_id, (if .opened_at == null then "" else (.opened_at | tkey) end)]) | {subcommand: "tunnel-connections", connector_count: length, connectors: .}'
 }
 
 sub_analytics_health() {

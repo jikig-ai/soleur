@@ -5,7 +5,7 @@
 #   bash scripts/jump-flip-preflight.sh --print-f7 [--workflows-dir <dir>]
 #
 # The Better Stack and Cloudflare tunnel-connections reads need their credentials in the environment; this script never fetches them. Run it as
-#   doppler run -p soleur -c prd_terraform --only-secrets DOPPLER_PROJECT,DOPPLER_CONFIG,CF_ACCOUNT_ID,CF_TUNNEL_ID,CF_API_TOKEN_TUNNEL_READ,BETTERSTACK_API_TOKEN_READONLY,BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- \
+#   doppler run -p soleur -c prd_terraform --no-exit-on-missing-only-secrets --only-secrets DOPPLER_PROJECT,DOPPLER_CONFIG,CF_ACCOUNT_ID,CF_TUNNEL_ID,CF_API_TOKEN_TUNNEL_READ,BETTERSTACK_API_TOKEN_READONLY,BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- \
 #     bash scripts/jump-flip-preflight.sh --act <act> ...
 # Without them the items that need them print `unverified`. Every other read is `gh` (REST, GraphQL, job logs) or a file.
 #
@@ -880,6 +880,7 @@ try:
 except Exception:
     sys.exit(1)
 
+heredoc_re = re.compile(r'<<(-?)([A-Za-z_][A-Za-z0-9_-]*)\r?\n')
 out = []
 i, n = 0, len(src)
 in_str = False
@@ -905,8 +906,38 @@ while i < n:
         end = src.find("*/", i + 2)
         if end == -1:
             sys.exit(2)
-        out.append("\n" * src[i:end + 2].count("\n"))
+        nl = src[i:end + 2].count("\n")
+        out.append(" " if nl == 0 else "\n" * nl)
         i = end + 2
+    elif c == "<" and i + 1 < n and src[i + 1] == "<":
+        hm = heredoc_re.match(src, i)
+        if hm:
+            indented = hm.group(1) == "-"
+            tag = hm.group(2)
+            j = hm.end()
+            closed = False
+            while j < n:
+                nl_idx = src.find("\n", j)
+                if nl_idx == -1:
+                    line = src[j:]
+                    next_j = n
+                else:
+                    line = src[j:nl_idx]
+                    next_j = nl_idx + 1
+                if line.endswith("\r"):
+                    line = line[:-1]
+                cand = line.lstrip(" \t") if indented else line
+                j = next_j
+                if cand == tag:
+                    closed = True
+                    break
+            if not closed:
+                sys.exit(2)
+            out.append('""' + "\n" * src[i:j].count("\n"))
+            i = j
+        else:
+            out.append(c)
+            i += 1
     else:
         out.append(c)
         i += 1
@@ -933,7 +964,7 @@ while i < n:
         in_str = True
         i += 1
         continue
-    if depth == 0 and (i == 0 or not (clean[i - 1].isalnum() or clean[i - 1] == "_")):
+    if depth == 0 and (i == 0 or not (clean[i - 1].isalnum() or clean[i - 1] in ("_", "-"))):
         m = var_re.match(clean, i)
         if m:
             open_idx = m.end() - 1
@@ -969,6 +1000,8 @@ while i < n:
         if depth < 0:
             sys.exit(2)
     i += 1
+if in_str or depth != 0:
+    sys.exit(2)
 
 if len(blocks) != 1:
     sys.exit(3)
@@ -993,7 +1026,7 @@ while i < n:
         in_str = True
         i += 1
         continue
-    if depth == 0 and (i == 0 or not (body[i - 1].isalnum() or body[i - 1] == "_")):
+    if depth == 0 and (i == 0 or not (body[i - 1].isalnum() or body[i - 1] in ("_", "-"))):
         m = def_re.match(body, i)
         if m:
             defaults.append(m.end())
@@ -1006,6 +1039,8 @@ while i < n:
         if depth < 0:
             sys.exit(3)
     i += 1
+if in_str or depth != 0:
+    sys.exit(3)
 
 if len(defaults) != 1:
     sys.exit(3)
@@ -1087,10 +1122,13 @@ PY
   local cf_ro="$ROOT/plugins/soleur/scripts/cloudflare-readonly.sh"
   [[ -x "$cf_ro" ]] || { unv "cloudflare-readonly.sh missing or not executable"; return; }
   local out rc=0
-  out="$(env -u SHELLOPTS -u BASH_ENV -u BASHOPTS \
+  out="$(env -u SHELLOPTS -u BASH_ENV -u BASHOPTS -u PS4 \
     -u BETTERSTACK_API_TOKEN_READONLY -u BETTERSTACK_QUERY_HOST \
     -u BETTERSTACK_QUERY_USERNAME -u BETTERSTACK_QUERY_PASSWORD \
     -u BS_TOKEN -u CF_API_TOKEN \
+    -u CF_API_TOKEN_ZONE_SETTINGS -u CF_API_TOKEN_RULESETS \
+    -u CF_API_TOKEN_PAGERULES_READ -u CF_API_TOKEN_AUDIT \
+    -u CF_API_TOKEN_ANALYTICS_READ -u CF_ZONE_ID \
     "$cf_ro" tunnel-connections 2> /dev/null; r=$?; printf '.'; exit "$r")" || rc=$?
   out="${out%.}"
   if [[ "$rc" -ne 0 ]]; then
@@ -1115,20 +1153,28 @@ PY
   l2="${body#*$'\n'}"
   [[ "$l1" == "cloudflare-readonly: tunnel-connections ok" && -n "$l2" && "$l2" != *$'\n'* ]] \
     || { unv "cloudflare-readonly tunnel-connections stdout is not 2 valid lines"; return; }
-  jq -es 'length == 1 and (.[0] | type == "object" and (keys | sort) == ["connector_count","connectors","subcommand"] and .subcommand == "tunnel-connections" and (.connector_count | type == "number" and . == floor and . >= 0) and (.connectors | type) == "array" and (.connectors | length) == .connector_count and all(.connectors[]; type == "object" and (keys | sort) == ["client_id","colos","conn_count","opened_at"] and (.client_id | type == "string" and test("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z")) and (.colos | type == "array" and length >= 1 and all(.[]; type == "string" and test("\\A([A-Za-z]{3}[0-9]{0,2}|invalid)\\z"))) and (.conn_count | type == "number" and . == floor and . >= 1) and (.opened_at == null or (.opened_at | type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z\\z")))))' <<< "$l2" > /dev/null 2>&1 \
+  jq -es 'length == 1 and (.[0] | type == "object" and (keys | sort) == ["connector_count","connectors","subcommand"] and .subcommand == "tunnel-connections" and (.connector_count | type == "number" and . == floor and . >= 0 and (tostring | test("\\A(0|[1-9][0-9]*)\\z"))) and (.connectors | type) == "array" and (.connectors | length) == .connector_count and all(.connectors[]; type == "object" and (keys | sort) == ["client_id","colos","conn_count","opened_at"] and (.client_id | type == "string" and test("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z")) and (.colos | type == "array" and length >= 1 and all(.[]; type == "string" and test("\\A([A-Za-z]{3}[0-9]{0,2}|invalid)\\z"))) and (.conn_count | type == "number" and . == floor and . >= 1 and (tostring | test("\\A[1-9][0-9]*\\z"))) and (.opened_at == null or (.opened_at | type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z\\z")))))' <<< "$l2" > /dev/null 2>&1 \
     || { unv "cloudflare-readonly tunnel-connections JSON failed schema validation"; return; }
   local n
-  n="$(jq -r '.connector_count' <<< "$l2")"
+  n="$(jq -r '.connector_count' <<< "$l2" 2> /dev/null)" || { unv "cloudflare-readonly tunnel-connections connector_count unreadable"; return; }
+  [[ "$n" =~ ^(0|[1-9][0-9]*)$ ]] || { unv "cloudflare-readonly tunnel-connections connector_count malformed ($n)"; return; }
   if [[ "$n" == 0 ]]; then
     bad "live=0 expected=1 holder=web-2 main=${MAIN_SHA:0:10}: tunnel serves nothing"
   elif (( n > 1 )); then
     local cids
-    cids="$(jq -r '[.connectors[].client_id] | join(",")' <<< "$l2")"
+    cids="$(jq -r '[.connectors[].client_id] | join(",")' <<< "$l2" 2> /dev/null)" || { unv "cloudflare-readonly tunnel-connections client_ids unreadable"; return; }
+    [[ -n "$cids" ]] || { unv "cloudflare-readonly tunnel-connections client_ids empty"; return; }
     bad "live=$n expected=1 holder=web-2 main=${MAIN_SHA:0:10} client_ids=$cids"
-  else
-    local cid colos conns opened
-    IFS=$'\t' read -r cid colos conns opened <<< "$(jq -r '.connectors[0] | [.client_id, (.colos | join(",")), (.conn_count | tostring), (.opened_at // "none")] | @tsv' <<< "$l2")"
+  elif [[ "$n" == 1 ]]; then
+    local row cid colos conns opened
+    row="$(jq -r '.connectors[0] | [.client_id, (.colos | join(",")), (.conn_count | tostring), (.opened_at // "none")] | @tsv' <<< "$l2" 2> /dev/null)" \
+      || { unv "cloudflare-readonly tunnel-connections connector row unreadable"; return; }
+    IFS=$'\t' read -r cid colos conns opened <<< "$row"
+    [[ -n "$cid" && -n "$colos" && -n "$conns" && -n "$opened" ]] \
+      || { unv "cloudflare-readonly tunnel-connections connector row incomplete"; return; }
     ok "live=1 expected=1 holder=web-2 (F5 elimination main=${MAIN_SHA:0:10}) client_id=$cid colos=$colos conns=$conns opened_at=$opened"
+  else
+    unv "unexpected connector_count=$n"
   fi
 }
 _uf_since() { # <phase> <before window>: prints the --since for the phase, or nothing

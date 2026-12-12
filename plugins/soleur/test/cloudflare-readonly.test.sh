@@ -1136,7 +1136,7 @@ grp_refuse() {
     done
   done
   local tidl tidv
-  for tidl in "uppercase:${TUNNEL^^}" "hex32:${ACCT}" "path-dot-dot:${TUNNEL}/.." "query:${TUNNEL}?q" "fragment:${TUNNEL}#" "trailing-newline:${TUNNEL}"$'\n' "slash:${TUNNEL}/x" "non-uuid:not-a-uuid"; do
+  for tidl in "uppercase:${TUNNEL^^}" "hex32:${ACCT}" "prefix-char:x${TUNNEL}" "path-dot-dot:${TUNNEL}/.." "query:${TUNNEL}?q" "fragment:${TUNNEL}#" "trailing-newline:${TUNNEL}"$'\n' "slash:${TUNNEL}/x" "non-uuid:not-a-uuid"; do
     tidv="${tidl#*:}"
     fixture 200 "$TUNNEL_OK"
     mkenv CF_TUNNEL_ID
@@ -1159,7 +1159,7 @@ grp_refuse() {
     REFUSE_ROWS=$((REFUSE_ROWS + 1))
     t "refuse fuzz: name $(printf '%q' "$fz") -> exit 64 and curl never called" bash -c '[[ "$1" == 64 && "$2" == 0 ]]' _ "$RC" "$(ncalls)"
   done
-  t "refuse floor: at least 179 refusal runs were exercised (zero checked is RED; observed $REFUSE_ROWS)" test "$REFUSE_ROWS" -ge 179
+  t "refuse floor: at least 180 refusal runs were exercised (zero checked is RED; observed $REFUSE_ROWS)" test "$REFUSE_ROWS" -ge 180
 }
 
 # =============================================================================================
@@ -1251,7 +1251,7 @@ grp_token() {
   local an
   for an in "${ANSUBS[@]}" "${COLOSUBS[@]}"; do
     sargs "$an"
-    # only the four old tokens set: exit 10 naming the analytics variable, no request (no fallback to AUDIT or RULESETS)
+    # only the five non-analytics tokens set: exit 10 naming the analytics variable, no request (no fallback to AUDIT or RULESETS)
     fixture 200 "$(ok_body "$an")"
     mkenv CF_API_TOKEN_ANALYTICS_READ
     run "${ENVX[@]}" "CF_API_TOKEN=$TOK_BARE" -- "${SARGS[@]}"
@@ -1271,7 +1271,7 @@ grp_token() {
     t "token[$an]: a newline-bearing analytics token -> exit 64, curl never called" eq "$RC|$(ncalls)" "64|0"
     # a 401/403 is recorded, never answered by a token swap: one request, one token
   done
-  # only the analytics token (and the ids) set: the four old subcommands exit 10, send nothing, and never present it
+  # only the analytics token (and the ids) set: the five non-analytics subcommands exit 10, send nothing, and never present it
   local old
   for old in "${SUBS[@]}"; do
     fixture 200 "$(ok_body "$old")"
@@ -2025,23 +2025,33 @@ grp_proj_tunnel() {
   prt '{"success":true,"result":[{"id":"s1","conns":[]},{"id":"s2","conns":null},{"id":"s3"}]}'
   t "proj[tunnel-connections]: stale-only entries (0-conn, null, absent) -> connector_count 0" jqe '.connector_count==0 and .connectors==[]'
 
-  # 5. All-null / absent / offset-form opened_at -> null
+  # 5-6. All-null / absent / offset-form opened_at -> null; mixed valid + null/canary opened_at keeps valid timestamp
   prt "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01",opened_at:null},{client_id:$c1,colo_name:"hel01"},{client_id:$c1,colo_name:"hel01",opened_at:"2026-12-12T10:00:00+01:00"}]}]}')"
   t "proj[tunnel-connections]: all-null/absent/offset opened_at projects null" jqe '.connector_count==1 and .connectors[0].opened_at==null and .connectors[0].conn_count==3'
+  prt "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01",opened_at:null},{client_id:$c1,colo_name:"hel01",opened_at:"EXPR_CANARY_ts"},{client_id:$c1,colo_name:"hel01",opened_at:"2026-12-12T10:00:00Z"}]}]}')"
+  t "proj[tunnel-connections]: mixed valid, null and canary opened_at keeps the valid timestamp" jqe '.connector_count==1 and .connectors[0].opened_at=="2026-12-12T10:00:00Z" and .connectors[0].conn_count==3'
+  t "proj[tunnel-connections]: mixed valid, null and canary opened_at leaks no canary" leak_scan "$WORK/comb.txt"
 
-  # 6-7. tcolo sanitizer (valid shapes accepted; hostile/invalid shapes -> "invalid", no leak)
+  # 7. sort_by tie-breaker aligned with tkey: same client_id, Z sorts before .5Z
+  prt "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"ams01",opened_at:"2026-12-12T00:00:00.5Z"}]},{conns:[{client_id:$c1,colo_name:"hel01",opened_at:"2026-12-12T00:00:00Z"}]}]}')"
+  t "proj[tunnel-connections]: sort_by tie-breaker orders whole-second Z before fractional .5Z" jqe --arg c1 "$TUNNEL_CID1" \
+    '.connector_count==2 and .connectors==[{client_id:$c1,colos:["hel01"],opened_at:"2026-12-12T00:00:00Z",conn_count:1},{client_id:$c1,colos:["ams01"],opened_at:"2026-12-12T00:00:00.5Z",conn_count:1}]'
+
+  # 8-9. tcolo sanitizer (valid shapes accepted; hostile/invalid shapes -> "invalid", no leak)
   prt "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01",opened_at:"2026-12-12T10:00:00Z"},{client_id:$c1,colo_name:"hel0",opened_at:"2026-12-12T10:00:00Z"},{client_id:$c1,colo_name:"HEL",opened_at:"2026-12-12T10:00:00Z"}]}]}')"
   t "proj[tunnel-connections]: valid tcolo shapes (HEL, hel0, hel01) accepted verbatim" jqe '.connectors[0].colos==["HEL","hel0","hel01"]'
   prt "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"EXPR_CANARY",origin_ip:"198.51.100.1"},{client_id:$c1,colo_name:"198.51.100.1"},{client_id:$c1,colo_name:"hel012"},{client_id:$c1,colo_name:"he"},{client_id:$c1,colo_name:""},{client_id:$c1,colo_name:null},{client_id:$c1,colo_name:123}]}]}')"
   t "proj[tunnel-connections]: hostile colo_name is sanitized to invalid" jqe '.connector_count==1 and .connectors[0].colos==["invalid"]'
   t "proj[tunnel-connections]: hostile colo_name leaks no canary or IP" leak_scan "$WORK/comb.txt"
 
-  # 8-15. F5 client_id & conns shape validation (fail closed as bad-response (shape) exit 14)
+  # 10-19. F5 client_id & conns shape validation (fail closed as bad-response (shape) exit 14)
   tunnel_shape_bad "missing client_id on active conn" '{"success":true,"result":[{"conns":[{"colo_name":"hel01","origin_ip":"198.51.100.1"}]}]}'
   tunnel_shape_bad "uppercase UUID client_id" "$(jq -nc --arg c "${TUNNEL_CID1^^}" '{success:true,result:[{conns:[{client_id:$c,colo_name:"hel01"}]}]}')"
   tunnel_shape_bad "non-UUID canary client_id" '{"success":true,"result":[{"conns":[{"client_id":"EXPR_CANARY_cid","colo_name":"hel01"}]}]}'
   tunnel_shape_bad "numeric client_id" '{"success":true,"result":[{"conns":[{"client_id":12345,"colo_name":"hel01"}]}]}'
   tunnel_shape_bad "disagreeing client_id inside one entry" "$(jq -nc --arg c1 "$TUNNEL_CID1" --arg c2 "$TUNNEL_CID2" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01"},{client_id:$c2,colo_name:"ams01"}]}]}')"
+  tunnel_shape_bad "mixed valid and invalid client_id inside one entry" "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01"},{client_id:"EXPR_CANARY_bad",colo_name:"ams01"}]}]}')"
+  tunnel_shape_bad "mixed valid and invalid active connectors in result" "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01"}]},{conns:[{client_id:"EXPR_CANARY_bad2",colo_name:"ams01"}]}]}')"
   tunnel_shape_bad "non-array conns field" '{"success":true,"result":[{"conns":"EXPR_CANARY_conns"}]}'
   tunnel_shape_bad "non-object conn element" '{"success":true,"result":[{"conns":[5]}]}'
   tunnel_shape_bad "non-object result element" '{"success":true,"result":[5]}'
@@ -2435,7 +2445,7 @@ grp_selftest() {
   vno "selftest: deliberate failing assertion (this child MUST exit non-zero)"
 }
 PROJ_FLOOR=213
-TUNNEL_PROJ_FLOOR=15
+TUNNEL_PROJ_FLOOR=19
 for g in source wire refuse token env status xtrace proj proj_tunnel shape tools gql closed selftest; do
   if [[ "$g" == selftest ]]; then
     [[ "$SELECT" == selftest ]] || continue
@@ -3025,7 +3035,7 @@ if [[ "$((pass + fail))" != "$asserted" ]]; then
   no "accounting: passes + fails ($((pass + fail))) != asserted ($asserted) - a verdict was dropped"
 fi
 if [[ "$SELECT" == all && -z "$INNER" ]]; then
-  t "floor: at least 3105 assertions ran (a suite that checked nothing is RED; observed $asserted)" test "$asserted" -ge 3105
+  t "floor: at least 3114 assertions ran (a suite that checked nothing is RED; observed $asserted)" test "$asserted" -ge 3114
 fi
 printf '\n%s passed, %s failed (%s asserted)\n' "$pass" "$fail" "$asserted"
 if [[ "$fail" -gt 0 ]]; then exit 1; fi
