@@ -12,10 +12,12 @@ apps/web-platform/infra/apex-single-node-replace.test.sh	2
 apps/web-platform/infra/apt-bounded.test.sh	1
 apps/web-platform/infra/arm-heartbeats.test.sh	3
 apps/web-platform/infra/audit-bwrap-uid.test.sh	3
+apps/web-platform/infra/bastion-connector.test.sh	1
 apps/web-platform/infra/bastion-hostkey-proof-parity.test.sh	1
 apps/web-platform/infra/bastion-hostkey-proof.test.sh	1
 apps/web-platform/infra/bastion-jump-log.test.sh	1
 apps/web-platform/infra/bastion-kernel-marker.test.sh	1
+apps/web-platform/infra/bastion-origins-holder-swap.test.sh	1
 apps/web-platform/infra/bastion-ssh-host-key.test.sh	1
 apps/web-platform/infra/bastion.test.sh	1
 apps/web-platform/infra/betterstack-alert-structure.test.sh	2

@@ -908,7 +908,7 @@ check_semantic_invariants() {
   grep -q 'core.hooksPath=/dev/null' "$f" || { echo "  semantic-pin: hooks-disable git hardening missing — caller-planted hooks execute inside composite git operations"; bad=1; }
   # Every direct git verb invocation must carry the prefix — a bare one is a
   # hook-execution hole the per-invocation model makes visible line by line.
-  if grep -vE '^[[:space:]]*#' "$f" | grep -E '\bgit (config|add|diff|checkout|commit|rev-parse)\b' | grep -v 'core\.hooksPath=/dev/null' | grep -q .; then
+  if grep -q . < <(grep -vE '^[[:space:]]*#' "$f" | grep -E '\bgit (config|add|diff|checkout|commit|rev-parse)\b' | grep -v 'core\.hooksPath=/dev/null'); then
     echo "  semantic-pin: a git verb invocation in the composite lacks the hooks-disable prefix"; bad=1
   fi
   grep -q 'worktree-dirty path outside add-paths' "$f" || { echo "  semantic-pin: dirty-worktree containment check missing — validators execute caller-modified bytes"; bad=1; }

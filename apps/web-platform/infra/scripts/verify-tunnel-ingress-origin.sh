@@ -234,7 +234,9 @@ if [[ "$HTTP_CODE" != "200" ]]; then
     zero_connectors) VERIFY_CAUSE="no-connector" ;;
     # A connector is up. Access's own refusal carries its stamp (cf-access-aud/-domain) or redirects to its login: the
     # predicate scripts/check-cloudflare-token-drift.sh uses. An unstamped 403 is web-1's webhook (hooks.json HMAC rule).
-    ok|multi_connector)
+    # under_expected (#12867 C-a, F7) is live connectors, fewer than the holders: a connector is up all the same. This
+    # read passes no expected value (the census job pages the count); it only asks whether anything is serving.
+    ok|multi_connector|under_expected)
       if grep -qiE '^cf-access-(aud|domain):' "$DEPLOY_STATUS_HDR" 2>/dev/null \
          || { [[ "$HTTP_CODE" == 30? ]] && grep -qiE '^location:.*(cloudflareaccess\.com|/cdn-cgi/access/)' "$DEPLOY_STATUS_HDR" 2>/dev/null; }; then
         VERIFY_CAUSE="access-refused"

@@ -576,7 +576,7 @@ fi
 # the drift is caught at the source rather than by a future incident.
 # =============================================================================
 REPO_ROOT="$(git rev-parse --show-toplevel)"
-# The authority: the two literals test-all.sh's _infra_in_diff block greps for.
+# The authority: the three literals test-all.sh's _infra_in_diff block greps for.
 # DERIVE the set with an OPEN pattern. An earlier revision extracted with a
 # fixed two-literal alternation naming the very prefixes it expected, so a third
 # prefix added to test-all.sh was invisible and `_auth_n` was 2 BY CONSTRUCTION —

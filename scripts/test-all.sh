@@ -7504,6 +7504,8 @@ if want_scripts; then
   run_suite "scripts/followthroughs/soleur-repo-owner-13473" bash scripts/followthroughs/soleur-repo-owner-13473.test.sh
   # #13769 / ADR-343: exit-code harness for notify-only web-platform Node 24 PQC post-deploy probe ({2,3,5,78}; never 0/1).
   run_suite "scripts/followthroughs/web-platform-node24-pqc-13769" bash scripts/followthroughs/web-platform-node24-pqc-13769.test.sh
+  # #13771 / ADR-343: exit-code harness for notify-only hybrid PQ SSH KEX post-replace probe ({2,3,5,78}; never 0/1).
+  run_suite "scripts/followthroughs/ssh-pq-kex-13771" bash scripts/followthroughs/ssh-pq-kex-13771.test.sh
   run_suite "scripts/lint-cve-safe-status-live" python3 -I scripts/lint-cve-safe-status.py
   
 fi
@@ -7788,6 +7790,9 @@ if want_scripts; then
   run_suite "scripts/betterstack-assert-absence" bash scripts/betterstack-assert-absence.test.sh
   # #12867 J-log: the read-only jump login log reader (bash + jq, no network under BJR_TEST).
   run_suite "scripts/bastion-jump-log-read" bash scripts/bastion-jump-log-read.test.sh
+  # #12867 J-b: the read-only jump-flip preflight (bash + jq + python3 yaml; gh, Better Stack and the heartbeat
+  # reader are stubs under JFP_TEST, so no network).
+  run_suite "scripts/jump-flip-preflight" bash scripts/jump-flip-preflight.test.sh
   run_suite "scripts/digest-oracle-guard" bash scripts/digest-oracle-guard.test.sh
   # Sandbox-only: copies scripts/ and .github/ into a mktemp -d, mutates the copies, and asserts
   # the working tree is unchanged when it finishes.

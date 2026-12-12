@@ -1254,6 +1254,10 @@ AFFECTED_SCRIPTS_TUNNEL_CONNECTOR_CENSUS_PATHS=(
   "scripts/tunnel-connector-census.test.sh"
   ".github/workflows/scheduled-inngest-health.yml"
   "scripts/lib/test-affected-paths.sh"
+  # (#12867 C-a) the suite reads the holders lock and variables.tf, and runs the census job's run: bodies.
+  "apps/web-platform/infra/tunnel-connector-holders.lock"
+  "apps/web-platform/infra/variables.tf"
+  ".github/workflows/scheduled-inngest-health.yml"
 )
 # apps/web-platform/scripts/home-census-trigger.test.sh — the SUT names the committed
 # CLO record (home-census-trigger.sh:55) and opens it via `git show` at :246; the test's
@@ -1939,6 +1943,9 @@ AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_GATE_PATHS=(
   "tests/scripts/lib/bastion-resources.txt"
   "tests/scripts/lib/plan-gate-preamble.sh"
   "tests/scripts/test-bastion-host-replace-gate.sh"
+  # (#12867 C-a, F8) the connector guard sources the census classifier; its route sweep reads the web replace job.
+  "scripts/tunnel-connector-census.sh"
+  ".github/workflows/apply-web-platform-infra.yml"
 )
 
 # tests/scripts/bastion-host-birth-gate (#12866; #12879 review) — derivation reaches the birth gate but
@@ -5331,6 +5338,17 @@ AFFECTED_SCRIPTS_FOLLOWTHROUGHS_WEB_PLATFORM_NODE24_PQC_13769_PATHS=(
   "apps/web-platform/infra/variables.tf"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
+AFFECTED_SCRIPTS_FOLLOWTHROUGHS_SSH_PQ_KEX_13771_PATHS=(
+  "scripts/followthroughs/ssh-pq-kex-13771.sh"
+  "scripts/followthroughs/ssh-pq-kex-13771.test.sh"
+  "apps/web-platform/infra/lib/apt-bounded.sh"
+  "apps/web-platform/infra/scripts/jump-dial-probe.sh"
+  ".github/workflows/web-platform-release.yml"
+  ".github/workflows/apply-web-platform-infra.yml"
+  ".github/workflows/bastion-host-replace.yml"
+  ".github/workflows/jump-dial-probe.yml"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_TEST_CLOUDFLARE_PQC_GUARD_TEST_SH_PATHS=(
   "plugins/soleur/test/cloudflare-pqc-guard.test.sh"
   "apps/web-platform/infra/cloudflare-settings.tf"
@@ -5483,6 +5501,7 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   ".github/workflows/build-inngest-config-bundle.yml"
   ".github/workflows/cla-evidence-timestamp.yml"
   ".github/workflows/git-data-cutover.yml"
+  ".github/workflows/jump-dial-probe.yml"  # cited by the ledger's via-web-2 rehearsal row (#12867 J-b1)
   ".github/workflows/reusable-release.yml"
   "apps/cla-evidence/freetsa/cacert.pem"
   "apps/cla-evidence/freetsa/tsa.crt"
