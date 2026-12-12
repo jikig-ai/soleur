@@ -2440,6 +2440,7 @@ check("G7k: every narrow D11 project (%s) resolves at least one doppler_project 
 # 4 -> 5 (2026-12-03, #13445): scheduled-terraform-drift.yml::drift-check, the fourth narrow-shape caller
 # (infra/github leg only, administration:read on soleur) for the read-only Actions event policy --check.
 # 5 -> 4 (2026-12-04, #13457 / #13520): scheduled-terraform-drift.yml::drift-check no longer mints (its admin-scoped Actions event policy probe was removed; the CLA outcome check uses GITHUB_TOKEN with actions: read).
+# 4 -> 5 (2026-12-12, #12867 J-b2, R13): jump-drain-keeper.yml::keep-drain, narrow-shape caller (contents:write, pull_requests:write on soleur) to run `gh pr update-branch` on the standby jump-drain PR while local.jump_holder == bastion.
 G7F_COMP_REL = "actions/mint-infra-app-token/action.yml"
 G7F_NARROW, G7F_BROAD = "soleur-infra-app", "soleur-infra-privileged"
 G7F_NARROW_TOK, G7F_BROAD_TOK = "DOPPLER_TOKEN_INFRA_APP", "DOPPLER_TOKEN_INFRA_PRIVILEGED"
@@ -2541,9 +2542,11 @@ for rel, (doc, text) in sorted(docs.items()):
             g7f_fail("outside-read", "%s reads an App value with doppler secrets get outside the composite" % rel)
 # 2026-12-12 (#14052, ADR-347): 5th caller added — workflows/scheduled-provider-skills-sync.yml::open-pr
 # (narrow soleur-infra-app token in environment: infra-privileged; isolated from unprivileged check job).
+# 2026-12-12 (#12867 J-b2, R13): 6th caller added — workflows/jump-drain-keeper.yml::keep
+# (narrow soleur-infra-app token in environment: infra-privileged; updates J-c branch only).
 g7f_n = len(g7f_callers)
-if CHECK_GIT and g7f_n != 5:
-    g7f_fail("caller-count", "%d callers, the live tree has exactly 5 (a sixth is a deliberate, dated edit here)" % g7f_n)
+if CHECK_GIT and g7f_n != 6:
+    g7f_fail("caller-count", "%d callers, the live tree has exactly 6 (a seventh is a deliberate, dated edit here)" % g7f_n)
 elif g7f_n < 1:
     g7f_fail("caller-count", "no caller of the composite was scanned")
 check("G7f: every mint-infra-app-token call is the narrow shape (no doppler-project, secrets.%s) or the loader-job broad "
