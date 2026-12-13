@@ -23,3 +23,12 @@ run_health_dir: .soleur/runs/feat-one-shot-google-microsoft-providers-pack-20261
 ## Operator Constraints
 
 - constraint: none stated in the brief
+
+## Work Phase
+- Status: complete (HEAD d70e29f008 pushed)
+- AC2 verify: files=1102 modified=2 review=13 allowlisted=6 high_risk=0; AC3 check-updates blocked=0; AC4 full-lock verify green (cloudflare, aws-core, google-cloud)
+- AC6: RED (link error, then 30 fail/60 pass vs stubs); 32/32 sandbox mutants killed — mutation-record.md
+- AC16 REVIEW audit: 13 path-traversal-absolute files, identical to plan Scan Baseline list
+- Follow-up filed: #14094 (scan_allowlist rule+line pin)
+- Affected gate (gate-or-skip): rc=1 under contention (load ~50-60; 215 UNACCOUNTED, 5 SIGTERM-killed). Isolated re-runs: terraform-target-parity PASS, scratch-residue PASS 232/232, pencil-adapter-stub-repl timeout on a different test than the gate run (contention; diff does not reach pencil). CI is the backstop.
+- Pending at ship: AC17 quality-advisory duration, PR body (Ref #14084, Changelog, semver:minor, AC6/AC16 records, image-delta note)
