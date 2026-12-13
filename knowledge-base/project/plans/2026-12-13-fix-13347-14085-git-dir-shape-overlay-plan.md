@@ -173,7 +173,7 @@ export function isInertSandboxAlternatesAnchor(st: Pick<Stats, "isSymbolicLink" 
 - **In `apps/web-platform/server/host-git.ts` (`assertWorkspaceGitShape`):**
   - Replace bare `REDIRECTING_GIT_FILES` loop with a typed `[rel, detail]` table:
     - `["commondir", "redirect-commondir"]` — unconditional refusal on any non-ENOENT `lstatSync`.
-    - `["objects/info/alternates", "redirect-alternates"]` — call `const st = lstatSync(join(gitDir, rel))`; if `isInertSandboxAlternatesAnchor(st)` is `true`, `continue`; otherwise `refuse("redirect-alternates")`. Any non-ENOENT `lstatSync` error (including `ENOTDIR` if `objects/info` is a regular file) still refuses with `"redirect-alternates"`.
+    - `["objects/info/alternates", "redirect-alternates"]` — call `const st = lstatSync(join(gitDir, rel))`; if `isInertSandboxAlternatesAnchor(st)` is `true`, `continue`; otherwise `refuse("redirect-alternates")`. Any non-ENOENT `lstatSync` error (including `ENOTDIR` if `objects/info` is a regular file or `EACCES`) refuses fail-closed with `"stat-error"`.
     - `["objects/info/http-alternates", "redirect-http-alternates"]` — unconditional refusal on any non-ENOENT `lstatSync`.
     - `["info/grafts", "redirect-grafts"]` — unconditional refusal on any non-ENOENT `lstatSync`.
   - Note: `.git/objects` (first-level `.git` symlink check) and `.git/objects/info` (direct child of `objects/` symlink check) are ALREADY verified to be non-symlinks before this loop runs, so `join(gitDir, "objects/info/alternates")` cannot traverse a symlinked parent directory.

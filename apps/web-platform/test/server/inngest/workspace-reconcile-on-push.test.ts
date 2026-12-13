@@ -1058,4 +1058,69 @@ describe("reconcile — cross-tenant isolation (fan-out per workspace)", () => {
     expect(bCall[1]).toBe(wsPath("88888888-8888-4888-8888-888888888888"));
     expect(aCall[1]).not.toBe(bCall[1]);
   });
+
+  it("waits on withWorkspacePermissionLock before reading isReadyGitWorkTree and releases before ensureWorkspaceRepoCloned (#14085)", async () => {
+    const { withWorkspacePermissionLock } = await import("@/server/workspace-permission-lock");
+    const WS = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const OWNER = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    WORKSPACE_ROWS = [{ id: WS }];
+    OWNERS.set(WS, OWNER);
+
+    const targetPath = wsPath(WS);
+    const order: string[] = [];
+    let enteredLock!: () => void;
+    let releaseLock!: () => void;
+    const inLock = new Promise<void>((r) => {
+      enteredLock = r;
+    });
+    const gate = new Promise<void>((r) => {
+      releaseLock = r;
+    });
+
+    let probeCount = 0;
+    isReadyGitWorkTreeSpy.mockImplementation(() => {
+      probeCount++;
+      order.push(`isReady-${probeCount}`);
+      return probeCount > 1;
+    });
+    ensureWorkspaceRepoClonedSpy.mockImplementation(async () => {
+      order.push("clone-start");
+      // Prove the readiness barrier released the non-re-entrant lock before invoking ensureWorkspaceRepoCloned.
+      await withWorkspacePermissionLock(targetPath, async () => {
+        order.push("clone-lock-acquired");
+      });
+      return "ok";
+    });
+    syncWorkspaceSpy.mockResolvedValue({ ok: true });
+
+    const handler = await importHandler();
+    const holder = withWorkspacePermissionLock(targetPath, async () => {
+      order.push("holder-start");
+      enteredLock();
+      await gate;
+      order.push("holder-end");
+    });
+
+    await inLock;
+    let reconcilePromise!: Promise<unknown>;
+    try {
+      reconcilePromise = handler({ event: makeEvent(), step: makeStep(), logger });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(order).toEqual(["holder-start"]);
+      expect(isReadyGitWorkTreeSpy).not.toHaveBeenCalled();
+    } finally {
+      releaseLock();
+    }
+
+    const [, result] = await Promise.all([holder, reconcilePromise]);
+    expect(result).toEqual({ ok: true, synced: 1 });
+    expect(order).toEqual([
+      "holder-start",
+      "holder-end",
+      "isReady-1",
+      "clone-start",
+      "clone-lock-acquired",
+      "isReady-2",
+    ]);
+  });
 });

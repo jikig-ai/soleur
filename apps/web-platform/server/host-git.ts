@@ -266,6 +266,14 @@ const REDIRECTING_GIT_FILES: ReadonlyArray<readonly [string, HostGitDirShapeDeta
   ["info/grafts", "redirect-grafts"],
 ];
 
+const MAX_WALK_DEPTH = 8;
+const MAX_WALK_ENTRIES = 20_000; // a workspace with more loose refs/reflog files than this is refused, not walked unbounded
+
+/** Optional test seam for {@link assertWorkspaceGitShape}; production callers pass nothing. */
+export interface WorkspaceGitShapeLimits {
+  readonly maxWalkEntries?: number;
+}
+
 /**
  * Refuse a workspace whose `.git` is not a plain directory (a gitfile or a symlink points at another repository), whose
  * first-level entries, ANY entry under `refs/` or `logs/` (walked recursively), or the children of `objects/`, are symlinks
@@ -279,17 +287,13 @@ const REDIRECTING_GIT_FILES: ReadonlyArray<readonly [string, HostGitDirShapeDeta
  * `modules/`. Same family as
  * `probeGitWorktreeShape` (git-worktree-validity.ts), whose semantics differ (an absent `.git` is invalid there).
  */
-const MAX_WALK_DEPTH = 8;
-const MAX_WALK_ENTRIES = 20_000; // a workspace with more loose refs/reflog files than this is refused, not walked unbounded
-
-/** Optional test seam for {@link assertWorkspaceGitShape}; production callers pass nothing. */
-export interface WorkspaceGitShapeLimits {
-  readonly maxWalkEntries?: number;
-}
-
 export function assertWorkspaceGitShape(cwd: string, limits?: WorkspaceGitShapeLimits): void {
   const gitDir = join(cwd, ".git");
-  const maxEntries = limits?.maxWalkEntries ?? MAX_WALK_ENTRIES;
+  const requested = limits?.maxWalkEntries;
+  const maxEntries =
+    typeof requested === "number" && Number.isFinite(requested) && requested > 0
+      ? Math.min(Math.floor(requested), MAX_WALK_ENTRIES)
+      : MAX_WALK_ENTRIES;
   function refuse(detail: HostGitDirShapeDetail): never {
     throw new HostGitRefusedError("git-dir-shape", detail);
   }

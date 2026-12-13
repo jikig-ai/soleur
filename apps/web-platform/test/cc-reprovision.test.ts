@@ -79,6 +79,7 @@ vi.mock("@/server/git-worktree-validity", () => ({
 }));
 
 import { reprovisionWorkspaceOnDispatch } from "@/server/cc-reprovision";
+import { withWorkspacePermissionLock } from "@/server/workspace-permission-lock";
 // The breadcrumb module is NOT mocked — it runs for real and emits through the
 // mocked `reportSilentFallback`, so AC4 asserts the breadcrumb's security-safe
 // shape end-to-end. Its module-level dedupe set must be reset between cases.
@@ -319,5 +320,54 @@ describe("reprovisionWorkspaceOnDispatch — membership-verified single resolve 
     expect(mockGetCurrentRepoUrl).not.toHaveBeenCalled();
     expect(mockEnsureWorkspaceRepoCloned).not.toHaveBeenCalled();
     expect(mockReportSilentFallback).not.toHaveBeenCalled();
+  });
+
+  it("waits on withWorkspacePermissionLock before reading isReadyGitWorkTree and releases before ensureWorkspaceRepoCloned (#14085)", async () => {
+    const order: string[] = [];
+    let enteredLock!: () => void;
+    let releaseLock!: () => void;
+    const inLock = new Promise<void>((r) => {
+      enteredLock = r;
+    });
+    const gate = new Promise<void>((r) => {
+      releaseLock = r;
+    });
+
+    mockIsReadyGitWorkTree.mockImplementation(() => {
+      order.push("isReady");
+      return false;
+    });
+    mockEnsureWorkspaceRepoCloned.mockImplementation(async () => {
+      order.push("clone-start");
+      // Prove the readiness barrier already released the non-re-entrant lock:
+      // re-acquiring it inside ensureWorkspaceRepoCloned must NOT deadlock.
+      await withWorkspacePermissionLock(WS, async () => {
+        order.push("clone-lock-acquired");
+      });
+      return "ok";
+    });
+
+    const holder = withWorkspacePermissionLock(WS, async () => {
+      order.push("holder-start");
+      enteredLock();
+      await gate;
+      order.push("holder-end");
+    });
+
+    await inLock;
+    let dispatchPromise!: Promise<string>;
+    try {
+      dispatchPromise = reprovisionWorkspaceOnDispatch(USER);
+      // Flush microtasks through the mocked async resolvers up to the readiness barrier.
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+      expect(order).toEqual(["holder-start"]);
+      expect(mockIsReadyGitWorkTree).not.toHaveBeenCalled();
+    } finally {
+      releaseLock();
+    }
+
+    const [, outcome] = await Promise.all([holder, dispatchPromise]);
+    expect(outcome).toBe("ok");
+    expect(order).toEqual(["holder-start", "holder-end", "isReady", "clone-start", "clone-lock-acquired"]);
   });
 });

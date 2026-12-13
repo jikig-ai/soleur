@@ -1363,4 +1363,24 @@ describe("replicateToGitData — real git store (F20 per-ref main push, F21 resc
     expect(capturedCtx.op).toBe("git_data_replication_refused");
     expect(capturedCtx.extra?.detail).toBe("redirect-commondir");
   });
+
+  it("ensureGitDataRemote scrubs raw workspaceId/path from non-refusal git errors while preserving cause (#13347)", async () => {
+    const { mod } = await loadWithLogger();
+    const rawCause = new Error(
+      `Command failed: git -C /workspaces/${WS} remote set-url git-data ssh://git@git-data/repositories/${WS}.git`,
+    );
+    execFileSyncMock.mockImplementationOnce(() => {
+      throw rawCause;
+    });
+    let thrown: unknown;
+    try {
+      mod.ensureGitDataRemote(ws, WS);
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toMatch(/failed to configure the git-data remote/);
+    expect((thrown as Error).message).not.toContain(WS);
+    expect((thrown as Error).cause).toBe(rawCause);
+  });
 });

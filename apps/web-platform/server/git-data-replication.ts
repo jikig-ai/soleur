@@ -647,10 +647,12 @@ export function ensureGitDataRemote(
     }
   } catch (err) {
     // Surface (fail-loud) — an unconfigurable remote means the push below cannot
-    // run; do not swallow.
+    // run; do not swallow. Scrub raw workspaceId/path from non-refusal stderr
+    // messages so downstream Sentry/pino sinks never receive raw identifiers.
+    const rawDetail = err instanceof Error ? err.message : String(err);
+    const scrubbedDetail = scrubErasureDetail(rawDetail, workspaceId);
     throw new Error(
-      `git-data: failed to configure the git-data remote for ${hashUserId(workspaceId)}: ` +
-        `${err instanceof Error ? err.message : String(err)}`,
+      `git-data: failed to configure the git-data remote for ${hashUserId(workspaceId)}: ${scrubbedDetail}`,
       { cause: err },
     );
   }

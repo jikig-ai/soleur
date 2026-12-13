@@ -162,21 +162,25 @@ describe("withWorkspacePermissionLock", () => {
 
     await firstIn;
 
-    // Simulate a second bundle (e.g. .next/server/** vs dist/server/index.cjs) evaluating the module fresh.
-    vi.resetModules();
-    const freshMod = await import("@/server/workspace-permission-lock");
-    expect(freshMod.withWorkspacePermissionLock).not.toBe(withWorkspacePermissionLock);
+    let second!: Promise<void>;
+    try {
+      // Simulate a second bundle (e.g. .next/server/** vs dist/server/index.cjs) evaluating the module fresh.
+      vi.resetModules();
+      const freshMod = await import("@/server/workspace-permission-lock");
+      expect(freshMod.withWorkspacePermissionLock).not.toBe(withWorkspacePermissionLock);
 
-    const second = freshMod.withWorkspacePermissionLock(ws, async () => {
-      order.push("bundleB-start");
-      order.push("bundleB-end");
-    });
+      second = freshMod.withWorkspacePermissionLock(ws, async () => {
+        order.push("bundleB-start");
+        order.push("bundleB-end");
+      });
 
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(order).toEqual(["bundleA-start"]);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(order).toEqual(["bundleA-start"]);
+    } finally {
+      releaseFirst();
+    }
 
-    releaseFirst();
     await Promise.all([first, second]);
     expect(order).toEqual(["bundleA-start", "bundleA-end", "bundleB-start", "bundleB-end"]);
   });
