@@ -107,8 +107,12 @@ jobs:
       - uses: ./.github/actions/cf-tunnel-ssh-bridge
       - run: |
           source tests/scripts/lib/jump-holder-gate.sh
-          terraform apply -target=cloudflare_zero_trust_tunnel_cloudflared_config.web -target=terraform_data.web_probe_install
+          terraform plan -out=tfplan -target=cloudflare_zero_trust_tunnel_cloudflared_config.web
           ci_key_rotation_gate plan.json || exit 1
+      - run: terraform apply -auto-approve tfplan
+      - run: |
+          terraform plan -out=ssh-stage.tfplan -target=terraform_data.web_probe_install
+          terraform apply -auto-approve ssh-stage.tfplan
 Y
   cat > "$r/.github/workflows/jump-dial-probe.yml" <<'Y'
 name: fixture probe
@@ -448,7 +452,7 @@ TF
   fx "$A/runs/9301/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7301,"name":"probe","conclusion":"success","steps":[]}]}'
   fx "$A/jobs/7301/logs" "$ARM_PASS"
   fx "$A/workflows/scheduled-terraform-drift.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9411 completed success 5d1 2026-12-10T06:00:00Z 2026-12-10T06:10:00Z)]}"
-  fx "$A/runs/9411/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7411,"name":"drift-check (apps/web-platform/infra)","conclusion":"success","steps":[{"name":"Terraform plan (drift detection)","conclusion":"success"},{"name":"Create or update drift issue","conclusion":"skipped"}]}]}'
+  fx "$A/runs/9411/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7411,"name":"drift-check (apps/web-platform/infra)","conclusion":"success","steps":[{"name":"Terraform plan (drift detection)","conclusion":"success"},{"name":"Create or update drift issue","conclusion":"skipped"},{"name":"Prepare email content","conclusion":"skipped"}]}]}'
   fx "repos/$R/issues?labels=infra-drift&state=open&per_page=100" '[]'
   dr2_fixtures
   printf -- '--jb2-pr\n600\n--jc-pr\n601\n--since\n2026-12-09T20:00:00Z\n' > "$FX/args"
@@ -1564,48 +1568,132 @@ t="$(date -u -d "@$((NOW + 500))" '+%Y-%m-%d %H:%M:%S').000000"
 printf '{"dt":"%s","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"host_name\\":\\"soleur-web-platform\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n{"dt":"%s","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"host_name\\":\\"soleur-web-2\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n' "$t" "$t" > "$FX/bsq_$(bsq_file 'agent_sessions_live=')"
 run_sut_tick jb2-merge
 eq "#14069 uf_c_before: row 100s ahead of query-time _now_s still fails closed (unverified)" "$(res uf_c_before)" "unverified"
+ok "#14069 uf_c_before: future-row evidence names in the future" "$(grep -q 'in the future' <<< "$(evid uf_c_before)"; echo $?)"
 
 # Item 3 tests: zero_drift per-merge reachability closure + fail-closed guards.
-m_zd_step() { fx "$A/runs/9411/jobs?filter=latest&per_page=100" "{\"jobs\":[{\"id\":7411,\"name\":\"drift-check (apps/web-platform/infra)\",\"conclusion\":\"${1}\",\"steps\":[{\"name\":\"Terraform plan (drift detection)\",\"conclusion\":\"success\"},{\"name\":\"Create or update drift issue\",\"conclusion\":\"${2}\"}]}]}"; }
+m_zd_step() {
+  local em="${3:-success}"
+  [[ "$2" == skipped && $# -lt 3 ]] && em=skipped
+  fx "$A/runs/9411/jobs?filter=latest&per_page=100" "{\"jobs\":[{\"id\":7411,\"name\":\"drift-check (apps/web-platform/infra)\",\"conclusion\":\"${1}\",\"steps\":[{\"name\":\"Terraform plan (drift detection)\",\"conclusion\":\"success\"},{\"name\":\"Create or update drift issue\",\"conclusion\":\"${2}\"},{\"name\":\"Prepare email content\",\"conclusion\":\"${em}\"}]}]}"
+}
 m_zd_issue() { fx "repos/$R/issues?labels=infra-drift&state=open&per_page=100" "$1"; }
 m_zd_comments() { fx "repos/$R/issues/$1/comments?per_page=100" "$2"; }
-ZD_EXCL_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n<details><summary>Plan output</summary>\n\n```\n  # hcloud_server.bastion must be replaced\nPlan: 1 to add, 0 to change, 1 to destroy.\n```\n</details>'
-ZD_DIRECT_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n```\n  # hcloud_server.bastion must be replaced\n  # cloudflare_zero_trust_tunnel_cloudflared_config.web will be updated in-place\nPlan: 1 to add, 1 to change, 1 to destroy.\n```'
-ZD_TRANS_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n```\n  # hcloud_server.web_trans[0] will be updated in-place\nPlan: 0 to add, 1 to change, 0 to destroy.\n```'
-ZD_TRUNC_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n```\n  # hcloud_server.bastion must be replaced\n(truncated at 60000 bytes)'
-ZD_EMPTY_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n```\nPlan: 0 to add, 0 to change, 0 to destroy.\n```'
+ZD_BOT='{"login":"github-actions[bot]","type":"Bot"}'
+ZD_OUTSIDER='{"login":"outsider","type":"User"}'
+ZD_TRIAGE='{"login":"soleur-ai[bot]","type":"Bot"}'
+ZD_EXCL_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n<details><summary>Plan output</summary>\n\n```\nTerraform will perform the following actions:\n\n  # hcloud_server.bastion must be replaced\nPlan: 1 to add, 0 to change, 1 to destroy.\n```\n</details>'
+ZD_FIRST_BODY=$'## Drift Detected\n\n**Stack:** `web-platform`\n\n<details><summary>Plan output</summary>\n\n```\nTerraform will perform the following actions:\n\n  # hcloud_server.bastion must be replaced\nPlan: 1 to add, 0 to change, 1 to destroy.\n```\n</details>'
+ZD_DIRECT_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n```\nTerraform will perform the following actions:\n\n  # hcloud_server.bastion must be replaced\n  # cloudflare_zero_trust_tunnel_cloudflared_config.web will be updated in-place\nPlan: 1 to add, 1 to change, 1 to destroy.\n```'
+ZD_TRANS_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n```\nTerraform will perform the following actions:\n\n  # hcloud_server.web_trans[0] will be updated in-place\nPlan: 0 to add, 1 to change, 0 to destroy.\n```'
+ZD_TAINT_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n```\nTerraform will perform the following actions:\n\n  # hcloud_server.bastion must be replaced\n  # terraform_data.web_probe_install is tainted, so it must be replaced\nPlan: 2 to add, 0 to change, 2 to destroy.\n```'
+ZD_FORGET_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n```\nTerraform will perform the following actions:\n\n  # hcloud_server.bastion must be replaced\n  # cloudflare_zero_trust_tunnel_cloudflared_config.web will no longer be managed by Terraform, but will not be destroyed\nPlan: 1 to add, 0 to change, 1 to destroy, 1 to forget.\n```'
+ZD_UNREC_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n```\nTerraform will perform the following actions:\n\n  # hcloud_server.bastion must be replaced\n  # cloudflare_zero_trust_tunnel_cloudflared_config.web mystery action\nPlan: 1 to add, 0 to change, 1 to destroy.\n```'
+ZD_MISMATCH_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n```\nTerraform will perform the following actions:\n\n  # hcloud_server.bastion must be replaced\nPlan: 2 to add, 0 to change, 2 to destroy.\n```'
+ZD_TRUNC_SUMMARY=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n<details><summary>Plan output (truncated)</summary>\n\n```\nTerraform will perform the following actions:\n\n  # hcloud_server.bastion must be replaced\nPlan: 1 to add, 0 to change, 1 to destroy.\n```\n</details>'
+ZD_TRUNC_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n```\nTerraform will perform the following actions:\n\n  # hcloud_server.bastion must be replaced\n(truncated at 60000 bytes)\n```'
+ZD_EMPTY_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n```\nTerraform will perform the following actions:\n\nPlan: 0 to add, 0 to change, 0 to destroy.\n```'
 zd_setup_open() { # <comment_ts> <comment_body>
   m_zd_step success success
-  m_zd_issue '[{"number":10835,"title":"infra: drift detected in web-platform","created_at":"2026-10-22T16:04:14Z","body":"old body"}]'
-  m_zd_comments 10835 "$(jq -nc --arg ts "$1" --arg b "$2" '[{"created_at":$ts,"body":$b}]')"
+  m_zd_issue "[{\"number\":10835,\"title\":\"infra: drift detected in web-platform\",\"created_at\":\"2026-10-22T16:04:14Z\",\"user\":$ZD_BOT,\"body\":\"old body\"}]"
+  m_zd_comments 10835 "$(jq -nc --arg ts "$1" --arg b "$2" --argjson u "$ZD_BOT" '[{"created_at":$ts,"user":$u,"body":$b}]')"
 }
-fresh jb2-merge; m_zd_issue '[{"number":999,"title":"infra: drift detected in other-stack","created_at":"2026-12-10T06:05:00Z","body":""}]'; act_run jb2-merge
+fresh jb2-merge; m_zd_issue "[{\"number\":999,\"title\":\"infra: drift detected in other-stack\",\"created_at\":\"2026-12-10T06:05:00Z\",\"user\":$ZD_BOT,\"body\":\"\"}]"; act_run jb2-merge
 eq "#14069 zero_drift: clean web-platform plan ignores unrelated-title infra-drift issue" "$(res zero_drift)" "ok"
 fresh jb2-merge; zd_setup_open "2026-12-10T06:02:00Z" "$ZD_EXCL_PLAN"; act_run jb2-merge
 eq "#14069 zero_drift: open #10835 with only excluded bastion drift reads ok" "$(res zero_drift)/$(verdict)/$RC" "ok/GO/0"
 ok "#14069 zero_drift: excluded-drift evidence cites issue, excluded_drift, per_merge_closure, overlap=0" \
   "$(ev="$(evid zero_drift)"; [[ "$ev" == *"issue=10835 excluded_drift=1 per_merge_closure=3 overlap=0"* ]]; echo $?)"
 fresh jb2-merge; m_zd_step success success
-m_zd_issue "$(jq -nc --arg b "$ZD_EXCL_PLAN" '[{"number":10835,"title":"infra: drift detected in web-platform","created_at":"2026-12-10T06:02:00Z","body":$b}]')"
+m_zd_issue "$(jq -nc --arg b "$ZD_FIRST_BODY" --argjson u "$ZD_BOT" '[{"number":10835,"title":"infra: drift detected in web-platform","created_at":"2026-12-10T06:02:00Z","user":$u,"body":$b}]')"
 m_zd_comments 10835 '[]'; act_run jb2-merge
-eq "#14069 zero_drift: first-time drift in issue body (0 comments, fresh created_at) reads ok" "$(res zero_drift)" "ok"
+eq "#14069 zero_drift: first-time ## Drift Detected in bot issue body (0 comments) reads ok" "$(res zero_drift)" "ok"
+fresh jb2-merge; m_zd_step success success
+m_zd_issue "$(jq -nc --arg b "$ZD_FIRST_BODY" --argjson u "$ZD_BOT" '[{"number":10835,"title":"infra: drift detected in web-platform","created_at":"2026-12-10T06:02:00Z","user":$u,"body":$b}]')"
+m_zd_comments 10835 "$(jq -nc --argjson u "$ZD_TRIAGE" '[{"created_at":"2026-12-10T06:03:00Z","user":$u,"body":"**Automated Triage**"}]')"; act_run jb2-merge
+eq "#14069 zero_drift: first-time bot issue with non-drift triage comment still falls back to issue body (ok)" "$(res zero_drift)" "ok"
 row jb2-merge zero_drift bad "drifting resource directly in per-merge -target= closure" zd_setup_open "2026-12-10T06:02:00Z" "$ZD_DIRECT_PLAN"
 ok "#14069 zero_drift: direct overlap evidence names overlapping address" "$(grep -q 'cloudflare_zero_trust_tunnel_cloudflared_config.web' <<< "$(evid zero_drift)"; echo $?)"
 row jb2-merge zero_drift bad "drifting resource transitively referenced via local.* in *.tf" zd_setup_open "2026-12-10T06:02:00Z" "$ZD_TRANS_PLAN"
 ok "#14069 zero_drift: transitive overlap evidence names hcloud_server.web_trans" "$(grep -q 'hcloud_server.web_trans' <<< "$(evid zero_drift)"; echo $?)"
-m_zd_two_issues() { m_zd_step success success; m_zd_issue '[{"number":10835,"title":"infra: drift detected in web-platform","created_at":"2026-10-22T16:04:14Z","body":""},{"number":10768,"title":"infra: drift detected in web-platform","created_at":"2026-10-21T18:03:13Z","body":""}]'; }
+row jb2-merge zero_drift bad "tainted per-merge resource header (is tainted, so it must be replaced)" zd_setup_open "2026-12-10T06:02:00Z" "$ZD_TAINT_PLAN"
+row jb2-merge zero_drift bad "removed/forget per-merge resource header (will no longer be managed)" zd_setup_open "2026-12-10T06:02:00Z" "$ZD_FORGET_PLAN"
+m_zd_outsider_spoof() {
+  m_zd_step success success
+  m_zd_issue "[{\"number\":10835,\"title\":\"infra: drift detected in web-platform\",\"created_at\":\"2026-10-22T16:04:14Z\",\"user\":$ZD_BOT,\"body\":\"old body\"}]"
+  m_zd_comments 10835 "$(jq -nc --arg b1 "$ZD_DIRECT_PLAN" --arg b2 "$ZD_EXCL_PLAN" --argjson ub "$ZD_BOT" --argjson uo "$ZD_OUTSIDER" \
+    '[{"created_at":"2026-12-10T06:02:00Z","user":$ub,"body":$b1},{"created_at":"2026-12-10T06:04:00Z","user":$uo,"body":$b2}]')"
+}
+row jb2-merge zero_drift bad "newer outsider-authored Drift still present comment cannot mask bot overlap" m_zd_outsider_spoof
+m_zd_outsider_only() {
+  m_zd_step success success
+  m_zd_issue "[{\"number\":10835,\"title\":\"infra: drift detected in web-platform\",\"created_at\":\"2026-10-22T16:04:14Z\",\"user\":$ZD_BOT,\"body\":\"old body\"}]"
+  m_zd_comments 10835 "$(jq -nc --arg b "$ZD_EXCL_PLAN" --argjson uo "$ZD_OUTSIDER" '[{"created_at":"2026-12-10T06:04:00Z","user":$uo,"body":$b}]')"
+}
+row jb2-merge zero_drift unverified "outsider-only fresh Drift still present comment fails closed" m_zd_outsider_only
+m_zd_multi_ooo() {
+  m_zd_step success success
+  m_zd_issue "[{\"number\":10835,\"title\":\"infra: drift detected in web-platform\",\"created_at\":\"2026-10-22T16:04:14Z\",\"user\":$ZD_BOT,\"body\":\"old body\"}]"
+  m_zd_comments 10835 "$(jq -nc --arg bnew "$ZD_DIRECT_PLAN" --arg bold "$ZD_EXCL_PLAN" --argjson ub "$ZD_BOT" --argjson uo "$ZD_OUTSIDER" \
+    '[{"created_at":"2026-12-10T06:02:00Z","user":$ub,"body":$bnew},{"created_at":"2026-12-10T05:00:00Z","user":$ub,"body":$bold},{"created_at":"2026-12-10T06:05:00Z","user":$uo,"body":"investigating"}]')"
+}
+row jb2-merge zero_drift bad "out-of-order multi-comment array selects newest bot drift comment" m_zd_multi_ooo
+m_zd_nondrift_only() {
+  m_zd_step success success
+  m_zd_issue "[{\"number\":10835,\"title\":\"infra: drift detected in web-platform\",\"created_at\":\"2026-10-22T16:04:14Z\",\"user\":$ZD_BOT,\"body\":\"old body\"}]"
+  m_zd_comments 10835 "$(jq -nc --argjson uo "$ZD_OUTSIDER" '[{"created_at":"2026-12-10T06:02:00Z","user":$uo,"body":"human note only"}]')"
+}
+row jb2-merge zero_drift unverified "non-drift-only comments on old issue fail closed as stale" m_zd_nondrift_only
+ok "#14069 zero_drift: non-drift-only comment evidence names predates drift run" "$(grep -q 'predates drift run' <<< "$(evid zero_drift)"; echo $?)"
+m_zd_hcl_torture() {
+  zd_setup_open "2026-12-10T06:02:00Z" "$ZD_TRANS_PLAN"
+  assert_fixture_dir "$FX"
+  # Build a HCL file with unbalanced )/[ inside strings, heredoc shell a=1 before interpolation, quoted ${...} with https:// and }, and chained locals.
+  printf '%s\n' \
+    'locals {' \
+    '  unbalanced_str = "case x in a) echo [unclosed"' \
+    '  heredoc_script = <<-EOT' \
+    '    a=1' \
+    '    echo ${hcloud_server.web_trans.id}' \
+    '  EOT' \
+    '  quoted_interp = "${"https://example.com/}"}${local.chain_b}"' \
+    '  chain_b = local.heredoc_script' \
+    '}' \
+    'resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" { account_id = "0" }' \
+    'resource "terraform_data" "web_probe_install" { input = local.quoted_interp }' \
+    'resource "hcloud_server" "web_trans" { name = "soleur-web-3" }' \
+    'resource "hcloud_server" "bastion" { name = "soleur-bastion" }' \
+    > "$FX/root/apps/web-platform/infra/tunnel.tf"
+}
+row jb2-merge zero_drift bad "HCL locals with unbalanced )/[ strings, heredoc a=1, quoted interp https://, and chained locals still catch transitive overlap" m_zd_hcl_torture
+m_zd_two_issues() { m_zd_step success success; m_zd_issue "[{\"number\":10835,\"title\":\"infra: drift detected in web-platform\",\"created_at\":\"2026-10-22T16:04:14Z\",\"user\":$ZD_BOT,\"body\":\"\"},{\"number\":10768,\"title\":\"infra: drift detected in web-platform\",\"created_at\":\"2026-10-21T18:03:13Z\",\"user\":$ZD_BOT,\"body\":\"\"}]"; }
 row jb2-merge zero_drift bad "two open web-platform drift issues" m_zd_two_issues
-row jb2-merge zero_drift bad "drift-check (apps/web-platform/infra) job failed" m_zd_step failure skipped
+row jb2-merge zero_drift bad "drift-check (apps/web-platform/infra) job failed" m_zd_step failure skipped skipped
 m_zd_zero_issues() { m_zd_step success success; m_zd_issue '[]'; }
 row jb2-merge zero_drift unverified "step=success with 0 open web-platform drift issues" m_zd_zero_issues
+row jb2-merge zero_drift unverified "step=skipped with Prepare email content=success (plan exit_code=1)" m_zd_step success skipped success
+ok "#14069 zero_drift: exit_code=1 evidence names Prepare email content" "$(grep -q 'Prepare email content=success' <<< "$(evid zero_drift)"; echo $?)"
 row jb2-merge zero_drift unverified "stale drift comment predating drift run (continue-on-error drop)" zd_setup_open "2026-12-10T05:59:59Z" "$ZD_EXCL_PLAN"
+ok "#14069 zero_drift: stale comment evidence names predates drift run" "$(grep -q 'predates drift run' <<< "$(evid zero_drift)"; echo $?)"
 row jb2-merge zero_drift unverified "truncated drift plan missing Plan: line" zd_setup_open "2026-12-10T06:02:00Z" "$ZD_TRUNC_PLAN"
+ok "#14069 zero_drift: truncated plan evidence names Plan: summary line" "$(grep -q 'Plan: summary line' <<< "$(evid zero_drift)"; echo $?)"
+row jb2-merge zero_drift unverified "Plan output (truncated) summary fails closed" zd_setup_open "2026-12-10T06:02:00Z" "$ZD_TRUNC_SUMMARY"
+row jb2-merge zero_drift unverified "unrecognized plan action header fails closed" zd_setup_open "2026-12-10T06:02:00Z" "$ZD_UNREC_PLAN"
+row jb2-merge zero_drift unverified "plan header count mismatch against Plan: totals fails closed" zd_setup_open "2026-12-10T06:02:00Z" "$ZD_MISMATCH_PLAN"
 row jb2-merge zero_drift unverified "drift plan parsed 0 planned resource addresses" zd_setup_open "2026-12-10T06:02:00Z" "$ZD_EMPTY_PLAN"
-row jb2-merge zero_drift unverified "Create or update drift issue step failed" m_zd_step success failure
+row jb2-merge zero_drift unverified "Create or update drift issue step failed" m_zd_step success failure success
 m_zd_no_job() { fx "$A/runs/9411/jobs?filter=latest&per_page=100" '{"jobs":[]}'; }
 row jb2-merge zero_drift unverified "drift-check (apps/web-platform/infra) job absent" m_zd_no_job
-m_zd_no_targets() { zd_setup_open "2026-12-10T06:02:00Z" "$ZD_EXCL_PLAN"; sed -i '/-target=/d' "$FX/root/.github/workflows/apply-web-platform-infra.yml"; }
+m_zd_no_step() { fx "$A/runs/9411/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7411,"name":"drift-check (apps/web-platform/infra)","conclusion":"success","steps":[{"name":"Terraform plan (drift detection)","conclusion":"success"},{"name":"Prepare email content","conclusion":"skipped"}]}]}'; }
+row jb2-merge zero_drift unverified "Create or update drift issue step absent" m_zd_no_step
+ok "#14069 zero_drift: absent step evidence names step count=0" "$(grep -q 'Create or update drift issue step count=0' <<< "$(evid zero_drift)"; echo $?)"
+m_zd_no_targets() { zd_setup_open "2026-12-10T06:02:00Z" "$ZD_EXCL_PLAN"; sed -i '/terraform /d' "$FX/root/.github/workflows/apply-web-platform-infra.yml"; }
 row jb2-merge zero_drift unverified "apply-web-platform-infra.yml has 0 -target= entries" m_zd_no_targets
+ok "#14069 zero_drift: zero targets evidence names 0 -target= entries" "$(grep -q '0 -target= entries' <<< "$(evid zero_drift)"; echo $?)"
+m_zd_untargeted_plan() { zd_setup_open "2026-12-10T06:02:00Z" "$ZD_EXCL_PLAN"; sed -i 's/-target=cloudflare_zero_trust_tunnel_cloudflared_config\.web//' "$FX/root/.github/workflows/apply-web-platform-infra.yml"; }
+row jb2-merge zero_drift unverified "untargeted terraform plan in apply job fails closed" m_zd_untargeted_plan
+fresh jb2-merge; zd_setup_open "2026-12-10T06:02:00Z" "$ZD_EXCL_PLAN"; sync_root; sync_root() { :; }; sed -i '/terraform /d' "$FX/root/.github/workflows/apply-web-platform-infra.yml"; act_run jb2-merge
+eq "#14069 D5 zero_drift reads apply-web-platform-infra.yml at main's tip, not the working tree" "$(res zero_drift)" "ok"
+unset -f sync_root; eval "$SYNC_DEF"
 
 # #7797: under xtrace, a live Better Stack or Cloudflare credential in the environment is refused before anything runs (exit 78)
 XT_ERR="$WORK/xtrace.err"
@@ -1619,7 +1707,7 @@ env -u BETTERSTACK_QUERY_PASSWORD -u BS_TOKEN -u BETTERSTACK_API_TOKEN_READONLY 
 eq "#7797 xtrace with no credential set is not refused (usage error, exit 2)" "$xt_rc" "2"
 
 echo
-MIN_CASES=523
+MIN_CASES=545
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

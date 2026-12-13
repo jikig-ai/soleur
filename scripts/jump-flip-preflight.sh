@@ -1343,7 +1343,7 @@ it_guard2_green() {
   ok "J-b2 pr=$JB2 head $(_prf "$JB2" .headRefOid | cut -c1-10) $GREEN_S"
 }
 it_zero_drift() { # Plan P2 fail-closed against apps/web-platform/infra per-merge push-apply reachability closure (#14069, CTO ruling 2026-12-13)
-  local r id _st con _sha cr up job_info jcon step_con issues_json n inum icr ibody comments_json plan_json plan_ts plan_body cr_ep ts_ep wf tf_dir out ov_rc
+  local r id _st con _sha cr up job_info jcon plan_con step_con email_con issues_json n inum icr ibody iauth comments_json plan_json plan_ts plan_body cr_ep ts_ep wf tf_dir out ov_rc
   r="$(_api1 "repos/$REPO/actions/workflows/scheduled-terraform-drift.yml/runs?branch=main&status=completed&per_page=20" \
     "$RUNS_Q | map(select(.conclusion != \"cancelled\" and .conclusion != \"skipped\")) | .[0] // empty | [.id, .status, (.conclusion // \"none\"), .head_sha, (.created_at // \"\"), (.updated_at // \"\")] | @tsv")" \
     || { unv "drift runs unreadable"; return; }
@@ -1355,16 +1355,24 @@ it_zero_drift() { # Plan P2 fail-closed against apps/web-platform/infra per-merg
     [ .[] | select(.name == "drift-check (apps/web-platform/infra)") ] as $js
     | if ($js | length) != 1 then "ERR_JOB_\($js | length)"
       else
-        ($js[0].steps // [] | [ .[] | select(.name == "Create or update drift issue") ]) as $ss
-        | if ($ss | length) != 1 then "ERR_STEP_\($ss | length)"
-          else "\($js[0].conclusion // "none")\t\($ss[0].conclusion // "none")" end
+        ($js[0].steps // []) as $st
+        | ([ $st[] | select(.name == "Terraform plan (drift detection)") ]) as $ps
+        | ([ $st[] | select(.name == "Create or update drift issue") ]) as $ss
+        | ([ $st[] | select(.name == "Prepare email content") ]) as $es
+        | if ($ps | length) != 1 then "ERR_PLAN_\($ps | length)"
+          elif ($ss | length) != 1 then "ERR_STEP_\($ss | length)"
+          elif ($es | length) != 1 then "ERR_EMAIL_\($es | length)"
+          else "\($js[0].conclusion // "none")\t\($ps[0].conclusion // "none")\t\($ss[0].conclusion // "none")\t\($es[0].conclusion // "none")" end
       end' "$TMPD/jobs.$id.json" 2> /dev/null)" || { unv "drift run=$id jobs shape unreadable"; return; }
   case "$job_info" in
     ERR_JOB_*) unv "drift run=$id drift-check (apps/web-platform/infra) job count=${job_info#ERR_JOB_} (want 1)"; return ;;
+    ERR_PLAN_*) unv "drift run=$id Terraform plan (drift detection) step count=${job_info#ERR_PLAN_} (want 1)"; return ;;
     ERR_STEP_*) unv "drift run=$id Create or update drift issue step count=${job_info#ERR_STEP_} (want 1)"; return ;;
+    ERR_EMAIL_*) unv "drift run=$id Prepare email content step count=${job_info#ERR_EMAIL_} (want 1)"; return ;;
   esac
-  IFS=$'\t' read -r jcon step_con <<< "$job_info"
+  IFS=$'\t' read -r jcon plan_con step_con email_con <<< "$job_info"
   [[ "$jcon" == success ]] || { bad "drift run=$id drift-check (apps/web-platform/infra) conclusion=$jcon"; return; }
+  [[ "$plan_con" == success ]] || { unv "drift run=$id Terraform plan (drift detection) step conclusion=$plan_con"; return; }
   case "$step_con" in
     skipped|success) : ;;
     *) unv "drift run=$id Create or update drift issue step conclusion=$step_con"; return ;;
@@ -1374,6 +1382,8 @@ it_zero_drift() { # Plan P2 fail-closed against apps/web-platform/infra per-merg
     || { unv "infra-drift issues unreadable"; return; }
   n="$(jq -r 'length' <<< "$issues_json" 2> /dev/null)" || { unv "infra-drift issues count unreadable"; return; }
   if [[ "$step_con" == skipped ]]; then
+    # scheduled-terraform-drift.yml exits 0 from plan step even on terraform plan exit_code=1; Prepare email content runs iff exit_code != 0.
+    [[ "$email_con" == skipped ]] || { unv "drift run=$id Create or update drift issue=skipped but Prepare email content=$email_con (plan did not exit 0)"; return; }
     if [[ "$n" == 0 ]]; then
       ok "drift run=$id conclusion=success at $up; web-platform plan clean (step=skipped); open web-platform drift issues=0"
     else
@@ -1391,27 +1401,29 @@ it_zero_drift() { # Plan P2 fail-closed against apps/web-platform/infra per-merg
   inum="$(jq -r '.[0].number // empty' <<< "$issues_json" 2> /dev/null)"
   icr="$(jq -r '.[0].created_at // empty' <<< "$issues_json" 2> /dev/null)"
   ibody="$(jq -r '.[0].body // ""' <<< "$issues_json" 2> /dev/null)"
+  iauth="$(jq -r 'if ((.[0].user.login // "") == "github-actions[bot]" and (.[0].user.type // "") == "Bot") then "bot" else "other" end' <<< "$issues_json" 2> /dev/null)"
   [[ "$inum" =~ ^[0-9]+$ ]] || { unv "drift issue number unreadable"; return; }
   comments_json="$(_api "repos/$REPO/issues/$inum/comments?per_page=100" \
     'if all(.[]; type == "array") then [.[][]] else error("shape") end')" \
     || { unv "drift issue #$inum comments unreadable"; return; }
-  plan_json="$(jq -c --arg icr "$icr" --arg ibody "$ibody" '
-    if length == 0 then {ts: $icr, body: $ibody}
-    else
-      ([ .[] | select((.body // "") | startswith("Drift still present as of ")) ] | sort_by(.created_at) | last) as $c
-      | if $c == null then {ts: "", body: ""} else {ts: ($c.created_at // ""), body: ($c.body // "")} end
-    end' <<< "$comments_json" 2> /dev/null)" || { unv "drift issue #$inum comment selection failed"; return; }
+  # Public repo: trust only github-actions[bot] (type Bot) drift comments and (when no bot drift comment exists) a bot-authored issue body.
+  plan_json="$(jq -c --arg icr "$icr" --arg ibody "$ibody" --arg iauth "$iauth" '
+    ([ .[] | select((.user.login // "") == "github-actions[bot]" and (.user.type // "") == "Bot"
+        and ((.body // "") | startswith("Drift still present as of ")))
+        | {ts: (.created_at // ""), body: (.body // "")} ]
+      + (if $iauth == "bot" then [{ts: $icr, body: $ibody}] else [] end))
+    | sort_by(.ts) | last // {ts: "", body: ""}' <<< "$comments_json" 2> /dev/null)" || { unv "drift issue #$inum comment selection failed"; return; }
   plan_ts="$(jq -r '.ts' <<< "$plan_json" 2> /dev/null)"
   plan_body="$(jq -r '.body' <<< "$plan_json" 2> /dev/null)"
   cr_ep="$(_epoch "$cr")" || { unv "drift run=$id created_at unreadable ($cr)"; return; }
-  ts_ep="$(_epoch "$plan_ts")" || { unv "drift issue #$inum has no Drift still present comment with valid timestamp (run=$id created=$cr)"; return; }
-  [[ "$ts_ep" -ge "$cr_ep" ]] || { unv "drift issue #$inum newest drift report $plan_ts predates drift run=$id $cr (comment post may have failed)"; return; }
+  ts_ep="$(_epoch "$plan_ts")" || { unv "drift issue #$inum has no bot-authored drift report with valid timestamp (run=$id created=$cr)"; return; }
+  [[ "$ts_ep" -ge "$cr_ep" ]] || { unv "drift issue #$inum newest bot drift report $plan_ts predates drift run=$id $cr (comment post may have failed)"; return; }
   _main_load; [[ "${MAIN_ST%% *}" == ok ]] || { _emit3 "$MAIN_ST"; return; }
   wf="$MAIN_DIR/.github/workflows/apply-web-platform-infra.yml"
   tf_dir="$MAIN_DIR/apps/web-platform/infra"
   [[ -f "$wf" && -d "$tf_dir" ]] || { unv "apply-web-platform-infra.yml or apps/web-platform/infra absent at main=${MAIN_SHA:0:10}"; return; }
   ov_rc=0
-  out="$(JFP_DRIFT_PLAN="$plan_body" python3 -I - "$wf" "$tf_dir" 2> /dev/null <<'PY'
+  out="$(python3 -I - "$wf" "$tf_dir" 3<<< "$plan_body" 2> /dev/null <<'PY'
 import glob, os, re, sys
 
 try:
@@ -1421,19 +1433,83 @@ except Exception:
     sys.exit(3)
 
 wf_path, tf_dir = sys.argv[1], sys.argv[2]
-plan_txt = os.environ.get("JFP_DRIFT_PLAN", "")
+try:
+    with os.fdopen(3, encoding="utf-8") as f3:
+        plan_txt = f3.read().replace("\r\n", "\n")
+except Exception:
+    print("UNV drift plan unreadable")
+    sys.exit(3)
 if not plan_txt:
     print("UNV drift plan unreadable")
     sys.exit(3)
-
-if not re.search(r'(?m)^Plan:\s+', plan_txt):
-    print("UNV drift plan missing Plan: summary line (possible 60KB truncation)")
+if "<summary>Plan output (truncated)" in plan_txt:
+    print("UNV drift plan marked truncated in summary")
     sys.exit(3)
 
-drifting = sorted({
-    re.sub(r'\[[^\]]*\]', '', m.group(1))
-    for m in re.finditer(r'(?m)^  # ([A-Za-z0-9_.-]+(?:\[[^\]]+\])?) (?:will be |must be )', plan_txt)
-})
+m_det = re.search(r'<summary>Plan output</summary>\s*```[^\n]*\n(.*?)```', plan_txt, re.S)
+if m_det:
+    block = m_det.group(1)
+else:
+    m_f = re.search(r'```[^\n]*\n(.*?)```', plan_txt, re.S)
+    if not m_f:
+        print("UNV drift plan missing fenced Plan output block")
+        sys.exit(3)
+    block = m_f.group(1)
+
+plan_lines = list(re.finditer(
+    r'(?m)^Plan: (?:(\d+) to import, )?(\d+) to add, (\d+) to change, (\d+) to destroy(?:, (\d+) to forget)?\.\s*$',
+    block
+))
+if len(plan_lines) != 1:
+    print(f"UNV drift plan missing exact Plan: summary line (found {len(plan_lines)}, possible truncation)")
+    sys.exit(3)
+pm = plan_lines[0]
+want_add, want_chg, want_des = int(pm.group(2)), int(pm.group(3)), int(pm.group(4))
+want_fgt = int(pm.group(5)) if pm.group(5) is not None else 0
+
+act_m = re.search(r'(?m)^Terraform will perform the following actions:\s*$', block)
+if not act_m or act_m.end() > pm.start():
+    print("UNV drift plan missing Terraform actions header")
+    sys.exit(3)
+actions_sec = block[act_m.end():pm.start()]
+
+ADDR = r'[A-Za-z0-9_.-]+(?:\[[^\]]+\])?(?:\.[A-Za-z0-9_.-]+(?:\[[^\]]+\])?)*'
+HDR_RES = [
+    (re.compile(rf'^  # ({ADDR}) will be created\s*$'), (1, 0, 0, 0)),
+    (re.compile(rf'^  # ({ADDR}) will be updated in-place\s*$'), (0, 1, 0, 0)),
+    (re.compile(rf'^  # ({ADDR}) will be destroyed\s*$'), (0, 0, 1, 0)),
+    (re.compile(rf'^  # ({ADDR}) (?:is tainted, so (?:it )?)?must be replaced\s*$'), (1, 0, 1, 0)),
+    (re.compile(rf'^  # ({ADDR}) \(deposed object [A-Za-z0-9_-]+\) will be destroyed\s*$'), (0, 0, 1, 0)),
+    (re.compile(rf'^  # ({ADDR}) will no longer be managed by Terraform, but will not be destroyed\s*$'), (0, 0, 0, 1)),
+    (re.compile(rf'^  # ({ADDR}) has moved to ({ADDR})\s*$'), (0, 0, 0, 0)),
+    (re.compile(rf'^  # ({ADDR}) will be read during apply\s*$'), (0, 0, 0, 0)),
+]
+drifting = set()
+got_add = got_chg = got_des = got_fgt = 0
+for line in actions_sec.splitlines():
+    if not line.startswith("  # "):
+        continue
+    if line.startswith("  # ("):
+        continue
+    matched = False
+    for rx, (da, dc, dd, df) in HDR_RES:
+        hm = rx.match(line)
+        if hm:
+            matched = True
+            if (da, dc, dd, df) != (0, 0, 0, 0) or "has moved to" in line:
+                drifting.add(re.sub(r'\[[^\]]*\]', '', hm.group(1)))
+                if hm.lastindex and hm.lastindex >= 2:
+                    drifting.add(re.sub(r'\[[^\]]*\]', '', hm.group(2)))
+            got_add += da; got_chg += dc; got_des += dd; got_fgt += df
+            break
+    if not matched:
+        print(f"UNV unrecognized plan action header: {line[:80]}")
+        sys.exit(3)
+
+if (got_add, got_chg, got_des, got_fgt) != (want_add, want_chg, want_des, want_fgt):
+    print(f"UNV plan header count mismatch got={got_add}/{got_chg}/{got_des}/{got_fgt} want={want_add}/{want_chg}/{want_des}/{want_fgt}")
+    sys.exit(3)
+drifting = sorted(drifting)
 if not drifting:
     print("UNV drift plan parsed 0 planned resource addresses")
     sys.exit(3)
@@ -1456,13 +1532,29 @@ for step in apply_job.get("steps") or []:
     run = step.get("run")
     if not run:
         continue
-    cleaned = "\n".join(
-        l for l in str(run).replace("\\\n", " ").splitlines()
-        if not l.lstrip().startswith("#")
-    )
-    for m in re.finditer(r'-target=(?:"([^"]+)"|\'([^\']+)\'|([^\s\\]+))', cleaned):
-        raw = m.group(1) or m.group(2) or m.group(3)
-        targets.add(re.sub(r'\[[^\]]*\]', '', raw))
+    stripped = [l for l in str(run).splitlines() if not l.lstrip().startswith("#")]
+    joined = "\n".join(stripped).replace("\\\n", " ")
+    for line in joined.splitlines():
+        ls = line.strip()
+        if re.match(r'^(?:echo|printf)\b', ls):
+            continue
+        for seg in re.split(r'(?:&&|\|\||;|\|)', ls):
+            ss = seg.strip()
+            if re.match(r'^(?:echo|printf)\b', ss):
+                continue
+            cm = re.search(r'(?:^|\s(?:--\s*)?)terraform\s+(plan|apply)\b(.*)$', ss)
+            if not cm:
+                continue
+            verb, rest = cm.group(1), cm.group(2)
+            found = [
+                re.sub(r'\[[^\]]*\]', '', m.group(1) or m.group(2) or m.group(3))
+                for m in re.finditer(r'-target=(?:"([^"]+)"|\'([^\']+)\'|([^\s\\]+))', rest)
+            ]
+            if found:
+                targets.update(found)
+            elif verb == "plan" or not re.search(r'(?:^|\s)[A-Za-z0-9_./-]*tfplan(?:\s|$)', rest):
+                print(f"UNV untargeted terraform {verb} command in apply job")
+                sys.exit(3)
 
 if not targets:
     print("UNV apply job yielded 0 -target= entries")
@@ -1475,30 +1567,80 @@ if not tf_files:
 
 heredoc_re = re.compile(r'<<(-?)([A-Za-z_][A-Za-z0-9_-]*)\r?\n')
 
+def extract_heredoc_interps(text):
+    res, i, n = [], 0, len(text)
+    while i < n:
+        if text[i] == "$" and i + 1 < n and text[i + 1] == "$":
+            res.append("  "); i += 2; continue
+        if text[i] == "$" and i + 1 < n and text[i + 1] == "{":
+            j, depth, in_s = i + 2, 1, False
+            while j < n and depth > 0:
+                ch = text[j]
+                if in_s:
+                    if ch == "\\" and j + 1 < n:
+                        j += 2; continue
+                    if ch == '"':
+                        in_s = False
+                    j += 1
+                else:
+                    if ch == '"':
+                        in_s = True; j += 1
+                    elif ch == "{":
+                        depth += 1; j += 1
+                    elif ch == "}":
+                        depth -= 1; j += 1
+                    else:
+                        j += 1
+            if depth != 0:
+                raise ValueError("unclosed heredoc interpolation")
+            inner = text[i + 2:j - 1]
+            res.append(" " + re.sub(r'[\{\}\(\)\[\]"]', ' ', inner) + " ")
+            i = j; continue
+        res.append("\n" if text[i] == "\n" else " ")
+        i += 1
+    return "".join(res)
+
 def lex_hcl(src):
-    out, i, n, in_str = [], 0, len(src), False
+    out, stack, i, n = [], [], 0, len(src)
     while i < n:
         c = src[i]
-        if in_str:
+        mode = stack[-1] if stack else None
+        if mode == "str":
             if c == "\\" and i + 1 < n:
                 out.append("  "); i += 2; continue
+            if c == "$" and i + 1 < n and src[i + 1] == "$":
+                out.append("  "); i += 2; continue
+            if c == "$" and i + 1 < n and src[i + 1] == "{":
+                stack.append(["interp", 0]); out.append("  "); i += 2; continue
             if c == '"':
-                in_str = False; out.append('"'); i += 1; continue
-            if c in "{}":
+                stack.pop(); out.append('"' if not stack else " "); i += 1; continue
+            if c in "{}()[]":
                 out.append(" "); i += 1; continue
-            out.append(c); i += 1
-        elif c == '"':
-            in_str = True; out.append('"'); i += 1
-        elif c == "#" or (c == "/" and i + 1 < n and src[i + 1] == "/"):
+            out.append(c); i += 1; continue
+        if c == '"':
+            stack.append("str"); out.append('"' if len(stack) == 1 else " "); i += 1; continue
+        if c == "#" or (c == "/" and i + 1 < n and src[i + 1] == "/"):
             while i < n and src[i] != "\n":
                 i += 1
-        elif c == "/" and i + 1 < n and src[i + 1] == "*":
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
             end = src.find("*/", i + 2)
             if end == -1:
                 raise ValueError("unclosed block comment")
-            out.append("\n" * src[i:end + 2].count("\n"))
-            i = end + 2
-        elif c == "<" and i + 1 < n and src[i + 1] == "<":
+            nl = src[i:end + 2].count("\n")
+            out.append(" " if nl == 0 else "\n" * nl)
+            i = end + 2; continue
+        if isinstance(mode, list):
+            if c == "{":
+                mode[1] += 1; out.append(" "); i += 1; continue
+            if c == "}":
+                if mode[1] == 0:
+                    stack.pop(); out.append(" "); i += 1; continue
+                mode[1] -= 1; out.append(" "); i += 1; continue
+            if c in "()[]":
+                out.append(" "); i += 1; continue
+            out.append(c); i += 1; continue
+        if c == "<" and i + 1 < n and src[i + 1] == "<":
             hm = heredoc_re.match(src, i)
             if hm:
                 indented, tag, j, body_lines, closed = hm.group(1) == "-", hm.group(2), hm.end(), [], False
@@ -1510,17 +1652,14 @@ def lex_hcl(src):
                     j = next_j
                     if (line_s.lstrip(" \t") if indented else line_s) == tag:
                         closed = True; break
-                    body_lines.append(line_s.replace("{", " ").replace("}", " ").replace('"', " "))
+                    body_lines.append(line_s)
                 if not closed:
                     raise ValueError("unclosed heredoc")
-                out.append('"' + "\n".join(body_lines) + '"\n')
-                i = j
-            else:
-                out.append(c); i += 1
-        else:
-            out.append(c); i += 1
-    if in_str:
-        raise ValueError("unclosed string")
+                out.append('"' + extract_heredoc_interps("\n".join(body_lines)) + '"\n')
+                i = j; continue
+        out.append(c); i += 1
+    if stack:
+        raise ValueError("unclosed string or interpolation")
     return "".join(out)
 
 def find_block_end(s, open_idx):
@@ -1544,7 +1683,37 @@ def find_block_end(s, open_idx):
             i += 1
     raise ValueError("unclosed brace")
 
-blocks, locals_bodies = {}, []
+def parse_locals_block(lb):
+    defs, i, n, depth, in_str, cur_name, cur_start = {}, 0, len(lb), 0, False, None, 0
+    while i < n:
+        c = lb[i]
+        if in_str:
+            if c == '"':
+                in_str = False
+            i += 1; continue
+        if c == '"':
+            in_str = True; i += 1; continue
+        if depth == 0 and (i == 0 or lb[i - 1] == "\n"):
+            am = re.match(r'[ \t]*([A-Za-z_][A-Za-z0-9_-]*)[ \t]*=(?!=)', lb[i:])
+            if am:
+                if cur_name is not None:
+                    defs[cur_name] = lb[cur_start:i]
+                cur_name, cur_start = am.group(1), i + am.end()
+                i += am.end(); continue
+        if c in "{[(":
+            depth += 1
+        elif c in "}])":
+            depth -= 1
+            if depth < 0:
+                raise ValueError("negative depth in locals")
+        i += 1
+    if depth != 0 or in_str:
+        raise ValueError("unbalanced locals block")
+    if cur_name is not None:
+        defs[cur_name] = lb[cur_start:n]
+    return defs
+
+blocks, local_defs, moved_edges = {}, {}, {}
 try:
     for p in tf_files:
         clean = lex_hcl(open(p, encoding="utf-8").read())
@@ -1552,43 +1721,50 @@ try:
             end = find_block_end(clean, m.end() - 1)
             addr = f"{m.group(2)}.{m.group(3)}" if m.group(1) == "resource" else f"data.{m.group(2)}.{m.group(3)}"
             blocks[addr] = clean[m.end():end]
+        for m in re.finditer(r'(?m)^module\s+"([^"]+)"\s*\{', clean):
+            end = find_block_end(clean, m.end() - 1)
+            blocks[f"module.{m.group(1)}"] = clean[m.end():end]
         for m in re.finditer(r'(?m)^locals\s*\{', clean):
-            locals_bodies.append(clean[m.end():find_block_end(clean, m.end() - 1)])
+            end = find_block_end(clean, m.end() - 1)
+            local_defs.update(parse_locals_block(clean[m.end():end]))
+        for m in re.finditer(r'(?m)^moved\s*\{', clean):
+            end = find_block_end(clean, m.end() - 1)
+            mb = clean[m.end():end]
+            fm = re.search(rf'(?m)^\s*from\s*=\s*({ADDR})', mb)
+            tm = re.search(rf'(?m)^\s*to\s*=\s*({ADDR})', mb)
+            if fm and tm:
+                fa = re.sub(r'\[[^\]]*\]', '', fm.group(1))
+                ta = re.sub(r'\[[^\]]*\]', '', tm.group(1))
+                moved_edges.setdefault(fa, set()).add(ta)
+                moved_edges.setdefault(ta, set()).add(fa)
 except Exception as e:
     print(f"UNV tf parse failed ({e})")
     sys.exit(3)
 
-local_defs = {}
-for lb in locals_bodies:
-    cur, buf, depth = None, [], 0
-    for line in lb.splitlines():
-        if depth == 0:
-            am = re.match(r'^\s*([A-Za-z_][A-Za-z0-9_-]*)\s*=(?!=)', line)
-            if am:
-                if cur is not None:
-                    local_defs[cur] = "\n".join(buf)
-                cur, buf = am.group(1), [line]
-                depth += line.count("{") + line.count("[") + line.count("(") - line.count("}") - line.count("]") - line.count(")")
-                continue
-        if cur is not None:
-            buf.append(line)
-            depth += line.count("{") + line.count("[") + line.count("(") - line.count("}") - line.count("]") - line.count(")")
-    if cur is not None:
-        local_defs[cur] = "\n".join(buf)
-
 known_res = set(blocks.keys())
-ref_re = re.compile(r'\b(data\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9_]*\.[A-Za-z0-9_-]+)\b')
-closure = set(targets)
-seen_locals = set()
-queue = [("res", t) for t in targets]
+ref_re = re.compile(r'\b(data\.[A-Za-z0-9_]+\.[A-Za-z0-9_-]+|module\.[A-Za-z0-9_-]+|local\.[A-Za-z_][A-Za-z0-9_-]*|[A-Za-z][A-Za-z0-9_]*\.[A-Za-z0-9_-]+)\b')
+closure, seen_locals, queue = set(targets), set(), [("res", t) for t in targets]
 while queue:
     kind, cur = queue.pop(0)
-    body = blocks.get(cur, "") if kind == "res" else local_defs.get(cur, "")
+    if kind == "res":
+        if cur.startswith("module."):
+            print(f"UNV reachable module {cur} child resources unwalked")
+            sys.exit(3)
+        for nxt in moved_edges.get(cur, ()):
+            if nxt not in closure:
+                closure.add(nxt)
+                queue.append(("res", nxt))
+        body = blocks.get(cur, "")
+    else:
+        body = local_defs[cur]
     for m in ref_re.finditer(body):
         tok = m.group(1)
         if tok.startswith("local."):
             lk = tok[6:]
-            if lk in local_defs and lk not in seen_locals:
+            if lk not in local_defs:
+                print(f"UNV missing local.{lk} referenced by {kind}:{cur}")
+                sys.exit(3)
+            if lk not in seen_locals:
                 seen_locals.add(lk)
                 queue.append(("loc", lk))
         elif tok in known_res and tok not in closure:
@@ -1604,6 +1780,10 @@ PY
 )" || ov_rc=$?
   case "$out" in
     "OK "*)
+      if [[ "$ov_rc" != 0 ]]; then
+        unv "drift run=$id issue=$inum per-merge closure helper exited non-zero ($ov_rc)"
+        return
+      fi
       local dn cn; read -r _ dn cn <<< "$out"
       ok "drift run=$id conclusion=success at $up; issue=$inum excluded_drift=$dn per_merge_closure=$cn overlap=0 main=${MAIN_SHA:0:10}" ;;
     "BAD "*)
