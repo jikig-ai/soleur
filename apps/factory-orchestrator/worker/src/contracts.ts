@@ -658,8 +658,8 @@ export const SECRET_PATTERNS: ReadonlyArray<{
   },
   {
     kind: "github_token",
-    detectRe: /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_.-]{16,}/,
-    replaceRe: /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_.-]{16,}/g,
+    detectRe: /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9._~+/=-]{16,}/,
+    replaceRe: /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9._~+/=-]{16,}/g,
   },
   {
     kind: "aws_access_key",
