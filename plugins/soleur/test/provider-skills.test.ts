@@ -2095,3 +2095,37 @@ describe("provider-skills router — terraform (CTO U3, U7, U8, C7; CLO M6, M8)"
     expect(body).toContain("send it only to `app.terraform.io` or the Terraform Enterprise hostname in the user's own CLI configuration");
   });
 });
+
+describe("terraform group — legal records (CLO M4(a), M5)", () => {
+  const lock: { providers: ProviderLockEntry[] } = JSON.parse(readFileSync(COMMITTED_LOCK, "utf8"));
+  const tf = lock.providers.find((p) => p.id === "terraform");
+  const flat = (rel: string) => readFileSync(join(REPO_ROOT_FOR_PROBE, rel), "utf8").replace(/\s+/g, " ");
+
+  test("licenses/MPL-2.0.txt is byte-identical to the pinned upstream LICENSE (sha256 = terraform license_sha256)", () => {
+    const bytes = readFileSync(join(REPO_ROOT_FOR_PROBE, "plugins/soleur/licenses/MPL-2.0.txt"));
+    expect(sha256(bytes)).toBe(tf?.license_sha256 ?? "missing");
+    expect(sha256(bytes)).toBe("3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04");
+  });
+
+  test.each(["LICENSE", "plugins/soleur/LICENSE"])("%s carries the CLO M4(a) carve-out and no 'permissive' claim", (rel) => {
+    const text = flat(rel);
+    expect(text).not.toContain("upstream permissive license");
+    expect(text).toContain(
+      "Each hydrated pack remains governed exclusively by its own upstream open-source license, whether permissive or, for an MPL-2.0 pack, the Mozilla Public License 2.0, which continues to apply file by file;",
+    );
+  });
+
+  test("NOTICE has the hashicorp/agent-skills block with IBM Corp., the trademark line and the license-text pointer", () => {
+    const notice = readFileSync(join(REPO_ROOT_FOR_PROBE, "plugins/soleur/NOTICE"), "utf8");
+    const start = notice.indexOf("hashicorp/agent-skills (external hydrated provider pack");
+    expect(start).toBeGreaterThan(0);
+    const block = notice.slice(start).replace(/\s+/g, " ");
+    expect(block).toContain("Pinned in: plugins/soleur/providers.lock.json (id: terraform)");
+    expect(block).toContain("Copyright: Copyright IBM Corp. 2025, 2026 (as stated in the upstream files)");
+    expect(block).toContain(
+      "HashiCorp, Terraform and related marks are trademarks of HashiCorp, Inc., an IBM company. Soleur is independent of and not endorsed by HashiCorp, Inc. or IBM Corp.",
+    );
+    expect(block).toContain("Full licence text: licenses/MPL-2.0.txt");
+    expect(block).not.toContain("§4(b)");
+  });
+});

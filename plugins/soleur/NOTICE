@@ -514,3 +514,28 @@ microsoft/azure-skills (external hydrated provider pack — not committed in git
   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE
+
+--------------------------------------------------------------------------------
+
+hashicorp/agent-skills (external hydrated provider pack — not committed in git)
+  License: MPL-2.0
+  Copyright: Copyright IBM Corp. 2025, 2026 (as stated in the upstream files)
+  URL: https://github.com/hashicorp/agent-skills
+  Pinned in: plugins/soleur/providers.lock.json (id: terraform)
+  Description: Upstream MPL-2.0 HashiCorp Terraform skills
+    (`plugins/terraform/skills/**/*.md`) hydrated on demand on CLI harnesses
+    and baked read-only at image-build time for hosted Concierge via
+    plugins/soleur/scripts/sync-providers.mjs.
+  Modifications: None. Markdown-only allowlist (Packer skills, plugin
+    manifests, helper scripts, Go assets and the Terraform Policy conversion
+    examples (their READMEs and all non-markdown files) excluded; the
+    excluded examples include the only upstream files licensed under the
+    Business Source License 1.1, none of which is hydrated); every hydrated
+    file is distributed unmodified in its Source Code Form with its upstream
+    copyright and license notices intact; upstream `LICENSE` preserved
+    verbatim inside each hydrated pack (no upstream NOTICE). Any file Soleur
+    modifies in future remains under MPL-2.0 and carries a modification
+    notice. HashiCorp, Terraform and related marks are trademarks of
+    HashiCorp, Inc., an IBM company. Soleur is independent of and not
+    endorsed by HashiCorp, Inc. or IBM Corp.
+  Full licence text: licenses/MPL-2.0.txt
