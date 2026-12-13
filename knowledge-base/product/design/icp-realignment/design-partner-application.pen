@@ -146,6 +146,37 @@
                     },
                     {
                       "type": "frame",
+                      "id": "dExCust",
+                      "name": "Existing Customers Note (#existing-customers)",
+                      "width": "fill_container",
+                      "fill": "$surface",
+                      "cornerRadius": 10,
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "padding": [
+                        12,
+                        16
+                      ],
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "dExCustTxt",
+                          "name": "Existing Customers Text",
+                          "fill": "$text-secondary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Already using Soleur? Your existing account stays active unchanged — write to hello@soleur.ai if you need anything.",
+                          "lineHeight": 1.45,
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
                       "id": "U1IwBs",
                       "name": "How It Works",
                       "width": "fill_container",
@@ -501,6 +532,59 @@
                     },
                     {
                       "type": "frame",
+                      "id": "dCommModel",
+                      "name": "Commercial Model Card",
+                      "width": "fill_container",
+                      "fill": "$surface",
+                      "cornerRadius": 12,
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "layout": "vertical",
+                      "gap": 10,
+                      "padding": 20,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "dCommTitle",
+                          "name": "Commercial Model Title",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "How pricing works",
+                          "fontFamily": "Inter",
+                          "fontSize": 16,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "dCommBody",
+                          "name": "Commercial Model Body",
+                          "fill": "$text-secondary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "One monthly plan includes a set amount of AI CTO work. Extra work is billed by use, only after you approve it, and never above the monthly limit you set. Hosting, domains and email services stay in your name, or pass through at cost.",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "text",
+                          "id": "dCommBeta",
+                          "name": "Beta Pricing Line",
+                          "fill": "$gold",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "No public prices during beta. We agree scope and terms with you on a call, before any paid work.",
+                          "lineHeight": 1.45,
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "500"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
                       "id": "K2yOBF",
                       "name": "Service Boundaries",
                       "width": "fill_container",
@@ -582,7 +666,7 @@
                               "fill": "$text-primary",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "We do: Keep your app online and get it launch-ready",
+                              "content": "We do: Watch your app and fix what breaks, with your approval (Mon–Fri, CET business hours)",
                               "lineHeight": 1.4,
                               "fontFamily": "Inter",
                               "fontSize": 14,
@@ -615,7 +699,7 @@
                               "fill": "$text-primary",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "We never: Change anything without your approval",
+                              "content": "We never: Ship a production release without your pull-request approval",
                               "lineHeight": 1.4,
                               "fontFamily": "Inter",
                               "fontSize": 14,
@@ -685,6 +769,141 @@
                               "lineHeight": 1.4,
                               "fontFamily": "Inter",
                               "fontSize": 14,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "dFaq",
+                      "name": "Pricing FAQ (matches FAQPage JSON-LD)",
+                      "width": "fill_container",
+                      "fill": "$surface",
+                      "cornerRadius": 12,
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "layout": "vertical",
+                      "gap": 14,
+                      "padding": 20,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "dFaqTitle",
+                          "name": "FAQ Title",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Common questions",
+                          "fontFamily": "Inter",
+                          "fontSize": 16,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "dFaq_q1",
+                          "name": "FAQ - q1",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "dFaq_q1_q",
+                              "name": "Q",
+                              "fill": "$text-primary",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Why are there no public prices during beta?",
+                              "lineHeight": 1.4,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "600"
+                            },
+                            {
+                              "type": "text",
+                              "id": "dFaq_q1_a",
+                              "name": "A",
+                              "fill": "$text-secondary",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "We are onboarding 3 to 5 Beta Testers and agree scope, monthly cap and terms one to one on a call before any paid work.",
+                              "lineHeight": 1.45,
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "dFaq_q2",
+                          "name": "FAQ - q2",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "dFaq_q2_q",
+                              "name": "Q",
+                              "fill": "$text-primary",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Do I keep my code, cloud and domains?",
+                              "lineHeight": 1.4,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "600"
+                            },
+                            {
+                              "type": "text",
+                              "id": "dFaq_q2_a",
+                              "name": "A",
+                              "fill": "$text-secondary",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Yes. Your GitHub repo, cloud accounts, domains and email stay in your own name with no lock-in.",
+                              "lineHeight": 1.45,
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "dFaq_q3",
+                          "name": "FAQ - q3",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "dFaq_q3_q",
+                              "name": "Q",
+                              "fill": "$text-primary",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "What happens if I want to pause or stop?",
+                              "lineHeight": 1.4,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "600"
+                            },
+                            {
+                              "type": "text",
+                              "id": "dFaq_q3_a",
+                              "name": "A",
+                              "fill": "$text-secondary",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "You keep everything — your code, commit history and infrastructure stay yours.",
+                              "lineHeight": 1.45,
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
                               "fontWeight": "normal"
                             }
                           ]
@@ -826,7 +1045,7 @@
                                   "id": "Iub4D",
                                   "name": "Placeholder",
                                   "fill": "$text-tertiary",
-                                  "content": "e.g. Invoicely",
+                                  "content": "e.g. FieldPulse",
                                   "fontFamily": "Inter",
                                   "fontSize": 15,
                                   "fontWeight": "normal"
@@ -850,7 +1069,7 @@
                               "fill": "$text-primary",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "Live URL",
+                              "content": "Product URL (optional)",
                               "fontFamily": "Inter",
                               "fontSize": 14,
                               "fontWeight": "500"
@@ -915,6 +1134,18 @@
                               "fontFamily": "Inter",
                               "fontSize": 14,
                               "fontWeight": "500"
+                            },
+                            {
+                              "type": "text",
+                              "id": "dSaasHint",
+                              "name": "SaaS Hint",
+                              "fill": "$text-tertiary",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "SaaS products only during beta.",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
                             },
                             {
                               "type": "frame",
@@ -1519,6 +1750,18 @@
                               "fontWeight": "500"
                             },
                             {
+                              "type": "text",
+                              "id": "dHostHint",
+                              "name": "Host Hint",
+                              "fill": "$text-tertiary",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "GCP, AWS, Azure, Hetzner, DigitalOcean, Scaleway, OVH, Vercel, Other, or I don't know.",
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            },
+                            {
                               "type": "frame",
                               "id": "NBjBb",
                               "name": "Select",
@@ -1942,6 +2185,18 @@
                                       "fontWeight": "normal"
                                     },
                                     {
+                                      "type": "text",
+                                      "id": "dNoPiiHint",
+                                      "name": "No PII Hint",
+                                      "fill": "$text-tertiary",
+                                      "textGrowth": "fixed-width",
+                                      "width": "fill_container",
+                                      "content": "Required if you pick Something else. Please don't include personal or customer data.",
+                                      "fontFamily": "Inter",
+                                      "fontSize": 12,
+                                      "fontWeight": "normal"
+                                    },
+                                    {
                                       "type": "frame",
                                       "id": "JoiQx",
                                       "name": "Textarea",
@@ -2124,8 +2379,59 @@
                               ]
                             }
                           ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "dOptIn",
+                          "name": "Field - Beta updates opt-in (unchecked)",
+                          "width": "fill_container",
+                          "fill": "$surface-2",
+                          "cornerRadius": 10,
+                          "stroke": "$border",
+                          "strokeWidth": 1,
+                          "padding": 14,
+                          "gap": 12,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "dOptInBox",
+                              "name": "Unchecked Checkbox",
+                              "width": 18,
+                              "height": 18,
+                              "icon": "square",
+                              "library": "lucide",
+                              "fill": "$text-tertiary"
+                            },
+                            {
+                              "type": "text",
+                              "id": "dOptInTxt",
+                              "name": "Opt-in Label",
+                              "fill": "$text-secondary",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Send me occasional Soleur beta updates by email (optional — separate double opt-in; never required to apply).",
+                              "lineHeight": 1.45,
+                              "fontFamily": "Inter",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            }
+                          ]
                         }
                       ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "dGdprNotice",
+                      "name": "Point-of-collection GDPR Notice",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Jikigai SAS (Soleur) uses your answers only to assess beta fit (retained 12 months). Access or erase your data anytime at hello@soleur.ai. Read our Privacy Policy.",
+                      "lineHeight": 1.45,
+                      "fontFamily": "Inter",
+                      "fontSize": 12,
+                      "fontWeight": "normal"
                     },
                     {
                       "type": "frame",
@@ -2177,7 +2483,7 @@
                       "fill": "$text-secondary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "No payment now. We only use your answers to check fit. Privacy policy.",
+                      "content": "No payment now. We reply within 2 business days (Mon–Fri, CET).",
                       "lineHeight": 1.4,
                       "textAlign": "center",
                       "fontFamily": "Inter",
@@ -2300,6 +2606,37 @@
                   "fontFamily": "Inter",
                   "fontSize": 16,
                   "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "mExCust",
+                  "name": "Existing Customers Note (#existing-customers)",
+                  "width": "fill_container",
+                  "fill": "$surface",
+                  "cornerRadius": 10,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "padding": [
+                    12,
+                    16
+                  ],
+                  "layout": "vertical",
+                  "gap": 4,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "mExCustTxt",
+                      "name": "Existing Customers Text",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Already using Soleur? Your existing account stays active unchanged — write to hello@soleur.ai if you need anything.",
+                      "lineHeight": 1.45,
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
                 },
                 {
                   "type": "frame",
@@ -2658,6 +2995,59 @@
                 },
                 {
                   "type": "frame",
+                  "id": "mCommModel",
+                  "name": "Commercial Model Card",
+                  "width": "fill_container",
+                  "fill": "$surface",
+                  "cornerRadius": 12,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 10,
+                  "padding": 20,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "mCommTitle",
+                      "name": "Commercial Model Title",
+                      "fill": "$text-primary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "How pricing works",
+                      "fontFamily": "Inter",
+                      "fontSize": 16,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "text",
+                      "id": "mCommBody",
+                      "name": "Commercial Model Body",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "One monthly plan includes a set amount of AI CTO work. Extra work is billed by use, only after you approve it, and never above the monthly limit you set. Hosting, domains and email services stay in your name, or pass through at cost.",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "text",
+                      "id": "mCommBeta",
+                      "name": "Beta Pricing Line",
+                      "fill": "$gold",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "No public prices during beta. We agree scope and terms with you on a call, before any paid work.",
+                      "lineHeight": 1.45,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "500"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
                   "id": "o8zCG",
                   "name": "Service Boundaries",
                   "width": "fill_container",
@@ -2739,7 +3129,7 @@
                           "fill": "$text-primary",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "We do: Keep your app online and get it launch-ready",
+                          "content": "We do: Watch your app and fix what breaks, with your approval (Mon–Fri, CET business hours)",
                           "lineHeight": 1.4,
                           "fontFamily": "Inter",
                           "fontSize": 14,
@@ -2772,7 +3162,7 @@
                           "fill": "$text-primary",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "We never: Change anything without your approval",
+                          "content": "We never: Ship a production release without your pull-request approval",
                           "lineHeight": 1.4,
                           "fontFamily": "Inter",
                           "fontSize": 14,
@@ -2842,6 +3232,141 @@
                           "lineHeight": 1.4,
                           "fontFamily": "Inter",
                           "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "mFaq",
+                  "name": "Pricing FAQ (matches FAQPage JSON-LD)",
+                  "width": "fill_container",
+                  "fill": "$surface",
+                  "cornerRadius": 12,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 14,
+                  "padding": 20,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "mFaqTitle",
+                      "name": "FAQ Title",
+                      "fill": "$text-primary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Common questions",
+                      "fontFamily": "Inter",
+                      "fontSize": 16,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "mFaq_q1",
+                      "name": "FAQ - q1",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "mFaq_q1_q",
+                          "name": "Q",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Why are there no public prices during beta?",
+                          "lineHeight": 1.4,
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "mFaq_q1_a",
+                          "name": "A",
+                          "fill": "$text-secondary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "We are onboarding 3 to 5 Beta Testers and agree scope, monthly cap and terms one to one on a call before any paid work.",
+                          "lineHeight": 1.45,
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "mFaq_q2",
+                      "name": "FAQ - q2",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "mFaq_q2_q",
+                          "name": "Q",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Do I keep my code, cloud and domains?",
+                          "lineHeight": 1.4,
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "mFaq_q2_a",
+                          "name": "A",
+                          "fill": "$text-secondary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Yes. Your GitHub repo, cloud accounts, domains and email stay in your own name with no lock-in.",
+                          "lineHeight": 1.45,
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "mFaq_q3",
+                      "name": "FAQ - q3",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 4,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "mFaq_q3_q",
+                          "name": "Q",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "What happens if I want to pause or stop?",
+                          "lineHeight": 1.4,
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        },
+                        {
+                          "type": "text",
+                          "id": "mFaq_q3_a",
+                          "name": "A",
+                          "fill": "$text-secondary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "You keep everything — your code, commit history and infrastructure stay yours.",
+                          "lineHeight": 1.45,
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
                           "fontWeight": "normal"
                         }
                       ]
@@ -2974,7 +3499,7 @@
                               "id": "A2yYnF",
                               "name": "Placeholder",
                               "fill": "$text-tertiary",
-                              "content": "e.g. Invoicely",
+                              "content": "e.g. FieldPulse",
                               "fontFamily": "Inter",
                               "fontSize": 15,
                               "fontWeight": "normal"
@@ -2998,7 +3523,7 @@
                           "fill": "$text-primary",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "Live URL",
+                          "content": "Product URL (optional)",
                           "fontFamily": "Inter",
                           "fontSize": 14,
                           "fontWeight": "500"
@@ -3063,6 +3588,18 @@
                           "fontFamily": "Inter",
                           "fontSize": 14,
                           "fontWeight": "500"
+                        },
+                        {
+                          "type": "text",
+                          "id": "mSaasHint",
+                          "name": "SaaS Hint",
+                          "fill": "$text-tertiary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "SaaS products only during beta.",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
                         },
                         {
                           "type": "frame",
@@ -3668,6 +4205,18 @@
                           "fontWeight": "500"
                         },
                         {
+                          "type": "text",
+                          "id": "mHostHint",
+                          "name": "Host Hint",
+                          "fill": "$text-tertiary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "GCP, AWS, Azure, Hetzner, DigitalOcean, Scaleway, OVH, Vercel, Other, or I don't know.",
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
+                        },
+                        {
                           "type": "frame",
                           "id": "rXYtQ",
                           "name": "Select",
@@ -4091,6 +4640,18 @@
                                   "fontWeight": "normal"
                                 },
                                 {
+                                  "type": "text",
+                                  "id": "mNoPiiHint",
+                                  "name": "No PII Hint",
+                                  "fill": "$text-tertiary",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "Required if you pick Something else. Please don't include personal or customer data.",
+                                  "fontFamily": "Inter",
+                                  "fontSize": 12,
+                                  "fontWeight": "normal"
+                                },
+                                {
                                   "type": "frame",
                                   "id": "iHi9M",
                                   "name": "Textarea",
@@ -4273,8 +4834,59 @@
                           ]
                         }
                       ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "mOptIn",
+                      "name": "Field - Beta updates opt-in (unchecked)",
+                      "width": "fill_container",
+                      "fill": "$surface-2",
+                      "cornerRadius": 10,
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "padding": 14,
+                      "gap": 12,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "mOptInBox",
+                          "name": "Unchecked Checkbox",
+                          "width": 18,
+                          "height": 18,
+                          "icon": "square",
+                          "library": "lucide",
+                          "fill": "$text-tertiary"
+                        },
+                        {
+                          "type": "text",
+                          "id": "mOptInTxt",
+                          "name": "Opt-in Label",
+                          "fill": "$text-secondary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Send me occasional Soleur beta updates by email (optional — separate double opt-in; never required to apply).",
+                          "lineHeight": 1.45,
+                          "fontFamily": "Inter",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
                     }
                   ]
+                },
+                {
+                  "type": "text",
+                  "id": "mGdprNotice",
+                  "name": "Point-of-collection GDPR Notice",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Jikigai SAS (Soleur) uses your answers only to assess beta fit (retained 12 months). Access or erase your data anytime at hello@soleur.ai. Read our Privacy Policy.",
+                  "lineHeight": 1.45,
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "normal"
                 },
                 {
                   "type": "frame",
@@ -4326,7 +4938,7 @@
                   "fill": "$text-secondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "No payment now. We only use your answers to check fit. Privacy policy.",
+                  "content": "No payment now. We reply within 2 business days (Mon–Fri, CET).",
                   "lineHeight": 1.4,
                   "textAlign": "center",
                   "fontFamily": "Inter",
@@ -4347,7 +4959,7 @@
       "name": "Application - Not a fit yet - Mobile",
       "clip": true,
       "width": 390,
-      "height": 844,
+      "height": 900,
       "fill": "$bg",
       "layout": "vertical",
       "children": [
@@ -4448,7 +5060,7 @@
               "fill": "$text-secondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Thank you for telling us about Invoicely. We read your answers, and we can't take it on during the beta.",
+              "content": "Thank you for your interest. Based on your regulated-data answer, we can't take this product on during the beta.",
               "lineHeight": 1.55,
               "fontFamily": "Inter",
               "fontSize": 16,
@@ -4485,7 +5097,7 @@
                   "fill": "$text-primary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Your product handles regulated data (government, health, fintech or crypto). During the beta we can't yet do the extra compliance work this needs.",
+                  "content": "Your product handles regulated data (government, health, fintech or crypto). During the beta we can't yet provide the extra compliance controls this requires.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 15,
@@ -4495,88 +5107,74 @@
             },
             {
               "type": "frame",
-              "id": "hd8yG",
-              "name": "Keep Me Posted",
+              "id": "nafOptInfo",
+              "name": "Opt-in Confirmation Note",
               "width": "fill_container",
-              "fill": "$surface-2",
+              "fill": "$surface",
               "cornerRadius": 12,
               "stroke": "$border",
               "strokeWidth": 1,
-              "gap": 12,
+              "layout": "vertical",
+              "gap": 6,
               "padding": 16,
               "children": [
                 {
-                  "type": "icon",
-                  "id": "Zb048",
-                  "name": "Checkbox",
-                  "width": 20,
-                  "height": 20,
-                  "icon": "square-check",
-                  "library": "lucide",
-                  "fill": "$gold"
-                },
-                {
                   "type": "text",
-                  "id": "lacG2",
-                  "name": "Opt-in Text",
+                  "id": "nafOptInfoT",
+                  "name": "Title",
                   "fill": "$text-primary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Email me when Soleur can take on regulated products",
-                  "lineHeight": 1.4,
+                  "content": "Nothing was stored",
                   "fontFamily": "Inter",
-                  "fontSize": 15,
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "nafOptInfoB",
+                  "name": "Body",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "None of your application answers were saved. If you ticked the beta-updates box on the form, check your inbox to confirm your email.",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
                   "fontWeight": "normal"
                 }
               ]
             },
             {
               "type": "frame",
-              "id": "blJxp",
+              "id": "nafSpacer",
               "name": "Spacer",
               "width": "fill_container",
               "height": "fill_container"
             },
             {
               "type": "frame",
-              "id": "N4xdkN",
-              "name": "Primary - Save my choice",
+              "id": "nafGoBack",
+              "name": "Secondary - Picked Yes by mistake",
               "width": "fill_container",
-              "fill": {
-                "type": "gradient",
-                "gradientType": "linear",
-                "enabled": true,
-                "rotation": 90,
-                "size": {
-                  "height": 1
-                },
-                "colors": [
-                  {
-                    "color": "$gold-start",
-                    "position": 0
-                  },
-                  {
-                    "color": "$gold-end",
-                    "position": 1
-                  }
-                ]
-              },
               "cornerRadius": 10,
+              "stroke": "$border",
+              "strokeWidth": 1,
               "padding": [
-                16,
+                14,
                 0
               ],
               "justifyContent": "center",
               "children": [
                 {
                   "type": "text",
-                  "id": "r1lJM",
+                  "id": "nafGoBackTxt",
                   "name": "Label",
-                  "fill": "$on-gold",
-                  "content": "Save my choice",
+                  "fill": "$text-primary",
+                  "content": "Picked Yes by mistake? Go back",
                   "fontFamily": "Inter",
-                  "fontSize": 16,
-                  "fontWeight": "600"
+                  "fontSize": 15,
+                  "fontWeight": "500"
                 }
               ]
             },
@@ -4611,6 +5209,19 @@
                   "fontWeight": "normal"
                 }
               ]
+            },
+            {
+              "type": "text",
+              "id": "nafContact",
+              "name": "Contact Line",
+              "fill": "$text-tertiary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "textAlign": "center",
+              "content": "Questions? hello@soleur.ai",
+              "fontFamily": "Inter",
+              "fontSize": 13,
+              "fontWeight": "normal"
             }
           ]
         }
@@ -4624,7 +5235,7 @@
       "name": "Application - Received - Mobile",
       "clip": true,
       "width": 390,
-      "height": 844,
+      "height": 900,
       "fill": "$bg",
       "layout": "vertical",
       "children": [
@@ -4725,7 +5336,7 @@
               "fill": "$text-secondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "A person on the Soleur team will read it and reply to you@company.com.",
+              "content": "A person on the Soleur team will read it and reply to the email you gave us within 2 business days (Mon–Fri, CET).",
               "lineHeight": 1.55,
               "fontFamily": "Inter",
               "fontSize": 16,
@@ -4966,7 +5577,7 @@
                           "fill": "$text-secondary",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "Nothing is changed",
+                          "content": "Nothing is changed. Production access needs a signed agreement first.",
                           "fontFamily": "Inter",
                           "fontSize": 13,
                           "fontWeight": "normal"
@@ -4976,6 +5587,19 @@
                   ]
                 }
               ]
+            },
+            {
+              "type": "text",
+              "id": "recRepeatNote",
+              "name": "Repeat Submission Note",
+              "fill": "$text-tertiary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Need to fix an answer? Submitting again is fine — our team sees your latest submission.",
+              "lineHeight": 1.45,
+              "fontFamily": "Inter",
+              "fontSize": 13,
+              "fontWeight": "normal"
             },
             {
               "type": "frame",
@@ -5086,7 +5710,7 @@
           "fill": "$text-secondary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "• No prices anywhere. 'Pricing, one to one' is the only pricing copy.",
+          "content": "• No public prices anywhere. Expanded pricing column carries the 3-part commercial model paragraph, short FAQ (matching FAQPage JSON-LD), and #existing-customers note (overriding earlier one-liner note).",
           "lineHeight": 1.5,
           "fontFamily": "Inter",
           "fontSize": 13,
@@ -5099,7 +5723,7 @@
           "fill": "$text-secondary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "• Hosting select options: GCP, AWS, Azure, Hetzner, DigitalOcean, Scaleway, OVH, Other.",
+          "content": "• Hosting select options: GCP, AWS, Azure, Hetzner, DigitalOcean, Scaleway, OVH, Vercel, Other, I don't know.",
           "lineHeight": 1.5,
           "fontFamily": "Inter",
           "fontSize": 13,
@@ -5130,6 +5754,449 @@
           "fontFamily": "Inter",
           "fontSize": 13,
           "fontWeight": "normal"
+        },
+        {
+          "type": "text",
+          "id": "w2bNote7",
+          "name": "Note 7 - Generic Result Pages & Error State",
+          "fill": "$text-secondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "• Result pages (/apply/received, /apply/not-a-fit, /apply/error) are static noindex Eleventy pages reached by HTTP 303 redirect with zero query-string PII. Not-a-fit has no second form (opt-in lives on the main form). Selecting Yes with JS on shows the inline notice immediately.",
+          "lineHeight": 1.5,
+          "fontFamily": "Inter",
+          "fontSize": 13,
+          "fontWeight": "normal"
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "w2bInlNaf",
+      "x": 3530,
+      "y": 0,
+      "name": "Application - Inline Not-a-Fit State (JS on)",
+      "clip": true,
+      "width": 680,
+      "fill": "$bg",
+      "layout": "vertical",
+      "gap": 20,
+      "padding": 32,
+      "children": [
+        {
+          "type": "text",
+          "id": "w2bInlLbl",
+          "name": "State Label",
+          "fill": "$gold",
+          "content": "INLINE STATE ON /PRICING/ (JS ENABLED)",
+          "fontFamily": "Inter",
+          "fontSize": 11,
+          "fontWeight": "600",
+          "letterSpacing": 2
+        },
+        {
+          "type": "frame",
+          "id": "w2bInlCard",
+          "name": "Form Card Excerpt",
+          "width": "fill_container",
+          "fill": "$surface",
+          "cornerRadius": 16,
+          "stroke": "$border",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 16,
+          "padding": 24,
+          "children": [
+            {
+              "type": "text",
+              "id": "w2bInlQ",
+              "name": "Question Label",
+              "fill": "$text-primary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Does your product handle government, health, fintech or crypto data?",
+              "lineHeight": 1.4,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "500"
+            },
+            {
+              "type": "frame",
+              "id": "w2bInlOpts",
+              "name": "Options",
+              "width": "fill_container",
+              "gap": 12,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "w2bInlYes",
+                  "name": "Option - Yes (Selected)",
+                  "width": "fill_container",
+                  "height": 44,
+                  "fill": "#F5A52422",
+                  "cornerRadius": 8,
+                  "stroke": "$warn",
+                  "strokeWidth": 1,
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "w2bInlYesT",
+                      "name": "Label",
+                      "fill": "$warn",
+                      "content": "Yes",
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "600"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "w2bInlNo",
+                  "name": "Option - No",
+                  "width": "fill_container",
+                  "height": 44,
+                  "fill": "$surface-2",
+                  "cornerRadius": 8,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "w2bInlNoT",
+                      "name": "Label",
+                      "fill": "$text-primary",
+                      "content": "No",
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "w2bInlNotice",
+              "name": "Inline Not-a-Fit Notice",
+              "width": "fill_container",
+              "fill": "#F5A52414",
+              "cornerRadius": 12,
+              "stroke": "$warn",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 10,
+              "padding": 18,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "w2bInlNoticeHdr",
+                  "name": "Notice Header",
+                  "width": "fill_container",
+                  "gap": 10,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "w2bInlIcon",
+                      "name": "Alert Icon",
+                      "width": 18,
+                      "height": 18,
+                      "icon": "info",
+                      "library": "lucide",
+                      "fill": "$warn"
+                    },
+                    {
+                      "type": "text",
+                      "id": "w2bInlTitle",
+                      "name": "Notice Title",
+                      "fill": "$text-primary",
+                      "content": "Not a fit during beta",
+                      "fontFamily": "Inter",
+                      "fontSize": 15,
+                      "fontWeight": "600"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "w2bInlBody",
+                  "name": "Notice Body",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "During the beta we can't take on products that handle government, health, fintech or crypto data. Submitting with Yes stores none of your answers — if you want to hear when regulated support opens, tick the beta-updates box below before submitting.",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "text",
+                  "id": "w2bInlDev",
+                  "name": "Self-hosted Fallback Link",
+                  "fill": "$gold",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Have a developer? Try the free self-hosted BSL 1.1 plugin →",
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "500"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "w2bErrMob",
+      "x": 4310,
+      "y": 0,
+      "name": "Application - Error - Mobile",
+      "clip": true,
+      "width": 390,
+      "height": 900,
+      "fill": "$bg",
+      "layout": "vertical",
+      "children": [
+        {
+          "type": "frame",
+          "id": "w2bErrNav",
+          "name": "Top Nav",
+          "width": "fill_container",
+          "stroke": "$border",
+          "strokeWidth": {
+            "bottom": 1
+          },
+          "padding": [
+            18,
+            20
+          ],
+          "justifyContent": "space_between",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "text",
+              "id": "w2bErrLogo",
+              "name": "Wordmark",
+              "fill": "$text-primary",
+              "content": "SOLEUR",
+              "fontFamily": "Inter",
+              "fontSize": 16,
+              "fontWeight": "500",
+              "letterSpacing": 4
+            },
+            {
+              "type": "icon",
+              "id": "w2bErrMenu",
+              "name": "Menu",
+              "width": 24,
+              "height": 24,
+              "icon": "menu",
+              "library": "lucide",
+              "fill": "$text-primary"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "w2bErrBody",
+          "name": "Body",
+          "width": "fill_container",
+          "height": "fill_container",
+          "layout": "vertical",
+          "gap": 20,
+          "padding": [
+            36,
+            20,
+            32,
+            20
+          ],
+          "children": [
+            {
+              "type": "frame",
+              "id": "w2bErrIconWrap",
+              "name": "State Icon",
+              "width": 56,
+              "height": 56,
+              "fill": "#F8717122",
+              "cornerRadius": 999,
+              "justifyContent": "center",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "icon",
+                  "id": "w2bErrIcon",
+                  "name": "Alert Icon",
+                  "width": 28,
+                  "height": 28,
+                  "icon": "circle-alert",
+                  "library": "lucide",
+                  "fill": "$bad"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "w2bErrTitle",
+              "name": "Title",
+              "fill": "$text-primary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "We couldn't save your application",
+              "lineHeight": 1.08,
+              "fontFamily": "Cormorant Garamond",
+              "fontSize": 38,
+              "fontWeight": "500"
+            },
+            {
+              "type": "text",
+              "id": "w2bErrIntro",
+              "name": "Body",
+              "fill": "$text-secondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Your application was not saved. Please check the points below and try again.",
+              "lineHeight": 1.5,
+              "fontFamily": "Inter",
+              "fontSize": 15,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "frame",
+              "id": "w2bErrCauses",
+              "name": "Common Causes Card",
+              "width": "fill_container",
+              "fill": "$surface",
+              "cornerRadius": 12,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 10,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "w2bErrCausesLbl",
+                  "name": "Card Label",
+                  "fill": "$gold",
+                  "content": "COMMON CAUSES",
+                  "fontFamily": "Inter",
+                  "fontSize": 11,
+                  "fontWeight": "600",
+                  "letterSpacing": 1.5
+                },
+                {
+                  "type": "text",
+                  "id": "w2bErrC1",
+                  "name": "Cause 1",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "• A required answer was missing (if you picked 'Something else', add a short description).",
+                  "lineHeight": 1.45,
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "text",
+                  "id": "w2bErrC2",
+                  "name": "Cause 2",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "• Too many attempts in a short window — wait a minute and try again.",
+                  "lineHeight": 1.45,
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "text",
+                  "id": "w2bErrC3",
+                  "name": "Cause 3",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "• A browser privacy setting blocked the origin header, or our server had a brief hiccup.",
+                  "lineHeight": 1.45,
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "w2bErrSpacer",
+              "name": "Spacer",
+              "width": "fill_container",
+              "height": "fill_container"
+            },
+            {
+              "type": "frame",
+              "id": "w2bErrCta",
+              "name": "Primary - Back to form",
+              "width": "fill_container",
+              "fill": {
+                "type": "gradient",
+                "gradientType": "linear",
+                "enabled": true,
+                "rotation": 90,
+                "size": {
+                  "height": 1
+                },
+                "colors": [
+                  {
+                    "color": "$gold-start",
+                    "position": 0
+                  },
+                  {
+                    "color": "$gold-end",
+                    "position": 1
+                  }
+                ]
+              },
+              "cornerRadius": 10,
+              "padding": [
+                16,
+                0
+              ],
+              "justifyContent": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "w2bErrCtaTxt",
+                  "name": "Label",
+                  "fill": "$on-gold",
+                  "content": "Back to the application form",
+                  "fontFamily": "Inter",
+                  "fontSize": 16,
+                  "fontWeight": "600"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "w2bErrContact",
+              "name": "Contact Line",
+              "fill": "$text-secondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "textAlign": "center",
+              "content": "Still stuck? Write to hello@soleur.ai",
+              "fontFamily": "Inter",
+              "fontSize": 13,
+              "fontWeight": "normal"
+            }
+          ]
         }
       ]
     }
