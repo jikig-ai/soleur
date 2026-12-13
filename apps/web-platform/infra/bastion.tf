@@ -127,7 +127,8 @@ locals {
     bastion_connector_sh           = file("${path.module}/bastion-connector.sh")
     bastion_connector_origin_elems = join(", ", [for o in local.bastion_connector_origins : replace(o, ":", " . ")])
     # (#13782 D4/D10) The webhook TLS trust anchor (the leaf certificate, public) for the connector's deploy. origin
-    # pin, base64 so no PEM newline reaches the cloud-config. "" while off, so the off render is byte-identical.
+    # (ca_pool), base64 so no PEM newline reaches the cloud-config. "" while off: bastion-cloud-init.yml reads it
+    # only inside `%{ if bastion_tunnel_connector ~}`, the same convention as the token and DSN variables.
     bastion_webhook_tls_ca_b64 = local.bastion_tunnel_connector ? base64encode(tls_self_signed_cert.webhook_tls.cert_pem) : ""
     # (#13894 ruling A) The identity project's DSN, for the id send only (bastion-identity.tf). "" while off.
     bastion_identity_dsn = local.bastion_tunnel_connector ? local.bastion_identity_dsn : ""

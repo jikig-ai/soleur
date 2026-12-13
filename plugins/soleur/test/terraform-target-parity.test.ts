@@ -186,7 +186,8 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 562 -> 563 (#13917 slice 7, +1): NB-1, the walk's null-body arm (a bridge target whose block the walk cannot find). Exact: grep -cE '^\s*test\(' = 563.
 // 563 -> 567 (#13917 slice 8, +4): Guard 6 rows M6-1..M6-4 (memoText bounded by key characters held). Exact: grep -cE '^\s*test\(' = 567.
 // 567 -> 569 (#13917 Phase 9 item 2, +2): P5s (bare heredoc text after a `word.` is still a reach) and HT-1 (hclLexText passes hclText = true). Exact: grep -cE '^\s*test\(' = 569.
-const TEST_FLOOR = 569;
+// 569 -> 572 (#14073 review round Q7, +3): D13 RED, D13 parse RED, D13 parse PASS (the tunnel verify's post-pickup wait priced in the ARM ladder). Exact: grep -cE '^\s*test\(' = 572.
+const TEST_FLOOR = 572;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -9562,6 +9563,47 @@ interface LadderTerms {
   /** The bridge step's own timeout-minutes (#12867 J-a): a term of (2) on top of the measured pre-gate maximum. */
   bridgeCapS: number;
   mintTimeoutS: number;
+  /** #13782 D13: the tunnel verify's post-pickup wait, parsed from verify-tunnel-ingress-origin.sh (d13PickupWaitS). */
+  d13S: number;
+}
+
+const VERIFY_TUNNEL_SCRIPT = resolve(INFRA_DIR, "scripts/verify-tunnel-ingress-origin.sh");
+
+/**
+ * #13782 D13 (review round Q7): the tunnel verify step runs BEFORE the ARM step and, after its first 200, waits for the
+ * connector to pick up the config push and then re-reads deploy-status N times. Its worst case is
+ * `pickup sleep + (N − 1) × interval + N × probe --max-time` (60 + 2 × 10 + 3 × 15 = 125 s as shipped), a term of (2)
+ * on top of the pre-gate maximum (measured before D13 existed).
+ *
+ * Every number is READ from the script, the way bridgeStepCapS reads its cap, so changing one moves the ladder. The
+ * parse keys on shape, not on line numbers or messages, so edits around it (the Guard 1 block, echo wording) do not
+ * move it: comments are dropped first; the probe ceiling is the ONE `--max-time N` inside `deploy_status_probe() {…}`;
+ * the post-pickup block is the ONE `sleep N` line directly followed (same indent) by `for <v> in <n…>; do … done`
+ * whose body calls deploy_status_probe once and sleeps once. An interval guarded by `[[ "$v" -eq <last> ]] ||` sleeps
+ * N − 1 times; any other spelling is priced at N. Anything else FAILS CLOSED: an unparseable term would otherwise be
+ * dropped from the sum, which is how a budget guard certifies less than the code spends.
+ */
+function d13PickupWaitS(scriptText: string): number {
+  const code = scriptText.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+  const fn = /^deploy_status_probe\(\)\s*\{\n([\s\S]*?)\n\}/m.exec(code);
+  if (!fn) throw new Error("verify-tunnel-ingress-origin.sh defines no deploy_status_probe() { … } at column 0");
+  const maxTimes = [...fn[1].matchAll(/--max-time\s+(\d+)\b/g)];
+  if (maxTimes.length !== 1) throw new Error(`deploy_status_probe carries ${maxTimes.length} --max-time ceilings, expected exactly 1`);
+  const probeS = Number(maxTimes[0][1]);
+  const blocks = [
+    ...code.matchAll(/^([ \t]*)sleep[ \t]+(\d+)[ \t]*\n\1for[ \t]+(\w+)[ \t]+in[ \t]+((?:\d+[ \t]*)+);[ \t]*do[ \t]*\n([\s\S]*?)\n\1done\b/gm),
+  ];
+  if (blocks.length !== 1) throw new Error(`expected exactly 1 post-pickup "sleep N" + "for … do … done" block, found ${blocks.length}`);
+  const [, , pickup, loopVar, list, body] = blocks[0];
+  const items = list.trim().split(/\s+/);
+  const n = items.length;
+  const probes = body.match(/\bdeploy_status_probe\b/g)?.length ?? 0;
+  if (probes !== 1) throw new Error(`the post-pickup loop calls deploy_status_probe ${probes} times, expected 1`);
+  const sleeps = [...body.matchAll(/\bsleep[ \t]+(\d+)\b/g)];
+  if (sleeps.length !== 1) throw new Error(`the post-pickup loop has ${sleeps.length} sleeps, expected exactly 1`);
+  const intervalS = Number(sleeps[0][1]);
+  const guarded = new RegExp(`\\[\\[\\s*"\\$${loopVar}"\\s+-eq\\s+${items[n - 1]}\\s*\\]\\]\\s*\\|\\|\\s*sleep\\b`).test(body);
+  return Number(pickup) + (guarded ? n - 1 : n) * intervalS + n * probeS;
 }
 
 /**
@@ -9595,8 +9637,8 @@ function ladderViolations(jobS: number, stepS: number, deadlines: number[], t: L
   // (2) the job must have room for what runs BEFORE the gate AND for what runs after it. The
   // sweep is the last-chance rollback and it runs precisely when the ARM step was cut.
   const post = postGateBudgetS(deadlines.length, t);
-  if (jobS - stepS < t.maxPreGateS + t.bridgeCapS + post) {
-    out.push(`job_timeout - arm_step_timeout = ${jobS - stepS}s < pre-gate ${t.maxPreGateS}s + bridge cap ${t.bridgeCapS}s + post-gate ${post}s`);
+  if (jobS - stepS < t.maxPreGateS + t.d13S + t.bridgeCapS + post) {
+    out.push(`job_timeout - arm_step_timeout = ${jobS - stepS}s < pre-gate ${t.maxPreGateS}s + D13 pickup wait ${t.d13S}s + bridge cap ${t.bridgeCapS}s + post-gate ${post}s`);
   }
   // …and the step ceiling must be STRICTLY below the job's, or the gate is cancelled WITH the job
   // rather than failing inside it, which is #7587's shape.
@@ -9643,6 +9685,7 @@ describe("the ARM gate's deadlines fit its job", () => {
       maxPreGateS: pinnedFromMeasurements("MAX_PRE_GATE_S"),
       bridgeCapS: bridgeStepCapS(applyJob.steps ?? []),
       mintTimeoutS: mintTimeoutSeconds(String(sweepStep?.run ?? "")),
+      d13S: d13PickupWaitS(readFileSync(VERIFY_TUNNEL_SCRIPT, "utf8")),
     };
   }
 
@@ -9757,7 +9800,7 @@ describe("the ARM gate's deadlines fit its job", () => {
     const work = sum + deadlines.length * perSiteOverheadS(t);
     const header = armStepWithHeader(wf);
     const budget = extractJobBlock(wf, "apply").split("\n").slice(0, 80).join("\n");
-    for (const n of [String(sum), String(work), String(stepS), String(jobS), String(perSiteOverheadS(t))]) {
+    for (const n of [String(sum), String(work), String(stepS), String(jobS), String(perSiteOverheadS(t)), String(t.d13S)]) {
       expect(`${budget}\n${header}`).toContain(n);
     }
     // …and the mutex sum the file states in three places is the sum of the three jobs that can
@@ -9771,7 +9814,7 @@ describe("the ARM gate's deadlines fit its job", () => {
       "the notify job",
     );
     const mutexMin = (preflightS + jobS + notifyS) / 60;
-    expect(mutexMin).toBe(65);
+    expect(mutexMin).toBe(67);
     // Every comment line in the file that states an ADDITIVE minute sum. There are three copies —
     // the apply header, the notify-apply-failure header, and the registry_luks_recut accounting
     // paragraph 1,300 lines away — and they used to be able to drift apart silently.
@@ -9909,12 +9952,44 @@ describe("Guard 2 mutation battery (#7587)", () => {
     maxPreGateS: pinnedFromMeasurements("MAX_PRE_GATE_S"),
     bridgeCapS: bridgeStepCapS(applyJob.steps ?? []),
     mintTimeoutS: mintTimeoutSeconds(String(sweepStep?.run ?? "")),
+    d13S: d13PickupWaitS(readFileSync(VERIFY_TUNNEL_SCRIPT, "utf8")),
   };
+  const VERIFY_SRC = readFileSync(VERIFY_TUNNEL_SCRIPT, "utf8");
 
   test("control: the SHIPPED ladder is clean, read live from the workflow", () => {
-    expect(JOB_S).toBe(59 * 60);
+    expect(JOB_S).toBe(61 * 60);
     expect(STEP_S).toBe(47 * 60);
+    // 60 s pickup + 2 × 10 s between the 3 reads + 3 × the probe's --max-time 15, parsed from the verify script.
+    expect(T.d13S).toBe(125);
     expect(ladderViolations(JOB_S, STEP_S, REAL_DEADLINES, T)).toEqual([]);
+  });
+
+  test("D13 RED: the pre-#14073 59-minute job reds once D13 is priced, and only because of D13", () => {
+    // Review round Q7: D13 took 125 s out of (2)'s 39 s of slack. Dropping the term is what kept 59 min green.
+    const v = ladderViolations(59 * 60, STEP_S, REAL_DEADLINES, T);
+    expect(v.some((x) => x.includes(`D13 pickup wait ${T.d13S}s`))).toBe(true);
+    expect(ladderViolations(59 * 60, STEP_S, REAL_DEADLINES, { ...T, d13S: 0 })).toEqual([]);
+  });
+
+  test("D13 parse RED: a longer pickup wait or a fourth read in the SCRIPT reds the shipped job, and a missing term fails closed", () => {
+    const longer = VERIFY_SRC.replace(/^(\s*)sleep 60$/m, "$1sleep 100");
+    expect(longer).not.toBe(VERIFY_SRC);
+    expect(d13PickupWaitS(longer)).toBe(T.d13S + 40);
+    expect(ladderViolations(JOB_S, STEP_S, REAL_DEADLINES, { ...T, d13S: d13PickupWaitS(longer) }).length).toBeGreaterThan(0);
+    const more = VERIFY_SRC.replace(/for check in 1 2 3; do/, "for check in 1 2 3 4; do").replace(/-eq 3 \]\] \|\| sleep/, "-eq 4 ]] || sleep");
+    expect(more).not.toBe(VERIFY_SRC);
+    expect(d13PickupWaitS(more)).toBe(T.d13S + 25);
+    // An unguarded interval is priced at N sleeps, not N − 1.
+    expect(d13PickupWaitS(VERIFY_SRC.replace(/\[\[ "\$check" -eq 3 \]\] \|\| sleep 10/, "sleep 10"))).toBe(T.d13S + 10);
+    expect(() => d13PickupWaitS(VERIFY_SRC.replace(/ --max-time 15 --config - \\\n\s+"https:\/\/deploy\./, ' --config - \\\n    "https://deploy.'))).toThrow(/--max-time/);
+    expect(() => d13PickupWaitS(VERIFY_SRC.replace(/^(\s*)sleep 60\n/m, ""))).toThrow(/post-pickup/);
+  });
+
+  test("D13 parse PASS: an echo and a comment around the pickup block do not move the term", () => {
+    const edited = VERIFY_SRC.replace(/^(\s*)sleep 60$/m, '$1echo "waiting for the connector"\n$1sleep 60\n$1# a reviewer note')
+      .replace(/^(\s*)deploy_status_probe$/m, "$1: noop\n$1deploy_status_probe");
+    expect(edited).not.toBe(VERIFY_SRC);
+    expect(d13PickupWaitS(edited)).toBe(T.d13S);
   });
 
   test("M1 RED: lowering the job back to 15 min while leaving the deadlines alone — #7587 restored", () => {
@@ -10001,10 +10076,10 @@ describe("Guard 2 mutation battery (#7587)", () => {
   test("M7 RED: a post-gate budget of zero — the shape the old inequality shipped — is caught", () => {
     // Term (2) used to read `jobS - stepS >= p95(pre-gate)` and nothing else, so 129 s were left
     // for the sweep, the bridge teardown and the post-apply summary combined (#7657 D3).
-    const noPost = JOB_S - STEP_S - T.maxPreGateS - T.bridgeCapS;
+    const noPost = JOB_S - STEP_S - T.maxPreGateS - T.d13S - T.bridgeCapS;
     expect(noPost).toBeGreaterThanOrEqual(postGateBudgetS(REAL_DEADLINES.length, T));
     // A job sized on the OLD inequality: room for the pre-gate window and nothing else.
-    const tight = STEP_S + T.maxPreGateS + T.bridgeCapS + 10;
+    const tight = STEP_S + T.maxPreGateS + T.d13S + T.bridgeCapS + 10;
     const v = ladderViolations(tight, STEP_S, REAL_DEADLINES, T);
     expect(v.some((x) => x.includes("post-gate"))).toBe(true);
   });

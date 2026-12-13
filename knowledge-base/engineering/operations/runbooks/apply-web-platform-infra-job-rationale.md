@@ -1396,6 +1396,27 @@ key set, env and runner, and the workflow's keys, env names and INFRA_DIR value.
 `tests/scripts/test-jump-holder-gate.sh`; the parity test's BRIDGE_GATE and MAIN_GATE_TAIL deliberately freeze J-a's in-step
 shape, so a change to a J-a call line edits both suites.
 
+### Addendum — 2026-12-13 (#14073)
+
+#13782 D13 (review round Q7) added a pre-ARM term. After its first deploy-status 200, the `Verify tunnel ingress origins`
+step waits 60 s for the connector to pick up the config push, then makes 3 more deploy-status reads 10 s apart, each
+bounded by the probe's `curl --max-time 15`: 60 + 2 × 10 + 3 × 15 = 125 s. The 111 s pre-gate maximum was measured before
+D13 existed, so the 125 s is a separate term of (2), as the bridge cap is:
+
+      (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + D13 pickup wait + bridge step cap + post-gate budget
+          → 3660 − 2820 = 840 ≥ 111 + 125 + 360 + 210 = 806                          ✓ slack 34 s
+
+At the old 59 minutes, (2) read 720 < 806, so the job goes from 59 to 61 minutes. Term (1) and the ARM step's 47 minutes
+do not change. The mutex sum is now preflight 1 + apply 61 + notify-apply-failure 5 = 67 min, so the worst-case apply-lock
+hold, and the wait for an emergency dispatch issued behind a merge apply, goes from 65 to 67 minutes.
+`terraform-target-parity.test.ts` parses the three numbers out of `verify-tunnel-ingress-origin.sh` (`d13PickupWaitS`:
+the `sleep` before the post-pickup loop, the loop's interval and read count, and the one `--max-time` in
+`deploy_status_probe`), so changing any of them moves the ladder. A conditional wait was rejected (it needs a new pre-apply
+read that fails open exactly when it matters). The paragraphs above are left as written.
+
+The `soleur:postmerge` watch bound for this workflow moves with the job: Phase 5.7 step 2, the one statement of that
+bound, now reads "about 72 min from its start (job `timeout-minutes` 61 + notify 5 + margin)".
+
 ## registry-host scoped -replace
 
   Selected by `-f apply_target=registry-host-replace`. zot-registry.tf resources are

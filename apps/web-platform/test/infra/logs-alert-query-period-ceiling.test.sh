@@ -630,8 +630,8 @@ _parsed="$(sed -n 's/^blocks parsed=\([0-9]*\) naive=.*/\1/p' "$WORK/out")"
 # EXACT, not "at least": the measured count of alert blocks in the shipped tree. A removed block (a lexer that
 # stopped seeing one) trips it; a legitimately added or removed alert means editing this number.
 # (23 since PR 13218 removed the #12726 throwaway canary from the config; #12585 added sandbox_network_degraded;
-# 24 since #13782 PR 2 added webhook_tls_probe_silent.)
-EXPECT_BLOCKS=24
+# 24 since #13782 PR 2 added webhook_tls_probe_silent; 25 since #14073 added webhook_tls_peer_absent.)
+EXPECT_BLOCKS=25
 if [[ "$_parsed" =~ ^[0-9]+$ ]] && (( _parsed == EXPECT_BLOCKS )); then pass "anti-vacuity: the lexer parsed exactly $EXPECT_BLOCKS alert blocks (the naive and the line-anchored counts agree)"
 else fail "anti-vacuity: parsed '$_parsed' blocks, the exact count is $EXPECT_BLOCKS"; fi
 cases=$((cases + 1))

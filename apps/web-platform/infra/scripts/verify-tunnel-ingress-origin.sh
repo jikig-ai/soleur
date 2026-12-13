@@ -116,6 +116,23 @@ if [[ ! "$TUNNEL_ACCOUNT_ID" =~ ^[0-9a-f]{32}$ ]]; then
   exit 1
 fi
 
+# APP_DOMAIN_BASE arrives in the env, exported by the calling workflow step from the committed
+# variables.tf derivation (scripts/derive-app-domain-base.sh) — never a runtime-store read: a
+# planted value would redirect the credentialed probe traffic in (b) (security-sentinel P1, #13006).
+# Read here, before (a): the first-match walk below needs the deploy. hostname.
+APP_DOMAIN_BASE="${APP_DOMAIN_BASE:?APP_DOMAIN_BASE unset - export it from scripts/derive-app-domain-base.sh (committed variables.tf is the only sanctioned source)}"
+DEPLOY_HOST="deploy.${APP_DOMAIN_BASE}"
+
+# (#13782 D14) This step also runs after a FAILED Leg 1 apply, so no message may claim the apply succeeded. The workflow
+# passes LEG1_OUTCOME=${{ steps.leg1_apply.outcome }}; a run without it reads "unknown".
+LEG1_OUTCOME="${LEG1_OUTCOME:-unknown}"
+LEG1_OUTCOME="${LEG1_OUTCOME//[^A-Za-z0-9_-]/?}"
+if [[ "$LEG1_OUTCOME" == success ]]; then
+  LEG1_NOTE="Leg 1 apply outcome: success."
+else
+  LEG1_NOTE="Leg 1 apply outcome: ${LEG1_OUTCOME}, so the config may simply not have landed (read the Leg 1 apply step's log first)."
+fi
+
 # --- (a) Config plane: authoritative, vantage-free read-back ------------------------
 # `--disable` FIRST (position is load-bearing: it aborts ~/.curlrc parsing, and a later
 # position is too late), then `--noproxy '*'`. Without them a runner-level ~/.curlrc or an
@@ -171,10 +188,10 @@ for pair in "deploy|https://${WEB1_IP}:9443" "ssh|ssh://${JUMP_IP}:22" "registry
     echo "::error::live tunnel config has NO ingress rule for ${sub}. — the route is missing entirely."
     rc=1
   elif [[ "$got" != "$want" && "$sub" == ssh ]]; then
-    echo "::error::live ssh. ingress service is '${got}', expected '${want}' (the jump holder ${JUMP_HOLDER}'s address, local.jump_holder_private_ip). The apply reported success but the edge is serving a different origin."
+    echo "::error::live ssh. ingress service is '${got}', expected '${want}' (the jump holder ${JUMP_HOLDER}'s address, local.jump_holder_private_ip). ${LEG1_NOTE}"
     rc=1
   elif [[ "$got" != "$want" ]]; then
-    echo "::error::live ${sub}. ingress service is '${got}', expected '${want}'. The apply reported success but the edge is serving a different origin."
+    echo "::error::live ${sub}. ingress service is '${got}', expected '${want}'. ${LEG1_NOTE}"
     rc=1
   else
     echo "ok: live ${sub}. ingress service == ${want}"
@@ -182,60 +199,100 @@ for pair in "deploy|https://${WEB1_IP}:9443" "ssh|ssh://${JUMP_IP}:22" "registry
 done
 [[ "$n_checked" -eq 3 ]] || { echo "::error::internal: checked ${n_checked} routes, expected 3"; rc=1; }
 
+# (#13782 Q4 i) Rules are first-match, and the route check above reads only rules whose hostname starts with "deploy.".
+# A wildcard (*.<base>), a case variant (DEPLOY.<base>), a path-scoped rule or a hostname-less rule ABOVE the deploy. rule
+# would serve deploy. with none of the TLS posture checked below. So the first rule that would match deploy.<base> must be
+# the deploy. rule itself: that exact hostname, no path.
+FM_RC=0
+FM="$(tunnel_config_first_match "$CFG_JSON" "$DEPLOY_HOST")" || FM_RC=$?
+if [[ "$FM_RC" -ne 0 ]]; then
+  echo "::error::could not walk the live ingress rules for ${DEPLOY_HOST} (the helper failed: a hostname that is not a string?). Refusing to treat an unreadable rule order as a pass."
+  rc=1
+elif [[ -z "$FM" ]]; then
+  echo "::error::no live ingress rule would serve ${DEPLOY_HOST}, not even a catch-all."
+  rc=1
+elif jq -e --arg d "$DEPLOY_HOST" '.hostname == $d and (.path // "") == ""' <<<"${FM#* }" >/dev/null 2>&1; then
+  echo "ok: the first live ingress rule that matches ${DEPLOY_HOST} is the deploy. rule itself (rule ${FM%% *})"
+else
+  FM_DESC="$(jq -r '"\(.hostname // "<catch-all>")\(if (.path // "") != "" then " path=\(.path)" else "" end) -> \(.service // "<no service>")"' <<<"${FM#* }" 2>/dev/null)" || FM_DESC="<unreadable rule>"
+  echo "::error::live ingress rule ${FM%% *} (${FM_DESC//[[:cntrl:]]/?}) matches ${DEPLOY_HOST} before the deploy. rule: it serves deploy. requests with none of the TLS posture checked below."
+  rc=1
+fi
+
 # --- (a2) The deploy. hop's TLS posture (#13782 PR 2, Guard 1, CTO D1/D2) -----------------------------------------
-# Every deploy. rule's originRequest, read through the one parser (tunnel_config_route_origin_request joins one value per
-# rule, "<absent>" for a key the CF API omits). The connector must verify web-1's IP-SAN-only certificate against the
-# pinned trust anchor: caPool exact, noTLSVerify absent or false, and NO TLS-name override (originServerName /
-# httpHostHeader absent or empty: a name of deploy.<base> fails verification against that cert). Timeouts are
-# availability, pinned in tunnel.tf by tunnel-origin-request-types.test.sh, not here. n_tls_checked is the floor: a
-# block that runs zero checks reds instead of passing vacuously.
+# Read through the one parser: tunnel_config_route_origin_request prints one line per deploy. rule, the value as JSON or
+# `absent` (the CF API omits unset keys; null reads as absent); tunnel_config_origin_request prints the config-level
+# default every rule without its own key inherits. Each line must equal one of the allowed JSON literals as a whole
+# string, so a comma inside a value stays one value and a string "false" is not the boolean false. The connector must
+# verify web-1's IP-SAN-only certificate against the pinned trust anchor: caPool exact on the rule, no verification
+# switch-off and NO TLS-name override (a name of deploy.<base> fails verification against that cert), no bastion mode or
+# proxy type, at either level. Timeouts are availability, pinned in tunnel.tf by tunnel-origin-request-types.test.sh,
+# not here. A rule-scope check that sees no deploy. rule, or a line count other than the rule count, is red.
 DEPLOY_CA_POOL="/etc/soleur/webhook-tls-ca.pem"
-TLS_SPECS=("caPool|exact|${DEPLOY_CA_POOL}" "noTLSVerify|absent-or-false|" "originServerName|absent-or-empty|" "httpHostHeader|absent-or-empty|")
-n_tls_checked=0
-for spec in "${TLS_SPECS[@]}"; do
-  key="${spec%%|*}"; rest="${spec#*|}"; mode="${rest%%|*}"; want="${rest#*|}"
-  vals=""
-  if ! vals=$(tunnel_config_route_origin_request "$CFG_JSON" deploy "$key"); then
-    echo "::error::could not read live deploy. originRequest ${key} (the helper failed: an originRequest that is not an object?). Refusing to treat an unreadable TLS posture as a pass."
-    rc=1
-    continue
-  fi
-  n_tls_checked=$((n_tls_checked + 1))
-  # One element per rule. The trailing newline makes "a," two elements and "" one, so an empty value is still judged.
-  mapfile -t vals_arr < <(printf '%s\n' "$vals" | tr ',' '\n')
-  bad=0
-  for v in "${vals_arr[@]}"; do
-    case "$mode" in
-      exact) [[ "$v" == "$want" ]] || bad=1 ;;
-      absent-or-false) [[ "$v" == "<absent>" || "$v" == "false" ]] || bad=1 ;;
-      absent-or-empty) [[ "$v" == "<absent>" || -z "$v" ]] || bad=1 ;;
-    esac
-  done
-  if [[ "$bad" -eq 0 ]]; then
-    case "$mode" in
-      exact) echo "ok: live deploy. originRequest ${key} == ${want} on every deploy. rule" ;;
-      absent-or-false) echo "ok: live deploy. originRequest ${key} is absent or false on every deploy. rule" ;;
-      absent-or-empty) echo "ok: live deploy. originRequest ${key} is absent or empty on every deploy. rule" ;;
-    esac
+N_DEPLOY_RULES="$(tunnel_config_route_count "$CFG_JSON" deploy 2>/dev/null)" || N_DEPLOY_RULES=0
+[[ "$N_DEPLOY_RULES" =~ ^[0-9]+$ ]] || N_DEPLOY_RULES=0
+tls_check() { # <scope: deploy|config> <key> <allowed JSON literal>...
+  local scope="$1" key="$2" out="" why where v i=0 want_n allowed
+  shift 2
+  allowed="$(printf ' or %s' "$@")"; allowed="${allowed# or }"
+  case "$key" in
+    caPool) why="the connector would not verify web-1's stunnel certificate against the pinned trust anchor" ;;
+    noTLSVerify) why="verification off makes the 10.0.1.0/24 hop interceptable while the ledger says cert_verification on" ;;
+    originServerName|httpHostHeader) why="web-1's certificate is IP-SAN-only, so a TLS-name override fails verification (502)" ;;
+    *) why="the connector would not be a verifying TLS client of web-1's terminator" ;;
+  esac
+  if [[ "$scope" == config ]]; then
+    where="config-level originRequest"; want_n=1
+    out="$(tunnel_config_origin_request "$CFG_JSON" "$key")" || { echo "::error::could not read live ${where} ${key} (the helper failed: an originRequest that is not an object?). Refusing to treat an unreadable TLS posture as a pass."; rc=1; return 0; }
   else
-    case "$mode" in
-      exact) echo "::error::live deploy. originRequest ${key} is '${vals//[[:cntrl:]]/?}', expected '${want}' on every deploy. rule: the connector would not verify web-1's stunnel certificate against the pinned trust anchor." ;;
-      absent-or-false) echo "::error::live deploy. originRequest ${key} is '${vals//[[:cntrl:]]/?}', expected absent or false on every deploy. rule: verification off makes the 10.0.1.0/24 hop interceptable while the ledger says cert_verification on." ;;
-      absent-or-empty) echo "::error::live deploy. originRequest ${key} is '${vals//[[:cntrl:]]/?}', expected absent or empty on every deploy. rule: web-1's certificate is IP-SAN-only, so a TLS-name override fails verification (502)." ;;
-    esac
-    rc=1
+    where="deploy. originRequest"; want_n="$N_DEPLOY_RULES"
+    out="$(tunnel_config_route_origin_request "$CFG_JSON" deploy "$key")" || { echo "::error::could not read live ${where} ${key} (the helper failed: an originRequest that is not an object?). Refusing to treat an unreadable TLS posture as a pass."; rc=1; return 0; }
   fi
-done
-[[ "$n_tls_checked" -eq 4 ]] || { echo "::error::internal: ran ${n_tls_checked} deploy. TLS checks, expected 4"; rc=1; }
+  local -a lines=()
+  mapfile -t lines < <(printf '%s' "$out")
+  if [[ "$want_n" -lt 1 ]]; then
+    echo "::error::live ${where} ${key}: there is no deploy. rule to check, so the TLS posture is unverified."
+    rc=1; return 0
+  fi
+  if [[ "${#lines[@]}" -ne "$want_n" ]]; then
+    echo "::error::live ${where} ${key}: the read returned ${#lines[@]} value(s) for ${want_n} rule(s). Refusing to judge a partial read."
+    rc=1; return 0
+  fi
+  local bad=0 a ok
+  for v in "${lines[@]}"; do
+    i=$((i + 1)); ok=0
+    for a in "$@"; do [[ "$v" == "$a" ]] && ok=1; done
+    [[ "$ok" -eq 1 ]] && continue
+    bad=1
+    if [[ "$scope" == config ]]; then
+      echo "::error::live ${where} ${key} is '${v//[[:cntrl:]]/?}', expected ${allowed}: every rule without its own ${key} inherits it, and ${why}."
+    else
+      echo "::error::live ${where} ${key} is '${v//[[:cntrl:]]/?}' on deploy. rule ${i} of ${want_n}, expected ${allowed}: ${why}."
+    fi
+  done
+  if [[ "$bad" -ne 0 ]]; then rc=1
+  elif [[ "$scope" == config ]]; then echo "ok: live ${where} ${key} is ${allowed}"
+  else echo "ok: live ${where} ${key} is ${allowed} on every deploy. rule (${want_n})"
+  fi
+}
+tls_check deploy caPool "\"${DEPLOY_CA_POOL}\""
+tls_check deploy noTLSVerify absent false
+tls_check deploy originServerName absent '""'
+tls_check deploy httpHostHeader absent '""'
+tls_check deploy bastionMode absent false
+tls_check deploy proxyType absent '""'
+tls_check config noTLSVerify absent false
+tls_check config bastionMode absent false
+tls_check config caPool absent '""'
+tls_check config originServerName absent '""'
+tls_check config httpHostHeader absent '""'
+tls_check config proxyType absent '""'
 [[ "$rc" -eq 0 ]] || exit 1
 
 # --- (b) Data plane: the pinned origin actually serves -------------------------------
 # A clean config read-back does NOT prove the origin answers — this is the check that
 # catches a correct-looking pin at a dead address.
-# APP_DOMAIN_BASE arrives in the env, exported by the calling workflow step from the committed
-# variables.tf derivation (scripts/derive-app-domain-base.sh) — never a runtime-store read: a
-# planted value would redirect the credentialed probe traffic below (security-sentinel P1, #13006).
-APP_DOMAIN_BASE="${APP_DOMAIN_BASE:?APP_DOMAIN_BASE unset - export it from scripts/derive-app-domain-base.sh (committed variables.tf is the only sanctioned source)}"
+# APP_DOMAIN_BASE was read above section (a).
 # The trio comes from the caller's env (the Tier-B loader step, #9294), never from prd_terraform.
 WEBHOOK_SECRET="${WEBHOOK_DEPLOY_SECRET?Tier-B loader exported no WEBHOOK_DEPLOY_SECRET - see the Load infra credentials step source= line}"
 CF_ACCESS_ID="${CF_ACCESS_CLIENT_ID?Tier-B loader exported no CF_ACCESS_CLIENT_ID - see the Load infra credentials step source= line}"
@@ -324,7 +381,7 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   DOPPLER_RUN_PRD_TF='dop''pler run -p soleur -c prd_terraform --'
   case "$VERIFY_CAUSE" in
     no-connector)
-      echo "::error::Tunnel verify (no-connector): tunnel ${TUNNEL_ID} has 0 connections, so nothing serves deploy./ssh./registry. The Terraform apply itself landed. Remedy: re-bake the connector host: gh workflow run apply-web-platform-infra.yml -f apply_target=web-host-replace -f web_host_key=web-2 -f confirm=REPLACE-web-2"
+      echo "::error::Tunnel verify (no-connector): tunnel ${TUNNEL_ID} has 0 connections, so nothing serves deploy./ssh./registry. ${LEG1_NOTE} Remedy: re-bake the connector host: gh workflow run apply-web-platform-infra.yml -f apply_target=web-host-replace -f web_host_key=web-2 -f confirm=REPLACE-web-2"
       if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
         cat >> "$GITHUB_STEP_SUMMARY" <<SUMMARY
 **Tunnel verify: no connector.** Tunnel \`${TUNNEL_ID}\` has 0 connections, so deploy./ssh./registry. have nothing behind them. This is EXPECTED on the first apply after the tunnel moved account, before the connector host is re-born with its token (\`web-host-replace web-2\`). Any other apply that reports it means the connector is down, which is a real outage.
@@ -346,9 +403,9 @@ SUMMARY
 CF's edge-generated 502 does not name the origin it failed to reach, so check, in order:
   1. web-1's private NIC is up and holds ${WEB1_IP} (a fresh boot can serve ingress before the NIC converges — ADR-114:210-213; #6557 documents attaches that land while the guest never configures the address).
   2. The terminator is healthy: the latest SOLEUR_WEBHOOK_TLS_HEALTH row in Better Stack (tls13_ok=1, listener=1), and no SOLEUR_WEBHOOK_TLS_REFUSED row.
-  3. The connector can verify it: /etc/soleur/webhook-tls-ca.pem exists on the connector host and matches the certificate web-1 serves (a missing or wrong anchor 502s every deploy. request after pickup).
+  3. The connector can verify it. A WRONG anchor (/etc/soleur/webhook-tls-ca.pem on the connector host, not matching the certificate web-1 serves) 502s every deploy. request after pickup. A MISSING anchor does not 502: the connector rejects the push and keeps its old http :9000 rule, so deploy. still answers 200, visible only in the post-merge peer_sessions readback or the webhook_tls_peer_absent alert. Per connector: web-2, WEBHOOK_TLS_WEB2_VERIFY_OK legA=403 in the apply log that last replaced terraform_data.webhook_tls_ca_web2; the bastion, Sentry stage tunnel_connector_probe (scripts/sentry-issue.sh --host-events soleur-bastion --stage tunnel_connector_probe), detail why=...; a fresh web host, the fresh_boot_not_ready_webhook_tls_ca fatal stage event.
   4. webhook.service is running and bound to 0.0.0.0:9000 behind the terminator.
-Recovery: revert the ingress pin and merge. tunnel.tf applies via the Cloudflare API, NOT through the deploy. tunnel, so the revert lands even with deploy. and ssh. both dead.
+Recovery: the ADR-346 "PR 2 Cutover" partial-revert rollback, from the ready branch revert-13782-cutover-partial rebased on main. It reverts tunnel.tf together with this script's https/caPool assertions (and the scripts/lib/tunnel-config-read.sh and fixture hunks): reverting tunnel.tf alone leaves this script asserting https://<web-1>:9443 and reds every later apply. tunnel.tf applies via the Cloudflare API, NOT through the deploy. tunnel, so the revert lands even with deploy. and ssh. both dead.
 EOF
       ;;
   esac
@@ -356,4 +413,4 @@ EOF
   exit 1
 fi
 
-echo "ok: deploy.${APP_DOMAIN_BASE} is serving from the pinned origin (host_id=$(jq -r '.host_id // "unknown"' "$DEPLOY_STATUS_TMP" 2>/dev/null || echo unknown))"
+echo "ok: deploy.${APP_DOMAIN_BASE} answered HTTP 200 on 3 consecutive post-pickup checks (liveness only: the TLS path to web-1:9443 is proven by the peer_sessions readback, not here; host_id=$(jq -r '.host_id // "unknown"' "$DEPLOY_STATUS_TMP" 2>/dev/null || echo unknown))"

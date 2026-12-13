@@ -877,8 +877,9 @@ test -f /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf
 # Fetched from soleur/prd (public base64 cert only, never private key) before cloudflared starts.
 # FAIL-CLOSED on every branch since the #13782 cutover (D3): an absent secret, a failed fetch or a
 # malformed PEM exits 1 (the EXIT trap sends the fatal stage event), because the tunnel's deploy.
-# rule verifies against this file and a connector without it cannot serve deploy. The stage ends
-# with a positive post-condition on the installed file.
+# rule verifies against this file and a connector without it cannot serve deploy. The fail-closed
+# property: under `set -e` every failure path in this stage reaches `exit 1`, and the cert is
+# checked once (the `-checkend 86400` on the temp file) before it is normalised and installed.
 STAGE=webhook_tls_ca; FAILED_FILE=webhook-tls-ca.pem
 [ ! -L /etc/soleur ]
 install -d -o root -g root -m 0755 /etc/soleur
@@ -926,8 +927,6 @@ if [ -n "$WTLS_B64" ]; then
 else
   exit 1
 fi
-[ -s /etc/soleur/webhook-tls-ca.pem ]
-openssl x509 -in /etc/soleur/webhook-tls-ca.pem -noout -checkend 86400 >/dev/null
 
 # Bounded private-NIC wait (#6441, ADR-114 I1) — baked (0 user_data; the call site is the
 # only inline cost). DELIBERATELY fail-OPEN, unlike its fail-CLOSED neighbour

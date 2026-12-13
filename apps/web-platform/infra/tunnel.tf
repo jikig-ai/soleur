@@ -81,19 +81,12 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" {
     # and sshd binds :22 in its own config, so deriving them costs more than it buys. A
     # decision, not an oversight. The IP is NEVER hardcoded — var.web_hosts is the canonical source.
     #
-    # (#13782 PR 2, CTO D1) deploy. crosses 10.0.1.0/24 as TLS 1.3 to web-1's stunnel4 terminator
-    # (<web-1 private_ip>:9443 -> 127.0.0.1:9000), never plain HTTP: /hooks/infra-config carries
-    # Doppler prd tokens. The connector verifies the terminator's certificate against the pinned
-    # trust anchor at ca_pool, a path ON THE CONNECTOR HOST (web-2 via terraform_data.webhook_tls_ca_web2,
-    # a fresh web host via soleur-host-bootstrap.sh STAGE=webhook_tls_ca, the bastion via its
-    # connector render). A connector missing that file rejects the WHOLE config push and keeps its
-    # previous one (cloudflared LoadOriginCA), so every connector host must hold it first.
-    # NO http_host_header / origin_server_name: the certificate is IP-SAN-only, and Go verifies the
-    # dial host (the IP literal) with no SNI; a TLS name of deploy.<base> fails verification (a
-    # 502). Durations are v4 Go duration STRINGS (#6357/#6511): "1m30s" is the provider's own
-    # spelling of the 90s default (no perpetual diff) and stays below stunnel TIMEOUTidle = 180.
-    # verify-tunnel-ingress-origin.sh reads the live caPool / noTLSVerify / Host-SNI keys back after
-    # every apply (Guard 1); tunnel-origin-request-types.test.sh pins this block.
+    # (#13782, CTO D1) deploy. goes as TLS 1.3 to web-1's stunnel <web-1 private_ip>:9443 -> 127.0.0.1:9000.
+    # ca_pool is a path on each connector host; cloudflared adds that certificate to its trust pool
+    # (not an exclusive pin), and a connector missing the file rejects the whole config push.
+    # No Host/SNI override: the certificate is IP-SAN-only. "1m30s" is the provider's 90s default spelling.
+    # Guard 1 (verify-tunnel-ingress-origin.sh) reads it back live; tunnel-origin-request-types.test.sh pins it.
+    # Rationale: ADR-346 "PR 2 Cutover".
     ingress_rule {
       hostname = "deploy.${var.app_domain_base}"
       service  = local.tunnel_origin_deploy

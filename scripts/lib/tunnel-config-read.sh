@@ -19,12 +19,23 @@
 #   tunnel_config_route_services <cfg-json> <route>
 #     Prints the services of EVERY ingress rule whose hostname starts with "<route>.", joined by ",": a second rule after
 #     a compliant first makes the answer differ from the single expected service.
+#   tunnel_config_route_count <cfg-json> <route>
+#     Prints how many ingress rules have a hostname starting with "<route>." (the selection the two route readers use).
 #   tunnel_config_route_origin_request <cfg-json> <route> <key>
-#     (#13782 PR 2, D2) Prints .originRequest[<key>] of EVERY ingress rule whose hostname starts with "<route>.", one
-#     value per rule, joined by ",". A key the rule does not carry prints the literal "<absent>" (the CF API omits unset
-#     keys), so an absent key and an explicit false stay distinguishable: `has($k)`, never `// "<absent>"`, which would
-#     turn an explicit false into the fallback. A non-object originRequest is a jq error and a non-zero exit, which the
-#     caller must treat as a failed read, never as a pass.
+#     (#13782 PR 2, D2) Prints .originRequest[<key>] of EVERY ingress rule whose hostname starts with "<route>.", ONE LINE
+#     PER RULE, never joined: the value as JSON (`tojson`), or the literal `absent` when the rule does not carry the key or
+#     carries it as null (the CF API omits unset keys). JSON keeps a comma inside one value one value, a string "false"
+#     distinct from a boolean false, and a newline inside a value on its own line. `has($k)`, never `// "absent"`, which
+#     would turn an explicit false into the fallback. Read it with `mapfile`. A non-object originRequest is a jq error and
+#     a non-zero exit, which the caller must treat as a failed read, never as a pass.
+#   tunnel_config_origin_request <cfg-json> <key>
+#     The same one-line verdict for the CONFIG-LEVEL .result.config.originRequest, the defaults every rule without its own
+#     key inherits. A missing config-level originRequest reads as `absent` for every key.
+#   tunnel_config_first_match <cfg-json> <hostname>
+#     Prints "<index> <rule-json>" of the FIRST ingress rule that would serve <hostname> (rules are first-match), nothing
+#     when none would. A rule matches when its hostname is missing or empty, equals <hostname> case-insensitively, or is a
+#     "*" wildcard whose remainder ends <hostname>. A path does not narrow the match: a path-scoped rule serves some of the
+#     host's requests, so it counts.
 #
 # Transport (#7797, #9597): the bearer rides curl's STDIN config (`--config -`), never its argument list; `--disable` first
 # (it aborts ~/.curlrc parsing) and `--noproxy '*'` keep a runner-level curlrc or proxy variable from redirecting the
@@ -71,9 +82,27 @@ tunnel_config_route_services() {
            | .service] | join(",")' <"${1:?cfg-json}"
 }
 
+tunnel_config_route_count() {
+  jq -r --arg h "${2:?route}." '[.result.config.ingress[]? | select((.hostname // "") | startswith($h))] | length' <"${1:?cfg-json}"
+}
+
 tunnel_config_route_origin_request() {
-  jq -r --arg h "${2:?route}." --arg k "${3:?key}" '[.result.config.ingress[]?
+  jq -r --arg h "${2:?route}." --arg k "${3:?key}" '.result.config.ingress[]?
            | select((.hostname // "") | startswith($h))
            | (.originRequest // {}) as $o
-           | if ($o|has($k)) then ($o[$k]|tostring) else "<absent>" end] | join(",")' <"${1:?cfg-json}"
+           | if ($o|has($k)) and $o[$k] != null then ($o[$k]|tojson) else "absent" end' <"${1:?cfg-json}"
+}
+
+tunnel_config_origin_request() {
+  jq -r --arg k "${2:?key}" '(.result.config.originRequest // {}) as $o
+           | if ($o|has($k)) and $o[$k] != null then ($o[$k]|tojson) else "absent" end' <"${1:?cfg-json}"
+}
+
+tunnel_config_first_match() {
+  jq -r --arg d "${2:?hostname}" '($d | ascii_downcase) as $d
+           | [.result.config.ingress // [] | to_entries[]
+              | select((.value.hostname // "") as $n
+                       | $n == "" or ($n | ascii_downcase) == $d
+                         or (($n | startswith("*")) and ($d | endswith($n[1:] | ascii_downcase))))]
+           | first // empty | "\(.key) \(.value | tojson)"' <"${1:?cfg-json}"
 }

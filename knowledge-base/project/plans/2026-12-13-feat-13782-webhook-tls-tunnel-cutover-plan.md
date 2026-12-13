@@ -120,7 +120,7 @@ This discharges ADR-346's PR 2 constraint (a) "verify Cloudflare provider schema
 | Mechanism | Property | Covered by |
 |---|---|---|
 | New `webhook-tls-alert.test.sh` plus its 5 test-registry edits and `infra-validation.yml` wiring (from the archived plan) | P4 test coverage | Extending the already-registered `apps/web-platform/infra/webhook-tls.test.sh` covers it with zero registry churn (D5 ruling). |
-| `test -s /etc/soleur/webhook-tls-ca.pem` in `STAGE=assert` (from the archived plan) | P3 | Nothing: it is misplaced. `STAGE=assert` (`soleur-host-bootstrap.sh:236`) runs **before** `STAGE=webhook_tls_ca` (`:878`), so it would fail every boot. Replaced by a positive post-condition at the end of the CA stage. |
+| `test -s /etc/soleur/webhook-tls-ca.pem` in `STAGE=assert` (from the archived plan) | P3 | Nothing: it is misplaced. `STAGE=assert` (`soleur-host-bootstrap.sh:236`) runs **before** `STAGE=webhook_tls_ca` (`:878`), so it would fail every boot. Replaced by the CA stage itself: every failure path reaches `exit 1`, and the cert is checked once (`-checkend 86400`) before `install` (D3, as amended by review Q2). |
 | A `depends_on` from `cloudflare_zero_trust_tunnel_cloudflared_config.web` to `terraform_data.webhook_tls_ca_web2` | P3 ordering | Leg 2 already converged (run 49059146124). Under `-target`, the edge would drag an SSH provisioner into Leg 1 (D7). |
 | Firewall changes for `:9443` | P1 defence in depth | PR 1 already ships `DENIED_PORTS = (9000, 9443)` in `firewall-9000-deny.test.sh:64`. |
 | A new heartbeat monitor | P4 | The ADR-218 log-silence alert covers it. A heartbeat would cost an arm-budget slot (archived plan Cut List). |
@@ -216,7 +216,7 @@ This discharges ADR-346's PR 2 constraint (a) "verify Cloudflare provider schema
 |---|---|---|
 | Edit `apps/web-platform/infra/verify-tunnel-ingress-origin.sh` | The file is `apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh`. There is no `verify-tunnel-ingress-origin.test.sh`. The direct test is `apps/web-platform/infra/verify-tunnel-ingress-origin-infradir.test.sh`. | Use the real paths. The shared parser `scripts/lib/tunnel-config-read.sh` gains the new helper (D2). |
 | `origin_request` = `ca_pool`, `no_tls_verify = false`, `http_host_header = "deploy.soleur.ai"`, `keep_alive_timeout = "90s"` | The CTO's Go check shows that turning the TLS name into `deploy.soleur.ai` breaks verification against this IP-SAN-only cert. `keep_alive_timeout`'s provider default is spelled `1m30s`. | **Deliberate divergence (D1, CTO-ruled):** `ca_pool`, `no_tls_verify = false`, `connect_timeout = "5s"`, `keep_alive_timeout = "1m30s"`. No `http_host_header` / `origin_server_name`. The verify script asserts both stay absent. |
-| Tighten `STAGE=webhook_tls_ca` and add `test -s` in `STAGE=assert` (archived plan) | `STAGE=assert` (`:236`) runs before `STAGE=webhook_tls_ca` (`:878`). | Post-condition at the end of the CA stage instead (D3). |
+| Tighten `STAGE=webhook_tls_ca` and add `test -s` in `STAGE=assert` (archived plan) | `STAGE=assert` (`:236`) runs before `STAGE=webhook_tls_ca` (`:878`). | Fail-closed CA stage instead (D3; its post-condition was later deleted, review Q2). |
 | Sibling ledger row `"web-2 cloudflared connector -> Cloudflare edge"` with `classical-exception` (one reading of ADR-346 (e)) | That row's TLS is the PQ-strict edge tunnel, `hybrid-mlkem`, measured live. | Only its `does_not_defend` changes. `classical-exception` + `pqc_exception` (#13778) go on the primary row (D6). |
 | Record the green Leg 2 as a `gh:run` ID | `gh:run` is not a ledger schema token (`scripts/lib/encryption_posture/constants.py`). | Cite run 49059146124 in the primary row's free-text `pqc_evidence`, in ADR-346 and in the PR body (D6/D7). |
 | "PR 2 needs no `.c4` count change" (archived plan) | Confirmed. `c4-count-parity.test.sh` is 13/13 at HEAD, and PR 2 adds no provisioner, monitor or workflow. Only edge and container prose changes. | C4 prose edit, regenerate, re-run parity. |
@@ -261,7 +261,7 @@ One atomic PR, applied by the existing per-merge `apply-web-platform-infra.yml`.
    - Alert: `higher_than 0`, `query_period = 900`, `on_missing_data = "treat_as_zero"`.
    - Plus 2 Leg-1 `-target` lines (D5).
 5. **TLS-path discriminator (D9/D12), shipped FIRST as precursor PR 2a (D11):** the web-1 health line gains `peer_sessions=<ip>:<n>,...` (completed TLS sessions per non-self peer) and `self_sessions=<n>` (parser self-check). `terraform_data.webhook_tls_install` gains `reinstall_generation = "1"` (D16). PR 2a merges, applies and reads back green (`self_sessions>0`, baseline `peer_sessions` empty) before PR 2b, the cutover, merges. The post-cutover readback requires every connector-holder IP to appear with n > 0. This closes the false green where a connector keeps the old `:9000` rule while every API-side check passes. See `## Delivery Sequencing`.
-6. **Fail-closed fresh boot:** `STAGE=webhook_tls_ca` drops the absent-secret latch, so every failure exits 1 and the EXIT trap sends the fatal Sentry event. It also gains a positive post-condition: the file is non-empty and passes `checkend` (D3).
+6. **Fail-closed fresh boot:** `STAGE=webhook_tls_ca` drops the absent-secret latch, so every failure exits 1 and the EXIT trap sends the fatal Sentry event. The cert is checked once (`-checkend 86400`) before `install` (D3). Review Q2 deleted a planned post-condition after `install`: under `set -e` it could never fail.
 7. **Records:**
    - C4 `model.c4` prose plus a regenerated `model.likec4.json`.
    - ADR-346 → `status: accepted`.
@@ -379,10 +379,10 @@ flowchart LR
     - `BASTION_GZIP_BUDGET = 31_800` is asserted only on the connector-OFF render, which this PR leaves byte-identical. The connector-ON render, where the CA lives, is bounded by `HETZNER_CAP` (32,768) here and by the `bastion.test.sh` BUDGET row and the `bastion.tf` size precondition. Those are the binding limits to re-measure.
 19. `apps/web-platform/infra/soleur-host-bootstrap.sh` (the block from `STAGE=webhook_tls_ca; FAILED_FILE=webhook-tls-ca.pem` up to the next `STAGE=`):
     - Delete `WTLS_ABSENT`, the 404 `case` arm and the `elif … _sentry_emit … fail-open` branch, so a failed fetch falls to `exit 1`.
-    - Append the post-condition `[ -s /etc/soleur/webhook-tls-ca.pem ]` and `openssl x509 -in /etc/soleur/webhook-tls-ca.pem -noout -checkend 86400 >/dev/null`.
+    - No post-condition after `install` (review Q2: it could never fail under `set -e`). The single `-checkend 86400` before `install` stays.
     - Update the stage's header comment, the one that says PR 2 flips absent to fail-closed.
 20. `apps/web-platform/infra/webhook-tls.test.sh`:
-    - T3n is rewritten. It asserts no `WTLS_ABSENT`, no `fail-open` text, no `Could not find requested secret` arm, `else exit 1` retained, and the post-condition lines appearing after `install -D -m 0644`.
+    - T3n is rewritten. It asserts no `WTLS_ABSENT`, no `fail-open` text, no `Could not find requested secret` arm, `else exit 1` retained, no `elif`, and the `-checkend 86400` before `install -D -m 0644` (review Q2 removed the post-condition rows).
     - New T-rows for the `webhook_tls_probe_silent` exploration and alert (Guard 2 matrix).
     - New T-rows for the bastion CA entry (`encoding: b64` inside the connector block).
     - (PR 2a) New T-rows for the `peer_sessions` / `self_sessions` health fields (Guard 5, D12).
@@ -524,7 +524,7 @@ None. Every test addition extends an already-registered suite (D5 Cut).
   - Names the follow-up issue.
   - States `disclosed_as: not-publicly-claimed`. No feature-tweet and no Release Digest highlight (CPO-2).
 - **Do NOT** put `[skip-web-platform-apply]` in the merge commit. The cutover must apply on merge.
-- **Post-merge verification is automatic** in the merge's `apply-web-platform-infra.yml` run. Leg 1 is followed by `Verify tunnel ingress origins are live and origin-relative`. The plan's post-merge check reads that step's `ok: live deploy.` / `ok: deploy.<base> is serving from the pinned origin` lines, plus a Better Stack readback showing the alert evaluating green (no incident). `soleur:postmerge` reads them.
+- **Post-merge verification is automatic** in the merge's `apply-web-platform-infra.yml` run. Leg 1 is followed by `Verify tunnel ingress origins are live and origin-relative`. The plan's post-merge check reads that step's `ok: live deploy.` / `ok: deploy.<base> answered HTTP 200 on 3 consecutive post-pickup checks (liveness only: ...)` lines, plus a Better Stack readback showing the alert evaluating green (no incident). `soleur:postmerge` reads them.
 
 ## Infrastructure (IaC)
 
@@ -783,7 +783,7 @@ Otherwise the apply fails.
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Re-introduce an `elif … ; then _sentry_emit …` branch with no `exit 1` | RED |
-| 2 | Delete the post-condition `[ -s /etc/soleur/webhook-tls-ca.pem ]`, or move it before the `install -D` | RED (a REORDER row: the property is about order) |
+| 2 | Removed in review (Q2): the post-condition it guarded was deleted | — |
 | 3 | Replace `else exit 1` with `else :` | RED |
 | 4 | Guard's own dispatch: the stage block is not found (STAGE renamed) | RED |
 | 5 | Second member: a second `case` arm added after the first that swallows an error class (`*) WTLS_B64="" ;;` then fall-through to success) | RED |
@@ -872,6 +872,7 @@ Otherwise the apply fails.
    - The old origin `:9000` stays bound throughout. That is deliberate: the T5 follow-up retires it later.
    - At every instant, whichever config the connector holds, its origin is serving.
    - If the push is rejected (e.g. a CA load failure), the connector keeps the old, still-serving config. That is a false-green risk, not an outage, and D12/D13/AC10 cover it.
+   - The verify step's waits add up to 125 s, so the apply job's `timeout-minutes` goes from 59 to 61 (review Q7).
 4. **Rollback:** the partial revert re-points at `:9000`, which never stopped serving. It applies through the Cloudflare API, independent of `deploy.` reachability.
 
 **Per-stage verification and rollback:**
@@ -930,6 +931,7 @@ Five open code-review issues match planned files:
 ## User-Brand Impact
 
 - **If this lands broken, the user experiences:** a stalled product. `deploy.soleur.ai` returns 502, so web-platform releases, security hotfixes and `/hooks/infra-config` remediation on web-1 are blocked until the revert applies. A user-facing bug on app.soleur.ai stays unpatched for that window.
+- **Inngest recovery is blind while `deploy.` is down:** the Inngest watchdog (`scheduled-inngest-health.yml`, its `deploy.soleur.ai/hooks/inngest-liveness` call), its automatic dispatch of `restart-inngest-server.yml`, that restart workflow itself (its `/hooks/deploy`, `/hooks/deploy-status` and `/hooks/inngest-liveness` calls), and the reminder re-arm hook (`scripts/cutover-inngest.sh`, `BASE="https://deploy.soleur.ai/hooks"`, `inngest-rearm-reminders`) all go through `deploy.soleur.ai`. A real Inngest outage during a `deploy.` outage is classed `probe_unavailable` ("liveness probe path unavailable") and is not restarted. Recovery is the same partial revert.
 - **If this leaks, the user's data is exposed via:**
   - **Status quo, which this PR closes:** a passive observer on `10.0.1.0/24` reads base64 Doppler `prd` tokens (Supabase service-role, workspace credentials) from plain-HTTP `/hooks/infra-config`.
   - **Regression vector:** a mis-set `no_tls_verify = true` or dropped `ca_pool` would silently restore MITM-ability on that hop while the ledger claims `cert_verification: "on"`. The live read-back (Guard 1) exists so that this cannot happen silently.
@@ -1025,7 +1027,7 @@ Five open code-review issues match planned files:
   - The Phase 0.2 readback confirming `host_name` is quoted in the PR body.
 - [x] **AC5 (fail-closed boot):**
   - `STAGE=webhook_tls_ca` contains no `WTLS_ABSENT`, no fail-open emit and no 404 arm.
-  - It ends with `[ -s /etc/soleur/webhook-tls-ca.pem ]` and `openssl x509 … -checkend 86400` after the `install -D`.
+  - Every failure path in the stage reaches `exit 1`. The cert is checked once, with `-checkend 86400`, before the `install -D` (no post-condition after it; review Q2).
   - `webhook-tls.test.sh` T3n (Guard 3) and `soleur-host-bootstrap-observability.test.sh` pass.
 - [ ] **AC5b (PR 2a precondition, D11/D12):**
   - PR 2a is merged and its apply is green.
@@ -1063,11 +1065,12 @@ Five open code-review issues match planned files:
 - [ ] **AC5d (no carried-over restart):** PR 2b's `terraform plan` (CI plan output) shows no action on `terraform_data.webhook_tls_install`. If it does (a taint from a failed PR 2a provisioner, or a trigger change since), re-run PR 2a's apply until green before merging PR 2b.
 - [ ] **AC6b (post-cutover reinstall procedure):** the runbook's `reinstall_generation` section gains the step-by-step post-cutover procedure, meeting the four constraints PR 2a recorded there, plus a sixth that treats a red run with neither marker and `tls13_ok=0` health rows like `NOT_READY` (revert per the Rollback recipe, never a blind re-bump), plus a fifth: the bump's own merge starts a release that nothing serializes with Leg 2, so the procedure either serializes that release's deploy behind Leg 2 or accepts the race explicitly with constraint 4 as the recovery. AC10's span, traffic and holder rules move into the runbook's `peer_sessions` section with it (PR 2a deliberately left them out). Before re-running a failed deploy, it reads the live state with the no-SSH GET in `postmerge/references/deploy-status-debugging.md`.
 - [ ] **AC6c (ADR-346 amendment):** ADR-346 records D12 (on-host session counting from the local journal, and why it differs from inngest-tls's ship-and-filter approach) and D16 (the `reinstall_generation` lever, retired at web-1 de-pet #6964), alongside its flip to accepted. It also records the PR 2a (#14086) / PR 2b (#14073) split, and that the readback depends on stunnel's per-connection NOTICE lines staying in the local journal (Decision item 4's "dropped at source" covers shipping only; a later `debug = warning` would zero both counts).
+- [ ] **AC11 (TLS-path alert, review Q1):** the `webhook_tls_peer_absent` exploration and alert pair exists and is in the Leg 1 `-target` list. Its tests include must-FAIL rows for a missing holder IP and an IP prefix collision.
 - [ ] **AC10a (release witness):** `gh run list --workflow web-platform-release.yml --commit <merge-sha> --json conclusion,databaseId` shows `success`. A failure after Leg 1 is triaged as Guard 1's 502 row: run the verify step log read below, then the revert.
 - [ ] **AC10:**
-  - The verify step prints `ok: live deploy. ingress service == https://<web-1 private_ip>:9443`, the `caPool` / `noTLSVerify` / `originServerName` / `httpHostHeader` `ok:` lines, and `ok: deploy.<base> is serving from the pinned origin`.
+  - The verify step prints `ok: live deploy. ingress service == https://<web-1 private_ip>:9443`, the `caPool` / `noTLSVerify` / `originServerName` / `httpHostHeader` `ok:` lines, and `ok: deploy.<base> answered HTTP 200 on 3 consecutive post-pickup checks (liveness only: ...)`.
   - Re-run the Phase 0.2 (b) read-only SQL replay. Expected: the scalar is `0` for the last two 900 s windows. "Not in incident" alone is not evidence, because a stuck-0 evaluator also looks not-firing.
-  - Verify-step lines: `gh run view <apply-run-id> --log | grep -cE 'ok: live deploy\. ingress service == https://|ok: deploy\..* is serving from the pinned origin'` returns at least 2.
+  - Verify-step lines: `gh run view <apply-run-id> --log | grep -cE 'ok: live deploy\. ingress service == https://|ok: deploy\..* answered HTTP 200 on 3 consecutive post-pickup checks'` returns at least 2.
   - **TLS-path proof (D12):** never use a bare `--grep`. Doppler rows quote this plan, which contains literal `peer_sessions=` text. Use `scripts/betterstack-query.sh` raw-SQL mode under `doppler run -p soleur -c prd_terraform --` with:
     - `JSONExtractString(raw,'SYSLOG_IDENTIFIER')='webhook-tls-health'`
     - the `host_name` pin from Phase 0.2
@@ -1132,7 +1135,7 @@ Marketing, Legal, Finance, Sales, Ops and Support have no implications: no publi
 - **T5 (render):** the bastion off-render is byte-identical before and after. The connector-on render contains the `webhook-tls-ca.pem` entry and stays under the cap (`bastion.test.sh` BUDGET, `cloud-init-user-data-size.test.ts`).
 - **T6 (unit, static):** the `webhook-tls.test.sh` T3n rewrite and the alert rows (Guards 2/3).
 - **T7 (unit):** `logs-alert-query-period-ceiling.test.sh` (24 blocks), `betterstack-alert-structure.test.sh`, `betterstack-send-failed-alert.test.sh` all pass.
-- **T8 (integration, automatic post-merge, no manual step):** the merge's `apply-web-platform-infra.yml` Leg 1 applies, and the verify step prints `ok: live deploy. ingress service == https://<web-1>:9443`, the `caPool` / `noTLSVerify` `ok:` lines, and `ok: deploy.<base> is serving from the pinned origin`. The Phase 0.2 (b)/(c) SQL replay, re-run post-merge, returns 0 on live windows and 1 with the impossible conjunct. every holder IP appears in `peer_sessions` with n > 0 (AC10).
+- **T8 (integration, automatic post-merge, no manual step):** the merge's `apply-web-platform-infra.yml` Leg 1 applies, and the verify step prints `ok: live deploy. ingress service == https://<web-1>:9443`, the `caPool` / `noTLSVerify` `ok:` lines, and `ok: deploy.<base> answered HTTP 200 on 3 consecutive post-pickup checks (liveness only: ...)`. The Phase 0.2 (b)/(c) SQL replay, re-run post-merge, returns 0 on live windows and 1 with the impossible conjunct. every holder IP appears in `peer_sessions` with n > 0 (AC10).
 - **Regression:** `soleur-host-bootstrap-observability.test.sh` keeps its `soleur-wait-ready port 9000` assertion, because `webhook.service` still binds `:9000`. `firewall-9000-deny.test.sh` is unchanged and green.
 
 ## Risks & Mitigations
@@ -1144,6 +1147,8 @@ Marketing, Legal, Finance, Sales, Ops and Support have no implications: no publi
 2. **Go/cloudflared verification surprise:** mitigated by the CTO's Go evidence (D8), the post-apply verify, and the partial revert per the Rollback recipe (pre-pushed revert branch), applied through the Cloudflare API.
 3. **A `ca_pool` load failure rejects the whole ingress update on a connector without the CA (source-read, deepen pass).** `ingress.StartOrigins` starts every rule and returns on the first error. `tlsconfig.LoadOriginCA` errors on a missing or unreadable path. `updateIngress` does not commit the version on error, so the connector keeps serving the previous config, including the old `:9000` deploy rule. web-2 has the CA (run 49059146124), fresh hosts fail closed before cloudflared (D3), and the bastion is probe-gated (D4). A present-but-garbage PEM is accepted at apply time and fails per request, which D13's post-pickup 502 catches.
 4. **Fresh-boot fail-closed raises a Doppler-outage-during-boot cost on EVERY fresh web host, not just web-2:** `STAGE=webhook_tls_ca` runs regardless of connector role. An `exit 1` there skips every later stage for the instance's life: cloudflared install, the webhook binary, the `:9000` readiness gate, the monitors, and the container egress firewall. This is accepted (ADR-346 (b), D3). The 3-try retry bounds it.
+   - **Phase 0.5 finding (`phase-0-2-readback.md`, item 0.5):** `hcloud_server.web` has no `create_before_destroy`, and the replace workflow destroys before it creates, so the old web-2 is NOT kept during a replace. A replacement that fails `STAGE=webhook_tls_ca` exits 1 before cloudflared starts. The boot trail records the fatal stage event, and recovery is another web-host replace.
+   - **Accepted residual:** a Doppler outage during a web-2 replace leaves the new host with no connector. If no other connector is live, `deploy.`, `ssh.` and `registry.` go dark until a re-replace succeeds. The F8 `connector-guard` refuses to replace the sole live connector, so this needs a replace that runs while no other connector is live. No issue is filed (a deviation from 0.5's instruction): the fail-closed boot is ADR-346 (b)'s requirement (D3), so the cost is accepted, not deferred.
 5. **Image bake after a bootstrap edit:** `host_scripts_content_hash` covers `soleur-host-bootstrap.sh`, so a `web-host-replace` must use a release image baked after this merge. This is the standard path for any bootstrap edit (PR 1 precedent), and the release pipeline bakes on merge.
 6. **`IP_CEIL` / `KEY_CEIL` zero-headroom ratchets:** the `:9000` → `:9443` edits keep literal counts. New prose uses `<web-1 private_ip>`. `web-hosts-generic.test.sh` is run before push.
 7. **ADR-346 ordinal:** settled. `ADR-346-private-network-tls-termination-for-deploy-webhook.md` is on `origin/main` (merged with PR 1), and ADR-347 is a different topic. This PR amends it in place; no new ordinal is needed.
