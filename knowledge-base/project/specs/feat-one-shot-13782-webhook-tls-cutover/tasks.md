@@ -87,3 +87,24 @@ The rulings live in `decision-challenges.md` (D1-D16, CPO, user-challenges). Run
   - the scalar replay = 0;
   - a raw-SQL `peer_sessions` readback showing every holder IP with n > 0 within 15 min.
   - A holder missing or at 0 means a partial revert, and #13782 is reopened.
+
+## Deferred from PR 2a escalated review round 5 (land at rebase, in the runbook section PR 2b edits)
+
+PR 2a round 5 (11 seats, d544276849) found 0 P1 and 0 P2 against PR 2a, plus these runbook
+wording P3s. All of them fail closed: a valid pair is refused, or the baseline fails loudly.
+
+- [ ] 7.1 The two-row rule: add a hard gap bound. The rows must be at most 10 minutes apart by
+  `dt`. A wider gap means the host or shipping was down: take the next pair.
+- [ ] 7.2 The anchor run search: use `--created '<anchor date minus 7 days>..<anchor date plus 1 day>'`
+  and add `status` to `--json`. A run that has not `completed` has no log yet: re-check it once it
+  finishes.
+- [ ] 7.3 The line-cap sentence: only the routine NOTICE/INFO accept and close lines are dropped.
+  stunnel warning and error rows (PRIORITY 3-4) do ship. Tell the reader to count web-1 stunnel
+  error rows in the 16 minutes before each health row, since a burst points at the cap. Replace
+  "the parser is the likely cause" with "the parser or the line cap". (A flood logged only at
+  NOTICE stays invisible; the host's level for a zero-byte connection is unmeasured.)
+- [ ] 7.4 `webhook-tls.test.sh`: reword the `g5_selfcheck` comment. It mirrors the runbook's
+  single-row condition; the two-consecutive-rows verdict is applied by the reader and is not
+  modelled here.
+- [ ] 7.5 Session-state note: the PR 2b tally was overcounted by `incr seats 12` run here by
+  mistake during PR 2a's review.
