@@ -9,7 +9,7 @@ date: 2026-12-13
 
 # Tasks: G1b — SSH Trio Tier-B Migration & Rotation (#10582)
 
-Derived from finalized post-review plan [2026-12-13-feat-g1b-ssh-trio-tier-b-plan.md](../../plans/2026-12-13-feat-g1b-ssh-trio-tier-b-plan.md).
+Derived from finalized post-review plan [2026-12-13-feat-g1b-ssh-trio-tier-b-plan.md](../../../plans/2026-12-13-feat-g1b-ssh-trio-tier-b-plan.md).
 Every production write (Doppler, Cloudflare `/rotate`, `gh secret set`, `gh workflow run`, Terraform apply) requires explicit per-command typed go-ahead (`hr-menu-option-ack-not-prod-write-auth`).
 
 ## Phase 1: PR-A — Narrow Carrier Containers, Guard 7, and Tooling (Inert at Merge)
