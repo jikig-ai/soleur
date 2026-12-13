@@ -2782,7 +2782,7 @@ if [ "\$2" = scripts ] && [ -f "$FD/enum.hang" ] && mkdir "$FD/enum.hung" 2>/dev
 fi
 case "\$2" in
   scripts) printf 'SUITE_COMMAND\ttests/a\tbash\ttests/a.test.sh\nSUITE_COMMAND\ttests/b\tbash\ttests/b.test.sh\n' ;;
-  *) printf 'SUITE_COMMAND\tdummy-%s\ttrue\n' "\$2" ;;
+  *) printf 'SUITE_COMMAND\tdummy-%s\tbash\ttests/dummy.test.sh\n' "\$2" ;;
 esac
 EOF
   case "$kind" in
@@ -2793,6 +2793,8 @@ EOF
         "$FD" "$pre" "$A28_TOKEN" "$A28_TOKEN" "$FD" > "$F/tests/a.test.sh" ;;
   esac
   printf '#!/usr/bin/env bash\n# reads .github/workflows/B.yml\nexit 1\n' > "$F/tests/b.test.sh"
+  # the other groups' record names a tracked file: a fileless argv (`true`) is `blocked unresolved` since FR1-F1
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$F/tests/dummy.test.sh"
   a28_publish "main: selector fixture"
   g "$F" checkout -q feat-x && g "$F" rebase -q main
   printf 'step: a\n' >> "$F/.github/workflows/A.yml"
@@ -2912,22 +2914,22 @@ if a28_line PASS 'trigger=workflow-moved:' && ! a28_line TIMEOUT ''; then
 else fail "arm 28 K-mut: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
 ASSERTED=$((ASSERTED + 1))
 a28_reap "$FD/started.a"
-# S21 __BRANCH_ALL__ reaches the member as ONE argument under a scratch root containing a space
+# S21 __BRANCH_ALL__ reaches the member as ONE argument under a scratch root containing a space and a `&` (SEC-E1)
 a28_plain a28s21; assert_fixture_dir "$F"; assert_fixture_dir "$FD"
 printf 'name: x\n' > "$F/.github/workflows/x.yml"; g "$F" add -A && g "$F" commit -qm "branch: x.yml"
 stub "$FD/argcheck.sh" '[ "$#" = 2 ] && [ "$1" = --changed-from ] && [ -f "$2" ] && grep -qx ".github/workflows/x.yml" "$2"'
 write_members "$FD/members.txt" <<EOF
 workflow-consumers|conditional|bash $FD/argcheck.sh --changed-from __BRANCH_ALL__
 EOF
-mkdir -p "$TESTROOT/scratch base"
+mkdir -p "$TESTROOT/scratch &base"
 a28_s21() {  # <lane-script> <out>
   local rc=0
-  ( cd "$F" && env PREPUSH_LANE_MEMBERS_FILE="$FD/members.txt" SOLEUR_SCRATCH_ROOT="$TESTROOT/scratch base" bash "$1" ) > "$2" 2>&1 || rc=$?
+  ( cd "$F" && env PREPUSH_LANE_MEMBERS_FILE="$FD/members.txt" SOLEUR_SCRATCH_ROOT="$TESTROOT/scratch &base" bash "$1" ) > "$2" 2>&1 || rc=$?
   printf '%s' "$rc"
 }
 _r="$(a28_s21 "$SUT" "$TESTROOT/a28s21.out")"
 if [[ "$_r" == 0 ]] && grep -qE 'member=workflow-consumers tier=conditional verdict=PASS ' "$TESTROOT/a28s21.out"; then
-  pass "arm 28 S21: __BRANCH_ALL__ expands printf %q-quoted (one argument, readable) under a scratch root with a space"
+  pass "arm 28 S21: __BRANCH_ALL__ expands printf %q-quoted (one argument, readable) under a scratch root with a space and a &"
 else fail "arm 28 S21: rc=$_r; out: $(tail -8 "$TESTROOT/a28s21.out")"; fi
 ASSERTED=$((ASSERTED + 1))
 assert_fixture_dir "$FD"
@@ -2935,14 +2937,29 @@ mkdir -p "$FD/s21mut/lib"
 cp "$REPO_ROOT/scripts/lib/scratch-root.sh" "$FD/s21mut/lib/"
 python3 -I - "$SUT" "$FD/s21mut/lane.sh" <<'PY' || fail "arm 28 S21m: the mutation did not land"
 import sys
-s = open(sys.argv[1]).read(); old = '$(printf %q "$BRANCH_ALL")'
+s = open(sys.argv[1]).read(); old = '__BRANCH_ALL__/"$_ba_q"}'
 if old not in s: sys.exit(7)
-open(sys.argv[2], 'w').write(s.replace(old, '$BRANCH_ALL', 1))
+open(sys.argv[2], 'w').write(s.replace(old, '__BRANCH_ALL__/$BRANCH_ALL}', 1))
 PY
 _r="$(a28_s21 "$FD/s21mut/lane.sh" "$TESTROOT/a28s21m.out")"
 if [[ "$_r" == 1 ]] && grep -qE 'member=workflow-consumers tier=conditional verdict=RED ' "$TESTROOT/a28s21m.out"; then
   pass "arm 28 S21m: the unquoted expansion splits the path and the member goes RED (the %q quoting is load-bearing)"
 else fail "arm 28 S21m: rc=$_r; out: $(tail -8 "$TESTROOT/a28s21m.out")"; fi
+ASSERTED=$((ASSERTED + 1))
+# S21m2: the %q value spliced UNQUOTED into the replacement (bash 5.2+ patsub_replacement turns the escaped & into the match)
+mkdir -p "$FD/s21mut2/lib"; cp "$REPO_ROOT/scripts/lib/scratch-root.sh" "$FD/s21mut2/lib/"
+python3 -I - "$SUT" "$FD/s21mut2/lane.sh" <<'PY' || fail "arm 28 S21m2: the mutation did not land"
+import sys
+s = open(sys.argv[1]).read(); old = '__BRANCH_ALL__/"$_ba_q"}'
+if old not in s: sys.exit(7)
+open(sys.argv[2], 'w').write(s.replace(old, '__BRANCH_ALL__/$_ba_q}', 1))
+PY
+_r="$(a28_s21 "$FD/s21mut2/lane.sh" "$TESTROOT/a28s21m2.out")"
+if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 502 )); then
+  pass "arm 28 S21m2: bash ${BASH_VERSION} predates patsub_replacement; the unquoted form is equivalent here (SKIP)"
+elif [[ "$_r" == 1 ]] && grep -qE 'member=workflow-consumers tier=conditional verdict=RED ' "$TESTROOT/a28s21m2.out"; then
+  pass "arm 28 S21m2: an unquoted replacement loses the escaped & and the member goes RED (the quoted replacement is load-bearing)"
+else fail "arm 28 S21m2: rc=$_r; out: $(tail -8 "$TESTROOT/a28s21m2.out")"; fi
 ASSERTED=$((ASSERTED + 1))
 
 # --- Arm 29: the selector's probe bound is derived by the lane (FR1-F2) ---------------

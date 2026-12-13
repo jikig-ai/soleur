@@ -876,7 +876,10 @@ for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
     continue
   fi
   argv="${argv//__BASE__/$BASE}"
-  argv="${argv//__BRANCH_ALL__/$(printf %q "$BRANCH_ALL")}"
+  # the replacement is QUOTED: bash 5.2+ patsub_replacement reads an unquoted `&` as the matched text, which strips
+  # the backslash %q put before a `&` in the path and splits the member's bash -c (SEC-E1)
+  _ba_q="$(printf %q "$BRANCH_ALL")"
+  argv="${argv//__BRANCH_ALL__/"$_ba_q"}"
   if [[ "$argv" == python3\ * ]] && (( HAVE_PY3 == 0 )); then
     member_line "$name" "$tier" SKIP 0 "reason=no-python3"
     continue
