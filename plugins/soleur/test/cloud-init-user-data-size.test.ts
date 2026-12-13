@@ -472,6 +472,27 @@ const GITHUB_APP_TOKEN_FIXTURE: string = (() => {
   return "dp." + "st." + "prd." + s;
 })();
 
+// (#13782 D4) The bastion connector's webhook TLS trust anchor, base64encode(tls_self_signed_cert.webhook_tls.cert_pem):
+// public, but high-entropy (a DER certificate base64'd twice), so an x-run would gzip ~1000:1 and read as headroom.
+// 908 chars is the base64 of a 680 B PEM of webhook-tls.tf's shape (P-256, O/CN subject, two IP SANs, 10 y),
+// measured 2026-12-13; the bytes are base64 of sha512-chained digests, deterministic across runs.
+const WEBHOOK_TLS_CA_B64_LEN = 908;
+const WEBHOOK_TLS_CA_B64_FIXTURE: string = (() => {
+  const parts: Buffer[] = [];
+  let h = createHash("sha512").update("soleur-13782-webhook-tls-ca-fixture").digest();
+  while (Buffer.concat(parts).length * 4 < WEBHOOK_TLS_CA_B64_LEN * 3 + 3) {
+    parts.push(h);
+    h = createHash("sha512").update(h).digest();
+  }
+  return Buffer.concat(parts).toString("base64").slice(0, WEBHOOK_TLS_CA_B64_LEN);
+})();
+const WEBHOOK_TLS_CA_EXPR = /^local\.bastion_tunnel_connector \? base64encode\(tls_self_signed_cert\.webhook_tls\.cert_pem\) : ""$/;
+function webhookTlsCaModel(name: string, expr: string): string | null {
+  if (name !== "bastion_webhook_tls_ca_b64") return null;
+  if (!WEBHOOK_TLS_CA_EXPR.test(expr)) throw new Error(`unmodeled bastion_webhook_tls_ca_b64 expression: ${expr}`);
+  return WEBHOOK_TLS_CA_B64_FIXTURE;
+}
+
 // Terraform's `%{ if v != "" ~}` BODY `%{ endif ~}` with the `~` strip markers, for the one
 // directive shape the template uses. Anything else is refused: a second directive the model does
 // not evaluate would leave its literal `%{` text in the render and silently mis-measure it.
@@ -552,6 +573,8 @@ function modeledLen(
   if (/^base64encode\(local\.webhook_doppler_token_env\)$/.test(expr)) {
     return b64len(Buffer.byteLength(renderDopplerTokenEnv(), "utf8"));
   }
+  const caModel = webhookTlsCaModel(name, expr);
+  if (caModel !== null) return caModel.length;
   // #7095 — CLASS guard, not just an instance. The base64encode(file(...)) shape above has had a
   // fail-loud arm since #5927; base64encode(local....) did not, so a new local fell through to
   // DEFAULT_REF_LEN and was scored at 80 bytes regardless of its real size. Any local-backed
@@ -680,6 +703,8 @@ function modeledValue(
   if (/^base64encode\(local\.webhook_doppler_token_env\)$/.test(expr)) {
     return Buffer.from(renderDopplerTokenEnv(), "utf8").toString("base64");
   }
+  const caModel = webhookTlsCaModel(name, expr);
+  if (caModel !== null) return caModel;
   return "x".repeat(modeledLen(name, expr, tfSrc, lengths));
 }
 
@@ -1524,6 +1549,18 @@ describe("rendered user_data size (Hetzner 32,768 B cap)", () => {
     });
     expect(on).toBeLessThan(HETZNER_CAP);
     expect(on).toBeGreaterThan(BASTION_GZIP_FLOOR - 6_000); // non-vacuity: the on render drops the prose blocks
+  });
+
+  // (#13782 D4) The connector-on render carries the webhook TLS trust anchor. Modeled as high-entropy base64 of the real
+  // CA's length, never an x-run; bastion.tf's expression is pinned so a reshaped input cannot fall back to DEFAULT_REF_LEN.
+  test("bastion_webhook_tls_ca_b64 is modeled as a high-entropy CA of the real length (#13782)", () => {
+    const m = /^\s*bastion_webhook_tls_ca_b64\s*=\s*(.+?)\s*$/m.exec(bastionTf);
+    expect(m).not.toBeNull();
+    const v = modeledValue("bastion_webhook_tls_ca_b64", m![1], bastionTf);
+    expect(v).toBe(WEBHOOK_TLS_CA_B64_FIXTURE);
+    expect(v.length).toBe(WEBHOOK_TLS_CA_B64_LEN);
+    expect(gzipSync(Buffer.from(v)).length).toBeGreaterThan(WEBHOOK_TLS_CA_B64_LEN * 0.7); // incompressible, not an x-run
+    expect(() => modeledValue("bastion_webhook_tls_ca_b64", "base64encode(var.other)", bastionTf)).toThrow(/unmodeled/);
   });
 
   // ---------------------------------------------------------------------------------------

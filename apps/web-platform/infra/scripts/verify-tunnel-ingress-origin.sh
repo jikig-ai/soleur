@@ -161,7 +161,8 @@ fi
 # Every rule whose hostname starts with the route is checked (joined), not the first match: a second
 # rule after a compliant first makes `got` differ from `want` and reds (tunnel_config_route_services, T5).
 n_checked=0
-for pair in "deploy|http://${WEB1_IP}:9000" "ssh|ssh://${JUMP_IP}:22" "registry|tcp://${REGISTRY_ENDPOINT}"; do
+# deploy. is web-1's stunnel4 TLS 1.3 terminator on :9443, which forwards to webhook :9000 over loopback (#13782, ADR-346).
+for pair in "deploy|https://${WEB1_IP}:9443" "ssh|ssh://${JUMP_IP}:22" "registry|tcp://${REGISTRY_ENDPOINT}"; do
   sub="${pair%%|*}"
   want="${pair#*|}"
   got=$(tunnel_config_route_services "$CFG_JSON" "$sub")
@@ -180,6 +181,52 @@ for pair in "deploy|http://${WEB1_IP}:9000" "ssh|ssh://${JUMP_IP}:22" "registry|
   fi
 done
 [[ "$n_checked" -eq 3 ]] || { echo "::error::internal: checked ${n_checked} routes, expected 3"; rc=1; }
+
+# --- (a2) The deploy. hop's TLS posture (#13782 PR 2, Guard 1, CTO D1/D2) -----------------------------------------
+# Every deploy. rule's originRequest, read through the one parser (tunnel_config_route_origin_request joins one value per
+# rule, "<absent>" for a key the CF API omits). The connector must verify web-1's IP-SAN-only certificate against the
+# pinned trust anchor: caPool exact, noTLSVerify absent or false, and NO TLS-name override (originServerName /
+# httpHostHeader absent or empty: a name of deploy.<base> fails verification against that cert). Timeouts are
+# availability, pinned in tunnel.tf by tunnel-origin-request-types.test.sh, not here. n_tls_checked is the floor: a
+# block that runs zero checks reds instead of passing vacuously.
+DEPLOY_CA_POOL="/etc/soleur/webhook-tls-ca.pem"
+TLS_SPECS=("caPool|exact|${DEPLOY_CA_POOL}" "noTLSVerify|absent-or-false|" "originServerName|absent-or-empty|" "httpHostHeader|absent-or-empty|")
+n_tls_checked=0
+for spec in "${TLS_SPECS[@]}"; do
+  key="${spec%%|*}"; rest="${spec#*|}"; mode="${rest%%|*}"; want="${rest#*|}"
+  vals=""
+  if ! vals=$(tunnel_config_route_origin_request "$CFG_JSON" deploy "$key"); then
+    echo "::error::could not read live deploy. originRequest ${key} (the helper failed: an originRequest that is not an object?). Refusing to treat an unreadable TLS posture as a pass."
+    rc=1
+    continue
+  fi
+  n_tls_checked=$((n_tls_checked + 1))
+  # One element per rule. The trailing newline makes "a," two elements and "" one, so an empty value is still judged.
+  mapfile -t vals_arr < <(printf '%s\n' "$vals" | tr ',' '\n')
+  bad=0
+  for v in "${vals_arr[@]}"; do
+    case "$mode" in
+      exact) [[ "$v" == "$want" ]] || bad=1 ;;
+      absent-or-false) [[ "$v" == "<absent>" || "$v" == "false" ]] || bad=1 ;;
+      absent-or-empty) [[ "$v" == "<absent>" || -z "$v" ]] || bad=1 ;;
+    esac
+  done
+  if [[ "$bad" -eq 0 ]]; then
+    case "$mode" in
+      exact) echo "ok: live deploy. originRequest ${key} == ${want} on every deploy. rule" ;;
+      absent-or-false) echo "ok: live deploy. originRequest ${key} is absent or false on every deploy. rule" ;;
+      absent-or-empty) echo "ok: live deploy. originRequest ${key} is absent or empty on every deploy. rule" ;;
+    esac
+  else
+    case "$mode" in
+      exact) echo "::error::live deploy. originRequest ${key} is '${vals//[[:cntrl:]]/?}', expected '${want}' on every deploy. rule: the connector would not verify web-1's stunnel certificate against the pinned trust anchor." ;;
+      absent-or-false) echo "::error::live deploy. originRequest ${key} is '${vals//[[:cntrl:]]/?}', expected absent or false on every deploy. rule: verification off makes the 10.0.1.0/24 hop interceptable while the ledger says cert_verification on." ;;
+      absent-or-empty) echo "::error::live deploy. originRequest ${key} is '${vals//[[:cntrl:]]/?}', expected absent or empty on every deploy. rule: web-1's certificate is IP-SAN-only, so a TLS-name override fails verification (502)." ;;
+    esac
+    rc=1
+  fi
+done
+[[ "$n_tls_checked" -eq 4 ]] || { echo "::error::internal: ran ${n_tls_checked} deploy. TLS checks, expected 4"; rc=1; }
 [[ "$rc" -eq 0 ]] || exit 1
 
 # --- (b) Data plane: the pinned origin actually serves -------------------------------
@@ -202,13 +249,17 @@ if ! { _cfg_ok "$HMAC" && _cfg_ok "$CF_ACCESS_ID" && _cfg_ok "$CF_ACCESS_SECRET"
   exit 1
 fi
 HTTP_CODE="000"
-for attempt in 1 2 3 4 5; do
+# One deploy-status read: sets HTTP_CODE, the body in DEPLOY_STATUS_TMP and the headers in DEPLOY_STATUS_HDR.
+deploy_status_probe() {
   # --disable/--noproxy as above (#7797): this call carries the webhook HMAC and both
   # CF Access client credentials.
   HTTP_CODE=$(curl --disable --noproxy '*' -s -o "$DEPLOY_STATUS_TMP" -D "$DEPLOY_STATUS_HDR" -w '%{http_code}' --max-time 15 --config - \
     "https://deploy.${APP_DOMAIN_BASE}/hooks/deploy-status" 2>/dev/null \
     < <(printf 'header = "X-Signature-256: sha256=%s"\nheader = "CF-Access-Client-Id: %s"\nheader = "CF-Access-Client-Secret: %s"\n' \
           "$HMAC" "$CF_ACCESS_ID" "$CF_ACCESS_SECRET") || echo "000")
+}
+for attempt in 1 2 3 4 5; do
+  deploy_status_probe
   [[ "$HTTP_CODE" == "200" ]] && break
   # Retrying a REACHABILITY probe is sound — the CF edge propagates a new config
   # asynchronously. This is NOT the #6594 retry defect: that loop retried a CONTENT
@@ -218,6 +269,25 @@ for attempt in 1 2 3 4 5; do
   echo "attempt ${attempt}: HTTP ${HTTP_CODE} (edge may still be propagating; retrying in 6s)"
   sleep 6
 done
+
+# (#13782 D13) Liveness AFTER the connector has picked up the new config. The first 200 above can still be served by the
+# connector's previous config (the old http :9000 rule), because cloudflared applies a remote config push
+# asynchronously. So: wait 60s, then require 3 consecutive 200s about 10s apart. A new config that cannot verify web-1's
+# certificate then 502s here instead of hiding behind an early 200. This proves liveness after pickup, NOT the TLS path:
+# a connector that REJECTED the push keeps the old rule and still answers 200. Only the post-merge peer_sessions
+# readback (SOLEUR_WEBHOOK_TLS_HEALTH, D12) proves the connector reaches web-1 over :9443.
+if [[ "$HTTP_CODE" == "200" ]]; then
+  sleep 60
+  for check in 1 2 3; do
+    deploy_status_probe
+    if [[ "$HTTP_CODE" != "200" ]]; then
+      echo "post-pickup check ${check}/3: deploy-status HTTP ${HTTP_CODE} (after the 60s pickup wait; not retried)"
+      break
+    fi
+    echo "ok: post-pickup check ${check}/3: deploy-status HTTP 200"
+    [[ "$check" -eq 3 ]] || sleep 10
+  done
+fi
 
 if [[ "$HTTP_CODE" != "200" ]]; then
   # SOLEUR_TUNNEL_VERIFY (Ruled by CTO agent, 2026-11-19): name the MEASURED cause before failing.
@@ -272,10 +342,12 @@ SUMMARY
       ;;
     *)
       cat >&2 <<EOF
-::error::deploy.${APP_DOMAIN_BASE}/hooks/deploy-status returned HTTP ${HTTP_CODE} after the ingress pin — the pinned origin ${WEB1_IP}:9000 is NOT serving. The management plane is down.
+::error::deploy.${APP_DOMAIN_BASE}/hooks/deploy-status returned HTTP ${HTTP_CODE} after the ingress pin — the pinned origin ${WEB1_IP}:9443 (stunnel4 TLS terminator -> webhook :9000 over loopback) is NOT serving. The management plane is down.
 CF's edge-generated 502 does not name the origin it failed to reach, so check, in order:
   1. web-1's private NIC is up and holds ${WEB1_IP} (a fresh boot can serve ingress before the NIC converges — ADR-114:210-213; #6557 documents attaches that land while the guest never configures the address).
-  2. webhook.service is running and bound to 0.0.0.0:9000.
+  2. The terminator is healthy: the latest SOLEUR_WEBHOOK_TLS_HEALTH row in Better Stack (tls13_ok=1, listener=1), and no SOLEUR_WEBHOOK_TLS_REFUSED row.
+  3. The connector can verify it: /etc/soleur/webhook-tls-ca.pem exists on the connector host and matches the certificate web-1 serves (a missing or wrong anchor 502s every deploy. request after pickup).
+  4. webhook.service is running and bound to 0.0.0.0:9000 behind the terminator.
 Recovery: revert the ingress pin and merge. tunnel.tf applies via the Cloudflare API, NOT through the deploy. tunnel, so the revert lands even with deploy. and ssh. both dead.
 EOF
       ;;

@@ -170,11 +170,22 @@ case "$url" in
     [[ "$url" == "https://api.cloudflare.com/client/v4/${STUB_CONN_PATH}" ]] || { printf '%s\n' "$url" >>"$STUB_REFUSED_LOG"; exit 64; }
     cat "$STUB_CONN_FILE"; printf '\n%s' "$STUB_CONN_CODE" ;;
   */hooks/deploy-status) [[ -n "$out" ]] && printf '%s' "${STUB_DEPLOY_BODY:-{\"host_id\":\"stub-host\"\}}" >"$out"
-    [[ -n "$hdr" ]] && printf '%b' "HTTP/2 ${STUB_DEPLOY_CODE}\r\n${STUB_DEPLOY_HDR:-}\r\n" >"$hdr"; printf '%s' "$STUB_DEPLOY_CODE" ;;
+    code="$STUB_DEPLOY_CODE"
+    # (#13782 D13) STUB_DEPLOY_SEQ="200 200 502": the Nth deploy-status call answers the Nth code (the last one repeats).
+    if [[ -n "${STUB_DEPLOY_SEQ:-}" ]]; then
+      read -ra seq <<<"$STUB_DEPLOY_SEQ"; i=$(( $(grep -c 'hooks/deploy-status' "$STUB_CURL_LOG") - 1 ))
+      (( i < ${#seq[@]} )) || i=$(( ${#seq[@]} - 1 )); code="${seq[$i]}"
+    fi
+    [[ -n "$hdr" ]] && printf '%b' "HTTP/2 ${code}\r\n${STUB_DEPLOY_HDR:-}\r\n" >"$hdr"; printf '%s' "$code" ;;
   *) exit 7 ;;
 esac
 STUB
-printf '#!/usr/bin/env bash\nexit 0\n' >"$G3/bin/sleep"
+cat >"$G3/bin/sleep" <<'STUB'
+#!/usr/bin/env bash
+# Never sleeps; records each duration so the D13 rows can assert the post-pickup wait (#13782).
+[[ -n "${STUB_SLEEP_LOG:-}" ]] && printf '%s\n' "$*" >>"$STUB_SLEEP_LOG"
+exit 0
+STUB
 chmod +x "$G3/bin/"*
 
 NEW_ACCT="66d4f93f7397f196544e9fe84c3557c2"; OLD_ACCT="0123456789abcdef0123456789abcdef"
@@ -183,18 +194,18 @@ NEW_TUN="11111111-2222-4333-8444-555555555555"; OLD_TUN="99999999-8888-4777-8666
 # rides the deploy IP unless a fourth argument gives the jump holder's own address)
 cfg() {
   jq -nc --arg reg "$1" --argjson extra "${2:-[]}" --arg ip "${3:-10.0.1.12}" --arg sship "${4:-${3:-10.0.1.12}}" '{success: true, result: {config: {ingress: ([
-    {hostname: "deploy.soleur.ai", service: "http://\($ip):9000"},
+    {hostname: "deploy.soleur.ai", service: "https://\($ip):9443", originRequest: {caPool: "/etc/soleur/webhook-tls-ca.pem"}},
     {hostname: "ssh.soleur.ai", service: "ssh://\($sship):22"},
     {hostname: "registry.soleur.ai", service: $reg}] + $extra + [{service: "http_status:404"}])}}}' >"$G3/cfg.json"
 }
 conns() { jq -nc --argjson n "$1" '{success: true, result: ([range($n)] | map({id: "c\(.)aaaaaaaa", conns: [{colo_name: "hel01", client_version: "2026.10.4"}]}))}' >"$G3/conns.json"; }
 # g3run [script] -> runs the verify with the stubs; leaves rc in G3RC, stdout+stderr in $G3/out, curl URLs in $G3/curl.log
 g3run() {
-  : >"$G3/curl.log"; : >"$G3/refused.log"; : >"$G3/gh_output"; : >"$G3/gh_summary"
+  : >"$G3/curl.log"; : >"$G3/refused.log"; : >"$G3/gh_output"; : >"$G3/gh_summary"; : >"$G3/sleep.log"
   set +e
   ( cd "$INFRA_ABS" && env PATH="$G3/bin:$PATH" STUB_CURL_LOG="$G3/curl.log" STUB_REFUSED_LOG="$G3/refused.log" STUB_CONN_PATH="$CONN_URL" STUB_CFG_FILE="$G3/cfg.json" \
       STUB_CONN_FILE="$G3/conns.json" STUB_CONN_CODE="${G3_CONN_CODE:-200}" STUB_DEPLOY_CODE="${G3_DEPLOY_CODE:-200}" \
-      STUB_DEPLOY_HDR="${G3_DEPLOY_HDR:-}" STUB_DEPLOY_BODY="${G3_DEPLOY_BODY:-}" \
+      STUB_DEPLOY_HDR="${G3_DEPLOY_HDR:-}" STUB_DEPLOY_BODY="${G3_DEPLOY_BODY:-}" STUB_DEPLOY_SEQ="${G3_DEPLOY_SEQ:-}" STUB_SLEEP_LOG="$G3/sleep.log" \
       ${G3_CONSOLE_RAW+"STUB_CONSOLE_RAW=$G3_CONSOLE_RAW"} STUB_CONSOLE_RC="${G3_CONSOLE_RC:-0}" \
       ${G3_JUMP_RAW+"STUB_JUMP_RAW=$G3_JUMP_RAW"} STUB_JUMP_RC="${G3_JUMP_RC:-0}" STUB_JUMP_IP="${G3_JUMP_IP:-10.0.1.12}" \
       STUB_CFG_RC="${G3_CFG_RC:-0}" \
@@ -355,10 +366,10 @@ g3row "J1: holder web-1 (the default): the ssh. row is checked against web-1's a
   'p_reads_soleur_tunnel && grep -qxF "ok: live ssh. ingress service == ssh://10.0.1.12:22" "$G3/out"'
 cfg "tcp://10.0.1.30:5000" "[]" "10.0.1.12" "10.0.1.70"; G3_JUMP_IP=10.0.1.70 g3run
 g3row "J2: holder bastion: ssh. at the bastion's address verifies green, deploy. still at web-1's" \
-  'p_reads_soleur_tunnel && grep -qxF "ok: live ssh. ingress service == ssh://10.0.1.70:22" "$G3/out" && grep -qxF "ok: live deploy. ingress service == http://10.0.1.12:9000" "$G3/out"'
+  'p_reads_soleur_tunnel && grep -qxF "ok: live ssh. ingress service == ssh://10.0.1.70:22" "$G3/out" && grep -qxF "ok: live deploy. ingress service == https://10.0.1.12:9443" "$G3/out"'
 cfg "tcp://10.0.1.30:5000"; G3_JUMP_IP=10.0.1.70 g3run
 g3row "J3: holder bastion while the edge still serves ssh. at web-1: red, the ssh. row names the holder and its address" \
-  '[[ "$G3RC" -ne 0 ]] && grep -qF "::error::live ssh. ingress service is '"'"'ssh://10.0.1.12:22'"'"', expected '"'"'ssh://10.0.1.70:22'"'"' (the jump holder web-1" "$G3/out" && grep -qxF "ok: live deploy. ingress service == http://10.0.1.12:9000" "$G3/out"'
+  '[[ "$G3RC" -ne 0 ]] && grep -qF "::error::live ssh. ingress service is '"'"'ssh://10.0.1.12:22'"'"', expected '"'"'ssh://10.0.1.70:22'"'"' (the jump holder web-1" "$G3/out" && grep -qxF "ok: live deploy. ingress service == https://10.0.1.12:9443" "$G3/out"'
 cfg "tcp://10.0.1.30:5000" "[]" "10.0.1.12" "10.0.1.70"; g3run
 g3row "J4: holder web-1 while the edge serves ssh. at the bastion: red on the ssh. row" \
   '[[ "$G3RC" -ne 0 ]] && grep -qF "::error::live ssh. ingress service is '"'"'ssh://10.0.1.70:22'"'"', expected '"'"'ssh://10.0.1.12:22'"'"'" "$G3/out"'
@@ -380,6 +391,85 @@ g3row "T5a: a success:false configurations body is red with the unchanged annota
 cfg "tcp://10.0.1.30:5000"; G3_CFG_RC=7 g3run
 g3row "T5b: a failed configurations transfer exits with curl's own code (7), as before the extraction" '[[ "$G3RC" -eq 7 ]] && ! grep -q "hooks/deploy-status" "$G3/curl.log"'
 cfg "tcp://10.0.1.30:5000"
+
+# ─── #13782 PR 2b Guard 1 (deploy-tls-live-readback): every deploy. rule is the TLS 1.3 origin with the pinned CA ──────
+# Each rule's originRequest is read through tunnel_config_route_origin_request (the one parser, D2). cfg_mut applies a jq
+# filter to the canonical fixture; harness H1: a filter that leaves the fixture canonical is a FAIL, never a silent pass.
+cfg_mut() {
+  cfg "tcp://10.0.1.30:5000"; cp "$G3/cfg.json" "$G3/cfg.canon.json"
+  jq -c "$1" "$G3/cfg.canon.json" >"$G3/cfg.json" || { echo "FAIL: cfg_mut filter did not apply: $1"; fails=1; return 0; }
+  if [[ "$(jq -cS . "$G3/cfg.canon.json")" == "$(jq -cS . "$G3/cfg.json")" ]]; then
+    echo "FAIL: H1 harness: the mutated fixture equals the canonical one ($1)"; fails=1
+  fi
+}
+TLS_CA="/etc/soleur/webhook-tls-ca.pem"
+n_status() { grep -c 'hooks/deploy-status' "$G3/curl.log" || true; }
+p_tls_ok() {
+  if [[ "$G3RC" -eq 0 ]] && grep -qxF "ok: live deploy. ingress service == https://10.0.1.12:9443" "$G3/out" \
+     && grep -qxF "ok: live deploy. originRequest caPool == ${TLS_CA} on every deploy. rule" "$G3/out" \
+     && grep -qxF "ok: live deploy. originRequest noTLSVerify is absent or false on every deploy. rule" "$G3/out" \
+     && grep -qxF "ok: live deploy. originRequest originServerName is absent or empty on every deploy. rule" "$G3/out" \
+     && grep -qxF "ok: live deploy. originRequest httpHostHeader is absent or empty on every deploy. rule" "$G3/out"; then return 0; fi
+  return 1
+}
+p_tls_red() { [[ "$G3RC" -ne 0 ]] && grep -qF "::error::live deploy. originRequest $1 is '$2'" "$G3/out" && [[ "$(n_status)" -eq 0 ]]; }
+cfg "tcp://10.0.1.30:5000"; g3run
+g3row "TLS0 must-PASS: the https://<web-1>:9443 rule with the pinned caPool (omitempty noTLSVerify) prints every TLS ok: line" p_tls_ok
+g3row "D13 must-PASS: after the reachability 200 the verify waits 60s, then takes 3 more 200s about 10s apart (4 deploy-status calls)" \
+  'p_tls_ok && [[ "$(n_status)" -eq 4 ]] && grep -qxF 60 "$G3/sleep.log" && [[ "$(grep -cxF 10 "$G3/sleep.log")" -eq 2 ]] && grep -qxF "ok: post-pickup check 3/3: deploy-status HTTP 200" "$G3/out"'
+cfg_mut '.result.config.ingress[0].service = "http://10.0.1.12:9000"'; g3run
+g3row "TLS1: the deploy rule back on http://<web-1>:9000 (caPool still set) reds on the service row, before any deploy-status call" \
+  '[[ "$G3RC" -ne 0 ]] && grep -qF "::error::live deploy. ingress service is '"'"'http://10.0.1.12:9000'"'"', expected '"'"'https://10.0.1.12:9443'"'"'" "$G3/out" && [[ "$(n_status)" -eq 0 ]]'
+cfg_mut 'del(.result.config.ingress[0].originRequest.caPool)'; g3run
+g3row "TLS2a: caPool removed reds, naming <absent>" 'p_tls_red caPool "<absent>"'
+cfg_mut '.result.config.ingress[0].originRequest.caPool = "/etc/soleur/other.pem"'; g3run
+g3row "TLS2b: caPool pointed at another file reds, naming it" 'p_tls_red caPool "/etc/soleur/other.pem"'
+cfg_mut 'del(.result.config.ingress[0].originRequest)'; g3run
+g3row "TLS2c: no originRequest at all reds on caPool (<absent>), and the absent keys still pass their own rows" \
+  'p_tls_red caPool "<absent>" && grep -qxF "ok: live deploy. originRequest noTLSVerify is absent or false on every deploy. rule" "$G3/out"'
+cfg_mut '.result.config.ingress[0].originRequest.noTLSVerify = true'; g3run
+g3row "TLS3: noTLSVerify true reds" 'p_tls_red noTLSVerify "true"'
+cfg_mut '.result.config.ingress[0].originRequest.originServerName = "deploy.soleur.ai"'; g3run
+g3row "TLS4a: an originServerName override reds (the cert is IP-SAN-only)" 'p_tls_red originServerName "deploy.soleur.ai"'
+cfg_mut '.result.config.ingress[0].originRequest.httpHostHeader = "deploy.soleur.ai"'; g3run
+g3row "TLS4b: an httpHostHeader override reds" 'p_tls_red httpHostHeader "deploy.soleur.ai"'
+cfg_mut '.result.config.ingress |= (.[0:1] + [{hostname: "deploy.soleur.ai", service: "https://10.0.1.12:9443"}] + .[1:])'; g3run
+g3row "TLS5: a compliant first deploy. rule plus a second one without caPool reds on caPool (every member is joined)" \
+  'p_tls_red caPool "/etc/soleur/webhook-tls-ca.pem,<absent>"'
+cfg_mut '.result.config.ingress |= (.[0:1] + [{hostname: "deploy.soleur.ai", service: "https://10.0.1.12:9443", originRequest: {caPool: "/etc/soleur/webhook-tls-ca.pem", noTLSVerify: true}}] + .[1:])'; g3run
+g3row "TLS5b: a second deploy. rule with the right caPool but noTLSVerify true reds on noTLSVerify" 'p_tls_red noTLSVerify "<absent>,true"'
+cfg_mut '.result.config.ingress[0].originRequest = "not-an-object"'; g3run
+g3row "TLS7: an unreadable originRequest (helper exit non-zero) reds with the read-failure line, never a pass" \
+  '[[ "$G3RC" -ne 0 ]] && grep -qF "::error::could not read live deploy. originRequest caPool" "$G3/out" && [[ "$(n_status)" -eq 0 ]]'
+cfg_mut '.result.config.ingress[0].originRequest.noTLSVerify = false'; g3run
+g3row "H2a must-PASS: an explicit noTLSVerify false (instead of omitempty) verifies green" p_tls_ok
+cfg_mut '.result.config.ingress[0].originRequest.connectTimeout = "5s" | .result.config.ingress[0].originRequest.originServerName = ""'; g3run
+g3row "H2b must-PASS: an unrelated connectTimeout plus an explicitly empty originServerName verify green" p_tls_ok
+cfg_mut '.result.config.ingress |= ([.[1], .[2], .[0]] + .[3:])'; g3run
+g3row "H2c must-PASS: the deploy rule reordered after ssh./registry. verifies green" p_tls_ok
+cfg "tcp://10.0.1.30:5000"; G3_DEPLOY_SEQ="200 200 502" g3run
+g3row "D13: a 200 at reachability then a 502 after the pickup wait reds (origin-not-serving names :9443 and the terminator)" \
+  '[[ "$G3RC" -ne 0 ]] && grep -qxF "SOLEUR_TUNNEL_VERIFY cause=origin-not-serving tunnel=${NEW_TUN} connections=1" "$G3/out" && grep -qF "the pinned origin 10.0.1.12:9443 (stunnel4 TLS terminator" "$G3/out" && [[ "$(n_status)" -eq 3 ]] && one_marker'
+G3_DEPLOY_SEQ="200 200 200 502" g3run
+g3row "D13b: the third post-pickup check failing still reds (all 3 must be 200)" '[[ "$G3RC" -ne 0 ]] && [[ "$(n_status)" -eq 4 ]]'
+cfg "tcp://10.0.1.30:5000"
+# The helper itself (scripts/lib/tunnel-config-read.sh), sourced directly.
+tcr_lib="$REPO_ROOT/scripts/lib/tunnel-config-read.sh"
+jq -nc '{result: {config: {ingress: [
+  {hostname: "deploy.soleur.ai", service: "https://10.0.1.12:9443", originRequest: {caPool: "/etc/soleur/webhook-tls-ca.pem", noTLSVerify: false}},
+  {hostname: "deploy.soleur.ai", service: "https://10.0.1.12:9443"},
+  {hostname: "ssh.soleur.ai", service: "ssh://10.0.1.12:22", originRequest: {noTLSVerify: true}},
+  {service: "http_status:404"}]}}}' >"$G3/lib.json"
+# shellcheck source=scripts/lib/tunnel-config-read.sh disable=SC1090  # the lib path, or MLIB1's mutant of it
+lib_q() { ( source "$1" && tunnel_config_route_origin_request "$G3/lib.json" "$2" "$3" ) 2>/dev/null; }
+g3row "LIB1: an explicit noTLSVerify false prints false, and a rule with no originRequest prints <absent> (joined per rule)" \
+  '[[ "$(lib_q "$tcr_lib" deploy noTLSVerify)" == "false,<absent>" ]]'
+g3row "LIB2: a rule with no originRequest prints <absent> for all four keys" \
+  '[[ "$(lib_q "$tcr_lib" deploy caPool)" == "/etc/soleur/webhook-tls-ca.pem,<absent>" && "$(lib_q "$tcr_lib" deploy originServerName)" == "<absent>,<absent>" && "$(lib_q "$tcr_lib" deploy httpHostHeader)" == "<absent>,<absent>" ]]'
+g3row "LIB3: only rules under the route are read (the ssh. rule's noTLSVerify true never leaks into deploy.)" '[[ "$(lib_q "$tcr_lib" ssh noTLSVerify)" == "true" ]]'
+sed 's/if (\$o|has(\$k)) then (\$o\[\$k\]|tostring) else "<absent>" end/(\$o[\$k] \/\/ "<absent>" | tostring)/' "$tcr_lib" >"$G3/tcr-alt.sh"
+g3row "MLIB1: the // fallback (instead of has) turns an explicit false into <absent>, which LIB1 catches" \
+  '! cmp -s "$tcr_lib" "$G3/tcr-alt.sh" && [[ "$(lib_q "$G3/tcr-alt.sh" deploy noTLSVerify)" == "<absent>,<absent>" ]]'
 
 # Mutation proof: each Guard 3 row reds when its guard is removed. The mutant runs from a mirror of the repo layout
 # (the script resolves its infra dir from its own location and sources ../../../scripts/ on the failure path).
@@ -532,6 +622,20 @@ jq -nc '{success: false, errors: []}' >"$G3/cfg.json"; g3run "$MUT/m_tcr.sh"
 cp "$G3/tcr.bak" "$G3/tree/scripts/lib/tunnel-config-read.sh"
 g3row "MT5: a helper whose success check is gone lets T5a's success:false body through (no annotation)" '! grep -qF "CF API configurations read failed" "$G3/out"'
 cfg "tcp://10.0.1.30:5000"
+# #13782 Guard 1 row 6 and D13 mutants.
+g3mut m_notls 's = s.replace("TLS_SPECS=(\"caPool|exact|", "TLS_SPECS=() #(\"caPool|exact|", 1)' || fails=1
+cfg "tcp://10.0.1.30:5000"; g3run "$MUT/m_notls.sh"
+g3row "TLS6 (dispatch floor): a TLS block that runs zero checks reds on n_tls_checked, never a vacuous pass" \
+  '[[ "$G3RC" -ne 0 ]] && grep -qF "::error::internal: ran 0 deploy. TLS checks, expected 4" "$G3/out"'
+g3mut m_nopickup 's = s.replace("for check in 1 2 3; do", "for check in ; do", 1)' || fails=1
+G3_DEPLOY_SEQ="200 200 502" g3run "$MUT/m_nopickup.sh"
+g3row "MD13: without the post-pickup checks, D13's 200-then-502 verifies GREEN (D13 depends on them)" '[[ "$G3RC" -eq 0 ]]'
+cfg_mut '.result.config.ingress[0].originRequest.noTLSVerify = true'
+g3mut m_nonotls 's = s.replace("\"noTLSVerify|absent-or-false|\" ", "", 1)' || fails=1
+g3run "$MUT/m_nonotls.sh"
+g3row "MTLS3: without the noTLSVerify spec, TLS3 would pass the TLS block (only the floor catches it)" \
+  '! grep -qF "::error::live deploy. originRequest noTLSVerify" "$G3/out" && grep -qF "::error::internal: ran 3 deploy. TLS checks, expected 4" "$G3/out"'
+cfg "tcp://10.0.1.30:5000"
 
 # The real binary, on a synthesized provider-free root whose values all differ from the stub's, so a row whose real arm
 # is not wired cannot stay green. Absent terraform is a FAIL under CI (the job pins it), a printed skip elsewhere.
@@ -549,14 +653,14 @@ TF
   cfg "tcp://10.0.1.88:5999" "[]" "10.0.1.77" "10.0.1.79"
   G3_REAL_TF="$REAL_TF" g3run
   g3row "R1: the script's expression through the REAL terraform console resolves both values and verifies green" \
-    'p_reads_soleur_tunnel && grep -qxF "ok: live deploy. ingress service == http://10.0.1.77:9000" "$G3/out" && grep -qxF "ok: live ssh. ingress service == ssh://10.0.1.79:22" "$G3/out" && grep -qxF "ok: live registry. ingress service == tcp://10.0.1.88:5999" "$G3/out"'
+    'p_reads_soleur_tunnel && grep -qxF "ok: live deploy. ingress service == https://10.0.1.77:9443" "$G3/out" && grep -qxF "ok: live ssh. ingress service == ssh://10.0.1.79:22" "$G3/out" && grep -qxF "ok: live registry. ingress service == tcp://10.0.1.88:5999" "$G3/out"'
   G3_REAL_TF="$REAL_TF" g3run "$MUT/m_two.sh"
   g3row "R2: the pre-#13149 two-expression read through the REAL binary gets only the last answer (got '10.0.1.88:5999')" \
     'p_joint_stop && grep -qF "private_ip (got '"'"'10.0.1.88:5999'"'"')" "$G3/out"'
   g3mut m_web2 's = s.replace("jsonencode([var.web_hosts[\"web-1\"]", "jsonencode([var.web_hosts[\"web-2\"]", 1)' || fails=1
   G3_REAL_TF="$REAL_TF" g3run "$MUT/m_web2.sh"
   g3row "R3: an expression reading web-2 fails the ingress comparison with web-2's address" \
-    '[[ "$G3RC" -ne 0 ]] && grep -qF "live deploy. ingress service is '"'"'http://10.0.1.77:9000'"'"', expected '"'"'http://10.0.1.78:9000'"'"'" "$G3/out"'
+    '[[ "$G3RC" -ne 0 ]] && grep -qF "live deploy. ingress service is '"'"'https://10.0.1.77:9443'"'"', expected '"'"'https://10.0.1.78:9443'"'"'" "$G3/out"'
   printf 'nope = 1\n' >"$G3/tfroot/terraform.tfvars"
   G3_REAL_TF="$REAL_TF" g3run
   g3row "R4: a warning the REAL binary prints on stdout stops the read (rc 0) and is never echoed" \
@@ -572,7 +676,7 @@ fi
 # Floor, exiting directly (not through g3fail): rows that silently stop running must not read as green.
 # 4 of these are the real-binary rows, waived only on a local run without terraform. Decided here, outside the block that
 # holds them, so deleting that block cannot lower the floor too.
-G3_FLOOR=84  # #12867 C-a: +1 (T6, under_expected); J-a: +17 (J0-J9, T5a/T5b, MJ1-MJ4, MT5); was 66
+G3_FLOOR=108  # #13782 PR 2: +24 (TLS0-TLS7, H2a-H2c, D13 rows, LIB1-LIB3, MLIB1, TLS6, MD13, MTLS3); #12867 C-a: +1 (T6, under_expected); J-a: +17 (J0-J9, T5a/T5b, MJ1-MJ4, MT5); was 66
 [[ -z "$REAL_TF" && -z "${CI:-}" ]] && G3_FLOOR=$((G3_FLOOR - 4))
 [[ "$g3rows" -ge "$G3_FLOOR" ]] || { printf 'FAIL: only %s Guard 3 rows ran (floor %s)\n' "$g3rows" "$G3_FLOOR"; exit 1; }
 [[ "$fails" -eq 0 ]] || exit 1

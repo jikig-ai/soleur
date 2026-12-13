@@ -19,6 +19,12 @@
 #   tunnel_config_route_services <cfg-json> <route>
 #     Prints the services of EVERY ingress rule whose hostname starts with "<route>.", joined by ",": a second rule after
 #     a compliant first makes the answer differ from the single expected service.
+#   tunnel_config_route_origin_request <cfg-json> <route> <key>
+#     (#13782 PR 2, D2) Prints .originRequest[<key>] of EVERY ingress rule whose hostname starts with "<route>.", one
+#     value per rule, joined by ",". A key the rule does not carry prints the literal "<absent>" (the CF API omits unset
+#     keys), so an absent key and an explicit false stay distinguishable: `has($k)`, never `// "<absent>"`, which would
+#     turn an explicit false into the fallback. A non-object originRequest is a jq error and a non-zero exit, which the
+#     caller must treat as a failed read, never as a pass.
 #
 # Transport (#7797, #9597): the bearer rides curl's STDIN config (`--config -`), never its argument list; `--disable` first
 # (it aborts ~/.curlrc parsing) and `--noproxy '*'` keep a runner-level curlrc or proxy variable from redirecting the
@@ -63,4 +69,11 @@ tunnel_config_route_services() {
   jq -r --arg h "${2:?route}." '[.result.config.ingress[]?
            | select((.hostname // "") | startswith($h))
            | .service] | join(",")' <"${1:?cfg-json}"
+}
+
+tunnel_config_route_origin_request() {
+  jq -r --arg h "${2:?route}." --arg k "${3:?key}" '[.result.config.ingress[]?
+           | select((.hostname // "") | startswith($h))
+           | (.originRequest // {}) as $o
+           | if ($o|has($k)) then ($o[$k]|tostring) else "<absent>" end] | join(",")' <"${1:?cfg-json}"
 }

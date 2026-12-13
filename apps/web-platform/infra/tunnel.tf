@@ -43,12 +43,13 @@ locals {
   jump_holder_private_ip = local.jump_role_private_ips[local.jump_holder]
 }
 
-# (#12867 C-a, F10) The three ingress origins, named. The rendered config is unchanged (http://<web-1>:9000,
-# ssh://<jump holder>:22, tcp://10.0.1.30:5000); tunnel-origin-relative-ingress.test.sh pins each service to its local
-# and each local to its expression. bastion.tf's local.bastion_connector_origins is the bastion connector's uid-bound
+# (#12867 C-a, F10) The three ingress origins, named: https://<web-1 private_ip>:9443 (the stunnel4 TLS 1.3 terminator
+# in front of webhook :9000, #13782 PR 2 / ADR-346; it was plain http://<web-1>:9000 before), ssh://<jump holder>:22 and
+# tcp://10.0.1.30:5000. tunnel-origin-relative-ingress.test.sh pins each service to its local and each local to its
+# expression. bastion.tf's local.bastion_connector_origins is the bastion connector's uid-bound
 # copy of these destinations, except that its ssh. row is web-1's address, never the jump holder's (F15).
 locals {
-  tunnel_origin_deploy   = "http://${var.web_hosts["web-1"].private_ip}:9000"
+  tunnel_origin_deploy   = "https://${var.web_hosts["web-1"].private_ip}:9443"
   tunnel_origin_ssh      = "ssh://${local.jump_holder_private_ip}:22"
   tunnel_origin_registry = "tcp://${local.registry_endpoint}"
 }
@@ -76,12 +77,32 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" {
     # web-2, which is the point: nobody can say which host holds what. Correct-or-
     # unavailable ≻ silently-wrong.
     #
-    # The :9000 / :22 ports stay literals: webhook.service binds `-ip 0.0.0.0` with the
-    # port in its own config, so deriving it costs more than it buys. A decision, not an
-    # oversight. The IP is NEVER hardcoded — var.web_hosts is the canonical source.
+    # The :9443 / :22 ports stay literals: the terminator binds :9443 in webhook-tls.conf.tmpl
+    # and sshd binds :22 in its own config, so deriving them costs more than it buys. A
+    # decision, not an oversight. The IP is NEVER hardcoded — var.web_hosts is the canonical source.
+    #
+    # (#13782 PR 2, CTO D1) deploy. crosses 10.0.1.0/24 as TLS 1.3 to web-1's stunnel4 terminator
+    # (<web-1 private_ip>:9443 -> 127.0.0.1:9000), never plain HTTP: /hooks/infra-config carries
+    # Doppler prd tokens. The connector verifies the terminator's certificate against the pinned
+    # trust anchor at ca_pool, a path ON THE CONNECTOR HOST (web-2 via terraform_data.webhook_tls_ca_web2,
+    # a fresh web host via soleur-host-bootstrap.sh STAGE=webhook_tls_ca, the bastion via its
+    # connector render). A connector missing that file rejects the WHOLE config push and keeps its
+    # previous one (cloudflared LoadOriginCA), so every connector host must hold it first.
+    # NO http_host_header / origin_server_name: the certificate is IP-SAN-only, and Go verifies the
+    # dial host (the IP literal) with no SNI; a TLS name of deploy.<base> fails verification (a
+    # 502). Durations are v4 Go duration STRINGS (#6357/#6511): "1m30s" is the provider's own
+    # spelling of the 90s default (no perpetual diff) and stays below stunnel TIMEOUTidle = 180.
+    # verify-tunnel-ingress-origin.sh reads the live caPool / noTLSVerify / Host-SNI keys back after
+    # every apply (Guard 1); tunnel-origin-request-types.test.sh pins this block.
     ingress_rule {
       hostname = "deploy.${var.app_domain_base}"
       service  = local.tunnel_origin_deploy
+      origin_request {
+        ca_pool            = "/etc/soleur/webhook-tls-ca.pem"
+        no_tls_verify      = false
+        connect_timeout    = "5s"
+        keep_alive_timeout = "1m30s"
+      }
     }
     # SSH ingress for CI runner — `terraform_data.*` provisioner resources
     # in server.tf reach the host through this tunnel after the runner
@@ -187,7 +208,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" {
     # bastion reference to local.tunnel_origin_deploy would fail every bastion plan once web-1 leaves var.web_hosts
     # (try() cannot catch another local's evaluation error; measured on jump_locals_follow_a_third_web_host).
     precondition {
-      condition     = !contains(var.tunnel_connector_holders, "bastion") || try(contains(local.bastion_connector_origins, trimprefix(local.tunnel_origin_deploy, "http://")) && contains(local.bastion_connector_origins, trimprefix(local.tunnel_origin_registry, "tcp://")), false)
+      condition     = !contains(var.tunnel_connector_holders, "bastion") || try(contains(local.bastion_connector_origins, trimprefix(local.tunnel_origin_deploy, "https://")) && contains(local.bastion_connector_origins, trimprefix(local.tunnel_origin_registry, "tcp://")), false)
       error_message = "While var.tunnel_connector_holders holds bastion, the tunnel's deploy. and registry. origins must be in local.bastion_connector_origins (#12867 F10/F15): drop bastion from the holder set before moving an origin."
     }
   }

@@ -73,11 +73,12 @@ locals {
   # which iif/oif "lo" accept already admit. The two web-1 rows exist only while web-1 is a var.web_hosts key (the
   # filters yield nothing once it leaves; Step 7, #12871, moves deploy. and the drain target off web-1 first). The
   # deploy. row reads var.web_hosts, not local.tunnel_origin_deploy, because that local fails to evaluate once web-1
-  # leaves the map. The ports are tunnel.tf's literals. bastion-connector-origins.lock records the value;
+  # leaves the map. The ports are tunnel.tf's literals: deploy. is the stunnel4 TLS 1.3 terminator on :9443 since #13782
+  # (D4), never webhook.service's :9000. bastion-connector-origins.lock records the value;
   # tests/bastion-jump-locals.tftest.hcl and bastion-origins-holder-swap.test.sh hold the two equal.
   bastion_connector_origins = sort(concat(
     [for k, ip in local.jump_role_private_ips : "${ip}:22" if k == "web-1"],
-    [for k, h in var.web_hosts : "${h.private_ip}:9000" if k == "web-1"],
+    [for k, h in var.web_hosts : "${h.private_ip}:9443" if k == "web-1"],
     [local.registry_endpoint],
   ))
   # Joined here, not inside the precondition message: a quote nested in an interpolation inside an
@@ -125,6 +126,9 @@ locals {
     bastion_tunnel_token_env_b64   = local.bastion_tunnel_connector ? base64encode("TUNNEL_TOKEN=${cloudflare_zero_trust_tunnel_cloudflared.web.tunnel_token}\n") : ""
     bastion_connector_sh           = file("${path.module}/bastion-connector.sh")
     bastion_connector_origin_elems = join(", ", [for o in local.bastion_connector_origins : replace(o, ":", " . ")])
+    # (#13782 D4/D10) The webhook TLS trust anchor (the leaf certificate, public) for the connector's deploy. origin
+    # pin, base64 so no PEM newline reaches the cloud-config. "" while off, so the off render is byte-identical.
+    bastion_webhook_tls_ca_b64 = local.bastion_tunnel_connector ? base64encode(tls_self_signed_cert.webhook_tls.cert_pem) : ""
     # (#13894 ruling A) The identity project's DSN, for the id send only (bastion-identity.tf). "" while off.
     bastion_identity_dsn = local.bastion_tunnel_connector ? local.bastion_identity_dsn : ""
   })

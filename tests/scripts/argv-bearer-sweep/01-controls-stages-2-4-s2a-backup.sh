@@ -583,7 +583,7 @@ VTIO="$INFRA_SCRIPTS/verify-tunnel-ingress-origin.sh"
 [[ -f "$FHBT" && -f "$VTIO" ]] || fatal "stage 3: the live-in-apply scripts are missing ($FHBT, $VTIO)"
 printf '%s' '[]' > "$BODIES/empty_array.json"
 printf '%s' '{"data":[{"timestamp":"2026-10-01T00:00:00+00:00","stage":"app_zot","host_name":"soleur-web-9","detail":"synthetic"}]}' > "$BODIES/origin_event.json"
-printf '%s' '{"success":true,"result":{"config":{"ingress":[{"hostname":"deploy.soleur.example","service":"http://10.0.1.12:9000"},{"hostname":"ssh.soleur.example","service":"ssh://10.0.1.12:22"},{"hostname":"registry.soleur.example","service":"tcp://10.0.1.30:5000"},{"service":"http_status:404"}]}}}' > "$BODIES/cf_tunnel_cfg.json"
+printf '%s' '{"success":true,"result":{"config":{"ingress":[{"hostname":"deploy.soleur.example","service":"https://10.0.1.12:9443","originRequest":{"caPool":"/etc/soleur/webhook-tls-ca.pem"}},{"hostname":"ssh.soleur.example","service":"ssh://10.0.1.12:22"},{"hostname":"registry.soleur.example","service":"tcp://10.0.1.30:5000"},{"service":"http_status:404"}]}}}' > "$BODIES/cf_tunnel_cfg.json"
 
 # mutated_copy <script> <outfile> <from-literal> <to-literal>: a copy with ONE literal replaced;
 # FATAL if the literal is absent (a mutation that does not land reports the baseline, which is
