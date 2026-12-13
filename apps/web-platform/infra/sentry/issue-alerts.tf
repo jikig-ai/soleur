@@ -3470,3 +3470,45 @@ resource "sentry_alert" "keyward_refusal_or_watch" {
     ignore_changes = [environment]
   }
 }
+
+# Beta Tester application intake (/api/apply, Segment B, ADR-345). A founder who submits the
+# soleur.ai/pricing/ form and lands on /apply/error/ has lost their application with no other
+# trace, so the three ops on that path page: op=insert (the beta_applications write failed),
+# op=handler (an unexpected throw in the route), op=validate (a parse or allow-list rejection:
+# a static reason plus the contract field NAME, never the value). All three pass `null` as the
+# first argument (#8629), so their feature/op tags survive. op=origin and op=honeypot stay OUT:
+# op=origin passes an Error (pino-mirror would strip the tags) and both are bot-shaped traffic
+# with no burst rule; they remain searchable in Sentry. Emitters: app/api/apply/apply.ts and
+# app/api/apply/route.ts. Contract: test/sentry-beta-apply-alert-op-contract.test.ts.
+# Lifecycle triggers under `any-short`, as chat_message_save_failure: a new failure class pages
+# once, and re-pages when it comes back after the issue is resolved. UNUSED frequency_minutes=49.
+resource "sentry_alert" "beta_apply_failure" {
+  organization      = var.sentry_org
+  name              = "beta-apply-failure"
+  enabled           = true
+  frequency_minutes = 49
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { first_seen_event = {} },
+    { reappeared_event = {} },
+    { regression_event = {} },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "beta-apply" } },
+        { tagged_event = { key = "op", match = "in", value = "insert,handler,validate" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}

@@ -113,6 +113,9 @@ export const CONTENT_GENERATOR_PROMPT = `IMPORTANT: This is an automated CI work
 
 MILESTONE RULE: Every gh issue create command must include --milestone "Post-MVP / Later".
 
+SEGMENT B GUARDRAILS (#13980 — standing policy; retain after Wave 2b):
+- Topics: write only for the Segment B reader (a non-technical founder who already runs a SaaS) or the Segment B Tier 0 primary deal alternatives (Dev Agencies & Freelancers, Fractional CTOs, DIY AI Builders, Devin/Cofounder, Cursor). NEVER write a Tier 3 CaaS (Company-as-a-Service) article or state a Soleur price, even when a queue row asks for one — skip that row and select the next open item.
+
 STEP 1 — Select topic from queue:
 Read knowledge-base/marketing/seo-refresh-queue.md and identify the highest-priority open item without a "generated_date" annotation (skip sections/rows marked [DONE] or Done, skip Priority 3 Monitoring and Refresh Schedule, and NEVER read knowledge-base/marketing/archive/). Priority order: Segment B Topics first (P1 rows before P2), then Priority 1, then Priority 2 pillar, then Priority 2 comparison.
 
@@ -132,6 +135,7 @@ Ensure frontmatter has: publish_date: <today>, status: scheduled, channels: disc
 
 STEP 4 — Validation runs in CI (do NOT build locally):
 This ephemeral workspace is a shallow clone with no node_modules, so a local "npx @11ty/eleventy" build cannot run here. Validation happens on the PR the platform opens from your changes after the run: CI runs "npx @11ty/eleventy" and "scripts/validate-blog-links.sh", and the PR only auto-merges once those required checks pass. Your job is to make CI green — ensure the article's Eleventy frontmatter is valid and every internal link resolves. Do NOT attempt a local build or run the validation scripts yourself.
+Before finishing, re-read the article and its distribution content: no Soleur price, no Company-as-a-Service as the current offer, and no banned claims (knowledge-base/marketing/brand-guide.md §Banned claims). The PR's required \`test\` check runs Guard 1 (plugins/soleur/test/segment-b-positioning-guard.test.ts) on the built site.
 
 STEP 5 — Record topic in queue:
 Update seo-refresh-queue.md with generated_date annotation.

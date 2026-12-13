@@ -297,6 +297,16 @@ describe("POST /api/apply", () => {
     expect(mockSubscribeToWaitlist).not.toHaveBeenCalled();
     expect(mockSendBetaApplicationOpsNotice).not.toHaveBeenCalled();
     expect(mockRejectCsrf).not.toHaveBeenCalled();
+
+    // A password manager filling the honeypot would drop a real application, so every
+    // trip is visible: one throttled warning, null first arg (#8629), no extra, no value.
+    expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
+    const [errArg, meta] = mockWarnSilentFallback.mock.calls[0] as [unknown, Record<string, unknown>];
+    expect(errArg).toBeNull();
+    expect(meta.feature).toBe("beta-apply");
+    expect(meta.op).toBe("honeypot");
+    expect(meta.extra).toBeUndefined();
+    expect(JSON.stringify(mockWarnSilentFallback.mock.calls)).not.toContain("spam.example");
   });
 
   test.each([
@@ -611,6 +621,82 @@ describe("POST /api/apply", () => {
       await assertRedirect(res, ERROR_URL);
     }
     expect(mockInsert).not.toHaveBeenCalled();
+  });
+
+  test.each<[string, Record<string, string>, { reason: string; field?: string }]>([
+    ["enum value off the allow-list", { stage: "not_in_allowlist" }, { reason: "not_allowed", field: "stage" }],
+    ["required field empty", { product_name: "" }, { reason: "required", field: "product_name" }],
+    ["over-length field", { product_name: "x".repeat(121) }, { reason: "too_long", field: "product_name" }],
+    ["dangerous URL scheme", { product_url: "javascript:alert(1)" }, { reason: "dangerous_scheme", field: "product_url" }],
+    ["malformed email", { email: "not-an-email" }, { reason: "invalid_email", field: "email" }],
+    ["NUL byte", { product_name: "Bad\u0000Name" }, { reason: "nul_byte", field: "product_name" }],
+    ["conditional field blank", { trigger: "something_else", trigger_other: "   " }, { reason: "required_when", field: "trigger_other" }],
+    ["unknown field (name never echoed)", { unexpected_extra_field: "foo" }, { reason: "unknown_field" }],
+  ])("validation failure (%s) → 303 error and one warnSilentFallback(null, op=validate) carrying field NAME + reason only", async (_label, overrides, expected) => {
+    const { POST } = await importRoute();
+    const res = await POST(
+      makeFormRequest({
+        fields: validFields({ ...overrides, email: overrides.email ?? "validate-pii@invoicely.example" }),
+        cfConnectingIp: "203.0.113.120",
+      }),
+    );
+    await assertRedirect(res, ERROR_URL);
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
+    const [errArg, meta] = mockWarnSilentFallback.mock.calls[0] as [unknown, Record<string, unknown>];
+    expect(errArg).toBeNull();
+    expect(meta.feature).toBe("beta-apply");
+    expect(meta.op).toBe("validate");
+    expect(meta.extra).toEqual(expected);
+    const serialized = JSON.stringify(mockWarnSilentFallback.mock.calls);
+    expect(serialized).not.toContain("validate-pii@invoicely.example");
+    expect(serialized).not.toContain("unexpected_extra_field");
+    for (const value of Object.values(overrides)) {
+      if (value.trim().length > 3) expect(serialized).not.toContain(value);
+    }
+  });
+
+  test("parse failure (unsupported content-type, repeated key) → 303 error and warnSilentFallback(null, op=validate) with reason only", async () => {
+    const { POST } = await importRoute();
+    const jsonRes = await POST(
+      makeFormRequest({
+        contentType: "application/json",
+        rawBody: JSON.stringify(validFields()),
+        cfConnectingIp: "203.0.113.121",
+      }),
+    );
+    await assertRedirect(jsonRes, ERROR_URL);
+    const params = new URLSearchParams(validFields());
+    params.append("stage", "pre_launch");
+    const dupRes = await POST(
+      makeFormRequest({ rawBody: params.toString(), cfConnectingIp: "203.0.113.122" }),
+    );
+    await assertRedirect(dupRes, ERROR_URL);
+
+    expect(mockWarnSilentFallback).toHaveBeenCalledTimes(2);
+    const metas = mockWarnSilentFallback.mock.calls.map((c) => {
+      expect(c[0]).toBeNull();
+      return c[1] as Record<string, unknown>;
+    });
+    expect(metas.map((m) => [m.feature, m.op, m.extra])).toEqual([
+      ["beta-apply", "validate", { reason: "content_type" }],
+      ["beta-apply", "validate", { reason: "duplicate_field" }],
+    ]);
+    expect(JSON.stringify(mockWarnSilentFallback.mock.calls)).not.toContain("founder@invoicely.example");
+  });
+
+  test("validation-rejection Sentry warnings are throttled per cf-connecting-ip", async () => {
+    const { POST } = await importRoute();
+    for (let i = 0; i < 8; i++) {
+      const res = await POST(
+        makeFormRequest({
+          fields: validFields({ stage: "not_in_allowlist" }),
+          cfConnectingIp: "203.0.113.123",
+        }),
+      );
+      await assertRedirect(res, ERROR_URL);
+    }
+    expect(mockWarnSilentFallback.mock.calls.length).toBeLessThanOrEqual(5);
   });
 
   test("trigger='something_else' normalizes CRLF so 500-char multi-line textarea fits, while trigger_other is nulled for other triggers", async () => {

@@ -135,6 +135,11 @@ describe("CONTENT_GENERATOR_PROMPT — STEP 1b Segment B growth-plan fallback (#
 
   const SEGMENT_B_FALLBACK =
     "AI Engineering Department content for non-technical founders who already run a SaaS";
+  // Pinned verbatim (standing policy, #13980): paraphrase drift fails here.
+  const SEGMENT_B_GUARDRAIL_LINE =
+    "- Topics: write only for the Segment B reader (a non-technical founder who already runs a SaaS) or the Segment B Tier 0 primary deal alternatives (Dev Agencies & Freelancers, Fractional CTOs, DIY AI Builders, Devin/Cofounder, Cursor). NEVER write a Tier 3 CaaS (Company-as-a-Service) article or state a Soleur price, even when a queue row asks for one — skip that row and select the next open item.";
+  const SEGMENT_B_VERIFY_LINE =
+    "Before finishing, re-read the article and its distribution content: no Soleur price, no Company-as-a-Service as the current offer, and no banned claims (knowledge-base/marketing/brand-guide.md §Banned claims). The PR's required `test` check runs Guard 1 (plugins/soleur/test/segment-b-positioning-guard.test.ts) on the built site.";
 
   it("extracts the contiguous STEP 1 through STEP 1b region without STEP 2 bleed", () => {
     expect(CONTENT_GENERATOR_PROMPT.length).toBeGreaterThan(0);
@@ -153,7 +158,24 @@ describe("CONTENT_GENERATOR_PROMPT — STEP 1b Segment B growth-plan fallback (#
     expect(CONTENT_GENERATOR_PROMPT).not.toContain(
       "Company-as-a-Service content for solo founders",
     );
-    expect(CONTENT_GENERATOR_PROMPT).not.toMatch(/Company-as-a-Service/i);
+    // The term may appear ONLY inside the two pinned prohibitions below; anywhere
+    // else (a fallback topic, a framing line) is the old positioning returning.
+    const withoutPinnedProhibitions = CONTENT_GENERATOR_PROMPT.replace(
+      SEGMENT_B_GUARDRAIL_LINE,
+      "",
+    ).replace(SEGMENT_B_VERIFY_LINE, "");
+    expect(withoutPinnedProhibitions).not.toMatch(/Company-as-a-Service/i);
+  });
+
+  it("pins the Segment B guardrail block verbatim, above STEP 1", () => {
+    const block = [
+      "SEGMENT B GUARDRAILS (#13980 — standing policy; retain after Wave 2b):",
+      SEGMENT_B_GUARDRAIL_LINE,
+    ].join("\n");
+    expect(CONTENT_GENERATOR_PROMPT).toContain(block);
+    expect(CONTENT_GENERATOR_PROMPT.indexOf(block)).toBeLessThan(
+      CONTENT_GENERATOR_PROMPT.indexOf("STEP 1 —"),
+    );
   });
 
   it("the Wave 0 queue-hold stop wording is gone from the prompt", () => {
@@ -259,6 +281,16 @@ describe("CONTENT_GENERATOR_PROMPT — STEP 4 CI-deferred validation (#4987)", (
     // gate (e.g. CI runs "npx @11ty/eleventy"), never as a leading imperative.
     expect(step4).not.toMatch(/^\s*npx @11ty\/eleventy/m);
     expect(step4).not.toMatch(/^\s*bash scripts\/validate-blog-links\.sh/m);
+  });
+
+  it("STEP 4 carries the Segment B verification line verbatim (Guard 1 runs on the PR)", () => {
+    // Read the exported value (not SUT_SOURCE): the source escapes the backticks.
+    const promptStep4 =
+      CONTENT_GENERATOR_PROMPT.match(/^STEP 4 —[\s\S]*?(?=\n\nSTEP 5 —)/m)?.[0] ?? "";
+    expect(promptStep4.length).toBeGreaterThan(0);
+    expect(promptStep4).toContain(
+      "Before finishing, re-read the article and its distribution content: no Soleur price, no Company-as-a-Service as the current offer, and no banned claims (knowledge-base/marketing/brand-guide.md §Banned claims). The PR's required `test` check runs Guard 1 (plugins/soleur/test/segment-b-positioning-guard.test.ts) on the built site.",
+    );
   });
 
   it("STEP 4 still names the CI validation commands (@11ty/eleventy + validate-blog-links)", () => {
