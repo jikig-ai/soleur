@@ -738,6 +738,12 @@ Appended; no earlier text is edited. Ruled by the CTO agent (H1-H8, H10, H13, H1
 - **(c) Trigger (a) of the 2026-11-19 and 2026-12-07 addenda is discharged.** The five `as unknown as ApprovalRpcClient` casts are replaced by `toApprovalRpcClient` in `server/approval/rpc-client.ts`, a wrapper with no cast and no default client, which is the run-time narrowing. `test/approval/rpc-client-single-narrowing.test.ts` (Guard 1) fails on any cast to `ApprovalRpcClient` (or an alias of it) in non-test source under `apps/web-platform/`. Limit: `ApprovalRpcClient` is structural, so a bare Supabase client passed straight to a service function still type-checks without the adapter; that gap is tracked by #13817.
 - **(d) "Inbox settle fyi on decided rows" moves to the Gate C-5 legal PR** (CLO H9, CTO H10). What that PR must ship is owned by the 2026-12-09 entry on the "Approval queue: public wording and enabling gate" row of `knowledge-base/legal/compliance-posture.md`.
 
+## Addendum — 2026-12-13 (#13347): `git-isolated-push-dir` strict 0-byte `objects/info/alternates` anchor accommodation
+
+Appended; no earlier text is edited. Ruled by the CTO agent on 2026-12-13 (persisted in `knowledge-base/project/specs/feat-one-shot-fix-13347-14085-git-dir-shape-overlay/decision-challenges.md`).
+
+- **Alignment of item E5 / Guard 1 (`G1-HD8`) with `host-git.ts`.** `apps/web-platform/server/git-isolated-push-dir.ts` (`assertObjectStorePlain`) imports `isInertSandboxAlternatesAnchor` from leaf `./host-git` and applies it via explicit `lstatSync` strictly to `objects/info/alternates` (skipping a vanished `ENOENT` entry, consistent with `mayBeGone = true`). Non-empty (even 1-byte), symlinked, hardlinked (`nlink !== 1`), directory, or non-regular `objects/info/alternates` entries and all `objects/info/http-alternates` entries (even 0-byte) remain refused with `IsolatedPushDirRefusal("object_store_redirect")`. Guard 1 mutation row `G1-HD8-isolated-dir-allows-an-alternates-chain-file` in `apps/web-platform/test/approval-guard1-mutation.test.sh` is re-anchored onto the updated check block so the alternates/http-alternates mutation gate remains active.
+
 ## Diagram
 
 C4: `platform.infra.approvalStore` ("Approval Requests") with `webapp -> approvalStore` and `engine -> approvalStore`, included in the `containers` view.

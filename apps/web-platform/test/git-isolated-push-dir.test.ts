@@ -8,6 +8,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -404,6 +405,84 @@ describe("createIsolatedPushDir", () => {
       mkdirSync(join(ws, ".git", "objects", "info"), { recursive: true });
       writeFileSync(join(ws, ".git", "objects", "info", name), `${join(victim, ".git", "objects")}\n`);
       expect(reasonOf()).toBe("object_store_redirect");
+    });
+
+    test("0-byte plain single-link objects/info/alternates and full SDK objects/info layout pass (#13347)", () => {
+      mkdirSync(join(ws, ".git", "objects", "info", ".claude-sandbox-noreplace"), { recursive: true });
+      mkdirSync(join(ws, ".git", "objects", "info", "commit-graphs", ".claude-sandbox-noreplace"), { recursive: true });
+      writeFileSync(join(ws, ".git", "objects", "info", "alternates"), "", { mode: 0o644 });
+      const dir = createIsolatedPushDir(ws);
+      try {
+        const out = execFileSync("git", ["cat-file", "-t", sha], {
+          encoding: "utf8",
+          env: { ...gitFixtureEnv(base), GIT_DIR: dir.gitDir, GIT_ALTERNATE_OBJECT_DIRECTORIES: dir.alternateObjectDirectory },
+        }).trim();
+        expect(out).toBe("commit");
+      } finally {
+        dir.dispose();
+      }
+    });
+
+    test("non-inert objects/info/alternates variants and 0-byte http-alternates still refuse as object_store_redirect (#13347)", { timeout: 10_000 }, () => {
+      const infoDir = join(ws, ".git", "objects", "info");
+      mkdirSync(infoDir, { recursive: true });
+      const alt = join(infoDir, "alternates");
+
+      // 1-byte alternates
+      writeFileSync(alt, "\n");
+      expect(reasonOf(), "1-byte alternates").toBe("object_store_redirect");
+      rmSync(alt);
+
+      // hardlinked 0-byte alternates (nlink === 2)
+      const alias = join(base, "alt-hardlink-alias");
+      writeFileSync(alias, "");
+      linkSync(alias, alt);
+      expect(reasonOf(), "hardlinked 0-byte alternates").toBe("object_store_redirect");
+      rmSync(alt);
+
+      // symlink to /dev/null
+      symlinkSync("/dev/null", alt);
+      expect(reasonOf(), "symlink-to-dev-null alternates").toBe("object_store_redirect");
+      rmSync(alt);
+
+      // symlink to a 0-byte plain regular file (non-vacuous against lstatSync -> statSync)
+      const emptyTarget = join(base, "alt-empty-regular");
+      writeFileSync(emptyTarget, "", { mode: 0o644 });
+      symlinkSync(emptyTarget, alt);
+      expect(reasonOf(), "symlink-to-0-byte-regular alternates").toBe("object_store_redirect");
+      rmSync(alt);
+
+      // dangling symlink
+      symlinkSync(join(base, "alt-dangling-missing"), alt);
+      expect(reasonOf(), "dangling-symlink alternates").toBe("object_store_redirect");
+      rmSync(alt);
+
+      // directory at objects/info/alternates
+      mkdirSync(alt);
+      expect(reasonOf(), "dir alternates").toBe("object_store_redirect");
+      rmSync(alt, { recursive: true });
+
+      // FIFO at objects/info/alternates
+      execFileSync("mkfifo", [alt], { env: NON_GIT_ENV });
+      expect(reasonOf(), "fifo alternates").toBe("object_store_redirect");
+      rmSync(alt);
+
+      // 0-byte http-alternates remains unconditionally refused
+      const httpAlt = join(infoDir, "http-alternates");
+      writeFileSync(httpAlt, "");
+      expect(reasonOf(), "0-byte http-alternates").toBe("object_store_redirect");
+    });
+
+    test("objects/info/alternates lstat faults: ENOENT skips cleanly (vanished entry), EACCES refuses as setup_failed (#13347)", () => {
+      const infoDir = join(ws, ".git", "objects", "info");
+      mkdirSync(infoDir, { recursive: true });
+      writeFileSync(join(infoDir, "alternates"), "");
+
+      h.lstatFault = { suffix: "/objects/info/alternates", code: "ENOENT" };
+      createIsolatedPushDir(ws).dispose();
+
+      h.lstatFault = { suffix: "/objects/info/alternates", code: "EACCES" };
+      expect(reasonOf()).toBe("setup_failed");
     });
 
     describe("an entry that disappears between the listing and its scan (a concurrent git gc) is gone, not tamper", () => {

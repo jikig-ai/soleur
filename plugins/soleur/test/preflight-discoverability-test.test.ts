@@ -3243,14 +3243,22 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // web-1 via journald -> Vector -> Better Stack Logs source 2457081. NO SUBSTITUTE: Better Stack
   // Logs exposes no unauthenticated read surface, and no public endpoint exposes host-local TLS
   // terminator liveness or cert-expiry telemetry without SSH. Genuine.
-  // 116 -> 117 on 2026-12-13 (#13782 PR 2): the new entry is
+  // 116 -> 117 on 2026-12-13 (#13347, #14085, PR #14088): the new entry is
+  // `2026-12-13-fix-13347-14085-git-dir-shape-overlay-plan.md`. PLACEMENT: a correctly-indented
+  // child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep "git-dir-shape|git-data-overlay|git_data_replication_success"`)
+  // queries the Better Stack ClickHouse warehouse with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}
+  // from Doppler soleur/prd_terraform for host-git refusal, overlay, and replication telemetry
+  // shipped from web-1/web-2. NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read
+  // surface, and no public endpoint exposes fleet host-git/overlay/replication logs without SSH. Genuine.
+  // 117 -> 118 on 2026-12-13 (#13782 PR 2, merged after PR #14088 took 117): the new entry is
   // `2026-12-13-feat-13782-webhook-tls-tunnel-cutover-plan.md`. PLACEMENT: a correctly-indented child of its
   // `discoverability_test:` sub-block, value on one line. TRUTH: the same probe as the 115 -> 116 entry
   // (`bash scripts/betterstack-query.sh --since 30m --grep SOLEUR_WEBHOOK_TLS_HEALTH --limit 3`), now proving the
   // terminator that serves deploy. after the tunnel cutover, with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from
   // Doppler soleur/prd_terraform. NO SUBSTITUTE: deploy.soleur.ai is CF-Access-gated and the terminator lives on
   // private-network web-1, so no unauthenticated surface reports its health. Genuine.
-  const BASELINE_DECLARED_PROBES = 117;
+  const BASELINE_DECLARED_PROBES = 118;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
