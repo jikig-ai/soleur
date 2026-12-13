@@ -39,7 +39,7 @@ The rulings live in `decision-challenges.md` (D1-D16, CPO, user-challenges). Run
 - [x] 1.2 `tunnel-origin-request-types.test.sh` and `tunnel-origin-relative-ingress.test.sh`.
 - [x] 1.3 `webhook-tls.test.sh`: the T3n rewrite (Guard 3), alert rows (Guard 2) and bastion CA rows.
 - [x] 1.4 `bastion-connector.test.sh`: the Guard 4 matrix, plus one real-openssl case (ephemeral port, EXIT trap).
-- [ ] 1.5 Confirm `bastion-jump-locals.tftest.hcl` `run "accept_web2_and_bastion"` reds before the precondition edit.
+- [x] 1.5 Confirm `bastion-jump-locals.tftest.hcl` `run "accept_web2_and_bastion"` reds before the precondition edit.
 
 ## Phase 2: PR 2b GREEN, cutover and gate
 
@@ -53,7 +53,7 @@ The rulings live in `decision-challenges.md` (D1-D16, CPO, user-challenges). Run
 
 - [x] 3.1 `bastion.tf` (origin row `:9443`, `bastion_webhook_tls_ca_b64`), the `bastion-cloud-init.yml` CA entry, and `bastion-connector-origins.lock`.
 - [x] 3.2 `bastion-connector.sh probe`: D4(a) CA checks, plus D4(b) `s_client -tls1_3 -partial_chain -verify_ip` per `:9443` row.
-- [ ] 3.3 `bastion.test.sh` (template inputs, the merge-base off-render `cmp`, BUDGET), `BASTION_TPL_KEYS`, and the `cloud-init-user-data-size.test.ts` high-entropy CA `modeledValue`.
+- [x] 3.3 `bastion.test.sh` (template inputs, the merge-base off-render `cmp`, BUDGET), `BASTION_TPL_KEYS`, and the `cloud-init-user-data-size.test.ts` high-entropy CA `modeledValue`.
 
 ## Phase 4: PR 2b GREEN, alert, workflow and boot
 
@@ -68,8 +68,8 @@ The rulings live in `decision-challenges.md` (D1-D16, CPO, user-challenges). Run
 - [x] 5.1 Edit the `model.c4` prose, regenerate `model.likec4.json`, then run `c4-count-parity.test.sh` and vitest `c4-canonical-mirror.test.ts`.
 - [x] 5.2 ADR-346 → `accepted` (rollback recipe, run 49059146124, `#N`), plus the ADR-343 addendum pointer.
 - [x] 5.3 Ledger: rename the primary row and flip it (D6, literal `#N`), redraft the sibling row's `does_not_defend`, then run `lint-encryption-posture.py --repo-sweep`.
-- [ ] 5.4 Run `web-hosts-generic.test.sh` (zero delta), the shell-trace lint, the infra-no-human-steps lint, and shellcheck on the five scripts.
-- [ ] 5.5 Rollback rehearsal: in a scratch worktree, partially revert the cutover, then run the infradir test and `betterstack-alert-structure.test.sh`. Push a ready revert branch.
+- [x] 5.4 Run `web-hosts-generic.test.sh` (zero delta), the shell-trace lint, the infra-no-human-steps lint, and shellcheck on the five scripts.
+- [x] 5.5 Rollback rehearsal: in a scratch worktree, partially revert the cutover, then run the infradir test and `betterstack-alert-structure.test.sh`. Push a ready revert branch.
 
 ## Phase 6: Ship PR 2b and verify post-merge
 
