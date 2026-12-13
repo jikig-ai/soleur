@@ -169,6 +169,10 @@
           "url": "/skills/"
         },
         {
+          "label": "Using /goal with Soleur",
+          "url": "/goal-primitive/"
+        },
+        {
           "label": "GitHub",
           "url": "https://github.com/jikig-ai/soleur",
           "external": true

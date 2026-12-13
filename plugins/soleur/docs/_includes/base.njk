@@ -115,10 +115,10 @@
        rules .site-header, .header-mark, .header-name, .nav-links*, .nav-toggle*,
        .nav-cta-slot, .nav-cta, .nav-has-children, .nav-dropdown*, .nav-submenu*,
        .nav-caret, .skip-link, .landing-hero*, .section-label,
-       .section-title, .section-desc, .landing-section, .landing-section-inner,
+       .section-title, .landing-section, .landing-section-inner,
        .landing-stats, .landing-stat*, .btn, .btn-primary, .btn--sm,
-       .newsletter-form*, .btn-secondary (hero CTA), .sr-only, .hero (blog), .blog-post-meta,
-       .page-hero*, .landing-cta*, .honeypot-trap, .hero-microcopy, .control-tiles,
+       .newsletter-form*, .newsletter-privacy, .newsletter-status, .btn-secondary (hero CTA), .sr-only, .hero (blog), .blog-post-meta,
+       .page-hero*, .honeypot-trap, .hero-microcopy, .control-tiles,
        .control-tile*, .vision-banner. Any new selector rendered
        above the fold on any docs page MUST be added here AND covered by the
        deploy-docs screenshot gate (plugins/soleur/docs/scripts/screenshot-gate.mjs)
@@ -180,6 +180,8 @@
       .newsletter-form input[type="email"]{flex:1 1 220px;padding:var(--space-3) var(--space-4);background:var(--color-bg);border:1px solid var(--color-border);border-radius:4px;color:var(--color-text);font-size:var(--text-base)}
       .newsletter-form input[type="email"]:focus{outline:2px solid var(--color-focus);outline-offset:2px;border-color:var(--color-accent)}
       .newsletter-form input[type="email"]::placeholder{color:var(--color-text-tertiary)}
+      .newsletter-privacy{flex-basis:100%;font-size:var(--text-xs);color:var(--color-text-secondary);margin-top:var(--space-1)}
+      .newsletter-status{flex-basis:100%;font-size:var(--text-sm);min-height:1.5em}
       .newsletter-form button[type="submit"]{cursor:pointer;border:none}
       .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
       .btn-secondary{border:1px solid var(--color-border);color:var(--color-text-secondary);padding:var(--space-4) var(--space-6)}
@@ -212,15 +214,10 @@
       .page-hero h1{font-size:var(--text-4xl);margin-bottom:var(--space-4);letter-spacing:-0.02em}
       .page-hero p{font-size:var(--text-lg);color:var(--color-text-secondary);max-width:600px;margin-inline:auto}
       #existing-customers{scroll-margin-top:calc(var(--header-h) + var(--space-4));margin-top:var(--space-4)}
-      /* .landing-cta — used on /pricing/ #waitlist (above the fold). Mirror of `.landing-cta` rule in css/style.css */
-      .landing-cta{background:linear-gradient(180deg,var(--color-bg) 0%,var(--color-bg-tertiary) 100%);padding:var(--space-12) var(--space-5);text-align:center}
-      .landing-cta h2{font-family:var(--font-display);font-size:var(--text-4xl);font-weight:500;margin-bottom:var(--space-4)}
-      .landing-cta p{font-size:1.0625rem;color:var(--color-text-secondary);margin-bottom:var(--space-8)}
-      /* .landing-section + .section-title + .section-desc — first content section after every page-hero. Mirror of `.landing-section` / `.section-title` / `.section-desc` in css/style.css (`.section-label` already inlined above) */
+      /* .landing-section + .section-title — first content section after every page-hero. Mirror of `.landing-section` / `.section-title` in css/style.css (`.section-label` already inlined above) */
       .landing-section{padding:var(--space-10) var(--space-5)}
       .landing-section-inner{max-width:1200px;margin-inline:auto}
       .section-title{font-family:var(--font-display);font-size:2.625rem;font-weight:500;text-align:center;max-width:800px;margin-inline:auto;margin-bottom:var(--space-4);line-height:1.15}
-      .section-desc{font-size:1.0625rem;color:var(--color-text-secondary);text-align:center;max-width:640px;margin-inline:auto;line-height:1.7;margin-bottom:var(--space-8)}
       /* .honeypot-trap — site-wide via _includes/newsletter-form.njk; visible during FOUC if not inlined. Mirror of `.honeypot-trap` rule in css/style.css */
       .honeypot-trap{position:absolute;left:-9999px;height:0;overflow:hidden}
     }

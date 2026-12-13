@@ -49,11 +49,9 @@ const SAMPLE_BUILT_PAGE = resolve(SITE_ROOT, "pricing/index.html");
 const ABOVE_FOLD_PREFIXES = [
   "page-hero",
   "landing-hero",
-  "landing-cta",
   "landing-section",
   "section-label",
   "section-title",
-  "section-desc",
   "honeypot-trap",
   "site-header",
   "header-mark",

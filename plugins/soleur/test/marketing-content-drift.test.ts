@@ -345,10 +345,12 @@ describe("marketing-content-drift", () => {
     expect(isAllowlisted(join(KB_ROOT, "marketing", "archived-messaging.md"))).toBe(false);
   });
 
-  test("Test 5: /pricing/ removes old hiring-comparison footnote and public prices (price takedown, Ref #13980)", () => {
+  test("Test 5: /pricing/ removes the old hiring-comparison footnote (price rule: Guard 1, Ref #13980)", () => {
     if (!buildOk) throw new Error(`Eleventy build failed:\n${buildStderr}`);
     const html = readFileSync(join(SITE_ROOT, "pricing", "index.html"), "utf8");
     expect(html).not.toMatch(/\bclass=["'][^"']*\bhiring-footnote\b[^"']*["']/i);
-    expect(html).not.toMatch(/\$\s?\d/);
+    // The price rule itself moved to segment-b-positioning-guard.test.ts (Guard 1 is its
+    // only owner, Wave 2b): /pricing/ now carries MRR bands ("$0", "Up to $10K") that are
+    // application answers, not prices, so a bare `$<digit>` pin no longer states the property.
   });
 });
