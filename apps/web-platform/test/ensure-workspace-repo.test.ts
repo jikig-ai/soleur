@@ -61,9 +61,12 @@ vi.mock("@/server/git-worktree-validity", () => ({
   isStrandingFilePointer: (s: { kind: string; gitdirEscapesWorkspace?: boolean }) =>
     s.kind === "file-pointer" && s.gitdirEscapesWorkspace !== false,
 }));
-vi.mock("@/server/workspace-permission-lock", () => ({
-  withWorkspacePermissionLock: (_p: string, fn: () => unknown) => fn(),
-}));
+vi.mock("@/server/workspace-permission-lock", async () => {
+  const actual = await vi.importActual<typeof import("@/server/workspace-permission-lock")>(
+    "@/server/workspace-permission-lock",
+  );
+  return { withWorkspacePermissionLock: actual.withWorkspacePermissionLock };
+});
 vi.mock("@/server/git-auth", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/git-auth")>()),
   gitWithInstallationAuth: vi.fn(),
@@ -315,25 +318,54 @@ describe("ensureWorkspaceRepoCloned", () => {
     expect(mockGraftRepoClone).not.toHaveBeenCalled();
   });
 
-  it("file-pointer heal: a racer that grafts a valid .git mid-lock → no unlink, no double-clone", async () => {
-    // First probe (gate) sees a file-pointer; the lock re-check sees a valid dir
-    // (a racer grafted) → the unlink is skipped.
-    mockProbeShape
-      .mockReturnValueOnce({ kind: "file-pointer", gitdirEscapesWorkspace: true })
-      .mockReturnValue({ kind: "dir-valid" });
-    mockExistsSync.mockReturnValue(true);
-    mockIsValid.mockReturnValue(true); // racer's valid .git → clone no-op
+  it("file-pointer heal: a racer that grafts a valid .git before this caller acquires the outer lock → no second unlink, no double-clone", async () => {
+    // Drive TWO concurrent callers under the real FIFO withWorkspacePermissionLock:
+    // Caller 1 sees the escaping file-pointer, unlinks it, and grafts a valid dir;
+    // queued Caller 2 enters the outer lock after Caller 1 finishes, sees `dir-valid`
+    // + `isValidGitWorkTree === true`, and skips both `rm` and `graftFn`.
+    let healed = false;
+    let enterGraft!: () => void;
+    let releaseGraft!: () => void;
+    const inGraft = new Promise<void>((r) => {
+      enterGraft = r;
+    });
+    const graftGate = new Promise<void>((r) => {
+      releaseGraft = r;
+    });
 
-    const out = await ensureWorkspaceRepoCloned({
+    mockProbeShape.mockImplementation(() =>
+      healed ? { kind: "dir-valid" } : { kind: "file-pointer", gitdirEscapesWorkspace: true },
+    );
+    mockExistsSync.mockImplementation(() => healed);
+    mockIsValid.mockImplementation(() => healed);
+    mockGraftRepoClone.mockImplementation(async () => {
+      enterGraft();
+      await graftGate;
+      healed = true;
+    });
+
+    const p1 = ensureWorkspaceRepoCloned({
       userId: "u1",
       workspacePath: WS,
       installationId: 123,
       repoUrl: REPO,
     });
+    await inGraft;
 
-    expect(out).toBe("ok");
-    expect(mockRm).not.toHaveBeenCalled(); // re-check under lock saw a valid dir
-    expect(mockGraftRepoClone).not.toHaveBeenCalled();
+    // Caller 2 queues behind Caller 1 on the real outer workspace lock.
+    const p2 = ensureWorkspaceRepoCloned({
+      userId: "u1",
+      workspacePath: WS,
+      installationId: 123,
+      repoUrl: REPO,
+    });
+    releaseGraft();
+
+    const [out1, out2] = await Promise.all([p1, p2]);
+    expect(out1).toBe("ok");
+    expect(out2).toBe("ok");
+    expect(mockRm).toHaveBeenCalledTimes(1); // only Caller 1 unlinked the pointer
+    expect(mockGraftRepoClone).toHaveBeenCalledTimes(1); // only Caller 1 cloned
   });
 
   it("non-github / malformed repo_url → skip + Sentry, no clone (argv/format guard)", async () => {

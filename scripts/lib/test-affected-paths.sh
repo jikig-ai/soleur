@@ -1148,6 +1148,27 @@ AFFECTED_SCRIPTS_TEST_AFFECTED_DERIVE_CACHE_PATHS=(
   "scripts/test-all.sh"
   "scripts/lib/test-affected-paths.sh"
 )
+# #13762 retro: the workflow-consumer selector battery. Its live rows (L1-L3) read the census registry,
+# the runner's enumeration and the changed-path helper, none reached by argv or name-stem derivation.
+# The durations edge is spelled `glob:scripts/*suite-durations*.tsv` (the selector reads
+# scripts/suite-durations*.tsv): the #9813 grammar requires the literal head before the first `*` to end
+# in /, so `glob:scripts/suite-durations*.tsv` is refused by lint-orphan-test-suites.sh.
+AFFECTED_SCRIPTS_WORKFLOW_CONSUMER_SUITES_PATHS=(
+  "scripts/workflow-consumer-suites.sh"
+  "scripts/workflow-consumer-suites.test.sh"
+  "scripts/workflow-consumer-census.tsv"
+  "glob:scripts/*suite-durations*.tsv"
+  "scripts/test-all.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "scripts/lib/repo-write-boundary.sh"
+  "scripts/lib/test-relevance-paths.sh"
+  "scripts/lib/test-suite-lanes.sh"
+  "scripts/lib/scratch-root.sh"
+  "scripts/lib/test-weight-drift.sh"
+  "scripts/lib/test-contention.sh"
+  "scripts/lib/affected-glob.sh"
+  "scripts/lib/test-affected-derive-cache.sh"
+)
 # #9400 — the pre-push ratchet lane's Guard Contract suite. The edge set covers
 # the lane's own pair, every member argv's file (a member whose semantics move
 # must re-run the dispatch battery that invokes it), the hook wiring the lane is
@@ -1175,6 +1196,8 @@ AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS=(
   "scripts/lint-rule-bodies.py"
   "scripts/test-affected-kb-consumers.test.sh"
   "scripts/test-affected-kb-consumers.baseline.txt"
+  "scripts/workflow-consumer-suites.sh"  # the workflow-consumers member (arm 28 runs it in the merged scratch)
+  "scripts/workflow-consumer-census.tsv"
   "scripts/test-all.sh"
   "scripts/hooks/pre-push"
   "lefthook.yml"
@@ -1530,6 +1553,10 @@ AFFECTED_PLUGINS_SOLEUR_TEST_READY_RATCHET_LANE_FENCE_TEST_SH_PATHS=(
   "plugins/soleur/skills/ship/references/ready-run-wait.md"
   "plugins/soleur/test/ready-ratchet-lane-fence.test.sh"
   "scripts/lib/test-affected-paths.sh"
+  # Guard 1 rows: the wrapper they copy (G-B*), and the two parity sources G-P1/G-P2 call.
+  "scripts/ready-repo-scanning-guards.sh"
+  "scripts/pre-push-ratchet-lane.sh"
+  "scripts/test-all.sh"
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_SHIP_PHASE_7_POLL_FIXTURES_TEST_SH_PATHS=(
   "plugins/soleur/skills/ship/SKILL.md"

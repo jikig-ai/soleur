@@ -647,10 +647,14 @@ export function ensureGitDataRemote(
     }
   } catch (err) {
     // Surface (fail-loud) — an unconfigurable remote means the push below cannot
-    // run; do not swallow.
+    // run; do not swallow. Scrub raw workspaceId/path from non-refusal stderr
+    // messages and attach `cause` ONLY for path-free/UUID-free HostGitRefusedError
+    // so downstream pino/Sentry LinkedErrors serializers never walk an unscrubbed cause.
+    const rawDetail = err instanceof Error ? err.message : String(err);
+    const scrubbedDetail = scrubErasureDetail(rawDetail, workspaceId);
     throw new Error(
-      `git-data: failed to configure the git-data remote for ${workspaceId}: ` +
-        `${err instanceof Error ? err.message : String(err)}`,
+      `git-data: failed to configure the git-data remote for ${hashUserId(workspaceId)}: ${scrubbedDetail}`,
+      err instanceof HostGitRefusedError ? { cause: err } : undefined,
     );
   }
 }
@@ -1009,17 +1013,31 @@ export async function replicateToGitData(params: {
       throw err instanceof Error ? err : new Error(String(err));
     }
     // A refused workspace (`.git` shape, or a `url.*` / unexpected `remote.*` rewrite) is not a fence reject or a transport
-    // error: label it so triage does not chase the store. The message carries a count or a reason, never a key or a path.
-    if (err instanceof GitDataUrlRewriteError || err instanceof HostGitRefusedError) {
-      reportSilentFallback(err, {
+    // error: label it so triage does not chase the store. Unwrap a HostGitRefusedError attached via `cause` (e.g. from
+    // ensureGitDataRemote) so Sentry and callers receive the path-free/UUID-free refusal with its closed `detail`.
+    const hostGitRefusal =
+      err instanceof HostGitRefusedError
+        ? err
+        : err instanceof Error && err.cause instanceof HostGitRefusedError
+          ? err.cause
+          : undefined;
+    const refusal: HostGitRefusedError | GitDataUrlRewriteError | undefined =
+      hostGitRefusal ?? (err instanceof GitDataUrlRewriteError ? err : undefined);
+    if (refusal !== undefined) {
+      reportSilentFallback(refusal, {
         feature: "worktree_lease",
         op: "git_data_replication_refused",
-        extra: { workspaceIdHash: hashUserId(workspaceId), worktreeIdHash: hashUserId(worktreeId), leaseGeneration },
+        extra: {
+          workspaceIdHash: hashUserId(workspaceId),
+          worktreeIdHash: hashUserId(worktreeId),
+          leaseGeneration,
+          ...(hostGitRefusal?.detail ? { detail: hostGitRefusal.detail } : {}),
+        },
         message:
           "git-data replication refused: the workspace config redirects git (a url/remote rewrite or a redirecting .git); " +
           "the workspace's objects were NOT replicated to the shared store",
       });
-      throw err;
+      throw refusal;
     }
     reportSilentFallback(err, {
       feature: "worktree_lease",
