@@ -19,13 +19,13 @@ export const LEGAL_DOC_SHAS: Readonly<Record<string, string>> = {
   "corporate-cla":
     "03cbf51b1543cdb3699ec71fbfa2946ff28d264ef574ae7252eac17b89ab6bad",
   "data-protection-disclosure":
-    "7f4d8f6180bfa5b12a36d0f5bab3a9f98b74ab2ca1d7ab81a71a2d6032a1782f",
+    "0b1b77c68e0fbdcba1dc941afd88e90e4eaad197e6b2cb586402e212eedf7fd9",
   "disclaimer":
     "19c9069f166d17c179e91e9747d816d25de81156e74752cf1d67ee210f3935d6",
   "gdpr-policy":
-    "06559af97f0e500d92407024db51208bf849dd1364cd10d7f28dd5ddcc164b35",
+    "3fe5448e9cd572a3f44dcfdd35ff7b7055bfb4e9cbf19f75745b4ceff8710c1a",
   "individual-cla":
     "5694ade1ea93d53b1aef2ad5867308750f8725eda016634db9e4312352f7008b",
   "privacy-policy":
-    "67d18dde25ad5eb08eb1af674924febb7f5d1c87495e43254f23fdde06ed7927",
+    "e6dd81d977697cc4a9c8a857ce1e02dc6d64be48a9d1bbe41ef4ca2b7cde2ad7",
 };
