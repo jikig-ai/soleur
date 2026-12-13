@@ -2070,8 +2070,10 @@ confirm `WEBHOOK_TLS_INSTALL_OK` in that apply's log.
   20000-line cap (for example a flood of connections that send nothing), which the row cannot show; or the parser does not
   match this host's stunnel wording, or the webhook behind stunnel (`127.0.0.1:9000`) did not answer. Tell them apart with
   the deploy-status probe, or with the `webhook` identifier query below. If the webhook is up, the parser in
-  `soleur-webhook-tls.sh` is the likely cause; the per-connection lines are not shipped, so the line cap cannot be ruled
-  out from Better Stack. Never conclude "no peer traffic" from `peer_sessions` while `self_sessions=0`.
+  `soleur-webhook-tls.sh` or the line cap is the cause. Only the routine NOTICE/INFO accept and close lines are left
+  unshipped; stunnel's warning and error rows (PRIORITY 3-4) do ship, so count web-1's stunnel error rows in the 16
+  minutes before each health row: a burst points at the cap. A flood logged only at NOTICE stays invisible (the level
+  the host logs a zero-byte connection at is unmeasured). Never conclude "no peer traffic" from `peer_sessions` while `self_sessions=0`.
 - **The baseline anchor.** web-2's 3-leg check (`terraform_data.webhook_tls_ca_web2`) sends a request from `10.0.1.11`
   that counts as a session. It runs after the install when its triggers change, and alone when web-2 is replaced. Read
   the apply's markers with `gh run view <id> --log | grep -E 'WEBHOOK_TLS_(INSTALL_OK|WEB2_VERIFY_OK)' | head -n 4`. The
@@ -2079,11 +2081,13 @@ confirm `WEBHOOK_TLS_INSTALL_OK` in that apply's log.
   ISO timestamp after the job and step columns of its log line. A web-2-only run (`WEBHOOK_TLS_WEB2_VERIFY_OK` with no
   install marker) also needs 17 minutes before any `peer_sessions` read; if one lands between the anchor and 40 minutes
   after it, redo the baseline from that run's marker. To find such runs, list
-  `gh run list --workflow apply-web-platform-infra.yml --created '>=<anchor date minus 1 day>' --limit 50 --json databaseId,createdAt`
-  and run the marker grep on each; judge a run by its marker's log timestamp, never by `createdAt` (applies queue, so a
+  `gh run list --workflow apply-web-platform-infra.yml --created '<anchor date minus 7 days>..<anchor date plus 1 day>' --limit 50 --json databaseId,createdAt,status`
+  and run the marker grep on each (a run whose `status` is not `completed` has no log yet: check it again once it
+  finishes); judge a run by its marker's log timestamp, never by `createdAt` (applies queue, so a
   run created before the anchor can print its marker after it).
-- **Calling the parser or the webhook wrong.** Only on two consecutive rows (no row between them, about 5 minutes apart,
-  never the two simultaneous rows a reinstall writes) that both show `tls13_ok=1` and `self_sessions=0`: the later row's
+- **Calling the parser or the webhook wrong.** Only on two consecutive rows (no row between them, at most 10 minutes
+  apart by `dt`, never the two simultaneous rows a reinstall writes; a wider gap means the host or shipping was down,
+  so take the next pair) that both show `tls13_ok=1` and `self_sessions=0`: the later row's
   16-minute window then holds the earlier run's probe with about 10 minutes to spare, unless the read hit its line cap. A
   single such row is not a verdict. Its own probe's close line can reach the journal after the read, and its window holds
   an earlier probe only if a run with `tls13_ok=1` happened in the previous 16 minutes, which is not the case right after

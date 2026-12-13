@@ -32,3 +32,9 @@
 
 - constraint: Rely on CI for heavy local mutation batteries when the host is contended.
 - constraint: Do NOT emit a feature-tweet or public security claim (CPO-2).
+
+## PR 2a delivery (2026-12-13)
+- PR #14086 merged 18:29:38Z as 1c60db1657 (merge queue). Deploy arm 49147494431 success, served CONTAINS. Apply 49147136746 green, WEBHOOK_TLS_INSTALL_OK at 18:34:20Z.
+- AC5b baseline readback PASS (18:54/18:59/19:04 rows: tls13_ok=1, self_sessions=4, peer_sessions=none; 0 REFUSED). See pr2a-baseline-readback.md.
+- origin/main merged into this branch (371ba77846): webhook-tls.test.sh FLOOR resolved to the measured 85. Fix 3424571c0b removed the literal `<<-SQL` from the Guard 2 mutation regexes (phantom heredoc hid the floor from guard-vacuity-floor).
+- Tally note (task 7.5): the PR 2b tally was overcounted by `incr seats 12`, run here by mistake during PR 2a's review. Subtract 12 when reading this branch's seat count.

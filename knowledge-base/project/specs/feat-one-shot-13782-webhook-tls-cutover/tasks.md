@@ -22,16 +22,16 @@ The rulings live in `decision-challenges.md` (D1-D16, CPO, user-challenges). Run
 
 ## Phase P: Precursor PR 2a (sibling branch from origin/main, Ref #13782)
 
-- [ ] P.1 RED: Guard 5 rows in `apps/web-platform/infra/webhook-tls.test.sh` (peer_sessions / self_sessions matrix, run under the script's real `set` options).
-- [ ] P.2 GREEN: `apps/web-platform/infra/soleur-webhook-tls.sh` emits `peer_sessions=` and `self_sessions=`.
+- [x] P.1 RED: Guard 5 rows in `apps/web-platform/infra/webhook-tls.test.sh` (peer_sessions / self_sessions matrix, run under the script's real `set` options).
+- [x] P.2 GREEN: `apps/web-platform/infra/soleur-webhook-tls.sh` emits `peer_sessions=` and `self_sessions=`.
   - It counts a session per stunnel `LOG5[<id>]` that has both an `accepted connection from <peer>` line and a `Connection <closed|reset|reset/closed|closed/reset>: N … sent to (TLS|SSL), M … sent to socket` line with N>0 and M>0.
   - It resets the id map at a stunnel restart.
   - It renders `err` on a journal failure.
   - Guard 5 rows 2b and 2c cover the reset-status and restart cases.
-- [ ] P.3 `apps/web-platform/infra/server.tf`: `webhook_tls_install.triggers_replace` gains `reinstall_generation = "1"`.
-- [ ] P.4 Runbook rows in `knowledge-base/engineering/operations/runbooks/betterstack-log-query.md`: the `reinstall_generation` bump as the no-SSH reinstall, restarting stunnel, so bump only while deploy. is idle.
-- [ ] P.5 Run `webhook-tls.test.sh` and `terraform validate`, then ship PR 2a.
-- [ ] P.6 After merge: apply green, and a raw-SQL readback shows `self_sessions>0` with `tls13_ok=1` and `peer_sessions=none`. Record it. Rebase PR 2b.
+- [x] P.3 `apps/web-platform/infra/server.tf`: `webhook_tls_install.triggers_replace` gains `reinstall_generation = "1"`.
+- [x] P.4 Runbook rows in `knowledge-base/engineering/operations/runbooks/betterstack-log-query.md`: the `reinstall_generation` bump as the no-SSH reinstall, restarting stunnel, so bump only while deploy. is idle.
+- [x] P.5 Run `webhook-tls.test.sh` and `terraform validate`, then ship PR 2a.
+- [x] P.6 (PR #14086 merged 1c60db1657; apply 49147136746 green; readback PASS in `pr2a-baseline-readback.md`; merged into this branch at 371ba77846) After merge: apply green, and a raw-SQL readback shows `self_sessions>0` with `tls13_ok=1` and `peer_sessions=none`. Record it. Rebase PR 2b.
 
 ## Phase 1: PR 2b RED (tests first)
 
@@ -93,28 +93,28 @@ The rulings live in `decision-challenges.md` (D1-D16, CPO, user-challenges). Run
 PR 2a round 5 (11 seats, d544276849) found 0 P1 and 0 P2 against PR 2a, plus these runbook
 wording P3s. All of them fail closed: a valid pair is refused, or the baseline fails loudly.
 
-- [ ] 7.1 The two-row rule: add a hard gap bound. The rows must be at most 10 minutes apart by
+- [x] 7.1 The two-row rule: add a hard gap bound. The rows must be at most 10 minutes apart by
   `dt`. A wider gap means the host or shipping was down: take the next pair.
-- [ ] 7.2 The anchor run search: use `--created '<anchor date minus 7 days>..<anchor date plus 1 day>'`
+- [x] 7.2 The anchor run search: use `--created '<anchor date minus 7 days>..<anchor date plus 1 day>'`
   and add `status` to `--json`. A run that has not `completed` has no log yet: re-check it once it
   finishes.
-- [ ] 7.3 The line-cap sentence: only the routine NOTICE/INFO accept and close lines are dropped.
+- [x] 7.3 The line-cap sentence: only the routine NOTICE/INFO accept and close lines are dropped.
   stunnel warning and error rows (PRIORITY 3-4) do ship. Tell the reader to count web-1 stunnel
   error rows in the 16 minutes before each health row, since a burst points at the cap. Replace
   "the parser is the likely cause" with "the parser or the line cap". (A flood logged only at
   NOTICE stays invisible; the host's level for a zero-byte connection is unmeasured.)
-- [ ] 7.4 `webhook-tls.test.sh`: reword the `g5_selfcheck` comment. It mirrors the runbook's
+- [x] 7.4 `webhook-tls.test.sh`: reword the `g5_selfcheck` comment. It mirrors the runbook's
   single-row condition; the two-consecutive-rows verdict is applied by the reader and is not
   modelled here.
-- [ ] 7.5 Session-state note: the PR 2b tally was overcounted by `incr seats 12` run here by
+- [x] 7.5 Session-state note: the PR 2b tally was overcounted by `incr seats 12` run here by
   mistake during PR 2a's review.
 
 ## Deferred from PR 2a targeted review round 2 on its compound commit (wording P3s)
 
-- [ ] 7.6 `plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md`, bullet "A prose fix that
+- [x] 7.6 `plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md`, bullet "A prose fix that
   states a bound": change "the one exception to SKILL.md §5's fix-inline default" to "an exception (alongside
   §5's scope-out criteria)"; replace "the interval between consecutive rows" with "consecutive timer firings";
   split the bold lead into two bullets (slack bound; sibling-PR P3 deferral).
-- [ ] 7.7 `knowledge-base/project/learnings/2026-12-13-each-prose-fix-set-a-new-bound-and-the-next-round-graded-its-edge.md`:
+- [x] 7.7 `knowledge-base/project/learnings/2026-12-13-each-prose-fix-set-a-new-bound-and-the-next-round-graded-its-edge.md`:
   "a bare `escalated` value never counts" holds for the `Reviewed-Fix-Round:` key only; the emitter's
   `Reviewed-Fix-Panel: escalated` line (written when at least one seat ran) is counted.

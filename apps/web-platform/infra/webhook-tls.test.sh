@@ -1250,7 +1250,8 @@ g5_expect "G5 row 7 (accept phrase off an accept line, non-IP peer)" "$G5/r7-phr
 g5_expect "G5 H1 (non-canonical but valid journal)" "$G5/h1-noncanonical.txt" "10.0.1.13:2,10.0.1.70:1,10.0.1.9:1" "1"
 
 # Row 6: reworded journal while tls13_ok=1 renders self_sessions=0 (the script's half), and the test-side
-# g5_selfcheck (mirroring the runbook's reader rule, not script code) flags it and only it.
+# g5_selfcheck flags it and only it. g5_selfcheck mirrors the runbook's single-row condition, not script code; the
+# two-consecutive-rows verdict is applied by the reader and is not modelled here.
 cases=$((cases + 1))
 _g6_rc=0; g5_run "$G5/r6-reworded.txt" || _g6_rc=$?
 _g6_flag=0; g5_selfcheck || _g6_flag=1
