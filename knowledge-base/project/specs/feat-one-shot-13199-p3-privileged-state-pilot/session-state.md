@@ -31,3 +31,9 @@
 
 - Every irreversible act stays a hold discharged only by the owner's typed go naming the exact command.
 - Readying #14068 never arms auto-merge; arming happens only inside step 15's go, as `gh pr merge 14068 --squash --auto --match-head-commit <sha>` (CTO rulings Q-I, R-2). The recorded session hold stops a mistaken merge from Claude Code in this checkout only (R-3).
+
+## Resume 2026-12-13 (work phase)
+
+- Merged origin/main (1253300bdb), pushed; P4 checklist posted on #13199 (issuecomment-7674724407); T+30 deletion issue filed: #14104.
+- Cloudflare public DPA read 2026-12-13: "Version 6.4, effective April 3, 2026" (cloudflare.com/cloudflare-customer-dpa/); goes in the PR body (CLO L5.3).
+- Waiting on the owner's go for the Class R entity read (billing profile) and the three bucket-posture reads; an ambiguous `*` answer was not treated as a go.
