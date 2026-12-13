@@ -230,7 +230,8 @@ _wtls_sessions() {
       if (match(rest, /^Service \[[A-Za-z0-9_.-]+\] accepted connection from /)) {
         split(substr(rest, RSTART + RLENGTH), f, " ")
         ip = peer_ip(f[1])
-        # First accept wins; defensive only, since ids are unique within an epoch (no row pins it).
+        # First accept wins. Defensive only: the default sequential stunnel log ids are assumed unique within a
+        # stunnel process (no row pins this guard).
         if (ip ~ /^[0-9A-Fa-f:.]+$/ && !(id in peer)) peer[id] = ip
         next
       }
