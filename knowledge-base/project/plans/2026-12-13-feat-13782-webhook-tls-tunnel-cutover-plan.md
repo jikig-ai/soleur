@@ -943,6 +943,8 @@ Five open code-review issues match planned files:
 - **Fresh web-2 without CA serving a broken route** → Guard 3.
 - **Bastion holder without CA** → Guard 4.
 - **Dark emitter** → Guard 2.
+- **Double container swap when a reset deploy POST is re-run after a lever bump** → runbook "No-SSH reinstall" constraint 4 (read live deploy-status first) + AC6b procedure.
+- **PR 2b merging before PR 2a** → a merge-order lock in PR 2b's `webhook-tls.test.sh` fails unless `reinstall_generation` sits in `webhook_tls_install.triggers_replace`, so PR 2b cannot pass CI until it is rebased on a main holding PR 2a.
 - **(PR 2a) Merge restarts stunnel** → harmless pre-cutover (deploys use `:9000`); Downtime step 2.
 - **(PR 2a) Probe exchange against the production webhook every 5 minutes** → a malformed request line answered 400 before any handler (CTO round 2, Q3), bounded `timeout -k 2 5`.
 - **(PR 2a) Health run outliving its timeout** → `TimeoutStartSec=120` covers 40 s of bounded probes plus two unbounded `systemctl` calls (Q4).
@@ -1073,7 +1075,7 @@ Five open code-review issues match planned files:
     - extract `peer_sessions=(\S+)`
   - **Precondition:** the committed `var.tunnel_connector_holders` is exactly one web host, not `web-1`, and does not contain `bastion`. Any other holder set needs a fresh AC10 ruling before merge (the edge picks the connector per request, so per-holder traffic cannot be forced).
   - **Rows:** `V < dt <= V + 35 min`, where V is the verify step's end, and `dt > X + 17 min` for the end X of any run that replaced `terraform_data.webhook_tls_ca_web2`.
-  - **Valid read:** at least 6 rows, every row with `tls13_ok=1` and a numeric `self_sessions>=1`, and `deploy.` traffic in the span (the verify step's post-pickup curls, a release `deploy-status` poll, or a `scheduled-inngest-health.yml` run) that ended at least 6 minutes before the span's end.
+  - **Valid read:** at least 6 rows, every row with `tls13_ok=1` and a numeric `self_sessions>=1`, and `deploy.` traffic in the span (the verify step's post-pickup curls, a release `deploy-status` poll, or a `scheduled-inngest-health.yml` run) that ended at least 8 minutes before the span's end (cloudflared's ~90 s idle keepalive delays the close stunnel logs, and the next row reads up to ~6.5 minutes after that).
   - **PASS:** the private IP of every committed holder appears with n > 0 in at least one row (the union across rows; counts are per-row 16-minute windows and never added).
   - **REVERT:** a valid read in which a holder IP is absent from every row → revert PR (partial, per the Rollback recipe), and #13782 is reopened.
   - **Not a verdict:** fewer than 6 rows is the silence path (`webhook_tls_probe_silent` runbook). Any row with `self_sessions=0` or `err` means the parser or journal path is broken: fix and re-read, never revert. No `deploy.` traffic in the span: `gh workflow run scheduled-inngest-health.yml` and re-read.
