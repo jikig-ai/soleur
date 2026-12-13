@@ -30,7 +30,7 @@ census	plugins/soleur/test/operator-digest-workflow.test.sh	live-tree: compgen -
 census	plugins/soleur/test/playwright-host-runner-pin.test.sh	live-tree: ARCHIVE_PATHS has .github/workflows, extracted by git -C "$REPO_ROOT" archive HEAD; census filters ls-files to every .github/workflows/*.y(a)ml
 census	plugins/soleur/test/pr-fanout-ledger.test.sh	live-tree: WF_DIR=${PR_FANOUT_WORKFLOWS_DIR:-$REPO_ROOT/.github/workflows}, read by enumerate "$WF_DIR"
 exclude	plugins/soleur/test/real-sdk-ask-probe-workflow.test.sh	string-literal: startswith('.github/workflows/') strips a prefix from on.push.paths entries in the PARITY-ENTRY check
-exclude	plugins/soleur/test/regenerate-shard-manifest.test.sh	named-file: copies only ci.yml; generator reads named ci.yml/infra-validation.yml
+census	plugins/soleur/test/regenerate-shard-manifest.test.sh	live-tree: the generator it runs reads ci.yml and infra-validation.yml; the suite spells only ci.yml, so an infra-validation.yml edit is never name-matched (ARCH-E2-1)
 census	plugins/soleur/test/required-checks-canonical-parity.test.sh	live-tree: collect_curl_scan_files $REPO_ROOT globs workflows/*.yml; find over the same dir
 census	plugins/soleur/test/required-checks-merge-group-coverage.test.sh	live-tree: cp -R live .github/workflows into $PRISTINE, run_engine "$PRISTINE" un-overridden
 census	plugins/soleur/test/reusable-release-caller-permissions.test.sh	live-tree: WF_DIR=$REPO_ROOT/.github/workflows, grep -rlE over it
@@ -52,7 +52,7 @@ exclude	scripts/cf-tunnel-liveness-gate-mutations.test.sh	cost: 154188 ms, CI ru
 exclude	scripts/ci-demand-census.test.sh	string-literal: '.github/workflows/' and .github/workflows/secret-scan.yml are --workflow argv values against --fixture
 census	scripts/ci-parked-hold.test.sh	live-tree: cp "$ROOT"/.github/workflows/*.yml into $LINTREPO, then a lint-umbrella-aggregate run
 exclude	scripts/cla-startup-failure-check.test.sh	named-file: job_contract reads only cla.yml and cla-evidence.yml (the pair loop); the printf path is fixture JSON
-exclude	scripts/followthroughs/bearer-curl-s4-first-runs-9905.test.sh	cost: 19024 ms, CI runs it (summed suite-durations; reads the live tree: wf_file joins the REQUIRED=( workflow names to .github/workflows, no literal path; the 11 s census headroom cannot hold it, SE-E1)
+exclude	scripts/followthroughs/bearer-curl-s4-first-runs-9905.test.sh	cost: 19024 ms, CI runs it (summed suite-durations; reads the live tree: wf_file joins the REQUIRED=( workflow names to .github/workflows, no literal path; the census budget headroom cannot hold it, SE-E1)
 exclude	scripts/followthroughs/registry-luks-live-8386.test.sh	fixture-only: workflows dir only under synthesized $root
 census	scripts/image-cve-db-pin.test.sh	live-tree: composed path, `for wf in image-cve-scan.yml image-cve-verdict.yml` joined to $SCRIPT_DIR/../.github/workflows; no literal path, so the name match cannot select it (SE-E1)
 census	scripts/image-cve-verdict-consumers.test.sh	live-tree: git ls-files of live repo; sweep reads every .github/workflows/*.y*ml
@@ -79,12 +79,12 @@ census	scripts/lint-workflow-local-action-checkout.test.sh	live-tree: python3 "$
 census	scripts/lint-workflow-run-body-syntax.py	live-tree: default [Path(".github/workflows")] rglob *.yml; registered no arg
 exclude	scripts/lint-workflow-step-env-refs.py	lane-member: LANE_MEMBERS row lint-workflow-step-env-refs; default glob .github/workflows/*.yml
 exclude	scripts/pre-push-ratchet-lane.test.sh	fixture-only: every lane run is in a synthesized repo $F; A26 archives HEAD only to plant its own probe
-exclude	scripts/prod-version-drift-check.test.sh	named-file: WORKFLOW/RELEASE_WORKFLOW named; sandbox copies named files only
+exclude	scripts/prod-version-drift-check.test.sh	named-file: WORKFLOW=scheduled-prod-version-drift.yml and RELEASE_WORKFLOW=web-platform-release.yml are named; the sandbox copies those named files only
 exclude	scripts/secret-scan-smoke-gate.test.sh	string-literal: '^(\.github/workflows' is a dot_mut sed pattern over the SUT text
 exclude	scripts/test-all-infra-coverage-notice.test.sh	string-literal: ".github/workflows/${wf}" is a grep -qxF needle against CF_TUNNEL_BATTERY_PATHS; no file read
 exclude	scripts/workflow-consumer-suites.test.sh	fixture-only: every selector run is in a synthesized repo $R under $WORK; L2/L3/L4 read only the registry and suite files
 exclude	scripts/zot-fill-rate-standing-wiring.test.sh	named-file: WF_REL=scheduled-zot-restart-loop.yml; its other workflows paths are fixture mkdirs
-exclude	tests/scripts/test-bastion-host-replace-gate.sh	cost: 46993 ms, CI runs it (summed suite-durations; reads the live tree: cg_sweep "$ROOT" globs root/.github/workflows/*.y*ml; arrived with #13894 after this census was cut, and the 11 s budget headroom cannot hold it)
+exclude	tests/scripts/test-bastion-host-replace-gate.sh	cost: 46993 ms, CI runs it (summed suite-durations; reads the live tree: cg_sweep "$ROOT" globs root/.github/workflows/*.y*ml; arrived with #13894 after this census was cut, and the census budget headroom cannot hold it)
 exclude	tests/scripts/test-bastion-host-replace-workflow.sh	cost: 215489 ms, CI runs it (summed suite-durations; reads the live tree: structural() globs repo/.github/workflows/*.y*ml, called with live $REPO)
 census	tests/scripts/test-cf-account-migration-scope.sh	live-tree: WFDIR=$REPO/.github/workflows, analyzer globs *.yml, run as analyze "$WFDIR"
 exclude	tests/scripts/test-git-data-birth-readiness-gate.sh	cost: 147806 ms, CI runs it (summed suite-durations; reads the live tree: grep -rlE over "${ROOT}/.github/workflows")

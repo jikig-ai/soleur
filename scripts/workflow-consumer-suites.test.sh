@@ -209,13 +209,19 @@ if want S15e; then mk_repo s15e; assert_fixture_dir "$R"; printf 'exclude\ttests
   sel --census-check; [[ "$RC" == 0 ]] && grep -q '^WORKFLOW_CONSUMERS census-check ok rows=2' <<<"$OUT"
   row "S15e control: a valid exclude row and an idiom only in a comment -> census-check ok" $?; fi
 if want S15n; then mk_repo s15n; assert_fixture_dir "$R"
-  # a named-file row whose file reaches its workflow only by a composed path is never name-matched (SE-E1); the literal
-  # in a comment does not count
-  suite_stub "$R" tests/composed.test.sh '# reads .github/workflows/ci.yml' 'for wf in ci.yml; do cat ".github/workflows/$wf"; done'
+  # a named-file row whose file reaches its workflow only by a composed path is never name-matched (SE-E1)
+  suite_stub "$R" tests/composed.test.sh 'for wf in ci.yml; do cat ".github/workflows/$wf"; done'
   printf 'SUITE_COMMAND\ttests/composed\tbash\ttests/composed.test.sh\n' >> "$R/enum.scripts"
   printf 'exclude\ttests/composed.test.sh\tnamed-file: reads ci.yml\n' >> "$R/scripts/workflow-consumer-census.tsv"; commit_all s15n
-  sel --census-check; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-bad-reason suite=tests/composed.test.sh (named-file: no literal .github/workflows/<name>.yml outside comments, so the name match never selects it: make it a census row, or exclude it for cost)'
-  row "S15n a named-file row whose file spells no literal .github/workflows/<name>.yml outside comments -> census-bad-reason, exit 2 (SE-E1)" $?; fi
+  sel --census-check; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-bad-reason suite=tests/composed.test.sh (named-file: the file never spells .github/workflows/ci.yml, so a ci.yml edit never selects it; make it a census row or an exclude cost: row, then run --census-check)'
+  row "S15n a named-file row whose file never spells its workflow's literal path -> census-bad-reason, exit 2 (SE-E1)" $?; fi
+if want S15o; then mk_repo s15o; assert_fixture_dir "$R"
+  # the file spells one workflow the reason names but not the other: the second is never selected (ARCH-E2-1)
+  suite_stub "$R" tests/half.test.sh 'cat .github/workflows/ci.yml; for wf in infra.yml; do cat ".github/workflows/$wf"; done'
+  printf 'SUITE_COMMAND\ttests/half\tbash\ttests/half.test.sh\n' >> "$R/enum.scripts"
+  printf 'exclude\ttests/half.test.sh\tnamed-file: reads ci.yml and infra.yml\n' >> "$R/scripts/workflow-consumer-census.tsv"; commit_all s15o
+  sel --census-check; [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-bad-reason suite=tests/half.test.sh (named-file: the file never spells .github/workflows/infra.yml, so a infra.yml edit never selects it; make it a census row or an exclude cost: row, then run --census-check)'
+  row "S15o a named-file row whose file spells only ONE of the workflows its reason names -> census-bad-reason, exit 2 (ARCH-E2-1)" $?; fi
 if want S15f; then mk_repo s15f; assert_fixture_dir "$R"; printf 'plugins/x\t1\tmeasured\ntests/census\t450001\tmeasured\n' > "$R/scripts/suite-durations.tsv"; commit_all s15f
   sel --census-check; [[ "$RC" == 2 ]] && grep -q '^WORKFLOW_CONSUMERS census-over-budget total_ms=450001 limit_ms=450000' <<<"$OUT"
   row "S15f census rows summing past 450000 ms of suite-durations -> census-over-budget, exit 2" $?; fi
@@ -492,11 +498,12 @@ PY
   smrow M34 S15m "charge a SKIPped census row" 'then say "census-cost suite=$p ms=0 skip=needs-deps"; continue; fi' 'then :; fi'
   smrow M34b S15m "print the ms=0 SKIP line but still charge the row" 'then say "census-cost suite=$p ms=0 skip=needs-deps"; continue; fi' 'then say "census-cost suite=$p ms=0 skip=needs-deps"; fi'
   smrow M35 S15n "drop the named-file literal check" '(( ok == 1 )) && [[ "$kind:$why" == exclude:named-file:*' '(( ok == 2 )) && [[ "$kind:$why" == exclude:named-file:*'
+  smrow M36 S15o "check only the first workflow the reason names" '<<<"$why" | sort -u)' '<<<"$why" | sort -u | head -1)'
   smrow M22 S24 "the --base branch drops the last diff path" "\"\$WORK/diff.nul\" $_GT \"\$CHANGED\"" "\"\$WORK/diff.nul\" | sed '\$d' $_GT \"\$CHANGED\""
 fi
 
 TOTAL=$((PASSES + FAILS))
-FLOOR=90  # the measured full-run count (named rows plus mutation rows: 88 with M34b, 90 with S15n and M35; TD-E6); a one-row (WCS_ONLY) run ends here by design and scores on its label.
+FLOOR=92  # the measured full-run count (named rows plus mutation rows: 88 with M34b, 90 with S15n and M35, 92 with S15o and M36; TD-E6); a one-row (WCS_ONLY) run ends here by design and scores on its label.
 if [[ -z "$ONLY" ]] && (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d)\n' "$TOTAL" "$FLOOR"; exit 1
 fi

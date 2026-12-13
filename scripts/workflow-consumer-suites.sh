@@ -136,12 +136,27 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     exclude:lane-member:\ ?*|exclude:fixture-only:\ ?*|exclude:named-file:\ ?*|exclude:string-literal:\ ?*|exclude:cost:\ ?*) ok=1 ;;
   esac
   if (( ok == 0 )) || [[ -z "$p" ]]; then say "census-bad-reason suite=$p"; bad=1; fi
-  # a named-file row is covered only by the name match, so its file must spell a literal .github/workflows/<name>.yml
-  # outside comments; a composed path (`for wf in a.yml` joined to the dir) is never selected (SE-E1)
-  if (( ok == 1 )) && [[ "$kind:$why" == exclude:named-file:* && -f "$p" && ! -L "$p" ]] \
-    && ! awk '!/^[[:space:]]*#/ && /\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml/ { f = 1; exit } END { exit !f }' "$p" 2>/dev/null; then
-    say "census-bad-reason suite=$p (named-file: no literal .github/workflows/<name>.yml outside comments, so the name match never selects it: make it a census row, or exclude it for cost)"
-    bad=1
+  # a named-file row is covered only by the name match below, so EVERY workflow its reason names must pass that same
+  # grep on the row's file (comments included, as the name match reads them); a composed path (`for wf in a.yml`
+  # joined to the dir) or a workflow the file never spells is never selected (SE-E1, ARCH-E2-1). A reason that names
+  # no workflow, a symlink or an unreadable file is refused too: nothing can be shown to select it.
+  if (( ok == 1 )) && [[ "$kind:$why" == exclude:named-file:* ]]; then
+    nf_bad="" nf_any=0
+    if [[ ! -f "$p" || -L "$p" ]]; then nf_bad="the row is not a regular file"
+    else
+      while IFS= read -r nf_wf; do
+        nf_any=1
+        nf_esc="$(printf '%s' "$nf_wf" | sed 's/[][\.*^$+?(){}|/]/\\&/g')"
+        grep -qE -- "\.github/workflows/${nf_esc}([^A-Za-z0-9_.-]|\$)" "$p" 2>/dev/null; nf_rc=$?
+        if (( nf_rc >= 2 )); then nf_bad="the file is unreadable"; break; fi
+        if (( nf_rc == 1 )); then nf_bad="the file never spells .github/workflows/$nf_wf, so a $nf_wf edit never selects it"; break; fi
+      done < <(grep -oE '[A-Za-z0-9_.-]+\.ya?ml' <<<"$why" | sort -u)
+      (( nf_any )) || [[ -n "$nf_bad" ]] || nf_bad="its reason names no <name>.yml"
+    fi
+    if [[ -n "$nf_bad" ]]; then
+      say "census-bad-reason suite=$p (named-file: $nf_bad; make it a census row or an exclude cost: row, then run --census-check)"
+      bad=1
+    fi
   fi
   # literal pathspec, and the one tracked path must BE the row: a glob or a directory row names no single suite
   if [[ "$(git --literal-pathspecs ls-files -- "$p" 2>/dev/null)" != "$p" ]]; then
