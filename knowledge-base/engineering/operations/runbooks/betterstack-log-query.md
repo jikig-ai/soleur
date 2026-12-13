@@ -2056,21 +2056,25 @@ confirm `WEBHOOK_TLS_INSTALL_OK` in that apply's log.
   match this host's stunnel wording, or the webhook behind stunnel (`127.0.0.1:9000`) did not answer. Tell them apart with
   the deploy-status probe, or with the `webhook` identifier query below. If the webhook is up, fix the parser in
   `soleur-webhook-tls.sh`. Never conclude "no peer traffic" from `peer_sessions` while `self_sessions=0`.
-- **Read a row at least 6 minutes after a stunnel restart for `self_sessions`, and at least 17 minutes after it for a
-  `peer_sessions` verdict.** web-2's own 3-leg check (`terraform_data.webhook_tls_ca_web2`, which runs after the install
-  when its triggers change) sends a request from `10.0.1.11`, so count from the LATER of the two marker lines:
-  `gh run view <id> --log | grep -E 'WEBHOOK_TLS_(INSTALL_OK|WEB2_VERIFY_OK)' | head -n 4`. Within the first 6
-  minutes, `self_sessions=0` is honest. A crash-restart or a reboot has no apply log: count from the first row whose
-  `nrestarts=` changed, or from the first row after a gap of more than 6 minutes (a reboot). A restart neither apply nor
-  crash produced (for example a package upgrade) leaves neither trace, so call the parser or webhook wrong only on two
-  consecutive rows with `tls13_ok=1` and `self_sessions=0`: the second row always includes the first run's probe.
-- **`err` in both fields** means the journal read or the parser failed or timed out. It never means "no sessions". A run
+- **The baseline anchor.** web-2's 3-leg check (`terraform_data.webhook_tls_ca_web2`) sends a request from `10.0.1.11`
+  that counts as a session. It runs after the install when its triggers change, and alone when web-2 is replaced. Read
+  the apply's markers with `gh run view <id> --log | grep -E 'WEBHOOK_TLS_(INSTALL_OK|WEB2_VERIFY_OK)' | head -n 4`. The
+  anchor is the later marker present (`WEBHOOK_TLS_INSTALL_OK` alone when the web-2 marker is absent), timed by the
+  timestamp that starts its log line. A web-2-only run (`WEBHOOK_TLS_WEB2_VERIFY_OK` with no install marker) also needs
+  17 minutes before any `peer_sessions` read; if one lands inside the baseline window, redo the baseline.
+- **Calling the parser or the webhook wrong.** Only on two rows at least 5 minutes apart that both show `tls13_ok=1` and
+  `self_sessions=0`: the later row's window always holds the earlier run's probe, whatever restarted in between. A single
+  such row is not a verdict, because a stunnel restart (an apply, a crash, a reboot or a package upgrade) empties the
+  window and not every restart leaves a trace in the rows.
+- **`err` in both fields** means the journal read, the parser or the peer sort failed or timed out. It never means "no sessions". A run
   whose read fails never prints `none` or `0`. (`err` is this field's spelling; the same line's `unit=` and `nrestarts=` use
   `unknown`.)
 - **Expected values before the cutover (the PR 2a baseline).** Take the first 3 consecutive rows at least 17 minutes after
   the anchor above, with the fixed-time query below. Each must show `tls13_ok=1`, `self_sessions>=2` and
-  `peer_sessions=none`. The rules for reading a post-cutover holder verdict (span, traffic, holder precondition) are not
-  in force until the cutover PR (#14073) lands them here; until then they live in its plan's AC10.
+  `peer_sessions=none`. The rules for a post-cutover holder verdict (span, traffic, restarts, and the full holder-set
+  precondition; the web-1 note above applies now) land here with the cutover PR (#14073). Until then they are AC10 of
+  `knowledge-base/project/plans/2026-12-13-feat-13782-webhook-tls-tunnel-cutover-plan.md` on that PR's branch
+  (`gh pr view 14073`).
 
 Never read these fields with a bare `--grep peer_sessions` or `--grep SOLEUR_WEBHOOK_TLS_HEALTH`: issue, plan and
 Doppler-change text that quotes the field also matches. Use raw SQL pinned to web-1's host name and to the health identifier:
@@ -2101,9 +2105,10 @@ and `ORDER BY dt DESC` with `ORDER BY dt ASC`.
 
 To check that the probe's request writes no `webhook` rows, and to see what the webhook did log in a window, run the
 query below. `scheduled-inngest-health.yml` calls `deploy.soleur.ai/hooks/inngest-liveness` every 15 minutes, so a
-30-minute window normally holds its rows: they prove the channel ships, and they are not the probe. Then read the same
-window with `AND NOT positionCaseInsensitive(JSONExtractString(raw,'message'),'inngest-liveness') > 0` added. Expect no
-rows at a 5-minute rhythm there. A row every 5 minutes means the malformed request is being logged, which is a quota
+30-minute window normally holds its rows (one or two calls per 15-minute slot, since both web hosts dispatch): they prove
+the channel ships, and they are not the probe. Pick a window with no release deploy. Rows at the 15-minute slots are the
+liveness calls, including lines that do not name the hook (the `incoming HTTP GET request` and command lines). Expect no
+rows at a 5-minute rhythm. A row every 5 minutes means the malformed request is being logged, which is a quota
 cost (`vector.toml` treats any new timer-driven shipped row as a fresh quota decision):
 
 ```bash
@@ -2138,7 +2143,8 @@ install, or the post-ready handshake after stunnel already restarted on the new 
 health rows before bumping again.
 
 **Every bump restarts `soleur-webhook-tls.service` (stunnel on `:9443`), and the bump's merge starts a release.**
-These facts are read from `web-platform-release.yml` (its deploy and verify steps). The step-by-step procedure for a bump after the cutover lands with the cutover PR (#14073),
+These facts are read from `server.tf` (`webhook_tls_install`), `tunnel.tf` and `web-platform-release.yml` (its deploy
+and verify steps). The step-by-step procedure for a bump after the cutover lands with the cutover PR (#14073),
 and it must meet the constraints listed after the facts.
 
 - `web-platform-release.yml` triggers on `apps/web-platform/**`, which includes `infra/`. The deploy runs in the

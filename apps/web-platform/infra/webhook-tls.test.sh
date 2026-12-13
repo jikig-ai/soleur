@@ -972,10 +972,11 @@ LOG
 
 # H1 (must-PASS non-canonical): extra connected-remote-server line, IPv6-mapped loopback, a close logged before
 # its accept, a session duplicated by the syslog + foreground-stderr streams, a LOG3 accept with a suffix (its
-# session completes, so the LOG-level match and the ':' strip are both load-bearing), and a two-digit id [12] with
-# no close placed before id [1] (an id truncated to its first digit would join it to [1]'s close).
+# session completes, so the LOG-level match and the ':' strip are both load-bearing), and a completed two-digit id
+# [12] placed before id [1] (an id truncated to one digit merges [12] and [1] and loses a session, whichever accept wins).
 cat > "$G5/h1-noncanonical.txt" <<LOG
 LOG5[12]: Service [webhook] accepted connection from 10.0.1.9:50012
+LOG5[12]: Connection closed: 610 byte(s) sent to TLS, 310 byte(s) sent to socket
 LOG5[0]: Service [webhook] accepted connection from ::ffff:127.0.0.1:40500
 LOG5[0]: Service [webhook] connected remote server from 127.0.0.1:43996
 LOG5[0]: $_G5_OK
@@ -1049,7 +1050,7 @@ LC_ALL="$_G5_LOC" g5_expect "G5 row 5 (three peers, interleaved ids, C-sorted)" 
 g5_expect "G5 row 2c3 (stunnel banner alone separates ids)" "$G5/r2c3-banner-only.txt" "none" "1"
 g5_expect "G5 row 2c4 (Configuration successful alone separates ids)" "$G5/r2c4-config-only.txt" "none" "1"
 g5_expect "G5 row 7 (accept phrase off an accept line, non-IP peer)" "$G5/r7-phrase-elsewhere.txt" "none" "1"
-g5_expect "G5 H1 (non-canonical but valid journal)" "$G5/h1-noncanonical.txt" "10.0.1.13:2,10.0.1.70:1" "1"
+g5_expect "G5 H1 (non-canonical but valid journal)" "$G5/h1-noncanonical.txt" "10.0.1.13:2,10.0.1.70:1,10.0.1.9:1" "1"
 
 # Row 6: reworded journal while tls13_ok=1 renders self_sessions=0 (the script's half), and the test-side
 # g5_selfcheck (mirroring the runbook's reader rule, not script code) flags it and only it.

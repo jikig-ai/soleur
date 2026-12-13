@@ -203,7 +203,7 @@ fi
 # Completed TLS sessions per peer over the trailing 16 minutes (#13782 D12, read from the terminator's journal):
 # about three timer periods, so overlapping rows count the same session again and counts never add up across
 # rows. -n 20000 bounds the read; a truncated read drops the oldest lines and can only undercount: strict for
-# presence checks, lenient for peer_sessions=none (unreachable in practice on a private bind).
+# presence checks, lenient for peer_sessions=none (not expected on a private bind).
 # A session counts only when ONE stunnel connection id logs both `accepted connection from <peer>` and
 # `Connection <closed|reset|reset/closed|closed/reset>: N byte(s) sent to TLS|SSL, M byte(s) sent to socket`
 # with N > 0 and M > 0: stunnel logs the accept BEFORE the handshake, so a cert-rejecting client is accepted
@@ -230,6 +230,7 @@ _wtls_sessions() {
       if (match(rest, /^Service \[[A-Za-z0-9_.-]+\] accepted connection from /)) {
         split(substr(rest, RSTART + RLENGTH), f, " ")
         ip = peer_ip(f[1])
+        # First accept wins; defensive only, since ids are unique within an epoch (no row pins it).
         if (ip ~ /^[0-9A-Fa-f:.]+$/ && !(id in peer)) peer[id] = ip
         next
       }
