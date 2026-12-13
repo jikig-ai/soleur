@@ -382,7 +382,12 @@ workflow or Terraform changes here. The query, the per-red table and the method 
     bastion replace and a replace of the other connector's holder start only when that read shows both connectors
     active. A bastion recovery is exempt.
   - **CI dial change.** A change to what CI dials takes the jump PR's conditions. In place of the jump drain, its own
-    revert PR is open with green checks, and that revert's apply does not need the path it reverts.
+    revert PR is open with green checks, and that revert's apply does not need the path it reverts. Amended 2026-12-10
+    (#12867, ruled by CTO agent): CI's first SSH hop is `Host jump`, which follows `local.jump_holder`, so J-b's flip
+    of the holder to the bastion (J-b2 in the J-b plan; see "The split") is itself a CI dial change, and no separate
+    CI-key PR exists. J-b2 carries this condition in addition to the jump PR's own: its revert PR is its jump drain
+    PR, which keeps every drain requirement in "Jump PR" above. web-1's remaining direct CI SSH destinations (listed
+    on #12871) leave in step 7, beside the two moves the "Step 7" rule names, under "Sole path".
   - **Sole path.** 14 days and 50 executions stay for any merge or dispatch after which a caller has no path but the
     bastion and no one-merge fallback: `tunnel_connector_holders` is the bastion alone; the jump drain target is removed,
     retired or re-targeted (web-1, its jump config or its CI key removed; step 7, #12871, included, beside criterion 4);
@@ -752,3 +757,10 @@ Rules that hold from C-a on:
   (`tunnel-connector-holders.lock`); `under_expected` pages.
 - **The drain is a revert.** There is no watchdog. Reversal is a revert of C-b plus a bastion replace.
 - **Step 7 (#12871).** Before web-1 is removed, both the `deploy.` origin and the jump drain target must move off it.
+
+### Addendum: 2026-12-10, J-b1 (#12867)
+
+J-b1 adds one owner-dispatched dial and changes no status above: `jump-dial-probe.yml` `arm=via-web-2` writes a second
+config with `write-ssh-config.sh --rehearsal-via web-2` and logs in to the bastion as `soleur-jump` through web-1 and
+web-2 (its one admitted source), refusing unless `local.jump_holder` is web-1, so the bastion hop is proven before J-b2
+makes it CI's jump; the reasons it reports and their next acts are in `bastion-host.md`.

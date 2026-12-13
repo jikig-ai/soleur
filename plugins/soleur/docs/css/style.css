@@ -120,6 +120,7 @@
   .page-hero .container { position: relative; z-index: 1; }
   .page-hero h1 { font-size: var(--text-4xl); margin-bottom: var(--space-4); letter-spacing: -0.02em; }
   .page-hero p { font-size: var(--text-lg); color: var(--color-text-secondary); max-width: 600px; margin-inline: auto; }
+  #existing-customers { scroll-margin-top: calc(var(--header-h) + var(--space-4)); margin-top: var(--space-4); }
 
   .page-section { padding: var(--space-8) 0; }
   .page-section + .page-section { border-top: 1px solid var(--color-border); }

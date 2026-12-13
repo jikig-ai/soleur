@@ -486,7 +486,9 @@ AFFECTED_CLAUDE_HOOKS_SHIP_UNPUSHED_COMMITS_GATE_TEST_SH_PATHS=(
 )
 AFFECTED_INFRA_RUNNER_PATHS=(
   "apps/web-platform/infra/"
+  ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh"  # web-hosts-generic.test.sh reads --print-web-targets (#13764)
   ".github/workflows/apply-web-platform-infra.yml"
+  ".github/workflows/workspaces-luks-recut.yml"
   "tests/scripts/lib/apply-refusals.sh"   # pr-plan-inert-tfvars.test.sh reads it (#13826)
   "scripts/lib/test-affected-paths.sh"   # THIS FILE — see the self-inclusion note above
 )
@@ -1076,6 +1078,8 @@ AFFECTED_SCRIPTS_TEST_AFFECTED_KB_CONSUMERS_PATHS=(
   ".github/workflows/scheduled-terraform-drift.yml"  # plugins/soleur/test/token-drift-workflow-causes.test.sh:3
   ".github/workflows/ci.yml"  # plugins/soleur/scripts/admin-merge-ready.test.sh:346
   ".github/workflows/apply-web-platform-infra.yml"  # plugins/soleur/scripts/delegation-verify.test.sh:386
+  ".github/workflows/workspaces-luks-recut.yml"  # plugins/soleur/test/terraform-target-parity.test.ts + web-host-escrow-preflight-census.test.ts (#13782)
+  "apps/web-platform/infra/webhook-tls.tf"  # plugins/soleur/test/terraform-target-parity.test.ts BRIDGE_REACHED (#13782)
   ".github/workflows/apply-deploy-pipeline-fix.yml"  # plugins/soleur/test/ship-deploy-pipeline-fix-gate.test.ts:24
   ".github/actions/cf-tunnel-ssh-bridge/action.yml"  # plugins/soleur/scripts/admin-merge-ready.test.sh:345
   "apps/web-platform/vitest.config.ts"  # plugins/soleur/scripts/affected-tests.test.sh:1627
@@ -1571,6 +1575,8 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   # #11766: terraform-target-parity.test.ts readFileSync-parses the cf-lb-overlay workflow (arm↔gate -target/ordering pins).
   ".claude/hooks/prod-write-defer-gate.test.sh"  # plugins/soleur/test/invocation-axis.test.ts:48
   ".github/workflows/apply-web-platform-infra.yml"  # plugins/soleur/scripts/delegation-verify.test.sh:386
+  ".github/workflows/workspaces-luks-recut.yml"  # plugins/soleur/test/terraform-target-parity.test.ts + web-host-escrow-preflight-census.test.ts (#13782)
+  "apps/web-platform/infra/webhook-tls.tf"  # plugins/soleur/test/terraform-target-parity.test.ts BRIDGE_REACHED (#13782)
   ".github/workflows/apply-deploy-pipeline-fix.yml"  # plugins/soleur/test/ship-deploy-pipeline-fix-gate.test.ts:24
   ".github/actions/notify-ops-email/action.yml"  # plugins/soleur/scripts/admin-merge-ready.test.sh:345
   ".devin/config.json"  # plugins/soleur/skills/constraint-scaffold/test/bite-proof.test.sh:286
@@ -1912,6 +1918,17 @@ AFFECTED_TESTS_SCRIPTS_GIT_DATA_BIRTH_DISCLOSURE_WIRING_PATHS=(
   ".github/workflows/git-data-birth-disclosure.yml"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-git-data-birth-disclosure-wiring.sh"
+)
+
+# tests/scripts/workspaces-luks-recut-gate (#8385 slice 3, #13782) — the suite parses caller/callee
+# workflow files, sweeps .github/workflows/*.{yml,yaml} for stray callers, and sources the gate library.
+AFFECTED_TESTS_SCRIPTS_WORKSPACES_LUKS_RECUT_GATE_PATHS=(
+  ".github/workflows/"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/lib/gate-suite-harness.sh"
+  "tests/scripts/lib/plan-gate-preamble.sh"
+  "tests/scripts/lib/workspaces-luks-recut-gate.sh"
+  "tests/scripts/test-workspaces-luks-recut-gate.sh"
 )
 
 # tests/scripts/bastion-boot-verify (#12866) — derived edges could not reach its subject (the suite
@@ -3677,6 +3694,7 @@ AFFECTED_TESTS_SCRIPTS_NO_TOFU_SSH_MUTATION_PATHS=(
   "plugins/soleur/test/lib/git-fixture-env.sh"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-no-tofu-ssh.sh"
+  "tests/scripts/test-no-tofu-ssh-allowlist.tsv"
   "tests/scripts/test-no-tofu-ssh-mutation.sh"
 )
 
@@ -5010,7 +5028,12 @@ AFFECTED_PLUGINS_SOLEUR_TEST_REQUIRED_CHECKS_CANONICAL_PARITY_TEST_SH_PATHS=(
   ".github/workflows/ci.yml"  # plugins/soleur/test/required-checks-canonical-parity.test.sh:68
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
   "scripts/lint-bot-synthetic-completeness.sh"
+  "scripts/watch-wallclock-p90-11774.sh"  # Test 13 mirrors its bounds grammar; Test 6 extracts its parser copy
+  ".github/actions/bot-pr-with-synthetic-checks/action.yml"  # Test 6 byte-binds its run block and executes the derived parser/posting spans
+  "plugins/soleur/test/fixtures/bot-pr-with-synthetic-checks-run-block.golden"  # Test 6 byte-pin golden
+  "plugins/soleur/test/fixtures/regen-bot-action-golden.py"  # Test 6 golden regeneration helper
   "scripts/required-checks.txt"  # plugins/soleur/test/required-checks-canonical-parity.test.sh:10
+  "scripts/required-check-wallclock-bounds.tsv"  # plugins/soleur/test/required-checks-canonical-parity.test.sh Test 13
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_RESOLVE_DEBT_TEST_SH_PATHS=(
   "${_CLOSURE_LEAF_SCRATCH_ROOT[@]}"
@@ -5496,6 +5519,7 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   ".github/workflows/build-inngest-config-bundle.yml"
   ".github/workflows/cla-evidence-timestamp.yml"
   ".github/workflows/git-data-cutover.yml"
+  ".github/workflows/jump-dial-probe.yml"  # cited by the ledger's via-web-2 rehearsal row (#12867 J-b1)
   ".github/workflows/reusable-release.yml"
   "apps/cla-evidence/freetsa/cacert.pem"
   "apps/cla-evidence/freetsa/tsa.crt"
@@ -5908,5 +5932,19 @@ AFFECTED_PLUGINS_SOLEUR_TEST_PQC_PROVIDER_PROBE_TEST_SH_PATHS=(
   "scripts/encryption-posture-ledger.json"
   "scripts/encryption-posture-ledger.schema.json"
   ".github/workflows/scheduled-terraform-drift.yml"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# actions/cf-tunnel-ssh-bridge/bridge-run-bodies (#13764) — parses action.yml, runs write-ssh-config.sh,
+# write-known-hosts.sh, teardown.sh, jump-dial.sh, doppler-read.sh, reads web-1 IP from variables.tf,
+# checks hcloud_server.web in server.tf (C1), and pins the bastion-host.md runbook pointer emitted by
+# jump_hostkey_mismatch.
+AFFECTED_ACTIONS_CF_TUNNEL_SSH_BRIDGE_BRIDGE_RUN_BODIES_PATHS=(
+  ".github/actions/cf-tunnel-ssh-bridge/"
+  "apps/web-platform/infra/server.tf"
+  "apps/web-platform/infra/variables.tf"
+  "knowledge-base/engineering/operations/runbooks/bastion-host.md"
+  "scripts/lib/doppler-read.sh"
+  "scripts/lib/jump-dial.sh"
   "scripts/lib/test-affected-paths.sh"
 )

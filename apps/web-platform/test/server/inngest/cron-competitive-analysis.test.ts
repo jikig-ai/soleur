@@ -25,6 +25,7 @@ vi.hoisted(() => {
 import {
   cronCompetitiveAnalysis,
   COMPETITIVE_ANALYSIS_ALLOWED_PATHS,
+  COMPETITIVE_ANALYSIS_PROMPT,
   KILL_ESCALATION_MS,
   MAX_TURN_DURATION_MS,
 } from "@/server/inngest/functions/cron-competitive-analysis";
@@ -146,8 +147,41 @@ describe("#5111 — handler-side persistence (safeCommitAndPr migration)", () =>
       "knowledge-base/marketing/content-strategy.md",
       "knowledge-base/product/pricing-strategy.md",
       "knowledge-base/sales/battlecards/",
-      "knowledge-base/marketing/seo-refresh-queue.md",
+      "knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md",
     ]);
+  });
+
+  it("Wave 1→2b queue hold (#13980): routes queue rows to deferred file, forwards to cascade tasks, and withholds seo-refresh-queue.md from PERSISTENCE", () => {
+    expect(COMPETITIVE_ANALYSIS_PROMPT).toContain(
+      "WAVE 1→2B QUEUE HOLD (#13980",
+    );
+    expect(COMPETITIVE_ANALYSIS_PROMPT).toContain(
+      "Do NOT edit or append rows to knowledge-base/marketing/seo-refresh-queue.md",
+    );
+    expect(COMPETITIVE_ANALYSIS_PROMPT).toContain(
+      "Route every new or stale comparison queue row exclusively to knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md",
+    );
+    expect(COMPETITIVE_ANALYSIS_PROMPT).toContain(
+      "Pass this queue-hold override and the Segment B guardrails below verbatim into the Task prompts for soleur:product:competitive-intelligence and its Phase 2 cascade specialists",
+    );
+    expect(COMPETITIVE_ANALYSIS_PROMPT).not.toMatch(
+      /Only changes under[^\n]*seo-refresh-queue\.md/,
+    );
+  });
+
+  it("Segment B standing guardrails (#13980): forbids public Soleur prices and pins Segment B Tier 0 vs Phase 2+ Tier 3 battlecards", () => {
+    expect(COMPETITIVE_ANALYSIS_PROMPT).toContain(
+      "SEGMENT B GUARDRAILS (#13980 — standing policy; retain after Wave 2b):",
+    );
+    expect(COMPETITIVE_ANALYSIS_PROMPT).toContain(
+      "NEVER add a public Soleur price",
+    );
+    expect(COMPETITIVE_ANALYSIS_PROMPT).toContain(
+      "Segment B Tier 0 primary deal alternatives",
+    );
+    expect(COMPETITIVE_ANALYSIS_PROMPT).toContain(
+      "Tier 3 CaaS battlecards marked as Phase 2+",
+    );
   });
 });
 
@@ -162,6 +196,9 @@ describe("sharded index layout (#11032)", () => {
     ["knowledge-base/product/competitive-intelligence/audits/x.md", true],
     ["knowledge-base/product/competitive-intelligence-evil/x.md", false],
     ["knowledge-base/productx/competitive-intelligence.md", false],
+    ["knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md", true],
+    ["knowledge-base/marketing/seo-refresh-queue.md", false],
+    ["knowledge-base/marketing/archive/other.md", false],
   ])("allowlist on %s -> %s", (path, expected) => {
     expect(allows(path)).toBe(expected);
   });

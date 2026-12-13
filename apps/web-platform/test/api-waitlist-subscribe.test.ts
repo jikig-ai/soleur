@@ -464,3 +464,51 @@ describe("POST /api/waitlist", () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 });
+
+describe("subscribeToWaitlist — custom tag & omitIp options (ADR-345)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFetch.mockReset();
+    vi.resetModules();
+    process.env.BUTTONDOWN_API_KEY = TEST_API_KEY;
+  });
+
+  afterEach(() => {
+    delete process.env.BUTTONDOWN_API_KEY;
+  });
+
+  test.each(["pricing-waitlist", "beta-updates", "beta-applicant", "regulated-waitlist"] as const)(
+    "forwards explicit tag %s and omits type for double opt-in",
+    async (tag) => {
+      mockFetch.mockResolvedValue(new Response("", { status: 201 }));
+      const { subscribeToWaitlist } = await import("@/app/api/waitlist/waitlist");
+      await subscribeToWaitlist("founder@example.com", undefined, { tag });
+      const sent = JSON.parse(
+        String((mockFetch.mock.calls[0][1] as RequestInit).body),
+      ) as Record<string, unknown>;
+      expect(sent).toEqual({
+        email_address: "founder@example.com",
+        tags: [tag],
+      });
+      expect(sent).not.toHaveProperty("type");
+      expect(sent).not.toHaveProperty("ip_address");
+    },
+  );
+
+  test("omitIp: true suppresses ip_address even when a plausible public clientIp is passed", async () => {
+    mockFetch.mockResolvedValue(new Response("", { status: 201 }));
+    const { subscribeToWaitlist } = await import("@/app/api/waitlist/waitlist");
+    await subscribeToWaitlist("founder@example.com", "203.0.113.7", {
+      tag: "beta-applicant",
+      omitIp: true,
+    });
+    const sent = JSON.parse(
+      String((mockFetch.mock.calls[0][1] as RequestInit).body),
+    ) as Record<string, unknown>;
+    expect(sent).toEqual({
+      email_address: "founder@example.com",
+      tags: ["beta-applicant"],
+    });
+    expect(sent).not.toHaveProperty("ip_address");
+  });
+});

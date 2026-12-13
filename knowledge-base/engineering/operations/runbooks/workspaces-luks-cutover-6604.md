@@ -186,13 +186,15 @@ forever — which the escrow proof + off-host header backup exist to prevent.
    > this section:
    >
    > 1. **A failure finds you.** A failing scheduled run files a `ci/luks-verify` issue whose title
-   >    names its class, and `drift`/`readiness` additionally page <ops@jikigai.com> by email. You do
+   >    names its class, and `drift`/`readiness`/`posture` additionally page <ops@jikigai.com> by email. You do
    >    not have to watch a dashboard — `hr-no-dashboard-eyeball-pull-data-yourself`.
    > 2. **Read the `outcome_class` column below FIRST, then the reason.** The class is the workflow's
    >    own machine-readable verdict and it answers the only question that governs your next move:
    >    `drift` = encryption is not in effect (a legal re-evaluation trigger); `readiness` = the
    >    volume is a correct mapper but the app cannot serve from it or the inventory shrank;
-   >    `unavailable` = **the run proved nothing in either direction**, so do NOT start a
+   >    `posture` = the volume IS LUKS-encrypted but active `cryptsetup status` cipher/keysize fell
+   >    below the internal AES-256-XTS (512-bit) floor (P1 `luks/class-posture`, ops-email paged,
+   >    not a legal-falsification escalation); `unavailable` = **the run proved nothing in either direction**, so do NOT start a
    >    data-recovery procedure on it. Note `mapper_path_override_refused` is `unavailable` even
    >    though it arrives on `rc=1`: the classifier keys on the REASON first, precisely so a config
    >    refusal cannot masquerade as at-rest drift.
@@ -207,9 +209,9 @@ forever — which the escrow proof + off-host header backup exist to prevent.
 
    `gh workflow run workspaces-luks-verify.yml` → conclusion `success` means `blkid`=`crypto_LUKS`,
    `findmnt /mnt/data`=`/dev/mapper/workspaces`, the `cryptsetup status` mapper→device link is
-   present, `/health`=200, `/internal/readyz` reports `ready=true`, **and** the workspace inventory
+   present with active `cipher=aes-xts-plain64 keysize=512`, `/health`=200, `/internal/readyz` reports `ready=true`, **and** the workspace inventory
    count is at or above the persisted `WORKSPACES_COUNT` baseline. Success is defined by the
-   presence of the verdict line, not by the absence of an error:
+   presence of both positive-control lines (`SOLEUR_WORKSPACES_READYZ` and `OK:` carrying `cipher=aes-xts-plain64 keysize=512`), not by the absence of an error:
 
    ```
    [luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8 capacity=use=41%,mount=rw worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true
@@ -254,6 +256,8 @@ forever — which the escrow proof + off-host header backup exist to prevent.
    | `rc=1` `mount_not_mapper` / `device_not_luks` | `drift` | At-rest drift: `/mnt/data` is **not** the LUKS mapper | **Encryption is not in effect.** Do not re-cut before reading §Rollback — a fresh freeze copies whichever volume is live now. **If a prior cutover was undone by the dead-man** (the LUKS volume is still in state + `crypto_LUKS`), a plain re-cut re-opens the stale header instead of re-formatting — run **Sequence Step 0** (`apply_target=workspaces-luks-recut`) first to make the target genuinely raw. **After Sequence step 7 (PR #9348): never the recut and never a re-cut.** The recut job is hard-retired (its first step exits 1), `prevent_destroy` refuses its `-replace`, the LUKS volume holds the only copy, and no plaintext original exists. Fix forward on the LUKS volume: the boot reopen path (`workspaces-luks-reopen.service` and its timer, Sequence step 4) re-opens the mapper, then run the verify workflow. A recovery that changes Terraform needs a new reviewed PR. Escalate |
    | `rc=1` `escrow_passphrase_mismatch` / `header_uuid_unreadable` | `drift` | Escrow or header problem | Header-recovery path; do **not** wipe the plaintext original. **After Sequence step 7 (PR #9348) there is no plaintext original:** the header-recovery path is the only path, and the escrowed passphrase plus the off-host header are the only recovery material for the sole copy. Halt and escalate before any change |
    | `rc=1` `escrow_check_failed` | `unavailable` | `cryptsetup luksOpen --test-passphrase` could not produce a keyslot verdict — an early device/tooling error, or the key feed's producer dying on a closed pipe (the `#9325` SIGPIPE shape). The probe's FAIL line carries `cryptsetup rc=` and the first 160 bytes of its stderr | **Tooling fault, not a broken escrow** — the passphrase was never judged, so the at-rest escrow verdict was not proven in either direction. Check `cryptsetup` and the device on the host (the stderr fragment in the FAIL line names the real cause) and re-dispatch |
+   | `rc=1` `cipher_unreadable` | `unavailable` | `cryptsetup status` succeeded, but `cipher:` or `keysize:` was absent or unparseable (`#13772` / `ADR-343`); `luks-monitor.sh` logs a scrubbed `cipher unreadable: raw=...` snippet before exiting | **Parse/tooling fault, not plaintext at rest.** Read the `cipher unreadable: raw=` line from `gh run view <id> --log` or Better Stack (`scripts/betterstack-query.sh --grep 'cipher unreadable'`) plus Sentry (`scripts/sentry-issue.sh 135268270 --latest-event`) to inspect the unparsed fields before fixing the parser and re-dispatching (no SSH required) |
+   | `rc=1` `cipher_weak` | `posture` | Live LUKS mapper is active, but `cryptsetup status` reported an active cipher other than `aes-xts-plain64` or a keysize other than `512` (`#13772` / `ADR-343`) | **Internal symmetric-floor posture regression, NOT plaintext at rest** (and not a legal-falsification escalation of published encryption statements). Inspect the `cipher` / `keysize` tags on the Sentry event (`scripts/sentry-issue.sh 135268270 --latest-event`) and plan a controlled volume re-provision/cutover rather than an emergency rollback |
    | `rc=1` `mapper_path_override_refused` | `unavailable` | A `WORKSPACES_MAPPER_PATH` env override on the host | **Config fault, not data loss.** Remove the stray env var; it is a test-only seam |
    | `rc=3` `readyz_not_ready` + `capacity` `use=100%` or `mount=ro` | `readiness` | **CAPACITY fault**, not data loss | Free space / remount rw. **Never** run a data-recovery procedure for this |
    | `rc=3` `readyz_not_ready` on a healthy `rw` mount, space free, `writable=false` | `readiness` | Permission/IO fault (EACCES/EIO/inode exhaustion) — `df -P` block-use looks healthy but the write probe failed | **Not data loss.** Check ownership/perms of the workspaces root and `df -Pi` inodes before any recovery |
@@ -280,6 +284,7 @@ forever — which the escrow proof + off-host header backup exist to prevent.
    | `app_health_structural` | `readiness` | `/health` returned a structural code (307/401/403/404/405/525/526) after the full retry budget | **Routing/endpoint regression the operator can act on.** Not data loss. Check the custom server and the CF route |
    | `app_health_unreachable` | `unavailable` | `/health` exhausted its retry budget on a retryable CF-edge code | Transport outage. Nothing proven about the volume — do **not** run a data-recovery procedure |
    | `verdict_line_absent` | `unavailable` | rc=0 but the readiness/inventory verdict line never appeared | The assert did not run (`LUKS_MONITOR_ASSERT_READYZ` lost before reaching the host). Treat as FAILED, re-dispatch |
+   | `cipher_verdict_absent` | `unavailable` | rc=0 with `SOLEUR_WORKSPACES_READYZ`, but the `OK:` line omitted `cipher=aes-xts-plain64 keysize=512` (`#13772`) | **Probe-output mismatch, not plaintext at rest.** Verify the shipped `luks-monitor.sh` bundle emitted the active cipher/keysize tokens and re-dispatch |
    | `ssh_transport_failure` | `unavailable` | rc=255 — SSH/CF-tunnel drop | **Not** a finding. Check the bridge step, re-dispatch |
    | `bundle_or_tooling_missing` | `unavailable` | rc=127 — bundle failed to land or the script was not where the run expected it | **Not** a finding. Check the bundle-ship step |
    | `bridge_web_host_ssh_missing` | `unavailable` | The CF Tunnel bridge did not export `WEB_HOST_SSH` | The run never reached web-1. Check the bridge step logs |
@@ -571,8 +576,10 @@ down, and its `rollback_remount_failed` row carries `recorded=`/`recorded_status
   observe. A failing scheduled run files one `ci/luks-verify` issue classified `drift` (the
   at-rest claim itself — p0, `type/security`, and the counsel re-evaluation trigger), `readiness`
   (an ops or inventory event; a `workspace_count_shortfall` files under its own title at p0 because
-  it is irreversible sole-copy data loss) or `unavailable` (nothing proven in either direction — do
-  NOT run a data-recovery procedure for it). `drift` and `readiness` also page ops by email;
+  it is irreversible sole-copy data loss), `posture` (`luks/class-posture` — p1, `type/security`,
+  internal AES-256-XTS symmetric-floor regression while LUKS remains active; not a legal-falsification
+  trigger) or `unavailable` (nothing proven in either direction — do
+  NOT run a data-recovery procedure for it). `drift`, `readiness`, and `posture` also page ops by email;
   `unavailable` deliberately does not.
   Pull it without a dashboard:
   `gh run list --workflow=workspaces-luks-verify.yml --event=schedule --limit 40 --json databaseId,conclusion,createdAt`

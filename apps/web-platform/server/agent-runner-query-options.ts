@@ -509,8 +509,13 @@ export function buildAgentQueryOptions(
         {
           // LS and NotebookEdit added for #891 path validation.
           // NotebookRead included defensively (SDK may route via Read).
+          // Support persona (sandboxReadOnly) is excluded from baked provider-pack reads (#14052).
           matcher: "Read|Write|Edit|Glob|Grep|LS|NotebookRead|NotebookEdit|Bash",
-          hooks: [createSandboxHook(args.workspacePath)],
+          hooks: [
+            createSandboxHook(args.workspacePath, {
+              allowProviderReads: !sandboxReadOnly,
+            }),
+          ],
         },
         // TR3 tool-attempt telemetry (#5843, ADR-070). Separate gated entry — NOT
         // a modification of the sandbox matcher (preserves the AC5 drift snapshot).
