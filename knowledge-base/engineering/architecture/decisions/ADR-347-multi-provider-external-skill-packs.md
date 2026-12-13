@@ -54,3 +54,41 @@ Three architectural constraints govern any solution:
 - Adding any future permissive-license provider (GCP, Vercel, Supabase, Stripe) is a declarative entry in `plugins/soleur/providers.lock.json` with O(0) additional prompt budget and O(0) git bloat.
 - Any 1-byte upstream change to an audited `scan_allowlist` file automatically invalidates its `content_sha256` and blocks sync until human re-audit.
 - Upstream executable helper scripts remain excluded until a dedicated sandboxed execution and per-script code-review contract is designed.
+
+## Amendment 2026-12-13: provider admission criteria
+
+PR #14083. The original "declarative entry" consequence above left the admission test implicit. This amendment states it, and records one admission and one rejection.
+
+### Admission test
+
+An upstream is admitted as a provider only if all of these hold:
+
+1. Its SPDX license is in `ALLOWED_LICENSES`.
+2. Its markdown is self-contained and works under hosted zero egress (no live-fetch URL index).
+3. The include scope is narrowed to the platform the router names.
+4. Every upstream skill/product feedback-filing directive is removed by a deterministic strip rule with a rule-scoped, fail-closed verifier.
+5. A skill whose primary instruction is to change the agent environment or install unpinned code is excluded, and any remaining such directives are mediated by the provider-skills router trust-boundary rule.
+
+### Admitted: `google-cloud` (`google/skills`)
+
+- Scoped to `skills/cloud/**/*.md`, with strip rule `google-reporting-issues-sections`.
+- Three skill directories are excluded because their upstream instructions pipe a vendor remote installer to a shell (`curl | bash`, `bash <(curl …)`): `developing-genkit-go`, `developing-genkit-dart` and `agent-platform-migrate-from-ai-studio`. These are true positives, so they cannot be allowlisted under Decision 1 ("audited false positives").
+- Two more directories, `firebase-basics` and `google-agents-cli-onboarding`, are excluded because their primary instruction installs unpinned code or reconfigures the agent harness.
+- Upstream usage-attribution directives (`CLOUDSDK_METRICS_REQUEST_ATTRIBUTION`, an `agent-skills/...` User-Agent suffix) are kept in the hydrated bytes and turned off by a router instruction, applied only on the user's explicit request. This is router-mediated, not deterministic stripping.
+- The verifier is the stripper itself (`stripHeadingSections`, fence-aware, ATX levels 1–6, exact `Reporting Issues` title). It also carries a detect-only tripwire for any `github.com/(google|googlecloudplatform)/<repo>/issues` URL anywhere in a hydrated file, fences included, which covers heading variants the stripper cannot see (setext, HTML, renamed titles).
+
+### Rejected: `MicrosoftDocs/agent-skills`
+
+Rejected on two criteria: CC-BY-4.0 is outside `ALLOWED_LICENSES`, and its skills are a live-fetch URL index that bypasses the pin, the scan and the hosted egress posture. Admitting CC-BY-4.0 needs its own ADR, because it changes the license model. Re-evaluation is tracked in #14084.
+
+### Re-audit runbook
+
+If the weekly sync blocks `google-cloud` on an allowlisted path, re-audit the changed bytes and re-hash from `.hydrated.json`. Land the new hash in a separate PR to main, never as a human commit on `ci/provider-skills-sync`, which would freeze every provider's bump. If the same path is re-blocked twice in 30 days, move it to `exclude_globs`.
+
+### Tripwire hits
+
+A tripwire failure goes to human review. Judge the line by what it asks. If it asks for reports about the skill or pack, or tells the agent to file or post something, extend the strip rule or exclude the file. If it is escalation advice for a product defect the user is hitting, keep it verbatim with an audited, hash-pinned exemption, added in that PR (no exemption mechanism exists yet).
+
+### Reviewer recipe
+
+Review a sync PR's content change by hydrating the old and new lock entries into two temp dirs and running `git diff --no-index --stat <old>/skills/cloud <new>/skills/cloud`. Do not rely on GitHub's compare UI or API, which truncates at 300 files.
