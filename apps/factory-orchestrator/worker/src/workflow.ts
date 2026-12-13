@@ -121,8 +121,13 @@ export function denormalizeWorkflowEventType(encoded: string): string {
   return out;
 }
 
+/** Async-compatible replay protection store (isolate-local or durable DO/Postgres). */
+export interface NonceReplayStore {
+  checkAndRecord(nonce: string, nowMs: number, ttlMs: number): boolean | Promise<boolean>;
+}
+
 /** Bounded TTL store preventing unbounded isolate memory growth for nonces and dedup keys. */
-export class BoundedNonceStore {
+export class BoundedNonceStore implements NonceReplayStore {
   private readonly maxEntries: number;
   private readonly seen = new Map<string, number>();
 
@@ -157,6 +162,14 @@ export class BoundedNonceStore {
       }
     }
     this.seen.set(nonce, nowMs + ttlMs);
+  }
+
+  checkAndRecord(nonce: string, nowMs: number, ttlMs = TIMESTAMP_SKEW_MS * 2): boolean {
+    if (this.has(nonce, nowMs)) {
+      return false;
+    }
+    this.record(nonce, nowMs, ttlMs);
+    return true;
   }
 }
 
@@ -273,7 +286,7 @@ export async function verifyCanonicalHmacHeader(input: {
   readonly bodyBytes: Uint8Array;
   readonly signatureHex: string;
   readonly nowMs: number;
-  readonly nonceStore: BoundedNonceStore;
+  readonly nonceStore: BoundedNonceStore | NonceReplayStore;
 }): Promise<HmacVerifyResult> {
   if (
     !/^\d{9,12}$/.test(input.timestampSec) ||
@@ -313,10 +326,14 @@ export async function verifyCanonicalHmacHeader(input: {
     return { ok: false, reason: "invalid_signature" };
   }
 
-  if (input.nonceStore.has(input.nonce, input.nowMs)) {
+  const fresh = await input.nonceStore.checkAndRecord(
+    input.nonce,
+    input.nowMs,
+    TIMESTAMP_SKEW_MS * 2,
+  );
+  if (!fresh) {
     return { ok: false, reason: "nonce_replay" };
   }
-  input.nonceStore.record(input.nonce, input.nowMs);
   return { ok: true };
 }
 
@@ -506,16 +523,56 @@ export interface FactoryRunParams {
   readonly timeoutMs: number;
 }
 
+/**
+ * Read-only external reconciliation probe result for ambiguous 504/524/timeout
+ * dispatch outcomes (ADR-344 §1.5 guarantee 4, Gate 2 hardening).
+ */
+export type ExternalReconcileResult =
+  | { readonly kind: "found_running"; readonly opKey: string }
+  | {
+      readonly kind: "found_completed";
+      readonly opKey: string;
+      readonly outcome: "succeeded" | "failed";
+      readonly headSha?: string;
+    }
+  | { readonly kind: "not_found"; readonly opKey: string }
+  | { readonly kind: "probe_error"; readonly reason: string };
+
+/**
+ * Read-only external reconciliation probe port called before retrying an
+ * ambiguous `reconcile_by_op_key` Tunnel dispatch.
+ */
+export interface ExternalReconcilePort {
+  reconcileByOpKey(params: {
+    readonly runId: string;
+    readonly tenantId: string;
+    readonly projectId: string;
+    readonly repoId: string;
+    readonly stage: Stage;
+    readonly stageAttempt: number;
+    readonly executionEpoch: number;
+    readonly opKey: string;
+  }): Promise<ExternalReconcileResult>;
+}
+
 export interface FactoryRunResult {
   readonly status: "succeeded" | "timed_out" | "failed" | "cancelled";
   readonly dispatchOutcome: DispatchOutcome;
   readonly callbackEnvelope?: MinimalOrchestratorEnvelope;
+  readonly reconcileResult?: ExternalReconcileResult;
 }
 
+const NOOP_TELEMETRY: TelemetrySink = {
+  emit(): void {
+    // intentionally silent default when caller omits telemetry sink
+  },
+};
+
 /**
- * Gate 1 FactoryRunWorkflow implementing async Tunnel dispatch, API-valid
+ * FactoryRunWorkflow implementing async Tunnel dispatch, API-valid
  * `step.waitForEvent("wait-stage-completion", { type: "stage-completed", timeout })`,
- * step-name memoization across retries, OCC state commits, and narrowed timeout catch.
+ * step-name memoization across retries, external `reconcile-by-opKey` probing
+ * on 504/524, OCC state commits, and narrowed timeout catch.
  */
 export class FactoryRunWorkflow {
   private readonly tunnelFetcher: TunnelFetcher;
@@ -525,6 +582,7 @@ export class FactoryRunWorkflow {
   private readonly hmacSecret: string;
   private readonly runRepo: RunStateRepository;
   private readonly telemetry: TelemetrySink;
+  private readonly reconciler: ExternalReconcilePort | undefined;
   private readonly nowMs: () => number;
 
   constructor(deps: {
@@ -534,7 +592,8 @@ export class FactoryRunWorkflow {
     readonly accessClientSecret: string;
     readonly hmacSecret: string;
     readonly runRepo: RunStateRepository;
-    readonly telemetry: TelemetrySink;
+    readonly telemetry?: TelemetrySink;
+    readonly reconciler?: ExternalReconcilePort;
     readonly nowMs?: () => number;
   }) {
     this.tunnelFetcher = deps.tunnelFetcher;
@@ -543,7 +602,8 @@ export class FactoryRunWorkflow {
     this.accessClientSecret = deps.accessClientSecret;
     this.hmacSecret = deps.hmacSecret;
     this.runRepo = deps.runRepo;
-    this.telemetry = deps.telemetry;
+    this.telemetry = deps.telemetry ?? NOOP_TELEMETRY;
+    this.reconciler = deps.reconciler;
     this.nowMs = deps.nowMs ?? (() => Date.now());
   }
 
@@ -663,7 +723,7 @@ export class FactoryRunWorkflow {
       case "duplicate_in_flight":
         proceedToWait = true;
         break;
-      case "reconcile_by_op_key":
+      case "reconcile_by_op_key": {
         this.telemetry.emit({
           event: "dispatch_reconcile_required",
           level: "warning",
@@ -671,8 +731,98 @@ export class FactoryRunWorkflow {
           surface: "workflow",
           runId: params.runId,
         });
-        proceedToWait = true;
+        if (this.reconciler === undefined) {
+          proceedToWait = true;
+          break;
+        }
+        const reconcileStepName =
+          params.stageAttempt === 1
+            ? "reconcile-stage-by-opkey"
+            : `reconcile-stage-by-opkey-attempt-${params.stageAttempt}`;
+        const reconcileResult = await step.do(reconcileStepName, () =>
+          this.reconciler!.reconcileByOpKey({
+            runId: params.runId,
+            tenantId: params.tenantId,
+            projectId: params.projectId,
+            repoId: params.repoId,
+            stage: params.stage,
+            stageAttempt: params.stageAttempt,
+            executionEpoch: params.executionEpoch,
+            opKey: params.opKey,
+          }),
+        );
+        switch (reconcileResult.kind) {
+          case "found_running":
+            proceedToWait = true;
+            break;
+          case "found_completed": {
+            const target = reconcileResult.outcome === "succeeded" ? "succeeded" : "failed";
+            const finalStatus = await step.do(commitStepName, async () =>
+              this.commitTerminalOutcome(
+                params,
+                target,
+                target === "failed" ? "reconciled_remote_failure" : undefined,
+              ),
+            );
+            return { status: finalStatus, dispatchOutcome, reconcileResult };
+          }
+          case "not_found": {
+            const retryStepName =
+              params.stageAttempt === 1
+                ? "redispatch-stage-after-reconcile"
+                : `redispatch-stage-after-reconcile-attempt-${params.stageAttempt}`;
+            const retryOutcome = await step.do(retryStepName, async () =>
+              dispatchStageOverTunnel({
+                fetcher: this.tunnelFetcher,
+                dispatchUrl: this.dispatchUrl,
+                accessClientId: this.accessClientId,
+                accessClientSecret: this.accessClientSecret,
+                hmacSecret: this.hmacSecret,
+                nonce: crypto.randomUUID(),
+                nowMs: this.nowMs(),
+                payload: {
+                  runId: params.runId,
+                  tenantId: params.tenantId,
+                  projectId: params.projectId,
+                  repoId: params.repoId,
+                  stage: params.stage,
+                  stageAttempt: params.stageAttempt,
+                  executionEpoch: params.executionEpoch,
+                  opKey: params.opKey,
+                  timeoutMs: params.timeoutMs,
+                },
+                telemetry: this.telemetry,
+              }),
+            );
+            if (retryOutcome.kind === "accepted" || retryOutcome.kind === "duplicate_in_flight") {
+              proceedToWait = true;
+              break;
+            }
+            const finalStatus = await step.do(commitStepName, async () =>
+              this.commitTerminalOutcome(params, "failed", `redispatch_${retryOutcome.kind}`),
+            );
+            return { status: finalStatus, dispatchOutcome: retryOutcome, reconcileResult };
+          }
+          case "probe_error": {
+            this.telemetry.emit({
+              event: "dispatch_reconcile_failed",
+              level: "error",
+              reason: reconcileResult.reason,
+              surface: "workflow",
+              runId: params.runId,
+            });
+            const finalStatus = await step.do(commitStepName, async () =>
+              this.commitTerminalOutcome(params, "failed", "reconcile_probe_error"),
+            );
+            return { status: finalStatus, dispatchOutcome, reconcileResult };
+          }
+          default: {
+            const _exhaustiveReconcile: never = reconcileResult;
+            throw new Error(`Unhandled reconcile result: ${JSON.stringify(_exhaustiveReconcile)}`);
+          }
+        }
         break;
+      }
       case "unexpected_sync_200":
       case "auth_rejected":
       case "access_or_waf_blocked":

@@ -405,3 +405,170 @@ export function evaluateAmortizedFleetTable(input: {
     rows,
   };
 }
+
+/**
+ * Single empirical run telemetry sample collected from staging or pilot runs
+ * (Gate 2 hardening: empirical G4 run-profile calibration).
+ */
+export interface StageTelemetrySample {
+  readonly runId: string;
+  readonly workflowSteps: number;
+  readonly workerRequests: number;
+  readonly workerCpuMs: number;
+  readonly workflowStateGbMonth: number;
+  readonly doRequests: number;
+  readonly doActiveMsPerRequest: number;
+  readonly doRowsRead: number;
+  readonly doRowsWritten: number;
+  readonly doSqliteGbMonth: number;
+  readonly queueMessages: number;
+  readonly queueEnvelopeBytes: number;
+  readonly queueRetriesPerMessage: number;
+  readonly r2ClassAOps: number;
+  readonly r2ClassBOps: number;
+  readonly r2ForensicTranscriptMb30d: number;
+  readonly r2StructuredEvidenceMb90d: number;
+}
+
+export interface EmpiricalCalibrationReport {
+  readonly sampleCount: number;
+  readonly quantile: number;
+  readonly calibratedProfile: StormRunProfile;
+  readonly baselineMarginalCogsUsdPerTenant: number;
+  readonly calibratedMarginalCogsUsdPerTenant: number;
+  readonly driftRatio: number;
+  readonly driftWarning: boolean;
+  readonly g4aPassProFloor: boolean;
+  readonly g4aPassSegmentB: boolean;
+}
+
+function nearestRankQuantile(values: ReadonlyArray<number>, q: number): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1));
+  return sorted[idx] ?? 0;
+}
+
+/**
+ * Calibrates a `StormRunProfile` from empirical staging/pilot telemetry samples
+ * at a configurable quantile (default p95), compares marginal COGS against the
+ * Gate 1 `WORST_CASE_3_RETRY_RUN_PROFILE` baseline, and re-verifies the G4a
+ * `<= 2.0%` hard ceiling on both the `$48` Pro floor and `$500` Segment B tier.
+ */
+export function calibrateRunProfileFromTelemetry(
+  samples: ReadonlyArray<StageTelemetrySample>,
+  opts?: {
+    readonly quantile?: number;
+    readonly stormRunsPerTenantPerMonth?: number;
+    readonly driftWarningThreshold?: number;
+  },
+): EmpiricalCalibrationReport {
+  if (samples.length === 0) {
+    throw new RangeError("At least one empirical telemetry sample is required");
+  }
+  const q = opts?.quantile ?? 0.95;
+  if (!Number.isFinite(q) || q <= 0 || q > 1) {
+    throw new RangeError("quantile must be in (0, 1]");
+  }
+  const stormRuns = opts?.stormRunsPerTenantPerMonth ?? 100;
+  const driftThreshold = opts?.driftWarningThreshold ?? 1.25;
+
+  for (const s of samples) {
+    const nums = [
+      s.workflowSteps,
+      s.workerRequests,
+      s.workerCpuMs,
+      s.workflowStateGbMonth,
+      s.doRequests,
+      s.doActiveMsPerRequest,
+      s.doRowsRead,
+      s.doRowsWritten,
+      s.doSqliteGbMonth,
+      s.queueMessages,
+      s.queueEnvelopeBytes,
+      s.queueRetriesPerMessage,
+      s.r2ClassAOps,
+      s.r2ClassBOps,
+      s.r2ForensicTranscriptMb30d,
+      s.r2StructuredEvidenceMb90d,
+    ];
+    if (nums.some((v) => !Number.isFinite(v) || v < 0)) {
+      throw new RangeError(`Non-finite or negative metric in telemetry sample ${s.runId}`);
+    }
+  }
+
+  const calibratedProfile: StormRunProfile = {
+    workflowStepsPerRun: Math.ceil(nearestRankQuantile(samples.map((s) => s.workflowSteps), q)),
+    workerRequestsPerRun: Math.ceil(nearestRankQuantile(samples.map((s) => s.workerRequests), q)),
+    workerCpuMsPerRun: nearestRankQuantile(samples.map((s) => s.workerCpuMs), q),
+    workflowStateGbMonthPerRun: nearestRankQuantile(samples.map((s) => s.workflowStateGbMonth), q),
+    doRequestsPerRun: Math.ceil(nearestRankQuantile(samples.map((s) => s.doRequests), q)),
+    doActiveMsPerRequest: nearestRankQuantile(samples.map((s) => s.doActiveMsPerRequest), q),
+    doRowsReadPerRun: Math.ceil(nearestRankQuantile(samples.map((s) => s.doRowsRead), q)),
+    doRowsWrittenPerRun: Math.ceil(nearestRankQuantile(samples.map((s) => s.doRowsWritten), q)),
+    doSqliteGbMonthPerRun: nearestRankQuantile(samples.map((s) => s.doSqliteGbMonth), q),
+    queueMessagesPerRun: Math.ceil(nearestRankQuantile(samples.map((s) => s.queueMessages), q)),
+    queuePayloadBytes: Math.ceil(nearestRankQuantile(samples.map((s) => s.queueEnvelopeBytes), q)),
+    queueRetriesPerMessage: Math.ceil(
+      nearestRankQuantile(samples.map((s) => s.queueRetriesPerMessage), q),
+    ),
+    r2ClassAOpsPerRun: Math.ceil(nearestRankQuantile(samples.map((s) => s.r2ClassAOps), q)),
+    r2ClassBOpsPerRun: Math.ceil(nearestRankQuantile(samples.map((s) => s.r2ClassBOps), q)),
+    r2ForensicTranscriptMb30dPerRun: nearestRankQuantile(
+      samples.map((s) => s.r2ForensicTranscriptMb30d),
+      q,
+    ),
+    r2StructuredEvidenceMb90dPerRun: nearestRankQuantile(
+      samples.map((s) => s.r2StructuredEvidenceMb90d),
+      q,
+    ),
+    compoundingExtraQueueMessagesPerRun:
+      WORST_CASE_3_RETRY_RUN_PROFILE.compoundingExtraQueueMessagesPerRun,
+    compoundingExtraR2ClassAPerRun: WORST_CASE_3_RETRY_RUN_PROFILE.compoundingExtraR2ClassAPerRun,
+    compoundingExtraR2ClassBPerRun: WORST_CASE_3_RETRY_RUN_PROFILE.compoundingExtraR2ClassBPerRun,
+    compoundingExtraR2EvidenceMb90dPerRun:
+      WORST_CASE_3_RETRY_RUN_PROFILE.compoundingExtraR2EvidenceMb90dPerRun,
+  };
+
+  const baselinePro = calculateMeteredCogs({
+    tenantCount: 1,
+    stormRunsPerTenantPerMonth: stormRuns,
+    tierRevenueUsdPerTenant: 48,
+    profile: WORST_CASE_3_RETRY_RUN_PROFILE,
+    includePlatformCompounding: true,
+    waitingApprovalHoursPerRun: 168,
+  });
+  const calibratedPro = calculateMeteredCogs({
+    tenantCount: 1,
+    stormRunsPerTenantPerMonth: stormRuns,
+    tierRevenueUsdPerTenant: 48,
+    profile: calibratedProfile,
+    includePlatformCompounding: true,
+    waitingApprovalHoursPerRun: 168,
+  });
+  const calibratedSegB = calculateMeteredCogs({
+    tenantCount: 1,
+    stormRunsPerTenantPerMonth: stormRuns,
+    tierRevenueUsdPerTenant: 500,
+    profile: calibratedProfile,
+    includePlatformCompounding: true,
+    waitingApprovalHoursPerRun: 168,
+  });
+
+  const driftRatio =
+    baselinePro.marginalSubstrateCogsUsdPerTenant > 0
+      ? calibratedPro.marginalSubstrateCogsUsdPerTenant /
+        baselinePro.marginalSubstrateCogsUsdPerTenant
+      : 0;
+
+  return {
+    sampleCount: samples.length,
+    quantile: q,
+    calibratedProfile,
+    baselineMarginalCogsUsdPerTenant: baselinePro.marginalSubstrateCogsUsdPerTenant,
+    calibratedMarginalCogsUsdPerTenant: calibratedPro.marginalSubstrateCogsUsdPerTenant,
+    driftRatio,
+    driftWarning: driftRatio > driftThreshold,
+    g4aPassProFloor: calibratedPro.g4aPass,
+    g4aPassSegmentB: calibratedSegB.g4aPass,
+  };
+}

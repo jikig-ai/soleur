@@ -42,6 +42,7 @@ import {
   BoundedNonceStore,
   createCanonicalHmacHeader,
   verifyCanonicalHmacHeader,
+  type NonceReplayStore,
 } from "./workflow.ts";
 
 const STATE_ROW_KEY = "repo_guard_state";
@@ -410,7 +411,7 @@ export class MainGuardDO {
   private readonly repairAttestationSecret: string;
   private readonly telemetry: TelemetrySink | undefined;
   private readonly nowMs: () => number;
-  private readonly nonceStore = new BoundedNonceStore(2_000);
+  private readonly nonceStore: BoundedNonceStore | NonceReplayStore;
   private repairKeyPromise: Promise<CryptoKey> | null = null;
 
   constructor(deps: {
@@ -418,12 +419,14 @@ export class MainGuardDO {
     readonly internalSecret: string;
     readonly repairAttestationSecret: string;
     readonly telemetry?: TelemetrySink;
+    readonly nonceStore?: BoundedNonceStore | NonceReplayStore;
     readonly nowMs?: () => number;
   }) {
     this.storage = deps.storage;
     this.internalSecret = deps.internalSecret;
     this.repairAttestationSecret = deps.repairAttestationSecret;
     this.telemetry = deps.telemetry;
+    this.nonceStore = deps.nonceStore ?? new BoundedNonceStore(2_000);
     this.nowMs = deps.nowMs ?? (() => Date.now());
   }
 

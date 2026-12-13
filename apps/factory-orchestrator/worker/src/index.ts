@@ -30,6 +30,10 @@ import {
   type TelemetrySink,
 } from "./contracts.ts";
 import {
+  createDurableNonceStoreAdapter,
+  type DurableCallbackInboxPort,
+} from "./cf-adapters.ts";
+import {
   CloudflareR2ArtifactStore,
   processCompoundingBatch,
   type QueueBatchPort,
@@ -64,6 +68,7 @@ export interface FactoryWorkerEnv {
   readonly mainGuardNamespace?: MainGuardDONamespace;
   readonly compoundingQueue?: QueueBindingPort<CompoundingMessage>;
   readonly artifactBucket?: R2BucketPort;
+  readonly durableInbox?: DurableCallbackInboxPort;
   readonly telemetry?: TelemetrySink;
   readonly nowMs?: () => number;
 }
@@ -193,6 +198,10 @@ function buildWorkerHandler(
           const opKey = request.headers.get("soleur-op-key") ?? "";
           const headerEpoch = request.headers.get("x-soleur-execution-epoch") ?? "";
           const currentNowMs = nowMs();
+          const callbackNonceStore =
+            env.durableInbox !== undefined
+              ? createDurableNonceStoreAdapter(env.durableInbox, "callback")
+              : state.callbackNonceStore;
           const auth = await verifyCanonicalHmacHeader({
             secret: env.CALLBACK_HMAC_SECRET,
             direction: "runner-to-worker",
@@ -205,7 +214,7 @@ function buildWorkerHandler(
             bodyBytes: read.bytes,
             signatureHex: request.headers.get("x-soleur-signature") ?? "",
             nowMs: currentNowMs,
-            nonceStore: state.callbackNonceStore,
+            nonceStore: callbackNonceStore,
           });
           if (!auth.ok) {
             sink.emit({
@@ -283,6 +292,25 @@ function buildWorkerHandler(
           }
 
           const dedupKey = `${run.runId}:${opKey}:${cleanPayload.executionEpoch}`;
+          if (env.durableInbox !== undefined) {
+            const claim = await env.durableInbox.claimCallback(dedupKey, currentNowMs, 60_000);
+            if (claim === "duplicate") {
+              return jsonResponse({ accepted: true, deduplicated: true }, 200);
+            }
+            try {
+              await env.orchestrator.deliverEvent({
+                runId: run.runId,
+                domainEventType: "stage.completed",
+                payload: cleanPayload,
+              });
+              await env.durableInbox.completeCallback(dedupKey, currentNowMs, CALLBACK_DEDUP_TTL_MS);
+              return jsonResponse({ accepted: true, deduplicated: false }, 202);
+            } catch (err) {
+              await env.durableInbox.releaseCallbackClaim(dedupKey);
+              throw err;
+            }
+          }
+
           if (
             state.inFlightCallbacks.has(dedupKey) ||
             state.processedCallbacks.has(dedupKey, currentNowMs)
@@ -333,6 +361,10 @@ function buildWorkerHandler(
             if (!url.pathname.startsWith(`/v1/main-guard/${repoId}/`)) {
               return jsonResponse({ reason: "invalid_segment_id" }, 400);
             }
+            const edgeNonceStore =
+              env.durableInbox !== undefined
+                ? createDurableNonceStoreAdapter(env.durableInbox, "main_guard_edge")
+                : state.mainGuardEdgeNonceStore;
             const edgeAuth = await verifyCanonicalHmacHeader({
               domain: MAIN_GUARD_HMAC_DOMAIN,
               secret: env.MAIN_GUARD_INTERNAL_SECRET,
@@ -346,7 +378,7 @@ function buildWorkerHandler(
               bodyBytes: read.bytes,
               signatureHex: request.headers.get("x-soleur-signature") ?? "",
               nowMs: nowMs(),
-              nonceStore: state.mainGuardEdgeNonceStore,
+              nonceStore: edgeNonceStore,
             });
             if (!edgeAuth.ok) {
               sink.emit({

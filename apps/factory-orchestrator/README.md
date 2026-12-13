@@ -1,12 +1,12 @@
-# Factory Orchestrator (ADR-344 Gate 1 Cloudflare Strangler Spike)
+# Factory Orchestrator (ADR-344 Gate 1 & Gate 2 Cloudflare Strangler)
 
-`Ref #14038` | Governing ADR: `knowledge-base/engineering/architecture/decisions/ADR-344-factory-loop-orchestrator-and-internal-workflows.md` (`status: proposed`) | Gate 1 Report: `knowledge-base/engineering/audits/2026-12-12-adr-344-gate1-cf-strangler-spike-report.md`
+`Ref #14038` | `Ref #14053` | Governing ADR: `knowledge-base/engineering/architecture/decisions/ADR-344-factory-loop-orchestrator-and-internal-workflows.md` (`status: proposed`) | Gate 1 Report: `knowledge-base/engineering/audits/2026-12-12-adr-344-gate1-cf-strangler-spike-report.md`
 
 ## Overview
 
-Zero-dependency TypeScript Cloudflare Worker + contract verification harness validating **Gate 1** of the ADR-344 Cloudflare Strangler Split (Workflows + Durable Objects EU + Queues EU + R2 EU behind pure provider-agnostic ports in `worker/src/contracts.ts`).
+Zero-dependency TypeScript Cloudflare Worker, staging Cloudflare Terraform v5 (`~> 5.30`) root, and 51-scenario executable conformance harness for **Gates 1 & 2** of the ADR-344 Cloudflare Strangler Split (Workflows EU + Durable Objects EU + Queues EU + R2 EU behind pure provider-agnostic ports in `worker/src/contracts.ts`).
 
-> **Honesty boundary (`ADR-166`):** Gate 1 is **contract-verified offline** on deterministic in-memory Cloudflare runtime fakes (`bun test apps/factory-orchestrator/worker/`). Zero live Cloudflare resources are provisioned in Gate 1, `apps/web-platform/infra/tunnel.tf` is untouched, and `Soleur Keyward` (`ef4cdddb9aae42cb52055c99a4e8b912`) is strictly prohibited by Guard 3 (`ADR-341`). Live Cloudflare edge verification runs via `worker/scripts/live-staging-smoke.ts --live` as a **Gate 2 entry precondition** once `$5/mo` Workers Paid is authorized on the main `Soleur` account (`66d4f93f7397f196544e9fe84c3557c2`).
+> **Honesty boundary (`ADR-166`):** Gate 1 offline contract verification merged in PR `#14050` (`9f262d3ed3`) with `CONDITIONAL PASS`. Gate 2 authors the staging Terraform v5 root under `apps/factory-orchestrator/infra/`, compiled `workerd` runtime entrypoint (`worker/dist/index.js`), Gate 2 hardening modules, machine-readable reference workflow validator, 51-scenario `ADR-344 §4` conformance suite, and `ADR-344 §2.3` DR verification. Live `terraform apply` and `live-staging-smoke.ts --live` require explicit per-command operator go-ahead (`hr-menu-option-ack-not-prod-write-auth`) on the main `Soleur` account (`66d4f93f7397f196544e9fe84c3557c2`) — strictly never reusing isolated `Soleur Keyward` (`ef4cdddb9aae42cb52055c99a4e8b912`, `ADR-341` Guard 3). Pre-Gate-3 legal verification (`L1a`) remains gated on `#14053`; `apps/web-platform/infra/tunnel.tf` and `docs/legal/*` are untouched.
 
 ## Directory Layout
 
@@ -18,21 +18,33 @@ Zero-dependency TypeScript Cloudflare Worker + contract verification harness val
 - `worker/src/merge-service.ts` — DIP `MergeService` implementing Tier 1 Merge Queue (`main-guard-admission` Check Run with advisory-safe last-check latch, active Andon `dequeuePullRequest` preserving `repair_lane`, `LOCKED`-window reconciliation) and Tier 2 direct-merge fail-closed ruleset preflight + serialized-MQ fallback.
 - `worker/src/compounding-pipeline.ts` — EU-pinned Queues + R2 `ArtifactStore` with retention-class-first prefixes, linear-time pre-LLM redaction (`<=256 KB`), `$0` novelty gate, paginated trailing-`/` Art. 17 purge, and erased-tenant tombstones.
 - `worker/src/metered-cogs.ts` — deterministic worst-case 3-retry Cloudflare metered COGS calculator (`G4a` unsubsidized marginal vs. `G4b` amortized fleet table + DO hibernation and Queue chunk traps).
-- `worker/src/index.ts` — Worker `export default { fetch, queue }` + named exports `FactoryRunWorkflow`, `MainGuardDO`.
+- `worker/src/index.ts` — Worker `export default { fetch, queue }` + named exports `FactoryRunWorkflow`, `MainGuardDO` (wired to optional durable cross-isolate `DurableCallbackInboxPort`).
+- `worker/src/cf-adapters.ts` — pure `workerd` runtime storage/step adapters + `DoStorageCallbackInbox` / `CallbackInboxDO` / `CloudflareDurableCallbackInboxClient` (EU-pinned cross-isolate nonce & callback dedup).
+- `worker/src/cf-entrypoint.ts` — thin Cloudflare Workers runtime entrypoint (`MainGuardDOEntrypoint`, `CallbackInboxDOEntrypoint`, `FactoryRunWorkflowEntrypoint`) compiled deterministically to `worker/dist/index.js` by `worker/scripts/build-worker.ts`.
+- `worker/src/github-merge-queue-client.ts` — production GitHub App HTTP client implementing all 8 methods of `GitHubMergeQueuePort` (`redirect: "error"`, PAT refusal, HTTP 422 `LOCKED`-window classification).
+- `worker/src/workflow-validator.ts` — machine-readable ADR-344 §1 reference workflow compiler, static validator, and deterministic transition evaluator.
+- `worker/src/conformance-engine.ts` — provider-agnostic ADR-344 §1.5–§2.3 domain primitives (`AtomicApprovalAndIntentService`, `AtomicBudgetLedger`, `admitsRuntime()`, `EnforcedReadOnlyReviewBoundary`, `TransactionalCallbackProcessor`, `reconcileCancellation`, `verifyRunReleaseCompletion`).
 - `worker/scripts/probe-health.ts` — read-only, zero-network Node-erasable Check 10 health probe.
 - `worker/scripts/live-staging-smoke.ts` — opt-in `--live` Gate 2 staging smoke script with strict positive allowlist.
+- `infra/` — staging Cloudflare Terraform v5 (`cloudflare ~> 5.30`) root (`main.tf`, `variables.tf`, `storage.tf`, `worker.tf`, `access.tf`, `outputs.tf`, `.pr-plan-skip`, `.terraform.lock.hcl`, `main.test.sh`) modeled on `apps/keyward/infra/`.
 
 ## Scripts & Verification
 
 ```bash
-# Offline unit, integration, seeded property, and Guard G1-G4 mutation tests
+# Offline unit, integration, hardening, 51-scenario conformance, DR, and Guard G1-G4 tests
 bun test apps/factory-orchestrator/worker/
+
+# Build & verify deterministic Cloudflare Worker ESM bundle
+bun apps/factory-orchestrator/worker/scripts/build-worker.ts --check
 
 # Strict zero-dep workerd typecheck
 apps/web-platform/node_modules/.bin/tsc --noEmit -p apps/factory-orchestrator/worker/tsconfig.json
 
 # Read-only Check 10 discoverability probe (/usr/bin/node compatible)
 node apps/factory-orchestrator/worker/scripts/probe-health.ts
+
+# Terraform v5 fmt, validate, bundle parity, closed-set HCL guard & 10 negative mutation tests
+bash apps/factory-orchestrator/infra/main.test.sh
 ```
 
 ## Environment Variables (Names Only — Gate 2 Staging Contract)
