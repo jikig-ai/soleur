@@ -223,6 +223,18 @@ printf '\n[inputs]\n'
 new_case badarg; run --force
 r=1; [[ "$RC" -eq 2 && ! -s "$D/calls.log" && "$(n_writes)" -eq 0 ]] && r=0
 check "$r" "an unknown argument exits 2 and touches nothing"
+new_case ci-ssh-first-mint; run --target ci-ssh
+r=1; [[ "$RC" -eq 2 && ! -s "$D/calls.log" && "$(n_writes)" -eq 0 ]] && r=0
+check "$r" "--target ci-ssh without --rotate-secret exits 2 (refuses unused first-mint path)"
+new_case ci-ssh-first-mint-apply; run --target=ci-ssh --apply
+r=1; [[ "$RC" -eq 2 && ! -s "$D/calls.log" && "$(n_writes)" -eq 0 ]] && r=0
+check "$r" "--target=ci-ssh --apply without --rotate-secret exits 2 and touches nothing"
+new_case bad-target; run --target unknown
+r=1; [[ "$RC" -eq 2 && ! -s "$D/calls.log" && "$(n_writes)" -eq 0 ]] && r=0
+check "$r" "an unknown --target value exits 2 and touches nothing"
+new_case explicit-deploy-dry; run --target deploy
+r=1; [[ "$RC" -eq 0 ]] && has 'verdict=dry-run' && [[ "$(minted)" -eq 0 && "$(n_writes)" -eq 0 ]] && r=0
+check "$r" "explicit --target deploy matches default dry-run behavior"
 new_case xtrace
 env PATH="$SBX/bin:$PATH" STUB_DIR="$D" bash -x "$MINT" --apply >"$D/out" 2>&1; RC=$?
 r=1; [[ "$RC" -eq 78 && ! -s "$D/argv.log" ]] && r=0
@@ -264,7 +276,7 @@ r=1; [[ -z "$bad" ]] && r=0
 check "$r" "no stub refused an unmodeled call in any run${bad:+ (in:${bad##*/})}"
 
 printf '\ncf-access-deploy-token-mint: %d passed, %d failed\n' "$PASS" "$FAIL"
-MIN_CASES=35
+MIN_CASES=39
 if [[ "$((PASS + FAIL))" -lt "$MIN_CASES" ]]; then
   printf '[VACUITY] only %d cases ran, floor %d\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
   exit 1

@@ -206,7 +206,11 @@ ENV_SECRETS = ["DOPPLER_TOKEN_INFRA_PRIVILEGED", "DOPPLER_TOKEN_WRITE", "DOPPLER
                # #13623-B -- the R2 read token for soleur-r2-account-tokens/prd, an environment secret on
                # `infra-privileged`. G8e pins WHO names it; this membership makes G1b/G1c force a literal
                # Tier-B environment on any job that does.
-               "DOPPLER_TOKEN_R2_ACCOUNT_TOKENS"]
+               "DOPPLER_TOKEN_R2_ACCOUNT_TOKENS",
+               # #10582 G1b -- the SSH bridge read token for soleur-ssh-bridge/prd, an environment secret on
+               # `ssh-bridge`, `infra-privileged`, `web-platform-infra-apply`, and `workspaces-luks-cutover`.
+               # Membership makes G1b/G1c force a Tier-B environment on any job that names it.
+               "DOPPLER_TOKEN_SSH_BRIDGE"]
 # #9294 PR-B — the deploy-channel family. Tier-B membership is what makes G1g's
 # no-non-loader-read row apply to the trio: a `doppler secrets get <trio>` with
 # `-c prd_terraform` (or a prd_terraform DOPPLER_CONFIG env) outside the loader
@@ -220,7 +224,7 @@ TIER_B_NAMES = ["DOPPLER_TOKEN_TF", "HCLOUD_TOKEN", "CF_API_TOKEN_R2", "CF_API_T
                 "TF_STATE_AWS_ACCESS_KEY_ID", "TF_STATE_AWS_SECRET_ACCESS_KEY",
                 "GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID", "GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY",
                 *DEPLOY_CHANNEL_TRIO_NAMES]
-TIER_B_ENVIRONMENTS = {"infra-privileged", "web-platform-infra-apply", "inngest-cutover", "workspaces-luks-cutover", "deploy-channel"}
+TIER_B_ENVIRONMENTS = {"infra-privileged", "web-platform-infra-apply", "inngest-cutover", "workspaces-luks-cutover", "deploy-channel", "ssh-bridge"}
 PRIV_STATE_BUCKET = "soleur-terraform-state"
 LOADER_REL = os.path.join("actions", "infra-credentials", "action.yml")
 GUARD4_ROOTS = ["apps/web-platform/infra", "apps/web-platform/infra/git-data-root-key", "apps/web-platform/infra/lb-staging"]
@@ -2122,7 +2126,7 @@ check("G6d: no workflow, action or reachable script mints a Doppler token on sol
 # for every possible HCL or shell spelling (a `local-exec` provisioner, a `data "external"`, a
 # remote module, an out-of-tree root, an inline `sh -c` mint). The boundary that holds for those is
 # the one ADR-241 D2/D11 state: the main-only environment policy plus review of main.
-G7_PROJECTS = ("soleur-infra-app", "soleur-deploy-channel", "soleur-r2-account-tokens")
+G7_PROJECTS = ("soleur-infra-app", "soleur-deploy-channel", "soleur-r2-account-tokens", "soleur-ssh-bridge")
 G7_NAMES = ", ".join(G7_PROJECTS)
 G7_LIT = re.compile(r'"(?:%s)"' % "|".join(G7_PROJECTS))
 # Doppler resource types that hold a value, mint a credential, grant a reader or copy values out. The
@@ -2199,6 +2203,7 @@ for rel, kind, typ, nm, b in g7_blocks:
 # `github_repository_environment` resource's own label is out of the seed limb's window
 # anyway because that limb only reads bodies of G7_GHA-TYPE resources.
 G7_DC_SEED = re.compile(r"(?<![A-Za-z0-9])deploy[-_]channel|DOPPLER_TOKEN_DEPLOY_CHANNEL", re.I)
+G7_SSH_SEED = re.compile(r"(?<![A-Za-z0-9])ssh[-_]bridge|DOPPLER_TOKEN_SSH_BRIDGE", re.I)
 G7_GHA_TEXT = re.compile(r"github_(?:actions|dependabot|codespaces)_\w*(?:secret|variable)")
 g7_bad_gha = []
 for r in sorted(tf_root_files):
@@ -2208,10 +2213,10 @@ for r in sorted(tf_root_files):
         body = open(os.path.join(REPO, r, f), encoding="utf-8", errors="replace").read()
         if any(p in body for p in G7_PROJECTS):
             g7_bad_c.append("%s/%s names a narrow D11 project" % (r, f))
-        if G7_GHA_TEXT.search(body) and G7_DC_SEED.search(body):
-            g7_bad_gha.append("%s/%s (a .tf.json co-declares a github_* secret/variable and the "
-                              "deploy-channel surface)" % (r, f))
-check("G7c: each narrow D11 project is declared (%s; #9294 adds the second, #13623 the third) and no "
+        if G7_GHA_TEXT.search(body) and (G7_DC_SEED.search(body) or G7_SSH_SEED.search(body)):
+            g7_bad_gha.append("%s/%s (a .tf.json co-declares a github_* secret/variable and a "
+                              "narrow carrier surface)" % (r, f))
+check("G7c: each narrow D11 project is declared (%s; #9294 adds the second, #13623 the third, #10582 the fourth) and no "
       "root declares a stateful doppler_* resource on any of them, through any alias of its "
       "project/environment/config (or one whose project cannot be shown to be another project) "
       "[%d .tf files, declared=%s, %d tainted addresses]"
@@ -2245,17 +2250,18 @@ g7_narrow_files = {rel for rel, kind, typ, _nm, b in g7_blocks
 g7_bad_gha += ["%s resource %s.%s (declared in a narrow-project file)" % (rel, typ, nm)
                for rel, kind, typ, nm, _b in g7_blocks
                if kind == "resource" and rel in g7_narrow_files and G7_GHA.match(typ)]
-g7_bad_gha += ["%s resource %s.%s (references the deploy-channel surface)" % (rel, typ, nm)
+g7_bad_gha += ["%s resource %s.%s (references a narrow carrier surface)" % (rel, typ, nm)
                for rel, kind, typ, nm, b in g7_blocks
                if kind == "resource" and rel not in g7_narrow_files
-               and G7_GHA.match(typ) and G7_DC_SEED.search(b)]
-check("G7c2: no .tf file declaring a narrow D11 project (soleur-infra-app, soleur-deploy-channel) "
+               and G7_GHA.match(typ) and (G7_DC_SEED.search(b) or G7_SSH_SEED.search(b))]
+check("G7c2: no .tf file declaring a narrow D11 project (%s) "
       "also declares a github_actions_* / github_dependabot_* / github_codespaces_* secret or "
       "variable resource at any scope (repo, environment, organization, user), no such resource "
-      "in ANY scanned .tf file names the deploy-channel surface (deploy-channel / deploy_channel / "
-      "DOPPLER_TOKEN_DEPLOY_CHANNEL), and no .tf.json co-declares the family type and that surface "
+      "in ANY scanned .tf file names a narrow carrier surface (deploy-channel / deploy_channel / "
+      "DOPPLER_TOKEN_DEPLOY_CHANNEL / ssh-bridge / ssh_bridge / DOPPLER_TOKEN_SSH_BRIDGE), and no "
+      ".tf.json co-declares the family type and that surface "
       "-- a TF-written secret lands in Tier-A-readable state and bypasses the operator mint "
-      "[%d narrow files]" % len(g7_narrow_files),
+      "[%d narrow files]" % (G7_NAMES, len(g7_narrow_files)),
       bool(g7_narrow_files) and not g7_bad_gha,
       "files=%s bad=%s" % (sorted(g7_narrow_files), g7_bad_gha[:5]))
 
@@ -2277,10 +2283,12 @@ for where, b in g6_bodies:
 # The bootstrap script that mints the read token is the one place a token is stored. It must store
 # it only at ENVIRONMENT level: a repository-level secret is reachable from any branch's workflow. Scripts are
 # found by their literal (archived ones included: archiving the spec directory must not retire the guard).
-g7_scripts = [f for f in sorted(glob.glob(os.path.join(REPO, "knowledge-base", "project", "specs", "**", "bootstrap.sh"), recursive=True))
+g7_scripts = [f for f in sorted(
+                  glob.glob(os.path.join(REPO, "knowledge-base", "project", "specs", "**", "bootstrap.sh"), recursive=True)
+                  + glob.glob(os.path.join(REPO, "apps", "web-platform", "infra", "scripts", "*-bootstrap.sh")))
               if any(p in open(f, encoding="utf-8", errors="replace").read() for p in G7_PROJECTS)]
 G7_STORE = re.compile(r"\bgh\s+secret\s+set\b")
-G7_ENV_OK = re.compile(r"(?:^|\s)(?:--env|-e)[ =]+[\"']?(?:infra-privileged|deploy-channel|inngest-cutover|\$\{?GH_ENVIRONMENT\}?)[\"']?(?:\s|$)")
+G7_ENV_OK = re.compile(r"(?:^|\s)(?:--env|-e)[ =]+[\"']?(?:infra-privileged|deploy-channel|inngest-cutover|ssh-bridge|web-platform-infra-apply|workspaces-luks-cutover|\$\{?GH_ENVIRONMENT\}?)[\"']?(?:\s|$)")
 G7_OTHER_STORE = re.compile(r"\bsoleur_op_gh_secret_set\b|\bgh\s+variable\s+set\b|\bgh\s+api\b[^\n]*(?:-X|--method)[ =]+PUT\b[^\n]*(?:actions|dependabot)/secrets")
 for f in g7_scripts:
     src = open(f, encoding="utf-8", errors="replace").read()
@@ -2293,12 +2301,12 @@ for f in g7_scripts:
             g7_bad_d.append("%s:%d gh secret set without --env <a Tier-B env>" % (rel, i))
         if G7_OTHER_STORE.search(code):
             g7_bad_d.append("%s:%d a store that is not an environment-level `gh secret set --env`" % (rel, i))
-    if re.search(r"\$\{?GH_ENVIRONMENT\}?", src) and not re.search(r'^GH_ENVIRONMENT="(?:infra-privileged|deploy-channel|inngest-cutover)"\s*$', src, re.M):
+    if re.search(r"\$\{?GH_ENVIRONMENT\}?", src) and not re.search(r'^GH_ENVIRONMENT="(?:infra-privileged|deploy-channel|inngest-cutover|ssh-bridge|web-platform-infra-apply|workspaces-luks-cutover)"\s*$', src, re.M):
         g7_bad_d.append("%s: GH_ENVIRONMENT is not pinned to a Tier-B environment" % rel)
 check("G7d: no workflow, action or reachable script mints a Doppler token on a narrow D11 project "
-      "(soleur-infra-app or soleur-deploy-channel; a quoted, variable or flag-first project included), "
+      "(%s; a quoted, variable or flag-first project included), "
       "and the bootstrap script stores it only with `gh secret set --env <Tier-B env>` "
-      "[%d bootstrap script(s)]" % len(g7_scripts),
+      "[%d bootstrap script(s)]" % (G7_NAMES, len(g7_scripts)),
       not g7_bad_d and (len(g7_scripts) >= 1 or not CHECK_GIT), "scripts=%d bad=%s" % (len(g7_scripts), sorted(set(g7_bad_d))[:5]))
 
 # G6e / G6m -- a Tier-B job's plan and its logs stay private. The saved plan carries every variable
@@ -4589,6 +4597,22 @@ resource "github_repository_environment_deployment_policy" "workspaces_luks_cuto
   environment    = github_repository_environment.workspaces_luks_cutover.environment
   branch_pattern = "main"
 }
+# #10582 G1b: the narrow ssh-bridge carrier — same main-only, reviewer-less shape.
+# Placed BEFORE deploy_channel so g1d-bis's `/deploy_channel/,$` sed range keeps its exact 4-line delta.
+resource "github_repository_environment" "ssh_bridge" {
+  repository  = "soleur"
+  environment = "ssh-bridge"
+
+  deployment_branch_policy {
+    protected_branches     = false
+    custom_branch_policies = true
+  }
+}
+resource "github_repository_environment_deployment_policy" "ssh_bridge_main" {
+  repository     = "soleur"
+  environment    = github_repository_environment.ssh_bridge.environment
+  branch_pattern = "main"
+}
 # #9294: the narrow deploy-channel carrier — same main-only, reviewer-less shape.
 resource "github_repository_environment" "deploy_channel" {
   repository  = "soleur"
@@ -4823,6 +4847,25 @@ resource "doppler_project" "r2_account_tokens" {
 }
 resource "doppler_environment" "r2_account_tokens_prd" {
   project = doppler_project.r2_account_tokens.name
+  slug    = "prd"
+  name    = "Production"
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+EOF
+
+# The fixture mirror of the fourth narrow carrier (#10582 G1b): containers only, both protected (G7k).
+cat > "$FIX/tree/apps/web-platform/infra/ssh-bridge-environment.tf" <<'EOF'
+resource "doppler_project" "ssh_bridge" {
+  name        = "soleur-ssh-bridge"
+  description = "fixture"
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+resource "doppler_environment" "ssh_bridge_prd" {
+  project = doppler_project.ssh_bridge.name
   slug    = "prd"
   name    = "Production"
   lifecycle {
@@ -8435,6 +8478,64 @@ if mutate g1d-bis-custom-policies-dropped "$MUTDIR/tree/apps/web-platform/infra/
   mutant_red g1d-bis-custom-policies-dropped wf_row "$T/mut/g1dbis.tsv" "G1d-bis:"
 fi
 
+# ── #10582 G1b ssh-bridge mutants (Guard 1): fourth G7 project & ssh-bridge env ────────
+MUTDIR="$(fixcopy g7c-ssh)"; assert_fixture_dir "$MUTDIR"
+printf 'resource "doppler_secret" "ssh_leak" {\n  project = doppler_project.ssh_bridge.name\n  config  = "prd"\n  name    = "X"\n  value   = "x"\n}\n' > "$MUTDIR/tree/apps/web-platform/infra/zz-ssh.tf"
+if fixture_written g7c-ssh-secret-on-project "$MUTDIR/tree/apps/web-platform/infra/zz-ssh.tf"; then
+  fixcensus "$MUTDIR" "$T/mut/g7c-ssh.tsv" ""
+  mutant_red g7c-ssh-secret-on-project wf_row "$T/mut/g7c-ssh.tsv" "G7c:"
+fi
+
+MUTDIR="$(fixcopy g7d-ssh)"; assert_fixture_dir "$MUTDIR"
+if mutate g7d-ssh-token-mint "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          bash scripts\/tierb-helper\.sh$/a\          doppler configs tokens create g7-ssh -p soleur-ssh-bridge -c prd --plain > /dev/null'; then
+  fixcensus "$MUTDIR" "$T/mut/g7d-ssh.tsv" ""
+  mutant_red g7d-ssh-token-mint wf_row "$T/mut/g7d-ssh.tsv" "G7d:"
+fi
+
+MUTDIR="$(fixcopy g7e-ssh)"; assert_fixture_dir "$MUTDIR"
+if mutate g7e-ssh-cross-project-reference "$MUTDIR/tree/.github/workflows/tiera.yml" 1 '$a\          doppler secrets set K='"'"'${soleur-ssh-bridge.prd.KEY}'"'"' -p soleur -c prd_terraform --silent >/dev/null'; then
+  fixcensus "$MUTDIR" "$T/mut/g7e-ssh.tsv" ""
+  mutant_red g7e-ssh-cross-project-reference wf_row "$T/mut/g7e-ssh.tsv" "G7e:"
+fi
+
+MUTDIR="$(fixcopy g7c2-ssh-sib)"; assert_fixture_dir "$MUTDIR"
+printf 'resource "github_actions_environment_secret" "ssh_seed" {\n  repository      = "soleur"\n  environment     = "ssh-bridge"\n  secret_name     = "DOPPLER_TOKEN_SSH_BRIDGE"\n  plaintext_value = "seed"\n}\n' > "$MUTDIR/tree/apps/web-platform/infra/zz-gha-ssh-seed.tf"
+if fixture_written g7c2-ssh-gha-env-secret-sibling-file "$MUTDIR/tree/apps/web-platform/infra/zz-gha-ssh-seed.tf"; then
+  fixcensus "$MUTDIR" "$T/mut/g7c2-ssh-sib.tsv" ""
+  mutant_red g7c2-ssh-gha-env-secret-sibling-file wf_row "$T/mut/g7c2-ssh-sib.tsv" "G7c2:"
+fi
+
+MUTDIR="$(fixcopy g7c2-ssh-js)"; assert_fixture_dir "$MUTDIR"
+printf '{"resource":{"github_actions_environment_secret":{"ssh_seed":{"repository":"soleur","environment":"ssh-bridge","secret_name":"DOPPLER_TOKEN_SSH_BRIDGE","plaintext_value":"seed"}}}}\n' > "$MUTDIR/tree/apps/web-platform/infra/zz-gha-ssh-seed.tf.json"
+if fixture_written g7c2-ssh-tfjson-env-secret-seed "$MUTDIR/tree/apps/web-platform/infra/zz-gha-ssh-seed.tf.json"; then
+  fixcensus "$MUTDIR" "$T/mut/g7c2-ssh-js.tsv" ""
+  mutant_red g7c2-ssh-tfjson-env-secret-seed wf_row "$T/mut/g7c2-ssh-js.tsv" "G7c2:"
+fi
+
+MUTDIR="$(fixcopy g7k-ssh-env)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-ssh-env-prevent-destroy-dropped "$MUTDIR/tree/apps/web-platform/infra/ssh-bridge-environment.tf" 1 '/^resource "doppler_environment" "ssh_bridge_prd"/,/^}/{/^    prevent_destroy = true$/d}'; then
+  fixcensus "$MUTDIR" "$T/mut/g7k-ssh-env.tsv" ""
+  mutant_red g7k-ssh-env-prevent-destroy-dropped g7k_red_because "$T/mut/g7k-ssh-env.tsv" "doppler_environment.ssh_bridge_prd (soleur-ssh-bridge) has no lifecycle"
+fi
+
+MUTDIR="$(fixcopy g1d-ssh-pol)"; assert_fixture_dir "$MUTDIR"
+if mutate g1d-ssh-policy-removed "$MUTDIR/tree/apps/web-platform/infra/environments.tf" 5 '/^resource "github_repository_environment_deployment_policy" "ssh_bridge_main"/,/^\}/d'; then
+  fixcensus "$MUTDIR" "$T/mut/g1d-ssh-pol.tsv" ""
+  mutant_red g1d-ssh-policy-removed wf_row "$T/mut/g1d-ssh-pol.tsv" "G1d:"
+fi
+
+# MUST-PASS: a compliant comment mentioning ssh-bridge inside ssh-bridge-environment.tf stays GREEN on G7c2 and G7c.
+MUTDIR="$(fixcopy g7c2-ssh-ok)"; assert_fixture_dir "$MUTDIR"
+printf '# ssh-bridge carrier comment (no secret resource)\n' >> "$MUTDIR/tree/apps/web-platform/infra/ssh-bridge-environment.tf"
+if fixture_written g7c2-ssh-comment-must-pass "$MUTDIR/tree/apps/web-platform/infra/ssh-bridge-environment.tf"; then
+  fixcensus "$MUTDIR" "$T/mut/g7c2-ssh-ok.tsv" ""
+  if awk -F'\t' 'index($2, "G7c2:") == 1 && $1 == "ok" { c = 1 } END { exit c ? 0 : 1 }' "$T/mut/g7c2-ssh-ok.tsv"; then
+    pass "M-g7c2-ssh-comment-must-pass: G7c2 stays GREEN on a compliant ssh-bridge comment in ssh-bridge-environment.tf"
+  else
+    fail "M-g7c2-ssh-comment-must-pass: G7c2 reds a compliant ssh-bridge comment" "$(grep -E '^(FAIL)' "$T/mut/g7c2-ssh-ok.tsv" | cut -c1-240)"
+  fi
+fi
+
 # G6h2 — PRESENCE of every named G6 row (a count floor cannot tell a renamed or dropped row from
 # a duplicated one). Positive on the live and control TSVs, negative on a control with one removed.
 G6_ROW_IDS="G6a G6a2 G6a3 G6b G6c G6c2 G6d G6e G6m G6n G6l G6o G6q G6s G6u"
@@ -8595,7 +8696,8 @@ fi
 # 165 -> 171 (#12742 round 2, G2a fails closed on the prefix): g2-2c..g2-2g (timeout -k / --preserve-status / 1m30s,
 #   env -u, a quoted `$(timeout -k ...)`) and the g2-2h quoted-prose control; 1 landing each. Measured: 171 ran.
 # 181 + 7 -> 188 (main merge into #12876): main's #9294 rows and this PR's g2-2b..g2-2h rows are disjoint. Measured: 188 ran.
-MUTANT_FLOOR=319  # 283 + 36 (#13696 + review fix rounds 1-6: G8i x29 incl. duplicate-yaml-key/bridge/m_idx/body-hardening/ml-quote/defaults-case/bridge-missing/pipe-comment/semi-hash/ml-curl-pipe/esc-space-hash/pipe-bs-comment/word-bs-hash/must-pass, G8j x7 incl. quoted-hash/path-var/must-pass; g8i-empty-scan and g8j-empty-scan reuse empty-gh.tsv and add no landing). 269 + 14 (#13832: g1-5b..i, g1-5k..o, g8h-step-env-key-binds-broad-token (m9); g1-5j-empty-scan reuses empty-gh.tsv and adds no landing). 259 + 10 (#13626 review round 2: g8d-composite-input-from-with, g8d-composite-action-path-script, g8d-composite-nested-depth-2, g8d-composite-past-nesting-bound, g8d-message-mention-is-not-a-read (m5c, must stay GREEN), g8g-composite-run-body-reader, g8g-env-expression-read, g8h-step-env-description-key (m6), g8h-third-party-with-description-key (m6w), g8h-callee-env-description-key (m8)). 254 + 5 (#13626 review: g8g-loader-standin-changed, g8g-run-body-refusal-dropped, g8d-composite-runs-terraform, g8h-step-env-binds-broad-token (m1), g8h-non-loader-tier-b-job-binds-broad-token (m2); g8h-empty-binding-scan reuses the empty-gh tree and adds no landing). 233 + 21 (#13626, #13623-B: G8c x4, G8f + G8d x6 (second member, sourced helper, unresolvable dir, root line, script apply, script tfapply), G8e x6 (third job, step env, bracket form, bare drift secret, outside file, Tier-A job), G8g x2, G8b x2 (DTF-only second loader, DTF input to a non-loader); the extra verdicts on the g8c-drop/extra/widen, g8a-drop and empty-gh trees add no landing). 232 + 1 (#13719: G7k mutant 12, the runtime App config unprotected). 231 + 1 (#13627 fix round: G7k mutant 11, a brace inside an interpolation). 227 + 4 (#13627 review: G7k mutants 7-10, brace-in-string, heredoc, local project, unprotected config). 217 + 10 (#13623-A: G7k mutants 1-5 (1 landing each), mutant 6 (2 landings), the carrier-missing must-RED (1), the must-PASS (2 landings)). 212 + 5 (#13199 P3 review: g8a-yaml-yes-value, g8b dotdot/remote-pin/renamed-copy/nested-composite). 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
+# 319 -> 327 (#10582 G1b PR-A): +8 ssh-bridge G7/G1d mutants (g7c-ssh, g7d-ssh, g7e-ssh, g7c2-ssh-sib, g7c2-ssh-js, g7k-ssh-env, g1d-ssh-pol, g7c2-ssh-comment-must-pass).
+MUTANT_FLOOR=327
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -8705,7 +8807,8 @@ _ran=$((passes + fails))
 #   (g8_cause on g1-5b..j, g1-5l..o, g8h-m9). Measured: 706 ran.
 # 706 -> 818 (#13696 + review fix rounds 1-6): live G8i + G8j (2), 36 landings (G8i x29 + G8j x7), 38 verdicts (36 RED incl. empty-gh
 #   reuses + 2 must-PASS), and 36 g8_cause checks (G8i x29 + G8j x7).
-FLOOR=818
+# 818 -> 834 (#10582 G1b PR-A): 8 new ssh-bridge mutants (8 landings + 8 verdicts = 16).
+FLOOR=834
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1
