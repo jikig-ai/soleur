@@ -372,11 +372,11 @@ async function readTrackedStatus(workspacePath: string): Promise<PorcelainEntry[
  */
 export function mirrorGitRefusal(err: unknown, gate: string): boolean {
   if (!(err instanceof HostGitRefusedError)) return false;
-  log.warn({ reason: err.reason, gate }, "Host git refused the workspace .git; sync skipped");
+  log.warn({ reason: err.reason, ...(err.detail ? { detail: err.detail } : {}), gate }, "Host git refused the workspace .git; sync skipped");
   reportSilentFallback(new Error(`session-sync refused: ${err.reason}`), {
     feature: "session-sync",
     op: "git-refused",
-    extra: { gate },
+    extra: { gate, ...(err.detail ? { detail: err.detail } : {}) },
     message: "Host git refused the workspace .git shape",
   });
   return true;

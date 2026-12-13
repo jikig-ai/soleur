@@ -146,6 +146,82 @@
           "reason": "Audited 2026-12-12: Markdown blockquote '> may contain credentials, PII, or secrets' warning false-matched as shell redirect"
         }
       ]
+    },
+    {
+      "id": "google-cloud",
+      "display_name": "Google Cloud",
+      "repo": "google/skills",
+      "commit_sha": "b1e44180e3f334c1df0124e1eefdba3dc6508ffd",
+      "archive_sha256": "86457762bdacb1677fa6aac6cdf96fc13d9a9b591b74966a25a00193e39afa0a",
+      "license": "Apache-2.0",
+      "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "notice_sha256": null,
+      "include_globs": [
+        "skills/cloud/**/*.md"
+      ],
+      "exclude_globs": [
+        "skills/cloud/developing-genkit-go/**",
+        "skills/cloud/developing-genkit-dart/**",
+        "skills/cloud/agent-platform-migrate-from-ai-studio/**",
+        "skills/cloud/firebase-basics/**",
+        "skills/cloud/google-agents-cli-onboarding/**",
+        "skills/cloud/cloud-operator-share-context/**"
+      ],
+      "strip_rules": [
+        "google-reporting-issues-sections"
+      ],
+      "entry_skill": null,
+      "last_verified": "2026-12-13",
+      "scan_allowlist": [
+        {
+          "path": "skills/cloud/agent-platform-tuning/references/hf_datasets.md",
+          "content_sha256": "15b5697e8ba55832585e743eb3d68214e456914940693ee0cdb772ce4debb81b",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-13: Markdown blockquote '> restart, losing session state and credentials.' false-matched as a shell redirect"
+        },
+        {
+          "path": "skills/cloud/application-integration-authoring/references/cicd-promotion.md",
+          "content_sha256": "3191b25ad2bbc7b7778ed0515a4ac1ab53192a1ab42e97adfac0f04e150b1ea8",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-13: jq/gcloud output redirects '> /tmp/integration.env.json' ('.env' followed by '.json'; an integration config file, not a credential dotfile)"
+        },
+        {
+          "path": "skills/cloud/application-integration-authoring/SKILL.md",
+          "content_sha256": "162a94cc3e224e9d99185afecac417ad235964bcfd86805d333d5256bfa5350d",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-13: jq redirect '> integration.env.json' ('.env' followed by '.json'; an integration config file, not a credential dotfile)"
+        },
+        {
+          "path": "skills/cloud/google-cloud-solution-telco-dtwin-readiness/references/01_domain_alignment_telco_architecture_and_taxonomies.md",
+          "content_sha256": "70406f4d351a8924322dd9972aeaf25160daf5ea94e4d73a1f304d540912dafb",
+          "rule_ids": [
+            "dynamic-eval-js"
+          ],
+          "reason": "Audited 2026-12-13: Mermaid node label 'User Plane Function (UPF)' false-matched as JS 'Function('"
+        },
+        {
+          "path": "skills/cloud/google-cloud-storage-basics/references/data-management.md",
+          "content_sha256": "ca36bcf53d58160f4c436e537a78c8e40138c57b04ccf751e16aa3f23aad46da",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-13: Markdown blockquote '> endpoints. HMAC credentials are also not supported' false-matched as a shell redirect"
+        },
+        {
+          "path": "skills/cloud/secops-cases/SKILL.md",
+          "content_sha256": "40bc575da9115a9f250419b1273b5648d6f2b98ca6a432daf568ad141469c4d5",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-13: Markdown blockquote '> effect. Restart the client with valid credentials' false-matched as a shell redirect"
+        }
+      ]
     }
   ]
 }

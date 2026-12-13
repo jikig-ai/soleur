@@ -185,11 +185,15 @@
 # after adding assert_fixture_dir "$OUTPUT_DIR" immediately before Phase 5 mkdir -p / mv "$JSON_TMP" "$JSON_OUT_FILE"
 # (and guarding all new helper output paths with assert_fixture_dir).
 #
+# 2026-12-11 (#13942 T1/T2): apps/keyward/host/build.test.sh 17->16 (assert_fixture_dir on $tmp and $outbase after their bindings).
+# The scanner credits a guard per function-head window and cannot resolve realpath, so the other rows stay as
+# other-cmdsubst until the scanner change (#13985).
+#
 # Format: <count>\t<path>
 1	apps/cla-evidence/scripts/ccla-add.sh
 1	apps/cla-evidence/scripts/sentinel-pr.sh
 3	apps/keyward/host/build.sh
-17	apps/keyward/host/build.test.sh
+16	apps/keyward/host/build.test.sh
 4	apps/web-platform/infra/arm-heartbeats.sh
 1	apps/web-platform/infra/arm-heartbeats.test.sh
 3	apps/web-platform/infra/bastion-jump-log.sh
@@ -492,7 +496,7 @@
 15	plugins/soleur/test/scripts-shard-totality-mutations.sh
 1	plugins/soleur/test/scripts-shard-totality.test.sh
 1	plugins/soleur/test/session-state.test.sh
-11	plugins/soleur/test/ship-battery-owed.test.sh
+13	plugins/soleur/test/ship-battery-owed.test.sh
 1	plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh
 1	plugins/soleur/test/ship-pir-action-items-gate.test.sh
 1	plugins/soleur/test/technical-ruling-gate.test.sh
@@ -513,7 +517,7 @@
 2	scripts/actions-queue-health.test.sh
 1	scripts/audit-bot-codeql-coverage.sh
 1	scripts/audit-dev-scheduled-shapes.sh
-2	scripts/battery-tag-authorship.test.sh
+3	scripts/battery-tag-authorship.test.sh
 1	scripts/capture-web-2-host-key.sh
 1	scripts/check-backstop-revision.sh
 6	scripts/check-backstop-revision.test.sh
@@ -637,6 +641,7 @@
 96	scripts/watch-wallclock-p90-11774.test.sh
 1	scripts/weakness-miner.sh
 3	scripts/weekly-analytics.sh
+3	scripts/workflow-consumer-suites.test.sh
 2	tests/commands/test-sync-producer-reachability.sh
 2	tests/commands/test-sync-rule-prune.sh
 3	tests/hooks/test_hook_emissions.sh

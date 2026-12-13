@@ -59,7 +59,7 @@ STUB_CMDS="gh|jq|git"
 # coverage silently collapse from N to 1 and still report PASS — a false-green
 # guard against false greens. Bumping this is the intended edit when a stub is
 # added; a DROP means the detector went blind and must be fixed, not lowered.
-EXPECTED_STUBS="${STUB_ARGV_FIDELITY_EXPECTED:-13}"   # 11 -> 13 at #13883: prod-write-defer-gate.test.sh S6c/S6f jq fault stubs
+EXPECTED_STUBS="${STUB_ARGV_FIDELITY_EXPECTED:-16}"   # 13 -> 16 at #13974: the git ls-remote shims in pre-merge-rebase.test.sh (_prf_lsremote_shim) and ship-unpushed-commits-gate.test.sh (write_git_lsremote_shim, and the T-merged-8 rev-list fault shim); 11 -> 13 at #13883: prod-write-defer-gate.test.sh S6c/S6f jq fault stubs
 
 fail=0
 checked=0
