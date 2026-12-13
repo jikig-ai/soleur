@@ -1,0 +1,29 @@
+# Session State
+
+## Plan Phase
+- Plan file: knowledge-base/project/plans/2026-12-13-feat-13782-webhook-tls-tunnel-cutover-plan.md
+- Status: complete
+- run_health_dir: .soleur/runs/feat-one-shot-13782-webhook-tls-cutover-20261213T102741Z
+
+### Errors
+- Context7 quota exceeded; Cloudflare provider schema checked offline via terraform providers schema.
+- Brief's verify-script path was wrong; real path apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh.
+- First plan-review P0 (post-cutover stunnel restart) resolved by CTO D11 split into PR 2a (precursor) + PR 2b (cutover).
+- deepen-plan used a focused research fan-out (disclosed in Enhancement Summary).
+
+### Decisions
+- CTO D11/D12/D16: ship precursor PR 2a (peer_sessions/self_sessions + reinstall_epoch, Ref #13782) before PR 2b cutover (this branch).
+- CTO D1: origin_request = ca_pool + no_tls_verify=false + connect_timeout 5s + keep_alive_timeout 1m30s; no http_host_header/origin_server_name (IP-SAN-only cert).
+- CTO D9/D13/D14: verify = 60s wait + 3 consecutive 200s; TLS proven post-merge via peer_sessions.
+- Closes #13782 kept per operator, recorded as user-challenge with mandatory readback.
+- Phase 0.1 hard gate: :9000 peer fan-out follow-up issue filed before work.
+
+### Components Invoked
+- soleur:plan, soleur:gdpr-gate, soleur:plan-review, soleur:deepen-plan; CTO, CPO, research + review agents.
+
+## Step 0 evidence
+- Leg 2 green: apply run 49059146124 (WEBHOOK_TLS_INSTALL_OK / WEBHOOK_TLS_WEB2_VERIFY_OK). Rerun of 49038748556 superseded, not run.
+- Better Stack 2026-12-13 ~10:22Z: tls13_ok=1 tls12_refused=1 (5/5), zero real SOLEUR_WEBHOOK_TLS_REFUSED.
+
+## Phase 0.1
+- Follow-up issue filed: #14081 (:9000 peer fan-out TLS). Substitute for "the follow-up issue" everywhere.
