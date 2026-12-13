@@ -170,6 +170,7 @@ apps/web-platform/infra/restart-inngest-workflow-guard.test.sh	1000	measured
 apps/web-platform/infra/rule-audit-inngest-pin-workflow-guard.test.sh	6000	measured
 apps/web-platform/infra/run-registered-suites.test.sh	309000	measured
 apps/web-platform/infra/sandbox-canary-soak.test.sh	1000	measured
+apps/web-platform/infra/scripts/g1b-ssh-trio-bootstrap.test.sh	4000	floor
 apps/web-platform/infra/scripts/gen-github-egress-cidr.test.sh	7500	measured
 apps/web-platform/infra/scripts/jump-dial-probe.test.sh	4000	floor
 apps/web-platform/infra/scripts/sigpipe-triage-feasibility.test.sh	2500	measured
