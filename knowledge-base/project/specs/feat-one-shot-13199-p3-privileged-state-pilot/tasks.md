@@ -31,10 +31,10 @@ One PR: #14068. Lane defaulted to cross-domain (no spec.md; TR2 fail-closed).
 
 ## Phase 3 — Legal records (after the entity read)
 
-- [ ] 3.1 Entity read `Checked:` (Class R) — Jikigai, France, date; otherwise stop and route to the CLO
-- [ ] 3.2 Custody note and confirmation in `knowledge-base/legal/compliance-posture.md` and `article-30-register.md` (B8)
-- [ ] 3.3 Verified date and Last Updated in three `docs/legal/` pages and three mirrors; Cloudflare DPA page and version date in the PR body (B8)
-- [ ] 3.4 Re-pin `apps/web-platform/lib/legal/legal-doc-shas.ts`; `cd apps/web-platform && npx vitest run test/legal-doc-shas-guard.test.ts`; five `docs/legal` gates; read the prose (B8)
+- [x] 3.1 Entity read `Checked:` (Class R) — Jikigai, France, 2026-12-13 (also r2.dev off, 0 custom domains, lifecycle default-only on both buckets per CTO D9 amended); otherwise stop and route to the CLO
+- [x] 3.2 Custody note and confirmation in `knowledge-base/legal/compliance-posture.md` and `article-30-register.md` (B8)
+- [x] 3.3 Verified date and Last Updated in three `docs/legal/` pages and three mirrors; Cloudflare DPA page and version date in the PR body (B8)
+- [x] 3.4 Re-pin `apps/web-platform/lib/legal/legal-doc-shas.ts`; `cd apps/web-platform && npx vitest run test/legal-doc-shas-guard.test.ts`; five `docs/legal` gates; read the prose (B8)
 
 ## Phase 4 — Verification and PR
 
