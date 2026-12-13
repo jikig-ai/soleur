@@ -69,19 +69,20 @@ export const REPORTING_ISSUES_TITLE_RE = /^Reporting\s+Issues$/i;
  */
 export const GOOGLE_ISSUE_TRACKER_URL_RE =
   // `google[a-z0-9-]*` under /i already covers googlecloudplatform and googleapis.
-  /(?:github\.com\/|api\.github\.com\/repos\/)(?:google[a-z0-9-]*|firebase|gemini-cli-extensions)\/[^/\s]+\/(?:issues|discussions)|issuetracker\.google\.com\/issues\/new|\bgh[ \t]+issue[ \t]+create\b[^\n]{0,200}?(?:-R|--repo)[ =]?(?:google|firebase|gemini-cli)/i;
+  /(?:github\.com\/|api\.github\.com\/repos\/)(?:google[a-z0-9-]*|firebase|gemini-cli-extensions)\/[^/\s]+\/(?:issues|discussions)|issuetracker\.google\.com\/(?:u\/\d{1,3}\/)?issues\/new|\bgh[ \t]+issue[ \t]+create\b(?:[^\n]|\\\r?\n){0,200}?(?:-R|--repo)(?:[ \t=]|\\\r?\n)*["\']?(?:(?:https?:\/\/)?github\.com\/)?(?:google|firebase|gemini-cli)|\bgh[ \t]+issue[ \t]+(?:-R|--repo)(?:[ \t=]|\\\r?\n)*["\']?(?:(?:https?:\/\/)?github\.com\/)?(?:google|firebase|gemini-cli)[^\s]{0,200}[ \t]+create\b|\bgh[ \t]+api\b[^\n]{0,200}?\brepos\/(?:google[a-z0-9-]*|firebase|gemini-cli-extensions)\/[^/\s]+\/issues/i;
 /**
  * Detect-only, fence-blind tripwire for a line that STARTS with "Report(ing)
  * (an) issue(s)/bug(s)" in these forms, which the stripper's lexer does not all
  * strip: an optional BOM, blockquote `>`, list marker (`-`, `*`, `+`, `1.`,
- * `1)`), ATX `#` run, HTML `<h1>`-`<h6>`/`<summary>`/`<b>`/`<strong>`/`<p>`/
- * `<em>` openers, then up to 8 non-letters (emphasis, a link or code-span
- * opener, a number, an emoji); words separated by any non-newline whitespace,
- * `&nbsp;` or a numeric entity. Inside fences too, so a lexer desync cannot
+ * `1)`), ATX `#` run, HTML `<h1>`-`<h6>`/`<summary>`/`<details>`/`<a>`/`<b>`/
+ * `<strong>`/`<p>`/`<em>` open or close tags, then up to 24 non-letter UTF-16
+ * code units (emphasis, a link or code-span opener, a number, an emoji, even a
+ * ZWJ or flag sequence); every pair of words separated by non-newline
+ * whitespace, a zero-width space/joiner, `&nbsp;` or a numeric entity. Inside fences too, so a lexer desync cannot
  * also blind the verifier. A renamed section ("Feedback") is not detected.
  */
 export const REPORTING_HEADING_TRIPWIRE_RE =
-  /^\uFEFF?[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(?:#{1,6}[ \t]+)?(?:<(?:h[1-6]|summary|b|strong|p|em)\b[^>\n]*>[ \t]*)*[^A-Za-z\n]{0,8}Report(?:ing)?(?:[^\S\n]|&nbsp;|&#x?[0-9a-f]+;)+(?:an?(?:[^\S\n]|&nbsp;)+)?(?:issues?|bugs?)(?![A-Za-z0-9])/im;
+  /^﻿?[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(?:#{1,6}[ \t]+)?(?:<\/?(?:h[1-6]|summary|details|a|b|strong|p|em)\b[^>\n]*>[ \t]*)*[^A-Za-z\n]{0,24}Report(?:ing)?(?:[^\S\n]|[​-‍⁠]|&nbsp;|&#x?[0-9a-f]+;)+(?:an?(?:[^\S\n]|[​-‍⁠]|&nbsp;|&#x?[0-9a-f]+;)+)?(?:issues?|bugs?)(?![A-Za-z0-9])/im;
 
 /** Strip rule for Cloudflare skill/product feedback sections and lines. */
 export const CLOUDFLARE_FEEDBACK_RULE = "cloudflare-feedback-sections";
