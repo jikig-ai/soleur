@@ -1756,14 +1756,15 @@ jobs:
           bash tests/scripts/test-bshit.sh \
             --flag
           echo 'x && bash tests/scripts/test-sqecho.sh'
-          echo "start
-          bash tests/scripts/test-mlquote.sh
-          end"
           echo "x\" && bash tests/scripts/test-escq.sh "y"
           nice bash tests/scripts/test-nice.sh
           bash tests/scripts/test-rb.sh_x
           bash tests/scripts/test-rb.sh/y
           bash tests/scripts/test-rb.shz
+      - run: |
+          echo "start
+          bash tests/scripts/test-mlquote.sh
+          end"
       - uses: actions/github-script@v7
         with:
           script: |
@@ -1799,6 +1800,99 @@ for _l in sibling tee bg semi redirout bshit sqecho mlquote escq nice rb rununde
     pass "arm 13p: the $_l shape is not a qualifying execution and dispatches"
   else
     fail "arm 13p $_l dispatch: rc=$LANE_RC; out: $(tail -24 "$LANE_OUT")"
+  fi
+  ASSERTED=$((ASSERTED + 1))
+done
+
+# (xvi) Fixture a13q: a hit is held until its context is known readable
+# (#14096 escalated fix round). An inline run: value followed by a more-indented
+# line (YAML folds it into the command), a run: | block holding any escaped or
+# unclosed quote (a string that closes and reopens, an escaped quote inside an
+# open string, a string opened after a backslash continuation, an unclosed quote
+# after the hit), `cmd || bash <path>`, a `- run:` line inside a script: | block,
+# and any file holding an open multi-line YAML quoted scalar all dispatch. An
+# inline hit followed by a sibling key still SKIPs, in a file that also holds an
+# apostrophe in a plain name: and a # inside a quoted name: (neither opens a scalar).
+new_fixture a13q
+assert_fixture_dir "$F"
+assert_fixture_dir "$FD"
+mkdir -p "$F/scripts" "$F/tests/scripts" "$F/.github/workflows"
+# shellcheck disable=SC2016  # a literal stub script, expanded when it runs
+printf '#!/usr/bin/env bash\n[[ "${1:-}" == "--enumerate-commands" ]] && exit 0\nexit 0\n' > "$F/scripts/test-all.sh"
+cat > "$F/.github/workflows/held.yml" <<'WF'
+on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - name: it's a plain scalar
+        run: echo hi
+      - name: "the sibling-key shape, #1"
+        run: bash tests/scripts/test-envsib.sh
+        env:
+          A: b
+      - run: bash tests/scripts/test-fold.sh
+          || true
+      - run: |
+          echo "a" "b
+          bash tests/scripts/test-reopen.sh
+          c"
+      - run: |
+          echo "a
+          b \" c
+          bash tests/scripts/test-escopen.sh
+          "
+      - run: |
+          echo a \
+            "open
+          bash tests/scripts/test-bsopen.sh
+          echo b \
+            close"
+      - run: |
+          bash tests/scripts/test-unclosed.sh
+          echo "unclosed
+      - run: true || bash tests/scripts/test-orbefore.sh
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            - run: bash tests/scripts/test-dashscript.sh
+WF
+cat > "$F/.github/workflows/poison.yml" <<'WF'
+on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: "a
+            b"
+      - run: bash tests/scripts/test-dqscalar.sh
+WF
+printf '#!/usr/bin/env bash\necho SHOULD-NOT-DISPATCH-envsib >&2\nexit 1\n' > "$F/tests/scripts/test-envsib.sh"
+for _l in fold reopen escopen bsopen unclosed orbefore dashscript dqscalar; do
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$F/tests/scripts/test-$_l.sh"
+done
+g "$F" add scripts/test-all.sh .github tests
+g "$F" commit -qm ci-step-held
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && ! grep -qF 'SHOULD-NOT-DISPATCH' "$LANE_OUT" \
+   && ! has 'branch-tier truncated' && ! has 'ci-step-scan=degraded' \
+   && has "member=test-envsib tier=branch verdict=SKIP seconds=0 reason=ci-step-only workflow=held.yml"; then
+  pass "arm 13q: an inline hit followed by a sibling key SKIPs"
+else
+  fail "arm 13q envsib skip: rc=$LANE_RC; out: $(tail -24 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+for _l in fold reopen escopen bsopen unclosed orbefore dashscript dqscalar; do
+  if has "member=test-$_l tier=branch verdict=PASS"; then
+    pass "arm 13q: the $_l shape is held unreadable and dispatches"
+  else
+    fail "arm 13q $_l dispatch: rc=$LANE_RC; out: $(tail -24 "$LANE_OUT")"
   fi
   ASSERTED=$((ASSERTED + 1))
 done
@@ -3089,15 +3183,16 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
 # counts ASSERTED (call-site increments), not pass/fail, so a verdict-helper
 # mutation cannot satisfy it.
-# 250 = the exact dynamic count of ASSERTED increments: 92 straight-line call sites (82 + the 10 #13930 added on main) + 3 x 16 (the three
+# 259 = the exact dynamic count of ASSERTED increments: 92 straight-line call sites (82 + the 10 #13930 added on main) + 3 x 16 (the three
 # member-table parity loops, one per shipped member row) + 2 (the arm 25 argv pair loop) + 8 (the L27 static
 # pins: one loop site run over 4 flags, plus the read count, the grep -a pin, the LC_ALL=C pin and the
 # read-error-arm pin) + 35 (Arm 26 table rows: the 34 before L18d plus l18d) + 5 (L28a-L28e: the PATH-shadowed grep/git read-error rows)
 # + 24 (#14096 ci-step-only rows: 10 in a13j, 10 in a13l, 1 in a13m, 3 in a13k) + 19 (#14096 review rows:
 # the a13n loops over 3 + 7 shapes and the a13o loops over 3 + 6 triggers) + 17 (#14096 fix round: the a13p
-# loops over 2 + 12 shapes, pushscalar in a13o, and qfirst + dashblk in a13n). Recount when a row, loop or
+# loops over 2 + 12 shapes, pushscalar in a13o, and qfirst + dashblk in a13n) + 9 (#14096 escalated round:
+# a13q, 1 SKIP row + a loop over 8 held shapes). Recount when a row, loop or
 # the shipped member count changes.
-MIN_ASSERTED=250
+MIN_ASSERTED=259
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

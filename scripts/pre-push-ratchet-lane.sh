@@ -814,7 +814,8 @@ done
 #     Accepted gaps (they can still SKIP): job/step `if:`, continue-on-error,
 #     working-directory, on.pull_request paths/types/branches filters, and shell
 #     control flow inside a run block (set +e, an earlier exit, if/case, a
-#     function never called, heredoc bodies, a custom `shell:`). Rationale: the
+#     function never called, a group or loop closed by `|| true`, heredoc
+#     bodies, a custom `shell:`). Rationale: the
 #     #14096 plan and its rulings; the gaps are tracked in #14107.
 #   * cap + per-member bound + the whole-lane budget — the tier's cost stays
 #     bounded even on a refactor-sized diff.
@@ -887,9 +888,12 @@ fi
 # ci_step_workflow <repo-path> — rc 0 prints the first merged-tree workflow whose
 # top-level `on:` names pull_request or merge_group (push runs only after merge)
 # and whose run: value executes <repo-path> in command position (after a line
-# start, `- `, `run:`, &&, ||, ; or |, then `[exec ][sudo ]bash|sh ` or a leading
-# `./`) followed only by plain arguments (no pipe, &, ;, redirect or backslash),
-# with quoted spans reduced to a placeholder and escaped or open quoting refused;
+# start, `- `, `run:`, &&, ; or a single |, then `[exec ][sudo ]bash|sh ` or a
+# leading `./`) followed only by plain arguments (no pipe, &, ;, redirect,
+# backslash or backtick), with quoted spans reduced to a placeholder; an inline hit
+# counts only if the next line is not a folded continuation, a block hit only if
+# its run: | block has no escaped or unclosed quote, and a file holding an open
+# multi-line YAML quoted scalar never hits;
 # rc 1 none (incl. no workflows); rc 2 the scan failed (a non-regular or
 # unreadable *.yml, or an awk that exits >= 2 on error).
 ci_step_workflow() {
@@ -918,7 +922,7 @@ ci_step_workflow() {
       return 0
     }
     function anchor(r) {
-      return (r ~ /^[ \t]*((-[ \t]+)?run:[ \t]*)?$/ || r ~ /(&&|\|\||;|\|)[ \t]*$/)
+      return (r ~ /^[ \t]*((-[ \t]+)?run:[ \t]*)?$/ || r ~ /(&&|;|[^|]\|)[ \t]*$/)
     }
     function execpos(b,   ds) {
       ds = 0
@@ -928,16 +932,37 @@ ci_step_workflow() {
     }
     # The text after the path must be plain arguments: any pipe, list operator,
     # redirect, background &, command separator or backslash can hide a red exit
-    # (`2>&1 || true`, `| tee`, `|| echo`), so such a hit runs the suite instead.
+    # (`2>&1 || true`, `| tee`, `|| echo`, a backtick), so such a hit runs the suite.
     function cleantail(t) { return t !~ /[|&;<>\\`]/ }
+    # A hit is held until its context is known to be readable: an inline hit until
+    # the next line shows the value ended (a more-indented line folds into it), a
+    # block hit until its run: | block ends with no unreadable quoting anywhere in
+    # it. A file holding an open multi-line YAML quoted scalar never hits.
+    function flush() {
+      if (!fpoison && (ph || (inrun && bhit && !bpoison))) hit = 1
+      ph = 0; inrun = 0; bhit = 0; bpoison = 0
+    }
+    # Does a YAML value open a quoted scalar it does not close on this line? Read
+    # the raw line: a # inside a quoted scalar is not a comment.
+    function openscalar(l,   v, o) {
+      v = l; sub(/^[ \t]*(-[ \t]+)?/, "", v)
+      if (match(v, kre)) v = substr(v, RLENGTH + 1)
+      o = substr(v, 1, 1); if (o != dq && o != sq) return 0
+      v = substr(v, 2)
+      if (o == dq) gsub(/\\./, "", v); else gsub(sq sq, "", v)
+      return !index(v, o)
+    }
     function decide() {
+      flush()
       if (cur != "" && hit && trig) { print cur; found = 1; return 1 }
       return 0
     }
-    BEGIN { p = ENVIRON["P"]; sq = sprintf("%c", 39); dq = "\""; qre = dq "[^" dq "]*" dq "|" sq "[^" sq "]*" sq }
-    FNR == 1 { if (decide()) exit; cur = FILENAME; hit = 0; trig = 0; inon = 0; cind = ""; inrun = 0; bs = 0; stepcol = -1; oq = "" }
+    BEGIN { p = ENVIRON["P"]; sq = sprintf("%c", 39); dq = "\""; qre = dq "[^" dq "]*" dq "|" sq "[^" sq "]*" sq
+      kre = "^[^" dq sq " \t][^:]*:([ \t]+|$)" }
+    FNR == 1 { if (decide()) exit; cur = FILENAME; hit = 0; trig = 0; inon = 0; cind = ""; bs = 0; stepcol = -1; oblk = 0; fpoison = 0 }
     /^[^ \t#]/ {
-      inon = 0; inrun = 0; bs = 0; stepcol = -1; oq = ""; c = index($0, ":")
+      flush(); if (openscalar($0)) fpoison = 1
+      inon = 0; bs = 0; stepcol = -1; oblk = 0; c = index($0, ":")
       if (c > 0) {
         key = substr($0, 1, c - 1); rest = substr($0, c + 1)
         if (key == "\"on\"" || key == sq "on" sq) key = "on"
@@ -961,35 +986,44 @@ ci_step_workflow() {
     }
     # Only a run: value is a command: an inline `run: <cmd>` line, or a line of a
     # `run: |` block (more indented than its key), where the `run:` key sits at the
-    # key column of its step. A folded `run: >` block, any other key, a line after
-    # one ending in a backslash, and a line whose quoting is escaped or left open
-    # (a multi-line string) never qualify. Quoted spans become a placeholder word.
+    # key column of its step. A folded `run: >` block, any other key or block
+    # scalar, and a line after one ending in a backslash never qualify. Quoted
+    # spans become a placeholder word; an escaped or unclosed quote refuses the
+    # line, and inside a run: | block it refuses every line of that block.
     !hit && /[^ \t]/ && !/^[ \t]*#/ {
       match($0, /^[ \t]*/); ind0 = RLENGTH
-      if (inrun && ind0 <= rind) { inrun = 0; oq = "" }
+      if (ph) { if (ind0 > phc) ph = 0; else { flush(); if (hit) next } }
+      if (inrun && ind0 <= rind) { flush(); if (hit) next }
+      if (oblk) { if (ind0 > oind) next; oblk = 0 }
       match($0, /^[ \t]*(-[ \t]+)?/); kc = RLENGTH; cand = 0
       if (!inrun && $0 ~ /^[ \t]*-[ \t]+[^ \t]/) stepcol = kc
       if (!inrun && substr($0, kc + 1, 4) == "run:") {
         if (kc != stepcol) { bs = 0; next }
         rest = substr($0, kc + 5); sub(/[ \t]#.*$/, "", rest)
-        if (rest ~ /^[ \t]*[|][-+0-9]*[ \t]*$/) { inrun = 1; rind = kc; bs = 0; oq = ""; next }
+        if (rest ~ /^[ \t]*[|][-+0-9]*[ \t]*$/) { inrun = 1; rind = kc; bs = 0; bhit = 0; bpoison = 0; next }
         if (rest ~ /^[ \t]*>/) { bs = 0; next }
         cand = 1
       } else if (inrun) cand = 1
-      if (!cand) { bs = 0; next }
+      if (!cand) {
+        bs = 0; l = $0; sub(/[ \t]#.*$/, "", l)
+        if (l ~ /:[ \t]*[|>][-+0-9]*[ \t]*$/) { oblk = 1; oind = kc }
+        else if (openscalar($0)) fpoison = 1
+        next
+      }
       line = $0; sub(/[ \t]#.*$/, "", line)
       pbs = bs; bs = (line ~ /\\[ \t]*$/)
+      q = (index(line, "\\" dq) || index(line, "\\" sq))
+      if (!q) { gsub(qre, "Q", line); q = (index(line, dq) || index(line, sq)) }
+      if (q) { if (inrun) bpoison = 1; next }
       if (pbs) next
-      if (oq != "") { if (index(line, oq)) oq = ""; next }
-      if (index(line, "\\" dq) || index(line, "\\" sq)) next
-      gsub(qre, "Q", line)
-      if (index(line, dq)) { oq = dq; next }
-      if (index(line, sq)) { oq = sq; next }
       off = 0; s = line
       while ((i = index(s, p)) > 0) {
         pos = off + i; post = substr(line, pos + length(p), 1)
         if (post !~ /[A-Za-z0-9_.\/-]/ && execpos(substr(line, 1, pos - 1)) \
-            && cleantail(substr(line, pos + length(p)))) { hit = 1; break }
+            && cleantail(substr(line, pos + length(p)))) {
+          if (inrun) bhit = 1; else { ph = 1; phc = kc }
+          break
+        }
         s = substr(s, i + 1); off = pos
       }
     }
