@@ -774,7 +774,9 @@ pair is restored and `state-meta --side legacy` printed `before-boundary`. It is
   run `cd apps/web-platform && npx vitest run test/legal-doc-shas-guard.test.ts`.
 - **Runs a revert triggers.** Merging the revert to `main` fires the web-platform release, deploy-docs (the
   legal pages and the plugin docs mirrors change) and a plugin release. It fires no infra apply.
-- **Revert simulation result:** recorded at ship time.
+- **Revert simulation result (2026-12-13):** in a scratch detached worktree, `git revert` of the flip
+  commit (6da3fc0016) restored the legacy endpoint and its `LIVE.roots` line, and
+  `bun test plugins/soleur/test/r2-legacy-endpoint-shrink.test.ts` stayed green (46 pass, 0 fail).
 
 ## Related
 
