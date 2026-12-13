@@ -250,7 +250,8 @@ RUN node /tmp/kb-bake/scripts/bake-kb-semantic-weights.mjs /usr/local/share/sole
 # and bake read-only (0555/0444, root-owned) under /usr/local/share/soleur/providers/
 # (inside agent-outer-wrap's /usr ro-bind; zero runtime egress). Kept ABOVE
 # WORKDIR /app and ARG BUILD_VERSION/BUILD_SHA per CACHE-ORDERING INVARIANT so
-# this layer stays cached across releases unless providers.lock.json changes.
+# this layer stays cached across releases unless providers.lock.json or
+# sync-providers.mjs changes (both are copied in below).
 COPY _plugin-vendored/providers.lock.json /tmp/providers-bake/providers.lock.json
 COPY _plugin-vendored/scripts/sync-providers.mjs /tmp/providers-bake/sync-providers.mjs
 RUN node /tmp/providers-bake/sync-providers.mjs hydrate \
