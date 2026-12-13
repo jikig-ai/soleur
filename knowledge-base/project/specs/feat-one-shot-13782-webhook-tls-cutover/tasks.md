@@ -28,8 +28,8 @@ The rulings live in `decision-challenges.md` (D1-D16, CPO, user-challenges). Run
   - It resets the id map at a stunnel restart.
   - It renders `err` on a journal failure.
   - Guard 5 rows 2b and 2c cover the reset-status and restart cases.
-- [ ] P.3 `apps/web-platform/infra/server.tf`: `webhook_tls_install.triggers_replace` gains `reinstall_epoch = 1`.
-- [ ] P.4 Runbook rows in `knowledge-base/engineering/operations/runbooks/betterstack-log-query.md`: the `reinstall_epoch` bump as the no-SSH reinstall, restarting stunnel, so bump only while deploy. is idle.
+- [ ] P.3 `apps/web-platform/infra/server.tf`: `webhook_tls_install.triggers_replace` gains `reinstall_generation = "1"`.
+- [ ] P.4 Runbook rows in `knowledge-base/engineering/operations/runbooks/betterstack-log-query.md`: the `reinstall_generation` bump as the no-SSH reinstall, restarting stunnel, so bump only while deploy. is idle.
 - [ ] P.5 Run `webhook-tls.test.sh` and `terraform validate`, then ship PR 2a.
 - [ ] P.6 After merge: apply green, and a raw-SQL readback shows `self_sessions>0` with `tls13_ok=1` and `peer_sessions=none`. Record it. Rebase PR 2b.
 

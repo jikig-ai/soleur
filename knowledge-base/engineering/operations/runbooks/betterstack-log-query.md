@@ -56,9 +56,9 @@ Live standing alarms over this source:
   `--grep SOLEUR_WEBHOOK_TLS_HEALTH` (or the alert's SQL with the `host_name` conjunct dropped). Rows from `web-1` in
   the window mean the evaluator is wrong, not the host. No rows from any host mean Vector or the source is wrong. Rows
   only from another host mean `web-1`'s timer or journal is wrong. Then read the newest `SOLEUR_WEBHOOK_TLS_REFUSED` row
-  and a `deploy-status` 200 through `deploy.`. **Remediation, no SSH:** bump `reinstall_epoch` on
+  and a `deploy-status` 200 through `deploy.`. **Remediation, no SSH:** bump `reinstall_generation` on
   `terraform_data.webhook_tls_install` (`server.tf`) in a PR. Its Leg 2 apply reinstalls the terminator and the
-  health timer from the repo. The bump restarts `stunnel4`, so merge it only while `deploy.` is idle. If `web-1` itself
+  health timer from the repo. The bump restarts `stunnel4` and its merge starts a release, so follow §"No-SSH reinstall" (its post-cutover constraints). If `web-1` itself
   is unhealthy, use the web-host replace path. A silent emitter does not justify reverting the #13782 cutover; only a
   missing connector IP in `peer_sessions` does (ADR-346 "PR 2 Cutover"). The `:9000` peer fan-out residual is #14081.
 - **`logtail_exploration_alert.inngest_luks_wrong_volume`** (#6894 / ADR-142, evaluated every 300 s

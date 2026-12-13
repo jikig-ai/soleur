@@ -260,7 +260,7 @@ One atomic PR, applied by the existing per-merge `apply-web-platform-infra.yml`.
    - SQL: `greatest(toInt64(1) - toInt64(count(DISTINCT host_name)), 0)` over `SYSLOG_IDENTIFIER = 'webhook-tls-health'` AND `host_name = 'soleur-web-platform'` AND `startsWith(message, 'SOLEUR_WEBHOOK_TLS_HEALTH ')`.
    - Alert: `higher_than 0`, `query_period = 900`, `on_missing_data = "treat_as_zero"`.
    - Plus 2 Leg-1 `-target` lines (D5).
-5. **TLS-path discriminator (D9/D12), shipped FIRST as precursor PR 2a (D11):** the web-1 health line gains `peer_sessions=<ip>:<n>,...` (completed TLS sessions per non-self peer) and `self_sessions=<n>` (parser self-check). `terraform_data.webhook_tls_install` gains `reinstall_epoch = 1` (D16). PR 2a merges, applies and reads back green (`self_sessions>0`, baseline `peer_sessions` empty) before PR 2b, the cutover, merges. The post-cutover readback requires every connector-holder IP to appear with n > 0. This closes the false green where a connector keeps the old `:9000` rule while every API-side check passes. See `## Delivery Sequencing`.
+5. **TLS-path discriminator (D9/D12), shipped FIRST as precursor PR 2a (D11):** the web-1 health line gains `peer_sessions=<ip>:<n>,...` (completed TLS sessions per non-self peer) and `self_sessions=<n>` (parser self-check). `terraform_data.webhook_tls_install` gains `reinstall_generation = "1"` (D16). PR 2a merges, applies and reads back green (`self_sessions>0`, baseline `peer_sessions` empty) before PR 2b, the cutover, merges. The post-cutover readback requires every connector-holder IP to appear with n > 0. This closes the false green where a connector keeps the old `:9000` rule while every API-side check passes. See `## Delivery Sequencing`.
 6. **Fail-closed fresh boot:** `STAGE=webhook_tls_ca` drops the absent-secret latch, so every failure exits 1 and the EXIT trap sends the fatal Sentry event. It also gains a positive post-condition: the file is non-empty and passes `checkend` (D3).
 7. **Records:**
    - C4 `model.c4` prose plus a regenerated `model.likec4.json`.
@@ -281,9 +281,9 @@ The cutover ships as two PRs from this plan. **This branch, `feat-one-shot-13782
 
 **PR 2a (Ref #13782, small, low risk):**
 - `soleur-webhook-tls.sh`: `peer_sessions` / `self_sessions` (Files to Edit item 33).
-- `server.tf` `webhook_tls_install.triggers_replace` gains `reinstall_epoch = 1` (D16).
+- `server.tf` `webhook_tls_install.triggers_replace` gains `reinstall_generation = "1"` (D16).
 - `webhook-tls.test.sh` Guard 5 rows.
-- The `betterstack-log-query.md` runbook rows: the `reinstall_epoch` bump as the no-SSH reinstall path, noting it restarts stunnel, so bump only while `deploy.` is idle.
+- The `betterstack-log-query.md` runbook rows: the `reinstall_generation` bump as the no-SSH reinstall path, noting it restarts stunnel, so bump only while `deploy.` is idle.
 - **Acceptance:**
   - its merge's apply goes green (Leg 2 `WEBHOOK_TLS_INSTALL_OK`);
   - a raw-SQL readback (AC10's query shape) shows `self_sessions>0` while `tls13_ok=1`;
@@ -415,16 +415,17 @@ flowchart LR
 33. `knowledge-base/engineering/architecture/decisions/ADR-343-*.md`: a one-line addendum pointer only (Phase 5.2).
 34. **(PR 2a)** `apps/web-platform/infra/soleur-webhook-tls.sh` (health probe, D12):
     - Append `peer_sessions=<ip>:<n>[,<ip>:<n>...]` (or `peer_sessions=none`) and `self_sessions=<n>` to the `SOLEUR_WEBHOOK_TLS_HEALTH` `logger` line, after `notafter_days=`. Existing consumers parse by `key=` tokens, and the `startsWith` anchor is unchanged.
-    - **Source:** `journalctl -u soleur-webhook-tls.service --since "-6min" -o cat`. The window is the 5 m timer cadence plus slack.
+    - **Source:** `journalctl -u soleur-webhook-tls.service --since "-16min" -n 20000 -o cat` (as shipped in PR 2a, CTO round 2). The window spans about three 5-minute periods; the health timer pins `AccuracySec=1s` and the unit `TimeoutStartSec=120`.
+    - **Self-session exchange (as shipped):** with `tls13_ok=1`, one malformed request line `X\r\n\r\n` over the verified TLS 1.3 path, under `timeout -k 2 5`. Go net/http answers 400 before any handler runs, so `webhook -verbose` writes no row; bytes flow both ways, so the session counts.
     - **What counts as a session:** the stunnel connection id (the `[<id>]` in `LOG5[<id>]:`) that logged `Service [webhook] accepted connection from <peer>` must also log `Connection <status>: N byte(s) sent to (TLS|SSL), M byte(s) sent to socket` with N > 0 and M > 0, meaning a decrypted request went out and a response came back.
       - `<status>` is any of `closed`, `reset`, `reset/closed` or `closed/reset`, per stunnel `client_run()`. Bytes in both directions, not the close status, prove a decrypted exchange.
       - A connector that rejects the cert never sends application data, so it logs M = 0. These shapes were measured in `vector-terminator-filter.test.toml`.
       - The id is a per-instance sequence number (`logId = sequential`) that restarts with stunnel. Clear the id map at a stunnel startup line, or at a `systemd` `Started` line for the unit inside the window, so ids from before and after a restart are never joined.
     - **Self vs peer:** a peer equal to `$BIND_IP` or loopback counts into `self_sessions`. Every other peer is emitted in `peer_sessions`, with no holder filter in the script: a holder set there would enter `files_hash` and restart stunnel on every holder change. Holder membership is asserted at query time.
-    - **Parser self-check:** with `tls13_ok=1`, `self_sessions` must be > 0, because the probe's own handshake produces one. Match the `accepted connection from` and `Connection closed:` substrings only, since the exact wording on the host build is unverified until PR 2a's readback.
+    - **Parser self-check:** with `tls13_ok=1`, `self_sessions` must be > 0, because the probe's own exchange produces one. Match the `accepted connection from` and `Connection closed:` substrings only, since the exact wording on the host build is unverified until PR 2a's readback.
     - A `journalctl` failure renders `peer_sessions=err self_sessions=err`, never `none` / `0`.
     - The file is in `webhook_tls_install` `files_hash`, so PR 2a's Leg 2 replaces that resource (pre-cutover, harmless).
-35. **(PR 2a)** `apps/web-platform/infra/server.tf` `terraform_data.webhook_tls_install.triggers_replace`: add `reinstall_epoch = 1` (D16). This is a no-SSH, CI-only reinstall lever: a one-line bump PR. Each bump restarts stunnel.
+35. **(PR 2a)** `apps/web-platform/infra/server.tf` `terraform_data.webhook_tls_install.triggers_replace`: add `reinstall_generation = "1"` (D16). This is a no-SSH, CI-only reinstall lever: a one-line bump PR. Each bump restarts stunnel.
 36. **(PR 2b)** `apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh` data plane (D13): after the existing reachability loop passes, `sleep 60`, then require 3 consecutive HTTP 200s about 10 s apart on `deploy-status`. Rewrite the loop comment to say that this proves **liveness after the connector has picked up the new config, not the TLS path**. Only the D12 `peer_sessions` readback proves the TLS path. Add a Guard 1 row: a stubbed curl returning 200 then 502 must red.
 37. **(PR 2b)** `.github/workflows/apply-web-platform-infra.yml` (D14):
     - Give the Leg 1 `Terraform apply` step an id (`id: leg1_apply`).
@@ -498,7 +499,7 @@ None. Every test addition extends an already-registered suite (D5 Cut).
 
 #### Phase P (precursor PR 2a, before Phase 1 of PR 2b)
 
-- P.1 Branch from `origin/main`. Write Guard 5 RED first, then `peer_sessions` / `self_sessions` GREEN, plus `reinstall_epoch = 1` and the runbook rows.
+- P.1 Branch from `origin/main`. Write Guard 5 RED first, then `peer_sessions` / `self_sessions` GREEN, plus `reinstall_generation = "1"` and the runbook rows.
 - P.2 Run `bash apps/web-platform/infra/webhook-tls.test.sh` and `terraform validate`, then ship PR 2a (`Ref #13782`).
 - P.3 After merge, confirm the apply is green, then run the raw-SQL readback: `self_sessions>0` with `tls13_ok=1`, and `peer_sessions=none`. Record it in this branch's spec dir. Only then rebase PR 2b on `origin/main`.
 - 4.4 Run `bash apps/web-platform/infra/webhook-tls.test.sh`, `bash apps/web-platform/infra/betterstack-alert-structure.test.sh`, `bash apps/web-platform/test/infra/logs-alert-query-period-ceiling.test.sh`, `bash apps/web-platform/test/infra/betterstack-send-failed-alert.test.sh`, `bash apps/web-platform/test/infra/betterstack-send-failed-alert-mutation.test.sh`, `bash apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh` and `bun test plugins/soleur/test/workflow-file-size.test.ts plugins/soleur/test/terraform-target-parity.test.ts`.
@@ -557,7 +558,7 @@ None. Every test addition extends an already-registered suite (D5 Cut).
 - The revert lands through the Cloudflare API, not through `deploy.`, which is the recovery line already in `verify-tunnel-ingress-origin.sh:279`.
 
 **Rollback (CPO-6), proven structurally:**
-- **The recipe is a partial revert.** It reverts the `tunnel.tf` hunk, the verify-script/lib hunks and their fixtures, the bastion origin row and lock, and the ledger/ADR/C4 hunks. It keeps the alert pair and the bootstrap fail-closed in place; PR 2a (`peer_sessions`, `reinstall_epoch`) is not reverted.
+- **The recipe is a partial revert.** It reverts the `tunnel.tf` hunk, the verify-script/lib hunks and their fixtures, the bastion origin row and lock, and the ledger/ADR/C4 hunks. It keeps the alert pair and the bootstrap fail-closed in place; PR 2a (`peer_sessions`, `reinstall_generation`) is not reverted.
   - A full revert would delete the alert under a target-scoped apply. That is a silent no-op that orphans the resource in state.
   - It would also restore the fail-open bootstrap.
 - **Rehearsed in the work phase.** In a scratch detached worktree, `git revert --no-commit` the cutover hunks, then run the Phase 2 battery and `betterstack-alert-structure.test.sh`. Record the result in the spec dir.
@@ -866,7 +867,7 @@ Otherwise the apply fails.
 
 **Zero-downtime path, the default here, by construction (expand-contract):**
 1. **Expand (PR 1, done):** the new origin `<web-1>:9443` was staged live and verified from the connector (run 49059146124: `legA=403`, TLS 1.2 refused, verify-fail on a withheld CA). It has served health probes every 5 min since.
-2. **Precursor (PR 2a):** `peer_sessions` / `self_sessions` and `reinstall_epoch` ship. PR 2a's only stunnel restart happens while `deploy.` does not use `:9443`, so it has zero user effect.
+2. **Precursor (PR 2a):** `peer_sessions` / `self_sessions` and `reinstall_generation` ship. PR 2a's only stunnel restart happens while `deploy.` does not use `:9443`, so it has zero user effect.
 3. **Contract (PR 2b):** a single remote-config push. cloudflared applies it as an atomic proxy swap (`orchestrator.updateIngress` → `proxy.Store`), with no connector restart and no tunnel reconnect.
    - The old origin `:9000` stays bound throughout. That is deliberate: the T5 follow-up retires it later.
    - At every instant, whichever config the connector holds, its origin is serving.
@@ -942,6 +943,11 @@ Five open code-review issues match planned files:
 - **Fresh web-2 without CA serving a broken route** → Guard 3.
 - **Bastion holder without CA** → Guard 4.
 - **Dark emitter** → Guard 2.
+- **(PR 2a) Merge restarts stunnel** → harmless pre-cutover (deploys use `:9000`); Downtime step 2.
+- **(PR 2a) Probe exchange against the production webhook every 5 minutes** → a malformed request line answered 400 before any handler (CTO round 2, Q3), bounded `timeout -k 2 5`.
+- **(PR 2a) Health run outliving its timeout** → `TimeoutStartSec=120` covers 40 s of bounded probes plus two unbounded `systemctl` calls (Q4).
+- **(PR 2a) `peer_sessions` false positive or negative deciding ship or revert** → AC10's valid-read, traffic and 35-minute rules; `err` never reads as `none`.
+- **Post-cutover reinstall ending `WEBHOOK_TLS_INSTALL_NOT_READY`** → `:9443` stays down and every release fails until fixed, which would block a security hotfix. Recovery: the revert PR restores the `:9000` route through the Cloudflare API alone (Rollback recipe), so deploys resume without the terminator.
 
 ## Scope Check
 
@@ -972,14 +978,14 @@ Five open code-review issues match planned files:
 | Precondition `trimprefix("https://")` + bastion-holder tftest | — | inferred — justification: without it every plan with bastion as a holder fails (`tunnel.tf:189-191`); CTO D1 condition |
 | `origin-moved.tftest.hcl`, `bastion-origins-holder-swap.test.sh` fixture updates | — | inferred — justification: they pin the old `http://…:9000` line shape; CI reds otherwise |
 | `web-hosts-generic.test.sh` (only if a delta is measured) | — | inferred — justification: zero-headroom `IP_CEIL`/`KEY_CEIL` ratchet enforced in CI |
-| (PR 2a) `soleur-webhook-tls.sh` `peer_sessions` / `self_sessions` + `reinstall_epoch` + Guard 5; (PR 2b) verify D13 wait plus consecutive 200s, workflow D14 condition, AC10 TLS-path readback | — | inferred — justification: ask 2 flips the ledger to `cert_verification: "on"`, which is only true if the connector actually traverses :9443. CTO D9/D12/D13/D14 found no existing signal that tells this apart from the still-open :9000 path, and D11 sequences the probe change ahead of the cutover |
+| (PR 2a) `soleur-webhook-tls.sh` `peer_sessions` / `self_sessions` + `reinstall_generation` + Guard 5; (PR 2b) verify D13 wait plus consecutive 200s, workflow D14 condition, AC10 TLS-path readback | — | inferred — justification: ask 2 flips the ledger to `cert_verification: "on"`, which is only true if the connector actually traverses :9443. CTO D9/D12/D13/D14 found no existing signal that tells this apart from the still-open :9000 path, and D11 sequences the probe change ahead of the cutover |
 | Phase 0.2 Better Stack readback | — | inferred — justification: CTO D5 condition; a wrong `host_name` pin false-pages |
 
 ### Split Assessment
 
 - **Subsystems touched:** 6 roots — `apps/web-platform`, `scripts`, `tests`, `plugins/soleur`, `knowledge-base`, `.github`.
 - **Planned files:**
-  - **PR 2a:** 4 files: `soleur-webhook-tls.sh`, `server.tf` (`reinstall_epoch`), `webhook-tls.test.sh` and the runbook.
+  - **PR 2a:** 4 files: `soleur-webhook-tls.sh`, `server.tf` (`reinstall_generation`), `webhook-tls.test.sh` and the runbook.
   - **PR 2b:** about 36 (Files to Edit items 1-33, 36 and 37, plus the generated `model.likec4.json`).
   - Both also get the pipeline-written spec, tasks and session-state files. 0 created.
   - Estimated changed lines: about 120 (PR 2a) and about 650 (PR 2b), mostly test fixtures and mutation rows.
@@ -1021,7 +1027,8 @@ Five open code-review issues match planned files:
   - `webhook-tls.test.sh` T3n (Guard 3) and `soleur-host-bootstrap-observability.test.sh` pass.
 - [ ] **AC5b (PR 2a precondition, D11/D12):**
   - PR 2a is merged and its apply is green.
-  - A raw-SQL readback shows `self_sessions>0` with `tls13_ok=1` and `peer_sessions=none` from `host_name=soleur-web-platform`, recorded in the spec dir.
+  - A raw-SQL readback, recorded in the spec dir, from `host_name=soleur-web-platform`: take rows with `dt >= T + 17 min`, where T is the Leg 2 `WEBHOOK_TLS_INSTALL_OK` time. The first 3 consecutive such rows all show `tls13_ok=1`, a numeric `self_sessions>=2` and `peer_sessions=none` (CTO 2026-12-13, round 2).
+  - The same window shows no `SYSLOG_IDENTIFIER='webhook'` rows at a 5-minute rhythm, so the probe's malformed request writes no rows (Q3). If such rows do appear, record the row volume as a quota decision in `vector.toml` instead.
   - PR 2b is rebased on a main that contains PR 2a.
 - [x] **AC5c (verify strength and partial-Leg-1, D13/D14):**
   - `verify-tunnel-ingress-origin.sh` waits 60 s after the reachability loop and requires 3 consecutive 200s; the 200-then-502 Guard 1 row passes.
@@ -1051,6 +1058,9 @@ Five open code-review issues match planned files:
 
 ### Post-merge (automatic, read from the merge's `apply-web-platform-infra.yml` run; no SSH, no manual step)
 
+- [ ] **AC5d (no carried-over restart):** PR 2b's `terraform plan` (CI plan output) shows no action on `terraform_data.webhook_tls_install`. If it does (a taint from a failed PR 2a provisioner, or a trigger change since), re-run PR 2a's apply until green before merging PR 2b.
+- [ ] **AC6b (post-cutover reinstall procedure):** the runbook's `reinstall_generation` section gains the step-by-step post-cutover procedure, meeting the four constraints PR 2a recorded there. Before re-running a failed deploy, it reads the live state with the no-SSH GET in `postmerge/references/deploy-status-debugging.md`.
+- [ ] **AC6c (ADR-346 amendment):** ADR-346 records D12 (on-host session counting from the local journal, and why it differs from inngest-tls's ship-and-filter approach) and D16 (the `reinstall_generation` lever, retired at web-1 de-pet #6964), alongside its flip to accepted.
 - [ ] **AC10a (release witness):** `gh run list --workflow web-platform-release.yml --commit <merge-sha> --json conclusion,databaseId` shows `success`. A failure after Leg 1 is triaged as Guard 1's 502 row: run the verify step log read below, then the revert.
 - [ ] **AC10:**
   - The verify step prints `ok: live deploy. ingress service == https://<web-1 private_ip>:9443`, the `caPool` / `noTLSVerify` / `originServerName` / `httpHostHeader` `ok:` lines, and `ok: deploy.<base> is serving from the pinned origin`.
@@ -1061,9 +1071,12 @@ Five open code-review issues match planned files:
     - the `host_name` pin from Phase 0.2
     - `dt > <verify step end timestamp from the run>`
     - extract `peer_sessions=(\S+)`
-  - Expected: within 15 min, every IP in the committed `var.tunnel_connector_holders` (today web-2's private IP only) appears with n > 0. The verify step's post-pickup curls and any release deploy produce the traffic.
-  - The window must not overlap a run that replaced `terraform_data.webhook_tls_ca_web2`. Its legA curl comes from the connector IP; PR 2b changes none of its triggers.
-  - No health rows at all → the silence path (`webhook_tls_probe_silent` runbook), not a revert. Health rows present but a holder IP missing or at 0 → revert PR (partial, per the Rollback recipe), and #13782 is reopened.
+  - **Precondition:** the committed `var.tunnel_connector_holders` is exactly one web host, not `web-1`, and does not contain `bastion`. Any other holder set needs a fresh AC10 ruling before merge (the edge picks the connector per request, so per-holder traffic cannot be forced).
+  - **Rows:** `V < dt <= V + 35 min`, where V is the verify step's end, and `dt > X + 17 min` for the end X of any run that replaced `terraform_data.webhook_tls_ca_web2`.
+  - **Valid read:** at least 6 rows, every row with `tls13_ok=1` and a numeric `self_sessions>=1`, and `deploy.` traffic in the span (the verify step's post-pickup curls, a release `deploy-status` poll, or a `scheduled-inngest-health.yml` run) that ended at least 6 minutes before the span's end.
+  - **PASS:** the private IP of every committed holder appears with n > 0 in at least one row (the union across rows; counts are per-row 16-minute windows and never added).
+  - **REVERT:** a valid read in which a holder IP is absent from every row → revert PR (partial, per the Rollback recipe), and #13782 is reopened.
+  - **Not a verdict:** fewer than 6 rows is the silence path (`webhook_tls_probe_silent` runbook). Any row with `self_sessions=0` or `err` means the parser or journal path is broken: fix and re-read, never revert. No `deploy.` traffic in the span: `gh workflow run scheduled-inngest-health.yml` and re-read.
   - If the verify step reds, the remedy is the revert PR (applies through the Cloudflare API).
 
 ## Domain Review
@@ -1133,7 +1146,7 @@ Marketing, Legal, Finance, Sales, Ops and Support have no implications: no publi
 6. **`IP_CEIL` / `KEY_CEIL` zero-headroom ratchets:** the `:9000` → `:9443` edits keep literal counts. New prose uses `<web-1 private_ip>`. `web-hosts-generic.test.sh` is run before push.
 7. **ADR-346 ordinal:** settled. `ADR-346-private-network-tls-termination-for-deploy-webhook.md` is on `origin/main` (merged with PR 1), and ADR-347 is a different topic. This PR amends it in place; no new ordinal is needed.
 8. **False green while `:9000` stays open (advisor consult, D9):** a connector that rejects the remote config keeps the old plaintext rule, and every pre-merge check still passes. Mitigation: the `peer_sessions` discriminator (Guard 5, shipped and parser-proven in PR 2a), the D13 post-pickup verify, and the mandatory post-merge readback (AC10). The T5 follow-up, narrowing `webhook.service` to `127.0.0.1:9000`, is the long-term control: once it lands, the old path fails closed.
-9. **Leg 2 re-install on web-1:** removed from PR 2b by D11. The only restart happens in PR 2a, before the cutover, where it is harmless. Future `reinstall_epoch` bumps restart stunnel, so bump only while `deploy.` is idle.
+9. **Leg 2 re-install on web-1:** removed from PR 2b by D11. The only restart happens in PR 2a, before the cutover, where it is harmless. Future `reinstall_generation` bumps restart stunnel, so bump only while `deploy.` is idle.
 10. **`host_name` pin wrong:** a wrong pin fails loud (the alert fires immediately post-apply), never silent. Phase 0.2's readback prevents it.
 
 ## Sharp Edges

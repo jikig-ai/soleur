@@ -27,3 +27,8 @@
 
 ## Phase 0.1
 - Follow-up issue filed: #14081 (:9000 peer fan-out TLS). Substitute for "the follow-up issue" everywhere.
+
+## Operator Constraints
+
+- constraint: Rely on CI for heavy local mutation batteries when the host is contended.
+- constraint: Do NOT emit a feature-tweet or public security claim (CPO-2).

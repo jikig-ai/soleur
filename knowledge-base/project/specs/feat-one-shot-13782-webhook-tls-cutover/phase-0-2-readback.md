@@ -44,7 +44,7 @@ This proves the SQL half of P4. Evaluator delivery is inherited from ADR-218, no
 ## Phase 0.3 to 0.6 findings (PR 2b work phase, 2026-12-13)
 
 - **0.3 overlap:** #14048, #14049 and #13944 are open and unmerged. PR 2a is not merged yet, so this branch rebases
-  after it. The `reinstall_epoch` remediation that the `webhook_tls_probe_silent` runbook row names lands with PR 2a.
+  after it. The `reinstall_generation` remediation that the `webhook_tls_probe_silent` runbook row names lands with PR 2a.
 - **0.4 `:9000` census:** 84 hits in 39 files. The must-change set (tunnel, verify script and its fixtures,
   `bastion.tf` origin row, `bastion-connector-origins.lock`, the bastion connector and holder-swap tests, the argv-bearer
   fixture, the workflow email and the two ledger rows) moved to `:9443`. Every must-stay hit is the web-host peer
