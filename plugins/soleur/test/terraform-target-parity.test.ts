@@ -2086,7 +2086,7 @@ describe("terraform stream key-material redaction (#11294, every workflow)", () 
     for (const clean of ["apps/web-platform/infra/sentry", "apps/web-platform/infra/git-data-root-key", "apps/web-platform/infra/rung2-rehearsal"]) {
       if (existsSync(resolve(REPO_ROOT, clean))) expect(rootLeaks(clean), `${clean} is a resolved root with no key-bearing random_*`).toEqual([]);
     }
-    // #13786: this branch adds the ci-ssh key root (tls_private_key, no random_*), so it is asserted unconditionally.
+    // #13786: ci-ssh-key-root is a committed root (tls_private_key, no random_*). Asserted unconditionally so a removed or renamed dir reds (rootLeaks -> null) instead of being skipped.
     expect(rootLeaks("apps/web-platform/infra/ci-ssh-key-root"), "apps/web-platform/infra/ci-ssh-key-root is a resolved root with no key-bearing random_*").toEqual([]);
     // Every non-redacting step is on a root classified clean (not unresolved), and the web root has none at all.
     for (const s of steps.filter((x) => !hasRedactor(x))) expect(rootLeaks(s.dir), `${id(s)} root`).toEqual([]);

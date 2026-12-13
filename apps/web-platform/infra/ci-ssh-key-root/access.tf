@@ -46,7 +46,8 @@ locals {
 
 # The live application, read at plan time (var.cf_zone_id is known, so this adds no resource_changes entry; a deferred
 # read would be a `read` action, which the allowlist refuses). The precondition below compares it to the literal, so a
-# replaced or moved application fails every plan instead of leaving this root's policy deleted with it (CTO V1).
+# replaced or moved application fails every plan with a named cause instead of planning a create against a dead id.
+# What prevents the deletion itself is prevent_destroy on the main root's application in tunnel.tf (CTO V1).
 data "cloudflare_zero_trust_access_application" "ssh" {
   zone_id = var.cf_zone_id
   domain  = "ssh.soleur.ai"

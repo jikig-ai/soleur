@@ -11,11 +11,11 @@
 #     local_file, local-exec, provisioner, terraform_remote_state, doppler_service_token, github_*, hcloud,
 #     ignore_changes, import/moved/removed/module/check, and any data block but the ONE
 #     data "cloudflare_zero_trust_access_application" "ssh" whose .id the policy's precondition compares to the committed
-#     application-id literal (CTO D1). The main root's ssh application (tunnel.tf) carries prevent_destroy.
+#     application-id literal (CTO V1). The main root's ssh application (tunnel.tf) carries prevent_destroy.
 #   - .github/workflows/apply-ci-ssh-key-root.yml stays dispatch-only, SHA-pinned, reviewer-gated
 #     (web-platform-infra-apply), serialized on ci-ssh-key-state, refuses a redirected backend (apply-refusals.sh and a
-#     bucket check before and after init), reads exactly three named values from prd_terraform (never `doppler run`),
-#     applies only a plan the allowlist accepts (a create of a declared address or a no-op), runs every terraform step
+#     bucket check before and after init), reads Terraform's three inputs by name from prd_terraform in the tfvars step
+#     (never `doppler run`; the gate step reads a fourth name, CF_TUNNEL_ID, for the jump-holder read), applies only a plan the allowlist accepts (a create of a declared address or a no-op), runs every terraform step
 #     in its own working-directory, publishes exactly two marker lines, shreds the plan and mails ops on any non-success.
 #   Properties pinned elsewhere are not repeated here: the gate/bound adjacency, the connector-guard line and BLOCK_A
 #   shape (tests/scripts/test-jump-holder-gate.sh, Guard 2), the Tier-B backend pair precedence (census G1i-ck) and the
@@ -61,11 +61,16 @@
 #   M19  G1     code     a re-plan step between the allowlist and the gate                   WF.allowlist-gates-apply
 #   M20  G1     code     continue-on-error: true on the bucket-post step                     WF.fail-loud
 #   M21  G1     code     a `terraform state rm tls_private_key.ci_ssh` step                  WF.bans
-#   M22  G1     code     the policy precondition compares something else (D1)                ROOT.policy-app
+#   M22  G1     code     the policy precondition compares something else (V1)                ROOT.policy-app
 #   M23  G1     code     a second data block in a NEW file extra.tf                          ROOT.census
 #   M24  G1     code     prevent_destroy dropped from tunnel.tf's ssh application            ROOT.main-app-prevent-destroy
+#   M25  G1     code     a second terraform plan -out= inside the gate step                  WF.plan-once
+#   M26  G1     code     a re-plan to p2, then mv onto $RUNNER_TEMP/tfplan, inside the gate   WF.tfplan-writes
+#   M27  G1     code     a `"terraform" state rm` step (quoted spelling)                     WF.bans
+#   M28  G1     code     an extra (harmless) step in the apply job                           WF.step-set
+#   M29  G1     code     the gate call's `|| exit 1` turned into `|| true`                   WF.gate-body
 #   H1   harn   code     fail() redefined as a no-op                                         [FATAL] instrument
-#   H2   harn   self     expect_red on the pristine workflow must NOT count, on M8's mutant MUST [FATAL] expect_red
+#   H2   harn   self     expect_red: pristine must NOT count, M8's mutant MUST, a wrong row id must NOT [FATAL] expect_red
 #   P1   must-PASS       the root's resources in one file, reversed, extra comments/whitespace (child green)
 #   P2   must-PASS       if: always() on the shred step (it is there today; WF.shred passes)
 #
@@ -85,7 +90,7 @@ TUNNEL_TF="${CSK_TUNNEL_TF:-${DIR}/tunnel.tf}"
 INFRA_VALIDATION_WF="${ROOT}/.github/workflows/infra-validation.yml"
 CHILD="${CSK_CHILD:-0}"
 
-MUTANT_FLOOR=34
+MUTANT_FLOOR=39
 
 passes=0
 fails=0
@@ -247,7 +252,7 @@ census = {
     "github": len(re.findall(r'\bgithub_[a-z_]+|provider\s+"github"', both)),
     "hcloud": len(re.findall(r'\bhcloud', both)),
     "ignore_changes": both.count("ignore_changes"),
-    # The one admitted data block (CTO D1) is subtracted by its exact header; any other adoption block still counts.
+    # The one admitted data block (CTO V1) is subtracted by its exact header; any other adoption block still counts.
     "adopt": len(re.findall(r'^\s*(data|import|moved|removed|module|check)\b', t, re.M))
              - min(1, len(re.findall(r'^data "cloudflare_zero_trust_access_application" "ssh" \{$', t, re.M))),
     "prd_terraform": both.count("prd_terraform"),
@@ -533,7 +538,9 @@ bans = {
     "JUMP_GATE_CHDIR": code.count("JUMP_GATE_CHDIR"),
     "defaults": (1 if "defaults" in wf else 0) + sum(1 for j in jobs.values() if "defaults" in j),
     # No state surgery, adoption or destroy from this workflow: any of these is a reviewed operator action, never a step.
-    "tf_state_cmds": len(re.findall(r"(?<![\w./-])terraform\s+(state|import|destroy|taint|untaint|force-unlock)\b", code)),
+    # Any spelling of the command word: bare, quoted ("terraform", 'terraform') or escaped (\terraform), global flags
+    # (-chdir=, -no-color) before the subcommand included.
+    "tf_state_cmds": len(re.findall(r"(?<![\w./-])[\"'\\]?terraform[\"']?\s+(?:-\S+\s+)*(state|import|destroy|taint|untaint|force-unlock)\b", code)),
     "destroy_flag": len(re.findall(r"(?<![\w-])-destroy\b", code)),
 }
 print("BANS=%s" % ",".join("%s:%d" % kv for kv in sorted(bans.items())))
@@ -615,7 +622,9 @@ if len(gt) == 1:
                               and "export TUNNEL_ID TUNNEL_ACCOUNT_ID" in g
                               and "TUNNEL_ACCOUNT_ID=\"${TF_VAR_cf_account_id:-}\"" in g
                               and """if [[ -z "$TUNNEL_ID" || "$TUNNEL_ID" == *$'\\n'* ]]; then""" in g
-                              and g.count("::add-mask::") == 1 and "printf '::add-mask::%s\\n' \"$TUNNEL_ID\"" in g else 0))
+                              and g.count("::add-mask::") == 1 and "printf '::add-mask::%s\\n' \"$TUNNEL_ID\"" in g
+                              and re.search(r"""if \[\[ -z "\$TUNNEL_ID" \|\| "\$TUNNEL_ID" == \*\$'\\n'\* \]\]; then\n(?:[ \t]*(?!fi\b)[^\n]*\n)*?[ \t]*exit 1\n[ \t]*fi\n""", g)
+                              else 0))
 for x in ("validate", "bucket-pre", "bucket-post", "tfvars", "publish"):
     s = sid(x)
     if len(s) == 1:
@@ -632,6 +641,70 @@ loud_bad = sorted(k for k, v in loud.items()
                   if len(v) != 1 or "if" in steps[v[0]] or "continue-on-error" in steps[v[0]]
                   or steps[v[0]].get("shell", "bash") != "bash")
 print("FAIL_LOUD=%d|%s" % (len(loud), ",".join(loud_bad)))
+# CLOSED STEP SET: the apply job's steps (id|name|action, in order) are exactly this reviewed list. Any step added,
+# removed, renamed or reordered reds here, whatever it runs and however it is spelled.
+WANT_STEPS = [
+    "validate|Validate dispatch inputs|",
+    "|actions/checkout|",
+    "|hashicorp/setup-terraform|",
+    "creds|Load infra credentials (tiered)|./.github/actions/infra-credentials",
+    "|Extract R2 backend credentials|",
+    "bucket-pre|Refuse any bucket but the privileged one (before init)|",
+    "|Terraform init (readonly lock, privileged bucket)|",
+    "bucket-post|Refuse any bucket but the privileged one (after init)|",
+    "tfvars|Read Terraform inputs (three named values)|",
+    "|Terraform plan|",
+    "allowlist|Refuse any plan but creates and no-ops (allowlist)|",
+    "gate|CI key rotation gate (C2)|",
+    "|Terraform apply (saved plan, gated)|",
+    "publish|Publish the CI public key (two marker lines)|",
+    "|Shred the saved plan and the gate's binding records|",
+]
+def stepkey(x):
+    u = str(x.get("uses", "")).split("@")[0]
+    if u and not u.startswith("./"):
+        return "|%s|" % u
+    return "%s|%s|%s" % (x.get("id", ""), x.get("name", ""), u)
+got_steps = [stepkey(x) for x in steps]
+import itertools
+print("STEPSET=%d|%s" % (1 if got_steps == WANT_STEPS else 0,
+                         ";".join("%d:%s" % (i, g) for i, (g, w) in
+                                  enumerate(itertools.zip_longest(got_steps, WANT_STEPS, fillvalue="<none>")) if g != w)[:300]))
+# THE GATE BODY, comment-stripped and line-trimmed, is exactly this reviewed list: nothing may run between reading the
+# tunnel id and grading the saved plan (a re-plan here would replace the graded bytes).
+WANT_GATE = [
+    "set -euo pipefail",
+    "TUNNEL_ID=\"$(doppler secrets get CF_TUNNEL_ID -p soleur -c prd_terraform --plain 2>/dev/null)\" || { echo \"::error::CF_TUNNEL_ID could not be read from prd_terraform; the gate cannot read the live jump holder. This apply has not run.\"; exit 1; }",
+    "TUNNEL_ACCOUNT_ID=\"${TF_VAR_cf_account_id:-}\"",
+    "if [[ -z \"$TUNNEL_ID\" || \"$TUNNEL_ID\" == *$'\\n'* ]]; then",
+    "echo \"::error::the tunnel id is empty or multi-line; the gate cannot read the live jump holder. This apply has not run.\"",
+    "exit 1",
+    "fi",
+    "printf '::add-mask::%s\\n' \"$TUNNEL_ID\"",
+    "export TUNNEL_ID TUNNEL_ACCOUNT_ID",
+    "source \"${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh\"",
+    "ci_key_rotation_gate \"$RUNNER_TEMP/tfplan\" || exit 1",
+]
+gbody = [l.strip() for l in str(steps[gt[0]].get("run", "")).splitlines()] if len(gt) == 1 else []
+gbody = [l for l in gbody if l and not l.startswith("#")]
+print("GATE_BODY=%d|%s" % (1 if gbody == WANT_GATE else 0,
+                           ";".join(l for l in gbody if l not in WANT_GATE)[:300]))
+# ONE PLAN: across every run body of every job, exactly one terraform plan invocation in any spelling, and it is in
+# the step named "Terraform plan".
+TFPLAN = re.compile(r"(?<![\w./-])[\"'\\]?terraform[\"']?\s+(?:-\S+\s+)*plan\b")
+def code_of(run):
+    return "\n".join(l for l in str(run).splitlines() if not re.match(r"^\s*#", l))
+plan_sites = [(str(x.get("name", "")), len(TFPLAN.findall(code_of(x.get("run", "")))))
+              for j in jobs.values() for x in (j.get("steps") or [])]
+plan_sites = [(n, c) for n, c in plan_sites if c]
+print("PLAN_ONCE=%d|%s" % (1 if plan_sites == [("Terraform plan", 1)] else 0, plan_sites))
+# NO OTHER WRITER of the saved plan: -out, mv/cp/install/ln/tee/dd, or a redirection onto $RUNNER_TEMP/tfplan (quotes and
+# braces in any spelling) only in "Terraform plan" (shred/rm in the shred step are removals, and that step is exempt).
+TP = r"\$\{?RUNNER_TEMP\}?/tfplan\b"
+TPW = re.compile(r"-out[= ]+%s|\b(?:mv|cp|install|ln|tee|dd|rsync)\b[^\n]*%s|>>?\s*%s|of=%s" % (TP, TP, TP, TP))
+tp_writers = sorted(set(str(x.get("name", "")) for j in jobs.values() for x in (j.get("steps") or [])
+                        if TPW.search(code_of(x.get("run", "")).replace('"', "").replace("'", ""))))
+print("TFPLAN_WRITERS=%s" % ",".join(tp_writers))
 pb = sid("publish")
 print("PUBLISH_ENV=%d" % (1 if len(pb) == 1 and len(ap) == 1 and pb[0] > ap[0]
                           and (steps[pb[0]].get("env") or {}) == {"CHANGES": "${{ steps.allowlist.outputs.changes }}"}
@@ -789,6 +862,34 @@ else
 fi
 
 cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" STEPSET)" == "1|" ]]; then
+  pass "WF.step-set: the apply job's steps are exactly the reviewed fifteen (id|name|action), in order"
+else
+  fail "WF.step-set: a step was added, removed, renamed or reordered (position:got-key where it differs)" "$(fact "$WF_FACTS" STEPSET)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" GATE_BODY)" == "1|" ]]; then
+  pass "WF.gate-body: the gate step's run body (comments stripped) is exactly the reviewed eleven lines"
+else
+  fail "WF.gate-body: the gate step's body drifted from the reviewed lines (lines not in the list)" "$(fact "$WF_FACTS" GATE_BODY)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" PLAN_ONCE)" == "1|[('Terraform plan', 1)]" ]]; then
+  pass "WF.plan-once: exactly one terraform plan invocation in any spelling across every run body, in the step named Terraform plan"
+else
+  fail "WF.plan-once: a second plan (or the plan moved) (ok|sites)" "$(fact "$WF_FACTS" PLAN_ONCE)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" TFPLAN_WRITERS)" == "Terraform plan" ]]; then
+  pass "WF.tfplan-writes: only the Terraform plan step writes \$RUNNER_TEMP/tfplan (-out, mv, cp, tee, a redirection; any quoting)"
+else
+  fail "WF.tfplan-writes: another step writes the saved plan, or the plan step no longer does" "writers=$(fact "$WF_FACTS" TFPLAN_WRITERS)"
+fi
+
+cases=$((cases + 1))
 if [[ "$(fact "$WF_FACTS" FAIL_LOUD)" == "8|" ]]; then
   pass "WF.fail-loud: validate, extract, bucket-pre, init, bucket-post, tfvars, allowlist and gate each exist once, with no if:, no continue-on-error, and the default bash shell"
 else
@@ -884,9 +985,13 @@ done
 
 # extract: the GIT_DATA_ROOT_STATE_* pair, both or refuse; heredoc form, each value masked.
 _SYN_KID="SYNTH-KEY-ID-0123456789"; _SYN_SEC="SYNTH-SECRET-abcdef0123456789"
+# Every run exports DECOY values on the loader's other pairs (TF_STATE_AWS_*, the legacy bucket's; AWS_*, its alias):
+# a fallback onto either, in any spelling ($NAME, ${!k}, printenv), would surface a DECOY- value.
 _ex() {  # <label> <key-id or ''> <secret or ''> -> X_RC X_OUT X_ENV
   local ge="$WORK/ex-env-$1"; : > "$ge"
   X_OUT="$(cd "$WORK" && env -u GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID -u GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY GITHUB_ENV="$ge" \
+             TF_STATE_AWS_ACCESS_KEY_ID=DECOY-TFS-KID TF_STATE_AWS_SECRET_ACCESS_KEY=DECOY-TFS-SEC \
+             AWS_ACCESS_KEY_ID=DECOY-AWS-KID AWS_SECRET_ACCESS_KEY=DECOY-AWS-SEC \
              ${2:+GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID="$2"} ${3:+GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY="$3"} \
              bash -e "$WORK/extract.sh" 2>&1)"
   X_RC=$?
@@ -896,22 +1001,25 @@ for _c in "unset::" "half-key-only:${_SYN_KID}:" "half-secret-only::${_SYN_SEC}"
   IFS=: read -r _lbl _k _s <<<"$_c"
   _ex "$_lbl" "$_k" "$_s"
   cases=$((cases + 1))
-  if [[ "$X_RC" -ne 0 && "$X_OUT" == *"verdict=ci_ssh_key_root_state_pair_missing"* && -z "$X_ENV" ]]; then
-    pass "WF.extract-refuses: pair ${_lbl} -> refused (verdict=ci_ssh_key_root_state_pair_missing), nothing written to \$GITHUB_ENV"
+  if [[ "$X_RC" -ne 0 && "$X_OUT" == *"verdict=ci_ssh_key_root_state_pair_missing"* && -z "$X_ENV" && "$X_OUT" != *DECOY-* ]]; then
+    pass "WF.extract-refuses: pair ${_lbl} (decoy TF_STATE_AWS_* and AWS_* exported) -> refused (verdict=ci_ssh_key_root_state_pair_missing), nothing written to \$GITHUB_ENV, no decoy echoed"
   else
     fail "WF.extract-refuses: pair ${_lbl} rc=$X_RC env-bytes=${#X_ENV}" "$(head -3 <<<"$X_OUT")"
   fi
 done
+# Run twice: a delimiter that does not change between runs (a constant) is guessable, so a value could close it.
+_ex full2 "$_SYN_KID" "$_SYN_SEC"
+_xd2="$(sed -nE 's/^AWS_ACCESS_KEY_ID<<(SOLEUR_EOF_[0-9a-f]{24})$/\1/p' <<<"$X_ENV")"
 _ex full "$_SYN_KID" "$_SYN_SEC"
 _xd="$(sed -nE 's/^AWS_ACCESS_KEY_ID<<(SOLEUR_EOF_[0-9a-f]{24})$/\1/p' <<<"$X_ENV")"
 cases=$((cases + 1))
-if [[ "$X_RC" -eq 0 && -n "$_xd" \
+if [[ "$X_RC" -eq 0 && -n "$_xd" && -n "$_xd2" && "$_xd" != "$_xd2" && "$X_ENV" != *DECOY-* && "$X_OUT" != *DECOY-* \
       && "$X_ENV" == "AWS_ACCESS_KEY_ID<<${_xd}"$'\n'"${_SYN_KID}"$'\n'"${_xd}"$'\n'"AWS_SECRET_ACCESS_KEY<<${_xd}"$'\n'"${_SYN_SEC}"$'\n'"${_xd}" \
       && "$(grep -cxF "::add-mask::${_SYN_KID}" <<<"$X_OUT")" -eq 1 && "$(grep -cxF "::add-mask::${_SYN_SEC}" <<<"$X_OUT")" -eq 1 \
       && "$(grep -c '' <<<"$X_OUT")" -eq 2 ]]; then
-  pass "WF.extract-writes: a full pair writes exactly AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (heredoc form), each masked, nothing else printed"
+  pass "WF.extract-writes: a full pair writes exactly AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (heredoc form, a fresh delimiter per run), each masked, nothing else printed, no decoy"
 else
-  fail "WF.extract-writes: rc=$X_RC delim=${_xd:-<none>}" "$(head -3 <<<"$X_OUT")"
+  fail "WF.extract-writes: rc=$X_RC delim=${_xd:-<none>} second-run delim=${_xd2:-<none>}" "$(head -3 <<<"$X_OUT")"
 fi
 
 # bucket-pre: the loader's output must be the privileged bucket.
@@ -1048,6 +1156,7 @@ FX_CREATE="$(fixture create "$(all8 '["create"]')")"
 # below, not an instrument FATAL here.
 printf 'echo verdict=ok\necho changes=8 >>"$GITHUB_OUTPUT"\n' > "$WORK/st-allow-ok.sh"
 printf 'echo "::error::verdict=ci_ssh_key_root_plan_unreadable"\nexit 1\n' > "$WORK/st-allow-refuse.sh"
+printf 'echo "::error::verdict=ci_ssh_key_root_non_additive"\nexit 1\n' > "$WORK/st-allow-nonadd.sh"
 _st_p=$passes; _st_f=$fails; _st_c=$cases; _st_m=$mutants; _st_d=$declared
 _st_bad=""
 ALLOW_BODY="$WORK/st-allow-ok.sh" _ok "SELFTEST.ok-green" "accepting stub" "$FX_CREATE" 8 >/dev/null
@@ -1060,7 +1169,11 @@ ALLOW_BODY="$WORK/st-allow-refuse.sh" _refused "SELFTEST.refused-green" "refusin
 ALLOW_BODY="$WORK/st-allow-ok.sh" _refused "SELFTEST.refused-red" "accepting stub" "$FX_CREATE" ci_ssh_key_root_plan_unreadable "" row >/dev/null
 [[ "$passes" -eq $((_st_p + 2)) && "$fails" -eq $((_st_f + 2)) && "$mutants" -eq $((_st_m + 1)) && "$declared" -eq $((_st_d + 2)) ]] \
   || _st_bad="${_st_bad} refused-red"
-[[ "$cases" -eq $((_st_c + 4)) ]] || _st_bad="${_st_bad} cases"
+# A refusal with the wrong verdict is not the expected refusal: _refused must read the verdict text, not the rc alone.
+ALLOW_BODY="$WORK/st-allow-nonadd.sh" _refused "SELFTEST.refused-wrong-verdict" "non_additive stub" "$FX_CREATE" ci_ssh_key_root_plan_unreadable >/dev/null
+[[ "$passes" -eq $((_st_p + 2)) && "$fails" -eq $((_st_f + 3)) && "$mutants" -eq $((_st_m + 1)) && "$declared" -eq $((_st_d + 2)) ]] \
+  || _st_bad="${_st_bad} refused-wrong-verdict"
+[[ "$cases" -eq $((_st_c + 5)) ]] || _st_bad="${_st_bad} cases"
 if [[ -n "$_st_bad" ]]; then
   printf '\n[FATAL] verdict-helper self-test: _ok/_refused mis-recorded:%s (passes %d->%d, fails %d->%d, mutants %d->%d, declared %d->%d).\n' \
     "$_st_bad" "$_st_p" "$passes" "$_st_f" "$fails" "$_st_m" "$mutants" "$_st_d" "$declared" >&2
@@ -1239,8 +1352,9 @@ if [[ "$CHILD" != "1" ]]; then
     fail "MUT.control: the unmutated child run is not green (rc=$_ctl_rc)" "$(grep -E '^  FAIL|FATAL' <<<"$_ctl_out" | head -3)"
   fi
 
-  # EXPECT_RED SELF-TEST (H2), both directions; reported via printf + exit, then every counter rolled back. On the
-  # pristine workflow copy it must NOT count as RED; on M8's mutant (if: always() on the allowlist) it MUST.
+  # EXPECT_RED SELF-TEST (H2), three directions; reported via printf + exit, then every counter rolled back. On the
+  # pristine workflow copy it must NOT count as RED; on M8's mutant (if: always() on the allowlist) it MUST; and on that
+  # mutant with a row id the mutant does not red, it must NOT.
   sed 's/^        id: allowlist$/&\n        if: always()/' "$WORK/ctl-wf.yml" > "$WORK/st-red-wf.yml"
   _st_p=$passes; _st_f=$fails; _st_c=$cases; _st_m=$mutants
   _st_bad=""
@@ -1248,7 +1362,10 @@ if [[ "$CHILD" != "1" ]]; then
   [[ "$passes" -eq "$_st_p" && "$fails" -eq $((_st_f + 1)) && "$mutants" -eq "$_st_m" ]] || _st_bad="${_st_bad} pristine-counted-red"
   expect_red st-mutant WF.allowlist-gates-apply CSK_WORKFLOW="$WORK/st-red-wf.yml" >/dev/null
   [[ "$passes" -eq $((_st_p + 1)) && "$fails" -eq $((_st_f + 1)) && "$mutants" -eq $((_st_m + 1)) ]] || _st_bad="${_st_bad} mutant-not-red"
-  [[ "$cases" -eq $((_st_c + 2)) && "$(diff "$WORK/ctl-wf.yml" "$WORK/st-red-wf.yml" | grep -c '^>')" -eq 1 ]] || _st_bad="${_st_bad} cases-or-landing"
+  # A WRONG row id against the same mutant (it reds WF.allowlist-gates-apply and WF.fail-loud, never WF.bans) must NOT count.
+  expect_red st-wrong-id WF.bans CSK_WORKFLOW="$WORK/st-red-wf.yml" >/dev/null
+  [[ "$passes" -eq $((_st_p + 1)) && "$fails" -eq $((_st_f + 2)) && "$mutants" -eq $((_st_m + 1)) ]] || _st_bad="${_st_bad} wrong-id-counted-red"
+  [[ "$cases" -eq $((_st_c + 3)) && "$(diff "$WORK/ctl-wf.yml" "$WORK/st-red-wf.yml" | grep -c '^>')" -eq 1 ]] || _st_bad="${_st_bad} cases-or-landing"
   if [[ -n "$_st_bad" ]]; then
     printf '\n[FATAL] expect_red self-test:%s (passes %d->%d, fails %d->%d, mutants %d->%d).\n' \
       "$_st_bad" "$_st_p" "$passes" "$_st_f" "$fails" "$_st_m" "$mutants" >&2
@@ -1330,7 +1447,7 @@ PY
     expect_red token-id-uuid ROOT.token-secrets CSK_ROOT_DIR="$MUTANT"
   fi
   # M12 the three explicit reads replaced by a bulk doppler run
-  if mutate bulk-read "$WF" "1/1" 's/^          cf_api_token="\$(doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain 2>\/dev\/null)" || unreadable CF_API_TOKEN$/          cf_api_token="$(doppler run -p soleur -c prd_terraform --name-transformer tf-var -- printenv TF_VAR_cf_api_token)" || unreadable CF_API_TOKEN/'; then
+  if mutate bulk-read "$WF" "1/1" 's/^          cf_api_token="\$(doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain 2>\/dev\/null)" || unreadable CF_API_TOKEN "\$?"$/          cf_api_token="$(doppler run -p soleur -c prd_terraform --name-transformer tf-var -- printenv TF_VAR_cf_api_token)" || unreadable CF_API_TOKEN "$?"/'; then
     expect_red bulk-read WF.inputs-explicit CSK_WORKFLOW="$MUTANT"
   fi
   # M13 output in a NEW extra.tf.json
@@ -1369,7 +1486,7 @@ PY
   if mutate state-rm-step "$WF" "0/3" 's|^      - name: Publish the CI public key (two marker lines)$|      - name: Drop the key from state\n        working-directory: ${{ env.CI_SSH_KEY_DIR }}\n        run: terraform state rm tls_private_key.ci_ssh\n&|'; then
     expect_red state-rm-step WF.bans CSK_WORKFLOW="$MUTANT"
   fi
-  # M22 the policy precondition compares the literal to its own shape instead of the live application's id (CTO D1)
+  # M22 the policy precondition compares the literal to its own shape instead of the live application's id (CTO V1)
   if mutate precondition-shape-only "$CSK_DIR/access.tf" "1/1" 's/^      condition     = data\.cloudflare_zero_trust_access_application\.ssh\.id == local\.ssh_access_application_id$/      condition     = can(regex("^[0-9a-f-]{36}$", local.ssh_access_application_id))/' root; then
     expect_red precondition-shape-only ROOT.policy-app CSK_ROOT_DIR="$MUTANT"
   fi
@@ -1380,6 +1497,26 @@ PY
   # M24 prevent_destroy dropped from the main root's ssh application
   if mutate main-app-no-pd "$TUNNEL_TF" "1/0" '/^resource "cloudflare_zero_trust_access_application" "ssh" {$/,/^}/{/^    prevent_destroy = true$/d}'; then
     expect_red main-app-no-pd ROOT.main-app-prevent-destroy CSK_TUNNEL_TF="$MUTANT"
+  fi
+  # M25 a second plan inside the gate step, -out= spelling
+  if mutate gate-replan-out-eq "$WF" "0/1" 's|^          export TUNNEL_ID TUNNEL_ACCOUNT_ID$|&\n          terraform plan -input=false -out="$RUNNER_TEMP/tfplan"|'; then
+    expect_red gate-replan-out-eq WF.plan-once CSK_WORKFLOW="$MUTANT"
+  fi
+  # M26 a re-plan to p2 inside the gate step, then mv onto the graded file
+  if mutate gate-replan-mv "$WF" "0/1" 's|^          export TUNNEL_ID TUNNEL_ACCOUNT_ID$|&\n          terraform plan -input=false -out "$RUNNER_TEMP/p2" \&\& mv "$RUNNER_TEMP/p2" "$RUNNER_TEMP/tfplan"|'; then
+    expect_red gate-replan-mv WF.tfplan-writes CSK_WORKFLOW="$MUTANT"
+  fi
+  # M27 a state-surgery step with the command word quoted
+  if mutate quoted-state-rm "$WF" "0/4" 's|^      - name: Publish the CI public key (two marker lines)$|      - name: Drop the key from state\n        working-directory: ${{ env.CI_SSH_KEY_DIR }}\n        run: \|\n          "terraform" state rm tls_private_key.ci_ssh\n&|'; then
+    expect_red quoted-state-rm WF.bans CSK_WORKFLOW="$MUTANT"
+  fi
+  # M28 an extra, harmless step: the closed step set reds on it whatever it runs
+  if mutate extra-step "$WF" "0/3" 's|^      # The plan embeds TF_VAR_doppler_token_tf\..*$|      - name: Print the date\n        run: date\n\n&|'; then
+    expect_red extra-step WF.step-set CSK_WORKFLOW="$MUTANT"
+  fi
+  # M29 the gate's verdict ignored
+  if mutate gate-or-true "$WF" "1/1" 's/^          ci_key_rotation_gate "\$RUNNER_TEMP\/tfplan" || exit 1$/          ci_key_rotation_gate "$RUNNER_TEMP\/tfplan" || true/'; then
+    expect_red gate-or-true WF.gate-body CSK_WORKFLOW="$MUTANT"
   fi
   # H1 fail() redefined as a no-op: the instrument self-test must stop the suite.
   declared=$((declared + 1))
@@ -1415,11 +1552,11 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
   printf '\n=== ci-ssh-key-root: %d passed, %d failed, %d skipped ===\n\n' "$passes" "$fails" "$skips"
   exit 1
 fi
-# ZERO SLACK (measured 2026-12-13): BASE 98 is the case count of a child run; MUTANTS 51 the parent-only cases (control,
-# P1, 23 code rows x (landing + expect_red), M10's expect_red, H1's two; H2's two are rolled back). Raised in the same
+# ZERO SLACK (measured 2026-12-13): BASE 102 is the case count of a child run; MUTANTS 61 the parent-only cases (control,
+# P1, 28 code rows x (landing + expect_red), M10's expect_red, H1's two; H2's three are rolled back). Raised in the same
 # edit that adds a row.
-ASSERT_FLOOR_BASE=98
-ASSERT_FLOOR_MUTANTS=51
+ASSERT_FLOOR_BASE=102
+ASSERT_FLOOR_MUTANTS=61
 _floor=$((ASSERT_FLOOR_BASE + ASSERT_FLOOR_MUTANTS * (${CHILD:-0} != 1)))
 if [[ "$cases" -lt "$_floor" ]]; then
   printf '\n[FATAL] assertion floor: only %d assertion(s) ran, floor is %d. Arms were deleted, skipped, or the suite exited early.\n' \

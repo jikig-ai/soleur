@@ -9,8 +9,8 @@
 #     (.terraform/terraform.tfstate). The backend pair is the loader's GIT_DATA_ROOT_STATE_* pair only.
 #   - Terraform's inputs are three values read BY NAME from prd_terraform (no `doppler run`, no name transformer), so
 #     the main root's DEPLOY_SSH_PRIVATE_KEY and the rest of that config never enter this job's Terraform environment.
-#     The gate step reads a fourth name, CF_TUNNEL_ID, and the gate library reads CF_API_TOKEN itself; all four reads
-#     use the legacy DOPPLER_TOKEN, which reaches prd_terraform only.
+#     The gate step reads a fourth name, CF_TUNNEL_ID, and the gate library reads CF_API_TOKEN again itself: four names,
+#     five reads, all with the legacy DOPPLER_TOKEN, which reaches prd_terraform only.
 #   - The allowlist admits a create of a declared address or a no-op, nothing else; the C2 rotation gate grades the
 #     saved plan (the first apply creates the key, so it needs the jump holder on a web host: run it in the web-1
 #     window); the apply is bound to the graded bytes.
@@ -143,14 +143,14 @@ jobs:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         run: |
           set -euo pipefail
-          unreadable() { echo "::error::verdict=ci_ssh_key_root_input_unreadable name=$1 the read failed."; exit 1; }
+          unreadable() { echo "::error::verdict=ci_ssh_key_root_input_unreadable name=$1 rc=$2 the read failed (doppler stderr is dropped; rc is its exit status)."; exit 1; }
           # stderr is dropped: a Doppler auth error can quote a token prefix, which no mask covers. The verdict names the input.
           # shellcheck disable=SC2034  # the three are read by indirection (${!v}) below
-          cf_api_token="$(doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain 2>/dev/null)" || unreadable CF_API_TOKEN
+          cf_api_token="$(doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain 2>/dev/null)" || unreadable CF_API_TOKEN "$?"
           # shellcheck disable=SC2034
-          cf_account_id="$(doppler secrets get CF_ACCOUNT_ID -p soleur -c prd_terraform --plain 2>/dev/null)" || unreadable CF_ACCOUNT_ID
+          cf_account_id="$(doppler secrets get CF_ACCOUNT_ID -p soleur -c prd_terraform --plain 2>/dev/null)" || unreadable CF_ACCOUNT_ID "$?"
           # shellcheck disable=SC2034
-          cf_zone_id="$(doppler secrets get CF_ZONE_ID -p soleur -c prd_terraform --plain 2>/dev/null)" || unreadable CF_ZONE_ID
+          cf_zone_id="$(doppler secrets get CF_ZONE_ID -p soleur -c prd_terraform --plain 2>/dev/null)" || unreadable CF_ZONE_ID "$?"
           for v in cf_api_token cf_account_id cf_zone_id; do
             if [[ -z "${!v}" ]]; then
               echo "::error::verdict=ci_ssh_key_root_input_empty name=${v} the read returned nothing."
@@ -313,8 +313,9 @@ jobs:
             shred -u "$RUNNER_TEMP/tfplan" || rm -f "$RUNNER_TEMP/tfplan"
           fi
           rm -rf "$RUNNER_TEMP/jump-gate-bind"
-          # The gate's own temp files (it shreds them on every return; a killed job leaves them).
-          for f in "$RUNNER_TEMP"/jhg-show.* "$RUNNER_TEMP"/jhg-cfg.*; do
+          # The gate's own temp files (it shreds or removes them on every return; a killed job leaves them), and
+          # Terraform's errored.tfstate, written when a state save fails mid-apply (it holds the key and the token secret).
+          for f in "$RUNNER_TEMP"/jhg-show.* "$RUNNER_TEMP"/jhg-cfg.* "${GITHUB_WORKSPACE}/${CI_SSH_KEY_DIR}/errored.tfstate"; do
             [[ -f "$f" ]] && { shred -u "$f" || rm -f "$f"; }
           done
           true

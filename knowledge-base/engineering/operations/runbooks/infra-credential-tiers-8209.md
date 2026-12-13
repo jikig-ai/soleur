@@ -169,12 +169,13 @@ databaseId` (a green run is the only kind that prints `SOLEUR_CI_SSH_KEY_ROOT_AP
   the wrong one. Under ONE owner's typed go naming each command:
   1. Delete the Doppler project `soleur-ci-ssh` (this removes its environment and secrets):
      `doppler projects delete soleur-ci-ssh --yes`.
-  2. Delete every Access service token named `github-actions-ci-ssh-key-root`. List them (read-only) with
+  2. Delete the policy named `Allow GitHub Actions CI SSH (ci-ssh-key-root)` on the ssh application
+     (`51557936-6eca-4062-94e3-2ba0f8aec58f`) first, so no policy still references a token being deleted. List
+     with `GET /zones/$CF_ZONE_ID/access/apps/<app id>/policies`, filtered by name and precedence; the main root's
+     precedence-1 policy is never touched.
+  3. Delete every Access service token named `github-actions-ci-ssh-key-root`. List them (read-only) with
      `GET /accounts/$CF_ACCOUNT_ID/access/service_tokens`, filtered by `jq` on `.name` to `id`, `client_id` and
-     `created_at`; `CF_API_TOKEN` and `CF_ACCOUNT_ID` come from `prd_terraform`.
-  3. Delete the policy named `Allow GitHub Actions CI SSH (ci-ssh-key-root)` on the ssh application
-     (`51557936-6eca-4062-94e3-2ba0f8aec58f`). List with `GET /zones/$CF_ZONE_ID/access/apps/<app id>/policies`,
-     filtered by name and precedence; the main root's precedence-1 policy is never touched.
+     `created_at`; `CF_API_TOKEN`, `CF_ACCOUNT_ID` and `CF_ZONE_ID` come from `prd_terraform`.
   4. Re-dispatch. Refresh drops every in-state object whose live copy is gone, the plan becomes creates (the
      `tls_private_key` stays a no-op), and the allowlist admits it. No import is needed, and imports stay refused.
 
@@ -187,14 +188,17 @@ Other failure shapes:
   precedence 2 on the ssh application fails the FIRST APPLY's policy create, after the key, project, environment,
   secrets and token exist. Fix the precedence in a PR, then re-dispatch (the allowlist admits the remaining create).
   Before the first dispatch, the read-only policies listing above shows whether precedence 2 is free.
-- **Doppler plan limit.** The workplace plan caps projects (10 of 10 were used on 2026-12-08; R2-O0 below freed one,
-  and `soleur-r2-account-tokens` took it). A full plan fails the project create with a plan-limit error while the
-  key, token and policy are created. Before asking for the first dispatch's go, the agent checks
-  `doppler projects --json | jq 'length'` is at most 9 and `soleur-ci-ssh` is absent; freeing a slot is an owner step.
+- **Doppler plan limit.** The workplace plan caps projects. On 2026-12-08 the cap was 10 and all 10 were used (R2-O0
+  below freed one; `soleur-r2-account-tokens` took it). A names-only read on 2026-12-13 counted 11, so that cap no
+  longer describes the workplace and the current one is `unverified`. A full plan fails the project create with a
+  plan-limit error while the key, token and policy are created. Before asking for the first dispatch's go, the agent
+  records the count and confirms `soleur-ci-ssh` is absent; if the create hits the limit, freeing a slot is an owner
+  step (R2-O0) with its own typed go, then the first-apply reset.
 - **Tainted resource.** A cancel during a create can save a resource as tainted, and every later plan then wants to
   replace it: `prevent_destroy` stops the plan, or the allowlist refuses the replace. No workflow can `untaint`.
-  Before first success the reset above recovers it (subject to the same `unverified` refresh behaviour); after first
-  success it is a reviewed PR.
+  Before first success the reset above recovers it (subject to the same `unverified` refresh behaviour), except a
+  tainted `tls_private_key.ci_ssh`: it exists only in state, so no live delete drops it, and its taint is a reviewed
+  PR. After first success every taint is a reviewed PR.
 - **In-place drift.** An edit in the Doppler or Cloudflare UI makes the next plan carry an `update`, which the allowlist
   refuses (`ci_ssh_key_root_non_additive`) until M3's remint path. Before M3, the recovery is to delete the drifted
   object (and whatever the plan shows updating because of it) under a typed go, so refresh drops it and the plan
