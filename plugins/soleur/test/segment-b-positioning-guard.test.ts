@@ -63,8 +63,8 @@ const VISION_MARKER = "data-phase2-vision";
  * Legal documents are contractual records: their product description changes only through
  * the CLO-gated legal-doc process (docs/legal/** cross-document gate), not a marketing
  * rewrite. They stay in scope for the price, JSON-LD and CSP rules; only the CaaS and
- * banned-claim rules skip them. Follow-up to realign their product description: see
- * knowledge-base/project/specs/archive/20261213-123015-feat-segment-b-icp-mvp-realignment/guard-1-mutations.md.
+ * banned-claim rules skip them. Follow-up to realign their product description and drop
+ * this exemption: #14087.
  */
 const LEGAL_PREFIX = "legal/";
 
