@@ -13,7 +13,7 @@
 #   T2: webhook-tls.conf.tmpl + systemd units + webhook.service + cloud-init.yml +
 #       soleur-host-bootstrap.sh — single [webhook] section, syslog = yes, accept = ${bind_ip}:9443,
 #       sslVersionMin = TLSv1.3, TLS 1.3 ciphersuites, TIMEOUTidle >= 150, no debug/sslVersionMax,
-#       unit hardening + TimeoutStartSec=45, no EnvironmentFile=/User=/ConditionPathExists=,
+#       unit hardening + TimeoutStartSec=120, health timer AccuracySec=1s, no EnvironmentFile=/User=/ConditionPathExists=,
 #       no fresh-host unit enablement.
 #   T3: soleur-webhook-tls.sh hermetic behavioral sandbox — flag-enforcing shims (exit 64 on
 #       wrong flags, exit 3 on inactive systemctl is-active), nonexistent-env-file isolation for
@@ -355,7 +355,7 @@ def check_all(tf_path, conf_path, svc_path, hsvc_path, htmr_path, srv_path, whsv
     for req_k, req_v in (
         ("Type", "oneshot"),
         ("SyslogIdentifier", "webhook-tls-health"),
-        ("TimeoutStartSec", "45"),
+        ("TimeoutStartSec", "120"),
         ("NoNewPrivileges", "yes"),
         ("ProtectSystem", "strict"),
         ("ExecStart", "/usr/local/bin/soleur-webhook-tls"),
@@ -365,8 +365,9 @@ def check_all(tf_path, conf_path, svc_path, hsvc_path, htmr_path, srv_path, whsv
 
     htmr_sec = parse_ini(htmr_path)
     htmr_map = dict(htmr_sec.get("Timer", []))
-    if htmr_map.get("OnUnitActiveSec") != "5min":
-        errs.append("soleur-webhook-tls-health.timer [Timer] missing OnUnitActiveSec=5min")
+    for req_k, req_v in (("OnBootSec", "2min"), ("OnUnitActiveSec", "5min"), ("AccuracySec", "1s")):
+        if htmr_map.get(req_k) != req_v:
+            errs.append(f"soleur-webhook-tls-health.timer [Timer] missing {req_k}={req_v}")
 
     # server.tf user_data decoupling & web-2 zero-credential denylist
     srv = strip_hcl_comments(open(srv_path).read())
@@ -564,6 +565,15 @@ if [[ "${MOCK_LISTENER:-1}" == "1" ]]; then
 fi
 SH
 
+# Guard 5 awk-failure row: MOCK_AWK_FAIL=1 fails only the session parser (the `-v self_ip=` call); every other
+# awk use passes through to the real binary.
+REAL_AWK="$(command -v awk)"
+cat > "$SBX/bin/awk" <<SH
+#!/usr/bin/env bash
+if [[ "\${MOCK_AWK_FAIL:-0}" == "1" && "\$*" == *"-v self_ip="* ]]; then exit 2; fi
+exec "$REAL_AWK" "\$@"
+SH
+
 cat > "$SBX/bin/logger" <<'SH'
 #!/usr/bin/env bash
 [[ "${MOCK_LOGGER_DROP:-0}" == "1" ]] && exit 0
@@ -571,10 +581,11 @@ printf '%s\n' "$*" >> "$SBX_ROOT/logger.log"
 SH
 
 # Guard 5 (#13782 D12): the health probe reads the terminator unit's journal. The shim refuses any other
-# unit, window or output mode, and prints a synthesized stunnel fixture (default: one completed self session).
+# argument list (exact match: an added -f would block until the timeout), and prints a synthesized stunnel
+# fixture (default: one completed self session).
 cat > "$SBX/bin/journalctl" <<'SH'
 #!/usr/bin/env bash
-if [[ "$*" != *"-u soleur-webhook-tls.service"* || "$*" != *"--since -6min"* || "$*" != *"-o cat"* ]]; then
+if [[ "$*" != "-u soleur-webhook-tls.service --since -16min -n 20000 -o cat --no-pager -q" ]]; then
   echo "SHIM_REFUSED(journalctl): unexpected args: $*" >> "$SBX_ROOT/shim-refusals.log"
   exit 64
 fi
@@ -595,6 +606,8 @@ if [[ "\$1" == "s_client" ]]; then
     exit 64
   fi
   if [[ "\$*" == *"-tls1_3"* ]]; then
+    # Recorded BEFORE the MOCK_TLS13_OK exit, so the "nothing sent when TLS 1.3 failed" arm can go red.
+    [[ "\$*" == *"-quiet"* ]] && printf 'x\n' >> "\$SBX_ROOT/exchange.calls"
     [[ "\${MOCK_TLS13_OK:-1}" == "1" ]] || exit 1
     if [[ "\$*" == *"-quiet"* ]]; then
       # Guard 5 self-session exchange: record the request bytes the probe sends over TLS.
@@ -812,7 +825,9 @@ else fail "T3n: soleur-host-bootstrap.sh STAGE=webhook_tls_ca fail-closed/PEM-ga
 # Property: a peer appears in peer_sessions=<ip>:<n> only when ONE stunnel connection [id] both accepted that
 # non-self, non-loopback peer and closed with bytes sent in BOTH directions; self_sessions counts the same for
 # the bind IP and loopback; a journal read failure renders err in both fields, never none / 0.
-# Fixtures are synthesized stunnel 5.72 journal text (shapes from vector-terminator-filter.test.toml), in both
+# Fixtures are synthesized stunnel 5.72 journal text. The accept/close shapes follow the measured
+# vector-terminator-filter.test.toml (alpine, inngest terminator); the `stunnel 5.72 on ...` banner and the
+# systemd Starting/Started lines are synthesized from memory, not measured. Both
 # the syslog shape (no timestamp) and the foreground-stderr shape (timestamped). In this sandbox the
 # terminator binds 10.0.1.12 (self); 10.0.1.13 and 10.0.1.70 are synthesized non-self peers.
 G5="$SBX/g5"
@@ -904,6 +919,16 @@ LOG5[3]: Service [webhook] accepted connection from 10.0.1.13:50003
 LOG5[2]: Connection closed: 800 byte(s) sent to TLS, 410 byte(s) sent to socket
 LOG5[3]: Connection closed: 812 byte(s) sent to TLS, 402 byte(s) sent to socket
 LOG5[1]: Connection closed: 805 byte(s) sent to TLS, 399 byte(s) sent to socket
+LOG5[4]: Service [webhook] accepted connection from 10.0.1.9:50004
+LOG5[4]: Connection closed: 790 byte(s) sent to TLS, 401 byte(s) sent to socket
+LOG
+
+# Row 7: the accept phrase on a line that is not stunnel's accept line must not record a peer.
+cat > "$G5/r7-phrase-elsewhere.txt" <<LOG
+LOG5[0]: Service [webhook] accepted connection from 10.0.1.12:40100
+LOG5[0]: $_G5_OK
+LOG5[5]: SSL_accept: peer note: accepted connection from 10.0.1.13:50005
+LOG5[5]: Connection closed: 700 byte(s) sent to TLS, 300 byte(s) sent to socket
 LOG
 
 # Row 6: the host's wording differs from what the parser matches (accept and close both reworded).
@@ -978,10 +1003,12 @@ g5_expect "G5 row 2c (ids not joined across a restart)" "$G5/r2c-restart.txt" "n
 g5_expect "G5 row 2c2 (systemd Started line alone separates ids)" "$G5/r2c2-started-only.txt" "none" "1"
 g5_expect "G5 row 2d (bytes in one direction only)" "$G5/r2d-one-way.txt" "none" "1"
 g5_expect "G5 row 4 (journalctl fails -> err, never none/0)" "FAIL" "err" "err"
-g5_expect "G5 row 5 (two peers, interleaved ids)" "$G5/r5-interleaved.txt" "10.0.1.13:2,10.0.1.70:1" "1"
+g5_expect "G5 row 5 (three peers, interleaved ids, C-sorted)" "$G5/r5-interleaved.txt" "10.0.1.13:2,10.0.1.70:1,10.0.1.9:1" "1"
+g5_expect "G5 row 7 (accept phrase off an accept line)" "$G5/r7-phrase-elsewhere.txt" "none" "1"
 g5_expect "G5 H1 (non-canonical but valid journal)" "$G5/h1-noncanonical.txt" "10.0.1.13:1,10.0.1.70:1" "1"
 
-# Row 6: reworded journal while tls13_ok=1 renders self_sessions=0, and the self-check flags it (and only it).
+# Row 6: reworded journal while tls13_ok=1 renders self_sessions=0 (the script's half), and the test-side
+# g5_selfcheck (mirroring the runbook's reader rule, not script code) flags it and only it.
 cases=$((cases + 1))
 _g6_rc=0; g5_run "$G5/r6-reworded.txt" || _g6_rc=$?
 _g6_flag=0; g5_selfcheck || _g6_flag=1
@@ -1016,11 +1043,11 @@ else fail "G5 empty journal + refusal: both lines expected (rc=$_e_rc): $(cat "$
 cases=$((cases + 1))
 rm -f "$SBX/exchange.stdin"
 _x_rc=0; _run_wtls >/dev/null 2>&1 || _x_rc=$?
-_x_ok=0; grep -q '^HEAD / HTTP/1\.0' "$SBX/exchange.stdin" 2>/dev/null && _x_ok=1
-rm -f "$SBX/exchange.stdin"
+_x_ok=0; cmp -s "$SBX/exchange.stdin" <(printf 'X\r\n\r\n') && _x_ok=1
+rm -f "$SBX/exchange.stdin" "$SBX/exchange.calls"
 MOCK_TLS13_OK=0 _run_wtls >/dev/null 2>&1 || true
-if [[ "$_x_rc" -eq 0 && "$_x_ok" -eq 1 && ! -e "$SBX/exchange.stdin" ]]; then pass
-else fail "G5 self-session exchange: expected a HEAD request only when tls13_ok=1 (rc=$_x_rc sent=$_x_ok)"; fi
+if [[ "$_x_rc" -eq 0 && "$_x_ok" -eq 1 && ! -e "$SBX/exchange.calls" ]]; then pass
+else fail "G5 self-session exchange: expected exactly X\\r\\n\\r\\n only when tls13_ok=1 (rc=$_x_rc sent=$_x_ok)"; fi
 
 # Code mutations (rows 3 and the parser's other load-bearing conditions): each must red its canonical row.
 g5_mutant "G5 row 3 (self-IP exclusion removed)" \
@@ -1044,13 +1071,49 @@ g5_mutant "G5 M-d (journal failure folded into none/0)" \
   '2>/dev/null)" || true' \
   "FAIL" "err" "err"
 
+# G5 awk failure: the parser failing renders err in both fields, never none / 0.
+cases=$((cases + 1))
+_aw_rc=0; MOCK_AWK_FAIL=1 g5_run "$G5/r1-self-only.txt" || _aw_rc=$?
+if [[ "$_aw_rc" -eq 0 && "$G5_PEERS" == "err" && "$G5_SELF" == "err" ]]; then pass
+else fail "G5 awk failure: expected peer_sessions=err self_sessions=err (rc=$_aw_rc): $G5_LINE"; fi
+
+# G5 bounds: the exchange and the journal read keep their ruled timeouts (CTO 2026-12-13 budget).
+# Comment-stripped; each call form must occur exactly once.
+cases=$((cases + 1))
+_g5_code="$(grep -v '^[[:space:]]*#' "$SCRIPT")"
+_g5_tx="$(grep -cF '| timeout -k 2 5 openssl s_client -connect' <<<"$_g5_code" || true)"
+_g5_tj="$(grep -cF 'timeout -k 3 8 journalctl -u "${UNIT}.service" --since "-16min" -n 20000 ' <<<"$_g5_code" || true)"
+if [[ "$_g5_tx" == 1 && "$_g5_tj" == 1 ]]; then pass
+else fail "G5 bounds: expected one bounded exchange and one bounded journal read (exchange=$_g5_tx journal=$_g5_tj)"; fi
+
+# G5 lever: reinstall_generation sits inside webhook_tls_install.triggers_replace (D16 no-SSH reinstall).
+cases=$((cases + 1))
+if python3 - "$DIR/server.tf" <<'PYLEVER'
+import re, sys
+src = "\n".join(l for l in open(sys.argv[1]).read().splitlines() if not l.lstrip().startswith("#"))
+m = re.search(r'resource\s+"terraform_data"\s+"webhook_tls_install"\s*\{', src)
+if not m: sys.exit(2)
+i, depth = m.end(), 1
+while depth and i < len(src):
+    depth += {"{": 1, "}": -1}.get(src[i], 0); i += 1
+blk = src[m.end():i]
+t = re.search(r'triggers_replace\s*=\s*\{', blk)
+if not t: sys.exit(3)
+j, d = t.end(), 1
+while d and j < len(blk):
+    d += {"{": 1, "}": -1}.get(blk[j], 0); j += 1
+sys.exit(0 if re.search(r'^\s*reinstall_generation\s*=\s*"[0-9]+"\s*$', blk[t.end():j], re.M) else 4)
+PYLEVER
+then pass
+else fail "G5 lever: reinstall_generation = \"<n>\" missing from webhook_tls_install.triggers_replace"; fi
+
 # T3o: Zero shim refusals across the entire sandbox battery (TD-R1)
 cases=$((cases + 1))
 if [[ ! -s "$SBX/shim-refusals.log" ]]; then pass
 else fail "T3o: shim refusals recorded: $(cat "$SBX/shim-refusals.log")"; fi
 
 # Anti-vacuity floor + conservation identity (AP-023)
-FLOOR=54  # 35 + 19 Guard 5 rows (#13782 D12, PR 2a; measured)
+FLOOR=58  # 35 + 23 Guard 5 rows (#13782 D12, PR 2a; measured)
 if [[ "$cases" -lt "$FLOOR" ]]; then
   printf '[FATAL] webhook-tls.test.sh anti-vacuity floor: only %d cases ran (floor %d)\n' "$cases" "$FLOOR" >&2
   exit 1
