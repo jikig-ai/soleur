@@ -156,9 +156,9 @@ make_state "$FIX/serial8-nokey.json" 8 "$LIN1" 'del(.resources[0])'
 make_state "$FIX/no-instances.json" 7 "$LIN1" '.resources[0].instances = []'
 make_state "$FIX/null-pem.json" 7 "$LIN1" '.resources[0].instances[0].attributes.private_key_pem = null'
 make_state "$FIX/two-instances.json" 7 "$LIN1" '.resources[0].instances += .resources[0].instances'
+assert_fixture_dir "$FIX"
 head -c -40 "$FIX/base.json" >"$FIX/truncated.json"
 # A jq type error on this file names a prefix of the offending value (the canary): row 31.
-assert_fixture_dir "$FIX"
 jq --arg c "$CANARY_PEM" '.resources = $c' "$FIX/base.json" >"$FIX/resources-string.json"
 printf '{"private_key_pem": "%s", "lineage": "%s", "serial": 7,,\n' "$CANARY_PEM" "$LIN1" >"$FIX/not-json.txt"
 
