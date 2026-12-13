@@ -972,14 +972,22 @@ for _x in validate extract bucket-pre bucket-post tfvars allowlist publish; do
 done
 
 # validate
-for _c in "APPLY-CI-SSH-KEY-ROOT:0" "apply-ci-ssh-key-root:1" "APPLY-CI-SSH-KEY-ROOT :1" ":1" "APPLY-GIT-DATA-ROOT-KEY:1"; do
-  _in="${_c%:*}"; _want="${_c##*:}"
-  _out="$(cd "$WORK" && env CONFIRM_RAW="$_in" bash -e "$WORK/validate.sh" 2>&1)"; _rc=$?
+# <confirm>|<GITHUB_REF, or UNSET>|<want>. Only the exact confirm dispatched from main is accepted.
+for _c in "APPLY-CI-SSH-KEY-ROOT|refs/heads/main|0" "apply-ci-ssh-key-root|refs/heads/main|1" \
+          "APPLY-CI-SSH-KEY-ROOT |refs/heads/main|1" "|refs/heads/main|1" "APPLY-GIT-DATA-ROOT-KEY|refs/heads/main|1" \
+          "APPLY-CI-SSH-KEY-ROOT|refs/heads/feat-x|1" "APPLY-CI-SSH-KEY-ROOT|refs/heads/main-x|1" \
+          "APPLY-CI-SSH-KEY-ROOT|refs/tags/main|1" "APPLY-CI-SSH-KEY-ROOT|UNSET|1"; do
+  IFS='|' read -r _in _ref _want <<<"$_c"
+  if [[ "$_ref" == UNSET ]]; then
+    _out="$(cd "$WORK" && env -u GITHUB_REF CONFIRM_RAW="$_in" bash -e "$WORK/validate.sh" 2>&1)"; _rc=$?
+  else
+    _out="$(cd "$WORK" && env GITHUB_REF="$_ref" CONFIRM_RAW="$_in" bash -e "$WORK/validate.sh" 2>&1)"; _rc=$?
+  fi
   cases=$((cases + 1))
   if [[ ( "$_want" == 0 && "$_rc" -eq 0 ) || ( "$_want" == 1 && "$_rc" -ne 0 ) ]]; then
-    pass "WF.validate: confirm '${_in}' -> $([[ "$_want" == 0 ]] && echo accepted || echo refused)"
+    pass "WF.validate: confirm '${_in}' ref '${_ref}' -> $([[ "$_want" == 0 ]] && echo accepted || echo refused)"
   else
-    fail "WF.validate: confirm '${_in}' rc=$_rc (want $([[ "$_want" == 0 ]] && echo 0 || echo non-zero))" "$_out"
+    fail "WF.validate: confirm '${_in}' ref '${_ref}' rc=$_rc (want $([[ "$_want" == 0 ]] && echo 0 || echo non-zero))" "$_out"
   fi
 done
 
@@ -1555,7 +1563,7 @@ fi
 # ZERO SLACK (measured 2026-12-13): BASE 102 is the case count of a child run; MUTANTS 61 the parent-only cases (control,
 # P1, 28 code rows x (landing + expect_red), M10's expect_red, H1's two; H2's three are rolled back). Raised in the same
 # edit that adds a row.
-ASSERT_FLOOR_BASE=102
+ASSERT_FLOOR_BASE=106
 ASSERT_FLOOR_MUTANTS=61
 _floor=$((ASSERT_FLOOR_BASE + ASSERT_FLOOR_MUTANTS * (${CHILD:-0} != 1)))
 if [[ "$cases" -lt "$_floor" ]]; then

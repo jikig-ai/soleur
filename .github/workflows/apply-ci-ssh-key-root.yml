@@ -57,6 +57,12 @@ jobs:
             echo "::error::verdict=confirm_mismatch confirm must be exactly APPLY-CI-SSH-KEY-ROOT. Typo-guard only; the environment reviewer is the authorization."
             exit 1
           fi
+          # GITHUB_REF is the runner's default env (no env: key). A branch dispatch would run that branch's HCL,
+          # allowlist and gate against the privileged state, with only the environment reviewer in the way.
+          if [[ "${GITHUB_REF:-}" != "refs/heads/main" ]]; then
+            echo "::error::verdict=ref_not_main dispatch from refs/heads/main only (got '${GITHUB_REF:-unset}')."
+            exit 1
+          fi
           echo "dispatch validated (create-or-no-op apply)"
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
