@@ -27,7 +27,7 @@
 // No cross-check between the two: one diff could edit both, so it would prove nothing.
 //
 // Mutation matrix + harness rows driven during development are recorded in
-// knowledge-base/project/specs/feat-segment-b-icp-mvp-realignment/guard-1-mutations.md.
+// knowledge-base/project/specs/archive/20261213-123015-feat-segment-b-icp-mvp-realignment/guard-1-mutations.md.
 //
 // Build: mirrors seo-aeo-drift-guard.test.ts. SEO_AEO_SKIP_BUILD=1 reuses _site/ at the
 // repo root; SOLEUR_DOCS_SITE_DIR points the scan at an arbitrary directory (used by
@@ -58,7 +58,7 @@ const VISION_MARKER = "data-phase2-vision";
  * the CLO-gated legal-doc process (docs/legal/** cross-document gate), not a marketing
  * rewrite. They stay in scope for the price, JSON-LD and CSP rules; only the CaaS and
  * banned-claim rules skip them. Follow-up to realign their product description: see
- * knowledge-base/project/specs/feat-segment-b-icp-mvp-realignment/guard-1-mutations.md.
+ * knowledge-base/project/specs/archive/20261213-123015-feat-segment-b-icp-mvp-realignment/guard-1-mutations.md.
  */
 const LEGAL_PREFIX = "legal/";
 
