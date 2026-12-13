@@ -22,7 +22,7 @@ Soleur is **Your AI Engineering Department** — led by a persistent **AI CTO** 
 1. **Source 10–17 qualified external Segment B audits** (via angel/VC/incubator introductions, founder networks, and `soleur.ai`) to convert 3–5 true Segment B design partners.
 2. **Eliminate positioning contradiction** across `soleur.ai`, machine surfaces (`llms.txt`, JSON-LD, README), and outbound channels — removing the `$49/$149/$499` BYOK price anchor immediately and replacing CaaS-first messaging with the Segment B AI Engineering Department offer.
 
-**Content pause:** Automated CaaS/CLI blog generation and scheduled social publishing are **paused** (Wave 0 hold on `seo-refresh-queue.md`; scheduled legacy distribution posts parked) until the Wave 2b `soleur.ai` Segment B rewrite is live.
+**Content pause (ended 2026-12-13):** Wave 2b put the `soleur.ai` Segment B rewrite and Guard 1 live, so automated blog generation resumed with Segment B topics first. Legacy CaaS distribution posts stay parked; new content must pass Guard 1.
 
 ---
 
