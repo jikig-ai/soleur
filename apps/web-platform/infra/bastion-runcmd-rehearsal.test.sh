@@ -152,7 +152,7 @@ declare -A ROW_BOOTS=([B1]=1 [B2]=2 [M1]=1 [M2]=1 [F1]=1 [F1-M]=1 [FA]=1 [B1-C]=
 declare -A ROW_MODE=([B1]=settled [B2]=reboot [M1]=settled [M2]=settled [F1]=settled [F1-M]=settled [FA]=settled [B1-C]=settled [HB404]=settled [HK]=settled [SL]=settled [SL-G]=settled [C1]=settled)
 declare -A ROW_IMG=([B1]=min [B2]=min [M1]=min [M2]=min [F1]=min [F1-M]=min [FA]=min [B1-C]=cloud [HB404]=min [HK]=min [SL]=min [SL-G]=min [C1]=min)
 # Assertions each row makes (its assert_* function); a row that makes a different number is a FAIL.
-declare -A ROW_CASES=([B1]=43 [B2]=23 [M1]=4 [M2]=5 [F1]=4 [F1-M]=5 [FA]=2 [B1-C]=18 [HB404]=5 [HK]=4 [SL]=5 [SL-G]=4 [C1]=7)
+declare -A ROW_CASES=([B1]=46 [B2]=23 [M1]=4 [M2]=5 [F1]=4 [F1-M]=5 [FA]=2 [B1-C]=19 [HB404]=5 [HK]=4 [SL]=5 [SL-G]=4 [C1]=7)
 STATIC_CASES=117
 
 # IMAGE_ASSUMED — the declared contract with the Hetzner image (ADR-327 amendment) AND the minimal
@@ -962,6 +962,15 @@ c() { # <probe> <ssh args...>
   r=$?
   printf '%s rc=%s tgt=%s out=[%s] err=[%s]\n' "$n" "$r" "$(wc -l < "$D/tgt.log")" "$(tr -cd '[:print:]' < "$D/$n.out" | head -c 80)" "$(tr '\n' ' ' < "$D/$n.err" | tr -cd '[:print:]' | head -c 200)"
 }
+ckex() { # <probe> <extra ssh args...> (#13771: DEBUG1 KEX negotiation probe, zero -W target connections)
+  n=$1; shift
+  timeout 20 ip netns exec js ssh -F /dev/null -i "$K" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+    -o UserKnownHostsFile="$D/kh" -o HostKeyAlgorithms=ssh-ed25519 -o ConnectTimeout=5 -o LogLevel=DEBUG1 "$@" "soleur-jump@$B" true < /dev/null > "$D/$n.out" 2> "$D/$n.err"
+  r=$?
+  k=$(awk '{ sub(/\r$/, "") } /^debug1: kex: algorithm: /{ k = $NF } END { print k }' "$D/$n.err")
+  a=$(awk '{ sub(/\r$/, "") } /^Authenticated to .* using "publickey"\.$/ { c++ } END { print c + 0 }' "$D/$n.err")
+  printf '%s rc=%s tgt=%s kex=%s auth=%s\n' "$n" "$r" "$(wc -l < "$D/tgt.log")" "${k:-none}" "$a"
+}
 c fwd -W "$T:22" "soleur-jump@$B"
 c denied -W "$N:22" "soleur-jump@$B"
 c port -W "$T:2222" "soleur-jump@$B"
@@ -971,6 +980,8 @@ c remote -N -o ExitOnForwardFailure=yes -R "$B:2299:$T:22" "soleur-jump@$B"
 c tun -N -o ExitOnForwardFailure=yes -w 0:0 "soleur-jump@$B"
 c unix -W /run/brh-jf.sock "soleur-jump@$B"
 c user -W "$T:22" "ubuntu@$B"
+ckex kexpq
+ckex kexclassic -o KexAlgorithms=curve25519-sha256
 printf 'listen2299 [%s]\n' "$(ss -Htln 'sport = :2299' | tr '\n' ' ')"
 printf 'tgtlog [%s]\n' "$(tr '\n' ',' < "$D/tgt.log")"
 SH
@@ -2334,7 +2345,7 @@ ssh_down_masked() { # the fatal's aftermath: marker gone, ssh.service masked and
   # inactive or failed: a gate refusal leaves the unit failed when on_err masks it (CI, 2026-12-05); either is not active.
   grep -qxE 'service masked (inactive|failed)' "$RD/f/ssh.out" && ! grep -q ':22 ' "$RD/f/listen.out" && rc_is marker.rc 1
 }
-healthy_rk() { # the B1 check set, shared with B1-C (18 assertions)
+healthy_rk() { # the B1 check set, shared with B1-C (19 assertions)
   local out
   selftest_rk
   out="$(pred status_ok "$RD/f/status.json")"; rk "status done, errors []" $? "$out"
@@ -2357,6 +2368,8 @@ healthy_rk() { # the B1 check set, shared with B1-C (18 assertions)
   rk "the gate ran as ssh.service's ExecStartPre this boot and exited 0" "$(gate_ok "$RD/f/gatepre.out"; echo $?)" "$(head -c 400 "$RD/f/gatepre.out" 2>/dev/null)"
   rk "sshd -T: permitrootlogin no and exactly one hostkey" \
     "$(grep -qx 'permitrootlogin no' "$RD/f/sshdT.out" && [ "$(grep -c '^hostkey ' "$RD/f/sshdT.out")" = 1 ]; echo $?)" "$(grep -E '^(permitrootlogin|hostkey) ' "$RD/f/sshdT.out" 2>/dev/null | tr '\n' ' ')"
+  rk "sshd -T: hybrid-PQ-first KexAlgorithms with EC fallback (#13771)" \
+    "$(grep -qxF 'kexalgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521' "$RD/f/sshdT.out"; echo $?)" "$(grep '^kexalgorithms ' "$RD/f/sshdT.out" 2>/dev/null)"
   rk "sshd -T -C user=soleur-jump: local forwarding to the rendered set only, no tty, nologin forced, its own key file; agent, streamlocal, X11, tunnel and gateway ports off" \
     "$(sshd_jump_ok "$RD/f/sshdJ.out"; echo $?)" "$(grep -E '^(allowtcpforwarding|permitopen|permittty|forcecommand|authorizedkeysfile|allowagentforwarding|allowstreamlocalforwarding|x11forwarding|permittunnel|gatewayports) ' "$RD/f/sshdJ.out" 2>/dev/null | tr '\n' ' ')"
   rk "sshd -T -C user=root: allowtcpforwarding no" "$(grep -qx 'allowtcpforwarding no' "$RD/f/sshdR.out"; echo $?)" "$(grep '^allowtcpforwarding' "$RD/f/sshdR.out" 2>/dev/null)"
@@ -2410,6 +2423,10 @@ assert_B1() {
   rk "JF refused: -W to a unix-socket path (a listening one)" "$(grep -q 'tgt=1 out=\[\]' < <(jf unix) && [ "$(jfrc unix)" -ne 0 ]; echo $?)" "$(jfd unix)"
   rk "JF refused: the jump key offered for user ubuntu (AllowUsers)" "$(grep -q 'tgt=1 out=\[\]' < <(jf user) && [ "$(jfrc user)" -eq 255 ]; echo $?)" "$(jfd user)"
   rk "JF: the targets saw exactly one connection, on $JF_TARGET:22" "$(grep -qx "tgtlog \[$JF_TARGET:22,\]" "$RD/f/jf.out"; echo $?)" "$(grep tgtlog "$RD/f/jf.out" 2>/dev/null) rc=$(rf jf.rc)"
+  rk "JF KEX: default client negotiates hybrid PQ (sntrup761x25519-sha512) and authenticates with publickey (#13771)" \
+    "$(grep -qE ' kex=sntrup761x25519-sha512(@openssh\.com)? auth=[1-9]' < <(jf kexpq) && grep -q ' tgt=1 ' < <(jf kexpq); echo $?)" "$(jfd kexpq)"
+  rk "JF KEX: classical-only client (-o KexAlgorithms=curve25519-sha256) negotiates curve25519-sha256 and authenticates with publickey (#13771)" \
+    "$(grep -qE ' kex=curve25519-sha256 auth=[1-9]' < <(jf kexclassic) && grep -q ' tgt=1 ' < <(jf kexclassic); echo $?)" "$(jfd kexclassic)"
   local want_sums; want_sums="$(for f in "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" "$BJL_SH" "$PROOF_SH"; do printf '%s  %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "${f##*/}"; done | sort)"
   rk "the installed /usr/local/sbin/bastion-*.sh are exactly the five repo scripts, sha256-identical (no missing or extra script)" \
     "$(rc_is scripts.rc 0 && [ "$(rf scripts.out)" = "$want_sums" ]; echo $?)" "guest=[$(rf scripts.out)] repo=[$want_sums]"
@@ -2622,10 +2639,10 @@ fi
 if [ -n "$PARTIAL" ]; then
   BRH_PARTIAL_MIN=$STATIC_CASES; for r in "${SELECTED[@]}"; do BRH_PARTIAL_MIN=$((BRH_PARTIAL_MIN + ROW_CASES[$r])); done
 fi
-# 117 static assertions + 129 row assertions (B1 43, B2 23, M1 4, M2 5, F1 4, F1-M 5, FA 2, B1-C 18, HB404 5, HK 4,
-# SL 5, SL-G 4, C1 7; #12867 C-a added C1's render row and its 7 row assertions, CTO Q2; #12867 PR B added 9 static and 53 row assertions (RB-G recovery in its review round); the static literal was one under its count before); a subset run (PARTIAL only) floors at
+# 117 static assertions + 133 row assertions (B1 46, B2 23, M1 4, M2 5, F1 4, F1-M 5, FA 2, B1-C 19, HB404 5, HK 4,
+# SL 5, SL-G 4, C1 7; #12867 C-a added C1's render row and its 7 row assertions, CTO Q2; #12867 PR B added 9 static and 53 row assertions (RB-G recovery in its review round); #13771 added 4 row assertions (B1 +3, B1-C +1)); a subset run (PARTIAL only) floors at
 # BRH_PARTIAL_MIN, folded into the condition so the literal stays adjacent.
-MIN_CASES=246
+MIN_CASES=250
 if [ $(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} )) -lt "${BRH_PARTIAL_MIN:-$MIN_CASES}" ]; then
   VERDICT_REASON="floor: too few assertions ran"
   printf 'bastion-runcmd-rehearsal: FAIL (only %d assertions ran or were skipped; floor %d)\n' "$(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} ))" "${BRH_PARTIAL_MIN:-$MIN_CASES}" >&2; exit 1

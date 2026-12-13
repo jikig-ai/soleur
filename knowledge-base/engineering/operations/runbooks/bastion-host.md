@@ -348,7 +348,7 @@ passed at `ssh_hostkey`, then unmasks and starts sshd. Every start and reload of
 the loopback, established, DHCP and connector rows, nothing else), and the proof. The drop-in pins the started daemon to
 `/usr/sbin/sshd -D` (no `SSHD_OPTS`), so the daemon proved is the daemon served. A refusal writes one word to
 `/run/soleur/ssh-gate.verdict`: `not_armed`, `chain_absent`, `gate_env_invalid`, `chain_not_closed`, or a proof word
-(`hostkey_count`, `hostkey_mismatch`, `sshd_t_failed`, `ssh_keygen_absent`). A refused start retries every 10 s with no
+(`hostkey_count`, `hostkey_mismatch`, `kex_not_pq`, `sshd_t_failed`, `ssh_keygen_absent`). A refused start retries every 10 s with no
 start limit, so a refusal that clears (an nftables restart in progress) recovers by itself. `ssh.service`
 `Requires=nftables.service`, so it stops when the ruleset cannot load. The only login is `soleur-jump`
 (key-only, from the connector holder's private address, port forwarding to tcp/22 on the web hosts and git-data, no shell).
@@ -356,8 +356,8 @@ start limit, so a refusal that clears (an nftables restart in progress) recovers
 **Not-ready first boot.** Two stages are new; both end in the "Not-ready birth" handling above (power-off, issue,
 recovery line):
 
-- `fresh_boot_not_ready_ssh_hostkey`: the host does not serve exactly the Terraform-minted key. `detail` is the proof's
-  word (`hostkey_mismatch`, `hostkey_count`, `sshd_t_failed`, `ssh_keygen_absent`). The template or the key input is wrong; fix it in a PR, then the replace.
+- `fresh_boot_not_ready_ssh_hostkey`: the host does not serve exactly the Terraform-minted key or lacks hybrid-PQ-first `KexAlgorithms`. `detail` is the proof's
+  word (`hostkey_mismatch`, `hostkey_count`, `kex_not_pq`, `sshd_t_failed`, `ssh_keygen_absent`). The template or the key input is wrong; fix it in a PR, then the replace.
 - `fresh_boot_not_ready_ssh_listen`: sshd did not come up listening behind the gate. `detail` is
   `result=<unit Result> verdict=<gate word, invalid, or empty>`. A verdict names the gate's refusal (for example
   `chain_not_closed`: the loaded input chain is not the rendered closed chain); an empty verdict means sshd itself,
@@ -386,7 +386,7 @@ reason carries its variable part in the token itself (`ssh_gate_<word>`, `ssh_do
   readable from the page. Read 3 cannot help on a later boot (no event), so the only reading is the monitor's state;
   treat it as `ssh_down_unknown` below.
 
-Before a replace for `ssh_gate_sshd_t_failed`, `ssh_gate_hostkey_count` or `ssh_gate_hostkey_mismatch` on a later boot,
+Before a replace for `ssh_gate_sshd_t_failed`, `ssh_gate_hostkey_count`, `ssh_gate_hostkey_mismatch` or `ssh_gate_kex_not_pq` on a later boot,
 read the rehearsal's RB and HK rows on `main` (`bastion-runcmd-rehearsal.test.sh` in the latest `infra-validation` run):
 these words can follow an openssh upgrade, and a red row there means the new host would fail the same way at
 `ssh_hostkey`; land a template PR first. `ssh_gate_chain_not_closed` after an unattended apt run can be an nftables
@@ -428,7 +428,7 @@ typed go.
   and every live `ssh.` rule is exactly that host's `ssh://<ip>:22`. It reads `CF_API_TOKEN` from Doppler
   `prd_terraform` and the tunnel ids from `terraform output` of an initialised `apps/web-platform/infra`. A failed read
   is `live-unreadable`, never `clear`.
-- In a run: every bridge caller logs `jump_up attempt=<n> reason=<ok|hostkey_mismatch|kex_closed|unreachable> holder=<h>`.
+- In a run: every bridge caller logs `jump_up attempt=<n> reason=<ok|hostkey_mismatch|kex_closed|unreachable> holder=<h> kex=<alg|unknown>`.
   Done is `reason=ok holder=web-1`. `jump_hostkey_mismatch` means `ssh.` lands on a host other than the holder: stop,
   do not re-dispatch, and read `jump_holder_verdict`.
 
@@ -444,6 +444,10 @@ pin with any other key line.
 1. **Capture.** From a session that can read `prd_terraform`, after `terraform init` of `apps/web-platform/infra`, the
    agent runs `bash scripts/capture-bastion-host-key.sh --expect-fingerprint <published fingerprint>`. For the key in
    state today the published value is `SHA256:13Vgres8zzS7Zo0Kcz+m+ZUUlFBjFKAZWYDsGrpbwhU` (#12867 comment 7485856633).
+   On a live or replaced bastion, the published fingerprint is written by the `Record the bastion pin (server id, host
+   key fingerprint, private IP)` step of `bastion-host-create.yml` / `bastion-host-replace.yml` (both in the run summary
+   and as `::notice title=bastion-pin::server <id>, fingerprint <fp>, private IP <ip>`) and recorded on the tracking
+   issue.
    The script refuses under CI. It prints three fingerprints (`ssh-keygen -lf` of the key it read, `terraform output
    bastion_ssh_host_key_fingerprint`, and the expected value) and writes the pin only when all three are equal.
    Both the init and the script need the state backend's AWS pair in the environment: the script's `doppler-read.sh tf`
@@ -454,10 +458,33 @@ pin with any other key line.
 2. **Pin PR.** `bash apps/web-platform/infra/bastion-ssh-host-key.test.sh` must pass. Commit the pin in a PR and merge it.
 3. **Re-dispatch the birth (a fresh birth only).** A birth mints a new key, unknown at plan time, so the precondition
    defers to the apply. It fails there, after the key is created and before the server is: the run is red and no
-   server exists. Publish the new key's fingerprint on the tracking issue, capture it (step 1), merge the pin (step 2),
-   then rehearse the birth again (`plan_only=true`; the commit moved, so copy the new `@<sha>`) and run the real birth
-   ("Birth" above). On the re-run the key plans as a no-op, which the birth gate admits (`key_touched` counts only
-   update, delete and forget).
+   server exists. Because the precondition stops before `Record the bastion pin` runs, CI has not published the new
+   fingerprint yet. After `terraform -chdir=apps/web-platform/infra init -input=false -lockfile=readonly` under the
+   `AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY` Doppler wrapper above, read the minted key's fingerprint from Terraform
+   state (never `terraform state pull` or `terraform state show`, which dump cleartext state JSON including private
+   keys — R3) and post it on the birth tracking issue:
+
+   ```bash
+   # Primary: read the root output (required by step 1's three-way check).
+   doppler run -p soleur -c prd_terraform --only-secrets AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- \
+     bash scripts/lib/doppler-read.sh tf output -raw bastion_ssh_host_key_fingerprint
+   # R3 read-only fallback if the failed apply stopped before writing root outputs
+   # (reads only the public key half via terraform console and prints bare SHA256:<43-chars>):
+   doppler run -p soleur -c prd_terraform --only-secrets AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- \
+     bash scripts/lib/doppler-read.sh tf console \
+     <<<'trimspace(tls_private_key.bastion_host_ssh.public_key_openssh)' \
+     | tr -d '"' | ssh-keygen -lf - | awk '{ print $2 }'
+   ```
+
+   `scripts/capture-bastion-host-key.sh` (step 1) unconditionally requires `terraform output -raw bastion_ssh_host_key_fingerprint`
+   to be non-empty and equal to both `ssh-keygen -lf` and `--expect-fingerprint`. When the root output is already in
+   state, run step 1 with that fingerprint (note plainly on the issue that on a fresh birth this checks state
+   self-consistency rather than an independent CI-published value). If the failed apply stopped before writing root
+   outputs, step 1 refuses (`the fingerprints differ; nothing written`) until root outputs are populated in state
+   (for example via a `-refresh-only` state refresh on the owner's typed go); once populated, run step 1, merge the
+   pin (step 2), rehearse the birth again (`plan_only=true`; the commit moved, so copy the new `@<sha>`) and run the
+   real birth ("Birth" above). On the re-run the key plans as a no-op, which the birth gate admits (`key_touched`
+   counts only update, delete and forget).
 
 ### Replacing the bastion: R10 and DR-1
 
@@ -524,24 +551,28 @@ plan file is wrong, not the holder: re-plan, then gate, bind and apply that same
 ### The jump-dial probe
 
 `jump-dial-probe.yml` checks the holder's path end to end. It runs only on dispatch, only from `main`, and is
-read-only: `Host jump` first, then each target that is not the holder (with holder web-1: web-2 and git-data). It logs
-in to no target: it reads each target's banner through the jump and checks that the target answers with its pinned
+read-only: `Host jump` first, then each target that is not the holder (with holder web-1: web-2 and git-data). In its
+default `arm=holder` it logs in to no target: it reads each target's banner through the jump and checks that the target answers with its pinned
 host key, offering no identity. Each dispatch needs the owner's typed go naming the command. No bash-mode bridge caller
 (`git-data-cutover.yml`, `workspaces-luks-cutover.yml`, `workspaces-luks-verify.yml`) is dispatched after a change to
 the bridge or the holder until the probe prints `verdict=PASS`.
 
 ```bash
+SINCE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+HEAD_SHA="$(gh api repos/{owner}/{repo}/commits/main --jq .sha)"
 gh workflow run jump-dial-probe.yml --ref main
-gh run list --workflow jump-dial-probe.yml --event workflow_dispatch -L1 --json databaseId,url
+gh run list --workflow jump-dial-probe.yml --event workflow_dispatch --created ">=${SINCE}" --commit "$HEAD_SHA" -L1 --json databaseId,url
 gh run watch <id> --exit-status
-gh run view <id> --log | grep -m1 'SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict='
+gh run view <id> --log | grep 'SOLEUR_JUMP_DIAL v=1 '
 ```
 
 Done is `SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict=PASS targets=3 ok=3` (`targets` counts `jump` too). One line per
-host comes before it: `target=jump banner=n/a hostkey=ok`, then `target=<t> banner=ok hostkey=ok`.
+host comes before it: `target=jump banner=n/a hostkey=ok kex=<alg|unknown|skipped>`, then `target=<t> banner=ok hostkey=ok kex=<alg|unknown|skipped>`.
 
-- **No `SOLEUR_JUMP_DIAL` line at all.** The probe runs behind the bridge, and the bridge's own jump up-check failed
-  first. Read the bridge step's `::error::` line: `jump_hostkey_mismatch` (`ssh.` lands on a host other than the
+- **No `SOLEUR_JUMP_DIAL` line at all.** The probe runs behind the bridge, and the bridge's own setup or jump up-check failed
+  first. Read the bridge step's `::error::` line: `verdict=ssh_config_refused reason=kex_pq_unavailable` (the runner's
+  local `ssh -Q kex` offered no hybrid-PQ KEX algorithm; `write-ssh-config.sh` refused before writing a config — fix the
+  runner image or OpenSSH package, do not dispatch again until fixed), `jump_hostkey_mismatch` (`ssh.` lands on a host other than the
   holder: stop, breach triage per ADR-237), `jump_unreachable` or `jump_kex_closed` with `cause=cf_access_token_<v>`,
   and, for a dead token, `ci_ssh_access_denied` with its remedy (runbooks/ci-ssh-token-replace.md). With
   `cause=cf_access_token_live` (or `unverifiable`, `unavailable`) the token is not the fault: the jump itself did not
@@ -556,6 +587,47 @@ host comes before it: `target=jump banner=n/a hostkey=ok`, then `target=<t> bann
 after J-a's push-apply is green, before the next 04:41 UTC cron run (if J-a merges between 00:00 and 04:41 UTC, that is
 the same day's run). A red cron run before the probe has passed is read as a bridge fault first: run the probe, and on
 one `FAIL` revert J-a.
+
+### The via-web-2 rehearsal (#12867 J-b1)
+
+`jump-dial-probe.yml` with `-f arm=via-web-2` proves the hop J-b2 will make CI's jump while the committed holder is
+still web-1. It writes a second config (`write-ssh-config.sh` in its rehearsal mode) in which `jump` is the bastion,
+reached through web-1 (the tunnel landing) and then web-2 (the bastion's one admitted source), and logs in to the
+bastion as `soleur-jump`, so it is a real jump use that J-log records. It refuses, dialling nothing, unless
+`local.jump_holder` is web-1. J-b1's merge and the first dispatch are one owner typed go naming both commands.
+
+```bash
+SINCE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+HEAD_SHA="$(gh api repos/{owner}/{repo}/commits/main --jq .sha)"
+gh workflow run jump-dial-probe.yml --ref main -f arm=via-web-2
+gh run list --workflow jump-dial-probe.yml --event workflow_dispatch --created ">=${SINCE}" --commit "$HEAD_SHA" -L1 --json databaseId,url
+gh run watch <id> --exit-status
+gh run view <id> --log | grep -m1 'SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict='
+bash scripts/jump-flip-preflight.sh --record-arm <id>   # read-only: the JB_ARM_RUN line J-b2 appends to jump-flip-evidence.md
+```
+
+Done is `SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=PASS reason=ok hops=3 targets=3 ok=3`; `ok` counts the targets.
+One line per stage comes before it, in order: `stage=via-entry`, `stage=via-web-2`, `stage=jump`, then
+`stage=<target> banner=<b> hostkey=<h>` for web-1, web-2 and git-data. The run prints no `SOLEUR_JUMP_DIAL` line, so a
+rehearsal PASS is never UF-d's post-flip PASS. Then, at least one J-log `alive` interval after the run, read J-log
+(`scripts/bastion-jump-log-read.sh --since <started_at>`): expect `outcome=jump-use reason=none` with every event
+inside the run window. A J-log event outside every recorded window goes to `breach-access-log-investigation.md`.
+
+| `reason=` | Meaning | Next act |
+| --- | --- | --- |
+| `bastion_hostkey_mismatch` | the bastion's served key differs from the pin | stop; breach triage (`breach-access-log-investigation.md`); no retry |
+| `hop_hostkey_mismatch` | web-1 or web-2 served a key that is not its pin | stop; breach triage; no retry |
+| `bastion_refused` | the bastion refused the login or a forward (nft source, the key's `from=`, PermitOpen, the key) | owner diagnosis from J-log and the monitor; a fix is a replace, then a new dispatch |
+| `hop_failed` | the web-1 entry or the web-2 hop failed: not a bastion fault | fix the hop, dispatch again |
+| `target_hostkey_mismatch` | a target's key, read from the bastion, differs from its pin | per-target triage; breach triage if the pin did not change |
+| `target_unreachable` | the bastion could not reach a target, or it gave no banner | per-target triage, dispatch again |
+| `config_refused` | the rehearsal config is not the expected shape | fix the generator |
+| `holder_not_web_1` | the committed holder is not web-1 (J-b2 is live) or unreadable | none: the arm is inert by design |
+
+J-b1 stays merged on a `FAIL`: the arm is dispatch-only and nothing else emits its config. At most three dispatches
+after a FAIL, each its own typed go. Once J-b2 has merged and the holder is the bastion, a CI SSH failure is recovered
+by merging J-c on the owner's typed go (`gh pr merge <J-c PR> --squash`), then one push-apply; the J-b plan's
+"The stop and reverse rule" lists when.
 
 ### Reverting J-a
 
@@ -578,11 +650,19 @@ triage (ADR-237). A revert would dial the same host again.
    -L 500 --json number,autoMergeRequest --jq '.[] | select(.autoMergeRequest != null) | .number'`), and for each,
    `gh pr view <n> --json files --jq '.files[].path'` against the `paths` lists in `apply-web-platform-infra.yml` and
    `apply-deploy-pipeline-fix.yml`; then `gh pr merge <n> --disable-auto` each match. Re-arm them after the green watch.
-2. Open the revert PR from the squash commit: `git revert --no-edit <J-a squash sha>` on a new branch, push, and open the PR with `Ref #12867`.
+2. Open the revert PR from the merged J-a squash commit (`#13684`, `5071817a3464a23c320ff9c2fb589772dba082e4`):
+
+   ```bash
+   git checkout -b revert-ja-13684 origin/main
+   git revert --no-edit 5071817a3464a23c320ff9c2fb589772dba082e4
+   git push -u origin revert-ja-13684
+   gh pr create --title "revert(infra): revert J-a jump-holder (#13684)" --body "Ref #12867"
+   ```
+
 3. The revert PR's own push-apply runs the old bridge. Watch it: `gh run watch <id> --exit-status`. Its SSH stage must be green.
 4. The pin file `bastion-ssh-host-key.pub` goes with the revert. Re-land it with J-a's re-try, not on its own.
 
-The rehearsal (2026-12-08, branch `feat-one-shot-12867-jump-a`, 15 commits): `git revert --no-commit <merge-base>..HEAD` in a scratch worktree applied with no conflict, and the result was byte-identical to the merge base (`git diff --name-only <merge-base>` empty). The reverted tree is therefore main's own tree, which main's CI already covers. A revert after other PRs have touched the same files (J-log #13671 overlaps on `bastion.tf`, `model.c4`, the ledger, ADR-327 and `terraform-target-parity.test.ts`) can conflict: resolve toward main's newer text, keeping only J-a's lines out.
+The rehearsal (2026-12-08, branch `feat-one-shot-12867-jump-a`, 15 commits): `git revert --no-commit <merge-base>..HEAD` in a scratch worktree applied with no conflict, and the result was byte-identical to the merge base (`git diff --name-only <merge-base>` empty). The reverted tree is therefore main's own tree, which main's CI already covers. A revert after other PRs have touched the same files — J-log `#13671` (on `bastion.tf`, `model.c4`, the ledger, ADR-327 and `terraform-target-parity.test.ts`), plus dependent post-`#13684` merges (`#13894` C-a, `#13965` PQ KEX, `#13763` J-b1, and `#13764`, which share `write-ssh-config.sh`, `teardown.sh`, `jump-dial-probe.sh`, and their workflows/tests) — will conflict across those shared files; once those PRs have landed on `main`, executing a revert requires reconciling or reverting those dependent changes rather than a mechanical single-commit revert.
 
 ## The tunnel connector (#12867 connector PR)
 

@@ -2835,7 +2835,7 @@ _tenv="$(awk -F'\t' '$2 == "wipe_teardown" { print $3 }' "$T/sim/gold-wipe/world
 _tkept=""; for _f in ci-key jump-ssh-config gd-root-key git-data.pin; do [ -e "$T/sim/kill-detach/rt/$_f" ] || _tkept+=" $_f"; done
 if simok gold-wipe && [ -z "$_tleft" ] && [ -z "$_tkept" ] && [ "$(R gold-wipe '[.steps[]|select(.key=="wipe_teardown")|.outcome]|join("")')" = success ] \
    && [ "$(grep -c . <<<"$_tenv")" = 2 ] \
-   && grep -qxE "ENVARGV -i PATH=[^ ]+ HOME=[^ ]+ BRIDGE_NAT_RULES= JUMP_FORWARD_PID= CLOUDFLARED_PID= CI_SSH_KEYFILE=${_trt}/ci-key BRIDGE_SSH_CONFIG=${_trt}/jump-ssh-config bash \\.github/actions/cf-tunnel-ssh-bridge/teardown\\.sh" <<<"$_tenv" \
+   && grep -qxE "ENVARGV -i PATH=[^ ]+ HOME=[^ ]+ BRIDGE_NAT_RULES= JUMP_FORWARD_PID= CLOUDFLARED_PID= CI_SSH_KEYFILE=${_trt}/ci-key BRIDGE_SSH_CONFIG=${_trt}/jump-ssh-config BRIDGE_SCRUB_FILES= bash \\.github/actions/cf-tunnel-ssh-bridge/teardown\\.sh" <<<"$_tenv" \
    && grep -qE "^ENVARGV -i PATH=[^ ]+ HOME=[^ ]+ RUNNER_TEMP=${_trt} bash -c " <<<"$_tenv"; then
   pass "W13-teardown-exec: the golden run's teardown (green) runs exactly two env -i commands, the bridge's REAL teardown.sh with the recorded keyfile and config and then the scratch shred, and leaves no CI key, generated config or known_hosts, root key, pin, wipe record or boot/W10 read behind (a run killed before the teardown still holds them)"
 else fail "W13-teardown-exec: the executed teardown left key material or scratch, or ran other than the two env -i commands" "left=[$_tleft] killed-run-missing=[$_tkept] env=[$(tr '\n' '|' <<<"$_tenv" | cut -c1-300)]"; fi
@@ -3186,8 +3186,12 @@ if ! python3 -I - "$BRIDGE" "$T/dump/gen-body.sh" <<'PYEOF'
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 st = [s for s in (d.get("runs") or {}).get("steps") or [] if s.get("name") == "Generate the jump ssh_config"]
-if len(st) != 1 or st[0].get("env") != {"HOLDER": "${{ steps.resolve.outputs.holder }}", "GIT_DATA_KEY_INPUT": "${{ inputs.git-data-key }}",
-                                         "GIT_DATA_PIN_INPUT": "${{ inputs.git-data-pin }}", "ACTION_PATH": "${{ github.action_path }}"}:
+if len(st) != 1 or st[0].get("env") != {"HOLDER": "${{ steps.resolve.outputs.holder }}",
+                                         "SERVER_IP_INPUT": "${{ inputs.server-ip }}",
+                                         "ALLOWED_HOSTS_INPUT": "${{ inputs.allowed-hosts }}",
+                                         "GIT_DATA_KEY_INPUT": "${{ inputs.git-data-key }}",
+                                         "GIT_DATA_PIN_INPUT": "${{ inputs.git-data-pin }}",
+                                         "ACTION_PATH": "${{ github.action_path }}"}:
     sys.exit(1)
 open(sys.argv[2], "w").write(st[0]["run"])
 PYEOF
@@ -3240,6 +3244,7 @@ scw_sandbox() { # <name> <generator>: a GITHUB_WORKSPACE-shaped sandbox (the act
 scw_gen() { # <name> <pin path>: run the bridge's REAL generate body as the bridge runs it (bash mode, holder web-1, the wipe job's inputs)
   local sr="$T/exec/scw-$1"
   env -i PATH=/usr/bin:/bin HOME="$sr" RUNNER_TEMP="$sr/rt" GITHUB_ENV="$sr/gh_env" GITHUB_WORKSPACE="$sr/ws" CI_SSH_KEYFILE="$sr/ci-key" HOLDER=web-1 \
+    SERVER_IP_INPUT="$W1_IP" ALLOWED_HOSTS_INPUT=web-1,git-data \
     GIT_DATA_KEY_INPUT="$sr/rt/gd-root-key" GIT_DATA_PIN_INPUT="$2" ACTION_PATH="$sr/ws/.github/actions/cf-tunnel-ssh-bridge" \
     bash --noprofile --norc -eo pipefail "$T/dump/gen-body.sh" > "$sr/stdout" 2>&1
 }

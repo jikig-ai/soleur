@@ -202,10 +202,10 @@ else
   fail "falsy-middle ternary found (always evaluates to the right operand): $falsy_hits"
 fi
 e2e_section="$(awk '/^  e2e:/{f=1} f && !/^  e2e:/ && /^  [a-zA-Z0-9_-]+:/{exit} f{print}' "$CI_YML")"
-if grep -qF "fetch-depth: \${{ github.event_name == 'pull_request' && '0' || '1' }}" <<<"$e2e_section"; then
-  pass "e2e checkout depth ternary yields the truthy string '0' on pull_request"
+if grep -qF "fetch-depth: \${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && '0' || '1' }}" <<<"$e2e_section"; then
+  pass "e2e checkout depth ternary yields the truthy string '0' on pull_request and merge_group"
 else
-  fail "e2e fetch-depth ternary is not the quoted-'0' form"
+  fail "e2e fetch-depth ternary is not the quoted-'0' pull_request||merge_group form"
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────

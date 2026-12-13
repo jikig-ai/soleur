@@ -214,6 +214,8 @@ const RESEND_SEND_ALLOWLIST = new Set([
   "notifications.ts",
   "cron-email-ingress-probe.ts",
   "outbound.ts",
+  // Fixed-text internal ops notice (zero applicant PII, @soleur.ai FROM; ADR-345).
+  "ops-notice.ts",
 ]);
 
 describe("outbound sentinel — cold-send FROM + Resend caller boundary", () => {

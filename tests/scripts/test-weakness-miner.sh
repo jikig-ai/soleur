@@ -572,8 +572,10 @@ else:
         if not re.search(PRE + r"gh_app\s+pr\s+%s\b" % verb, codebody, re.M):
             v("C10", "gh pr %s must go through gh_app, at command position" % verb)
     for mm in re.finditer(r"\bgh_app\s+(\S+\s+\S+)", body):
-        if mm.group(1) not in ("pr create", "pr edit", "pr merge"):
-            v("C10", "gh_app may only run pr create, pr edit and pr merge (got %s)" % mm.group(1))
+        # The compare call is the round-5 confused-deputy containment verification:
+        # read-only, exact endpoint, the only non-pr verb gh_app may run (#12885).
+        if mm.group(1) not in ("pr create", "pr edit", "pr merge", 'api "repos/${REPO}/compare/main...${HEAD_SHA_BEFORE}"'):
+            v("C10", "gh_app may only run pr create, pr edit, pr merge and the exact base-containment compare call (got %s)" % mm.group(1))
     for mm in re.finditer(r"\bgh_gate\s+(\S+)\s+(\S+)", body):
         if (mm.group(1), mm.group(2)) != ("api", '"repos/${REPO}/check-runs"'):
             v("C11", "gh_gate may only POST repos/${REPO}/check-runs (got %s %s)" % (mm.group(1), mm.group(2)))
@@ -585,8 +587,8 @@ else:
         if re.search(PRE + r"git\s+(?:-[A-Za-z]\s+\S+\s+|--\S+\s+)*push\b", l):
             v("C12", "a bare git push uses the checkout credential, not the App token: %s" % l.strip())
     if not re.search(r'^\s*git_remote\(\) \{\s*\n\s*GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http\.https://github\.com/\.extraheader \\\n'
-                     r'\s*GIT_CONFIG_VALUE_0="\$_hdr" git "\$@"\s*\n\s*\}\s*$', nocomment, re.M):
-        v("C12", "git_remote must be exactly the per-command GIT_CONFIG_COUNT/KEY_0/VALUE_0 header wrapper around git")
+                     r'\s*GIT_CONFIG_VALUE_0="\$_hdr" git -c core\.hooksPath=/dev/null "\$@"\s*\n\s*\}\s*$', nocomment, re.M):
+        v("C12", "git_remote must be exactly the per-command GIT_CONFIG_COUNT/KEY_0/VALUE_0 header wrapper around git with the hooks-disable flag (round-5: pre-push hooks otherwise inherit the token environment)")
     for mm in re.finditer(r"\bgit_remote\s+([a-z-]+)", body):
         if mm.group(1) not in ("push", "ls-remote"):
             v("C12", "git_remote may only run push and ls-remote (got %s)" % mm.group(1))
@@ -608,8 +610,8 @@ else:
         bn = re.search(r"^BOT_NAME='([^']+)'", ctext, re.M)
         be = re.search(r"^BOT_EMAIL='([^']+)'", ctext, re.M)
         bot_name, bot_email = (bn.group(1) if bn else ""), (be.group(1) if be else "")
-    un = re.findall(r'^\s*git config user\.name "([^"]+)"\s*$', nocomment, re.M)
-    ue = re.findall(r'^\s*git config user\.email "([^"]+)"\s*$', nocomment, re.M)
+    un = re.findall(r'^\s*git -c core\.hooksPath=/dev/null config user\.name "([^"]+)"\s*$', nocomment, re.M)
+    ue = re.findall(r'^\s*git -c core\.hooksPath=/dev/null config user\.email "([^"]+)"\s*$', nocomment, re.M)
     if not bot_name or un != [bot_name] or ue != [bot_email]:
         v("C19", "the commit identity must be exactly the pin-bump script's BOT_NAME/BOT_EMAIL (the PR author, pusher and committer are one App identity)")
     canon = ""
@@ -1045,7 +1047,7 @@ GATE_DEF = '        gh_gate() { GH_TOKEN="$_gate" gh "$@"; }\n'
 @row_fn("49-commit-identity-reverted")
 def _():
     global comp
-    comp = sub(comp, 'git config user.name "soleur-infra[bot]"', 'git config user.name "github-actions[bot]"')
+    comp = sub(comp, 'git -c core.hooksPath=/dev/null config user.name "soleur-infra[bot]"', 'git -c core.hooksPath=/dev/null config user.name "github-actions[bot]"')
 
 
 @row_fn("50-second-pr-assignment")
@@ -1172,7 +1174,7 @@ PYMUTATE
 # defaults, and of the weakness-miner.yml::open-pr job. The regex rules in the guard are diagnostics;
 # these two pins are what makes a differently-spelled bypass red. A deliberate edit to either file
 # re-pins here in the same PR (the C21 / C22 message prints the new digest).
-WM_COMPOSITE_PIN="8d799113966dc7fa9fca4c74fe0ce1cdecad6cbe32ee8ff9fbb66bfc84fb3758"
+WM_COMPOSITE_PIN="9d2d91801e741ecc365c8c4e462826fb0bb21290ae5aab67a1e889ca5a9cd71f"
 WM_OPENPR_JOB_PIN="2fc9dc34346729c028a71527a8035b7f55a03bdb864901fa0d02a853ad5f19c7"
 _wm_guard() { # $1 = workflows dir, $2 = composite path; prints the guard's lines
   WM_GUARD_WORKFLOWS="$1" WM_GUARD_COMPOSITE="$2" \

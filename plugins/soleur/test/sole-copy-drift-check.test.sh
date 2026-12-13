@@ -1825,10 +1825,13 @@ cat > "$TMP/dl/bin/curl" <<'STUB' || fatal "write dl curl stub"
 #!/usr/bin/env bash
 # The install step's curl: bounded, retried, silent-on-success; anything else is refused.
 log="${CASE_DIR:?}/dl.argv"; printf '%s\n' "$*" >> "$log"
-out=""; url=""; retry=0; ct=0; mt=0; args=("$@"); i=0
+out=""; url=""; retry=0; ct=0; mt=0; q=0; pr=0; prr=0; args=("$@"); i=0
 while (( i < ${#args[@]} )); do
   a="${args[$i]}"
   case "$a" in
+    -q) (( i == 0 )) && q=$((q + 1)) || { echo "dl curl stub: -q must be first arg (index $i)" >&2; exit 64; } ;;
+    --proto) i=$((i + 1)); [[ "${args[$i]:-}" == "=https" ]] && pr=$((pr + 1)) || { echo "dl curl stub: bad --proto ${args[$i]:-}" >&2; exit 64; } ;;
+    --proto-redir) i=$((i + 1)); [[ "${args[$i]:-}" == "=https" ]] && prr=$((prr + 1)) || { echo "dl curl stub: bad --proto-redir ${args[$i]:-}" >&2; exit 64; } ;;
     -fsSL) ;;
     --retry) i=$((i + 1)); [[ "${args[$i]:-}" == 3 ]] && retry=1 ;;
     --connect-timeout) i=$((i + 1)); [[ "${args[$i]:-}" == 20 ]] && ct=1 ;;
@@ -1839,7 +1842,7 @@ while (( i < ${#args[@]} )); do
   esac
   i=$((i + 1))
 done
-[[ "$retry$ct$mt" == 111 ]] || { echo "dl curl stub: unbounded or unretried" >&2; exit 64; }
+[[ "$q$pr$prr$retry$ct$mt" == 111111 ]] || { echo "dl curl stub: unbounded, unretried, or missing -q/--proto" >&2; exit 64; }
 [[ "$url" == "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION:?}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz" && -n "$out" ]] || { echo "dl curl stub: refused url" >&2; exit 64; }
 cp "${DL_FIXTURE:?}" "$out"
 STUB

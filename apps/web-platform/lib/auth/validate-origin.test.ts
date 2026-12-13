@@ -97,6 +97,34 @@ describe("validateOrigin", () => {
     expect(result.valid).toBe(false);
     expect(result.origin).toBe("https://evil.com");
   });
+
+  it("rejects https://soleur.ai when extraOrigins is omitted in production and development", () => {
+    env.NODE_ENV = "production";
+    expect(validateOrigin(makeRequest({ origin: "https://soleur.ai" })).valid).toBe(false);
+
+    env.NODE_ENV = "development";
+    expect(validateOrigin(makeRequest({ origin: "https://soleur.ai" })).valid).toBe(false);
+  });
+
+  it("accepts extraOrigins in production while still rejecting unlisted origins and never mutating PRODUCTION_ORIGINS", () => {
+    env.NODE_ENV = "production";
+    const extra = new Set(["HTTPS://SOLEUR.AI"]);
+    expect(validateOrigin(makeRequest({ origin: "https://soleur.ai" }), extra).valid).toBe(true);
+    expect(validateOrigin(makeRequest({ origin: "https://app.soleur.ai" }), extra).valid).toBe(true);
+    expect(validateOrigin(makeRequest({ origin: "https://evil.com" }), extra).valid).toBe(false);
+    expect(validateOrigin(makeRequest({ origin: "http://localhost:3000" }), extra).valid).toBe(false);
+    // Post-call non-mutation check: omitting extraOrigins MUST still reject https://soleur.ai.
+    expect(validateOrigin(makeRequest({ origin: "https://soleur.ai" })).valid).toBe(false);
+  });
+
+  it("merges extraOrigins with development origins in development mode", () => {
+    env.NODE_ENV = "development";
+    const extra = new Set(["https://soleur.ai", "http://localhost:8080"]);
+    expect(validateOrigin(makeRequest({ origin: "https://soleur.ai" }), extra).valid).toBe(true);
+    expect(validateOrigin(makeRequest({ origin: "http://localhost:8080" }), extra).valid).toBe(true);
+    expect(validateOrigin(makeRequest({ origin: "http://localhost:3000" }), extra).valid).toBe(true);
+    expect(validateOrigin(makeRequest({ origin: "https://evil.com" }), extra).valid).toBe(false);
+  });
 });
 
 describe("rejectCsrf", () => {

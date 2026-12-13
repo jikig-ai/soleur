@@ -82,9 +82,10 @@ lint-encryption-posture.test.sh's `--mutation`-style battery MB-1..MB-16, MB-P1.
      asymmetric_primitives[].enforced_at (blocking self-certification/docs/tests)
      and verifies app-layer-envelope:<scheme> evidence anchor(s) in
      comment-stripped non-test application code.
-  l. Guard 4 — LUKS weak cipher/key-size guard (ADR-343, MB-P7): unconditionally
-     rejects explicit weak --cipher/-c (other than aes-xts-plain64) or
-     --key-size/-s (other than 512) across non-test cryptsetup luksFormat sites.
+  l. Guard 4 — LUKS cipher/key-size guard (ADR-343, MB-P7/MB-P7b): unconditionally
+     rejects weak --cipher/-c (other than aes-xts-plain64) or --key-size/-s (other
+     than 512) AND requires explicit --cipher + --key-size pinning across every
+     non-test cryptsetup luksFormat site.
 
 Exit codes: 0 PASS (or a graceful skip), 1 one or more FAIL, 2 argument/IO error.
 """

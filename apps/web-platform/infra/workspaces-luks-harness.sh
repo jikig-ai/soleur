@@ -765,7 +765,18 @@ case " $* " in
     { [ ! -t 0 ] && cat >"${CALLS}.escrow-stdin"; } 2>/dev/null || true ;;
 esac
 case "$1" in
-  status)  printf '  type:    LUKS2\n  device:  %s\n' "${MON_REAL_DEV-$FAKE_MAPPER}" ;;
+  status)
+    if [ "${MON_STATUS_RC:-0}" -ne 0 ]; then
+      [ -n "${MON_STATUS_OUT:-}" ] && printf '%s\n' "$MON_STATUS_OUT"
+      exit "${MON_STATUS_RC}"
+    fi
+    printf '  type:    LUKS2\n'
+    [ "${MON_CIPHER+x}" = x ] && _mc="$MON_CIPHER" || _mc="aes-xts-plain64"
+    [ "${MON_KEYSIZE+x}" = x ] && _mk="$MON_KEYSIZE" || _mk="512 bits"
+    [ -n "$_mc" ] && printf '  cipher:  %s\n' "$_mc"
+    [ -n "$_mk" ] && printf '  keysize: %s\n' "$_mk"
+    printf '  device:  %s\n' "${MON_REAL_DEV-$FAKE_MAPPER}"
+    ;;
   luksUUID) printf '%s\n' "${MON_UUID-3f07b655-31ab-48b9-b02d-013c6b08feba}" ;;
   luksOpen) { [ -n "${MON_ESCROW_ERR:-}" ] && printf '%s\n' "$MON_ESCROW_ERR" >&2; exit "${MON_ESCROW_RC:-0}"; } ;;
 esac

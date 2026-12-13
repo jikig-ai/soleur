@@ -46,6 +46,7 @@ import {
   MAX_PR_BODY_CHARS,
   SYNTHETIC_CHECK_NAMES,
   enableAutoMergeSquash,
+  deriveBranchPrefix,
   deriveBranchName,
   isPathAllowed,
   parsePorcelainZ,
@@ -1996,5 +1997,22 @@ describe("safeCommitAndPr — PR body bound (CodeQL alert 215)", () => {
       (c) => c[1]?.op === "safe-commit-pr-body-truncated",
     );
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("deriveBranchPrefix (#13981)", () => {
+  it("returns ci/<cronName minus cron->- and composes byte-identically with deriveBranchName", () => {
+    expect(deriveBranchPrefix("cron-content-generator")).toBe("ci/content-generator-");
+    expect(deriveBranchName("cron-content-generator", "2026-12-11T10:00:04.000Z")).toBe(
+      "ci/content-generator-2026-12-11-100004",
+    );
+    expect(deriveBranchName("cron-content-generator", "2026-12-11T10:00:04.000Z").startsWith(
+      deriveBranchPrefix("cron-content-generator"),
+    )).toBe(true);
+  });
+
+  it("strips only a leading cron- prefix and preserves trailing dash", () => {
+    expect(deriveBranchPrefix("cron-cron-test")).toBe("ci/cron-test-");
+    expect(deriveBranchPrefix("content-generator")).toBe("ci/content-generator-");
   });
 });
