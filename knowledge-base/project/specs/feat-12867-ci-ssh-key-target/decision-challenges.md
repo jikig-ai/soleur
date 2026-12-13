@@ -19,3 +19,23 @@ Technical forks raised while planning, each ruled by the CTO agent (binding). No
 | R7 M4 evidence | technical | Ruled by CTO agent, 2026-12-13: the new-credential probe stands in for workspaces-luks-cutover first green; add no-inflight-run scheduled-terraform-drift.yml. |
 | S1 R2 endpoint | technical | Ruled by CTO agent, 2026-12-13: legacy-account endpoint host as a ruled member of r2-legacy-endpoint-shrink (CAPS.roots 11); moves with git-data-root-key in #13199. |
 | S2 merge triggers | technical | Ruled by CTO agent, 2026-12-13: accept the release and push-apply triggers, state them in the PR body and merge go, and check zero pending drift first. |
+
+## Plan-review round 2
+
+| Item | Class | Ruling |
+|---|---|---|
+| D1 M4 evidence | technical | Ruled by CTO agent, 2026-12-13: per-environment new-credential probe after M3, one green main push apply, one green scheduled luks-verify after M3; never dispatch a destructive mode for evidence; run gates unchanged. |
+| E1 remint vs Access policy | technical | Ruled by CTO agent, 2026-12-13: the new root owns its own non_identity policy (precedence 2) on the existing ssh application, including its own token by reference; remint admits update on it; M2 token-id list dropped; M4 destroys the old token and policy. |
+| E2 key roll apply path | technical | Ruled by CTO agent, 2026-12-13: root_authorized_keys becomes for_each over web-1/web-2 in apply-deploy-pipeline-fix.yml with accept/retire lists; M2 appends, M4 retires; triggered by merges via push paths. |
+| E3 merge precondition | technical | Ruled by CTO agent, 2026-12-13: M1 merge needs jump-flip-preflight later-act GO; M2-M4 merges and key-set acts need jump_holder_verdict clear and committed holder web-1, recorded under Class R Checks. |
+| E4 probe coverage | technical | Ruled by CTO agent, 2026-12-13: new-credential arm proves web-1 root login, web-2 root login via ProxyJump, git-data banner and host key; via-web-2 arm not dispatched between M3 and the bastion rebuild. |
+| E5 window end | technical | Ruled by CTO agent, 2026-12-13: pre-act checks plus an M2 suite row that is red when the committed holder is bastion while a roll is in progress; J-d plan gated on M4. |
+| E6 key secret restore | technical | Ruled by CTO agent, 2026-12-13: restore job in M3 (create/update of the key secret only, key no-op); M2 verdict ci_ssh_key_secret_missing. |
+| E7 inert M1 checks | technical | Ruled by CTO agent, 2026-12-13: anchored refusal and postcondition move to M2 with the .pub; M1 first apply stays inside the web-1 window under the gate. |
+| E8 short-circuit | technical | Ruled by CTO agent, 2026-12-13: moot after E7; use try(file(p), null) if a conditional read is ever needed. |
+| E9 approvals | technical | Ruled by CTO agent, 2026-12-13: hold 3 wording kept, detail added; one go may name the three probes; hold-1 second dispatch dropped; every dispatch needs a typed go; hold 2 bootstrap script mints and sets the token without printing it. |
+
+## Review findings not applied
+
+- Devex review 8 (one root manifest that every registry derives from): not widened into M1. A follow-up issue is filed at ship time after a duplicate search.
+- Simplicity review F12, second half (exempt M1's first apply from the web-1 window): kept as ruled in E7; the window costs hours.
