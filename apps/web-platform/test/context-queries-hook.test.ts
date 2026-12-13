@@ -99,6 +99,10 @@ describe("createContextQueriesHook", () => {
       expect(ctx).not.toContain("brand-guide.md.");
       const reports = reportSilentFallback.mock.calls.filter((c) => (c[1] as { op?: string }).op === "git-refused");
       expect(reports).toHaveLength(1);
+      expect((reports[0][1] as { extra?: { reason?: string; detail?: string } }).extra).toEqual({
+        reason: "git-dir-shape",
+        detail: "not-dir",
+      });
     });
 
     // --- Scenario 2: inline [a,b] form parses (no parse-to-empty trap) ---

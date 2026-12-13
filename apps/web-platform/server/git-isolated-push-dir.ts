@@ -41,6 +41,7 @@ import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { HEX40, readSmallRegularFile, SmallFileError } from "./approval/workspace-head";
 import { AGENT_SESSION_TMP_ROOT } from "./agent-session-tmp";
 import { ISOLATED_PUSH_DIR_BRAND, isSafeGitPath, isUnder, type IsolatedPushDir } from "./git-hardened-env";
+import { isInertSandboxAlternatesAnchor } from "./host-git";
 
 export type IsolatedPushDirReason =
   | "git_dir_not_plain"
@@ -229,7 +230,17 @@ function assertObjectStorePlain(objects: string, cap: number): void {
       join(objects, name),
       (e) => {
         if (name === "info" && (e.name === "alternates" || e.name === "http-alternates")) {
-          throw new IsolatedPushDirRefusal("object_store_redirect");
+          if (e.name === "http-alternates") throw new IsolatedPushDirRefusal("object_store_redirect");
+          let st;
+          try {
+            st = lstatSync(join(objects, name, e.name));
+          } catch (err) {
+            if (isEnoent(err)) return;
+            throw err;
+          }
+          if (!isInertSandboxAlternatesAnchor(st)) {
+            throw new IsolatedPushDirRefusal("object_store_redirect");
+          }
         }
       },
       true,

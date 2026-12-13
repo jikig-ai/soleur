@@ -762,8 +762,15 @@ async function autoCommit(workspacePath: string, allowed: string[], stage: "pull
     // name, the exit status and the first app frame only.
     const frame = firstAppFrame(err);
     const exit = (err as { status?: unknown } | null)?.status;
+    const detail = err instanceof HostGitRefusedError ? err.detail : undefined;
     log.warn(
-      { userId, errName: err instanceof Error ? err.name : typeof err, ...(typeof exit === "number" ? { exit } : {}), ...(frame ? { frame } : {}) },
+      {
+        userId,
+        errName: err instanceof Error ? err.name : typeof err,
+        ...(typeof exit === "number" ? { exit } : {}),
+        ...(detail ? { detail } : {}),
+        ...(frame ? { frame } : {}),
+      },
       `Auto-commit before ${stage} failed`,
     );
     const failure = autoCommitFailure(err, stage);
@@ -771,7 +778,7 @@ async function autoCommit(workspacePath: string, allowed: string[], stage: "pull
       reportSilentFallback(failure, {
         feature: "session-sync",
         op: `auto-commit-${stage}`,
-        extra: { userId },
+        extra: { userId, ...(detail ? { detail } : {}) },
         message: stage === "pull" ? "Auto-commit before sync pull failed" : "Auto-commit before sync push failed",
       });
     }
