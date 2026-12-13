@@ -52,6 +52,6 @@
   - `bash plugins/soleur/test/fixture-relative-assert.test.sh`
   - `bash plugins/soleur/test/fixture-env-adoption.test.sh`
   - `bash scripts/lint-orphan-test-suites.sh`
-- [ ] **3.2** Run the affected gate (`bash scripts/test-all.sh --affected`) and verify CI's required `test` check on the pushed head.
-- [ ] **3.3** Enroll `#13882` with label `follow-through` and column-0 unfenced directive (`script=scripts/followthroughs/debug-probe-residue-budget-13882.sh`, `earliest=<PR-ready-UTC-ISO8601>`, `secrets=GH_TOKEN`), then push branch and run `gh workflow run scheduled-followthrough-sweeper.yml --ref feat-one-shot-13882-debug-probe-prefilter -f dry_run=true` confirming deterministic `exit=2` (`NOT YET: PR #14120 not yet merged`).
-- [ ] **3.4** Ensure PR `#14120` body uses `Ref #13882` (NOT `Closes #13882`) and cites `#11556` / `#13608` / `#13849` without `Ref #` / `Tracks #` prefixes so `.claude/hooks/ship-soak-followthrough-gate.sh` passes cleanly.
+- [x] **3.2** Run the affected gate (`bash scripts/test-all.sh --affected`) / targeted guards + ratchet lane and verify CI's required `test` check on the pushed head.
+- [x] **3.3** Enroll `#13882` with label `follow-through` and column-0 unfenced directive (`script=scripts/followthroughs/debug-probe-residue-budget-13882.sh`, `earliest=<PR-ready-UTC-ISO8601>`, `secrets=GH_TOKEN`), then push branch and run `gh workflow run scheduled-followthrough-sweeper.yml --ref feat-one-shot-13882-debug-probe-prefilter -f dry_run=true` confirming deterministic `exit=2` (`NOT YET: PR #14120 not yet merged`).
+- [x] **3.4** Ensure PR `#14120` body uses `Ref #13882` (NOT `Closes #13882`) and cites `#11556` / `#13608` / `#13849` without `Ref #` / `Tracks #` prefixes so `.claude/hooks/ship-soak-followthrough-gate.sh` passes cleanly.
