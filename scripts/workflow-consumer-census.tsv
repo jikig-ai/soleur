@@ -4,7 +4,7 @@ census	.claude/hooks/new-scheduled-cron-prefer-inngest.test.sh	live-tree: EXISTI
 exclude	plugins/soleur/scripts/admin-merge-ready.test.sh	string-literal: '^\\.github/workflows/' is a jq select() regex in the R26-actions case_mutant; no workflow file read
 exclude	plugins/soleur/scripts/affected-tests.test.sh	cost: 32981 ms, CI runs it (summed suite-durations; reads the live tree: B7 runs SUT --explain in live REPO_ROOT; affected-tests.sh globs .github/workflows/*.yml)
 exclude	plugins/soleur/scripts/merge-effect-class.test.sh	fixture-only: .github/workflows/web-platform-release.yml is written only inside mkrepo() synthesized repos
-exclude	plugins/soleur/skills/agent-browser/test/playwright-mcp-redact-proxy.test.sh	named-file: Guard 3 loops `for wf in ci.yml reusable-release.yml` only
+exclude	plugins/soleur/skills/agent-browser/test/playwright-mcp-redact-proxy.test.sh	cost: 201792 ms, CI runs it (summed suite-durations; reads the live tree: Guard 3 loops `for wf in ci.yml reusable-release.yml`, no literal path, SE-E1)
 exclude	plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh	fixture-only: workflows dir only under synthesized fixture repo $D; no live-repo run
 exclude	plugins/soleur/skills/constraint-scaffold/test/bite-proof.test.sh	fixture-only: existence check on $FX/apps/web-platform/.github/workflows of a fixture
 exclude	plugins/soleur/skills/constraint-scaffold/test/refresh-stage-a.test.sh	fixture-only: WF_DIR_REL is only joined to synthesized $BASE/$fx copies
@@ -26,7 +26,7 @@ census	plugins/soleur/test/merge-effect-class-parity.test.sh	live-tree: WFDIR=${
 exclude	plugins/soleur/test/merge-queue-cla-workflow-wiring.test.sh	named-file: only WF_REL=merge-queue-cla-synthetics.yml copied into $PRISTINE
 exclude	plugins/soleur/test/merge-queue-stall-check.test.sh	string-literal: hp/ps paths (pre=".github/workflows/") are mkrun fixture runs.json values, plus a jq .path regex; no workflow file read
 exclude	plugins/soleur/test/npm-publish-oidc.test.sh	string-literal: GITHUB_WORKFLOW_REF=o/r/.github/workflows/.yml is a run_diag cdotdot env value
-exclude	plugins/soleur/test/operator-digest-workflow.test.sh	named-file: compgen -G on the operator-digest* name only (an absence check); the other match is its fail message
+census	plugins/soleur/test/operator-digest-workflow.test.sh	live-tree: compgen -G over the live .github/workflows for operator-digest* (an absence check a new workflow turns red); no literal path (SE-E1)
 census	plugins/soleur/test/playwright-host-runner-pin.test.sh	live-tree: ARCHIVE_PATHS has .github/workflows, extracted by git -C "$REPO_ROOT" archive HEAD; census filters ls-files to every .github/workflows/*.y(a)ml
 census	plugins/soleur/test/pr-fanout-ledger.test.sh	live-tree: WF_DIR=${PR_FANOUT_WORKFLOWS_DIR:-$REPO_ROOT/.github/workflows}, read by enumerate "$WF_DIR"
 exclude	plugins/soleur/test/real-sdk-ask-probe-workflow.test.sh	string-literal: startswith('.github/workflows/') strips a prefix from on.push.paths entries in the PARITY-ENTRY check
@@ -52,9 +52,9 @@ exclude	scripts/cf-tunnel-liveness-gate-mutations.test.sh	cost: 154188 ms, CI ru
 exclude	scripts/ci-demand-census.test.sh	string-literal: '.github/workflows/' and .github/workflows/secret-scan.yml are --workflow argv values against --fixture
 census	scripts/ci-parked-hold.test.sh	live-tree: cp "$ROOT"/.github/workflows/*.yml into $LINTREPO, then a lint-umbrella-aggregate run
 exclude	scripts/cla-startup-failure-check.test.sh	named-file: job_contract reads only cla.yml and cla-evidence.yml (the pair loop); the printf path is fixture JSON
-exclude	scripts/followthroughs/bearer-curl-s4-first-runs-9905.test.sh	named-file: wf_file joins only the workflows named in the probe's REQUIRED=( table
+exclude	scripts/followthroughs/bearer-curl-s4-first-runs-9905.test.sh	cost: 19024 ms, CI runs it (summed suite-durations; reads the live tree: wf_file joins the REQUIRED=( workflow names to .github/workflows, no literal path; the 11 s census headroom cannot hold it, SE-E1)
 exclude	scripts/followthroughs/registry-luks-live-8386.test.sh	fixture-only: workflows dir only under synthesized $root
-exclude	scripts/image-cve-db-pin.test.sh	named-file: `for wf in image-cve-scan.yml image-cve-verdict.yml` joined to $SCRIPT_DIR/../.github/workflows
+census	scripts/image-cve-db-pin.test.sh	live-tree: composed path, `for wf in image-cve-scan.yml image-cve-verdict.yml` joined to $SCRIPT_DIR/../.github/workflows; no literal path, so the name match cannot select it (SE-E1)
 census	scripts/image-cve-verdict-consumers.test.sh	live-tree: git ls-files of live repo; sweep reads every .github/workflows/*.y*ml
 exclude	scripts/image-cve-verdict.test.sh	cost: 47454 ms, CI runs it (summed suite-durations; reads the live tree: WF_DIR=$SCRIPT_DIR/../.github/workflows, wf_rows "$WF_DIR" globs *.yml)
 census	scripts/lib/inngest-probe-row.test.sh	live-tree: repo-wide sweep; git ls-files of live repo, discover/census grep every file incl workflows

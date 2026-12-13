@@ -136,6 +136,13 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     exclude:lane-member:\ ?*|exclude:fixture-only:\ ?*|exclude:named-file:\ ?*|exclude:string-literal:\ ?*|exclude:cost:\ ?*) ok=1 ;;
   esac
   if (( ok == 0 )) || [[ -z "$p" ]]; then say "census-bad-reason suite=$p"; bad=1; fi
+  # a named-file row is covered only by the name match, so its file must spell a literal .github/workflows/<name>.yml
+  # outside comments; a composed path (`for wf in a.yml` joined to the dir) is never selected (SE-E1)
+  if (( ok == 1 )) && [[ "$kind:$why" == exclude:named-file:* && -f "$p" && ! -L "$p" ]] \
+    && ! awk '!/^[[:space:]]*#/ && /\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml/ { f = 1; exit } END { exit !f }' "$p" 2>/dev/null; then
+    say "census-bad-reason suite=$p (named-file: no literal .github/workflows/<name>.yml outside comments, so the name match never selects it: make it a census row, or exclude it for cost)"
+    bad=1
+  fi
   # literal pathspec, and the one tracked path must BE the row: a glob or a directory row names no single suite
   if [[ "$(git --literal-pathspecs ls-files -- "$p" 2>/dev/null)" != "$p" ]]; then
     say "suite=$p status=missing"; missing=1
