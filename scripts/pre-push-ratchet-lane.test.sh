@@ -872,15 +872,20 @@ ASSERTED=$((ASSERTED + 1))
 new_fixture a13b
 mkdir -p "$F/tests/scripts"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$F/tests/scripts/test-redleaf.sh"
-g "$F" add tests/scripts/test-redleaf.sh
+# T8 (#14096): no runner, so membership is degraded — a workflow that runs the
+# suite must not license a ci-step-only SKIP; the suite still dispatches.
+mkdir -p "$F/.github/workflows"
+printf 'on: pull_request\njobs:\n  a:\n    steps:\n      - run: bash tests/scripts/test-redleaf.sh\n' > "$F/.github/workflows/ci-step.yml"
+g "$F" add tests/scripts/test-redleaf.sh .github/workflows/ci-step.yml
 g "$F" commit -qm red-leaf
 stub "$FD/pass.sh" 'exit 0'
 write_members "$FD/members.txt" <<EOF
 stub-pass|fast|bash $FD/pass.sh
 EOF
 run_lane "$F" "$FD/members.txt"
-if [[ $LANE_RC -eq 1 ]] && has 'member=test-redleaf' && has 'verdict=RED'; then
-  pass "a failing branch-touched suite reds the lane and is named in the receipt"
+if [[ $LANE_RC -eq 1 ]] && has 'member=test-redleaf tier=branch verdict=RED' \
+   && ! has 'reason=ci-step-only'; then
+  pass "a failing branch-touched suite reds the lane and is named in the receipt (degraded membership: no ci-step-only skip)"
 else
   fail "branch-tier red: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
 fi
@@ -987,8 +992,11 @@ write_members "$FD/members.txt" <<EOF
 stub-pass|fast|bash $FD/pass.sh
 EOF
 run_lane "$F" "$FD/members.txt"
+# No .github/workflows here: an empty workflow glob is "no workflow names it",
+# never a scan failure (#14096).
 if [[ $LANE_RC -eq 0 ]] && has 'member=test-depsleaf' && has 'reason=needs-deps' \
-   && has 'verdict=PASS' && ! grep -qF 'SHOULD-NOT-DISPATCH' "$LANE_OUT"; then
+   && has 'verdict=PASS' && ! grep -qF 'SHOULD-NOT-DISPATCH' "$LANE_OUT" \
+   && ! has 'ci-step-scan=degraded'; then
   pass "branch tier skips deps-group suites instead of false-RED blocking the push"
 else
   fail "branch-tier deps skip: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
@@ -1223,6 +1231,355 @@ if [[ $LIVE_ENUM_RC -eq 0 ]] \
   pass "live test-all.sh --enumerate-commands scripts emits TAB--rowsTAB for live split batteries"
 else
   fail "arm 13i live producer parity: rc=$LIVE_ENUM_RC lines=$(wc -l < "$LIVE_ENUM"); sample: $(tail -5 "$LIVE_ENUM")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# (ix) ci-step-only (#14096): a branch-touched suite in no test-all group whose
+# path a PR/push-triggered workflow runs in command position SKIPs with a
+# receipt; a registered suite, an unnamed suite, and every non-exec mention
+# still dispatch. Leaves that must not run print SHOULD-NOT-DISPATCH-* and exit 1.
+# Fixture a13j: one lane run with MEMBERSHIP_OK=1. Ordering note: test-wfonly2
+# sorts after suites whose scans return 1, so a scan rc not reset per iteration
+# reds T2.
+new_fixture a13j
+assert_fixture_dir "$F"
+assert_fixture_dir "$FD"
+mkdir -p "$F/scripts" "$F/tests/scripts" "$F/apps/x/infra" "$F/.github/workflows" "$F/.github/scripts/test"
+cat > "$F/scripts/test-all.sh" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "--enumerate-commands" ]]; then
+  case "${2:-}" in
+    scripts) printf 'SUITE_COMMAND\ttests/scripts/test-registered\tbash\ttests/scripts/test-registered.sh\n' ;;
+    scripts-heavy) printf 'SUITE_COMMAND\t.github/scripts/test/run-all.sh\tbash\t.github/scripts/test/run-all.sh\n' ;;
+  esac
+  exit 0
+fi
+exit 0
+STUB
+# The commented step's `#` is in column 0, so only the whole-line filter (not
+# the trailing strip) can drop it, and the text behind each `#` is itself an exec
+# shape (`&& bash <path>`), so T5/T6 red if either comment filter is removed.
+cat > "$F/.github/workflows/ci-step.yml" <<'WF'
+name: ci-step
+"on":
+  pull_request:
+    paths:
+      - "tests/scripts/test-pathsonly.sh"
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sudo bash apps/x/infra/wfonly.test.sh
+      - run: bash ./tests/scripts/test-wfonly2.sh --binary "$X"
+      - run: bash tests/scripts/test-registered.sh
+#      - run: true && bash tests/scripts/test-commented.sh
+      - run: echo hi  # then: true && bash tests/scripts/test-trailing.sh
+      - run: bash tests/scripts/test-prefix.sh.bak
+      - run: bash .github/scripts/test/test-child.sh
+      - run: bash tests/scripts/test-memb.sh
+WF
+printf '#!/usr/bin/env bash\necho SHOULD-NOT-DISPATCH-WFONLY >&2\nexit 1\n' > "$F/apps/x/infra/wfonly.test.sh"
+printf '#!/usr/bin/env bash\necho SHOULD-NOT-DISPATCH-WFONLY2 >&2\nexit 1\n' > "$F/tests/scripts/test-wfonly2.sh"
+for _l in registered neither commented trailing prefix pathsonly memb; do
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$F/tests/scripts/test-$_l.sh"
+done
+printf '#!/usr/bin/env bash\nexit 0\n' > "$F/.github/scripts/test/test-child.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$F/.github/scripts/test/run-all.sh"
+g "$F" add scripts/test-all.sh .github apps tests
+g "$F" commit -qm ci-step-only-fixture
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+memb-member|fast|bash tests/scripts/test-memb.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] \
+   && has 'RATCHET_LANE member=wfonly.test tier=branch verdict=SKIP seconds=0 reason=ci-step-only workflow=ci-step.yml' \
+   && ! grep -qF 'SHOULD-NOT-DISPATCH' "$LANE_OUT" && ! has 'ci-step-scan=degraded' \
+   && ! has 'branch-tier truncated' && has 'verdict=PASS'; then
+  pass "T1: a workflow-only suite (sudo bash <path>) SKIPs with reason=ci-step-only and its receipt"
+else
+  fail "T1 ci-step-only skip: rc=$LANE_RC; out: $(tail -16 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-wfonly2 tier=branch verdict=SKIP seconds=0 reason=ci-step-only workflow=ci-step.yml'; then
+  pass "T2: a second workflow-only suite (bash ./<path> + trailing args) also SKIPs"
+else
+  fail "T2 second ci-step-only skip: out: $(tail -16 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-registered tier=branch verdict=PASS'; then
+  pass "T3: a registered suite that a workflow also runs still dispatches"
+else
+  fail "T3 registered dispatch: out: $(tail -16 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-neither tier=branch verdict=PASS'; then
+  pass "T4: a suite in no group and no workflow still dispatches bare"
+else
+  fail "T4 neither dispatch: out: $(tail -16 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-commented tier=branch verdict=PASS'; then
+  pass "T5: a path named only on a column-0 comment line does not SKIP"
+else
+  fail "T5 commented: out: $(tail -16 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-trailing tier=branch verdict=PASS'; then
+  pass "T6: a path named only after a trailing # does not SKIP"
+else
+  fail "T6 trailing comment: out: $(tail -16 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-prefix tier=branch verdict=PASS'; then
+  pass "T7: a workflow naming <path>.bak does not SKIP <path> (whole-token match)"
+else
+  fail "T7 prefix collision: out: $(tail -16 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-pathsonly tier=branch verdict=PASS'; then
+  pass "T7b: a path named only in an on.paths list does not SKIP"
+else
+  fail "T7b paths-list: out: $(tail -16 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-child tier=branch verdict=PASS'; then
+  pass "T10: a direct run-all.sh child stays exempt while run-all.sh is registered"
+else
+  fail "T10 run-all child: out: $(tail -16 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-memb tier=branch verdict=SKIP seconds=0 reason=in-member-table'; then
+  pass "T11: member-table precedence holds over a ci-step-only candidate"
+else
+  fail "T11 member-table precedence: out: $(tail -16 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# (x) Fixture a13l: block-body path, occurrence loop, left boundary, nested
+# run-all path, needs-deps precedence, and the shapes that are mentions rather
+# than executions (quoted path, assignment, echo) or that sit in workflows no PR
+# runs (schedule-only, pull_request_target). A separate run keeps a13j under cap.
+new_fixture a13l
+assert_fixture_dir "$F"
+assert_fixture_dir "$FD"
+mkdir -p "$F/scripts" "$F/tests/scripts" "$F/mytests/scripts" "$F/apps/y/test/infra" \
+  "$F/.github/workflows" "$F/.github/scripts/test/test-fixtures"
+cat > "$F/scripts/test-all.sh" <<'STUB'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "--enumerate-commands" ]]; then
+  case "${2:-}" in
+    infra) printf 'SUITE_COMMAND\ttests/scripts/test-infrareg\tbash\ttests/scripts/test-infrareg.sh\n' ;;
+    scripts-heavy) printf 'SUITE_COMMAND\t.github/scripts/test/run-all.sh\tbash\t.github/scripts/test/run-all.sh\n' ;;
+  esac
+  exit 0
+fi
+exit 0
+STUB
+cat > "$F/.github/workflows/more.yml" <<'WF'
+'on': push
+jobs:
+  b:
+    runs-on: ubuntu-latest
+    steps:
+      - name: block body (the #13857 measure.test.sh shape)
+        run: |
+          set -e
+          bash apps/y/test/infra/blockonly.test.sh --binary "$B"
+          UB_FILE=tests/scripts/test-ubfile.sh
+          echo "pin tests/scripts/test-echo.sh"
+          timeout 60 bash tests/scripts/test-timeout.sh
+      - run: bash tests/scripts/test-multi.sh.bak; bash tests/scripts/test-multi.sh
+      - run: bash mytests/scripts/test-preb.sh
+      - run: bash .github/scripts/test/test-fixtures/test-nested.sh
+      - run: bash tests/scripts/test-infrareg.sh
+      - run: bash "tests/scripts/test-quoted.sh"
+WF
+cat > "$F/.github/workflows/sched.yml" <<'WF'
+on: { schedule: [ { cron: '0 0 * * *' } ], workflow_dispatch: }
+jobs:
+  c:
+    runs-on: ubuntu-latest
+    steps:
+      - run: bash tests/scripts/test-schedonly.sh
+WF
+cat > "$F/.github/workflows/prt.yml" <<'WF'
+"on":
+  pull_request_target:
+    types: [opened]
+jobs:
+  d:
+    runs-on: ubuntu-latest
+    steps:
+      - run: bash tests/scripts/test-prt.sh
+WF
+for _l in apps/y/test/infra/blockonly.test.sh tests/scripts/test-multi.sh \
+    .github/scripts/test/test-fixtures/test-nested.sh tests/scripts/test-infrareg.sh; do
+  printf '#!/usr/bin/env bash\necho SHOULD-NOT-DISPATCH-%s >&2\nexit 1\n' "${_l##*/}" > "$F/$_l"
+done
+for _l in tests/scripts/test-preb.sh tests/scripts/test-quoted.sh tests/scripts/test-ubfile.sh tests/scripts/test-timeout.sh \
+    tests/scripts/test-echo.sh tests/scripts/test-schedonly.sh tests/scripts/test-prt.sh; do
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$F/$_l"
+done
+printf '#!/usr/bin/env bash\nexit 0\n' > "$F/.github/scripts/test/run-all.sh"
+g "$F" add scripts/test-all.sh .github apps tests
+g "$F" commit -qm ci-step-only-shapes
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+_a13l_clean=0
+if [[ $LANE_RC -eq 0 ]] && ! grep -qF 'SHOULD-NOT-DISPATCH' "$LANE_OUT" \
+   && ! has 'branch-tier truncated' && ! has 'ci-step-scan=degraded'; then _a13l_clean=1; fi
+if [[ $_a13l_clean -eq 1 ]] \
+   && has 'member=blockonly.test tier=branch verdict=SKIP seconds=0 reason=ci-step-only workflow=more.yml'; then
+  pass "T2b: a path run inside a run: | block body SKIPs (the #13857 measure.test.sh shape)"
+else
+  fail "T2b block body: rc=$LANE_RC; out: $(tail -20 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if [[ $_a13l_clean -eq 1 ]] && has 'member=test-multi tier=branch verdict=SKIP seconds=0 reason=ci-step-only'; then
+  pass "T13: every occurrence on a line is tried (a .bak prefix then the real path)"
+else
+  fail "T13 occurrence loop: out: $(tail -20 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-preb tier=branch verdict=PASS'; then
+  pass "T14: a workflow naming mytests/<path> does not SKIP tests/<path> (left boundary)"
+else
+  fail "T14 left boundary: out: $(tail -20 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if [[ $_a13l_clean -eq 1 ]] && has 'member=test-nested tier=branch verdict=SKIP seconds=0 reason=ci-step-only'; then
+  pass "T15: the run-all exemption covers direct children only"
+else
+  fail "T15 nested run-all path: out: $(tail -20 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if [[ $_a13l_clean -eq 1 ]] && has 'member=test-infrareg tier=branch verdict=SKIP seconds=0 reason=needs-deps'; then
+  pass "T16: needs-deps keeps precedence over ci-step-only"
+else
+  fail "T16 needs-deps precedence: out: $(tail -20 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-quoted tier=branch verdict=PASS'; then
+  pass "T2q: a quoted path is not an execution shape and dispatches"
+else
+  fail "T2q quoted path: out: $(tail -20 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-ubfile tier=branch verdict=PASS' && has 'member=test-timeout tier=branch verdict=PASS'; then
+  pass "T17: an assigned path (UB_FILE=<path>) and a wrapped command (timeout N bash <path>) dispatch"
+else
+  fail "T17 assignment: out: $(tail -20 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-echo tier=branch verdict=PASS'; then
+  pass "T18: a path echoed inside a string dispatches"
+else
+  fail "T18 echo: out: $(tail -20 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-schedonly tier=branch verdict=PASS'; then
+  pass "T19: a schedule/workflow_dispatch-only workflow does not license a SKIP"
+else
+  fail "T19 schedule-only trigger: out: $(tail -20 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-prt tier=branch verdict=PASS'; then
+  pass "T20: a pull_request_target-only workflow does not license a SKIP"
+else
+  fail "T20 pull_request_target trigger: out: $(tail -20 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# (xi) Fixture a13m: a non-regular entry named *.yml in the workflows dir is a
+# scan failure — the suite dispatches and the receipt says so, whatever the
+# scanner (gawk skips a directory operand and exits 0/1).
+new_fixture a13m
+assert_fixture_dir "$F"
+assert_fixture_dir "$FD"
+mkdir -p "$F/scripts" "$F/tests/scripts" "$F/.github/workflows/d.yml"
+# shellcheck disable=SC2016  # a literal stub script, expanded when it runs
+printf '#!/usr/bin/env bash\n[[ "${1:-}" == "--enumerate-commands" ]] && exit 0\nexit 0\n' > "$F/scripts/test-all.sh"
+printf 'keep\n' > "$F/.github/workflows/d.yml/keep"
+printf 'on: pull_request\njobs:\n  a:\n    steps:\n      - run: bash tests/scripts/test-wfdir.sh\n' > "$F/.github/workflows/ci-step.yml"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$F/tests/scripts/test-wfdir.sh"
+g "$F" add scripts/test-all.sh .github tests
+g "$F" commit -qm ci-step-wfdir
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 1 ]] && has 'RATCHET_LANE ci-step-scan=degraded member=test-wfdir reason=scan-failed' \
+   && has 'member=test-wfdir tier=branch verdict=RED'; then
+  pass "T9b: a directory named *.yml is a scan failure — the suite runs and the receipt says so"
+else
+  fail "T9b non-regular workflow entry: rc=$LANE_RC; out: $(tail -12 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# (xii) Fixture a13k: scan failure runs the suite; run-all children are not
+# exempt when run-all.sh is unregistered; the scan reads the MERGED scratch (a
+# workflow committed on main after feat-x forked is absent from the checkout).
+new_fixture a13k
+assert_fixture_dir "$F"
+assert_fixture_dir "$FD"
+g "$F" checkout -q main
+mkdir -p "$F/.github/workflows"
+printf 'on:\n  push:\njobs:\n  m:\n    steps:\n      - run: bash tests/scripts/test-wfmain.sh\n' > "$F/.github/workflows/main-only.yml"
+g "$F" add .github/workflows/main-only.yml
+g "$F" commit -qm main-only-workflow
+g "$F" push -q origin main
+g "$F" fetch -q origin
+g "$F" checkout -q feat-x
+mkdir -p "$F/scripts" "$F/tests/scripts" "$F/.github/workflows" "$F/.github/scripts/test"
+# shellcheck disable=SC2016  # a literal stub script, expanded when it runs
+printf '#!/usr/bin/env bash\n[[ "${1:-}" == "--enumerate-commands" ]] && exit 0\nexit 0\n' > "$F/scripts/test-all.sh"
+printf 'on: [pull_request]\njobs:\n  a:\n    steps:\n      - run: bash tests/scripts/test-wfscan.sh\n      - run: bash .github/scripts/test/test-child2.sh\n' > "$F/.github/workflows/ci-step.yml"
+for _l in tests/scripts/test-wfscan.sh tests/scripts/test-wfmain.sh .github/scripts/test/test-child2.sh; do
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$F/$_l"
+done
+g "$F" add scripts/test-all.sh .github tests
+g "$F" commit -qm ci-step-scan-fixture
+[[ ! -e "$F/.github/workflows/main-only.yml" ]] || { printf 'FATAL: a13k main-only.yml leaked into the feat-x checkout\n' >&2; exit 2; }
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+EOF
+# A PATH-shadowed awk exits 2 when any operand is a workflow file and otherwise
+# execs the real awk (the lane's dedup awk has no file operand).
+_RAWK="$(command -v awk)"
+mkdir -p "$FD/shadow-awk"
+# shellcheck disable=SC2016  # the shadow body expands when the shadow runs
+stub "$FD/shadow-awk/awk" 'for _a in "$@"; do case "$_a" in */.github/workflows/*.yml) exit 2 ;; esac; done' "exec $_RAWK \"\$@\""
+run_lane "$F" "$FD/members.txt" "PATH=$FD/shadow-awk:$PATH"
+_a13k_ok=0
+if [[ $LANE_RC -eq 1 ]] && has 'RATCHET_LANE ci-step-scan=degraded member=test-wfscan reason=scan-failed' \
+   && has 'member=test-wfscan tier=branch verdict=RED'; then _a13k_ok=1; fi
+_a13k_out="$(tail -12 "$LANE_OUT")"
+run_lane "$F" "$FD/members.txt"
+if [[ $_a13k_ok -eq 1 ]] \
+   && has 'member=test-wfscan tier=branch verdict=SKIP seconds=0 reason=ci-step-only workflow=ci-step.yml' \
+   && ! has 'ci-step-scan=degraded'; then
+  pass "T9: a failed workflow scan runs the suite with a degraded receipt (twin without the shadow SKIPs)"
+else
+  fail "T9 scan failure: shadowed ok=$_a13k_ok out: $_a13k_out; twin rc=$LANE_RC out: $(tail -12 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-child2 tier=branch verdict=SKIP seconds=0 reason=ci-step-only'; then
+  pass "T10b: with run-all.sh unregistered a run-all child is not exempt"
+else
+  fail "T10b run-all unregistered: out: $(tail -12 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if has 'member=test-wfmain tier=branch verdict=SKIP seconds=0 reason=ci-step-only workflow=main-only.yml'; then
+  pass "T12: the scan reads the merged scratch, not the operator checkout"
+else
+  fail "T12 merged-scratch scan: out: $(tail -12 "$LANE_OUT")"
 fi
 ASSERTED=$((ASSERTED + 1))
 
@@ -2515,9 +2872,10 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # 190 = the exact dynamic count of ASSERTED increments: 92 straight-line call sites (82 + the 10 #13930 added on main) + 3 x 16 (the three
 # member-table parity loops, one per shipped member row) + 2 (the arm 25 argv pair loop) + 8 (the L27 static
 # pins: one loop site run over 4 flags, plus the read count, the grep -a pin, the LC_ALL=C pin and the
-# read-error-arm pin) + 35 (Arm 26 table rows: the 34 before L18d plus l18d) + 5 (L28a-L28e: the PATH-shadowed grep/git read-error rows). Recount when a row, loop or
+# read-error-arm pin) + 35 (Arm 26 table rows: the 34 before L18d plus l18d) + 5 (L28a-L28e: the PATH-shadowed grep/git read-error rows)
+# + 24 (#14096 ci-step-only rows: 10 in a13j, 10 in a13l, 1 in a13m, 3 in a13k). Recount when a row, loop or
 # the shipped member count changes.
-MIN_ASSERTED=190
+MIN_ASSERTED=214
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

@@ -791,7 +791,7 @@ done
 # --- Branch-touched suite tier ------------------------------------------------------
 # Suite files the branch diff touched run inside the deps-free scratch under an
 # env -i allowlist and a disk-backed TMPDIR — the vitest-absent, non-tmpfs CI
-# shape (F4/F5). Three gates keep this tier honest (design-pass findings):
+# shape (F4/F5). Four gates keep this tier honest (design-pass findings):
 #   * dedup — a file already evaluated as a member (one that actually dispatched,
 #     not a SKIPped conditional row) does not run twice;
 #   * group — only the `scripts` TEST_GROUP is deps-free. Suites registered
@@ -806,6 +806,10 @@ done
 #     where the system's own matcher keeps them — never restated here; an
 #     enumerate failure disables skipping entirely (fail toward coverage,
 #     receipt noted);
+#   * ci-step-only (#14096) — a suite in no group that a pull_request/push/
+#     merge_group workflow runs in command position SKIPs (CI runs it); a failed
+#     scan or degraded membership runs it, and run-all.sh's direct children stay
+#     exempt while run-all.sh is registered. Rationale: the #14096 plan.
 #   * cap + per-member bound + the whole-lane budget — the tier's cost stays
 #     bounded even on a refactor-sized diff.
 declare -A MEMBER_FILES=()
@@ -824,6 +828,7 @@ done
 # test-all.sh and silently enumerate the wrong group.
 declare -A NONSCRIPTS_FILES=() SCRIPTS_FILES=() ROWS_SPLIT_FILES=()
 MEMBERSHIP_OK=1
+RUNALL_REGISTERED=0
 if [[ -f "$SCRATCH/scripts/test-all.sh" ]]; then
   # `scripts` builds the runnable-lib set (SUITE_GLOBS registers real suites
   # under lib/ dirs — is_suite_file's */lib/* rejection cannot tell them from
@@ -851,6 +856,7 @@ if [[ -f "$SCRATCH/scripts/test-all.sh" ]]; then
       IFS=$'\t' read -r -a _etoks <<< "$_eargv"
       for tok in "${_etoks[@]}"; do
         case "$tok" in
+          .github/scripts/test/run-all.sh) RUNALL_REGISTERED=1 ;;
           */*.test.sh|*/test_*.sh|*/test-*.sh)
             case "$_grp" in
               scripts)
@@ -871,6 +877,84 @@ else
   MEMBERSHIP_OK=0
 fi
 [[ "$MEMBERSHIP_OK" == 1 ]] || say "membership-probe=degraded reason=enumerate-failed skips=disabled"
+
+# ci_step_workflow <repo-path> — rc 0 prints the first merged-tree workflow whose
+# top-level `on:` names pull_request, push or merge_group and that runs <repo-path>
+# in command position (after a line start, `- `, `run:`, &&, ||, ; or |, then
+# `[sudo ]bash|sh ` or a leading `./`); rc 1 none (incl. no workflows); rc 2 the
+# scan failed (a non-regular or unreadable *.yml, or awk itself erred).
+ci_step_workflow() {
+  local _wfs=() _w _ng=0 _rc=0 _hit=""
+  shopt -q nullglob && _ng=1
+  shopt -s nullglob
+  _wfs=("$SCRATCH"/.github/workflows/*.yml)
+  (( _ng == 1 )) || shopt -u nullglob
+  (( ${#_wfs[@]} > 0 )) || return 1
+  for _w in "${_wfs[@]}"; do
+    [[ -f "$_w" && -r "$_w" ]] || return 2
+  done
+  _hit="$(P="$1" LC_ALL=C awk '
+    function hasword(s,   n, a, i) {
+      n = split(s, a, /[^A-Za-z0-9_]+/)
+      for (i = 1; i <= n; i++)
+        if (a[i] == "pull_request" || a[i] == "push" || a[i] == "merge_group") return 1
+      return 0
+    }
+    function anchor(r) {
+      return (r ~ /^[ \t]*(-[ \t]+)?(run:[ \t]*)?$/ || r ~ /(&&|\|\||;|\|)[ \t]*$/)
+    }
+    function execpos(b,   ds) {
+      ds = 0
+      if (length(b) >= 2 && substr(b, length(b) - 1) == "./") { b = substr(b, 1, length(b) - 2); ds = 1 }
+      if (match(b, /(sudo[ \t]+)?(bash|sh)[ \t]+$/)) return anchor(substr(b, 1, RSTART - 1))
+      return ds && anchor(b)
+    }
+    function decide() {
+      if (cur != "" && hit && trig) { print cur; found = 1; return 1 }
+      return 0
+    }
+    BEGIN { p = ENVIRON["P"]; sq = sprintf("%c", 39) }
+    FNR == 1 { if (decide()) exit; cur = FILENAME; hit = 0; trig = 0; inon = 0; cind = "" }
+    /^[^ \t#]/ {
+      inon = 0; c = index($0, ":")
+      if (c > 0) {
+        key = substr($0, 1, c - 1); rest = substr($0, c + 1)
+        if (key == "\"on\"" || key == sq "on" sq) key = "on"
+        if (key == "on") {
+          sub(/[ \t]#.*$/, "", rest)
+          if (rest ~ /[^ \t]/) { if (hasword(rest)) trig = 1 } else inon = 1
+        }
+      }
+      next
+    }
+    inon && /^[ \t]+[^ \t#]/ {
+      match($0, /^[ \t]*/); ind = RLENGTH
+      if (cind == "") cind = ind
+      if (ind == cind) {
+        t = substr($0, ind + 1); sub(/^-[ \t]*/, "", t)
+        if (match(t, /^[A-Za-z0-9_]+/)) {
+          w = substr(t, 1, RLENGTH); a = substr(t, RLENGTH + 1)
+          if ((a == "" || a ~ /^[ \t]*(:|#|$)/) && (w == "pull_request" || w == "push" || w == "merge_group")) trig = 1
+        }
+      }
+    }
+    !hit && !/^[ \t]*#/ {
+      line = $0; sub(/[ \t]#.*$/, "", line)
+      off = 0; s = line
+      while ((i = index(s, p)) > 0) {
+        pos = off + i; post = substr(line, pos + length(p), 1)
+        if (post !~ /[A-Za-z0-9_.\/-]/ && execpos(substr(line, 1, pos - 1))) { hit = 1; break }
+        s = substr(s, i + 1); off = pos
+      }
+    }
+    END { if (!found) decide(); exit found ? 0 : 1 }
+  ' "${_wfs[@]}" 2>/dev/null)" || _rc=$?
+  case "$_rc" in
+    0) printf '%s\n' "$_hit" ;;
+    1) return 1 ;;
+    *) return 2 ;;
+  esac
+}
 
 _br_count=0
 # A sourced fragment of a split suite (#13099) is an edit of its driver: the loop reads the driver, once.
@@ -913,6 +997,17 @@ while IFS= read -r bf; do
   if [[ "$MEMBERSHIP_OK" == 1 && -n "${ROWS_SPLIT_FILES[$bf]:-}" ]]; then
     member_line "$bname" "branch" SKIP 0 "reason=rows-split"
     continue
+  fi
+  # NONSCRIPTS_FILES / ROWS_SPLIT_FILES members already `continue`d above.
+  if [[ "$MEMBERSHIP_OK" == 1 && -z "${SCRIPTS_FILES[$bf]:-}" ]] \
+     && ! [[ "$RUNALL_REGISTERED" == 1 && "$bf" == .github/scripts/test/test-*.sh \
+             && "${bf#.github/scripts/test/}" != */* ]]; then
+    _wrc=0; _wfhit="$(ci_step_workflow "$bf")" || _wrc=$?
+    case "$_wrc" in
+      0) member_line "$bname" "branch" SKIP 0 "reason=ci-step-only workflow=${_wfhit##*/}"; continue ;;
+      1) : ;;   # no workflow runs it — dispatch bare
+      *) say "ci-step-scan=degraded member=$(san "$bname") reason=scan-failed" ;;
+    esac
   fi
   if (( _br_count >= BRANCH_TIER_CAP )); then
     say "branch-tier truncated at cap=$BRANCH_TIER_CAP"
