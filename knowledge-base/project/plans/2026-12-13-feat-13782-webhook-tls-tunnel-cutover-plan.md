@@ -17,6 +17,38 @@ lane: cross-domain
 
 # PR 2 (Contract / Cutover) for #13782 — deploy.soleur.ai final hop over TLS 1.3
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-13.
+
+**Sections enhanced:** 9: Research Insights, Files to Edit (item 34 parser spec), Downtime & Cutover (new), Network-Outage Deep-Dive (new), Guard 1 assembly, Risks (3, 7), Sharp Edges, Acceptance Criteria (AC10 note), Open Questions (new).
+
+**Agents and passes used:**
+- `soleur:engineering:research:best-practices-researcher`: cloudflared and stunnel source reading.
+- A verify-the-negative grep sweep: 23 claims, 0 contradictions.
+- The deepen mechanical gates: 4.6, 4.7, 4.8, 4.10, `lint-guard-contract.py` (5 entries, green), 4.12, and 4.13 (no new scheduled surface).
+- Live verification of every cited `#N` (19 issues/PRs), both labels, every cited rule id, and the ADR ordinal.
+
+**Scope of this pass:** this plan had already been through three CTO ruling rounds (D1-D16), CPO sign-off, the Phase 4.5 advisor consult, the 15-finding sharp-edges pass and a six-seat plan-review panel. So the deepen pass ran its halt gates in full and a focused research fan-out, not the full every-agent sweep. That disclosure is deliberate, not a silent skip.
+
+### Key Improvements
+1. **Source-backed cloudflared behaviour.**
+   - `StartOrigins` starts every rule on every config apply, and `LoadOriginCA` errors on a missing or unreadable `caPool`, so **one missing CA file rejects the WHOLE new config and the connector keeps the previous version**.
+   - A present file with no valid PEM is accepted and fails per request instead.
+   - This upgrades Risk 3 from "believed" to "source-read", and it is exactly the D9 false green that `peer_sessions` closes.
+2. **Verified name is the IP literal.** With `originServerName` / `httpHostHeader` empty, Go sets ServerName from the dial host (`10.0.1.10`), verifies only IP SANs, and sends no SNI. This corroborates D1 from source, alongside the CTO's Docker run.
+3. **stunnel log shapes, with D12's parser corrected (item 34).**
+   - The accept line is `Service [webhook] accepted connection from <peer>`.
+   - The close line is `Connection <closed|reset|reset/closed|closed/reset>: N byte(s) sent to TLS, M byte(s) sent to socket`. Older builds say `sent to SSL`.
+   - The bracketed `LOG5[<id>]` is a per-instance sequence number that restarts with stunnel.
+   - The parser therefore counts bytes in both directions regardless of close status, and resets its id map at a stunnel start line.
+4. **New `## Downtime & Cutover` section** (deepen 4.55): the zero-downtime-by-construction argument, per-stage verification and rollback, and the one residual (in-flight requests on the swapped-out proxy).
+5. **New Network-Outage Deep-Dive** (deepen 4.5): one line per layer, L3 firewall/routing and L7 TLS/app, each with its verification artifact.
+
+### New Considerations Discovered
+- `cloudflared_orchestration_config_version` (a Prometheus gauge, set only after a successful apply) is the per-connector applied-version signal. It lives on the connector's metrics port, which is on-host only today. The Cloudflare API `connections` `config_version` is tunnel-level. Recorded under Open Questions, not adopted: `peer_sessions` already proves the TLS path without new shipping.
+- In-flight requests on the old proxy at swap time are not documented in source (`proxyShutdownC` closes after the atomic swap). This is the only residual in the Downtime section.
+
 ## Overview
 
 Second half of the two-PR expand-contract rollout for #13782. PR 1 (#14027, merged 2026-12-12) staged a TLS 1.3 terminator on web-1 (`10.0.1.10:9443 -> 127.0.0.1:9000`) and the public trust anchor on web-2, and its Leg 2 converged green in apply run 49059146124. This PR moves the Cloudflare Tunnel `deploy.` ingress onto the verified TLS origin, carries the same trust anchor to the optional bastion connector, arms the dead-man silence alert, tightens the fresh-boot CA fetch to fail-closed, and records the new posture in C4, ADR-346 and the encryption-posture ledger.
@@ -384,7 +416,10 @@ flowchart LR
 34. **(PR 2a)** `apps/web-platform/infra/soleur-webhook-tls.sh` (health probe, D12):
     - Append `peer_sessions=<ip>:<n>[,<ip>:<n>...]` (or `peer_sessions=none`) and `self_sessions=<n>` to the `SOLEUR_WEBHOOK_TLS_HEALTH` `logger` line, after `notafter_days=`. Existing consumers parse by `key=` tokens, and the `startsWith` anchor is unchanged.
     - **Source:** `journalctl -u soleur-webhook-tls.service --since "-6min" -o cat`. The window is the 5 m timer cadence plus slack.
-    - **What counts as a session:** the stunnel connection `[id]` that logged `accepted connection from <ip>:<port>` must also log `Connection closed: N byte(s) sent to TLS, M byte(s) sent to socket` with N > 0 and M > 0, meaning a decrypted request went out and a response came back. A connector that rejects the cert never sends application data, so it logs M = 0 or a reset. These shapes were measured in `vector-terminator-filter.test.toml`.
+    - **What counts as a session:** the stunnel connection id (the `[<id>]` in `LOG5[<id>]:`) that logged `Service [webhook] accepted connection from <peer>` must also log `Connection <status>: N byte(s) sent to (TLS|SSL), M byte(s) sent to socket` with N > 0 and M > 0, meaning a decrypted request went out and a response came back.
+      - `<status>` is any of `closed`, `reset`, `reset/closed` or `closed/reset`, per stunnel `client_run()`. Bytes in both directions, not the close status, prove a decrypted exchange.
+      - A connector that rejects the cert never sends application data, so it logs M = 0. These shapes were measured in `vector-terminator-filter.test.toml`.
+      - The id is a per-instance sequence number (`logId = sequential`) that restarts with stunnel. Clear the id map at a stunnel startup line, or at a `systemd` `Started` line for the unit inside the window, so ids from before and after a restart are never joined.
     - **Self vs peer:** a peer equal to `$BIND_IP` or loopback counts into `self_sessions`. Every other peer is emitted in `peer_sessions`, with no holder filter in the script: a holder set there would enter `files_hash` and restart stunnel on every holder change. Holder membership is asserted at query time.
     - **Parser self-check:** with `tls13_ok=1`, `self_sessions` must be > 0, because the probe's own handshake produces one. Match the `accepted connection from` and `Connection closed:` substrings only, since the exact wording on the host build is unverified until PR 2a's readback.
     - A `journalctl` failure renders `peer_sessions=err self_sessions=err`, never `none` / `0`.
@@ -678,7 +713,7 @@ Otherwise the apply fails.
 **Assembly.**
 - **Chokepoint:** the single credentialed read `tunnel_config_read` → `$CFG_JSON` (`scripts/lib/tunnel-config-read.sh`). Every rule reaches the guard through `.result.config.ingress[]`, filtered by `startswith("deploy.")` inside the two helpers.
 - **Population:** every member of that array. It is not an enumeration of today's single rule: a second `deploy.` rule anywhere in the array is joined into the compared string.
-- **Callers:** `verify-tunnel-ingress-origin.sh` is the only consumer of the TLS helper. `jump-holder-gate.sh` sources the lib but does not call it.
+- **Callers:** `verify-tunnel-ingress-origin.sh` is the only consumer of the new `tunnel_config_route_origin_request`. `jump-holder-gate.sh` sources the lib and calls `tunnel_config_read` and `tunnel_config_route_services` (route `ssh`), never the new helper.
 
 **Mutation matrix** (fixtures in `verify-tunnel-ingress-origin-infradir.test.sh`):
 
@@ -775,7 +810,9 @@ Otherwise the apply fails.
 | # | Mutation (fixture or code) | Expected |
 |---|---|---|
 | 1 | Fixture: only self and loopback peers, all with completed sessions | `peer_sessions=none`, `self_sessions>0` (must-FAIL row for the false green) |
-| 2 | Fixture: peer `10.0.1.12` accepted, then `Connection closed: … 0 byte(s) sent to socket` (handshake rejected) | not counted; reds if counted on accept alone |
+| 2 | Fixture: peer `10.0.1.12` accepted, then `Connection reset: 0 byte(s) sent to TLS, 0 byte(s) sent to socket` (handshake rejected) | not counted; reds if counted on accept alone |
+| 2b | Fixture: peer `10.0.1.12` session with bytes both ways but closing as `Connection reset/closed: …` | counted; reds if only the literal `closed` status is matched |
+| 2c | Fixture: a stunnel restart line inside the window, with id `[1]` reused before and after (accept from self before, close with bytes after) | not joined across the restart |
 | 3 | Code: the self-IP exclusion is removed | Row 1 reds |
 | 4 | Shimmed `journalctl` exits non-zero | `err` in both fields (reds if `none` / `0`) |
 | 5 | Second member: a completed self session, then two completed `10.0.1.12` sessions and one completed `10.0.1.70` session, interleaved ids | `peer_sessions=10.0.1.12:2,10.0.1.70:1` (reds if only the first id is inspected or ids are mis-correlated) |
@@ -820,6 +857,51 @@ Otherwise the apply fails.
 - The `:9443` origin set is derived from the same nft rule the connector's egress actually enforces. That rule is rendered from `local.bastion_connector_origins`, which `bastion-connector-origins.lock` and the tftests hold equal.
 - A weakening of the probe alone cannot pass Guard 4's per-row assertions.
 - The whole path matters only once a bastion holder flip happens, which is a separate reviewed PR.
+
+## Downtime & Cutover
+
+**Offline-inducing operation:** the Leg 1 in-place update of `cloudflare_zero_trust_tunnel_cloudflared_config.web`. It changes the `deploy.` route's origin on the sole serving connector (web-2).
+- **Surface affected:** `deploy.soleur.ai`, the deploy control plane used by releases and `push-infra-config`. It does not carry end-user traffic.
+- The other ingress rules (`ssh.`, `registry.`, catch-all) are byte-identical in the pushed config.
+
+**Zero-downtime path, the default here, by construction (expand-contract):**
+1. **Expand (PR 1, done):** the new origin `<web-1>:9443` was staged live and verified from the connector (run 49059146124: `legA=403`, TLS 1.2 refused, verify-fail on a withheld CA). It has served health probes every 5 min since.
+2. **Precursor (PR 2a):** `peer_sessions` / `self_sessions` and `reinstall_epoch` ship. PR 2a's only stunnel restart happens while `deploy.` does not use `:9443`, so it has zero user effect.
+3. **Contract (PR 2b):** a single remote-config push. cloudflared applies it as an atomic proxy swap (`orchestrator.updateIngress` → `proxy.Store`), with no connector restart and no tunnel reconnect.
+   - The old origin `:9000` stays bound throughout. That is deliberate: the T5 follow-up retires it later.
+   - At every instant, whichever config the connector holds, its origin is serving.
+   - If the push is rejected (e.g. a CA load failure), the connector keeps the old, still-serving config. That is a false-green risk, not an outage, and D12/D13/AC10 cover it.
+4. **Rollback:** the partial revert re-points at `:9000`, which never stopped serving. It applies through the Cloudflare API, independent of `deploy.` reachability.
+
+**Per-stage verification and rollback:**
+
+| Stage | Verification | Rollback |
+|---|---|---|
+| Phase 0.2 | raw-SQL replay (host pin, scalar 0/1) | n/a (read-only) |
+| PR 2a merge | Leg 2 `WEBHOOK_TLS_INSTALL_OK`; `self_sessions>0`, `peer_sessions=none` | revert PR 2a (health field only) |
+| PR 2b Leg 1 | verify step: config read-back + post-pickup 3×200 (D13), runs even on a partial Leg 1 (D14) | partial revert per Rollback recipe |
+| PR 2b post-merge | AC10a release witness; AC10 `peer_sessions` has every holder IP n>0 | partial revert; #13782 reopened |
+
+**Residual downtime accepted:** none planned. The one undocumented edge is requests already in flight on the swapped-out proxy at the instant of the swap: source closes `proxyShutdownC` after the swap, and in-flight handling was not found.
+- **Bound:** at most one in-flight deploy-hook request. The release workflow's `deploy-status` poll loops `STATUS_POLL_MAX_ATTEMPTS`, but whether its initial deploy POST retries is unverified. A dropped POST surfaces as a release failure (AC10a), and re-running the release recovers it.
+- **No maintenance window is needed.** Do not merge while a release deploy is mid-flight on `deploy.`. AC10a records the coincident release outcome.
+- **Sign-off:** CPO (plan time) under the `single-user incident` threshold.
+
+## Network-Outage Deep-Dive
+
+| Layer | Status | Artifact |
+|---|---|---|
+| L3 firewall allow-list | verified | Public `:9000`/`:9443` denied (`firewall-9000-deny.test.sh` `DENIED_PORTS = (9000, 9443)`). The connector reaches `<web-1>:9443` over the 10.0.1.0/24 private network (run 49059146124 `legA=403` from web-2). The bastion's nft output rule is contracted to `:9443` in this PR (Guard 4). PR 2a's Leg 2 SSH to web-1 uses the existing CI path that PR 1's Leg 2 used green. |
+| L3 DNS / routing | verified | `deploy.soleur.ai` is a tunnel hostname (CNAME to the tunnel, unchanged). The origin is a private IP literal (no DNS). Private routing was proven by the same run. |
+| L7 TLS | verified | stunnel `sslVersionMin = TLSv1.3`; served cert SHA equals the CA SHA (`served_sha256=cert_sha256` in Better Stack rows). Go verifies the IP SAN with no SNI (source plus the CTO's Docker run). `ca_pool` is read once per config apply (`LoadOriginCA`). |
+| L7 application | verified | `webhook.service` still binds `0.0.0.0:9000`; stunnel `connect = 127.0.0.1:9000`; every hook is HMAC-gated (`hooks.json.tmpl`). The verify step's `deploy-status` 200 (with HMAC) is the end-to-end proof. |
+
+Gaps to close before implementation: none beyond the plan's Phase 0 / PR 2a readbacks.
+
+## Open Questions
+
+- Should a future PR ship cloudflared's `cloudflared_orchestration_config_version` gauge, or read the API `connections` `config_version`, as a per-connector applied-version signal? It would detect a rejected config directly instead of inferring it from `peer_sessions`. It is not needed for #13782, and is noted for the T5 follow-up issue body.
+- The exact peer-address format in stunnel 5.72's `accepted connection from` line (`ip:port` vs other) is unverified. PR 2a's `self_sessions>0` readback settles it before PR 2b depends on it.
 
 ## Alternative Approaches Considered
 
@@ -1045,11 +1127,11 @@ Marketing, Legal, Finance, Sales, Ops and Support have no implications: no publi
    - **Mitigation:** rebase on whichever lands first. The J2/J3 rows' `ok: live deploy.` expectation must take this PR's `https://…:9443` text. Ceiling values are re-measured after rebase, never hand-merged.
    - **Interaction:** if #14048 moves the jump holder to bastion, the F15 precondition requires the holder to be web-1 or bastion. That is independent of the deploy origin, so no semantic conflict.
 2. **Go/cloudflared verification surprise:** mitigated by the CTO's Go evidence (D8), the post-apply verify, and the partial revert per the Rollback recipe (pre-pushed revert branch), applied through the Cloudflare API.
-3. **A `ca_pool` load failure might reject the whole ingress update on a connector without the CA.** Believed, not verified. web-2 has the CA (run 49059146124). Fresh hosts fail closed before cloudflared (D3). Bastion is probe-gated (D4).
+3. **A `ca_pool` load failure rejects the whole ingress update on a connector without the CA (source-read, deepen pass).** `ingress.StartOrigins` starts every rule and returns on the first error. `tlsconfig.LoadOriginCA` errors on a missing or unreadable path. `updateIngress` does not commit the version on error, so the connector keeps serving the previous config, including the old `:9000` deploy rule. web-2 has the CA (run 49059146124), fresh hosts fail closed before cloudflared (D3), and the bastion is probe-gated (D4). A present-but-garbage PEM is accepted at apply time and fails per request, which D13's post-pickup 502 catches.
 4. **Fresh-boot fail-closed raises a Doppler-outage-during-boot cost on EVERY fresh web host, not just web-2:** `STAGE=webhook_tls_ca` runs regardless of connector role. An `exit 1` there skips every later stage for the instance's life: cloudflared install, the webhook binary, the `:9000` readiness gate, the monitors, and the container egress firewall. This is accepted (ADR-346 (b), D3). The 3-try retry bounds it.
 5. **Image bake after a bootstrap edit:** `host_scripts_content_hash` covers `soleur-host-bootstrap.sh`, so a `web-host-replace` must use a release image baked after this merge. This is the standard path for any bootstrap edit (PR 1 precedent), and the release pipeline bakes on merge.
 6. **`IP_CEIL` / `KEY_CEIL` zero-headroom ratchets:** the `:9000` → `:9443` edits keep literal counts. New prose uses `<web-1 private_ip>`. `web-hosts-generic.test.sh` is run before push.
-7. **ADR-346 ordinal:** still provisional. It is re-verified at ship against `origin/main` + `origin/*`, and the PR 1 plan observed open branches claiming 346.
+7. **ADR-346 ordinal:** settled. `ADR-346-private-network-tls-termination-for-deploy-webhook.md` is on `origin/main` (merged with PR 1), and ADR-347 is a different topic. This PR amends it in place; no new ordinal is needed.
 8. **False green while `:9000` stays open (advisor consult, D9):** a connector that rejects the remote config keeps the old plaintext rule, and every pre-merge check still passes. Mitigation: the `peer_sessions` discriminator (Guard 5, shipped and parser-proven in PR 2a), the D13 post-pickup verify, and the mandatory post-merge readback (AC10). The T5 follow-up, narrowing `webhook.service` to `127.0.0.1:9000`, is the long-term control: once it lands, the old path fails closed.
 9. **Leg 2 re-install on web-1:** removed from PR 2b by D11. The only restart happens in PR 2a, before the cutover, where it is harmless. Future `reinstall_epoch` bumps restart stunnel, so bump only while `deploy.` is idle.
 10. **`host_name` pin wrong:** a wrong pin fails loud (the alert fires immediately post-apply), never silent. Phase 0.2's readback prevents it.
@@ -1061,6 +1143,8 @@ Marketing, Legal, Finance, Sales, Ops and Support have no implications: no publi
 - **Duration strings, not integers.** Provider v4 duration attributes are Go duration **strings**. Write `"5s"` and `"1m30s"`; a bare `90` coerces and reads back `0s` (#6357/#6511).
 - **Fixtures that embed the deploy origin text break silently.** The infradir `cfg()`, `argv-bearer-sweep/01`, the holder-swap `sed`, and `origin-moved.tftest.hcl` all embed it. Grep `9000` across `apps/web-platform/infra/*.test.sh`, `apps/web-platform/infra/tests/`, `tests/scripts/` and `plugins/soleur/test/` before pushing. The `:9000` hits that must stay (peer fan-out, `webhook.service` readiness, firewall) are listed in Research Insights.
 - **`STAGE=assert` runs before the CA stage.** Never add a CA assertion there.
+- **Never match only `Connection closed:` in the `peer_sessions` parser.** stunnel emits `closed`, `reset`, `reset/closed` or `closed/reset`, and older builds say `sent to SSL`. Count bytes in both directions, and reset the id map on a stunnel restart.
+- **A missing `ca_pool` file silently keeps the OLD config on that connector.** The rejection lives in cloudflared's journal, which is not shipped. Only `peer_sessions` and the post-pickup verify surface it.
 - **Re-measure the ceilings after any rebase onto the #12867 PRs.** `IP_CEIL` / `KEY_CEIL` are hard values; do not hand-merge them.
 
 ## References

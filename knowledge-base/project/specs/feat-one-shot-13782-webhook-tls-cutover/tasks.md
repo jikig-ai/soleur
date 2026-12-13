@@ -23,7 +23,11 @@ The rulings live in `decision-challenges.md` (D1-D16, CPO, user-challenges). Run
 ## Phase P: Precursor PR 2a (sibling branch from origin/main, Ref #13782)
 
 - [ ] P.1 RED: Guard 5 rows in `apps/web-platform/infra/webhook-tls.test.sh` (peer_sessions / self_sessions matrix, run under the script's real `set` options).
-- [ ] P.2 GREEN: `apps/web-platform/infra/soleur-webhook-tls.sh` emits `peer_sessions=` and `self_sessions=`, counting completed sessions only, and renders `err` on a journal failure.
+- [ ] P.2 GREEN: `apps/web-platform/infra/soleur-webhook-tls.sh` emits `peer_sessions=` and `self_sessions=`.
+  - It counts a session per stunnel `LOG5[<id>]` that has both an `accepted connection from <peer>` line and a `Connection <closed|reset|reset/closed|closed/reset>: N … sent to (TLS|SSL), M … sent to socket` line with N>0 and M>0.
+  - It resets the id map at a stunnel restart.
+  - It renders `err` on a journal failure.
+  - Guard 5 rows 2b and 2c cover the reset-status and restart cases.
 - [ ] P.3 `apps/web-platform/infra/server.tf`: `webhook_tls_install.triggers_replace` gains `reinstall_epoch = 1`.
 - [ ] P.4 Runbook rows in `knowledge-base/engineering/operations/runbooks/betterstack-log-query.md`: the `reinstall_epoch` bump as the no-SSH reinstall, restarting stunnel, so bump only while deploy. is idle.
 - [ ] P.5 Run `webhook-tls.test.sh` and `terraform validate`, then ship PR 2a.
