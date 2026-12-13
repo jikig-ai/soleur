@@ -42,7 +42,7 @@ Author the complete **Gate 2** infrastructure, worker runtime hardening, machine
 - **Worst the target user experiences if this fails silently or loudly:**
   - *Account misconfiguration*: provisioning onto `Soleur Keyward` (`ef4cdd...`) breaks `ADR-341` Guard 3 isolation; mitigated by hard-pinning `local.cf_account_id = "66d4f93f7397f196544e9fe84c3557c2"` and enforcing closed-set HCL guard `main.test.sh` (with negative mutations).
   - *Unverified state-machine / approval / budget / fencing bugs*: could cause duplicate deploys, double credit charges, unauthorized merges, or cross-tenant reads; mitigated by the machine-readable workflow validator, 51-scenario conformance suite, durable cross-isolate nonce/inbox dedup, and external `reconcile-by-opKey` probe.
-  - *Live mutation without authorization*: avoided completely — this PR authors & validates IaC offline only and stops before any live `terraform apply` for explicit per-command operator go-ahead (`hr-menu-option-ack-not-prod-write-auth`).
+  - *Live mutation without authorization*: avoided completely — this PR authors & validates IaC offline only and stops before any live provisioning until explicit per-command approval is granted for agent execution (`hr-menu-option-ack-not-prod-write-auth`).
 
 ## Observability (`hr-observability-as-plan-quality-gate`, `hr-observability-layer-citation`)
 
@@ -62,4 +62,4 @@ Author the complete **Gate 2** infrastructure, worker runtime hardening, machine
 - [ ] **AC3 — Worker `workerd` runtime build & 4 Gate 2 hardening items:** Deterministic `dist/index.js` builds cleanly from `src/cf-entrypoint.ts`; durable cross-isolate nonce/callback-dedup inbox, external `reconcile-by-opKey` probe, GitHub App `GitHubMergeQueuePort` HTTP client, and empirical G4 telemetry calibration all implemented and unit/mutation-tested under `no-network.ts` and strict `workerd` `tsc --noEmit`.
 - [ ] **AC4 — Machine-readable reference workflow validator:** `src/workflow-validator.ts` compiles and validates ADR-344 §1's full normative transition table (reachability, mutually exclusive predicates, exhaustive external events, typed approvals, terminal closure, wrong-status rejection) with negative mutation tests.
 - [ ] **AC5 — 51-scenario ADR-344 §4 conformance suite & §2.3 DR verification:** `test/adr-344-conformance.test.ts` executes and passes all 51 scenarios across all 7 categories; `test/dr-verification.test.ts` executes and passes all 7 provisional pilot DR targets.
-- [ ] **AC6 — No live mutation without explicit go-ahead:** Zero `terraform apply` or live Cloudflare mutations executed; exact live apply/smoke commands presented to the operator for explicit per-command go-ahead.
+- [ ] **AC6 — No live mutation without explicit go-ahead:** Zero live Cloudflare mutations executed; exact agent-run provisioning/smoke commands presented for explicit per-command approval.
