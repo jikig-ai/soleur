@@ -2137,23 +2137,26 @@ means Leg 2 never ran (the SSH token gate skipped it, or the commit carried `[sk
 reinstalled.
 
 **Every bump restarts `soleur-webhook-tls.service` (stunnel on `:9443`), and the bump's merge starts a release.**
-`web-platform-release.yml` triggers on `apps/web-platform/**`, which includes `infra/`, and nothing serializes that
-release with the apply's Leg 2. The deploy itself runs in the release's `workflow_run` run, which starts when main CI
-finishes for the merge commit; the push-triggered run only builds. After the cutover, `deploy.` traffic rides `:9443`, so
-the deploy POST or a `deploy-status` poll can land on the restart, or on a failed key fetch, and go red. So:
+These are the measured facts. The step-by-step procedure for a bump after the cutover lands with the cutover PR (#14073),
+and it must meet the constraints listed after the facts.
 
-1. Before merging, confirm nothing else is deploying: neither
-   `gh run list --workflow web-platform-release.yml --limit 5 --json status,databaseId` nor
-   `gh run list --workflow ci.yml --branch main --limit 5 --json status,databaseId` may show a run whose status is anything
-   other than `completed` (a main CI run still going will start a deploy when it finishes).
-2. After merging, list the merge commit's runs: `gh run list --commit <merge-sha> --json workflowName,databaseId,status,event`.
-   That gives the `apply-web-platform-infra.yml` run. The deploying `web-platform-release.yml` run appears there with
-   `event` `workflow_run` once CI finishes.
-3. Wait for `WEBHOOK_TLS_INSTALL_OK` in the apply log. If the deploying release run failed, first check whether the new
-   version went live anyway (a POST reset after the host accepted it still completes the swap): read that run's last
-   `deploy-status` poll in its log. If it already reports the new tag with `exit_code` 0, do not re-run, because a re-run
-   swaps the container a second time. Otherwise re-run it (`gh run rerun <release-id> --failed`), only after the marker,
-   and confirm the new version through the release's own verification step.
+- `web-platform-release.yml` triggers on `apps/web-platform/**`, which includes `infra/`. The deploy runs in the
+  release's `workflow_run` run, which starts when main CI (`ci.yml`) finishes for the merge commit; the push-triggered run
+  only builds. Nothing serializes that deploy with the apply's Leg 2.
+- Before the cutover, deploys reach web-1 on `:9000`, so a stunnel restart cannot touch them.
+- After the cutover, the deploy POST rides `:9443` and has no retry, so a POST that lands on the restart, or on a failed
+  key fetch, goes red. The `deploy-status` poll retries a failed or empty answer, so a brief restart only costs it a retry.
+- A POST reset after the host accepted it still completes the swap, and the failed run's log then holds no poll (the
+  verify step is skipped). A re-run posts again and swaps the container a second time.
+
+Constraints for the post-cutover procedure:
+
+1. Merge a bump only when no `web-platform-release.yml` run and no main `ci.yml` run has a status other than `completed`.
+2. Find the merge commit's runs with `gh run list --commit <merge-sha> --json workflowName,databaseId,status,event`.
+3. Treat the bump as done only after `WEBHOOK_TLS_INSTALL_OK` in the apply log.
+4. Before re-running a failed deploy, read the live state with the no-SSH GET in
+   `plugins/soleur/skills/postmerge/references/deploy-status-debugging.md`. If it reports the new tag with `exit_code` 0,
+   do not re-run. Re-run only after `WEBHOOK_TLS_INSTALL_OK`.
 
 Any other change to a `triggers_replace` input restarts stunnel in the same way, with the same release interaction when the
 change is under `apps/web-platform/`: an edit to any file in `files_hash` (`webhook-tls.conf.tmpl`, `soleur-webhook-tls.sh`,

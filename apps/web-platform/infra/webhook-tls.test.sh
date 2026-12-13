@@ -1027,7 +1027,12 @@ g5_expect "G5 row 2c (ids not joined across a restart)" "$G5/r2c-restart.txt" "n
 g5_expect "G5 row 2c2 (systemd Started line alone separates ids)" "$G5/r2c2-started-only.txt" "none" "1"
 g5_expect "G5 row 2d (bytes in one direction only)" "$G5/r2d-one-way.txt" "none" "1"
 g5_expect "G5 row 4 (journalctl fails -> err, never none/0)" "FAIL" "err" "err"
-g5_expect "G5 row 5 (three peers, interleaved ids, C-sorted)" "$G5/r5-interleaved.txt" "10.0.1.13:2,10.0.1.70:1,10.0.1.9:1,10.0.11.2:1" "1"
+# Row 5 runs under a collating locale when the host has one (en_US.UTF-8 orders 10.0.11.2 first), so a dropped
+# LC_ALL=C on the script's sort goes red; under C/C.UTF-8 only the order-vs-gawk-iteration half is pinned.
+_G5_LOC="C.UTF-8"
+if grep -qiE '^en_US\.utf-?8$' < <(locale -a 2>/dev/null); then _G5_LOC="en_US.UTF-8"
+else printf '[NOTE] webhook-tls G5 row 5: no en_US.UTF-8 locale; the LC_ALL=C half of the sort pin is not exercised\n' >&2; fi
+LC_ALL="$_G5_LOC" g5_expect "G5 row 5 (three peers, interleaved ids, C-sorted)" "$G5/r5-interleaved.txt" "10.0.1.13:2,10.0.1.70:1,10.0.1.9:1,10.0.11.2:1" "1"
 g5_expect "G5 row 2c3 (stunnel banner alone separates ids)" "$G5/r2c3-banner-only.txt" "none" "1"
 g5_expect "G5 row 2c4 (Configuration successful alone separates ids)" "$G5/r2c4-config-only.txt" "none" "1"
 g5_expect "G5 row 7 (accept phrase off an accept line, non-IP peer)" "$G5/r7-phrase-elsewhere.txt" "none" "1"

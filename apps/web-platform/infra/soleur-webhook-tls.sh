@@ -210,7 +210,8 @@ fi
 # joined across it. A SIGHUP reload also logs `Configuration successful` and would over-split (undercount
 # only); nothing reloads stunnel today (no ExecReload; the installer restarts it). A late duplicate startup
 # line between a session's syslog and stderr copies can split it in two (n inflated by one, only for a
-# session that ends within moments of a stunnel start); it never creates presence for a peer that sent nothing. The bind IP and loopback count as self; every other peer is listed (holder membership is
+# session that ends within moments of a stunnel start); it never creates presence for a peer that sent
+# nothing. The bind IP and loopback count as self; every other peer is listed (holder membership is
 # asserted at query time, never here, since this file is in webhook_tls_install files_hash).
 _wtls_sessions() {
   awk -v self_ip="$1" '
