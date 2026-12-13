@@ -10,7 +10,9 @@
 #   health  (default) Probes soleur-webhook-tls.service liveness, :9443 bind, TLS 1.3
 #           verification against /etc/soleur/webhook-tls-ca.pem, TLS 1.2 refusal, served
 #           cert SHA-256 parity, and cert expiry (< 90d), emitting SOLEUR_WEBHOOK_TLS_HEALTH
-#           and (on fault) user.crit SOLEUR_WEBHOOK_TLS_REFUSED via emit_refusal().
+#           and (on fault) user.crit SOLEUR_WEBHOOK_TLS_REFUSED via emit_refusal(). The health line
+#           also carries peer_sessions=<ip>:<n>[,...]|none|err and self_sessions=<n>|err: completed
+#           TLS sessions per peer over the trailing 16 min of the terminator's journal (#13782 D12).
 set -uo pipefail
 case "$-" in
   *x*) printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78 ;;
@@ -184,10 +186,93 @@ if [ "$l" = 1 ] && [ -n "$BIND_IP" ] && [ -r "$CA_FILE" ]; then
     if [ "$_tls12_rc" -ne 0 ]; then
       tls12_refused=1
     fi
+
+    # Self-session exchange (#13782 D12): the two probes above send no application data, so stunnel logs
+    # their close as 0/0 bytes, which never counts as a completed session. One request over the verified
+    # TLS 1.3 path gives self_sessions its expected > 0 baseline (the parser self-check). Result ignored.
+    # It is a malformed request line: Go net/http answers 400 and closes before any handler or middleware
+    # runs, so `webhook -verbose` logs nothing and Vector ships no row. Bytes flow both ways, so the session
+    # counts. Budget: TLS probes 29s (11+11+7) + journal read 11s + two systemctl calls with no timeout
+    # wrapper (sd-bus default 25s each) + typically a few seconds of ss/openssl/awk over <= 20000 lines/logger
+    # = ~100s, under the unit's TimeoutStartSec=120 and well under the 300s period.
+    printf 'X\r\n\r\n' | timeout -k 2 5 openssl s_client -connect "${BIND_IP}:9443" -tls1_3 \
+      -CAfile "$CA_FILE" -verify_return_error -verify_ip "$BIND_IP" -quiet >/dev/null 2>&1 || true
   fi
 fi
 
-logger -t "$LOG_TAG" "SOLEUR_WEBHOOK_TLS_HEALTH unit=$st nrestarts=$nr fetch_rc=$rc bind=${b:-none} listener=$l tls13_ok=$tls13_ok tls12_refused=$tls12_refused served_sha256=$sv cert_sha256=$cs notafter_days=$nd"
+# Completed TLS sessions per peer over the trailing 16 minutes (#13782 D12, read from the terminator's journal):
+# about three timer periods, so overlapping rows count the same session again and counts never add up across
+# rows. -n 20000 bounds the read; a truncated read drops the oldest lines and can only undercount: strict for
+# presence checks, lenient for peer_sessions=none (not expected on a private bind).
+# A session counts only when ONE stunnel connection id logs both `accepted connection from <peer>` and
+# `Connection <closed|reset|reset/closed|closed/reset>: N byte(s) sent to TLS|SSL, M byte(s) sent to socket`
+# with N > 0 and M > 0: stunnel logs the accept BEFORE the handshake, so a cert-rejecting client is accepted
+# and then closes at 0 bytes. Ids restart with stunnel, so a startup line opens a new epoch and ids are never
+# joined across it. A SIGHUP reload also logs `Configuration successful` and would over-split (undercount
+# only); nothing reloads stunnel today (no ExecReload; the installer restarts it). A late duplicate startup
+# line between a session's syslog and stderr copies can split it in two (n inflated by one, only for a
+# session that ends within moments of a stunnel start); it never creates presence for a peer that sent
+# nothing. The bind IP and loopback count as self; every other peer is listed (holder membership is
+# asserted at query time, never here, since this file is in webhook_tls_install files_hash).
+_wtls_sessions() {
+  awk -v self_ip="$1" '
+    function peer_ip(tok) {
+      sub(/:$/, "", tok)
+      if (tok ~ /^\[/) { sub(/^\[/, "", tok); sub(/\].*$/, "", tok) } else { sub(/:[0-9]+$/, "", tok) }
+      sub(/^::[fF][fF][fF][fF]:/, "", tok)
+      return tok
+    }
+    /^Start(ing|ed) / || /Configuration successful/ || /LOG[0-7]\[ui\]: stunnel [0-9]/ { epoch++; next }
+    {
+      if (!match($0, /LOG[0-7]\[[0-9]+\]: /)) next
+      id = epoch SUBSEP substr($0, RSTART + 5, RLENGTH - 8)
+      rest = substr($0, RSTART + RLENGTH)
+      if (match(rest, /^Service \[[A-Za-z0-9_.-]+\] accepted connection from /)) {
+        split(substr(rest, RSTART + RLENGTH), f, " ")
+        ip = peer_ip(f[1])
+        # First accept wins. Defensive only: the default sequential stunnel log ids are assumed unique within a
+        # stunnel process (no row pins this guard).
+        if (ip ~ /^[0-9A-Fa-f:.]+$/ && !(id in peer)) peer[id] = ip
+        next
+      }
+      if (match(rest, /^Connection (closed|reset|reset\/closed|closed\/reset): [0-9]+ byte[(]s[)] sent to (TLS|SSL), [0-9]+ byte[(]s[)] sent to socket/)) {
+        split(rest, f, " ")
+        if (f[3] + 0 > 0 && f[8] + 0 > 0) done[id] = 1
+      }
+    }
+    END {
+      selfn = 0
+      for (id in done) {
+        if (!(id in peer)) continue
+        ip = peer[id]
+        if (ip == self_ip || ip ~ /^127\./ || ip == "::1") selfn++
+        else cnt[ip]++
+      }
+      print "self " selfn
+      for (ip in cnt) print "peer " ip ":" cnt[ip]
+    }'
+}
+
+# A journal read failure renders err in both fields, never none / 0.
+peer_sessions="err"
+self_sessions="err"
+_jrc=0
+_jout="$(timeout -k 3 8 journalctl -u "${UNIT}.service" --since "-16min" -n 20000 -o cat --no-pager -q 2>/dev/null)" || _jrc=$?
+if [ "$_jrc" -eq 0 ]; then
+  _arc=0
+  _sess="$(printf '%s\n' "$_jout" | _wtls_sessions "$BIND_IP")" || _arc=$?
+  _self="$(printf '%s\n' "$_sess" | sed -n 's/^self //p')"
+  if [ "$_arc" -eq 0 ] && [[ "$_self" =~ ^[0-9]+$ ]]; then
+    _prc=0
+    _peers="$(printf '%s\n' "$_sess" | sed -n 's/^peer //p' | LC_ALL=C sort | paste -sd, -)" || _prc=$?
+    if [ "$_prc" -eq 0 ]; then
+      self_sessions="$_self"
+      peer_sessions="${_peers:-none}"
+    fi
+  fi
+fi
+
+logger -t "$LOG_TAG" "SOLEUR_WEBHOOK_TLS_HEALTH unit=$st nrestarts=$nr fetch_rc=$rc bind=${b:-none} listener=$l tls13_ok=$tls13_ok tls12_refused=$tls12_refused served_sha256=$sv cert_sha256=$cs notafter_days=$nd peer_sessions=$peer_sessions self_sessions=$self_sessions"
 
 r=""
 add_reason() {
