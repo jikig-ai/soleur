@@ -1272,7 +1272,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: sudo bash apps/x/infra/wfonly.test.sh
-      - run: bash ./tests/scripts/test-wfonly2.sh --binary "$X"
+      - run: bash ./tests/scripts/test-wfonly2.sh --binary $X
       - run: bash tests/scripts/test-registered.sh
 #      - run: true && bash tests/scripts/test-commented.sh
       - run: echo hi  # then: true && bash tests/scripts/test-trailing.sh
@@ -1388,9 +1388,9 @@ jobs:
       - name: block body (the #13857 measure.test.sh shape)
         run: |
           set -e
-          bash apps/y/test/infra/blockonly.test.sh --binary "$B"
+          bash apps/y/test/infra/blockonly.test.sh --binary $B
           UB_FILE=tests/scripts/test-ubfile.sh
-          echo "pin tests/scripts/test-echo.sh"
+          echo pin tests/scripts/test-echo.sh
           timeout 60 bash tests/scripts/test-timeout.sh
       - run: bash tests/scripts/test-multi.sh.bak; bash tests/scripts/test-multi.sh
       - run: bash mytests/scripts/test-preb.sh
@@ -1588,8 +1588,9 @@ ASSERTED=$((ASSERTED + 1))
 # (xiii) Fixture a13n: only a run: value is a command (#14096 review rulings).
 # exec bash, `cd . && bash` and a leading ./ SKIP; a quoted `&& bash <path>`, a
 # with: path:/script: block, a folded run: >, a backslash-continued line, a
-# `2>&1 || true` tail, a `<path>-old` sibling, a quoted first word ('echo' bash
-# <path>) and a `- bash <path>` line inside a run block all dispatch.
+# `2>&1 || true` tail, a `<path>-old` sibling and a `- bash <path>` line inside
+# a run block all dispatch. The backslash row has its own block, since a backslash
+# refuses every line of its block.
 # The run: | block sits right before the with: blocks, so a block that never
 # ends at a shallower line would read their ./<path> and bash <path> lines.
 new_fixture a13n
@@ -1608,10 +1609,10 @@ jobs:
       - run: cd . && bash tests/scripts/test-cdand.sh
       - run: ./tests/scripts/test-dotslash.sh
       - run: echo "x && bash tests/scripts/test-qecho.sh"
-      - run: 'echo' bash tests/scripts/test-qfirst.sh
       - run: |
           chmod +x \
             ./tests/scripts/test-bscont.sh
+      - run: |
           bash tests/scripts/test-ortrue.sh 2>&1 || true
           bash tests/scripts/test-dashold.sh-old
           - bash tests/scripts/test-dashblk.sh
@@ -1629,7 +1630,7 @@ WF
 for _l in exec cdand dotslash; do
   printf '#!/usr/bin/env bash\necho SHOULD-NOT-DISPATCH-%s >&2\nexit 1\n' "$_l" > "$F/tests/scripts/test-$_l.sh"
 done
-for _l in qecho qfirst pathblk bodyblk folded bscont ortrue dashold dashblk; do
+for _l in qecho pathblk bodyblk folded bscont ortrue dashold dashblk; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$F/tests/scripts/test-$_l.sh"
 done
 g "$F" add scripts/test-all.sh .github tests
@@ -1651,7 +1652,7 @@ for _l in exec cdand dotslash; do
   fi
   ASSERTED=$((ASSERTED + 1))
 done
-for _l in qecho qfirst pathblk bodyblk folded bscont ortrue dashold dashblk; do
+for _l in qecho pathblk bodyblk folded bscont ortrue dashold dashblk; do
   if has "member=test-$_l tier=branch verdict=PASS"; then
     pass "arm 13n: the $_l shape is not a qualifying execution and dispatches"
   else
@@ -1720,14 +1721,13 @@ for _l in pushmain pushscalar jobpr inputpr prtflow cmtpr flownest; do
   ASSERTED=$((ASSERTED + 1))
 done
 
-# (xv) Fixture a13p: the text after the path must be plain arguments, quoting
-# must close on its own line, and a run: key counts only at its step key column
-# (#14096 fix round). A pipe, a background &, a ; separator, a > redirect or a
-# trailing backslash after the path; a single-quoted echo; an open multi-line
-# string; an escaped quote; a run: line inside a script: block; a sibling key
-# that ends a run: | block; a `nice` wrapper; and <path>_x, <path>/y and
-# <path>z siblings all dispatch. A `run: |-` block and a quoted first word
-# before && still SKIP.
+# (xv) Fixture a13p: the text after the path must be plain arguments, and a run:
+# key counts only at its step key column (#14096 fix round). A quote anywhere in
+# the value, a run: key under a with: mapping, a pipe, a background &, a ;
+# separator or a > redirect after the path, a run: line inside a script: block, a
+# sibling key that ends a run: | block, a `nice` wrapper, and <path>_x, <path>/y
+# and <path>z siblings all dispatch. A `run: |-` block still SKIPs. (The
+# quoting, backslash and backtick refusals each have their own block in a13q.)
 new_fixture a13p
 assert_fixture_dir "$F"
 assert_fixture_dir "$FD"
@@ -1743,6 +1743,9 @@ jobs:
       - run: |-
           bash tests/scripts/test-chomp.sh
       - run: echo "a" && bash tests/scripts/test-qand.sh
+      - uses: actions/github-script@v7
+        with:
+          run: bash tests/scripts/test-withrun.sh
       - run: |
           echo a
         env:
@@ -1753,27 +1756,17 @@ jobs:
       - run: bash tests/scripts/test-semi.sh; echo done
       - run: bash tests/scripts/test-redirout.sh > log
       - run: |
-          bash tests/scripts/test-bshit.sh \
-            --flag
-          echo 'x && bash tests/scripts/test-sqecho.sh'
-          echo "x\" && bash tests/scripts/test-escq.sh "y"
           nice bash tests/scripts/test-nice.sh
           bash tests/scripts/test-rb.sh_x
           bash tests/scripts/test-rb.sh/y
           bash tests/scripts/test-rb.shz
-      - run: |
-          echo "start
-          bash tests/scripts/test-mlquote.sh
-          end"
       - uses: actions/github-script@v7
         with:
           script: |
             run: bash tests/scripts/test-rununder.sh
 WF
-for _l in chomp qand; do
-  printf '#!/usr/bin/env bash\necho SHOULD-NOT-DISPATCH-%s >&2\nexit 1\n' "$_l" > "$F/tests/scripts/test-$_l.sh"
-done
-for _l in sibling tee bg semi redirout bshit sqecho mlquote escq nice rb rununder; do
+printf '#!/usr/bin/env bash\necho SHOULD-NOT-DISPATCH-chomp >&2\nexit 1\n' > "$F/tests/scripts/test-chomp.sh"
+for _l in qand withrun sibling tee bg semi redirout nice rb rununder; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$F/tests/scripts/test-$_l.sh"
 done
 g "$F" add scripts/test-all.sh .github tests
@@ -1786,16 +1779,14 @@ run_lane "$F" "$FD/members.txt"
 _a13p_clean=0
 if [[ $LANE_RC -eq 0 ]] && ! grep -qF 'SHOULD-NOT-DISPATCH' "$LANE_OUT" \
    && ! has 'branch-tier truncated' && ! has 'ci-step-scan=degraded'; then _a13p_clean=1; fi
-for _l in chomp qand; do
-  if [[ $_a13p_clean -eq 1 ]] \
-     && has "member=test-$_l tier=branch verdict=SKIP seconds=0 reason=ci-step-only workflow=tails.yml"; then
-    pass "arm 13p: the $_l shape executes the suite and SKIPs"
-  else
-    fail "arm 13p $_l skip: rc=$LANE_RC; out: $(tail -24 "$LANE_OUT")"
-  fi
-  ASSERTED=$((ASSERTED + 1))
-done
-for _l in sibling tee bg semi redirout bshit sqecho mlquote escq nice rb rununder; do
+if [[ $_a13p_clean -eq 1 ]] \
+   && has "member=test-chomp tier=branch verdict=SKIP seconds=0 reason=ci-step-only workflow=tails.yml"; then
+  pass "arm 13p: the chomp shape executes the suite and SKIPs"
+else
+  fail "arm 13p chomp skip: rc=$LANE_RC; out: $(tail -24 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+for _l in qand withrun sibling tee bg semi redirout nice rb rununder; do
   if has "member=test-$_l tier=branch verdict=PASS"; then
     pass "arm 13p: the $_l shape is not a qualifying execution and dispatches"
   else
@@ -1804,13 +1795,13 @@ for _l in sibling tee bg semi redirout bshit sqecho mlquote escq nice rb rununde
   ASSERTED=$((ASSERTED + 1))
 done
 
-# (xvi) Fixture a13q: a hit is held until its context is known readable
-# (#14096 escalated fix round). An inline run: value followed by a more-indented
-# line (YAML folds it into the command), a run: | block holding any escaped or
-# unclosed quote (a string that closes and reopens, an escaped quote inside an
-# open string, a string opened after a backslash continuation, an unclosed quote
-# after the hit), `cmd || bash <path>`, a `- run:` line inside a script: | block,
-# and any file holding an open multi-line YAML quoted scalar all dispatch. An
+# (xvi) Fixture a13q: a run: | block is read only when every line of it is in
+# the subset (#14096 escalated rounds). A block holding a double quote (an open
+# string with the hit inside it, or an unclosed quote after the hit), a single
+# quote, an escaped quote, a backslash or a backtick drops its hit; a line after
+# one ending in || is not a command start; `cmd || bash <path>` never runs the
+# suite; a `- run:` line inside a script: | block is skipped whole. Each refusal
+# sits in its own block, so a row reds only when its own guard is removed. An
 # inline hit followed by a sibling key still SKIPs, in a file that also holds an
 # apostrophe in a plain name: and a # inside a quoted name: (neither opens a scalar).
 new_fixture a13q
@@ -1831,46 +1822,33 @@ jobs:
         run: bash tests/scripts/test-envsib.sh
         env:
           A: b
-      - run: bash tests/scripts/test-fold.sh
-          || true
       - run: |
-          echo "a" "b
-          bash tests/scripts/test-reopen.sh
-          c"
-      - run: |
-          echo "a
-          b \" c
-          bash tests/scripts/test-escopen.sh
-          "
-      - run: |
-          echo a \
-            "open
-          bash tests/scripts/test-bsopen.sh
-          echo b \
-            close"
+          echo "start
+          bash tests/scripts/test-mlquote.sh
+          end"
       - run: |
           bash tests/scripts/test-unclosed.sh
           echo "unclosed
+      - run: |
+          echo 'x && bash tests/scripts/test-sqecho.sh'
+      - run: |
+          echo "x\" && bash tests/scripts/test-escq.sh "y"
+      - run: |
+          bash tests/scripts/test-bshit.sh \
+            --flag
+      - run: |
+          echo `date` && bash tests/scripts/test-bt.sh
+      - run: |
+          true ||
+          bash tests/scripts/test-splitor.sh
       - run: true || bash tests/scripts/test-orbefore.sh
       - uses: actions/github-script@v7
         with:
           script: |
             - run: bash tests/scripts/test-dashscript.sh
 WF
-cat > "$F/.github/workflows/poison.yml" <<'WF'
-on: pull_request
-jobs:
-  a:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/github-script@v7
-        with:
-          script: "a
-            b"
-      - run: bash tests/scripts/test-dqscalar.sh
-WF
 printf '#!/usr/bin/env bash\necho SHOULD-NOT-DISPATCH-envsib >&2\nexit 1\n' > "$F/tests/scripts/test-envsib.sh"
-for _l in fold reopen escopen bsopen unclosed orbefore dashscript dqscalar; do
+for _l in mlquote unclosed sqecho escq bshit bt splitor orbefore dashscript; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$F/tests/scripts/test-$_l.sh"
 done
 g "$F" add scripts/test-all.sh .github tests
@@ -1888,11 +1866,73 @@ else
   fail "arm 13q envsib skip: rc=$LANE_RC; out: $(tail -24 "$LANE_OUT")"
 fi
 ASSERTED=$((ASSERTED + 1))
-for _l in fold reopen escopen bsopen unclosed orbefore dashscript dqscalar; do
+for _l in mlquote unclosed sqecho escq bshit bt splitor orbefore dashscript; do
   if has "member=test-$_l tier=branch verdict=PASS"; then
-    pass "arm 13q: the $_l shape is held unreadable and dispatches"
+    pass "arm 13q: the $_l shape is not read as a command and dispatches"
   else
     fail "arm 13q $_l dispatch: rc=$LANE_RC; out: $(tail -24 "$LANE_OUT")"
+  fi
+  ASSERTED=$((ASSERTED + 1))
+done
+
+# (xvii) Fixture a13r: the scan reads only a YAML subset, and a run: key counts
+# only on an item of a job's steps: list (#14096 escalated round 2). Each row is
+# its own workflow, since a line outside the subset refuses its whole file: an
+# inline run: value continued on a more-indented line (here `- || true`, itself a
+# valid item line), a plain value holding ": ", a single-quoted name: followed by
+# more text, an open double-quoted with: scalar, an inline run: value that opens a
+# quoted string continued at the step key column, a quoted key opening a string, a
+# folded run: > block and a run: | under with: (both holding a `- run:` line), a
+# keyless `- |` step holding a run: line at the step key column, a run: key of an
+# item in an action input list, and a `- run:` item under
+# strategy.matrix.include all dispatch. The
+# plain control okr.yml in the same tree still SKIPs: refusal is per file.
+new_fixture a13r
+assert_fixture_dir "$F"
+assert_fixture_dir "$FD"
+mkdir -p "$F/scripts" "$F/tests/scripts" "$F/.github/workflows"
+# shellcheck disable=SC2016  # a literal stub script, expanded when it runs
+printf '#!/usr/bin/env bash\n[[ "${1:-}" == "--enumerate-commands" ]] && exit 0\nexit 0\n' > "$F/scripts/test-all.sh"
+_steps() { # <name> <steps body>: one pull_request workflow with that steps: list
+  printf 'on: pull_request\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n%s\n' "$2" > "$F/.github/workflows/$1.yml"
+}
+_steps okr '      - run: bash tests/scripts/test-okr.sh'
+_steps fold $'      - run: bash tests/scripts/test-fold.sh\n          - || true'
+_steps colon '      - run: echo a: && bash tests/scripts/test-colon.sh'
+_steps qfirst $'      - name: \'a\' b\n        run: bash tests/scripts/test-qfirst.sh'
+_steps dqscalar $'      - uses: actions/github-script@v7\n        with:\n          script: "a\n            b"\n      - run: bash tests/scripts/test-dqscalar.sh'
+_steps inlineopen $'      - run: "echo a\n        run: bash tests/scripts/test-inlineopen.sh\n        x: b"'
+_steps quotedkey $'      - name: x\n        "k": "a\n        - run: bash tests/scripts/test-quotedkey.sh\n        b"'
+_steps foldedrun $'      - run: >\n          echo\n          - run: bash tests/scripts/test-foldedrun.sh'
+_steps offcol $'      - uses: actions/github-script@v7\n        with:\n          run: |\n            - run: bash tests/scripts/test-offcol.sh'
+_steps keyless $'      - |\n        run: bash tests/scripts/test-keyless.sh'
+_steps nested $'      - uses: actions/github-script@v7\n        with:\n          commands:\n            - name: x\n              run: bash tests/scripts/test-nested.sh'
+printf 'on: pull_request\njobs:\n  a:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        include:\n          - run: bash tests/scripts/test-matrix.sh\n    steps:\n      - run: echo hi\n' \
+  > "$F/.github/workflows/matrix.yml"
+printf '#!/usr/bin/env bash\necho SHOULD-NOT-DISPATCH-okr >&2\nexit 1\n' > "$F/tests/scripts/test-okr.sh"
+for _l in fold colon qfirst dqscalar inlineopen quotedkey foldedrun offcol keyless nested matrix; do
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$F/tests/scripts/test-$_l.sh"
+done
+g "$F" add scripts/test-all.sh .github tests
+g "$F" commit -qm ci-step-subset
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && ! grep -qF 'SHOULD-NOT-DISPATCH' "$LANE_OUT" \
+   && ! has 'branch-tier truncated' && ! has 'ci-step-scan=degraded' \
+   && has "member=test-okr tier=branch verdict=SKIP seconds=0 reason=ci-step-only workflow=okr.yml"; then
+  pass "arm 13r: a plain workflow beside refused ones still SKIPs"
+else
+  fail "arm 13r okr skip: rc=$LANE_RC; out: $(tail -24 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+for _l in fold colon qfirst dqscalar inlineopen quotedkey foldedrun offcol keyless nested matrix; do
+  if has "member=test-$_l tier=branch verdict=PASS"; then
+    pass "arm 13r: the $_l shape is outside the subset or the steps: list and dispatches"
+  else
+    fail "arm 13r $_l dispatch: rc=$LANE_RC; out: $(tail -24 "$LANE_OUT")"
   fi
   ASSERTED=$((ASSERTED + 1))
 done
@@ -3183,16 +3223,17 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
 # counts ASSERTED (call-site increments), not pass/fail, so a verdict-helper
 # mutation cannot satisfy it.
-# 259 = the exact dynamic count of ASSERTED increments: 92 straight-line call sites (82 + the 10 #13930 added on main) + 3 x 16 (the three
+# 268 = the exact dynamic count of ASSERTED increments: 92 straight-line call sites (82 + the 10 #13930 added on main) + 3 x 16 (the three
 # member-table parity loops, one per shipped member row) + 2 (the arm 25 argv pair loop) + 8 (the L27 static
 # pins: one loop site run over 4 flags, plus the read count, the grep -a pin, the LC_ALL=C pin and the
 # read-error-arm pin) + 35 (Arm 26 table rows: the 34 before L18d plus l18d) + 5 (L28a-L28e: the PATH-shadowed grep/git read-error rows)
 # + 24 (#14096 ci-step-only rows: 10 in a13j, 10 in a13l, 1 in a13m, 3 in a13k) + 19 (#14096 review rows:
 # the a13n loops over 3 + 7 shapes and the a13o loops over 3 + 6 triggers) + 17 (#14096 fix round: the a13p
 # loops over 2 + 12 shapes, pushscalar in a13o, and qfirst + dashblk in a13n) + 9 (#14096 escalated round:
-# a13q, 1 SKIP row + a loop over 8 held shapes). Recount when a row, loop or
+# a13q, 1 SKIP row + a loop over 8 held shapes) + 9 (#14096 escalated round 2: qfirst leaves a13n (-1); a13p
+# loops over 1 + 10 shapes (-3); a13q 1 + 9 (+1); a13r 1 + 11 (+12)). Recount when a row, loop or
 # the shipped member count changes.
-MIN_ASSERTED=259
+MIN_ASSERTED=268
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

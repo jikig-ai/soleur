@@ -807,15 +807,18 @@ done
 #     enumerate failure disables skipping entirely (fail toward coverage,
 #     receipt noted);
 #   * ci-step-only (#14096) — a suite in no group that a pull_request or
-#     merge_group workflow executes from a run: step SKIPs: a PR-time workflow
+#     merge_group workflow executes from a steps: run: value SKIPs, judged only
+#     over workflow files written in the YAML subset ci_step_workflow reads (any
+#     line outside it refuses that file): a PR-time workflow
 #     check judges it, usually NOT a required one (the `test` context never runs
 #     a group-less suite). A failed scan or degraded membership runs it, and
 #     run-all.sh's direct children stay exempt while run-all.sh is registered.
 #     Accepted gaps (they can still SKIP): job/step `if:`, continue-on-error,
 #     working-directory, on.pull_request paths/types/branches filters, and shell
 #     control flow inside a run block (set +e, an earlier exit, if/case, a
-#     function never called, a group or loop closed by `|| true`, heredoc
-#     bodies, a custom `shell:`). Rationale: the
+#     function never called, a group, subshell or loop closed by `|| true`, a
+#     pipe or `&`, a left `&&` guard, heredoc bodies, a custom `shell:`).
+#     Rationale: the
 #     #14096 plan and its rulings; the gaps are tracked in #14107.
 #   * cap + per-member bound + the whole-lane budget — the tier's cost stays
 #     bounded even on a refactor-sized diff.
@@ -886,14 +889,16 @@ fi
 [[ "$MEMBERSHIP_OK" == 1 ]] || say "membership-probe=degraded reason=enumerate-failed skips=disabled"
 
 # ci_step_workflow <repo-path> — rc 0 prints the first merged-tree workflow whose
-# top-level `on:` names pull_request or merge_group (push runs only after merge)
-# and whose run: value executes <repo-path> in command position (after a line
-# start, `- `, `run:`, &&, ; or a single |, then `[exec ][sudo ]bash|sh ` or a
-# leading `./`) followed only by plain arguments (no pipe, &, ;, redirect,
-# backslash or backtick), with quoted spans reduced to a placeholder; an inline hit
-# counts only if the next line is not a folded continuation, a block hit only if
-# its run: | block has no escaped or unclosed quote, and a file holding an open
-# multi-line YAML quoted scalar never hits;
+# top-level `on:` names pull_request or merge_group (push runs only after merge),
+# that is written entirely in the YAML subset the scan reads (plain keys, `- `
+# items, values closed on their line, block scalars; a quoted key, an anchor,
+# alias or tag, an open quote or flow, a plain value holding ": ", a tab indent or
+# a more-indented continuation of a scalar refuses the file), and whose job steps:
+# item has a run: value executing <repo-path> in command position (after the value
+# start, &&, ; or a single |, then `[exec ][sudo ]bash|sh ` or a leading `./`)
+# followed only by plain arguments (no pipe, &, ;, redirect). A run value holding
+# a quote, backslash or backtick is refused (in a run: | block, the whole block),
+# and a block line after one ending in && or | is not a command start;
 # rc 1 none (incl. no workflows); rc 2 the scan failed (a non-regular or
 # unreadable *.yml, or an awk that exits >= 2 on error).
 ci_step_workflow() {
@@ -921,111 +926,147 @@ ci_step_workflow() {
       for (i = 1; i <= n; i++) if (istrig(a[i])) return 1
       return 0
     }
-    function anchor(r) {
-      return (r ~ /^[ \t]*((-[ \t]+)?run:[ \t]*)?$/ || r ~ /(&&|;|[^|]\|)[ \t]*$/)
-    }
+    function anchor(r) { return (r ~ /^[ \t]*$/ || r ~ /(&&|;|[^|&]\|)[ \t]*$/) }
     function execpos(b,   ds) {
       ds = 0
       if (length(b) >= 2 && substr(b, length(b) - 1) == "./") { b = substr(b, 1, length(b) - 2); ds = 1 }
       if (match(b, /(exec[ \t]+)?(sudo[ \t]+)?(bash|sh)[ \t]+$/)) return anchor(substr(b, 1, RSTART - 1))
       return ds && anchor(b)
     }
-    # The text after the path must be plain arguments: any pipe, list operator,
-    # redirect, background &, command separator or backslash can hide a red exit
-    # (`2>&1 || true`, `| tee`, `|| echo`, a backtick), so such a hit runs the suite.
-    function cleantail(t) { return t !~ /[|&;<>\\`]/ }
-    # A hit is held until its context is known to be readable: an inline hit until
-    # the next line shows the value ended (a more-indented line folds into it), a
-    # block hit until its run: | block ends with no unreadable quoting anywhere in
-    # it. A file holding an open multi-line YAML quoted scalar never hits.
-    function flush() {
-      if (!fpoison && (ph || (inrun && bhit && !bpoison))) hit = 1
-      ph = 0; inrun = 0; bhit = 0; bpoison = 0
-    }
-    # Does a YAML value open a quoted scalar it does not close on this line? Read
-    # the raw line: a # inside a quoted scalar is not a comment.
-    function openscalar(l,   v, o) {
-      v = l; sub(/^[ \t]*(-[ \t]+)?/, "", v)
-      if (match(v, kre)) v = substr(v, RLENGTH + 1)
-      o = substr(v, 1, 1); if (o != dq && o != sq) return 0
-      v = substr(v, 2)
-      if (o == dq) gsub(/\\./, "", v); else gsub(sq sq, "", v)
-      return !index(v, o)
-    }
-    function decide() {
-      flush()
-      if (cur != "" && hit && trig) { print cur; found = 1; return 1 }
-      return 0
-    }
-    BEGIN { p = ENVIRON["P"]; sq = sprintf("%c", 39); dq = "\""; qre = dq "[^" dq "]*" dq "|" sq "[^" sq "]*" sq
-      kre = "^[^" dq sq " \t][^:]*:([ \t]+|$)" }
-    FNR == 1 { if (decide()) exit; cur = FILENAME; hit = 0; trig = 0; inon = 0; cind = ""; bs = 0; stepcol = -1; oblk = 0; fpoison = 0 }
-    /^[^ \t#]/ {
-      flush(); if (openscalar($0)) fpoison = 1
-      inon = 0; bs = 0; stepcol = -1; oblk = 0; c = index($0, ":")
-      if (c > 0) {
-        key = substr($0, 1, c - 1); rest = substr($0, c + 1)
-        if (key == "\"on\"" || key == sq "on" sq) key = "on"
-        if (key == "on") {
-          sub(/[ \t]#.*$/, "", rest)
-          if (rest ~ /[^ \t]/) { if (hasword(rest)) trig = 1 } else inon = 1
+    # The text after the path must be plain arguments: a pipe, list operator,
+    # redirect, background & or separator can hide a red exit (`2>&1 || true`,
+    # `| tee`, `|| echo`), so such a hit runs the suite instead.
+    function cleantail(t) { return t !~ /[|&;<>]/ }
+    # The YAML value of one structure line: e empty, b literal block, f folded
+    # block, s a scalar closed on this line, x anything outside the subset the
+    # scan reads exactly (an open quote or flow, an anchor, alias or tag, a
+    # nested sequence, a plain scalar holding ": ").
+    function vtype(v,   c, i, n, d, ch, t) {
+      sub(/^[ \t]+/, "", v)
+      if (v == "" || v ~ /^#/) return "e"
+      if (v ~ /^[|][-+0-9]*[ \t]*(#.*)?$/) return "b"
+      if (v ~ /^>[-+0-9]*[ \t]*(#.*)?$/) return "f"
+      c = substr(v, 1, 1); n = length(v)
+      if (c == dq) {
+        for (i = 2; i <= n; i++) {
+          ch = substr(v, i, 1)
+          if (ch == "\\") { i++; continue }
+          if (ch == dq) return (substr(v, i + 1) ~ /^[ \t]*(#.*)?$/) ? "s" : "x"
         }
+        return "x"
       }
-      next
-    }
-    inon && /^[ \t]+[^ \t#]/ {
-      match($0, /^[ \t]*/); ind = RLENGTH
-      if (cind == "") cind = ind
-      if (ind == cind) {
-        t = substr($0, ind + 1); sub(/^-[ \t]*/, "", t)
-        if (match(t, /^[A-Za-z0-9_]+/)) {
-          w = substr(t, 1, RLENGTH); a = substr(t, RLENGTH + 1)
-          if ((a == "" || a ~ /^[ \t]*(:|#|$)/) && istrig(w)) trig = 1
+      if (c == sq) {
+        for (i = 2; i <= n; i++) if (substr(v, i, 1) == sq) {
+          if (substr(v, i + 1, 1) == sq) { i++; continue }
+          return (substr(v, i + 1) ~ /^[ \t]*(#.*)?$/) ? "s" : "x"
         }
+        return "x"
       }
+      sub(/[ \t]+#.*$/, "", v); sub(/[ \t]+$/, "", v)
+      if (c == "[" || c == "{") {
+        t = v; gsub(qre, "Q", t)
+        if (index(t, dq) || index(t, sq)) return "x"
+        n = length(t); d = 0
+        for (i = 1; i <= n; i++) {
+          ch = substr(t, i, 1)
+          if (ch == "[" || ch == "{") d++
+          else if (ch == "]" || ch == "}") { if (--d < 0) return "x" }
+        }
+        ch = substr(t, n, 1)
+        return (d == 0 && ((c == "[" && ch == "]") || (c == "{" && ch == "}"))) ? "s" : "x"
+      }
+      if (index("&*!%@`?,]}", c) || v ~ /^-([ \t]|$)/ || v ~ /:([ \t]|$)/) return "x"
+      return "s"
     }
-    # Only a run: value is a command: an inline `run: <cmd>` line, or a line of a
-    # `run: |` block (more indented than its key), where the `run:` key sits at the
-    # key column of its step. A folded `run: >` block, any other key or block
-    # scalar, and a line after one ending in a backslash never qualify. Quoted
-    # spans become a placeholder word; an escaped or unclosed quote refuses the
-    # line, and inside a run: | block it refuses every line of that block.
-    !hit && /[^ \t]/ && !/^[ \t]*#/ {
-      match($0, /^[ \t]*/); ind0 = RLENGTH
-      if (ph) { if (ind0 > phc) ph = 0; else { flush(); if (hit) next } }
-      if (inrun && ind0 <= rind) { flush(); if (hit) next }
-      if (oblk) { if (ind0 > oind) next; oblk = 0 }
-      match($0, /^[ \t]*(-[ \t]+)?/); kc = RLENGTH; cand = 0
-      if (!inrun && $0 ~ /^[ \t]*-[ \t]+[^ \t]/) stepcol = kc
-      if (!inrun && substr($0, kc + 1, 4) == "run:") {
-        if (kc != stepcol) { bs = 0; next }
-        rest = substr($0, kc + 5); sub(/[ \t]#.*$/, "", rest)
-        if (rest ~ /^[ \t]*[|][-+0-9]*[ \t]*$/) { inrun = 1; rind = kc; bs = 0; bhit = 0; bpoison = 0; next }
-        if (rest ~ /^[ \t]*>/) { bs = 0; next }
-        cand = 1
-      } else if (inrun) cand = 1
-      if (!cand) {
-        bs = 0; l = $0; sub(/[ \t]#.*$/, "", l)
-        if (l ~ /:[ \t]*[|>][-+0-9]*[ \t]*$/) { oblk = 1; oind = kc }
-        else if (openscalar($0)) fpoison = 1
-        next
-      }
-      line = $0; sub(/[ \t]#.*$/, "", line)
-      pbs = bs; bs = (line ~ /\\[ \t]*$/)
-      q = (index(line, "\\" dq) || index(line, "\\" sq))
-      if (!q) { gsub(qre, "Q", line); q = (index(line, dq) || index(line, sq)) }
-      if (q) { if (inrun) bpoison = 1; next }
-      if (pbs) next
-      off = 0; s = line
+    # A command line of a steps: run: value. Any quote, backslash or backtick
+    # refuses it (inside a run: | block, the whole block); a line after one ending
+    # in &&, || or | continues that command and is never a command start.
+    function scan(v, inblk,   c0, off, s, i, pos, post) {
+      sub(/(^|[ \t])#.*$/, "", v)
+      if (v ~ /^[ \t]*$/) return
+      if (v ~ /["`\\]/ || index(v, sq)) { if (inblk) bpoison = 1; return }
+      c0 = cont; cont = (v ~ /(&&|\|)[ \t]*$/)
+      if (c0) return
+      off = 0; s = v
       while ((i = index(s, p)) > 0) {
-        pos = off + i; post = substr(line, pos + length(p), 1)
-        if (post !~ /[A-Za-z0-9_.\/-]/ && execpos(substr(line, 1, pos - 1)) \
-            && cleantail(substr(line, pos + length(p)))) {
-          if (inrun) bhit = 1; else { ph = 1; phc = kc }
-          break
-        }
+        pos = off + i; post = substr(v, pos + length(p), 1)
+        if (post !~ /[A-Za-z0-9_.\/-]/ && execpos(substr(v, 1, pos - 1)) \
+            && cleantail(substr(v, pos + length(p)))) { if (inblk) bhit = 1; else hit = 1; return }
         s = substr(s, i + 1); off = pos
       }
+    }
+    function endblk() { if (isrun && bhit && !bpoison) hit = 1; blk = 0; isrun = 0; bhit = 0; bpoison = 0; cont = 0 }
+    function decide() {
+      endblk()
+      if (cur != "" && hit && trig && !fpoison) { print cur; found = 1; return 1 }
+      return 0
+    }
+    BEGIN { p = ENVIRON["P"]; sq = sprintf("%c", 39); dq = "\""; qre = dq "[^" dq "]*" dq "|" sq "[^" sq "]*" sq }
+    FNR == 1 {
+      if (decide()) exit
+      cur = FILENAME; hit = 0; trig = 0; fpoison = 0; inon = 0; cind = -1; injobs = 0
+      jid = -1; jk = -1; insteps = 0; sdash = -1; stepcol = -1; lastv = -1
+    }
+    # Every non-blank line outside a block scalar must be a structure line of the
+    # subset (a plain key or a `- ` item, with a value vtype accepts, never a
+    # more-indented continuation of a scalar): any other line refuses the file.
+    # A run: key counts only on an item of the steps: list of a job, at its key column.
+    {
+      l = $0
+      if (l ~ /^[ \t]*$/) next
+      match(l, /^ */); ind0 = RLENGTH
+      if (blk) {
+        if (ind0 > bind) { if (isrun) scan(substr(l, ind0 + 1), 1); next }
+        endblk()
+      }
+      c = substr(l, ind0 + 1, 1)
+      if (c == "#") next
+      if (c == "\t" || (lastv >= 0 && ind0 > lastv)) { fpoison = 1; next }
+      lastv = -1
+      match(l, /^ *(- +)?/); kc = RLENGTH; isdash = (kc > ind0); body = substr(l, kc + 1); key = ""; val = body
+      if (match(body, /^[A-Za-z_][A-Za-z0-9_.-]*:([ \t]|$)/)) {
+        key = substr(body, 1, index(body, ":") - 1); val = substr(body, index(body, ":") + 1)
+      } else if (ind0 == 0 && (body ~ /^"on":([ \t]|$)/ || body ~ ("^" sq "on" sq ":([ \\t]|$)"))) {
+        key = "on"; val = substr(body, 6)
+      } else if (!isdash) { fpoison = 1; next }
+      t = vtype(val)
+      if (t == "x" || (isdash && key == "" && t == "e")) { fpoison = 1; next }
+      if (t == "s") lastv = (key != "" ? kc : ind0)
+      if (ind0 == 0 && !isdash) {
+        inon = 0; injobs = 0; insteps = 0
+        if (key == "on") {
+          if (t == "s") { v = val; sub(/[ \t]+#.*$/, "", v); if (hasword(v)) trig = 1 }
+          else if (t == "e") { inon = 1; cind = -1 }
+        } else if (key == "jobs" && t == "e") { injobs = 1; jid = -1 }
+      } else if (inon) {
+        if (cind < 0) cind = ind0
+        if (ind0 == cind) {
+          w = key
+          if (w == "" && t == "s") { w = val; sub(/[ \t]+#.*$/, "", w); gsub(/^[ \t]+|[ \t]+$/, "", w) }
+          if (istrig(w)) trig = 1
+        }
+      } else if (injobs) {
+        if (jid < 0) jid = ind0
+        if (ind0 < jid || (ind0 == jid && isdash)) { fpoison = 1; next }
+        if (ind0 == jid) { jk = -1; insteps = 0 }
+        else {
+          if (jk < 0) jk = ind0
+          if (ind0 == jk && !isdash) { insteps = (key == "steps" && t == "e"); sdash = -1; stepcol = -1 }
+          else if (insteps) {
+            if (sdash < 0 && isdash && ind0 >= jk) sdash = ind0
+            if (isdash && ind0 == sdash) stepcol = kc
+            else if (ind0 <= sdash) insteps = 0
+          }
+        }
+      }
+      if (key == "run" && insteps && stepcol >= 0 && kc == stepcol \
+          && ((isdash && ind0 == sdash) || (!isdash && ind0 == stepcol))) {
+        if (t == "s") scan(val, 0)
+        else if (t == "b") { blk = 1; bind = kc; isrun = 1; bhit = 0; bpoison = 0; cont = 0 }
+        else if (t == "f") { blk = 1; bind = kc; isrun = 0 }
+        next
+      }
+      if (t == "b" || t == "f") { blk = 1; bind = (key != "" ? kc : ind0); isrun = 0 }
     }
     END { if (!found) decide(); exit found ? 0 : 1 }
   ' "${_wfs[@]}" 2>/dev/null)" || _rc=$?
