@@ -1043,7 +1043,13 @@ describe("provider-skills router — Step 3 trust-boundary sentences (CLO L1(c),
   // Scope to Step 3 with HTML comments stripped, so a sentence parked in a
   // comment or moved out of the trust boundary does not satisfy the pin.
   const step3 = (() => {
-    const text = router.replace(/<!--[\s\S]*?-->/g, "");
+    // Strip to a fixed point: one pass leaves a comment rebuilt from nested fragments
+    // (`<!<!-- -->-- … -->`), which would hide a sentence from the pin.
+    let text = router;
+    for (let prev = ""; prev !== text; ) {
+      prev = text;
+      text = text.replace(/<!--[\s\S]*?-->/g, "");
+    }
     const from = text.indexOf("### Step 3:");
     if (from < 0) return "";
     const bodyStart = text.indexOf("\n", from) + 1;
