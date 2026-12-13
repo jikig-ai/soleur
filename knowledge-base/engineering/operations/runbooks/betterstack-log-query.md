@@ -2052,20 +2052,25 @@ confirm `WEBHOOK_TLS_INSTALL_OK` in that apply's log.
   HTTP 400 before any handler runs, so no `webhook` log row is written, and the session closes with bytes in both directions.
   On a healthy host it is normally 3 or 4: the three previous runs' probes, plus the current one if its close line
   reached the journal in time. It can read 2 when an earlier run inside the window had `tls13_ok=0` (and so sent no
-  exchange), or when a host stall delayed a run's journal read by more than a minute. **`tls13_ok=1` with `self_sessions=0` on two rows 5 to 15 minutes apart (see below) means one of two things.** Either the parser does not
+  exchange), or when a host stall delayed a run's journal read by more than a minute. **`tls13_ok=1` with `self_sessions=0` on two consecutive rows (see below) means one of three things.** The read hit its
+  20000-line cap (for example a flood of connections that send nothing), which the row cannot show; or the parser does not
   match this host's stunnel wording, or the webhook behind stunnel (`127.0.0.1:9000`) did not answer. Tell them apart with
-  the deploy-status probe, or with the `webhook` identifier query below. If the webhook is up, fix the parser in
-  `soleur-webhook-tls.sh`. Never conclude "no peer traffic" from `peer_sessions` while `self_sessions=0`.
+  the deploy-status probe, or with the `webhook` identifier query below. If the webhook is up, the parser in
+  `soleur-webhook-tls.sh` is the likely cause; the per-connection lines are not shipped, so the line cap cannot be ruled
+  out from Better Stack. Never conclude "no peer traffic" from `peer_sessions` while `self_sessions=0`.
 - **The baseline anchor.** web-2's 3-leg check (`terraform_data.webhook_tls_ca_web2`) sends a request from `10.0.1.11`
   that counts as a session. It runs after the install when its triggers change, and alone when web-2 is replaced. Read
   the apply's markers with `gh run view <id> --log | grep -E 'WEBHOOK_TLS_(INSTALL_OK|WEB2_VERIFY_OK)' | head -n 4`. The
   anchor is the later marker present (`WEBHOOK_TLS_INSTALL_OK` alone when the web-2 marker is absent), timed by the
   ISO timestamp after the job and step columns of its log line. A web-2-only run (`WEBHOOK_TLS_WEB2_VERIFY_OK` with no
   install marker) also needs 17 minutes before any `peer_sessions` read; if one lands between the anchor and 40 minutes
-  after it, redo the baseline from that run's marker. Find such runs with
-  `gh run list --workflow apply-web-platform-infra.yml --limit 10 --json databaseId,createdAt` and the marker grep above.
-- **Calling the parser or the webhook wrong.** Only on two rows 5 to 15 minutes apart (one to three timer periods) that
-  both show `tls13_ok=1` and `self_sessions=0`: the later row's 16-minute window then holds the earlier run's probe. A
+  after it, redo the baseline from that run's marker. To find such runs, list
+  `gh run list --workflow apply-web-platform-infra.yml --created '>=<anchor date minus 1 day>' --limit 50 --json databaseId,createdAt`
+  and run the marker grep on each; judge a run by its marker's log timestamp, never by `createdAt` (applies queue, so a
+  run created before the anchor can print its marker after it).
+- **Calling the parser or the webhook wrong.** Only on two consecutive rows (no row between them, about 5 minutes apart,
+  never the two simultaneous rows a reinstall writes) that both show `tls13_ok=1` and `self_sessions=0`: the later row's
+  16-minute window then holds the earlier run's probe with about 10 minutes to spare, unless the read hit its line cap. A
   single such row is not a verdict. Its own probe's close line can reach the journal after the read, and its window holds
   an earlier probe only if a run with `tls13_ok=1` happened in the previous 16 minutes, which is not the case right after
   this script's first install, after `tls13_ok=0` rows, or after the host was down. A stunnel restart alone does not
@@ -2113,7 +2118,8 @@ query below. `scheduled-inngest-health.yml` calls `deploy.soleur.ai/hooks/innges
 the channel ships, and they are not the probe. Pick a window with no release deploy. Rows at the 15-minute slots are the
 liveness calls, including lines that do not name the hook (the `incoming HTTP GET request` and command lines). Compare
 the `webhook` rows with the health rows: a `webhook` row less than a minute before each health row, every 5 minutes,
-would be the probe (for a fixed window, use the same `BETWEEN` replacement as above). Expect none. Such rows would mean the malformed request is being logged, which is a quota
+would be the probe (for a fixed window, replace this query's `INTERVAL 30 MINUTE` line with a `BETWEEN` like the one
+above). Expect none. Such rows would mean the malformed request is being logged, which is a quota
 cost (`vector.toml` treats any new timer-driven shipped row as a fresh quota decision):
 
 ```bash
