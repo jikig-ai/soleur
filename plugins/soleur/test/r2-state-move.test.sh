@@ -719,6 +719,14 @@ post_run() {
     LEGACY_WRITES=$((LEGACY_WRITES + n))
     # Every request went to a host whose expected pair it carried, unless a test overrode that.
   fi
+  # Row 23 also counts write ATTEMPTS the fake refused before logging them: an unmodelled legacy
+  # PUT/DELETE is refused (H4) and never reaches requests.jsonl, so counting only logged requests
+  # left row 23 unable to fail (AC9b, 2026-12-13). Any refused argv naming the legacy host with a
+  # write method or a body flag counts.
+  if [[ -s "$RUN/r2/refusals.log" ]]; then
+    n="$(jq -s --arg lh "$LEGACY_HOSTNAME" '[.[] | (.argv // []) as $a | select(any($a[]; tostring | contains($lh))) | select(([range(0; $a | length) | select($a[.] == "-X") | ($a[. + 1] // "")] | any(. == "PUT" or . == "DELETE" or . == "POST")) or any($a[]; . == "-T" or . == "--upload-file" or . == "-d" or . == "--data" or . == "--data-binary"))] | length' "$RUN/r2/refusals.log")"
+    LEGACY_WRITES=$((LEGACY_WRITES + n))
+  fi
   if [[ "$mode" == say ]]; then
     inv "$(case "$W_OUT" in *NOTS:*) echo 1 ;; *) echo 0 ;; esac)" "say: every stdout line is a timestamped say line" "$W_OUT"
   fi
@@ -1427,9 +1435,23 @@ assert_eq 0 "$(tv -n "$tf_host" -a "$(printf '%s\n' "$tf_host" | wc -l)" -eq 1)"
 assert_eq "https://$SOLEUR_HOSTNAME" "$tf_host" "wire: main.tf endpoints.s3 is the Soleur account host"
 assert_eq "$tf_host" "$w_host" "wire: the wrapper's SOLEUR_HOST equals main.tf endpoints.s3"
 
+# ---- S.floor: the suite's own floor call (AC9b survivors H3c/H3d/H3e, 2026-12-13) -----------------
+# Exactly one column-0 `print_results <N>` call, no bare one, and N at least R2SM_FLOOR_MIN. The
+# minimum is a separate literal so a mutant that lowers the floor alone is caught.
+R2SM_FLOOR_MIN=1343
+_self="${BASH_SOURCE[0]}"
+_floor_lines="$(grep -cE '^print_results [0-9]+$' "$_self" || true)"
+_bare_lines="$(grep -cE '^[[:space:]]*print_results[[:space:]]*$' "$_self" || true)"
+_floor_val="$(sed -n 's/^print_results \([0-9][0-9]*\)$/\1/p' "$_self" | head -1)"
+_floor_ok=0
+if [[ "$_floor_lines" == 1 && "$_bare_lines" == 0 && -n "$_floor_val" ]] && (( _floor_val >= R2SM_FLOOR_MIN )); then
+  _floor_ok=1
+fi
+assert_eq 1 "$_floor_ok" "S.floor: one print_results <N> with N >= $R2SM_FLOOR_MIN, no bare call (floored=$_floor_lines bare=$_bare_lines N=${_floor_val:-none})"
+
 # ---- row 23: suite-wide legacy write count --------------------------------------------------------
 echo "--- row 23: suite-wide ---"
 assert_eq 0 "$LEGACY_WRITES" "23: zero PUT/DELETE/POST requests reached the legacy host across every run"
 assert_eq 0 "$(tv "$RUN_N" -ge 70)" "floor: at least 70 wrapper runs executed (got $RUN_N)"
 
-print_results 1342
+print_results 1343

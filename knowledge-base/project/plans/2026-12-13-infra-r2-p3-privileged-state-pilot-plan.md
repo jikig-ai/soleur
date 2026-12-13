@@ -1165,10 +1165,10 @@ stays a listed leak path); rows "CPO sign-off" and "CPO re-sign-off" in `decisio
 - [ ] AC7 `grep -cE '(^|[^[:alnum:]_-])(ssh|scp)([^[:alnum:]_-]|$)' knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`
       prints `0` (rc 1; rc 2 fails the AC), and a loop over each command quoted in `## Operator Holds` and
       `## Class R Checks` finds every one in the runbook with `grep -cF` (count >= 1).
-- [ ] AC8 The entity read is `Checked:` (entity Jikigai, country France, date) and B8's edits use that date;
+- [x] AC8 The entity read is `Checked:` (entity Jikigai, country France, date) and B8's edits use that date;
       `cd apps/web-platform && npx vitest run test/legal-doc-shas-guard.test.ts` green.
 - [ ] AC9 CI green on the head SHA (full battery; `--affected` may be INDEX-UNBOUND, see A6).
-- [ ] AC9b The PR body carries the mutation run of every Guard 1 and Guard 2 row in sandbox copies: row,
+- [x] AC9b The PR body carries the mutation run of every Guard 1 and Guard 2 row in sandbox copies: row,
       mutant hunk, inner rc (must be 1), and the pristine control at rc 0 (H5); a surviving mutant is
       fixed or shown equivalent.
 
