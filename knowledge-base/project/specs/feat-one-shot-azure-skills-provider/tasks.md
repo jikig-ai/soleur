@@ -94,7 +94,9 @@ Commit order is load-bearing:
   - the semantic sweep for stale Apache-only claims;
   - a positive grep for the new wording;
   - `c4-model-freshness.test.sh`, the C4 tests and `c4-count-parity.test.sh`.
-- [ ] 5.3 Record the last azure commit SHA, needed by the Phase 6.2 entry check.
+- [x] 5.3 Record the last azure commit SHA, needed by the Phase 6.2 entry check.
+  - Last azure commit: `3fcf7f6b90` (docs(adr): ADR-347 amendment (2) admits azure; license-neutral C4 wording). The azure group is `9b7df53c8f..3fcf7f6b90` (5 commits).
+  - Entry-check caveat: the line-granular `git diff -U0 ... | grep '^+[^+]'` form prints one `terraform` hit for `model.c4`. That hit is the existing `terraform destroy` on line 170, the same physical line U10 rewrites, so a line diff re-emits it. Use `git diff --word-diff=porcelain origin/main <last-azure-commit> -- knowledge-base/engineering/architecture/diagrams/model.c4` for `model.c4`: the added words are only `packs under the ADR-347 SPDX license allowlist;` (0 token hits). The `grep -ow terraform | wc -l` count is 22 at both `origin/main` and `3fcf7f6b90`. The other eight files add 0 token lines.
 
 ## 6. Terraform group (contiguous; droppable)
 
