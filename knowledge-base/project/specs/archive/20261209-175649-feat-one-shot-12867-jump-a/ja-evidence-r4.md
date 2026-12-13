@@ -92,3 +92,16 @@ That made 16 of the 18 sites green. Two sites need more than the insertion:
 
 - the SSH-stage conversion
 - the re-push, whose `show -json` ends in a `|| { … }` block
+
+## Closing reading (2026-12-12)
+
+All 18 previously `PENDING` rows in the table above were completed and merged in J-a (`#13684`, squash commit
+`5071817a3464a23c320ff9c2fb589772dba082e4`), including converting the push-apply SSH stage to a saved plan
+(`apps/web-platform/infra/ssh-stage.tfplan`) and gating the bounded re-push (`tfplan-repush`).
+
+In J-a fix round 4 (recorded in the ADR-327 addendum of 2026-12-09), the C2 call shape moved from grading a pre-written
+plan JSON to grading the saved plan binary directly (`ci_key_rotation_gate <plan>`, which runs `terraform show -json`
+itself and records the plan file's sha256) paired with `ci_key_rotation_bound <plan>` directly before each apply.
+
+Live sweep reading (`bash tests/scripts/test-jump-holder-gate.sh --list-apply-sites`, 2026-12-12): `FILES=115 SITES=24`,
+24/24 `gated`.

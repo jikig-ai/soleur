@@ -183,6 +183,7 @@ packages/opencode-plugin/scripts/
 packages/opencode-plugin/lib/
 packages/opencode-plugin/opencode/
 packages/opencode-plugin/.claude-plugin/
+packages/opencode-plugin/providers.lock.json
 
 # cloudflare-readonly.test.sh scratch (in-worktree by design; removed by its trap, ignored if a kill leaves one)
 .cf-readonly-test.*

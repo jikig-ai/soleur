@@ -46,7 +46,8 @@ declare -A seen=()
 declare -a ordered_keys=()
 
 add_query() {
-  local pkg="$1" eco="$2" key="$eco:$pkg"
+  local pkg="$1" eco="$2"
+  local key="$eco:$pkg"
   [ -n "${seen[$key]:-}" ] && return
   seen[$key]=1
   ordered_keys+=("$key")

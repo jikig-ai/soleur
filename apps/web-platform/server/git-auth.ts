@@ -23,9 +23,10 @@ import { accessSync, constants, unlinkSync, writeFileSync } from "fs";
 import { gitDataKeyFileContents } from "./git-data-key";
 import { randomUUID } from "crypto";
 import { join } from "path";
-import { execFile } from "child_process";
+import { execFile, execFileSync } from "child_process";
 import { promisify } from "util";
 import { createChildLogger } from "./logger";
+import { reportSilentFallback } from "./observability";
 import { generateInstallationToken } from "./github-app";
 import { GIT_DATA_HOST_KEY_PIN_RE } from "./git-data-host-key-pin-shape";
 import { assertWorkspaceGitShape, hostGitInvocation } from "./host-git";
@@ -414,6 +415,131 @@ const PINNED_HOST_KEY_OPTS: readonly string[] = [
   // which makes the host_key_mismatch reason=alg classification unobservable.
 ];
 
+// Ordered hybrid-PQ-first KEX preference (#13771, ADR-343). Filtered lazily against the
+// local `ssh -Q kex` capability set so Debian 13 Trixie (OpenSSH 10.0p2) advertises
+// mlkem768x25519-sha256 first while Ubuntu 24.04 CI runners (OpenSSH 9.6p1) omit it
+// instead of failing `ssh -G` with `Bad SSH2 KexAlgorithms`.
+const HYBRID_PQ_SSH_KEX = [
+  "mlkem768x25519-sha256",
+  "sntrup761x25519-sha512",
+  "sntrup761x25519-sha512@openssh.com",
+] as const;
+
+const CLASSICAL_SSH_KEX = [
+  "curve25519-sha256",
+  "curve25519-sha256@libssh.org",
+] as const;
+
+const PREFERRED_SSH_KEX_ALGORITHMS = [
+  ...HYBRID_PQ_SSH_KEX,
+  ...CLASSICAL_SSH_KEX,
+] as const;
+
+const HYBRID_PQ_SSH_KEX_ALGORITHMS: ReadonlySet<string> = new Set(
+  HYBRID_PQ_SSH_KEX,
+);
+
+const FALLBACK_SSH_KEX_ALGORITHMS = [
+  "sntrup761x25519-sha512@openssh.com",
+  ...CLASSICAL_SSH_KEX,
+].join(",");
+
+let cachedSshKexAlgorithms: string | null = null;
+
+function serializeProbeError(err: unknown): unknown {
+  if (!(err instanceof Error)) return err;
+  const serialized: { name: string; message: string; code?: string } = {
+    name: err.name,
+    message: err.message,
+  };
+  if ("code" in err && typeof err.code === "string") {
+    serialized.code = err.code;
+  }
+  return serialized;
+}
+
+function fallbackSshKexAlgorithms(
+  err: unknown,
+  reason: "probe_threw" | "empty_output" | "no_hybrid_pq",
+  message: string,
+  kexAlgorithms: string = FALLBACK_SSH_KEX_ALGORITHMS,
+): string {
+  // Convert Error instances to plain objects so reportSilentFallback takes the
+  // captureMessage path without pino-mirror Sentry duplication (#8629).
+  reportSilentFallback(serializeProbeError(err), {
+    feature: "git-auth",
+    op: "ssh_kex_capability_probe",
+    message,
+    tags: { reason },
+    extra: { reason },
+  });
+  cachedSshKexAlgorithms = kexAlgorithms;
+  return cachedSshKexAlgorithms;
+}
+
+function resolveSshKexAlgorithms(): string {
+  if (cachedSshKexAlgorithms !== null) return cachedSshKexAlgorithms;
+
+  let raw: unknown;
+  try {
+    raw = execFileSync("ssh", ["-Q", "kex"], {
+      encoding: "utf8",
+      timeout: 1_500,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch (err) {
+    return fallbackSshKexAlgorithms(
+      err,
+      "probe_threw",
+      "ssh -Q kex capability probe failed; falling back to static hybrid-PQ KexAlgorithms list",
+    );
+  }
+
+  if (typeof raw !== "string" || raw.trim().length === 0) {
+    return fallbackSshKexAlgorithms(
+      null,
+      "empty_output",
+      "ssh -Q kex returned empty output; falling back to static hybrid-PQ KexAlgorithms list",
+    );
+  }
+
+  const supported = new Set<string>(
+    raw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0),
+  );
+  const filtered = PREFERRED_SSH_KEX_ALGORITHMS.filter((alg) =>
+    supported.has(alg),
+  );
+  const head = filtered[0];
+  if (head === undefined) {
+    return fallbackSshKexAlgorithms(
+      null,
+      "no_hybrid_pq",
+      "ssh -Q kex advertised no preferred KEX algorithm; falling back to static hybrid-PQ list",
+      FALLBACK_SSH_KEX_ALGORITHMS,
+    );
+  }
+  if (!HYBRID_PQ_SSH_KEX_ALGORITHMS.has(head)) {
+    return fallbackSshKexAlgorithms(
+      null,
+      "no_hybrid_pq",
+      "ssh -Q kex advertised no hybrid-PQ KEX algorithm; degrading to classical Curve25519 KEX list",
+      filtered.join(","),
+    );
+  }
+
+  cachedSshKexAlgorithms = filtered.join(",");
+  // Log @-stripped KEX head + count so pino's email-address PII redactor does not
+  // mask vendor-suffixed OpenSSH tokens (e.g. sntrup761x25519-sha512@openssh.com).
+  log.info(
+    { kexHead: head.split("@")[0], kexCount: filtered.length },
+    "Resolved git-data SSH KexAlgorithms",
+  );
+  return cachedSshKexAlgorithms;
+}
+
 /**
  * Connect/keepalive bound for every git-data ssh dial (#8211). Without it a SYN that the container
  * egress firewall (or any blackhole) drops is retried by the kernel for minutes: the caller's
@@ -436,7 +562,8 @@ const GIT_DATA_SSH_BOUND_OPTS: readonly string[] = [
 ];
 
 /**
- * The known_hosts body and the host-key ssh options for one git-data invocation.
+ * The known_hosts body and the pinned host-key + hybrid-PQ KEX ssh options for one git-data
+ * invocation (#7226 / #13771).
  *
  * Throws unless the pin is a primitive string of exactly the resolver's shape
  * ({@link GIT_DATA_HOST_KEY_PIN_RE}). Types stop a TypeScript caller passing `null`; this
@@ -446,6 +573,9 @@ const GIT_DATA_SSH_BOUND_OPTS: readonly string[] = [
  * `RegExp.test` stringifies its argument, so an object whose `toString()` returns a valid
  * pin on the first call and an injected second line on the next would pass the regex and
  * then write that second line through the template below.
+ *
+ * `resolveSshKexAlgorithms()` runs lazily AFTER pin validation so invalid pins refuse before
+ * spawning any subprocess, and caches the filtered `KexAlgorithms` value for the process.
  */
 function gitDataHostKeyTrust(hostKeyPin: string): {
   knownHosts: string;
@@ -459,7 +589,11 @@ function gitDataHostKeyTrust(hostKeyPin: string): {
   }
   return {
     knownHosts: `${GIT_DATA_HOST_KEY_ALIAS} ${hostKeyPin}\n`,
-    sshOpts: PINNED_HOST_KEY_OPTS,
+    sshOpts: [
+      ...PINNED_HOST_KEY_OPTS,
+      "-o",
+      `KexAlgorithms=${resolveSshKexAlgorithms()}`,
+    ],
   };
 }
 
