@@ -1209,16 +1209,17 @@ describe("provider-skills router — azure (CTO T1, T6, T7, C7; CLO L5, L6, L7, 
   const cursorPath = join(REPO_ROOT_FOR_PROBE, "plugins/soleur/cursor/skills/soleur-provider-skills/SKILL.md");
   const router = readFileSync(routerPath, "utf8");
   const lines = router.split("\n");
-  const T7 = 'description: "This skill should be used when working with cloud providers (Cloudflare, AWS, Google Cloud, Azure) via read-only skills."';
+  // The terraform group supersedes the CTO T7 description and the CLO L7 notice (CTO U7, CLO M6).
+  const U7 = 'description: "This skill should be used for cloud providers (Cloudflare, AWS, Google Cloud, Azure) and Terraform via read-only skills."';
 
-  test("both description lines carry the CTO T7 text", () => {
-    expect(lines).toContain(T7);
-    expect(readFileSync(cursorPath, "utf8").split("\n")).toContain(T7);
+  test("both description lines carry the CTO U7 text", () => {
+    expect(lines).toContain(U7);
+    expect(readFileSync(cursorPath, "utf8").split("\n")).toContain(U7);
   });
 
-  test("the non-endorsement notice is the exact CLO L7 text", () => {
+  test("the non-endorsement notice is the exact CLO M6 text", () => {
     expect(lines).toContain(
-      "> **Non-endorsement notice:** Soleur is independent of, and neither affiliated with nor endorsed by, Cloudflare, Inc., Amazon Web Services, Inc., Google LLC, or Microsoft Corporation. Hydrated provider packs are third-party upstream documentation by their respective authors, published under their own permissive licenses (Apache-2.0 or MIT), and are loaded strictly as read-only reference markdown (no upstream scripts, hooks, MCP server configurations, or feedback-filing directives).",
+      "> **Non-endorsement notice:** Soleur is independent of, and neither affiliated with nor endorsed by, Cloudflare, Inc., Amazon Web Services, Inc., Google LLC, Microsoft Corporation, HashiCorp, Inc., or IBM Corp. Hydrated provider packs are third-party upstream documentation by their respective authors, published under their own open-source licenses (Apache-2.0, MIT or MPL-2.0), and are loaded strictly as read-only reference markdown (no upstream scripts, hooks, MCP server configurations, or feedback-filing directives).",
     );
   });
 
@@ -2050,5 +2051,47 @@ describe("committed lock activates every terraform guard", () => {
     expect(() => validateLockfile(lock)).not.toThrow();
     const ids = lock.providers.map((p) => p.id);
     expect(ids.indexOf("terraform")).toBeGreaterThan(ids.indexOf("azure"));
+  });
+});
+
+describe("provider-skills router — terraform (CTO U3, U7, U8, C7; CLO M6, M8)", () => {
+  const router = readFileSync(join(REPO_ROOT_FOR_PROBE, "plugins/soleur/skills/provider-skills/SKILL.md"), "utf8");
+  const lines = router.split("\n");
+
+  test("the Supported Providers table has the terraform row, scoped by area with no skill count", () => {
+    expect(lines).toContain(
+      "| `terraform` | [hashicorp/agent-skills](https://github.com/hashicorp/agent-skills) | MPL-2.0 | Terraform (`plugins/terraform`): HCL style, modules and refactoring, testing, Stacks, Search/import, Terraform Policy, provider development (Plugin Framework), Azure Verified Modules (no umbrella router; Packer not included) |",
+    );
+  });
+
+  test("Step 1 names terraform, its config hints, the both-packs sentence and the terraform-architect distinction", () => {
+    const step1 = lines.find((l) => l.startsWith("1. Determine the target provider")) ?? "";
+    for (const hint of ["`terraform`", "`*.tf`", "`.terraform.lock.hcl`", "`*.tftest.hcl`", "`*.tfstack.hcl`"]) {
+      expect(step1).toContain(hint);
+    }
+    expect(step1).toContain(
+      "A Terraform project that targets a cloud may need both packs: `terraform` for HCL and workflow, the cloud's pack for service behaviour.",
+    );
+    expect(step1).toContain("`soleur:engineering:infra:terraform-architect`");
+  });
+
+  test("Step 3 item 7 follows azure's item 6 and carries clauses (a)-(e)", () => {
+    const item6 = lines.findIndex((l) => l.startsWith("6. For `azure`"));
+    const item7 = lines.findIndex((l) => l.startsWith("7. For `terraform`"));
+    expect(item6).toBeGreaterThan(0);
+    expect(item7).toBeGreaterThan(item6);
+    const end = lines.findIndex((l, i) => i > item7 && /^(\d+\. |#{1,6} )/.test(l));
+    const body = lines.slice(item7, end < 0 ? undefined : end).join("\n");
+    expect(body).toContain('`path: "<pack-dir>/plugins/terraform/skills"`, `pattern: "*/SKILL.md"`');
+    for (const clause of ["(a)", "(b)", "(c)", "(d)", "(e)"]) expect(body).toContain(`   - ${clause} `);
+    expect(body).toContain("`terraform providers schema -json | jq");
+    expect(body).toContain("`new-terraform-provider/assets/main.go`");
+    expect(body).toContain("Never fetch an omitted script or asset from any remote.");
+    // 7(b) generalised to any hashicorp/agent-skills URL (CTO C7).
+    expect(body).toContain("any URL into `hashicorp/agent-skills` (raw or blob, any ref)");
+    expect(body).toContain("`npx skills add hashicorp/agent-skills/");
+    // 7(e) token rules (CLO M8, CTO C7).
+    expect(body).toContain("never print the HCP Terraform API token, never ask the user to paste it into chat");
+    expect(body).toContain("send it only to `app.terraform.io` or the Terraform Enterprise hostname in the user's own CLI configuration");
   });
 });
