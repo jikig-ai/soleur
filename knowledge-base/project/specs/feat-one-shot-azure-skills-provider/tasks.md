@@ -80,8 +80,8 @@ Commit order is load-bearing:
   - CTO C7 body additions: "never fetch an omitted script or asset from any remote" in 6(b); persistent `AZURE_DEV_USER_AGENT` forms in 6(e); 6(f) azure repo-link rule and Azure-credential host rule. Item 5 anchors stay byte-stable.
 
   Dry-run: `*/SKILL.md` matches all 27 azure skills.
-- [ ] 4.2 `plugins/soleur/NOTICE`: the CLO L2 azure block, with MIT text verbatim from the pinned bytes and no final period added.
-- [ ] 4.3 `knowledge-base/legal/compliance-posture.md`: the CLO L8 header comment, tier clause and `azure` row.
+- [x] 4.2 `plugins/soleur/NOTICE`: the CLO L2 azure block, with MIT text verbatim from the pinned bytes and no final period added.
+- [x] 4.3 `knowledge-base/legal/compliance-posture.md`: the CLO L8 header comment, tier clause and `azure` row.
 - [x] 4.4 Make the `plugins/soleur/README.md` row edit (Azure), and make `scripts/probe-provider-skills.sh` require `azure`.
 
 ## 5. Azure ADR plus C4
