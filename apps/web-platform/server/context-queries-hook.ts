@@ -268,7 +268,11 @@ export function createContextQueriesHook(repoRoot: string): HookCallback {
           if (err instanceof HostGitRefusedError) {
             if (!refusalReported) {
               refusalReported = true;
-              reportSilentFallback(err, { feature: "context-queries-hook", op: "git-refused", extra: { reason: err.reason } });
+              reportSilentFallback(err, {
+                feature: "context-queries-hook",
+                op: "git-refused",
+                extra: { reason: err.reason, ...(err.detail ? { detail: err.detail } : {}) },
+              });
             }
             // distinct from "no match": the file may exist, the workspace's git was just not consulted
             skipped.push(`${q} (workspace git unavailable)`);

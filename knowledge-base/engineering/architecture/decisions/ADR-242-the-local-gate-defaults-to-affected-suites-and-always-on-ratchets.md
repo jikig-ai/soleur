@@ -6,6 +6,7 @@ amends: ADR-181, ADR-183, ADR-196, ADR-133
 related_adrs: [ADR-181, ADR-183, ADR-196, ADR-133, ADR-177, ADR-312]
 amended_by:
   - "#12728 (2026-12-12) — delegated runner budget expiry emits AFFECTED_GATE_BUDGET_EXPIRED on stdout for armed rc=124 (including failed-before-budget), prints a stdout deadline explanation on failed-before-budget, and scopes rc=137 'deferral still applies' strictly to budget-deferred; see ## Amendment — 2026-12-12 (#12728)"
+  - "#13762 (2026-12-11) — the ratchet lane gains the `workflow-consumers` conditional member (selector, census registry, cap 12 over name-matched suites only, the branch-side change list) and the `UNMEASURED` verdict (exit 3: every non-PASS member a TIMEOUT sampled at load1 > cores; one retry with raised bounds); ready still requires PASS; the required `test` context stays the merge gate; see ## Amendment — 2026-12-11 (#13762)"
   - "#13707 (2026-12-08) — the pre-push ratchet lane now gates ship's `gh pr ready` (a `RATCHET_LANE verdict=PASS` on the pushed head), never merge; the required `test` context stays the merge gate; a lane RED that main's own CI also shows routes to red-on-main-quarantine.md; see ## Amendment — 2026-12-08 (#13707)"
   - "#13467 (2026-12-03) — the operator's own mid-session rely-on-CI directive may be transcribed as the ci-is-the-gate token by the agent (operator-constraints.md item 5); supersedes #12246's no-self-authoring rule for operator-typed text only; see ## Addendum — 2026-12-03 (#13467)"
   - "#12780 (2026-11-26) — a one-row re-seat of a src=measured row to its merge_group median is a sanctioned hand edit when the drift gate accepts it; narrows ADR-312's hand-edit hole; corrects the ADR-240 citation; see ## Amendment — 2026-11-26 (#12780)"
@@ -1188,6 +1189,52 @@ the default budget exceeds one Bash call, and two paths need two fixtures).
 
 The ready gate is `ci-head-verdict.sh ready-count --lane`, reading `ratchet-ready/{verdict,token-sweep}` under the checkout's git dir, and it lives there because ship's `K=$(…) && gh pr ready …` chain fails closed on its exit 4, so no copy of the predicate in a doc fence is needed or kept.
 
+## Amendment — 2026-12-11 (#13762)
+
+The keyward slice-B PR (#13884) went red in CI on two shards after ready, on suites that read the workflows the PR
+edited. Neither suite file changed, so affected selection never picked them, and no lane member covered them. A
+lane member killed at its bound on a loaded host also read as branch-red, which the ready guard routes to a fix the
+branch does not owe. This amendment adds one member and one verdict, and changes no gate:
+
+- **The `workflow-consumers` conditional member.** It fires when a branch-side path (added, edited, deleted, either
+  side of a rename) is under `.github/workflows/`, and runs `scripts/workflow-consumer-suites.sh --changed-from
+  __BRANCH_ALL__ --run --cap 12`. The selector picks the registered `scripts`-group suites whose file names a
+  changed workflow's `.github/workflows/<name>` path, plus every `census` row of
+  `scripts/workflow-consumer-census.tsv` (suites that read the whole directory). Census rows run first and the cap
+  bounds only the name-matched suites, filled round-robin across the changed workflows, rarest-referenced first, so
+  one widely referenced workflow cannot crowd out another's suites (F4e'); each cut suite prints a `dropped` line
+  naming it for CI. The registry must classify every registered argv file whose non-comment
+  lines match the directory-read idiom (any `.github/workflows` reference not followed by a file name, F4f'), as `census` (`live-tree`) or `exclude` with a closed category
+  (`lane-member`, `fixture-only`, `named-file`, `string-literal`, `cost`). The census rows' summed
+  `suite-durations` must stay within half the conditional bound (450 s): over that, the heaviest move to `exclude`
+  with `cost` and CI runs them. A census row the lane cannot run (registered outside the `scripts` group, so it prints
+  `verdict=SKIP reason=needs-deps`, or a `--rows` split, `rows-split`) costs 0 in that sum and is listed in the PR's
+  Test plan as owed to CI; five bun suites are census rows of that kind (FR1-V). A directory registration expands to
+  its tracked test files, and a record that still resolves to no file exits 2 `blocked unresolved` (FR1-F1). An
+  `exclude named-file` row is covered only by the name match, so every workflow its reason names must pass that
+  same grep on the row's file, or the check exits 2 `census-bad-reason` (SE-E1).
+  Fail-closed: a selector that cannot compute its set exits 2 and never prints `selected=0`; a timed-out enumerate
+  probe exits 124 and scores TIMEOUT. The lane sets the probe bound to a tenth of the conditional bound (90 s, 180 s
+  on the retry; FR1-F2), under `env -i`, so a caller cannot override it. The selector has no budget of its own,
+  because a selector that stopped early would PASS on a prefix.
+- **`__BRANCH_ALL__`, the branch's own change list.** Members run in the merged scratch, where a HEAD diff also
+  carries main's changes. The placeholder expands to the `printf %q`-quoted path of the list the lane computes
+  before the merge. With no merge base the member SKIPs `reason=no-merge-base`.
+- **`UNMEASURED`, exit 3.** A member killed at its bound carries `load=<1m>/<cores> overloaded=yes|no`, sampled once
+  at the kill. When every non-PASS member is a TIMEOUT sampled overloaded, the lane prints
+  `RATCHET_LANE verdict=UNMEASURED` and exits 3, not RED. A budget ABORT after such a TIMEOUT carries `retry=load`.
+  The ready guard re-launches once with `PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800
+  PREPUSH_LANE_BUDGET=3600`; a second UNMEASURED leaves the PR a draft. A RED run is never retried, even when one of
+  its members was an overloaded TIMEOUT: it cannot pass until the branch is fixed. lefthook and `scripts/hooks/pre-push` block
+  on exit 3 like any non-zero exit.
+- **Unchanged.** Ready still requires `RATCHET_LANE verdict=PASS`, and the required `test` context stays the only
+  merge gate. merge-pr's and drain-prs's ready sites still do not run the lane (#13718).
+
+Alternatives considered: the cap over census rows too (rejected, F4e: it drops exactly the whole-tree readers most
+likely to break, a false PASS under load); a time budget inside the selector (rejected, F4b'); a narrower idiom regex
+(rejected, F4f: a new tree-reader written in a new style would go unseen; the first regex was itself too narrow and
+missed four, F4f'); filling the cap in enumerate order (rejected, F4e': replaying #13884 cut one of its two red suites).
+
 ## Amendment — 2026-12-12 (#12728)
 
 The 2026-11-05 (#12013) provisional-red sidecar switched armed-budget `rc=124`/`137` runs with a
@@ -1206,3 +1253,7 @@ unarmed. This amendment closes both attribution gaps in the delegated runner `12
   (using `"deferral suppressed by provisional failure before deadline."` on `failed-before-budget`
   and `"budget deferral is not active."` when the budget is unarmed). Exit codes (`1` and `6`) and
   `AFFECTED_GATE` fields are unchanged.
+
+## Addendum — 2026-12-13 (#14096)
+
+- 2026-12-13: The ratchet lane's branch-touched suite tier gains a fourth SKIP class, `reason=ci-step-only workflow=<file>.yml`, which narrows "the lane makes CI-only failure classes visible locally" (the merged-tree paragraph above). A branch-touched suite in no test-all group is skipped when a merged-tree `.github/workflows/*.yml` whose top-level `on:` names `pull_request` or `merge_group` executes it from a `run:` value in command position, followed only by plain arguments, and only while the membership probe is healthy; a failed scan runs the suite with a `ci-step-scan=degraded` receipt. Such a suite is then judged by that workflow's PR check, not by the `test` context (which never runs a group-less suite), so the ADR-183 reaffirmation above does not cover it; for 31 of the 33 measured suites that check is not required. Accepted gaps, where the scan can still skip a suite CI does not run or does not gate: job or step `if:`, `continue-on-error`, `working-directory`, `on.pull_request` `paths`/`types`/`branches` filters, and shell control flow inside a run block (`set +e`, an earlier `exit`, `if`/`case`, an uncalled function, a group or loop closed by `|| true`, a group, subshell or loop closed by a pipe or `&`, a left `&&` guard, heredoc bodies, a custom `shell:`). The skip is judged only over workflow files written in a YAML subset the scan reads (plain keys and list items (a dash and a space) with values closed on their line, block scalars); a structure line outside it refuses that whole file, well-formedness is not checked (a workflow GitHub rejects for duplicate keys or bad indentation can still skip; it fails visibly on the PR, #14107), three valid-YAML shapes that still skip are filed in #14112, a `run:` key counts only on an item of a job's `steps:` list, and a run value holding a quote, backslash or backtick is refused. The census on origin/main 69b2a43395 is unchanged at 33 under that subset. Measured on origin/main 69b2a43395: 33 suites take the class. Rulings and evidence: `knowledge-base/project/specs/archive/20261213-190529-feat-one-shot-14096-ratchet-lane-ci-step-only/decision-challenges.md`. The follow-up issue for step/job gating and for blocking ship on a red non-required naming check is linked there.

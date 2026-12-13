@@ -43,6 +43,16 @@
 #     trigger scope is settled by CTO ruling (#13916 plan, review-panel rows);
 #     CI selects the guard suite by its own edge selection (a tracked-code path
 #     moved), not by this trigger, so the lane is a subset of what CI can catch.
+#   workflow-consumers (#13762 retro, Guard 2) — fires `workflow-moved:<path>` when
+#     a branch-side path (added, edited, deleted, either side of a rename) is under
+#     .github/workflows/; no merge base SKIPs reason=no-merge-base. It runs
+#     scripts/workflow-consumer-suites.sh over the branch list: every census row of
+#     scripts/workflow-consumer-census.tsv first (never capped), then up to 12 suites
+#     naming a changed workflow. It has no budget of its own; COND_TIMEOUT kills it
+#     and F3 scores that kill. Blind spots: a workflow moved only on main; consumers
+#     outside the `scripts` group (needs-deps SKIP); a suite reading a workflow
+#     through a composed path (neither the name match nor the idiom sees it); census
+#     rows moved to `exclude` for cost (CI runs them).
 #   Any OTHER conditional name is not silently skipped: it fires with
 #   `trigger=unknown-member-trigger:<name>` (fail toward coverage).
 # KB-CONSUMERS TRIGGER COVERS DECLARED INPUTS ONLY. The runner's `--affected`
@@ -56,8 +66,19 @@
 #
 # RECEIPT. One `RATCHET_LANE member=<name> tier=<t> verdict=<v> seconds=<n>` line
 # per member, a `RATCHET_LANE merge=<state>` line, and a terminal
-# `RATCHET_LANE verdict=PASS|RED|MERGE_CONFLICT|ABORT` line.
-# Exit: 0 pass · 1 member red · 2 infra abort / merge conflict.
+# `RATCHET_LANE verdict=PASS|RED|UNMEASURED|MERGE_CONFLICT|ABORT` line.
+# Exit: 0 pass · 1 member red · 2 infra abort / merge conflict · 3 unmeasured.
+# A member killed at its bound (rc 124/137) is `verdict=TIMEOUT` with
+# `load=<1m>/<cores> overloaded=yes|no` appended: overloaded means load1 strictly
+# above the core count, sampled when it was killed; an unreadable load or core
+# count reads `unknown` and is not overloaded. Its log is retained, never tailed
+# (a killed run's output is not a verdict). When every non-PASS member is an
+# overloaded TIMEOUT the lane ends `verdict=UNMEASURED` (exit 3, still not a
+# PASS): the host, not the branch, decided it; its hint names the one retry
+# with raised bounds. Any RED member, or a TIMEOUT at load <= cores, ends RED.
+# A budget ABORT after an overloaded TIMEOUT, with no hard-RED member, carries
+# `retry=load` (that retry and UNMEASURED's are the same single retry;
+# ready-run-wait.md owns the text).
 #
 # `--print-members` prints the member table and exits BEFORE any fetch, worktree
 # or suite runs — safe for preflight probes.
@@ -71,6 +92,10 @@
 #                                non-empty dir exercises the add-failure arm)
 #   PREPUSH_LANE_MEMBER_TIMEOUT / PREPUSH_LANE_FETCH_TIMEOUT /
 #   PREPUSH_LANE_CONDITIONAL_TIMEOUT / PREPUSH_LANE_BUDGET — bound overrides
+#   PREPUSH_LANE_LOADAVG_FILE  — the load source read at a TIMEOUT (default
+#                                /proc/loadavg; first field = load1)
+#   PREPUSH_LANE_CORES         — the core count compared against it (default
+#                                getconf _NPROCESSORS_ONLN, then nproc)
 #   SOLEUR_SCRATCH_ROOT — honoured by scripts/lib/scratch-root.sh
 #
 # PUSHED REFS. The hook's stdin ref list is deliberately not read: the lane
@@ -118,9 +143,18 @@ LANE_BUDGET="${PREPUSH_LANE_BUDGET:-1800}"
 
 # --- Member table ---------------------------------------------------------------
 # Rows: name|tier|argv. tier ∈ fast|conditional. __BASE__ expands to the
-# branch/origin-main merge base at dispatch. Parity with the registrations these
+# branch/origin-main merge base at dispatch. __BRANCH_ALL__ expands, in the same
+# step, to the `printf %q`-quoted path of $BRANCH_ALL: the branch's own change
+# list (newline-delimited, computed BEFORE the in-scratch merge), because members
+# run in the merged scratch, where a HEAD diff would also carry main's changes.
+# A member whose argv names either placeholder SKIPs reason=no-merge-base when
+# there is no merge base. Parity with the registrations these
 # members come from is asserted by the suite — a member row whose argv is not the
 # argv CI/test-all runs is drift, and drift is what this lane exists to catch.
+# One sanctioned exception: workflow-consumers is a lane-only argv (no CI or
+# test-all registration runs the selector with --run); the suite checks it
+# against a `probe:scripts/workflow-consumer-suites.sh` source instead, so its
+# drift is the probe's argv, not a CI registration's.
 # __LANE_MEMBERS_BEGIN__
 LANE_MEMBERS=(
   "lint-trap-tempfile-ownership|fast|python3 scripts/lint-trap-tempfile-ownership.py --check-highwater"
@@ -139,6 +173,7 @@ LANE_MEMBERS=(
   "context-sanitize|fast|bash .claude/hooks/lib/context-sanitize.test.sh"
   "test-affected-kb-consumers|conditional|bash scripts/test-affected-kb-consumers.test.sh"
   "grep-q-pipe-guard|conditional|bash .claude/hooks/grep-q-pipe-guard.test.sh"
+  "workflow-consumers|conditional|bash scripts/workflow-consumer-suites.sh --changed-from __BRANCH_ALL__ --run --cap 12"
 )
 # __LANE_MEMBERS_END__
 
@@ -400,11 +435,15 @@ mkdir -p "$LANE_TMP" || abort "skipped:lane-tmp-failed" "lane-tmp"
 # executions (TEST_GROUP env OVERRIDES the positional group arg in test-all.sh;
 # the --enumerate-commands probe explicitly sets SOLEUR_TEST_FORCE_ALL=1 inline
 # so --pr-gated registrations emit SUITE_COMMAND instead of DECLINED).
+# The workflow-consumers selector's per-probe bound is derived here, not forwarded (env -i would strip it): a tenth of
+# the conditional bound, so 90 s by default and 180 s on the ready block's one retry (FR1-F2).
+PROBE_TIMEOUT_S=90
+[[ "$COND_TIMEOUT" =~ ^[0-9]+$ ]] && (( COND_TIMEOUT / 10 > 0 )) && PROBE_TIMEOUT_S=$(( COND_TIMEOUT / 10 ))
 LANE_ENV=(env -i
   PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}" HOME="${HOME:-/tmp}"
   TMPDIR="$LANE_TMP" LANG="${LANG:-C.UTF-8}" USER="${USER:-lane}"
   LOGNAME="${LOGNAME:-lane}" SHELL="${SHELL:-/bin/sh}" TERM="${TERM:-dumb}"
-  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null)
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null WORKFLOW_CONSUMERS_PROBE_TIMEOUT="$PROBE_TIMEOUT_S")
 
 # Diff manifests (computed BEFORE the in-scratch merge, so they describe the
 # branch as pushed — the merged scratch is only where members execute). Guard
@@ -591,6 +630,39 @@ pipe_guard_reason() {
   return 1
 }
 
+# --- Load at a TIMEOUT (Guard 3, #13762 retro) -------------------------------------
+# Read-only, the review-scan-gate `_read_load1` shape. Defined above the marked
+# blocks: the suite's reorder arm splices them, so everything they call precedes them.
+lane_load1() {
+  local v="" f="${PREPUSH_LANE_LOADAVG_FILE:-/proc/loadavg}"
+  if [[ -f "$f" && -r "$f" ]]; then
+    { read -r -n 64 v _ <"$f"; } 2>/dev/null || true
+  fi
+  if [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then printf '%s' "$v"; else printf 'unknown'; fi
+}
+lane_cores() {
+  local n=""
+  if [[ -n "${PREPUSH_LANE_CORES+x}" ]]; then
+    n="$PREPUSH_LANE_CORES"
+  else
+    n="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
+    [[ "$n" =~ ^[1-9][0-9]*$ ]] || n="$(nproc 2>/dev/null || true)"
+  fi
+  if [[ "$n" =~ ^[1-9][0-9]*$ ]]; then printf '%s' "$n"; else printf 'unknown'; fi
+}
+# timeout_load — sample once at a TIMEOUT: sets TL_FIELD (`load=<x>/<n>
+# overloaded=yes|no`) and TL_OVER (1 when load1 > cores as decimals, else 0).
+# Not a capture subshell: the caller reads both globals.
+TL_FIELD=""; TL_OVER=0
+timeout_load() {
+  local l c
+  l="$(lane_load1)"; c="$(lane_cores)"; TL_OVER=0
+  if [[ "$l" != unknown && "$c" != unknown ]] && awk -v l="$l" -v c="$c" 'BEGIN { exit !(l + 0 > c + 0) }'; then
+    TL_OVER=1
+  fi
+  TL_FIELD="load=$l/$c overloaded=$( (( TL_OVER == 1 )) && echo yes || echo no)"
+}
+
 # kb_trigger_member <name> — rc 0 when the name uses the kb-consumers trigger
 # (the member by its production name; the suite's seam rows use that same name);
 # the dispatch block also reads it to print the kb-trigger=degraded receipt only
@@ -600,6 +672,20 @@ kb_trigger_member() {
     test-affected-kb-consumers) return 0 ;;
     *) return 1 ;;
   esac
+}
+
+# workflow_reason — the workflow-consumers member's trigger (#13762 retro). rc 0
+# prints `workflow-moved:<first branch path under .github/workflows/>`; rc 1 = no
+# trigger (stdout `no-merge-base` when there is no base). An unreadable branch list
+# fires `workflow-list-error` (fail toward coverage).
+workflow_reason() {
+  if [[ -z "$BASE" ]]; then printf 'no-merge-base'; return 1; fi
+  local p
+  [[ -f "$BRANCH_ALL" && -r "$BRANCH_ALL" ]] || { printf 'workflow-list-error'; return 0; }
+  while IFS= read -r p; do
+    if [[ "$p" == .github/workflows/?* ]]; then printf 'workflow-moved:%s' "$p"; return 0; fi
+  done < "$BRANCH_ALL"
+  return 1
 }
 
 # conditional_reason <member-name> — rc 0 prints WHY the conditional member fires;
@@ -614,6 +700,7 @@ kb_trigger_member() {
 conditional_reason() {
   case "${1:-}" in
     grep-q-pipe-guard) pipe_guard_reason; return $? ;;
+    workflow-consumers) workflow_reason; return $? ;;
     *)
       if ! kb_trigger_member "${1:-}"; then
         printf 'unknown-member-trigger:%s' "${1:-}"; return 0
@@ -707,7 +794,10 @@ say "merge=$MERGE_STATE base=${BASE:-none}"
 LOG_RETAIN=""
 retain_log() {
   if [[ -z "$LOG_RETAIN" ]]; then
-    LOG_RETAIN="$(git -C "$REPO_ROOT" rev-parse --git-common-dir 2>/dev/null)/ratchet-lane"
+    # --path-format=absolute: outside a linked worktree a bare --git-common-dir
+    # prints a relative `.git`, which the absolute-path check below refused, so
+    # a plain checkout retained nothing (found by arm 27 U1, #13762 retro).
+    LOG_RETAIN="$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/ratchet-lane"
     if [[ -z "$LOG_RETAIN" || "$LOG_RETAIN" == "/ratchet-lane" || "$LOG_RETAIN" != /* ]]; then
       LOG_RETAIN=""; return 0
     fi
@@ -725,6 +815,28 @@ retain_log() {
 # conditional member that SKIPs does not hide its own suite file from the tier.
 declare -A DISPATCHED=()
 members_run=0; members_red=0; budget_stop=0
+# members_hard_red: RED members plus TIMEOUTs NOT sampled overloaded. members_timeout_over:
+# TIMEOUTs sampled at load1 > cores. UNMEASURED needs red>0 with hard_red==0.
+members_hard_red=0; members_timeout_over=0
+# tally_member <name> <log> <verdict> <timeout-s>: both dispatch loops count a
+# member here (retained log + tail for a non-PASS, then the red / hard-red /
+# overloaded-TIMEOUT tallies) so the two loops cannot drift. Reads TL_OVER.
+tally_member() {
+  local tn="$1" tlog="$2" tv="$3" tto="$4"
+  if [[ "$tv" != "PASS" ]]; then
+    retain_log "$tn" "$tlog"
+    local pb; pb="$(sed -n 's/^WORKFLOW_CONSUMERS blocked reason=probe-timeout .* bound=\([0-9]*\)s$/\1/p' "$tlog" 2>/dev/null | head -1)"
+    if [[ "$tv" == TIMEOUT && -n "$pb" ]]; then printf '    (stopped itself: its enumerate probe hit the %ss bound inside its %ss timeout; its output is not a verdict — log retained)\n' "$pb" "$tto"
+    elif [[ "$tv" == TIMEOUT ]]; then printf '    (killed at its %ss timeout; its output is not a verdict — log retained)\n' "$tto"
+    else tail -5 "$tlog" | LC_ALL=C sed 's/[^[:print:]]/?/g; s/^/    /'; fi
+  fi
+  members_run=$((members_run + 1))
+  if [[ "$tv" != "PASS" ]]; then
+    members_red=$((members_red + 1))
+    if [[ "$tv" == TIMEOUT ]] && (( TL_OVER == 1 )); then members_timeout_over=$((members_timeout_over + 1))
+    else members_hard_red=$((members_hard_red + 1)); fi
+  fi
+}
 [[ -n "$TO_BIN" ]] || say "bounds=unbounded reason=no-timeout-binary"
 for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
   IFS='|' read -r name tier argv <<<"$row"
@@ -761,7 +873,15 @@ for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
     member_line "$name" "$tier" SKIP 0 "reason=no-merge-base"
     continue
   fi
+  if [[ "$argv" == *__BRANCH_ALL__* && -z "$BASE" ]]; then
+    member_line "$name" "$tier" SKIP 0 "reason=no-merge-base"
+    continue
+  fi
   argv="${argv//__BASE__/$BASE}"
+  # the replacement is QUOTED: bash 5.2+ patsub_replacement reads an unquoted `&` as the matched text, which strips
+  # the backslash %q put before a `&` in the path and splits the member's bash -c (SEC-E1)
+  _ba_q="$(printf %q "$BRANCH_ALL")"
+  argv="${argv//__BRANCH_ALL__/"$_ba_q"}"
   if [[ "$argv" == python3\ * ]] && (( HAVE_PY3 == 0 )); then
     member_line "$name" "$tier" SKIP 0 "reason=no-python3"
     continue
@@ -779,19 +899,16 @@ for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
     124|137) mv=TIMEOUT ;;
     *) mv=RED ;;
   esac
-  member_line "$name" "$tier" "$mv" "$((_e - _s))" "${_reason:+trigger=$_reason}"
-  if [[ "$mv" != "PASS" ]]; then
-    retain_log "$name" "$mlog"
-    tail -5 "$mlog" | LC_ALL=C sed 's/[^[:print:]]/?/g; s/^/    /'
-  fi
-  members_run=$((members_run + 1))
-  [[ "$mv" == "PASS" ]] || members_red=$((members_red + 1))
+  _extra="${_reason:+trigger=$_reason}"
+  if [[ "$mv" == TIMEOUT ]]; then timeout_load; _extra="${_extra:+$_extra }$TL_FIELD"; fi
+  member_line "$name" "$tier" "$mv" "$((_e - _s))" "$_extra"
+  tally_member "$name" "$mlog" "$mv" "$timeout_n"
 done
 
 # --- Branch-touched suite tier ------------------------------------------------------
 # Suite files the branch diff touched run inside the deps-free scratch under an
 # env -i allowlist and a disk-backed TMPDIR — the vitest-absent, non-tmpfs CI
-# shape (F4/F5). Three gates keep this tier honest (design-pass findings):
+# shape (F4/F5). Four gates keep this tier honest (design-pass findings):
 #   * dedup — a file already evaluated as a member (one that actually dispatched,
 #     not a SKIPped conditional row) does not run twice;
 #   * group — only the `scripts` TEST_GROUP is deps-free. Suites registered
@@ -806,6 +923,24 @@ done
 #     where the system's own matcher keeps them — never restated here; an
 #     enumerate failure disables skipping entirely (fail toward coverage,
 #     receipt noted);
+#   * ci-step-only (#14096) — a suite in no group that a pull_request or
+#     merge_group workflow executes from a steps: run: value SKIPs, judged only
+#     over workflow files written in the YAML subset ci_step_workflow reads (a
+#     structure line outside it refuses that file; well-formedness is not
+#     checked, so the skip assumes a workflow GitHub accepts): a PR-time workflow
+#     check judges it, usually NOT a required one (the `test` context never runs
+#     a group-less suite). A failed scan or degraded membership runs it, and
+#     run-all.sh's direct children stay exempt while run-all.sh is registered.
+#     Accepted gaps (they can still SKIP): job/step `if:`, continue-on-error,
+#     working-directory, on.pull_request paths/types/branches filters, and shell
+#     control flow inside a run block (set +e, an earlier exit, if/case, a
+#     function never called, a group, subshell or loop closed by `|| true`, a
+#     pipe or `&`, a left `&&` guard, heredoc bodies, a custom `shell:`), an
+#     invalid workflow GitHub rejects (duplicate keys, bad indentation or block
+#     headers; it fails visibly on the PR), and the valid-YAML shapes filed in
+#     #14112 (a quoted `}` in a flow on:, `true || x | bash <p>`, `cd d && bash
+#     <p>`). Rationale: the #14096 plan and its rulings; the gaps are tracked in
+#     #14107 and #14112.
 #   * cap + per-member bound + the whole-lane budget — the tier's cost stays
 #     bounded even on a refactor-sized diff.
 declare -A MEMBER_FILES=()
@@ -824,6 +959,7 @@ done
 # test-all.sh and silently enumerate the wrong group.
 declare -A NONSCRIPTS_FILES=() SCRIPTS_FILES=() ROWS_SPLIT_FILES=()
 MEMBERSHIP_OK=1
+RUNALL_REGISTERED=0
 if [[ -f "$SCRATCH/scripts/test-all.sh" ]]; then
   # `scripts` builds the runnable-lib set (SUITE_GLOBS registers real suites
   # under lib/ dirs — is_suite_file's */lib/* rejection cannot tell them from
@@ -851,6 +987,7 @@ if [[ -f "$SCRATCH/scripts/test-all.sh" ]]; then
       IFS=$'\t' read -r -a _etoks <<< "$_eargv"
       for tok in "${_etoks[@]}"; do
         case "$tok" in
+          .github/scripts/test/run-all.sh) RUNALL_REGISTERED=1 ;;
           */*.test.sh|*/test_*.sh|*/test-*.sh)
             case "$_grp" in
               scripts)
@@ -871,6 +1008,196 @@ else
   MEMBERSHIP_OK=0
 fi
 [[ "$MEMBERSHIP_OK" == 1 ]] || say "membership-probe=degraded reason=enumerate-failed skips=disabled"
+
+# ci_step_workflow <repo-path> — rc 0 prints the first merged-tree workflow whose
+# top-level `on:` names pull_request or merge_group (push runs only after merge),
+# that is written entirely in the YAML subset the scan reads (plain keys, `- `
+# items, values closed on their line, block scalars; a quoted key, an anchor,
+# alias or tag, an open quote or flow, a plain value holding ": ", a tab indent or
+# a more-indented continuation of a scalar refuses the file; duplicate keys and
+# indentation are not checked), and whose job steps:
+# item has a run: value executing <repo-path> in command position (after the value
+# start, &&, ; or a single |, then `[exec ][sudo ]bash|sh ` or a leading `./`)
+# followed only by plain arguments (no pipe, &, ;, redirect). A run value holding
+# a quote, backslash or backtick is refused (in a run: | block, the whole block),
+# and a block line after one ending in && or | is not a command start;
+# rc 1 none (incl. no workflows); rc 2 the scan failed (a non-regular or
+# unreadable *.yml, or an awk that exits >= 2 on error).
+ci_step_workflow() {
+  local _wfs=() _w _ng=0 _rc=0 _hit=""
+  shopt -q nullglob && _ng=1
+  shopt -s nullglob
+  _wfs=("$SCRATCH"/.github/workflows/*.yml)
+  (( _ng == 1 )) || shopt -u nullglob
+  (( ${#_wfs[@]} > 0 )) || return 1
+  for _w in "${_wfs[@]}"; do
+    [[ -f "$_w" && -r "$_w" ]] || return 2
+  done
+  _hit="$(P="$1" LC_ALL=C awk '
+    function istrig(w) { return w == "pull_request" || w == "merge_group" }
+    function toplevel(s,   o) {
+      sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); o = substr(s, 1, 1)
+      if ((o == "{" && substr(s, length(s)) == "}") || (o == "[" && substr(s, length(s)) == "]")) {
+        s = substr(s, 2, length(s) - 2)
+        while (gsub(/\{[^{}]*\}|\[[^][]*\]/, " ", s)) ;
+      }
+      return s
+    }
+    function hasword(s,   n, a, i) {
+      n = split(toplevel(s), a, /[^A-Za-z0-9_]+/)
+      for (i = 1; i <= n; i++) if (istrig(a[i])) return 1
+      return 0
+    }
+    function anchor(r) { return (r ~ /^[ \t]*$/ || r ~ /(&&|;|[^|&]\|)[ \t]*$/) }
+    function execpos(b,   ds) {
+      ds = 0
+      if (length(b) >= 2 && substr(b, length(b) - 1) == "./") { b = substr(b, 1, length(b) - 2); ds = 1 }
+      if (match(b, /(exec[ \t]+)?(sudo[ \t]+)?(bash|sh)[ \t]+$/)) return anchor(substr(b, 1, RSTART - 1))
+      return ds && anchor(b)
+    }
+    # The text after the path must be plain arguments: a pipe, list operator,
+    # redirect, background & or separator can hide a red exit (`2>&1 || true`,
+    # `| tee`, `|| echo`), so such a hit runs the suite instead.
+    function cleantail(t) { return t !~ /[|&;<>]/ }
+    # The YAML value of one structure line: e empty, b literal block, f folded
+    # block, s a scalar closed on this line, x anything outside the subset the
+    # scan reads (an open quote or flow, an anchor, alias or tag, a
+    # nested sequence, a plain scalar holding ": ").
+    function vtype(v,   c, i, n, d, ch, t) {
+      sub(/^[ \t]+/, "", v)
+      if (v == "" || v ~ /^#/) return "e"
+      if (v ~ /^[|][-+0-9]*[ \t]*(#.*)?$/) return "b"
+      if (v ~ /^>[-+0-9]*[ \t]*(#.*)?$/) return "f"
+      c = substr(v, 1, 1); n = length(v)
+      if (c == dq) {
+        for (i = 2; i <= n; i++) {
+          ch = substr(v, i, 1)
+          if (ch == "\\") { i++; continue }
+          if (ch == dq) return (substr(v, i + 1) ~ /^[ \t]*(#.*)?$/) ? "s" : "x"
+        }
+        return "x"
+      }
+      if (c == sq) {
+        for (i = 2; i <= n; i++) if (substr(v, i, 1) == sq) {
+          if (substr(v, i + 1, 1) == sq) { i++; continue }
+          return (substr(v, i + 1) ~ /^[ \t]*(#.*)?$/) ? "s" : "x"
+        }
+        return "x"
+      }
+      sub(/[ \t]+#.*$/, "", v); sub(/[ \t]+$/, "", v)
+      if (c == "[" || c == "{") {
+        t = v; gsub(qre, "Q", t)
+        if (index(t, dq) || index(t, sq)) return "x"
+        n = length(t); d = 0
+        for (i = 1; i <= n; i++) {
+          ch = substr(t, i, 1)
+          if (ch == "[" || ch == "{") d++
+          else if (ch == "]" || ch == "}") { if (--d < 0) return "x" }
+        }
+        ch = substr(t, n, 1)
+        return (d == 0 && ((c == "[" && ch == "]") || (c == "{" && ch == "}"))) ? "s" : "x"
+      }
+      if (index("&*!%@`?,]}", c) || v ~ /^-([ \t]|$)/ || v ~ /:([ \t]|$)/) return "x"
+      return "s"
+    }
+    # A command line of a steps: run: value. Any quote, backslash or backtick
+    # refuses it (inside a run: | block, the whole block); a line after one ending
+    # in &&, || or | continues that command and is never a command start.
+    function scan(v, inblk,   c0, off, s, i, pos, post) {
+      sub(/(^|[ \t])#.*$/, "", v)
+      if (v ~ /^[ \t]*$/) return
+      if (v ~ /["`\\]/ || index(v, sq)) { if (inblk) bpoison = 1; return }
+      c0 = cont; cont = (v ~ /(&&|\|)[ \t]*$/)
+      if (c0) return
+      off = 0; s = v
+      while ((i = index(s, p)) > 0) {
+        pos = off + i; post = substr(v, pos + length(p), 1)
+        if (post !~ /[A-Za-z0-9_.\/-]/ && execpos(substr(v, 1, pos - 1)) \
+            && cleantail(substr(v, pos + length(p)))) { if (inblk) bhit = 1; else hit = 1; return }
+        s = substr(s, i + 1); off = pos
+      }
+    }
+    function endblk() { if (isrun && bhit && !bpoison) hit = 1; blk = 0; isrun = 0; bhit = 0; bpoison = 0; cont = 0 }
+    function decide() {
+      endblk()
+      if (cur != "" && hit && trig && !fpoison) { print cur; found = 1; return 1 }
+      return 0
+    }
+    BEGIN { p = ENVIRON["P"]; sq = sprintf("%c", 39); dq = "\""; qre = dq "[^" dq "]*" dq "|" sq "[^" sq "]*" sq }
+    FNR == 1 {
+      if (decide()) exit
+      cur = FILENAME; hit = 0; trig = 0; fpoison = 0; inon = 0; cind = -1; injobs = 0
+      jid = -1; jk = -1; insteps = 0; sdash = -1; stepcol = -1; lastv = -1
+    }
+    # Every non-blank line outside a block scalar must be a structure line of the
+    # subset (a plain key or a `- ` item, with a value vtype accepts, never a
+    # more-indented continuation of a scalar): any other line refuses the file.
+    # A run: key counts only on an item of the steps: list of a job, at its key column.
+    {
+      l = $0
+      if (l ~ /^[ \t]*$/) next
+      match(l, /^ */); ind0 = RLENGTH
+      if (blk) {
+        if (ind0 > bind) { if (isrun) scan(substr(l, ind0 + 1), 1); next }
+        endblk()
+      }
+      c = substr(l, ind0 + 1, 1)
+      if (c == "#") next
+      if (c == "\t" || (lastv >= 0 && ind0 > lastv)) { fpoison = 1; next }
+      lastv = -1
+      match(l, /^ *(- +)?/); kc = RLENGTH; isdash = (kc > ind0); body = substr(l, kc + 1); key = ""; val = body
+      if (match(body, /^[A-Za-z_][A-Za-z0-9_.-]*:([ \t]|$)/)) {
+        key = substr(body, 1, index(body, ":") - 1); val = substr(body, index(body, ":") + 1)
+      } else if (ind0 == 0 && (body ~ /^"on":([ \t]|$)/ || body ~ ("^" sq "on" sq ":([ \\t]|$)"))) {
+        key = "on"; val = substr(body, 6)
+      } else if (!isdash) { fpoison = 1; next }
+      t = vtype(val)
+      if (t == "x" || (isdash && key == "" && t == "e")) { fpoison = 1; next }
+      if (t == "s") lastv = (key != "" ? kc : ind0)
+      if (ind0 == 0 && !isdash) {
+        inon = 0; injobs = 0; insteps = 0
+        if (key == "on") {
+          if (t == "s") { v = val; sub(/[ \t]+#.*$/, "", v); if (hasword(v)) trig = 1 }
+          else if (t == "e") { inon = 1; cind = -1 }
+        } else if (key == "jobs" && t == "e") { injobs = 1; jid = -1 }
+      } else if (inon) {
+        if (cind < 0) cind = ind0
+        if (ind0 == cind) {
+          w = key
+          if (w == "" && t == "s") { w = val; sub(/[ \t]+#.*$/, "", w); gsub(/^[ \t]+|[ \t]+$/, "", w) }
+          if (istrig(w)) trig = 1
+        }
+      } else if (injobs) {
+        if (jid < 0) jid = ind0
+        if (ind0 < jid || (ind0 == jid && isdash)) { fpoison = 1; next }
+        if (ind0 == jid) { jk = -1; insteps = 0 }
+        else {
+          if (jk < 0) jk = ind0
+          if (ind0 == jk && !isdash) { insteps = (key == "steps" && t == "e"); sdash = -1; stepcol = -1 }
+          else if (insteps) {
+            if (sdash < 0 && isdash && ind0 >= jk) sdash = ind0
+            if (isdash && ind0 == sdash) stepcol = kc
+            else if (ind0 <= sdash) insteps = 0
+          }
+        }
+      }
+      if (key == "run" && insteps && stepcol >= 0 && kc == stepcol \
+          && ((isdash && ind0 == sdash) || (!isdash && ind0 == stepcol))) {
+        if (t == "s") scan(val, 0)
+        else if (t == "b") { blk = 1; bind = kc; isrun = 1; bhit = 0; bpoison = 0; cont = 0 }
+        else if (t == "f") { blk = 1; bind = kc; isrun = 0 }
+        next
+      }
+      if (t == "b" || t == "f") { blk = 1; bind = (key != "" ? kc : ind0); isrun = 0 }
+    }
+    END { if (!found) decide(); exit found ? 0 : 1 }
+  ' "${_wfs[@]}" 2>/dev/null)" || _rc=$?
+  case "$_rc" in
+    0) printf '%s\n' "$_hit" ;;
+    1) return 1 ;;
+    *) return 2 ;;
+  esac
+}
 
 _br_count=0
 # A sourced fragment of a split suite (#13099) is an edit of its driver: the loop reads the driver, once.
@@ -914,6 +1241,17 @@ while IFS= read -r bf; do
     member_line "$bname" "branch" SKIP 0 "reason=rows-split"
     continue
   fi
+  # NONSCRIPTS_FILES / ROWS_SPLIT_FILES members already `continue`d above.
+  if [[ "$MEMBERSHIP_OK" == 1 && -z "${SCRIPTS_FILES[$bf]:-}" ]] \
+     && ! [[ "$RUNALL_REGISTERED" == 1 && "$bf" == .github/scripts/test/test-*.sh \
+             && "${bf#.github/scripts/test/}" != */* ]]; then
+    _wrc=0; _wfhit="$(ci_step_workflow "$bf")" || _wrc=$?
+    case "$_wrc" in
+      0) member_line "$bname" "branch" SKIP 0 "reason=ci-step-only workflow=${_wfhit##*/}"; continue ;;
+      1) : ;;   # no workflow runs it — dispatch bare
+      *) say "ci-step-scan=degraded member=$(san "$bname") reason=scan-failed skip=disabled" ;;
+    esac
+  fi
   if (( _br_count >= BRANCH_TIER_CAP )); then
     say "branch-tier truncated at cap=$BRANCH_TIER_CAP"
     break
@@ -936,13 +1274,10 @@ while IFS= read -r bf; do
     124|137) mv=TIMEOUT ;;
     *) mv=RED ;;
   esac
-  member_line "$bname" "branch" "$mv" "$((_e - _s))"
-  if [[ "$mv" != "PASS" ]]; then
-    retain_log "$bname" "$mlog"
-    tail -5 "$mlog" | LC_ALL=C sed 's/[^[:print:]]/?/g; s/^/    /'
-  fi
-  members_run=$((members_run + 1))
-  [[ "$mv" == "PASS" ]] || members_red=$((members_red + 1))
+  _extra=""
+  if [[ "$mv" == TIMEOUT ]]; then timeout_load; _extra="$TL_FIELD"; fi
+  member_line "$bname" "branch" "$mv" "$((_e - _s))" "$_extra"
+  tally_member "$bname" "$mlog" "$mv" "$MEMBER_TIMEOUT"
 done < <(sed 's#^tests/scripts/argv-bearer-sweep/.*\.sh$#tests/scripts/test-argv-bearer-sweep.sh#' "$BRANCH_ALL" | awk '!seen[$0]++')
 # __DISPATCH_BLOCK_END__
 
@@ -950,12 +1285,19 @@ done < <(sed 's#^tests/scripts/argv-bearer-sweep/.*\.sh$#tests/scripts/test-argv
 # and an all-SKIP table are the same non-coverage shape. A budget-stopped lane
 # likewise evaluated only a prefix — ABORT, not PASS on what ran.
 if (( budget_stop == 1 )); then
-  verdict_out "ABORT members=$members_run red=$members_red seconds=$(( $(date +%s) - T0 )) reason=budget-exceeded"
+  # retry=load: a member killed on an overloaded host spent the budget, and no
+  # member is hard-RED (a hard-RED member is a branch defect: fix it, no retry);
+  # the field sits ahead of any hint= (the ready block strips from ` hint=` on).
+  verdict_out "ABORT members=$members_run red=$members_red seconds=$(( $(date +%s) - T0 )) reason=budget-exceeded$( (( members_timeout_over > 0 && members_hard_red == 0 )) && echo ' retry=load')"
   exit 2
 fi
 if (( members_run == 0 )); then
   verdict_out "RED members=0 red=0 seconds=$(( $(date +%s) - T0 )) dispatch=nothing-ran merge=$MERGE_STATE"
   exit 1
+fi
+if (( members_red > 0 && members_hard_red == 0 )); then
+  verdict_out "UNMEASURED members=$members_run timeout=$members_timeout_over seconds=$(( $(date +%s) - T0 )) merge=$MERGE_STATE hint='host overloaded at the timeout: re-launch once with PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600'"
+  exit 3
 fi
 if (( members_red > 0 )); then
   verdict_out "RED members=$members_run red=$members_red seconds=$(( $(date +%s) - T0 )) merge=$MERGE_STATE hint='logs: retained under .git/ratchet-lane/ · members: bash scripts/pre-push-ratchet-lane.sh --print-members · bypass: git push --no-verify'"

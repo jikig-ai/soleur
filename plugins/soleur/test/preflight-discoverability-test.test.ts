@@ -3243,7 +3243,15 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // web-1 via journald -> Vector -> Better Stack Logs source 2457081. NO SUBSTITUTE: Better Stack
   // Logs exposes no unauthenticated read surface, and no public endpoint exposes host-local TLS
   // terminator liveness or cert-expiry telemetry without SSH. Genuine.
-  const BASELINE_DECLARED_PROBES = 116;
+  // 116 -> 117 on 2026-12-13 (#13347, #14085, PR #14088): the new entry is
+  // `2026-12-13-fix-13347-14085-git-dir-shape-overlay-plan.md`. PLACEMENT: a correctly-indented
+  // child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep "git-dir-shape|git-data-overlay|git_data_replication_success"`)
+  // queries the Better Stack ClickHouse warehouse with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}
+  // from Doppler soleur/prd_terraform for host-git refusal, overlay, and replication telemetry
+  // shipped from web-1/web-2. NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read
+  // surface, and no public endpoint exposes fleet host-git/overlay/replication logs without SSH. Genuine.
+  const BASELINE_DECLARED_PROBES = 117;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

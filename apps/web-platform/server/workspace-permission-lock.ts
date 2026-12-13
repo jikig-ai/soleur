@@ -38,10 +38,20 @@ const log = createChildLogger("workspace-permission-lock");
 // invalidates the GC clause below.
 const LOCK_SIZE_WARN_THRESHOLD = 10_000;
 
-// Map keyed on canonicalized workspace path. Value is the tail of the
-// chain; new callers chain off it. Garbage-collected when the tail
-// resolves AND no later caller has appended.
-const _locks = new Map<string, Promise<void>>();
+// Anchor the lock map on globalThis so dist/server/index.cjs (esbuild) and
+// .next/server/** (Next.js — e.g. app/api/inngest/route.ts -> workspace-reconcile-on-push)
+// share one authoritative per-workspace lock queue in the same Node process
+// (#14085, mirroring workspace-reap-guard.ts #13311).
+// Value is the tail of the chain; new callers chain off it. Garbage-collected when
+// the tail resolves AND no later caller has appended.
+const PERMISSION_LOCKS_KEY = Symbol.for("soleur.workspacePermissionLocks");
+const _g = globalThis as typeof globalThis & {
+  [PERMISSION_LOCKS_KEY]?: Map<string, Promise<void>>;
+};
+const _locks: Map<string, Promise<void>> = (_g[PERMISSION_LOCKS_KEY] ??= new Map<
+  string,
+  Promise<void>
+>());
 
 /**
  * Serialize `fn` calls keyed on `workspacePath`. Same canonicalized

@@ -33,6 +33,7 @@ import {
 } from "@/server/git-worktree-validity";
 import { reportAgentReadinessSelfStop } from "@/server/repo-resolver-divergence";
 import { ensureWorkspaceRepoCloned } from "@/server/ensure-workspace-repo";
+import { withWorkspacePermissionLock } from "@/server/workspace-permission-lock";
 import { normalizeRepoUrl } from "@/lib/repo-url";
 import { workspacePathForWorkspaceId } from "@/server/workspace-resolver";
 import {
@@ -370,19 +371,26 @@ export async function workspaceReconcileOnPushHandler({
       // 26×-dark incident on THIS reconcile surface). A `dir-valid` `.git` the host
       // rev-parse rejects is lstat-READY, so it would otherwise skip the heal
       // branch entirely and take the sync path into a strand.
+      // Barrier under the globalThis-shared workspace lock (#14085): wait for any
+      // in-flight cold clone + git-data overlay (from dist/server/index.cjs) to
+      // complete before probing readiness or entering syncWorkspace, releasing the
+      // lock before calling `ensureWorkspaceRepoCloned` (non-re-entrant FIFO).
+      const readyBefore = await withWorkspacePermissionLock(workspacePath, () =>
+        isReadyGitWorkTree(workspacePath),
+      );
       const agentReady = await evaluateAgentReadiness(workspacePath, {
         userId: breadcrumbUserId,
         activeWorkspaceId: ws.id,
         connected: Boolean(targetRepoUrl),
         dbReady: true,
         // #5733 D2 — reconcile is PRE-heal: it re-clones an absent/dir-invalid
-        // `.git` one line below via `!isReadyGitWorkTree`. Emitting an absent
+        // `.git` one line below via `!readyBefore`. Emitting an absent
         // self-stop here would be a pre-heal false-strand that pollutes the soak
         // signal — so the gate returns "ready" (no emit) for absent/dir-invalid
         // and this surface's net-new coverage stays the dir-valid-corrupt confirm.
         phase: "pre-heal",
       });
-      if (!isReadyGitWorkTree(workspacePath) || agentReady === "block") {
+      if (!readyBefore || agentReady === "block") {
         const outcome = await ensureWorkspaceRepoCloned({
           userId: breadcrumbUserId,
           workspacePath,

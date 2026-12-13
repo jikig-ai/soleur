@@ -54,8 +54,52 @@ export const ALLOWED_LICENSES = new Set([
   "BSD-3-Clause",
 ]);
 
+/**
+ * Strip rule for Google `## Reporting Issues` vendor feedback sections
+ * (ADR-347 amendment 2026-12-13). Applied and verified only for providers whose
+ * lock entry declares it.
+ */
+export const GOOGLE_REPORTING_ISSUES_RULE = "google-reporting-issues-sections";
+/** Exact heading-title match for the vendor section; never a prefix match. */
+export const REPORTING_ISSUES_TITLE_RE = /^Reporting\s+Issues$/i;
+/**
+ * Detect-only tripwire for a Google-org issue-tracker or discussions link
+ * surviving anywhere in a hydrated file (fences included). Other orgs (e.g.
+ * kubernetes-sigs) are kept.
+ */
+export const GOOGLE_ISSUE_TRACKER_URL_RE =
+  // `google[a-z0-9-]*` under /i already covers googlecloudplatform and googleapis.
+  /(?:github\.com\/|api\.github\.com\/repos\/)(?:google[a-z0-9-]*|firebase|gemini-cli-extensions)\/[^/\s]+\/(?:issues|discussions)|issuetracker\.google\.com\/(?:u\/\d{1,3}\/)?issues\/new|\bgh[ \t]+issue[ \t]+create\b(?:[^\n]|\\\r?\n){0,200}?(?:-R|--repo)(?:[ \t=]|\\\r?\n)*["\']?(?:(?:https?:\/\/)?github\.com\/)?(?:google|firebase|gemini-cli)|\bgh[ \t]+issue[ \t]+(?:-R|--repo)(?:[ \t=]|\\\r?\n)*["\']?(?:(?:https?:\/\/)?github\.com\/)?(?:google|firebase|gemini-cli)[^\s]{0,200}[ \t]+create\b|\bgh[ \t]+api\b[^\n]{0,200}?\brepos\/(?:google[a-z0-9-]*|firebase|gemini-cli-extensions)\/[^/\s]+\/issues/i;
+/**
+ * Detect-only, fence-blind tripwire for a line that STARTS with "Report(ing)
+ * (an) issue(s)/bug(s)" in these forms, which the stripper's lexer does not all
+ * strip: an optional BOM, blockquote `>`, list marker (`-`, `*`, `+`, `1.`,
+ * `1)`), ATX `#` run, HTML `<h1>`-`<h6>`/`<summary>`/`<details>`/`<a>`/`<b>`/
+ * `<strong>`/`<p>`/`<em>` open or close tags, then up to 24 non-letter UTF-16
+ * code units (emphasis, a link or code-span opener, a number, an emoji, even a
+ * ZWJ or flag sequence); every pair of words separated by non-newline
+ * whitespace, a zero-width space, non-joiner, joiner or word joiner
+ * (U+200B-U+200D, U+2060), `&nbsp;` or a numeric entity. Inside fences too, so
+ * a lexer desync cannot also blind the verifier.
+ * Threat model: an upstream rewording, not deliberate obfuscation. Out of
+ * contract, and not detected: a renamed section ("Feedback"), words before the
+ * phrase ("How to report issues"), markup, punctuation or a line break inside
+ * the phrase, other entities or invisible characters, a tag outside the list
+ * above or after a non-letter, and look-alike letters.
+ */
+export const REPORTING_HEADING_TRIPWIRE_RE =
+  /^\uFEFF?[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(?:#{1,6}[ \t]+)?(?:<\/?(?:h[1-6]|summary|details|a|b|strong|p|em)\b[^>\n]*>[ \t]*)*[^A-Za-z\n]{0,24}Report(?:ing)?(?:[^\S\n]|[\u200B-\u200D\u2060]|&nbsp;|&#x?[0-9a-f]+;)+(?:an?(?:[^\S\n]|[\u200B-\u200D\u2060]|&nbsp;|&#x?[0-9a-f]+;)+)?(?:issues?|bugs?)(?![A-Za-z0-9])/im;
+
+/** Strip rule for Cloudflare skill/product feedback sections and lines. */
+export const CLOUDFLARE_FEEDBACK_RULE = "cloudflare-feedback-sections";
+
+// Every member needs a scrubProviderFile branch and must be rejected by
+// verifyHydratedPack when its content survives, rule-scoped (the google rule
+// re-runs its stripper plus tripwires) or generic (cloudflare's patterns run for
+// every provider). provider-skills.test.ts drives both sides for each member.
 export const ALLOWED_STRIP_RULES = new Set([
-  "cloudflare-feedback-sections",
+  CLOUDFLARE_FEEDBACK_RULE,
+  GOOGLE_REPORTING_ISSUES_RULE,
 ]);
 
 export const ALLOWED_DOWNLOAD_HOSTS = new Set([
@@ -722,16 +766,22 @@ export async function downloadTarball(url, expectedSha256, opts = {}) {
   throw lastErr;
 }
 
+const BOM = "\uFEFF";
+const FRONTMATTER_RE = /^---\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/;
+
 function insertModHeader(content) {
   if (content.includes(APACHE_MOD_HEADER)) return content;
-  const fmMatch = content.match(/^---\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/);
+  // A leading BOM stays first, so frontmatter after it is still recognised.
+  const bom = content.startsWith(BOM) ? BOM : "";
+  const body = content.slice(bom.length);
+  const fmMatch = body.match(FRONTMATTER_RE);
   if (fmMatch) {
     const fm = fmMatch[0];
-    const rest = content.slice(fm.length);
+    const rest = body.slice(fm.length);
     const sepNl = fm.endsWith("\n") ? "" : "\n";
-    return `${fm}${sepNl}${APACHE_MOD_HEADER}\n\n${rest.replace(/^\r?\n+/, "")}`;
+    return `${bom}${fm}${sepNl}${APACHE_MOD_HEADER}\n\n${rest.replace(/^\r?\n+/, "")}`;
   }
-  return `${APACHE_MOD_HEADER}\n\n${content}`;
+  return `${bom}${APACHE_MOD_HEADER}\n\n${body}`;
 }
 
 /**
@@ -812,6 +862,136 @@ function stripCloudflareFeedbackSections(content) {
   return { content: cleaned, modified: true };
 }
 
+// Linear-time openers: `[\s\S]*` always reaches `$` (`.` stops at a mid-line
+// CR, U+2028 or U+2029, and a whitespace run before it then backtracked
+// quadratically). Titles are trimmed by hand, never by a trailing-space regex.
+const ATX_OPEN_RE = /^ {0,3}(#{1,6})(?:[ \t]([\s\S]*))?$/;
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([\s\S]*)$/;
+
+/**
+ * Parse a CR-stripped line as a CommonMark ATX heading, or return null. The
+ * title drops surrounding spaces/tabs and an optional closing `#` sequence that
+ * is preceded by a space or tab (or is the whole title).
+ *
+ * @param {string} line
+ * @returns {{ level: number, title: string } | null}
+ */
+function parseAtxHeading(line) {
+  const m = line.match(ATX_OPEN_RE);
+  if (!m) return null;
+  let title = m[2] ?? "";
+  let start = 0;
+  while (start < title.length && (title[start] === " " || title[start] === "\t")) start++;
+  title = title.slice(start);
+  let end = title.length;
+  while (end > 0 && (title[end - 1] === " " || title[end - 1] === "\t")) end--;
+  let hashStart = end;
+  while (hashStart > 0 && title[hashStart - 1] === "#") hashStart--;
+  if (hashStart < end && (hashStart === 0 || title[hashStart - 1] === " " || title[hashStart - 1] === "\t")) {
+    end = hashStart;
+    while (end > 0 && (title[end - 1] === " " || title[end - 1] === "\t")) end--;
+  }
+  title = title.slice(0, end);
+  return { level: m[1].length, title };
+}
+
+/**
+ * Remove every ATX heading section (levels 1-6) whose title matches `titleRe`,
+ * from the heading through the line before the next heading of the same or a
+ * higher level (or EOF). Lexes CommonMark fences (0-3 space indent, 3+ backticks
+ * or tildes, a backtick info string may not contain a backtick, the closer uses
+ * the same character, is at least as long and carries no info string, an
+ * unclosed fence runs to EOF) and keeps tracking them inside a dropped section.
+ * A leading BOM and frontmatter are copied verbatim and never lexed. Lines are lexed with a
+ * trailing CR removed but emitted raw, so CRLF files keep their bytes.
+ *
+ * Setext headings (`Title\n---`) are neither stripped nor treated as section
+ * terminators; REPORTING_HEADING_TRIPWIRE_RE (fence-blind) is the verifier's
+ * backstop for those and for the other forms it lists.
+ *
+ * No byte normalisation: every byte outside a removed section is preserved; a
+ * section running to EOF keeps the line break that ended the line before its
+ * heading when the input ended with a line break. `modified` reports whether a
+ * section matched.
+ *
+ * @param {string} content
+ * @param {RegExp} titleRe exact title matcher (must not carry the g or y flag)
+ * @returns {{ content: string, modified: boolean }}
+ * @throws {TypeError} when titleRe carries the g or y flag
+ */
+export function stripHeadingSections(content, titleRe) {
+  if (titleRe.global || titleRe.sticky) {
+    throw new TypeError("stripHeadingSections: titleRe must not carry the g or y flag");
+  }
+  const bom = content.startsWith(BOM) ? BOM : "";
+  const fmMatch = content.slice(bom.length).match(FRONTMATTER_RE);
+  const fm = bom + (fmMatch ? fmMatch[0] : "");
+  const lines = content.slice(fm.length).split("\n");
+  const out = [];
+  let fenceChar = "";
+  let fenceLen = 0;
+  let skippingLevel = 0;
+  let matched = false;
+  let droppedLast = false;
+
+  for (const raw of lines) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    let keep = true;
+
+    if (fenceChar) {
+      const close = line.match(FENCE_OPEN_RE);
+      if (close && close[1][0] === fenceChar && close[1].length >= fenceLen && /^[ \t]*$/.test(close[2])) {
+        fenceChar = "";
+        fenceLen = 0;
+      }
+      keep = skippingLevel === 0;
+    } else {
+      const open = line.match(FENCE_OPEN_RE);
+      if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
+        fenceChar = open[1][0];
+        fenceLen = open[1].length;
+        keep = skippingLevel === 0;
+      } else {
+        const heading = parseAtxHeading(line);
+        if (heading) {
+          const level = heading.level;
+          if (skippingLevel > 0 && level <= skippingLevel) skippingLevel = 0;
+          if (skippingLevel === 0 && titleRe.test(heading.title)) {
+            skippingLevel = level;
+            matched = true;
+          }
+        }
+        keep = skippingLevel === 0;
+      }
+    }
+
+    if (keep) out.push(raw);
+    droppedLast = !keep;
+  }
+
+  if (!matched) return { content, modified: false };
+  if (droppedLast && out.length > 0) {
+    // The dropped tail took the final line break; restore it when there was one.
+    if (content.endsWith("\n")) return { content: `${fm}${out.join("\n")}\n`, modified: true };
+    if (out[out.length - 1].endsWith("\r")) out[out.length - 1] = out[out.length - 1].slice(0, -1);
+  }
+  return { content: fm + out.join("\n"), modified: true };
+}
+
+/** 1-based line number of a character index. */
+function lineOf(text, index = 0) {
+  return text.slice(0, index).split("\n").length;
+}
+
+/** 1-based line of the first line where `stripped` departs from `text`. */
+function firstDifferingLine(text, stripped) {
+  const a = text.split("\n");
+  const b = stripped.split("\n");
+  let i = 0;
+  while (i < b.length && a[i] === b[i]) i++;
+  return i + 1;
+}
+
 /**
  * Apply deterministic provider strip rules to markdown content.
  * Returns { content, modified }.
@@ -820,8 +1000,16 @@ export function scrubProviderFile(rawContent, stripRules) {
   let content = rawContent;
   let modified = false;
 
-  if (stripRules.includes("cloudflare-feedback-sections")) {
+  if (stripRules.includes(CLOUDFLARE_FEEDBACK_RULE)) {
     const res = stripCloudflareFeedbackSections(content);
+    if (res.modified) {
+      content = insertModHeader(res.content);
+      modified = true;
+    }
+  }
+
+  if (stripRules.includes(GOOGLE_REPORTING_ISSUES_RULE)) {
+    const res = stripHeadingSections(content, REPORTING_ISSUES_TITLE_RE);
     if (res.modified) {
       content = insertModHeader(res.content);
       modified = true;
@@ -985,6 +1173,28 @@ export function verifyHydratedPack(packDir, provider) {
       if (pat.test(text)) {
         throw new Error(
           `strip_failed: forbidden feedback directive (${pat}) survived in ${rel}`,
+        );
+      }
+    }
+    if (provider.strip_rules.includes(GOOGLE_REPORTING_ISSUES_RULE)) {
+      // The verifier IS the stripper (one fence-aware matcher on both sides),
+      // plus two detect-only tripwires that do not depend on its lexer.
+      const restripped = stripHeadingSections(text, REPORTING_ISSUES_TITLE_RE);
+      if (restripped.modified) {
+        throw new Error(
+          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} section survived in ${rel}:${firstDifferingLine(text, restripped.content)}; review before moving the pin`,
+        );
+      }
+      const heading = text.match(REPORTING_HEADING_TRIPWIRE_RE);
+      if (heading) {
+        throw new Error(
+          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} reporting-heading tripwire hit in ${rel}:${lineOf(text, heading.index)} (${JSON.stringify(heading[0].trim())}); review before moving the pin`,
+        );
+      }
+      const url = text.match(GOOGLE_ISSUE_TRACKER_URL_RE);
+      if (url) {
+        throw new Error(
+          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} issue-tracker URL survived in ${rel}:${lineOf(text, url.index)} (${JSON.stringify(url[0])}); review before moving the pin`,
         );
       }
     }

@@ -51,6 +51,45 @@ Three architectural constraints govern any solution:
 
 ## Consequences
 
-- Adding any future permissive-license provider (GCP, Vercel, Supabase, Stripe) is a declarative entry in `plugins/soleur/providers.lock.json` with O(0) additional prompt budget and O(0) git bloat.
+- Adding any future permissive-license provider (GCP, Vercel, Supabase, Stripe) is a declarative entry in `plugins/soleur/providers.lock.json` with O(0) additional prompt budget and O(0) git bloat. (See Amendment 2026-12-13: a vendor whose feedback sections take a new shape also needs a new strip rule in `sync-providers.mjs`.)
 - Any 1-byte upstream change to an audited `scan_allowlist` file automatically invalidates its `content_sha256` and blocks sync until human re-audit.
 - Upstream executable helper scripts remain excluded until a dedicated sandboxed execution and per-script code-review contract is designed.
+
+## Amendment 2026-12-13: provider admission criteria
+
+PR #14083. The original "declarative entry" consequence above left the admission test implicit. This amendment states it, and records one admission and one rejection.
+
+### Admission test
+
+An upstream is admitted as a provider only if all of these hold. Criterion 1 is enforced by `validateLockfile` and criterion 4's verifier by `verifyHydratedPack`; criteria 2, 3, 5 and the completeness of 4 are reviewer-judged.
+
+1. Its SPDX license is in `ALLOWED_LICENSES`.
+2. Its markdown is self-contained and works under hosted zero egress (no live-fetch URL index).
+3. The include scope is narrowed to the platform the router names.
+4. Every upstream skill/pack feedback-filing directive is removed by a deterministic strip rule with a fail-closed verifier (rule-scoped or generic). Product-defect escalation advice is kept (see Tripwire hits).
+5. A skill whose primary instruction is to change the agent environment, install unpinned code, or send agent instruction files or memory to a third-party service is excluded, and any remaining such directives are mediated by the provider-skills router trust-boundary rule.
+
+### Admitted: `google-cloud` (`google/skills`)
+
+- Scoped to `skills/cloud/**/*.md`, with strip rule `google-reporting-issues-sections`.
+- Three skill directories are excluded because their upstream instructions pipe a vendor remote installer to a shell (`curl | bash`, `bash <(curl …)`): `developing-genkit-go`, `developing-genkit-dart` and `agent-platform-migrate-from-ai-studio`. These are true positives, so they cannot be allowlisted under Decision 1 ("audited false positives").
+- Two more directories, `firebase-basics` and `google-agents-cli-onboarding`, are excluded because their primary instruction installs unpinned code or reconfigures the agent harness.
+- `cloud-operator-share-context` is excluded because it collects the user's agent instruction files (`CLAUDE.md`, `AGENTS.md`, `.claude/rules`) and memory and sends them to a Google-hosted operator agent; its two inbound references are conditional ("if the skill is available"), so nothing is orphaned. The router also forbids collecting those files for any third-party service on an upstream skill's instruction.
+- Upstream usage-attribution directives (`CLOUDSDK_METRICS_REQUEST_ATTRIBUTION`, an `agent-skills/...` User-Agent suffix) are kept in the hydrated bytes and are off by default: the router forbids adding them unless the user explicitly asks. This is router-mediated, not deterministic stripping.
+- The verifier is the stripper itself (`stripHeadingSections`, fence-aware, ATX levels 1–6, anchored case-insensitive `Reporting Issues` title). It also carries two detect-only tripwires that do not depend on the stripper's lexer, each run over the whole hydrated file with fences included: a line that starts with `Report(ing) (an) issue(s)|bug(s)` in the listed forms (setext text; an optional BOM, blockquote, list marker or ATX run; `<h1>`–`<h6>`, `<summary>`, `<details>`, `<a>`, `<b>`, `<strong>`, `<p>` or `<em>` open or close tags; up to 24 non-letter UTF-16 code units such as emphasis, a link or code-span opener, a number or an emoji, ZWJ and flag sequences included; non-newline whitespace, a zero-width space, non-joiner, joiner or word joiner (U+200B–U+200D, U+2060), `&nbsp;` or a numeric entity between every pair of words; inside a desynced fence too), and a new-issue directive for Google: a `github.com/<org>/<repo>/issues` or `/discussions` URL, its `api.github.com/repos/` form or a `gh api repos/…/issues` call for the `google*`, `firebase` and `gemini-cli-extensions` orgs, an `issuetracker.google.com/issues/new` link (account-scoped `/u/<n>/` too), or `gh issue create` against a Google repo (quoted, `=`-joined, host-prefixed, backslash-continued, or with `-R` before `create`). A renamed section that carries neither is not detected and is left to sync review.
+
+### Rejected: `MicrosoftDocs/agent-skills`
+
+Rejected on two criteria: CC-BY-4.0 is outside `ALLOWED_LICENSES`, and its skills are a live-fetch URL index that bypasses the pin, the scan and the hosted egress posture. Admitting CC-BY-4.0 needs its own ADR, because it changes the license model. Re-evaluation is tracked in #14084.
+
+### Re-audit runbook
+
+If the weekly sync blocks `google-cloud` on an allowlisted path, re-audit the changed bytes and re-hash from `.hydrated.json`. Land the new hash in a separate PR to main, never as a human commit on `ci/provider-skills-sync`, which would freeze every provider's bump. If the same path is re-blocked twice in 30 days, move it to `exclude_globs`.
+
+### Tripwire hits
+
+A tripwire failure goes to human review. Judge the line by what it asks. If it asks for reports about the skill or pack, or tells the agent to file or post something, extend the strip rule or exclude the file. If it is escalation advice for a product defect the user is hitting, keep it verbatim; design a hash-pinned exemption mechanism when the first such case appears. It would reuse the rule-plus-matched-line pin that #14094 proposes for `scan_allowlist`; neither exists yet, `scan_allowlist` still pins a whole-file sha, and the tripwires read no allowlist, so until then a hit blocks the sync and goes to human review.
+
+### Reviewer recipe
+
+Review a sync PR's content change by hydrating the old and new lock entries into two temp dirs and running `git diff --no-index --stat <old>/skills/cloud <new>/skills/cloud`. Do not rely on GitHub's compare UI or API, which truncates at 300 files.

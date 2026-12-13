@@ -749,6 +749,9 @@ else
 fi
 
 # Case 21: Real workflow job-name and step-name parity across all 5 workflows + zero refusals across all unmutated probe invocations
+# Workflows this case reads, spelled as literal paths so the lane's workflow-consumer name match selects this suite
+# (scripts/workflow-consumer-census.tsv named-file row): .github/workflows/apply-web-platform-infra.yml,
+# .github/workflows/bastion-host-replace.yml, .github/workflows/jump-dial-probe.yml, .github/workflows/web-platform-release.yml
 WF_DIR="$ROOT/.github/workflows"
 CASES=$((CASES + 1))
 if grep -Eq '^  deploy:$' "$WF_DIR/web-platform-release.yml" \

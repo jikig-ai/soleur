@@ -22,7 +22,8 @@
 // needed here. Fixtures are synthesized (cq-test-fixtures-synthesized-only).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import {
   chmodSync,
   existsSync,
@@ -32,10 +33,14 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { cp, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
 import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
+import { isValidGitWorkTree } from "@/server/git-worktree-validity";
+
+const execFileAsync = promisify(execFile);
 
 const H = vi.hoisted(() => ({
   WT: "55555555-5555-4555-8555-555555555555",
@@ -388,5 +393,182 @@ describe("isFirstSessionStoreMiss against the real thrown shape", () => {
     const src = readFileSync(WRAPPER, "utf8");
     expect(src).toMatch(/reject "repo does not exist \(provision it first\): '\$path'"/);
     expect(src).toMatch(/echo "remote: git-data transport: \$1" >&2/);
+  });
+});
+
+describe("concurrent cold-dispatch serialization (#14085)", () => {
+  it("serializes simultaneous ensureWorkspaceRepoCloned calls so fetchFromGitData never races on .git/shallow and Caller 2 blocks mid-overlay", async () => {
+    buildBase();
+    const storeTip = replicate(true);
+    const c2 = advanceOrigin();
+    mkdirSync(ws, { recursive: true });
+
+    let graftCalls = 0;
+    let fetchCalls = 0;
+    const events: string[] = [];
+
+    let enterFetch!: () => void;
+    let releaseFetch!: () => void;
+    const inFetch = new Promise<void>((r) => {
+      enterFetch = r;
+    });
+    const fetchGate = new Promise<void>((r) => {
+      releaseFetch = r;
+    });
+
+    __setGraftForTests(async (workspacePath) => {
+      graftCalls++;
+      events.push(`graft-${graftCalls}-start`);
+      const tmpClone = join(workspacePath, `.test-graft-${graftCalls}-${Date.now()}`);
+      await execFileAsync("git", ["clone", "-q", "--depth", "1", `file://${origin}`, tmpClone], {
+        cwd: root,
+        env: gitFixtureEnv(root),
+      });
+      if (!isValidGitWorkTree(workspacePath)) {
+        const entries = await readdir(tmpClone);
+        for (const entry of entries) {
+          if (entry === ".git") continue;
+          await cp(join(tmpClone, entry), join(workspacePath, entry), { recursive: true, force: true });
+        }
+        if (!isValidGitWorkTree(workspacePath)) {
+          await rename(join(tmpClone, ".git"), join(workspacePath, ".git"));
+        }
+      }
+      await rm(tmpClone, { recursive: true, force: true });
+      events.push(`graft-${graftCalls}-end`);
+    });
+
+    H.fetchImpl = async ({ workspacePath }) => {
+      fetchCalls++;
+      events.push(`fetch-${fetchCalls}-start`);
+      // Pause Caller 1 AFTER graftFn has already landed `.git` on disk, so Caller 2
+      // would short-circuit on an unlocked `isValidGitWorkTree` fast path if the lock were missing.
+      enterFetch();
+      await fetchGate;
+      const fetch = gitDataFetchRefspecs(H.WT);
+      await execFileAsync(
+        "git",
+        [
+          "fetch",
+          "-q",
+          "--update-shallow",
+          `file://${store}`,
+          fetch.heads,
+          fetch.negativeRescue,
+          fetch.tags,
+        ],
+        { cwd: workspacePath, env: gitFixtureEnv(root) },
+      );
+      events.push(`fetch-${fetchCalls}-end`);
+    };
+
+    const p1 = ensureWorkspaceRepoCloned({
+      userId: USER,
+      workspacePath: ws,
+      installationId: 1,
+      repoUrl: REPO,
+    }).then((res) => {
+      events.push("caller1-resolved");
+      return res;
+    });
+
+    // Wait deterministically until Caller 1 has landed `.git` and entered fetchFromGitData.
+    await inFetch;
+    expect(isValidGitWorkTree(ws)).toBe(true);
+
+    // Now launch Caller 2 while Caller 1 is still mid-overlay (no fixed sleeps).
+    let caller2Settled = false;
+    const p2 = ensureWorkspaceRepoCloned({
+      userId: USER,
+      workspacePath: ws,
+      installationId: 1,
+      repoUrl: REPO,
+    }).then((res) => {
+      caller2Settled = true;
+      events.push("caller2-resolved");
+      return res;
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(caller2Settled).toBe(false);
+
+    releaseFetch();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toBe("ok");
+    expect(r2).toBe("ok");
+    expect(graftCalls).toBe(1);
+    expect(fetchCalls).toBe(1);
+    expect(H.reportSilentFallback).not.toHaveBeenCalled();
+    expect(git(ws, ["rev-parse", "HEAD"])).toBe(c2);
+    expect(git(ws, ["rev-parse", `refs/heads/soleur-store-tip-${storeTip.slice(0, 12)}`])).toBe(storeTip);
+    // Ordering witness: Caller 2 must NOT resolve until Caller 1's fetch+overlay has completed.
+    expect(events.indexOf("fetch-1-end")).toBeGreaterThan(-1);
+    expect(events.indexOf("caller2-resolved")).toBeGreaterThan(events.indexOf("fetch-1-end"));
+  });
+
+  it("releases the workspace lock if Caller 1 fails in graftFn so queued Caller 2 retries cleanly and succeeds", async () => {
+    buildBase();
+    const storeTip = replicate(true);
+    await mkdir(ws, { recursive: true });
+
+    let graftAttempt = 0;
+    const events: string[] = [];
+    let enterGraft1!: () => void;
+    let releaseGraft1!: () => void;
+    const inGraft1 = new Promise<void>((r) => {
+      enterGraft1 = r;
+    });
+    const graft1Gate = new Promise<void>((r) => {
+      releaseGraft1 = r;
+    });
+
+    __setGraftForTests(async (workspacePath) => {
+      graftAttempt++;
+      events.push(`graft-${graftAttempt}-start`);
+      if (graftAttempt === 1) {
+        enterGraft1();
+        await graft1Gate;
+        events.push("graft-1-throw");
+        throw new Error("transient network error on attempt 1");
+      }
+      const tmpClone = join(workspacePath, `.test-graft-${graftAttempt}`);
+      await execFileAsync("git", ["clone", "-q", "--depth", "1", `file://${origin}`, tmpClone], {
+        cwd: root,
+        env: gitFixtureEnv(root),
+      });
+      const entries = await readdir(tmpClone);
+      for (const entry of entries) {
+        if (entry === ".git") continue;
+        await cp(join(tmpClone, entry), join(workspacePath, entry), { recursive: true, force: true });
+      }
+      await rename(join(tmpClone, ".git"), join(workspacePath, ".git"));
+      await rm(tmpClone, { recursive: true, force: true });
+      events.push("graft-2-end");
+    });
+
+    H.fetchImpl = async ({ workspacePath }) => {
+      const fetch = gitDataFetchRefspecs(H.WT);
+      await execFileAsync(
+        "git",
+        ["fetch", "-q", "--update-shallow", `file://${store}`, fetch.heads, fetch.negativeRescue, fetch.tags],
+        { cwd: workspacePath, env: gitFixtureEnv(root) },
+      );
+    };
+
+    const p1 = ensureWorkspaceRepoCloned({ userId: USER, workspacePath: ws, installationId: 1, repoUrl: REPO });
+    await inGraft1;
+    const p2 = ensureWorkspaceRepoCloned({ userId: USER, workspacePath: ws, installationId: 1, repoUrl: REPO });
+    await Promise.resolve();
+    expect(events).toEqual(["graft-1-start"]);
+
+    releaseGraft1();
+    const [r1, r2] = await Promise.all([p1, p2]);
+
+    expect(r1).toBe("failed");
+    expect(r2).toBe("ok");
+    expect(graftAttempt).toBe(2);
+    expect(events).toEqual(["graft-1-start", "graft-1-throw", "graft-2-start", "graft-2-end"]);
+    expect(git(ws, ["rev-parse", "HEAD"])).toBe(storeTip);
   });
 });

@@ -1170,7 +1170,7 @@ if [[ "$TARGET_KIND" == "head" ]]; then
   # mergeable head — gh fails before this gate's subject exists.
   if ! "${_NET_TO[@]}" git -C "$WORK_DIR" fetch --no-tags --quiet origin "+refs/heads/${CURRENT_BRANCH}:refs/remotes/origin/${CURRENT_BRANCH}" >/dev/null 2>&1; then
     if git -C "$WORK_DIR" rev-parse --verify -q "refs/remotes/origin/${CURRENT_BRANCH}" >/dev/null 2>&1; then
-      _deny "BLOCKED: \`git fetch origin ${CURRENT_BRANCH}\` failed; cannot verify the pushed head for live-path KB artifacts. Run the fetch manually, then re-issue. Hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 bypasses."
+      _deny "BLOCKED: \`git fetch origin ${CURRENT_BRANCH}\` failed; cannot verify the pushed head for live-path KB artifacts. Run the fetch manually, then re-issue. If origin/${CURRENT_BRANCH} was deleted (the PR merged or its branch was removed), no fetch will succeed and there is no PR head left to merge from this branch: run post-merge steps from a fresh worktree on origin/main instead, and do not push this branch (a push recreates it). If the PR was closed without merging, push the work under a NEW branch name and open a new PR. Hatch: SOLEUR_SKIP_KB_ARCHIVE_GATE=1 bypasses."
     fi
     exit 0
   fi
