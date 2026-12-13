@@ -264,6 +264,7 @@ plugins/soleur/test/flip-update-existing-override.test.sh	1
 plugins/soleur/test/gdpr-gate-glob-liveness.test.sh	1
 plugins/soleur/test/gdpr-gate-self-test.test.sh	6
 plugins/soleur/test/generate-kb-index.test.sh	6
+plugins/soleur/test/git-data-root-key-state-account.test.sh	5
 plugins/soleur/test/git-env-list-parity.test.sh	7
 plugins/soleur/test/git-fixture-containment.test.sh	12
 plugins/soleur/test/git-fixture-env-shell.test.sh	4
@@ -331,6 +332,7 @@ plugins/soleur/test/pr-fanout-ledger.test.sh	2
 plugins/soleur/test/pr-overlap-preflight.test.sh	5
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	7
 plugins/soleur/test/proc.test.sh	10
+plugins/soleur/test/r2-state-move.test.sh	3
 plugins/soleur/test/ralph-loop.test.sh	10
 plugins/soleur/test/ready-ratchet-lane-fence.test.sh	2
 plugins/soleur/test/real-sdk-ask-probe-workflow.test.sh	12
