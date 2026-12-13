@@ -649,7 +649,7 @@ export function ensureGitDataRemote(
     // Surface (fail-loud) — an unconfigurable remote means the push below cannot
     // run; do not swallow.
     throw new Error(
-      `git-data: failed to configure the git-data remote for ${workspaceId}: ` +
+      `git-data: failed to configure the git-data remote for ${hashUserId(workspaceId)}: ` +
         `${err instanceof Error ? err.message : String(err)}`,
       { cause: err },
     );
@@ -1018,8 +1018,9 @@ export async function replicateToGitData(params: {
         : err instanceof Error && err.cause instanceof HostGitRefusedError
           ? err.cause
           : undefined;
-    if (err instanceof GitDataUrlRewriteError || hostGitRefusal !== undefined) {
-      const refusal = hostGitRefusal ?? err;
+    if (hostGitRefusal !== undefined || err instanceof GitDataUrlRewriteError) {
+      const refusal: HostGitRefusedError | GitDataUrlRewriteError =
+        hostGitRefusal !== undefined ? hostGitRefusal : err;
       reportSilentFallback(refusal, {
         feature: "worktree_lease",
         op: "git_data_replication_refused",

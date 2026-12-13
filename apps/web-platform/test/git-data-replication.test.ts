@@ -1340,6 +1340,7 @@ describe("replicateToGitData — real git store (F20 per-ref main push, F21 resc
     }
     expect(remoteErr).toBeInstanceOf(Error);
     expect((remoteErr as Error).message).toMatch(/failed to configure the git-data remote/);
+    expect((remoteErr as Error).message).not.toContain(WS);
     expect((remoteErr as Error).cause).toBeInstanceOf(HostGitRefusedError);
     expect(((remoteErr as Error).cause as InstanceType<typeof HostGitRefusedError>).detail).toBe("redirect-commondir");
 

@@ -19,7 +19,7 @@ import {
 } from "./git-auth";
 import { generateInstallationToken, checkRepoAccess } from "./github-app";
 import { getPluginPath } from "./plugin-path";
-import { reportSilentFallback } from "./observability";
+import { hashUserId, reportSilentFallback } from "./observability";
 import { idHashPrefix } from "./workspace-tree-erasure-ledger";
 import { ALLOW_PROTOCOL_NONE, assertWorkspaceGitShape, HostGitRefusedError, hostGitInvocation } from "./host-git";
 import { seedWorktreeConfig } from "./worktree-config-seed";
@@ -162,7 +162,7 @@ export async function provisionWorkspace(workspaceId: string): Promise<string> {
     runGit(["add", "."], true);
     runGit(["commit", "-m", "Initial workspace"], true);
   } catch (err) {
-    log.warn({ err, workspaceId }, "Git init failed");
+    log.warn({ err, workspaceIdHash: hashUserId(workspaceId) }, "Git init failed");
     // A refused `.git` (gitfile, symlink, commondir, redirecting entry) leaves a workspace that session-sync will also
     // refuse; the warn above is a breadcrumb only, so raise it (reason only: no path, no id).
     if (err instanceof HostGitRefusedError) {

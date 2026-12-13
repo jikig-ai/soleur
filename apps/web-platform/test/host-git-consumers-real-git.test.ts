@@ -796,10 +796,12 @@ describe("a .git naming another tenant's repository (gitfile, symlink, commondir
       H.reportSilentFallback.mockClear();
       await syncPush(USER, ws, {} as never, WS_ID).catch(() => {});
       canaryCheckedRuns++;
-      // the refusal is REPORTED once (reason only), not swallowed as "no remote"
+      // the refusal is REPORTED once (reason only in message, closed detail in extra), not swallowed as "no remote"
       const refused = H.reportSilentFallback.mock.calls.filter(([, ctx]) => (ctx as { op?: string }).op === "git-refused");
       expect(refused, `a refused ${name} workspace was not reported`).toHaveLength(1);
       expect((refused[0][0] as Error).message).toBe("session-sync refused: git-dir-shape");
+      const expectedDetail = name === "gitfile" ? "not-dir" : name === "commondir" ? "redirect-commondir" : "symlink";
+      expect((refused[0][1] as { extra?: { detail?: string } }).extra?.detail).toBe(expectedDetail);
       expect(w.git(foreign.ws, "-c", "core.fsmonitor=false", "rev-list", "--all", "--count")).toBe(before);
       expect(w.git(foreign.ws, "-c", "core.fsmonitor=false", "count-objects", "-v")).toBe(objectsBefore);
       expect(refsSnapshot(foreign.ws)).toBe(refsBefore);
@@ -820,6 +822,31 @@ describe("the auto-commit Sentry mirror carries a classified failure, never the 
     expect(reported.message).not.toContain("note.md");
     expect(reported.message).not.toContain(ws);
     expect(JSON.stringify(calls[0][1])).not.toContain(ws);
+  });
+
+  it("auto-commit refusal on a mid-turn commondir reports op auto-commit-push with closed extra.detail (#13347)", async () => {
+    const { ws } = newWorkspace(w);
+    dirty(ws);
+    // Let hasRemote + readStatus succeed on the clean repo, then plant commondir right before `git add`
+    // so autoCommit's own catch (session-sync.ts) handles HostGitRefusedError and propagates extra.detail.
+    const connectedRepo = await import("@/server/connected-repo-git");
+    const origRun = connectedRepo.runConnectedRepoGitAsync;
+    const { HostGitRefusedError } = await import("@/server/host-git");
+    const spy = vi.spyOn(connectedRepo, "runConnectedRepoGitAsync").mockImplementation(async (argv, opts) => {
+      if (argv[0] === "add") {
+        throw new HostGitRefusedError("git-dir-shape", "redirect-commondir");
+      }
+      return origRun(argv, opts);
+    });
+    try {
+      await syncPush(USER, ws, {} as never, WS_ID).catch(() => {});
+    } finally {
+      spy.mockRestore();
+    }
+    const calls = H.reportSilentFallback.mock.calls.filter(([, ctx]) => (ctx as { op?: string }).op === "auto-commit-push");
+    expect(calls).toHaveLength(1);
+    expect((calls[0][0] as Error).message).toBe("auto-commit-push refused: git-dir-shape");
+    expect((calls[0][1] as { extra?: { detail?: string } }).extra?.detail).toBe("redirect-commondir");
   });
 });
 

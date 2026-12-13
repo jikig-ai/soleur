@@ -492,6 +492,16 @@ describe("assertWorkspaceGitShape: 0-byte SDK alternates anchor and closed detai
       ["one-byte-newline", (alt) => writeFileSync(alt, "\n")],
       ["symlink-to-dev-null", (alt) => symlinkSync("/dev/null", alt)],
       [
+        "symlink-to-0-byte-regular-file",
+        (alt, ws) => {
+          // Non-vacuous against lstatSync -> statSync: target IS a 0-byte single-link regular file.
+          const emptyFile = join(ws, "empty-regular-target");
+          writeFileSync(emptyFile, "", { mode: 0o644 });
+          symlinkSync(emptyFile, alt);
+        },
+      ],
+      ["dangling-symlink", (alt, ws) => symlinkSync(join(ws, "nonexistent-target"), alt)],
+      [
         "hardlinked-0-byte",
         (alt, ws) => {
           const alias = join(ws, "hardlink-alias");
@@ -526,16 +536,16 @@ describe("assertWorkspaceGitShape: 0-byte SDK alternates anchor and closed detai
     }
   });
 
-  it("emits exact closed detail for not-dir, symlink, walk-depth, walk-entries, and readdir-error without leaking paths", () => {
-    // not-dir (gitfile)
+  it("emits detail=not-dir for a .git gitfile without leaking paths", () => {
     const gitfileWs = initWs("detail-not-dir");
     rmSync(join(gitfileWs, ".git"), { recursive: true, force: true });
     writeFileSync(join(gitfileWs, ".git"), "gitdir: /nowhere\n");
     expectRefusal(gitfileWs, "not-dir");
+  });
 
-    // symlink (.git itself and refs/heads/x)
-    const symGitWs = initWs("detail-sym-git");
+  it("emits detail=symlink for a symlinked .git or symlinked ref without leaking paths", () => {
     const other = initWs("detail-sym-target");
+    const symGitWs = initWs("detail-sym-git");
     rmSync(join(symGitWs, ".git"), { recursive: true, force: true });
     symlinkSync(join(other, ".git"), join(symGitWs, ".git"));
     expectRefusal(symGitWs, "symlink");
@@ -543,30 +553,53 @@ describe("assertWorkspaceGitShape: 0-byte SDK alternates anchor and closed detai
     const symRefWs = initWs("detail-sym-ref");
     symlinkSync(join(other, ".git", "HEAD"), join(symRefWs, ".git", "refs", "heads", "evil"));
     expectRefusal(symRefWs, "symlink");
+  });
 
-    // walk-depth (> MAX_WALK_DEPTH = 8)
+  it("emits detail=walk-depth when refs nesting exceeds MAX_WALK_DEPTH", () => {
     const deepWs = initWs("detail-walk-depth");
     const deepDir = join(deepWs, ".git", "refs", "heads", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9");
     mkdirSync(deepDir, { recursive: true });
     expectRefusal(deepWs, "walk-depth");
+  });
 
-    // walk-entries (> MAX_WALK_ENTRIES = 20_000)
+  it("emits detail=walk-entries when refs/logs walk exceeds maxWalkEntries", () => {
     const manyWs = initWs("detail-walk-entries");
     const manyDir = join(manyWs, ".git", "refs", "heads", "many");
     mkdirSync(manyDir, { recursive: true });
-    for (let i = 0; i < 20_005; i++) writeFileSync(join(manyDir, `r${i}`), "");
-    expectRefusal(manyWs, "walk-entries");
+    for (let i = 0; i < 6; i++) writeFileSync(join(manyDir, `r${i}`), "");
+    // Positive control: within limit passes.
+    expect(() => assertWorkspaceGitShape(manyWs, { maxWalkEntries: 50 })).not.toThrow();
+    let caught: unknown;
+    try {
+      assertWorkspaceGitShape(manyWs, { maxWalkEntries: 5 });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(HostGitRefusedError);
+    expect((caught as HostGitRefusedError).detail).toBe("walk-entries");
+    expect((caught as HostGitRefusedError).message).toBe("host git refused: git-dir-shape (walk-entries)");
+  });
 
-    // readdir-error (skipped as uid 0 since root bypasses chmod 0)
-    if (!isRoot) {
-      const unreadableWs = initWs("detail-readdir-error");
-      const refsDir = join(unreadableWs, ".git", "refs");
-      chmodSync(refsDir, 0o000);
-      try {
-        expectRefusal(unreadableWs, "readdir-error");
-      } finally {
-        chmodSync(refsDir, 0o755);
-      }
+  it.skipIf(isRoot)("emits detail=readdir-error on unreadable refs/ and detail=stat-error on non-ENOENT lstat error", () => {
+    const unreadableWs = initWs("detail-readdir-error");
+    const refsDir = join(unreadableWs, ".git", "refs");
+    chmodSync(refsDir, 0o000);
+    try {
+      expectRefusal(unreadableWs, "readdir-error");
+    } finally {
+      chmodSync(refsDir, 0o755);
+    }
+
+    // stat-error: EACCES traversing objects/info when checking objects/info/alternates
+    const statErrWs = initWs("detail-stat-error");
+    const infoDir = join(statErrWs, ".git", "objects", "info");
+    mkdirSync(infoDir, { recursive: true });
+    writeFileSync(join(infoDir, "alternates"), "");
+    chmodSync(infoDir, 0o000);
+    try {
+      expectRefusal(statErrWs, "stat-error");
+    } finally {
+      chmodSync(infoDir, 0o755);
     }
   });
 });

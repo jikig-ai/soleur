@@ -445,6 +445,18 @@ describe("createIsolatedPushDir", () => {
       expect(reasonOf(), "symlink-to-dev-null alternates").toBe("object_store_redirect");
       rmSync(alt);
 
+      // symlink to a 0-byte plain regular file (non-vacuous against lstatSync -> statSync)
+      const emptyTarget = join(base, "alt-empty-regular");
+      writeFileSync(emptyTarget, "", { mode: 0o644 });
+      symlinkSync(emptyTarget, alt);
+      expect(reasonOf(), "symlink-to-0-byte-regular alternates").toBe("object_store_redirect");
+      rmSync(alt);
+
+      // dangling symlink
+      symlinkSync(join(base, "alt-dangling-missing"), alt);
+      expect(reasonOf(), "dangling-symlink alternates").toBe("object_store_redirect");
+      rmSync(alt);
+
       // directory at objects/info/alternates
       mkdirSync(alt);
       expect(reasonOf(), "dir alternates").toBe("object_store_redirect");

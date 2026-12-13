@@ -397,32 +397,24 @@ describe("isFirstSessionStoreMiss against the real thrown shape", () => {
 });
 
 describe("concurrent cold-dispatch serialization (#14085)", () => {
-  it("serializes simultaneous ensureWorkspaceRepoCloned calls so fetchFromGitData never races on .git/shallow", async () => {
+  it("serializes simultaneous ensureWorkspaceRepoCloned calls so fetchFromGitData never races on .git/shallow and Caller 2 blocks mid-overlay", async () => {
     buildBase();
     const storeTip = replicate(true);
     const c2 = advanceOrigin();
     mkdirSync(ws, { recursive: true });
 
-    // Async upload-pack wrapper: on the 2nd invocation (if concurrent) delays 0.35s after reading shallow,
-    // reproducing the exact `fatal: shallow file has changed since we read it` race when unserialized.
-    const uploadPack = join(root, "slow-upload-pack.sh");
-    const counterFile = join(root, "upload-pack-count");
-    writeFileSync(
-      uploadPack,
-      [
-        "#!/usr/bin/env bash",
-        `echo x >> '${counterFile}'`,
-        `n=$(wc -l < '${counterFile}')`,
-        'if [ "$n" -eq 1 ]; then sleep 0.35; fi',
-        'exec git-upload-pack "$@"',
-        "",
-      ].join("\n"),
-      { mode: 0o755 },
-    );
-
     let graftCalls = 0;
     let fetchCalls = 0;
     const events: string[] = [];
+
+    let enterFetch!: () => void;
+    let releaseFetch!: () => void;
+    const inFetch = new Promise<void>((r) => {
+      enterFetch = r;
+    });
+    const fetchGate = new Promise<void>((r) => {
+      releaseFetch = r;
+    });
 
     __setGraftForTests(async (workspacePath) => {
       graftCalls++;
@@ -449,6 +441,10 @@ describe("concurrent cold-dispatch serialization (#14085)", () => {
     H.fetchImpl = async ({ workspacePath }) => {
       fetchCalls++;
       events.push(`fetch-${fetchCalls}-start`);
+      // Pause Caller 1 AFTER graftFn has already landed `.git` on disk, so Caller 2
+      // would short-circuit on an unlocked `isValidGitWorkTree` fast path if the lock were missing.
+      enterFetch();
+      await fetchGate;
       const fetch = gitDataFetchRefspecs(H.WT);
       await execFileAsync(
         "git",
@@ -456,7 +452,6 @@ describe("concurrent cold-dispatch serialization (#14085)", () => {
           "fetch",
           "-q",
           "--update-shallow",
-          `--upload-pack=${uploadPack}`,
           `file://${store}`,
           fetch.heads,
           fetch.negativeRescue,
@@ -476,16 +471,29 @@ describe("concurrent cold-dispatch serialization (#14085)", () => {
       events.push("caller1-resolved");
       return res;
     });
+
+    // Wait deterministically until Caller 1 has landed `.git` and entered fetchFromGitData.
+    await inFetch;
+    expect(isValidGitWorkTree(ws)).toBe(true);
+
+    // Now launch Caller 2 while Caller 1 is still mid-overlay (no fixed sleeps).
+    let caller2Settled = false;
     const p2 = ensureWorkspaceRepoCloned({
       userId: USER,
       workspacePath: ws,
       installationId: 1,
       repoUrl: REPO,
     }).then((res) => {
+      caller2Settled = true;
       events.push("caller2-resolved");
       return res;
     });
 
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(caller2Settled).toBe(false);
+
+    releaseFetch();
     const [r1, r2] = await Promise.all([p1, p2]);
     expect(r1).toBe("ok");
     expect(r2).toBe("ok");
@@ -505,10 +513,23 @@ describe("concurrent cold-dispatch serialization (#14085)", () => {
     await mkdir(ws, { recursive: true });
 
     let graftAttempt = 0;
+    const events: string[] = [];
+    let enterGraft1!: () => void;
+    let releaseGraft1!: () => void;
+    const inGraft1 = new Promise<void>((r) => {
+      enterGraft1 = r;
+    });
+    const graft1Gate = new Promise<void>((r) => {
+      releaseGraft1 = r;
+    });
+
     __setGraftForTests(async (workspacePath) => {
       graftAttempt++;
+      events.push(`graft-${graftAttempt}-start`);
       if (graftAttempt === 1) {
-        await new Promise((r) => setTimeout(r, 50));
+        enterGraft1();
+        await graft1Gate;
+        events.push("graft-1-throw");
         throw new Error("transient network error on attempt 1");
       }
       const tmpClone = join(workspacePath, `.test-graft-${graftAttempt}`);
@@ -523,6 +544,7 @@ describe("concurrent cold-dispatch serialization (#14085)", () => {
       }
       await rename(join(tmpClone, ".git"), join(workspacePath, ".git"));
       await rm(tmpClone, { recursive: true, force: true });
+      events.push("graft-2-end");
     });
 
     H.fetchImpl = async ({ workspacePath }) => {
@@ -534,14 +556,19 @@ describe("concurrent cold-dispatch serialization (#14085)", () => {
       );
     };
 
-    const [r1, r2] = await Promise.all([
-      ensureWorkspaceRepoCloned({ userId: USER, workspacePath: ws, installationId: 1, repoUrl: REPO }),
-      ensureWorkspaceRepoCloned({ userId: USER, workspacePath: ws, installationId: 1, repoUrl: REPO }),
-    ]);
+    const p1 = ensureWorkspaceRepoCloned({ userId: USER, workspacePath: ws, installationId: 1, repoUrl: REPO });
+    await inGraft1;
+    const p2 = ensureWorkspaceRepoCloned({ userId: USER, workspacePath: ws, installationId: 1, repoUrl: REPO });
+    await Promise.resolve();
+    expect(events).toEqual(["graft-1-start"]);
+
+    releaseGraft1();
+    const [r1, r2] = await Promise.all([p1, p2]);
 
     expect(r1).toBe("failed");
     expect(r2).toBe("ok");
     expect(graftAttempt).toBe(2);
+    expect(events).toEqual(["graft-1-start", "graft-1-throw", "graft-2-start", "graft-2-end"]);
     expect(git(ws, ["rev-parse", "HEAD"])).toBe(storeTip);
   });
 });

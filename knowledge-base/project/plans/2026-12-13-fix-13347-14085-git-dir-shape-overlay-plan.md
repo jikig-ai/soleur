@@ -293,7 +293,7 @@ liveness_signal:
   what: "git_data_replication_success=1 count > 0 across web-1 and web-2 post-deploy, paired with zero host-git git-dir-shape refusals on healthy post-sandbox workspaces and zero op=git-data-overlay shallow-race fallbacks"
   cadence: "per-session-close (replication) and per-cold-dispatch (overlay); verified over 24h uf_c_before window by scripts/jump-flip-preflight.sh"
   alert_target: "Sentry issue alerts (web-platform project) + Better Stack log queries / jump-flip-preflight.sh gate"
-  configured_in: "apps/web-platform/infra/sentry/issue-alerts.tf (git_data_replication_push) and scripts/jump-flip-preflight.sh (it_uf_c)"
+  configured_in: "scripts/jump-flip-preflight.sh (it_uf_c) and Sentry web-platform project issue alerts (apps/web-platform/infra/sentry/issue-alerts.tf)"
 
 error_reporting:
   destination: "Sentry web-platform via SENTRY_DSN (reportSilentFallback + Pino error mirror)"
@@ -318,7 +318,7 @@ logs:
   retention: "Better Stack 30 days; Sentry 90 days"
 
 discoverability_test:
-  command: "bash -c 'doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep \"git-dir-shape|git-data-overlay|git_data_replication_success\" | head -n 5; echo \"PROBE_OK\"'"
+  command: "bash -c 'doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep \"git-dir-shape|git-data-overlay|git_data_replication_success\" | head -n 5 && echo \"PROBE_OK\"'"
   expected_output: "PROBE_OK"
   credentials_required: "Doppler prd_terraform (BETTERSTACK_API_TOKEN) — live fleet git-dir-shape, git-data-overlay, and git_data_replication_success telemetry lives in Better Stack with no unauthenticated public endpoint"
 ```

@@ -282,11 +282,17 @@ const REDIRECTING_GIT_FILES: ReadonlyArray<readonly [string, HostGitDirShapeDeta
 const MAX_WALK_DEPTH = 8;
 const MAX_WALK_ENTRIES = 20_000; // a workspace with more loose refs/reflog files than this is refused, not walked unbounded
 
-export function assertWorkspaceGitShape(cwd: string): void {
+/** Optional test seam for {@link assertWorkspaceGitShape}; production callers pass nothing. */
+export interface WorkspaceGitShapeLimits {
+  readonly maxWalkEntries?: number;
+}
+
+export function assertWorkspaceGitShape(cwd: string, limits?: WorkspaceGitShapeLimits): void {
   const gitDir = join(cwd, ".git");
-  const refuse = (detail: HostGitDirShapeDetail): never => {
+  const maxEntries = limits?.maxWalkEntries ?? MAX_WALK_ENTRIES;
+  function refuse(detail: HostGitDirShapeDetail): never {
     throw new HostGitRefusedError("git-dir-shape", detail);
-  };
+  }
   try {
     const st = lstatSync(gitDir);
     if (st.isSymbolicLink()) refuse("symlink");
@@ -300,7 +306,7 @@ export function assertWorkspaceGitShape(cwd: string): void {
   try {
     entries = readdirSync(gitDir, { withFileTypes: true });
   } catch {
-    return refuse("readdir-error");
+    refuse("readdir-error");
   }
   for (const e of entries) if (e.isSymbolicLink()) refuse("symlink");
   // refs/ and logs/ hold only small ref and reflog files: walk them fully. objects/ is fan-out directories: one level.
@@ -312,10 +318,10 @@ export function assertWorkspaceGitShape(cwd: string): void {
       children = readdirSync(dir, { withFileTypes: true });
     } catch (err) {
       if (enoent(err)) return;
-      return refuse("readdir-error");
+      refuse("readdir-error");
     }
     for (const c of children) {
-      if (++visited > MAX_WALK_ENTRIES) refuse("walk-entries");
+      if (++visited > maxEntries) refuse("walk-entries");
       if (c.isSymbolicLink()) refuse("symlink");
       if (c.isDirectory()) walk(join(dir, c.name), depth + 1);
     }
@@ -326,7 +332,7 @@ export function assertWorkspaceGitShape(cwd: string): void {
     try {
       children = readdirSync(join(gitDir, "objects"), { withFileTypes: true });
     } catch {
-      return refuse("readdir-error");
+      refuse("readdir-error");
     }
     for (const c of children) if (c.isSymbolicLink()) refuse("symlink");
   }
@@ -336,8 +342,7 @@ export function assertWorkspaceGitShape(cwd: string): void {
       st = lstatSync(join(gitDir, rel));
     } catch (err) {
       if (enoent(err)) continue;
-      refuse(detail);
-      return;
+      refuse("stat-error");
     }
     if (rel === "objects/info/alternates" && isInertSandboxAlternatesAnchor(st)) continue;
     refuse(detail);
