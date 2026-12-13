@@ -118,6 +118,7 @@ The row's "(none)" predates the job's `environment: infra-privileged` binding.
 | `apply-deploy-pipeline-fix.yml::apply` | push, workflow_dispatch | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **write** | **B** |
 | `apply-github-infra.yml::apply` | push, workflow_dispatch | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*`, inline App-key mint (`GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY`) | **write** | **B** — apply plus an App key |
 | `apply-git-data-root-key.yml::apply` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN`, tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** | **B** — apply of the root-key root |
+| `apply-ci-ssh-key-root.yml::apply` (#13786) | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN_TF` tf-var (loader `doppler-token-tf: true`), R2 state `GIT_DATA_ROOT_STATE_*` only, three explicit `prd_terraform` reads (`CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_ZONE_ID`) | **write** | **B** — apply of the ci-ssh key root |
 | `git-data-rung2-rehearsal.yml::rehearse` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** | **B** — applies the rehearsal root |
 | `git-data-rung2-rehearsal.yml::teardown` | workflow_dispatch (`needs: rehearse`, `if: always()`) | **`infra-privileged`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** — `terraform destroy` of the rehearsal root | **B** — destroys against the privileged state bucket; no reviewer, so teardown never waits on a second approval |
 | `apply-sentry-infra.yml::plan_pr` | **pull_request** | (none) | `DOPPLER_TOKEN` → `prd_terraform`, R2 state `AWS_*` | **read** — plan only | **A work on Tier-B credentials.** PR-reachable, so it must not hold a Tier-B secret: it takes the same split as `infra-validation::plan` — `-refresh=false`, placeholders, `github.token` |
@@ -146,6 +147,23 @@ Diagnose (agent, read-only): `gh api --paginate /orgs/jikig-ai/installations --j
 operator authorizes the change in the App or installation settings
 (`hr-menu-option-ack-not-prod-write-auth`). Verify (agent): dispatch `apply-github-infra.yml` from
 `main` and find `app=soleur-infra` in the `app-token` notice.
+
+*Dated note, 2026-12-13 (#13786), on `apply-ci-ssh-key-root.yml::apply`:* the `GIT_DATA_ROOT_STATE_*` pair now
+guards **two** roots, `git-data-root-key` and `ci-ssh-key-root`, both in `soleur-terraform-state-privileged`. Rotating
+the pair touches both: dispatch both workflows from `main` after the new pair is set, before the old one is deleted.
+The extract step reads only that pair, never the loader's `AWS_*` alias and never `prd_terraform` (census row G1i-ck).
+
+**Orphan recovery (`apply-ci-ssh-key-root.yml`).** R2 has no lock. If an apply is cancelled or times out partway, it
+can leave an object that was created but is not in state:
+
+- **Doppler project.** The next dispatch fails `already exists` on `doppler_project.ci_ssh`. The agent confirms with
+  `doppler projects --json | jq -r '.[].name'` that `soleur-ci-ssh` exists.
+- **Access service token.** Names may not be unique, so a re-dispatch can create a second, harmless
+  `github-actions-ci-ssh-key-root` token. The agent lists the account's Access service tokens by name. The token in
+  state is the one the precedence-2 policy on the `ssh.` application includes. Any other token with that name is the orphan.
+
+The orphan was never published or read. Delete it under the owner's typed go naming the exact command, then
+re-dispatch. Imports stay refused, because the allowlist refuses an `importing` plan.
 
 ### Group 3 — drift, validation and Hetzner-read jobs
 

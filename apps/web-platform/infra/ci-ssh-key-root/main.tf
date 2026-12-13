@@ -13,12 +13,14 @@ terraform {
   backend "s3" {
     # PARTIAL BACKEND: the bucket arrives at init as -backend-config=bucket=<the loader's privileged bucket>, checked
     # before and after init by the workflow. The state holds the private key and the token secret, so it lives in
-    # soleur-terraform-state-privileged, whose bucket-scoped token is Tier-B only (ADR-241 D7, ADR-320) — the same
-    # bucket, endpoint and backend pair as git-data-root-key, and it moves with that root's #13199 cutover.
+    # soleur-terraform-state-privileged, whose bucket-scoped token is Tier-B only (ADR-241 D7, ADR-320).
+    # (#13199 P3) THE ENDPOINT IS THE SOLEUR ACCOUNT: the same host, bucket and GIT_DATA_ROOT_STATE_AWS_* pair as
+    # git-data-root-key since #14068 (cloudflare_r2_bucket.terraform_state_privileged_soleur). This object is born
+    # there and never moves; ci-ssh-key-root.test.sh pins the host equal to git-data-root-key's.
     # A DISTINCT KEY: the key never enters the web-platform state that dozens of plan/apply jobs read.
     key                         = "web-platform/ci-ssh-key-root/terraform.tfstate"
     region                      = "auto"
-    endpoints                   = { s3 = "https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com" }
+    endpoints                   = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }
     skip_credentials_validation = true
     skip_requesting_account_id  = true
     skip_metadata_api_check     = true

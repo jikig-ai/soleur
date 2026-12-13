@@ -797,3 +797,27 @@ J-c stays minimal (R3).
   on repeated unauthenticated banner probes (`jump_up`). Ubuntu 24.04 ships OpenSSH 9.6, so `PerSourcePenaltyExemptList
   10.0.1.11` is **not set now**; setting it is a `user_data` edit and requires a bastion replace when the base image
   moves to OpenSSH ≥ 9.8.
+
+### Addendum: 2026-12-13, CI key custody move (#12867 step 3, #13786)
+
+The CI SSH key leaves the main root, whose state Tier A can read (ADR-320 decision 3). A new root,
+`apps/web-platform/infra/ci-ssh-key-root/`, holds the key (`tls_private_key.ci_ssh`), a narrow Doppler project
+(`soleur-ci-ssh`, config `prd`) that receives the private key and the Access token pair, and its own Access service
+token. That token gets a zone-scoped, non-identity policy at precedence 2 on the existing `ssh.` application. State sits
+in `soleur-terraform-state-privileged` and is read by the `GIT_DATA_ROOT_STATE_*` pair, which now guards two roots.
+`apply-ci-ssh-key-root.yml` is dispatch-only behind `web-platform-infra-apply`. It refuses any plan except creates and
+no-ops, and it runs the rotation gate (`ci_key_rotation_gate`) before the apply.
+
+- **Order, inside the web-1 window.** The steps run after #14049 merges and before J-d, and each merge needs its own typed go:
+  - M1 adds the root and its workflow (no caller changes).
+  - M2 accepts the new public key on web-1 and web-2 and mints the narrow project's read token.
+  - M3 cuts every caller over to the narrow project.
+  - M4 rebuilds the bastion with only the new key, deletes the three old keys from `prd_terraform`, and destroys the old `ci_ssh` Access token.
+  - The J-d plan is gated on M4 (CTO E5).
+- **Endpoint.** The root's backend names the Soleur account's R2 host: the same host, privileged bucket and
+  `GIT_DATA_ROOT_STATE_AWS_*` pair as `git-data-root-key` after #13199 P3 (#14068, runbook step 11). CTO ruling
+  2026-12-14, superseding the 2026-12-13 ruling that made the root a member of `r2-legacy-endpoint-shrink.test.ts`:
+  the legacy pair was revoked at step 8, so a legacy host cannot be reached. The root is not in that test's lists and
+  `CAPS.roots` stays 10. `ci-ssh-key-root.test.sh` pins the host equal to `git-data-root-key`'s.
+- **F3 residual.** The Tier-A `cf_api_token` can still create Access service tokens until #9294 moves it, so the move
+  narrows who can read the CI key, not who can mint an Access credential.
