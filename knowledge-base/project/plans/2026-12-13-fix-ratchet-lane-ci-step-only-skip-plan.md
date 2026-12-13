@@ -14,6 +14,22 @@ brand_survival_threshold: none
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-13
+**Sections enhanced:** 4 (Scope Check, Guard Contract, Test Scenarios, Research Insights / Relevant files)
+**Agents used:** `soleur:engineering:review:test-design-reviewer` (simulated M1-M14 against the fixtures) and a verify-the-negative sweep (standard tier, ADR-053) over five negative claims. Plan-review seats run before deepen: `soleur:engineering:review:code-simplicity-reviewer` and `soleur:engineering:review:architecture-strategist`. CTO rulings are in decision-challenges.md.
+
+### Key Improvements
+1. Seven new mutation rows (M15-M21) with test rows T2b and T9b plus T13-T16. They cover the #13857 `run: |` block-body shape, the occurrence loop, the left boundary, the direct-child narrowing, `needs-deps` precedence, the non-regular-entry pre-check, and first-hit `workflow=` attribution. Each was a mutant the earlier matrix let survive.
+2. The new rows live in separate fixtures (a13l, a13m), so no row can fail because the 12-suite branch cap truncated the list. Every run asserts `! has 'branch-tier truncated'`.
+3. `## Scope Check` was rewritten to the Phase 2.4 schema (Ask Mapping, Plan-Item Provenance, Split Assessment), with each inferred item justified by its CTO ruling.
+
+### New Considerations Discovered
+- Verified: no consumer parses per-member `reason=` tokens. The ship ready flow's `ready-run-wait.md` reads member lines only for `verdict=(RED|TIMEOUT)`, so it is unaffected by both a SKIP and the extra `workflow=` field.
+- Verified: the lane's only awk call is the stdin dedup, so the T9 PATH shadow is safe.
+- `test-affected-paths.sh` needs no edit, because the suite reads only synthesized fixture workflows (see Relevant files).
+
 ## Overview
 
 `scripts/pre-push-ratchet-lane.sh` runs every branch-touched suite in its "Branch-touched suite tier"
@@ -76,7 +92,7 @@ Measured on this worktree, 2026-12-13: ran `SOLEUR_TEST_FORCE_ALL=1 bash scripts
 
 - `scripts/pre-push-ratchet-lane.sh`: the enumerate parse loop (`for _grp in scripts bun webplat infra scripts-heavy`) and the branch-tier `while IFS= read -r bf` loop. Skips go through `member_line "$bname" "branch" SKIP 0 "reason=..."`, and degraded notes go through `say`. `san` sanitizes branch-controlled bytes.
 - `scripts/pre-push-ratchet-lane.test.sh`: arm 13 (branch tier). The (iv) needs-deps, (vii) rows-split and (viii) degraded patterns, the `run_lane` / `has` / `new_fixture` / `stub` helpers, the arm 26 L28 `a26_shadow` PATH-shadow-by-file-operand pattern with twin runs, and the `MIN_ASSERTED=190` floor with its recount comment.
-- `scripts/lib/test-affected-paths.sh` `AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS`: no new input file, so no edit.
+- `scripts/lib/test-affected-paths.sh` `AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS`: no edit. The lane now reads `$SCRATCH/.github/workflows/*.yml` at **runtime**, but the **suite** builds only synthesized fixture workflows and never reads the repo's real ones. Editing a real workflow therefore cannot change the suite's verdict, and the array declares suite inputs. (The deepen pass found it already lists `.github/workflows/ci.yml`, a member-table registration source, which is unrelated.)
 - Receipt consumers (`plugins/soleur/scripts/ci-head-verdict.sh`, `plugins/soleur/skills/ship/scripts/battery-owed.sh`) read only the terminal lane verdict, not per-member `reason=` tokens. An extra `workflow=` field is additive.
 
 ### Institutional learnings applied
@@ -94,17 +110,38 @@ Measured on this worktree, 2026-12-13: ran `SOLEUR_TEST_FORCE_ALL=1 bash scripts
 
 ## Scope Check
 
-| Ask item (from #14096 + operator brief) | Provenance | Plan location |
-|---|---|---|
-| SKIP `reason=ci-step-only` in branch-touched tier for suite in no group + named on non-comment workflow line + `MEMBERSHIP_OK=1` | issue (CTO ruling) | Implementation §2-§3 |
-| Failed workflow scan → run the suite | issue | Implementation §2 rc 2 arm |
-| SKIP prints its receipt line | issue | Implementation §3 |
-| Tests: registered suite, workflow-only (SKIP), neither (runs bare) | issue | Test Scenarios T1-T4 |
-| No host-capability skip list | issue | Cut List |
-| Minimal, localized to branch tier; note #13966 overlap | operator brief | Files to Edit; Risks |
-| Paths-list exclusion, trailing-comment strip, token boundary, `$SCRATCH` scan, run-all child exemption | inferred → ruled by CTO agent 2026-12-13 (decision-challenges.md rows 2-5) | Implementation §1-§3; T5-T10 |
+Brief source: issue #14096 body (CTO ruling) and the one-shot operator ARGUMENTS/SCOPE NOTE.
 
-Split assessment: one PR, two files. Nothing to split. The run-all exemption touches the enumerate parse loop (one line), next to the branch tier and outside #13966's hunks.
+### Ask Mapping
+
+| # | User ask (verbatim) | Plan item | Status |
+|---|---------------------|-----------|--------|
+| 1 | "print SKIP reason=ci-step-only for a suite file that is in no test-all group AND whose repo path appears on a non-comment line of a .github/workflows/*.yml, only when MEMBERSHIP_OK=1" | Implementation §2-§3 | mapped |
+| 2 | "If the workflow scan fails, run the suite (fail toward coverage)." | Implementation §2 (rc 2), §3 `*)` arm; T9 | mapped |
+| 3 | "The SKIP prints its receipt line." | Implementation §3 `member_line ... reason=ci-step-only`; T1 | mapped |
+| 4 | "Tests: a registered suite, a workflow-only suite (SKIP), and a suite that is neither (still runs bare)." | Test Scenarios T3, T1/T2, T4 | mapped |
+| 5 | "No host-capability skip list." | Cut List | mapped |
+| 6 | "keep this change minimal and localized to the branch-touched tier to minimise merge conflict; note the overlap in the plan's risks" | Files to Edit; Implementation (branch-tier section only); Risks (#13966) | mapped |
+| 7 | "The PR body must say `Closes #14096`." | AC8 | mapped |
+| 8 | "this PR is ONLY the #14096 lane fix" (resume #13857 is not planned) | Overview (out of scope) | mapped |
+
+### Plan-Item Provenance
+
+| Plan item | User words cited (verbatim quote) | Verdict |
+|-----------|-----------------------------------|---------|
+| ci-step-only SKIP arm in branch tier | "in scripts/pre-push-ratchet-lane.sh's branch-touched suite tier, print SKIP reason=ci-step-only" | asked |
+| `ci_step_workflow` scan with rc 2 → run | "If the workflow scan fails, run the suite (fail toward coverage)" | asked |
+| `workflow=<basename>` receipt field | "The SKIP prints its receipt line." | inferred — justification: names which workflow covers the skipped suite so an over-broad skip is visible to the operator (Observability failure mode 3); additive key, no consumer parses it (decision-challenges.md) |
+| run-all.sh child exemption (`RUNALL_REGISTERED`) | "in no test-all group" | inferred — justification: CTO ruling 2026-12-13: run-all.sh (registered in scripts-heavy) runs its 20 direct children, so they ARE in a group; without it 4 deps-free suites would be falsely skipped |
+| paths-list exclusion, trailing-comment strip, whole-token boundary | "appears on a non-comment line" | inferred — justification: CTO ruling 2026-12-13 on the meaning of "appears"/"non-comment"; each narrowing errs toward running (safety) |
+| Arm 13 test rows T1-T12 + `MIN_ASSERTED` recount | "Tests: a registered suite, a workflow-only suite (SKIP), and a suite that is neither" | asked (T1-T4); T5-T12 inferred — justification: one row per ruled narrowing so each is mutation-detectable (Guard Contract), and the suite's anti-vacuity floor must move with them |
+
+### Split Assessment
+
+- Subsystems touched: 1 — `scripts/` (pre-push ratchet lane)
+- Planned files: 2 | Estimated changed lines: ~250 (≈40 lane script, ≈210 test)
+- Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
+- Recommendation: single PR
 
 ## Implementation
 
@@ -195,6 +232,13 @@ None.
 | M12 | Reorder: ci-step-only arm before `in-member-table` | T11: member-table suite that is unregistered and workflow-named keeps `reason=in-member-table` |
 | M13 | Scan reads the operator checkout instead of `$SCRATCH` | T12: workflow committed on main after feat-x forked (absent from the checkout, present only in the merged scratch) still SKIPs the branch-touched suite |
 | M14 | Empty glob handed to awk as a literal (no `compgen`/`nullglob` guard) | arm 13 (iv) `! has 'ci-step-scan=degraded'` with no workflows dir |
+| M15 | Scan only `run:`-bearing lines (misses a path inside a `run: \|` block body, the #13857 `measure.test.sh` shape) | T2b: block-body path must SKIP |
+| M16 | Check only the first `index()` hit (no occurrence loop) | T13: `test-multi.sh.bak; bash tests/scripts/test-multi.sh` must SKIP |
+| M17 | Drop the left (`pre`) boundary | T14: `mytests/scripts/test-preb.sh` named → `tests/scripts/test-preb.sh` must dispatch |
+| M18 | Drop the direct-child (`!= */*`) narrowing of the run-all exemption | T15: `.github/scripts/test/sub/test-nested.sh` (flag set) must SKIP |
+| M19 | ci-step-only arm moved before `needs-deps` | T16: infra-registered, workflow-named suite keeps `reason=needs-deps` |
+| M20 | Drop the bash `-f`/`-r` pre-loop (gawk skips a directory named `*.yml` and exits 1) | T9b: `.github/workflows/d.yml/` directory → `ci-step-scan=degraded` + RED dispatch (scanner-agnostic) |
+| M21 | Print FILENAME in END instead of at the first hit (wrong `workflow=` on multi-file trees) | T9 twin asserts `workflow=ci-step.yml` for `test-wfscan` where `main-only.yml` sorts last |
 
 **Harness rows.**
 
@@ -233,7 +277,7 @@ jobs:
 Leaves `wfonly.test.sh` and `test-wfonly2.sh` print `SHOULD-NOT-DISPATCH-*` and exit 1. Every other leaf exits 0. Members: `stub-pass` plus `memb-member|fast|bash tests/scripts/test-memb.sh`.
 
 - **T1** (workflow-only, SKIP; canonical `sudo bash <path>` shape): `has 'member=wfonly.test tier=branch verdict=SKIP seconds=0 reason=ci-step-only workflow=ci-step.yml'`, no `SHOULD-NOT-DISPATCH-WFONLY`, `LANE_RC=0`, terminal `verdict=PASS`, and `! has 'ci-step-scan=degraded'`.
-- **T2** (second workflow-only, SKIP; also the must-PASS non-canonical input, since quoting, the `./` prefix and trailing args differ from T1): `member=test-wfonly2 tier=branch verdict=SKIP seconds=0 reason=ci-step-only`.
+- **T2** (second workflow-only, SKIP; also the must-PASS non-canonical input, since quoting, the `./` prefix and trailing args differ from T1). It is also the row that catches a `_wrc` not being reset per iteration, because `test-wfonly2` sorts after suites whose scans return 1. Keep that ordering, and say so in a test comment: `member=test-wfonly2 tier=branch verdict=SKIP seconds=0 reason=ci-step-only`.
 - **T3** (registered suite that a workflow also names; still runs): `member=test-registered tier=branch verdict=PASS`.
 - **T4** (neither: no group, no workflow; runs bare): an extra `tests/scripts/test-neither.sh` gives `member=test-neither tier=branch verdict=PASS`. It sorts after `apps/x/...`, which is SKIPped, so it catches a sticky-skip mutant.
 - **T5** column-0 comment only → `member=test-commented tier=branch verdict=PASS`.
@@ -241,6 +285,36 @@ Leaves `wfonly.test.sh` and `test-wfonly2.sh` print `SHOULD-NOT-DISPATCH-*` and 
 - **T7** prefix collision → `member=test-prefix tier=branch verdict=PASS`. **T7b** paths-list only → `member=test-pathsonly tier=branch verdict=PASS`.
 - **T10** run-all child, flag set → `member=test-child tier=branch verdict=PASS`.
 - **T11** member-table precedence over a ci-step-only candidate → `member=test-memb tier=branch verdict=SKIP seconds=0 reason=in-member-table`.
+- Every a13j/a13l run also asserts `! has 'branch-tier truncated'`. a13j dispatches 7 suites, and a skip-removed mutant dispatches 9, both under `BRANCH_TIER_CAP=12`. A row must fail because of its mutation, never because the list was truncated.
+
+**Fixture a13l (deepen-plan additions; a separate lane run so a13j stays under the cap).** The stub's `scripts-heavy` enumerates the run-all row (flag set), and `infra` enumerates `tests/scripts/test-infrareg.sh`. Committed `.github/workflows/more.yml`:
+
+```yaml
+jobs:
+  b:
+    runs-on: ubuntu-latest
+    steps:
+      - name: block body (the #13857 measure.test.sh shape)
+        run: |
+          set -e
+          bash apps/y/test/infra/blockonly.test.sh --binary "$B"
+      - run: bash tests/scripts/test-multi.sh.bak; bash tests/scripts/test-multi.sh
+      - run: bash mytests/scripts/test-preb.sh
+      - run: bash .github/scripts/test/sub/test-nested.sh
+      - run: bash tests/scripts/test-infrareg.sh
+```
+
+Leaves `blockonly.test.sh`, `test-multi.sh`, `test-nested.sh` and `test-infrareg.sh` print `SHOULD-NOT-DISPATCH-*` and exit 1. `test-preb.sh` exits 0.
+
+- **T2b** → `member=blockonly.test tier=branch verdict=SKIP seconds=0 reason=ci-step-only workflow=more.yml`.
+- **T13** → `member=test-multi tier=branch verdict=SKIP seconds=0 reason=ci-step-only`.
+- **T14** → `member=test-preb tier=branch verdict=PASS`.
+- **T15** → `member=test-nested tier=branch verdict=SKIP seconds=0 reason=ci-step-only`.
+- **T16** → `member=test-infrareg tier=branch verdict=SKIP seconds=0 reason=needs-deps`.
+- All five also assert no `SHOULD-NOT-DISPATCH` and `! has 'branch-tier truncated'`.
+
+**Fixture a13m (non-regular workflow entry).** A runner is present (MEMBERSHIP_OK=1). Commit `.github/workflows/d.yml/keep`, a directory named `d.yml`, and a `.github/workflows/ci-step.yml` naming `tests/scripts/test-wfdir.sh` (leaf exits 1).
+- **T9b** → `LANE_RC=1`, `ci-step-scan=degraded member=test-wfdir reason=scan-failed`, and `member=test-wfdir tier=branch verdict=RED`. This works whatever language the scan is written in.
 
 **T8 (degraded membership), folded into existing arm 13 (ii), fixture a13b.** That fixture has no runner, so `MEMBERSHIP_OK=0`. Additionally commit `.github/workflows/ci-step.yml` with `- run: bash tests/scripts/test-redleaf.sh`. The existing assertion (`LANE_RC=1`, `member=test-redleaf`, `verdict=RED`) becomes the M1 row with no new lane run (plan review). Tighten its anchor to `member=test-redleaf tier=branch verdict=RED`.
 
@@ -251,7 +325,7 @@ Leaves `wfonly.test.sh` and `test-wfonly2.sh` print `SHOULD-NOT-DISPATCH-*` and 
 2. `g "$F" checkout -q main`; write and commit `.github/workflows/main-only.yml` naming `tests/scripts/test-wfmain.sh`; `g "$F" push -q origin main`; `g "$F" fetch -q origin`; `g "$F" checkout -q feat-x`. **No rebase or merge** of feat-x.
 3. On feat-x, commit the stub runner, `.github/workflows/ci-step.yml` naming `tests/scripts/test-wfscan.sh` and `.github/scripts/test/test-child2.sh`, and the three leaves (each exits 1).
 
-- **T9** (scan failure → run): a PATH shadow for `awk` exits 2 when any operand matches `*/.github/workflows/*.yml` and otherwise `exec`s the real awk. Resolve the real awk with `command -v awk` before prepending the shadow dir; the shape is the same as `a26_shadow`. The lane's only other awk call (the `!seen` dedup) has no file operand and passes through. Expect `LANE_RC=1`, `ci-step-scan=degraded member=test-wfscan reason=scan-failed`, and `member=test-wfscan tier=branch verdict=RED`. The **twin** unshadowed run shows `member=test-wfscan tier=branch verdict=SKIP seconds=0 reason=ci-step-only` and `! has 'ci-step-scan=degraded'`.
+- **T9** (scan failure → run): a PATH shadow for `awk` exits 2 when any operand matches `*/.github/workflows/*.yml` and otherwise `exec`s the real awk. Resolve the real awk with `command -v awk` before prepending the shadow dir; the shape is the same as `a26_shadow`. The lane's only other awk call (the `!seen` dedup) has no file operand and passes through. Expect `LANE_RC=1`, `ci-step-scan=degraded member=test-wfscan reason=scan-failed`, and `member=test-wfscan tier=branch verdict=RED`. The **twin** unshadowed run shows `member=test-wfscan tier=branch verdict=SKIP seconds=0 reason=ci-step-only workflow=ci-step.yml` and `! has 'ci-step-scan=degraded'`.
 - **T10b** (flag unset → the child is not exempt): in the twin run, `member=test-child2 tier=branch verdict=SKIP seconds=0 reason=ci-step-only`.
 - **T12** (scan reads the merged scratch): in the twin run, `member=test-wfmain tier=branch verdict=SKIP seconds=0 reason=ci-step-only workflow=main-only.yml`.
 
@@ -270,7 +344,7 @@ Leaves `wfonly.test.sh` and `test-wfonly2.sh` print `SHOULD-NOT-DISPATCH-*` and 
 - [ ] AC1: On a fixture where a branch-touched suite is in no group and is named on a non-comment workflow line with `MEMBERSHIP_OK=1`, the lane prints `RATCHET_LANE member=<name> tier=branch verdict=SKIP seconds=0 reason=ci-step-only workflow=<file>.yml` and does not dispatch it (T1, T2).
 - [ ] AC2: A registered suite and a "neither" suite still dispatch (T3, T4). A degraded enumerate dispatches the workflow-only suite (T8).
 - [ ] AC3: A failed scan dispatches the suite and prints `RATCHET_LANE ci-step-scan=degraded member=<name> reason=scan-failed` (T9, with the unshadowed twin SKIPping). A missing workflows dir is rc 1: no degraded receipt (arm 13 (iv)).
-- [ ] AC4: Column-0 comment, trailing-comment, prefix-collision and paths-list-only references do not SKIP (T5, T6, T7, T7b). A run-all child dispatches only while run-all.sh is registered (T10, T10b). Member-table precedence is kept (T11). The scan reads `$SCRATCH` (T12).
+- [ ] AC4: Column-0 comment, trailing-comment, prefix-collision, left-boundary and paths-list-only references do not SKIP (T5, T6, T7, T14, T7b). A `run: |` block-body path and a second occurrence on a line do SKIP (T2b, T13). A nested `.github/scripts/test/sub/` suite is not exempt (T15). `needs-deps` precedence is kept (T16). A non-regular `*.yml` entry is a scan failure (T9b). A run-all child dispatches only while run-all.sh is registered (T10, T10b). Member-table precedence is kept (T11). The scan reads `$SCRATCH` (T12).
 - [ ] AC5: `bash scripts/pre-push-ratchet-lane.test.sh` ends `=== Results: N passed, 0 failed ===`, and `MIN_ASSERTED` equals the recounted exact `ASSERTED` total, with the floor comment's arithmetic extended.
 - [ ] AC6: `git diff origin/main --stat` lists only `scripts/pre-push-ratchet-lane.sh`, `scripts/pre-push-ratchet-lane.test.sh`, this plan file, and the pipeline-written files under `knowledge-base/project/specs/feat-one-shot-14096-ratchet-lane-ci-step-only/` (`tasks.md`, `decision-challenges.md`, `session-state.md`), plus any learning file `soleur:compound` writes and a regenerated `knowledge-base/INDEX.md` if the pipeline commits one. In the lane script, the non-comment changes sit inside the branch-tier section: the enumerate parse loop line, the function, and the SKIP arm.
 - [ ] AC7: `shellcheck scripts/pre-push-ratchet-lane.sh` shows no new findings relative to origin/main.
