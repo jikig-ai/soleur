@@ -651,6 +651,7 @@ export function ensureGitDataRemote(
     throw new Error(
       `git-data: failed to configure the git-data remote for ${workspaceId}: ` +
         `${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
     );
   }
 }
@@ -1009,17 +1010,30 @@ export async function replicateToGitData(params: {
       throw err instanceof Error ? err : new Error(String(err));
     }
     // A refused workspace (`.git` shape, or a `url.*` / unexpected `remote.*` rewrite) is not a fence reject or a transport
-    // error: label it so triage does not chase the store. The message carries a count or a reason, never a key or a path.
-    if (err instanceof GitDataUrlRewriteError || err instanceof HostGitRefusedError) {
-      reportSilentFallback(err, {
+    // error: label it so triage does not chase the store. Unwrap a HostGitRefusedError attached via `cause` (e.g. from
+    // ensureGitDataRemote) so Sentry and callers receive the path-free/UUID-free refusal with its closed `detail`.
+    const hostGitRefusal =
+      err instanceof HostGitRefusedError
+        ? err
+        : err instanceof Error && err.cause instanceof HostGitRefusedError
+          ? err.cause
+          : undefined;
+    if (err instanceof GitDataUrlRewriteError || hostGitRefusal !== undefined) {
+      const refusal = hostGitRefusal ?? err;
+      reportSilentFallback(refusal, {
         feature: "worktree_lease",
         op: "git_data_replication_refused",
-        extra: { workspaceIdHash: hashUserId(workspaceId), worktreeIdHash: hashUserId(worktreeId), leaseGeneration },
+        extra: {
+          workspaceIdHash: hashUserId(workspaceId),
+          worktreeIdHash: hashUserId(worktreeId),
+          leaseGeneration,
+          ...(hostGitRefusal?.detail ? { detail: hostGitRefusal.detail } : {}),
+        },
         message:
           "git-data replication refused: the workspace config redirects git (a url/remote rewrite or a redirecting .git); " +
           "the workspace's objects were NOT replicated to the shared store",
       });
-      throw err;
+      throw refusal;
     }
     reportSilentFallback(err, {
       feature: "worktree_lease",

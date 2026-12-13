@@ -18,7 +18,7 @@
 //
 // Only `-c key=value` pairs and environment are used, never a new global option: the built image's git version is
 // not measured here and an unknown global option exits 129 on git 2.38/2.39.
-import { accessSync, constants, lstatSync, readdirSync, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, readdirSync, statSync, type Stats } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { GIT_HARDENING_ARGS, GIT_HARDENING_ENV } from "./inngest/functions/_git-hardening";
@@ -78,12 +78,38 @@ export type BaseEnv = Readonly<Record<string, string | undefined>>;
 /** `GIT_ALLOW_PROTOCOL` for a call that must never open a network or local-exec transport (local-only consumers). */
 export const ALLOW_PROTOCOL_NONE = "none";
 
+/** Closed, path-free sub-reason for a `git-dir-shape` refusal (diagnosable in telemetry without SSH, #13347). */
+export type HostGitDirShapeDetail =
+  | "not-dir"
+  | "stat-error"
+  | "readdir-error"
+  | "symlink"
+  | "walk-depth"
+  | "walk-entries"
+  | "redirect-commondir"
+  | "redirect-alternates"
+  | "redirect-http-alternates"
+  | "redirect-grafts";
+
 /** Thrown when a call is refused before git runs. The message never carries a path (it is mirrored to Sentry). */
 export class HostGitRefusedError extends Error {
-  constructor(readonly reason: "git-dir-shape" | "cwd" | "extra-env" | "args") {
-    super(`host git refused: ${reason}`);
+  constructor(
+    readonly reason: "git-dir-shape" | "cwd" | "extra-env" | "args",
+    readonly detail?: HostGitDirShapeDetail,
+  ) {
+    super(detail ? `host git refused: ${reason} (${detail})` : `host git refused: ${reason}`);
     this.name = "HostGitRefusedError";
   }
+}
+
+/**
+ * True iff `st` (MUST come from `lstatSync`, never `statSync`) is a 0-byte plain regular single-link file:
+ * the exact inert anchor vendored Claude CLI (`@anthropic-ai/claude-agent-sdk` 0.3.321) pre-creates at
+ * `.git/objects/info/alternates` for Linux bwrap `--ro-bind`. Rejects symlinks, directories, FIFOs/sockets/devices,
+ * non-empty files (even 1 byte), and hardlinks (`nlink !== 1`, which could mutate the same inode from another link).
+ */
+export function isInertSandboxAlternatesAnchor(st: Pick<Stats, "isSymbolicLink" | "isFile" | "size" | "nlink">): boolean {
+  return !st.isSymbolicLink() && st.isFile() && st.size === 0 && st.nlink === 1;
 }
 
 // The only variables a call-site may add. Anything else (a protected helper-owned name, an unknown GIT_ name, a
@@ -230,16 +256,23 @@ function enoent(err: unknown): boolean {
   return typeof err === "object" && err !== null && (err as { code?: string }).code === "ENOENT";
 }
 
-// Files whose mere presence redirects or rewrites what git reads from ANOTHER repository's store. No server code writes
-// them in a workspace (the isolated push creator refuses the alternates pair).
-const REDIRECTING_GIT_FILES = ["commondir", "objects/info/alternates", "objects/info/http-alternates", "info/grafts"] as const;
+// Files whose presence redirects or rewrites what git reads from ANOTHER repository's store. No server code writes
+// them in a workspace (the isolated push creator refuses the alternates pair, with the same strict 0-byte anchor
+// exception for `objects/info/alternates` — see ADR-050 2026-12-13 addendum).
+const REDIRECTING_GIT_FILES: ReadonlyArray<readonly [string, HostGitDirShapeDetail]> = [
+  ["commondir", "redirect-commondir"],
+  ["objects/info/alternates", "redirect-alternates"],
+  ["objects/info/http-alternates", "redirect-http-alternates"],
+  ["info/grafts", "redirect-grafts"],
+];
 
 /**
  * Refuse a workspace whose `.git` is not a plain directory (a gitfile or a symlink points at another repository), whose
  * first-level entries, ANY entry under `refs/` or `logs/` (walked recursively), or the children of `objects/`, are symlinks
  * (measured: a symlinked `refs`, `refs/heads/<x>`, `logs/HEAD` or `objects` wrote a ref, a reflog line or a blob into another
- * repository under the pinned GIT_DIR), or that carries `commondir`, `objects/info/alternates`, `http-alternates` or
- * `info/grafts`. An absent `.git` passes: the pinned `GIT_DIR` then names a path that does not exist and git fails closed.
+ * repository under the pinned GIT_DIR), or that carries `commondir`, `objects/info/http-alternates`, `info/grafts`, or any
+ * `objects/info/alternates` that is not a 0-byte plain single-link regular file ({@link isInertSandboxAlternatesAnchor}).
+ * An absent `.git` passes: the pinned `GIT_DIR` then names a path that does not exist and git fails closed.
  * A PREFLIGHT, not a structural control, and a live agent defeats it quickly: a second process swapping a `refs/heads`
  * symlink in after the check hit within 87 ms (measured), because git follows the path for the whole run. Pinning
  * GIT_DIR/GIT_COMMON_DIR does not stop `commondir` or a swapped symlink. Not examined: symlinks below `objects/<xx>/`, and
@@ -251,38 +284,39 @@ const MAX_WALK_ENTRIES = 20_000; // a workspace with more loose refs/reflog file
 
 export function assertWorkspaceGitShape(cwd: string): void {
   const gitDir = join(cwd, ".git");
+  const refuse = (detail: HostGitDirShapeDetail): never => {
+    throw new HostGitRefusedError("git-dir-shape", detail);
+  };
   try {
     const st = lstatSync(gitDir);
-    if (st.isSymbolicLink() || !st.isDirectory()) throw new HostGitRefusedError("git-dir-shape");
+    if (st.isSymbolicLink()) refuse("symlink");
+    if (!st.isDirectory()) refuse("not-dir");
   } catch (err) {
     if (err instanceof HostGitRefusedError) throw err;
     if (enoent(err)) return;
-    throw new HostGitRefusedError("git-dir-shape");
+    refuse("stat-error");
   }
-  const refuse = (): never => {
-    throw new HostGitRefusedError("git-dir-shape");
-  };
   let entries;
   try {
     entries = readdirSync(gitDir, { withFileTypes: true });
   } catch {
-    return refuse();
+    return refuse("readdir-error");
   }
-  for (const e of entries) if (e.isSymbolicLink()) refuse();
+  for (const e of entries) if (e.isSymbolicLink()) refuse("symlink");
   // refs/ and logs/ hold only small ref and reflog files: walk them fully. objects/ is fan-out directories: one level.
   let visited = 0;
   const walk = (dir: string, depth: number): void => {
-    if (depth > MAX_WALK_DEPTH) refuse();
+    if (depth > MAX_WALK_DEPTH) refuse("walk-depth");
     let children;
     try {
       children = readdirSync(dir, { withFileTypes: true });
     } catch (err) {
       if (enoent(err)) return;
-      return refuse();
+      return refuse("readdir-error");
     }
     for (const c of children) {
-      if (++visited > MAX_WALK_ENTRIES) refuse();
-      if (c.isSymbolicLink()) refuse();
+      if (++visited > MAX_WALK_ENTRIES) refuse("walk-entries");
+      if (c.isSymbolicLink()) refuse("symlink");
       if (c.isDirectory()) walk(join(dir, c.name), depth + 1);
     }
   };
@@ -292,18 +326,21 @@ export function assertWorkspaceGitShape(cwd: string): void {
     try {
       children = readdirSync(join(gitDir, "objects"), { withFileTypes: true });
     } catch {
-      return refuse();
+      return refuse("readdir-error");
     }
-    for (const c of children) if (c.isSymbolicLink()) refuse();
+    for (const c of children) if (c.isSymbolicLink()) refuse("symlink");
   }
-  for (const rel of REDIRECTING_GIT_FILES) {
+  for (const [rel, detail] of REDIRECTING_GIT_FILES) {
+    let st: Stats;
     try {
-      lstatSync(join(gitDir, rel));
+      st = lstatSync(join(gitDir, rel));
     } catch (err) {
       if (enoent(err)) continue;
-      refuse();
+      refuse(detail);
+      return;
     }
-    refuse();
+    if (rel === "objects/info/alternates" && isInertSandboxAlternatesAnchor(st)) continue;
+    refuse(detail);
   }
 }
 

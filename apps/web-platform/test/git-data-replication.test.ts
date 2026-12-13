@@ -1311,4 +1311,55 @@ describe("replicateToGitData — real git store (F20 per-ref main push, F21 resc
     await expect(out).resolves.toEqual({ status: "replicated" });
     expect(git(ws, ["rev-parse", `refs/heads/${rescue}`])).toBe(moved); // survived: sha no longer matched
   });
+
+  it("post-SDK .git layout (0-byte objects/info/alternates + bwrap markers) replicates cleanly (#13347)", async () => {
+    fs.mkdirSync(path.join(ws, ".git", "info", ".claude-sandbox-noreplace"), { recursive: true });
+    fs.mkdirSync(path.join(ws, ".git", "objects", "info", ".claude-sandbox-noreplace"), { recursive: true });
+    fs.mkdirSync(path.join(ws, ".git", "objects", "info", "commit-graphs", ".claude-sandbox-noreplace"), { recursive: true });
+    fs.writeFileSync(path.join(ws, ".git", "config.worktree"), "", { mode: 0o644 });
+    fs.writeFileSync(path.join(ws, ".git", "objects", "info", "alternates"), "", { mode: 0o644 });
+
+    const { out, logCalls } = await replicate();
+    await expect(out).resolves.toEqual({ status: "replicated" });
+    expect(git(store, ["rev-parse", storeRef("main")])).toBe(git(ws, ["rev-parse", "main"]));
+    expect(markerCalls(logCalls)).toHaveLength(1);
+    expect(reportSilentFallback).not.toHaveBeenCalled();
+  });
+
+  it("ensureGitDataRemote -> replicateToGitData refusal on commondir routes to git_data_replication_refused with detail and no raw workspaceId (#13347)", async () => {
+    fs.writeFileSync(path.join(ws, ".git", "commondir"), "/elsewhere\n");
+    const { HostGitRefusedError } = await import("../server/host-git");
+
+    // Direct ensureGitDataRemote preserves the existing wrapper message contract AND attaches cause.
+    const { mod } = await loadWithLogger();
+    let remoteErr: unknown;
+    try {
+      mod.ensureGitDataRemote(ws, WS);
+    } catch (e) {
+      remoteErr = e;
+    }
+    expect(remoteErr).toBeInstanceOf(Error);
+    expect((remoteErr as Error).message).toMatch(/failed to configure the git-data remote/);
+    expect((remoteErr as Error).cause).toBeInstanceOf(HostGitRefusedError);
+    expect(((remoteErr as Error).cause as InstanceType<typeof HostGitRefusedError>).detail).toBe("redirect-commondir");
+
+    // Through replicateToGitData: unwrapped HostGitRefusedError routes to git_data_replication_refused with detail and zero raw workspaceId.
+    const { out, logCalls } = await replicate();
+    let repErr: unknown;
+    try {
+      await out;
+    } catch (e) {
+      repErr = e;
+    }
+    expect(repErr).toBeInstanceOf(HostGitRefusedError);
+    expect((repErr as Error).message).not.toContain(WS);
+    expect(markerCalls(logCalls)).toHaveLength(0);
+    expect(reportSilentFallback).toHaveBeenCalledTimes(1);
+    const [capturedErr, capturedCtx] = reportSilentFallback.mock.calls[0] as [Error, { op?: string; extra?: Record<string, unknown> }];
+    expect(capturedErr).toBeInstanceOf(HostGitRefusedError);
+    expect(capturedErr.message).toBe("host git refused: git-dir-shape (redirect-commondir)");
+    expect(capturedErr.message).not.toContain(WS);
+    expect(capturedCtx.op).toBe("git_data_replication_refused");
+    expect(capturedCtx.extra?.detail).toBe("redirect-commondir");
+  });
 });

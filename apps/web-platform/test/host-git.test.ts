@@ -2,13 +2,22 @@
 // host-git-consumers-real-git.test.ts; these rows pin the helper's own contract with real git where git decides.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GIT_HARDENING_ARGS, GIT_HARDENING_ENV } from "../server/inngest/functions/_git-hardening";
 // the shared fixture-env builder the fixture-env-adoption ratchet requires of any suite that runs git
 import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
-import { AGENT_GIT_GLOBAL_CONFIG, ALLOW_PROTOCOL_NONE, buildScrubbedEnv, HostGitRefusedError, hostGitInvocation } from "../server/host-git";
+import {
+  AGENT_GIT_GLOBAL_CONFIG,
+  ALLOW_PROTOCOL_NONE,
+  assertWorkspaceGitShape,
+  buildScrubbedEnv,
+  HostGitRefusedError,
+  hostGitInvocation,
+  isInertSandboxAlternatesAnchor,
+  type HostGitDirShapeDetail,
+} from "../server/host-git";
 import { AGENT_GIT_GLOBAL_CONFIG as FROM_AGENT_ENV } from "../server/agent-env";
 import { buildScrubbedEnv as FROM_GATES } from "../server/compound-promote-create-gates";
 
@@ -411,5 +420,153 @@ describe("hostGitInvocation with real git", () => {
     const r = runHost(bare, ["rev-parse", "--git-dir"], { cwd: undefined });
     expect(r.status).not.toBe(0);
     expect(r.stderr).toMatch(/cannot use bare repository/);
+  });
+});
+
+describe("assertWorkspaceGitShape: 0-byte SDK alternates anchor and closed detail vocabulary (#13347)", () => {
+  const NON_GIT_ENV = { PATH: process.env.PATH ?? "/usr/bin:/bin" } as unknown as NodeJS.ProcessEnv;
+  const isRoot = process.getuid?.() === 0;
+
+  function initWs(name: string): string {
+    const ws = join(root, name);
+    mkdirSync(ws, { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: ws, env: plainEnv() });
+    writeFileSync(join(ws, "a.txt"), "a\n");
+    execFileSync("git", ["add", "--", "a.txt"], { cwd: ws, env: plainEnv() });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: ws, env: plainEnv() });
+    return ws;
+  }
+
+  function expectRefusal(ws: string, expectedDetail: HostGitDirShapeDetail): void {
+    let caught: unknown;
+    try {
+      assertWorkspaceGitShape(ws);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught, `expected HostGitRefusedError(${expectedDetail})`).toBeInstanceOf(HostGitRefusedError);
+    const e = caught as HostGitRefusedError;
+    expect(e.reason).toBe("git-dir-shape");
+    expect(e.detail).toBe(expectedDetail);
+    expect(e.message).toBe(`host git refused: git-dir-shape (${expectedDetail})`);
+    expect(e.message).not.toContain(ws);
+    expect(e.message).not.toContain(root);
+  }
+
+  it("allows a 0-byte plain single-link objects/info/alternates anchor and real git stays completely inert (cannot borrow foreign objects)", () => {
+    const victim = initWs("victim-inert");
+    writeFileSync(join(victim, "secret.txt"), "victim-secret\n");
+    execFileSync("git", ["add", "--", "secret.txt"], { cwd: victim, env: plainEnv() });
+    execFileSync("git", ["commit", "-q", "-m", "secret"], { cwd: victim, env: plainEnv() });
+    const victimBlob = execFileSync("git", ["rev-parse", "HEAD:secret.txt"], { cwd: victim, env: plainEnv(), encoding: "utf8" }).trim();
+
+    // Control: a non-empty alternates lets raw git borrow victim's blob.
+    const controlWs = initWs("control-borrow");
+    mkdirSync(join(controlWs, ".git", "objects", "info"), { recursive: true });
+    writeFileSync(join(controlWs, ".git", "objects", "info", "alternates"), `${join(victim, ".git", "objects")}\n`);
+    const borrowed = spawnSync("git", ["cat-file", "-t", victimBlob], { cwd: controlWs, env: plainEnv(), encoding: "utf8" });
+    expect(borrowed.status).toBe(0);
+    expect(borrowed.stdout.trim()).toBe("blob");
+
+    // 0-byte plain single-link alternates (exact SDK CLI 2.1.321 bwrap mount anchor): passes guard AND git cannot borrow.
+    const ws = initWs("sdk-anchor");
+    const altPath = join(ws, ".git", "objects", "info", "alternates");
+    mkdirSync(join(ws, ".git", "objects", "info"), { recursive: true });
+    writeFileSync(altPath, "", { mode: 0o644 });
+    expect(isInertSandboxAlternatesAnchor(lstatSync(altPath))).toBe(true);
+    expect(() => assertWorkspaceGitShape(ws)).not.toThrow();
+
+    const status = runHost(ws, ["status", "--porcelain"]);
+    expect(status.status, status.stderr).toBe(0);
+    expect(status.stderr).toBe("");
+    const fsck = runHost(ws, ["fsck", "--full"]);
+    expect(fsck.status, fsck.stderr).toBe(0);
+    const cannotBorrow = runHost(ws, ["cat-file", "-t", victimBlob]);
+    expect(cannotBorrow.status).not.toBe(0);
+  });
+
+  it("refuses every non-inert objects/info/alternates variant with detail=redirect-alternates", { timeout: 10_000 }, () => {
+    const victim = initWs("victim-adv");
+    const variants: Array<[string, (alt: string, ws: string) => void]> = [
+      ["populated", (alt) => writeFileSync(alt, `${join(victim, ".git", "objects")}\n`)],
+      ["one-byte-newline", (alt) => writeFileSync(alt, "\n")],
+      ["symlink-to-dev-null", (alt) => symlinkSync("/dev/null", alt)],
+      [
+        "hardlinked-0-byte",
+        (alt, ws) => {
+          const alias = join(ws, "hardlink-alias");
+          writeFileSync(alias, "");
+          linkSync(alias, alt);
+        },
+      ],
+      ["directory", (alt) => mkdirSync(alt)],
+      ["fifo", (alt) => { execFileSync("mkfifo", [alt], { env: NON_GIT_ENV }); }],
+    ];
+    for (const [label, plant] of variants) {
+      const ws = initWs(`adv-alt-${label}`);
+      const alt = join(ws, ".git", "objects", "info", "alternates");
+      mkdirSync(join(ws, ".git", "objects", "info"), { recursive: true });
+      plant(alt, ws);
+      expectRefusal(ws, "redirect-alternates");
+    }
+  });
+
+  it("unconditionally refuses 0-byte commondir, objects/info/http-alternates, and info/grafts with exact closed details", () => {
+    const zeroCases: Array<[string, HostGitDirShapeDetail]> = [
+      ["commondir", "redirect-commondir"],
+      ["objects/info/http-alternates", "redirect-http-alternates"],
+      ["info/grafts", "redirect-grafts"],
+    ];
+    for (const [rel, detail] of zeroCases) {
+      const ws = initWs(`zero-${detail}`);
+      const target = join(ws, ".git", rel);
+      mkdirSync(join(target, ".."), { recursive: true });
+      writeFileSync(target, "");
+      expectRefusal(ws, detail);
+    }
+  });
+
+  it("emits exact closed detail for not-dir, symlink, walk-depth, walk-entries, and readdir-error without leaking paths", () => {
+    // not-dir (gitfile)
+    const gitfileWs = initWs("detail-not-dir");
+    rmSync(join(gitfileWs, ".git"), { recursive: true, force: true });
+    writeFileSync(join(gitfileWs, ".git"), "gitdir: /nowhere\n");
+    expectRefusal(gitfileWs, "not-dir");
+
+    // symlink (.git itself and refs/heads/x)
+    const symGitWs = initWs("detail-sym-git");
+    const other = initWs("detail-sym-target");
+    rmSync(join(symGitWs, ".git"), { recursive: true, force: true });
+    symlinkSync(join(other, ".git"), join(symGitWs, ".git"));
+    expectRefusal(symGitWs, "symlink");
+
+    const symRefWs = initWs("detail-sym-ref");
+    symlinkSync(join(other, ".git", "HEAD"), join(symRefWs, ".git", "refs", "heads", "evil"));
+    expectRefusal(symRefWs, "symlink");
+
+    // walk-depth (> MAX_WALK_DEPTH = 8)
+    const deepWs = initWs("detail-walk-depth");
+    const deepDir = join(deepWs, ".git", "refs", "heads", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9");
+    mkdirSync(deepDir, { recursive: true });
+    expectRefusal(deepWs, "walk-depth");
+
+    // walk-entries (> MAX_WALK_ENTRIES = 20_000)
+    const manyWs = initWs("detail-walk-entries");
+    const manyDir = join(manyWs, ".git", "refs", "heads", "many");
+    mkdirSync(manyDir, { recursive: true });
+    for (let i = 0; i < 20_005; i++) writeFileSync(join(manyDir, `r${i}`), "");
+    expectRefusal(manyWs, "walk-entries");
+
+    // readdir-error (skipped as uid 0 since root bypasses chmod 0)
+    if (!isRoot) {
+      const unreadableWs = initWs("detail-readdir-error");
+      const refsDir = join(unreadableWs, ".git", "refs");
+      chmodSync(refsDir, 0o000);
+      try {
+        expectRefusal(unreadableWs, "readdir-error");
+      } finally {
+        chmodSync(refsDir, 0o755);
+      }
+    }
   });
 });

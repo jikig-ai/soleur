@@ -73,10 +73,11 @@ export function seedWorktreeConfig(workspacePath: string): void {
   } catch (err) {
     // A refused `.git` shape is not "healthy": report it here (reason only: the path embeds the user id).
     if (err instanceof HostGitRefusedError) {
-      log.warn({ reason: err.reason }, "worktree config heal skipped: workspace .git refused");
+      log.warn({ reason: err.reason, ...(err.detail ? { detail: err.detail } : {}) }, "worktree config heal skipped: workspace .git refused");
       reportSilentFallback(new Error(`worktree-config-seed refused: ${err.reason}`), {
         feature: "worktree-config-seed",
         op: "git-refused",
+        ...(err.detail ? { extra: { detail: err.detail } } : {}),
         message: "Host git refused the workspace .git shape during the worktree config heal",
       });
       return;

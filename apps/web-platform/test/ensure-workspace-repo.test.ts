@@ -315,14 +315,12 @@ describe("ensureWorkspaceRepoCloned", () => {
     expect(mockGraftRepoClone).not.toHaveBeenCalled();
   });
 
-  it("file-pointer heal: a racer that grafts a valid .git mid-lock → no unlink, no double-clone", async () => {
-    // First probe (gate) sees a file-pointer; the lock re-check sees a valid dir
-    // (a racer grafted) → the unlink is skipped.
-    mockProbeShape
-      .mockReturnValueOnce({ kind: "file-pointer", gitdirEscapesWorkspace: true })
-      .mockReturnValue({ kind: "dir-valid" });
+  it("file-pointer heal: a racer that grafts a valid .git before this caller acquires the outer lock → no unlink, no double-clone", async () => {
+    // Under the single outer workspace lock (#14085), a queued caller only probes
+    // after the winner finishes healing + grafting, seeing `dir-valid` and a valid worktree.
+    mockProbeShape.mockReturnValue({ kind: "dir-valid" });
     mockExistsSync.mockReturnValue(true);
-    mockIsValid.mockReturnValue(true); // racer's valid .git → clone no-op
+    mockIsValid.mockReturnValue(true); // winner's valid .git → clone no-op
 
     const out = await ensureWorkspaceRepoCloned({
       userId: "u1",
@@ -332,7 +330,7 @@ describe("ensureWorkspaceRepoCloned", () => {
     });
 
     expect(out).toBe("ok");
-    expect(mockRm).not.toHaveBeenCalled(); // re-check under lock saw a valid dir
+    expect(mockRm).not.toHaveBeenCalled(); // winner already replaced the pointer under lock
     expect(mockGraftRepoClone).not.toHaveBeenCalled();
   });
 

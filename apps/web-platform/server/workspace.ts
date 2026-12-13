@@ -169,6 +169,7 @@ export async function provisionWorkspace(workspaceId: string): Promise<string> {
       reportSilentFallback(new Error(`provisionWorkspace refused: ${err.reason}`), {
         feature: "workspace-provision",
         op: "git-refused",
+        ...(err.detail ? { extra: { detail: err.detail } } : {}),
         message: "Host git refused the workspace .git shape during provisioning",
       });
     }

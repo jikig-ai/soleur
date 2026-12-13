@@ -823,6 +823,35 @@ describe("the auto-commit Sentry mirror carries a classified failure, never the 
   });
 });
 
+describe("post-SDK bwrap .git layout passes real-git host consumers (#13347)", () => {
+  function plantSdkLayout(ws: string): void {
+    mkdirSync(join(ws, ".git", "branches"), { recursive: true });
+    mkdirSync(join(ws, ".git", "remotes"), { recursive: true });
+    mkdirSync(join(ws, ".git", "info", ".claude-sandbox-noreplace"), { recursive: true });
+    mkdirSync(join(ws, ".git", "objects", "info", ".claude-sandbox-noreplace"), { recursive: true });
+    mkdirSync(join(ws, ".git", "objects", "info", "commit-graphs", ".claude-sandbox-noreplace"), { recursive: true });
+    writeFileSync(join(ws, ".git", "config.worktree"), "", { mode: 0o644 });
+    writeFileSync(join(ws, ".git", "objects", "info", "alternates"), "", { mode: 0o644 });
+  }
+
+  it("ensureGitDataRemote, checkpointInflightWork, and syncPush succeed on a workspace carrying CLI 2.1.321 bwrap artifacts", async () => {
+    const { ws } = newWorkspace(w);
+    dirty(ws);
+    plantSdkLayout(ws);
+
+    expect(() => ensureGitDataRemote(ws, WS_ID)).not.toThrow();
+    expect(w.git(ws, "remote", "get-url", "git-data")).toContain(WS_ID);
+
+    await checkpointInflightWork(ws, CONV, USER);
+    expect(w.git(ws, "rev-parse", "--verify", checkpointRefName(CONV))).toMatch(/^[0-9a-f]{40}$/);
+
+    await syncPush(USER, ws, {} as never, WS_ID);
+    expect(w.git(ws, "log", "-1", "--format=%s")).toBe("Auto-commit after session");
+    const refused = H.reportSilentFallback.mock.calls.filter(([, ctx]) => (ctx as { op?: string }).op === "git-refused");
+    expect(refused).toHaveLength(0);
+  });
+});
+
 describe("key-auth arm: transport pinning survives repo-config rewriting (RESIDUAL: the dial still goes to the rewritten host)", () => {
   // A fake `ssh` first on PATH records its argv and fails like a refused handshake. The helper's scrubbed env keeps PATH.
   function fakeSsh(): { bin: string; argvFile: string; envFile: string } {
