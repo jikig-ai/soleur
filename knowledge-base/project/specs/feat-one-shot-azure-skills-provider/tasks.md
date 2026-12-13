@@ -15,8 +15,8 @@ Commit order is load-bearing:
 
 ## 1. Setup
 
-- [ ] 1.1 Load `soleur:typescript-node` before editing `plugins/soleur/scripts/sync-providers.mjs`.
-- [ ] 1.2 Re-verify the azure pin in a fresh empty scratch dir (plan Phase 1). Check:
+- [x] 1.1 Load `soleur:typescript-node` before editing `plugins/soleur/scripts/sync-providers.mjs`.
+- [x] 1.2 Re-verify the azure pin in a fresh empty scratch dir (plan Phase 1). Check:
   - `compare 6ba8673946c3571c5b0dcf51fe0422cc26d2ada6...main` gives `identical`/`ahead`;
   - archive `baeaf2cb…e0f21`;
   - LICENSE `8a5d8efb…71c5`;
@@ -28,8 +28,8 @@ Commit order is load-bearing:
   - 0 hits for the two new `AZURE_FEEDBACK_URL_RE` arms (`api.github.com/repos/microsoft/...` and `gh issue create --repo microsoft/...`). A hit stops work for a re-ruling.
 
   Stop on any mismatch.
-- [ ] 1.3 Save the AC5 baseline: on a read-only `origin/main` scratch worktree, `verify --scan --jobs 8`. Record cloudflare, aws-core and google-cloud `files=`/`modified=`.
-- [ ] 1.4 `foreign_license_marker` pre-measurement (CTO C1), over the same three hydrated Apache packs. Grep for:
+- [x] 1.3 Save the AC5 baseline: on a read-only `origin/main` scratch worktree, `verify --scan --jobs 8`. Record cloudflare, aws-core and google-cloud `files=`/`modified=`.
+- [x] 1.4 `foreign_license_marker` pre-measurement (CTO C1), over the same three hydrated Apache packs. Grep for:
   - `SPDX-License-Identifier:`;
   - `BU?SL[ -]?1.1`;
   - `Business Source Licen[cs]e`;
@@ -39,13 +39,13 @@ Commit order is load-bearing:
 
 ## 2. Hydrator, azure parts (tests first)
 
-- [ ] 2.1 Before any refactor, add the missing exact-string `toThrow("<full message>")` assertion for `issue-tracker URL survived`, plus a leading-space heading fixture (TS3). `section survived` and both tripwire messages are already exact at test `:824` and `:972-979`.
+- [x] 2.1 Before any refactor, add the missing exact-string `toThrow("<full message>")` assertion for `issue-tracker URL survived`, plus a leading-space heading fixture (TS3). `section survived` and both tripwire messages are already exact at test `:824` and `:972-979`.
 - [ ] 2.2 Write the Guard 1 (rows 1–3, 5–9, including the five URL-arm fixtures and the 500 ms single- and multi-start ReDoS fixtures), Guard 2 (rows 1–3, row 3 as `test.each` over a hard-coded `REQUIRED_IDS`), Guard 3 (rows 1–8 over columns `Apache-2.0`/`MIT`, plus 12a and 13a) and Guard 4 (rows 1–4, row 4 being the verifier scope row) tests. Also write the `check-updates` REVIEW-report unit test (CTO C3). No Guard 5 rows here; they belong to group 6. Use synthetic fixtures only, and pass `tarGzBuffer` on every `hydrateProvider` call. Use stub exports or `import * as sp`, so only the new tests are red (TS11).
-- [ ] 2.3 Update the 2-arg `scrubProviderFile` call sites (test lines about 355, 723, 728, 752, 759, 766, 1209, 1214) to pass `license`. Rewrite the "every allowed strip rule is wired into scrubProviderFile" block (TS1):
+- [x] 2.3 Update the 2-arg `scrubProviderFile` call sites (test lines about 355, 723, 728, 752, 759, 766, 1209, 1214) to pass `license`. Rewrite the "every allowed strip rule is wired into scrubProviderFile" block (TS1):
   - skip siblings that share `titleRe`;
   - add an azure fixture;
   - assert `MOD_HEADER_BY_LICENSE.get(license)`.
-- [ ] 2.4 Implement plan Proposed Solution item 2, azure parts:
+- [x] 2.4 Implement plan Proposed Solution item 2, azure parts:
   - `AZURE_REPORTING_ISSUES_RULE`, `AZURE_FEEDBACK_URL_RE`;
   - `HEADING_STRIP_RULES` (`Object.create(null)`, deep-frozen, tripwires `{re, what, trim}`, fixed order: cloudflare first, then `Object.keys` filtered, `Object.hasOwn`);
   - `MIT_MOD_HEADER`;
@@ -59,7 +59,7 @@ Commit order is load-bearing:
   - the verifier's `mod_header_missing`/`apache_4b_missing`/`mod_header_wrong_license` (via `.get()`, never an eager throw);
   - `check-updates --scan`: a report-only `review: [{provider, path, rule_ids}]` array in the report JSON and summary (CTO C3);
   - JSDoc with `@throws` on every new export.
-- [ ] 2.5 `bun test plugins/soleur/test/provider-skills.test.ts` is green, and the existing google/cloudflare expected strings are unchanged (AC8).
+- [x] 2.5 `bun test plugins/soleur/test/provider-skills.test.ts` is green, and the existing google/cloudflare expected strings are unchanged (AC8).
 
 ## 3. Azure lock entry plus live hydrate
 

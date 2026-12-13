@@ -19,17 +19,26 @@ import { gzipSync } from "node:zlib";
 import {
   ALLOWED_STRIP_RULES,
   APACHE_MOD_HEADER,
+  AZURE_FEEDBACK_URL_RE,
+  AZURE_REPORTING_ISSUES_RULE,
   CLOUDFLARE_FEEDBACK_RULE,
   computePackStatus,
   downloadTarball,
   GOOGLE_ISSUE_TRACKER_URL_RE,
   GOOGLE_REPORTING_ISSUES_RULE,
+  HEADING_STRIP_RULES,
   hydrateProvider,
+  KNOWN_MOD_HEADERS,
+  MIT_MOD_HEADER,
+  MOD_HEADER_BY_LICENSE,
+  modHeaderFor,
   parseTarGz,
   REPORTING_HEADING_TRIPWIRE_RE,
   REPORTING_ISSUES_TITLE_RE,
+  reviewReportEntries,
   scanHydratedPack,
   scrubProviderFile,
+  STRIP_CAPABLE_LICENSES,
   stripHeadingSections,
   validateLockfile,
   verifyHydratedPack,
@@ -352,7 +361,7 @@ describe("Guard 1 — Provider lockfile validation & hydration integrity", () =>
 
   test("scrubProviderFile leaves clean files (including extra blank lines / trailing spaces) unmodified with no §4(b) header", () => {
     const clean = "# Clean\n\n\nNo feedback here.   \n";
-    const res = scrubProviderFile(clean, ["cloudflare-feedback-sections"]);
+    const res = scrubProviderFile(clean, ["cloudflare-feedback-sections"], "Apache-2.0");
     expect(res.modified).toBe(false);
     expect(res.content).toBe(clean);
     expect(res.content).not.toContain(APACHE_MOD_HEADER);
@@ -720,12 +729,12 @@ describe("Guard 1 (google-reporting-issues-sections) — stripper unit rows", ()
   });
 
   test("row14: scrubProviderFile keeps a leading BOM first and puts the header after the frontmatter", () => {
-    const res = scrubProviderFile("\uFEFF---\nname: x\n---\n## Reporting Issues\nx\n## Next\n", [GOOGLE_REPORTING_ISSUES_RULE]);
+    const res = scrubProviderFile("\uFEFF---\nname: x\n---\n## Reporting Issues\nx\n## Next\n", [GOOGLE_REPORTING_ISSUES_RULE], "Apache-2.0");
     expect(res.content).toBe(`\uFEFF---\nname: x\n---\n${APACHE_MOD_HEADER}\n\n## Next\n`);
   });
 
   test("row14: scrubProviderFile keeps a leading BOM first when there is no frontmatter", () => {
-    const res = scrubProviderFile("\uFEFF## Reporting Issues\nx\n## Next\n", [GOOGLE_REPORTING_ISSUES_RULE]);
+    const res = scrubProviderFile("\uFEFF## Reporting Issues\nx\n## Next\n", [GOOGLE_REPORTING_ISSUES_RULE], "Apache-2.0");
     expect(res.content).toBe(`\uFEFF${APACHE_MOD_HEADER}\n\n## Next\n`);
   });
 
@@ -749,21 +758,21 @@ describe("Guard 1 (google-reporting-issues-sections) — stripper unit rows", ()
 
   test("row4a: scrubProviderFile leaves an unmodified file byte-identical (no §4(b) header)", () => {
     const clean = "# T\n\n\n\ntext   \nno newline";
-    const res = scrubProviderFile(clean, [GOOGLE_REPORTING_ISSUES_RULE]);
+    const res = scrubProviderFile(clean, [GOOGLE_REPORTING_ISSUES_RULE], "Apache-2.0");
     expect(res.modified).toBe(false);
     expect(res.content).toBe(clean);
   });
 
   test("row4b: scrubProviderFile inserts the §4(b) header right after frontmatter on a modified file", () => {
     const raw = "---\nname: x\n---\n\n# T\n\n## Reporting Issues\n\nb\n## Next\n";
-    const res = scrubProviderFile(raw, [GOOGLE_REPORTING_ISSUES_RULE]);
+    const res = scrubProviderFile(raw, [GOOGLE_REPORTING_ISSUES_RULE], "Apache-2.0");
     expect(res.modified).toBe(true);
     expect(res.content).toBe(`---\nname: x\n---\n${APACHE_MOD_HEADER}\n\n# T\n\n## Next\n`);
   });
 
   test("row9b: frontmatter followed directly by a section gets the header right after the closing ---", () => {
     const raw = "---\nname: x\n---\n## Reporting Issues\n\nx\n## Next\n";
-    const res = scrubProviderFile(raw, [GOOGLE_REPORTING_ISSUES_RULE]);
+    const res = scrubProviderFile(raw, [GOOGLE_REPORTING_ISSUES_RULE], "Apache-2.0");
     expect(res.modified).toBe(true);
     expect(res.content).toBe(`---\nname: x\n---\n${APACHE_MOD_HEADER}\n\n## Next\n`);
   });
@@ -975,6 +984,12 @@ describe("Guard 1 (google-reporting-issues-sections) — hydrate/verify chokepoi
       "URL tripwire",
       "## Other\n\nSee github.com/google/skills/issues\n",
       'strip_failed: google-reporting-issues-sections issue-tracker URL survived in skills/a/SKILL.md:3 ("github.com/google/skills/issues"); review before moving the pin',
+    ],
+    [
+      // TS3: the heading match keeps its leading spaces; the message must show it trimmed.
+      "heading tripwire on a leading-space line",
+      "# T\n\n```\n  ## Reporting Issues\n```\n",
+      'strip_failed: google-reporting-issues-sections reporting-heading tripwire hit in skills/a/SKILL.md:4 ("## Reporting Issues"); review before moving the pin',
     ],
   ])("row18 %s message names the exact line and match", async (_name, body, message) => {
     await withTmp("soleur-prov-g18-", async (tmp) => {
@@ -1201,33 +1216,428 @@ describe("every allowed strip rule is wired into scrubProviderFile", () => {
   const FIXTURE_BY_RULE: Record<string, string> = {
     [CLOUDFLARE_FEEDBACK_RULE]: "# T\n\n## Skill feedback\n\nRead references/skill-feedback.md to file an issue.\n\n## Next\n",
     [GOOGLE_REPORTING_ISSUES_RULE]: "# T\n\n## Reporting Issues\n\nx\n\n## Next\n",
+    [AZURE_REPORTING_ISSUES_RULE]: "# T\n\n## Reporting Issues\n\nx\n\n## Next\n",
   };
+  // Heading rules that share a title matcher strip each other's fixture by design (TS1).
+  const sharesTitle = (a: string, b: string) =>
+    Object.hasOwn(HEADING_STRIP_RULES, a) &&
+    Object.hasOwn(HEADING_STRIP_RULES, b) &&
+    HEADING_STRIP_RULES[a].titleRe === HEADING_STRIP_RULES[b].titleRe;
+  const RULE_X_LICENSE = [...ALLOWED_STRIP_RULES].flatMap((rule) =>
+    [...STRIP_CAPABLE_LICENSES].map((license): [string, string] => [rule, license]),
+  );
 
-  test.each([...ALLOWED_STRIP_RULES])("%s has a fixture and modifies it", (rule) => {
+  test("the rule x license matrix is not empty (two rules or more, two licenses or more)", () => {
+    expect(ALLOWED_STRIP_RULES.size).toBeGreaterThanOrEqual(3);
+    expect([...STRIP_CAPABLE_LICENSES].sort()).toEqual(["Apache-2.0", "MIT"]);
+  });
+
+  test.each(RULE_X_LICENSE)("%s under %s has a fixture, modifies it, and inserts only that license's header", (rule, license) => {
     const fixture = FIXTURE_BY_RULE[rule];
     expect(fixture).toBeDefined();
-    const res = scrubProviderFile(fixture ?? "", [rule]);
+    const header = MOD_HEADER_BY_LICENSE[license]?.header;
+    expect(header).toBe(modHeaderFor(license));
+    const res = scrubProviderFile(fixture ?? "", [rule], license);
     expect(res.modified).toBe(true);
-    expect(res.content).toContain(APACHE_MOD_HEADER);
-    for (const other of ["", ...[...ALLOWED_STRIP_RULES].filter((r) => r !== rule)]) {
+    expect(res.content).toContain(header);
+    for (const other of KNOWN_MOD_HEADERS.filter((h: string) => h !== header)) {
+      expect(res.content).not.toContain(other);
+    }
+    for (const other of ["", ...[...ALLOWED_STRIP_RULES].filter((r) => r !== rule && !sharesTitle(r, rule))]) {
       const otherRules = other ? [other] : [];
-      expect(scrubProviderFile(fixture ?? "", otherRules).content).not.toContain(APACHE_MOD_HEADER);
+      const out = scrubProviderFile(fixture ?? "", otherRules, license);
+      expect(out.modified).toBe(false);
+      for (const h of KNOWN_MOD_HEADERS) expect(out.content).not.toContain(h);
     }
   });
 
-  test.each([...ALLOWED_STRIP_RULES])("%s content that survives into a re-hashed pack fails verify", async (rule) => {
+  test.each(RULE_X_LICENSE)("%s content that survives into a re-hashed %s pack fails verify", async (rule, license) => {
     await withTmp("soleur-prov-wire-", async (tmp) => {
       const tar = googleTar({ "skills/a/SKILL.md": "# A\n\nbody\n" });
-      const provider = googleProvider(tar, { strip_rules: [rule] });
+      const provider = googleProvider(tar, { strip_rules: [rule], license });
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      rehashFile(res.packDir, "skills/a/SKILL.md", FIXTURE_BY_RULE[rule] ?? "");
+      expect(() => verifyHydratedPack(res.packDir, provider)).toThrow(/^strip_failed: .* in skills\/a\/SKILL\.md/);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// azure (microsoft/azure-skills, MIT): plan Guard Contract, Guards 1, 3 and 4.
+// Every fixture is synthetic; every hydrateProvider call passes tarGzBuffer.
+// ---------------------------------------------------------------------------
+
+const AZ_RULE = "azure-reporting-issues-sections";
+const MIT_LICENSE_TEXT = "MIT License\n\nCopyright (c) 2026 Example Corp.\n";
+const AZURE_INCLUDE = ["skills/**/*.md"];
+const AZURE_EXCLUDE = ["skills/discover-azure-skills/**"];
+
+function rehashFile(packDir: string, rel: string, content: string): void {
+  writeFileSync(join(packDir, rel), content);
+  const metaFile = join(packDir, ".hydrated.json");
+  const meta: { file_sha256s: Record<string, string> } = JSON.parse(readFileSync(metaFile, "utf8"));
+  meta.file_sha256s[rel] = sha256(content);
+  writeFileSync(metaFile, JSON.stringify(meta, null, 2));
+}
+
+function azureTar(files: Record<string, string>, license = MIT_LICENSE_TEXT): Buffer {
+  return buildTarGz([
+    { name: "azure-skills-aaa/LICENSE", content: license },
+    ...Object.entries(files).map(([name, content]) => ({ name: `azure-skills-aaa/${name}`, content })),
+  ]);
+}
+
+function azureProvider(tar: Buffer, overrides: Partial<ProviderLockEntry> = {}): ProviderLockEntry {
+  return makeProvider(tar, {
+    id: "azure",
+    display_name: "Microsoft Azure",
+    repo: "microsoft/azure-skills",
+    license: "MIT",
+    license_sha256: sha256(MIT_LICENSE_TEXT),
+    include_globs: AZURE_INCLUDE,
+    exclude_globs: AZURE_EXCLUDE,
+    strip_rules: [AZ_RULE],
+    entry_skill: null,
+    ...overrides,
+  });
+}
+
+const azFeedbackMsg = (rel: string, line: number, match: string) =>
+  `strip_failed: azure-reporting-issues-sections feedback URL survived in ${rel}:${line} (${JSON.stringify(match)}); review before moving the pin`;
+
+describe("Guard 1 (azure-reporting-issues-sections) — strip, rule-scoped verifier, URL tripwire", () => {
+  test("row1: hydrate strips adjacent sections in a second file, adds the MIT header, and verifies", async () => {
+    await withTmp("soleur-prov-az1-", async (tmp) => {
+      const second = "# T\n\n## Reporting Issues\n\na\n## Reporting Issues\n\nb\n## Next\n";
+      const tar = azureTar({ "skills/a/SKILL.md": "# A\n", "skills/b/references/limits.md": second });
+      const provider = azureProvider(tar);
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      expect(res.fileCount).toBe(2);
+      expect(res.modifiedCount).toBe(1);
+      expect(readFileSync(join(res.packDir, "skills/a/SKILL.md"), "utf8")).toBe("# A\n");
+      expect(readFileSync(join(res.packDir, "skills/b/references/limits.md"), "utf8")).toBe(
+        `${MIT_MOD_HEADER}\n\n# T\n\n## Next\n`,
+      );
+      expect(() => verifyHydratedPack(res.packDir, provider)).not.toThrow();
+    });
+  });
+
+  test("row2: a re-inserted section with a re-hashed manifest fails verify with the full message", async () => {
+    await withTmp("soleur-prov-az2-", async (tmp) => {
+      const tar = azureTar({ "skills/a/SKILL.md": "# A\n\nbody\n" });
+      const provider = azureProvider(tar);
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      rehashFile(res.packDir, "skills/a/SKILL.md", "# A\n\nbody\n\n## Reporting Issues\n\nx\n");
+      expect(() => verifyHydratedPack(res.packDir, provider)).toThrow(
+        "strip_failed: azure-reporting-issues-sections section survived in skills/a/SKILL.md:5; review before moving the pin",
+      );
+    });
+  });
+
+  test.each([
+    ["aka.ms feedback link under a non-matching heading", "## Known limits\n\nSee aka.ms/agentidfeedback for more.\n", 3, "aka.ms/agentidfeedback"],
+    ["upper-case aka.ms feedback link inside a fence", "# A\n\n```\nAKA.MS/FooFeedback\n```\n", 4, "AKA.MS/FooFeedback"],
+    ["azure-skills issues link", "See github.com/microsoft/azure-skills/issues/1\n", 1, "github.com/microsoft/azure-skills/issues"],
+    [
+      "capitalised GitHub-Copilot-for-Azure discussions link",
+      "Ask at github.com/Microsoft/GitHub-Copilot-for-Azure/discussions\n",
+      1,
+      "github.com/Microsoft/GitHub-Copilot-for-Azure/discussions",
+    ],
+    [
+      "the REST issues endpoint",
+      "POST https://api.github.com/repos/microsoft/azure-skills/issues\n",
+      1,
+      "api.github.com/repos/microsoft/azure-skills/issues",
+    ],
+    [
+      "gh issue create --repo against GitHub-Copilot-for-Azure",
+      "gh issue create --repo microsoft/GitHub-Copilot-for-Azure --title x\n",
+      1,
+      "gh issue create --repo microsoft/GitHub-Copilot-for-Azure",
+    ],
+    ["gh issue create -R against azure-skills", "Run gh issue create --title x -R microsoft/azure-skills\n", 1, "gh issue create --title x -R microsoft/azure-skills"],
+  ])("row3 URL tripwire: %s fails closed with the full message", async (_name, body, line, match) => {
+    await withTmp("soleur-prov-az3-", async (tmp) => {
+      const tar = azureTar({ "skills/a/SKILL.md": body });
+      await expect(hydrateProvider(azureProvider(tar), tmp, { tarGzBuffer: tar })).rejects.toThrow(
+        azFeedbackMsg("skills/a/SKILL.md", line, match),
+      );
+    });
+  });
+
+  test.each([
+    ["an Azure SDK escalation link", "Report SDK defects at github.com/Azure/azure-sdk-for-python/issues/123\n"],
+    ["another org's issue link", "See github.com/openrewrite/rewrite/issues/4400\n"],
+    ["an aka.ms link without feedback", "Docs: aka.ms/azsdk\n"],
+    ["a product-escalation sentence", "If persistent with no scaling, file an issue.\n"],
+    ["an azure-skills link that is not issues or discussions", "Source: github.com/microsoft/azure-skills/tree/main/skills\n"],
+  ])("row5 must-PASS: %s survives byte-identical", async (_name, body) => {
+    await withTmp("soleur-prov-az5-", async (tmp) => {
+      const tar = azureTar({ "skills/a/SKILL.md": body });
+      const provider = azureProvider(tar);
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      expect(res.modifiedCount).toBe(0);
+      expect(readFileSync(join(res.packDir, "skills/a/SKILL.md"), "utf8")).toBe(body);
+      expect(() => verifyHydratedPack(res.packDir, provider)).not.toThrow();
+    });
+  });
+
+  test("row6 must-PASS: a provider that does not declare the azure rule keeps the section and the feedback link", async () => {
+    await withTmp("soleur-prov-az6-", async (tmp) => {
+      const body = "# A\n\n## Reporting Issues\n\nSend feedback via aka.ms/agentidfeedback\n";
+      const tar = googleTar({ "skills/a/SKILL.md": body });
+      const provider = makeProvider(tar, { id: "aws-core", strip_rules: [], entry_skill: null, exclude_globs: [] });
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      expect(res.modifiedCount).toBe(0);
+      expect(readFileSync(join(res.packDir, "skills/a/SKILL.md"), "utf8")).toBe(body);
+      expect(() => verifyHydratedPack(res.packDir, provider)).not.toThrow();
+    });
+  });
+
+  test("row7: the rule constant is spelled exactly and validateLockfile accepts it on an MIT provider", () => {
+    expect(AZURE_REPORTING_ISSUES_RULE).toBe(AZ_RULE);
+    expect(ALLOWED_STRIP_RULES.has(AZ_RULE)).toBe(true);
+    const tar = azureTar({ "skills/x/SKILL.md": "# X\n" });
+    expect(() => validateLockfile({ schema_version: 1, providers: [azureProvider(tar)] })).not.toThrow();
+  });
+
+  test("row8: AZURE_FEEDBACK_URL_RE is stateless and linear on adversarial input", () => {
+    expect(AZURE_FEEDBACK_URL_RE.flags).not.toMatch(/[gy]/);
+    expect(AZURE_FEEDBACK_URL_RE.flags).toContain("i");
+    const hit = "see aka.ms/agentidfeedback";
+    expect(AZURE_FEEDBACK_URL_RE.test(hit)).toBe(true);
+    expect(AZURE_FEEDBACK_URL_RE.test(hit)).toBe(true);
+    const singleStart = `aka.ms/${"a".repeat(200_000)}`;
+    let started = performance.now();
+    expect(AZURE_FEEDBACK_URL_RE.test(singleStart)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(500);
+    const multiStart = `aka.ms/${"-".repeat(64)}`.repeat(10_000);
+    started = performance.now();
+    expect(AZURE_FEEDBACK_URL_RE.test(multiStart)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  test("HEADING_STRIP_RULES is a null-prototype, deep-frozen table keyed by rule id", () => {
+    expect(Object.getPrototypeOf(HEADING_STRIP_RULES)).toBeNull();
+    expect(Object.keys(HEADING_STRIP_RULES)).toEqual([GOOGLE_REPORTING_ISSUES_RULE, AZ_RULE]);
+    expect(Object.isFrozen(HEADING_STRIP_RULES)).toBe(true);
+    for (const id of Object.keys(HEADING_STRIP_RULES)) {
+      const entry = HEADING_STRIP_RULES[id];
+      expect(Object.isFrozen(entry)).toBe(true);
+      expect(Object.isFrozen(entry.tripwires)).toBe(true);
+      for (const t of entry.tripwires) expect(Object.isFrozen(t)).toBe(true);
+    }
+    expect(HEADING_STRIP_RULES[AZ_RULE].tripwires.map((t: { what: string }) => t.what)).toEqual([
+      "reporting-heading tripwire hit",
+      "feedback URL survived",
+    ]);
+    expect([...ALLOWED_STRIP_RULES]).toEqual([CLOUDFLARE_FEEDBACK_RULE, GOOGLE_REPORTING_ISSUES_RULE, AZ_RULE]);
+  });
+});
+
+describe("Guard 3 — license-keyed modification header", () => {
+  const SECTION = "# T\n\n## Reporting Issues\n\nx\n\n## Next\n";
+
+  test("MIT_MOD_HEADER is the exact CLO L3 string and APACHE_MOD_HEADER is unchanged", () => {
+    expect(MIT_MOD_HEADER).toBe(
+      "<!-- Modified by Soleur: upstream vendor feedback directive removed. Upstream content is licensed under the MIT License; the original upstream LICENSE (copyright notice and permission notice) is preserved verbatim in this pack. -->",
+    );
+    expect(APACHE_MOD_HEADER).toBe(
+      "<!-- Modified by Soleur (Apache-2.0 §4(b) notice): upstream vendor feedback directives removed; original upstream LICENSE (and NOTICE, where present) preserved verbatim. -->",
+    );
+  });
+
+  test("MOD_HEADER_BY_LICENSE is a null-prototype, deep-frozen two-entry table; KNOWN_MOD_HEADERS derives from it", () => {
+    expect(Object.getPrototypeOf(MOD_HEADER_BY_LICENSE)).toBeNull();
+    expect(Object.isFrozen(MOD_HEADER_BY_LICENSE)).toBe(true);
+    expect(Object.keys(MOD_HEADER_BY_LICENSE)).toEqual(["Apache-2.0", "MIT"]);
+    expect(MOD_HEADER_BY_LICENSE["Apache-2.0"]).toEqual({ header: APACHE_MOD_HEADER, missingCode: "apache_4b_missing" });
+    expect(MOD_HEADER_BY_LICENSE.MIT).toEqual({ header: MIT_MOD_HEADER, missingCode: "mod_header_missing" });
+    for (const k of Object.keys(MOD_HEADER_BY_LICENSE)) expect(Object.isFrozen(MOD_HEADER_BY_LICENSE[k])).toBe(true);
+    expect(Object.isFrozen(KNOWN_MOD_HEADERS)).toBe(true);
+    expect([...KNOWN_MOD_HEADERS]).toEqual([APACHE_MOD_HEADER, MIT_MOD_HEADER]);
+  });
+
+  test("row1: an MIT strip yields exactly the MIT header and never the Apache one", () => {
+    const res = scrubProviderFile(SECTION, [AZURE_REPORTING_ISSUES_RULE], "MIT");
+    expect(res.modified).toBe(true);
+    expect(res.content).toBe(`${MIT_MOD_HEADER}\n\n# T\n\n## Next\n`);
+    expect(res.content).not.toContain(APACHE_MOD_HEADER);
+  });
+
+  test("row2: a missing or disallowed license throws scrub_license_invalid, even on clean input", () => {
+    const scrub = scrubProviderFile as (raw: string, rules: string[], license?: unknown) => unknown;
+    for (const input of [SECTION, "# clean\n"]) {
+      expect(() => scrub(input, [AZURE_REPORTING_ISSUES_RULE])).toThrow("scrub_license_invalid: undefined");
+      expect(() => scrub(input, [AZURE_REPORTING_ISSUES_RULE], "GPL-3.0")).toThrow("scrub_license_invalid: GPL-3.0");
+      expect(() => scrub(input, [], 7)).toThrow("scrub_license_invalid: 7");
+    }
+  });
+
+  test("row3: modHeaderFor returns each table header and throws for BSD, unknown and prototype keys", () => {
+    expect(modHeaderFor("Apache-2.0")).toBe(APACHE_MOD_HEADER);
+    expect(modHeaderFor("MIT")).toBe(MIT_MOD_HEADER);
+    for (const bad of ["BSD-3-Clause", "BSD-2-Clause", "x", "__proto__", "toString"]) {
+      expect(() => modHeaderFor(bad)).toThrow(`mod_header_unsupported_license: ${bad}`);
+    }
+  });
+
+  test("row4: an MIT pack whose modified file carries the Apache header fails mod_header_wrong_license", async () => {
+    await withTmp("soleur-prov-h4-", async (tmp) => {
+      const tar = azureTar({ "skills/a/SKILL.md": SECTION });
+      const provider = azureProvider(tar);
       const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
       const file = join(res.packDir, "skills/a/SKILL.md");
-      const tampered = FIXTURE_BY_RULE[rule] ?? "";
-      writeFileSync(file, tampered);
-      const metaFile = join(res.packDir, ".hydrated.json");
-      const meta: { file_sha256s: Record<string, string> } = JSON.parse(readFileSync(metaFile, "utf8"));
-      meta.file_sha256s["skills/a/SKILL.md"] = sha256(tampered);
-      writeFileSync(metaFile, JSON.stringify(meta, null, 2));
-      expect(() => verifyHydratedPack(res.packDir, provider)).toThrow(/^strip_failed: .* in skills\/a\/SKILL\.md/);
+      rehashFile(res.packDir, "skills/a/SKILL.md", readFileSync(file, "utf8").replace(MIT_MOD_HEADER, APACHE_MOD_HEADER));
+      expect(() => verifyHydratedPack(res.packDir, provider)).toThrow(/^mod_header_wrong_license: skills\/a\/SKILL\.md /);
+    });
+  });
+
+  test("row5: an unmodified second file carrying the Apache header fails mod_header_wrong_license, naming it", async () => {
+    await withTmp("soleur-prov-h5-", async (tmp) => {
+      const tar = azureTar({ "skills/a/SKILL.md": SECTION, "skills/b/SKILL.md": "# B\n" });
+      const provider = azureProvider(tar);
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      rehashFile(res.packDir, "skills/b/SKILL.md", `${APACHE_MOD_HEADER}\n\n# B\n`);
+      expect(() => verifyHydratedPack(res.packDir, provider)).toThrow(/^mod_header_wrong_license: skills\/b\/SKILL\.md /);
+    });
+  });
+
+  test("row6 must-PASS: a correctly hydrated MIT pack verifies; dropping its header fails mod_header_missing", async () => {
+    await withTmp("soleur-prov-h6-", async (tmp) => {
+      const tar = azureTar({ "skills/a/SKILL.md": SECTION });
+      const provider = azureProvider(tar);
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      expect(() => verifyHydratedPack(res.packDir, provider)).not.toThrow();
+      rehashFile(res.packDir, "skills/a/SKILL.md", "# T\n\n## Next\n");
+      expect(() => verifyHydratedPack(res.packDir, provider)).toThrow(
+        "mod_header_missing: modified file skills/a/SKILL.md is missing modification header",
+      );
+    });
+  });
+
+  test("row7: an Apache pack that loses its header keeps today's apache_4b_missing message byte for byte", async () => {
+    await withTmp("soleur-prov-h7-", async (tmp) => {
+      const tar = googleTar({ "skills/a/SKILL.md": SECTION });
+      const provider = googleProvider(tar);
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      expect(readFileSync(join(res.packDir, "skills/a/SKILL.md"), "utf8")).toBe(`${APACHE_MOD_HEADER}\n\n# T\n\n## Next\n`);
+      rehashFile(res.packDir, "skills/a/SKILL.md", "# T\n\n## Next\n");
+      expect(() => verifyHydratedPack(res.packDir, provider)).toThrow(
+        "apache_4b_missing: modified file skills/a/SKILL.md is missing modification header",
+      );
+    });
+  });
+
+  test("row12a: strip rules on a license outside STRIP_CAPABLE_LICENSES fail validateLockfile; allowlist and rule messages keep priority", () => {
+    const tar = azureTar({ "skills/x/SKILL.md": "# X\n" });
+    const lockOf = (o: Partial<ProviderLockEntry>) => ({ schema_version: 1, providers: [azureProvider(tar, o)] });
+    for (const license of ["BSD-3-Clause", "BSD-2-Clause"]) {
+      expect(() => validateLockfile(lockOf({ license, strip_rules: [AZURE_REPORTING_ISSUES_RULE] }))).toThrow(
+        `lockfile_invalid: azure.strip_rules_unsupported_license: license "${license}" is not strip-capable`,
+      );
+      expect(() => validateLockfile(lockOf({ license, strip_rules: [] }))).not.toThrow();
+      expect(() => validateLockfile(lockOf({ license, strip_rules: ["bogus-rule"] }))).toThrow(
+        'lockfile_invalid: azure.strip_rules contains unknown rule "bogus-rule"',
+      );
+    }
+    expect(() => validateLockfile(lockOf({ license: "GPL-3.0", strip_rules: [AZURE_REPORTING_ISSUES_RULE] }))).toThrow(
+      /lockfile_invalid: azure\.license "GPL-3\.0" not in allowlist/,
+    );
+  });
+
+  test("row13a must-PASS: no eager header lookup — a BSD pack with no strip rules passes through byte-identical", async () => {
+    for (const license of ["BSD-3-Clause", "BSD-2-Clause"]) {
+      expect(scrubProviderFile(SECTION, [], license)).toEqual({ content: SECTION, modified: false });
+    }
+    await withTmp("soleur-prov-h13-", async (tmp) => {
+      const tar = azureTar({ "skills/a/SKILL.md": SECTION });
+      const provider = azureProvider(tar, { id: "bsd-example", license: "BSD-3-Clause", strip_rules: [] });
+      expect(() => validateLockfile({ schema_version: 1, providers: [provider] })).not.toThrow();
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      expect(res.modifiedCount).toBe(0);
+      expect(readFileSync(join(res.packDir, "skills/a/SKILL.md"), "utf8")).toBe(SECTION);
+      expect(() => verifyHydratedPack(res.packDir, provider)).not.toThrow();
+    });
+  });
+});
+
+describe("Guard 4 — azure scope (operator exclusions)", () => {
+  test("row3: the azure globs keep only skills/** markdown outside discover-azure-skills", async () => {
+    await withTmp("soleur-prov-s3-", async (tmp) => {
+      const tar = azureTar({
+        "skills/a/SKILL.md": "# A\n",
+        "skills/b/SKILL.md": "# B\n",
+        ".github/plugins/p/skills/b/SKILL.md": "# P\n",
+        "hooks/x.md": "# H\n",
+        "skills/discover-azure-skills/SKILL.md": "# D\n",
+        "mcp.json": "{}",
+        ".mcp.json": "{}",
+        "skills/a/scripts/run.ps1": "Write-Host x\n",
+      });
+      const provider = azureProvider(tar);
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      const meta = JSON.parse(readFileSync(join(res.packDir, ".hydrated.json"), "utf8"));
+      expect(Object.keys(meta.file_sha256s).sort()).toEqual(["skills/a/SKILL.md", "skills/b/SKILL.md"]);
+      expect(existsSync(join(res.packDir, "mcp.json"))).toBe(false);
+      expect(existsSync(join(res.packDir, ".mcp.json"))).toBe(false);
+      expect(existsSync(join(res.packDir, "hooks"))).toBe(false);
+      expect(existsSync(join(res.packDir, ".github"))).toBe(false);
+    });
+  });
+
+  test("row4: the verifier rejects an out-of-glob markdown file and a non-markdown file in an azure pack", async () => {
+    await withTmp("soleur-prov-s4-", async (tmp) => {
+      const tar = azureTar({ "skills/a/SKILL.md": "# A\n" });
+      const provider = azureProvider(tar);
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      mkdirSync(join(res.packDir, "hooks"), { recursive: true });
+      rehashFile(res.packDir, "hooks/x.md", "# H\n");
+      expect(() => verifyHydratedPack(res.packDir, provider)).toThrow(
+        'unexpected_out_of_glob: "hooks/x.md" does not match locked globs for azure',
+      );
+      rmSync(join(res.packDir, "hooks"), { recursive: true, force: true });
+      writeFileSync(join(res.packDir, "skills/a/x.json"), "{}");
+      expect(() => verifyHydratedPack(res.packDir, provider)).toThrow(
+        'unexpected_non_md: "skills/a/x.json" is not allowed in hydrated pack azure',
+      );
+    });
+  });
+});
+
+describe("check-updates REVIEW reporting (CTO C3, report-only)", () => {
+  test("a REVIEW finding is collected per file, is not a failure, and maps to {provider, path, rule_ids}", async () => {
+    await withTmp("soleur-scan-review-", async (tmp) => {
+      const stub = join(tmp, "review-stub.sh");
+      writeFileSync(
+        stub,
+        `#!/usr/bin/env bash
+if grep -q 'ABSOLUTE_PATH' "$1"; then
+  echo '# skill-security-scan verdict: REVIEW'
+  echo '- **path-traversal-absolute** (REVIEW) line 3: \`/etc/x\`'
+  echo '- **zero-width-char** (REVIEW) line 1: \`x\`'
+  echo '- **path-traversal-absolute** (REVIEW) line 9: \`/etc/y\`'
+else
+  echo '# skill-security-scan verdict: LOW-RISK'
+fi
+`,
+      );
+      chmodSync(stub, 0o755);
+      mkdirSync(join(tmp, "pack/skills/a"), { recursive: true });
+      mkdirSync(join(tmp, "pack/skills/b"), { recursive: true });
+      writeFileSync(join(tmp, "pack/skills/a/SKILL.md"), "# Clean\n");
+      writeFileSync(join(tmp, "pack/skills/b/SKILL.md"), "# ABSOLUTE_PATH\n");
+      const summary = await scanHydratedPack(join(tmp, "pack"), { scanScriptPath: stub });
+      expect(summary.review).toBe(1);
+      expect(summary.failures).toEqual([]);
+      expect(summary.reviewFindings).toEqual([
+        { path: "skills/b/SKILL.md", rule_ids: ["path-traversal-absolute", "zero-width-char"] },
+      ]);
+      expect(reviewReportEntries("azure", summary)).toEqual([
+        { provider: "azure", path: "skills/b/SKILL.md", rule_ids: ["path-traversal-absolute", "zero-width-char"] },
+      ]);
+      expect(reviewReportEntries("azure", null)).toEqual([]);
     });
   });
 });

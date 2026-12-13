@@ -90,16 +90,85 @@ export const GOOGLE_ISSUE_TRACKER_URL_RE =
 export const REPORTING_HEADING_TRIPWIRE_RE =
   /^\uFEFF?[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(?:#{1,6}[ \t]+)?(?:<\/?(?:h[1-6]|summary|details|a|b|strong|p|em)\b[^>\n]*>[ \t]*)*[^A-Za-z\n]{0,24}Report(?:ing)?(?:[^\S\n]|[\u200B-\u200D\u2060]|&nbsp;|&#x?[0-9a-f]+;)+(?:an?(?:[^\S\n]|[\u200B-\u200D\u2060]|&nbsp;|&#x?[0-9a-f]+;)+)?(?:issues?|bugs?)(?![A-Za-z0-9])/im;
 
+/**
+ * Strip rule for the microsoft/azure-skills `## Reporting Issues` vendor
+ * feedback section (ADR-347 Amendment 2026-12-13 (2)). Applied and verified
+ * only for providers whose lock entry declares it.
+ */
+export const AZURE_REPORTING_ISSUES_RULE = "azure-reporting-issues-sections";
+/**
+ * Detect-only tripwire for an Azure feedback link surviving anywhere in a
+ * hydrated file (fences included), case-insensitive, in five forms: an
+ * `aka.ms/<...>feedback` short link; a github.com issues or discussions link
+ * into microsoft/azure-skills or microsoft/GitHub-Copilot-for-Azure; the REST
+ * issues or discussions endpoint of those two repos; and `gh issue create`
+ * with `-R`/`--repo` naming one of them. Whole `microsoft/*` and `Azure/*`
+ * orgs are never matched, so product-escalation links (Azure SDK trackers)
+ * survive. Linear time: `[a-z0-9-]` excludes `.` and `/`, so aka.ms attempts
+ * cannot overlap, and the gh arm's gap is bounded and lazy.
+ * Threat model: an upstream rewording, not deliberate obfuscation. Out of
+ * contract, and not detected: a feedback link on another host or a short link
+ * whose name lacks "feedback", other repos and orgs, markup, punctuation,
+ * percent-encoding or a line break inside the link, a `gh issue create` whose
+ * repo flag sits more than 200 characters later or on a continuation line, and
+ * look-alike letters.
+ */
+export const AZURE_FEEDBACK_URL_RE =
+  /aka\.ms\/[a-z0-9-]*feedback|github\.com\/microsoft\/azure-skills\/(?:issues|discussions)|github\.com\/microsoft\/GitHub-Copilot-for-Azure\/(?:issues|discussions)|api\.github\.com\/repos\/microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)\/(?:issues|discussions)|\bgh[ \t]+issue[ \t]+create\b[^\n]{0,200}?(?:-R|--repo)[ \t=]*["']?(?:https?:\/\/)?(?:github\.com\/)?microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)/i;
+
 /** Strip rule for Cloudflare skill/product feedback sections and lines. */
 export const CLOUDFLARE_FEEDBACK_RULE = "cloudflare-feedback-sections";
 
+/**
+ * Deep-freeze a plain table whose own values are plain objects or arrays.
+ *
+ * @param {object} obj
+ * @returns {object} the same object, frozen at every level
+ */
+function deepFreeze(obj) {
+  for (const value of Object.values(obj)) {
+    if (value && typeof value === "object" && !(value instanceof RegExp)) deepFreeze(value);
+  }
+  return Object.freeze(obj);
+}
+
+/**
+ * Heading-section strip rules: rule id -> `{ titleRe, tripwires }`. Both
+ * `scrubProviderFile` (write side) and `verifyHydratedPack` (read side)
+ * iterate this one table in `Object.keys` order, filtered by the provider's
+ * `strip_rules`, so no rule can be wired on one side only and lock order never
+ * changes bytes. Each tripwire is `{ re, what, trim }`: the verifier fails with
+ * `strip_failed: <rule> <what> in <rel>:<line> ("<match>")`, the match
+ * `.trim()`-ed when `trim` is true. Null prototype and deep-frozen; read
+ * entries through `Object.hasOwn`.
+ */
+export const HEADING_STRIP_RULES = deepFreeze(
+  Object.assign(Object.create(null), {
+    [GOOGLE_REPORTING_ISSUES_RULE]: {
+      titleRe: REPORTING_ISSUES_TITLE_RE,
+      tripwires: [
+        { re: REPORTING_HEADING_TRIPWIRE_RE, what: "reporting-heading tripwire hit", trim: true },
+        { re: GOOGLE_ISSUE_TRACKER_URL_RE, what: "issue-tracker URL survived", trim: false },
+      ],
+    },
+    [AZURE_REPORTING_ISSUES_RULE]: {
+      titleRe: REPORTING_ISSUES_TITLE_RE,
+      tripwires: [
+        { re: REPORTING_HEADING_TRIPWIRE_RE, what: "reporting-heading tripwire hit", trim: true },
+        { re: AZURE_FEEDBACK_URL_RE, what: "feedback URL survived", trim: false },
+      ],
+    },
+  }),
+);
+
 // Every member needs a scrubProviderFile branch and must be rejected by
-// verifyHydratedPack when its content survives, rule-scoped (the google rule
-// re-runs its stripper plus tripwires) or generic (cloudflare's patterns run for
-// every provider). provider-skills.test.ts drives both sides for each member.
+// verifyHydratedPack when its content survives, rule-scoped (each
+// HEADING_STRIP_RULES entry re-runs its stripper plus tripwires) or generic
+// (cloudflare's patterns run for every provider). provider-skills.test.ts drives
+// both sides for each member.
 export const ALLOWED_STRIP_RULES = new Set([
   CLOUDFLARE_FEEDBACK_RULE,
-  GOOGLE_REPORTING_ISSUES_RULE,
+  ...Object.keys(HEADING_STRIP_RULES),
 ]);
 
 export const ALLOWED_DOWNLOAD_HOSTS = new Set([
@@ -109,6 +178,64 @@ export const ALLOWED_DOWNLOAD_HOSTS = new Set([
 
 export const APACHE_MOD_HEADER =
   "<!-- Modified by Soleur (Apache-2.0 §4(b) notice): upstream vendor feedback directives removed; original upstream LICENSE (and NOTICE, where present) preserved verbatim. -->";
+
+/** Modification header for files of an MIT pack (exact CLO L3 wording). */
+export const MIT_MOD_HEADER =
+  "<!-- Modified by Soleur: upstream vendor feedback directive removed. Upstream content is licensed under the MIT License; the original upstream LICENSE (copyright notice and permission notice) is preserved verbatim in this pack. -->";
+
+/**
+ * Pack license -> `{ header, missingCode }`: the modification header a
+ * stripped file of that license carries, and the verifier's error code when a
+ * modified file lacks it (`apache_4b_missing` for Apache-2.0, byte-identical to
+ * the pre-table code). A license absent here has no CLO-worded header and is
+ * not strip-capable. Null prototype and deep-frozen (a frozen Map still allows
+ * `.set()`); read through `Object.hasOwn`.
+ */
+export const MOD_HEADER_BY_LICENSE = deepFreeze(
+  Object.assign(Object.create(null), {
+    "Apache-2.0": { header: APACHE_MOD_HEADER, missingCode: "apache_4b_missing" },
+    MIT: { header: MIT_MOD_HEADER, missingCode: "mod_header_missing" },
+  }),
+);
+
+/** Every modification header in `MOD_HEADER_BY_LICENSE`, in table order. */
+export const KNOWN_MOD_HEADERS = Object.freeze(
+  Object.values(MOD_HEADER_BY_LICENSE).map((entry) => entry.header),
+);
+
+/**
+ * Licenses whose packs may declare strip rules (`validateLockfile` enforces
+ * it). Each member must have a `MOD_HEADER_BY_LICENSE` entry.
+ */
+export const STRIP_CAPABLE_LICENSES = new Set(["Apache-2.0", "MIT"]);
+
+/**
+ * The `MOD_HEADER_BY_LICENSE` entry for a license, or undefined. Never throws,
+ * so lock validation and verification stay lazy for licenses with no header.
+ *
+ * @param {unknown} license
+ * @returns {{ header: string, missingCode: string } | undefined}
+ */
+function modHeaderEntry(license) {
+  return typeof license === "string" && Object.hasOwn(MOD_HEADER_BY_LICENSE, license)
+    ? MOD_HEADER_BY_LICENSE[license]
+    : undefined;
+}
+
+/**
+ * The modification header for a pack license. Called only after a strip rule
+ * actually modified a file.
+ *
+ * @param {string} license SPDX id of the pack
+ * @returns {string} the header for that license
+ * @throws {Error} `mod_header_unsupported_license: <license>` when the license
+ *   has no CLO-worded header (BSD ids, anything unknown)
+ */
+export function modHeaderFor(license) {
+  const entry = modHeaderEntry(license);
+  if (!entry) throw new Error(`mod_header_unsupported_license: ${String(license)}`);
+  return entry.header;
+}
 
 const HEX40_RE = /^[0-9a-f]{40}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
@@ -208,6 +335,13 @@ export function computeProviderConfigSha256(provider) {
 
 /**
  * Validate a parsed providers.lock.json structure fail-closed.
+ *
+ * @param {unknown} lock parsed lockfile JSON
+ * @returns {object} the same lock
+ * @throws {Error} `lockfile_invalid: ...` on any schema violation, including
+ *   `lockfile_invalid: <id>.strip_rules_unsupported_license: ...` when a
+ *   provider declares strip rules under a license outside
+ *   `STRIP_CAPABLE_LICENSES`
  */
 export function validateLockfile(lock) {
   if (!lock || typeof lock !== "object" || Array.isArray(lock)) {
@@ -305,6 +439,12 @@ export function validateLockfile(lock) {
           `lockfile_invalid: ${p.id}.strip_rules contains unknown rule "${String(rule)}"`,
         );
       }
+    }
+    // After the license-allowlist and rule checks, so those keep their messages.
+    if (p.strip_rules.length > 0 && !STRIP_CAPABLE_LICENSES.has(p.license)) {
+      throw new Error(
+        `lockfile_invalid: ${p.id}.strip_rules_unsupported_license: license "${p.license}" is not strip-capable`,
+      );
     }
     if (p.entry_skill !== null) {
       if (typeof p.entry_skill !== "string" || !p.entry_skill.endsWith(".md")) {
@@ -769,8 +909,16 @@ export async function downloadTarball(url, expectedSha256, opts = {}) {
 const BOM = "\uFEFF";
 const FRONTMATTER_RE = /^---\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/;
 
-function insertModHeader(content) {
-  if (content.includes(APACHE_MOD_HEADER)) return content;
+/**
+ * Insert a modification header right after any BOM and frontmatter; a no-op
+ * when the content already carries that header.
+ *
+ * @param {string} content
+ * @param {string} header the license-specific header from `modHeaderFor`
+ * @returns {string}
+ */
+function insertModHeader(content, header) {
+  if (content.includes(header)) return content;
   // A leading BOM stays first, so frontmatter after it is still recognised.
   const bom = content.startsWith(BOM) ? BOM : "";
   const body = content.slice(bom.length);
@@ -779,9 +927,9 @@ function insertModHeader(content) {
     const fm = fmMatch[0];
     const rest = body.slice(fm.length);
     const sepNl = fm.endsWith("\n") ? "" : "\n";
-    return `${bom}${fm}${sepNl}${APACHE_MOD_HEADER}\n\n${rest.replace(/^\r?\n+/, "")}`;
+    return `${bom}${fm}${sepNl}${header}\n\n${rest.replace(/^\r?\n+/, "")}`;
   }
-  return `${bom}${APACHE_MOD_HEADER}\n\n${body}`;
+  return `${bom}${header}\n\n${body}`;
 }
 
 /**
@@ -993,25 +1141,41 @@ function firstDifferingLine(text, stripped) {
 }
 
 /**
- * Apply deterministic provider strip rules to markdown content.
- * Returns { content, modified }.
+ * Apply deterministic provider strip rules to markdown content. Rule order is
+ * fixed (cloudflare first, then `HEADING_STRIP_RULES` in table order), so lock
+ * order never changes bytes. A file no rule modified is returned unchanged and
+ * the header lookup never runs, so a pack whose license has no header passes
+ * through byte-identical with `strip_rules: []`.
+ *
+ * @param {string} rawContent
+ * @param {string[]} stripRules the provider's `strip_rules`
+ * @param {string} license the provider's SPDX license (required; no default)
+ * @returns {{ content: string, modified: boolean }}
+ * @throws {Error} `scrub_license_invalid: <value>` when `license` is not a
+ *   string in `ALLOWED_LICENSES` (checked before any content is touched);
+ *   `mod_header_unsupported_license: <license>` when a rule modified the file
+ *   and the license has no modification header
  */
-export function scrubProviderFile(rawContent, stripRules) {
+export function scrubProviderFile(rawContent, stripRules, license) {
+  if (typeof license !== "string" || !ALLOWED_LICENSES.has(license)) {
+    throw new Error(`scrub_license_invalid: ${String(license)}`);
+  }
   let content = rawContent;
   let modified = false;
 
   if (stripRules.includes(CLOUDFLARE_FEEDBACK_RULE)) {
     const res = stripCloudflareFeedbackSections(content);
     if (res.modified) {
-      content = insertModHeader(res.content);
+      content = insertModHeader(res.content, modHeaderFor(license));
       modified = true;
     }
   }
 
-  if (stripRules.includes(GOOGLE_REPORTING_ISSUES_RULE)) {
-    const res = stripHeadingSections(content, REPORTING_ISSUES_TITLE_RE);
+  for (const id of Object.keys(HEADING_STRIP_RULES)) {
+    if (!stripRules.includes(id)) continue;
+    const res = stripHeadingSections(content, HEADING_STRIP_RULES[id].titleRe);
     if (res.modified) {
-      content = insertModHeader(res.content);
+      content = insertModHeader(res.content, modHeaderFor(license));
       modified = true;
     }
   }
@@ -1043,6 +1207,16 @@ function walkFiles(rootDir) {
 
 /**
  * Fail-closed verification of a hydrated pack directory on disk.
+ *
+ * @param {string} packDir
+ * @param {object} provider a validated lock entry
+ * @returns {{ fileCount: number, mdFiles: string[] }}
+ * @throws {Error} on any integrity failure, among them `strip_failed: <rule>
+ *   ...` for a surviving heading section or tripwire hit,
+ *   `mod_header_wrong_license: <rel> ...` when any file carries a
+ *   `KNOWN_MOD_HEADERS` member other than the pack license's header, and
+ *   `apache_4b_missing` (Apache-2.0) or `mod_header_missing` (any other
+ *   license) when a modified file lacks its header
  */
 export function verifyHydratedPack(packDir, provider) {
   if (!existsSync(packDir)) {
@@ -1176,31 +1350,39 @@ export function verifyHydratedPack(packDir, provider) {
         );
       }
     }
-    if (provider.strip_rules.includes(GOOGLE_REPORTING_ISSUES_RULE)) {
+    for (const id of Object.keys(HEADING_STRIP_RULES)) {
+      if (!provider.strip_rules.includes(id)) continue;
       // The verifier IS the stripper (one fence-aware matcher on both sides),
-      // plus two detect-only tripwires that do not depend on its lexer.
-      const restripped = stripHeadingSections(text, REPORTING_ISSUES_TITLE_RE);
+      // plus detect-only tripwires that do not depend on its lexer.
+      const { titleRe, tripwires } = HEADING_STRIP_RULES[id];
+      const restripped = stripHeadingSections(text, titleRe);
       if (restripped.modified) {
         throw new Error(
-          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} section survived in ${rel}:${firstDifferingLine(text, restripped.content)}; review before moving the pin`,
+          `strip_failed: ${id} section survived in ${rel}:${firstDifferingLine(text, restripped.content)}; review before moving the pin`,
         );
       }
-      const heading = text.match(REPORTING_HEADING_TRIPWIRE_RE);
-      if (heading) {
-        throw new Error(
-          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} reporting-heading tripwire hit in ${rel}:${lineOf(text, heading.index)} (${JSON.stringify(heading[0].trim())}); review before moving the pin`,
-        );
+      for (const { re, what, trim } of tripwires) {
+        const hit = text.match(re);
+        if (hit) {
+          const shown = trim ? hit[0].trim() : hit[0];
+          throw new Error(
+            `strip_failed: ${id} ${what} in ${rel}:${lineOf(text, hit.index)} (${JSON.stringify(shown)}); review before moving the pin`,
+          );
+        }
       }
-      const url = text.match(GOOGLE_ISSUE_TRACKER_URL_RE);
-      if (url) {
+    }
+    // Every file, modified or not: no modification header of another license.
+    const own = modHeaderEntry(provider.license);
+    for (const header of KNOWN_MOD_HEADERS) {
+      if (header !== own?.header && text.includes(header)) {
         throw new Error(
-          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} issue-tracker URL survived in ${rel}:${lineOf(text, url.index)} (${JSON.stringify(url[0])}); review before moving the pin`,
+          `mod_header_wrong_license: ${rel} carries a modification header that is not the ${provider.license} header`,
         );
       }
     }
-    if (modifiedSet.has(rel) && !text.includes(APACHE_MOD_HEADER)) {
+    if (modifiedSet.has(rel) && !(own && text.includes(own.header))) {
       throw new Error(
-        `apache_4b_missing: modified file ${rel} is missing modification header`,
+        `${own ? own.missingCode : "mod_header_missing"}: modified file ${rel} is missing modification header`,
       );
     }
   }
@@ -1398,7 +1580,7 @@ export async function hydrateProvider(provider, destRoot = DEFAULT_DEST_ROOT, op
       }
 
       const rawText = rawBuf.toString("utf8");
-      const { content, modified } = scrubProviderFile(rawText, provider.strip_rules);
+      const { content, modified } = scrubProviderFile(rawText, provider.strip_rules, provider.license);
       if (modified) modifiedFiles.push(rel);
 
       const finalBuf = Buffer.from(content, "utf8");
@@ -1535,6 +1717,30 @@ function extractHighRiskRuleIds(stdout) {
   return [...ids].sort();
 }
 
+/** Sorted unique rule ids of the scanner's `- **rule** (REVIEW) line N:` findings. */
+function extractReviewRuleIds(stdout) {
+  const ids = new Set();
+  const re = /^-\s+\*\*([a-z0-9-]+)\*\*\s+\(REVIEW\)/gim;
+  let m;
+  while ((m = re.exec(stdout)) !== null) {
+    ids.add(m[1]);
+  }
+  return [...ids].sort();
+}
+
+/**
+ * Report rows for a scan's REVIEW findings (CTO C3): report-only, never a
+ * block. Blocking per-provider REVIEW pins are deferred to #14094.
+ *
+ * @param {string} providerId
+ * @param {{ reviewFindings?: Array<{ path: string, rule_ids: string[] }> } | null | undefined} scanSummary
+ * @returns {Array<{ provider: string, path: string, rule_ids: string[] }>}
+ */
+export function reviewReportEntries(providerId, scanSummary) {
+  const findings = Array.isArray(scanSummary?.reviewFindings) ? scanSummary.reviewFindings : [];
+  return findings.map((f) => ({ provider: providerId, path: f.path, rule_ids: [...f.rule_ids] }));
+}
+
 /**
  * Scan every hydrated .md file with `skill-security-scan/scripts/run-scan.sh`
  * under bounded parallelism. Fails closed on:
@@ -1575,6 +1781,7 @@ export async function scanHydratedPack(packDir, opts = {}) {
     highRisk: 0,
     failures: [],
     triggeredAllowPaths: [],
+    reviewFindings: [],
   };
 
   let nextIndex = 0;
@@ -1622,6 +1829,10 @@ export async function scanHydratedPack(packDir, opts = {}) {
       }
 
       const verdict = verdictMatch[1].toUpperCase();
+      const reviewRules = extractReviewRuleIds(res.stdout);
+      if (reviewRules.length > 0) {
+        summary.reviewFindings.push({ path: rel, rule_ids: reviewRules });
+      }
       if (verdict === "HIGH-RISK") {
         const allow = allowByPath.get(rel);
         const actualSha = sha256Hex(readFileSync(full));
@@ -1659,6 +1870,7 @@ export async function scanHydratedPack(packDir, opts = {}) {
   }
 
   summary.triggeredAllowPaths = [...triggeredAllowPaths].sort();
+  summary.reviewFindings.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
   if (summary.failures.length > 0) {
     const first = summary.failures[0];
@@ -1912,6 +2124,8 @@ export async function runCli(argv) {
       updated: [],
       unchanged: [],
       blocked: [],
+      // Report-only REVIEW findings (CTO C3); never moves a provider to blocked.
+      review: [],
     };
 
     for (const p of selected) {
@@ -2092,6 +2306,7 @@ export async function runCli(argv) {
               }
             : null,
         });
+        report.review.push(...reviewReportEntries(p.id, hydRes.scanSummary));
 
         // Explicit field assignment (avoids Object.assign Semgrep warning).
         p.commit_sha = candidate.commit_sha;
@@ -2119,7 +2334,7 @@ export async function runCli(argv) {
       writeFileSync(opts.reportJson, JSON.stringify(report, null, 2) + "\n", "utf8");
     }
     console.log(
-      `SOLEUR_PROVIDER_CHECK_UPDATES updated=${report.updated.length} unchanged=${report.unchanged.length} blocked=${report.blocked.length}`,
+      `SOLEUR_PROVIDER_CHECK_UPDATES updated=${report.updated.length} unchanged=${report.unchanged.length} blocked=${report.blocked.length} review=${report.review.length}`,
     );
   }
 }
