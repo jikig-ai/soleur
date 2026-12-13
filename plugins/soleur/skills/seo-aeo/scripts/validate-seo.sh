@@ -7,7 +7,7 @@ set -euo pipefail
 
 SITE_DIR="${1:?Usage: validate-seo.sh <site-dir>}"
 # A trailing slash would break the "${f#"$SITE_DIR"/}" page labels and the noindex sitemap check.
-SITE_DIR="${SITE_DIR%/}"
+while [[ "$SITE_DIR" == */ && "$SITE_DIR" != / ]]; do SITE_DIR="${SITE_DIR%/}"; done
 FAILURES=0
 # Bare host (no scheme) the per-page canonical-href gate expects. DERIVED from the
 # sitemap's single <loc> host once it is validated below — there is no second literal
@@ -164,7 +164,7 @@ for f in "${html_files[@]}"; do
   elif grep -q 'rel="canonical"' "$f"; then
     pass "$page has canonical URL"
   else
-    fail "$page missing canonical URL"
+    fail "$page missing canonical URL — base.njk emits one unless the page sets noindex; a noindex page needs base.njk's exact <meta name=\"robots\" content=\"noindex, follow\"> line in <head>"
   fi
 
   # Canonical-href host gate (2026-06-12 GSC duplicate-canonical plan): EVERY page

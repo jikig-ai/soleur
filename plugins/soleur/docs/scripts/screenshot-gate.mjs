@@ -19,8 +19,8 @@
 // Exit codes:
 //   0  all routes pass
 //   1  one or more assertion failures (screenshots written to screenshot-gate-failures/)
-//   2  bootstrap error (missing routes file, the routes file not listing the homepage,
-//      browser launch failed, server unreachable)
+//   2  bootstrap error (missing routes file, the routes file not listing the homepage or
+//      any /apply/* route, browser launch failed, server unreachable)
 
 import { chromium } from "playwright";
 import { readFileSync, mkdirSync, existsSync } from "node:fs";
@@ -94,7 +94,7 @@ if (!routes.some((r) => r.path === HOME_PATH)) {
 // Same reason for the /apply/* result pages: the display-heading presence check only
 // covers routes the file lists, so dropping them all would leave that half checking nothing.
 if (!routes.some((r) => r.path.startsWith(APPLY_PREFIX))) {
-  console.error(`screenshot-gate: ${ROUTES_FILE} lists no "${APPLY_PREFIX}*" route`);
+  console.error(`screenshot-gate: ${ROUTES_FILE} lists no "${APPLY_PREFIX}*" route — add the /apply/* result pages ({ "path": "/apply/received/" } etc.) back to its routes array`);
   process.exit(2);
 }
 

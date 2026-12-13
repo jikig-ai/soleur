@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="{{ description or site.description }}">
+  {#- validate-seo.sh exempts a page from the canonical check only on this exact robots line, on its own line in <head>. Change both together. #}
   {%- if noindex %}
   <meta name="robots" content="noindex, follow">
   {%- else %}

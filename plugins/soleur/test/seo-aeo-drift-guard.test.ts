@@ -3184,3 +3184,19 @@ describe("pillar/cluster link graph — entry-point + mesh coverage", () => {
     }
   });
 });
+
+describe("site validators on the built site", () => {
+  // CI's critical-css-gate and deploy-docs.yml run both validators on _site; running them here on
+  // the same build makes a page that breaks one fail locally too (Wave 2b: the noindex /apply/*
+  // pages failed validate-seo.sh only in CI).
+  for (const validator of ["validate-seo.sh", "validate-csp.sh"]) {
+    test(`${validator} passes on the built site`, () => {
+      const script = resolve(import.meta.dir, "../skills/seo-aeo/scripts", validator);
+      const r = Bun.spawnSync(["bash", script, SITE], { stdout: "pipe", stderr: "pipe" });
+      const out = r.stdout.toString() + r.stderr.toString();
+      const fails = out.split("\n").filter((l) => /^(FAIL|ERROR)\b/.test(l));
+      expect(fails, fails.slice(0, 10).join("\n") || out.slice(-2000)).toEqual([]);
+      expect(r.exitCode, out.slice(-2000)).toBe(0);
+    }, 60_000);
+  }
+});
