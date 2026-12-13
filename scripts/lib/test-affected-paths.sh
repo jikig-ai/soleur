@@ -744,6 +744,16 @@ AFFECTED_PLUGINS_SOLEUR_TEST_MERGE_QUEUE_STALL_CHECK_TEST_SH_PATHS=(
   "plugins/soleur/test/merge-queue-stall-check.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+AFFECTED_PLUGINS_SOLEUR_TEST_GIT_DATA_ROOT_KEY_STATE_ACCOUNT_TEST_SH_PATHS=(
+  ".github/workflows/apply-git-data-root-key.yml"  # SUT: the init step's endpoint notice (#13199 P3)
+  "plugins/soleur/test/git-data-root-key-state-account.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+AFFECTED_PLUGINS_SOLEUR_TEST_R2_STATE_MOVE_TEST_SH_PATHS=(
+  "plugins/soleur/test/r2-state-move.test.sh"
+  "scripts/r2-state-move.sh"  # SUT: the copy-and-proof wrapper (#13199 P3)
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_TEST_SHELL_ARGV_PARITY_TEST_SH_PATHS=(
   ".claude/hooks/lib/filing-shape.pl"  # plugins/soleur/test/shell-argv-parity.test.sh:8
   "plugins/soleur/test/shell-argv-parity.test.sh"

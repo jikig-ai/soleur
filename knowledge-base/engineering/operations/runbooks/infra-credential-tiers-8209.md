@@ -556,6 +556,8 @@ R2 does not implement the S3 object-versioning API (measured under #7836 and rec
 PA-12 §(f)), so this delete has no vendor-side undo. The destination copy is the only copy from
 that moment, which is why the equality proof is a gate and not a formality.
 
+*Dated note, 2026-12-13 (#13199 P3):* O8 and O12 are historical. The object now moves again: its endpoint moves from the legacy Cloudflare account to the Soleur account with PR #14068, same bucket name. The procedure for that move is [r2-soleur-account-move-13199.md](r2-soleur-account-move-13199.md), not this section.
+
 ## Rotation
 
 Every credential in the Tier-B set was readable from any branch of a public repository for an
@@ -1558,6 +1560,8 @@ The backend credentials are the `AWS_*` pair for whichever bucket is named — T
 before O5b, `TF_STATE_AWS_*` from Tier B after it, and `GIT_DATA_ROOT_STATE_AWS_*` for the
 privileged bucket. The PR plan job never initializes this nested root (detect-changes collapses it
 into its parent, ADR-220 D2.2), so no PR-side backend config exists or is needed.
+
+*Dated note, 2026-12-13 (#13199 P3):* O8 and O12 are historical. With PR #14068 the root's backend endpoint moves to the Soleur Cloudflare account; the bucket name `soleur-terraform-state-privileged` stays, so the `-backend-config=bucket=…` line above is unchanged. The procedure for the move is [r2-soleur-account-move-13199.md](r2-soleur-account-move-13199.md).
 
 ## R2 account-token project owner steps (#13623)
 
