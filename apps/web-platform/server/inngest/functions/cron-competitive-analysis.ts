@@ -154,6 +154,7 @@ with the label "scheduled-competitive-analysis" summarizing your findings.
 SEGMENT B GUARDRAILS (#13980 — standing policy; retain after Wave 2b):
 - Pricing guard: NEVER add a public Soleur price, dollar tier table, or "$49/$149/$499" figure to knowledge-base/product/pricing-strategy.md — commercial terms during beta are principles-only and agreed per partner.
 - Battlecards: follow the Segment B Tier 0 primary deal alternatives (Dev Agencies & Freelancers, Fractional CTOs, DIY AI Builders, Devin/Cofounder, Cursor) and keep Tier 3 CaaS battlecards marked as Phase 2+ vision competitors. Category-benchmark Tier 0 rows (Dev Agencies & Freelancers, Fractional CTOs) do not require per-vendor WebFetch sweeps.
+- Queue rows: rows appended to knowledge-base/marketing/seo-refresh-queue.md may only be Segment B topics or Tier 0 alternatives (agencies, fractional CTOs, DIY AI builders, Devin/Cofounder, Cursor). NEVER add a Company-as-a-Service or Tier 3 comparison row, and never a row whose topic states a Soleur price — the content generator publishes these rows and Guard 1 blocks them.
 
 Cascade forwarding: Pass the Segment B guardrails above verbatim into the Task prompts for soleur:product:competitive-intelligence and its Phase 2 cascade specialists.
 
