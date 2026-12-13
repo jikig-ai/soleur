@@ -211,6 +211,7 @@ LEDGER=(
   'plugins/soleur/test/ship-local-merge-no-remote.test.sh|git -C "$TG/wt" tag feat'
   # .claude/hooks/ship-unpushed-commits-gate.test.sh — T-merged-10's impostor tag `origin/<b>` inside the
   # row's own mktemp fixture repo (#13974): the stranded-commit count must not treat it as on origin.
+  # Re-review trigger: void if the site stops tagging inside a fixture root the suite itself created.
   '.claude/hooks/ship-unpushed-commits-gate.test.sh|git -C "$work" tag "origin/feat-merged-10" HEAD'
 )
 

@@ -1608,14 +1608,14 @@ SH
   chmod +x "$tmp/bin/git"
 }
 
-# The record write_git_lsremote_shim must leave for one bounded, prompt-free call. With no timeout binary
-# (and no gtimeout) the probe runs unbounded, so the parent is the hook's own shell.
+# The record write_git_lsremote_shim must leave for one bounded, prompt-free call: a timeout parent, or
+# UNRESOLVED when no timeout binary is on PATH.
 _expected_lsremote_call() {
   # Arm guard (#8616): the bound is observed only through a timeout parent, so with no
   # timeout binary this arm is not run and the row reports UNRESOLVED, never green.
   if command -v timeout >/dev/null 2>&1; then echo "called GTP=0 parent=timeout"
   else
-    echo "UNRESOLVED: timeout missing — the bounded ls-remote probe arm not run; install timeout (coreutils)" >&2
+    echo "UNRESOLVED: timeout missing — the bounded ls-remote probe arm not run; put a timeout binary on PATH (macOS Homebrew coreutils: its gnubin directory first)" >&2
     echo "unresolved: no timeout binary on PATH"
   fi
 }
