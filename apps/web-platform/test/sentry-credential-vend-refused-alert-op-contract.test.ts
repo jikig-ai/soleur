@@ -43,7 +43,7 @@ import {
 
 const RULE_LABEL = "credential_vend_refused";
 const RULE_NAME = "credential-vend-refused";
-const FREQUENCY = 49;
+const FREQUENCY = 52;
 
 const ALERTED_REASONS_A = ["approval-unavailable", "internal"] as const;
 
@@ -177,7 +177,7 @@ describe("credential-vend-refused: the emitter", () => {
 });
 
 describe("credential-vend-refused: the rule (Guard 3)", () => {
-  it("is one compliant rule: G9's four groups, (b1) generated from VEND_RPC_CODES, empty trigger group, frequency 49", () => {
+  it("is one compliant rule: G9's four groups, (b1) generated from VEND_RPC_CODES, empty trigger group, frequency 52", () => {
     expect(vendRuleViolations(tf)).toEqual([]);
   });
 
@@ -196,7 +196,7 @@ describe("credential-vend-refused: the rule (Guard 3)", () => {
     expect(vendRuleViolations(reordered)).toEqual([]);
   });
 
-  it("frequency_minutes 49 is declared once root-wide (Sentry POST-time dedup)", () => {
+  it("frequency_minutes 52 is declared once root-wide (Sentry POST-time dedup)", () => {
     expect(frequencies(allSentryTf()).filter((f) => f === FREQUENCY)).toHaveLength(1);
   });
 

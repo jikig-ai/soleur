@@ -1635,6 +1635,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "CONTRIBUTING.md"  # plugins/soleur/test/harness-claim-parity.test.ts:39
   "README.md"  # plugins/soleur/scripts/admin-merge-ready.test.sh:344
   "apps/web-platform/.dockerignore"
+  "apps/web-platform/app/api/apply/apply-form-contract.json"  # plugins/soleur/test/apply-form-contract.test.ts reads the /api/apply contract and pins the soleur.ai form against it (Wave 2b, ADR-345)
   "apps/web-platform/app/layout.tsx"
   # terraform-target-parity.test.ts:8353 asserts the apply workflow's arm step points a reader at this gate script (wiring pin).
   "apps/web-platform/infra/arm-heartbeats.sh"
@@ -1706,6 +1707,11 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "knowledge-base/legal/compliance-posture.md"
   "knowledge-base/legal/recommended-tools.md"
   "knowledge-base/marketing/brand-guide.md"
+  "knowledge-base/marketing/distribution-content/"  # plugins/soleur/test/segment-b-positioning-guard.test.ts scans post-cutoff distribution content (Guard 1, Ref #13980)
+  "knowledge-base/sales/segment-b-outreach-templates.md"  # plugins/soleur/test/segment-b-positioning-guard.test.ts scans the blockquoted outreach template bodies (Guard 1, Ref #13980)
+  "knowledge-base/marketing/seo-refresh-queue.md"  # plugins/soleur/test/segment-b-positioning-guard.test.ts scans the open Segment B / Auto-Discovered queue rows (Guard 1, Ref #13980)
+  "knowledge-base/product/competitive-intelligence.md"  # plugins/soleur/test/segment-b-positioning-guard.test.ts derives the Tier 3 competitor list for the queue-row rule (Guard 1, Ref #13980)
+  "apps/web-platform/server/inngest/functions/cron-competitive-analysis.ts"  # plugins/soleur/test/segment-b-positioning-guard.test.ts reads its "- Queue rows:" guardrail for the Tier 0 allow-list (Guard 1, Ref #13980)
   "knowledge-base/overview/vision.md"
   "knowledge-base/project/specs/archive/20261013-051752-feat-one-shot-7586-7587-red-apply-no-channel-arm-deadline/"
   "lefthook.yml"  # plugins/soleur/test/gdpr-gate-glob-liveness.test.sh:8
@@ -1739,6 +1745,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "tests/scripts/lib/tf-redact-random-ids.sh"
   "tests/scripts/lib/web-host-birth-gate.sh"
   "tests/scripts/lib/web-host-replace-gate.sh"
+  "eleventy.config.js"  # docs build config: the built-site suites (Guard 1, apply-form contract, seo-aeo) read its output
 )
 
 # scripts/audit-suite-reads — the committed read recorder and its reader. Its verdict function

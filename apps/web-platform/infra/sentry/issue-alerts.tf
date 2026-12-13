@@ -1,10 +1,10 @@
 # Sentry alerting for the web-platform project.
 #
 # THE COUNT, read from this file and never restated from memory (#11637 PR-3b2):
-# 62 `sentry_alert` resources here and 0 `sentry_issue_alert`
-#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 62
+# 63 `sentry_alert` resources here and 0 `sentry_issue_alert`
+#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 63
 #   grep -cE '^resource +"sentry_issue_alert"' issue-alerts.tf  -> 0
-# The root holds 63 (cron-monitor-alerts.tf has one more); README.md's opening
+# The root holds 64 (cron-monitor-alerts.tf has one more); README.md's opening
 # rule-count sentence states the root count and test/sentry-git-data-pin-fault-alert-op-contract.test.ts
 # pins it. The rest of this header is the history of the "28 + 2" count it
 # used to state, kept as a dated record and superseded by the two greps above.
@@ -3480,11 +3480,53 @@ resource "sentry_alert" "keyward_refusal_or_watch" {
   }
 }
 
+# Beta Tester application intake (/api/apply, Segment B, ADR-345). A founder who submits the
+# soleur.ai/pricing/ form and lands on /apply/error/ has lost their application with no other
+# trace, so the three ops on that path page: op=insert (the beta_applications write failed),
+# op=handler (an unexpected throw in the route), op=validate (a parse or allow-list rejection:
+# a static reason plus the contract field NAME, never the value). All three pass `null` as the
+# first argument (#8629), so their feature/op tags survive. op=origin and op=honeypot stay OUT:
+# op=origin passes an Error (pino-mirror would strip the tags) and both are bot-shaped traffic
+# with no burst rule; they remain searchable in Sentry. Emitters: app/api/apply/apply.ts and
+# app/api/apply/route.ts. Contract: test/sentry-beta-apply-alert-op-contract.test.ts.
+# Lifecycle triggers under `any-short`, as chat_message_save_failure: a new failure class pages
+# once, and re-pages when it comes back after the issue is resolved. UNUSED frequency_minutes=49.
+resource "sentry_alert" "beta_apply_failure" {
+  organization      = var.sentry_org
+  name              = "beta-apply-failure"
+  enabled           = true
+  frequency_minutes = 49
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { first_seen_event = {} },
+    { reappeared_event = {} },
+    { regression_event = {} },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "beta-apply" } },
+        { tagged_event = { key = "op", match = "in", value = "insert,handler,validate" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
 # ── credential broker (#11637 PR-3b2, CTO G9) ───────────────────────────────
 # Three rules beside their emitters, each with the EMPTY trigger group (#13559; the keyward shape): every matching event
 # pages, throttled per issue by `frequency_minutes`. A lifecycle-only trigger group would let an open issue swallow every
 # later event, and every emitter below fingerprints its events so each discriminator is its own issue. Resolve, never
-# archive. Distinct `frequency_minutes` 49, 50 and 51 (free root-wide; taken: 5-7,10-48,60-63,120,240,360,720,1440-1442)
+# archive. Distinct `frequency_minutes` 50, 51 and 52 (free root-wide; taken: 5-7,10-49,60-63,120,240,360,720,1440-1442)
 # avoid Sentry POST-time exact-duplicate dedup. Triage: knowledge-base/engineering/operations/runbooks/credential-broker-alerts.md.
 # The flag (FLAG_CREDENTIAL_BROKER) ships off, so none of the three can fire until it is turned on.
 #
@@ -3499,12 +3541,12 @@ resource "sentry_alert" "keyward_refusal_or_watch" {
 #   (c)  flag-off with subreason read-failed (the flag read failed and was treated as off)
 # Every other refusal (no-approval, pending, cap, denied-recently, a consume rejection such as expired) is the system
 # working and pages nobody (AC-A28). The emitter also debounces one event per (reason, subreason) per 10 minutes per
-# process, under this rule's 49-minute per-issue throttle. Contract: test/sentry-credential-vend-refused-alert-op-contract.test.ts.
+# process, under this rule's 52-minute per-issue throttle. Contract: test/sentry-credential-vend-refused-alert-op-contract.test.ts.
 resource "sentry_alert" "credential_vend_refused" {
   organization      = var.sentry_org
   name              = "credential-vend-refused"
   enabled           = true
-  frequency_minutes = 49
+  frequency_minutes = 52
   monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
 
   trigger_conditions = []
