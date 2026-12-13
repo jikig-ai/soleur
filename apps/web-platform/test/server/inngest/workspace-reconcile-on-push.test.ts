@@ -1093,6 +1093,16 @@ describe("reconcile — cross-tenant isolation (fan-out per workspace)", () => {
     });
     syncWorkspaceSpy.mockResolvedValue({ ok: true });
 
+    let membersQueried!: () => void;
+    const reachedMembers = new Promise<void>((r) => {
+      membersQueried = r;
+    });
+    const origServiceFrom = serviceFrom.getMockImplementation()!;
+    serviceFrom.mockImplementation((table: string) => {
+      if (table === "workspace_members") membersQueried();
+      return origServiceFrom(table);
+    });
+
     const handler = await importHandler();
     const holder = withWorkspacePermissionLock(targetPath, async () => {
       order.push("holder-start");
@@ -1105,10 +1115,14 @@ describe("reconcile — cross-tenant isolation (fan-out per workspace)", () => {
     let reconcilePromise!: Promise<unknown>;
     try {
       reconcilePromise = handler({ event: makeEvent(), step: makeStep(), logger });
-      for (let i = 0; i < 10; i++) await Promise.resolve();
+      // Wait deterministically until workspace_members has been queried (immediately before line 378),
+      // then drain the full microtask queue via setImmediate so an unlocked isReadyGitWorkTree would have fired.
+      await reachedMembers;
+      await new Promise<void>((r) => setImmediate(r));
       expect(order).toEqual(["holder-start"]);
       expect(isReadyGitWorkTreeSpy).not.toHaveBeenCalled();
     } finally {
+      serviceFrom.mockImplementation(origServiceFrom);
       releaseLock();
     }
 

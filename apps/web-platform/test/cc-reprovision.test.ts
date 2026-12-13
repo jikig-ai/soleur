@@ -358,8 +358,8 @@ describe("reprovisionWorkspaceOnDispatch — membership-verified single resolve 
     let dispatchPromise!: Promise<string>;
     try {
       dispatchPromise = reprovisionWorkspaceOnDispatch(USER);
-      // Flush microtasks through the mocked async resolvers up to the readiness barrier.
-      for (let i = 0; i < 6; i++) await Promise.resolve();
+      // Drain the full microtask queue via setImmediate so an unlocked isReadyGitWorkTree would have fired.
+      await new Promise<void>((r) => setImmediate(r));
       expect(order).toEqual(["holder-start"]);
       expect(mockIsReadyGitWorkTree).not.toHaveBeenCalled();
     } finally {

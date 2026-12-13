@@ -1364,7 +1364,7 @@ describe("replicateToGitData — real git store (F20 per-ref main push, F21 resc
     expect(capturedCtx.extra?.detail).toBe("redirect-commondir");
   });
 
-  it("ensureGitDataRemote scrubs raw workspaceId/path from non-refusal git errors while preserving cause (#13347)", async () => {
+  it("ensureGitDataRemote scrubs raw workspaceId/path and omits unscrubbed cause on non-refusal git errors (#13347)", async () => {
     const { mod } = await loadWithLogger();
     const rawCause = new Error(
       `Command failed: git -C /workspaces/${WS} remote set-url git-data ssh://git@git-data/repositories/${WS}.git`,
@@ -1381,6 +1381,8 @@ describe("replicateToGitData — real git store (F20 per-ref main push, F21 resc
     expect(thrown).toBeInstanceOf(Error);
     expect((thrown as Error).message).toMatch(/failed to configure the git-data remote/);
     expect((thrown as Error).message).not.toContain(WS);
-    expect((thrown as Error).cause).toBe(rawCause);
+    expect((thrown as Error).message).not.toContain("/workspaces");
+    // Only HostGitRefusedError (path-free/UUID-free) is attached as `cause`, so pino/Sentry LinkedErrors never walk rawCause.
+    expect((thrown as Error).cause).toBeUndefined();
   });
 });

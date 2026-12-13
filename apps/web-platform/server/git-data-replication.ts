@@ -648,12 +648,13 @@ export function ensureGitDataRemote(
   } catch (err) {
     // Surface (fail-loud) — an unconfigurable remote means the push below cannot
     // run; do not swallow. Scrub raw workspaceId/path from non-refusal stderr
-    // messages so downstream Sentry/pino sinks never receive raw identifiers.
+    // messages and attach `cause` ONLY for path-free/UUID-free HostGitRefusedError
+    // so downstream pino/Sentry LinkedErrors serializers never walk an unscrubbed cause.
     const rawDetail = err instanceof Error ? err.message : String(err);
     const scrubbedDetail = scrubErasureDetail(rawDetail, workspaceId);
     throw new Error(
       `git-data: failed to configure the git-data remote for ${hashUserId(workspaceId)}: ${scrubbedDetail}`,
-      { cause: err },
+      err instanceof HostGitRefusedError ? { cause: err } : undefined,
     );
   }
 }
