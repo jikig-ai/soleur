@@ -101,11 +101,11 @@
       "display_name": "AWS Core",
       "repo": "aws/agent-toolkit-for-aws",
       "license": "Apache-2.0",
-      "commit_sha": "45d4174b5b55606dac6178e7f1e858a0735d9f6b",
-      "archive_sha256": "91ad2d8bd65c3552f6234cf50063ae683a2686a71fc578b4f45659a6749b1f2f",
+      "commit_sha": "3d2612997c6e4d2741f9d9c01f26d24590cbd8aa",
+      "archive_sha256": "1eee9323cdfc21327a93ee930d516697f242d02efbf4a1aecb08b195f41fc5c0",
       "license_sha256": "09e8a9bcec8067104652c168685ab0931e7868f9c8284b66f5ae6edae5f1130b",
       "notice_sha256": "d4290ed64c2edd0fce1d84e3f9dfb2881240fe534def76b8cd29ed6af683e287",
-      "last_verified": "2026-12-12",
+      "last_verified": "2026-12-13",
       "include_globs": [
         "plugins/aws-core/skills/**/*.md"
       ],

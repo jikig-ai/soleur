@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-12
+last_updated: 2026-12-13
 ---
 
 <!-- 2026-12-12: #14052 (PR #14051 — conditioned on merge, void if unmerged) — Added out-of-git third-party provider skill pack tier (`plugins/soleur/providers.lock.json`, `plugins/soleur/scripts/sync-providers.mjs`, `plugins/soleur/skills/provider-skills/SKILL.md`, ADR-347) pinning `cloudflare/skills` and `aws/agent-toolkit-for-aws` (`plugins/aws-core`) under Apache-2.0 with BUSL-1.1 carve-out in root `LICENSE` and `plugins/soleur/LICENSE`, attribution entries in `plugins/soleur/NOTICE`, deterministic feedback-directive stripping with Apache-2.0 §4(b) modification notices on modified files, verbatim `LICENSE`/`NOTICE` (where present) SHA-256 verification, and weekly human-reviewed GHA sync (no auto-merge). Hosted Concierge bakes packs read-only at image build time with zero runtime egress. Zero GDPR impact: no new Processing Activity, no new personal-data category, no new sub-processor, no Chapter V transfer, and no `docs/legal/` changes required. Internal v1 CLO-agent ruling; draft material for counsel review, not legal advice. -->
@@ -197,10 +197,10 @@ Source: `plugins/soleur/providers.lock.json` and `knowledge-base/engineering/arc
 
 External third-party cloud provider skill packs are **not** committed to this repository; they are pinned by 40-char commit SHA, tarball SHA-256, `LICENSE` SHA-256, and nullable `NOTICE` SHA-256 in `plugins/soleur/providers.lock.json`, hydrated read-only as markdown-only documentation (executables excluded and upstream feedback-filing directives deterministically stripped with Apache-2.0 §4(b) modification notices on modified files), scanned by `skill-security-scan`, and updated weekly via human-reviewed PRs (`.github/workflows/scheduled-provider-skills-sync.yml`, no auto-merge). Upstream `LICENSE` (and `NOTICE`, where provided upstream) are preserved verbatim under their original permissive licenses (BUSL-1.1 carve-out in root `LICENSE` and `plugins/soleur/LICENSE`).
 
-| Provider ID | Upstream | License | Pinned Commit | Scope | Last Verified | Status |
-|---|---|---|---|---|---|---|
-| `cloudflare` | github.com/cloudflare/skills | Apache-2.0 | `a1a43d2` | 25 markdown skills (`skills/**/*.md`, feedback stripped) | 2026-12-12 | active |
-| `aws-core` | github.com/aws/agent-toolkit-for-aws | Apache-2.0 | `45d4174` | 29 markdown skills (`plugins/aws-core/skills/**/*.md`, verbatim `NOTICE`) | 2026-12-12 | active |
+| Provider ID | Upstream | License | Pin & Verification | Scope & Attribution | Status |
+|---|---|---|---|---|---|
+| `cloudflare` | github.com/cloudflare/skills | Apache-2.0 | Canonical in `plugins/soleur/providers.lock.json` (`id: cloudflare`) | Markdown-only (`skills/**/*.md`, executables excluded, feedback stripped with Apache-2.0 §4(b) notices, verbatim `LICENSE`) | active |
+| `aws-core` | github.com/aws/agent-toolkit-for-aws | Apache-2.0 | Canonical in `plugins/soleur/providers.lock.json` (`id: aws-core`) | Markdown-only (`plugins/aws-core/skills/**/*.md`, executables excluded, verbatim `LICENSE` & `NOTICE`) | active |
 
 ## Active Compliance Items
 
