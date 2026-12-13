@@ -203,6 +203,10 @@ ALLOWLIST: dict[str, str] = {
     "/etc/systemd/system/inngest-redis.service.d/10-inngest-redis-doppler-token.conf":
         "FILE_MAP running-host artifact (#9151): never on the bake path; a rebuilt web-2 "
         "receives it via the sibling's host-id re-fire, not cloud-init.",
+    "/etc/default/webhook-tls-doppler":
+        "web-1-only role credential (#13782, ADR-346): carries the isolated "
+        "doppler_service_token.webhook_tls_web read token for soleur-webhook-tls.service on "
+        "web-1 only; fresh cattle web hosts and web-2 never receive this token.",
 }
 
 # ── §0. Parse the three fresh-boot channels ──────────────────────────────────────────
@@ -287,7 +291,7 @@ for name, body in hcl_blocks(srv, "terraform_data"):
                "two terraform_data resources must not resolve to one identity")
         ssh_resources[nk] = body
 
-FLOOR_RESOURCES = 29  # +1 #13311: disk_monitor_install_web2; +2 #12007: host_kernel_marker_install + host_kernel_marker_install_web2; +2 #12167 PR-G: nonlocal_bind_sysctl + nonlocal_bind_sysctl_web2; +1 #9151: deploy_pipeline_fix_web2; +2 #9534: egress_gateway + egress_gateway_web2; +1 journald_persistent_web2; +2 #10455: web_bash_synthetic_install + web_bash_synthetic_install_web2
+FLOOR_RESOURCES = 31  # +2 #13782: webhook_tls_install + webhook_tls_ca_web2; +1 #13311: disk_monitor_install_web2; +2 #12007: host_kernel_marker_install + host_kernel_marker_install_web2; +2 #12167 PR-G: nonlocal_bind_sysctl + nonlocal_bind_sysctl_web2; +1 #9151: deploy_pipeline_fix_web2; +2 #9534: egress_gateway + egress_gateway_web2; +1 journald_persistent_web2; +2 #10455: web_bash_synthetic_install + web_bash_synthetic_install_web2
 if len(ssh_resources) >= FLOOR_RESOURCES:
     ok(f"1: swept {len(ssh_resources)} SSH-connected terraform_data resources (floor {FLOOR_RESOURCES})")
 else:
@@ -340,7 +344,7 @@ else:
 # carries all three — the failure that puts the prd credential on a host the issue
 # explicitly scopes out of this change.
 W2_DIALERS = [n for n, b in ssh_resources.items() if re.search(DIAL_W2, b)]
-W2_ALLOWED = {"deploy_pipeline_fix_web2", "disk_monitor_install_web2", "egress_gateway_web2", "host_kernel_marker_install_web2", "journald_persistent_web2", "nonlocal_bind_sysctl_web2", "web_bash_synthetic_install_web2"}
+W2_ALLOWED = {"deploy_pipeline_fix_web2", "disk_monitor_install_web2", "egress_gateway_web2", "host_kernel_marker_install_web2", "journald_persistent_web2", "nonlocal_bind_sysctl_web2", "web_bash_synthetic_install_web2", "webhook_tls_ca_web2"}
 w2_bad_key = [n for n in W2_DIALERS
               if not re.search(r'host_key\s*=\s*local\.web_2_ssh_host_key', ssh_resources[n])]
 # Credential-boundary token set, widened at review: a bare `doppler_token` covers
@@ -412,6 +416,8 @@ ONLY_JUSTIFIED = {
     "resource_monitor_install@web-2": "birth-covered: predates web-2 birth",
     "send_failed_alert_probe@web-2": "birth-covered: predates web-2 birth",
     "web_1_host_key_probe@web-2": "role-only: probes web-1's own committed host key; web-2's is local.web_2_ssh_host_key",
+    "webhook_tls_ca_web2@web-1": "role-only: web-1 already receives /etc/soleur/webhook-tls-ca.pem via webhook_tls_install (#13782)",
+    "webhook_tls_install@web-2": "role-only: web-2 is the tunnel connector client, not the deploy.soleur.ai TLS terminator origin, and carries zero webhook_tls_web credential material (#13782)",
     "zot_consumer_probe_install@web-2": "birth-covered: predates web-2 birth",
 }
 _sib_suffix = {h: h.replace("-", "") for h in FLEET_SSH_HOSTS}  # web-2 -> _web2
@@ -834,7 +840,7 @@ for dest in sorted(all_dests):
 # extractor is fail-closed by over-extraction by design, and the path is genuinely installed
 # on the fresh-boot path by soleur-host-bootstrap.sh, so it clears §2 truthfully rather than
 # needing an exception. Measured, not assumed: origin/main sweeps 57, this tree sweeps 59.
-FLOOR_DESTS = 89  # +1 #12742: /usr/local/bin/inngest-archive-stale-apps.sh (FILE_MAP running-host artifact; measured, margin-zero); +3 #12007: /usr/local/bin/host-kernel-marker.sh and its .service/.timer (fresh-boot writer = soleur-host-bootstrap.sh install loops; measured, margin-zero); +1 #12167 PR-G: /etc/sysctl.d/99-soleur-nonlocal-bind.conf (web-1 and web-2 share it; fresh-boot writer = cloud-init write_files; measured, margin-zero); +5 #10455: the web_bash_synthetic_install_web2 destinations not already swept (measured, margin-zero); +16 #9151: the web-2 sibling's destinations not already swept via the web-1 bridge (7 FILE_MAP scripts, 4 drop-in confs, 5 others — measured, margin-zero); +4 #9534: egress_gateway writes (squid.conf, auth helper, deny CIDRs, bootstrap script)
+FLOOR_DESTS = 96  # +7 #13782: webhook_tls_install (6) + webhook_tls_ca_web2 (1, /etc/soleur/webhook-tls-ca.pem) + ALLOWLISTed webhook-tls-doppler env file — measured, margin-zero; +1 #12742: /usr/local/bin/inngest-archive-stale-apps.sh (FILE_MAP running-host artifact; measured, margin-zero); +3 #12007: /usr/local/bin/host-kernel-marker.sh and its .service/.timer (fresh-boot writer = soleur-host-bootstrap.sh install loops; measured, margin-zero); +1 #12167 PR-G: /etc/sysctl.d/99-soleur-nonlocal-bind.conf (web-1 and web-2 share it; fresh-boot writer = cloud-init write_files; measured, margin-zero); +5 #10455: the web_bash_synthetic_install_web2 destinations not already swept (measured, margin-zero); +16 #9151: the web-2 sibling's destinations not already swept via the web-1 bridge (7 FILE_MAP scripts, 4 drop-in confs, 5 others — measured, margin-zero); +4 #9534: egress_gateway writes (squid.conf, auth helper, deny CIDRs, bootstrap script)
 if len(all_dests) >= FLOOR_DESTS:
     if not uncovered:
         ok(f"2: all {len(all_dests)} SSH-written destinations have a fresh-boot writer "

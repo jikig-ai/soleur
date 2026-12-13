@@ -220,6 +220,7 @@ jobs:
           # `Host jump` block (#12867 J-a). No NAT and no infra-state read here.
           # Single-sourced from env.WEB_HOST_PRIVATE_IP.
           server-ip: ${{ env.WEB_HOST_PRIVATE_IP }}
+          allowed-hosts: web-1
 
       - name: Re-assert /workspaces LUKS at-rest (read-only)
         # (#6808) LOAD-BEARING id: the alarm and the Sentry check-in both gate on

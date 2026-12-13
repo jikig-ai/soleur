@@ -775,9 +775,124 @@ else
   fail "Case 21: workflow parity failed or FAKE_GH refused calls: $(cat "$GLOBAL_REFUSE_LOG")"
 fi
 
+# Case 22: Valid cause= (including single quote and punctuation) on failed SOLEUR_JUMP_DIAL line classifies as non_pass_or_count_mismatch (not malformed_marker_line)
+f22="$(mk_fix c22)"
+write_green_baseline "$f22"
+{
+  printf "2026-12-11T15:30:20Z SOLEUR_JUMP_DIAL v=1 holder=web-1 target=jump banner=n/a hostkey=ok kex=sntrup761x25519-sha512@openssh.com\n"
+  printf "2026-12-11T15:30:22Z SOLEUR_JUMP_DIAL v=1 holder=web-1 target=web-2 banner=ok hostkey=unreachable kex=unknown cause=Host 'web-2': ssh connect timed out (port=22/tcp +1_0-retry)\n"
+  printf "2026-12-11T15:30:24Z SOLEUR_JUMP_DIAL v=1 holder=web-1 target=git-data banner=ok hostkey=ok kex=sntrup761x25519-sha512@openssh.com\n"
+  printf "2026-12-11T15:30:25Z SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict=FAIL targets=3 ok=2\n"
+} > "$f22/step-log-6001-6.txt"
+run_probe "$f22" "2026-12-11T14:00:00Z"
+CASES=$((CASES + 1))
+if [[ "$PROBE_RC" -eq 3 && "$PROBE_OUT" == *"reason=non_pass_or_count_mismatch"* && "$PROBE_OUT" != *"malformed_marker_line"* ]]; then
+  pass "Case 22: failed SOLEUR_JUMP_DIAL line with valid cause= parses cleanly -> exit 3 reason=non_pass_or_count_mismatch"
+else
+  fail "Case 22: expected exit 3 reason=non_pass_or_count_mismatch, got rc=$PROBE_RC out=$PROBE_OUT"
+fi
+
+# Case 23: Overlong cause= (161 chars) on SOLEUR_JUMP_DIAL line rejects as malformed_marker_line with 0 echo
+f23="$(mk_fix c23)"
+write_green_baseline "$f23"
+LONG_CAUSE="$(printf 'c%.0s' {1..161})"
+{
+  printf '2026-12-11T15:30:20Z SOLEUR_JUMP_DIAL v=1 holder=web-1 target=jump banner=n/a hostkey=ok kex=sntrup761x25519-sha512@openssh.com\n'
+  printf '2026-12-11T15:30:22Z SOLEUR_JUMP_DIAL v=1 holder=web-1 target=web-2 banner=ok hostkey=unreachable kex=unknown cause=%s\n' "$LONG_CAUSE"
+  printf '2026-12-11T15:30:24Z SOLEUR_JUMP_DIAL v=1 holder=web-1 target=git-data banner=ok hostkey=ok kex=sntrup761x25519-sha512@openssh.com\n'
+  printf '2026-12-11T15:30:25Z SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict=FAIL targets=3 ok=2\n'
+} > "$f23/step-log-6001-6.txt"
+run_probe "$f23" "2026-12-11T14:00:00Z"
+CASES=$((CASES + 1))
+if [[ "$PROBE_RC" -eq 3 && "$PROBE_OUT" == *"reason=malformed_marker_line"* && "$PROBE_OUT" != *"$LONG_CAUSE"* ]]; then
+  pass "Case 23: 161-char cause= rejects as malformed_marker_line with 0 echo"
+else
+  fail "Case 23: expected exit 3 reason=malformed_marker_line, got rc=$PROBE_RC out=$PROBE_OUT"
+fi
+
+# Case 24: Disallowed character ';' in cause= rejects as malformed_marker_line with 0 echo
+f24="$(mk_fix c24)"
+write_green_baseline "$f24"
+{
+  printf '2026-12-11T15:30:20Z SOLEUR_JUMP_DIAL v=1 holder=web-1 target=jump banner=n/a hostkey=ok kex=sntrup761x25519-sha512@openssh.com\n'
+  printf '2026-12-11T15:30:22Z SOLEUR_JUMP_DIAL v=1 holder=web-1 target=web-2 banner=ok hostkey=unreachable kex=unknown cause=bad;cmd\n'
+  printf '2026-12-11T15:30:24Z SOLEUR_JUMP_DIAL v=1 holder=web-1 target=git-data banner=ok hostkey=ok kex=sntrup761x25519-sha512@openssh.com\n'
+  printf '2026-12-11T15:30:25Z SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict=FAIL targets=3 ok=2\n'
+} > "$f24/step-log-6001-6.txt"
+run_probe "$f24" "2026-12-11T14:00:00Z"
+CASES=$((CASES + 1))
+if [[ "$PROBE_RC" -eq 3 && "$PROBE_OUT" == *"reason=malformed_marker_line"* && "$PROBE_OUT" != *"bad;cmd"* ]]; then
+  pass "Case 24: disallowed ';' in cause= rejects as malformed_marker_line with 0 echo"
+else
+  fail "Case 24: expected exit 3 reason=malformed_marker_line, got rc=$PROBE_RC out=$PROBE_OUT"
+fi
+
+# Case 25: Unchanged PASS SOLEUR_JUMP_DIAL lines (no cause=) still grade READY (exit 5 VERIFIED_READY_FOR_LEDGER_FLIP)
+f25="$(mk_fix c25)"
+write_green_baseline "$f25"
+run_probe "$f25" "2026-12-11T14:00:00Z"
+CASES=$((CASES + 1))
+if [[ "$PROBE_RC" -eq 5 && "$PROBE_OUT" == *"ACTION REQUIRED: VERIFIED_READY_FOR_LEDGER_FLIP"* ]]; then
+  pass "Case 25: unchanged PASS SOLEUR_JUMP_DIAL lines without cause= still grade VERIFIED_READY_FOR_LEDGER_FLIP (exit 5)"
+else
+  fail "Case 25: expected exit 5 VERIFIED_READY_FOR_LEDGER_FLIP, got rc=$PROBE_RC out=$PROBE_OUT"
+fi
+
+# Case 26: cause= on a hostkey=ok line rejects as malformed_marker_line with 0 echo (failed-only cause= contract)
+f26="$(mk_fix c26)"
+write_green_baseline "$f26"
+{
+  printf '2026-12-11T15:30:20Z SOLEUR_JUMP_DIAL v=1 holder=%s target=jump banner=n/a hostkey=ok kex=sntrup761x25519-sha512@openssh.com\n' "$PRIMARY_HOLDER"
+  printf '2026-12-11T15:30:22Z SOLEUR_JUMP_DIAL v=1 holder=%s target=web-2 banner=ok hostkey=ok kex=sntrup761x25519-sha512 cause=unexpected_on_ok\n' "$PRIMARY_HOLDER"
+  printf '2026-12-11T15:30:24Z SOLEUR_JUMP_DIAL v=1 holder=%s target=git-data banner=ok hostkey=ok kex=sntrup761x25519-sha512@openssh.com\n' "$PRIMARY_HOLDER"
+  printf '2026-12-11T15:30:25Z SOLEUR_JUMP_DIAL v=1 holder=%s verdict=PASS targets=3 ok=3\n' "$PRIMARY_HOLDER"
+} > "$f26/step-log-6001-6.txt"
+run_probe "$f26" "2026-12-11T14:00:00Z"
+CASES=$((CASES + 1))
+if [[ "$PROBE_RC" -eq 3 && "$PROBE_OUT" == *"reason=malformed_marker_line"* && "$PROBE_OUT" != *"unexpected_on_ok"* ]]; then
+  pass "Case 26: cause= on hostkey=ok line rejects as malformed_marker_line with 0 echo"
+else
+  fail "Case 26: expected exit 3 reason=malformed_marker_line, got rc=$PROBE_RC out=$PROBE_OUT"
+fi
+
+# Case 27: cause= on a hostkey=skipped line rejects as malformed_marker_line with 0 echo (failed-only cause= contract)
+f27="$(mk_fix c27)"
+write_green_baseline "$f27"
+{
+  printf '2026-12-11T15:30:20Z SOLEUR_JUMP_DIAL v=1 holder=%s target=jump banner=n/a hostkey=mismatch kex=unknown cause=Host key verification failed.\n' "$PRIMARY_HOLDER"
+  printf '2026-12-11T15:30:22Z SOLEUR_JUMP_DIAL v=1 holder=%s target=web-2 banner=skipped hostkey=skipped kex=skipped cause=unexpected_on_skipped\n' "$PRIMARY_HOLDER"
+  printf '2026-12-11T15:30:24Z SOLEUR_JUMP_DIAL v=1 holder=%s target=git-data banner=skipped hostkey=skipped kex=skipped\n' "$PRIMARY_HOLDER"
+  printf '2026-12-11T15:30:25Z SOLEUR_JUMP_DIAL v=1 holder=%s verdict=FAIL targets=3 ok=0\n' "$PRIMARY_HOLDER"
+} > "$f27/step-log-6001-6.txt"
+run_probe "$f27" "2026-12-11T14:00:00Z"
+CASES=$((CASES + 1))
+if [[ "$PROBE_RC" -eq 3 && "$PROBE_OUT" == *"reason=malformed_marker_line"* && "$PROBE_OUT" != *"unexpected_on_skipped"* ]]; then
+  pass "Case 27: cause= on hostkey=skipped line rejects as malformed_marker_line with 0 echo"
+else
+  fail "Case 27: expected exit 3 reason=malformed_marker_line, got rc=$PROBE_RC out=$PROBE_OUT"
+fi
+
+# Case 28: Exact 160-char cause= upper bound on a failed line parses cleanly (contrasts with Case 23 161-char rejection)
+f28="$(mk_fix c28)"
+write_green_baseline "$f28"
+EXACT_CAUSE="$(printf 'c%.0s' {1..160})"
+{
+  printf '2026-12-11T15:30:20Z SOLEUR_JUMP_DIAL v=1 holder=%s target=jump banner=n/a hostkey=ok kex=sntrup761x25519-sha512@openssh.com\n' "$PRIMARY_HOLDER"
+  printf '2026-12-11T15:30:22Z SOLEUR_JUMP_DIAL v=1 holder=%s target=web-2 banner=ok hostkey=unreachable kex=unknown cause=%s\n' "$PRIMARY_HOLDER" "$EXACT_CAUSE"
+  printf '2026-12-11T15:30:24Z SOLEUR_JUMP_DIAL v=1 holder=%s target=git-data banner=ok hostkey=ok kex=sntrup761x25519-sha512@openssh.com\n' "$PRIMARY_HOLDER"
+  printf '2026-12-11T15:30:25Z SOLEUR_JUMP_DIAL v=1 holder=%s verdict=FAIL targets=3 ok=2\n' "$PRIMARY_HOLDER"
+} > "$f28/step-log-6001-6.txt"
+run_probe "$f28" "2026-12-11T14:00:00Z"
+CASES=$((CASES + 1))
+if [[ "$PROBE_RC" -eq 3 && "$PROBE_OUT" == *"reason=non_pass_or_count_mismatch"* && "$PROBE_OUT" != *"malformed_marker_line"* ]]; then
+  pass "Case 28: exact 160-char cause= on failed line parses cleanly -> exit 3 reason=non_pass_or_count_mismatch"
+else
+  fail "Case 28: expected exit 3 reason=non_pass_or_count_mismatch, got rc=$PROBE_RC out=$PROBE_OUT"
+fi
+
 echo "=== Results: PASS=$PASS FAIL=$FAIL CASES=$CASES ==="
 
-MIN_CASES=22
+MIN_CASES=29
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] assertion floor: ran %s cases, expected at least %s\n' "$CASES" "$MIN_CASES" >&2
   exit 1

@@ -1470,8 +1470,8 @@
    "provider": "Buttondown",
    "tier": "tier-2",
    "procurement_status": "probe-only",
-   "compliance_posture_key": "not-in-dpa-table",
-   "dpa_status": "not-in-dpa-table",
+   "compliance_posture_key": "Buttondown LLC",
+   "dpa_status": "auto",
    "tls_endpoints": [
     { "host": "api.buttondown.com", "port": 443, "expected_kex_group": "X25519MLKEM768" }
    ],
@@ -1483,7 +1483,7 @@
    "retrieved_on": "2026-12-09",
    "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
-   "notes": "Newsletter and waitlist platform (free tier); disclosed GDPR Art. 28 processor (docs/legal/privacy-policy.md §5.3, docs/legal/gdpr-policy.md §3.6/§6/§10 item 6, Art. 30 PA-6); pre-existing omission from compliance-posture.md Vendor DPA Status table tracked under 2026-10-counsel-review-9579.md C5; tier-2 operational probe."
+   "notes": "Newsletter and waitlist/beta-update platform (free tier); disclosed GDPR Art. 28 processor (docs/legal/privacy-policy.md §5.3, docs/legal/gdpr-policy.md §3.6/§6/§10 item 6, Art. 30 PA-6); Vendor DPA Status row added in compliance-posture.md (AUTO, EU SCCs Module 2 only — not DPF; #13980); tier-2 operational probe."
   },
   {
    "provider": "Squarespace",

@@ -35,13 +35,23 @@ export function getAllowedOrigins(): Set<string> {
   return process.env.NODE_ENV === "development" ? buildDevOrigins() : PRODUCTION_ORIGINS;
 }
 
-export function validateOrigin(request: Request): {
+export function validateOrigin(
+  request: Request,
+  extraOrigins?: ReadonlySet<string>,
+): {
   valid: boolean;
   origin: string | null;
 } {
   const origin = request.headers.get("origin");
   const referer = request.headers.get("referer");
-  const allowed = getAllowedOrigins();
+  const baseAllowed = getAllowedOrigins();
+  const allowed =
+    extraOrigins && extraOrigins.size > 0
+      ? new Set([
+          ...baseAllowed,
+          ...Array.from(extraOrigins, (o) => o.toLowerCase()),
+        ])
+      : baseAllowed;
 
   if (origin) {
     return { valid: allowed.has(origin.toLowerCase()), origin };

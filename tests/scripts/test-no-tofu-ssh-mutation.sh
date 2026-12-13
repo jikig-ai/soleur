@@ -24,12 +24,12 @@
 #   7    keyscan appended into "$KH" in a workflow                       RED
 #   8    quoted space form  -o "SHKC accept-new"                         RED
 #   9    GIT_SSH_COMMAND carrying SHKC=no in a script                    RED
-#   10   -o GlobalKnownHostsFile=/dev/null alone                         PASS
+#   10   ssh_config GlobalKnownHostsFile /dev/null alone                 PASS
 #   A*   one NEW file per header arm (each file matches only that arm):  RED
 #        tee -a, pipe on a known-hosts line, `SHKC off`, `=false`, `UKHF none`, YAML
 #        `SHKC: no`, `1>`, `|& tee`, `| sudo -n tee`, `| dd of=`, `| sponge`,
 #        KHC=<command>
-#   A-pass  KHC none                                                     PASS
+#   A-pass  ssh_config KHC none                                          PASS
 #   D-<dir> one hit planted in a new file under plugins/ apps/ scripts/ .github/ tests/  RED
 #   H-a  guard's verdict stubbed to `exit 0`: the row-1 must-RED check must itself fail
 #
@@ -44,6 +44,25 @@
 #         --to-ports 22NN; #20: localhost, -l root / -p 22NN, a second --hostname ssh., -W $VAR)
 #         and per override pattern (-o pin, -J)
 #   G2-ok a proxy directive added INSIDE the generator, and `-j REDIRECT`      PASS
+#   G2-D7-1  `-L 127.0.0.1:2232:10.0.1.11:22` local forward                    RED (dial arm)
+#   G2-D7-2a `-o Port=2222` command-line port override                         RED (override arm)
+#   G2-D7-2b `-o "UKHF /tmp/kh"` space-form override                           RED (override arm)
+#   G2-D7-3a `-W"${HOST}":22` quoted-variable -W                               RED (dial arm)
+#   G2-D7-3b `-W web-2:ssh` named-port -W                                      RED (dial arm)
+#   G2-D7-4  `--hostname=ssh.example.test` equals-form cloudflared listener    RED (dial arm)
+#   G2-D7-5  Terraform `connection {}` `bastion_host =` in a `.tf` file        RED (tf bastion census)
+#   G2-D7-6  raw dial in an un-allowlisted `scripts/zz-helper.test.sh`         RED (no blanket test glob)
+#   G2-D7-6b stale zero-hit entry in `G2_DIAL_TESTS`                           RED (stale allowlist)
+#   G2-D7-6c override (`-o Port=2222`) planted in a `G2_DIAL_TESTS`-only file  RED (T4 DIAL/OVR independence)
+#   G2-D7-6d stale zero-hit entry in `G2_OVR_TESTS`                            RED (stale allowlist)
+#   G2-D7-6e stale zero-hit entry in `OVERRIDE_EXEMPT`                         RED (stale exemption)
+#   G2-TSV-* TSV allow-list loader fail-closed rows (missing file, extra tab,  RED once per row
+#            trailing tab, unknown arm, unsafe pathspec wildcard, empty arm)
+#   G2-S3-*  bundled flags (-NL, -fNL, -nW, -nJ, -no), attached -Jjump,        RED once per pattern
+#            quoted -W "10.0.1.11:22", -W web-2:22, -o LocalForward, $PORT
+#   G2-S7-1  Terraform `.tf.json` `"bastion_host":`                            RED (tf bastion census)
+#   G2-D7-ok `curl -L https://example.test`, `curl -L localhost:22`,           PASS
+#            `tar -xJf` / `tar -xJvf`, and `bastion_host_ssh` in `.tf`/`.tf.json`
 #
 #   Guard 7 (J-a, T9: every bridge job tears the bridge down with teardown.sh)
 #   G7-1  a bridge job's teardown step loses `if: always()` (jump-dial-probe)  RED
@@ -51,12 +70,14 @@
 #   G7-3  a bridge job's teardown no longer runs teardown.sh (luks-verify)     RED
 #   G7-4  a step AFTER the teardown dials ${WEB_HOST_SSH}                      RED
 #   G7-5  the dispatch: the sweep finds 0 bridge jobs                          RED (row 2's run)
+#   G7-6  a bash-mode bridge caller omits `with.allowed-hosts` (luks-verify)   RED (TD-4 allowed-hosts pin)
+#   G7-7  a Terraform-mode bridge caller sets `with.allowed-hosts`             RED (TD-4 allowed-hosts pin)
 #
 #   Guard 8 (J-b1, #12867: only jump-dial-probe.yml passes the rehearsal flag)
 #   G8-1  a third caller (a bridge workflow) passes the flag                    RED
 #   G8-2  the probe workflow no longer passes it                                RED (both must be found)
 #   G8-3  the flag planted in a helper under tests/ (not an RH_TESTS suite)     RED
-#   H-b  SHKC=yes + UKHF=/tmp/kh                                         PASS
+#   H-b  ssh_config SHKC yes + UKHF /tmp/kh                              PASS
 #   K-pass  keyscan into a variable / into ssh-keygen -lf                PASS
 #
 # Every banned literal below is built by concatenation, so this file has zero Guard 1
@@ -242,11 +263,11 @@ _arm 10 "keyscan | dd of="                 "$KS h | dd of=/root/.ssh/kh status=n
 _arm 11 "keyscan | sponge"                 "$KS h | sponge /root/.ssh/kh"
 _arm 12 "${KHC}=<command>"                 "ssh -o ${KHC}=/usr/local/bin/print-keys host true"
 _arm 13 "ssh_config ${KHC} <command>"      "  ${KHC} /usr/local/bin/print-keys %H"
-# The guard-1 PASS rows (A-pass, row 10, H-b) plant into *.test.sh paths: guard 1 scans them, and guard 2's
-# override arm (zero `-o` pin overrides in CI-dial code, J-a) excludes test fixtures, so each row still
-# measures guard 1's verdict on the spelling alone.
-_plant scripts/zz-arm-pass.test.sh "ssh -o ${KHC}=none host true"
-_row_pass "A-pass ${KHC}=none"
+# The guard-1 PASS rows (A-pass, row 10, H-b) use ssh_config directive syntax (CTO Ruling T4): guard 1
+# scans ssh_config spellings identically to `-o`, while guard 2's override arm only targets command-line
+# `-o` overrides, so these PASS rows need no blanket test-file exclusion.
+printf 'Host x\n  %s none\n' "$KHC" > "$COPY/scripts/zz-arm-pass.conf"
+_row_pass "A-pass ${KHC} none (ssh_config)"
 
 # D-<dir>: the enumeration reaches every top-level code directory.
 for d in plugins apps scripts .github tests; do
@@ -255,12 +276,12 @@ for d in plugins apps scripts .github tests; do
 done
 
 # Row 10
-printf 'ssh -o %s=/dev/null host true\n' "$GKHF" > "$COPY/scripts/zz-mutation-10.test.sh"
-_row_pass "row 10 ${GKHF}=/dev/null alone"
+printf 'Host x\n  %s /dev/null\n' "$GKHF" > "$COPY/scripts/zz-mutation-10.conf"
+_row_pass "row 10 ${GKHF} /dev/null alone (ssh_config)"
 
 # H-b
-printf 'ssh -o %s=yes -o %s=/tmp/kh host true\n' "$SHKC" "$UKHF" > "$COPY/scripts/zz-mutation-hb.test.sh"
-_row_pass "H-b ${SHKC}=yes + ${UKHF}=/tmp/kh"
+printf 'Host x\n  %s yes\n  %s /tmp/kh\n' "$SHKC" "$UKHF" > "$COPY/scripts/zz-mutation-hb.conf"
+_row_pass "H-b ${SHKC} yes + ${UKHF} /tmp/kh (ssh_config)"
 
 # K-pass: a keyscan captured by command substitution (the capture-script shape) and a
 # keyscan piped into ssh-keygen for a fingerprint write no known-hosts file.
@@ -325,6 +346,90 @@ printf '# %s jump: a comment inside the generator\n' "$PJ" >> "$BRIDGE"
 _plant scripts/zz-g2-iptables.sh "sudo iptables -t nat -D OUTPUT -d 1.2.3.4 -p tcp --dport 22 -j REDIRECT"
 _row_pass "G2-ok a proxy directive inside the generator, and iptables -j alone"
 
+# Review D7 (#13764) six Guard 2 gaps + controls
+_plant scripts/zz-g2-d7-1.sh "ssh -""L 127.0.0.1:2232:10.0.1.11:22 jump"
+_row_red "G2-D7-1 -L local forward to private :22" "scripts/zz-g2-d7-1.sh: 1 raw SSH dial hit(s)"
+_plant scripts/zz-g2-d7-2a.sh "ssh -""o Port=2222 web-2 true"
+_row_red "G2-D7-2a -o Port=2222 (override)" "scripts/zz-g2-d7-2a.sh"
+_plant scripts/zz-g2-d7-2b.sh "ssh -""o \"${UKHF} /tmp/kh\" web-2 true"
+_row_red "G2-D7-2b -o \"${UKHF} /tmp/kh\" (space-form override)" "scripts/zz-g2-d7-2b.sh"
+# shellcheck disable=SC2016  # literal ${HOST} written into the planted fixture
+_plant scripts/zz-g2-d7-3a.sh 'ssh -''W"${HOST}":22 jump'
+# shellcheck disable=SC2016  # literal ${HOST} in the row label
+_row_red 'G2-D7-3a -W"${HOST}":22 (quoted var)' "scripts/zz-g2-d7-3a.sh: 1 raw SSH dial hit(s)"
+_plant scripts/zz-g2-d7-3b.sh "ssh -""W web-2:ssh jump"
+_row_red "G2-D7-3b -W web-2:ssh (named port)" "scripts/zz-g2-d7-3b.sh: 1 raw SSH dial hit(s)"
+_plant scripts/zz-g2-d7-4.sh "cloudflared access tcp --host""name=ssh.example.test --url 127.0.0.1:2223"
+_row_red "G2-D7-4 --hostname=ssh. (= form)" "scripts/zz-g2-d7-4.sh: 1 raw SSH dial hit(s)"
+_plant apps/web-platform/infra/zz-g2-d7-5.tf 'resource "null_resource" "x" { connection { bastion_''host = "10.0.1.70" } }'
+_row_red "G2-D7-5 Terraform connection bastion_host" "apps/web-platform/infra/zz-g2-d7-5.tf"
+_plant scripts/zz-helper.test.sh "ssh -""W 10.0.1.11:22 jump"
+_row_red "G2-D7-6 raw dial in un-allowlisted *.test.sh" "scripts/zz-helper.test.sh: 1 raw SSH dial hit(s)"
+printf 'dial\tapps/web-platform/package.json\tmutation G2-D7-6b (zero hits)\n' >> "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
+_row_red "G2-D7-6b stale zero-hit entry in G2_DIAL_TESTS" "guard 2 dial test allow-list entry 'apps/web-platform/package.json' has 0 dial hit(s)"
+# TD-3 (T4 DIAL/OVR independence + G2_OVR_TESTS stale-hole) & PAT-8 (OVERRIDE_EXEMPT stale-hole)
+printf '\n# mutation G2-D7-6c\nssh -%so Port=2222 web-2 true\n' "" >> "$COPY/scripts/jump-flip-preflight.test.sh"
+_row_red "G2-D7-6c -o override in a G2_DIAL_TESTS-only file" "guard 2 override arm:"
+printf 'ovr\tapps/web-platform/package.json\tmutation G2-D7-6d (zero hits)\n' >> "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
+_row_red "G2-D7-6d stale zero-hit entry in G2_OVR_TESTS" "guard 2 override test allow-list entry 'apps/web-platform/package.json' has 0 override hit(s)"
+sed -i '/^OVERRIDE_EXEMPT=(/a \  "apps/web-platform/package.json|mutation G2-D7-6e (zero hits)"' "$GUARD"
+_row_red "G2-D7-6e stale zero-hit entry in OVERRIDE_EXEMPT" "guard 2 override exemption 'apps/web-platform/package.json' has 0 override hit(s)"
+
+# TD-TSV-2 & SEC-ESC-01: TSV allow-list loader fail-closed mutation rows
+rm -f "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
+_row_red "G2-TSV-1 missing allowlist TSV" "guard 2 test allow-list file 'tests/scripts/test-no-tofu-ssh-allowlist.tsv' is missing or unreadable."
+printf 'dial\t\tapps/web-platform/package.json\tconsecutive tabs\n' >> "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
+_row_red "G2-TSV-2a consecutive-tab row in allowlist TSV" "expected exactly 3 tab-separated fields"
+printf 'dial\tapps/web-platform/package.json\ttrailing tab\t\n' >> "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
+_row_red "G2-TSV-2b trailing-tab row in allowlist TSV" "expected exactly 3 tab-separated fields"
+printf 'bogus\tapps/web-platform/package.json\tunknown arm\n' >> "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
+_row_red "G2-TSV-3 unknown arm in allowlist TSV" "unknown arm 'bogus'"
+printf 'dial\tscripts/*.sh\twildcard path\n' >> "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
+_row_red "G2-TSV-4 wildcard pathspec in allowlist TSV" "unsafe path 'scripts/*.sh'"
+sed -i '/^ovr\t/d' "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
+_row_red "G2-TSV-5 empty ovr arm in allowlist TSV" "has 0 ovr entries."
+
+# SEC-03 & SEC-07: bundled short flags, attached -J, quoted/fleet -W, -o LocalForward, $PORT, .tf.json bastion_host
+_plant scripts/zz-g2-s3-1.sh "ssh -""NL 127.0.0.1:2232:10.0.1.11:22 jump"
+_row_red "G2-S3-1 bundled -NL local forward" "scripts/zz-g2-s3-1.sh: 1 raw SSH dial hit(s)"
+_plant scripts/zz-g2-s3-2.sh "ssh -""fNL 2232:10.0.1.11:22 jump"
+_row_red "G2-S3-2 bundled -fNL short local forward" "scripts/zz-g2-s3-2.sh: 1 raw SSH dial hit(s)"
+_plant scripts/zz-g2-s3-3.sh "ssh -""nW 10.0.1.11:22 jump"
+_row_red "G2-S3-3 bundled -nW direct-tcpip" "scripts/zz-g2-s3-3.sh: 1 raw SSH dial hit(s)"
+_plant scripts/zz-g2-s3-4.sh "ssh -""nJ jump web-2 true"
+_row_red "G2-S3-4 bundled -nJ override" "scripts/zz-g2-s3-4.sh"
+_plant scripts/zz-g2-s3-5.sh "ssh -""no ${UKHF}=/tmp/kh web-2 true"
+_row_red "G2-S3-5 bundled -no ${UKHF} override" "scripts/zz-g2-s3-5.sh"
+_plant scripts/zz-g2-s3-6.sh "ssh -F cfg -""Jjump web-2 true"
+_row_red "G2-S3-6 attached -Jjump override" "scripts/zz-g2-s3-6.sh"
+_plant scripts/zz-g2-s3-6b.sh "ssh -""nJw-1 web-2 true"
+_row_red "G2-S3-6b bundled attached -nJw-1 override" "scripts/zz-g2-s3-6b.sh"
+_plant scripts/zz-g2-s3-6c.sh 'ssh -''nJ"-host" web-2 true'
+_row_red 'G2-S3-6c bundled attached -nJ"-host" override' "scripts/zz-g2-s3-6c.sh"
+_plant scripts/zz-g2-s3-7.sh 'ssh -''W "10.0.1.11:22" jump'
+_row_red 'G2-S3-7 quoted -W "10.0.1.11:22"' "scripts/zz-g2-s3-7.sh: 1 raw SSH dial hit(s)"
+_plant scripts/zz-g2-s3-8.sh "ssh -""W web-2:22 jump"
+_row_red "G2-S3-8 fleet hostname -W web-2:22" "scripts/zz-g2-s3-8.sh: 1 raw SSH dial hit(s)"
+_plant scripts/zz-g2-s3-9.sh "ssh -""o \"Local""Forward 127.0.0.1:2232 10.0.1.11:22\" jump"
+_row_red "G2-S3-9 -o LocalForward override" "scripts/zz-g2-s3-9.sh"
+# shellcheck disable=SC2016  # literal $PORT written into the planted fixtures
+_plant scripts/zz-g2-s3-10.sh 'ssh -''o Port="$PORT" web-2 true'
+# shellcheck disable=SC2016  # literal $PORT in the row label
+_row_red 'G2-S3-10 -o Port="$PORT" override' "scripts/zz-g2-s3-10.sh"
+# shellcheck disable=SC2016  # literal $PORT written into the planted fixtures
+_plant scripts/zz-g2-s3-11.sh 'ssh -''L 127.0.0.1:2232:10.0.1.11:"$PORT" jump'
+# shellcheck disable=SC2016  # literal $PORT in the row label
+_row_red 'G2-S3-11 -L ...:"$PORT" local forward' "scripts/zz-g2-s3-11.sh: 1 raw SSH dial hit(s)"
+_plant apps/web-platform/infra/zz-g2-s7-1.tf.json '{"resource":{"null_resource":{"x":{"connection":{"bastion_''host":"10.0.1.70"}}}}}'
+_row_red "G2-S7-1 Terraform .tf.json connection bastion_host" "apps/web-platform/infra/zz-g2-s7-1.tf.json"
+
+_plant scripts/zz-g2-d7-curl-https.sh "curl -""L https://example.test"
+_plant scripts/zz-g2-d7-curl-lo.sh "curl -""L localhost:22"
+_plant scripts/zz-g2-d7-tar-xz.sh 'tar -xJf archive.tar.xz && tar -xJvf archive.tar.xz'
+_plant apps/web-platform/infra/zz-g2-d7-tf-ok.tf "$(printf 'locals {\n  bastion_host_ssh = "ok"\n}\n')"
+_plant apps/web-platform/infra/zz-g2-d7-tf-ok.tf.json '{"locals":{"bastion_host_ssh":"ok"}}'
+_row_pass "G2-D7-ok curl -L https/localhost:22, tar -xJf/-xJvf, and bastion_host_ssh in .tf/.tf.json"
+
 # ── Guard 7 (J-a) ─────────────────────────────────────────────────────────────────────────────────
 PR="$COPY/.github/workflows/jump-dial-probe.yml"
 if _mutate_line "$PR" "        if: always()" "        if: success()"; then
@@ -342,6 +447,13 @@ else _report "G7-3 precondition" bad "(luks-verify has no single teardown.sh ste
 # shellcheck disable=SC2016  # the ${WEB_HOST_SSH} is literal workflow text
 printf '\n      - name: late dial\n        run: ${WEB_HOST_SSH} "$WEB_HOST" true\n' >> "$PR"
 _row_red "G7-4 a step after the teardown dials through the bridge" "step 'late dial' dials through the bridge AFTER its teardown"
+if _mutate_line "$LV" "          allowed-hosts: web-1" "          # allowed-hosts omitted"; then
+  _row_red "G7-6 bash-mode bridge caller omits with.allowed-hosts" "bash-mode bridge step 'CF Tunnel SSH bridge' sets server-ip without with.allowed-hosts"
+else _report "G7-6 precondition" bad "(luks-verify has no single allowed-hosts: web-1 line)"; _restore; fi
+AD="$COPY/.github/workflows/apply-deploy-pipeline-fix.yml"
+if _mutate_line "$AD" "          cloudflared-sha256: \${{ env.CLOUDFLARED_SHA256 }}" $'          cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}\n          allowed-hosts: web-1'; then
+  _row_red "G7-7 Terraform-mode bridge caller sets with.allowed-hosts" "Terraform-mode bridge step 'CF Tunnel SSH bridge' sets with.allowed-hosts without server-ip"
+else _report "G7-7 precondition" bad "(apply-deploy-pipeline-fix has no single cloudflared-sha256 line)"; _restore; fi
 
 # Guard 8. The flag text is built by concatenation, like the banned literals above.
 RHF="--rehearsal""-via"

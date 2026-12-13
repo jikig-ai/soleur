@@ -289,9 +289,9 @@ function ensureVapid(): void {
 // ---------------------------------------------------------------------------
 let resendClient: Resend | null = null;
 
-// Exported so the cold-outbound chokepoint (server/email-triage/outbound.ts)
-// reuses the single shared Resend client. Per the outbound sentinel, outbound.ts
-// is the ONLY other module allowed to call resend.emails.send (#5325).
+// Exported so allowlisted Resend callers (outbound.ts, ops-notice.ts,
+// cron-email-ingress-probe.ts — enforced by outbound-chokepoint.test.ts)
+// reuse the single shared Resend client (#5325, ADR-345).
 export function getResend(): Resend {
   if (!resendClient) {
     const key = process.env.RESEND_API_KEY;

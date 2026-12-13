@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "maxBodyBytes": 8192,
+  "honeypotField": "url",
+  "redirects": {
+    "received": "https://soleur.ai/apply/received/",
+    "notAFit": "https://soleur.ai/apply/not-a-fit/",
+    "error": "https://soleur.ai/apply/error/",
+    "form": "https://soleur.ai/pricing/"
+  },
+  "fields": {
+    "product_name": {
+      "type": "string",
+      "required": true,
+      "maxLength": 120
+    },
+    "product_url": {
+      "type": "string",
+      "required": false,
+      "maxLength": 255
+    },
+    "stage": {
+      "type": "enum",
+      "required": true,
+      "allowedValues": ["pre_launch", "beta", "early_paying"]
+    },
+    "mrr_band": {
+      "type": "enum",
+      "required": true,
+      "allowedValues": ["0", "up_to_10k", "over_10k"]
+    },
+    "team_size_band": {
+      "type": "enum",
+      "required": true,
+      "allowedValues": ["1", "2_3", "4_5", "6_plus"]
+    },
+    "has_developer": {
+      "type": "enum",
+      "required": false,
+      "allowedValues": ["yes", "no"]
+    },
+    "github_ownership": {
+      "type": "enum",
+      "required": true,
+      "allowedValues": ["yes", "no", "not_sure"]
+    },
+    "hosting": {
+      "type": "enum",
+      "required": true,
+      "allowedValues": [
+        "gcp",
+        "aws",
+        "azure",
+        "hetzner",
+        "digitalocean",
+        "scaleway",
+        "ovh",
+        "vercel",
+        "other",
+        "dont_know"
+      ]
+    },
+    "regulated_data": {
+      "type": "enum",
+      "required": true,
+      "allowedValues": ["no", "yes"]
+    },
+    "trigger": {
+      "type": "enum",
+      "required": true,
+      "allowedValues": [
+        "freelancer_or_cofounder_left",
+        "security_questionnaire",
+        "app_broke_with_users",
+        "launch_date",
+        "something_else"
+      ]
+    },
+    "trigger_other": {
+      "type": "string",
+      "required": false,
+      "requiredWhen": {
+        "field": "trigger",
+        "equals": "something_else"
+      },
+      "maxLength": 500
+    },
+    "launch_date": {
+      "type": "string",
+      "required": false,
+      "maxLength": 40
+    },
+    "email": {
+      "type": "email",
+      "required": true,
+      "maxLength": 254
+    },
+    "beta_updates_opt_in": {
+      "type": "checkbox",
+      "required": false,
+      "allowedValues": ["on", "true", "1", "yes"]
+    }
+  }
+}

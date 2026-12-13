@@ -166,6 +166,48 @@ printf '%s\n' "$s" >> "$JFP_FX/jlog_calls"
 f="$JFP_FX/jlog"; k="$(printf '%s' "$s" | LC_ALL=C tr -c '0-9' '_')"; [[ -f "$JFP_FX/jlog_$k" ]] && f="$JFP_FX/jlog_$k"
 cat "$f" 2>/dev/null; exit "$(cat "$f.rc" 2>/dev/null || echo 3)"
 S
+  assert_fixture_dir "$r"
+  printf '# fixture lock\ntunnel_connector_holders 1\n' > "$r/apps/web-platform/infra/tunnel-connector-holders.lock"
+  cat > "$r/apps/web-platform/infra/variables.tf" <<'TF'
+variable "tunnel_connector_holders" {
+  description = "Tunnel connector holders fixture (\"bastion\" optional)."
+  type        = set(string)
+  default     = ["web-2"]
+  validation {
+    condition     = alltrue([for k in var.tunnel_connector_holders : can(regex("^(bastion|web-[0-9]+)$", k))])
+    error_message = "fixture"
+  }
+}
+TF
+  cat > "$r/plugins/soleur/scripts/cloudflare-readonly.sh" <<'S'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$JFP_FX/cf_calls"
+for _v in BETTERSTACK_API_TOKEN_READONLY BETTERSTACK_QUERY_HOST BETTERSTACK_QUERY_USERNAME BETTERSTACK_QUERY_PASSWORD BS_TOKEN CF_API_TOKEN CF_API_TOKEN_ZONE_SETTINGS CF_API_TOKEN_RULESETS CF_API_TOKEN_PAGERULES_READ CF_API_TOKEN_AUDIT CF_API_TOKEN_ANALYTICS_READ CF_ZONE_ID; do
+  [[ -z "${!_v:-}" ]] || printf '%s\n' "$_v" >> "$JFP_FX/cf_leaked_env"
+done
+_cf_env="$(env)"
+if [[ "${PS4:-}" != '+ ' ]] || grep -q '^PS4=' <<< "$_cf_env"; then
+  printf 'PS4\n' >> "$JFP_FX/cf_leaked_env"
+fi
+for _v in DOPPLER_PROJECT DOPPLER_CONFIG CF_ACCOUNT_ID CF_TUNNEL_ID CF_API_TOKEN_TUNNEL_READ; do
+  [[ -z "${!_v:-}" ]] || printf '%s=%s\n' "$_v" "${!_v}" >> "$JFP_FX/cf_passed_env"
+done
+[[ $# -eq 1 && "$1" == tunnel-connections ]] || { echo "cloudflare-readonly: usage" >&2; exit 64; }
+if [[ -f "$JFP_FX/fail_all" || -f "$JFP_FX/no_cf_cred" ]]; then
+  printf 'cloudflare-readonly: tunnel-connections unverified - no-credential (CF_API_TOKEN_TUNNEL_READ)\n'
+  exit 10
+fi
+if [[ -f "$JFP_FX/cf_tunnel.rc" ]]; then
+  [[ -f "$JFP_FX/cf_tunnel" ]] && cat "$JFP_FX/cf_tunnel"
+  exit "$(cat "$JFP_FX/cf_tunnel.rc")"
+fi
+if [[ ! -f "$JFP_FX/cf_tunnel" ]]; then
+  printf 'cloudflare-readonly: tunnel-connections unverified - no-credential (CF_API_TOKEN_TUNNEL_READ)\n'
+  exit 10
+fi
+cat "$JFP_FX/cf_tunnel"
+S
+  chmod +x "$r/plugins/soleur/scripts/cloudflare-readonly.sh"
 }
 
 # ── the rehearsal window (base check, weekdays, outage episode) ───────────────────────────────────────────────
@@ -352,14 +394,29 @@ base_jb1_dispatch() {
   fx "repos/$R/compare/$SQ...bbbb" '{"status":"ahead","ahead_by":1,"behind_by":0}'
   fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&per_page=50" "{\"workflow_runs\":[$(run_obj 9101 completed success $SQ 2026-12-10T08:00:30Z 2026-12-10T08:40:00Z)]}"
   fx "$A/runs/9101/jobs?filter=latest&per_page=100" "${JOBS_OK//7001/7101}"
-  fx "$A/jobs/7101/logs" '2026-12-10T08:05:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 jump_up_stderr=root@127.0.0.1: Permission denied (publickey).'
+  fx "$A/jobs/7101/logs" '2026-12-10T08:05:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=root@127.0.0.1: Permission denied (publickey).'
   HB_UP soleur-bastion-prd > "$FX/hb_soleur-bastion-prd"; f7_fixtures
   fx prdiff_501 "$REV_DIFF"
   printf -- '--jb1-pr\n500\n--revert-pr\n501\n' > "$FX/args"
 }
 ARM_PASS='2026-12-08T10:05:00.0000000Z SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=PASS reason=ok hops=3 targets=3 ok=3'
+CF_CID1="11111111-2222-3333-4444-555555555555"
+CF_CID2="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+CF_OK_JSON="{\"subcommand\":\"tunnel-connections\",\"connector_count\":1,\"connectors\":[{\"client_id\":\"$CF_CID1\",\"colos\":[\"hel01\"],\"opened_at\":\"2026-12-10T09:00:00Z\",\"conn_count\":4}]}"
+cf_tunnel_ok() { # [<json line>]
+  assert_fixture_dir "$FX"
+  rm -f "$FX/cf_tunnel.rc"
+  local j="$CF_OK_JSON"
+  [[ $# -ge 1 ]] && j="$1"
+  printf 'cloudflare-readonly: tunnel-connections ok\n%s\n' "$j" > "$FX/cf_tunnel"
+}
+cf_tunnel_raw() { # <raw stdout> [<rc>]
+  assert_fixture_dir "$FX"
+  printf '%s' "$1" > "$FX/cf_tunnel"
+  if [[ -n "${2:-}" ]]; then printf '%s\n' "$2" > "$FX/cf_tunnel.rc"; else rm -f "$FX/cf_tunnel.rc"; fi
+}
 base_jb2_merge() {
-  new_fx base.jb2-merge; reh_std; bpre1_fixtures; f7_fixtures; uf_fixtures
+  new_fx base.jb2-merge; reh_std; bpre1_fixtures; f7_fixtures; uf_fixtures; cf_tunnel_ok
   HB_UP soleur-bastion-prd > "$FX/hb_soleur-bastion-prd"
   fx pr_600 "$(pr_obj 600 OPEN main feat-jb2 dddd null null "$GREEN")"
   fx pr_601 "$(pr_obj 601 OPEN feat-jb2 feat-jc eeee null null "$GREEN")"
@@ -385,7 +442,7 @@ base_post_flip() {
   fx "repos/$R/compare/main...eeee" '{"status":"ahead","ahead_by":1,"behind_by":0}'
   fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&per_page=50" "{\"workflow_runs\":[$(run_obj 9501 completed cancelled 5e2 2026-12-10T10:00:10Z 2026-12-10T10:01:00Z),$(run_obj 9502 completed success 5e3 2026-12-10T10:01:10Z 2026-12-10T10:30:00Z)]}"
   fx "$A/runs/9502/jobs?filter=latest&per_page=100" "${JOBS_OK//7001/7502}"
-  fx "$A/jobs/7502/logs" '2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion jump_up_stderr=soleur-jump@127.0.0.1: Permission denied (publickey).'
+  fx "$A/jobs/7502/logs" '2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=soleur-jump@127.0.0.1: Permission denied (publickey).'
   fx "$A/workflows/jump-dial-probe.yml/runs?event=workflow_dispatch&branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9601 completed success 5e3 2026-12-10T10:40:00Z 2026-12-10T10:45:00Z)]}"
   fx "$A/runs/9601/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7601,"name":"probe","conclusion":"success","steps":[]}]}'
   fx "$A/jobs/7601/logs" '2026-12-10T10:44:00.0000000Z SOLEUR_JUMP_DIAL v=1 holder=bastion verdict=PASS targets=4 ok=4'
@@ -417,8 +474,10 @@ base_later_act() {
 # ── running ─────────────────────────────────────────────────────────────────────────────────────────────────
 run_sut() { # [args]: OUT, RC (stderr to $FX/err)
   local e=(PATH="$STUB:/usr/bin:/bin" HOME="$WORK" JFP_TEST=1 JFP_ROOT="$FX/root" JFP_NOW="$NOW" JFP_FX="$FX")
-  [[ -f "$FX/no_bs_token" ]] || e+=(BS_TOKEN=fixture-token-not-a-secret)
+  [[ -f "$FX/no_bs_token" ]] || e+=(BS_TOKEN=fixture-token-not-a-secret BETTERSTACK_API_TOKEN_READONLY=fixture-bs-ro-token)
   [[ -f "$FX/no_bsq" ]] || e+=(BETTERSTACK_QUERY_HOST=fixture.invalid BETTERSTACK_QUERY_USERNAME=fixture BETTERSTACK_QUERY_PASSWORD=fixture-pw)
+  e+=(CF_API_TOKEN=fixture-broad-cf-token CF_API_TOKEN_ZONE_SETTINGS=fixture-cf-zs CF_API_TOKEN_RULESETS=fixture-cf-rs CF_API_TOKEN_PAGERULES_READ=fixture-cf-pr CF_API_TOKEN_AUDIT=fixture-cf-au CF_API_TOKEN_ANALYTICS_READ=fixture-cf-an CF_ZONE_ID=fixture-cf-zone 'PS4=+fixture-ps4: ')
+  [[ -f "$FX/no_cf_cred" ]] || e+=(DOPPLER_PROJECT=soleur DOPPLER_CONFIG=prd_terraform CF_ACCOUNT_ID=00000000000000000000000000000000 CF_TUNNEL_ID=11111111-1111-1111-1111-111111111111 CF_API_TOKEN_TUNNEL_READ=fixture-cf-tunnel-read)
   sync_root
   OUT="$(env -i "${e[@]}" "$BASH" "$SUT" "$@" 2> "$FX/err")"; RC=$?
 }
@@ -465,11 +524,7 @@ POSTA_ITEMS="uf_d uf_b_during uf_a_after uf_b_after uf_c_after "
 LATER_ITEMS="jc_green jlog_flowing b_pre_4c r12_tunnel_write keeper_green r11_lock_row "
 all_ok jb1-merge GO 0 "ok=6 bad=0 unverified=0" "$JB1M_ITEMS"
 all_ok jb1-dispatch GO 0 "ok=5 bad=0 unverified=0" "$JB1D_ITEMS"
-# jb2-merge cannot GO from this script: the connector census has no read-only read yet (it needs a tunnel-connections
-# subcommand in cloudflare-readonly.sh), so it prints unverified on every run and the act stops until it is read by hand.
-all_ok jb2-merge STOP 1 "ok=19 bad=0 unverified=1" "$JB2_ITEMS"
-fresh jb2-merge; act_run jb2-merge
-eq "jb2-merge: the connector census is the only unverified item" "$(grep -E 'result=unverified' <<< "$OUT" | sed 's/.* item=\([a-z0-9_]*\) .*/\1/' | tr '\n' ' ')" "connector_census "
+all_ok jb2-merge GO 0 "ok=20 bad=0 unverified=0" "$JB2_ITEMS"
 all_ok post-flip GO 0 "ok=4 bad=0 unverified=0" "$POST_ITEMS"
 all_ok post-flip-after GO 0 "ok=5 bad=0 unverified=0" "$POSTA_ITEMS"
 all_ok later-act GO 0 "ok=6 bad=0 unverified=0" "$LATER_ITEMS"
@@ -603,7 +658,7 @@ fresh jb1-dispatch
 fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&per_page=50" '{"workflow_runs":[]}'
 fx "$A/workflows/jump-dial-probe.yml/runs?event=workflow_dispatch&branch=main&per_page=50" "{\"workflow_runs\":[$(run_obj 9801 completed failure $SQ 2026-12-10T08:30:00Z 2026-12-10T08:35:00Z)]}"
 fx "$A/runs/9801/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7801,"name":"probe","conclusion":"failure","steps":[]}]}'
-fx "$A/jobs/7801/logs" '2026-12-10T08:31:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 jump_up_stderr=x'
+fx "$A/jobs/7801/logs" '2026-12-10T08:31:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'
 act_run jb1-dispatch
 eq "post_merge_push_apply: with no push-apply, the first bridge run after the squash is read (U3)" "$(res post_merge_push_apply)" "ok"
 
@@ -1077,6 +1132,84 @@ eq "N3 during_read: two reason=ok lines naming different holders is not a single
 fresh jb1-dispatch; fx pr_500 "$(pr_obj 500 MERGED release feat-jb1 "$JB1H" "$MERGED_AT" $SQ "$GREEN")"; act_run jb1-dispatch
 eq "N4 jb1_merged: a J-b1 merged into a branch other than main is bad" "$(res jb1_merged)" "bad"
 
+# #14023: optional kex=<alg> token (post-#13965) + legacy pre-#13965 compatibility + _jump_up_read() JU_T drift + forgery fence
+fresh jb1-dispatch; fx "$A/jobs/7101/logs" '2026-12-10T08:05:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 jump_up_stderr=x'; act_run jb1-dispatch
+eq "K1 post_merge_push_apply: legacy pre-#13965 jump_up line without kex= stays ok" "$(res post_merge_push_apply)" "ok"
+fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:15:00.0000000Z jump_up attempt=1 reason=ok holder=bastion jump_up_stderr=x'; act_run post-flip
+eq "K2 during_read: legacy pre-#13965 jump_up line without kex= stays ok" "$(res during_read)" "ok"
+ok "K2 during_read: legacy line timestamp is extracted into evidence" "$(grep -q 'at 2026-12-10T10:15:00Z' <<< "$(evid during_read)"; echo $?)"
+fresh post-flip-after; fx "$A/jobs/7502/logs" '2026-12-10T10:15:00.0000000Z jump_up attempt=1 reason=ok holder=bastion jump_up_stderr=x'; act_run post-flip-after
+eq "K3 uf_d: legacy pre-#13965 during line feeds post-flip-after stop trigger 4 cleanly" "$(res uf_d)" "ok"
+eq "K3 uf_a_after: legacy pre-#13965 during line feeds post-flip-after U5 window cleanly" "$(res uf_a_after)" "ok"
+for kex_tok in mlkem768x25519-sha256 unknown; do
+  fresh jb1-dispatch; fx "$A/jobs/7101/logs" "2026-12-10T08:05:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 kex=${kex_tok} jump_up_stderr=x"; act_run jb1-dispatch
+  eq "K4 post_merge_push_apply: accepts kex=${kex_tok}" "$(res post_merge_push_apply)" "ok"
+  fresh post-flip; fx "$A/jobs/7502/logs" "2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=${kex_tok} jump_up_stderr=x"; act_run post-flip
+  eq "K4 during_read: accepts kex=${kex_tok}" "$(res during_read)" "ok"
+done
+fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:19:00.0000000Z jump_up attempt=1 reason=unreachable holder=bastion kex=unknown jump_up_stderr=timeout
+2026-12-10T10:20:00.0000000Z jump_up attempt=2 reason=hostkey_mismatch holder=bastion kex=unknown jump_up_stderr=Host key verification failed.
+2026-12-10T10:21:00.0000000Z jump_up attempt=3 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=soleur-jump@127.0.0.1: Permission denied (publickey).'; act_run post-flip
+eq "K5 during_read: multi-attempt retry ending in reason=ok with kex= is ok" "$(res during_read)" "ok"
+ok "K5 during_read: multi-attempt retry uses the reason=ok timestamp" "$(grep -q 'at 2026-12-10T10:21:00Z' <<< "$(evid during_read)"; echo $?)"
+fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:15:00.0000000Z jump_up attempt=1 reason=ok holder=bastion jump_up_stderr=x
+2026-12-10T10:20:00.0000000Z jump_up attempt=2 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'; act_run post-flip
+eq "K6 during_read: two reason=ok lines for the same holder across legacy+kex= formats are ok" "$(res during_read)" "ok"
+ok "K6 during_read: same-holder multiple ok lines take the latest timestamp" "$(grep -q 'at 2026-12-10T10:20:00Z' <<< "$(evid during_read)"; echo $?)"
+fresh post-flip; fx "$A/jobs/7502/logs" $'2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x\r'; act_run post-flip
+eq "K7a during_read: CRLF job log with non-empty jump_up_stderr= is ok" "$(res during_read)" "ok"
+fresh post-flip; fx "$A/jobs/7502/logs" $'2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=\r'; act_run post-flip
+eq "K7b during_read: CRLF job log with empty jump_up_stderr= is ok" "$(res during_read)" "ok"
+k_valid='2026-12-10T10:15:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'
+k_drift_rows=(
+  'malformed kex=foo=bar|2026-12-10T10:25:00.0000000Z jump_up attempt=2 reason=ok holder=bastion kex=foo=bar jump_up_stderr=x'
+  'duplicate kex= tokens|2026-12-10T10:25:00.0000000Z jump_up attempt=2 reason=ok holder=bastion kex=unknown kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'
+  'missing jump_up_stderr=|2026-12-10T10:25:00.0000000Z jump_up attempt=2 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com'
+  'indented HEAD_MSG echo|2026-12-10T10:25:00.0000000Z   HEAD_MSG: jump_up attempt=2 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'
+)
+for k_row in "${k_drift_rows[@]}"; do
+  k_lbl="${k_row%%|*}"; k_bad="${k_row#*|}"
+  fresh post-flip; fx "$A/jobs/7502/logs" "${k_valid}"$'\n'"${k_bad}"; act_run post-flip
+  eq "K8 during_read: valid line + later ${k_lbl} stays ok" "$(res during_read)" "ok"
+  ok "K8 during_read: JU_T ignores later ${k_lbl} and keeps 10:15:00Z" "$(grep -q 'at 2026-12-10T10:15:00Z' <<< "$(evid during_read)"; echo $?)"
+done
+fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'; act_run post-flip
+eq "K9 during_read: single wrong holder with kex= is bad" "$(res during_read)" "bad"
+ok "K9 during_read: single wrong holder with kex= reports ok holders: web-1" "$(grep -q 'ok holders: web-1' <<< "$(evid during_read)"; echo $?)"
+fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:15:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x
+2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 jump_up_stderr=x'; act_run post-flip
+eq "K10a during_read: mixed holders (bastion with kex= + web-1 legacy) is bad" "$(res during_read)" "bad"
+ok "K10a during_read: mixed holders evidence lists both bastion and web-1" "$(grep -q 'ok holders: bastion web-1' <<< "$(evid during_read)"; echo $?)"
+fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:15:00.0000000Z jump_up attempt=1 reason=ok holder=bastion jump_up_stderr=x
+2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'; act_run post-flip
+eq "K10b during_read: mixed holders (bastion legacy + web-1 with kex=) is bad" "$(res during_read)" "bad"
+ok "K10b during_read: mixed holders evidence lists both bastion and web-1" "$(grep -q 'ok holders: bastion web-1' <<< "$(evid during_read)"; echo $?)"
+k_neg_rows=(
+  'empty kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex= jump_up_stderr=x'
+  'leading hyphen in kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=-foo jump_up_stderr=x'
+  'trailing empty @ in kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=foo@ jump_up_stderr=x'
+  'space inside kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=foo bar jump_up_stderr=x'
+  'equals inside kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=foo=bar jump_up_stderr=x'
+  'leading @ in kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=@openssh.com jump_up_stderr=x'
+  'double @ in kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=a@b@c jump_up_stderr=x'
+  $'raw ANSI ESC in kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=foo\x1bbar jump_up_stderr=x'
+  $'raw non-ASCII in kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=foo\xc3\xa9bar jump_up_stderr=x'
+  $'pre-stderr CR after kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=unknown\r jump_up_stderr=x'
+  'duplicate kex= tokens|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=unknown kex=sntrup761x25519-sha512@openssh.com jump_up_stderr=x'
+  'extra token after kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=unknown extra=1 jump_up_stderr=x'
+  'missing jump_up_stderr= with kex=|2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=sntrup761x25519-sha512@openssh.com'
+  'unanchored indented echo with kex=|2026-12-10T10:20:00.0000000Z   HEAD_MSG: jump_up attempt=1 reason=ok holder=bastion kex=unknown jump_up_stderr=x'
+)
+for k_row in "${k_neg_rows[@]}"; do
+  k_lbl="${k_row%%|*}"; k_bad="${k_row#*|}"
+  fresh post-flip; fx "$A/jobs/7502/logs" "$k_bad"; act_run post-flip
+  eq "K11 during_read: rejects ${k_lbl}" "$(res during_read)" "bad"
+done
+fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=hostkey_mismatch holder=bastion kex=unknown jump_up_stderr=jump_up attempt=1 reason=ok holder=bastion kex=unknown jump_up_stderr=x'; act_run post-flip
+eq "K12a during_read: forged reason=ok inside jump_up_stderr= of failed attempt is bad" "$(res during_read)" "bad"
+fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=bastion kex=unknown jump_up_stderr= holder=web-1 jump_up_stderr=x'; act_run post-flip
+eq "K12b during_read: forged holder=web-1 inside jump_up_stderr= of valid bastion line is ignored (ok)" "$(res during_read)" "ok"
+
 echo "=== review rows: patch-id, run selection, pins, C2 ==="
 fresh jb1-merge; fx prdiff_501 "$(sed 's/^+b$/+b  /' <<< "$REV_DIFF")"; act_run jb1-merge
 ok "N5 fixture: the whitespace-only revert really differs from the true one" "$([[ "$(sed 's/^+b$/+b  /' <<< "$REV_DIFF")" != "$REV_DIFF" ]]; echo $?)"
@@ -1212,19 +1345,184 @@ eq "D5 c2_refusal_cited reads main's tip, not the working tree (the call is gone
 eq "D5 staleness_tuple reads the lock at main's tip, not the working tree's edit" "$(res staleness_tuple)" "ok"
 unset -f sync_root; eval "$SYNC_DEF"
 
-# #7797: under xtrace, a live Better Stack credential in the environment is refused before anything runs (exit 78)
+echo "=== connector_census (#13859): committed holders + cloudflare-readonly tunnel-connections ==="
+m_cf_lock() { assert_fixture_dir "$FX"; printf '%s\n' "$1" > "$FX/root/apps/web-platform/infra/tunnel-connector-holders.lock"; }
+m_cf_lock_rm() { assert_fixture_dir "$FX"; rm -f "$FX/root/apps/web-platform/infra/tunnel-connector-holders.lock"; }
+m_cf_vtf() { assert_fixture_dir "$FX"; printf '%s\n' "$1" > "$FX/root/apps/web-platform/infra/variables.tf"; }
+m_cf_vtf_rm() { assert_fixture_dir "$FX"; rm -f "$FX/root/apps/web-platform/infra/variables.tf"; }
+m_cf_ro_rm() { assert_fixture_dir "$FX"; rm -f "$FX/root/plugins/soleur/scripts/cloudflare-readonly.sh"; }
+m_cf_ro_nox() { assert_fixture_dir "$FX"; chmod -x "$FX/root/plugins/soleur/scripts/cloudflare-readonly.sh"; }
+m_cf_no_cred() { assert_fixture_dir "$FX"; touch "$FX/no_cf_cred"; }
+m_cf_holders_2() {
+  m_cf_lock 'tunnel_connector_holders 2'
+  m_cf_vtf 'variable "tunnel_connector_holders" {
+  type    = set(string)
+  default = ["web-2", "bastion"]
+}'
+}
+m_cf_holder_web1() {
+  m_cf_lock 'tunnel_connector_holders 1'
+  m_cf_vtf 'variable "tunnel_connector_holders" {
+  type    = set(string)
+  default = ["web-1"]
+}'
+}
+m_cf_multiline_hcl() {
+  m_cf_vtf '# leading comment
+variable "other_var" {
+  default = ["web-1"]
+}
+variable "tunnel_connector_holders" {
+  description = "holders with \"bastion\" and {braces}"
+  type        = set(string)
+  /* block comment
+     default = ["web-1"] */
+  default     = [
+    # hash comment
+    "web-2", // inline comment
+  ]
+  validation {
+    condition     = true
+    error_message = "ok"
+  }
+}'
+}
+
+m_cf_heredoc_hcl() {
+  m_cf_vtf 'variable "preceding" {
+  description = <<EOF
+{
+default = ["web-1"]
+/* unclosed comment and "unclosed quote
+EOF
+  default = "ok"
+}
+variable "tunnel_connector_holders" {
+  description = <<-EOT
+    { braces inside indented heredoc
+    default = ["web-1"]
+    /* block comment marker
+  EOT
+  my-default = ["web-1"]
+  default    = ["web-2"]
+}'
+}
+m_cf_inline_block_comment_hcl() {
+  m_cf_vtf 'variable/*c*/"tunnel_connector_holders"/*c*/{
+  default/*c*/=/*c*/["web-2"]
+}'
+}
+m_cf_unclosed_after_hcl() {
+  m_cf_vtf 'variable "tunnel_connector_holders" {
+  default = ["web-2"]
+}
+variable "trailing_unclosed" {'
+}
+m_cf_unterminated_heredoc_hcl() {
+  # Split the heredoc marker so static shell-heredoc scanners (guard-vacuity-floor.test.sh) do not treat it as an unclosed shell heredoc.
+  m_cf_vtf "$(printf 'variable "tunnel_connector_holders" {\n  description = %s%s\n  default = ["web-2"]\n}' '<<' 'EOF')"
+}
+
+fresh jb2-merge; act_run jb2-merge
+eq "connector_census: 1 connector on web-2 is ok and jb2-merge is GO" "$(res connector_census)/$(verdict)/$RC" "ok/GO/0"
+ok "connector_census: ok evidence cites F5 elimination, client_id, colos, conns, opened_at" \
+  "$(ev="$(evid connector_census)"; [[ "$ev" == *"live=1 expected=1 holder=web-2 (F5 elimination main="* && "$ev" == *"client_id=$CF_CID1 colos=hel01 conns=4 opened_at=2026-12-10T09:00:00Z"* ]]; echo $?)"
+eq "connector_census: wrapper invoked with tunnel-connections only" "$(cat "$FX/cf_calls")" "tunnel-connections"
+ok "connector_census: env -u strips Better Stack creds, CF_API_TOKEN, unused CF_API_TOKEN_*, CF_ZONE_ID, PS4 before exec" "$([[ ! -s "$FX/cf_leaked_env" ]]; echo $?)"
+eq "connector_census: env -u preserves DOPPLER_PROJECT, DOPPLER_CONFIG, CF_ACCOUNT_ID, CF_TUNNEL_ID, CF_API_TOKEN_TUNNEL_READ" \
+  "$(cat "$FX/cf_passed_env")" \
+  $'DOPPLER_PROJECT=soleur\nDOPPLER_CONFIG=prd_terraform\nCF_ACCOUNT_ID=00000000000000000000000000000000\nCF_TUNNEL_ID=11111111-1111-1111-1111-111111111111\nCF_API_TOKEN_TUNNEL_READ=fixture-cf-tunnel-read'
+
+fresh jb2-merge
+cf_tunnel_ok "{\"subcommand\":\"tunnel-connections\",\"connector_count\":1,\"connectors\":[{\"client_id\":\"$CF_CID1\",\"colos\":[\"hel01\"],\"opened_at\":\"2026-12-12T10:00:01.05Z\",\"conn_count\":4}]}"
+act_run jb2-merge
+eq "connector_census: fractional-second opened_at is ok" "$(res connector_census)" "ok"
+ok "connector_census: fractional-second opened_at preserved in evidence" "$(grep -q 'opened_at=2026-12-12T10:00:01.05Z' <<< "$(evid connector_census)"; echo $?)"
+
+fresh jb2-merge
+cf_tunnel_ok "{\"subcommand\":\"tunnel-connections\",\"connector_count\":1,\"connectors\":[{\"client_id\":\"$CF_CID1\",\"colos\":[\"hel0\",\"ams01\"],\"opened_at\":null,\"conn_count\":4}]}"
+act_run jb2-merge
+eq "connector_census: opened_at null with 2 colos is ok" "$(res connector_census)" "ok"
+ok "connector_census: opened_at null prints opened_at=none and both colos" "$(grep -q 'colos=hel0,ams01 conns=4 opened_at=none' <<< "$(evid connector_census)"; echo $?)"
+
+fresh jb2-merge; m_cf_multiline_hcl; act_run jb2-merge
+eq "connector_census: multi-line HCL with comments and trailing comma is ok" "$(res connector_census)" "ok"
+fresh jb2-merge; m_cf_heredoc_hcl; act_run jb2-merge
+eq "connector_census: HCL with normal/indented heredocs and hyphenated identifier parses cleanly" "$(res connector_census)" "ok"
+fresh jb2-merge; m_cf_inline_block_comment_hcl; act_run jb2-merge
+eq "connector_census: HCL with single-line /*comment*/ between tokens parses cleanly" "$(res connector_census)" "ok"
+
+row jb2-merge connector_census bad "0 live connectors" cf_tunnel_ok '{"subcommand":"tunnel-connections","connector_count":0,"connectors":[]}'
+ok "connector_census: 0 connectors evidence cites live=0" "$(grep -q 'live=0 expected=1 holder=web-2' <<< "$(evid connector_census)"; echo $?)"
+row jb2-merge connector_census bad "2 live connectors" cf_tunnel_ok "{\"subcommand\":\"tunnel-connections\",\"connector_count\":2,\"connectors\":[{\"client_id\":\"$CF_CID1\",\"colos\":[\"hel01\"],\"opened_at\":\"2026-12-10T09:00:00Z\",\"conn_count\":2},{\"client_id\":\"$CF_CID2\",\"colos\":[\"ams01\"],\"opened_at\":\"2026-12-10T09:05:00Z\",\"conn_count\":2}]}"
+ok "connector_census: 2 connectors evidence cites live=2 and both client_ids" "$(grep -q "live=2 expected=1 holder=web-2 .* client_ids=$CF_CID1,$CF_CID2" <<< "$(evid connector_census)"; echo $?)"
+row jb2-merge connector_census bad "lock count disagrees with variables.tf default" m_cf_lock 'tunnel_connector_holders 2'
+row jb2-merge connector_census bad "committed single holder is web-1, not web-2" m_cf_holder_web1
+
+row jb2-merge connector_census unverified "committed 2-holder post-C-b state (web-2, bastion)" m_cf_holders_2
+ok "connector_census: 2-holder evidence names multi-holder n=2 and post-C-b Sentry limit" \
+  "$(ev="$(evid connector_census)"; [[ "$ev" == *"n=2"* && "$ev" == *"post-C-b"* && "$ev" == *"Sentry bastion-identity"* ]]; echo $?)"
+row jb2-merge connector_census unverified "tunnel-connector-holders.lock absent" m_cf_lock_rm
+row jb2-merge connector_census unverified "tunnel-connector-holders.lock malformed (zero)" m_cf_lock 'tunnel_connector_holders 0'
+row jb2-merge connector_census unverified "tunnel-connector-holders.lock malformed (two lines)" m_cf_lock $'tunnel_connector_holders 1\ntunnel_connector_holders 1'
+row jb2-merge connector_census unverified "variables.tf absent" m_cf_vtf_rm
+row jb2-merge connector_census unverified "variables.tf missing tunnel_connector_holders block" m_cf_vtf 'variable "other" { default = ["web-2"] }'
+row jb2-merge connector_census unverified "variables.tf duplicate holder entry" m_cf_vtf 'variable "tunnel_connector_holders" { default = ["web-2", "web-2"] }'
+row jb2-merge connector_census unverified "variables.tf non-string default element" m_cf_vtf 'variable "tunnel_connector_holders" { default = [1] }'
+row jb2-merge connector_census unverified "variables.tf multiple default attributes" m_cf_vtf $'variable "tunnel_connector_holders" {\n  default = ["web-2"]\n  default = ["web-2"]\n}'
+row jb2-merge connector_census unverified "variables.tf unclosed brace after target block" m_cf_unclosed_after_hcl
+row jb2-merge connector_census unverified "variables.tf unterminated heredoc" m_cf_unterminated_heredoc_hcl
+row jb2-merge connector_census unverified "cloudflare-readonly.sh missing" m_cf_ro_rm
+row jb2-merge connector_census unverified "cloudflare-readonly.sh not executable" m_cf_ro_nox
+row jb2-merge connector_census unverified "wrapper exit 10 no-credential" m_cf_no_cred
+ok "connector_census: exit 10 extracts leading reason token without parenthetical text" \
+  "$(ev="$(evid connector_census)"; [[ "$ev" == "cloudflare-readonly tunnel-connections rc=10 reason=no-credential" ]]; echo $?)"
+row jb2-merge connector_census unverified "wrapper exit 11 token-lacks-scope" cf_tunnel_raw $'cloudflare-readonly: tunnel-connections unverified - token-lacks-scope\n' 11
+eq "connector_census: exit 11 reason" "$(evid connector_census)" "cloudflare-readonly tunnel-connections rc=11 reason=token-lacks-scope"
+row jb2-merge connector_census unverified "wrapper exit 14 bad-response (shape)" cf_tunnel_raw $'cloudflare-readonly: tunnel-connections unverified - bad-response (shape)\n' 14
+eq "connector_census: exit 14 reason" "$(evid connector_census)" "cloudflare-readonly tunnel-connections rc=14 reason=bad-response"
+row jb2-merge connector_census unverified "wrapper exit 64 refused" cf_tunnel_raw '' 64
+eq "connector_census: exit 64 reason" "$(evid connector_census)" "cloudflare-readonly tunnel-connections rc=64 reason=refused-source-or-id"
+row jb2-merge connector_census unverified "wrapper exit 78 xtrace" cf_tunnel_raw '' 78
+eq "connector_census: exit 78 reason" "$(evid connector_census)" "cloudflare-readonly tunnel-connections rc=78 reason=xtrace"
+row jb2-merge connector_census unverified "wrapper exit 126 unknown" cf_tunnel_raw $'unexpected error text\n' 126
+eq "connector_census: exit 126 reason fallback is unknown" "$(evid connector_census)" "cloudflare-readonly tunnel-connections rc=126 reason=unknown"
+row jb2-merge connector_census unverified "rc=0 non-newline-terminated stdout" cf_tunnel_raw $'cloudflare-readonly: tunnel-connections ok\n'"$CF_OK_JSON"
+row jb2-merge connector_census unverified "rc=0 1-line stdout" cf_tunnel_raw $'cloudflare-readonly: tunnel-connections ok\n'
+row jb2-merge connector_census unverified "rc=0 empty stdout" cf_tunnel_raw ''
+row jb2-merge connector_census unverified "rc=0 wrong line-1 header" cf_tunnel_raw $'cloudflare-readonly: ssl-mode ok\n'"$CF_OK_JSON"$'\n'
+row jb2-merge connector_census unverified "3-line stdout" cf_tunnel_raw $'cloudflare-readonly: tunnel-connections ok\n{"subcommand":"tunnel-connections","connector_count":1,"connectors":[{"client_id":"11111111-2222-3333-4444-555555555555","colos":["hel01"],"opened_at":"2026-12-10T09:00:00Z","conn_count":1}]}\nextra\n'
+row jb2-merge connector_census unverified "trailing blank line" cf_tunnel_raw $'cloudflare-readonly: tunnel-connections ok\n{"subcommand":"tunnel-connections","connector_count":1,"connectors":[{"client_id":"11111111-2222-3333-4444-555555555555","colos":["hel01"],"opened_at":"2026-12-10T09:00:00Z","conn_count":1}]}\n\n'
+row jb2-merge connector_census unverified "malformed JSON on line 2" cf_tunnel_raw $'cloudflare-readonly: tunnel-connections ok\nnot-json\n'
+row jb2-merge connector_census unverified "multi-JSON concatenated on line 2" cf_tunnel_ok "{\"subcommand\":\"tunnel-connections\",\"connector_count\":1,\"connectors\":[{\"client_id\":\"$CF_CID1\",\"colos\":[\"hel01\"],\"opened_at\":\"2026-12-10T09:00:00Z\",\"conn_count\":1}]}{\"extra\":true}"
+row jb2-merge connector_census unverified "extra key origin_ip on connector" cf_tunnel_ok "{\"subcommand\":\"tunnel-connections\",\"connector_count\":1,\"connectors\":[{\"client_id\":\"$CF_CID1\",\"colos\":[\"hel01\"],\"opened_at\":\"2026-12-10T09:00:00Z\",\"conn_count\":1,\"origin_ip\":\"198.51.100.1\"}]}"
+row jb2-merge connector_census unverified "wrong subcommand in JSON" cf_tunnel_ok "{\"subcommand\":\"ssl-mode\",\"connector_count\":1,\"connectors\":[{\"client_id\":\"$CF_CID1\",\"colos\":[\"hel01\"],\"opened_at\":\"2026-12-10T09:00:00Z\",\"conn_count\":1}]}"
+row jb2-merge connector_census unverified "float-formatted connector_count (0.0)" cf_tunnel_ok '{"subcommand":"tunnel-connections","connector_count":0.0,"connectors":[]}'
+row jb2-merge connector_census unverified "float-formatted conn_count (1.0)" cf_tunnel_ok "{\"subcommand\":\"tunnel-connections\",\"connector_count\":1,\"connectors\":[{\"client_id\":\"$CF_CID1\",\"colos\":[\"hel01\"],\"opened_at\":\"2026-12-10T09:00:00Z\",\"conn_count\":1.0}]}"
+row jb2-merge connector_census unverified "connector_count disagrees with connectors length" cf_tunnel_ok "{\"subcommand\":\"tunnel-connections\",\"connector_count\":1,\"connectors\":[{\"client_id\":\"$CF_CID1\",\"colos\":[\"hel01\"],\"opened_at\":\"2026-12-10T09:00:00Z\",\"conn_count\":1},{\"client_id\":\"$CF_CID2\",\"colos\":[\"ams01\"],\"opened_at\":\"2026-12-10T09:00:00Z\",\"conn_count\":1}]}"
+row jb2-merge connector_census unverified "invalid client_id (uppercase UUID)" cf_tunnel_ok '{"subcommand":"tunnel-connections","connector_count":1,"connectors":[{"client_id":"11111111-2222-3333-4444-55555555555A","colos":["hel01"],"opened_at":"2026-12-10T09:00:00Z","conn_count":1}]}'
+row jb2-merge connector_census unverified "empty colos array" cf_tunnel_ok "{\"subcommand\":\"tunnel-connections\",\"connector_count\":1,\"connectors\":[{\"client_id\":\"$CF_CID1\",\"colos\":[],\"opened_at\":\"2026-12-10T09:00:00Z\",\"conn_count\":1}]}"
+row jb2-merge connector_census unverified "invalid colos entry" cf_tunnel_ok "{\"subcommand\":\"tunnel-connections\",\"connector_count\":1,\"connectors\":[{\"client_id\":\"$CF_CID1\",\"colos\":[\"198.51.100.1\"],\"opened_at\":\"2026-12-10T09:00:00Z\",\"conn_count\":1}]}"
+row jb2-merge connector_census unverified "non-positive conn_count (0)" cf_tunnel_ok "{\"subcommand\":\"tunnel-connections\",\"connector_count\":1,\"connectors\":[{\"client_id\":\"$CF_CID1\",\"colos\":[\"hel01\"],\"opened_at\":\"2026-12-10T09:00:00Z\",\"conn_count\":0}]}"
+row jb2-merge connector_census unverified "invalid opened_at timestamp" cf_tunnel_ok "{\"subcommand\":\"tunnel-connections\",\"connector_count\":1,\"connectors\":[{\"client_id\":\"$CF_CID1\",\"colos\":[\"hel01\"],\"opened_at\":\"not-a-timestamp\",\"conn_count\":1}]}"
+
+fresh jb2-merge; sync_root; sync_root() { :; }; m_cf_holder_web1; m_cf_lock 'tunnel_connector_holders 2'; act_run jb2-merge
+eq "D5 connector_census reads tunnel-connector-holders.lock and variables.tf at main's tip, not the working tree" "$(res connector_census)" "ok"
+unset -f sync_root; eval "$SYNC_DEF"
+
+# #7797: under xtrace, a live Better Stack or Cloudflare credential in the environment is refused before anything runs (exit 78)
 XT_ERR="$WORK/xtrace.err"
-for xt_var in BETTERSTACK_QUERY_PASSWORD BS_TOKEN BETTERSTACK_API_TOKEN_READONLY; do
-  env -u BETTERSTACK_QUERY_PASSWORD -u BS_TOKEN -u BETTERSTACK_API_TOKEN_READONLY "$xt_var=synthetic-not-a-secret" \
+for xt_var in BETTERSTACK_QUERY_PASSWORD BS_TOKEN BETTERSTACK_API_TOKEN_READONLY CF_API_TOKEN_TUNNEL_READ CF_API_TOKEN; do
+  env -u BETTERSTACK_QUERY_PASSWORD -u BS_TOKEN -u BETTERSTACK_API_TOKEN_READONLY -u CF_API_TOKEN_TUNNEL_READ -u CF_API_TOKEN "$xt_var=synthetic-not-a-secret" \
     bash -x "$SUT" --act jb1-merge > /dev/null 2> "$XT_ERR"; xt_rc=$?
   eq "#7797 xtrace with $xt_var set is refused (exit 78)" "$xt_rc" "78"
   ok "#7797 ... and the refusal is the first thing traced: no value reaches stderr" "$(grep -q 'synthetic-not-a-secret' "$XT_ERR"; [[ $? -ne 0 ]]; echo $?)"
 done
-env -u BETTERSTACK_QUERY_PASSWORD -u BS_TOKEN -u BETTERSTACK_API_TOKEN_READONLY bash -x "$SUT" > /dev/null 2> "$XT_ERR"; xt_rc=$?
+env -u BETTERSTACK_QUERY_PASSWORD -u BS_TOKEN -u BETTERSTACK_API_TOKEN_READONLY -u CF_API_TOKEN_TUNNEL_READ -u CF_API_TOKEN bash -x "$SUT" > /dev/null 2> "$XT_ERR"; xt_rc=$?
 eq "#7797 xtrace with no credential set is not refused (usage error, exit 2)" "$xt_rc" "2"
 
 echo
-MIN_CASES=383
+MIN_CASES=504
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

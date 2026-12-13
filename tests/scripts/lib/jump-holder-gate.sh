@@ -52,9 +52,9 @@
 #     The step needs DOPPLER_TOKEN in env only for the rare plan that touches the key (the loader above).
 #     Rotation order (bastion-host.md): drain (holder off the bastion), rotate, replace, flip back.
 #
-# [repo-root] defaults to the repository this file lives in (never the cwd). Every ABORT is a `::error::` annotation that
-# names its verdict (or `json-argument`, `bad-argument`, `unreadable-plan`, `changed-during-show`, `unevaluated`,
-# `unrecorded`, `unbound`, `changed`) and a per-verdict remedy.
+# [repo-root] defaults to the repository this file lives in (never the cwd). Every ABORT is a `::error::` annotation:
+# verdict ABORTs name the verdict and a per-verdict remedy; pre-verdict/binding ABORTs (`json-argument`, `bad-argument`,
+# `unreadable-plan`, `changed-during-show`, `unevaluated`, `unrecorded`, `unbound`, `changed`) name their code and diagnostic message.
 # Sourced, never executed: it defines functions and the JUMP_GATE_* constants and changes no shell option.
 
 _JHG_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -196,7 +196,7 @@ ci_key_rotation_gate() {
   abs="${abs%/}/$(basename -- "$plan")"
   rm -f -- "$rec" 2>/dev/null   # a refusal below leaves no record of an earlier pass on this path
   sum1="$(_jhg_sha256 < "$plan")" || sum1=""
-  # lint-trap-ownership: ok — every return path below rm -f's it, and a sourced library must not trap EXIT over its caller's (ADR-129 rule (c))
+  # lint-trap-ownership: ok — every return path below shreds/removes it, and a sourced library must not trap EXIT over its caller's (ADR-129 rule (c))
   js="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/jhg-show.XXXXXXXX")" || {
     echo "::error::${g}: ABORT — unreadable-plan: mktemp for the plan JSON failed. ${tail}"
     return 1; }
@@ -207,18 +207,18 @@ ci_key_rotation_gate() {
   fi
   sum2="$(_jhg_sha256 < "$plan")" || sum2=""
   if [[ -z "$sum1" || "$sum1" != "$sum2" ]]; then
-    rm -f -- "$js"
+    shred -u -- "$js" 2>/dev/null || rm -f -- "$js"
     echo "::error::${g}: ABORT — changed-during-show: the saved plan's sha256 before terraform show (${sum1:0:12}) differs from after it (${sum2:0:12}), or could not be taken; the JSON graded may not be the plan applied. ${tail}"
     return 1
   fi
   if [[ "$rc" -ne 0 ]]; then
-    rm -f -- "$js"
+    shred -u -- "$js" 2>/dev/null || rm -f -- "$js"
     echo "::error::${g}: ABORT — unreadable-plan: terraform show -json ${plan} exited ${rc}; an unreadable plan is not a plan without the key. ${tail}"
     return 1
   fi
   rc=0
   _jhg_grade "$js" "$root" || rc=$?
-  rm -f -- "$js"
+  shred -u -- "$js" 2>/dev/null || rm -f -- "$js"
   [[ "$rc" -eq 0 ]] || return 1
   if ! ( umask 077; mkdir -p -- "${rec%/*}" && chmod 700 -- "${rec%/*}" && printf '%s\n' "$sum1" > "$rec" ) 2>/dev/null; then
     rm -f -- "$rec" 2>/dev/null

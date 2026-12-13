@@ -21,9 +21,10 @@
 #   When the jump does not pass, no target is dialled: each prints banner=skipped hostkey=skipped kex=skipped.
 #
 # OUTPUT (stdout and the step summary; nothing remote-controlled is ever printed -- a banner is reduced to
-# ok|absent, and the dial's stderr stays in the 0600 file teardown.sh shreds):
-#   SOLEUR_JUMP_DIAL v=1 holder=<h> target=jump banner=n/a hostkey=<ok|mismatch|unreachable|kex_closed> kex=<alg|unknown>
-#   SOLEUR_JUMP_DIAL v=1 holder=<h> target=<t> banner=<ok|absent|skipped> hostkey=<ok|mismatch|jump_refused|unreachable|skipped> kex=<alg|unknown|skipped>
+# ok|absent, the raw dial stderr stays in the 0600 file teardown.sh shreds, and failed lines where hostkey is
+# neither ok nor skipped append sanitized <=160-char JUMP_DIAL_STDERR as `cause=<text>` when non-blank):
+#   SOLEUR_JUMP_DIAL v=1 holder=<h> target=jump banner=n/a hostkey=<ok|mismatch|unreachable|kex_closed> kex=<alg|unknown>[ cause=<sanitized>]
+#   SOLEUR_JUMP_DIAL v=1 holder=<h> target=<t> banner=<ok|absent|skipped> hostkey=<ok|mismatch|jump_refused|unreachable|skipped> kex=<alg|unknown|skipped>[ cause=<sanitized>]
 #   SOLEUR_JUMP_DIAL v=1 holder=<h> verdict=<PASS|FAIL> targets=<n> ok=<n>
 # `targets` counts the jump plus every target; `ok` counts the hosts that passed. PASS needs the jump ok and
 # at least one target, every one with banner=ok and hostkey=ok. FAIL exits 1; targets=0 (no host list) is
@@ -73,6 +74,16 @@ esac
 emit() {
   LINES+=("$1")
   printf '%s\n' "$1"
+}
+
+CAUSE_SUFFIX=""
+set_cause_suffix() { # <hostkey> -> sets CAUSE_SUFFIX to " cause=<sanitized <=160 chars>" on failed dials, else ""
+  CAUSE_SUFFIX=""
+  [[ "$1" != ok && "$1" != skipped ]] || return 0
+  local cause_val="${JUMP_DIAL_STDERR:-}"
+  cause_val="${cause_val:0:160}"
+  [[ -n "${cause_val// /}" ]] || return 0
+  CAUSE_SUFFIX=" cause=${cause_val}"
 }
 
 finish() { # <holder> <verdict> <targets> <ok>
@@ -129,7 +140,7 @@ rh_recheck() {
   done
 }
 rehearse() {
-  local holder_root holder rcfg kw a _b _rest hosts=() hops=() targets=() t i w r ip banner thk text ok=0
+  local holder_root holder rcfg kw a _b _rest hosts=() hops=() targets=() t i w r g ip first banner thk text ok=0
   holder_root="$REPO_ROOT"
   # shellcheck source=scripts/lib/jump-holder.sh
   source "$REPO_ROOT/scripts/lib/jump-holder.sh"
@@ -164,9 +175,11 @@ rehearse() {
     rh_finish FAIL "${r:-$(rh_hop_reason "${RH_STAGES[$i]}" "$w")}" 3 3 0
   done
   for t in "${targets[@]}"; do
-    ip="$(ssh -G -F "$rcfg" "$t" 2>/dev/null | awk '$1 == "hostname" { print $2; exit }')" || ip=""
+    g="$(ssh -G -F "$rcfg" "$t" 2>/dev/null)" || g=""
+    ip="$(awk '$1 == "hostname" { print $2; exit }' <<<"$g")"
     banner=absent
     if [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+      first=""
       first="$(timeout 45 ssh -F "$rcfg" -W "${ip}:22" jump </dev/null 2>/dev/null | head -n 1 | tr -d '\r')" || true   # pipefail: a hop closing after the banner (255) or the timeout (124) keeps the banner read
       [[ "$first" == SSH-2.0-* ]] && banner=ok
     fi
@@ -223,7 +236,8 @@ if jump_dial_check jump; then jhk=ok; else
   esac
 fi
 jkex="${JUMP_DIAL_KEX:-unknown}"
-emit "${PREFIX} holder=${holder} target=jump banner=n/a hostkey=${jhk} kex=${jkex}"
+set_cause_suffix "$jhk"
+emit "${PREFIX} holder=${holder} target=jump banner=n/a hostkey=${jhk} kex=${jkex}${CAUSE_SUFFIX}"
 [[ "$jhk" == ok ]] && ok=$((ok + 1))
 
 # Every target, never stopping at the first failure.
@@ -233,10 +247,12 @@ for t in "${hosts[@]:1}"; do
     emit "${PREFIX} holder=${holder} target=${t} banner=skipped hostkey=skipped kex=skipped"
     continue
   fi
-  ip="$(ssh -G -F "$CFG" "$t" 2>/dev/null | awk '$1 == "hostname" { print $2; exit }')" || ip=""
+  g="$(ssh -G -F "$CFG" "$t" 2>/dev/null)" || g=""
+  ip="$(awk '$1 == "hostname" { print $2; exit }' <<<"$g")"
   banner=absent
   if [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
-    first="$(timeout 45 ssh -F "$CFG" -W "${ip}:22" jump </dev/null 2>/dev/null | head -n 1 | tr -d '\r')" || first=""
+    first=""
+    first="$(timeout 45 ssh -F "$CFG" -W "${ip}:22" jump </dev/null 2>/dev/null | head -n 1 | tr -d '\r')" || true
     [[ "$first" == SSH-2.0-* ]] && banner=ok
   fi
   if jump_dial_check "$t"; then thk=ok; else
@@ -247,7 +263,8 @@ for t in "${hosts[@]:1}"; do
     esac
   fi
   tkex="${JUMP_DIAL_KEX:-unknown}"
-  emit "${PREFIX} holder=${holder} target=${t} banner=${banner} hostkey=${thk} kex=${tkex}"
+  set_cause_suffix "$thk"
+  emit "${PREFIX} holder=${holder} target=${t} banner=${banner} hostkey=${thk} kex=${tkex}${CAUSE_SUFFIX}"
   [[ "$banner" == ok && "$thk" == ok ]] && ok=$((ok + 1))
 done
 

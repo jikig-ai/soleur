@@ -1563,6 +1563,7 @@ SHIM
     kf="$(_envval CI_SSH_KEYFILE "$G2_ENV")"
     env -i PATH=/usr/bin:/bin HOME="$troot" GITHUB_ENV="$G2_ENV" RUNNER_TEMP="$troot/rt" GITHUB_WORKSPACE="$ROOT" \
       ACTION_PATH="$ACTION_DIR" HOLDER=web-1 CI_SSH_KEYFILE="$kf" \
+      SERVER_IP_INPUT="$sip" ALLOWED_HOSTS_INPUT=web-1,git-data \
       GIT_DATA_KEY_INPUT="$troot/rt/gd-root-key" GIT_DATA_PIN_INPUT="$troot/rt/git-data.pin" \
       bash --noprofile --norc -eo pipefail "$T/bridge-generate.sh" >> "$troot/stdout" 2>&1
     G2_GEN_RC=$?
@@ -1593,8 +1594,9 @@ SHIM
   if [ -f "$SC_CFG" ] && [ "$(stat -c %a "$SC_CFG")" = 600 ]; then pass "SC1: the bridge's generator writes the config, mode 600"
   else fail "SC1: no 0600 config was written" "$(tr '\n' '|' < "$SR/stdout" | sed 's/::/: :/g' | tail -c 300)"; fi
   if [ "$(head -n 1 "$SC_KH" 2>/dev/null)" = "web-1 $WEB1_PIN" ] && grep -qxF "git-data $GD_PIN" "$SC_KH" 2>/dev/null \
-     && [ "$(stat -c %a "$SC_KH" 2>/dev/null)" = 444 ] && [ "$(grep -c . "$SC_KH")" = 3 ]; then
-    pass "SC7: <config>.known_hosts is 'web-1 <committed pin>' first, holds 'git-data <precheck pin>', three pins in all, mode 444 (the shared writer, once per alias)"
+     && ! grep -q '^web-2 ' "$SC_KH" 2>/dev/null \
+     && [ "$(stat -c %a "$SC_KH" 2>/dev/null)" = 444 ] && [ "$(grep -c . "$SC_KH")" = 2 ]; then
+    pass "SC7: <config>.known_hosts is 'web-1 <committed pin>' first, holds 'git-data <precheck pin>', two pins in all (web-2 absent under allowed-hosts), mode 444 (the shared writer, once per alias)"
   else fail "SC7: the known_hosts file differs" "[$(tr '\n' '|' < "$SC_KH" 2>/dev/null | cut -c1-300)]"; fi
   _gw="$(ssh -G -F "$SC_CFG" "$WEB1_IP" 2>/dev/null)"; _gg="$(ssh -G -F "$SC_CFG" "$GD_IP" 2>/dev/null)"
   _kfa="$(_envval CI_SSH_KEYFILE "$SR/github_env")"
@@ -1616,7 +1618,8 @@ SHIM
     rm -rf "$r"; mkdir -p "$r/rt" || { printf 'FAIL SETUP: mkdir sc\n' >&2; exit 1; }
     : > "$r/github_env"
     env -i PATH=/usr/bin:/bin HOME="$r" GITHUB_ENV="$r/github_env" RUNNER_TEMP="$r/rt" GITHUB_WORKSPACE="$ROOT" \
-      ACTION_PATH="$ACTION_DIR" HOLDER=web-1 CI_SSH_KEYFILE="$2" GIT_DATA_KEY_INPUT="$3" GIT_DATA_PIN_INPUT="$4" \
+      ACTION_PATH="$ACTION_DIR" HOLDER=web-1 CI_SSH_KEYFILE="$2" SERVER_IP_INPUT="$WEB1_IP" ALLOWED_HOSTS_INPUT=web-1,git-data \
+      GIT_DATA_KEY_INPUT="$3" GIT_DATA_PIN_INPUT="$4" \
       bash --noprofile --norc -eo pipefail "$T/bridge-generate.sh" > "$r/stdout" 2>&1
     SC_RC=$?; SCR_CFG="$r/rt/jump-ssh-config"; SCR_OUT="$r/stdout"
   }
@@ -4307,6 +4310,7 @@ gen_step() { # <runner-temp>
   : > "$1/github_env"
   env -i PATH=/usr/bin:/bin HOME=/root RUNNER_TEMP="$1" GITHUB_ENV="$1/github_env" GITHUB_WORKSPACE=/ws \
     ACTION_PATH=/ws/.github/actions/cf-tunnel-ssh-bridge HOLDER=web-1 CI_SSH_KEYFILE=/tmp/ci \
+    SERVER_IP_INPUT="$WEB1" ALLOWED_HOSTS_INPUT=web-1,git-data \
     GIT_DATA_KEY_INPUT="$1/gd-root-key" GIT_DATA_PIN_INPUT="$1/git-data.pin" bash --noprofile --norc -eo pipefail /work/sshcfg.sh
 }
 gen_step /rt > /out/sshcfg.out 2>&1

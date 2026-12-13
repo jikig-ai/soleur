@@ -85,6 +85,11 @@ export const PUBLIC_PATHS = [
   // anonymous visitor it exists to serve. Same class as #4017 (/api/inngest).
   // NARROW exact path — do NOT broaden to /api.
   "/api/waitlist",
+  // /api/apply: public cross-origin Beta Tester application intake posted from
+  // soleur.ai/pricing/ (Segment B, #13980, ADR-345). Carries no session cookie —
+  // Supabase middleware would 307→/login before the route's own validateOrigin
+  // (extraOrigins) + honeypot + cf-connecting-ip throttle run. NARROW exact path.
+  "/api/apply",
   "/invite",
   // /offline.html: static, script-free PWA offline fallback (public/offline.html)
   // served by the service worker's navigate branch. The middleware matcher does
