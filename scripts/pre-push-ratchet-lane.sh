@@ -808,12 +808,14 @@ done
 #     receipt noted);
 #   * ci-step-only (#14096) — a suite in no group that a pull_request or
 #     merge_group workflow executes from a run: step SKIPs: a PR-time workflow
-#     check judges it, and that check is NOT a required one (the `test` context
-#     never runs a group-less suite). A failed scan or degraded membership runs
-#     it, and run-all.sh's direct children stay exempt while run-all.sh is
-#     registered. Accepted gaps (they can still SKIP): job/step `if:`,
-#     continue-on-error, working-directory, on.pull_request paths/types/branches
-#     filters, and heredoc bodies. Rationale: the #14096 plan and its rulings.
+#     check judges it, usually NOT a required one (the `test` context never runs
+#     a group-less suite). A failed scan or degraded membership runs it, and
+#     run-all.sh's direct children stay exempt while run-all.sh is registered.
+#     Accepted gaps (they can still SKIP): job/step `if:`, continue-on-error,
+#     working-directory, on.pull_request paths/types/branches filters, and shell
+#     control flow inside a run block (set +e, an earlier exit, if/case, a
+#     function never called, heredoc bodies, a custom `shell:`). Rationale: the
+#     #14096 plan and its rulings; the gaps are tracked in #14107.
 #   * cap + per-member bound + the whole-lane budget — the tier's cost stays
 #     bounded even on a refactor-sized diff.
 declare -A MEMBER_FILES=()
@@ -886,7 +888,8 @@ fi
 # top-level `on:` names pull_request or merge_group (push runs only after merge)
 # and whose run: value executes <repo-path> in command position (after a line
 # start, `- `, `run:`, &&, ||, ; or |, then `[exec ][sudo ]bash|sh ` or a leading
-# `./`), quoted text blanked and a `|| true`/`|| :`/`|| exit 0` tail refused;
+# `./`) followed only by plain arguments (no pipe, &, ;, redirect or backslash),
+# with quoted spans reduced to a placeholder and escaped or open quoting refused;
 # rc 1 none (incl. no workflows); rc 2 the scan failed (a non-regular or
 # unreadable *.yml, or an awk that exits >= 2 on error).
 ci_step_workflow() {
@@ -915,7 +918,7 @@ ci_step_workflow() {
       return 0
     }
     function anchor(r) {
-      return (r ~ /^[ \t]*(-[ \t]+)?(run:[ \t]*)?$/ || r ~ /(&&|\|\||;|\|)[ \t]*$/)
+      return (r ~ /^[ \t]*((-[ \t]+)?run:[ \t]*)?$/ || r ~ /(&&|\|\||;|\|)[ \t]*$/)
     }
     function execpos(b,   ds) {
       ds = 0
@@ -923,15 +926,18 @@ ci_step_workflow() {
       if (match(b, /(exec[ \t]+)?(sudo[ \t]+)?(bash|sh)[ \t]+$/)) return anchor(substr(b, 1, RSTART - 1))
       return ds && anchor(b)
     }
-    function swallowed(t) { return t ~ /^[^;&|]*\|\|[ \t]*(true|:|exit[ \t]+0)([ \t;]|$)/ }
+    # The text after the path must be plain arguments: any pipe, list operator,
+    # redirect, background &, command separator or backslash can hide a red exit
+    # (`2>&1 || true`, `| tee`, `|| echo`), so such a hit runs the suite instead.
+    function cleantail(t) { return t !~ /[|&;<>\\`]/ }
     function decide() {
       if (cur != "" && hit && trig) { print cur; found = 1; return 1 }
       return 0
     }
     BEGIN { p = ENVIRON["P"]; sq = sprintf("%c", 39); dq = "\""; qre = dq "[^" dq "]*" dq "|" sq "[^" sq "]*" sq }
-    FNR == 1 { if (decide()) exit; cur = FILENAME; hit = 0; trig = 0; inon = 0; cind = ""; inrun = 0; bs = 0 }
+    FNR == 1 { if (decide()) exit; cur = FILENAME; hit = 0; trig = 0; inon = 0; cind = ""; inrun = 0; bs = 0; stepcol = -1; oq = "" }
     /^[^ \t#]/ {
-      inon = 0; inrun = 0; bs = 0; c = index($0, ":")
+      inon = 0; inrun = 0; bs = 0; stepcol = -1; oq = ""; c = index($0, ":")
       if (c > 0) {
         key = substr($0, 1, c - 1); rest = substr($0, c + 1)
         if (key == "\"on\"" || key == sq "on" sq) key = "on"
@@ -954,27 +960,36 @@ ci_step_workflow() {
       }
     }
     # Only a run: value is a command: an inline `run: <cmd>` line, or a line of a
-    # `run: |` block (more indented than its key). A folded `run: >` block, any
-    # other key, and a line after one ending in a backslash never qualify.
+    # `run: |` block (more indented than its key), where the `run:` key sits at the
+    # key column of its step. A folded `run: >` block, any other key, a line after
+    # one ending in a backslash, and a line whose quoting is escaped or left open
+    # (a multi-line string) never qualify. Quoted spans become a placeholder word.
     !hit && /[^ \t]/ && !/^[ \t]*#/ {
       match($0, /^[ \t]*/); ind0 = RLENGTH
-      if (inrun && ind0 <= rind) inrun = 0
+      if (inrun && ind0 <= rind) { inrun = 0; oq = "" }
       match($0, /^[ \t]*(-[ \t]+)?/); kc = RLENGTH; cand = 0
-      if (substr($0, kc + 1, 4) == "run:") {
+      if (!inrun && $0 ~ /^[ \t]*-[ \t]+[^ \t]/) stepcol = kc
+      if (!inrun && substr($0, kc + 1, 4) == "run:") {
+        if (kc != stepcol) { bs = 0; next }
         rest = substr($0, kc + 5); sub(/[ \t]#.*$/, "", rest)
-        if (rest ~ /^[ \t]*[|][-+0-9]*[ \t]*$/) { inrun = 1; rind = kc; bs = 0; next }
-        inrun = 0; if (rest ~ /^[ \t]*>/) { bs = 0; next }
+        if (rest ~ /^[ \t]*[|][-+0-9]*[ \t]*$/) { inrun = 1; rind = kc; bs = 0; oq = ""; next }
+        if (rest ~ /^[ \t]*>/) { bs = 0; next }
         cand = 1
       } else if (inrun) cand = 1
       if (!cand) { bs = 0; next }
-      line = $0; gsub(qre, "", line); sub(/[ \t]#.*$/, "", line)
+      line = $0; sub(/[ \t]#.*$/, "", line)
       pbs = bs; bs = (line ~ /\\[ \t]*$/)
       if (pbs) next
+      if (oq != "") { if (index(line, oq)) oq = ""; next }
+      if (index(line, "\\" dq) || index(line, "\\" sq)) next
+      gsub(qre, "Q", line)
+      if (index(line, dq)) { oq = dq; next }
+      if (index(line, sq)) { oq = sq; next }
       off = 0; s = line
       while ((i = index(s, p)) > 0) {
         pos = off + i; post = substr(line, pos + length(p), 1)
         if (post !~ /[A-Za-z0-9_.\/-]/ && execpos(substr(line, 1, pos - 1)) \
-            && !swallowed(substr(line, pos + length(p)))) { hit = 1; break }
+            && cleantail(substr(line, pos + length(p)))) { hit = 1; break }
         s = substr(s, i + 1); off = pos
       }
     }
