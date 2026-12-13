@@ -545,7 +545,7 @@ These supersede earlier text in this plan; the body above is kept as the plannin
 
 <!-- founder-stated check: see plan-founder-check.md -->
 
-- [ ] AC1: `plugins/soleur/providers.lock.json` contains a `google-cloud` entry with:
+- [x] AC1: `plugins/soleur/providers.lock.json` contains a `google-cloud` entry with:
   - `repo: google/skills`
   - `commit_sha: b1e44180e3f334c1df0124e1eefdba3dc6508ffd`
   - `archive_sha256: 86457762bdacb1677fa6aac6cdf96fc13d9a9b591b74966a25a00193e39afa0a`
@@ -557,30 +557,30 @@ These supersede earlier text in this plan; the body above is kept as the plannin
   - `entry_skill: null`
 
   Verify with `jq '.providers[] | select(.id=="google-cloud")' plugins/soleur/providers.lock.json`.
-- [ ] AC2: `node plugins/soleur/scripts/sync-providers.mjs verify --provider google-cloud --scan --jobs 8` exits 0 and prints `SOLEUR_PROVIDER_VERIFY_OK id=google-cloud` with `files=1100` and `modified=2`.
-- [ ] AC3: `node plugins/soleur/scripts/sync-providers.mjs check-updates --provider google-cloud --scan --report-json <f>` exits 0. Either `jq '.blocked | length' <f>` prints `0`, or upstream HEAD has moved past the pin and each blocked entry is listed in the PR body as upstream drift (Phase 3.6).
-- [ ] AC4: Full-lock `verify --scan` exits 0 for all three providers, so the cloudflare and aws-core packs are byte-unaffected by the rule-scoped verifier.
-- [ ] AC5: `google-cloud` has exactly the 6 net `scan_allowlist` entries from `## Scan Baseline` (fewer only if upstream bytes no longer fire), and none of them names a file in an excluded directory. Every entry names a file under `skills/cloud/`, carries a 64-hex `content_sha256` of the post-strip bytes, exact `rule_ids`, and an `Audited <date>:` reason.
-- [ ] AC6: `bun test plugins/soleur/test/provider-skills.test.ts` passes, including Guard 1 rows 1–12, Guard 2 rows 1–3 with the positive control, and the router-sentence test. Two proofs are recorded in the PR body:
+- [x] AC2: `node plugins/soleur/scripts/sync-providers.mjs verify --provider google-cloud --scan --jobs 8` exits 0 and prints `SOLEUR_PROVIDER_VERIFY_OK id=google-cloud` with `files=1100` and `modified=2`.
+- [x] AC3: `node plugins/soleur/scripts/sync-providers.mjs check-updates --provider google-cloud --scan --report-json <f>` exits 0. Either `jq '.blocked | length' <f>` prints `0`, or upstream HEAD has moved past the pin and each blocked entry is listed in the PR body as upstream drift (Phase 3.6).
+- [x] AC4: Full-lock `verify --scan` exits 0 for all three providers, so the cloudflare and aws-core packs are byte-unaffected by the rule-scoped verifier.
+- [x] AC5: `google-cloud` has exactly the 6 net `scan_allowlist` entries from `## Scan Baseline` (fewer only if upstream bytes no longer fire), and none of them names a file in an excluded directory. Every entry names a file under `skills/cloud/`, carries a 64-hex `content_sha256` of the post-strip bytes, exact `rule_ids`, and an `Audited <date>:` reason.
+- [x] AC6: `bun test plugins/soleur/test/provider-skills.test.ts` passes, including Guard 1 rows 1–12, Guard 2 rows 1–3 with the positive control, and the router-sentence test. Two proofs are recorded in the PR body:
   - (a) the new tests were red before the implementation existed (TDD; any reason);
   - (b) after the implementation, each RED row was mutated in its own fresh sandbox copy (`scripts/soleur-sandbox.sh new test-design`). Each record shows the pristine control run exiting 0, then the mutant run exiting 1 with that row's test name failing. An rc of 2 or more, or every test failing, means the mutant did not parse; that is an instrument fault, not evidence. The record also shows a diff proving the edit landed in `stripHeadingSections`, the new `scrubProviderFile` branch or the new verifier block, not in `stripCloudflareFeedbackSections`. H1/H2 are recorded the same way.
   - Rows 7, 8 and 12 are must-PASS rows, so they are not expected to be red before the fix; their named red arms are recorded under (b).
-- [ ] AC7: `bun test plugins/soleur/test/components.test.ts` passes with `SKILL_DESCRIPTION_WORD_BUDGET` unchanged at its main value, and the `description:` line of `provider-skills/SKILL.md` names Google Cloud in 18 words, the same count as `origin/main`, with the cursor copy changed identically (amended at review by CTO ruling D3; see the review amendments below).
-- [ ] AC8: `bun plugins/soleur/scripts/sync-cursor-name-map.ts --check` prints `cursor-name-map ok`.
-- [ ] AC9: `bash scripts/probe-provider-skills.sh` prints `PROVIDER_SKILLS_PROBE_OK`. With `PROVIDER_SKILLS_PROBE_LOCK` pointing at a temp lock that has `google-cloud` removed, it exits non-zero with `expected cloudflare, aws-core and google-cloud` on stderr (Guard 2 row 1).
-- [ ] AC10: `plugins/soleur/NOTICE` has a `google/skills` block naming `id: google-cloud`, `skills/cloud/**/*.md`, the `## Reporting Issues` removal, and "not endorsed by Google LLC". It has no `Copyright` line, because none appears upstream.
-- [ ] AC11: In `compliance-posture.md`:
+- [x] AC7: `bun test plugins/soleur/test/components.test.ts` passes with `SKILL_DESCRIPTION_WORD_BUDGET` unchanged at its main value, and the `description:` line of `provider-skills/SKILL.md` names Google Cloud in 18 words, the same count as `origin/main`, with the cursor copy changed identically (amended at review by CTO ruling D3; see the review amendments below).
+- [x] AC8: `bun plugins/soleur/scripts/sync-cursor-name-map.ts --check` prints `cursor-name-map ok`.
+- [x] AC9: `bash scripts/probe-provider-skills.sh` prints `PROVIDER_SKILLS_PROBE_OK`. With `PROVIDER_SKILLS_PROBE_LOCK` pointing at a temp lock that has `google-cloud` removed, it exits non-zero with `expected cloudflare, aws-core and google-cloud` on stderr (Guard 2 row 1).
+- [x] AC10: `plugins/soleur/NOTICE` has a `google/skills` block naming `id: google-cloud`, `skills/cloud/**/*.md`, the `## Reporting Issues` removal, and "not endorsed by Google LLC". It has no `Copyright` line, because none appears upstream.
+- [x] AC11: In `compliance-posture.md`:
   - the `google-cloud` table row delegates the pin to the lockfile;
   - the dated header comment says "conditioned on merge";
   - a Microsoft scope-out line cites #14084;
   - the row and the header comment name the six excluded directories (by class) and the router-mediated, not-stripped, usage-attribution posture;
   - `last_updated` is bumped.
-- [ ] AC12: `git diff --name-only origin/main...HEAD` lists none of: `LICENSE`, `plugins/soleur/LICENSE`, `docs/legal/`, `plugins/soleur/docs/pages/legal/`, `plugins/soleur/test/components.test.ts`, `.github/workflows/scheduled-provider-skills-sync.yml`. (`apps/web-platform/Dockerfile` was dropped from this list at review: a comment-only edit names `sync-providers.mjs` in the bake-cache note.)
-- [ ] AC13: ADR-347 carries `## Amendment 2026-12-13: provider admission criteria`, naming `google-cloud`, `MicrosoftDocs/agent-skills`, `#14084`, `google-reporting-issues-sections`, the agent-environment admission criterion, the six excluded directories, the usage-attribution posture, the tripwire-hit rule and the re-audit runbook.
-- [ ] AC14: `provider-skills/SKILL.md` names `google-cloud` in the table, Step 1 and Step 3. Its non-endorsement notice names Google LLC, Step 3 tells the agent never to list every Google skill, the hosted listing hint uses `*@*/.hydrated.json`, and Step 3.4 carries the agent-environment and usage-attribution bullets. The `plugins/soleur/README.md` `provider-skills` row names Google Cloud.
-- [ ] AC15: The PR body uses `Ref #14084` (not `Closes`). It carries a `## Changelog` section with a `semver:minor` label (a new provider capability), and a post-merge note that the Concierge image delta is measured in the release build (CTO ruling 7).
-- [ ] AC16: The PR body lists the work-time REVIEW audit: every REVIEW file with its rule IDs, each either matching the `## Scan Baseline` REVIEW list or carrying a recorded disposition.
-- [ ] AC17: This PR's `quality-advisory` run duration is recorded in the PR body. If it exceeds 15 minutes, the umbrella `timeout-minutes` is 40 (CTO ruling 14).
+- [x] AC12: `git diff --name-only origin/main...HEAD` lists none of: `LICENSE`, `plugins/soleur/LICENSE`, `docs/legal/`, `plugins/soleur/docs/pages/legal/`, `plugins/soleur/test/components.test.ts`, `.github/workflows/scheduled-provider-skills-sync.yml`. (`apps/web-platform/Dockerfile` was dropped from this list at review: a comment-only edit names `sync-providers.mjs` in the bake-cache note.)
+- [x] AC13: ADR-347 carries `## Amendment 2026-12-13: provider admission criteria`, naming `google-cloud`, `MicrosoftDocs/agent-skills`, `#14084`, `google-reporting-issues-sections`, the agent-environment admission criterion, the six excluded directories, the usage-attribution posture, the tripwire-hit rule and the re-audit runbook.
+- [x] AC14: `provider-skills/SKILL.md` names `google-cloud` in the table, Step 1 and Step 3. Its non-endorsement notice names Google LLC, Step 3 tells the agent never to list every Google skill, the hosted listing hint uses `*@*/.hydrated.json`, and Step 3.4 carries the agent-environment and usage-attribution bullets. The `plugins/soleur/README.md` `provider-skills` row names Google Cloud.
+- [x] AC15: The PR body uses `Ref #14084` (not `Closes`). It carries a `## Changelog` section with a `semver:minor` label (a new provider capability), and a post-merge note that the Concierge image delta is measured in the release build (CTO ruling 7).
+- [x] AC16: The PR body lists the work-time REVIEW audit: every REVIEW file with its rule IDs, each either matching the `## Scan Baseline` REVIEW list or carrying a recorded disposition.
+- [x] AC17: This PR's `quality-advisory` run duration is recorded in the PR body. If it exceeds 15 minutes, the umbrella `timeout-minutes` is 40 (CTO ruling 14).
 
 ## Domain Review
 

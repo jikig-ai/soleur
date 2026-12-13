@@ -59,5 +59,5 @@ Plan: `knowledge-base/project/plans/2026-12-13-feat-onboard-google-microsoft-pro
 - [x] 3.5 `bash plugins/soleur/test/c4-count-parity.test.sh`
 - [x] 3.6 `cd apps/web-platform && npx vitest run test/provider-skills-sandbox.test.ts`
 - [x] 3.7 Run the AC12 merge-base diff check (no LICENSE, docs/legal, components.test.ts, Dockerfile or sync workflow edits)
-- [ ] 3.8 Read this PR's `quality-advisory` run duration and record it; raise the umbrella `timeout-minutes` to 40 in `.github/workflows/pr-quality-guards.yml` only if it exceeds 15 minutes (CTO ruling 14, AC17)
-- [ ] 3.9 PR body: `Ref #14084`, a `## Changelog` section, the `semver:minor` label, a note to measure the Concierge image delta in CI, the sandbox mutation records (AC6) and the REVIEW audit (AC16)
+- [x] 3.8 Read this PR's `quality-advisory` run duration and record it; raise the umbrella `timeout-minutes` to 40 in `.github/workflows/pr-quality-guards.yml` only if it exceeds 15 minutes (CTO ruling 14, AC17)
+- [x] 3.9 PR body: `Ref #14084`, a `## Changelog` section, the `semver:minor` label, a note to measure the Concierge image delta in CI, the sandbox mutation records (AC6) and the REVIEW audit (AC16)
