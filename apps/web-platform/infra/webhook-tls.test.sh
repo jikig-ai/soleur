@@ -968,7 +968,7 @@ declare -a _G2M=(
   'm3b|tf|toInt64 casts removed|s = s.replace("greatest(toInt64(1) - toInt64(count(DISTINCT JSONExtractString(raw, '"'"'host_name'"'"'))), 0) AS value\n    FROM {{source}}\n    WHERE dt BETWEEN {{start_time}} AND {{end_time}}\n      AND JSONExtractString(raw, '"'"'SYSLOG_IDENTIFIER'"'"') = '"'"'webhook-tls-health'"'"'", "greatest(1 - count(DISTINCT JSONExtractString(raw, '"'"'host_name'"'"')), 0) AS value\n    FROM {{source}}\n    WHERE dt BETWEEN {{start_time}} AND {{end_time}}\n      AND JSONExtractString(raw, '"'"'SYSLOG_IDENTIFIER'"'"') = '"'"'webhook-tls-health'"'"'", 1)'
   'm4|wf|the alert -target line deleted|import re; s = re.sub(r"\n[ \t]*-target=logtail_exploration_alert\.webhook_tls_probe_silent[^\n]*", "", s, count=1)'
   'm5|tf|zero blocks (both renamed)|s = s.replace("\"logtail_exploration\" \"webhook_tls_probe_silent\"", "\"logtail_exploration\" \"webhook_tls_probe_quiet\"", 1).replace("\"logtail_exploration_alert\" \"webhook_tls_probe_silent\"", "\"logtail_exploration_alert\" \"webhook_tls_probe_quiet\"", 1)'
-  'mh2|tf|the SQL local emptied (suite precondition)|import re; s = re.sub(r"(webhook_tls_probe_silent_sql = <<-SQL\n).*?(\n\s*SQL\n)", r"\1\2", s, count=1, flags=re.S)'
+  'mh2|tf|the SQL local emptied (suite precondition)|import re; s = re.sub(r"(webhook_tls_probe_silent_sql = <{2}-SQL\n).*?(\n\s*SQL\n)", r"\1\2", s, count=1, flags=re.S)'
 )
 for _m in "${_G2M[@]}"; do
   IFS='|' read -r _mn _mf _md _me <<<"$_m"
@@ -984,7 +984,7 @@ if _g2mut m6 tf 'i = s.index('"'$_ALB'"'); j = s.index("\n}\n", i) + 3; blk = s[
 else fail "T4 Guard 2 row 6: a compliant duplicate must not mask a mutated first alert"; fi
 # H1 must-PASS: the SQL reflowed onto one line with extra spaces, and the alert's attribute order shuffled.
 cases=$((cases + 1))
-if _g2mut h1 tf 'import re; m = re.search(r"(webhook_tls_probe_silent_sql = <<-SQL\n)(.*?)(\n\s*SQL\n)", s, re.S); s = s[:m.start(2)] + "    " + re.sub(r"\s+", "   ", m.group(2).strip()) + s[m.end(2):]; i = s.index('"'$_ALB'"'); s = s[:i] + s[i:].replace("  operator            = \"higher_than\"\n  value               = 0\n", "  value               = 0\n  operator            = \"higher_than\"\n", 1)' 2>/dev/null \
+if _g2mut h1 tf 'import re; m = re.search(r"(webhook_tls_probe_silent_sql = <{2}-SQL\n)(.*?)(\n\s*SQL\n)", s, re.S); s = s[:m.start(2)] + "    " + re.sub(r"\s+", "   ", m.group(2).strip()) + s[m.end(2):]; i = s.index('"'$_ALB'"'); s = s[:i] + s[i:].replace("  operator            = \"higher_than\"\n  value               = 0\n", "  value               = 0\n  operator            = \"higher_than\"\n", 1)' 2>/dev/null \
    && _g2 "$TMP/g2-h1.tf"; then pass
 else fail "T4 Guard 2 H1: reflowed SQL and shuffled attributes must still pass"; fi
 
