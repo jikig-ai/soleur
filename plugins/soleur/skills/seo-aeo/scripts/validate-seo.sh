@@ -140,8 +140,21 @@ fi
 for f in "${html_files[@]}"; do
   page="${f#"$SITE_DIR"/}"
 
-  # Canonical URL
-  if grep -q 'rel="canonical"' "$f"; then
+  # Canonical URL. A noindex page is exempt: base.njk emits
+  # `<meta name="robots" content="noindex, follow">` INSTEAD of a canonical link (the
+  # /apply/* result pages). The exemption keys on that robots meta tag only, never on the
+  # bare word, and holds only while the page stays out of sitemap.xml, so it cannot hide an
+  # indexable page.
+  if grep -qiE '<meta[^>]+name="robots"[^>]+content="[^"]*noindex|<meta[^>]+content="[^"]*noindex[^"]*"[^>]+name="robots"' "$f"; then
+    page_path="/${page%index.html}"
+    if [[ -f "$SITE_DIR/sitemap.xml" ]] \
+       && grep -qxF "$page_path" < <(grep -oE '<loc>[^<]*</loc>' "$SITE_DIR/sitemap.xml" \
+            | sed -E 's#^<loc>[^:]*://[^/<]*##; s#</loc>$##'); then
+      fail "$page is noindex but listed in sitemap.xml"
+    else
+      pass "$page is noindex (canonical not required)"
+    fi
+  elif grep -q 'rel="canonical"' "$f"; then
     pass "$page has canonical URL"
   else
     fail "$page missing canonical URL"

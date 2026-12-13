@@ -51,6 +51,15 @@ const H1_MIN_FONT_PX = 40;
 // the inline-only phone check resizes the same page, and the full-stylesheet
 // checks (phone and route viewport) each open their own browser context.
 const HOME_PATH = "/";
+const APPLY_PREFIX = "/apply/";
+// The display-font heading each route must render, or null when the route has none.
+// One selector per route, so the homepage cannot pass on an .apply-result h1 or the
+// reverse.
+function displayHeadingSelector(path) {
+  if (path === HOME_PATH) return ".landing-hero h1";
+  if (path.startsWith(APPLY_PREFIX)) return ".apply-result h1";
+  return null;
+}
 const PHONE_VIEWPORT = { width: 390, height: 844 };
 // The narrowest phone the plan verifies. Every gated route is read at this width with its
 // stylesheet applied: the homepage department cards, the getting-started command rows, the
@@ -80,6 +89,12 @@ const viewport = config.viewport;
 // the routes file it would be skipped and the gate would exit 0 having checked nothing.
 if (!routes.some((r) => r.path === HOME_PATH)) {
   console.error(`screenshot-gate: ${ROUTES_FILE} does not list the homepage route "${HOME_PATH}"`);
+  process.exit(2);
+}
+// Same reason for the /apply/* result pages: the display-heading presence check only
+// covers routes the file lists, so dropping them all would leave that half checking nothing.
+if (!routes.some((r) => r.path.startsWith(APPLY_PREFIX))) {
+  console.error(`screenshot-gate: ${ROUTES_FILE} lists no "${APPLY_PREFIX}*" route`);
   process.exit(2);
 }
 
@@ -341,7 +356,8 @@ async function auditRoute(route) {
       return { route: route.path, errs };
     }
 
-    const result = await page.evaluate(() => {
+    const headingSel = displayHeadingSelector(route.path);
+    const result = await page.evaluate((headingSel) => {
       // Honeypot: check the WRAPPER, not the <input>. The CSS rule hides the
       // wrapper via `height:0; left:-9999px; overflow:hidden`. The input keeps
       // its natural getBoundingClientRect() because clipping by an ancestor's
@@ -362,10 +378,9 @@ async function auditRoute(route) {
       // (Inter). (Wave 2b removed .landing-cta, the selector this check used to
       // read, so it had stopped testing anything.) Detecting "cormorant" or
       // "garamond" is robust to the resolved-fontFamily-stack quirk.
-      const landingCta = document.querySelector(".landing-hero h1, .apply-result h1");
-      const landingCtaH2 = landingCta;
-      const landingCtaH2Font = landingCtaH2
-        ? getComputedStyle(landingCtaH2).fontFamily.toLowerCase()
+      const displayHeading = headingSel ? document.querySelector(headingSel) : null;
+      const displayHeadingFont = displayHeading
+        ? getComputedStyle(displayHeading).fontFamily.toLowerCase()
         : null;
       const privacy = document.getElementById("beta-updates-privacy");
       const submit = document.querySelector("#homepage-beta-updates button[type='submit']");
@@ -387,10 +402,10 @@ async function auditRoute(route) {
         h1Top: h1Rect ? h1Rect.top : null,
         h1FontPx: h1Style ? parseFloat(h1Style.fontSize) : null,
         bodyFont,
-        hasLandingCta: !!landingCta,
-        landingCtaH2Font,
+        hasDisplayHeading: !!displayHeading,
+        displayHeadingFont,
       };
-    });
+    }, headingSel);
 
     if (result.hasHoneypot) {
       if (result.honeypotHeight > HONEYPOT_MAX_HEIGHT_PX) {
@@ -429,19 +444,19 @@ async function auditRoute(route) {
     // inline critical block, which would fall back to Inter before style.css loads.
     // Presence is asserted where the heading is expected, so a renamed or deleted
     // selector turns this red instead of silently skipping the check (.landing-cta did).
-    if ((route.path === HOME_PATH || route.path.startsWith("/apply/")) && !result.hasLandingCta) {
+    if (headingSel && !result.hasDisplayHeading) {
       errs.push(
-        `display heading (.landing-hero h1 / .apply-result h1) not found on ${route.path} — the display-font check would test nothing`,
+        `display heading ${headingSel} not found on ${route.path} — the display-font check would test nothing; restore the heading or update displayHeadingSelector() in plugins/soleur/docs/scripts/screenshot-gate.mjs`,
       );
     }
     if (
-      result.hasLandingCta &&
-      result.landingCtaH2Font &&
-      !result.landingCtaH2Font.includes("cormorant") &&
-      !result.landingCtaH2Font.includes("garamond")
+      result.hasDisplayHeading &&
+      result.displayHeadingFont &&
+      !result.displayHeadingFont.includes("cormorant") &&
+      !result.displayHeadingFont.includes("garamond")
     ) {
       errs.push(
-        `display heading (.landing-hero h1 / .apply-result h1) uses "${result.landingCtaH2Font}" (expected display font: cormorant/garamond) — its font-family is missing from inline CSS`,
+        `display heading ${headingSel} uses "${result.displayHeadingFont}" (expected display font: cormorant/garamond) — its font-family is missing from inline CSS`,
       );
     }
 
