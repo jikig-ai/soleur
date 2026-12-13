@@ -233,7 +233,7 @@ new_case bad-target; run --target unknown
 r=1; [[ "$RC" -eq 2 && ! -s "$D/calls.log" && "$(n_writes)" -eq 0 ]] && r=0
 check "$r" "an unknown --target value exits 2 and touches nothing"
 new_case explicit-deploy-dry; run --target deploy
-r=1; [[ "$RC" -eq 0 ]] && has 'verdict=dry-run' && [[ "$(minted)" -eq 0 && "$(n_writes)" -eq 0 ]] && r=0
+r=1; [[ "$RC" -eq 0 ]] && has 'verdict=dry-run action=first-mint holders=2' && [[ "$(minted)" -eq 0 && "$(n_writes)" -eq 0 ]] && r=0
 check "$r" "explicit --target deploy matches default dry-run behavior"
 new_case xtrace
 env PATH="$SBX/bin:$PATH" STUB_DIR="$D" bash -x "$MINT" --apply >"$D/out" 2>&1; RC=$?

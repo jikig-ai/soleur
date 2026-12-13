@@ -8524,15 +8524,26 @@ if mutate g1d-ssh-policy-removed "$MUTDIR/tree/apps/web-platform/infra/environme
   mutant_red g1d-ssh-policy-removed wf_row "$T/mut/g1d-ssh-pol.tsv" "G1d:"
 fi
 
-# MUST-PASS: a compliant comment mentioning ssh-bridge inside ssh-bridge-environment.tf stays GREEN on G7c2 and G7c.
+# G7d infra-scripts bootstrap limb (#10582 review): a repo-level `gh secret set` (missing --env)
+# inside apps/web-platform/infra/scripts/*-bootstrap.sh naming soleur-ssh-bridge must red G7d.
+MUTDIR="$(fixcopy g7d-ssh-boot)"; assert_fixture_dir "$MUTDIR"
+mkdir -p "$MUTDIR/tree/apps/web-platform/infra/scripts"
+printf '#!/usr/bin/env bash\n# soleur-ssh-bridge\ngh secret set DOPPLER_TOKEN_SSH_BRIDGE\n' > "$MUTDIR/tree/apps/web-platform/infra/scripts/zz-ssh-bootstrap.sh"
+if fixture_written g7d-ssh-bootstrap-repo-level "$MUTDIR/tree/apps/web-platform/infra/scripts/zz-ssh-bootstrap.sh"; then
+  fixcensus "$MUTDIR" "$T/mut/g7d-ssh-boot.tsv" ""
+  mutant_red g7d-ssh-bootstrap-repo-level wf_row "$T/mut/g7d-ssh-boot.tsv" "G7d:"
+fi
+
+# MUST-PASS: alphanumeric-prefixed `myssh-bridge` env-secret in a sibling .tf stays GREEN on both G7c and G7c2
+# (pins the exclusion side of G7_SSH_SEED's `(?<![A-Za-z0-9])` lookbehind, mirroring g7c2-redeploy-exclusion).
 MUTDIR="$(fixcopy g7c2-ssh-ok)"; assert_fixture_dir "$MUTDIR"
-printf '# ssh-bridge carrier comment (no secret resource)\n' >> "$MUTDIR/tree/apps/web-platform/infra/ssh-bridge-environment.tf"
-if fixture_written g7c2-ssh-comment-must-pass "$MUTDIR/tree/apps/web-platform/infra/ssh-bridge-environment.tf"; then
+printf 'resource "github_actions_environment_secret" "myssh_seed" {\n  secret_name     = "MYSSH_TOKEN"\n  environment     = "myssh-bridge"\n  plaintext_value = "seed"\n}\n' > "$MUTDIR/tree/apps/web-platform/infra/zz-gha-myssh.tf"
+if fixture_written g7c2-ssh-prefix-exclusion "$MUTDIR/tree/apps/web-platform/infra/zz-gha-myssh.tf"; then
   fixcensus "$MUTDIR" "$T/mut/g7c2-ssh-ok.tsv" ""
-  if awk -F'\t' 'index($2, "G7c2:") == 1 && $1 == "ok" { c = 1 } END { exit c ? 0 : 1 }' "$T/mut/g7c2-ssh-ok.tsv"; then
-    pass "M-g7c2-ssh-comment-must-pass: G7c2 stays GREEN on a compliant ssh-bridge comment in ssh-bridge-environment.tf"
+  if awk -F'\t' 'index($2, "G7c:") == 1 && $1 == "ok" { c1 = 1 } index($2, "G7c2:") == 1 && $1 == "ok" { c2 = 1 } END { exit (c1 && c2) ? 0 : 1 }' "$T/mut/g7c2-ssh-ok.tsv"; then
+    pass "M-g7c2-ssh-prefix-exclusion-must-pass: G7c and G7c2 stay GREEN on alphanumeric-prefixed myssh-bridge"
   else
-    fail "M-g7c2-ssh-comment-must-pass: G7c2 reds a compliant ssh-bridge comment" "$(grep -E '^(FAIL)' "$T/mut/g7c2-ssh-ok.tsv" | cut -c1-240)"
+    fail "M-g7c2-ssh-prefix-exclusion-must-pass: G7c/G7c2 red an unrelated myssh-bridge mention" "$(grep -E '^(FAIL)' "$T/mut/g7c2-ssh-ok.tsv" | cut -c1-240)"
   fi
 fi
 
@@ -8696,8 +8707,8 @@ fi
 # 165 -> 171 (#12742 round 2, G2a fails closed on the prefix): g2-2c..g2-2g (timeout -k / --preserve-status / 1m30s,
 #   env -u, a quoted `$(timeout -k ...)`) and the g2-2h quoted-prose control; 1 landing each. Measured: 171 ran.
 # 181 + 7 -> 188 (main merge into #12876): main's #9294 rows and this PR's g2-2b..g2-2h rows are disjoint. Measured: 188 ran.
-# 319 -> 327 (#10582 G1b PR-A): +8 ssh-bridge G7/G1d mutants (g7c-ssh, g7d-ssh, g7e-ssh, g7c2-ssh-sib, g7c2-ssh-js, g7k-ssh-env, g1d-ssh-pol, g7c2-ssh-comment-must-pass).
-MUTANT_FLOOR=327
+# 319 -> 328 (#10582 G1b PR-A + review): +9 ssh-bridge G7/G1d mutants (g7c-ssh, g7d-ssh, g7e-ssh, g7c2-ssh-sib, g7c2-ssh-js, g7k-ssh-env, g1d-ssh-pol, g7d-ssh-bootstrap-repo-level, g7c2-ssh-prefix-exclusion).
+MUTANT_FLOOR=328
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -8807,8 +8818,8 @@ _ran=$((passes + fails))
 #   (g8_cause on g1-5b..j, g1-5l..o, g8h-m9). Measured: 706 ran.
 # 706 -> 818 (#13696 + review fix rounds 1-6): live G8i + G8j (2), 36 landings (G8i x29 + G8j x7), 38 verdicts (36 RED incl. empty-gh
 #   reuses + 2 must-PASS), and 36 g8_cause checks (G8i x29 + G8j x7).
-# 818 -> 834 (#10582 G1b PR-A): 8 new ssh-bridge mutants (8 landings + 8 verdicts = 16).
-FLOOR=834
+# 818 -> 836 (#10582 G1b PR-A + review): 9 new ssh-bridge mutants (9 landings + 9 verdicts = 18).
+FLOOR=836
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1

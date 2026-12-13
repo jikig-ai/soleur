@@ -95,7 +95,6 @@ if [[ $# -eq 9 && "$1 $2 $4 $5 $6 $8" == "secrets get --plain --raw -p -c" ]]; t
   f="$(key "$7" "$9" "$3")"
   [[ -f "$f" ]] || exit 1
   [[ ! -f "$D/getfail.$7.$9.$3" || "$(cat "$f")" != "$S_NEW" ]] || exit 1
-  [[ ! -f "$D/getfail-always.$7.$9.$3" ]] || exit 1
   [[ ! -f "$D/getkill-new.$7.$9.$3" || "$(cat "$f")" != "$S_NEW" ]] || exit 137 # the timeout -s KILL fired
   [[ ! -f "$D/getempty.$7.$9.$3" ]] || exit 0 # a read that succeeds and prints nothing at all (zero bytes)
   cat "$f"; printf '\n'; exit 0
@@ -954,8 +953,16 @@ r=1; [[ "$RC" -eq 1 ]] && has 'verdict=partial action=rotate-secret' && has 'cau
 check "$r" "--target ci-ssh single-holder recovery detects unchanged secret after timeout"
 ssh_case readback-unreadable; : >"$D/getfail.soleur-ssh-bridge.prd.CI_SSH_ACCESS_TOKEN_SECRET"
 raw --target ci-ssh --rotate-secret --expires-at "$EXP" --apply
-r=1; [[ "$RC" -eq 1 ]] && has 'cause=readback-failed' && has 'single_holder_state=unreadable' && ! has 'holder 2' && r=0
-check "$r" "--target ci-ssh single-holder recovery reports unreadable when post-write readback fails"
+r=1; [[ "$RC" -eq 1 ]] && has 'cause=readback-failed' && has 'single_holder_state=unreadable' && has 'cannot distinguish the old secret' && ! has 'holder 2' && r=0
+check "$r" "--target ci-ssh single-holder recovery reports unreadable and warns against overlap canary"
+ssh_case digest-mismatch-unexpected; : >"$D/corrupt-new.soleur-ssh-bridge.prd.CI_SSH_ACCESS_TOKEN_SECRET"
+raw --target ci-ssh --rotate-secret --expires-at "$EXP" --apply
+r=1; [[ "$RC" -eq 1 ]] && has 'cause=digest-mismatch' && has 'single_holder_state=unexpected' && has 'cannot distinguish the old secret' && ! has 'holder 2' && r=0
+check "$r" "--target ci-ssh digest-mismatch runs single_holder_probe_state and warns against overlap canary"
+ssh_case write-refused; : >"$D/setfail-new.soleur-ssh-bridge.prd.CI_SSH_ACCESS_TOKEN_SECRET"
+raw --target ci-ssh --rotate-secret --expires-at "$EXP" --apply
+r=1; [[ "$RC" -eq 1 ]] && has 'cause=write-refused' && has 'nothing holds the new secret' && ! has 'holder 2' && r=0
+check "$r" "--target ci-ssh write-refused emits single-holder rerun guidance"
 ssh_case probe-corrupt; : >"$D/corrupt.soleur-ssh-bridge.prd.CI_SSH_ACCESS_TOKEN_SECRET"
 raw --target ci-ssh --rotate-secret --expires-at "$EXP" --apply
 r=1; [[ "$RC" -eq 1 && "$(rotated)" -eq 0 ]] && has 'reason=write-probe-failed' \
@@ -991,7 +998,7 @@ check "$r" "every run left a non-empty output$empty"
 
 # ---- floor ---------------------------------------------------------------------------------------
 printf '\ncf-access-deploy-token-rotate: %d passed, %d failed\n' "$PASS" "$FAIL"
-MIN_CASES=187
+MIN_CASES=189
 if [[ "$((PASS + FAIL))" -lt "$MIN_CASES" ]]; then
   printf '[VACUITY] only %d cases ran, floor %d\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
   exit 1

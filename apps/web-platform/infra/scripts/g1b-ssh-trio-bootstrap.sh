@@ -5,14 +5,16 @@
 #   - Stage O-SSH-1 (`--stage seed`): verify `ssh-bridge` branch policy, hash-equal copy the
 #     SSH trio into `soleur-ssh-bridge/prd`, mint `ssh-bridge-read`, and set
 #     `DOPPLER_TOKEN_SSH_BRIDGE` on the 4 Tier-B GitHub environments (idempotent on partial
-#     `gh secret set` failure without minting duplicate tokens).
+#     `gh secret set` failure without minting duplicate tokens; revokes old token only AFTER
+#     all 4 environments succeed).
 #   - Pre-PR-C (`--stage mint-ssh-key`): mint a fresh ED25519 keypair in 0700 user state dir
 #     (never `/tmp`) and print only the non-secret public key for `local.ci_ssh_public_keys`.
 #   - Stage O-SSH-2 (`--stage promote-ssh-key`, `--stage delete-tier-a`): retain `old_priv`
-#     with SHA-256 fingerprint, verify PR-C Stage 2 `ssh_apply_skip=false`, probe `new_priv`
-#     on both `web-1` and `web-2`, write `DEPLOY_SSH_PRIVATE_KEY` to `soleur-ssh-bridge/prd`
-#     with SHA-256 readback, shred `new_priv`, and delete remaining Tier-A SSH trio copies
-#     from `soleur/prd_terraform`.
+#     with SHA-256 fingerprint, verify PR-C Stage 2 step conclusions via `gh run view --json`,
+#     guard against vacuous self-promotion, probe `new_priv` on both `web-1` and `web-2`,
+#     write `DEPLOY_SSH_PRIVATE_KEY` byte-exact to `soleur-ssh-bridge/prd` with SHA-256
+#     readback, shred `new_priv`, and delete remaining Tier-A SSH trio copies from
+#     `soleur/prd_terraform`.
 #   - Stage O-SSH-3 (`--stage verify-old-rejected`): fingerprint-verify retained `old_priv`,
 #     prove `Permission denied (publickey)` on both `web-1` and `web-2`, then shred `old_priv`.
 #
@@ -46,6 +48,18 @@ if [[ "${1:-}" == "--list" ]]; then
   grep -a '^# SOLEUR-STAGE ' "${BASH_SOURCE[0]}" | sed 's/^# SOLEUR-STAGE //' | awk -F'|' '{ printf "SOLEUR_BOOTSTRAP_STAGE_DECL stage=%s class=%s\n", $1, $2 }'
   exit 0
 fi
+
+# Canonical copy of assert_fixture_dir from plugins/soleur/test/test-helpers.sh
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
 
 # --- library resolution ------------------------------------------------------
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -119,6 +133,12 @@ Usage: g1b-ssh-trio-bootstrap.sh --list
 
 Stages: seed, mint-ssh-key, promote-ssh-key, delete-tier-a, verify-old-rejected.
 There is no run-all mode and no flag that approves a write by itself.
+
+Environment overrides (O-SSH-2 / O-SSH-3):
+  G1B_STATE_DIR=<abs-path>       0700 state directory outside /tmp (default: ~/.local/state/soleur-rotation-10582)
+  G1B_SSH_CONFIG=<path>          SSH config file routing web-1/web-2 over Cloudflare Tunnel
+  G1B_SSH_PROBE_CMD=<cmd>        Optional probe command invoked as <cmd> <host> <key_file>
+  G1B_PRC_RUN_ID=<run-id>        Pin a specific apply-web-platform-infra.yml run id for PR-C Stage 2 check
 USAGE
 }
 
@@ -142,15 +162,19 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# --- refuse /tmp or /dev/shm for state dir -----------------------------------
-STATE_DIR_RESOLVED="$(readlink -f -- "$STATE_DIR" 2>/dev/null || printf '%s' "$STATE_DIR")"
-case "$STATE_DIR_RESOLVED" in
-  /tmp|/tmp/*|/dev/shm|/dev/shm/*)
-    printf 'SOLEUR_BOOTSTRAP_BAD_ARG key=G1B_STATE_DIR reason=tmpfs-refused\n'
-    printf 'State directory must live outside /tmp and /dev/shm (use ~/.local/state/soleur-rotation-10582).\n'
-    exit 64
-    ;;
-esac
+# --- refuse /tmp, /private/tmp, /dev/shm, relative paths, or symlinks --------
+assert_fixture_dir "$STATE_DIR"
+STATE_DIR_RESOLVED="$(readlink -m -- "$STATE_DIR" 2>/dev/null || readlink -f -- "$STATE_DIR" 2>/dev/null || printf '%s' "$STATE_DIR")"
+for _sd in "$STATE_DIR" "$STATE_DIR_RESOLVED"; do
+  case "$_sd" in
+    /tmp|/tmp/*|/private/tmp|/private/tmp/*|/dev/shm|/dev/shm/*)
+      printf 'SOLEUR_BOOTSTRAP_BAD_ARG key=G1B_STATE_DIR reason=tmpfs-refused\n'
+      printf 'State directory must live outside /tmp, /private/tmp, and /dev/shm (use ~/.local/state/soleur-rotation-10582).\n'
+      exit 64
+      ;;
+  esac
+done
+unset _sd
 
 # --- credentials file gitignore check ----------------------------------------
 env_not_ignored() {
@@ -214,28 +238,35 @@ trap on_exit EXIT
 # HELPERS
 # =============================================================================
 
-# Canonical copy of assert_fixture_dir from plugins/soleur/test/test-helpers.sh
-assert_fixture_dir() {
-  case "${1-}" in
-    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
-    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
-    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
-    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
-    /*) : ;;
-    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
-  esac
-}
-
 ensure_state_dir() {
   assert_fixture_dir "$STATE_DIR"
+  if [[ -L "$STATE_DIR" ]]; then
+    printf 'Refusing symlink state directory: %s\n' "$STATE_DIR" >&2
+    return 1
+  fi
   mkdir -p "$STATE_DIR"
   chmod 700 "$STATE_DIR"
 }
 
+# write_secret_file <abs-path>: refuses symlinks, removes any stale target, creates 0600 file
+# BEFORE writing stdin bytes so no secret ever touches a looser-mode file.
+write_secret_file() {
+  local dst="$1"
+  assert_fixture_dir "$dst"
+  if [[ -L "$dst" ]]; then
+    printf 'Refusing to write secret to symlink: %s\n' "$dst" >&2
+    return 1
+  fi
+  rm -f -- "$dst"
+  (umask 077; : > "$dst")
+  chmod 600 "$dst"
+  cat > "$dst"
+}
+
 shred_file() {
   local p="$1"
-  [[ -e "$p" ]] || return 0
-  if command -v shred >/dev/null 2>&1; then
+  [[ -e "$p" || -L "$p" ]] || return 0
+  if [[ ! -L "$p" ]] && command -v shred >/dev/null 2>&1; then
     shred -u -- "$p"
   else
     rm -f -- "$p"
@@ -258,21 +289,38 @@ doppler_names() {
   printf '%s' "$raw" | jq -r 'if type == "object" then keys[] else error("shape") end' 2>/dev/null
 }
 
-# doppler_get_plain <project> <config> <name>: stdout value, rc 1 on missing/empty.
-doppler_get_plain() {
-  local val=""
-  val="$(doppler secrets get "$3" --plain --raw -p "$1" -c "$2" 2>/dev/null)" || return 1
-  [[ -n "$val" ]] || return 1
-  printf '%s' "$val"
+# doppler_get_exact_x <project> <config> <name>: prints exact secret bytes + trailing sentinel 'x'
+# so command substitution preserves trailing newlines (e.g. OpenSSH private keys).
+doppler_get_exact_x() {
+  local raw=""
+  raw="$(doppler secrets get "$3" --plain --raw -p "$1" -c "$2" 2>/dev/null && printf x)" || return 1
+  [[ "$raw" != "x" && -n "$raw" ]] || return 1
+  printf '%s' "$raw"
 }
 
 # doppler_set_verified <project> <config> <name> <value>: stdin write + SHA-256 readback equality.
-# Never prints the value or its digest.
+# Preserves exact bytes (including trailing newlines) and never prints the value or its digest.
 doppler_set_verified() {
-  local proj="$1" cfg="$2" name="$3" val="$4" want="" rb="" got=""
+  local proj="$1" cfg="$2" name="$3" val="$4" want="" rb_x="" rb="" got=""
   want="$(sha256_str "$val")"
   printf '%s' "$val" | doppler secrets set "$name" --silent --no-interactive -p "$proj" -c "$cfg" >/dev/null 2>&1 || return 1
-  rb="$(doppler_get_plain "$proj" "$cfg" "$name")" || return 1
+  rb_x="$(doppler_get_exact_x "$proj" "$cfg" "$name")" || return 1
+  rb="${rb_x%x}"
+  rb_x=""
+  got="$(sha256_str "$rb")"
+  rb=""
+  [[ "$want" == "$got" ]]
+}
+
+# doppler_set_file_verified <project> <config> <name> <file>: streams file directly to Doppler stdin
+# (preserving exact trailing newline bytes) and verifies SHA-256 readback equality.
+doppler_set_file_verified() {
+  local proj="$1" cfg="$2" name="$3" src_file="$4" want="" rb_x="" rb="" got=""
+  want="$(sha256_file "$src_file")"
+  doppler secrets set "$name" --silent --no-interactive -p "$proj" -c "$cfg" < "$src_file" >/dev/null 2>&1 || return 1
+  rb_x="$(doppler_get_exact_x "$proj" "$cfg" "$name")" || return 1
+  rb="${rb_x%x}"
+  rb_x=""
   got="$(sha256_str "$rb")"
   rb=""
   [[ "$want" == "$got" ]]
@@ -285,11 +333,31 @@ doppler_token_slugs() {
   printf '%s' "${raw:-[]}" | jq -r --arg n "$3" '(. // []) | map(select(.name == $n) | .slug) | .[]' 2>/dev/null
 }
 
-# gh_env_has_secret <env> <secret_name>: rc 0 iff present.
+# cached_token_is_live <token-file>: rc 0 iff the cached token can list soleur-ssh-bridge/prd.
+cached_token_is_live() {
+  local f="$1" tok="" rc=0
+  [[ -f "$f" && ! -L "$f" && -s "$f" ]] || return 1
+  tok="$(cat "$f")"
+  [[ -n "$tok" ]] || return 1
+  DOPPLER_TOKEN="$tok" doppler secrets --only-names --json -p "$TIER_B_PROJECT" -c "$TIER_B_CONFIG" >/dev/null 2>&1 || rc=$?
+  tok=""
+  [[ "$rc" -eq 0 ]]
+}
+
+# gh_env_has_secret <env> <secret_name>:
+#   rc 0 = secret present
+#   rc 1 = API succeeded, secret absent
+#   rc 2 = gh api failed (caller MUST fail closed, never treat as absent)
 gh_env_has_secret() {
-  local names=""
-  names="$(gh api "repos/${GH_REPO}/environments/$1/secrets" --paginate --jq '.secrets[].name' 2>/dev/null)" || return 1
-  grep -qxF -- "$2" <<<"$names"
+  local names="" rc=0
+  names="$(gh api "repos/${GH_REPO}/environments/$1/secrets" --paginate --jq '.secrets[].name' 2>/dev/null)" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    return 2
+  fi
+  if grep -qxF -- "$2" <<<"$names"; then
+    return 0
+  fi
+  return 1
 }
 
 # gh_set_env_secret <env>: reads secret from stdin, writes to literal Tier-B --env (G7d pin).
@@ -315,7 +383,14 @@ check_ssh_bridge_branch_policy() {
   env_json="$(gh api "repos/${GH_REPO}/environments/ssh-bridge" 2>/dev/null)" || return 1
   printf '%s' "$env_json" | jq -e '.deployment_branch_policy.custom_branch_policies == true and (.deployment_branch_policy.protected_branches // false) == false' >/dev/null 2>&1 || return 1
   pol_json="$(gh api "repos/${GH_REPO}/environments/ssh-bridge/deployment-branch-policies" 2>/dev/null)" || return 1
-  printf '%s' "$pol_json" | jq -e '(.branch_policies | length) == 1 and .branch_policies[0].name == "main" and .branch_policies[0].type == "branch"' >/dev/null 2>&1 || return 1
+  printf '%s' "$pol_json" | jq -e '(.total_count // (.branch_policies | length)) == 1 and (.branch_policies | length) == 1 and .branch_policies[0].name == "main" and .branch_policies[0].type == "branch"' >/dev/null 2>&1 || return 1
+}
+
+# tf_second_ci_ssh_pubkey: prints local.ci_ssh_public_keys[1] from CI_SSH_TF if present, else empty.
+tf_second_ci_ssh_pubkey() {
+  [[ -f "$CI_SSH_TF" ]] || return 0
+  grep -q 'ci_ssh_public_keys' "$CI_SSH_TF" || return 0
+  awk '/ci_ssh_public_keys[[:space:]]*=/,/\]/' "$CI_SSH_TF" | grep -oE 'ssh-ed25519 [A-Za-z0-9+/=]+' | sed -n '2p' || true
 }
 
 # ssh_probe_host <host> <key_file> <expect_mode: accept|reject>
@@ -324,12 +399,12 @@ check_ssh_bridge_branch_policy() {
 ssh_probe_host() {
   local host="$1" key_file="$2" expect_mode="$3" out="" rc=0
   if [[ -n "${G1B_SSH_PROBE_CMD:-}" ]]; then
-    out="$($G1B_SSH_PROBE_CMD "$host" "$key_file" 2>&1)" || rc=$?
+    out="$("$G1B_SSH_PROBE_CMD" "$host" "$key_file" 2>&1)" || rc=$?
   else
     local target="${G1B_SSH_USER:-root}@${host}"
     local -a extra=()
     [[ -z "${G1B_SSH_CONFIG:-}" ]] || extra=(-F "$G1B_SSH_CONFIG")
-    out="$(ssh ${extra[@]+"${extra[@]}"} -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -i "$key_file" "$target" true 2>&1)" || rc=$?
+    out="$(ssh ${extra[@]+"${extra[@]}"} -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -i "$key_file" -- "$target" true 2>&1)" || rc=$?
   fi
   if [[ "$expect_mode" == "accept" ]]; then
     if [[ "$rc" -eq 0 ]]; then
@@ -352,19 +427,25 @@ ssh_probe_host() {
   fi
 }
 
-# check_prc_stage2_ran: verifies PR-C push-apply Stage 2 completed with ssh_apply_skip=false.
-# Reads latest completed main run of apply-web-platform-infra.yml unless G1B_PRC_RUN_ID is pinned.
+# check_prc_stage2_ran: verifies PR-C push-apply Stage 2 completed with ssh_apply_skip=false
+# by inspecting structured job/step conclusions via `gh run view --json conclusion,jobs`.
 check_prc_stage2_ran() {
-  local run_id="${G1B_PRC_RUN_ID:-}" conclusion="" logs=""
+  local run_id="${G1B_PRC_RUN_ID:-}" payload=""
   if [[ -z "$run_id" ]]; then
-    run_id="$(gh run list --repo "$GH_REPO" --workflow apply-web-platform-infra.yml --branch main --limit 1 --json databaseId,conclusion --jq '.[0] | select(.conclusion == "success") | .databaseId // empty' 2>/dev/null)" || return 1
-  else
-    conclusion="$(gh run view "$run_id" --repo "$GH_REPO" --json conclusion --jq '.conclusion // empty' 2>/dev/null)" || return 1
-    [[ "$conclusion" == "success" ]] || return 1
+    run_id="$(gh run list --repo "$GH_REPO" --workflow apply-web-platform-infra.yml --branch main --event push --limit 1 --json databaseId,conclusion --jq '.[0] | select(.conclusion == "success") | .databaseId // empty' 2>/dev/null)" || return 1
   fi
   [[ -n "$run_id" ]] || return 1
-  logs="$(gh run view "$run_id" --repo "$GH_REPO" --log 2>/dev/null)" || return 1
-  grep -qF 'SSH stage: ran' <<<"$logs" && ! grep -qF 'ssh_apply_skip=true' <<<"$logs"
+  payload="$(gh run view "$run_id" --repo "$GH_REPO" --json conclusion,jobs 2>/dev/null)" || return 1
+  printf '%s' "$payload" | jq -e '
+    .conclusion == "success"
+    and any(.jobs[];
+      .name == "apply"
+      and .conclusion == "success"
+      and any(.steps[]; .name == "CF Tunnel SSH bridge (gated)" and .conclusion == "success")
+      and any(.steps[]; .name == "Terraform apply (SSH-provisioned resources, over the bridge)" and .conclusion == "success")
+      and any(.steps[]; .name == "Notify ops — SSH stage skipped, nothing delivered (#7539)" and .conclusion == "skipped")
+    )
+  ' >/dev/null 2>&1
 }
 
 # =============================================================================
@@ -373,6 +454,7 @@ check_prc_stage2_ran() {
 
 # --- Stage 1: seed (O-SSH-1) -------------------------------------------------
 plan_seed() {
+  soleur_op_require_bins doppler gh
   if ! doppler projects get "$TIER_B_PROJECT" >/dev/null 2>&1; then
     soleur_op_precondition_failed seed pr-a "Doppler project ${TIER_B_PROJECT} is not created yet. Merge and apply PR-A first."
   fi
@@ -385,7 +467,7 @@ plan_seed() {
   tb_names="$(doppler_names "$TIER_B_PROJECT" "$TIER_B_CONFIG")" \
     || soleur_op_precondition_failed seed pr-a "Cannot list secrets in ${TIER_B_PROJECT}/${TIER_B_CONFIG}."
 
-  local name src_val dst_val
+  local name src_x src_val dst_x dst_val
   for name in "${SSH_TRIO_NAMES[@]}"; do
     if ! grep -qxF -- "$name" <<<"$ta_names"; then
       if grep -qxF -- "$name" <<<"$tb_names"; then
@@ -393,11 +475,15 @@ plan_seed() {
       fi
       soleur_op_precondition_failed seed pr-a "Required secret ${name} is absent from both ${TIER_A_PROJECT}/${TIER_A_CONFIG} and ${TIER_B_PROJECT}/${TIER_B_CONFIG}."
     fi
-    src_val="$(doppler_get_plain "$TIER_A_PROJECT" "$TIER_A_CONFIG" "$name")" \
+    src_x="$(doppler_get_exact_x "$TIER_A_PROJECT" "$TIER_A_CONFIG" "$name")" \
       || soleur_op_precondition_failed seed pr-a "Cannot read ${name} from ${TIER_A_PROJECT}/${TIER_A_CONFIG}."
+    src_val="${src_x%x}"
+    src_x=""
     dst_val=""
     if grep -qxF -- "$name" <<<"$tb_names"; then
-      dst_val="$(doppler_get_plain "$TIER_B_PROJECT" "$TIER_B_CONFIG" "$name" || true)"
+      dst_x="$(doppler_get_exact_x "$TIER_B_PROJECT" "$TIER_B_CONFIG" "$name" || true)"
+      dst_val="${dst_x%x}"
+      dst_x=""
     fi
     if [[ -z "$dst_val" || "$(sha256_str "$src_val")" != "$(sha256_str "$dst_val")" ]]; then
       soleur_op_plan_op copy-secret "${TIER_B_PROJECT}/${TIER_B_CONFIG}:${name}"
@@ -405,52 +491,67 @@ plan_seed() {
     src_val="" dst_val=""
   done
 
-  local slugs="" env="" missing_envs=()
+  local slugs="" env="" missing_envs=() has_rc=0
   slugs="$(doppler_token_slugs "$TIER_B_PROJECT" "$TIER_B_CONFIG" "$TOKEN_NAME")" \
     || soleur_op_precondition_failed seed pr-a "Cannot list Doppler service tokens on ${TIER_B_PROJECT}/${TIER_B_CONFIG}."
 
   for env in "${TARGET_ENVS[@]}"; do
-    if [[ "$ROTATE_TOKEN" == "1" ]] || ! gh_env_has_secret "$env" "$SECRET_NAME"; then
+    if [[ "$ROTATE_TOKEN" == "1" ]]; then
       missing_envs+=("$env")
+    else
+      has_rc=0
+      gh_env_has_secret "$env" "$SECRET_NAME" || has_rc=$?
+      if [[ "$has_rc" -eq 2 ]]; then
+        soleur_op_precondition_failed seed pr-a "Cannot query GitHub environment secrets on ${env} (gh api error); refusing to plan token mint or rotation."
+      elif [[ "$has_rc" -ne 0 ]]; then
+        missing_envs+=("$env")
+      fi
     fi
   done
 
   local cached_token="${STATE_DIR}/ssh-bridge-read.token"
   if [[ "$ROTATE_TOKEN" == "1" || -z "$slugs" ]]; then
-    if [[ -n "$slugs" ]]; then
-      soleur_op_plan_op revoke-token "${TIER_B_PROJECT}/${TIER_B_CONFIG}:${TOKEN_NAME}"
-    fi
     soleur_op_plan_op mint-token "${TIER_B_PROJECT}/${TIER_B_CONFIG}:${TOKEN_NAME}"
     for env in "${TARGET_ENVS[@]}"; do
       soleur_op_plan_op set-env-secret "${env}:${SECRET_NAME}"
     done
+    if [[ -n "$slugs" ]]; then
+      soleur_op_plan_op revoke-prior-token "${TIER_B_PROJECT}/${TIER_B_CONFIG}:${TOKEN_NAME}"
+    fi
   elif [[ "${#missing_envs[@]}" -gt 0 ]]; then
-    if [[ -f "$cached_token" && -s "$cached_token" ]]; then
+    if cached_token_is_live "$cached_token"; then
       for env in "${missing_envs[@]}"; do
         soleur_op_plan_op set-env-secret "${env}:${SECRET_NAME}"
       done
     else
-      soleur_op_plan_op revoke-token "${TIER_B_PROJECT}/${TIER_B_CONFIG}:${TOKEN_NAME}"
       soleur_op_plan_op mint-token "${TIER_B_PROJECT}/${TIER_B_CONFIG}:${TOKEN_NAME}"
       for env in "${TARGET_ENVS[@]}"; do
         soleur_op_plan_op set-env-secret "${env}:${SECRET_NAME}"
       done
+      soleur_op_plan_op revoke-prior-token "${TIER_B_PROJECT}/${TIER_B_CONFIG}:${TOKEN_NAME}"
     fi
+  elif [[ -e "$cached_token" || -L "$cached_token" ]]; then
+    soleur_op_plan_op shred-cached-token "$cached_token"
   fi
 }
 
 apply_seed() {
+  soleur_op_require_bins doppler gh
   ensure_state_dir
-  local ta_names="" tb_names="" name src_val dst_val
+  local ta_names="" tb_names="" name src_x src_val dst_x dst_val
   ta_names="$(doppler_names "$TIER_A_PROJECT" "$TIER_A_CONFIG")"
   tb_names="$(doppler_names "$TIER_B_PROJECT" "$TIER_B_CONFIG")"
 
   for name in "${SSH_TRIO_NAMES[@]}"; do
     grep -qxF -- "$name" <<<"$ta_names" || continue
-    src_val="$(doppler_get_plain "$TIER_A_PROJECT" "$TIER_A_CONFIG" "$name")"
+    src_x="$(doppler_get_exact_x "$TIER_A_PROJECT" "$TIER_A_CONFIG" "$name")"
+    src_val="${src_x%x}"
+    src_x=""
     dst_val=""
     if grep -qxF -- "$name" <<<"$tb_names"; then
-      dst_val="$(doppler_get_plain "$TIER_B_PROJECT" "$TIER_B_CONFIG" "$name" || true)"
+      dst_x="$(doppler_get_exact_x "$TIER_B_PROJECT" "$TIER_B_CONFIG" "$name" || true)"
+      dst_val="${dst_x%x}"
+      dst_x=""
     fi
     if [[ -z "$dst_val" || "$(sha256_str "$src_val")" != "$(sha256_str "$dst_val")" ]]; then
       mark_changed "copied ${name} to ${TIER_B_PROJECT}/${TIER_B_CONFIG}"
@@ -464,35 +565,41 @@ apply_seed() {
     src_val="" dst_val=""
   done
 
-  local slugs="" slug="" env="" missing_envs=()
+  local slugs="" slug="" env="" missing_envs=() has_rc=0
   slugs="$(doppler_token_slugs "$TIER_B_PROJECT" "$TIER_B_CONFIG" "$TOKEN_NAME")"
   for env in "${TARGET_ENVS[@]}"; do
-    if [[ "$ROTATE_TOKEN" == "1" ]] || ! gh_env_has_secret "$env" "$SECRET_NAME"; then
+    if [[ "$ROTATE_TOKEN" == "1" ]]; then
       missing_envs+=("$env")
+    else
+      has_rc=0
+      gh_env_has_secret "$env" "$SECRET_NAME" || has_rc=$?
+      if [[ "$has_rc" -eq 2 ]]; then
+        printf 'Cannot query GitHub environment secrets on %s (gh api error); aborting before any token mutation.\n' "$env"
+        return 1
+      elif [[ "$has_rc" -ne 0 ]]; then
+        missing_envs+=("$env")
+      fi
     fi
   done
 
   local cached_token="${STATE_DIR}/ssh-bridge-read.token"
-  local tok="" envs_to_write=()
-  if [[ "$ROTATE_TOKEN" == "1" || -z "$slugs" || ( "${#missing_envs[@]}" -gt 0 && ! -s "$cached_token" ) ]]; then
-    if [[ -n "$slugs" ]]; then
-      mark_changed "revoked prior ${TOKEN_NAME} tokens on ${TIER_B_PROJECT}/${TIER_B_CONFIG}"
-      while IFS= read -r slug; do
-        [[ -n "$slug" ]] || continue
-        doppler configs tokens revoke "$slug" -p "$TIER_B_PROJECT" -c "$TIER_B_CONFIG" --yes >/dev/null 2>&1 || true
-      done <<<"$slugs"
-    fi
+  local tok="" envs_to_write=() revoke_after=0
+  if [[ "$ROTATE_TOKEN" == "1" || -z "$slugs" ]] || { [[ "${#missing_envs[@]}" -gt 0 ]] && ! cached_token_is_live "$cached_token"; }; then
     mark_changed "minted ${TOKEN_NAME} on ${TIER_B_PROJECT}/${TIER_B_CONFIG}"
     tok="$(doppler configs tokens create "$TOKEN_NAME" -p "$TIER_B_PROJECT" -c "$TIER_B_CONFIG" --access read --plain 2>/dev/null)" || return 1
     [[ -n "$tok" ]] || return 1
-    assert_fixture_dir "$cached_token"
-    printf '%s' "$tok" > "$cached_token"
-    chmod 600 "$cached_token"
+    printf '%s' "$tok" | write_secret_file "$cached_token"
     envs_to_write=("${TARGET_ENVS[@]}")
+    if [[ -n "$slugs" ]]; then
+      revoke_after=1
+    fi
   elif [[ "${#missing_envs[@]}" -gt 0 ]]; then
     tok="$(cat "$cached_token")"
     [[ -n "$tok" ]] || return 1
     envs_to_write=("${missing_envs[@]}")
+  elif [[ -e "$cached_token" || -L "$cached_token" ]]; then
+    shred_file "$cached_token"
+    printf 'seed_cached_token status=shredded\n'
   fi
 
   if [[ "${#envs_to_write[@]}" -gt 0 ]]; then
@@ -506,26 +613,37 @@ apply_seed() {
       printf 'seed_env_secret env=%s name=%s status=ok\n' "$env" "$SECRET_NAME"
     done
     tok=""
+    # Revoke prior token slugs ONLY AFTER all 4 GitHub environments carry the new token
+    # (zero outage on partial failure; fail loud if revoke fails).
+    if [[ "$revoke_after" -eq 1 && -n "$slugs" ]]; then
+      mark_changed "revoked prior ${TOKEN_NAME} tokens on ${TIER_B_PROJECT}/${TIER_B_CONFIG}"
+      while IFS= read -r slug; do
+        [[ -n "$slug" ]] || continue
+        if ! doppler configs tokens revoke "$slug" -p "$TIER_B_PROJECT" -c "$TIER_B_CONFIG" >/dev/null 2>&1; then
+          printf 'Failed to revoke prior %s token slug=%s on %s/%s.\n' "$TOKEN_NAME" "$slug" "$TIER_B_PROJECT" "$TIER_B_CONFIG"
+          return 1
+        fi
+        printf 'seed_token_revoke slug=%s status=revoked\n' "$slug"
+      done <<<"$slugs"
+    fi
     shred_file "$cached_token"
   fi
 }
 
 # --- Stage 2: mint-ssh-key (Pre-PR-C) ----------------------------------------
 plan_mint_ssh_key() {
-  local priv="${STATE_DIR}/new_priv" pub="${STATE_DIR}/new_pub" derived=""
+  local priv="${STATE_DIR}/new_priv" pub="${STATE_DIR}/new_pub" derived="" second_pub=""
+  second_pub="$(tf_second_ci_ssh_pubkey)"
   if [[ -f "$priv" && -f "$pub" ]]; then
     derived="$(ssh-keygen -y -f "$priv" 2>/dev/null | awk '{print $1 " " $2}' || true)"
     if [[ -n "$derived" && "$derived" == "$(awk '{print $1 " " $2}' "$pub")" ]]; then
-      # If PR-C already committed local.ci_ssh_public_keys with a second element, verify match.
-      if [[ -f "$CI_SSH_TF" ]] && grep -q 'ci_ssh_public_keys' "$CI_SSH_TF"; then
-        local second_pub=""
-        second_pub="$(awk '/ci_ssh_public_keys[[:space:]]*=/,/\]/' "$CI_SSH_TF" | grep -oE 'ssh-ed25519 [A-Za-z0-9+/=]+' | sed -n '2p' || true)"
-        if [[ -n "$second_pub" && "$second_pub" != "$derived" ]]; then
-          soleur_op_precondition_failed mint-ssh-key mint-ssh-key "Existing new_priv public key does not match local.ci_ssh_public_keys[1] in ci-ssh-key.tf."
-        fi
+      if [[ -n "$second_pub" && "$second_pub" != "$derived" ]]; then
+        soleur_op_precondition_failed mint-ssh-key mint-ssh-key "Existing new_priv public key does not match local.ci_ssh_public_keys[1] in ci-ssh-key.tf."
       fi
       return 0
     fi
+  elif [[ -n "$second_pub" ]]; then
+    soleur_op_precondition_failed mint-ssh-key mint-ssh-key "local.ci_ssh_public_keys[1] is already committed in ci-ssh-key.tf, but local new_priv is missing at ${priv}; cannot re-mint a matching private key (mint a new pair and update ci-ssh-key.tf via PR-C2)."
   fi
   soleur_op_plan_op mint-ed25519-key "$priv"
 }
@@ -541,23 +659,15 @@ apply_mint_ssh_key() {
   derived="$(ssh-keygen -y -f "$priv" 2>/dev/null | awk '{print $1 " " $2}')"
   pub_line="$(awk '{print $1 " " $2}' "${priv}.pub")"
   [[ -n "$derived" && "$derived" == "$pub_line" ]] || { shred_file "$priv"; return 1; }
-  assert_fixture_dir "$pub"
-  printf '%s\n' "$derived" > "$pub"
-  chmod 600 "$pub"
+  printf '%s\n' "$derived" | write_secret_file "$pub"
   rm -f -- "${priv}.pub"
-  if [[ -f "$CI_SSH_TF" ]] && grep -q 'ci_ssh_public_keys' "$CI_SSH_TF"; then
-    local second_pub=""
-    second_pub="$(awk '/ci_ssh_public_keys[[:space:]]*=/,/\]/' "$CI_SSH_TF" | grep -oE 'ssh-ed25519 [A-Za-z0-9+/=]+' | sed -n '2p' || true)"
-    if [[ -n "$second_pub" && "$second_pub" != "$derived" ]]; then
-      printf 'Minted key public material does not match local.ci_ssh_public_keys[1] in %s.\n' "$CI_SSH_TF"
-      return 1
-    fi
-  fi
   printf 'mint_ssh_key_public=%s\n' "$derived"
 }
 
 # --- Stage 3: promote-ssh-key (O-SSH-2) --------------------------------------
 plan_promote_ssh_key() {
+  soleur_op_require_bins doppler gh
+  if [[ -z "${G1B_SSH_PROBE_CMD:-}" ]]; then soleur_op_require_bins ssh; fi
   local new_priv="${STATE_DIR}/new_priv" new_pub="${STATE_DIR}/new_pub"
   if [[ ! -f "$new_priv" || ! -s "$new_priv" ]]; then
     soleur_op_precondition_failed promote-ssh-key mint-ssh-key "Local new_priv is missing at ${new_priv}. Run --stage mint-ssh-key first (or confirm promotion already finished)."
@@ -565,11 +675,27 @@ plan_promote_ssh_key() {
   if [[ ! -f "$new_pub" || ! -s "$new_pub" ]]; then
     soleur_op_precondition_failed promote-ssh-key mint-ssh-key "Local new_pub is missing at ${new_pub}. Run --stage mint-ssh-key first."
   fi
-  if ! doppler_get_plain "$TIER_B_PROJECT" "$TIER_B_CONFIG" DEPLOY_SSH_PRIVATE_KEY >/dev/null 2>&1; then
-    soleur_op_precondition_failed promote-ssh-key seed "Cannot read current DEPLOY_SSH_PRIVATE_KEY from ${TIER_B_PROJECT}/${TIER_B_CONFIG}."
+  local derived="" pub_rec="" second_pub="" cur_x="" cur_val=""
+  derived="$(ssh-keygen -y -f "$new_priv" 2>/dev/null | awk '{print $1 " " $2}' || true)"
+  pub_rec="$(awk '{print $1 " " $2}' "$new_pub")"
+  if [[ -z "$derived" || "$derived" != "$pub_rec" ]]; then
+    soleur_op_precondition_failed promote-ssh-key mint-ssh-key "Local new_priv does not match new_pub; refusing promotion."
   fi
+  second_pub="$(tf_second_ci_ssh_pubkey)"
+  if [[ -n "$second_pub" && "$second_pub" != "$derived" ]]; then
+    soleur_op_precondition_failed promote-ssh-key mint-ssh-key "Local new_priv public key does not match local.ci_ssh_public_keys[1] in ci-ssh-key.tf; refusing promotion."
+  fi
+  cur_x="$(doppler_get_exact_x "$TIER_B_PROJECT" "$TIER_B_CONFIG" DEPLOY_SSH_PRIVATE_KEY)" \
+    || soleur_op_precondition_failed promote-ssh-key seed "Cannot read current DEPLOY_SSH_PRIVATE_KEY from ${TIER_B_PROJECT}/${TIER_B_CONFIG}."
+  cur_val="${cur_x%x}"
+  cur_x=""
+  if [[ "$(sha256_file "$new_priv")" == "$(sha256_str "$cur_val")" ]]; then
+    cur_val=""
+    soleur_op_precondition_failed promote-ssh-key mint-ssh-key "Local new_priv is identical to current DEPLOY_SSH_PRIVATE_KEY in ${TIER_B_PROJECT}/${TIER_B_CONFIG}; refusing vacuous self-promotion."
+  fi
+  cur_val=""
   if ! check_prc_stage2_ran; then
-    soleur_op_precondition_failed promote-ssh-key pr-c "PR-C Stage 2 apply-web-platform-infra.yml run has not confirmed 'SSH stage: ran' with ssh_apply_skip=false on main."
+    soleur_op_precondition_failed promote-ssh-key pr-c "PR-C Stage 2 apply-web-platform-infra.yml push run has not confirmed completed SSH bridge + Stage-2 apply with skip-notify skipped on main."
   fi
   soleur_op_plan_op retain-old-ssh-key "${STATE_DIR}/old_priv"
   soleur_op_plan_op probe-new-ssh-key "web-1,web-2"
@@ -578,22 +704,39 @@ plan_promote_ssh_key() {
 }
 
 apply_promote_ssh_key() {
+  soleur_op_require_bins doppler gh
+  if [[ -z "${G1B_SSH_PROBE_CMD:-}" ]]; then soleur_op_require_bins ssh; fi
   ensure_state_dir
-  local new_priv="${STATE_DIR}/new_priv" old_priv="${STATE_DIR}/old_priv" old_sha="${STATE_DIR}/old_priv.sha256"
-  local cur_val="" new_val="" host=""
+  local new_priv="${STATE_DIR}/new_priv" new_pub="${STATE_DIR}/new_pub"
+  local old_priv="${STATE_DIR}/old_priv" old_sha="${STATE_DIR}/old_priv.sha256"
+  local cur_x="" cur_val="" derived="" pub_rec="" second_pub="" host=""
+
+  # 0. Re-verify key identity & non-vacuous rotation before any mutation.
+  derived="$(ssh-keygen -y -f "$new_priv" 2>/dev/null | awk '{print $1 " " $2}' || true)"
+  pub_rec="$(awk '{print $1 " " $2}' "$new_pub")"
+  [[ -n "$derived" && "$derived" == "$pub_rec" ]] || { printf 'new_priv/new_pub mismatch; refusing promotion.\n'; return 1; }
+  second_pub="$(tf_second_ci_ssh_pubkey)"
+  if [[ -n "$second_pub" && "$second_pub" != "$derived" ]]; then
+    printf 'new_priv does not match local.ci_ssh_public_keys[1]; refusing promotion.\n'
+    return 1
+  fi
+  cur_x="$(doppler_get_exact_x "$TIER_B_PROJECT" "$TIER_B_CONFIG" DEPLOY_SSH_PRIVATE_KEY)"
+  cur_val="${cur_x%x}"
+  cur_x=""
+  if [[ "$(sha256_file "$new_priv")" == "$(sha256_str "$cur_val")" ]]; then
+    cur_val=""
+    printf 'new_priv matches current Doppler DEPLOY_SSH_PRIVATE_KEY; refusing vacuous self-promotion.\n'
+    return 1
+  fi
 
   # 1. Retain current known-good key + fingerprint before any probe or Doppler write.
   if [[ ! -f "$old_priv" || ! -f "$old_sha" ]]; then
-    cur_val="$(doppler_get_plain "$TIER_B_PROJECT" "$TIER_B_CONFIG" DEPLOY_SSH_PRIVATE_KEY)"
-    assert_fixture_dir "$old_priv"
-    assert_fixture_dir "$old_sha"
-    printf '%s\n' "$cur_val" > "$old_priv"
-    chmod 600 "$old_priv"
-    sha256_file "$old_priv" > "$old_sha"
-    chmod 600 "$old_sha"
+    printf '%s' "$cur_val" | write_secret_file "$old_priv"
+    sha256_file "$old_priv" | write_secret_file "$old_sha"
     cur_val=""
     printf 'promote_retain_old status=retained\n'
   else
+    cur_val=""
     [[ "$(sha256_file "$old_priv")" == "$(cat "$old_sha")" ]] || {
       printf 'Retained old_priv fingerprint mismatch; refusing promotion.\n'
       return 1
@@ -602,7 +745,7 @@ apply_promote_ssh_key() {
 
   # 2. Verify PR-C Stage 2 ran with ssh_apply_skip=false.
   check_prc_stage2_ran || {
-    printf 'PR-C Stage 2 ssh_apply_skip=false check failed; refusing promotion.\n'
+    printf 'PR-C Stage 2 verification failed; refusing promotion.\n'
     return 1
   }
 
@@ -614,17 +757,13 @@ apply_promote_ssh_key() {
     fi
   done
 
-  # 4. Write new_priv via stdin to soleur-ssh-bridge/prd and verify SHA-256 readback.
-  new_val="$(cat "$new_priv")"
-  [[ -n "$new_val" ]] || return 1
+  # 4. Stream new_priv directly to Doppler (preserving exact bytes incl. trailing \n) + SHA-256 readback.
   mark_changed "wrote new DEPLOY_SSH_PRIVATE_KEY to ${TIER_B_PROJECT}/${TIER_B_CONFIG}"
-  if ! doppler_set_verified "$TIER_B_PROJECT" "$TIER_B_CONFIG" DEPLOY_SSH_PRIVATE_KEY "$new_val"; then
-    new_val=""
+  if ! doppler_set_file_verified "$TIER_B_PROJECT" "$TIER_B_CONFIG" DEPLOY_SSH_PRIVATE_KEY "$new_priv"; then
     SOLEUR_OP_WRITE_MAY_HAVE_LANDED=1
     printf 'Failed to write or SHA-256 verify DEPLOY_SSH_PRIVATE_KEY in %s/%s; retained old_priv available for rollback.\n' "$TIER_B_PROJECT" "$TIER_B_CONFIG"
     return 1
   fi
-  new_val=""
   printf 'promote_ssh_key target=%s/%s name=DEPLOY_SSH_PRIVATE_KEY verify=sha256-equal\n' "$TIER_B_PROJECT" "$TIER_B_CONFIG"
 
   # 5. Immediately shred local new_priv after verified Doppler readback.
@@ -634,6 +773,7 @@ apply_promote_ssh_key() {
 
 # --- Stage 4: delete-tier-a (O-SSH-2 Step 5) ---------------------------------
 plan_delete_tier_a() {
+  soleur_op_require_bins doppler
   local tb_names="" ta_names="" name
   tb_names="$(doppler_names "$TIER_B_PROJECT" "$TIER_B_CONFIG")" \
     || soleur_op_precondition_failed delete-tier-a seed "Cannot list ${TIER_B_PROJECT}/${TIER_B_CONFIG}; refuse Tier-A deletion."
@@ -651,6 +791,7 @@ plan_delete_tier_a() {
 }
 
 apply_delete_tier_a() {
+  soleur_op_require_bins doppler
   local ta_names="" name remaining=""
   ta_names="$(doppler_names "$TIER_A_PROJECT" "$TIER_A_CONFIG")"
   for name in "${SSH_TRIO_NAMES[@]}"; do
@@ -671,6 +812,7 @@ apply_delete_tier_a() {
 
 # --- Stage 5: verify-old-rejected (O-SSH-3 Step 2) ---------------------------
 plan_verify_old_rejected() {
+  if [[ -z "${G1B_SSH_PROBE_CMD:-}" ]]; then soleur_op_require_bins ssh; fi
   local old_priv="${STATE_DIR}/old_priv" old_sha="${STATE_DIR}/old_priv.sha256"
   if [[ ! -f "$old_priv" || ! -f "$old_sha" ]]; then
     soleur_op_precondition_failed verify-old-rejected promote-ssh-key "Retained old_priv or its SHA-256 fingerprint file is missing under ${STATE_DIR}."
@@ -684,6 +826,7 @@ plan_verify_old_rejected() {
 }
 
 apply_verify_old_rejected() {
+  if [[ -z "${G1B_SSH_PROBE_CMD:-}" ]]; then soleur_op_require_bins ssh; fi
   local old_priv="${STATE_DIR}/old_priv" old_sha="${STATE_DIR}/old_priv.sha256" host=""
   [[ -f "$old_priv" && -f "$old_sha" ]] || return 1
   if [[ "$(sha256_file "$old_priv")" != "$(cat "$old_sha")" ]]; then

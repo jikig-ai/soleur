@@ -375,7 +375,7 @@ rotate_service_token() {
 
 value_of() { # PROBE=1 selects the current secret (the same-value write probe)
   if ((PROBE)); then printf '%s' "$CURRENT_SECRET"; return; fi
-  case "$1" in CF_ACCESS_CLIENT_ID|CI_SSH_ACCESS_TOKEN_ID) printf '%s' "$MINTED_ID" ;; *) printf '%s' "$MINTED_SECRET" ;; esac
+  case "$1" in CF_ACCESS_CLIENT_ID) printf '%s' "$MINTED_ID" ;; *) printf '%s' "$MINTED_SECRET" ;; esac
 }
 
 WRITE_CAUSE=""
@@ -439,23 +439,27 @@ rotate_recovery() {
   fi
   if [[ "$TARGET" == ci-ssh ]]; then
     case "$WRITE_CAUSE" in
-      write-timeout|readback-failed)
+      write-timeout|readback-failed|digest-mismatch)
         state="$(single_holder_probe_state)"
         case "$state" in
           landed)
             printf 'single-holder check (%s): single_holder_state=landed — %s already carries the new secret; do NOT re-rotate, run the SSH bridge canary now; %s.' "$SSH_BRIDGE_HOLDER" "$SSH_BRIDGE_HOLDER" "$deadline" ;;
           unchanged)
             if ((REVOKE_NOW)); then rerun="Re-run the same command now."
-            else rerun="Re-run the same command when no SSH bridge run is in flight (runbook hazard: a second rotation probably revokes the original secret at once)."
+            else rerun="A canary cannot distinguish the old secret from the new one during the overlap, so do not trust it; re-run the same command when no SSH bridge run is in flight (runbook hazard: a second rotation probably revokes the original secret at once)."
             fi
             printf 'single-holder check (%s): single_holder_state=unchanged — the write did not land and %s still carries the pre-POST secret (the new secret is lost); %s. %s' "$SSH_BRIDGE_HOLDER" "$SSH_BRIDGE_HOLDER" "$deadline" "$rerun" ;;
           unreadable)
-            printf 'single-holder check (%s): single_holder_state=unreadable — cannot read %s to verify whether the write landed; fix Doppler read access and canary the SSH bridge before re-running; %s.' "$SSH_BRIDGE_HOLDER" "$SSH_BRIDGE_HOLDER" "$deadline" ;;
+            if ((REVOKE_NOW)); then rerun="Fix Doppler read access and canary the SSH bridge before re-running."
+            else rerun="Fix Doppler read access and re-read %s before acting (a canary cannot distinguish the old secret from the new one during the overlap)."
+            fi
+            printf 'single-holder check (%s): single_holder_state=unreadable — cannot read %s to verify whether the write landed; %s; %s.' "$SSH_BRIDGE_HOLDER" "$SSH_BRIDGE_HOLDER" "${rerun//%s/$SSH_BRIDGE_HOLDER}" "$deadline" ;;
           *)
-            printf 'single-holder check (%s): single_holder_state=unexpected — %s matches neither the pre-POST nor new secret; canary the SSH bridge and re-run --rotate-secret to converge; %s.' "$SSH_BRIDGE_HOLDER" "$SSH_BRIDGE_HOLDER" "$deadline" ;;
+            if ((REVOKE_NOW)); then rerun="Canary the SSH bridge and re-run --rotate-secret if it fails."
+            else rerun="A canary cannot distinguish the old secret from the new one during the overlap, so do not trust it; re-run --rotate-secret when no SSH bridge run is in flight to converge."
+            fi
+            printf 'single-holder check (%s): single_holder_state=unexpected — %s matches neither the pre-POST nor new secret; %s; %s.' "$SSH_BRIDGE_HOLDER" "$SSH_BRIDGE_HOLDER" "$rerun" "$deadline" ;;
         esac ;;
-      digest-mismatch)
-        printf '%s holds a value other than the one written, or its readback was stale: single-holder target has no sibling copy to restore from; canary the SSH bridge and re-run --rotate-secret if it fails; %s.' "$SSH_BRIDGE_HOLDER" "$deadline" ;;
       *)
         if ((REVOKE_NOW)); then rerun="Re-run the same command (the original secret is already revoked, so a re-run is safe)."
         else rerun="Re-run the same command when no SSH bridge run is in flight (runbook hazard: a second rotation probably revokes the original secret at once)."
@@ -553,7 +557,7 @@ parse_args() {
       TARGET_NAME="$CI_SSH_TOKEN_NAME"
       TARGET_UUID="$CI_SSH_TOKEN_UUID"
       TARGET_SECRET_KEY="CI_SSH_ACCESS_TOKEN_SECRET"
-      NAMES=(CI_SSH_ACCESS_TOKEN_ID CI_SSH_ACCESS_TOKEN_SECRET)
+      NAMES=()
       ROTATE_NAMES=(CI_SSH_ACCESS_TOKEN_SECRET) ;;
     *) usage ;;
   esac

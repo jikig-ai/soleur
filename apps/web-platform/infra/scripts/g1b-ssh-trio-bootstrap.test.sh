@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # g1b-ssh-trio-bootstrap.test.sh: unit test suite for g1b-ssh-trio-bootstrap.sh (#10582 G1b).
 # Tests all 5 stages (seed, mint-ssh-key, promote-ssh-key, delete-tier-a, verify-old-rejected),
-# partial gh secret set idempotency (no duplicate token mint), /tmp state refusal, fingerprint
-# binding before negative probe + shred, and zero secret/digest leakage across all runs.
+# strict stub argv validation, partial gh secret set idempotency (no duplicate token mint),
+# --rotate-token revoke-after-seed ordering, transient gh api error fail-closed, /tmp refusal,
+# vacuous self-promotion refusal, fingerprint binding before negative probe + shred, and zero
+# secret/digest leakage across all runs (with positive controls for leak & refusal scans).
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 export LC_ALL=C
@@ -29,7 +31,7 @@ REAL_JQ="$(command -v jq)" || { printf '[FATAL] jq is required\n' >&2; exit 2; }
 SBX="$(mktemp -d -t g1b-boot-test.XXXXXXXX)" || { printf '[FATAL] mktemp failed\n' >&2; exit 2; }
 assert_fixture_dir "$SBX"
 trap 'chmod -R u+rwx "$SBX" 2>/dev/null || true; rm -rf -- "$SBX"' EXIT
-mkdir -p "$SBX/bin" "$SBX/runs" || exit 2
+mkdir -p "$SBX/bin" "$SBX/runs" "$SBX/ctl" || exit 2
 
 PASS=0; FAIL=0
 ok() { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
@@ -50,74 +52,77 @@ S_ACCESS_ID="synth-ci-ssh-id-0123456789.access"
 S_ACCESS_SECRET="synth-ci-ssh-secret-0123456789abcdef"
 S_MINTED_TOK="synth-ssh-bridge-read-tok-0123456789"
 
-# --- PATH stubs (doppler, gh, ssh probe helper) ------------------------------
+# --- Strict PATH stubs (doppler, gh, mock-ssh-probe) -------------------------
 cat > "$SBX/bin/doppler" <<'STUB'
 #!/usr/bin/env bash
 set -uo pipefail
 D="${STUB_DIR:?}" JQ="${STUB_JQ:?}" v=""
-if [[ " $* " == *" secrets set "* ]]; then v="$(cat)"; fi
+if [[ " $* " == *" secrets set "* ]]; then v="$(cat; printf x)"; v="${v%x}"; fi
+no() { printf 'dp-refused %s\n' "$*" >> "$D/refused.log"; exit 64; }
 printf 'dp %s\n' "$*" >> "$D/argv.log"
-args=("$@"); proj=""; cfg=""; i=0
-while (( i < ${#args[@]} )); do
-  case "${args[i]}" in
-    -p|--project) proj="${args[i+1]:-}"; i=$((i+2)) ;;
-    -c|--config) cfg="${args[i+1]:-}"; i=$((i+2)) ;;
-    *) i=$((i+1)) ;;
-  esac
-done
 store_key() { printf '%s/store/%s__%s__%s' "$D" "$1" "$2" "$3"; }
-case "${1:-} ${2:-}" in
-  "projects get")
-    [[ -e "$D/project-$3" ]] && { echo '{}'; exit 0; }
-    exit 1 ;;
-  "secrets --only-names")
-    [[ ! -f "$D/nolist.$proj.$cfg" ]] || exit 1
-    [[ -e "$D/project-$proj" || -d "$D/store" ]] || exit 1
-    ( shopt -s nullglob; for f in "$D/store/${proj}__${cfg}__"*; do printf '%s\n' "${f##*__}"; done ) | "$JQ" -Rn '[inputs | {(.): {}}] | add // {}'
-    exit 0 ;;
-  "secrets get")
-    name="$3"
-    f="$(store_key "$proj" "$cfg" "$name")"
-    [[ -f "$f" ]] || exit 1
-    cat "$f"
-    exit 0 ;;
-  "secrets set")
-    name="$3"
-    [[ ! -f "$D/setfail.$proj.$cfg.$name" ]] || exit 1
-    mkdir -p "$D/store"
-    printf '%s' "$v" > "$(store_key "$proj" "$cfg" "$name")"
-    printf '%s %s %s\n' "$proj" "$cfg" "$name" >> "$D/dp-writes.log"
-    exit 0 ;;
-  "secrets delete")
-    name="$3"
-    rm -f -- "$(store_key "$proj" "$cfg" "$name")"
-    printf '%s %s %s\n' "$proj" "$cfg" "$name" >> "$D/dp-deletes.log"
-    exit 0 ;;
-  "configs tokens")
-    case "${3:-}" in
-      create)
-        n=$(( $(cat "$D/tok-seq" 2>/dev/null || echo 0) + 1 ))
-        printf '%s' "$n" > "$D/tok-seq"
-        printf 'slug-%s|%s\n' "$n" "$4" >> "$D/tokens-$proj"
-        printf '%s-%s\n' "${S_MINTED_TOK}" "$n"
-        exit 0 ;;
-      revoke)
-        if [[ -f "$D/tokens-$proj" ]]; then
-          grep -v "^${4}|" "$D/tokens-$proj" > "$D/tokens-$proj.tmp" || true
-          mv "$D/tokens-$proj.tmp" "$D/tokens-$proj"
-        fi
-        exit 0 ;;
-      *)
-        if [[ ! -s "$D/tokens-$proj" ]]; then
-          echo '[]'
-          exit 0
-        fi
-        awk -F'|' 'BEGIN{printf "["} {printf "%s{\"slug\":\"%s\",\"name\":\"%s\"}", (NR>1?",":""), $1, $2} END{print "]"}' "$D/tokens-$proj"
-        exit 0 ;;
-    esac ;;
-esac
-printf 'dp-refused %s\n' "$*" >> "$D/refused.log"
-exit 64
+allowed_pc() { case "$1/$2" in soleur/prd_terraform|soleur-ssh-bridge/prd) return 0 ;; esac; return 1; }
+if [[ $# -eq 3 && "$1 $2" == "projects get" ]]; then
+  [[ "$3" == "soleur-ssh-bridge" ]] || no "$@"
+  [[ -e "$D/project-$3" ]] && { echo '{}'; exit 0; }
+  exit 1
+fi
+if [[ $# -eq 7 && "$1 $2 $3 $4 $6" == "secrets --only-names --json -p -c" ]]; then
+  allowed_pc "$5" "$7" || no "$@"
+  if [[ -n "${DOPPLER_TOKEN:-}" && -f "$D/cached-tok-dead" ]]; then exit 1; fi
+  [[ ! -f "$D/nolist.$5.$7" ]] || exit 1
+  [[ -e "$D/project-$5" || -d "$D/store" ]] || exit 1
+  ( shopt -s nullglob; for f in "$D/store/${5}__${7}__"*; do printf '%s\n' "${f##*__}"; done ) | "$JQ" -Rn '[inputs | {(.): {}}] | add // {}'
+  exit 0
+fi
+if [[ $# -eq 9 && "$1 $2 $4 $5 $6 $8" == "secrets get --plain --raw -p -c" ]]; then
+  allowed_pc "$7" "$9" || no "$@"
+  f="$(store_key "$7" "$9" "$3")"
+  [[ -f "$f" ]] || exit 1
+  cat "$f"
+  exit 0
+fi
+if [[ $# -eq 9 && "$1 $2 $4 $5 $6 $8" == "secrets set --silent --no-interactive -p -c" ]]; then
+  [[ "$7/$9" == "soleur-ssh-bridge/prd" ]] || no "$@"
+  [[ ! -f "$D/setfail.$7.$9.$3" ]] || exit 1
+  mkdir -p "$D/store"
+  printf '%s' "$v" > "$(store_key "$7" "$9" "$3")"
+  printf '%s %s %s\n' "$7" "$9" "$3" >> "$D/dp-writes.log"
+  exit 0
+fi
+if [[ $# -eq 8 && "$1 $2 $4 $6 $8" == "secrets delete -p -c --yes" ]]; then
+  [[ "$5/$7" == "soleur/prd_terraform" ]] || no "$@"
+  rm -f -- "$(store_key "$5" "$7" "$3")"
+  printf '%s %s %s\n' "$5" "$7" "$3" >> "$D/dp-deletes.log"
+  exit 0
+fi
+if [[ $# -eq 7 && "$1 $2 $3 $5 $7" == "configs tokens -p -c --json" ]]; then
+  [[ "$4/$6" == "soleur-ssh-bridge/prd" ]] || no "$@"
+  if [[ ! -s "$D/tokens-$4" ]]; then echo '[]'; exit 0; fi
+  awk -F'|' 'BEGIN{printf "["} {printf "%s{\"slug\":\"%s\",\"name\":\"%s\"}", (NR>1?",":""), $1, $2} END{print "]"}' "$D/tokens-$4"
+  exit 0
+fi
+if [[ $# -eq 11 && "$1 $2 $3 $5 $7 $9 ${10} ${11}" == "configs tokens create -p -c --access read --plain" ]]; then
+  [[ "$6/$8" == "soleur-ssh-bridge/prd" ]] || no "$@"
+  n=$(( $(cat "$D/tok-seq" 2>/dev/null || echo 0) + 1 ))
+  printf '%s' "$n" > "$D/tok-seq"
+  printf 'slug-%s|%s\n' "$n" "$4" >> "$D/tokens-$6"
+  printf 'create slug-%s\n' "$n" >> "$D/events.log"
+  printf '%s-%s\n' "${S_MINTED_TOK}" "$n"
+  exit 0
+fi
+# Strict: doppler configs tokens revoke does NOT accept --yes (only <slug> -p <p> -c <c>)
+if [[ $# -eq 8 && "$1 $2 $3 $5 $7" == "configs tokens revoke -p -c" ]]; then
+  [[ "$6/$8" == "soleur-ssh-bridge/prd" ]] || no "$@"
+  [[ ! -f "$D/revoke-fail" ]] || exit 1
+  if [[ -f "$D/tokens-$6" ]]; then
+    grep -v "^${4}|" "$D/tokens-$6" > "$D/tokens-$6.tmp" || true
+    mv "$D/tokens-$6.tmp" "$D/tokens-$6"
+  fi
+  printf 'revoke %s\n' "$4" >> "$D/events.log"
+  exit 0
+fi
+no "$@"
 STUB
 
 cat > "$SBX/bin/gh" <<'STUB'
@@ -125,72 +130,69 @@ cat > "$SBX/bin/gh" <<'STUB'
 set -uo pipefail
 D="${STUB_DIR:?}" JQ="${STUB_JQ:?}" v=""
 if [[ " $* " == *" secret set "* ]]; then v="$(cat)"; fi
+no() { printf 'gh-refused %s\n' "$*" >> "$D/refused.log"; exit 64; }
 printf 'gh %s\n' "$*" >> "$D/argv.log"
-case "${1:-} ${2:-}" in
-  "api "*)
-    path="$2"; jqf=""; shift 2
-    while [[ $# -gt 0 ]]; do
-      case "$1" in
-        --jq) jqf="$2"; shift 2 ;;
-        --paginate) shift ;;
-        *) shift ;;
-      esac
-    done
-    body=""
-    case "$path" in
-      repos/*/environments/*/secrets)
-        envn="${path#*environments/}"; envn="${envn%%/*}"
-        f="$D/gh-env-${envn}"
-        if [[ -f "$f" ]]; then
-          body="$(awk 'BEGIN{printf "{\"secrets\":["} {printf "%s{\"name\":\"%s\"}", (NR>1?",":""), $1} END{print "]}"}' "$f")"
-        else
-          body='{"secrets":[]}'
-        fi ;;
-      repos/*/environments/*/deployment-branch-policies)
-        body="$(cat "$D/gh-policies.json" 2>/dev/null || echo '{"branch_policies":[{"name":"main","type":"branch"}]}')" ;;
-      repos/*/environments/*)
-        body="$(cat "$D/gh-env.json" 2>/dev/null || echo '{"deployment_branch_policy":{"custom_branch_policies":true,"protected_branches":false}}')" ;;
-      *) printf 'gh-refused %s\n' "$path" >> "$D/refused.log"; exit 64 ;;
+if [[ "${1:-}" == "api" ]]; then
+  [[ $# -ge 2 ]] || no "$@"
+  path="$2"; jqf=""; shift 2
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --jq) [[ $# -ge 2 ]] || no "api $path"; jqf="$2"; shift 2 ;;
+      --paginate) shift ;;
+      *) no "api $path $1" ;;
     esac
-    if [[ -n "$jqf" ]]; then
-      printf '%s' "$body" | "$JQ" -r "$jqf"
-    else
-      printf '%s\n' "$body"
-    fi
-    exit 0 ;;
-  "secret set")
-    name="$3"; env=""
-    shift 3
-    while [[ $# -gt 0 ]]; do
-      case "$1" in
-        --env) env="$2"; shift 2 ;;
-        --repo) shift 2 ;;
-        *) shift ;;
-      esac
-    done
-    if [[ -f "$D/gh-fail-env.${env}" ]]; then
-      exit 1
-    fi
-    printf '%s\n' "$name" >> "$D/gh-env-${env}"
-    printf '%s' "$v" > "$D/gh-val-${env}-${name}"
-    printf '%s %s\n' "$env" "$name" >> "$D/gh-writes.log"
-    exit 0 ;;
-  "run list")
-    if [[ -f "$D/prc-no-run" ]]; then
-      exit 0
-    fi
-    printf '999001\n'
-    exit 0 ;;
-  "run view")
-    if [[ " $* " == *" --log "* ]]; then
-      cat "$D/prc-run.log" 2>/dev/null || printf 'SSH stage: ran\nssh_apply_skip=false\n'
-      exit 0
-    fi
-    printf 'success\n'
-    exit 0 ;;
-esac
-printf 'gh-refused %s\n' "$*" >> "$D/refused.log"
-exit 64
+  done
+  body=""
+  case "$path" in
+    repos/*/environments/*/secrets)
+      envn="${path#*environments/}"; envn="${envn%%/*}"
+      [[ ! -f "$D/gh-api-fail.${envn}" ]] || exit 1
+      f="$D/gh-env-${envn}"
+      if [[ -f "$f" ]]; then
+        body="$(awk 'BEGIN{printf "{\"secrets\":["} {printf "%s{\"name\":\"%s\"}", (NR>1?",":""), $1} END{print "]}"}' "$f")"
+      else
+        body='{"secrets":[]}'
+      fi ;;
+    repos/*/environments/*/deployment-branch-policies)
+      body="$(cat "$D/gh-policies.json" 2>/dev/null || echo '{"total_count":1,"branch_policies":[{"name":"main","type":"branch"}]}')" ;;
+    repos/*/environments/*)
+      body="$(cat "$D/gh-env.json" 2>/dev/null || echo '{"deployment_branch_policy":{"custom_branch_policies":true,"protected_branches":false}}')" ;;
+    *) no "api $path" ;;
+  esac
+  if [[ -n "$jqf" ]]; then
+    printf '%s' "$body" | "$JQ" -r "$jqf"
+  else
+    printf '%s\n' "$body"
+  fi
+  exit 0
+fi
+if [[ $# -eq 7 && "$1 $2 $4 $6" == "secret set --repo --env" ]]; then
+  name="$3"; env="$7"
+  case "$env" in ssh-bridge|infra-privileged|web-platform-infra-apply|workspaces-luks-cutover) ;; *) no "$@" ;; esac
+  [[ ! -f "$D/gh-fail-env.${env}" ]] || exit 1
+  printf '%s\n' "$name" >> "$D/gh-env-${env}"
+  printf '%s' "$v" > "$D/gh-val-${env}-${name}"
+  printf '%s %s\n' "$env" "$name" >> "$D/gh-writes.log"
+  printf 'gh-set %s\n' "$env" >> "$D/events.log"
+  exit 0
+fi
+if [[ "${1:-} ${2:-}" == "run list" ]]; then
+  [[ " $* " == *" --event push "* && " $* " == *" --workflow apply-web-platform-infra.yml "* ]] || no "$@"
+  if [[ -f "$D/prc-no-run" ]]; then exit 0; fi
+  printf '999001\n'
+  exit 0
+fi
+if [[ $# -eq 7 && "$1 $2 $4 $6 $7" == "run view --repo --json conclusion,jobs" ]]; then
+  if [[ -f "$D/prc-jobs.json" ]]; then
+    cat "$D/prc-jobs.json"
+  else
+    cat <<'JSON'
+{"conclusion":"success","jobs":[{"name":"apply","conclusion":"success","steps":[{"name":"CF Tunnel SSH bridge (gated)","conclusion":"success"},{"name":"Terraform apply (SSH-provisioned resources, over the bridge)","conclusion":"success"},{"name":"Notify ops — SSH stage skipped, nothing delivered (#7539)","conclusion":"skipped"}]}]}
+JSON
+  fi
+  exit 0
+fi
+no "$@"
 STUB
 
 cat > "$SBX/bin/mock-ssh-probe" <<'STUB'
@@ -211,7 +213,6 @@ STUB
 
 chmod +x "$SBX/bin/"*
 
-# Source library in subshell helper to mint real approval receipts for apply tests.
 mint_receipt() { # <xdg_state_home> <stage> <argv...> -> prints nonce
   (
     set -euo pipefail
@@ -236,10 +237,10 @@ new_case() {
   assert_fixture_dir "$D"
   mkdir -p "$D/store" "$D/state" "$D/xdg" || exit 2
   : > "$D/argv.log"; : > "$D/dp-writes.log"; : > "$D/dp-deletes.log"
-  : > "$D/gh-writes.log"; : > "$D/probes.log"; : > "$D/refused.log"; : > "$D/out"
+  : > "$D/gh-writes.log"; : > "$D/probes.log"; : > "$D/events.log"; : > "$D/refused.log"; : > "$D/out"
   : > "$D/project-soleur"
   : > "$D/project-soleur-ssh-bridge"
-  printf '%s' "$S_OLD_KEY" > "$D/store/soleur__prd_terraform__DEPLOY_SSH_PRIVATE_KEY"
+  printf '%s\n' "$S_OLD_KEY" > "$D/store/soleur__prd_terraform__DEPLOY_SSH_PRIVATE_KEY"
   printf '%s' "$S_ACCESS_ID" > "$D/store/soleur__prd_terraform__CI_SSH_ACCESS_TOKEN_ID"
   printf '%s' "$S_ACCESS_SECRET" > "$D/store/soleur__prd_terraform__CI_SSH_ACCESS_TOKEN_SECRET"
 }
@@ -294,6 +295,9 @@ new_case tmpfs-refused
 BOOT_STATE_DIR="/tmp/g1b-should-refuse" BOOT_NONCE="" run_boot --stage mint-ssh-key
 r=1; [[ "$RC" -eq 64 ]] && grep -qF 'reason=tmpfs-refused' "$D/out" && r=0
 check "$r" "G1B_STATE_DIR under /tmp is refused (exit 64)"
+BOOT_STATE_DIR="/private/tmp/g1b-macos-refuse" BOOT_NONCE="" run_boot --stage mint-ssh-key
+r=1; [[ "$RC" -eq 64 ]] && grep -qF 'reason=tmpfs-refused' "$D/out" && r=0
+check "$r" "G1B_STATE_DIR under /private/tmp is refused (exit 64)"
 unset BOOT_STATE_DIR
 
 new_case xtrace-refused
@@ -303,10 +307,16 @@ check "$r" "xtrace (-x) refuses with exit 78 before any call"
 
 printf '\n[stage: seed]\n'
 new_case seed-bad-policy
-printf '{"branch_policies":[{"name":"dev","type":"branch"}]}\n' > "$D/gh-policies.json"
+printf '{"total_count":1,"branch_policies":[{"name":"dev","type":"branch"}]}\n' > "$D/gh-policies.json"
 BOOT_NONCE="" run_boot --stage seed
 r=1; [[ "$RC" -ne 0 ]] && grep -qF 'SOLEUR_BOOTSTRAP_PRECONDITION_FAILED stage=seed' "$D/out" && r=0
 check "$r" "seed refuses when ssh-bridge branch policy is not main-only"
+
+new_case seed-gh-api-fail-closed
+: > "$D/gh-api-fail.infra-privileged"
+BOOT_NONCE="" run_boot --stage seed
+r=1; [[ "$RC" -ne 0 ]] && grep -qF 'SOLEUR_BOOTSTRAP_PRECONDITION_FAILED stage=seed' "$D/out" && [[ ! -s "$D/events.log" ]] && r=0
+check "$r" "seed fails closed on transient gh api error without planning or revoking tokens"
 
 new_case seed-no-receipt
 BOOT_NONCE="" run_boot --stage seed
@@ -321,23 +331,34 @@ new_case seed-happy
 apply_stage_approved seed
 r=1
 if [[ "$RC" -eq 0 ]] \
-   && [[ "$(cat "$D/store/soleur-ssh-bridge__prd__DEPLOY_SSH_PRIVATE_KEY")" == "$S_OLD_KEY" ]] \
+   && cmp -s "$D/store/soleur__prd_terraform__DEPLOY_SSH_PRIVATE_KEY" "$D/store/soleur-ssh-bridge__prd__DEPLOY_SSH_PRIVATE_KEY" \
    && [[ "$(cat "$D/store/soleur-ssh-bridge__prd__CI_SSH_ACCESS_TOKEN_ID")" == "$S_ACCESS_ID" ]] \
    && [[ "$(cat "$D/store/soleur-ssh-bridge__prd__CI_SSH_ACCESS_TOKEN_SECRET")" == "$S_ACCESS_SECRET" ]] \
    && [[ "$(cat "$D/tok-seq")" == "1" ]] \
    && [[ "$(grep -c . "$D/gh-writes.log")" -eq 4 ]] \
    && [[ ! -e "$D/state/ssh-bridge-read.token" ]]; then r=0; fi
-check "$r" "seed copies all 3 secrets hash-equal, mints 1 token, sets all 4 Tier-B envs, and shreds cached token"
+check "$r" "seed copies all 3 secrets byte-exact (incl. trailing newline), mints 1 token, sets all 4 Tier-B envs, shreds cached token"
 
 BOOT_NONCE="" run_boot --stage seed
 r=1; [[ "$RC" -eq 0 ]] && grep -qF 'SOLEUR_BOOTSTRAP_PLAN stage=seed operations=0' "$D/out" && grep -qF 'SOLEUR_BOOTSTRAP_STAGE_OK stage=seed changed=0' "$D/out" && r=0
 check "$r" "seed is idempotent (0 ops on re-run)"
 
+new_case seed-rotate-token-order
+apply_stage_approved seed
+: > "$D/events.log"
+apply_stage_approved seed --rotate-token
+r=1
+if [[ "$RC" -eq 0 && "$(cat "$D/tok-seq")" == "2" ]] \
+   && [[ "$(head -n 1 "$D/events.log")" == "create slug-2" ]] \
+   && [[ "$(tail -n 1 "$D/events.log")" == "revoke slug-1" ]] \
+   && [[ "$(grep -c '^gh-set ' "$D/events.log")" -eq 4 ]]; then r=0; fi
+check "$r" "seed --rotate-token mints new token, updates all 4 envs FIRST, then revokes prior slug without --yes"
+
 new_case seed-partial-gh-retry
 : > "$D/gh-fail-env.web-platform-infra-apply"
 apply_stage_approved seed
-r=1; [[ "$RC" -ne 0 && "$(cat "$D/tok-seq")" == "1" && -s "$D/state/ssh-bridge-read.token" && "$(grep -c . "$D/gh-writes.log")" -eq 2 ]] && r=0
-check "$r" "partial gh secret set failure preserves cached token after 2 envs"
+r=1; [[ "$RC" -ne 0 && "$(cat "$D/tok-seq")" == "1" && -s "$D/state/ssh-bridge-read.token" && "$(stat -c '%a' "$D/state/ssh-bridge-read.token")" == "600" && "$(grep -c . "$D/gh-writes.log")" -eq 2 ]] && r=0
+check "$r" "partial gh secret set failure preserves 0600 cached token after 2 envs"
 rm -f "$D/gh-fail-env.web-platform-infra-apply"
 apply_stage_approved seed
 r=1; [[ "$RC" -eq 0 && "$(cat "$D/tok-seq")" == "1" && "$(grep -c . "$D/gh-writes.log")" -eq 4 && ! -e "$D/state/ssh-bridge-read.token" ]] && r=0
@@ -364,21 +385,30 @@ check "$r" "mint-ssh-key detects mismatch against local.ci_ssh_public_keys[1]"
 
 printf '\n[stage: promote-ssh-key]\n'
 new_case promote-missing-new
-printf '%s' "$S_OLD_KEY" > "$D/store/soleur-ssh-bridge__prd__DEPLOY_SSH_PRIVATE_KEY"
+printf '%s\n' "$S_OLD_KEY" > "$D/store/soleur-ssh-bridge__prd__DEPLOY_SSH_PRIVATE_KEY"
 BOOT_NONCE="" run_boot --stage promote-ssh-key
 r=1; [[ "$RC" -ne 0 ]] && grep -qF 'SOLEUR_BOOTSTRAP_PRECONDITION_FAILED stage=promote-ssh-key' "$D/out" && r=0
 check "$r" "promote-ssh-key refuses when local new_priv is missing"
 
-new_case promote-stage2-skipped
-printf '%s' "$S_OLD_KEY" > "$D/store/soleur-ssh-bridge__prd__DEPLOY_SSH_PRIVATE_KEY"
+new_case promote-vacuous-self
 apply_stage_approved mint-ssh-key
-printf 'SSH stage: skipped\nssh_apply_skip=true\n' > "$D/prc-run.log"
+cp "$D/state/new_priv" "$D/store/soleur-ssh-bridge__prd__DEPLOY_SSH_PRIVATE_KEY"
+BOOT_NONCE="" run_boot --stage promote-ssh-key
+r=1; [[ "$RC" -ne 0 ]] && grep -qF 'SOLEUR_BOOTSTRAP_PRECONDITION_FAILED stage=promote-ssh-key' "$D/out" && grep -qF 'vacuous self-promotion' "$D/out" && r=0
+check "$r" "promote-ssh-key refuses vacuous self-promotion when new_priv equals current Doppler key"
+
+new_case promote-stage2-skipped
+printf '%s\n' "$S_OLD_KEY" > "$D/store/soleur-ssh-bridge__prd__DEPLOY_SSH_PRIVATE_KEY"
+apply_stage_approved mint-ssh-key
+cat > "$D/prc-jobs.json" <<'JSON'
+{"conclusion":"success","jobs":[{"name":"apply","conclusion":"success","steps":[{"name":"CF Tunnel SSH bridge (gated)","conclusion":"skipped"},{"name":"Terraform apply (SSH-provisioned resources, over the bridge)","conclusion":"skipped"},{"name":"Notify ops — SSH stage skipped, nothing delivered (#7539)","conclusion":"success"}]}]}
+JSON
 BOOT_NONCE="" run_boot --stage promote-ssh-key
 r=1; [[ "$RC" -ne 0 ]] && grep -qF 'SOLEUR_BOOTSTRAP_PRECONDITION_FAILED stage=promote-ssh-key' "$D/out" && r=0
-check "$r" "promote-ssh-key refuses when PR-C Stage 2 ssh_apply_skip=true"
+check "$r" "promote-ssh-key refuses when PR-C Stage 2 steps were skipped"
 
 new_case promote-probe-fail-web2
-printf '%s' "$S_OLD_KEY" > "$D/store/soleur-ssh-bridge__prd__DEPLOY_SSH_PRIVATE_KEY"
+printf '%s\n' "$S_OLD_KEY" > "$D/store/soleur-ssh-bridge__prd__DEPLOY_SSH_PRIVATE_KEY"
 apply_stage_approved mint-ssh-key
 printf 'accept\n' > "$D/probe-mode.web-1"
 printf 'reject\n' > "$D/probe-mode.web-2"
@@ -387,19 +417,20 @@ r=1; [[ "$RC" -ne 0 && "$(cat "$D/store/soleur-ssh-bridge__prd__DEPLOY_SSH_PRIVA
 check "$r" "promote-ssh-key refuses Doppler write and keeps new_priv if web-2 rejects new_priv"
 
 new_case promote-happy
-printf '%s' "$S_OLD_KEY" > "$D/store/soleur-ssh-bridge__prd__DEPLOY_SSH_PRIVATE_KEY"
+printf '%s\n' "$S_OLD_KEY" > "$D/store/soleur-ssh-bridge__prd__DEPLOY_SSH_PRIVATE_KEY"
 apply_stage_approved mint-ssh-key
-NEW_KEY_BODY="$(cat "$D/state/new_priv")"
+cp "$D/state/new_priv" "$D/expected_new_priv"
 printf 'accept\n' > "$D/probe-mode.web-1"
 printf 'accept\n' > "$D/probe-mode.web-2"
 apply_stage_approved promote-ssh-key
 r=1
 if [[ "$RC" -eq 0 ]] \
-   && [[ "$(cat "$D/store/soleur-ssh-bridge__prd__DEPLOY_SSH_PRIVATE_KEY")" == "$NEW_KEY_BODY" ]] \
+   && cmp -s "$D/expected_new_priv" "$D/store/soleur-ssh-bridge__prd__DEPLOY_SSH_PRIVATE_KEY" \
    && [[ ! -e "$D/state/new_priv" ]] \
    && [[ -f "$D/state/old_priv" && -f "$D/state/old_priv.sha256" ]] \
+   && [[ "$(stat -c '%a' "$D/state/old_priv")" == "600" ]] \
    && [[ "$(sha256sum "$D/state/old_priv" | cut -d' ' -f1)" == "$(cat "$D/state/old_priv.sha256")" ]]; then r=0; fi
-check "$r" "promote-ssh-key retains old_priv + sha256, probes web-1 & web-2, promotes to Doppler, and shreds new_priv"
+check "$r" "promote-ssh-key retains 0600 old_priv + sha256, probes web-1 & web-2, writes byte-exact key to Doppler, and shreds new_priv"
 
 printf '\n[stage: delete-tier-a]\n'
 new_case delete-missing-tier-b
@@ -408,7 +439,7 @@ r=1; [[ "$RC" -ne 0 ]] && grep -qF 'SOLEUR_BOOTSTRAP_PRECONDITION_FAILED stage=d
 check "$r" "delete-tier-a refuses when soleur-ssh-bridge/prd is missing SSH trio secrets"
 
 new_case delete-happy
-printf '%s' "$S_OLD_KEY" > "$D/store/soleur-ssh-bridge__prd__DEPLOY_SSH_PRIVATE_KEY"
+printf '%s\n' "$S_OLD_KEY" > "$D/store/soleur-ssh-bridge__prd__DEPLOY_SSH_PRIVATE_KEY"
 printf '%s' "$S_ACCESS_ID" > "$D/store/soleur-ssh-bridge__prd__CI_SSH_ACCESS_TOKEN_ID"
 printf '%s' "$S_ACCESS_SECRET" > "$D/store/soleur-ssh-bridge__prd__CI_SSH_ACCESS_TOKEN_SECRET"
 apply_stage_approved delete-tier-a
@@ -431,6 +462,15 @@ BOOT_NONCE="" run_boot --stage verify-old-rejected
 r=1; [[ "$RC" -ne 0 ]] && grep -qF 'SOLEUR_BOOTSTRAP_PRECONDITION_FAILED stage=verify-old-rejected' "$D/out" && [[ -f "$D/state/old_priv" ]] && r=0
 check "$r" "verify-old-rejected refuses on retained old_priv fingerprint mismatch without shredding"
 
+new_case verify-unexpected-accept
+printf '%s\n' "$S_OLD_KEY" > "$D/state/old_priv"
+sha256sum "$D/state/old_priv" | cut -d' ' -f1 > "$D/state/old_priv.sha256"
+printf 'reject\n' > "$D/probe-mode.web-1"
+printf 'accept\n' > "$D/probe-mode.web-2"
+apply_stage_approved verify-old-rejected
+r=1; [[ "$RC" -ne 0 && -f "$D/state/old_priv" ]] && grep -qF 'result=unexpected-accept' "$D/out" && r=0
+check "$r" "verify-old-rejected refuses to shred when web-2 still accepts old_priv"
+
 new_case verify-inconclusive-network
 printf '%s\n' "$S_OLD_KEY" > "$D/state/old_priv"
 sha256sum "$D/state/old_priv" | cut -d' ' -f1 > "$D/state/old_priv.sha256"
@@ -450,31 +490,49 @@ r=1; [[ "$RC" -eq 0 && ! -e "$D/state/old_priv" && ! -e "$D/state/old_priv.sha25
 check "$r" "verify-old-rejected verifies Permission denied (publickey) on web-1 & web-2 then shreds old_priv"
 
 printf '\n[no secret or digest leaked]\n'
-S_OLD_KEY_SHA="$(printf '%s' "$S_OLD_KEY" | sha256sum | cut -d' ' -f1)"
+S_OLD_KEY_SHA="$(printf '%s\n' "$S_OLD_KEY" | sha256sum | cut -d' ' -f1)"
 S_ACCESS_ID_SHA="$(printf '%s' "$S_ACCESS_ID" | sha256sum | cut -d' ' -f1)"
 S_ACCESS_SECRET_SHA="$(printf '%s' "$S_ACCESS_SECRET" | sha256sum | cut -d' ' -f1)"
-leaks=""
-for d in "$SBX"/runs/*/; do
-  for v in "$S_OLD_KEY" "$S_ACCESS_ID" "$S_ACCESS_SECRET" "$S_MINTED_TOK" "$S_OLD_KEY_SHA" "$S_ACCESS_ID_SHA" "$S_ACCESS_SECRET_SHA" "BEGIN OPENSSH PRIVATE KEY"; do
-    if grep -qF -- "$v" "$d/out" "$d/argv.log" 2>/dev/null; then
-      leaks+=" ${d%/}"
-      break
-    fi
+scan_leaks() {
+  local base="$1" d v out=""
+  for d in "$base"/*/; do
+    for v in "$S_OLD_KEY" "$S_ACCESS_ID" "$S_ACCESS_SECRET" "$S_MINTED_TOK" "$S_OLD_KEY_SHA" "$S_ACCESS_ID_SHA" "$S_ACCESS_SECRET_SHA" "BEGIN OPENSSH PRIVATE KEY"; do
+      if grep -qF -- "$v" "$d/out" "$d/argv.log" 2>/dev/null; then
+        out+=" ${d%/}"
+        break
+      fi
+    done
   done
-done
+  printf '%s' "$out"
+}
+scan_refused() {
+  local base="$1" d out=""
+  for d in "$base"/*/; do
+    if [[ -s "$d/refused.log" ]]; then out+=" ${d%/}"; fi
+  done
+  printf '%s' "$out"
+}
+
+# Positive controls: planted secret leak and unmodeled doppler --yes flag are caught.
+mkdir -p "$SBX/ctl/leak" "$SBX/ctl/refused"
+printf 'leaked %s\n' "$S_OLD_KEY_SHA" > "$SBX/ctl/leak/out"
+: > "$SBX/ctl/leak/argv.log"
+rc=0
+env STUB_DIR="$SBX/ctl/refused" STUB_JQ="$REAL_JQ" "$SBX/bin/doppler" configs tokens revoke slug-1 -p soleur-ssh-bridge -c prd --yes >/dev/null 2>&1 || rc=$?
 D=""
+r=1; [[ "$rc" -eq 64 && -n "$(scan_leaks "$SBX/ctl")" && -n "$(scan_refused "$SBX/ctl")" ]] && r=0
+check "$r" "positive controls: planted digest leak and disallowed --yes on configs tokens revoke are caught"
+
+leaks="$(scan_leaks "$SBX/runs")"
 r=1; [[ -z "$leaks" ]] && r=0
 check "$r" "zero secret values or secret SHA-256 digests in any run output or argv log${leaks:+ (leaked:$leaks)}"
 
-refused=""
-for d in "$SBX"/runs/*/; do
-  if [[ -s "$d/refused.log" ]]; then refused+=" ${d%/}"; fi
-done
+refused="$(scan_refused "$SBX/runs")"
 r=1; [[ -z "$refused" ]] && r=0
 check "$r" "zero unmodeled stub calls across all runs${refused:+ (refused:$refused)}"
 
 printf '\ng1b-ssh-trio-bootstrap: %d passed, %d failed\n' "$PASS" "$FAIL"
-MIN_CASES=25
+MIN_CASES=31
 if [[ "$((PASS + FAIL))" -lt "$MIN_CASES" ]]; then
   printf '[VACUITY] only %d cases ran, floor %d\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
   exit 1
