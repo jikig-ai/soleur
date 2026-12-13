@@ -1209,7 +1209,9 @@ branch does not owe. This amendment adds one member and one verdict, and changes
   with `cost` and CI runs them. A census row the lane cannot run (registered outside the `scripts` group, so it prints
   `verdict=SKIP reason=needs-deps`, or a `--rows` split, `rows-split`) costs 0 in that sum and is listed in the PR's
   Test plan as owed to CI; five bun suites are census rows of that kind (FR1-V). A directory registration expands to
-  its tracked test files, and a record that still resolves to no file exits 2 `blocked unresolved` (FR1-F1).
+  its tracked test files, and a record that still resolves to no file exits 2 `blocked unresolved` (FR1-F1). An
+  `exclude named-file` row is covered only by the name match, so every workflow its reason names must pass that
+  same grep on the row's file, or the check exits 2 `census-bad-reason` (SE-E1).
   Fail-closed: a selector that cannot compute its set exits 2 and never prints `selected=0`; a timed-out enumerate
   probe exits 124 and scores TIMEOUT. The lane sets the probe bound to a tenth of the conditional bound (90 s, 180 s
   on the retry; FR1-F2), under `env -i`, so a caller cannot override it. The selector has no budget of its own,
