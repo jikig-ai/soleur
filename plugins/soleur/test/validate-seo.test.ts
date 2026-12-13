@@ -305,10 +305,11 @@ describe("validate-seo.sh", () => {
     expect(stdout).toContain("robots.txt does not block GPTBot");
   });
 
-  // noindex pages: base.njk emits `<meta name="robots" content="noindex, follow">` INSTEAD of a
-  // canonical link, so the canonical presence check must exempt them — but only on that meta
-  // tag (the word in body text exempts nothing), and only while the page stays out of the
-  // sitemap, so the exemption cannot hide an indexable page.
+  // noindex pages: base.njk emits `<meta name="robots" content="noindex, follow">` on its own
+  // line in <head> INSTEAD of a canonical link, so the canonical presence check exempts them —
+  // only on that exact tag shape (the word elsewhere, another meta's content, or the tag below
+  // </head> exempts nothing), only at a directory URL, and only while the page stays out of
+  // the sitemap.
   const noindexHtml = validHtml
     .replace('<link rel="canonical" href="https://example.com/">', '<meta name="robots" content="noindex, follow">')
     .replace("<h1>Test page</h1>", "<h1>Application received</h1>");
@@ -336,8 +337,48 @@ describe("validate-seo.sh", () => {
     const proc = Bun.spawn(["bash", SCRIPT, TMP_DIR], { stdout: "pipe", stderr: "pipe" });
     const exitCode = await proc.exited;
     const stdout = await new Response(proc.stdout).text();
-    expect(exitCode).toBe(1);
     expect(stdout).toContain("apply/received/index.html is noindex but listed in sitemap.xml");
+    expect(exitCode).toBe(1);
+  });
+
+  test("a trailing slash on the site dir does not switch off the sitemap check", async () => {
+    setupSite();
+    mkdirSync(`${TMP_DIR}/apply/received`, { recursive: true });
+    writeFileSync(`${TMP_DIR}/apply/received/index.html`, noindexHtml);
+    writeFileSync(
+      `${TMP_DIR}/sitemap.xml`,
+      '<urlset><url><loc>https://example.com/</loc><lastmod>2026-01-01</lastmod></url>\n<url><loc>https://example.com/apply/received/</loc><lastmod>2026-01-01</lastmod></url></urlset>'
+    );
+    const proc = Bun.spawn(["bash", SCRIPT, `${TMP_DIR}/`], { stdout: "pipe", stderr: "pipe" });
+    const exitCode = await proc.exited;
+    const stdout = await new Response(proc.stdout).text();
+    expect(stdout).toContain("FAIL: apply/received/index.html is noindex but listed in sitemap.xml");
+    expect(exitCode).toBe(1);
+  });
+
+  test("a noindex page that is not at a directory URL fails", async () => {
+    setupSite();
+    writeFileSync(`${TMP_DIR}/pages/thanks.html`, noindexHtml);
+    const proc = Bun.spawn(["bash", SCRIPT, TMP_DIR], { stdout: "pipe", stderr: "pipe" });
+    const exitCode = await proc.exited;
+    const stdout = await new Response(proc.stdout).text();
+    expect(stdout).toContain("pages/thanks.html is noindex but not at a directory URL");
+    expect(exitCode).toBe(1);
+  });
+
+  test("a robots noindex tag below </head> does not exempt a page", async () => {
+    setupSite();
+    writeFileSync(
+      `${TMP_DIR}/pages/late.html`,
+      validHtml
+        .replace('<link rel="canonical" href="https://example.com/">\n', "")
+        .replace("<h1>Test page</h1>", '<h1>Test page</h1>\n<meta name="robots" content="noindex, follow">')
+    );
+    const proc = Bun.spawn(["bash", SCRIPT, TMP_DIR], { stdout: "pipe", stderr: "pipe" });
+    const exitCode = await proc.exited;
+    const stdout = await new Response(proc.stdout).text();
+    expect(stdout).toContain("pages/late.html missing canonical URL");
+    expect(exitCode).toBe(1);
   });
 
   test("the word noindex outside a robots meta tag does not exempt a page", async () => {
@@ -346,13 +387,14 @@ describe("validate-seo.sh", () => {
       `${TMP_DIR}/pages/prose.html`,
       validHtml
         .replace('<link rel="canonical" href="https://example.com/">', '<!-- noindex -->')
+        .replace('<meta name="description" content="Test page description">', '<meta name="description" content="When to noindex a page">')
         .replace("<h1>Test page</h1>", '<h1>Test page</h1><p>noindex content="noindex"</p>')
     );
     const proc = Bun.spawn(["bash", SCRIPT, TMP_DIR], { stdout: "pipe", stderr: "pipe" });
     const exitCode = await proc.exited;
     const stdout = await new Response(proc.stdout).text();
-    expect(exitCode).toBe(1);
     expect(stdout).toContain("pages/prose.html missing canonical URL");
+    expect(exitCode).toBe(1);
   });
 
   test("fails when an instant redirect stub page is present (meta refresh content=0)", async () => {

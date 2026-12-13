@@ -6,6 +6,8 @@
 set -euo pipefail
 
 SITE_DIR="${1:?Usage: validate-seo.sh <site-dir>}"
+# A trailing slash would break the "${f#"$SITE_DIR"/}" page labels and the noindex sitemap check.
+SITE_DIR="${SITE_DIR%/}"
 FAILURES=0
 # Bare host (no scheme) the per-page canonical-href gate expects. DERIVED from the
 # sitemap's single <loc> host once it is validated below — there is no second literal
@@ -141,16 +143,21 @@ for f in "${html_files[@]}"; do
   page="${f#"$SITE_DIR"/}"
 
   # Canonical URL. A noindex page is exempt: base.njk emits
-  # `<meta name="robots" content="noindex, follow">` INSTEAD of a canonical link (the
-  # /apply/* result pages). The exemption keys on that robots meta tag only, never on the
-  # bare word, and holds only while the page stays out of sitemap.xml, so it cannot hide an
-  # indexable page.
-  if grep -qiE '<meta[^>]+name="robots"[^>]+content="[^"]*noindex|<meta[^>]+content="[^"]*noindex[^"]*"[^>]+name="robots"' "$f"; then
+  # `<meta name="robots" content="noindex, follow">` on its own line in <head> INSTEAD of a
+  # canonical link (the /apply/* result pages). The exemption matches only that exact shape
+  # (line-anchored, name before content, above </head>); any other spelling gets no exemption
+  # and fails "missing canonical", the safe direction. It also requires a directory URL and
+  # that the page is not in sitemap.xml: sitemap.njk lists every collection page, so a
+  # wrongly-matched indexable page fails here. The sitemap match is exact on the path, which
+  # assumes sitemap.njk's trailing-slash URLs (Eleventy page.url).
+  if grep -qE '^[[:space:]]*<meta name="robots" content="([^"]*[ ,])?noindex([ ,"])' < <(sed '/<\/head>/q' "$f"); then
     page_path="/${page%index.html}"
-    if [[ -f "$SITE_DIR/sitemap.xml" ]] \
+    if [[ "$page_path" != */ ]]; then
+      fail "$page is noindex but not at a directory URL (the sitemap check cannot see it) — give it a trailing-slash permalink"
+    elif [[ -f "$SITE_DIR/sitemap.xml" ]] \
        && grep -qxF "$page_path" < <(grep -oE '<loc>[^<]*</loc>' "$SITE_DIR/sitemap.xml" \
             | sed -E 's#^<loc>[^:]*://[^/<]*##; s#</loc>$##'); then
-      fail "$page is noindex but listed in sitemap.xml"
+      fail "$page is noindex but listed in sitemap.xml — add eleventyExcludeFromCollections: true to its front matter, or drop noindex"
     else
       pass "$page is noindex (canonical not required)"
     fi
