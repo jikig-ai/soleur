@@ -100,60 +100,45 @@ Commit order is load-bearing:
 
 ## 6. Terraform group (contiguous; droppable)
 
-- [ ] 6.1 Re-verify the terraform pin. Check:
-  - `compare 5e30fa5c867ba6777c37e4206babfd08049c396f...main`;
-  - archive `eed60ce7…67fc`;
+Terraform group commits (in order), all after the last azure commit `81fcf7b6a2`:
+`7c1d97e8f9` (hydrator: MPL-2.0, `MPL_MOD_HEADER`, `foreign_license_marker`), `a541ee8c39` (lock entry, probe), `d6a5caeeae` (router), `a40845ac9d` (LICENSE carve-outs, `licenses/MPL-2.0.txt`, NOTICE, compliance-posture, README), `de8169b42a` (ADR-347 amendment (3)), then the `docs(tasks)` commit that adds this record. Drop the whole group with `git revert 7c1d97e8f9^..<that docs(tasks) commit>` (AC17), never a reset. Reverting it also reverts these section 6/7 ticks and the plan AC ticks made in that commit.
+
+- [x] 6.1 Re-verify the terraform pin. Check:
+  - `compare 5e30fa5c867ba6777c37e4206babfd08049c396f...main`: `identical` (ahead 0, behind 0), 2026-12-14;
+  - archive `eed60ce7…67fc` (207,324 B), downloaded into an isolated `/var/tmp` scratch dir, never executed;
   - LICENSE `3f3d9e00…9d04`;
   - no NOTICE;
-  - 0 BUSL/SPDX in the 40 in-scope md.
-- [ ] 6.2 Entry check, added lines only and word-bounded: `git diff -U0 origin/main <last-azure-commit> -- <shared files> | grep '^+[^+]' | grep -wE 'Terraform|terraform|MPL(-2\.0)?|HashiCorp|IBM'` prints nothing. The `model.c4` `terraform` word count is unchanged.
-- [ ] 6.3 Write these tests first and confirm they are red:
-  - Guard 3 rows 9–11, 12b, 13b;
-  - Guard 5, all rows (1–7, 4b–4e) plus H3;
-  - Guard 6 rows 1–3 and 5;
-  - Guard 2 row 4, the five-provider message, `REQUIRED_IDS` gaining `terraform`, and the describe title;
-  - terraform committed-lock pins (`strip_rules: []`, `scan_allowlist.length` 2);
-  - the behavioural `ALLOWED_LICENSES` test (accepts `MPL-2.0`; rejects LGPL-2.1, EPL-2.0 and CC-BY-4.0);
-  - the `licenses/MPL-2.0.txt` sha test;
-  - the "committed lock activates every terraform guard" block.
-- [ ] 6.4 Implement:
-  - add `MPL-2.0` to `ALLOWED_LICENSES`;
-  - add `MPL-2.0 → MPL_MOD_HEADER` (exact CLO M3 string) to the map;
-  - keep `MPL-2.0` out of `STRIP_CAPABLE_LICENSES`;
-  - add `foreign_license_marker` to the verifier for every provider. It uses the TS10 and security P2-2 parsing rules, reuses `FRONTMATTER_RE` and BOM handling, and is keyed by license if it is ever narrowed.
-- [ ] 6.5 Append the `terraform` lock entry (plan T1). Hydrate with `--scan` and expect `scan_failed: 2`. Add the 2 allowlist entries, then re-run to exit 0.
-- [ ] 6.6 Run `verify --provider terraform --scan` and expect `files=40 modified=0`. Byte identity: all 40 hydrated shas equal their tarball members. `check-updates` gives `blocked == []`.
-- [ ] 6.7 Router and cursor:
-  - U7 description and M6 notice;
-  - `terraform` row, Step 1 hints plus the both-packs sentence, and the `terraform-architect` distinction;
-  - item 7 (a)–(e) with `*/SKILL.md` (16 matched);
-  - 7(b) generalised to any `hashicorp/agent-skills` URL;
-  - the HCP token is sent only to `app.terraform.io` or the user's TFE host (CTO C7).
-- [ ] 6.8 Legal and docs: root `LICENSE` and `plugins/soleur/LICENSE` carve-outs (CLO M4(a)) in one commit, and the new `plugins/soleur/licenses/MPL-2.0.txt` copied byte-for-byte from the tarball.
-- [ ] 6.9 NOTICE terraform block (plan T4).
-- [ ] 6.10 compliance-posture:
-  - the terraform header comment;
-  - the azure comment's "LICENSE carve-outs reworded for MPL-2.0";
-  - the tier paragraph;
-  - the terraform row.
-- [ ] 6.11 README row (adds Terraform), and the probe requires `terraform`.
-- [ ] 6.12 Append ADR-347 `## Amendment 2026-12-13 (3)`, including the `foreign_license_marker` triage paragraph and the CLO M2(2) strip-capability condition, and make the Decision 1 in-place pointer edit. No C4 change here (CTO C2).
-- [ ] 6.13 Run the full-lock `verify --scan --jobs 8` across five providers with 0 `foreign_license_marker` hits (AC5). If anything hits, narrow the check by license (`MPL-2.0`), never by provider id, and record the hit list (AC23).
+  - 0 BUSL/SPDX in the 40 in-scope md (16 skills); the only `license:` lines are 9 × `license: MPL-2.0`; 0 CR files.
+- [x] 6.2 Entry check, added lines only and word-bounded, run against the merge-base `c66735c511` (origin/main has moved on): the line diff prints only the existing `model.c4` line-170 `terraform destroy` (the 5.3 caveat); the other eight shared files add 0 token lines; `git diff --word-diff=porcelain` of `model.c4` adds only `packs under the ADR-347 SPDX license allowlist;`; `grep -ow terraform | wc -l` is 22 at both ends. NOTICE, compliance-posture, ADR-347 and the lock add 0 terraform-group tokens (the only lock hits are azure upstream paths `examples/terraform/README.md` and `output-adapters/terraform.md`).
+- [x] 6.3 Tests written first and confirmed red (29 new failures, 252 passing, before `7c1d97e8f9`; 11 red before `a541ee8c39`; 5 red before `d6a5caeeae`; 4 red before `a40845ac9d`). Guard 6 row 4 stays merged into row 3 (plan cut list).
+- [x] 6.4 Implemented in `7c1d97e8f9`. `foreign_license_marker` is exported as `findForeignLicenseMarker` plus `FOREIGN_LICENSE_PROSE_RE`, `SPDX_LICENSE_LINE_RE` and `FRONTMATTER_LICENSE_KEY_RE` (no `g`/`y`). It reuses `FRONTMATTER_RE` and the BOM handling, checks every line, and is keyed on `provider.license`. Message: `foreign_license_marker: <rel>:<line> (<reason>); review before moving the pin`.
+- [x] 6.5 Lock entry appended. The first hydrate gave `scan_failed: 2` (both `write-credential-dotfile`: SKILL.md line 287 and credential-chain.md line 436 are `>` precedence arrows). With the 2 entries the re-run exits 0 (`files=40 scanned=40 allowlisted=2 high_risk=0`).
+- [x] 6.6 `verify --provider terraform --scan --jobs 8`: `files=40 modified=0 low_risk=38 review=0 allowlisted=2 high_risk=0`. Byte identity: all 40 hydrated shas equal their tarball members (0 differ, `modified_files: []`), and the hydrated set equals the tarball's in-scope set. `check-updates --provider terraform --scan`: `blocked=[]`, `unchanged=[terraform]`, `review=[]`.
+- [x] 6.7 Router and cursor done in `d6a5caeeae`. Glob dry-run: `*/SKILL.md` under `plugins/terraform/skills` matches 16 of 16. Deviation: item 7(a) names `new-terraform-provider/assets/main.go` and `new-terraform-provider/assets/provider.go` instead of bare `assets/...`, because `components.test.ts` rejects bare `assets/` backtick references (the azure item already uses skill-qualified paths).
+- [x] 6.8 Both LICENSE carve-outs reworded in one commit (`a40845ac9d`). `plugins/soleur/licenses/MPL-2.0.txt` was copied byte-for-byte from the tarball (sha `3f3d9e00…9d04`, sha-tested).
+- [x] 6.9 NOTICE terraform block (plan T4, exact).
+- [x] 6.10 compliance-posture: terraform comment, the azure comment's carve-out clause, tier paragraph, terraform row, `last_updated: 2026-12-14`. The google comment's own historical "LICENSE carve-outs unchanged" is left as written.
+- [x] 6.11 README row adds Terraform; the probe requires `terraform`.
+- [x] 6.12 ADR-347 amendment (3) plus the Decision 1 in-place pointer (`de8169b42a`); no C4 change.
+- [x] 6.13 Full-lock `verify --scan --jobs 8` across five providers, rc 0, 0 `foreign_license_marker` hits, so the check applies to every provider with no narrowing (AC5, AC23):
+  - cloudflare `files=208 modified=26`, aws-core `files=746 modified=0`, google-cloud `files=1100 modified=2`: equal to the origin/main baseline (1.3);
+  - azure `files=888 modified=1`, terraform `files=40 modified=0`.
 
 ## 7. Gate sweep and verification
 
-- [ ] 7.1 Run plan Phase 7 in full:
-  - `bun test` provider-skills and components;
-  - `sync-cursor-name-map --check`;
-  - the probe;
-  - c4-count-parity;
-  - the web-platform vitest set (provider-skills-sandbox, c4-code-syntax, c4-render);
-  - `c4-model-freshness.test.sh`;
-  - `lint-guard-contract.py`;
-  - `bash scripts/test-all.sh` as the final gate, which catches orphan suites.
-- [ ] 7.2 Mutation record: one driver loops over every RED row and H1–H3, each in a fresh sandbox copy (`scripts/soleur-sandbox.sh new test-design`). Record a pristine exit 0, a mutant exit 1 naming the row's test, and the landed diff. A non-applying mutant counts as SKIP. Put it in a collapsed `<details>` in the PR body.
-- [ ] 7.3 Read the `quality-advisory` duration. If it is over 15 minutes, set `timeout-minutes: 40` in one CI-only commit after the terraform group (AC17).
-- [ ] 7.4 CLA check: `git log --format='%an <%ae>' origin/main..HEAD | sort -u`.
+- [x] 7.1 Gates run on the terraform-group HEAD. Local `scripts/test-all.sh --affected` was NOT executed to completion: per the operator constraint, CI is the gate. The run was stopped by the lead, and no rc or summary was read from it. Targeted suites:
+  - `bun test plugins/soleur/test/provider-skills.test.ts`: 294 pass / 0 fail;
+  - `bun test plugins/soleur/test/components.test.ts`: 1669 pass / 0 fail, budget unchanged at 2605;
+  - `sync-cursor-name-map --check`: `cursor-name-map ok`;
+  - `bash scripts/probe-provider-skills.sh`: `PROVIDER_SKILLS_PROBE_OK`;
+  - `c4-count-parity.test.sh` and `c4-model-freshness.test.sh`: ALL TESTS PASSED;
+  - vitest (provider-skills-sandbox, c4-code-syntax, c4-render): 3 files / 40 tests pass;
+  - `lint-guard-contract.py`: 6 guard entries, rc 0;
+  - `format-lint-gate.py check`: PASS.
+- [x] 7.2 Mutation record: 62 rows, each in a fresh `soleur-sandbox.sh new test-design` copy, pristine rc 0 then mutant rc 1 naming the row's test. Result: 62 KILL. Two first-pass SKIPs (G1-3e, H1) were driver anchor errors; they were re-run and killed. The rows cover Guard 1 rows 1–3, 5–9 plus H1/H2, Guard 2 rows 1–4, Guard 3 rows 1–6 and 8–13b, Guard 4 rows 1–4, Guard 5 rows 1–6 plus H3, Guard 6 rows 1–3 and 5, plus ALLOWED_LICENSES, MPL-2.0.txt, LICENSE and router 7(e). The collapsed `<details>` for the PR body is at `/var/tmp/azure-onboard/mutation-record.md`.
+- [ ] 7.3 Ship-phase: the branch is not pushed, so no `quality-advisory` run covers the lock/hydrator commits (the only run, on the plan-only head, took 34 s). Read the duration after the push; if it is over 15 minutes, add the single CI-only `timeout-minutes: 40` commit after the terraform group.
+- [x] 7.4 CLA check: `git log --format='%an <%ae>' c66735c511..HEAD | sort -u` gives one author, `Jean Deruelle <jean.deruelle@jikigai.com>`.
+- [x] 7.5 CTO C3 "summary" (owed item from 5): resolved without a fork (see the decision-challenges row). The summary is `check-updates`' own `SOLEUR_PROVIDER_CHECK_UPDATES … review=N` line, already shipped in the azure commits next to the JSON `review` array. `scheduled-provider-skills-sync.yml` is not edited (AC16; its hash is pinned). Its PR body renders per-provider REVIEW counts from `report.updated[].scan`, not the `review` array; 8.4 discloses that on #14094.
 
 ## 8. Ship-phase (not work blockers)
 
