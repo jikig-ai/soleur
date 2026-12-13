@@ -1132,22 +1132,16 @@ AFFECTED_SCRIPTS_TEST_AFFECTED_DERIVE_CACHE_PATHS=(
   "scripts/test-all.sh"
   "scripts/lib/test-affected-paths.sh"
 )
-# #9400 — the pre-push ratchet lane's Guard Contract suite. The edge set covers
-# the lane's own pair, every member argv's file (a member whose semantics move
-# must re-run the dispatch battery that invokes it), the hook wiring the lane is
-# called from, the scratch-root lib the lane sources, and ci.yml — the parity
-# arm reads CI's run: lines as a registration source. Self-inclusion per the
-# file-header rule.
 # #13762 retro: the workflow-consumer selector battery. Its live rows (L1-L3) read the census registry,
 # the runner's enumeration and the changed-path helper, none reached by argv or name-stem derivation.
-# The durations edge is `glob:scripts/*.tsv`, not `suite-durations*` (the selector reads
-# scripts/suite-durations*.tsv): the #9813 grammar requires a /-terminated literal head, so a
-# file-prefix glob is refused by lint-orphan-test-suites.sh; the manifest class is the honest widening.
+# The durations edge is spelled `glob:scripts/*suite-durations*.tsv` (the selector reads
+# scripts/suite-durations*.tsv): the #9813 grammar requires the literal head before the first `*` to end
+# in /, so `glob:scripts/suite-durations*.tsv` is refused by lint-orphan-test-suites.sh.
 AFFECTED_SCRIPTS_WORKFLOW_CONSUMER_SUITES_PATHS=(
   "scripts/workflow-consumer-suites.sh"
   "scripts/workflow-consumer-suites.test.sh"
   "scripts/workflow-consumer-census.tsv"
-  "glob:scripts/*.tsv"
+  "glob:scripts/*suite-durations*.tsv"
   "scripts/test-all.sh"
   "scripts/lib/test-affected-paths.sh"
   "scripts/lib/repo-write-boundary.sh"
@@ -1159,6 +1153,12 @@ AFFECTED_SCRIPTS_WORKFLOW_CONSUMER_SUITES_PATHS=(
   "scripts/lib/affected-glob.sh"
   "scripts/lib/test-affected-derive-cache.sh"
 )
+# #9400 — the pre-push ratchet lane's Guard Contract suite. The edge set covers
+# the lane's own pair, every member argv's file (a member whose semantics move
+# must re-run the dispatch battery that invokes it), the hook wiring the lane is
+# called from, the scratch-root lib the lane sources, and ci.yml — the parity
+# arm reads CI's run: lines as a registration source. Self-inclusion per the
+# file-header rule.
 AFFECTED_SCRIPTS_PRE_PUSH_RATCHET_LANE_PATHS=(
   "scripts/pre-push-ratchet-lane.sh"
   "scripts/pre-push-ratchet-lane.test.sh"
