@@ -3506,6 +3506,10 @@ resource "terraform_data" "webhook_tls_install" {
     bind_ip      = var.web_hosts["web-1"].private_ip
     token_sha256 = nonsensitive(sha256(doppler_service_token.webhook_tls_web.key))
     ca_sha256    = sha256(tls_self_signed_cert.webhook_tls.cert_pem)
+    # No-SSH reinstall lever (#13782 D16): a one-line bump PR re-runs this install from CI alone (web-host-replace
+    # refuses web-1). Every bump restarts stunnel on :9443, so bump only while deploy. is idle (runbook:
+    # betterstack-log-query.md, "SOLEUR_WEBHOOK_TLS_HEALTH").
+    reinstall_epoch = 1
     files_hash = sha256(join(",", [
       file("${path.module}/webhook-tls.conf.tmpl"),
       file("${path.module}/soleur-webhook-tls.sh"),
