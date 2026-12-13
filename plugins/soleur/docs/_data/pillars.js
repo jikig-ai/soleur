@@ -8,10 +8,13 @@
 // single source of truth.
 export default function () {
   return {
+    // Key kept as-is: dated blog posts declare `pillar: billion-dollar-solo-founder`
+    // in frontmatter and the key is never rendered. Title/description are the
+    // rendered strings and carry no retired claim (Segment B, #13980).
     "billion-dollar-solo-founder": {
-      title: "The Billion-Dollar Solo Founder Stack",
+      title: "AI Leverage for Very Small Teams",
       description:
-        "How one person builds a billion-dollar company in 2026 — the stack, the proof, and the open questions.",
+        "How very small founding teams use AI to build a company — the stack, the evidence, and the open questions.",
       members: [
         { url: "/blog/billion-dollar-solo-founder-stack/", relation: "pillar" },
         { url: "/blog/one-person-billion-dollar-company/", relation: "cluster" },

@@ -4,43 +4,54 @@ eleventyExcludeFromCollections: true
 ---
 # {{ site.name }}
 
-> {{ site.tagline }}
+> Your AI Engineering Department
 
-{{ site.name }} gives solo founders {{ stats.agents }} AI agents across {{ stats.departments }} business departments — engineering, finance, marketing, legal, operations, product, sales, and support — plus {{ stats.skills }} workflow skills and {{ stats.commands }} commands. Every agent shares a persistent knowledge base that compounds over time: your marketing agent knows your brand guide, your legal agent knows your compliance requirements, and every department builds on what came before.
+{{ site.name }} is your AI Engineering Department: the technical co-founder you never had to hire, an AI CTO that ships, fixes and maintains your SaaS. It assesses your existing codebase, plans each change with a cost and time estimate before any work starts, ships the features and fixes you approve, and watches your app and fixes what breaks, with your approval.
 
-{{ site.name }} is built for solo founders doing 8 jobs who want to delegate 7 of them. The platform spans every department and maintains a compounding knowledge base — the AI equivalent of institutional memory that grows with every project.
+Every capability comes with a control you keep:
+
+- You approve every production release before it ships, by approving a pull request in your own GitHub repository.
+- You set the spending limits.
+- The Soleur team reviews the work during the beta and responds Mon–Fri, CET business hours.
+- Your code, GitHub repository, cloud accounts, and domains stay in your name.
+
+## Beta
+
+{{ site.name }} is in a hand-picked beta: we are selecting 3 to 5 SaaS founders, pre-revenue or early revenue (up to 10K MRR), in the EU or US. There are no public prices during the beta; scope and terms are agreed with each founder on a call, before any paid work. Apply as a Beta Tester: {{ site.url }}/pricing/#apply
 
 ## Use Cases
 
-- **Feature Development:** Brainstorm requirements, create implementation plans, execute with parallel agents, run multi-agent code review, and compound learnings — all through a single `/soleur:go` command.
-- **Business Validation:** Validate business ideas through structured market research, competitive analysis, and business model assessment using the business-validator agent.
-- **Legal Document Generation:** Generate privacy policies, terms of service, GDPR policies, CLAs, and other legal documents through interactive workshops with the legal domain agents.
-- **Marketing Strategy:** Run competitive intelligence scans, design pricing strategies, create content plans, and optimize conversion surfaces through the marketing domain's 11 specialist agents.
-- **Financial Planning:** Build budgets, model P&L projections, track revenue, and generate investor-ready financial reports through the finance domain agents.
-- **Operations Management:** Track expenses, research tools and providers, provision SaaS accounts, and optimize operational costs.
+- **Production readiness:** Your AI CTO reviews the codebase you built with a freelancer, an agency, or an AI app builder, flags go-live blockers, and turns them into a readiness checklist with cost and time estimates.
+- **Features and fixes:** Each change is planned in plain language with its cost, time, and risk; you approve it, and it reaches production only when you approve the pull request in your own repository.
+- **Maintenance:** Soleur watches your app and fixes what breaks, with your approval, using feature flags and fix-forward changes. During beta the Soleur team responds Mon–Fri, CET business hours.
+- **Engineering memory:** Architecture notes, past decisions, and fixes live in a knowledge base inside your own repository, so nothing is lost between tasks.
+
+## Self-hosted plugin (developers)
+
+This repository also holds the self-hosted Soleur plugin, the developer path: free, source-available under BSL 1.1 (each release converts to Apache-2.0 four years after it ships), running in your own coding harness — Claude Code, Grok Build, Codex, Devin CLI, or OpenCode. You pay your own model usage.
 
 ## Docs
 
+- [AI CTO]({{ site.url }}/ai-cto/): What Soleur's AI CTO does today, its service boundaries, and the controls you keep
+- [Pricing]({{ site.url }}/pricing/): Apply as a Beta Tester for the AI Engineering Department; no public prices during the beta, and hosted plans for everyone else are coming soon
 - [Getting Started]({{ site.url }}/getting-started/): Install the self-hosted version (source-available, runs inside your own coding harness — Claude Code, Grok Build, Codex, Devin CLI, or OpenCode) and run your first workflow; the hosted version is coming soon
-- [Agents]({{ site.url }}/agents/): Complete catalog of {{ stats.agents }} AI agents organized by {{ stats.departments }} business domains
-- [Skills]({{ site.url }}/skills/): Reference for all {{ stats.skills }} workflow skills including feature development, code review, deployment, and content creation
-- [Pricing]({{ site.url }}/pricing/): Plans and pricing; the self-hosted version is free and the hosted version is coming soon (waitlist)
-- [About]({{ site.url }}/about/): Jean Deruelle, founder of Soleur — background, expertise, and the vision behind the platform
-- [Blog]({{ site.url }}/blog/): Insights on company-as-a-service, agentic engineering, and building at scale
-- [Vision]({{ site.url }}/vision/): The thesis behind building billion-dollar companies with AI organizations
+- [About]({{ site.url }}/about/): Jean Deruelle, founder and CEO of Soleur, and the core team of 4 engineers and builders, supported by advisors
+- [Blog]({{ site.url }}/blog/): Guides for SaaS founders taking a product from MVP to production
+- [Agents]({{ site.url }}/agents/): Catalogue of the AI agents in the self-hosted plugin, part of the Phase 2+ vision
+- [Skills]({{ site.url }}/skills/): Reference for the workflow skills in the self-hosted plugin, from feature development and code review to deployment
+- [Vision]({{ site.url }}/vision/): The Phase 2+ vision: extending the founder-approved model from engineering to every department of a company
 
 ## Learn
 
-- [Company-as-a-Service]({{ site.url }}/company-as-a-service/): What Company-as-a-Service means and how AI agents run every business department
+- [Company-as-a-Service, the Phase 2+ vision]({{ site.url }}/company-as-a-service/): The long-term vision behind Soleur, not today's offer; today Soleur starts with the AI Engineering Department
 - [Agentic Engineering]({{ site.url }}/agentic-engineering/): A structured methodology where AI agents execute multi-step workflows under human oversight
 - [Glossary]({{ site.url }}/glossary/): Definitions of the AI agent terms Soleur uses
 - [Claude Code Plugins]({{ site.url }}/claude-code-plugins/): Guide to Claude Code plugins, skills, and MCP servers
-- [AI Agents for Solo Founders]({{ site.url }}/ai-agents-for-solo-founders/): How one founder delegates every department to AI agents
-- [Solo Founder AI Stack]({{ site.url }}/solo-founder-ai-stack/): The seven layers of the AI stack for a one-person company
-- [AI CTO]({{ site.url }}/ai-cto/): What an AI engineering leader does and where the human stays
+- [AI Agents for Solo Founders]({{ site.url }}/ai-agents-for-solo-founders/): How a founder delegates work across departments to AI agents
+- [Solo Founder AI Stack]({{ site.url }}/solo-founder-ai-stack/): The seven layers of the AI stack for a solo founder
 - [AI CMO]({{ site.url }}/ai-cmo/): What an AI marketing leader does and where the human stays
-- [Soleur vs Cursor]({{ site.url }}/compare/soleur-vs-cursor/): Comparison of an AI code editor and an AI organization
-- [Soleur vs Devin]({{ site.url }}/compare/soleur-vs-devin/): Comparison of an autonomous coding agent and an AI organization
+- [Soleur vs Cursor]({{ site.url }}/compare/soleur-vs-cursor/): Comparison of an AI code editor and Soleur
+- [Soleur vs Devin]({{ site.url }}/compare/soleur-vs-devin/): Comparison of an autonomous coding agent and Soleur
 
 ## Optional
 
