@@ -1082,6 +1082,7 @@ else fail "G5 awk failure: expected peer_sessions=err self_sessions=err (rc=$_aw
 cases=$((cases + 1))
 _g5_code="$(grep -v '^[[:space:]]*#' "$SCRIPT")"
 _g5_tx="$(grep -cF '| timeout -k 2 5 openssl s_client -connect' <<<"$_g5_code" || true)"
+# shellcheck disable=SC2016  # the literal ${UNIT} text of the call form is what is pinned
 _g5_tj="$(grep -cF 'timeout -k 3 8 journalctl -u "${UNIT}.service" --since "-16min" -n 20000 ' <<<"$_g5_code" || true)"
 if [[ "$_g5_tx" == 1 && "$_g5_tj" == 1 ]]; then pass
 else fail "G5 bounds: expected one bounded exchange and one bounded journal read (exchange=$_g5_tx journal=$_g5_tj)"; fi
