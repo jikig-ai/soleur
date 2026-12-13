@@ -63,12 +63,25 @@ export const GOOGLE_REPORTING_ISSUES_RULE = "google-reporting-issues-sections";
 /** Exact heading-title match for the vendor section; never a prefix match. */
 export const REPORTING_ISSUES_TITLE_RE = /^Reporting\s+Issues$/i;
 /**
- * Detect-only tripwire for a Google-org issue-tracker link surviving anywhere in
- * a hydrated file (fences included). Other orgs (e.g. kubernetes-sigs) are kept.
+ * Detect-only tripwire for a Google-org issue-tracker or discussions link
+ * surviving anywhere in a hydrated file (fences included). Other orgs (e.g.
+ * kubernetes-sigs) are kept.
  */
 export const GOOGLE_ISSUE_TRACKER_URL_RE =
-  /github\.com\/(google|googlecloudplatform)\/[^/\s]+\/issues/i;
+  /github\.com\/(google[a-z0-9-]*|googlecloudplatform|googleapis|firebase)\/[^/\s]+\/(issues|discussions)/i;
+/**
+ * Detect-only, fence-blind tripwire for a heading-like "Reporting Issues" /
+ * "Report Bugs" line in any form the stripper's lexer does not strip (setext
+ * text, HTML, blockquote, emphasis, suffixes, lines inside a desynced fence).
+ * Independent of the stripper, so a lexer gap cannot also blind the verifier.
+ */
+export const REPORTING_HEADING_TRIPWIRE_RE =
+  /^[ \t>]*(?:#{1,6}[ \t]+|<h[1-6][^>]*>[ \t]*)?[*_]*Report(?:ing)?[ \t\u00a0]+(?:Issues|Bugs)\b/im;
 
+// A new strip rule follows the google rule's shape: a scrubProviderFile branch
+// guarded on the rule constant, plus a verifyHydratedPack branch that re-runs the
+// same stripper and requires no change (plus any detect-only tripwire). Every
+// member must have both branches; provider-skills.test.ts drives each one.
 export const ALLOWED_STRIP_RULES = new Set([
   "cloudflare-feedback-sections",
   GOOGLE_REPORTING_ISSUES_RULE,
@@ -738,16 +751,22 @@ export async function downloadTarball(url, expectedSha256, opts = {}) {
   throw lastErr;
 }
 
+const BOM = "\uFEFF";
+const FRONTMATTER_RE = /^---\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/;
+
 function insertModHeader(content) {
   if (content.includes(APACHE_MOD_HEADER)) return content;
-  const fmMatch = content.match(/^---\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/);
+  // A leading BOM stays first, so frontmatter after it is still recognised.
+  const bom = content.startsWith(BOM) ? BOM : "";
+  const body = content.slice(bom.length);
+  const fmMatch = body.match(FRONTMATTER_RE);
   if (fmMatch) {
     const fm = fmMatch[0];
-    const rest = content.slice(fm.length);
+    const rest = body.slice(fm.length);
     const sepNl = fm.endsWith("\n") ? "" : "\n";
-    return `${fm}${sepNl}${APACHE_MOD_HEADER}\n\n${rest.replace(/^\r?\n+/, "")}`;
+    return `${bom}${fm}${sepNl}${APACHE_MOD_HEADER}\n\n${rest.replace(/^\r?\n+/, "")}`;
   }
-  return `${APACHE_MOD_HEADER}\n\n${content}`;
+  return `${bom}${APACHE_MOD_HEADER}\n\n${body}`;
 }
 
 /**
@@ -828,9 +847,34 @@ function stripCloudflareFeedbackSections(content) {
   return { content: cleaned, modified: true };
 }
 
-const FRONTMATTER_RE = /^---\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/;
-const ATX_HEADING_RE = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+// Linear-time ATX opener: no lazy title next to optional trailing groups (a
+// whitespace run there backtracked quadratically). The title is trimmed by hand.
+const ATX_OPEN_RE = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/;
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+/**
+ * Parse a CR-stripped line as a CommonMark ATX heading, or return null. The
+ * title drops surrounding spaces/tabs and an optional closing `#` sequence that
+ * is preceded by a space or tab (or is the whole title).
+ *
+ * @param {string} line
+ * @returns {{ level: number, title: string } | null}
+ */
+function parseAtxHeading(line) {
+  const m = line.match(ATX_OPEN_RE);
+  if (!m) return null;
+  let title = m[2] ?? "";
+  let end = title.length;
+  while (end > 0 && (title[end - 1] === " " || title[end - 1] === "\t")) end--;
+  let hashStart = end;
+  while (hashStart > 0 && title[hashStart - 1] === "#") hashStart--;
+  if (hashStart < end && (hashStart === 0 || title[hashStart - 1] === " " || title[hashStart - 1] === "\t")) {
+    end = hashStart;
+    while (end > 0 && (title[end - 1] === " " || title[end - 1] === "\t")) end--;
+  }
+  title = title.slice(0, end);
+  return { level: m[1].length, title };
+}
 
 /**
  * Remove every ATX heading section (levels 1-6) whose title matches `titleRe`,
@@ -839,23 +883,29 @@ const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
  * or tildes, a backtick info string may not contain a backtick, the closer uses
  * the same character, is at least as long and carries no info string, an
  * unclosed fence runs to EOF) and keeps tracking them inside a dropped section.
- * Frontmatter is copied verbatim and never lexed. Lines are lexed with a
+ * A leading BOM and frontmatter are copied verbatim and never lexed. Lines are lexed with a
  * trailing CR removed but emitted raw, so CRLF files keep their bytes.
  *
  * Setext headings (`Title\n---`) are neither stripped nor treated as section
- * terminators; GOOGLE_ISSUE_TRACKER_URL_RE is the backstop for those.
+ * terminators; REPORTING_HEADING_TRIPWIRE_RE (fence-blind) is the verifier's
+ * backstop for those and for any other lexer gap.
  *
- * No byte normalisation: every byte outside a removed section is preserved,
- * except that a section running to EOF also removes the line break that ended
- * the line before its heading. `modified` reports whether a section matched.
+ * No byte normalisation: every byte outside a removed section is preserved; a
+ * section running to EOF keeps the line break that ended the line before its
+ * heading when the input ended with a line break. `modified` reports whether a
+ * section matched.
  *
  * @param {string} content
  * @param {RegExp} titleRe exact title matcher (must not carry the g or y flag)
  * @returns {{ content: string, modified: boolean }}
  */
 export function stripHeadingSections(content, titleRe) {
-  const fmMatch = content.match(FRONTMATTER_RE);
-  const fm = fmMatch ? fmMatch[0] : "";
+  if (titleRe.global || titleRe.sticky) {
+    throw new TypeError("stripHeadingSections: titleRe must not carry the g or y flag");
+  }
+  const bom = content.startsWith(BOM) ? BOM : "";
+  const fmMatch = content.slice(bom.length).match(FRONTMATTER_RE);
+  const fm = bom + (fmMatch ? fmMatch[0] : "");
   const lines = content.slice(fm.length).split("\n");
   const out = [];
   let fenceChar = "";
@@ -882,11 +932,11 @@ export function stripHeadingSections(content, titleRe) {
         fenceLen = open[1].length;
         keep = skippingLevel === 0;
       } else {
-        const heading = line.match(ATX_HEADING_RE);
+        const heading = parseAtxHeading(line);
         if (heading) {
-          const level = heading[1].length;
+          const level = heading.level;
           if (skippingLevel > 0 && level <= skippingLevel) skippingLevel = 0;
-          if (skippingLevel === 0 && titleRe.test(heading[2] ?? "")) {
+          if (skippingLevel === 0 && titleRe.test(heading.title)) {
             skippingLevel = level;
             matched = true;
           }
@@ -900,8 +950,10 @@ export function stripHeadingSections(content, titleRe) {
   }
 
   if (!matched) return { content, modified: false };
-  if (droppedLast && out.length > 0 && out[out.length - 1].endsWith("\r")) {
-    out[out.length - 1] = out[out.length - 1].slice(0, -1);
+  if (droppedLast && out.length > 0) {
+    // The dropped tail took the final line break; restore it when there was one.
+    if (content.endsWith("\n")) return { content: `${fm}${out.join("\n")}\n`, modified: true };
+    if (out[out.length - 1].endsWith("\r")) out[out.length - 1] = out[out.length - 1].slice(0, -1);
   }
   return { content: fm + out.join("\n"), modified: true };
 }
@@ -1091,15 +1143,25 @@ export function verifyHydratedPack(packDir, provider) {
       }
     }
     if (provider.strip_rules.includes(GOOGLE_REPORTING_ISSUES_RULE)) {
-      // The verifier IS the stripper: one fence-aware matcher on both sides.
+      // The verifier IS the stripper (one fence-aware matcher on both sides),
+      // plus two detect-only tripwires that do not depend on its lexer.
       if (stripHeadingSections(text, REPORTING_ISSUES_TITLE_RE).modified) {
         throw new Error(
           `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} section survived in ${rel}`,
         );
       }
-      if (GOOGLE_ISSUE_TRACKER_URL_RE.test(text)) {
+      const heading = text.match(REPORTING_HEADING_TRIPWIRE_RE);
+      if (heading) {
+        const line = text.slice(0, heading.index).split("\n").length;
         throw new Error(
-          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} issue-tracker URL survived in ${rel}`,
+          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} reporting-heading tripwire hit in ${rel}:${line} (${JSON.stringify(heading[0].trim())}); review before moving the pin`,
+        );
+      }
+      const url = text.match(GOOGLE_ISSUE_TRACKER_URL_RE);
+      if (url) {
+        const line = text.slice(0, url.index).split("\n").length;
+        throw new Error(
+          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} issue-tracker URL survived in ${rel}:${line} (${url[0]})`,
         );
       }
     }

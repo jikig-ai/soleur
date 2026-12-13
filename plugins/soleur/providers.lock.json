@@ -164,7 +164,8 @@
         "skills/cloud/developing-genkit-dart/**",
         "skills/cloud/agent-platform-migrate-from-ai-studio/**",
         "skills/cloud/firebase-basics/**",
-        "skills/cloud/google-agents-cli-onboarding/**"
+        "skills/cloud/google-agents-cli-onboarding/**",
+        "skills/cloud/cloud-operator-share-context/**"
       ],
       "strip_rules": [
         "google-reporting-issues-sections"
