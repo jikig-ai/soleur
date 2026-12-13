@@ -154,5 +154,5 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
 - [x] 11.3 PR body: the four effects of landing on the first line, the CLO L16 Cloudflare list (plus the L20 item), the measure run, the RSS
   budget arithmetic. Written to `pr-body.md` beside this file (the lead applies it).
 - [ ] 11.4 Mark ready (no auto-merge), read `gh pr checks` at the reviewed head.
-- [ ] 11.5 CLO L-i diff re-screen to `knowledge-base/legal/audits/2026-12-counsel-review-11637-pr3b2.md`.
+- [x] 11.5 CLO L-i diff re-screen to `knowledge-base/legal/audits/2026-12-counsel-review-11637-pr3b2.md`.
 - [ ] 11.6 Stop at the arm step and show the operator the exact landing block with the reviewed head SHA (Operator Holds).

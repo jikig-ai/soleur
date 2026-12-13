@@ -4,9 +4,10 @@
  * knowledge-base/product/design/approvals/credential-vend-copy-deck.md; the reasons the deck does not list follow its
  * register. Every "was not used" line is scoped to this push or request (CLO AC-L11): reads use the access without approval.
  *
- * A leaf: no import beyond the reason set and the import-free inject-host tuple (the host-spelling line renders the four
- * hosts from it, so no other list in server/ spells them; cron-egress-firewall.test.sh census). Nothing here is interpolated from the request: the only variable parts are the
- * kind (push or request), the cap that was hit and the time a deny block lifts.
+ * A leaf: no import beyond the reason set and the import-free inject-host tuple. The host-spelling line renders the four
+ * hosts from that tuple, so this file carries no archive-host literal (cron-egress-firewall.test.sh census). Nothing here
+ * is interpolated from the request: the only variable parts are the kind (push or request), the cap that was hit and the
+ * time a deny block lifts.
  *
  * CPO P1 (review of #13848, 2026-12-10): the reasons stay as F85 ruled them; the text is chosen by reason, subreason and
  * session history. `not-allowlisted` reads by `outside-allowlist` / `host-spelling`; `session-restart-required` / `web-off`
@@ -31,10 +32,10 @@
 import { GITHUB_INJECT_HOSTS } from "./inject-hosts";
 import { VEND_CREATE_REFUSED_CODES, type VendReason } from "./vend-audit-keys";
 
-// Rendered from the tuple in the copy deck's order (web, API, archive, uploads); the exact sentence is pinned by
-// vend-agent-text.test.ts, so a reordered tuple fails there rather than changing the text.
-const [HOST_WEB, HOST_API, HOST_UPLOADS, HOST_ARCHIVE] = GITHUB_INJECT_HOSTS;
-const HOST_SPELLINGS = `\`${HOST_WEB}\`, \`${HOST_API}\`, \`${HOST_ARCHIVE}\` or \`${HOST_UPLOADS}\``;
+// Bound in tuple order (web, API, uploads, archive), the names egress-policy.ts uses; the sentence puts archive before
+// uploads, as the copy deck does. vend-agent-text.test.ts pins the exact sentence, so a reordered tuple fails there.
+const [GITHUB_HOST, API_HOST, UPLOADS_HOST, ARCHIVE_HOST] = GITHUB_INJECT_HOSTS;
+const HOST_SPELLINGS = `\`${GITHUB_HOST}\`, \`${API_HOST}\`, \`${ARCHIVE_HOST}\` or \`${UPLOADS_HOST}\``;
 
 export interface VendAgentTextContext {
   /** The vend kind. Anything but a git push reads as a request. */

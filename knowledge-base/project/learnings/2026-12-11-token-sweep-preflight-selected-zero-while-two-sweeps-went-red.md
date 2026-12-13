@@ -48,7 +48,7 @@ has no red check to point at it.
 
 1. **census-git-push-sites went red on a `"receive-pack"` subreason literal in `server/egress-chain/protocol.ts`.**
    - Recovery: the first fix imported `VEND_SUBREASONS` and tripped the dark-boundary and transport-boundary tests.
-     The second loosened the schema to a bounded regex. The CTO's ruling R9 restored the closed enum, kept as
+     The second loosened the schema to a bounded regex. The CTO's fix-round ruling R9 restored the closed enum, kept as
      `as const satisfies`, and added a reviewed census row.
    - Prevention: the brief named this ratchet up front. Grep new push and receive-pack tokens against the census
      before committing a protocol literal.
@@ -100,7 +100,7 @@ has no red check to point at it.
     - Recovery: added both paths to Guard 3's reviewed list with a reason line. The pin suite then passed 291/291.
     - Prevention: after editing the token-sweep registry, run every suite the new row names (here the pin suite), not just the registry's own contract test.
 15. **Five technical rows in decision-challenges.md held measurements or plan fallbacks instead of rulings.** The ship technical-ruling gate failed them as bad-ruling-shape.
-    - Recovery: one batched CTO spawn ratified all five. One ruling (R9) was amended: an Agent SDK bump must re-run AC-L6, so `sandbox-canary-argv.json` joined the measure workflow's trigger paths, pinned by a test with a mutation control.
+    - Recovery: one batched CTO spawn ratified all five. One ruling (chain-root R9) was amended: an Agent SDK bump must re-run AC-L6, so `sandbox-canary-argv.json` joined the measure workflow's trigger paths, pinned in `iron-proxy-image-pin.test.ts`. The AC-L6 rows never read that file (they run a fixed worst case), so a second test there checks the re-captured argv cannot do worse than that worst case, with positive controls; the escalated review found the gap.
     - Prevention: write a `technical` row's Ruling cell only as `Ruled by CTO agent, <date>: ...`. Record measurements in premise-probe-measurements.md and point to them.
 
 16. **A fix-round edit wrote `codeload.github.com` into the agent text, and the server-tree census in `cron-egress-firewall.test.sh` went red in CI.** The census permits that literal only in `inject-hosts.ts`. The first local infra pass was stopped before it reached that suite, so CI found it.

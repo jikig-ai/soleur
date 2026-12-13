@@ -2640,8 +2640,45 @@ describe("R17 / AC-R17-preflight — the measure workflow's first slice", () => 
     const paths = ((w.on.pull_request as { paths?: string[] } | null)?.paths ?? []);
     expect(paths).toContain("apps/web-platform/test/infra/egress-chain/**");
     expect(paths).toContain("plugins/soleur/test/lib/git-fixture-env.sh");
-    // CTO R9 ruling: an SDK bump rewrites the sandbox argv, and AC-L6 must re-run on it.
+    // CTO chain-root R9 ruling: an SDK bump rewrites the sandbox argv, and AC-L6 must re-run on it.
     expect(paths).toContain("apps/web-platform/infra/sandbox-canary-argv.json");
+  });
+
+  // The AC-L6 rows (session-rows.ts `bwrap-chain-dir`, premise-probe.mjs) do not read the captured argv: they run a fixed
+  // worst case, `--bind /dev/shm /dev/shm` BEFORE `--dev /dev`. That stands in for the SDK's sandbox only while the captured
+  // argv cannot do worse: `--dev /dev` once, and no bind after it that lands on `/`, `/dev` or below (which would put the
+  // host /dev/shm back). Without this, an SDK bump re-captures the JSON, re-triggers the workflow, and the rows stay green
+  // on an argv that no longer matches the SDK (test-design + git-history review, escalated round).
+  it("the captured SDK argv keeps --dev /dev with no bind after it onto /, /dev or below (what the AC-L6 worst case assumes)", () => {
+    const BIND_OPS = new Set(["--bind", "--ro-bind", "--dev-bind", "--bind-try", "--ro-bind-try", "--dev-bind-try"]);
+    const violations = (argv: string[]): string[] => {
+      const out: string[] = [];
+      const devAt = argv.flatMap((t, i) => (t === "--dev" && argv[i + 1] === "/dev" ? [i] : []));
+      if (devAt.length !== 1) out.push(`--dev /dev appears ${devAt.length} times`);
+      argv.forEach((t, i) => {
+        if (!BIND_OPS.has(t)) return;
+        const src = argv[i + 1] ?? "";
+        const dest = argv[i + 2] ?? "";
+        if (src === "/dev/shm" || dest === "/dev/shm") out.push(`${t} ${src} ${dest} binds /dev/shm`);
+        if (devAt.length === 1 && i > devAt[0] && (dest === "/" || dest === "/dev" || dest.startsWith("/dev/"))) {
+          out.push(`${t} ${src} ${dest} after --dev /dev`);
+        }
+      });
+      return out;
+    };
+    const argv = (JSON.parse(read(path.join(REPO_ROOT, "apps/web-platform/infra/sandbox-canary-argv.json"))) as {
+      bwrapSetupArgv: string[];
+    }).bwrapSetupArgv;
+    expect(argv.length).toBeGreaterThan(0);
+    expect(violations(argv)).toEqual([]);
+    // Positive controls: each shape an SDK bump could bring must red the predicate.
+    const devIdx = argv.indexOf("--dev");
+    const withAfter = (...ins: string[]) => [...argv.slice(0, devIdx + 2), ...ins, ...argv.slice(devIdx + 2)];
+    expect(violations(withAfter("--bind", "/dev/shm", "/dev/shm")).length).toBeGreaterThan(0);
+    expect(violations(withAfter("--dev-bind", "/", "/")).length).toBeGreaterThan(0);
+    expect(violations(withAfter("--ro-bind", "/tmp/x", "/dev/x")).length).toBeGreaterThan(0);
+    expect(violations(argv.filter((_, i) => i !== devIdx && i !== devIdx + 1)).length).toBeGreaterThan(0);
+    expect(violations([...argv, "--dev", "/dev"]).length).toBeGreaterThan(0);
   });
 
   it("names neither the digest nor the binary sha256: the measure workflow cannot drift from the fetch script's pins", () => {

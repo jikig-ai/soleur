@@ -260,6 +260,16 @@ section_preflight() {
   if (( PF_RC == 0 )) && [[ "$(last_line)" == "TOKEN_SWEEP selected=0" ]]; then pass "P-docs: no registered token -> TOKEN_SWEEP selected=0"
   else fail "P-docs: want selected=0; got rc=$PF_RC"; dump "$PF_OUT"; fi
 
+  # P-non-utf8: a non-UTF-8 byte line in an in-scope hunk, under a UTF-8 locale. The preflight's awk passes run with
+  # LC_ALL=C, so the token still selects and awk prints no `Invalid multibyte data` warning (dropping LC_ALL=C reds this).
+  d="$WORK/nonutf8"; mk_repo "$d" || { fail "P-non-utf8: fixture build failed"; return; }
+  printf 'route the fix-round gate through gate-or-skip, detached\nkeep this line\n\377\376 gate-or-skip latin1 bytes\n' > "$d/plugins/soleur/skills/review/SKILL.md"
+  commit_all "$d" nonutf8
+  LC_ALL=C.UTF-8 run_pf "$d" --base main
+  if (( PF_RC == 0 )) && [[ "$(last_line)" == "TOKEN_SWEEP selected=1" ]] && ! grep -qi 'multibyte' "$WORK/pf.err"; then
+    pass "P-non-utf8: a non-UTF-8 hunk under C.UTF-8 selects and awk stays silent"
+  else fail "P-non-utf8: want selected=1 and no multibyte warning; got rc=$PF_RC"; dump "$PF_OUT"; dump "$(cat "$WORK/pf.err")"; fi
+
   # P-removed: a hunk that REMOVES the T19h token from an in-scope file (R3: removed lines count).
   d="$WORK/removed"; mk_repo "$d" || { fail "P-removed: fixture build failed"; return; }
   printf 'keep this line\n' > "$d/plugins/soleur/skills/review/SKILL.md"
