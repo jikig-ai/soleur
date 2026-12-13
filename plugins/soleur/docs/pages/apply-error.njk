@@ -5,6 +5,7 @@ layout: base.njk
 permalink: apply/error/
 mainClass: apply-result-page
 noindex: true
+hideNewsletter: true
 eleventyExcludeFromCollections: true
 ---
 {#- 303 target of /api/apply (contract redirects.error): validation failure, rate
@@ -13,7 +14,7 @@ eleventyExcludeFromCollections: true
     <section class="apply-result">
       <div class="apply-result-icon apply-result-icon--error" aria-hidden="true">!</div>
       <h1>We couldn&rsquo;t save your application</h1>
-      <p class="apply-result-lead">Your application was not saved. Please check the points below and try again.</p>
+      <p class="apply-result-lead">Your application was not saved. Please check the points below and try again. To keep your answers, use your browser&rsquo;s Back button to return to the form.</p>
       <div class="result-card">
         <p class="result-card-label">Common causes</p>
         <ul class="result-causes">
@@ -23,5 +24,6 @@ eleventyExcludeFromCollections: true
         </ul>
       </div>
       <p class="result-actions"><a href="/pricing/#apply" class="btn btn-primary">Back to the application form</a></p>
+      <p class="result-note">This link opens a blank form. Your browser&rsquo;s Back button usually keeps what you typed.</p>
       <p class="result-contact">Still stuck? Write to <a href="mailto:hello@soleur.ai">hello@soleur.ai</a></p>
     </section>

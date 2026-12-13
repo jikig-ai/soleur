@@ -164,6 +164,18 @@ describe("apply form on /pricing/ equals the server contract", () => {
     });
   }
 
+  test("product_url accepts a scheme-less address like the server does", () => {
+    // The route keeps product_url as a plain string and only rejects dangerous schemes
+    // (javascript:/data:/vbscript:), so "myapp.com" is valid server-side. type="url"
+    // would make the browser block that answer before it is ever sent.
+    const { controls } = applyFormControls(readBuilt("pricing/index.html"));
+    const c = controls.find((x) => x.a.get("name") === "product_url");
+    expect(c, "product_url control").toBeDefined();
+    expect(c!.a.get("type")).toBe("text");
+    expect(c!.a.get("inputmode")).toBe("url");
+    expect(c!.a.get("autocomplete")).toBe("url");
+  });
+
   test("honeypot field is present, hidden from people and skipped by keyboard", () => {
     const html = readBuilt("pricing/index.html");
     const { controls } = applyFormControls(html);

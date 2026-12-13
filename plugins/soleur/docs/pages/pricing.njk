@@ -5,6 +5,7 @@ description: "Apply for Soleur's Beta Tester program: an AI engineering departme
 layout: base.njk
 permalink: pricing/
 applyForm: true
+hideNewsletter: true
 date: 2026-12-13
 last_updated: 2026-12-13
 ---
@@ -95,7 +96,7 @@ last_updated: 2026-12-13
 
               <div class="apply-field">
                 <label for="apply-product-url">Product URL <span class="apply-optional">(optional)</span></label>
-                <input type="url" id="apply-product-url" name="product_url" maxlength="255" autocomplete="url" inputmode="url" placeholder="https://" />
+                <input type="text" id="apply-product-url" name="product_url" maxlength="255" autocomplete="url" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="e.g. yourapp.com" />
               </div>
 
               <fieldset class="apply-choice" aria-describedby="apply-stage-hint">
@@ -172,11 +173,15 @@ last_updated: 2026-12-13
                   <label class="apply-chip"><input type="radio" name="regulated_data" value="yes" required aria-controls="apply-not-a-fit-notice" /><span>Yes</span></label>
                   <label class="apply-chip"><input type="radio" name="regulated_data" value="no" /><span>No</span></label>
                 </div>
-                <div class="apply-notice" id="apply-not-a-fit-notice" role="status" aria-live="polite" hidden>
+                <div class="apply-notice" id="apply-not-a-fit-notice" hidden>
                   <p class="apply-notice-title">Not a fit during beta</p>
                   <p>During the beta we can&rsquo;t take on products that handle government, health, fintech or crypto data. Submitting with Yes stores none of your answers &mdash; if you want to hear when regulated support opens, tick the beta-updates box below before submitting.</p>
                   <p><a href="/getting-started/">Have a developer? Try the free self-hosted BSL 1.1 plugin <span aria-hidden="true">&rarr;</span></a></p>
                 </div>
+                {#- Persistent live region: apply-form.js sets its text when the notice appears,
+                    so screen readers announce it (a region toggled out of `hidden` is not
+                    reliably announced). Empty until then. -#}
+                <p class="sr-only" id="apply-not-a-fit-live" role="status" aria-live="polite"></p>
               </fieldset>
             </fieldset>
 
@@ -212,7 +217,7 @@ last_updated: 2026-12-13
               </div>
 
               <div class="apply-field apply-optin">
-                <label class="apply-checkbox"><input type="checkbox" name="beta_updates_opt_in" value="yes" /><span>Send me occasional Soleur beta updates by email (optional &mdash; separate double opt-in; never required to apply).</span></label>
+                <label class="apply-checkbox"><input type="checkbox" name="beta_updates_opt_in" value="yes" /><span>Send me occasional Soleur beta updates by email, sent through Buttondown (optional &mdash; separate double opt-in; never required to apply).</span></label>
               </div>
             </fieldset>
 
@@ -221,7 +226,7 @@ last_updated: 2026-12-13
               <input type="text" id="apply-url-trap" name="url" tabindex="-1" autocomplete="off" />
             </div>
 
-            <p class="apply-privacy" id="apply-privacy">Jikigai SAS (Soleur) uses your answers only to assess beta fit (retained 12 months). Access or erase your data anytime at <a href="mailto:hello@soleur.ai">hello@soleur.ai</a>. Read our <a href="/legal/privacy-policy/">Privacy Policy</a>.</p>
+            <p class="apply-privacy" id="apply-privacy">Jikigai SARL (Soleur) uses your answers only to assess beta fit (retained 12 months). Access or erase your data anytime at <a href="mailto:legal@jikigai.com?subject=GDPR">legal@jikigai.com</a> (subject &ldquo;GDPR&rdquo;). Read our <a href="/legal/privacy-policy/">Privacy Policy</a>.</p>
 
             <button type="submit" class="btn btn-primary apply-submit" aria-describedby="apply-privacy">Send application</button>
             <p class="apply-footnote">No payment now. We reply within 2 business days (Mon&ndash;Fri, CET).</p>

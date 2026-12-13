@@ -267,8 +267,12 @@
     {% block content %}{{ content | safe }}{% endblock %}
   </main>
 
+  {#- hideNewsletter: true in front matter drops the footer newsletter signup (the
+      approved Segment B designs for /, /pricing/ and /apply/* show none). -#}
+  {%- if not hideNewsletter %}
   {% set location = "footer" %}
   {% include "newsletter-form.njk" %}
+  {%- endif %}
 
   <footer class="site-footer">
     <div class="footer-inner">
