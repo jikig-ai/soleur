@@ -320,7 +320,7 @@ logs:
 discoverability_test:
   command: "bash -c 'doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep \"git-dir-shape|git-data-overlay|git_data_replication_success\" | head -n 5 && echo \"PROBE_OK\"'"
   expected_output: "PROBE_OK"
-  credentials_required: "Doppler prd_terraform (BETTERSTACK_API_TOKEN) — live fleet git-dir-shape, git-data-overlay, and git_data_replication_success telemetry lives in Better Stack with no unauthenticated public endpoint"
+  credentials_required: "Doppler soleur/prd_terraform (BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}) — live fleet git-dir-shape, git-data-overlay, and git_data_replication_success telemetry lives in Better Stack Logs with no unauthenticated public endpoint"
 ```
 
 ## Guard Contract

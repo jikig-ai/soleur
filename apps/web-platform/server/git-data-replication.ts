@@ -1018,9 +1018,9 @@ export async function replicateToGitData(params: {
         : err instanceof Error && err.cause instanceof HostGitRefusedError
           ? err.cause
           : undefined;
-    if (hostGitRefusal !== undefined || err instanceof GitDataUrlRewriteError) {
-      const refusal: HostGitRefusedError | GitDataUrlRewriteError =
-        hostGitRefusal !== undefined ? hostGitRefusal : err;
+    const refusal: HostGitRefusedError | GitDataUrlRewriteError | undefined =
+      hostGitRefusal ?? (err instanceof GitDataUrlRewriteError ? err : undefined);
+    if (refusal !== undefined) {
       reportSilentFallback(refusal, {
         feature: "worktree_lease",
         op: "git_data_replication_refused",
