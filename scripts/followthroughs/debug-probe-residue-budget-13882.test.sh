@@ -40,7 +40,9 @@ case "$WORK" in
   /?*) : ;;
   *) printf '[FATAL] mktemp gave non-absolute path: %q\n' "$WORK" >&2; exit 2 ;;
 esac
-trap 'rm -rf -- "$WORK"' EXIT INT TERM
+trap 'rm -rf -- "$WORK"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 ZIP_CACHE="$WORK/zip-cache"
 mkdir -p "$ZIP_CACHE"
 
@@ -283,7 +285,7 @@ else
   bad "PASS boundary failed: rc=$rc zips=$zip_downloads unexp=$unexpected_calls pag=$art_paginated/$art_calls out=[$out]"
 fi
 
-# --- Case 2: FAIL slow-VM spike (10001 ms) -----------------------------------------------------
+# --- Case 2: FAIL slow-VM spike (10001 ms, incl. duplicate-row max aggregation in single TSV) --
 setup
 mk_pr "closed" '"2099-06-01T12:00:00Z"'
 mk_runs \
@@ -292,12 +294,16 @@ mk_runs \
   "9203|2099-06-04T12:00:00Z" \
   "9202|2099-06-03T12:00:00Z" \
   "9201|2099-06-02T12:00:00Z"
-mk_ok_run 9205 900; mk_ok_run 9204 900; mk_ok_run 9203 10001; mk_ok_run 9202 900; mk_ok_run 9201 900
+mk_ok_run 9205 900; mk_ok_run 9204 900; mk_ok_run 9202 900; mk_ok_run 9201 900
+# Run 9203 has two rows for TARGET_SUITE in one TSV (900ms then 10001ms): max() MUST take 10001ms.
+mk_arts 9203 "920301:$OTHER_ART" "920302:$PREF_ART"
+mk_zip 920301 "$(printf 'other-suite.test.sh\t250\ttmp_delta=0\n')"
+mk_zip 920302 "$(printf '%s\t900\ttmp_delta=0\n%s\t10001\ttmp_delta=0\n' "$TARGET_SUITE" "$TARGET_SUITE")"
 rc=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc=$?
 out="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
 if [[ "$rc" -eq 1 && "$out" == *"FAIL:"* && "$out" == *"9203"* && "$out" == *"10001"* ]]; then
-  ok "FAIL on single slow-VM spike (10001ms > 10000ms cap despite 900ms median)"
+  ok "FAIL on single slow-VM spike (10001ms > 10000ms cap via duplicate-row max despite 900ms median)"
 else
   bad "FAIL spike case failed: rc=$rc out=[$out]"
 fi

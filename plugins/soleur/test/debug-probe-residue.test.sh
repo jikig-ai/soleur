@@ -224,7 +224,9 @@ fi
 # a control: each positive must be found, the negative must not.
 CTRL_ROOT="$(mktemp -d)"
 case "$CTRL_ROOT" in /?*) : ;; *) printf '[FATAL] mktemp gave %q\n' "$CTRL_ROOT" >&2; exit 2 ;; esac
-trap 'rm -rf -- "$CTRL_ROOT"' EXIT INT TERM
+trap 'rm -rf -- "$CTRL_ROOT"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 # Hermetic git environment for the control repo (the repo's chokepoint, #7849): sweeps inherited
 # GIT_*, GIT_CONFIG_GLOBAL=/dev/null, synthesized identity. The three tree rows above already ran
 # against $ROOT; the ceiling this pins (the control repo's parent) does not reach $ROOT.
@@ -398,14 +400,16 @@ else
 fi
 
 # --- Row 11: CHUNK_SIZE validation rejects 0, 00, and leading-zero octal (08) fail-closed ---
-cs0_rc=0;  ( CHUNK_SIZE=0  bash "${BASH_SOURCE[0]}" "$CTRL_ROOT" 1 >/dev/null 2>&1 ) || cs0_rc=$?
-cs00_rc=0; ( CHUNK_SIZE=00 bash "${BASH_SOURCE[0]}" "$CTRL_ROOT" 1 >/dev/null 2>&1 ) || cs00_rc=$?
-cs08_rc=0; ( CHUNK_SIZE=08 bash "${BASH_SOURCE[0]}" "$CTRL_ROOT" 1 >/dev/null 2>&1 ) || cs08_rc=$?
+cs0_rc=0;  cs0_out="$(CHUNK_SIZE=0  bash "${BASH_SOURCE[0]}" "$CTRL_ROOT" 1 2>&1 >/dev/null)" || cs0_rc=$?
+cs00_rc=0; cs00_out="$(CHUNK_SIZE=00 bash "${BASH_SOURCE[0]}" "$CTRL_ROOT" 1 2>&1 >/dev/null)" || cs00_rc=$?
+cs08_rc=0; cs08_out="$(CHUNK_SIZE=08 bash "${BASH_SOURCE[0]}" "$CTRL_ROOT" 1 2>&1 >/dev/null)" || cs08_rc=$?
 cases=$((cases + 1))
-if [[ "$cs0_rc" -eq 2 && "$cs00_rc" -eq 2 && "$cs08_rc" -eq 2 ]]; then
-  ok "control: CHUNK_SIZE validation rejects 0, 00, and 08 with exit 2"
+if [[ "$cs0_rc" -eq 2 && "$cs0_out" == *"CHUNK_SIZE"* \
+   && "$cs00_rc" -eq 2 && "$cs00_out" == *"CHUNK_SIZE"* \
+   && "$cs08_rc" -eq 2 && "$cs08_out" == *"CHUNK_SIZE"* ]]; then
+  ok "control: CHUNK_SIZE validation rejects 0, 00, and 08 with exit 2 and CHUNK_SIZE diagnostic"
 else
-  bad "control: CHUNK_SIZE validation returned 0=$cs0_rc 00=$cs00_rc 08=$cs08_rc (want 2/2/2)"
+  bad "control: CHUNK_SIZE validation returned 0=($cs0_rc,$cs0_out) 00=($cs00_rc,$cs00_out) 08=($cs08_rc,$cs08_out)"
 fi
 
 # --- Accounting conservation (ADR-193 #3, #4) -----------------------------------------------

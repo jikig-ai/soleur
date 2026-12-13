@@ -117,7 +117,9 @@ case "$WORK" in
   /?*) : ;;
   *) echo "CANNOT ESTABLISH: mktemp failed" >&2; exit 3 ;;
 esac
-trap 'rm -rf -- "$WORK"' EXIT INT TERM
+trap 'rm -rf -- "$WORK"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Best-effort preferred leg lookup from scripts/suite-shard-legs.tsv (1-based k -> 0-based artifact).
 PREFERRED_ART=""
