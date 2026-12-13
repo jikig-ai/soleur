@@ -282,13 +282,13 @@ Soleur's provider router (`soleur:provider-skills`) currently covers Cloudflare 
    - Prepend a header comment.
 
      ```text
-     <!-- 2026-12-13: PR #14083 (conditioned on merge, void if unmerged) — Admitted `google/skills` as provider `google-cloud` (`skills/cloud/**/*.md`, Apache-2.0, no upstream NOTICE) with deterministic `## Reporting Issues` section stripping and Apache-2.0 §4(b) notices; five skill directories excluded (three remote-installer skills, plus `firebase-basics` and `google-agents-cli-onboarding`, whose primary instruction installs unpinned code or reconfigures the agent harness); upstream usage-attribution directives (`CLOUDSDK_METRICS_REQUEST_ATTRIBUTION`, `agent-skills/...` User-Agent suffix) are kept in the hydrated bytes and turned off by a provider-skills router instruction (applied only on the user's explicit request), which is not deterministic stripping; NOTICE entry added; LICENSE carve-outs unchanged. Evaluated and did not admit `MicrosoftDocs/agent-skills` (CC-BY-4.0 outside the ADR-347 allowlist; live-fetch URL-index structure; #14084). Zero GDPR impact: no new Processing Activity, personal-data category, sub-processor, or Chapter V transfer; hydration hosts unchanged; no docs/legal changes. Internal v1 CLO-agent ruling; draft material for counsel review, not legal advice. -->
+     <!-- 2026-12-13: PR #14083 (conditioned on merge, void if unmerged) — Admitted `google/skills` as provider `google-cloud` (`skills/cloud/**/*.md`, Apache-2.0, no upstream NOTICE) with deterministic `## Reporting Issues` section stripping and Apache-2.0 §4(b) notices; six skill directories excluded (three remote-installer skills; `firebase-basics` and `google-agents-cli-onboarding`, whose primary instruction installs unpinned code or reconfigures the agent harness; and `cloud-operator-share-context`, which instructs the agent to copy the user's agent instruction files and memory to a Google-hosted agent); upstream usage-attribution directives (`CLOUDSDK_METRICS_REQUEST_ATTRIBUTION`, `agent-skills/...` User-Agent suffix) are kept in the hydrated bytes and off by default: the provider-skills router forbids adding them unless the user explicitly asks, which is not deterministic stripping; NOTICE entry added; LICENSE carve-outs unchanged. Evaluated and did not admit `MicrosoftDocs/agent-skills` (CC-BY-4.0 outside the ADR-347 allowlist; live-fetch URL-index structure; #14084). Zero GDPR impact (the context-export exclusion and the router rule against collecting agent instruction files or memory for a third-party service are part of this basis): no new Processing Activity, personal-data category, sub-processor, or Chapter V transfer; hydration hosts unchanged; no docs/legal changes. Internal v1 CLO-agent ruling; draft material for counsel review, not legal advice. -->
      ```
 
    - Append a table row after `aws-core`.
 
      ```text
-     | `google-cloud` | github.com/google/skills | Apache-2.0 | Canonical in `plugins/soleur/providers.lock.json` (`id: google-cloud`) | Markdown-only (`skills/cloud/**/*.md` minus three remote-installer skills and two agent-environment-installer skills, executables excluded, upstream `## Reporting Issues` sections stripped with Apache-2.0 §4(b) notices, upstream usage-attribution directives kept but turned off by router instruction (not stripped), verbatim `LICENSE`; no upstream NOTICE) | active |
+     | `google-cloud` | github.com/google/skills | Apache-2.0 | Canonical in `plugins/soleur/providers.lock.json` (`id: google-cloud`) | Markdown-only (`skills/cloud/**/*.md` minus three remote-installer skills, two agent-environment-installer skills and one context-export skill, executables excluded, upstream `## Reporting Issues` sections stripped with Apache-2.0 §4(b) notices, upstream usage-attribution directives kept but turned off by router instruction (not stripped), verbatim `LICENSE`; no upstream NOTICE) | active |
      ```
 
    - Add one line under the table.
@@ -531,6 +531,16 @@ Rows 2 and 3 exercise existing behaviour. They stay because `scripts/lint-guard-
 
 1 open scope-out touches these files: #14066 (gate `check-updates` on scoped content diff and emit `modified_count`, which touches `sync-providers.mjs`). **Acknowledge.** The brief explicitly puts it out of scope, and this plan does not touch the `check-updates` diff logic. #14067 (docs/legal outbound-request disclosure) is labelled `code-review` but touches no planned file. **Acknowledge**, per the brief.
 
+## Review amendments (2026-12-13, PR #14083)
+
+These supersede earlier text in this plan; the body above is kept as the planning record.
+
+- The router `description:` changed (CTO ruling D3), so the Cut List entry and "description unchanged" statements are superseded; the word count is unchanged.
+- `apps/web-platform/Dockerfile` carries a comment-only edit; "no Dockerfile change" statements are superseded.
+- "Step 3.4" now reads "Step 3 item 5" (the trust boundary); item 4 is the `google-cloud` narrowing rule.
+- A sixth exclusion, `cloud-operator-share-context` (CLO ruling L2), brings the scope to 1100 files; the compliance-posture copies in this plan are re-synced from the live file.
+- The verifier gained two detect-only tripwires (CTO ruling D1); their exact forms are listed in ADR-347.
+
 ## Acceptance Criteria
 
 <!-- founder-stated check: see plan-founder-check.md -->
@@ -555,7 +565,7 @@ Rows 2 and 3 exercise existing behaviour. They stay because `scripts/lint-guard-
   - (a) the new tests were red before the implementation existed (TDD; any reason);
   - (b) after the implementation, each RED row was mutated in its own fresh sandbox copy (`scripts/soleur-sandbox.sh new test-design`). Each record shows the pristine control run exiting 0, then the mutant run exiting 1 with that row's test name failing. An rc of 2 or more, or every test failing, means the mutant did not parse; that is an instrument fault, not evidence. The record also shows a diff proving the edit landed in `stripHeadingSections`, the new `scrubProviderFile` branch or the new verifier block, not in `stripCloudflareFeedbackSections`. H1/H2 are recorded the same way.
   - Rows 7, 8 and 12 are must-PASS rows, so they are not expected to be red before the fix; their named red arms are recorded under (b).
-- [ ] AC7: `bun test plugins/soleur/test/components.test.ts` passes with `SKILL_DESCRIPTION_WORD_BUDGET` unchanged at its main value, and the `description:` line of `provider-skills/SKILL.md` is byte-identical to `origin/main`. Verify with `git diff origin/main...HEAD -- plugins/soleur/skills/provider-skills/SKILL.md | grep -c '^[-+]description:'` → `0`.
+- [ ] AC7: `bun test plugins/soleur/test/components.test.ts` passes with `SKILL_DESCRIPTION_WORD_BUDGET` unchanged at its main value, and the `description:` line of `provider-skills/SKILL.md` names Google Cloud in 18 words, the same count as `origin/main`, with the cursor copy changed identically (amended at review by CTO ruling D3; see the review amendments below).
 - [ ] AC8: `bun plugins/soleur/scripts/sync-cursor-name-map.ts --check` prints `cursor-name-map ok`.
 - [ ] AC9: `bash scripts/probe-provider-skills.sh` prints `PROVIDER_SKILLS_PROBE_OK`. With `PROVIDER_SKILLS_PROBE_LOCK` pointing at a temp lock that has `google-cloud` removed, it exits non-zero with `expected cloudflare, aws-core and google-cloud` on stderr (Guard 2 row 1).
 - [ ] AC10: `plugins/soleur/NOTICE` has a `google/skills` block naming `id: google-cloud`, `skills/cloud/**/*.md`, the `## Reporting Issues` removal, and "not endorsed by Google LLC". It has no `Copyright` line, because none appears upstream.
@@ -565,7 +575,7 @@ Rows 2 and 3 exercise existing behaviour. They stay because `scripts/lint-guard-
   - a Microsoft scope-out line cites #14084;
   - the row and the header comment name the six excluded directories (by class) and the router-mediated, not-stripped, usage-attribution posture;
   - `last_updated` is bumped.
-- [ ] AC12: `git diff --name-only origin/main...HEAD` lists none of: `LICENSE`, `plugins/soleur/LICENSE`, `docs/legal/`, `plugins/soleur/docs/pages/legal/`, `plugins/soleur/test/components.test.ts`, `apps/web-platform/Dockerfile`, `.github/workflows/scheduled-provider-skills-sync.yml`.
+- [ ] AC12: `git diff --name-only origin/main...HEAD` lists none of: `LICENSE`, `plugins/soleur/LICENSE`, `docs/legal/`, `plugins/soleur/docs/pages/legal/`, `plugins/soleur/test/components.test.ts`, `.github/workflows/scheduled-provider-skills-sync.yml`. (`apps/web-platform/Dockerfile` was dropped from this list at review: a comment-only edit names `sync-providers.mjs` in the bake-cache note.)
 - [ ] AC13: ADR-347 carries `## Amendment 2026-12-13: provider admission criteria`, naming `google-cloud`, `MicrosoftDocs/agent-skills`, `#14084`, `google-reporting-issues-sections`, the agent-environment admission criterion, the six excluded directories, the usage-attribution posture, the tripwire-hit rule and the re-audit runbook.
 - [ ] AC14: `provider-skills/SKILL.md` names `google-cloud` in the table, Step 1 and Step 3. Its non-endorsement notice names Google LLC, Step 3 tells the agent never to list every Google skill, the hosted listing hint uses `*@*/.hydrated.json`, and Step 3.4 carries the agent-environment and usage-attribution bullets. The `plugins/soleur/README.md` `provider-skills` row names Google Cloud.
 - [ ] AC15: The PR body uses `Ref #14084` (not `Closes`). It carries a `## Changelog` section with a `semver:minor` label (a new provider capability), and a post-merge note that the Concierge image delta is measured in the release build (CTO ruling 7).
