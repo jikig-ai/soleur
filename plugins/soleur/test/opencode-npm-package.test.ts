@@ -53,6 +53,7 @@ describe("@soleur/opencode npm package", () => {
 
     const vendoredRoot = join(target, "soleur");
     expect(existsSync(join(vendoredRoot, ".soleur-vendored.json"))).toBe(true);
+    expect(existsSync(join(vendoredRoot, "providers.lock.json"))).toBe(true);
     expect(installProblems(target, vendoredRoot)).toEqual([]);
     expect(statSync(join(vendoredRoot, "scripts", "admin-merge-ready.sh")).mode & 0o111).toBeGreaterThan(0);
 

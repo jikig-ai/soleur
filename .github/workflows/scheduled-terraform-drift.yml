@@ -2642,9 +2642,10 @@ jobs:
           set -euo pipefail
           d="${RUNNER_TEMP}/doppler-cli"
           mkdir -p "$d"
-          curl -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
+          curl -q --proto =https --proto-redir =https -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
             "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
           echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
+          unset TAR_OPTIONS
           tar xzf "$d/doppler.tar.gz" -C "$d" doppler
           rm -f "$d/doppler.tar.gz"
           echo "$d" >> "$GITHUB_PATH"
@@ -3270,9 +3271,10 @@ jobs:
           set -euo pipefail
           d="${RUNNER_TEMP}/doppler-cli"
           mkdir -p "$d"
-          curl -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
+          curl -q --proto =https --proto-redir =https -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
             "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
           echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
+          unset TAR_OPTIONS
           tar xzf "$d/doppler.tar.gz" -C "$d" doppler
           rm -f "$d/doppler.tar.gz"
           echo "$d" >> "$GITHUB_PATH"
@@ -4056,9 +4058,10 @@ jobs:
           set -euo pipefail
           d="${RUNNER_TEMP}/doppler-cli"
           mkdir -p "$d"
-          curl -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
+          curl -q --proto =https --proto-redir =https -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
             "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
           echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
+          unset TAR_OPTIONS
           tar xzf "$d/doppler.tar.gz" -C "$d" doppler
           rm -f "$d/doppler.tar.gz"
           echo "$d" >> "$GITHUB_PATH"
@@ -4619,9 +4622,10 @@ jobs:
           set -euo pipefail
           d="${RUNNER_TEMP}/doppler-cli"
           mkdir -p "$d"
-          curl -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
+          curl -q --proto =https --proto-redir =https -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
             "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
           echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
+          unset TAR_OPTIONS
           tar xzf "$d/doppler.tar.gz" -C "$d" doppler
           rm -f "$d/doppler.tar.gz"
           echo "$d" >> "$GITHUB_PATH"

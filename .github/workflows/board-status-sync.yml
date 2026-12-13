@@ -18,6 +18,10 @@
 #
 # Untrusted input (issue/PR body, label names) is only ever read via jq inside
 # the script from $GITHUB_EVENT_PATH — never interpolated into run: blocks.
+#
+# Dependabot-triggered runs get Dependabot secrets only, so DOPPLER_TOKEN is
+# always empty there and the job would fail; skip them. A human closing or
+# reopening a Dependabot PR still runs the sync with repository secrets.
 
 name: Board status sync
 
@@ -41,6 +45,7 @@ env:
 
 jobs:
   sync:
+    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:

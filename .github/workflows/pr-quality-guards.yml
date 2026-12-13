@@ -55,6 +55,7 @@ jobs:
       webplat: ${{ steps.f.outputs.webplat }}
       client_pii: ${{ steps.f.outputs.client_pii }}
       sweep: ${{ steps.f.outputs.sweep }}
+      provider_skills: ${{ steps.f.outputs.provider_skills }}
     steps:
       - name: Diff file list → per-surface flags
         id: f
@@ -66,7 +67,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -uo pipefail
-          emit() { for v in settings_json worktrees webplat client_pii sweep; do echo "$v=$1"; done >> "$GITHUB_OUTPUT"; }
+          emit() { for v in settings_json worktrees webplat client_pii sweep provider_skills; do echo "$v=$1"; done >> "$GITHUB_OUTPUT"; }
           # Gate on exit status, not emptiness: --paginate can emit pages
           # 1..N then fail — a truncated list is a false-skip. Failure → all-true.
           if ! files=$(gh api --paginate "repos/$GH_REPO/pulls/$PR_NUMBER/files?per_page=100" \
@@ -85,6 +86,7 @@ jobs:
             echo "worktrees=$(hit '^\.claude/worktrees/')"
             echo "webplat=$(hit '^apps/web-platform/')"
             echo "client_pii=$(hit '^apps/web-platform/(lib|components|app)/')"
+            echo "provider_skills=$(hit '^plugins/soleur/(providers\.lock\.json|scripts/sync-providers\.mjs)$')"
           } >> "$GITHUB_OUTPUT"
           # sweep-completeness fires iff enforcement-contracts.json itself or a
           # registered sibling_set trigger changed — fetch the registry at head.
@@ -375,9 +377,9 @@ jobs:
     permissions:
       contents: read
       pull-requests: write  # auto-close-scan member posts/edits its sticky comment
-    # 15m — serial sum of the folded members (~5m measured: opt-out API checks
-    # ~10s each, constraint-gates npm ci ~2m worst-case, the rest seconds).
-    timeout-minutes: 15
+    # 25m — serial sum of the folded members (~5m typical; +~10m only when
+    # provider_skills lockfile/hydrator changes trigger full verify --scan).
+    timeout-minutes: 25
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -801,6 +803,25 @@ jobs:
           # Always exit 0 — fail-soft per #3407.
           exit 0
 
+      # ── member: provider-skills-lockfile-guard (detect: provider_skills; #14052, ADR-347) ──
+      - id: provider-skills-setup-node
+        if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.provider_skills == 'true') }}
+        name: Setup Node.js (provider-skills)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - id: provider-skills-lockfile-guard
+        if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.provider_skills == 'true') }}
+        name: Verify pinned provider packs and run security scan
+        run: |
+          set -euo pipefail
+          rc=0
+          node plugins/soleur/scripts/sync-providers.mjs verify --scan --jobs 4 || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::provider-skills-lockfile-guard failed (rc=$rc)"
+            exit "$rc"
+          fi
+
       # Advisory aggregate — same contract as guards-advisory in ci.yml: FAIL
       # iff a member step failed; all-skipped members (detect found nothing,
       # or an opt-out label applied) report SKIP, never a failure.
@@ -823,6 +844,7 @@ jobs:
           member sweep-completeness '-' 'sweep-completeness' '${{ steps.sweep-completeness.conclusion }}' '${{ steps.sweep-completeness.outcome }}' || failed=1
           member constraint-gates '-' 'constraint-gates-changed,constraint-gates-setup-node,constraint-gates-install,constraint-gates' '${{ steps.constraint-gates-changed.conclusion }},${{ steps.constraint-gates-setup-node.conclusion }},${{ steps.constraint-gates-install.conclusion }},${{ steps.constraint-gates.conclusion }}' '${{ steps.constraint-gates-changed.outcome }},${{ steps.constraint-gates-setup-node.outcome }},${{ steps.constraint-gates-install.outcome }},${{ steps.constraint-gates.outcome }}' || failed=1
           member auto-close-scan '-' 'auto-close-scan' '${{ steps.auto-close-scan.conclusion }}' '${{ steps.auto-close-scan.outcome }}' || failed=1
+          member provider-skills-lockfile-guard '-' 'provider-skills-setup-node,provider-skills-lockfile-guard' '${{ steps.provider-skills-setup-node.conclusion }},${{ steps.provider-skills-lockfile-guard.conclusion }}' '${{ steps.provider-skills-setup-node.outcome }},${{ steps.provider-skills-lockfile-guard.outcome }}' || failed=1
           if [ "$failed" -ne 0 ]; then
             echo "::error::quality-advisory: member guard(s) failed — see the FAIL rows above"
             exit 1
@@ -1157,5 +1179,5 @@ jobs:
           echo "skill-security-scan: $scanned verdict(s) produced from $requested queued path(s)."
           exit $fail
 
-  # constraint-gates + auto-close-scan are member steps of `quality-advisory`
-  # above (#12089 consolidation).
+  # constraint-gates, auto-close-scan, and provider-skills-lockfile-guard are
+  # member steps of `quality-advisory` above (#12089 consolidation).

@@ -13,7 +13,7 @@ This repository holds the self-hosted Soleur plugin, the developer path: free an
 
 ## What is Soleur?
 
-Soleur gives a single founder the leverage of a full organization. **70 agents**, **4 commands**, and **113 skills** that compound your company knowledge over time -- every problem you solve makes the next one easier.
+Soleur gives a single founder the leverage of a full organization. **70 agents**, **4 commands**, and **114 skills** that compound your company knowledge over time -- every problem you solve makes the next one easier.
 
 ## Installation
 

@@ -5,6 +5,7 @@ date: 2026-09-18
 amends: ADR-181, ADR-183, ADR-196, ADR-133
 related_adrs: [ADR-181, ADR-183, ADR-196, ADR-133, ADR-177, ADR-312]
 amended_by:
+  - "#12728 (2026-12-12) — delegated runner budget expiry emits AFFECTED_GATE_BUDGET_EXPIRED on stdout for armed rc=124 (including failed-before-budget), prints a stdout deadline explanation on failed-before-budget, and scopes rc=137 'deferral still applies' strictly to budget-deferred; see ## Amendment — 2026-12-12 (#12728)"
   - "#13707 (2026-12-08) — the pre-push ratchet lane now gates ship's `gh pr ready` (a `RATCHET_LANE verdict=PASS` on the pushed head), never merge; the required `test` context stays the merge gate; a lane RED that main's own CI also shows routes to red-on-main-quarantine.md; see ## Amendment — 2026-12-08 (#13707)"
   - "#13467 (2026-12-03) — the operator's own mid-session rely-on-CI directive may be transcribed as the ci-is-the-gate token by the agent (operator-constraints.md item 5); supersedes #12246's no-self-authoring rule for operator-typed text only; see ## Addendum — 2026-12-03 (#13467)"
   - "#12780 (2026-11-26) — a one-row re-seat of a src=measured row to its merge_group median is a sanctioned hand edit when the drift gate accepts it; narrows ADR-312's hand-edit hole; corrects the ADR-240 citation; see ## Amendment — 2026-11-26 (#12780)"
@@ -1186,3 +1187,22 @@ the default budget exceeds one Bash call, and two paths need two fixtures).
 ## Amendment — 2026-12-08 (#13707, the gate's one owner)
 
 The ready gate is `ci-head-verdict.sh ready-count --lane`, reading `ratchet-ready/{verdict,token-sweep}` under the checkout's git dir, and it lives there because ship's `K=$(…) && gh pr ready …` chain fails closed on its exit 4, so no copy of the predicate in a doc fence is needed or kept.
+
+## Amendment — 2026-12-12 (#12728)
+
+The 2026-11-05 (#12013) provisional-red sidecar switched armed-budget `rc=124`/`137` runs with a
+pre-deadline red from `rc=6` (`budget-deferred`) to `rc=1` (`failed-before-budget`), leaving no
+stdout marker stating that `affected-tests.sh`'s own wall-clock `timeout` sent `SIGTERM` — and
+printing `deferral still applies.` on stderr for `rc=137` even when deferral was suppressed or
+unarmed. This amendment closes both attribution gaps in the delegated runner `124|137)` arm of
+`plugins/soleur/scripts/affected-tests.sh`:
+
+- When `AFFECTED_BUDGET_ACTIVE == 1` and `CI_NAME != none` and `rc == 124`, the gate emits
+  `AFFECTED_GATE_BUDGET_EXPIRED budget_s=<N> runner_rc=124 signal=SIGTERM — wall-clock budget expired; timeout sent SIGTERM to <RUNNER>`
+  to **stdout** on both `failed-before-budget` and `budget-deferred` outcomes.
+- On `failed-before-budget` (both `rc=124` and `rc=137`), the gate prints a stdout explanation stating
+  a provisional failure was recorded before the `<N>s` budget deadline and deferral does not apply.
+- On `rc=137`, stderr prints `"deferral still applies."` **only** on the `budget-deferred` branch
+  (using `"deferral suppressed by provisional failure before deadline."` on `failed-before-budget`
+  and `"budget deferral is not active."` when the budget is unarmed). Exit codes (`1` and `6`) and
+  `AFFECTED_GATE` fields are unchanged.
