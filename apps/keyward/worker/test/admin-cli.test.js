@@ -239,8 +239,10 @@ globalThis.fetch = async (input, init) => {
 };
 `;
 async function runChild(argv, env, { stdin = "ignore" } = {}) {
+  // Written fresh on every call, never check-then-write: an existsSync gate here is a
+  // file-system race (CodeQL js/file-system-race) and the content is a constant.
   const preload = join(dir, "route-origin.js");
-  if (!existsSync(preload)) writeFileSync(preload, PRELOAD_SRC);
+  writeFileSync(preload, PRELOAD_SRC, { mode: 0o600 });
   const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", preload, ...argv], { cwd: dir, stdin, stdout: "pipe", stderr: "pipe", env });
   const timer = setTimeout(() => child.kill(), 20000);
   const [stdout, stderr, rc] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
