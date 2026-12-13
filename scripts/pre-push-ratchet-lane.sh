@@ -808,8 +808,9 @@ done
 #     receipt noted);
 #   * ci-step-only (#14096) — a suite in no group that a pull_request or
 #     merge_group workflow executes from a steps: run: value SKIPs, judged only
-#     over workflow files written in the YAML subset ci_step_workflow reads (any
-#     line outside it refuses that file): a PR-time workflow
+#     over workflow files written in the YAML subset ci_step_workflow reads (a
+#     structure line outside it refuses that file; well-formedness is not
+#     checked, so the skip assumes a workflow GitHub accepts): a PR-time workflow
 #     check judges it, usually NOT a required one (the `test` context never runs
 #     a group-less suite). A failed scan or degraded membership runs it, and
 #     run-all.sh's direct children stay exempt while run-all.sh is registered.
@@ -817,9 +818,12 @@ done
 #     working-directory, on.pull_request paths/types/branches filters, and shell
 #     control flow inside a run block (set +e, an earlier exit, if/case, a
 #     function never called, a group, subshell or loop closed by `|| true`, a
-#     pipe or `&`, a left `&&` guard, heredoc bodies, a custom `shell:`).
-#     Rationale: the
-#     #14096 plan and its rulings; the gaps are tracked in #14107.
+#     pipe or `&`, a left `&&` guard, heredoc bodies, a custom `shell:`), an
+#     invalid workflow GitHub rejects (duplicate keys, bad indentation or block
+#     headers; it fails visibly on the PR), and the valid-YAML shapes filed in
+#     #14112 (a quoted `}` in a flow on:, `true || x | bash <p>`, `cd d && bash
+#     <p>`). Rationale: the #14096 plan and its rulings; the gaps are tracked in
+#     #14107 and #14112.
 #   * cap + per-member bound + the whole-lane budget — the tier's cost stays
 #     bounded even on a refactor-sized diff.
 declare -A MEMBER_FILES=()
@@ -893,7 +897,8 @@ fi
 # that is written entirely in the YAML subset the scan reads (plain keys, `- `
 # items, values closed on their line, block scalars; a quoted key, an anchor,
 # alias or tag, an open quote or flow, a plain value holding ": ", a tab indent or
-# a more-indented continuation of a scalar refuses the file), and whose job steps:
+# a more-indented continuation of a scalar refuses the file; duplicate keys and
+# indentation are not checked), and whose job steps:
 # item has a run: value executing <repo-path> in command position (after the value
 # start, &&, ; or a single |, then `[exec ][sudo ]bash|sh ` or a leading `./`)
 # followed only by plain arguments (no pipe, &, ;, redirect). A run value holding
@@ -939,7 +944,7 @@ ci_step_workflow() {
     function cleantail(t) { return t !~ /[|&;<>]/ }
     # The YAML value of one structure line: e empty, b literal block, f folded
     # block, s a scalar closed on this line, x anything outside the subset the
-    # scan reads exactly (an open quote or flow, an anchor, alias or tag, a
+    # scan reads (an open quote or flow, an anchor, alias or tag, a
     # nested sequence, a plain scalar holding ": ").
     function vtype(v,   c, i, n, d, ch, t) {
       sub(/^[ \t]+/, "", v)
