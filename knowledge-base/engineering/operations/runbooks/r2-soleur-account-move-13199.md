@@ -347,8 +347,9 @@ from the post-merge dispatch, filled in from the receipt); its own mint (tempora
 Write, TTL 1 day); the delete command; the verification (`list-type=2` key count 0); the owner go; the
 Rollback recovery path for the then single copy; and the gate (the Q6 rebuild rehearsed against a local
 scratch state with a zero-change plan and a fingerprint equal to
-`apps/web-platform/infra/git-data-root-key.fingerprint`, and the Soleur bucket's lifecycle rules re-read
-as zero). It also names the P7 retirement of `scripts/r2-state-move.sh` and
+`apps/web-platform/infra/git-data-root-key.fingerprint`, and the Soleur bucket's lifecycle re-read
+with no delete-objects or storage-class rule: empty, or exactly the default multipart-abort rule recorded at P3;
+CTO D9 as amended). It also names the P7 retirement of `scripts/r2-state-move.sh` and
 `plugins/soleur/test/r2-state-move.test.sh`: they hold the legacy host by design (ruling R1), and the shrink
 census does not see curl access, so no test flags them once the census is deleted. The milestone comes
 from `knowledge-base/product/roadmap.md`.
@@ -391,8 +392,10 @@ All of these hold before step 4:
 
 - The Soleur account billing profile names Jikigai, France. The Class R line reads `Checked:`.
 - B8 (the legal records) is written.
-- The three bucket-posture reads are `Checked:`: managed r2.dev domain disabled, zero custom domains, zero
-  lifecycle rules on the Soleur bucket `soleur-terraform-state-privileged`.
+- The three bucket-posture reads are `Checked:`: managed r2.dev domain disabled, zero custom domains, and no
+  lifecycle rule that deletes or transitions objects on the Soleur bucket `soleur-terraform-state-privileged`
+  (only Cloudflare's default multipart-abort rule allowed). The same lifecycle read of the legacy bucket is
+  `Checked:` too, since the rollback copy must survive until T+30 (CTO D9 as amended, 2026-12-13).
 - The KB artifacts are archived (`archive-commit-check` passes) and their links fixed, so the merge at
   step 15 needs no new commit inside the window.
 - The PR is ready, every required check is green, it is `CLEAN` on the current head, and nothing is armed
