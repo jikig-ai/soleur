@@ -21,8 +21,8 @@
 # COMPLETENESS (S15, F4f'). Every registered argv file whose non-comment lines match the directory-read idiom
 # (--print-idiom: WORKFLOWS_DIR, or any `.github/workflows` reference not followed by a filename) must be a `census` or `exclude` row, else `census-unclassified`. Reasons are `<category>: <evidence>`;
 # census rows use `live-tree`, exclude rows one of lane-member | fixture-only | named-file | string-literal | cost.
-# --census-check also sums scripts/suite-durations*.tsv over the census rows the lane runs (an unmeasured suite costs
-# 60000 ms; a row it SKIPs as needs-deps or rows-split costs 0) and fails above 450000 ms, half the lane's conditional
+# --census-check also sums scripts/suite-durations*.tsv over the census rows the lane runs (an unmeasured suite, or one
+# whose only row is a `floor` default weight, costs 60000 ms; a row it SKIPs as needs-deps or rows-split costs 0) and fails above 450000 ms, half the lane's conditional
 # bound.
 #
 # USAGE
@@ -274,15 +274,17 @@ if [[ "$mode" == census ]]; then
   # cost of the census rows: a file-keyed row wins, else the sum of its registration labels' rows
   total=0 unmeasured=0
   for p in ${CENSUS[@]+"${CENSUS[@]}"}; do
+    # a `floor` duration is the generator's default weight for a suite with no recorded run, not a timing, so it
+    # prices as unmeasured (PAT-C2-1)
     # a row the lane SKIPs (registered outside `scripts`, or a --rows split) never runs here, so it costs nothing;
     # it still prints its SKIP line on every workflow change, which puts it in the Test plan's owed-to-CI list (V-1)
     if [[ "${CAND_GROUP[$p]:-}" != scripts ]]; then say "census-cost suite=$p ms=0 skip=needs-deps"; continue; fi
     if [[ -n "${ROWSPLIT[$p]:-}" ]]; then say "census-cost suite=$p ms=0 skip=rows-split"; continue; fi
-    ms="$(awk -F'\t' -v k="$p" '$1==k && $2 ~ /^[0-9]+$/ {print $2; exit}' scripts/suite-durations*.tsv 2>/dev/null)"
+    ms="$(awk -F'\t' -v k="$p" '$1==k && $2 ~ /^[0-9]+$/ && $3 != "floor" {print $2; exit}' scripts/suite-durations*.tsv 2>/dev/null)"
     if [[ -z "$ms" ]]; then
       ms=0 hit=0
       for l in ${LABELS[$p]:-}; do
-        v="$(awk -F'\t' -v k="$l" '$1==k && $2 ~ /^[0-9]+$/ {print $2; exit}' scripts/suite-durations*.tsv 2>/dev/null)"
+        v="$(awk -F'\t' -v k="$l" '$1==k && $2 ~ /^[0-9]+$/ && $3 != "floor" {print $2; exit}' scripts/suite-durations*.tsv 2>/dev/null)"
         [[ -n "$v" ]] && { ms=$((ms + v)); hit=1; }
       done
       (( hit )) || { ms=$UNMEASURED_MS; unmeasured=$((unmeasured + 1)); }

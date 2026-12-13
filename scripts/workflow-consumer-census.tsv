@@ -28,7 +28,7 @@ exclude	plugins/soleur/test/merge-queue-stall-check.test.sh	string-literal: hp/p
 exclude	plugins/soleur/test/npm-publish-oidc.test.sh	string-literal: GITHUB_WORKFLOW_REF=o/r/.github/workflows/.yml is a run_diag cdotdot env value
 census	plugins/soleur/test/operator-digest-workflow.test.sh	live-tree: compgen -G over the live .github/workflows for operator-digest* (an absence check a new workflow turns red); no literal path (SE-E1)
 census	plugins/soleur/test/playwright-host-runner-pin.test.sh	live-tree: ARCHIVE_PATHS has .github/workflows, extracted by git -C "$REPO_ROOT" archive HEAD; census filters ls-files to every .github/workflows/*.y(a)ml
-exclude	plugins/soleur/test/pr-fanout-ledger.test.sh	cost: 40244 ms, CI runs it (summed suite-durations; the heaviest census row, moved out when the 2026-12-13 merge of main brought two whole-directory readers and the census sum passed 450000 ms; was: live-tree: WF_DIR=${PR_FANOUT_WORKFLOWS_DIR:-$REPO_ROOT/.github/workflows}, read by enumerate "$WF_DIR")
+census	plugins/soleur/test/pr-fanout-ledger.test.sh	live-tree: WF_DIR=${PR_FANOUT_WORKFLOWS_DIR:-$REPO_ROOT/.github/workflows}, read by enumerate "$WF_DIR"
 exclude	plugins/soleur/test/real-sdk-ask-probe-workflow.test.sh	string-literal: startswith('.github/workflows/') strips a prefix from on.push.paths entries in the PARITY-ENTRY check
 census	plugins/soleur/test/regenerate-shard-manifest.test.sh	live-tree: the generator it runs reads ci.yml and infra-validation.yml; the suite spells only ci.yml, so an infra-validation.yml edit is never name-matched (ARCH-E2-1)
 census	plugins/soleur/test/required-checks-canonical-parity.test.sh	live-tree: collect_curl_scan_files $REPO_ROOT globs workflows/*.yml; find over the same dir
@@ -58,7 +58,7 @@ exclude	scripts/followthroughs/ssh-pq-kex-13771.test.sh	named-file: Case 21 read
 census	scripts/image-cve-db-pin.test.sh	live-tree: composed path, `for wf in image-cve-scan.yml image-cve-verdict.yml` joined to $SCRIPT_DIR/../.github/workflows; no literal path, so the name match cannot select it (SE-E1)
 census	scripts/image-cve-verdict-consumers.test.sh	live-tree: git ls-files of live repo; sweep reads every .github/workflows/*.y*ml
 exclude	scripts/image-cve-verdict.test.sh	cost: 47454 ms, CI runs it (summed suite-durations; reads the live tree: WF_DIR=$SCRIPT_DIR/../.github/workflows, wf_rows "$WF_DIR" globs *.yml)
-census	scripts/jump-flip-preflight.test.sh	live-tree: cp -a "$REPO_ROOT/.github/workflows/." into the sandbox, and the no-JFP_TEST row reads the real workflows
+exclude	scripts/jump-flip-preflight.test.sh	cost: unmeasured (its only suite-durations row is the 1658 ms floor default, priced 60000 ms), the heaviest census row once priced, so CI runs it (reads the live tree: cp -a "$REPO_ROOT/.github/workflows/." into the sandbox, and the no-JFP_TEST row reads the real workflows; PAT-C2-1)
 census	scripts/lib/inngest-probe-row.test.sh	live-tree: repo-wide sweep; git ls-files of live repo, discover/census grep every file incl workflows
 exclude	scripts/lint-betterstack-emitter-read.test.sh	fixture-only: guard only ever run on fixture $T (run_guard "$T", mkdir under $T)
 exclude	scripts/lint-diagnosis-claims.test.sh	lane-member: LANE_MEMBERS row lint-diagnosis-claims in pre-push-ratchet-lane.sh; $FIX fixture

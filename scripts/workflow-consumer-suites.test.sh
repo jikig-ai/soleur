@@ -228,6 +228,10 @@ if want S15f; then mk_repo s15f; assert_fixture_dir "$R"; printf 'plugins/x\t1\t
 if want S15g; then mk_repo s15g
   sel --census-check; [[ "$RC" == 0 ]] && grep -q '^WORKFLOW_CONSUMERS census-budget total_ms=60000 limit_ms=450000 rows=1 unmeasured=1$' <<<"$OUT"
   row "S15g an unmeasured census suite is charged 60000 ms" $?; fi
+if want S15p; then mk_repo s15p; assert_fixture_dir "$R"; printf 'plugins/x\t1\tmeasured\ntests/census\t1658\tfloor\n' > "$R/scripts/suite-durations.tsv"; commit_all s15p
+  # a `floor` row is the generator's default weight for a suite with no run, not a timing (PAT-C2-1)
+  sel --census-check; [[ "$RC" == 0 ]] && grep -q '^WORKFLOW_CONSUMERS census-budget total_ms=60000 limit_ms=450000 rows=1 unmeasured=1$' <<<"$OUT"
+  row "S15p a census suite whose only duration row is a floor default is charged 60000 ms as unmeasured (PAT-C2-1)" $?; fi
 # S15h-S15l (F4f'): every `.github/workflows` reference not followed by a filename is a directory read; a filename is not.
 s15_spell() {  # <row-id> <repo> <the suite's one body line> <red|clean> <label>
   mk_repo "$2"; assert_fixture_dir "$R"; suite_stub "$R" tests/spell.test.sh "$3"
@@ -499,11 +503,12 @@ PY
   smrow M34b S15m "print the ms=0 SKIP line but still charge the row" 'then say "census-cost suite=$p ms=0 skip=needs-deps"; continue; fi' 'then say "census-cost suite=$p ms=0 skip=needs-deps"; fi'
   smrow M35 S15n "drop the named-file literal check" '(( ok == 1 )) && [[ "$kind:$why" == exclude:named-file:*' '(( ok == 2 )) && [[ "$kind:$why" == exclude:named-file:*'
   smrow M36 S15o "check only the first workflow the reason names" '<<<"$why" | sort -u)' '<<<"$why" | sort -u | head -1)'
+  smrow M37 S15p "price a floor row as a timing" 'v="$(awk -F'"'"'\t'"'"' -v k="$l" '"'"'$1==k && $2 ~ /^[0-9]+$/ && $3 != "floor" {' 'v="$(awk -F'"'"'\t'"'"' -v k="$l" '"'"'$1==k && $2 ~ /^[0-9]+$/ {'
   smrow M22 S24 "the --base branch drops the last diff path" "\"\$WORK/diff.nul\" $_GT \"\$CHANGED\"" "\"\$WORK/diff.nul\" | sed '\$d' $_GT \"\$CHANGED\""
 fi
 
 TOTAL=$((PASSES + FAILS))
-FLOOR=92  # the measured full-run count (named rows plus mutation rows: 88 with M34b, 90 with S15n and M35, 92 with S15o and M36; TD-E6); a one-row (WCS_ONLY) run ends here by design and scores on its label.
+FLOOR=94  # the measured full-run count (named rows plus mutation rows: 88 with M34b, 90 with S15n and M35, 92 with S15o and M36, 94 with S15p and M37; TD-E6); a one-row (WCS_ONLY) run ends here by design and scores on its label.
 if [[ -z "$ONLY" ]] && (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d)\n' "$TOTAL" "$FLOOR"; exit 1
 fi
