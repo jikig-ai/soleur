@@ -202,7 +202,9 @@ case "$_mode" in
     # run carries no --preserve-env (so canonical prd values beat stale caller ones). An
     # ALLOWLIST of the projects its callers use (`git grep -n 'doppler-read.sh run'`), exact
     # strings, so a case variant or a trailing slash is refused too. A second guard only: the
-    # CI guard is census G8h, which keeps the broad Doppler token out of every non-loader step.
+    # CI guard is census G8h + G1e, which confine named and dynamic bindings of the broad
+    # Doppler token to the loader and G8h's reviewed non-loader shapes (mint broad shape,
+    # local workflow_call pass-through, presence boolean).
     # It covers run alone; get and hash still accept the Tier-B projects because the runbook's
     # R2 checks read them (infra-credential-tiers-8209.md).
     case "$_p" in

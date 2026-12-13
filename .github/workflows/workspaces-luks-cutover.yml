@@ -183,6 +183,7 @@ jobs:
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
           cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}
           server-ip: ${{ env.WEB_HOST_PRIVATE_IP }}
+          allowed-hosts: web-1
 
       # The approval-legibility surface. READ-ONLY: du / find / mountpoint / test only, no rm.
       # Magnitude is reported TOP-LEVEL ONLY — a recursive listing would publish workspace structure
@@ -390,6 +391,7 @@ jobs:
           # `Host jump` block while web-1 holds the jump (#12867 J-a). No NAT
           # and no infra-state read here.
           server-ip: ${{ env.WEB_HOST_PRIVATE_IP }}
+          allowed-hosts: web-1
 
       - name: Run workspaces-luks cutover
         env:

@@ -1563,6 +1563,7 @@ SHIM
     kf="$(_envval CI_SSH_KEYFILE "$G2_ENV")"
     env -i PATH=/usr/bin:/bin HOME="$troot" GITHUB_ENV="$G2_ENV" RUNNER_TEMP="$troot/rt" GITHUB_WORKSPACE="$ROOT" \
       ACTION_PATH="$ACTION_DIR" HOLDER=web-1 CI_SSH_KEYFILE="$kf" \
+      SERVER_IP_INPUT="$sip" ALLOWED_HOSTS_INPUT=web-1,git-data \
       GIT_DATA_KEY_INPUT="$troot/rt/gd-root-key" GIT_DATA_PIN_INPUT="$troot/rt/git-data.pin" \
       bash --noprofile --norc -eo pipefail "$T/bridge-generate.sh" >> "$troot/stdout" 2>&1
     G2_GEN_RC=$?
@@ -1593,8 +1594,9 @@ SHIM
   if [ -f "$SC_CFG" ] && [ "$(stat -c %a "$SC_CFG")" = 600 ]; then pass "SC1: the bridge's generator writes the config, mode 600"
   else fail "SC1: no 0600 config was written" "$(tr '\n' '|' < "$SR/stdout" | sed 's/::/: :/g' | tail -c 300)"; fi
   if [ "$(head -n 1 "$SC_KH" 2>/dev/null)" = "web-1 $WEB1_PIN" ] && grep -qxF "git-data $GD_PIN" "$SC_KH" 2>/dev/null \
-     && [ "$(stat -c %a "$SC_KH" 2>/dev/null)" = 444 ] && [ "$(grep -c . "$SC_KH")" = 3 ]; then
-    pass "SC7: <config>.known_hosts is 'web-1 <committed pin>' first, holds 'git-data <precheck pin>', three pins in all, mode 444 (the shared writer, once per alias)"
+     && ! grep -q '^web-2 ' "$SC_KH" 2>/dev/null \
+     && [ "$(stat -c %a "$SC_KH" 2>/dev/null)" = 444 ] && [ "$(grep -c . "$SC_KH")" = 2 ]; then
+    pass "SC7: <config>.known_hosts is 'web-1 <committed pin>' first, holds 'git-data <precheck pin>', two pins in all (web-2 absent under allowed-hosts), mode 444 (the shared writer, once per alias)"
   else fail "SC7: the known_hosts file differs" "[$(tr '\n' '|' < "$SC_KH" 2>/dev/null | cut -c1-300)]"; fi
   _gw="$(ssh -G -F "$SC_CFG" "$WEB1_IP" 2>/dev/null)"; _gg="$(ssh -G -F "$SC_CFG" "$GD_IP" 2>/dev/null)"
   _kfa="$(_envval CI_SSH_KEYFILE "$SR/github_env")"
@@ -1616,7 +1618,8 @@ SHIM
     rm -rf "$r"; mkdir -p "$r/rt" || { printf 'FAIL SETUP: mkdir sc\n' >&2; exit 1; }
     : > "$r/github_env"
     env -i PATH=/usr/bin:/bin HOME="$r" GITHUB_ENV="$r/github_env" RUNNER_TEMP="$r/rt" GITHUB_WORKSPACE="$ROOT" \
-      ACTION_PATH="$ACTION_DIR" HOLDER=web-1 CI_SSH_KEYFILE="$2" GIT_DATA_KEY_INPUT="$3" GIT_DATA_PIN_INPUT="$4" \
+      ACTION_PATH="$ACTION_DIR" HOLDER=web-1 CI_SSH_KEYFILE="$2" SERVER_IP_INPUT="$WEB1_IP" ALLOWED_HOSTS_INPUT=web-1,git-data \
+      GIT_DATA_KEY_INPUT="$3" GIT_DATA_PIN_INPUT="$4" \
       bash --noprofile --norc -eo pipefail "$T/bridge-generate.sh" > "$r/stdout" 2>&1
     SC_RC=$?; SCR_CFG="$r/rt/jump-ssh-config"; SCR_OUT="$r/stdout"
   }
@@ -2220,8 +2223,8 @@ remote = [u for u in uses if not re.search(r"uses:\s+\./", u)]
 local = [re.sub(r"^(-\s+)?uses:\s+", "", u) for u in uses if re.search(r"uses:\s+\./", u)]
 NOTIFY_ACTION = "./.github/actions/notify-ops-email"
 INFRA_CREDS_ACTION = "./.github/actions/infra-credentials"
-check("AC9 pins: every remote uses: is @<40 hex> # v… (%d remote, exactly four: three checkouts and the Doppler install), and the only local actions are the bridge (once per gated job), the Tier-B credential loader (once per job that needs the webhook trio: the cutover job since #9294, and the wipe job) and the notify composite" % len(remote),
-      len(remote) == 4 and all(re.search(r"uses:\s+[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40} # v", u) for u in remote) and sorted(local) == sorted([BRIDGE, BRIDGE, INFRA_CREDS_ACTION, INFRA_CREDS_ACTION, NOTIFY_ACTION]),
+check("AC9 pins: every remote uses: is @<40 hex> # v… (%d remote, exactly three: the three checkouts — Doppler CLI is installed inline pinned since #13696), and the only local actions are the bridge (once per gated job), the Tier-B credential loader (once per job that needs the webhook trio: the cutover job since #9294, and the wipe job) and the notify composite" % len(remote),
+      len(remote) == 3 and all(re.search(r"uses:\s+[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40} # v", u) for u in remote) and sorted(local) == sorted([BRIDGE, BRIDGE, INFRA_CREDS_ACTION, INFRA_CREDS_ACTION, NOTIFY_ACTION]),
       (remote, local))
 # #9294 G1: the cutover job's redeploy and its finalizer unwind take the webhook trio from the loader's env export, so the loader step
 # must exist exactly once, run BEFORE the first flag write (a flip that dies after writing the flag still unwinds with a trio in env),
@@ -3278,7 +3281,7 @@ cpx() {
 cpx_word() { grep -qxF "[git-data-cutover] STORE probe=container-probe verdict=$1" "$OUT"; }
 case_cpx_ok() {
   cpx ok && [ "$RC" = 0 ] && cpx_word ok && grep -qxF 'inner-creds ok' "$CP_LOGF" && grep -qxF 'inner-stdin devnull' "$CP_LOGF" \
-    && grep -qE "^inner -F /dev/null -i $CP/tmp/[A-Za-z0-9.]+/k -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o HostKeyAlias=git-data -o HostKeyAlgorithms=ssh-ed25519 -o UpdateHostKeys=no -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$CP/tmp/[A-Za-z0-9.]+/kh -o BatchMode=yes -o ConnectTimeout=5 git@10\.0\.1\.20 git-upload-pack '/mnt/git-data/repositories/cutover-container-probe-absent\.git'\$" "$CP_LOGF" \
+    && grep -qE "^inner -F /dev/null -i $CP/tmp/[A-Za-z0-9.]+/k -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o HostKeyAlias=git-data -o HostKeyAlgorithms=ssh-ed25519 -o UpdateHostKeys=no -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$CP/tmp/[A-Za-z0-9.]+/kh -o KexAlgorithms=sntrup761x25519-sha512@openssh\.com,curve25519-sha256,curve25519-sha256@libssh\.org -o BatchMode=yes -o ConnectTimeout=5 git@10\.0\.1\.20 git-upload-pack '/mnt/git-data/repositories/cutover-container-probe-absent\.git'\$" "$CP_LOGF" \
     && [ -z "$(ls -A "$CP/tmp")" ] && [ -z "$(ls -A "$CP/wt")" ] \
     && ! grep -rqF -- "$CP_CANARY_LINE" "$OUT" "$TLF" "$CP_LOGF"
 }
@@ -4307,6 +4310,7 @@ gen_step() { # <runner-temp>
   : > "$1/github_env"
   env -i PATH=/usr/bin:/bin HOME=/root RUNNER_TEMP="$1" GITHUB_ENV="$1/github_env" GITHUB_WORKSPACE=/ws \
     ACTION_PATH=/ws/.github/actions/cf-tunnel-ssh-bridge HOLDER=web-1 CI_SSH_KEYFILE=/tmp/ci \
+    SERVER_IP_INPUT="$WEB1" ALLOWED_HOSTS_INPUT=web-1,git-data \
     GIT_DATA_KEY_INPUT="$1/gd-root-key" GIT_DATA_PIN_INPUT="$1/git-data.pin" bash --noprofile --norc -eo pipefail /work/sshcfg.sh
 }
 gen_step /rt > /out/sshcfg.out 2>&1

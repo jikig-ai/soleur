@@ -472,7 +472,7 @@ case_raw_order() {
   local a b c d
   a=$(lineno "$V_FORMAT"); b=$(lineno "$V_OPEN"); c=$(lineno "$MKFS"); d=$(lineno "$V_CONFIG")
   expect "raw: luksFormat -> luksOpen -> mkfs -> relabel in that order" all 'test -n "$a" -a -n "$b" -a -n "$c" -a -n "$d"' '[ "$a" -lt "$b" ]' '[ "$b" -lt "$c" ]' '[ "$c" -lt "$d" ]'
-  expect "raw: luksFormat uses luks2 + batch-mode + the formatting label + a pre-assigned UUID + stdin key" has "^cryptsetup luksFormat --batch-mode --type luks2 --label $LBL_F --uuid [0-9a-f-]{36} --key-file - "
+  expect "raw: luksFormat uses luks2 + aes-xts-plain64 + 512-bit key + batch-mode + the formatting label + a pre-assigned UUID + stdin key" has "^cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --label $LBL_F --uuid [0-9a-f-]{36} --key-file - "
   expect "raw: luksFormat targets the pinned device and luksOpen the pinned device + mapper" all "has '^cryptsetup luksFormat .* $DEVPIN\$'" "has '^cryptsetup luksOpen --key-file - $DEVPIN workspaces\$'"
   expect "raw: mkfs targets the MAPPER, never the device" all "has '^mkfs\.ext4 -q /dev/mapper/workspaces\$'" "lack '^mkfs\.ext4 .*/dev/disk'"
   expect "raw: the intent file existed and luksFormat was told the label and UUID; the core limit was already 0" has "^luksFormat-state intent_present=1 label=$LBL_F uuid=[0-9a-f-]{36} core=0\$"
@@ -983,7 +983,7 @@ case_xtrace_and_static() {
   local code CMDPOS F_FORMAT F_OPEN F_MKFS F_WIPE_DEV F_WIPE_MAP
   code="$(awk '{ s=$0; sub(/^[[:space:]]*#.*/, "", s); print s }' "$SUT")"
   CMDPOS='(^|[|&;({]|then|do)[[:space:]]*'
-  F_FORMAT='cryptsetup luksFormat --batch-mode --type luks2 --label "$LABEL_FORMATTING" --uuid "$_nu" --key-file - "$DEV" >/dev/null 2>"$ERRF"'
+  F_FORMAT='cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --label "$LABEL_FORMATTING" --uuid "$_nu" --key-file - "$DEV" >/dev/null 2>"$ERRF"'
   F_OPEN='cryptsetup luksOpen --key-file - "$DEV" "$MAPPER_NAME" >/dev/null 2>"$ERRF"'
   F_MKFS='mkfs.ext4 -q "$MAPPER" >/dev/null 2>"$ERRF"'
   F_WIPE_DEV='wipefs "$DEV" 2>/dev/null'

@@ -283,6 +283,9 @@ const OVERRIDES: Record<string, RegistryEntry> = {
   "tc_acceptances": exposed({ service_role: ["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] }, { provenance: "migration 175 revokes anon/authenticated on TOM-4 shape-(iv) tables (inert on prd, RLS already denies); aligns corpus with the documented service-role-only posture" }),
   "tenant_deploy_audit": exposed({ service_role: ["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] }, { provenance: "migration 175 revokes anon/authenticated on TOM-4 shape-(iv) tables (inert on prd, RLS already denies); aligns corpus with the documented service-role-only posture" }),
   "workspace_member_actions": exposed({ service_role: ["MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE"] }, { provenance: "migration 175 revokes anon/authenticated on TOM-4 shape-(iv) tables (inert on prd, RLS already denies); aligns corpus with the documented service-role-only posture" }),
+  // Migration 200 (Ref #13980, ADR-345): Segment B Beta Tester application intake table.
+  // RLS enabled with zero policies; PUBLIC, anon, and authenticated revoked; service_role-only table access.
+  "beta_applications": exposed({ service_role: ["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] }, { provenance: "migration 200 (Ref #13980, ADR-345): service_role table access only (RLS enabled with zero policies; PUBLIC, anon, and authenticated revoked)" }),
 };
 
 const SNAPSHOT_GRANTS = parseSnapshotGrants(readFileSync(SNAPSHOT_PATH, "utf8"));

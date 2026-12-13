@@ -391,7 +391,13 @@ tests/scripts/bastion-host-birth-gate	knowledge-base/engineering/operations/runb
 tests/scripts/bastion-host-birth-gate	knowledge-base/engineering/operations/runbooks/git-data-birth.md
 tests/scripts/bastion-host-birth-gate	knowledge-base/project/specs
 tests/scripts/bastion-host-birth-gate	knowledge-base/project/specs/archive
+tests/scripts/bastion-host-replace-gate	knowledge-base/engineering/operations/runbooks
+tests/scripts/bastion-host-replace-gate	knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-red-run.md
 tests/scripts/bastion-host-replace-gate	knowledge-base/engineering/operations/runbooks/bastion-host.md
+tests/scripts/bastion-host-replace-gate	knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md
+tests/scripts/bastion-host-replace-gate	knowledge-base/engineering/operations/runbooks/git-data-birth.md
+tests/scripts/bastion-host-replace-gate	knowledge-base/project/specs
+tests/scripts/bastion-host-replace-gate	knowledge-base/project/specs/archive
 tests/scripts/bastion-host-replace-workflow	knowledge-base/engineering/operations/runbooks/bastion-host.md
 tests/scripts/bastion-logs-bootstrap	knowledge-base/engineering/operations/runbooks/betterstack-log-query.md
 tests/scripts/betterstack-query-archive	knowledge-base/engineering/operations/runbooks/betterstack-log-query.md

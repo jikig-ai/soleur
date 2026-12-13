@@ -440,22 +440,32 @@ anything it cannot render is FATAL (a non-zero exit, which drive() turns into on
 import glob, json, os, re, shutil, subprocess, sys
 import yaml
 Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-wfdir, action_path, work = sys.argv[1:4]
+wfdir, action_path, work, real_action_path = sys.argv[1:5]
 TOKEN = "fixture-deploy-channel-token"
 NARROW_KEYS = {"doppler-project", "doppler-token-deploy-channel"}
 def out(kind, cid, msg): print("%s %s %s" % (kind, cid, msg))
 def fatal(msg): sys.exit("[FATAL] " + msg)
 EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}", re.S)
 
+# (#13696, T2) Single-source RULED_SHELL from the pristine repo action.yml (never the mutated
+# candidate action_path) so shell upgrades in infra-credentials/action.yml do not require a 5th
+# hardcoded literal here while mutated-shell drive_row checks still fail closed.
+real_action = yaml.load(open(real_action_path).read(), Loader=Loader)
+real_steps = real_action["runs"]["steps"]
+RULED_SHELL = real_steps[1].get("shell") if len(real_steps) == 2 else None
+if not (isinstance(RULED_SHELL, str) and RULED_SHELL.startswith("/usr/bin/env ")
+        and real_steps[0].get("shell") == RULED_SHELL and "{0}" in RULED_SHELL):
+    fatal("pristine action.yml shell is not a hardened /usr/bin/env launch string")
+
 action = yaml.load(open(action_path).read(), Loader=Loader)
 steps = action["runs"]["steps"]
 # The reviewed shape: install, then load. This drive runs the load body itself, so an `if:`, another
 # shell or an extra step in the action would change a real run and not this one. The install body is
-# not read. (#13627) The load step's shell is exactly the ruled launch string, and the body runs under
+# not read. (#13627) Both steps' shell must match the ruled launch string, and the body runs under
 # that string, split on whitespace with {0} replaced, as infra-credentials.test.sh's shell_argv does.
-RULED_SHELL = "env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile --norc -p -eo pipefail {0}"
 if not (len(steps) == 2 and set(steps[0]) == {"name", "shell", "env", "run"} and steps[1].get("id") == "load"
-        and set(steps[1]) == {"name", "id", "shell", "env", "run"} and steps[1]["shell"] == RULED_SHELL):
+        and set(steps[1]) == {"name", "id", "shell", "env", "run"}
+        and steps[0]["shell"] == RULED_SHELL and steps[1]["shell"] == RULED_SHELL):
     fatal("action.yml is not the reviewed install, load shape: review the change, then update this check")
 load = steps[1]
 LOAD_ARGV = load["shell"].split()
@@ -571,7 +581,7 @@ PY
 drive() { # <name> <action>: driver lines; a crash is one CRASH line (never read as a verdict)
   local o rc=0
   mkdir -p "$WORK/drive.$1"
-  o="$(python3 "$DRIVER" "$WFDIR" "$2" "$WORK/drive.$1" 2>&1)" || rc=$?
+  o="$(python3 "$DRIVER" "$WFDIR" "$2" "$WORK/drive.$1" "$ACTION" 2>&1)" || rc=$?
   if (( rc != 0 )); then printf 'CRASH rc=%s: %s\n' "$rc" "${o//$'\n'/ | }"; else printf '%s\n' "$o"; fi
 }
 DRIVE_OUT="$WORK/drive.out"
@@ -607,9 +617,9 @@ fi
 PASS=$_pc_p; FAIL=$_pc_f; CASES=$_pc_c
 # An expression the driver cannot render is FATAL, never an empty string that reads as benign.
 drive_row "an unknown action expression" 's#^        DP_PROJECT: .*$#&\n        DP_EXTRA: ${{ github.actor }}#' '^CRASH .*unknown expression form'
-drive_row "another shell on the action's load step" '/^      id: load$/,/shell: /s#shell: env -u .*#shell: sh#' '^CRASH .*not the reviewed install, load shape'
-drive_row "the load step back on the builtin bash" '/^      id: load$/,/shell: /s#shell: env -u .*#shell: bash#' '^CRASH .*not the reviewed install, load shape'
-drive_row "a condition on the action's install step" '0,/^      shell: env -u .*$/s##      if: false\n&#' '^CRASH .*not the reviewed install, load shape'
+drive_row "another shell on the action's load step" '/^      id: load$/,/shell: /s#shell: /usr/bin/env -u .*#shell: sh#' '^CRASH .*not the reviewed install, load shape'
+drive_row "the load step back on the builtin bash" '/^      id: load$/,/shell: /s#shell: /usr/bin/env -u .*#shell: bash#' '^CRASH .*not the reviewed install, load shape'
+drive_row "a condition on the action's install step" '0,/^      shell: \/usr\/bin\/env -u .*$/s##      if: false\n&#' '^CRASH .*not the reviewed install, load shape'
 drive_row "an if on the action's load step" 's#^      id: load$#&\n      if: ${{ inputs.doppler-project == '"''"' }}#' '^CRASH .*not the reviewed install, load shape'
 drive_row "an extra step in the action" 's#^    - name: Install Doppler CLI \(pinned\)$#    - name: extra\n      shell: bash\n      run: "true"\n&#' '^CRASH .*not the reviewed install, load shape'
 drive_row "the project binding is a literal" 's#^        DP_PROJECT: .*#        DP_PROJECT: soleur-infra-privileged#' '^RED A11-narrow-call '

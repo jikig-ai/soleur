@@ -1588,7 +1588,7 @@ The safe resolution is to skip THAT merge's apply and let the supervised operato
 
 ## workspaces_luks_recut
 
-*(Relocated 2026-11-19 from the job's header comment, #12866, byte gate. The job is HARD-RETIRED by #6604 step 7: its first step exits 1 on every dispatch. This is its design as it stood.)*
+*(Relocated 2026-11-19 from the job's header comment, #12866, byte gate. On 2026-12-12, #8385 slice 3 / #13782 extracted the retired job body to the reusable callee `.github/workflows/workspaces-luks-recut.yml` (`on: workflow_call` only), leaving a thin caller in `apply-web-platform-infra.yml` that retains `concurrency: web-1-swap` and explicit named secrets; Guard 3 in `tests/scripts/test-workspaces-luks-recut-gate.sh` pins the split wiring. The job remains HARD-RETIRED by #6604 step 7: its first step exits 1 on every dispatch. This is its design as it stood.)*
 
 Selected by `-f apply_target=workspaces-luks-recut` (#6855, #6812). A scoped `terraform -replace=hcloud_volume.workspaces_luks` (+ its attachment) that DESTROYS the dead-man-orphaned LUKS volume (Hetzner id 106406962, already crypto_LUKS, holding the operator-ACCEPTED-discarded 2026-07-20 27-min window) and creates a genuinely RAW replacement with the SAME name — so the existing cutover resolves the new device by name (workspaces-luks-cutover.yml queries the Hetzner API `?name=soleur-web-platform-data-luks`), hits the raw→luksFormat arm, and copies from the then-serving plaintext /mnt/data. UNLIKE workspaces-luks-cutover (an ADDITIVE first provision, un-gated), THIS is DESTRUCTIVE on sole-copy data, so it carries an `environment:` reviewer gate — the sole human authorization (DP-11 F8) — plus a typed confirm token. The passphrase is REUSED (never re-minted); the sourced workspaces_luks_recut_gate ABORTS unless the plan is EXACTLY {volume REPLACE + attachment CREATE} with the then-serving plaintext volume/attachment + web-1 + passphrase all untouched. NO [ack-destroy] bypass. Zero downtime (then): /mnt/data served from the untouched /dev/sdb throughout; attach/detach is a hot Hetzner-API operation.
 
@@ -1701,3 +1701,19 @@ every edit produced an unreviewable whole-line diff. (Evidence that it went unre
 registry-region-migrate clause carried the "re-fills from GHCR" wording corrected
 elsewhere in this very change.) Per-target detail now lives in each job's header
 comment and in knowledge-base/engineering/operations/runbooks/.
+
+## F8 connector guards
+
+*(Written 2026-12-10 for #12867 C-a, #13894 review ruling E; byte gate, ADR-231 2026-11-28 addendum. The workflow carries one header pointer here instead of a comment on each guarded apply.)*
+
+Every saved-plan apply step in this workflow runs
+`bash tests/scripts/lib/bastion-host-replace-gate.sh connector-guard-plan <plan> || exit 1` before
+`terraform apply`. The guard refuses a plan that deletes the host of the only live tunnel connector, and
+reads nothing unless the plan deletes a bastion or web server. Its sent-id read (`conns[].client_id`
+matched against the infra-only `bastion-identity` Sentry project) needs `SENTRY_ACTIONS_RO_TOKEN`, so
+the steps that run it carry that secret; a step without it fails closed when a delete is planned while
+exactly one connector is live.
+
+The web-host replace job also runs Guard 4 (`connector-guard "${WEB_HOST_KEY}" -`) as a command, not
+sourced: see the library's `bastion_connector_guard_live` header (`HCLOUD_TOKEN` is exported in that
+step).

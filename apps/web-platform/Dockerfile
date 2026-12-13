@@ -245,6 +245,20 @@ COPY scripts/bake-kb-semantic-weights.mjs /tmp/kb-bake/scripts/bake-kb-semantic-
 COPY lib/kb-semantic/embedder.mjs lib/kb-semantic/paths.mjs lib/kb-semantic/NOTICE /tmp/kb-bake/lib/kb-semantic/
 RUN node /tmp/kb-bake/scripts/bake-kb-semantic-weights.mjs /usr/local/share/soleur/models && rm -rf /tmp/kb-bake
 
+# Multi-provider external skill packs (#14052, ADR-347): hydrate SHA256-verified,
+# markdown-only, feedback-stripped upstream provider packs at image-build time
+# and bake read-only (0555/0444, root-owned) under /usr/local/share/soleur/providers/
+# (inside agent-outer-wrap's /usr ro-bind; zero runtime egress). Kept ABOVE
+# WORKDIR /app and ARG BUILD_VERSION/BUILD_SHA per CACHE-ORDERING INVARIANT so
+# this layer stays cached across releases unless providers.lock.json changes.
+COPY _plugin-vendored/providers.lock.json /tmp/providers-bake/providers.lock.json
+COPY _plugin-vendored/scripts/sync-providers.mjs /tmp/providers-bake/sync-providers.mjs
+RUN node /tmp/providers-bake/sync-providers.mjs hydrate \
+      --dest /usr/local/share/soleur/providers \
+      --lock /tmp/providers-bake/providers.lock.json \
+    && chmod -R a+rX,a-w /usr/local/share/soleur/providers \
+    && rm -rf /tmp/providers-bake
+
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
@@ -379,6 +393,8 @@ COPY --from=builder /app/next.config.mjs ./next.config.mjs
 # The bind-mount /mnt/data/plugins/soleur is seeded from this path by ci-deploy.sh
 # via `docker cp <ephemeral>:/opt/soleur/plugin/. /mnt/data/plugins/soleur/`.
 COPY _plugin-vendored /opt/soleur/plugin
+# Build-time provider hydrator is baked above; keep it out of the runtime plugin tree (mirrors bake-kb-semantic-weights.mjs).
+RUN rm -f /opt/soleur/plugin/scripts/sync-providers.mjs
 
 # Fresh-host bootstrap scripts + hooks template baked for cloud-init extraction (#5921).
 # These 22 scripts + hooks.json.tmpl were REMOVED from cloud-init.yml write_files: as
@@ -462,6 +478,11 @@ COPY --from=builder \
   /app/infra/luks-monitor.sh \
   /app/infra/luks-monitor.service \
   /app/infra/luks-monitor.timer \
+  /app/infra/webhook-tls.conf.tmpl \
+  /app/infra/soleur-webhook-tls.sh \
+  /app/infra/soleur-webhook-tls.service \
+  /app/infra/soleur-webhook-tls-health.service \
+  /app/infra/soleur-webhook-tls-health.timer \
   /opt/soleur/host-scripts/
 RUN chown -R 1001:1001 /opt/soleur
 

@@ -59,6 +59,8 @@ harness() { printf 'HARNESS: %s\n' "$1" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || harness "jq is required"
 command -v python3 >/dev/null 2>&1 || harness "python3 is required"
 WORK="$(mktemp -d "${TMPDIR}/bhrg.XXXXXXXX")" || harness "mktemp failed"
+# shellcheck source=apps/web-platform/infra/lib/apt-bounded.sh
+source "${ROOT}/apps/web-platform/infra/lib/apt-bounded.sh"  # assert_fixture_dir (the P1b fixture ratchet's recognised guard)
 case "$WORK" in /*/bhrg.*) : ;; *) harness "mktemp returned '$WORK'" ;; esac
 trap 'rm -rf "${WORK:?}"' EXIT
 # Every gate output any row captures is appended here, for the key-marker row at the end.
@@ -573,6 +575,564 @@ drow "DR1-6: recovery (pin none) passes WITHOUT consulting the verdict, even whe
 drow "DR1-7: a malformed pin refuses without consulting the verdict" 1 "pin argument malformed" "12a" clear 0
 drow "DR1-8: a DR-1 refusal ends NOTHING HAS BEEN DESTROYED" 1 "NOTHING HAS BEEN DESTROYED" "$PIN" bastion-live 1
 
+# ── F8 / Guard 4 (#12867 C-a): no replace removes the only live tunnel connector ─────────────────────────────────
+# bastion_connector_guard <target> <pin|-> <census-code> <census-body> <bastion-sent-id|none|unread> is pure (no read);
+# bastion_connector_guard_live <target> [pin] does the three reads (census, the bastion's server id, its latest sent id)
+# and calls it. Keyed on LIVE ids, never on the committed holders.
+echo "F8 / Guard 4: no replace removes the only live connector"
+declare -F bastion_connector_guard >/dev/null || bastion_connector_guard() { echo "bastion_connector_guard: NOT IMPLEMENTED"; return 99; }
+declare -F bastion_connector_guard_live >/dev/null || bastion_connector_guard_live() { echo "bastion_connector_guard_live: NOT IMPLEMENTED"; return 99; }
+CG_FN=bastion_connector_guard
+# F8-O1: sourcing the library changes no shell option. It sources the census library (which sets -euo pipefail) and
+# restores the caller's errexit, nounset and pipefail; a `$(set +o)` capture read errexit as off and disarmed it.
+for _o in "-euo pipefail" "-uo pipefail" "+euo pipefail"; do
+  cases=$((cases + 1))
+  _r="$(bash -c 'set '"$_o"'; b="$-$(shopt -qo pipefail && echo P)"; source "$1" >/dev/null 2>&1; echo "$b ${-}$(shopt -qo pipefail && echo P)"' _ "$GATE" 2>&1)"
+  if [[ "${_r%% *}" == "${_r##* }" && -n "${_r%% *}" ]]; then pass "F8-O1 sourcing under 'set $_o' leaves the options as they were ($_r)"
+  else fail "F8-O1 sourcing under 'set $_o' changed the caller's options" "$_r"; fi
+done
+CID_W=11111111-2222-4333-8444-555555555555   # web-2's connector (by elimination)
+CID_B=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee   # the bastion's sent id
+CID_X=99999999-8888-4777-8666-555555555555   # a third connector
+cg_census() { # <client_id>... -> a census body, each id one live entry (two conns); "zero:<id>" is an entry with 0 conns
+  local e="" c
+  for c in "$@"; do
+    if [[ "$c" == zero:* ]]; then e+="${e:+,}{\"id\":\"e-${c#zero:}\",\"conns\":[]}"
+    else e+="${e:+,}{\"id\":\"e-$c\",\"run_at\":\"${CG_RUN_AT:-2026-12-09T10:00:00.123456Z}\",\"conns\":[{\"colo_name\":\"hel1\",\"client_id\":\"$c\"},{\"colo_name\":\"hel2\",\"client_id\":\"$c\"}]}"; fi
+  done
+  printf '{"success":true,"errors":[],"messages":[],"result":[%s]}' "$e"
+}
+C_W="$(cg_census "$CID_W")"; C_B="$(cg_census "$CID_B")"; C_WB="$(cg_census "$CID_W" "$CID_B")"; C_WX="$(cg_census "$CID_W" "$CID_X")"
+C_0="$(cg_census)"; C_WZB="$(cg_census "$CID_W" "zero:$CID_B")"
+C_NOID='{"success":true,"result":[{"id":"e1","conns":[{"colo_name":"hel1"}]},{"id":"e2","conns":[{"colo_name":"hel1","client_id":"'"$CID_B"'"}]}]}'
+C_NOID1='{"success":true,"result":[{"id":"e1","conns":[{"colo_name":"hel1"}]}]}'
+C_WBX="$(cg_census "$CID_W" "$CID_B" "$CID_X")"
+# The live entries' run_at (2026-12-09T10:00:00Z) as an epoch, and a sent time before and after it.
+T_RUN=1796810400; T_BEFORE=$((T_RUN - 3600)); T_AFTER=$((T_RUN + 3600))
+CG_RED_ARGS=()
+# cgrow <label> <PASS|RED> <substring> <target> <pin> <code> <body> <bid>
+cgrow() {
+  local label="$1" want="$2" msg="$3" out rc
+  shift 3
+  [[ $# -ne 5 ]] || set -- "$@" "${CG_EXP:-1}" -
+  cases=$((cases + 1))
+  out="$("$CG_FN" "$@" 2>&1)"; rc=$?
+  printf '%s\n' "$out" >> "$ALL_OUT"
+  [[ "$want" == RED ]] && CG_RED_ARGS+=("$(printf '%q ' "$label" "$want" "$msg" "$@")")
+  if [[ "$want" == PASS ]]; then
+    if [[ "$rc" -eq 0 && "$out" == *"PASS"* && "$out" != *ABORT* && "$out" == *"$msg"* ]]; then pass "$label"; else fail "$label (want PASS naming '$msg', rc=$rc)" "$out"; fi
+  else
+    if [[ "$rc" -eq 1 && "$(awk '/ABORT/' <<<"$out")" == *"$msg"* && "$out" == *"NOTHING HAS BEEN DESTROYED"* && "$out" != *PASS* ]]; then pass "$label"; else fail "$label (want ABORT naming '$msg', rc=$rc)" "$out"; fi
+  fi
+}
+SOLE="SOLE LIVE CONNECTOR"
+cgrow "F8-1 must-PASS today's shape: web-2 replace, one live connector, no bastion id (the guard is inert)" PASS "inert" web-2 - 200 "$C_W" none
+cgrow "F8-2 must-PASS today's shape: bastion replace, one live connector (web-2's), no bastion id" PASS "inert" bastion "$PIN" 200 "$C_W" none
+cgrow "F8-3 refuses a web-2 replace when the bastion's id is known but not live and web-2's is the sole live connector" RED "$SOLE" web-2 - 200 "$C_W" "$CID_B"
+cgrow "F8-4 refuses on an unreadable census (HTTP 503) [G4 mutation 1]" RED "CENSUS UNREADABLE" web-2 - 503 'upstream' none
+cgrow "F8-5 refuses on an unreadable census (success:false), even with the bastion id known" RED "CENSUS UNREADABLE" bastion "$PIN" 200 '{"success":false,"result":null}' "$CID_B"
+cgrow "F8-6 passes at zero live connectors, bastion id known [G4 mutation 3]" PASS "0 live" web-2 - 200 "$C_0" "$CID_B"
+cgrow "F8-7 passes at zero live connectors, bastion replace, no id" PASS "0 live" bastion "$PIN" 200 "$C_0" none
+cgrow "F8-8 passes a recovery (pin none) without judging anything, even on an unreadable census and Sentry read" PASS "recovery" bastion none 000 '' unread
+cgrow "F8-9 the exemption is recovery ONLY: a pinned bastion replace whose connector is the sole live one refuses [G4 mutation 5]" RED "$SOLE" bastion "$PIN" 200 "$C_B" "$CID_B"
+cgrow "F8-10 bastion replace with web-2's connector live too passes (not the sole one)" PASS "not the only live" bastion "$PIN" 200 "$C_WB" "$CID_B"
+cgrow "F8-11 web-2 replace with the bastion's connector live too passes" PASS "not the only live" web-2 - 200 "$C_WB" "$CID_B"
+cgrow "F8-12 web-2 replace when only the bastion's connector is live passes (web-2 holds none)" PASS "holds no live connector" web-2 - 200 "$C_B" "$CID_B"
+cgrow "F8-13 bastion replace, its sent id not live and the live connector started AFTER that send: refuses (a restart's lost send) [ruling C]" RED "IDENTITY STALE" bastion "$PIN" 200 "$C_W" "$CID_B" 1 "$T_BEFORE"
+cgrow "F8-14 an unread bastion id at one live connector refuses (web route), naming the cause" RED "BASTION ID UNREAD" web-2 - 200 "$C_W" unread
+cgrow "F8-15 an unread bastion id at two live connectors passes: n >= 2 needs no identity read [ruling 1]" PASS "not the only live" bastion "$PIN" 200 "$C_WB" unread
+cgrow "F8-16 two live connectors and no bastion id: active, and no target's connector is the sole one" PASS "not the only live" web-2 - 200 "$C_WX" none
+cgrow "F8-17 a zero-conn entry carrying the bastion's id is not live: web-2's is the sole one and refuses" RED "$SOLE" web-2 - 200 "$C_WZB" "$CID_B"
+cgrow "F8-18 two live entries, one without a readable client_id: n >= 2 passes [ruling 1]" PASS "not the only live" bastion "$PIN" 200 "$C_NOID" "$CID_B"
+cgrow "F8-19 a malformed target refuses" RED "argument malformed" web-x - 200 "$C_W" none
+cgrow "F8-20 a malformed bastion pin refuses" RED "argument malformed" bastion 12a 200 "$C_W" none
+cgrow "F8-21 a malformed bastion id refuses (never read as none)" RED "argument malformed" web-2 - 200 "$C_W" "not-a-uuid"
+cgrow "F8-22 the web route's pin must be '-' (a pin there is a mis-wired call)" RED "argument malformed" web-2 "$PIN" 200 "$C_W" none
+# The committed holders count (the 6th argument): the inert pass holds only at 1 [ruling B].
+cgrow "F8-23 C-b merged (holders 2), one live connector, no bastion id, web-2 replace: refuses [G4 mutation 2]" RED "IDENTITY UNKNOWN" web-2 - 200 "$C_W" none 2 -
+cgrow "F8-24 holders back to one, the bastion still live and sole, bastion replace: refuses [G4 mutation 2]" RED "$SOLE" bastion "$PIN" 200 "$C_B" "$CID_B" 1 -
+cgrow "F8-26 zero live, the bastion id unread, web-2 replace: passes (the census page's recovery) [ruling 1]" PASS "0 live" web-2 - 200 "$C_0" unread
+cgrow "F8-27 zero live, the bastion id unread, pinned bastion replace: passes [ruling 1]" PASS "0 live" bastion "$PIN" 200 "$C_0" unread
+cgrow "F8-28 one live entry without a readable client_id refuses" RED "IDENTITY UNREADABLE" bastion "$PIN" 200 "$C_NOID1" "$CID_B"
+cgrow "F8-29 one live connector (the bastion's) and an unread bastion id: refuses" RED "BASTION ID UNREAD" bastion "$PIN" 200 "$C_B" unread
+cgrow "F8-30 three live connectors and an unread bastion id: passes [ruling 1]" PASS "not the only live" web-2 - 200 "$C_WBX" unread
+cgrow "F8-31 holders 2, one live connector, no bastion id, bastion replace: passes (the bastion holds none) [ruling B]" PASS "bastion holds no live connector" bastion "$PIN" 200 "$C_W" none 2 -
+cgrow "F8-32 bastion replace, its sent id not live and the live connector started BEFORE that send: passes [ruling C]" PASS "started before its last send" bastion "$PIN" 200 "$C_W" "$CID_B" 1 "$T_AFTER"
+cgrow "F8-33 bastion replace, its sent id not live and no sent time: refuses (stale unknown) [ruling C]" RED "IDENTITY STALE" bastion "$PIN" 200 "$C_W" "$CID_B" 1 -
+cgrow "F8-34 one live connector with the holders count unread: refuses (argument malformed)" RED "argument malformed" web-2 - 200 "$C_W" none - -
+# The marker line names what was measured, with ids shortened to 8 characters.
+cases=$((cases + 1))
+o="$("$CG_FN" web-2 - 200 "$C_WB" "$CID_B" 1 - 2>&1)"
+if [[ "$o" == *"bastion_connector_guard: target=web-2 live=2 ids=11111111,aaaaaaaa bastion_id=aaaaaaaa expected=1"* && "$o" != *"$CID_W"* ]]; then
+  pass "F8-25 the measurement line: target, live count, 8-character ids, the bastion id, the holders count"
+else fail "F8-25 the measurement line" "$o"; fi
+
+# The live wrapper's wiring, with its three reads replaced (the reads' own rows follow).
+CG_CALLS="$WORK/cg-calls"
+# cglive <label> <want-rc> <substring> <want-calls> <target> [pin] ; env CG_CODE CG_BODY CG_SID CG_SID_RC CG_SENT CG_SENT_RC
+cglive() {
+  local label="$1" wrc="$2" msg="$3" wcalls="$4" out rc calls
+  shift 4
+  cases=$((cases + 1)); : > "$CG_CALLS"
+  out="$(
+    _bhrg_cg_census() { echo "census" >> "$CG_CALLS"; printf '%s' "${CG_BODY:-}" > "$1"; echo "${CG_CODE:-200}"; }
+    _bhrg_cg_expected() { echo "expected" >> "$CG_CALLS"; echo "${CG_EXPECTED:-1}"; return "${CG_EXPECTED_RC:-0}"; }
+    _bhrg_cg_bastion_sid() { echo "sid $*" >> "$CG_CALLS"; echo "${CG_SID:-none}"; return "${CG_SID_RC:-0}"; }
+    _bhrg_cg_sent_id() { echo "sent $*" >> "$CG_CALLS"; echo "${CG_SENT:-none}"; return "${CG_SENT_RC:-0}"; }
+    bastion_connector_guard_live "$@" 2>&1)"; rc=$?
+  calls="$(paste -sd'|' "$CG_CALLS")"
+  if [[ "$rc" -eq "$wrc" && "$out" == *"$msg"* && "$calls" == "$wcalls" ]]; then pass "$label"; else fail "$label (want rc=$wrc naming '$msg', calls '$wcalls'; rc=$rc calls '$calls')" "$out"; fi
+}
+cglive "F8-L1 recovery (pin none) reads nothing and passes" 0 "recovery" "" bastion none
+CG_BODY="$C_W" CG_SID="$PIN" cglive "F8-L2 web route today: census, the lock, the bastion's server id, its sent id; inert PASS" 0 "inert" "census|expected|sid web-2 -|sent $PIN" web-2 -
+CG_BODY="$C_W" CG_SID="$PIN" CG_SENT="$CID_B $T_BEFORE" cglive "F8-L3 web route, the bastion's id known and not live: refuses" 1 "$SOLE" "census|expected|sid web-2 -|sent $PIN" web-2 -
+CG_BODY="$C_W" CG_SID=none cglive "F8-L4 no soleur-bastion server: no Sentry read, bastion id none, inert PASS" 0 "inert" "census|expected|sid web-2 -" web-2 -
+CG_BODY="$C_W" CG_SID_RC=1 CG_SID=unread cglive "F8-L5 the bastion's server read fails: refuses as an unread id" 1 "BASTION ID UNREAD" "census|expected|sid web-2 -" web-2 -
+CG_BODY="$C_W" CG_SID="$PIN" CG_SENT_RC=1 CG_SENT=unread cglive "F8-L6 the Sentry read fails: refuses" 1 "BASTION ID UNREAD" "census|expected|sid web-2 -|sent $PIN" web-2 -
+CG_BODY="" CG_CODE=000 CG_SID="$PIN" cglive "F8-L7 the census read fails: refuses, and nothing else is read [ruling 1]" 1 "CENSUS UNREADABLE" "census" bastion "$PIN"
+CG_BODY="$C_B" CG_SID="$PIN" CG_SENT="$CID_B $T_BEFORE" cglive "F8-L8 bastion route: the pin is the server id read; the bastion's sole connector refuses" 1 "$SOLE" "census|expected|sid bastion $PIN|sent $PIN" bastion "$PIN"
+CG_BODY="$C_WB" CG_SID_RC=1 CG_SID=unread cglive "F8-L9 two live connectors: the census only, so a failing Hetzner read blocks nothing [ruling 1]" 0 "not the only live" "census" web-2 -
+CG_BODY="$C_0" CG_SID_RC=1 CG_SID=unread cglive "F8-L10 zero live connectors: the census only [ruling 1]" 0 "0 live" "census" web-2 -
+CG_BODY="$C_W" CG_EXPECTED_RC=1 CG_EXPECTED="connector_holders_expected: lock absent" cglive "F8-L11 one live connector and the holders lock unreadable: refuses before any other read" 1 "HOLDERS LOCK UNREADABLE" "census|expected" web-2 -
+CG_BODY="$C_W" CG_EXPECTED=2 CG_SID="$PIN" cglive "F8-L12 the lock's count reaches the guard: holders 2, no bastion id, web-2 refuses" 1 "IDENTITY UNKNOWN" "census|expected|sid web-2 -|sent $PIN" web-2 -
+
+# The reads themselves, against stand-ins for bc_curl / doppler / terraform (no network).
+if declare -F _bhrg_cg_sent_id >/dev/null && declare -F _bhrg_cg_census >/dev/null && declare -F _bhrg_cg_bastion_sid >/dev/null; then CG_READS=1; else CG_READS=0; fi
+SENTRY_DOC() { # <host_id> <detail> [<host_id> <detail>]... newest first
+  local d="" t=20; while [[ $# -ge 2 ]]; do d+="${d:+,}{\"timestamp\":\"2026-12-09T10:${t}:00+00:00\",\"stage\":\"tunnel_connector\",\"host_name\":\"soleur-bastion\",\"host_id\":\"$1\",\"detail\":\"$2\"}"; t=$((t - 1)); shift 2; done
+  printf '{"data":[%s]}' "$d"
+}
+# cgread <label> <want-out> <want-rc> <stub-code> <stub-body> <sid> [url-substring...]
+cgread() {
+  local label="$1" wout="$2" wrc="$3" code="$4" body="$5" sid="$6" out rc u ok=1
+  shift 6
+  cases=$((cases + 1))
+  if [[ "$CG_READS" != 1 ]]; then fail "$label (the read helpers are absent)"; return; fi
+  out="$(bc_curl() { local o="" a prev=""; for a in "$@"; do [[ "$prev" == -o ]] && o="$a"; prev="$a"; done; printf '%s\n' "${*: -1}" > "$WORK/cg-url"; printf '%s' "$CG_STUB_BODY" > "$o"; printf '%s' "$CG_STUB_CODE"; }
+         CG_STUB_CODE="$code" CG_STUB_BODY="$body" SENTRY_ACTIONS_RO_TOKEN=synthetic0sentry0token _bhrg_cg_sent_id "$sid" 2>/dev/null)"; rc=$?
+  for u in "$@"; do grep -qF -- "$u" "$WORK/cg-url" 2>/dev/null || ok=0; done
+  if [[ "$out" == "$wout" && "$rc" -eq "$wrc" && "$ok" -eq 1 ]]; then pass "$label"; else fail "$label (want '$wout' rc=$wrc; got '$out' rc=$rc, url ok=$ok)" "$(cat "$WORK/cg-url" 2>/dev/null)"; fi
+}
+cgread "F8-R1 the newest event of the current server names the id and its time; the query is the identity project, 48 h, stage, host_name, host_id" "$CID_B $(date -ud 2026-12-09T10:20:00Z +%s)" 0 200 \
+  "$(SENTRY_DOC "$PIN" "connector_id=$CID_B" "$PIN" "connector_id=$CID_X")" "$PIN" \
+  "https://de.sentry.io/api/0/organizations/jikigai-eu/events/" "statsPeriod=48h" "project%3Abastion-identity%20" "stage%3Atunnel_connector" "host_name%3Asoleur-bastion" "host_id%3A$PIN"
+cgread "F8-R2 an event from another server id is never the current server's" "$CID_X $(date -ud 2026-12-09T10:19:00Z +%s)" 0 200 \
+  "$(SENTRY_DOC "$OTHER" "connector_id=$CID_B" "$PIN" "connector_id=$CID_X")" "$PIN"
+cgread "F8-R3 no event within 48 h -> none (an unknown id: the bastion counts as holding no connector)" "none" 0 200 '{"data":[]}' "$PIN"
+cgread "F8-R4 an event without a well-formed connector_id is skipped" "none" 0 200 "$(SENTRY_DOC "$PIN" "connector_id=")" "$PIN"
+cgread "F8-R5 HTTP 500 -> unread, rc 1 (never none)" "unread" 1 500 '{"detail":"x"}' "$PIN"
+cgread "F8-R6 a 200 without a data array -> unread, rc 1" "unread" 1 200 '{"detail":"x"}' "$PIN"
+cgread "F8-R11 a full page (100 events) -> unread, rc 1: newer junk may hide the real event [ruling A]" "unread" 1 200 \
+  "$(printf '{"data":[%s]}' "$(for _i in $(seq 100); do printf '%s{"stage":"x"}' "$([[ $_i -gt 1 ]] && echo ,)"; done)")" "$PIN"
+cases=$((cases + 1))
+if [[ "$CG_READS" == 1 ]] && o="$(SENTRY_ACTIONS_RO_TOKEN="" _bhrg_cg_sent_id "$PIN" 2>&1)"; then fail "F8-R7 an unbound SENTRY_ACTIONS_RO_TOKEN must fail the read" "$o"
+elif [[ "$CG_READS" == 1 && "$o" == *"unread"* && "$o" == *"SENTRY_ACTIONS_RO_TOKEN"* ]]; then pass "F8-R7 an unbound SENTRY_ACTIONS_RO_TOKEN fails the read and names the cause"
+else fail "F8-R7 an unbound SENTRY_ACTIONS_RO_TOKEN fails the read and names the cause" "${o:-}"; fi
+# The census read: the connections endpoint of the account + tunnel, the body to the file, the code on stdout.
+cases=$((cases + 1))
+if [[ "$CG_READS" == 1 ]]; then
+  o="$(bc_curl() { local o="" a prev=""; for a in "$@"; do [[ "$prev" == -o ]] && o="$a"; prev="$a"; done; printf '%s\n' "${*: -1}" > "$WORK/cg-url"; printf '%s' "$C_W" > "$o"; printf 200; }
+       CF_API_TOKEN=synthetic0cf0token TUNNEL_ACCOUNT_ID=0123456789abcdef0123456789abcdef TUNNEL_ID=7e570000-0000-4000-8000-000000000001 \
+       _bhrg_cg_census "$WORK/cg-body" 2>&1)"
+  if [[ "$o" == 200 ]] && cmp -s <(printf '%s' "$C_W") "$WORK/cg-body" \
+     && grep -qxF "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/cfd_tunnel/7e570000-0000-4000-8000-000000000001/connections" "$WORK/cg-url"; then
+    pass "F8-R8 the census read GETs the tunnel's connections and returns the code"
+  else fail "F8-R8 the census read GETs the tunnel's connections and returns the code" "$o"; fi
+else fail "F8-R8 the census read (the read helpers are absent)"; fi
+cases=$((cases + 1))
+if [[ "$CG_READS" == 1 ]]; then
+  o="$(doppler() { return 3; }; bc_curl() { echo CALLED > "$WORK/cg-url"; printf 200; }; : > "$WORK/cg-url"
+       CF_API_TOKEN="" TUNNEL_ACCOUNT_ID=0123456789abcdef0123456789abcdef TUNNEL_ID=7e570000-0000-4000-8000-000000000001 _bhrg_cg_census "$WORK/cg-body" 2>&1)"
+  if [[ "$o" == *000* && "$o" == *"doppler_cf_api_token_rc=3"* ]] && ! grep -q CALLED "$WORK/cg-url"; then
+    pass "F8-R9 an unreadable CF_API_TOKEN reads as http 000 with its cause, and no request is made"
+  else fail "F8-R9 an unreadable CF_API_TOKEN reads as http 000 with its cause" "$o"; fi
+else fail "F8-R9 the census read (the read helpers are absent)"; fi
+cases=$((cases + 1))
+if [[ "$CG_READS" == 1 ]]; then
+  o1="$(_bbv_servers_doc() { printf '{"servers":[{"id":%s,"name":"soleur-bastion"}]}' "$PIN" > "$1"; }; _bhrg_cg_bastion_sid web-2 - 2>&1)"; r1=$?
+  o2="$(_bbv_servers_doc() { printf '{"servers":[]}' > "$1"; }; _bhrg_cg_bastion_sid web-2 - 2>&1)"; r2=$?
+  o3="$(_bbv_servers_doc() { echo "bastion-boot-verify: Hetzner server read FAILED (http=503)"; return 1; }; _bhrg_cg_bastion_sid web-2 - 2>&1)"; r3=$?
+  o4="$(_bbv_servers_doc() { printf '{"servers":[{"id":1},{"id":2}]}' > "$1"; }; _bhrg_cg_bastion_sid web-2 - 2>&1)"; r4=$?
+  o5="$(_bbv_servers_doc() { echo CALLED; }; _bhrg_cg_bastion_sid bastion "$PIN" 2>&1)"; r5=$?
+  if [[ "$o1/$r1" == "$PIN/0" && "$o2/$r2" == "none/0" && "$r3" -eq 1 && "$o3" == *unread* && "$o3" == *"http=503"* && "$r4" -eq 1 && "$o4" == *unread* && "$o5/$r5" == "$PIN/0" ]]; then
+    pass "F8-R10 the bastion's server id: web route reads Hetzner (one id / none / a failed read or two servers unread), bastion route is the pin"
+  else fail "F8-R10 the bastion's server id" "o1=$o1/$r1 o2=$o2/$r2 o3=$o3/$r3 o4=$o4/$r4 o5=$o5/$r5"; fi
+else fail "F8-R10 the bastion's server id (the read helpers are absent)"; fi
+
+# F8 mutations (Guard 4 rows 1, 2, 3, 5): one exact replacement in a scratch copy of the library; every named row must
+# FAIL against the mutant while the must-PASS today's-shape row still passes (so the edit weakened one arm only).
+r_f81() { cgrow "F8-1" PASS "inert" web-2 - 200 "$C_W" none; }
+r_f84() { cgrow "F8-4" RED "CENSUS UNREADABLE" web-2 - 503 'upstream' none; }
+r_f86() { cgrow "F8-6" PASS "0 live" web-2 - 200 "$C_0" "$CID_B"; }
+r_f89() { cgrow "F8-9" RED "$SOLE" bastion "$PIN" 200 "$C_B" "$CID_B"; }
+r_f823() { cgrow "F8-23" RED "IDENTITY UNKNOWN" web-2 - 200 "$C_W" none 2 -; }
+r_f824() { cgrow "F8-24" RED "$SOLE" bastion "$PIN" 200 "$C_B" "$CID_B" 1 -; }
+r_f813() { cgrow "F8-13" RED "IDENTITY STALE" bastion "$PIN" 200 "$C_W" "$CID_B" 1 "$T_BEFORE"; }
+r_f815() { cgrow "F8-15" PASS "not the only live" bastion "$PIN" 200 "$C_WB" unread; }
+r_f830() { cgrow "F8-30" PASS "not the only live" web-2 - 200 "$C_WBX" unread; }
+r_f826() { cgrow "F8-26" PASS "0 live" web-2 - 200 "$C_0" unread; }
+CGM=0
+cgmrow() { # <label> <from> <to> <row-fn>...
+  local label="$1" from="$2" to="$3" d r b
+  shift 3
+  cases=$((cases + 1)); CGM=$((CGM + 1)); d="$WORK/cgm$CGM"
+  mkdir -p "$d/tests/scripts/lib" "$d/scripts/lib"
+  cp "$ROOT"/tests/scripts/lib/{plan-gate-preamble.sh,bastion-gate-common.sh,jump-holder-gate.sh,bastion-resources.txt} "$d/tests/scripts/lib/"
+  cp "$ROOT"/scripts/lib/{jump-holder.sh,tunnel-config-read.sh,bearer-curl.sh,bastion-boot-verify.sh} "$d/scripts/lib/"
+  cp "$ROOT/scripts/tunnel-connector-census.sh" "$d/scripts/"
+  if ! python3 -I - "$GATE" "$d/tests/scripts/lib/bastion-host-replace-gate.sh" "$from" "$to" <<'PY'
+import sys
+s, d, a, b = sys.argv[1:]
+t = open(s).read()
+if t.count(a) != 1: sys.exit(1)
+open(d, "w").write(t.replace(a, b))
+PY
+  then fail "F8 mutation did not land: $label"; return; fi
+  r="$(source "$d/tests/scripts/lib/bastion-host-replace-gate.sh" >/dev/null 2>&1; CG_FN=bastion_connector_guard; passes=0; fails=0
+       for f in "$@"; do "$f" >/dev/null 2>&1; done; printf '%s %s' "$passes" "$fails")"
+  b="$(source "$d/tests/scripts/lib/bastion-host-replace-gate.sh" >/dev/null 2>&1; CG_FN=bastion_connector_guard; passes=0; fails=0
+       r_f81 >/dev/null 2>&1; printf '%s %s' "$passes" "$fails")"
+  if [[ "$r" == "0 $#" && "$b" == "1 0" ]]; then pass "F8 mutation caught: $label"; else fail "F8 mutation SURVIVED: $label (rows passes/fails=$r of $#, must-PASS=$b)"; fi
+}
+cgmrow "G4-M1 census_unavailable treated as pass (the unreadable-census row F8-4)" \
+  '  if [[ "$v" == census_unavailable || ! "$n" =~ ^[0-9]+$ ]]; then' \
+  '  if [[ "$v" == census_unavailable ]]; then echo "${g}: PASS — mutant"; return 0; fi; if false; then' r_f84
+cgmrow "G4-M2 the inert pass ignores the holders count (C-b merged, one live, no bastion id: web-2 must refuse)" \
+  '    if [[ "$expected" -eq 1 ]]; then' \
+  '    if true; then' r_f823
+cgmrow "G4-M6 the bastion id judged at n >= 2 (an unread id there must not refuse) [ruling 1]" \
+  '  if [[ "$n" -ge 2 ]]; then' \
+  '  if [[ "$n" -ge 2 && "$bid" != unread ]]; then' r_f815 r_f830
+cgmrow "G4-M7 the unread abort above the zero-live pass (the census page's recovery must pass) [ruling 1]" \
+  '  echo "${g}: target=${target} live=${n} ids=${short} bastion_id=${bid:0:8} expected=${expected}"' \
+  '  echo "${g}: target=${target} live=${n}"; if [[ "$bid" == unread ]]; then _bhrg_cg_abort "$g" "mutant"; return 1; fi' r_f826
+cgmrow "G4-M8 the stale-id check dropped (a restart's lost send must refuse) [ruling C]" \
+  '  if [[ "$bt" == - || ! "$ra" =~ ^[0-9]+$ ]] || (( ra > bt )); then' \
+  '  if false; then' r_f813
+cgmrow "G4-M3 refuse at zero live (the zero-live row F8-6)" \
+  '    echo "${g}: PASS — 0 live connectors: the tunnel is already dark, and this replace removes none."' \
+  '    _bhrg_cg_abort "$g" "mutant: zero live"; return 1' r_f86
+cgmrow "G4-M5 any expected_bastion_server_id exempt (the recovery-only exemption row F8-9)" \
+  '  if [[ "$target" == bastion && "$pin" == none ]]; then' \
+  '  if [[ "$target" == bastion && -n "$pin" ]]; then' r_f89
+# H1 for F8: every RED row fails against a guard replaced by `return 0`.
+cases=$((cases + 1))
+# shellcheck disable=SC2329  # cg_neutered is called through CG_FN
+r="$(cg_neutered() { echo "neutered: PASS"; return 0; }; CG_FN=cg_neutered; passes=0; fails=0
+     for a in "${CG_RED_ARGS[@]}"; do eval "cgrow $a" >/dev/null 2>&1; done; printf '%s %s' "$passes" "$fails")"
+if [[ "${#CG_RED_ARGS[@]}" -ge 13 && "$r" == "0 ${#CG_RED_ARGS[@]}" ]]; then pass "F8-H1: all ${#CG_RED_ARGS[@]} RED rows fail against a neutered guard"
+else fail "F8-H1: RED rows=${#CG_RED_ARGS[@]} (floor 13), neutered passes/fails=$r"; fi
+
+# ── The route sweep (Guard 4 assembly; mutation 4): every workflow job that replaces hcloud_server.bastion or a
+# var.web_hosts server (hcloud_server.web[...]) calls bastion_connector_guard_live, or runs the library as the command
+# `bash <lib> connector-guard ...` (the web route's form), BEFORE its terraform apply (an earlier
+# step, or an earlier line of the same step; an apply is a run: line that starts with `terraform apply`).
+# A -replace on a run: line (or the replace_args=(-replace=...) form) is what "replaces" means; prose that quotes one
+# (an echo, a comment) is not a replace. Run over <root>/.github/workflows.
+cg_sweep() {
+  python3 -I - "$1" <<'PY'
+import glob, os, re, sys, yaml
+root = sys.argv[1]
+rep = re.compile(r'''^\s*(?:replace_args=\(\s*)?-replace[= ]["']?hcloud_server\.(?:bastion\b|web\[)''')
+call = re.compile(r'''^\s*(?:if\s+!\s+)?(?:bastion_connector_guard_live\s|bash\s+["']?\S*/tests/scripts/lib/bastion-host-replace-gate\.sh["']?\s+connector-guard\s)''')
+apply_ = re.compile(r'^\s*terraform\s+apply\b')
+n, bad = 0, []
+files = sorted(glob.glob(os.path.join(root, ".github/workflows/*.yml")) + glob.glob(os.path.join(root, ".github/workflows/*.yaml")))
+for f in files:
+    d = yaml.safe_load(open(f)) or {}
+    for jn, j in (d.get("jobs") or {}).items():
+        steps = [s for s in (j.get("steps") or []) if isinstance(s, dict)]
+        runs = [[l for l in (s.get("run") or "").splitlines() if not l.lstrip().startswith("#")] for s in steps]
+        if not any(rep.search(l) for r in runs for l in r):
+            continue
+        n += 1
+        ci = [(i, k) for i, r in enumerate(runs) for k, l in enumerate(r) if call.search(l)]
+        ai = [(i, k) for i, r in enumerate(runs) for k, l in enumerate(r) if apply_.search(l)]
+        if not ci or (ai and min(ci) >= min(ai)):
+            bad.append(f"{os.path.basename(f)}:{jn}")
+print(f"replacing_jobs={n} files={len(files)}")
+for b in bad:
+    print(f"MISSING {b}")
+PY
+}
+cases=$((cases + 1))
+o="$(cg_sweep "$ROOT" 2>&1)"
+nj="$(sed -n 's/^replacing_jobs=\([0-9]*\) .*/\1/p' <<<"$o")"
+if [[ "${nj:-0}" -ge 2 && "$o" != *MISSING* && "$o" == *"files="* ]]; then pass "F8-S1 the live tree: ${nj} replacing jobs (bastion-host-replace, web_host_replace), each calls the guard before its apply"
+else fail "F8-S1 the route sweep over the live tree" "$o"; fi
+SW="$WORK/sweep"; mkdir -p "$SW/a/.github/workflows" "$SW/b/.github/workflows" "$SW/c/.github/workflows" "$SW/d/.github/workflows"
+cat > "$SW/a/.github/workflows/new-web-replace.yml" <<'YML'
+on: workflow_dispatch
+jobs:
+  replace_web3:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          echo "never run terraform apply -replace=hcloud_server.web here"
+          terraform plan -out=tfplan \
+            -replace="hcloud_server.web[\"web-3\"]"
+      - run: terraform apply tfplan
+YML
+sed 's#          echo "never run#          if ! bastion_connector_guard_live web-3 -; then exit 1; fi\n          echo "never run#' "$SW/a/.github/workflows/new-web-replace.yml" > "$SW/b/.github/workflows/new-web-replace.yml"
+python3 -I - "$SW/a/.github/workflows/new-web-replace.yml" "$SW/c/.github/workflows/new-web-replace.yml" <<'PY'
+import sys
+t = open(sys.argv[1]).read()
+open(sys.argv[2], "w").write(t.replace("      - run: terraform apply tfplan\n", "      - run: terraform apply tfplan\n      - run: bastion_connector_guard_live web-3 -\n"))
+PY
+python3 -I - "$ROOT/.github/workflows/bastion-host-replace.yml" "$SW/d/.github/workflows/bastion-host-replace.yml" <<'PY'
+import re, sys
+t = open(sys.argv[1]).read()
+open(sys.argv[2], "w").write(re.sub(r"(?m)^(\s*)if ! bastion_connector_guard_live ", r"\1if ! true_no_guard ", t))
+PY
+python3 -I - "$ROOT/.github/workflows/apply-web-platform-infra.yml" "$SW/e/.github/workflows/apply-web-platform-infra.yml" <<'PY'
+import os, re, sys
+t = open(sys.argv[1]).read()
+t, k = re.subn(r'(?m)^(\s*)if ! bash "\$\{GITHUB_WORKSPACE\}/tests/scripts/lib/bastion-host-replace-gate\.sh" connector-guard ', r'\1if ! true_no_guard ', t)
+os.makedirs(os.path.dirname(sys.argv[2]), exist_ok=True); open(sys.argv[2], "w").write(t if k == 1 else "")
+PY
+swrow() { # <label> <root> <want: MISSING-substring | clean>
+  local o; cases=$((cases + 1)); o="$(cg_sweep "$2" 2>&1)"
+  if [[ "$3" == clean && "$o" == *"replacing_jobs=1 "* && "$o" != *MISSING* ]] || [[ "$3" != clean && "$o" == *"MISSING $3"* ]]; then pass "$1"; else fail "$1" "$o"; fi
+}
+swrow "F8-S2 a new workflow that replaces a web host without the call is caught [G4 mutation 4]" "$SW/a" "new-web-replace.yml:replace_web3"
+swrow "F8-S3 control: the same workflow with the call before its apply is clean" "$SW/b" clean
+swrow "F8-S4 a call AFTER the apply step does not count" "$SW/c" "new-web-replace.yml:replace_web3"
+swrow "F8-S5 the bastion route with its call removed is caught (the replace_args=(-replace=...) form is seen)" "$SW/d" "bastion-host-replace.yml:bastion_host_replace"
+swrow "F8-S6 the web route with its command-form call removed is caught" "$SW/e" "apply-web-platform-infra.yml:web_host_replace"
+# The command entry point (the web route's form): it dispatches to the live guard, and nothing else.
+cases=$((cases + 1)); o="$(bash "$GATE" connector-guard bastion none 2>&1)"; rc=$?
+if [[ "$rc" -eq 0 && "$o" == *"PASS — pin none (recovery)"* ]]; then pass "F8-E1 bash <lib> connector-guard bastion none: the recovery PASS, rc 0"; else fail "F8-E1 rc=$rc" "$o"; fi
+cases=$((cases + 1)); o="$(bash "$GATE" connector-guard web-x - 2>&1)"; rc=$?
+if [[ "$rc" -eq 1 && "$o" == *"argument malformed"* && "$o" == *"NOTHING HAS BEEN DESTROYED"* ]]; then pass "F8-E2 bash <lib> connector-guard with a malformed target refuses, rc 1"; else fail "F8-E2 rc=$rc" "$o"; fi
+cases=$((cases + 1)); o="$(bash "$GATE" connector-guardx bastion none 2>&1)"; rc=$?
+if [[ "$rc" -eq 2 && "$o" == *usage:* && "$o" != *PASS* ]]; then pass "F8-E3 bash <lib> <any other word>: usage, rc 2, no guard run"; else fail "F8-E3 rc=$rc" "$o"; fi
+
+# ── The plan guard (#13894 review, ruling E): `connector-guard-plan <saved-plan>` on every saved-plan apply ─────────
+echo "F8 plan guard: bastion_connector_guard_plan"
+PG="$WORK/pg"; mkdir -p "$PG/bin" "$PG/run"; : > "$PG/run/tfplan"
+cat > "$PG/bin/terraform" <<'SH'
+#!/usr/bin/env bash
+printf 'terraform %s\n' "$*" >> "$PG_LOG"
+if [[ "$*" == "show -json tfplan" ]]; then [[ "${PG_SHOW_RC:-0}" -eq 0 ]] || exit "$PG_SHOW_RC"; cat "$PG_JSON"; exit 0; fi
+exit 97
+SH
+# The curl and doppler shims are one quoted-heredoc template (the scanner reads a `$VAR` inside a printf string on a
+# redirect line as the write's operand); each logs its own basename and refuses with 97.
+cat > "$PG/bin/curl" <<'SH'
+#!/usr/bin/env bash
+printf '%s %s\n' "${0##*/}" "$*" >> "$PG_LOG"; exit 97
+SH
+cp "$PG/bin/curl" "$PG/bin/doppler"; chmod +x "$PG/bin/"*
+pg_rc() { # <name> <hcloud_server rows as JSON objects, comma-joined> -> the plan JSON's path (named: $( ) runs in a subshell)
+  assert_fixture_dir "$PG"
+  local f="$PG/plan-$1.json"; printf '{"format_version":"1.2","resource_changes":[%s]}' "$2" > "$f"; printf '%s' "$f"
+}
+pg_srv() { # <name> <index|-> <actions-json> <before-id|null> [module]
+  local idx="" mod="" b="null"
+  [[ "$2" == - ]] || idx=",\"index\":\"$2\""
+  [[ -z "${5:-}" ]] || mod=",\"module_address\":\"$5\""
+  [[ "$4" == null ]] || b="{\"id\":\"$4\"}"
+  printf '{"address":"%s","mode":"managed","type":"hcloud_server","name":"%s"%s%s,"change":{"actions":%s,"before":%s}}' "${5:+$5.}hcloud_server.$1" "$1" "$idx" "$mod" "$3" "$b"
+}
+# pgcmd <json> [args...]: the command form, PATH-stubbed, CF_API_TOKEN/SENTRY_ACTIONS_RO_TOKEN/HCLOUD_TOKEN unset.
+pgcmd() {
+  local j="$1"; shift
+  : > "$PG/log"
+  out="$(cd "$PG/run" && env -u CF_API_TOKEN -u SENTRY_ACTIONS_RO_TOKEN -u HCLOUD_TOKEN -u TUNNEL_ID -u TUNNEL_ACCOUNT_ID \
+    PG_LOG="$PG/log" PG_JSON="$j" PATH="$PG/bin:$PATH" bash "$GATE" connector-guard-plan "$@" 2>&1)"; rc=$?
+  reads="$(grep -vcx 'terraform show -json tfplan' "$PG/log")"
+}
+prow() { # <label> <want-rc> <substring> <want-reads: n|any>
+  cases=$((cases + 1))
+  if [[ "$rc" -eq "$2" && "$out" == *"$3"* && ( "$4" == any || "$reads" == "$4" ) ]]; then pass "$1"; else fail "$1 (rc=$rc reads=$reads)" "$out | $(tr '\n' ' ' < "$PG/log")"; fi
+}
+J_NONE="$(pg_rc none "$(pg_srv git_data - '["delete","create"]' 9)")"
+pgcmd "$J_NONE" tfplan
+prow "F8-P1 a plan deleting no bastion or web server passes with zero reads and no credential (only terraform show)" 0 "PASS — tfplan deletes no bastion or web server; nothing was read." 0
+J_EMPTY="$(pg_rc empty "")"
+pgcmd "$J_EMPTY" tfplan
+prow "F8-P2 an empty resource_changes array passes with zero reads" 0 "deletes no bastion or web server" 0
+PG_SHOW_RC=1 pgcmd "$J_NONE" tfplan
+prow "F8-P3 terraform show failing refuses (an unreadable plan is never no-deletes)" 1 "terraform show -json tfplan failed" 0
+J_NORC="$PG/norc.json"; printf '{"format_version":"1.2","planned_values":{}}' > "$J_NORC"
+pgcmd "$J_NORC" tfplan
+prow "F8-P4 a plan JSON without a resource_changes array refuses" 1 "no resource_changes array" 0
+J_W2="$(pg_rc w2 "$(pg_srv web web-2 '["create","delete"]' 7)")"
+pgcmd "$J_W2" tfplan
+prow "F8-P5 a web-2 replace (create-before-destroy) is a candidate and reads the census; unreadable refuses" 1 "CENSUS UNREADABLE" any
+cases=$((cases + 1)); if [[ "$out" == *"deletes 1 connector-holder candidate(s): web-2"* && "$reads" -ge 1 ]]; then pass "F8-P6 the candidate line names web-2 and a read was attempted"; else fail "F8-P6" "$out"; fi
+J_W3D="$(pg_rc w3d "$(pg_srv web web-3 '["delete"]' 8)")"
+pgcmd "$J_W3D" tfplan
+prow "F8-P7 a delete-only web-3 is a candidate" 1 "candidate(s): web-3" any
+J_BNULL="$(pg_rc bnull "$(pg_srv bastion - '["delete","create"]' null)")"
+pgcmd "$J_BNULL" tfplan
+prow "F8-P8 a bastion delete without change.before.id refuses (a delete is never the none recovery)" 1 "without a server id in change.before" 0
+J_WX="$(pg_rc wx "$(pg_srv web web-x '["delete"]' 8)")"
+pgcmd "$J_WX" tfplan
+prow "F8-P9 a deleted web key that is not web-<n> refuses" 1 "is not web-<n>: [web-x -]" 0
+J_WNI="$(pg_rc wni "$(pg_srv web - '["delete"]' 8)")"
+pgcmd "$J_WNI" tfplan
+prow "F8-P10 a deleted hcloud_server.web without an index refuses" 1 "is not web-<n>" 0
+J_UPD="$(pg_rc upd "$(pg_srv web web-2 '["update"]' 7),$(pg_srv bastion - '["no-op"]' 4242)")"
+pgcmd "$J_UPD" tfplan
+prow "F8-P11 an in-place update or a no-op of a holder host is not a delete: zero reads" 0 "deletes no bastion or web server" 0
+pgcmd "$J_NONE"
+prow "F8-P12 no plan argument refuses" 1 "argument malformed: one saved plan file." 0
+pgcmd "$J_NONE" tfplan extra
+prow "F8-P13 two arguments refuse" 1 "argument malformed" 0
+pgcmd "$J_NONE" -json
+prow "F8-P14 an option-shaped argument refuses (never handed to terraform as a flag)" 1 "argument malformed" 0
+pgcmd "$J_NONE" tfplan-absent
+prow "F8-P15 a plan that is not a file here refuses" 1 "is not a file here" 0
+# The targets and the census-once fan-out, sourced with the reads stubbed.
+pgsrc() { # <json> <census-code> <census-body> -> out: the guard's output plus CENSUS/JUDGE call lines
+  local j="$1" c="$2" b="$3"
+  out="$( cd "$PG/run" && source "$GATE" && PATH="$PG/bin:$PATH" && PG_LOG="$PG/log" && PG_JSON="$j" && export PG_LOG PG_JSON &&
+    _bhrg_cg_census() { printf '%s' "$b" > "$1"; echo "CENSUS" >&2; echo "$c"; } &&
+    _bhrg_cg_judge() { echo "JUDGE $2 $3 code=$4"; [[ "${PG_JUDGE_RC:-0}" -eq 0 ]]; } &&
+    bastion_connector_guard_plan tfplan 2>&1 )"; rc=$?
+}
+J_MODB="$(pg_rc modb "$(pg_srv bastion - '["delete"]' 4242 module.edge)")"
+cases=$((cases + 1)); o="$( (source "$GATE" && bastion_connector_plan_targets "$J_MODB") 2>&1)"
+if [[ "$o" == "bastion 4242" ]]; then pass "F8-P16 a module-prefixed hcloud_server.bastion delete is a candidate, pinned to change.before.id"; else fail "F8-P16" "$o"; fi
+pgsrc "$J_W2" 200 "$C_WB"
+cases=$((cases + 1)); if [[ "$rc" -eq 0 && "$(grep -c '^CENSUS$' <<<"$out")" -eq 1 && "$(grep -c '^JUDGE ' <<<"$out")" -eq 1 && "$out" == *"JUDGE web-2 - code=200"* ]]; then pass "F8-P17 one candidate: the census read once, the host judged once as web-2 -"; else fail "F8-P17 rc=$rc" "$out"; fi
+PG_JUDGE_RC=1 pgsrc "$J_W2" 200 "$C_W"
+cases=$((cases + 1)); if [[ "$rc" -eq 1 ]]; then pass "F8-P18 a refusing judge refuses the plan"; else fail "F8-P18 rc=$rc" "$out"; fi
+J_TWO="$(pg_rc two "$(pg_srv bastion - '["delete","create"]' 4242),$(pg_srv web web-2 '["create","delete"]' 7)")"
+pgsrc "$J_TWO" 200 "$C_WB"
+cases=$((cases + 1)); if [[ "$rc" -eq 1 && "$out" == *"MULTIPLE HOLDER DELETES"* && "$(grep -c '^CENSUS$' <<<"$out")" -eq 1 && "$(grep -c '^JUDGE ' <<<"$out")" -eq 0 ]]; then pass "F8-P19 two candidates while connectors are live refuse (each alone would pass as not the only live), census read once"; else fail "F8-P19 rc=$rc" "$out"; fi
+pgsrc "$J_TWO" 200 "$C_0"
+cases=$((cases + 1)); if [[ "$rc" -eq 0 && "$(grep -c '^CENSUS$' <<<"$out")" -eq 1 && "$out" == *"JUDGE bastion 4242 code=200"* && "$out" == *"JUDGE web-2 - code=200"* ]]; then pass "F8-P20 two candidates with no live connector: census once, each judged against it"; else fail "F8-P20 rc=$rc" "$out"; fi
+PG_JUDGE_RC=0 pgsrc "$J_TWO" 000 ""
+cases=$((cases + 1)); if [[ "$out" != *MULTIPLE* && "$(grep -c '^JUDGE ' <<<"$out")" -eq 2 ]]; then pass "F8-P21 two candidates and an unreadable census: each host is judged (the judge refuses CENSUS UNREADABLE), never MULTIPLE"; else fail "F8-P21 rc=$rc" "$out"; fi
+# Executed rows (ruling E): the workflow lines themselves, run under stubs.
+pg_wf_lines() { # <workflow> <job> <marker> <python-selector> -> the selected run-text lines of the one step holding <marker>
+  python3 -I - "$ROOT/.github/workflows/$1" "$2" "$3" "$4" <<'PY'
+import sys, yaml
+f, job, marker, sel = sys.argv[1:]
+steps = [s for s in yaml.safe_load(open(f))["jobs"][job]["steps"] if marker in (s.get("run") or "")]
+if len(steps) != 1: sys.exit("want one step holding the marker, got %d" % len(steps))
+L = steps[0]["run"].splitlines()
+exec(sel)
+PY
+}
+PGLINE="$(pg_wf_lines apply-web-platform-infra.yml apply 'terraform apply -auto-approve -input=false tfplan' 'g=[l.strip() for l in L if "connector-guard-plan" in l and not l.strip().startswith("#")]; assert len(g)==1, g; print(g[0])')"
+cases=$((cases + 1))
+if [[ "$PGLINE" == 'bash "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh" connector-guard-plan tfplan || exit 1' ]]; then pass "F8-X1 the per-merge apply step carries the pinned plan-guard line on its own plan"; else fail "F8-X1" "$PGLINE"; fi
+pgexec() { # <json> <line> -> runs `<line>` then a REACHED marker, as the step would, stubbed
+  : > "$PG/log"
+  out="$(cd "$PG/run" && env -u CF_API_TOKEN -u SENTRY_ACTIONS_RO_TOKEN -u HCLOUD_TOKEN GITHUB_WORKSPACE="$ROOT" PG_LOG="$PG/log" PG_JSON="$1" PATH="$PG/bin:$PATH" \
+    WEB_HOST_KEY=web-2 bash -c "set -euo pipefail; $2
+echo REACHED_APPLY" 2>&1)"; rc=$?
+  reads="$(grep -vcx 'terraform show -json tfplan' "$PG/log")"
+}
+pgexec "$J_NONE" "$PGLINE"
+prow "F8-X2 executed: the per-merge step's guard line with no server delete reaches the apply, zero reads, no CF_API_TOKEN" 0 "REACHED_APPLY" 0
+pgexec "$J_W2" "$PGLINE"
+cases=$((cases + 1)); if [[ "$rc" -ne 0 && "$out" != *REACHED_APPLY* && "$out" == *"CENSUS UNREADABLE"* ]]; then pass "F8-X3 executed: a stubbed web-2 delete with a refusing guard stops the step before the apply"; else fail "F8-X3 rc=$rc" "$out"; fi
+WRLINES="$(pg_wf_lines apply-web-platform-infra.yml web_host_replace 'connector-guard "${WEB_HOST_KEY}" -' 'i=[k for k,l in enumerate(L) if "connector-guard \"${WEB_HOST_KEY}\" -;" in l]; assert len(i)==1, i; j=next(k for k in range(i[0],len(L)) if L[k].strip()=="fi"); print("\n".join(l.strip() for l in L[i[0]:j+1]))')"
+cases=$((cases + 1))
+if [[ "$(head -1 <<<"$WRLINES")" == 'if ! bash "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh" connector-guard "${WEB_HOST_KEY}" -; then' && "$(tail -2 <<<"$WRLINES" | head -1)" == "exit 1" && "$WRLINES" != *"|| true"* ]]; then
+  pass "F8-X4 the web route's F8 block: the pinned call with \${WEB_HOST_KEY} and -, its refusal exits 1"
+else fail "F8-X4" "$WRLINES"; fi
+pgexec "$J_NONE" "$WRLINES"
+cases=$((cases + 1)); if [[ "$rc" -eq 1 && "$out" != *REACHED_APPLY* && "$out" == *"bastion_connector_guard: ABORT — CENSUS UNREADABLE"* && "$out" == *"web-host-replace F8 ABORTED"* ]]; then pass "F8-X5 executed: the web route's F8 block with WEB_HOST_KEY=web-2 and an unreadable census exits 1 before the apply"; else fail "F8-X5 rc=$rc" "$out"; fi
+
+# (#13894 review, ruling A) The identity channel. The guard reads the connector id from the infra-only Sentry project
+# _BHRG_ID_PROJECT names; that literal must be the project the Sentry root creates, and its DSN must stay out of every
+# public surface: a sensitive output, read by name only in the main root's bastion-identity.tf, rendered by name only
+# into bastion.tf's template map and once inside a connector block of bastion-cloud-init.yml, and absent from every
+# workflow, Doppler-facing file and the app.
+id_rows() { # <root> -> one "ok <label>" or "BAD <label>: <why>" line per check
+  python3 -I - "$1" <<'PY'
+import os, re, subprocess, sys
+root = sys.argv[1]
+def rd(p): return open(os.path.join(root, p)).read()
+def strip(t): return "\n".join(l for l in t.splitlines() if not l.lstrip().startswith("#"))
+lib = strip(rd("tests/scripts/lib/bastion-host-replace-gate.sh"))
+sen = strip(rd("apps/web-platform/infra/sentry/connector-identity.tf"))
+lit = re.findall(r'(?m)^_BHRG_ID_PROJECT=([a-z0-9-]+)$', lib)
+blk = re.search(r'(?ms)^resource "sentry_project" "bastion_identity" \{\n(.*?)^\}', sen)
+slug = re.findall(r'(?m)^\s*slug\s*=\s*"([a-z0-9-]+)"\s*$', blk.group(1)) if blk else []
+print("ok I1 slug" if len(lit) == 1 and slug == lit else f"BAD I1 slug: lib={lit} sentry={slug}")
+out = re.search(r'(?ms)^output "bastion_identity_dsn" \{\n(.*?)^\}', sen)
+ok2 = bool(out) and re.search(r'(?m)^\s*sensitive\s*=\s*true\s*$', out.group(1)) and re.search(r'(?m)^\s*value\s*=\s*sentry_key\.bastion_identity\.dsn\["public"\]\s*$', out.group(1))
+print("ok I2 output" if ok2 else "BAD I2 output: not a sensitive output of sentry_key.bastion_identity's public DSN")
+files = subprocess.run(["git", "-C", root, "ls-files", "-z"], capture_output=True, check=True).stdout.decode().split("\0")
+allow = {"apps/web-platform/infra/sentry/connector-identity.tf", "apps/web-platform/infra/bastion-identity.tf",
+         "apps/web-platform/infra/bastion.tf", "apps/web-platform/infra/bastion-cloud-init.yml",
+         "apps/web-platform/infra/tests/bastion-jump-locals.tftest.hcl", "tests/scripts/test-bastion-host-replace-gate.sh",
+         # the suites that render the template (synthesized DSNs) or pin its key list
+         "apps/web-platform/infra/bastion.test.sh", "apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh",
+         "plugins/soleur/test/terraform-target-parity.test.ts"}
+name = re.compile(r'bastion_identity_dsn|SENTRY_ID_DSN|BASTION_IDENTITY_DSN', re.I)
+stray = []
+for f in files:
+    if not f or f in allow or f.endswith(".md") or f in ("apps/web-platform/infra/bastion-connector.sh", "apps/web-platform/infra/bastion-connector.test.sh"):
+        continue
+    try: t = open(os.path.join(root, f), errors="ignore").read()
+    except (IsADirectoryError, FileNotFoundError): continue
+    if name.search(t): stray.append(f)
+print("ok I3 confined" if not stray else f"BAD I3 confined: named outside the allowed files: {stray[:6]}")
+tf = "\n".join(strip(rd(f"apps/web-platform/infra/{f}")) for f in ("bastion.tf", "bastion-identity.tf"))
+print("ok I4 never unmarked" if not re.search(r'nonsensitive\([^)]*bastion_identity_dsn\b(?!_parts)', tf) else "BAD I4 never unmarked: nonsensitive() wraps the identity DSN")
+ci = rd("apps/web-platform/infra/bastion-cloud-init.yml").splitlines()
+depth, inside, hits = [], [], 0
+for l in ci:
+    m = re.match(r'^%\{ if (!?)bastion_tunnel_connector ~\}$', l)
+    if m: depth.append(m.group(1) == ""); continue
+    if re.match(r'^%\{ endif ~\}$', l) and depth: depth.pop(); continue
+    if "${bastion_identity_dsn}" in l:
+        hits += 1; inside.append(bool(depth) and depth[-1])
+print("ok I5 rendered once, inside a connector-on block" if hits == 1 and all(inside) else f"BAD I5 rendered: {hits} occurrence(s), inside-on={inside}")
+PY
+}
+o="$(id_rows "$ROOT" 2>&1)"
+for k in "I1 slug" "I2 output" "I3 confined" "I4 never unmarked" "I5 rendered once, inside a connector-on block"; do
+  cases=$((cases + 1))
+  if grep -qxF "ok $k" <<<"$o"; then pass "F8-$k (the identity project, ruling A)"; else fail "F8-$k" "$o"; fi
+done
+# The checker sees each breach: a scratch tree with one edit per row must turn exactly that row BAD.
+IDM="$WORK/idmut"
+# The identity trees are git repositories: build them under the shared fixture git environment (GIT_* location
+# variables swept, a ceiling at the tree root), so an inherited GIT_DIR cannot aim these writes at the caller's repo.
+mkdir -p "$IDM" || harness "mkdir $IDM failed"
+# shellcheck source=plugins/soleur/test/lib/git-fixture-env.sh
+source "${ROOT}/plugins/soleur/test/lib/git-fixture-env.sh"
+git_fixture_env "$IDM" || harness "git_fixture_env refused $IDM"
+id_mut() { # <label> <file> <from> <to> <want-BAD-key>
+  local d="$IDM/$((++IDN))" o; cases=$((cases + 1))
+  mkdir -p "$d"; (cd "$ROOT" && cp --parents -t "$d" "${ID_FILES[@]}") || { fail "identity mutation tree: $1"; return; }
+  git -C "$d" init -q && git -C "$d" add -A || { fail "identity mutation tree: $1"; return; }
+  if [[ "$2" == NEW:* ]]; then mkdir -p "$(dirname "$d/${2#NEW:}")"; printf '%s\n' "$4" > "$d/${2#NEW:}"
+  elif ! python3 -I - "$d/$2" "$3" "$4" <<'PY'
+import sys
+p, a, b = sys.argv[1:]
+t = open(p).read()
+if t.count(a) != 1: sys.exit(1)
+open(p, "w").write(t.replace(a, b))
+PY
+  then fail "identity mutation did not land: $1"; return; fi
+  git -C "$d" add -A || { fail "identity mutation tree: $1"; return; }
+  o="$(id_rows "$d" 2>&1)"
+  if grep -q "^BAD $5" <<<"$o"; then pass "identity mutation caught: $1"; else fail "identity mutation SURVIVED: $1" "$o"; fi
+}
+IDN=0
+ID_FILES=(tests/scripts/lib/bastion-host-replace-gate.sh apps/web-platform/infra/sentry/connector-identity.tf
+  apps/web-platform/infra/bastion.tf apps/web-platform/infra/bastion-identity.tf apps/web-platform/infra/bastion-cloud-init.yml)
+cases=$((cases + 1)); o="$(id_rows "$ROOT" 2>&1)"
+mkdir -p "$IDM/0"; (cd "$ROOT" && cp --parents -t "$IDM/0" "${ID_FILES[@]}") && git -C "$IDM/0" init -q && git -C "$IDM/0" add -A
+if [[ "$(id_rows "$IDM/0" 2>&1 | grep -c '^ok ')" -eq 5 ]]; then pass "identity control: the five-file scratch tree is all ok"; else fail "identity control" "$(id_rows "$IDM/0" 2>&1)"; fi
+id_mut "the guard's project literal changed" tests/scripts/lib/bastion-host-replace-gate.sh "_BHRG_ID_PROJECT=bastion-identity" "_BHRG_ID_PROJECT=web-platform" "I1"
+id_mut "the Sentry project's slug changed" apps/web-platform/infra/sentry/connector-identity.tf '  slug         = "bastion-identity"' '  slug         = "bastion-ident"' "I1"
+id_mut "the output no longer sensitive" apps/web-platform/infra/sentry/connector-identity.tf "  sensitive   = true" "  sensitive   = false" "I2"
+id_mut "a workflow names the identity DSN" "NEW:.github/workflows/leak.yml" - "env: { SENTRY_ID_DSN: x }" "I3"
+id_mut "a NEXT_PUBLIC env names it" "NEW:apps/web-platform/.env.example" - "NEXT_PUBLIC_BASTION_IDENTITY_DSN=" "I3"
+id_mut "nonsensitive() unwraps it" apps/web-platform/infra/bastion.tf "bastion_identity_dsn = local.bastion_tunnel_connector ? local.bastion_identity_dsn" "bastion_identity_dsn = local.bastion_tunnel_connector ? nonsensitive(local.bastion_identity_dsn)" "I4"
+id_mut "rendered outside the connector block" apps/web-platform/infra/bastion-cloud-init.yml "      SENTRY_INGEST_HOST=\${sentry_ingest_host}" "      SENTRY_INGEST_HOST=\${sentry_ingest_host}
+      ID=\${bastion_identity_dsn}" "I5"
+
 # ── Gate mutations: one exact replacement in the gate or the common file, sourced from a scratch copy ──
 # gmrow <label> <from> <to> <plan> <pin> <api> <msg>: the mutant must make that RED row FAIL through
 # row() itself, while the mutant still passes the canonical replace (so the edit weakened one arm).
@@ -774,6 +1334,13 @@ control "scratch_row: right rc, wrong substring" scratch_row "ctl" 0 "NO-SUCH-SU
 control "gmrow: a behaviour-identical mutant SURVIVES" gmrow "ctl" 'if [[ "$n" -gt 1 ]]; then' 'if [[ "$n" -gt 1 ]] ; then' \
   "$R" "$PIN" "$(mk "$A1" '.servers += [.servers[0] | .id = '"$OTHER"']')" "refusing to guess"
 control "gmrow: a mutation that does not land" gmrow "ctl" 'NO SUCH GATE TEXT' 'x' "$R" "$PIN" "$A1" "IDENTITY MISMATCH"
+control "cgrow: RED wanted, the guard passed" cgrow "ctl" RED "$SOLE" web-2 - 200 "$C_W" none
+control "cgrow: PASS wanted, the guard refused" cgrow "ctl" PASS "inert" web-2 - 503 x none
+control "cgrow: right verdict, wrong message" cgrow "ctl" RED "IDENTITY UNREADABLE" web-2 - 200 "$C_W" "$CID_B"
+control "cglive: the wanted calls differ" cglive "ctl" 0 "recovery" "census" bastion none
+control "cgmrow: a behaviour-identical mutant SURVIVES" cgmrow "ctl" '  if [[ "$n" -ge 2 ]]; then' \
+  '  if [[ "$n" -gt 1 ]]; then' r_f815 r_f830
+control "swrow: a workflow without the call read as clean" swrow "ctl" "$SW/a" clean
 control "gprow: a behaviour-identical mutant SURVIVES" gprow "ctl" '(.servers[0].id | tostring) == $pin' '(.servers[0].id | tostring) == ($pin)' "$R" "$PIN" "$A1"
 if h1_ok "$(h1_replay "$GATE_FN")"; then
   printf 'test-bastion-host-replace-gate: FAIL (CONTROL H1: the predicate accepted a replay against the REAL gate, which keeps every RED row passing)\n' >&2
@@ -781,7 +1348,7 @@ if h1_ok "$(h1_replay "$GATE_FN")"; then
 fi
 
 echo
-MIN_CASES=223  # measured 2026-12-08 (#12867 J-a review D1: 233 -> 223, R10-4/R10-6, R10-T1..T6 and M50/M51 deleted); 2026-12-07 (#12867 J-a: 211 -> 233, the R10, TOCTOU re-check and DR-1 rows and M50/M51; 2026-11-29 #13113: 195 -> 211, the Guard 2 heartbeat rows and M44-M49; 2026-11-28 H3; round 3: 193, the live-binding rows and M28-M43; review: 121 -> 136, the Guard 2 grep rows moved to the workflow suite, Q-R1/Q-R2/B5/B6 rows and mutations added; round 2: 144, the before.firewall_id rows and M26/M27)
+MIN_CASES=339  # #13894 review round 2: 313 -> 339, F8-P1..P21 and F8-X1..X5 (ruling E, the plan guard and the executed rows); 300 -> 313, F8-I1..I5, the identity control and 7 identity mutations (ruling A); #13894 review: 280 -> 300, F8-O1 x3, F8-26..34, L9-L12, R11, G4-M6..M8; #12867 C-a: 223 -> 280, the F8 / Guard 4 rows (F8-1..25, L1-L8, R1-R10, G4-M1/M2/M3/M5, F8-H1, S1-S6, E1-E3); measured 2026-12-08 (#12867 J-a review D1: 233 -> 223, R10-4/R10-6, R10-T1..T6 and M50/M51 deleted); 2026-12-07 (#12867 J-a: 211 -> 233, the R10, TOCTOU re-check and DR-1 rows and M50/M51; 2026-11-29 #13113: 195 -> 211, the Guard 2 heartbeat rows and M44-M49; 2026-11-28 H3; round 3: 193, the live-binding rows and M28-M43; review: 121 -> 136, the Guard 2 grep rows moved to the workflow suite, Q-R1/Q-R2/B5/B6 rows and mutations added; round 2: 144, the before.firewall_id rows and M26/M27)
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'test-bastion-host-replace-gate: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

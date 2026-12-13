@@ -1,9 +1,10 @@
 #!/bin/sh
-# soleur-bastion: the host-key proof and the ssh.service start gate (#12867 PR B, #12880 ruling).
+# soleur-bastion: the host-key + hybrid-PQ KEX proof and the ssh.service start gate (#12867 PR B, #12880, #13771).
 #
 # Installed by bastion-cloud-init.yml write_files to /usr/local/sbin/bastion-hostkey-proof.sh
 # (root:root 0700). POSIX sh (dash), no `set -e`. Two callers:
-#   proof  runcmd stage ssh_hostkey: prints one word; rc 0 ok | 1 FATAL | 2 could-not-measure.
+#   proof  runcmd stage ssh_hostkey: runs bastion_hostkey_proof then bastion_kex_proof; prints one word
+#          (ok | hostkey_* | kex_not_pq | sshd_t_failed | ssh_keygen_absent); rc 0 ok | 1 FATAL | 2 could-not-measure.
 #   gate   ssh.service ExecStartPre and ExecReload: refuses (exit 1, verdict written) unless the
 #          armed marker exists, the printed input chain is exactly the closed chain (policy drop
 #          header first, then the four accept rows, the connector row last), and the proof passes.
@@ -17,6 +18,9 @@
 # select a path, and PATH is reset here, outside the parity-checked function.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
+LC_ALL=C
+export LC_ALL
+unset GREP_OPTIONS
 
 # bastion_hostkey_proof <sshd -T dump> <Terraform public key>
 # A byte copy of git_data_hostkey_proof (cloud-init-git-data.yml) with only the name changed;
@@ -32,12 +36,33 @@ bastion_hostkey_proof() {
   echo ok
 }
 
+# bastion_kex_proof <sshd -T dump>
+bastion_kex_proof() {
+  if printf '%s\n' "$1" | LC_ALL=C awk '
+    { sub(/\r$/, "") }
+    tolower($1) == "kexalgorithms" {
+      n++
+      if (NF == 2) {
+        split(tolower($2), a, ",")
+        if (a[1] == "sntrup761x25519-sha512" || a[1] == "sntrup761x25519-sha512@openssh.com" || a[1] == "mlkem768x25519-sha256") ok = 1
+      }
+    }
+    END { exit !(n == 1 && ok == 1) }
+  '; then
+    echo ok
+  else
+    echo kex_not_pq
+    return 1
+  fi
+}
+
 # bastion_proof <sshd> <pin-file>
 bastion_proof() {
   install -d -m 0755 /run/sshd 2>/dev/null || :
   _bp_dump=$("$1" -T 2>/dev/null) || { echo sshd_t_failed; return 2; }
   _bp_pin=$(cat "$2" 2>/dev/null) || _bp_pin=
-  bastion_hostkey_proof "$_bp_dump" "$_bp_pin"
+  _bp_hk=$(bastion_hostkey_proof "$_bp_dump" "$_bp_pin") || { _bp_rc=$?; echo "$_bp_hk"; return "$_bp_rc"; }
+  bastion_kex_proof "$_bp_dump"
 }
 
 # _bastion_ipv4 <value>: a dotted quad of digits only (the env file is parsed, never sourced).

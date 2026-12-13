@@ -132,7 +132,7 @@ OUTCOMES = ["success", "failure", "skipped", "cancelled"]
 # missing, so the assertion named "the FULL outcome x class grid" quantified over 4 of 5 non-empty
 # enum members. It is unreachable on a schedule event today (only ALARM_SELFTEST=true emits it, and
 # a schedule supplies no inputs), which is exactly why leaving it out was invisible.
-CLASSES = ["pass", "drift", "readiness", "unavailable", "selftest", ""]
+CLASSES = ["pass", "drift", "readiness", "posture", "unavailable", "selftest", ""]
 
 # `on` parses to the boolean True under YAML 1.1, hence the two-key lookup.
 on = wf.get(True) or wf.get("on") or {}
@@ -358,15 +358,24 @@ if email:
                                         ("workflow_dispatch", True)):
                     fired = bool(gha_eval(ecetera, OUTCOME=outcome, OUTCLASS=cls,
                                           EVENT=event, SELFTEST=selftest))
-                    expected = (event == "schedule" or selftest) and cls in ("drift", "readiness")
+                    expected = (event == "schedule" or selftest) and cls in ("drift", "readiness", "posture")
                     if fired != expected:
                         wrong.append(f"{event}/selftest={selftest}/{outcome}/{cls or 'EMPTY'}: "
                                      f"fired={fired} want={expected}")
-        check("ops-email if: evaluated over outcome x class x event fires ONLY for drift/readiness "
+        check("ops-email if: evaluated over outcome x class x event fires ONLY for drift/readiness/posture "
               "on a schedule or selftest run",
-              not wrong, "; ".join(wrong[:4]) or "72 cells correct")
+              not wrong, "; ".join(wrong[:4]) or f"{len(OUTCOMES)*len(CLASSES)*3} cells correct")
     except Exception as exc:  # noqa: BLE001
         check("ops-email if: is evaluable", False, repr(exc))
+
+# --- (H2) #13772 Verify summary output wiring (steps.reassert.outputs.*, never steps.verify.outputs.*) ---
+summary_steps = by_name("verify summary")
+check("Verify summary step wires OUTCOME_CLASS and OUTCOME_REASON from steps.reassert.outputs.*",
+      len(summary_steps) == 1
+      and "steps.reassert.outputs.outcome_class" in str((summary_steps[0].get("env") or {}).get("OUTCOME_CLASS", ""))
+      and "steps.reassert.outputs.outcome_reason" in str((summary_steps[0].get("env") or {}).get("OUTCOME_REASON", ""))
+      and "steps.verify.outputs." not in str(summary_steps[0].get("env") or {}),
+      str(summary_steps[0].get("env") if summary_steps else "missing"))
 
 # --- (I) cron/monitor parity --------------------------------------------------------------------
 try:
@@ -451,16 +460,22 @@ try:
     produced = set(re.findall(r"emit_and_die\s+([a-z_]+)", lm))
     integrity = set(re.search(r"is_probe_integrity\(\)\s*\{.*?case.*?in\s*\n\s*([a-z_|]+)\)", ra, re.S).group(1).split("|"))
     at_rest = set(re.search(r"is_at_rest_drift\(\)\s*\{.*?case.*?in\s*\n\s*([a-z_|]+)\)", ra, re.S).group(1).split("|"))
-    # Deliberately unclassified by EITHER list: both are reached only after mountpoint, mount-source
+    posture = set(re.search(r"is_cipher_posture\(\)\s*\{.*?case.*?in\s*\n\s*([a-z_|]+)\)", ra, re.S).group(1).split("|"))
+    # Deliberately unclassified by ANY list: both are reached only after mountpoint, mount-source
     # and mapper-node checks have all passed, so "cryptsetup cannot describe it" is a tooling/parse
     # fault rather than plaintext at rest. They fall through to `unavailable`, which still alarms.
     TOOLING_FAULTS = {"cryptsetup_status_missing", "mapper_device_link_missing"}
-    unclassified = produced - integrity - at_rest - TOOLING_FAULTS
+    unclassified = produced - integrity - at_rest - posture - TOOLING_FAULTS
     check("every emit_and_die reason luks-monitor.sh can produce is classified by the workflow "
           "(a new at-rest reason must not silently fall through to unavailable)",
           not unclassified, sorted(unclassified))
     check("the at-rest allowlist contains no reason the producer cannot emit",
           not (at_rest - produced), sorted(at_rest - produced))
+    check("the cipher-posture allowlist contains no reason the producer cannot emit",
+          not (posture - produced), sorted(posture - produced))
+    check("the at-rest, cipher-posture, and probe-integrity allowlists are pairwise disjoint",
+          not (at_rest & posture) and not (integrity & posture) and not (at_rest & integrity),
+          sorted((at_rest & posture) | (integrity & posture) | (at_rest & integrity)))
     check("the tooling-fault carve-out is exactly the two documented parse failures",
           TOOLING_FAULTS <= produced, sorted(TOOLING_FAULTS - produced))
 except (FileNotFoundError, AttributeError) as exc:
@@ -715,7 +730,8 @@ EOS
     sed -n 's/^outcome_class=//p' "$out" | tail -1
   }
 
-  READYZ_OK='[luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8'
+  OK_CIPHER_LINE='[luks-monitor] OK: /mnt/data is LUKS-backed (device_type=crypto_LUKS mount_source=/dev/mapper/workspaces escrow=ok header=readable cipher=aes-xts-plain64 keysize=512 boot_id=3f07b655-31ab-48b9-b02d-013c6b08feba)'
+  READYZ_OK=$'[luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8\n'"$OK_CIPHER_LINE"
 
   expect_class() { # expect_class <label> <expected> <actual>
     if [[ "$3" == "$2" ]]; then ok "$1 -> $2"; else no "$1 -> expected '$2', got '${3:-<none>}'"; fi
@@ -725,9 +741,23 @@ EOS
   expect_class "POSITIVE CONTROL: healthy scheduled run" "pass" "$c_pass"
 
   # (#13702) Extended verdict line with 4 appended worktree/transcript LUKS fields still classifies pass
-  READYZ_OK_13702='[luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8 capacity=use=41%,mount=rw worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true'
+  READYZ_OK_13702=$'[luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8 capacity=use=41%,mount=rw worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true\n'"$OK_CIPHER_LINE"
   c_pass_13702=$(PRC=0 PLOG="$READYZ_OK_13702" HEALTH=200 drive)
   expect_class "#13702: extended SOLEUR_WORKSPACES_READYZ verdict line with 4 worktree/transcript LUKS fields" "pass" "$c_pass_13702"
+
+  # (#13772) Active LUKS cipher/keysize classification & positive-control verdict grep
+  c_posture=$(PRC=1 PLOG='[luks-monitor] FAIL (cipher_weak): cipher=aes-cbc-essiv:sha256 keysize=512' HEALTH=200 drive)
+  expect_class "#13772: rc=1 cipher_weak classifies as posture (non-legal-falsification)" "posture" "$c_posture"
+  c_cunread=$(PRC=1 PLOG='[luks-monitor] FAIL (cipher_unreadable): cipher=unknown keysize=unknown' HEALTH=200 drive)
+  expect_class "#13772: rc=1 cipher_unreadable classifies as unavailable" "unavailable" "$c_cunread"
+  c_cabs=$(PRC=0 PLOG='[luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8' HEALTH=200 drive)
+  expect_class "#13772: rc=0 with READYZ line but missing OK cipher=aes-xts-plain64 keysize=512 fails closed as unavailable" "unavailable" "$c_cabs"
+  c_cpre=$(PRC=0 PLOG=$'[luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8\n[luks-monitor] OK: /mnt/data is LUKS-backed (device_type=crypto_LUKS mount_source=/dev/mapper/workspaces escrow=ok header=readable boot_id=00000000-0000-0000-0000-000000000001)' HEALTH=200 drive)
+  expect_class "#13772: rc=0 with pre-#13772 OK line omitting cipher/keysize fails closed as unavailable" "unavailable" "$c_cpre"
+  c_cweak_ok=$(PRC=0 PLOG=$'[luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8\n[luks-monitor] OK: /mnt/data is LUKS-backed (device_type=crypto_LUKS mount_source=/dev/mapper/workspaces escrow=ok header=readable cipher=aes-cbc-essiv:sha256 keysize=512 boot_id=00000000-0000-0000-0000-000000000001)' HEALTH=200 drive)
+  expect_class "#13772: rc=0 with OK line carrying weak cipher fails closed as unavailable" "unavailable" "$c_cweak_ok"
+  c_cks_ok=$(PRC=0 PLOG=$'[luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8\n[luks-monitor] OK: /mnt/data is LUKS-backed (device_type=crypto_LUKS mount_source=/dev/mapper/workspaces escrow=ok header=readable cipher=aes-xts-plain64 keysize=256 boot_id=00000000-0000-0000-0000-000000000001)' HEALTH=200 drive)
+  expect_class "#13772: rc=0 with OK line carrying weak keysize fails closed as unavailable" "unavailable" "$c_cks_ok"
 
   # --- (#8706) the informational unit-state line: present, AFTER the probe, and verdict-neutral ---
   us_calls="$SCRATCH/calls.unitstate"
@@ -1086,10 +1116,10 @@ EOS
   # Reads the classes produced by fixtures that are NOT individually pinned above, so it is a real
   # floor rather than a tautology. (The earlier form read four values each already asserted three
   # lines above it, so it could not fail while those passed.)
-  produced=$(printf '%s\n' "$c_pass" "$c_drift" "$c_short" "$c_basemiss" "$c_selftest" "$c_rc2" \
+  produced=$(printf '%s\n' "$c_pass" "$c_drift" "$c_short" "$c_posture" "$c_basemiss" "$c_selftest" "$c_rc2" \
     | sort -u | grep -c '[a-z]' || true)
-  if [[ "$produced" -ge 5 ]]; then
-    ok "the fixture set produced all five non-empty outcome classes (pass/drift/readiness/unavailable/selftest)"
+  if [[ "$produced" -ge 6 ]]; then
+    ok "the fixture set produced all six non-empty outcome classes (pass/drift/readiness/posture/unavailable/selftest)"
   else
     no "the fixture set produced only $produced distinct classes — a battery that cannot produce every class proves nothing"
   fi
@@ -1229,13 +1259,36 @@ EOS
   d_title=$(title_of "$LAST_GH")
   CLASS=readiness RSN=readyz_not_ready alarm_drive
   r_title=$(title_of "$LAST_GH")
+  CLASS=posture RSN=cipher_weak alarm_drive
+  p_title=$(title_of "$LAST_GH")
+  p_labels="$(labels_of "$LAST_GH")"
+  p_body=$(cat "$SCRATCH/gh.body" 2>/dev/null || true)
+  case "$p_labels" in
+    *luks/class-posture*priority/p1-high*type/security*|*luks/class-posture*type/security*)
+      if [[ "$p_labels" == *priority/p1-high* && "$p_labels" == *action-required* && "$p_labels" != *priority/p0-critical* ]]; then
+        ok "#13772 posture carries luks/class-posture, type/security, priority/p1-high, action-required (never p0-critical)"
+      else
+        no "#13772 posture labels wrong: $p_labels"
+      fi ;;
+    *) no "#13772 posture missing expected labels: $p_labels" ;;
+  esac
+  case "$p_body" in
+    *"Internal symmetric-floor posture finding"*)
+      ok "#13772 posture alarm body carries internal symmetric-floor posture prose" ;;
+    *) no "#13772 posture alarm body missing posture prose: ${p_body:0:200}" ;;
+  esac
+  if [[ "$p_body" != *"Article 32 claim is FALSE"* && "$p_body" != *"Legal consequence"* ]]; then
+    ok "#13772 posture alarm body omits GDPR Article 32 legal-falsification escalation language"
+  else
+    no "#13772 posture alarm body leaked legal-falsification language: ${p_body:0:200}"
+  fi
   CLASS=unavailable RSN=ssh_transport alarm_drive
   u_title=$(title_of "$LAST_GH")
   CLASS=selftest RSN=alarm_selftest alarm_drive
   s_title=$(title_of "$LAST_GH")
-  distinct=$(printf '%s\n%s\n%s\n%s\n' "$d_title" "$r_title" "$u_title" "$s_title" | sort -u | grep -c . || true)
-  if [[ "$distinct" -ge 4 ]]; then
-    ok "the four classes route to four DISTINCT issue titles"
+  distinct=$(printf '%s\n%s\n%s\n%s\n%s\n' "$d_title" "$r_title" "$p_title" "$u_title" "$s_title" | sort -u | grep -c . || true)
+  if [[ "$distinct" -ge 5 ]]; then
+    ok "the five classes route to five DISTINCT issue titles"
   else
     no "the classes collapse to $distinct distinct title(s) — dedupe would merge unrelated findings"
   fi
@@ -1605,6 +1658,11 @@ else
   FX="$G3/fx"
   LUKS=crypto_LUKS; MAP=/dev/mapper/workspaces
   g3_probe 3600 $LUKS $MAP ok $G3_UUID_A > "$FX/p_ok"
+  g3_probe 3600 $LUKS $MAP ok $G3_UUID_A "cipher=aes-xts-plain64 keysize=512" > "$FX/p_cipher_ok"
+  g3_probe 3600 $LUKS $MAP ok $G3_UUID_A "cipher=aes-cbc-essiv keysize=512" > "$FX/p_cipher_weak"
+  g3_probe 3600 $LUKS $MAP ok $G3_UUID_A "cipher=aes-xts-plain64 keysize=256" > "$FX/p_keysize_weak"
+  g3_probe 3600 $LUKS $MAP ok $G3_UUID_A "cipher=aes-xts-plain64" > "$FX/p_cipher_asym"
+  g3_probe 3600 $LUKS $MAP ok $G3_UUID_A "keysize=512" > "$FX/p_keysize_asym"
   g3_probe 90000 $LUKS $MAP ok $G3_UUID_A "x_new_field=1" > "$FX/p_extra25h"
   g3_probe 97200 $LUKS $MAP ok $G3_UUID_A > "$FX/p_stale27h"
   g3_probe 3600 ext4 $MAP ok $G3_UUID_A > "$FX/p_ext4"
@@ -1868,8 +1926,14 @@ EOS
     scn S62-an-older-noop-row-does-not-block-a-newer-formatted-row p_ok r_old_noop_new_fmt none 0 1 0 iso green marker_written
     scn S42-doppler-set-fails    p_ok r_ok none nz 1 0 none query_failed marker_write FIXTURE_DOPPLER_SET_FAIL=1
     scn S43-read-back-mismatch   p_ok r_ok none nz 1 0 any  query_failed marker_readback FIXTURE_DOPPLER_SET_DIVERGE=1
+    # (#13772) Active cipher/keysize tokens: compliant GREEN, weak/asymmetric RED (absent stays GREEN via S01/S02)
+    scn S63-cipher-ok-is-GREEN        p_cipher_ok    r_ok none 0 1 0 iso  green marker_written
+    scn S64-cipher-weak-is-RED        p_cipher_weak  r_ok "$P" 1 0 1 none red   probe_cipher_weak
+    scn S65-keysize-weak-is-RED       p_keysize_weak r_ok "$P" 1 0 1 none red   probe_cipher_weak
+    scn S66-cipher-asymmetric-is-RED  p_cipher_asym  r_ok "$P" 1 0 1 none red   probe_cipher_weak
+    scn S67-keysize-asymmetric-is-RED p_keysize_asym r_ok "$P" 1 0 1 none red   probe_cipher_weak
   }
-  G3_EXPECTED_IDS="S01 S02 S03 S04 S05 S06 S07 S08 S09 S10 S11 S12 S13 S14 S15 S16 S17 S18 S19 S20 S21 S22 S23 S24 S25 S26 S27 S28 S29 S30 S31 S32 S33 S34 S35 S36 S37 S38 S39 S40 S41 S42 S43 S44 S45 S46 S47 S48 S49 S50 S51 S52 S53 S54 S55 S56 S57 S58 S59 S60 S61 S62"
+  G3_EXPECTED_IDS="S01 S02 S03 S04 S05 S06 S07 S08 S09 S10 S11 S12 S13 S14 S15 S16 S17 S18 S19 S20 S21 S22 S23 S24 S25 S26 S27 S28 S29 S30 S31 S32 S33 S34 S35 S36 S37 S38 S39 S40 S41 S42 S43 S44 S45 S46 S47 S48 S49 S50 S51 S52 S53 S54 S55 S56 S57 S58 S59 S60 S61 S62 S63 S64 S65 S66 S67"
 
   # ---- PRISTINE: the battery must be clean on the code as shipped, and every scenario is its OWN assertion ----
   G3_SB="$(g3_sandbox pristine)"
@@ -1880,7 +1944,27 @@ EOS
   done
   g3_got_ids="$(printf '%s\n' "${G3_RAN[@]}" | cut -c1-3 | sort -u | tr '\n' ' ')"
   g3_want_ids="$(tr ' ' '\n' <<<"$G3_EXPECTED_IDS" | sort -u | tr '\n' ' ')"
-  if [[ "$g3_got_ids" == "$g3_want_ids" && "${#G3_RAN[@]}" -eq 62 ]]; then ok "G3 the registered scenario set ran exactly (62 ids, each once)"; else no "G3 the scenario set drifted: ran [$g3_got_ids] (${#G3_RAN[@]} runs), expected [$g3_want_ids]"; fi
+  if [[ "$g3_got_ids" == "$g3_want_ids" && "${#G3_RAN[@]}" -eq 67 ]]; then ok "G3 the registered scenario set ran exactly (67 ids, each once)"; else no "G3 the scenario set drifted: ran [$g3_got_ids] (${#G3_RAN[@]} runs), expected [$g3_want_ids]"; fi
+
+  # (#13772) w2l_soak_scan pins row_green's `and cipher_ok` directly (+ mutation proving removal flips green)
+  g3_soak_weak="$(bash -c 'source "$1"; w2l_soak_scan "$2" 259200' _ "$G3_SB/scripts/lib/web2-luks-rows.sh" "$FX/p_cipher_weak" 2>/dev/null || true)"
+  if [[ "$g3_soak_weak" == "0 2" ]]; then
+    ok "G3 w2l_soak_scan counts weak-cipher OK rows as not_green_rows (0 2)"
+  else
+    no "G3 w2l_soak_scan did not count weak-cipher OK rows as not_green_rows (got '${g3_soak_weak:-<empty>}')"
+  fi
+  g3_sb_soak="$(g3_sandbox m8d)"
+  if g3_sub "$g3_sb_soak/scripts/lib/web2-luks-rows.sh" $'  and cipher_ok;\n' $';\n'; then
+    g3_soak_mut="$(bash -c 'source "$1"; w2l_soak_scan "$2" 259200' _ "$g3_sb_soak/scripts/lib/web2-luks-rows.sh" "$FX/p_cipher_weak" 2>/dev/null || true)"
+    if [[ "$g3_soak_mut" == "1 0" ]]; then
+      ok "G3 mutation 8d (row_green drops cipher_ok) -> w2l_soak_scan flips to 1 0"
+    else
+      no "G3 mutation 8d: dropping cipher_ok from row_green did not flip w2l_soak_scan to 1 0 ($g3_soak_mut)"
+    fi
+  else
+    no "G3 mutation 8d: the edit did not land exactly once"
+  fi
+  rm -rf "$g3_sb_soak"
 
   # the green scenario's two reads: host-scoped, unit-pinned, archive arm present, server-side age, no LIKE wildcard
   g3_scn "$G3_SB" "$FX/p_ok" "$FX/r_ok" none
@@ -2074,6 +2158,7 @@ PY
   g3_mut "7a failed query falls through and deletes" "S19" marker.sh $'if [[ "$qfail" -ne 0 ]]; then' 'if false; then'
   g3_mut "7b failed query passes the run"            "S20" marker.sh $'emit query_failed query\n  exit 1' $'emit query_failed query\n  exit 0'
   g3_mut "8a probe escrow=ok requirement dropped"    "S08" $LIB $'        elif ($r.f.escrow // "") != "ok" then "RED reason=probe_escrow"\n' ''
+  g3_mut "8c probe cipher_ok requirement dropped"    "S64 S65 S66 S67" $LIB $'        elif ($r | cipher_ok | not) then "RED reason=probe_cipher_weak"\n' ''
   g3_mut "8b readiness escrow=ok requirement dropped" "S09" $LIB $'        elif ($r.f.escrow // "") != "ok" then "RED reason=ready_escrow"\n' ''
   g3_mut "9a instance-level join dropped (a probe older than the readiness row certifies it)" "S29 S30 S33" $LIB \
     $'  if [[ "$ra" =~ ^[0-9]+$ ]] && (( pa > ra )); then printf \'RED reason=probe_predates_ready\\n\'; return 0; fi' ':'
@@ -2391,7 +2476,8 @@ printf '\n%s passed, %s failed\n' "$pass" "$fail"
 # `doppler run ... --` pipeline (+ mutation rows: pipeline broken, separator dropped) 352 -> 354 (measured green).
 # #12934 R4: the inner env must unset BASH_ENV/ENV (+ mutation row: the -u flags dropped) 354 -> 355 (measured green).
 # #13702: extended SOLEUR_WORKSPACES_READYZ verdict line with 4 worktree/transcript LUKS fields 355 -> 356 (measured green).
-WF_MIN_ASSERTIONS=356
+# #13772: active LUKS cipher/keysize posture class, positive-control OK grep (+ pre-#13772/weak negs), disjointness, alarm posture prose, Verify summary wiring, G3 S63..S67 + mut 8c/8d + soak_scan 356 -> 376 (measured green).
+WF_MIN_ASSERTIONS=376
 if [[ "$pass" -lt "$WF_MIN_ASSERTIONS" ]]; then
   echo "FAIL - only $pass assertions ran (floor $WF_MIN_ASSERTIONS) — fewer verdicts than expected; a green run here would be vacuous"
   exit 1

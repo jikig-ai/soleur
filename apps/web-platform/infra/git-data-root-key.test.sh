@@ -295,7 +295,24 @@ print("VAR_SENSITIVE=%d" % nsens)
 
 pfiles, pt = code(parent)
 print("PARENT_FILES=%d" % len(pfiles))
-print("PARENT_REMOTE_STATE=%d" % pt.count("terraform_remote_state"))
+# (#12867 C-a, #13894, CTO ruling A plumbing b) The property is "the parent never reads the
+# root-key state", not "the parent has no remote state at all": the parent now reads the Sentry
+# root's state (web-platform/sentry/terraform.tfstate) for the bastion connector identity. A
+# remote-state block counts as a violation when it names NO literal key (cannot be shown safe),
+# names this root's key, or mentions git-data-root-key anywhere; a mention outside a parseable
+# block counts too.
+_rs_bad = 0
+_rs_hdr = re.compile(r'^\s*data\s+"terraform_remote_state"\s+"[^"]+"\s*\{', re.M)
+_rs_blocks = 0
+for _m in _rs_hdr.finditer(pt):
+    _rs_blocks += 1
+    _b = block(pt[_m.start():], r'^\s*data\s+"terraform_remote_state"') or ""
+    _k = re.findall(r'^\s*key\s*=\s*"([^"]+)"', _b, re.M)
+    if len(_k) != 1 or _k[0] == "web-platform/git-data-root-key/terraform.tfstate" or "git-data-root-key" in _b:
+        _rs_bad += 1
+if pt.count("terraform_remote_state") != _rs_blocks + len(re.findall(r'data\.terraform_remote_state\.', pt)):
+    _rs_bad += 1
+print("PARENT_REMOTE_STATE=%d" % _rs_bad)
 mine = norm(block(t, r'^\s*provider\s+"github"\s*\{'))
 theirs = norm(block(strip(open(os.path.join(parent, "main.tf")).read()), r'^\s*provider\s+"github"\s*\{'))
 print("GITHUB_PROVIDER_PARITY=%d" % (1 if mine and mine == theirs else 0))
@@ -516,7 +533,7 @@ if [[ "${_pfiles:-0}" -lt 1 ]]; then
 fi
 cases=$((cases + 1))
 if [[ "$(fact "$ROOT_FACTS" PARENT_REMOTE_STATE)" == "0" ]]; then
-  pass "PARENT.no-remote-state: no terraform_remote_state across ${_pfiles} parent .tf file(s)"
+  pass "PARENT.no-remote-state: no terraform_remote_state reads the root-key state across ${_pfiles} parent .tf file(s)"
 else
   fail "PARENT.no-remote-state: the parent root references terraform_remote_state — it would read the root-key state (and the private key) into web-platform plans"
 fi

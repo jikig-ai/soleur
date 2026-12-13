@@ -174,10 +174,17 @@ STEP 4` early-exit guards in `scheduled-content-generator.yml` for parity.
 > itself files a self-reporting FAILED `[Scheduled] Content Generator - <date>`
 > issue (carrying `exitCode` / `durationMs` / redacted `stdoutTail`) so the run
 > is never silent. So for content-generator specifically, a silent window now
-> means the **handler fallback ALSO failed** — check Sentry for
-> `op: ensure-audit-issue-failed` (the GitHub-create itself erred), not just the
-> prompt. The 8 other always-create producers still rely on the prompt-only
-> guard; generalizing this fallback cohort-wide is a tracked follow-up.
+> means either: (1) an open `ci/content-generator-*` PR is already awaiting
+> merge on `main` (since #13981, the handler skips spawning Claude and emits
+> WARN marker `SOLEUR_CRON_OPEN_PR_SKIP` without opening a new audit issue —
+> check `bash scripts/betterstack-query.sh --grep SOLEUR_CRON_OPEN_PR_SKIP --since 14d`
+> and `gh pr list --state open --base main --json number,headRefName,title`),
+> (2) the open-PR dedup read failed closed (check Sentry for
+> `op: open-pr-dedup-read-failed`), or (3) the **handler fallback ALSO failed**
+> — check Sentry for `op: ensure-audit-issue-failed` (the GitHub-create itself
+> erred), not just the prompt. The 8 other always-create producers still rely on
+> the prompt-only guard; generalizing this fallback cohort-wide is a tracked
+> follow-up.
 
 > **bwrap bash-sandbox userns failure was a recurring H2 cause — now removed
 > from the cron path (#5000/#5004).** The cron eval substrate spawns

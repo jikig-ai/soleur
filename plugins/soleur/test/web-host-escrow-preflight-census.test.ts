@@ -401,10 +401,15 @@ describe("Guard 3: the real tree", () => {
   });
 
   test("the predicate is a -target/-replace ARGUMENT: the two state-presence jq loops are NOT host-creating", () => {
-    const ids = hostCreatingJobIds(WEB, realReadAction);
-    for (const notCreator of ["workspaces_luks_cutover", "workspaces_luks_recut"]) {
-      expect(WEB.jobs![notCreator], `${notCreator} must exist (a renamed job would make this row vacuous)`).toBeDefined();
-      expect(jobText(WEB.jobs![notCreator], realReadAction)).toContain("hcloud_server.web[");
+    const recutDoc = realDocs["workspaces-luks-recut.yml"];
+    expect(recutDoc, "workspaces-luks-recut.yml must exist (#8385 slice 3)").toBeDefined();
+    for (const [doc, notCreator] of [
+      [WEB, "workspaces_luks_cutover"],
+      [recutDoc, "workspaces_luks_recut"],
+    ] as const) {
+      const ids = hostCreatingJobIds(doc, realReadAction);
+      expect(doc.jobs![notCreator], `${notCreator} must exist (a renamed job would make this row vacuous)`).toBeDefined();
+      expect(jobText(doc.jobs![notCreator], realReadAction)).toContain("hcloud_server.web[");
       expect(ids).not.toContain(notCreator);
     }
   });

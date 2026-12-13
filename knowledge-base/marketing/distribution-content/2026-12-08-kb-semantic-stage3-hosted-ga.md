@@ -3,7 +3,7 @@ title: "Your AI Team Remembers Past Company Decisions by Meaning"
 type: announcement
 publish_date: 2026-12-11
 channels: discord, x, linkedin-personal
-status: scheduled
+status: published
 pr_reference: "#13716"
 ---
 

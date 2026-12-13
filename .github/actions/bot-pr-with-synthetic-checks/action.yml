@@ -253,8 +253,22 @@ runs:
         # Commit identity is the soleur-infra App's, the same pair the pin-bump script pins
         # (bump-inngest-bootstrap-pin.sh BOT_NAME/BOT_EMAIL): the PR author, the pusher and the
         # commit author are then one identity (ADR-285). cla.yml allowlists soleur-infra[bot].
-        git config user.name "soleur-infra[bot]"
-        git config user.email "335404629+soleur-infra[bot]@users.noreply.github.com"
+        # Hooks are caller-plantable code executing inside the composite's own git
+        # operations: pre-commit can stage foreign content AFTER every scan and
+        # check below, and pre-push inherits the App-token GIT_CONFIG_* environment
+        # (round-5 security review P1). The composite never relies on hooks, so
+        # every git invocation — including the ones inside git_remote — goes
+        # through this wrapper with hooks disabled. Read-only plumbing is wrapped
+        # too: uniformity beats reasoning about which plumbing respects hooks.
+        # Hooks are caller-plantable code executing inside the composite's own git
+        # operations: pre-commit can stage foreign content AFTER every scan and
+        # check below, and pre-push inherits the App-token GIT_CONFIG_* environment
+        # (round-5 security review P1). Every git invocation below therefore carries
+        # `-c core.hooksPath=/dev/null` explicitly and visibly — per-invocation
+        # rather than a wrapper function, so the hardening is auditable line by
+        # line and no shell-function indirection can be subverted.
+        git -c core.hooksPath=/dev/null config user.name "soleur-infra[bot]"
+        git -c core.hooksPath=/dev/null config user.email "335404629+soleur-infra[bot]@users.noreply.github.com"
         # Each staged path must be a regular file: a symlink or directory at an allowlisted
         # path would stage a tree the string-equality allowlist above never looked at.
         for p in "${PATHS[@]}"; do
@@ -263,8 +277,40 @@ runs:
             exit 1
           fi
         done
-        git add -- "${PATHS[@]}"
-        if git diff --cached --quiet; then
+        # Containment of the pre-existing index: `git commit` below commits the WHOLE
+        # index, not just the paths this step stages. A caller can stage arbitrary
+        # repo content before invoking the composite and it would ride into the bot
+        # PR under the fabricated required greens — ALLOWED_PATHS never looks at it
+        # (round-5 correctness review P1). Require the index to be empty relative to
+        # HEAD before we stage anything; refuse loudly otherwise.
+        if ! git -c core.hooksPath=/dev/null diff --cached --quiet; then
+          echo "::error::the git index is not empty before staging — pre-staged content would ride into the bot PR outside ALLOWED_PATHS. The composite must start from a clean index."
+          exit 1
+        fi
+        # Worktree containment: the validators this composite executes and the
+        # check-name SSOT it reads (scripts/required-checks.txt, .gitleaks.toml,
+        # the lint scripts) are worktree bytes. A caller can dirty them WITHOUT
+        # staging — the mutation never enters the bot commit, but the composite
+        # executes/reads the attacker-chosen bytes (round-5 security review P1).
+        # ALLOWED_PATHS already excludes validator paths from what may be staged,
+        # so the complete invariant is: unstaged modifications may exist ONLY in
+        # the paths this step is about to stage.
+        dirty_outside=0
+        while IFS= read -r -d '' dirty_path; do
+          in_paths=false
+          for p in "${PATHS[@]}"; do
+            [[ "$dirty_path" == "$p" ]] && { in_paths=true; break; }
+          done
+          if [[ "$in_paths" != "true" ]]; then
+            echo "::error::worktree-dirty path outside add-paths: '$dirty_path' — the composite executes/reads worktree bytes for its validators and would run caller-modified content."
+            dirty_outside=1
+          fi
+        done < <(git -c core.hooksPath=/dev/null diff --name-only -z)
+        if [[ "$dirty_outside" -ne 0 ]]; then
+          exit 1
+        fi
+        git -c core.hooksPath=/dev/null add -- "${PATHS[@]}"
+        if git -c core.hooksPath=/dev/null diff --cached --quiet; then
           echo "No changes to commit"
           exit 0
         fi
@@ -316,7 +362,7 @@ runs:
         # staged diff: an added `gitleaks:allow` line without an
         # `issue:#NNN <reason>` trailer fails loud, so the synthetic green is
         # earned regardless of what the digest's format becomes. Parity Test 9.
-        violations=$(git diff --cached --unified=0 -- \
+        violations=$(git -c core.hooksPath=/dev/null diff --cached --unified=0 -- \
             ':!.github/workflows/secret-scan.yml' \
             ':!apps/web-platform/scripts/lint-fixture-content.mjs' \
             ':!.gitleaks.toml' \
@@ -397,7 +443,7 @@ runs:
         _hdr="Authorization: basic $(printf '%s' "x-access-token:${_pr}" | base64 -w0)"
         git_remote() {
           GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
-            GIT_CONFIG_VALUE_0="$_hdr" git "$@"
+            GIT_CONFIG_VALUE_0="$_hdr" git -c core.hooksPath=/dev/null "$@"
         }
         # A same-day re-run finds the branch a failed earlier run left behind, and a plain push
         # would then be rejected as non-fast-forward with only raw git output. Name the recovery.
@@ -414,8 +460,30 @@ runs:
             exit 1
             ;;
         esac
-        git checkout -b "$BRANCH"
-        git commit -m "$COMMIT_MESSAGE"
+        # Containment of the base commits: GITHUB_REF pins the workflow ref, but the
+        # checked-out HEAD is caller-mutable — a caller staying legitimately on
+        # refs/heads/main can create local commits before invoking this composite, and
+        # ALLOWED_PATHS bounds only what THIS step stages, never what already sits in
+        # the history. Those commits would ride into the bot PR under the fabricated
+        # required greens below (confused deputy, round-4 security review). Require
+        # the starting HEAD to be contained in the live remote main line: compare
+        # base=main head=HEAD and refuse unless ahead_by is exactly 0. The API shape
+        # is exact for shallow checkouts where merge-base ancestry is not computable.
+        HEAD_SHA_BEFORE="$(git -c core.hooksPath=/dev/null rev-parse HEAD)"
+        ahead_by=""
+        if ! ahead_by="$(gh_app api "repos/${REPO}/compare/main...${HEAD_SHA_BEFORE}" --jq '.ahead_by' 2>/dev/null)"; then
+          echo "::error::could not verify HEAD containment in origin main (compare api failed); refusing to cut a bot branch from an unverified base."
+          exit 1
+        fi
+        if [[ "$ahead_by" != "0" ]]; then
+          echo "::error::HEAD ${HEAD_SHA_BEFORE} carries ${ahead_by} commit(s) not on origin main — the bot branch would ship them under fabricated required checks. The composite must start from a clean main-line checkout."
+          exit 1
+        fi
+        # Branch off the verified object, not the mutable HEAD ref — between the
+        # compare above and this checkout a caller-controlled process could move
+        # HEAD (TOCTOU); the SHA is the exact object whose ancestry was verified.
+        git -c core.hooksPath=/dev/null checkout -b "$BRANCH" "$HEAD_SHA_BEFORE"
+        git -c core.hooksPath=/dev/null commit -m "$COMMIT_MESSAGE"
         git_remote push -u origin "$BRANCH"
         # Pass PR body via --body-file so multi-line content would round-trip
         # cleanly if the single-line guard is ever relaxed.
@@ -442,7 +510,7 @@ runs:
             gh_app pr edit "$BRANCH" --add-label "$label"
           done <<< "$LABELS"
         fi
-        COMMIT_SHA=$(git rev-parse HEAD)
+        COMMIT_SHA=$(git -c core.hooksPath=/dev/null rev-parse HEAD)
         # Synthetic checks — satisfies CI Required + CLA Required rulesets on
         # main. Use the Checks API (/check-runs), NOT Statuses API; rulesets
         # require Check Runs from integration_id 15368. PRs authored as
@@ -470,6 +538,42 @@ runs:
           echo "::error::${REQUIRED_CHECKS_FILE} not found — the repo must be checked out before this action so CHECK_NAMES can be derived from the SSOT. Refusing to post an empty (deadlocking) synthetic set."
           exit 1
         fi
+        input_rc=0
+        python3 - "$REQUIRED_CHECKS_FILE" 2>/dev/null <<'PYEOF' || input_rc=$?
+        import sys
+        try:
+            data = open(sys.argv[1], "rb").read()
+        except OSError:
+            sys.exit(5)
+        if b"\0" in data:
+            sys.exit(1)
+        if data and not data.endswith(b"\n"):
+            sys.exit(2)
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            sys.exit(4)
+        PYEOF
+        if [[ "$input_rc" -eq 1 ]]; then
+          echo "::error::required-checks population contains a NUL byte" >&2
+          exit 1
+        fi
+        if [[ "$input_rc" -eq 2 ]]; then
+          echo "::error::required-checks population has an unterminated final line" >&2
+          exit 1
+        fi
+        if [[ "$input_rc" -eq 4 ]]; then
+          echo "::error::required-checks population is not valid UTF-8" >&2
+          exit 1
+        fi
+        if [[ "$input_rc" -ne 0 ]]; then
+          echo "::error::could not validate the required-checks population byte input" >&2
+          exit 1
+        fi
+        # Check names are byte-oriented measurement keys. Pin the parser to the
+        # C locale so Unicode whitespace stays exact data here just as it does in
+        # the wallclock watch/parity comparator; otherwise C.UTF-8 trims it away.
+        export LC_ALL=C
         CHECK_NAMES=()
         while IFS= read -r rcline; do
           [[ "$rcline" =~ ^[[:space:]]*# ]] && continue
@@ -480,7 +584,12 @@ runs:
           CHECK_NAMES+=("$rcline")
         done < "$REQUIRED_CHECKS_FILE"
         if (( ${#CHECK_NAMES[@]} == 0 )); then
-          echo "::error::no synthetic check names parsed from ${REQUIRED_CHECKS_FILE}"
+          echo "::error::no synthetic check names parsed from ${REQUIRED_CHECKS_FILE}" >&2
+          exit 1
+        fi
+        duplicate_count="$(printf '%s\n' "${CHECK_NAMES[@]}" | sort | uniq -d | wc -l | tr -d ' ')"
+        if (( duplicate_count > 0 )); then
+          echo "::error::required-checks population contains duplicate logical check names" >&2
           exit 1
         fi
         # Post one check-run per name, exactly once. cla-check / cla-evidence
@@ -502,13 +611,16 @@ runs:
               OUT_SUMMARY="${CHANGE_SUMMARY}"
               ;;
           esac
-          gh_gate api "repos/${REPO}/check-runs" \
+          if ! gh_gate api "repos/${REPO}/check-runs" \
             -f name="$check" \
             -f head_sha="$COMMIT_SHA" \
             -f status=completed \
             -f conclusion=success \
             -f "output[title]=${OUT_TITLE}" \
-            -f "output[summary]=${OUT_SUMMARY}"
+            -f "output[summary]=${OUT_SUMMARY}" >/dev/null 2>&1; then
+            echo "::error::posting synthetic check-run failed; gh response output is suppressed because it can echo check names" >&2
+            exit 1
+          fi
         done
         if [[ "$SKIP_AUTO_MERGE" != "true" ]]; then
           gh_app pr merge "$BRANCH" --squash --auto
