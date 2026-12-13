@@ -1022,10 +1022,10 @@ function runProbeWith(mutate: (lock: { schema_version: number; providers: Array<
 }
 
 // A second producer of the required ID list, independent of the probe's own list.
-const REQUIRED_IDS = ["cloudflare", "aws-core", "google-cloud", "azure"];
-const PROBE_EXPECTED_MSG = "expected cloudflare, aws-core, google-cloud and azure";
+const REQUIRED_IDS = ["cloudflare", "aws-core", "google-cloud", "azure", "terraform"];
+const PROBE_EXPECTED_MSG = "expected cloudflare, aws-core, google-cloud, azure and terraform";
 
-describe("Guard 2 — probe requires cloudflare, aws-core, google-cloud and azure", () => {
+describe("Guard 2 — probe requires cloudflare, aws-core, google-cloud, azure and terraform", () => {
   test("positive control: an unchanged copy of the committed lock passes through the override", async () => {
     const out = await runProbeWith(() => {});
     expect(out.status).toBe(0);
@@ -1035,6 +1035,15 @@ describe("Guard 2 — probe requires cloudflare, aws-core, google-cloud and azur
   test("row1: dropping azure fails with the expected-IDs message", async () => {
     const out = await runProbeWith((l) => {
       l.providers = l.providers.filter((p) => p.id !== "azure");
+    });
+    expect(out.status).not.toBe(0);
+    expect(out.stdout).not.toContain("PROVIDER_SKILLS_PROBE_OK");
+    expect(out.stderr).toContain(PROBE_EXPECTED_MSG);
+  });
+
+  test("row4: dropping terraform fails with the five-provider message", async () => {
+    const out = await runProbeWith((l) => {
+      l.providers = l.providers.filter((p) => p.id !== "terraform");
     });
     expect(out.status).not.toBe(0);
     expect(out.stdout).not.toContain("PROVIDER_SKILLS_PROBE_OK");
@@ -1995,5 +2004,51 @@ describe("terraform group — Guard 6 scope and byte identity (CTO U2, CLO M2(1)
       }
       expect(() => verifyHydratedPack(res.packDir, provider)).not.toThrow();
     });
+  });
+});
+
+describe("committed lock activates every terraform guard", () => {
+  const lock: { providers: ProviderLockEntry[] } = JSON.parse(readFileSync(COMMITTED_LOCK, "utf8"));
+  const tf = lock.providers.find((p) => p.id === "terraform");
+
+  test("terraform is pinned MPL-2.0 with no strip rules and no NOTICE (CTO C4 pins)", () => {
+    expect(tf?.display_name).toBe("HashiCorp Terraform");
+    expect(tf?.repo).toBe("hashicorp/agent-skills");
+    expect(tf?.license).toBe("MPL-2.0");
+    expect(tf?.commit_sha).toBe("5e30fa5c867ba6777c37e4206babfd08049c396f");
+    expect(tf?.archive_sha256).toBe("eed60ce7db8e282012be62363e7285fec2b85b0396b11a336fc9a487ea9967fc");
+    expect(tf?.license_sha256).toBe("3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04");
+    expect(tf?.notice_sha256).toBeNull();
+    expect(tf?.strip_rules).toEqual([]);
+    expect(tf?.entry_skill).toBeNull();
+  });
+
+  test("Guard 6 rows 1-2: terraform scope is exactly plugins/terraform/skills/**/*.md minus terraform-policy/examples", () => {
+    expect(tf?.include_globs).toEqual(TF_INCLUDE);
+    expect(tf?.exclude_globs).toEqual(TF_EXCLUDE);
+  });
+
+  test("terraform carries exactly the 2 audited precedence-arrow allowlist entries (CTO U5)", () => {
+    const allow = tf?.scan_allowlist ?? [];
+    expect(allow.length).toBe(2);
+    expect(allow.map((e) => [e.path, e.content_sha256, e.rule_ids])).toEqual([
+      [
+        "plugins/terraform/skills/provider-configuration/SKILL.md",
+        "27455b64f76edc92a21e9631153237aac5af090c6a1c52f77314ea555ee2845d",
+        ["write-credential-dotfile"],
+      ],
+      [
+        "plugins/terraform/skills/provider-configuration/references/credential-chain.md",
+        "5886af2c593dddb253f8e9b80b9454f95113b5c0680580aa517b61672d1e88e2",
+        ["write-credential-dotfile"],
+      ],
+    ]);
+    for (const e of allow) expect(e.reason).toMatch(/^Audited 2026-12-1[34]: .*precedence arrow/);
+  });
+
+  test("the committed lock validates with terraform in it, after azure", () => {
+    expect(() => validateLockfile(lock)).not.toThrow();
+    const ids = lock.providers.map((p) => p.id);
+    expect(ids.indexOf("terraform")).toBeGreaterThan(ids.indexOf("azure"));
   });
 });

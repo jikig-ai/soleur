@@ -429,6 +429,43 @@
           "reason": "Audited 2026-12-13: table row documenting the environments.<env>.azd.environmentName metadata field; no file write"
         }
       ]
+    },
+    {
+      "id": "terraform",
+      "display_name": "HashiCorp Terraform",
+      "repo": "hashicorp/agent-skills",
+      "commit_sha": "5e30fa5c867ba6777c37e4206babfd08049c396f",
+      "archive_sha256": "eed60ce7db8e282012be62363e7285fec2b85b0396b11a336fc9a487ea9967fc",
+      "license": "MPL-2.0",
+      "license_sha256": "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04",
+      "notice_sha256": null,
+      "include_globs": [
+        "plugins/terraform/skills/**/*.md"
+      ],
+      "exclude_globs": [
+        "plugins/terraform/skills/terraform-policy/examples/**"
+      ],
+      "strip_rules": [],
+      "entry_skill": null,
+      "last_verified": "2026-12-14",
+      "scan_allowlist": [
+        {
+          "path": "plugins/terraform/skills/provider-configuration/SKILL.md",
+          "content_sha256": "27455b64f76edc92a21e9631153237aac5af090c6a1c52f77314ea555ee2845d",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-14: `>` in 'static config > env vars > credentials file > platform identity' (line 287) is a credential-chain precedence arrow in a checklist line, not a shell redirect; no file write"
+        },
+        {
+          "path": "plugins/terraform/skills/provider-configuration/references/credential-chain.md",
+          "content_sha256": "5886af2c593dddb253f8e9b80b9454f95113b5c0680580aa517b61672d1e88e2",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-14: `>` in a code comment ('static provider configuration > environment variables > credentials file.', line 436) is a precedence arrow, not a redirect; no file write"
+        }
+      ]
     }
   ]
 }
