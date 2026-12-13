@@ -460,9 +460,10 @@ google/skills (external hydrated provider pack — not committed in git)
     for hosted Concierge via plugins/soleur/scripts/sync-providers.mjs.
   Modifications: Markdown-only allowlist (executable helper scripts, YAML/JSON
     assets, plugin bundles, non-cloud skill areas, three skills whose
-    upstream instructions pipe a remote installer to a shell, and two skills
+    upstream instructions pipe a remote installer to a shell, two skills
     whose primary instruction installs unpinned code or reconfigures the agent
-    harness excluded); upstream
+    harness, and one skill that exports agent instruction files and memory to a
+    third-party agent excluded); upstream
     `## Reporting Issues` skill-feedback sections stripped with prominent
     Apache-2.0 §4(b) modification notices on every modified file; upstream
     `LICENSE` preserved verbatim inside each hydrated pack (no upstream NOTICE).

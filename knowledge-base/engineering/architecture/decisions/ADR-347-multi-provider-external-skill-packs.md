@@ -88,7 +88,7 @@ If the weekly sync blocks `google-cloud` on an allowlisted path, re-audit the ch
 
 ### Tripwire hits
 
-A tripwire failure goes to human review. Judge the line by what it asks. If it asks for reports about the skill or pack, or tells the agent to file or post something, extend the strip rule or exclude the file. If it is escalation advice for a product defect the user is hitting, keep it verbatim; design a hash-pinned exemption mechanism when the first such case appears.
+A tripwire failure goes to human review. Judge the line by what it asks. If it asks for reports about the skill or pack, or tells the agent to file or post something, extend the strip rule or exclude the file. If it is escalation advice for a product defect the user is hitting, keep it verbatim; design a hash-pinned exemption mechanism when the first such case appears. That exemption is the same rule-plus-matched-line pin as the `scan_allowlist` change in #14094 and is built there.
 
 ### Reviewer recipe
 

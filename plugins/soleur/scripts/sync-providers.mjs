@@ -82,7 +82,7 @@ export const GOOGLE_ISSUE_TRACKER_URL_RE =
  * also blind the verifier. A renamed section ("Feedback") is not detected.
  */
 export const REPORTING_HEADING_TRIPWIRE_RE =
-  /^﻿?[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(?:#{1,6}[ \t]+)?(?:<\/?(?:h[1-6]|summary|details|a|b|strong|p|em)\b[^>\n]*>[ \t]*)*[^A-Za-z\n]{0,24}Report(?:ing)?(?:[^\S\n]|[​-‍⁠]|&nbsp;|&#x?[0-9a-f]+;)+(?:an?(?:[^\S\n]|[​-‍⁠]|&nbsp;|&#x?[0-9a-f]+;)+)?(?:issues?|bugs?)(?![A-Za-z0-9])/im;
+  /^\uFEFF?[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(?:#{1,6}[ \t]+)?(?:<\/?(?:h[1-6]|summary|details|a|b|strong|p|em)\b[^>\n]*>[ \t]*)*[^A-Za-z\n]{0,24}Report(?:ing)?(?:[^\S\n]|[\u200B-\u200D\u2060]|&nbsp;|&#x?[0-9a-f]+;)+(?:an?(?:[^\S\n]|[\u200B-\u200D\u2060]|&nbsp;|&#x?[0-9a-f]+;)+)?(?:issues?|bugs?)(?![A-Za-z0-9])/im;
 
 /** Strip rule for Cloudflare skill/product feedback sections and lines. */
 export const CLOUDFLARE_FEEDBACK_RULE = "cloudflare-feedback-sections";
