@@ -1347,10 +1347,15 @@ OBLIG19="The repo-wide ratchet lane is still owed before ready: quote the final 
 # between the words and the obligations must red too. The fixed prefix before the words is pinned once as well.
 TAIL19="): local battery NOT executed; this script read no CI state. Record in the PR Test plan: local battery NOT executed per operator constraint; operator declared CI test the gate. $OBLIG19"
 HEAD19="operator declared CI the gate (untrusted text from session-state.md: "
-t19o_ends() { # <line> -> "ends-once" when the line ends with TAIL19, holds OBLIG19 once and HEAD19 once
+# The WHOLE line is pinned (TD-E2/PAT-7): text inserted before HEAD19, or between the operator's words and TAIL19,
+# keeps an ends-with check and both counts green; equality with the composed line sees it. WORDS19 is the token
+# fixture's (TOK18) operator words, exactly as the gate echoes them.
+WORDS19="Rely on CI required test check"
+LINE19="battery-owed: SKIPPABLE — ${HEAD19}${WORDS19}${TAIL19}"
+t19o_ends() { # <line> -> "ends-once" when the line IS LINE19 (so it holds HEAD19, OBLIG19 and TAIL19 once, in place)
   local n h; n="$(grep -oF -- "$OBLIG19" <<<"$1" | grep -c '' | tr -d ' ')"; h="$(grep -oF -- "$HEAD19" <<<"$1" | grep -c '' | tr -d ' ')"
-  if [[ "$1" == *"$TAIL19" && "$n" == 1 && "$h" == 1 ]]; then echo ends-once
-  else echo "ends=$([[ "$1" == *"$TAIL19" ]] && echo y || echo n) count=$n head=$h"; fi
+  if [[ "$1" == "$LINE19" && "$n" == 1 && "$h" == 1 ]]; then echo ends-once
+  else echo "exact=$([[ "$1" == "$LINE19" ]] && echo y || echo n) ends=$([[ "$1" == *"$TAIL19" ]] && echo y || echo n) count=$n head=$h"; fi
 }
 for _mode in bare token-only; do
   if [[ "$_mode" == bare ]]; then O19O="$(run_gate_args_out "$W19b2" "$S19b2")"; else O19O="$(run_gate_args_out "$W19b2" "$S19b2" "$TOKFLAG")"; fi
@@ -1377,6 +1382,18 @@ open(p, "w").write(s.replace(o, "are owed to CI), unless the lane passed\""))' "
   if [[ "$(t19o_ends "$L19M")" != ends-once ]]; then assert_eq red red "T19b-obligations (mutant) an appended ', unless' clause goes RED"
   else assert_eq red still-green "T19b-obligations (mutant) an appended ', unless' clause goes RED"; fi
 else assert_eq landed "mutation did not land" "T19b-obligations (mutant) mutation lands exactly once"; fi
+# Mutant 2 (TD-E2): a negating clause between the operator's words and the fixed tail keeps the ending and every
+# count at 1; only the whole-line pin sees it.
+M19P="$(mktemp -d)/battery-owed-mut2.sh"; cp "$GATE" "$M19P"
+if python3 -I -c '
+import sys; p = sys.argv[1]; s = open(p).read(); o = "${OPERATOR_CI_WORDS}): local battery"
+if s.count(o) != 1: sys.exit(1)
+open(p, "w").write(s.replace(o, "${OPERATOR_CI_WORDS}; none of this is owed): local battery"))' "$M19P"; then
+  _saved="$GATE"; GATE="$M19P"; L19P="$(run_gate_args_out "$W19b2" "$S19b2" "$TOKFLAG" | grep -F 'SKIPPABLE' | grep -F 'operator declared CI the gate' || true)"; GATE="$_saved"
+  assert_has "$L19P" "none of this is owed" "T19b-obligations (mutant 2 precondition) the mutant prints its inserted clause"
+  if [[ "$(t19o_ends "$L19P")" != ends-once ]]; then assert_eq red red "T19b-obligations (mutant 2) a clause inserted after the operator's words goes RED"
+  else assert_eq red still-green "T19b-obligations (mutant 2) a clause inserted after the operator's words goes RED"; fi
+else assert_eq landed "mutation did not land" "T19b-obligations (mutant 2) mutation lands exactly once"; fi
 
 # --- T19c: the infra surface still wins --------------------------------------
 new_fixture_root R19c; W19c="$(build_fixture "$R19c")"; S19c="$R19c/stub"
@@ -1912,4 +1929,4 @@ reason_args "$W21f" "$S21f" "no operator ci-is-the-gate token" "T21f the reason 
 # The floor counts the instrument self-test's two rows plus every row above.
 # Set EQUAL to the current count, not below it: slack is budget for a silently
 # deleted row.
-print_results 497
+print_results 499

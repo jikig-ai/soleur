@@ -524,7 +524,9 @@ Write each guard's failing rows (Guard Contract matrices below) before the code 
     workflow-consumer suites when the diff touches .github/workflows/ (the lane's workflow-consumers
     member)". Update the header exit-table comment for 42. **`ship-battery-owed.test.sh`**: row
     `T19b-obligations` (bare and `--token-only` runs, mirroring T19b-lane) asserting each obligation
-    phrase appears exactly once in the SKIPPABLE line.
+    phrase appears exactly once in the SKIPPABLE line. [Amended at review: FR1-F4, V-7 and TD-E2 replaced the
+    quoted text above with the shipped wording in `battery-owed.sh`, and the row now pins the whole SKIPPABLE line
+    byte-exact (`LINE19`), with mutants for an appended `, unless` clause and a clause inserted after the operator's words.]
 
 ### Phase 5 — TIMEOUT is not branch-red (P9)
 
@@ -953,6 +955,7 @@ helper's own output so a no-op mutant is visible.
 
 **Property.** The `ci-is-the-gate` SKIPPABLE line names the lane, the repo-wide guards, the token
 sweeps, `test-affected-kb-consumers` and the workflow-consumer suites, each exactly once.
+[Amended at review (FR1-F4, V-7, TD-E2): the line is pinned whole and byte-exact, not phrase by phrase only.]
 
 **Assembly.** One `skippable` call in `battery-owed.sh`; the `--token-only` and bare paths both
 reach it (T19b-lane already runs both).
