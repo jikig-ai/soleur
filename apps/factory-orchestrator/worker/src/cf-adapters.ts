@@ -7,15 +7,23 @@
  */
 
 import {
+  CONTROL_OR_SEP_RE,
+  FORBIDDEN_PROTO_KEYS,
   GuardRefusalError,
   UTF8_DECODER,
+  UTF8_ENCODER,
   assertSegmentId,
+  bytesToHex,
+  hexToBytes,
   isRecord,
   readCapped,
   type TelemetrySink,
 } from "./contracts.ts";
+import type { QueueBindingPort, R2BucketPort, R2ListResultPort, R2ObjectPort } from "./compounding-pipeline.ts";
 import type { MainGuardStorage, MainGuardStorageTxn } from "./main-guard-do.ts";
 import type { NonceReplayStore, WorkflowStepPort } from "./workflow.ts";
+
+export const CALLBACK_INBOX_HMAC_DOMAIN = "soleur-factory/v1/callback-inbox";
 
 /**
  * Durable cross-isolate callback deduplication and nonce replay inbox port.
@@ -25,28 +33,14 @@ import type { NonceReplayStore, WorkflowStepPort } from "./workflow.ts";
  * EU-pinned durable deduplication store.
  */
 export interface DurableCallbackInboxPort {
-  /**
-   * Atomically checks & records a nonce across isolates.
-   * Returns `false` if the nonce was already seen and unexpired; `true` if fresh.
-   */
   checkAndRecordNonce(
     scope: "callback" | "main_guard_edge",
     nonce: string,
     nowMs: number,
     ttlMs: number,
   ): Promise<boolean>;
-
-  /**
-   * Atomically claims an in-flight callback dedup key before invoking
-   * `orchestrator.deliverEvent`. Returns `"duplicate"` if already processed or
-   * currently in-flight; `"claimed"` if this caller owns delivery.
-   */
   claimCallback(dedupKey: string, nowMs: number, leaseMs: number): Promise<"claimed" | "duplicate">;
-
-  /** Marks a claimed callback dedup key as durably processed for `ttlMs`. */
   completeCallback(dedupKey: string, nowMs: number, ttlMs: number): Promise<void>;
-
-  /** Releases an in-flight claim when delivery fails before completion so retries proceed. */
   releaseCallbackClaim(dedupKey: string): Promise<void>;
 }
 
@@ -59,22 +53,97 @@ interface InboxPersistedRecord {
 const INBOX_STORAGE_KEY = "durable_callback_inbox_v1";
 const INBOX_MAX_ENTRIES = 10_000;
 const INBOX_MAX_BODY_BYTES = 16 * 1024;
+const MAX_KEY_LEN = 256;
+const MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_LEASE_MS = 10 * 60 * 1000;
+
+const INBOX_KEY_CACHE = new Map<string, Promise<CryptoKey>>();
+
+function importInboxHmacKey(secret: string): Promise<CryptoKey> {
+  const cached = INBOX_KEY_CACHE.get(secret);
+  if (cached !== undefined) return cached;
+  if (INBOX_KEY_CACHE.size >= 16) INBOX_KEY_CACHE.clear();
+  const encoded = UTF8_ENCODER.encode(secret);
+  const raw = new Uint8Array(new ArrayBuffer(encoded.byteLength));
+  raw.set(encoded);
+  const promise = crypto.subtle.importKey(
+    "raw",
+    raw,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"],
+  );
+  INBOX_KEY_CACHE.set(secret, promise);
+  return promise;
+}
+
+function buildDomainSeparatedInboxBytes(bodyBytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  const prefix = UTF8_ENCODER.encode(`${CALLBACK_INBOX_HMAC_DOMAIN}\n`);
+  const out = new Uint8Array(new ArrayBuffer(prefix.byteLength + bodyBytes.byteLength));
+  out.set(prefix, 0);
+  out.set(bodyBytes, prefix.byteLength);
+  return out;
+}
+
+async function signInboxBodyHex(secret: string, bodyBytes: Uint8Array): Promise<string> {
+  const key = await importInboxHmacKey(secret);
+  const sig = await crypto.subtle.sign("HMAC", key, buildDomainSeparatedInboxBytes(bodyBytes));
+  return bytesToHex(new Uint8Array(sig));
+}
+
+async function verifyInboxBodyHex(
+  secret: string,
+  bodyBytes: Uint8Array,
+  signatureHex: string,
+): Promise<boolean> {
+  if (secret.length === 0) return false;
+  const sigBytes = hexToBytes(signatureHex);
+  if (sigBytes === null || sigBytes.byteLength !== 32) return false;
+  const key = await importInboxHmacKey(secret);
+  return crypto.subtle.verify("HMAC", key, sigBytes, buildDomainSeparatedInboxBytes(bodyBytes));
+}
+
+function isValidInboxKey(key: unknown): key is string {
+  return (
+    typeof key === "string" &&
+    key.length > 0 &&
+    key.length <= MAX_KEY_LEN &&
+    !CONTROL_OR_SEP_RE.test(key) &&
+    !FORBIDDEN_PROTO_KEYS.has(key)
+  );
+}
+
+function isPositiveFiniteInt(v: unknown, max: number): v is number {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 && v <= max;
+}
+
+function hasForbiddenKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  for (const k of Object.keys(obj)) {
+    if (FORBIDDEN_PROTO_KEYS.has(k) || !allowed.has(k)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function pruneExpired(
   map: Record<string, number>,
   nowMs: number,
   maxEntries: number,
-): Record<string, number> {
-  const entries = Object.entries(map).filter(([, expiresAt]) => expiresAt > nowMs);
+): { readonly next: Record<string, number>; readonly changed: boolean } {
+  const rawEntries = Object.entries(map);
+  const entries = rawEntries.filter(([, expiresAt]) => expiresAt > nowMs);
+  let changed = entries.length !== rawEntries.length;
   if (entries.length > maxEntries) {
     entries.sort((a, b) => a[1] - b[1]);
     entries.splice(0, entries.length - maxEntries);
+    changed = true;
   }
   const out: Record<string, number> = Object.create(null) as Record<string, number>;
   for (const [k, v] of entries) {
     out[k] = v;
   }
-  return out;
+  return { next: out, changed };
 }
 
 function emptyInboxRecord(): InboxPersistedRecord {
@@ -88,8 +157,9 @@ function emptyInboxRecord(): InboxPersistedRecord {
 /**
  * Durable-Object-storage-backed cross-isolate nonce & callback dedup inbox.
  *
- * Uses lazy on-write TTL pruning (zero alarms, hibernation-safe) and serializes
- * mutations inside `storage.transaction(...)`.
+ * Uses lazy on-write TTL pruning (zero alarms, hibernation-safe), skips writes
+ * on unchanged duplicate/replay rejections, and serializes mutations inside
+ * `storage.transaction(...)`.
  */
 export class DoStorageCallbackInbox implements DurableCallbackInboxPort {
   private readonly storage: MainGuardStorage;
@@ -118,12 +188,17 @@ export class DoStorageCallbackInbox implements DurableCallbackInboxPort {
     nowMs: number,
     ttlMs: number,
   ): Promise<boolean> {
+    if (!isValidInboxKey(nonce) || !Number.isFinite(nowMs) || !isPositiveFiniteInt(ttlMs, MAX_TTL_MS)) {
+      throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid inbox nonce parameters");
+    }
     const scopedKey = `${scope}:${nonce}`;
     return this.storage.transaction(async (txn) => {
       const state = await this.load(txn);
-      const nonces = pruneExpired(state.nonces, nowMs, this.maxEntries);
+      const { next: nonces, changed } = pruneExpired(state.nonces, nowMs, this.maxEntries);
       if (nonces[scopedKey] !== undefined) {
-        await txn.put(INBOX_STORAGE_KEY, { ...state, nonces });
+        if (changed) {
+          await txn.put(INBOX_STORAGE_KEY, { ...state, nonces });
+        }
         return false;
       }
       nonces[scopedKey] = nowMs + ttlMs;
@@ -137,34 +212,48 @@ export class DoStorageCallbackInbox implements DurableCallbackInboxPort {
     nowMs: number,
     leaseMs: number,
   ): Promise<"claimed" | "duplicate"> {
+    if (!isValidInboxKey(dedupKey) || !Number.isFinite(nowMs) || !isPositiveFiniteInt(leaseMs, MAX_LEASE_MS)) {
+      throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid inbox claim parameters");
+    }
     return this.storage.transaction(async (txn) => {
       const state = await this.load(txn);
-      const processed = pruneExpired(state.processed, nowMs, this.maxEntries);
-      const inFlight = pruneExpired(state.inFlight, nowMs, this.maxEntries);
-      if (processed[dedupKey] !== undefined || inFlight[dedupKey] !== undefined) {
-        await txn.put(INBOX_STORAGE_KEY, { ...state, processed, inFlight });
+      const pRes = pruneExpired(state.processed, nowMs, this.maxEntries);
+      const fRes = pruneExpired(state.inFlight, nowMs, this.maxEntries);
+      if (pRes.next[dedupKey] !== undefined || fRes.next[dedupKey] !== undefined) {
+        if (pRes.changed || fRes.changed) {
+          await txn.put(INBOX_STORAGE_KEY, { ...state, processed: pRes.next, inFlight: fRes.next });
+        }
         return "duplicate";
       }
-      inFlight[dedupKey] = nowMs + leaseMs;
-      await txn.put(INBOX_STORAGE_KEY, { ...state, processed, inFlight });
+      fRes.next[dedupKey] = nowMs + leaseMs;
+      await txn.put(INBOX_STORAGE_KEY, { ...state, processed: pRes.next, inFlight: fRes.next });
       return "claimed";
     });
   }
 
   async completeCallback(dedupKey: string, nowMs: number, ttlMs: number): Promise<void> {
+    if (!isValidInboxKey(dedupKey) || !Number.isFinite(nowMs) || !isPositiveFiniteInt(ttlMs, MAX_TTL_MS)) {
+      throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid inbox complete parameters");
+    }
     await this.storage.transaction(async (txn) => {
       const state = await this.load(txn);
-      const processed = pruneExpired(state.processed, nowMs, this.maxEntries);
-      const inFlight = pruneExpired(state.inFlight, nowMs, this.maxEntries);
-      delete inFlight[dedupKey];
-      processed[dedupKey] = nowMs + ttlMs;
-      await txn.put(INBOX_STORAGE_KEY, { ...state, processed, inFlight });
+      const pRes = pruneExpired(state.processed, nowMs, this.maxEntries);
+      const fRes = pruneExpired(state.inFlight, nowMs, this.maxEntries);
+      delete fRes.next[dedupKey];
+      pRes.next[dedupKey] = nowMs + ttlMs;
+      await txn.put(INBOX_STORAGE_KEY, { ...state, processed: pRes.next, inFlight: fRes.next });
     });
   }
 
   async releaseCallbackClaim(dedupKey: string): Promise<void> {
+    if (!isValidInboxKey(dedupKey)) {
+      return;
+    }
     await this.storage.transaction(async (txn) => {
       const state = await this.load(txn);
+      if (state.inFlight[dedupKey] === undefined) {
+        return;
+      }
       const inFlight = Object.assign(
         Object.create(null) as Record<string, number>,
         state.inFlight,
@@ -175,10 +264,6 @@ export class DoStorageCallbackInbox implements DurableCallbackInboxPort {
   }
 }
 
-/**
- * Adapts a `DurableCallbackInboxPort` to the `NonceReplayStore` interface used
- * by `verifyCanonicalHmacHeader()`.
- */
 export function createDurableNonceStoreAdapter(
   inbox: DurableCallbackInboxPort,
   scope: "callback" | "main_guard_edge",
@@ -190,9 +275,14 @@ export function createDurableNonceStoreAdapter(
   };
 }
 
+const CHECK_NONCE_KEYS = new Set(["op", "scope", "nonce", "nowMs", "ttlMs"]);
+const CLAIM_CALLBACK_KEYS = new Set(["op", "dedupKey", "nowMs", "leaseMs"]);
+const COMPLETE_CALLBACK_KEYS = new Set(["op", "dedupKey", "nowMs", "ttlMs"]);
+const RELEASE_CALLBACK_KEYS = new Set(["op", "dedupKey"]);
+
 /**
- * HTTP-RPC Durable Object handler wrapping `DoStorageCallbackInbox` so
- * `CallbackInboxDOEntrypoint` serves cross-isolate calls over internal DO RPC.
+ * HTTP-RPC Durable Object handler wrapping `DoStorageCallbackInbox` with
+ * constant-time domain-separated HMAC-SHA256 authentication.
  */
 export class CallbackInboxDO {
   private readonly inbox: DoStorageCallbackInbox;
@@ -210,18 +300,20 @@ export class CallbackInboxDO {
         headers: { "content-type": "application/json" },
       });
     }
-    const token = request.headers.get("x-soleur-inbox-secret") ?? "";
-    if (this.internalSecret.length === 0 || token !== this.internalSecret) {
-      return new Response(JSON.stringify({ reason: "invalid_signature" }), {
-        status: 401,
-        headers: { "content-type": "application/json" },
-      });
-    }
 
     const bodyRead = await readCapped(request, INBOX_MAX_BODY_BYTES);
     if (!bodyRead.ok) {
       return new Response(JSON.stringify({ reason: bodyRead.reason }), {
         status: 413,
+        headers: { "content-type": "application/json" },
+      });
+    }
+
+    const sigHex = request.headers.get("x-soleur-inbox-signature") ?? "";
+    const sigValid = await verifyInboxBodyHex(this.internalSecret, bodyRead.bytes, sigHex);
+    if (!sigValid) {
+      return new Response(JSON.stringify({ reason: "invalid_signature" }), {
+        status: 401,
         headers: { "content-type": "application/json" },
       });
     }
@@ -244,22 +336,25 @@ export class CallbackInboxDO {
 
     const op = parsed["op"];
     if (op === "check_nonce") {
-      const scope = parsed["scope"];
-      const nonce = parsed["nonce"];
-      const nowMs = parsed["nowMs"];
-      const ttlMs = parsed["ttlMs"];
       if (
-        (scope !== "callback" && scope !== "main_guard_edge") ||
-        typeof nonce !== "string" ||
-        typeof nowMs !== "number" ||
-        typeof ttlMs !== "number"
+        hasForbiddenKeys(parsed, CHECK_NONCE_KEYS) ||
+        (parsed["scope"] !== "callback" && parsed["scope"] !== "main_guard_edge") ||
+        !isValidInboxKey(parsed["nonce"]) ||
+        typeof parsed["nowMs"] !== "number" ||
+        !Number.isFinite(parsed["nowMs"]) ||
+        !isPositiveFiniteInt(parsed["ttlMs"], MAX_TTL_MS)
       ) {
         return new Response(JSON.stringify({ reason: "invalid_envelope_value" }), {
           status: 400,
           headers: { "content-type": "application/json" },
         });
       }
-      const fresh = await this.inbox.checkAndRecordNonce(scope, nonce, nowMs, ttlMs);
+      const fresh = await this.inbox.checkAndRecordNonce(
+        parsed["scope"],
+        parsed["nonce"],
+        parsed["nowMs"],
+        parsed["ttlMs"],
+      );
       return new Response(JSON.stringify({ fresh }), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -267,20 +362,23 @@ export class CallbackInboxDO {
     }
 
     if (op === "claim_callback") {
-      const dedupKey = parsed["dedupKey"];
-      const nowMs = parsed["nowMs"];
-      const leaseMs = parsed["leaseMs"];
       if (
-        typeof dedupKey !== "string" ||
-        typeof nowMs !== "number" ||
-        typeof leaseMs !== "number"
+        hasForbiddenKeys(parsed, CLAIM_CALLBACK_KEYS) ||
+        !isValidInboxKey(parsed["dedupKey"]) ||
+        typeof parsed["nowMs"] !== "number" ||
+        !Number.isFinite(parsed["nowMs"]) ||
+        !isPositiveFiniteInt(parsed["leaseMs"], MAX_LEASE_MS)
       ) {
         return new Response(JSON.stringify({ reason: "invalid_envelope_value" }), {
           status: 400,
           headers: { "content-type": "application/json" },
         });
       }
-      const result = await this.inbox.claimCallback(dedupKey, nowMs, leaseMs);
+      const result = await this.inbox.claimCallback(
+        parsed["dedupKey"],
+        parsed["nowMs"],
+        parsed["leaseMs"],
+      );
       return new Response(JSON.stringify({ result }), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -288,20 +386,19 @@ export class CallbackInboxDO {
     }
 
     if (op === "complete_callback") {
-      const dedupKey = parsed["dedupKey"];
-      const nowMs = parsed["nowMs"];
-      const ttlMs = parsed["ttlMs"];
       if (
-        typeof dedupKey !== "string" ||
-        typeof nowMs !== "number" ||
-        typeof ttlMs !== "number"
+        hasForbiddenKeys(parsed, COMPLETE_CALLBACK_KEYS) ||
+        !isValidInboxKey(parsed["dedupKey"]) ||
+        typeof parsed["nowMs"] !== "number" ||
+        !Number.isFinite(parsed["nowMs"]) ||
+        !isPositiveFiniteInt(parsed["ttlMs"], MAX_TTL_MS)
       ) {
         return new Response(JSON.stringify({ reason: "invalid_envelope_value" }), {
           status: 400,
           headers: { "content-type": "application/json" },
         });
       }
-      await this.inbox.completeCallback(dedupKey, nowMs, ttlMs);
+      await this.inbox.completeCallback(parsed["dedupKey"], parsed["nowMs"], parsed["ttlMs"]);
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -309,14 +406,16 @@ export class CallbackInboxDO {
     }
 
     if (op === "release_callback") {
-      const dedupKey = parsed["dedupKey"];
-      if (typeof dedupKey !== "string") {
+      if (
+        hasForbiddenKeys(parsed, RELEASE_CALLBACK_KEYS) ||
+        !isValidInboxKey(parsed["dedupKey"])
+      ) {
         return new Response(JSON.stringify({ reason: "invalid_envelope_value" }), {
           status: 400,
           headers: { "content-type": "application/json" },
         });
       }
-      await this.inbox.releaseCallbackClaim(dedupKey);
+      await this.inbox.releaseCallbackClaim(parsed["dedupKey"]);
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -338,8 +437,8 @@ export interface CallbackInboxDONamespace {
 }
 
 /**
- * Worker-side client calling the EU-pinned `CallbackInboxDO` namespace.
- * Always pins `.jurisdiction("eu")` on every lookup.
+ * Worker-side client calling the EU-pinned `CallbackInboxDO` namespace with
+ * domain-separated HMAC-SHA256 request signing.
  */
 export class CloudflareDurableCallbackInboxClient implements DurableCallbackInboxPort {
   private readonly namespace: CallbackInboxDONamespace;
@@ -362,14 +461,17 @@ export class CloudflareDurableCallbackInboxClient implements DurableCallbackInbo
   private async rpc<T>(payload: Record<string, unknown>): Promise<T> {
     const euNs = this.namespace.jurisdiction("eu");
     const stub = euNs.get(euNs.idFromName(this.shardKey));
+    const bodyText = JSON.stringify(payload);
+    const bodyBytes = UTF8_ENCODER.encode(bodyText);
+    const sigHex = await signInboxBodyHex(this.internalSecret, bodyBytes);
     const response = await stub.fetch(
       new Request("https://do.internal/v1/inbox", {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          "x-soleur-inbox-secret": this.internalSecret,
+          "x-soleur-inbox-signature": sigHex,
         },
-        body: JSON.stringify(payload),
+        body: bodyText,
       }),
     );
     if (!response.ok) {
@@ -379,11 +481,14 @@ export class CloudflareDurableCallbackInboxClient implements DurableCallbackInbo
         reason: `http_${response.status}`,
         surface: "worker_callback",
       });
-      throw new GuardRefusalError(
-        "invalid_signature",
-        response.status,
-        `Durable callback inbox RPC failed with HTTP ${response.status}`,
-      );
+      if (response.status === 401 || response.status === 403) {
+        throw new GuardRefusalError(
+          "invalid_signature",
+          response.status,
+          `Durable callback inbox RPC auth refused with HTTP ${response.status}`,
+        );
+      }
+      throw new Error(`Durable callback inbox RPC failed with HTTP ${response.status}`);
     }
     return (await response.json()) as T;
   }
@@ -435,9 +540,6 @@ export class CloudflareDurableCallbackInboxClient implements DurableCallbackInbo
   }
 }
 
-/**
- * Minimal structural type of Cloudflare Durable Object `ctx.storage`.
- */
 export interface CfDurableObjectStorageLike {
   get<T>(key: string): Promise<T | undefined>;
   put<T>(key: string, value: T): Promise<void>;
@@ -445,10 +547,6 @@ export interface CfDurableObjectStorageLike {
   transaction<T>(closure: (txn: MainGuardStorageTxn) => Promise<T>): Promise<T>;
 }
 
-/**
- * Wraps Cloudflare `ctx.storage` directly into `MainGuardStorage` with zero
- * alarm registrations (`alarmCalls === 0`).
- */
 export function adaptCfDurableObjectStorage(
   cfStorage: CfDurableObjectStorageLike,
 ): MainGuardStorage {
@@ -461,9 +559,6 @@ export function adaptCfDurableObjectStorage(
   };
 }
 
-/**
- * Adapts a Cloudflare Workflows `WorkflowStep` to our pure `WorkflowStepPort`.
- */
 export function adaptCfWorkflowStep(cfStep: {
   do<T>(name: string, callback: () => Promise<T>): Promise<T>;
   waitForEvent<T>(
@@ -484,5 +579,59 @@ export function adaptCfWorkflowStep(cfStep: {
         timeout: options.timeout,
       });
     },
+  };
+}
+
+/**
+ * Native Cloudflare Workers `R2Bucket` bindings do not expose `.jurisdiction`
+ * at runtime (jurisdiction is enforced at the IaC binding layer in `worker.tf`
+ * and verified by `infra/main.test.sh` M13). This adapter wraps a native binding
+ * with the IaC-pinned `"eu"` jurisdiction marker for `CloudflareR2ArtifactStore`.
+ */
+export interface CfNativeR2BucketLike {
+  put(
+    key: string,
+    value: string | ArrayBuffer | ArrayBufferView,
+    options?: { readonly customMetadata?: Record<string, string> },
+  ): Promise<unknown>;
+  get(key: string): Promise<R2ObjectPort | null>;
+  delete(keys: string | string[]): Promise<void>;
+  list(options?: {
+    readonly prefix?: string;
+    readonly cursor?: string;
+    readonly limit?: number;
+  }): Promise<R2ListResultPort>;
+}
+
+export function adaptCfR2Bucket(bucket: CfNativeR2BucketLike, jurisdiction: "eu"): R2BucketPort {
+  return {
+    jurisdiction,
+    put: async (key: string, value: string): Promise<{ readonly key: string; readonly size: number }> => {
+      await bucket.put(key, value);
+      return { key, size: UTF8_ENCODER.encode(value).byteLength };
+    },
+    get: (key: string) => bucket.get(key),
+    delete: (keys: string | ReadonlyArray<string>) =>
+      bucket.delete(typeof keys === "string" ? keys : [...keys]),
+    list: (options) => bucket.list(options),
+  };
+}
+
+/**
+ * Native Cloudflare Workers `Queue` bindings do not expose `.jurisdiction` at
+ * runtime (jurisdiction is enforced on `cloudflare_queue` in `storage.tf` and
+ * verified by `infra/main.test.sh`).
+ */
+export interface CfNativeQueueLike<T = unknown> {
+  send(body: T): Promise<void>;
+}
+
+export function adaptCfQueueBinding<T>(
+  queue: CfNativeQueueLike<T>,
+  jurisdiction: "eu",
+): QueueBindingPort<T> {
+  return {
+    jurisdiction,
+    send: (body: T) => queue.send(body),
   };
 }

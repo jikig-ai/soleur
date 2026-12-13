@@ -297,18 +297,26 @@ function buildWorkerHandler(
             if (claim === "duplicate") {
               return jsonResponse({ accepted: true, deduplicated: true }, 200);
             }
+            let delivered = false;
             try {
               await env.orchestrator.deliverEvent({
                 runId: run.runId,
                 domainEventType: "stage.completed",
                 payload: cleanPayload,
               });
-              await env.durableInbox.completeCallback(dedupKey, currentNowMs, CALLBACK_DEDUP_TTL_MS);
-              return jsonResponse({ accepted: true, deduplicated: false }, 202);
+              delivered = true;
             } catch (err) {
-              await env.durableInbox.releaseCallbackClaim(dedupKey);
+              try {
+                await env.durableInbox.releaseCallbackClaim(dedupKey);
+              } catch {
+                // Never mask original deliverEvent error if release RPC also fails.
+              }
               throw err;
             }
+            if (delivered) {
+              await env.durableInbox.completeCallback(dedupKey, currentNowMs, CALLBACK_DEDUP_TTL_MS);
+            }
+            return jsonResponse({ accepted: true, deduplicated: false }, 202);
           }
 
           if (

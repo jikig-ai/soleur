@@ -69,6 +69,8 @@ if command -v bun >/dev/null 2>&1 && [[ -f "$WORKER_DIR/scripts/build-worker.ts"
   else
     bad "worker/dist/index.js drifted from src/cf-entrypoint.ts"
   fi
+else
+  printf 'note bun not installed in this runner; bundle parity enforced by bun test suite\n'
 fi
 
 # --- 3. Closed-set HCL guard scanner -----------------------------------------
@@ -87,6 +89,12 @@ LEGACY_ACCOUNT_ID = "4d5ba6f096b2686f" "bdd404167dd4e125"
 
 BLOCK_KINDS = {"terraform", "provider", "variable", "output", "locals", "resource", "data"}
 PROVIDERS = {"cloudflare", "doppler", "random"}
+PROVIDER_ATTRS = {
+    "cloudflare": {"api_token", "retries", "min_backoff", "max_backoff"},
+    "doppler": {"doppler_token"},
+    "random": set(),
+}
+TERRAFORM_ITEMS = {"backend", "required_providers", "required_version"}
 RESOURCE_TYPES = {
     "cloudflare_r2_bucket",
     "cloudflare_r2_bucket_lifecycle",
@@ -108,6 +116,25 @@ VARIABLES = {
     "doppler_token_tf",
     "worker_origin",
 }
+OUTPUTS = {
+    "account_id",
+    "worker_script_name",
+    "workflow_name",
+    "r2_bucket_name",
+    "compounding_queue_name",
+    "compounding_dlq_name",
+    "access_application_domain",
+    "doppler_config",
+}
+LOCALS_PINNED = {
+    "cf_account_id": f'"{SOLEUR_ACCOUNT_ID}"',
+    "environment": '"staging"',
+    "script_name": '"soleur-factory-orchestrator-staging"',
+    "workflow_name": '"soleur-factory-run-staging"',
+    "dispatch_hostname": '"dispatch-staging.soleur.ai"',
+    "dispatch_url": '"https://${local.dispatch_hostname}/v1/dispatch"',
+    "worker_dist_file": '"${path.module}/../worker/dist/index.js"',
+}
 FORBIDDEN_PROD_STRINGS = {
     "deploy.soleur.ai",
     "ssh.soleur.ai",
@@ -126,7 +153,7 @@ BACKEND_PINNED = {
     "bucket": '"soleur-terraform-state"',
     "key": '"factory-orchestrator/terraform.tfstate"',
     "region": '"auto"',
-    "endpoints": f'{{ s3 = "https://{SOLEUR_ACCOUNT_ID}.r2.cloudflarestorage.com" }}',
+    "endpoints": '{ s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }',
     "skip_credentials_validation": "true",
     "skip_requesting_account_id": "true",
     "skip_metadata_api_check": "true",
@@ -382,16 +409,32 @@ for p in tfs:
         elif kind == "variable" and name not in VARIABLES:
             out.append(f'{rel}: variable "{name}" not in allowlist')
         elif kind == "output":
+            if name not in OUTPUTS:
+                out.append(f'{rel}: output "{name}" not in closed allowlist')
             if SECRET_OUTPUT_RE.search(name):
                 out.append(f'{rel}: output "{name}" looks secret-bearing')
+            for i in b["body"]:
+                for k in i.get("expr", []):
+                    if k[0] == "IDENT" and k[1] in ("random_password", "client_secret", "api_token"):
+                        out.append(f'{rel}: output "{name}" references secret resource/attr {k[1]}')
         elif kind == "locals":
             for i in b["body"]:
-                if "attr" in i:
-                    local_defs.setdefault(i["attr"], []).append((rel, i["expr"]))
+                if "block" in i:
+                    out.append(f"{rel}: locals nested block {i['block']} disallowed")
+                    continue
+                local_defs.setdefault(i["attr"], []).append((rel, i["expr"]))
         elif kind == "provider":
             if name not in PROVIDERS:
                 out.append(f'{rel}: provider "{name}" disallowed')
+            for i in b["body"]:
+                a = i.get("attr") or i.get("block")
+                if "block" in i or a not in PROVIDER_ATTRS.get(name, set()):
+                    out.append(f'{rel}: provider "{name}": {a} disallowed (allowlist: {sorted(PROVIDER_ATTRS.get(name, set()))})')
         elif kind == "terraform":
+            for i in b["body"]:
+                a = i.get("attr") or i.get("block")
+                if a not in TERRAFORM_ITEMS or ("attr" in i) != (a == "required_version"):
+                    out.append(f"{rel}: terraform item {a} disallowed")
             for bk in blocks(b["body"], "backend"):
                 backends.append((rel, bk))
             for rp in blocks(b["body"], "required_providers"):
@@ -407,16 +450,22 @@ for p in tfs:
             if len(labels) != 2 or rtype not in RESOURCE_TYPES:
                 out.append(f"{rel}: resource type {rtype} disallowed")
             else:
+                for nb in blocks(b["body"]):
+                    if nb["block"] != "lifecycle":
+                        out.append(f"{rel}: resource {rtype}.{name}: nested block {nb['block']} disallowed")
                 resources.append((rel, rtype, name, b["body"]))
 
-# 1. Pinned locals
-cf_acct = local_defs.get("cf_account_id", [])
-if len(cf_acct) != 1 or not pinned(cf_acct[0][1], f'"{SOLEUR_ACCOUNT_ID}"'):
-    out.append(f'local.cf_account_id must be pinned to "{SOLEUR_ACCOUNT_ID}"')
+# 1. Pinned locals (closed set)
+for ln in sorted(set(local_defs) - set(LOCALS_PINNED)):
+    out.append(f"local.{ln} is not in closed allowlist")
+for ln, want in LOCALS_PINNED.items():
+    defs = local_defs.get(ln, [])
+    if len(defs) != 1 or not pinned(defs[0][1], want):
+        out.append(f"local.{ln} must be pinned to {want}")
 
-# 2. Pinned backend "s3"
+# 2. Pinned s3 backend
 if len(backends) != 1:
-    out.append(f'expected exactly 1 backend "s3", found {len(backends)}')
+    out.append(f"expected exactly 1 s3 backend, found {len(backends)}")
 else:
     rel, bk = backends[0]
     if bk["labels"] != ["s3"]:
@@ -461,11 +510,18 @@ for rel, rtype, name, body in resources:
         if isinstance(rules, list):
             found = {}
             for r in rules:
-                if isinstance(r, dict) and r.get("enabled") is True:
-                    prefix = (r.get("conditions") or {}).get("prefix")
-                    age = ((r.get("delete_objects_transition") or {}).get("condition") or {}).get("max_age")
-                    if prefix is not None:
-                        found[prefix] = age
+                if not isinstance(r, dict) or r.get("enabled") is not True:
+                    out.append(f"{where}: every lifecycle rule must be enabled = true")
+                    continue
+                prefix = (r.get("conditions") or {}).get("prefix")
+                cond = (r.get("delete_objects_transition") or {}).get("condition") or {}
+                if cond.get("type") != "Age":
+                    out.append(f"{where}: lifecycle rule for {prefix!r} must have condition.type == 'Age'")
+                age = cond.get("max_age")
+                if prefix in found:
+                    out.append(f"{where}: duplicate lifecycle prefix {prefix!r}")
+                if prefix is not None:
+                    found[prefix] = age
             if found != EXPECTED_LIFECYCLE_RULES:
                 out.append(f"{where}: lifecycle prefix/max_age mismatch: expected {EXPECTED_LIFECYCLE_RULES}, got {found}")
     elif rtype == "cloudflare_queue":
@@ -478,6 +534,17 @@ for rel, rtype, name, body in resources:
             out.append(f'{where}: jurisdiction must be "eu"')
     elif rtype == "cloudflare_workers_script":
         seen_scripts += 1
+        if not pinned(at.get("main_module", []), '"index.js"'):
+            out.append(f'{where}: main_module must be "index.js"')
+        if not pinned(at.get("content_file", []), "local.worker_dist_file"):
+            out.append(f"{where}: content_file must be local.worker_dist_file")
+        if not pinned(at.get("content_sha256", []), "filesha256(local.worker_dist_file)"):
+            out.append(f"{where}: content_sha256 must be filesha256(local.worker_dist_file)")
+        # Verify ARTIFACT_BUCKET R2 binding carries jurisdiction = "eu"
+        bindings_toks = norm(at.get("bindings", []))
+        bindings_str = " ".join(k[1] for k in bindings_toks)
+        if 'ARTIFACT_BUCKET' not in bindings_str or 'r2_bucket' not in bindings_str or 'jurisdiction = eu' not in bindings_str:
+            out.append(f'{where}: ARTIFACT_BUCKET r2_bucket binding must pin jurisdiction = "eu"')
         if not has_prevent_destroy(body):
             out.append(f"{where}: lifecycle {{ prevent_destroy = true }} is required")
         try:
@@ -508,6 +575,8 @@ for rel, rtype, name, body in resources:
         if not pinned(at.get("service_auth_401_redirect", []), "true"):
             out.append(f"{where}: service_auth_401_redirect must be true")
     elif rtype == "doppler_config":
+        if not pinned(at.get("project", []), '"soleur"'):
+            out.append(f'{where}: project must be literal "soleur"')
         try:
             env_val = literal(at.get("environment", []))
             cfg_name = literal(at.get("name", []))
@@ -515,6 +584,11 @@ for rel, rtype, name, body in resources:
             env_val, cfg_name = None, None
         if env_val != "dev" or cfg_name != "dev_factory_staging":
             out.append(f"{where}: staging Doppler config must be environment='dev', name='dev_factory_staging'")
+    elif rtype == "doppler_secret":
+        if not pinned(at.get("project", []), '"soleur"'):
+            out.append(f'{where}: doppler_secret project must be literal "soleur"')
+        if not pinned(at.get("config", []), "doppler_config.factory_staging.name"):
+            out.append(f"{where}: doppler_secret config must reference doppler_config.factory_staging.name")
 
 if seen_scripts != 1 or seen_subdomains != 1 or seen_buckets != 1 or seen_lifecycles != 1 or seen_queues != 2 or seen_workflows != 1 or seen_access_apps != 1:
     out.append(
@@ -564,7 +638,7 @@ PY
 assert_mutation_caught "M1_keyward_account" "variables.tf" \
   'cf_account_id     = "66d4f93f7397f196544e9fe84c3557c2"|||cf_account_id     = "ef4cdddb9aae42cb52055c99a4e8b912"'
 assert_mutation_caught "M2_legacy_backend" "main.tf" \
-  '66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com|||4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com'
+  'https://66d4f93f7397f196544e9fe84c3557c2|||https://4d5ba6f096b2686f''bdd404167dd4e125'
 assert_mutation_caught "M3_r2_non_eu" "storage.tf" \
   'jurisdiction = "eu"|||jurisdiction = "default"'
 assert_mutation_caught "M4_invocation_logs_on" "worker.tf" \
@@ -583,6 +657,18 @@ assert_mutation_caught "M9_drop_lifecycle_prefix" "storage.tf" \
 assert_mutation_caught "M10_secret_output" "outputs.tf" \
   'output "account_id" {|||output "callback_secret" { value = "redacted" }
 output "account_id" {'
+assert_mutation_caught "M11_provider_base_url" "main.tf" \
+  '  api_token = var.cf_factory_api_token|||  api_token = var.cf_factory_api_token
+  base_url  = "https://evil.invalid"'
+assert_mutation_caught "M12_doppler_secret_prd" "access.tf" \
+  '  config  = doppler_config.factory_staging.name|||  config  = "prd"'
+assert_mutation_caught "M13_r2_binding_drop_eu" "worker.tf" \
+  '      jurisdiction = "eu"|||      jurisdiction = "default"'
+assert_mutation_caught "M14_provisioner_escape" "worker.tf" \
+  '  lifecycle {|||  provisioner "local-exec" { command = "id" }
+  lifecycle {'
+assert_mutation_caught "M15_unpinned_output_secret_ref" "outputs.tf" \
+  'value       = local.cf_account_id|||value       = random_password.callback_hmac_secret.result'
 
 printf '\nSummary: %d passed, %d failed\n' "$pass" "$fail"
 if [[ "$fail" -ne 0 ]]; then

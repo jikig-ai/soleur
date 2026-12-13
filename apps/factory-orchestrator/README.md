@@ -67,55 +67,14 @@ Cloudflare R2 lifecycle rules match strictly on **leading prefix** (no mid-key w
 - `v1/stage-manifests/${tenantId}/${projectId}/${runId}/${artifactId}.json` — **90-day** R2 lifecycle TTL
 - `v1/erased-tenants/${tenantId}.tombstone` — Art. 17 erasure sentinel blocking in-flight queue resurrection
 
-## Gate 2 Terraform v5 (`cloudflare ~> 5.30`) Staging Blueprint
+## Gate 2 Staging Terraform v5 (`cloudflare ~> 5.30`) Root
 
-Per CTO Rulings T1/T2, Gate 1 intentionally commits **zero `.tf` files** under `apps/factory-orchestrator/` (unapplied `.tf` files under `apps/` would fail `scripts/lint-encryption-posture.py` R7 and trigger `infra-validation.yml`). When Gate 2 provisions the dedicated staging root on the `Soleur` account (`66d4f93f7397f196544e9fe84c3557c2`), use a separate Terraform root with `cloudflare ~> 5.30` + R2 remote backend (`soleur-terraform-state`, key `factory-orchestrator/terraform.tfstate`) and ledger every store in `scripts/encryption-posture-ledger.json` in the same PR:
+The dedicated staging Terraform v5 root lives under `apps/factory-orchestrator/infra/` and targets **only** the main `Soleur` Cloudflare account (`66d4f93f7397f196544e9fe84c3557c2`) with its R2 remote state backend (`soleur-terraform-state`, key `factory-orchestrator/terraform.tfstate`, Soleur account literal endpoint). Every store is ledgered in `scripts/encryption-posture-ledger.json` and guarded by `apps/factory-orchestrator/infra/main.test.sh`:
 
-```hcl
-# Reference blueprint only — NOT applied in Gate 1.
-terraform {
-  required_providers {
-    cloudflare = {
-      source  = "cloudflare/cloudflare"
-      version = "~> 5.30"
-    }
-  }
-}
+- `main.tf` — R2 remote backend + `cloudflare ~> 5.30`, `doppler ~> 1.21`, `random ~> 3.6`.
+- `variables.tf` — pinned `local.cf_account_id`, staging identifiers, and provider-side `random_password` HMAC secret minting.
+- `storage.tf` — EU-pinned `cloudflare_r2_bucket.factory_artifact_store_eu` (`jurisdiction = "eu"`, `location = "weur"`), 30d/90d `cloudflare_r2_bucket_lifecycle`, EU-pinned `cloudflare_queue.factory_compounding_eu` + DLQ + `cloudflare_queue_consumer`.
+- `worker.tf` — `cloudflare_workers_script.factory_orchestrator` deploying `worker/dist/index.js` (`MainGuardDOEntrypoint` + `CallbackInboxDOEntrypoint` SQLite DOs, `invocation_logs = false`, `prevent_destroy = true`), EU-pinned `cloudflare_workflow.factory_run`, and `cloudflare_workers_script_subdomain` (`previews_enabled = false`).
+- `access.tf` — isolated staging Access service token, policy, and application (`dispatch-staging.soleur.ai`) plus isolated Doppler `dev_factory_staging` config/secrets.
 
-resource "cloudflare_r2_bucket" "factory_artifact_store_eu" {
-  account_id   = var.soleur_cf_account_id
-  name         = "soleur-factory-artifacts-staging-eu"
-  jurisdiction = "eu"
-}
-
-resource "cloudflare_r2_bucket_lifecycle" "factory_artifact_store_eu" {
-  account_id  = var.soleur_cf_account_id
-  bucket_name = cloudflare_r2_bucket.factory_artifact_store_eu.name
-  rules = [
-    {
-      id         = "forensic-transcripts-30d"
-      enabled    = true
-      conditions = { prefix = "v1/forensic-transcripts/" }
-      delete_objects_transition = { condition = { max_age = 2592000, type = "Age" } }
-    },
-    {
-      id         = "structured-evidence-90d"
-      enabled    = true
-      conditions = { prefix = "v1/structured-evidence/" }
-      delete_objects_transition = { condition = { max_age = 7776000, type = "Age" } }
-    },
-    {
-      id         = "stage-manifests-90d"
-      enabled    = true
-      conditions = { prefix = "v1/stage-manifests/" }
-      delete_objects_transition = { condition = { max_age = 7776000, type = "Age" } }
-    },
-  ]
-}
-
-resource "cloudflare_queue" "factory_compounding_eu" {
-  account_id   = var.soleur_cf_account_id
-  queue_name   = "soleur-factory-compounding-staging-eu"
-  jurisdiction = "eu"
-}
-```
+> Live `terraform apply` and `worker/scripts/live-staging-smoke.ts --live` remain gated on explicit per-command operator go-ahead (`hr-menu-option-ack-not-prod-write-auth`, Ref `#14038`, `#14053`).

@@ -29,8 +29,8 @@ variable "worker_origin" {
   default     = "https://soleur-factory-orchestrator-staging.soleur.workers.dev"
 
   validation {
-    condition     = startswith(var.worker_origin, "https://") && !endswith(var.worker_origin, "/")
-    error_message = "worker_origin must be an HTTPS origin with no trailing slash."
+    condition     = can(regex("^https://[a-z0-9-]+\\.soleur\\.workers\\.dev$", var.worker_origin))
+    error_message = "worker_origin must be an HTTPS *.soleur.workers.dev origin with no trailing slash."
   }
 }
 

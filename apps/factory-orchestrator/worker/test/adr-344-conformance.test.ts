@@ -25,7 +25,9 @@ import {
   admitsRuntime,
   evaluateConstraintsDrift,
   evaluateKbPromotionProposal,
+  evaluateRepairAttemptBudget,
   reconcileCancellation,
+  reconcileGitBranchByOpKeyTrailer,
   verifyRunReleaseCompletion,
   type Adr344ApprovalRecord,
   type ProjectSecurityProfile,
@@ -38,9 +40,13 @@ import { MAIN_GUARD_CHECK_NAME, MergeService } from "../src/merge-service.ts";
 import {
   NORMATIVE_ADR344_WORKFLOW,
   TERMINAL_STATUSES,
+  TERMINAL_STATUS_SET,
   compileWorkflowTransitions,
+  evaluatePredicate,
   evaluateWorkflowTransition,
   validateWorkflowDefinition,
+  type Adr344ShipSubstate,
+  type PredicateId,
   type WorkflowDefinition,
 } from "../src/workflow-validator.ts";
 import {
@@ -202,31 +208,77 @@ describe("ADR-344 §4 — Durability & Recovery (10/10)", () => {
     expect(dispatches).toBe(1);
   });
 
-  test("D2: Worker crashes after pushing commit -> branch trailer Soleur-Op-Key reconciles headSha cleanly", async () => {
-    const reconciler: ExternalReconcilePort = {
-      async reconcileByOpKey(p) {
-        return {
-          kind: "found_completed",
-          opKey: p.opKey,
-          outcome: "succeeded",
-          headSha: "deadbeef1234",
-        };
-      },
-    };
-    const reconciled = await reconciler.reconcileByOpKey({
+  test("D2: Worker crashes after pushing commit -> branch trailer Soleur-Op-Key reconciles headSha inside FactoryRunWorkflow", async () => {
+    const clock = new FakeClock("2026-12-13T12:00:00.000Z");
+    const runtime = new FakeWorkflowRuntime(clock);
+    const runRepo = new InMemoryRunStateRepository();
+    await runRepo.createRun({
       runId: "run-d2",
       tenantId: "t1",
       projectId: "p1",
       repoId: "r1",
       stage: "implement",
+      status: "running",
+      shipSubstate: "none",
       stageAttempt: 1,
+      retryCount: 0,
       executionEpoch: 1,
-      opKey: "t1:run-d2:implement:1:git-push",
+      version: 1,
+      updatedAtIso: NOW_ISO,
     });
-    expect(reconciled.kind).toBe("found_completed");
-    if (reconciled.kind === "found_completed") {
-      expect(reconciled.headSha).toBe("deadbeef1234");
-    }
+    const remoteBranchCommits = [
+      { sha: "11110000aaaa", message: "chore: bootstrap\n\nSoleur-Op-Key: t1:run-d2:plan:1:git-push" },
+      { sha: "deadbeef1234", message: "feat: implement\n\nSoleur-Op-Key: t1:run-d2:implement:1:git-push" },
+    ];
+    let dispatches = 0;
+    const reconciler: ExternalReconcilePort = {
+      async reconcileByOpKey(p) {
+        const hit = reconcileGitBranchByOpKeyTrailer(remoteBranchCommits, p.opKey);
+        if (hit.found) {
+          return { kind: "found_completed", opKey: p.opKey, outcome: "succeeded", headSha: hit.headSha };
+        }
+        return { kind: "not_found", opKey: p.opKey };
+      },
+    };
+    const wf = new FactoryRunWorkflow({
+      tunnelFetcher: {
+        fetch: async () => {
+          dispatches += 1;
+          return new Response("gateway timeout", { status: 524 });
+        },
+      },
+      dispatchUrl: "https://dispatch-staging.soleur.ai/v1/dispatch",
+      accessClientId: "id",
+      accessClientSecret: "sec",
+      hmacSecret: "hmac-secret-0123456789",
+      runRepo,
+      reconciler,
+      nowMs: () => NOW_MS,
+    });
+    await runtime.create({ id: "run-d2", params: {}, jurisdiction: "eu" });
+    const res = await wf.run(
+      {
+        runId: "run-d2",
+        tenantId: "t1",
+        projectId: "p1",
+        repoId: "r1",
+        stage: "implement",
+        stageAttempt: 1,
+        executionEpoch: 1,
+        opKey: "t1:run-d2:implement:1:git-push",
+        timeoutMs: 60_000,
+      },
+      runtime.createStepForInstance("run-d2"),
+    );
+    expect(dispatches).toBe(1);
+    expect(res.status).toBe("succeeded");
+    expect(res.reconcileResult).toEqual({
+      kind: "found_completed",
+      opKey: "t1:run-d2:implement:1:git-push",
+      outcome: "succeeded",
+      headSha: "deadbeef1234",
+    });
+    expect(reconcileGitBranchByOpKeyTrailer(remoteBranchCommits, "t1:run-d2:missing").found).toBe(false);
   });
 
   test("D3: Crash after inbox insertion before state commit -> atomic rollback ensures callback is never lost on retry", () => {
@@ -302,22 +354,70 @@ describe("ADR-344 §4 — Durability & Recovery (10/10)", () => {
     // Approval is consumed and durable intent exists.
     expect(svc.getApproval("appr-d4")?.status).toBe("consumed");
 
-    // Wrong action/digest against the same intent fails closed.
+    // Wrong action/digest/tenant/headSha against the same intent fails closed.
     const wrong = svc.verifyAndExecuteIntent({
       operationId: "op-deploy-d4",
       actionType: "merge_pr",
+      tenantId: "tenant-1",
+      projectId: "proj-1",
       runId: "run-1",
       artifactDigest: "digest-other",
+      headSha: "sha-1111",
       policyVersion: "pol-v1",
     });
     expect(wrong.ok).toBe(false);
+
+    const wrongTenant = svc.verifyAndExecuteIntent({
+      operationId: "op-deploy-d4",
+      actionType: "deploy_release",
+      tenantId: "tenant-2",
+      projectId: "proj-1",
+      runId: "run-1",
+      artifactDigest: "digest-abc",
+      headSha: "sha-1111",
+      policyVersion: "pol-v1",
+    });
+    expect(wrongTenant).toEqual({ ok: false, reason: "intent_binding_mismatch" });
+
+    const wrongSha = svc.verifyAndExecuteIntent({
+      operationId: "op-deploy-d4",
+      actionType: "deploy_release",
+      tenantId: "tenant-1",
+      projectId: "proj-1",
+      runId: "run-1",
+      artifactDigest: "digest-abc",
+      headSha: "sha-9999",
+      policyVersion: "pol-v1",
+    });
+    expect(wrongSha).toEqual({ ok: false, reason: "intent_binding_mismatch" });
+
+    // Attempting to overwrite an existing immutable AuthorizedActionIntent fails closed.
+    svc.createApproval(makeApproval({ approvalId: "appr-d4-dup" }));
+    const dupIntent = svc.consumeApprovalAndCreateIntent({
+      approvalId: "appr-d4-dup",
+      operationId: "op-deploy-d4",
+      actionType: "deploy_release",
+      tenantId: "tenant-1",
+      projectId: "proj-1",
+      runId: "run-1",
+      requiredType: "deployment",
+      currentArtifactDigest: "digest-abc",
+      currentHeadSha: "sha-1111",
+      activePolicyVersion: "pol-v1",
+      nowIso: NOW_ISO,
+      nowMs: NOW_MS,
+    });
+    expect(dupIntent).toEqual({ ok: false, reason: "intent_already_exists" });
 
     // Same operationId + bindings resumes cleanly without re-prompting.
     const resume = svc.verifyAndExecuteIntent({
       operationId: "op-deploy-d4",
       actionType: "deploy_release",
+      tenantId: "tenant-1",
+      projectId: "proj-1",
       runId: "run-1",
       artifactDigest: "digest-abc",
+      headSha: "sha-1111",
       policyVersion: "pol-v1",
     });
     expect(resume.ok).toBe(true);
@@ -455,23 +555,71 @@ describe("ADR-344 §4 — Durability & Recovery (10/10)", () => {
     expect(recovered.getRun("run-d7")?.stage).toBe("implement");
   });
 
-  test("D8: Workflow resumes cleanly after provider restart via step memoization", async () => {
+  test("D8: FactoryRunWorkflow resumes cleanly after provider restart via step memoization with zero duplicate dispatch", async () => {
     const clock = new FakeClock("2026-12-13T12:00:00.000Z");
     const runtime = new FakeWorkflowRuntime(clock);
-    await runtime.create({ id: "run-d8", params: {}, jurisdiction: "eu" });
-    const step = runtime.createStepForInstance("run-d8");
-    let runs = 0;
-    const v1 = await step.do("dispatch-stage", async () => {
-      runs += 1;
-      return "dispatched-once";
+    const runRepo = new InMemoryRunStateRepository();
+    await runRepo.createRun({
+      runId: "run-d8",
+      tenantId: "t1",
+      projectId: "p1",
+      repoId: "r1",
+      stage: "implement",
+      status: "running",
+      shipSubstate: "none",
+      stageAttempt: 1,
+      retryCount: 0,
+      executionEpoch: 1,
+      version: 1,
+      updatedAtIso: NOW_ISO,
     });
-    const v2 = await step.do("dispatch-stage", async () => {
-      runs += 1;
-      return "must-not-rerun";
+    let dispatchCount = 0;
+    const wf = new FactoryRunWorkflow({
+      tunnelFetcher: {
+        fetch: async () => {
+          dispatchCount += 1;
+          return new Response(JSON.stringify({ accepted: true }), { status: 202 });
+        },
+      },
+      dispatchUrl: "https://dispatch-staging.soleur.ai/v1/dispatch",
+      accessClientId: "id",
+      accessClientSecret: "sec",
+      hmacSecret: "hmac-secret-0123456789",
+      runRepo,
+      nowMs: () => NOW_MS,
     });
-    expect(v1).toBe("dispatched-once");
-    expect(v2).toBe("dispatched-once");
-    expect(runs).toBe(1);
+    const inst = await runtime.create({ id: "run-d8", params: {}, jurisdiction: "eu" });
+    await inst.sendEvent({
+      type: "stage-completed",
+      payload: {
+        runId: "run-d8",
+        tenantId: "t1",
+        projectId: "p1",
+        repoId: "r1",
+        stage: "implement",
+        stageAttempt: 1,
+        executionEpoch: 1,
+        opKey: "t1:run-d8:implement:1:dispatch",
+        outcome: "succeeded",
+      },
+    });
+    const params = {
+      runId: "run-d8",
+      tenantId: "t1",
+      projectId: "p1",
+      repoId: "r1",
+      stage: "implement" as const,
+      stageAttempt: 1,
+      executionEpoch: 1,
+      opKey: "t1:run-d8:implement:1:dispatch",
+      timeoutMs: 60_000,
+    };
+    const first = await wf.run(params, runtime.createStepForInstance("run-d8"));
+    // Simulate provider restart replaying FactoryRunWorkflow.run() against the same memoized step journal.
+    const replay = await wf.run(params, runtime.createStepForInstance("run-d8"));
+    expect(first.status).toBe("succeeded");
+    expect(replay.status).toBe("succeeded");
+    expect(dispatchCount).toBe(1);
   });
 
   test("D9: Original provider resumes after replacement recovery -> stale executionEpoch rejected fail-closed", () => {
@@ -505,16 +653,29 @@ describe("ADR-344 §4 — Durability & Recovery (10/10)", () => {
     expect(staleAttempt).toEqual({ ok: false, reason: "stale_execution_epoch" });
   });
 
-  test("D10: Old and new immutable (workflowId, workflowVersion) definitions coexist across concurrent runs", () => {
+  test("D10: Old and new immutable (workflowId, workflowVersion) definitions coexist and evaluate independently", () => {
+    const wfV1 = NORMATIVE_ADR344_WORKFLOW;
+    const wfV2: WorkflowDefinition = {
+      ...NORMATIVE_ADR344_WORKFLOW,
+      workflowVersion: "2.0.0",
+      allowedTransitions: NORMATIVE_ADR344_WORKFLOW.allowedTransitions.map((rule) =>
+        rule.ruleId === "plan-ready-direct"
+          ? { ...rule, to: { stage: "ci_gate", status: "waiting_ci" } }
+          : rule,
+      ),
+    };
+    const edgesV1 = compileWorkflowTransitions(wfV1);
+    const edgesV2 = compileWorkflowTransitions(wfV2);
+
     const proc = new TransactionalCallbackProcessor("cloudflare-workflows-eu");
     const rV1 = proc.createRun({
       runId: "run-v1",
       tenantId: "t1",
       projectId: "p1",
       repoId: "r1",
-      workflowId: "soleur-factory-delivery",
-      workflowVersion: "1.0.0",
-      stage: "implement",
+      workflowId: wfV1.workflowId,
+      workflowVersion: wfV1.workflowVersion,
+      stage: "plan",
       status: "running",
       shipSubstate: null,
       headSha: null,
@@ -527,8 +688,8 @@ describe("ADR-344 §4 — Durability & Recovery (10/10)", () => {
       tenantId: "t1",
       projectId: "p1",
       repoId: "r1",
-      workflowId: "soleur-factory-delivery",
-      workflowVersion: "2.0.0",
+      workflowId: wfV2.workflowId,
+      workflowVersion: wfV2.workflowVersion,
       stage: "plan",
       status: "running",
       shipSubstate: null,
@@ -537,8 +698,20 @@ describe("ADR-344 §4 — Durability & Recovery (10/10)", () => {
       runBaselineConstraintsDigest: "c-1",
       releaseRef: null,
     });
-    expect(rV1.workflowVersion).toBe("1.0.0");
-    expect(rV2.workflowVersion).toBe("2.0.0");
+    const nextV1 = evaluateWorkflowTransition(
+      edgesV1,
+      { stage: rV1.stage, status: rV1.status },
+      "plan.ready",
+      { policyRequiresSpecApproval: false },
+    );
+    const nextV2 = evaluateWorkflowTransition(
+      edgesV2,
+      { stage: rV2.stage, status: rV2.status },
+      "plan.ready",
+      { policyRequiresSpecApproval: false },
+    );
+    expect(nextV1.ok && nextV1.next).toEqual({ stage: "implement", status: "running" });
+    expect(nextV2.ok && nextV2.next).toEqual({ stage: "ci_gate", status: "waiting_ci" });
   });
 });
 
@@ -546,16 +719,44 @@ describe("ADR-344 §4 — State-Machine & Transition Integrity (4/4)", () => {
   test("SM1: Every normative transition-table row serializes cleanly to concrete (stage, status) edges", () => {
     const edges = compileWorkflowTransitions(NORMATIVE_ADR344_WORKFLOW);
     expect(edges.length).toBeGreaterThan(100);
-    // Round-trip JSON serialization preserves stage, status, event, predicate
+    // Full-array round-trip JSON serialization preserves every concrete edge.
     const roundTripped = JSON.parse(JSON.stringify(edges)) as typeof edges;
-    expect(roundTripped.length).toBe(edges.length);
-    expect(roundTripped[0]).toEqual(edges[0]);
+    expect(roundTripped).toEqual(edges);
   });
 
-  test("SM2: Machine-readable reference workflow validator passes normative definition AND catches mutated defects", () => {
+  test("SM2: Machine-readable reference workflow validator passes normative definition, proves predicate partitions disjoint, and catches all defect classes", () => {
     const report = validateWorkflowDefinition(NORMATIVE_ADR344_WORKFLOW);
     expect(report.ok).toBe(true);
     expect(report.issues).toEqual([]);
+
+    // Exhaustive partition disjointness & completeness check for ship_merge_phase and deploy_approval_fault.
+    const substates: ReadonlyArray<Adr344ShipSubstate | null | undefined> = [
+      undefined,
+      null,
+      "pre_merge",
+      "queued_merge",
+      "merged",
+      "deploying",
+      "verifying_service",
+    ];
+    const shipPreds: ReadonlyArray<PredicateId> = ["ship_pre_merge", "ship_post_merge"];
+    const deployPreds: ReadonlyArray<PredicateId> = [
+      "deploy_approval_rejected_pre_merge",
+      "deploy_approval_timed_out_pre_merge",
+      "deploy_approval_post_merge_fault",
+    ];
+    for (const shipSubstate of substates) {
+      for (const preMerge of [undefined, true, false]) {
+        const shipMatches = shipPreds.filter((p) => evaluatePredicate(p, { shipSubstate, preMerge }));
+        expect(shipMatches.length).toBe(1);
+        for (const waitTimedOut of [undefined, true, false]) {
+          const depMatches = deployPreds.filter((p) =>
+            evaluatePredicate(p, { shipSubstate, preMerge, waitTimedOut }),
+          );
+          expect(depMatches.length).toBe(1);
+        }
+      }
+    }
 
     // Negative mutation 1: overlapping predicates
     const overlapping: WorkflowDefinition = {
@@ -595,14 +796,83 @@ describe("ADR-344 §4 — State-Machine & Transition Integrity (4/4)", () => {
       ],
     };
     expect(validateWorkflowDefinition(terminalEscape).issues.some((i) => i.code === "terminal_outgoing_transition")).toBe(true);
+
+    // Negative mutation 4: untyped approval.approved event
+    const untypedApproval: WorkflowDefinition = {
+      ...NORMATIVE_ADR344_WORKFLOW,
+      allowedTransitions: [
+        ...NORMATIVE_ADR344_WORKFLOW.allowedTransitions,
+        {
+          ruleId: "mut-untyped-approval",
+          from: { stage: "plan", status: "waiting_approval" },
+          to: { stage: "implement", status: "running" },
+          event: "approval.approved",
+          predicate: "always",
+          requiresApproval: "spec",
+        },
+      ],
+    };
+    expect(validateWorkflowDefinition(untypedApproval).issues.some((i) => i.code === "approval_event_type_mismatch")).toBe(true);
+
+    // Negative mutation 5: unreachable state
+    const unreachable: WorkflowDefinition = {
+      ...NORMATIVE_ADR344_WORKFLOW,
+      allowedTransitions: [
+        ...NORMATIVE_ADR344_WORKFLOW.allowedTransitions,
+        {
+          ruleId: "mut-unreachable",
+          from: { stage: "brainstorm", status: "waiting_ci" },
+          to: { stage: "plan", status: "running" },
+          event: "ci.passed",
+          predicate: "always",
+        },
+      ],
+    };
+    expect(validateWorkflowDefinition(unreachable).issues.some((i) => i.code === "unreachable_state")).toBe(true);
+
+    // Negative mutation 6: duplicate ruleId
+    const duplicateId: WorkflowDefinition = {
+      ...NORMATIVE_ADR344_WORKFLOW,
+      allowedTransitions: [
+        ...NORMATIVE_ADR344_WORKFLOW.allowedTransitions,
+        NORMATIVE_ADR344_WORKFLOW.allowedTransitions[0]!,
+      ],
+    };
+    expect(validateWorkflowDefinition(duplicateId).issues.some((i) => i.code === "duplicate_rule_id")).toBe(true);
   });
 
   test("SM3: Terminal-state closure: zero terminal statuses can transition back to active or waiting", () => {
     const edges = compileWorkflowTransitions(NORMATIVE_ADR344_WORKFLOW);
+    expect(edges.filter((e) => TERMINAL_STATUS_SET.has(e.from.status)).length).toBe(0);
     for (const term of TERMINAL_STATUSES) {
       const res = evaluateWorkflowTransition(edges, { stage: "ship", status: term }, "stage.dispatched");
       expect(res).toEqual({ ok: false, reason: "terminal_state_closed" });
     }
+    const proc = new TransactionalCallbackProcessor("cloudflare-workflows-eu");
+    proc.createRun({
+      runId: "run-sm3-term",
+      tenantId: "t1",
+      projectId: "p1",
+      repoId: "r1",
+      workflowId: "wf-1",
+      workflowVersion: "1.0.0",
+      stage: "ship",
+      status: "completed",
+      shipSubstate: "verifying_service",
+      headSha: "sha-1",
+      reviewPassedSha: "sha-1",
+      runBaselineConstraintsDigest: "c-1",
+      releaseRef: null,
+    });
+    expect(
+      proc.processEventAtomically({
+        inboxKey: "late-ev-sm3",
+        runId: "run-sm3-term",
+        origin: "github_webhook",
+        nextStage: "implement",
+        nextStatus: "running",
+      }),
+    ).toEqual({ ok: false, reason: "run_already_terminal" });
   });
 
   test("SM4: Wrong-status callback and cross-type approval event rejected idempotently", () => {
@@ -644,12 +914,14 @@ describe("ADR-344 §4 — Security, Isolation Admission & Authorization (16/16)"
     expect(admitsRuntime(managedWeak, STRICT_PROFILE, { stage: "implement", mode: "rw", requiresEphemeralRuntime: true }, "2026.12.1", "cfg-digest-1", true, NOW_ISO)).toBe(false);
   });
 
-  test("S3: configurationDigest mismatch, expired, unverified, or revoked CapabilityAttestation fails closed", () => {
+  test("S3: configurationDigest mismatch, expired, malformed timestamp, unverified, or revoked CapabilityAttestation fails closed", () => {
     const caps = makeRuntimeCaps();
     const stage = { stage: "implement", mode: "rw", requiresEphemeralRuntime: true } as const;
     expect(admitsRuntime(caps, STRICT_PROFILE, stage, "2026.12.1", "wrong-digest", true, NOW_ISO)).toBe(false);
     expect(admitsRuntime(caps, STRICT_PROFILE, stage, "2026.12.1", "cfg-digest-1", false, NOW_ISO)).toBe(false);
     expect(admitsRuntime(makeRuntimeCaps({ attestation: { ...caps.attestation, expiresAtIso: PAST_ISO } }), STRICT_PROFILE, stage, "2026.12.1", "cfg-digest-1", true, NOW_ISO)).toBe(false);
+    expect(admitsRuntime(makeRuntimeCaps({ attestation: { ...caps.attestation, expiresAtIso: "9999-not-a-date" } }), STRICT_PROFILE, stage, "2026.12.1", "cfg-digest-1", true, NOW_ISO)).toBe(false);
+    expect(admitsRuntime(makeRuntimeCaps({ attestation: { ...caps.attestation, verifiedAtIso: FUTURE_ISO } }), STRICT_PROFILE, stage, "2026.12.1", "cfg-digest-1", true, NOW_ISO)).toBe(false);
     expect(admitsRuntime(makeRuntimeCaps({ attestation: { ...caps.attestation, revokedAtIso: NOW_ISO } }), STRICT_PROFILE, stage, "2026.12.1", "cfg-digest-1", true, NOW_ISO)).toBe(false);
   });
 
@@ -820,9 +1092,22 @@ describe("ADR-344 §4 — Security, Isolation Admission & Authorization (16/16)"
       allowedEgressHosts: ["llm.soleur.internal"],
     });
     expect(ro.invokeTool({ tool: "Read", tenantId: "tenant-1", projectId: "proj-1" })).toEqual({ ok: true });
-    expect(ro.invokeTool({ tool: "Write", tenantId: "tenant-1", projectId: "proj-1", writePath: "a.ts" }).ok).toBe(false);
-    expect(ro.invokeTool({ tool: "Bash", tenantId: "tenant-1", projectId: "proj-1", shellCommand: "rm -rf /" }).ok).toBe(false);
-    expect(ro.invokeTool({ tool: "Read", tenantId: "tenant-1", projectId: "proj-1", networkHost: "evil.example" }).ok).toBe(false);
+    expect(ro.invokeTool({ tool: "Write", tenantId: "tenant-1", projectId: "proj-1", writePath: "a.ts" })).toEqual({
+      ok: false,
+      reason: "ro_tool_not_allowlisted",
+    });
+    expect(ro.invokeTool({ tool: "Read", tenantId: "tenant-1", projectId: "proj-1", writePath: "a.ts" })).toEqual({
+      ok: false,
+      reason: "ro_filesystem_write_refused",
+    });
+    expect(ro.invokeTool({ tool: "Read", tenantId: "tenant-1", projectId: "proj-1", shellCommand: "rm -rf /" })).toEqual({
+      ok: false,
+      reason: "ro_shell_exec_refused",
+    });
+    expect(ro.invokeTool({ tool: "Read", tenantId: "tenant-1", projectId: "proj-1", networkHost: "evil.example" })).toEqual({
+      ok: false,
+      reason: "ro_egress_host_refused",
+    });
   });
 
   test("S12: Founder approval revoked before deployment fails closed", () => {
@@ -907,6 +1192,32 @@ describe("ADR-344 §4 — Security, Isolation Admission & Authorization (16/16)"
     });
     expect(r1.ok).toBe(true);
     expect(r2).toEqual({ ok: false, reason: "budget_exceeded" });
+    expect(
+      ledger.reserve({
+        reservationId: "res-neg",
+        tenantId: "tenant-1",
+        runId: "run-3",
+        category: "delivery",
+        amountCents: -10,
+        nowMs: NOW_MS,
+        ttlMs: 60_000,
+      }),
+    ).toEqual({ ok: false, reason: "invalid_amount" });
+    expect(
+      ledger.reserve({
+        reservationId: "res-1",
+        tenantId: "tenant-1",
+        runId: "run-1",
+        category: "delivery",
+        amountCents: 10,
+        nowMs: NOW_MS,
+        ttlMs: 60_000,
+      }),
+    ).toEqual({ ok: false, reason: "reservation_binding_mismatch" });
+    expect(ledger.settle("res-1", 50, NOW_MS + 120_000)).toEqual({
+      ok: false,
+      reason: "reservation_expired",
+    });
   });
 
   test("S16: Emergency kill switch terminates active sandboxes, releases holds, and blocks new reservations", () => {
@@ -940,11 +1251,27 @@ describe("ADR-344 §4 — Security, Isolation Admission & Authorization (16/16)"
 });
 
 describe("ADR-344 §4 — Async Compounding, Forensics & Privacy (2/2)", () => {
-  test("C1: Compound & Forensics failure cannot block Ship and never mutates Review PASS headSha", async () => {
+  test("C1: Compound & Forensics failure cannot block Ship and never mutates persisted Review PASS headSha", async () => {
     const clock = new FakeClock("2026-12-13T12:00:00.000Z");
     const bucket = new FakeR2Bucket(clock, { jurisdiction: "eu" });
     const telemetry = new InMemoryTelemetrySink();
     const store = new CloudflareR2ArtifactStore(bucket, telemetry, () => clock.nowMs());
+    const proc = new TransactionalCallbackProcessor("cloudflare-workflows-eu");
+    proc.createRun({
+      runId: "run-c1",
+      tenantId: "tenant-1",
+      projectId: "proj-1",
+      repoId: "repo-1",
+      workflowId: "wf-1",
+      workflowVersion: "1.0.0",
+      stage: "ship",
+      status: "running",
+      shipSubstate: "verifying_service",
+      headSha: "aaaa1111bbbb2222",
+      reviewPassedSha: "aaaa1111bbbb2222",
+      runBaselineConstraintsDigest: "c-1",
+      releaseRef: null,
+    });
     const queue = new FakeQueue<import("../src/contracts.ts").CompoundingMessage>(
       "soleur-factory-compounding-staging-eu",
       clock,
@@ -970,11 +1297,19 @@ describe("ADR-344 §4 — Async Compounding, Forensics & Privacy (2/2)", () => {
         },
       }),
     );
-    // Queue message retried offline while Ship already completed with unchanged reviewPassedSha.
+    const shipDone = proc.processEventAtomically({
+      inboxKey: "ship-done-c1",
+      runId: "run-c1",
+      origin: "provider_callback",
+      executionEpoch: 1,
+      nextStage: "ship",
+      nextStatus: "completed",
+    });
+    expect(shipDone.ok).toBe(true);
+    expect(proc.getRun("run-c1")?.status).toBe("completed");
+    expect(proc.getRun("run-c1")?.reviewPassedSha).toBe("aaaa1111bbbb2222");
     expect(queue.acked.length).toBe(0);
     expect(queue.pending.length).toBe(1);
-    const reviewPassedSha = "aaaa1111bbbb2222";
-    expect(reviewPassedSha).toBe("aaaa1111bbbb2222");
   });
 
   test("C2: Pre-redaction strips secrets/PII before R2 write, GDPR erasure purges all tenant records, and monthly cap degrades gracefully", async () => {
@@ -1213,7 +1548,7 @@ describe("ADR-344 §4 — Concurrency, Merge & Production Safety (12/12)", () =>
     });
   });
 
-  test("M9: Repair workflow fails to restore main within 1 bounded attempt -> normal merges remain paused", async () => {
+  test("M9: Repair workflow fails to restore main within 1 bounded attempt -> P1 escalation and normal merges remain paused", async () => {
     const { coordinator } = await setupMainGuard();
     await coordinator.tripAndon({ repoId: "repo-1", reason: "main_red" });
     const repairLease = await coordinator.acquireLease({
@@ -1223,6 +1558,18 @@ describe("ADR-344 §4 — Concurrency, Merge & Production Safety (12/12)", () =>
       prNumber: 200,
     });
     expect(repairLease.granted).toBe(true);
+
+    const afterOneFailedAttempt = evaluateRepairAttemptBudget({
+      attemptsUsed: 1,
+      maxRepairAttempts: 1,
+      mainRestoredGreen: false,
+    });
+    expect(afterOneFailedAttempt).toEqual({
+      escalateP1: true,
+      normalMergesPaused: true,
+      allowAnotherRepairAttempt: false,
+    });
+
     // Without fresh green 3-signal health, normal merges stay paused.
     const normal = await coordinator.acquireLease({
       repoId: "repo-1",
@@ -1478,12 +1825,6 @@ describe("ADR-344 §4 — Portability & Continuity (5/5)", () => {
   });
 
   test("P5: Persistent AI CTO retains identity, canonical KB memory, and engineering objectives after provider & harness swap", () => {
-    const ctoIdentity = {
-      ctoId: "cto-tenant-1",
-      canonicalKbSha: "kb-sha-999",
-      constraintsDigest: "constraints-v4",
-      objectives: ["ship-partner-1", "cogs-under-40-pct"],
-    };
     const proc = new TransactionalCallbackProcessor("cloudflare-workflows-eu");
     const run1 = proc.createRun({
       runId: "run-p5",
@@ -1497,12 +1838,25 @@ describe("ADR-344 §4 — Portability & Continuity (5/5)", () => {
       shipSubstate: null,
       headSha: null,
       reviewPassedSha: null,
-      runBaselineConstraintsDigest: ctoIdentity.constraintsDigest,
+      runBaselineConstraintsDigest: "constraints-v4",
+      projectContextRef: {
+        ctoId: "cto-tenant-1",
+        runBaselineKbSha: "kb-sha-999",
+        objectives: ["ship-partner-1", "cogs-under-40-pct"],
+        harnessId: "claude-code-v2",
+      },
       releaseRef: null,
     });
-    const afterSwap = proc.recoverRunToReplacementProvider(run1.runId, "restate-hetzner-eu");
-    expect(afterSwap.runBaselineConstraintsDigest).toBe(ctoIdentity.constraintsDigest);
-    expect(ctoIdentity.canonicalKbSha).toBe("kb-sha-999");
+    const afterProviderSwap = proc.recoverRunToReplacementProvider(run1.runId, "restate-hetzner-eu");
+    const afterHarnessSwap = proc.swapHarnessForRun(afterProviderSwap.runId, "codex-cli-v1");
+    expect(afterHarnessSwap.providerId).toBe("restate-hetzner-eu");
+    expect(afterHarnessSwap.runBaselineConstraintsDigest).toBe("constraints-v4");
+    expect(afterHarnessSwap.projectContextRef).toEqual({
+      ctoId: "cto-tenant-1",
+      runBaselineKbSha: "kb-sha-999",
+      objectives: ["ship-partner-1", "cogs-under-40-pct"],
+      harnessId: "codex-cli-v1",
+    });
   });
 });
 

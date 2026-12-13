@@ -442,7 +442,7 @@ export function hexToBytes(hex: string): Uint8Array<ArrayBuffer> | null {
  * Streams a request body up to `maxBytes` without buffering unbounded chunked payloads.
  */
 export async function readCapped(
-  request: Request,
+  request: Pick<Request, "headers" | "body">,
   maxBytes: number,
 ): Promise<
   | { readonly ok: true; readonly bytes: Uint8Array<ArrayBuffer> }

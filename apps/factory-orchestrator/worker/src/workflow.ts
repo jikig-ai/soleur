@@ -717,6 +717,8 @@ export class FactoryRunWorkflow {
       }),
     );
 
+    let effectiveDispatchOutcome: DispatchOutcome = dispatchOutcome;
+    let recordedReconcileResult: ExternalReconcileResult | undefined;
     let proceedToWait = false;
     switch (dispatchOutcome.kind) {
       case "accepted":
@@ -739,18 +741,47 @@ export class FactoryRunWorkflow {
           params.stageAttempt === 1
             ? "reconcile-stage-by-opkey"
             : `reconcile-stage-by-opkey-attempt-${params.stageAttempt}`;
-        const reconcileResult = await step.do(reconcileStepName, () =>
-          this.reconciler!.reconcileByOpKey({
-            runId: params.runId,
-            tenantId: params.tenantId,
-            projectId: params.projectId,
-            repoId: params.repoId,
-            stage: params.stage,
-            stageAttempt: params.stageAttempt,
-            executionEpoch: params.executionEpoch,
-            opKey: params.opKey,
-          }),
+        const reconcileResult = await step.do<ExternalReconcileResult>(
+          reconcileStepName,
+          async () => {
+            try {
+              return await this.reconciler!.reconcileByOpKey({
+                runId: params.runId,
+                tenantId: params.tenantId,
+                projectId: params.projectId,
+                repoId: params.repoId,
+                stage: params.stage,
+                stageAttempt: params.stageAttempt,
+                executionEpoch: params.executionEpoch,
+                opKey: params.opKey,
+              });
+            } catch {
+              return { kind: "probe_error", reason: "reconcile_probe_threw" };
+            }
+          },
         );
+        recordedReconcileResult = reconcileResult;
+        if (reconcileResult.kind !== "probe_error" && reconcileResult.opKey !== params.opKey) {
+          const mismatchResult: ExternalReconcileResult = {
+            kind: "probe_error",
+            reason: "reconcile_op_key_mismatch",
+          };
+          this.telemetry.emit({
+            event: "dispatch_reconcile_failed",
+            level: "error",
+            reason: "reconcile_op_key_mismatch",
+            surface: "workflow",
+            runId: params.runId,
+          });
+          const finalStatus = await step.do(commitStepName, async () =>
+            this.commitTerminalOutcome(params, "failed", "reconcile_op_key_mismatch"),
+          );
+          return {
+            status: finalStatus,
+            dispatchOutcome: effectiveDispatchOutcome,
+            reconcileResult: mismatchResult,
+          };
+        }
         switch (reconcileResult.kind) {
           case "found_running":
             proceedToWait = true;
@@ -764,7 +795,7 @@ export class FactoryRunWorkflow {
                 target === "failed" ? "reconciled_remote_failure" : undefined,
               ),
             );
-            return { status: finalStatus, dispatchOutcome, reconcileResult };
+            return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
           }
           case "not_found": {
             const retryStepName =
@@ -794,14 +825,26 @@ export class FactoryRunWorkflow {
                 telemetry: this.telemetry,
               }),
             );
-            if (retryOutcome.kind === "accepted" || retryOutcome.kind === "duplicate_in_flight") {
+            effectiveDispatchOutcome = retryOutcome;
+            if (
+              retryOutcome.kind === "accepted" ||
+              retryOutcome.kind === "duplicate_in_flight" ||
+              retryOutcome.kind === "reconcile_by_op_key"
+            ) {
               proceedToWait = true;
               break;
             }
+            this.telemetry.emit({
+              event: "dispatch_failed",
+              level: "error",
+              reason: `redispatch_${retryOutcome.kind}`,
+              surface: "workflow",
+              runId: params.runId,
+            });
             const finalStatus = await step.do(commitStepName, async () =>
               this.commitTerminalOutcome(params, "failed", `redispatch_${retryOutcome.kind}`),
             );
-            return { status: finalStatus, dispatchOutcome: retryOutcome, reconcileResult };
+            return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
           }
           case "probe_error": {
             this.telemetry.emit({
@@ -814,7 +857,7 @@ export class FactoryRunWorkflow {
             const finalStatus = await step.do(commitStepName, async () =>
               this.commitTerminalOutcome(params, "failed", "reconcile_probe_error"),
             );
-            return { status: finalStatus, dispatchOutcome, reconcileResult };
+            return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
           }
           default: {
             const _exhaustiveReconcile: never = reconcileResult;
@@ -840,7 +883,11 @@ export class FactoryRunWorkflow {
         const finalStatus = await step.do(commitStepName, async () =>
           this.commitTerminalOutcome(params, "failed", `dispatch_${dispatchOutcome.kind}`),
         );
-        return { status: finalStatus, dispatchOutcome };
+        return {
+        status: finalStatus,
+        dispatchOutcome: effectiveDispatchOutcome,
+        ...(recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}),
+      };
       }
       default: {
         const _exhaustive: never = dispatchOutcome;
@@ -849,7 +896,11 @@ export class FactoryRunWorkflow {
     }
 
     if (!proceedToWait) {
-      return { status: "failed", dispatchOutcome };
+      return {
+        status: "failed",
+        dispatchOutcome: effectiveDispatchOutcome,
+        ...(recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}),
+      };
     }
 
     const normalizedEventType = normalizeWorkflowEventType("stage.completed");
@@ -878,7 +929,11 @@ export class FactoryRunWorkflow {
       const finalStatus = await step.do(commitStepName, async () =>
         this.commitTerminalOutcome(params, "timed_out", "ttl_exceeded"),
       );
-      return { status: finalStatus, dispatchOutcome };
+      return {
+        status: finalStatus,
+        dispatchOutcome: effectiveDispatchOutcome,
+        ...(recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}),
+      };
     }
 
     const cleanCallback = assertMinimalOrchestratorPayload(
@@ -916,8 +971,9 @@ export class FactoryRunWorkflow {
 
     return {
       status: finalStatus,
-      dispatchOutcome,
+      dispatchOutcome: effectiveDispatchOutcome,
       callbackEnvelope: cleanCallback,
+      ...(recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}),
     };
   }
 }

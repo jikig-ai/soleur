@@ -14,10 +14,11 @@ import {
   type ApprovalType,
   type RollbackClass,
 } from "./contracts.ts";
-import type {
-  Adr344RunStatus,
-  Adr344ShipSubstate,
-  DeliveryStage,
+import {
+  TERMINAL_STATUS_SET,
+  type Adr344RunStatus,
+  type Adr344ShipSubstate,
+  type DeliveryStage,
 } from "./workflow-validator.ts";
 
 /* ============================================================================
@@ -82,7 +83,8 @@ export type ApprovalConsumeResult =
         | "approval_expired"
         | "decider_not_owner"
         | "requester_not_member"
-        | "approval_already_consumed";
+        | "approval_already_consumed"
+        | "intent_already_exists";
     };
 
 export class AtomicApprovalAndIntentService {
@@ -252,6 +254,11 @@ export class AtomicApprovalAndIntentService {
       return { ok: false, reason: "requester_not_member" };
     }
 
+    const existingIntent = this.intents.get(input.operationId);
+    if (existingIntent !== undefined) {
+      return { ok: false, reason: "intent_already_exists" };
+    }
+
     const consumed: Adr344ApprovalRecord =
       input.requiredType === "spec"
         ? rec
@@ -285,15 +292,17 @@ export class AtomicApprovalAndIntentService {
 
   /**
    * Atomic Phase 2 (ADR-344 R34): downstream trusted execution verifies the
-   * immutable `AuthorizedActionIntent`. Crash-recovery retries with the SAME
-   * `operationId` + `actionType` + `artifactDigest` succeed idempotently;
-   * attempting to authorize a DIFFERENT action or digest fails closed.
+   * immutable `AuthorizedActionIntent` including `tenantId`, `projectId`,
+   * `headSha`, `actionType`, `runId`, `artifactDigest`, and `policyVersion`.
    */
   verifyAndExecuteIntent(input: {
     readonly operationId: string;
     readonly actionType: ActionIntentType;
+    readonly tenantId: string;
+    readonly projectId: string;
     readonly runId: string;
     readonly artifactDigest: string;
+    readonly headSha: string | null;
     readonly policyVersion: string;
   }): { readonly ok: true; readonly intent: AuthorizedActionIntent; readonly idempotentReplay: boolean } | { readonly ok: false; readonly reason: string } {
     const intent = this.intents.get(input.operationId);
@@ -301,9 +310,12 @@ export class AtomicApprovalAndIntentService {
       return { ok: false, reason: "intent_not_found" };
     }
     if (
+      intent.tenantId !== input.tenantId ||
+      intent.projectId !== input.projectId ||
       intent.actionType !== input.actionType ||
       intent.runId !== input.runId ||
       intent.artifactDigest !== input.artifactDigest ||
+      intent.headSha !== input.headSha ||
       intent.policyVersion !== input.policyVersion
     ) {
       return { ok: false, reason: "intent_binding_mismatch" };
@@ -413,12 +425,29 @@ export class AtomicBudgetLedger {
     readonly nowMs: number;
     readonly ttlMs: number;
     readonly sandboxId?: string;
-  }): { readonly ok: true; readonly reservation: BudgetReservation; readonly idempotentReplay: boolean } | { readonly ok: false; readonly reason: "kill_switch_active" | "budget_exceeded" } {
+  }):
+    | { readonly ok: true; readonly reservation: BudgetReservation; readonly idempotentReplay: boolean }
+    | { readonly ok: false; readonly reason: "kill_switch_active" | "budget_exceeded" | "invalid_amount" | "reservation_binding_mismatch" } {
+    if (
+      !Number.isFinite(input.amountCents) ||
+      input.amountCents <= 0 ||
+      !Number.isFinite(input.ttlMs) ||
+      input.ttlMs <= 0
+    ) {
+      return { ok: false, reason: "invalid_amount" };
+    }
     if (this.killedTenants.has(input.tenantId)) {
       return { ok: false, reason: "kill_switch_active" };
     }
     const existing = this.reservations.get(input.reservationId);
     if (existing !== undefined) {
+      if (
+        existing.tenantId !== input.tenantId ||
+        existing.runId !== input.runId ||
+        existing.reservedCents !== input.amountCents
+      ) {
+        return { ok: false, reason: "reservation_binding_mismatch" };
+      }
       return { ok: true, reservation: existing, idempotentReplay: true };
     }
     const summary = this.getTenantSummary(input.tenantId, input.nowMs);
@@ -450,16 +479,26 @@ export class AtomicBudgetLedger {
   settle(
     reservationId: string,
     actualCents: number,
+    nowMs?: number,
   ): { readonly ok: true; readonly idempotentReplay: boolean } | { readonly ok: false; readonly reason: string } {
+    if (!Number.isFinite(actualCents) || actualCents < 0) {
+      return { ok: false, reason: "invalid_amount" };
+    }
     const rec = this.reservations.get(reservationId);
     if (rec === undefined) {
       return { ok: false, reason: "reservation_not_found" };
     }
     if (rec.status === "settled") {
+      if (rec.settledCents !== actualCents) {
+        return { ok: false, reason: "settlement_amount_mismatch" };
+      }
       return { ok: true, idempotentReplay: true };
     }
     if (rec.status === "released") {
       return { ok: false, reason: "reservation_already_released" };
+    }
+    if (nowMs !== undefined && nowMs >= rec.expiresAtMs) {
+      return { ok: false, reason: "reservation_expired" };
     }
     const prevSettled = this.settledSpendCents.get(rec.tenantId) ?? 0;
     this.settledSpendCents.set(rec.tenantId, prevSettled + actualCents);
@@ -498,6 +537,9 @@ export class AtomicBudgetLedger {
     readonly nowMs: number;
     readonly failBeforeCommit?: boolean;
   }): { readonly ok: true; readonly newAuthorizedBudgetCents: number; readonly idempotentReplay: boolean } | { readonly ok: false; readonly reason: string } {
+    if (!Number.isFinite(input.capDeltaCents) || input.capDeltaCents <= 0) {
+      return { ok: false, reason: "invalid_amount" };
+    }
     if (this.appliedTopUps.has(input.operationId)) {
       return {
         ok: true,
@@ -562,12 +604,40 @@ export class AtomicBudgetLedger {
     readonly budgets: ReadonlyArray<readonly [string, number]>;
     readonly settled: ReadonlyArray<readonly [string, number]>;
     readonly reservations: ReadonlyArray<BudgetReservation>;
+    readonly appliedTopUps: ReadonlyArray<string>;
+    readonly killedTenants: ReadonlyArray<string>;
+    readonly activeSandboxes: ReadonlyArray<readonly [string, ReadonlyArray<string>]>;
   } {
     return {
       budgets: [...this.authorizedBudgetCents.entries()],
       settled: [...this.settledSpendCents.entries()],
       reservations: [...this.reservations.values()],
+      appliedTopUps: [...this.appliedTopUps.values()],
+      killedTenants: [...this.killedTenants.values()],
+      activeSandboxes: [...this.activeSandboxes.entries()].map(([t, s]) => [t, [...s]] as const),
     };
+  }
+
+  restoreFromSnapshot(snap: {
+    readonly budgets: ReadonlyArray<readonly [string, number]>;
+    readonly settled: ReadonlyArray<readonly [string, number]>;
+    readonly reservations: ReadonlyArray<BudgetReservation>;
+    readonly appliedTopUps: ReadonlyArray<string>;
+    readonly killedTenants: ReadonlyArray<string>;
+    readonly activeSandboxes: ReadonlyArray<readonly [string, ReadonlyArray<string>]>;
+  }): void {
+    this.authorizedBudgetCents.clear();
+    this.settledSpendCents.clear();
+    this.reservations.clear();
+    this.appliedTopUps.clear();
+    this.killedTenants.clear();
+    this.activeSandboxes.clear();
+    for (const [k, v] of snap.budgets) this.authorizedBudgetCents.set(k, v);
+    for (const [k, v] of snap.settled) this.settledSpendCents.set(k, v);
+    for (const r of snap.reservations) this.reservations.set(r.reservationId, r);
+    for (const op of snap.appliedTopUps) this.appliedTopUps.add(op);
+    for (const t of snap.killedTenants) this.killedTenants.add(t);
+    for (const [t, s] of snap.activeSandboxes) this.activeSandboxes.set(t, new Set(s));
   }
 }
 
@@ -636,6 +706,9 @@ export function admitsRuntime(
   attestationVerifiedByTrustedAuthority: boolean,
   nowIso: string,
 ): boolean {
+  const verifiedAtMs = Date.parse(caps.attestation.verifiedAtIso);
+  const expiresAtMs = Date.parse(caps.attestation.expiresAtIso);
+  const nowMs = Date.parse(nowIso);
   if (
     !attestationVerifiedByTrustedAuthority ||
     !caps.egressProxyEnforceable ||
@@ -647,8 +720,11 @@ export function admitsRuntime(
     !caps.isolation.processIsolated ||
     !caps.isolation.resourceExhaustionProtected ||
     caps.attestation.revokedAtIso !== null ||
-    caps.attestation.verifiedAtIso > nowIso ||
-    caps.attestation.expiresAtIso <= nowIso ||
+    !Number.isFinite(verifiedAtMs) ||
+    !Number.isFinite(expiresAtMs) ||
+    !Number.isFinite(nowMs) ||
+    verifiedAtMs > nowMs ||
+    expiresAtMs <= nowMs ||
     caps.attestation.runtimeVersion !== expectedRuntimeVersion ||
     caps.attestation.configurationDigest !== expectedConfigDigest
   ) {
@@ -724,6 +800,13 @@ export class EnforcedReadOnlyReviewBoundary {
  * 4. ADR-344 §1.5 & §2.2: Transactional Inbox + OCC + Outbox & Provider Cutover
  * ========================================================================== */
 
+export interface ConformanceProjectContextRef {
+  readonly ctoId: string;
+  readonly runBaselineKbSha: string;
+  readonly objectives: ReadonlyArray<string>;
+  readonly harnessId: string;
+}
+
 export interface ConformanceRunRecord {
   readonly runId: string;
   readonly tenantId: string;
@@ -740,6 +823,7 @@ export interface ConformanceRunRecord {
   readonly headSha: string | null;
   readonly reviewPassedSha: string | null;
   readonly runBaselineConstraintsDigest: string;
+  readonly projectContextRef?: ConformanceProjectContextRef;
   readonly releaseRef: RunReleaseRef | null;
 }
 
@@ -819,14 +903,26 @@ export class TransactionalCallbackProcessor {
     return updated;
   }
 
+  swapHarnessForRun(runId: string, nextHarnessId: string): ConformanceRunRecord {
+    const cur = this.runs.get(runId);
+    if (cur === undefined) {
+      throw new GuardRefusalError("invalid_envelope_value", 404, "Run not found");
+    }
+    const updated: ConformanceRunRecord = {
+      ...cur,
+      ...(cur.projectContextRef !== undefined
+        ? { projectContextRef: { ...cur.projectContextRef, harnessId: nextHarnessId } }
+        : {}),
+      stateVersion: cur.stateVersion + 1,
+    };
+    this.runs.set(runId, updated);
+    return updated;
+  }
+
   /**
    * Atomic inbox + OCC `stateVersion` + `executionEpoch` (for provider callbacks
    * only; external GitHub webhooks and founder approvals are provider-independent
-   * per R37) + outbox insertion in ONE transaction.
-   *
-   * If `simulateCrashBeforeCommit` is true, BOTH the inbox write and state
-   * transition roll back atomically so the callback is NEVER silently lost as
-   * a false duplicate on retry.
+   * per R37) + terminal-state closure + tenant-scoped inbox + outbox insertion.
    */
   processEventAtomically(input: {
     readonly inboxKey: string;
@@ -841,13 +937,24 @@ export class TransactionalCallbackProcessor {
     readonly simulateCrashBeforeCommit?: boolean;
   }):
     | { readonly ok: true; readonly deduplicated: boolean; readonly run: ConformanceRunRecord }
-    | { readonly ok: false; readonly reason: "run_not_found" | "stale_execution_epoch" | "occ_conflict" } {
+    | {
+        readonly ok: false;
+        readonly reason:
+          | "run_not_found"
+          | "run_already_terminal"
+          | "stale_execution_epoch"
+          | "occ_conflict";
+      } {
     const cur = this.runs.get(input.runId);
     if (cur === undefined) {
       return { ok: false, reason: "run_not_found" };
     }
-    if (this.inbox.has(input.inboxKey)) {
+    const scopedInboxKey = `${cur.tenantId}:${input.inboxKey}`;
+    if (this.inbox.has(scopedInboxKey)) {
       return { ok: true, deduplicated: true, run: cur };
+    }
+    if (TERMINAL_STATUS_SET.has(cur.status)) {
+      return { ok: false, reason: "run_already_terminal" };
     }
     if (input.origin === "provider_callback") {
       if (input.executionEpoch === undefined || input.executionEpoch !== cur.executionEpoch) {
@@ -861,7 +968,6 @@ export class TransactionalCallbackProcessor {
       return { ok: false, reason: "occ_conflict" };
     }
 
-    // Begin atomic unit-of-work
     const nextRun: ConformanceRunRecord = {
       ...cur,
       stage: input.nextStage,
@@ -872,15 +978,14 @@ export class TransactionalCallbackProcessor {
     };
 
     if (input.simulateCrashBeforeCommit === true) {
-      // Rollback: inbox key NOT persisted, state NOT mutated, outbox NOT appended
       throw new Error("simulated_crash_mid_atomic_inbox_transaction");
     }
 
-    this.inbox.add(input.inboxKey);
+    this.inbox.add(scopedInboxKey);
     this.runs.set(cur.runId, nextRun);
     if (input.outboxKind !== undefined) {
       this.outbox.push({
-        idempotencyKey: input.inboxKey,
+        idempotencyKey: scopedInboxKey,
         runId: cur.runId,
         kind: input.outboxKind,
         relayed: false,
@@ -1039,5 +1144,52 @@ export function verifyRunReleaseCompletion(input: {
       verifiedAtIso: input.nowIso,
     },
     reason: exactMatch ? "exact_deployed_sha_verified" : "pipelined_release_inclusion_verified",
+  };
+}
+
+/**
+ * Reconciles a remote task branch's commits against a canonical `Soleur-Op-Key`
+ * commit trailer (ADR-344 §1.5 matrix row 1 & §4 D2) so a worker crash after
+ * pushing adopts the already-pushed `headSha` instead of re-running the agent.
+ */
+export function reconcileGitBranchByOpKeyTrailer(
+  commits: ReadonlyArray<{ readonly sha: string; readonly message: string }>,
+  expectedOpKey: string,
+): { readonly found: true; readonly headSha: string } | { readonly found: false } {
+  const trailerLine = `Soleur-Op-Key: ${expectedOpKey}`;
+  for (const commit of commits) {
+    const lines = commit.message.split(/\r?\n/).map((l) => l.trim());
+    if (lines.includes(trailerLine)) {
+      return { found: true, headSha: commit.sha };
+    }
+  }
+  return { found: false };
+}
+
+/**
+ * Enforces the ADR-344 §4 M9 bounded 1-attempt main-repair escalation gate.
+ */
+export function evaluateRepairAttemptBudget(input: {
+  readonly attemptsUsed: number;
+  readonly maxRepairAttempts?: number;
+  readonly mainRestoredGreen: boolean;
+}): {
+  readonly escalateP1: boolean;
+  readonly normalMergesPaused: boolean;
+  readonly allowAnotherRepairAttempt: boolean;
+} {
+  const maxAttempts = input.maxRepairAttempts ?? 1;
+  if (input.mainRestoredGreen) {
+    return {
+      escalateP1: false,
+      normalMergesPaused: false,
+      allowAnotherRepairAttempt: false,
+    };
+  }
+  const exhausted = input.attemptsUsed >= maxAttempts;
+  return {
+    escalateP1: exhausted,
+    normalMergesPaused: true,
+    allowAnotherRepairAttempt: !exhausted,
   };
 }

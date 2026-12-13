@@ -208,6 +208,12 @@ export function calculateMeteredCogs(input: MeteredCogsInput): MeteredCogsReport
   if (!Number.isFinite(input.tierRevenueUsdPerTenant) || input.tierRevenueUsdPerTenant <= 0) {
     throw new RangeError("tierRevenueUsdPerTenant must be a finite positive number");
   }
+  if (!Number.isFinite(input.tenantCount) || input.tenantCount < 1) {
+    throw new RangeError("tenantCount must be a finite number >= 1");
+  }
+  if (!Number.isFinite(input.stormRunsPerTenantPerMonth) || input.stormRunsPerTenantPerMonth < 0) {
+    throw new RangeError("stormRunsPerTenantPerMonth must be a finite non-negative number");
+  }
   const n = Math.max(1, Math.floor(input.tenantCount));
   const runsPerTenant = Math.max(0, input.stormRunsPerTenantPerMonth);
   const p = input.profile;
@@ -422,7 +428,8 @@ export interface StageTelemetrySample {
   readonly doRowsWritten: number;
   readonly doSqliteGbMonth: number;
   readonly queueMessages: number;
-  readonly queueEnvelopeBytes: number;
+  /** Raw Queue message payload bytes (before Cloudflare's 100-byte envelope overhead). */
+  readonly queuePayloadBytes: number;
   readonly queueRetriesPerMessage: number;
   readonly r2ClassAOps: number;
   readonly r2ClassBOps: number;
@@ -434,6 +441,8 @@ export interface EmpiricalCalibrationReport {
   readonly sampleCount: number;
   readonly quantile: number;
   readonly calibratedProfile: StormRunProfile;
+  readonly maxQueuePayloadBytes: number;
+  readonly maxQueueHardLimitExceeded: boolean;
   readonly baselineMarginalCogsUsdPerTenant: number;
   readonly calibratedMarginalCogsUsdPerTenant: number;
   readonly driftRatio: number;
@@ -444,15 +453,17 @@ export interface EmpiricalCalibrationReport {
 
 function nearestRankQuantile(values: ReadonlyArray<number>, q: number): number {
   const sorted = [...values].sort((a, b) => a - b);
-  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1));
+  const rank = Math.ceil(Number((q * sorted.length).toPrecision(12)));
+  const idx = Math.min(sorted.length - 1, Math.max(0, rank - 1));
   return sorted[idx] ?? 0;
 }
 
 /**
  * Calibrates a `StormRunProfile` from empirical staging/pilot telemetry samples
- * at a configurable quantile (default p95), compares marginal COGS against the
- * Gate 1 `WORST_CASE_3_RETRY_RUN_PROFILE` baseline, and re-verifies the G4a
- * `<= 2.0%` hard ceiling on both the `$48` Pro floor and `$500` Segment B tier.
+ * at a configurable quantile (default p95), evaluates Cloudflare Queues' 128 KB
+ * hard limit on `max(queuePayloadBytes)` (p100) so tail rejections can never be
+ * masked by p95, compares marginal COGS against `WORST_CASE_3_RETRY_RUN_PROFILE`,
+ * and re-verifies G4a `<= 2.0%` on `$48` Pro floor and `$500` Segment B.
  */
 export function calibrateRunProfileFromTelemetry(
   samples: ReadonlyArray<StageTelemetrySample>,
@@ -470,7 +481,13 @@ export function calibrateRunProfileFromTelemetry(
     throw new RangeError("quantile must be in (0, 1]");
   }
   const stormRuns = opts?.stormRunsPerTenantPerMonth ?? 100;
+  if (!Number.isFinite(stormRuns) || stormRuns <= 0) {
+    throw new RangeError("stormRunsPerTenantPerMonth must be finite and > 0");
+  }
   const driftThreshold = opts?.driftWarningThreshold ?? 1.25;
+  if (!Number.isFinite(driftThreshold) || driftThreshold <= 0) {
+    throw new RangeError("driftWarningThreshold must be finite and > 0");
+  }
 
   for (const s of samples) {
     const nums = [
@@ -484,7 +501,7 @@ export function calibrateRunProfileFromTelemetry(
       s.doRowsWritten,
       s.doSqliteGbMonth,
       s.queueMessages,
-      s.queueEnvelopeBytes,
+      s.queuePayloadBytes,
       s.queueRetriesPerMessage,
       s.r2ClassAOps,
       s.r2ClassBOps,
@@ -495,6 +512,9 @@ export function calibrateRunProfileFromTelemetry(
       throw new RangeError(`Non-finite or negative metric in telemetry sample ${s.runId}`);
     }
   }
+
+  const maxQueuePayloadBytes = Math.max(...samples.map((s) => s.queuePayloadBytes));
+  const maxQueueTrap = evaluateQueueChunkTrap(maxQueuePayloadBytes, 0);
 
   const calibratedProfile: StormRunProfile = {
     workflowStepsPerRun: Math.ceil(nearestRankQuantile(samples.map((s) => s.workflowSteps), q)),
@@ -507,7 +527,7 @@ export function calibrateRunProfileFromTelemetry(
     doRowsWrittenPerRun: Math.ceil(nearestRankQuantile(samples.map((s) => s.doRowsWritten), q)),
     doSqliteGbMonthPerRun: nearestRankQuantile(samples.map((s) => s.doSqliteGbMonth), q),
     queueMessagesPerRun: Math.ceil(nearestRankQuantile(samples.map((s) => s.queueMessages), q)),
-    queuePayloadBytes: Math.ceil(nearestRankQuantile(samples.map((s) => s.queueEnvelopeBytes), q)),
+    queuePayloadBytes: Math.ceil(nearestRankQuantile(samples.map((s) => s.queuePayloadBytes), q)),
     queueRetriesPerMessage: Math.ceil(
       nearestRankQuantile(samples.map((s) => s.queueRetriesPerMessage), q),
     ),
@@ -564,11 +584,13 @@ export function calibrateRunProfileFromTelemetry(
     sampleCount: samples.length,
     quantile: q,
     calibratedProfile,
+    maxQueuePayloadBytes,
+    maxQueueHardLimitExceeded: maxQueueTrap.hardLimitExceeded,
     baselineMarginalCogsUsdPerTenant: baselinePro.marginalSubstrateCogsUsdPerTenant,
     calibratedMarginalCogsUsdPerTenant: calibratedPro.marginalSubstrateCogsUsdPerTenant,
     driftRatio,
     driftWarning: driftRatio > driftThreshold,
-    g4aPassProFloor: calibratedPro.g4aPass,
-    g4aPassSegmentB: calibratedSegB.g4aPass,
+    g4aPassProFloor: calibratedPro.g4aPass && !maxQueueTrap.hardLimitExceeded,
+    g4aPassSegmentB: calibratedSegB.g4aPass && !maxQueueTrap.hardLimitExceeded,
   };
 }

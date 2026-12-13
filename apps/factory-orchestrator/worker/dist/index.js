@@ -553,20 +553,77 @@ function assertMinimalOrchestratorPayload(raw, surface, telemetry) {
 }
 
 // src/cf-adapters.ts
+var CALLBACK_INBOX_HMAC_DOMAIN = "soleur-factory/v1/callback-inbox";
 var INBOX_STORAGE_KEY = "durable_callback_inbox_v1";
 var INBOX_MAX_ENTRIES = 1e4;
 var INBOX_MAX_BODY_BYTES = 16 * 1024;
+var MAX_KEY_LEN = 256;
+var MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+var MAX_LEASE_MS = 10 * 60 * 1000;
+var INBOX_KEY_CACHE = new Map;
+function importInboxHmacKey(secret) {
+  const cached = INBOX_KEY_CACHE.get(secret);
+  if (cached !== undefined)
+    return cached;
+  if (INBOX_KEY_CACHE.size >= 16)
+    INBOX_KEY_CACHE.clear();
+  const encoded = UTF8_ENCODER.encode(secret);
+  const raw = new Uint8Array(new ArrayBuffer(encoded.byteLength));
+  raw.set(encoded);
+  const promise = crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+  INBOX_KEY_CACHE.set(secret, promise);
+  return promise;
+}
+function buildDomainSeparatedInboxBytes(bodyBytes) {
+  const prefix = UTF8_ENCODER.encode(`${CALLBACK_INBOX_HMAC_DOMAIN}
+`);
+  const out = new Uint8Array(new ArrayBuffer(prefix.byteLength + bodyBytes.byteLength));
+  out.set(prefix, 0);
+  out.set(bodyBytes, prefix.byteLength);
+  return out;
+}
+async function signInboxBodyHex(secret, bodyBytes) {
+  const key = await importInboxHmacKey(secret);
+  const sig = await crypto.subtle.sign("HMAC", key, buildDomainSeparatedInboxBytes(bodyBytes));
+  return bytesToHex(new Uint8Array(sig));
+}
+async function verifyInboxBodyHex(secret, bodyBytes, signatureHex) {
+  if (secret.length === 0)
+    return false;
+  const sigBytes = hexToBytes(signatureHex);
+  if (sigBytes === null || sigBytes.byteLength !== 32)
+    return false;
+  const key = await importInboxHmacKey(secret);
+  return crypto.subtle.verify("HMAC", key, sigBytes, buildDomainSeparatedInboxBytes(bodyBytes));
+}
+function isValidInboxKey(key) {
+  return typeof key === "string" && key.length > 0 && key.length <= MAX_KEY_LEN && !CONTROL_OR_SEP_RE.test(key) && !FORBIDDEN_PROTO_KEYS.has(key);
+}
+function isPositiveFiniteInt(v, max) {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 && v <= max;
+}
+function hasForbiddenKeys(obj, allowed) {
+  for (const k of Object.keys(obj)) {
+    if (FORBIDDEN_PROTO_KEYS.has(k) || !allowed.has(k)) {
+      return true;
+    }
+  }
+  return false;
+}
 function pruneExpired(map, nowMs, maxEntries) {
-  const entries = Object.entries(map).filter(([, expiresAt]) => expiresAt > nowMs);
+  const rawEntries = Object.entries(map);
+  const entries = rawEntries.filter(([, expiresAt]) => expiresAt > nowMs);
+  let changed = entries.length !== rawEntries.length;
   if (entries.length > maxEntries) {
     entries.sort((a, b) => a[1] - b[1]);
     entries.splice(0, entries.length - maxEntries);
+    changed = true;
   }
   const out = Object.create(null);
   for (const [k, v] of entries) {
     out[k] = v;
   }
-  return out;
+  return { next: out, changed };
 }
 function emptyInboxRecord() {
   return {
@@ -595,12 +652,17 @@ class DoStorageCallbackInbox {
     };
   }
   async checkAndRecordNonce(scope, nonce, nowMs, ttlMs) {
+    if (!isValidInboxKey(nonce) || !Number.isFinite(nowMs) || !isPositiveFiniteInt(ttlMs, MAX_TTL_MS)) {
+      throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid inbox nonce parameters");
+    }
     const scopedKey = `${scope}:${nonce}`;
     return this.storage.transaction(async (txn) => {
       const state = await this.load(txn);
-      const nonces = pruneExpired(state.nonces, nowMs, this.maxEntries);
+      const { next: nonces, changed } = pruneExpired(state.nonces, nowMs, this.maxEntries);
       if (nonces[scopedKey] !== undefined) {
-        await txn.put(INBOX_STORAGE_KEY, { ...state, nonces });
+        if (changed) {
+          await txn.put(INBOX_STORAGE_KEY, { ...state, nonces });
+        }
         return false;
       }
       nonces[scopedKey] = nowMs + ttlMs;
@@ -609,32 +671,46 @@ class DoStorageCallbackInbox {
     });
   }
   async claimCallback(dedupKey, nowMs, leaseMs) {
+    if (!isValidInboxKey(dedupKey) || !Number.isFinite(nowMs) || !isPositiveFiniteInt(leaseMs, MAX_LEASE_MS)) {
+      throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid inbox claim parameters");
+    }
     return this.storage.transaction(async (txn) => {
       const state = await this.load(txn);
-      const processed = pruneExpired(state.processed, nowMs, this.maxEntries);
-      const inFlight = pruneExpired(state.inFlight, nowMs, this.maxEntries);
-      if (processed[dedupKey] !== undefined || inFlight[dedupKey] !== undefined) {
-        await txn.put(INBOX_STORAGE_KEY, { ...state, processed, inFlight });
+      const pRes = pruneExpired(state.processed, nowMs, this.maxEntries);
+      const fRes = pruneExpired(state.inFlight, nowMs, this.maxEntries);
+      if (pRes.next[dedupKey] !== undefined || fRes.next[dedupKey] !== undefined) {
+        if (pRes.changed || fRes.changed) {
+          await txn.put(INBOX_STORAGE_KEY, { ...state, processed: pRes.next, inFlight: fRes.next });
+        }
         return "duplicate";
       }
-      inFlight[dedupKey] = nowMs + leaseMs;
-      await txn.put(INBOX_STORAGE_KEY, { ...state, processed, inFlight });
+      fRes.next[dedupKey] = nowMs + leaseMs;
+      await txn.put(INBOX_STORAGE_KEY, { ...state, processed: pRes.next, inFlight: fRes.next });
       return "claimed";
     });
   }
   async completeCallback(dedupKey, nowMs, ttlMs) {
+    if (!isValidInboxKey(dedupKey) || !Number.isFinite(nowMs) || !isPositiveFiniteInt(ttlMs, MAX_TTL_MS)) {
+      throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid inbox complete parameters");
+    }
     await this.storage.transaction(async (txn) => {
       const state = await this.load(txn);
-      const processed = pruneExpired(state.processed, nowMs, this.maxEntries);
-      const inFlight = pruneExpired(state.inFlight, nowMs, this.maxEntries);
-      delete inFlight[dedupKey];
-      processed[dedupKey] = nowMs + ttlMs;
-      await txn.put(INBOX_STORAGE_KEY, { ...state, processed, inFlight });
+      const pRes = pruneExpired(state.processed, nowMs, this.maxEntries);
+      const fRes = pruneExpired(state.inFlight, nowMs, this.maxEntries);
+      delete fRes.next[dedupKey];
+      pRes.next[dedupKey] = nowMs + ttlMs;
+      await txn.put(INBOX_STORAGE_KEY, { ...state, processed: pRes.next, inFlight: fRes.next });
     });
   }
   async releaseCallbackClaim(dedupKey) {
+    if (!isValidInboxKey(dedupKey)) {
+      return;
+    }
     await this.storage.transaction(async (txn) => {
       const state = await this.load(txn);
+      if (state.inFlight[dedupKey] === undefined) {
+        return;
+      }
       const inFlight = Object.assign(Object.create(null), state.inFlight);
       delete inFlight[dedupKey];
       await txn.put(INBOX_STORAGE_KEY, { ...state, inFlight });
@@ -648,6 +724,10 @@ function createDurableNonceStoreAdapter(inbox, scope) {
     }
   };
 }
+var CHECK_NONCE_KEYS = new Set(["op", "scope", "nonce", "nowMs", "ttlMs"]);
+var CLAIM_CALLBACK_KEYS = new Set(["op", "dedupKey", "nowMs", "leaseMs"]);
+var COMPLETE_CALLBACK_KEYS = new Set(["op", "dedupKey", "nowMs", "ttlMs"]);
+var RELEASE_CALLBACK_KEYS = new Set(["op", "dedupKey"]);
 
 class CallbackInboxDO {
   inbox;
@@ -663,17 +743,18 @@ class CallbackInboxDO {
         headers: { "content-type": "application/json" }
       });
     }
-    const token = request.headers.get("x-soleur-inbox-secret") ?? "";
-    if (this.internalSecret.length === 0 || token !== this.internalSecret) {
-      return new Response(JSON.stringify({ reason: "invalid_signature" }), {
-        status: 401,
-        headers: { "content-type": "application/json" }
-      });
-    }
     const bodyRead = await readCapped(request, INBOX_MAX_BODY_BYTES);
     if (!bodyRead.ok) {
       return new Response(JSON.stringify({ reason: bodyRead.reason }), {
         status: 413,
+        headers: { "content-type": "application/json" }
+      });
+    }
+    const sigHex = request.headers.get("x-soleur-inbox-signature") ?? "";
+    const sigValid = await verifyInboxBodyHex(this.internalSecret, bodyRead.bytes, sigHex);
+    if (!sigValid) {
+      return new Response(JSON.stringify({ reason: "invalid_signature" }), {
+        status: 401,
         headers: { "content-type": "application/json" }
       });
     }
@@ -694,63 +775,52 @@ class CallbackInboxDO {
     }
     const op = parsed["op"];
     if (op === "check_nonce") {
-      const scope = parsed["scope"];
-      const nonce = parsed["nonce"];
-      const nowMs = parsed["nowMs"];
-      const ttlMs = parsed["ttlMs"];
-      if (scope !== "callback" && scope !== "main_guard_edge" || typeof nonce !== "string" || typeof nowMs !== "number" || typeof ttlMs !== "number") {
+      if (hasForbiddenKeys(parsed, CHECK_NONCE_KEYS) || parsed["scope"] !== "callback" && parsed["scope"] !== "main_guard_edge" || !isValidInboxKey(parsed["nonce"]) || typeof parsed["nowMs"] !== "number" || !Number.isFinite(parsed["nowMs"]) || !isPositiveFiniteInt(parsed["ttlMs"], MAX_TTL_MS)) {
         return new Response(JSON.stringify({ reason: "invalid_envelope_value" }), {
           status: 400,
           headers: { "content-type": "application/json" }
         });
       }
-      const fresh = await this.inbox.checkAndRecordNonce(scope, nonce, nowMs, ttlMs);
+      const fresh = await this.inbox.checkAndRecordNonce(parsed["scope"], parsed["nonce"], parsed["nowMs"], parsed["ttlMs"]);
       return new Response(JSON.stringify({ fresh }), {
         status: 200,
         headers: { "content-type": "application/json" }
       });
     }
     if (op === "claim_callback") {
-      const dedupKey = parsed["dedupKey"];
-      const nowMs = parsed["nowMs"];
-      const leaseMs = parsed["leaseMs"];
-      if (typeof dedupKey !== "string" || typeof nowMs !== "number" || typeof leaseMs !== "number") {
+      if (hasForbiddenKeys(parsed, CLAIM_CALLBACK_KEYS) || !isValidInboxKey(parsed["dedupKey"]) || typeof parsed["nowMs"] !== "number" || !Number.isFinite(parsed["nowMs"]) || !isPositiveFiniteInt(parsed["leaseMs"], MAX_LEASE_MS)) {
         return new Response(JSON.stringify({ reason: "invalid_envelope_value" }), {
           status: 400,
           headers: { "content-type": "application/json" }
         });
       }
-      const result = await this.inbox.claimCallback(dedupKey, nowMs, leaseMs);
+      const result = await this.inbox.claimCallback(parsed["dedupKey"], parsed["nowMs"], parsed["leaseMs"]);
       return new Response(JSON.stringify({ result }), {
         status: 200,
         headers: { "content-type": "application/json" }
       });
     }
     if (op === "complete_callback") {
-      const dedupKey = parsed["dedupKey"];
-      const nowMs = parsed["nowMs"];
-      const ttlMs = parsed["ttlMs"];
-      if (typeof dedupKey !== "string" || typeof nowMs !== "number" || typeof ttlMs !== "number") {
+      if (hasForbiddenKeys(parsed, COMPLETE_CALLBACK_KEYS) || !isValidInboxKey(parsed["dedupKey"]) || typeof parsed["nowMs"] !== "number" || !Number.isFinite(parsed["nowMs"]) || !isPositiveFiniteInt(parsed["ttlMs"], MAX_TTL_MS)) {
         return new Response(JSON.stringify({ reason: "invalid_envelope_value" }), {
           status: 400,
           headers: { "content-type": "application/json" }
         });
       }
-      await this.inbox.completeCallback(dedupKey, nowMs, ttlMs);
+      await this.inbox.completeCallback(parsed["dedupKey"], parsed["nowMs"], parsed["ttlMs"]);
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
         headers: { "content-type": "application/json" }
       });
     }
     if (op === "release_callback") {
-      const dedupKey = parsed["dedupKey"];
-      if (typeof dedupKey !== "string") {
+      if (hasForbiddenKeys(parsed, RELEASE_CALLBACK_KEYS) || !isValidInboxKey(parsed["dedupKey"])) {
         return new Response(JSON.stringify({ reason: "invalid_envelope_value" }), {
           status: 400,
           headers: { "content-type": "application/json" }
         });
       }
-      await this.inbox.releaseCallbackClaim(dedupKey);
+      await this.inbox.releaseCallbackClaim(parsed["dedupKey"]);
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
         headers: { "content-type": "application/json" }
@@ -777,13 +847,16 @@ class CloudflareDurableCallbackInboxClient {
   async rpc(payload) {
     const euNs = this.namespace.jurisdiction("eu");
     const stub = euNs.get(euNs.idFromName(this.shardKey));
+    const bodyText = JSON.stringify(payload);
+    const bodyBytes = UTF8_ENCODER.encode(bodyText);
+    const sigHex = await signInboxBodyHex(this.internalSecret, bodyBytes);
     const response = await stub.fetch(new Request("https://do.internal/v1/inbox", {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "x-soleur-inbox-secret": this.internalSecret
+        "x-soleur-inbox-signature": sigHex
       },
-      body: JSON.stringify(payload)
+      body: bodyText
     }));
     if (!response.ok) {
       this.telemetry?.emit({
@@ -792,7 +865,10 @@ class CloudflareDurableCallbackInboxClient {
         reason: `http_${response.status}`,
         surface: "worker_callback"
       });
-      throw new GuardRefusalError("invalid_signature", response.status, `Durable callback inbox RPC failed with HTTP ${response.status}`);
+      if (response.status === 401 || response.status === 403) {
+        throw new GuardRefusalError("invalid_signature", response.status, `Durable callback inbox RPC auth refused with HTTP ${response.status}`);
+      }
+      throw new Error(`Durable callback inbox RPC failed with HTTP ${response.status}`);
     }
     return await response.json();
   }
@@ -849,6 +925,24 @@ function adaptCfWorkflowStep(cfStep) {
         timeout: options.timeout
       });
     }
+  };
+}
+function adaptCfR2Bucket(bucket, jurisdiction) {
+  return {
+    jurisdiction,
+    put: async (key, value) => {
+      await bucket.put(key, value);
+      return { key, size: UTF8_ENCODER.encode(value).byteLength };
+    },
+    get: (key) => bucket.get(key),
+    delete: (keys) => bucket.delete(typeof keys === "string" ? keys : [...keys]),
+    list: (options) => bucket.list(options)
+  };
+}
+function adaptCfQueueBinding(queue, jurisdiction) {
+  return {
+    jurisdiction,
+    send: (body) => queue.send(body)
   };
 }
 
@@ -1632,6 +1726,8 @@ class FactoryRunWorkflow {
       },
       telemetry: this.telemetry
     }));
+    let effectiveDispatchOutcome = dispatchOutcome;
+    let recordedReconcileResult;
     let proceedToWait = false;
     switch (dispatchOutcome.kind) {
       case "accepted":
@@ -1651,16 +1747,42 @@ class FactoryRunWorkflow {
           break;
         }
         const reconcileStepName = params.stageAttempt === 1 ? "reconcile-stage-by-opkey" : `reconcile-stage-by-opkey-attempt-${params.stageAttempt}`;
-        const reconcileResult = await step.do(reconcileStepName, () => this.reconciler.reconcileByOpKey({
-          runId: params.runId,
-          tenantId: params.tenantId,
-          projectId: params.projectId,
-          repoId: params.repoId,
-          stage: params.stage,
-          stageAttempt: params.stageAttempt,
-          executionEpoch: params.executionEpoch,
-          opKey: params.opKey
-        }));
+        const reconcileResult = await step.do(reconcileStepName, async () => {
+          try {
+            return await this.reconciler.reconcileByOpKey({
+              runId: params.runId,
+              tenantId: params.tenantId,
+              projectId: params.projectId,
+              repoId: params.repoId,
+              stage: params.stage,
+              stageAttempt: params.stageAttempt,
+              executionEpoch: params.executionEpoch,
+              opKey: params.opKey
+            });
+          } catch {
+            return { kind: "probe_error", reason: "reconcile_probe_threw" };
+          }
+        });
+        recordedReconcileResult = reconcileResult;
+        if (reconcileResult.kind !== "probe_error" && reconcileResult.opKey !== params.opKey) {
+          const mismatchResult = {
+            kind: "probe_error",
+            reason: "reconcile_op_key_mismatch"
+          };
+          this.telemetry.emit({
+            event: "dispatch_reconcile_failed",
+            level: "error",
+            reason: "reconcile_op_key_mismatch",
+            surface: "workflow",
+            runId: params.runId
+          });
+          const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "failed", "reconcile_op_key_mismatch"));
+          return {
+            status: finalStatus,
+            dispatchOutcome: effectiveDispatchOutcome,
+            reconcileResult: mismatchResult
+          };
+        }
         switch (reconcileResult.kind) {
           case "found_running":
             proceedToWait = true;
@@ -1668,7 +1790,7 @@ class FactoryRunWorkflow {
           case "found_completed": {
             const target = reconcileResult.outcome === "succeeded" ? "succeeded" : "failed";
             const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, target, target === "failed" ? "reconciled_remote_failure" : undefined));
-            return { status: finalStatus, dispatchOutcome, reconcileResult };
+            return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
           }
           case "not_found": {
             const retryStepName = params.stageAttempt === 1 ? "redispatch-stage-after-reconcile" : `redispatch-stage-after-reconcile-attempt-${params.stageAttempt}`;
@@ -1693,12 +1815,20 @@ class FactoryRunWorkflow {
               },
               telemetry: this.telemetry
             }));
-            if (retryOutcome.kind === "accepted" || retryOutcome.kind === "duplicate_in_flight") {
+            effectiveDispatchOutcome = retryOutcome;
+            if (retryOutcome.kind === "accepted" || retryOutcome.kind === "duplicate_in_flight" || retryOutcome.kind === "reconcile_by_op_key") {
               proceedToWait = true;
               break;
             }
+            this.telemetry.emit({
+              event: "dispatch_failed",
+              level: "error",
+              reason: `redispatch_${retryOutcome.kind}`,
+              surface: "workflow",
+              runId: params.runId
+            });
             const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "failed", `redispatch_${retryOutcome.kind}`));
-            return { status: finalStatus, dispatchOutcome: retryOutcome, reconcileResult };
+            return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
           }
           case "probe_error": {
             this.telemetry.emit({
@@ -1709,7 +1839,7 @@ class FactoryRunWorkflow {
               runId: params.runId
             });
             const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "failed", "reconcile_probe_error"));
-            return { status: finalStatus, dispatchOutcome, reconcileResult };
+            return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
           }
           default: {
             const _exhaustiveReconcile = reconcileResult;
@@ -1733,7 +1863,11 @@ class FactoryRunWorkflow {
           runId: params.runId
         });
         const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "failed", `dispatch_${dispatchOutcome.kind}`));
-        return { status: finalStatus, dispatchOutcome };
+        return {
+          status: finalStatus,
+          dispatchOutcome: effectiveDispatchOutcome,
+          ...recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}
+        };
       }
       default: {
         const _exhaustive = dispatchOutcome;
@@ -1741,7 +1875,11 @@ class FactoryRunWorkflow {
       }
     }
     if (!proceedToWait) {
-      return { status: "failed", dispatchOutcome };
+      return {
+        status: "failed",
+        dispatchOutcome: effectiveDispatchOutcome,
+        ...recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}
+      };
     }
     const normalizedEventType = normalizeWorkflowEventType("stage.completed");
     let eventResult;
@@ -1767,7 +1905,11 @@ class FactoryRunWorkflow {
         }
       });
       const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "timed_out", "ttl_exceeded"));
-      return { status: finalStatus, dispatchOutcome };
+      return {
+        status: finalStatus,
+        dispatchOutcome: effectiveDispatchOutcome,
+        ...recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}
+      };
     }
     const cleanCallback = assertMinimalOrchestratorPayload(eventResult.payload, "workflow", this.telemetry);
     if (cleanCallback.runId !== params.runId || cleanCallback.tenantId !== params.tenantId || cleanCallback.projectId !== params.projectId || cleanCallback.stage !== params.stage || cleanCallback.stageAttempt !== params.stageAttempt || cleanCallback.executionEpoch !== params.executionEpoch || cleanCallback.opKey !== params.opKey) {
@@ -1777,8 +1919,9 @@ class FactoryRunWorkflow {
     const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, targetStatus, targetStatus === "failed" ? "stage_failed" : undefined));
     return {
       status: finalStatus,
-      dispatchOutcome,
-      callbackEnvelope: cleanCallback
+      dispatchOutcome: effectiveDispatchOutcome,
+      callbackEnvelope: cleanCallback,
+      ...recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}
     };
   }
 }
@@ -2750,18 +2893,24 @@ function buildWorkerHandler(env, state) {
             if (claim === "duplicate") {
               return jsonResponse2({ accepted: true, deduplicated: true }, 200);
             }
+            let delivered = false;
             try {
               await env.orchestrator.deliverEvent({
                 runId: run.runId,
                 domainEventType: "stage.completed",
                 payload: cleanPayload
               });
-              await env.durableInbox.completeCallback(dedupKey, currentNowMs, CALLBACK_DEDUP_TTL_MS);
-              return jsonResponse2({ accepted: true, deduplicated: false }, 202);
+              delivered = true;
             } catch (err) {
-              await env.durableInbox.releaseCallbackClaim(dedupKey);
+              try {
+                await env.durableInbox.releaseCallbackClaim(dedupKey);
+              } catch {}
               throw err;
             }
+            if (delivered) {
+              await env.durableInbox.completeCallback(dedupKey, currentNowMs, CALLBACK_DEDUP_TTL_MS);
+            }
+            return jsonResponse2({ accepted: true, deduplicated: false }, 202);
           }
           if (state.inFlightCallbacks.has(dedupKey) || state.processedCallbacks.has(dedupKey, currentNowMs)) {
             return jsonResponse2({ accepted: true, deduplicated: true }, 200);
@@ -2962,8 +3111,8 @@ function toWorkerEnv(env) {
     MAIN_GUARD_INTERNAL_SECRET: env.MAIN_GUARD_INTERNAL_SECRET,
     orchestrator,
     mainGuardNamespace: env.MAIN_GUARD_DO,
-    compoundingQueue: env.COMPOUNDING_QUEUE,
-    artifactBucket: env.ARTIFACT_BUCKET,
+    compoundingQueue: adaptCfQueueBinding(env.COMPOUNDING_QUEUE, "eu"),
+    artifactBucket: adaptCfR2Bucket(env.ARTIFACT_BUCKET, "eu"),
     durableInbox
   };
 }

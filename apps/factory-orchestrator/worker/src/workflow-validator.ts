@@ -184,6 +184,20 @@ export function stateKey(ref: WorkflowStateRef): string {
   return `${ref.stage}:${ref.status}`;
 }
 
+function isPostMergeContext(ctx: TransitionEvaluationContext): boolean {
+  if (
+    ctx.shipSubstate === "merged" ||
+    ctx.shipSubstate === "deploying" ||
+    ctx.shipSubstate === "verifying_service"
+  ) {
+    return true;
+  }
+  if (ctx.shipSubstate === "pre_merge" || ctx.shipSubstate === "queued_merge") {
+    return false;
+  }
+  return ctx.preMerge === false;
+}
+
 export function evaluatePredicate(
   predicate: PredicateId,
   ctx: TransitionEvaluationContext,
@@ -226,35 +240,15 @@ export function evaluatePredicate(
     case "andon_head_rebased":
       return ctx.headShaChangedOnAndonRecovery === true;
     case "ship_pre_merge":
-      return (
-        ctx.preMerge === true ||
-        ctx.shipSubstate === undefined ||
-        ctx.shipSubstate === null ||
-        ctx.shipSubstate === "pre_merge" ||
-        ctx.shipSubstate === "queued_merge"
-      );
+      return !isPostMergeContext(ctx);
     case "ship_post_merge":
-      return (
-        ctx.preMerge === false ||
-        ctx.shipSubstate === "merged" ||
-        ctx.shipSubstate === "deploying" ||
-        ctx.shipSubstate === "verifying_service"
-      );
+      return isPostMergeContext(ctx);
     case "deploy_approval_rejected_pre_merge":
-      return (
-        (ctx.shipSubstate === "pre_merge" || ctx.preMerge === true) && ctx.waitTimedOut !== true
-      );
+      return !isPostMergeContext(ctx) && ctx.waitTimedOut !== true;
     case "deploy_approval_timed_out_pre_merge":
-      return (
-        (ctx.shipSubstate === "pre_merge" || ctx.preMerge === true) && ctx.waitTimedOut === true
-      );
+      return !isPostMergeContext(ctx) && ctx.waitTimedOut === true;
     case "deploy_approval_post_merge_fault":
-      return (
-        ctx.shipSubstate === "merged" ||
-        ctx.shipSubstate === "deploying" ||
-        ctx.shipSubstate === "verifying_service" ||
-        ctx.preMerge === false
-      );
+      return isPostMergeContext(ctx);
   }
 }
 
@@ -357,21 +351,27 @@ export function validateWorkflowDefinition(def: WorkflowDefinition): WorkflowVal
     }
     seenRuleIds.add(rule.ruleId);
 
-    const approvalMatch = TYPED_APPROVAL_EVENT_RE.exec(rule.event);
-    if (approvalMatch !== null) {
-      const eventApprovalType = approvalMatch[1] as ApprovalType;
-      if (rule.requiresApproval !== undefined && rule.requiresApproval !== eventApprovalType) {
+    if (rule.event.startsWith("approval.")) {
+      const approvalMatch = TYPED_APPROVAL_EVENT_RE.exec(rule.event);
+      if (approvalMatch === null) {
         issues.push({
           code: "approval_event_type_mismatch",
-          detail: `Rule ${rule.ruleId} event ${rule.event} disagrees with requiresApproval=${rule.requiresApproval}`,
+          detail: `Rule ${rule.ruleId} uses untyped/malformed approval event "${rule.event}"`,
         });
+      } else {
+        const eventApprovalType = approvalMatch[1] as ApprovalType;
+        if (rule.requiresApproval !== eventApprovalType) {
+          issues.push({
+            code: "approval_event_type_mismatch",
+            detail: `Rule ${rule.ruleId} event ${rule.event} requires requiresApproval=${eventApprovalType}, got ${String(rule.requiresApproval)}`,
+          });
+        }
       }
-      if (rule.requiresApproval === undefined) {
-        issues.push({
-          code: "approval_event_type_mismatch",
-          detail: `Rule ${rule.ruleId} handles approval event ${rule.event} without declaring requiresApproval`,
-        });
-      }
+    } else if (rule.requiresApproval !== undefined) {
+      issues.push({
+        code: "approval_event_type_mismatch",
+        detail: `Rule ${rule.ruleId} declares requiresApproval=${rule.requiresApproval} on non-approval event "${rule.event}"`,
+      });
     }
   }
 
@@ -389,16 +389,16 @@ export function validateWorkflowDefinition(def: WorkflowDefinition): WorkflowVal
 
   // 2. Reachability BFS from all declared entry stages in `created` status.
   const adjacency = new Map<string, ConcreteTransitionEdge[]>();
-  const allTargets = new Set<string>();
-  const handledEvents = new Set<string>();
+  const edgesByRule = new Map<string, ConcreteTransitionEdge[]>();
 
   for (const edge of edges) {
     const key = stateKey(edge.from);
     const list = adjacency.get(key) ?? [];
     list.push(edge);
     adjacency.set(key, list);
-    allTargets.add(stateKey(edge.to));
-    handledEvents.add(edge.event);
+    const rList = edgesByRule.get(edge.ruleId) ?? [];
+    rList.push(edge);
+    edgesByRule.set(edge.ruleId, rList);
   }
 
   const reachable = new Set<string>();
@@ -422,41 +422,26 @@ export function validateWorkflowDefinition(def: WorkflowDefinition): WorkflowVal
     }
   }
 
-  // Every explicitly referenced non-wildcard `from` and `to` state must be reachable.
+  // Every rule (explicit OR wildcard) must expand to >= 1 reachable source state.
   for (const rule of def.allowedTransitions) {
-    const isWildcardFrom =
-      rule.from.stage === "any" ||
-      rule.from.stage === "current" ||
-      rule.from.stage === "entryStage" ||
-      rule.from.status === "active" ||
-      rule.from.status === "waiting" ||
-      rule.from.status === "non_terminal";
-    if (!isWildcardFrom) {
-      const explicitFrom = stateKey({ stage: rule.from.stage, status: rule.from.status });
-      if (!reachable.has(explicitFrom)) {
-        issues.push({
-          code: "unreachable_state",
-          detail: `Explicit source state ${explicitFrom} (rule ${rule.ruleId}) is unreachable from entry stages`,
-        });
-      }
-      if (rule.to.stage !== "current") {
-        const explicitTo = stateKey({ stage: rule.to.stage, status: rule.to.status });
-        if (!reachable.has(explicitTo)) {
-          issues.push({
-            code: "unreachable_state",
-            detail: `Target state ${explicitTo} (rule ${rule.ruleId}) is unreachable from entry stages`,
-          });
-        }
-      }
+    const ruleEdges = edgesByRule.get(rule.ruleId) ?? [];
+    const hasReachableSource = ruleEdges.some((e) => reachable.has(stateKey(e.from)));
+    if (!hasReachableSource) {
+      issues.push({
+        code: "unreachable_state",
+        detail: `Rule ${rule.ruleId} (${rule.event}) has zero reachable source states`,
+      });
     }
   }
 
-  // 3. Deterministic mutually exclusive predicates per (from, event) on reachable states.
+  // 3. Deterministic mutually exclusive predicates & reachable-only handled events.
+  const handledEvents = new Set<string>();
   const byFromEvent = new Map<string, ConcreteTransitionEdge[]>();
   for (const edge of edges) {
     if (!reachable.has(stateKey(edge.from))) {
       continue;
     }
+    handledEvents.add(edge.event);
     const groupKey = `${stateKey(edge.from)}::${edge.event}`;
     const list = byFromEvent.get(groupKey) ?? [];
     list.push(edge);

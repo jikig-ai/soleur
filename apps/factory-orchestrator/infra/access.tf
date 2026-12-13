@@ -8,6 +8,10 @@ resource "cloudflare_zero_trust_access_service_token" "factory_staging_dispatch"
   account_id = local.cf_account_id
   name       = "soleur-factory-staging-dispatch"
   duration   = "8760h"
+
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 resource "cloudflare_zero_trust_access_policy" "factory_staging_dispatch" {
@@ -22,6 +26,10 @@ resource "cloudflare_zero_trust_access_policy" "factory_staging_dispatch" {
       }
     },
   ]
+
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 resource "cloudflare_zero_trust_access_application" "factory_staging_dispatch" {

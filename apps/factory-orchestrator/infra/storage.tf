@@ -8,7 +8,7 @@ resource "cloudflare_r2_bucket" "factory_artifact_store_eu" {
   account_id   = local.cf_account_id
   name         = "soleur-factory-artifacts-staging-eu"
   jurisdiction = "eu"
-  location     = "WEUR"
+  location     = "weur"
 
   lifecycle {
     prevent_destroy = true

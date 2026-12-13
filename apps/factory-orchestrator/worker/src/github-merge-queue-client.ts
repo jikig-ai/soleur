@@ -3,20 +3,34 @@
  *
  * Security & architecture invariants:
  * - Authenticates strictly via short-lived GitHub App installation token provider
- *   (`hr-github-app-auth-not-pat`; rejects personal access tokens `ghp_`/`github_pat_`).
- * - Pins `redirect: "error"` and HTTPS `api.github.com` (or explicit HTTPS API base)
- *   on every REST and GraphQL request.
- * - Zero runtime dependencies; strictly `workerd`-compatible Web `fetch`.
- * - Surfaces GraphQL HTTP 422 / `"not currently in a merge queue"` cleanly for
- *   `MergeService.handleAndonTrip()` `LOCKED`-window reconciliation.
+ *   (`hr-github-app-auth-not-pat`; rejects personal/OAuth/user/refresh tokens
+ *   `ghp_`/`github_pat_`/`gho_`/`ghu_`/`ghr_` and control characters).
+ * - Pins `redirect: "error"`, HTTPS `api.github.com` (explicit allowlist only,
+ *   forbidding embedded credentials/search/hash), `AbortSignal.timeout(30_000)`,
+ *   and bounded `readCapped` response reads (`<= 2 MB`).
+ * - Validates `branch` (no `.`/`..` traversal or control chars), `prNumber`
+ *   (positive safe int), and `head.sha` (`SHA_RE`) before URL interpolation.
+ * - Deduplicates check-run re-runs by highest numeric `id` so a stale passing
+ *   check-run never overwrites a newer failure.
  */
 
-import { GuardRefusalError, isRecord, type TelemetrySink } from "./contracts.ts";
+import {
+  CONTROL_OR_SEP_RE,
+  GuardRefusalError,
+  SHA_RE,
+  UTF8_DECODER,
+  isRecord,
+  readCapped,
+  type TelemetrySink,
+} from "./contracts.ts";
 import type { CheckRunPayload, GitHubMergeQueuePort, QueuedPrInfo } from "./merge-service.ts";
 import type { TunnelFetcher } from "./workflow.ts";
 
 const OWNER_REPO_RE = /^[a-zA-Z0-9._-]{1,100}$/;
-const PAT_PREFIX_RE = /^(ghp_|github_pat_)/;
+const FORBIDDEN_TOKEN_PREFIX_RE = /^(ghp_|github_pat_|gho_|ghu_|ghr_)/;
+const DEFAULT_ALLOWED_HOSTS: ReadonlySet<string> = new Set(["api.github.com"]);
+const MAX_GITHUB_RESPONSE_BYTES = 2 * 1024 * 1024;
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
 export interface GitHubAppTokenProvider {
   getInstallationToken(): Promise<string>;
@@ -28,6 +42,8 @@ export interface GitHubAppMergeQueueClientDeps {
   readonly tokenProvider: GitHubAppTokenProvider;
   readonly fetcher: TunnelFetcher;
   readonly apiBaseUrl?: string;
+  readonly allowedApiHosts?: ReadonlyArray<string>;
+  readonly timeoutMs?: number;
   readonly telemetry?: TelemetrySink;
 }
 
@@ -38,7 +54,28 @@ function assertValidGitHubName(value: string, label: string): string {
   return value;
 }
 
-function assertValidApiBaseUrl(rawUrl: string): string {
+function assertValidBranchName(branch: string): string {
+  if (
+    branch.length === 0 ||
+    branch.length > 255 ||
+    branch === "." ||
+    branch === ".." ||
+    branch.includes("..") ||
+    CONTROL_OR_SEP_RE.test(branch)
+  ) {
+    throw new GuardRefusalError("invalid_segment_id", 400, "Invalid GitHub branch name");
+  }
+  return branch;
+}
+
+function assertPositivePrNumber(prNumber: number): number {
+  if (!Number.isSafeInteger(prNumber) || prNumber <= 0) {
+    throw new GuardRefusalError("invalid_envelope_value", 400, "PR number must be a positive safe integer");
+  }
+  return prNumber;
+}
+
+function assertValidApiBaseUrl(rawUrl: string, allowedHosts: ReadonlySet<string>): string {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -48,7 +85,28 @@ function assertValidApiBaseUrl(rawUrl: string): string {
   if (parsed.protocol !== "https:") {
     throw new GuardRefusalError("invalid_url_scheme", 400, "GitHub API base URL must use https://");
   }
-  return parsed.toString().replace(/\/+$/, "");
+  if (
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.search !== "" ||
+    parsed.hash !== "" ||
+    (parsed.port !== "" && parsed.port !== "443")
+  ) {
+    throw new GuardRefusalError(
+      "invalid_url_scheme",
+      400,
+      "GitHub API base URL must not carry credentials, query, hash, or non-443 port",
+    );
+  }
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  if (!allowedHosts.has(host)) {
+    throw new GuardRefusalError(
+      "invalid_url_scheme",
+      403,
+      `GitHub API host "${host}" is not in the explicit allowlist`,
+    );
+  }
+  return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
 }
 
 function mapCheckStatus(
@@ -69,6 +127,7 @@ export class GitHubAppMergeQueueClient implements GitHubMergeQueuePort {
   private readonly tokenProvider: GitHubAppTokenProvider;
   private readonly fetcher: TunnelFetcher;
   private readonly apiBaseUrl: string;
+  private readonly timeoutMs: number;
   private readonly telemetry: TelemetrySink | undefined;
 
   constructor(deps: GitHubAppMergeQueueClientDeps) {
@@ -76,13 +135,22 @@ export class GitHubAppMergeQueueClient implements GitHubMergeQueuePort {
     this.repo = assertValidGitHubName(deps.repo, "repo");
     this.tokenProvider = deps.tokenProvider;
     this.fetcher = deps.fetcher;
-    this.apiBaseUrl = assertValidApiBaseUrl(deps.apiBaseUrl ?? "https://api.github.com");
+    const allowedHosts =
+      deps.allowedApiHosts !== undefined
+        ? new Set(deps.allowedApiHosts.map((h) => h.toLowerCase().replace(/\.+$/, "")))
+        : DEFAULT_ALLOWED_HOSTS;
+    this.apiBaseUrl = assertValidApiBaseUrl(deps.apiBaseUrl ?? "https://api.github.com", allowedHosts);
+    this.timeoutMs = deps.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.telemetry = deps.telemetry;
   }
 
   private async getAppToken(): Promise<string> {
     const token = (await this.tokenProvider.getInstallationToken()).trim();
-    if (token.length === 0 || PAT_PREFIX_RE.test(token)) {
+    if (
+      token.length === 0 ||
+      CONTROL_OR_SEP_RE.test(token) ||
+      FORBIDDEN_TOKEN_PREFIX_RE.test(token)
+    ) {
       this.telemetry?.emit({
         event: "github_auth_policy_refusal",
         level: "error",
@@ -92,7 +160,7 @@ export class GitHubAppMergeQueueClient implements GitHubMergeQueuePort {
       throw new GuardRefusalError(
         "invalid_signature",
         401,
-        "GitHub App installation token required (PATs are forbidden)",
+        "GitHub App installation token required (PAT/OAuth/user tokens are forbidden)",
       );
     }
     return token;
@@ -107,6 +175,7 @@ export class GitHubAppMergeQueueClient implements GitHubMergeQueuePort {
     const res = await this.fetcher.fetch(`${this.apiBaseUrl}${path}`, {
       method,
       redirect: "error",
+      signal: AbortSignal.timeout(this.timeoutMs),
       headers: {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${token}`,
@@ -116,7 +185,11 @@ export class GitHubAppMergeQueueClient implements GitHubMergeQueuePort {
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
-    const text = await res.text();
+    const read = await readCapped(res, MAX_GITHUB_RESPONSE_BYTES);
+    if (!read.ok) {
+      throw new GuardRefusalError("payload_too_large", 502, "GitHub API response exceeded size limit");
+    }
+    const text = UTF8_DECODER.decode(read.bytes);
     let parsed: unknown = null;
     if (text.length > 0) {
       try {
@@ -171,7 +244,7 @@ export class GitHubAppMergeQueueClient implements GitHubMergeQueuePort {
     readonly maxEntriesToBuild: number;
     readonly maxEntriesToMerge: number;
   }> {
-    const encodedBranch = encodeURIComponent(branch);
+    const encodedBranch = encodeURIComponent(assertValidBranchName(branch));
     const res = await this.restJson<ReadonlyArray<Record<string, unknown>>>(
       "GET",
       `/repos/${this.owner}/${this.repo}/rules/branches/${encodedBranch}`,
@@ -201,6 +274,9 @@ export class GitHubAppMergeQueueClient implements GitHubMergeQueuePort {
   }
 
   async createOrUpdateCheckRun(record: CheckRunPayload): Promise<void> {
+    if (!SHA_RE.test(record.headSha)) {
+      throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid check-run headSha");
+    }
     const payload: Record<string, unknown> = {
       name: record.name,
       head_sha: record.headSha,
@@ -227,17 +303,18 @@ export class GitHubAppMergeQueueClient implements GitHubMergeQueuePort {
   async getMergeGroupChecks(
     prNumber: number,
   ): Promise<Readonly<Record<string, "queued" | "in_progress" | "success" | "failure">>> {
+    const cleanPr = assertPositivePrNumber(prNumber);
     const prRes = await this.restJson<Record<string, unknown>>(
       "GET",
-      `/repos/${this.owner}/${this.repo}/pulls/${prNumber}`,
+      `/repos/${this.owner}/${this.repo}/pulls/${cleanPr}`,
     );
     if (prRes.status !== 200 || !isRecord(prRes.data)) {
-      throw new Error(`GitHub PR lookup failed for #${prNumber}: HTTP ${prRes.status}`);
+      throw new Error(`GitHub PR lookup failed for #${cleanPr}: HTTP ${prRes.status}`);
     }
     const head = isRecord(prRes.data["head"]) ? prRes.data["head"] : null;
     const sha = head !== null && typeof head["sha"] === "string" ? head["sha"] : "";
-    if (sha.length === 0) {
-      throw new Error(`GitHub PR #${prNumber} missing head.sha`);
+    if (!SHA_RE.test(sha)) {
+      throw new Error(`GitHub PR #${cleanPr} returned invalid head.sha`);
     }
 
     const checksRes = await this.restJson<{
@@ -247,18 +324,35 @@ export class GitHubAppMergeQueueClient implements GitHubMergeQueuePort {
       throw new Error(`GitHub check-runs lookup failed for ${sha}: HTTP ${checksRes.status}`);
     }
 
+    // Deduplicate re-runs by highest numeric `id` so a stale passing check-run
+    // cannot overwrite a newer failure.
+    const latestByName = new Map<
+      string,
+      { readonly id: number; readonly status: "queued" | "in_progress" | "success" | "failure" }
+    >();
+    let fallbackOrder = 0;
+    for (const run of checksRes.data.check_runs) {
+      if (!isRecord(run) || typeof run["name"] !== "string") continue;
+      fallbackOrder += 1;
+      const runId = typeof run["id"] === "number" && Number.isFinite(run["id"]) ? run["id"] : fallbackOrder;
+      const mapped = mapCheckStatus(run["status"], run["conclusion"]);
+      const prev = latestByName.get(run["name"]);
+      if (prev === undefined || runId >= prev.id) {
+        latestByName.set(run["name"], { id: runId, status: mapped });
+      }
+    }
+
     const out: Record<string, "queued" | "in_progress" | "success" | "failure"> = Object.create(
       null,
     ) as Record<string, "queued" | "in_progress" | "success" | "failure">;
-    for (const run of checksRes.data.check_runs) {
-      if (isRecord(run) && typeof run["name"] === "string") {
-        out[run["name"]] = mapCheckStatus(run["status"], run["conclusion"]);
-      }
+    for (const [name, entry] of latestByName.entries()) {
+      out[name] = entry.status;
     }
     return out;
   }
 
   private async resolvePullRequestNodeId(prNumber: number): Promise<string> {
+    const cleanPr = assertPositivePrNumber(prNumber);
     const res = await this.graphql<{
       readonly repository?: { readonly pullRequest?: { readonly id?: string } };
     }>(
@@ -267,12 +361,12 @@ export class GitHubAppMergeQueueClient implements GitHubMergeQueuePort {
           pullRequest(number: $number) { id }
         }
       }`,
-      { owner: this.owner, repo: this.repo, number: prNumber },
+      { owner: this.owner, repo: this.repo, number: cleanPr },
     );
     const id = res.data?.repository?.pullRequest?.id;
     if (res.errors.length > 0 || typeof id !== "string" || id.length === 0) {
       throw new Error(
-        `GitHub resolvePullRequestNodeId failed for #${prNumber}: ${res.errors[0]?.message ?? "missing node id"}`,
+        `GitHub resolvePullRequestNodeId failed for #${cleanPr}: ${res.errors[0]?.message ?? "missing node id"}`,
       );
     }
     return id;
@@ -387,6 +481,7 @@ export class GitHubAppMergeQueueClient implements GitHubMergeQueuePort {
     readonly state: "OPEN" | "MERGED" | "CLOSED";
     readonly mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
   }> {
+    const cleanPr = assertPositivePrNumber(prNumber);
     const res = await this.graphql<{
       readonly repository?: {
         readonly pullRequest?: {
@@ -403,12 +498,12 @@ export class GitHubAppMergeQueueClient implements GitHubMergeQueuePort {
           }
         }
       }`,
-      { owner: this.owner, repo: this.repo, number: prNumber },
+      { owner: this.owner, repo: this.repo, number: cleanPr },
     );
     const pr = res.data?.repository?.pullRequest;
     if (res.errors.length > 0 || pr === undefined || pr.state === undefined || pr.mergeable === undefined) {
       throw new Error(
-        `GitHub getPullRequestState failed for #${prNumber}: ${res.errors[0]?.message ?? "missing PR state"}`,
+        `GitHub getPullRequestState failed for #${cleanPr}: ${res.errors[0]?.message ?? "missing PR state"}`,
       );
     }
     return {
@@ -421,11 +516,15 @@ export class GitHubAppMergeQueueClient implements GitHubMergeQueuePort {
     readonly prNumber: number;
     readonly expectedHeadOid: string;
   }): Promise<{ readonly merged: boolean; readonly mergeSha?: string; readonly error?: string }> {
+    const cleanPr = assertPositivePrNumber(input.prNumber);
+    if (!SHA_RE.test(input.expectedHeadOid)) {
+      throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid expectedHeadOid");
+    }
     const res = await this.restJson<{
       readonly merged?: boolean;
       readonly sha?: string;
       readonly message?: string;
-    }>("PUT", `/repos/${this.owner}/${this.repo}/pulls/${input.prNumber}/merge`, {
+    }>("PUT", `/repos/${this.owner}/${this.repo}/pulls/${cleanPr}/merge`, {
       sha: input.expectedHeadOid,
       merge_method: "squash",
     });

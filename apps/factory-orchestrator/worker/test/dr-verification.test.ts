@@ -14,6 +14,8 @@ import "./no-network.ts";
  */
 
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   AtomicApprovalAndIntentService,
   AtomicBudgetLedger,
@@ -105,27 +107,41 @@ describe("ADR-344 §2.3 — Provisional Pilot DR Target Verification (7/7)", () 
       },
     });
 
-    // Simulate single-node failure & recovery from durable snapshots.
+    // Simulate single-node failure & recovery from durable snapshots across ALL three stores.
     const approvalSnap = approvals.snapshot();
     const ledgerSnap = ledger.snapshot();
     const runSnap = runs.snapshot();
 
     const recoveredApprovals = new AtomicApprovalAndIntentService(PRINCIPALS);
     recoveredApprovals.restoreFromSnapshot(approvalSnap);
+    const recoveredLedger = new AtomicBudgetLedger();
+    recoveredLedger.restoreFromSnapshot(ledgerSnap);
     const recoveredRuns = new TransactionalCallbackProcessor("cloudflare-workflows-eu");
     recoveredRuns.restoreFromSnapshot(runSnap);
 
     expect(recoveredApprovals.getApproval("appr-dr-1")?.status).toBe("consumed");
     expect(recoveredApprovals.getIntent("op-dr-deploy-1")?.operationId).toBe("op-dr-deploy-1");
-    expect(ledgerSnap.settled).toEqual([["tenant-dr", 210]]);
+    expect(recoveredLedger.getTenantSummary("tenant-dr", NOW_MS).settledSpendCents).toBe(210);
+    expect(recoveredLedger.settle("dr-res-1", 210)).toEqual({ ok: true, idempotentReplay: true });
     expect(recoveredRuns.getRun("run-dr-1")?.releaseRef?.mergedCommitSha).toBe("merged-dr-1");
   });
 
-  test("DR-3, DR-4 & DR-5: Telemetry RPO <= 5 min, workflow RTO <= 15 min, and full substrate RTO <= 60 min", () => {
-    const telemetryFlushIntervalSeconds = 60; // Workers Logs / Sentry flush <= 60s
-    const maxTelemetryRpoSeconds = 5 * 60;
-    expect(telemetryFlushIntervalSeconds).toBeLessThanOrEqual(maxTelemetryRpoSeconds);
+  test("DR-3, DR-4 & DR-5: Infrastructure telemetry & substrate durability invariants + workflow RTO <= 15 min (live substrate RTO verified at staging apply)", () => {
+    const infraDir = resolve(import.meta.dir, "../../infra");
+    const storageTf = readFileSync(resolve(infraDir, "storage.tf"), "utf8");
+    const workerTf = readFileSync(resolve(infraDir, "worker.tf"), "utf8");
 
+    // DR-3: Workers Logs observability enabled + Queue batch flush wait (5s) + retry delay (30s) << 5 min telemetry RPO.
+    expect(workerTf).toMatch(/observability\s*=\s*\{[\s\S]*enabled\s*=\s*true/);
+    const maxWaitMatch = storageTf.match(/max_wait_time_ms\s*=\s*(\d+)/);
+    const retryDelayMatch = storageTf.match(/retry_delay\s*=\s*(\d+)/);
+    expect(maxWaitMatch).not.toBeNull();
+    expect(retryDelayMatch).not.toBeNull();
+    const maxTelemetryLatencySeconds =
+      Number(maxWaitMatch![1]) / 1000 + Number(retryDelayMatch![1]);
+    expect(maxTelemetryLatencySeconds).toBeLessThanOrEqual(5 * 60);
+
+    // DR-4: Workflow execution recovery via RunStateRepository snapshot + epoch increment << 15 min RTO.
     const t0 = performance.now();
     const runs = new TransactionalCallbackProcessor("cloudflare-workflows-eu");
     runs.createRun({
@@ -143,15 +159,18 @@ describe("ADR-344 §2.3 — Provisional Pilot DR Target Verification (7/7)", () 
       runBaselineConstraintsDigest: "c-1",
       releaseRef: null,
     });
-    const recovered = runs.recoverRunToReplacementProvider("run-rto-1", "restate-hetzner-eu");
+    const snap = runs.snapshot();
+    const recoveredRuns = new TransactionalCallbackProcessor("restate-hetzner-eu");
+    recoveredRuns.restoreFromSnapshot(snap);
+    const recovered = recoveredRuns.recoverRunToReplacementProvider("run-rto-1", "restate-hetzner-eu");
     const workflowRecoveryElapsedMs = performance.now() - t0;
 
     expect(recovered.executionEpoch).toBe(2);
     expect(workflowRecoveryElapsedMs).toBeLessThan(15 * 60 * 1000);
 
-    // Full Terraform substrate re-provision + smoke budget well within <= 60 min target.
-    const estimatedSubstrateRecoveryMinutes = 12; // TF v5 stateless worker/DO/Queue/R2 + smoke
-    expect(estimatedSubstrateRecoveryMinutes).toBeLessThanOrEqual(60);
+    // DR-5: Declarative IaC substrate invariants (R2 prevent_destroy + pinned Worker bundle) ready for <= 60 min live staging apply drill.
+    expect(storageTf).toContain("prevent_destroy = true");
+    expect(workerTf).toContain("content_sha256");
   });
 
   test("DR-6 & DR-7: Zero duplicate deploys/charges and zero unauthorized external side effects during recovery", () => {
@@ -212,15 +231,21 @@ describe("ADR-344 §2.3 — Provisional Pilot DR Target Verification (7/7)", () 
     const exec1 = approvals.verifyAndExecuteIntent({
       operationId: "op-deploy-dr6",
       actionType: "deploy_release",
+      tenantId: "tenant-dr6",
+      projectId: "proj-dr6",
       runId: "run-dr6",
       artifactDigest: "digest-dr6",
+      headSha: "sha-dr6",
       policyVersion: "pol-v1",
     });
     const exec2 = approvals.verifyAndExecuteIntent({
       operationId: "op-deploy-dr6",
       actionType: "deploy_release",
+      tenantId: "tenant-dr6",
+      projectId: "proj-dr6",
       runId: "run-dr6",
       artifactDigest: "digest-dr6",
+      headSha: "sha-dr6",
       policyVersion: "pol-v1",
     });
     expect(exec1.ok && !exec1.idempotentReplay).toBe(true);

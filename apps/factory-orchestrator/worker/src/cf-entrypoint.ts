@@ -17,12 +17,16 @@ import {
   CallbackInboxDO,
   CloudflareDurableCallbackInboxClient,
   adaptCfDurableObjectStorage,
+  adaptCfQueueBinding,
+  adaptCfR2Bucket,
   adaptCfWorkflowStep,
   type CallbackInboxDONamespace,
   type CfDurableObjectStorageLike,
+  type CfNativeQueueLike,
+  type CfNativeR2BucketLike,
 } from "./cf-adapters.ts";
 import type { CompoundingMessage, RunState } from "./contracts.ts";
-import type { QueueBatchPort, QueueBindingPort, R2BucketPort } from "./compounding-pipeline.ts";
+import type { QueueBatchPort } from "./compounding-pipeline.ts";
 import { createWorkerFetchHandler, type FactoryWorkerEnv } from "./index.ts";
 import { MainGuardDO, type MainGuardDONamespace } from "./main-guard-do.ts";
 import {
@@ -44,8 +48,8 @@ export interface CfRuntimeEnv {
   readonly MAIN_GUARD_DO: MainGuardDONamespace;
   readonly CALLBACK_INBOX_DO: CallbackInboxDONamespace;
   readonly FACTORY_WORKFLOW: WorkflowBindingPort;
-  readonly ARTIFACT_BUCKET: R2BucketPort;
-  readonly COMPOUNDING_QUEUE: QueueBindingPort<CompoundingMessage>;
+  readonly ARTIFACT_BUCKET: CfNativeR2BucketLike;
+  readonly COMPOUNDING_QUEUE: CfNativeQueueLike<CompoundingMessage>;
 }
 
 /**
@@ -173,8 +177,8 @@ function toWorkerEnv(env: CfRuntimeEnv): FactoryWorkerEnv {
     MAIN_GUARD_INTERNAL_SECRET: env.MAIN_GUARD_INTERNAL_SECRET,
     orchestrator,
     mainGuardNamespace: env.MAIN_GUARD_DO,
-    compoundingQueue: env.COMPOUNDING_QUEUE,
-    artifactBucket: env.ARTIFACT_BUCKET,
+    compoundingQueue: adaptCfQueueBinding(env.COMPOUNDING_QUEUE, "eu"),
+    artifactBucket: adaptCfR2Bucket(env.ARTIFACT_BUCKET, "eu"),
     durableInbox,
   };
 }
