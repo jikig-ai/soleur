@@ -337,7 +337,10 @@ sync_root() { # main's tip and J-b2's head are the working tree as it stands whe
   s="$(snap)" || return 0
   printf '{"sha":"%s"}\n' "$s" > "$FX/api/$(key "repos/$R/commits/main")"
   [[ -f "$p" ]] && jq -c --arg s "$s" '.headRefOid = $s' "$p" > "$p.n" && mv "$p.n" "$p"
-  [[ -f "$ap" ]] && grep -q '"head_sha":"5a5a"' "$ap" && sed "s/\"head_sha\":\"5a5a\"/\"head_sha\":\"$s\"/g" "$ap" > "$ap.n" && mv "$ap.n" "$ap"
+  if [[ -f "$ap" ]] && grep -q '"head_sha":"5a5a"' "$ap"; then
+    assert_fixture_dir "$ap"
+    sed "s/\"head_sha\":\"5a5a\"/\"head_sha\":\"$s\"/g" "$ap" > "$ap.n" && mv "$ap.n" "$ap"
+  fi
   return 0
 }
 GDFP=SHA256:GitDataHostKeyPinFixtureNotRealGitDataHostK   # 43 base64 characters, synthesized
@@ -692,7 +695,10 @@ m_jb2_red() { fx pr_600 "$(pr_obj 600 OPEN main feat-jb2 dddd null null "$RED")"
 m_drift_red() { fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9001 completed failure 5a5a 2026-12-10T09:00:00Z 2026-12-10T09:40:00Z)]}"; }
 m_drift_plan_skip() { fx "$A/runs/9001/jobs?filter=latest&per_page=100" "$(jq -c '.jobs[0].steps[2].conclusion = "skipped"' <<< "$JOBS_OK")"; }
 m_drift_planned_changes() { fx "$A/jobs/7001/logs" $'2026-12-10T09:10:00.0000000Z Plan: 1 to add, 0 to change, 0 to destroy.\n2026-12-10T09:35:00.0000000Z No changes. Your infrastructure matches the configuration.'; }
+m_drift_plan_with_two_nc() { fx "$A/jobs/7001/logs" $'2026-12-10T09:10:00.0000000Z No changes. Your infrastructure matches the configuration.\n2026-12-10T09:20:00.0000000Z Plan: 1 to add, 0 to change, 0 to destroy.\n2026-12-10T09:35:00.0000000Z No changes. Your infrastructure matches the configuration.'; }
 m_drift_one_nochanges() { fx "$A/jobs/7001/logs" '2026-12-10T09:10:00.0000000Z No changes. Your infrastructure matches the configuration.'; }
+m_drift_three_nochanges() { fx "$A/jobs/7001/logs" $'2026-12-10T09:10:00.0000000Z No changes. Your infrastructure matches the configuration.\n2026-12-10T09:20:00.0000000Z No changes. Your infrastructure matches the configuration.\n2026-12-10T09:35:00.0000000Z No changes. Your infrastructure matches the configuration.'; }
+m_drift_nonhex_sha() { fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9001 completed success HEAD 2026-12-10T09:00:00Z 2026-12-10T09:40:00Z)]}"; }
 m_drift_stale() { fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9001 completed success 5a5a 2026-12-09T09:00:00Z 2026-12-09T09:40:00Z)]}"; }
 m_drift_future() { fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9001 completed success 5a5a 2026-12-10T12:00:00Z 2026-12-10T12:05:00Z)]}"; }
 m_drift_infra_diff() {
@@ -733,7 +739,9 @@ row jb2-merge zero_drift bad "the non-SSH allow-list plan step was skipped" m_dr
 row jb2-merge zero_drift bad "the tunnel apply step failed" m_tunnel_red
 row jb2-merge zero_drift bad "the SSH apply step was skipped" m_ssh_skipped
 row jb2-merge zero_drift bad "the push-apply log planned changes" m_drift_planned_changes
+row jb2-merge zero_drift bad "the push-apply log planned changes alongside 2 No changes lines" m_drift_plan_with_two_nc
 row jb2-merge zero_drift bad "the push-apply log has only 1 No changes line" m_drift_one_nochanges
+row jb2-merge zero_drift bad "the push-apply log has 3 No changes lines" m_drift_three_nochanges
 row jb2-merge zero_drift bad "the push-apply run is older than 24 h" m_drift_stale
 row jb2-merge zero_drift bad "an infra path changed after the push-apply sha" m_drift_infra_diff
 row jb2-merge c2_refusal_cited bad "the gate is defined but the apply workflow does not call it" m_c2_uncalled
@@ -766,6 +774,7 @@ row jb2-merge arm_pass unverified "no rehearsal verdict in the last 7 days" m_ar
 row jb2-merge guard2_green unverified "--jb2-pr missing" m_drop_flag jb2-pr
 row jb2-merge zero_drift unverified "the push-apply logs are unreadable" m_drift_log_err
 row jb2-merge zero_drift unverified "the push-apply sha is absent from the local clone" m_drift_unknown_sha
+row jb2-merge zero_drift unverified "the push-apply sha is a non-40-hex revspec (HEAD)" m_drift_nonhex_sha
 row jb2-merge zero_drift unverified "the push-apply updated_at is in the future" m_drift_future
 row jb2-merge c2_refusal_cited unverified "the gate library is absent" m_c2_absent
 row jb2-merge r12_tunnel_write unverified "the push-apply list is unreadable" m_apply_err
@@ -1261,14 +1270,14 @@ printf '{"dt":"%s","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SY
 eq "N11 uf_c_during: a control row 10 minutes in the future (this clock behind) does not prove freshness" "$(res uf_c_during)" "unverified"
 # T2: _now() refreshes inside it_uf_c after betterstack-query.sh returns (when JFP_NOW is not pinned), so an 8-min base_check does not make fresh control rows appear in the future.
 fresh jb2-merge
-T2_BIN="$FX/t2bin"; mkdir -p "$T2_BIN"; echo 0 > "$FX/t2_adv"
+T2_BIN="$FX/t2bin"; mkdir -p "$T2_BIN"; echo 0 > "$FX/t2_adv"; REAL_DATE="$(command -v date)"
 cat > "$T2_BIN/date" <<DATE_STUB
 #!/usr/bin/env bash
 if [[ "\$*" == "-u +%s" ]]; then
   if [[ "\$(cat "$FX/t2_adv" 2>/dev/null)" == 1 ]]; then echo $((NOW + 480)); else echo $NOW; fi
   exit 0
 fi
-exec /usr/bin/date "\$@"
+exec "$REAL_DATE" "\$@"
 DATE_STUB
 chmod +x "$T2_BIN/date"
 t2_row="$(date -u -d "@$((NOW + 450))" '+%Y-%m-%d %H:%M:%S').000000"
@@ -1574,7 +1583,7 @@ env -u BETTERSTACK_QUERY_PASSWORD -u BS_TOKEN -u BETTERSTACK_API_TOKEN_READONLY 
 eq "#7797 xtrace with no credential set is not refused (usage error, exit 2)" "$xt_rc" "2"
 
 echo
-MIN_CASES=514
+MIN_CASES=517
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

@@ -312,7 +312,7 @@ _step() { # <run id> <step name>: that step's conclusions across the run's jobs,
 }
 _run_logs() { # <run id>: the logs of its concluded jobs, concatenated, in $TMPD/log.<id>; non-zero when any is unreadable
   local id="$1" jid
-  _jobs "$id" || return 1
+  [[ -s "$TMPD/jobs.$id.json" ]] || _jobs "$id" || return 1
   : > "$TMPD/log.$id"
   while read -r jid; do
     [[ "$jid" =~ ^[0-9]+$ ]] || return 1
@@ -1344,10 +1344,11 @@ it_guard2_green() {
 # per-merge push-apply surface (both allow-list plan steps in apply-web-platform-infra.yml), bounded by 24 h
 # freshness and infra-path commit parity against main's tip.
 it_zero_drift() {
-  local a aid acon asha aup s c stripped plan_n nc_n ep_up now age rc=0
+  local a aid acon asha aup s c plan_n nc_n ep_up now age rc=0
   a="$(_latest_concluded apply-web-platform-infra.yml 'branch=main&event=push&status=completed')" || { unv "push-apply runs unreadable"; return; }
   [[ -n "$a" ]] || { unv "no concluded (non-cancelled) push-apply run on main"; return; }
-  read -r aid _ acon asha aup <<< "$a"
+  IFS=$'\t' read -r aid _ acon asha aup <<< "$a"
+  [[ "$aid" =~ ^[0-9]+$ ]] || { unv "push-apply run id unreadable"; return; }
   [[ "$acon" == success ]] || { bad "push-apply run=$aid sha=${asha:0:10} conclusion=$acon"; return; }
   _jobs "$aid" || { unv "push-apply run=$aid jobs unreadable"; return; }
   for s in "$PLAN_NON_SSH" "$TUNNEL_WRITE" "$SSH_STAGE"; do
@@ -1355,9 +1356,8 @@ it_zero_drift() {
     [[ "$c" == success ]] || { bad "push-apply run=$aid sha=${asha:0:10} step ($s)=${c:-absent}"; return; }
   done
   _run_logs "$aid" || { unv "push-apply run=$aid logs unreadable"; return; }
-  stripped="$(sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' "$TMPD/log.$aid" | tr -d '\r')"
-  plan_n="$(grep -acE "${LOG_TS}Plan: [0-9]+ to add, [0-9]+ to change, [0-9]+ to destroy\.\$" <<< "$stripped" || true)"
-  nc_n="$(grep -acE "${LOG_TS}No changes\\. Your infrastructure matches the configuration\\.\$" <<< "$stripped" || true)"
+  plan_n="$(sed -E $'s/\x1b\\[[0-9;?]*[A-Za-z]//g' "$TMPD/log.$aid" | tr -d '\r' | grep -acE "${LOG_TS}Plan: [0-9]+ to add, [0-9]+ to change, [0-9]+ to destroy\\.\$" || true)"
+  nc_n="$(sed -E $'s/\x1b\\[[0-9;?]*[A-Za-z]//g' "$TMPD/log.$aid" | tr -d '\r' | grep -acE "${LOG_TS}No changes\\. Your infrastructure matches the configuration\\.\$" || true)"
   [[ "$plan_n" == 0 ]] || { bad "push-apply run=$aid sha=${asha:0:10} planned changes (plan_lines=$plan_n no_changes=$nc_n)"; return; }
   [[ "$nc_n" == 2 ]] || { bad "push-apply run=$aid sha=${asha:0:10} expected 2 No changes lines, got $nc_n"; return; }
   ep_up="$(_epoch "$aup")" || { unv "push-apply run=$aid updated_at=$aup unreadable"; return; }
@@ -1366,6 +1366,7 @@ it_zero_drift() {
   [[ "$age" -ge -60 ]] || { unv "push-apply run=$aid updated_at=$aup is in the future (age_s=$age)"; return; }
   [[ "$age" -le 86400 ]] || { bad "push-apply run=$aid sha=${asha:0:10} is stale (age_s=$age exceeds 86400, updated=$aup)"; return; }
   _main_load; [[ "${MAIN_ST%% *}" == ok ]] || { _emit3 "$MAIN_ST"; return; }
+  [[ "$asha" =~ ^[0-9a-f]{40}$ ]] || { unv "push-apply run=$aid sha=${asha:-none} is not a 40-hex commit sha"; return; }
   _have "$asha" || { unv "push-apply run=$aid sha=${asha:0:10} is not in the local clone (git fetch origin main)"; return; }
   git -C "$ROOT" diff --quiet "$asha" "$MAIN_SHA" -- \
     apps/web-platform/infra \
