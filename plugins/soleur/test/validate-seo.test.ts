@@ -366,6 +366,22 @@ describe("validate-seo.sh", () => {
     expect(exitCode).toBe(1);
   });
 
+  test("a commented-out robots noindex tag in <head> does not exempt a page", async () => {
+    setupSite();
+    writeFileSync(
+      `${TMP_DIR}/pages/commented.html`,
+      validHtml.replace(
+        '<link rel="canonical" href="https://example.com/">',
+        '<!-- <meta name="robots" content="noindex, follow"> -->'
+      )
+    );
+    const proc = Bun.spawn(["bash", SCRIPT, TMP_DIR], { stdout: "pipe", stderr: "pipe" });
+    const exitCode = await proc.exited;
+    const stdout = await new Response(proc.stdout).text();
+    expect(stdout).toContain("pages/commented.html missing canonical URL");
+    expect(exitCode).toBe(1);
+  });
+
   test("a robots noindex tag below </head> does not exempt a page", async () => {
     setupSite();
     writeFileSync(
