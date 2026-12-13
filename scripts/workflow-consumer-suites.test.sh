@@ -276,9 +276,14 @@ if want S29; then mk_repo s29; assert_fixture_dir "$R"; mkdir -p "$R/tests/js"
     && ! grep -q 'helper.ts\|untracked.test.ts\|test_py.py' <<<"$OUT"
   row "S29 a bun directory registration expands to its tracked JS/TS test files: a.test.ts is selected (SKIP needs-deps); helper.ts, a test_*.py and an untracked test file are not" $?; fi
 if want S15m; then mk_repo s15m; assert_fixture_dir "$R"
+  # the budget line BEFORE the SKIPped row is added is the baseline; the row must leave it byte-identical apart
+  # from rows=N+1 (a mutant that prints the ms=0 line but still charges the row moves total_ms or unmeasured)
+  sel --census-check; b15m="$(grep -o 'census-budget total_ms=[0-9]* limit_ms=[0-9]* rows=[0-9]* unmeasured=[0-9]*' <<<"$OUT")"
+  b15m_rows="${b15m#* rows=}"; b15m_rows="${b15m_rows%% *}"
   printf 'census\ttests/deps.test.sh\tlive-tree: a bun-group reader\n' >> "$R/scripts/workflow-consumer-census.tsv"; commit_all s15m
-  sel --census-check; [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS census-cost suite=tests/deps.test.sh ms=0 skip=needs-deps'
-  row "S15m a census row the lane SKIPs (needs-deps) costs 0 in the census budget and still passes the check (V-1)" $?; fi
+  sel --census-check; [[ "$RC" == 0 && -n "$b15m" ]] && has 'WORKFLOW_CONSUMERS census-cost suite=tests/deps.test.sh ms=0 skip=needs-deps' \
+    && has "WORKFLOW_CONSUMERS ${b15m/ rows=$b15m_rows / rows=$((b15m_rows + 1)) }"
+  row "S15m a census row the lane SKIPs (needs-deps) costs 0 in the census budget: total_ms and unmeasured equal the baseline without it, and the check passes (V-1, TD-E1)" $?; fi
 if want S30; then mk_repo s30; assert_fixture_dir "$R"; mkdir -p "$R/tests/scripts"
   for n in a b c; do printf 'F = ".github/workflows/ci.yml"\n' > "$R/tests/scripts/test_$n.py"; done
   {
@@ -477,11 +482,12 @@ PY
   smrow M32 S31 "drop an unresolved record silently" 'blocked "unresolved suite=${rec[1]-} argv=$(printf '"'"'%q '"'"' "${rec[@]:2}")"' 'continue'
   smrow M33 S31 "resolve any existing file, tracked or not" 'is_file() { [[ -n "${TRACKED[$1]:-}" && -f "$1" && ! -L "$1" ]]; }' 'is_file() { [[ -f "$1" ]]; }'
   smrow M34 S15m "charge a SKIPped census row" 'then say "census-cost suite=$p ms=0 skip=needs-deps"; continue; fi' 'then :; fi'
+  smrow M34b S15m "print the ms=0 SKIP line but still charge the row" 'then say "census-cost suite=$p ms=0 skip=needs-deps"; continue; fi' 'then say "census-cost suite=$p ms=0 skip=needs-deps"; fi'
   smrow M22 S24 "the --base branch drops the last diff path" "\"\$WORK/diff.nul\" $_GT \"\$CHANGED\"" "\"\$WORK/diff.nul\" | sed '\$d' $_GT \"\$CHANGED\""
 fi
 
 TOTAL=$((PASSES + FAILS))
-FLOOR=87  # 56 rows (S1-S14, S10b-d, S15a-m, S16-S20, S22-S31 with S26a-b, B1, P1-P2, N1-N2, I1, L1-L4) + 30 mutation rows; a one-row (WCS_ONLY) run ends here by design and scores on its label.
+FLOOR=88  # the measured full-run count (named rows plus mutation rows, 88 with M34b; TD-E6); a one-row (WCS_ONLY) run ends here by design and scores on its label.
 if [[ -z "$ONLY" ]] && (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d)\n' "$TOTAL" "$FLOOR"; exit 1
 fi
