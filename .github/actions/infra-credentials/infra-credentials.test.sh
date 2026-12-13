@@ -593,6 +593,12 @@ if [[ "$(out_get source)" == "legacy" && -z "$(out_get git_data_root_state_bucke
 run_loader "" "dp.st.LEGACY-FIXTURE" "" "{}"
 if [[ "$(out_get git_data_root_state_bucket)" == "soleur-terraform-state" ]]; then
   pass "row7d: the legacy arm without the latch still emits the shared bucket"; else fail "row7d: wrong bucket"; fi
+# ROW 7e — the real caller's inputs (apply-git-data-root-key.yml opts in to doppler-token-tf): the
+# latch verdict still wins on the legacy arm.
+run_loader "" "dp.st.LEGACY-FIXTURE" "1" "{}" 0 false soleur-infra-privileged "" false "" true
+if [[ "$LOADER_RC" -ne 0 ]] && said "source=legacy verdict=git_data_root_state_legacy_after_migration"; then
+  pass "row7e: with doppler-token-tf opted in, the latch verdict is the refusal"; else fail "row7e: rc=$LOADER_RC or another verdict"; fi
+if [[ -z "$(out_get git_data_root_state_bucket)" ]]; then pass "row7e: empty bucket"; else fail "row7e: bucket emitted"; fi
 
 # ======================================================================
 # ROW 8 — the anti-vacuity floor. An empty project exports nothing, and a Tier-B job

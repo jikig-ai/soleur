@@ -140,7 +140,8 @@ doppler --version
 gh --version | head -n1
 ```
 
-Expected: one version line each, curl at 7.84 or later and bash at 5 or later. A missing or older tool
+Expected: one version line each, curl at 7.84 or later, jq at 1.7 or later (the wrapper reads jq's exit
+5 as an input parse error; CTO ruling S-2) and bash at 5 or later. A missing or older tool
 stops here.
 
 Doppler supports `--no-fallback`:
@@ -229,40 +230,56 @@ The values are the dashboard's **S3 Access Key ID** and **Secret Access Key** sh
 They are **not** the API token value. Paste them only into these commands, never into a chat or a session
 transcript.
 
-Each line reads the value with the shell's silent `read -rs` (nothing is echoed), refuses an empty value,
-and pipes it to Doppler's stdin (documented: `cat <file> | doppler secrets set NAME`). Type the line, press
-Enter, paste the value, press Enter. The value never enters argv, shell history, the screen or the
+Each line names the key it expects, reads the value with the shell's silent `read -rs` (nothing is
+echoed), writes nothing and prints `REFUSED` unless the value has the shape of that key (32 lowercase hex
+characters for an access key id, 64 for a secret; so a swapped pair or stray text is never stored), and
+pipes it to Doppler's stdin (documented: `cat <file> | doppler secrets set NAME`). Copy one block at a time
+(never several lines at once: a multi-line paste would feed the next line to `read` as the value), press
+Enter, paste the value at the prompt, press Enter. `REFUSED`: run that block again. The value never enters argv, shell history, the screen or the
 terminal's scrollback, and `unset v` drops it from the shell (CTO ruling R-7, 2026-12-13). Do not use a `!` prefix or any other paste path that sends text through the agent's session.
 Do not put the value on the command line. The `> /dev/null` drops the CLI's table of the config's secrets.
 
 Branch config (step 5), four lines:
 
 ```bash
-IFS= read -rs v; echo; [[ -n "$v" ]] && printf '%s' "$v" | doppler secrets set GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID -p soleur-infra-privileged -c prd_r2_move_13199 --silent > /dev/null; unset v
-IFS= read -rs v; echo; [[ -n "$v" ]] && printf '%s' "$v" | doppler secrets set GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd_r2_move_13199 --silent > /dev/null; unset v
-IFS= read -rs v; echo; [[ -n "$v" ]] && printf '%s' "$v" | doppler secrets set R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID -p soleur-infra-privileged -c prd_r2_move_13199 --silent > /dev/null; unset v
-IFS= read -rs v; echo; [[ -n "$v" ]] && printf '%s' "$v" | doppler secrets set R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd_r2_move_13199 --silent > /dev/null; unset v
+IFS= read -rsp 'GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID: ' v; echo; if [[ "$v" =~ ^[0-9a-f]{32}$ ]]; then printf '%s' "$v" | doppler secrets set GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID -p soleur-infra-privileged -c prd_r2_move_13199 --silent > /dev/null; else echo REFUSED; fi; unset v
+```
+
+```bash
+IFS= read -rsp 'GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY: ' v; echo; if [[ "$v" =~ ^[0-9a-f]{64}$ ]]; then printf '%s' "$v" | doppler secrets set GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd_r2_move_13199 --silent > /dev/null; else echo REFUSED; fi; unset v
+```
+
+```bash
+IFS= read -rsp 'R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID: ' v; echo; if [[ "$v" =~ ^[0-9a-f]{32}$ ]]; then printf '%s' "$v" | doppler secrets set R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID -p soleur-infra-privileged -c prd_r2_move_13199 --silent > /dev/null; else echo REFUSED; fi; unset v
+```
+
+```bash
+IFS= read -rsp 'R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY: ' v; echo; if [[ "$v" =~ ^[0-9a-f]{64}$ ]]; then printf '%s' "$v" | doppler secrets set R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd_r2_move_13199 --silent > /dev/null; else echo REFUSED; fi; unset v
 ```
 
 The first two take the new Soleur Object Read & Write pair. The last two take the temporary legacy Object
 Read pair.
 
-After each paste, read back the length only (never the value):
+After each paste, read back a shape match only (never the value):
 
 ```bash
-doppler secrets get <NAME> -p soleur-infra-privileged -c <config> --plain | wc -c
+doppler secrets get <NAME> -p soleur-infra-privileged -c <config> --plain | grep -cE '^[0-9a-f]{32}$'
 ```
 
-Expected: `32` for an access key id, `64` for a secret access key. Any other count: paste that line again.
+Use `{64}` for a secret access key. Expected: `1`. `0`: paste that block again. (A shape match, not a
+byte count, so a trailing newline in `--plain` output cannot change the result.)
 
 `prd` overwrite (step 11, or the rollback restore), two lines back to back:
 
 ```bash
-IFS= read -rs v; echo; [[ -n "$v" ]] && printf '%s' "$v" | doppler secrets set GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID -p soleur-infra-privileged -c prd --silent > /dev/null; unset v
-IFS= read -rs v; echo; [[ -n "$v" ]] && printf '%s' "$v" | doppler secrets set GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd --silent > /dev/null; unset v
+IFS= read -rsp 'GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID: ' v; echo; if [[ "$v" =~ ^[0-9a-f]{32}$ ]]; then printf '%s' "$v" | doppler secrets set GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID -p soleur-infra-privileged -c prd --silent > /dev/null; else echo REFUSED; fi; unset v
 ```
 
-Read back both lengths as above (`-c prd`). At step 11 both take the new Soleur pair. On the rollback restore both take the fresh legacy Object Read &
+```bash
+IFS= read -rsp 'GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY: ' v; echo; if [[ "$v" =~ ^[0-9a-f]{64}$ ]]; then printf '%s' "$v" | doppler secrets set GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd --silent > /dev/null; else echo REFUSED; fi; unset v
+```
+
+Read back both shape matches as above (`-c prd`). At step 11 both take the new Soleur pair. On the rollback restore both take the fresh legacy Object Read &
 Write pair. A half-done overwrite (id and secret from two pairs) fails the next `state-meta` with
 `error code=403`.
 
@@ -274,13 +291,14 @@ An error body can carry a full access key id.
 
 Each field must match its extended regular expression, quoted in full:
 
-- `step`: `^(([0-9]|1[0-6])[ab]?|R[1-7][ab]?)$` (`R<n>` is item n of a Rollback branch)
+- `step`: `^(([0-9]|1[0-6])[ab]?|R0|RB[1-7][ab]?|RE[1-5])$` (`R0` is the Rollback disarm preamble, `RB<n>`
+  item n of the `before-boundary` branch, `RE<n>` item n of the common ending)
 - `verdict`: `^(open|refused|equal|differ|unchanged|empty|absent|validated|copied|verified|delete-allowed|deleted|before-boundary|after-boundary|unknown|STILL-OPEN|UNEXPECTED-REFUSED|ok|resumed|error|fingerprint=equal|fingerprint=DIFFER|fingerprint=unreadable|heartbeat-unreadable|log-unreadable)$`
   (the wrapper's verdict words from `say`, plus the runbook's own reads). The verdict of a wrapper line is
   its first word that matches this pattern: `sha256 differ` and `listing differ side=soleur` are `differ`;
   the label words `loaded`, `listing`, `put`, `sha256`, `lineage` and `serial` are never verdicts. A
-  `SOLEUR_CREDENTIAL_REFUSED` line is `verdict=error` with `cred_reason`; a `SOLEUR_OUTPUT_REFUSED` or
-  `[FATAL]` line (exit 78) is `verdict=error` with no other field.
+  `SOLEUR_CREDENTIAL_REFUSED` line is `verdict=error` with `cred_reason`; a `SOLEUR_OUTPUT_REFUSED` line
+  (exit 2) or a `[FATAL]` line (exit 78) is `verdict=error` with no other field.
 - `code`: `^[0-9]{3}$`
 - `reason`: `^(usage|misfit|credential-missing|key-prefix|test-seam|legacy-listing|destination-not-empty|malformed-listing|hash-shape|transfer|size|etag|state|validator|clock|control|destination-changed|not-newer|equal-sha256|lineage-differs|destination-newer|state-unreadable|delete-incomplete|date-unreadable|destination-invalid)$`
   (exactly the wrapper's `SAY_REASONS`)
@@ -387,9 +405,10 @@ gh pr checks 14068 --required
 Expected: `"isDraft":false`, `"mergeStateStatus":"CLEAN"`, `"autoMergeRequest":null`, `"state":"OPEN"`, and
 `gh pr checks` exits 0 with every required check passing. Failure: fix the PR first (an armed auto-merge
 is disarmed with `gh pr merge 14068 --disable-auto`). Do not mint. `"state":"MERGED"` here means the PR
-merged outside step 15 before any mint: stop, revert it on its own go, and wait for the revert to read
-`MERGED` before going on (main would otherwise point this root at the Soleur bucket while `prd` holds the
-legacy pair).
+merged outside step 15 before any mint: stop the cutover, revert it on its own go and wait for the revert
+to read `MERGED` (main would otherwise point this root at the Soleur bucket while `prd` holds the legacy
+pair). A merged PR cannot merge again, so the change re-lands on a new PR, this runbook's PR number is
+updated, and the cutover restarts at step 1. Nothing is minted for #14068.
 
 #### Step 4: owner mints both tokens (reserved)
 
@@ -503,7 +522,8 @@ when there is no object. Anything else takes the before-revoke rollback.
 #### Step 7: pre-revoke check
 
 Re-run step 3's two PR commands and the [Heartbeat read](#heartbeat-read). Expected: `CLEAN`, required
-checks green, `"autoMergeRequest":null`, `"state":"OPEN"`, `heartbeat status=up paused=false`. Failure:
+checks green, `"autoMergeRequest":null`, `"state":"OPEN"`, `headRefOid` equal to the value recorded at
+step 3 (the step 15 arm line pins it), `heartbeat status=up paused=false`. Failure:
 take the before-revoke rollback.
 
 #### Step 8: owner revokes the legacy read/write token (reserved). T0.
@@ -540,7 +560,9 @@ doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only
 
 It prints `delete-allowed reason=equal-sha256|not-newer|destination-invalid`, then `listing empty
 side=soleur` and `deleted`; or `absent` and `listing empty side=soleur` when there was no object. Then step
-6's `copy-and-prove` line again. If `delete-destination` refuses or the second copy fails, the
+6's `date` line and `copy-and-prove` line again, and post `copy_started`, `bytes` and both ETags from
+this copy in their own progress comment: they replace step 6's values everywhere, including the R-9
+window of the [Rollback](#rollback) dashboard quote. If `delete-destination` refuses or the second copy fails, the
 plan reads `state-meta --side soleur`. That mode runs under `prd`, and before step 11 the `prd` pair is the
 revoked old one, so it cannot read the Soleur side yet. Stop, post the verdicts, and get a CTO ruling.
 `unknown` from any later `state-meta` also goes to a CTO ruling.
@@ -590,8 +612,8 @@ rebuilds them. With `--no-fallback` on every line above, the dry run should list
 #### Step 15: merge, enable, dispatch (one go)
 
 One go names all of it, run in order. Each item stops the chain on an unexpected result. The go cites the
-T+30 deletion issue number from step 1. Cut: if by T0+2h30 this step has not armed auto-merge and the PR is
-not `MERGED`, take the rollback.
+T+30 deletion issue number from step 1. Cut: if the PR is not `MERGED` by T0+2h30, armed or not, take the
+rollback.
 
 **Merged early.** If `gh pr view 14068 --json state,mergeCommit` already reads `MERGED` (a merge outside
 this go), with no abort trigger, continue forward: confirm the merge SHA and start at item 3. On any
@@ -610,9 +632,11 @@ rollback instead, revert the merge on its own go and wait for the revert to read
    gh pr view 14068 --json state,mergeCommit
    ```
 
-   Repeat it (an until-loop, 60 s apart) until `"state":"MERGED"` with a merge commit SHA, or until the
-   T0+2h30 cut. `"state":"OPEN"` while the required checks run is not an unexpected result. Arming
-   `--auto` is not a merge.
+   Read `state`, `autoMergeRequest` and `mergeQueueEntry` with the R-10 GraphQL read in
+   [Rollback](#rollback), repeating (an until-loop, 60 s apart) until one of: `"state":"MERGED"` with a
+   merge commit SHA (go on); `"state":"CLOSED"`, or `OPEN` with `autoMergeRequest` and `mergeQueueEntry`
+   both null (the queue ejected it: take the rollback); or the T0+2h30 cut. `OPEN` with either field set
+   while the checks run is not an unexpected result. Arming `--auto` is not a merge.
 
 3. Enable and dispatch:
 
@@ -623,17 +647,30 @@ rollback instead, revert the merge on its own go and wait for the revert to read
    gh run list --workflow apply-git-data-root-key.yml --branch main --event workflow_dispatch --limit 5 --json databaseId,headSha,status,url,createdAt
    ```
 
-   Take the run created at or after the recorded `<dispatch_utc>` whose `headSha` is the merge commit,
-   repeating the list line until it appears (as in step 2).
+   Take the run created at or after the recorded `<dispatch_utc>`, repeating the list line until it
+   appears (as in step 2). Accept the run only if all of these hold (CTO ruling S-1, 2026-12-13): (1) its event is
+   `workflow_dispatch` on `main`, created at or after `<dispatch_utc>`; (2) after `git fetch origin main`,
+   `git merge-base --is-ancestor <merge> <headSha>` exits 0; (3) `git diff --name-only <merge> <headSha>`
+   lists no path starting with `apps/web-platform/infra/git-data-root-key` (no trailing slash, so it also
+   covers the `.fingerprint` and `.test.sh` files), `.github/actions/` or
+   `.github/workflows/apply-git-data-root-key.yml`. If a SHA does not resolve, a command exits non-zero, or
+   any of these paths is listed: stop, do not approve the environment review, and get a ruling before any
+   rollback. Record `<merge>`, `<headSha>` and the empty diff for the receipt. (The tip of `main` moves
+   when the merge queue batches PRs or another PR lands; an exact match would fail a correct merge.)
 
 4. The owner approves the `web-platform-infra-apply` environment review for that run and stays reachable
    until `verdict=ok`.
-5. Check the run is on the merge commit, then watch it:
+5. Re-check the acceptance rule of item 3 on the run's own `headSha`, then watch it:
 
    ```bash
-   gh run view <id> --json headSha
+   gh run view <id> --json headSha,event,headBranch,createdAt
+   git fetch origin main
+   git merge-base --is-ancestor <merge> <headSha>; echo "ancestor_rc=$?"
+   git diff --name-only <merge> <headSha> | grep -E '^(apps/web-platform/infra/git-data-root-key|\.github/actions/|\.github/workflows/apply-git-data-root-key\.yml)' || echo none
    gh run watch <id> --exit-status
    ```
+
+   Expected: `ancestor_rc=0` and `none`.
 
    The agent watches in the background (Monitor or an until-loop on `gh run view <id> --json status`), as
    in step 2.
@@ -709,6 +746,7 @@ Post on #13199 after step 16. Every field matches its pattern in [Progress comme
 - Soleur ETag: <etag>
 - Baseline run: https://github.com/jikig-ai/soleur/actions/runs/<run_id>
 - Post-merge run: https://github.com/jikig-ai/soleur/actions/runs/<run_id>
+- Post-merge run headSha: <sha> (merge commit <sha> is its ancestor; diff over the run's files: empty)
 - Post-merge endpoint: 66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com
 - Fingerprint check: equal
 - Final state-meta: before-boundary | after-boundary
@@ -761,11 +799,11 @@ Read from it:
 Count the change lines, proving the log was read:
 
 ```bash
-log="$(gh run view <run_id> --log)"; if [ -z "$log" ] || ! grep -qE 'Z verdict=|##\[error\][^ ]*verdict=' <<<"$log"; then echo log-unreadable; else grep -cE 'Z change ' <<<"$log" || true; fi
+log="$(gh run view <run_id> --log)"; v="$(grep -oE 'Z verdict=[a-z_]+|##\[error\][^ ]*verdict=[a-z_]+' <<<"$log" | sed -n '1s/.*verdict=//p')"; if [ -z "$log" ] || [ -z "$v" ]; then echo log-unreadable; else echo "verdict=$v changes=$(grep -cE 'Z change ' <<<"$log" || true)"; fi
 ```
 
-Expected: `0`. A refused plan prints its verdict as an `##[error]` annotation and still counts as read,
-so its `change` lines are counted (any change line: stop for a CTO ruling). `log-unreadable` (no log, or
+Expected: `verdict=ok changes=0`. Any other verdict (a refused plan, or a loader refusal before any plan)
+or any change line: stop for a CTO ruling. `log-unreadable` (no log, or
 no verdict line of either kind in it) is not a count: re-read; it never
 counts as zero change lines. Non-success runs also email ops through the workflow's notify job.
 
@@ -779,11 +817,19 @@ gh pr merge 14068 --disable-auto
 gh api graphql -f query='query { repository(owner: "jikig-ai", name: "soleur") { pullRequest(number: 14068) { id state autoMergeRequest { enabledAt } mergeQueueEntry { id } } } }'
 ```
 
-If `mergeQueueEntry` is not null, take the PR out of the queue with the `dequeuePullRequest` mutation on
-that `id` (if the session-hold hook refuses it, the owner gives a go on that exact command), then read
-again. Repeat the read until it shows `"state":"OPEN"` with `autoMergeRequest` and `mergeQueueEntry` both
-null, or `"state":"MERGED"`, which takes the [revert path](#reverting-the-merge). An unreadable answer
-never counts as `OPEN`.
+If `mergeQueueEntry` is not null, take the PR out of the queue with the pull request's node id
+(`pullRequest.id` from the same read, not the queue entry's id); if the session-hold hook refuses it, the
+owner gives a go on that exact command:
+
+```bash
+gh api graphql -f query='mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }' -f id=<pullRequest.id>
+```
+
+Repeat the read (30 s apart, at most 10 minutes; one more dequeue if the entry is still there after the
+first read) until it shows `"state":"OPEN"` with `autoMergeRequest` and `mergeQueueEntry` both null, or
+`"state":"MERGED"`. `MERGED`: disable the workflow first if step 15 enabled it, then run the branch's own
+revert item in its order ([Reverting the merge](#reverting-the-merge)). An unreadable answer never counts
+as `OPEN`. Still queued after 10 minutes: stop for a CTO ruling.
 
 Every branch ends, in order:
 
@@ -800,14 +846,16 @@ Every branch ends, in order:
    after the owner's typed quote of three things (CTO ruling R-9, 2026-12-13): the account id the
    dashboard shows, `66d4f93f7397f196544e9fe84c3557c2` (bucket, key, ETag and size are identical on both
    accounts, so the id is what tells them apart); the object's ETag equal to the recorded Soleur ETag, or
-   its size equal to the recorded `bytes` when no ETag is shown; and its upload time inside
-   [`copy_started`, the step 6 progress comment's time]. A time at or after `copy_started` is what excludes
+   its size equal to the recorded `bytes` when no ETag is shown; and its upload time, converted to UTC (the
+   dashboard shows the browser's time zone, possibly to the minute), inside [`copy_started` minus one
+   minute, the time of the progress comment that recorded the copy plus one minute]. A time at or after `copy_started` is what excludes
    the legacy object. Anything outside: stop for a CTO ruling. After the delete, and before the Soleur
    token goes, the legacy read of the `before-boundary` branch item 4 runs again and must print
    `before-boundary` with the recorded legacy ETag.
 2. A Class R Soleur listing reading `KeyCount=0` before the Soleur token goes. `delete-destination` prints
    it itself (`listing empty side=soleur`) after the DELETE or with `absent`. After a dashboard delete, it
-   is the owner's typed quote of the bucket's object list reading zero objects.
+   is the owner's typed quote of the bucket's object list reading zero objects, naming the account id the
+   dashboard shows, `66d4f93f7397f196544e9fe84c3557c2`.
 3. The owner deletes the new Soleur Object Read & Write token on account
    `66d4f93f7397f196544e9fe84c3557c2` (reserved).
 4. The agent deletes the branch config (its go), then cleans fallback files:

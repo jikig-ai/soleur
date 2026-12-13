@@ -25,8 +25,10 @@ case "$-" in
   *) builtin printf '[FATAL] run only in the launch shape --help prints (/usr/bin/bash --noprofile --norc -p)\n' >&2; exit 78; : "${!:?refusal bypassed}" ;;
 esac
 # Each `exit 78` is followed by `: "${!:?...}"`: if an imported function shadows exit, that expansion
-# ends the shell. `$!` stays unset until a background job starts and no environment entry can set it,
-# unlike a named variable; `$((1/0))` only aborts the enclosing compound command (R-8, measured).
+# ends the shell. `$!` stays unset until a background job or a process substitution starts, and no
+# environment entry can set it, unlike a named variable; `$((1/0))` only aborts the enclosing compound
+# command (R-8, measured). Every `exit 78` runs before the first process substitution; the pattern
+# cannot extend into die(), which runs after them.
 # Residual (CTO ruling R-8, 2026-12-13): an exported SHELLOPTS=privileged sets p in $- while bash still
 # imports exported functions. The documented launch runs env -u SHELLOPTS; that shape is deliberate.
 set -euo pipefail
@@ -299,11 +301,15 @@ if [[ -n "${R2_STATE_MOVE_TOOLDIR+x}" ]]; then
     if [[ "$cred" != "$FIXTURE_PREFIX"* ]]; then
       say "error reason=test-seam"
       exit 78
+      # shellcheck disable=SC2317  # the expansion after exit 78 runs only if an imported function shadows exit (R-8)
+      : "${!:?refusal bypassed}"
     fi
   done
   if [[ "$tooldir" != /* || ! -d "$tooldir" ]]; then
     say "error reason=test-seam"
     exit 78
+    # shellcheck disable=SC2317  # the expansion after exit 78 runs only if an imported function shadows exit (R-8)
+    : "${!:?refusal bypassed}"
   fi
   T_CURL="$tooldir/curl"
   T_JQ="$tooldir/jq"
@@ -411,7 +417,8 @@ strip_etag() {
 # O_VALIDATOR O_ETAG. Anything but a complete 200 with well-shaped hashes exits 2, except that a caller
 # passing allow-404 gets O_STATE=absent back for a clean 404 (delete-destination only; ruling R-4).
 # O_STATE is ok, invalid (the validator ran and said it is not a state: jq rc 0, or jq's input parse
-# error rc 2/5 with no output) or unreadable (any other jq outcome, or no state line; ruling R-5).
+# error rc 5 with no output; jq >= 1.7) or unreadable (any other jq outcome, including rc 2, a usage
+# error, or no state line; rulings R-5, S-2).
 read_object() {
   local side="$1" allow404="${4:-}" res rc=0 line code="000" etag="" curl_rc="" tee_rc="" f1 f2 f3
   local -a lines
@@ -438,7 +445,7 @@ read_object() {
             O_VALIDATOR="${BASH_REMATCH[3]}"
             if [[ "$O_LINEAGE" =~ $UUID_RE ]]; then O_STATE=ok; fi
           fi
-        elif [[ ( "$f2" == 2 || "$f2" == 5 ) && -z "${f3:-}" ]]; then
+        elif [[ "$f2" == 5 && -z "${f3:-}" ]]; then
           O_STATE="invalid"
         fi ;;
     esac

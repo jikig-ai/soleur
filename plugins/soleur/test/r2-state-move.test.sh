@@ -155,6 +155,7 @@ make_state "$FIX/no-validator.json" 7 "$LIN1" 'del(.resources[0])'
 make_state "$FIX/serial8-nokey.json" 8 "$LIN1" 'del(.resources[0])'
 make_state "$FIX/no-instances.json" 7 "$LIN1" '.resources[0].instances = []'
 make_state "$FIX/null-pem.json" 7 "$LIN1" '.resources[0].instances[0].attributes.private_key_pem = null'
+make_state "$FIX/two-instances.json" 7 "$LIN1" '.resources[0].instances += .resources[0].instances'
 head -c -40 "$FIX/base.json" >"$FIX/truncated.json"
 # A jq type error on this file names a prefix of the offending value (the canary): row 31.
 assert_fixture_dir "$FIX"
@@ -531,7 +532,7 @@ make_tools() {
         printf 'if [[ -f %q ]]; then /usr/bin/tee "$@"; exit 141; fi\n' "$s/tee-fail"
       fi
       if [[ "$tool" == jq ]]; then
-        printf 'if [[ -f %q ]]; then r="$(/usr/bin/cat %q)"; /usr/bin/rm -f %q; /usr/bin/cat >/dev/null; exit "$r"; fi\n' "$s/jq-rc-once" "$s/jq-rc-once" "$s/jq-rc-once"
+        printf 'if [[ -f %q ]]; then read -r r o <%q; /usr/bin/rm -f %q; /usr/bin/cat >/dev/null; [[ -z "$o" ]] || printf "%%s\\n" "$o"; exit "$r"; fi\n' "$s/jq-rc-once" "$s/jq-rc-once" "$s/jq-rc-once"
       fi
       if [[ "$tool" == sha256sum || "$tool" == md5sum ]]; then
         printf 'if [[ -f %q ]]; then /usr/bin/cat >/dev/null; exit 0; fi\n' "$s/empty-$tool"
@@ -895,6 +896,7 @@ copy_case "10d" '{}' "$FIX/no-validator.json" 2 "refused reason=validator"
 # R-6: the address alone is not the key: no instance, or no key material, reads absent.
 copy_case "10d-noinst" '{}' "$FIX/no-instances.json" 2 "refused reason=validator"
 copy_case "10d-nullpem" '{}' "$FIX/null-pem.json" 2 "refused reason=validator"
+copy_case "10d-twoinst" '{}' "$FIX/two-instances.json" 2 "refused reason=validator"
 zero_puts "10d"
 quiet_err "10d"
 copy_case "10e" "{\"overrides\": {\"LIST:legacy\": [{\"size\": $((BASE_BYTES + 1))}]}}" "$FIX/base.json" 2 "refused reason=size"
@@ -1158,6 +1160,7 @@ del_case "20d" '{}' "$FIX/not-json.txt" "$FIX/truncated.json" "refused reason=st
 del_case "20f" '{}' "$FIX/serial8-nokey.json" "$FIX/base.json" "refused reason=validator"
 # Q-E i: a broken destination is deletable only while the legacy copy holds the key.
 del_case "20g" '{}' "$FIX/no-validator.json" "$FIX/truncated.json" "refused reason=validator"
+del_case "20g-twoinst" '{}' "$FIX/two-instances.json" "$FIX/truncated.json" "refused reason=validator"
 del_case "20h" '{"overrides": {"GET:soleur": [{"status": 404}]}}' "$FIX/base.json" "$FIX/base.json" "error reason=destination-not-empty side=soleur"
 new_run "19-invalid" delete-destination
 seed legacy "$FIX/base.json"; seed soleur "$FIX/truncated.json"
@@ -1213,6 +1216,22 @@ assert_eq 2 "$W_RC" "20m: a killed validator on the destination exits 2"
 assert_out "refused reason=state-unreadable" "20m: prints refused reason=state-unreadable"
 zero_deletes "20m"
 assert_eq 0 "$(tv -f "$RUN/r2/store/soleur.obj")" "20m: the destination object remains"
+# S-2: jq rc 2 is a usage error (the validator never ran): unreadable, never "not a state".
+new_run "20p-jq2" delete-destination
+seed legacy "$FIX/flipped.json"; seed soleur "$FIX/base.json"
+assert_fixture_dir "$RUN"; printf '2\n' >"$RUN/r2/jq-rc-once"
+run_w branch "${delete_args[@]}"
+assert_eq 2 "$W_RC" "20p: jq rc 2 on the destination exits 2"
+assert_out "refused reason=state-unreadable" "20p: prints refused reason=state-unreadable"
+zero_deletes "20p"
+# R-5: rc 5 WITH output is not the parse-error shape: unreadable.
+new_run "20q-jq5out" delete-destination
+seed legacy "$FIX/flipped.json"; seed soleur "$FIX/base.json"
+assert_fixture_dir "$RUN"; printf '5 invalid\n' >"$RUN/r2/jq-rc-once"
+run_w branch "${delete_args[@]}"
+assert_eq 2 "$W_RC" "20q: jq rc 5 with output on the destination exits 2"
+assert_out "refused reason=state-unreadable" "20q: prints refused reason=state-unreadable"
+zero_deletes "20q"
 # R-5: jq's input parse error (rc 5, no output) is the validator's verdict "not a state".
 new_run "20n-jq5" delete-destination
 seed legacy "$FIX/flipped.json"; seed soleur "$FIX/base.json"
@@ -1367,8 +1386,18 @@ else
   assert_eq "runbook present" "runbook missing" "49: $RUNBOOK exists"
 fi
 
+# ---- structural rows on the wrapper source (fix round 2) ---------------------------------------------
+echo "--- structural: refusal guards, the 404 allowance, help reasons ---"
+n_exit_all="$(grep -vE '^[[:space:]]*#' "$WRAPPER" | grep -cE '(^|[;[:space:]])exit 78([;[:space:]]|$)' || true)"
+n_guard="$(grep -cF ': "${!:?refusal bypassed}"' "$WRAPPER" || true)"
+assert_eq 0 "$(tv "$n_exit_all" -ge 5)" "R-8: the wrapper has its five exit 78 refusals (got $n_exit_all)"
+assert_eq "$n_exit_all" "$n_guard" "R-8: every exit 78 is followed by the \${!:?} guard"
+assert_eq 1 "$(grep -cE 'read_object .* allow-404$' "$WRAPPER" || true)" "R-4: exactly one read passes allow-404"
+assert_eq 1 "$(grep -cF 'read_object soleur "$MAIN_ID" "$MAIN_SECRET" allow-404' "$WRAPPER" || true)" "R-4: the one allow-404 read is delete-destination's Soleur read"
+
 # ---- the runbook's progress-comment vocabulary is the wrapper's say vocabulary ---------------------
 echo "--- runbook reason/verdict lists match the wrapper's say vocabulary ---"
+if [[ -f "$RUNBOOK" ]]; then
 words_of() { tr ' ' '\n' | sed '/^$/d' | sort -u; }
 w_reasons="$(sed -nE 's/^SAY_REASONS\+?="([^"]*)"$/\1/p' "$WRAPPER" | tr '\n' ' ' | words_of)"
 w_words="$(sed -nE 's/^SAY_WORDS\+?="([^"]*)"$/\1/p' "$WRAPPER" | tr '\n' ' ' | words_of)"
@@ -1380,6 +1409,15 @@ labels="$(printf '%s\n' loaded listing put sha256 lineage serial | sort -u)"
 missing="$(comm -23 <(comm -23 <(printf '%s\n' "$w_words") <(printf '%s\n' "$labels")) <(printf '%s\n' "$rb_verdicts"))"
 assert_eq 0 "$(tv -n "$rb_verdicts")" "vocab: the runbook verdict list was read"
 assert_eq "" "$missing" "vocab: every SAY_WORDS verdict word (labels excepted) is in the runbook verdict list"
+rb_only="$(printf '%s\n' fingerprint=DIFFER fingerprint=equal fingerprint=unreadable heartbeat-unreadable log-unreadable resumed | sort -u)"
+want_verdicts="$( { comm -23 <(printf '%s\n' "$w_words") <(printf '%s\n' "$labels"); printf '%s\n' "$rb_only"; } | sort -u)"
+assert_eq "$want_verdicts" "$rb_verdicts" "vocab: the runbook verdict list is exactly SAY_WORDS minus labels plus the runbook's own reads"
+help_reasons="$(grep -oE 'reason=[a-z0-9-]+' <<<"$HELP" | sed 's/^reason=//' | sort -u)"
+assert_eq 0 "$(tv -n "$help_reasons")" "vocab: --help names reasons"
+assert_eq "" "$(comm -23 <(printf '%s\n' "$help_reasons") <(printf '%s\n' "$w_reasons"))" "vocab: every reason --help names is in SAY_REASONS"
+else
+  assert_eq "runbook present" "runbook missing" "vocab: $RUNBOOK exists"
+fi
 
 # ---- the wire: the endpoint Terraform reads is the host the wrapper copies to ----------------------
 echo "--- main.tf endpoint equals the wrapper's Soleur host ---"
@@ -1394,4 +1432,4 @@ echo "--- row 23: suite-wide ---"
 assert_eq 0 "$LEGACY_WRITES" "23: zero PUT/DELETE/POST requests reached the legacy host across every run"
 assert_eq 0 "$(tv "$RUN_N" -ge 70)" "floor: at least 70 wrapper runs executed (got $RUN_N)"
 
-print_results 1291
+print_results 1342

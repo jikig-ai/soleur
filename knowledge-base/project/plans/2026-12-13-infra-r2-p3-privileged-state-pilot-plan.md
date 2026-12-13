@@ -379,7 +379,7 @@ raw wrapper output (#13199 is public; CTO D10).
    for a new CTO ruling.
 3. Readiness: the entity read is `Checked:` Jikigai, France; B8 is written; this PR is marked ready, every
    required check is green and `mergeStateStatus` is `CLEAN` on the current head, with `autoMergeRequest`
-   null and `state` OPEN (`MERGED` here: stop and revert on its own go first); the three bucket-posture
+   null and `state` OPEN (`MERGED` here: stop the cutover, revert on its own go, re-land on a new PR and restart at step 1); the three bucket-posture
    reads are `Checked:` (CTO D9).
 4. Owner mints both tokens immediately before step 5. Abort if 20 hours pass since the mint (the
    temporary token's 1-day TTL).
@@ -394,8 +394,8 @@ raw wrapper output (#13199 is public; CTO D10).
    serial, lineage and both ETags. On `error code=412` or exit 2 after a `validated` line: run `verify`
    with that line's SHA-256; `equal` continues at step 7. No `validated` line, or anything else: the
    before-revoke rollback (its `delete-destination` prints `absent` when nothing landed).
-7. Pre-revoke check: step 3's PR conditions re-checked (including `autoMergeRequest` null and `state`
-   OPEN); `soleur-git-data-prd` reads `up`.
+7. Pre-revoke check: step 3's PR conditions re-checked (including `autoMergeRequest` null, `state`
+   OPEN and `headRefOid` equal to step 3's); `soleur-git-data-prd` reads `up`.
 8. Owner revokes the legacy read/write token. **T0: the 4-hour window starts.** The owner stays reachable
    from the revoke until a post-merge `verdict=ok` or a completed Rollback ending, whichever comes first;
    on an abort after the revoke this can exceed 4 hours.
@@ -405,7 +405,8 @@ raw wrapper output (#13199 is public; CTO D10).
 10. `verify` (branch config, receipt SHA-256) prints `equal` on every limb. On `differ`:
     `delete-destination` (hold), then `copy-and-prove` again; the legacy object is frozen now, so the
     second copy is final and its receipt replaces the first. If `delete-destination` refuses or the second
-    copy fails: `state-meta --side soleur`; `unknown` goes to a CTO ruling.
+    copy fails: stop, post the verdicts and get a CTO ruling (`state-meta` runs under `prd`, which still
+    holds the revoked pair before step 11). The re-copy re-records `copy_started`, `bytes` and both ETags.
 11. Owner overwrites `GIT_DATA_ROOT_STATE_AWS_*` in `prd` with the new pair.
 12. `probe-legacy --expect refused --expect-key-prefix <new> --positive-control soleur` under `prd`
     prints `refused` (the values an old-SHA run would load cannot reach the legacy account, and the same
@@ -417,10 +418,11 @@ raw wrapper output (#13199 is public; CTO D10).
     prints only `prd`; the agent runs `doppler run clean` for any remaining fallback files of this project.
 15. One go: arm through soleur:ship after every hold has its evidence or go (CTO ruling R-2); wait until `gh pr view 14068 --json state,mergeCommit` shows
     `MERGED`; `gh workflow enable`; dispatch `--ref main`; the owner approves the environment review;
-    check `gh run view <id> --json headSha` equals the merge commit; `gh run watch <id>`. Expected:
+    check the run's `headSha` has the merge commit as an ancestor with no change to the root, the actions
+    or the workflow between them (CTO ruling S-1); `gh run watch <id>`. Expected:
     `git_data_root_state_endpoint=` the Soleur host, `git_data_root_state=privileged`, `verdict=ok`, zero
-    `change` lines, fingerprint diff equal. **The window closes at `verdict=ok`.** Cut: if by T0+2h30 this step
-    has not armed auto-merge and the PR is not `MERGED`, take the rollback. Merged early (outside this
+    `change` lines, fingerprint diff equal. **The window closes at `verdict=ok`.** Cut: if the PR is not `MERGED`
+    by T0+2h30, armed or not, take the rollback (a queue ejection or CLOSED takes it at once). Merged early (outside this
     go) with no abort trigger: confirm the merge SHA and continue from `gh workflow enable`.
 16. `state-meta --side soleur` again (`before-boundary` or `after-boundary`); receipt comment on #13199.
 
@@ -432,7 +434,7 @@ for runs inside the window. `soleur-git-data-host-prd` does not count: it is bor
 (`plugins/soleur/lib/heartbeat-manifest.ts`) unless a live read shows it armed (CTO D7).
 
 **Window limit:** 4 hours from T0 to a post-merge `verdict=ok`; the temporary token's 1-day TTL is the
-outer cap. **Abort triggers:** the 4 hours run out; by T0+2h30 auto-merge not armed and the PR not `MERGED`; `soleur-git-data-prd`
+outer cap. **Abort triggers:** the 4 hours run out; the PR not `MERGED` by T0+2h30; `soleur-git-data-prd`
 not `up`, or any git-data host incident needing a key apply or a host create or replace (including a
 `git-data-cutover.yml` "remedy: dispatch apply-git-data-root-key.yml", which is disabled during the
 fence); any unexpected output. **Direction (CTO D7):** from T0, a host incident takes the **forward** path
@@ -644,7 +646,7 @@ never credentials.
 - Hold: Operator-reserved: delete the temporary legacy Object Read token in the legacy account dashboard.
 - Hold: Operator-authorizes: doppler configs delete prd_r2_move_13199 -p soleur-infra-privileged --yes , then doppler run clean for this project's fallback files.
 - Hold: Operator-reserved: on a rollback branch only, delete the new Soleur Object Read & Write token on account 66d4f93f7397f196544e9fe84c3557c2, after the Soleur listing reads KeyCount=0 (or, after step 14, delete the copy object soleur-terraform-state-privileged/web-platform/git-data-root-key/terraform.tfstate in the Soleur dashboard first, after the owner's typed quote of the account id 66d4f93f7397f196544e9fe84c3557c2, the ETag equal to the recorded Soleur ETag or the size equal to the recorded bytes, and an upload time inside [copy_started, the step 6 progress comment time]; CTO ruling R-9).
-- Hold: Operator-authorizes: one go naming all of it, run in order, each stopping the chain on an unexpected result: after every Operator-reserved hold has done-evidence in a progress comment and every Operator-authorizes hold its go, and after soleur:ship's review-evidence arm check, arm gh pr merge 14068 --squash --auto --match-head-commit <head_sha> (CTO ruling R-2); wait until gh pr view 14068 --json state,mergeCommit shows MERGED; gh workflow enable apply-git-data-root-key.yml ; gh workflow run apply-git-data-root-key.yml --ref main -f confirm=APPLY-GIT-DATA-ROOT-KEY ; the owner approves the web-platform-infra-apply environment review for that run and stays reachable until verdict=ok; check gh run view <id> --json headSha equals the merge commit; gh run watch <id>. Expected: git_data_root_state_endpoint= the Soleur host, git_data_root_state=privileged, verdict=ok, zero change lines, fingerprint diff equal. The go cites the T+30 deletion issue number.
+- Hold: Operator-authorizes: one go naming all of it, run in order, each stopping the chain on an unexpected result: after every Operator-reserved hold has done-evidence in a progress comment and every Operator-authorizes hold its go, and after soleur:ship's review-evidence arm check, arm gh pr merge 14068 --squash --auto --match-head-commit <head_sha> (CTO ruling R-2); wait until gh pr view 14068 --json state,mergeCommit shows MERGED; gh workflow enable apply-git-data-root-key.yml ; gh workflow run apply-git-data-root-key.yml --ref main -f confirm=APPLY-GIT-DATA-ROOT-KEY ; the owner approves the web-platform-infra-apply environment review for that run and stays reachable until verdict=ok; check the run's headSha has the merge commit as an ancestor and git diff --name-only <merge> <headSha> lists no path starting with apps/web-platform/infra/git-data-root-key, .github/actions/ or .github/workflows/apply-git-data-root-key.yml (CTO ruling S-1; otherwise stop, do not approve, get a ruling); gh run watch <id>. Expected: git_data_root_state_endpoint= the Soleur host, git_data_root_state=privileged, verdict=ok, zero change lines, fingerprint diff equal. The go cites the T+30 deletion issue number.
 
 <!-- lint-infra-ignore end -->
 
@@ -1180,7 +1182,8 @@ stays a listed leak path); rows "CPO sign-off" and "CPO re-sign-off" in `decisio
 
 ### Post-merge
 
-- [ ] AC13 The post-merge dispatch's `headSha` equals the merge commit and it printed
+- [ ] AC13 The post-merge dispatch's `headSha` has the merge commit as an ancestor with an empty diff over
+      the root, `.github/actions/` and the workflow (CTO ruling S-1), and it printed
       `git_data_root_state_endpoint=66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com`,
       `git_data_root_state=privileged`, `verdict=ok`, zero `change` lines, and an equal fingerprint diff,
       within 4 hours of the revoke.

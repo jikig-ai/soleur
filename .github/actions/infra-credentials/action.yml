@@ -669,6 +669,19 @@ runs:
             echo "::error title=infra-privileged::verdict=no_credential_source neither DOPPLER_TOKEN_INFRA_PRIVILEGED (Tier B) nor DOPPLER_TOKEN (Tier A) is set. If this job should be Tier B it needs an \`environment:\` from the tier_b_environments set; see knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md."
             exit 1
           fi
+          # The post-migration latch on this arm too (CTO ruling R-1, 2026-12-13), first among the
+          # legacy-arm refusals so its verdict is the one the only caller sees (that caller opts in to
+          # doppler-token-tf, whose legacy refusal would otherwise fire first; review FR2-SEC-4). Only
+          # apply-git-data-root-key.yml passes the input, so no other workflow sees it set. Once
+          # the root-key state has moved, a legacy-arm run of that root would init against the
+          # shared bucket; today that fails authentication on the Soleur host, but once a later
+          # phase moves the shared bucket it would read an empty key and plan a new root key.
+          if [[ "${GIT_DATA_ROOT_STATE_MIGRATED:-}" == "1" ]]; then
+            echo "::error title=infra-privileged::source=legacy verdict=git_data_root_state_legacy_after_migration — the repo variable GIT_DATA_ROOT_STATE_MIGRATED=1 says the root-key state has moved to the privileged bucket, but this run is on the legacy Tier-A arm (DOPPLER_TOKEN_INFRA_PRIVILEGED is empty in this job), which has no state pair for it. Refusing before any init. See infra-credential-tiers-8209.md."
+            emit source "legacy"
+            emit git_data_root_state_bucket ""
+            exit 1
+          fi
           # An opted-in job on the legacy arm would plan against the stand-in and fail late with a
           # 401 that names no cause. Refuse here, BEFORE any legacy Doppler read.
           r2_refuse_legacy() {
@@ -680,17 +693,6 @@ runs:
           if [[ "${R2_ACCOUNT_TOKENS_OPT_IN}" == "true" ]]; then r2_refuse_legacy; fi
           # (#13626) The same for DOPPLER_TOKEN_TF: the legacy arm only ever has the stand-in.
           if [[ "${DOPPLER_TOKEN_TF_OPT_IN}" == "true" ]]; then emit source "legacy"; emit git_data_root_state_bucket ""; dtf_refuse_arm doppler_token_tf_legacy_arm "legacy Tier-A arm (DOPPLER_TOKEN_INFRA_PRIVILEGED is empty in this job: no Tier-B environment, a run outside main, or the environment secret is missing)"; fi
-          # The post-migration latch on this arm too (CTO ruling R-1, 2026-12-13). Only
-          # apply-git-data-root-key.yml passes the input, so no other workflow sees it set. Once
-          # the root-key state has moved, a legacy-arm run of that root would init against the
-          # shared bucket; today that fails authentication on the Soleur host, but once a later
-          # phase moves the shared bucket it would read an empty key and plan a new root key.
-          if [[ "${GIT_DATA_ROOT_STATE_MIGRATED:-}" == "1" ]]; then
-            echo "::error title=infra-privileged::source=legacy verdict=git_data_root_state_legacy_after_migration — the repo variable GIT_DATA_ROOT_STATE_MIGRATED=1 says the root-key state has moved to the privileged bucket, but this run is on the legacy Tier-A arm (DOPPLER_TOKEN_INFRA_PRIVILEGED is empty in this job), which has no state pair for it. Refusing before any init. See infra-credential-tiers-8209.md."
-            emit source "legacy"
-            emit git_data_root_state_bucket ""
-            exit 1
-          fi
           echo "::warning title=infra-privileged::source=legacy verdict=privileged_source_missing r2_account_tokens=withheld doppler_token_tf=withheld — this job read its credentials from Doppler prd_terraform (Tier A). Expected before operator step O3; after O10 it means the Tier-B environment secret is missing and this run is using credentials that no longer exist."
 
           # THE LEGACY ARM SUPPLIES A READ-ONLY HETZNER TOKEN AND NOTHING ELSE (#9927 item 8b).
