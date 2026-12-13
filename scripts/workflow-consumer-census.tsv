@@ -81,7 +81,7 @@ census	scripts/lint-workflow-local-action-checkout.test.sh	live-tree: python3 "$
 census	scripts/lint-workflow-run-body-syntax.py	live-tree: default [Path(".github/workflows")] rglob *.yml; registered no arg
 exclude	scripts/lint-workflow-step-env-refs.py	lane-member: LANE_MEMBERS row lint-workflow-step-env-refs; default glob .github/workflows/*.yml
 exclude	scripts/pre-push-ratchet-lane.test.sh	fixture-only: every lane run is in a synthesized repo $F; A26 archives HEAD only to plant its own probe
-exclude	scripts/prod-version-drift-check.test.sh	named-file: WORKFLOW=scheduled-prod-version-drift.yml and RELEASE_WORKFLOW=web-platform-release.yml are named; the sandbox copies those named files only
+exclude	scripts/prod-version-drift-check.test.sh	named-file: its WORKFLOW and RELEASE_WORKFLOW variables name scheduled-prod-version-drift.yml and web-platform-release.yml; the sandbox copies those named files only
 exclude	scripts/secret-scan-smoke-gate.test.sh	string-literal: '^(\.github/workflows' is a dot_mut sed pattern over the SUT text
 exclude	scripts/test-all-infra-coverage-notice.test.sh	string-literal: ".github/workflows/${wf}" is a grep -qxF needle against CF_TUNNEL_BATTERY_PATHS; no file read
 exclude	scripts/workflow-consumer-suites.test.sh	fixture-only: every selector run is in a synthesized repo $R under $WORK; L2/L3/L4 read only the registry and suite files

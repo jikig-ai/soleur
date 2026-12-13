@@ -507,10 +507,13 @@ PY
   smrow M22 S24 "the --base branch drops the last diff path" "\"\$WORK/diff.nul\" $_GT \"\$CHANGED\"" "\"\$WORK/diff.nul\" | sed '\$d' $_GT \"\$CHANGED\""
 fi
 
+# FLOOR is the measured full-run count (named rows plus mutation rows: 88 with M34b, 90 with S15n and M35, 92 with S15o
+# and M36, 94 with S15p and M37; TD-E6). A one-row (WCS_ONLY) run ends here by design and scores on its label. The two
+# assignments above the `if` stay plain (no `;`, no command substitution) so guard-vacuity-floor can build its mutant.
 TOTAL=$((PASSES + FAILS))
-FLOOR=94  # the measured full-run count (named rows plus mutation rows: 88 with M34b, 90 with S15n and M35, 92 with S15o and M36, 94 with S15p and M37; TD-E6); a one-row (WCS_ONLY) run ends here by design and scores on its label.
-if [[ -z "$ONLY" ]] && (( TOTAL < FLOOR )); then
-  printf '[FATAL] only %d assertions ran (floor %d)\n' "$TOTAL" "$FLOOR"; exit 1
+FLOOR=94
+if (( TOTAL < FLOOR )) && [[ -z "${WCS_ONLY:-}" ]]; then
+  printf '[FATAL] only %d assertions ran (floor %d)\n' "$TOTAL" "$FLOOR" >&2; exit 1
 fi
 echo ""
 echo "=== workflow-consumer-suites: $PASSES passed, $FAILS failed ==="

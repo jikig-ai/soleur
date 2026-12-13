@@ -2672,7 +2672,7 @@ slow|fast|bash $FD/slow-to.sh
 later|fast|bash $FD/pass.sh
 EOF
   if [[ "$_case" == high ]]; then a27_run 32.00 16 PREPUSH_LANE_BUDGET=6; else a27_run 1.00 16 PREPUSH_LANE_BUDGET=6; fi
-  V27="$(grep '^RATCHET_LANE verdict=' "$LANE_OUT" | tail -n 1)"
+  V27="$(grep '^RATCHET_LANE verdict=' "$LANE_OUT" | tail -n 1)" || true
   if [[ "$_case" == high ]]; then
     if [[ $LANE_RC -eq 2 ]] && grep -qE '^RATCHET_LANE verdict=ABORT .* reason=budget-exceeded retry=load( |$)' <<<"$V27" && [[ "${V27%% hint=*}" == *" retry=load"* ]]; then
       pass "arm 27 U9: a budget ABORT after an overloaded TIMEOUT carries retry=load before any hint="
@@ -2700,7 +2700,7 @@ slow|fast|bash $FD/slow-to.sh
 later|fast|bash $FD/pass.sh
 EOF
 a27_run 32.00 16 PREPUSH_LANE_BUDGET=6
-V27="$(grep '^RATCHET_LANE verdict=' "$LANE_OUT" | tail -n 1)"
+V27="$(grep '^RATCHET_LANE verdict=' "$LANE_OUT" | tail -n 1)" || true
 if [[ $LANE_RC -eq 2 ]] && grep -qE '^RATCHET_LANE verdict=ABORT .* reason=budget-exceeded' <<<"$V27" && [[ "$V27" != *retry=* ]] \
    && has 'member=red tier=fast verdict=RED' && grep -qE 'member=slow .* load=32\.00/16 overloaded=yes$' "$LANE_OUT"; then
   pass "arm 27 U9b: a budget ABORT after an overloaded TIMEOUT AND a hard-RED member carries no retry=load"
@@ -2886,7 +2886,7 @@ for _k in a b; do
   [[ "$_k" == b ]] && : > "$FD/enum.hang"
   : > "$FD/started.$_k"
   run_lane "$F" "$FD/members.txt" PREPUSH_LANE_CONDITIONAL_TIMEOUT=5
-  _ns="$(grep -c . "$FD/started.$_k")"; _sv="$(a28_survivors "$FD/started.$_k")"
+  _ns="$(grep -c . "$FD/started.$_k" || true)"; _sv="$(a28_survivors "$FD/started.$_k")"
   if (( _ns >= 1 && _sv == 0 )) && a28_line TIMEOUT 'trigger=workflow-moved:\.github/workflows/A\.yml load=' \
      && has '(killed at its 5s timeout'; then
     pass "arm 28 K-$_k: the member killed at its 5 s bound scores TIMEOUT and leaves no survivor ($_ns recorded)"
