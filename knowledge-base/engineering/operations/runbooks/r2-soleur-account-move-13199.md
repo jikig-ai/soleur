@@ -18,8 +18,8 @@ endpoint picks the account.
 **Applies to:** PR #14068, the root `apps/web-platform/infra/git-data-root-key`, the workflow
 `apply-git-data-root-key.yml`, and the wrapper `scripts/r2-state-move.sh`.
 
-Plan: `knowledge-base/project/plans/2026-12-13-infra-r2-p3-privileged-state-pilot-plan.md`.
-Rulings: `knowledge-base/project/specs/feat-one-shot-13199-p3-privileged-state-pilot/decision-challenges.md`.
+Plan: `knowledge-base/project/plans/archive/20261213-221146-2026-12-13-infra-r2-p3-privileged-state-pilot-plan.md`.
+Rulings: `knowledge-base/project/specs/archive/20261213-221146-feat-one-shot-13199-p3-privileged-state-pilot/decision-challenges.md`.
 Decisions: [ADR-329](../../architecture/decisions/ADR-329-cloudflare-zone-resources-live-on-the-soleur-account-r2-stays.md),
 [ADR-241](../../architecture/decisions/ADR-241-terraform-credentials-are-tiered-main-only-environment-secrets.md),
 [ADR-220](../../architecture/decisions/ADR-220-git-data-root-access-via-web-1-jump-and-a-dedicated-terraform-minted-key.md).
