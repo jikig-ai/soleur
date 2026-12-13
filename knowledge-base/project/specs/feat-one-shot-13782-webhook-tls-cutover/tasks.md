@@ -108,3 +108,13 @@ wording P3s. All of them fail closed: a valid pair is refused, or the baseline f
   modelled here.
 - [ ] 7.5 Session-state note: the PR 2b tally was overcounted by `incr seats 12` run here by
   mistake during PR 2a's review.
+
+## Deferred from PR 2a targeted review round 2 on its compound commit (wording P3s)
+
+- [ ] 7.6 `plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md`, bullet "A prose fix that
+  states a bound": change "the one exception to SKILL.md §5's fix-inline default" to "an exception (alongside
+  §5's scope-out criteria)"; replace "the interval between consecutive rows" with "consecutive timer firings";
+  split the bold lead into two bullets (slack bound; sibling-PR P3 deferral).
+- [ ] 7.7 `knowledge-base/project/learnings/2026-12-13-each-prose-fix-set-a-new-bound-and-the-next-round-graded-its-edge.md`:
+  "a bare `escalated` value never counts" holds for the `Reviewed-Fix-Round:` key only; the emitter's
+  `Reviewed-Fix-Panel: escalated` line (written when at least one seat ran) is counted.
