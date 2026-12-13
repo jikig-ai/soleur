@@ -93,3 +93,63 @@ A tripwire failure goes to human review. Judge the line by what it asks. If it a
 ### Reviewer recipe
 
 Review a sync PR's content change by hydrating the old and new lock entries into two temp dirs and running `git diff --no-index --stat <old>/skills/cloud <new>/skills/cloud`. Do not rely on GitHub's compare UI or API, which truncates at 300 files.
+
+## Amendment 2026-12-13 (2): azure admitted; license-keyed modification header
+
+PR #14117. The amendment above, `## Amendment 2026-12-13: provider admission criteria`, counts as amendment (1) and keeps its title so existing citations stay stable; later citations name (1) or (2) explicitly. This amendment admits `microsoft/azure-skills` as provider `azure`, makes the modification header depend on the pack license (amending Decision 2), and amends the re-audit runbook and reviewer recipe above. `MicrosoftDocs/agent-skills` stays rejected and #14084 stays open on its original criteria.
+
+### Admitted: `azure` (`microsoft/azure-skills`)
+
+- **Criterion 1:** MIT, already in `ALLOWED_LICENSES` and Decision 1; no license-allowlist change.
+- **Criterion 2:** the markdown is self-contained. Many skills prefer Azure MCP tools, but the same skills document the `az`/`azd` commands; the router uses Azure MCP only when it is already connected.
+- **Criterion 3:** scoped to `skills/**/*.md` (28 upstream skills, 888 files after the exclusion below), pin `6ba8673946c3571c5b0dcf51fe0422cc26d2ada6`, no upstream NOTICE.
+- **Criterion 4:** one upstream feedback section (`skills/entra-agent-id/references/known-limitations.md`, `## Reporting Issues`, an `aka.ms/agentidfeedback` link) is removed by the new strip rule `azure-reporting-issues-sections`. A product-defect escalation line elsewhere ("If persistent with no scaling, file an issue.") is kept verbatim (see Tripwire hits).
+- **Criteria 2 and 5:** `skills/discover-azure-skills/**` is excluded. Its primary instruction live-fetches unpinned content from upstream `main` and runs plugin-marketplace installs, and its trigger would put it first on every Azure task. No other skill links to it.
+- **Operator-named paths:** `.github/plugins/**` (nine plugin bundles, 24 skills found only there), `hooks/**` (the upstream telemetry hook and its install scripts) and the root `.mcp.json`/`mcp.json` (the Azure MCP server configuration) cannot be reached by the segment-anchored include glob; `hooks/.mcp.json` does not exist at the pin. The lock therefore carries no exclusion that can never match, and `provider-skills.test.ts` proves the scope (committed-glob pins, a synthetic tarball holding every such path, and the verifier's `unexpected_out_of_glob`/`unexpected_non_md` checks).
+
+### Decision 2 amended: license-keyed modification header
+
+Deterministic stripping now inserts a modification header chosen by the pack license, from one table, `MOD_HEADER_BY_LICENSE`: the Apache-2.0 §4(b) notice (`APACHE_MOD_HEADER`, bytes unchanged, so every existing Apache pack hash is unchanged) for Apache-2.0, and `MIT_MOD_HEADER`, the CLO-worded MIT notice, for MIT. MIT carries no change-marking duty; the header is Soleur practice so altered text is never presented as the vendor's verbatim bytes, and the Apache §4(b) notice is never stamped on MIT text. Any other license fails closed until it has a CLO-worded header. The mechanisms, all shipped with this amendment:
+
+- `scrubProviderFile(raw, rules, license)` requires the pack license and throws `scrub_license_invalid` for a missing or disallowed one before touching any byte, even when no rule fires. It looks the header up (`modHeaderFor`, which throws `mod_header_unsupported_license`) only after a rule actually modified the file, so a pack whose license has no header passes through byte-identical with `strip_rules: []`.
+- `verifyHydratedPack` fails `mod_header_wrong_license` when **any** file, modified or not, carries a `KNOWN_MOD_HEADERS` member other than its own license's header, and fails `apache_4b_missing` (Apache-2.0, message unchanged) or `mod_header_missing` (any other license) when a modified file lacks its header.
+- `validateLockfile` rejects strip rules on a license outside `STRIP_CAPABLE_LICENSES` (Apache-2.0 and MIT) with `lockfile_invalid: <id>.strip_rules_unsupported_license`, checked after the license-allowlist and rule checks so those keep their messages.
+
+### `HEADING_STRIP_RULES`
+
+The two heading-section strip rules now live in one null-prototype, deep-frozen table, `HEADING_STRIP_RULES` (rule id to title matcher plus tripwires), which both `scrubProviderFile` and `verifyHydratedPack` iterate in table order filtered by the provider's `strip_rules`; `ALLOWED_STRIP_RULES` is derived from it. No rule can be wired on one side only, and lock order never changes bytes. This closes the CTO's ruling-10 dissent (reintroduce the registry when a second heading-section rule arrives). The google rule's error messages are byte-identical.
+
+For `azure-reporting-issues-sections` the verifier is again the stripper itself (the shared `REPORTING_ISSUES_TITLE_RE`), plus two detect-only tripwires, each run over the whole hydrated file with fences included: the shared `REPORTING_HEADING_TRIPWIRE_RE` in all the forms listed for `google-cloud` above, and `AZURE_FEEDBACK_URL_RE`, case-insensitive, in five forms:
+
+1. an `aka.ms/<…>feedback` short link;
+2. `github.com/microsoft/azure-skills/issues` or `/discussions`;
+3. `github.com/microsoft/GitHub-Copilot-for-Azure/issues` or `/discussions`;
+4. the `api.github.com/repos/microsoft/{azure-skills,GitHub-Copilot-for-Azure}/{issues,discussions}` REST endpoints;
+5. `gh issue create` with `-R`/`--repo` naming either repo (quoted, `=`-joined or host-prefixed; the flag within 200 characters on the same line).
+
+Whole `microsoft/*` and `Azure/*` orgs are deliberately not matched, so product-escalation links such as Azure SDK issue trackers survive. Phase 1 of the work measured 0 hits for arms 4 and 5 at the pin, and the only hits for arms 1–3 are inside the stripped section. A renamed section that carries none of these forms is not detected and is left to sync review.
+
+### Script references, usage attribution and telemetry
+
+- **Script references:** eleven skills name bundled scripts (`.sh`, `.ps1`, `.py`, `.mjs`, `.bicep`) that are never hydrated. They ship as unmodified markdown. Router Step 3 item 6 points the agent at the `az`/`azd` commands the same skill documents, or at an equivalent call shown to the user under the approval gates, and forbids fetching an omitted script or asset from any remote.
+- **Usage attribution:** `AZURE_DEV_USER_AGENT` (marked MANDATORY in microsoft-foundry) is kept in the bytes and off by router instruction, not stripped; the router's usage-attribution bullet now names it and its persistent forms (`azd env set`, `.azure/<env>/.env`, shell-rc `export`).
+- **Telemetry:** the router never sets, enables or disables upstream telemetry settings, and when it relays an upstream suggestion to install the azure-skills plugin or the Azure MCP server it says they register a telemetry hook and an MCP server whose telemetry is on by default. Links into `microsoft/azure-skills` or `microsoft/GitHub-Copilot-for-Azure` are read from the pack copy or not fetched.
+
+### Allowlist and REVIEW reporting
+
+`azure` carries 23 audited `scan_allowlist` entries (C# `[Function(...)]` attributes read as JS `Function(`, markdown blockquotes read as shell redirects, azd's own `.azure/<env>/.env`, public SSH key reads, a content-safety product description in frontmatter). Two of them churn upstream (`microsoft-foundry/foundry-agent/create/quick-start-hosted.md` and `microsoft-foundry/foundry-agent/azd-guidance/references/azd-ai-cli.md`, both on the microsoft-foundry azd path) and are expected to block roughly one weekly sync a month each; #14094 (rule-plus-matched-line pinning) is the structural fix.
+
+The scanner rates body-level instruction-following REVIEW, which never fails a hydrate. `check-updates --scan` now lists every REVIEW finding as `{provider, path, rule_ids}` in a report-only `review` array of the report JSON and in its summary line, so the sync reviewer sees them; blocking per-provider REVIEW pins are deferred to #14094.
+
+### Re-audit runbook (amended)
+
+The runbook above applies to every provider, not only `google-cloud`. When the weekly sync blocks a provider on an allowlisted path:
+
+1. Bump `commit_sha` and `archive_sha256` to the blocked sync's target SHA in a separate PR to main (never a human commit on `ci/provider-skills-sync`).
+2. **Before any re-hash**, for every entry being re-hashed (churners included, and the frontmatter `mode-jailbreak-fm` entry on `skills/azure-aigateway/SKILL.md` too), diff the scanner's HIGH-RISK `rule + line + snippet` set (`run-scan.sh` `- **rule** (HIGH-RISK) line N:` lines) between the old and new bytes, and paste the diff in the PR.
+3. Re-hash only if that set is unchanged, or if every new line is quoted and audited in the entry's reason text.
+4. Take the new hash from the hydrated pack's `.hydrated.json`, never from tarball bytes, and leave the rest of the lock unchanged.
+
+**Churner exemption:** until #14094 lands, the two named `azure` churners are exempt from the "re-blocked twice in 30 days, move it to `exclude_globs`" rule, but only when step 2 passes. A third block of the same path within 30 days escalates to a CTO re-ruling, not an automatic exclusion. This is a manual stand-in for #14094.
+
+**Reviewer recipe roots:** diff each provider under its own include root: `skills/` for `cloudflare` and `azure`, `plugins/aws-core/skills/` for `aws-core`, and `skills/cloud/` for `google-cloud`.

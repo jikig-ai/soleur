@@ -86,11 +86,11 @@ Commit order is load-bearing:
 
 ## 5. Azure ADR plus C4
 
-- [ ] 5.1 Append ADR-347 `## Amendment 2026-12-13 (2)`, It opens by stating that the existing amendment counts as (1) and is not retitled. It records the azure-shipped mechanisms (`scrub_license_invalid`, all-files `mod_header_wrong_license`, `STRIP_CAPABLE_LICENSES`). It also carries the re-audit runbook changes:
+- [x] 5.1 Append ADR-347 `## Amendment 2026-12-13 (2)`, It opens by stating that the existing amendment counts as (1) and is not retitled. It records the azure-shipped mechanisms (`scrub_license_invalid`, all-files `mod_header_wrong_license`, `STRIP_CAPABLE_LICENSES`). It also carries the re-audit runbook changes:
   - churner exemption until #14094, gated on the HIGH-RISK line-set diff (CTO C8);
   - exact re-audit steps;
   - provider-generic wording.
-- [ ] 5.2 Apply the `model.c4` **U10** wording (CTO C2: final in the azure commits, with no swap later), then run `bash scripts/regenerate-c4-model.sh`. Checks:
+- [x] 5.2 Apply the `model.c4` **U10** wording (CTO C2: final in the azure commits, with no swap later), then run `bash scripts/regenerate-c4-model.sh`. Checks:
   - the semantic sweep for stale Apache-only claims;
   - a positive grep for the new wording;
   - `c4-model-freshness.test.sh`, the C4 tests and `c4-count-parity.test.sh`.
