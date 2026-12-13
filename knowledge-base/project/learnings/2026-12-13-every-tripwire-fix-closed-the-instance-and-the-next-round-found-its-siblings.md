@@ -34,8 +34,9 @@ Every fix was correct for the instance a reviewer had demonstrated and wrong for
    kill row. A reviewer can then grade the assembly against the list instead of sampling escapes.
 2. **One kill row per regex arm, with a prefix longer than any absorbing class.**
    `[^A-Za-z\n]{0,N}` swallowed the list, numbered and ATX arms, so deleting any of those arms
-   left the suite green. Rows like `- #### **Reporting Issues**` exceed the class and kill the
-   deletion.
+   left the suite green. A row whose prefix the class cannot absorb kills the deletion: a marker
+   followed by a tag (`- <b>Reporting Issues</b>`, `> <h2>…`), since the tag's letters stop the
+   class. A long non-letter prefix like `- #### **` no longer does once the class grows to 24.
 3. **Close the regex class, not the regex.** Every `(.*)$` opener became `([\s\S]*)$`, because
    lines are already split on `\n`. Every widened arm was timed at 100k to 2M characters; each
    unbounded scan (`gh … -R`) has a bound.
@@ -93,7 +94,7 @@ least-audited surface in the diff.
     **Prevention:** prefix every command with `cd <worktree> &&`.
 12. **Review fixes applied to the instance, not the class** (tripwire forms, ReDoS). Recovery: two
     further targeted rounds; the forms are now enumerated in ADR-347 with a kill row per arm.
-    **Prevention:** routed to the review skill's structural-seat checklist (item 5).
+    **Prevention:** routed to `plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md` (the form-list bullet, commit 3d71a31739).
 13. **Router Grep instructions shipped without being run** (the glob matched 0 files; folded YAML).
     Recovery: Glob first, then a plain-word Grep with `glob: "SKILL.md"`; a QA dry run confirmed
     it. **Prevention:** covered by the QA constrained dry-run note and the agent-native seat.

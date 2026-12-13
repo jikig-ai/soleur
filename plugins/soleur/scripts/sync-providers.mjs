@@ -78,8 +78,14 @@ export const GOOGLE_ISSUE_TRACKER_URL_RE =
  * `<strong>`/`<p>`/`<em>` open or close tags, then up to 24 non-letter UTF-16
  * code units (emphasis, a link or code-span opener, a number, an emoji, even a
  * ZWJ or flag sequence); every pair of words separated by non-newline
- * whitespace, a zero-width space/joiner, `&nbsp;` or a numeric entity. Inside fences too, so a lexer desync cannot
- * also blind the verifier. A renamed section ("Feedback") is not detected.
+ * whitespace, a zero-width space, non-joiner, joiner or word joiner
+ * (U+200B-U+200D, U+2060), `&nbsp;` or a numeric entity. Inside fences too, so
+ * a lexer desync cannot also blind the verifier.
+ * Threat model: an upstream rewording, not deliberate obfuscation. Out of
+ * contract, and not detected: a renamed section ("Feedback"), words before the
+ * phrase ("How to report issues"), markup, punctuation or a line break inside
+ * the phrase, other entities or invisible characters, a tag outside the list
+ * above or after a non-letter, and look-alike letters.
  */
 export const REPORTING_HEADING_TRIPWIRE_RE =
   /^\uFEFF?[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(?:#{1,6}[ \t]+)?(?:<\/?(?:h[1-6]|summary|details|a|b|strong|p|em)\b[^>\n]*>[ \t]*)*[^A-Za-z\n]{0,24}Report(?:ing)?(?:[^\S\n]|[\u200B-\u200D\u2060]|&nbsp;|&#x?[0-9a-f]+;)+(?:an?(?:[^\S\n]|[\u200B-\u200D\u2060]|&nbsp;|&#x?[0-9a-f]+;)+)?(?:issues?|bugs?)(?![A-Za-z0-9])/im;
