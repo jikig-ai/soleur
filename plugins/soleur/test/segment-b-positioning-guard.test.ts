@@ -428,6 +428,10 @@ export function withoutMrrBand(html: string): string {
   return html;
 }
 
+// window-assembly: layoutRegion — complete against base.njk's post layout: the window is the page MINUS the
+// dated record (every <meta>, the <title> and <h1> elements, each JSON-LD script, and the first div.prose with its
+// depth-tracked end), so everything else a visitor reads is kept and scanned. It is a cut list, not an extract, so a new
+// chrome element joins the scanned window by existing; the test "pre-cutoff posts: the article body is a dated record" pins both sides.
 /**
  * A pre-cutoff post's layout: the page with the dated record removed, i.e. the article
  * body (`<div class="prose">`, depth-tracked), `<title>`, every `<meta>`, `<h1>` and the

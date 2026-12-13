@@ -2531,7 +2531,7 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
     const pages = allPages();
     let scripts = 0;
     for (const { rel, html } of pages) {
-      for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+      for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
         const attrs = m[1];
         if (/\bsrc\s*=/i.test(attrs) || /application\/ld\+json/i.test(attrs)) continue;
         scripts++;
