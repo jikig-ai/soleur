@@ -1165,7 +1165,7 @@ if [[ ! -s "$SBX/shim-refusals.log" ]]; then pass
 else fail "T3o: shim refusals recorded: $(cat "$SBX/shim-refusals.log")"; fi
 
 # Anti-vacuity floor + conservation identity (AP-023)
-FLOOR=61  # 35 + 26 Guard 5 rows (#13782 D12, PR 2a; measured)
+FLOOR=61  # 35 + 26 Guard 5 rows (#13782 D12, PR 2a, measured)
 if [[ "$cases" -lt "$FLOOR" ]]; then
   printf '[FATAL] webhook-tls.test.sh anti-vacuity floor: only %d cases ran (floor %d)\n' "$cases" "$FLOOR" >&2
   exit 1
