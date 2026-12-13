@@ -182,7 +182,7 @@ jobs:
         run: |
           set -euo pipefail
           want="$(sha256sum "$RUNNER_TEMP/egress-injector/iron-proxy" | cut -d' ' -f1)"
-          got="$(docker run --rm --entrypoint /bin/sh egress-chain-measure:runner -c 'sha256sum /app/bin/egress-injector | cut -d" " -f1; stat -c "%u:%g %a" /app/bin/egress-injector; ls -A /app/bin')"
+          got="$(docker run --rm --entrypoint "" egress-chain-measure:runner /bin/sh -c 'sha256sum /app/bin/egress-injector | cut -d" " -f1; stat -c "%u:%g %a" /app/bin/egress-injector; ls -A /app/bin')"
           expected="$(printf '%s\n%s\n%s' "$want" "0:0 755" "egress-injector")"
           if [[ "$got" != "$expected" ]]; then
             echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=runner-bake expected the fetched binary root-owned 0755 alone in /app/bin; got: ${got//$'\n'/ | }"
@@ -196,7 +196,7 @@ jobs:
       - name: The hook bundle boots in the runner image (F80)
         run: |
           set -euo pipefail
-          out="$(docker run --rm --entrypoint /bin/sh egress-chain-measure:runner -c 'd=$(mktemp -d) && mkfifo "$d/ch" && exec 3<>"$d/ch" && timeout 5 node --max-old-space-size=128 /app/infra/egress-hook.mjs --chain-dir "$d" 2>&1; echo "rc=$?"')"
+          out="$(docker run --rm --entrypoint "" egress-chain-measure:runner /bin/sh -c 'd=$(mktemp -d) && mkfifo "$d/ch" && exec 3<>"$d/ch" && timeout 5 node --max-old-space-size=128 /app/infra/egress-hook.mjs --chain-dir "$d" 2>&1; echo "rc=$?"')"
           if [[ "$out" != "rc=124" ]]; then
             echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=hook-boot expected the hook to wait for its handshake (rc=124, no output); got: ${out//$'\n'/ | }"
             exit 1
