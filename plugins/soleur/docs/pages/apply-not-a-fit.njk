@@ -1,0 +1,29 @@
+---
+title: Not a fit yet
+description: "During the beta Soleur can't take on products that handle regulated data. None of your application answers were saved."
+layout: base.njk
+permalink: apply/not-a-fit/
+mainClass: apply-result-page
+noindex: true
+hideNewsletter: true
+eleventyExcludeFromCollections: true
+---
+{#- 303 target of /api/apply (contract redirects.notAFit). The only hard disqualifier
+    is regulated data = Yes, so this page names that one reason. No second form: the
+    opt-in lives on the application form itself. No query string, no personal data. -#}
+    <section class="apply-result">
+      <div class="apply-result-icon apply-result-icon--info" aria-hidden="true">&#9737;</div>
+      <h1>Not a fit yet</h1>
+      <p class="apply-result-lead">Thank you for your interest. Based on your regulated-data answer, we can&rsquo;t take this product on during the beta.</p>
+      <div class="result-card">
+        <p class="result-card-label">Why</p>
+        <p>Your product handles regulated data (government, health, fintech or crypto). During the beta we can&rsquo;t yet provide the extra compliance controls this requires.</p>
+      </div>
+      <div class="result-card">
+        <p class="result-card-title">Nothing was stored</p>
+        <p>None of your application answers were saved. If you ticked the beta-updates box on the form, check your inbox to confirm your email.</p>
+      </div>
+      <p class="result-actions"><a href="/pricing/#apply" class="btn btn-secondary">Picked Yes by mistake? Go back</a></p>
+      <p class="result-note"><a href="/getting-started/">If you have a developer, they can try the self-hosted plugin <span aria-hidden="true">&rarr;</span></a></p>
+      <p class="result-contact">Questions? <a href="mailto:hello@soleur.ai">hello@soleur.ai</a></p>
+    </section>

@@ -6,7 +6,7 @@ issue: 13980
 depends_on:
   - knowledge-base/marketing/brand-guide.md
   - knowledge-base/product/roadmap.md
-  - knowledge-base/project/specs/feat-segment-b-icp-mvp-realignment/spec.md
+  - knowledge-base/project/specs/archive/20261213-123015-feat-segment-b-icp-mvp-realignment/spec.md
 ---
 
 # Designer Alignment Pack (`Soleur UX/UI Redesign`)

@@ -15,8 +15,7 @@ depends_on:
 
 This document defines what content Soleur produces, for whom, in what search language, and under which guardrails for the **Segment B beachhead (Your AI Engineering Department, led by a persistent AI CTO, for non-technical founders with an existing SaaS)**.
 
-> **[2026-12-12 Segment B Realignment — Content Pause Active Until Wave 2b]**
-> Automated content generation (`cron-content-generator.ts`) and legacy CaaS social distribution are **paused** until Wave 2b (`soleur.ai` rewrite + Guard 1) is live on `soleur.ai`. Old CaaS queue items were moved verbatim to `knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md`. No new selectable rows are added to `knowledge-base/marketing/seo-refresh-queue.md` until Wave 2b merges; until then, `cron-competitive-analysis.ts` routes any newly discovered rows to the deferred archive file only.
+> **Superseded 2026-12-13 (Wave 2b, #13980):** the 2026-12-12 content pause (CaaS queue rows moved to `knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md`) has ended. Wave 2b restores `cron-content-generator.ts` STEP 1b (Segment B topics first) and lets `cron-competitive-analysis.ts` write to `knowledge-base/marketing/seo-refresh-queue.md` again, under its permanent `SEGMENT B GUARDRAILS`. The archived CaaS rows stay in the deferred file and are not selectable.
 
 ---
 
@@ -39,7 +38,7 @@ Every new blog post and public guide follows `knowledge-base/marketing/brand-gui
 
 ## Segment B Content Pillars (Active Queue Source for Wave 2b)
 
-All new content queued when Wave 2b lifts the content pause maps to one of four Segment B pillars.
+All new content queued since Wave 2b lifted the content pause maps to one of four Segment B pillars.
 
 ### Pillar 1: Taking an Existing MVP to Production
 
@@ -88,7 +87,7 @@ All new content queued when Wave 2b lifts the content pause maps to one of four 
 
 ## Guardrails for Automated & Human Content Writers
 
-1. **Wave 0–2a hold:** Do NOT add selectable rows to `knowledge-base/marketing/seo-refresh-queue.md` before Wave 2b merges. Route any competitive-analysis findings to `knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md`.
+1. **Queue rows (since Wave 2b):** New rows in `knowledge-base/marketing/seo-refresh-queue.md` target Segment B topics and the Segment B deal alternatives; never add a Company-as-a-Service row or a public Soleur price. The archived CaaS rows in `knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md` stay out of the queue. (The Wave 0–2a hold that routed every finding to that archive ended with Wave 2b, #13980.)
 2. **Guard 1 compliance (Wave 2b+):** Every new post dated on or after Wave 2b merge, every active distribution file (`status != parked`), and every public page is checked by `plugins/soleur/test/segment-b-positioning-guard.test.ts` against prices, CaaS-as-current-offer wording, and banned claims.
 3. **Citation hygiene:** Every cited external URL must be verified via `WebFetch` before publishing; never assert unverified competitor ARR/revenue/customer counts as fact.
 4. **Historical posts preserved:** Published blog posts prior to Wave 2b remain dated records and are not rewritten, renamed, or redirected to match Segment B (per `brand-guide.md > ### Blog > Scope`).

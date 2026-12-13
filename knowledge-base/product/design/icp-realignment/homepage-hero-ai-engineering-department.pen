@@ -148,7 +148,7 @@
                   "fill": "$text-secondary",
                   "textGrowth": "fixed-width",
                   "width": 900,
-                  "content": "The technical co-founder you never had to hire: an AI CTO that ships, secures and runs your SaaS. You approve what ships and keep everything you own.",
+                  "content": "The technical co-founder you never had to hire: an AI CTO that ships, fixes and maintains your SaaS. You approve every production release before it ships and keep everything you own.",
                   "lineHeight": 1.5,
                   "textAlign": "center",
                   "fontFamily": "Inter",
@@ -276,7 +276,7 @@
             {
               "type": "frame",
               "id": "f8mRV",
-              "name": "Trust - You approve every feature",
+              "name": "Trust - You approve every change",
               "width": "fill_container",
               "gap": 14,
               "children": [
@@ -305,7 +305,7 @@
                       "fill": "$text-primary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "You approve every feature before it ships",
+                      "content": "You approve every change before it ships",
                       "fontFamily": "Inter",
                       "fontSize": 15,
                       "fontWeight": "600"
@@ -317,7 +317,7 @@
                       "fill": "$text-secondary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Nothing ships until you say yes.",
+                      "content": "Every production release waits for your pull-request approval in your GitHub repo.",
                       "lineHeight": 1.45,
                       "fontFamily": "Inter",
                       "fontSize": 14,
@@ -707,7 +707,7 @@
                       "fill": "$text-primary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "You approve, it ships, and we keep it running",
+                      "content": "You approve, it ships, and your AI CTO keeps watch",
                       "lineHeight": 1.3,
                       "fontFamily": "Inter",
                       "fontSize": 19,
@@ -720,13 +720,49 @@
                       "fill": "$text-secondary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Nothing goes live without your yes. After launch your AI CTO keeps watch, and during beta the Soleur team reviews too.",
+                      "content": "Watches your app and fixes what breaks, with your approval. During beta the Soleur team responds Mon–Fri, CET business hours.",
                       "lineHeight": 1.5,
                       "fontFamily": "Inter",
                       "fontSize": 15,
                       "fontWeight": "normal"
                     }
                   ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "w2bWaitDesk",
+              "name": "Quiet Beta Updates Line",
+              "width": "fill_container",
+              "padding": [
+                16,
+                0,
+                0,
+                0
+              ],
+              "gap": 8,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "w2bWaitDeskTxt",
+                  "name": "Waitlist Copy",
+                  "fill": "$text-secondary",
+                  "content": "Not ready to apply yet?",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "text",
+                  "id": "w2bWaitDeskLink",
+                  "name": "Waitlist Link",
+                  "fill": "$gold",
+                  "content": "Get beta updates →",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
                 }
               ]
             }
@@ -871,7 +907,7 @@
               "fill": "$text-secondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "The technical co-founder you never had to hire: an AI CTO that ships, secures and runs your SaaS. You approve what ships and keep everything you own.",
+              "content": "The technical co-founder you never had to hire: an AI CTO that ships, fixes and maintains your SaaS. You approve every production release before it ships and keep everything you own.",
               "lineHeight": 1.5,
               "fontFamily": "Inter",
               "fontSize": 17,
@@ -994,7 +1030,7 @@
             {
               "type": "frame",
               "id": "nX5Y1",
-              "name": "Trust - You approve every feature",
+              "name": "Trust - You approve every change",
               "width": "fill_container",
               "gap": 12,
               "alignItems": "center",
@@ -1014,7 +1050,7 @@
                   "id": "pBHaU",
                   "name": "Heading",
                   "fill": "$text-primary",
-                  "content": "You approve every feature before it ships",
+                  "content": "You approve every change before it ships",
                   "fontFamily": "Inter",
                   "fontSize": 15,
                   "fontWeight": "500"
@@ -1331,7 +1367,7 @@
                       "fill": "$text-primary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "You approve, it ships, and we keep it running",
+                      "content": "You approve, it ships, and your AI CTO keeps watch",
                       "lineHeight": 1.3,
                       "fontFamily": "Inter",
                       "fontSize": 17,
@@ -1344,13 +1380,49 @@
                       "fill": "$text-secondary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Nothing goes live without your yes. After launch your AI CTO keeps watch, and during beta the Soleur team reviews too.",
+                      "content": "Watches your app and fixes what breaks, with your approval. During beta the Soleur team responds Mon–Fri, CET business hours.",
                       "lineHeight": 1.5,
                       "fontFamily": "Inter",
                       "fontSize": 15,
                       "fontWeight": "normal"
                     }
                   ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "w2bWaitMob",
+              "name": "Quiet Beta Updates Line",
+              "width": "fill_container",
+              "padding": [
+                12,
+                0,
+                0,
+                0
+              ],
+              "gap": 6,
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "w2bWaitMobTxt",
+                  "name": "Waitlist Copy",
+                  "fill": "$text-secondary",
+                  "content": "Not ready?",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "text",
+                  "id": "w2bWaitMobLink",
+                  "name": "Waitlist Link",
+                  "fill": "$gold",
+                  "content": "Get beta updates →",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
                 }
               ]
             }

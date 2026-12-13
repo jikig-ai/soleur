@@ -1,8 +1,8 @@
 {
   "name": "Soleur",
   "url": "https://soleur.ai",
-  "tagline": "Stop Hiring. Start Delegating.",
-  "description": "One platform. 8 departments. AI agents that remember everything about your business. Soleur handles marketing, legal, finance, sales, and more -- so you can focus on the decisions only you can make.",
+  "tagline": "Your AI Engineering Department",
+  "description": "Your AI Engineering Department: an AI CTO that ships, fixes and maintains your SaaS. You approve every production release. Beta for 3 to 5 SaaS founders.",
   "statsLastVerified": "2026-10-06",
   "github": "https://github.com/jikig-ai/soleur",
   "discord": "https://discord.gg/PYZbPBKMUY",
@@ -14,35 +14,23 @@
     "username": "soleur"
   },
   "nav": [
-    { "label": "Product", "children": [
-      { "label": "Agents", "url": "/agents/" },
-      { "label": "Skills", "url": "/skills/" }
-    ] },
-    { "label": "Learn", "children": [
-      { "label": "Company-as-a-Service", "url": "/company-as-a-service/" },
-      { "label": "Agentic Engineering", "url": "/agentic-engineering/" },
-      { "label": "Glossary", "url": "/glossary/" },
-      { "label": "Claude Code Plugins", "url": "/claude-code-plugins/" },
-      { "label": "AI Agents for Solo Founders", "url": "/ai-agents-for-solo-founders/" },
-      { "label": "Solo Founder AI Stack", "url": "/solo-founder-ai-stack/" },
-      { "label": "AI CTO", "url": "/ai-cto/" },
-      { "label": "AI CMO", "url": "/ai-cmo/" },
-      { "label": "Soleur vs Cursor", "url": "/compare/soleur-vs-cursor/" },
-      { "label": "Soleur vs Devin", "url": "/compare/soleur-vs-devin/" }
-    ] },
-    { "label": "Pricing", "url": "/pricing/" },
-    { "label": "Get Started", "url": "/getting-started/" },
-    { "label": "Blog", "url": "/blog/" },
-    { "label": "Company", "children": [
-      { "label": "About", "url": "/about/" },
-      { "label": "Vision", "url": "/vision/" },
-      { "label": "Community", "url": "/community/" }
-    ] }
+    {
+      "label": "How it works",
+      "url": "/#how-it-works"
+    },
+    {
+      "label": "Security",
+      "url": "/ai-cto/#service-boundaries"
+    },
+    {
+      "label": "Blog",
+      "url": "/blog/"
+    }
   ],
   "primaryCta": {
-    "label": "Join the waitlist",
-    "url": "/pricing/#waitlist",
-    "ariaLabel": "Join the waitlist for the hosted Soleur platform"
+    "label": "Apply as a Beta Tester",
+    "url": "/pricing/#apply",
+    "ariaLabel": "Apply as a Beta Tester for Soleur's AI Engineering Department"
   },
   "author": {
     "name": "Jean Deruelle",
@@ -50,7 +38,7 @@
     "role": "Founder",
     "company": "Soleur",
     "image": "/images/jean-deruelle.svg",
-    "bio": "Founder of Soleur. 15+ years building distributed systems and developer tools. Creator of the Company-as-a-Service platform.",
+    "bio": "Founder of Soleur. 15+ years building distributed systems and developer tools. Leads the Soleur team building an AI Engineering Department for SaaS founders.",
     "credentials": [
       "Founder, Soleur",
       "15+ years in distributed systems"
@@ -60,7 +48,7 @@
       "Autonomous software engineering",
       "Distributed systems",
       "Developer tooling",
-      "Company-as-a-Service"
+      "AI-assisted software maintenance"
     ],
     "sameAs": [
       "https://github.com/deruelle",
@@ -72,33 +60,154 @@
     {
       "heading": "Product",
       "links": [
-        { "label": "Get Started", "url": "/getting-started/" },
-        { "label": "Hosted version (coming soon)", "url": "/pricing/#waitlist", "title": "Join the waitlist — opening in waves to a founding cohort" },
-        { "label": "Pricing", "url": "/pricing/" },
-        { "label": "Agents", "url": "/agents/" },
-        { "label": "Skills", "url": "/skills/" },
-        { "label": "Changelog", "url": "/changelog/" }
+        {
+          "label": "How it works",
+          "url": "/#how-it-works"
+        },
+        {
+          "label": "AI CTO",
+          "url": "/ai-cto/"
+        },
+        {
+          "label": "Security and service boundaries",
+          "url": "/ai-cto/#service-boundaries"
+        },
+        {
+          "label": "Apply as a Beta Tester",
+          "url": "/pricing/#apply"
+        },
+        {
+          "label": "Changelog",
+          "url": "/changelog/"
+        }
       ]
     },
     {
-      "heading": "Resources",
+      "heading": "Learn",
       "links": [
-        { "label": "Blog", "url": "/blog/" },
-        { "label": "Known external tools", "url": "/known-external-tools/" },
-        { "label": "Glossary", "url": "/glossary/" },
-        { "label": "Community", "url": "/community/" },
-        { "label": "Vision", "url": "/vision/" },
-        { "label": "About", "url": "/about/" },
-        { "label": "Status", "url": "https://soleur-ai.betteruptime.com/", "external": true }
+        {
+          "label": "Agentic Engineering",
+          "url": "/agentic-engineering/"
+        },
+        {
+          "label": "Glossary",
+          "url": "/glossary/"
+        },
+        {
+          "label": "Claude Code Plugins",
+          "url": "/claude-code-plugins/"
+        },
+        {
+          "label": "AI Agents for Solo Founders",
+          "url": "/ai-agents-for-solo-founders/"
+        },
+        {
+          "label": "Solo Founder AI Stack",
+          "url": "/solo-founder-ai-stack/"
+        },
+        {
+          "label": "AI CMO",
+          "url": "/ai-cmo/"
+        },
+        {
+          "label": "Soleur vs Cursor",
+          "url": "/compare/soleur-vs-cursor/"
+        },
+        {
+          "label": "Soleur vs Devin",
+          "url": "/compare/soleur-vs-devin/"
+        }
+      ]
+    },
+    {
+      "heading": "Company",
+      "links": [
+        {
+          "label": "About",
+          "url": "/about/"
+        },
+        {
+          "label": "Blog",
+          "url": "/blog/"
+        },
+        {
+          "label": "Vision",
+          "url": "/vision/"
+        },
+        {
+          "label": "Company-as-a-Service (vision)",
+          "url": "/company-as-a-service/"
+        },
+        {
+          "label": "Community",
+          "url": "/community/"
+        },
+        {
+          "label": "Known external tools",
+          "url": "/known-external-tools/"
+        },
+        {
+          "label": "Status",
+          "url": "https://soleur-ai.betteruptime.com/",
+          "external": true
+        }
+      ]
+    },
+    {
+      "heading": "Developers",
+      "links": [
+        {
+          "label": "Developers: self-hosted plugin docs",
+          "url": "/getting-started/"
+        },
+        {
+          "label": "Agents in the plugin",
+          "url": "/agents/"
+        },
+        {
+          "label": "Skills in the plugin",
+          "url": "/skills/"
+        },
+        {
+          "label": "Using /goal with Soleur",
+          "url": "/goal-primitive/"
+        },
+        {
+          "label": "GitHub",
+          "url": "https://github.com/jikig-ai/soleur",
+          "external": true
+        }
       ]
     }
   ],
   "footerLegal": [
-    { "label": "Legal", "url": "/legal/" },
-    { "label": "Privacy Policy", "url": "/legal/privacy-policy/" },
-    { "label": "Terms of Service", "url": "/legal/terms-and-conditions/" },
-    { "label": "Acceptable Use", "url": "/legal/acceptable-use-policy/" },
-    { "label": "GDPR Policy", "url": "/legal/gdpr-policy/" },
-    { "label": "Data Protection", "url": "/legal/data-protection-disclosure/" }
+    {
+      "label": "Legal",
+      "url": "/legal/"
+    },
+    {
+      "label": "Privacy",
+      "url": "/legal/privacy-policy/"
+    },
+    {
+      "label": "Terms",
+      "url": "/legal/terms-and-conditions/"
+    },
+    {
+      "label": "Security",
+      "url": "/ai-cto/#service-boundaries"
+    },
+    {
+      "label": "Acceptable Use",
+      "url": "/legal/acceptable-use-policy/"
+    },
+    {
+      "label": "GDPR Policy",
+      "url": "/legal/gdpr-policy/"
+    },
+    {
+      "label": "Data Protection",
+      "url": "/legal/data-protection-disclosure/"
+    }
   ]
 }

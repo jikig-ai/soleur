@@ -1,143 +1,238 @@
 ---
-title: Pricing
-seoTitle: "Pricing — Hosted Plans & Self-Hosted Option | Soleur"
-description: "Hosted plans are being reworked for the beta (coming soon; join the waitlist). The self-hosted version is free and source-available under BSL 1.1."
+title: Apply as a Beta Tester
+seoTitle: "Apply as a Beta Tester — Pricing and Beta Program | Soleur"
+description: "Apply for Soleur's Beta Tester program: an AI engineering department for your SaaS. No public prices during beta; we agree scope and terms on a call first."
 layout: base.njk
 permalink: pricing/
-date: 2026-12-12
-last_updated: 2026-12-12
+applyForm: true
+hideNewsletter: true
+date: 2026-12-13
+last_updated: 2026-12-13
 ---
+{#- Beta Tester application (design-partner-application.pen, approved 2026-12-13).
+    The form is a plain HTML POST to the Wave 2a route; every outcome is a 303 to a
+    static /apply/* page with no query string. Field names, values, required flags and
+    maxlength are pinned to apps/web-platform/app/api/apply/apply-form-contract.json by
+    plugins/soleur/test/apply-form-contract.test.ts. js/apply-form.js only enhances. -#}
 
     <!-- Hero -->
     <section class="page-hero">
       <div class="container">
-        <p class="section-label">Pricing</p>
-        <h1>Hosted plans are being reworked for the beta.</h1>
-        <p>We are retiring the previous public pricing tiers while we rework hosted plans for our beta cohort. Join the waitlist below for beta updates, or start today with the free self-hosted version.</p>
-        <p id="existing-customers"><strong>Existing hosted customers:</strong> your current plan stays unchanged while hosted plans are reworked for the beta. Email <a href="mailto:hello@soleur.ai">hello@soleur.ai</a> with any billing question.</p>
-        <p class="hero-stat">{{ stats.agents }} Agents &middot; {{ stats.departments }} Departments &middot; {{ stats.skills }} Skills &middot; Compounding Knowledge</p>
+        <p class="section-label">Beta Tester Program</p>
+        <h1>Apply as a Beta Tester</h1>
+        <p>While Soleur is in beta, we take over engineering for a few SaaS products. As a Beta Tester you get an AI engineering department, plus the Soleur team watching every step.</p>
+        <p id="existing-customers"><strong>Already using Soleur?</strong> Your existing account stays active unchanged &mdash; write to <a href="mailto:hello@soleur.ai">hello@soleur.ai</a> if you need anything.</p>
       </div>
     </section>
 
     {% include "page-freshness.njk" %}
 
-    <!-- Waitlist CTA -->
-    <section class="landing-cta" id="waitlist">
-      <h2>Get beta updates.</h2>
-      <p>Hosted plans are being reworked for the beta (coming soon). Join the waitlist for beta updates when hosted access opens, or start building today with the free self-hosted version.</p>
-      <form class="newsletter-form waitlist-form" id="newsletter-pricing-waitlist"
-        action="https://buttondown.com/api/emails/embed-subscribe/{{ site.newsletter.username }}"
-        method="post">
-        <label for="newsletter-email-pricing-waitlist" class="sr-only">Email address</label>
-        <input type="email" name="email" id="newsletter-email-pricing-waitlist"
-          placeholder="you@example.com" required autocomplete="email" inputmode="email"
-          aria-describedby="newsletter-privacy-pricing-waitlist" />
-        <input type="hidden" name="embed" value="1" />
-        <input type="hidden" name="tag" value="beta-updates" />
-        <div class="honeypot-trap" aria-hidden="true">
-          <input type="text" name="url" tabindex="-1" autocomplete="off" />
-        </div>
-        <button type="submit" class="btn btn-primary">Join the waitlist</button>
-        <p id="newsletter-privacy-pricing-waitlist" class="newsletter-privacy">
-          We&rsquo;ll email you Soleur updates, including when hosted access opens. Unsubscribe any time. Sent through Buttondown.
-          <a href="/legal/privacy-policy/">Privacy Policy</a>.
-        </p>
-        <div class="newsletter-status" aria-live="polite" role="status"></div>
-      </form>
-      <p class="waitlist-secondary"><a href="/getting-started/">Or start with the free self-hosted version &rarr;</a></p>
-    </section>
+    <section class="landing-section apply-section" id="apply">
+      <span id="waitlist" class="anchor-alias" aria-hidden="true"></span>
+      <div class="apply-layout">
 
-    <!-- Department Roster -->
-    <section class="landing-section">
-      <div class="landing-section-inner">
-        <p class="section-label">Your Organization</p>
-        <h2 class="section-title">Eight departments. 60+ specialists.</h2>
-        <div class="department-roster">
-          <div class="department-card">
-            <span class="department-icon">&#x1F4BB;</span>
-            <h3 class="department-name">Engineering</h3>
-            <p class="department-desc">Code review, architecture, security, quality testing. Production-grade code on your command.</p>
-          </div>
-          <div class="department-card">
-            <span class="department-icon">&#x1F4E3;</span>
-            <h3 class="department-name">Marketing</h3>
-            <p class="department-desc">Brand identity, SEO, content strategy, competitive positioning. Your public presence on autopilot.</p>
-          </div>
-          <div class="department-card">
-            <span class="department-icon">&#x2696;&#xFE0F;</span>
-            <h3 class="department-name">Legal</h3>
-            <p class="department-desc">Terms, privacy policies, compliance audits. Legal documents generated, reviewed, and kept current.</p>
-          </div>
-          <div class="department-card">
-            <span class="department-icon">&#x1F4CA;</span>
-            <h3 class="department-name">Finance</h3>
-            <p class="department-desc">Budget planning, revenue analysis, financial reporting. Data-driven financial oversight.</p>
-          </div>
-          <div class="department-card">
-            <span class="department-icon">&#x1F4B0;</span>
-            <h3 class="department-name">Sales</h3>
-            <p class="department-desc">Outbound campaigns, deal qualification, pipeline analytics. Revenue operations from outreach to closed-won.</p>
-          </div>
-          <div class="department-card">
-            <span class="department-icon">&#x2699;&#xFE0F;</span>
-            <h3 class="department-name">Operations</h3>
-            <p class="department-desc">Vendor research, expense tracking, tool provisioning. Operational infrastructure without overhead.</p>
-          </div>
-          <div class="department-card">
-            <span class="department-icon">&#x1F4DA;</span>
-            <h3 class="department-name">Product</h3>
-            <p class="department-desc">Competitive analysis, specs, UX design, business validation. From market insight to shipped experience.</p>
-          </div>
-          <div class="department-card">
-            <span class="department-icon">&#x1F6E0;&#xFE0F;</span>
-            <h3 class="department-name">Support</h3>
-            <p class="department-desc">Issue triage, community management, ticket routing. Customer-facing operations that scale.</p>
-          </div>
-        </div>
-      </div>
-    </section>
+        <div class="apply-info">
+          <h2 class="apply-info-title">How the beta works</h2>
+          <ol class="apply-steps">
+            <li><span class="apply-step-num" aria-hidden="true">1</span><div><h3>You apply</h3><p>Five minutes. No payment.</p></div></li>
+            <li><span class="apply-step-num" aria-hidden="true">2</span><div><h3>The Soleur team reviews</h3><p>A person reads every application and replies by email.</p></div></li>
+            <li><span class="apply-step-num" aria-hidden="true">3</span><div><h3>Read-only assessment first</h3><p>Your AI CTO looks at your code and setup without changing anything, then shows you what is risky.</p></div></li>
+            <li><span class="apply-step-num" aria-hidden="true">4</span><div><h3>Pricing, one to one</h3><p>No public prices in beta. We agree scope and price on a call.</p></div></li>
+            <li><span class="apply-step-num" aria-hidden="true">5</span><div><h3>White-glove onboarding</h3><p>We set approvals, spending limits and written service boundaries with you.</p></div></li>
+          </ol>
 
-    <!-- Scenario Callouts -->
-    <section class="landing-section">
-      <div class="landing-section-inner">
-        <p class="section-label">In Practice</p>
-        <h2 class="section-title">What this looks like on a Tuesday.</h2>
-        <div class="scenario-grid">
-          <div class="scenario-card">
-            <h3 class="scenario-title">Enterprise prospect needs a DPA?</h3>
-            <p class="scenario-desc">Your CLO drafts it, your compliance auditor reviews it, and it lands in their inbox &mdash; formatted, footnoted, and ready to sign.</p>
+          <div class="apply-card" id="how-pricing-works">
+            <h2 class="apply-card-title">How pricing works</h2>
+            <p>One monthly plan includes a set amount of AI CTO work. Extra work is billed by use, only after you approve it, and never above the monthly limit you set. Hosting, domains and email services stay in your name, or pass through at cost.</p>
+            <p class="apply-card-strong">No public prices during beta. We agree scope and terms with you on a call, before any paid work.</p>
           </div>
-          <div class="scenario-card">
-            <h3 class="scenario-title">Competitor launches a new feature?</h3>
-            <p class="scenario-desc">Your competitive intelligence agent detects it, your CRO updates battlecards, and your CMO adjusts positioning &mdash; before you finish your coffee.</p>
-          </div>
-          <div class="scenario-card">
-            <h3 class="scenario-title">Board deck due Friday?</h3>
-            <p class="scenario-desc">Your CFO pulls the numbers, your revenue analyst builds the forecast, and your financial reporter assembles the slides &mdash; while you focus on the narrative.</p>
-          </div>
-        </div>
-      </div>
-    </section>
 
-    <!-- FAQ Section -->
-    <section class="landing-section">
-      <div class="landing-section-inner">
-        <p class="section-label">Questions</p>
-        <h2 class="section-title">Straight answers.</h2>
-        <div class="faq-list">
-          <details class="faq-item">
-            <summary class="faq-question">Is there a free option?</summary>
-            <p class="faq-answer">Yes. The self-hosted version is free and source-available under BSL 1.1 (it converts to Apache-2.0 four years after each release). You get the full platform &mdash; every agent, every skill, every department. You run it inside your own harness &mdash; Claude Code, Grok Build, Codex, Devin CLI, or OpenCode &mdash; and pay for your own model usage. Hosted plans are being reworked for the beta.</p>
-          </details>
-          <details class="faq-item">
-            <summary class="faq-question">When do hosted plans open?</summary>
-            <p class="faq-answer">Hosted plans are being reworked for the beta (coming soon). Join the waitlist above to get beta updates when hosted access opens. The self-hosted version is available today.</p>
-          </details>
-          <details class="faq-item">
-            <summary class="faq-question">What about existing hosted accounts?</summary>
-            <p class="faq-answer">Existing hosted accounts keep their current plan while hosted plans are reworked for the beta. Email <a href="mailto:hello@soleur.ai">hello@soleur.ai</a> with any billing question.</p>
-          </details>
+          <div class="apply-card">
+            <h2 class="apply-card-title">Written service boundaries</h2>
+            <ul class="boundary-list">
+              <li><span class="boundary-tag boundary-do">We do</span> Fix bugs and ship features you approve</li>
+              <li><span class="boundary-tag boundary-do">We do</span> Watch your app and fix what breaks, with your approval (Mon&ndash;Fri, CET business hours)</li>
+              <li><span class="boundary-tag boundary-never">We never</span> Ship a production release without your pull-request approval</li>
+              <li><span class="boundary-tag boundary-never">We never</span> Spend over the limit you set</li>
+              <li><span class="boundary-tag boundary-never">We never</span> Take ownership of your code, cloud or accounts</li>
+            </ul>
+            <p class="apply-card-more"><a href="/ai-cto/#service-boundaries">Read the full service boundaries <span aria-hidden="true">&rarr;</span></a></p>
+          </div>
+
+          <div class="apply-faq">
+            <h2 class="apply-card-title">Common questions</h2>
+            <div class="faq-list">
+              <details class="faq-item">
+                <summary class="faq-question">Why are there no public prices during beta?</summary>
+                <p class="faq-answer">We are onboarding 3 to 5 Beta Testers and agree scope, monthly cap and terms one to one on a call before any paid work.</p>
+              </details>
+              <details class="faq-item">
+                <summary class="faq-question">Do I keep my code, cloud and domains?</summary>
+                <p class="faq-answer">Yes. Your GitHub repo, cloud accounts, domains and email stay in your own name with no lock-in.</p>
+              </details>
+              <details class="faq-item">
+                <summary class="faq-question">What happens if I want to pause or stop?</summary>
+                <p class="faq-answer">You keep everything &mdash; your code, commit history and infrastructure stay yours.</p>
+              </details>
+              <details class="faq-item">
+                <summary class="faq-question">I have a developer. Is there something they can use today?</summary>
+                <p class="faq-answer">Yes. The self-hosted Soleur plugin is free and source-available under BSL 1.1, and runs inside your developer&rsquo;s own coding tool. See the <a href="/getting-started/">self-hosted plugin docs</a>.</p>
+              </details>
+            </div>
+          </div>
         </div>
+
+        <div class="apply-form-card">
+          <h2 class="apply-form-title">Apply in about 5 minutes</h2>
+          <form class="apply-form" id="apply-form" action="https://app.soleur.ai/api/apply" method="post">
+
+            <fieldset class="apply-group">
+              <legend class="apply-group-title"><span class="apply-group-num" aria-hidden="true">1</span> Your product</legend>
+
+              <div class="apply-field">
+                <label for="apply-product-name">Product name</label>
+                <input type="text" id="apply-product-name" name="product_name" maxlength="120" required autocomplete="organization" placeholder="e.g. FieldPulse" />
+              </div>
+
+              <div class="apply-field">
+                <label for="apply-product-url">Product URL <span class="apply-optional">(optional)</span></label>
+                <input type="text" id="apply-product-url" name="product_url" maxlength="255" autocomplete="url" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="e.g. yourapp.com" />
+              </div>
+
+              <fieldset class="apply-choice" aria-describedby="apply-stage-hint">
+                <legend>Stage</legend>
+                <p class="apply-hint" id="apply-stage-hint">SaaS products only during beta.</p>
+                <div class="apply-chips">
+                  <label class="apply-chip"><input type="radio" name="stage" value="pre_launch" required /><span>Pre-launch</span></label>
+                  <label class="apply-chip"><input type="radio" name="stage" value="beta" /><span>Beta</span></label>
+                  <label class="apply-chip"><input type="radio" name="stage" value="early_paying" /><span>Early paying customers</span></label>
+                </div>
+              </fieldset>
+
+              <fieldset class="apply-choice">
+                <legend>Monthly recurring revenue</legend>
+                <div class="apply-chips">
+                  <label class="apply-chip"><input type="radio" name="mrr_band" value="0" required /><span>$0</span></label>
+                  <label class="apply-chip"><input type="radio" name="mrr_band" value="up_to_10k" /><span>Up to $10K</span></label>
+                  <label class="apply-chip"><input type="radio" name="mrr_band" value="over_10k" /><span>Over $10K</span></label>
+                </div>
+              </fieldset>
+
+              <fieldset class="apply-choice">
+                <legend>Team size</legend>
+                <div class="apply-chips">
+                  <label class="apply-chip"><input type="radio" name="team_size_band" value="1" required /><span>Just me</span></label>
+                  <label class="apply-chip"><input type="radio" name="team_size_band" value="2_3" /><span>2&ndash;3</span></label>
+                  <label class="apply-chip"><input type="radio" name="team_size_band" value="4_5" /><span>4&ndash;5</span></label>
+                  <label class="apply-chip"><input type="radio" name="team_size_band" value="6_plus" /><span>6+</span></label>
+                </div>
+              </fieldset>
+            </fieldset>
+
+            <fieldset class="apply-group">
+              <legend class="apply-group-title"><span class="apply-group-num" aria-hidden="true">2</span> Your setup</legend>
+
+              <fieldset class="apply-choice" aria-describedby="apply-developer-hint">
+                <legend>Do you have a developer on the team? <span class="apply-optional">(optional)</span></legend>
+                <p class="apply-hint" id="apply-developer-hint">That&rsquo;s fine either way. Some founders want an outside view to validate their developer&rsquo;s work.</p>
+                <div class="apply-chips">
+                  <label class="apply-chip"><input type="radio" name="has_developer" value="yes" /><span>Yes</span></label>
+                  <label class="apply-chip"><input type="radio" name="has_developer" value="no" /><span>No</span></label>
+                </div>
+              </fieldset>
+
+              <fieldset class="apply-choice">
+                <legend>Is your code on GitHub, in an account you own?</legend>
+                <div class="apply-chips">
+                  <label class="apply-chip"><input type="radio" name="github_ownership" value="yes" required /><span>Yes</span></label>
+                  <label class="apply-chip"><input type="radio" name="github_ownership" value="no" /><span>No</span></label>
+                  <label class="apply-chip"><input type="radio" name="github_ownership" value="not_sure" /><span>Not sure</span></label>
+                </div>
+              </fieldset>
+
+              <div class="apply-field">
+                <label for="apply-hosting">Where is your app hosted?</label>
+                <select id="apply-hosting" name="hosting" required>
+                  <option value="" disabled selected>Choose one</option>
+                  <option value="gcp">GCP</option>
+                  <option value="aws">AWS</option>
+                  <option value="azure">Azure</option>
+                  <option value="hetzner">Hetzner</option>
+                  <option value="digitalocean">DigitalOcean</option>
+                  <option value="scaleway">Scaleway</option>
+                  <option value="ovh">OVH</option>
+                  <option value="vercel">Vercel</option>
+                  <option value="other">Other</option>
+                  <option value="dont_know">I don&rsquo;t know</option>
+                </select>
+              </div>
+
+              <fieldset class="apply-choice" id="apply-regulated">
+                <legend>Does your product handle government, health, fintech or crypto data?</legend>
+                <div class="apply-chips">
+                  <label class="apply-chip"><input type="radio" name="regulated_data" value="yes" required aria-controls="apply-not-a-fit-notice" /><span>Yes</span></label>
+                  <label class="apply-chip"><input type="radio" name="regulated_data" value="no" /><span>No</span></label>
+                </div>
+                <div class="apply-notice" id="apply-not-a-fit-notice" hidden>
+                  <p class="apply-notice-title">Not a fit during beta</p>
+                  <p>During the beta we can&rsquo;t take on products that handle government, health, fintech or crypto data. Submitting with Yes stores none of your answers &mdash; if you want to hear when regulated support opens, tick the beta-updates box below before submitting.</p>
+                  <p><a href="/getting-started/">Have a developer? Try the free self-hosted BSL 1.1 plugin <span aria-hidden="true">&rarr;</span></a></p>
+                </div>
+                {#- Persistent live region: apply-form.js sets its text when the notice appears,
+                    so screen readers announce it (a region toggled out of `hidden` is not
+                    reliably announced). Empty until then. -#}
+                <p class="sr-only" id="apply-not-a-fit-live" role="status" aria-live="polite"></p>
+              </fieldset>
+            </fieldset>
+
+            <fieldset class="apply-group">
+              <legend class="apply-group-title"><span class="apply-group-num" aria-hidden="true">3</span> Why now</legend>
+
+              <fieldset class="apply-choice">
+                <legend>What made you look for help?</legend>
+                <div class="apply-radios">
+                  <label class="apply-radio"><input type="radio" name="trigger" value="freelancer_or_cofounder_left" required /><span>My freelancer or cofounder left</span></label>
+                  <label class="apply-radio"><input type="radio" name="trigger" value="security_questionnaire" /><span>A customer sent a security questionnaire</span></label>
+                  <label class="apply-radio"><input type="radio" name="trigger" value="app_broke_with_users" /><span>The app broke with real users</span></label>
+                  <label class="apply-radio"><input type="radio" name="trigger" value="launch_date" /><span>I have a launch date</span></label>
+                  <label class="apply-radio"><input type="radio" name="trigger" value="something_else" aria-controls="apply-trigger-other" /><span>Something else</span></label>
+                </div>
+              </fieldset>
+
+              <div class="apply-field" id="apply-trigger-other-field">
+                <label for="apply-trigger-other">Tell us more</label>
+                <p class="apply-hint" id="apply-trigger-other-hint">Required if you pick Something else. Please don&rsquo;t include personal or customer data.</p>
+                <textarea id="apply-trigger-other" name="trigger_other" maxlength="500" rows="3" aria-describedby="apply-trigger-other-hint" placeholder="e.g. My investor asked for a technical review before the next round."></textarea>
+              </div>
+
+              <div class="apply-field">
+                <label for="apply-launch-date">Launch date, if you have one <span class="apply-optional">(optional)</span></label>
+                <input type="text" id="apply-launch-date" name="launch_date" maxlength="40" placeholder="dd / mm / yyyy" />
+              </div>
+
+              <div class="apply-field">
+                <label for="apply-email">Your email</label>
+                <p class="apply-hint" id="apply-email-hint">We reply to every application by email.</p>
+                <input type="email" id="apply-email" name="email" maxlength="254" required autocomplete="email" inputmode="email" aria-describedby="apply-email-hint" placeholder="you@company.com" />
+              </div>
+
+              <div class="apply-field apply-optin">
+                <label class="apply-checkbox"><input type="checkbox" name="beta_updates_opt_in" value="yes" /><span>Send me occasional Soleur beta updates by email, sent through Buttondown (optional &mdash; separate double opt-in; never required to apply).</span></label>
+              </div>
+            </fieldset>
+
+            <div class="honeypot-trap" aria-hidden="true">
+              <label for="apply-url-trap">Leave this field empty</label>
+              <input type="text" id="apply-url-trap" name="url" tabindex="-1" autocomplete="off" />
+            </div>
+
+            <p class="apply-privacy" id="apply-privacy">Jikigai SARL (Soleur) uses your answers only to assess beta fit (retained 12 months). Access or erase your data anytime at <a href="mailto:legal@jikigai.com?subject=GDPR">legal@jikigai.com</a> (subject &ldquo;GDPR&rdquo;). Read our <a href="/legal/privacy-policy/">Privacy Policy</a>.</p>
+
+            <button type="submit" class="btn btn-primary apply-submit" aria-describedby="apply-privacy">Send application</button>
+            <p class="apply-footnote">No payment now. We reply within 2 business days (Mon&ndash;Fri, CET).</p>
+          </form>
+        </div>
+
       </div>
     </section>
 
@@ -148,36 +243,36 @@ last_updated: 2026-12-12
       "mainEntity": [
         {
           "@type": "Question",
-          "name": "Is there a free option?",
+          "name": "Why are there no public prices during beta?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. The self-hosted version is free and source-available under BSL 1.1 (it converts to Apache-2.0 four years after each release). You get the full platform — every agent, every skill, every department. You run it inside your own harness — Claude Code, Grok Build, Codex, Devin CLI, or OpenCode — and pay for your own model usage. Hosted plans are being reworked for the beta."
+            "text": "We are onboarding 3 to 5 Beta Testers and agree scope, monthly cap and terms one to one on a call before any paid work."
           }
         },
         {
           "@type": "Question",
-          "name": "When do hosted plans open?",
+          "name": "Do I keep my code, cloud and domains?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Hosted plans are being reworked for the beta (coming soon). Join the waitlist above to get beta updates when hosted access opens. The self-hosted version is available today."
+            "text": "Yes. Your GitHub repo, cloud accounts, domains and email stay in your own name with no lock-in."
           }
         },
         {
           "@type": "Question",
-          "name": "What about existing hosted accounts?",
+          "name": "What happens if I want to pause or stop?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Existing hosted accounts keep their current plan while hosted plans are reworked for the beta. Email hello@soleur.ai with any billing question."
+            "text": "You keep everything — your code, commit history and infrastructure stay yours."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "I have a developer. Is there something they can use today?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. The self-hosted Soleur plugin is free and source-available under BSL 1.1, and runs inside your developer’s own coding tool. See the self-hosted plugin docs."
           }
         }
       ]
     }
     </script>
-
-    <!-- Proof Point -->
-    <section class="landing-section">
-      <div class="landing-section-inner" style="text-align:center;">
-        <p class="proof-tagline">Designed, built, and shipped by Soleur &mdash; using Soleur. 420+ PRs across all 8 domains.</p>
-      </div>
-    </section>
-

@@ -1,0 +1,29 @@
+---
+title: We couldn't save your application
+description: "Your Beta Tester application was not saved. Check the common causes and try again, or write to hello@soleur.ai."
+layout: base.njk
+permalink: apply/error/
+mainClass: apply-result-page
+noindex: true
+hideNewsletter: true
+eleventyExcludeFromCollections: true
+---
+{#- 303 target of /api/apply (contract redirects.error): validation failure, rate
+    limit, rejected Origin, or a server fault. Generic on purpose: the route never
+    tells this page which one, and no query string carries it. -#}
+    <section class="apply-result">
+      <div class="apply-result-icon apply-result-icon--error" aria-hidden="true">!</div>
+      <h1>We couldn&rsquo;t save your application</h1>
+      <p class="apply-result-lead">Your application was not saved. Please check the points below and try again. To keep your answers, use your browser&rsquo;s Back button to return to the form.</p>
+      <div class="result-card">
+        <p class="result-card-label">Common causes</p>
+        <ul class="result-causes">
+          <li>A required answer was missing (if you picked &lsquo;Something else&rsquo;, add a short description).</li>
+          <li>Too many attempts in a short window &mdash; wait a minute and try again.</li>
+          <li>A browser privacy setting blocked the origin header, or our server had a brief hiccup.</li>
+        </ul>
+      </div>
+      <p class="result-actions"><a href="/pricing/#apply" class="btn btn-primary">Back to the application form</a></p>
+      <p class="result-note">This link opens a blank form. Your browser&rsquo;s Back button usually keeps what you typed.</p>
+      <p class="result-contact">Still stuck? Write to <a href="mailto:hello@soleur.ai">hello@soleur.ai</a></p>
+    </section>

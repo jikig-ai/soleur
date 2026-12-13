@@ -110,7 +110,7 @@ lane_declare "apps/web-platform [unit]" "fs:node_modules_vite" \
 lane_declare "blog-link-validation" "artifact:_site" \
   "C3: builds the Eleventy _site/ output the bun-side suites can also touch"
 lane_declare "plugins/soleur" "artifact:_site" \
-  "C3: the bun-test recursion covers seo-aeo-drift-guard.test.ts, which touches repo _site/ under SEO_AEO_SKIP_BUILD=1"
+  "C3: the bun-test recursion covers the built-site suites (seo-aeo-drift-guard, segment-b-positioning-guard, apply-form-contract via test/lib/built-site.ts), which read repo _site/ under SEO_AEO_SKIP_BUILD=1"
 
 # #6496: the corpus's one wall-clock ASSERTION — `elapsedMs < 500` inside
 # scripts/md-to-mrkdwn.test.mjs. Concurrent load is the exact input that fires

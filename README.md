@@ -1,6 +1,8 @@
 # soleur
 
-The Company-as-a-Service platform. Collapse the friction between a startup idea and a billion-dollar outcome.
+Your AI Engineering Department: the technical co-founder you never had to hire, an AI CTO that ships, fixes and maintains your SaaS, while you approve every production release through a pull request in your own GitHub repository. Hand-picked beta for SaaS founders: [apply as a Beta Tester](https://soleur.ai/pricing/#apply).
+
+This repository holds the self-hosted Soleur plugin, the developer path: free and source-available under BSL 1.1, running in your own coding harness (Claude Code, Grok Build, Codex, Devin CLI, or OpenCode), with you paying your own model usage.
 
 70 agents across engineering, finance, legal, marketing, operations, product, sales, and support -- compounding your company knowledge with every session.
 
