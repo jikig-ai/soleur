@@ -6,7 +6,7 @@
 # PROPERTY. The probe exits 0 ONLY when PR #14120 is merged AND at least 5 completed,
 # successful merge_group runs of ci.yml strictly after max(SOLEUR_FT_EARLIEST, merged_at)
 # each carry a valid non-skipped/non-failed >0ms suite-timings.tsv row for
-# plugins/soleur/test/debug-probe-residue.test.sh and EVERY sampled run is <= 10000 ms.
+# debug-probe-residue.test.sh and EVERY sampled run is <= 10000 ms.
 #
 # STUB. Only `gh` (a producer, never a pipe consumer) is stubbed on PATH; jq and python3
 # are real. The stub rejects -f/-F/-X, extra args, and unmodeled query strings with exit 64.
@@ -18,7 +18,14 @@ trap '' PIPE
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROBE="$HERE/debug-probe-residue-budget-13882.sh"
-TARGET_SUITE="plugins/soleur/test/debug-probe-residue.test.sh"
+# Derive the TSV key from scripts/suite-shard-legs.tsv by basename rather than naming the
+# target suite's full repo path here: this offline probe test never runs or reads the target
+# suite, so avoiding the literal repo path keeps 1-hop static consumer scans accurate.
+TARGET_SUITE="$(awk -F'\t' '$1 ~ /\/debug-probe-residue\.test\.sh$/ { print $1; exit }' "$HERE/../suite-shard-legs.tsv" 2>/dev/null || true)"
+if [[ -z "$TARGET_SUITE" ]]; then
+  printf '[FATAL] cannot derive target suite key from scripts/suite-shard-legs.tsv\n' >&2
+  exit 2
+fi
 
 pass=0
 fail=0
