@@ -1615,6 +1615,84 @@ resource "logtail_exploration_alert" "egress_gw_probe_silent" {
   }
 }
 
+# (#13782 PR 2, D5) web-1's webhook TLS terminator health emitter gone silent. ADR-218's inverted missing-host scalar
+# (egress_gw_probe_silent's shape) over a roster of ONE: web-1, the only host serving deploy. through stunnel4 :9443.
+# Value = 1 - distinct hosts emitting an anchored SOLEUR_WEBHOOK_TLS_HEALTH row in the window: 0 healthy, 1 silent.
+# An aggregate without GROUP BY always returns one row, so a dark window yields 1, not "no data". The filters:
+# SYSLOG_IDENTIFIER isolates the timer's own rows (a doppler line quoting the marker does not count); host_name is
+# Vector's injected per-host field, read live 2026-12-13 as 'soleur-web-platform' for web-1 (Phase 0.2 readback);
+# startsWith anchors the 5-minute health row, so SOLEUR_WEBHOOK_TLS_REFUSED rows (monitor_send_failed's) never
+# satisfy it. toInt64 on both operands and greatest(..., 0) for the same unsigned-wrap reason as egress_gw.
+locals {
+  webhook_tls_probe_silent_sql = <<-SQL
+    SELECT toDateTime({{end_time}}) AS time, greatest(toInt64(1) - toInt64(count(DISTINCT JSONExtractString(raw, 'host_name'))), 0) AS value
+    FROM {{source}}
+    WHERE dt BETWEEN {{start_time}} AND {{end_time}}
+      AND JSONExtractString(raw, 'SYSLOG_IDENTIFIER') = 'webhook-tls-health'
+      AND JSONExtractString(raw, 'host_name') = 'soleur-web-platform'
+      AND startsWith(JSONExtractString(raw, 'message'), 'SOLEUR_WEBHOOK_TLS_HEALTH ')
+  SQL
+
+  webhook_tls_runbook_url = "https://github.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/betterstack-log-query.md#standing-alarms-over-this-source-log-content-recurrence-alarms"
+}
+
+resource "logtail_exploration" "webhook_tls_probe_silent" {
+  name      = "soleur-webhook-tls-probe-silent-prd"
+  team_name = "Your team"
+
+  chart {
+    chart_type = "line_chart"
+  }
+
+  query {
+    query_type      = "sql_expression"
+    source_variable = "source"
+    sql_query       = replace(trimspace(local.webhook_tls_probe_silent_sql), "/\\s+/", " ")
+  }
+
+  variable {
+    name          = "source"
+    variable_type = "source"
+    values        = [local.vector_prd_source_id]
+  }
+}
+
+resource "logtail_exploration_alert" "webhook_tls_probe_silent" {
+  exploration_id = logtail_exploration.webhook_tls_probe_silent.id
+  name           = "soleur-webhook-tls-probe-silent-prd"
+
+  # web-1 shipped no SOLEUR_WEBHOOK_TLS_HEALTH row in 15 min (the timer emits every 5 min, so three are expected).
+  # higher_than 0 on the missing-host value, never lower_than on an emitting count: the inverted shape is what
+  # egress_gw_probe_silent learned (#12180). Residual, as there: an evaluator error or timeout reads 0 under
+  # treat_as_zero and is quiet; a fully dark window still reads 1 because the aggregate returns one row.
+  alert_type          = "threshold"
+  operator            = "higher_than"
+  value               = 0
+  check_period        = 300
+  query_period        = 900
+  confirmation_period = 0
+  recovery_period     = 900
+  on_missing_data     = "treat_as_zero"
+
+  paused = false
+
+  email          = true
+  push           = false
+  call           = false
+  sms            = false
+  critical_alert = false
+
+  incident_cause = "Value 1 = web-1 (soleur-web-platform) shipped no SOLEUR_WEBHOOK_TLS_HEALTH row in 15+ min. The deploy. TLS terminator's health is unobserved: refusal pages (monitor_send_failed) cannot fire either. Cause: soleur-webhook-tls-health.timer, Vector Source 4, or the host journal. First read: the latest SOLEUR_WEBHOOK_TLS_HEALTH row. Runbook: ${local.webhook_tls_runbook_url}"
+  metadata = {
+    runbook = local.webhook_tls_runbook_url
+  }
+
+  escalation_target {
+    policy_id = var.betterstack_paid_tier ? tonumber(betteruptime_policy.uptime[0].id) : null
+    team_name = var.betterstack_paid_tier ? null : "Your team"
+  }
+}
+
 # A live probe returning WRONG verdicts (allow refused / deny bypassed) or
 # reporting its gateway missing: previously Sentry-only (op egress_gw_probe_fail),
 # which pages nobody. >0 rows in 15 min — a real failure recurs every 5 min while

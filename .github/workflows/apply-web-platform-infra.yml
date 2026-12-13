@@ -673,6 +673,8 @@ jobs:
               -target=logtail_exploration_alert.relay_probe_silent \
               -target=logtail_exploration.relay_peer_probe_failed \
               -target=logtail_exploration_alert.relay_peer_probe_failed \
+              -target=logtail_exploration.webhook_tls_probe_silent \
+              -target=logtail_exploration_alert.webhook_tls_probe_silent \
               -target=tls_private_key.proxy_server \
               -target=tls_self_signed_cert.proxy_server \
               -target=doppler_secret.proxy_tls_key \
@@ -963,6 +965,7 @@ jobs:
           bash "${GITHUB_WORKSPACE}/tests/scripts/lib/preapply-entrypoint-gate.sh" --gate tfplan.json
 
       - name: Terraform apply
+        id: leg1_apply
         working-directory: ${{ env.INFRA_DIR }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
@@ -1053,7 +1056,8 @@ jobs:
 
       - name: Verify tunnel ingress origins are live and origin-relative
         id: tunnel_verify
-        if: success()
+        # (#13782 D14) Also after a failed Leg 1 apply: a partial apply can push the tunnel config.
+        if: always() && steps.leg1_apply.outcome != 'skipped' && steps.leg1_apply.outcome != 'cancelled'
         working-directory: ${{ env.INFRA_DIR }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
@@ -1521,7 +1525,7 @@ jobs:
             no-connector)
               action_msg="${action_msg} <strong>Cause: no-connector.</strong> 0 tunnel connections, so deploy./ssh./registry. are dark; the change applied. Expected on the first apply after the tunnel moved; otherwise the connector is down." ;;
             origin-not-serving)
-              action_msg="${action_msg} <strong>Cause: origin-not-serving.</strong> The tunnel has a connector, but web-1's webhook (:9000) did not answer 200." ;;
+              action_msg="${action_msg} <strong>Cause: origin-not-serving.</strong> The tunnel has a connector, but web-1's TLS terminator :9443 (stunnel4, then webhook :9000) did not answer 200; a certificate-verify failure lands here too." ;;
             connections-unreadable)
               action_msg="${action_msg} <strong>Cause: connections-unreadable.</strong> deploy-status failed and the connection count could not be read." ;;
             access-refused)

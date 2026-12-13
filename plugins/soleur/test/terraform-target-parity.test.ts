@@ -9058,6 +9058,20 @@ describe("apply-web-platform-infra has a failure channel", () => {
     expect(arms).toEqual(produced);
   });
 
+  // (#13782 D14) The verify step also runs after a FAILED Leg 1 apply (a partial apply can push the tunnel config),
+  // never after a skipped or cancelled one; the Leg 1 apply step carries the id the condition reads, and only it.
+  test("D14: tunnel_verify runs after a failed (not skipped/cancelled) Leg 1 apply, keyed on steps.leg1_apply", () => {
+    const steps = ((doc.jobs as Record<string, { steps?: Array<Record<string, unknown>> }>)?.apply?.steps ?? []);
+    const iApply = steps.findIndex((s) => s.id === "leg1_apply");
+    const iVerify = steps.findIndex((s) => s.id === "tunnel_verify");
+    expect(iApply).toBeGreaterThanOrEqual(0);
+    expect(steps[iApply].name).toBe("Terraform apply");
+    expect(iVerify).toBeGreaterThan(iApply);
+    expect(String(steps[iVerify].if)).toBe("always() && steps.leg1_apply.outcome != 'skipped' && steps.leg1_apply.outcome != 'cancelled'");
+    const allIds = Object.values(doc.jobs as Record<string, { steps?: Array<Record<string, unknown>> }>).flatMap((j) => (j.steps ?? []).map((s) => s.id));
+    expect(allIds.filter((id) => id === "leg1_apply")).toHaveLength(1);
+  });
+
   /** The `case "$swept"` table that resolves the sweep prose, as {value: sentence}. */
   function sweepArms(causeBody: string): Record<string, string> {
     const out: Record<string, string> = {};
@@ -12161,8 +12175,8 @@ describe("bastion: one resource list, pinned to the birth job and the exclusions
 // arriving through `${{ vars.* }}` or TF_CLI_ARGS, one in any other workflow (in MAIN_ROOT_TF_WORKFLOWS or not), one pulled in by another target's
 // closure, or a second bake outside bastion.tf. The host_creates HALT is the runtime backstop for the host.
 const BASTION_HB = "betteruptime_heartbeat.bastion";
-// (#13414) bastion.tf's templatefile map keys, exactly (bastion.test.sh tpl_inputs renders the same 18; the proof script
-// and the jump inputs are #12867 PR B's, bastion_jump_log_sh is J-log's).
+// (#13414) bastion.tf's templatefile map keys, exactly (bastion.test.sh tpl_inputs renders the same 24; the proof script
+// and the jump inputs are #12867 PR B's, bastion_jump_log_sh is J-log's, bastion_webhook_tls_ca_b64 is #13782's).
 const BASTION_TPL_KEYS = [
   "host_name", "sentry_dsn", "sentry_ingest_host", "private_ip", "host_ssh_ed25519_private_key", "host_ssh_ed25519_public_key",
   "bastion_egress_sh", "bastion_heartbeat_env_b64", "bastion_heartbeat_sh", "bastion_kernel_marker_sh", "bastion_kernel_marker_env_b64",
@@ -12170,6 +12184,8 @@ const BASTION_TPL_KEYS = [
   "jump_authorized_key",
   // (#12867 C-a) The connector's four inputs: the flag, the gated token line, the raw script and the origin elements.
   "bastion_tunnel_connector", "bastion_tunnel_token_env_b64", "bastion_connector_sh", "bastion_connector_origin_elems",
+  // (#13782 D4) The deploy. origin's trust anchor, base64 ("" while off).
+  "bastion_webhook_tls_ca_b64",
   // (#13894 ruling A) The id sender's identity-project DSN ("" while off).
   "bastion_identity_dsn",
 ];

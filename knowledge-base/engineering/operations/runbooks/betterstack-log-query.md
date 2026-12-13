@@ -47,6 +47,20 @@ Live standing alarms over this source:
   self-health via the `logs_alert` arm of `reconcile-live-heartbeats.ts`. Runbook:
   [`monitor-send-failed-alert.md`](./monitor-send-failed-alert.md). Readback (never
   `--grep PRIORITY=2`): the runbook's step-1 SQL with `JSONExtractString(raw,'PRIORITY') = '2'`.
+- **`logtail_exploration_alert.webhook_tls_probe_silent`** (#13782 / ADR-346 / ADR-218, evaluated every 300 s over a
+  900 s window) — `soleur-webhook-tls-probe-silent-prd`. **What it means:** `web-1` (`host_name=soleur-web-platform`)
+  shipped no `SOLEUR_WEBHOOK_TLS_HEALTH ` row in 15 minutes. The value is ADR-218's inverted missing-host scalar over a
+  roster of one (`0` healthy, `1` silent), so a fully dark window still reads `1`. While it fires, the `deploy.` TLS
+  terminator (`stunnel4` `<web-1 private_ip>:9443`) is unobserved, and `monitor_send_failed` cannot page its refusals
+  either. The alert does not say `deploy.` is down. **First read:** the latest health row,
+  `--grep SOLEUR_WEBHOOK_TLS_HEALTH` (or the alert's SQL with the `host_name` conjunct dropped). Rows from `web-1` in
+  the window mean the evaluator is wrong, not the host. No rows from any host mean Vector or the source is wrong. Rows
+  only from another host mean `web-1`'s timer or journal is wrong. Then read the newest `SOLEUR_WEBHOOK_TLS_REFUSED` row
+  and a `deploy-status` 200 through `deploy.`. **Remediation, no SSH:** bump `reinstall_epoch` on
+  `terraform_data.webhook_tls_install` (`server.tf`) in a PR. Its Leg 2 apply reinstalls the terminator and the
+  health timer from the repo. The bump restarts `stunnel4`, so merge it only while `deploy.` is idle. If `web-1` itself
+  is unhealthy, use the web-host replace path. A silent emitter does not justify reverting the #13782 cutover; only a
+  missing connector IP in `peer_sessions` does (ADR-346 "PR 2 Cutover"). The `:9000` peer fan-out residual is #14081.
 - **`logtail_exploration_alert.inngest_luks_wrong_volume`** (#6894 / ADR-142, evaluated every 300 s
   over a 5400 s window) — `soleur-inngest-luks-wrong-volume-prd`. Pages when the dedicated Inngest
   host's hourly `SOLEUR_INNGEST_SERVER_PROBE` row reports `/mnt/data` backed by a by-id alias that

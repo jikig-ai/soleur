@@ -95,12 +95,12 @@ done
 # ── pins (same file, same diff as what they protect: tripwires, see the header) ────────────────────
 REQUIRED_ATTRS="alert_type call check_period confirmation_period critical_alert email exploration_id incident_cause metadata name on_missing_data operator paused push query_period recovery_period sms value"
 OPTIONAL_ATTRS=""
-# 23 = the 18 permanent alerts, the three session-relay probe alerts (#12167), inngest_registry_empty (#10538) and
-# sandbox_network_degraded (#12585). Two throwaway canary pairs raised these floors by one while they lived:
+# 24 = the 18 permanent alerts, the three session-relay probe alerts (#12167), inngest_registry_empty (#10538),
+# sandbox_network_degraded (#12585) and webhook_tls_probe_silent (#13782). Two throwaway canary pairs raised these floors by one while they lived:
 # egress_gw_probe_silent_canary (#12180, deleted by PR 12268, Ref #12189) and inngest_cutover_flip_silent_canary (#12726, deleted by
 # PR 13218). The floors are -ge, so the exact pins elsewhere carry growth.
-CENSUS_FLOOR_ALERTS=23
-CENSUS_FLOOR_EXPLORATIONS=23
+CENSUS_FLOOR_ALERTS=24
+CENSUS_FLOOR_EXPLORATIONS=24
 GUARD_CENSUS_FLOOR=19
 PROVIDER_LOCK_VERSION="11.2.0"
 PROVIDER_SOURCE="BetterStackHQ/logtail"

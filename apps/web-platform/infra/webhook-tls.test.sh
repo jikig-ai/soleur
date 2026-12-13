@@ -21,7 +21,8 @@
 #       ALL health refusal arms (listener_down, wildcard bind, bind_ip_missing, ca_missing,
 #       cert_missing without cert_expiring, tls13_fail, tls12_accepted, cert_mismatch,
 #       cert_expiring <90d, fetch_failed), #7797 xtrace refusal, and soleur-host-bootstrap.sh
-#       STAGE=webhook_tls_ca exact-404 vs fail-closed + hardened PEM gates.
+#       STAGE=webhook_tls_ca fail-closed on every branch + post-condition + hardened PEM gates (#13782 D3),
+#       the webhook_tls_probe_silent alert (Guard 2, D5) and the bastion connector CA entry (T5, D4).
 #   M1-M6: batched structural mutation matrix + non-canonical valid control + AP-023 conservation check.
 #
 # CONTRACT & RESIDUALS:
@@ -750,45 +751,242 @@ PATH="$SBX/bin:$PATH" SBX_ROOT="$SBX" WEBHOOK_TLS_RUN_DIR="$SBX/run" \
 if [[ "$_xt_rc" -eq 78 && ! -f "$SBX/doppler.invoked" ]]; then pass
 else fail "T3m: bash -x expected exit 78 without doppler invocation (rc=$_xt_rc)"; fi
 
-# T3n: soleur-host-bootstrap.sh STAGE=webhook_tls_ca exact-404 vs fail-closed + hardened PEM gates (TD-E3 / DIG-02 / DIG-03)
-cases=$((cases + 1))
-_BOOT_CHK_RC=0
-python3 - "$BOOT" <<'PY' || _BOOT_CHK_RC=$?
+# T3n (Guard 3, #13782 PR 2 D3): soleur-host-bootstrap.sh STAGE=webhook_tls_ca is FAIL-CLOSED on every branch, keeps the
+# hardened PEM gates, and ends with the positive post-condition ([ -s ] + checkend) AFTER the install. The checker runs on
+# the real file (must pass) and on synthesized mutants of it (each must red), so a weakened checker cannot stay green.
+cat >"$TMP/g3.py" <<'PY'
 import re, sys
 s = open(sys.argv[1]).read()
 m = re.search(r'STAGE=webhook_tls_ca;(.*?)(?=\n# Bounded private-NIC wait)', s, re.S)
 assert m, "STAGE=webhook_tls_ca block not found"
-blk = "\n".join(l for l in m.group(1).splitlines() if not l.lstrip().startswith("#"))
+blk = "\n".join(l for l in m.group(1).splitlines() if not l.lstrip().startswith("#") and l.strip())
+assert 'install -D -m 0644 -o root -g root "$WTLS_CA_NORM" /etc/soleur/webhook-tls-ca.pem' in blk, "block empty or lost its install -D (precondition)"
+for banned in ('WTLS_ABSENT', 'fail-open', 'Could not find requested secret', '_sentry_emit'):
+    assert banned not in blk, f"fail-open remnant present: {banned!r}"
+assert not re.search(r'^\s*elif\b', blk, re.M), "an elif branch is back (every non-success branch must exit 1)"
+assert re.search(r'\nelse\n\s*exit 1\nfi', blk), "the fetch-failed else branch must be exactly exit 1"
+cases = re.findall(r'case "\$(\w+)" in', blk)
+assert cases == ['WTLS_CA_TEXT'], f"only the CA:TRUE case may exist (no error-class arm can swallow a failure), got {cases!r}"
+inst = blk.index('install -D -m 0644 -o root -g root "$WTLS_CA_NORM" /etc/soleur/webhook-tls-ca.pem')
+for post in ('[ -s /etc/soleur/webhook-tls-ca.pem ]', 'openssl x509 -in /etc/soleur/webhook-tls-ca.pem -noout -checkend 86400 >/dev/null'):
+    assert post in blk, f"missing post-condition {post!r}"
+    assert blk.index(post) > inst, f"post-condition {post!r} must follow the install -D"
 assert blk.index('[ ! -L /etc/soleur ]') < blk.index('install -d -o root -g root -m 0755 /etc/soleur'), "symlink check must precede install -d"
-assert 'WTLS_ABSENT=0' in blk and 'WTLS_ABSENT=1' in blk, "missing WTLS_ABSENT latch"
 assert 'WTLS_B64=""' in blk.split('break', 1)[1], "WTLS_B64 must be cleared on failed fetch (DIG-03)"
-cm = re.search(r'case "\$WTLS_ERR" in\n(.*?)\n\s*esac', blk, re.S)
-assert cm, "missing case $WTLS_ERR block"
-arms = [l.strip() for l in cm.group(1).splitlines() if l.strip().endswith(')')]
-assert arms == ['*"Could not find requested secret"*)'], f"WTLS_ERR case must match ONLY confirmed secret-404, got {arms!r}"
-assert 'elif [ "$WTLS_ABSENT" -eq 1 ]; then' in blk and '\nelse\n  exit 1\nfi' in blk, "non-404 errors must fail closed (exit 1)"
 assert 'timeout -k 5 15' in blk, "missing -k 5 on timeout"
 assert "tr -d '\\r'" in blk, "missing CR stripping before PEM count (DIG-02)"
 assert '[ "$WTLS_CA_BYTES" -gt 0 ] && [ "$WTLS_CA_BYTES" -le 16384 ]' in blk, "missing PEM size bound"
-assert "[ \"$(grep -c -- '-----BEGIN ' \"$WTLS_CA_TMP\")\" -eq 1 ]" in blk, "missing -----BEGIN count == 1 (VER-02)"
-assert "[ \"$(grep -c -- '-----END ' \"$WTLS_CA_TMP\")\" -eq 1 ]" in blk, "missing -----END count == 1 (VER-02)"
-assert "[ \"$(grep -c 'BEGIN CERTIFICATE' \"$WTLS_CA_TMP\")\" -eq 1 ]" in blk, "missing BEGIN CERTIFICATE count == 1"
-assert "[ \"$(grep -c 'END CERTIFICATE' \"$WTLS_CA_TMP\")\" -eq 1 ]" in blk, "missing END CERTIFICATE count == 1"
+for n in ("-- '-----BEGIN '", "-- '-----END '", "'BEGIN CERTIFICATE'", "'END CERTIFICATE'"):
+    assert f'[ "$(grep -c {n} "$WTLS_CA_TMP")" -eq 1 ]' in blk, f"missing count == 1 for {n}"
 assert 'openssl x509 -in "$WTLS_CA_TMP" -out "$WTLS_CA_NORM"' in blk, "must canonicalize installed PEM via openssl x509 -out (VER-02)"
 assert "grep -q 'PRIVATE KEY'" in blk and "-checkend 86400" in blk, "missing PRIVATE KEY / checkend PEM gate"
 ca_case = re.search(r'case "\$WTLS_CA_TEXT" in\n(.*?)\n\s*esac', blk, re.S)
 assert ca_case and "*'CA:TRUE'*|*'Certificate Sign'*)" in ca_case.group(1) and "exit 1" in ca_case.group(1), "CA:TRUE / Certificate Sign gate must rm & exit 1"
 PY
-if [[ "$_BOOT_CHK_RC" -eq 0 ]]; then pass
-else fail "T3n: soleur-host-bootstrap.sh STAGE=webhook_tls_ca fail-closed/PEM-gate check failed"; fi
+_g3() { python3 "$TMP/g3.py" "$1" >/dev/null 2>&1; }
+# _g3mut <name> <python edit of s> -> $TMP/g3-<name>.sh, the mutant must differ from the real file.
+_g3mut() {
+  python3 - "$BOOT" "$TMP/g3-$1.sh" "$2" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); old = s
+exec(sys.argv[3])
+assert s != old, "mutation did not land"
+open(sys.argv[2], "w").write(s)
+PY
+}
+cases=$((cases + 1))
+if _g3 "$BOOT"; then pass
+else fail "T3n: soleur-host-bootstrap.sh STAGE=webhook_tls_ca fail-closed/post-condition/PEM-gate check failed: $(python3 "$TMP/g3.py" "$BOOT" 2>&1 | tail -1)"; fi
+_G3_POST='[ -s /etc/soleur/webhook-tls-ca.pem ]'
+declare -a _G3M=(
+  'm1|an elif branch that only emits (no exit 1)|s = s.replace("\nelse\n  exit 1\nfi\n", "\nelif [ -z \"$WTLS_B64\" ]; then\n  _sentry_emit x\nelse\n  exit 1\nfi\n", 1)'
+  'm2a|the [ -s ] post-condition deleted|s = s.replace("\n'"$_G3_POST"'\n", "\n", 1)'
+  'm2b|the [ -s ] post-condition moved before the install -D|s = s.replace("\n'"$_G3_POST"'\n", "\n", 1).replace("  install -D -m 0644 -o root -g root \"$WTLS_CA_NORM\"", "  '"$_G3_POST"'\n  install -D -m 0644 -o root -g root \"$WTLS_CA_NORM\"", 1)'
+  'm3|else exit 1 replaced by else :|s = s.replace("\nelse\n  exit 1\nfi\n", "\nelse\n  :\nfi\n", 1)'
+  'm4|the stage renamed (block not found)|s = s.replace("STAGE=webhook_tls_ca;", "STAGE=webhook_tls_cafile;", 1)'
+  'm5|a case arm that swallows an error class|s = s.replace("  if [ \"$_wtls_try\" -lt 3 ]; then sleep 3; fi\n", "  case \"$WTLS_B64\" in\n    *) WTLS_B64=\"\" ;;\n  esac\n  if [ \"$_wtls_try\" -lt 3 ]; then sleep 3; fi\n", 1)'
+  'm6|the WTLS_ABSENT latch re-introduced|s = s.replace("WTLS_B64=\"\"\n: \"${HOME", "WTLS_B64=\"\"\nWTLS_ABSENT=0\n: \"${HOME", 1)'
+  'mh2|the block emptied (the suite precondition must red, not pass vacuously)|import re; s = re.sub(r"(STAGE=webhook_tls_ca;)(.*?)(?=\n# Bounded private-NIC wait)", r"\1 FAILED_FILE=x\n", s, count=1, flags=re.S)'
+)
+for _m in "${_G3M[@]}"; do
+  IFS='|' read -r _mn _md _me <<<"$_m"
+  cases=$((cases + 1))
+  if _g3mut "$_mn" "$_me" 2>/dev/null && ! _g3 "$TMP/g3-$_mn.sh"; then pass
+  else fail "T3n mutation $_mn ($_md) did not land or was not caught"; fi
+done
+# Must-PASS non-canonical: extra comments/blank lines inside the block and a retry count 3 -> 4.
+cases=$((cases + 1))
+if _g3mut h1 's = s.replace("while [ \"$_wtls_try\" -lt 3 ]; do", "# a reviewer note\n\nwhile [ \"$_wtls_try\" -lt 4 ]; do", 1)' 2>/dev/null && _g3 "$TMP/g3-h1.sh"; then pass
+else fail "T3n H1: a comment, a blank line and retry count 4 must still pass the Guard 3 checker"; fi
+
+# Guard 2 (#13782 PR 2 D5): webhook_tls_probe_silent, the ADR-218 inverted missing-host scalar over web-1's anchored
+# SOLEUR_WEBHOOK_TLS_HEALTH rows. g2.py parses betterstack-logs-alerts.tf comment-stripped, quantifies EVERY logtail
+# block whose name starts with webhook_tls_probe_silent, resolves the SQL through its local, evaluates its WHERE conjuncts
+# on synthesized rows (a refusal-only window, a web-2-only window, a dark window), and checks the Leg-1 -target lines.
+ALERTS="$DIR/betterstack-logs-alerts.tf"
+APPLYWF="$DIR/../../../.github/workflows/apply-web-platform-infra.yml"
+cat >"$TMP/g2.py" <<'PY'
+import re, sys
+tf = open(sys.argv[1]).read(); wf = open(sys.argv[2]).read()
+heredocs = {}
+def strip(src):
+    out = []
+    for l in src.split('\n'):
+        out.append(re.sub(r'^\s*#.*$', '', l))
+    return '\n'.join(out)
+for m in re.finditer(r'^\s*([a-z0-9_]+)\s*=\s*<<-?SQL\n(.*?)\n\s*SQL\s*$', tf, re.S | re.M):
+    heredocs[m.group(1)] = m.group(2)
+src = strip(tf)
+def blocks(kind):
+    res = {}
+    for m in re.finditer(r'^resource "%s" "(webhook_tls_probe_silent[a-z0-9_]*)" \{' % kind, src, re.M):
+        i = m.end(); d = 1
+        while d and i < len(src):
+            d += {'{': 1, '}': -1}.get(src[i], 0); i += 1
+        res[m.group(1)] = src[m.end():i - 1]
+    return res
+ex = blocks('logtail_exploration'); al = blocks('logtail_exploration_alert')
+assert 'webhook_tls_probe_silent' in ex and 'webhook_tls_probe_silent' in al, f"floor: expected the exploration and the alert named webhook_tls_probe_silent (found {sorted(ex)} / {sorted(al)})"
+def attr(body, k):
+    m = re.search(r'^\s*%s\s*=\s*(.+?)\s*$' % k, body, re.M); return m.group(1) if m else None
+H = "SOLEUR_WEBHOOK_TLS_HEALTH "
+rows_health = [{'SYSLOG_IDENTIFIER': 'webhook-tls-health', 'host_name': 'soleur-web-platform', 'message': H + 'unit=active tls13_ok=1'}]
+rows_refused = [{'SYSLOG_IDENTIFIER': 'webhook-tls-health', 'host_name': 'soleur-web-platform', 'message': 'SOLEUR_WEBHOOK_TLS_REFUSED reason=tls13_fail'}]
+rows_web2 = [{'SYSLOG_IDENTIFIER': 'webhook-tls-health', 'host_name': 'soleur-web-2', 'message': H + 'unit=active'}]
+rows_doppler = [{'SYSLOG_IDENTIFIER': 'doppler', 'host_name': 'soleur-web-platform', 'message': 'quoting ' + H}]
+for name, body in ex.items():
+    q = attr(body, 'sql_query') or ''
+    lm = re.search(r'local\.([a-z0-9_]+)', q)
+    assert lm and 'replace(trimspace(' in q, f"{name}: sql_query must be replace(trimspace(local.<sql>), ...)"
+    sql = heredocs.get(lm.group(1), '')
+    assert sql.strip(), f"{name}: SQL non-empty (extractor precondition)"
+    flat = re.sub(r'\s+', ' ', sql)
+    nows = re.sub(r'\s+', '', sql)
+    assert "greatest(toInt64(1)-toInt64(count(DISTINCTJSONExtractString(raw,'host_name'))),0)ASvalue" in nows, f"{name}: scalar must be greatest(toInt64(1) - toInt64(count(DISTINCT host_name)), 0) AS value"
+    assert 'FROM {{source}}' in flat and 'dt BETWEEN {{start_time}} AND {{end_time}}' in flat, f"{name}: source/window clause"
+    where = flat.split('WHERE', 1)[1]
+    conj = [c.strip() for c in re.split(r'\bAND\b', where.replace('BETWEEN {{start_time}} AND {{end_time}}', 'BETWEEN_WINDOW'))]
+    preds = []
+    for c in conj:
+        if c.startswith('dt BETWEEN_WINDOW'):
+            continue
+        m1 = re.fullmatch(r"JSONExtractString\(\s*raw\s*,\s*'(\w+)'\s*\)\s*=\s*'([^']*)'", c)
+        m2 = re.fullmatch(r"startsWith\(\s*JSONExtractString\(\s*raw\s*,\s*'(\w+)'\s*\)\s*,\s*'([^']*)'\s*\)", c)
+        if m1: preds.append(lambda r, k=m1.group(1), v=m1.group(2): r.get(k) == v)
+        elif m2: preds.append(lambda r, k=m2.group(1), v=m2.group(2): str(r.get(k, '')).startswith(v))
+        else: raise AssertionError(f"{name}: unrecognized WHERE conjunct {c!r}")
+    def value(rows):
+        hosts = {r['host_name'] for r in rows if all(p(r) for p in preds)}
+        return max(1 - len(hosts), 0)
+    assert value(rows_health) == 0, f"{name}: a healthy window must read 0"
+    assert value(rows_refused) == 1, f"{name}: a refusal-only window must read 1 (the startsWith anchor)"
+    assert value(rows_web2) == 1, f"{name}: a web-2-only window must read 1 (the host_name pin)"
+    assert value(rows_doppler + rows_refused) == 1, f"{name}: doppler rows quoting the marker must not count (SYSLOG_IDENTIFIER field-isolated)"
+    assert value([]) == 1, f"{name}: a dark window must read 1"
+    assert value(rows_health + rows_health) == 0, f"{name}: repeated rows from one host stay 0 (no unsigned wrap)"
+for name, body in al.items():
+    want = {'operator': '"higher_than"', 'value': '0', 'query_period': '900', 'check_period': '300', 'on_missing_data': '"treat_as_zero"', 'alert_type': '"threshold"', 'paused': 'false'}
+    for k, v in want.items():
+        assert attr(body, k) == v, f"{name}: {k} must be {v}, got {attr(body, k)}"
+    assert attr(body, 'exploration_id') == f'logtail_exploration.{name}.id', f"{name}: exploration_id must reference its own exploration"
+    assert re.search(r'escalation_target\s*\{[^}]*betterstack_paid_tier', body, re.S), f"{name}: paid-tier escalation_target shape"
+    assert attr(body, 'incident_cause') and re.search(r'metadata\s*=\s*\{[^}]*runbook', body, re.S), f"{name}: incident_cause + metadata.runbook"
+for kind in ('logtail_exploration', 'logtail_exploration_alert'):
+    for name in (ex if kind == 'logtail_exploration' else al):
+        assert re.search(r'^\s*-target=%s\.%s(\s|\\|$)' % (kind, name), wf, re.M), f"missing Leg-1 -target={kind}.{name}"
+PY
+_g2() { python3 "$TMP/g2.py" "$1" "${2:-$APPLYWF}" >/dev/null 2>&1; }
+_g2mut() { # <name> <file: tf|wf> <python edit of s>
+  local srcf="$ALERTS"; [[ "$2" == wf ]] && srcf="$APPLYWF"
+  python3 - "$srcf" "$TMP/g2-$1.$2" "$3" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); old = s
+exec(sys.argv[3])
+assert s != old, "mutation did not land"
+open(sys.argv[2], "w").write(s)
+PY
+}
+cases=$((cases + 1))
+if _g2 "$ALERTS"; then pass
+else fail "T4a (Guard 2): webhook_tls_probe_silent shape check failed: $(python3 "$TMP/g2.py" "$ALERTS" "$APPLYWF" 2>&1 | tail -1)"; fi
+_ALB='resource "logtail_exploration_alert" "webhook_tls_probe_silent" {'
+declare -a _G2M=(
+  'm1a|tf|operator lower_than|i = s.index('"'$_ALB'"'); s = s[:i] + s[i:].replace("operator            = \"higher_than\"", "operator            = \"lower_than\"", 1)'
+  'm1b|tf|on_missing_data trigger|i = s.index('"'$_ALB'"'); s = s[:i] + s[i:].replace("on_missing_data     = \"treat_as_zero\"", "on_missing_data     = \"trigger\"", 1)'
+  'm2a|tf|host_name conjunct dropped|s = s.replace("      AND JSONExtractString(raw, '"'"'host_name'"'"') = '"'"'soleur-web-platform'"'"'\n      AND startsWith(JSONExtractString(raw, '"'"'message'"'"'), '"'"'SOLEUR_WEBHOOK_TLS_HEALTH '"'"')", "      AND startsWith(JSONExtractString(raw, '"'"'message'"'"'), '"'"'SOLEUR_WEBHOOK_TLS_HEALTH '"'"')", 1)'
+  'm2b|tf|startsWith anchor dropped|s = s.replace("\n      AND startsWith(JSONExtractString(raw, '"'"'message'"'"'), '"'"'SOLEUR_WEBHOOK_TLS_HEALTH '"'"')", "", 1)'
+  'm3a|tf|greatest(..., 0) floor removed|s = s.replace("greatest(toInt64(1) - toInt64(count(DISTINCT JSONExtractString(raw, '"'"'host_name'"'"'))), 0) AS value\n    FROM {{source}}\n    WHERE dt BETWEEN {{start_time}} AND {{end_time}}\n      AND JSONExtractString(raw, '"'"'SYSLOG_IDENTIFIER'"'"') = '"'"'webhook-tls-health'"'"'", "1 - count(DISTINCT JSONExtractString(raw, '"'"'host_name'"'"')) AS value\n    FROM {{source}}\n    WHERE dt BETWEEN {{start_time}} AND {{end_time}}\n      AND JSONExtractString(raw, '"'"'SYSLOG_IDENTIFIER'"'"') = '"'"'webhook-tls-health'"'"'", 1)'
+  'm3b|tf|toInt64 casts removed|s = s.replace("greatest(toInt64(1) - toInt64(count(DISTINCT JSONExtractString(raw, '"'"'host_name'"'"'))), 0) AS value\n    FROM {{source}}\n    WHERE dt BETWEEN {{start_time}} AND {{end_time}}\n      AND JSONExtractString(raw, '"'"'SYSLOG_IDENTIFIER'"'"') = '"'"'webhook-tls-health'"'"'", "greatest(1 - count(DISTINCT JSONExtractString(raw, '"'"'host_name'"'"')), 0) AS value\n    FROM {{source}}\n    WHERE dt BETWEEN {{start_time}} AND {{end_time}}\n      AND JSONExtractString(raw, '"'"'SYSLOG_IDENTIFIER'"'"') = '"'"'webhook-tls-health'"'"'", 1)'
+  'm4|wf|the alert -target line deleted|import re; s = re.sub(r"\n[ \t]*-target=logtail_exploration_alert\.webhook_tls_probe_silent[^\n]*", "", s, count=1)'
+  'm5|tf|zero blocks (both renamed)|s = s.replace("\"logtail_exploration\" \"webhook_tls_probe_silent\"", "\"logtail_exploration\" \"webhook_tls_probe_quiet\"", 1).replace("\"logtail_exploration_alert\" \"webhook_tls_probe_silent\"", "\"logtail_exploration_alert\" \"webhook_tls_probe_quiet\"", 1)'
+  'mh2|tf|the SQL local emptied (suite precondition)|import re; s = re.sub(r"(webhook_tls_probe_silent_sql = <<-SQL\n).*?(\n\s*SQL\n)", r"\1\2", s, count=1, flags=re.S)'
+)
+for _m in "${_G2M[@]}"; do
+  IFS='|' read -r _mn _mf _md _me <<<"$_m"
+  cases=$((cases + 1))
+  if [[ "$_mf" == wf ]]; then _mok() { _g2 "$ALERTS" "$TMP/g2-$_mn.wf"; }; else _mok() { _g2 "$TMP/g2-$_mn.tf"; }; fi
+  if _g2mut "$_mn" "$_mf" "$_me" 2>/dev/null && ! _mok; then pass
+  else fail "T4 Guard 2 mutation $_mn ($_md) did not land or was not caught"; fi
+done
+# Row 6, second member: a compliant duplicate alert plus its target lines, while the FIRST alert is mutated per m1a.
+cases=$((cases + 1))
+if _g2mut m6 tf 'i = s.index('"'$_ALB'"'); j = s.index("\n}\n", i) + 3; blk = s[i:j]; dup = blk.replace("\"webhook_tls_probe_silent\"", "\"webhook_tls_probe_silent_dup\"", 1).replace("logtail_exploration.webhook_tls_probe_silent.id", "logtail_exploration.webhook_tls_probe_silent_dup.id", 1); s = s[:i] + blk.replace("operator            = \"higher_than\"", "operator            = \"lower_than\"", 1) + dup + s[j:]' 2>/dev/null \
+   && ! _g2 "$TMP/g2-m6.tf"; then pass
+else fail "T4 Guard 2 row 6: a compliant duplicate must not mask a mutated first alert"; fi
+# H1 must-PASS: the SQL reflowed onto one line with extra spaces, and the alert's attribute order shuffled.
+cases=$((cases + 1))
+if _g2mut h1 tf 'import re; m = re.search(r"(webhook_tls_probe_silent_sql = <<-SQL\n)(.*?)(\n\s*SQL\n)", s, re.S); s = s[:m.start(2)] + "    " + re.sub(r"\s+", "   ", m.group(2).strip()) + s[m.end(2):]; i = s.index('"'$_ALB'"'); s = s[:i] + s[i:].replace("  operator            = \"higher_than\"\n  value               = 0\n", "  value               = 0\n  operator            = \"higher_than\"\n", 1)' 2>/dev/null \
+   && _g2 "$TMP/g2-h1.tf"; then pass
+else fail "T4 Guard 2 H1: reflowed SQL and shuffled attributes must still pass"; fi
+
+# T5 (#13782 PR 2 D4): the bastion connector render carries the trust anchor, b64, root:root 0644, never deferred, and
+# ONLY inside the connector block (the off-render stays byte-identical); bastion.tf feeds it "" while off.
+BCI="$DIR/bastion-cloud-init.yml"
+BTF="$DIR/bastion.tf"
+cat >"$TMP/g5.py" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read(); tf = open(sys.argv[2]).read()
+wf = s[s.index('write_files:'):s.index('\nruncmd:')]
+on = [m.group(1) for m in re.finditer(r'%\{ if bastion_tunnel_connector ~\}\n(.*?)%\{ endif ~\}', wf, re.S)]
+hits = [b for b in on if '- path: /etc/soleur/webhook-tls-ca.pem' in b]
+assert len(hits) == 1, "the CA entry must sit in exactly one connector-ON write_files block"
+assert wf.count('/etc/soleur/webhook-tls-ca.pem') == 1, "the CA path must appear once in write_files (never in an off block)"
+e = hits[0].split('- path: /etc/soleur/webhook-tls-ca.pem', 1)[1]
+e = e.split('\n  - path:', 1)[0]
+for line in ('    encoding: b64', '    content: ${bastion_webhook_tls_ca_b64}', '    owner: root:root', "    permissions: '0644'"):
+    assert line in e.split('\n'), f"CA entry lacks {line.strip()!r}"
+assert 'defer:' not in e, "the CA must exist before runcmd's probe (no defer)"
+assert re.search(r'^\s*bastion_webhook_tls_ca_b64\s*=\s*local\.bastion_tunnel_connector \? base64encode\(tls_self_signed_cert\.webhook_tls\.cert_pem\) : ""\s*$', tf, re.M), "bastion.tf must pass base64encode(cert_pem) only while the connector is on"
+PY
+cases=$((cases + 1))
+if python3 "$TMP/g5.py" "$BCI" "$BTF" >/dev/null 2>&1; then pass
+else fail "T5 (bastion CA): $(python3 "$TMP/g5.py" "$BCI" "$BTF" 2>&1 | tail -1)"; fi
+cases=$((cases + 1))
+if python3 - "$BCI" "$TMP/g5-out.yml" <<'PY' 2>/dev/null && ! python3 "$TMP/g5.py" "$TMP/g5-out.yml" "$BTF" >/dev/null 2>&1; then pass
+import re, sys
+s = open(sys.argv[1]).read(); old = s
+m = re.search(r'  - path: /etc/soleur/webhook-tls-ca\.pem\n(?:    .*\n)+', s)
+ent = m.group(0); s = s.replace(ent, '', 1)
+s = s.replace('write_files:\n', 'write_files:\n' + ent, 1)
+assert s != old
+open(sys.argv[2], 'w').write(s)
+PY
+else fail "T5 mutation: the CA entry moved outside the connector block was not caught"; fi
+cases=$((cases + 1))
+if sed 's/^    encoding: b64$/    encoding: text/' "$BCI" >"$TMP/g5-enc.yml" && ! cmp -s "$BCI" "$TMP/g5-enc.yml" \
+   && sed -E 's/(bastion_webhook_tls_ca_b64[[:space:]]*=[[:space:]]*)local\.bastion_tunnel_connector \? (.*) : ""/\1\2/' "$BTF" >"$TMP/g5-ungated.tf" && ! cmp -s "$BTF" "$TMP/g5-ungated.tf" \
+   && ! python3 "$TMP/g5.py" "$TMP/g5-enc.yml" "$BTF" >/dev/null 2>&1 \
+   && ! python3 "$TMP/g5.py" "$BCI" "$TMP/g5-ungated.tf" >/dev/null 2>&1; then pass
+else fail "T5 mutation: a non-b64 CA entry or an ungated bastion_webhook_tls_ca_b64 (CA in the off render) was not caught"; fi
 
 # T3o: Zero shim refusals across the entire sandbox battery (TD-R1)
 cases=$((cases + 1))
 if [[ ! -s "$SBX/shim-refusals.log" ]]; then pass
 else fail "T3o: shim refusals recorded: $(cat "$SBX/shim-refusals.log")"; fi
 
-# Anti-vacuity floor + conservation identity (AP-023)
-FLOOR=35
+# Anti-vacuity floor + conservation identity (AP-023). 59 measured on 2026-12-13 (#13782 PR 2: Guard 3's T3n + 8
+# mutants + H1, Guard 2's T4a + 9 mutants + row 6 + H1, T5 + 2 mutants, replacing PR 1's T3n).
+FLOOR=59
 if [[ "$cases" -lt "$FLOOR" ]]; then
   printf '[FATAL] webhook-tls.test.sh anti-vacuity floor: only %d cases ran (floor %d)\n' "$cases" "$FLOOR" >&2
   exit 1

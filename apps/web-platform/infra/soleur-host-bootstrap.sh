@@ -875,8 +875,10 @@ test -f /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf
 
 # (#13782, ADR-346) Public CA trust anchor for deploy.soleur.ai -> web-1:9443 TLS 1.3.
 # Fetched from soleur/prd (public base64 cert only, never private key) before cloudflared starts.
-# PR 1 fails open with a Sentry warning ONLY if WEBHOOK_TLS_CA is confirmed absent (pre-Leg-1
-# birth); malformed or invalid PEM always fails closed. PR 2 flips absent -> fail-closed too.
+# FAIL-CLOSED on every branch since the #13782 cutover (D3): an absent secret, a failed fetch or a
+# malformed PEM exits 1 (the EXIT trap sends the fatal stage event), because the tunnel's deploy.
+# rule verifies against this file and a connector without it cannot serve deploy. The stage ends
+# with a positive post-condition on the installed file.
 STAGE=webhook_tls_ca; FAILED_FILE=webhook-tls-ca.pem
 [ ! -L /etc/soleur ]
 install -d -o root -g root -m 0755 /etc/soleur
@@ -884,25 +886,14 @@ install -d -o root -g root -m 0755 /etc/soleur
 WTLS_TOK=$(sed -n 's/^DOPPLER_TOKEN=//p' /etc/default/webhook-deploy 2>/dev/null | tail -n 1 || true)
 [ -n "$WTLS_TOK" ]
 WTLS_B64=""
-WTLS_ABSENT=0
 : "${HOME:=/root}"; export HOME
 _wtls_try=0
 while [ "$_wtls_try" -lt 3 ]; do
   _wtls_try=$((_wtls_try + 1))
-  _wtls_err_file=$(mktemp /etc/soleur/.webhook-tls-err.XXXXXX)
-  if WTLS_B64=$( (DOPPLER_TOKEN="$WTLS_TOK" timeout -k 5 15 doppler secrets get WEBHOOK_TLS_CA --plain --raw --project soleur --config prd) 2>"$_wtls_err_file" ) && [ -n "$WTLS_B64" ]; then
-    rm -f "$_wtls_err_file"
+  if WTLS_B64=$( (DOPPLER_TOKEN="$WTLS_TOK" timeout -k 5 15 doppler secrets get WEBHOOK_TLS_CA --plain --raw --project soleur --config prd) ) && [ -n "$WTLS_B64" ]; then
     break
   fi
   WTLS_B64=""
-  WTLS_ERR=$(cat "$_wtls_err_file" 2>/dev/null || true)
-  rm -f "$_wtls_err_file"
-  case "$WTLS_ERR" in
-    *"Could not find requested secret"*)
-      WTLS_ABSENT=1
-      break
-      ;;
-  esac
   if [ "$_wtls_try" -lt 3 ]; then sleep 3; fi
 done
 if [ -n "$WTLS_B64" ]; then
@@ -932,11 +923,11 @@ if [ -n "$WTLS_B64" ]; then
   rm -f "$WTLS_CA_TMP" "$WTLS_CA_NORM"
   WTLS_CA_TMP=""
   WTLS_CA_NORM=""
-elif [ "$WTLS_ABSENT" -eq 1 ]; then
-  _sentry_emit "$(printf '{"message":"soleur-host-bootstrap WEBHOOK_TLS_CA absent (PR 1 pre-cutover fail-open)","level":"warning","tags":{"stage":"webhook_tls_ca","host_id":"%s"}}' "$HOST_ID")"
 else
   exit 1
 fi
+[ -s /etc/soleur/webhook-tls-ca.pem ]
+openssl x509 -in /etc/soleur/webhook-tls-ca.pem -noout -checkend 86400 >/dev/null
 
 # Bounded private-NIC wait (#6441, ADR-114 I1) — baked (0 user_data; the call site is the
 # only inline cost). DELIBERATELY fail-OPEN, unlike its fail-CLOSED neighbour
