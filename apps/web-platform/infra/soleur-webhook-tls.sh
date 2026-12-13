@@ -190,7 +190,9 @@ if [ "$l" = 1 ] && [ -n "$BIND_IP" ] && [ -r "$CA_FILE" ]; then
     # Self-session exchange (#13782 D12): the two probes above send no application data, so stunnel logs
     # their close as 0/0 bytes, which never counts as a completed session. One HTTP HEAD over the verified
     # TLS 1.3 path gives self_sessions its expected > 0 baseline (the parser self-check). Result ignored.
-    printf 'HEAD / HTTP/1.0\r\n\r\n' | timeout -k 3 8 openssl s_client -connect "${BIND_IP}:9443" -tls1_3 \
+    # HEAD / matches no hook (every hook lives under /hooks/<id> and allows only GET or POST). Bounded at
+    # -k 2 5 so the run's worst case is 40s with SIGKILL, under the unit's 45s TimeoutStartSec.
+    printf 'HEAD / HTTP/1.0\r\n\r\n' | timeout -k 2 5 openssl s_client -connect "${BIND_IP}:9443" -tls1_3 \
       -CAfile "$CA_FILE" -verify_return_error -verify_ip "$BIND_IP" -quiet >/dev/null 2>&1 || true
   fi
 fi

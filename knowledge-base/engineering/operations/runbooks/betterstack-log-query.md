@@ -2035,6 +2035,10 @@ Read fields as `key=` tokens. New fields are only ever added at the end of the l
   host's stunnel wording, or the webhook behind stunnel (`127.0.0.1:9000`) did not answer the exchange. Tell them apart
   with the `webhook.service` journal rows or the deploy-status probe. If the webhook is up, fix the parser in
   `soleur-webhook-tls.sh`. Never conclude "no peer traffic" from `peer_sessions` while `self_sessions=0`.
+- **Read a row at least 6 minutes after a stunnel restart.** The probe reads the journal right after its own HEAD, so the
+  current run's close line may not be there yet; the previous run's HEAD (5 minutes earlier) covers it. The first run
+  after a boot or stunnel restart can therefore honestly show `self_sessions=0`. Only `self_sessions=0` with `tls13_ok=1`
+  on a row 6 or more minutes after the restart means the parser or the webhook is wrong.
 - **`err` in both fields** means the journal read failed or timed out. It never means "no sessions". A run whose read fails
   never prints `none` or `0`.
 - **Expected values.** Before the cutover (PR 2a baseline) expect `self_sessions>0` and `peer_sessions=none`. After the
