@@ -63,12 +63,12 @@ Commit order is load-bearing:
 
 ## 3. Azure lock entry plus live hydrate
 
-- [ ] 3.1 Append the `azure` entry (plan Proposed Solution 1) with `scan_allowlist: []`. Run `SKILL_SECURITY_SCAN_OFFLINE=1 node plugins/soleur/scripts/sync-providers.mjs hydrate --provider azure --dest "$(mktemp -d)" --scan --jobs 8` and expect `scan_failed: 23`.
-- [ ] 3.2 Add exactly the 23 Scan Baseline allowlist entries, with SHAs from `.hydrated.json`; the two churners cite #14094. Re-run until exit 0, and audit the REVIEW verdicts.
-- [ ] 3.3 Run `verify --provider azure --scan --jobs 8` and expect `files=888 modified=1`. Check that the hydrated `known-limitations.md` starts with `MIT_MOD_HEADER`.
-- [ ] 3.4 Run `check-updates --provider azure --scan --report-json <f>` and expect `blocked == []`, or drift-only listed. Never pass `--write-lock`.
-- [ ] 3.5 Committed-lock block `toEqual`-pins `strip_rules`, `license`, `license_sha256` and `scan_allowlist.length` (23) (CTO C4).
-- [ ] 3.6 Scope proof: every hydrated path matches `^skills/.+\.md$`, outside `discover-azure-skills`.
+- [x] 3.1 Append the `azure` entry (plan Proposed Solution 1) with `scan_allowlist: []`. Run `SKILL_SECURITY_SCAN_OFFLINE=1 node plugins/soleur/scripts/sync-providers.mjs hydrate --provider azure --dest "$(mktemp -d)" --scan --jobs 8` and expect `scan_failed: 23`.
+- [x] 3.2 Add exactly the 23 Scan Baseline allowlist entries, with SHAs from `.hydrated.json`; the two churners cite #14094. Re-run until exit 0, and audit the REVIEW verdicts.
+- [x] 3.3 Run `verify --provider azure --scan --jobs 8` and expect `files=888 modified=1`. Check that the hydrated `known-limitations.md` starts with `MIT_MOD_HEADER`.
+- [x] 3.4 Run `check-updates --provider azure --scan --report-json <f>` and expect `blocked == []`, or drift-only listed. Never pass `--write-lock`.
+- [x] 3.5 Committed-lock block `toEqual`-pins `strip_rules`, `license`, `license_sha256` and `scan_allowlist.length` (23) (CTO C4).
+- [x] 3.6 Scope proof: every hydrated path matches `^skills/.+\.md$`, outside `discover-azure-skills`.
 
 ## 4. Azure router, legal and docs (azure-only texts)
 

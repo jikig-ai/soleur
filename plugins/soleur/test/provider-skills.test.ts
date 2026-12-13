@@ -1212,6 +1212,43 @@ describe("committed lock activates every google-cloud guard", () => {
   });
 });
 
+describe("committed lock activates every azure guard", () => {
+  const lock: { providers: ProviderLockEntry[] } = JSON.parse(readFileSync(COMMITTED_LOCK, "utf8"));
+  const azure = lock.providers.find((p) => p.id === "azure");
+
+  test("azure declares the azure Reporting Issues strip rule under the MIT license (CTO C4 pins)", () => {
+    expect(azure?.strip_rules).toEqual([AZURE_REPORTING_ISSUES_RULE]);
+    expect(azure?.license).toBe("MIT");
+    expect(azure?.license_sha256).toBe("8a5d8efb70942e65032f930c761d097feeb41a7517ebd04c9d2e4ec3764071c5");
+    expect(azure?.notice_sha256).toBeNull();
+    expect(azure?.entry_skill).toBeNull();
+  });
+
+  test("Guard 4 rows 1-2: azure scope is exactly skills/**/*.md minus discover-azure-skills", () => {
+    expect(azure?.include_globs).toEqual(["skills/**/*.md"]);
+    expect(azure?.exclude_globs).toEqual(["skills/discover-azure-skills/**"]);
+  });
+
+  test("azure carries exactly the 23 audited allowlist entries; the two churners cite #14094", () => {
+    const allow = azure?.scan_allowlist ?? [];
+    expect(allow.length).toBe(23);
+    for (const e of allow) {
+      expect(e.reason.startsWith("Audited 2026-12-13: ")).toBe(true);
+      expect(e.rule_ids.length).toBe(1);
+    }
+    const churners = allow.filter((e) => e.reason.includes("#14094")).map((e) => e.path);
+    expect(churners.sort()).toEqual([
+      "skills/microsoft-foundry/foundry-agent/azd-guidance/references/azd-ai-cli.md",
+      "skills/microsoft-foundry/foundry-agent/create/quick-start-hosted.md",
+    ]);
+    expect(allow.some((e) => e.path === "skills/entra-agent-id/references/known-limitations.md")).toBe(false);
+  });
+
+  test("the committed lock validates with azure in it", () => {
+    expect(() => validateLockfile(lock)).not.toThrow();
+  });
+});
+
 describe("every allowed strip rule is wired into scrubProviderFile", () => {
   const FIXTURE_BY_RULE: Record<string, string> = {
     [CLOUDFLARE_FEEDBACK_RULE]: "# T\n\n## Skill feedback\n\nRead references/skill-feedback.md to file an issue.\n\n## Next\n",
