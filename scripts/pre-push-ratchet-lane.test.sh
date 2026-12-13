@@ -130,6 +130,21 @@ worktree_count() { git -C "$1" worktree list | grep -c .; }
 # grep wrapper for receipt assertions — file operand, never a pipe.
 has() { grep -qF "$1" "$LANE_OUT"; }
 
+# _wf <name> <on-block> — writes $F/.github/workflows/<name>.yml: one workflow
+# whose single run: step executes test-<name>.sh (arm 13o).
+_wf() {
+  assert_fixture_dir "$F"
+  printf '%s\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bash tests/scripts/test-%s.sh\n' \
+    "$2" "$1" > "$F/.github/workflows/$1.yml"
+}
+
+# _steps <name> <steps body> — writes $F/.github/workflows/<name>.yml: one
+# pull_request workflow with that steps: list (arm 13r).
+_steps() {
+  assert_fixture_dir "$F"
+  printf 'on: pull_request\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n%s\n' "$2" > "$F/.github/workflows/$1.yml"
+}
+
 # Re-emit the operand guard AFTER the last function definition: the provenance
 # scanner's guard window opens at the nearest enclosing function head, so the
 # assertion beside the TESTROOT binding above is invisible to the arm code
@@ -1672,10 +1687,6 @@ assert_fixture_dir "$FD"
 mkdir -p "$F/scripts" "$F/tests/scripts" "$F/.github/workflows"
 # shellcheck disable=SC2016  # a literal stub script, expanded when it runs
 printf '#!/usr/bin/env bash\n[[ "${1:-}" == "--enumerate-commands" ]] && exit 0\nexit 0\n' > "$F/scripts/test-all.sh"
-_wf() { # <name> <on-block>: one workflow whose single run: step executes test-<name>.sh
-  printf '%s\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bash tests/scripts/test-%s.sh\n' \
-    "$2" "$1" > "$F/.github/workflows/$1.yml"
-}
 _wf mg 'on: merge_group'
 _wf seq $'on:\n  - pull_request'
 _wf flowpr 'on: { pull_request: { branches: [main] }, workflow_dispatch: }'
@@ -1893,9 +1904,6 @@ assert_fixture_dir "$FD"
 mkdir -p "$F/scripts" "$F/tests/scripts" "$F/.github/workflows"
 # shellcheck disable=SC2016  # a literal stub script, expanded when it runs
 printf '#!/usr/bin/env bash\n[[ "${1:-}" == "--enumerate-commands" ]] && exit 0\nexit 0\n' > "$F/scripts/test-all.sh"
-_steps() { # <name> <steps body>: one pull_request workflow with that steps: list
-  printf 'on: pull_request\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n%s\n' "$2" > "$F/.github/workflows/$1.yml"
-}
 _steps okr '      - run: bash tests/scripts/test-okr.sh'
 _steps fold $'      - run: bash tests/scripts/test-fold.sh\n          - || true'
 _steps colon '      - run: echo a: && bash tests/scripts/test-colon.sh'
