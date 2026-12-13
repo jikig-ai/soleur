@@ -76,6 +76,7 @@ if ! { mkcert good CA:FALSE digitalSignature 30 && mkcert catrue CA:TRUE "keyCer
   && mkcert expiring CA:FALSE digitalSignature 1 && mkcert other CA:FALSE digitalSignature 30; }; then
   echo "HARNESS: could not synthesize the test certificates" >&2; exit 2
 fi
+MINT_S="$(date +%s)" # every cert above was minted at or before this second (read by the G4.2 clock wait)
 cat "$WORK/good.pem" "$WORK/good.pem" > "$WORK/two.pem"
 printf -- '-----BEGIN CERTIFICATE-----\nbm90LWEtY2VydGlmaWNhdGU=\n-----END CERTIFICATE-----\n' > "$WORK/garbage.pem"
 
@@ -162,6 +163,10 @@ row "probe: a stopped origin is named (why=unreachable 10.0.1.30:5000), rc 1, ev
 FAKE_DOWN="10.0.1.12:22 10.0.1.12:9443" run "$SUT" probe
 row "probe: two stopped origins are both named, and no handshake is tried" eval '[[ $RC -eq 1 && "$OUT" == "why=unreachable 10.0.1.12:22 10.0.1.12:9443" && ! -s "$FAKE_TLS" ]]'
 echo "PROBE: trust anchor and TLS (#13782 Guard 4)"
+# The 1-day leaf's notAfter is its mint second + 86400. Checked within that same second, `-checkend 86400` compares
+# equal and openssl reports "will not expire" (measured on OpenSSL 4.1.1), so the expiring row flaked green-to-red on
+# a fast host. Wait until the clock has passed the mint second; the wait is at most one second.
+while [[ "$(date +%s)" -le "$MINT_S" ]]; do sleep 0.2; done
 CA_FILE="$WORK/absent.pem" run "$SUT" probe
 row "G4.1: no trust anchor is why=no_ca, rc 1, no dial" eval '[[ $RC -eq 1 && "$OUT" == why=no_ca && ! -s "$FAKE_DIALS" ]] && no_unexpected'
 for bad in two catrue expiring garbage; do
