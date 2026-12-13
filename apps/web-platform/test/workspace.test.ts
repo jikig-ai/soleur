@@ -9,11 +9,12 @@ delete process.env.GIT_DIR;
 delete process.env.GIT_INDEX_FILE;
 delete process.env.GIT_WORK_TREE;
 
-import { describe, test, expect, afterEach } from "vitest";
+import { describe, test, expect, afterEach, vi } from "vitest";
 import { execFileSync } from "child_process";
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { join } from "path";
 import { randomUUID } from "crypto";
+import * as observability from "../server/observability";
 import { provisionWorkspace } from "../server/workspace";
 
 const TEST_WORKSPACES = "/tmp/soleur-test-workspaces";
@@ -136,7 +137,18 @@ describe("workspace provisioning", () => {
     execFileSync("git", ["init", "-q"], { cwd: path, stdio: "pipe" });
     expect(existsSync(description), "control: raw git init did not re-initialise the named repository").toBe(true);
     rmSync(description, { force: true });
-    await provisionWorkspace(userId);
+    const reportSpy = vi.spyOn(observability, "reportSilentFallback").mockImplementation(() => {});
+    try {
+      await provisionWorkspace(userId);
+      const gitRefusedCalls = reportSpy.mock.calls.filter(
+        ([, ctx]) => ctx.feature === "workspace-provision" && ctx.op === "git-refused",
+      );
+      expect(gitRefusedCalls).toHaveLength(1);
+      expect((gitRefusedCalls[0][0] as Error).message).toBe("provisionWorkspace refused: git-dir-shape");
+      expect(gitRefusedCalls[0][1].extra).toEqual({ detail: "not-dir" });
+    } finally {
+      reportSpy.mockRestore();
+    }
     expect(existsSync(description), "provisionWorkspace re-initialised another repository through the gitfile").toBe(false);
     const marker = execFileSync("git", ["config", "--get", "extensions.worktreeConfig"], { cwd: victim, stdio: "pipe" }).toString().trim();
     expect(marker).toBe("true");

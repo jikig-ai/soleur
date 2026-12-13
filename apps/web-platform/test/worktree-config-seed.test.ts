@@ -3,7 +3,7 @@
 // .git/config.worktree) stops fataling and `git worktree add` runs natively (#4826).
 import { describe, test, expect, afterEach, beforeEach, vi } from "vitest";
 import { execFileSync } from "child_process";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 // The refusal of a redirecting `.git` is reported (op git-refused), not only logged: observable here.
@@ -113,9 +113,28 @@ describe("seedWorktreeConfig (heal)", () => {
     // the victim keeps its own (harmful, but its own) values: the write did not land there
     expect(cfg(victim, "extensions.worktreeConfig")).toBe("true");
     expect(cfg(victim, "core.repositoryformatversion")).toBe("1");
-    // and the refusal is reported once, reason only
+    // and the refusal is reported once, reason only, with closed detail in extra
     const reports = reportSilentFallback.mock.calls.filter((c) => (c[1] as { op?: string }).op === "git-refused");
     expect(reports).toHaveLength(1);
     expect((reports[0][0] as Error).message).toBe("worktree-config-seed refused: git-dir-shape");
+    expect((reports[0][1] as { extra?: { detail?: string } }).extra?.detail).toBe(
+      shape === "symlinked .git" ? "symlink" : "redirect-commondir",
+    );
+  });
+
+  test("post-SDK .git layout (0-byte objects/info/alternates + bwrap markers) heals cleanly without refusal (#13347)", () => {
+    const dir = freshRepo();
+    execFileSync("git", ["config", "extensions.worktreeConfig", "true"], { cwd: dir, stdio: "pipe", env: gitFixtureEnv(dir) });
+    execFileSync("git", ["config", "core.repositoryformatversion", "1"], { cwd: dir, stdio: "pipe", env: gitFixtureEnv(dir) });
+    mkdirSync(join(dir, ".git", "info", ".claude-sandbox-noreplace"), { recursive: true });
+    mkdirSync(join(dir, ".git", "objects", "info", ".claude-sandbox-noreplace"), { recursive: true });
+    mkdirSync(join(dir, ".git", "objects", "info", "commit-graphs", ".claude-sandbox-noreplace"), { recursive: true });
+    writeFileSync(join(dir, ".git", "config.worktree"), "", { mode: 0o644 });
+    writeFileSync(join(dir, ".git", "objects", "info", "alternates"), "", { mode: 0o644 });
+
+    expect(() => seedWorktreeConfig(dir)).not.toThrow();
+    expect(cfg(dir, "extensions.worktreeConfig")).toBeNull();
+    expect(cfg(dir, "core.repositoryformatversion")).toBe("0");
+    expect(reportSilentFallback).not.toHaveBeenCalled();
   });
 });
