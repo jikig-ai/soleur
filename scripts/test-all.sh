@@ -7551,6 +7551,7 @@ if want_bun; then
   # (no package lock), so the bun shard's toolchain is all it needs. Guard 3 (apps/keyward/infra/main.test.sh)
   # is registered in the scripts shard below as `--guard3-only`; its terraform half runs in infra-validation.yml.
   run_suite "apps/keyward/worker" bun test apps/keyward/worker/
+  run_suite "apps/factory-orchestrator/worker" bun test apps/factory-orchestrator/worker/
   # keyward-host (#13762, ADR-341 slice B): the git-data host's Go client. go vet, go mod verify and go test
   # (canonical parity and the policy.js oracle need bun, hence this shard); build.test.sh (build.sh refusals,
   # one --check build, test.sh's tool gates) is its own registration. Both fail closed under CI without go;
