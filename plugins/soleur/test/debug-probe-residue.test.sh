@@ -39,7 +39,7 @@
 # repos with MIN_POPULATION=1 (`cq-test-fixtures-synthesized-only`), never against a probe
 # planted in the real tree. The must-PASS rows run against the real tree with the defaults.
 #
-# ANTI-VACUITY (ADR-193). Three tree rows plus seven phased in-suite positive/negative/error/
+# ANTI-VACUITY (ADR-193). Three tree rows plus eight phased in-suite positive/negative/error/
 # chunk-boundary controls routed through `scan()` on a SYNTHESIZED throwaway repo (every marker
 # token and tag is assembled at run time so this file never carries one), one independent `cases`
 # counter moved at each call site (never inside ok()/bad(), never inside `$( ... )`), an
@@ -111,11 +111,13 @@ P1_PREFILTER='[DEBUG-'
 # never by narrowing the emit anchor. Case-sensitive: the permanent class is upper-case.
 P2_RE='(\becho\b|\bprintf\b|\blog "|\bprint\(|console\.[a-z]+\(|\b(log|logger)\.(trace|debug|info|warn|error|fatal)\(|process\.std(out|err)\.write\()[^;]*SOLEUR_[A-Z_]*DEBUG'
 P2_PREFILTER='DEBUG'
-P2_LINE_EXCLUDE='process\.env\.SOLEUR_[A-Z_]*DEBUG'
+# Anchored past `<path>:<lineno>:` so a filename containing `process.env.SOLEUR_*DEBUG` or a
+# `Binary file <path> matches` line cannot satisfy the env-read line exclusion.
+P2_LINE_EXCLUDE=':[0-9]+:.*process\.env\.SOLEUR_[A-Z_]*DEBUG'
 EXCLUDE=':!knowledge-base/**/*.md'
 CHUNK_SIZE="${CHUNK_SIZE:-500}"
 case "$CHUNK_SIZE" in
-  ''|*[!0-9]*|0) printf '[FATAL] CHUNK_SIZE must be a positive integer, got %q\n' "$CHUNK_SIZE" >&2; exit 2 ;;
+  ''|0*|*[!0-9]*) printf '[FATAL] CHUNK_SIZE must be a positive integer without leading zeros, got %q\n' "$CHUNK_SIZE" >&2; exit 2 ;;
 esac
 
 # Runs one two-stage predicate in the cwd. Stage 1 discovers NUL-delimited candidate paths via
@@ -155,7 +157,11 @@ scan() { # <label> <pre-flags> <pre-literal> <stage2-flags> <regex> [<line-exclu
       printf '[FATAL] %s (stage 2): git grep exited %d -- a tool error, not a verdict.\n' "$label" "$chunk_rc" >&2
       exit 2
     fi
-    if [[ "$chunk_rc" -eq 0 && -n "$chunk_hits" ]]; then
+    if [[ "$chunk_rc" -eq 0 ]]; then
+      if [[ -z "$chunk_hits" ]]; then
+        printf '[FATAL] %s (stage 2): git grep exited 0 with empty output.\n' "$label" >&2
+        exit 2
+      fi
       hits="${hits:+${hits}$'\n'}${chunk_hits}"
     fi
   done
@@ -217,8 +223,8 @@ fi
 # never carries a concrete emit-form literal or tag itself. A control that cannot go red is not
 # a control: each positive must be found, the negative must not.
 CTRL_ROOT="$(mktemp -d)"
-trap 'rm -rf -- "$CTRL_ROOT"' EXIT INT TERM
 case "$CTRL_ROOT" in /?*) : ;; *) printf '[FATAL] mktemp gave %q\n' "$CTRL_ROOT" >&2; exit 2 ;; esac
+trap 'rm -rf -- "$CTRL_ROOT"' EXIT INT TERM
 # Hermetic git environment for the control repo (the repo's chokepoint, #7849): sweeps inherited
 # GIT_*, GIT_CONFIG_GLOBAL=/dev/null, synthesized identity. The three tree rows above already ran
 # against $ROOT; the ceiling this pins (the control repo's parent) does not reach $ROOT.
@@ -245,6 +251,9 @@ printf 'logger.info("%s");\n' "$M"                                > "$CTRL_ROOT/
 printf 'process.stdout.write("%s%s");\n' "$M" '\n'                > "$CTRL_ROOT/p-stdout.ts"
 printf 'print("%s")\n' "$M"                                       > "$CTRL_ROOT/p-print.py"
 printf 'const on = process.env.%s === "1";\n' "$M"                > "$CTRL_ROOT/n-env-read.ts"
+# Emit-anchored env read: matches P2_RE in Stage 2 and MUST be dropped by P2_LINE_EXCLUDE
+# (exercises grep -vE partial filtering in Rows 4/7/9 and full-drop grep_rc=1 -> CLEAN in Row 10).
+printf 'console.log("flag", process.env.%s);\n' "$M"              > "$CTRL_ROOT/n-emit-env-read.ts"
 printf 'const t = "%s";\n' "$TAG"                                 > "$CTRL_ROOT/p-tag.ts"
 printf 'const tl = "%s";\n' "$TAG_LOWER"                          > "$CTRL_ROOT/p-tag-lower.ts"
 printf 'a session quoted %s here\n' "$TAG"                        > "$CTRL_ROOT/knowledge-base/notes/n-quoted-tag.md"
@@ -346,15 +355,18 @@ else
   bad "control: metacharacter/color.ui=always mismatch: P1=[$(printf '%s' "$P1_C_HITS" | tr '\n' ' ')] P2=[$(printf '%s' "$P2_C_HITS" | tr '\n' ' ')]"
 fi
 
-# --- Row 8: Stage 1 fail-closed tool error (rc > 1 -> exit 2 with git grep exited <rc>) ----
-err_rc=0
-err_out="$(cd "$CTRL_ROOT" && scan "control err" --not-a-real-flag "$P1_PREFILTER" -liE "$P1_RE" 2>&1 >/dev/null)" || err_rc=$?
-err_re='git grep exited (129|[2-9]|[1-9][0-9]+)'
+# --- Row 8: Stage 1 & Stage 2 fail-closed tool errors (rc > 1 -> exit 2 with exit-code diag) -
+err1_rc=0
+err1_out="$(cd "$CTRL_ROOT" && scan "control err1" --not-a-real-flag "$P1_PREFILTER" -liE "$P1_RE" 2>&1 >/dev/null)" || err1_rc=$?
+err2_rc=0
+err2_out="$(cd "$CTRL_ROOT" && scan "control err2" -li "$P1_PREFILTER" --not-a-real-flag "$P1_RE" 2>&1 >/dev/null)" || err2_rc=$?
+err1_re='stage 1.*git grep exited (129|[2-9]|[1-9][0-9]+)'
+err2_re='stage 2.*git grep exited (129|[2-9]|[1-9][0-9]+)'
 cases=$((cases + 1))
-if [[ "$err_rc" -eq 2 && "$err_out" =~ $err_re ]]; then
-  ok "control: Stage 1 git grep tool error fails closed with rc=2 and explicit exit-code diagnostic"
+if [[ "$err1_rc" -eq 2 && "$err1_out" =~ $err1_re && "$err2_rc" -eq 2 && "$err2_out" =~ $err2_re ]]; then
+  ok "control: Stage 1 and Stage 2 git grep tool errors both fail closed with rc=2 and explicit exit-code diagnostics"
 else
-  bad "control: Stage 1 error returned rc=$err_rc stderr=[$err_out] (want rc=2 matching $err_re)"
+  bad "control: Stage 1/2 error check failed: s1=(rc=$err1_rc, $err1_out) s2=(rc=$err2_rc, $err2_out)"
 fi
 
 # --- Row 9: Stage 2 chunk boundary (CHUNK_SIZE=4 parity with trailing clean chunk) ---------
@@ -367,7 +379,7 @@ else
   bad "control: Stage 2 CHUNK_SIZE=4 parity drift: P1=[$(printf '%s' "$P1_CHUNK_HITS" | tr '\n' ' ')] P2=[$(printf '%s' "$P2_CHUNK_HITS" | tr '\n' ' ')]"
 fi
 
-# --- Row 10: negatives-only cleanup — Stage 1 yields candidates, Stage 2 returns CLEAN -----
+# --- Row 10: negatives-only cleanup — Stage 1 yields candidates, Stage 2 & P2_LINE_EXCLUDE CLEAN -
 POSITIVE_FILES=(
   'p-echo-dq.sh' 'p-echo-sq.sh' 'p-echo-bare.sh' 'p-printf-fmt.sh' 'p-log-helper.sh'
   'p-console-info.ts' 'p-console-tpl.ts' 'p-pino-key.ts' 'p-logger.ts' 'p-stdout.ts'
@@ -380,9 +392,20 @@ n1_rc=0; ctrl_scan "control p1" -li "$P1_PREFILTER" -liE "$P1_RE" || n1_rc=$?
 n2_rc=0; ctrl_scan "control p2" -l "$P2_PREFILTER" -nE "$P2_RE" "$P2_LINE_EXCLUDE" || n2_rc=$?
 cases=$((cases + 1))
 if [[ "$n1_rc" -eq 1 && "$n2_rc" -eq 1 ]]; then
-  ok "control: with only env-read, quoted learning, and non-canonical DEBUG tracked, both predicates read CLEAN (rc 1/1)"
+  ok "control: with only env-reads (incl. emit-anchored), quoted learning, and non-canonical DEBUG tracked, both predicates read CLEAN (rc 1/1)"
 else
   bad "control: negatives-only repo read p1=$n1_rc p2=$n2_rc (want 1/1)"
+fi
+
+# --- Row 11: CHUNK_SIZE validation rejects 0, 00, and leading-zero octal (08) fail-closed ---
+cs0_rc=0;  ( CHUNK_SIZE=0  bash "${BASH_SOURCE[0]}" "$CTRL_ROOT" 1 >/dev/null 2>&1 ) || cs0_rc=$?
+cs00_rc=0; ( CHUNK_SIZE=00 bash "${BASH_SOURCE[0]}" "$CTRL_ROOT" 1 >/dev/null 2>&1 ) || cs00_rc=$?
+cs08_rc=0; ( CHUNK_SIZE=08 bash "${BASH_SOURCE[0]}" "$CTRL_ROOT" 1 >/dev/null 2>&1 ) || cs08_rc=$?
+cases=$((cases + 1))
+if [[ "$cs0_rc" -eq 2 && "$cs00_rc" -eq 2 && "$cs08_rc" -eq 2 ]]; then
+  ok "control: CHUNK_SIZE validation rejects 0, 00, and 08 with exit 2"
+else
+  bad "control: CHUNK_SIZE validation returned 0=$cs0_rc 00=$cs00_rc 08=$cs08_rc (want 2/2/2)"
 fi
 
 # --- Accounting conservation (ADR-193 #3, #4) -----------------------------------------------
@@ -408,10 +431,10 @@ fi
 
 # --- Anti-vacuity floor (ADR-193 #1) -------------------------------------------------------
 # Reads the INDEPENDENT `cases` counter and reports with `printf >&2` + `exit 1` DIRECTLY.
-# Exactly ten rows exist (predicate 1, predicate 2, population, seven controls); fewer means a
+# Exactly eleven rows exist (predicate 1, predicate 2, population, eight controls); fewer means a
 # row was deleted or skipped, and a green run here would be a coverage loss. The threshold sits
 # on the line directly above its `if` so guard-vacuity-floor's backward slice-widening binds it.
-MIN_CASES=10
+MIN_CASES=11
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '\n[FATAL] anti-vacuity floor: only %d row(s) ran, expected >= %d.\n' \
     "$cases" "$MIN_CASES" >&2

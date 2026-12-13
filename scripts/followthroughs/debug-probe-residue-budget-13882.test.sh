@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Guard for scripts/followthroughs/debug-probe-residue-budget-13882.sh — verifies the
 # post-merge 5-run merge_group fast-tier budget probe for #13882 cannot pass on stale,
-# pre-merge, partial, skipped, or slow-VM-spiking runs, and enforces Rule A xtrace refusal.
+# pre-merge, partial, skipped, unmeasured, or slow-VM-spiking runs, and enforces Rule A xtrace refusal.
 #
 # PROPERTY. The probe exits 0 ONLY when PR #14120 is merged AND at least 5 completed,
 # successful merge_group runs of ci.yml strictly after max(SOLEUR_FT_EARLIEST, merged_at)
-# each carry a valid non-skipped/non-failed suite-timings.tsv row for
+# each carry a valid non-skipped/non-failed >0ms suite-timings.tsv row for
 # plugins/soleur/test/debug-probe-residue.test.sh and EVERY sampled run is <= 10000 ms.
 #
 # STUB. Only `gh` (a producer, never a pipe consumer) is stubbed on PATH; jq and python3
-# are real. Error arms drain stdin before exiting so ignored-SIGPIPE CI fidelity holds.
+# are real. The stub rejects -f/-F/-X, extra args, and unmodeled query strings with exit 64.
+# Error arms drain stdin before exiting so ignored-SIGPIPE CI fidelity holds.
 # All fixtures are synthesized (cq-test-fixtures-synthesized-only) and written directly
 # under $FIXTURE_DIR (zero fixture-relative-assert sites).
 set -uo pipefail
@@ -40,6 +41,8 @@ case "$WORK" in
   *) printf '[FATAL] mktemp gave non-absolute path: %q\n' "$WORK" >&2; exit 2 ;;
 esac
 trap 'rm -rf -- "$WORK"' EXIT INT TERM
+ZIP_CACHE="$WORK/zip-cache"
+mkdir -p "$ZIP_CACHE"
 
 # Derive current 1-based leg for TARGET_SUITE from scripts/suite-shard-legs.tsv so the
 # preferred-leg efficiency assertion stays grounded if shards rebalance.
@@ -76,21 +79,34 @@ while [[ $# -gt 0 ]]; do
     --jq) jqargs+=("$2"); shift 2 ;;
     --paginate) shift ;;
     api) shift ;;
+    -f|-F|-X|--method|--field|--raw-field)
+      echo "STUB-UNEXPECTED-FLAG: $1" >> "$FIXTURE_DIR/calls.log"
+      [ -t 0 ] || cat >/dev/null
+      exit 64 ;;
+    -*)
+      echo "STUB-UNEXPECTED-OPT: $1" >> "$FIXTURE_DIR/calls.log"
+      [ -t 0 ] || cat >/dev/null
+      exit 64 ;;
     *) api_args+=("$1"); shift ;;
   esac
 done
-url="${api_args[0]:-}"
+if [[ "${#api_args[@]}" -ne 1 ]]; then
+  echo "STUB-UNEXPECTED-ARGC: ${api_args[*]}" >> "$FIXTURE_DIR/calls.log"
+  [ -t 0 ] || cat >/dev/null
+  exit 64
+fi
+url="${api_args[0]}"
 target=""
 case "$url" in
-  repos/jikig-ai/soleur/pulls/14120)
+  "repos/jikig-ai/soleur/pulls/14120")
     target="$FIXTURE_DIR/pr.json" ;;
-  repos/jikig-ai/soleur/actions/workflows/ci.yml/runs*)
+  "repos/jikig-ai/soleur/actions/workflows/ci.yml/runs?event=merge_group&status=completed&per_page=100")
     target="$FIXTURE_DIR/runs.json" ;;
-  repos/jikig-ai/soleur/actions/runs/*/artifacts*)
-    id="$(printf '%s' "$url" | sed -nE 's#.*/runs/([0-9]+)/artifacts.*#\1#p')"
+  repos/jikig-ai/soleur/actions/runs/[0-9]*/artifacts\?per_page=100)
+    id="$(printf '%s' "$url" | sed -nE 's#.*/runs/([0-9]+)/artifacts\?per_page=100$#\1#p')"
     target="$FIXTURE_DIR/arts-$id.json" ;;
-  repos/jikig-ai/soleur/actions/artifacts/*/zip)
-    aid="$(printf '%s' "$url" | sed -nE 's#.*/artifacts/([0-9]+)/zip.*#\1#p')"
+  repos/jikig-ai/soleur/actions/artifacts/[0-9]*/zip)
+    aid="$(printf '%s' "$url" | sed -nE 's#.*/artifacts/([0-9]+)/zip$#\1#p')"
     if [[ -f "$FIXTURE_DIR/art-$aid.zip" ]]; then
       cat "$FIXTURE_DIR/art-$aid.zip"
       exit 0
@@ -122,52 +138,79 @@ mk_pr() { # <state> <merged_at_json_value>
   printf '{"number": 14120, "state": "%s", "merged_at": %s}\n' "$state" "$merged" > "$FIXTURE_DIR/pr.json"
 }
 
-mk_runs() { # <id:created pairs...>
+# mk_runs <id|created[|conclusion] ...>  (pipe-delimited so ISO colons stay intact)
+mk_runs() {
   {
     printf '{"workflow_runs": ['
-    local first=1 pair
-    for pair in "$@"; do
+    local first=1 rec rid created concl rest
+    for rec in "$@"; do
       [[ "$first" -eq 1 ]] || printf ','
       first=0
-      printf '{"id": %s, "created_at": "%s", "conclusion": "success"}' \
-        "${pair%%:*}" "${pair#*:}"
+      rid="${rec%%|*}"
+      rest="${rec#*|}"
+      if [[ "$rest" == *"|"* ]]; then
+        created="${rest%%|*}"
+        concl="${rest#*|}"
+      else
+        created="$rest"
+        concl="success"
+      fi
+      printf '{"id": %s, "created_at": "%s", "conclusion": "%s"}' "$rid" "$created" "$concl"
     done
     printf ']}\n'
   } > "$FIXTURE_DIR/runs.json"
 }
 
-mk_arts() { # <rid> <art_id:art_name pairs...>
+# mk_arts <rid> <art_id:art_name[:expired_bool] ...>
+mk_arts() {
   local rid="$1"; shift
   {
     printf '{"artifacts": ['
-    local first=1 pair
+    local first=1 pair aid rest aname exp
     for pair in "$@"; do
       [[ "$first" -eq 1 ]] || printf ','
       first=0
-      printf '{"id": %s, "name": "%s"}' "${pair%%:*}" "${pair#*:}"
+      aid="${pair%%:*}"
+      rest="${pair#*:}"
+      if [[ "$rest" == *":"* ]]; then
+        aname="${rest%%:*}"
+        exp="${rest#*:}"
+      else
+        aname="$rest"
+        exp="false"
+      fi
+      printf '{"id": %s, "name": "%s", "expired": %s}' "$aid" "$aname" "$exp"
     done
     printf ']}\n'
   } > "$FIXTURE_DIR/arts-$rid.json"
 }
 
+# Cache zip bytes by content hash in $ZIP_CACHE so identical fixtures avoid repeated python3 startups.
 mk_zip() { # <aid> <tsv_content>
-  local aid="$1" body="$2"
-  python3 - "$FIXTURE_DIR" "$aid" "$body" <<'PY'
-import os, sys, zipfile
-d, aid, body = sys.argv[1], sys.argv[2], sys.argv[3]
-with zipfile.ZipFile(os.path.join(d, f"art-{aid}.zip"), "w") as z:
+  local aid="$1" body="$2" key cached
+  key="$(printf '%s' "$body" | cksum | awk '{print $1 "_" $2}')"
+  cached="$ZIP_CACHE/z-$key.zip"
+  if [[ ! -f "$cached" ]]; then
+    python3 - "$cached" "$body" <<'PY'
+import sys, zipfile
+zp, body = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(zp, "w") as z:
     z.writestr("suite-timings.tsv", body)
 PY
+  fi
+  cp "$cached" "$FIXTURE_DIR/art-$aid.zip"
 }
 
 mk_zip_no_tsv() { # <aid>
-  local aid="$1"
-  python3 - "$FIXTURE_DIR" "$aid" <<'PY'
-import os, sys, zipfile
-d, aid = sys.argv[1], sys.argv[2]
-with zipfile.ZipFile(os.path.join(d, f"art-{aid}.zip"), "w") as z:
+  local aid="$1" cached="$ZIP_CACHE/z-notsv.zip"
+  if [[ ! -f "$cached" ]]; then
+    python3 - "$cached" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
     z.writestr("other.txt", "no timings here\n")
 PY
+  fi
+  cp "$cached" "$FIXTURE_DIR/art-$aid.zip"
 }
 
 mk_zip_corrupt() { # <aid>
@@ -186,69 +229,70 @@ mk_ok_run() { # <rid> <ms> [col3]
   fi
 }
 
-run_probe() { # [env overrides via exported vars] -> writes $FIXTURE_DIR/out.log, returns probe rc
+run_probe() { # writes $FIXTURE_DIR/out.log, returns probe rc
   local rc=0
   local probe_path="$FIXTURE_DIR/bin:$PATH"
   env "PATH=$probe_path" \
     "GH_TOKEN=${TEST_GH_TOKEN-fake-token}" \
     "FIXTURE_DIR=$FIXTURE_DIR" \
     "SOLEUR_FT_EARLIEST=${SOLEUR_FT_EARLIEST:-}" \
-    bash "$PROBE" > "$FIXTURE_DIR/out.log" 2>&1 || rc=$?
+    bash "$PROBE" </dev/null > "$FIXTURE_DIR/out.log" 2>&1 || rc=$?
   return "$rc"
 }
 
 echo "=== debug-probe-residue-budget-13882 guard ==="
 
-# --- Case 1: PASS boundary (<=10000 ms), pre-merge & docs-only ignored, preferred-leg 5 zips ---
+# --- Case 1: PASS boundary, failed/pre-merge/docs-only/6th-older ignored, 5 zip downloads -----
 setup
 mk_pr "closed" '"2099-06-01T12:00:00Z"'
 mk_runs \
-  "9106:2099-06-06T12:00:00Z" \
-  "9105:2099-06-05T12:00:00Z" \
-  "9104:2099-06-04T12:00:00Z" \
-  "9103:2099-06-03T12:00:00Z" \
-  "9102:2099-06-02T12:00:00Z" \
-  "9101:2099-06-01T18:00:00Z" \
-  "9100:2099-06-01T06:00:00Z"
+  "9108|2099-06-08T12:00:00Z|failure" \
+  "9106|2099-06-06T12:00:00Z" \
+  "9105|2099-06-05T12:00:00Z" \
+  "9104|2099-06-04T12:00:00Z" \
+  "9103|2099-06-03T12:00:00Z" \
+  "9102|2099-06-02T12:00:00Z" \
+  "9101|2099-06-01T18:00:00Z" \
+  "9107|2099-06-01T15:00:00Z" \
+  "9100|2099-06-01T06:00:00Z"
+mk_ok_run 9108 54648  # conclusion=failure — MUST be ignored by select(.conclusion == "success")
 mk_ok_run 9106 820
-mk_arts 9105  # docs-only merge_group run (0 suite-timings-scripts-* artifacts)
+mk_arts 9105          # docs-only merge_group run (0 suite-timings-scripts-* artifacts)
 mk_ok_run 9104 1450
 mk_ok_run 9103 2100
 mk_ok_run 9102 10000
-mk_ok_run 9101 990
+mk_ok_run 9101 990 "" # 2-column row (no tmp_delta) also valid
+mk_ok_run 9107 54648  # 6th older qualifying breaching run — MUST stop at MIN_RUNS=5
 mk_ok_run 9100 54648  # pre-merge (between earliest and merged_at) — MUST be ignored
 rc=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc=$?
 out="$(cat "$FIXTURE_DIR/out.log")"
 zip_downloads="$(grep -c '/artifacts/.*/zip' "$FIXTURE_DIR/calls.log" || true)"
+unexpected_calls="$(grep -c 'STUB-UNEXPECTED' "$FIXTURE_DIR/calls.log" || true)"
 art_calls="$(grep -E '/actions/runs/.*/artifacts' "$FIXTURE_DIR/calls.log" | grep -vc '/zip' || true)"
 art_paginated="$(grep -E '/actions/runs/.*/artifacts' "$FIXTURE_DIR/calls.log" | grep -v '/zip' | grep -c -- '--paginate' || true)"
 cases=$((cases + 1))
 if [[ "$rc" -eq 0 \
    && "$out" == *"PASS:"* \
    && "$out" == *"9106"* && "$out" == *"9104"* && "$out" == *"9103"* && "$out" == *"9102"* && "$out" == *"9101"* \
-   && "$out" != *"9100"* \
+   && "$out" != *"9100"* && "$out" != *"9107"* && "$out" != *"9108"* \
    && "$out" == *"median=1450"* && "$out" == *"max=10000"* \
-   && "$zip_downloads" -eq 5 \
+   && "$zip_downloads" -eq 5 && "$unexpected_calls" -eq 0 \
    && "$art_calls" -gt 0 && "$art_calls" -eq "$art_paginated" ]]; then
-  ok "PASS boundary (5 runs <=10000ms, pre-merge & docs-only ignored, preferred-leg 5 zip downloads, all paginated)"
+  ok "PASS boundary (5 runs <=10000ms, failed/pre-merge/docs-only/6th-run ignored, 5 zip downloads, all paginated)"
 else
-  bad "PASS boundary failed: rc=$rc zips=$zip_downloads pag=$art_paginated/$art_calls out=[$out]"
+  bad "PASS boundary failed: rc=$rc zips=$zip_downloads unexp=$unexpected_calls pag=$art_paginated/$art_calls out=[$out]"
 fi
 
 # --- Case 2: FAIL slow-VM spike (10001 ms) -----------------------------------------------------
 setup
 mk_pr "closed" '"2099-06-01T12:00:00Z"'
 mk_runs \
-  "9205:2099-06-06T12:00:00Z" \
-  "9204:2099-06-05T12:00:00Z" \
-  "9203:2099-06-04T12:00:00Z" \
-  "9202:2099-06-03T12:00:00Z" \
-  "9201:2099-06-02T12:00:00Z"
-mk_ok_run 9205 900
-mk_ok_run 9204 900
-mk_ok_run 9203 10001
-mk_ok_run 9202 900
-mk_ok_run 9201 900
+  "9205|2099-06-06T12:00:00Z" \
+  "9204|2099-06-05T12:00:00Z" \
+  "9203|2099-06-04T12:00:00Z" \
+  "9202|2099-06-03T12:00:00Z" \
+  "9201|2099-06-02T12:00:00Z"
+mk_ok_run 9205 900; mk_ok_run 9204 900; mk_ok_run 9203 10001; mk_ok_run 9202 900; mk_ok_run 9201 900
 rc=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc=$?
 out="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
@@ -261,7 +305,7 @@ fi
 # --- Case 3: PR #14120 still open (merged_at=null) -> NOT YET (rc=2) ---------------------------
 setup
 mk_pr "open" "null"
-mk_runs "9301:2099-06-02T12:00:00Z"
+mk_runs "9301|2099-06-02T12:00:00Z"
 rc=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc=$?
 out="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
@@ -283,22 +327,22 @@ else
   bad "PR closed-unmerged case failed: rc=$rc out=[$out]"
 fi
 
-# --- Case 5: Pre-merge runs between earliest and merged_at ignored (<5 post-merge -> rc=2) -----
+# --- Case 5: Pre-merge runs at/before merged_at excluded (<5 post-merge -> rc=2) ---------------
 setup
 mk_pr "closed" '"2099-06-05T00:00:00Z"'
 mk_runs \
-  "9407:2099-06-09T00:00:00Z" \
-  "9406:2099-06-08T00:00:00Z" \
-  "9405:2099-06-07T00:00:00Z" \
-  "9404:2099-06-06T00:00:00Z" \
-  "9403:2099-06-05T00:00:00Z" \
-  "9402:2099-06-04T00:00:00Z" \
-  "9401:2099-06-03T00:00:00Z"
+  "9407|2099-06-09T00:00:00Z" \
+  "9406|2099-06-08T00:00:00Z" \
+  "9405|2099-06-07T00:00:00Z" \
+  "9404|2099-06-06T00:00:00Z" \
+  "9403|2099-06-05T00:00:00Z" \
+  "9402|2099-06-04T00:00:00Z" \
+  "9401|2099-06-03T00:00:00Z"
 for rid in 9407 9406 9405 9404 9403 9402 9401; do mk_ok_run "$rid" 800; done
 rc=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc=$?
 out="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
-if [[ "$rc" -eq 2 && "$out" == *"NOT YET"* ]]; then
+if [[ "$rc" -eq 2 && "$out" == *"NOT YET"* && "$out" == *"only 4 qualifying"* ]]; then
   ok "runs at or before PR #14120 merged_at excluded (4 of 5 post-merge -> NOT YET rc=2)"
 else
   bad "pre-merge exclusion failed: rc=$rc out=[$out]"
@@ -308,17 +352,17 @@ fi
 setup
 mk_pr "closed" '"2099-06-01T00:00:00Z"'
 mk_runs \
-  "9505:2099-06-06T00:00:00Z" \
-  "9504:2099-06-05T00:00:00Z" \
-  "9503:2099-06-04T00:00:00Z" \
-  "9502:2099-06-03T00:00:00Z" \
-  "9501:2099-06-02T00:00:00Z"
+  "9505|2099-06-06T00:00:00Z" \
+  "9504|2099-06-05T00:00:00Z" \
+  "9503|2099-06-04T00:00:00Z" \
+  "9502|2099-06-03T00:00:00Z" \
+  "9501|2099-06-02T00:00:00Z"
 mk_ok_run 9505 800; mk_ok_run 9504 800; mk_ok_run 9503 800; mk_ok_run 9502 800
 mk_arts 9501
 rc=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc=$?
 out="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
-if [[ "$rc" -eq 2 && "$out" == *"NOT YET"* ]]; then
+if [[ "$rc" -eq 2 && "$out" == *"NOT YET"* && "$out" == *"only 4 qualifying"* ]]; then
   ok "docs-only run (0 timing artifacts) skipped as non-qualifying (4/5 -> NOT YET rc=2)"
 else
   bad "docs-only case failed: rc=$rc out=[$out]"
@@ -328,18 +372,18 @@ fi
 setup
 mk_pr "closed" '"2099-06-01T00:00:00Z"'
 mk_runs \
-  "9605:2099-06-06T00:00:00Z" \
-  "9604:2099-06-05T00:00:00Z" \
-  "9603:2099-06-04T00:00:00Z" \
-  "9602:2099-06-03T00:00:00Z" \
-  "9601:2099-06-02T00:00:00Z"
+  "9605|2099-06-06T00:00:00Z" \
+  "9604|2099-06-05T00:00:00Z" \
+  "9603|2099-06-04T00:00:00Z" \
+  "9602|2099-06-03T00:00:00Z" \
+  "9601|2099-06-02T00:00:00Z"
 mk_ok_run 9605 800; mk_ok_run 9604 800; mk_ok_run 9603 800; mk_ok_run 9602 800
 mk_arts 9601 "960101:$OTHER_ART"
 mk_zip 960101 "$(printf 'some-other.test.sh\t300\ttmp_delta=0\n')"
 rc=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc=$?
 out="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
-if [[ "$rc" -eq 2 && "$out" == *"NOT YET"* ]]; then
+if [[ "$rc" -eq 2 && "$out" == *"NOT YET"* && "$out" == *"only 4 qualifying"* ]]; then
   ok "partial-leg upload missing target suite row skipped as non-qualifying (4/5 -> NOT YET rc=2)"
 else
   bad "partial-leg case failed: rc=$rc out=[$out]"
@@ -349,36 +393,33 @@ fi
 setup
 mk_pr "closed" '"2099-06-01T00:00:00Z"'
 mk_runs \
-  "9706:2099-06-07T00:00:00Z" \
-  "9705:2099-06-06T00:00:00Z" \
-  "9704:2099-06-05T00:00:00Z" \
-  "9703:2099-06-04T00:00:00Z" \
-  "9702:2099-06-03T00:00:00Z" \
-  "9701:2099-06-02T00:00:00Z"
-mk_ok_run 9706 800
-mk_ok_run 9705 800
-mk_ok_run 9704 800
-mk_ok_run 9703 800
+  "9706|2099-06-07T00:00:00Z" \
+  "9705|2099-06-06T00:00:00Z" \
+  "9704|2099-06-05T00:00:00Z" \
+  "9703|2099-06-04T00:00:00Z" \
+  "9702|2099-06-03T00:00:00Z" \
+  "9701|2099-06-02T00:00:00Z"
+mk_ok_run 9706 800; mk_ok_run 9705 800; mk_ok_run 9704 800; mk_ok_run 9703 800
 mk_ok_run 9702 100 "skip=affected"
 mk_ok_run 9701 100 "FAIL"
 rc=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc=$?
 out="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
-if [[ "$rc" -eq 2 && "$out" == *"NOT YET"* ]]; then
+if [[ "$rc" -eq 2 && "$out" == *"NOT YET"* && "$out" == *"only 4 qualifying"* ]]; then
   ok "skip=affected and FAIL column-3 verdict rows rejected as non-qualifying (4/5 -> NOT YET rc=2)"
 else
   bad "skip/FAIL verdict case failed: rc=$rc out=[$out]"
 fi
 
-# --- Case 9: Multi-leg fallback (target moved to non-preferred leg -> PASS rc=0) ---------------
+# --- Case 9: Multi-leg fallback + sticky PREFERRED_ART (6 zips total, not 10) -> PASS rc=0 -----
 setup
 mk_pr "closed" '"2099-06-01T00:00:00Z"'
 mk_runs \
-  "9805:2099-06-06T00:00:00Z" \
-  "9804:2099-06-05T00:00:00Z" \
-  "9803:2099-06-04T00:00:00Z" \
-  "9802:2099-06-03T00:00:00Z" \
-  "9801:2099-06-02T00:00:00Z"
+  "9805|2099-06-06T00:00:00Z" \
+  "9804|2099-06-05T00:00:00Z" \
+  "9803|2099-06-04T00:00:00Z" \
+  "9802|2099-06-03T00:00:00Z" \
+  "9801|2099-06-02T00:00:00Z"
 for pair in "9805:800" "9804:900" "9803:1000" "9802:1100" "9801:1200"; do
   rid="${pair%%:*}"; ms="${pair#*:}"
   mk_arts "$rid" "${rid}01:$PREF_ART" "${rid}02:$FALLBACK_ART"
@@ -387,23 +428,26 @@ for pair in "9805:800" "9804:900" "9803:1000" "9802:1100" "9801:1200"; do
 done
 rc=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc=$?
 out="$(cat "$FIXTURE_DIR/out.log")"
+zip_downloads="$(grep -c '/artifacts/.*/zip' "$FIXTURE_DIR/calls.log" || true)"
 cases=$((cases + 1))
-if [[ "$rc" -eq 0 && "$out" == *"PASS:"* && "$out" == *"median=1000"* && "$out" == *"max=1200"* ]]; then
-  ok "multi-leg fallback finds target row on non-preferred leg ($FALLBACK_ART -> PASS rc=0)"
+if [[ "$rc" -eq 0 && "$out" == *"PASS:"* && "$out" == *"median=1000"* && "$out" == *"max=1200"* && "$zip_downloads" -eq 6 ]]; then
+  ok "multi-leg fallback finds target on $FALLBACK_ART and sticks PREFERRED_ART (6 zips, not 10 -> PASS rc=0)"
 else
-  bad "multi-leg fallback failed: rc=$rc out=[$out]"
+  bad "multi-leg fallback failed: rc=$rc zips=$zip_downloads out=[$out]"
 fi
 
-# --- Case 10: Invalid / unset / non-calendar SOLEUR_FT_EARLIEST -> NOT YET (rc=2) --------------
+# --- Case 10: Invalid / unset / non-calendar SOLEUR_FT_EARLIEST -> NOT YET (rc=2 + diag) -------
 setup
-rc_unset=0; SOLEUR_FT_EARLIEST="" run_probe || rc_unset=$?
-rc_now=0;   SOLEUR_FT_EARLIEST="now" run_probe || rc_now=$?
-rc_cal=0;   SOLEUR_FT_EARLIEST="2026-02-31T00:00:00Z" run_probe || rc_cal=$?
+rc_unset=0; SOLEUR_FT_EARLIEST="" run_probe || rc_unset=$?; out_unset="$(cat "$FIXTURE_DIR/out.log")"
+rc_now=0;   SOLEUR_FT_EARLIEST="now" run_probe || rc_now=$?; out_now="$(cat "$FIXTURE_DIR/out.log")"
+rc_cal=0;   SOLEUR_FT_EARLIEST="2026-02-31T00:00:00Z" run_probe || rc_cal=$?; out_cal="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
-if [[ "$rc_unset" -eq 2 && "$rc_now" -eq 2 && "$rc_cal" -eq 2 ]]; then
-  ok "unset, non-canonical ('now'), and invalid-calendar ('2026-02-31T00:00:00Z') cutoff -> NOT YET (rc=2)"
+if [[ "$rc_unset" -eq 2 && "$out_unset" == *"SOLEUR_FT_EARLIEST unset"* \
+   && "$rc_now" -eq 2 && "$out_now" == *"not canonical ISO-8601 UTC"* \
+   && "$rc_cal" -eq 2 && "$out_cal" == *"not a valid calendar UTC"* ]]; then
+  ok "unset, non-canonical ('now'), and invalid-calendar ('2026-02-31T00:00:00Z') cutoff -> NOT YET (rc=2 + exact diagnostics)"
 else
-  bad "invalid cutoff checks failed: unset=$rc_unset now=$rc_now cal=$rc_cal (want 2/2/2)"
+  bad "invalid cutoff checks failed: unset=($rc_unset,$out_unset) now=($rc_now,$out_now) cal=($rc_cal,$out_cal)"
 fi
 
 # --- Case 11: Unset GH_TOKEN -> NOT YET (rc=2) -------------------------------------------------
@@ -411,43 +455,47 @@ setup
 rc=0
 env -u GH_TOKEN "PATH=$FIXTURE_DIR/bin:$PATH" "FIXTURE_DIR=$FIXTURE_DIR" \
   "SOLEUR_FT_EARLIEST=2099-06-01T00:00:00Z" \
-  bash "$PROBE" > "$FIXTURE_DIR/out.log" 2>&1 || rc=$?
+  bash "$PROBE" </dev/null > "$FIXTURE_DIR/out.log" 2>&1 || rc=$?
 out="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
-if [[ "$rc" -eq 2 && "$out" == *"NOT YET"* ]]; then
+if [[ "$rc" -eq 2 && "$out" == *"NOT YET: GH_TOKEN not set"* ]]; then
   ok "unset GH_TOKEN -> NOT YET (rc=2)"
 else
   bad "unset GH_TOKEN failed: rc=$rc out=[$out]"
 fi
 
-# --- Case 12: gh api failure (PR / runs / artifacts / zip) -> CANNOT ESTABLISH (rc=3) ----------
+# --- Case 12: gh api failure (PR / runs / artifacts / zip) -> CANNOT ESTABLISH (rc=3 + diag) ---
 setup  # missing pr.json
-rc_pr=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_pr=$?
+rc_pr=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_pr=$?; out_pr="$(cat "$FIXTURE_DIR/out.log")"
 setup; mk_pr "closed" '"2099-06-01T00:00:00Z"'  # missing runs.json
-rc_runs=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_runs=$?
-setup; mk_pr "closed" '"2099-06-01T00:00:00Z"'; mk_runs "9901:2099-06-02T00:00:00Z"  # missing arts-9901.json
-rc_arts=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_arts=$?
-setup; mk_pr "closed" '"2099-06-01T00:00:00Z"'; mk_runs "9901:2099-06-02T00:00:00Z"; mk_arts 9901 "990101:$PREF_ART"  # missing art-990101.zip
-rc_zip=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_zip=$?
+rc_runs=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_runs=$?; out_runs="$(cat "$FIXTURE_DIR/out.log")"
+setup; mk_pr "closed" '"2099-06-01T00:00:00Z"'; mk_runs "9901|2099-06-02T00:00:00Z"  # missing arts-9901.json
+rc_arts=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_arts=$?; out_arts="$(cat "$FIXTURE_DIR/out.log")"
+setup; mk_pr "closed" '"2099-06-01T00:00:00Z"'; mk_runs "9901|2099-06-02T00:00:00Z"; mk_arts 9901 "990101:$PREF_ART"  # missing art-990101.zip
+rc_zip=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_zip=$?; out_zip="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
-if [[ "$rc_pr" -eq 3 && "$rc_runs" -eq 3 && "$rc_arts" -eq 3 && "$rc_zip" -eq 3 ]]; then
-  ok "gh api failures (PR, runs, artifacts, zip) all fail closed -> CANNOT ESTABLISH (rc=3)"
+if [[ "$rc_pr" -eq 3 && "$out_pr" == *"pulls/14120 failed"* \
+   && "$rc_runs" -eq 3 && "$out_runs" == *"runs list failed"* \
+   && "$rc_arts" -eq 3 && "$out_arts" == *"artifacts list for run 9901 unreadable"* \
+   && "$rc_zip" -eq 3 && "$out_zip" == *"artifact download failed for run 9901"* ]]; then
+  ok "gh api failures (PR, runs, artifacts, zip) all fail closed -> CANNOT ESTABLISH (rc=3 + exact diagnostics)"
 else
-  bad "gh api failure checks failed: pr=$rc_pr runs=$rc_runs arts=$rc_arts zip=$rc_zip (want 3/3/3/3)"
+  bad "gh api failure checks failed: pr=($rc_pr,$out_pr) runs=($rc_runs,$out_runs) arts=($rc_arts,$out_arts) zip=($rc_zip,$out_zip)"
 fi
 
-# --- Case 13: Corrupt zip and zip missing suite-timings.tsv -> CANNOT ESTABLISH (rc=3) ---------
-setup; mk_pr "closed" '"2099-06-01T00:00:00Z"'; mk_runs "9911:2099-06-02T00:00:00Z"; mk_arts 9911 "991101:$PREF_ART"
+# --- Case 13: Corrupt zip and zip missing suite-timings.tsv -> CANNOT ESTABLISH (rc=3 + diag) --
+setup; mk_pr "closed" '"2099-06-01T00:00:00Z"'; mk_runs "9911|2099-06-02T00:00:00Z"; mk_arts 9911 "991101:$PREF_ART"
 mk_zip_corrupt 991101
-rc_corrupt=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_corrupt=$?
-setup; mk_pr "closed" '"2099-06-01T00:00:00Z"'; mk_runs "9912:2099-06-02T00:00:00Z"; mk_arts 9912 "991201:$PREF_ART"
+rc_corrupt=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_corrupt=$?; out_corrupt="$(cat "$FIXTURE_DIR/out.log")"
+setup; mk_pr "closed" '"2099-06-01T00:00:00Z"'; mk_runs "9912|2099-06-02T00:00:00Z"; mk_arts 9912 "991201:$PREF_ART"
 mk_zip_no_tsv 991201
-rc_notsv=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_notsv=$?
+rc_notsv=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_notsv=$?; out_notsv="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
-if [[ "$rc_corrupt" -eq 3 && "$rc_notsv" -eq 3 ]]; then
-  ok "corrupt zip and zip missing suite-timings.tsv -> CANNOT ESTABLISH (rc=3)"
+if [[ "$rc_corrupt" -eq 3 && "$out_corrupt" == *"corrupt or missing suite-timings.tsv"* \
+   && "$rc_notsv" -eq 3 && "$out_notsv" == *"corrupt or missing suite-timings.tsv"* ]]; then
+  ok "corrupt zip and zip missing suite-timings.tsv -> CANNOT ESTABLISH (rc=3 + exact diagnostics)"
 else
-  bad "corrupt/missing-tsv checks failed: corrupt=$rc_corrupt notsv=$rc_notsv (want 3/3)"
+  bad "corrupt/missing-tsv checks failed: corrupt=($rc_corrupt,$out_corrupt) notsv=($rc_notsv,$out_notsv)"
 fi
 
 # --- Case 14: Rule A xtrace refusal (bash -x) across GH_TOKEN / GITHUB_TOKEN / GH_ENTERPRISE_TOKEN ---
@@ -459,7 +507,7 @@ for var in GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN; do
   xt_rc=0
   xt_out="$(env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN "$var=$sentinel" \
     SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" \
-    bash -x "$PROBE" 2>&1)" || xt_rc=$?
+    bash -x "$PROBE" </dev/null 2>&1)" || xt_rc=$?
   if [[ "$xt_rc" -ne 78 || "$xt_out" == *"$sentinel"* ]]; then
     xt_ok=0
     xt_err="${xt_err} $var(rc=$xt_rc)"
@@ -472,6 +520,70 @@ else
   bad "Rule A xtrace refusal failed:$xt_err"
 fi
 
+# --- Case 15: SOLEUR_FT_EARLIEST > merged_at (incl. created_at == SOLEUR_FT_EARLIEST) -> rc=2 --
+setup
+mk_pr "closed" '"2099-06-01T00:00:00Z"'
+mk_runs \
+  "9926|2099-06-09T00:00:00Z" \
+  "9925|2099-06-08T00:00:00Z" \
+  "9924|2099-06-07T00:00:00Z" \
+  "9923|2099-06-06T00:00:00Z" \
+  "9922|2099-06-05T00:00:00Z" \
+  "9921|2099-06-03T00:00:00Z"
+for rid in 9926 9925 9924 9923 9922 9921; do mk_ok_run "$rid" 800; done
+rc=0; SOLEUR_FT_EARLIEST="2099-06-05T00:00:00Z" run_probe || rc=$?
+out="$(cat "$FIXTURE_DIR/out.log")"
+cases=$((cases + 1))
+if [[ "$rc" -eq 2 && "$out" == *"NOT YET"* && "$out" == *"only 4 qualifying"* ]]; then
+  ok "SOLEUR_FT_EARLIEST > merged_at enforced (created_at == earliest excluded; 4/5 -> NOT YET rc=2)"
+else
+  bad "earliest > merged_at boundary failed: rc=$rc out=[$out]"
+fi
+
+# --- Case 16: Re-run duplicate artifact tie-break (-id newest wins -> FAIL) & expired filtered --
+setup
+mk_pr "closed" '"2099-06-01T00:00:00Z"'
+mk_runs \
+  "9935|2099-06-06T00:00:00Z" \
+  "9934|2099-06-05T00:00:00Z" \
+  "9933|2099-06-04T00:00:00Z" \
+  "9932|2099-06-03T00:00:00Z" \
+  "9931|2099-06-02T00:00:00Z"
+mk_ok_run 9935 800; mk_ok_run 9934 800; mk_ok_run 9933 800; mk_ok_run 9932 800
+# Run 9931 has: expired higher-id artifact (filtered out, zip not created), older fast attempt (993101=800ms),
+# and newer slow attempt (993102=10001ms) sharing $PREF_ART — newest non-expired id MUST win -> FAIL.
+mk_arts 9931 "993101:$PREF_ART:false" "993102:$PREF_ART:false" "993199:$PREF_ART:true"
+mk_zip 993101 "$(printf '%s\t800\ttmp_delta=0\n' "$TARGET_SUITE")"
+mk_zip 993102 "$(printf '%s\t10001\ttmp_delta=0\n' "$TARGET_SUITE")"
+rc=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc=$?
+out="$(cat "$FIXTURE_DIR/out.log")"
+cases=$((cases + 1))
+if [[ "$rc" -eq 1 && "$out" == *"FAIL:"* && "$out" == *"9931=10001ms"* ]]; then
+  ok "re-run duplicate artifact picks newest non-expired id (-id tie-break -> FAIL rc=1; expired ignored)"
+else
+  bad "re-run tie-break / expired filter failed: rc=$rc out=[$out]"
+fi
+
+# --- Case 17: Unmeasured 0 ms sentinel row rejected as non-qualifying -> NOT YET (rc=2) --------
+setup
+mk_pr "closed" '"2099-06-01T00:00:00Z"'
+mk_runs \
+  "9945|2099-06-06T00:00:00Z" \
+  "9944|2099-06-05T00:00:00Z" \
+  "9943|2099-06-04T00:00:00Z" \
+  "9942|2099-06-03T00:00:00Z" \
+  "9941|2099-06-02T00:00:00Z"
+mk_ok_run 9945 800; mk_ok_run 9944 800; mk_ok_run 9943 800; mk_ok_run 9942 800
+mk_ok_run 9941 0  # unmeasured 0 ms sentinel — MUST be rejected as SKIP-ROW
+rc=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc=$?
+out="$(cat "$FIXTURE_DIR/out.log")"
+cases=$((cases + 1))
+if [[ "$rc" -eq 2 && "$out" == *"NOT YET"* && "$out" == *"only 4 qualifying"* ]]; then
+  ok "unmeasured 0 ms sentinel rejected as non-qualifying (4/5 -> NOT YET rc=2)"
+else
+  bad "0 ms sentinel case failed: rc=$rc out=[$out]"
+fi
+
 # --- ADR-193 accounting conservation (MUST precede MIN_CASES; unquoted $((pass + fail))) -------
 if [[ $((pass + fail)) -ne "$cases" ]]; then
   printf '\n[FATAL] accounting: pass+fail (%d) != cases (%d).\n' "$((pass + fail))" "$cases" >&2
@@ -480,7 +592,7 @@ if [[ $((pass + fail)) -ne "$cases" ]]; then
 fi
 
 # --- ADR-193 anti-vacuity floor (literal MIN_CASES directly above standalone multi-line if) ----
-MIN_CASES=14
+MIN_CASES=17
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '\n[FATAL] anti-vacuity floor: only %d row(s) ran, expected >= %d.\n' "$cases" "$MIN_CASES" >&2
   echo "debug-probe-residue-budget-13882.test.sh: $pass passed, $fail failed ($cases rows)"

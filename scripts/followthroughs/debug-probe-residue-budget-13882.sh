@@ -11,8 +11,8 @@
 #                          each <= 10,000 ms; sweeper auto-closes #13882)
 #   1 = FAIL              (at least one of the 5 sampled runs exceeded 10,000 ms; sweeper
 #                          comments and leaves #13882 open)
-#   2 = NOT YET           (PR #14120 still open; <5 qualifying post-merge runs; cutoff
-#                          unset/unparseable; GH_TOKEN/gh/jq/python3 missing)
+#   2 = NOT YET           (PR #14120 still open; <5 qualifying post-merge runs; zip cap
+#                          reached; cutoff unset/unparseable; GH_TOKEN/gh/jq/python3 missing)
 #   3 = CANNOT ESTABLISH  (PR #14120 closed without merge; gh API failure; corrupt zip or
 #                          artifact missing suite-timings.tsv)
 #   78 = xtrace refusal while a GitHub token is set (#7797)
@@ -49,6 +49,7 @@ PR_NUM="14120"
 TARGET_SUITE="plugins/soleur/test/debug-probe-residue.test.sh"
 MIN_RUNS=5
 CAP_MS=10000
+MAX_ZIP_DOWNLOADS=60
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MANIFEST="$HERE/../suite-shard-legs.tsv"
 
@@ -57,10 +58,13 @@ command -v gh      >/dev/null || { echo "NOT YET: gh not on PATH" >&2; exit 2; }
 command -v jq      >/dev/null || { echo "NOT YET: jq not on PATH" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "NOT YET: python3 not on PATH" >&2; exit 2; }
 
-# Strict ISO-8601 UTC calendar parser -> epoch seconds (fast GNU date first, portable python3 fallback).
+# Strict ISO-8601 UTC calendar parser -> epoch seconds (canonical format enforced at entry;
+# fast GNU date first, portable python3 fallback).
 iso_epoch() {
-  date -u -d "$1" +%s 2>/dev/null && return 0
-  python3 - "$1" <<'PY' 2>/dev/null
+  local ts="${1:-}"
+  [[ "$ts" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1
+  date -u -d "$ts" +%s 2>/dev/null && return 0
+  python3 - "$ts" <<'PY' 2>/dev/null
 import datetime, sys
 dt = datetime.datetime.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ")
 dt = dt.replace(tzinfo=datetime.timezone.utc)
@@ -98,13 +102,9 @@ if [[ -z "$PR_MERGED_AT" ]]; then
   echo "CANNOT ESTABLISH: PR #$PR_NUM closed without merge (state=${PR_STATE:-unknown})." >&2
   exit 3
 fi
-if [[ ! "$PR_MERGED_AT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
-  echo "CANNOT ESTABLISH: PR #$PR_NUM merged_at '$PR_MERGED_AT' is not canonical ISO-8601 UTC." >&2
-  exit 3
-fi
 MERGED_AT_EPOCH="$(iso_epoch "$PR_MERGED_AT" || true)"
 if [[ -z "${MERGED_AT_EPOCH:-}" ]]; then
-  echo "CANNOT ESTABLISH: PR #$PR_NUM merged_at '$PR_MERGED_AT' failed epoch parse." >&2
+  echo "CANNOT ESTABLISH: PR #$PR_NUM merged_at '$PR_MERGED_AT' is not a valid canonical UTC timestamp." >&2
   exit 3
 fi
 EFFECTIVE_CUTOFF="$CUTOFF_EPOCH"
@@ -117,7 +117,7 @@ case "$WORK" in
   /?*) : ;;
   *) echo "CANNOT ESTABLISH: mktemp failed" >&2; exit 3 ;;
 esac
-trap 'rm -rf -- "$WORK"' EXIT
+trap 'rm -rf -- "$WORK"' EXIT INT TERM
 
 # Best-effort preferred leg lookup from scripts/suite-shard-legs.tsv (1-based k -> 0-based artifact).
 PREFERRED_ART=""
@@ -135,39 +135,42 @@ RUNS="$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?event=merge_group&s
 
 examined=0
 qualifying=0
+zip_downloads=0
 declare -a sample_ids=()
 declare -a sample_ms=()
 declare -a breaching=()
 
 while IFS=$'\t' read -r id created; do
-  [[ -n "$id" ]] || continue
+  [[ "$id" =~ ^[0-9]+$ ]] || continue
   created_epoch="$(iso_epoch "$created" || true)"
   [[ -n "${created_epoch:-}" ]] || continue
   [[ "$created_epoch" -le "$EFFECTIVE_CUTOFF" ]] && continue
   examined=$((examined + 1))
 
-  # Paginated artifact listing WITHOUT --jq (applied per page by gh), sorted preferred-leg-first.
-  ARTS="$(gh api --paginate "repos/$REPO/actions/runs/$id/artifacts?per_page=100" \
-          | jq -s --arg pref "$PREFERRED_ART" \
-            '[.[].artifacts[] | select(.name | test("^suite-timings-scripts-[0-9]+$")) | {id: .id, name: .name}] | sort_by([(.name != $pref), (.name | ltrimstr("suite-timings-scripts-") | tonumber)])')" \
+  # Paginated artifact listing WITHOUT --jq (applied per page by gh), excluding expired
+  # artifacts, sorted preferred-leg-first then numeric leg ascending then newest attempt (-id).
+  ARTS_TSV="$(gh api --paginate "repos/$REPO/actions/runs/$id/artifacts?per_page=100" \
+              | jq -rs --arg pref "$PREFERRED_ART" \
+                '[.[].artifacts[] | select(.expired != true and (.name | test("^suite-timings-scripts-[0-9]+$"))) | {id: .id, name: .name}] | sort_by([(.name != $pref), (.name | ltrimstr("suite-timings-scripts-") | tonumber), -(.id)]) | .[] | [.id, .name] | @tsv')" \
     || { echo "CANNOT ESTABLISH: artifacts list for run $id unreadable" >&2; exit 3; }
-  narts="$(printf '%s' "$ARTS" | jq 'length')" \
-    || { echo "CANNOT ESTABLISH: artifacts length parse failed for run $id" >&2; exit 3; }
-  [[ "$narts" -gt 0 ]] || continue  # docs-only merge_group run (0 timing artifacts)
+  [[ -n "$ARTS_TSV" ]] || continue  # docs-only merge_group run (0 active timing artifacts)
 
   mkdir -p "$WORK/$id" || { echo "CANNOT ESTABLISH: scratch dir creation failed" >&2; exit 3; }
   run_status="NOT-FOUND"
   run_ms=""
-  while IFS= read -r aj; do
-    [[ -n "$aj" ]] || continue
-    aid="$(printf '%s' "$aj" | jq -r '.id')"
-    aname="$(printf '%s' "$aj" | jq -r '.name')"
-    zp="$WORK/$id/$aname.zip"
+  while IFS=$'\t' read -r aid aname; do
+    [[ "$aid" =~ ^[0-9]+$ && -n "$aname" ]] || continue
+    if [[ "$zip_downloads" -ge "$MAX_ZIP_DOWNLOADS" ]]; then
+      echo "NOT YET: reached zip download cap ($MAX_ZIP_DOWNLOADS) after $qualifying qualifying run(s) (need $MIN_RUNS; examined $examined)."
+      exit 2
+    fi
+    zip_downloads=$((zip_downloads + 1))
+    zp="$WORK/$id/${aname}-${aid}.zip"
     gh api "repos/$REPO/actions/artifacts/$aid/zip" > "$zp" 2>/dev/null \
       || { echo "CANNOT ESTABLISH: artifact download failed for run $id ($aname)" >&2; exit 3; }
 
     probe_out="$(python3 - "$zp" "$TARGET_SUITE" <<'PY'
-import sys, zipfile
+import sys, zipfile, zlib
 
 zp, target = sys.argv[1], sys.argv[2]
 try:
@@ -178,23 +181,32 @@ try:
             print("CANNOT-READ")
             sys.exit(0)
         with fh:
+            found_ms = None
+            saw_skip = False
             for raw in fh.read().decode("utf-8").splitlines():
                 f = raw.split("\t")
                 if not f or f[0] != target:
                     continue
-                if len(f) < 2 or not f[1].isdigit():
-                    print("SKIP-ROW")
-                    sys.exit(0)
+                if len(f) < 2 or not (f[1].isascii() and f[1].isdigit()):
+                    saw_skip = True
+                    continue
+                ms = int(f[1])
+                if ms <= 0:
+                    saw_skip = True
+                    continue
                 col3 = f[2] if len(f) > 2 else ""
                 if col3 == "" or col3.startswith("tmp_delta="):
-                    print(f"FOUND {int(f[1])}")
+                    found_ms = ms if found_ms is None else max(found_ms, ms)
                 else:
-                    print("SKIP-ROW")
-                sys.exit(0)
-except (zipfile.BadZipFile, OSError, UnicodeDecodeError):
+                    saw_skip = True
+            if saw_skip:
+                print("SKIP-ROW")
+            elif found_ms is not None:
+                print(f"FOUND {found_ms}")
+            else:
+                print("NOT-FOUND")
+except (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, EOFError, RuntimeError, OSError, UnicodeDecodeError):
     print("CANNOT-READ")
-    sys.exit(0)
-print("NOT-FOUND")
 PY
 )" || { echo "CANNOT ESTABLISH: suite-timings.tsv inspection failed for run $id ($aname)" >&2; exit 3; }
 
@@ -203,10 +215,12 @@ PY
         echo "CANNOT ESTABLISH: run $id artifact $aname is corrupt or missing suite-timings.tsv" >&2
         exit 3 ;;
       FOUND\ *)
+        PREFERRED_ART="$aname"
         run_status="FOUND"
         run_ms="${probe_out#FOUND }"
         break ;;
       SKIP-ROW)
+        PREFERRED_ART="$aname"
         run_status="SKIP-ROW"
         break ;;
       NOT-FOUND)
@@ -215,7 +229,7 @@ PY
         echo "CANNOT ESTABLISH: unexpected parser verdict for run $id ($aname): $probe_out" >&2
         exit 3 ;;
     esac
-  done < <(printf '%s' "$ARTS" | jq -c '.[]')
+  done <<< "$ARTS_TSV"
 
   [[ "$run_status" == "FOUND" ]] || continue
 
@@ -234,9 +248,9 @@ if [[ "$qualifying" -lt "$MIN_RUNS" ]]; then
 fi
 
 stats="$(python3 - "${sample_ms[@]}" <<'PY'
-import sys
+import statistics, sys
 vals = sorted(int(x) for x in sys.argv[1:])
-med = vals[len(vals) // 2]
+med = int(statistics.median(vals))
 print(f"{med} {vals[-1]}")
 PY
 )" || { echo "CANNOT ESTABLISH: stats computation failed" >&2; exit 3; }
