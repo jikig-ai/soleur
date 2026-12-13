@@ -37,9 +37,14 @@ workflow-reading suite the registry has not classified. During the escalated fix
    the branch, because the selector reads only this checkout and `workflow-consumers` has no CI check to quarantine.
 2. Rewrite the author identity only (`git filter-branch --env-filter` limited to `a@b`). Every tree was checked
    byte-identical (`git log --format=%T` before and after) before the force-push with lease.
-3. `--census-check` now refuses a `named-file` row whose file has no literal `.github/workflows/<name>.yml`
-   outside comments (S15n, mutant M35). The four rows were reclassified as `census` or `exclude cost:`.
-4. The rule is one `awk` pass that sets a flag and exits, with `END { exit !f }`. No pipe, so no SIGPIPE.
+3. `--census-check` now refuses a `named-file` row unless EVERY `<name>.yml` its reason names passes the
+   selector's own name-match grep on the row's file (comments included, as the name match reads them). A symlink,
+   an unreadable file or a reason naming no workflow is refused too (S15n, S15o, mutants M35 and M36). Six rows were
+   reclassified as `census` or `exclude cost:`, or had their reason corrected. The first version accepted any
+   literal workflow path and comments-excluded; round 2 of the panel showed it passed a row whose file spelled
+   `ci.yml` while its generator read `infra-validation.yml`.
+4. The per-workflow check uses `grep -q` on the file directly with its rc read (2 = unreadable), never a pipe, so
+   no SIGPIPE. (The interim version was one `awk` pass with `END { exit !f }`, for the same reason.)
 
 ## Key Insight
 
