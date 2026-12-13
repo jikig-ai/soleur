@@ -75,6 +75,7 @@ All new content queued when Wave 2b lifts the content pause maps to one of four 
 | Four Approvals Every Non-Technical Founder Should Keep When Delegating Engineering | Governance guide | 1,500–2,000 | **P1** | Knowing which decisions belong to the founder (scope, feature/fix plans, extra spend, infrastructure accounts). |
 | Why Feature Flags and Fast Fixes Beat Complex Staging Environments for Early-Stage SaaS | Practical guide | 1,200–1,600 | **P2** | Founders don't want to manage staging URLs; they want safe releases they can turn off quickly if something goes wrong. |
 | "All Clear" From Your AI: Did It Actually Check, or Did It Just Not Look? | Trust explainer | 1,500–2,000 | **P2** | Separating verified evidence (tests, security checks, human review) from confident-sounding summaries. |
+| Your AI Moved Your Encryption Key Store. Here Is Every Step It Had to Ask You First. | Founder-control case study | 1,200–1,600 | **P3** | Seeing which irreversible infrastructure acts an engineering agent must hold for the founder's typed go, and why (publish after the #13201 cutover; #14100). |
 | What Happens When You Leave Your Engineering Partner? Your Code, Cloud, and Offboarding Checklist | Ownership guide | 1,200–1,600 | **P2** | Ensuring founder-owned GitHub, cloud, domain, and clean credential revocation from day one. |
 
 ### Pillar 4: Phase 2+ Vision & Secondary Technical Surfaces

@@ -113,7 +113,9 @@ one approval. Back costs a mint, a Doppler write and a revert. Go back through [
 if a forward step fails. Every other trigger takes [Rollback](#rollback), with the branch chosen by
 `state-meta`.
 
-If the window runs out after step 11, no pair can write either object until the owner mints one. Users are
+If the window runs out after step 11, nothing writes either object: the legacy write pair is revoked, and
+the only pair that can write the Soleur object sits in `prd` behind the writer workflow, which stays
+disabled until the merge-chain go. Users are
 not affected while the host is healthy. The running host reads its key from Doppler, not from state.
 
 From T0 to `verdict=ok`, read `soleur-git-data-prd` before every step (see [Heartbeat read](#heartbeat-read))
@@ -503,9 +505,14 @@ Expected: `0`. Then, in order:
 
 ```bash
 gh workflow disable apply-git-data-root-key.yml
+gh run list --workflow apply-git-data-root-key.yml --limit 20 --json databaseId,status --jq '[.[] | select(.status != "completed")] | length'
 date -u +%Y-%m-%dT%H:%M:%SZ
 doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh copy-and-prove --reject-key-prefix <old_key_prefix> --expect-key-prefix <new_key_prefix>
 ```
+
+The gate is read a second time after the disable, because a run dispatched between the first read and
+the disable would otherwise go unseen. It must print `0` again. Anything else: stop before the `date`
+line, run no copy, and get a CTO ruling.
 
 Expected: every limb `equal`, the Soleur listing is exactly the key set, the legacy listing is unchanged,
 and the last line is `copied sha256=<hex> serial=<n> lineage=<id> new_key_prefix=<8> etag=<etag>`. Record
@@ -839,7 +846,8 @@ Every branch ends, in order:
    doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh delete-destination --reject-key-prefix <old_key_prefix> --expect-key-prefix <new_key_prefix>
    ```
 
-   It prints `deleted` after a delete, or `absent` when the copy never landed. After step 14 the owner
+   It prints `deleted` after a delete, or `absent` when the copy never landed. If it refuses, stop, post
+   the verdict and get a CTO ruling; never delete the token or the config past a refusal. After step 14 the owner
    deletes the copy object `soleur-terraform-state-privileged/web-platform/git-data-root-key/terraform.tfstate`
    in the Soleur dashboard instead (reserved), only in the order given in the
    [`before-boundary` branch](#after-the-revoke-state-meta---side-soleur-prints-before-boundary) and only
@@ -858,14 +866,14 @@ Every branch ends, in order:
    dashboard shows, `66d4f93f7397f196544e9fe84c3557c2`.
 3. The owner deletes the new Soleur Object Read & Write token on account
    `66d4f93f7397f196544e9fe84c3557c2` (reserved).
-4. The agent deletes the branch config (its go), then cleans fallback files:
+4. Unless step 14 already did it, the agent deletes the branch config (its go), then cleans fallback files:
 
    ```bash
    doppler configs delete prd_r2_move_13199 -p soleur-infra-privileged --yes
    doppler run clean --all
    ```
 
-5. The owner deletes the temporary legacy token (reserved).
+5. Unless step 14 already did it, the owner deletes the temporary legacy token (reserved).
 
 A rollback that leaves a second copy of the root key or a live token behind is not complete.
 

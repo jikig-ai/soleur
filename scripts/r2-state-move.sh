@@ -19,8 +19,11 @@
 #   * nothing is ever written to the legacy host.
 # First statement, before `set`: without -p bash imports exported functions (BASH_FUNC_*%%), which
 # shadow builtins such as printf and would see the -K credential line (CTO ruling Q-H, 2026-12-13).
+# The xtrace refusal shares this first case block, ahead of the -p arm, so that no command runs traced
+# before it (lint-shell-trace-credential-refusal Rule A, #7797); `set` adds no x, so one check suffices.
 # shellcheck disable=SC2317  # the expansion after exit 78 runs only if an imported function shadows exit (R-8)
 case "$-" in
+  *x*) builtin printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78; : "${!:?refusal bypassed}" ;;
   *p*) ;;
   *) builtin printf '[FATAL] run only in the launch shape --help prints (/usr/bin/bash --noprofile --norc -p)\n' >&2; exit 78; : "${!:?refusal bypassed}" ;;
 esac
@@ -32,10 +35,6 @@ esac
 # Residual (CTO ruling R-8, 2026-12-13): an exported SHELLOPTS=privileged sets p in $- while bash still
 # imports exported functions. The documented launch runs env -u SHELLOPTS; that shape is deliberate.
 set -euo pipefail
-# shellcheck disable=SC2317  # the expansion after exit 78 runs only if an imported function shadows exit (R-8)
-case "$-" in
-  *x*) printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78; : "${!:?refusal bypassed}" ;;
-esac
 if [[ -n "${BASH_XTRACEFD+x}" ]]; then
   printf '[FATAL] refusing to run with BASH_XTRACEFD set: this script handles a live credential (see #7797)\n' >&2
   exit 78

@@ -1412,7 +1412,7 @@ assert_eq "" "$missing" "vocab: every SAY_WORDS verdict word (labels excepted) i
 rb_only="$(printf '%s\n' fingerprint=DIFFER fingerprint=equal fingerprint=unreadable heartbeat-unreadable log-unreadable resumed | sort -u)"
 want_verdicts="$( { comm -23 <(printf '%s\n' "$w_words") <(printf '%s\n' "$labels"); printf '%s\n' "$rb_only"; } | sort -u)"
 assert_eq "$want_verdicts" "$rb_verdicts" "vocab: the runbook verdict list is exactly SAY_WORDS minus labels plus the runbook's own reads"
-help_reasons="$(grep -oE 'reason=[a-z0-9-]+' <<<"$HELP" | sed 's/^reason=//' | sort -u)"
+help_reasons="$(grep -oE 'reason=[a-z0-9-]+' <<<"$HELP" | sed 's/^reason=//' | sort -u || true)"
 assert_eq 0 "$(tv -n "$help_reasons")" "vocab: --help names reasons"
 assert_eq "" "$(comm -23 <(printf '%s\n' "$help_reasons") <(printf '%s\n' "$w_reasons"))" "vocab: every reason --help names is in SAY_REASONS"
 else
