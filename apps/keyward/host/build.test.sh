@@ -22,9 +22,30 @@ pass=0 fail=0
 ok() { pass=$((pass + 1)); echo "ok   $1"; }
 ko() { fail=$((fail + 1)); echo "FAIL $1" >&2; }
 
-# realpath: build.sh reports resolved paths, and the needles below quote them.
+# The body below is a COPY. The canonical definition lives in
+# plugins/soleur/test/test-helpers.sh; plugins/soleur/test/fixture-dir-operand-assert.test.sh
+# asserts this copy is byte-equal to it. Do not reword it in one file only. #7652
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
+# realpath: build.sh reports resolved paths, and the needles below quote them. Each root is
+# guarded before the trap that removes it, and the first trap names $tmp alone, so a failing
+# second mktemp still removes $tmp (#13942 T3; under set -u a trap naming an unset $outbase
+# would abort before removing anything). `|| exit 2`: this file runs without set -e, so a guard
+# whose definition moved below this point (rc 127) would otherwise be skipped silently.
 tmp=$(realpath "$(mktemp -d "${TMPDIR:-/tmp}/kh-build-test.XXXXXX")") || exit 1
+assert_fixture_dir "$tmp" || exit 2
+trap 'rm -rf "$tmp"' EXIT
 outbase=$(realpath "$(mktemp -d "${TMPDIR:-/tmp}/kh-build-out.XXXXXX")") || exit 1
+assert_fixture_dir "$outbase" || exit 2
 trap 'rm -rf "$tmp" "$outbase"' EXIT
 # The copy sits at <tmp>/keyward/host, so the copy's build.sh treats <tmp>/keyward
 # as apps/keyward; every --out below is under $outbase, outside it.

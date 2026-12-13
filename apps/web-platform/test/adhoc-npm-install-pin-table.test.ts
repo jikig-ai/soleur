@@ -152,6 +152,11 @@ const MANIFEST_CARVEOUTS: { manifest: string; deps: Record<string, string>; why:
     why: "keyward Worker (ADR-341): no dependencies by design; `bun test` runs on bun's built-ins and terraform uploads worker/src as-is",
   },
   {
+    manifest: "apps/factory-orchestrator/worker/package.json",
+    deps: {},
+    why: "factory-orchestrator Worker (ADR-344 Gate 1): no dependencies by design; `bun test` runs on bun's built-ins",
+  },
+  {
     manifest: "plugins/soleur/skills/code-to-prd/test/fixture/package.json",
     deps: {},
     why: "synthetic walker fixture, private, never installed",

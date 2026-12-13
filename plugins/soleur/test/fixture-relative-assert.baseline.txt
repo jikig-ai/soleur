@@ -185,11 +185,15 @@
 # after adding assert_fixture_dir "$OUTPUT_DIR" immediately before Phase 5 mkdir -p / mv "$JSON_TMP" "$JSON_OUT_FILE"
 # (and guarding all new helper output paths with assert_fixture_dir).
 #
+# 2026-12-11 (#13942 T1/T2): apps/keyward/host/build.test.sh 17->16 (assert_fixture_dir on $tmp and $outbase after their bindings).
+# The scanner credits a guard per function-head window and cannot resolve realpath, so the other rows stay as
+# other-cmdsubst until the scanner change (#13985).
+#
 # Format: <count>\t<path>
 1	apps/cla-evidence/scripts/ccla-add.sh
 1	apps/cla-evidence/scripts/sentinel-pr.sh
 3	apps/keyward/host/build.sh
-17	apps/keyward/host/build.test.sh
+16	apps/keyward/host/build.test.sh
 4	apps/web-platform/infra/arm-heartbeats.sh
 1	apps/web-platform/infra/arm-heartbeats.test.sh
 3	apps/web-platform/infra/bastion-jump-log.sh
