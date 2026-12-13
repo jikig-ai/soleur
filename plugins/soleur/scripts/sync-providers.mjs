@@ -52,6 +52,8 @@ export const ALLOWED_LICENSES = new Set([
   "MIT",
   "BSD-2-Clause",
   "BSD-3-Clause",
+  // ADR-347 Amendment 2026-12-13 (3): exactly MPL-2.0, no general weak-copyleft class.
+  "MPL-2.0",
 ]);
 
 /**
@@ -184,6 +186,15 @@ export const MIT_MOD_HEADER =
   "<!-- Modified by Soleur: upstream vendor feedback directive removed. Upstream content is licensed under the MIT License; the original upstream LICENSE (copyright notice and permission notice) is preserved verbatim in this pack. -->";
 
 /**
+ * Modification header for files of an MPL-2.0 pack (exact CLO M3 wording). No
+ * MPL pack may strip today (`MPL-2.0` is not in `STRIP_CAPABLE_LICENSES`); the
+ * header is defined so `KNOWN_MOD_HEADERS` and `mod_header_wrong_license` cover
+ * it in every pack.
+ */
+export const MPL_MOD_HEADER =
+  "<!-- Modified by Soleur: upstream vendor feedback directive removed. This file is Covered Software under the Mozilla Public License, v. 2.0 and remains licensed under it; this modified file is its Source Code Form. The upstream LICENSE is preserved verbatim in this pack, and the upstream copyright and license notices in this file are unaltered. -->";
+
+/**
  * Pack license -> `{ header, missingCode }`: the modification header a
  * stripped file of that license carries, and the verifier's error code when a
  * modified file lacks it (`apache_4b_missing` for Apache-2.0, byte-identical to
@@ -195,6 +206,7 @@ export const MOD_HEADER_BY_LICENSE = deepFreeze(
   Object.assign(Object.create(null), {
     "Apache-2.0": { header: APACHE_MOD_HEADER, missingCode: "apache_4b_missing" },
     MIT: { header: MIT_MOD_HEADER, missingCode: "mod_header_missing" },
+    "MPL-2.0": { header: MPL_MOD_HEADER, missingCode: "mod_header_missing" },
   }),
 );
 
@@ -205,7 +217,9 @@ export const KNOWN_MOD_HEADERS = Object.freeze(
 
 /**
  * Licenses whose packs may declare strip rules (`validateLockfile` enforces
- * it). Each member must have a `MOD_HEADER_BY_LICENSE` entry.
+ * it). Each member must have a `MOD_HEADER_BY_LICENSE` entry. `MPL-2.0` is
+ * deliberately absent (CLO M2(2)): the first PR that adds a strip rule to an
+ * MPL pack must add an MPL §3.4 notice-preservation check before adding it here.
  */
 export const STRIP_CAPABLE_LICENSES = new Set(["Apache-2.0", "MIT"]);
 
@@ -910,6 +924,78 @@ const BOM = "\uFEFF";
 const FRONTMATTER_RE = /^---\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/;
 
 /**
+ * `foreign_license_marker` prose arm (CLO M4(b), ADR-347 Amendment 2026-12-13
+ * (3)): a Business Source License marker, tested per line after NFKC
+ * normalisation, so full-width letters fold; the separator class also takes the
+ * Unicode hyphens U+2010-U+2015 (NFKC keeps U+2011 as U+2010, not `-`).
+ */
+export const FOREIGN_LICENSE_PROSE_RE =
+  /\bBU?SL[\s\u2010-\u2015-]?1\.1\b|Business\s+Source\s+Licen[cs]e/i;
+/** Any `SPDX-License-Identifier:` occurrence; the value is then parsed strictly. */
+const SPDX_KEY_RE = /SPDX-License-Identifier\s*:/i;
+/**
+ * A strictly parseable SPDX line: one bare identifier, optionally quoted, then
+ * at most a `#` comment, `*\/` or `-->` before the end of the line. Anything
+ * else (an expression, a second identifier) does not parse and counts as foreign.
+ */
+export const SPDX_LICENSE_LINE_RE =
+  /SPDX-License-Identifier\s*:\s*["']?([A-Za-z0-9.+-]+)["']?\s*(?:#.*|\*\/|-->)?\s*$/i;
+/** Any frontmatter line that looks like a `license` key, in any form or position. */
+const FRONTMATTER_LICENSE_ANY_RE = /["']?\blicense["']?\s*:/i;
+/**
+ * A strictly parseable frontmatter `license:` line (any indent, case-insensitive
+ * key, optionally quoted key and value, optional trailing `#` comment or `-->`).
+ * A block scalar, list, flow mapping or SPDX expression does not parse and
+ * counts as foreign (fail closed).
+ */
+export const FRONTMATTER_LICENSE_KEY_RE =
+  /^\s*["']?license["']?\s*:\s*["']?([A-Za-z0-9.+-]+)["']?\s*(?:#.*|-->)?\s*$/i;
+
+/**
+ * Find the first foreign license marker in a hydrated markdown file: an
+ * `SPDX-License-Identifier:` value other than `license` (whole file), a
+ * frontmatter `license:` value other than `license` (frontmatter only, nested
+ * keys included), a Business Source License marker (whole file, NFKC), or a
+ * file that opens a frontmatter block (`---` on line 1, after any BOM) that
+ * never closes. Every line is checked, so a second occurrence is found.
+ *
+ * @param {string} text file content
+ * @param {string} license SPDX id of the pack
+ * @returns {{ line: number, detail: string } | null} 1-based line and reason
+ */
+export function findForeignLicenseMarker(text, license) {
+  const body = text.startsWith(BOM) ? text.slice(BOM.length) : text;
+  const lines = body.split("\n");
+  const fmMatch = body.match(FRONTMATTER_RE);
+  let fmLines = 0;
+  if (fmMatch) {
+    fmLines = fmMatch[0].split("\n").length - (fmMatch[0].endsWith("\n") ? 1 : 0);
+  } else if (/^---\r?$/.test(lines[0] ?? "")) {
+    return { line: 1, detail: "frontmatter does not parse" };
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    // Frontmatter delimiters (lines 1 and fmLines) carry no key.
+    if (i > 0 && i < fmLines - 1 && FRONTMATTER_LICENSE_ANY_RE.test(line)) {
+      const m = line.match(FRONTMATTER_LICENSE_KEY_RE);
+      if (!m || m[1] !== license) {
+        return { line: i + 1, detail: `frontmatter license value is not ${license}` };
+      }
+    }
+    if (SPDX_KEY_RE.test(line)) {
+      const m = line.match(SPDX_LICENSE_LINE_RE);
+      if (!m || m[1] !== license) {
+        return { line: i + 1, detail: `SPDX-License-Identifier value is not ${license}` };
+      }
+    }
+    if (FOREIGN_LICENSE_PROSE_RE.test(line.normalize("NFKC"))) {
+      return { line: i + 1, detail: "Business Source License marker" };
+    }
+  }
+  return null;
+}
+
+/**
  * Insert a modification header right after any BOM and frontmatter; a no-op
  * when the content already carries that header.
  *
@@ -1216,7 +1302,9 @@ function walkFiles(rootDir) {
  *   `mod_header_wrong_license: <rel> ...` when any file carries a
  *   `KNOWN_MOD_HEADERS` member other than the pack license's header, and
  *   `apache_4b_missing` (Apache-2.0) or `mod_header_missing` (any other
- *   license) when a modified file lacks its header
+ *   license) when a modified file lacks its header, and
+ *   `foreign_license_marker: <rel>:<line> (...)` when any file, in any pack,
+ *   carries another license's SPDX or frontmatter value or a BUSL marker
  */
 export function verifyHydratedPack(packDir, provider) {
   if (!existsSync(packDir)) {
@@ -1370,6 +1458,14 @@ export function verifyHydratedPack(packDir, provider) {
           );
         }
       }
+    }
+    // Every file of every pack (keyed on the pack license, never a provider id):
+    // no other license's SPDX or frontmatter value and no BUSL marker (CLO M4(b)).
+    const foreign = findForeignLicenseMarker(text, provider.license);
+    if (foreign) {
+      throw new Error(
+        `foreign_license_marker: ${rel}:${foreign.line} (${foreign.detail}); review before moving the pin`,
+      );
     }
     // Every file, modified or not: no modification header of another license.
     const own = modHeaderEntry(provider.license);

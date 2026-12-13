@@ -43,6 +43,7 @@ import {
   validateLockfile,
   verifyHydratedPack,
 } from "../scripts/sync-providers.mjs";
+import * as sp from "../scripts/sync-providers.mjs";
 
 interface ProviderScanAllowlistEntry {
   path: string;
@@ -1534,15 +1535,15 @@ describe("Guard 3 — license-keyed modification header", () => {
     );
   });
 
-  test("MOD_HEADER_BY_LICENSE is a null-prototype, deep-frozen two-entry table; KNOWN_MOD_HEADERS derives from it", () => {
+  test("MOD_HEADER_BY_LICENSE is a null-prototype, deep-frozen table; KNOWN_MOD_HEADERS derives from it", () => {
     expect(Object.getPrototypeOf(MOD_HEADER_BY_LICENSE)).toBeNull();
     expect(Object.isFrozen(MOD_HEADER_BY_LICENSE)).toBe(true);
-    expect(Object.keys(MOD_HEADER_BY_LICENSE)).toEqual(["Apache-2.0", "MIT"]);
+    expect(Object.keys(MOD_HEADER_BY_LICENSE)).toEqual(["Apache-2.0", "MIT", "MPL-2.0"]);
     expect(MOD_HEADER_BY_LICENSE["Apache-2.0"]).toEqual({ header: APACHE_MOD_HEADER, missingCode: "apache_4b_missing" });
     expect(MOD_HEADER_BY_LICENSE.MIT).toEqual({ header: MIT_MOD_HEADER, missingCode: "mod_header_missing" });
     for (const k of Object.keys(MOD_HEADER_BY_LICENSE)) expect(Object.isFrozen(MOD_HEADER_BY_LICENSE[k])).toBe(true);
     expect(Object.isFrozen(KNOWN_MOD_HEADERS)).toBe(true);
-    expect([...KNOWN_MOD_HEADERS]).toEqual([APACHE_MOD_HEADER, MIT_MOD_HEADER]);
+    expect([...KNOWN_MOD_HEADERS]).toEqual([APACHE_MOD_HEADER, MIT_MOD_HEADER, sp.MPL_MOD_HEADER]);
   });
 
   test("row1: an MIT strip yields exactly the MIT header and never the Apache one", () => {
@@ -1724,6 +1725,275 @@ fi
         { provider: "azure", path: "skills/b/SKILL.md", rule_ids: ["path-traversal-absolute", "zero-width-char"] },
       ]);
       expect(reviewReportEntries("azure", null)).toEqual([]);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// terraform (hashicorp/agent-skills, MPL-2.0): plan Guard Contract, Guard 3 rows 9-13b,
+// Guard 5 (foreign_license_marker, every provider; CLO M4(b), CTO C1) and Guard 6.
+// New symbols are read through the namespace import so a missing export fails only its
+// own tests (TS11). Every fixture is synthetic; every hydrateProvider call passes tarGzBuffer.
+// ---------------------------------------------------------------------------
+
+const MPL_LICENSE_TEXT = "Mozilla Public License Version 2.0\n==================================\n";
+const TF_INCLUDE = ["plugins/terraform/skills/**/*.md"];
+const TF_EXCLUDE = ["plugins/terraform/skills/terraform-policy/examples/**"];
+const CLO_M3_MPL_HEADER =
+  "<!-- Modified by Soleur: upstream vendor feedback directive removed. This file is Covered Software under the Mozilla Public License, v. 2.0 and remains licensed under it; this modified file is its Source Code Form. The upstream LICENSE is preserved verbatim in this pack, and the upstream copyright and license notices in this file are unaltered. -->";
+
+function tfTar(files: Record<string, string>, license = MPL_LICENSE_TEXT): Buffer {
+  return buildTarGz([
+    { name: "agent-skills-aaa/LICENSE", content: license },
+    ...Object.entries(files).map(([name, content]) => ({ name: `agent-skills-aaa/${name}`, content })),
+  ]);
+}
+
+function tfProvider(tar: Buffer, overrides: Partial<ProviderLockEntry> = {}): ProviderLockEntry {
+  return makeProvider(tar, {
+    id: "terraform",
+    display_name: "HashiCorp Terraform",
+    repo: "hashicorp/agent-skills",
+    license: "MPL-2.0",
+    license_sha256: sha256(MPL_LICENSE_TEXT),
+    include_globs: TF_INCLUDE,
+    exclude_globs: TF_EXCLUDE,
+    strip_rules: [],
+    entry_skill: null,
+    ...overrides,
+  });
+}
+
+const flm = (rel: string, line: number, detail: string) =>
+  `foreign_license_marker: ${rel}:${line} (${detail}); review before moving the pin`;
+const SPDX_DETAIL = (license: string) => `SPDX-License-Identifier value is not ${license}`;
+const FM_DETAIL = (license: string) => `frontmatter license value is not ${license}`;
+const FM_UNPARSED = "frontmatter does not parse";
+const BUSL_DETAIL = "Business Source License marker";
+const TF_A = "plugins/terraform/skills/a/SKILL.md";
+const TF_B = "plugins/terraform/skills/b/SKILL.md";
+const TF_FM = "---\nname: a\ncopyright: Copyright Example Corp. 2026\nlicense: MPL-2.0\n---\n\n# A\n";
+
+type ForeignFinder = (text: string, license: string) => { line: number; detail: string } | null;
+const findForeign = (text: string, license: string) => {
+  const fn = sp.findForeignLicenseMarker as ForeignFinder | undefined;
+  return typeof fn === "function" ? fn(text, license) : "missing-export";
+};
+
+async function tfTamperedVerify(files: Record<string, string>, tamper: Record<string, string>) {
+  return withTmp("soleur-prov-tf-", async (tmp) => {
+    const tar = tfTar(files);
+    const provider = tfProvider(tar);
+    const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+    for (const [rel, content] of Object.entries(tamper)) rehashFile(res.packDir, rel, content);
+    let thrown: unknown = null;
+    try {
+      verifyHydratedPack(res.packDir, provider);
+    } catch (err) {
+      thrown = err;
+    }
+    return thrown instanceof Error ? thrown.message : null;
+  });
+}
+
+describe("terraform group — ALLOWED_LICENSES admits exactly MPL-2.0 (CLO M1)", () => {
+  test("ALLOWED_LICENSES is exactly Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause and MPL-2.0", () => {
+    expect([...sp.ALLOWED_LICENSES].sort()).toEqual(["Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "MIT", "MPL-2.0"]);
+  });
+
+  test("validateLockfile accepts an MPL-2.0 provider and rejects LGPL-2.1, EPL-2.0 and CC-BY-4.0", () => {
+    const tar = tfTar({ [TF_A]: "# A\n" });
+    expect(() => validateLockfile({ schema_version: 1, providers: [tfProvider(tar)] })).not.toThrow();
+    for (const license of ["LGPL-2.1", "EPL-2.0", "CC-BY-4.0"]) {
+      expect(() => validateLockfile({ schema_version: 1, providers: [tfProvider(tar, { license })] })).toThrow(
+        `lockfile_invalid: terraform.license "${license}" not in allowlist`,
+      );
+    }
+  });
+});
+
+describe("terraform group — Guard 3 MPL rows (CLO M3, CTO U6)", () => {
+  const SECTION = "# T\n\n## Reporting Issues\n\nx\n\n## Next\n";
+
+  test("row11: modHeaderFor(\"MPL-2.0\") is MPL_MOD_HEADER, the exact CLO M3 string", () => {
+    expect(sp.MPL_MOD_HEADER).toBe(CLO_M3_MPL_HEADER);
+    expect(modHeaderFor("MPL-2.0")).toBe(CLO_M3_MPL_HEADER);
+    expect(MOD_HEADER_BY_LICENSE["MPL-2.0"]).toEqual({ header: CLO_M3_MPL_HEADER, missingCode: "mod_header_missing" });
+    expect(Object.isFrozen(MOD_HEADER_BY_LICENSE["MPL-2.0"])).toBe(true);
+    expect([...KNOWN_MOD_HEADERS]).toEqual([APACHE_MOD_HEADER, MIT_MOD_HEADER, CLO_M3_MPL_HEADER]);
+    expect(STRIP_CAPABLE_LICENSES.has("MPL-2.0")).toBe(false);
+  });
+
+  test("row9: an MPL pack file carrying the Apache header fails mod_header_wrong_license", async () => {
+    const msg = await tfTamperedVerify({ [TF_A]: "# A\n" }, { [TF_A]: `${APACHE_MOD_HEADER}\n\n# A\n` });
+    expect(msg).toBe(`mod_header_wrong_license: ${TF_A} carries a modification header that is not the MPL-2.0 header`);
+  });
+
+  test("row10: an MPL pack whose second file carries the MIT header fails, naming the second file", async () => {
+    const msg = await tfTamperedVerify({ [TF_A]: "# A\n", [TF_B]: "# B\n" }, { [TF_B]: `${MIT_MOD_HEADER}\n\n# B\n` });
+    expect(msg).toBe(`mod_header_wrong_license: ${TF_B} carries a modification header that is not the MPL-2.0 header`);
+  });
+
+  test("row12b: strip rules on an MPL-2.0 provider fail validateLockfile; no strip rules validate", () => {
+    const tar = tfTar({ [TF_A]: "# A\n" });
+    expect(() =>
+      validateLockfile({ schema_version: 1, providers: [tfProvider(tar, { strip_rules: [AZURE_REPORTING_ISSUES_RULE] })] }),
+    ).toThrow('lockfile_invalid: terraform.strip_rules_unsupported_license: license "MPL-2.0" is not strip-capable');
+    expect(() => validateLockfile({ schema_version: 1, providers: [tfProvider(tar)] })).not.toThrow();
+  });
+
+  test("row13b must-PASS: no eager header lookup — an MPL pack with no strip rules passes through byte-identical", async () => {
+    expect(scrubProviderFile(SECTION, [], "MPL-2.0")).toEqual({ content: SECTION, modified: false });
+    await withTmp("soleur-prov-tf13-", async (tmp) => {
+      const tar = tfTar({ [TF_A]: SECTION });
+      const provider = tfProvider(tar);
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      expect(res.modifiedCount).toBe(0);
+      expect(readFileSync(join(res.packDir, TF_A), "utf8")).toBe(SECTION);
+      expect(() => verifyHydratedPack(res.packDir, provider)).not.toThrow();
+    });
+  });
+});
+
+describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every provider)", () => {
+  test("row1: an SPDX line naming another license fails verify with the full message", async () => {
+    const msg = await tfTamperedVerify({ [TF_A]: "# A\n" }, { [TF_A]: "# A\n\n<!-- SPDX-License-Identifier: GPL-3.0-only -->\n" });
+    expect(msg).toBe(flm(TF_A, 3, SPDX_DETAIL("MPL-2.0")));
+  });
+
+  test("row2: a nested frontmatter license value naming another license fails verify", async () => {
+    const msg = await tfTamperedVerify({ [TF_A]: "# A\n" }, { [TF_A]: "---\nname: a\nmetadata:\n  license: Apache-2.0\n---\n# A\n" });
+    expect(msg).toBe(flm(TF_A, 4, FM_DETAIL("MPL-2.0")));
+  });
+
+  test("row3: Business Source License prose fails verify", async () => {
+    const msg = await tfTamperedVerify({ [TF_A]: "# A\n" }, { [TF_A]: "# A\n\nLicensed under the Business Source License 1.1\n" });
+    expect(msg).toBe(flm(TF_A, 3, BUSL_DETAIL));
+  });
+
+  test("row4: a clean first file does not hide a BUSL-1.1 marker in the second", async () => {
+    const msg = await tfTamperedVerify({ [TF_A]: TF_FM, [TF_B]: "# B\n" }, { [TF_B]: "# B\n\nSee BUSL-1.1.\n" });
+    expect(msg).toBe(flm(TF_B, 3, BUSL_DETAIL));
+  });
+
+  test("row4b: every occurrence is checked, so the second SPDX line or nested key is named", () => {
+    expect(
+      findForeign("<!-- SPDX-License-Identifier: MPL-2.0 -->\n\n<!-- SPDX-License-Identifier: GPL-3.0-only -->\n", "MPL-2.0"),
+    ).toEqual({ line: 3, detail: SPDX_DETAIL("MPL-2.0") });
+    expect(findForeign("---\nlicense: MPL-2.0\nmetadata:\n  license: Apache-2.0\n---\n# A\n", "MPL-2.0")).toEqual({
+      line: 4,
+      detail: FM_DETAIL("MPL-2.0"),
+    });
+  });
+
+  test("row4d must-PASS: a fenced YAML license line after the closing --- is body text, not frontmatter", () => {
+    expect(findForeign("---\nlicense: MPL-2.0\n---\n\n```yaml\nlicense: Apache-2.0\n```\n", "MPL-2.0")).toBeNull();
+  });
+
+  test.each([
+    ["an SPDX expression in the license key", "---\nlicense: MPL-2.0 OR GPL-3.0\n---\n# A\n", 2, FM_DETAIL("MPL-2.0")],
+    ["a quoted license key naming another license", '---\n"license": Apache-2.0\n---\n# A\n', 2, FM_DETAIL("MPL-2.0")],
+    ["a flow mapping", "---\nmetadata: {license: MIT}\n---\n# A\n", 2, FM_DETAIL("MPL-2.0")],
+    ["an unparseable frontmatter", "---\nname: a\n# never closed\n", 1, FM_UNPARSED],
+    ["HashiCorp's BSL 1.1 wording", "# A\n\nThe CLI moved to the BSL 1.1.\n", 3, BUSL_DETAIL],
+    ["the British spelling", "# A\nBusiness Source Licence\n", 2, BUSL_DETAIL],
+    ["a non-breaking hyphen", "# A\nBUSL‑1.1\n", 2, BUSL_DETAIL],
+    ["full-width letters (NFKC)", "# A\nＢＵＳＬ-1.1\n", 2, BUSL_DETAIL],
+    ["an SPDX expression on an SPDX line", "// SPDX-License-Identifier: MPL-2.0 OR MIT\n", 1, SPDX_DETAIL("MPL-2.0")],
+  ])("row4e fail-open form: %s is foreign in an MPL pack", (_name, text, line, detail) => {
+    expect(findForeign(text, "MPL-2.0")).toEqual({ line, detail });
+  });
+
+  test("row4c parsing forms: quoted and commented values pass; a BOM does not hide frontmatter; a block scalar is foreign", () => {
+    expect(findForeign('---\nlicense: "MIT"\n---\n# A\n', "MIT")).toBeNull();
+    expect(findForeign("---\nlicense: MIT # note\n---\n# A\n", "MIT")).toBeNull();
+    expect(findForeign("﻿---\nlicense: Apache-2.0\n---\n# A\n", "MIT")).toEqual({ line: 2, detail: FM_DETAIL("MIT") });
+    expect(findForeign("---\nlicense: >-\n  MIT\n---\n# A\n", "MIT")).toEqual({ line: 2, detail: FM_DETAIL("MIT") });
+    expect(findForeign("/* SPDX-License-Identifier: MIT */\n", "MIT")).toBeNull();
+  });
+
+  test("row5 must-PASS: the pack's own license value passes in an MPL pack and in an MIT pack", async () => {
+    await withTmp("soleur-prov-tf5-", async (tmp) => {
+      const tar = tfTar({ [TF_A]: TF_FM, [TF_B]: "# B\n\n<!-- SPDX-License-Identifier: MPL-2.0 -->\n" });
+      const provider = tfProvider(tar);
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      expect(() => verifyHydratedPack(res.packDir, provider)).not.toThrow();
+    });
+    await withTmp("soleur-prov-tf5m-", async (tmp) => {
+      const tar = azureTar({ "skills/a/SKILL.md": "---\nname: a\nlicense: MIT\n---\n# A\n" });
+      const provider = azureProvider(tar);
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      expect(() => verifyHydratedPack(res.packDir, provider)).not.toThrow();
+    });
+    expect(findForeign("---\nlicense: MPL-2.0\n---\n", "MIT")).toEqual({ line: 2, detail: FM_DETAIL("MIT") });
+  });
+
+  test("an Apache pack is checked too: the marker is keyed on the pack license, never on a provider id", async () => {
+    await withTmp("soleur-prov-tf5a-", async (tmp) => {
+      const tar = googleTar({ "skills/a/SKILL.md": "# A\n" });
+      const provider = googleProvider(tar);
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      rehashFile(res.packDir, "skills/a/SKILL.md", "# A\n\n<!-- SPDX-License-Identifier: BUSL-1.1 -->\n");
+      expect(() => verifyHydratedPack(res.packDir, provider)).toThrow(flm("skills/a/SKILL.md", 3, SPDX_DETAIL("Apache-2.0")));
+    });
+  });
+
+  test("row6: the exported marker regexes are stateless (no g or y flag)", () => {
+    const cases: Array<[unknown, string]> = [
+      [sp.FOREIGN_LICENSE_PROSE_RE, "BUSL-1.1"],
+      [sp.SPDX_LICENSE_LINE_RE, "SPDX-License-Identifier: MIT"],
+      [sp.FRONTMATTER_LICENSE_KEY_RE, "license: MIT"],
+    ];
+    for (const [re, hit] of cases) {
+      expect(re).toBeInstanceOf(RegExp);
+      const r = re as RegExp;
+      expect(r.flags).not.toMatch(/[gy]/);
+      expect(r.test(hit)).toBe(true);
+      expect(r.test(hit)).toBe(true);
+    }
+  });
+});
+
+describe("terraform group — Guard 6 scope and byte identity (CTO U2, CLO M2(1))", () => {
+  test("row3: the terraform globs keep only plugins/terraform/skills markdown outside terraform-policy/examples", async () => {
+    await withTmp("soleur-prov-tf6-", async (tmp) => {
+      const tar = tfTar({
+        [TF_A]: "# A\n",
+        [TF_B]: "# B\n",
+        "plugins/packer/skills/p/SKILL.md": "# P\n",
+        "plugins/terraform/skills/terraform-policy/examples/conversion/x/README.md": "# X\n",
+        "plugins/terraform/skills/terraform-policy/examples/conversion/x/x.sentinel": "rule = true\n",
+        ".claude-plugin/marketplace.json": "{}",
+        "plugins/terraform/plugin.json": "{}",
+        "plugins/terraform/skills/a/scripts/list.sh": "echo x\n",
+      });
+      const provider = tfProvider(tar);
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      const meta = JSON.parse(readFileSync(join(res.packDir, ".hydrated.json"), "utf8"));
+      expect(Object.keys(meta.file_sha256s).sort()).toEqual([TF_A, TF_B]);
+      expect(existsSync(join(res.packDir, ".claude-plugin"))).toBe(false);
+      expect(existsSync(join(res.packDir, "plugins/packer"))).toBe(false);
+      expect(existsSync(join(res.packDir, "plugins/terraform/plugin.json"))).toBe(false);
+    });
+  });
+
+  test("row5: with no strip rules every hydrated file equals its tarball member byte for byte", async () => {
+    const files: Record<string, string> = {
+      [TF_A]: TF_FM,
+      [TF_B]: "# B\r\n\r\n## Reporting Issues\r\n\r\ntrailing  \n\n\n",
+      "plugins/terraform/skills/b/references/notes.md": "﻿---\nlicense: MPL-2.0\n---\nbody without newline",
+    };
+    await withTmp("soleur-prov-tf6b-", async (tmp) => {
+      const tar = tfTar(files);
+      const provider = tfProvider(tar);
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      const meta = JSON.parse(readFileSync(join(res.packDir, ".hydrated.json"), "utf8"));
+      expect(meta.modified_files).toEqual([]);
+      for (const [rel, content] of Object.entries(files)) {
+        expect(meta.file_sha256s[rel]).toBe(sha256(content));
+        expect(readFileSync(join(res.packDir, rel), "utf8")).toBe(content);
+      }
+      expect(() => verifyHydratedPack(res.packDir, provider)).not.toThrow();
     });
   });
 });
