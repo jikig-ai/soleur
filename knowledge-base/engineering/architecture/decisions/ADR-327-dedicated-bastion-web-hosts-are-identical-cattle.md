@@ -812,7 +812,7 @@ no-ops, and it runs the rotation gate (`ci_key_rotation_gate`) before the apply.
   - M1 adds the root and its workflow (no caller changes).
   - M2 accepts the new public key on web-1 and web-2 and mints the narrow project's read token.
   - M3 cuts every caller over to the narrow project.
-  - M4 rebuilds the bastion with only the new key, deletes the three old keys from `prd_terraform`, and destroys the old `ci_ssh` Access token.
+  - M4 rebuilds the bastion with only the new key, deletes the three old keys from `prd_terraform`, and destroys the old `ci_ssh` Access token and its precedence-1 policy. Until then the main root's ssh. application carries `prevent_destroy` (a replace would delete the new root's policy with it), and the new root's plan compares its committed application id with the live application (CTO V1, 2026-12-13); M4 moves the application into the new root or keeps that guard.
   - The J-d plan is gated on M4 (CTO E5).
 - **Endpoint.** The root's backend names the Soleur account's R2 host: the same host, privileged bucket and
   `GIT_DATA_ROOT_STATE_AWS_*` pair as `git-data-root-key` after #13199 P3 (#14068, runbook step 11). CTO ruling

@@ -2042,8 +2042,24 @@ eq "uf_c_during control read passes bounded --since 10m --limit 60" \
 _fault_during="$(grep -F -v 'agent_sessions_live=' "$FX/bsq_argv" | grep -cE '^--since 2026-12-10T10:00:00Z --grep .+ --limit 400$' || true)"
 eq "uf_c_during fault reads keep merge-time --since and --limit 400 across all 5 phrases" "$_fault_during" "5"
 
+# zero_drift's :(exclude) set must equal the main push apply's `!apps/web-platform/infra/<root>/**` negations, both read
+# from the real files: a sub-root the push apply does not route (a dispatch-only root) cannot reach the main root's
+# No-changes plan, so a diff there is not drift; the next such root added to one list and not the other reds here.
+zd_wf="$(python3 -I -c '
+import re, sys, yaml
+w = yaml.safe_load(open(sys.argv[1]))
+on = w.get(True) or w.get("on") or {}
+for p in ((on.get("push") or {}).get("paths") or []):
+    m = re.fullmatch(r"!(apps/web-platform/infra/[A-Za-z0-9_.-]+)/\*\*", str(p))
+    if m:
+        print(m.group(1))
+' "$REPO_ROOT/.github/workflows/apply-web-platform-infra.yml" | LC_ALL=C sort | paste -sd, -)"
+zd_sut="$(grep -oE "^[[:space:]]+':\(exclude\)[^']+' " "$SUT" | sed -E "s/^[[:space:]]+':\(exclude\)([^']+)' $/\1/" | LC_ALL=C sort | paste -sd, -)"
+ok "zero_drift parity: the push apply's sub-root negations were read (non-empty)" "$([[ -n "$zd_wf" ]]; echo $?)"
+eq "zero_drift parity: the preflight's :(exclude) set equals apply-web-platform-infra.yml's push.paths !apps/web-platform/infra/<root>/** negations" "$zd_sut" "$zd_wf"
+
 echo
-MIN_CASES=606
+MIN_CASES=608
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

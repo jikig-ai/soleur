@@ -2083,10 +2083,11 @@ describe("terraform stream key-material redaction (#11294, every workflow)", () 
       expect(webLeaks, `web root declares ${a}`).toContain(a);
     }
     expect((rootLeaks("apps/web-platform/infra/inngest-provision-rehearsal") ?? []).length, "the inngest rehearsal root declares random_id keys").toBeGreaterThan(0);
-    for (const clean of ["apps/web-platform/infra/sentry", "apps/web-platform/infra/git-data-root-key", "apps/web-platform/infra/rung2-rehearsal",
-      "apps/web-platform/infra/ci-ssh-key-root"]) { // #13786: tls_private_key, no random_*
+    for (const clean of ["apps/web-platform/infra/sentry", "apps/web-platform/infra/git-data-root-key", "apps/web-platform/infra/rung2-rehearsal"]) {
       if (existsSync(resolve(REPO_ROOT, clean))) expect(rootLeaks(clean), `${clean} is a resolved root with no key-bearing random_*`).toEqual([]);
     }
+    // #13786: this branch adds the ci-ssh key root (tls_private_key, no random_*), so it is asserted unconditionally.
+    expect(rootLeaks("apps/web-platform/infra/ci-ssh-key-root"), "apps/web-platform/infra/ci-ssh-key-root is a resolved root with no key-bearing random_*").toEqual([]);
     // Every non-redacting step is on a root classified clean (not unresolved), and the web root has none at all.
     for (const s of steps.filter((x) => !hasRedactor(x))) expect(rootLeaks(s.dir), `${id(s)} root`).toEqual([]);
     expect(steps.filter((s) => s.dir === WEB_ROOT && !hasRedactor(s)).map(id)).toEqual([]);

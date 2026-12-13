@@ -9,6 +9,8 @@
 #     (.terraform/terraform.tfstate). The backend pair is the loader's GIT_DATA_ROOT_STATE_* pair only.
 #   - Terraform's inputs are three values read BY NAME from prd_terraform (no `doppler run`, no name transformer), so
 #     the main root's DEPLOY_SSH_PRIVATE_KEY and the rest of that config never enter this job's Terraform environment.
+#     The gate step reads a fourth name, CF_TUNNEL_ID, and the gate library reads CF_API_TOKEN itself; all four reads
+#     use the legacy DOPPLER_TOKEN, which reaches prd_terraform only.
 #   - The allowlist admits a create of a declared address or a no-op, nothing else; the C2 rotation gate grades the
 #     saved plan (the first apply creates the key, so it needs the jump holder on a web host: run it in the web-1
 #     window); the apply is bound to the graded bytes.
@@ -111,8 +113,10 @@ jobs:
           STATE_BUCKET: ${{ steps.creds.outputs.git-data-root-state-bucket }}
         run: |
           set -euo pipefail
-          # Refuses an exported TF_* outside the allow-set (TF_CLI_ARGS*, TF_DATA_DIR, TF_WORKSPACE, TF_CLI_CONFIG_FILE,
-          # TERRAFORM_CONFIG), an auto-loaded input file, a local change, and a non-default workspace.
+          # Refuses every exported TF_* except TF_VAR_*, TF_IN_AUTOMATION and TF_STATE_AWS_* (so TF_CLI_ARGS*,
+          # TF_DATA_DIR, TF_WORKSPACE, TF_CLI_CONFIG_FILE and TERRAFORM_CONFIG are refused), an auto-loaded input file, a
+          # local change, and a non-default workspace. Its remedy text names the main root's push apply; for this
+          # dispatch-only root the remedy is a PR to main, then a re-dispatch.
           # shellcheck source=tests/scripts/lib/apply-refusals.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/apply-refusals.sh"
           terraform init -input=false -lockfile=readonly -backend-config="bucket=${STATE_BUCKET}"
@@ -122,7 +126,10 @@ jobs:
         working-directory: ${{ env.CI_SSH_KEY_DIR }}
         run: |
           set -euo pipefail
-          b="$(jq -r '.backend.config.bucket // ""' .terraform/terraform.tfstate 2>/dev/null)" || b=""
+          b="$(jq -r '.backend.config.bucket // ""' .terraform/terraform.tfstate 2>/dev/null)" || {
+            echo "::error::verdict=ci_ssh_key_root_bucket_refused stage=after-init .terraform/terraform.tfstate could not be read, so the initialized backend is unknown (a failed read, not an empty bucket)."
+            exit 1
+          }
           if [[ "$b" != "soleur-terraform-state-privileged" ]]; then
             echo "::error::verdict=ci_ssh_key_root_bucket_refused stage=after-init the initialized backend's bucket is '${b}', not soleur-terraform-state-privileged."
             exit 1
@@ -137,15 +144,21 @@ jobs:
         run: |
           set -euo pipefail
           unreadable() { echo "::error::verdict=ci_ssh_key_root_input_unreadable name=$1 the read failed."; exit 1; }
+          # stderr is dropped: a Doppler auth error can quote a token prefix, which no mask covers. The verdict names the input.
           # shellcheck disable=SC2034  # the three are read by indirection (${!v}) below
-          cf_api_token="$(doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain)" || unreadable CF_API_TOKEN
+          cf_api_token="$(doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain 2>/dev/null)" || unreadable CF_API_TOKEN
           # shellcheck disable=SC2034
-          cf_account_id="$(doppler secrets get CF_ACCOUNT_ID -p soleur -c prd_terraform --plain)" || unreadable CF_ACCOUNT_ID
+          cf_account_id="$(doppler secrets get CF_ACCOUNT_ID -p soleur -c prd_terraform --plain 2>/dev/null)" || unreadable CF_ACCOUNT_ID
           # shellcheck disable=SC2034
-          cf_zone_id="$(doppler secrets get CF_ZONE_ID -p soleur -c prd_terraform --plain)" || unreadable CF_ZONE_ID
+          cf_zone_id="$(doppler secrets get CF_ZONE_ID -p soleur -c prd_terraform --plain 2>/dev/null)" || unreadable CF_ZONE_ID
           for v in cf_api_token cf_account_id cf_zone_id; do
             if [[ -z "${!v}" ]]; then
               echo "::error::verdict=ci_ssh_key_root_input_empty name=${v} the read returned nothing."
+              exit 1
+            fi
+            # ::add-mask:: masks one line: a value with an internal newline would print its later lines.
+            if [[ "${!v}" == *$'\n'* ]]; then
+              echo "::error::verdict=ci_ssh_key_root_input_multiline name=${v} the value holds a newline, which one mask line cannot cover."
               exit 1
             fi
             printf '::add-mask::%s\n' "${!v}"
@@ -165,8 +178,8 @@ jobs:
       # the plan carries the private key and the plan inputs. The program reads only .resource_changes[] .address,
       # .change.actions, .change.importing and .previous_address, and prints only addresses and action words.
       # Accepted: a create of a declared address, or a no-op (a re-run after a partial apply passes). Refused: any
-      # update, delete, replace or forget, any undeclared address (a data.* read included), an import, and a
-      # previous_address outside the declared set. create_addrs equals the root's addresses (ci-ssh-key-root.test.sh).
+      # update, delete, replace or forget, any undeclared address (a data.* read included), an import, and any
+      # previous_address (a moved address, even between two declared addresses). create_addrs equals the root's addresses (ci-ssh-key-root.test.sh).
       # NO `if:` and NO `continue-on-error` from here through the apply (pinned by the suite).
       - name: Refuse any plan but creates and no-ops (allowlist)
         id: allowlist
@@ -185,7 +198,7 @@ jobs:
             "tls_private_key.ci_ssh"
           ];
           def declared($a): any(create_addrs[]; . == $a);
-          def allowed: declared(.[0]) and .[2] == null and (.[3] == null or declared(.[3]))
+          def allowed: declared(.[0]) and .[2] == null and .[3] == null
                        and (.[1] == ["no-op"] or .[1] == ["create"]);
           if length != 1 or (.[0] | type) != "object" or (.[0] | has("format_version") | not)
              or (.[0].resource_changes | type) != "array" or (.[0].resource_changes | length) == 0
@@ -199,17 +212,19 @@ jobs:
                 | if ($bad | length) == 0
                   then "verdict=ok", ($c[] | select(.[1] != ["no-op"]) | "change \(.[0]) \(.[1] | join(","))")
                   else "verdict=ci_ssh_key_root_non_additive",
-                       ($bad[] | "refused \(.[0]) \(.[1] | join(","))\(if .[2] != null then " importing" else "" end)\(if .[3] != null and (declared(.[3]) | not) then " moved" else "" end)")
+                       ($bad[] | "refused \(.[0]) \(.[1] | join(","))\(if .[2] != null then " importing" else "" end)\(if .[3] != null then " moved" else "" end)")
                   end
               end
           end
           JQ
           )"
-          rc=0
-          report="$(terraform show -json "$RUNNER_TEMP/tfplan" | jq -r -s "$program")" || rc=$?
+          report="$(terraform show -json "$RUNNER_TEMP/tfplan" | jq -r -s "$program"; echo "rc=${PIPESTATUS[0]},${PIPESTATUS[1]}")"
+          rcs="${report##*$'\n'}"
+          report="${report%$'\n'*}"
+          [[ "$report" == "$rcs" ]] && report=""
           verdict="${report%%$'\n'*}"
-          if [[ "$rc" -ne 0 || -z "$verdict" ]]; then
-            echo "::error::verdict=ci_ssh_key_root_plan_unreadable the saved plan could not be read as JSON (rc=${rc}). An unreadable plan is not an empty plan."
+          if [[ "$rcs" != "rc=0,0" || -z "$verdict" ]]; then
+            echo "::error::verdict=ci_ssh_key_root_plan_unreadable the saved plan could not be read (${rcs}: terraform show, then jq). An unreadable plan is not an empty plan."
             exit 1
           fi
           case "$verdict" in
@@ -219,7 +234,7 @@ jobs:
               echo "changes=${n}" >> "$GITHUB_OUTPUT"
               ;;
             verdict=ci_ssh_key_root_plan_unreadable)
-              echo "::error::${verdict} the plan JSON is not a plan with a non-empty resource_changes list."
+              echo "::error::${verdict} the plan JSON is not one plan document with a non-empty resource_changes list of string addresses and string-array actions."
               exit 1
               ;;
             verdict=ci_ssh_key_root_non_additive)
@@ -245,14 +260,14 @@ jobs:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         run: |
           set -euo pipefail
-          TUNNEL_ID="$(doppler secrets get CF_TUNNEL_ID -p soleur -c prd_terraform --plain)" || { echo "::error::CF_TUNNEL_ID could not be read from prd_terraform; the gate cannot read the live jump holder. This apply has not run."; exit 1; }
+          TUNNEL_ID="$(doppler secrets get CF_TUNNEL_ID -p soleur -c prd_terraform --plain 2>/dev/null)" || { echo "::error::CF_TUNNEL_ID could not be read from prd_terraform; the gate cannot read the live jump holder. This apply has not run."; exit 1; }
+          # The account id was refused-if-empty and masked by the tfvars step.
           TUNNEL_ACCOUNT_ID="${TF_VAR_cf_account_id:-}"
-          if [[ -z "$TUNNEL_ID" || -z "$TUNNEL_ACCOUNT_ID" ]]; then
-            echo "::error::the tunnel id or account id is empty; the gate cannot read the live jump holder. This apply has not run."
+          if [[ -z "$TUNNEL_ID" || "$TUNNEL_ID" == *$'\n'* ]]; then
+            echo "::error::the tunnel id is empty or multi-line; the gate cannot read the live jump holder. This apply has not run."
             exit 1
           fi
           printf '::add-mask::%s\n' "$TUNNEL_ID"
-          printf '::add-mask::%s\n' "$TUNNEL_ACCOUNT_ID"
           export TUNNEL_ID TUNNEL_ACCOUNT_ID
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
@@ -282,7 +297,7 @@ jobs:
           refuse() { echo "::error::verdict=ci_ssh_key_root_publish_refused reason=$1"; exit 1; }
           case "${CHANGES:-}" in ''|*[!0-9]*) refuse changes_unreadable ;; esac
           if [[ "$CHANGES" -gt 0 ]]; then result=applied; else result=noop; fi
-          state="$(terraform show -json | jq -c '[.values.root_module.resources[] | select(.address == "tls_private_key.ci_ssh") | .values | {public_key_openssh, public_key_fingerprint_sha256}]')"
+          state="$(terraform show -json | jq -c '[.values.root_module.resources[] | select(.address == "tls_private_key.ci_ssh") | .values | {public_key_openssh, public_key_fingerprint_sha256}]')" || refuse state_read_failed
           pub="$(jq -r 'if length == 1 then .[0].public_key_openssh else "" end' <<<"$state" | head -n1)"
           fp="$(jq -r 'if length == 1 then .[0].public_key_fingerprint_sha256 else "" end' <<<"$state")"
           [[ "$pub" =~ ^ssh-ed25519\ [A-Za-z0-9+/]+=*$ ]] || refuse public_key_malformed
@@ -298,6 +313,11 @@ jobs:
             shred -u "$RUNNER_TEMP/tfplan" || rm -f "$RUNNER_TEMP/tfplan"
           fi
           rm -rf "$RUNNER_TEMP/jump-gate-bind"
+          # The gate's own temp files (it shreds them on every return; a killed job leaves them).
+          for f in "$RUNNER_TEMP"/jhg-show.* "$RUNNER_TEMP"/jhg-cfg.*; do
+            [[ -f "$f" ]] && { shred -u "$f" || rm -f "$f"; }
+          done
+          true
 
   notify-ci-ssh-key-root-apply:
     needs: [apply]

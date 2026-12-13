@@ -13,7 +13,7 @@ Plan: `knowledge-base/project/plans/2026-12-13-feat-ci-key-custody-move-plan.md`
 - [x] 2.1 `main.tf` (partial backend, literal legacy endpoint line, providers), `variables.tf`.
 - [x] 2.2 `key.tf` (key, key secret), `access.tf` (project, environment, token with `duration`, own Access policy, token secrets with `.client_id`).
 - [x] 2.3 Read the SSH application id with a read-only Cloudflare read; commit it with a UUID precondition.
-- [x] 2.4 `.terraform.lock.hcl` via `terraform providers lock` (linux_amd64, parent versions); `validate` on 1.10.5; `providers schema -json` for `duration`. (Done by copying the parent lock's exact blocks: `providers lock` resolved the latest versions, not the parent's.)
+- [x] 2.4 `.terraform.lock.hcl` via `terraform providers lock` (linux_amd64, parent versions); `validate` on 1.10.5. (The `duration` ForceNew question moved to M3, CTO V3: `providers schema -json` cannot show ForceNew.) (Done by copying the parent lock's exact blocks: `providers lock` resolved the latest versions, not the parent's.)
 
 ## 3. Workflow (M1.3)
 

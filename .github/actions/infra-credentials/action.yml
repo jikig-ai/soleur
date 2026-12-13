@@ -145,7 +145,7 @@ outputs:
     value: ${{ steps.load.outputs.source }}
   git-data-root-state-bucket:
     description: >-
-      The R2 bucket the git-data-root-key root must `terraform init
+      The R2 bucket the git-data-root-key and ci-ssh-key-root roots must `terraform init
       -backend-config=bucket=…` against: `soleur-terraform-state-privileged` once the
       Tier-B state key pair is present, and the legacy `soleur-terraform-state` before
       that. Empty string when the loader REFUSED (see `git_data_root_state_legacy_after_migration`),

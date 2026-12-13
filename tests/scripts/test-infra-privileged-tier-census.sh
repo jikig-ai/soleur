@@ -25,8 +25,8 @@
 #            config (soleur/prd in practice), where a stale caller value must NOT win, and its
 #            direct behavioral suite pins the no-preserve contract.
 #   Guard 4  THE HIGHEST-SEVERITY GUARD IN THIS FILE. Every `removed { from = … }` block in
-#            `apps/web-platform/infra/*.tf`, `.../git-data-root-key/*.tf` and `.../lb-staging/*.tf`
-#            carries `lifecycle { destroy = false }` and is reached by the apply that owns its
+#            `apps/web-platform/infra/*.tf`, `.../git-data-root-key/*.tf`, `.../lb-staging/*.tf` and
+#            `.../ci-ssh-key-root/*.tf` (the four GUARD4_ROOTS) carries `lifecycle { destroy = false }` and is reached by the apply that owns its
 #            root. `doppler_secret.github_app_id` and `doppler_secret.github_app_private_key` pin
 #            `config = "prd"` — they are the soleur-ai App's LIVE RUNTIME IDENTITY, the key the web
 #            app mints every connected user's installation token from, not a Terraform bookkeeping
@@ -1193,14 +1193,30 @@ check("G1i-rk: apply-git-data-root-key.yml's extract step reads GIT_DATA_ROOT_ST
 _ck_doc, _ck_text = docs.get(os.path.join("workflows", "apply-ci-ssh-key-root.yml"), ({}, ""))
 _ck_bodies = ["\n".join(ln for ln in b.split("\n") if not ln.lstrip().startswith("#")) for b in step_bodies(_ck_doc)]
 _ck_extract = [b for b in _ck_bodies if re.search(r"AWS_ACCESS_KEY_ID<<", b)]
+# An ALLOWED SET, not a deny-list: the variables the step reads (every $NAME / ${NAME it expands that the step does
+# not assign itself, $GITHUB_ENV aside) must be exactly the pair, so a ${TF_STATE_AWS_*} or any other fallback reds.
+# And the empty-pair refusal must be present, unconditional, and exit 1.
+CK_PAIR = {"GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID", "GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY"}
+def _ck_reads(b):
+    assigned = set(re.findall(r"^\s*([A-Za-z_][A-Za-z0-9_]*)=", b, re.M))
+    return set(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", b)) - assigned - {"GITHUB_ENV"}
+def _ck_refusal(b):
+    ls = [ln.strip() for ln in b.split("\n")]
+    if 'if [[ -z "$KEY_ID" || -z "$SECRET" ]]; then' not in ls:
+        return False
+    i = ls.index('if [[ -z "$KEY_ID" || -z "$SECRET" ]]; then')
+    j = ls.index("fi", i) if "fi" in ls[i:] else -1
+    return j > i and "exit 1" in ls[i + 1:j]
+_ck_read_sets = [sorted(_ck_reads(b)) for b in _ck_extract]
 _ck_ok = (len(_ck_extract) == 1
-          and all("${GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID" in b and "${GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY" in b
-                  and not re.search(r"\$\{?AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY)\b", b)
+          and all(_ck_reads(b) == CK_PAIR and _ck_refusal(b)
                   and not re.search(r"doppler\s+secrets\s+get\s+AWS_", b) for b in _ck_extract)
           and not any(re.search(r"-backend-config=[\"']?(access_key|secret_key)", b) for b in _ck_bodies))
-check("G1i-ck: apply-ci-ssh-key-root.yml's one extract step reads only GIT_DATA_ROOT_STATE_AWS_* (no AWS_* alias, no "
-      "prd_terraform fallback, no credential through -backend-config) [%d extract steps]" % len(_ck_extract),
-      _ck_ok, "extract_steps=%d ok=%s" % (len(_ck_extract), _ck_ok))
+check("G1i-ck: apply-ci-ssh-key-root.yml's one extract step reads exactly the GIT_DATA_ROOT_STATE_AWS_* pair (an "
+      "allowed set: no AWS_*, TF_STATE_AWS_* or prd_terraform fallback, no credential through -backend-config) and "
+      "refuses an incomplete pair with exit 1 [%d extract steps]" % len(_ck_extract),
+      _ck_ok, "extract_steps=%d reads=%s refusal=%s" % (len(_ck_extract), _ck_read_sets,
+                                                        [_ck_refusal(b) for b in _ck_extract]))
 
 # AC7b limb 3 — local .sh state-writers (#10990). The workflow limbs above cover terraform
 # invoked from a `run:` step; bootstrap and rehearsal scripts invoke terraform OUTSIDE any
@@ -2142,7 +2158,13 @@ check("G6d: no workflow, action or reachable script mints a Doppler token on sol
 # for every possible HCL or shell spelling (a `local-exec` provisioner, a `data "external"`, a
 # remote module, an out-of-tree root, an inline `sh -c` mint). The boundary that holds for those is
 # the one ADR-241 D2/D11 state: the main-only environment policy plus review of main.
-G7_PROJECTS = ("soleur-infra-app", "soleur-deploy-channel", "soleur-r2-account-tokens", "soleur-ssh-bridge")
+G7_PROJECTS = ("soleur-infra-app", "soleur-deploy-channel", "soleur-r2-account-tokens", "soleur-ssh-bridge", "soleur-ci-ssh")
+# (#13786) An OWNED narrow project: its values are Terraform-written by exactly one root, whose state lives in the
+# privileged bucket (apps/web-platform/infra/ci-ssh-key-root.test.sh pins that root's backend, workflow and bucket
+# refusals). G7c admits a stateful doppler_* resource on an owned project ONLY in a file directly in its owner root, and
+# only when every narrow project that resource names is owned by that root; the owned project's doppler_project must be
+# declared there too. Every other root, and every other project, stays bare.
+G7_OWNER_ROOTS = {"soleur-ci-ssh": "apps/web-platform/infra/ci-ssh-key-root"}
 G7_NAMES = ", ".join(G7_PROJECTS)
 G7_LIT = re.compile(r'"(?:%s)"' % "|".join(G7_PROJECTS))
 # Doppler resource types that hold a value, mint a credential, grant a reader or copy values out. The
@@ -2193,10 +2215,24 @@ def g7_resolve(projects):
         tainted |= grown
 g7_tainted = g7_resolve(G7_PROJECTS)
 g7_addr = re.compile(r"\b(?:%s)\b" % "|".join(re.escape(a) for a in sorted(g7_tainted))) if g7_tainted else None
+g7_per_project = {p: g7_resolve((p,)) for p in G7_PROJECTS}
+def g7_refs(b):
+    """The narrow projects a body names, by literal or through an address resolved from that project alone."""
+    return {p for p in G7_PROJECTS
+            if re.search(r'"%s"' % re.escape(p), b)
+            or (g7_per_project[p] and re.search(r"\b(?:%s)\b" % "|".join(re.escape(a) for a in sorted(g7_per_project[p])), b))}
+for p, own in sorted(G7_OWNER_ROOTS.items()):
+    for rel, kind, typ, nm, b in g7_blocks:
+        if kind == "resource" and typ == "doppler_project" and "doppler_project.%s" % nm in g7_per_project[p] \
+           and os.path.dirname(rel) != own:
+            g7_bad_c.append("%s declares the owned project %s outside its owner root %s" % (rel, p, own))
 for rel, kind, typ, nm, b in g7_blocks:
     if not (G6_STATEFUL.match(typ) or G7_EXTRA.match(typ)):
         continue
     if G7_LIT.search(b) or (g7_addr and g7_addr.search(b)):
+        refs = g7_refs(b)
+        if kind == "resource" and refs and all(G7_OWNER_ROOTS.get(p) == os.path.dirname(rel) for p in refs):
+            continue  # the owner root's own resource on its owned project (the privileged bucket holds its state)
         g7_bad_c.append("%s %s %s.%s on the project" % (rel, kind, typ, nm))
         continue
     if not G6_STATEFUL.match(typ):
@@ -2232,9 +2268,10 @@ for r in sorted(tf_root_files):
         if G7_GHA_TEXT.search(body) and (G7_DC_SEED.search(body) or G7_SSH_SEED.search(body)):
             g7_bad_gha.append("%s/%s (a .tf.json co-declares a github_* secret/variable and a "
                               "narrow carrier surface)" % (r, f))
-check("G7c: each narrow D11 project is declared (%s; #9294 adds the second, #13623 the third, #10582 the fourth) and no "
-      "root declares a stateful doppler_* resource on any of them, through any alias of its "
-      "project/environment/config (or one whose project cannot be shown to be another project) "
+check("G7c: each narrow D11 project is declared (%s; #9294 adds the second, #13623 the third, #10582 the fourth, #13786 the fifth) "
+      "and no root declares a stateful doppler_* resource on any of them, through any alias of its "
+      "project/environment/config (or one whose project cannot be shown to be another project), except an "
+      "owned project in its own root (soleur-ci-ssh: ci-ssh-key-root) "
       "[%d .tf files, declared=%s, %d tainted addresses]"
       % (G7_NAMES, len(g6_tf), sorted(g7_declared), len(g7_tainted)),
       len(g6_tf) >= 1 and g7_declared == set(G7_PROJECTS) and not g7_bad_c, "tf=%d bad=%s" % (len(g6_tf), g7_bad_c[:5]))
@@ -3962,7 +3999,7 @@ check("G6u: every unit or drop-in that loads /etc/default/soleur-doppler-token a
 
 print("\n".join(out))
 PY
-CENSUS_ROWS=64  # 63 -> 64 (#13786): +1 row, G1i-ck (the ci-ssh key root's extract step reads only the GIT_DATA_ROOT_STATE_* pair, no fallback). 61 -> 63 (#13696): +2 rows, G8i (S5 3-layer pre-loader step allow-list + env steering ban across all loader jobs through broad mint) and G8j (repo-wide CI Doppler CLI tar `unset TAR_OPTIONS` guard). 60 -> 61 (#13626 review): +1 row, G8h (secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED is bound only at the four shapes present today: loader input, mint broad shape, named workflow_call pass-through, presence boolean). 56 -> 60 (#13626, #13623-B): +4 rows, G8c (the exact doppler-token-tf map), G8d (the needs set derived from the tree equals it; G8f is its unseen-instance mutant, not a row), G8e (exactly the R2 jobs name the R2 read token, only as the loader input) and G8g (every token reader refuses the stand-in). 55 -> 56 (#13623-A): +1 row, G7k (every G7 project resolves a doppler_project and a doppler_environment, each with lifecycle { prevent_destroy = true }); soleur-r2-account-tokens joins G7_PROJECTS. 54 -> 55 (#13199 P3 review): no new row; the floor sat one below the 55 rows H0 measures green, and slack in a floor is attack budget. 52 -> 54 (#13199 P3): +2 rows, G8a (the exact r2-account-tokens opt-in map, values included) and G8b (one loader step per opted-in job, no composite wraps the loader); G6q now counts any value but the literal false (S2). Previously: 51 -> 52 (#9294 PR-B): +1 row, G1l (no job names the deploy-channel trio outside a literal Tier-B environment; trio names added to TIER_B_NAMES so G1g applies). Previously: 49 -> 51 (#9294 review round 1): +2 rows, G7c2 (no github_actions_* resource in a narrow-D11-project file) and G1d-bis (every covered env carries deployment_branch_policy { custom_branch_policies = true }); G7i also gained argv-totality and arm-totality clauses inside its existing row. Previously: # 48 -> 49 (#9294): +1 row, G7i (the infra-credentials loader's narrow deploy-channel arm — allow-list, empty-token refusal, no prd_terraform read). Previously: # 47 -> 48 (#10990): +1 row, G1k (AC7b limb 3 — local .sh state-writers source their ambient AWS_* pair from a Tier-B name). Previously: # 46 -> 47 (#9927 8b): +1 row, G1j (every loader job declares a Tier-B environment). Previously: # 43 -> 45 (#9879): +2 rows, G4h (no removed/moved over a sole-copy address) and G4h2 (the exact sole-copy set); main carries 43 live rows against a floor of 42 (the floor sat one below the live count), and the floor is now exactly the live count. 45 -> 46 (#9879 round 2): +1 row, G4h4 (the live removed/moved counts equal the unscrubbed count). 22 -> 23 (#9215): G1i-rk, the root-key extract-precedence row. 23 -> 34 (#8609): Guard 6, G6a..G6l.
+CENSUS_ROWS=64  # 64 (#13786 review): no new row; G1i-ck becomes an allowed set with the refusal required, and soleur-ci-ssh joins G7_PROJECTS as an owned project. 63 -> 64 (#13786): +1 row, G1i-ck (the ci-ssh key root's extract step reads only the GIT_DATA_ROOT_STATE_* pair, no fallback). 61 -> 63 (#13696): +2 rows, G8i (S5 3-layer pre-loader step allow-list + env steering ban across all loader jobs through broad mint) and G8j (repo-wide CI Doppler CLI tar `unset TAR_OPTIONS` guard). 60 -> 61 (#13626 review): +1 row, G8h (secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED is bound only at the four shapes present today: loader input, mint broad shape, named workflow_call pass-through, presence boolean). 56 -> 60 (#13626, #13623-B): +4 rows, G8c (the exact doppler-token-tf map), G8d (the needs set derived from the tree equals it; G8f is its unseen-instance mutant, not a row), G8e (exactly the R2 jobs name the R2 read token, only as the loader input) and G8g (every token reader refuses the stand-in). 55 -> 56 (#13623-A): +1 row, G7k (every G7 project resolves a doppler_project and a doppler_environment, each with lifecycle { prevent_destroy = true }); soleur-r2-account-tokens joins G7_PROJECTS. 54 -> 55 (#13199 P3 review): no new row; the floor sat one below the 55 rows H0 measures green, and slack in a floor is attack budget. 52 -> 54 (#13199 P3): +2 rows, G8a (the exact r2-account-tokens opt-in map, values included) and G8b (one loader step per opted-in job, no composite wraps the loader); G6q now counts any value but the literal false (S2). Previously: 51 -> 52 (#9294 PR-B): +1 row, G1l (no job names the deploy-channel trio outside a literal Tier-B environment; trio names added to TIER_B_NAMES so G1g applies). Previously: 49 -> 51 (#9294 review round 1): +2 rows, G7c2 (no github_actions_* resource in a narrow-D11-project file) and G1d-bis (every covered env carries deployment_branch_policy { custom_branch_policies = true }); G7i also gained argv-totality and arm-totality clauses inside its existing row. Previously: # 48 -> 49 (#9294): +1 row, G7i (the infra-credentials loader's narrow deploy-channel arm — allow-list, empty-token refusal, no prd_terraform read). Previously: # 47 -> 48 (#10990): +1 row, G1k (AC7b limb 3 — local .sh state-writers source their ambient AWS_* pair from a Tier-B name). Previously: # 46 -> 47 (#9927 8b): +1 row, G1j (every loader job declares a Tier-B environment). Previously: # 43 -> 45 (#9879): +2 rows, G4h (no removed/moved over a sole-copy address) and G4h2 (the exact sole-copy set); main carries 43 live rows against a floor of 42 (the floor sat one below the live count), and the floor is now exactly the live count. 45 -> 46 (#9879 round 2): +1 row, G4h4 (the live removed/moved counts equal the unscrubbed count). 22 -> 23 (#9215): G1i-rk, the root-key extract-precedence row. 23 -> 34 (#8609): Guard 6, G6a..G6l.
 # 41 -> 42 (#9321 PR-2, 2026-10-03): G7f, the App-token composite and callers source-shape row.
 # 34 -> 38 (#8609 review): G6o (plan-context invariance), G6q (exact opt-in set), G6s (cosign
 # caller-ref pin), G6u (UnsetEnvironment sweep).
@@ -4353,6 +4390,10 @@ jobs:
           set -euo pipefail
           KEY_ID="${GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID:-}"
           SECRET="${GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY:-}"
+          if [[ -z "$KEY_ID" || -z "$SECRET" ]]; then
+            echo "::error::verdict=ci_ssh_key_root_state_pair_missing"
+            exit 1
+          fi
           { printf 'AWS_ACCESS_KEY_ID<<%s\n%s\n%s\n' X "$KEY_ID" X
             printf 'AWS_SECRET_ACCESS_KEY<<%s\n%s\n%s\n' X "$SECRET" X; } >> "$GITHUB_ENV"
 EOF
@@ -4907,6 +4948,37 @@ resource "doppler_environment" "ssh_bridge_prd" {
   project = doppler_project.ssh_bridge.name
   slug    = "prd"
   name    = "Production"
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+EOF
+
+# The fixture mirror of the fourth narrow project (#13786), an OWNED one: declared in its owner root, both containers
+# protected (G7k), and one stateful secret on it there, which G7c admits only in that root.
+mkdir -p "$FIX/tree/apps/web-platform/infra/ci-ssh-key-root"
+cat > "$FIX/tree/apps/web-platform/infra/ci-ssh-key-root/access.tf" <<'EOF'
+resource "doppler_project" "ci_ssh" {
+  name        = "soleur-ci-ssh"
+  description = "fixture"
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+resource "doppler_environment" "ci_ssh_prd" {
+  project = doppler_project.ci_ssh.name
+  slug    = "prd"
+  name    = "Production"
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+resource "doppler_secret" "ci_ssh_access_token_id" {
+  project    = doppler_project.ci_ssh.name
+  config     = doppler_environment.ci_ssh_prd.slug
+  name       = "CI_SSH_ACCESS_TOKEN_ID"
+  value      = "fixture"
+  visibility = "masked"
   lifecycle {
     prevent_destroy = true
   }
@@ -5792,6 +5864,20 @@ if mutate g1-ck2-prd-fallback "$MUTDIR/tree/.github/workflows/apply-ci-ssh-key-r
      's/\$\{GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY:-\}/${GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY:-$(doppler secrets get AWS_SECRET_ACCESS_KEY -p soleur -c prd_terraform --plain)}/'; then
   fixcensus "$MUTDIR" "$T/mut/g1-ck2.tsv" ""
   mutant_red g1-ck2-prd-fallback wf_row "$T/mut/g1-ck2.tsv" "G1i-ck:"
+fi
+# ck3: a fallback onto the loader's TF_STATE_AWS_* pair (the legacy bucket's), which no AWS_* deny pattern names; only
+# the allowed-set read check sees it. ck4: the empty-pair refusal made unreachable (`if false && …`).
+MUTDIR="$(fixcopy g1-ck3)"; assert_fixture_dir "$MUTDIR"
+if mutate g1-ck3-tf-state-fallback "$MUTDIR/tree/.github/workflows/apply-ci-ssh-key-root.yml" 2 \
+     's/\$\{GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID:-\}/${GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID:-${TF_STATE_AWS_ACCESS_KEY_ID:-}}/'; then
+  fixcensus "$MUTDIR" "$T/mut/g1-ck3.tsv" ""
+  mutant_red g1-ck3-tf-state-fallback wf_row "$T/mut/g1-ck3.tsv" "G1i-ck:"
+fi
+MUTDIR="$(fixcopy g1-ck4)"; assert_fixture_dir "$MUTDIR"
+if mutate g1-ck4-refusal-unreachable "$MUTDIR/tree/.github/workflows/apply-ci-ssh-key-root.yml" 2 \
+     's/^( *)if \[\[ -z "\$KEY_ID" \|\| -z "\$SECRET" \]\]; then$/\1if false \&\& [[ -z "$KEY_ID" || -z "$SECRET" ]]; then/'; then
+  fixcensus "$MUTDIR" "$T/mut/g1-ck4.tsv" ""
+  mutant_red g1-ck4-refusal-unreachable wf_row "$T/mut/g1-ck4.tsv" "G1i-ck:"
 fi
 # Row i4 — the REORDER shape review named: the GIT_DATA pair still appears (satisfying presence
 # and the doppler-order limb) but the generic alias wins precedence — the exact O8 defect.
@@ -7889,6 +7975,14 @@ if fixture_written g7c-secret-on-project "$MUTDIR/tree/apps/web-platform/infra/z
   fixcensus "$MUTDIR" "$T/mut/g7c-secret.tsv" ""
   mutant_red g7c-secret-on-project wf_row "$T/mut/g7c-secret.tsv" "G7c:"
 fi
+# (#13786) the OWNED project's exemption is its owner root only: the same kind of secret on soleur-ci-ssh in the main
+# root reds.
+MUTDIR="$(fixcopy g7c-owned-outside-owner)"; assert_fixture_dir "$MUTDIR"
+printf 'resource "doppler_secret" "leak" {\n  project = "soleur-ci-ssh"\n  config  = "prd"\n  name    = "DEPLOY_SSH_PRIVATE_KEY"\n  value   = "x"\n}\n' > "$MUTDIR/tree/apps/web-platform/infra/zz-g7.tf"
+if fixture_written g7c-owned-project-secret-outside-owner "$MUTDIR/tree/apps/web-platform/infra/zz-g7.tf"; then
+  fixcensus "$MUTDIR" "$T/mut/g7c-owned.tsv" ""
+  mutant_red g7c-owned-project-secret-outside-owner wf_row "$T/mut/g7c-owned.tsv" "G7c:"
+fi
 MUTDIR="$(fixcopy g7c-root2)"; assert_fixture_dir "$MUTDIR"
 printf 'resource "doppler_service_token" "leak" {\n  project = "soleur-infra-app"\n  config  = "prd"\n  name    = "t"\n  access  = "read"\n}\n' > "$MUTDIR/tree/apps/web-platform/infra/git-data-root-key/zz-g7.tf"
 if fixture_written g7c-token-in-second-root "$MUTDIR/tree/apps/web-platform/infra/git-data-root-key/zz-g7.tf"; then
@@ -8762,7 +8856,8 @@ fi
 # 181 + 7 -> 188 (main merge into #12876): main's #9294 rows and this PR's g2-2b..g2-2h rows are disjoint. Measured: 188 ran.
 # 319 -> 328 (#10582 G1b PR-A + review): +9 ssh-bridge G7/G1d mutants (g7c-ssh, g7d-ssh, g7e-ssh, g7c2-ssh-sib, g7c2-ssh-js, g7k-ssh-env, g1d-ssh-pol, g7d-ssh-bootstrap-repo-level, g7c2-ssh-prefix-exclusion).
 # 328 -> 330 (#13786): +2 ci-ssh-key-root CK mutants (g1-ck1-alias-fallback, g1-ck2-prd-fallback).
-MUTANT_FLOOR=330
+# 330 -> 333 (#13786 review): +3 (g1-ck3-tf-state-fallback, g1-ck4-refusal-unreachable, g7c-owned-project-secret-outside-owner).
+MUTANT_FLOOR=333
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1

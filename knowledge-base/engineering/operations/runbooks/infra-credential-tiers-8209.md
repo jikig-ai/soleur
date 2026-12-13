@@ -118,7 +118,7 @@ The row's "(none)" predates the job's `environment: infra-privileged` binding.
 | `apply-deploy-pipeline-fix.yml::apply` | push, workflow_dispatch | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **write** | **B** |
 | `apply-github-infra.yml::apply` | push, workflow_dispatch | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*`, inline App-key mint (`GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY`) | **write** | **B** — apply plus an App key |
 | `apply-git-data-root-key.yml::apply` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN`, tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** | **B** — apply of the root-key root |
-| `apply-ci-ssh-key-root.yml::apply` (#13786) | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN_TF` tf-var (loader `doppler-token-tf: true`), R2 state `GIT_DATA_ROOT_STATE_*` only, three explicit `prd_terraform` reads (`CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_ZONE_ID`) | **write** | **B** — apply of the ci-ssh key root |
+| `apply-ci-ssh-key-root.yml::apply` (#13786) | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN_TF` tf-var (loader `doppler-token-tf: true`), R2 state `GIT_DATA_ROOT_STATE_*` only, `DOPPLER_TOKEN` for four named `prd_terraform` reads: three Terraform inputs (`CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_ZONE_ID`) plus `CF_TUNNEL_ID` for the C2 gate, whose library also reads `CF_API_TOKEN` itself | **write** | **B** — apply of the ci-ssh key root |
 | `git-data-rung2-rehearsal.yml::rehearse` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** | **B** — applies the rehearsal root |
 | `git-data-rung2-rehearsal.yml::teardown` | workflow_dispatch (`needs: rehearse`, `if: always()`) | **`infra-privileged`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** — `terraform destroy` of the rehearsal root | **B** — destroys against the privileged state bucket; no reviewer, so teardown never waits on a second approval |
 | `apply-sentry-infra.yml::plan_pr` | **pull_request** | (none) | `DOPPLER_TOKEN` → `prd_terraform`, R2 state `AWS_*` | **read** — plan only | **A work on Tier-B credentials.** PR-reachable, so it must not hold a Tier-B secret: it takes the same split as `infra-validation::plan` — `-refresh=false`, placeholders, `github.token` |
@@ -153,17 +153,57 @@ guards **two** roots, `git-data-root-key` and `ci-ssh-key-root`, both in `soleur
 the pair touches both: dispatch both workflows from `main` after the new pair is set, before the old one is deleted.
 The extract step reads only that pair, never the loader's `AWS_*` alias and never `prd_terraform` (census row G1i-ck).
 
-**Orphan recovery (`apply-ci-ssh-key-root.yml`).** R2 has no lock. If an apply is cancelled or times out partway, it
-can leave an object that was created but is not in state:
+**Recovery after a partial apply (`apply-ci-ssh-key-root.yml`).** R2 has no lock, and the apply takes seconds, so a
+cancel, a timeout or a lost runner can leave objects that exist live but are not in state. Which recovery applies depends
+on one question first.
 
-- **Doppler project.** The next dispatch fails `already exists` on `doppler_project.ci_ssh`. The agent confirms with
-  `doppler projects --json | jq -r '.[].name'` that `soleur-ci-ssh` exists.
-- **Access service token.** Names may not be unique, so a re-dispatch can create a second, harmless
-  `github-actions-ci-ssh-key-root` token. The agent lists the account's Access service tokens by name. The token in
-  state is the one the precedence-2 policy on the `ssh.` application includes. Any other token with that name is the orphan.
+**Step 0: has any run ever succeeded?** `gh run list -w apply-ci-ssh-key-root.yml --status success --limit 1 --json
+databaseId` (a green run is the only kind that prints `SOLEUR_CI_SSH_KEY_ROOT_APPLY`).
 
-The orphan was never published or read. Delete it under the owner's typed go naming the exact command, then
-re-dispatch. Imports stay refused, because the allowlist refuses an `importing` plan.
+- **A run has succeeded.** The custody is live: the project's key and token are what the callers read from M3 on. An
+  `already exists` error now means the STATE was lost or overwritten, not that an orphan was left. **Stop. Delete
+  nothing.** Escalate to the owner; recovery is a reviewed PR (an `import` arm or a `removed {}` block), never a delete.
+- **No run has succeeded (first-apply recovery).** Nothing was published or read yet. Recovery is one reset, not a
+  per-object repair, because a single cancel can orphan several objects at once (project, environment, secrets,
+  token and the precedence-2 policy that admits it), and picking "the orphan token" by policy membership can point at
+  the wrong one. Under ONE owner's typed go naming each command:
+  1. Delete the Doppler project `soleur-ci-ssh` (this removes its environment and secrets):
+     `doppler projects delete soleur-ci-ssh --yes`.
+  2. Delete every Access service token named `github-actions-ci-ssh-key-root`. List them (read-only) with
+     `GET /accounts/$CF_ACCOUNT_ID/access/service_tokens`, filtered by `jq` on `.name` to `id`, `client_id` and
+     `created_at`; `CF_API_TOKEN` and `CF_ACCOUNT_ID` come from `prd_terraform`.
+  3. Delete the policy named `Allow GitHub Actions CI SSH (ci-ssh-key-root)` on the ssh application
+     (`51557936-6eca-4062-94e3-2ba0f8aec58f`). List with `GET /zones/$CF_ZONE_ID/access/apps/<app id>/policies`,
+     filtered by name and precedence; the main root's precedence-1 policy is never touched.
+  4. Re-dispatch. Refresh drops every in-state object whose live copy is gone, the plan becomes creates (the
+     `tls_private_key` stays a no-op), and the allowlist admits it. No import is needed, and imports stay refused.
+
+  *`unverified`:* that the doppler and cloudflare providers drop a resource from state on a 404 during refresh. Check
+  it on the first recovery; if a resource is not dropped, stop and escalate as above.
+
+Other failure shapes:
+
+- **Precedence clash.** Terraform plans a create without asking Cloudflare, so a live policy already holding
+  precedence 2 on the ssh application fails the FIRST APPLY's policy create, after the key, project, environment,
+  secrets and token exist. Fix the precedence in a PR, then re-dispatch (the allowlist admits the remaining create).
+  Before the first dispatch, the read-only policies listing above shows whether precedence 2 is free.
+- **Doppler plan limit.** The workplace plan caps projects (10 of 10 were used on 2026-12-08; R2-O0 below freed one,
+  and `soleur-r2-account-tokens` took it). A full plan fails the project create with a plan-limit error while the
+  key, token and policy are created. Before asking for the first dispatch's go, the agent checks
+  `doppler projects --json | jq 'length'` is at most 9 and `soleur-ci-ssh` is absent; freeing a slot is an owner step.
+- **Tainted resource.** A cancel during a create can save a resource as tainted, and every later plan then wants to
+  replace it: `prevent_destroy` stops the plan, or the allowlist refuses the replace. No workflow can `untaint`.
+  Before first success the reset above recovers it (subject to the same `unverified` refresh behaviour); after first
+  success it is a reviewed PR.
+- **In-place drift.** An edit in the Doppler or Cloudflare UI makes the next plan carry an `update`, which the allowlist
+  refuses (`ci_ssh_key_root_non_additive`) until M3's remint path. Before M3, the recovery is to delete the drifted
+  object (and whatever the plan shows updating because of it) under a typed go, so refresh drops it and the plan
+  recreates it. After M3 it is the remint arm.
+
+**Reading the run log.** The step script is echoed into the log, so a bare grep for `verdict=` or for a marker prefix
+also matches the source text. Read refusals from the check-run annotations or anchor on `##[error]`; extract the M2
+public key only with the anchored recipe in the plan's M2 handoff (job-logs API, CR and BOM stripped, one
+`^<timestamp>Z SOLEUR_CI_SSH_KEY_ROOT_PUBKEY=ssh-ed25519 …$` line, cross-checked against the `fingerprint=` field).
 
 ### Group 3 — drift, validation and Hetzner-read jobs
 
