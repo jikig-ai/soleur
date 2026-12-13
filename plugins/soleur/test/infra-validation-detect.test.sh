@@ -173,9 +173,12 @@ echo "TS13b: sentinel census — the on-disk set is exactly the reviewed grant"
 # extended to name the new root.
 SENTINEL_SET=$(find "$REPO_ROOT/apps" "$REPO_ROOT/infra" -name .pr-plan-skip 2>/dev/null \
   | sed "s|^$REPO_ROOT/||" | sort)
+# apps/factory-orchestrator/infra: ADR-344 Gate 2 staging root targeting the Soleur
+# account R2 endpoint & Workers/Queues/Workflows/R2/Access scopes outside Tier-A prd_terraform (#14038).
 # apps/keyward/infra: granted by ADR-341 (CTO D2) — applied only from the operator's
 # machine with an attended deploy token that no CI credential holds (#13620).
 assert_eq "apps/cla-evidence/infra/.pr-plan-skip
+apps/factory-orchestrator/infra/.pr-plan-skip
 apps/keyward/infra/.pr-plan-skip" "$SENTINEL_SET" "sentinel census == reviewed grant"
 echo ""
 
