@@ -40,7 +40,7 @@ Commit order is load-bearing:
 ## 2. Hydrator, azure parts (tests first)
 
 - [x] 2.1 Before any refactor, add the missing exact-string `toThrow("<full message>")` assertion for `issue-tracker URL survived`, plus a leading-space heading fixture (TS3). `section survived` and both tripwire messages are already exact at test `:824` and `:972-979`.
-- [ ] 2.2 Write the Guard 1 (rows 1–3, 5–9, including the five URL-arm fixtures and the 500 ms single- and multi-start ReDoS fixtures), Guard 2 (rows 1–3, row 3 as `test.each` over a hard-coded `REQUIRED_IDS`), Guard 3 (rows 1–8 over columns `Apache-2.0`/`MIT`, plus 12a and 13a) and Guard 4 (rows 1–4, row 4 being the verifier scope row) tests. Also write the `check-updates` REVIEW-report unit test (CTO C3). No Guard 5 rows here; they belong to group 6. Use synthetic fixtures only, and pass `tarGzBuffer` on every `hydrateProvider` call. Use stub exports or `import * as sp`, so only the new tests are red (TS11).
+- [x] 2.2 Write the Guard 1 (rows 1–3, 5–9, including the five URL-arm fixtures and the 500 ms single- and multi-start ReDoS fixtures), Guard 2 (rows 1–3, row 3 as `test.each` over a hard-coded `REQUIRED_IDS`), Guard 3 (rows 1–8 over columns `Apache-2.0`/`MIT`, plus 12a and 13a) and Guard 4 (rows 1–4, row 4 being the verifier scope row) tests. Also write the `check-updates` REVIEW-report unit test (CTO C3). No Guard 5 rows here; they belong to group 6. Use synthetic fixtures only, and pass `tarGzBuffer` on every `hydrateProvider` call. Use stub exports or `import * as sp`, so only the new tests are red (TS11).
 - [x] 2.3 Update the 2-arg `scrubProviderFile` call sites (test lines about 355, 723, 728, 752, 759, 766, 1209, 1214) to pass `license`. Rewrite the "every allowed strip rule is wired into scrubProviderFile" block (TS1):
   - skip siblings that share `titleRe`;
   - add an azure fixture;
@@ -72,7 +72,7 @@ Commit order is load-bearing:
 
 ## 4. Azure router, legal and docs (azure-only texts)
 
-- [ ] 4.1 Router and cursor:
+- [x] 4.1 Router and cursor:
   - T7 description (18 words) and L7 notice;
   - `azure` row, plus `azure`/`azure.yaml` in Step 1;
   - Step 3 item 6 (a)–(e) with the `*/SKILL.md` glob (no prefix list);
@@ -82,7 +82,7 @@ Commit order is load-bearing:
   Dry-run: `*/SKILL.md` matches all 27 azure skills.
 - [ ] 4.2 `plugins/soleur/NOTICE`: the CLO L2 azure block, with MIT text verbatim from the pinned bytes and no final period added.
 - [ ] 4.3 `knowledge-base/legal/compliance-posture.md`: the CLO L8 header comment, tier clause and `azure` row.
-- [ ] 4.4 Make the `plugins/soleur/README.md` row edit (Azure), and make `scripts/probe-provider-skills.sh` require `azure`.
+- [x] 4.4 Make the `plugins/soleur/README.md` row edit (Azure), and make `scripts/probe-provider-skills.sh` require `azure`.
 
 ## 5. Azure ADR plus C4
 
