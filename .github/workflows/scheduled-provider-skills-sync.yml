@@ -87,7 +87,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: File deduplicated issues for blocked providers
-        if: steps.check.outputs.blocked_count != '0'
+        if: always() && steps.check.outputs.blocked_count != '0'
         env:
           GH_TOKEN: ${{ github.token }}
           REPORT_FILE: /tmp/provider-sync-artifact/report.json

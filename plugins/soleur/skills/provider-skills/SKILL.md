@@ -34,7 +34,7 @@ Load up-to-date, read-only upstream third-party cloud provider skill documentati
 On a local CLI harness, always run the bundled zero-dependency hydrator (it verifies an existing local cache in milliseconds with zero network egress, auto-heals corruption, and hydrates atomically on first use):
 
 ```text
-node "<plugin-root>/scripts/sync-providers.mjs" hydrate --provider <provider-id>
+node "${CLAUDE_PLUGIN_ROOT}/scripts/sync-providers.mjs" hydrate --provider <provider-id>
 ```
 
 - Read the `SOLEUR_PROVIDER_PACK_STATUS` stdout line for `state=`, `days_stale=`, and `path=<pack-dir>`.

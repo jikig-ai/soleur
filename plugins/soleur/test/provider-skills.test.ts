@@ -425,8 +425,7 @@ describe("Guard 3 — Provider pack security scan gate", () => {
         stub,
         `#!/usr/bin/env bash
 set -euo pipefail
-content="$(cat "$1")"
-if printf '%s' "$content" | grep -q 'PWN_PAYLOAD'; then
+if grep -q 'PWN_PAYLOAD' "$1"; then
   echo '# skill-security-scan verdict: HIGH-RISK'
   echo '- **prompt-injection** (HIGH-RISK) line 1: payload'
 else
