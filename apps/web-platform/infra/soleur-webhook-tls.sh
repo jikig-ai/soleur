@@ -208,7 +208,9 @@ fi
 # with N > 0 and M > 0: stunnel logs the accept BEFORE the handshake, so a cert-rejecting client is accepted
 # and then closes at 0 bytes. Ids restart with stunnel, so a startup line opens a new epoch and ids are never
 # joined across it. A SIGHUP reload also logs `Configuration successful` and would over-split (undercount
-# only); nothing reloads stunnel today (no ExecReload; the installer restarts it). The bind IP and loopback count as self; every other peer is listed (holder membership is
+# only); nothing reloads stunnel today (no ExecReload; the installer restarts it). A late duplicate startup
+# line between a session's syslog and stderr copies can split it in two (n inflated by one, only for a
+# session that ends within moments of a stunnel start); it never creates presence for a peer that sent nothing. The bind IP and loopback count as self; every other peer is listed (holder membership is
 # asserted at query time, never here, since this file is in webhook_tls_install files_hash).
 _wtls_sessions() {
   awk -v self_ip="$1" '
@@ -223,7 +225,7 @@ _wtls_sessions() {
       if (!match($0, /LOG[0-7]\[[0-9]+\]: /)) next
       id = epoch SUBSEP substr($0, RSTART + 5, RLENGTH - 8)
       rest = substr($0, RSTART + RLENGTH)
-      if (match(rest, /^Service \[[^]]+\] accepted connection from /)) {
+      if (match(rest, /^Service \[[A-Za-z0-9_.-]+\] accepted connection from /)) {
         split(substr(rest, RSTART + RLENGTH), f, " ")
         ip = peer_ip(f[1])
         if (ip ~ /^[0-9A-Fa-f:.]+$/ && !(id in peer)) peer[id] = ip

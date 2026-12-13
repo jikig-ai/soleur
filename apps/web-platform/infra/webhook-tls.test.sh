@@ -570,7 +570,8 @@ SH
 REAL_AWK="$(command -v awk)"
 cat > "$SBX/bin/awk" <<SH
 #!/usr/bin/env bash
-if [[ "\${MOCK_AWK_FAIL:-0}" == "1" && "\$*" == *"-v self_ip="* ]]; then exit 2; fi
+# It prints a plausible partial result first, so only the script's rc check can turn it into err.
+if [[ "\${MOCK_AWK_FAIL:-0}" == "1" && "\$*" == *"-v self_ip="* ]]; then printf 'self 1\npeer 10.0.1.13:1\n'; exit 2; fi
 exec "$REAL_AWK" "\$@"
 SH
 
@@ -827,7 +828,8 @@ else fail "T3n: soleur-host-bootstrap.sh STAGE=webhook_tls_ca fail-closed/PEM-ga
 # the bind IP and loopback; a journal read failure renders err in both fields, never none / 0.
 # Fixtures are synthesized stunnel 5.72 journal text. The accept/close shapes follow the measured
 # vector-terminator-filter.test.toml (alpine, inngest terminator); the `stunnel 5.72 on ...` banner and the
-# systemd Starting/Started lines are synthesized from memory, not measured. Both
+# systemd Starting/Started and `LOG5[ui]: Configuration successful` lines are synthesized from memory, not
+# measured. Both
 # the syslog shape (no timestamp) and the foreground-stderr shape (timestamped). In this sandbox the
 # terminator binds 10.0.1.12 (self); 10.0.1.13 and 10.0.1.70 are synthesized non-self peers.
 G5="$SBX/g5"
@@ -921,6 +923,8 @@ LOG5[3]: Connection closed: 812 byte(s) sent to TLS, 402 byte(s) sent to socket
 LOG5[1]: Connection closed: 805 byte(s) sent to TLS, 399 byte(s) sent to socket
 LOG5[4]: Service [webhook] accepted connection from 10.0.1.9:50004
 LOG5[4]: Connection closed: 790 byte(s) sent to TLS, 401 byte(s) sent to socket
+LOG5[7]: Service [webhook] accepted connection from 10.0.11.2:50007
+LOG5[7]: Connection closed: 780 byte(s) sent to TLS, 402 byte(s) sent to socket
 LOG
 
 # Row 7: the accept phrase on a line that is not stunnel's accept line must not record a peer.
@@ -929,6 +933,26 @@ LOG5[0]: Service [webhook] accepted connection from 10.0.1.12:40100
 LOG5[0]: $_G5_OK
 LOG5[5]: SSL_accept: peer note: accepted connection from 10.0.1.13:50005
 LOG5[5]: Connection closed: 700 byte(s) sent to TLS, 300 byte(s) sent to socket
+LOG5[6]: SSL_accept: Service [webhook] accepted connection from 10.0.1.13:50006
+LOG5[6]: Connection closed: 700 byte(s) sent to TLS, 300 byte(s) sent to socket
+LOG5[8]: Service [webhook] accepted connection from bogus-host:50008
+LOG5[8]: Connection closed: 700 byte(s) sent to TLS, 300 byte(s) sent to socket
+LOG
+
+# Rows 2c3 / 2c4: each backup restart marker alone (stunnel banner; Configuration successful) separates ids.
+cat > "$G5/r2c3-banner-only.txt" <<LOG
+LOG5[1]: Service [webhook] accepted connection from 10.0.1.13:50001
+LOG5[ui]: stunnel 5.72 on x86_64-pc-linux-gnu platform
+LOG5[1]: Connection closed: 700 byte(s) sent to TLS, 300 byte(s) sent to socket
+LOG5[2]: Service [webhook] accepted connection from 10.0.1.12:40500
+LOG5[2]: $_G5_OK
+LOG
+cat > "$G5/r2c4-config-only.txt" <<LOG
+LOG5[1]: Service [webhook] accepted connection from 10.0.1.13:50001
+LOG5[ui]: Configuration successful
+LOG5[1]: Connection closed: 700 byte(s) sent to TLS, 300 byte(s) sent to socket
+LOG5[2]: Service [webhook] accepted connection from 10.0.1.12:40500
+LOG5[2]: $_G5_OK
 LOG
 
 # Row 6: the host's wording differs from what the parser matches (accept and close both reworded).
@@ -1003,8 +1027,10 @@ g5_expect "G5 row 2c (ids not joined across a restart)" "$G5/r2c-restart.txt" "n
 g5_expect "G5 row 2c2 (systemd Started line alone separates ids)" "$G5/r2c2-started-only.txt" "none" "1"
 g5_expect "G5 row 2d (bytes in one direction only)" "$G5/r2d-one-way.txt" "none" "1"
 g5_expect "G5 row 4 (journalctl fails -> err, never none/0)" "FAIL" "err" "err"
-g5_expect "G5 row 5 (three peers, interleaved ids, C-sorted)" "$G5/r5-interleaved.txt" "10.0.1.13:2,10.0.1.70:1,10.0.1.9:1" "1"
-g5_expect "G5 row 7 (accept phrase off an accept line)" "$G5/r7-phrase-elsewhere.txt" "none" "1"
+g5_expect "G5 row 5 (three peers, interleaved ids, C-sorted)" "$G5/r5-interleaved.txt" "10.0.1.13:2,10.0.1.70:1,10.0.1.9:1,10.0.11.2:1" "1"
+g5_expect "G5 row 2c3 (stunnel banner alone separates ids)" "$G5/r2c3-banner-only.txt" "none" "1"
+g5_expect "G5 row 2c4 (Configuration successful alone separates ids)" "$G5/r2c4-config-only.txt" "none" "1"
+g5_expect "G5 row 7 (accept phrase off an accept line, non-IP peer)" "$G5/r7-phrase-elsewhere.txt" "none" "1"
 g5_expect "G5 H1 (non-canonical but valid journal)" "$G5/h1-noncanonical.txt" "10.0.1.13:1,10.0.1.70:1" "1"
 
 # Row 6: reworded journal while tls13_ok=1 renders self_sessions=0 (the script's half), and the test-side
@@ -1114,7 +1140,7 @@ if [[ ! -s "$SBX/shim-refusals.log" ]]; then pass
 else fail "T3o: shim refusals recorded: $(cat "$SBX/shim-refusals.log")"; fi
 
 # Anti-vacuity floor + conservation identity (AP-023)
-FLOOR=58  # 35 + 23 Guard 5 rows (#13782 D12, PR 2a; measured)
+FLOOR=60  # 35 + 25 Guard 5 rows (#13782 D12, PR 2a; measured)
 if [[ "$cases" -lt "$FLOOR" ]]; then
   printf '[FATAL] webhook-tls.test.sh anti-vacuity floor: only %d cases ran (floor %d)\n' "$cases" "$FLOOR" >&2
   exit 1
