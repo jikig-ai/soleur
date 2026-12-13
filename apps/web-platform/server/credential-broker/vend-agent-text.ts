@@ -4,7 +4,8 @@
  * knowledge-base/product/design/approvals/credential-vend-copy-deck.md; the reasons the deck does not list follow its
  * register. Every "was not used" line is scoped to this push or request (CLO AC-L11): reads use the access without approval.
  *
- * A leaf: no import beyond the reason set. Nothing here is interpolated from the request: the only variable parts are the
+ * A leaf: no import beyond the reason set and the import-free inject-host tuple (the host-spelling line renders the four
+ * hosts from it, so no other list in server/ spells them; cron-egress-firewall.test.sh census). Nothing here is interpolated from the request: the only variable parts are the
  * kind (push or request), the cap that was hit and the time a deny block lifts.
  *
  * CPO P1 (review of #13848, 2026-12-10): the reasons stay as F85 ruled them; the text is chosen by reason, subreason and
@@ -25,9 +26,15 @@
  * CPO review P1, P2, P8, P9, P10 (#11637 PR-3b2, 2026-12-11): the read `unclassified` text drops the release-download route
  * (the production sandbox denies the release-asset host); its tarball route rests on B1 (gh trusts the session CA). Every
  * tool is named "if it is in your tool list" and no `create_pull_request` tool is named. An approval covers a retry only if
- * it was not used yet, and never carries over to a new conversation. `host-spelling` names `codeload.github.com`.
+ * it was not used yet, and never carries over to a new conversation. `host-spelling` names the four inject hosts, archive host included.
  */
+import { GITHUB_INJECT_HOSTS } from "./inject-hosts";
 import { VEND_CREATE_REFUSED_CODES, type VendReason } from "./vend-audit-keys";
+
+// Rendered from the tuple in the copy deck's order (web, API, archive, uploads); the exact sentence is pinned by
+// vend-agent-text.test.ts, so a reordered tuple fails there rather than changing the text.
+const [HOST_WEB, HOST_API, HOST_UPLOADS, HOST_ARCHIVE] = GITHUB_INJECT_HOSTS;
+const HOST_SPELLINGS = `\`${HOST_WEB}\`, \`${HOST_API}\`, \`${HOST_ARCHIVE}\` or \`${HOST_UPLOADS}\``;
 
 export interface VendAgentTextContext {
   /** The vend kind. Anything but a git push reads as a request. */
@@ -80,7 +87,7 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
       return `This request does not name one of this conversation's repositories (for example a \`/search\`, \`/user\`, \`/rate_limit\` or \`/repositories/<id>\` address), and the Owner's GitHub access can be used only for those repositories. ${NOT_USED(what)} Do not retry it unchanged, and do not retry it as a search limited with \`repo:\`: that is refused the same way. If it is about one of this conversation's repositories, name the repository in the address instead, for example \`gh api repos/{owner}/{repo}/issues\`, search the checked-out repository with Grep or Read, or use the \`github_read_*\` and \`github_list_*\` tools if they are in your tool list. If you need something outside this conversation's repositories, such as creating a repository or a gist, tell the user it can't be done from here.`;
     }
     if (c.subreason === "host-spelling") {
-      return `This ${what} names a GitHub host in a form Soleur does not accept, such as with a port, a user name or a trailing dot. ${NOT_USED(what)} Write the host exactly as \`github.com\`, \`api.github.com\`, \`codeload.github.com\` or \`uploads.github.com\`, with nothing added, and retry once. If it is refused again, tell the user.`;
+      return `This ${what} names a GitHub host in a form Soleur does not accept, such as with a port, a user name or a trailing dot. ${NOT_USED(what)} Write the host exactly as ${HOST_SPELLINGS}, with nothing added, and retry once. If it is refused again, tell the user.`;
     }
     return `This kind of GitHub request can't use the Owner's GitHub access. ${NOT_USED(what)} Use a platform tool for this change if one is in your tool list; otherwise tell the user it can't be made from here.`;
   },

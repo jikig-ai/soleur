@@ -156,7 +156,7 @@ describe("dark boundary", () => {
     expect(imports("server/credential-broker/inject-hosts.ts")).toEqual([]);
     // PR-3b2 (#11637, CTO 2026-12-11 Phase 5): the chain's two further leaves.
     expect(imports("server/credential-broker/vend-limits.ts")).toEqual([]);
-    expect(imports("server/credential-broker/vend-agent-text.ts")).toEqual(["./vend-audit-keys"]);
+    expect(imports("server/credential-broker/vend-agent-text.ts")).toEqual(["./inject-hosts", "./vend-audit-keys"]);
     expect(imports("lib/is-uuid.ts")).toEqual([]);
   });
 

@@ -103,6 +103,10 @@ has no red check to point at it.
     - Recovery: one batched CTO spawn ratified all five. One ruling (R9) was amended: an Agent SDK bump must re-run AC-L6, so `sandbox-canary-argv.json` joined the measure workflow's trigger paths, pinned by a test with a mutation control.
     - Prevention: write a `technical` row's Ruling cell only as `Ruled by CTO agent, <date>: ...`. Record measurements in premise-probe-measurements.md and point to them.
 
+16. **A fix-round edit wrote `codeload.github.com` into the agent text, and the server-tree census in `cron-egress-firewall.test.sh` went red in CI.** The census permits that literal only in `inject-hosts.ts`. The first local infra pass was stopped before it reached that suite, so CI found it.
+    - Recovery: the host-spelling sentence is now rendered from `GITHUB_INJECT_HOSTS`, with the text unchanged (pinned by `vend-agent-text.test.ts`). The census is unchanged and passes 430/430.
+    - Prevention: never spell an inject host in `server/` outside `inject-hosts.ts`. Render it from the tuple.
+
 ## Tags
 
 category: test-failures
