@@ -3415,7 +3415,6 @@ G8I_ALLOWED_PRE_RUNS = {
     ("apply-web-platform-infra.yml", "registry_region_migrate", "Boot-image asset gate (preflight P6, --check-asset)"),
     ("apply-web-platform-infra.yml", "registry_luks_recut", "Boot-image asset gate (preflight P6, --check-asset)"),
     ("apply-web-platform-infra.yml", "git_data_host_replace", "Validate dispatch inputs (rotate confirm token)"),
-    ("apply-web-platform-infra.yml", "workspaces_luks_recut", "RETIRED — refuse every workspaces-luks-recut dispatch (#6604 PR B)"),
     ("bastion-host-replace.yml", "bastion_host_replace", "Require main"),
     ("cf-lb-overlay.yml", "ga_pool_update", "Pre-dispatch audit gate (serve only — fail-closed BEFORE credentials and plan)"),
     ("git-data-cutover.yml", "cutover", "Validate mode + confirm token"),
@@ -3434,6 +3433,7 @@ G8I_ALLOWED_PRE_RUNS = {
     ("git-data-cutover.yml", "wipe", "Host-side wipe assertion (W7)"),
     ("git-data-cutover.yml", "wipe", "Flag re-read (W7b)"),
     ("scheduled-terraform-drift.yml", "heartbeat-live-reconcile", "Install dependencies"),
+    ("workspaces-luks-recut.yml", "workspaces_luks_recut", "RETIRED — refuse every workspaces-luks-recut dispatch (#6604 PR B)"),
 }
 G8I_GITHUB_PATH_STEPS = {
     ("git-data-cutover.yml", "cutover", "Install Doppler CLI (pinned)"),
