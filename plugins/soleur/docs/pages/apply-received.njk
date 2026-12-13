@@ -1,0 +1,24 @@
+---
+title: Application received
+description: "Your Beta Tester application reached the Soleur team. We reply within 2 business days (Mon–Fri, CET)."
+layout: base.njk
+permalink: apply/received/
+mainClass: apply-result-page
+noindex: true
+eleventyExcludeFromCollections: true
+---
+{#- 303 target of /api/apply (contract redirects.received). Static and generic: no
+    query string, no personal data; it never echoes the email or product name. -#}
+    <section class="apply-result">
+      <div class="apply-result-icon apply-result-icon--ok" aria-hidden="true">&#10003;</div>
+      <h1>Application received</h1>
+      <p class="apply-result-lead">A person on the Soleur team will read it and reply to the email you gave us within 2 business days (Mon&ndash;Fri, CET).</p>
+      <ol class="apply-timeline">
+        <li class="apply-timeline-item apply-timeline-item--done"><p class="apply-timeline-title">Application sent</p><p class="apply-timeline-sub">Done</p></li>
+        <li class="apply-timeline-item apply-timeline-item--next"><p class="apply-timeline-title">Soleur team review</p><p class="apply-timeline-sub">Next</p></li>
+        <li class="apply-timeline-item"><p class="apply-timeline-title">Call to agree scope and price</p><p class="apply-timeline-sub">If it&rsquo;s a fit</p></li>
+        <li class="apply-timeline-item"><p class="apply-timeline-title">Read-only assessment of your app</p><p class="apply-timeline-sub">Nothing is changed. Production access needs a signed agreement first.</p></li>
+      </ol>
+      <p class="result-note">Need to fix an answer? Submitting again is fine &mdash; our team sees your latest submission.</p>
+      <p class="result-actions"><a href="/#how-it-works" class="btn btn-secondary">Read how Soleur works</a></p>
+    </section>

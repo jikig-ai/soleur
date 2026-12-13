@@ -64,7 +64,6 @@ const ABOVE_FOLD_PREFIXES = [
   "nav-toggle",
   "skip-link",
   "newsletter-form",
-  "hero-waitlist-form",
   "blog-post-meta",
   // Hero controls the homepage renders before the stylesheet swaps (#9579).
   "btn-secondary",
@@ -72,6 +71,11 @@ const ABOVE_FOLD_PREFIXES = [
   "newsletter-privacy",
   "newsletter-status",
   "hero-cta",
+  // Segment B hero and above-fold blocks (Wave 2b, Ref #13980).
+  "hero-microcopy",
+  "control-tile",
+  "vision-banner",
+  "apply-result",
 ];
 
 // Allowlist: classes used only inside a <noscript> or print-media context, or
