@@ -3,6 +3,8 @@ import type {
   PreToolUseHookInput,
 } from "@anthropic-ai/claude-agent-sdk";
 import { isPathInWorkspace } from "./sandbox";
+import { isReadOnlyProviderPath, READ_ONLY_PROVIDER_TOOLS } from "./provider-path";
+import { getProvidersPath } from "./plugin-path";
 import { containsSensitiveEnvAccess } from "./bash-sandbox";
 import { isFileTool, pathFieldsEscape } from "./tool-path-checker";
 import { patternEscapesWorkspace } from "./tool-pattern-checker";
@@ -14,9 +16,23 @@ import {
   gitCarrierMatch,
 } from "./git-carrier-guard";
 
-export function createSandboxHook(workspacePath: string): HookCallback {
+export interface SandboxHookOptions {
+  /**
+   * When `false` (read-only support persona, #9539), baked third-party provider
+   * packs under `/usr/local/share/soleur/providers` are NOT widened into scope
+   * at Layer 1 so Layer 1 and Layer 2 (`permission-callback.ts`) enforce the
+   * exact same boundary. Defaults to `true` for engineering / command_center.
+   */
+  allowProviderReads?: boolean;
+}
+
+export function createSandboxHook(
+  workspacePath: string,
+  options?: SandboxHookOptions,
+): HookCallback {
   // #9600 — one budgeted reporter per hook instance (a session) for the `.git` file-tool deny.
   const reportGitCarrierDeny = createGitCarrierDenyReporter();
+  const allowProviderReads = options?.allowProviderReads !== false;
   return async (input, _toolUseID, _options) => {
     const preInput = input as PreToolUseHookInput;
     const toolInput = preInput.tool_input as Record<string, unknown>;
@@ -29,7 +45,14 @@ export function createSandboxHook(workspacePath: string): HookCallback {
       // Empty path is allowed through -- Glob/Grep default to CWD (workspacePath),
       // and Read/Write/Edit require file_path so the SDK rejects empty values. EVERY present
       // location field is checked, not just the first truthy one (#10455).
-      const pathEscapes = pathFieldsEscape(toolInput ?? {}, (p) => isPathInWorkspace(p, workspacePath));
+      const pathEscapes = pathFieldsEscape(
+        toolInput ?? {},
+        (p) =>
+          isPathInWorkspace(p, workspacePath) ||
+          (allowProviderReads &&
+            READ_ONLY_PROVIDER_TOOLS.has(toolName) &&
+            isReadOnlyProviderPath(toolName, p, getProvidersPath())),
+      );
       const patternEscapes = !pathEscapes && patternEscapesWorkspace(toolName, toolInput ?? {});
       if (pathEscapes || patternEscapes) {
         // A distinct reason: an absolute Glob pattern is an attempt to ENUMERATE a directory (the egress

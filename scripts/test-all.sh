@@ -1999,9 +1999,10 @@ _provisional_append() {  # _provisional_append <label> <rc>
 #   ("" under parallel — the delta is unattributable whenever a sibling was in
 #   flight, so the caller passes the override instead), $5 suite_log,
 #   $6 optional tmp_delta override value (e.g. `unattributed`),
-#   $7 optional end (parallel passes the reap stamp; serial computes now).
+#   $7 optional end (parallel passes the reap stamp; serial computes now),
+#   $8 optional runner drain signal name (set by _pj_drain when it sent SIGTERM to this live worker).
 _run_suite_verdict() {
-  local label="$1" rc="$2" start="${3:-}" tmp_before="${4:-}" _suite_log="${5:-}" _tmp_ov="${6:-}" _vend="${7:-}"
+  local label="$1" rc="$2" start="${3:-}" tmp_before="${4:-}" _suite_log="${5:-}" _tmp_ov="${6:-}" _vend="${7:-}" _runner_drain_sig="${8:-}"
   # An ABORTING classifier is its own degradation and must not be absorbed into
   # the ordinary `failed` bucket: that would make a broken classifier — which can
   # mis-bucket every subsequent suite — indistinguishable from one honest test
@@ -2095,7 +2096,12 @@ _run_suite_verdict() {
     local _kb; _kb="$(_suite_budget_ms "$label")"
     local _bnote=""
     [[ -n "$_kb" ]] && _bnote=" This suite declares a ${_kb}ms budget, so compare the elapsed above against it before treating the duration as anomalous."
-    echo "[KILLED] $label (exit=$rc, signal-shaped 128+$(( rc - 128 )) = SIG$(kill -l $(( rc - 128 )) 2>/dev/null), ${elapsed_ms}ms) — UNRESOLVED, not a failure: this runner did not measure what terminated it, and exit $rc is also what a suite calling exit($rc) reports.${_bnote}${_log_field}" >&2
+    local _sig_name; _sig_name="$(kill -l $(( rc - 128 )) 2>/dev/null)" || _sig_name=""
+    if [[ -n "$_runner_drain_sig" ]]; then
+      echo "[KILLED] $label (exit=$rc, signal-shaped 128+$(( rc - 128 )) = SIG${_sig_name}, ${elapsed_ms}ms) — UNRESOLVED, not a failure: runner received ${_runner_drain_sig} and _pj_drain issued SIGTERM to this live worker (an outer wrapper may also have signalled the process group).${_bnote}${_log_field}" >&2
+    else
+      echo "[KILLED] $label (exit=$rc, signal-shaped 128+$(( rc - 128 )) = SIG${_sig_name}, ${elapsed_ms}ms) — UNRESOLVED, not a failure: this runner did not measure what terminated it, and exit $rc is also what a suite calling exit($rc) reports.${_bnote}${_log_field}" >&2
+    fi
     printf '%s\t%d\tKILLED%s\n' "$label" "$elapsed_ms" "$tmp_field" >> "${TEST_TIMING_LOG:-/dev/null}"
   else
     # rc 97 is the git-location tripwire (#7833), not an assertion failure. It means the runner
@@ -2175,13 +2181,14 @@ _pj_submitted=0       # jobs the chokepoint handed the scheduler
 _pj_rendered=0        # jobs whose verdict was printed at drain
 _pj_unaccounted=0     # jobs submitted but never measured (UNACCOUNTED class)
 _pj_sig=0             # set by the INT/TERM trap armed with parallel mode
+_pj_sig_name=""       # first signal name caught by the parallel INT/TERM trap (empty on torn wait -n)
 _pj_fifo=0            # 1 = strict FIFO launch (SOLEUR_PJ_FIFO=1, the A/B control); 0 = conservative backfill
 _pj_draining=0        # set once by _pj_drain; until then a parked `*` suite is never released (#12231)
 _pj_cap=""            # per-run capture dir for <idx>.out/.err files
 _pj_queue=()          # FIFO of unlaunched job indices
 _pj_live_pids=()      # pids currently live (kept in sync with _pj_state)
 declare -a _pj_pid=() _pj_label=() _pj_tok=() _pj_argvs=() _pj_state=() _pj_star=()
-declare -a _pj_rc=() _pj_start=() _pj_end=() _pj_solo=() _pj_tmp0=() _pj_tmpdelta=()
+declare -a _pj_rc=() _pj_start=() _pj_end=() _pj_solo=() _pj_tmp0=() _pj_tmpdelta=() _pj_term_by_runner=()
 # Width inputs, overridable for host classes the measured defaults misfit.
 _PJ_MEM_PER_SUITE_MB="${SOLEUR_TEST_SUITE_MEM_MB:-512}"
 [[ "$_PJ_MEM_PER_SUITE_MB" =~ ^[0-9]+$ ]] && (( 10#$_PJ_MEM_PER_SUITE_MB >= 64 )) || _PJ_MEM_PER_SUITE_MB=512
@@ -2285,7 +2292,11 @@ _pj_resolve_run_mode() {
   _pj_mode=1
   # A signal must stop dispatch and drain or reap the pool — armed only when
   # parallel engages so the serial path's signal behaviour is unchanged.
-  trap '_pj_sig=1' INT TERM
+  # Lock first-signal capture so a second signal arriving mid-drain cannot
+  # overwrite the signal name between RUNNER_SIGNAL_DRAIN and verdict render.
+  _pj_sig_name=""
+  trap '_pj_sig=1; : "${_pj_sig_name:=SIGINT}"' INT
+  trap '_pj_sig=1; : "${_pj_sig_name:=SIGTERM}"' TERM
   printf '[parallel] mode engaged — width=%s (nproc=%s, avail_mem_mb=%s, per_suite_mb=%s, cap=%s). SOLEUR_TEST_JOBS=1 or --jobs=1 forces serial.\n' \
     "$width" "$nproc_v" "$mem_mb" "$_PJ_MEM_PER_SUITE_MB" "$_PJ_HARD_CAP" >&2
   return 0
@@ -2419,6 +2430,7 @@ _pj_fill() {  # launch what may launch, in registration order (conservative back
 }
 
 _pj_reap() {  # reap ONE completed worker; returns 1 when nothing live/observeable.
+  (( _pj_sig == 1 )) && return 1
   (( _pj_live_n == 0 )) && return 1
   local rp="" rc=0
   wait -n -p rp -- "${_pj_live_pids[@]}" || rc=$?
@@ -2524,7 +2536,7 @@ _pj_render() {  # _pj_render <idx> — print one suite's block in registration o
   fi
   local _tov="unattributed"
   (( ${_pj_solo[idx]:-0} == 1 )) && _tov="${_pj_tmpdelta[idx]:-0}"
-  _run_suite_verdict "$label" "${_pj_rc[idx]:-1}" "${_pj_start[idx]:-}" "" "$_suite_log" "$_tov" "${_pj_end[idx]:-}"
+  _run_suite_verdict "$label" "${_pj_rc[idx]:-1}" "${_pj_start[idx]:-}" "" "$_suite_log" "$_tov" "${_pj_end[idx]:-}" "${_pj_term_by_runner[idx]:-}"
 }
 
 _pj_drain() {
@@ -2544,23 +2556,42 @@ _pj_drain() {
     (( _pj_live_n > 0 )) || break
   done
   if (( _pj_sig == 1 )); then
-    # Interrupted: TERM live workers explicitly — a signal targeted at the
-    # runner (kill -TERM <runner-pid>) never reaches them the way a
-    # group-directed SIGINT does. Bound the reap to a fixed window and KILL
-    # what survives it: `wait -n` blocks until the NEXT natural completion,
-    # so a reap-only loop cannot bound itself — poll with kill -0 instead.
+    # Interrupted: emit RUNNER_SIGNAL_DRAIN on stdout and stderr, then TERM live
+    # workers explicitly — a signal targeted at the runner (kill -TERM <runner-pid>)
+    # never reaches them the way a group-directed SIGINT does. Bound the reap to a
+    # fixed window and KILL what survives it: `wait -n` blocks until the NEXT natural
+    # completion, so a reap-only loop cannot bound itself — poll with kill -0 instead.
     # Everything still unmeasured after the window is UNACCOUNTED, never a
     # guessed class.
+    local _drain_sig="${_pj_sig_name:-unknown}"
+    local _pj_drain_live=0 _pj_drain_queued=0 _pj_drain_unacc=0 _pj_drain_msg=""
     local j d=0
     for (( j = 0; j < _pj_next; j++ )); do
-      [[ "${_pj_state[j]:-}" == "live" ]] && kill -TERM "${_pj_pid[j]}" 2>/dev/null || true
+      case "${_pj_state[j]:-}" in
+        live)        _pj_drain_live=$(( _pj_drain_live + 1 )) ;;
+        queued)      _pj_drain_queued=$(( _pj_drain_queued + 1 )) ;;
+        unaccounted) _pj_drain_unacc=$(( _pj_drain_unacc + 1 )) ;;
+      esac
+    done
+    _pj_drain_msg="[parallel] RUNNER_SIGNAL_DRAIN signal=${_drain_sig} runner_pid=$$ live=${_pj_drain_live} queued=${_pj_drain_queued} unaccounted=${_pj_drain_unacc} — runner interrupted; issuing SIGTERM to live workers and marking queued suites UNACCOUNTED"
+    printf '%s\n' "$_pj_drain_msg"
+    printf '%s\n' "$_pj_drain_msg" >&2
+    for (( j = 0; j < _pj_next; j++ )); do
+      if [[ "${_pj_state[j]:-}" == "live" ]] && [[ ! -f "${_pj_cap}/${j}.rc" ]]; then
+        if kill -TERM "${_pj_pid[j]}" 2>/dev/null; then
+          _pj_term_by_runner[j]="$_drain_sig"
+        fi
+      fi
     done
     while (( _pj_live_n > 0 && d < 50 )); do
-      sleep 0.1; d=$(( d + 1 ))
+      sleep 0.1 || true; d=$(( d + 1 ))
       for (( j = 0; j < _pj_next; j++ )); do
         if [[ "${_pj_state[j]:-}" == "live" ]] && ! kill -0 "${_pj_pid[j]}" 2>/dev/null; then
           if [[ -f "${_pj_cap}/${j}.rc" ]]; then
             _pj_rc[j]="$(<"${_pj_cap}/${j}.rc")"
+            # Worker finished and wrote its own .rc sidecar before SIGTERM took effect:
+            # clear drain attribution so a natural signal-shaped exit is not misattributed.
+            _pj_term_by_runner[j]=""
           elif wait "${_pj_pid[j]}" 2>/dev/null; then
             _pj_rc[j]=0
           else

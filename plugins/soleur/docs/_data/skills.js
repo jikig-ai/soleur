@@ -50,6 +50,7 @@ const SKILL_CATEGORIES = {
   mastra: "Development",
   "nextjs-react": "Development",
   "pencil-setup": "Development",
+  "provider-skills": "Development",
   "skill-creator": "Development",
   "spec-templates": "Development",
   "typescript-node": "Development",

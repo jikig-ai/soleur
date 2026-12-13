@@ -16,7 +16,7 @@
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { dirname, join, resolve } from "path";
-import { PAYLOAD_DIRS, expectedPayloadEntries, walkPayloadFiles } from "./install-opencode-adapter";
+import { PAYLOAD_DIRS, PAYLOAD_FILES, expectedPayloadEntries, walkPayloadFiles } from "./install-opencode-adapter";
 
 /** The canonical plugin root — the copy's source. */
 const CANONICAL_ROOT = resolve(dirname(import.meta.filename), "..");
@@ -46,6 +46,9 @@ function materializedPackage(pkgRoot: string): string[] {
   const found: string[] = [];
   for (const dir of PAYLOAD_DIRS) {
     for (const [path] of walkPayloadFiles(pkgRoot, dir)) found.push(path);
+  }
+  for (const file of PAYLOAD_FILES) {
+    if (existsSync(join(pkgRoot, file))) found.push(file);
   }
   return found.sort();
 }
@@ -100,6 +103,9 @@ export function cleanPackage(repoRoot: string, outDir?: string): void {
   const root = outDir ?? defaultPackageRoot(repoRoot);
   for (const dir of PAYLOAD_DIRS) {
     rmSync(join(root, dir), { recursive: true, force: true });
+  }
+  for (const file of PAYLOAD_FILES) {
+    rmSync(join(root, file), { force: true });
   }
 }
 

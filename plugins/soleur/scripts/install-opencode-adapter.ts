@@ -95,6 +95,9 @@ export const PAYLOAD_DIRS = [
   ".claude-plugin",
 ] as const;
 
+/** Root-level regular files carried alongside `PAYLOAD_DIRS` in vendored/npm payloads. */
+export const PAYLOAD_FILES = ["providers.lock.json"] as const;
+
 /**
  * Marker that tells a plugin root apart as a **vendored payload** rather than a checkout.
  *
@@ -111,7 +114,7 @@ export function isVendoredRoot(root: string): boolean {
 }
 
 function vendorMarkerContent(): string {
-  return `${JSON.stringify({ format: 1, kind: "soleur-opencode-payload", owns: [...PAYLOAD_DIRS] }, null, 2)}\n`;
+  return `${JSON.stringify({ format: 1, kind: "soleur-opencode-payload", owns: [...PAYLOAD_DIRS, ...PAYLOAD_FILES] }, null, 2)}\n`;
 }
 
 export interface PayloadEntry {
@@ -172,6 +175,27 @@ function currentPath(dir: string, name: string): string {
   return `${dir}/${name}`;
 }
 
+/** Read a single root-level payload file safely (O_NOFOLLOW + O_NONBLOCK). */
+export function readPayloadFile(root: string, file: string): PayloadEntry | undefined {
+  const full = join(root, file);
+  let fd: number;
+  try {
+    fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`Refusing non-regular file in payload tree: ${full}`);
+    }
+    return { content: readFileSync(fd, "utf-8"), executable: (st.mode & 0o111) !== 0 };
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Full payload map for `root`, shared with `sync-npm-package.ts`. */
 export function expectedPayloadEntries(root: string): Map<string, PayloadEntry> {
   const expected = new Map<string, PayloadEntry>();
@@ -179,6 +203,10 @@ export function expectedPayloadEntries(root: string): Map<string, PayloadEntry> 
     for (const [path, entry] of walkPayloadFiles(root, dir)) {
       expected.set(path, entry);
     }
+  }
+  for (const file of PAYLOAD_FILES) {
+    const entry = readPayloadFile(root, file);
+    if (entry) expected.set(file, entry);
   }
   return expected;
 }

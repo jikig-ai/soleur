@@ -1,0 +1,9 @@
+[Unit]
+Description=Run Soleur deploy webhook TLS 1.3 health probe every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
