@@ -40,7 +40,7 @@ One PR: #14068. Lane defaulted to cross-domain (no spec.md; TR2 fail-closed).
 
 - [ ] 4.1 The affected gate (`scripts/test-all.sh --affected`, or the A6 fallback when INDEX-UNBOUND) and CI's required `test` check on the pushed head
 - [x] 4.2 `npx markdownlint-cli2 --fix` on changed `.md`
-- [ ] 4.3 PR body: `## Operator Holds` and `## Class R Checks` verbatim; release, deploy-docs and plugin-release note; `## Changelog`; mark ready only when Phase 3 is done, with `gh pr ready 14068` only: readying never arms auto-merge, arming happens only inside step 15's go (CTO rulings Q-I, R-2)
+- [x] 4.3 PR body: `## Operator Holds` and `## Class R Checks` verbatim; release, deploy-docs and plugin-release note; `## Changelog`; mark ready only when Phase 3 is done, with `gh pr ready 14068` only: readying never arms auto-merge, arming happens only inside step 15's go (CTO rulings Q-I, R-2)
 
 ## Phase 5 — Cutover (holds; each act on the owner's typed go)
 
