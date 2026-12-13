@@ -996,7 +996,7 @@ Five open code-review issues match planned files:
 
 ### Pre-merge
 
-- [ ] **AC1 (cutover shape):**
+- [x] **AC1 (cutover shape):**
   - `tunnel.tf` renders the deploy rule as `service = local.tunnel_origin_deploy` with `tunnel_origin_deploy = "https://${var.web_hosts["web-1"].private_ip}:9443"`.
   - It has `origin_request { ca_pool = "/etc/soleur/webhook-tls-ca.pem", no_tls_verify = false, connect_timeout = "5s", keep_alive_timeout = "1m30s" }`, with no `http_host_header` or `origin_server_name`.
   - The bastion precondition uses `trimprefix(local.tunnel_origin_deploy, "https://")`.
@@ -1015,7 +1015,7 @@ Five open code-review issues match planned files:
   - `webhook_tls_probe_silent` exploration and alert exist with the Guard 2 property and appear in the Leg-1 `-target` list.
   - These pass: `webhook-tls.test.sh`, `betterstack-alert-structure.test.sh`, `betterstack-send-failed-alert-mutation.test.sh` (M17 `== 24`), `logs-alert-query-period-ceiling.test.sh` (`EXPECT_BLOCKS=24`), `workflow-file-size.test.ts` and `terraform-target-parity.test.ts`.
   - The Phase 0.2 readback confirming `host_name` is quoted in the PR body.
-- [ ] **AC5 (fail-closed boot):**
+- [x] **AC5 (fail-closed boot):**
   - `STAGE=webhook_tls_ca` contains no `WTLS_ABSENT`, no fail-open emit and no 404 arm.
   - It ends with `[ -s /etc/soleur/webhook-tls-ca.pem ]` and `openssl x509 … -checkend 86400` after the `install -D`.
   - `webhook-tls.test.sh` T3n (Guard 3) and `soleur-host-bootstrap-observability.test.sh` pass.
@@ -1023,15 +1023,15 @@ Five open code-review issues match planned files:
   - PR 2a is merged and its apply is green.
   - A raw-SQL readback shows `self_sessions>0` with `tls13_ok=1` and `peer_sessions=none` from `host_name=soleur-web-platform`, recorded in the spec dir.
   - PR 2b is rebased on a main that contains PR 2a.
-- [ ] **AC5c (verify strength and partial-Leg-1, D13/D14):**
+- [x] **AC5c (verify strength and partial-Leg-1, D13/D14):**
   - `verify-tunnel-ingress-origin.sh` waits 60 s after the reachability loop and requires 3 consecutive 200s; the 200-then-502 Guard 1 row passes.
   - `tunnel_verify`'s `if:` is `always() && steps.leg1_apply.outcome != 'skipped' && steps.leg1_apply.outcome != 'cancelled'`.
-- [ ] **AC6 (records):**
+- [x] **AC6 (records):**
   - `model.c4` deploy prose names `https://…:9443` with stunnel4 TLS 1.3 + pinned CA.
   - `model.likec4.json` is regenerated.
   - `c4-count-parity.test.sh` passes 13/13, and `c4-canonical-mirror.test.ts` passes under vitest. It is the test that loads the regenerated `model.likec4.json` via `LikeC4Model.create`.
   - ADR-346 has `status: accepted` with run 49059146124 and the follow-up issue number.
-- [ ] **AC7 (ledger):**
+- [x] **AC7 (ledger):**
   - The primary row is renamed to `deploy.soleur.ai -> web-1 webhook (stunnel4 :9443 -> :9000)`.
   - It has `cert_verification: "on"`, `min_tls_version: "1.3"`, `pqc_kex: "classical-exception"`, `pqc_exception.tracking_issue: "#13778"` with `expires_on <= 2027-03-13`, and no `exception` block.
   - `pqc_evidence` cites run 49059146124.

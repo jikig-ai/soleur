@@ -13,12 +13,12 @@ The rulings live in `decision-challenges.md` (D1-D16, CPO, user-challenges). Run
 
 ## Phase 0: Preconditions
 
-- [ ] 0.1 HARD GATE. The parent files the `:9000` peer fan-out follow-up issue, with the scope widened per the plan. Record `#N`.
-- [ ] 0.2 Read-only Better Stack raw-SQL replay: (a) split count, `host_name`, and `message` JSON type; (b) the scalar over the last 4 windows = 0; (c) the scalar with an impossible conjunct = 1. Record the results in the spec dir.
-- [ ] 0.3 Re-check that #14048, #14049 and #13944 are still open. Rebase if any merged.
-- [ ] 0.4 Classify every `:9000` hit (must-change / must-stay / unclassified) as a working step.
-- [ ] 0.5 Read the web-host replace job and `fresh-host-boot-trail.sh`. Record the keep-old-host behaviour in Risk 4, or file an issue.
-- [ ] 0.6 Confirm the bastion-host-create plan gate ignores no-op TLS entries. If it does not, add a gate test.
+- [x] 0.1 HARD GATE. The parent files the `:9000` peer fan-out follow-up issue, with the scope widened per the plan. Record `#N`.
+- [x] 0.2 Read-only Better Stack raw-SQL replay: (a) split count, `host_name`, and `message` JSON type; (b) the scalar over the last 4 windows = 0; (c) the scalar with an impossible conjunct = 1. Record the results in the spec dir.
+- [x] 0.3 Re-check that #14048, #14049 and #13944 are still open. Rebase if any merged.
+- [x] 0.4 Classify every `:9000` hit (must-change / must-stay / unclassified) as a working step.
+- [x] 0.5 Read the web-host replace job and `fresh-host-boot-trail.sh`. Record the keep-old-host behaviour in Risk 4, or file an issue.
+- [x] 0.6 Confirm the bastion-host-create plan gate ignores no-op TLS entries. If it does not, add a gate test.
 
 ## Phase P: Precursor PR 2a (sibling branch from origin/main, Ref #13782)
 
@@ -35,39 +35,39 @@ The rulings live in `decision-challenges.md` (D1-D16, CPO, user-challenges). Run
 
 ## Phase 1: PR 2b RED (tests first)
 
-- [ ] 1.1 Guard 1 rows in `verify-tunnel-ingress-origin-infradir.test.sh`, including the jq `has($k)` cases and the 200-then-502 D13 row.
-- [ ] 1.2 `tunnel-origin-request-types.test.sh` and `tunnel-origin-relative-ingress.test.sh`.
-- [ ] 1.3 `webhook-tls.test.sh`: the T3n rewrite (Guard 3), alert rows (Guard 2) and bastion CA rows.
-- [ ] 1.4 `bastion-connector.test.sh`: the Guard 4 matrix, plus one real-openssl case (ephemeral port, EXIT trap).
+- [x] 1.1 Guard 1 rows in `verify-tunnel-ingress-origin-infradir.test.sh`, including the jq `has($k)` cases and the 200-then-502 D13 row.
+- [x] 1.2 `tunnel-origin-request-types.test.sh` and `tunnel-origin-relative-ingress.test.sh`.
+- [x] 1.3 `webhook-tls.test.sh`: the T3n rewrite (Guard 3), alert rows (Guard 2) and bastion CA rows.
+- [x] 1.4 `bastion-connector.test.sh`: the Guard 4 matrix, plus one real-openssl case (ephemeral port, EXIT trap).
 - [ ] 1.5 Confirm `bastion-jump-locals.tftest.hcl` `run "accept_web2_and_bastion"` reds before the precondition edit.
 
 ## Phase 2: PR 2b GREEN, cutover and gate
 
-- [ ] 2.1 `scripts/lib/tunnel-config-read.sh`: add `tunnel_config_route_origin_request`.
-- [ ] 2.2 `verify-tunnel-ingress-origin.sh`: `https://…:9443`, the caPool / noTLSVerify / originServerName / httpHostHeader checks, the D13 60s wait plus 3 consecutive 200s, and the failure text.
-- [ ] 2.3 `tunnel.tf`: the origin, `origin_request` (`ca_pool`, `no_tls_verify = false`, `connect_timeout = "5s"`, `keep_alive_timeout = "1m30s"`), the `trimprefix("https://")` precondition, and the comments.
-- [ ] 2.4 Fixtures: argv-bearer-sweep `01`, the infradir `cfg()`, the holder-swap sed (keep `:9001`), and `origin-moved.tftest.hcl`.
-- [ ] 2.5 Run the local battery (plan Phase 5.5 split).
+- [x] 2.1 `scripts/lib/tunnel-config-read.sh`: add `tunnel_config_route_origin_request`.
+- [x] 2.2 `verify-tunnel-ingress-origin.sh`: `https://…:9443`, the caPool / noTLSVerify / originServerName / httpHostHeader checks, the D13 60s wait plus 3 consecutive 200s, and the failure text.
+- [x] 2.3 `tunnel.tf`: the origin, `origin_request` (`ca_pool`, `no_tls_verify = false`, `connect_timeout = "5s"`, `keep_alive_timeout = "1m30s"`), the `trimprefix("https://")` precondition, and the comments.
+- [x] 2.4 Fixtures: argv-bearer-sweep `01`, the infradir `cfg()`, the holder-swap sed (keep `:9001`), and `origin-moved.tftest.hcl`.
+- [x] 2.5 Run the local battery (plan Phase 5.5 split).
 
 ## Phase 3: PR 2b GREEN, bastion parity
 
-- [ ] 3.1 `bastion.tf` (origin row `:9443`, `bastion_webhook_tls_ca_b64`), the `bastion-cloud-init.yml` CA entry, and `bastion-connector-origins.lock`.
-- [ ] 3.2 `bastion-connector.sh probe`: D4(a) CA checks, plus D4(b) `s_client -tls1_3 -partial_chain -verify_ip` per `:9443` row.
+- [x] 3.1 `bastion.tf` (origin row `:9443`, `bastion_webhook_tls_ca_b64`), the `bastion-cloud-init.yml` CA entry, and `bastion-connector-origins.lock`.
+- [x] 3.2 `bastion-connector.sh probe`: D4(a) CA checks, plus D4(b) `s_client -tls1_3 -partial_chain -verify_ip` per `:9443` row.
 - [ ] 3.3 `bastion.test.sh` (template inputs, the merge-base off-render `cmp`, BUDGET), `BASTION_TPL_KEYS`, and the `cloud-init-user-data-size.test.ts` high-entropy CA `modeledValue`.
 
 ## Phase 4: PR 2b GREEN, alert, workflow and boot
 
-- [ ] 4.1 `betterstack-logs-alerts.tf`: the `webhook_tls_probe_silent` SQL, exploration and alert (`host_name` from 0.2).
-- [ ] 4.2 `apply-web-platform-infra.yml`: the 2 Leg-1 `-target` lines after `relay_peer_probe_failed`, `id: leg1_apply`, the `tunnel_verify` `always()` condition (D14), and the origin-not-serving email text. Re-measure the 488,000 B ceiling.
-- [ ] 4.3 Count pins: `EXPECT_BLOCKS` 24, `MIN_PASSES` (measured), the census floors 24, `GUARD_CENSUS_FLOOR` (measured), M17 `== 24`, and `BASELINE_DECLARED_PROBES` (measured).
-- [ ] 4.4 `soleur-host-bootstrap.sh` `STAGE=webhook_tls_ca`: delete the `WTLS_ABSENT` latch, and add the `[ -s ]` + `checkend` post-condition.
-- [ ] 4.5 Runbook row for `webhook_tls_probe_silent`.
+- [x] 4.1 `betterstack-logs-alerts.tf`: the `webhook_tls_probe_silent` SQL, exploration and alert (`host_name` from 0.2).
+- [x] 4.2 `apply-web-platform-infra.yml`: the 2 Leg-1 `-target` lines after `relay_peer_probe_failed`, `id: leg1_apply`, the `tunnel_verify` `always()` condition (D14), and the origin-not-serving email text. Re-measure the 488,000 B ceiling.
+- [x] 4.3 Count pins: `EXPECT_BLOCKS` 24, `MIN_PASSES` (measured), the census floors 24, `GUARD_CENSUS_FLOOR` (measured), M17 `== 24`, and `BASELINE_DECLARED_PROBES` (measured).
+- [x] 4.4 `soleur-host-bootstrap.sh` `STAGE=webhook_tls_ca`: delete the `WTLS_ABSENT` latch, and add the `[ -s ]` + `checkend` post-condition.
+- [x] 4.5 Runbook row for `webhook_tls_probe_silent`.
 
 ## Phase 5: PR 2b records and hygiene
 
-- [ ] 5.1 Edit the `model.c4` prose, regenerate `model.likec4.json`, then run `c4-count-parity.test.sh` and vitest `c4-canonical-mirror.test.ts`.
-- [ ] 5.2 ADR-346 → `accepted` (rollback recipe, run 49059146124, `#N`), plus the ADR-343 addendum pointer.
-- [ ] 5.3 Ledger: rename the primary row and flip it (D6, literal `#N`), redraft the sibling row's `does_not_defend`, then run `lint-encryption-posture.py --repo-sweep`.
+- [x] 5.1 Edit the `model.c4` prose, regenerate `model.likec4.json`, then run `c4-count-parity.test.sh` and vitest `c4-canonical-mirror.test.ts`.
+- [x] 5.2 ADR-346 → `accepted` (rollback recipe, run 49059146124, `#N`), plus the ADR-343 addendum pointer.
+- [x] 5.3 Ledger: rename the primary row and flip it (D6, literal `#N`), redraft the sibling row's `does_not_defend`, then run `lint-encryption-posture.py --repo-sweep`.
 - [ ] 5.4 Run `web-hosts-generic.test.sh` (zero delta), the shell-trace lint, the infra-no-human-steps lint, and shellcheck on the five scripts.
 - [ ] 5.5 Rollback rehearsal: in a scratch worktree, partially revert the cutover, then run the infradir test and `betterstack-alert-structure.test.sh`. Push a ready revert branch.
 

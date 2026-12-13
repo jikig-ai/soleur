@@ -3243,7 +3243,14 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // web-1 via journald -> Vector -> Better Stack Logs source 2457081. NO SUBSTITUTE: Better Stack
   // Logs exposes no unauthenticated read surface, and no public endpoint exposes host-local TLS
   // terminator liveness or cert-expiry telemetry without SSH. Genuine.
-  const BASELINE_DECLARED_PROBES = 116;
+  // 116 -> 117 on 2026-12-13 (#13782 PR 2): the new entry is
+  // `2026-12-13-feat-13782-webhook-tls-tunnel-cutover-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the same probe as the 115 -> 116 entry
+  // (`bash scripts/betterstack-query.sh --since 30m --grep SOLEUR_WEBHOOK_TLS_HEALTH --limit 3`), now proving the
+  // terminator that serves deploy. after the tunnel cutover, with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from
+  // Doppler soleur/prd_terraform. NO SUBSTITUTE: deploy.soleur.ai is CF-Access-gated and the terminator lives on
+  // private-network web-1, so no unauthenticated surface reports its health. Genuine.
+  const BASELINE_DECLARED_PROBES = 117;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
