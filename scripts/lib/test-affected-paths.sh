@@ -1608,6 +1608,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "CONTRIBUTING.md"  # plugins/soleur/test/harness-claim-parity.test.ts:39
   "README.md"  # plugins/soleur/scripts/admin-merge-ready.test.sh:344
   "apps/web-platform/.dockerignore"
+  "apps/web-platform/app/api/apply/apply-form-contract.json"  # plugins/soleur/test/apply-form-contract.test.ts reads the /api/apply contract and pins the soleur.ai form against it (Wave 2b, ADR-345)
   "apps/web-platform/app/layout.tsx"
   # terraform-target-parity.test.ts:8353 asserts the apply workflow's arm step points a reader at this gate script (wiring pin).
   "apps/web-platform/infra/arm-heartbeats.sh"
