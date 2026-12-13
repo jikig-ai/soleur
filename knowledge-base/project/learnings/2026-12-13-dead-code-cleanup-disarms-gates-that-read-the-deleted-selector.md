@@ -1,0 +1,77 @@
+---
+title: "A dead-code cleanup breaks what it leaves behind and silences gates that read what it removed"
+date: 2026-12-13
+category: build-errors
+module: plugins/soleur/docs
+tags:
+  - eleventy
+  - csp
+  - inline-script
+  - screenshot-gate
+  - vacuous-gate
+  - positioning-rewrite
+issue: 13980
+pr: 14082
+---
+
+# Learning: a dead-code cleanup breaks what it leaves behind and silences gates that read what it removed
+
+## Problem
+
+The Segment B site rewrite (Wave 2b) removed the CSS and JS that the old landing and
+pricing pages used. That cleanup broke things in two ways, and no gate caught either one
+before review:
+
+1. **It left a broken fragment behind.** Removing the `.hero-waitlist-form` handler from the
+   inline script in `base.njk` left that handler's closing `});` in place. So the
+   footer/beta-updates signup script threw a parse error on every page. Its CSP hash also
+   went stale (`validate-csp.sh`: 166 failures). A "fix" that only swapped the hash would
+   have turned CI green while the script still threw.
+2. **It silenced a gate that read the removed selector.** The display-font check in
+   `screenshot-gate.mjs` read `.landing-cta h2`, which the rewrite deleted. The check only
+   ran `if (hasLandingCta && ...)`, so once the element was gone it skipped every route and
+   kept reporting PASS. It had stopped testing anything.
+
+A third case of the same kind showed up in a binary asset. `og-image.png` still said
+"The Company-as-a-Service Platform", because the text scanners (Guard 1, the grep sweeps)
+cannot read an image.
+
+## Solution
+
+- **Inline scripts must parse.** A seo-aeo test runs every inline `<script>` in the built
+  site through `new Function()`. It was proven red on the broken build. A hash-only fix
+  can no longer pass.
+- **Presence is asserted where the element is expected.** The display-font check now reads
+  `.landing-hero h1, .apply-result h1`. The gate also fails when that heading is missing on
+  `/` or `/apply/*`:
+  `display heading (...) not found on <route> — the display-font check would test nothing`.
+  A mutation run (renaming `apply-result` on `/apply/error/` in a copy of `_site`) turned
+  it red. The unmutated build passes (23 routes).
+- **The share card was regenerated** ("Your AI Engineering Department").
+
+## Key Insight
+
+A check guarded by `if (element exists)` has two outcomes when its selector is deleted:
+skip, or skip. Wherever the element is *expected*, its presence is part of the assertion.
+Otherwise renaming the selector disarms the gate without anyone noticing.
+
+The same holds for cleanups. A deletion is checked by what it leaves behind (does the file
+still parse, does the hash still match the bytes), not by the absence of what it removed.
+When retiring a brand or positioning, list the binary assets (share cards, favicons,
+screenshots) as well. Text scanners cannot see them.
+
+## Session Errors
+
+1. **Dead-JS cleanup left a stray `});`, which broke the site-wide signup script and its CSP hash (P1).** Recovery: removed the closer, re-hashed, and added the inline-script parse test. **Prevention:** the parse test now guards it (covered). Any cleanup of an inline `<script>` runs `validate-csp.sh _site` before commit.
+2. **The screenshot-gate display-font check passed vacuously after `.landing-cta` was removed.** Recovery: repointed the selector in review, then added the presence assertion in compound (this file). **Prevention:** the presence assertion makes a renamed selector fail the gate (fixed inline, mutation-proven).
+3. **`og-image.png` still carried the retired "Company-as-a-Service" tagline.** Recovery: regenerated it. **Prevention:** a positioning rewrite lists binary assets explicitly. Text scanners and Guard 1 cannot read pixels.
+4. **`/ai-cmo/` claimed "The pricing page lists the role at $10,000/mo" after the pricing page stopped saying that.** It was a sentence inherited from an earlier page state. Recovery: dropped it. **Prevention:** Guard 1's per-amount price veto on offer pages now flags it (covered).
+5. **The first flow of a fresh E2E run timed out once**, and the redirect landing was read from the local build. Recovery: re-ran, and it passed. **Prevention:** one-off cold-start flake. Disclosed in the PR body and not tracked.
+6. **The full local gate was refused because two sibling full-gate runs were already in progress.** Recovery: CI runs the full selection. **Prevention:** none needed. The concurrency guard worked as designed.
+7. **On resume, the session-start gate command ran past the 120s Bash timeout and was moved to the background** (`cleanup-merged` is slow on this host). Recovery: let it finish in the background and continued. **Prevention:** run the session-start gate with a longer `timeout` or `run_in_background`. One-off.
+8. **A local `screenshot-gate.mjs` run failed with `ERR_MODULE_NOT_FOUND: playwright`.** The worktree root has no `node_modules`, and CI installs `playwright@1.60.0` with `--no-save`. Recovery: temporarily symlinked `apps/web-platform/node_modules/playwright{,-core}` into the worktree root, then removed the symlinks. **Prevention:** reproduce docs gates locally with `npm install --no-save playwright@1.60.0` (matching the CI pin) or that symlink. Noted here and not tracked.
+
+## Tags
+
+category: build-errors
+module: plugins/soleur/docs

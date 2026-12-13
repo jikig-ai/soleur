@@ -427,6 +427,13 @@ async function auditRoute(route) {
     // The display-font heading (.landing-hero h1 on /, .apply-result h1 on /apply/*)
     // must use the display font: catches its font-family being dropped from the
     // inline critical block, which would fall back to Inter before style.css loads.
+    // Presence is asserted where the heading is expected, so a renamed or deleted
+    // selector turns this red instead of silently skipping the check (.landing-cta did).
+    if ((route.path === HOME_PATH || route.path.startsWith("/apply/")) && !result.hasLandingCta) {
+      errs.push(
+        `display heading (.landing-hero h1 / .apply-result h1) not found on ${route.path} — the display-font check would test nothing`,
+      );
+    }
     if (
       result.hasLandingCta &&
       result.landingCtaH2Font &&
