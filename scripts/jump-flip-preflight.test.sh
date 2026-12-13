@@ -107,6 +107,7 @@ jobs:
       - uses: ./.github/actions/cf-tunnel-ssh-bridge
       - run: |
           source tests/scripts/lib/jump-holder-gate.sh
+          terraform apply -target=cloudflare_zero_trust_tunnel_cloudflared_config.web -target=terraform_data.web_probe_install
           ci_key_rotation_gate plan.json || exit 1
 Y
   cat > "$r/.github/workflows/jump-dial-probe.yml" <<'Y'
@@ -417,6 +418,24 @@ cf_tunnel_raw() { # <raw stdout> [<rc>]
 }
 base_jb2_merge() {
   new_fx base.jb2-merge; reh_std; bpre1_fixtures; f7_fixtures; uf_fixtures; cf_tunnel_ok
+  assert_fixture_dir "$FX"
+  cat > "$FX/root/apps/web-platform/infra/tunnel.tf" <<'TF'
+locals {
+  fixture_peer = hcloud_server.web_trans.id
+}
+resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" {
+  account_id = "00000000000000000000000000000000"
+}
+resource "terraform_data" "web_probe_install" {
+  input = local.fixture_peer
+}
+resource "hcloud_server" "web_trans" {
+  name = "soleur-web-3"
+}
+resource "hcloud_server" "bastion" {
+  name = "soleur-bastion"
+}
+TF
   HB_UP soleur-bastion-prd > "$FX/hb_soleur-bastion-prd"
   fx pr_600 "$(pr_obj 600 OPEN main feat-jb2 dddd null null "$GREEN")"
   fx pr_601 "$(pr_obj 601 OPEN feat-jb2 feat-jc eeee null null "$GREEN")"
@@ -428,8 +447,9 @@ base_jb2_merge() {
   fx "$A/jobs/7302/logs" '2026-12-09T10:05:00.0000000Z SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict=PASS targets=3 ok=3'
   fx "$A/runs/9301/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7301,"name":"probe","conclusion":"success","steps":[]}]}'
   fx "$A/jobs/7301/logs" "$ARM_PASS"
-  fx "$A/workflows/scheduled-terraform-drift.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9401 completed success 5d1 2026-12-10T06:00:00Z 2026-12-10T06:10:00Z)]}"
-  fx "repos/$R/issues?labels=infra-drift&state=open&per_page=10" '[]'
+  fx "$A/workflows/scheduled-terraform-drift.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9411 completed success 5d1 2026-12-10T06:00:00Z 2026-12-10T06:10:00Z)]}"
+  fx "$A/runs/9411/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7411,"name":"drift-check (apps/web-platform/infra)","conclusion":"success","steps":[{"name":"Terraform plan (drift detection)","conclusion":"success"},{"name":"Create or update drift issue","conclusion":"skipped"}]}]}'
+  fx "repos/$R/issues?labels=infra-drift&state=open&per_page=100" '[]'
   dr2_fixtures
   printf -- '--jb2-pr\n600\n--jc-pr\n601\n--since\n2026-12-09T20:00:00Z\n' > "$FX/args"
 }
@@ -687,9 +707,9 @@ m_13116_merged() { fx graphql_13116 '{"data":{"repository":{"issueOrPullRequest"
 m_arm_fail() { fx "$A/jobs/7301/logs" '2026-12-08T10:05:00.0000000Z SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=FAIL reason=bastion_refused hops=3 targets=3 ok=0'; }
 m_arm_none() { fx "$A/workflows/jump-dial-probe.yml/runs?event=workflow_dispatch&branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9302 completed success 5c2 2026-12-09T10:00:00Z 2026-12-09T10:06:00Z)]}"; }
 m_jb2_red() { fx pr_600 "$(pr_obj 600 OPEN main feat-jb2 dddd null null "$RED")"; }
-m_drift_red() { fx "$A/workflows/scheduled-terraform-drift.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9401 completed failure 5d1 2026-12-10T06:00:00Z 2026-12-10T06:10:00Z)]}"; }
-m_drift_issue() { fx "repos/$R/issues?labels=infra-drift&state=open&per_page=10" '[{"number":77}]'; }
-m_drift_err() { fxrc "repos/$R/issues?labels=infra-drift&state=open&per_page=10"; }
+m_drift_red() { fx "$A/workflows/scheduled-terraform-drift.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9411 completed failure 5d1 2026-12-10T06:00:00Z 2026-12-10T06:10:00Z)]}"; }
+m_drift_issue() { fx "repos/$R/issues?labels=infra-drift&state=open&per_page=100" '[{"number":77,"title":"infra: drift detected in web-platform","created_at":"2026-12-10T06:05:00Z","body":""}]'; }
+m_drift_err() { fxrc "repos/$R/issues?labels=infra-drift&state=open&per_page=100"; }
 m_c2_uncalled() { sed -i '/ci_key_rotation_gate/d' "$FX/root/.github/workflows/apply-web-platform-infra.yml"; }
 m_c2_absent() { rm -f "$FX/root/tests/scripts/lib/jump-holder-gate.sh"; }
 m_tunnel_red() { fx "$A/runs/9001/jobs?filter=latest&per_page=100" "$(jq -c '.jobs[0].steps[0].conclusion = "failure"' <<< "$JOBS_OK")"; }
@@ -1221,7 +1241,7 @@ fresh jb2-merge; printf '# fixture pin, key removed\n' > "$FX/root/apps/web-plat
 eq "N7 staleness_tuple: a pin file with no key line is unreadable, not the empty hash" "$(res staleness_tuple)" "unverified"
 fresh jb2-merge; printf 'name: x\non:\n  push:\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      # ci_key_rotation_gate tfplan || exit 1\n      - run: echo nothing\n' > "$FX/root/.github/workflows/apply-web-platform-infra.yml"; act_run jb2-merge
 eq "N8 c2_refusal_cited: a comment naming the gate is not a call site" "$(res c2_refusal_cited)" "bad"
-fresh jb2-merge; fx "$A/workflows/scheduled-terraform-drift.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9402 completed cancelled 5d2 2026-12-10T07:00:00Z 2026-12-10T07:01:00Z),$(run_obj 9401 completed success 5d1 2026-12-10T06:00:00Z 2026-12-10T06:10:00Z)]}"; act_run jb2-merge
+fresh jb2-merge; fx "$A/workflows/scheduled-terraform-drift.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9412 completed cancelled 5d2 2026-12-10T07:00:00Z 2026-12-10T07:01:00Z),$(run_obj 9411 completed success 5d1 2026-12-10T06:00:00Z 2026-12-10T06:10:00Z)]}"; act_run jb2-merge
 eq "N9 zero_drift: the drift read is main-only and skips a cancelled run" "$(res zero_drift)" "ok"
 ok "N9 zero_drift: the drift runs read is filtered to main" "$(grep -q 'scheduled-terraform-drift.yml/runs?branch=main&status=completed' "$FX/calls"; echo $?)"
 
@@ -1360,23 +1380,23 @@ m_cf_holders_2() {
   default = ["web-2", "bastion"]
 }'
 }
-m_cf_holder_web1() {
+m_cf_holder_web3() {
   m_cf_lock 'tunnel_connector_holders 1'
   m_cf_vtf 'variable "tunnel_connector_holders" {
   type    = set(string)
-  default = ["web-1"]
+  default = ["web-3"]
 }'
 }
 m_cf_multiline_hcl() {
   m_cf_vtf '# leading comment
 variable "other_var" {
-  default = ["web-1"]
+  default = ["web-3"]
 }
 variable "tunnel_connector_holders" {
   description = "holders with \"bastion\" and {braces}"
   type        = set(string)
   /* block comment
-     default = ["web-1"] */
+     default = ["web-3"] */
   default     = [
     # hash comment
     "web-2", // inline comment
@@ -1392,7 +1412,7 @@ m_cf_heredoc_hcl() {
   m_cf_vtf 'variable "preceding" {
   description = <<EOF
 {
-default = ["web-1"]
+default = ["web-3"]
 /* unclosed comment and "unclosed quote
 EOF
   default = "ok"
@@ -1400,10 +1420,10 @@ EOF
 variable "tunnel_connector_holders" {
   description = <<-EOT
     { braces inside indented heredoc
-    default = ["web-1"]
+    default = ["web-3"]
     /* block comment marker
   EOT
-  my-default = ["web-1"]
+  my-default = ["web-3"]
   default    = ["web-2"]
 }'
 }
@@ -1457,7 +1477,7 @@ ok "connector_census: 0 connectors evidence cites live=0" "$(grep -q 'live=0 exp
 row jb2-merge connector_census bad "2 live connectors" cf_tunnel_ok "{\"subcommand\":\"tunnel-connections\",\"connector_count\":2,\"connectors\":[{\"client_id\":\"$CF_CID1\",\"colos\":[\"hel01\"],\"opened_at\":\"2026-12-10T09:00:00Z\",\"conn_count\":2},{\"client_id\":\"$CF_CID2\",\"colos\":[\"ams01\"],\"opened_at\":\"2026-12-10T09:05:00Z\",\"conn_count\":2}]}"
 ok "connector_census: 2 connectors evidence cites live=2 and both client_ids" "$(grep -q "live=2 expected=1 holder=web-2 .* client_ids=$CF_CID1,$CF_CID2" <<< "$(evid connector_census)"; echo $?)"
 row jb2-merge connector_census bad "lock count disagrees with variables.tf default" m_cf_lock 'tunnel_connector_holders 2'
-row jb2-merge connector_census bad "committed single holder is web-1, not web-2" m_cf_holder_web1
+row jb2-merge connector_census bad "committed single holder is web-3, not web-2" m_cf_holder_web3
 
 row jb2-merge connector_census unverified "committed 2-holder post-C-b state (web-2, bastion)" m_cf_holders_2
 ok "connector_census: 2-holder evidence names multi-holder n=2 and post-C-b Sentry limit" \
@@ -1506,9 +1526,86 @@ row jb2-merge connector_census unverified "invalid colos entry" cf_tunnel_ok "{\
 row jb2-merge connector_census unverified "non-positive conn_count (0)" cf_tunnel_ok "{\"subcommand\":\"tunnel-connections\",\"connector_count\":1,\"connectors\":[{\"client_id\":\"$CF_CID1\",\"colos\":[\"hel01\"],\"opened_at\":\"2026-12-10T09:00:00Z\",\"conn_count\":0}]}"
 row jb2-merge connector_census unverified "invalid opened_at timestamp" cf_tunnel_ok "{\"subcommand\":\"tunnel-connections\",\"connector_count\":1,\"connectors\":[{\"client_id\":\"$CF_CID1\",\"colos\":[\"hel01\"],\"opened_at\":\"not-a-timestamp\",\"conn_count\":1}]}"
 
-fresh jb2-merge; sync_root; sync_root() { :; }; m_cf_holder_web1; m_cf_lock 'tunnel_connector_holders 2'; act_run jb2-merge
+fresh jb2-merge; sync_root; sync_root() { :; }; m_cf_holder_web3; m_cf_lock 'tunnel_connector_holders 2'; act_run jb2-merge
 eq "D5 connector_census reads tunnel-connector-holders.lock and variables.tf at main's tip, not the working tree" "$(res connector_census)" "ok"
 unset -f sync_root; eval "$SYNC_DEF"
+
+echo "=== #14069: uf_c fresh query-time clock and zero_drift per-merge closure (CTO rulings 2026-12-13) ==="
+# Item 2 regression: date -u +%s advances +400s between startup NOW and it_uf_c (simulating ~6m base_check).
+TICK_BIN="$WORK/bin-tick"; mkdir -p "$TICK_BIN"
+cat > "$TICK_BIN/date" <<'TICK'
+#!/usr/bin/env bash
+if [[ "$*" == "-u +%s" && -n "${JFP_TICK_FILE:-}" ]]; then
+  c=0; [[ -f "$JFP_TICK_FILE" ]] && c="$(cat "$JFP_TICK_FILE")"
+  c=$((c + 1)); printf '%s\n' "$c" > "$JFP_TICK_FILE"
+  if [[ "$c" -eq 1 ]]; then printf '%s\n' "${JFP_TICK_BASE:?}"; else printf '%s\n' "$((JFP_TICK_BASE + 400))"; fi
+  exit 0
+fi
+exec /usr/bin/date "$@"
+TICK
+chmod +x "$TICK_BIN/date"
+run_sut_tick() { # <act>
+  local a=(); [[ -f "$FX/args" ]] && mapfile -t a < "$FX/args"
+  : > "$FX/tick"
+  local e=(PATH="$TICK_BIN:$STUB:/usr/bin:/bin" HOME="$WORK" JFP_TEST=1 JFP_ROOT="$FX/root" JFP_FX="$FX" JFP_TICK_FILE="$FX/tick" JFP_TICK_BASE="$NOW")
+  e+=(BS_TOKEN=fixture-token-not-a-secret BETTERSTACK_API_TOKEN_READONLY=fixture-bs-ro-token)
+  e+=(BETTERSTACK_QUERY_HOST=fixture.invalid BETTERSTACK_QUERY_USERNAME=fixture BETTERSTACK_QUERY_PASSWORD=fixture-pw)
+  e+=(DOPPLER_PROJECT=soleur DOPPLER_CONFIG=prd_terraform CF_ACCOUNT_ID=00000000000000000000000000000000 CF_TUNNEL_ID=11111111-1111-1111-1111-111111111111 CF_API_TOKEN_TUNNEL_READ=fixture-cf-tunnel-read)
+  sync_root
+  OUT="$(env -i "${e[@]}" "$BASH" "$SUT" --act "$1" "${a[@]}" 2> "$FX/err")"; RC=$?
+}
+fresh jb2-merge
+t="$(date -u -d "@$((NOW + 385))" '+%Y-%m-%d %H:%M:%S').000000"
+printf '{"dt":"%s","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"host_name\\":\\"soleur-web-platform\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n{"dt":"%s","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"host_name\\":\\"soleur-web-2\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n' "$t" "$t" > "$FX/bsq_$(bsq_file 'agent_sessions_live=')"
+run_sut_tick jb2-merge
+eq "#14069 uf_c_before: row written 385s after startup NOW (15s before query-time _now_s) reads ok" "$(res uf_c_before)" "ok"
+fresh jb2-merge
+t="$(date -u -d "@$((NOW + 500))" '+%Y-%m-%d %H:%M:%S').000000"
+printf '{"dt":"%s","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"host_name\\":\\"soleur-web-platform\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n{"dt":"%s","raw":"{\\"CONTAINER_NAME\\":\\"soleur-web-platform\\",\\"_SYSTEMD_UNIT\\":\\"docker.service\\",\\"host_name\\":\\"soleur-web-2\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n' "$t" "$t" > "$FX/bsq_$(bsq_file 'agent_sessions_live=')"
+run_sut_tick jb2-merge
+eq "#14069 uf_c_before: row 100s ahead of query-time _now_s still fails closed (unverified)" "$(res uf_c_before)" "unverified"
+
+# Item 3 tests: zero_drift per-merge reachability closure + fail-closed guards.
+m_zd_step() { fx "$A/runs/9411/jobs?filter=latest&per_page=100" "{\"jobs\":[{\"id\":7411,\"name\":\"drift-check (apps/web-platform/infra)\",\"conclusion\":\"${1}\",\"steps\":[{\"name\":\"Terraform plan (drift detection)\",\"conclusion\":\"success\"},{\"name\":\"Create or update drift issue\",\"conclusion\":\"${2}\"}]}]}"; }
+m_zd_issue() { fx "repos/$R/issues?labels=infra-drift&state=open&per_page=100" "$1"; }
+m_zd_comments() { fx "repos/$R/issues/$1/comments?per_page=100" "$2"; }
+ZD_EXCL_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n<details><summary>Plan output</summary>\n\n```\n  # hcloud_server.bastion must be replaced\nPlan: 1 to add, 0 to change, 1 to destroy.\n```\n</details>'
+ZD_DIRECT_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n```\n  # hcloud_server.bastion must be replaced\n  # cloudflare_zero_trust_tunnel_cloudflared_config.web will be updated in-place\nPlan: 1 to add, 1 to change, 1 to destroy.\n```'
+ZD_TRANS_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n```\n  # hcloud_server.web_trans[0] will be updated in-place\nPlan: 0 to add, 1 to change, 0 to destroy.\n```'
+ZD_TRUNC_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n```\n  # hcloud_server.bastion must be replaced\n(truncated at 60000 bytes)'
+ZD_EMPTY_PLAN=$'Drift still present as of 2026-12-10 06:02 UTC.\n\n```\nPlan: 0 to add, 0 to change, 0 to destroy.\n```'
+zd_setup_open() { # <comment_ts> <comment_body>
+  m_zd_step success success
+  m_zd_issue '[{"number":10835,"title":"infra: drift detected in web-platform","created_at":"2026-10-22T16:04:14Z","body":"old body"}]'
+  m_zd_comments 10835 "$(jq -nc --arg ts "$1" --arg b "$2" '[{"created_at":$ts,"body":$b}]')"
+}
+fresh jb2-merge; m_zd_issue '[{"number":999,"title":"infra: drift detected in other-stack","created_at":"2026-12-10T06:05:00Z","body":""}]'; act_run jb2-merge
+eq "#14069 zero_drift: clean web-platform plan ignores unrelated-title infra-drift issue" "$(res zero_drift)" "ok"
+fresh jb2-merge; zd_setup_open "2026-12-10T06:02:00Z" "$ZD_EXCL_PLAN"; act_run jb2-merge
+eq "#14069 zero_drift: open #10835 with only excluded bastion drift reads ok" "$(res zero_drift)/$(verdict)/$RC" "ok/GO/0"
+ok "#14069 zero_drift: excluded-drift evidence cites issue, excluded_drift, per_merge_closure, overlap=0" \
+  "$(ev="$(evid zero_drift)"; [[ "$ev" == *"issue=10835 excluded_drift=1 per_merge_closure=3 overlap=0"* ]]; echo $?)"
+fresh jb2-merge; m_zd_step success success
+m_zd_issue "$(jq -nc --arg b "$ZD_EXCL_PLAN" '[{"number":10835,"title":"infra: drift detected in web-platform","created_at":"2026-12-10T06:02:00Z","body":$b}]')"
+m_zd_comments 10835 '[]'; act_run jb2-merge
+eq "#14069 zero_drift: first-time drift in issue body (0 comments, fresh created_at) reads ok" "$(res zero_drift)" "ok"
+row jb2-merge zero_drift bad "drifting resource directly in per-merge -target= closure" zd_setup_open "2026-12-10T06:02:00Z" "$ZD_DIRECT_PLAN"
+ok "#14069 zero_drift: direct overlap evidence names overlapping address" "$(grep -q 'cloudflare_zero_trust_tunnel_cloudflared_config.web' <<< "$(evid zero_drift)"; echo $?)"
+row jb2-merge zero_drift bad "drifting resource transitively referenced via local.* in *.tf" zd_setup_open "2026-12-10T06:02:00Z" "$ZD_TRANS_PLAN"
+ok "#14069 zero_drift: transitive overlap evidence names hcloud_server.web_trans" "$(grep -q 'hcloud_server.web_trans' <<< "$(evid zero_drift)"; echo $?)"
+m_zd_two_issues() { m_zd_step success success; m_zd_issue '[{"number":10835,"title":"infra: drift detected in web-platform","created_at":"2026-10-22T16:04:14Z","body":""},{"number":10768,"title":"infra: drift detected in web-platform","created_at":"2026-10-21T18:03:13Z","body":""}]'; }
+row jb2-merge zero_drift bad "two open web-platform drift issues" m_zd_two_issues
+row jb2-merge zero_drift bad "drift-check (apps/web-platform/infra) job failed" m_zd_step failure skipped
+m_zd_zero_issues() { m_zd_step success success; m_zd_issue '[]'; }
+row jb2-merge zero_drift unverified "step=success with 0 open web-platform drift issues" m_zd_zero_issues
+row jb2-merge zero_drift unverified "stale drift comment predating drift run (continue-on-error drop)" zd_setup_open "2026-12-10T05:59:59Z" "$ZD_EXCL_PLAN"
+row jb2-merge zero_drift unverified "truncated drift plan missing Plan: line" zd_setup_open "2026-12-10T06:02:00Z" "$ZD_TRUNC_PLAN"
+row jb2-merge zero_drift unverified "drift plan parsed 0 planned resource addresses" zd_setup_open "2026-12-10T06:02:00Z" "$ZD_EMPTY_PLAN"
+row jb2-merge zero_drift unverified "Create or update drift issue step failed" m_zd_step success failure
+m_zd_no_job() { fx "$A/runs/9411/jobs?filter=latest&per_page=100" '{"jobs":[]}'; }
+row jb2-merge zero_drift unverified "drift-check (apps/web-platform/infra) job absent" m_zd_no_job
+m_zd_no_targets() { zd_setup_open "2026-12-10T06:02:00Z" "$ZD_EXCL_PLAN"; sed -i '/-target=/d' "$FX/root/.github/workflows/apply-web-platform-infra.yml"; }
+row jb2-merge zero_drift unverified "apply-web-platform-infra.yml has 0 -target= entries" m_zd_no_targets
 
 # #7797: under xtrace, a live Better Stack or Cloudflare credential in the environment is refused before anything runs (exit 78)
 XT_ERR="$WORK/xtrace.err"
@@ -1522,7 +1619,7 @@ env -u BETTERSTACK_QUERY_PASSWORD -u BS_TOKEN -u BETTERSTACK_API_TOKEN_READONLY 
 eq "#7797 xtrace with no credential set is not refused (usage error, exit 2)" "$xt_rc" "2"
 
 echo
-MIN_CASES=504
+MIN_CASES=523
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1
