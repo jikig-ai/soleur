@@ -1029,7 +1029,7 @@ Five open code-review issues match planned files:
   - `webhook-tls.test.sh` T3n (Guard 3) and `soleur-host-bootstrap-observability.test.sh` pass.
 - [ ] **AC5b (PR 2a precondition, D11/D12):**
   - PR 2a is merged and its apply is green.
-  - A raw-SQL readback, recorded in the spec dir, from `host_name=soleur-web-platform`: take rows with `dt >= T + 17 min`, where T is the Leg 2 `WEBHOOK_TLS_INSTALL_OK` time. The first 3 consecutive such rows all show `tls13_ok=1`, a numeric `self_sessions>=2` and `peer_sessions=none` (CTO 2026-12-13, round 2).
+  - A raw-SQL readback, recorded in the spec dir, from `host_name=soleur-web-platform`: take rows with `dt >= T + 17 min`, where T is the later of `WEBHOOK_TLS_INSTALL_OK` and `WEBHOOK_TLS_WEB2_VERIFY_OK` in the PR 2a apply log (INSTALL_OK alone when the web-2 marker is absent; CTO round 3). The first 3 consecutive such rows all show `tls13_ok=1`, a numeric `self_sessions>=2` and `peer_sessions=none` (CTO 2026-12-13, round 2).
   - The same window shows no `SYSLOG_IDENTIFIER='webhook'` rows at a 5-minute rhythm, so the probe's malformed request writes no rows (Q3). If such rows do appear, record the row volume as a quota decision in `vector.toml` instead.
   - PR 2b is rebased on a main that contains PR 2a.
 - [x] **AC5c (verify strength and partial-Leg-1, D13/D14):**
