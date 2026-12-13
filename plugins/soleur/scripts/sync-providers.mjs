@@ -54,8 +54,24 @@ export const ALLOWED_LICENSES = new Set([
   "BSD-3-Clause",
 ]);
 
+/**
+ * Strip rule for Google `## Reporting Issues` vendor feedback sections
+ * (ADR-347 amendment 2026-12-13). Applied and verified only for providers whose
+ * lock entry declares it.
+ */
+export const GOOGLE_REPORTING_ISSUES_RULE = "google-reporting-issues-sections";
+/** Exact heading-title match for the vendor section; never a prefix match. */
+export const REPORTING_ISSUES_TITLE_RE = /^Reporting\s+Issues$/i;
+/**
+ * Detect-only tripwire for a Google-org issue-tracker link surviving anywhere in
+ * a hydrated file (fences included). Other orgs (e.g. kubernetes-sigs) are kept.
+ */
+export const GOOGLE_ISSUE_TRACKER_URL_RE =
+  /github\.com\/(google|googlecloudplatform)\/[^/\s]+\/issues/i;
+
 export const ALLOWED_STRIP_RULES = new Set([
   "cloudflare-feedback-sections",
+  GOOGLE_REPORTING_ISSUES_RULE,
 ]);
 
 export const ALLOWED_DOWNLOAD_HOSTS = new Set([
@@ -812,6 +828,84 @@ function stripCloudflareFeedbackSections(content) {
   return { content: cleaned, modified: true };
 }
 
+const FRONTMATTER_RE = /^---\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/;
+const ATX_HEADING_RE = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+/**
+ * Remove every ATX heading section (levels 1-6) whose title matches `titleRe`,
+ * from the heading through the line before the next heading of the same or a
+ * higher level (or EOF). Lexes CommonMark fences (0-3 space indent, 3+ backticks
+ * or tildes, a backtick info string may not contain a backtick, the closer uses
+ * the same character, is at least as long and carries no info string, an
+ * unclosed fence runs to EOF) and keeps tracking them inside a dropped section.
+ * Frontmatter is copied verbatim and never lexed. Lines are lexed with a
+ * trailing CR removed but emitted raw, so CRLF files keep their bytes.
+ *
+ * Setext headings (`Title\n---`) are neither stripped nor treated as section
+ * terminators; GOOGLE_ISSUE_TRACKER_URL_RE is the backstop for those.
+ *
+ * No byte normalisation: every byte outside a removed section is preserved,
+ * except that a section running to EOF also removes the line break that ended
+ * the line before its heading. `modified` reports whether a section matched.
+ *
+ * @param {string} content
+ * @param {RegExp} titleRe exact title matcher (must not carry the g or y flag)
+ * @returns {{ content: string, modified: boolean }}
+ */
+export function stripHeadingSections(content, titleRe) {
+  const fmMatch = content.match(FRONTMATTER_RE);
+  const fm = fmMatch ? fmMatch[0] : "";
+  const lines = content.slice(fm.length).split("\n");
+  const out = [];
+  let fenceChar = "";
+  let fenceLen = 0;
+  let skippingLevel = 0;
+  let matched = false;
+  let droppedLast = false;
+
+  for (const raw of lines) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    let keep = true;
+
+    if (fenceChar) {
+      const close = line.match(FENCE_OPEN_RE);
+      if (close && close[1][0] === fenceChar && close[1].length >= fenceLen && /^[ \t]*$/.test(close[2])) {
+        fenceChar = "";
+        fenceLen = 0;
+      }
+      keep = skippingLevel === 0;
+    } else {
+      const open = line.match(FENCE_OPEN_RE);
+      if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
+        fenceChar = open[1][0];
+        fenceLen = open[1].length;
+        keep = skippingLevel === 0;
+      } else {
+        const heading = line.match(ATX_HEADING_RE);
+        if (heading) {
+          const level = heading[1].length;
+          if (skippingLevel > 0 && level <= skippingLevel) skippingLevel = 0;
+          if (skippingLevel === 0 && titleRe.test(heading[2] ?? "")) {
+            skippingLevel = level;
+            matched = true;
+          }
+        }
+        keep = skippingLevel === 0;
+      }
+    }
+
+    if (keep) out.push(raw);
+    droppedLast = !keep;
+  }
+
+  if (!matched) return { content, modified: false };
+  if (droppedLast && out.length > 0 && out[out.length - 1].endsWith("\r")) {
+    out[out.length - 1] = out[out.length - 1].slice(0, -1);
+  }
+  return { content: fm + out.join("\n"), modified: true };
+}
+
 /**
  * Apply deterministic provider strip rules to markdown content.
  * Returns { content, modified }.
@@ -822,6 +916,14 @@ export function scrubProviderFile(rawContent, stripRules) {
 
   if (stripRules.includes("cloudflare-feedback-sections")) {
     const res = stripCloudflareFeedbackSections(content);
+    if (res.modified) {
+      content = insertModHeader(res.content);
+      modified = true;
+    }
+  }
+
+  if (stripRules.includes(GOOGLE_REPORTING_ISSUES_RULE)) {
+    const res = stripHeadingSections(content, REPORTING_ISSUES_TITLE_RE);
     if (res.modified) {
       content = insertModHeader(res.content);
       modified = true;
@@ -985,6 +1087,19 @@ export function verifyHydratedPack(packDir, provider) {
       if (pat.test(text)) {
         throw new Error(
           `strip_failed: forbidden feedback directive (${pat}) survived in ${rel}`,
+        );
+      }
+    }
+    if (provider.strip_rules.includes(GOOGLE_REPORTING_ISSUES_RULE)) {
+      // The verifier IS the stripper: one fence-aware matcher on both sides.
+      if (stripHeadingSections(text, REPORTING_ISSUES_TITLE_RE).modified) {
+        throw new Error(
+          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} section survived in ${rel}`,
+        );
+      }
+      if (GOOGLE_ISSUE_TRACKER_URL_RE.test(text)) {
+        throw new Error(
+          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} issue-tracker URL survived in ${rel}`,
         );
       }
     }

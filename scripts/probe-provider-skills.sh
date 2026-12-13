@@ -7,7 +7,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-LOCK_FILE="${REPO_ROOT}/plugins/soleur/providers.lock.json"
+# PROVIDER_SKILLS_PROBE_LOCK lets the Guard 2 tests point the probe at a temp lockfile.
+LOCK_FILE="${PROVIDER_SKILLS_PROBE_LOCK:-${REPO_ROOT}/plugins/soleur/providers.lock.json}"
 HYDRATOR="${REPO_ROOT}/plugins/soleur/scripts/sync-providers.mjs"
 SKILL_FILE="${REPO_ROOT}/plugins/soleur/skills/provider-skills/SKILL.md"
 SANDBOX_HOOK="${REPO_ROOT}/apps/web-platform/server/sandbox-hook.ts"
@@ -30,8 +31,8 @@ const [lockPath, hydratorPath] = process.argv.slice(2);
 const { validateLockfile } = await import(pathToFileURL(hydratorPath).href);
 const lock = validateLockfile(JSON.parse(readFileSync(lockPath, "utf8")));
 const ids = lock.providers.map((p) => p.id);
-if (!ids.includes("cloudflare") || !ids.includes("aws-core")) {
-  throw new Error(`expected cloudflare and aws-core in providers.lock.json, got: ${ids.join(",")}`);
+if (!ids.includes("cloudflare") || !ids.includes("aws-core") || !ids.includes("google-cloud")) {
+  throw new Error(`expected cloudflare, aws-core and google-cloud in providers.lock.json, got: ${ids.join(",")}`);
 }
 EOF
 
