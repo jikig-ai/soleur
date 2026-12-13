@@ -68,22 +68,30 @@ export const REPORTING_ISSUES_TITLE_RE = /^Reporting\s+Issues$/i;
  * kubernetes-sigs) are kept.
  */
 export const GOOGLE_ISSUE_TRACKER_URL_RE =
-  /github\.com\/(google[a-z0-9-]*|googlecloudplatform|googleapis|firebase)\/[^/\s]+\/(issues|discussions)/i;
+  // `google[a-z0-9-]*` under /i already covers googlecloudplatform and googleapis.
+  /(?:github\.com\/|api\.github\.com\/repos\/)(?:google[a-z0-9-]*|firebase|gemini-cli-extensions)\/[^/\s]+\/(?:issues|discussions)|issuetracker\.google\.com\/issues\/new|\bgh[ \t]+issue[ \t]+create\b[^\n]{0,200}?(?:-R|--repo)[ =]?(?:google|firebase|gemini-cli)/i;
 /**
- * Detect-only, fence-blind tripwire for a heading-like "Reporting Issues" /
- * "Report Bugs" line in any form the stripper's lexer does not strip (setext
- * text, HTML, blockquote, emphasis, suffixes, lines inside a desynced fence).
- * Independent of the stripper, so a lexer gap cannot also blind the verifier.
+ * Detect-only, fence-blind tripwire for a line that STARTS with "Report(ing)
+ * (an) issue(s)/bug(s)" in these forms, which the stripper's lexer does not all
+ * strip: an optional BOM, blockquote `>`, list marker (`-`, `*`, `+`, `1.`,
+ * `1)`), ATX `#` run, HTML `<h1>`-`<h6>`/`<summary>`/`<b>`/`<strong>`/`<p>`/
+ * `<em>` openers, then up to 8 non-letters (emphasis, a link or code-span
+ * opener, a number, an emoji); words separated by any non-newline whitespace,
+ * `&nbsp;` or a numeric entity. Inside fences too, so a lexer desync cannot
+ * also blind the verifier. A renamed section ("Feedback") is not detected.
  */
 export const REPORTING_HEADING_TRIPWIRE_RE =
-  /^[ \t>]*(?:#{1,6}[ \t]+|<h[1-6][^>]*>[ \t]*)?[*_]*Report(?:ing)?[ \t\u00a0]+(?:Issues|Bugs)\b/im;
+  /^\uFEFF?[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(?:#{1,6}[ \t]+)?(?:<(?:h[1-6]|summary|b|strong|p|em)\b[^>\n]*>[ \t]*)*[^A-Za-z\n]{0,8}Report(?:ing)?(?:[^\S\n]|&nbsp;|&#x?[0-9a-f]+;)+(?:an?(?:[^\S\n]|&nbsp;)+)?(?:issues?|bugs?)(?![A-Za-z0-9])/im;
 
-// A new strip rule follows the google rule's shape: a scrubProviderFile branch
-// guarded on the rule constant, plus a verifyHydratedPack branch that re-runs the
-// same stripper and requires no change (plus any detect-only tripwire). Every
-// member must have both branches; provider-skills.test.ts drives each one.
+/** Strip rule for Cloudflare skill/product feedback sections and lines. */
+export const CLOUDFLARE_FEEDBACK_RULE = "cloudflare-feedback-sections";
+
+// Every member needs a scrubProviderFile branch and must be rejected by
+// verifyHydratedPack when its content survives, rule-scoped (the google rule
+// re-runs its stripper plus tripwires) or generic (cloudflare's patterns run for
+// every provider). provider-skills.test.ts drives both sides for each member.
 export const ALLOWED_STRIP_RULES = new Set([
-  "cloudflare-feedback-sections",
+  CLOUDFLARE_FEEDBACK_RULE,
   GOOGLE_REPORTING_ISSUES_RULE,
 ]);
 
@@ -847,10 +855,11 @@ function stripCloudflareFeedbackSections(content) {
   return { content: cleaned, modified: true };
 }
 
-// Linear-time ATX opener: no lazy title next to optional trailing groups (a
-// whitespace run there backtracked quadratically). The title is trimmed by hand.
-const ATX_OPEN_RE = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/;
-const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+// Linear-time openers: `[\s\S]*` always reaches `$` (`.` stops at a mid-line
+// CR, U+2028 or U+2029, and a whitespace run before it then backtracked
+// quadratically). Titles are trimmed by hand, never by a trailing-space regex.
+const ATX_OPEN_RE = /^ {0,3}(#{1,6})(?:[ \t]([\s\S]*))?$/;
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([\s\S]*)$/;
 
 /**
  * Parse a CR-stripped line as a CommonMark ATX heading, or return null. The
@@ -864,6 +873,9 @@ function parseAtxHeading(line) {
   const m = line.match(ATX_OPEN_RE);
   if (!m) return null;
   let title = m[2] ?? "";
+  let start = 0;
+  while (start < title.length && (title[start] === " " || title[start] === "\t")) start++;
+  title = title.slice(start);
   let end = title.length;
   while (end > 0 && (title[end - 1] === " " || title[end - 1] === "\t")) end--;
   let hashStart = end;
@@ -888,7 +900,7 @@ function parseAtxHeading(line) {
  *
  * Setext headings (`Title\n---`) are neither stripped nor treated as section
  * terminators; REPORTING_HEADING_TRIPWIRE_RE (fence-blind) is the verifier's
- * backstop for those and for any other lexer gap.
+ * backstop for those and for the other forms it lists.
  *
  * No byte normalisation: every byte outside a removed section is preserved; a
  * section running to EOF keeps the line break that ended the line before its
@@ -898,6 +910,7 @@ function parseAtxHeading(line) {
  * @param {string} content
  * @param {RegExp} titleRe exact title matcher (must not carry the g or y flag)
  * @returns {{ content: string, modified: boolean }}
+ * @throws {TypeError} when titleRe carries the g or y flag
  */
 export function stripHeadingSections(content, titleRe) {
   if (titleRe.global || titleRe.sticky) {
@@ -958,6 +971,20 @@ export function stripHeadingSections(content, titleRe) {
   return { content: fm + out.join("\n"), modified: true };
 }
 
+/** 1-based line number of a character index. */
+function lineOf(text, index = 0) {
+  return text.slice(0, index).split("\n").length;
+}
+
+/** 1-based line of the first line where `stripped` departs from `text`. */
+function firstDifferingLine(text, stripped) {
+  const a = text.split("\n");
+  const b = stripped.split("\n");
+  let i = 0;
+  while (i < b.length && a[i] === b[i]) i++;
+  return i + 1;
+}
+
 /**
  * Apply deterministic provider strip rules to markdown content.
  * Returns { content, modified }.
@@ -966,7 +993,7 @@ export function scrubProviderFile(rawContent, stripRules) {
   let content = rawContent;
   let modified = false;
 
-  if (stripRules.includes("cloudflare-feedback-sections")) {
+  if (stripRules.includes(CLOUDFLARE_FEEDBACK_RULE)) {
     const res = stripCloudflareFeedbackSections(content);
     if (res.modified) {
       content = insertModHeader(res.content);
@@ -1145,23 +1172,22 @@ export function verifyHydratedPack(packDir, provider) {
     if (provider.strip_rules.includes(GOOGLE_REPORTING_ISSUES_RULE)) {
       // The verifier IS the stripper (one fence-aware matcher on both sides),
       // plus two detect-only tripwires that do not depend on its lexer.
-      if (stripHeadingSections(text, REPORTING_ISSUES_TITLE_RE).modified) {
+      const restripped = stripHeadingSections(text, REPORTING_ISSUES_TITLE_RE);
+      if (restripped.modified) {
         throw new Error(
-          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} section survived in ${rel}`,
+          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} section survived in ${rel}:${firstDifferingLine(text, restripped.content)}; review before moving the pin`,
         );
       }
       const heading = text.match(REPORTING_HEADING_TRIPWIRE_RE);
       if (heading) {
-        const line = text.slice(0, heading.index).split("\n").length;
         throw new Error(
-          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} reporting-heading tripwire hit in ${rel}:${line} (${JSON.stringify(heading[0].trim())}); review before moving the pin`,
+          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} reporting-heading tripwire hit in ${rel}:${lineOf(text, heading.index)} (${JSON.stringify(heading[0].trim())}); review before moving the pin`,
         );
       }
       const url = text.match(GOOGLE_ISSUE_TRACKER_URL_RE);
       if (url) {
-        const line = text.slice(0, url.index).split("\n").length;
         throw new Error(
-          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} issue-tracker URL survived in ${rel}:${line} (${url[0]})`,
+          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} issue-tracker URL survived in ${rel}:${lineOf(text, url.index)} (${JSON.stringify(url[0])}); review before moving the pin`,
         );
       }
     }
