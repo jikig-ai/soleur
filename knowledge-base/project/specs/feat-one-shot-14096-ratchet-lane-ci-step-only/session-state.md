@@ -21,7 +21,7 @@
 ### Components Invoked
 - soleur:plan, soleur:deepen-plan; agents: learnings-researcher, cto (x2), code-simplicity-reviewer, architecture-strategist, test-design-reviewer, general-purpose verify-the-negative.
 
-cto_spawns=3 (planning subagent 2 rounds counted as 1; gate-phase spawns 2, cap reached)
+cto_spawns=4 (planning 1; gate-phase 2; review seat-dissent batch 1 — review SKILL mandates one batched dissent spawn, recorded past the gate cap)
 
 ## Operator Constraints
 

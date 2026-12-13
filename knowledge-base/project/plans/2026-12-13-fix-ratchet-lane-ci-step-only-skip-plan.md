@@ -86,8 +86,9 @@ Measured on this worktree, 2026-12-13: ran `SOLEUR_TEST_FORCE_ALL=1 bash scripts
 - 1101 tracked suite-shaped files; 808 registered tokens; 293 unregistered.
 - (Pre-amendment figure; re-measured after the exec-shape and trigger rulings — see the PR body.) **39** unregistered suites would SKIP `ci-step-only` when branch-touched: 26 via `infra-validation.yml`, 5 via `rule-audit.yml`, 4 via `validate-vector-config.yml`, and 1 each via `pr-quality-guards.yml`, `egress-injector-spike.yml`, `ci.yml` and `bastion-host-create.yml`. Examples: `apps/web-platform/infra/sandbox-masked-proc-docker.test.sh`, `scripts/markdown-lint.test.sh`, `scripts/vector-egress-rollup.test.sh`.
 - **Post-amendment re-measure (2026-12-13, origin/main 69b2a43395, the shipped `ci_step_workflow` run over its workflows; registrations from the branch-base `test-all.sh`): 32** unregistered suites SKIP `ci-step-only` (263 candidates after the run-all exemption): 26 via `infra-validation.yml`, 4 via `validate-vector-config.yml`, 1 via `ci.yml` (`service-role-allowlist-gate.test.sh`) and 1 via `pr-quality-guards.yml` (`markdown-lint.test.sh`). The 7 dropped from 39 were mentions or non-PR triggers (`rule-audit.yml`, `bastion-host-create.yml`, `egress-injector-spike.yml`). On the #13857 branch, `apps/web-platform/test/infra/egress-chain/measure.test.sh` resolves to `egress-chain-measure.yml` (rc 0), so it SKIPs.
+- **Post-review re-measure (2026-12-13, same tree 69b2a43395, after the review rulings Q1/Q3/Q5): 33.** The 32 above plus `apps/web-platform/test/infra/egress-injector-spike/injector-spike-docker.test.sh` via `egress-injector-spike.yml` (`run: exec bash ...`, on `pull_request`). Correction to the bullet above: that suite was dropped because the exec-shape list omitted `exec bash`, not because its line was a mention or its trigger was non-PR; the other 6 dropped suites (`rule-audit.yml`, `bastion-host-create.yml`) were mentions or non-PR triggers. Dropping `push` from the trigger set and scoping matches to `run:` values removed no member.
 - 20 `.github/scripts/test/test-*.sh` children are exempt under `RUNALL_REGISTERED` and keep dispatching.
-- Before this change, those 39 dispatch bare when touched. Some pass locally (e.g. `markdown-lint.test.sh`), so the lane loses local coverage on them. That loss is accepted by the ruling: the named workflow step and CI still run them, and ADR-183 keeps the required `test` context as the merge gate.
+- Before this change, those 39 dispatch bare when touched. Some pass locally (e.g. `markdown-lint.test.sh`), so the lane loses local coverage on them. That loss is accepted by the ruling: the named workflow step still runs them at PR time. That workflow check is not a required one (the `test` context never runs a group-less suite), so a red there does not block merge today; #14107 tracks making ship block on it.
 
 ### Relevant files
 
@@ -160,6 +161,19 @@ Test-row consequences:
 - New **T19** (fixture with `on: { schedule: ..., workflow_dispatch: }` naming `tests/scripts/test-schedonly.sh` via `run: bash <path>`) → dispatches; **T20** `on: pull_request_target` workflow naming `tests/scripts/test-prt.sh` → dispatches.
 - Every SKIP fixture workflow carries an `on:` with `pull_request` or `push` (more.yml, main-only.yml, a13k ci-step.yml, a13b, a13m included).
 
+## Amendment — post-review CTO rulings (2026-12-13, supersede the matching parts of the amendment above and of §2)
+
+The 7-seat review panel (PR #14098) found no live false SKIP on the real tree, and six dissents went to the CTO (rows "Review Q1-Q6" in decision-challenges.md). Where this section and §2 or the amendment above disagree, this section wins.
+
+1. **Triggers (Q1).** Only `pull_request` and `merge_group` qualify; `push` does not (`on: push: branches: [main]` runs after merge). Flow forms `{...}` / `[...]` count top-level keys only (nested groups are blanked first), so an input named `pull_request` does not qualify.
+2. **Run scope and quotes (Q3).** A path qualifies only inside a `run:` value: an inline `run: <cmd>`, or a line of a `run: |` block that is more indented than its `run:` key. Any other key (`name:`, `with: path: |`, `script: |`), a folded `run: >` block, and a line after one ending in `\` do not qualify. Single- and double-quoted spans are blanked before matching, so `echo "x && bash <path>"` and `bash "<path>"` dispatch. Heredoc bodies inside a `run:` block remain a gap.
+3. **Swallowed failures (Q2).** A hit whose tail reads `|| true`, `|| :` or `|| exit 0` does not qualify. Job/step `if:`, `continue-on-error`, `working-directory` and `on.pull_request` `paths`/`types`/`branches` filters are accepted gaps, written in the lane header and ADR-242, tracked in #14107.
+4. **Exec prefix (Q5).** The closed prefix becomes `(exec[[:space:]]+)?(sudo[[:space:]]+)?(bash|sh)[[:space:]]+`. Census: 33.
+5. **Required-check prose (Q4).** The suite is judged by a non-required PR check, not by `test`; the lane header and this plan say so.
+6. **ADR-242 (Q6).** A dated addendum records the narrowing.
+
+Test rows added: fixture a13n (exec, `cd . &&`, `./` SKIP; quoted `&& bash`, `with: path: |`, `with: script: |`, folded, backslash continuation, `|| true`, `<path>-old` dispatch) and fixture a13o (merge_group, block sequence, flow map with top-level `pull_request` SKIP; push-to-main, a job or input named `pull_request`, flow `pull_request_target`, commented trigger word, nested flow input dispatch). Fixtures `more.yml` and `main-only.yml` now use `pull_request`. `MIN_ASSERTED` 233.
+
 ## Implementation
 
 All edits are in `scripts/pre-push-ratchet-lane.sh`, inside the `# --- Branch-touched suite tier` section (from its header comment to the `while` loop). Nothing outside that section changes.
@@ -175,6 +189,8 @@ Next to `MEMBERSHIP_OK=1`, declare `RUNALL_REGISTERED=0`. In the enumerate parse
 This satisfies CTO amendment 1, which is that the flag must be set before the suite-shape filter discards the token. run-all.sh's argv (`bash .github/scripts/test/run-all.sh`) carries the path as a token. (Applied from plan review: simpler than matching `_erest`.)
 
 ### 2. The workflow scan: `ci_step_workflow <repo-path>`
+
+> Superseded in part: the qualifying-line, match and implementation bullets below are the pre-ruling design. The shipped scan follows the two amendments above (exec position, trigger buffering, run scope, quote blanking). In particular arm (c) is gone and `${{ github.workspace }}/path` does not match.
 
 A function defined in the branch-tier section, before the loop. Contract:
 
@@ -354,17 +370,17 @@ Leaves `blockonly.test.sh`, `test-multi.sh`, `test-nested.sh` and `test-infrareg
 **If this leaks, the user's workflow is exposed via:** no data path. The lane reads only the merged tree's workflow YAML and the runner's enumerate output, and writes receipts to the operator's terminal.
 **Brand-survival threshold:** none
 
-- threshold: none, reason: developer-local pre-push tooling under `scripts/`; no `SENSITIVE_PATH_RE` path is touched, and the required `test` CI context remains the merge gate (ADR-183).
+- threshold: none, reason: developer-local pre-push tooling under `scripts/`; no `SENSITIVE_PATH_RE` path is touched, and the required `test` CI context remains the merge gate for every suite it runs (ADR-183); a ci-step-only suite is judged by its non-required workflow check instead (#14107).
 
 ## Acceptance Criteria
 
-- [ ] AC1: On a fixture where a branch-touched suite is in no group and is named on a non-comment workflow line with `MEMBERSHIP_OK=1`, the lane prints `RATCHET_LANE member=<name> tier=branch verdict=SKIP seconds=0 reason=ci-step-only workflow=<file>.yml` and does not dispatch it (T1, T2).
-- [ ] AC2: A registered suite and a "neither" suite still dispatch (T3, T4). A degraded enumerate dispatches the workflow-only suite (T8).
-- [ ] AC3: A failed scan dispatches the suite and prints `RATCHET_LANE ci-step-scan=degraded member=<name> reason=scan-failed` (T9, with the unshadowed twin SKIPping). A missing workflows dir is rc 1: no degraded receipt (arm 13 (iv)).
-- [ ] AC4: Column-0 comment, trailing-comment, prefix-collision, left-boundary and paths-list-only references do not SKIP (T5, T6, T7, T14, T7b). A `run: |` block-body path and a second occurrence on a line do SKIP (T2b, T13). A nested `.github/scripts/test/sub/` suite is not exempt (T15). `needs-deps` precedence is kept (T16). A non-regular `*.yml` entry is a scan failure (T9b). A run-all child dispatches only while run-all.sh is registered (T10, T10b). Member-table precedence is kept (T11). The scan reads `$SCRATCH` (T12).
-- [ ] AC5: `bash scripts/pre-push-ratchet-lane.test.sh` ends `=== Results: N passed, 0 failed ===`, and `MIN_ASSERTED` equals the recounted exact `ASSERTED` total, with the floor comment's arithmetic extended.
-- [ ] AC6: `git diff origin/main --stat` lists only `scripts/pre-push-ratchet-lane.sh`, `scripts/pre-push-ratchet-lane.test.sh`, this plan file, and the pipeline-written files under `knowledge-base/project/specs/feat-one-shot-14096-ratchet-lane-ci-step-only/` (`tasks.md`, `decision-challenges.md`, `session-state.md`), plus any learning file `soleur:compound` writes and a regenerated `knowledge-base/INDEX.md` if the pipeline commits one. In the lane script, the non-comment changes sit inside the branch-tier section: the enumerate parse loop line, the function, and the SKIP arm.
-- [ ] AC7: `shellcheck scripts/pre-push-ratchet-lane.sh` shows no new findings relative to origin/main.
+- [x] AC1: On a fixture where a branch-touched suite is in no group and is named on a non-comment workflow line with `MEMBERSHIP_OK=1`, the lane prints `RATCHET_LANE member=<name> tier=branch verdict=SKIP seconds=0 reason=ci-step-only workflow=<file>.yml` and does not dispatch it (T1, T2).
+- [x] AC2: A registered suite and a "neither" suite still dispatch (T3, T4). A degraded enumerate dispatches the workflow-only suite (T8).
+- [x] AC3: A failed scan dispatches the suite and prints `RATCHET_LANE ci-step-scan=degraded member=<name> reason=scan-failed skip=disabled` (T9, with the unshadowed twin SKIPping). A missing workflows dir is rc 1: no degraded receipt (arm 13 (iv)).
+- [x] AC4: Column-0 comment, trailing-comment, prefix-collision, left-boundary and paths-list-only references do not SKIP (T5, T6, T7, T14, T7b). A `run: |` block-body path and a second occurrence on a line do SKIP (T2b, T13). A nested `.github/scripts/test/sub/` suite is not exempt (T15). `needs-deps` precedence is kept (T16). A non-regular `*.yml` entry is a scan failure (T9b). A run-all child dispatches only while run-all.sh is registered (T10, T10b). Member-table precedence is kept (T11). The scan reads `$SCRATCH` (T12).
+- [x] AC5: `bash scripts/pre-push-ratchet-lane.test.sh` ends `=== Results: N passed, 0 failed ===`, and `MIN_ASSERTED` equals the recounted exact `ASSERTED` total, with the floor comment's arithmetic extended.
+- [x] AC6: `git diff origin/main --stat` lists only `scripts/pre-push-ratchet-lane.sh`, `scripts/pre-push-ratchet-lane.test.sh`, this plan file, and the pipeline-written files under `knowledge-base/project/specs/feat-one-shot-14096-ratchet-lane-ci-step-only/` (`tasks.md`, `decision-challenges.md`, `session-state.md`), plus any learning file `soleur:compound` writes and a regenerated `knowledge-base/INDEX.md` if the pipeline commits one. In the lane script, the non-comment changes sit inside the branch-tier section: the enumerate parse loop line, the function, and the SKIP arm. (Amended by review ruling Q6: ADR-242 gains a dated addendum, so `knowledge-base/engineering/architecture/decisions/ADR-242-*.md` is also allowed.)
+- [x] AC7: `shellcheck scripts/pre-push-ratchet-lane.sh` shows no new findings relative to origin/main.
 - [ ] AC8: The PR body contains `Closes #14096` and links the CTO ruling rows in `decision-challenges.md`.
 
 ## Domain Review
@@ -382,7 +398,7 @@ liveness_signal:
   alert_target: "operator terminal (lefthook ratchet-lane / scripts/hooks/pre-push stage 1 output); ship's ready gate reads the terminal verdict"
   configured_in: "scripts/pre-push-ratchet-lane.sh branch-touched suite tier"
 error_reporting:
-  destination: "stdout receipt 'RATCHET_LANE ci-step-scan=degraded member=<suite> reason=scan-failed'"
+  destination: "stdout receipt 'RATCHET_LANE ci-step-scan=degraded member=<suite> reason=scan-failed skip=disabled'"
   fail_loud: "yes: a scan failure dispatches the suite (fail toward coverage), so a real defect still reds the lane and retains its log under .git/ratchet-lane/"
 failure_modes:
   - mode: "workflow scan errors (unreadable .yml, awk rc outside 0/1)"
@@ -406,12 +422,12 @@ Observability layer: this is a local CLI hook, so the operator terminal receipt 
 
 ## Architecture Decision (ADR/C4)
 
-Skipped (gate 2.10 not triggered). The change adds a skip reason inside an existing lane tier. It moves no ownership, trust or substrate boundary and reverses no ADR. ADR-242 describes the tier at a level this change does not falsify, and the precedent rows-split skip shipped without an amendment. No C4 element (actor, system, container or relationship) is touched.
+Superseded by review ruling Q6: a dated addendum is appended to ADR-242 in this PR. Original text: Skipped (gate 2.10 not triggered). The change adds a skip reason inside an existing lane tier. It moves no ownership, trust or substrate boundary and reverses no ADR. ADR-242 describes the tier at a level this change does not falsify, and the precedent rows-split skip shipped without an amendment. No C4 element (actor, system, container or relationship) is touched.
 
 ## Risks
 
 - **Sibling PR #13966 merge conflict.** It edits both files: lane hunks near the header (~43-139), 400, the conditional functions (591-614), the member loop (707-779) and the branch loop's tail (936-950), plus `MIN_ASSERTED` and its recount comment. This plan's edits sit in the branch-tier section between the membership probe and the dispatch (the enumerate parse body, and the gap after the `rows-split` block), which does not overlap those hunks. The `MIN_ASSERTED` line and its comment **will** conflict textually. Whoever merges second recounts and sums both increments. #13966 also adds a `workflow-consumers` conditional member and an `UNMEASURED` verdict, which do not interact with `ci-step-only`. A suite SKIPped here is not dispatched by the branch tier, and #13966's conditional member runs from the member table.
-- **Accepted local-coverage loss.** 39 suites (census above) stop running locally when touched. Ruled acceptable: the workflow step runs them, and ADR-183 keeps `test` as the merge gate.
+- **Accepted local-coverage loss.** 33 suites (census above) stop running locally when touched. Ruled acceptable: the workflow step runs them at PR time. That check is not required, so ship blocking on its red is tracked in #14107.
 - **Hardcoded run-all exemption** (CTO dissent). A future nested runner that globs its children will look "in no group". The comment block names this. A future instance should generalize the exemption, not add a second literal.
 - **awk portability.** The lane already depends on awk. The scan uses only POSIX `index`, `substr`, `sub` and `ENVIRON`.
 

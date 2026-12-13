@@ -806,10 +806,14 @@ done
 #     where the system's own matcher keeps them — never restated here; an
 #     enumerate failure disables skipping entirely (fail toward coverage,
 #     receipt noted);
-#   * ci-step-only (#14096) — a suite in no group that a pull_request/push/
-#     merge_group workflow runs in command position SKIPs (CI runs it); a failed
-#     scan or degraded membership runs it, and run-all.sh's direct children stay
-#     exempt while run-all.sh is registered. Rationale: the #14096 plan.
+#   * ci-step-only (#14096) — a suite in no group that a pull_request or
+#     merge_group workflow executes from a run: step SKIPs: a PR-time workflow
+#     check judges it, and that check is NOT a required one (the `test` context
+#     never runs a group-less suite). A failed scan or degraded membership runs
+#     it, and run-all.sh's direct children stay exempt while run-all.sh is
+#     registered. Accepted gaps (they can still SKIP): job/step `if:`,
+#     continue-on-error, working-directory, on.pull_request paths/types/branches
+#     filters, and heredoc bodies. Rationale: the #14096 plan and its rulings.
 #   * cap + per-member bound + the whole-lane budget — the tier's cost stays
 #     bounded even on a refactor-sized diff.
 declare -A MEMBER_FILES=()
@@ -879,10 +883,12 @@ fi
 [[ "$MEMBERSHIP_OK" == 1 ]] || say "membership-probe=degraded reason=enumerate-failed skips=disabled"
 
 # ci_step_workflow <repo-path> — rc 0 prints the first merged-tree workflow whose
-# top-level `on:` names pull_request, push or merge_group and that runs <repo-path>
-# in command position (after a line start, `- `, `run:`, &&, ||, ; or |, then
-# `[sudo ]bash|sh ` or a leading `./`); rc 1 none (incl. no workflows); rc 2 the
-# scan failed (a non-regular or unreadable *.yml, or awk itself erred).
+# top-level `on:` names pull_request or merge_group (push runs only after merge)
+# and whose run: value executes <repo-path> in command position (after a line
+# start, `- `, `run:`, &&, ||, ; or |, then `[exec ][sudo ]bash|sh ` or a leading
+# `./`), quoted text blanked and a `|| true`/`|| :`/`|| exit 0` tail refused;
+# rc 1 none (incl. no workflows); rc 2 the scan failed (a non-regular or
+# unreadable *.yml, or an awk that exits >= 2 on error).
 ci_step_workflow() {
   local _wfs=() _w _ng=0 _rc=0 _hit=""
   shopt -q nullglob && _ng=1
@@ -894,10 +900,18 @@ ci_step_workflow() {
     [[ -f "$_w" && -r "$_w" ]] || return 2
   done
   _hit="$(P="$1" LC_ALL=C awk '
+    function istrig(w) { return w == "pull_request" || w == "merge_group" }
+    function toplevel(s,   o) {
+      sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); o = substr(s, 1, 1)
+      if ((o == "{" && substr(s, length(s)) == "}") || (o == "[" && substr(s, length(s)) == "]")) {
+        s = substr(s, 2, length(s) - 2)
+        while (gsub(/\{[^{}]*\}|\[[^][]*\]/, " ", s)) ;
+      }
+      return s
+    }
     function hasword(s,   n, a, i) {
-      n = split(s, a, /[^A-Za-z0-9_]+/)
-      for (i = 1; i <= n; i++)
-        if (a[i] == "pull_request" || a[i] == "push" || a[i] == "merge_group") return 1
+      n = split(toplevel(s), a, /[^A-Za-z0-9_]+/)
+      for (i = 1; i <= n; i++) if (istrig(a[i])) return 1
       return 0
     }
     function anchor(r) {
@@ -906,17 +920,18 @@ ci_step_workflow() {
     function execpos(b,   ds) {
       ds = 0
       if (length(b) >= 2 && substr(b, length(b) - 1) == "./") { b = substr(b, 1, length(b) - 2); ds = 1 }
-      if (match(b, /(sudo[ \t]+)?(bash|sh)[ \t]+$/)) return anchor(substr(b, 1, RSTART - 1))
+      if (match(b, /(exec[ \t]+)?(sudo[ \t]+)?(bash|sh)[ \t]+$/)) return anchor(substr(b, 1, RSTART - 1))
       return ds && anchor(b)
     }
+    function swallowed(t) { return t ~ /^[^;&|]*\|\|[ \t]*(true|:|exit[ \t]+0)([ \t;]|$)/ }
     function decide() {
       if (cur != "" && hit && trig) { print cur; found = 1; return 1 }
       return 0
     }
-    BEGIN { p = ENVIRON["P"]; sq = sprintf("%c", 39) }
-    FNR == 1 { if (decide()) exit; cur = FILENAME; hit = 0; trig = 0; inon = 0; cind = "" }
+    BEGIN { p = ENVIRON["P"]; sq = sprintf("%c", 39); dq = "\""; qre = dq "[^" dq "]*" dq "|" sq "[^" sq "]*" sq }
+    FNR == 1 { if (decide()) exit; cur = FILENAME; hit = 0; trig = 0; inon = 0; cind = ""; inrun = 0; bs = 0 }
     /^[^ \t#]/ {
-      inon = 0; c = index($0, ":")
+      inon = 0; inrun = 0; bs = 0; c = index($0, ":")
       if (c > 0) {
         key = substr($0, 1, c - 1); rest = substr($0, c + 1)
         if (key == "\"on\"" || key == sq "on" sq) key = "on"
@@ -934,16 +949,32 @@ ci_step_workflow() {
         t = substr($0, ind + 1); sub(/^-[ \t]*/, "", t)
         if (match(t, /^[A-Za-z0-9_]+/)) {
           w = substr(t, 1, RLENGTH); a = substr(t, RLENGTH + 1)
-          if ((a == "" || a ~ /^[ \t]*(:|#|$)/) && (w == "pull_request" || w == "push" || w == "merge_group")) trig = 1
+          if ((a == "" || a ~ /^[ \t]*(:|#|$)/) && istrig(w)) trig = 1
         }
       }
     }
-    !hit && !/^[ \t]*#/ {
-      line = $0; sub(/[ \t]#.*$/, "", line)
+    # Only a run: value is a command: an inline `run: <cmd>` line, or a line of a
+    # `run: |` block (more indented than its key). A folded `run: >` block, any
+    # other key, and a line after one ending in a backslash never qualify.
+    !hit && /[^ \t]/ && !/^[ \t]*#/ {
+      match($0, /^[ \t]*/); ind0 = RLENGTH
+      if (inrun && ind0 <= rind) inrun = 0
+      match($0, /^[ \t]*(-[ \t]+)?/); kc = RLENGTH; cand = 0
+      if (substr($0, kc + 1, 4) == "run:") {
+        rest = substr($0, kc + 5); sub(/[ \t]#.*$/, "", rest)
+        if (rest ~ /^[ \t]*[|][-+0-9]*[ \t]*$/) { inrun = 1; rind = kc; bs = 0; next }
+        inrun = 0; if (rest ~ /^[ \t]*>/) { bs = 0; next }
+        cand = 1
+      } else if (inrun) cand = 1
+      if (!cand) { bs = 0; next }
+      line = $0; gsub(qre, "", line); sub(/[ \t]#.*$/, "", line)
+      pbs = bs; bs = (line ~ /\\[ \t]*$/)
+      if (pbs) next
       off = 0; s = line
       while ((i = index(s, p)) > 0) {
         pos = off + i; post = substr(line, pos + length(p), 1)
-        if (post !~ /[A-Za-z0-9_.\/-]/ && execpos(substr(line, 1, pos - 1))) { hit = 1; break }
+        if (post !~ /[A-Za-z0-9_.\/-]/ && execpos(substr(line, 1, pos - 1)) \
+            && !swallowed(substr(line, pos + length(p)))) { hit = 1; break }
         s = substr(s, i + 1); off = pos
       }
     }
@@ -1006,7 +1037,7 @@ while IFS= read -r bf; do
     case "$_wrc" in
       0) member_line "$bname" "branch" SKIP 0 "reason=ci-step-only workflow=${_wfhit##*/}"; continue ;;
       1) : ;;   # no workflow runs it — dispatch bare
-      *) say "ci-step-scan=degraded member=$(san "$bname") reason=scan-failed" ;;
+      *) say "ci-step-scan=degraded member=$(san "$bname") reason=scan-failed skip=disabled" ;;
     esac
   fi
   if (( _br_count >= BRANCH_TIER_CAP )); then
