@@ -5,34 +5,29 @@
 // #2711 (inline author card + extended Person JSON-LD on every blog post).
 //
 // Test harness: bun:test (matches sibling tests in plugins/soleur/test/*.ts).
-// Build: runs `npx @11ty/eleventy` into a tmp output dir so each test invocation
-// produces a fresh build (mirrors plugins/soleur/test/jsonld-escaping.test.ts).
-// Set SEO_AEO_SKIP_BUILD=1 to reuse an existing _site/ at repo root (rare —
-// only useful for iterative local debugging of the drift-guard itself).
+// Build: lib/built-site.ts builds the site once per test process into a tmp
+// dir, shared with the other docs suites that read Eleventy output.
+// Set SEO_AEO_SKIP_BUILD=1 to reuse an existing _site/ at repo root.
 
-import { describe, test, expect, beforeAll, afterAll } from "bun:test";
+import { describe, test, expect, beforeAll } from "bun:test";
 import { resolve, join } from "path";
 import {
   existsSync,
   readFileSync,
   readdirSync,
   statSync,
-  mkdtempSync,
-  rmSync,
 } from "fs";
-import { tmpdir } from "os";
 import {
   allDeclaredSources,
   bulkRedirectPairs,
   dynamicItemBlock,
   missingEdge301Flags,
 } from "./lib/bulk-redirect-pairs";
+import { attributeTexts, builtSite, ldBodies } from "./lib/built-site";
 import {
-  decodeEntities,
   openAncestors,
   plainText,
   sentencesOf,
-  tagsOf,
   visibleText,
   withoutInert,
 } from "./lib/visible-text";
@@ -56,49 +51,11 @@ const SERP_META_MIN = 120;
 const SERP_META_MAX = 160;
 
 let SITE: string;
-let tmpSite: string | null = null;
 
+// One shared build per test process (lib/built-site.ts); SEO_AEO_SKIP_BUILD=1 reuses _site/.
 beforeAll(() => {
-  if (process.env.SEO_AEO_SKIP_BUILD === "1") {
-    SITE = resolve(REPO_ROOT, "_site");
-    if (!existsSync(SITE)) {
-      throw new Error(
-        "SEO_AEO_SKIP_BUILD=1 set but _site/ not found. Run `npx @11ty/eleventy` first.",
-      );
-    }
-    return;
-  }
-  tmpSite = mkdtempSync(join(tmpdir(), "seo-aeo-drift-"));
-  SITE = tmpSite;
-  // SOLEUR_DOCS_OFFLINE=1 makes the Eleventy build hermetic: the _data/github.js,
-  // githubStats.js, and communityStats.js loaders skip their live GitHub/Discord
-  // fetches and return deterministic fallbacks. Without this, a transient GitHub
-  // API rate-limit/5xx/abort in CI makes github.js (or githubStats.js) throw,
-  // failing this build and surfacing as a flaky top-level beforeAll "(unnamed)"
-  // test (~2.7s, the fetch-failure time). The drift-guards assert on local
-  // markup/JSON-LD invariants, not live release data, so an empty changelog is
-  // correct here.
-  const proc = Bun.spawnSync(
-    ["npx", "@11ty/eleventy", `--output=${tmpSite}`],
-    {
-      cwd: REPO_ROOT,
-      stdout: "inherit",
-      stderr: "inherit",
-      env: { ...process.env, SOLEUR_DOCS_OFFLINE: "1" },
-    },
-  );
-  if (proc.exitCode !== 0) {
-    throw new Error(
-      `Eleventy build failed in test setup (exit ${proc.exitCode}). Run 'npx @11ty/eleventy' from repo root to reproduce.`,
-    );
-  }
+  SITE = builtSite();
 }, 60_000);
-
-afterAll(() => {
-  if (tmpSite) {
-    rmSync(tmpSite, { recursive: true, force: true });
-  }
-});
 
 // -- helpers ---------------------------------------------------------------
 
@@ -1287,15 +1244,11 @@ describe("#3165/#3166/#3167/#3168/#3996 marketing copy invariants", () => {
     expect(h1 === "About", "/about/ H1 is not the bare word").toBe(false);
   });
 
-  test("#13980 /pricing/ is the Beta Tester application — no founder pricing, Pricing title, #existing-customers, apply form, beta-updates on the homepage", () => {
-    // The price rule itself (no Soleur price, no priced Offer) is owned by
-    // segment-b-positioning-guard.test.ts since Wave 2b; the takedown's `$<digit>`
-    // pins were removed with it (MRR bands such as "$0" are application answers).
+  test("#13980 /pricing/ is the Beta Tester application — Pricing title, #existing-customers, beta-updates on the homepage", () => {
+    // Prices (any Soleur price, founder pricing, priced Offers) are owned by
+    // segment-b-positioning-guard.test.ts; the apply form itself by apply-form-contract.test.ts.
     const rawHtml = readSite("pricing/index.html");
     const liveHtml = withoutInert(rawHtml);
-    expect(rawHtml, "/pricing/ has no founder pricing promise").not.toMatch(
-      /founder pricing/i,
-    );
     expect(rawHtml, "/pricing/ does not reference pricing-og.png").not.toContain(
       "pricing-og.png",
     );
@@ -1313,10 +1266,6 @@ describe("#3165/#3166/#3167/#3168/#3996 marketing copy invariants", () => {
     expect(existingMatch![1], "#existing-customers includes support contact").toContain(
       "hello@soleur.ai",
     );
-    expect(liveHtml, "/pricing/ apply form posts to the Wave 2a route").toMatch(
-      /<form\b[^>]*\bid=["']apply-form["'][^>]*\baction=["']https:\/\/app\.soleur\.ai\/api\/apply["']/i,
-    );
-    expect(liveHtml, "old #waitlist links still land on the apply section").toMatch(/\bid=["']waitlist["']/);
     const home = withoutInert(readSite("index.html"));
     const formMatch = home.match(
       /<form\b[^>]*\bid=["']homepage-beta-updates["'][^>]*>([\s\S]*?)<\/form>/i,
@@ -1329,10 +1278,6 @@ describe("#3165/#3166/#3167/#3168/#3996 marketing copy invariants", () => {
     expect(tagInputs[0], "tag input is hidden").toMatch(/\btype\s*=\s*["']hidden["']/i);
     expect(tagInputs[0], "tag input value is beta-updates").toMatch(
       /\bvalue\s*=\s*["']beta-updates["']/i,
-    );
-    const gsHtml = withoutInert(readSite("getting-started/index.html"));
-    expect(gsHtml, "/getting-started/ has no founder pricing promise").not.toMatch(
-      /founder pricing/i,
     );
   });
 
@@ -1928,12 +1873,6 @@ describe("#3993 /vision/ demotes internal codenames + preserves the freshness bl
 // (## Guard Contract). Visible text comes from ./lib/visible-text (a character
 // scan, not a tag-strip regex: js/incomplete-multi-character-sanitization).
 
-const LD_BLOCK_RE = /<script[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi;
-
-function ldBodies(html: string): string[] {
-  return [...html.matchAll(LD_BLOCK_RE)].map((m) => m[1]);
-}
-
 function jsonLdStrings(html: string): string[] {
   const out: string[] = [];
   const walk = (v: unknown): void => {
@@ -1951,26 +1890,6 @@ function hasKey(v: unknown, keys: string[]): boolean {
     return Object.entries(v).some(([k, x]) => keys.includes(k) || hasKey(x, keys));
   }
   return false;
-}
-
-// Text a crawler or share card reads that no visible-text scan sees: meta
-// description / og / twitter content and alt, aria-label, title, placeholder.
-// Tags come from the quote-aware scanner (a `>` inside a quoted value does not
-// end the tag); values may be double-quoted, single-quoted or unquoted.
-function attributeTexts(html: string): string[] {
-  const out: string[] = [];
-  for (const { raw } of tagsOf(html)) {
-    if (raw.startsWith("</")) continue;
-    const isMeta = /^<meta\b/i.test(raw);
-    const metaOk = /\b(?:name|property)\s*=\s*["']?(?:description|og:[^"'\s>]*|twitter:[^"'\s>]*)(?=["'\s>])/i.test(raw);
-    for (const a of raw.matchAll(
-      /\b(alt|aria-label|title|content|placeholder)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi,
-    )) {
-      if (a[1].toLowerCase() === "content" && !(isMeta && metaOk)) continue;
-      out.push(decodeEntities(a[2] ?? a[3] ?? a[4] ?? ""));
-    }
-  }
-  return out;
 }
 
 function relOf(abs: string): string {
@@ -2336,40 +2255,6 @@ function orderability(html: string): string[] {
   return why;
 }
 
-// The pricing tier cards: each must carry a "Coming Soon" badge and a waitlist link
-// before its own call to action (a waitlist link, or a mailto contact link for the
-// custom tier), so a card cannot be turned into a buy button while
-// the sentence-level guards (which only see hosted-token sentences) stay green.
-function pricingCardIssues(html: string): string[] {
-  const live = withoutInert(html);
-  const labels = (live.match(/class="pricing-card-label"/g) ?? []).length;
-  const cards = live.split('<div class="pricing-card">').slice(1);
-  const issues: string[] = [];
-  if (cards.length !== labels) issues.push(`${cards.length} cards but ${labels} tier labels`);
-  if (cards.length < 3) issues.push(`only ${cards.length} pricing cards`);
-  cards.forEach((chunk, n) => {
-    const ctaAt = chunk.indexOf("pricing-card-cta");
-    if (ctaAt === -1) {
-      issues.push(`card ${n + 1} has no call to action`);
-      return;
-    }
-    const region = chunk.slice(0, chunk.indexOf("</a>", ctaAt) + 4);
-    if (!/<span class="pricing-card-badge">Coming Soon<\/span>/.test(region)) issues.push(`card ${n + 1} has no Coming Soon badge`);
-    // EVERY link in the card (up to the card's closing tag) must be a waitlist or contact link:
-    // a second button next to an intact waitlist link is still a buy button.
-    const cardEnd = chunk.indexOf("</div>", ctaAt);
-    const card = chunk.slice(0, cardEnd === -1 ? chunk.length : cardEnd);
-    const anchors = [...card.matchAll(/<a\s([^>]*)>([\s\S]*?)<\/a>/g)];
-    if (!anchors.some((a) => /pricing-card-cta/.test(a[1]))) issues.push(`card ${n + 1} has no call to action`);
-    for (const a of anchors) {
-      const waitlist = /href="[^"]*#waitlist"/.test(a[1]) && /waitlist/i.test(a[2]);
-      const contact = /href="mailto:[^"]+"/.test(a[1]) && /\bcontact\b/i.test(a[2]);
-      if (!waitlist && !contact) issues.push(`card ${n + 1} call to action is neither a waitlist link nor a contact link`);
-    }
-  });
-  return issues;
-}
-
 // A page that shows "Last updated <date>" must carry the same date in its WebPage
 // dateModified (and so in the sitemap): page-freshness.njk asks for `date:` to equal
 // `last_updated:`, and a crawler that re-fetches on lastmod otherwise keeps stale copy.
@@ -2602,26 +2487,6 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
     expect(pricingHtml, "no tier cards on /pricing/").not.toMatch(
       /\bclass=["'][^"']*\bpricing-card\b[^"']*["']/i,
     );
-    // Keep pricingCardIssues helper self-tests intact until Wave 2b's Guard 1 replaces this pin.
-    const card = (badge: string, cta: string, label = '<span class="pricing-card-label">Solo</span>') =>
-      `<div class="pricing-card">${label}${badge}${cta}</div>`;
-    const ok = card('<span class="pricing-card-badge">Coming Soon</span>', '<a href="/pricing/#waitlist" class="btn pricing-card-cta">Join the waitlist</a>');
-    expect(pricingCardIssues(ok.repeat(3))).toEqual([]);
-    expect(pricingCardIssues(ok.repeat(2)).join(), "too few cards").toContain("only 2 pricing cards");
-    const noBadge = card("", '<a href="/pricing/#waitlist" class="btn pricing-card-cta">Join the waitlist</a>');
-    expect(pricingCardIssues(ok + ok + noBadge).join(), "badge removed").toContain("card 3 has no Coming Soon badge");
-    const buy = card('<span class="pricing-card-badge">Coming Soon</span>', '<a href="/checkout" class="btn pricing-card-cta">Subscribe</a>');
-    expect(pricingCardIssues(ok + ok + buy).join(), "buy button").toContain("card 3 call to action is neither");
-    const contactCard = card('<span class="pricing-card-badge">Coming Soon</span>', '<a href="mailto:hello@soleur.ai" class="btn pricing-card-cta">Contact Us</a>');
-    expect(pricingCardIssues(ok + ok + contactCard), "a contact card is allowed").toEqual([]);
-    const fakeContact = card('<span class="pricing-card-badge">Coming Soon</span>', '<a href="/checkout" class="btn pricing-card-cta">Contact Us</a>');
-    expect(pricingCardIssues(ok + ok + fakeContact).join(), "contact text on a non-mailto link").toContain("neither");
-    const badgeAfter = card("", '<a href="/pricing/#waitlist" class="btn pricing-card-cta">Join the waitlist</a><span class="pricing-card-badge">Coming Soon</span>');
-    expect(pricingCardIssues(ok + ok + badgeAfter).join(), "badge only after the cta").toContain("card 3 has no Coming Soon badge");
-    const twoLinks = card('<span class="pricing-card-badge">Coming Soon</span>', '<a href="/pricing/#waitlist" class="btn pricing-card-cta">Join the waitlist</a><a href="/checkout" class="btn">Subscribe</a>');
-    expect(pricingCardIssues(ok + ok + twoLinks).join(), "a second, buy-style link beside an intact waitlist link").toContain("card 3 call to action is neither");
-    const extraLabel = `${ok}${ok}${ok}<span class="pricing-card-label">Orphan</span>`;
-    expect(pricingCardIssues(extraLabel).join(), "label without a card").toContain("tier labels");
   });
 
   test("no marketing page declares anything orderable or any priced Offer in structured data (Ref #13980)", () => {
@@ -2637,47 +2502,25 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
     expect(orderability(ld(',"potentialAction":{"@type":"ViewAction"}')).length, "potentialAction").toBe(1);
     expect(orderability(LD('{"@type":"BuyAction"}')).length, "BuyAction").toBe(1);
     expect(orderability(ld(',"offers":{"@type":"Offer","price":"49"}')), "price alone is not availability").toEqual([]);
-    // Price takedown (Ref #13980): across all marketing pages, zero AggregateOffer /
-    // UnitPriceSpecification / non-free Offers; on index.html only the single free
-    // Self-Hosted Offer ("price": "0") remains.
+    // Priced Offers anywhere are Guard 1's rule (segment-b-positioning-guard.test.ts);
+    // here only the homepage's single free Self-Hosted Offer is pinned.
     const homeOffers: Record<string, unknown>[] = [];
-    const pricedViolations: string[] = [];
-    const checkOfferTree = (rel: string, v: unknown): void => {
-      if (Array.isArray(v)) {
-        v.forEach((item) => checkOfferTree(rel, item));
-      } else if (v && typeof v === "object") {
+    const collectOffers = (v: unknown): void => {
+      if (Array.isArray(v)) v.forEach(collectOffers);
+      else if (v && typeof v === "object") {
         const o = v as Record<string, unknown>;
-        const types = Array.isArray(o["@type"]) ? o["@type"].map(String) : [String(o["@type"] ?? "")];
-        if (types.includes("AggregateOffer") || types.includes("UnitPriceSpecification")) {
-          pricedViolations.push(`${rel}: disallowed ${types.join(",")}`);
-        }
-        if ("lowPrice" in o || "highPrice" in o || "priceSpecification" in o) {
-          pricedViolations.push(`${rel}: disallowed price range/spec on ${types.join(",")}`);
-        }
-        if (types.includes("Offer")) {
-          if (rel === "index.html") homeOffers.push(o);
-          if (o.price !== "0" && o.price !== 0) {
-            pricedViolations.push(`${rel}: non-free Offer price=${JSON.stringify(o.price)}`);
-          }
-          if (/\$\s?\d/.test(String(o.description ?? ""))) {
-            pricedViolations.push(`${rel}: dollar price in Offer description`);
-          }
-        }
-        Object.values(o).forEach((child) => checkOfferTree(rel, child));
+        if (([] as unknown[]).concat(o["@type"] ?? []).map(String).includes("Offer")) homeOffers.push(o);
+        Object.values(o).forEach(collectOffers);
       }
     };
-    for (const { rel, html } of pages) {
-      for (const body of ldBodies(html)) checkOfferTree(rel, JSON.parse(body));
-    }
+    for (const body of ldBodies(readSite("index.html"))) collectOffers(JSON.parse(body));
     expect(homeOffers.length, "exactly one free Self-Hosted Offer remains on index.html").toBe(1);
     expect(homeOffers[0].price, "sole homepage Offer price is '0'").toBe("0");
-    expect(pricedViolations, pricedViolations.join("\n")).toEqual([]);
     const llms = readFileSync(join(SITE, "llms.txt"), "utf8").split("\n");
     for (const label of ["Getting Started", "Pricing"]) {
       const line = llms.find((l) => l.startsWith(`- [${label}]`));
       expect(line, `llms.txt ${label} entry present`).toBeDefined();
       expect(line!, `llms.txt ${label} entry says coming soon`).toMatch(/coming soon/i);
-      expect(line!, `llms.txt ${label} entry states no price`).not.toMatch(/\$\s?\d/);
     }
   });
 

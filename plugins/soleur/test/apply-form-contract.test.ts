@@ -8,17 +8,16 @@
 // page. A drift on either side (server adds a field, page renames a radio
 // value) turns this red before a founder's application can bounce to /apply/error/.
 //
-// Build pattern: mirrors seo-aeo-drift-guard.test.ts (temp output dir, offline
-// loaders). Set SEO_AEO_SKIP_BUILD=1 to reuse an existing _site/ at repo root, or
+// Build: lib/built-site.ts (one build per test process, shared with Guard 1 and
+// seo-aeo). Set SEO_AEO_SKIP_BUILD=1 to reuse an existing _site/ at repo root, or
 // SOLEUR_DOCS_SITE_DIR=<dir> to read an already-built output directory.
 
-import { describe, test, expect, beforeAll, afterAll } from "bun:test";
+import { describe, test, expect, beforeAll } from "bun:test";
 import { resolve, join } from "path";
-import { existsSync, readFileSync, mkdtempSync, rmSync } from "fs";
-import { tmpdir } from "os";
-import { tagsOf } from "./lib/visible-text";
+import { existsSync, readFileSync } from "fs";
+import { builtSite, REPO_ROOT, tagAttrs as attrs } from "./lib/built-site";
+import { tagsOf, visibleText } from "./lib/visible-text";
 
-const REPO_ROOT = resolve(import.meta.dir, "../../..");
 const CONTRACT_PATH = resolve(
   REPO_ROOT,
   "apps/web-platform/app/api/apply/apply-form-contract.json",
@@ -41,49 +40,12 @@ type Contract = {
 const contract: Contract = JSON.parse(readFileSync(CONTRACT_PATH, "utf8"));
 
 let SITE: string;
-let tmpSite: string | null = null;
 
 beforeAll(() => {
-  if (process.env.SOLEUR_DOCS_SITE_DIR) {
-    SITE = resolve(process.env.SOLEUR_DOCS_SITE_DIR);
-    return;
-  }
-  if (process.env.SEO_AEO_SKIP_BUILD === "1") {
-    SITE = resolve(REPO_ROOT, "_site");
-    if (!existsSync(SITE)) {
-      throw new Error("SEO_AEO_SKIP_BUILD=1 set but _site/ not found. Run `npx @11ty/eleventy` first.");
-    }
-    return;
-  }
-  tmpSite = mkdtempSync(join(tmpdir(), "apply-form-contract-"));
-  SITE = tmpSite;
-  const proc = Bun.spawnSync(["npx", "@11ty/eleventy", `--output=${tmpSite}`], {
-    cwd: REPO_ROOT,
-    stdout: "inherit",
-    stderr: "inherit",
-    env: { ...process.env, SOLEUR_DOCS_OFFLINE: "1" },
-  });
-  if (proc.exitCode !== 0) {
-    throw new Error(`Eleventy build failed in test setup (exit ${proc.exitCode}).`);
-  }
+  SITE = builtSite();
 }, 60_000);
 
-afterAll(() => {
-  if (tmpSite) rmSync(tmpSite, { recursive: true, force: true });
-});
-
 // -- helpers ---------------------------------------------------------------
-
-function attrs(raw: string): Map<string, string> {
-  const out = new Map<string, string>();
-  const body = raw.replace(/^<\s*[a-zA-Z][a-zA-Z0-9]*/, "").replace(/\/?>$/, "");
-  const re = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(body))) {
-    out.set(m[1].toLowerCase(), m[2] ?? m[3] ?? m[4] ?? "");
-  }
-  return out;
-}
 
 function tagName(raw: string): string {
   return (raw.match(/^<\/?\s*([a-zA-Z][a-zA-Z0-9]*)/)?.[1] ?? "").toLowerCase();
@@ -220,6 +182,11 @@ describe("apply form on /pricing/ equals the server contract", () => {
     const { controls } = applyFormControls(readBuilt("pricing/index.html"));
     const submits = controls.filter((c) => c.tag === "button" && c.a.get("type") === "submit");
     expect(submits.length).toBe(1);
+    const html = readBuilt("pricing/index.html");
+    const form = html.slice(html.indexOf(`action="${FORM_ACTION}"`));
+    const button = form.match(/<button\b[^>]*\btype=["']submit["'][^>]*>([\s\S]*?)<\/button>/i);
+    expect(button, "submit button markup").not.toBeNull();
+    expect(visibleText(button![1]).replace(/\u0001/g, " ").trim()).toBe("Send application");
   });
 });
 

@@ -11,8 +11,9 @@
 // attributes + every JSON-LD string value. Scanning output covers text injected by
 // _data/*.js, site.json, _includes/*.njk and page frontmatter alike.
 //   - Vision pages (/vision/, /company-as-a-service/, /agents/, /skills/) are exempt
-//     from the Company-as-a-Service and banned-claim rules ONLY while they carry the
-//     `data-phase2-vision` banner. The price and JSON-LD rules apply everywhere.
+//     from the Company-as-a-Service and banned-claim rules ONLY while they carry a live
+//     `data-phase2-vision` banner (outside comments/templates, not hidden, saying
+//     "Phase 2+ vision" and linking /ai-cto/). The price and JSON-LD rules apply everywhere.
 //   - Blog posts are in scope when their BlogPosting `datePublished` is on or after
 //     CUTOFF; older posts are dated records (they may quote competitor prices).
 //   - Second input (not published by the build): knowledge-base/marketing/
@@ -21,25 +22,30 @@
 //   - The required pages (/, /pricing/, /about/, /ai-cto/, /llms.txt) are asserted by
 //     IDENTITY, so an empty or wrong build directory goes red rather than vacuously green.
 //
-// OWNERSHIP. Guard 1 is the only owner of the price rule (the takedown's price pins in
-// seo-aeo-drift-guard.test.ts were removed in the same PR). The banned list lives HERE;
+// OWNERSHIP. Guard 1 owns the Soleur-price, priced-Offer and banned-claim rules; the
+// takedown's duplicate price pins in seo-aeo-drift-guard.test.ts were removed in the same
+// PR. seo-aeo keeps orderability (availability/BuyAction), the homepage's single free
+// Offer, and the #9579 hosted-claims copy rules; apply-form-contract.test.ts owns the form. The banned list lives HERE;
 // knowledge-base/marketing/brand-guide.md §Banned claims is its human-readable copy.
 // No cross-check between the two: one diff could edit both, so it would prove nothing.
 //
 // Mutation matrix + harness rows driven during development are recorded in
 // knowledge-base/project/specs/archive/20261213-123015-feat-segment-b-icp-mvp-realignment/guard-1-mutations.md.
 //
-// Build: mirrors seo-aeo-drift-guard.test.ts. SEO_AEO_SKIP_BUILD=1 reuses _site/ at the
-// repo root; SOLEUR_DOCS_SITE_DIR points the scan at an arbitrary directory (used by
-// mutation row 3 to prove an empty build is red).
+// Build: lib/built-site.ts, one build per test process shared with seo-aeo and the form
+// contract. SEO_AEO_SKIP_BUILD=1 reuses _site/ at the repo root; SOLEUR_DOCS_SITE_DIR points
+// the scan at an arbitrary directory (mutation row 3 proves an empty build is red).
+//
+// Blind spot: the CSP check reads the built <meta> (base.njk is the only CSP source today).
+// A CSP header added later at Cloudflare would also be enforced and this guard would not see it.
 
-import { describe, test, expect, beforeAll, afterAll } from "bun:test";
+import { describe, test, expect, beforeAll } from "bun:test";
 import { resolve, join, relative } from "path";
-import { existsSync, readFileSync, readdirSync, statSync, mkdtempSync, rmSync } from "fs";
+import { existsSync, readFileSync, readdirSync, statSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
+import { attributeTexts, builtSite, ldBodies, REPO_ROOT, tagAttrs } from "./lib/built-site";
 import { decodeEntities, sentencesOf, tagsOf, visibleText, withoutInert } from "./lib/visible-text";
 
-const REPO_ROOT = resolve(import.meta.dir, "../../..");
 /** Wave 2b merge date. Blog posts and distribution content dated on/after it are in scope. */
 export const CUTOFF = "2026-12-13";
 const DIST_DIR = resolve(REPO_ROOT, "knowledge-base/marketing/distribution-content");
@@ -94,7 +100,7 @@ export const CAAS_OFFER: RegExp[] = [
 const CAAS_ANY = new RegExp(String.raw`\b${CAAS_TERM}\b`, "i");
 
 /** Soleur price statements. */
-const MONEY = String.raw`(?:[$€£]\s?\d[\d,.]*\s*[kKmM]?|\d[\d,.]*\s*(?:USD|EUR|dollars|euros))`;
+const MONEY = String.raw`(?:[$€£]\s?\d[\d,.]*\s*[kKmM]?|\b(?:USD|EUR|GBP)\s?\d[\d,.]*|\d[\d,.]*\s*(?:USD|EUR|dollars|euros))`;
 const RECURRING = String.raw`(?:\s*\/\s*(?:mo|month|yr|year|seat|user)\b|\s+(?:per|a|each)\s+(?:month|year|seat|user)\b|\s+monthly\b)`;
 export const PRICE_RULES: Rule[] = [
   // The retired public tiers, anywhere in scope.
@@ -102,31 +108,28 @@ export const PRICE_RULES: Rule[] = [
   { id: "founder-pricing", re: /\bfounder[\s-]+pric(?:e|es|ing)\b/i },
 ];
 const RECURRING_PRICE = new RegExp(MONEY + RECURRING, "i");
+const ANY_MONEY = new RegExp(MONEY, "gi");
 const SOLEUR_OFFER_NOUN = /\b(?:Soleur|hosted|plans?|tiers?|subscription|Beta Tester|our price|we charge)\b/i;
 const NOT_OUR_PRICE = /\b(?:MRR|revenue|salary|total comp|hire|hiring cost|agency|agencies|freelancer|contractor|fractional|full-time)\b/i;
 
 const NEGATION = /\b(?:not|no|never|isn't|aren't|without|nor)\b[^.!?]{0,12}$/i;
+const BANNED_G = BANNED.map((r) => ({ ...r, g: new RegExp(r.re.source, r.re.flags.includes("g") ? r.re.flags : r.re.flags + "g") }));
+
+/** A money amount other than zero ("$0", "€0.00" are the free offer). */
+function nonZeroMoney(s: string): boolean {
+  return [...s.matchAll(ANY_MONEY)].some((m) => /[1-9]/.test(m[0]));
+}
 
 export type Violation = { where: string; rule: string; text: string };
 
-function attrsOf(raw: string): Map<string, string> {
-  const out = new Map<string, string>();
-  const body = raw.replace(/^<\s*[a-zA-Z][a-zA-Z0-9]*/, "").replace(/\/?>$/, "");
-  const re = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(body))) out.set(m[1].toLowerCase(), m[2] ?? m[3] ?? m[4] ?? "");
-  return out;
-}
 
 /** Every `<script type="application/ld+json">` block, parsed. Unparseable blocks are a violation. */
 export function jsonLdBlocks(html: string): { parsed: unknown[]; errors: string[] } {
   const parsed: unknown[] = [];
   const errors: string[] = [];
-  const re = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(html))) {
+  for (const body of ldBodies(html)) {
     try {
-      parsed.push(JSON.parse(m[1]));
+      parsed.push(JSON.parse(body));
     } catch (e) {
       errors.push(String(e).slice(0, 120));
     }
@@ -158,16 +161,19 @@ export function scanSentences(
   const out: Violation[] = [];
   for (const s of sentences) {
     for (const r of PRICE_RULES) if (r.re.test(s)) out.push({ where, rule: r.id, text: s });
-    if (RECURRING_PRICE.test(s) && SOLEUR_OFFER_NOUN.test(s) && !NOT_OUR_PRICE.test(s)) {
-      out.push({ where, rule: "soleur-recurring-price", text: s });
+    // Any non-zero amount next to a Soleur offer noun is a Soleur price, recurring or not
+    // ("Beta Tester seats are $500", "EUR 2,000 hosted onboarding"). MRR bands, hire costs and
+    // agency fees are the founder's numbers, not ours.
+    if (nonZeroMoney(s) && SOLEUR_OFFER_NOUN.test(s) && !NOT_OUR_PRICE.test(s)) {
+      out.push({ where, rule: RECURRING_PRICE.test(s) ? "soleur-recurring-price" : "soleur-price", text: s });
     }
     if (!opts.claims) continue;
-    for (const r of BANNED) {
-      const g = new RegExp(r.re.source, r.re.flags.includes("g") ? r.re.flags : r.re.flags + "g");
+    for (const { g, negatable, id } of BANNED_G) {
+      g.lastIndex = 0;
       let m: RegExpExecArray | null;
       while ((m = g.exec(s))) {
-        if (r.negatable && NEGATION.test(s.slice(0, m.index))) continue;
-        out.push({ where, rule: r.id, text: s });
+        if (negatable && NEGATION.test(s.slice(0, m.index))) continue;
+        out.push({ where, rule: id, text: s });
         break;
       }
     }
@@ -178,23 +184,43 @@ export function scanSentences(
   return out;
 }
 
-/** Every text surface of one built HTML page: visible text, meta/title attributes, JSON-LD strings. */
+/**
+ * Why a page's Phase 2+ banner does not count, or null when it does: the marker must sit on a
+ * live element (not inside a comment/template/script, no `hidden`, no inline display:none or
+ * visibility:hidden) whose own text says "Phase 2+ vision" and whose markup links /ai-cto/.
+ * The site-wide footer also links /ai-cto/, so the link is checked inside the banner only.
+ */
+export function visionBannerIssue(html: string): string | null {
+  const live = withoutInert(html);
+  const tags = tagsOf(live);
+  const at = tags.findIndex((t) => !t.raw.startsWith("</") && tagAttrs(t.raw).has(VISION_MARKER));
+  if (at === -1) return `no live ${VISION_MARKER} element`;
+  const open = tags[at];
+  const a = tagAttrs(open.raw);
+  if (a.has("hidden") || /display\s*:\s*none|visibility\s*:\s*hidden/i.test(a.get("style") ?? "")) {
+    return `${VISION_MARKER} element is hidden`;
+  }
+  const name = (open.raw.match(/^<\s*([a-zA-Z][a-zA-Z0-9]*)/)?.[1] ?? "").toLowerCase();
+  const end = live.indexOf(`</${name}>`, open.index);
+  const inner = live.slice(open.index + open.raw.length, end === -1 ? live.length : end);
+  if (!/Phase 2\+ vision/i.test(visibleText(inner))) return `${VISION_MARKER} element does not say "Phase 2+ vision"`;
+  if (!/href=["']\/ai-cto\/["']/.test(inner)) return `${VISION_MARKER} element does not link /ai-cto/`;
+  return null;
+}
+
+/** Every text surface of one built HTML page: visible text, crawler-read attributes, JSON-LD strings. */
 export function scanHtmlPage(html: string, rel: string, datedRecord: Set<string> = new Set()): Violation[] {
   const out: Violation[] = [];
   const isVision = VISION_PAGES.has(rel);
-  const marked = isVision && html.includes(VISION_MARKER);
+  const marked = isVision && visionBannerIssue(html) === null;
   const claims = !marked && !rel.startsWith(LEGAL_PREFIX);
   // A vision page that lost its marker may not mention CaaS at all (mutation row 5).
   const caasAny = isVision && !marked;
 
   const units: string[] = [];
   units.push(...sentencesOf(visibleText(withoutInert(html))));
-  for (const t of tagsOf(html)) {
-    if (!/^<meta\b/i.test(t.raw)) continue;
-    const a = attrsOf(t.raw);
-    const key = (a.get("name") ?? a.get("property") ?? "").toLowerCase();
-    if (/(?:description|title|image:alt)$/.test(key)) units.push(...sentencesOf(decodeEntities(a.get("content") ?? "")));
-  }
+  // og:image / twitter:image values are URLs, not copy (an image slug is not a claim).
+  for (const t of attributeTexts(withoutInert(html))) if (!/^(?:https?:)?\/\S*$/.test(t.trim())) units.push(...sentencesOf(t));
   const { parsed, errors } = jsonLdBlocks(html);
   for (const e of errors) out.push({ where: rel, rule: "jsonld-unparseable", text: e });
   for (const block of parsed) {
@@ -238,7 +264,7 @@ export function datedRecordSentences(html: string): string[] {
   if (t) out.push(...sentencesOf(decodeEntities(t[1])));
   for (const tag of tagsOf(html)) {
     if (!/^<meta\b/i.test(tag.raw)) continue;
-    const a = attrsOf(tag.raw);
+    const a = tagAttrs(tag.raw);
     const key = (a.get("name") ?? a.get("property") ?? "").toLowerCase();
     if (/(?:description|title)$/.test(key)) out.push(...sentencesOf(decodeEntities(a.get("content") ?? "")));
   }
@@ -354,7 +380,7 @@ export function scanSite(site: string): { scanned: string[]; violations: Violati
 
 function report(v: Violation[]): string {
   return v
-    .slice(0, Number(process.env.GUARD_REPORT_MAX ?? 40))
+    .slice(0, 40)
     .map((x) => `  [${x.rule}] ${x.where}: ${x.text.slice(0, 160)}`)
     .join("\n");
 }
@@ -362,32 +388,10 @@ function report(v: Violation[]): string {
 // -- build -----------------------------------------------------------------
 
 let SITE: string;
-let tmpSite: string | null = null;
 
 beforeAll(() => {
-  if (process.env.SOLEUR_DOCS_SITE_DIR) {
-    SITE = resolve(process.env.SOLEUR_DOCS_SITE_DIR);
-    return;
-  }
-  if (process.env.SEO_AEO_SKIP_BUILD === "1") {
-    SITE = resolve(REPO_ROOT, "_site");
-    if (!existsSync(SITE)) throw new Error("SEO_AEO_SKIP_BUILD=1 set but _site/ not found. Run `npx @11ty/eleventy` first.");
-    return;
-  }
-  tmpSite = mkdtempSync(join(tmpdir(), "segment-b-guard-"));
-  SITE = tmpSite;
-  const proc = Bun.spawnSync(["npx", "@11ty/eleventy", `--output=${tmpSite}`], {
-    cwd: REPO_ROOT,
-    stdout: "inherit",
-    stderr: "inherit",
-    env: { ...process.env, SOLEUR_DOCS_OFFLINE: "1" },
-  });
-  if (proc.exitCode !== 0) throw new Error(`Eleventy build failed in test setup (exit ${proc.exitCode}).`);
+  SITE = builtSite();
 }, 60_000);
-
-afterAll(() => {
-  if (tmpSite) rmSync(tmpSite, { recursive: true, force: true });
-});
 
 // -- the guard -------------------------------------------------------------
 
@@ -403,11 +407,10 @@ describe("Guard 1: Segment B positioning over the built site", () => {
     expect(violations, `\n${report(violations)}\n`).toEqual([]);
   });
 
-  test("vision pages carry the Phase 2+ marker and link to /ai-cto/", () => {
+  test("vision pages carry a live Phase 2+ banner that links to /ai-cto/", () => {
     for (const p of VISION_PAGES) {
       const html = readFileSync(join(SITE, p), "utf8");
-      expect(html, `${p} lost the ${VISION_MARKER} banner`).toContain(VISION_MARKER);
-      expect(html, `${p} has no link to /ai-cto/`).toContain('href="/ai-cto/"');
+      expect(visionBannerIssue(html), `${p}: banner does not count`).toBeNull();
     }
   });
 
@@ -453,6 +456,22 @@ describe("Guard 1 harness", () => {
     expect(isPreCutoffPost("blog/soleur-vs-polsia/index.html", after)).toBe(false);
   });
 
+  test("distribution scanner: a post-cutoff unparked file is scanned and red; parked and pre-cutoff files are skipped", () => {
+    const dir = mkdtempSync(join(tmpdir(), "segment-b-dist-"));
+    try {
+      const md = (date: string, status: string, body: string) =>
+        `---\npublish_date: "${date}"\nstatus: ${status}\n---\n\n${body}\n`;
+      writeFileSync(join(dir, "a-new.md"), md(CUTOFF, "scheduled", "Stop hiring. Start delegating."));
+      writeFileSync(join(dir, "b-parked.md"), md(CUTOFF, "parked", "Stop hiring."));
+      writeFileSync(join(dir, "c-old.md"), md("2026-11-01", "published", "Stop hiring."));
+      const { scanned, violations } = scanDistribution(dir, CUTOFF);
+      expect(scanned).toEqual(["a-new.md"]);
+      expect(violations.map((v) => v.rule)).toEqual(["stop-hiring"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("H4: scanning an empty directory scans 0 files (the identity test above turns that red)", () => {
     const empty = mkdtempSync(join(tmpdir(), "segment-b-empty-"));
     try {
@@ -476,6 +495,10 @@ describe("Guard 1 harness", () => {
     expect(red("60+ agents at your command.")).toContain("60-agents");
     expect(red("Soleur is the Company-as-a-Service platform.")).toContain("caas-as-current-offer");
     expect(red("Hosted plans start at $99/month.")).toContain("soleur-recurring-price");
+    expect(red("Beta Tester seats are $500.")).toContain("soleur-price");
+    expect(red("Hosted onboarding is a one-time EUR 2,000.")).toContain("soleur-price");
+    expect(red("Hosted onboarding is a one-time €2,000.")).toContain("soleur-price");
+    expect(red("The self-hosted plugin is $0.")).toEqual([]);
     expect(red("Get $49/month founder pricing.")).toEqual(expect.arrayContaining(["retired-tier-price", "founder-pricing"]));
     expect(red("Beta: SaaS, pre-revenue to $10K MRR, EU or US.")).toEqual([]);
     expect(red("A fractional CTO costs $18,000/mo.")).toEqual([]);
@@ -507,7 +530,34 @@ describe("Guard 1 harness", () => {
   test("vision page without the marker may not mention CaaS at all", () => {
     const body = "<h1>Company-as-a-Service</h1><p>A company run by AI departments.</p>";
     expect(scanHtmlPage(page(body), "company-as-a-service/index.html").map((v) => v.rule)).toContain("caas-as-current-offer");
-    const marked = page(`<aside class="vision-banner" data-phase2-vision role="note">Phase 2+ vision.</aside>${body}`);
-    expect(scanHtmlPage(marked, "company-as-a-service/index.html")).toEqual([]);
+    const banner = (attrs: string, inner = '<p>Phase 2+ vision. <a href="/ai-cto/">Today</a></p>') =>
+      `<aside class="vision-banner" data-phase2-vision role="note"${attrs}>${inner}</aside>`;
+    expect(scanHtmlPage(page(banner("") + body), "company-as-a-service/index.html")).toEqual([]);
+    // The banner only counts while a visitor can see it.
+    const rel = "company-as-a-service/index.html";
+    const caas = (html: string) => scanHtmlPage(page(html + body), rel).map((v) => v.rule);
+    expect(caas(`<!-- ${banner("")} -->`), "commented out").toContain("caas-as-current-offer");
+    expect(caas(`<template>${banner("")}</template>`), "inside a template").toContain("caas-as-current-offer");
+    expect(caas(banner(" hidden")), "hidden attribute").toContain("caas-as-current-offer");
+    expect(caas(banner(' style="display:none"')), "display:none").toContain("caas-as-current-offer");
+    expect(caas(`<p>data-phase2-vision</p>`), "marker as text").toContain("caas-as-current-offer");
+    expect(caas(banner("", "<p>Phase 2+ vision.</p>")), "no /ai-cto/ link in the banner").toContain("caas-as-current-offer");
+    expect(caas(banner("", '<p><a href="/ai-cto/">Today</a></p>')), "no Phase 2+ wording").toContain("caas-as-current-offer");
+  });
+
+  test("JSON-LD written with extra attributes or single quotes is still scanned", () => {
+    const priced = `{"@type":"Offer","price":"49"}`;
+    for (const tag of [`<script type='application/ld+json'>`, `<script id="x" type="application/ld+json" nonce="n">`]) {
+      const rules = scanHtmlPage(page("", `${tag}${priced}</script>`), "index.html").map((v) => v.rule);
+      expect(rules, tag).toContain("jsonld-priced-offer");
+    }
+  });
+
+  test("crawler-read attributes are scanned: og/twitter content, alt, aria-label, title", () => {
+    const rules = (html: string) => scanHtmlPage(html, "about/index.html").map((v) => v.rule);
+    expect(rules(page("", `<meta property="og:description" content="Soleur runs your company.">`))).toContain("runs-your");
+    expect(rules(page(`<img src="x.png" alt="An AI CTO that secures your SaaS.">`))).toContain("secures");
+    expect(rules(page(`<a href="/" aria-label="Stop hiring.">Home</a>`))).toContain("stop-hiring");
+    expect(rules(page("", `<meta name="viewport" content="Soleur runs your company.">`)), "non-text meta is not copy").toEqual([]);
   });
 });
