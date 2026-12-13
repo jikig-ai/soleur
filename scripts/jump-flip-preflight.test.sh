@@ -262,7 +262,7 @@ reh_std() { # [<episode seconds>] [<red kind>] [<end green: yes|no>]
 # ── act fixtures ────────────────────────────────────────────────────────────────────────────────────────────
 JOBS_OK='{"jobs":[{"id":7001,"name":"apply","conclusion":"success","steps":[{"name":"Terraform apply","conclusion":"success"},{"name":"Terraform apply (SSH-provisioned resources, over the bridge)","conclusion":"success"},{"name":"Terraform plan (allow-list, non-SSH resources only)","conclusion":"success"}]}]}'
 APPLY_LOG_NO_CHANGES=$'2026-12-10T09:10:00.0000000Z No changes. Your infrastructure matches the configuration.\n2026-12-10T09:35:00.0000000Z \033[0m\033[1m\033[32mNo changes.\033[0m\033[1m Your infrastructure matches the configuration.\033[0m'
-run_obj() { printf '{"id":%s,"status":"%s","conclusion":"%s","head_sha":"%s","created_at":"%s","updated_at":"%s","event":"%s","head_repository":{"full_name":"jikig-ai/soleur"}}' "$1" "$2" "$3" "$4" "$5" "$6" "${7:-push}"; }
+run_obj() { printf '{"id":%s,"status":"%s","conclusion":"%s","head_sha":"%s","created_at":"%s","updated_at":"%s","event":"%s","head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"}}' "$1" "$2" "$3" "$4" "$5" "$6" "${7:-push}"; }
 pr_obj() { # <number> <state> <base> <head ref> <head oid> <mergedAt|null> <merge oid|null> <rollup json>
   jq -n --argjson n "$1" --arg s "$2" --arg b "$3" --arg h "$4" --arg o "$5" --arg m "$6" --arg mo "$7" --argjson c "$8" \
     '{number: $n, state: $s, baseRefName: $b, headRefName: $h, headRefOid: $o, mergedAt: (if $m == "null" then null else $m end),
@@ -1428,9 +1428,45 @@ act_run jb2-merge
 eq "Fork-2 zero_drift: only read-only entrypoint_audit dispatches in window is unverified" "$(res zero_drift)" "unverified"
 
 fresh jb2-merge
-fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[{\"id\":9040,\"status\":\"completed\",\"conclusion\":\"success\",\"head_sha\":\"5a5a\",\"created_at\":\"2026-12-10T10:30:00Z\",\"updated_at\":\"2026-12-10T10:35:00Z\",\"event\":\"workflow_dispatch\",\"head_repository\":{\"full_name\":\"someone-else/soleur\"}},$(run_obj 9001 completed success 5a5a 2026-12-10T09:00:00Z 2026-12-10T09:40:00Z push)]}"
+fx "$A/runs/1001/jobs?filter=all&per_page=30" "$(cat "$FX/api/$(key "$A/runs/1001/jobs?filter=all&per_page=100")")"
+fx "$A/runs/1001/jobs?filter=all&per_page=100" '{"not_jobs":123}'
+act_run jb2-merge
+eq "Fork-1 _reh_runs: malformed JSON on per_page=100 falls back cleanly to per_page=30 (base_check ok)" "$(res base_check)" "ok"
+
+fresh jb2-merge
+fx "$A/runs/9001/jobs?filter=latest&per_page=100" '{"jobs":[{"name":"apply","conclusion":"success","steps":[]}]}'
+fx "$A/runs/9001/jobs?filter=latest&per_page=30" '{"jobs":[{"id":7001,"name":"","conclusion":"success","steps":[]}]}'
+act_run jb2-merge
+eq "Fork-1 _jobs: missing job id or empty job name fails shape check closed (zero_drift unverified)" "$(res zero_drift)" "unverified"
+
+fresh jb2-merge
+fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[{\"id\":9040,\"status\":\"completed\",\"conclusion\":\"success\",\"head_sha\":\"5a5a\",\"created_at\":\"2026-12-10T10:30:00Z\",\"updated_at\":\"2026-12-10T10:35:00Z\",\"event\":\"workflow_dispatch\",\"head_branch\":\"main\",\"head_repository\":{\"full_name\":\"someone-else/soleur\"}},$(run_obj 9001 completed success 5a5a 2026-12-10T09:00:00Z 2026-12-10T09:40:00Z push)]}"
 act_run jb2-merge
 eq "Fork-2 zero_drift: fork-repo dispatch is ignored for same-repo push" "$(res zero_drift)" "ok"
+
+fresh jb2-merge
+fx "$A/runs/9041/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7501,"name":"preflight","conclusion":"success","steps":[]},{"id":7502,"name":"apply","conclusion":"skipped","steps":[]},{"id":7503,"name":"entrypoint_audit","conclusion":"skipped","steps":[]}]}'
+fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9041 completed success 5a5a 2026-12-10T10:30:00Z 2026-12-10T10:32:00Z workflow_dispatch),$(run_obj 9001 completed success 5a5a 2026-12-10T09:00:00Z 2026-12-10T09:40:00Z push)]}"
+act_run jb2-merge
+eq "Fork-2 P1 zero_drift: preflight-only dispatch with entrypoint_audit skipped is bad (not skipped)" "$(res zero_drift)" "bad"
+
+fresh jb2-merge
+fx "$A/runs/9042/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7511,"name":"preflight","conclusion":"success","steps":[]},{"id":7512,"name":"entrypoint_audit","conclusion":"failure","steps":[]},{"id":7513,"name":"apply","conclusion":"skipped","steps":[]}]}'
+fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9042 completed failure 5a5a 2026-12-10T10:30:00Z 2026-12-10T10:35:00Z workflow_dispatch),$(run_obj 9001 completed success 5a5a 2026-12-10T09:00:00Z 2026-12-10T09:40:00Z push)]}"
+act_run jb2-merge
+eq "Fork-2 P1 zero_drift: failed entrypoint_audit dispatch is bad (not skipped)" "$(res zero_drift)" "bad"
+
+fresh jb2-merge
+fx "$A/runs/9043/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7521,"name":"preflight","conclusion":"success","steps":[]},{"id":7522,"name":"registry_host_replace","conclusion":"cancelled","steps":[]},{"id":7523,"name":"apply","conclusion":"skipped","steps":[]}]}'
+fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9043 completed cancelled 5a5a 2026-12-10T10:30:00Z 2026-12-10T10:35:00Z workflow_dispatch),$(run_obj 9001 completed success 5a5a 2026-12-10T09:00:00Z 2026-12-10T09:40:00Z push)]}"
+act_run jb2-merge
+eq "Fork-2 P1/P2 zero_drift: cancelled mutating workflow_dispatch newer than green push is bad" "$(res zero_drift)" "bad"
+
+fresh jb2-merge
+fx "$A/runs/9044/jobs?filter=latest&per_page=100" "$JOBS_MUTATING_BASTION"
+fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9001 completed success 5a5a 2026-12-10T09:00:00Z 2026-12-10T09:40:00Z push),$(run_obj 9044 completed success 5a5a 2026-12-10T08:00:00Z 2026-12-10T10:40:00Z workflow_dispatch)]}"
+act_run jb2-merge
+eq "Fork-2 P2 zero_drift: reviewer-gated mutating dispatch (older created_at, newer updated_at) is bad" "$(res zero_drift)" "bad"
 
 echo "=== review rows: timestamps and clock ==="
 fresh post-flip-after; fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&per_page=50" "{\"workflow_runs\":[$(run_obj 9501 completed cancelled 5e2 2026-12-10T10:00:10Z 2026-12-10T10:01:00Z),$(run_obj 9502 completed success 5e3 2026-12-10T10:01:10Z 2026-12-10T16:30:00Z)]}"; act_run post-flip-after
@@ -1753,7 +1789,7 @@ env -u BETTERSTACK_QUERY_PASSWORD -u BS_TOKEN -u BETTERSTACK_API_TOKEN_READONLY 
 eq "#7797 xtrace with no credential set is not refused (usage error, exit 2)" "$xt_rc" "2"
 
 echo
-MIN_CASES=550
+MIN_CASES=556
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

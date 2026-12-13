@@ -303,10 +303,11 @@ _runs_asc() { # <workflow file> <query>: runs oldest first, "id status conclusio
   _api "repos/$REPO/actions/workflows/$1/runs?$2" "$RUNS_Q | sort_by(.created_at) | .[] | [.id, .status, (.conclusion // \"none\"), .head_sha, .created_at, (.updated_at // \"\")] | @tsv"
 }
 _jobs() { # <run id> -> $TMPD/jobs.<id>.json (an array of jobs); non-zero when unreadable
+  [[ "${1:-}" =~ ^[0-9]+$ ]] || return 1
   local pp out
   for pp in 100 30; do
-    if out="$(_api "repos/$REPO/actions/runs/$1/jobs?filter=latest&per_page=$pp" 'if length > 0 and all(.[]; (.jobs | type) == "array") then [.[].jobs[]] | unique_by(.id) else error("shape") end')"; then
-      printf '%s\n' "$out" > "$TMPD/jobs.$1.json"
+    if out="$(_api "repos/$REPO/actions/runs/$1/jobs?filter=latest&per_page=$pp" 'if length > 0 and all(.[]; (.jobs | type) == "array" and all(.jobs[]; type == "object" and (.id | type) == "number" and (.name | type) == "string" and (.name | length) > 0)) then [.[].jobs[]] | unique_by(.id) else error("shape") end')" \
+      && printf '%s\n' "$out" > "$TMPD/jobs.$1.json"; then
       return 0
     fi
   done
@@ -467,8 +468,7 @@ _reh_runs() { # <repo> <run id> <tmp>: the run's concluded rehearsal jobs -> <tm
       && jq -rs 'if length > 0 and all(.[]; (.jobs | type) == "array") then .[].jobs[] | select(.name | test("bastion-boot-rehearsal"))
           | select(.conclusion == "success" or .conclusion == "failure") | [.run_id, .id, .started_at, .completed_at, .conclusion] | @tsv
         else error("shape") end' <<< "$raw" > "$3/rj/$2.tmp" 2> /dev/null; then
-      mv "$3/rj/$2.tmp" "$3/rj/$2"
-      return 0
+      mv "$3/rj/$2.tmp" "$3/rj/$2" && return 0
     fi
   done
   rm -f "$3/rj/$2" "$3/rj/$2.tmp"
@@ -1356,36 +1356,46 @@ it_guard2_green() {
 # skips read-only entrypoint_audit dispatches and fails closed (bad) on any intervening mutating non-apply dispatch.
 it_zero_drift() {
   local runs rid rev rcon rsha rup aid="" aev="" acon="" asha="" aup=""
-  local apply_con preflight_con ns_names mut_names s c plan_n nc_n ep_up now age rc=0
+  local skip_ok apply_ok bad_jobs s c plan_n nc_n ep_up now age rc=0
   runs="$(_api1 "repos/$REPO/actions/workflows/apply-web-platform-infra.yml/runs?branch=main&status=completed&per_page=20" \
-    "$RUNS_Q | .[] | select((.head_repository.full_name // \"\") == \"$REPO\" and (.event == \"push\" or .event == \"workflow_dispatch\") and .conclusion != \"cancelled\" and .conclusion != \"skipped\") | [.id, .event, (.conclusion // \"none\"), (.head_sha // \"none\"), (.updated_at // \"\")] | @tsv")" \
+    "$RUNS_Q | map(select((.head_repository.full_name // \"\") == \"$REPO\" and (.head_branch // \"\") == \"main\" and ((.event == \"push\" and .conclusion != \"cancelled\" and .conclusion != \"skipped\") or (.event == \"workflow_dispatch\" and .conclusion != \"skipped\")))) | sort_by(.updated_at // .created_at // \"\") | reverse | .[] | [.id, .event, (if (.conclusion // \"\") == \"\" then \"none\" else .conclusion end), (if (.head_sha // \"\") == \"\" then \"none\" else .head_sha end), (.updated_at // \"\")] | @tsv")" \
     || { unv "apply-web-platform-infra runs unreadable"; return; }
   [[ -n "$runs" ]] || { unv "no concluded (non-cancelled) push or dispatch apply run on main"; return; }
   while IFS=$'\t' read -r rid rev rcon rsha rup; do
     [[ -n "$rid" ]] || continue
     [[ "$rid" =~ ^[0-9]+$ ]] || { unv "apply-web-platform-infra run id unreadable"; return; }
+    _epoch "$rup" > /dev/null || { unv "apply-web-platform-infra run=$rid updated_at=$rup unreadable"; return; }
     if [[ "$rev" == push ]]; then
       aid="$rid"; aev="$rev"; acon="$rcon"; asha="$rsha"; aup="$rup"
       break
     fi
     _jobs "$rid" || { unv "apply-web-platform-infra dispatch run=$rid jobs unreadable"; return; }
-    apply_con="$(jq -r '[.[] | select(.name == "apply") | (.conclusion // "none")] | .[0] // "absent"' "$TMPD/jobs.$rid.json" 2> /dev/null)" \
+    # Skip ONLY a strictly read-only entrypoint_audit dispatch: run succeeded, entrypoint_audit actually ran and
+    # succeeded, preflight (if present) succeeded, and EVERY other job (including apply) was strictly skipped.
+    skip_ok="$(jq -r '
+      if any(.[]; .name == "entrypoint_audit" and .conclusion == "success")
+        and all(.[]; (.name == "entrypoint_audit" and .conclusion == "success")
+          or (.name == "preflight" and .conclusion == "success")
+          or (.name != "preflight" and .name != "entrypoint_audit" and .conclusion == "skipped"))
+      then "yes" else "no" end' "$TMPD/jobs.$rid.json" 2> /dev/null)" \
       || { unv "apply-web-platform-infra dispatch run=$rid jobs undecodable"; return; }
-    preflight_con="$(jq -r '[.[] | select(.name == "preflight") | (.conclusion // "none")] | .[0] // "absent"' "$TMPD/jobs.$rid.json" 2> /dev/null)" \
-      || { unv "apply-web-platform-infra dispatch run=$rid jobs undecodable"; return; }
-    ns_names="$(jq -r '[.[] | select(.conclusion != "skipped" and .conclusion != "cancelled") | .name] | join(",")' "$TMPD/jobs.$rid.json" 2> /dev/null)" \
-      || { unv "apply-web-platform-infra dispatch run=$rid jobs undecodable"; return; }
-    mut_names="$(jq -r '[.[] | select(.conclusion != "skipped" and .conclusion != "cancelled") | .name | select(. != "preflight" and . != "entrypoint_audit")] | join(",")' "$TMPD/jobs.$rid.json" 2> /dev/null)" \
-      || { unv "apply-web-platform-infra dispatch run=$rid jobs undecodable"; return; }
-    if [[ "$apply_con" == absent || "$apply_con" == skipped || "$apply_con" == cancelled ]]; then
-      if [[ -n "$ns_names" && ( "$preflight_con" == success || "$preflight_con" == absent ) && -z "$mut_names" ]]; then
-        continue
-      fi
-      bad "apply-web-platform-infra dispatch run=$rid ran non-apply target (${mut_names:-preflight=$preflight_con}), rerun manual-rerun to verify zero drift"
-      return
+    if [[ "$rcon" == success && "$skip_ok" == yes ]]; then
+      continue
     fi
-    aid="$rid"; aev="$rev"; acon="$rcon"; asha="$rsha"; aup="$rup"
-    break
+    # Select a manual-rerun dispatch when the apply job ran (not skipped) and no other mutating target ran.
+    apply_ok="$(jq -r '
+      if any(.[]; .name == "apply" and .conclusion != "skipped")
+        and all(.[]; .name == "apply" or .name == "preflight" or .name == "notify-apply-failure" or .conclusion == "skipped")
+      then "yes" else "no" end' "$TMPD/jobs.$rid.json" 2> /dev/null)" \
+      || { unv "apply-web-platform-infra dispatch run=$rid jobs undecodable"; return; }
+    if [[ "$apply_ok" == yes ]]; then
+      aid="$rid"; aev="$rev"; acon="$rcon"; asha="$rsha"; aup="$rup"
+      break
+    fi
+    bad_jobs="$(jq -r '[.[] | select(.conclusion != "skipped") | "\(.name)=\(.conclusion // "none")"] | join(",")' "$TMPD/jobs.$rid.json" 2> /dev/null)" \
+      || { unv "apply-web-platform-infra dispatch run=$rid jobs undecodable"; return; }
+    bad "apply-web-platform-infra dispatch run=$rid conclusion=$rcon non-apply jobs (${bad_jobs:-none}), rerun manual-rerun to verify zero drift"
+    return
   done <<< "$runs"
   [[ -n "$aid" ]] || { unv "no concluded push or manual-rerun apply run in newest 20 main runs (only read-only dispatches)"; return; }
   [[ "$acon" == success ]] || { bad "apply run=$aid event=$aev sha=${asha:0:10} conclusion=$acon"; return; }
