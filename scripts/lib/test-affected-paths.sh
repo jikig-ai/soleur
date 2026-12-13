@@ -1682,6 +1682,9 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "knowledge-base/marketing/brand-guide.md"
   "knowledge-base/marketing/distribution-content/"  # plugins/soleur/test/segment-b-positioning-guard.test.ts scans post-cutoff distribution content (Guard 1, Ref #13980)
   "knowledge-base/sales/segment-b-outreach-templates.md"  # plugins/soleur/test/segment-b-positioning-guard.test.ts scans the blockquoted outreach template bodies (Guard 1, Ref #13980)
+  "knowledge-base/marketing/seo-refresh-queue.md"  # plugins/soleur/test/segment-b-positioning-guard.test.ts scans the open Segment B / Auto-Discovered queue rows (Guard 1, Ref #13980)
+  "knowledge-base/product/competitive-intelligence.md"  # plugins/soleur/test/segment-b-positioning-guard.test.ts derives the Tier 3 competitor list for the queue-row rule (Guard 1, Ref #13980)
+  "apps/web-platform/server/inngest/functions/cron-competitive-analysis.ts"  # plugins/soleur/test/segment-b-positioning-guard.test.ts reads its "- Queue rows:" guardrail for the Tier 0 allow-list (Guard 1, Ref #13980)
   "knowledge-base/overview/vision.md"
   "knowledge-base/project/specs/archive/20261013-051752-feat-one-shot-7586-7587-red-apply-no-channel-arm-deadline/"
   "lefthook.yml"  # plugins/soleur/test/gdpr-gate-glob-liveness.test.sh:8

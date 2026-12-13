@@ -20,17 +20,39 @@ import { existsSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { decodeEntities, tagsOf } from "./visible-text";
 
+/** Absolute path of the repository (worktree) root. */
 export const REPO_ROOT = resolve(import.meta.dir, "../../../..");
 
 let memo: string | null = null;
+let failure: Error | null = null;
 
+/**
+ * Absolute path of the built soleur.ai site, building it on first call.
+ *
+ * Memoised per process, failure included: when the build fails, every later caller
+ * rethrows the same error instead of paying for (and printing) a second build.
+ *
+ * @throws Error when the Eleventy build exits non-zero, or when SEO_AEO_SKIP_BUILD=1
+ *   is set and _site/ does not exist.
+ */
 export function builtSite(): string {
   if (memo) return memo;
-  if (process.env.SOLEUR_DOCS_SITE_DIR) return (memo = resolve(process.env.SOLEUR_DOCS_SITE_DIR));
+  if (failure) throw failure;
+  try {
+    memo = resolveSite();
+    return memo;
+  } catch (e) {
+    failure = e instanceof Error ? e : new Error(String(e));
+    throw failure;
+  }
+}
+
+function resolveSite(): string {
+  if (process.env.SOLEUR_DOCS_SITE_DIR) return resolve(process.env.SOLEUR_DOCS_SITE_DIR);
   if (process.env.SEO_AEO_SKIP_BUILD === "1") {
     const site = resolve(REPO_ROOT, "_site");
     if (!existsSync(site)) throw new Error("SEO_AEO_SKIP_BUILD=1 set but _site/ not found. Run `npx @11ty/eleventy` first.");
-    return (memo = site);
+    return site;
   }
   const out = mkdtempSync(join(tmpdir(), "soleur-docs-site-"));
   process.on("exit", () => rmSync(out, { recursive: true, force: true }));
@@ -45,7 +67,7 @@ export function builtSite(): string {
       `Eleventy build failed in test setup (exit ${proc.exitCode}). Run 'npx @11ty/eleventy' from repo root to reproduce.`,
     );
   }
-  return (memo = out);
+  return out;
 }
 
 /** Attributes of one start tag (from tagsOf), names lowercased; a bare attribute maps to "". */
@@ -61,24 +83,39 @@ export function tagAttrs(raw: string): Map<string, string> {
 /** Every JSON-LD block body, whatever the script tag's other attributes or quoting. */
 export const LD_BLOCK_RE = /<script\b[^>]*\btype\s*=\s*["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script>/gi;
 
+/** The body text of every JSON-LD `<script>` block of `html`, in source order. */
 export function ldBodies(html: string): string[] {
   return [...html.matchAll(LD_BLOCK_RE)].map((m) => m[1]);
 }
 
-// Text a crawler or share card reads that no visible-text scan sees: meta
-// description / og / twitter content and alt, aria-label, title, placeholder.
-// Tags come from the quote-aware scanner (a `>` inside a quoted value does not
-// end the tag); values may be double-quoted, single-quoted or unquoted.
-export function attributeTexts(html: string): string[] {
+/**
+ * Text a crawler or share card reads that no visible-text scan sees: meta
+ * description / og / twitter content and alt, aria-label, title, placeholder.
+ * Tags come from the quote-aware scanner (a `>` inside a quoted value does not
+ * end the tag); values may be double-quoted, single-quoted or unquoted.
+ *
+ * `extended` (Guard 1) also returns `aria-description`, the `value` of a
+ * `<button>` or an `<input type="submit|button">` (the label a visitor sees on the
+ * control), and meta `keywords` / `author` / `application-name` content.
+ */
+export function attributeTexts(html: string, opts: { extended?: boolean } = {}): string[] {
   const out: string[] = [];
   for (const { raw } of tagsOf(html)) {
     if (raw.startsWith("</")) continue;
-    const isMeta = /^<meta\b/i.test(raw);
-    const metaOk = /\b(?:name|property)\s*=\s*["']?(?:description|og:[^"'\s>]*|twitter:[^"'\s>]*)(?=["'\s>])/i.test(raw);
+    const name = (raw.match(/^<\s*([a-zA-Z][a-zA-Z0-9]*)/)?.[1] ?? "").toLowerCase();
+    const isMeta = name === "meta";
+    const metaOk =
+      /\b(?:name|property)\s*=\s*["']?(?:description|og:[^"'\s>]*|twitter:[^"'\s>]*)(?=["'\s>])/i.test(raw) ||
+      (!!opts.extended && /\bname\s*=\s*["']?(?:keywords|author|application-name)(?=["'\s>])/i.test(raw));
+    const controlLabel =
+      name === "button" || (name === "input" && /^(?:submit|button)$/i.test(tagAttrs(raw).get("type") ?? ""));
     for (const a of raw.matchAll(
-      /\b(alt|aria-label|title|content|placeholder)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi,
+      /\b(alt|aria-label|aria-description|title|content|placeholder|value)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi,
     )) {
-      if (a[1].toLowerCase() === "content" && !(isMeta && metaOk)) continue;
+      const attr = a[1].toLowerCase();
+      if (attr === "content" && !(isMeta && metaOk)) continue;
+      if (attr === "aria-description" && !opts.extended) continue;
+      if (attr === "value" && !(opts.extended && controlLabel)) continue;
       out.push(decodeEntities(a[2] ?? a[3] ?? a[4] ?? ""));
     }
   }

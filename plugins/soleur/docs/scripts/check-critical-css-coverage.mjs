@@ -3,8 +3,9 @@
 // _includes/base.njk.
 //
 // The Playwright screenshot gate (`screenshot-gate.mjs`) catches FOUC for the
-// specific assertions it knows about (`.page-hero`, `.honeypot-trap`,
-// `.landing-cta h2`, body font, h1 size). It cannot catch a regression for a
+// specific assertions it knows about (`.page-hero`/`.landing-hero` h1 offset and
+// size, `.honeypot-trap`, body font, and on the homepage the hero's
+// `.control-tiles`, Apply CTA and beta-updates privacy line). It cannot catch a regression for a
 // NEW above-fold component class added to a future template (e.g.,
 // `.feature-grid`, `.testimonial-row`, `.product-spec-card`).
 //

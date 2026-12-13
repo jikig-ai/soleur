@@ -13,7 +13,7 @@
 //      homepage's separate full-stylesheet passes (`fullStyleErrors`, at phone and
 //      route width), which open their own contexts WITH the stylesheet.
 //   2. Navigate to each route and assert layout invariants that only hold when the
-//      relevant selectors (`.page-hero`, `.honeypot-trap`, `.landing-cta`, ...) are
+//      relevant selectors (`.page-hero`, `.honeypot-trap`, `.landing-hero`, ...) are
 //      present in the inline `<style>` block.
 //
 // Exit codes:
@@ -356,12 +356,14 @@ async function auditRoute(route) {
       // default serif stack, which is a strong FOUC signal applicable on every
       // page (no per-template selector dependency).
       const bodyFont = getComputedStyle(document.body).fontFamily.toLowerCase();
-      // .landing-cta h2: only present on /pricing/. The default browser h2
-      // inherits the body font (Inter); the inline rule switches to the
-      // display font (Cormorant Garamond). Detecting "cormorant" or "garamond"
-      // is robust to the resolved-fontFamily-stack quirk.
-      const landingCta = document.querySelector(".landing-cta");
-      const landingCtaH2 = document.querySelector(".landing-cta h2");
+      // Display-font headings set only by the inline critical block: the
+      // homepage hero h1 (.landing-hero h1) and the /apply/* result h1
+      // (.apply-result h1). Without the inline rule they inherit the body font
+      // (Inter). (Wave 2b removed .landing-cta, the selector this check used to
+      // read, so it had stopped testing anything.) Detecting "cormorant" or
+      // "garamond" is robust to the resolved-fontFamily-stack quirk.
+      const landingCta = document.querySelector(".landing-hero h1, .apply-result h1");
+      const landingCtaH2 = landingCta;
       const landingCtaH2Font = landingCtaH2
         ? getComputedStyle(landingCtaH2).fontFamily.toLowerCase()
         : null;
@@ -422,11 +424,9 @@ async function auditRoute(route) {
       );
     }
 
-    // .landing-cta h2 must use the display font on routes that have a CTA section.
-    // Catches a regression where .landing-cta h2 { font-family: var(--font-display) }
-    // is dropped from the inline block while .page-hero h1 still passes (the page-hero
-    // h1 inherits Inter from body; without .landing-cta h2's display-font override
-    // the CTA heading would fall back to Inter and visually break the design.)
+    // The display-font heading (.landing-hero h1 on /, .apply-result h1 on /apply/*)
+    // must use the display font: catches its font-family being dropped from the
+    // inline critical block, which would fall back to Inter before style.css loads.
     if (
       result.hasLandingCta &&
       result.landingCtaH2Font &&
@@ -434,7 +434,7 @@ async function auditRoute(route) {
       !result.landingCtaH2Font.includes("garamond")
     ) {
       errs.push(
-        `.landing-cta h2 uses "${result.landingCtaH2Font}" (expected display font: cormorant/garamond) — .landing-cta h2 font-family missing from inline CSS`,
+        `display heading (.landing-hero h1 / .apply-result h1) uses "${result.landingCtaH2Font}" (expected display font: cormorant/garamond) — its font-family is missing from inline CSS`,
       );
     }
 

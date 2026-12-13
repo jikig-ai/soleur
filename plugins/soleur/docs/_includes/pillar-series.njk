@@ -8,7 +8,7 @@
     <li>
       {%- if member.url == page.url %}
       <span class="pillar-series__current">
-        {%- for p in collections.blog -%}{%- if p.url == member.url -%}{{ p.data.title }}{%- endif -%}{%- endfor %} (you are here)</span>
+        {%- for p in collections.blog -%}{%- if p.url == member.url -%}{{ p.data.title }}{%- endif -%}{%- endfor -%}</span> (you are here)
       {%- else %}
       <a href="{{ member.url }}">
         {%- for p in collections.blog -%}{%- if p.url == member.url -%}{{ p.data.title }}{%- endif -%}{%- endfor -%}

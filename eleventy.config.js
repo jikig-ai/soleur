@@ -14,7 +14,7 @@ export default function (eleventyConfig) {
     metadata: {
       language: "en",
       title: "Soleur Blog",
-      subtitle: "Insights on agentic engineering and company-as-a-service",
+      subtitle: "Insights on AI engineering for non-technical SaaS founders",
       base: "https://soleur.ai/",
       author: {
         name: "Soleur",
