@@ -2524,6 +2524,28 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
     }
   });
 
+  test("every inline <script> on every page parses (a CSP hash can be updated for a script that no longer runs)", () => {
+    // validate-csp.sh checks each inline script's hash, not that it parses: after a broken
+    // edit, re-hashing turns CI green while the script still throws on every page (Wave 2b review).
+    const broken: string[] = [];
+    const pages = allPages();
+    let scripts = 0;
+    for (const { rel, html } of pages) {
+      for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+        const attrs = m[1];
+        if (/\bsrc\s*=/i.test(attrs) || /application\/ld\+json/i.test(attrs)) continue;
+        scripts++;
+        try {
+          new Function(m[2]);
+        } catch (e) {
+          broken.push(`${rel}: ${String(e).slice(0, 120)}`);
+        }
+      }
+    }
+    expect(scripts, "inline scripts found").toBeGreaterThan(pages.length);
+    expect(broken, broken.slice(0, 10).join("\n")).toEqual([]);
+  });
+
   test("a page's visible 'Last updated' date and its WebPage dateModified agree", () => {
     const withByline = marketingPages().filter(({ html }) => /page-meta-updated/.test(html));
     expect(withByline.length, "pages with a visible byline").toBeGreaterThanOrEqual(7);
