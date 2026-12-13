@@ -111,14 +111,17 @@ shopt -s extglob
 export LC_ALL=C
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-NOW="$(date -u +%s)"
+PINNED_NOW=""
 if [[ "${JFP_TEST:-}" == 1 ]]; then
   [[ -n "${JFP_ROOT:-}" ]] && ROOT="$JFP_ROOT"
-  [[ "${JFP_NOW:-}" =~ ^[0-9]{1,12}$ ]] && NOW="$JFP_NOW"
+  [[ "${JFP_NOW:-}" =~ ^[0-9]{1,12}$ ]] && PINNED_NOW="$JFP_NOW"
 fi
+_now() { if [[ -n "$PINNED_NOW" ]]; then printf '%s\n' "$PINNED_NOW"; else date -u +%s; fi; }
+NOW="$(_now)"
 REPO="jikig-ai/soleur"
 WINDOW_START="2026-12-02T01:41:49Z"
 EPISODE_MAX_S=14400
+PLAN_NON_SSH="Terraform plan (allow-list, non-SSH resources only)"
 SSH_STAGE="Terraform apply (SSH-provisioned resources, over the bridge)"
 TUNNEL_WRITE="Terraform apply"
 PAR=8
@@ -1274,13 +1277,14 @@ _bs_web_rows() {
 UFC_PHRASES=('git-data replication push failed' 'git-data replication shed' 'git-data replication push pin fault' 'git-data replication refused' 'ensure-workspace-repo silent fallback')
 it_uf_c() { # <phase>
   [[ "$1" == after ]] && { _after_gate || return; }
-  local since rows ages p n hits=""
+  local since rows ages p n hits="" now
   since="$(_uf_since "$1" 24h)"
   [[ -n "$since" ]] || { unv "no J-b2 merge time (--jb2-pr)"; return; }
   _bsq_env || { unv "$NO_BSQ"; return; }
   rows="$(bash "$ROOT/scripts/betterstack-query.sh" --since "$since" --grep 'agent_sessions_live=' --limit 400 2> /dev/null)" || { unv "the control read failed"; return; }
+  now="$(_now)"
   rows="$(_bs_web_rows <<< "$rows")" || { unv "the control read did not decode"; return; }
-  ages="$(jq -rs --argjson now "$NOW" 'map({h: ((.raw | fromjson? | .host_name) // "" | if IN("soleur-web-platform", "soleur-inngest-prd") then "web-1"
+  ages="$(jq -rs --argjson now "$now" 'map({h: ((.raw | fromjson? | .host_name) // "" | if IN("soleur-web-platform", "soleur-inngest-prd") then "web-1"
         elif . == "soleur-web-2" then "web-2" else "" end), t: (.dt | sub("\\.[0-9]+$"; "") | strptime("%Y-%m-%d %H:%M:%S") | mktime)})
       | map(select(.h != "")) | group_by(.h) | map("\(.[0].h)=\($now - (map(.t) | max))") | join(" ")' <<< "$rows" 2> /dev/null)" || { unv "the control read did not decode"; return; }
   [[ -n "$ages" ]] || { unv "the control read is empty (a failed read prints nothing too)"; return; }
@@ -1336,14 +1340,49 @@ it_guard2_green() {
   _green "$JB2" J-b2 || return
   ok "J-b2 pr=$JB2 head $(_prf "$JB2" .headRefOid | cut -c1-10) $GREEN_S"
 }
+# P2 zero-pending-drift (Ruled by CTO agent, 2026-12-13, T1-amended): prove zero pending drift on the
+# per-merge push-apply surface (both allow-list plan steps in apply-web-platform-infra.yml), bounded by 24 h
+# freshness and infra-path commit parity against main's tip.
 it_zero_drift() {
-  local r n
-  r="$(_latest_concluded scheduled-terraform-drift.yml 'branch=main&status=completed')" || { unv "drift runs unreadable"; return; }
-  [[ -n "$r" ]] || { unv "no concluded drift run on main"; return; }
-  n="$(_api "repos/$REPO/issues?labels=infra-drift&state=open&per_page=10" 'if all(.[]; type == "array") then [.[][]] | length else error("shape") end')" || { unv "infra-drift issues unreadable"; return; }
-  read -r id _ con _ up <<< "$r"
-  if [[ "$con" == success && "$n" == 0 ]]; then ok "drift run=$id conclusion=success at $up; open infra-drift issues=0"
-  else bad "drift run=$id conclusion=$con; open infra-drift issues=$n"; fi
+  local a aid acon asha aup s c stripped plan_n nc_n ep_up now age rc=0
+  a="$(_latest_concluded apply-web-platform-infra.yml 'branch=main&event=push&status=completed')" || { unv "push-apply runs unreadable"; return; }
+  [[ -n "$a" ]] || { unv "no concluded (non-cancelled) push-apply run on main"; return; }
+  read -r aid _ acon asha aup <<< "$a"
+  [[ "$acon" == success ]] || { bad "push-apply run=$aid sha=${asha:0:10} conclusion=$acon"; return; }
+  _jobs "$aid" || { unv "push-apply run=$aid jobs unreadable"; return; }
+  for s in "$PLAN_NON_SSH" "$TUNNEL_WRITE" "$SSH_STAGE"; do
+    c="$(_step "$aid" "$s" | tr '\n' ' ')"; c="${c% }"
+    [[ "$c" == success ]] || { bad "push-apply run=$aid sha=${asha:0:10} step ($s)=${c:-absent}"; return; }
+  done
+  _run_logs "$aid" || { unv "push-apply run=$aid logs unreadable"; return; }
+  stripped="$(sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' "$TMPD/log.$aid" | tr -d '\r')"
+  plan_n="$(grep -acE "${LOG_TS}Plan: [0-9]+ to add, [0-9]+ to change, [0-9]+ to destroy\.\$" <<< "$stripped" || true)"
+  nc_n="$(grep -acE "${LOG_TS}No changes\\. Your infrastructure matches the configuration\\.\$" <<< "$stripped" || true)"
+  [[ "$plan_n" == 0 ]] || { bad "push-apply run=$aid sha=${asha:0:10} planned changes (plan_lines=$plan_n no_changes=$nc_n)"; return; }
+  [[ "$nc_n" == 2 ]] || { bad "push-apply run=$aid sha=${asha:0:10} expected 2 No changes lines, got $nc_n"; return; }
+  ep_up="$(_epoch "$aup")" || { unv "push-apply run=$aid updated_at=$aup unreadable"; return; }
+  now="$(_now)"
+  age=$(( now - ep_up ))
+  [[ "$age" -ge -60 ]] || { unv "push-apply run=$aid updated_at=$aup is in the future (age_s=$age)"; return; }
+  [[ "$age" -le 86400 ]] || { bad "push-apply run=$aid sha=${asha:0:10} is stale (age_s=$age exceeds 86400, updated=$aup)"; return; }
+  _main_load; [[ "${MAIN_ST%% *}" == ok ]] || { _emit3 "$MAIN_ST"; return; }
+  _have "$asha" || { unv "push-apply run=$aid sha=${asha:0:10} is not in the local clone (git fetch origin main)"; return; }
+  git -C "$ROOT" diff --quiet "$asha" "$MAIN_SHA" -- \
+    apps/web-platform/infra \
+    .github/workflows/apply-web-platform-infra.yml \
+    tests/scripts/lib/destroy-guard-filter-web-platform.jq \
+    tests/scripts/lib/apply-refusals.sh \
+    ':(exclude)apps/web-platform/infra/rung2-rehearsal' \
+    ':(exclude)apps/web-platform/infra/inngest-provision-rehearsal' \
+    ':(exclude)apps/web-platform/infra/git-data-root-key' \
+    ':(exclude)apps/web-platform/infra/lb-staging' 2> /dev/null || rc=$?
+  if [[ "$rc" == 0 ]]; then
+    ok "push-apply run=$aid sha=${asha:0:10} age_s=$age no_changes=2 plan_lines=0 infra-parity main=${MAIN_SHA:0:10}"
+  elif [[ "$rc" == 1 ]]; then
+    bad "push-apply run=$aid sha=${asha:0:10} predates infra diff to main=${MAIN_SHA:0:10}"
+  else
+    unv "git diff failed (rc=$rc) comparing push-apply sha=${asha:0:10} to main=${MAIN_SHA:0:10}"
+  fi
 }
 it_c2_refusal_cited() {
   _main_load; [[ "${MAIN_ST%% *}" == ok ]] || { _emit3 "$MAIN_ST"; return; }
