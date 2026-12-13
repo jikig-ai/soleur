@@ -61,7 +61,7 @@ P3 handles exactly one object and one expected key set.
 ## Before you start
 
 **Placeholders.** `<old_key_prefix>`, `<new_key_prefix>`, `<restored_key_prefix>`, `<hex>`, `<n>`, `<id>`,
-`<etag>`, `<run_id>`, `<dispatch_utc>` and `<progress_author>` are values printed or recorded by earlier steps. They are never credentials. A key id prefix
+`<etag>`, `<run_id>` and `<dispatch_utc>` are values printed or recorded by earlier steps. They are never credentials. A key id prefix
 is the first 8 characters of an access key id. It is public enough to post. The full id is not posted.
 
 **Where to run.** Run every command from the root of a checkout of the PR #14068 branch at the head CI
@@ -208,13 +208,13 @@ The heartbeat reads `up` and not paused: run the [Heartbeat read](#heartbeat-rea
 `scripts/lib/bearer-curl.sh`, so it never sits in argv.
 
 ```bash
-doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN_READONLY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p -c 'source scripts/lib/bearer-curl.sh && bc_curl heartbeat-read "Authorization:Bearer :BETTERSTACK_API_TOKEN_READONLY" -- -sS --fail --max-time 30 "https://uptime.betterstack.com/api/v2/heartbeats?per_page=250"' | /usr/bin/jq -r '(.data[] | select(.attributes.name == "soleur-git-data-prd") | "heartbeat status=\(.attributes.status) paused=\(.attributes.paused)"), "next_page=\(.pagination.next // "none")"'
+( set -o pipefail; doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN_READONLY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p -c 'source scripts/lib/bearer-curl.sh && bc_curl heartbeat-read "Authorization:Bearer :BETTERSTACK_API_TOKEN_READONLY" -- -sS --fail --max-time 30 "https://uptime.betterstack.com/api/v2/heartbeats?per_page=250"' | /usr/bin/jq -r '(.data[] | select(.attributes.name == "soleur-git-data-prd") | "heartbeat status=\(.attributes.status) paused=\(.attributes.paused)"), "next_page=\(.pagination.next // "none")"' )
 ```
 
-Run it with `set -o pipefail` in effect, so a failed fetch is a non-zero exit rather than an empty jq
-read. Expected: `heartbeat status=up paused=false` and `next_page=none`. No `heartbeat` line with a
-`next_page` URL: add `&page=2` and read again. No `heartbeat` line and no `next_page` line, or a non-zero
-exit: the heartbeat is **unreadable**, which is an abort trigger like `down`, never `up`. `SOLEUR_CREDENTIAL_REFUSED`: the token is missing or malformed in
+Expected: `heartbeat status=up paused=false` and `next_page=none`. No `heartbeat` line with a
+`next_page` URL: add `&page=2` and read again. A non-zero exit, no `next_page` line, or no `heartbeat`
+line with `next_page=none` (the heartbeat was renamed or deleted): the heartbeat is **unreadable**
+(record `status=unreadable`), which is an abort trigger like `down`, never `up`. `SOLEUR_CREDENTIAL_REFUSED`: the token is missing or malformed in
 Doppler. Any status other than `up`, or `paused=true`: an abort trigger (see the direction rule above).
 
 Secondary read, for runs of the cutover workflow inside the window:
@@ -229,33 +229,40 @@ The values are the dashboard's **S3 Access Key ID** and **Secret Access Key** sh
 They are **not** the API token value. Paste them only into these commands, never into a chat or a session
 transcript.
 
-Each line reads the value from stdin in Doppler's interactive mode. Type the line, press Enter, paste the
-value, press Enter, type a single `.` on its own line, press Enter. The value never enters argv or shell
-history. Whether Doppler's interactive mode echoes the pasted value is unverified, so each line turns
-terminal echo off for its own duration (`stty -echo` ... `stty echo` in the same command): the value then
-never shows on screen or in the terminal's scrollback. Do not use a `!` prefix or any other paste path that sends text through the agent's session.
+Each line reads the value with the shell's silent `read -rs` (nothing is echoed), refuses an empty value,
+and pipes it to Doppler's stdin (documented: `cat <file> | doppler secrets set NAME`). Type the line, press
+Enter, paste the value, press Enter. The value never enters argv, shell history, the screen or the
+terminal's scrollback, and `unset v` drops it from the shell (CTO ruling R-7, 2026-12-13). Do not use a `!` prefix or any other paste path that sends text through the agent's session.
 Do not put the value on the command line. The `> /dev/null` drops the CLI's table of the config's secrets.
 
 Branch config (step 5), four lines:
 
 ```bash
-stty -echo; doppler secrets set GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID -p soleur-infra-privileged -c prd_r2_move_13199 --silent > /dev/null; stty echo
-stty -echo; doppler secrets set GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd_r2_move_13199 --silent > /dev/null; stty echo
-stty -echo; doppler secrets set R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID -p soleur-infra-privileged -c prd_r2_move_13199 --silent > /dev/null; stty echo
-stty -echo; doppler secrets set R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd_r2_move_13199 --silent > /dev/null; stty echo
+IFS= read -rs v; echo; [[ -n "$v" ]] && printf '%s' "$v" | doppler secrets set GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID -p soleur-infra-privileged -c prd_r2_move_13199 --silent > /dev/null; unset v
+IFS= read -rs v; echo; [[ -n "$v" ]] && printf '%s' "$v" | doppler secrets set GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd_r2_move_13199 --silent > /dev/null; unset v
+IFS= read -rs v; echo; [[ -n "$v" ]] && printf '%s' "$v" | doppler secrets set R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID -p soleur-infra-privileged -c prd_r2_move_13199 --silent > /dev/null; unset v
+IFS= read -rs v; echo; [[ -n "$v" ]] && printf '%s' "$v" | doppler secrets set R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd_r2_move_13199 --silent > /dev/null; unset v
 ```
 
 The first two take the new Soleur Object Read & Write pair. The last two take the temporary legacy Object
 Read pair.
 
+After each paste, read back the length only (never the value):
+
+```bash
+doppler secrets get <NAME> -p soleur-infra-privileged -c <config> --plain | wc -c
+```
+
+Expected: `32` for an access key id, `64` for a secret access key. Any other count: paste that line again.
+
 `prd` overwrite (step 11, or the rollback restore), two lines back to back:
 
 ```bash
-stty -echo; doppler secrets set GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID -p soleur-infra-privileged -c prd --silent > /dev/null; stty echo
-stty -echo; doppler secrets set GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd --silent > /dev/null; stty echo
+IFS= read -rs v; echo; [[ -n "$v" ]] && printf '%s' "$v" | doppler secrets set GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID -p soleur-infra-privileged -c prd --silent > /dev/null; unset v
+IFS= read -rs v; echo; [[ -n "$v" ]] && printf '%s' "$v" | doppler secrets set GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd --silent > /dev/null; unset v
 ```
 
-At step 11 both take the new Soleur pair. On the rollback restore both take the fresh legacy Object Read &
+Read back both lengths as above (`-c prd`). At step 11 both take the new Soleur pair. On the rollback restore both take the fresh legacy Object Read &
 Write pair. A half-done overwrite (id and secret from two pairs) fails the next `state-meta` with
 `error code=403`.
 
@@ -267,15 +274,23 @@ An error body can carry a full access key id.
 
 Each field must match its extended regular expression, quoted in full:
 
-- `step`: `^([0-9]|1[0-6])[ab]?$`
+- `step`: `^(([0-9]|1[0-6])[ab]?|R[1-7][ab]?)$` (`R<n>` is item n of a Rollback branch)
 - `verdict`: `^(open|refused|equal|differ|unchanged|empty|absent|validated|copied|verified|delete-allowed|deleted|before-boundary|after-boundary|unknown|STILL-OPEN|UNEXPECTED-REFUSED|ok|resumed|error|fingerprint=equal|fingerprint=DIFFER|fingerprint=unreadable|heartbeat-unreadable|log-unreadable)$`
-  (the wrapper's verdict words from `say`, plus the runbook's own reads)
+  (the wrapper's verdict words from `say`, plus the runbook's own reads). The verdict of a wrapper line is
+  its first word that matches this pattern: `sha256 differ` and `listing differ side=soleur` are `differ`;
+  the label words `loaded`, `listing`, `put`, `sha256`, `lineage` and `serial` are never verdicts. A
+  `SOLEUR_CREDENTIAL_REFUSED` line is `verdict=error` with `cred_reason`; a `SOLEUR_OUTPUT_REFUSED` or
+  `[FATAL]` line (exit 78) is `verdict=error` with no other field.
 - `code`: `^[0-9]{3}$`
-- `reason`: `^(usage|misfit|credential-missing|key-prefix|test-seam|legacy-listing|destination-not-empty|malformed-listing|hash-shape|transfer|size|etag|state|validator|clock|control|destination-changed|not-newer|equal-sha256|lineage-differs|destination-newer|state-unreadable|delete-incomplete|date-unreadable|etag-unreadable|destination-invalid)$`
+- `reason`: `^(usage|misfit|credential-missing|key-prefix|test-seam|legacy-listing|destination-not-empty|malformed-listing|hash-shape|transfer|size|etag|state|validator|clock|control|destination-changed|not-newer|equal-sha256|lineage-differs|destination-newer|state-unreadable|delete-incomplete|date-unreadable|destination-invalid)$`
   (exactly the wrapper's `SAY_REASONS`)
 - `side`: `^(soleur|legacy)$`
+- `cred_reason`: `^(control_char|token_shape)$`
+- `r2code`: `^[A-Za-z]{1,64}$`
+- `bytes`: `^[0-9]{1,15}$`
+- `author`: `^[A-Za-z0-9-]{1,39}$` (the GitHub login the session posts from; step 1's comment carries it)
 - `utc`: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`
-- `heartbeat`: `^(up|down|pending|paused|maintenance|validating)$`, and `^paused=(true|false)$`
+- `heartbeat`: `^(up|down|pending|paused|maintenance|validating|unreadable)$`, and `^paused=(true|false)$`
 - key id prefix: `^[0-9a-f]{8}$`
 - `sha256`: `^[0-9a-f]{64}$`
 - `serial`: `^[0-9]+$`
@@ -322,20 +337,23 @@ from `knowledge-base/product/roadmap.md`.
 gh issue create --title "Delete the legacy copy of the git-data root-key state (T+30 after #13199 P3)" --body-file <body-file> --milestone "<milestone from roadmap.md>"
 ```
 
-Expected: an issue URL. Record its number. The merge go (step 15) cites it.
+Expected: an issue URL. Record its number. The merge go (step 15) cites it. The step 1 progress comment
+also carries `author=<login>` from `gh api user --jq .login`.
 
 #### Step 2: baseline dispatch from main (hold)
 
 ```bash
+git ls-remote origin refs/heads/main
 date -u +%Y-%m-%dT%H:%M:%SZ
 gh workflow run apply-git-data-root-key.yml --ref main -f confirm=APPLY-GIT-DATA-ROOT-KEY
 gh run list --workflow apply-git-data-root-key.yml --branch main --event workflow_dispatch --limit 5 --json databaseId,headSha,status,url,createdAt
 gh run watch <run_id> --exit-status
 ```
 
-The first line records `<dispatch_utc>`. `<run_id>` is the run whose `createdAt` is at or after
-`<dispatch_utc>` and whose `headSha` is the `main` head (`git ls-remote origin refs/heads/main`); never
-take the first row on trust, another dispatch may have landed. `gh run watch` outlasts a foreground tool
+The first two lines record the `main` head and `<dispatch_utc>`, before the dispatch. `<run_id>` is the
+run whose `createdAt` is at or after `<dispatch_utc>` and whose `headSha` is that head; never take the
+first row on trust, another dispatch may have landed. A new run can take a few seconds to be listed:
+repeat the `gh run list` line (an until-loop, 10 s apart, at most 2 minutes) until such a row appears. `gh run watch` outlasts a foreground tool
 call: the agent watches it in the background (Monitor or an until-loop) and reads its exit status.
 
 The owner approves the `web-platform-infra-apply` environment review for this run.
@@ -368,7 +386,10 @@ gh pr checks 14068 --required
 
 Expected: `"isDraft":false`, `"mergeStateStatus":"CLEAN"`, `"autoMergeRequest":null`, `"state":"OPEN"`, and
 `gh pr checks` exits 0 with every required check passing. Failure: fix the PR first (an armed auto-merge
-is disarmed with `gh pr merge 14068 --disable-auto`). Do not mint.
+is disarmed with `gh pr merge 14068 --disable-auto`). Do not mint. `"state":"MERGED"` here means the PR
+merged outside step 15 before any mint: stop, revert it on its own go, and wait for the revert to read
+`MERGED` before going on (main would otherwise point this root at the Soleur bucket while `prd` holds the
+legacy pair).
 
 #### Step 4: owner mints both tokens (reserved)
 
@@ -384,7 +405,8 @@ No value is pasted into any session. Record the mint time (UTC) in the progress 
 after it.
 
 Class R, in the same sitting, before step 6 (CTO rulings Q-B and Q-C, 2026-12-13). The owner quotes, by
-typed text or by navigation in their own signed-in session:
+typed text or by navigation in their own signed-in session, only each token's name, permission, bucket and
+TTL (never a token id, an access key id or a value; #13199 is public):
 
 - the new Soleur token's row: permission Object Read & Write, bucket `soleur-terraform-state-privileged`
   only. Any wider scope (all buckets, Admin) would hand every Tier-B job, which the loader gives this pair,
@@ -462,13 +484,15 @@ Expected: `0`. Then, in order:
 
 ```bash
 gh workflow disable apply-git-data-root-key.yml
+date -u +%Y-%m-%dT%H:%M:%SZ
 doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh copy-and-prove --reject-key-prefix <old_key_prefix> --expect-key-prefix <new_key_prefix>
 ```
 
 Expected: every limb `equal`, the Soleur listing is exactly the key set, the legacy listing is unchanged,
 and the last line is `copied sha256=<hex> serial=<n> lineage=<id> new_key_prefix=<8> etag=<etag>`. Record
-the SHA-256, serial, lineage, the legacy ETag (from `listing ok side=legacy`) and the Soleur ETag (from
-`copied`) for the receipt.
+`copy_started` (the `date` line, taken just before the copy), the SHA-256, serial, lineage, `bytes` (from
+`validated bytes=`), the legacy ETag (from `listing ok side=legacy`) and the Soleur ETag (from `copied`)
+for the receipt; the step 6 progress comment carries them all.
 
 Failure: on `error code=412` or exit 2 after a `validated` line, run `verify` (step 10's command) with the
 `sha256=` from the `validated` line as `<hex>`; `verify` prints the serial and lineage the later steps need.
@@ -574,15 +598,21 @@ this go), with no abort trigger, continue forward: confirm the merge SHA and sta
 rollback instead, revert the merge on its own go and wait for the revert to read `MERGED` before
 `gh workflow enable`.
 
-1. Merge #14068 through soleur:ship. It arms `gh pr merge 14068 --squash --auto` after the review-evidence
-   arm check.
+1. Arm the merge (CTO ruling R-2, 2026-12-13). Only after every `Operator-reserved:` hold has the
+   owner's done-evidence in a progress comment and every `Operator-authorizes:` hold has had its go (read
+   the holds from the archived plan with `git show origin/main:<plan path>` or from the PR head, never by
+   skipping them), and after soleur:ship's review-evidence arm check passes, run the one line this go names:
+   `gh pr merge 14068 --squash --auto --match-head-commit <head_sha>`, where `<head_sha>` is step 3's
+   `headRefOid`. The session-hold hook honours a go given after a push only with `--match-head-commit`.
 2. Wait for the merge:
 
    ```bash
    gh pr view 14068 --json state,mergeCommit
    ```
 
-   Expected: `"state":"MERGED"` and a merge commit SHA. Arming `--auto` is not a merge.
+   Repeat it (an until-loop, 60 s apart) until `"state":"MERGED"` with a merge commit SHA, or until the
+   T0+2h30 cut. `"state":"OPEN"` while the required checks run is not an unexpected result. Arming
+   `--auto` is not a merge.
 
 3. Enable and dispatch:
 
@@ -593,8 +623,8 @@ rollback instead, revert the merge on its own go and wait for the revert to read
    gh run list --workflow apply-git-data-root-key.yml --branch main --event workflow_dispatch --limit 5 --json databaseId,headSha,status,url,createdAt
    ```
 
-   Take the run created at or after the recorded `<dispatch_utc>` whose `headSha` is the merge commit (as
-   in step 2).
+   Take the run created at or after the recorded `<dispatch_utc>` whose `headSha` is the merge commit,
+   repeating the list line until it appears (as in step 2).
 
 4. The owner approves the `web-platform-infra-apply` environment review for that run and stays reachable
    until `verdict=ok`.
@@ -633,11 +663,13 @@ A new session rebuilds the current step from the #13199 progress comments, then 
 1. Read the latest progress comment:
 
    ```bash
-   gh issue view 13199 --json comments --jq '[.comments[] | select(.author.login == "<progress_author>" and (.body | startswith("<!-- r2-move-13199-progress -->")))] | last | {author: .author.login, createdAt, body}'
+   gh issue view 13199 --json comments | jq --arg me "$(gh api user --jq .login)" '[.comments[] | select(.author.login == $me and (.body | startswith("<!-- r2-move-13199-progress -->")))] | last // error("no progress comment by this login")'
    ```
 
-   `<progress_author>` is the login that posted the step 1 progress comment. #13199 is public: a comment
-   from any other account that carries the marker is ignored.
+   The filter keeps only comments by the login this session runs as, which is the login every progress
+   comment is posted from (the step 1 comment records it as `author=`). #13199 is public: a comment from
+   any other account that carries the marker is ignored. An error (no comment by this login) means stop
+   and check the login, never "start at step 1".
 
 2. Find T0 (the step 8 comment) and the time left in the 4-hour window. If the window has run out, go to
    [Rollback](#rollback).
@@ -670,6 +702,7 @@ Post on #13199 after step 16. Every field matches its pattern in [Progress comme
 - Old key id prefix (revoked): <old_key_prefix>
 - New key id prefix (prd): <new_key_prefix>
 - Copied SHA-256: <hex>
+- Bytes: <bytes>
 - Serial: <n>
 - Lineage: <id>
 - Legacy ETag: <etag>
@@ -682,7 +715,7 @@ Post on #13199 after step 16. Every field matches its pattern in [Progress comme
 - Operator: <github login of the owner>
 - Mint (UTC): <utc>
 - T0 revoke (UTC): <utc>
-- Copy (UTC): <utc>
+- Copy started (UTC): <utc>
 - prd overwrite (UTC): <utc>
 - Merge (UTC): <utc>
 - verdict=ok (UTC): <utc>
@@ -696,11 +729,12 @@ So diff the run's `git_data_root_key_fingerprint=` log line against
 `apps/web-platform/infra/git-data-root-key.fingerprint` and record the result.
 
 ```bash
-fp="$(gh run view <run_id> --log | grep -oE 'Z git_data_root_key_fingerprint=SHA256:[A-Za-z0-9+/]{43}' | head -n1 | sed 's/^Z git_data_root_key_fingerprint=//')"; if [ -z "$fp" ]; then echo fingerprint=unreadable; elif [ "$fp" = "$(cat apps/web-platform/infra/git-data-root-key.fingerprint)" ]; then echo fingerprint=equal; else echo fingerprint=DIFFER; fi
+fp="$(gh run view <run_id> --log | grep -oE 'Z git_data_root_key_fingerprint=SHA256:[A-Za-z0-9+/]{43}' | sed -n '1s/^Z git_data_root_key_fingerprint=//p')"; anchor="$(cat apps/web-platform/infra/git-data-root-key.fingerprint 2>/dev/null)"; if [[ ! "$fp" =~ ^SHA256:[A-Za-z0-9+/]{43}$ || ! "$anchor" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]]; then echo fingerprint=unreadable; elif [ "$fp" = "$anchor" ]; then echo fingerprint=equal; else echo fingerprint=DIFFER; fi
 ```
 
 Expected: `fingerprint=equal`. `fingerprint=DIFFER` stops the cutover. `fingerprint=unreadable` (the log
-could not be read, or carries no fingerprint line) is not a result: re-read the log; it never counts as
+could not be read or carries no fingerprint line, or the anchor file was not found because the command
+ran outside the checkout root) is not a result: re-read the log; it never counts as
 `equal`. Do not
 re-anchor. Follow the ADR-220 breach-triage trigger.
 
@@ -727,13 +761,29 @@ Read from it:
 Count the change lines, proving the log was read:
 
 ```bash
-log="$(gh run view <run_id> --log)"; if [ -z "$log" ] || ! printf '%s\n' "$log" | grep -qE 'Z verdict='; then echo log-unreadable; else printf '%s\n' "$log" | grep -cE 'Z change ' || true; fi
+log="$(gh run view <run_id> --log)"; if [ -z "$log" ] || ! grep -qE 'Z verdict=|##\[error\][^ ]*verdict=' <<<"$log"; then echo log-unreadable; else grep -cE 'Z change ' <<<"$log" || true; fi
 ```
 
-Expected: `0`. `log-unreadable` (no log, or no `verdict=` line in it) is not a count: re-read; it never
+Expected: `0`. A refused plan prints its verdict as an `##[error]` annotation and still counts as read,
+so its `change` lines are counted (any change line: stop for a CTO ruling). `log-unreadable` (no log, or
+no verdict line of either kind in it) is not a count: re-read; it never
 counts as zero change lines. Non-success runs also email ops through the workflow's notify job.
 
 ### Rollback
+
+Every branch starts by taking away any armed merge (CTO ruling R-10, 2026-12-13; this repository uses a
+merge queue):
+
+```bash
+gh pr merge 14068 --disable-auto
+gh api graphql -f query='query { repository(owner: "jikig-ai", name: "soleur") { pullRequest(number: 14068) { id state autoMergeRequest { enabledAt } mergeQueueEntry { id } } } }'
+```
+
+If `mergeQueueEntry` is not null, take the PR out of the queue with the `dequeuePullRequest` mutation on
+that `id` (if the session-hold hook refuses it, the owner gives a go on that exact command), then read
+again. Repeat the read until it shows `"state":"OPEN"` with `autoMergeRequest` and `mergeQueueEntry` both
+null, or `"state":"MERGED"`, which takes the [revert path](#reverting-the-merge). An unreadable answer
+never counts as `OPEN`.
 
 Every branch ends, in order:
 
@@ -747,8 +797,14 @@ Every branch ends, in order:
    deletes the copy object `soleur-terraform-state-privileged/web-platform/git-data-root-key/terraform.tfstate`
    in the Soleur dashboard instead (reserved), only in the order given in the
    [`before-boundary` branch](#after-the-revoke-state-meta---side-soleur-prints-before-boundary) and only
-   after quoting the object row: ETag equal to the recorded Soleur ETag if the dashboard shows one,
-   otherwise size equal to the receipt bytes.
+   after the owner's typed quote of three things (CTO ruling R-9, 2026-12-13): the account id the
+   dashboard shows, `66d4f93f7397f196544e9fe84c3557c2` (bucket, key, ETag and size are identical on both
+   accounts, so the id is what tells them apart); the object's ETag equal to the recorded Soleur ETag, or
+   its size equal to the recorded `bytes` when no ETag is shown; and its upload time inside
+   [`copy_started`, the step 6 progress comment's time]. A time at or after `copy_started` is what excludes
+   the legacy object. Anything outside: stop for a CTO ruling. After the delete, and before the Soleur
+   token goes, the legacy read of the `before-boundary` branch item 4 runs again and must print
+   `before-boundary` with the recorded legacy ETag.
 2. A Class R Soleur listing reading `KeyCount=0` before the Soleur token goes. `delete-destination` prints
    it itself (`listing empty side=soleur`) after the DELETE or with `absent`. After a dashboard delete, it
    is the owner's typed quote of the bucket's object list reading zero objects.
@@ -789,8 +845,10 @@ skip the state write. The legacy object is still current. Keep the workflow disa
    doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh state-meta --side soleur --expect-key-prefix <new_key_prefix> --receipt-sha256 <hex> --receipt-serial <n> --receipt-lineage <id>
    ```
 
-   It must print `before-boundary etag=<etag>` with the recorded Soleur ETag. Any other output takes the
-   `after-boundary` or `unknown` branch instead. (Before step 11 `prd` holds the revoked pair, so this read
+   It must print `before-boundary etag=<etag>` with the recorded Soleur ETag. `after-boundary` takes the
+   `after-boundary` branch. `before-boundary` with another ETag, or `unknown`, stops for a CTO ruling. An
+   `error` line (for example `error code=403` from a half-done overwrite) is never `after-boundary`: the
+   owner repeats step 11 and the read runs again. (Before step 11 `prd` holds the revoked pair, so this read
    is not possible: the copy is then deleted by `delete-destination` in the common ending, which re-reads
    both sides itself.)
 2. The owner mints a fresh legacy Object Read & Write token on `soleur-terraform-state-privileged` (reserved).
@@ -805,9 +863,11 @@ skip the state write. The legacy object is still current. Keep the workflow disa
    It must print `before-boundary` (legacy SHA-256 equal to the copy receipt). The legacy-account
    `CF_API_TOKEN_R2` is an S3 write path to that bucket, so this is checked, not assumed. Anything else:
    stop for a CTO ruling.
-5. Run the common ending. From step 4 on, no Doppler config and no workflow holds a Soleur write pair, so
-   the only way to write the copy is a new owner mint (the residual ruling D1 accepted); the owner's
-   quote in the common ending is a second check, not the guard.
+5. Run the common ending. Once item 3 has replaced the Soleur pair in `prd` and the branch config is
+   deleted (step 14, or the common ending's item 4), no Doppler config and no workflow holds a Soleur
+   write pair, so the only way to write the copy is a new owner mint (the residual ruling D1 accepted);
+   until then the workflow stays disabled, and the owner's quote in the common ending is a second check,
+   not the guard.
 6. If the merge landed, revert it on its own go and wait for the revert to read `MERGED` (see
    [Reverting the merge](#reverting-the-merge)).
 7. `gh workflow enable apply-git-data-root-key.yml`.

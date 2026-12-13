@@ -19,22 +19,29 @@
 #   * nothing is ever written to the legacy host.
 # First statement, before `set`: without -p bash imports exported functions (BASH_FUNC_*%%), which
 # shadow builtins such as printf and would see the -K credential line (CTO ruling Q-H, 2026-12-13).
+# shellcheck disable=SC2317  # the expansion after exit 78 runs only if an imported function shadows exit (R-8)
 case "$-" in
   *p*) ;;
-  *) builtin printf '[FATAL] run only in the launch shape --help prints (/usr/bin/bash --noprofile --norc -p)\n' >&2; exit 78 ;;
+  *) builtin printf '[FATAL] run only in the launch shape --help prints (/usr/bin/bash --noprofile --norc -p)\n' >&2; exit 78; : "${!:?refusal bypassed}" ;;
 esac
+# Each `exit 78` is followed by `: "${!:?...}"`: if an imported function shadows exit, that expansion
+# ends the shell. `$!` stays unset until a background job starts and no environment entry can set it,
+# unlike a named variable; `$((1/0))` only aborts the enclosing compound command (R-8, measured).
+# Residual (CTO ruling R-8, 2026-12-13): an exported SHELLOPTS=privileged sets p in $- while bash still
+# imports exported functions. The documented launch runs env -u SHELLOPTS; that shape is deliberate.
 set -euo pipefail
+# shellcheck disable=SC2317  # the expansion after exit 78 runs only if an imported function shadows exit (R-8)
 case "$-" in
-  *x*) printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78 ;;
+  *x*) printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78; : "${!:?refusal bypassed}" ;;
 esac
 if [[ -n "${BASH_XTRACEFD+x}" ]]; then
   printf '[FATAL] refusing to run with BASH_XTRACEFD set: this script handles a live credential (see #7797)\n' >&2
   exit 78
+  # shellcheck disable=SC2317  # the expansion after exit 78 runs only if an imported function shadows exit (R-8)
+  : "${!:?refusal bypassed}"
 fi
 ulimit -c 0
 export TZ=UTC0
-# Internal switch, never inherited (ruling Q-L: nothing that shapes a verdict comes from the env).
-unset READ_ALLOW_404
 
 # --- constants -------------------------------------------------------------------------------------
 readonly SOLEUR_HOST="https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com"
@@ -71,7 +78,7 @@ SAY_WORDS+=" unknown deleted delete-allowed absent "
 SAY_REASONS=" usage misfit credential-missing key-prefix test-seam legacy-listing destination-not-empty"
 SAY_REASONS+=" malformed-listing hash-shape transfer size etag state validator clock control"
 SAY_REASONS+=" destination-changed not-newer equal-sha256 lineage-differs destination-newer state-unreadable"
-SAY_REASONS+=" delete-incomplete date-unreadable etag-unreadable destination-invalid "
+SAY_REASONS+=" delete-incomplete date-unreadable destination-invalid "
 readonly SAY_WORDS SAY_REASONS
 
 # say <word>...: the only way this script prints. Every word is a verdict word or key=value with a
@@ -136,7 +143,8 @@ copy-and-prove | prd_r2_move_13199
 
 probe-legacy (after the revoke) | prd
   doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh probe-legacy --expect refused --expect-key-prefix <old_key_prefix> --poll 300
-  -> refused (401/403, R2 Date within 300 s). STILL-OPEN (exit 1): run once more, then confirm in the dashboard.
+  -> refused (401/403, R2 Date within 300 s). STILL-OPEN (exit 1): run once more; a dashboard look is
+     diagnostic only, and only refused advances.
      error code=403 reason=clock: fix the workstation clock and re-run. reason=date-unreadable: R2 sent no
      readable Date header (or curl is older than 7.84); do not treat it as refused.
 
@@ -147,9 +155,11 @@ verify | prd_r2_move_13199
 
 delete-destination | prd_r2_move_13199 (only while it holds both pairs)
   doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh delete-destination --reject-key-prefix <old_key_prefix> --expect-key-prefix <new_key_prefix>
-  -> delete-allowed reason=equal-sha256|not-newer, listing empty side=soleur, deleted. Deletes the Soleur
-     object only after a fresh legacy GET shows the same lineage and a serial not lower, and the
-     destination ETag is unchanged; otherwise refused (exit 2).
+  -> delete-allowed reason=equal-sha256|not-newer|destination-invalid, listing empty side=soleur, deleted;
+     or absent, listing empty side=soleur (no object: nothing deleted, exit 0). Deletes the Soleur object
+     only when its bytes equal a fresh legacy GET, or the legacy state holds the key and the destination
+     is not newer (same lineage, serial not greater) or is not a valid state; the destination ETag must
+     be unchanged. Otherwise refused (exit 2), e.g. reason=validator, destination-newer, lineage-differs.
 
 probe-legacy (after the prd overwrite) | prd
   doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh probe-legacy --expect refused --expect-key-prefix <new_key_prefix> --positive-control soleur
@@ -157,12 +167,12 @@ probe-legacy (after the prd overwrite) | prd
 
 state-meta (Soleur side) | prd
   doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh state-meta --side soleur --expect-key-prefix <new_key_prefix> --receipt-sha256 <hex> --receipt-serial <n> --receipt-lineage <id>
-  -> before-boundary (SHA-256 equals the receipt) or after-boundary serial=<n> (same lineage, higher
-     serial); unknown (exit 1) goes to a CTO ruling.
+  -> before-boundary etag=<etag> (SHA-256 equals the receipt; the ETag must equal the recorded Soleur
+     ETag) or after-boundary serial=<n> (same lineage, higher serial); unknown (exit 1) goes to a CTO ruling.
 
 state-meta (legacy side, rollback reads while the old pair is live) | prd
   doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh state-meta --side legacy --expect-key-prefix <old_key_prefix> --receipt-sha256 <hex> --receipt-serial <n> --receipt-lineage <id>
-  -> before-boundary, after-boundary serial=<n> or unknown, as above.
+  -> before-boundary etag=<etag>, after-boundary serial=<n> or unknown, as above.
 
 Flags: --expect-key-prefix <8> binds the loaded GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID; --reject-key-prefix <8>
 refuses it. copy-and-prove, verify and delete-destination take both; probe-legacy takes exactly one;
@@ -342,7 +352,9 @@ readonly JQ_VALIDATOR='try (
     | (if (.lineage | type) == "string" and (.lineage | test($uuid)) then .lineage else "bad" end) as $l
     | (if (.serial | type) == "number" and .serial >= 0 and .serial == (.serial | floor) and .serial < 1000000000000000
        then (.serial | tostring) else "bad" end) as $s
-    | (if ([.resources[] | select(.mode == "managed" and .type == $vt and .name == $vn and (has("module") | not))] | length) == 1
+    | [.resources[] | select(.mode == "managed" and .type == $vt and .name == $vn and (has("module") | not))] as $r
+    | (if ($r | length) == 1 and (($r[0].instances | length) == 1)
+          and (($r[0].instances[0].attributes.private_key_pem | type) == "string")
        then "present" else "absent" end) as $v
     | "ok \($l) \($s) \($v)"
   end
@@ -395,14 +407,16 @@ strip_etag() {
   printf '%s' "$e"
 }
 
-# read_object <side> <id> <secret>: sets O_MD5 O_SHA O_BYTES O_STATE O_LINEAGE O_SERIAL O_VALIDATOR
-# O_ETAG. Anything but a complete 200 with well-shaped hashes exits 2, except that a caller setting
-# READ_ALLOW_404=1 gets O_STATE=absent back for a clean 404 (delete-destination only).
+# read_object <side> <id> <secret> [allow-404]: sets O_MD5 O_SHA O_BYTES O_STATE O_LINEAGE O_SERIAL
+# O_VALIDATOR O_ETAG. Anything but a complete 200 with well-shaped hashes exits 2, except that a caller
+# passing allow-404 gets O_STATE=absent back for a clean 404 (delete-destination only; ruling R-4).
+# O_STATE is ok, invalid (the validator ran and said it is not a state: jq rc 0, or jq's input parse
+# error rc 2/5 with no output) or unreadable (any other jq outcome, or no state line; ruling R-5).
 read_object() {
-  local side="$1" res rc=0 line code="000" etag="" curl_rc="" tee_rc="" f1 f2 f3
+  local side="$1" allow404="${4:-}" res rc=0 line code="000" etag="" curl_rc="" tee_rc="" f1 f2 f3
   local -a lines
   res="$(stream_read "$2" "$3" "$(object_url "$side")")" || rc=$?
-  O_MD5="" O_SHA="" O_BYTES="" O_STATE="invalid" O_LINEAGE="" O_SERIAL="" O_VALIDATOR="" O_ETAG=""
+  O_MD5="" O_SHA="" O_BYTES="" O_STATE="unreadable" O_LINEAGE="" O_SERIAL="" O_VALIDATOR="" O_ETAG=""
   mapfile -t lines < <(printf '%s\n' "$res")
   for line in "${lines[@]}"; do
     read -r f1 f2 f3 _ <<<"$line"
@@ -416,17 +430,22 @@ read_object() {
         code="${f3%%|*}"
         etag="${f3#*|}" ;;
       state)
-        if [[ "$f2" == 0 && "$line" =~ ^state\ 0\ ok\ ([0-9a-f-]{36})\ ([0-9]{1,15})\ (present|absent)$ ]]; then
-          O_LINEAGE="${BASH_REMATCH[1]}"
-          O_SERIAL="${BASH_REMATCH[2]}"
-          O_VALIDATOR="${BASH_REMATCH[3]}"
-          if [[ "$O_LINEAGE" =~ $UUID_RE ]]; then O_STATE=ok; fi
+        if [[ "$f2" == 0 ]]; then
+          O_STATE="invalid"
+          if [[ "$line" =~ ^state\ 0\ ok\ ([0-9a-f-]{36})\ ([0-9]{1,15})\ (present|absent)$ ]]; then
+            O_LINEAGE="${BASH_REMATCH[1]}"
+            O_SERIAL="${BASH_REMATCH[2]}"
+            O_VALIDATOR="${BASH_REMATCH[3]}"
+            if [[ "$O_LINEAGE" =~ $UUID_RE ]]; then O_STATE=ok; fi
+          fi
+        elif [[ ( "$f2" == 2 || "$f2" == 5 ) && -z "${f3:-}" ]]; then
+          O_STATE="invalid"
         fi ;;
     esac
   done
   [[ "$code" =~ ^[0-9]{3}$ ]] || code="000"
   [[ "$rc" == 0 ]] || die "error code=$code reason=transfer side=$side"
-  if [[ "$code" == 404 && "${READ_ALLOW_404:-}" == 1 && "$tee_rc" == 0 ]]; then O_STATE="absent"; return 0; fi
+  if [[ "$code" == 404 && "$allow404" == allow-404 && "$tee_rc" == 0 ]]; then O_STATE="absent"; return 0; fi
   if [[ "$code" != 200 ]]; then die "error code=$code side=$side"; fi
   [[ "$curl_rc" == 0 && "$tee_rc" == 0 ]] || die "error code=$code reason=transfer side=$side"
   if [[ ! "$O_MD5" =~ ^[0-9a-f]{32}$ || ! "$O_SHA" =~ ^[0-9a-f]{64}$ || ! "$O_BYTES" =~ ^[0-9]{1,15}$ ]]; then
@@ -634,25 +653,25 @@ mode_delete_destination() {
   local d_sha d_state d_lin d_ser d_etag reason=""
   # No destination object (the copy refused before its PUT): nothing to delete. Prove the bucket is
   # empty and stop, with no DELETE (ruling Q-E ii). Any other non-200 exits 2 inside read_object.
-  READ_ALLOW_404=1 read_object soleur "$MAIN_ID" "$MAIN_SECRET"
+  read_object soleur "$MAIN_ID" "$MAIN_SECRET" allow-404
   if [[ "$O_STATE" == absent ]]; then
     list_bucket soleur "$MAIN_ID" "$MAIN_SECRET"
-    if [[ "$L_TRUNC" != false || "$L_COUNT" != 0 ]]; then die "error reason=delete-incomplete side=soleur"; fi
+    if [[ "$L_TRUNC" != false || "$L_COUNT" != 0 ]]; then die "error reason=destination-not-empty side=soleur"; fi
     say "absent"
     say "listing empty side=soleur"
     exit 0
   fi
   d_sha="$O_SHA" d_state="$O_STATE" d_lin="$O_LINEAGE" d_ser="$O_SERIAL" d_etag="$O_ETAG"
-  etag_ok "$d_etag" || die "refused reason=etag-unreadable side=soleur"
+  etag_ok "$d_etag" || die "refused reason=etag side=soleur"
   # A fresh legacy read; anything but a 200 has already exited 2.
   read_object legacy "$READ_ID" "$READ_SECRET"
-  # Branch order (rulings R4, D1, Q-D, Q-E i, Q-F). Equal bytes delete nothing unique. A destination
-  # that is not a state is a broken copy, deletable only while legacy is a state holding the key. An
-  # unreadable legacy state refuses. Otherwise same lineage, serial not greater, and the legacy copy
-  # still holds the key (so the delete never removes the only copy of it).
+  # Branch order (rulings R4, D1, Q-D, Q-E i, Q-F, R-5). Equal bytes delete nothing unique. A
+  # destination the validator judged not a state is a broken copy, deletable only while legacy is a
+  # state holding the key; an unreadable verdict on either side refuses. Otherwise same lineage, serial
+  # not greater, and the legacy copy still holds the key.
   if [[ "$d_sha" == "$O_SHA" ]]; then
     reason="equal-sha256"
-  elif [[ "$d_state" != ok && "$O_STATE" == ok ]]; then
+  elif [[ "$d_state" == invalid && "$O_STATE" == ok ]]; then
     [[ "$O_VALIDATOR" == present ]] || die "refused reason=validator"
     reason="destination-invalid"
   elif [[ "$O_STATE" != ok || "$d_state" != ok ]]; then
@@ -713,7 +732,7 @@ mode_state_meta() {
   read_object "$side" "$MAIN_ID" "$MAIN_SECRET"
   if [[ "$O_SHA" == "$A_RECEIPT_SHA" ]]; then
     # The ETag is what the owner's dashboard quote is matched against before a delete (ruling Q-A).
-    etag_ok "$O_ETAG" || die "error reason=etag-unreadable side=$side"
+    etag_ok "$O_ETAG" || die "error reason=etag side=$side"
     say "before-boundary etag=$O_ETAG"
     exit 0
   fi

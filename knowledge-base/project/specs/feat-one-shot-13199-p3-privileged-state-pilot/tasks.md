@@ -25,7 +25,7 @@ One PR: #14068. Lane defaulted to cross-domain (no spec.md; TR2 fail-closed).
 - [x] 2.4 Two ledger rows in `scripts/encryption-posture-ledger.json`; `python3 scripts/lint-encryption-posture.py` (B5)
 - [x] 2.5 ADR-329 dated note, ADR-241 amendment entry (B6)
 - [x] 2.6 Two `model.c4` descriptions, `bash scripts/regenerate-c4-model.sh`, vitest C4 suites, `c4-canonical`, `c4-count-parity`, `c4-model-freshness` (B7)
-- [ ] 2.7 Post the P4 checklist line on #13199 (B9; widened in review 2026-12-13 to `variables.tf`, the infra `main.tf` `r2_soleur` comment and the "only copy" sentence in `infra-privileged-environment.tf`)
+- [ ] 2.7 Post the P4 checklist line on #13199 (B9; widened in review 2026-12-13 to `variables.tf`, the infra `main.tf` `r2_soleur` comment and the "only copy" sentence in `infra-privileged-environment.tf`; also the git-data-root-key `main.tf` backend comment, whose "declares no such bucket" holds only until P4 moves the shared bucket, per CTO ruling Q-G)
 - [ ] 2.8 File the T+30 deletion issue before the fence, gated on a rehearsed Q6 rebuild and a lifecycle re-read (B10, CTO D8)
 - [x] 2.9 Revert recipe: scratch detached worktree revert run, record in runbook (B12)
 
@@ -40,7 +40,7 @@ One PR: #14068. Lane defaulted to cross-domain (no spec.md; TR2 fail-closed).
 
 - [ ] 4.1 The affected gate (`scripts/test-all.sh --affected`, or the A6 fallback when INDEX-UNBOUND) and CI's required `test` check on the pushed head
 - [x] 4.2 `npx markdownlint-cli2 --fix` on changed `.md`
-- [ ] 4.3 PR body: `## Operator Holds` and `## Class R Checks` verbatim; release, deploy-docs and plugin-release note; `## Changelog`; mark ready only when Phase 3 is done
+- [ ] 4.3 PR body: `## Operator Holds` and `## Class R Checks` verbatim; release, deploy-docs and plugin-release note; `## Changelog`; mark ready only when Phase 3 is done, with `gh pr ready 14068` only: readying never arms auto-merge, arming happens only inside step 15's go (CTO rulings Q-I, R-2)
 
 ## Phase 5 — Cutover (holds; each act on the owner's typed go)
 

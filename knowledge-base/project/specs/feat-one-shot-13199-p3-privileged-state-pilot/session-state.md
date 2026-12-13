@@ -30,3 +30,4 @@
 ## Operator Constraints
 
 - Every irreversible act stays a hold discharged only by the owner's typed go naming the exact command.
+- Readying #14068 never arms auto-merge; arming happens only inside step 15's go, as `gh pr merge 14068 --squash --auto --match-head-commit <sha>` (CTO rulings Q-I, R-2). The recorded session hold stops a mistaken merge from Claude Code in this checkout only (R-3).

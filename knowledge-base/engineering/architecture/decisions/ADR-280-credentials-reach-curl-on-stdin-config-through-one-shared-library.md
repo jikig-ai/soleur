@@ -506,6 +506,6 @@ Actions step, and it departs from the stdin-config shape on purpose: its PUT's s
 so each credential pair reaches curl as one `user = "<id>:<secret>"` line on `-K /dev/fd/N` from a process
 substitution, under `env -i`, never on argv, a file or stdin. It prints this ADR's refusal marker
 (`SOLEUR_CREDENTIAL_REFUSED script=r2-state-move reason=<token_shape|control_char>`) on stderr. The
-rulings are D10 and Q-K in
-`knowledge-base/project/specs/feat-one-shot-13199-p3-privileged-state-pilot/decision-challenges.md`; the
+rulings are D10 and Q-K of the #13199 P3 decision record, summarised in the runbook
+`knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`; the
 suite is `plugins/soleur/test/r2-state-move.test.sh` (rows 6, 29, 47).

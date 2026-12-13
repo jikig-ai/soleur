@@ -3247,6 +3247,17 @@
 "id": "3ni0kpcaquucx",
 "title": "MCP tools/call over stdio; every tool result's text passes the credential predicate before the model reads it"
 },
+"3nqc0rugp8d4f": {
+"technology": "HTTPS (CF API v4 rulesets phase entrypoint GET, curl --max-time)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "cloudflare"
+},
+"id": "3nqc0rugp8d4f",
+"title": "apply-web-platform-infra.yml issues READ-ONLY GETs to the Cloudflare rulesets API (ADR-136, #6767): the pre-apply entrypoint gate (a step AFTER `terraform plan` and BEFORE the main `terraform apply`) and the guarded entrypoint-audit dispatch both enumerate a `kind=zone`/`kind=root` ruleset's phase entrypoint via CF_API_TOKEN_RULESETS and FAIL-CLOSED if a whole-list create-from-absent would clobber live dashboard-created rules. GETs only — no writes ride this edge; the ruleset APPLY itself goes through Terraform's cloudflare provider. ACCOUNT SPLIT (#12931, ADR-329): the rulesets GETs and every provider write target the Soleur account and its soleur.ai zone, while the R2 state backend described below is on the legacy account, except the git-data root-key state object in part (b), which lives on the Soleur account since #13199 P3. Distinct from the api -> cloudflare DNS-edit edge (different token, different concern). NOT ON THIS EDGE, AND RECORDED HERE BECAUSE THE MODEL CARRIES NO SEPARATE ONE: every CI Terraform run also reaches Cloudflare R2 as its S3-compatible STATE BACKEND, with an AWS_* key pair that is neither CF_API_TOKEN_RULESETS nor the DNS-edit token. Since #8209/ADR-241 that path is TIERED and there are TWO state buckets, not one. (a) soleur-terraform-state keeps the web-platform, infra/github, sentry and the other roots' objects; its Tier-A key pair in prd_terraform becomes READ-ONLY, and the read/write pair moves to Tier B as TF_STATE_AWS_* — before that split a branch actor could FORGE state a later main run acts on, for example by swapping a doppler_service_token.key that a main run then publishes (ADR-241 residual R7, closed at the runbook's state-key step). Every backend-credential extraction in a Tier-B job therefore prefers the Tier-B pair and falls back to the prd_terraform pair, which is what makes the change work in both the before and after states. (b) soleur-terraform-state-privileged is a SECOND bucket holding exactly one object, the git-data root-key state; since #13199 P3 the object is read from the same-named bucket on the Soleur account (cloudflare_r2_bucket.terraform_state_privileged_soleur in r2-soleur-account.tf; the root's endpoint picks the account), and the legacy-account bucket (cloudflare_r2_bucket.terraform_state_privileged in infra-privileged-environment.tf) keeps a read-only copy until its deletion issue — the state that contains the private key that is root on the host storing every connected user's repositories. Only a bucket-scoped Tier-B token reads it, and that token is operator-minted because no credential here can mint one programmatically (ADR-130). The separation is real rather than nominal because the prd_terraform keys are BUCKET-SCOPED, measured: ListBuckets returns AccessDenied while ListObjectsV2 returned all seven objects of the shared bucket — so a bucket they are not scoped to is genuinely out of reach, which is what reverses ADR-220's D2.1 shared-bucket amendment. The root's backend is now PARTIAL (no literal bucket; -backend-config=bucket=$BUCKET), and the shared soleur-terraform-state bucket is refused on either loader arm once the repo variable GIT_DATA_ROOT_STATE_MIGRATED=1 is set (see the infra-credentials action for what the latch compares)."
+},
 "3obmevh0tpryb": {
 "source": {
 "model": "platform.engine.claude"
@@ -3353,17 +3364,6 @@
 },
 "id": "3rdztndk1txsj",
 "title": "ADOPTING (rides #6178 cutover, PR #6348): the config-refresh timer resolves INNGEST_CONFIG_DIGEST, pulls the signed bundle @sha256 GHCR-direct, cosign-verify-blob OFFLINE against the baked trusted root + config-workflow identity regexp (ADR-087), checks per-file sha256 + monotonic VERSION, and applies atomically via infra-config-install.sh — no host replace, outbound-only, no new inbound (ADR-136, #6780)"
-},
-"3s3mf5rahmbk3": {
-"technology": "HTTPS (CF API v4 rulesets phase entrypoint GET, curl --max-time)",
-"source": {
-"model": "github"
-},
-"target": {
-"model": "cloudflare"
-},
-"id": "3s3mf5rahmbk3",
-"title": "apply-web-platform-infra.yml issues READ-ONLY GETs to the Cloudflare rulesets API (ADR-136, #6767): the pre-apply entrypoint gate (a step AFTER `terraform plan` and BEFORE the main `terraform apply`) and the guarded entrypoint-audit dispatch both enumerate a `kind=zone`/`kind=root` ruleset's phase entrypoint via CF_API_TOKEN_RULESETS and FAIL-CLOSED if a whole-list create-from-absent would clobber live dashboard-created rules. GETs only — no writes ride this edge; the ruleset APPLY itself goes through Terraform's cloudflare provider. ACCOUNT SPLIT (#12931, ADR-329): the rulesets GETs and every provider write target the Soleur account and its soleur.ai zone, while the R2 state backend described below is on the legacy account, except the privileged state bucket in part (b), which is on the Soleur account since #13199 P3. Distinct from the api -> cloudflare DNS-edit edge (different token, different concern). NOT ON THIS EDGE, AND RECORDED HERE BECAUSE THE MODEL CARRIES NO SEPARATE ONE: every CI Terraform run also reaches Cloudflare R2 as its S3-compatible STATE BACKEND, with an AWS_* key pair that is neither CF_API_TOKEN_RULESETS nor the DNS-edit token. Since #8209/ADR-241 that path is TIERED and there are TWO state buckets, not one. (a) soleur-terraform-state keeps the web-platform, infra/github, sentry and the other roots' objects; its Tier-A key pair in prd_terraform becomes READ-ONLY, and the read/write pair moves to Tier B as TF_STATE_AWS_* — before that split a branch actor could FORGE state a later main run acts on, for example by swapping a doppler_service_token.key that a main run then publishes (ADR-241 residual R7, closed at the runbook's state-key step). Every backend-credential extraction in a Tier-B job therefore prefers the Tier-B pair and falls back to the prd_terraform pair, which is what makes the change work in both the before and after states. (b) soleur-terraform-state-privileged is a SECOND bucket holding exactly one object, the git-data root-key state; since #13199 P3 the object is read from the same-named bucket on the Soleur account (cloudflare_r2_bucket.terraform_state_privileged_soleur in r2-soleur-account.tf; the root's endpoint picks the account), and the legacy-account bucket (cloudflare_r2_bucket.terraform_state_privileged in infra-privileged-environment.tf) keeps a read-only copy until its deletion issue — the state that contains the private key that is root on the host storing every connected user's repositories. Only a bucket-scoped Tier-B token reads it, and that token is operator-minted because no credential here can mint one programmatically (ADR-130). The separation is real rather than nominal because the prd_terraform keys are BUCKET-SCOPED, measured: ListBuckets returns AccessDenied while ListObjectsV2 returned all seven objects of the shared bucket — so a bucket they are not scoped to is genuinely out of reach, which is what reverses ADR-220's D2.1 shared-bucket amendment. The root's backend is now PARTIAL (no literal bucket; -backend-config=bucket=$BUCKET), and the shared soleur-terraform-state bucket is refused once the repo variable GIT_DATA_ROOT_STATE_MIGRATED=1 is set (the latch compares bucket names only; the endpoint notice git_data_root_state_endpoint= reports the account)."
 },
 "3s4uhwwcpdu6u": {
 "technology": "HTTPS",
@@ -9682,7 +9682,7 @@
 },
 "parent": null,
 "relations": [
-"3s3mf5rahmbk3"
+"3nqc0rugp8d4f"
 ],
 "color": "gray",
 "line": "dashed",
@@ -15256,7 +15256,7 @@
 },
 "parent": null,
 "relations": [
-"3s3mf5rahmbk3"
+"3nqc0rugp8d4f"
 ],
 "color": "gray",
 "line": "dashed",
@@ -25955,7 +25955,7 @@
 },
 "parent": null,
 "relations": [
-"3s3mf5rahmbk3"
+"3nqc0rugp8d4f"
 ],
 "color": "gray",
 "line": "dashed",

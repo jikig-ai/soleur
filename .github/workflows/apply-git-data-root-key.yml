@@ -92,7 +92,7 @@ jobs:
           # (#8209 O8) This root's backend bucket is the privileged one once the
           # loader emits git_data_root_state_bucket=soleur-terraform-state-privileged,
           # and that bucket answers ONLY to the GIT_DATA_ROOT_STATE_* pair the loader
-          # exports. The plain AWS_* pair is scoped to the legacy bucket, so it must
+          # exports. The plain AWS_* pair is scoped to the shared soleur-terraform-state bucket, so it must
           # not win precedence here — a HeadObject on the privileged bucket with it
           # returns 403 and the init fails (measured on the O8 migration run).
           KEY_ID="${GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID:-${AWS_ACCESS_KEY_ID:-$(doppler secrets get AWS_ACCESS_KEY_ID -p soleur -c prd_terraform --plain)}}" || {

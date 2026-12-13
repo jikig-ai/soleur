@@ -35,20 +35,18 @@ terraform {
     # The loader (.github/actions/infra-credentials) passes the privileged bucket when
     # it exported the GIT_DATA_ROOT_STATE_* key pair, and the shared `soleur-terraform-state`
     # bucket otherwise. That fallback was #8209's merge-safety arm and is valid only on the
-    # legacy endpoint: since the #14068 merge it would pair that bucket name with the Soleur
-    # host below, where no such bucket exists, so init fails closed. The endpoint and the
-    # Soleur pair in prd flip together at that merge (runbook steps 11 and 15). Once the repo
-    # variable GIT_DATA_ROOT_STATE_MIGRATED=1 is set (operator step O8), the loader REFUSES
-    # the shared bucket by name before init (verdict git_data_root_state_legacy_after_migration),
-    # so a run cannot silently write to the wrong object. If the latch were cleared, a run
-    # without the Soleur pair would still fail: any other pair fails authentication on the
-    # Soleur host.
+    # legacy endpoint: from the #14068 merge it pairs that bucket name with the Soleur host
+    # below, which (in IaC, until P4 moves that bucket) declares no such bucket, so init is
+    # expected to fail at the backend. The prd pair flips at runbook step 11 and this endpoint
+    # at step 15, with the writer workflow disabled between them. Once
+    # GIT_DATA_ROOT_STATE_MIGRATED=1 is set (operator step O8), the loader refuses the shared
+    # bucket before init on either arm; see .github/actions/infra-credentials for what the
+    # latch compares.
     #
     # The PR plan job never initializes this nested root (detect-changes collapses it
-    # into its parent, ADR-220 D2.2/TS2b), so no PR-plan backend config is needed. A
-    # local operator init passes -backend-config=bucket=… ; the runbook gives the form. A
-    # working directory initialised before #14068 needs `init -reconfigure`, never
-    # `-migrate-state` (a second, unproven write path to this object).
+    # into its parent, ADR-220 D2.2/TS2b), so no PR-plan backend config is needed. Local
+    # operator init (including `-reconfigure` for a working directory initialised before
+    # #14068): knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md.
     #
     # (#13199 P3) THE ENDPOINT IS THE SOLEUR ACCOUNT. The bucket name is shared by both
     # Cloudflare accounts, so the endpoint below, not the bucket, picks the account: since the
