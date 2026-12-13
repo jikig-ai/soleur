@@ -15,6 +15,7 @@
   var notice = document.getElementById("apply-not-a-fit-notice");
   var otherField = document.getElementById("apply-trigger-other");
   var submit = form.querySelector('button[type="submit"]');
+  var submitLabel = submit ? submit.textContent : "";
 
   function checkedValue(name) {
     var el = form.querySelector('input[name="' + name + '"]:checked');
@@ -64,7 +65,7 @@
     form.removeAttribute("aria-busy");
     if (submit) {
       submit.disabled = false;
-      submit.textContent = "Send application";
+      submit.textContent = submitLabel;
     }
     syncRegulated();
     syncTriggerOther();
