@@ -47,9 +47,10 @@ the baseline fail loudly.
   rewrites anyway, carry them into that PR's tasks instead of fixing them here. Here they went to PR 2b
   (#14073) tasks 7.1 to 7.4. Fixing them here would have started a sixth panel for the same class of
   defect.
-- Attest every escalated round when it closes
-  (`emit-review-trailer.sh --fix-round --mode escalated`). `fix-round-cap.sh` counts only those
-  attestations. Rounds 1 to 4 were never attested, so the cap later read `escalations=1` while five
+- Attest every escalated round when it closes, with its seat counts:
+  `emit-review-trailer.sh --fix-round --since <base> --mode escalated --agents-ran <N> --agents-expected <M>`.
+  `fix-round-cap.sh` counts only escalated attestations that carry seat counts; a bare `escalated`
+  value never counts. Rounds 1 to 4 were never attested, so the cap later read `escalations=1` while five
   panels had run. Run the copy in the branch's own tree: the installed plugin root predated the cap
   script.
 
