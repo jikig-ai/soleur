@@ -575,6 +575,15 @@ if [[ "\${MOCK_AWK_FAIL:-0}" == "1" && "\$*" == *"-v self_ip="* ]]; then printf 
 exec "$REAL_AWK" "\$@"
 SH
 
+# Guard 5 sort-failure row: MOCK_SORT_FAIL=1 fails sort (used only by the peers pipeline) after printing a
+# plausible result, so only the script's pipeline rc check (_prc) can turn it into err.
+REAL_SORT="$(command -v sort)"
+cat > "$SBX/bin/sort" <<SH
+#!/usr/bin/env bash
+if [[ "\${MOCK_SORT_FAIL:-0}" == "1" ]]; then printf '10.0.1.13:1\n'; exit 2; fi
+exec "$REAL_SORT" "\$@"
+SH
+
 cat > "$SBX/bin/logger" <<'SH'
 #!/usr/bin/env bash
 [[ "${MOCK_LOGGER_DROP:-0}" == "1" ]] && exit 0
@@ -962,8 +971,11 @@ LOG5[0]: Connection finished: 59 byte(s) to TLS, 19 byte(s) to socket
 LOG
 
 # H1 (must-PASS non-canonical): extra connected-remote-server line, IPv6-mapped loopback, a close logged before
-# its accept, a session duplicated by the syslog + foreground-stderr streams, and a LOG3 accept with a suffix.
+# its accept, a session duplicated by the syslog + foreground-stderr streams, a LOG3 accept with a suffix (its
+# session completes, so the LOG-level match and the ':' strip are both load-bearing), and a two-digit id [12] with
+# no close placed before id [1] (an id truncated to its first digit would join it to [1]'s close).
 cat > "$G5/h1-noncanonical.txt" <<LOG
+LOG5[12]: Service [webhook] accepted connection from 10.0.1.9:50012
 LOG5[0]: Service [webhook] accepted connection from ::ffff:127.0.0.1:40500
 LOG5[0]: Service [webhook] connected remote server from 127.0.0.1:43996
 LOG5[0]: $_G5_OK
@@ -974,6 +986,7 @@ LOG5[2]: Service [webhook] accepted connection from 10.0.1.13:50003
 LOG5[2]: Connection closed: 650 byte(s) sent to TLS, 330 byte(s) sent to socket
 2026.12.13 10:00:03 LOG5[2]: Connection closed: 650 byte(s) sent to TLS, 330 byte(s) sent to socket
 LOG3[4]: Service [webhook] accepted connection from 10.0.1.13:50004: Connection reset by peer (104)
+LOG5[4]: Connection reset: 120 byte(s) sent to TLS, 60 byte(s) sent to socket
 LOG
 : > "$G5/empty.txt"
 
@@ -1036,7 +1049,7 @@ LC_ALL="$_G5_LOC" g5_expect "G5 row 5 (three peers, interleaved ids, C-sorted)" 
 g5_expect "G5 row 2c3 (stunnel banner alone separates ids)" "$G5/r2c3-banner-only.txt" "none" "1"
 g5_expect "G5 row 2c4 (Configuration successful alone separates ids)" "$G5/r2c4-config-only.txt" "none" "1"
 g5_expect "G5 row 7 (accept phrase off an accept line, non-IP peer)" "$G5/r7-phrase-elsewhere.txt" "none" "1"
-g5_expect "G5 H1 (non-canonical but valid journal)" "$G5/h1-noncanonical.txt" "10.0.1.13:1,10.0.1.70:1" "1"
+g5_expect "G5 H1 (non-canonical but valid journal)" "$G5/h1-noncanonical.txt" "10.0.1.13:2,10.0.1.70:1" "1"
 
 # Row 6: reworded journal while tls13_ok=1 renders self_sessions=0 (the script's half), and the test-side
 # g5_selfcheck (mirroring the runbook's reader rule, not script code) flags it and only it.
@@ -1108,6 +1121,12 @@ _aw_rc=0; MOCK_AWK_FAIL=1 g5_run "$G5/r1-self-only.txt" || _aw_rc=$?
 if [[ "$_aw_rc" -eq 0 && "$G5_PEERS" == "err" && "$G5_SELF" == "err" ]]; then pass
 else fail "G5 awk failure: expected peer_sessions=err self_sessions=err (rc=$_aw_rc): $G5_LINE"; fi
 
+# G5 sort failure: a peers-pipeline failure renders err in both fields, never a partial peer list.
+cases=$((cases + 1))
+_so_rc=0; MOCK_SORT_FAIL=1 g5_run "$G5/r1-self-only.txt" || _so_rc=$?
+if [[ "$_so_rc" -eq 0 && "$G5_PEERS" == "err" && "$G5_SELF" == "err" ]]; then pass
+else fail "G5 sort failure: expected peer_sessions=err self_sessions=err (rc=$_so_rc): $G5_LINE"; fi
+
 # G5 bounds: the exchange and the journal read keep their ruled timeouts (CTO 2026-12-13 budget).
 # Comment-stripped; each call form must occur exactly once.
 cases=$((cases + 1))
@@ -1145,7 +1164,7 @@ if [[ ! -s "$SBX/shim-refusals.log" ]]; then pass
 else fail "T3o: shim refusals recorded: $(cat "$SBX/shim-refusals.log")"; fi
 
 # Anti-vacuity floor + conservation identity (AP-023)
-FLOOR=60  # 35 + 25 Guard 5 rows (#13782 D12, PR 2a; measured)
+FLOOR=61  # 35 + 26 Guard 5 rows (#13782 D12, PR 2a; measured)
 if [[ "$cases" -lt "$FLOOR" ]]; then
   printf '[FATAL] webhook-tls.test.sh anti-vacuity floor: only %d cases ran (floor %d)\n' "$cases" "$FLOOR" >&2
   exit 1

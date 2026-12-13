@@ -192,9 +192,9 @@ if [ "$l" = 1 ] && [ -n "$BIND_IP" ] && [ -r "$CA_FILE" ]; then
     # TLS 1.3 path gives self_sessions its expected > 0 baseline (the parser self-check). Result ignored.
     # It is a malformed request line: Go net/http answers 400 and closes before any handler or middleware
     # runs, so `webhook -verbose` logs nothing and Vector ships no row. Bytes flow both ways, so the session
-    # counts. Budget: bounded probes 40s (11+11+7+11) + two systemctl sd-bus calls up to 25s each + at most
-    # ~10s of ss/openssl/awk over <= 20000 lines/logger = ~100s, under the unit's TimeoutStartSec=120 and
-    # well under the 300s period.
+    # counts. Budget: TLS probes 29s (11+11+7) + journal read 11s + two systemctl calls with no timeout
+    # wrapper (sd-bus default 25s each) + typically a few seconds of ss/openssl/awk over <= 20000 lines/logger
+    # = ~100s, under the unit's TimeoutStartSec=120 and well under the 300s period.
     printf 'X\r\n\r\n' | timeout -k 2 5 openssl s_client -connect "${BIND_IP}:9443" -tls1_3 \
       -CAfile "$CA_FILE" -verify_return_error -verify_ip "$BIND_IP" -quiet >/dev/null 2>&1 || true
   fi
@@ -202,7 +202,8 @@ fi
 
 # Completed TLS sessions per peer over the trailing 16 minutes (#13782 D12, read from the terminator's journal):
 # about three timer periods, so overlapping rows count the same session again and counts never add up across
-# rows. -n 20000 bounds the read; a truncated read can only undercount (the strict direction).
+# rows. -n 20000 bounds the read; a truncated read drops the oldest lines and can only undercount: strict for
+# presence checks, lenient for peer_sessions=none (unreachable in practice on a private bind).
 # A session counts only when ONE stunnel connection id logs both `accepted connection from <peer>` and
 # `Connection <closed|reset|reset/closed|closed/reset>: N byte(s) sent to TLS|SSL, M byte(s) sent to socket`
 # with N > 0 and M > 0: stunnel logs the accept BEFORE the handshake, so a cert-rejecting client is accepted

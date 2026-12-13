@@ -2023,7 +2023,8 @@ Read fields as `key=` tokens. New fields are only ever added at the end of the l
 ### `peer_sessions` and `self_sessions` (the TLS-path proof, D12)
 
 These two fields exist only once PR 2a's apply (#14086) has run Leg 2. A row without them means the older script is still
-installed. That is a different state from `none`: confirm `WEBHOOK_TLS_INSTALL_OK` in that apply's log.
+installed (the pinned query below shows the two columns as empty strings). That is a different state from `none`:
+confirm `WEBHOOK_TLS_INSTALL_OK` in that apply's log.
 
 - **What counts.** A completed TLS session in the trailing 16 minutes (about three timer periods) of the
   `soleur-webhook-tls.service` journal. Each session is one stunnel connection id that logged both
@@ -2032,52 +2033,44 @@ installed. That is a different state from `none`: confirm `WEBHOOK_TLS_INSTALL_O
   The accept alone never counts: stunnel logs it before the handshake, so a client that rejects the certificate is accepted
   and then closes at 0 bytes. A stunnel restart inside the window starts a new id space, and ids are never joined across it.
   Consecutive rows overlap, so the same session appears in up to four rows. Never add counts across rows. Judge a peer by
-  whether it appears in any row of a span. A connection held open longer than about 15 minutes (for example one reused
-  through a long release) never has its accept and close in one window, so it is never counted.
+  whether it appears in any row of a span. A connection held open longer than about 11 minutes (for example one reused
+  through a long release) may be missed, depending on where the reads fall, and one held longer than 16 minutes never
+  has its accept and close in one window, so it is never counted.
 - **Presence, not verification.** Bytes in both directions show a completed TLS handshake and an exchange. They do not
   show that the client checked the CA: a connector set to `no_tls_verify` completes sessions too. The `ca_pool` /
   `no_tls_verify = false` setting is asserted on the tunnel config itself (PR 2b), not here.
 - **`peer_sessions`.** The count per non-self peer IP, sorted, for example `peer_sessions=10.0.1.11:2,10.0.1.70:1`. It reads
   `none` when no non-self peer completed a session. The script applies no holder filter, so membership in
-  `var.tunnel_connector_holders` is checked when you read the field. A holder's IP is
-  `var.web_hosts["<key>"].private_ip` (`variables.tf`: web-1 is `10.0.1.10`, web-2 is `10.0.1.11`), and the bastion's is
-  `10.0.1.70` (`bastion.tf`, `bastion_private_ip`).
+  `var.tunnel_connector_holders` is checked when you read the field. Peer IPs: web-1 is `10.0.1.10` and web-2 is
+  `10.0.1.11` (`variables.tf`, `var.web_hosts["<key>"].private_ip`); the bastion is `10.0.1.70` (`bastion.tf`,
+  `bastion_private_ip`).
 - **A connector on web-1 cannot be proven here.** Its source address is web-1's bind IP, so its sessions are counted in
   `self_sessions`. While `var.tunnel_connector_holders` contains `web-1`, the holder check is unavailable. Treat that as a
   failed precondition, not as a pass.
 - **`self_sessions`.** The count for web-1's own bind IP plus loopback. This is the parser self-check. After its TLS 1.3 and
-  TLS 1.2 checks, each run sends one malformed request line (`X`) over the verified TLS 1.3 path. The webhook answers it with
+  TLS 1.2 checks, each run sends one malformed request (`X` and a blank line) over the verified TLS 1.3 path. The webhook answers it with
   HTTP 400 before any handler runs, so no `webhook` log row is written, and the session closes with bytes in both directions.
   On a healthy host it is normally 3 or 4: the three previous runs' probes, plus the current one if its close line
-  reached the journal in time. It can read 2 when a run's two `systemctl` calls were slow (up to 25s each), which pushes
-  its journal read late enough that the oldest probe leaves the window. **`tls13_ok=1` with `self_sessions=0` means one of two things.** Either the parser does not
+  reached the journal in time. It can read 2 when an earlier run inside the window had `tls13_ok=0` (and so sent no
+  exchange), or when a host stall delayed a run's journal read by more than a minute. **`tls13_ok=1` with `self_sessions=0` means one of two things.** Either the parser does not
   match this host's stunnel wording, or the webhook behind stunnel (`127.0.0.1:9000`) did not answer. Tell them apart with
   the deploy-status probe, or with the `webhook` identifier query below. If the webhook is up, fix the parser in
   `soleur-webhook-tls.sh`. Never conclude "no peer traffic" from `peer_sessions` while `self_sessions=0`.
 - **Read a row at least 6 minutes after a stunnel restart for `self_sessions`, and at least 17 minutes after it for a
-  `peer_sessions` verdict.** The same 17 minutes applies after any run that replaced `terraform_data.webhook_tls_ca_web2`.
-  Within the first 6 minutes, `self_sessions=0` is honest. After that, `self_sessions=0` with `tls13_ok=1` means the parser
-  or the webhook is wrong. For a restart done by an apply, take the time from that run's marker line:
-  `gh run view <id> --log | grep -m1 -E 'WEBHOOK_TLS_INSTALL_(OK|NOT_READY)'`. A crash-restart or a reboot has no apply
-  log: the restart falls between the last row with the old `nrestarts=` and the first row where it changed, or at the
-  first row after a gap in the rows (a reboot).
+  `peer_sessions` verdict.** web-2's own 3-leg check (`terraform_data.webhook_tls_ca_web2`, which runs after the install
+  when its triggers change) sends a request from `10.0.1.11`, so count from the LATER of the two marker lines:
+  `gh run view <id> --log | grep -E 'WEBHOOK_TLS_(INSTALL_OK|WEB2_VERIFY_OK)' | head -n 4`. Within the first 6
+  minutes, `self_sessions=0` is honest. A crash-restart or a reboot has no apply log: count from the first row whose
+  `nrestarts=` changed, or from the first row after a gap of more than 6 minutes (a reboot). A restart neither apply nor
+  crash produced (for example a package upgrade) leaves neither trace, so call the parser or webhook wrong only on two
+  consecutive rows with `tls13_ok=1` and `self_sessions=0`: the second row always includes the first run's probe.
 - **`err` in both fields** means the journal read or the parser failed or timed out. It never means "no sessions". A run
   whose read fails never prints `none` or `0`. (`err` is this field's spelling; the same line's `unit=` and `nrestarts=` use
   `unknown`.)
-- **Expected values.**
-  - Before the cutover (the PR 2a baseline): take the first 3 consecutive rows at least 17 minutes after
-    `WEBHOOK_TLS_INSTALL_OK`. Each must show `tls13_ok=1`, `self_sessions>=2` and `peer_sessions=none`.
-  - After the cutover (PR 2b): every connector-holder IP must appear with n > 0 in at least one row. A holder counts as
-    missing only when it is absent from every row of a span of at least 35 minutes that holds at least 6 rows, all with
-    `tls13_ok=1` and `self_sessions>=1`. A single row without a holder is not a verdict, because a session counts only once
-    both its accept and its close fall inside one row's window. The span must also carry traffic through `deploy.`: at least
-    one successful `scheduled-inngest-health.yml` run (it calls `deploy.soleur.ai/hooks/inngest-liveness`) or release
-    `deploy-status` poll that ended at least 6 minutes before the span's end. Without that, the span proves nothing: run
-    `gh workflow run scheduled-inngest-health.yml`, wait for it to finish, and read again. A holder missing under that rule
-    means the connector is not reaching `:9443`. Either it rejected the remote config and still serves the old `:9000` rule,
-    or it fails TLS verification.
-- **Known collision.** A run that replaces `terraform_data.webhook_tls_ca_web2` sends its own legA probe from web-2's IP. Do
-  not read a holder window that overlaps such a run.
+- **Expected values before the cutover (the PR 2a baseline).** Take the first 3 consecutive rows at least 17 minutes after
+  the anchor above, with the fixed-time query below. Each must show `tls13_ok=1`, `self_sessions>=2` and
+  `peer_sessions=none`. The rules for reading a post-cutover holder verdict (span, traffic, holder precondition) are not
+  in force until the cutover PR (#14073) lands them here; until then they live in its plan's AC10.
 
 Never read these fields with a bare `--grep peer_sessions` or `--grep SOLEUR_WEBHOOK_TLS_HEALTH`: issue, plan and
 Doppler-change text that quotes the field also matches. Use raw SQL pinned to web-1's host name and to the health identifier:
@@ -2102,11 +2095,16 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
 No rows at all is the silence path: the emitter, Vector or the host is dark. Treat that as a missing signal, not as a
 `peer_sessions` verdict.
 
+For the baseline, read fixed times instead of the trailing window: replace the `WHERE dt > now() - INTERVAL 45 MINUTE`
+line with `WHERE dt BETWEEN parseDateTimeBestEffort('<anchor UTC>') + INTERVAL 17 MINUTE AND parseDateTimeBestEffort('<anchor UTC>') + INTERVAL 40 MINUTE`
+and `ORDER BY dt DESC` with `ORDER BY dt ASC`.
+
 To check that the probe's request writes no `webhook` rows, and to see what the webhook did log in a window, run the
-query below. First prove the channel ships at all: widen `INTERVAL` to cover the last release's deploy and confirm its
-`webhook` rows appear. Only then read a quiet 30-minute window with no deploy. Expect no rows at a 5-minute rhythm there.
-A row every 5 minutes means the malformed request is being logged, which is a quota cost (`vector.toml` treats any new
-timer-driven shipped row as a fresh quota decision):
+query below. `scheduled-inngest-health.yml` calls `deploy.soleur.ai/hooks/inngest-liveness` every 15 minutes, so a
+30-minute window normally holds its rows: they prove the channel ships, and they are not the probe. Then read the same
+window with `AND NOT positionCaseInsensitive(JSONExtractString(raw,'message'),'inngest-liveness') > 0` added. Expect no
+rows at a 5-minute rhythm there. A row every 5 minutes means the malformed request is being logged, which is a quota
+cost (`vector.toml` treats any new timer-driven shipped row as a fresh quota decision):
 
 ```bash
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
@@ -2127,17 +2125,20 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
 emitter, open a one-line PR that increments `reinstall_generation` (a string: `"1"` -> `"2"`) in
 `webhook_tls_install.triggers_replace` (`apps/web-platform/infra/server.tf`). The merge's `apply-web-platform-infra.yml`
 Leg 2 then replaces the resource. It re-delivers the files, re-runs the Doppler key fetch, restarts stunnel, waits for it to
-be ready, does one verified TLS 1.3 handshake from web-1 and runs the health probe once. It does NOT re-run web-2's 3-leg
+be ready, does one verified TLS 1.3 handshake from web-1 and runs the health probe twice, concurrently (directly, and
+through the timer restart). It does NOT re-run web-2's 3-leg
 probe (`terraform_data.webhook_tls_ca_web2` has its own triggers).
 
 **Confirm the reinstall from the run log, not the run colour.** Success is `WEBHOOK_TLS_INSTALL_OK` in
 `gh run view <id> --log | grep -m1 -E 'WEBHOOK_TLS_INSTALL_(OK|NOT_READY)'`. `WEBHOOK_TLS_INSTALL_NOT_READY ... exit 1`
 turns the run red. A green run carrying neither marker
 means Leg 2 never ran (the SSH token gate skipped it, or the commit carried `[skip-web-platform-apply]`), so nothing was
-reinstalled.
+reinstalled. A red run carrying neither marker failed in a step outside the readiness check (for example the package
+install, or the post-ready handshake after stunnel already restarted on the new files): read that step's error and the
+health rows before bumping again.
 
 **Every bump restarts `soleur-webhook-tls.service` (stunnel on `:9443`), and the bump's merge starts a release.**
-These are the measured facts. The step-by-step procedure for a bump after the cutover lands with the cutover PR (#14073),
+These facts are read from `web-platform-release.yml` (its deploy and verify steps). The step-by-step procedure for a bump after the cutover lands with the cutover PR (#14073),
 and it must meet the constraints listed after the facts.
 
 - `web-platform-release.yml` triggers on `apps/web-platform/**`, which includes `infra/`. The deploy runs in the
