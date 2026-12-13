@@ -28,3 +28,10 @@ cto_spawns=5 (planning 1; gate-phase 2; review seat-dissent batches 2 — review
 - constraint: Separate PR scoped to #14096 only; it unblocks #13857.
 - constraint: No host-capability skip list.
 - constraint: Workflow scan failure runs the suite (fail toward coverage).
+
+## Review Phase
+- Status: complete (2026-12-13). Escalation cap reached: `fix-round-cap: capped escalations=2 cap=2`; capped seat 0 P1/0 P2/3 P3 (filed #14112).
+- Attestations: 47ff11fd46 (escalated panel 1, hand-written: the emitter attests only since..HEAD), d683c555f5 (panel 2), 55d95a0167 (capped).
+- Review-Evidence: https://github.com/jikig-ai/soleur/pull/14098#issuecomment-7677198427 (EVIDENCE_FORMAT ok, seat-count=unchecked). The loader plugin root (main checkout at ae1bb0f433) lacks review-seats-token.sh; the check ran with the branch's plugins/soleur copy.
+- Follow-ups: #14112 (post-cap narrowing + P3s), #14107 (invalid-workflow accepted gap, comment 7677144080).
+- Next: soleur:qa -> soleur:compound -> soleur:ship.
