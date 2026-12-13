@@ -490,7 +490,7 @@ bans = {
     "terraform_output": len(re.findall(r"\bterraform output\b", code)),
     "TF_LOG": code.count("TF_LOG"),
     "run_inputs_interp": sum(r.count("${{ inputs.") for r in runs),
-    "replace_flag": code.count("-replace"),
+    "replace_flag": len(re.findall(r"(?<![\w-])-replace\b", code)),
     "chdir": code.count("-chdir"),
     "JUMP_GATE_CHDIR": code.count("JUMP_GATE_CHDIR"),
     "defaults": (1 if "defaults" in wf else 0) + sum(1 for j in jobs.values() if "defaults" in j),
@@ -512,7 +512,10 @@ def idx(pred):
     return [i for i, s in enumerate(steps) if pred(s)]
 def sid(x):
     return idx(lambda s: s.get("id") == x)
-tfsteps = idx(lambda s: re.search(r"\bterraform\b", str(s.get("run", ""))))
+# A step runs Terraform when terraform is a command word in it, or it sources a library that runs it
+# (apply-refusals.sh: workspace show; jump-holder-gate.sh and bastion-host-replace-gate.sh: show).
+TFCMD = re.compile(r"(?<![\w./-])terraform\s+[a-z]|/tests/scripts/lib/(apply-refusals|jump-holder-gate|bastion-host-replace-gate)\.sh")
+tfsteps = idx(lambda s: TFCMD.search(str(s.get("run", ""))))
 wd_ok = [i for i in tfsteps if steps[i].get("working-directory") == "${{ env.CI_SSH_KEY_DIR }}"]
 print("PER_STEP_WD=%d|%d|%s" % (len(tfsteps), len(wd_ok), resolve("${{ env.CI_SSH_KEY_DIR }}")))
 
@@ -644,7 +647,8 @@ else
 fi
 
 cases=$((cases + 1))
-if [[ "$(fact "$WF_FACTS" SETUP_TF)" == "1|1.10.5|1" && "$(fact "$WF_FACTS" PINS)" =~ ^([1-9][0-9]*)\|\1$ ]]; then
+_pins="$(fact "$WF_FACTS" PINS)"
+if [[ "$(fact "$WF_FACTS" SETUP_TF)" == "1|1.10.5|1" && "${_pins%%|*}" =~ ^[1-9][0-9]*$ && "${_pins%%|*}" == "${_pins##*|}" ]]; then
   pass "WF.sha-pins: every remote action SHA-pinned; setup-terraform once at 1.10.5, wrapper off"
 else
   fail "WF.sha-pins: pins or setup-terraform drifted" "setup=$(fact "$WF_FACTS" SETUP_TF) pins=$(fact "$WF_FACTS" PINS)"
@@ -667,7 +671,8 @@ fi
 
 cases=$((cases + 1))
 _psw="$(fact "$WF_FACTS" PER_STEP_WD)"
-if [[ "$_psw" =~ ^([1-9][0-9]*)\|\1\|apps/web-platform/infra/ci-ssh-key-root$ && "$(fact "$WF_FACTS" WF_ENV_DIR)" == "apps/web-platform/infra/ci-ssh-key-root" ]]; then
+IFS='|' read -r _psw_n _psw_ok _psw_dir <<<"$_psw"
+if [[ "$_psw_n" =~ ^[1-9][0-9]*$ && "$_psw_n" == "$_psw_ok" && "$_psw_dir" == apps/web-platform/infra/ci-ssh-key-root && "$(fact "$WF_FACTS" WF_ENV_DIR)" == "apps/web-platform/infra/ci-ssh-key-root" ]]; then
   pass "WF.per-step-wd: every step naming terraform carries its own working-directory \${{ env.CI_SSH_KEY_DIR }} (= the root)"
 else
   fail "WF.per-step-wd: a terraform step lacks its own working-directory (tf-steps|with-wd|dir)" "$_psw"
@@ -840,7 +845,7 @@ _out="$(cd "$WORK" && env PATH="$STUB:$PATH" GITHUB_ENV="$_tv_env" bash -e "$WOR
 _names="$(sed -nE 's/^(TF_VAR_[a-z_]+)<<.*/\1/p' "$_tv_env" | sort | paste -sd, -)"
 cases=$((cases + 1))
 if [[ "$_rc" -eq 0 && "$_names" == "TF_VAR_cf_account_id,TF_VAR_cf_api_token,TF_VAR_cf_zone_id" \
-      && "$(grep -c '^::add-mask::' <<<"$_out")" -eq 3 && "$_out" != *"SYNTH-CF-API-TOKEN"$'\n'* \
+      && "$(grep -c '^::add-mask::' <<<"$_out")" -eq 3 && "$(grep -cxF 'SYNTH-CF-API-TOKEN' <<<"$_out")" -eq 0 \
       && "$(grep -cxF 'SYNTH-CF-API-TOKEN' "$_tv_env")" -eq 1 ]]; then
   pass "WF.tfvars: writes exactly TF_VAR_cf_api_token, TF_VAR_cf_account_id and TF_VAR_cf_zone_id (heredoc form), each masked first"
 else
@@ -1169,7 +1174,7 @@ PY
     expect_red token-id-uuid ROOT.token-secrets CSK_ROOT_DIR="$MUTANT"
   fi
   # M12 the three explicit reads replaced by a bulk doppler run
-  if mutate bulk-read "$WF" "1/1" 's/^          for name in CF_API_TOKEN CF_ACCOUNT_ID CF_ZONE_ID; do$/          doppler run -p soleur -c prd_terraform --name-transformer tf-var -- env > \/dev\/null; for name in; do/'; then
+  if mutate bulk-read "$WF" "1/1" 's/^          cf_api_token="\$(doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain)" || unreadable CF_API_TOKEN$/          cf_api_token="$(doppler run -p soleur -c prd_terraform --name-transformer tf-var -- printenv TF_VAR_cf_api_token)" || unreadable CF_API_TOKEN/'; then
     expect_red bulk-read WF.inputs-explicit CSK_WORKFLOW="$MUTANT"
   fi
   # M13 output in a NEW extra.tf.json
@@ -1230,10 +1235,10 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
   printf '\n=== ci-ssh-key-root: %d passed, %d failed, %d skipped ===\n\n' "$passes" "$fails" "$skips"
   exit 1
 fi
-# ZERO SLACK: BASE is the case count of a child run; MUTANTS the parent-only cases (control, P1, each code row's landing
-# assertion and expect_red, M10's expect_red, H1's two). Raised in the same edit that adds a row.
-ASSERT_FLOOR_BASE=0
-ASSERT_FLOOR_MUTANTS=0
+# ZERO SLACK (measured 2026-12-13): BASE 84 is the case count of a child run; MUTANTS 39 the parent-only cases (control,
+# P1, 17 code rows x (landing + expect_red), M10's expect_red, H1's two). Raised in the same edit that adds a row.
+ASSERT_FLOOR_BASE=84
+ASSERT_FLOOR_MUTANTS=39
 _floor=$((ASSERT_FLOOR_BASE + ASSERT_FLOOR_MUTANTS * (${CHILD:-0} != 1)))
 if [[ "$cases" -lt "$_floor" ]]; then
   printf '\n[FATAL] assertion floor: only %d assertion(s) ran, floor is %d. Arms were deleted, skipped, or the suite exited early.\n' \

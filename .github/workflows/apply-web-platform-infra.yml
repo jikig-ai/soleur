@@ -29,6 +29,8 @@ on:
       - "!apps/web-platform/infra/inngest-provision-rehearsal/**"
       # (#8189, ADR-220) git-data-root-key/, applied only by apply-git-data-root-key.yml.
       - "!apps/web-platform/infra/git-data-root-key/**"
+      # (#13786) ci-ssh-key-root/, applied only by apply-ci-ssh-key-root.yml.
+      - "!apps/web-platform/infra/ci-ssh-key-root/**"
       # (#11181 F3) lb-staging/: own root, own state key, cf-lb-overlay.yml only.
       - "!apps/web-platform/infra/lb-staging/**"
       - ".github/workflows/apply-web-platform-infra.yml"

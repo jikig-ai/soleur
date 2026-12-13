@@ -116,6 +116,8 @@ on:
       # (#8189) Same defect for the two workflows git-data-root-key.test.sh and
       # git-data-cutover-access.test.sh parse: a PR editing only one of them must run its guard.
       - ".github/workflows/apply-git-data-root-key.yml"
+      # (#13786) Same for the ci-ssh key root's workflow, which ci-ssh-key-root.test.sh parses and executes.
+      - ".github/workflows/apply-ci-ssh-key-root.yml"
       # (#11181) Same defect class for the cf-lb-overlay route: a PR editing ONLY the
       # workflow, its plan grader, or its suite would skip the guards that watch them.
       - ".github/workflows/cf-lb-overlay.yml"
@@ -1313,6 +1315,15 @@ jobs:
           TF_DATA_DIR: ${{ runner.temp }}/git-data-root-key-tf
         run: |
           terraform init -backend=false -input=false -lockfile=readonly
+          terraform validate
+
+      # (#13786) Same gap for the ci-ssh key root (nested, so the validate matrix never parses it).
+      - name: Terraform validate the ci-ssh key root
+        working-directory: apps/web-platform/infra/ci-ssh-key-root
+        env:
+          TF_DATA_DIR: ${{ runner.temp }}/ci-ssh-key-root-tf
+        run: |
+          terraform init -backend=false -lockfile=readonly -input=false
           terraform validate
 
       # (#9175) Same gap again: the inngest rehearsal root nests under the infra dir, so the

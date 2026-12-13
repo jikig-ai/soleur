@@ -2117,9 +2117,11 @@ if grep -qE '^resource "tls_private_key" "ci_ssh" \{$' "$ROOT/apps/web-platform/
 else
   fail "K2-name-pin: ci-ssh-key-root/key.tf must declare resource \"tls_private_key\" \"ci_ssh\" and resource \"doppler_secret\" \"deploy_ssh_private_key\", the names the gate matches"
 fi
-# Guard 2 mutation rows. sweepmut <python edit of s> copies the sweep with one edit (which must land).
+# Guard 2 mutation rows. sweepmut <python edit of s> copies the sweep with one edit (which must land). Its own mktemp
+# directory, never fxdir: fxdir's counter does not survive the $( ) subshell, so the next fixture row would reuse (and
+# inherit) whatever was left in the directory.
 sweepmut() {
-  local d; d="$(fxdir)"
+  local d; d="$(mktemp -d "$WORK/g2sw.XXXXXXXX")" || harness "mktemp"
   python3 -I - "$SWEEP" "$d/sweep.py" "$1" <<'PY' || harness "sweep edit did not land: $1"
 import sys
 src, dst, code = sys.argv[1:4]
@@ -2167,8 +2169,8 @@ krow "G2-5: a declaration scan that returns the empty set reds on its floor (own
 mkdir -p "$KT/apps/newthing/infra"; printf 'terraform {\n  backend "s3" {}\n}\n' > "$KT/apps/newthing/infra/main.tf"
 krow "G2-mustpass: an unrelated new root with a backend, added to OTHER_ROOTS, passes the drift row" drift \
   "$(sweepmut 's = s.replace("    \"infra/rundevoo-run\",\n])", "    \"infra/rundevoo-run\",\n    \"apps/newthing/infra\",\n])", 1)')" "$KT" "ok "
-krmut() { # <python edit of s over a copy of apply-ci-ssh-key-root.yml> -> dir
-  local d; d="$(fxdir)"
+krmut() { # <python edit of s over a copy of apply-ci-ssh-key-root.yml> -> dir (its own mktemp dir, as sweepmut's)
+  local d; d="$(mktemp -d "$WORK/g2wf.XXXXXXXX")" || harness "mktemp"
   cp "$WFDIR/apply-ci-ssh-key-root.yml" "$d/" || harness "copy apply-ci-ssh-key-root.yml"
   python3 -I - "$d/apply-ci-ssh-key-root.yml" "$1" <<'PY' || harness "key-root workflow edit did not land: $1"
 import sys

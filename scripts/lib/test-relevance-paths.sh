@@ -185,6 +185,7 @@ LINT_ORPHAN_BATTERY_PATHS=(
   "scripts/lib/repo-write-boundary.sh"                      # copied into the sandbox
   "apps/web-platform/infra/run-registered-suites.sh"        # copied; a REQUIRED_RUNNERS registration
   # --- consumed workflows, byte-identical to scripts/lint-orphan-consumed-workflows.txt (#9340) ---
+  ".github/workflows/apply-ci-ssh-key-root.yml"
   ".github/workflows/apply-delivery-gap-follower.yml"
   ".github/workflows/apply-deploy-pipeline-fix.yml"
   ".github/workflows/apply-git-data-root-key.yml"

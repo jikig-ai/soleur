@@ -1,0 +1,324 @@
+# (#13786, epic #12867 step 3, ADR-327 addendum 2026-12-13) Apply the ci-ssh privileged root
+# (apps/web-platform/infra/ci-ssh-key-root): the CI SSH key and its Cloudflare Access service token, minted into the
+# narrow Doppler project soleur-ci-ssh and the privileged state bucket, never into prd_terraform.
+#
+#   - Dispatch only, typed confirm first, environment reviewer (web-platform-infra-apply), serialized on
+#     ci-ssh-key-state. The main root's push apply excludes this root's directory.
+#   - The backend cannot be redirected: apply-refusals.sh refuses any exported TF_* outside its allow-set and any
+#     auto-loaded input before init, and the bucket is checked before init (the loader's output) and after it
+#     (.terraform/terraform.tfstate). The backend pair is the loader's GIT_DATA_ROOT_STATE_* pair only.
+#   - Terraform's inputs are three values read BY NAME from prd_terraform (no `doppler run`, no name transformer), so
+#     the main root's DEPLOY_SSH_PRIVATE_KEY and the rest of that config never enter this job's Terraform environment.
+#   - The allowlist admits a create of a declared address or a no-op, nothing else; the C2 rotation gate grades the
+#     saved plan (the first apply creates the key, so it needs the jump holder on a web host: run it in the web-1
+#     window); the apply is bound to the graded bytes.
+#   - The publish step prints exactly two marker lines (the public key and the fingerprint) for M2; the plan file is
+#     shredded; a non-success mails ops.
+#
+# Guarded by apps/web-platform/infra/ci-ssh-key-root.test.sh (it EXECUTES the validate, bucket-pre, bucket-post,
+# tfvars, allowlist and publish step bodies) and tests/scripts/test-jump-holder-gate.sh (the gate/bound/guard lines).
+# Orphan recovery after a partial apply: knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md.
+name: Apply ci-ssh key root (#13786)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type APPLY-CI-SSH-KEY-ROOT to confirm. Typo-guard only; the environment reviewer is the authorization."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  TERRAFORM_VERSION: "1.10.5"
+  CI_SSH_KEY_DIR: apps/web-platform/infra/ci-ssh-key-root
+
+jobs:
+  apply:
+    runs-on: ubuntu-24.04
+    environment: web-platform-infra-apply
+    timeout-minutes: 20
+    concurrency:
+      group: ci-ssh-key-state
+      cancel-in-progress: false
+    steps:
+      # FIRST, before any secret is read. The input arrives through env: and is compared as a literal.
+      - name: Validate dispatch inputs
+        id: validate
+        env:
+          CONFIRM_RAW: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          if [[ "$CONFIRM_RAW" != "APPLY-CI-SSH-KEY-ROOT" ]]; then
+            echo "::error::verdict=confirm_mismatch confirm must be exactly APPLY-CI-SSH-KEY-ROOT. Typo-guard only; the environment reviewer is the authorization."
+            exit 1
+          fi
+          echo "dispatch validated (create-or-no-op apply)"
+
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Load infra credentials (tiered)
+        # `id:` is load-bearing: the partial backend's bucket is this step's git-data-root-state-bucket output.
+        id: creds
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          git-data-root-state-migrated: ${{ vars.GIT_DATA_ROOT_STATE_MIGRATED }}
+          doppler-token-tf: true
+
+      # The loader aliases its TF_STATE_* pair (scoped to the legacy bucket) onto AWS_*, which the S3 backend reads by
+      # default. The privileged bucket answers only to the GIT_DATA_ROOT_STATE_* pair, so it overwrites both, with NO
+      # fallback (a missing pair is a refusal, never the legacy or prd_terraform pair) and never through
+      # -backend-config, which would store it in .terraform/ and the saved plan.
+      - name: Extract R2 backend credentials
+        run: |
+          set -euo pipefail
+          KEY_ID="${GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID:-}"
+          SECRET="${GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY:-}"
+          if [[ -z "$KEY_ID" || -z "$SECRET" ]]; then
+            echo "::error::verdict=ci_ssh_key_root_state_pair_missing the loader exported no complete GIT_DATA_ROOT_STATE_* pair, so the privileged bucket cannot be reached. Read the loader's verdict above; see infra-credential-tiers-8209.md."
+            exit 1
+          fi
+          printf '::add-mask::%s\n' "$KEY_ID"
+          printf '::add-mask::%s\n' "$SECRET"
+          # Heredoc delimiter form, not K=V: a newline-bearing value cannot inject a second $GITHUB_ENV line.
+          delim="SOLEUR_EOF_$(openssl rand -hex 12)"
+          { printf 'AWS_ACCESS_KEY_ID<<%s\n%s\n%s\n' "$delim" "$KEY_ID" "$delim"
+            printf 'AWS_SECRET_ACCESS_KEY<<%s\n%s\n%s\n' "$delim" "$SECRET" "$delim"; } >> "$GITHUB_ENV"
+
+      - name: Refuse any bucket but the privileged one (before init)
+        id: bucket-pre
+        env:
+          STATE_BUCKET: ${{ steps.creds.outputs.git-data-root-state-bucket }}
+        run: |
+          set -euo pipefail
+          if [[ "${STATE_BUCKET:-}" != "soleur-terraform-state-privileged" ]]; then
+            echo "::error::verdict=ci_ssh_key_root_bucket_refused stage=before-init the loader's bucket is '${STATE_BUCKET:-}', not soleur-terraform-state-privileged. This root's state holds the private key and the token secret; it is written only to the privileged bucket. Read the loader's verdict above."
+            exit 1
+          fi
+
+      - name: Terraform init (readonly lock, privileged bucket)
+        working-directory: ${{ env.CI_SSH_KEY_DIR }}
+        env:
+          STATE_BUCKET: ${{ steps.creds.outputs.git-data-root-state-bucket }}
+        run: |
+          set -euo pipefail
+          # Refuses an exported TF_* outside the allow-set (TF_CLI_ARGS*, TF_DATA_DIR, TF_WORKSPACE, TF_CLI_CONFIG_FILE,
+          # TERRAFORM_CONFIG), an auto-loaded input file, a local change, and a non-default workspace.
+          # shellcheck source=tests/scripts/lib/apply-refusals.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/apply-refusals.sh"
+          terraform init -input=false -lockfile=readonly -backend-config="bucket=${STATE_BUCKET}"
+
+      - name: Refuse any bucket but the privileged one (after init)
+        id: bucket-post
+        working-directory: ${{ env.CI_SSH_KEY_DIR }}
+        run: |
+          set -euo pipefail
+          b="$(jq -r '.backend.config.bucket // ""' .terraform/terraform.tfstate 2>/dev/null)" || b=""
+          if [[ "$b" != "soleur-terraform-state-privileged" ]]; then
+            echo "::error::verdict=ci_ssh_key_root_bucket_refused stage=after-init the initialized backend's bucket is '${b}', not soleur-terraform-state-privileged."
+            exit 1
+          fi
+
+      # Exactly three named values, each masked before it is written. No `doppler run`: nothing else in prd_terraform
+      # (the main root's DEPLOY_SSH_PRIVATE_KEY included) reaches this job's Terraform.
+      - name: Read Terraform inputs (three named values)
+        id: tfvars
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          set -euo pipefail
+          unreadable() { echo "::error::verdict=ci_ssh_key_root_input_unreadable name=$1 the read failed."; exit 1; }
+          # shellcheck disable=SC2034  # the three are read by indirection (${!v}) below
+          cf_api_token="$(doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain)" || unreadable CF_API_TOKEN
+          # shellcheck disable=SC2034
+          cf_account_id="$(doppler secrets get CF_ACCOUNT_ID -p soleur -c prd_terraform --plain)" || unreadable CF_ACCOUNT_ID
+          # shellcheck disable=SC2034
+          cf_zone_id="$(doppler secrets get CF_ZONE_ID -p soleur -c prd_terraform --plain)" || unreadable CF_ZONE_ID
+          for v in cf_api_token cf_account_id cf_zone_id; do
+            if [[ -z "${!v}" ]]; then
+              echo "::error::verdict=ci_ssh_key_root_input_empty name=${v} the read returned nothing."
+              exit 1
+            fi
+            printf '::add-mask::%s\n' "${!v}"
+          done
+          delim="SOLEUR_EOF_$(openssl rand -hex 12)"
+          { for v in cf_api_token cf_account_id cf_zone_id; do
+              printf 'TF_VAR_%s<<%s\n%s\n%s\n' "$v" "$delim" "${!v}" "$delim"
+            done; } >> "$GITHUB_ENV"
+
+      - name: Terraform plan
+        working-directory: ${{ env.CI_SSH_KEY_DIR }}
+        run: |
+          set -euo pipefail
+          terraform plan -input=false -no-color -out "$RUNNER_TEMP/tfplan"
+
+      # THE ALLOWLIST REFUSAL, judged per element. `terraform show -json` goes straight into jq and never to stdout:
+      # the plan carries the private key and the plan inputs. The program reads only .resource_changes[] .address,
+      # .change.actions, .change.importing and .previous_address, and prints only addresses and action words.
+      # Accepted: a create of a declared address, or a no-op (a re-run after a partial apply passes). Refused: any
+      # update, delete, replace or forget, any undeclared address (a data.* read included), an import, and a
+      # previous_address outside the declared set. create_addrs equals the root's addresses (ci-ssh-key-root.test.sh).
+      # NO `if:` and NO `continue-on-error` from here through the apply (pinned by the suite).
+      - name: Refuse any plan but creates and no-ops (allowlist)
+        id: allowlist
+        working-directory: ${{ env.CI_SSH_KEY_DIR }}
+        run: |
+          set -uo pipefail
+          program="$(cat <<'JQ'
+          def create_addrs: [
+            "cloudflare_zero_trust_access_policy.ci_ssh_service_token",
+            "cloudflare_zero_trust_access_service_token.ci_ssh",
+            "doppler_environment.ci_ssh_prd",
+            "doppler_project.ci_ssh",
+            "doppler_secret.ci_ssh_access_token_id",
+            "doppler_secret.ci_ssh_access_token_secret",
+            "doppler_secret.deploy_ssh_private_key",
+            "tls_private_key.ci_ssh"
+          ];
+          def declared($a): any(create_addrs[]; . == $a);
+          def allowed: declared(.[0]) and .[2] == null and (.[3] == null or declared(.[3]))
+                       and (.[1] == ["no-op"] or .[1] == ["create"]);
+          if length != 1 or (.[0] | type) != "object" or (.[0] | has("format_version") | not)
+             or (.[0].resource_changes | type) != "array" or (.[0].resource_changes | length) == 0
+          then "verdict=ci_ssh_key_root_plan_unreadable"
+          else
+            [.[0].resource_changes[] | [.address, .change.actions, .change.importing, .previous_address]] as $c
+            | if any($c[]; (.[0] | type) != "string" or (.[1] | type) != "array" or any(.[1][]; type != "string"))
+              then "verdict=ci_ssh_key_root_plan_unreadable"
+              else
+                [$c[] | select(allowed | not)] as $bad
+                | if ($bad | length) == 0
+                  then "verdict=ok", ($c[] | select(.[1] != ["no-op"]) | "change \(.[0]) \(.[1] | join(","))")
+                  else "verdict=ci_ssh_key_root_non_additive",
+                       ($bad[] | "refused \(.[0]) \(.[1] | join(","))\(if .[2] != null then " importing" else "" end)\(if .[3] != null and (declared(.[3]) | not) then " moved" else "" end)")
+                  end
+              end
+          end
+          JQ
+          )"
+          rc=0
+          report="$(terraform show -json "$RUNNER_TEMP/tfplan" | jq -r -s "$program")" || rc=$?
+          verdict="${report%%$'\n'*}"
+          if [[ "$rc" -ne 0 || -z "$verdict" ]]; then
+            echo "::error::verdict=ci_ssh_key_root_plan_unreadable the saved plan could not be read as JSON (rc=${rc}). An unreadable plan is not an empty plan."
+            exit 1
+          fi
+          case "$verdict" in
+            verdict=ok)
+              printf '%s\n' "$report"
+              n="$(grep -c '^change ' <<<"$report" || true)"
+              echo "changes=${n}" >> "$GITHUB_OUTPUT"
+              ;;
+            verdict=ci_ssh_key_root_plan_unreadable)
+              echo "::error::${verdict} the plan JSON is not a plan with a non-empty resource_changes list."
+              exit 1
+              ;;
+            verdict=ci_ssh_key_root_non_additive)
+              echo "::error::${verdict} this root applies only a create of one of its eight declared addresses or a no-op: never an update, delete, replace, forget, import, moved address or undeclared address. Any other change is a reviewed PR (M3 adds the remint path)."
+              printf '%s\n' "${report#*$'\n'}"
+              exit 1
+              ;;
+            *)
+              echo "::error::verdict=ci_ssh_key_root_plan_unreadable unexpected allowlist output."
+              exit 1
+              ;;
+          esac
+
+      # C2 (ADR-327): the plan creates tls_private_key.ci_ssh and doppler_secret.deploy_ssh_private_key on the first
+      # apply, so the gate reads the live jump holder and passes only on `clear` (the holder on a web host). The tunnel
+      # ids are read as scripts/jump-flip-preflight.sh reads them (CF_TUNNEL_ID, and CF_ACCOUNT_ID, already read
+      # above); the library reads CF_API_TOKEN itself and fails closed on any failed read. Its cause and remedy lines
+      # are the only verdict text.
+      - name: CI key rotation gate (C2)
+        id: gate
+        working-directory: ${{ env.CI_SSH_KEY_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          set -euo pipefail
+          TUNNEL_ID="$(doppler secrets get CF_TUNNEL_ID -p soleur -c prd_terraform --plain)" || { echo "::error::CF_TUNNEL_ID could not be read from prd_terraform; the gate cannot read the live jump holder. This apply has not run."; exit 1; }
+          TUNNEL_ACCOUNT_ID="${TF_VAR_cf_account_id:-}"
+          if [[ -z "$TUNNEL_ID" || -z "$TUNNEL_ACCOUNT_ID" ]]; then
+            echo "::error::the tunnel id or account id is empty; the gate cannot read the live jump holder. This apply has not run."
+            exit 1
+          fi
+          printf '::add-mask::%s\n' "$TUNNEL_ID"
+          printf '::add-mask::%s\n' "$TUNNEL_ACCOUNT_ID"
+          export TUNNEL_ID TUNNEL_ACCOUNT_ID
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate "$RUNNER_TEMP/tfplan" || exit 1
+
+      - name: Terraform apply (saved plan, gated)
+        working-directory: ${{ env.CI_SSH_KEY_DIR }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=tests/scripts/lib/apply-refusals.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/apply-refusals.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # F8's plan guard passes trivially here (no bastion or connector in this root); the sweep requires it.
+          bash "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh" connector-guard-plan "$RUNNER_TEMP/tfplan" || exit 1
+          ci_key_rotation_bound "$RUNNER_TEMP/tfplan" || exit 1
+          terraform apply -input=false "$RUNNER_TEMP/tfplan"
+
+      # The handoff to M2: the public key and its fingerprint, from STATE (no plan file), and nothing else.
+      - name: Publish the CI public key (two marker lines)
+        id: publish
+        working-directory: ${{ env.CI_SSH_KEY_DIR }}
+        env:
+          CHANGES: ${{ steps.allowlist.outputs.changes }}
+        run: |
+          set -euo pipefail
+          refuse() { echo "::error::verdict=ci_ssh_key_root_publish_refused reason=$1"; exit 1; }
+          case "${CHANGES:-}" in ''|*[!0-9]*) refuse changes_unreadable ;; esac
+          if [[ "$CHANGES" -gt 0 ]]; then result=applied; else result=noop; fi
+          state="$(terraform show -json | jq -c '[.values.root_module.resources[] | select(.address == "tls_private_key.ci_ssh") | .values | {public_key_openssh, public_key_fingerprint_sha256}]')"
+          pub="$(jq -r 'if length == 1 then .[0].public_key_openssh else "" end' <<<"$state" | head -n1)"
+          fp="$(jq -r 'if length == 1 then .[0].public_key_fingerprint_sha256 else "" end' <<<"$state")"
+          [[ "$pub" =~ ^ssh-ed25519\ [A-Za-z0-9+/]+=*$ ]] || refuse public_key_malformed
+          [[ "$fp" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || refuse fingerprint_malformed
+          { printf 'SOLEUR_CI_SSH_KEY_ROOT_PUBKEY=%s\n' "$pub"
+            printf 'SOLEUR_CI_SSH_KEY_ROOT_APPLY result=%s fingerprint=%s\n' "$result" "$fp"; } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # The plan embeds TF_VAR_doppler_token_tf. Hygiene; the ephemeral VM is the control. The only always() step.
+      - name: Shred the saved plan and the gate's binding records
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/tfplan" ]]; then
+            shred -u "$RUNNER_TEMP/tfplan" || rm -f "$RUNNER_TEMP/tfplan"
+          fi
+          rm -rf "$RUNNER_TEMP/jump-gate-bind"
+
+  notify-ci-ssh-key-root-apply:
+    needs: [apply]
+    if: always() && needs.apply.result != 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Email ops on a non-green ci-ssh key root apply
+        if: always()
+        uses: ./.github/actions/notify-ops-email
+        with:
+          subject: "Apply ci-ssh key root: run not successful"
+          resend-api-key: ${{ secrets.RESEND_API_KEY }}
+          # Workflow-context scalars only; never a step log or plan bytes.
+          body: |
+            <p>The <strong>Apply ci-ssh key root</strong> run for <code>${{ github.sha }}</code> was
+            not successful (failed, cancelled or rejected); a partial apply is possible; read the refusal verdict,
+            then re-dispatch (apply result <code>${{ needs.apply.result }}</code>).</p>
+            <p>Nothing is down: the callers still use the main root's key and token until M3.</p>
+            <p>Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}</p>
