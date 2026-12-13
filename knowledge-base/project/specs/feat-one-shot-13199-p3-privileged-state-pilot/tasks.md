@@ -9,11 +9,11 @@ One PR: #14068. Lane defaulted to cross-domain (no spec.md; TR2 fail-closed).
 
 ## Phase 1 — Tooling (plan Phase A)
 
-- [ ] 1.1 Write `plugins/soleur/test/git-data-root-key-state-account.test.sh` (RED): extract the init step body with PyYAML, stub `terraform` to write a synthesized-host `.terraform/terraform.tfstate`, assert notice and warning; Guard 1 rows 1-3; no real account id in the file (A1)
-- [ ] 1.2 Add the endpoint notice to `.github/workflows/apply-git-data-root-key.yml` as new lines after the init command; no account literal, no R2 host, never non-zero; run `bash apps/web-platform/infra/git-data-root-key.test.sh`, `bash tests/scripts/test-infra-privileged-tier-census.sh`, `bun test plugins/soleur/test/r2-legacy-endpoint-shrink.test.ts` (A2)
-- [ ] 1.3 Write `plugins/soleur/test/r2-state-move.test.sh` (RED) with the fake R2 (enforces `Content-MD5`, `If-None-Match`, `If-Match`; records argv and config channel; injectable poll window); Guard 2 rows 1-22 and H1-H3 (A3)
-- [ ] 1.4 Write `scripts/r2-state-move.sh`: constants block, mode-to-config fit, `--help` table, key-prefix binding, modes `copy-and-prove`, `verify`, `probe-legacy`, `state-meta`, `delete-destination`; no census opener string; `shellcheck` clean; suite GREEN (A3)
-- [ ] 1.5 Write the runbook `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`: shared model, P3 copy-paste lines per cutover step, pre-flight, owner paste lines, progress protocol and resume section, fingerprint diff, receipt template, rollback per stage, Q6 recovery path, revert note; no SSH (A4)
+- [ ] 1.1 Write `plugins/soleur/test/git-data-root-key-state-account.test.sh` (RED): extract the init step body with PyYAML, stub `terraform` to write a synthesized-host `.terraform/terraform.tfstate` only during `init`, assert notice and warning; Guard 1 rows 1-11; `print_results <N>` floor; missing python3/PyYAML/jq fails; no real account id or R2 host in the file (A1)
+- [ ] 1.2 Add the endpoint notice to `.github/workflows/apply-git-data-root-key.yml` as new lines after the init command; host printed only if it matches `^[a-f0-9]{32}\.r2\.cloudflarestorage\.com$` else `unexpected_shape`; no account literal, no R2 host, never non-zero; run `bash apps/web-platform/infra/git-data-root-key.test.sh`, `bash tests/scripts/test-infra-privileged-tier-census.sh`, `bun test plugins/soleur/test/r2-legacy-endpoint-shrink.test.ts` (A2)
+- [ ] 1.3 Write `plugins/soleur/test/r2-state-move.test.sh` (RED) with a closed-set fake R2 via `R2_STATE_MOVE_TOOLDIR` (per-host synthesized credential check, `If-None-Match` on PUT, no DELETE conditional, `Content-MD5` not enforced; refusal log; records argv, env names, config channel; network blocked; poll interval injectable to 0); Guard 2 rows 1-49 and H0-H6 (A3)
+- [ ] 1.4 Write `scripts/r2-state-move.sh`: constants block with absolute tool paths, D10 hardening (xtrace refusal, `ulimit -c 0`, `export -n`, `-K /dev/fd/N` per pair, `--disable --proto =https --globoff`, timeouts, one `say` output function, jq `2>/dev/null` + `try`), mode-to-config fit, `--help` table, key-prefix binding, modes `key-prefixes`, `copy-and-prove`, `verify`, `probe-legacy` (HEAD, clock, positive control), `state-meta --side`, `delete-destination` (no `If-Match`, ETag re-read, post-delete listing); no census opener string; `shellcheck` clean; suite GREEN (A3)
+- [ ] 1.5 Write the runbook `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`: shared model, P3 copy-paste lines per cutover step (every `doppler run` with `--no-fallback` and the `env -u … bash --noprofile --norc -p` launch), pre-flight (incl. `soleur-git-data-prd` heartbeat read via `scripts/lib/bearer-curl.sh`), forward-first host-incident path, complete rollback endings, owner paste lines, progress protocol and resume section, fingerprint diff, receipt template, rollback per stage, Q6 recovery path, revert note; no SSH (A4)
 - [ ] 1.6 Dated pointer in `knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md` (two places) (A5)
 - [ ] 1.7 Two `AFFECTED_*_PATHS` arrays in `scripts/lib/test-affected-paths.sh`; `bash scripts/lint-orphan-test-suites.sh` (A6)
 
@@ -26,7 +26,7 @@ One PR: #14068. Lane defaulted to cross-domain (no spec.md; TR2 fail-closed).
 - [ ] 2.5 ADR-329 dated note, ADR-241 amendment entry (B6)
 - [ ] 2.6 Two `model.c4` descriptions, `bash scripts/regenerate-c4-model.sh`, vitest C4 suites, `c4-canonical`, `c4-count-parity`, `c4-model-freshness` (B7)
 - [ ] 2.7 Post the P4 checklist line on #13199 (B9)
-- [ ] 2.8 File the T+30 deletion issue before the fence (B10)
+- [ ] 2.8 File the T+30 deletion issue before the fence, gated on a rehearsed Q6 rebuild and a lifecycle re-read (B10, CTO D8)
 - [ ] 2.9 Revert recipe: scratch detached worktree revert run, record in runbook (B12)
 
 ## Phase 3 — Legal records (after the entity read)
@@ -44,10 +44,10 @@ One PR: #14068. Lane defaulted to cross-domain (no spec.md; TR2 fail-closed).
 
 ## Phase 5 — Cutover (holds; each act on the owner's typed go)
 
-- [ ] 5.1 Pre-flight; baseline dispatch from main (hold); readiness (ready, green, CLEAN)
-- [ ] 5.2 Mints (reserved); branch config create (reserved); reach check (Class R); four keys (reserved); names check (Class R)
-- [ ] 5.3 Disable + `copy-and-prove` (one go); control `probe-legacy --expect open` (Class R)
+- [ ] 5.1 Pre-flight (heartbeat up, `--no-fallback` present); baseline dispatch from main (hold); readiness (ready, green, CLEAN; entity read and three bucket-posture reads Checked)
+- [ ] 5.2 Mints (reserved); branch config create (reserved); token-list check reads 0 (Class R); four keys (reserved); names check (Class R); `key-prefixes` (5a); control `probe-legacy --expect open` records the old prefix (5b)
+- [ ] 5.3 Disable + `copy-and-prove --reject-key-prefix <old> --expect-key-prefix <new>` (one go); pre-revoke check (CLEAN, heartbeat up)
 - [ ] 5.4 Re-check CLEAN; revoke (reserved, T0); `probe-legacy --expect refused` (Class R); `verify` (Class R)
-- [ ] 5.5 `prd` overwrite (reserved); `probe-legacy` with the new prefix and `state-meta` positive control (Class R)
-- [ ] 5.6 Temporary token delete (reserved); branch config delete (hold); names-only listing (Class R)
+- [ ] 5.5 `prd` overwrite (reserved); `probe-legacy --positive-control soleur` with the new prefix and `state-meta --side soleur` (Class R); heartbeat read before every step from T0
+- [ ] 5.6 Temporary token delete (reserved); branch config delete and `doppler run clean` (hold); names-only listing (Class R)
 - [ ] 5.7 Merge go: soleur:ship, wait for MERGED, enable, dispatch, headSha check, watch; `state-meta`; receipt on #13199 (AC13-AC15)
