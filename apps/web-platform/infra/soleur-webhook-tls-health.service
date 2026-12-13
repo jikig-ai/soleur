@@ -5,7 +5,9 @@ After=soleur-webhook-tls.service
 [Service]
 Type=oneshot
 SyslogIdentifier=webhook-tls-health
-TimeoutStartSec=45
+# 120s (#13782): TLS probes 29s + journal read 11s + two systemctl calls with no timeout wrapper (sd-bus
+# default 25s each) + the parse and logger; a run killed here emits no health row at all.
+TimeoutStartSec=120
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
