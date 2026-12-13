@@ -1,0 +1,1247 @@
+#!/usr/bin/env bash
+#
+# (#13786, epic #12867 step 3, plan Guards 1 and 3) Drift-guards for the ci-ssh privileged root and its apply workflow.
+#
+# WHAT THIS PROTECTS (plan 2026-12-13-feat-ci-key-custody-move-plan.md, Guard Contract):
+#   - apps/web-platform/infra/ci-ssh-key-root/ declares exactly the eight addresses of M1 (compared by identity, derived
+#     from every file Terraform loads there, *.tf.json and auto-loaded inputs included), keeps a partial backend with its
+#     own state key and no bucket literal, prevent_destroy on every key holder and on the Access token, mints only into
+#     the narrow Doppler project soleur-ci-ssh (config prd), wires the Access client id (not the token UUID) into the
+#     Doppler copy, and includes its OWN token in its Access policy by reference; and none of: output, nonsensitive(,
+#     local_file, local-exec, provisioner, terraform_remote_state, doppler_service_token, github_*, hcloud,
+#     ignore_changes, data/import/moved/removed/module/check.
+#   - .github/workflows/apply-ci-ssh-key-root.yml stays dispatch-only, SHA-pinned, reviewer-gated
+#     (web-platform-infra-apply), serialized on ci-ssh-key-state, refuses a redirected backend (apply-refusals.sh and a
+#     bucket check before and after init), reads exactly three named values from prd_terraform (never `doppler run`),
+#     applies only a plan the allowlist accepts (a create of a declared address or a no-op), runs every terraform step
+#     in its own working-directory, publishes exactly two marker lines, shreds the plan and mails ops on any non-success.
+#   Properties pinned elsewhere are not repeated here: the gate/bound adjacency, the connector-guard line and BLOCK_A
+#   shape (tests/scripts/test-jump-holder-gate.sh, Guard 2), the Tier-B backend pair precedence (census G1i-ck) and the
+#   endpoint form (plugins/soleur/test/r2-legacy-endpoint-shrink.test.ts).
+#
+# THE STEP BODIES ARE EXECUTED, NOT RE-DECLARED. The validate, bucket-pre, bucket-post, tfvars, allowlist and publish
+# step bodies are extracted by step id (PyYAML) and run with PATH-stubbed terraform/doppler that serve synthesized
+# fixtures (cq-test-fixtures-synthesized-only: every value is a fabricated placeholder or an ED25519 key generated into
+# the scratch dir at test time). A stub exits 64 on any invocation it was not written for.
+#
+# MUTATION BATTERY (harness of git-data-root-key.test.sh). Every code row copies the file under test, applies one sed
+# edit, asserts it landed on exactly the expected deleted/added line counts, points an override (CSK_ROOT_DIR,
+# CSK_WORKFLOW, CSK_APPLY_WF) at the copy and re-runs this suite as a child, requiring the NAMED case to print FAIL.
+# Fixture rows (Guard 3) run in place. Every row is DECLARED when it starts and COUNTED only on a RED verdict.
+#
+#   row  guard  kind     edit / fixture                                                     must go RED
+#   G3.1 G3     fixture  one create, then ["update"] on doppler_secret.deploy_ssh_private_key G3.fixture-update
+#   G3.2 G3     fixture  ["delete","create"] on tls_private_key.ci_ssh                       G3.fixture-replace
+#   G3.3 G3     fixture  a forget                                                           G3.fixture-forget
+#   G3.4 G3     fixture  a create of an undeclared address                                  G3.fixture-undeclared
+#   G3.5 G3     fixture  empty / unparseable plan JSON (two cases)                          G3.fixture-empty, -garbage
+#   G3.6 G3     fixture  ["no-op"] with change.importing                                    G3.fixture-importing
+#   G3.7 G3     fixture  ["no-op"] with a previous_address outside the set (moved)          G3.fixture-moved
+#   M1   G1     code     output in a NEW file extra.tf                                       ROOT.census
+#   M2   G1     code     prevent_destroy dropped from doppler_secret.ci_ssh_access_token_secret ROOT.prevent-destroy.<it>
+#   M3   G1     code     bucket literal in the backend                                       ROOT.backend
+#   M4   G1     code     project = "soleur" on one doppler_secret                            ROOT.narrow-project
+#   M5   G1     code     tls_private_key.ci_ssh renamed ci_ssh_v2                            ROOT.address-set
+#   M6   G1     code     push trigger                                                        WF.dispatch-only
+#   M7   G1     code     environment: infra-privileged                                       WF.apply-gate
+#   M8   G1     code     if: always() on the allowlist step                                  WF.allowlist-gates-apply
+#   M9   G1     code     the publish jq prints .values whole                                 WF.publish-exact
+#   M10  G1     code     ROOT_DIR pointed at an empty directory                              [FATAL] census over nothing
+#   M11  G1     code     the token-id secret wired to .id instead of .client_id              ROOT.token-secrets
+#   M12  G1     code     the three explicit reads replaced by doppler run --name-transformer WF.inputs-explicit
+#   M13  G1     code     output in a NEW file extra.tf.json                                  ROOT.closed-world
+#   M14  G1     code     a ci.auto.tfvars file                                               ROOT.closed-world
+#   M15  G1     code     apply step's working-directory moved to defaults.run                WF.per-step-wd
+#   M16  G1     code     the policy includes a literal token UUID                            ROOT.policy-own-token
+#   M17  G1     code     the apply-refusals.sh source dropped from the init step             WF.env-refusal
+#   M18  G1     code     the post-init bucket check dropped                                  WF.bucket-refusal
+#   H1   harn   code     fail() redefined as a no-op                                         [FATAL] instrument
+#   P1   must-PASS       the root's resources in one file, reversed, extra comments/whitespace (child green)
+#   P2   must-PASS       if: always() on the shred step (it is there today; WF.shred passes)
+#
+# Registered by presence (apps/web-platform/infra/run-registered-suites.sh, suite-shard-legs.tsv).
+set -uo pipefail
+export TMPDIR="${TMPDIR:-/var/tmp}"
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "${DIR}/../../.." && pwd)"
+SELF="${DIR}/$(basename "${BASH_SOURCE[0]}")"
+
+CSK_DIR="${CSK_ROOT_DIR:-${DIR}/ci-ssh-key-root}"
+PARENT_LOCK="${DIR}/.terraform.lock.hcl"
+WF="${CSK_WORKFLOW:-${ROOT}/.github/workflows/apply-ci-ssh-key-root.yml}"
+APPLY_WF="${CSK_APPLY_WF:-${ROOT}/.github/workflows/apply-web-platform-infra.yml}"
+INFRA_VALIDATION_WF="${ROOT}/.github/workflows/infra-validation.yml"
+CHILD="${CSK_CHILD:-0}"
+
+MUTANT_FLOOR=27
+
+passes=0
+fails=0
+skips=0
+cases=0
+mutants=0   # rows that produced a RED verdict
+declared=0  # rows started; the floor requires mutants == declared
+pass() { passes=$((passes + 1)); printf '  ok   %s\n' "$1"; }
+fail() { fails=$((fails + 1)); printf '  FAIL %s\n' "$1"; [[ -n "${2:-}" ]] && printf '       %s\n' "$2"; return 0; }
+
+printf '\n=== ci-ssh-key-root ===\n\n'
+
+# ── 0. INSTRUMENT SELF-TEST ────────────────────────────────────────────────────────
+# Each verdict helper must move its own counter by exactly one; reported directly, never through the helpers.
+_st_p=$passes; _st_f=$fails
+pass "SELFTEST pass helper" >/dev/null
+fail "SELFTEST fail helper" >/dev/null
+if [[ "$passes" -ne $((_st_p + 1)) || "$fails" -ne $((_st_f + 1)) ]]; then
+  printf '\n[FATAL] instrument self-test: pass()/fail() did not each move their counter by one (passes %d->%d, fails %d->%d).\n' \
+    "$_st_p" "$passes" "$_st_f" "$fails" >&2
+  exit 1
+fi
+passes=$_st_p; fails=$_st_f
+
+# Canonical copy of plugins/soleur/test/test-helpers.sh's guard (the fixture-dir-operand-assert
+# suite pins every tracked copy byte-identical, so do not reformat it). Executed as a statement
+# before a copy out of an override-supplied tree ($RK_DIR / $PARENT_DIR come from the environment
+# in child runs) so the P1b relative-operand ratchet can see the operand is absolute.
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
+WORK="$(mktemp -d -t csk.XXXXXXXX)" || { printf '[FATAL] mktemp failed\n' >&2; exit 2; }
+trap 'rm -rf "$WORK"' EXIT
+
+for f in "$WF" "$APPLY_WF" "$INFRA_VALIDATION_WF" "$PARENT_LOCK"; do
+  cases=$((cases + 1))
+  if [[ -f "$f" ]]; then pass "PRE.file-present: ${f#"$ROOT"/}"; else fail "PRE.file-present: missing $f"; fi
+done
+cases=$((cases + 1))
+if [[ -d "$CSK_DIR" && -f "$CSK_DIR/.terraform.lock.hcl" ]]; then
+  pass "PRE.root-present: root directory and its lock file exist"
+else
+  fail "PRE.root-present: $CSK_DIR or its .terraform.lock.hcl is missing"
+fi
+cases=$((cases + 1))
+if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import yaml' 2>/dev/null && command -v jq >/dev/null 2>&1 \
+     && command -v ssh-keygen >/dev/null 2>&1; then
+  pass "PRE.tools: python3 + PyYAML + jq + ssh-keygen available"
+else
+  fail "PRE.tools: python3 with PyYAML, jq and ssh-keygen are required — the arms below cannot run and must not read as green"
+fi
+
+fact() {  # <facts> <key> -> value of the first KEY=... line
+  awk -v k="$2=" 'index($0, k) == 1 { print substr($0, length(k) + 1); exit }' <<<"$1"
+}
+
+# THE DECLARED SET (the anchor: a literal here, compared by identity to the files and to the allowlist).
+WANT_ADDRS="cloudflare_zero_trust_access_policy.ci_ssh_service_token,cloudflare_zero_trust_access_service_token.ci_ssh,doppler_environment.ci_ssh_prd,doppler_project.ci_ssh,doppler_secret.ci_ssh_access_token_id,doppler_secret.ci_ssh_access_token_secret,doppler_secret.deploy_ssh_private_key,tls_private_key.ci_ssh"
+WANT_ENV="web-platform-infra-apply"
+
+# ── 1. THE ROOT (every file Terraform loads; comments stripped) ────────────────────
+ROOT_FACTS="$(python3 -I - "$CSK_DIR" "$PARENT_LOCK" <<'PY' 2>&1
+import glob, json, os, re, sys
+
+d, parent_lock = sys.argv[1], sys.argv[2]
+
+def strip(text):
+    # Full-line and trailing comments (#, //) outside strings; block comments /* */.
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    out = []
+    for line in text.splitlines():
+        res, q, i = "", False, 0
+        while i < len(line):
+            c = line[i]
+            if c == '"' and (i == 0 or line[i - 1] != "\\"):
+                q = not q
+            if not q and (c == "#" or line.startswith("//", i)):
+                break
+            res += c; i += 1
+        out.append(res)
+    return "\n".join(out)
+
+tf = sorted(glob.glob(os.path.join(d, "*.tf")))
+loaded_other = sorted(set(
+    glob.glob(os.path.join(d, "*.tf.json")) + glob.glob(os.path.join(d, "terraform.tfvars"))
+    + glob.glob(os.path.join(d, "terraform.tfvars.json")) + glob.glob(os.path.join(d, "*.auto.tfvars"))
+    + glob.glob(os.path.join(d, "*.auto.tfvars.json"))
+    + [p for p in tf if re.search(r"(^|_)override\.tf$", os.path.basename(p))]))
+print("FILES=%d" % len(tf))
+print("LOADED_OTHER=%s" % ",".join(os.path.basename(p) for p in loaded_other))
+t = "\n".join(strip(open(p).read()) for p in tf)
+raw_other = "\n".join(open(p, errors="replace").read() for p in loaded_other)
+
+addrs = set("%s.%s" % m for m in re.findall(r'^\s*resource\s+"([a-z0-9_]+)"\s+"([a-z0-9_]+)"', t, re.M))
+for p in loaded_other:
+    if p.endswith(".tf.json"):
+        try:
+            doc = json.load(open(p))
+        except ValueError:
+            addrs.add("<unparseable:%s>" % os.path.basename(p)); continue
+        rs = doc.get("resource") if isinstance(doc, dict) else None
+        for r in (rs if isinstance(rs, list) else [rs]):
+            if isinstance(r, dict):
+                for ty, v in r.items():
+                    for b in (v if isinstance(v, list) else [v]):
+                        if isinstance(b, dict):
+                            addrs.update("%s.%s" % (ty, nm) for nm in b)
+print("ADDRS=%s" % ",".join(sorted(addrs)))
+
+def bodies(text, header_re):
+    out = []
+    for m in re.finditer(header_re, text, re.M):
+        i = text.index("{", m.start())
+        depth = 0
+        for j in range(i, len(text)):
+            if text[j] == "{":
+                depth += 1
+            elif text[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    out.append(text[i + 1:j]); break
+    return out
+
+def block(text, header_re):
+    b = bodies(text, header_re)
+    return b[0] if b else None
+
+def top_attrs(body):
+    out, depth = {}, 0
+    for line in (body or "").splitlines():
+        s = line.strip()
+        if depth == 0:
+            m = re.match(r'^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$', s)
+            if m and not m.group(2).endswith("{"):
+                out[m.group(1)] = m.group(2).strip()
+        depth += line.count("{") - line.count("}")
+    return out
+
+def res(ty, nm):
+    return block(t, r'^\s*resource\s+"%s"\s+"%s"\s*\{' % (ty, nm)) or ""
+
+both = t + "\n" + raw_other
+census = {
+    "output": len(re.findall(r'^\s*output\s+"', t, re.M)) + len(re.findall(r'"output"\s*:', raw_other)),
+    "nonsensitive": both.count("nonsensitive("),
+    "local_file": both.count("local_file"),
+    "local-exec": both.count("local-exec"),
+    "provisioner": len(re.findall(r'\bprovisioner\b', both)),
+    "terraform_remote_state": both.count("terraform_remote_state"),
+    "doppler_service_token": both.count("doppler_service_token"),
+    "github": len(re.findall(r'\bgithub_[a-z_]+|provider\s+"github"', both)),
+    "hcloud": len(re.findall(r'\bhcloud', both)),
+    "ignore_changes": both.count("ignore_changes"),
+    "adopt": len(re.findall(r'^\s*(data|import|moved|removed|module|check)\b', t, re.M)),
+    "prd_terraform": both.count("prd_terraform"),
+}
+print("CENSUS=%s" % ",".join("%s:%d" % kv for kv in sorted(census.items())))
+
+backend = block(t, r'^\s*backend\s+"s3"\s*\{') or ""
+ba = top_attrs(backend)
+print("BACKEND=%s|%s|%d|%s|%d" % (ba.get("key", ""), ba.get("bucket", ""), len(re.findall(r'^\s*key\s*=', backend, re.M)),
+                                  ba.get("use_lockfile", ""), len(re.findall(r'^\s*endpoints\s*=', backend, re.M))))
+
+for addr in ["tls_private_key.ci_ssh", "doppler_project.ci_ssh", "doppler_environment.ci_ssh_prd",
+             "doppler_secret.deploy_ssh_private_key", "doppler_secret.ci_ssh_access_token_id",
+             "doppler_secret.ci_ssh_access_token_secret", "cloudflare_zero_trust_access_service_token.ci_ssh"]:
+    ty, nm = addr.split(".")
+    lc = block(res(ty, nm), r'^\s*lifecycle\s*\{') or ""
+    print("PD_%s=%d" % (addr, 1 if top_attrs(lc).get("prevent_destroy") == "true" else 0))
+
+print("ATTR_TLS=%s" % top_attrs(res("tls_private_key", "ci_ssh")).get("algorithm", ""))
+print("ATTR_DPROJ=%s" % top_attrs(res("doppler_project", "ci_ssh")).get("name", ""))
+a = top_attrs(res("doppler_environment", "ci_ssh_prd"))
+print("ATTR_DENV=%s|%s" % (a.get("slug", ""), a.get("project", "")))
+secrets = re.findall(r'^\s*resource\s+"doppler_secret"\s+"([a-z0-9_]+)"', t, re.M)
+narrow = [nm for nm in secrets
+          if top_attrs(res("doppler_secret", nm)).get("project") == "doppler_project.ci_ssh.name"
+          and top_attrs(res("doppler_secret", nm)).get("config") == "doppler_environment.ci_ssh_prd.slug"
+          and top_attrs(res("doppler_secret", nm)).get("visibility") == '"masked"']
+print("DSEC_NARROW=%d|%d" % (len(secrets), len(narrow)))
+def sec(nm):
+    a = top_attrs(res("doppler_secret", nm))
+    return "%s=%s" % (a.get("name", ""), a.get("value", ""))
+print("DSEC=%s" % ",".join(sec(nm) for nm in ["deploy_ssh_private_key", "ci_ssh_access_token_id", "ci_ssh_access_token_secret"]))
+
+tok = res("cloudflare_zero_trust_access_service_token", "ci_ssh")
+a = top_attrs(tok)
+lc = top_attrs(block(tok, r'^\s*lifecycle\s*\{') or "")
+print("TOKEN=%s|%s|%s|%s|%s" % (a.get("account_id", ""), a.get("duration", ""), 1 if "min_days_for_renewal" in a else 0,
+                                lc.get("create_before_destroy", ""), a.get("name", "")))
+
+pol = res("cloudflare_zero_trust_access_policy", "ci_ssh_service_token")
+a = top_attrs(pol)
+inc = top_attrs(block(pol, r'^\s*include\s*\{') or "")
+pre = block(block(pol, r'^\s*lifecycle\s*\{') or "", r'^\s*precondition\s*\{') or ""
+locs = {}
+for lb in bodies(t, r'^\s*locals\s*\{'):
+    locs.update(top_attrs(lb))
+app = a.get("application_id", "")
+m = re.fullmatch(r"local\.([a-z0-9_]+)", app)
+app_val = locs.get(m.group(1), "") if m else ""
+uuid = r'"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"'
+print("POLICY=%s|%s|%s|%s|%s" % (a.get("zone_id", ""), a.get("decision", ""), a.get("precedence", ""),
+                                 re.sub(r"\s+", "", inc.get("service_token", "")), 1 if a.get("account_id") else 0))
+print("POLICY_APP=%d|%d|%d" % (1 if m else 0, 1 if re.fullmatch(uuid, app_val) else 0,
+                               1 if m and ("local.%s" % m.group(1)) in pre and "regex(" in pre else 0))
+print("POLICY_APP_ID=%s" % app_val.strip('"'))
+
+vars_ = re.findall(r'^\s*variable\s+"([a-z0-9_]+)"', t, re.M)
+print("VARS=%s" % ",".join(sorted(vars_)))
+ndef, sens = 0, []
+for v in vars_:
+    vb = top_attrs(block(t, r'^\s*variable\s+"%s"\s*\{' % v) or "")
+    ndef += 1 if "default" in vb else 0
+    if vb.get("sensitive") == "true": sens.append(v)
+print("VAR_DEFAULTS=%d" % ndef)
+print("VAR_SENSITIVE=%s" % ",".join(sorted(sens)))
+
+def norm(s):
+    return re.sub(r"\s+", " ", s or "").strip()
+print("PROVIDERS=%s|%s|%d" % (norm(block(t, r'^\s*provider\s+"doppler"\s*\{')), norm(block(t, r'^\s*provider\s+"cloudflare"\s*\{')),
+                              len(re.findall(r'^\s*provider\s+"', t, re.M))))
+
+def lockv(path):
+    try:
+        s = open(path).read()
+    except OSError:
+        return {}
+    return dict(re.findall(r'provider "registry\.terraform\.io/([^"]+)" \{\s*\n\s*version\s*=\s*"([^"]+)"', s))
+ml = lockv(os.path.join(d, ".terraform.lock.hcl"))
+pl = lockv(parent_lock)
+rp = block(t, r'^\s*required_providers\s*\{') or ""
+print("REQUIRED_SOURCES=%s" % ",".join(sorted(set(s.lower() for s in re.findall(r'source\s*=\s*"([^"]+)"', rp)))))
+print("LOCK_NAMES=%s" % ",".join(sorted(ml)))
+print("LOCK_PARENT_MISMATCH=%s" % ",".join(sorted(k for k in ml if pl.get(k) != ml[k])))
+PY
+)" || ROOT_FACTS="PROBE_FAILED=1"
+
+cases=$((cases + 1))
+if [[ "$(fact "$ROOT_FACTS" PROBE_FAILED)" == "1" || -z "$(fact "$ROOT_FACTS" FILES)" ]]; then
+  fail "ROOT.probe: the HCL probe did not run" "$(printf '%s' "$ROOT_FACTS" | tail -3)"
+else
+  pass "ROOT.probe: the HCL probe ran"
+fi
+
+# CENSUS LOWER BOUND, reported directly (never via fail()): a census over zero files bans nothing (row M10).
+_files="$(fact "$ROOT_FACTS" FILES)"
+if [[ "${_files:-0}" -lt 1 ]]; then
+  printf '\n[FATAL] root census scanned %s .tf file(s) under %s — a census over nothing is vacuous.\n' "${_files:-0}" "$CSK_DIR" >&2
+  exit 1
+fi
+
+cases=$((cases + 1))
+if [[ -z "$(fact "$ROOT_FACTS" LOADED_OTHER)" ]]; then
+  pass "ROOT.closed-world: Terraform loads only plain *.tf here (no *.tf.json, tfvars, auto.tfvars or override file)"
+else
+  fail "ROOT.closed-world: files Terraform auto-loads beyond plain *.tf exist" "$(fact "$ROOT_FACTS" LOADED_OTHER)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$ROOT_FACTS" ADDRS)" == "$WANT_ADDRS" ]]; then
+  pass "ROOT.address-set: exactly the eight declared addresses, by identity (*.tf and *.tf.json)"
+else
+  fail "ROOT.address-set: declared addresses differ from the eight" "got: $(fact "$ROOT_FACTS" ADDRS)"
+fi
+
+cases=$((cases + 1))
+_want_census="adopt:0,doppler_service_token:0,github:0,hcloud:0,ignore_changes:0,local-exec:0,local_file:0,nonsensitive:0,output:0,prd_terraform:0,provisioner:0,terraform_remote_state:0"
+if [[ "$(fact "$ROOT_FACTS" CENSUS)" == "$_want_census" ]]; then
+  pass "ROOT.census: no output/nonsensitive(/local_file/local-exec/provisioner/remote state/service token/github/hcloud/ignore_changes/adoption block/prd_terraform across every loaded file"
+else
+  fail "ROOT.census: a banned construct appears" "got: $(fact "$ROOT_FACTS" CENSUS)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$ROOT_FACTS" BACKEND)" == '"web-platform/ci-ssh-key-root/terraform.tfstate"||1|false|1' ]]; then
+  pass "ROOT.backend: one key web-platform/ci-ssh-key-root/terraform.tfstate, no bucket literal (partial), use_lockfile = false, one endpoints line"
+else
+  fail "ROOT.backend: backend drifted (key|bucket|key-count|use_lockfile|endpoints)" "$(fact "$ROOT_FACTS" BACKEND)"
+fi
+
+for _a in tls_private_key.ci_ssh doppler_project.ci_ssh doppler_environment.ci_ssh_prd doppler_secret.deploy_ssh_private_key \
+          doppler_secret.ci_ssh_access_token_id doppler_secret.ci_ssh_access_token_secret \
+          cloudflare_zero_trust_access_service_token.ci_ssh; do
+  cases=$((cases + 1))
+  if [[ "$(fact "$ROOT_FACTS" "PD_${_a}")" == "1" ]]; then
+    pass "ROOT.prevent-destroy.${_a}: lifecycle prevent_destroy = true"
+  else
+    fail "ROOT.prevent-destroy.${_a}: prevent_destroy = true is missing from its lifecycle block"
+  fi
+done
+
+cases=$((cases + 1))
+if [[ "$(fact "$ROOT_FACTS" ATTR_TLS)" == '"ED25519"' && "$(fact "$ROOT_FACTS" ATTR_DPROJ)" == '"soleur-ci-ssh"' \
+      && "$(fact "$ROOT_FACTS" ATTR_DENV)" == '"prd"|doppler_project.ci_ssh.name' \
+      && "$(fact "$ROOT_FACTS" DSEC_NARROW)" == "3|3" ]]; then
+  pass "ROOT.narrow-project: ED25519 key; project soleur-ci-ssh, environment prd in it; all three doppler_secret write project doppler_project.ci_ssh.name, config doppler_environment.ci_ssh_prd.slug, masked"
+else
+  fail "ROOT.narrow-project: a secret or the environment escapes the narrow project (tls|project|env|secrets/narrow)" \
+    "$(fact "$ROOT_FACTS" ATTR_TLS)|$(fact "$ROOT_FACTS" ATTR_DPROJ)|$(fact "$ROOT_FACTS" ATTR_DENV)|$(fact "$ROOT_FACTS" DSEC_NARROW)"
+fi
+
+cases=$((cases + 1))
+_want_dsec='"DEPLOY_SSH_PRIVATE_KEY"=tls_private_key.ci_ssh.private_key_openssh,"CI_SSH_ACCESS_TOKEN_ID"=cloudflare_zero_trust_access_service_token.ci_ssh.client_id,"CI_SSH_ACCESS_TOKEN_SECRET"=cloudflare_zero_trust_access_service_token.ci_ssh.client_secret'
+if [[ "$(fact "$ROOT_FACTS" DSEC)" == "$_want_dsec" ]]; then
+  pass "ROOT.token-secrets: the Doppler copies hold the private key, the Access client_id (not the token UUID .id) and client_secret"
+else
+  fail "ROOT.token-secrets: a Doppler copy is wired to the wrong value (the bridge sends client_id as the Access client id)" "$(fact "$ROOT_FACTS" DSEC)"
+fi
+
+cases=$((cases + 1))
+_tok="$(fact "$ROOT_FACTS" TOKEN)"
+IFS='|' read -r _t_acct _t_dur _t_min _t_cbd _t_name <<<"$_tok"
+if [[ "$_t_acct" == "var.cf_account_id" && "$_t_dur" == '"8760h"' && "$_t_min" == "0" && "$_t_cbd" == "true" \
+      && "$_t_name" =~ ^\"[a-z0-9-]+\"$ && "$_t_name" != '"github-actions-ci-ssh"' ]]; then
+  pass "ROOT.token: account var.cf_account_id, duration 8760h, no min_days_for_renewal, create_before_destroy, a name distinct from the main root's github-actions-ci-ssh"
+else
+  fail "ROOT.token: the Access service token drifted (account|duration|min_days|cbd|name)" "$_tok"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$ROOT_FACTS" POLICY)" == 'var.cf_zone_id|"non_identity"|2|[cloudflare_zero_trust_access_service_token.ci_ssh.id]|0' ]]; then
+  pass "ROOT.policy-own-token: zone-scoped (var.cf_zone_id) non_identity policy, precedence 2, including this root's own token by reference"
+else
+  fail "ROOT.policy-own-token: the policy does not include this root's own token by reference, or drifted (zone|decision|precedence|include|account)" \
+    "$(fact "$ROOT_FACTS" POLICY)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$ROOT_FACTS" POLICY_APP)" == "1|1|1" ]]; then
+  pass "ROOT.policy-app: application_id is a local holding a UUID literal ($(fact "$ROOT_FACTS" POLICY_APP_ID)), with a regex precondition on that local"
+else
+  fail "ROOT.policy-app: the ssh application id must be a committed UUID literal behind a shape precondition (local|uuid|precondition)" "$(fact "$ROOT_FACTS" POLICY_APP)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$ROOT_FACTS" VARS)" == "cf_account_id,cf_api_token,cf_zone_id,doppler_token_tf" \
+      && "$(fact "$ROOT_FACTS" VAR_DEFAULTS)" == "0" && "$(fact "$ROOT_FACTS" VAR_SENSITIVE)" == "cf_api_token,doppler_token_tf" ]]; then
+  pass "ROOT.variables: exactly cf_account_id, cf_api_token, cf_zone_id, doppler_token_tf; no defaults; the two tokens sensitive"
+else
+  fail "ROOT.variables: variable set drifted (vars|defaults|sensitive)" \
+    "$(fact "$ROOT_FACTS" VARS)|$(fact "$ROOT_FACTS" VAR_DEFAULTS)|$(fact "$ROOT_FACTS" VAR_SENSITIVE)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$ROOT_FACTS" PROVIDERS)" == "doppler_token = var.doppler_token_tf|api_token = var.cf_api_token|2" ]]; then
+  pass "ROOT.providers: exactly two provider blocks, doppler on var.doppler_token_tf and cloudflare on var.cf_api_token"
+else
+  fail "ROOT.providers: provider blocks drifted" "$(fact "$ROOT_FACTS" PROVIDERS)"
+fi
+
+cases=$((cases + 1))
+_lock_names="$(fact "$ROOT_FACTS" LOCK_NAMES)"
+if [[ "$_lock_names" == "cloudflare/cloudflare,dopplerhq/doppler,hashicorp/tls" && "$_lock_names" == "$(fact "$ROOT_FACTS" REQUIRED_SOURCES)" \
+      && -z "$(fact "$ROOT_FACTS" LOCK_PARENT_MISMATCH)" ]]; then
+  pass "ROOT.lock: the lock pins exactly cloudflare, doppler and tls, each at the main root lock's version"
+else
+  fail "ROOT.lock: locked providers drifted from required_providers or from the main root's lock" \
+    "lock=${_lock_names} required=$(fact "$ROOT_FACTS" REQUIRED_SOURCES) parent-mismatch=$(fact "$ROOT_FACTS" LOCK_PARENT_MISMATCH)"
+fi
+
+# ── 2. THE WORKFLOW (PyYAML; `on:` read as wf.get(True) or wf.get("on")) ───────────
+WF_FACTS="$(python3 -I - "$WF" "$APPLY_WF" "$INFRA_VALIDATION_WF" "$WORK" <<'PY' 2>&1
+import fnmatch, json, os, re, sys, yaml
+
+wf_path, apply_path, iv_path, work = sys.argv[1:5]
+raw = open(wf_path).read()
+wf = yaml.safe_load(raw)
+on = wf.get(True) or wf.get("on") or {}
+if isinstance(on, str):
+    on = {on: None}
+print("ON=%s" % ",".join(sorted(on.keys())))
+print("INPUTS=%s" % ",".join(sorted((((on.get("workflow_dispatch") or {}).get("inputs")) or {}).keys())))
+print("PERMS=%s" % json.dumps(wf.get("permissions"), sort_keys=True))
+jobs = wf.get("jobs") or {}
+print("JOBS=%s" % ",".join(sorted(jobs.keys())))
+wenv = wf.get("env") or {}
+apply = jobs.get("apply") or {}
+conc = apply.get("concurrency") or {}
+print("APPLY_GATE=%s|%s|%s|%d" % (apply.get("environment", ""), apply.get("timeout-minutes", ""),
+      conc.get("group", "") if isinstance(conc, dict) else "",
+      1 if isinstance(conc, dict) and conc.get("cancel-in-progress", None) is False else 0))
+print("JOB_PERMS_OK=%d" % (1 if all((j.get("permissions") in (None, {"contents": "read"})) for j in jobs.values()) else 0))
+print("WF_ENV_DIR=%s" % wenv.get("CI_SSH_KEY_DIR", ""))
+
+steps = apply.get("steps") or []
+def resolve(v):
+    v = str(v)
+    m = re.fullmatch(r"\$\{\{\s*env\.([A-Z_]+)\s*\}\}", v)
+    return str(wenv.get(m.group(1), "")) if m else v
+st = [s for s in steps if str(s.get("uses", "")).startswith("hashicorp/setup-terraform@")]
+w = (st[0].get("with") or {}) if len(st) == 1 else {}
+print("SETUP_TF=%d|%s|%d" % (len(st), resolve(w.get("terraform_version", "")), 1 if w.get("terraform_wrapper", None) is False else 0))
+
+code_lines = [l for l in raw.splitlines() if not re.match(r"^\s*#", l)]
+code = "\n".join(code_lines)
+uses = [l for l in code_lines if re.match(r"^\s*(-\s+)?uses:\s*", l)]
+remote = [l for l in uses if not re.search(r"uses:\s*\./", l)]
+pinned = [l for l in remote if re.search(r"uses:\s*[^@\s]+@[0-9a-f]{40} # v", l)]
+print("PINS=%d|%d" % (len(remote), len(pinned)))
+
+runs = [str(s.get("run", "")) for j in jobs.values() for s in (j.get("steps") or [])]
+bans = {
+    "upload-artifact": code.count("upload-artifact"),
+    "terraform_output": len(re.findall(r"\bterraform output\b", code)),
+    "TF_LOG": code.count("TF_LOG"),
+    "run_inputs_interp": sum(r.count("${{ inputs.") for r in runs),
+    "replace_flag": code.count("-replace"),
+    "chdir": code.count("-chdir"),
+    "JUMP_GATE_CHDIR": code.count("JUMP_GATE_CHDIR"),
+    "defaults": (1 if "defaults" in wf else 0) + sum(1 for j in jobs.values() if "defaults" in j),
+}
+print("BANS=%s" % ",".join("%s:%d" % kv for kv in sorted(bans.items())))
+
+val = next((s for s in steps if s.get("id") == "validate"), None)
+print("VALIDATE_FIRST=%d" % (1 if steps and steps[0] is val else 0))
+print("CONFIRM_ENV=%d" % (1 if ((val or {}).get("env") or {}) == {"CONFIRM_RAW": "${{ inputs.confirm }}"}
+                            and '"APPLY-CI-SSH-KEY-ROOT"' in str((val or {}).get("run", "")) else 0))
+cr = next((s for s in steps if s.get("id") == "creds"), None)
+print("LOADER=%d" % (1 if cr and cr.get("uses") == "./.github/actions/infra-credentials" and (cr.get("with") or {}) == {
+    "doppler-token-infra-privileged": "${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}",
+    "doppler-token-legacy": "${{ secrets.DOPPLER_TOKEN }}",
+    "git-data-root-state-migrated": "${{ vars.GIT_DATA_ROOT_STATE_MIGRATED }}",
+    "doppler-token-tf": True} else 0))
+
+def idx(pred):
+    return [i for i, s in enumerate(steps) if pred(s)]
+def sid(x):
+    return idx(lambda s: s.get("id") == x)
+tfsteps = idx(lambda s: re.search(r"\bterraform\b", str(s.get("run", ""))))
+wd_ok = [i for i in tfsteps if steps[i].get("working-directory") == "${{ env.CI_SSH_KEY_DIR }}"]
+print("PER_STEP_WD=%d|%d|%s" % (len(tfsteps), len(wd_ok), resolve("${{ env.CI_SSH_KEY_DIR }}")))
+
+init = idx(lambda s: re.search(r"\bterraform init\b", str(s.get("run", ""))))
+initrun = str(steps[init[0]].get("run", "")) if len(init) == 1 else ""
+il = [l.strip() for l in initrun.splitlines() if not l.strip().startswith("#")]
+src = [i for i, l in enumerate(il) if l == 'source "${GITHUB_WORKSPACE}/tests/scripts/lib/apply-refusals.sh"']
+ti = [i for i, l in enumerate(il) if re.match(r"terraform init\b", l)]
+print("INIT=%d|%d|%d|%d" % (len(init), 1 if src and ti and src[0] < ti[0] else 0,
+      1 if re.search(r'terraform init -input=false -lockfile=readonly -backend-config="bucket=\$\{STATE_BUCKET\}"', initrun) else 0,
+      1 if len(init) == 1 and (steps[init[0]].get("env") or {}).get("STATE_BUCKET") == "${{ steps.creds.outputs.git-data-root-state-bucket }}" else 0))
+ap = idx(lambda s: re.search(r"\bterraform apply\b", str(s.get("run", ""))))
+aprun = str(steps[ap[0]].get("run", "")) if len(ap) == 1 else ""
+print("APPLY_REFUSAL=%d" % (1 if 'source "${GITHUB_WORKSPACE}/tests/scripts/lib/apply-refusals.sh"' in aprun else 0))
+
+pre, post = sid("bucket-pre"), sid("bucket-post")
+print("BUCKET_ORDER=%d" % (1 if len(pre) == 1 and len(post) == 1 and len(init) == 1 and pre[0] < init[0] < post[0]
+                           and (steps[pre[0]].get("env") or {}).get("STATE_BUCKET") == "${{ steps.creds.outputs.git-data-root-state-bucket }}"
+                           and steps[post[0]].get("working-directory") == "${{ env.CI_SSH_KEY_DIR }}" else 0))
+
+plan_out = [r for r in runs if re.search(r"terraform plan\b[^\n]*-out \"\$RUNNER_TEMP/tfplan\"", r)]
+applyr = [r for r in runs if re.search(r"terraform apply -input=false \"\$RUNNER_TEMP/tfplan\"", r)]
+print("PLAN_APPLY_SAVED=%d|%d" % (len(plan_out), len(applyr)))
+
+reads = sorted(re.findall(r"doppler secrets get ([A-Z_]+) -p soleur -c prd_terraform --plain", code))
+print("DOPPLER_READS=%s" % ",".join(reads))
+print("DOPPLER_BULK=%d" % (len(re.findall(r"doppler run\b", code)) + code.count("--name-transformer")))
+tv = sid("tfvars")
+tvrun = str(steps[tv[0]].get("run", "")) if len(tv) == 1 else ""
+print("TFVARS_READS=%s" % ",".join(sorted(re.findall(r"doppler secrets get ([A-Z_]+)", tvrun))))
+
+al, gt = sid("allowlist"), sid("gate")
+if len(al) == 1:
+    body = str(steps[al[0]].get("run", ""))
+    open(os.path.join(work, "allowlist.sh"), "w").write(body)
+    m = re.search(r"def create_addrs:\s*\[(.*?)\];", body, re.S)
+    print("CREATE_SET=%s" % (",".join(sorted(re.findall(r'"([^"]+)"', m.group(1)))) if m else ""))
+    body_code = "\n".join("" if re.match(r"^\s*#", l) else l for l in body.splitlines())
+    print("ALLOW_VERDICTS=%s" % ",".join(sorted(set(re.findall(r"verdict=([a-z_]+)", body_code)))))
+    a0 = al[0]
+    gate = (len(ap) == 1 and len(gt) == 1 and a0 < gt[0] < ap[0]
+            and all("if" not in steps[i] and "continue-on-error" not in steps[i] for i in range(a0, ap[0] + 1))
+            and "continue-on-error" not in apply)
+    print("ALLOWLIST_GATE=%d" % (1 if gate else 0))
+if len(gt) == 1:
+    g = str(steps[gt[0]].get("run", ""))
+    print("GATE_TUNNEL=%d" % (1 if re.search(r"doppler secrets get CF_TUNNEL_ID ", g) and "export TUNNEL_ID TUNNEL_ACCOUNT_ID" in g
+                              and "TUNNEL_ACCOUNT_ID=\"${TF_VAR_cf_account_id" in g
+                              and g.count("::add-mask::") >= 2 else 0))
+for x in ("validate", "bucket-pre", "bucket-post", "tfvars", "publish"):
+    s = sid(x)
+    if len(s) == 1:
+        open(os.path.join(work, x + ".sh"), "w").write(str(steps[s[0]].get("run", "")))
+pb = sid("publish")
+print("PUBLISH_ENV=%d" % (1 if len(pb) == 1 and len(ap) == 1 and pb[0] > ap[0]
+                          and (steps[pb[0]].get("env") or {}) == {"CHANGES": "${{ steps.allowlist.outputs.changes }}"}
+                          and steps[pb[0]].get("working-directory") == "${{ env.CI_SSH_KEY_DIR }}" else 0))
+
+shred = [s for s in steps if str(s.get("if", "")).strip() == "always()" and "shred" in str(s.get("run", ""))
+         and "$RUNNER_TEMP/tfplan" in str(s.get("run", "")) and "$RUNNER_TEMP/jump-gate-bind" in str(s.get("run", ""))]
+always_steps = [s for s in steps if "always()" in str(s.get("if", ""))]
+print("SHRED=%d|%d" % (len(shred), len(always_steps)))
+
+notify = jobs.get("notify-ci-ssh-key-root-apply") or {}
+needs = notify.get("needs") or []
+needs = [needs] if isinstance(needs, str) else needs
+nsteps = notify.get("steps") or []
+mail = [s for s in nsteps if s.get("uses") == "./.github/actions/notify-ops-email"
+        and (s.get("with") or {}).get("resend-api-key") == "${{ secrets.RESEND_API_KEY }}"]
+mail_ok = len(mail) == 1 and all(("if" not in m or str(m.get("if")).strip() == "always()") and "continue-on-error" not in m for m in mail)
+body = str(((mail[0].get("with") or {}).get("body")) if mail else "")
+print("NOTIFY=%d|%d|%d|%d|%d|%d" % (1 if notify else 0, 1 if "apply" in needs else 0,
+      1 if str(notify.get("if", "")).strip() == "always() && needs.apply.result != 'success'" else 0,
+      1 if "environment" not in notify else 0, 1 if mail_ok else 0,
+      1 if "not successful (failed, cancelled or rejected); a partial apply is possible; read the refusal verdict, then re-dispatch" in re.sub(r"\s+", " ", body) else 0))
+
+aw = yaml.safe_load(open(apply_path))
+aon = aw.get(True) or aw.get("on") or {}
+paths = [str(p) for p in (((aon.get("push") or {}).get("paths")) or [])]
+def routes(path):
+    hit = False
+    for p in paths:
+        neg = p.startswith("!")
+        if fnmatch.fnmatch(path, p[1:] if neg else p):
+            hit = not neg
+    return hit
+print("EXCL=%d|%d|%d" % (1 if "!apps/web-platform/infra/ci-ssh-key-root/**" in paths else 0,
+                         0 if routes("apps/web-platform/infra/ci-ssh-key-root/key.tf") else 1,
+                         1 if routes("apps/web-platform/infra/ci-ssh-key.tf") else 0))
+
+iv = yaml.safe_load(open(iv_path))
+ivon = iv.get(True) or iv.get("on") or {}
+ivpaths = [str(p) for p in (((ivon.get("pull_request") or {}).get("paths")) or [])]
+ivsteps = [s for j in (iv.get("jobs") or {}).values() for s in (j.get("steps") or [])]
+vs = [s for s in ivsteps if s.get("working-directory") == "apps/web-platform/infra/ci-ssh-key-root"
+      and "terraform init -backend=false -lockfile=readonly" in str(s.get("run", "")) and "terraform validate" in str(s.get("run", ""))
+      and str((s.get("env") or {}).get("TF_DATA_DIR", "")).startswith("${{ runner.temp }}")]
+print("IV=%d|%d" % (1 if any(fnmatch.fnmatch("apps/web-platform/infra/ci-ssh-key-root/key.tf", p) for p in ivpaths) else 0, len(vs)))
+PY
+)" || WF_FACTS="PROBE_FAILED=1"
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" PROBE_FAILED)" == "1" || -z "$(fact "$WF_FACTS" JOBS)" ]]; then
+  fail "WF.probe: the workflow probe did not run" "$(printf '%s' "$WF_FACTS" | tail -3)"
+else
+  pass "WF.probe: the workflow probe ran"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" ON)" == "workflow_dispatch" && "$(fact "$WF_FACTS" INPUTS)" == "confirm" ]]; then
+  pass "WF.dispatch-only: the only trigger is workflow_dispatch, with exactly the input confirm"
+else
+  fail "WF.dispatch-only: triggers/inputs are '$(fact "$WF_FACTS" ON)'/'$(fact "$WF_FACTS" INPUTS)'"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" PERMS)" == '{"contents": "read"}' && "$(fact "$WF_FACTS" JOB_PERMS_OK)" == "1" \
+      && "$(fact "$WF_FACTS" JOBS)" == "apply,notify-ci-ssh-key-root-apply" ]]; then
+  pass "WF.jobs: exactly {apply, notify-ci-ssh-key-root-apply}, contents: read everywhere"
+else
+  fail "WF.jobs: job set or permissions drifted" "jobs=$(fact "$WF_FACTS" JOBS) perms=$(fact "$WF_FACTS" PERMS) job_perms=$(fact "$WF_FACTS" JOB_PERMS_OK)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" APPLY_GATE)" == "${WANT_ENV}|20|ci-ssh-key-state|1" ]]; then
+  pass "WF.apply-gate: environment ${WANT_ENV}, timeout 20, concurrency ci-ssh-key-state with cancel-in-progress false"
+else
+  fail "WF.apply-gate: environment/timeout/concurrency drifted (env|timeout|group|cip-false)" "$(fact "$WF_FACTS" APPLY_GATE)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" SETUP_TF)" == "1|1.10.5|1" && "$(fact "$WF_FACTS" PINS)" =~ ^([1-9][0-9]*)\|\1$ ]]; then
+  pass "WF.sha-pins: every remote action SHA-pinned; setup-terraform once at 1.10.5, wrapper off"
+else
+  fail "WF.sha-pins: pins or setup-terraform drifted" "setup=$(fact "$WF_FACTS" SETUP_TF) pins=$(fact "$WF_FACTS" PINS)"
+fi
+
+cases=$((cases + 1))
+_want_bans="JUMP_GATE_CHDIR:0,TF_LOG:0,chdir:0,defaults:0,replace_flag:0,run_inputs_interp:0,terraform_output:0,upload-artifact:0"
+if [[ "$(fact "$WF_FACTS" BANS)" == "$_want_bans" ]]; then
+  pass "WF.bans: no upload-artifact, terraform output, TF_LOG, \${{ inputs. }} in a run, -replace, -chdir, JUMP_GATE_CHDIR or defaults"
+else
+  fail "WF.bans: a banned construct appears" "$(fact "$WF_FACTS" BANS)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" VALIDATE_FIRST)" == "1" && "$(fact "$WF_FACTS" CONFIRM_ENV)" == "1" && "$(fact "$WF_FACTS" LOADER)" == "1" ]]; then
+  pass "WF.validate-and-loader: the confirm check is the first step (input via env), and the loader is called with exactly the four inputs, doppler-token-tf: true"
+else
+  fail "WF.validate-and-loader: (validate-first|confirm-env|loader)" "$(fact "$WF_FACTS" VALIDATE_FIRST)|$(fact "$WF_FACTS" CONFIRM_ENV)|$(fact "$WF_FACTS" LOADER)"
+fi
+
+cases=$((cases + 1))
+_psw="$(fact "$WF_FACTS" PER_STEP_WD)"
+if [[ "$_psw" =~ ^([1-9][0-9]*)\|\1\|apps/web-platform/infra/ci-ssh-key-root$ && "$(fact "$WF_FACTS" WF_ENV_DIR)" == "apps/web-platform/infra/ci-ssh-key-root" ]]; then
+  pass "WF.per-step-wd: every step naming terraform carries its own working-directory \${{ env.CI_SSH_KEY_DIR }} (= the root)"
+else
+  fail "WF.per-step-wd: a terraform step lacks its own working-directory (tf-steps|with-wd|dir)" "$_psw"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" INIT)" == "1|1|1|1" && "$(fact "$WF_FACTS" APPLY_REFUSAL)" == "1" ]]; then
+  pass "WF.env-refusal: the init step sources apply-refusals.sh before terraform init -input=false -lockfile=readonly -backend-config=\"bucket=\${STATE_BUCKET}\", and the apply step sources it again"
+else
+  fail "WF.env-refusal: the TF_* refusal or the readonly init drifted (init-steps|refusal-before-init|init-line|bucket-env / apply-refusal)" \
+    "$(fact "$WF_FACTS" INIT) / $(fact "$WF_FACTS" APPLY_REFUSAL)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" BUCKET_ORDER)" == "1" ]]; then
+  pass "WF.bucket-refusal: a bucket check before init (the loader's output) and one after it (.terraform/terraform.tfstate)"
+else
+  fail "WF.bucket-refusal: the bucket-pre / bucket-post steps are missing or out of order"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" PLAN_APPLY_SAVED)" == "1|1" ]]; then
+  pass "WF.saved-plan: one plan -out \"\$RUNNER_TEMP/tfplan\" and one apply of exactly that file"
+else
+  fail "WF.saved-plan: (plan -out|apply saved)" "$(fact "$WF_FACTS" PLAN_APPLY_SAVED)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" DOPPLER_READS)" == "CF_ACCOUNT_ID,CF_API_TOKEN,CF_TUNNEL_ID,CF_ZONE_ID" && "$(fact "$WF_FACTS" DOPPLER_BULK)" == "0" \
+      && "$(fact "$WF_FACTS" TFVARS_READS)" == "CF_ACCOUNT_ID,CF_API_TOKEN,CF_ZONE_ID" ]]; then
+  pass "WF.inputs-explicit: prd_terraform is read only by name (CF_API_TOKEN, CF_ACCOUNT_ID, CF_ZONE_ID for Terraform; CF_TUNNEL_ID for the gate); no doppler run, no name transformer"
+else
+  fail "WF.inputs-explicit: a bulk or extra prd_terraform read (reads|bulk|tfvars)" \
+    "$(fact "$WF_FACTS" DOPPLER_READS)|$(fact "$WF_FACTS" DOPPLER_BULK)|$(fact "$WF_FACTS" TFVARS_READS)"
+fi
+
+cases=$((cases + 1))
+if [[ -n "$(fact "$WF_FACTS" CREATE_SET)" && "$(fact "$WF_FACTS" CREATE_SET)" == "$(fact "$ROOT_FACTS" ADDRS)" \
+      && "$(fact "$WF_FACTS" CREATE_SET)" == "$WANT_ADDRS" ]]; then
+  pass "G3.create-set-parity: the allowlist's create_addrs equals the root's declared set and the suite's literal"
+else
+  fail "G3.create-set-parity: create_addrs differs from the root's addresses" "create=$(fact "$WF_FACTS" CREATE_SET) root=$(fact "$ROOT_FACTS" ADDRS)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" ALLOWLIST_GATE)" == "1" ]]; then
+  pass "WF.allowlist-gates-apply: allowlist, then gate, then the one apply, with no if:/continue-on-error on any step between (nor on the job)"
+else
+  fail "WF.allowlist-gates-apply: the allowlist no longer gates the apply (an if: or continue-on-error, or the order)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" GATE_TUNNEL)" == "1" ]]; then
+  pass "WF.gate-tunnel: the gate step reads CF_TUNNEL_ID by name, takes the account from TF_VAR_cf_account_id, masks both and exports TUNNEL_ID and TUNNEL_ACCOUNT_ID"
+else
+  fail "WF.gate-tunnel: the gate step's tunnel-id export drifted"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" SHRED)" == "1|1" ]]; then
+  pass "WF.shred: one if: always() step (the only one) shreds \$RUNNER_TEMP/tfplan and removes \$RUNNER_TEMP/jump-gate-bind"
+else
+  fail "WF.shred: (shred-steps|always-steps)" "$(fact "$WF_FACTS" SHRED)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" NOTIFY)" == "1|1|1|1|1|1" ]]; then
+  pass "WF.notify-job: needs apply, if: always() && result != success, no environment, one ungated mail step, the partial-apply body"
+else
+  fail "WF.notify-job: (present|needs|if|no-env|mail|body)" "$(fact "$WF_FACTS" NOTIFY)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" EXCL)" == "1|1|1" ]]; then
+  pass "APPLY.path-exclusion: the main push apply excludes apps/web-platform/infra/ci-ssh-key-root/** (and still routes ci-ssh-key.tf)"
+else
+  fail "APPLY.path-exclusion: (literal|excluded|control)" "$(fact "$WF_FACTS" EXCL)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" IV)" == "1|1" ]]; then
+  pass "IV.validated: infra-validation.yml's PR paths route the root, and one step validates it (-backend=false -lockfile=readonly, TF_DATA_DIR under runner.temp)"
+else
+  fail "IV.validated: (paths|validate-steps)" "$(fact "$WF_FACTS" IV)"
+fi
+
+# ── 3. EXECUTED STEP BODIES ────────────────────────────────────────────────────────
+STUB="$WORK/bin"
+mkdir -p "$STUB"
+cat > "$STUB/terraform" <<'SH'
+#!/usr/bin/env bash
+# Synthesized-fixture stub. `terraform show -json <saved plan>` serves $FIXTURE; `terraform show -json` with no operand
+# (state) serves $STATE_FIXTURE. Anything else is an unexpected invocation.
+if [[ "${1:-}" == "show" && "${2:-}" == "-json" ]]; then
+  if [[ $# -eq 3 && "$3" == "${RUNNER_TEMP:-}/tfplan" ]]; then
+    [[ "${STUB_SHOW_RC:-0}" -eq 0 ]] || exit "$STUB_SHOW_RC"
+    cat "$FIXTURE"; exit 0
+  fi
+  if [[ $# -eq 2 && -n "${STATE_FIXTURE:-}" ]]; then
+    cat "$STATE_FIXTURE"; exit 0
+  fi
+fi
+echo "terraform stub: unexpected invocation: $*" >&2
+exit 64
+SH
+cat > "$STUB/doppler" <<'SH'
+#!/usr/bin/env bash
+# Synthesized-fixture stub: `doppler secrets get <NAME> -p soleur -c prd_terraform --plain` prints a fixed placeholder
+# per allowed name; any other invocation is refused.
+case "$*" in
+  "secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain") printf 'SYNTH-CF-API-TOKEN' ;;
+  "secrets get CF_ACCOUNT_ID -p soleur -c prd_terraform --plain") printf '0123456789abcdef0123456789abcdef' ;;
+  "secrets get CF_ZONE_ID -p soleur -c prd_terraform --plain") [[ -n "${STUB_ZONE_EMPTY:-}" ]] || printf 'fedcba9876543210fedcba9876543210' ;;
+  *) echo "doppler stub: unexpected invocation" >&2; exit 64 ;;
+esac
+SH
+chmod +x "$STUB/terraform" "$STUB/doppler"
+
+for _x in validate bucket-pre bucket-post tfvars allowlist publish; do
+  cases=$((cases + 1))
+  if [[ -s "$WORK/$_x.sh" ]]; then pass "EXTRACT.$_x: the $_x step body extracted by step id"; else fail "EXTRACT.$_x: no step with id $_x"; fi
+done
+
+# validate
+for _c in "APPLY-CI-SSH-KEY-ROOT:0" "apply-ci-ssh-key-root:1" "APPLY-CI-SSH-KEY-ROOT :1" ":1" "APPLY-GIT-DATA-ROOT-KEY:1"; do
+  _in="${_c%:*}"; _want="${_c##*:}"
+  _out="$(cd "$WORK" && env CONFIRM_RAW="$_in" bash -e "$WORK/validate.sh" 2>&1)"; _rc=$?
+  cases=$((cases + 1))
+  if [[ ( "$_want" == 0 && "$_rc" -eq 0 ) || ( "$_want" == 1 && "$_rc" -ne 0 ) ]]; then
+    pass "WF.validate: confirm '${_in}' -> $([[ "$_want" == 0 ]] && echo accepted || echo refused)"
+  else
+    fail "WF.validate: confirm '${_in}' rc=$_rc (want $([[ "$_want" == 0 ]] && echo 0 || echo non-zero))" "$_out"
+  fi
+done
+
+# bucket-pre: the loader's output must be the privileged bucket.
+for _c in "soleur-terraform-state-privileged:0" "soleur-terraform-state:1" ":1" "soleur-terraform-state-privileged-x:1"; do
+  _in="${_c%:*}"; _want="${_c##*:}"
+  _out="$(cd "$WORK" && env STATE_BUCKET="$_in" bash -e "$WORK/bucket-pre.sh" 2>&1)"; _rc=$?
+  cases=$((cases + 1))
+  if [[ ( "$_want" == 0 && "$_rc" -eq 0 ) || ( "$_want" == 1 && "$_rc" -ne 0 && "$_out" == *"verdict=ci_ssh_key_root_bucket_refused"* ) ]]; then
+    pass "WF.bucket-pre: loader bucket '${_in}' -> $([[ "$_want" == 0 ]] && echo accepted || echo refused)"
+  else
+    fail "WF.bucket-pre: loader bucket '${_in}' rc=$_rc" "$_out"
+  fi
+done
+
+# bucket-post: the initialized backend's bucket, read from .terraform/terraform.tfstate.
+_bp() {  # <label> <tfstate-json or ''> <want 0|1>
+  local d="$WORK/bp-$1"
+  mkdir -p "$d/.terraform"
+  [[ -n "$2" ]] && printf '%s\n' "$2" > "$d/.terraform/terraform.tfstate"
+  local out rc
+  out="$(cd "$d" && bash -e "$WORK/bucket-post.sh" 2>&1)"; rc=$?
+  cases=$((cases + 1))
+  if [[ ( "$3" == 0 && "$rc" -eq 0 ) || ( "$3" == 1 && "$rc" -ne 0 && "$out" == *"verdict=ci_ssh_key_root_bucket_refused"* ) ]]; then
+    pass "WF.bucket-post: $1 -> $([[ "$3" == 0 ]] && echo accepted || echo refused)"
+  else
+    fail "WF.bucket-post: $1 rc=$rc" "$out"
+  fi
+}
+_bp privileged '{"backend":{"type":"s3","config":{"bucket":"soleur-terraform-state-privileged"}}}' 0
+_bp legacy '{"backend":{"type":"s3","config":{"bucket":"soleur-terraform-state"}}}' 1
+_bp missing '' 1
+_bp unparseable 'not json' 1
+
+# tfvars: exactly three TF_VAR entries, masked, heredoc form; an empty read refuses.
+_tv_env="$WORK/tv-env"; : > "$_tv_env"
+_out="$(cd "$WORK" && env PATH="$STUB:$PATH" GITHUB_ENV="$_tv_env" bash -e "$WORK/tfvars.sh" 2>&1)"; _rc=$?
+_names="$(sed -nE 's/^(TF_VAR_[a-z_]+)<<.*/\1/p' "$_tv_env" | sort | paste -sd, -)"
+cases=$((cases + 1))
+if [[ "$_rc" -eq 0 && "$_names" == "TF_VAR_cf_account_id,TF_VAR_cf_api_token,TF_VAR_cf_zone_id" \
+      && "$(grep -c '^::add-mask::' <<<"$_out")" -eq 3 && "$_out" != *"SYNTH-CF-API-TOKEN"$'\n'* \
+      && "$(grep -cxF 'SYNTH-CF-API-TOKEN' "$_tv_env")" -eq 1 ]]; then
+  pass "WF.tfvars: writes exactly TF_VAR_cf_api_token, TF_VAR_cf_account_id and TF_VAR_cf_zone_id (heredoc form), each masked first"
+else
+  fail "WF.tfvars: rc=$_rc names=${_names}" "$(head -5 <<<"$_out")"
+fi
+: > "$_tv_env"
+_out="$(cd "$WORK" && env PATH="$STUB:$PATH" GITHUB_ENV="$_tv_env" STUB_ZONE_EMPTY=1 bash -e "$WORK/tfvars.sh" 2>&1)"; _rc=$?
+cases=$((cases + 1))
+if [[ "$_rc" -ne 0 && "$_out" == *"verdict=ci_ssh_key_root_input_empty"* ]]; then
+  pass "WF.tfvars-empty: an empty CF_ZONE_ID read refuses (verdict=ci_ssh_key_root_input_empty)"
+else
+  fail "WF.tfvars-empty: an empty read was accepted (rc=$_rc)" "$(head -3 <<<"$_out")"
+fi
+
+# allowlist (Guard 3)
+run_allowlist() {  # <fixture-file> [show-rc] -> sets A_RC A_OUT A_GHO
+  local gho="$WORK/gho-$RANDOM"; : > "$gho"
+  A_OUT="$(cd "$WORK" && env PATH="$STUB:$PATH" FIXTURE="$1" STUB_SHOW_RC="${2:-0}" RUNNER_TEMP="$WORK" GITHUB_OUTPUT="$gho" \
+             bash -e "$WORK/allowlist.sh" 2>&1)"
+  A_RC=$?
+  A_GHO="$(cat "$gho")"
+}
+ALLOW_VERDICTS_SEEN=""
+SENT="SYNTHETIC-SENTINEL-not-a-key-0000"
+fixture() {  # <name> <json-resource_changes-array> -> path
+  local p="$WORK/fx-$1.json"
+  printf '{"format_version":"1.2","variables":{"doppler_token_tf":{"value":"%s"}},"resource_changes":%s,"prior_state":{"values":{"root_module":{"resources":[{"values":{"private_key_openssh":"%s"}}]}}}}\n' \
+    "$SENT" "$2" "$SENT" > "$p"
+  printf '%s' "$p"
+}
+rc_entry() {  # <address> <actions-json> [extra top-level json members] [extra change json members]
+  printf '{"address":"%s","mode":"managed"%s,"change":{"actions":%s,"after":{"value":"%s"}%s}}' \
+    "$1" "${3:+,$3}" "$2" "$SENT" "${4:+,$4}"
+}
+ADDR_LIST="${WANT_ADDRS//,/ }"
+all8() {  # <actions-json> [override-address override-actions]... [-- order: reverse]
+  local acts="$1"; shift
+  local out="" a act order="${ORDER:-}" list
+  list="$ADDR_LIST"
+  [[ "$order" == reverse ]] && list="$(tr ' ' '\n' <<<"$ADDR_LIST" | tac | paste -sd' ' -)"
+  for a in $list; do
+    act="$acts"
+    local i=1
+    while [[ $i -le $# ]]; do
+      local k="${!i}"; local j=$((i + 1)); local v="${!j}"
+      [[ "$k" == "$a" ]] && act="$v"
+      i=$((i + 2))
+    done
+    out="${out:+$out,}$(rc_entry "$a" "$act")"
+  done
+  printf '[%s]' "$out"
+}
+_ok() {  # <case-id> <desc> <fixture> <want-changes>
+  ALLOW_VERDICTS_SEEN="${ALLOW_VERDICTS_SEEN}ok
+"
+  run_allowlist "$3"
+  cases=$((cases + 1))
+  if [[ "$A_RC" -eq 0 && "${A_OUT%%$'\n'*}" == "verdict=ok" && "$A_GHO" == "changes=$4" && "$A_OUT" != *"$SENT"* ]]; then
+    pass "$1: $2 -> verdict=ok changes=$4"
+  else
+    fail "$1: $2 -> expected verdict=ok changes=$4 (rc=$A_RC, output: $A_GHO)" "$(printf '%s' "$A_OUT" | head -3)"
+  fi
+}
+_refused() {  # <case-id> <desc> <fixture> <verdict> [expected-line] [matrix-row] [show-rc]
+  ALLOW_VERDICTS_SEEN="${ALLOW_VERDICTS_SEEN}$4
+"
+  [[ "${6:-}" == "row" ]] && declared=$((declared + 1))
+  run_allowlist "$3" "${7:-0}"
+  cases=$((cases + 1))
+  if [[ "$A_RC" -ne 0 && "$A_OUT" == *"verdict=$4"* && ( -z "${5:-}" || "$A_OUT" == *"$5"* ) && "$A_OUT" != *"$SENT"* && -z "$A_GHO" ]]; then
+    pass "$1: $2 -> refused verdict=$4"
+    [[ "${6:-}" == "row" ]] && mutants=$((mutants + 1))
+  else
+    fail "$1: $2 -> expected refusal verdict=$4 (rc=$A_RC)" "$(printf '%s' "$A_OUT" | head -3)"
+  fi
+}
+
+FX_CREATE="$(fixture create "$(all8 '["create"]')")"
+: > "$WORK/fx-empty.json"
+
+# VERDICT-HELPER SELF-TEST, both directions; reported via printf + exit, then every counter rolled back.
+_st_p=$passes; _st_f=$fails; _st_c=$cases; _st_m=$mutants; _st_d=$declared
+_st_bad=""
+_ok "SELFTEST.ok-green" "all create" "$FX_CREATE" 8 >/dev/null
+[[ "$passes" -eq $((_st_p + 1)) && "$fails" -eq "$_st_f" ]] || _st_bad="${_st_bad} ok-green"
+_ok "SELFTEST.ok-red" "empty plan" "$WORK/fx-empty.json" 0 >/dev/null
+[[ "$passes" -eq $((_st_p + 1)) && "$fails" -eq $((_st_f + 1)) ]] || _st_bad="${_st_bad} ok-red"
+_refused "SELFTEST.refused-green" "empty plan" "$WORK/fx-empty.json" ci_ssh_key_root_plan_unreadable "" row >/dev/null
+[[ "$passes" -eq $((_st_p + 2)) && "$fails" -eq $((_st_f + 1)) && "$mutants" -eq $((_st_m + 1)) && "$declared" -eq $((_st_d + 1)) ]] \
+  || _st_bad="${_st_bad} refused-green"
+_refused "SELFTEST.refused-red" "all create" "$FX_CREATE" ci_ssh_key_root_non_additive "" row >/dev/null
+[[ "$passes" -eq $((_st_p + 2)) && "$fails" -eq $((_st_f + 2)) && "$mutants" -eq $((_st_m + 1)) && "$declared" -eq $((_st_d + 2)) ]] \
+  || _st_bad="${_st_bad} refused-red"
+[[ "$cases" -eq $((_st_c + 4)) ]] || _st_bad="${_st_bad} cases"
+if [[ -n "$_st_bad" ]]; then
+  printf '\n[FATAL] verdict-helper self-test: _ok/_refused mis-recorded:%s (passes %d->%d, fails %d->%d, mutants %d->%d, declared %d->%d).\n' \
+    "$_st_bad" "$_st_p" "$passes" "$_st_f" "$fails" "$_st_m" "$mutants" "$_st_d" "$declared" >&2
+  exit 1
+fi
+passes=$_st_p; fails=$_st_f; cases=$_st_c; mutants=$_st_m; declared=$_st_d
+ALLOW_VERDICTS_SEEN=""
+
+# must-PASS
+_ok "G3.pass-create-shuffled" "the full create set of eight, in reverse order" "$(ORDER=reverse; fixture createrev "$(ORDER=reverse all8 '["create"]')")" 8
+_ok "G3.pass-noop" "an all-no-op plan" "$(fixture noop "$(all8 '["no-op"]')")" 0
+_ok "G3.pass-partial-rerun" "a re-run after a partial apply (no-op x5, create x3)" \
+  "$(fixture partial "$(all8 '["no-op"]' doppler_secret.ci_ssh_access_token_id '["create"]' doppler_secret.ci_ssh_access_token_secret '["create"]' cloudflare_zero_trust_access_policy.ci_ssh_service_token '["create"]')")" 3
+# must-ABORT (Guard 3 rows 1-7)
+_refused "G3.fixture-update" "one create, then an update of doppler_secret.deploy_ssh_private_key (second member)" \
+  "$(fixture update "[$(rc_entry tls_private_key.ci_ssh '["create"]'),$(rc_entry doppler_secret.deploy_ssh_private_key '["update"]')]")" \
+  ci_ssh_key_root_non_additive "refused doppler_secret.deploy_ssh_private_key update" row
+_refused "G3.fixture-replace" "a delete-create of tls_private_key.ci_ssh" \
+  "$(fixture replace "$(all8 '["no-op"]' tls_private_key.ci_ssh '["delete","create"]')")" \
+  ci_ssh_key_root_non_additive "refused tls_private_key.ci_ssh delete,create" row
+_refused "G3.fixture-forget" "a forget of doppler_project.ci_ssh" \
+  "$(fixture forget "$(all8 '["no-op"]' doppler_project.ci_ssh '["forget"]')")" \
+  ci_ssh_key_root_non_additive "refused doppler_project.ci_ssh forget" row
+_refused "G3.fixture-undeclared" "a create of an undeclared address" \
+  "$(fixture undeclared "[$(rc_entry tls_private_key.ci_ssh '["create"]'),$(rc_entry doppler_secret.extra '["create"]')]")" \
+  ci_ssh_key_root_non_additive "refused doppler_secret.extra create" row
+_refused "G3.fixture-data-read" "a data source read (undeclared address)" \
+  "$(fixture dataread "[$(rc_entry data.cloudflare_accounts.x '["read"]')]")" \
+  ci_ssh_key_root_non_additive "refused data.cloudflare_accounts.x read"
+_refused "G3.fixture-empty" "an empty plan JSON (an unreadable plan is not an empty plan)" "$WORK/fx-empty.json" \
+  ci_ssh_key_root_plan_unreadable "" row
+printf 'not json {' > "$WORK/fx-garbage.json"
+_refused "G3.fixture-garbage" "an unparseable plan JSON" "$WORK/fx-garbage.json" ci_ssh_key_root_plan_unreadable "" row
+_refused "G3.fixture-showfail" "terraform show exits non-zero" "$FX_CREATE" ci_ssh_key_root_plan_unreadable "" "" 3
+_refused "G3.fixture-importing" "a no-op carrying change.importing (an import adopting a live object)" \
+  "$(fixture importing "$(all8 '["no-op"]' | sed 's|"address":"doppler_project.ci_ssh","mode":"managed","change":{"actions":\["no-op"\]|&,"importing":{"id":"SYNTH-ID"}|')")" \
+  ci_ssh_key_root_non_additive "refused doppler_project.ci_ssh no-op importing" row
+_refused "G3.fixture-moved" "a no-op whose previous_address is outside the declared set" \
+  "$(fixture moved "[$(rc_entry tls_private_key.ci_ssh '["no-op"]' '"previous_address":"tls_private_key.old"')]")" \
+  ci_ssh_key_root_non_additive "refused tls_private_key.ci_ssh no-op moved" row
+_ok "G3.pass-moved-within" "a no-op whose previous_address is a declared address" \
+  "$(fixture movedin "[$(rc_entry doppler_secret.deploy_ssh_private_key '["no-op"]' '"previous_address":"doppler_secret.deploy_ssh_private_key"')]")" 0
+
+cases=$((cases + 1))
+_av_seen="$(printf '%s' "$ALLOW_VERDICTS_SEEN" | sed '/^$/d' | sort -u | paste -sd, -)"
+_av_emitted="$(fact "$WF_FACTS" ALLOW_VERDICTS)"
+if [[ -n "$_av_emitted" && "$_av_seen" == "$_av_emitted" ]]; then
+  pass "G3.allowlist-verdicts-reachable: every verdict the allowlist emits is driven here, and none driven that it cannot emit"
+else
+  fail "G3.allowlist-verdicts-reachable: emitted and driven verdict names differ" "emitted=${_av_emitted:-<none>} driven=${_av_seen:-<none>}"
+fi
+
+# publish: exactly two marker lines on stdout and in the step summary; nothing else from state.
+KEYDIR="$WORK/key"; mkdir -p "$KEYDIR"
+ssh-keygen -q -t ed25519 -N '' -C '' -f "$KEYDIR/k" >/dev/null 2>&1
+_pub="$(cut -d' ' -f1-2 "$KEYDIR/k.pub")"
+_fp="$(ssh-keygen -l -E sha256 -f "$KEYDIR/k.pub" | awk '{print $2}')"
+jq -n --arg pub "$_pub" --arg fp "$_fp" --arg s "$SENT" '{format_version:"1.0",values:{root_module:{resources:[
+  {address:"tls_private_key.ci_ssh",values:{public_key_openssh:($pub + "\n"),public_key_fingerprint_sha256:$fp,private_key_openssh:$s}},
+  {address:"doppler_secret.deploy_ssh_private_key",values:{value:$s}}]}}}' > "$WORK/state.json"
+_pubrun() {  # <changes> -> P_RC P_OUT P_SUM
+  local sum="$WORK/sum-$RANDOM"; : > "$sum"
+  P_OUT="$(cd "$WORK" && env PATH="$STUB:$PATH" STATE_FIXTURE="$WORK/state.json" CHANGES="$1" GITHUB_STEP_SUMMARY="$sum" \
+             bash -e "$WORK/publish.sh" 2>&1)"
+  P_RC=$?
+  P_SUM="$(cat "$sum")"
+}
+_want_pub="SOLEUR_CI_SSH_KEY_ROOT_PUBKEY=${_pub}"
+_pubrun 8
+cases=$((cases + 1))
+if [[ "$P_RC" -eq 0 && "$P_OUT" == "${_want_pub}"$'\n'"SOLEUR_CI_SSH_KEY_ROOT_APPLY result=applied fingerprint=${_fp}" \
+      && "$P_SUM" == "$P_OUT" && "$(fact "$WF_FACTS" PUBLISH_ENV)" == "1" ]]; then
+  pass "WF.publish-exact: after an applied plan it prints exactly the PUBKEY and APPLY result=applied lines (log and summary), read from state"
+else
+  fail "WF.publish-exact: the publish output is not exactly the two marker lines (rc=$P_RC env=$(fact "$WF_FACTS" PUBLISH_ENV))" "$(head -c 400 <<<"$P_OUT")"
+fi
+_pubrun 0
+cases=$((cases + 1))
+if [[ "$P_RC" -eq 0 && "$P_OUT" == "${_want_pub}"$'\n'"SOLEUR_CI_SSH_KEY_ROOT_APPLY result=noop fingerprint=${_fp}" && "$P_OUT" != *"$SENT"* ]]; then
+  pass "WF.publish-noop: after a no-op plan it prints result=noop"
+else
+  fail "WF.publish-noop: rc=$P_RC" "$(head -c 400 <<<"$P_OUT")"
+fi
+_pubrun ""
+cases=$((cases + 1))
+if [[ "$P_RC" -ne 0 && "$P_OUT" == *"verdict=ci_ssh_key_root_publish_refused"* && "$P_OUT" != *"$SENT"* ]]; then
+  pass "WF.publish-refuses: a missing changes count refuses (verdict=ci_ssh_key_root_publish_refused)"
+else
+  fail "WF.publish-refuses: rc=$P_RC" "$(head -c 400 <<<"$P_OUT")"
+fi
+
+# ── 4. MUTATION BATTERY (parent run only) ──────────────────────────────────────────
+MUTANT=""
+mutate() {  # <name> <src-file> <want del/add> <sed-expr | new content> [root|rootnew] -> sets MUTANT (file, or dir)
+  local name="$1" src="$2" want="$3" expr="$4" kind="${5:-}"
+  local dst target del add
+  declared=$((declared + 1))
+  if [[ -z "$kind" ]]; then
+    dst="$WORK/mut-$name-$(basename "$src")"
+    cp "$src" "$dst" || { printf '[FATAL] mutation copy failed for %s\n' "$name" >&2; exit 2; }
+    target="$dst"; MUTANT="$dst"
+  else
+    dst="$WORK/mut-$name"
+    mkdir -p "$dst"
+    assert_fixture_dir "$CSK_DIR"
+    cp "$CSK_DIR"/*.tf "$CSK_DIR"/.terraform.lock.hcl "$dst"/ || { printf '[FATAL] root copy failed\n' >&2; exit 2; }
+    target="$dst/$(basename "$src")"; MUTANT="$dst"
+  fi
+  if [[ "$kind" == rootnew ]]; then
+    # A NEW file the root does not have: its content is the row's text, and the landing check diffs it against nothing.
+    [[ ! -e "$src" ]] || { printf '[FATAL] %s: %s already exists\n' "$name" "$src" >&2; exit 2; }
+    printf '%s\n' "$expr" > "$target"; src=/dev/null
+  else
+    sed -i "$expr" "$target" || { printf '[FATAL] sed failed for %s\n' "$name" >&2; exit 2; }
+  fi
+  del=$(diff "$src" "$target" | grep -c '^<' || true)
+  add=$(diff "$src" "$target" | grep -c '^>' || true)
+  cases=$((cases + 1))
+  if [[ "$del/$add" == "$want" ]]; then
+    pass "MUT.$name: edit landed on exactly $want (deleted/added) line(s) of a pristine copy"
+    return 0
+  fi
+  fail "MUT.$name: edit landed on $del/$add line(s), want $want" "sed [$expr] — the row would not test what its title says"
+  return 1
+}
+
+expect_red() {  # <name> <case-id or FATAL:<text>> <VAR=path>...
+  local name="$1" id="$2"; shift 2
+  local out rc hit=0
+  out="$(env CSK_CHILD=1 "$@" bash "$SELF" 2>&1)"
+  rc=$?
+  if [[ "$id" == FATAL:* ]]; then
+    grep -qF "[FATAL] ${id#FATAL:}" <<<"$out" && hit=1
+  else
+    grep -qE "^  FAIL ${id//./\\.}:" <<<"$out" && hit=1
+  fi
+  cases=$((cases + 1))
+  if [[ "$rc" -ne 0 && "$hit" -eq 1 ]]; then
+    pass "MUT.$name: ${id} went RED"
+    mutants=$((mutants + 1))
+  else
+    fail "MUT.$name: ${id} did NOT go RED (rc=$rc)" "$(grep -E '^  FAIL|FATAL' <<<"$out" | head -3)"
+  fi
+}
+
+if [[ "$CHILD" != "1" ]]; then
+  # CONTROL: pristine copies through every override must stay fully green.
+  mkdir -p "$WORK/ctl-root"
+  assert_fixture_dir "$CSK_DIR"
+  cp "$CSK_DIR"/*.tf "$CSK_DIR"/.terraform.lock.hcl "$WORK/ctl-root/"
+  cp "$WF" "$WORK/ctl-wf.yml"; cp "$APPLY_WF" "$WORK/ctl-apply.yml"
+  _ctl_out="$(env CSK_CHILD=1 CSK_ROOT_DIR="$WORK/ctl-root" CSK_WORKFLOW="$WORK/ctl-wf.yml" CSK_APPLY_WF="$WORK/ctl-apply.yml" bash "$SELF" 2>&1)"
+  _ctl_rc=$?
+  cases=$((cases + 1))
+  if [[ "$_ctl_rc" -eq 0 ]] && grep -qE '^=== ci-ssh-key-root: [0-9]+ passed, 0 failed, 0 skipped ===$' <<<"$_ctl_out"; then
+    pass "MUT.control: unmutated copies through every override run fully green"
+  else
+    fail "MUT.control: the unmutated child run is not green (rc=$_ctl_rc)" "$(grep -E '^  FAIL|FATAL' <<<"$_ctl_out" | head -3)"
+  fi
+
+  # P1 must-PASS: every resource in ONE file, in reverse block order, with an extra comment block and doubled blank lines.
+  mkdir -p "$WORK/p1-root"
+  assert_fixture_dir "$CSK_DIR"
+  cp "$CSK_DIR"/.terraform.lock.hcl "$WORK/p1-root/"
+  python3 -I - "$CSK_DIR" "$WORK/p1-root/all.tf" <<'PY'
+import glob, os, re, sys
+src, dst = sys.argv[1], sys.argv[2]
+blocks = []
+for p in sorted(glob.glob(os.path.join(src, "*.tf"))):
+    text = open(p).read()
+    cur, depth = [], 0
+    for line in text.splitlines():
+        if depth == 0 and not cur and (not line.strip() or line.lstrip().startswith("#")):
+            continue
+        cur.append(line)
+        depth += line.count("{") - line.count("}")
+        if depth == 0 and cur:
+            blocks.append("\n".join(cur)); cur = []
+out = "/* P1 must-PASS fixture: reordered */\n# extra comment block\n# second line\n\n\n"
+out += "\n\n\n".join(reversed(blocks)) + "\n"
+open(dst, "w").write(out)
+PY
+  _p1_out="$(env CSK_CHILD=1 CSK_ROOT_DIR="$WORK/p1-root" bash "$SELF" 2>&1)"; _p1_rc=$?
+  cases=$((cases + 1))
+  if [[ "$_p1_rc" -eq 0 ]] && grep -qE '^=== ci-ssh-key-root: [0-9]+ passed, 0 failed, 0 skipped ===$' <<<"$_p1_out"; then
+    pass "MUT.P1-reorder (must-PASS): the root as one reordered file with extra comments and whitespace stays green"
+  else
+    fail "MUT.P1-reorder (must-PASS): the reordered root is not green (rc=$_p1_rc)" "$(grep -E '^  FAIL|FATAL' <<<"$_p1_out" | head -3)"
+  fi
+
+  # M1 output in a NEW file extra.tf
+  if mutate extra-tf-output "$CSK_DIR/extra.tf" "0/1" 'output "x" { value = tls_private_key.ci_ssh.public_key_openssh }' rootnew; then
+    expect_red extra-tf-output ROOT.census CSK_ROOT_DIR="$MUTANT"
+  fi
+  # M2 prevent_destroy dropped from the SECOND key holder in access.tf order (the token secret)
+  if mutate pd-token-secret "$CSK_DIR/access.tf" "1/0" '/^resource "doppler_secret" "ci_ssh_access_token_secret"/,/^}/{/prevent_destroy = true/d}' root; then
+    expect_red pd-token-secret ROOT.prevent-destroy.doppler_secret.ci_ssh_access_token_secret CSK_ROOT_DIR="$MUTANT"
+  fi
+  # M3 bucket literal
+  if mutate backend-bucket "$CSK_DIR/main.tf" "0/1" 's|^    key  *= "web-platform/ci-ssh-key-root/terraform.tfstate"$|    bucket                      = "soleur-terraform-state"\n&|' root; then
+    expect_red backend-bucket ROOT.backend CSK_ROOT_DIR="$MUTANT"
+  fi
+  # M4 project = "soleur" on one doppler_secret
+  if mutate secret-project "$CSK_DIR/key.tf" "1/1" '/^resource "doppler_secret" "deploy_ssh_private_key"/,/^}/ s/^  project    = doppler_project\.ci_ssh\.name$/  project    = "soleur"/' root; then
+    expect_red secret-project ROOT.narrow-project CSK_ROOT_DIR="$MUTANT"
+  fi
+  # M5 rename the key
+  if mutate key-rename "$CSK_DIR/key.tf" "1/1" 's/^resource "tls_private_key" "ci_ssh" {$/resource "tls_private_key" "ci_ssh_v2" {/' root; then
+    expect_red key-rename ROOT.address-set CSK_ROOT_DIR="$MUTANT"
+  fi
+  # M6 push trigger
+  if mutate push-trigger "$WF" "0/2" 's/^  workflow_dispatch:$/  push:\n    branches: [main]\n  workflow_dispatch:/'; then
+    expect_red push-trigger WF.dispatch-only CSK_WORKFLOW="$MUTANT"
+  fi
+  # M7 environment
+  if mutate env-renamed "$WF" "1/1" "s/^    environment: ${WANT_ENV}\$/    environment: infra-privileged/"; then
+    expect_red env-renamed WF.apply-gate CSK_WORKFLOW="$MUTANT"
+  fi
+  # M8 if: always() on the allowlist step
+  if mutate allowlist-always "$WF" "0/1" 's/^        id: allowlist$/&\n        if: always()/'; then
+    expect_red allowlist-always WF.allowlist-gates-apply CSK_WORKFLOW="$MUTANT"
+  fi
+  # M9 the publish jq prints .values whole
+  if mutate publish-values "$WF" "1/1" 's/^          state="\$(terraform show -json | jq -c .*$/          state="$(terraform show -json | jq -c ".values")"/'; then
+    expect_red publish-values WF.publish-exact CSK_WORKFLOW="$MUTANT"
+  fi
+  # M10 ROOT_DIR at an empty directory (own dispatch: zero files is a FATAL, not a pass)
+  declared=$((declared + 1)); mkdir -p "$WORK/empty-root"
+  expect_red empty-root "FATAL:root census scanned 0" CSK_ROOT_DIR="$WORK/empty-root"
+  # M11 the token-id secret wired to .id
+  if mutate token-id-uuid "$CSK_DIR/access.tf" "1/1" 's/^  value      = cloudflare_zero_trust_access_service_token\.ci_ssh\.client_id$/  value      = cloudflare_zero_trust_access_service_token.ci_ssh.id/' root; then
+    expect_red token-id-uuid ROOT.token-secrets CSK_ROOT_DIR="$MUTANT"
+  fi
+  # M12 the three explicit reads replaced by a bulk doppler run
+  if mutate bulk-read "$WF" "1/1" 's/^          for name in CF_API_TOKEN CF_ACCOUNT_ID CF_ZONE_ID; do$/          doppler run -p soleur -c prd_terraform --name-transformer tf-var -- env > \/dev\/null; for name in; do/'; then
+    expect_red bulk-read WF.inputs-explicit CSK_WORKFLOW="$MUTANT"
+  fi
+  # M13 output in a NEW extra.tf.json
+  if mutate extra-tfjson-output "$CSK_DIR/extra.tf.json" "0/1" '{"output": {"x": {"value": "${tls_private_key.ci_ssh.public_key_openssh}"}}}' rootnew; then
+    expect_red extra-tfjson-output ROOT.closed-world CSK_ROOT_DIR="$MUTANT"
+  fi
+  # M14 an auto-loaded tfvars file
+  if mutate auto-tfvars "$CSK_DIR/ci.auto.tfvars" "0/1" 'cf_zone_id = "fedcba9876543210fedcba9876543210"' rootnew; then
+    expect_red auto-tfvars ROOT.closed-world CSK_ROOT_DIR="$MUTANT"
+  fi
+  # M15 apply step's working-directory removed, defaults.run.working-directory set instead
+  if mutate defaults-wd "$WF" "1/3" '/^      - name: Terraform apply (saved plan, gated)$/,/run: |/{/^        working-directory: \${{ env.CI_SSH_KEY_DIR }}$/d}; s/^    timeout-minutes: 20$/&\n    defaults:\n      run:\n        working-directory: apps\/web-platform\/infra\/ci-ssh-key-root/'; then
+    expect_red defaults-wd WF.per-step-wd CSK_WORKFLOW="$MUTANT"
+  fi
+  # M16 the policy includes a literal token UUID
+  if mutate policy-literal "$CSK_DIR/access.tf" "1/1" 's/^    service_token = \[cloudflare_zero_trust_access_service_token\.ci_ssh\.id\]$/    service_token = ["00000000-1111-2222-3333-444444444444"]/' root; then
+    expect_red policy-literal ROOT.policy-own-token CSK_ROOT_DIR="$MUTANT"
+  fi
+  # M17 the apply-refusals.sh source dropped from the init step
+  if mutate no-env-refusal "$WF" "1/0" '/^      - name: Terraform init (readonly lock, privileged bucket)$/,/terraform init/{/^          source "\${GITHUB_WORKSPACE}\/tests\/scripts\/lib\/apply-refusals.sh"$/d}'; then
+    expect_red no-env-refusal WF.env-refusal CSK_WORKFLOW="$MUTANT"
+  fi
+  # M18 the post-init bucket check dropped (its id renamed away: the step no longer exists as the check)
+  if mutate no-bucket-post "$WF" "1/1" 's/^        id: bucket-post$/        id: bucket-post-disabled/'; then
+    expect_red no-bucket-post WF.bucket-refusal CSK_WORKFLOW="$MUTANT"
+  fi
+  # H1 fail() redefined as a no-op: the instrument self-test must stop the suite.
+  declared=$((declared + 1))
+  _h1="$WORK/h1-self.sh"
+  sed 's/^fail() { fails=\$((fails + 1)); printf .*$/fail() { return 0; }/' "$SELF" > "$_h1"
+  cases=$((cases + 1))
+  if [[ "$(diff "$SELF" "$_h1" | grep -c '^>')" -eq 1 ]]; then
+    pass "MUT.fail-noop: edit landed on exactly 1 line"
+    _h1_out="$(env CSK_CHILD=1 bash "$_h1" 2>&1)"; _h1_rc=$?
+    cases=$((cases + 1))
+    if [[ "$_h1_rc" -ne 0 ]] && grep -qF '[FATAL] instrument self-test' <<<"$_h1_out"; then
+      pass "MUT.fail-noop: a no-op fail() stops the suite at the instrument self-test"; mutants=$((mutants + 1))
+    else
+      fail "MUT.fail-noop: a no-op fail() did not stop the suite (rc=$_h1_rc)"
+    fi
+  else
+    fail "MUT.fail-noop: the fail() redefinition did not land on exactly one line"
+  fi
+
+  if [[ "$mutants" -ne "$declared" || "$mutants" -lt "$MUTANT_FLOOR" ]]; then
+    printf '\n[FATAL] mutant floor: %d of %d declared matrix rows went RED (floor %d).\n' "$mutants" "$declared" "$MUTANT_FLOOR" >&2
+    printf '\n=== ci-ssh-key-root: %d passed, %d failed, %d skipped ===\n\n' "$passes" "$fails" "$skips"
+    exit 1
+  fi
+  printf '  ok   mutant floor: %d of %d declared matrix rows went RED (floor %d)\n' "$mutants" "$declared" "$MUTANT_FLOOR"
+fi
+
+# ── 5. ACCOUNTING ──────────────────────────────────────────────────────────────────
+# Conservation, then the floor; both reported with printf + exit 1, never through pass()/fail().
+if [[ $((passes + fails)) -ne "$cases" ]]; then
+  printf '\n[FATAL] accounting: passes+fails (%d) != cases (%d) — a verdict was discarded or a call site lacks its increment.\n' \
+    "$((passes + fails))" "$cases" >&2
+  printf '\n=== ci-ssh-key-root: %d passed, %d failed, %d skipped ===\n\n' "$passes" "$fails" "$skips"
+  exit 1
+fi
+# ZERO SLACK: BASE is the case count of a child run; MUTANTS the parent-only cases (control, P1, each code row's landing
+# assertion and expect_red, M10's expect_red, H1's two). Raised in the same edit that adds a row.
+ASSERT_FLOOR_BASE=0
+ASSERT_FLOOR_MUTANTS=0
+_floor=$((ASSERT_FLOOR_BASE + ASSERT_FLOOR_MUTANTS * (${CHILD:-0} != 1)))
+if [[ "$cases" -lt "$_floor" ]]; then
+  printf '\n[FATAL] assertion floor: only %d assertion(s) ran, floor is %d. Arms were deleted, skipped, or the suite exited early.\n' \
+    "$cases" "$_floor" >&2
+  printf '\n=== ci-ssh-key-root: %d passed, %d failed, %d skipped ===\n\n' "$passes" "$fails" "$skips"
+  exit 1
+fi
+printf '  ok   assertion floor: %d assertions ran (floor %d)\n' "$cases" "$_floor"
+
+printf '\n=== ci-ssh-key-root: %d passed, %d failed, %d skipped ===\n\n' "$passes" "$fails" "$skips"
+exit $(( fails > 0 ))

@@ -34,6 +34,7 @@ Technical forks raised while planning, each ruled by the CTO agent (binding). No
 | E7 inert M1 checks | technical | Ruled by CTO agent, 2026-12-13: anchored refusal and postcondition move to M2 with the .pub; M1 first apply stays inside the web-1 window under the gate. |
 | E8 short-circuit | technical | Ruled by CTO agent, 2026-12-13: moot after E7; use try(file(p), null) if a conditional read is ever needed. |
 | E9 approvals | technical | Ruled by CTO agent, 2026-12-13: hold 3 wording kept, detail added; one go may name the three probes; hold-1 second dispatch dropped; every dispatch needs a typed go; hold 2 bootstrap script mints and sets the token without printing it. |
+| Z1 policy scope | technical | Ruled by CTO agent, 2026-12-13 (work phase): the ssh application and the existing policy are zone-scoped (`tunnel.tf` `zone_id = var.cf_zone_id`), so the new policy is zone-scoped too; add non-sensitive `cf_zone_id` with the main root's two validations, read by one more explicit masked `doppler secrets get CF_ZONE_ID`; a committed literal was rejected (the zone moved once, #12931); reading the old root's output was rejected (state coupling). Measured 2026-12-13: `duration` is Optional+Computed, not ForceNew, in provider 4.52.7 (in-place update). |
 
 ## Review findings not applied
 

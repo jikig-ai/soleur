@@ -84,7 +84,7 @@ Checked 2026-12-13: #13786 and #12867 are open. #14048 (J-b2, open, CONFLICTING 
   - `infra-privileged`: main-only, 0 reviewers. Secrets: `DOPPLER_TOKEN_INFRA_APP`, `DOPPLER_TOKEN_INFRA_PRIVILEGED`, `DOPPLER_TOKEN_R2_ACCOUNT_TOKENS`, `DOPPLER_TOKEN_WRITE`.
   - `web-platform-infra-apply`: main-only, 1 reviewer. Secrets: `DOPPLER_TOKEN_GIT_DATA_FLAG`, `DOPPLER_TOKEN_GIT_DATA_ROOT`, `DOPPLER_TOKEN_INFRA_PRIVILEGED`, `DOPPLER_TOKEN_WRITE`.
   - `workspaces-luks-cutover`: main-only, 1 reviewer. Secret: `DOPPLER_TOKEN_INFRA_PRIVILEGED`.
-- `prd_terraform` holds `CI_SSH_ACCESS_TOKEN_ID`, `CI_SSH_ACCESS_TOKEN_SECRET`, `DEPLOY_SSH_PRIVATE_KEY`, `CF_API_TOKEN`, `CF_TUNNEL_ID`, `CF_ACCOUNT_ID` (names only, read 2026-12-13). The project `soleur-ci-ssh` does not exist.
+- `prd_terraform` holds `CI_SSH_ACCESS_TOKEN_ID`, `CI_SSH_ACCESS_TOKEN_SECRET`, `DEPLOY_SSH_PRIVATE_KEY`, `CF_API_TOKEN`, `CF_TUNNEL_ID`, `CF_ACCOUNT_ID`, `CF_ZONE_ID` (names only, read 2026-12-13). The project `soleur-ci-ssh` does not exist.
 - Environment secrets are not Terraform-managed: the TF GitHub App gets 403 on them (`workspaces-luks-fresh-boot.tf`, `inngest-arm-write-token.tf` comments). Hence `DOPPLER_TOKEN_CI_SSH` is operator-seeded.
 
 ### Institutional learnings applied
@@ -146,7 +146,7 @@ The network-outage checklist fired on the token "SSH". This plan diagnoses no ou
   - **Access policy (CTO E1):** `cloudflare_zero_trust_access_policy.ci_ssh_service_token` on the existing `cloudflare_zero_trust_access_application.ssh` (which stays in the main root). The application id is a committed literal with a UUID-shape precondition; before M1 is marked ready the agent confirms its value with a read-only Cloudflare read and records the command. `decision = "non_identity"`, `precedence = 2` (the main root's policy holds 1, `tunnel.tf`; a clash fails the first plan, `unverified` until then), `include { service_token = [cloudflare_zero_trust_access_service_token.ci_ssh.id] }`. From the first apply both tokens are admitted, each by its own policy, so M2 carries no token-id list and `remint` (M3) updates this policy in the same apply as the new token.
   - **Token secrets:** `doppler_secret.ci_ssh_access_token_id` takes `value = cloudflare_zero_trust_access_service_token.ci_ssh.client_id` (the bridge sends this as the Access client id; `.id` is the UUID the policy includes, and wiring `.id` here would break every caller at M3). `doppler_secret.ci_ssh_access_token_secret` takes `.client_secret`.
   - **Excluded:** no `output`, no `doppler_service_token`, no `github_*`.
-- `variables.tf`: sensitive `doppler_token_tf` (from the loader's `doppler-token-tf` opt-in) and `cf_api_token` (from `prd_terraform` `CF_API_TOKEN`), and `cf_account_id` (from `prd_terraform` `CF_ACCOUNT_ID`, not sensitive). No defaults (`hr-tf-variable-no-operator-mint-default`).
+- `variables.tf`: sensitive `doppler_token_tf` (from the loader's `doppler-token-tf` opt-in) and `cf_api_token` (from `prd_terraform` `CF_API_TOKEN`), `cf_account_id` (from `prd_terraform` `CF_ACCOUNT_ID`, not sensitive), and `cf_zone_id` (from `prd_terraform` `CF_ZONE_ID`, not sensitive, no default, with the same 32-hex and old-zone-deny validations as `apps/web-platform/infra/variables.tf`; the ssh application and the existing policy are zone-scoped, so the new policy is too: decision Z1). No defaults (`hr-tf-variable-no-operator-mint-default`).
 - `.terraform.lock.hcl`: generated with `terraform providers lock` for linux_amd64, matching the parent lock's versions.
 
 **M1.3 The workflow** `.github/workflows/apply-ci-ssh-key-root.yml`:
@@ -158,7 +158,7 @@ The network-outage checklist fired on the token "SSH". This plan diagnoses no ou
   - **Environment refusal:** before init, the step sources `tests/scripts/lib/apply-refusals.sh` and refuses `TF_CLI_ARGS*`, `TF_DATA_DIR`, `TF_WORKSPACE`, `TF_CLI_CONFIG_FILE` and `TERRAFORM_CONFIG` (the loader exports any Doppler `TF_*` key under its own name).
   - **Bucket refusal:** a step refuses unless `steps.creds.outputs.git-data-root-state-bucket` equals `soleur-terraform-state-privileged`; after init, a second check reads `.backend.config.bucket` from `.terraform/terraform.tfstate` and refuses unless it is the same bucket.
   - **Init:** `-backend-config="bucket=${{ steps.creds.outputs.git-data-root-state-bucket }}" -lockfile=readonly -input=false`.
-- **Variables:** exactly `TF_VAR_cf_api_token` and `TF_VAR_cf_account_id` are read from `prd_terraform` by explicit `doppler secrets get … --plain` calls (with the repo-level read token the pattern uses), each value `::add-mask::`ed before it is written to `$GITHUB_ENV`. There is no `doppler run` and no bulk `--name-transformer tf-var`, so the old `DEPLOY_SSH_PRIVATE_KEY` and the rest of `prd_terraform` never enter Terraform's environment.
+- **Variables:** exactly `TF_VAR_cf_api_token`, `TF_VAR_cf_account_id` and `TF_VAR_cf_zone_id` are read from `prd_terraform` by explicit `doppler secrets get … --plain` calls (with the repo-level read token the pattern uses), each value `::add-mask::`ed before it is written to `$GITHUB_ENV`. There is no `doppler run` and no bulk `--name-transformer tf-var`, so the old `DEPLOY_SSH_PRIVATE_KEY` and the rest of `prd_terraform` never enter Terraform's environment.
 - **Plan and refusal:** `terraform plan -input=false -out "$RUNNER_TEMP/tfplan"`. An allowlist refusal step (no `if:`, no `continue-on-error`) reads `terraform show -json` and judges each `resource_changes[]` element separately:
   - **Accepted:** a `no-op`, or a `create` of one of the eight declared addresses. A re-run after a partial apply (some no-ops plus the remaining creates) passes, as the pattern's additive check does.
   - **Refused:** any update, delete, replace, forget, an element whose address is not declared (this covers any `data.*` or `read` element), a `no-op` with `change.importing` set, and a `previous_address` outside the declared set.
@@ -308,6 +308,7 @@ Four open code-review issues touch planned files (queried 2026-12-13, 105 open).
   - `TF_VAR_doppler_token_tf`: loader `doppler-token-tf`, opt-in.
   - `TF_VAR_cf_api_token`: `prd_terraform` `CF_API_TOKEN`, by an explicit masked `doppler secrets get` read (no `doppler run`).
   - `TF_VAR_cf_account_id`: `prd_terraform` `CF_ACCOUNT_ID`, same form, not sensitive.
+  - `TF_VAR_cf_zone_id`: `prd_terraform` `CF_ZONE_ID`, same form, not sensitive (decision Z1).
 - **Resources (eight):** `tls_private_key.ci_ssh`, `doppler_project.ci_ssh`, `doppler_environment.ci_ssh_prd`, `doppler_secret.deploy_ssh_private_key`, `doppler_secret.ci_ssh_access_token_id`, `doppler_secret.ci_ssh_access_token_secret`, `cloudflare_zero_trust_access_service_token.ci_ssh`, `cloudflare_zero_trust_access_policy.ci_ssh_service_token`.
 - **Backend:** the R2 privileged bucket `soleur-terraform-state-privileged` (passed at init from the loader's output, checked before and after init), key `web-platform/ci-ssh-key-root/terraform.tfstate`, legacy-account endpoint (CTO S1).
 
@@ -372,7 +373,7 @@ discoverability_test:
 tasks:
   - task: apply-ci-ssh-key-root (apply the ci-ssh privileged root)
     trigger: workflow_dispatch only, confirm input APPLY-CI-SSH-KEY-ROOT, plus the web-platform-infra-apply environment reviewer approval
-    services: reads soleur/prd_terraform (CF_API_TOKEN, CF_ACCOUNT_ID, CF_TUNNEL_ID and the tunnel account id), the loader's DOPPLER_TOKEN_TF and privileged state pair, the Cloudflare tunnel config (gate live read); writes the R2 privileged bucket state object, Doppler project soleur-ci-ssh/prd, one Cloudflare Access service token and one Access policy
+    services: reads soleur/prd_terraform (CF_API_TOKEN, CF_ACCOUNT_ID, CF_ZONE_ID, CF_TUNNEL_ID and the tunnel account id), the loader's DOPPLER_TOKEN_TF and privileged state pair, the Cloudflare tunnel config (gate live read); writes the R2 privileged bucket state object, Doppler project soleur-ci-ssh/prd, one Cloudflare Access service token and one Access policy
     next: nothing automatically; the run's SOLEUR_CI_SSH_KEY_ROOT_PUBKEY line is committed in M2's PR
     human_reentry: the environment reviewer rejects the deployment, or the run is cancelled before the apply step; a refused run is re-dispatched after the cause is fixed, under a new typed go
     dedupe: the allowlist refusal step accepts only creates of absent declared addresses, so a dispatch over existing state is an all-no-op plan (result=noop) and cannot mint a second key; plus prevent_destroy on every key holder
@@ -456,7 +457,7 @@ The ADR-327 addendum describes the target state now, with "adopting" notes for M
 | 9 | Make the publish step's `jq` print `.values` whole | publish prints exactly the two marker lines |
 | 10 | Point the suite's `ROOT_DIR` at an empty directory | own dispatch: suite must fail on 0 files checked, not pass |
 | 11 | Wire `doppler_secret.ci_ssh_access_token_id` to `.id` instead of `.client_id` | Access client id vs policy UUID |
-| 12 | Replace the two explicit `doppler secrets get` reads with `doppler run -p soleur -c prd_terraform --name-transformer tf-var` | no bulk prd_terraform injection |
+| 12 | Replace the three explicit `doppler secrets get` reads (`CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_ZONE_ID`) with `doppler run -p soleur -c prd_terraform --name-transformer tf-var` | no bulk prd_terraform injection |
 | 13 | Add an `output` in an `extra.tf.json` | closed world beyond `*.tf` |
 | 14 | Add a `ci.auto.tfvars` file | auto-loaded inputs |
 | 15 | Remove `working-directory:` from the apply step and set `defaults.run.working-directory` instead | per-step root resolution (parity redaction sweep) |
@@ -626,7 +627,7 @@ M1 (this branch):
   - `ci_key_rotation_gate` before apply, then the connector-guard line and `ci_key_rotation_bound` as the two lines immediately before `terraform apply` (the jump-holder sweep);
   - every terraform step carries its own `working-directory` (row 15; parity sweep);
   - the publish step prints exactly `SOLEUR_CI_SSH_KEY_ROOT_PUBKEY=` and the `SOLEUR_CI_SSH_KEY_ROOT_APPLY` line (row 9);
-  - exactly `CF_API_TOKEN` and `CF_ACCOUNT_ID` are read from `prd_terraform` by explicit reads, plus the gate's tunnel ids (row 12);
+  - exactly `CF_API_TOKEN`, `CF_ACCOUNT_ID` and `CF_ZONE_ID` are read from `prd_terraform` by explicit masked `doppler secrets get … --plain` reads, plus the gate's tunnel ids (row 12);
   - `doppler_secret.ci_ssh_access_token_id` takes `.client_id` (row 11).
 - [ ] AC5: `bash apps/web-platform/infra/ci-ssh-key-root.test.sh` exits 0 and reports every mutation row RED-then-restored; its checked address set is identical to the declared list; `bash scripts/guard-vacuity-floor.test.sh` accepts it as promoted.
 - [ ] AC6: `bash tests/scripts/test-jump-holder-gate.sh` exits 0 with `MIN_CASES` bumped and the following in place, and Guard 2's rows go red when mutated:
