@@ -42,11 +42,19 @@ terraform {
     # into its parent, ADR-220 D2.2/TS2b), so no PR-plan backend config is needed. A
     # local operator init passes -backend-config=bucket=… ; the runbook gives the form.
     #
+    # (#13199 P3) THE ENDPOINT IS THE SOLEUR ACCOUNT. The bucket name is shared by both
+    # Cloudflare accounts, so the endpoint below, not the bucket, picks the account: since the
+    # merge of #14068 the object lives in cloudflare_r2_bucket.terraform_state_privileged_soleur.
+    # It is still read and written with the bucket-scoped GIT_DATA_ROOT_STATE_AWS_* pair, now a
+    # Soleur-account token; apply-git-data-root-key.yml prints the configured host as
+    # git_data_root_state_endpoint=. The cutover procedure is
+    # knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md.
+    #
     # A DISTINCT KEY from the parent's web-platform/terraform.tfstate — the key never enters the
     # web-platform state that dozens of plan/apply jobs read (ADR-220 D2).
     key                         = "web-platform/git-data-root-key/terraform.tfstate"
     region                      = "auto"
-    endpoints                   = { s3 = "https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com" }
+    endpoints                   = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }
     skip_credentials_validation = true
     skip_requesting_account_id  = true
     skip_metadata_api_check     = true

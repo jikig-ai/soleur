@@ -147,6 +147,9 @@ outputs:
       Tier-B state key pair is present, and the legacy `soleur-terraform-state` before
       that. Empty string when the loader REFUSED (see `git_data_root_state_legacy_after_migration`),
       and empty when the narrow `soleur-deploy-channel` arm ran — that arm owns no state bucket.
+      Since #13199 P3 the root's backend endpoint is on the Soleur account. Both accounts hold a
+      bucket of this name, so the name does not say which account is read: the root's endpoint
+      picks it, and apply-git-data-root-key.yml reports it as `git_data_root_state_endpoint=`.
     value: ${{ steps.load.outputs.git_data_root_state_bucket }}
 
 runs:
@@ -239,8 +242,10 @@ runs:
 
         # `soleur-terraform-state-privileged` is declared in
         # apps/web-platform/infra/infra-privileged-environment.tf (legacy account; the same
-        # name on the Soleur account is r2-soleur-account.tf, empty until the #13199
-        # cutover, and the endpoint, not the name, picks the account). A bucket name is not
+        # name on the Soleur account is r2-soleur-account.tf, and the endpoint, not the name,
+        # picks the account). Since #13199 P3 the git-data-root-key root's endpoint is the
+        # Soleur account, so its object is read from the Soleur bucket; the workflow's
+        # git_data_root_state_endpoint= notice reports the host, not this loader. A bucket name is not
         # a secret, so it is a literal here rather than a ninth Doppler key to keep in
         # sync (terraform-architect; plan simplification pass).
         readonly PRIV_BUCKET="soleur-terraform-state-privileged"

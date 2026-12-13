@@ -1679,3 +1679,19 @@ Appended; no status or earlier entry is edited. Per CTO rulings R1–R7 (2026-12
 - **Loader, smoke & sibling `mint-infra-app-token` defense-in-depth.** All four composite `run:` steps (`infra-credentials` install + load, `shell-launch-smoke`, `mint-infra-app-token`) launch under byte-identical absolute `RULED_SHELL` (`/usr/bin/env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 -u POSIXLY_CORRECT -u GLOBIGNORE -u CDPATH -u OPENSSL_CONF -u OPENSSL_MODULES -u GCONV_PATH -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT /usr/bin/bash --noprofile --norc -p -eo pipefail {0}`). Both `infra-credentials` `load` and `mint-infra-app-token` perform a NUL-delimited `/proc/self/environ` deny-by-default refusal (allowing exact-case `DOPPLER_TOKEN_TF_OPT_IN`/`DOPPLER_TOKEN_TF` in `infra-credentials` and `DOPPLER_TOKEN`/`DOPPLER_SOURCE`/`DOPPLER_TOKEN_TF` in `mint-infra-app-token`, refusing every other `DOPPLER_*`/`DOPPLER-*`, proxy/CA, `LD_*`, `GODEBUG`, `SSLKEYLOGFILE`, DNS/curl/OpenSSL steering key). **Dual-step coupling note:** adding any new `DOPPLER_*` secret to `soleur-infra-privileged/prd` will cause downstream loader/mint steps (`cutover-inngest.yml::cutover` `op=backup`, `apply-github-infra.yml::apply`) to fail closed with `verdict=doppler_cli_env_refused` unless reviewed and allow-listed. Install `curl` passes leading `-q --proto =https --proto-redir =https`; Arm 1 (`legacy_err_file`) reuses parameterized `new_err_file` under `${RUNNER_TEMP:?}` cleaned by the unified `EXIT` trap; `mint-infra-app-token` isolates `HOME` under `${RUNNER_TEMP:?}` before `jq` and cleans `APP_PEM_FILE` then `mint_home` on exit.
 - **Non-vacuous `S.2` and `S.3` (`infra-credentials.test.sh`).** `S.2` replaces the spelled denylist with a stateful closed command allow-list (recursing into `$(...)`, `<(...)`, `>(...)`, backticks, and `trap`; pinning `doppler` sub-commands, `sed` `e`/`w`/`-f`/`-i`, and `tar` exec flags); `S.3` adds local behavioral execution (`S3.exec.*`) using real `jq` and 8 per-check deletion mutants.
 - **Residuals closed by S5 or explicitly deferred (CTO R1–R4).** Body-level `PATH` reset, `mktemp -d` replacing `${RUNNER_TEMP}/doppler-cli` (`seam:dbin-exact`), and refusing `BASH_FUNC_*` in `load` (`E5` inert check) are closed structurally by S5 (`G8i`) without breaking existing seams; the 11+ repo-owned pre-loader steps stay before the loader under main branch protection plus `G8i` body invariants; `.github/workflows/apply-web-platform-infra.yml` (196 bytes below ADR-231 ceiling) is untouched; replacing `DopplerHQ/cli-action` in the 3 narrow non-loader `mint-infra-app-token` callers is tracked as non-gating follow-up issue `#14047`.
+
+### 2026-12-13 (#13199 P3): the `GIT_DATA_ROOT_STATE_*` pair becomes a Soleur-account token
+
+Appended; no status or earlier entry is edited. Takes effect at the merge of #14068.
+
+- `GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID` and `GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY` in
+  `soleur-infra-privileged/prd` hold a bucket-scoped token on the Soleur account (Object Read & Write on
+  `soleur-terraform-state-privileged` only). The legacy-account pair they replace is revoked during the
+  cutover.
+- `apply-git-data-root-key.yml` prints the configured backend host as `git_data_root_state_endpoint=`
+  next to the loader's `git_data_root_state=privileged` and the `GIT_DATA_ROOT_STATE_MIGRATED=1` latch.
+  The bucket name alone cannot say which account is read; the endpoint notice does.
+- No `_PREV` key and no temporary pair is stored in `prd`: the loader exports every key there to every
+  Tier-B job. The temporary pairs used for the copy live only in a short-lived branch config,
+  `prd_r2_move_13199`, which no CI job reads and which is deleted before the merge.
+- Procedure: `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`.
