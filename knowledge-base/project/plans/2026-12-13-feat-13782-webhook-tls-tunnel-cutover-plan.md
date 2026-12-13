@@ -891,7 +891,7 @@ Otherwise the apply fails.
 
 | Layer | Status | Artifact |
 |---|---|---|
-| L3 firewall allow-list | verified | Public `:9000`/`:9443` denied (`firewall-9000-deny.test.sh` `DENIED_PORTS = (9000, 9443)`). The connector reaches `<web-1>:9443` over the 10.0.1.0/24 private network (run 49059146124 `legA=403` from web-2). The bastion's nft output rule is contracted to `:9443` in this PR (Guard 4). PR 2a's Leg 2 SSH to web-1 uses the existing CI path that PR 1's Leg 2 used green. |
+| L3 firewall allow-list | verified | Public `:9000`/`:9443` denied (`firewall-9000-deny.test.sh` `DENIED_PORTS = (9000, 9443)`). The connector reaches `<web-1>:9443` over the 10.0.1.0/24 private network (run 49059146124 `legA=403` from web-2). The bastion's nft output rule is contracted to `:9443` in this PR (Guard 4). PR 2a's Leg 2 provisioner reaches web-1 through the same CI apply path that ran green for PR 1's Leg 2. |
 | L3 DNS / routing | verified | `deploy.soleur.ai` is a tunnel hostname (CNAME to the tunnel, unchanged). The origin is a private IP literal (no DNS). Private routing was proven by the same run. |
 | L7 TLS | verified | stunnel `sslVersionMin = TLSv1.3`; served cert SHA equals the CA SHA (`served_sha256=cert_sha256` in Better Stack rows). Go verifies the IP SAN with no SNI (source plus the CTO's Docker run). `ca_pool` is read once per config apply (`LoadOriginCA`). |
 | L7 application | verified | `webhook.service` still binds `0.0.0.0:9000`; stunnel `connect = 127.0.0.1:9000`; every hook is HMAC-gated (`hooks.json.tmpl`). The verify step's `deploy-status` 200 (with HMAC) is the end-to-end proof. |
