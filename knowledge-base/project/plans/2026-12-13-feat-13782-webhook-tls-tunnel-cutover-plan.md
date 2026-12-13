@@ -288,7 +288,7 @@ The cutover ships as two PRs from this plan. **This branch, `feat-one-shot-13782
   - its merge's apply goes green (Leg 2 `WEBHOOK_TLS_INSTALL_OK`);
   - a raw-SQL readback (AC10's query shape) shows `self_sessions>0` while `tls13_ok=1`;
   - no non-self `peer_sessions` entry (baseline).
-- If `self_sessions=0` with `tls13_ok=1`, the parser does not match the host's wording. Fix it in PR 2a before PR 2b proceeds.
+- If `self_sessions=0` with `tls13_ok=1` on two consecutive rows (the runbook's rule; a single row is not a verdict), the parser does not match the host's wording or the webhook did not answer. Fix it in PR 2a before PR 2b proceeds.
 
 **PR 2b (this branch, `Closes #13782` per the operator brief, see the user-challenge row):** everything else in this plan. It does NOT edit `soleur-webhook-tls.sh` or `webhook_tls_install`, so its Leg 2 has no `webhook_tls_install` replace. PR 2b rebases on `origin/main` after PR 2a merges.
 
