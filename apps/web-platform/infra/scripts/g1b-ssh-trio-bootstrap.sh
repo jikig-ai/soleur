@@ -698,7 +698,7 @@ plan_promote_ssh_key() {
     soleur_op_precondition_failed promote-ssh-key pr-c "PR-C Stage 2 apply-web-platform-infra.yml push run has not confirmed completed SSH bridge + Stage-2 apply with skip-notify skipped on main."
   fi
   soleur_op_plan_op retain-old-ssh-key "${STATE_DIR}/old_priv"
-  soleur_op_plan_op probe-new-ssh-key "web-1,web-2"
+  soleur_op_plan_op probe-new-ssh-key "$(IFS=,; printf '%s' "${SSH_HOSTS[*]}")"
   soleur_op_plan_op promote-ssh-key "${TIER_B_PROJECT}/${TIER_B_CONFIG}:DEPLOY_SSH_PRIVATE_KEY"
   soleur_op_plan_op shred-new-priv "$new_priv"
 }
@@ -820,8 +820,10 @@ plan_verify_old_rejected() {
   if [[ "$(sha256_file "$old_priv")" != "$(cat "$old_sha")" ]]; then
     soleur_op_precondition_failed verify-old-rejected promote-ssh-key "Retained old_priv SHA-256 does not match its recorded fingerprint; refusing negative probe."
   fi
-  soleur_op_plan_op negative-probe-old-key "web-1"
-  soleur_op_plan_op negative-probe-old-key "web-2"
+  local host=""
+  for host in "${SSH_HOSTS[@]}"; do
+    soleur_op_plan_op negative-probe-old-key "$host"
+  done
   soleur_op_plan_op shred-old-priv "$old_priv"
 }
 
