@@ -288,7 +288,7 @@ The cutover ships as two PRs from this plan. **This branch, `feat-one-shot-13782
   - its merge's apply goes green (Leg 2 `WEBHOOK_TLS_INSTALL_OK`);
   - a raw-SQL readback (AC10's query shape) shows `self_sessions>0` while `tls13_ok=1`;
   - no non-self `peer_sessions` entry (baseline).
-- If `self_sessions=0` with `tls13_ok=1` on two consecutive rows (the runbook's rule; a single row is not a verdict), the parser does not match the host's wording or the webhook did not answer. Fix it in PR 2a before PR 2b proceeds.
+- If `self_sessions=0` with `tls13_ok=1` on two consecutive rows (the runbook's rule; a single row is not a verdict), the parser does not match the host's wording, the webhook did not answer, or the read hit its 20000-line cap (see the runbook). Fix a parser fault in PR 2a before PR 2b proceeds.
 
 **PR 2b (this branch, `Closes #13782` per the operator brief, see the user-challenge row):** everything else in this plan. It does NOT edit `soleur-webhook-tls.sh` or `webhook_tls_install`, so its Leg 2 has no `webhook_tls_install` replace. PR 2b rebases on `origin/main` after PR 2a merges.
 
@@ -1078,7 +1078,7 @@ Five open code-review issues match planned files:
   - **Valid read:** at least 6 rows, every row with `tls13_ok=1` and a numeric `self_sessions>=1`, and qualifying `deploy.` traffic in the span followed by at least two health rows dated at least 9 minutes after it ended (cloudflared's ~90 s idle keepalive delays the close stunnel logs; the next read can come one period plus a slow run later). Qualifying traffic: the verify step's post-pickup curls; a `scheduled-inngest-health.yml` run whose log (`gh run view <id> --log | grep -m1 -E 'Inngest healthy on attempt|\(HTTP 5[0-9][0-9]'`) shows a request reached a connector (a 000 or a 403 alone does not); or a release whose POST-to-last-poll time is 9 minutes or less (a longer reused connection may never close inside one row's window).
   - **PASS:** the private IP of every committed holder appears with n > 0 in at least one row (the union across rows; counts are per-row 16-minute windows and never added).
   - **REVERT:** a valid read in which a holder IP is absent from every row → revert PR (partial, per the Rollback recipe), and #13782 is reopened.
-  - **Not a verdict:** a holder set outside the precondition; fewer than 6 rows is the silence path (`webhook_tls_probe_silent` runbook). A row with `self_sessions=0` or `err` makes the read invalid: re-read, never revert. Call the parser or journal path broken only per the runbook's two-row rule (two rows 5 to 15 minutes apart, both `tls13_ok=1` and `self_sessions=0`), or on `err`. No `deploy.` traffic in the span: `gh workflow run scheduled-inngest-health.yml` and re-read.
+  - **Not a verdict:** a holder set outside the precondition; fewer than 6 rows is the silence path (`webhook_tls_probe_silent` runbook). A row with `self_sessions=0` or `err` makes the read invalid: re-read, never revert. Suspect the parser or journal path only per the runbook's two-consecutive-rows rule (both `tls13_ok=1` and `self_sessions=0`; the 20000-line read cap is a third cause the row cannot show), or on `err`. No `deploy.` traffic in the span: `gh workflow run scheduled-inngest-health.yml` and re-read.
   - If the verify step reds, the remedy is the revert PR (applies through the Cloudflare API).
 
 ## Domain Review
