@@ -2527,11 +2527,16 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
   test("every inline <script> on every page parses (a CSP hash can be updated for a script that no longer runs)", () => {
     // validate-csp.sh checks each inline script's hash, not that it parses: after a broken
     // edit, re-hashing turns CI green while the script still throws on every page (Wave 2b review).
+    // An end tag may carry whitespace or junk before ">" (`</script >`, `</script foo>`); HTML still
+    // closes the script there, so the body must stop there too (CodeQL js/bad-tag-filter).
+    const inlineScript = /<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi;
+    const bodies = (h: string) => [...h.matchAll(inlineScript)].map((m) => m[2]);
+    expect(bodies("<script>a=1;</script foo><p>x</p><script>b=;</script >"), "junk/space end tags close").toEqual(["a=1;", "b=;"]);
     const broken: string[] = [];
     const pages = allPages();
     let scripts = 0;
     for (const { rel, html } of pages) {
-      for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+      for (const m of html.matchAll(inlineScript)) {
         const attrs = m[1];
         if (/\bsrc\s*=/i.test(attrs) || /application\/ld\+json/i.test(attrs)) continue;
         scripts++;

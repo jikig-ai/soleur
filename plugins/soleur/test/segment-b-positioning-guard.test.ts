@@ -428,10 +428,12 @@ export function withoutMrrBand(html: string): string {
   return html;
 }
 
-// window-assembly: layoutRegion — complete against base.njk's post layout: the window is the page MINUS the
-// dated record (every <meta>, the <title> and <h1> elements, each JSON-LD script, and the first div.prose with its
-// depth-tracked end), so everything else a visitor reads is kept and scanned. It is a cut list, not an extract, so a new
-// chrome element joins the scanned window by existing; the test "pre-cutoff posts: the article body is a dated record" pins both sides.
+// window-assembly: layoutRegion — complete against the post page blog-post.njk renders inside base.njk: the window is
+// the page MINUS the dated record (every <meta>, the <title> and <h1> elements, each JSON-LD script, and the FIRST
+// div.prose with its depth-tracked end), so everything else a visitor reads is kept and scanned. It is a cut list, not an
+// extract, so a new chrome element (a second div.prose included) joins the scanned window by existing. The post subtitle
+// stays in the window here; scanHtmlPage's own dated-record filter excuses it, not this helper. The test "pre-cutoff
+// posts: the article body is a dated record" drives each cut red-or-green, including the title and a second prose block.
 /**
  * A pre-cutoff post's layout: the page with the dated record removed, i.e. the article
  * body (`<div class="prose">`, depth-tracked), `<title>`, every `<meta>`, `<h1>` and the
@@ -956,11 +958,14 @@ describe("Guard 1 harness", () => {
 
   test("pre-cutoff posts: the article body is a dated record, the layout around it is still scanned", () => {
     const post = (chrome: string) =>
-      `<!DOCTYPE html><html><head><title>Polsia review</title><meta name="description" content="Polsia costs $49/month."><script type="application/ld+json">{"@type":"BlogPosting","datePublished":"2026-03-26","headline":"Soleur is the Company-as-a-Service platform"}</script></head><body><header><nav><a href="/">Soleur</a></nav></header><section class="hero"><h1>Soleur hosted is $299/month</h1></section><div class="prose"><div><p>Polsia costs $49/month.</p></div><p>Stop hiring.</p></div>${chrome}</body></html>`;
+      `<!DOCTYPE html><html><head><title>Stop hiring: a Polsia review</title><meta name="description" content="Polsia costs $49/month."><script type="application/ld+json">{"@type":"BlogPosting","datePublished":"2026-03-26","headline":"Soleur is the Company-as-a-Service platform"}</script></head><body><header><nav><a href="/">Soleur</a></nav></header><section class="hero"><h1>Soleur hosted is $299/month</h1></section><div class="prose"><div><p>Polsia costs $49/month.</p></div><p>Stop hiring.</p></div>${chrome}</body></html>`;
     const layout = (chrome: string) => scanHtmlPage(layoutRegion(post(chrome)), "blog/old/index.html").map((v) => v.rule);
     expect(layout("<footer><p>Free and open source.</p></footer>"), "body, h1, title, meta, JSON-LD dropped").toEqual([]);
     expect(layout("<footer><p>Stop hiring. Hosted plans are $99/month.</p></footer>"), "chrome still red").toEqual(
       expect.arrayContaining(["stop-hiring", "soleur-recurring-price"]),
+    );
+    expect(layout('<aside><div class="prose"><p>Hosted plans are $99/month.</p></div></aside>'), "only the FIRST prose is the record").toContain(
+      "soleur-recurring-price",
     );
   });
 
