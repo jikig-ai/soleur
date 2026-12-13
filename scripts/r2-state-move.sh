@@ -4,8 +4,8 @@
 # same name, proves the copy, probes the fence, reads the rollback boundary and deletes a bad copy.
 #
 # Run only in the launch shape that `--help` prints (doppler run --no-fallback, then env -u ... bash
-# --noprofile --norc -p). The plan, the mutation matrix and the suite:
-#   knowledge-base/project/plans/2026-12-13-infra-r2-p3-privileged-state-pilot-plan.md (Guard 2)
+# --noprofile --norc -p). The runbook and the suite (whose header carries the mutation matrix):
+#   knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md
 #   plugins/soleur/test/r2-state-move.test.sh
 #
 # Rules this file keeps (each is a Guard 2 row):
@@ -17,6 +17,12 @@
 #     substitutions whose pids are captured and waited on, and every hash is shape-checked;
 #   * every line goes through `say`, which accepts only verdict words and bounded values;
 #   * nothing is ever written to the legacy host.
+# First statement, before `set`: without -p bash imports exported functions (BASH_FUNC_*%%), which
+# shadow builtins such as printf and would see the -K credential line (CTO ruling Q-H, 2026-12-13).
+case "$-" in
+  *p*) ;;
+  *) builtin printf '[FATAL] run only in the launch shape --help prints (/usr/bin/bash --noprofile --norc -p)\n' >&2; exit 78 ;;
+esac
 set -euo pipefail
 case "$-" in
   *x*) printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78 ;;
@@ -27,16 +33,14 @@ if [[ -n "${BASH_XTRACEFD+x}" ]]; then
 fi
 ulimit -c 0
 export TZ=UTC0
+# Internal switch, never inherited (ruling Q-L: nothing that shapes a verdict comes from the env).
+unset READ_ALLOW_404
 
 # --- constants -------------------------------------------------------------------------------------
-readonly SOLEUR_ACCOUNT_ID="66d4f93f7397f196544e9fe84c3557c2"
-readonly LEGACY_ACCOUNT_ID="4d5ba6f096b2686fbdd404167dd4e125"
 readonly SOLEUR_HOST="https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com"
 readonly LEGACY_HOST="https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com"
 readonly STATE_BUCKET_NAME="soleur-terraform-state-privileged"
 readonly STATE_OBJECT_KEY="web-platform/git-data-root-key/terraform.tfstate"
-# The listing check is "exactly this key set".
-readonly -a EXPECTED_KEY_SET=("$STATE_OBJECT_KEY")
 readonly VALIDATOR_ADDRESS="tls_private_key.git_data_root"
 readonly MAIN_ID_NAME="GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID"
 readonly MAIN_SECRET_NAME="GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY"
@@ -63,11 +67,11 @@ POLL_SLEEP_SECONDS="$POLL_STEP_SECONDS"
 # --- output ----------------------------------------------------------------------------------------
 SAY_WORDS=" loaded listing ok empty validated put sha256 lineage serial equal differ unchanged"
 SAY_WORDS+=" copied verified open refused STILL-OPEN UNEXPECTED-REFUSED error before-boundary after-boundary"
-SAY_WORDS+=" unknown deleted delete-allowed SOLEUR_CREDENTIAL_REFUSED "
+SAY_WORDS+=" unknown deleted delete-allowed absent "
 SAY_REASONS=" usage misfit credential-missing key-prefix test-seam legacy-listing destination-not-empty"
 SAY_REASONS+=" malformed-listing hash-shape transfer size etag state validator clock control"
 SAY_REASONS+=" destination-changed not-newer equal-sha256 lineage-differs destination-newer state-unreadable"
-SAY_REASONS+=" delete-incomplete "
+SAY_REASONS+=" delete-incomplete date-unreadable etag-unreadable destination-invalid "
 readonly SAY_WORDS SAY_REASONS
 
 # say <word>...: the only way this script prints. Every word is a verdict word or key=value with a
@@ -92,7 +96,6 @@ say() {
       serial | bytes) [[ "$v" =~ ^[0-9]{1,15}$ ]] || say_refuse ;;
       lineage) [[ "$v" =~ $UUID_RE ]] || say_refuse ;;
       key_prefix | new_key_prefix | legacy_read_prefix) [[ "$v" =~ $PREFIX_RE ]] || say_refuse ;;
-      account) [[ "$v" == "$SOLEUR_ACCOUNT_ID" || "$v" == "$LEGACY_ACCOUNT_ID" ]] || say_refuse ;;
       side) [[ "$v" == soleur || "$v" == legacy ]] || say_refuse ;;
       reason) [[ "$SAY_REASONS" == *" $v "* ]] || say_refuse ;;
       *) say_refuse ;;
@@ -128,17 +131,19 @@ probe-legacy (control, before the copy) | prd
 copy-and-prove | prd_r2_move_13199
   doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh copy-and-prove --reject-key-prefix <old_key_prefix> --expect-key-prefix <new_key_prefix>
   -> sha256 equal, lineage equal, serial equal, listing unchanged side=legacy, listing equal side=soleur,
-     copied sha256=<hex> serial=<n> lineage=<id> new_key_prefix=<8>. On refused, error code=412 or exit 2: run verify.
+     copied sha256=<hex> serial=<n> lineage=<id> new_key_prefix=<8> etag=<soleur etag>. On refused,
+     error code=412 or exit 2: run verify (the validated line, if printed, carries the receipt sha256).
 
 probe-legacy (after the revoke) | prd
   doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh probe-legacy --expect refused --expect-key-prefix <old_key_prefix> --poll 300
   -> refused (401/403, R2 Date within 300 s). STILL-OPEN (exit 1): run once more, then confirm in the dashboard.
-     error code=403 reason=clock: fix the workstation clock and re-run.
+     error code=403 reason=clock: fix the workstation clock and re-run. reason=date-unreadable: R2 sent no
+     readable Date header (or curl is older than 7.84); do not treat it as refused.
 
 verify | prd_r2_move_13199
   doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh verify --reject-key-prefix <old_key_prefix> --expect-key-prefix <new_key_prefix> --receipt-sha256 <hex>
   -> sha256 equal, lineage equal, serial equal, listing equal side=legacy, listing equal side=soleur,
-     verified sha256=<hex>. No write request. On differ (exit 1): delete-destination, then copy-and-prove again.
+     verified sha256=<hex> serial=<n> lineage=<id> etag=<soleur etag>. No write request. On differ (exit 1): delete-destination, then copy-and-prove again.
 
 delete-destination | prd_r2_move_13199 (only while it holds both pairs)
   doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh delete-destination --reject-key-prefix <old_key_prefix> --expect-key-prefix <new_key_prefix>
@@ -267,9 +272,11 @@ case "$MODE" in
 esac
 LOADED=("$MAIN_ID" "$MAIN_SECRET")
 if [[ "$READ_PRESENT" == 1 ]]; then LOADED+=("$READ_ID" "$READ_SECRET"); fi
+# ADR-280's refusal marker, on stderr; the reason is a fixed word, never the value.
 for cred in "${LOADED[@]}"; do
   if [[ ! "$cred" =~ $CRED_RE ]]; then
-    say "SOLEUR_CREDENTIAL_REFUSED"
+    if [[ "$cred" == *[[:cntrl:]]* ]]; then cred_reason=control_char; else cred_reason=token_shape; fi
+    printf 'SOLEUR_CREDENTIAL_REFUSED script=r2-state-move reason=%s\n' "$cred_reason" >&2
     exit 2
   fi
 done
@@ -295,7 +302,7 @@ if [[ -n "${R2_STATE_MOVE_TOOLDIR+x}" ]]; then
   T_TEE="$tooldir/tee"
   T_BASE64="$tooldir/base64"
   T_WC="$tooldir/wc"
-  if [[ "${R2_STATE_MOVE_POLL_INTERVAL:-}" =~ ^[0-9]{1,3}$ ]]; then
+  if [[ "${R2_STATE_MOVE_POLL_INTERVAL:-}" =~ ^(0|[1-9][0-9]{0,2})$ ]]; then
     POLL_SLEEP_SECONDS="$R2_STATE_MOVE_POLL_INTERVAL"
   fi
   unset tooldir
@@ -363,7 +370,7 @@ validate_line() {
 # Prints labelled result lines only; run it inside a command substitution.
 stream_read() {
   local id="$1" secret="$2" url="$3" w rc=0
-  local f_md5 f_sha f_wc f_jq f_tee p_md5 p_sha p_wc p_jq p_tee
+  local f_md5 f_sha f_wc f_jq f_tee p_md5 p_sha p_wc p_jq p_tee tee_rc=0
   exec {f_md5}> >(hash_line md5 "$T_MD5SUM"); p_md5=$!
   exec {f_sha}> >(hash_line sha256 "$T_SHA256SUM"); p_sha=$!
   exec {f_wc}> >(count_line); p_wc=$!
@@ -371,11 +378,14 @@ stream_read() {
   exec {f_tee}> >("$T_TEE" "/dev/fd/$f_md5" "/dev/fd/$f_sha" "/dev/fd/$f_wc" "/dev/fd/$f_jq" >/dev/null); p_tee=$!
   w="$(r2_curl "$id" "$secret" --fail -o "/dev/fd/$f_tee" -w '%{http_code}|%header{etag}' "$url")" || rc=$?
   exec {f_tee}>&- {f_jq}>&- {f_wc}>&- {f_sha}>&- {f_md5}>&-
-  wait "$p_tee" || true
+  # tee's status is reported: a tee killed by SIGPIPE (an early-exiting reader) leaves well-shaped
+  # hashes of a truncated stream, so read_object refuses anything but 0.
+  wait "$p_tee" || tee_rc=$?
   wait "$p_jq" || true
   wait "$p_wc" || true
   wait "$p_sha" || true
   wait "$p_md5" || true
+  printf 'tee %s\n' "$tee_rc"
   printf 'curl %s %s\n' "$rc" "$w"
 }
 
@@ -386,9 +396,10 @@ strip_etag() {
 }
 
 # read_object <side> <id> <secret>: sets O_MD5 O_SHA O_BYTES O_STATE O_LINEAGE O_SERIAL O_VALIDATOR
-# O_ETAG. Anything but a complete 200 with well-shaped hashes exits 2.
+# O_ETAG. Anything but a complete 200 with well-shaped hashes exits 2, except that a caller setting
+# READ_ALLOW_404=1 gets O_STATE=absent back for a clean 404 (delete-destination only).
 read_object() {
-  local side="$1" res rc=0 line code="000" etag="" curl_rc="" f1 f2 f3
+  local side="$1" res rc=0 line code="000" etag="" curl_rc="" tee_rc="" f1 f2 f3
   local -a lines
   res="$(stream_read "$2" "$3" "$(object_url "$side")")" || rc=$?
   O_MD5="" O_SHA="" O_BYTES="" O_STATE="invalid" O_LINEAGE="" O_SERIAL="" O_VALIDATOR="" O_ETAG=""
@@ -399,6 +410,7 @@ read_object() {
       md5) [[ "$f2" == 0 ]] && O_MD5="${f3:-}" ;;
       sha256) [[ "$f2" == 0 ]] && O_SHA="${f3:-}" ;;
       bytes) [[ "$f2" == 0 ]] && O_BYTES="${f3:-}" ;;
+      tee) tee_rc="$f2" ;;
       curl)
         curl_rc="$f2"
         code="${f3%%|*}"
@@ -414,8 +426,9 @@ read_object() {
   done
   [[ "$code" =~ ^[0-9]{3}$ ]] || code="000"
   [[ "$rc" == 0 ]] || die "error code=$code reason=transfer side=$side"
+  if [[ "$code" == 404 && "${READ_ALLOW_404:-}" == 1 && "$tee_rc" == 0 ]]; then O_STATE="absent"; return 0; fi
   if [[ "$code" != 200 ]]; then die "error code=$code side=$side"; fi
-  [[ "$curl_rc" == 0 ]] || die "error code=$code reason=transfer side=$side"
+  [[ "$curl_rc" == 0 && "$tee_rc" == 0 ]] || die "error code=$code reason=transfer side=$side"
   if [[ ! "$O_MD5" =~ ^[0-9a-f]{32}$ || ! "$O_SHA" =~ ^[0-9a-f]{64}$ || ! "$O_BYTES" =~ ^[0-9]{1,15}$ ]]; then
     die "error reason=hash-shape side=$side"
   fi
@@ -432,8 +445,6 @@ list_bucket() {
   [[ "$code" =~ ^[0-9]{3}$ ]] || code="000"
   if [[ "$rc" != 0 || "$code" != 200 ]]; then
     if [[ "$body" =~ \<Code\>([A-Za-z]{1,64})\</Code\> ]]; then r2code=" r2code=${BASH_REMATCH[1]}"; fi
-    body=""
-    out=""
     die "error code=$code${r2code} side=$side"
   fi
   parse_listing "$body" || die "error code=200 reason=malformed-listing side=$side"
@@ -463,9 +474,10 @@ parse_listing() {
   ((${#L_KEYS[@]} == 10#$L_COUNT)) || return 1
 }
 
-# is_key_set: the last listing holds exactly EXPECTED_KEY_SET and is not truncated.
+# is_key_set: the last listing holds exactly the one state key and is not truncated (one object
+# until P4, ruling R10).
 is_key_set() {
-  [[ "$L_TRUNC" == false && "${#L_KEYS[@]}" == "${#EXPECTED_KEY_SET[@]}" && "${L_KEYS[0]:-}" == "${EXPECTED_KEY_SET[0]}" ]]
+  [[ "$L_TRUNC" == false && "${#L_KEYS[@]}" == 1 && "${L_KEYS[0]}" == "$STATE_OBJECT_KEY" ]]
 }
 etag_ok() { [[ "$1" =~ ^[0-9a-f]{32}(-[0-9]{1,5})?$ ]]; }
 
@@ -507,20 +519,23 @@ md5_base64() {
 }
 
 # --- step 5 and step 6, shared by copy-and-prove and verify ----------------------------------------
-# prove <reference sha256>: re-download both sides; each limb is equal only when the Soleur object
-# matches the reference and the legacy re-download on that limb.
+# prove <reference sha256> [<lineage> <serial>]: re-download both sides; each limb is equal only when
+# the Soleur object matches the reference and the legacy re-download on that limb. copy-and-prove
+# also binds lineage and serial to GET #1; verify passes none and relies on the SHA-256 binding (D2).
+# Nothing is read from the environment (ruling Q-L).
 prove() {
-  local ref="$1" d_sha d_state d_lin d_ser fails=0
+  local ref="$1" want_lin="${2:-}" want_ser="${3:-}" d_sha d_state d_lin d_ser fails=0
   read_object soleur "$MAIN_ID" "$MAIN_SECRET"
   d_sha="$O_SHA" d_state="$O_STATE" d_lin="$O_LINEAGE" d_ser="$O_SERIAL"
+  P_LINEAGE="$d_lin" P_SERIAL="$d_ser"
   read_object legacy "$READ_ID" "$READ_SECRET"
   if [[ "$d_sha" == "$ref" && "$d_sha" == "$O_SHA" ]]; then say "sha256 equal"; else say "sha256 differ"; fails=1; fi
-  if [[ "$d_state" == ok && "$O_STATE" == ok && "$d_lin" == "$O_LINEAGE" && ( -z "${PROVE_LINEAGE:-}" || "$d_lin" == "$PROVE_LINEAGE" ) ]]; then
+  if [[ "$d_state" == ok && "$O_STATE" == ok && "$d_lin" == "$O_LINEAGE" && ( -z "$want_lin" || "$d_lin" == "$want_lin" ) ]]; then
     say "lineage equal"
   else
     say "lineage differ"; fails=1
   fi
-  if [[ "$d_state" == ok && "$O_STATE" == ok && "$d_ser" == "$O_SERIAL" && ( -z "${PROVE_SERIAL:-}" || "$d_ser" == "$PROVE_SERIAL" ) ]]; then
+  if [[ "$d_state" == ok && "$O_STATE" == ok && "$d_ser" == "$O_SERIAL" && ( -z "$want_ser" || "$d_ser" == "$want_ser" ) ]]; then
     say "serial equal"
   else
     say "serial differ"; fails=1
@@ -577,15 +592,20 @@ mode_copy_and_prove() {
   [[ "$out" =~ (^|$'\n')put\ ([0-9]{3})($'\n'|$) ]] && put="${BASH_REMATCH[2]}"
   [[ "$out" =~ (^|$'\n')pipe\ ([0-9]+\ [0-9]+)($'\n'|$) ]] && pipe="${BASH_REMATCH[2]}"
   [[ -n "$put" ]] || put="000"
-  if [[ "$put" != 200 ]]; then die "error code=$put"; fi
+  if [[ "$put" != 200 ]]; then
+    # A failed GET #2 sends an empty or short body, which R2 then rejects: name the read, not the 400.
+    if [[ "$get2" != 200 ]]; then die "error code=${get2:-000} reason=transfer side=legacy"; fi
+    die "error code=$put"
+  fi
   say "put code=200"
   if [[ "$get2" != 200 || "$pipe" != "0 0" ]]; then die "error code=${get2:-000} reason=transfer side=legacy"; fi
   # (5) Re-download both sides; bind to GET #1.
-  PROVE_LINEAGE="$g1_lin" PROVE_SERIAL="$g1_ser" prove "$g1_sha"
+  prove "$g1_sha" "$g1_lin" "$g1_ser"
   # (6) Both listings again.
   relist "$leg_size" "$leg_etag"
-  # (7) The receipt line.
-  say "copied sha256=$g1_sha serial=$g1_ser lineage=$g1_lin new_key_prefix=${MAIN_ID:0:8}"
+  # (7) The receipt line. The last listing was the Soleur one, so its ETag is the copy's.
+  etag_ok "${L_ETAGS[0]}" || die "error reason=etag side=soleur"
+  say "copied sha256=$g1_sha serial=$g1_ser lineage=$g1_lin new_key_prefix=${MAIN_ID:0:8} etag=${L_ETAGS[0]}"
 }
 
 copy_stream() {
@@ -606,18 +626,35 @@ copy_stream() {
 mode_verify() {
   prove "$A_RECEIPT_SHA"
   relist "" ""
-  say "verified sha256=$A_RECEIPT_SHA"
+  etag_ok "${L_ETAGS[0]}" || die "error reason=etag side=soleur"
+  say "verified sha256=$A_RECEIPT_SHA serial=$P_SERIAL lineage=$P_LINEAGE etag=${L_ETAGS[0]}"
 }
 
 mode_delete_destination() {
   local d_sha d_state d_lin d_ser d_etag reason=""
-  read_object soleur "$MAIN_ID" "$MAIN_SECRET"
+  # No destination object (the copy refused before its PUT): nothing to delete. Prove the bucket is
+  # empty and stop, with no DELETE (ruling Q-E ii). Any other non-200 exits 2 inside read_object.
+  READ_ALLOW_404=1 read_object soleur "$MAIN_ID" "$MAIN_SECRET"
+  if [[ "$O_STATE" == absent ]]; then
+    list_bucket soleur "$MAIN_ID" "$MAIN_SECRET"
+    if [[ "$L_TRUNC" != false || "$L_COUNT" != 0 ]]; then die "error reason=delete-incomplete side=soleur"; fi
+    say "absent"
+    say "listing empty side=soleur"
+    exit 0
+  fi
   d_sha="$O_SHA" d_state="$O_STATE" d_lin="$O_LINEAGE" d_ser="$O_SERIAL" d_etag="$O_ETAG"
-  etag_ok "$d_etag" || die "refused reason=destination-changed"
+  etag_ok "$d_etag" || die "refused reason=etag-unreadable side=soleur"
   # A fresh legacy read; anything but a 200 has already exited 2.
   read_object legacy "$READ_ID" "$READ_SECRET"
+  # Branch order (rulings R4, D1, Q-D, Q-E i, Q-F). Equal bytes delete nothing unique. A destination
+  # that is not a state is a broken copy, deletable only while legacy is a state holding the key. An
+  # unreadable legacy state refuses. Otherwise same lineage, serial not greater, and the legacy copy
+  # still holds the key (so the delete never removes the only copy of it).
   if [[ "$d_sha" == "$O_SHA" ]]; then
     reason="equal-sha256"
+  elif [[ "$d_state" != ok && "$O_STATE" == ok ]]; then
+    [[ "$O_VALIDATOR" == present ]] || die "refused reason=validator"
+    reason="destination-invalid"
   elif [[ "$O_STATE" != ok || "$d_state" != ok ]]; then
     die "refused reason=state-unreadable"
   elif [[ "$d_lin" != "$O_LINEAGE" ]]; then
@@ -625,6 +662,7 @@ mode_delete_destination() {
   elif ((10#$d_ser > 10#$O_SERIAL)); then
     die "refused reason=destination-newer"
   else
+    [[ "$O_VALIDATOR" == present ]] || die "refused reason=validator"
     reason="not-newer"
   fi
   # Unchanged since the check: R2 documents no conditional DeleteObject, so re-read the ETag.
@@ -654,7 +692,7 @@ mode_probe_legacy() {
         if ((POLL_SLEEP_SECONDS > 0)); then /usr/bin/sleep "$POLL_SLEEP_SECONDS"; fi ;;
       401 | 403)
         if [[ "$A_PROBE" == open ]]; then say "UNEXPECTED-REFUSED"; exit 1; fi
-        http_date_epoch "$H_DATE" || die "error code=$H_CODE reason=clock"
+        http_date_epoch "$H_DATE" || die "error code=$H_CODE reason=date-unreadable"
         now="$EPOCHSECONDS"
         skew=$((now - DATE_EPOCH))
         ((skew < 0)) && skew=$((-skew))
@@ -673,7 +711,12 @@ mode_probe_legacy() {
 mode_state_meta() {
   local side="$A_SIDE"
   read_object "$side" "$MAIN_ID" "$MAIN_SECRET"
-  if [[ "$O_SHA" == "$A_RECEIPT_SHA" ]]; then say "before-boundary"; exit 0; fi
+  if [[ "$O_SHA" == "$A_RECEIPT_SHA" ]]; then
+    # The ETag is what the owner's dashboard quote is matched against before a delete (ruling Q-A).
+    etag_ok "$O_ETAG" || die "error reason=etag-unreadable side=$side"
+    say "before-boundary etag=$O_ETAG"
+    exit 0
+  fi
   if [[ "$O_STATE" == ok && "$O_LINEAGE" == "$A_RECEIPT_LINEAGE" ]] && ((10#$O_SERIAL > 10#$A_RECEIPT_SERIAL)); then
     say "after-boundary serial=$O_SERIAL"
     exit 0

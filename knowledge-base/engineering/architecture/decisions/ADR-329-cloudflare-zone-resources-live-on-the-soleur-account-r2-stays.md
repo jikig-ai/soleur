@@ -289,7 +289,8 @@ account. The bucket name is the same on both accounts, so the endpoint picks the
 
 - The legacy copy stays in the legacy-account bucket, read-only (its read/write token is revoked
   during the cutover), until its dated deletion issue runs.
-- AP-003's line "The backend and its endpoint are unchanged" is no longer true for this root. Its
+- This ADR's AP-003 alignment line ("The backend and its endpoint are unchanged") is no longer true for
+  this root. Its
   backend is still R2, so ADR-006 stands; the endpoint changed.
 - The other R2 buckets stay on the legacy account until their own #13199 phases.
 - Procedure and rollback: `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`.

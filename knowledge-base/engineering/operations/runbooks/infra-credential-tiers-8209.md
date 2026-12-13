@@ -1561,7 +1561,7 @@ before O5b, `TF_STATE_AWS_*` from Tier B after it, and `GIT_DATA_ROOT_STATE_AWS_
 privileged bucket. The PR plan job never initializes this nested root (detect-changes collapses it
 into its parent, ADR-220 D2.2), so no PR-side backend config exists or is needed.
 
-*Dated note, 2026-12-13 (#13199 P3):* O8 and O12 are historical. With PR #14068 the root's backend endpoint moves to the Soleur Cloudflare account; the bucket name `soleur-terraform-state-privileged` stays, so the `-backend-config=bucket=…` line above is unchanged. The procedure for the move is [r2-soleur-account-move-13199.md](r2-soleur-account-move-13199.md).
+*Dated note, 2026-12-13 (#14068):* the `-backend-config=bucket=…` line above is unchanged (the endpoint move is noted under §State migration). A working directory initialised before #14068 still records the legacy endpoint: re-run init with `-reconfigure`, never `-migrate-state`, which would write the state object through a second, unproven path.
 
 ## R2 account-token project owner steps (#13623)
 
@@ -1747,7 +1747,9 @@ and plan a **destroy**: the `soleur-infra-privileged` project (with every secret
 `infra-privileged` environment (with the Tier-B secret O3 put in it), and the
 `soleur-terraform-state-privileged` bucket (which after O8 holds the **only** copy of the git-data
 root-key state). `prevent_destroy` cannot save any of them, because a revert deletes the pin in the
-same diff as the resource.
+same diff as the resource. *Dated note, 2026-12-13 (#14068):* after the #13199 P3 cutover that bucket
+holds the stale legacy copy until its T+30 deletion; the live copy is in the Soleur-account bucket of the
+same name.
 
 **The rollback only goes forward.** It is a follow-up PR that does two things.
 

@@ -69,7 +69,9 @@ inputs:
       The repo variable `vars.GIT_DATA_ROOT_STATE_MIGRATED`, passed explicitly rather
       than read from the `vars` context so the loader test can drive both states without
       a live repository. `"1"` means operator step O8 has moved the root-key state
-      object, after which the legacy bucket is refused.
+      object, after which the shared `soleur-terraform-state` bucket is refused. The latch
+      compares bucket names only; which account is read is the root's endpoint, which
+      apply-git-data-root-key.yml reports as `git_data_root_state_endpoint=`.
     required: false
     default: ""
   github-app-runtime-token:
@@ -147,7 +149,7 @@ outputs:
       Tier-B state key pair is present, and the legacy `soleur-terraform-state` before
       that. Empty string when the loader REFUSED (see `git_data_root_state_legacy_after_migration`),
       and empty when the narrow `soleur-deploy-channel` arm ran — that arm owns no state bucket.
-      Since #13199 P3 the root's backend endpoint is on the Soleur account. Both accounts hold a
+      From the merge of #14068 the root's backend endpoint is on the Soleur account. Both accounts hold a
       bucket of this name, so the name does not say which account is read: the root's endpoint
       picks it, and apply-git-data-root-key.yml reports it as `git_data_root_state_endpoint=`.
     value: ${{ steps.load.outputs.git_data_root_state_bucket }}
@@ -243,9 +245,8 @@ runs:
         # `soleur-terraform-state-privileged` is declared in
         # apps/web-platform/infra/infra-privileged-environment.tf (legacy account; the same
         # name on the Soleur account is r2-soleur-account.tf, and the endpoint, not the name,
-        # picks the account). Since #13199 P3 the git-data-root-key root's endpoint is the
-        # Soleur account, so its object is read from the Soleur bucket; the workflow's
-        # git_data_root_state_endpoint= notice reports the host, not this loader. A bucket name is not
+        # picks the account; the workflow's git_data_root_state_endpoint= notice reports the
+        # host, not this loader). A bucket name is not
         # a secret, so it is a literal here rather than a ninth Doppler key to keep in
         # sync (terraform-architect; plan simplification pass).
         readonly PRIV_BUCKET="soleur-terraform-state-privileged"

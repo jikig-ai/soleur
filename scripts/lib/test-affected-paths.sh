@@ -752,6 +752,8 @@ AFFECTED_PLUGINS_SOLEUR_TEST_GIT_DATA_ROOT_KEY_STATE_ACCOUNT_TEST_SH_PATHS=(
 AFFECTED_PLUGINS_SOLEUR_TEST_R2_STATE_MOVE_TEST_SH_PATHS=(
   "plugins/soleur/test/r2-state-move.test.sh"
   "scripts/r2-state-move.sh"  # SUT: the copy-and-proof wrapper (#13199 P3)
+  "knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md"  # real read: row 49 launch-line pin
+  "apps/web-platform/infra/git-data-root-key/main.tf"  # real read: the wire row (endpoints.s3 equals SOLEUR_HOST)
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_SHELL_ARGV_PARITY_TEST_SH_PATHS=(

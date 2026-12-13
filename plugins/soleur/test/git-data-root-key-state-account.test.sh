@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Guard 1 of #13199 P3 (plan: knowledge-base/project/plans/2026-12-13-infra-r2-p3-privileged-state-pilot-plan.md,
-# section "Guard 1 — the git-data root-key state endpoint notice").
+# Guard 1 of #13199 P3 (PR #14068): the git-data root-key state endpoint notice. Runbook:
+# knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md.
 #
 # PROPERTY. Every run of apply-git-data-root-key.yml whose init succeeds prints the endpoint host
 # Terraform configured (`::notice::git_data_root_state_endpoint=<host>`), or a warning that it could
@@ -30,6 +30,9 @@
 #   9  32-hex id or R2 host text anywhere in the workflow   F.*
 #  10  `if:`, a new env key or `${{ inputs.` on the step    K.*
 #  11  a canary credential beside endpoints.s3              C.notice-no-canary
+#  12  host-shape regex weakened to -n (newline/space pass)  C.inject-*, C.space-*
+#  13  path strip removed (trailing slash kept)              C.slash-host
+#  14  a count helper that always answers 1 or 0            SELFTEST.count-*
 #
 # Auto-discovered by scripts/test-all.sh (`plugins/soleur/test/*.test.sh`).
 set -uo pipefail
@@ -88,6 +91,17 @@ count_prefix() {  # <text> <prefix> -> number of lines starting with <prefix>
 count_warn() {  # <text> -> lines that are the warning token, alone or followed by a space
   _CW_TOK="$WARN_TOKEN" awk '$0 == ENVIRON["_CW_TOK"] || index($0, ENVIRON["_CW_TOK"] " ") == 1 { n++ } END { print n + 0 }' <<<"$1"
 }
+
+# Each count helper is calibrated on a known-positive and a known-negative input, reported directly.
+_ct_text=$'abc\nabc def\nxyz\n'"$WARN_TOKEN"$'\n'"$WARN_TOKEN extra"$'\n'"${WARN_TOKEN}x"
+if [[ "$(count_exact "$_ct_text" abc)" == 1 && "$(count_exact "$_ct_text" ab)" == 0 \
+   && "$(count_prefix "$_ct_text" abc)" == 2 && "$(count_prefix "$_ct_text" q)" == 0 \
+   && "$(count_warn "$_ct_text")" == 2 && "$(count_warn $'abc\nxyz')" == 0 ]]; then
+  PASS=$((PASS + 1)); echo "  ok   SELFTEST.count-helpers: count_exact, count_prefix and count_warn discriminate"
+else
+  printf 'FATAL: instrument self-test: a count helper does not discriminate\n' >&2
+  exit 1
+fi
 
 # ── PRE: tools. A missing tool FAILS, never skips; the floor below then trips as well. ──────
 TOOLS_OK=1
@@ -282,10 +296,23 @@ STUB
   if [[ "$OUT" != *git_data_root_state_endpoint* ]]; then pass "C.initfail-silent: no endpoint notice or warning after a failed init"
   else fail "C.initfail-silent: an endpoint line printed after a failed init" "$OUT"; fi
 
+  # Row 12: values that are not a host must never print as one (a newline would smuggle a second
+  # workflow command). Row 13: a trailing path is stripped.
+  run_case inject "\"https://$HOST_A\\n::error::x\"" real 0; expect_warning inject
+  if [[ "$(count_prefix "$OUT" '::error::')" == 0 ]]; then pass "C.inject-no-command: no smuggled workflow command line"
+  else fail "C.inject-no-command: a second workflow command reached the output" "$OUT"; fi
+  run_case space '"https://bad host"' real 0; expect_warning space
+  run_case slash "\"https://$HOST_A/\"" real 0
+  if [[ "$RC" -eq 0 && "$(count_exact "$OUT" "${NOTICE_KEY}${HOST_A}")" == 1 ]]; then
+    pass "C.slash-host: a trailing slash is stripped from the notice host"
+  else
+    fail "C.slash-host: expected exactly one notice for the host without its trailing slash (rc=$RC)" "$OUT"
+  fi
+
   # Row 8: empty string, null, and a scheme with no host.
   run_case empty '""' real 0;           expect_warning empty
   run_case null 'null' real 0;          expect_warning null
   run_case schemeonly '"https://"' real 0; expect_warning schemeonly
 fi
 
-print_results 47
+print_results 56

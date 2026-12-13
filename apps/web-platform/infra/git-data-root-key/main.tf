@@ -25,22 +25,30 @@ terraform {
     # readable from any branch workflow through the state object. ADR-220 D2's "never
     # enters the web-platform state" is true and was never the whole reach.
     #
-    # The object moves to `soleur-terraform-state-privileged`
-    # (cloudflare_r2_bucket.terraform_state_privileged in the parent root), whose
+    # (#8209, history) The object moved to `soleur-terraform-state-privileged`
+    # (then cloudflare_r2_bucket.terraform_state_privileged in the parent root, on the legacy
+    # account; see the #13199 P3 paragraph below for where it lives now), whose
     # bucket-scoped token is Tier-B only. The Tier-A keys are bucket-scoped (M7:
     # ListBuckets returns AccessDenied), so a bucket they are not scoped to is out of
     # reach rather than merely un-referenced.
     #
     # The loader (.github/actions/infra-credentials) passes the privileged bucket when
-    # it exported the GIT_DATA_ROOT_STATE_* key pair, and the legacy bucket otherwise —
-    # which is what keeps this merge-safe before the operator migrates the object. Once
-    # the repo variable GIT_DATA_ROOT_STATE_MIGRATED=1 is set (operator step O8), the
-    # loader REFUSES the legacy bucket, so a post-migration run cannot silently write
-    # back to the object the operator is about to delete.
+    # it exported the GIT_DATA_ROOT_STATE_* key pair, and the shared `soleur-terraform-state`
+    # bucket otherwise. That fallback was #8209's merge-safety arm and is valid only on the
+    # legacy endpoint: since the #14068 merge it would pair that bucket name with the Soleur
+    # host below, where no such bucket exists, so init fails closed. The endpoint and the
+    # Soleur pair in prd flip together at that merge (runbook steps 11 and 15). Once the repo
+    # variable GIT_DATA_ROOT_STATE_MIGRATED=1 is set (operator step O8), the loader REFUSES
+    # the shared bucket by name before init (verdict git_data_root_state_legacy_after_migration),
+    # so a run cannot silently write to the wrong object. If the latch were cleared, a run
+    # without the Soleur pair would still fail: any other pair fails authentication on the
+    # Soleur host.
     #
     # The PR plan job never initializes this nested root (detect-changes collapses it
     # into its parent, ADR-220 D2.2/TS2b), so no PR-plan backend config is needed. A
-    # local operator init passes -backend-config=bucket=… ; the runbook gives the form.
+    # local operator init passes -backend-config=bucket=… ; the runbook gives the form. A
+    # working directory initialised before #14068 needs `init -reconfigure`, never
+    # `-migrate-state` (a second, unproven write path to this object).
     #
     # (#13199 P3) THE ENDPOINT IS THE SOLEUR ACCOUNT. The bucket name is shared by both
     # Cloudflare accounts, so the endpoint below, not the bucket, picks the account: since the

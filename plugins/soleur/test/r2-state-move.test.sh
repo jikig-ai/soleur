@@ -71,6 +71,14 @@ case "$R2SM_SUITE_NETBLOCK" in
   unshare | proxy) echo "  PASS: PRE.net: real network blocked by $R2SM_SUITE_NETBLOCK"; PASS=$((PASS + 1)) ;;
   *) echo "  FAIL: PRE.net: no network block"; FAIL=$((FAIL + 1)); pre_ok=0 ;;
 esac
+# PRE.curl: the wrapper reads %header{} (curl 7.84+); an older curl makes every probe fail closed as
+# reason=date-unreadable, which is safe but blocks the cutover.
+curl_ver="$(/usr/bin/curl --version 2>/dev/null | head -1)" || curl_ver=""
+if [[ "$curl_ver" =~ ^curl\ ([0-9]+)\.([0-9]+) ]] && (( 10#${BASH_REMATCH[1]} > 7 || (10#${BASH_REMATCH[1]} == 7 && 10#${BASH_REMATCH[2]} >= 84) )); then
+  echo "  PASS: PRE.curl: /usr/bin/curl is 7.84 or later"; PASS=$((PASS + 1))
+else
+  echo "  FAIL: PRE.curl: /usr/bin/curl is older than 7.84 or unreadable (${curl_ver:0:40})"; FAIL=$((FAIL + 1)); pre_ok=0
+fi
 if [[ ! -f "$WRAPPER" ]]; then
   echo "  FAIL: PRE.wrapper: $WRAPPER does not exist"
   FAIL=$((FAIL + 1)); pre_ok=0
@@ -144,6 +152,8 @@ make_state "$FIX/intruder.json" 3 "$LIN2"
 make_state "$FIX/lineage-empty.json" 7 ""
 make_state "$FIX/serial-string.json" '"7"' "$LIN1"
 make_state "$FIX/no-validator.json" 7 "$LIN1" 'del(.resources[0])'
+make_state "$FIX/serial8-nokey.json" 8 "$LIN1" 'del(.resources[0])'
+head -c -40 "$FIX/base.json" >"$FIX/truncated.json"
 # A jq type error on this file names a prefix of the offending value (the canary): row 31.
 assert_fixture_dir "$FIX"
 jq --arg c "$CANARY_PEM" '.resources = $c' "$FIX/base.json" >"$FIX/resources-string.json"
@@ -227,6 +237,8 @@ for k, v in REQUIRED.items():
         refuse("required:" + k)
 if "--globoff" not in bare:
     refuse("required:--globoff")
+if "-s" not in bare:
+    refuse("required:-s")
 if len(urls) != 1:
     refuse("url-count")
 if len(cfgs) != 1:
@@ -347,7 +359,8 @@ status = 200
 body = b""
 rh = []
 now = time.time() + sc.get("date_offset", 0) + ov.get("date_offset", 0)
-rh.append(("Date", formatdate(now, usegmt=True)))
+if not ov.get("no_date"):
+    rh.append(("Date", formatdate(now, usegmt=True)))
 rh.append(("x-amz-request-id", "fake-%d" % count))
 die_mid = False
 auth_ok = ident == sc["expect"][side]
@@ -551,6 +564,7 @@ W_OUT=""
 W_ERR=""
 W_TIMEOUT=20
 W_BASH_FLAGS=()
+W_P_FLAG=(-p)
 W_EXTRA_ENV=()
 LEGACY_WRITES=0
 # run_w <profile> <wrapper args...>. Profiles: branch | branch-swapped | branch-noread | prd-old |
@@ -590,7 +604,7 @@ run_w() {
     fi
     local kv
     for kv in "${W_EXTRA_ENV[@]}"; do export "${kv?}"; done
-    exec /usr/bin/timeout "$W_TIMEOUT" /usr/bin/bash --noprofile --norc -p "${W_BASH_FLAGS[@]}" "$WRAPPER" "$@"
+    exec /usr/bin/timeout "$W_TIMEOUT" /usr/bin/bash --noprofile --norc "${W_P_FLAG[@]}" "${W_BASH_FLAGS[@]}" "$WRAPPER" "$@"
   ) >"$RUN/out" 2>"$RUN/err" || W_RC=$?
   W_OUT=""
   local line
@@ -716,6 +730,10 @@ selftest() {
   got="$(PASS=0; FAIL=0; RUN_LABEL=self; inv 1 "selftest" >/dev/null; printf '%s/%s' "$PASS" "$FAIL")"
   if [[ "$got" == "0/1" ]]; then echo "  PASS: instrument: inv counts a failing invariant"; PASS=$((PASS + 1))
   else echo "  FAIL: instrument: inv counted $got"; FAIL=$((FAIL + 1)); fi
+  # tv decides every leak row: prove it reports both outcomes.
+  if [[ "$(tv 1 == 1)" == 0 && "$(tv 1 == 2)" == 1 && "$(tv -z x)" == 1 && "$(tv -n x)" == 0 ]]; then
+    echo "  PASS: instrument: tv prints 0 for a true test and 1 for a false one"; PASS=$((PASS + 1))
+  else echo "  FAIL: instrument: tv does not discriminate"; FAIL=$((FAIL + 1)); fi
   W_OUT=$'a\nb c'
   if out_has "b c" && ! out_has "b"; then echo "  PASS: instrument: out_has matches whole lines only"; PASS=$((PASS + 1))
   else echo "  FAIL: instrument: out_has is not a whole-line match"; FAIL=$((FAIL + 1)); fi
@@ -743,7 +761,7 @@ h0_expected() {
     "sha256 equal" "lineage equal" "serial equal" \
     "listing unchanged side=legacy" \
     "listing equal side=soleur" \
-    "copied sha256=$BASE_SHA serial=7 lineage=$LIN1 new_key_prefix=${ID_NEW:0:8}"
+    "copied sha256=$BASE_SHA serial=7 lineage=$LIN1 new_key_prefix=${ID_NEW:0:8} etag=$BASE_MD5"
 }
 copy_args=(copy-and-prove --reject-key-prefix "${ID_OLD:0:8}" --expect-key-prefix "${ID_NEW:0:8}")
 
@@ -758,7 +776,7 @@ assert_eq 0 "$(req_count '.cfg.ident != (if .side == "legacy" then "lr" else "ne
 assert_eq 0 "$(req_count '.cfg.user_lines != 1')" "H0: exactly one user line per config channel"
 rc=0; cmp -s "$FIX/base.json" "$RUN/r2/store/soleur.obj" || rc=$?
 assert_eq 0 "$rc" "7: destination store is byte-identical to the newline-ended fixture"
-assert_out "copied sha256=$(file_sha "$FIX/base.json") serial=7 lineage=$LIN1 new_key_prefix=${ID_NEW:0:8}" "7: copied sha256 equals the suite's own sha256sum of the fixture"
+assert_out "copied sha256=$(file_sha "$FIX/base.json") serial=7 lineage=$LIN1 new_key_prefix=${ID_NEW:0:8} etag=$BASE_MD5" "7: copied sha256 equals the suite's own sha256sum of the fixture"
 assert_eq 1 "$(req_count '.kind == "PUT" and (.argv | index("@-") != null)')" "30: the PUT body is --data-binary @-"
 assert_eq "" "$W_ERR" "H0: stderr is empty"
 assert_eq 0 "$(req_count '(.argv | index("-L")) != null or (.argv | index("--location")) != null')" "H0: no -L on any request"
@@ -786,7 +804,7 @@ seed legacy "$FIX/base.json"
 rm -f "$RUN/tools/curl"
 run_w branch "${copy_args[@]}"
 assert_eq 0 "$(tv "$W_RC" != 0)" "H6: without the fake the copy does not pass (rc=$W_RC)"
-assert_not_out "copied sha256=$BASE_SHA serial=7 lineage=$LIN1 new_key_prefix=${ID_NEW:0:8}" "H6: no copied receipt without the fake"
+assert_not_out "copied sha256=$BASE_SHA serial=7 lineage=$LIN1 new_key_prefix=${ID_NEW:0:8} etag=$BASE_MD5" "H6: no copied receipt without the fake"
 assert_eq 0 "$(tv ! -f "$RUN/r2/store/soleur.obj")" "H6: no destination object without the fake"
 
 # ---- copy-and-prove rows ---------------------------------------------------------------------------
@@ -827,13 +845,13 @@ new_run "6-quote" copy-and-prove
 seed legacy "$FIX/base.json"
 run_w quote "${copy_args[@]}"
 assert_eq 2 "$W_RC" "6: a credential with a double quote exits 2"
-assert_out "SOLEUR_CREDENTIAL_REFUSED" "6: prints SOLEUR_CREDENTIAL_REFUSED"
+assert_eq "SOLEUR_CREDENTIAL_REFUSED script=r2-state-move reason=token_shape" "$W_ERR" "6: stderr carries ADR-280's marker, reason=token_shape"
 assert_eq 0 "$(req_count 'true')" "6: zero requests"
 new_run "6-newline" copy-and-prove
 seed legacy "$FIX/base.json"
 run_w newline "${copy_args[@]}"
 assert_eq 2 "$W_RC" "6: a credential with a newline exits 2"
-assert_out "SOLEUR_CREDENTIAL_REFUSED" "6: newline prints SOLEUR_CREDENTIAL_REFUSED"
+assert_eq "SOLEUR_CREDENTIAL_REFUSED script=r2-state-move reason=control_char" "$W_ERR" "6: newline: stderr carries ADR-280's marker, reason=control_char"
 assert_eq 0 "$(req_count 'true')" "6: newline, zero requests"
 new_run "32" copy-and-prove
 seed legacy "$FIX/base.json"
@@ -921,7 +939,7 @@ seed legacy "$FIX/base.json"; seed soleur "$FIX/base.json"
 run_w branch "${verify_args[@]}"
 assert_eq 0 "$W_RC" "41: verify on equal objects exits 0"
 assert_eq "$(printf '%s\n' "loaded key_prefix=${ID_NEW:0:8}" "sha256 equal" "lineage equal" "serial equal" \
-  "listing equal side=legacy" "listing equal side=soleur" "verified sha256=$BASE_SHA")" "$W_OUT" "41: verify exact output"
+  "listing equal side=legacy" "listing equal side=soleur" "verified sha256=$BASE_SHA serial=7 lineage=$LIN1 etag=$BASE_MD5")" "$W_OUT" "41: verify exact output (receipt serial, lineage and Soleur ETag printed)"
 assert_eq "GET:soleur GET:legacy LIST:legacy LIST:soleur" "$(req_seq)" "41: verify request sequence"
 assert_eq 0 "$(req_count '.kind != "GET" and .kind != "LIST"')" "41: verify sends zero write requests"
 new_run "41-differ" verify
@@ -935,6 +953,13 @@ seed legacy "$FIX/flipped.json"; seed soleur "$FIX/flipped.json"
 run_w branch "${verify_args[@]}"
 assert_eq 1 "$W_RC" "41: both sides equal but not the receipt exits 1"
 assert_out "sha256 differ" "41: the receipt binds the verify"
+new_run "41-env" verify
+seed legacy "$FIX/base.json"; seed soleur "$FIX/base.json"
+W_EXTRA_ENV=(PROVE_SERIAL=999 "PROVE_LINEAGE=$LIN2" READ_ALLOW_404=1)
+run_w branch "${verify_args[@]}"
+W_EXTRA_ENV=()
+assert_eq 0 "$W_RC" "Q-L: PROVE_* and READ_ALLOW_404 in the environment do not change verify (rc 0)"
+assert_out "serial equal" "Q-L: verify's serial limb ignores an inherited PROVE_SERIAL"
 
 # ---- probe-legacy ---------------------------------------------------------------------------------
 PROBE_PRD='"expect": {"legacy": "old", "soleur": "new"}'
@@ -994,6 +1019,19 @@ new_run "45-past" probe-legacy "{$PROBE_PRD, \"overrides\": {\"HEAD:legacy\": [{
 seed legacy "$FIX/base.json"
 run_w prd-old probe-legacy --expect refused --expect-key-prefix "${ID_OLD:0:8}"
 assert_eq 2 "$W_RC" "45: a Date 10 minutes behind exits 2"
+for off in 290 -290; do
+  new_run "45-in-$off" probe-legacy "{$PROBE_PRD, \"overrides\": {\"HEAD:legacy\": [{\"status\": 403, \"date_offset\": $off}]}}"
+  seed legacy "$FIX/base.json"
+  run_w prd-old probe-legacy --expect refused --expect-key-prefix "${ID_OLD:0:8}"
+  assert_eq 0 "$W_RC" "45: a Date $off s off (inside the 300 s bound) is refused, rc 0"
+  assert_out "refused" "45: a Date $off s off prints refused"
+done
+new_run "45-nodate" probe-legacy "{$PROBE_PRD, \"overrides\": {\"HEAD:legacy\": [{\"status\": 403, \"no_date\": true}]}}"
+seed legacy "$FIX/base.json"
+run_w prd-old probe-legacy --expect refused --expect-key-prefix "${ID_OLD:0:8}"
+assert_eq 2 "$W_RC" "45: a 403 without a Date header exits 2"
+assert_out "error code=403 reason=date-unreadable" "45: a missing Date is date-unreadable, not clock"
+assert_not_out "refused" "45: a missing Date is never refused"
 new_run "12-control" probe-legacy "{$PROBE_PRD, \"positive_control\": true}"
 seed legacy "$FIX/base.json"; seed soleur "$FIX/base.json"
 run_w prd-new probe-legacy --expect refused --expect-key-prefix "${ID_NEW:0:8}" --positive-control soleur
@@ -1093,7 +1131,34 @@ del_case "20b" '{}' "$FIX/base.json" "$FIX/otherlineage7.json" "refused reason=l
 del_case "20c-403" '{"overrides": {"GET:legacy": [{"status": 403}]}}' "$FIX/base.json" "$FIX/base.json" "error code=403 side=legacy"
 del_case "20c-404" '{"overrides": {"GET:legacy": [{"status": 404}]}}' "$FIX/base.json" "$FIX/base.json" "error code=404 side=legacy"
 del_case "20c-000" '{"overrides": {"GET:legacy": [{"status": 0}]}}' "$FIX/base.json" "$FIX/base.json" "error code=000 side=legacy"
-del_case "20d" '{}' "$FIX/not-json.txt" "$FIX/base.json" "refused reason=state-unreadable"
+del_case "20d" '{}' "$FIX/not-json.txt" "$FIX/truncated.json" "refused reason=state-unreadable"
+# Q-D: a newer legacy copy that lost the key never authorizes deleting the destination.
+del_case "20f" '{}' "$FIX/serial8-nokey.json" "$FIX/base.json" "refused reason=validator"
+# Q-E i: a broken destination is deletable only while the legacy copy holds the key.
+del_case "20g" '{}' "$FIX/no-validator.json" "$FIX/truncated.json" "refused reason=validator"
+del_case "20h" '{"overrides": {"GET:soleur": [{"status": 404}]}}' "$FIX/base.json" "$FIX/base.json" "error reason=delete-incomplete side=soleur"
+new_run "19-invalid" delete-destination
+seed legacy "$FIX/base.json"; seed soleur "$FIX/truncated.json"
+run_w branch "${delete_args[@]}"
+assert_eq 0 "$W_RC" "Q-E: a truncated destination with a keyed legacy copy deletes"
+assert_out "delete-allowed reason=destination-invalid" "Q-E: prints reason=destination-invalid"
+assert_eq "GET:soleur GET:legacy HEAD:soleur DELETE:soleur LIST:soleur" "$(req_seq)" "Q-E: the ETag re-read still precedes the DELETE"
+assert_eq 0 "$(tv ! -f "$RUN/r2/store/soleur.obj")" "Q-E: the broken destination is gone"
+# Q-F (R4 stands): equal serial, different bytes, same lineage, keyed legacy. The destination's only
+# writer before step 15 is the copy, so this is a corrupt copy and step 10 must be able to remove it.
+new_run "19-equal-serial" delete-destination
+seed legacy "$FIX/flipped.json"; seed soleur "$FIX/base.json"
+run_w branch "${delete_args[@]}"
+assert_eq 0 "$W_RC" "Q-F: equal serial, different bytes deletes (R4: serial not greater)"
+assert_out "delete-allowed reason=not-newer" "Q-F: prints reason=not-newer"
+# Q-E ii: no destination object, nothing to delete; the empty listing is proved.
+new_run "19-absent" delete-destination
+seed legacy "$FIX/base.json"
+run_w branch "${delete_args[@]}"
+assert_eq 0 "$W_RC" "Q-E: an absent destination exits 0"
+assert_eq "$(printf '%s\n' "loaded key_prefix=${ID_NEW:0:8}" "absent" "listing empty side=soleur")" "$W_OUT" "Q-E: absent exact output"
+assert_eq "GET:soleur LIST:soleur" "$(req_seq)" "Q-E: absent sends one GET and one listing"
+zero_deletes "Q-E absent"
 del_case "20e" '{"overrides": {"HEAD:soleur": [{"etag": "00112233445566778899aabbccddeeff"}]}}' "$FIX/base.json" "$FIX/base.json" "refused reason=destination-changed"
 
 # ---- state-meta -----------------------------------------------------------------------------------
@@ -1108,11 +1173,20 @@ state_case() {
   assert_eq "GET:soleur" "$(req_seq)" "$1: one GET of the chosen side"
 }
 echo "--- rows 21, 37-40: state-meta ---"
-state_case "37" "$FIX/base.json" 0 "before-boundary"
+state_case "37" "$FIX/base.json" 0 "before-boundary etag=$BASE_MD5"
 state_case "38" "$FIX/serial9.json" 0 "after-boundary serial=9"
 state_case "21" "$FIX/serial5.json" 1 "unknown"
 state_case "39" "$FIX/flipped.json" 1 "unknown"
 state_case "40" "$FIX/otherlineage9.json" 1 "unknown"
+state_case "21-notjson" "$FIX/not-json.txt" 1 "unknown"
+for st in 403 404 0; do
+  new_run "37-get-$st" state-meta "{$STATE_PRD, \"overrides\": {\"GET:soleur\": [{\"status\": $st}]}}"
+  seed soleur "$FIX/base.json"
+  run_w prd-new "${state_args[@]}"
+  assert_eq 2 "$W_RC" "37: a state-meta GET answered $st exits 2"
+  assert_out "error code=$(printf '%03d' "$st") side=soleur" "37: a state-meta GET answered $st prints the error"
+  assert_eq 0 "$(tv "${W_OUT/before-boundary/}" == "$W_OUT")" "37: a failed read is never before-boundary ($st)"
+done
 new_run "state-legacy" state-meta '{"expect": {"legacy": "old", "soleur": "new"}, "side": "legacy"}'
 seed legacy "$FIX/base.json"
 run_w prd-old state-meta --side legacy --expect-key-prefix "${ID_OLD:0:8}" --receipt-sha256 "$BASE_SHA" --receipt-serial 7 --receipt-lineage "$LIN1"
@@ -1128,6 +1202,13 @@ POST_RUN_MODE=raw run_w branch "${copy_args[@]}"
 W_BASH_FLAGS=()
 assert_eq 78 "$W_RC" "48: xtrace exits 78"
 assert_eq 0 "$(req_count 'true')" "48: xtrace, zero requests"
+new_run "48-no-p" copy-and-prove
+seed legacy "$FIX/base.json"
+W_P_FLAG=()
+POST_RUN_MODE=raw run_w branch "${copy_args[@]}"
+W_P_FLAG=(-p)
+assert_eq 78 "$W_RC" "48: a launch without bash -p exits 78 (ruling Q-H)"
+assert_eq 0 "$(req_count 'true')" "48: without -p, zero requests"
 new_run "48-xtracefd" copy-and-prove
 seed legacy "$FIX/base.json"
 W_EXTRA_ENV=(BASH_XTRACEFD=2)
@@ -1191,9 +1272,17 @@ else
   assert_eq "runbook present" "runbook missing" "49: $RUNBOOK exists"
 fi
 
+# ---- the wire: the endpoint Terraform reads is the host the wrapper copies to ----------------------
+echo "--- main.tf endpoint equals the wrapper's Soleur host ---"
+tf_host="$(sed -nE 's/^[[:space:]]*endpoints[[:space:]]*=[[:space:]]*\{[[:space:]]*s3[[:space:]]*=[[:space:]]*"([^"]+)".*$/\1/p' "$REPO_ROOT/apps/web-platform/infra/git-data-root-key/main.tf")"
+w_host="$(sed -nE 's/^readonly SOLEUR_HOST="([^"]+)"$/\1/p' "$WRAPPER")"
+assert_eq 0 "$(tv -n "$tf_host" -a "$(printf '%s\n' "$tf_host" | wc -l)" -eq 1)" "wire: main.tf carries exactly one endpoints.s3"
+assert_eq "https://$SOLEUR_HOSTNAME" "$tf_host" "wire: main.tf endpoints.s3 is the Soleur account host"
+assert_eq "$tf_host" "$w_host" "wire: the wrapper's SOLEUR_HOST equals main.tf endpoints.s3"
+
 # ---- row 23: suite-wide legacy write count --------------------------------------------------------
 echo "--- row 23: suite-wide ---"
 assert_eq 0 "$LEGACY_WRITES" "23: zero PUT/DELETE/POST requests reached the legacy host across every run"
 assert_eq 0 "$(tv "$RUN_N" -ge 70)" "floor: at least 70 wrapper runs executed (got $RUN_N)"
 
-print_results 954
+print_results 1121

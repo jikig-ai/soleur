@@ -1688,9 +1688,6 @@ Appended; no status or earlier entry is edited. Takes effect at the merge of #14
   `soleur-infra-privileged/prd` hold a bucket-scoped token on the Soleur account (Object Read & Write on
   `soleur-terraform-state-privileged` only). The legacy-account pair they replace is revoked during the
   cutover.
-- `apply-git-data-root-key.yml` prints the configured backend host as `git_data_root_state_endpoint=`
-  next to the loader's `git_data_root_state=privileged` and the `GIT_DATA_ROOT_STATE_MIGRATED=1` latch.
-  The bucket name alone cannot say which account is read; the endpoint notice does.
 - No `_PREV` key and no temporary pair is stored in `prd`: the loader exports every key there to every
   Tier-B job. The temporary pairs used for the copy live only in a short-lived branch config,
   `prd_r2_move_13199`, which no CI job reads and which is deleted before the merge.

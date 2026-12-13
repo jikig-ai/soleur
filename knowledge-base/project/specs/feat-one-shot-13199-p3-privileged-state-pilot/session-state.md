@@ -1,12 +1,14 @@
 # Session State
 
 ## Plan Phase
+
 - Plan file: knowledge-base/project/plans/2026-12-13-infra-r2-p3-privileged-state-pilot-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-13199-p3-privileged-state-pilot-20261213T090801Z
 - cto_spawns=0 (technical-ruling gate fixed by reformatting rows only; no ruling changed)
 
 ### Errors
+
 - iac-plan-write-guard blocked a plan rewrite; fixed with an iac-routing-ack comment.
 - Deepen gate 4.7: gh discoverability probe replaced by unauthenticated curl+jq.
 - A push-guard hook blocked one Bash call; nothing pushed then.
@@ -14,6 +16,7 @@
 - soleur-git-data-prd heartbeat status unverified at plan time; runbook step 0 reads it.
 
 ### Decisions
+
 - One PR (#14068); copy before the final go; fence = credential revocation; 4-hour window with abort triggers.
 - Copy proven by re-downloaded SHA-256 equal to the checked first read; delete-destination re-reads ETag.
 - Wrapper hardening: doppler run --no-fallback, clean bash launch, -K /dev/fd/N per credential.
@@ -21,7 +24,9 @@
 - Mints, dashboard revokes/deletes, Doppler secret writes are Operator-reserved; no _PREV staging.
 
 ### Components Invoked
+
 - soleur:plan, soleur:gdpr-gate, soleur:plan-review, soleur:deepen-plan; CTO x5, CLO, CPO x2, review panel.
 
 ## Operator Constraints
+
 - Every irreversible act stays a hold discharged only by the owner's typed go naming the exact command.

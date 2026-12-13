@@ -512,7 +512,7 @@ B5. `scripts/encryption-posture-ledger.json`: `terraform_state_privileged_soleur
     root-key state from the merge of #14068) and `does_not_defend` re-evaluated (CTO F6): a leaked
     `CF_API_TOKEN_R2_SOLEUR` (three opted-in jobs plus `DOPPLER_TOKEN_TF` holders) or the bucket-scoped
     `GIT_DATA_ROOT_STATE_AWS_*` pair, which the loader exports to every Tier-B job, reads the root key;
-    `retrieved_on` refreshed. `terraform_state_privileged` (legacy): holds a stale copy with no S3 write pair
+    `retrieved_on` kept (no attestation page was re-read; review 2026-12-13). `terraform_state_privileged` (legacy): holds a stale copy with no S3 write pair
     until its dated deletion; its `does_not_defend` names the legacy-account `CF_API_TOKEN_R2`, which reaches
     objects through the R2 object REST API. `python3 scripts/lint-encryption-posture.py` green.
 B6. ADR-329: append "### 2026-12-13 (#13199 P3): the privileged state group is cut over", worded as taking
@@ -549,7 +549,11 @@ B8. Legal records, only after the contracting-entity read (Class R) returns Jiki
       `docs/legal` gates, then read the edited prose.
     - If the read cannot happen, B8 is not written and the PR does not merge.
 B9. Post the F6 checklist line on #13199 for P4 (fix the comments in `r2-soleur-account.tf` header and
-    above `cloudflare_r2_bucket.terraform_state_privileged` in `infra-privileged-environment.tf`).
+    above `cloudflare_r2_bucket.terraform_state_privileged` in `infra-privileged-environment.tf`, whose
+    "destroys the only copy" sentence becomes false at the cutover; the `cf_account_id` description and the
+    comment above `cf_r2_account_id` in `apps/web-platform/infra/variables.tf`; and the `r2_soleur` provider
+    comment in `apps/web-platform/infra/main.tf`). Editing any of them fires a push apply, so none is
+    edited in P3 (review 2026-12-13).
 B10. Before the fence starts (cutover step 1; CTO Q7, CPO condition 4), file the deletion issue: "Delete
     the legacy copy of the git-data root-key state (T+30 after #13199 P3)". Body: the date rule (T+30 from
     the post-merge dispatch, filled in from the receipt), its own mint (temporary legacy Object Read &
@@ -669,7 +673,8 @@ config deleted (`Operator-authorizes:`); the temporary legacy token deleted. A r
 second copy of the root key or a live token behind is not complete (CTO D6).
 
 - **Before the revoke (steps 4-7):** nothing production-affecting has happened. Rollback: the common
-  ending above, then `gh workflow enable`.
+  ending above; if #14068 merged meanwhile, revert it on its own go and wait for the revert to read
+  `MERGED`; then `gh workflow enable` (review 2026-12-13, CTO ruling Q-I).
 - **After the revoke, `state-meta --side soleur` prints `before-boundary`** (Soleur object SHA-256 equal to
   the copy receipt, even after a dispatch, because a zero-change apply may skip the state write): the
   legacy object is still current. Rollback, with the workflow disabled throughout: `gh workflow disable`
@@ -995,6 +1000,16 @@ receipt values passed as arguments; the receipt is the #13199 comment written at
   and the lifecycle read is repeated before the legacy deletion (CTO D9). Who belongs to the Soleur
   account is an access-management fact routed to `soleur:legal:clo`, not a gate. A kept legacy copy (failed
   rehearsal) stays a listed leak path in the B8 custody note until the ADR-220 rotation follow-up closes.
+- **If the merge lands early (between readiness and step 15):** nothing at once, but if a before-revoke
+  rollback then runs without reverting it, main points at a Soleur bucket that `prd`'s legacy pair cannot
+  read and every root-key dispatch fails until the revert, so the key cannot be re-applied or rotated.
+  Readying never arms auto-merge, steps 3 and 7 read `autoMergeRequest` null, and every rollback reverts a
+  landed merge before re-enabling the workflow (CTO ruling Q-I).
+- **If the backend reads empty (a wrong bucket, a fresh account, a lost object):** the plan would propose
+  minting a new root key, replacing the one every git-data host trusts. The one guard is the allowlist
+  step `Refuse any non-additive plan (allowlist)` with the committed
+  `apps/web-platform/infra/git-data-root-key.fingerprint` (suite row G8.remint-refused), and the baseline
+  and post-merge dispatches require zero change lines and `fingerprint=equal`.
 - **When the PR merges, the user sees:** a changed "verified" date on three legal pages, and a production
   release whose image changes only by the re-pinned `legal-doc-shas.ts` constants; `TC_VERSION` is not
   bumped and only the privacy, GDPR and data-protection pages change, so no user is asked to re-accept
