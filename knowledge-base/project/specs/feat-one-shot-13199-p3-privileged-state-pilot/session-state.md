@@ -37,3 +37,11 @@
 - Merged origin/main (1253300bdb), pushed; P4 checklist posted on #13199 (issuecomment-7674724407); T+30 deletion issue filed: #14104.
 - Cloudflare public DPA read 2026-12-13: "Version 6.4, effective April 3, 2026" (cloudflare.com/cloudflare-customer-dpa/); goes in the PR body (CLO L5.3).
 - Waiting on the owner's go for the Class R entity read (billing profile) and the three bucket-posture reads; an ambiguous `*` answer was not treated as a go.
+
+## Resume 2026-12-13 (later): Phase 3, AC9b and gate done; head f95cc27
+
+- Phase 3 done (be1cc35): entity read Jikigai/FR; custody note + confirmation in both legal records; DPA date 2026-12-13 in three policy pages and mirrors; SHAs re-pinned; legal gates green.
+- AC9b (ac9b-mutation-run.md): Guard 1 24/24; Guard 2 87/90 on be1cc35, survivors at the suite's floor call; S.floor self-check and row-23 refused-write count added (5e4e4ec); re-run 90/90.
+- Affected gate: FULL fallback (runner-changed), host-SIGTERMed after 327 pass / 1 fail (corpus weight rows; fixed dd5047b). A6 fallback 15 suites green after f95cc27 (fixture guard moved).
+- hold-gate-eval exit 3, 12/12 standing. Phase 6.45 archive deferred to ship at the merge go (cutover still writes the live plan).
+- Next: owner's typed go to `gh pr ready 14068` (then CI full battery = AC9), then the cutover holds 5.1-5.7, then the step-15 merge-chain go.
