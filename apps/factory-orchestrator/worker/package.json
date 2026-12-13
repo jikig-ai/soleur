@@ -1,0 +1,13 @@
+{
+  "name": "factory-orchestrator-worker",
+  "private": true,
+  "type": "module",
+  "description": "ADR-344 Gate 1 Cloudflare Strangler feasibility spike: Workflows, MainGuardDO (EU), Queues (EU), R2 (EU), and worst-case 3-retry COGS harness. Zero dependencies by design.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "bun test --preload ./test/no-network.ts",
+    "probe:health": "node scripts/probe-health.ts"
+  }
+}

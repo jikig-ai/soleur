@@ -1,0 +1,910 @@
+/**
+ * Gate 1 Ask #1: Prefix-free bijective Cloudflare Workflows event codec,
+ * directional 9-field canonical Web Crypto HMAC-SHA256 signing & async Tunnel
+ * dispatch, and FactoryRunWorkflow / CloudflareOrchestratorAdapter.
+ */
+
+import {
+  CONTROL_OR_SEP_RE,
+  GuardRefusalError,
+  MAX_STAGE_TIMEOUT_MS,
+  UTF8_ENCODER,
+  assertMinimalOrchestratorPayload,
+  bytesToHex,
+  hexToBytes,
+  isRecord,
+  type MinimalOrchestratorEnvelope,
+  type OrchestratorFactory,
+  type OrchestratorProvider,
+  type RunState,
+  type RunStateRepository,
+  type Stage,
+  type TelemetrySink,
+} from "./contracts.ts";
+
+/** Cloudflare Workflows event-type grammar and length limit. */
+const CF_EVENT_TYPE_RE = /^[a-zA-Z0-9_][a-zA-Z0-9-_]*$/;
+const CF_EVENT_TYPE_MAX_LEN = 100;
+const DOMAIN_EVENT_RE = /^[a-zA-Z0-9_][a-zA-Z0-9._-]*$/;
+const TIMESTAMP_SKEW_MS = 300_000;
+const DEFAULT_DISPATCH_TIMEOUT_MS = 30_000;
+const TERMINAL_STATUSES: ReadonlySet<RunState["status"]> = new Set([
+  "succeeded",
+  "failed",
+  "timed_out",
+  "cancelled",
+]);
+
+export type HmacDirection = "worker-to-runner" | "runner-to-worker" | "worker-to-do";
+
+/**
+ * Bijectively encodes a dotted domain event name into Cloudflare Workflows'
+ * `^[a-zA-Z0-9_][a-zA-Z0-9-_]*$` alphabet (<=100 chars) via prefix-free escaping:
+ * `_` -> `__`, `-` -> `_-`, `.` -> `-`.
+ *
+ * Preserves `"stage.completed"` -> `"stage-completed"` and
+ * `"approval.spec.approved"` -> `"approval-spec-approved"` with zero collisions.
+ */
+export function normalizeWorkflowEventType(domainEvent: string): string {
+  if (
+    domainEvent.length === 0 ||
+    CONTROL_OR_SEP_RE.test(domainEvent) ||
+    !DOMAIN_EVENT_RE.test(domainEvent)
+  ) {
+    throw new GuardRefusalError(
+      "invalid_event_type",
+      400,
+      "Domain event type violates allowed grammar",
+    );
+  }
+
+  let out = "";
+  for (let i = 0; i < domainEvent.length; i += 1) {
+    const ch = domainEvent[i];
+    if (ch === "_") {
+      out += "__";
+    } else if (ch === "-") {
+      out += "_-";
+    } else if (ch === ".") {
+      out += "-";
+    } else if (ch !== undefined) {
+      out += ch;
+    }
+  }
+
+  if (out.length > CF_EVENT_TYPE_MAX_LEN) {
+    throw new GuardRefusalError(
+      "event_type_too_long",
+      400,
+      `Normalized workflow event type exceeds ${CF_EVENT_TYPE_MAX_LEN} chars`,
+      { length: out.length },
+    );
+  }
+  if (!CF_EVENT_TYPE_RE.test(out)) {
+    throw new GuardRefusalError(
+      "invalid_event_type",
+      400,
+      "Normalized workflow event type failed Cloudflare regex",
+    );
+  }
+  return out;
+}
+
+/**
+ * Exact inverse of `normalizeWorkflowEventType()`.
+ */
+export function denormalizeWorkflowEventType(encoded: string): string {
+  if (encoded.length === 0 || encoded.length > CF_EVENT_TYPE_MAX_LEN || !CF_EVENT_TYPE_RE.test(encoded)) {
+    throw new GuardRefusalError("invalid_event_type", 400, "Invalid normalized event type");
+  }
+
+  let out = "";
+  for (let i = 0; i < encoded.length; i += 1) {
+    const ch = encoded[i];
+    if (ch === "_") {
+      const next = encoded[i + 1];
+      if (next === "_") {
+        out += "_";
+        i += 1;
+      } else if (next === "-") {
+        out += "-";
+        i += 1;
+      } else {
+        throw new GuardRefusalError("invalid_event_type", 400, "Malformed escape in normalized event type");
+      }
+    } else if (ch === "-") {
+      out += ".";
+    } else if (ch !== undefined) {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/** Bounded TTL store preventing unbounded isolate memory growth for nonces and dedup keys. */
+export class BoundedNonceStore {
+  private readonly maxEntries: number;
+  private readonly seen = new Map<string, number>();
+
+  constructor(maxEntries = 10_000) {
+    this.maxEntries = maxEntries;
+  }
+
+  has(nonce: string, nowMs: number): boolean {
+    const expiresAt = this.seen.get(nonce);
+    if (expiresAt === undefined) return false;
+    if (expiresAt <= nowMs) {
+      this.seen.delete(nonce);
+      return false;
+    }
+    return true;
+  }
+
+  record(nonce: string, nowMs: number, ttlMs = TIMESTAMP_SKEW_MS * 2): void {
+    if (this.seen.size >= this.maxEntries) {
+      // Stop on the first unexpired front entry (O(1) amortized under fixed-TTL monotonic insertion).
+      for (const [k, exp] of this.seen.entries()) {
+        if (exp <= nowMs) {
+          this.seen.delete(k);
+        } else {
+          break;
+        }
+      }
+      while (this.seen.size >= this.maxEntries) {
+        const oldest = this.seen.keys().next();
+        if (oldest.done) break;
+        this.seen.delete(oldest.value);
+      }
+    }
+    this.seen.set(nonce, nowMs + ttlMs);
+  }
+}
+
+const HMAC_KEY_CACHE = new Map<string, Promise<CryptoKey>>();
+
+function importHmacKey(secret: string): Promise<CryptoKey> {
+  const cached = HMAC_KEY_CACHE.get(secret);
+  if (cached !== undefined) {
+    return cached;
+  }
+  if (HMAC_KEY_CACHE.size >= 32) {
+    HMAC_KEY_CACHE.clear();
+  }
+  const encoded = UTF8_ENCODER.encode(secret);
+  const rawBuf = new Uint8Array(new ArrayBuffer(encoded.byteLength));
+  rawBuf.set(encoded);
+  const promise = crypto.subtle.importKey(
+    "raw",
+    rawBuf,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"],
+  );
+  HMAC_KEY_CACHE.set(secret, promise);
+  return promise;
+}
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(new ArrayBuffer(bytes.byteLength));
+  copy.set(bytes);
+  const digest = await crypto.subtle.digest("SHA-256", copy);
+  return bytesToHex(new Uint8Array(digest));
+}
+
+function buildCanonicalHmacInput(fields: {
+  readonly domain?: string;
+  readonly direction: HmacDirection;
+  readonly method: string;
+  readonly path: string;
+  readonly timestampSec: string;
+  readonly nonce: string;
+  readonly opKey: string;
+  readonly executionEpoch: string;
+  readonly bodySha256Hex: string;
+}): Uint8Array<ArrayBuffer> {
+  const canonical = [
+    fields.domain ?? "soleur-factory/v1",
+    fields.direction,
+    fields.method.toUpperCase(),
+    fields.path,
+    fields.timestampSec,
+    fields.nonce,
+    fields.opKey,
+    fields.executionEpoch,
+    fields.bodySha256Hex,
+  ].join("\n");
+  const encoded = UTF8_ENCODER.encode(canonical);
+  const copy = new Uint8Array(new ArrayBuffer(encoded.byteLength));
+  copy.set(encoded);
+  return copy;
+}
+
+/**
+ * Computes the 9-field directional canonical HMAC-SHA256 hex digest using Web Crypto.
+ */
+export async function createCanonicalHmacHeader(input: {
+  readonly domain?: string;
+  readonly secret: string;
+  readonly direction: HmacDirection;
+  readonly method: string;
+  readonly path: string;
+  readonly timestampSec: string;
+  readonly nonce: string;
+  readonly opKey: string;
+  readonly executionEpoch: string;
+  readonly bodyBytes: Uint8Array;
+}): Promise<string> {
+  const bodyHash = await sha256Hex(input.bodyBytes);
+  const key = await importHmacKey(input.secret);
+  const payload = buildCanonicalHmacInput({
+    ...(input.domain !== undefined ? { domain: input.domain } : {}),
+    direction: input.direction,
+    method: input.method,
+    path: input.path,
+    timestampSec: input.timestampSec,
+    nonce: input.nonce,
+    opKey: input.opKey,
+    executionEpoch: input.executionEpoch,
+    bodySha256Hex: bodyHash,
+  });
+  const sigBuf = await crypto.subtle.sign("HMAC", key, payload);
+  return bytesToHex(new Uint8Array(sigBuf));
+}
+
+export type HmacVerifyResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: "invalid_signature" | "timestamp_out_of_window" | "nonce_replay" };
+
+/**
+ * Verifies the 9-field directional canonical HMAC-SHA256 signature via constant-time
+ * Web Crypto `crypto.subtle.verify`, enforcing `±300s` skew and nonce replay defense.
+ * Records nonces ONLY after cryptographic verification succeeds to prevent unauthenticated DoS.
+ */
+export async function verifyCanonicalHmacHeader(input: {
+  readonly domain?: string;
+  readonly secret: string;
+  readonly direction: HmacDirection;
+  readonly method: string;
+  readonly path: string;
+  readonly timestampSec: string;
+  readonly nonce: string;
+  readonly opKey: string;
+  readonly executionEpoch: string;
+  readonly bodyBytes: Uint8Array;
+  readonly signatureHex: string;
+  readonly nowMs: number;
+  readonly nonceStore: BoundedNonceStore;
+}): Promise<HmacVerifyResult> {
+  if (
+    !/^\d{9,12}$/.test(input.timestampSec) ||
+    input.nonce.length === 0 ||
+    input.nonce.length > 128 ||
+    CONTROL_OR_SEP_RE.test(input.nonce)
+  ) {
+    return { ok: false, reason: "invalid_signature" };
+  }
+
+  const tsMs = Number.parseInt(input.timestampSec, 10) * 1000;
+  if (!Number.isFinite(tsMs) || Math.abs(input.nowMs - tsMs) > TIMESTAMP_SKEW_MS) {
+    return { ok: false, reason: "timestamp_out_of_window" };
+  }
+
+  const sigBytes = hexToBytes(input.signatureHex);
+  if (sigBytes === null || sigBytes.byteLength !== 32) {
+    return { ok: false, reason: "invalid_signature" };
+  }
+
+  const bodyHash = await sha256Hex(input.bodyBytes);
+  const key = await importHmacKey(input.secret);
+  const payload = buildCanonicalHmacInput({
+    ...(input.domain !== undefined ? { domain: input.domain } : {}),
+    direction: input.direction,
+    method: input.method,
+    path: input.path,
+    timestampSec: input.timestampSec,
+    nonce: input.nonce,
+    opKey: input.opKey,
+    executionEpoch: input.executionEpoch,
+    bodySha256Hex: bodyHash,
+  });
+
+  const valid = await crypto.subtle.verify("HMAC", key, sigBytes, payload);
+  if (!valid) {
+    return { ok: false, reason: "invalid_signature" };
+  }
+
+  if (input.nonceStore.has(input.nonce, input.nowMs)) {
+    return { ok: false, reason: "nonce_replay" };
+  }
+  input.nonceStore.record(input.nonce, input.nowMs);
+  return { ok: true };
+}
+
+export interface TunnelFetcher {
+  fetch(input: Request | string, init?: RequestInit): Promise<Response>;
+}
+
+export type DispatchOutcome =
+  | { readonly kind: "accepted"; readonly status: 202 }
+  | { readonly kind: "unexpected_sync_200"; readonly status: 200 }
+  | { readonly kind: "auth_rejected"; readonly status: 401 }
+  | { readonly kind: "access_or_waf_blocked"; readonly status: 403 }
+  | { readonly kind: "duplicate_in_flight"; readonly status: 409 }
+  | { readonly kind: "stale_epoch_rejected"; readonly status: 409 }
+  | { readonly kind: "retryable_upstream"; readonly status: 429 | 502 | 503 }
+  | { readonly kind: "reconcile_by_op_key"; readonly status: 504 | 524 | 0; readonly reason: string }
+  | { readonly kind: "transport_or_redirect_error"; readonly reason: string }
+  | { readonly kind: "unexpected_status"; readonly status: number };
+
+/**
+ * Dispatches a stage asynchronously to the Hetzner runner over Cloudflare Tunnel +
+ * Cloudflare Access + directional 9-field HMAC-SHA256, releasing immediately on HTTP 202.
+ */
+export async function dispatchStageOverTunnel(input: {
+  readonly fetcher: TunnelFetcher;
+  readonly dispatchUrl: string;
+  readonly accessClientId: string;
+  readonly accessClientSecret: string;
+  readonly hmacSecret: string;
+  readonly nonce: string;
+  readonly nowMs: number;
+  readonly timeoutMs?: number;
+  readonly allowLoopbackHttpForTest?: boolean;
+  readonly payload: MinimalOrchestratorEnvelope;
+  readonly telemetry?: TelemetrySink;
+}): Promise<DispatchOutcome> {
+  const url = new URL(input.dispatchUrl);
+  const isLoopback = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+  if (url.protocol !== "https:" && !(input.allowLoopbackHttpForTest === true && isLoopback && url.protocol === "http:")) {
+    throw new GuardRefusalError(
+      "invalid_url_scheme",
+      400,
+      "Tunnel dispatch URL must use https://",
+      { protocol: url.protocol },
+    );
+  }
+
+  const cleanEnvelope = assertMinimalOrchestratorPayload(input.payload, "workflow", input.telemetry);
+  const opKey = cleanEnvelope.opKey ?? `${cleanEnvelope.runId}:${cleanEnvelope.stage ?? "stage"}:${cleanEnvelope.stageAttempt ?? 1}`;
+  const executionEpoch = String(cleanEnvelope.executionEpoch ?? 0);
+  const timestampSec = String(Math.floor(input.nowMs / 1000));
+  const bodyText = JSON.stringify(cleanEnvelope);
+  const bodyBytes = UTF8_ENCODER.encode(bodyText);
+
+  const signature = await createCanonicalHmacHeader({
+    secret: input.hmacSecret,
+    direction: "worker-to-runner",
+    method: "POST",
+    path: url.pathname,
+    timestampSec,
+    nonce: input.nonce,
+    opKey,
+    executionEpoch,
+    bodyBytes,
+  });
+
+  let res: Response;
+  try {
+    res = await input.fetcher.fetch(input.dispatchUrl, {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(input.timeoutMs ?? DEFAULT_DISPATCH_TIMEOUT_MS),
+      headers: {
+        "content-type": "application/json",
+        "cf-access-client-id": input.accessClientId,
+        "cf-access-client-secret": input.accessClientSecret,
+        "soleur-op-key": opKey,
+        "x-soleur-timestamp": timestampSec,
+        "x-soleur-nonce": input.nonce,
+        "x-soleur-execution-epoch": executionEpoch,
+        "x-soleur-signature": signature,
+      },
+      body: bodyText,
+    });
+  } catch (err) {
+    if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
+      return { kind: "reconcile_by_op_key", status: 0, reason: "client_dispatch_timeout" };
+    }
+    return {
+      kind: "transport_or_redirect_error",
+      reason: err instanceof Error ? err.name : "unknown_transport_error",
+    };
+  }
+
+  switch (res.status) {
+    case 202:
+      return { kind: "accepted", status: 202 };
+    case 200:
+      return { kind: "unexpected_sync_200", status: 200 };
+    case 401:
+      return { kind: "auth_rejected", status: 401 };
+    case 403:
+      return { kind: "access_or_waf_blocked", status: 403 };
+    case 409: {
+      let code = "";
+      try {
+        const parsed: unknown = await res.json();
+        if (isRecord(parsed) && typeof parsed["code"] === "string") {
+          code = parsed["code"];
+        }
+      } catch {
+        input.telemetry?.emit({
+          event: "dispatch_409_unparseable_body",
+          level: "warning",
+          surface: "workflow",
+          runId: cleanEnvelope.runId,
+        });
+        code = "";
+      }
+      if (code === "stale_execution_epoch") {
+        return { kind: "stale_epoch_rejected", status: 409 };
+      }
+      return { kind: "duplicate_in_flight", status: 409 };
+    }
+    case 429:
+      return { kind: "retryable_upstream", status: 429 };
+    case 502:
+      return { kind: "retryable_upstream", status: 502 };
+    case 503:
+      return { kind: "retryable_upstream", status: 503 };
+    case 504:
+      return { kind: "reconcile_by_op_key", status: 504, reason: "gateway_timeout" };
+    case 524:
+      return { kind: "reconcile_by_op_key", status: 524, reason: "cloudflare_edge_timeout_524" };
+    default:
+      return { kind: "unexpected_status", status: res.status };
+  }
+}
+
+/**
+ * Structural discriminator for Cloudflare Workflows `step.waitForEvent` timeout exceptions.
+ * Narrowly matches timeout errors so non-timeout runtime or dispatch exceptions are never
+ * silently downgraded into `status: "timed_out"`.
+ */
+export function isWaitForEventTimeoutError(err: unknown): boolean {
+  if (!(err instanceof Error)) {
+    return false;
+  }
+  if (err.name === "WaitForEventTimeoutError" || err.name === "WorkflowTimeoutError") {
+    return true;
+  }
+  return /timed?\s*out\s+waiting\s+for\s+event|event\s+timeout\s+exceeded/i.test(err.message);
+}
+
+export interface WorkflowStepPort {
+  do<T>(name: string, fn: () => Promise<T>): Promise<T>;
+  waitForEvent<T>(
+    name: string,
+    options: { readonly type: string; readonly timeout: string | number },
+  ): Promise<{ readonly payload: T; readonly timestamp: Date; readonly type: string }>;
+}
+
+export interface WorkflowInstancePort {
+  readonly id: string;
+  sendEvent(event: { readonly type: string; readonly payload: unknown }): Promise<void>;
+  terminate(): Promise<void>;
+}
+
+export interface WorkflowBindingPort {
+  create(options: {
+    readonly id: string;
+    readonly params: unknown;
+    readonly jurisdiction?: string;
+  }): Promise<WorkflowInstancePort>;
+  get(id: string): Promise<WorkflowInstancePort>;
+}
+
+export interface FactoryRunParams {
+  readonly runId: string;
+  readonly tenantId: string;
+  readonly projectId: string;
+  readonly repoId: string;
+  readonly stage: Stage;
+  readonly stageAttempt: number;
+  readonly executionEpoch: number;
+  readonly opKey: string;
+  readonly timeoutMs: number;
+}
+
+export interface FactoryRunResult {
+  readonly status: "succeeded" | "timed_out" | "failed" | "cancelled";
+  readonly dispatchOutcome: DispatchOutcome;
+  readonly callbackEnvelope?: MinimalOrchestratorEnvelope;
+}
+
+/**
+ * Gate 1 FactoryRunWorkflow implementing async Tunnel dispatch, API-valid
+ * `step.waitForEvent("wait-stage-completion", { type: "stage-completed", timeout })`,
+ * step-name memoization across retries, OCC state commits, and narrowed timeout catch.
+ */
+export class FactoryRunWorkflow {
+  private readonly tunnelFetcher: TunnelFetcher;
+  private readonly dispatchUrl: string;
+  private readonly accessClientId: string;
+  private readonly accessClientSecret: string;
+  private readonly hmacSecret: string;
+  private readonly runRepo: RunStateRepository;
+  private readonly telemetry: TelemetrySink;
+  private readonly nowMs: () => number;
+
+  constructor(deps: {
+    readonly tunnelFetcher: TunnelFetcher;
+    readonly dispatchUrl: string;
+    readonly accessClientId: string;
+    readonly accessClientSecret: string;
+    readonly hmacSecret: string;
+    readonly runRepo: RunStateRepository;
+    readonly telemetry: TelemetrySink;
+    readonly nowMs?: () => number;
+  }) {
+    this.tunnelFetcher = deps.tunnelFetcher;
+    this.dispatchUrl = deps.dispatchUrl;
+    this.accessClientId = deps.accessClientId;
+    this.accessClientSecret = deps.accessClientSecret;
+    this.hmacSecret = deps.hmacSecret;
+    this.runRepo = deps.runRepo;
+    this.telemetry = deps.telemetry;
+    this.nowMs = deps.nowMs ?? (() => Date.now());
+  }
+
+  /**
+   * Commits a terminal run transition via OCC without clobbering already-terminal
+   * runs or newer execution epochs, mirroring conflicts to telemetry.
+   */
+  private async commitTerminalOutcome(
+    params: FactoryRunParams,
+    targetStatus: "succeeded" | "timed_out" | "failed",
+    terminationReason?: string,
+  ): Promise<"succeeded" | "timed_out" | "failed" | "cancelled"> {
+    const current = await this.runRepo.getRun(params.runId);
+    if (current === null) {
+      this.telemetry.emit({
+        event: "run_state_missing",
+        level: "error",
+        reason: "run_not_found",
+        surface: "workflow",
+        runId: params.runId,
+      });
+      throw new Error(`RunStateRepository missing run ${params.runId}`);
+    }
+    if (current.executionEpoch !== params.executionEpoch) {
+      this.telemetry.emit({
+        event: "workflow_epoch_superseded",
+        level: "warning",
+        reason: "stale_execution_epoch",
+        surface: "workflow",
+        runId: params.runId,
+      });
+      throw new GuardRefusalError(
+        "stale_execution_epoch",
+        409,
+        "Run executionEpoch advanced before workflow outcome commit",
+      );
+    }
+    if (TERMINAL_STATUSES.has(current.status)) {
+      if (
+        current.status === "succeeded" ||
+        current.status === "timed_out" ||
+        current.status === "failed" ||
+        current.status === "cancelled"
+      ) {
+        return current.status;
+      }
+    }
+
+    const res = await this.runRepo.transitionRun(params.runId, current.version, {
+      status: targetStatus,
+      ...(terminationReason !== undefined ? { terminationReason } : {}),
+      updatedAtIso: new Date(this.nowMs()).toISOString(),
+    });
+    if (!res.ok) {
+      this.telemetry.emit({
+        event: "run_state_occ_conflict",
+        level: "error",
+        reason: res.reason,
+        surface: "workflow",
+        runId: params.runId,
+      });
+      throw new Error(`RunStateRepository OCC conflict on ${params.runId}: ${res.reason}`);
+    }
+    return targetStatus;
+  }
+
+  async run(params: FactoryRunParams, step: WorkflowStepPort): Promise<FactoryRunResult> {
+    if (!Number.isSafeInteger(params.timeoutMs) || params.timeoutMs < 1 || params.timeoutMs > MAX_STAGE_TIMEOUT_MS) {
+      throw new GuardRefusalError(
+        "invalid_envelope_value",
+        400,
+        "FactoryRunWorkflow requires bounded positive timeoutMs",
+        { field: "timeoutMs" },
+      );
+    }
+
+    const dispatchStepName =
+      params.stageAttempt === 1
+        ? "dispatch-stage"
+        : `dispatch-stage-attempt-${params.stageAttempt}`;
+    const waitStepName =
+      params.stageAttempt === 1
+        ? "wait-stage-completion"
+        : `wait-stage-completion-attempt-${params.stageAttempt}`;
+    const commitStepName =
+      params.stageAttempt === 1
+        ? "commit-run-outcome"
+        : `commit-run-outcome-attempt-${params.stageAttempt}`;
+
+    const dispatchOutcome = await step.do(dispatchStepName, async () =>
+      dispatchStageOverTunnel({
+        fetcher: this.tunnelFetcher,
+        dispatchUrl: this.dispatchUrl,
+        accessClientId: this.accessClientId,
+        accessClientSecret: this.accessClientSecret,
+        hmacSecret: this.hmacSecret,
+        nonce: crypto.randomUUID(),
+        nowMs: this.nowMs(),
+        payload: {
+          runId: params.runId,
+          tenantId: params.tenantId,
+          projectId: params.projectId,
+          repoId: params.repoId,
+          stage: params.stage,
+          stageAttempt: params.stageAttempt,
+          executionEpoch: params.executionEpoch,
+          opKey: params.opKey,
+          timeoutMs: params.timeoutMs,
+        },
+        telemetry: this.telemetry,
+      }),
+    );
+
+    let proceedToWait = false;
+    switch (dispatchOutcome.kind) {
+      case "accepted":
+      case "duplicate_in_flight":
+        proceedToWait = true;
+        break;
+      case "reconcile_by_op_key":
+        this.telemetry.emit({
+          event: "dispatch_reconcile_required",
+          level: "warning",
+          reason: dispatchOutcome.reason,
+          surface: "workflow",
+          runId: params.runId,
+        });
+        proceedToWait = true;
+        break;
+      case "unexpected_sync_200":
+      case "auth_rejected":
+      case "access_or_waf_blocked":
+      case "stale_epoch_rejected":
+      case "retryable_upstream":
+      case "transport_or_redirect_error":
+      case "unexpected_status": {
+        this.telemetry.emit({
+          event: "dispatch_failed",
+          level: "error",
+          reason: dispatchOutcome.kind,
+          surface: "workflow",
+          runId: params.runId,
+        });
+        const finalStatus = await step.do(commitStepName, async () =>
+          this.commitTerminalOutcome(params, "failed", `dispatch_${dispatchOutcome.kind}`),
+        );
+        return { status: finalStatus, dispatchOutcome };
+      }
+      default: {
+        const _exhaustive: never = dispatchOutcome;
+        throw new Error(`Unhandled dispatch outcome: ${JSON.stringify(_exhaustive)}`);
+      }
+    }
+
+    if (!proceedToWait) {
+      return { status: "failed", dispatchOutcome };
+    }
+
+    const normalizedEventType = normalizeWorkflowEventType("stage.completed");
+    let eventResult: { readonly payload: unknown; readonly timestamp: Date; readonly type: string };
+    try {
+      eventResult = await step.waitForEvent<unknown>(waitStepName, {
+        type: normalizedEventType,
+        timeout: params.timeoutMs,
+      });
+    } catch (err) {
+      if (!isWaitForEventTimeoutError(err)) {
+        throw err;
+      }
+      this.telemetry.emit({
+        event: "workflow_timed_out",
+        level: "warning",
+        reason: "ttl_exceeded",
+        surface: "workflow",
+        runId: params.runId,
+        extra: {
+          stage: params.stage,
+          stageAttempt: params.stageAttempt,
+          normalizedEventType,
+        },
+      });
+      const finalStatus = await step.do(commitStepName, async () =>
+        this.commitTerminalOutcome(params, "timed_out", "ttl_exceeded"),
+      );
+      return { status: finalStatus, dispatchOutcome };
+    }
+
+    const cleanCallback = assertMinimalOrchestratorPayload(
+      eventResult.payload,
+      "workflow",
+      this.telemetry,
+    );
+    if (
+      cleanCallback.runId !== params.runId ||
+      cleanCallback.tenantId !== params.tenantId ||
+      cleanCallback.projectId !== params.projectId ||
+      cleanCallback.stage !== params.stage ||
+      cleanCallback.stageAttempt !== params.stageAttempt ||
+      cleanCallback.executionEpoch !== params.executionEpoch ||
+      cleanCallback.opKey !== params.opKey
+    ) {
+      throw new GuardRefusalError(
+        "callback_field_mismatch",
+        409,
+        "Workflow callback payload fields do not match active stage execution ownership",
+      );
+    }
+
+    const targetStatus: "succeeded" | "failed" =
+      cleanCallback.outcome === "failed" || cleanCallback.status === "failed"
+        ? "failed"
+        : "succeeded";
+    const finalStatus = await step.do(commitStepName, async () =>
+      this.commitTerminalOutcome(
+        params,
+        targetStatus,
+        targetStatus === "failed" ? "stage_failed" : undefined,
+      ),
+    );
+
+    return {
+      status: finalStatus,
+      dispatchOutcome,
+      callbackEnvelope: cleanCallback,
+    };
+  }
+}
+
+/**
+ * Cloudflare Workflows implementation of provider-agnostic `OrchestratorProvider`.
+ */
+export class CloudflareOrchestratorAdapter implements OrchestratorProvider {
+  readonly providerId = "cloudflare-workflows-eu";
+  private readonly binding: WorkflowBindingPort;
+  private readonly jurisdiction: "eu";
+  private readonly telemetry: TelemetrySink | undefined;
+  private readonly runRepo: RunStateRepository | undefined;
+  private readonly nowMs: () => number;
+
+  constructor(
+    binding: WorkflowBindingPort,
+    jurisdiction: "eu",
+    telemetry?: TelemetrySink,
+    runRepo?: RunStateRepository,
+    nowMs?: () => number,
+  ) {
+    this.binding = binding;
+    this.jurisdiction = jurisdiction;
+    this.telemetry = telemetry;
+    this.runRepo = runRepo;
+    this.nowMs = nowMs ?? (() => Date.now());
+  }
+
+  async startRun(input: {
+    readonly runId: string;
+    readonly tenantId: string;
+    readonly projectId: string;
+    readonly repoId: string;
+    readonly stage: Stage;
+    readonly stageAttempt: number;
+    readonly executionEpoch: number;
+    readonly opKey: string;
+    readonly timeoutMs: number;
+  }): Promise<{ readonly instanceId: string }> {
+    const cleanParams = assertMinimalOrchestratorPayload(
+      {
+        runId: input.runId,
+        tenantId: input.tenantId,
+        projectId: input.projectId,
+        repoId: input.repoId,
+        stage: input.stage,
+        stageAttempt: input.stageAttempt,
+        executionEpoch: input.executionEpoch,
+        opKey: input.opKey,
+        timeoutMs: input.timeoutMs,
+      },
+      "workflow",
+      this.telemetry,
+    );
+    const instance = await this.binding.create({
+      id: input.runId,
+      params: cleanParams,
+      jurisdiction: this.jurisdiction,
+    });
+    return { instanceId: instance.id };
+  }
+
+  async deliverEvent(input: {
+    readonly runId: string;
+    readonly domainEventType: string;
+    readonly payload: MinimalOrchestratorEnvelope;
+  }): Promise<{ readonly normalizedType: string }> {
+    const cleanPayload = assertMinimalOrchestratorPayload(
+      input.payload,
+      "workflow",
+      this.telemetry,
+    );
+    const normalizedType = normalizeWorkflowEventType(input.domainEventType);
+    const instance = await this.binding.get(input.runId);
+    await instance.sendEvent({ type: normalizedType, payload: cleanPayload });
+    return { normalizedType };
+  }
+
+  async cancelRun(runId: string): Promise<void> {
+    if (this.runRepo !== undefined) {
+      const current = await this.runRepo.getRun(runId);
+      if (current !== null && !TERMINAL_STATUSES.has(current.status)) {
+        const res = await this.runRepo.transitionRun(runId, current.version, {
+          status: "cancelled",
+          terminationReason: "cancelled_by_caller",
+          updatedAtIso: new Date(this.nowMs()).toISOString(),
+        });
+        if (!res.ok) {
+          const latest = await this.runRepo.getRun(runId);
+          if (latest !== null && TERMINAL_STATUSES.has(latest.status)) {
+            return;
+          }
+          this.telemetry?.emit({
+            event: "run_state_occ_conflict",
+            level: "error",
+            reason: res.reason,
+            surface: "workflow",
+            runId,
+          });
+          throw new Error(`cancelRun OCC conflict for ${runId}: ${res.reason}`);
+        }
+      }
+    }
+    const instance = await this.binding.get(runId);
+    await instance.terminate();
+  }
+}
+
+/**
+ * Factory creating EU-pinned `CloudflareOrchestratorAdapter` instances.
+ */
+export class CloudflareOrchestratorFactory implements OrchestratorFactory {
+  private readonly binding: WorkflowBindingPort;
+  private readonly telemetry: TelemetrySink | undefined;
+  private readonly runRepo: RunStateRepository | undefined;
+  private readonly nowMs: (() => number) | undefined;
+
+  constructor(
+    binding: WorkflowBindingPort,
+    telemetry?: TelemetrySink,
+    runRepo?: RunStateRepository,
+    nowMs?: () => number,
+  ) {
+    this.binding = binding;
+    this.telemetry = telemetry;
+    this.runRepo = runRepo;
+    this.nowMs = nowMs;
+  }
+
+  createProvider(jurisdiction: "eu"): OrchestratorProvider {
+    return new CloudflareOrchestratorAdapter(
+      this.binding,
+      jurisdiction,
+      this.telemetry,
+      this.runRepo,
+      this.nowMs,
+    );
+  }
+}
