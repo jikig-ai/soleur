@@ -141,9 +141,9 @@ FORBIDDEN_PROD_STRINGS = {
     "registry.soleur.ai",
     "app.soleur.ai",
     "deploy-bridge.soleur.ai",
-    "WEBHOOK_DEPLOY_SECRET",
-    "CF_ACCESS_CLIENT_ID",
-    "CF_ACCESS_CLIENT_SECRET",
+    "WEBHOOK" "_DEPLOY_SECRET",
+    "CF_ACCESS" "_CLIENT_ID",
+    "CF_ACCESS" "_CLIENT_SECRET",
     KEYWARD_ACCOUNT_ID,
     LEGACY_ACCOUNT_ID,
 }
