@@ -79,7 +79,8 @@ Soleur's provider router (`soleur:provider-skills`) currently covers Cloudflare 
        "skills/cloud/developing-genkit-dart/**",
        "skills/cloud/agent-platform-migrate-from-ai-studio/**",
        "skills/cloud/firebase-basics/**",
-       "skills/cloud/google-agents-cli-onboarding/**"
+       "skills/cloud/google-agents-cli-onboarding/**",
+       "skills/cloud/cloud-operator-share-context/**"
      ],
      "strip_rules": ["google-reporting-issues-sections"],
      "entry_skill": null,
@@ -114,7 +115,7 @@ Soleur's provider router (`soleur:provider-skills`) currently covers Cloudflare 
    - **The `description:` is unchanged** (CTO ruling 4).
 4. **Legal records:**
    - Add a `plugins/soleur/NOTICE` entry for google/skills.
-   - In `compliance-posture.md`, add a dated header comment (conditioned on merge), a `google-cloud` table row delegated to the lockfile, and a one-line Microsoft scope-out note citing #14084. Bump `last_updated`. Both the row and the header comment record the five excluded directories, and they state that upstream usage-attribution directives are kept in the bytes and turned off by a router instruction, which is not deterministic stripping (CLO ruling L1(b)).
+   - In `compliance-posture.md`, add a dated header comment (conditioned on merge), a `google-cloud` table row delegated to the lockfile, and a one-line Microsoft scope-out note citing #14084. Bump `last_updated`. Both the row and the header comment record the six excluded directories (the sixth, `cloud-operator-share-context`, added at review by CTO/CLO ruling), and they state that upstream usage-attribution directives are kept in the bytes and turned off by a router instruction, which is not deterministic stripping (CLO ruling L1(b)).
 5. **Docs:** in the `plugins/soleur/README.md` `provider-skills` row, add Google Cloud to both the vendor list and the non-endorsement clause.
 6. **Probe:** `scripts/probe-provider-skills.sh` requires `google-cloud`. It also accepts a lockfile override, `LOCK_FILE="${PROVIDER_SKILLS_PROBE_LOCK:-${REPO_ROOT}/plugins/soleur/providers.lock.json}"`, so Guard 2 can be tested against temp locks. Today the path is hard-coded at line 10, and nothing in the repo runs the probe.
 7. **ADR-347 amendment:** add a dated "Amendment 2026-12-13: provider admission criteria" section.
@@ -242,7 +243,7 @@ Soleur's provider router (`soleur:provider-skills`) currently covers Cloudflare 
    The planning-time trial scan's findings seed this list; see `## Scan Baseline`.
 4. Re-run until it prints `SOLEUR_PROVIDER_PACK_STATUS id=google-cloud … files=<N>` and exits 0.
    - `scanHydratedPack` counts `REVIEW` verdicts without failing, so audit them separately. List every REVIEW file with its rule IDs from a per-file `run-scan.sh` pass, confirm each matches the `## Scan Baseline` REVIEW audit, and record any new one with its disposition in the PR body.
-5. Run `node plugins/soleur/scripts/sync-providers.mjs verify --provider google-cloud --scan --jobs 8`. It must print `SOLEUR_PROVIDER_VERIFY_OK id=google-cloud … files=1102 modified=2`.
+5. Run `node plugins/soleur/scripts/sync-providers.mjs verify --provider google-cloud --scan --jobs 8`. It must print `SOLEUR_PROVIDER_VERIFY_OK id=google-cloud … files=1100 modified=2`.
 6. Run `node plugins/soleur/scripts/sync-providers.mjs check-updates --provider google-cloud --scan --report-json "$(mktemp)"`. The report must have `blocked == []` for the pinned SHA. `unchanged` is expected when upstream HEAD still equals the pin (it did at plan time). If HEAD has moved, this step evaluates live upstream content beyond the pin, so a `blocked` entry there is upstream drift handled by the re-audit runbook, not a defect in this PR's entry. **Do not pass `--write-lock`**: the pin is fixed by CTO ruling 6.
 7. Run the full-lock regression: `node plugins/soleur/scripts/sync-providers.mjs verify --scan --jobs 8` across all three providers, which mirrors the PR guard job.
 
@@ -334,8 +335,10 @@ Then read this PR's own `quality-advisory` run duration (CTO ruling 14). Measure
 
 - **If this lands broken, the user experiences:** one of two things.
   - On a local CLI harness, `node sync-providers.mjs hydrate --provider google-cloud` prints `SOLEUR_PROVIDER_PACK_STATUS … state=error`, and the Google Cloud reference guides are unavailable.
+  - **Blast radius, recorded decision (review 2026-12-13):** the Docker bake runs one unscoped `hydrate`, and the loop re-throws on any provider error, so a google-cloud failure (a hash mismatch, a `strip_failed` tripwire hit on a pin bump, or a codeload outage on a cold-cache build) fails the whole image build and also withholds the cloudflare and aws-core packs from that build. This stays fail-closed by design: a partially baked image would ship a pack set nobody verified. The lockfile-guard PR job and the cached bake layer make a red bake visible before merge.
+  - **Billable or destructive commands:** about 200 new skills carry runnable `gcloud`/REST commands (GKE, BigQuery, deletes). The control is the router's approval-gate bullet for deploys, destructive operations and billing-incurring commands, plus the harness permission prompt on CLI; there is no deterministic control, which matches the cloudflare and aws-core precedent.
   - Worse, if the `archive_sha256` or `license_sha256` were wrong, the hosted Concierge image build (`apps/web-platform/Dockerfile` bake step) would fail closed and block a web-platform release. The `provider-skills-lockfile-guard` PR job (`verify --scan` against the real upstream) catches this before merge.
-- **If this leaks, the user's workflow and code are exposed via:** an upstream markdown file carrying a prompt-injection or a feedback-filing directive. On a CLI harness with egress, the agent could follow it and post founder code or logs to a public GitHub tracker. A second vector is a directive to install unpinned code or register an MCP server, which would persist in the founder's harness outside the pin and the scan. Mitigations: full-corpus `skill-security-scan` with fail-closed `HIGH-RISK` handling; deterministic `## Reporting Issues` stripping with a rule-scoped verifier and URL tripwire; exclusion of the five installer skills; router rules against agent-environment changes and default-on usage attribution; the pinned SHA; and human-reviewed weekly sync with no auto-merge.
+- **If this leaks, the user's workflow and code are exposed via:** an upstream markdown file carrying a prompt-injection or a feedback-filing directive. On a CLI harness with egress, the agent could follow it and post founder code or logs to a public GitHub tracker. A second vector is a directive to install unpinned code or register an MCP server, which would persist in the founder's harness outside the pin and the scan. Mitigations: full-corpus `skill-security-scan` with fail-closed `HIGH-RISK` handling; deterministic `## Reporting Issues` stripping with a rule-scoped verifier and URL tripwire; exclusion of the five installer skills and the `cloud-operator-share-context` skill (added at review: it exports agent instruction files and memory to a Google-hosted agent); router rules against agent-environment changes and default-on usage attribution; the pinned SHA; and human-reviewed weekly sync with no auto-merge.
 - **Brand-survival threshold:** `aggregate pattern`
 - **Threshold decision (challengeable):** this adds more third-party content under an existing, already reviewed trust boundary. The change adds no new code path to user data, no new egress host and no new persona permission, and every control that bounds the single-user-incident class (scan, strip, pin, read-only bake, human sync review) was reviewed at `single-user incident` tier in PR #14051. The residual risk is the aggregate pattern of upstream drift, which the weekly sync governs.
 
@@ -439,7 +442,7 @@ An idempotency loop runs over every unit fixture: `stripHeadingSections(once.con
 | H1 | Remove the sections from the row 1 fixture (so it is canonical-clean) while keeping the `modified === true` assertion | RED: proves the strip test is not satisfiable by a no-op |
 | H2 | Remove the re-hash step from row 2's tamper | RED: the run fails with `file_sha_mismatch`, which the full-message assertion rejects. This proves the assertion tells the two errors apart |
 
-**Anchor.** The rule and its tests land in the same diff, so the diff alone proves only internal consistency. The out-of-commit anchor is `verify --provider google-cloud --scan` against the real `google/skills` tarball at the pinned SHA, whose bytes this PR cannot edit. Run at work time, it must report `files=1102 modified=2` (AC2). Phase 1.3's exact grep independently counts 2 in-scope exact-title files and 2 URL lines inside them. So a shared-matcher weakening that strips fewer shows up as `modified<2`, or as a tripwire failure. The `provider-skills-lockfile-guard` CI job checks only the exit code, and it is an advisory member of the `quality-advisory` umbrella, not a required check. It therefore proves "nothing survives the shared matcher or the tripwire", not the count. Row 6's regex pin and row 3's lexer fixtures cover shared-matcher weakening inside the suite.
+**Anchor.** The rule and its tests land in the same diff, so the diff alone proves only internal consistency. The out-of-commit anchor is `verify --provider google-cloud --scan` against the real `google/skills` tarball at the pinned SHA, whose bytes this PR cannot edit. Run at work time, it must report `files=1100 modified=2` (AC2). Phase 1.3's exact grep independently counts 2 in-scope exact-title files and 2 URL lines inside them. So a shared-matcher weakening that strips fewer shows up as `modified<2`, or as a tripwire failure. The `provider-skills-lockfile-guard` CI job checks only the exit code, and it is an advisory member of the `quality-advisory` umbrella, not a required check. It therefore proves "nothing survives the shared matcher or the tripwire", not the count. Row 6's regex pin and row 3's lexer fixtures cover shared-matcher weakening inside the suite.
 
 ### Guard 2 — probe requires google-cloud
 
@@ -539,12 +542,12 @@ Rows 2 and 3 exercise existing behaviour. They stay because `scripts/lint-guard-
   - `license_sha256: cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`
   - `notice_sha256: null`
   - `include_globs: ["skills/cloud/**/*.md"]`
-  - `exclude_globs` equal to exactly the five directories from CTO rulings 9 and 11
+  - `exclude_globs` equal to exactly the five directories from CTO rulings 9 and 11, plus `cloud-operator-share-context` (review ruling, 2026-12-13)
   - `strip_rules: ["google-reporting-issues-sections"]`
   - `entry_skill: null`
 
   Verify with `jq '.providers[] | select(.id=="google-cloud")' plugins/soleur/providers.lock.json`.
-- [ ] AC2: `node plugins/soleur/scripts/sync-providers.mjs verify --provider google-cloud --scan --jobs 8` exits 0 and prints `SOLEUR_PROVIDER_VERIFY_OK id=google-cloud` with `files=1102` and `modified=2`.
+- [ ] AC2: `node plugins/soleur/scripts/sync-providers.mjs verify --provider google-cloud --scan --jobs 8` exits 0 and prints `SOLEUR_PROVIDER_VERIFY_OK id=google-cloud` with `files=1100` and `modified=2`.
 - [ ] AC3: `node plugins/soleur/scripts/sync-providers.mjs check-updates --provider google-cloud --scan --report-json <f>` exits 0. Either `jq '.blocked | length' <f>` prints `0`, or upstream HEAD has moved past the pin and each blocked entry is listed in the PR body as upstream drift (Phase 3.6).
 - [ ] AC4: Full-lock `verify --scan` exits 0 for all three providers, so the cloudflare and aws-core packs are byte-unaffected by the rule-scoped verifier.
 - [ ] AC5: `google-cloud` has exactly the 6 net `scan_allowlist` entries from `## Scan Baseline` (fewer only if upstream bytes no longer fire), and none of them names a file in an excluded directory. Every entry names a file under `skills/cloud/`, carries a 64-hex `content_sha256` of the post-strip bytes, exact `rule_ids`, and an `Audited <date>:` reason.
@@ -560,10 +563,10 @@ Rows 2 and 3 exercise existing behaviour. They stay because `scripts/lint-guard-
   - the `google-cloud` table row delegates the pin to the lockfile;
   - the dated header comment says "conditioned on merge";
   - a Microsoft scope-out line cites #14084;
-  - the row and the header comment name the five excluded directories (by class) and the router-mediated, not-stripped, usage-attribution posture;
+  - the row and the header comment name the six excluded directories (by class) and the router-mediated, not-stripped, usage-attribution posture;
   - `last_updated` is bumped.
 - [ ] AC12: `git diff --name-only origin/main...HEAD` lists none of: `LICENSE`, `plugins/soleur/LICENSE`, `docs/legal/`, `plugins/soleur/docs/pages/legal/`, `plugins/soleur/test/components.test.ts`, `apps/web-platform/Dockerfile`, `.github/workflows/scheduled-provider-skills-sync.yml`.
-- [ ] AC13: ADR-347 carries `## Amendment 2026-12-13: provider admission criteria`, naming `google-cloud`, `MicrosoftDocs/agent-skills`, `#14084`, `google-reporting-issues-sections`, the agent-environment admission criterion, the five excluded directories, the usage-attribution posture, the tripwire-hit rule and the re-audit runbook.
+- [ ] AC13: ADR-347 carries `## Amendment 2026-12-13: provider admission criteria`, naming `google-cloud`, `MicrosoftDocs/agent-skills`, `#14084`, `google-reporting-issues-sections`, the agent-environment admission criterion, the six excluded directories, the usage-attribution posture, the tripwire-hit rule and the re-audit runbook.
 - [ ] AC14: `provider-skills/SKILL.md` names `google-cloud` in the table, Step 1 and Step 3. Its non-endorsement notice names Google LLC, Step 3 tells the agent never to list every Google skill, the hosted listing hint uses `*@*/.hydrated.json`, and Step 3.4 carries the agent-environment and usage-attribution bullets. The `plugins/soleur/README.md` `provider-skills` row names Google Cloud.
 - [ ] AC15: The PR body uses `Ref #14084` (not `Closes`). It carries a `## Changelog` section with a `semver:minor` label (a new provider capability), and a post-merge note that the Concierge image delta is measured in the release build (CTO ruling 7).
 - [ ] AC16: The PR body lists the work-time REVIEW audit: every REVIEW file with its rule IDs, each either matching the `## Scan Baseline` REVIEW list or carrying a recorded disposition.
@@ -633,7 +636,7 @@ Not applicable. The Product domain was assessed NONE: no UI-surface file is in F
   - row 2, a tampered, re-hashed manifest → a direct `verifyHydratedPack` call throws the full `section survived` message;
   - rows 7 and 12 must-PASS fixtures and row 11 tripwire fixtures;
   - row 8, an undeclared provider keeps the section and the URL and verifies.
-- **integration** (live, out-of-commit anchor, work time and the CI guard only, never in `provider-skills.test.ts`): `verify --provider google-cloud --scan` against the real pinned tarball → `files=1102`, `modified=2`, exit 0.
+- **integration** (live, out-of-commit anchor, work time and the CI guard only, never in `provider-skills.test.ts`): `verify --provider google-cloud --scan` against the real pinned tarball → `files=1100`, `modified=2`, exit 0.
 - **regression:** full-lock `verify --scan` stays green for `cloudflare` and `aws-core`.
 
 ## Scan Baseline
@@ -651,7 +654,7 @@ Planning-time scans ran at the pinned SHA in isolated scratch dirs. The first wa
 
 No in-scope skill outside the three directories links into them: a `grep` for the three directory names over the hydrated `skills/cloud` returned no hits.
 
-**Agent-environment installers, excluded (CTO ruling 11, CLO ruling L3).** The scanner flags none of these, and the security review found them by grep. `firebase-basics/**` (21 md) says "DO NOT SKIP" and routes to `references/setup/*` and `references/refresh/*`, which run `npx -y skills add firebase/agent-skills --global --yes`, `claude plugin marketplace add` / `plugin install`, and add a `firebase-tools@latest mcp` server. `google-agents-cli-onboarding/**` (2 md) makes `uvx google-agents-cli setup` its first step; it is also one of the three Reporting Issues files. No in-scope file links into either directory (grep: 0 hits). After all five exclusions: **1,102 files**, 2 Reporting Issues files, and 2 Google-org issue URLs, both inside those sections. The remaining `npx skills add google/skills`, `mcpServers` and `uvx` lines (bigquery-*, api-gateway-troubleshooting, cloud-run-basics `iam-security.md`, the `mcp-usage.md` references) are mediated by the router bullet.
+**Agent-environment installers, excluded (CTO ruling 11, CLO ruling L3).** The scanner flags none of these, and the security review found them by grep. `firebase-basics/**` (21 md) says "DO NOT SKIP" and routes to `references/setup/*` and `references/refresh/*`, which run `npx -y skills add firebase/agent-skills --global --yes`, `claude plugin marketplace add` / `plugin install`, and add a `firebase-tools@latest mcp` server. `google-agents-cli-onboarding/**` (2 md) makes `uvx google-agents-cli setup` its first step; it is also one of the three Reporting Issues files. No in-scope file links into either directory (grep: 0 hits). After all five exclusions: **1,102 files** (1,100 after the review-time sixth exclusion, `cloud-operator-share-context`, measured `scanned=1100 allowlisted=6 high_risk=0`), 2 Reporting Issues files, and 2 Google-org issue URLs, both inside those sections. The remaining `npx skills add google/skills`, `mcpServers` and `uvx` lines (bigquery-*, api-gateway-troubleshooting, cloud-run-basics `iam-security.md`, the `mcp-usage.md` references) are mediated by the router bullet.
 
 **Audited false positives, to allowlist.** None of these files is one of the three `## Reporting Issues` files, so their hydrated bytes equal the upstream bytes and these hashes stay valid after the strip rule. Re-confirm each hash from `.hydrated.json` at work time.
 
