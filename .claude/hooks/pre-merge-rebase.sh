@@ -1055,8 +1055,13 @@ if [[ -z "$REVIEW_TODOS" ]] && [[ -z "$REVIEW_COMMIT" ]] && [[ -z "$REVIEW_ISSUE
   _tail=" Run the trailer script as its own command, then git push, then re-issue gh pr merge: a chained \`emit-review-trailer.sh && gh pr merge\` is denied because this hook evaluates the whole command before any of it runs."
   _advice=" If review has NOT run: run /soleur:review. If it HAS run (or found nothing, which emits no artifacts): bash plugins/soleur/skills/review/scripts/emit-review-trailer.sh --findings <n>."
   if [[ -n "${_state:-}" && "$_state" != "-" && "$_state" != "OPEN" ]]; then
-    _where=""; _advice=""
-    _tail=" PR #$PR_HEAD_NUMBER is $_state, so there is nothing left to merge: do not push its branch (if origin deleted it, a push recreates it) and do not re-issue gh pr merge for it. Run post-merge steps, or the merge of another PR, from a fresh worktree on origin/main."
+    # _notes too: its fetch-failure "and re-issue" would contradict the tail (CTO ruling G7).
+    _where=""; _advice=""; _notes=""
+    if [[ "$_state" == "CLOSED" ]]; then
+      _tail=" PR #$PR_HEAD_NUMBER is CLOSED without merging: do not push its branch and do not re-issue gh pr merge for it. Push the work under a NEW branch name and open a new PR, from a fresh worktree on origin/main."
+    else
+      _tail=" PR #$PR_HEAD_NUMBER is $_state, so there is nothing left to merge: do not push its branch (if origin deleted it, a push recreates it) and do not re-issue gh pr merge for it. Run post-merge steps, or the merge of another PR, from a fresh worktree on origin/main."
+    fi
   fi
   _deny_json '"BLOCKED: No review evidence for commits in " + $range + " (" + $source + ")." + $notes + $advice + $where + " Signals checked: todos/ tagged code-review introduced by the PR, a review: commit or Reviewed-By-Soleur: trailer, a code-review-labelled issue citing this PR. Note the scope is the PR only — evidence already on main does not count." + $tail + " A code-review issue filed only to satisfy this gate is not review."' \
     --arg range "$_range" --arg source "$RANGE_SOURCE" --arg notes "$_notes" --arg where "$_where" --arg tail "$_tail" --arg advice "$_advice"
@@ -1090,9 +1095,10 @@ fi
 # still finds main past its merge-base, so the sync below would merge origin/main
 # and `git push origin HEAD`, recreating the deleted branch on origin. Ask origin
 # for the branch by its full refname (`refs/heads/` keeps it out of flag position):
-# rc 2 (no such ref) skips the sync and says why; any other answer (present, a
-# timeout, a read failure) keeps today's sync. Bounded at 20 s like the queue-wait
-# read below. State L only: an OPEN PR's own checkout (state O) proves its head
+# rc 2 (no such ref) skips the sync and says why; rc 0 (present) keeps the sync;
+# any other answer (a timeout, a read failure) also skips it, with its own note:
+# skipping the sync is this hook's fail-safe direction, as for a failed origin/main
+# fetch (CTO ruling G1). Bounded at 20 s like the queue-wait read below. State L only: an OPEN PR's own checkout (state O) proves its head
 # branch exists, so it is never asked. The branch counts as pushed when the stale
 # tracking ref refs/remotes/origin/<b> still exists OR the branch's configured
 # upstream is exactly that ref (branch.<b>.remote origin + branch.<b>.merge
@@ -1116,6 +1122,15 @@ if [[ -z "$PR_HEAD_OID" ]] && {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         additionalContext: ("Pre-merge hook: origin/" + $branch + " no longer exists (the PR merged or its branch was deleted); skipped the origin/main sync so no push recreates it. Run post-merge steps from a fresh worktree on origin/main.")
+      }
+    }'
+    exit 0
+  fi
+  if [[ "$_gone_rc" -ne 0 ]]; then
+    jq -n --arg branch "$CURRENT_BRANCH" '{
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        additionalContext: ("Pre-merge hook: origin could not confirm origin/" + $branch + " exists; skipped the origin/main sync so no push can recreate a deleted branch.")
       }
     }'
     exit 0

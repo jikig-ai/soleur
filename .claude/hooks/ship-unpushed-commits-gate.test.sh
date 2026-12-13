@@ -1611,9 +1611,13 @@ SH
 # The record write_git_lsremote_shim must leave for one bounded, prompt-free call. With no timeout binary
 # (and no gtimeout) the probe runs unbounded, so the parent is the hook's own shell.
 _expected_lsremote_call() {
+  # Arm guard (#8616): the bound is observed only through a timeout parent, so with no
+  # timeout binary this arm is not run and the row reports UNRESOLVED, never green.
   if command -v timeout >/dev/null 2>&1; then echo "called GTP=0 parent=timeout"
-  elif command -v gtimeout >/dev/null 2>&1; then echo "called GTP=0 parent=gtimeout"
-  else echo "called GTP=0 parent=bash"; fi
+  else
+    echo "UNRESOLVED: timeout missing — the bounded ls-remote probe arm not run; install timeout (coreutils)" >&2
+    echo "unresolved: no timeout binary on PATH"
+  fi
 }
 
 # A read-only post-merge command the lexer cannot parse (unterminated quote → lexer rc 3, inconclusive).
@@ -1848,7 +1852,7 @@ _advance_origin_main() { # <work>
   assert_fixture_dir "$work"
   c=$(git -C "$work" commit-tree -p refs/remotes/origin/main -m "main advance" "$(git -C "$work" rev-parse 'refs/remotes/origin/main^{tree}')")
   git -C "$work" push -q origin "$c:refs/heads/main"
-  git -C "$work" fetch -q origin main
+  git -C "$work" fetch -q --no-tags origin main
 }
 t_merged_9_main_reset_allow() {
   local tmp work origin incidents out exit_code=0
@@ -1884,6 +1888,7 @@ t_merged_10_impostor_tag_deny() {
   tmp=$(mktemp -d -p "$SUITE_TMP")
   read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-10" 0 1)
   assert_fixture_dir "$work"
+  # repo-boundary-tag-exempt: impostor tag inside this row's own mktemp fixture repo (the gate must not count a tag named origin/<b> as on origin); re-review trigger: void if the site stops tagging inside a fixture root the suite itself created.
   git -C "$work" tag "origin/feat-merged-10" HEAD
   git -C "$work" update-ref refs/remotes/other/feat-merged-10 HEAD  # another remote: only origin's refs count
   out=$(printf '%s' "$(make_payload "$work" "$T_MERGED_INCONCLUSIVE")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
@@ -1903,7 +1908,7 @@ t_merged_11_pruned_tracking_ref_passes() {
   tmp=$(mktemp -d -p "$SUITE_TMP")
   read -r work origin incidents < <(make_ref_gone_branch "$tmp" "feat-merged-11")
   assert_fixture_dir "$work"
-  git -C "$work" fetch -q --prune origin
+  git -C "$work" fetch -q --no-tags --prune origin
   if git -C "$work" rev-parse --verify -q refs/remotes/origin/feat-merged-11 >/dev/null; then
     printf 'FATAL: T-merged-11 fixture still has refs/remotes/origin/feat-merged-11 after fetch --prune\n' >&2
     exit 2
