@@ -342,8 +342,8 @@ function remoteText(v: unknown): string {
 
 // Text a keyward response controls reaches the terminal only through this: the unsafe
 // class removed, then capped at 200 code points. A native regex search finds each run of
-// kept characters and the loop stops after the 200th kept code point, so a huge body is
-// never stripped or copied whole (a body of unsafe characters only costs that one search);
+// kept characters and the loop stops after the 200th kept code point, so a huge string body
+// is never stripped or copied whole (a body of unsafe characters only costs that one search);
 // the text is the same as stripping everything first and then capping.
 export function sanitizeRemote(text: unknown): string {
   const s = remoteText(text);
@@ -1083,7 +1083,8 @@ async function windowCmd(f: Record<string, string | true>, tty: TtyLine) {
   );
 }
 
-// lock never asks: tty is passed only so a test's throwing tty catches any prompt added here.
+// lock never asks, so _tty is unused. It is kept so that a prompt added here asks through it,
+// where a test's throwing tty catches it; a prompt that reads the terminal another way is not caught.
 async function lockCmd(f: Record<string, string | true>, _tty: TtyLine) {
   const key = await loadPrivateKey(f["lock-key"] === true ? lockKeyPath() : fullKeyPath());
   const reason = flagStr(f, "reason");
@@ -1742,9 +1743,11 @@ export function planRefusal(plan: any): string | null {
 // must not delete (it may run while a deploy waits at its confirm).
 const INIT_CACHE_PORCELAIN = "!! apps/keyward/infra/.terraform/";
 
-function gitPreflight(runFn: Runner, repo: string, srcEnv: Env, { keepInitCache = false } = {}) {
-  // Never a prompt (preflight has no terminal): no credential prompt, ssh in batch mode.
-  const env = { ...gitEnv(srcEnv), GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -o BatchMode=yes" };
+function gitPreflight(runFn: Runner, repo: string, srcEnv: Env, { keepInitCache = false, unattended = false } = {}) {
+  // Unattended (preflight has no terminal): never a prompt, so no credential prompt and
+  // ssh in batch mode. An attended deploy keeps git's prompts so the operator can answer
+  // an ssh host-key or credential prompt.
+  const env = unattended ? { ...gitEnv(srcEnv), GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -o BatchMode=yes" } : gitEnv(srcEnv);
   const git = (args: string[], what: string) => {
     // A repo-local fsmonitor hook could under-report changes: never consult it.
     const r = runFn("git", ["-c", "core.fsmonitor=false", "-C", repo, ...args], { env, capture: true });
@@ -1819,7 +1822,7 @@ function localChecks(d: Pick<DeployDeps, "env" | "repo" | "infra" | "cwd" | "run
   if (!readOnly) rmSync(join(d.infra, ".terraform"), { recursive: true, force: true });
   const vars = tfvarsFiles(readdirSync(d.infra));
   if (vars.length) throw new AdminError(`refusing: ${vars.join(", ")} in ${d.infra} would override the deploy's variables; remove them`);
-  gitPreflight(d.run, d.repo, d.env, { keepInitCache: readOnly });
+  gitPreflight(d.run, d.repo, d.env, { keepInitCache: readOnly, unattended: readOnly });
 }
 
 const DEPLOY_TOKEN_HINT = '"$XDG_RUNTIME_DIR/keyward/deploy-token"';

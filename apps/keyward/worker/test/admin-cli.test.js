@@ -926,7 +926,7 @@ describe("keyward-admin sanitizeRemote (CTO H8)", () => {
 
   test("X1a: lone surrogate halves around a stripped character never reach the terminal as one astral Cf character (readResponse)", async () => {
     let e;
-    await readResponse("/v1/admin/lock", new Response(JSON.stringify({ error: "refused", reason: "ok\udb40​\udc41" }), { status: 423 })).catch((x) => (e = x));
+    await readResponse("/v1/admin/lock", new Response(JSON.stringify({ error: "refused", reason: "ok\udb40\u200B\udc41" }), { status: 423 })).catch((x) => (e = x));
     expect(e).toBeInstanceOf(AdminRefusal);
     expect(e.reason).toBe("ok");
     expect(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(formatFatal(e))).toBe(false);
@@ -962,7 +962,7 @@ describe("keyward-admin sanitizeRemote (CTO H8)", () => {
   // run over a whole body by replace, replaceAll, split, match or matchAll
   // (longestUnsafeRegexRun), and the output is the same as stripping the whole body and then
   // capping it.
-  const BIG = "\u009bx‮".repeat(34000); // > 100k UTF-16 units
+  const BIG = "\u009bx\u202E".repeat(34000); // > 100k UTF-16 units
   const WANT = "x".repeat(200);
 
   test("E9: a 100k 502 body (readResponse) and a 100k non-JSON /health body (smoke) are cut without stripping the whole body", async () => {
@@ -981,7 +981,7 @@ describe("keyward-admin sanitizeRemote (CTO H8)", () => {
   test.each([
     ["capCodePoints, 1e6 x", capCodePoints, "x".repeat(1e6), WANT],
     ["sanitizeRemote, 1e6 x", sanitizeRemote, "x".repeat(1e6), WANT],
-    ["sanitizeRemote, 1e6 U+200B", sanitizeRemote, "​".repeat(1e6), ""],
+    ["sanitizeRemote, 1e6 U+200B", sanitizeRemote, "\u200B".repeat(1e6), ""],
   ])("E9: %s calls the String iterator's next() at most 201 times", (_, f, big, want) => {
     const iter = String.prototype[Symbol.iterator];
     let nexts = 0;
@@ -3860,7 +3860,9 @@ describe("keyward-admin main against a Bun.serve fake Worker (CTO RV5, L2)", () 
       routeOrigin(fw.url, () => captureIo(() => main(argv, { tty }))),
     );
   const WINDOW_ARGV = ["window", "--label", "prd", "--pin-ipv4", IP];
-  // E7: lock --lock-key is agent-safe: it never asks, so its rows get a tty that throws.
+  // E7: lock --lock-key is agent-safe: it never asks, so its rows get a tty that throws. That
+  // catches only a prompt asked through the tty main passes (lockCmd's unused tty parameter),
+  // not one that reads the terminal another way.
   const ttyFor = (answer) => (answer === null ? async () => { throw new Error("lock --lock-key asked for typed input"); } : async () => answer);
 
   test.each([
@@ -3928,7 +3930,7 @@ describe("keyward-admin main against a Bun.serve fake Worker (CTO RV5, L2)", () 
     ADMIN_KEYS.lock = h.old.lock.pubB64;
     const fw = fakeWorker(makeEnv(), {
       serve: SMOKE_SERVE,
-      edit: (path, r) => (path === "/v1/admin/status" && r.status === 200 ? Response.json({ ...r.json, labels: { length: "\u009b31m‮" } }) : null),
+      edit: (path, r) => (path === "/v1/admin/status" && r.status === 200 ? Response.json({ ...r.json, labels: { length: "\u009b31m\u202E" } }) : null),
     });
     const slept = [];
     try {
@@ -4270,6 +4272,16 @@ describe("keyward-admin preflight (CTO D7)", () => {
     for (const env of w.gitEnvs) {
       expect(env.GIT_TERMINAL_PROMPT).toBe("0");
       expect(env.GIT_SSH_COMMAND).toBe("ssh -o BatchMode=yes");
+    }
+  });
+
+  test("X9b: an attended deploy's git calls keep their prompts (no GIT_TERMINAL_PROMPT=0, no BatchMode), so an ssh or credential prompt can still be answered", async () => {
+    const w = deployWorld({ pin: PIN, etag: PIN, env: { GIT_TERMINAL_PROMPT: "1", GIT_SSH_COMMAND: "ssh -o BatchMode=no" } });
+    await deployCore({}, w.d);
+    expect(w.gitEnvs.length).toBeGreaterThan(0);
+    for (const env of w.gitEnvs) {
+      expect(env.GIT_TERMINAL_PROMPT).toBeUndefined();
+      expect(env.GIT_SSH_COMMAND).toBeUndefined();
     }
   });
 
