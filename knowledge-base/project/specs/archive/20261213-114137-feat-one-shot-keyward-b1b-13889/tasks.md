@@ -70,4 +70,4 @@ Derived from the plan. Rulings are in `decision-challenges.md` (F1-F8, M1-M3, G1
 
 - [x] 9.1 `bun test apps/keyward/worker/`, `c4-count-parity.test.sh`, `lint-guard-contract.py` on the plan.
 - [ ] 9.2 Guard 1-6 mutation rows applied by hand; RED/GREEN table in the PR body.
-- [ ] 9.3 PR body `Closes #13889`, `Ref #13942`, `Ref #13762`; comment on #13942 listing T1, T2, T3, S1 done and the rest owned by B-2.
+- [x] 9.3 PR body `Closes #13889`, `Ref #13942`, `Ref #13762`; comment on #13942 listing T1, T2, T3, S1 done and the rest owned by B-2.
