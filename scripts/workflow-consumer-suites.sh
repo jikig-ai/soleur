@@ -115,11 +115,16 @@ while (( $# )); do
 done
 [[ "$cap" =~ ^[0-9]+$ ]] || blocked "usage cap=$(printf %q "$cap")"
 [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || blocked "usage jobs=$(printf %q "$jobs")"
-# The pool's token model (R3): tracked in this repo, so a missing copy is a broken checkout, and a loud exit 2 is
-# stricter than a serial fallback that would only overrun the lane's bound. Pure at source time.
-if [[ -r scripts/lib/test-suite-lanes.sh ]]; then
-  # shellcheck source=scripts/lib/test-suite-lanes.sh
-  source scripts/lib/test-suite-lanes.sh
+# The pool's token model (R3): tracked in this repo, so a missing, symlinked, or incomplete copy is a broken checkout,
+# and a loud exit 2 is stricter than a serial fallback that would only overrun the lane's bound. Pure at source time.
+if [[ -f scripts/lib/test-suite-lanes.sh && ! -L scripts/lib/test-suite-lanes.sh && -r scripts/lib/test-suite-lanes.sh ]] \
+   && {
+     # shellcheck source=scripts/lib/test-suite-lanes.sh
+     source scripts/lib/test-suite-lanes.sh
+   } \
+   && declare -F lane_tokens_for >/dev/null 2>&1 \
+   && declare -F lane_tokens_has_star >/dev/null 2>&1; then
+  :
 else
   blocked lanes-lib-missing
 fi
@@ -279,7 +284,7 @@ for grp in "${GROUPS_ALL[@]}"; do
     # anything still unresolved fails closed: a dropped record would hide its suite from the census and from name
     # matching with exit 0
     [[ -n "$f" ]] || blocked "unresolved suite=${rec[1]-} argv=$(printf '%q ' "${rec[@]:2}")"
-    LABELS[$f]+="${rec[1]} "
+    LABELS[$f]+="${LABELS[$f]:+$'\t'}${rec[1]}"
     add_cand "$f" "$grp" "$(IFS=$'\t'; printf '%s' "${rec[*]:2}")"
     for tok in "${rec[@]:2}"; do [[ "$tok" == --rows ]] && ROWSPLIT[$f]=1; done
   done < "$out"
@@ -317,22 +322,31 @@ skip_reason() {
   elif [[ -n "${ROWSPLIT[$f]:-}" ]]; then echo rows-split
   fi
 }
+# Preload non-floor numeric durations once (first entry per key wins, matching awk ... exit) so row_cost_ms does O(1)
+# lookups with zero forks. A `floor` duration is the generator's default weight, not a timing (PAT-C2-1).
+declare -A DUR_MS=()
+while IFS=$'\t' read -r _dk _dm; do
+  [[ -n "$_dk" && -z "${DUR_MS[$_dk]+x}" ]] && DUR_MS[$_dk]="$_dm"
+done < <(awk -F'\t' '$2 ~ /^[0-9]+$/ && $3 != "floor" {print $1 "\t" $2}' scripts/suite-durations*.tsv 2>/dev/null)
 # row_cost_ms <f>: sets ROW_MS (CI ms), ROW_UNMEASURED (0|1) and ROW_SKIP. A row the lane SKIPs (registered outside
 # `scripts`, or a --rows split) never runs here, so it costs nothing; it still prints its SKIP line on every workflow
 # change, which puts it in the Test plan's owed-to-CI list (V-1). Otherwise a file-keyed row wins, else the sum of its
 # registration labels' rows, else UNMEASURED_MS. A `floor` duration is the generator's default weight for a suite
 # with no recorded run, not a timing, so it prices as unmeasured (PAT-C2-1); an `estimate` row is a declared price.
 row_cost_ms() {
-  local f="$1" ms v l hit=0
+  local f="$1" ms v l hit=0 labels=()
   ROW_SKIP="$(skip_reason "$f")"; ROW_MS=0 ROW_UNMEASURED=0
   [[ -z "$ROW_SKIP" ]] || return 0
-  ms="$(awk -F'\t' -v k="$f" '$1==k && $2 ~ /^[0-9]+$/ && $3 != "floor" {print $2; exit}' scripts/suite-durations*.tsv 2>/dev/null)"
+  ms="${DUR_MS[$f]:-}"
   if [[ -z "$ms" ]]; then
     ms=0
-    for l in ${LABELS[$f]:-}; do
-      v="$(awk -F'\t' -v k="$l" '$1==k && $2 ~ /^[0-9]+$/ && $3 != "floor" {print $2; exit}' scripts/suite-durations*.tsv 2>/dev/null)"
-      [[ -n "$v" ]] && { ms=$((ms + v)); hit=1; }
-    done
+    if [[ -n "${LABELS[$f]:-}" ]]; then
+      IFS=$'\t' read -r -a labels <<<"${LABELS[$f]}"
+      for l in "${labels[@]}"; do
+        v="${DUR_MS[$l]:-}"
+        [[ -n "$v" ]] && { ms=$((ms + v)); hit=1; }
+      done
+    fi
     (( hit )) || { ms=$UNMEASURED_MS; ROW_UNMEASURED=1; }
   fi
   ROW_MS=$ms
@@ -344,7 +358,7 @@ row_cost_ms() {
 row_class() {
   local f="$1" l toks any=0 argv=() labels=()
   IFS=$'\t' read -r -a argv <<<"${RUN[$f]}"
-  read -r -a labels <<<"${LABELS[$f]:-}"
+  if [[ -n "${LABELS[$f]:-}" ]]; then IFS=$'\t' read -r -a labels <<<"${LABELS[$f]}"; fi
   (( ${#labels[@]} )) || labels=("")
   for l in "${labels[@]}"; do
     toks="$(lane_tokens_for "$l" "${argv[@]}")" || { ROW_CLASS=star; return 0; }
@@ -355,9 +369,9 @@ row_class() {
 }
 # assign_pool <J> <n-census> <rows...>: the ONE assignment, used by --census-check (J=4, census rows only), by the
 # selection (J>1: census rows in selection order, then named rows in the cap's take order, DP3) and so by the run and
-# R1 admission. The first <n-census> rows are never dropped; each later (named) row is placed only while its target's
-# modelled load stays <= CENSUS_WALL_MS, else it is cost-dropped and the walk goes on (R1). Sets AP_WORKER[<f>] (a
-# worker index or `star`), AP_LOAD[k], AP_STAR, AP_STARMS, AP_COSTDROP and AP_WALL (largest worker + the star sum).
+# R1 admission. The first <n-census> rows are never dropped; each later (named) row is placed only while modelled wall
+# stays <= CENSUS_WALL_MS (including AP_STARMS), else it is cost-dropped and the walk goes on (R1). Sets AP_WORKER[<f>]
+# (a worker index or `star`), AP_LOAD[k], AP_STAR, AP_STARMS, AP_COSTDROP and AP_WALL (largest worker + the star sum).
 declare -A AP_WORKER=()
 AP_LOAD=() AP_STAR=() AP_COSTDROP=() AP_STARMS=0 AP_WALL=0
 assign_pool() {
@@ -368,12 +382,12 @@ assign_pool() {
   for f in "$@"; do
     row_class "$f"; row_cost_ms "$f"; c=$ROW_MS
     if [[ "$ROW_CLASS" == star ]]; then k=star
-    elif [[ "$ROW_CLASS" == chain ]] || (( J == 1 )); then k=0
+    elif [[ "$ROW_CLASS" == chain ]]; then k=0
     else k=1; for (( j = 2; j < J; j++ )); do (( AP_LOAD[j] < AP_LOAD[k] )) && k=$j; done
     fi
     if (( i >= nc )); then   # a named row: R1 admission (census rows are never dropped, F4e)
       if [[ "$k" == star ]]; then cur=0; for j in "${AP_LOAD[@]}"; do (( j > cur )) && cur=$j; done; cur=$((cur + AP_STARMS))
-      else cur=${AP_LOAD[k]}; fi
+      else cur=$((AP_LOAD[k] + AP_STARMS)); fi
       if (( cur + c > CENSUS_WALL_MS )); then AP_COSTDROP+=("$f"); i=$((i + 1)); continue; fi
     fi
     if [[ "$k" == star ]]; then AP_STAR+=("$f"); AP_STARMS=$((AP_STARMS + c)); else AP_LOAD[k]=$((AP_LOAD[k] + c)); fi
@@ -400,7 +414,16 @@ if [[ "$mode" == census ]]; then
   assign_pool 4 "${#RUNNABLE[@]}" ${RUNNABLE[@]+"${RUNNABLE[@]}"}
   say "census-wall ms=$AP_WALL jobs=4 limit_ms=$CENSUS_WALL_MS"
   if (( AP_WALL > CENSUS_WALL_MS )); then
-    say "census-wall-over-budget ms=$AP_WALL limit_ms=$CENSUS_WALL_MS (the token chain is the long pole: give a row whose lock:test-all is a grep false positive a reasoned lane_declare override, or move the heaviest chain census row to exclude with cost: <ms> ms, CI runs it; never raise CENSUS_WALL_MS)"
+    for (( k = 0; k < 4; k++ )); do
+      names=""
+      for p in ${RUNNABLE[@]+"${RUNNABLE[@]}"}; do [[ "${AP_WORKER[$p]:-}" == "$k" ]] && names+="${names:+,}$p"; done
+      [[ -n "$names" ]] && say "assign worker=$k ms=${AP_LOAD[k]} suites=$names"
+    done
+    if (( ${#AP_STAR[@]} )); then
+      names=""; for p in "${AP_STAR[@]}"; do names+="${names:+,}$p"; done
+      say "assign worker=star ms=$AP_STARMS suites=$names"
+    fi
+    say "census-wall-over-budget ms=$AP_WALL limit_ms=$CENSUS_WALL_MS (inspect the assign lines above for the long pole — chain worker 0, free worker, or star rows: give a row whose lock:test-all is a grep false positive a reasoned lane_declare override in scripts/lib/test-suite-lanes.sh and run scripts/lib/test-suite-lanes.test.sh, or move the heaviest long-pole census row to exclude with cost: <ms> ms, CI runs it; never raise CENSUS_WALL_MS)"
     exit 2
   fi
   say "census-check ok rows=$rows"
@@ -527,6 +550,13 @@ for (( k = 0; k < jobs; k++ )); do
   names=""; for i in ${QIDX[k]}; do names+="${names:+,}${ORDERED[i]}"; done
   say "assign worker=$k ms=${AP_LOAD[k]} suites=$names"
 done
+if [[ -n "$STARIDX" ]]; then
+  names=""; for i in $STARIDX; do names+="${names:+,}${ORDERED[i]}"; done
+  say "assign worker=star ms=$AP_STARMS suites=$names"
+fi
+# is_child_pid <pid>: true only for a numeric pid > 1 (covers valid single-digit pids 2..9 in PID namespaces while
+# refusing empty, 0, 1 or non-numeric operands that would send a process-group or init signal).
+is_child_pid() { [[ "${1:-}" =~ ^[0-9]+$ ]] && (( $1 > 1 )); }
 # run_one <i>: run ORDERED[i] and record its verdict, the ONE writer of rc.<i> (Guard 1), for the workers and the
 # star pass. The suite is a background child the caller's TERM trap forwards to (R7); its rc goes to a temp file that
 # is moved into place, so a killed writer leaves no file, never a torn one (R9). A killed suite prints no done: (D8).
@@ -544,13 +574,14 @@ run_one() {
   printf '%s' "$rc" > "$rct" && mv -f "$rct" "$rcf"
   say "done: $f rc=$rc seconds=$((SECONDS - s0))"
 }
-# pool_term: the parent's TERM/INT trap (pool path only; R5, R7). It prints what the kill cut, TERMs each worker (and
-# a running star suite), and waits until every one is gone before exit 143 lets the EXIT cleanup remove $WORK: the
-# selector must not exit first, or timeout would see its child gone and never send -k KILL to a TERM-ignoring suite.
-# Only a pid shaped ^[1-9][0-9]+$ is ever signalled (an empty, 0 or 1 operand would be a group or init signal).
+# pool_term: the parent's TERM/INT trap (pool path only; R5, R7). It prints what the kill cut, TERMs each live worker
+# child (and a running star suite), and waits until every one is gone before exit 143 lets the EXIT cleanup remove
+# $WORK: the selector must not exit first, or timeout would see its child gone and never send -k KILL to a
+# TERM-ignoring suite. Verifies PPid==$$ when /proc is readable and stops reaping on wait rc=127 (non-child) so a
+# recycled PID can never be mis-signalled or wedge the reap loop.
 pool_term() {
   trap '' TERM INT
-  local i k p n=0 nf=0 fl=""
+  local i k p pp wrc n=0 nf=0 fl=""
   for i in "${!ORDERED[@]}"; do [[ -e "$WORK/rc.$i" ]] && n=$((n + 1)); done
   for (( k = 0; k < jobs; k++ )); do
     for i in ${QIDX[k]}; do [[ -e "$WORK/rc.$i" ]] || { fl+="${fl:+,}${ORDERED[i]}"; nf=$((nf + 1)); break; }; done
@@ -560,11 +591,16 @@ pool_term() {
   fi
   say "killed done=$n/${#ORDERED[@]} in-flight=$fl unstarted=$(( ${#ORDERED[@]} - n - nf ))"
   for p in ${PIDS[@]+"${PIDS[@]}"} $sp; do
-    [[ "$p" =~ ^[1-9][0-9]+$ ]] && kill -TERM "$p" 2>/dev/null
+    is_child_pid "$p" || continue
+    if [[ -r "/proc/$p/status" ]]; then
+      pp="$(awk '/^PPid:/{print $2; exit}' "/proc/$p/status" 2>/dev/null)"
+      [[ "$pp" == "$$" ]] || continue
+    fi
+    kill -TERM "$p" 2>/dev/null
   done
   for p in ${PIDS[@]+"${PIDS[@]}"} $sp; do
-    [[ "$p" =~ ^[1-9][0-9]+$ ]] || continue
-    while kill -0 "$p" 2>/dev/null; do wait "$p" 2>/dev/null || sleep 0.1; done   # R7: reap before exit 143
+    is_child_pid "$p" || continue
+    while kill -0 "$p" 2>/dev/null; do wrc=0; wait "$p" 2>/dev/null || wrc=$?; (( wrc == 127 )) && break; sleep 0.1; done   # R7: reap before exit 143
   done
   exit 143
 }
@@ -575,14 +611,15 @@ for (( k = 0; k < jobs; k++ )); do
   (
     trap - INT QUIT   # an async subshell starts with INT/QUIT ignored
     sp=""
-    trap 'kill -TERM "$sp" 2>/dev/null; wait "$sp" 2>/dev/null; exit 143' TERM
+    trap 'trap "" TERM INT; is_child_pid "$sp" && kill -TERM "$sp" 2>/dev/null; is_child_pid "$sp" && wait "$sp" 2>/dev/null; exit 143' TERM INT
     for i in ${QIDX[k]}; do run_one "$i"; done
   ) &
   PIDS+=("$!")
 done
-# the drain: every worker reaped, THEN the star rows, alone (Guard 2)
-for p in ${PIDS[@]+"${PIDS[@]}"}; do wait "$p" 2>/dev/null; done
+# the drain: every worker reaped (and PIDS cleared so post-drain signals never touch recycled PIDs), THEN star rows alone (Guard 2)
+for p in ${PIDS[@]+"${PIDS[@]}"}; do wait "$p" 2>/dev/null; done; PIDS=()
 STAR_STARTED=1; for i in $STARIDX; do run_one "$i"; done
+trap 'exit 143' TERM INT
 say "drain load1=$(load1) epoch=$(date +%s)"
 red=0
 for i in "${!ORDERED[@]}"; do   # the verdict walk: ORDERED, never the queues (Guard 1)

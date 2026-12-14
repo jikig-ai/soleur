@@ -1265,7 +1265,7 @@ The `workflow-consumers` member ran every selected suite one at a time. The cens
 time (`census-budget total_ms=448456`), and this host runs them 2x to 2.8x slower than CI (4.5x on the two heaviest
 suites at load above twice the core count), so every branch that edited a workflow ended
 `ABORT reason=budget-exceeded retry=load` at the 900 s conditional bound. This amendment changes how the member runs
-its selection. No bound, ceiling or census row moves. The rulings (D1-D8, R1-R11, R1a, R1b, DP1-DP4) and their
+its selection. No bound, ceiling or census row moves. The rulings (D1-D8, R1-R12, R1a, R1b, DP1-DP4) and their
 reasons are in
 `knowledge-base/project/specs/feat-one-shot-14136-workflow-consumers-bound/decision-challenges.md`; they are not
 restated here.
@@ -1299,12 +1299,15 @@ restated here.
   - `A3r` (`ci.yml`, `4fb5d97ce1`): member `PASS 608 s`, load `18.59` (`1.16x` cores), chain slowdown `4.17x`, overall `3.83x`, all 45 runnable census rows ran, 6 named rows cost-dropped.
   Max valid chain slowdown (`4.31x`) stays below R12's `4.42x`, so `CENSUS_WALL_MS=142000` stands as the final constant.
 - **The selector suite's own price.** `scripts/suite-durations.tsv` prices `scripts/workflow-consumer-suites` with an
-  `estimate` row of `221562 ms` (DP1 — local wall measured at the shipped head, larger than CI's `63290 ms`), not the
-  floor price. A `keyward-host.yml` or `main-health-monitor.yml` edit name-selects that suite, but a workflow edit
-  cannot turn it red, so admission cost-drops it locally (CI runs it on every PR). The floor price would have let the
-  grown suite overrun the member's bound.
-- **The lane keeps the member's log on PASS** (`tally_member`), so every later run carries measured per-suite times
-  (`done: <f> rc=<n> seconds=<s>`), and so do the `pool`, `assign` and `drain` lines with their load samples.
+  `estimate` row of `167939 ms` (DP1 — local wall measured at the shipped head, larger than the pre-`#14136` measured
+  CI price of `63290 ms` captured before this PR added the pool and mutation rows). A `keyward-host.yml` or
+  `main-health-monitor.yml` edit name-selects that suite, but a workflow edit cannot turn it red, so admission
+  cost-drops it locally (CI runs it on every PR); the pre-`#14136` price would have let the grown suite overrun the
+  member's bound.
+- **The lane keeps the member's log on PASS** (`tally_member`, best-effort `retain_log`), so every later run carries
+  measured per-suite times (`done: <f> rc=<n> seconds=<s>`), the `pool`, `assign`, `drain` lines with their load
+  samples, and on kill or unreadable rc files the `killed done=... in-flight=... unstarted=...` and
+  `red: <argv> (rc-unreadable)` contract lines.
 - **Unchanged.** The lane argv, `COND_TIMEOUT` (900 s), `CENSUS_BUDGET_MS` (450000), every census row's
   classification, and the required `test` context as the only merge gate.
 

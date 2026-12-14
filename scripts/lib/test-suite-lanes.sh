@@ -37,15 +37,16 @@
 # not fall back. Every override entry carries a machine-checked `reason`, the
 # exclusion shape scripts/lint-orphan-test-suites.sh already uses (#7076).
 #
-# CONSUMERS. scripts/test-all.sh calls lane_tokens_for at dispatch. The census
-# (scripts/lib/test-suite-lanes.test.sh) walks the same entries against
-# --enumerate output: every emitted label resolves, every override names an
-# emitted label, every override carries a non-empty reason.
+# CONSUMERS. scripts/test-all.sh and scripts/workflow-consumer-suites.sh call
+# lane_tokens_for at dispatch. The census (scripts/lib/test-suite-lanes.test.sh)
+# walks the same entries against --enumerate output: every emitted label
+# resolves, every override names an emitted label, every override carries a
+# non-empty reason.
 #
 # BASH 3.2. No `declare -A`: the runner indexes by linear scan over parallel
 # arrays, the same idiom as _SHARD_M_* in test-all.sh. This file may execute no
 # command at source time beyond array assignments and function definitions —
-# both consumers source it, and a side effect in one lands in the other.
+# every consumer sources it, and a side effect in one lands in all of them.
 
 LANE_OVERRIDE_LABELS=()
 LANE_OVERRIDE_TOKENS=()

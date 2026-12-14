@@ -3463,7 +3463,7 @@ a28_plain() {
   printf 'name: old\n' > "$F/.github/workflows/old.yml"
   a28_publish "main: old.yml"
   g "$F" checkout -q feat-x && g "$F" rebase -q main
-  stub "$FD/wc.sh" 'exit 0'
+  stub "$FD/wc.sh" 'echo "WORKFLOW_CONSUMERS done: stub.test.sh rc=0 seconds=0"; exit 0'
   stub "$FD/pass.sh" 'exit 0'
   # a passing fast member, so a SKIPped conditional row does not leave the lane dispatch=nothing-ran
   write_members "$FD/members.txt" <<EOF
@@ -3559,7 +3559,8 @@ ASSERTED=$((ASSERTED + 1))
 # times), retained under the fixture's git common dir; a PASS member under any other name (stub-pass) keeps none
 _r8="$(sed -n 's/^RATCHET_LANE member=workflow-consumers retained-log=//p' "$LANE_OUT" | head -n 1)"
 _r8d="$(git -C "$F" rev-parse --path-format=absolute --git-common-dir)/ratchet-lane"
-if [[ $LANE_RC -eq 0 && -n "$_r8" && -f "$_r8" && "$_r8" == "$_r8d"/*-workflow-consumers.log ]] && a28_line PASS '' \
+if [[ $LANE_RC -eq 0 && -n "$_r8" && -f "$_r8" && "$_r8" == "$_r8d"/*-workflow-consumers.log ]] \
+   && grep -qxF 'WORKFLOW_CONSUMERS done: stub.test.sh rc=0 seconds=0' "$_r8" && a28_line PASS '' \
    && ! grep -q '^RATCHET_LANE member=stub-pass retained-log=' "$LANE_OUT" \
    && [[ -z "$(find "$_r8d" -maxdepth 1 -name '*-stub-pass.log' -print -quit 2>/dev/null)" ]]; then
   pass "arm 28 R8: a PASS workflow-consumers member's log is retained under ratchet-lane/; a PASS member of another name is not"

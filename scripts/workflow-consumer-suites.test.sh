@@ -185,13 +185,13 @@ pool_commit() {
 # psel <tmp-name> <args...>: sel with a private TMPDIR (a pool row's wcs.* work dir is then the only one there).
 psel() { local t="$WORK/tmp.$1"; shift; assert_fixture_dir "$t"; mkdir -p "$t"; OUT="$(cd "$R" && TMPDIR="$t" bash scripts/workflow-consumer-suites.sh "$@" 2>&1)"; RC=$?; }
 nodone() { grep -v '^WORKFLOW_CONSUMERS done: ' <<<"$OUT"; }
-# Hold snippets (stub body lines). The cap is $MARK/cap (ticks of 0.1 s) when present, else 80 (8 s): a correct pool
+# Hold snippets (stub body lines). The cap is $MARK/cap (ticks of 0.1 s) when present, else 30 (3 s): a correct pool
 # run pays a cap at most once, and only a failure reaches it.
 #   HOLD_PAIR (needs P=<partner>): hold until the partner starts; `met` when it has started and not ended at that
 #     moment, else `alone`; a `met` stub then holds until the partner has looked too, so neither can end first.
 #   HOLD_STAR: hold until the star stub starts.
 HOLD_CAP="$(cat <<'EOS'
-c=80; [ -f "$M/cap" ] && c="$(cat "$M/cap")"; i=0
+c=30; [ -f "$M/cap" ] && c="$(cat "$M/cap")"; i=0
 EOS
 )"
 HOLD_PAIR="$HOLD_CAP
@@ -207,13 +207,14 @@ $(cat <<'EOS'
 while [ ! -f "$M/start.star" ] && [ "$i" -lt "$c" ]; do sleep 0.1; i=$((i + 1)); done
 EOS
 )"
-# S40_BODY: record `<pid> <token>` in $MARK/pid.<name> (token = the stub's own argv $1), start a tokened child, and on
-# TERM kill it; with $MARK/slowterm the TERM trap first writes term.<pid> and holds until $MARK/release (cap 15 s).
+# S40_BODY: start a tokened child, record it in $M/kids, install the TERM trap, and ONLY THEN atomically publish
+# `<pid> <token>` in $MARK/pid.<name> (so pid.* is a true ready-barrier with no sleep race). With $MARK/slowterm the
+# TERM trap first writes term.<pid> and holds until $MARK/release (cap 15 s).
 S40_BODY="# S40 stub body
 $(cat <<'EOS'
-echo "$$ $1" > "$M/pid.$n"
 ( exec -a "$1-kid" sleep 60 ) & c=$!; echo "$c $1" >> "$M/kids"
 trap 'kill "$c" 2>/dev/null; if [ -f "$M/slowterm" ]; then : > "$M/term.$$"; i=0; while [ ! -f "$M/release" ] && [ "$i" -lt 150 ]; do sleep 0.1; i=$((i + 1)); done; fi; exit 143' TERM
+printf '%s %s\n' "$$" "$1" > "$M/pid.$n.tmp" && mv -f "$M/pid.$n.tmp" "$M/pid.$n"
 wait "$c"
 EOS
 )"
@@ -629,18 +630,24 @@ if want I1; then mk_repo i1
   sel --print-idiom; [[ "$RC" == 0 && "$OUT" == 'WORKFLOWS_DIR|\.github/workflows($|[^/A-Za-z0-9_.-]|/($|[^A-Za-z0-9_]))' ]]
   row "I1 --print-idiom prints the directory-read idiom S15 uses" $?; fi
 # --- pool rows (#14136; plan Phase 1 table, Guard Contract 1-4) -------------------------------------------------------
-# S12p: the pool arm of S12 (S12 itself is pinned to --jobs 1, where its ran.log order check is deterministic): on
-# every `assign worker=` line the census rows precede the name-matched rows (D3: census first per queue).
-if want S12p; then mk_repo s12p; assert_fixture_dir "$R"; echo x >> "$R/.github/workflows/ci.yml"; commit_all s12p
-  psel s12p --base main --cap 1 --run; v=1
+# S12p: the pool arm of S12 (S12 itself is pinned to --jobs 1, where its ran.log order check is deterministic): driven
+# on s32_fixture (6 census + 3 named across 4 workers) so at least one worker queue holds both kinds (`mixed >= 1`
+# anti-vacuity) and on every `assign worker=` line all census rows precede all name-matched rows (D3, pinned by M13p).
+if want S12p; then s32_fixture s12p
+  psel s12p --base main --run; v=1; mixed=0
   if [[ "$RC" == 0 ]] && grep -q '^WORKFLOW_CONSUMERS assign worker=' <<<"$OUT"; then v=0
     while IFS= read -r a; do
-      named=0
+      saw_c=0 saw_n=0
       IFS=, read -r -a sl <<<"${a##* suites=}"
-      for s in "${sl[@]}"; do if [[ "$s" == tests/census.test.sh ]]; then (( named == 0 )) || v=1; else named=1; fi; done
+      for s in "${sl[@]}"; do
+        if [[ "$s" == tests/c*.test.sh ]]; then (( saw_n == 0 )) || v=1; saw_c=1
+        else saw_n=1; fi
+      done
+      (( saw_c && saw_n )) && mixed=$((mixed + 1))
     done < <(grep '^WORKFLOW_CONSUMERS assign worker=' <<<"$OUT")
+    (( mixed >= 1 )) || v=1
   fi
-  row "S12p pool arm of S12: an assign line exists, and on every one the census rows precede the name-matched rows" $v; fi
+  row "S12p pool arm of S12: at least one worker queue holds both census and named rows (mixed=$mixed), and on every assign line census rows precede named rows" $v; fi
 if want S32; then s32_fixture s32
   psel s32 --base main --run --jobs 1; v=1
   if [[ "$RC" == 0 && "$(nodone)" == "$GOLD_S32" ]]; then v=0
@@ -667,12 +674,13 @@ if want S32p; then s32_fixture s32p
   row "S32p pool completeness: exit 0, every selected suite has exactly one running: and one done: rc=0 line, one pool line, one assign line per worker, one drain line" $v; fi
 if want S33; then s32_fixture s33; touch "$R/red.c4"
   psel s33 --base main --run; v=1
-  if [[ "$RC" == 1 && "$(grep -c '^WORKFLOW_CONSUMERS red: ' <<<"$OUT")" == 1 ]] && has 'WORKFLOW_CONSUMERS red: bash tests/c4.test.sh'; then
+  if [[ "$RC" == 1 && "$(grep -c '^WORKFLOW_CONSUMERS red: ' <<<"$OUT")" == 1 ]] \
+     && has 'WORKFLOW_CONSUMERS red: bash tests/c4.test.sh' && has '    c4 failed'; then
     dl="$(grep -n '^WORKFLOW_CONSUMERS drain ' <<<"$OUT" | head -n 1 | cut -d: -f1)"; rl="$(grep -n '^WORKFLOW_CONSUMERS red: ' <<<"$OUT" | cut -d: -f1)"
     v=0; [[ -n "$dl" && "$rl" -gt "$dl" ]] || v=1
     for s in $S32_ALL; do grep -qx "$s" "$R/ran.log" || v=1; done
   fi
-  row "S33 a red off the chain (a free worker's suite): exit 1, its red: line printed once, after the drain line, every other suite still ran" $v; fi
+  row "S33 a red off the chain (a free worker's suite): exit 1, its red: line and indented log tail printed once after drain, every other suite still ran" $v; fi
 # S34 (R9): the rc file is the verdict channel. Control arm: all green, exit 0. Injection arm: c3 (ORDERED index 2 in
 # s32_fixture) pre-creates its own rc temp path as a DIRECTORY, so the worker's temp write fails and no rc file appears;
 # the row couples to the selector's internal `$WORK/rc.<idx>.tmp` name on purpose.
@@ -727,14 +735,21 @@ if want S38a; then pool_repo s38a; pstub c1 census token 142001; pool_commit
   psel s38a --census-check
   [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-budget total_ms=142001 limit_ms=450000 rows=1 unmeasured=0' \
     && has 'WORKFLOW_CONSUMERS census-wall ms=142001 jobs=4 limit_ms=142000' \
+    && has 'WORKFLOW_CONSUMERS assign worker=0 ms=142001 suites=tests/c1.test.sh' \
     && grep -q '^WORKFLOW_CONSUMERS census-wall-over-budget ms=142001 limit_ms=142000 (' <<<"$OUT" && ! grep -q 'census-check ok' <<<"$OUT"
-  row "S38a a 142001 ms census token chain -> census-wall ms=142001 jobs=4 limit_ms=142000, census-wall-over-budget, exit 2; census-budget line unchanged" $?; fi
-if want S38b; then pool_repo s38b; pstub c1 census token 1000; pool_commit
+  row "S38a a 142001 ms census token chain -> census-wall ms=142001 jobs=4 limit_ms=142000, assign lines, census-wall-over-budget, exit 2; census-budget line unchanged" $?; fi
+if want S38b; then pool_repo s38b; pstub c1 census token 142000; pstub f1 census free 80000; pstub f2 census free 80000; pstub f3 census free 80000; pool_commit
   psel s38b --census-check
-  [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS census-budget total_ms=1000 limit_ms=450000 rows=1 unmeasured=0' \
-    && has 'WORKFLOW_CONSUMERS census-wall ms=1000 jobs=4 limit_ms=142000' && has 'WORKFLOW_CONSUMERS census-check ok rows=1' \
+  [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS census-budget total_ms=382000 limit_ms=450000 rows=4 unmeasured=0' \
+    && has 'WORKFLOW_CONSUMERS census-wall ms=142000 jobs=4 limit_ms=142000' && has 'WORKFLOW_CONSUMERS census-check ok rows=4' \
     && ! grep -q 'census-wall-over-budget' <<<"$OUT"
-  row "S38b a 1000 ms census chain -> census-wall ms=1000 jobs=4 limit_ms=142000 and census-check ok (must-pass)" $?; fi
+  row "S38b exact 142000 ms boundary + multi-worker census (total 382000 > 142000, wall=142000) -> census-check ok (must-pass)" $?; fi
+if want S38c; then pool_repo s38c; pstub s1 census star 50000; pstub c1 census token 100000; pool_commit
+  psel s38c --census-check
+  [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-wall ms=150000 jobs=4 limit_ms=142000' \
+    && has 'WORKFLOW_CONSUMERS assign worker=star ms=50000 suites=tests/s1.test.sh' \
+    && grep -q '^WORKFLOW_CONSUMERS census-wall-over-budget ms=150000 limit_ms=142000 (' <<<"$OUT"
+  row "S38c a star census row adds to max worker load in census-wall (100000+50000=150000 > 142000), prints assign worker=star, exits 2" $?; fi
 # S40 (Guard 4): 3 token-free stubs and 1 token stub record `<pid> <token>` and sleep. The kill fires on an EVENT (all
 # pid files present), as the lane's own group kill: GNU timeout reads SIGALRM as its own expiry.
 s40_fixture() {
@@ -751,7 +766,7 @@ s40_group() {
   # shellcheck disable=SC2086  # $targs is two words on purpose (-k 10 / -s KILL)
   ( cd "$R" && TMPDIR="$t" exec timeout $targs 120 bash scripts/workflow-consumer-suites.sh "$@" ) > "$WORK/$1.out" 2>&1 & tp=$!
   await_files "$MARK" 'pid.*' "$n" 600
-  sleep 0.5; S40_NP="$(nfiles "$MARK" 'pid.*')"
+  S40_NP="$(nfiles "$MARK" 'pid.*')"
   kill -ALRM "$tp" 2>/dev/null; wait "$tp"; S40_RC=$?
   S40_SV="$(wcs_survivors "$MARK"/pid.* "$MARK/kids")"
   wcs_reap "$MARK"/pid.* "$MARK/kids"
@@ -778,10 +793,13 @@ if want S40s; then s40_fixture s40s
 if want S40b; then s40_fixture s40b; assert_fixture_dir "$MARK"; assert_fixture_dir "$WORK"; : > "$MARK/slowterm"; t="$WORK/tmp.s40b"; mkdir -p "$t"; v=0; why=""
   ( cd "$R" && TMPDIR="$t" exec bash scripts/workflow-consumer-suites.sh --base main --run ) > "$WORK/s40b.out" 2>&1 & selp=$!
   if await_files "$MARK" 'pid.*' 4 600; then
-    sleep 0.5; np="$(nfiles "$MARK" 'pid.*')"; [[ "$np" == 4 ]] || { v=1; why="pids=$np"; }
+    np="$(nfiles "$MARK" 'pid.*')"; [[ "$np" == 4 ]] || { v=1; why="pids=$np"; }
     kill -TERM "$selp"
-    await_files "$MARK" 'term.*' 4 80 || { v=1; why="$why term-markers=$(nfiles "$MARK" 'term.*')"; }
+    await_files "$MARK" 'term.*' 4 30 || { v=1; why="$why term-markers=$(nfiles "$MARK" 'term.*')"; }
+    # Brief hold while stubs are held (up to 15 s) so PM17's EXIT cleanup finishes before the liveness check
+    sleep 0.3
     kill -0 "$selp" 2>/dev/null || { v=1; why="$why selector-gone-while-held"; }
+    [[ "$(nfiles "$t" 'wcs.*')" == 1 ]] || { v=1; why="$why workdir-removed-while-held"; }
     : > "$MARK/release"
     if (( v == 0 )); then
       i=0; while kill -0 "$selp" 2>/dev/null && (( i < 300 )); do sleep 0.1; i=$((i + 1)); done
@@ -823,6 +841,18 @@ if want S42b; then pool_repo s42b
   [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS suite=tests/cheap.test.sh workflow=main-health-monitor.yml run=bash tests/cheap.test.sh' \
     && grep -qE '^WORKFLOW_CONSUMERS dropped suite=tests/e[12]\.test\.sh workflow=ci\.yml reason=cost$' <<<"$OUT"
   row "S42b admission walks the cap's take order (rarest first): the rarer workflow's cheap reader is admitted, an expensive ci.yml reader is dropped reason=cost" $?; fi
+# S42c: a census star row (80000 ms) plus a named free row (70000 ms) has AP_LOAD[1]+70000 <= 142000 but
+# AP_LOAD[1]+AP_STARMS+70000 = 150000 > 142000, so R1 admission must drop the named free row and keep the cheap one (50000).
+if want S42c; then pool_repo s42c
+  pstub s1 census star 80000
+  pstub big ci.yml free 70000; pstub ok ci.yml free 50000
+  pool_commit
+  psel s42c --base main --run
+  [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS dropped suite=tests/big.test.sh workflow=ci.yml reason=cost' \
+    && has 'WORKFLOW_CONSUMERS suite=tests/ok.test.sh workflow=ci.yml run=bash tests/ok.test.sh' \
+    && has 'WORKFLOW_CONSUMERS assign worker=star ms=80000 suites=tests/s1.test.sh' \
+    && ! grep -qx big "$R/ran.log" && grep -qx ok "$R/ran.log" && grep -qx s1 "$R/ran.log"
+  row "S42c R1 admission counts AP_STARMS on non-star named rows (80000+70000 > 142000 drops big, 80000+50000 admits ok, assign worker=star printed)" $?; fi
 if want S43; then s42_fixture s43
   psel s43 --base main --run --jobs 1
   [[ "$RC" == 0 && "$(nodone)" == "$GOLD_S43" ]] && ! grep -q 'reason=cost' <<<"$OUT" \
@@ -910,6 +940,7 @@ PY
   smrow M11 P1 "map a probe timeout to exit 2" 'exit 124' 'exit 2'
   smrow M12 S17 "read an unreadable --changed-from as an empty list" 'blocked changed-list-unreadable' ": $_GT \"\$CHANGED\""
   smrow M13 S12 "dispatch census rows after the name-matched suites" 'ORDERED=(${CENSUS_SEL[@]+"${CENSUS_SEL[@]}"} ${NAMED_SEL[@]+"${NAMED_SEL[@]}"})' 'ORDERED=(${NAMED_SEL[@]+"${NAMED_SEL[@]}"} ${CENSUS_SEL[@]+"${CENSUS_SEL[@]}"})'
+  smrow M13p S12p "dispatch census rows after the name-matched suites (pool assign order)" 'ORDERED=(${CENSUS_SEL[@]+"${CENSUS_SEL[@]}"} ${NAMED_SEL[@]+"${NAMED_SEL[@]}"})' 'ORDERED=(${NAMED_SEL[@]+"${NAMED_SEL[@]}"} ${CENSUS_SEL[@]+"${CENSUS_SEL[@]}"})'
   smrow M13b S12 "let the cap count census rows" '(( taken < cap )) || break 2' '(( taken < cap - ${#CENSUS_SEL[@]} )) || break 2'
   smrow M14 S15a "drop the completeness check" 'say "census-unclassified suite=$f"; unclassified=1' ':'
   smrow M15 S15c "accept any exclude reason" 'say "census-bad-reason suite=$p"; bad=1' ':'
@@ -939,43 +970,45 @@ PY
   smrow M34b S15m "print the ms=0 SKIP line but still charge the row" '[[ -z "$ROW_SKIP" ]] || return 0' 'true'
   smrow M35 S15n "drop the named-file literal check" '(( ok == 1 )) && [[ "$kind:$why" == exclude:named-file:*' '(( ok == 2 )) && [[ "$kind:$why" == exclude:named-file:*'
   smrow M36 S15o "check only the first workflow the reason names" '<<<"$why" | sort -u)' '<<<"$why" | sort -u | head -1)'
-  smrow M37 S15p "price a floor row as a timing" 'v="$(awk -F'"'"'\t'"'"' -v k="$l" '"'"'$1==k && $2 ~ /^[0-9]+$/ && $3 != "floor" {' 'v="$(awk -F'"'"'\t'"'"' -v k="$l" '"'"'$1==k && $2 ~ /^[0-9]+$/ {'
+  smrow M37 S15p "price a floor row as a timing" 'awk -F'"'"'\t'"'"' '"'"'$2 ~ /^[0-9]+$/ && $3 != "floor" {' 'awk -F'"'"'\t'"'"' '"'"'$2 ~ /^[0-9]+$/ {'
   smrow M22 S24 "the --base branch drops the last diff path" "\"\$WORK/diff.nul\" $_GT \"\$CHANGED\"" "\"\$WORK/diff.nul\" | sed '\$d' $_GT \"\$CHANGED\""
   # PM rows (#14136, plan Phase 1 mutation table; ids PM<n> because M3-M37 are taken). PM18 is arm 28's K-mut in
   # the ratchet lane's own test suite, not here (it lands on the literal `(( run )) || exit 0`).
   smrow PM1 S32p "the assignment skips the last token-free suite" 'AP_WORKER[$f]=$k; i=$((i + 1))' '[[ "$f" == "${!#}" && "$ROW_CLASS" == free ]] || AP_WORKER[$f]=$k; i=$((i + 1))'
   smrow PM2 S34c "remove the rc-file write" "printf '%s' \"\$rc\" $_GT \"\$rct\" && mv -f \"\$rct\" \"\$rcf\"" ':'
   smrow PM3 S34c "write the rc file empty" "printf '%s' \"\$rc\" $_GT \"\$rct\"" "printf '' $_GT \"\$rct\""
+  smrow PM3b S34c "write garbage text to the rc file" "printf '%s' \"\$rc\" $_GT \"\$rct\"" "printf 'ok' $_GT \"\$rct\""
   smrow PM4 S34i "an arithmetic pass test (an absent or empty rc file reads as 0)" 'if [[ "$rcv" == 0 ]]; then continue; fi' 'if (( rcv == 0 )); then continue; fi'
   smrow PM5 S33 "suppress a free worker's red" 'if [[ "$rcv" == 0 ]]; then continue; fi' 'if [[ "$rcv" == 0 || "${AP_WORKER[$f]:-}" != 0 ]]; then continue; fi'
   smrow PM6 S32p "compound: PM1 plus a verdict walk over the queues instead of ORDERED" \
     'AP_WORKER[$f]=$k; i=$((i + 1))' '[[ "$f" == "${!#}" && "$ROW_CLASS" == free ]] || AP_WORKER[$f]=$k; i=$((i + 1))' \
     'for i in "${!ORDERED[@]}"; do   # the verdict walk' 'for i in ${QIDX[*]} $STARIDX; do   # the verdict walk'
-  smrow PM7 S35p "token rows go to the free workers (chain predicate inverted)" 'elif [[ "$ROW_CLASS" == chain ]] || (( J == 1 )); then k=0' 'elif [[ "$ROW_CLASS" != chain ]] || (( J == 1 )); then k=0'
-  smrow PM8 S35p "every queue collapses to worker 0 (the pool silently serial)" 'elif [[ "$ROW_CLASS" == chain ]] || (( J == 1 )); then k=0' 'elif true; then k=0'
-  smrow PM9 S36 "the star pass runs before the worker wait loop" 'for p in ${PIDS[@]+"${PIDS[@]}"}; do wait "$p" 2>/dev/null; done
+  smrow PM7 S35p "token rows go to the free workers (chain predicate inverted)" 'elif [[ "$ROW_CLASS" == chain ]]; then k=0' 'elif [[ "$ROW_CLASS" != chain ]]; then k=0'
+  smrow PM8 S35p "every queue collapses to worker 0 (the pool silently serial)" 'elif [[ "$ROW_CLASS" == chain ]]; then k=0' 'elif true; then k=0'
+  smrow PM9 S36 "the star pass runs before the worker wait loop" 'for p in ${PIDS[@]+"${PIDS[@]}"}; do wait "$p" 2>/dev/null; done; PIDS=()
 STAR_STARTED=1; for i in $STARIDX; do run_one "$i"; done' 'STAR_STARTED=1; for i in $STARIDX; do run_one "$i"; done
-for p in ${PIDS[@]+"${PIDS[@]}"}; do wait "$p" 2>/dev/null; done'
+for p in ${PIDS[@]+"${PIDS[@]}"}; do wait "$p" 2>/dev/null; done; PIDS=()'
   smrow PM10 S38a "delete the census-wall comparison" 'if (( AP_WALL > CENSUS_WALL_MS )); then' 'if false; then'
   smrow PM11 S42 "delete the admission check (named rows always admitted)" 'if (( cur + c > CENSUS_WALL_MS )); then' 'if false; then'
+  smrow PM11b S42c "omit AP_STARMS on non-star named admission" 'else cur=$((AP_LOAD[k] + AP_STARMS)); fi' 'else cur=${AP_LOAD[k]}; fi'
   smrow PM12 S42 "admission stops at the first rejected row" 'AP_COSTDROP+=("$f"); i=$((i + 1)); continue; fi' 'AP_COSTDROP+=("$f"); i=$((i + 1)); break; fi'
   smrow PM13 S43 "apply admission under --jobs 1" 'if (( jobs > 1 )); then   # R1 admission' 'if (( jobs >= 1 )); then   # R1 admission'
   smrow PM14 S15m "row_cost_ms stops calling skip_reason (a skipped row is priced)" 'ROW_SKIP="$(skip_reason "$f")"; ROW_MS=0' 'ROW_SKIP=""; ROW_MS=0'
   smrow PM19 S42b "admission walks the named rows in enumerate order, not the cap's take order" '${TAKE_SEQ[@]+"${TAKE_SEQ[@]}"}' '${NAMED_SEL[@]+"${NAMED_SEL[@]}"}'
   SM_ISO=1
   smrow PM15 S40p "set -m before the worker launch (each worker leaves the member's process group)" 'PIDS=()   # the worker launch' 'set -m; PIDS=()   # the worker launch'
-  smrow PM16 S40b "the worker's TERM trap stops forwarding to its suite" "trap 'kill -TERM \"\$sp\" 2$_GT/dev/null; wait" "trap 'wait"
-  smrow PM17 S40b "the parent's TERM trap exits without waiting for the workers" 'while kill -0 "$p" 2>/dev/null; do wait "$p" 2>/dev/null || sleep 0.1; done   # R7' ':   # R7'
+  smrow PM16 S40b "the worker's TERM trap stops forwarding to its suite" "trap 'trap \"\" TERM INT; is_child_pid \"\$sp\" && kill -TERM \"\$sp\" 2$_GT/dev/null; is_child_pid \"\$sp\" && wait" "trap 'trap \"\" TERM INT; is_child_pid \"\$sp\" && wait"
+  smrow PM17 S40b "the parent's TERM trap exits without waiting for the workers" 'while kill -0 "$p" 2>/dev/null; do wrc=0; wait "$p" 2>/dev/null || wrc=$?; (( wrc == 127 )) && break; sleep 0.1; done   # R7' ':   # R7'
   SM_ISO=0
 fi
 
 # FLOOR is the measured full-run count (named rows plus mutation rows: 88 with M34b, 90 with S15n and M35, 92 with S15o
-# and M36, 94 with S15p and M37; TD-E6; 132 with #14136's 20 pool rows S12p, S32, S32r, S32p, S33, S34c, S34i, S35p,
-# S35s, S36, S38a, S38b, S40p, S40s, S40b, S41, S42, S42b, S43, S44 and its 18 mutation rows PM1-PM17 and PM19). A one-row
+# and M36, 94 with S15p and M37; TD-E6; 132 with #14136's initial 20 pool rows + 18 PM rows; 137 after review fixes
+# adding S38c, S42c, M13p, PM3b, PM11b). A one-row
 # (WCS_ONLY) run ends here by design and scores on its label. The two
 # assignments above the `if` stay plain (no `;`, no command substitution) so guard-vacuity-floor can build its mutant.
 TOTAL=$((PASSES + FAILS))
-FLOOR=132
+FLOOR=137
 if (( TOTAL < FLOOR )) && [[ -z "${WCS_ONLY:-}" ]]; then
   printf '[FATAL] only %d assertions ran (floor %d)\n' "$TOTAL" "$FLOOR" >&2; exit 1
 fi
