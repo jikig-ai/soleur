@@ -166,6 +166,7 @@ class Receiver(socketserver.TCPServer):
         self.seam = seam
         self.nonce_path = "/" + secrets.token_hex(16)
         self.verdict = None
+        self.reply_failed = False
         self.consumed = False
         super().__init__(("127.0.0.1", 0), Handler)
 
@@ -276,7 +277,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             self._reply(HTTP_STATUS.get(word, 500), word, self._cors())
         except Exception:  # noqa: BLE001 - the client may have gone; the verdict stands
-            pass
+            self.server.reply_failed = True
 
     def _read_body(self):
         """The raw body, or None when it is not a plain body of 0..MAX_BODY bytes."""
@@ -353,6 +354,6 @@ if __name__ == "__main__":
         code = 2
         try:
             say("error")
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception:  # noqa: BLE001 - stdout itself is gone; the exit code still says error
+            code = 2
     sys.exit(code)
