@@ -26,7 +26,7 @@ PROJ="$REPO_ROOT/tests/scripts/lib/sentry-alert-projection.jq"
 CAPTURE="$REPO_ROOT/knowledge-base/project/specs/archive/20261013-051752-fix-7650-sentry-alert-migration/phase34-live-workflows-capture-2026-09-09.json"
 COMMITTED_REF="$REPO_ROOT/apps/web-platform/infra/sentry/alert-reference.json"
 pass=0; fail=0
-EXPECTED_TESTS=96
+EXPECTED_TESTS=100
 
 export TMPDIR="${TMPDIR:-/var/tmp}"
 TMPD=$(mktemp -d); trap 'rm -rf "$TMPD"' EXIT
@@ -820,36 +820,93 @@ t_value_swap_is_drift() {
 # #13559 MIGRATION: the capture predates Sentry's refusal of `event_frequency_count`
 # as a trigger, so a rule migrated to the empty trigger group (committed
 # `triggerConditions == []`, README "Trigger conditions Sentry accepts") still
-# carries its old frequency trigger in the capture. For exactly that pair (tf `[]`
-# AND a capture trigger list holding an `event_frequency_count` element) the
-# capture's trigger leaves are dropped; every other leaf of the rule is still
-# compared. git-data-boot-fatal is the first captured rule migrated (#13890).
-t_tf_live_shape_parity() {
+# carries its old frequency trigger in the capture. Only when tf is `[]`, the
+# capture's `event_frequency_count` elements whose `comparison.value` is 0 (the
+# always-true `{i, 0}` form, which `[]` pages the same as) are removed; every other
+# element and leaf is still compared. So a thresholded `{i, v>0}` trigger, a
+# lifecycle trigger, or a lifecycle trigger mixed with `{i, 0}` emptied to `[]`
+# still MISMATCH (rows F28b-d). git-data-boot-fatal is the first captured rule
+# migrated (#13890).
+_F28_JQ='
+  def shapes: [ paths(type != "array" and type != "object") as $p
+                | [ ($p | map(if type == "number" then "[]" else . end) | join(".")), (getpath($p) | type) ] ]
+              | unique;
+  def always_true_efc: .type == "event_frequency_count"
+                       and ((.comparison | if type == "object" then .value else null end) == 0);
+  def premigration($tf): if ($tf.triggerConditions == []) and ((.triggerConditions | type) == "array")
+                         then .triggerConditions |= map(select(always_true_efc | not)) else . end;
+  $t[0] as $T | $l[0] as $L
+  | (($T | keys) - (($T | keys) - ($L | keys))) as $common
+  | "common=\($common | length)",
+    ( $common[] as $n
+      | ($T[$n] | shapes) as $a | ($L[$n] | premigration($T[$n]) | shapes) as $b
+      | select($a != $b)
+      | "MISMATCH \($n): tf-only=\(($a - $b) | tojson) live-only=\(($b - $a) | tojson)" )
+'
+# _f28_report <committed-ref.json> <live-projection.json> -> the F28 report lines.
+_f28_report() {
+  jq -r -n --slurpfile t "$1" --slurpfile l "$2" "$_F28_JQ"
+}
+_f28_live_proj() {
   local live_proj="$TMPD/live-proj.json"
-  jq --arg side live -f "$PROJ" "$CAPTURE" > "$live_proj"
+  [[ -s "$live_proj" ]] || jq --arg side live -f "$PROJ" "$CAPTURE" > "$live_proj"
+  printf '%s\n' "$live_proj"
+}
+t_tf_live_shape_parity() {
+  local live_proj; live_proj=$(_f28_live_proj)
   local report
-  report=$(jq -r -n --slurpfile t "$COMMITTED_REF" --slurpfile l "$live_proj" '
-    def shapes: [ paths(type != "array" and type != "object") as $p
-                  | [ ($p | map(if type == "number" then "[]" else . end) | join(".")), (getpath($p) | type) ] ]
-                | unique;
-    def premigration($tf): if ($tf.triggerConditions == [])
-                              and any((.triggerConditions // [])[]; .type == "event_frequency_count")
-                           then .triggerConditions = [] else . end;
-    $t[0] as $T | $l[0] as $L
-    | (($T | keys) - (($T | keys) - ($L | keys))) as $common
-    | "common=\($common | length)",
-      ( $common[] as $n
-        | ($T[$n] | shapes) as $a | ($L[$n] | premigration($T[$n]) | shapes) as $b
-        | select($a != $b)
-        | "MISMATCH \($n): tf-only=\(($a - $b) | tojson) live-only=\(($b - $a) | tojson)" )
-  ')
+  report=$(_f28_report "$COMMITTED_REF" "$live_proj")
   local common; common=$(sed -n 's/^common=//p' <<<"$report")
   local mism; mism=$(grep -c '^MISMATCH' <<<"$report" || true)
   if [[ "$common" =~ ^[0-9]+$ && "$common" -ge 20 && "$mism" -eq 0 ]]; then
-    _report "F28 tf/live shape parity over ${common} common rules (>= 20): every leaf path and type agrees between the committed tf-projected reference and the live projection" ok
+    _report "F28 tf/live shape parity over ${common} common rules (>= 20): every compared leaf path and type agrees (capture {i, 0} frequency triggers of rules migrated to [] excepted)" ok
   else
     _report "F28 tf/live shape parity" fail "common=${common:-?} mismatches=$mism: $(grep '^MISMATCH' <<<"$report" | head -3 | cut -c1-300)"
   fi
+}
+
+# F28 controls. Each edits ONE side of the real pair with jq, asserts the edit
+# landed, and reads the report line for the named rule (not only the count).
+# _f28_control <label> <rule> <ref-jq> <live-jq> <want: match|mismatch> <precondition-jq-on-live>
+_f28_control() {
+  local label="$1" rule="$2" refjq="$3" livejq="$4" want="$5" pre="$6"
+  local live_proj; live_proj=$(_f28_live_proj)
+  local ref="$TMPD/f28-ref-$rule.json" live="$TMPD/f28-live-$rule.json"
+  jq --arg n "$rule" "$refjq" "$COMMITTED_REF" > "$ref" \
+    && jq --arg n "$rule" "$livejq" "$live_proj" > "$live" || { _report "$label" fail "jq edit failed"; return; }
+  if ! jq -e --arg n "$rule" "$pre" "$live" >/dev/null; then
+    _report "$label" fail "precondition on the live projection of $rule did not hold: $pre"; return
+  fi
+  if cmp -s "$ref" "$COMMITTED_REF" && cmp -s "$live" "$live_proj"; then
+    _report "$label" fail "the edit changed neither side (NOOP)"; return
+  fi
+  local report; report=$(_f28_report "$ref" "$live")
+  local hit; hit=$(grep -c "^MISMATCH ${rule}:" <<<"$report" || true)
+  local other; other=$(grep '^MISMATCH' <<<"$report" | grep -vc "^MISMATCH ${rule}:" || true)
+  if [[ "$want" == "mismatch" && "$hit" -eq 1 && "$other" -eq 0 ]] \
+     || [[ "$want" == "match" && "$hit" -eq 0 && "$other" -eq 0 ]]; then
+    _report "$label" ok
+  else
+    _report "$label" fail "want $want for $rule; got rule-mismatches=$hit other-mismatches=$other: $(grep '^MISMATCH' <<<"$report" | head -2 | cut -c1-300)"
+  fi
+}
+t_f28_controls() {
+  # F28a (positive): a second captured frequency-only {1h, 0} rule migrated to [] passes, as git-data-boot-fatal does.
+  _f28_control "F28a a captured {1h, 0} frequency-only rule (git-data-boot-warning) migrated to [] passes F28" \
+    git-data-boot-warning '.[$n].triggerConditions = []' '.' match \
+    '.[$n].triggerConditions == [{"comparison":{"interval":"1h","value":0},"type":"event_frequency_count"}]'
+  # F28b: a capture list mixing {1h, 0} with a lifecycle trigger, emptied to [] in tf: the lifecycle leaf still counts.
+  _f28_control "F28b tf [] against a capture [{1h, 0}, first_seen_event] is a MISMATCH (only the {i, 0} element is exempt)" \
+    git-data-boot-fatal '.' '.[$n].triggerConditions += [{"comparison":true,"type":"first_seen_event"}]' mismatch \
+    '[.[$n].triggerConditions[].type] == ["event_frequency_count","first_seen_event"]'
+  # F28c: a thresholded {15m, 5} trigger emptied to [] changes paging (pages from the first event): never exempt.
+  _f28_control "F28c tf [] against a thresholded capture {15m, 5} (auth-signout-burst) is a MISMATCH" \
+    auth-signout-burst '.[$n].triggerConditions = []' '.' mismatch \
+    '.[$n].triggerConditions == [{"comparison":{"interval":"15m","value":5},"type":"event_frequency_count"}]'
+  # F28d: a lifecycle rule emptied to [] switches from first-seen/regression paging to every event: never exempt.
+  _f28_control "F28d tf [] against a lifecycle-only capture (stale-bot-pr) is a MISMATCH" \
+    stale-bot-pr '.[$n].triggerConditions = []' '.' mismatch \
+    '[.[$n].triggerConditions[].type] == ["first_seen_event","reappeared_event","regression_event"]'
 }
 
 # (l) H4 — THE HARNESS ROW. `_mutant` with a selector matching nothing must
@@ -1888,6 +1945,7 @@ t_pinned_path_end_to_end
 t_single_trigger_logictype_is_not_a_flip
 t_value_swap_is_drift
 t_tf_live_shape_parity
+t_f28_controls
 t_live_duplicate_name_refused
 t_live_empty_name_refused
 t_live_multi_trigger_null_logictype_refused

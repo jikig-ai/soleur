@@ -198,22 +198,14 @@ export function routedStages(block: string): string[] {
 
 /**
  * The empty trigger group (#13559, README "Trigger conditions Sentry accepts"): `trigger_conditions = []` always fires,
- * so every matching row pages, throttled per issue by `frequency_minutes`. That is the property a perpetually-active
- * shared-message issue needs (git-data-emit sends one message for every stage, so a lifecycle trigger would fire once
- * and go inert). Sentry refuses `event_frequency_count` as a trigger on every write (Guard 5). Read on one
- * comment-stripped rule block; throws on any deviation.
+ * so a matching row pages unless the same (rule, issue group) paged within `frequency_minutes`. git-data-emit sends the
+ * caller's message with no fingerprint, and the callers put the stage, class and reason in it, so each distinct message
+ * is its own issue group; a recurring message lands in its already-open group, where a lifecycle trigger would not fire
+ * again. Sentry refuses `event_frequency_count` as a trigger on every write (Guard 5). Read on one comment-stripped rule
+ * block. A second assignment beside the empty group is not checked here: Terraform refuses a redefined attribute.
  */
 export function assertEmptyTriggerGroup(block: string, label: string): void {
-  const assigns = [...block.matchAll(/^\s*trigger_conditions\s*=/gm)];
-  expect(assigns, `${label}: exactly one trigger_conditions assignment`).toHaveLength(1);
   expect(block, `${label}: trigger_conditions = []`).toMatch(/^\s*trigger_conditions\s*=\s*\[\s*\]\s*$/m);
-  // The trigger value is everything from the assignment to the next top-level attribute (`action_filters`).
-  const start = assigns[0].index!;
-  const end = block.indexOf("action_filters", start);
-  const triggers = block.slice(start, end === -1 ? undefined : end);
-  expect(triggers, `${label}: event_frequency_count in trigger_conditions (Guard 5 refuses it)`).not.toMatch(
-    /event_frequency_count/,
-  );
 }
 
 /** Structural assertions on one comment-stripped rule block. Throws on any deviation (used on mutated copies too). */
@@ -437,7 +429,7 @@ describe("negative controls", () => {
     expect(() => assertKeywardRule(nopage, "git_data_keyward")).toThrow();
   });
 
-  it("assertEmptyTriggerGroup throws when event_frequency_count comes back, in or beside the empty group", () => {
+  it("assertEmptyTriggerGroup throws when the empty group gains a trigger (event_frequency_count or lifecycle)", () => {
     for (const label of ["git_data_keyward", "git_data_boot_fatal"]) {
       const b = ruleBlock(tf, label);
       expect(() => assertEmptyTriggerGroup(b, label)).not.toThrow();

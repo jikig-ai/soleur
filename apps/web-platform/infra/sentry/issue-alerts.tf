@@ -219,7 +219,7 @@ resource "sentry_alert" "auth_per_user_loop" {
 # directive is absent from the `sshd -T` effective config or `-T` could not run. The rehearsal
 # row that carried the F11 measurement ("Unit sshd.service not found.") reached no rule at all;
 # the op-contract test now derives the emitter's warning vocabulary and set-compares it here.
-# `git_data_boot_fatal` above filters twelve stage values and neither is among them, and the rung-2
+# `git_data_boot_fatal` below filters fourteen stage values and neither is among them, and the rung-2
 # rehearsal's `_sentry_consult` is pinned to level:fatal BY DESIGN — its job is catching a boot
 # death the Better Stack read missed. ADR-198 states this plainly: as shipped, the mirror was "a
 # queryable record for whoever is already looking", which is a weaker claim than "not silent".
@@ -1214,10 +1214,12 @@ resource "sentry_alert" "gh_pages_cert_reissue_failed" {
 # shipper — so an unrouted Sentry event is the ONLY trace of a failed boot, read by nobody.
 #
 # EMPTY trigger group (#13559; migrated in #13890, which edited this block's stage rows; the
-# git_data_unavailable shape). It always fires, so every event the stage filters match pages, the
-# first one at once, throttled per issue by `frequency_minutes`. That is the property the old
-# `event_frequency_count {1h, value = 0}` trigger gave a perpetually-active shared-message issue,
-# and Sentry now refuses that trigger on any write (HTTP 400, Guard 5). The first-event property
+# git_data_unavailable shape). It always fires, so a matching event pages unless the same (rule,
+# issue group) paged within `frequency_minutes`; the first event of a group pages at once.
+# git-data-emit sends the caller's message (`git-data $STAGE FAILED`) with no fingerprint, so each
+# stage is its own issue group. The old `event_frequency_count {1h, value = 0}` trigger (count > 0,
+# true on every event) paged the same way, and Sentry now refuses that trigger on any write (HTTP
+# 400, Guard 5). The first-event property
 # is load-bearing: git-data emits into a FRESH group (the host has never existed, so its
 # first-ever boot fatal is BY DEFINITION the first event in that group). A threshold trigger
 # (`value = 1`, a STRICT `>`) would NOT page for it — the failure class the
@@ -3556,10 +3558,12 @@ resource "sentry_alert" "keyward_refusal_or_watch" {
 # stage rule: git_data_boot_fatal has no level condition, and the kw_warn rule is how an info row pages.
 #
 # TRIGGER: an empty trigger group (`trigger_conditions = []`, #13559), as git_data_boot_fatal: it always fires,
-# so every matching row pages, throttled per issue by `frequency_minutes`. git-data-emit sends one shared message
-# for every stage, so all rows land in one perpetually-active issue group: a lifecycle trigger would fire once
-# and go inert, and Sentry refuses the old `event_frequency_count {1h, 0}` trigger on any write (Guard 5). Resolve,
-# never archive (an archived issue fires no trigger).
+# so a matching row pages unless the same (rule, issue group) paged within `frequency_minutes`. git-data-emit
+# sends the caller's message with no fingerprint, and the callers put the stage, class and reason in it, so each
+# distinct message is its own issue group: a fallback alternating two classes pages once per class per window.
+# A recurring message lands in its already-open group, where a lifecycle trigger would not fire again, and Sentry
+# refuses the old `event_frequency_count {1h, 0}` trigger on any write (Guard 5). Resolve each open issue, never
+# archive (an archived issue fires no trigger).
 # FREQUENCIES 50, 9 and 8 are free in this root (taken: 5-7, 10-49, 60-63, 120, 240, 360, 720, 1440-1442) and
 # distinct, so Sentry's POST-time duplicate dedup (action shape + frequency) never merges two of them.
 # Contract: test/sentry-git-data-keyward-op-contract.test.ts (stage sets derived from the three emitters).

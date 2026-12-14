@@ -63,9 +63,10 @@ WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filte
   in `scripts/sentry-issue-alert-create-tripwire.sh` refuses any other key, a typeless element, and a value unknown at
   plan time, on every create, update and replace in both `plan_pr` and `apply`.
 - **Page on every event:** `trigger_conditions = []`. An empty trigger group always fires, so every event the action
-  filters match pages, throttled by `frequency_minutes` per issue. This is Sentry engine behaviour, not public docs:
-  `Workflow.evaluate_trigger_conditions` returns triggered for a group with no conditions, and Sentry's own
-  `test_create__validate_triggers_empty` accepts the empty group. It meets the first-event property in
+  filters match can page, throttled by `frequency_minutes` per (rule, issue group). Observed live: the workflows
+  `keyward-refusal-or-watch` and `keyward-release` have zero trigger conditions and last fired 2026-12-10 (read from the
+  Sentry workflows API). In the engine, `Workflow.evaluate_trigger_conditions` returns triggered for a group with no
+  conditions, and Sentry's own `test_create__validate_triggers_empty` accepts the empty group. It meets the first-event property in
   `knowledge-base/project/learnings/2026-09-24-the-alarm-my-plan-relied-on-could-not-page-and-my-census-read-one-spelling.md`.
   With no trigger narrowing it, the action filters are the rule's only scope, so a rule with empty filters pages on
   everything (`knowledge-base/project/learnings/bug-fixes/2026-06-02-sentry-auth-alert-rules-drifted-to-empty-filters-not-a-red-herring.md`):
@@ -77,7 +78,7 @@ WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filte
   and a shape-parity row map it (#13563).
 - **Lifecycle triggers plus an action-filter frequency does NOT re-page.** Action filters run only after a trigger
   fires, so an open issue swallows every later event.
-- **The 37 legacy rules (as of 2026-12-04).** They still carry `event_frequency_count` in `trigger_conditions` and still
+- **The 36 legacy rules (37 as of 2026-12-04; #13890 migrated `git-data-boot-fatal`).** They still carry `event_frequency_count` in `trigger_conditions` and still
   fire: Sentry validates on write, not on evaluation. Read back 2026-12-05 (read-only GET of `/workflows/`):
   `git-data-boot-warning` and `web-host-github-app-key-boot`, both frequency-only, last fired 2026-11-29, after #129225.
   The 13 art17-shape rules also carry the three lifecycle triggers under `any-short`, so they page on those regardless.
@@ -89,7 +90,7 @@ WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filte
     block (below).
 
   Migration, by shape:
-  1. art17 (three lifecycle triggers + `event_frequency_count {1h, 0}`, 13 rules) and frequency-only `{i, 0}` (18 rules) ->
+  1. art17 (three lifecycle triggers + `event_frequency_count {1h, 0}`, 13 rules) and frequency-only `{i, 0}` (17 rules) ->
      `trigger_conditions = []`: same paging.
      Frequency-only `{i, v>0}` (6 rules: the `auth_*_burst` trio, `haiku_no_text_block_rate`,
      `legal_acceptance_failure_burst`, `web_private_nic_boot_gate`) -> the native threshold shape is blocked on the
@@ -101,6 +102,10 @@ WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filte
      edit `triggerConditions`/`triggerLogicType` and let the PR-time gate prove them).
   3. Update any op-contract test pinning the shape
      (`grep -l event_frequency_count apps/web-platform/test/sentry-*op-contract*.test.ts`).
+  4. Put an `[ack-destroy]` line in a commit body on the branch. Migrating an existing rule shrinks its
+     `trigger_conditions` list, and `tests/scripts/lib/destroy-guard-filter-sentry.jq` counts every removed element as a
+     nested delete, so `plan_pr` fails and `sentry-destroy-required` stays red without the ack. Creating a rule with `[]`
+     removes nothing and needs no ack. The ack reaches only the destroy gate, never Guard 5.
 
   Guard 5 is never bypassed.
 - **Manual workflow writes.** The drift issue's PUT/POST remedies (`scheduled-sentry-alert-drift.yml`) and the
