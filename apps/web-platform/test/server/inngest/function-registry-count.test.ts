@@ -119,6 +119,10 @@ const KNOWN_UNMONITORED_SLUGS = new Set([
 
 const NON_INNGEST_MONITORS = new Set([
   "scheduled-terraform-drift",
+  // #13890 (keyward slice B-2, T9): GHA-fired on its own daily `schedule:` (scheduled-keyward-host-watch.yml). It
+  // needs the Go toolchain and keyward-host's own TLS stack (govulncheck per arch, the D2 live chain probe), so it
+  // has no Inngest cron function and no SENTRY_MONITOR_SLUG; its `heartbeat` job posts the terminal check-in.
+  "scheduled-keyward-host-watch",
   // W3 (epic #9601, #9826): GHA-fired on its own daily `schedule:` (image-cve-scan.yml), advisory, with
   // no Inngest cron function and therefore no SENTRY_MONITOR_SLUG. The monitor covers both a missed run
   // and an unmeasured scan (exit 3 posts `error`).

@@ -6912,6 +6912,10 @@ if want_scripts; then
   # infra-validation.yml dispatches only apps/web-platform/infra/*.test.sh (via the runner glob). Without this line
   # the gate that stands between a -replace and a stranded fleet ships with zero coverage.
   run_suite "tests/scripts/stock-preflight-gate" bash tests/scripts/test-stock-preflight-gate.sh
+  # (#13890, keyward B-2 C5) The shared immutable-release publisher both B-2 publish jobs call
+  # (keyward-host.yml `publish`, publish-git-data-assets.yml). Same reason: tests/scripts/ is
+  # outside both auto-globs, so this line is its only registration.
+  run_suite "tests/scripts/publish-pinned-release" bash tests/scripts/test-publish-pinned-release.sh
 
   # (#6977) The git-data birth route's gates. NOTHING else runs these:
   # lint-orphan-test-suites.sh's producer is `git ls-files '*.test.sh'`, which the
@@ -6927,6 +6931,10 @@ if want_scripts; then
   run_suite "tests/scripts/git-data-host-birth-gate" bash tests/scripts/test-git-data-host-birth-gate.sh
   run_suite "tests/scripts/betterstack-read-classify" bash tests/scripts/test-betterstack-read-classify.sh
   run_suite "tests/scripts/git-data-boot-signal-poll" bash tests/scripts/test-git-data-boot-signal-poll.sh
+  # (keyward B-2, #13890) The replace dispatch's keyward preconditions (Guard 3) and the post-replace enroll
+  # readback; tests/scripts/ is outside both auto-globs, so these lines are their only registration.
+  run_suite "tests/scripts/git-data-keyward-preconditions" bash tests/scripts/test-git-data-keyward-preconditions.sh
+  run_suite "tests/scripts/keyward-enroll-readback" bash tests/scripts/test-keyward-enroll-readback.sh
   # #8385 slice 2: the birth disclosure's caller, needs: edge and reusable-file pins; same reason.
   run_suite "tests/scripts/git-data-birth-disclosure-wiring" bash tests/scripts/test-git-data-birth-disclosure-wiring.sh
   # #12866 (ADR-327 step 2a): the bastion birth gate and its boot-verify decision; same

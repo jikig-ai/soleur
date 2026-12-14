@@ -1,13 +1,25 @@
 # keyward-host verify (slice B, #13762; ADR-341 amendment 2026-12-10).
 #
-# Read-only: no secrets, no publish, permissions contents: read. go vet, go test and
-# the build.sh refusal suite run in the required `test` check (scripts/test-all.sh bun shard); this
+# No secrets; top-level permissions contents: read. go vet, go test and the build.sh
+# refusal suite run in the required `test` check (scripts/test-all.sh bun shard); this
 # workflow adds what that check cannot: a pinned govulncheck, go.sum re-derived against
 # sum.golang.org on an empty module cache, a byte-for-byte reproducibility comparison
 # across two runner images on a module-verified toolchain, and the luks job that pins
 # the cryptsetup stub's rc meanings against real cryptsetup on a loop device and runs
-# the root-only harden test. B-2 (#13890) adds the publish job and makes a green run
-# here its precondition.
+# the root-only harden test.
+#
+# B-2 (#13890; CTO rulings T2, T3, C5, C6, D2, D5):
+# - Filled-slot mode: once apps/keyward/host/recipient.txt is non-empty, `repro` builds in
+#   RELEASE mode on both runner images, and repro-compare's pin step requires the bytes
+#   to equal the committed pin apps/keyward/host/keyward-host.sha256 (build.sh's release
+#   stdout minus `out`) and prints the expected pin to the step summary. With an empty
+#   slot `repro` keeps --check mode and the pin step skips.
+# - chain-probe runs the D2 live TLS probe (internal/wire/live_probe_test.go).
+# - publish (push to main or dispatch from main only; the only job with contents: write;
+#   environment release-publish, main-only and secrets-free per ADR-241 D2) needs every
+#   verify job, builds nothing, checks the ubuntu-24.04 repro artifacts against the
+#   committed pin with sha256sum -c, then calls scripts/lib/publish-pinned-release.sh with
+#   tag keyward-host-<sha256(pin file)[:16]>-g<release-generation>.
 name: keyward-host verify
 
 on:
@@ -20,6 +32,8 @@ on:
     paths:
       - "apps/keyward/host/**"
       - ".github/workflows/keyward-host.yml"
+      - "scripts/lib/publish-pinned-release.sh"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -102,16 +116,35 @@ jobs:
           diff -u "$GITHUB_WORKSPACE/apps/keyward/host/go.sum" go.sum
           diff -u "$GITHUB_WORKSPACE/apps/keyward/host/go.mod" go.mod
           echo "go.sum and go.mod re-derived via sum.golang.org: identical"
-      - name: Build with the test recipient (--check)
+      # Filled slot: a release build (build.sh refuses an empty, malformed or test
+      # recipient and implies --verified-toolchain); its stdout minus `out` is the pin.
+      # Empty slot: the test recipient (--check). The mode file tells repro-compare and
+      # publish which one ran; nothing here prints the recipient itself.
+      - name: Build (release mode once recipient.txt is filled, else --check)
         run: |
           set -euo pipefail
           export GOCACHE="$RUNNER_TEMP/gocache-empty"
           rm -rf "$GOCACHE"
-          bash apps/keyward/host/build.sh --check --verified-toolchain --out "$RUNNER_TEMP/out"
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
+          if [[ -s apps/keyward/host/recipient.txt ]]; then
+            mode=release
+            bash apps/keyward/host/build.sh --verified-toolchain --out "$out" > "$RUNNER_TEMP/build.stdout"
+          else
+            mode=check
+            bash apps/keyward/host/build.sh --check --verified-toolchain --out "$out" > "$RUNNER_TEMP/build.stdout"
+          fi
+          cat "$RUNNER_TEMP/build.stdout"
+          grep -v '^out ' "$RUNNER_TEMP/build.stdout" > "$out/keyward-host.sha256.built"
+          echo "$mode" > "$out/build-mode"
+          echo "build mode: $mode"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: keyward-host-${{ matrix.runner }}
-          path: ${{ runner.temp }}/out/keyward-host-linux-*
+          path: |
+            ${{ runner.temp }}/out/keyward-host-linux-*
+            ${{ runner.temp }}/out/keyward-host.sha256.built
+            ${{ runner.temp }}/out/build-mode
           if-no-files-found: error
           retention-days: 7
 
@@ -120,6 +153,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          sparse-checkout: apps/keyward/host
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: ${{ runner.temp }}/a
@@ -139,6 +176,49 @@ jobs:
             cmp "$a" "$b" || { echo "linux/$arch differs between runner images" >&2; exit 1; }
           done
           echo "reproducible: linux/amd64 and linux/arm64 byte-identical across ubuntu-24.04 and ubuntu-22.04"
+      # Guard 1: the pin the host checks equals a release build of this commit on both
+      # runner images. Both arch lines are compared (byte equality of the whole pin text
+      # and sha256sum -c of every binary), and a pin that does not parse as exactly three
+      # lines fails before any comparison.
+      - name: Filled slot - binaries equal the committed pin
+        run: |
+          set -euo pipefail
+          a="$RUNNER_TEMP/a"
+          pin="$GITHUB_WORKSPACE/apps/keyward/host/keyward-host.sha256"
+          if [[ ! -s "$GITHUB_WORKSPACE/apps/keyward/host/recipient.txt" ]]; then
+            for r in ubuntu-24.04 ubuntu-22.04; do
+              [[ "$(cat "$a/keyward-host-$r/build-mode")" == check ]] || { echo "empty slot but $r did not build in --check mode" >&2; exit 1; }
+            done
+            echo "SKIP: recipient.txt is empty (--check mode); no pin to compare until operator act O1" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          for r in ubuntu-24.04 ubuntu-22.04; do
+            [[ "$(cat "$a/keyward-host-$r/build-mode")" == release ]] || { echo "filled slot but $r did not build in release mode" >&2; exit 1; }
+          done
+          built="$a/keyward-host-ubuntu-24.04/keyward-host.sha256.built"
+          cmp "$built" "$a/keyward-host-ubuntu-22.04/keyward-host.sha256.built" \
+            || { echo "the two runner images printed different pins" >&2; exit 1; }
+          {
+            echo "### keyward-host expected pin"
+            echo
+            echo "Commit exactly these three lines as \`apps/keyward/host/keyward-host.sha256\`:"
+            echo
+            echo '```'
+            cat "$built"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$built"
+          [[ -f "$pin" ]] || { echo "apps/keyward/host/keyward-host.sha256 is missing: commit the expected pin printed above" >&2; exit 1; }
+          lines=$(grep -cE '^([0-9a-f]{64}  keyward-host-linux-(amd64|arm64)|recipient_sha256 [0-9a-f]{64})$' "$pin" || true)
+          total=$(wc -l < "$pin")
+          [[ "$lines" == 3 && "$total" == 3 ]] || { echo "keyward-host.sha256 must be exactly three well-formed lines (parsed $lines of $total)" >&2; exit 1; }
+          cmp "$pin" "$built" || { echo "keyward-host.sha256 differs from this commit's release build (expected pin above)" >&2; exit 1; }
+          grep -E '^[0-9a-f]{64}  keyward-host-linux-(amd64|arm64)$' "$pin" > "$RUNNER_TEMP/assets.sha256"
+          [[ "$(wc -l < "$RUNNER_TEMP/assets.sha256")" == 2 ]] || { echo "keyward-host.sha256 must name both arches" >&2; exit 1; }
+          for r in ubuntu-24.04 ubuntu-22.04; do
+            (cd "$a/keyward-host-$r" && sha256sum -c --strict "$RUNNER_TEMP/assets.sha256")
+          done
+          echo "pin matches: both arches, both runner images" | tee -a "$GITHUB_STEP_SUMMARY"
 
   luks:
     runs-on: ubuntu-24.04
@@ -204,3 +284,94 @@ jobs:
         if: always()
         run: |
           [[ -n "${KW_LOOP:-}" ]] && sudo losetup -d "$KW_LOOP" || true
+
+  # D2 chain probe (T9): the production dial against the real ORIGIN (TLS 1.3,
+  # X25519MLKEM768, a chain ending in the embedded roots). The liveprobe tag keeps it
+  # out of the default go test; apps/keyward/host/live-probe.sh (shared with the daily
+  # watch) requires the exact `--- PASS:` line, so a rename cannot run zero tests and exit 0.
+  chain-probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Setup Go (go.mod version)
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: apps/keyward/host/go.mod
+          cache: false
+      - name: Live chain probe (go test -tags liveprobe)
+        run: |
+          set -euo pipefail
+          bash apps/keyward/host/live-probe.sh
+
+  # Publish (T3, C5, C6, D2). Push to main or a dispatch from main only. It builds
+  # nothing: the ubuntu-24.04 repro artifacts (release mode on main, D5 settings) are
+  # checked with sha256sum -c against the pin in THIS checkout before any release call,
+  # so the published bytes are the reviewed bytes. Existing tag: compared, never
+  # re-uploaded (releases are immutable). Squat runbook: the lib fails naming the
+  # release author; delete that release, then bump apps/keyward/host/release-generation
+  # in a reviewed PR.
+  publish:
+    needs: [vuln, repro, repro-compare, luks, chain-probe]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-publish
+    permissions:
+      contents: write
+    concurrency:
+      group: keyward-host-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: keyward-host-ubuntu-24.04
+          path: ${{ runner.temp }}/a
+      - name: Check the repro artifacts against the committed pin
+        id: pin
+        run: |
+          set -euo pipefail
+          pin=apps/keyward/host/keyward-host.sha256
+          [[ -s apps/keyward/host/recipient.txt ]] || { echo "::error::recipient.txt is empty on main: nothing to publish (operator act O1 first)"; exit 1; }
+          [[ "$(cat "$RUNNER_TEMP/a/build-mode")" == release ]] || { echo "::error::the repro artifacts are not a release build"; exit 1; }
+          [[ -f "$pin" ]] || { echo "::error::$pin is missing on main"; exit 1; }
+          lines=$(grep -cE '^([0-9a-f]{64}  keyward-host-linux-(amd64|arm64)|recipient_sha256 [0-9a-f]{64})$' "$pin" || true)
+          total=$(wc -l < "$pin")
+          [[ "$lines" == 3 && "$total" == 3 ]] || { echo "::error::$pin must be exactly three well-formed lines (parsed $lines of $total)"; exit 1; }
+          grep -E '^[0-9a-f]{64}  keyward-host-linux-(amd64|arm64)$' "$pin" > "$RUNNER_TEMP/assets.sha256"
+          [[ "$(wc -l < "$RUNNER_TEMP/assets.sha256")" == 2 ]] || { echo "::error::$pin must name both arches"; exit 1; }
+          (cd "$RUNNER_TEMP/a" && sha256sum -c --strict "$RUNNER_TEMP/assets.sha256")
+          gen=$(cat apps/keyward/host/release-generation)
+          [[ "$gen" =~ ^[1-9][0-9]*$ ]] || { echo "::error::apps/keyward/host/release-generation must be a positive integer (got [$gen])"; exit 1; }
+          id=$(sha256sum "$pin" | cut -c1-16)
+          tag="keyward-host-${id}-g${gen}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "artifacts match $pin; tag $tag"
+      - name: Publish or verify the pinned release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.pin.outputs.tag }}
+          RELEASE_TITLE: keyward-host (infrastructure artifact)
+          RELEASE_NOTES: >-
+            Infrastructure artifact, not a Soleur release. The git-data host fetches these
+            keyward-host binaries by the sha256 pinned in apps/keyward/host/keyward-host.sha256
+            (keyward slice B-2, #13890). Do not delete or replace it.
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^keyward-host-[0-9a-f]{16}-g[1-9][0-9]*$ ]] || { echo "::error::malformed tag [$TAG]"; exit 1; }
+          bash scripts/lib/publish-pinned-release.sh "$TAG" apps/keyward/host/keyward-host.sha256 \
+            "$RUNNER_TEMP/a/keyward-host-linux-amd64" "$RUNNER_TEMP/a/keyward-host-linux-arm64"
+          {
+            echo "### keyward-host release"
+            echo "- tag: \`$TAG\` (prerelease, not latest)"
+            echo "- pin: \`apps/keyward/host/keyward-host.sha256\`"
+            echo
+            echo '```'
+            cat apps/keyward/host/keyward-host.sha256
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

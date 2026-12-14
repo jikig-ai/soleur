@@ -121,6 +121,7 @@ S3_POP="$(cd "$REPO_ROOT" && python3 -I -c "$s3_pop_py" | sort)"
 S3_MANIFEST="$(printf '%s\n' \
   .github/actions/anthropic-preflight/action.yml .github/actions/notify-ops-email/action.yml \
   .github/workflows/board-status-sync.yml .github/workflows/canary-status.yml .github/workflows/git-data-cutover.yml \
+  .github/workflows/git-data-host-reboot.yml \
   .github/workflows/git-data-rung2-rehearsal.yml .github/workflows/kb-drift-walker.yml .github/workflows/rule-audit.yml \
   .github/workflows/scheduled-inngest-health.yml .github/workflows/scheduled-prod-version-drift.yml \
   .github/workflows/scheduled-terraform-drift.yml .github/workflows/sentry-audit-gate.yml \

@@ -90,6 +90,7 @@ exclude	tests/scripts/test-bastion-host-replace-gate.sh	cost: 46993 ms, CI runs 
 exclude	tests/scripts/test-bastion-host-replace-workflow.sh	cost: 215489 ms, CI runs it (summed suite-durations; reads the live tree: structural() globs repo/.github/workflows/*.y*ml, called with live $REPO)
 census	tests/scripts/test-cf-account-migration-scope.sh	live-tree: WFDIR=$REPO/.github/workflows, analyzer globs *.yml, run as analyze "$WFDIR"
 exclude	tests/scripts/test-git-data-birth-readiness-gate.sh	cost: 147806 ms, CI runs it (summed suite-durations; reads the live tree: grep -rlE over "${ROOT}/.github/workflows")
+exclude	tests/scripts/test-git-data-keyward-preconditions.sh	cost: 60000 ms, CI runs it (unmeasured default weight, 9499 ms locally; reads the live tree: P9 census() globs "$REPO_ROOT"/.github/workflows/*.yml)
 census	tests/scripts/test-git-data-root-key-arm.sh	live-tree: WF_DIR="${GD_ROOT_KEY_WF_DIR:-${ROOT}/.github/workflows}" default; census "$LIB_DIR" "$WF_DIR" and cp "$WF_DIR"/*.yml
 census	tests/scripts/test-git-data-root-token-census.sh	live-tree: GHDIR="${GDC_GITHUB_DIR:-$ROOT/.github}" default; g3.py os.walk over its workflows and actions
 census	tests/scripts/test-git-data-wipe-wedge.sh	live-tree: tracked_workflows() runs git ls-files .github/workflows in live REPO_ROOT (also the M5b list)
