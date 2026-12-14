@@ -125,7 +125,11 @@ S_COPY=(
 S_EXCL=("telegram-bridge/terraform.tfstate")
 S_NATIVE=("factory-orchestrator/terraform.tfstate")
 # The validator pins in index order 1-9, the suite's own literal (the oracle the wrapper's
-# SHARED_VALIDATORS is compared to), from the 10:17Z P2 inventory: indices 3-5 hold no resources.
+# SHARED_VALIDATORS is compared to), from the 09:47Z P2 inventory (confirmed 10:17Z after the re-pin):
+# indices 3-5 hold no resources.
+# The PII allowlist, the suite's own literal: the operator domains plus exactly the one vendor domain the
+# CLO allowed (disposition (a)); any other domain is a widening the ruling did not grant.
+S_PII_ALLOW="soleur.ai jikigai.com jikig.ai github.com sentry.io dmarc.postmarkapp.com"
 S_VALID=(
   "populated hcloud_network.private"
   "populated sentry_cron_monitor.scheduled_terraform_drift"
@@ -1491,6 +1495,9 @@ assert_eq "$(printf '%s\n' "${S_COPY[@]}")" "$(printf '%s\n' "${W_COPY[@]}")" "P
 assert_eq "$(printf '%s\n' "${S_EXCL[@]}")" "$(printf '%s\n' "${W_EXCL[@]}")" "P4: SHARED_EXCLUDED_KEYS is exactly telegram-bridge"
 assert_eq "$(printf '%s\n' "${S_NATIVE[@]}")" "$(printf '%s\n' "${W_NATIVE[@]}")" "P4-27: SHARED_NATIVE_KEYS is exactly the factory-orchestrator key"
 assert_eq 9 "${#W_VALID[@]}" "P4: one validator pin per index (got ${#W_VALID[@]})"
+w_pii_lines="$(grep -c '^readonly PII_ALLOW_DOMAINS=' "$WRAPPER" || true)"
+assert_eq 1 "$w_pii_lines" "CLO P2-PII: the wrapper defines PII_ALLOW_DOMAINS exactly once"
+assert_eq "$S_PII_ALLOW" "$(sed -n 's/^readonly PII_ALLOW_DOMAINS="\([^"]*\)"$/\1/p' "$WRAPPER")" "CLO P2-PII: PII_ALLOW_DOMAINS is exactly the suite's allowlist (a closed set)"
 assert_eq "$(printf '%s\n' "${S_VALID[@]}")" "$(printf '%s\n' "${W_VALID[@]}")" "P2 re-pin: SHARED_VALIDATORS is the suite's pin list in index order 1-9 (3-5 empty, 8 the cla-evidence token)"
 bad_pins=""
 for v in "${W_VALID[@]}"; do [[ "$v" =~ ^(populated\ [a-z0-9_]+\.[a-z0-9_]+|empty)$ ]] || bad_pins+=" [$v]"; done
@@ -1552,7 +1559,7 @@ make_sstate "$SFIX/2-flipped.json" "${S_SER[2]}" "${S_LINS[2]}" "${S_PIN[2]}" '.
 make_sstate "$SFIX/4-newer.json" "$((S_SER[4] + 1))" "${S_LINS[4]}" "${S_PIN[4]}"
 make_sstate "$SFIX/9-nopin.json" "${S_SER[9]}" "${S_LINS[9]}" "${S_PIN[9]}" 'del(.resources[0])'
 make_sstate "$SFIX/6-empty.json" "${S_SER[6]}" "${S_LINS[6]}" "empty"
-make_sstate "$SFIX/3-outputs.json" "${S_SER[3]}" "${S_LINS[3]}" "empty" '.outputs = {"stale": {"value": "x", "type": "string"}}'
+make_sstate "$SFIX/3-outputs.json" "${S_SER[3]}" "${S_LINS[3]}" "empty" '.outputs = {"stale": {"value": "x", "type": "string"}, "older": {"value": "y", "type": "string"}}'
 make_sstate "$SFIX/3-populated.json" "${S_SER[3]}" "${S_LINS[3]}" "populated terraform_data.stray"
 make_sstate "$SFIX/6-dmarc.json" "${S_SER[6]}" "${S_LINS[6]}" "${S_PIN[6]}" '.resources[0].instances[0].attributes.owner = "v=DMARC1; p=quarantine; rua=mailto:re+fx@dmarc.postmarkapp.com"'
 make_sstate "$SFIX/6-dmarc-lookalike.json" "${S_SER[6]}" "${S_LINS[6]}" "${S_PIN[6]}" '.resources[0].instances[0].attributes.owner = "rua=mailto:x@dmarc.postmarkapp.com.example"'
@@ -2069,7 +2076,7 @@ inv_case "G25-dmarc" '' 0 "pii index=6 count=0" 'seed_s legacy "$(s_key 6)" "$SF
 inv_case "G25-dmarc-lookalike" '' 1 "pii index=6 count=1" 'seed_s legacy "$(s_key 6)" "$SFIX/6-dmarc-lookalike.json"'
 inv_case "G25-dmarc-parent" '' 1 "pii index=6 count=1" 'seed_s legacy "$(s_key 6)" "$SFIX/6-dmarc-parent.json"'
 inv_case "G25-dmarc-nodot" '' 1 "pii index=6 count=1" 'seed_s legacy "$(s_key 6)" "$SFIX/6-dmarc-nodot.json"'
-inv_case "G15d-inv" '' 0 "inventory index=3 key_class=root bytes=$(file_size "$SFIX/3-outputs.json") etag=$(file_md5 "$SFIX/3-outputs.json") serial=${S_SER[3]} lineage=${S_LINS[3]} instances=0 outputs=1" 'seed_s legacy "$(s_key 3)" "$SFIX/3-outputs.json"'
+inv_case "G15d-inv" '' 0 "inventory index=3 key_class=root bytes=$(file_size "$SFIX/3-outputs.json") etag=$(file_md5 "$SFIX/3-outputs.json") serial=${S_SER[3]} lineage=${S_LINS[3]} instances=0 outputs=2" 'seed_s legacy "$(s_key 3)" "$SFIX/3-outputs.json"'
 inv_case "G15c-inv" '' 1 "refused reason=validator index=1" 'seed_s legacy "$(s_key 1)" "$SFIX/1-data-pin.json"'
 inv_case "inv-native-on-legacy" "\"overrides\": {\"LIST:legacy\": [{\"extra_keys\": [\"${S_NATIVE[0]}\"]}]}" 1 "refused reason=unknown-key count=1"
 inv_case "inv-not-a-state" '' 1 "refused reason=state index=8" 'seed_s legacy "$(s_key 8)" "$FIX/not-json.txt"'
@@ -2362,7 +2369,7 @@ assert_eq "$want_verdicts" "$rb_verdicts" "vocab: the runbook verdict list is ex
 help_reasons="$(grep -oE 'reason=[a-z0-9-]+' <<<"$HELP" | sed 's/^reason=//' | sort -u || true)"
 assert_eq 0 "$(tv -n "$help_reasons")" "vocab: --help names reasons"
 assert_eq "" "$(comm -23 <(printf '%s\n' "$help_reasons") <(printf '%s\n' "$w_reasons"))" "vocab: every reason --help names is in SAY_REASONS"
-for fld in index count manifest instances group key_class; do
+for fld in index count manifest instances outputs group key_class; do
   n="$(grep -cE "^- \`$fld\`: \`\^" "$RUNBOOK" || true)"
   assert_eq 1 "$n" "vocab: the runbook lists the P4 say field \`$fld\` with its regex"
 done
