@@ -230,12 +230,16 @@ else
   pass "strip expression contains no brace (brace-depth map scanner stays balanced)"
 fi
 
-n_entries=$(grep -cE '^[[:space:]]+git_data_[a-z_]+[[:space:]]*=[[:space:]]*replace\(file\(' "$TF")
+# (B-2) 16 -> 15: the liveness trio left user_data (fetched as pinned assets, rendered as
+# {url, sha256}) and keyward-enroll.sh + keyward-enroll@.service joined. The key pattern is
+# `[a-z_]+`, not `git_data_[a-z_]+`: the two keyward payload keys are not git_data_-prefixed,
+# and a prefix-scoped count would silently stop seeing a wrapped keyward entry.
+n_entries=$(grep -cE '^[[:space:]]+[a-z_]+[[:space:]]*=[[:space:]]*replace\(file\(' "$TF")
 CASES=$((CASES + 1))
-if [[ "$n_entries" -eq 16 ]]; then
-  pass "all 16 stripped map entries are each on ONE physical line"
+if [[ "$n_entries" -eq 15 ]]; then
+  pass "all 15 stripped map entries are each on ONE physical line"
 else
-  fail "expected 16 single-line stripped map entries in the render module, found ${n_entries}" \
+  fail "expected 15 single-line stripped map entries in the render module, found ${n_entries}" \
     "a wrapped entry defeats the line-based var parser in cloud-init-user-data-size.test.ts"
 fi
 
@@ -244,7 +248,7 @@ fi
 # git-data-userdata-budget.sh alone left this suite 8/8 green while that harness rendered
 # git-data-gc.sh UNSTRIPPED (22,920 B vs 20,448 B) — CI measuring and rehearsing a different
 # payload than production ships, the exact failure this file's header claims to catch.
-n_budget=$(grep -cE '^[[:space:]]+git_data_[a-z_]+[[:space:]]*=[[:space:]]*replace\(file\(' "$BUDGET")
+n_budget=$(grep -cE '^[[:space:]]+[a-z_]+[[:space:]]*=[[:space:]]*replace\(file\(' "$BUDGET")
 CASES=$((CASES + 1))
 if [[ "$n_budget" -eq "$n_entries" ]]; then
   pass "git-data-userdata-budget.sh applies the strip to the same ${n_entries} payloads"
@@ -252,6 +256,130 @@ else
   fail "strip application DRIFTED: the render module wraps ${n_entries}, budget harness wraps ${n_budget}" \
     "CI would measure and rehearse a different payload than production ships"
 fi
+
+# (B-2) THE WHOLE KEY SET, not just the stripped count. The {url, sha256} keys of the fetched
+# files and the keyward keys are not replace(file()) entries, so the count above cannot see a
+# key the module renders and the budget forgot (the template would fail to render only in the
+# budget, or measure a different payload).
+_mod_keys="$(sed -n '/templatefile(/,/^  })/p' "$TF" | grep -oE '^    [a-z_0-9]+[[:space:]]*=' | tr -d ' =' | LC_ALL=C sort -u)"
+_bud_keys="$(sed -n '/^  vars = {/,/^  }/p' "$BUDGET" | grep -oE '^    [a-z_0-9]+[[:space:]]*=' | tr -d ' =' | LC_ALL=C sort -u)"
+CASES=$((CASES + 1))
+if [[ -n "$_mod_keys" && "$_mod_keys" == "$_bud_keys" ]]; then
+  pass "the budget harness renders the same $(printf '%s\n' "$_mod_keys" | grep -c .) template keys as the module"
+else
+  fail "the template key sets differ between the module and the budget harness" \
+    "module-only: $(LC_ALL=C comm -23 <(printf '%s\n' "$_mod_keys") <(printf '%s\n' "$_bud_keys") | tr '\n' ' ') | budget-only: $(LC_ALL=C comm -13 <(printf '%s\n' "$_mod_keys") <(printf '%s\n' "$_bud_keys") | tr '\n' ' ')"
+fi
+
+# (B-2, K4.6) THE keyward-host PIN REGEX is mirrored too: the budget measures the amd64 branch
+# of the module's regex. Comment-stripped, backslashes halved as in arm 1.
+_pin_re() { grep -vE '^[[:space:]]*(#|//)' "$1" | grep -oE 'keyward_host_sha256[[:space:]]*=.*regex\("[^"]*"' | sed -n '1p' | sed -E 's/.*regex\("//; s/"$//'; }
+_mod_pin_re="$(_pin_re "$TF")"
+_mod_pin_re="${_mod_pin_re//\$\{local.git_data_arch\}/amd64}"
+_bud_pin_re_raw="$(_pin_re "$BUDGET")"
+_bud_pin_re="${_bud_pin_re_raw//\\\\/\\}"
+CASES=$((CASES + 1))
+if [[ -n "$_mod_pin_re" && "$_mod_pin_re" == "$_bud_pin_re" ]]; then
+  pass "the keyward-host pin regex is identical in the module (amd64 branch) and the budget harness"
+else
+  fail "the keyward-host pin regex DRIFTED between the module and the budget harness" \
+    "module(amd64): [${_mod_pin_re}] | budget(as terraform sees it): [${_bud_pin_re}]"
+fi
+
+# (B-2, K4.2/K4.5) infra-validation.yml's budget step: comment-stripped, scoped to that one step.
+IV="$DIR/../../../.github/workflows/infra-validation.yml"
+_iv_body="$(mktemp -t gdivstep.XXXXXXXX)" || exit 2
+python3 -I - "$IV" "$_iv_body" <<'PY2' 2>/dev/null || : > "$_iv_body"
+import sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+runs = [s["run"] for j in jobs.values() for s in j.get("steps", [])
+        if s.get("name") == "Check git-data user_data stays under the Hetzner 32 KB cap" and "run" in s]
+assert len(runs) == 1, len(runs)
+open(sys.argv[2], "w").write(runs[0])
+PY2
+CASES=$((CASES + 1))
+if grep -qxE '[[:space:]]*bash apps/web-platform/infra/git-data-userdata-budget\.sh --min-headroom 512' < <(grep -vE '^[[:space:]]*#' "$_iv_body"); then
+  pass "infra-validation.yml's budget step runs git-data-userdata-budget.sh --min-headroom 512"
+else
+  fail "infra-validation.yml's budget step does not pass --min-headroom 512 (or the step is missing)" "$(tr '\n' '|' < "$_iv_body")"
+fi
+# (FR-T2) The step can neither skip nor go green on failure: no step if:/continue-on-error, no job
+# continue-on-error, job if: only the duplicate-run guard. The mutation arm proves each check bites.
+_iv_guard="$(python3 -I - "$IV" <<'PY3' 2>&1
+import sys, copy, yaml
+NAME = "Check git-data user_data stays under the Hetzner 32 KB cap"
+GUARD = "needs.detect-changes.outputs.pr_duplicate != 'true'"
+def find(jobs):
+    return [(j, s) for j in jobs.values() for s in j.get("steps", []) if s.get("name") == NAME]
+def problems(jobs):
+    hits = find(jobs)
+    if len(hits) != 1:
+        return ["steps=%d" % len(hits)]
+    j, s = hits[0]
+    p = [k for k, bad in (("step-if", "if" in s), ("step-coe", "continue-on-error" in s),
+                          ("job-coe", "continue-on-error" in j), ("job-if", j.get("if", GUARD) != GUARD)) if bad]
+    return p
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+print("real=" + (",".join(problems(jobs)) or "clean"))
+muts = {"step-if": lambda j, s: s.__setitem__("if", "always()"),
+        "step-coe": lambda j, s: s.__setitem__("continue-on-error", True),
+        "job-coe": lambda j, s: j.__setitem__("continue-on-error", True),
+        "job-if": lambda j, s: j.__setitem__("if", GUARD + " || always()")}
+missed = []
+for k, f in muts.items():
+    m = copy.deepcopy(jobs)
+    hits = find(m)
+    if len(hits) != 1:
+        missed.append(k); continue
+    f(*hits[0])
+    if k not in problems(m):
+        missed.append(k)
+print("missed=" + (",".join(missed) or "none"))
+PY3
+)"
+CASES=$((CASES + 1))
+if grep -qx 'real=clean' <<<"$_iv_guard"; then
+  pass "infra-validation.yml's budget step has no if:/continue-on-error, and its job only the duplicate-run if:"
+else
+  fail "infra-validation.yml's budget step (or its job) can skip or mask a failure" "$(tr '\n' '|' <<<"$_iv_guard")"
+fi
+CASES=$((CASES + 1))
+if grep -qx 'missed=none' <<<"$_iv_guard"; then
+  pass "each budget-step guard check rejects its mutant (step if:, step/job continue-on-error, widened job if:)"
+else
+  fail "a budget-step guard check accepted its mutant" "$(tr '\n' '|' <<<"$_iv_guard")"
+fi
+# Run the step body against a stub budget script: pin absent -> the seam names a synthetic pin in
+# build.sh's three-line shape with non-zero hashes; pin present -> the seam stays unset.
+_ivsb="$(mktemp -d -t gdivsb.XXXXXXXX)" || exit 2
+mkdir -p "$_ivsb/apps/web-platform/infra" "$_ivsb/apps/keyward/host" "$_ivsb/rt"
+cat > "$_ivsb/apps/web-platform/infra/git-data-userdata-budget.sh" <<'STUB'
+printf 'argv=%s\nseam=%s\n' "$*" "${GIT_DATA_BUDGET_KEYWARD_PIN:-}" > "$IV_REPORT"
+[[ -n "${GIT_DATA_BUDGET_KEYWARD_PIN:-}" ]] && cp "$GIT_DATA_BUDGET_KEYWARD_PIN" "$IV_REPORT.pin"
+exit 0
+STUB
+_iv_run() { (cd "$_ivsb" && env IV_REPORT="$_ivsb/report" RUNNER_TEMP="$_ivsb/rt" bash --noprofile --norc -eo pipefail "$_iv_body" >/dev/null 2>&1); }
+_iv_bad=""
+rm -f "$_ivsb/report" "$_ivsb/report.pin"
+_iv_run || _iv_bad+=" absent:rc"
+grep -qx 'argv=--min-headroom 512' "$_ivsb/report" 2>/dev/null || _iv_bad+=" absent:argv"
+if [[ -f "$_ivsb/report.pin" ]] \
+   && [[ "$(grep -cE '^[0-9a-f]{64}  keyward-host-linux-amd64$' "$_ivsb/report.pin")" == 1 ]] \
+   && [[ "$(sed -n 2p "$_ivsb/report.pin")" =~ ^[0-9a-f]{64}\ \ keyward-host-linux-arm64$ ]] \
+   && [[ "$(sed -n 3p "$_ivsb/report.pin")" =~ ^recipient_sha256\ [0-9a-f]{64}$ ]] \
+   && [[ "$(wc -l < "$_ivsb/report.pin" | tr -d ' ')" == 3 ]] \
+   && ! grep -qE '(^| )0{64}( |$)' "$_ivsb/report.pin"; then :; else _iv_bad+=" absent:no-synthetic-pin"; fi
+printf 'x\n' > "$_ivsb/apps/keyward/host/keyward-host.sha256"
+rm -f "$_ivsb/report" "$_ivsb/report.pin"
+_iv_run || _iv_bad+=" present:rc"
+grep -qx 'seam=' "$_ivsb/report" 2>/dev/null || _iv_bad+=" present:seam-set"
+CASES=$((CASES + 1))
+if [[ -z "$_iv_bad" ]]; then
+  pass "the budget step measures a synthetic three-line pin (non-zero hashes) while the real pin is absent, and the real one once committed"
+else
+  fail "the budget step's keyward pin seam is wrong" "${_iv_bad}"
+fi
+rm -rf "$_ivsb" "$_iv_body"
 
 # ── NO COMMENT DIRECTLY AFTER A LINE CONTINUATION ─────────────────────────────────────
 #
@@ -271,7 +399,7 @@ fi
 # maintainers comments are now free, which is exactly the belief that trips it.
 # THE FILE LIST IS DERIVED FROM THE RENDER MODULE, NOT HAND-TYPED. The first revision listed ten
 # files by name and the four #8210 payloads joined the strip map (9 -> 13 entries, asserted
-# just above; 13 -> 16 with the #9438 liveness feeder) without joining this list — so the one unit whose ExecStart is a ten-line
+# just above; 13 -> 16 with the #9438 liveness feeder; 16 -> 15 with B-2) without joining this list — so the one unit whose ExecStart is a ten-line
 # `\`-continued `sh -c` body (the reopen reporter, the sole emitter for every reopen failure)
 # sat outside the guard that exists for exactly that shape. Every `replace(file("…"))` operand
 # in the module, plus the template itself, is what the strip is applied to; read them.
@@ -309,7 +437,7 @@ if ! command -v terraform >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&
 else
   RENDER="$(mktemp -t gdstrip.XXXXXXXX.yml)" || { echo "mktemp failed" >&2; exit 2; }
   trap 'rm -f "$RENDER"' EXIT
-  if ! bash "$BUDGET" "$RENDER" >/dev/null 2>&1; then
+  if ! bash "$BUDGET" --min-headroom 512 "$RENDER" >/dev/null 2>&1; then
     CASES=$((CASES + 1))
     fail "render succeeded" "git-data-userdata-budget.sh returned non-zero (over cap, or the render itself failed)"
   else
@@ -425,18 +553,80 @@ PY
     # ever measured the first. Measured through the budget script's own seam, so this arm and
     # the gate cannot disagree about what "the render" is.
     CASES=$((CASES + 1))
-    _b_set="$(bash "$BUDGET" --json 2>/dev/null || true)"
-    _b_empty="$(GIT_DATA_BUDGET_VOLUME_ID="" bash "$BUDGET" --json 2>/dev/null || true)"
+    _b_set="$(bash "$BUDGET" --json --min-headroom 512 2>/dev/null || true)"
+    _b_empty="$(GIT_DATA_BUDGET_VOLUME_ID="" bash "$BUDGET" --json --min-headroom 512 2>/dev/null || true)"
     _s_set="$(sed -n 's/.*"stored":\([0-9]*\).*/\1/p' <<<"$_b_set")"
     _s_empty="$(sed -n 's/.*"stored":\([0-9]*\).*/\1/p' <<<"$_b_empty")"
     _cap="$(sed -n 's/.*"cap":\([0-9]*\).*/\1/p' <<<"$_b_set")"
+    # (B-2, Guard 2) under the cap BY AT LEAST 512 B on both branches, not merely under it.
     if [[ -n "$_s_set" && -n "$_s_empty" && -n "$_cap" ]] \
-       && [[ "$_s_set" -lt "$_cap" && "$_s_empty" -lt "$_cap" ]]; then
-      pass "both render branches are under the ${_cap} B cap (volume id set ${_s_set} B, empty ${_s_empty} B)"
+       && [[ $((_s_set + 512)) -le "$_cap" && $((_s_empty + 512)) -le "$_cap" ]]; then
+      pass "both render branches are >= 512 B under the ${_cap} B cap (volume id set ${_s_set} B, empty ${_s_empty} B)"
     else
-      fail "a render branch is over the Hetzner cap, or could not be measured" \
+      fail "a render branch is over the Hetzner cap or within 512 B of it, or could not be measured" \
         "set=${_s_set:-unmeasured} empty=${_s_empty:-unmeasured} cap=${_cap:-unmeasured}"
     fi
+
+    # ── 3d. (B-2) --min-headroom is load-bearing, and refuses a malformed bound ─────────
+    CASES=$((CASES + 1))
+    bash "$BUDGET" --min-headroom 99999 >/dev/null 2>&1; _mh_rc=$?
+    bash "$BUDGET" --min-headroom x >/dev/null 2>&1; _mh_bad=$?
+    if [[ "$_mh_rc" -eq 1 && "$_mh_bad" -eq 2 ]]; then
+      pass "--min-headroom refuses headroom under the bound (rc 1) and a malformed bound (rc 2)"
+    else
+      fail "--min-headroom is not load-bearing" "unreachable bound rc=${_mh_rc} (want 1), malformed rc=${_mh_bad} (want 2)"
+    fi
+
+    # ── 3e. (B-2) the fetched files are pinned to THEIR OWN bytes in the render ────────
+    #
+    # The liveness trio left user_data; what ships is a {url, sha256} pair per file. The pin
+    # must be the sha256 of the committed file and the URL's tag must carry its first 16 hex
+    # and asset-generation, exactly as publish-git-data-assets.yml tags the release. A stale
+    # hand-copied hash here is a host that refuses its own feeder at every birth.
+    CASES=$((CASES + 1))
+    _gen="$(tr -d '[:space:]' < "$DIR/modules/git-data-userdata/asset-generation" 2>/dev/null)"
+    _lf_bad=""
+    for _lf in git-data-liveness.sh git-data-liveness.service git-data-liveness.timer; do
+      _sum="$(sha256sum "$DIR/$_lf" | cut -d' ' -f1)"
+      grep -qF "gd_fetch \"https://github.com/jikig-ai/soleur/releases/download/git-data-asset-${_sum:0:16}-g${_gen}/${_lf}\" \"${_sum}\" " "$RENDER" || _lf_bad+=" $_lf"
+    done
+    if [[ -n "$_gen" && -z "$_lf_bad" ]]; then
+      pass "each fetched liveness file is rendered as gd_fetch <tag-by-own-sha256 + g${_gen}> <own sha256>"
+    else
+      fail "a fetched liveness file's rendered pin is not its own bytes" "gen=[${_gen}] mismatched:${_lf_bad}"
+    fi
+    CASES=$((CASES + 1))
+    if ! grep -qE 'git-data-liveness\.(sh|service|timer)$' <(python3 -I -c 'import sys,yaml; [print(w["path"]) for w in yaml.safe_load(open(sys.argv[1]))["write_files"]]' "$RENDER"); then
+      pass "no liveness file is a write_files entry any more (it is fetched, not inlined)"
+    else
+      fail "a liveness file is still inlined in write_files" "it would be delivered twice, and the inlined copy is unpinned"
+    fi
+    CASES=$((CASES + 1))
+    _kw_pin="$DIR/../../keyward/host/keyward-host.sha256"
+    if [[ -e "$_kw_pin" ]]; then
+      _kw_sum="$(sed -nE 's/^([0-9a-f]{64})  keyward-host-linux-amd64$/\1/p' "$_kw_pin")"
+    else
+      _kw_sum="0000000000000000000000000000000000000000000000000000000000000000"
+    fi
+    if grep -qxF "      KEYWARD_HOST_SHA256=${_kw_sum}" "$RENDER" && grep -qF "case \"${_kw_sum}\" in" "$RENDER"; then
+      pass "the keyward-host pin reaches both the env file and the keyward_host_dl check ($([[ -e "$_kw_pin" ]] && echo committed pin || echo all-zero sentinel: pin absent))"
+    else
+      fail "the rendered keyward-host pin does not match apps/keyward/host/keyward-host.sha256" "want ${_kw_sum}"
+    fi
+    # (B-2, K4.5) the seam renders a real-pin-sized payload: a synthetic pin's amd64 hash reaches
+    # the render, and that render keeps >= 512 B of headroom.
+    CASES=$((CASES + 1))
+    _sp="$(mktemp -t gdsynpin.XXXXXXXX)" || exit 2
+    _sh() { printf 'parity-%s' "$1" | sha256sum | cut -d' ' -f1; }
+    printf '%s  keyward-host-linux-amd64\n%s  keyward-host-linux-arm64\nrecipient_sha256 %s\n' "$(_sh amd64)" "$(_sh arm64)" "$(_sh recipient)" > "$_sp"
+    _spr="$(mktemp -t gdsynrender.XXXXXXXX)" || exit 2
+    _sp_json="$(GIT_DATA_BUDGET_KEYWARD_PIN="$_sp" bash "$BUDGET" --json --min-headroom 512 "$_spr" 2>/dev/null)"; _sp_rc=$?
+    if [[ "$_sp_rc" -eq 0 ]] && grep -qxF "      KEYWARD_HOST_SHA256=$(_sh amd64)" "$_spr"; then
+      pass "a synthetic pin through GIT_DATA_BUDGET_KEYWARD_PIN reaches the render with >= 512 B headroom (${_sp_json})"
+    else
+      fail "the synthetic-pin render failed, missed the pin, or fell under 512 B headroom" "rc=${_sp_rc} ${_sp_json}"
+    fi
+    rm -f "$_sp" "$_spr"
   fi
 fi
 
@@ -513,16 +703,18 @@ fi
 # through the suspect cannot witness the suspect.
 #
 # Zero headroom against the current count (10 unconditional arms + the render arm + arm 3b's
-# five layout arms + arm 3c's two-branch budget arm + arm 4's four probes = 21), so any deletion
+# five layout arms + arm 3c's two-branch budget arm + arm 4's four probes = 21; B-2 adds the key-set
+# arm, 3d and the three 3e arms = 26; K4 adds the pin-regex parity, the two budget-step arms and the
+# synthetic-pin render = 31; FR-T2 adds the budget-step guard and its mutation arm = 33), so any deletion
 # is loud — and so is a silently skipped conditional arm, because a skipped arm never
 # increments. Ratchet when adding arms.
-if [[ "$CASES" -lt 21 ]]; then
-  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= 21.\n' "$CASES" >&2
+if [[ "$CASES" -lt 33 ]]; then
+  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= 33.\n' "$CASES" >&2
   printf '  Arms were deleted or skipped; a green run here would be a coverage loss.\n' >&2
   printf '\n=== git-data-render-strip-parity: %d passed, %d failed ===\n\n' "$passes" "$fails"
   exit 1
 fi
-printf '  ok   anti-vacuity floor: %s assertions ran (floor 21)\n' "$CASES"
+printf '  ok   anti-vacuity floor: %s assertions ran (floor 33)\n' "$CASES"
 
 printf '\n=== git-data-render-strip-parity: %d passed, %d failed ===\n\n' "$passes" "$fails"
 [[ "$fails" -eq 0 ]]

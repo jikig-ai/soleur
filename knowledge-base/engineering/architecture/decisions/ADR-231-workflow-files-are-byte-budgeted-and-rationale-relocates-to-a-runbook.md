@@ -162,3 +162,23 @@ committed file, so there is no render step to strip at.
 - **Measured with `wc -c`.** After extracting `workspaces_luks_recut` and adding the 10 `#13782` `-target=` lines,
   `.github/workflows/apply-web-platform-infra.yml` measures **474,304 bytes** (13,500 bytes below `origin/main`'s
   487,804 and 13,696 bytes under the 488,000 ceiling).
+
+## Addendum — 2026-12-14 (#13890, keyward B-2, ruling C10): the counter re-arms at 485,000 bytes
+
+- **Ruling.** Slice 3 (#14027, the 2026-12-12 addendum) discharged the #8385 split duty. The counter re-arms at
+  **485,000 bytes**: a PR that takes `apply-web-platform-infra.yml` to 485,000 bytes or more takes the next split slice
+  (slice 4) in the same PR. It does not raise the 488,000 ceiling or run another relocation round.
+- **What B-2 added.** Keyward B-2 adds:
+  - one per-merge `-target=hcloud_primary_ip.git_data_v4` and a summary line that prints the IPv4;
+  - two dispatch inputs, `unpaired_replace` and `unpaired_reason`;
+  - one `Keyward preconditions` step in each of `git_data_host_replace` and `git_data_host_create`, as a thin call into
+    `scripts/lib/git-data-keyward-preconditions.sh`;
+  - one `Keyward enroll readback` step in each of those jobs, calling `scripts/lib/keyward-enroll-readback.sh`;
+  - +55 `timeout-minutes` on both jobs (50 to 105; the S19 floor in `tests/scripts/test-git-data-boot-signal-poll.sh`
+    prices each term, the pin-load step included).
+
+  The decisions live in the two sourced scripts, not in the workflow.
+- **Measured with `wc -c`.** On `main` before B-2 the file was **474,615 bytes**. After B-2 (review fixes included) it is **478,920 bytes** (+4,305).
+  That is 6,080 bytes under the 485,000 re-arm point and 9,080 under the 488,000 ceiling, so B-2 takes no split slice.
+  `plugins/soleur/test/workflow-file-size.test.ts` asserts the file stays under 485,000 bytes, so the re-arm point is a
+  red test, not a number to remember.

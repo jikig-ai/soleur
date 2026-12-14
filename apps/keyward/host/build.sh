@@ -14,6 +14,13 @@
 # caller's GOMODCACHE, so it is a setup check, not a proof of origin. The download
 # was checked against sum.golang.org only if the module cache was empty at the time
 # (CI's repro job: setup-go cache off). A verified build also uses a fresh GOCACHE.
+# Where release builds run (D5, as amended by B-2 C6): only in keyward-host.yml's
+# repro job, once recipient.txt is filled, on both runner images, with cache off,
+# GOPROXY/GOSUMDB explicit and --verified-toolchain implied. The publish job builds
+# nothing: it downloads the ubuntu-24.04 repro artifacts and runs sha256sum -c
+# against the committed keyward-host.sha256 before any release call, so the bytes
+# it publishes are the bytes the pin names. The pin file is this script's release
+# stdout minus the `out` line.
 # Only git-tracked files are built: untracked .go, go.work or default.pgo files in
 # the tree never reach the compiler.
 # After building, the host-arch binary's own `info` must agree with the mode

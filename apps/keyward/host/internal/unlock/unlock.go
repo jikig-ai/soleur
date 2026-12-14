@@ -25,8 +25,9 @@ const MapperDir = "/dev/mapper"
 const BootIDPath = "/proc/sys/kernel/random/boot_id"
 
 // OpenGrace is how long cryptsetup open may run past the unlock deadline
-// (R-8): the whole run stays within deadline + 60 s, 240 s by default, inside
-// the reopen unit's TimeoutStartSec=300.
+// (R-8): the whole run stays within deadline + 60 s (240 s at the 180 s
+// default). The reopen unit pins --deadline 60s, so 120 s, inside its
+// `timeout -k 5 130` bound, under the unit's TimeoutStartSec=430.
 const OpenGrace = 60 * time.Second
 
 // SignFunc signs a POST body (wire.Sign in production; tests count calls).

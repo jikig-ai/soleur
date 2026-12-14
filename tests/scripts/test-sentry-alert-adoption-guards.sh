@@ -1333,7 +1333,7 @@ t_g5_2_art17_update_red() {
   fi
 }
 
-# G5-3 — the frequency-only shape (most of the 37 legacy rules).
+# G5-3 — the frequency-only shape (most of the 36 legacy rules as of #13890).
 t_g5_3_frequency_only_create_red() {
   local f; f=$(_plan "$(_trow freq_rule '["create"]' "$FREQ_ONLY")" | _write g5-3)
   local rc; rc=$(_rc bash "$TRIPWIRE" "$f")
@@ -1566,7 +1566,7 @@ t_g5_p2_transitions_create_passes() {
   fi
 }
 
-# G5-P3 — must-PASS: the 37 live legacy rules plan no-op and are untouched.
+# G5-P3 — must-PASS: the live legacy rules (36 as of #13890) plan no-op and are untouched.
 t_g5_p3_legacy_noops_pass() {
   local f; f=$(_plan "$(_trow art17_erasure_incomplete '["no-op"]' "$ART17" '{}')" \
                      "$(_trow freq_rule '["no-op"]' "$FREQ_ONLY" '{}')" | _write g5-p3)

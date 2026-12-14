@@ -56,6 +56,10 @@ locals {
     # #13620 — the keyward deploy watcher's liveness monitor, added under the two-PR rule: its findings page through
     # sentry_alert.keyward_refusal_or_watch; route this after its first apply.
     cron_keyward_deploy_watch = "route after first apply (#13620)"
+    # #13890 — keyward slice B-2's watcher (scheduled-keyward-host-watch.yml: bump watch plus the D2 live chain
+    # probe), added under the two-PR rule; the move into monitor_ids rides the B-2 evidence PR (a named row in the
+    # B-2 tracking issue #14171; #13890 closes with the merge).
+    scheduled_keyward_host_watch = "route after first apply (#14171)"
   }
 }
 
