@@ -1127,6 +1127,12 @@ also has to change those.
 - The partial-backend fallback arm of `apps/web-platform/infra/git-data-root-key/` writes a key into
   `soleur-terraform-state` that Guard 3 cannot see; the wrapper fails closed on it (`unknown` or
   `destination-not-empty`), and the only preventive guard is the latch in that root's `main.tf`.
+- The operator's own shell and home stay trusted (fix-round security F1, F3). The receiver refuses
+  Doppler redirect variables, but a `~/.doppler/.doppler.yaml` scoped `api-host`/`verify-tls` still
+  applies. The fence's `doppler run` launches and its overwrite pipe inherit the caller's environment,
+  including exported bash functions, because the shebang has no `-p`. Anyone who can write those files or
+  that environment already holds the operator's Doppler token. So this crosses no trust boundary, and it
+  is accepted rather than guarded.
 
 ### Guard 4 — the mint receiver
 

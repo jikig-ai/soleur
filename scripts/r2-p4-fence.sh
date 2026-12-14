@@ -23,11 +23,14 @@
 #   * other stops: `reason=exit rc=<n>`, `missing-line`, `timeout` (every command runs under
 #     `timeout -k 5`, STEP_TIMEOUT or WRAP_TIMEOUT seconds), `source-exit` / `shape` (overwrite-prd's
 #     gated pipe), `no-run` / `head-sha` (redispatch); a stop in overwrite-prd's write-time read, after
-#     both writes ran, is `reason=could-not-measure cause=<reason>` and is not a write failure;
+#     both writes ran, is `reason=could-not-measure cause=<reason>` and is not a write failure; a stop
+#     after overwrite-prd's first write (the secret, then the id, as scripts/r2-mint-receive.py) ends
+#     `written=TF_STATE_AWS_SECRET_ACCESS_KEY`: prd holds the new secret with the old id until a re-run;
 #   * the wrapper runs only in its launch shape: doppler run --no-fallback ... -- /usr/bin/env -u ...
 #     /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh (F8);
-#   * every gh call names the repository itself (`-R "$REPO_SLUG"`, or `gh api --hostname github.com
-#     repos/$REPO_SLUG/...`), so GH_REPO or GH_HOST in the environment cannot aim a step elsewhere;
+#   * every gh call names the host and the repository itself (`-R "github.com/$REPO_SLUG"`, or `gh api
+#     --hostname github.com repos/$REPO_SLUG/...`): gh resolves a host-less `-R owner/repo` against
+#     GH_HOST, so the host is always spelled out and neither GH_REPO nor GH_HOST can aim a step elsewhere;
 #   * a workflow toggle reads the workflow's state first and skips with `toggle workflow=<w>
 #     already=<state>` when it is already in the target state: gh disable/enable resolve only workflows
 #     in the source state, so a re-run after a partial run would otherwise stop at the first one;
@@ -227,9 +230,11 @@ run_tokens() {
 
 # stop_at <k> <reason>: the one stop line. In a measure-only step (overwrite-prd's write-time read,
 # after both writes ran) every stop is `could-not-measure`, so it is never read as a failed write.
+# After overwrite-prd's first write, the line names the key that write changed (WRITTEN).
 stop_at() {
   local r="$2"
   [[ "$MEASURE_STEP" != 1 ]] || r="could-not-measure cause=${r%% *}"
+  [[ -z "$WRITTEN" ]] || r+=" written=$WRITTEN"
   printf 'stopped sub=%s step=%d reason=%s\n' "$SUB" "$1" "$r"
   exit 1
 }
@@ -398,7 +403,7 @@ toggle() {
     printf 'toggle workflow=%s already=%s\n' "$w" "$WF_STATE"
     return 0
   fi
-  step "$verb" toggle 0 -- gh workflow "$verb" -R "$REPO_SLUG" "$w"
+  step "$verb" toggle 0 -- gh workflow "$verb" -R "github.com/$REPO_SLUG" "$w"
 }
 wf_at_target() {
   case "$1" in
@@ -421,11 +426,11 @@ sub_copy() {
   [[ "$1" != "$2" ]] || usage_exit
   OLD_TFS="$1"; NEW_TFS="$2"
   local w
-  for w in "${GATE[@]}"; do step gate status 0 -- gh run list -R "$REPO_SLUG" --workflow "$w" --limit 20 --json status --jq "$STATUS_JQ"; done
+  for w in "${GATE[@]}"; do step gate status 0 -- gh run list -R "github.com/$REPO_SLUG" --workflow "$w" --limit 20 --json status --jq "$STATUS_JQ"; done
   step disable_utc utc 1 -- "${UTC_CMD[@]}"
   for w in "${CENSUS[@]}"; do toggle disable "$w"; done
   # Re-read after the disable: a run dispatched between the first read and the disable shows here.
-  for w in "${GATE[@]}"; do step gate status 0 -- gh run list -R "$REPO_SLUG" --workflow "$w" --limit 20 --json status --jq "$STATUS_JQ"; done
+  for w in "${GATE[@]}"; do step gate status 0 -- gh run list -R "github.com/$REPO_SLUG" --workflow "$w" --limit 20 --json status --jq "$STATUS_JQ"; done
   step copy_started utc 1 -- "${UTC_CMD[@]}"
   step key-prefixes keyprefixes 1 -- "${BRANCH_RUN[@]}" "${WRAP[@]}" key-prefixes --group shared --reject-key-prefix "$OLD_TFS"
   EXPECT_LOADED="$OLD_TFS"
@@ -459,20 +464,26 @@ sub_verify() {
 
 # overwrite-prd: plan step 5, gated on the verify receipt (UI-2): verify is re-run first and must
 # print `verified count=<n> manifest=<hex>`. Then the activity base, a check-only read of both values
-# (so a failed second read cannot leave a mismatched pair), the two gated writes, and the write times.
+# (a failed or wrong-shaped read stops before either write), the two gated writes, and the write
+# times. The writes go secret first, then id, as scripts/r2-mint-receive.py. Each write reads its value
+# again, so the second write can still fail or time out after the first committed: that stop ends
+# `written=TF_STATE_AWS_SECRET_ACCESS_KEY` (prd holds the new secret with the old id), and a re-run
+# of overwrite-prd, which is idempotent, completes the pair.
 sub_overwrite_prd() {
   [[ $# == 3 ]] || usage_exit
   prefix_arg "$1"; prefix_arg "$2"
   [[ "$1" != "$2" && "$3" =~ $HEX_RE ]] || usage_exit
   verify_step "$1" "$2" "$3"
   step activity_base actbase 0 -- doppler activity --json '|' jq -r "$ACTBASE_JQ"
-  step check-id none 0 -- doppler secrets get TF_STATE_AWS_ACCESS_KEY_ID --plain -p "$DOPPLER_PROJECT" -c prd_r2_move_13199 '|?id'
   step check-secret none 0 -- doppler secrets get TF_STATE_AWS_SECRET_ACCESS_KEY --plain -p "$DOPPLER_PROJECT" -c prd_r2_move_13199 '|?secret'
-  step overwrite none 0 -- doppler secrets get TF_STATE_AWS_ACCESS_KEY_ID --plain -p "$DOPPLER_PROJECT" -c prd_r2_move_13199 \
-    '|?id' doppler secrets set TF_STATE_AWS_ACCESS_KEY_ID -p "$DOPPLER_PROJECT" -c prd --silent '>/dev/null'
+  step check-id none 0 -- doppler secrets get TF_STATE_AWS_ACCESS_KEY_ID --plain -p "$DOPPLER_PROJECT" -c prd_r2_move_13199 '|?id'
   step overwrite none 0 -- doppler secrets get TF_STATE_AWS_SECRET_ACCESS_KEY --plain -p "$DOPPLER_PROJECT" -c prd_r2_move_13199 \
     '|?secret' doppler secrets set TF_STATE_AWS_SECRET_ACCESS_KEY -p "$DOPPLER_PROJECT" -c prd --silent '>/dev/null'
+  [[ "$PRINT" == 1 ]] || WRITTEN=TF_STATE_AWS_SECRET_ACCESS_KEY
+  step overwrite none 0 -- doppler secrets get TF_STATE_AWS_ACCESS_KEY_ID --plain -p "$DOPPLER_PROJECT" -c prd_r2_move_13199 \
+    '|?id' doppler secrets set TF_STATE_AWS_ACCESS_KEY_ID -p "$DOPPLER_PROJECT" -c prd --silent '>/dev/null'
   # Both writes ran: a stop from here on is could-not-measure (re-run the read), not a write failure.
+  WRITTEN=""
   MEASURE_STEP=1
   step write_times activity 2 -- doppler activity --json '|' jq -r "$ACTIVITY_JQ"
   MEASURE_STEP=0
@@ -548,14 +559,14 @@ sub_redispatch() {
   local -a list=()
   for w in "${wfs[@]}"; do
     # shellcheck disable=SC2054  # the commas are inside one argv word: the --json field list
-    list=(gh run list -R "$REPO_SLUG" --workflow "$w" --branch main --event workflow_dispatch --limit 5 --json databaseId,headSha,createdAt --jq "$RUNROWS_JQ")
+    list=(gh run list -R "github.com/$REPO_SLUG" --workflow "$w" --branch main --event workflow_dispatch --limit 5 --json databaseId,headSha,createdAt --jq "$RUNROWS_JQ")
     MAIN_HEAD=""
     step main-head lsremote 1 -- git ls-remote origin refs/heads/main
     step dispatch_utc utc 1 -- "${UTC_CMD[@]}"
     # The run ids that exist before the dispatch; the accepted run's id must be above all of them.
     BASE_ID=0
     step baseline baseline 0 -- "${list[@]}"
-    step dispatch dispatch 0 -- gh workflow run -R "$REPO_SLUG" "$w" --ref main -f "$REDISPATCH_REASON"
+    step dispatch dispatch 0 -- gh workflow run -R "github.com/$REPO_SLUG" "$w" --ref main -f "$REDISPATCH_REASON"
     RUN_ID=""; RUN_SHA=""
     step run runrows 0 -- "${list[@]}"
     [[ "$PRINT" == 1 ]] && continue
@@ -582,7 +593,7 @@ for a in "$@"; do
   if [[ "$a" == --print ]]; then PRINT=1; else ARGS+=("$a"); fi
 done
 OLD_TFS="" NEW_TFS="" EXPECT_LOADED="" EXPECT_INDEX="" EXPECT_MANIFEST="" MAIN_HEAD="" RUN_ID="" RUN_SHA="" BODY="" L_REQ=0
-WF_STATE="" ACT_BASE="" BASE_ID=0 MEASURE_STEP=0
+WF_STATE="" ACT_BASE="" BASE_ID=0 MEASURE_STEP=0 WRITTEN=""
 WORDS=()
 # The wrapper path is relative (scripts/r2-state-move.sh): run from the checkout this file is in.
 cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.."

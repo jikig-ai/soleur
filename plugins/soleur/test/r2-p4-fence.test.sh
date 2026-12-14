@@ -173,9 +173,20 @@ set -euo pipefail
 . "$R2P4F_BIN/_common.sh"
 rec gh "$@"
 a="$*"; sub="${R2P4F_SUB:-}"
-# Every modelled call names the repository: `-R jikig-ai/soleur`, or gh api with --hostname and the
-# slug in the path. A call without it matches nothing below and is refused (S6).
-R="-R jikig-ai/soleur"
+# The host real gh would talk to (S6): HOST of `-R HOST/OWNER/REPO`, else gh api's --hostname, else
+# GH_HOST (gh's documented fallback for a host-less repo), else github.com. Recorded per call; a call
+# aimed anywhere but github.com is refused.
+gh_host="${GH_HOST:-github.com}" prev=""
+for t in "$@"; do
+  if [[ "$prev" == -R && "$t" == */*/* ]]; then gh_host="${t%%/*}"; fi
+  if [[ "$prev" == --hostname ]]; then gh_host="$t"; fi
+  prev="$t"
+done
+printf '%s\n' "$gh_host" >>"$R2P4F_STATE/ghhosts"
+[[ "$gh_host" == github.com ]] || refuse gh "$@"
+# Every modelled call names the repository: `-R github.com/jikig-ai/soleur`, or gh api with
+# --hostname and the slug in the path. A call without it matches nothing below and is refused (S6).
+R="-R github.com/jikig-ai/soleur"
 rows_jq='.[]|"\(.databaseId) \(.headSha) \(.createdAt)"'
 # A workflow's state, as gh's resolution sees it. copy starts from active (pre-disabled:<w> models a
 # re-run after a partial disable); enable-staged starts from disabled_manually (pre-active:<w>).
@@ -272,8 +283,14 @@ case "$sub:$a" in
     printf '%s\n' "$R2P4F_IDV"; exit 0 ;;
   "overwrite-prd:secrets set TF_STATE_AWS_ACCESS_KEY_ID -p $P -c prd --silent" | \
   "overwrite-prd:secrets set TF_STATE_AWS_SECRET_ACCESS_KEY -p $P -c prd --silent")
-    d="$(sha256sum)"; printf 'set %s %s\n' "$3" "${d%% *}" >>"$R2P4F_SETS"
-    rec doppler "$@"; echo "set-output-discarded"; exit 0 ;;
+    # set-fail-id: the id's set fails without writing; set-hang-id: it commits, then hangs past the
+    # step timeout (a kill that lands after Doppler committed).
+    d="$(sha256sum)"
+    if scn_has set-fail-id && [[ "$3" == TF_STATE_AWS_ACCESS_KEY_ID ]]; then rec doppler "$@"; exit 1; fi
+    printf 'set %s %s\n' "$3" "${d%% *}" >>"$R2P4F_SETS"
+    rec doppler "$@"
+    if scn_has set-hang-id && [[ "$3" == TF_STATE_AWS_ACCESS_KEY_ID ]]; then /usr/bin/sleep 20; fi
+    echo "set-output-discarded"; exit 0 ;;
   "overwrite-prd:activity --json")
     rec doppler "$@"
     # Workplace-wide feed, newest first. Before the writes: a0 (an earlier prd write of this project)
@@ -359,9 +376,9 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ "$group" == shared ]] || refuse wrapper "$mode"
-# Each say body is also appended to the suite-wide say log; the TD2 parity row matches every body
-# against the say/die formats of the real scripts/r2-state-move.sh.
-say() { printf '%s\n' "$*" >>"$R2P4F_SAYLOG"; printf '%s %s\n' "$TS" "$*"; }
+# Each say body is also appended to the suite-wide say log, tagged with its mode; the TD2 parity row
+# matches every body against the say/die formats the real scripts/r2-state-move.sh reaches in that mode.
+say() { printf '%s\t%s\n' "$mode" "$*" >>"$R2P4F_SAYLOG"; printf '%s %s\n' "$TS" "$*"; }
 sha() { printf '%064d' "$1"; }
 lin="5f0c3a1e-7b2d-4c8e-9a6f-0d1e2f3a4b5c"
 case "$mode" in
@@ -436,7 +453,7 @@ fence_run() {
   mkdir -p "$RUN/scripts" "$RUN/home"
   if [[ -f "$script" ]]; then cp "$script" "$RUN/scripts/r2-p4-fence.sh"; fi
   cp "$FAKES/r2-state-move.sh" "$RUN/scripts/r2-state-move.sh"
-  : >"$RUN/log"; : >"$RUN/refusals"; : >"$RUN/wlog"; : >"$RUN/sets"; : >"$RUN/sleeps"
+  : >"$RUN/log"; : >"$RUN/refusals"; : >"$RUN/wlog"; : >"$RUN/sets"; : >"$RUN/sleeps"; : >"$RUN/ghhosts"
   RC=0
   /usr/bin/env -i PATH="$FAKES/bin:/usr/bin:/bin" HOME="$RUN/home" LC_ALL=C TMPDIR="$RUN" \
     R2P4F_BIN="$FAKES/bin" R2P4F_LOG="$RUN/log" R2P4F_REFUSALS="$RUN/refusals" R2P4F_WLOG="$RUN/wlog" \
@@ -516,13 +533,13 @@ expected_seq() {
   local w r n s l
   case "$1" in
     copy)
-      for w in "${GATE[@]}"; do render gh run list -R jikig-ai/soleur --workflow "$w" --limit 20 --json status --jq '.[].status'; echo; done
+      for w in "${GATE[@]}"; do render gh run list -R github.com/jikig-ai/soleur --workflow "$w" --limit 20 --json status --jq '.[].status'; echo; done
       render "${UTC[@]}"; echo
       for w in "${CENSUS[@]}"; do
         render gh api --hostname github.com "repos/jikig-ai/soleur/actions/workflows/$w" --jq .state; echo
-        render gh workflow disable -R jikig-ai/soleur "$w"; echo
+        render gh workflow disable -R github.com/jikig-ai/soleur "$w"; echo
       done
-      for w in "${GATE[@]}"; do render gh run list -R jikig-ai/soleur --workflow "$w" --limit 20 --json status --jq '.[].status'; echo; done
+      for w in "${GATE[@]}"; do render gh run list -R github.com/jikig-ai/soleur --workflow "$w" --limit 20 --json status --jq '.[].status'; echo; done
       render "${UTC[@]}"; echo
       render "${BRANCH_RUN[@]}" "${WRAP[@]}" key-prefixes --group shared --reject-key-prefix "$OLD_TFS"; echo
       render "${PRD_RUN[@]}" "${WRAP[@]}" probe-legacy --group shared --expect open --reject-key-prefix "$NEW_TFS"; echo
@@ -535,10 +552,11 @@ expected_seq() {
     overwrite-prd)
       render "${BRANCH_RUN[@]}" "${WRAP[@]}" verify --group shared --reject-key-prefix "$OLD_TFS" --expect-key-prefix "$NEW_TFS" --receipt-manifest "$HEX"; echo
       render doppler activity --json; echo
-      for n in TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY; do
+      # Secret first, then id, as scripts/r2-mint-receive.py writes them.
+      for n in TF_STATE_AWS_SECRET_ACCESS_KEY TF_STATE_AWS_ACCESS_KEY_ID; do
         render doppler secrets get "$n" --plain -p soleur-infra-privileged -c prd_r2_move_13199; echo
       done
-      for n in TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY; do
+      for n in TF_STATE_AWS_SECRET_ACCESS_KEY TF_STATE_AWS_ACCESS_KEY_ID; do
         render doppler secrets get "$n" --plain -p soleur-infra-privileged -c prd_r2_move_13199; echo
         render doppler secrets set "$n" -p soleur-infra-privileged -c prd --silent; echo
       done
@@ -562,7 +580,7 @@ expected_seq() {
     enable-staged)
       for w in "${STAGED[@]}"; do
         render gh api --hostname github.com "repos/jikig-ai/soleur/actions/workflows/$w" --jq .state; echo
-        render gh workflow enable -R jikig-ai/soleur "$w"; echo
+        render gh workflow enable -R github.com/jikig-ai/soleur "$w"; echo
       done
       for w in "${STAGED[@]}"; do render gh api --hostname github.com "repos/jikig-ai/soleur/actions/workflows/$w" --jq .state; echo; done
       render "${UTC[@]}"; echo ;;
@@ -570,9 +588,9 @@ expected_seq() {
       for w in apply-github-infra.yml apply-sentry-infra.yml; do
         render git ls-remote origin refs/heads/main; echo
         render "${UTC[@]}"; echo
-        render gh run list -R jikig-ai/soleur --workflow "$w" --branch main --event workflow_dispatch --limit 5 --json databaseId,headSha,createdAt --jq "$RUNROWS_JQ"; echo
-        render gh workflow run -R jikig-ai/soleur "$w" --ref main -f "$REASON"; echo
-        render gh run list -R jikig-ai/soleur --workflow "$w" --branch main --event workflow_dispatch --limit 5 --json databaseId,headSha,createdAt --jq "$RUNROWS_JQ"; echo
+        render gh run list -R github.com/jikig-ai/soleur --workflow "$w" --branch main --event workflow_dispatch --limit 5 --json databaseId,headSha,createdAt --jq "$RUNROWS_JQ"; echo
+        render gh workflow run -R github.com/jikig-ai/soleur "$w" --ref main -f "$REASON"; echo
+        render gh run list -R github.com/jikig-ai/soleur --workflow "$w" --branch main --event workflow_dispatch --limit 5 --json databaseId,headSha,createdAt --jq "$RUNROWS_JQ"; echo
       done ;;
   esac
 }
@@ -748,7 +766,7 @@ for sub in "${SUBS[@]}"; do
 done
 fence_run "$FENCE" overwrite-prd "" -- overwrite-prd "$OLD_TFS" "$NEW_TFS" "$HEX"
 _want_sets="$(d1="$(printf '%s' "$IDV" | sha256sum)"; d2="$(printf '%s' "$SECV" | sha256sum)"
-  printf 'set TF_STATE_AWS_ACCESS_KEY_ID %s\nset TF_STATE_AWS_SECRET_ACCESS_KEY %s\n' "${d1%% *}" "${d2%% *}")"
+  printf 'set TF_STATE_AWS_SECRET_ACCESS_KEY %s\nset TF_STATE_AWS_ACCESS_KEY_ID %s\n' "${d2%% *}" "${d1%% *}")"
 assert_eq "$_want_sets" "$(cat "$RUN/sets")" "V.pipe: each prd value reaches doppler secrets set on stdin, exactly (no trailing newline), never argv"
 assert_eq 0 "$(grep -c "set-output-discarded" "$RUN/out" || true)" "V.pipe.silent: doppler secrets set output is discarded"
 assert_eq "$(printf '%s\n' 'a1 2026-12-14T09:00:01.123Z' 'a2 2026-12-14T09:00:00.456Z')" \
@@ -794,17 +812,25 @@ assert_eq 0 "$(grep -c 'secrets get' "$RUN/log" || true)" "OW.verify.noget: no s
 expect_ok "OW.verify.final: verify without its receipt line stops at step 1" chk_stop "$FENCE" overwrite-prd verify-no-final 1 missing-line 1 "${_ow[@]}"
 expect_ok "OW.get-fail: a failed get stops at step 3 as source-exit" chk_stop "$FENCE" overwrite-prd get-fail 3 source-exit 3 "${_ow[@]}"
 expect_ok "OW.get-fail.noset: the set never ran on the failed get" _no_set
-expect_ok "OW.get-fail-secret: the secret's failed get stops at step 4, before either set (no mismatched pair)" chk_stop "$FENCE" overwrite-prd get-fail-secret 4 source-exit 4 "${_ow[@]}"
+expect_ok "OW.get-fail-secret: the secret's failed get stops at step 3, before either set (no mismatched pair)" chk_stop "$FENCE" overwrite-prd get-fail-secret 3 source-exit 3 "${_ow[@]}"
 expect_ok "OW.get-fail-secret.noset: no set ran, so prd keeps its old pair whole" _no_set
-expect_ok "OW.shape: a 33-hex access key id stops at step 3 as shape" chk_stop "$FENCE" overwrite-prd get-badshape 3 shape 3 "${_ow[@]}"
+expect_ok "OW.shape: a 33-hex access key id stops at step 4 (its check read) as shape" chk_stop "$FENCE" overwrite-prd get-badshape 4 shape 4 "${_ow[@]}"
 expect_ok "OW.shape.noset: no set ran on the wrong-shaped value" _no_set
 expect_ok "OW.stale: no new activity after both writes is could-not-measure at step 7" chk_stop "$FENCE" overwrite-prd stale-activity 7 "could-not-measure cause=unexpected-line" 9 "${_ow[@]}"
 assert_eq 2 "$(grep -c '' "$RUN/sets" || true)" "OW.stale.written: both writes ran; the stop is a read verdict, not a write failure"
 expect_ok "OW.one-new: an old entry among the newest two is could-not-measure at step 7 (Q3)" chk_stop "$FENCE" overwrite-prd one-new 7 "could-not-measure cause=unexpected-line" 9 "${_ow[@]}"
 expect_ok "OW.other-project: new prd writes of another project do not count (AN-6)" chk_stop "$FENCE" overwrite-prd other-project 7 "could-not-measure cause=unexpected-line" 9 "${_ow[@]}"
+# F4: the second write failing (or killed after it committed) leaves prd half-written; the stop names
+# the key the first write changed, so it never reads as a clean no-write.
+expect_ok "OW.half.fail: the id's failed set stops at step 6 naming the written secret" chk_stop "$FENCE" overwrite-prd set-fail-id 6 "exit rc=1 written=TF_STATE_AWS_SECRET_ACCESS_KEY" 8 "${_ow[@]}"
+assert_eq "set TF_STATE_AWS_SECRET_ACCESS_KEY" "$(cut -d' ' -f1,2 "$RUN/sets")" "OW.half.order: the secret is written first and alone (as scripts/r2-mint-receive.py)"
+_mk_ok=0
+if make_mutant owtimeout 'readonly STEP_TIMEOUT=120' 'readonly STEP_TIMEOUT=2'; then _mk_ok=1; fi
+check "$( [[ "$_mk_ok" == 1 ]] && chk_stop "$MUT" overwrite-prd set-hang-id 6 "timeout written=TF_STATE_AWS_SECRET_ACCESS_KEY" 8 "${_ow[@]}" >/dev/null && echo 0 || echo 1)" \
+  "OW.half.timeout: a timeout kill of the id's set stops at step 6 naming the written secret"
 
 echo "--- F4: one subcommand, one hold ---"
-_census_disable="$(for w in "${CENSUS[@]}"; do render gh workflow disable -R jikig-ai/soleur "$w"; echo; done)"
+_census_disable="$(for w in "${CENSUS[@]}"; do render gh workflow disable -R github.com/jikig-ai/soleur "$w"; echo; done)"
 chk_happy "$FENCE" copy >/dev/null || true
 assert_eq "$_census_disable" "$(grep '^gh workflow disable' "$RUN/log" || true)" "F4.copy: disables exactly the nine CENSUS workflows, drift included"
 chk_happy "$FENCE" enable-staged >/dev/null || true
@@ -876,7 +902,7 @@ assert_eq " -- $(render "${WRAP[@]}") key-prefixes --group shared --reject-key-p
 echo "--- F9: redispatch at main HEAD only (CTO P4-25) ---"
 expect_ok "F9.oldsha: a run whose headSha is not the captured main HEAD stops; the next workflow is not dispatched" chk_redispatch_oldsha "$FENCE"
 chk_happy "$FENCE" redispatch >/dev/null || true
-assert_eq 1 "$(grep -c '^gh workflow run -R jikig-ai/soleur apply-github-infra.yml ' "$RUN/log" || true)" "F9.dedupe: a workflow named twice is dispatched once"
+assert_eq 1 "$(grep -c '^gh workflow run -R github.com/jikig-ai/soleur apply-github-infra.yml ' "$RUN/log" || true)" "F9.dedupe: a workflow named twice is dispatched once"
 _bad_disp="$(grep '^gh workflow run ' "$RUN/log" | grep -cvE ' --ref main ' || true)"
 assert_eq 0 "$_bad_disp" "F9.ref: every dispatch is --ref main"
 assert_eq 0 "$(grep '^gh workflow run ' "$RUN/log" | grep -cE '[0-9a-f]{40}' || true)" "F9.nosha: no dispatch names a sha"
@@ -921,26 +947,37 @@ if make_mutant noskip 'if [[ "$PRINT" != 1 ]] && wf_at_target "$verb"; then' 'if
 check "$( [[ "$_mk_ok" == 1 ]] && chk_stop "$MUT" copy "pre-disabled:apply-github-infra.yml" 18 "exit rc=1" 18 >/dev/null && echo 0 || echo 1)" \
   "AN4.stub: without the skip, the re-run stops at the already-disabled workflow with exit rc=1 (the stub models gh)"
 
-echo "--- S6: every gh call names the repository ---"
+echo "--- S6: every gh call names the host and the repository ---"
 _gh_sites="$(sed -E 's/(^|[[:space:]])#.*$//' "$FENCE" | grep -oE '(^|[[:space:](])gh [a-z]+[^|;)]*' | sed -E 's/^[[:space:](]//' || true)"
 _gh_n=0; _gh_bad=0
 while IFS= read -r _s; do
   [[ -n "$_s" ]] || continue
   _gh_n=$((_gh_n + 1))
   # shellcheck disable=SC2016  # the source text is matched literally, $REPO_SLUG unexpanded
-  if [[ "$_s" == *' -R "$REPO_SLUG" '* || "$_s" == 'gh api --hostname github.com "repos/$REPO_SLUG/'* ]]; then continue; fi
-  echo "    gh call without -R: $_s"; _gh_bad=$((_gh_bad + 1))
+  if [[ "$_s" == *' -R "github.com/$REPO_SLUG" '* || "$_s" == 'gh api --hostname github.com "repos/$REPO_SLUG/'* ]]; then continue; fi
+  echo "    gh call without its host: $_s"; _gh_bad=$((_gh_bad + 1))
 done <<<"$_gh_sites"
 check "$( [[ "$_gh_n" -ge 7 && "$_gh_bad" == 0 ]] && echo 0 || echo 1)" \
-  "S6.source: every gh call site (comments stripped) passes -R \"\$REPO_SLUG\" or is gh api --hostname github.com repos/\$REPO_SLUG/ ($_gh_n sites, $_gh_bad bad)"
+  "S6.source: every gh call site (comments stripped) passes -R \"github.com/\$REPO_SLUG\" or is gh api --hostname github.com repos/\$REPO_SLUG/ ($_gh_n sites, $_gh_bad bad)"
+# chk_gh_pinned <script> <sub>: under GH_REPO and GH_HOST aimed elsewhere, the happy run still ends 0,
+# every recorded gh argv names jikig-ai/soleur with its host, and every gh call resolved to github.com
+# (the stub records the host real gh would use, GH_HOST included, and refuses any other).
+chk_gh_pinned() {
+  local -a a=()
+  mapfile -t a < <(args_for "$2")
+  fence_run "$1" "$2" "" env:GH_REPO=evil-org/evil env:GH_HOST=evil.example.invalid -- "$2" "${a[@]}"
+  [[ "$RC" == 0 && ! -s "$RUN/refusals" && -s "$RUN/ghhosts" ]] || return 1
+  [[ "$(grep -c '' "$RUN/ghhosts")" == "$(grep -c '^gh ' "$RUN/log" || true)" ]] || return 1
+  ! grep -qvx 'github.com' "$RUN/ghhosts" || return 1
+  [[ "$(grep '^gh ' "$RUN/log" | grep -cvE '^gh ([a-z]+ [a-z]+ -R github\.com/jikig-ai/soleur |api --hostname github\.com repos/jikig-ai/soleur/)' || true)" == 0 ]]
+}
 _gh_rt_bad=0
-for sub in copy enable-staged redispatch; do
-  mapfile -t _a < <(args_for "$sub")
-  fence_run "$FENCE" "$sub" "" env:GH_REPO=evil-org/evil env:GH_HOST=evil.example.invalid -- "$sub" "${_a[@]}"
-  [[ "$RC" == 0 && ! -s "$RUN/refusals" ]] || _gh_rt_bad=$((_gh_rt_bad + 1))
-  _gh_rt_bad=$((_gh_rt_bad + $(grep '^gh ' "$RUN/log" | grep -cvE '^gh ([a-z]+ [a-z]+ -R jikig-ai/soleur |api --hostname github\.com repos/jikig-ai/soleur/)' || true)))
-done
-assert_eq 0 "$_gh_rt_bad" "S6.argv: with GH_REPO and GH_HOST set, every recorded gh argv names jikig-ai/soleur on github.com"
+for sub in copy enable-staged redispatch; do chk_gh_pinned "$FENCE" "$sub" || _gh_rt_bad=$((_gh_rt_bad + 1)); done
+assert_eq 0 "$_gh_rt_bad" "S6.argv: with GH_REPO and GH_HOST set, every gh call names jikig-ai/soleur and resolves to github.com"
+_mk_ok=0
+if make_mutant ghhost 'gh workflow "$verb" -R "github.com/$REPO_SLUG" "$w"' 'gh workflow "$verb" -R "$REPO_SLUG" "$w"'; then _mk_ok=1; fi
+check "$( [[ "$_mk_ok" == 1 ]] && ! chk_gh_pinned "$MUT" copy >/dev/null && grep -qx 'evil.example.invalid' "$RUN/ghhosts" && echo 0 || echo 1)" \
+  "S6.host: a toggle with a host-less -R follows GH_HOST, and the stub reds it (the F2 regression)"
 
 echo "--- PERF2: a hung command stops with reason=timeout ---"
 _mk_ok=0
@@ -1031,7 +1068,7 @@ _mk print 'if [[ "$PRINT" == 1 ]]; then' 'if [[ "$PRINT" == 2 ]]; then'
 mut_caught print chk_print_none "$MUT" copy
 _mk unexpected 'if accept_line "$chk" "$line"; then' 'if accept_line "$chk" "$line" || true; then'
 mut_caught unexpected chk_stop "$MUT" copy canary 43 unexpected-line 43
-_mk repo 'step "$verb" toggle 0 -- gh workflow "$verb" -R "$REPO_SLUG" "$w"' 'step "$verb" toggle 0 -- gh workflow "$verb" "$w"'
+_mk repo 'step "$verb" toggle 0 -- gh workflow "$verb" -R "github.com/$REPO_SLUG" "$w"' 'step "$verb" toggle 0 -- gh workflow "$verb" "$w"'
 mut_caught repo chk_happy "$MUT" copy
 _mk verdict 'verdict="$(wrapper_verdict "$chk" "$line")" ||' 'false ||'
 mut_caught verdict chk_stop "$MUT" probe-revoked clock 1 "wrapper-error-clock wrapper_rc=2" 1
@@ -1055,31 +1092,135 @@ _mk span 'sub_overwrite_prd() {' 'sub_overwrite_prd() {
   step enable toggle 0 -- gh workflow enable apply-github-infra.yml'
 mut_caught span chk_happy "$MUT" overwrite-prd
 
-echo "--- TD2: the fake wrapper speaks only the real wrapper's say formats ---"
-# Every say body the fake wrapper printed in this run (all scenarios above, the say log) must be
-# producible by a `say "..."` / `die "..."` format of the real scripts/r2-state-move.sh: a format's
-# $IDX is ` index=<n>` or nothing, any other expansion is one non-space token, the rest is literal.
+echo "--- TD2: the fake wrapper speaks only the real wrapper's say formats, mode by mode ---"
+# Every say body the fake wrapper printed for mode M (the say log, tagged by mode, over all the
+# scenarios above) must be producible by a `say "..."` / `die "..."` format the real
+# scripts/r2-state-move.sh reaches in mode M: its top level (key-prefixes lives there; the top level's
+# own mode_* dispatch is not followed), plus the function its `shared:M)` / `*:M)` dispatch row runs and
+# every function that one calls, transitively. A format's $IDX is ` index=<n>` or nothing, any other
+# expansion is one non-space token, the rest is literal. Keyed by mode, a wording change at one site
+# reds even when another mode still prints the same words (TD-F1).
 _real_wrapper="$REPO_ROOT/scripts/r2-state-move.sh"
 fmt_re() {
   printf '%s' "$1" | sed -E -e 's/\$IDX/\x01/g' -e 's/\$\(\([^)]*\)\)/\x02/g' -e 's/\$\{[^}]*\}/\x02/g' \
     -e 's/\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9]/\x02/g' -e 's/[.*^$+?(){}|]/\\&/g' -e 's/\[/\\[/g' -e 's/\]/\\]/g' \
     -e 's/\x01/( index=[0-9]+)?/g' -e 's/\x02/[^ ]*/g'
 }
-_fmt_res=()
-while IFS= read -r _fmt; do
-  [[ -n "$_fmt" && "$_fmt" != '$@' ]] || continue
-  _fmt_res+=("^$(fmt_re "$_fmt")\$")
-done < <(grep -oE '(^|[^a-z_])(say|die) "[^"]*"' "$_real_wrapper" | sed -E 's/^.*(say|die) "(.*)"$/\2/' | sort -u)
-say_known() { local b="$1" r; for r in "${_fmt_res[@]}"; do [[ "$b" =~ $r ]] && return 0; done; return 1; }
-assert_eq "0 1" "$(tv say_known 'listing ok side=legacy count=10') $(tv say_known 'copied index=1 bogus=1')" \
-  "TD2.instrument: a real format matches and a made-up body does not"
-_bodies=0; _unknown=0
-while IFS= read -r _b; do
-  _bodies=$((_bodies + 1))
-  say_known "$_b" || { echo "    no real format produces: $_b"; _unknown=$((_unknown + 1)); }
-done < <(sort -u "$SAYLOG")
-check "$( [[ "${#_fmt_res[@]}" -ge 60 && "$_bodies" -ge 25 && "$_unknown" == 0 ]] && echo 0 || echo 1)" \
-  "TD2.parity: each of the fake's $_bodies distinct say bodies matches one of the real wrapper's ${#_fmt_res[@]} formats ($_unknown unmatched)"
+TD2_DIR="$SUITE_ROOT/td2"
+assert_fixture_dir "$TD2_DIR"
+mkdir -p "$TD2_DIR"
+# reach.awk -v root=<function|->: prints the code reachable from the top level plus <root>. Comment
+# lines and heredoc bodies are skipped. A call is a defined function's name as a whole word, with - and
+# . as word characters (so copy-and-prove is not a call of prove).
+cat >"$TD2_DIR/reach.awk" <<'AWK'
+hd != "" { if ($0 == hd) hd = ""; next }
+/^[[:space:]]*#/ { next }
+{
+  if (match($0, /<<-?'?[A-Z_]+'?/)) { hd = substr($0, RSTART, RLENGTH); gsub(/[<'-]/, "", hd) }
+  if (fn == "" && match($0, /^[a-z_0-9]+\(\) *\{/)) {
+    name = substr($0, 1, index($0, "(") - 1); def[name] = 1; body[name] = $0
+    if ($0 !~ /\{[[:space:]]*$/ && $0 ~ /\}[[:space:]]*$/) next
+    fn = name; next
+  }
+  if (fn != "") { body[fn] = body[fn] "\n" $0; if ($0 ~ /^\}/) fn = ""; next }
+  top = top "\n" $0
+}
+function refs(s, skipmode,   id) {
+  while (match(s, /[-.a-z_0-9]+/)) {
+    id = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+    if ((id in def) && !(id in seen) && !(skipmode && id ~ /^mode_/)) { seen[id] = 1; q[++n] = id }
+  }
+}
+END {
+  n = 0; refs(top, 1); print top
+  if (root != "-") {
+    if (!(root in def)) { print "NO-SUCH-ROOT " root > "/dev/stderr"; exit 3 }
+    if (!(root in seen)) { seen[root] = 1; q[++n] = root }
+  }
+  for (i = 1; i <= n; i++) { print body[q[i]]; refs(body[q[i]], 0) }
+}
+AWK
+# td2_root <wrapper> <mode>: the function the wrapper's dispatch runs for <mode> in the shared group;
+# `-` (top level only) for key-prefixes, which has no dispatch row; empty when there is none.
+td2_root() {
+  if [[ "$2" == key-prefixes ]]; then echo -; return 0; fi
+  sed -nE "s/^  (shared|\\*):$2\\) (mode_[a-z_]+) ;;\$/\\2/p" "$1" | head -1
+}
+# td2_formats <wrapper> <root>: one anchored regex per format reachable from <root>.
+td2_formats() {
+  local f
+  while IFS= read -r f; do
+    [[ -n "$f" && "$f" != '$@' ]] || continue
+    printf '^%s$\n' "$(fmt_re "$f")"
+  done < <(awk -v root="$2" -f "$TD2_DIR/reach.awk" "$1" | grep -oE '(^|[^a-z_])(say|die) "[^"]*"' \
+    | sed -E 's/^.*(say|die) "(.*)"$/\2/' | sort -u)
+}
+# td2_known <wrapper> <mode> <body>: some format the wrapper reaches in <mode> produces <body>.
+td2_known() {
+  local root r; local -a res=()
+  root="$(td2_root "$1" "$2")"; [[ -n "$root" ]] || return 1
+  mapfile -t res < <(td2_formats "$1" "$root")
+  for r in "${res[@]}"; do [[ "$3" =~ $r ]] && return 0; done
+  return 1
+}
+# td2_parity <wrapper>: sets TD2_MODES, TD2_NOROOT, TD2_BODIES, TD2_MINFMT and TD2_UNMATCHED (each
+# unmatched body is listed) for the say log against <wrapper>.
+td2_parity() {
+  local w="$1" m root b r hit; local -a res=()
+  TD2_MODES=0; TD2_NOROOT=0; TD2_BODIES=0; TD2_MINFMT=999; TD2_UNMATCHED=0
+  for m in $(cut -f1 "$SAYLOG" | sort -u); do
+    TD2_MODES=$((TD2_MODES + 1))
+    root="$(td2_root "$w" "$m")"
+    res=()
+    if [[ -n "$root" ]]; then mapfile -t res < <(td2_formats "$w" "$root"); else TD2_NOROOT=$((TD2_NOROOT + 1)); fi
+    if ((${#res[@]} < TD2_MINFMT)); then TD2_MINFMT=${#res[@]}; fi
+    while IFS= read -r b; do
+      TD2_BODIES=$((TD2_BODIES + 1)); hit=0
+      for r in "${res[@]}"; do if [[ "$b" =~ $r ]]; then hit=1; break; fi; done
+      if ((hit == 0)); then echo "    $m: no real format produces: $b"; TD2_UNMATCHED=$((TD2_UNMATCHED + 1)); fi
+    done < <(awk -F'\t' -v m="$m" '$1 == m { print substr($0, length(m) + 2) }' "$SAYLOG" | sort -u)
+  done
+}
+assert_eq "0 1 0 1" "$(tv td2_known "$_real_wrapper" copy-and-prove 'listing ok side=legacy count=10') $(tv td2_known "$_real_wrapper" copy-and-prove 'copied index=1 bogus=1') $(tv td2_known "$_real_wrapper" verify "verified count=9 manifest=$HEX") $(tv td2_known "$_real_wrapper" copy-and-prove "verified count=9 manifest=$HEX")" \
+  "TD2.instrument: a real format matches in its mode, a made-up body does not, and verify's receipt is not a copy-and-prove line"
+td2_parity "$_real_wrapper"
+check "$( [[ "$TD2_MODES" -ge 6 && "$TD2_NOROOT" == 0 && "$TD2_MINFMT" -ge 8 && "$TD2_BODIES" -ge 25 && "$TD2_UNMATCHED" == 0 ]] && echo 0 || echo 1)" \
+  "TD2.parity: each of the fake's $TD2_BODIES distinct say bodies over $TD2_MODES modes matches a real format of its own mode ($TD2_NOROOT modes without a dispatch row, fewest formats $TD2_MINFMT, $TD2_UNMATCHED unmatched)"
+# td2_mut <name> <line-anchor> <replacement>: a copy of the real wrapper with the one line holding the
+# anchor edited, in TD2_MUT; empty when the anchor is not on exactly one line.
+td2_mut() {
+  local src
+  TD2_MUT=""
+  [[ "$(grep -cF -- "$2" "$_real_wrapper" || true)" == 1 ]] || return 0
+  src="$(cat "$_real_wrapper")"
+  TD2_MUT="$TD2_DIR/$1.sh"
+  printf '%s\n' "${src/"$2"/"$3"}" >"$TD2_MUT"
+}
+# Each mutant rewords one site whose words other modes (or the privileged group) still print; keyed
+# by mode, each must red. relist() is reached only from the privileged modes, so rewording it leaves
+# every shared path's output unchanged and must stay green (the closure does not over-reach).
+_td2_mutants=(
+  'prove-sha|"$d_sha" == "$O_SHA" ]]; then say "sha256 equal$IDX"|"$d_sha" == "$O_SHA" ]]; then say "sha256 same$IDX"'
+  'prove-lineage|    say "lineage equal$IDX"|    say "lineage equal"'
+  'copy-count|say "copied count=|say "copied total='
+  'copy-listing|if ((fails == 0)); then say "listing unchanged side=legacy"|if ((fails == 0)); then say "listing same side=legacy"'
+  'verify-listing|if ((ok == 1)); then say "listing unchanged side=legacy"|if ((ok == 1)); then say "listing same side=legacy"'
+  'verify-sha|elif [[ "$s_sha" == "$O_SHA" ]]; then say "sha256 equal$IDX"|elif [[ "$s_sha" == "$O_SHA" ]]; then say "sha256 same$IDX"'
+)
+for _m in "${_td2_mutants[@]}"; do
+  IFS='|' read -r _mn _ma _mr <<<"$_m"
+  td2_mut "$_mn" "$_ma" "$_mr"
+  if [[ -z "$TD2_MUT" ]]; then ko "TD2.mut.$_mn: anchor on exactly one line of the real wrapper"; continue; fi
+  td2_parity "$TD2_MUT" >/dev/null
+  check "$( ((TD2_UNMATCHED > 0)) && echo 0 || echo 1)" "TD2.mut.$_mn: rewording that one site reds the per-mode parity ($TD2_UNMATCHED unmatched)"
+done
+td2_mut relist-only 'then say "listing unchanged side=legacy"; else say "listing equal side=legacy"' 'then say "listing same side=legacy"; else say "listing equal side=legacy"'
+if [[ -z "$TD2_MUT" ]]; then ko "TD2.scope: relist anchor on exactly one line of the real wrapper"
+else
+  td2_parity "$TD2_MUT" >/dev/null
+  check "$( [[ "$TD2_UNMATCHED" == 0 && "$(td2_root "$_real_wrapper" copy-and-prove)" == mode_copy_shared ]] && echo 0 || echo 1)" \
+    "TD2.scope: rewording relist() (privileged-only) leaves the shared parity green ($TD2_UNMATCHED unmatched)"
+fi
 
 # --- FH4: floor --------------------------------------------------------------------------------
 # The assertion-count floor first: the literal bound and the counter sum sit on the simple-assignment
@@ -1088,7 +1229,7 @@ check "$( [[ "${#_fmt_res[@]}" -ge 60 && "$_bodies" -ge 25 && "$_unknown" == 0 ]
 # FH4 assertion below, so its bound is print_results' N minus that one row.
 # shellcheck disable=SC2031  # the real counters; only the I.6 probe ran in a subshell
 _fh4_ran=$((PASS + FAIL))
-R2P4F_FLOOR_MIN=198
+R2P4F_FLOOR_MIN=209
 if ((_fh4_ran < R2P4F_FLOOR_MIN)); then
   printf 'FH4: %d assertions ran, floor is %d\n' "$_fh4_ran" "$R2P4F_FLOOR_MIN"
   exit 1
@@ -1104,4 +1245,4 @@ if [[ "$_floor_lines" == 1 && "$_bare_lines" == 0 && -n "$_floor_val" ]] && ((_f
 fi
 assert_eq 1 "$_floor_ok" "FH4: one print_results <N> with N > $R2P4F_FLOOR_MIN, no bare call (floored=$_floor_lines bare=$_bare_lines N=${_floor_val:-none})"
 
-print_results 199
+print_results 210

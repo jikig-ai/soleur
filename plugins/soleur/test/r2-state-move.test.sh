@@ -1799,6 +1799,13 @@ s_val_case "vmodule" '.resources[0].module = "module.x"' "refused reason=validat
 s_val_case "vmode" '.resources[0].mode = "data"' "refused reason=validator index=1"
 s_val_case "vindex" '.resources[0].instances[0].index_key = 0' "refused reason=validator index=1"
 s_val_case "vtwo" '.resources[0].instances += [.resources[0].instances[0]]' "refused reason=validator index=1"
+# TD-F2: the pin's remaining conjuncts. vtype keeps the pinned name and changes only the type; vdupres
+# makes two resources match the pin (`($r | length) == 1`); vinst-obj and vinst-num make instances a
+# one-entry object, then an array whose one entry is not an object.
+s_val_case "vtype" '.resources[0].type = "hcloud_server"' "refused reason=validator index=1"
+s_val_case "vdupres" '.resources += [.resources[0]]' "refused reason=validator index=1"
+s_val_case "vinst-obj" '.resources[0].instances = {"x": .resources[0].instances[0]}' "refused reason=validator index=1"
+s_val_case "vinst-num" '.resources[0].instances = [1]' "refused reason=validator index=1"
 # TD4: a body swap between indices 4 and 5 is refused at index 4, after indices 1-3 copied.
 new_run_s "TD4-swap45" copy-and-prove
 seed_legacy_full
@@ -1889,6 +1896,14 @@ run_s branch "${s_verify_args[@]}"
 assert_eq 2 "$W_RC" "D4: a 500 on a Soleur read exits 2"
 assert_eq 1 "$(grep -cE '^error code=500( reason=transfer)? side=soleur index=5$' <<<"$W_OUT" || true)" "D4: prints one error code=500 line for index 5"
 assert_not_out "sha256 differ absent side=soleur index=5" "D4: a 500 is never reported as absent"
+# TD-F3: only a 404 is absent. A 403 on the same allow-404 read is a refused read, not a measured
+# absence: it exits 2 (could not measure), never 1 with `differ absent`.
+new_run_s "D4-verify-403" verify "{\"overrides\": {\"GET:soleur:$(s_key 5)\": [{\"status\": 403}]}}"
+seed_legacy_full; seed_copy soleur
+run_s branch "${s_verify_args[@]}"
+assert_eq 2 "$W_RC" "D4: a 403 on an allow-404 Soleur read exits 2 (could not measure)"
+assert_eq 1 "$(grep -cE '^error code=403( reason=transfer)? side=soleur index=5$' <<<"$W_OUT" || true)" "D4: prints one error code=403 line for index 5"
+assert_not_out "sha256 differ absent side=soleur index=5" "D4: a 403 is never reported as absent"
 
 # ---- G16: state-meta --object <n> -----------------------------------------------------------------
 echo "--- G16: state-meta --object ---"
@@ -2622,7 +2637,7 @@ assert_eq 0 "$(printf '  # condition = var.cf_account_id != "%s"\n' "$LEGACY_ACC
 # ---- S.floor: the suite's own floor call (AC9b survivors H3c/H3d/H3e, 2026-12-13) -----------------
 # Exactly one column-0 `print_results <N>` call, no bare one, and N at least R2SM_FLOOR_MIN. The
 # minimum is a separate literal so a mutant that lowers the floor alone is caught.
-R2SM_FLOOR_MIN=2878
+R2SM_FLOOR_MIN=2893
 _self="${BASH_SOURCE[0]}"
 _floor_lines="$(grep -cE '^print_results [0-9]+$' "$_self" || true)"
 _bare_lines="$(grep -cE '^[[:space:]]*print_results[[:space:]]*$' "$_self" || true)"
@@ -2638,4 +2653,4 @@ echo "--- row 23: suite-wide ---"
 assert_eq 0 "$LEGACY_WRITES" "23: zero PUT/DELETE/POST requests reached the legacy host across every run"
 assert_eq 0 "$(tv "$RUN_N" -ge 214)" "floor: at least 214 wrapper runs executed (got $RUN_N)"
 
-print_results 2878
+print_results 2893
