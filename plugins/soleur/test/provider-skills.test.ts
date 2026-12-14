@@ -27,12 +27,13 @@ import {
   downloadTarball,
   findForeignLicenseMarker,
   FOREIGN_LICENSE_PROSE_RE,
-  FRONTMATTER_LICENSE_KEY_RE,
+  FRONTMATTER_CANONICAL_LICENSE_RE,
   GOOGLE_ISSUE_TRACKER_URL_RE,
   GOOGLE_REPORTING_ISSUES_RULE,
   HEADING_STRIP_RULES,
   hydrateProvider,
   KNOWN_MOD_HEADERS,
+  LICENSE_TOKEN_DETAIL,
   MIT_MOD_HEADER,
   MOD_HEADER_BY_LICENSE,
   modHeaderFor,
@@ -2168,9 +2169,9 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
     expect(msg).toBe(flm(TF_A, 3, SPDX_DETAIL("MPL-2.0")));
   });
 
-  test("row2: a nested frontmatter license value naming another license fails verify", async () => {
+  test("row2: a nested frontmatter license key fails verify (only a column-0 canonical line may carry the token)", async () => {
     const msg = await tfTamperedVerify({ [TF_A]: "# A\n" }, { [TF_A]: "---\nname: a\nmetadata:\n  license: Apache-2.0\n---\n# A\n" });
-    expect(msg).toBe(flm(TF_A, 4, FM_DETAIL("MPL-2.0")));
+    expect(msg).toBe(flm(TF_A, 4, LICENSE_TOKEN_DETAIL));
   });
 
   test("row3: Business Source License prose fails verify", async () => {
@@ -2183,13 +2184,13 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
     expect(msg).toBe(flm(TF_B, 3, BUSL_DETAIL));
   });
 
-  test("row4b: every occurrence is checked, so the second SPDX line or nested key is named", () => {
+  test("row4b: every occurrence is checked, so the second SPDX line or the nested key is named", () => {
     expect(
       findForeignLicenseMarker("<!-- SPDX-License-Identifier: MPL-2.0 -->\n\n<!-- SPDX-License-Identifier: GPL-3.0-only -->\n", "MPL-2.0"),
     ).toEqual({ line: 3, detail: SPDX_DETAIL("MPL-2.0") });
     expect(findForeignLicenseMarker("---\nlicense: MPL-2.0\nmetadata:\n  license: Apache-2.0\n---\n# A\n", "MPL-2.0")).toEqual({
       line: 4,
-      detail: FM_DETAIL("MPL-2.0"),
+      detail: LICENSE_TOKEN_DETAIL,
     });
   });
 
@@ -2198,84 +2199,93 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
   });
 
   test.each([
-    ["an SPDX expression in the license key", "---\nlicense: MPL-2.0 OR GPL-3.0\n---\n# A\n", 2, FM_DETAIL("MPL-2.0")],
-    ["a quoted license key naming another license", '---\n"license": Apache-2.0\n---\n# A\n', 2, FM_DETAIL("MPL-2.0")],
-    ["a flow mapping", "---\nmetadata: {license: MIT}\n---\n# A\n", 2, FM_DETAIL("MPL-2.0")],
     ["an unparseable frontmatter", "---\nname: a\n# never closed\n", 1, FM_UNPARSED],
     ["HashiCorp's BSL 1.1 wording", "# A\n\nThe CLI moved to the BSL 1.1.\n", 3, BUSL_DETAIL],
     ["the British spelling", "# A\nBusiness Source Licence\n", 2, BUSL_DETAIL],
-    ["a non-breaking hyphen", "# A\nBUSL\u20111.1\n", 2, BUSL_DETAIL],
-    ["full-width letters (NFKC)", "# A\n\uFF22\uFF35\uFF33\uFF2C-1.1\n", 2, BUSL_DETAIL],
+    ["a non-breaking hyphen", "# A\nBUSL‑1.1\n", 2, BUSL_DETAIL],
+    ["full-width letters (NFKC)", "# A\nＢＵＳＬ-1.1\n", 2, BUSL_DETAIL],
     ["an SPDX expression on an SPDX line", "// SPDX-License-Identifier: MPL-2.0 OR MIT\n", 1, SPDX_DETAIL("MPL-2.0")],
     ["BUSL with no separator", "# A\nSee BUSL1.1.\n", 2, BUSL_DETAIL],
-  ])("row4e fail-open form: %s is foreign in an MPL pack", (_name, text, line, detail) => {
+    ["two SPDX keys on one line, the pack's own last", "<!-- SPDX-License-Identifier: GPL-3.0-only --> <!-- SPDX-License-Identifier: MPL-2.0 -->\n", 1, SPDX_DETAIL("MPL-2.0")],
+    ["an opener with a trailing space, never closed", "--- \nname: a\n# never closed\n", 1, FM_UNPARSED],
+    ["an opener with a word, never closed", "---yaml\nname: a\n", 1, FM_UNPARSED],
+    ["a bare carriage return hiding a key", "---\nname: a\rlicense: Apache-2.0\n---\n# A\n", 1, FM_UNPARSED],
+    ["a bare carriage return on the opener line", "---\rlicense: GPL-3.0-only\n---\n", 1, FM_UNPARSED],
+  ])("row4e body and parse markers: %s is foreign in an MPL pack", (_name, text, line, detail) => {
     expect(findForeignLicenseMarker(text, "MPL-2.0")).toEqual({ line, detail });
   });
 
-  test("row4c parsing forms: quoted and commented values pass; a BOM does not hide frontmatter; a block scalar is foreign", () => {
-    expect(findForeignLicenseMarker('---\nlicense: "MIT"\n---\n# A\n', "MIT")).toBeNull();
-    expect(findForeignLicenseMarker("---\nlicense: MIT # note\n---\n# A\n", "MIT")).toBeNull();
-    expect(findForeignLicenseMarker("\uFEFF---\nlicense: Apache-2.0\n---\n# A\n", "MIT")).toEqual({ line: 2, detail: FM_DETAIL("MIT") });
-    expect(findForeignLicenseMarker("---\nlicense: >-\n  MIT\n---\n# A\n", "MIT")).toEqual({ line: 2, detail: FM_DETAIL("MIT") });
-    expect(findForeignLicenseMarker("/* SPDX-License-Identifier: MIT */\n", "MIT")).toBeNull();
+  test.each([
+    ["a plain SPDX line", "// SPDX-License-Identifier: MPL-2.0\n"],
+    ["an SPDX line in a block comment", "/* SPDX-License-Identifier: MPL-2.0 */\n"],
+    ["a BUSL-like token inside a longer word and version", "# A\nMBUSL-1.10 is a part number.\n"],
+    ["a BUSL-like token after a letter", "# A\nMBUSL-1.1 is a part number.\n"],
+    ["a BUSL-like token with a longer version", "# A\nBUSL-1.10 is a part number.\n"],
+    ["a closed opener with a trailing space", "--- \nname: a\n---\n# A\n"],
+    ["a closed opener with a word", "---yaml\nname: a\n---\n# A\n"],
+  ])("row4e must-PASS partner: %s in an MPL pack", (_name, text) => {
+    expect(findForeignLicenseMarker(text, "MPL-2.0")).toBeNull();
+  });
+
+  // The canonical-line rule (ADR-347 Amendment (3) item 2): inside frontmatter, a line holding the
+  // token `licen[cs]` must be a column-0 `license: <SPDX>` line naming the pack's own license, with no
+  // indented continuation and no second such line. Each reviewer repro is a must-fail row; the
+  // must-pass partners below are the canonical forms.
+  const CONT_DETAIL = "frontmatter license value continues on the next line";
+  const DUP_DETAIL = "frontmatter license key appears more than once";
+  test.each([
+    ["an anchor on the key", "---\n&a license: GPL-3.0-only\n---\n# A\n", 2, LICENSE_TOKEN_DETAIL],
+    ["a tag on the key", "---\n!!str license: GPL-3.0-only\n---\n# A\n", 2, LICENSE_TOKEN_DETAIL],
+    ["a nested key", "---\nmetadata:\n  license: GPL-3.0-only\n---\n# A\n", 3, LICENSE_TOKEN_DETAIL],
+    ["a flow mapping", "---\nm: {license: GPL-3.0-only}\n---\n# A\n", 2, LICENSE_TOKEN_DETAIL],
+    ["a flow mapping whose quoted scalar holds an escaped quote and a newline", "---\nm: {a: 'it''s}\n  x', license: GPL-3.0-only}\n---\n# A\n", 3, LICENSE_TOKEN_DETAIL],
+    ["a flow mapping with a column-0 comment line", "---\nm: {a: b,\n# }\n  c: d, license: GPL-3.0-only}\n---\n# A\n", 4, LICENSE_TOKEN_DETAIL],
+    ["a plain value continued on an indented line", "---\nlicense: MIT\n  AND GPL-3.0-only\n---\n# A\n", 3, CONT_DETAIL],
+    ["a plain value continued after a blank line", "---\nlicense: MIT\n\n  AND GPL-3.0-only\n---\n# A\n", 4, CONT_DETAIL],
+    ["a double-quoted value continued on the next line", '---\nlicense: "MIT\n  AND GPL-3.0-only"\n---\n# A\n', 2, LICENSE_TOKEN_DETAIL],
+    ["two license lines", "---\nlicense: MIT\nname: a\nlicense: MIT\n---\n# A\n", 4, DUP_DETAIL],
+    ["a prose mention in a description", "---\ndescription: covers licensing\n---\n# A\n", 2, LICENSE_TOKEN_DETAIL],
+    ["an escaped key", '---\n"licen\\x73e": GPL-3.0-only\n---\n# A\n', 2, LICENSE_TOKEN_DETAIL],
+    ["a key with a \\x escape on its first letter", '---\n"\\x6cicense": GPL-3.0-only\n---\n# A\n', 2, LICENSE_TOKEN_DETAIL],
+    ["a key with a \\u escape", '---\n"lic\\u0065nse": GPL-3.0-only\n---\n# A\n', 2, LICENSE_TOKEN_DETAIL],
+    ["a key with a \\U escape", '---\n"licen\\U00000073e": GPL-3.0-only\n---\n# A\n', 2, LICENSE_TOKEN_DETAIL],
+    ["a key split by an escaped line break", '---\n"lic\\\n  ense": GPL-3.0-only\n---\n# A\n', 2, LICENSE_TOKEN_DETAIL],
+    ["a quoted key", '---\n"license": MIT\n---\n# A\n', 2, LICENSE_TOKEN_DETAIL],
+    ["a YAML explicit key", "---\n? license\n: GPL-3.0-only\n---\n# A\n", 2, LICENSE_TOKEN_DETAIL],
+    ["a capitalised key", "---\nLicense: MIT\n---\n# A\n", 2, LICENSE_TOKEN_DETAIL],
+    ["the British licence key", "---\nlicence: MIT\n---\n# A\n", 2, LICENSE_TOKEN_DETAIL],
+    ["a licenses list", "---\nlicenses:\n  - MIT\n---\n# A\n", 2, LICENSE_TOKEN_DETAIL],
+    ["a trailing comment", "---\nlicense: MIT # note\n---\n# A\n", 2, LICENSE_TOKEN_DETAIL],
+    ["an SPDX expression", "---\nlicense: MIT OR GPL-3.0-only\n---\n# A\n", 2, LICENSE_TOKEN_DETAIL],
+    ["mismatched quotes", "---\nlicense: \"MIT'\n---\n# A\n", 2, LICENSE_TOKEN_DETAIL],
+    ["a block scalar", "---\nlicense: >-\n  MIT\n---\n# A\n", 2, LICENSE_TOKEN_DETAIL],
+    ["an SPDX comment inside frontmatter", "---\n# SPDX-License-Identifier: MIT\n---\n# A\n", 2, LICENSE_TOKEN_DETAIL],
+    ["a canonical line naming another license", "---\nlicense: GPL-3.0-only\n---\n# A\n", 2, FM_DETAIL("MIT")],
+    ["a canonical line naming another license after a BOM", "﻿---\nlicense: Apache-2.0\n---\n# A\n", 2, FM_DETAIL("MIT")],
+    ["an opener with a trailing space and another license", "--- \nlicense: GPL-3.0-only\n---\n", 2, FM_DETAIL("MIT")],
+    ["an opener with a vertical tab and another license", "---\u000B\nlicense: GPL-3.0-only\n---\n", 2, FM_DETAIL("MIT")],
+  ])("row4f must-FAIL in an MIT pack: %s", (_name, text, line, detail) => {
+    expect(findForeignLicenseMarker(text, "MIT")).toEqual({ line, detail });
   });
 
   test.each([
-    [
-      "two SPDX keys on one line, the pack's own last",
-      "<!-- SPDX-License-Identifier: GPL-3.0-only --> <!-- SPDX-License-Identifier: MIT -->\n",
-      "MIT",
-      1,
-      SPDX_DETAIL("MIT"),
-    ],
-    ["a line-start license key naming another license", "---\nlicense: LicenseRef-X\n---\n# A\n", "Apache-2.0", 2, FM_DETAIL("Apache-2.0")],
-    ["the British licence key", "---\nname: a\nlicence: LicenseRef-X\n---\n# A\n", "Apache-2.0", 3, FM_DETAIL("Apache-2.0")],
-    ["a licenses list", "---\nlicenses:\n  - LicenseRef-X\n---\n# A\n", "Apache-2.0", 2, FM_DETAIL("Apache-2.0")],
-    ["an opener with a trailing space", "--- \nlicense: Apache-2.0\n---\n# A\n", "MPL-2.0", 2, FM_DETAIL("MPL-2.0")],
-    ["an opener with a word", "---yaml\nlicense: Apache-2.0\n---\n# A\n", "MPL-2.0", 2, FM_DETAIL("MPL-2.0")],
-    ["an unclosed opener with a trailing space", "--- \nname: a\n# never closed\n", "MPL-2.0", 1, FM_UNPARSED],
-    ["an unclosed opener with a word", "---yaml\nname: a\n", "MPL-2.0", 1, FM_UNPARSED],
-    ["a bare carriage return hiding a key", "---\nname: a\rlicense: Apache-2.0\n---\n# A\n", "MPL-2.0", 1, FM_UNPARSED],
-    ["a bare carriage return on the opener line", "---\rlicense: GPL-3.0-only\n---\n", "MIT", 1, FM_UNPARSED],
-    ["an opener with a trailing space naming another license", "--- \nlicense: GPL-3.0-only\n---\n", "MIT", 2, FM_DETAIL("MIT")],
-    ["an opener with a vertical tab", "---\u000B\nlicense: GPL-3.0-only\n---\n", "MIT", 2, FM_DETAIL("MIT")],
-    ["a license key in a flow sequence", "---\ntags: [license: GPL-3.0-only]\n---\n# A\n", "MIT", 2, FM_DETAIL("MIT")],
-    ["a foreign license key after another flow-mapping pair", "---\nmetadata: {a: b, license: GPL-3.0-only}\n---\n# A\n", "MIT", 2, FM_DETAIL("MIT")],
-    ["an anchor before a flow mapping", "---\nm: &a {license: GPL-3.0-only}\n---\n# A\n", "MIT", 2, FM_DETAIL("MIT")],
-    ["a tag before a flow mapping", "---\nm: !!map {license: GPL-3.0-only}\n---\n# A\n", "MIT", 2, FM_DETAIL("MIT")],
-    ["a verbatim tag before a flow mapping", "---\nm: !<tag:yaml.org,2002:map> {license: GPL-3.0-only}\n---\n# A\n", "MIT", 2, FM_DETAIL("MIT")],
-    ["an anchor before a flow mapping in a list item", "---\n- &a {license: GPL-3.0-only}\n---\n# A\n", "MIT", 2, FM_DETAIL("MIT")],
-    ["a foreign key on a flow mapping's continuation line", "---\nm: {a: b,\n  c: d, license: GPL-3.0-only}\n---\n# A\n", "MIT", 3, FM_DETAIL("MIT")],
-    ["a foreign key opening a flow mapping's continuation line", "---\nm: {a: b,\n  license: GPL-3.0-only}\n---\n# A\n", "MIT", 3, FM_DETAIL("MIT")],
-    ["a foreign key after a quoted closing brace in a multi-line flow mapping", '---\nm: {a: "}",\n  license: GPL-3.0-only}\n---\n# A\n', "MIT", 3, FM_DETAIL("MIT")],
-    ["a foreign key two lines into a flow sequence of mappings", "---\nm: [\n  {a: b},\n  {license: GPL-3.0-only}]\n---\n# A\n", "MIT", 4, FM_DETAIL("MIT")],
-  ])("row4f fail-closed form: %s", (_name, text, license, line, detail) => {
-    expect(findForeignLicenseMarker(text, license)).toEqual({ line, detail });
-  });
-
-  test.each([
-    ["a description that names license: mid-sentence", "---\nname: a\ndescription: Use when checking the license: field\n---\n# A\n", "Apache-2.0"],
-    ["the pack's own license under the licence key", "---\nlicence: MPL-2.0\n---\n# A\n", "MPL-2.0"],
-    ["a license line after the closing delimiter", "---\nlicense: MPL-2.0\n---\nlicense: Apache-2.0 is discussed below\n", "MPL-2.0"],
-    ["CRLF frontmatter", "---\r\nlicense: MPL-2.0\r\n---\r\n# A\r\n", "MPL-2.0"],
-    ["a BUSL-like token inside a longer word and version", "# A\nMBUSL-1.10 is a part number.\n", "MPL-2.0"],
-    ["a BUSL-like token after a letter", "# A\nMBUSL-1.1 is a part number.\n", "MPL-2.0"],
-    ["a BUSL-like token with a longer version", "# A\nBUSL-1.10 is a part number.\n", "MPL-2.0"],
-    ["a markdown rule (dash run) on line 1", "----\n\ntext\n", "MIT"],
-    ["an opener with a trailing space and the pack's own license", "--- \nlicense: MPL-2.0\n---\n# A\n", "MPL-2.0"],
-    ["a description with license: after a comma", "---\ndescription: Audit the repo, license: and notice files\n---\n# A\n", "Apache-2.0"],
-    ["the pack's own license after another flow-mapping pair", "---\nmetadata: {a: b, license: MIT}\n---\n# A\n", "MIT"],
-    ["the pack's own license in a flow sequence", "---\ntags: [license: MIT]\n---\n# A\n", "MIT"],
-    ["a description with a braced word and license: after a comma", "---\ndescription: Audit {repo}, license: and notice files\n---\n# A\n", "Apache-2.0"],
-    ["the pack's own license after an anchor", "---\nm: &a {license: MIT}\n---\n# A\n", "MIT"],
-    ["the pack's own license after a tag", "---\nm: !!map {license: MIT}\n---\n# A\n", "MIT"],
-    ["the pack's own license after an anchor in a list item", "---\n- &a {license: MIT}\n---\n# A\n", "MIT"],
-    ["the pack's own license on a flow mapping's continuation line", "---\nm: {a: b,\n  c: d, license: MIT}\n---\n# A\n", "MIT"],
-    ["the pack's own license opening a flow mapping's continuation line", "---\nm: {a: b,\n  license: MIT}\n---\n# A\n", "MIT"],
-    ["a mid-sentence license: after a multi-line flow mapping closes", "---\nm: {a: b,\n  c: d}\ndescription: Audit the repo, license: and notice files\n---\n# A\n", "Apache-2.0"],
-    ["a mid-sentence license: after a flow mapping with a quoted opening brace", '---\nm: {a: "{", b: c}\ndescription: Audit the repo, license: and notice files\n---\n# A\n', "Apache-2.0"],
-    ["an apostrophe inside a flow scalar", "---\nm: {a: don't,\n  b: c}\ndescription: Audit the repo, license: and notice files\n---\n# A\n", "Apache-2.0"],
+    ["a bare canonical line", "---\nlicense: MIT\n---\n# A\n", "MIT"],
+    ["a double-quoted value", '---\nlicense: "MIT"\n---\n# A\n', "MIT"],
+    ["a single-quoted value with trailing spaces", "---\nlicense: 'MIT'  \n---\n# A\n", "MIT"],
+    ["a tab after the colon", "---\nlicense:\tMIT\n---\n# A\n", "MIT"],
+    ["CRLF frontmatter", "---\r\nname: a\r\nlicense: MIT\r\n---\r\n# A\r\n", "MIT"],
+    ["the MPL partner form", "---\nname: a\ncopyright: Copyright Example Corp. 2026\nlicense: MPL-2.0\n---\n\n# A\n", "MPL-2.0"],
+    ["a canonical line followed by a column-0 key", "---\nlicense: MIT\nname: a\n---\n# A\n", "MIT"],
+    ["a canonical line followed by a blank line and a column-0 key", "---\nlicense: MIT\n\nname: a\n---\n# A\n", "MIT"],
+    ["a canonical line as the last line of the block", "---\nname: a\nlicense: MIT\n---\n  indented body text\n", "MIT"],
+    ["an opener with a trailing space and the pack's own license", "--- \nlicense: MIT\n---\n# A\n", "MIT"],
+    ["a prose mention after the closing delimiter", "---\nname: a\n---\nThis covers licensing.\nlicense: GPL-3.0-only is discussed below\n", "MIT"],
+    ["a dash run on line 1", "----\n\ntext\n", "MIT"],
     ["a first line that is plain text", "Intro\n---\nlicense: GPL-3.0-only\n---\n", "MIT"],
+    ["an SPDX comment in the body", "---\nlicense: MIT\n---\n<!-- SPDX-License-Identifier: MIT -->\n", "MIT"],
+    ["a double-quoted value with hex escapes and no license token", '---\nname: "caf\\u00e9 \\x41"\nlicense: MIT\n---\n# A\n', "MIT"],
+    ["an escape past the Unicode range", '---\nname: "\\UFFFFFFFF"\n---\n# A\n', "MIT"],
+    ["a value continued by an escaped line break with no license token", '---\nname: "a long \\\n  value"\nlicense: MIT\n---\n# A\n', "MIT"],
   ])("row4g must-PASS: %s", (_name, text, license) => {
     expect(findForeignLicenseMarker(text, license)).toBeNull();
   });
@@ -2363,7 +2373,7 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
     const cases: Array<[unknown, string]> = [
       [FOREIGN_LICENSE_PROSE_RE, "BUSL-1.1"],
       [SPDX_LICENSE_LINE_RE, "SPDX-License-Identifier: MIT"],
-      [FRONTMATTER_LICENSE_KEY_RE, "license: MIT"],
+      [FRONTMATTER_CANONICAL_LICENSE_RE, "license: MIT"],
     ];
     for (const [re, hit] of cases) {
       expect(re).toBeInstanceOf(RegExp);

@@ -938,6 +938,8 @@ const FRONTMATTER_RE = /^---[^\S\n]*(?:[A-Za-z][\w-]*[^\S\n]*)?\n(?:[\s\S]*?\r?\
 const BARE_CR_RE = /\r(?!\n)/;
 /** Line 1 starts `---` and carries a bare carriage return, which would hide the block. */
 const OPENER_BARE_CR_RE = /^---[^\n]*\r(?!\n)/;
+/** A first line that is only a dash run of four or more (a markdown rule), not an opener. */
+const DASH_RUN_RE = /^-{4,}[^\S\n]*\r?$/;
 
 /**
  * `foreign_license_marker` prose arm (CLO M4(b), ADR-347 Amendment 2026-12-13
@@ -959,127 +961,93 @@ const SPDX_KEY_ALL_RE = /SPDX-License-Identifier\s*:/gi;
  */
 export const SPDX_LICENSE_LINE_RE =
   /SPDX-License-Identifier\s*:\s*["']?([A-Za-z0-9.+-]+)["']?\s*(?:#.*|\*\/|-->)?\s*$/i;
-/**
- * A frontmatter line whose key is `license`, `licence`, `licenses` or
- * `licences`, at the start of the line (after any indent and `- ` list
- * markers). A key named mid-sentence (`description: ... the license: field`,
- * `..., license: and notice files`) is prose, not a key. YAML explicit keys
- * (`? license`) are out of contract.
- */
-const FRONTMATTER_LICENSE_LINE_START_RE = /^\s*(?:-\s+)*["']?licen[cs]es?["']?\s*:/i;
-/**
- * Where a flow collection opens a value: a `{` or `[` at the start of the line
- * (after indent and `- ` markers) or right after `: `, in both places after any
- * node properties (an `&anchor`, a `!tag` or a verbatim `!<...>` tag, each
- * followed by whitespace). Only from there on are `{`, `[` and `,` key
- * separators; a `{` inside a plain or quoted scalar is not.
- */
-const FLOW_OPEN_RE =
-  /^\s*(?:-\s+)*(?:(?:&[^\s{}[\],]+|!<[^>]*>|![^\s{}[\],]*)[^\S\n]+)*[{[]|:[^\S\n]+(?:(?:&[^\s{}[\],]+|!<[^>]*>|![^\s{}[\],]*)[^\S\n]+)*[{[]/;
-/** A first line that is only a dash run of four or more (a markdown rule), not an opener. */
-const DASH_RUN_RE = /^-{4,}[^\S\n]*\r?$/;
-/** A license key inside a flow collection, after `{`, `[` or `,`. */
-const FLOW_LICENSE_KEY_RE = /[{[,]\s*["']?licen[cs]es?["']?\s*:/gi;
-/** A strictly parseable flow `license: <id>` pair, ending at `,`, `}` or `]`. */
-const FLOW_LICENSE_PAIR_RE = /^[{[,]\s*["']?licen[cs]es?["']?\s*:\s*["']?([A-Za-z0-9.+-]+)["']?\s*(?=[,}\]])/i;
-/**
- * A strictly parseable frontmatter license line (any indent, case-insensitive
- * `license`/`licence`/`licenses`/`licences` key, optionally quoted key and
- * value, optional trailing `#` comment or `-->`). A block scalar, list, flow
- * mapping or SPDX expression does not parse and counts as foreign (fail closed).
- */
-export const FRONTMATTER_LICENSE_KEY_RE =
-  /^\s*["']?licen[cs]es?["']?\s*:\s*["']?([A-Za-z0-9.+-]+)["']?\s*(?:#.*|-->)?\s*$/i;
+/** A license token anywhere in a frontmatter line (`license`, `licence`, `licensing`, ...). */
+const LICENSE_TOKEN_RE = /licen[cs]/i;
+/** A line ending in a backslash: in a double-quoted scalar, an escaped line break that joins the next line. */
+const ESCAPED_LINE_BREAK_RE = /\\\r?$/;
+/** A YAML double-quoted hex escape (`\x73`, `\u0073`, `\U00000073`), decoded before the token test. */
+const YAML_HEX_ESCAPE_RE = /\\x([0-9A-Fa-f]{2})|\\u([0-9A-Fa-f]{4})|\\U([0-9A-Fa-f]{8})/g;
 
 /**
- * True when a frontmatter line holds a license key whose value is not
- * `license`: a line-start key that does not parse strictly
- * (`FRONTMATTER_LICENSE_KEY_RE`), or a key inside a flow collection whose pair
- * does not parse strictly (`FLOW_LICENSE_PAIR_RE`). A line that continues a
- * flow collection opened on an earlier line (`inFlow`) is flow text from its
- * first character, so a key at its start counts as if after a `,`.
+ * True when a frontmatter line holds a license token as written or once its
+ * YAML hex escapes are decoded, so `"licen\x73e"` counts.
  *
  * @param {string} line
- * @param {string} license SPDX id of the pack
- * @param {boolean} inFlow the line continues an open flow collection
  * @returns {boolean}
  */
-function frontmatterLicenseIsForeign(line, license, inFlow) {
-  let flow;
-  if (inFlow) {
-    flow = `,${line}`;
-  } else {
-    if (FRONTMATTER_LICENSE_LINE_START_RE.test(line)) {
-      const m = line.match(FRONTMATTER_LICENSE_KEY_RE);
-      if (!m || m[1] !== license) return true;
-    }
-    const open = line.search(FLOW_OPEN_RE);
-    if (open < 0) return false;
-    flow = line.slice(open);
-  }
-  for (const k of flow.matchAll(FLOW_LICENSE_KEY_RE)) {
-    const m = flow.slice(k.index).match(FLOW_LICENSE_PAIR_RE);
-    if (!m || m[1] !== license) return true;
-  }
-  return false;
+function hasLicenseToken(line) {
+  if (LICENSE_TOKEN_RE.test(line)) return true;
+  const decoded = line.replace(YAML_HEX_ESCAPE_RE, (esc, x, u, U) => {
+    const cp = Number.parseInt(x ?? u ?? U, 16);
+    return cp <= 0x10ffff ? String.fromCodePoint(cp) : esc;
+  });
+  return LICENSE_TOKEN_RE.test(decoded);
 }
-
 /**
- * Carry the flow-collection state across one frontmatter line: the depth of
- * unquoted `{`/`[` minus `}`/`]`, and an open quoted scalar. On a line outside
- * any collection, counting starts at the opener `FLOW_OPEN_RE` finds; inside
- * one, at the first character. A quote opens a scalar only at a token start
- * (after `{`, `[`, `,`, `:`, `?`, `-`, or at the start of the counted text), so
- * an apostrophe inside a plain word does not; a `#` after whitespace outside a
- * quote ends the line. Miscounting keeps a collection open longer, so more
- * lines are checked as flow text, never fewer.
- *
- * @param {string} line
- * @param {{ depth: number, quote: string }} state
- * @returns {{ depth: number, quote: string }}
+ * The one frontmatter line allowed to carry a license token: the key
+ * `license:` at column 0, then one SPDX identifier, bare or in matching single
+ * or double quotes, then only spaces or tabs (and the `\r` of a CRLF line).
  */
-function advanceFlowState(line, state) {
-  let { depth, quote } = state;
-  let from = 0;
-  if (depth === 0 && !quote) {
-    const m = FLOW_OPEN_RE.exec(line);
-    if (!m) return state;
-    from = m.index + m[0].length - 1;
-  }
-  let prev = "";
-  for (let i = from; i < line.length; i++) {
-    const c = line[i];
-    if (quote) {
-      if (quote === '"' && c === "\\") i++;
-      else if (c === quote) {
-        quote = "";
-        prev = c;
-      }
-      continue;
+export const FRONTMATTER_CANONICAL_LICENSE_RE = /^license:[ \t]*(["']?)([A-Za-z0-9.+-]+)\1[ \t]*\r?$/;
+/** An indented line (whitespace, then a non-space character): it would continue the value above it. */
+const INDENTED_LINE_RE = /^[ \t]+\S/;
+/** A line with nothing but whitespace. */
+const BLANK_LINE_RE = /^[ \t]*\r?$/;
+/** The reason for a frontmatter line that carries a license token in any other form. */
+export const LICENSE_TOKEN_DETAIL = 'license token outside a canonical "license: <SPDX>" line';
+
+/**
+ * Check one frontmatter block's lines against the canonical-line rule (ADR-347
+ * Amendment (3) item 2). Every line whose text holds a license token
+ * (`hasLicenseToken`, so `licence`, `licensing`, an escaped key such as
+ * `"licen\x73e"`, a key split by an escaped line break and an SPDX comment
+ * all count) must be a canonical line
+ * (`FRONTMATTER_CANONICAL_LICENSE_RE`) naming the pack's own license; the next
+ * non-blank line of the block must not be indented, which would continue the
+ * value; and there is at most one such line. Anything else is foreign. A prose
+ * mention of "license" or "licensing" in frontmatter is therefore foreign too,
+ * on purpose: at every pin, every frontmatter line holding the token is a
+ * canonical line, and a stateful YAML-subset tracker reopened the class in
+ * each of three review rounds.
+ *
+ * @param {string[]} lines the whole file's lines
+ * @param {number} from index of the first line inside the block
+ * @param {number} to index of the closing delimiter (exclusive)
+ * @param {string} license SPDX id of the pack
+ * @returns {{ line: number, detail: string } | null} 1-based line and reason
+ */
+function findForeignFrontmatterLicense(lines, from, to, license) {
+  let seen = false;
+  for (let i = from; i < to; i++) {
+    const line = lines[i];
+    // A double-quoted scalar can break a word with a trailing `\` (an escaped line break), so such a
+    // line is tested joined to the next one; joining an escaped backslash too only fails closed.
+    const joined = ESCAPED_LINE_BREAK_RE.test(line) && i + 1 < to ? line.replace(ESCAPED_LINE_BREAK_RE, "") + lines[i + 1].replace(/^[ \t]+/, "") : line;
+    if (!hasLicenseToken(joined)) continue;
+    const m = line.match(FRONTMATTER_CANONICAL_LICENSE_RE);
+    if (!m) return { line: i + 1, detail: LICENSE_TOKEN_DETAIL };
+    if (m[2] !== license) return { line: i + 1, detail: `frontmatter license value is not ${license}` };
+    if (seen) return { line: i + 1, detail: "frontmatter license key appears more than once" };
+    seen = true;
+    let next = i + 1;
+    while (next < to && BLANK_LINE_RE.test(lines[next])) next++;
+    if (next < to && INDENTED_LINE_RE.test(lines[next])) {
+      return { line: next + 1, detail: "frontmatter license value continues on the next line" };
     }
-    if (/\s/.test(c)) {
-      if (line[i + 1] === "#") break;
-      continue;
-    }
-    if ((c === '"' || c === "'") && (prev === "" || "{[,:?-".includes(prev))) quote = c;
-    else if (c === "{" || c === "[") depth++;
-    else if ((c === "}" || c === "]") && depth > 0) depth--;
-    prev = c;
   }
-  return { depth, quote };
+  return null;
 }
 
 /**
- * Find the first foreign license marker in a hydrated markdown file: an
- * `SPDX-License-Identifier:` value other than `license` (whole file), a
- * frontmatter `license:` value other than `license` (frontmatter only, nested
- * keys included), a Business Source License marker (whole file, NFKC), or a
- * frontmatter block that does not parse: line 1 (after any BOM) opens one
- * (`FRONTMATTER_RE`) that never closes, starts `---` but is neither an
- * opener nor a dash run (`DASH_RUN_RE`), or the block holds a carriage return
- * not followed by a line feed. Every line is checked, so a second occurrence is
- * found; a flow collection that spans lines is followed across them
- * (`advanceFlowState`).
+ * Find the first foreign license marker in a hydrated markdown file: a
+ * frontmatter line that breaks the canonical-line rule
+ * (`findForeignFrontmatterLicense`), an `SPDX-License-Identifier:` value other
+ * than `license` (whole file), a Business Source License marker (whole file,
+ * NFKC), or a frontmatter block that does not parse: line 1 (after any BOM)
+ * opens one (`FRONTMATTER_RE`) that never closes, starts `---` but is neither
+ * an opener nor a dash run (`DASH_RUN_RE`), or the block holds a carriage
+ * return not followed by a line feed. Every line is checked, so a second
+ * occurrence is found.
  *
  * @param {string} text file content
  * @param {string} license SPDX id of the pack
@@ -1098,16 +1066,13 @@ export function findForeignLicenseMarker(text, license) {
     // An unclosed opener (see `FRONTMATTER_RE`) or any other `---` line that is not a dash run.
     return { line: 1, detail: "frontmatter does not parse" };
   }
-  let flowState = { depth: 0, quote: "" };
+  // Frontmatter delimiters (lines 1 and fmLines) carry no key.
+  if (fmLines > 2) {
+    const hit = findForeignFrontmatterLicense(lines, 1, fmLines - 1, license);
+    if (hit) return hit;
+  }
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    // Frontmatter delimiters (lines 1 and fmLines) carry no key.
-    if (i > 0 && i < fmLines - 1) {
-      if (frontmatterLicenseIsForeign(line, license, flowState.depth > 0 || flowState.quote !== "")) {
-        return { line: i + 1, detail: `frontmatter license value is not ${license}` };
-      }
-      flowState = advanceFlowState(line, flowState);
-    }
     if (SPDX_KEY_RE.test(line)) {
       const m = line.match(SPDX_LICENSE_LINE_RE);
       if (!m || m[1] !== license || line.match(SPDX_KEY_ALL_RE).length > 1) {
