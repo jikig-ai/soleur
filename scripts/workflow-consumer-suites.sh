@@ -38,8 +38,8 @@
 # cut beside --cap is R1's cost admission (POOL), which is STATIC and PRINTED: it is decided from the durations table
 # before anything runs, and every row it cuts prints `dropped ... reason=cost` (CI runs it), never a silent prefix.
 #
-# POOL (#14136; plan 2026-12-14-chore-workflow-consumers-member-fits-default-bound; rulings D1-D8, R1-R11, DP1-DP4 in
-# knowledge-base/project/specs/feat-one-shot-14136-workflow-consumers-bound/decision-challenges.md). This host runs
+# POOL (#14136; plan 2026-12-14-chore-workflow-consumers-member-fits-default-bound; rulings D1-D8, R1-R12, DP1-DP4 in
+# that branch's spec decision-challenges.md, and ADR-242's 2026-12-14 amendment). This host runs
 # the census 2-3x slower than CI, so the serial run overran the lane's 900 s bound. --run therefore runs the selection
 # in a bounded pool of width --jobs (default 4, no clamp, no env knob: the lane's env -i would strip one; R2):
 #   - classes from scripts/lib/test-suite-lanes.sh (row_class): a row whose lane tokens hold `*` is `star`, any other

@@ -938,7 +938,7 @@ PY
   smrow M37 S15p "price a floor row as a timing" 'v="$(awk -F'"'"'\t'"'"' -v k="$l" '"'"'$1==k && $2 ~ /^[0-9]+$/ && $3 != "floor" {' 'v="$(awk -F'"'"'\t'"'"' -v k="$l" '"'"'$1==k && $2 ~ /^[0-9]+$/ {'
   smrow M22 S24 "the --base branch drops the last diff path" "\"\$WORK/diff.nul\" $_GT \"\$CHANGED\"" "\"\$WORK/diff.nul\" | sed '\$d' $_GT \"\$CHANGED\""
   # PM rows (#14136, plan Phase 1 mutation table; ids PM<n> because M3-M37 are taken). PM18 is arm 28's K-mut in
-  # scripts/pre-push-ratchet-lane.test.sh (it lands on the literal `(( run )) || exit 0`).
+  # the ratchet lane's own test suite, not here (it lands on the literal `(( run )) || exit 0`).
   smrow PM1 S32p "the assignment skips the last token-free suite" 'AP_WORKER[$f]=$k; i=$((i + 1))' '[[ "$f" == "${!#}" && "$ROW_CLASS" == free ]] || AP_WORKER[$f]=$k; i=$((i + 1))'
   smrow PM2 S34c "remove the rc-file write" "printf '%s' \"\$rc\" $_GT \"\$rct\" && mv -f \"\$rct\" \"\$rcf\"" ':'
   smrow PM3 S34c "write the rc file empty" "printf '%s' \"\$rc\" $_GT \"\$rct\"" "printf '' $_GT \"\$rct\""
