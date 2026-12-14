@@ -664,8 +664,13 @@ function assertSafeTarPath(rawName) {
   if (!rawName || typeof rawName !== "string") {
     throw new Error("tar_unsafe_path: empty entry name");
   }
-  // Every branch quotes the name with JSON.stringify, so no byte of it can forge or split a log line.
-  const quoted = JSON.stringify(rawName);
+  // Every branch quotes the name: JSON.stringify escapes C0 controls, quotes and backslashes, and the
+  // replace escapes what it leaves raw (DEL, C1, NEL, LINE/PARAGRAPH SEPARATOR, bidi controls), so the
+  // message cannot split, forge or visually reorder a log line.
+  const quoted = JSON.stringify(rawName).replace(
+    /[\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
   if (rawName.includes("\0") || rawName.includes("\\") || rawName.includes(":")) {
     throw new Error(`tar_unsafe_path: disallowed character in ${quoted}`);
   }
