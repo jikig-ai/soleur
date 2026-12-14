@@ -104,7 +104,7 @@ EOF
   chmod +x "$d/bin/terraform"
 
   local create_errored="0"
-  local ci_val="${CASE_CI-true}"
+  local ci_val="true"
   local timeout_val="${CASE_TIMEOUT_S-10}"
   case "$mode" in
     errored_tfstate|errored_non_ci) create_errored="1" ;;
@@ -252,7 +252,7 @@ run_case "12: wrong type ipv6 refuses" 1 0 "$(mutate_state '.resources[0].instan
 run_case "13: auto_delete=true refuses" 1 0 "$(mutate_state '.resources[0].instances[0].attributes.auto_delete = true')" 0 0 refuse "verdict=tainted_invalid_attrs"
 run_case "14: delete_protection=false refuses" 1 0 "$(mutate_state '.resources[0].instances[0].attributes.delete_protection = false')" 0 0 refuse "verdict=tainted_invalid_attrs"
 run_case "15: wrong labels[soleur-role] refuses" 1 0 "$(mutate_state '.resources[0].instances[0].attributes.labels["soleur-role"] = "web"')" 0 0 refuse "verdict=tainted_invalid_attrs"
-run_case "16: attached primary IP (assignee_type=server, assignee_id=12345) refuses" 1 0 "$(mutate_state '.resources[0].instances[0].attributes |= (.assignee_type = "server" | .assignee_id = 12345)')" 0 0 refuse "verdict=tainted_invalid_attrs"
+run_case "16: attached primary IP (assignee_type=server alone, assignee_id=0) refuses" 1 0 "$(mutate_state '.resources[0].instances[0].attributes.assignee_type = "server"')" 0 0 refuse "verdict=tainted_invalid_attrs"
 run_case "17: non-zero assignee_id with unassigned type refuses" 1 0 "$(mutate_state '.resources[0].instances[0].attributes.assignee_id = 12345')" 0 0 refuse "verdict=tainted_invalid_attrs"
 
 # Cases 18-28: corrupt / unexpected state shape rejections

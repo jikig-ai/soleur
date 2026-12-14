@@ -14848,22 +14848,68 @@ const GIT_DATA_IP = "hcloud_primary_ip.git_data_v4";
 const GIT_DATA_IP_HEADER = 'resource "hcloud_primary_ip" "git_data_v4" {';
 const GIT_DATA_IP_FILE = "git-data-primary-ip.tf";
 type GitDataIpTree = { wf: string; ipTf: string; serverTf: string; exclusions: Set<string> };
-/** The IP block's comment-stripped (line + block) body and structure-blanked copy, or null when absent/unclosed. */
+/** Single-pass HCL2 comment stripper (line `#`/`//` + block `/* ... *\/`, string-aware): replaces every comment byte
+ *  other than `\n` with a space so output length and line/column offsets stay 1:1 with `src`. */
+function stripHclAllComments(src: string): string {
+  const out: string[] = [];
+  let i = 0;
+  let inStr = false;
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (inStr) {
+      out.push(ch);
+      if (ch === "\\" && i + 1 < src.length) {
+        out.push(next);
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inStr = false;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out.push(ch);
+      i++;
+    } else if (ch === "#" || (ch === "/" && next === "/")) {
+      while (i < src.length && src[i] !== "\n") {
+        out.push(" ");
+        i++;
+      }
+    } else if (ch === "/" && next === "*") {
+      out.push(" ", " ");
+      i += 2;
+      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) {
+        out.push(src[i] === "\n" ? "\n" : " ");
+        i++;
+      }
+      if (i + 1 < src.length) {
+        out.push(" ", " ");
+        i += 2;
+      }
+    } else {
+      out.push(ch);
+      i++;
+    }
+  }
+  return out.join("");
+}
+/** The IP block's comment-stripped (line + block) body and structure-blanked copy (equal length, 1:1 offsets), or null when absent/duplicate/unclosed. */
 function gitDataIpBody(ipTf: string): { code: string; blank: string } | null {
-  const blankAll = hclBlankText(ipTf);
-  const m = /\bresource\s+"hcloud_primary_ip"\s+"git_data_v4"\s*\{/.exec(ipTf);
-  if (!m) return null;
-  const open = m.index + m[0].length - 1;
-  // Verify the header itself is not inside a comment/string by checking blankAll has `{` at `open` and `resource` at `m.index`.
-  if (blankAll.slice(m.index, m.index + 8) !== "resource" || blankAll[open] !== "{") return null;
+  const cleanAll = stripHclAllComments(ipTf);
+  const blankAll = hclBlankText(cleanAll);
+  const matches = [...cleanAll.matchAll(/\bresource\s+"hcloud_primary_ip"\s+"git_data_v4"\s*\{/g)].filter((m) => {
+    const idx = m.index ?? -1;
+    const open = idx + m[0].length - 1;
+    return idx >= 0 && blankAll.slice(idx, idx + 8) === "resource" && blankAll[open] === "{";
+  });
+  if (matches.length !== 1) return null;
+  const m = matches[0];
+  const open = (m.index ?? 0) + m[0].length - 1;
   const end = hclBlockEnd(blankAll, open);
   if (end === -1) return null;
-  const rawBody = ipTf.slice(open + 1, end);
-  const blankBody = blankAll.slice(open + 1, end);
-  // Mask comment bytes (positions where blankBody is space and rawBody is part of `#`, `//`, or `/* ... */`) while keeping quoted string literals intact.
-  const strippedLines = stripHclComments(rawBody);
-  const code = strippedLines.replace(/\/\*[\s\S]*?\*\//g, (cm) => cm.replace(/[^\n]/g, " "));
-  return { code, blank: blankBody };
+  return { code: cleanAll.slice(open + 1, end), blank: blankAll.slice(open + 1, end) };
 }
 function isPlainRecord(x: unknown): x is Record<string, unknown> {
   return typeof x === "object" && x !== null && !Array.isArray(x);
@@ -15046,6 +15092,8 @@ describe("git-data primary IPv4: created per merge, never the server (keyward B-
       ["untaint step declares if:", untaintPatch("timeout-minutes: 1", "if: always()\n        timeout-minutes: 1"), /untaint step must not declare if:/],
       ["untaint step declares continue-on-error:", untaintPatch("timeout-minutes: 1", "continue-on-error: true\n        timeout-minutes: 1"), /untaint step must not declare continue-on-error:/],
       ["untaint step declares env:", untaintPatch("timeout-minutes: 1", "env:\n          FOO: bar\n        timeout-minutes: 1"), /untaint step must not declare env:/],
+      ["untaint step declares shell:", untaintPatch("timeout-minutes: 1", "shell: sh\n        timeout-minutes: 1"), /untaint step must not declare shell:/],
+      ["untaint step declares uses:", untaintPatch("timeout-minutes: 1", "uses: actions/checkout@v4\n        timeout-minutes: 1"), /untaint step must not declare uses:/],
       ["untaint step changes working-directory", untaintPatch("working-directory: ${{ env.INFRA_DIR }}", "working-directory: ."), /untaint step working-directory is/],
       ["untaint step changes timeout-minutes", untaintPatch("timeout-minutes: 1", "timeout-minutes: 2"), /untaint step timeout-minutes is 2/],
       ["untaint step run adds extra command line", untaintPatch('run: bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh"', 'run: |\n          set -x\n          bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh"'), /untaint step run must be the single/],
@@ -15058,9 +15106,10 @@ describe("git-data primary IPv4: created per merge, never the server (keyward B-
       const got = gitDataPrimaryIpViolations({ ...tree, ...patch });
       expect([name, got.some((m) => want.test(m))], `${name}: ${JSON.stringify(got)}`).toEqual([name, true]);
     }
-    // Must-PASS non-canonical ignore_changes forms (order-insensitive & multi-line trailing comma).
+    // Must-PASS non-canonical ignore_changes forms (order-insensitive, multi-line trailing comma, and in-body/header comments).
     expect(gitDataPrimaryIpViolations({ ...tree, ...ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = [assignee_type, assignee_id]") })).toEqual([]);
     expect(gitDataPrimaryIpViolations({ ...tree, ...ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = [\n      assignee_id,\n      assignee_type,\n    ]") })).toEqual([]);
+    expect(gitDataPrimaryIpViolations({ ...tree, ipTf: `/* ${GIT_DATA_IP_HEADER} } */\n` + sub(tree.ipTf, "  lifecycle {", "  # inline comment before lifecycle\n  lifecycle {") })).toEqual([]);
   });
 });
 
