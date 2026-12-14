@@ -10,8 +10,8 @@ related_adrs: [ADR-102, ADR-287]
 
 # ADR-345: Beta Tester application intake via cross-origin `/api/apply` and deny-all RLS Supabase table
 
-Plan: `knowledge-base/project/plans/2026-12-11-feat-segment-b-wave-1-2-kb-and-site-realignment-plan.md` (Wave 2a).
-Spec: `knowledge-base/project/specs/feat-segment-b-icp-mvp-realignment/spec.md`.
+Plan: `knowledge-base/project/plans/archive/20261213-123016-2026-12-11-feat-segment-b-wave-1-2-kb-and-site-realignment-plan.md` (Wave 2a).
+Spec: `knowledge-base/project/specs/archive/20261213-123015-feat-segment-b-icp-mvp-realignment/spec.md`.
 
 ## Context
 

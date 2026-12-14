@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-12
-last_reviewed: 2026-12-12
+last_updated: 2026-12-13
+last_reviewed: 2026-12-13
 review_cadence: monthly
 owner: CMO
 depends_on:
@@ -18,7 +18,28 @@ This document tracks pages that need SEO updates, new pages that should be creat
 
 > **[2026-09-15 Growth execution review]** Verified all Priority 1 stale-page items (§1.1–1.7) directly against live page source (`plugins/soleur/docs/index.njk`, `pages/agents.njk`, `pages/skills.njk`, `pages/getting-started.njk`, `pages/vision.njk`, `llms.txt.njk`, `blog/why-most-agentic-tools-plateau.md`). Every listed fix (FAQ + JSON-LD, meta description rewrites, keyword additions, citations, `updated` frontmatter) is present in the rendered source. Section headers previously read `[PARTIALLY DONE]`/`[NEW]` despite every row already showing **Done** — corrected to `[DONE]` to match actual state. No keyword-injection or meta-rewrite work was applied this run because none was outstanding.
 
-> **[2026-12-12 Wave 0 queue hold — Ref #13980]** Every topic row without a `generated_date` across Priority 2 and all three `Stale Comparison Pages Flagged for Regeneration` sections was moved verbatim to `knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md` while the Segment B ICP & MVP realignment is in progress. No selectable topics remain in this queue until Wave 2b adds Segment B rows; `cron-content-generator.ts` STEP 1b files the scheduled audit issue and stops. Upstream writers (`cron-competitive-analysis` / `programmatic-seo-specialist`) must NOT append Company-as-a-Service comparison rows here while this hold is active.
+> **[2026-12-12 Wave 0 queue move — Ref #13980]** Every topic row without a `generated_date` across Priority 2 and all three `Stale Comparison Pages Flagged for Regeneration` sections was moved verbatim to `knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md`. Those rows stay deferred until the Phase 2+ vision content resumes; do not copy them back.
+
+> **[2026-12-13 Wave 2b — content queue resumed, Ref #13980]** The Wave 0 hold is lifted. New topics come from `## Segment B Topics` below, which the content generator selects first. Every row targets the Segment B reader (a non-technical founder who already has a SaaS, pre-revenue or early revenue) and follows `brand-guide.md`: no public Soleur price, no banned claims, and every capability paired with its control (founder approval, a founder-set spending cap, human review during beta, founder ownership of code and accounts). New comparison rows should target the Segment B Tier 0 alternatives (agencies and freelancers, fractional CTOs, DIY AI builders, Devin/Cofounder, Cursor); Company-as-a-Service comparisons are Phase 2+ vision topics and are not queued here.
+
+---
+
+## Segment B Topics (Wave 2b, Ref #13980)
+
+Founder-problem topics for the Segment B beachhead, drawn from the pillars in `content-strategy.md`. Write for a non-technical founder in plain business language: no code, commands or file paths in body copy, no agent counts, no public Soleur price, and no certification or uptime promises. Each angle below names the control the article must pair with any capability claim.
+
+| Page | Target Keywords | Search Intent | Priority | Status |
+|------|----------------|---------------|----------|--------|
+| **Your Freelancer or Agency Just Handed Over the Codebase. Here Is What to Check First.** | freelancer left my SaaS codebase, dev agency handover checklist, take over SaaS codebase from freelancer | Informational | P1 | Queued (Wave 2b). Pillar 1. Angle: what the founder must own (GitHub repo, cloud, domain, app store, payment accounts), which credentials to rotate, and how to tell whether the code still runs. Control: the founder keeps ownership of code and accounts. |
+| **The Non-Technical Founder's Production Readiness Checklist (Before Your First 10 Paying Customers)** | production readiness checklist for SaaS, SaaS launch checklist non-technical founder, before first paying customers | Informational | P1 | Queued (Wave 2b). Pillar 1. Angle: backups, sign-in, billing, error alerts and a way to switch a broken feature off, explained without jargon. Frame findings as readiness gaps, never as a guarantee. |
+| **You Built Your SaaS MVP With Lovable or Bolt. Now What? How to Take It to Production Safely** | maintain my Lovable app, take a Bolt MVP to production, Lovable app broke in production | Informational | P1 | Queued (Wave 2b). Pillar 1. Angle: what changes once real users and payments depend on a prototype, and how to keep building on it without starting over. Control: the founder approves every change before it ships. |
+| **Fractional CTO vs. Dev Agency vs. AI CTO: Which Fits an Early-Stage SaaS?** | fractional CTO alternative, fractional CTO vs AI CTO, dev agency vs AI engineering team | Commercial | P1 | Queued (Wave 2b). Pillar 2. Angle: an honest comparison of advice-only fractional CTOs, agency retainers and an AI Engineering Department led by an AI CTO, including where a human CTO is still the better choice. Position as the technical co-founder you never had to hire, never as a replacement for a human executive. No Soleur price. |
+| **Looking for a Technical Cofounder After Building Your MVP? Compare Your Real Options** | technical cofounder for my SaaS, find a technical cofounder alternative, technical cofounder equity | Commercial | P1 | Queued (Wave 2b). Pillar 2. Angle: giving away equity vs. hiring freelancers vs. keeping ownership with an AI Engineering Department. Control: the founder keeps full ownership of the code and accounts. |
+| **Four Approvals Every Non-Technical Founder Should Keep When Delegating Engineering** | approve AI code changes before shipping, delegate engineering non-technical founder, AI engineering safety controls | Informational | P1 | Queued (Wave 2b). Pillar 3. Angle: the decisions that stay with the founder (scope, feature and fix plans, extra spend, infrastructure accounts) and how to keep them without reading code. |
+| **How to Keep Your SaaS Running Without a CTO** | keep SaaS running without a CTO, maintain SaaS without hiring engineers, SaaS maintenance non-technical founder | Informational | P1 | Queued (Wave 2b). Pillar 2. Angle: the routine work that keeps a live SaaS healthy (updates, bug fixes, error alerts, backups) and the options for covering it. Response times are Mon–Fri, CET business hours during beta; never promise round-the-clock cover. |
+| **Your First Business Customer Sent a Security Questionnaire. How to Answer Honestly Without Overclaiming.** | SaaS security questionnaire, answer security questionnaire non-technical founder, first customer security review | Informational | P2 | Queued (Wave 2b). Pillar 1. Angle: what the questions mean, how to gather real evidence for each answer, and when to say "not yet". Never claim a certification or legal compliance; Soleur identifies technical readiness gaps only. |
+| **Keeping Control of Your Engineering Budget: Why Hard Spending Caps Matter More Than Hourly Rates** | how to control software agency costs, predictable SaaS engineering budget, AI coding cost overrun | Commercial | P2 | Queued (Wave 2b). Pillar 2. Angle: agency overruns and surprise metered AI bills vs. upfront estimates and a founder-set monthly hard cap with no automatic overage. No Soleur price. |
+| **What Happens When You Leave Your Engineering Partner? Your Code, Cloud, and Offboarding Checklist** | leave software agency, engineering partner offboarding checklist, who owns my SaaS code | Informational | P2 | Queued (Wave 2b). Pillar 3. Angle: making sure the GitHub repo, cloud, domain and credentials are founder-owned from day one, and how a clean handover works. |
 
 ---
 
@@ -247,7 +268,7 @@ _Flagged: 2026-12-01. Sources: competitive-intelligence.md (2026-12-01, Tier 0/3
 
 ## Auto-Discovered Topics
 
-Topics previously discovered via growth planning when the queue was exhausted (paused during the Wave 0 hold, Ref #13980).
+Topics discovered via growth planning when the queue was exhausted. Since Wave 2b (Ref #13980) the growth-plan fallback targets AI Engineering Department content for non-technical founders who already run a SaaS.
 
 | Topic | Keywords | Source | Generated Date |
 |-------|----------|--------|----------------|

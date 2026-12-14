@@ -113,12 +113,16 @@ export const CONTENT_GENERATOR_PROMPT = `IMPORTANT: This is an automated CI work
 
 MILESTONE RULE: Every gh issue create command must include --milestone "Post-MVP / Later".
 
-STEP 1 — Select topic from queue:
-Read knowledge-base/marketing/seo-refresh-queue.md and identify the highest-priority open item without a "generated_date" annotation (skip sections/rows marked [DONE] or Done, skip Priority 3 Monitoring and Refresh Schedule, and NEVER read knowledge-base/marketing/archive/). Priority order: Priority 1 first, then Priority 2 pillar, then Priority 2 comparison.
+SEGMENT B GUARDRAILS (#13980 — standing policy; retain after Wave 2b):
+- Topics: write only for the Segment B reader (a non-technical founder who already runs a SaaS) or the Segment B Tier 0 primary deal alternatives (Dev Agencies & Freelancers, Fractional CTOs, DIY AI Builders, Devin/Cofounder, Cursor). NEVER write a Tier 3 CaaS (Company-as-a-Service) article or state a Soleur price, even when a queue row asks for one — skip that row and select the next open item.
 
-If ALL open items have a generated_date or the queue carries an active hold banner:
-  STEP 1b — Queue hold (Ref #13980): do NOT run growth planning or invent a topic while the Segment B realignment is in progress.
-  Create issue "[Scheduled] Content Generator - {{RUN_DATE}}" with label "scheduled-content-generator" and milestone "Post-MVP / Later" noting that the content queue is held until Wave 2b ships, and stop.
+STEP 1 — Select topic from queue:
+Read knowledge-base/marketing/seo-refresh-queue.md and identify the highest-priority open item without a "generated_date" annotation (skip sections/rows marked [DONE] or Done, skip Priority 3 Monitoring and Refresh Schedule, and NEVER read knowledge-base/marketing/archive/). Priority order: Segment B Topics first (P1 rows before P2), then Priority 1, then Priority 2 pillar, then Priority 2 comparison.
+
+If ALL open items have a generated_date:
+  STEP 1b — Run /soleur:growth plan "AI Engineering Department content for non-technical founders who already run a SaaS"
+  Extract the single highest-priority P1 content suggestion.
+  If no usable topic, create issue "[Scheduled] Content Generator - {{RUN_DATE}}" with label "scheduled-content-generator" and stop.
 
 STEP 2 — Generate article:
 Run /soleur:content-writer <topic> --headless
@@ -131,6 +135,7 @@ Ensure frontmatter has: publish_date: <today>, status: scheduled, channels: disc
 
 STEP 4 — Validation runs in CI (do NOT build locally):
 This ephemeral workspace is a shallow clone with no node_modules, so a local "npx @11ty/eleventy" build cannot run here. Validation happens on the PR the platform opens from your changes after the run: CI runs "npx @11ty/eleventy" and "scripts/validate-blog-links.sh", and the PR only auto-merges once those required checks pass. Your job is to make CI green — ensure the article's Eleventy frontmatter is valid and every internal link resolves. Do NOT attempt a local build or run the validation scripts yourself.
+Before finishing, re-read the article and its distribution content: no Soleur price, no Company-as-a-Service as the current offer, and no banned claims (knowledge-base/marketing/brand-guide.md §Banned claims). The PR's required \`test\` check runs Guard 1 (plugins/soleur/test/segment-b-positioning-guard.test.ts) on the built site.
 
 STEP 5 — Record topic in queue:
 Update seo-refresh-queue.md with generated_date annotation.

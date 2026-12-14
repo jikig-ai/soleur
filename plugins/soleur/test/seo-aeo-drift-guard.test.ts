@@ -5,34 +5,29 @@
 // #2711 (inline author card + extended Person JSON-LD on every blog post).
 //
 // Test harness: bun:test (matches sibling tests in plugins/soleur/test/*.ts).
-// Build: runs `npx @11ty/eleventy` into a tmp output dir so each test invocation
-// produces a fresh build (mirrors plugins/soleur/test/jsonld-escaping.test.ts).
-// Set SEO_AEO_SKIP_BUILD=1 to reuse an existing _site/ at repo root (rare —
-// only useful for iterative local debugging of the drift-guard itself).
+// Build: lib/built-site.ts builds the site once per test process into a tmp
+// dir, shared with the other docs suites that read Eleventy output.
+// Set SEO_AEO_SKIP_BUILD=1 to reuse an existing _site/ at repo root.
 
-import { describe, test, expect, beforeAll, afterAll } from "bun:test";
+import { describe, test, expect, beforeAll } from "bun:test";
 import { resolve, join } from "path";
 import {
   existsSync,
   readFileSync,
   readdirSync,
   statSync,
-  mkdtempSync,
-  rmSync,
 } from "fs";
-import { tmpdir } from "os";
 import {
   allDeclaredSources,
   bulkRedirectPairs,
   dynamicItemBlock,
   missingEdge301Flags,
 } from "./lib/bulk-redirect-pairs";
+import { attributeTexts, builtSite, ldBodies } from "./lib/built-site";
 import {
-  decodeEntities,
   openAncestors,
   plainText,
   sentencesOf,
-  tagsOf,
   visibleText,
   withoutInert,
 } from "./lib/visible-text";
@@ -56,49 +51,11 @@ const SERP_META_MIN = 120;
 const SERP_META_MAX = 160;
 
 let SITE: string;
-let tmpSite: string | null = null;
 
+// One shared build per test process (lib/built-site.ts); SEO_AEO_SKIP_BUILD=1 reuses _site/.
 beforeAll(() => {
-  if (process.env.SEO_AEO_SKIP_BUILD === "1") {
-    SITE = resolve(REPO_ROOT, "_site");
-    if (!existsSync(SITE)) {
-      throw new Error(
-        "SEO_AEO_SKIP_BUILD=1 set but _site/ not found. Run `npx @11ty/eleventy` first.",
-      );
-    }
-    return;
-  }
-  tmpSite = mkdtempSync(join(tmpdir(), "seo-aeo-drift-"));
-  SITE = tmpSite;
-  // SOLEUR_DOCS_OFFLINE=1 makes the Eleventy build hermetic: the _data/github.js,
-  // githubStats.js, and communityStats.js loaders skip their live GitHub/Discord
-  // fetches and return deterministic fallbacks. Without this, a transient GitHub
-  // API rate-limit/5xx/abort in CI makes github.js (or githubStats.js) throw,
-  // failing this build and surfacing as a flaky top-level beforeAll "(unnamed)"
-  // test (~2.7s, the fetch-failure time). The drift-guards assert on local
-  // markup/JSON-LD invariants, not live release data, so an empty changelog is
-  // correct here.
-  const proc = Bun.spawnSync(
-    ["npx", "@11ty/eleventy", `--output=${tmpSite}`],
-    {
-      cwd: REPO_ROOT,
-      stdout: "inherit",
-      stderr: "inherit",
-      env: { ...process.env, SOLEUR_DOCS_OFFLINE: "1" },
-    },
-  );
-  if (proc.exitCode !== 0) {
-    throw new Error(
-      `Eleventy build failed in test setup (exit ${proc.exitCode}). Run 'npx @11ty/eleventy' from repo root to reproduce.`,
-    );
-  }
+  SITE = builtSite();
 }, 60_000);
-
-afterAll(() => {
-  if (tmpSite) {
-    rmSync(tmpSite, { recursive: true, force: true });
-  }
-});
 
 // -- helpers ---------------------------------------------------------------
 
@@ -390,11 +347,10 @@ describe("#2808 homepage meta description is SERP-safe + keyword-dense", () => {
     expect(content.length).toBeLessThanOrEqual(SERP_META_MAX);
     expect(content.length).toBeGreaterThanOrEqual(SERP_META_MIN);
     const lower = content.toLowerCase();
-    expect(lower).toContain("solo founder");
-    // Use word-boundary match so "agentic"/"reagent" etc. do not pass this
-    // keyword-density assertion in place of "agent"/"agents".
-    expect(/\bagents?\b/.test(lower)).toBe(true);
-    expect(lower).toContain("department");
+    // Segment B primary keywords (Wave 2b, Ref #13980): the AI CTO for a SaaS founder.
+    expect(/\bai cto\b/.test(lower)).toBe(true);
+    expect(/\bsaas\b/.test(lower)).toBe(true);
+    expect(lower).toContain("founder");
   });
 });
 
@@ -1110,8 +1066,10 @@ describe("#3169/#3170/#3994 evergreen pages render stat-led summary + last-updat
         `${label}: stat-led summary is a real sentence`,
       ).toBeGreaterThan(80);
       // Proof points the AEO audit wants extractable from the summary.
-      expect(summaryText, `${label}: summary names Company-as-a-Service`).toContain(
-        "Company-as-a-Service",
+      // Segment B (Wave 2b, Ref #13980): the summary names the current offer; the
+      // Company-as-a-Service pitch is banned outside the vision pages (Guard 1).
+      expect(summaryText, `${label}: summary names the AI Engineering Department`).toContain(
+        "AI Engineering Department",
       );
       expect(
         /Model Context Protocol/.test(summaryText),
@@ -1240,11 +1198,11 @@ describe("#4410 /getting-started/ has a plain-language definition + external cit
 // -- Test 16: #3165/#3166/#3167/#3168/#3996 marketing copy invariants -------
 // One-shot content batch. Pins the five copy/markup fixes against built HTML so
 // a future edit that regresses any of them fails loudly:
-//   #3168 homepage memory-first deck-line under the H1
+//   #3168 homepage sub-line + control sentence under the H1 (Segment B, Wave 2b)
 //   #3167 /about/ full entity H1 (not bare "About")
-//   #13980 /pricing/ price takedown (no public prices, #existing-customers, beta-updates waitlist)
+//   #13980 /pricing/ Beta Tester application (#existing-customers, apply form; prices: Guard 1)
 //   #3165 no hard prose agent/skill count on pricing/about (homepage: see #9579 Guard 2)
-//   #3996 Cursor/Copilot comparison promoted OUT of <details> into a section
+//   #3996 Cursor comparison reachable from every page (footer)
 // Presence checks use html.includes("literal") (not unanchored .test()) per the
 // js/regex/missing-regexp-anchor guidance; no tag-strip / &amp; decode.
 
@@ -1257,23 +1215,21 @@ describe("#3165/#3166/#3167/#3168/#3996 marketing copy invariants", () => {
     { label: "/about/", rel: "about/index.html" },
   ];
 
-  test("#3168 homepage renders a memory-first deck-line under the H1", () => {
+  test("#3168 homepage renders the Segment B sub-line + control sentence under the H1 (Wave 2b, Ref #13980)", () => {
     const html = readSite("index.html");
-    // The deck-line sits in the hero-tagline slot directly under the H1.
-    const tagline = html.match(
-      /<p class="hero-tagline">([\s\S]*?)<\/p>/,
+    // The deck-line slot (was the memory-first hook) now carries the approved
+    // hero sub-line and its control sentence (CMO/CLO signoff, signoffs.md C1/C2).
+    const sub = html.match(/<p class="hero-sub">([\s\S]*?)<\/p>/);
+    expect(sub, "homepage has a hero-sub line").not.toBeNull();
+    const text = sub![1];
+    expect(text).toContain("an AI CTO that ships, fixes and maintains your SaaS");
+    expect(text, "control sentence scoped to production releases (C2)").toContain(
+      "You approve every production release before it ships",
     );
-    expect(tagline, "homepage has a hero-tagline deck-line").not.toBeNull();
-    const text = tagline![1];
-    // Memory-first hook copy (audit 2026-05-04 §Homepage rewrite #2).
-    expect(text, "deck-line surfaces the memory-first hook").toContain(
-      "already knows your business",
-    );
-    // Ordering: the deck-line renders AFTER the H1 (below it).
     const h1Pos = html.search(/<h1[ >]/);
-    const taglinePos = html.indexOf('class="hero-tagline"');
+    const subPos = html.indexOf('class="hero-sub"');
     expect(h1Pos, "homepage has an H1").toBeGreaterThanOrEqual(0);
-    expect(taglinePos > h1Pos, "deck-line renders below the H1").toBe(true);
+    expect(subPos > h1Pos, "sub-line renders below the H1").toBe(true);
   });
 
   test("#3167 /about/ H1 is the full entity H1, not bare \"About\"", () => {
@@ -1288,13 +1244,11 @@ describe("#3165/#3166/#3167/#3168/#3996 marketing copy invariants", () => {
     expect(h1 === "About", "/about/ H1 is not the bare word").toBe(false);
   });
 
-  test("#13980 /pricing/ and /getting-started/ price takedown — no public prices, Pricing title, #existing-customers, beta-updates waitlist", () => {
+  test("#13980 /pricing/ is the Beta Tester application — Pricing title, #existing-customers, beta-updates on the homepage", () => {
+    // Prices (any Soleur price, founder pricing, priced Offers) are owned by
+    // segment-b-positioning-guard.test.ts; the apply form itself by apply-form-contract.test.ts.
     const rawHtml = readSite("pricing/index.html");
     const liveHtml = withoutInert(rawHtml);
-    expect(liveHtml, "/pricing/ has no dollar-figure prices").not.toMatch(/\$\s?\d/);
-    expect(rawHtml, "/pricing/ has no founder pricing promise").not.toMatch(
-      /founder pricing/i,
-    );
     expect(rawHtml, "/pricing/ does not reference pricing-og.png").not.toContain(
       "pricing-og.png",
     );
@@ -1312,24 +1266,18 @@ describe("#3165/#3166/#3167/#3168/#3996 marketing copy invariants", () => {
     expect(existingMatch![1], "#existing-customers includes support contact").toContain(
       "hello@soleur.ai",
     );
-    const formMatch = liveHtml.match(
-      /<form\b[^>]*\bid=["']newsletter-pricing-waitlist["'][^>]*>([\s\S]*?)<\/form>/i,
+    const home = withoutInert(readSite("index.html"));
+    const formMatch = home.match(
+      /<form\b[^>]*\bid=["']homepage-beta-updates["'][^>]*>([\s\S]*?)<\/form>/i,
     );
-    expect(formMatch, "/pricing/ waitlist form present").not.toBeNull();
+    expect(formMatch, "homepage beta-updates line present").not.toBeNull();
     const tagInputs = [...formMatch![1].matchAll(/<input\b[^>]*>/gi)]
       .map((m) => m[0])
       .filter((tag) => /\bname\s*=\s*["']tag["']/i.test(tag));
-    expect(tagInputs.length, "exactly one tag input in /pricing/ waitlist form").toBe(1);
+    expect(tagInputs.length, "exactly one tag input in the beta-updates form").toBe(1);
     expect(tagInputs[0], "tag input is hidden").toMatch(/\btype\s*=\s*["']hidden["']/i);
     expect(tagInputs[0], "tag input value is beta-updates").toMatch(
       /\bvalue\s*=\s*["']beta-updates["']/i,
-    );
-    const gsHtml = withoutInert(readSite("getting-started/index.html"));
-    expect(gsHtml, "/getting-started/ has no dollar-figure prices").not.toMatch(
-      /\$\s?\d/,
-    );
-    expect(gsHtml, "/getting-started/ has no founder pricing promise").not.toMatch(
-      /founder pricing/i,
     );
   });
 
@@ -1353,51 +1301,27 @@ describe("#3165/#3166/#3167/#3168/#3996 marketing copy invariants", () => {
       );
       expect(
         proseCount,
-        `${label}: prose must use the 60+ soft floor, found "${proseCount?.[0]}"`,
+        `${label}: prose must not state an exact agent count, found "${proseCount?.[0]}"`,
       ).toBeNull();
-      // Positive guard: the soft floor is actually present in prose.
+      // Segment B (Wave 2b, Ref #13980): the 60+ soft floor is itself a banned claim
+      // now (brand guide; Guard 1), so the positive floor became a negative pin.
       expect(
         html.includes("60+ AI agents") || html.includes("60+ agents"),
-        `${label}: 60+ soft floor present in prose`,
-      ).toBe(true);
+        `${label}: no 60+ agent claim in prose`,
+      ).toBe(false);
     }
     expect(checked, "both prose pages asserted").toBe(PROSE_PAGES.length);
   });
 
-  test("#3996 Cursor/Copilot comparison is promoted OUT of <details> on the homepage", () => {
-    const html = readSite("index.html");
-    // The promoted comparison lives in a dedicated non-collapsed section.
-    expect(
-      html.includes('id="soleur-vs-copilots"'),
-      "homepage has the promoted comparison section",
-    ).toBe(true);
-    expect(
-      html.includes("Soleur vs. Cursor and GitHub Copilot"),
-      "promoted section carries the comparison heading",
-    ).toBe(true);
-
-    // Assert the comparison lead sentence appears OUTSIDE any <details> block.
-    // Strip every <details>…</details> region, then confirm the lead sentence
-    // still appears in what remains. (Region removal of a fixed tag pair — not
-    // the single-pass /<[^>]+>/g tag-strip that trips
-    // js/incomplete-multi-character-sanitization.)
-    const LEAD = "Cursor and Copilot help you write code. Soleur helps you run a company.";
-    expect(html.includes(LEAD), "comparison lead sentence present").toBe(true);
-    const outsideDetails = html.replace(
-      /<details[\s\S]*?<\/details>/g,
-      "",
-    );
-    expect(
-      outsideDetails.includes(LEAD),
-      "comparison lead renders outside any <details> (above-the-fold-ish, crawlable)",
-    ).toBe(true);
-
-    // The hero reaches a comparison page that exists (#9579; the in-page
-    // anchor link was replaced, the section and its id stay for AEO).
-    expect(
-      html.includes('href="/compare/soleur-vs-cursor/"'),
-      "hero links to the Cursor comparison page",
-    ).toBe(true);
+  test("#3996 the Cursor comparison page stays reachable from every page (footer, Wave 2b)", () => {
+    // The approved Segment B homepage (homepage-hero-ai-engineering-department.pen)
+    // drops the in-page comparison section; the comparison lives on its own page and
+    // the site-wide footer links it, so it stays crawlable from every URL.
+    for (const rel of ["index.html", "pricing/index.html", "about/index.html"]) {
+      const html = readSite(rel);
+      expect(html.includes('href="/compare/soleur-vs-cursor/"'), `${rel} links the Cursor comparison`).toBe(true);
+    }
+    expect(existsSync(join(SITE, "compare", "soleur-vs-cursor", "index.html"))).toBe(true);
   });
 });
 
@@ -1949,12 +1873,6 @@ describe("#3993 /vision/ demotes internal codenames + preserves the freshness bl
 // (## Guard Contract). Visible text comes from ./lib/visible-text (a character
 // scan, not a tag-strip regex: js/incomplete-multi-character-sanitization).
 
-const LD_BLOCK_RE = /<script[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi;
-
-function ldBodies(html: string): string[] {
-  return [...html.matchAll(LD_BLOCK_RE)].map((m) => m[1]);
-}
-
 function jsonLdStrings(html: string): string[] {
   const out: string[] = [];
   const walk = (v: unknown): void => {
@@ -1972,26 +1890,6 @@ function hasKey(v: unknown, keys: string[]): boolean {
     return Object.entries(v).some(([k, x]) => keys.includes(k) || hasKey(x, keys));
   }
   return false;
-}
-
-// Text a crawler or share card reads that no visible-text scan sees: meta
-// description / og / twitter content and alt, aria-label, title, placeholder.
-// Tags come from the quote-aware scanner (a `>` inside a quoted value does not
-// end the tag); values may be double-quoted, single-quoted or unquoted.
-function attributeTexts(html: string): string[] {
-  const out: string[] = [];
-  for (const { raw } of tagsOf(html)) {
-    if (raw.startsWith("</")) continue;
-    const isMeta = /^<meta\b/i.test(raw);
-    const metaOk = /\b(?:name|property)\s*=\s*["']?(?:description|og:[^"'\s>]*|twitter:[^"'\s>]*)(?=["'\s>])/i.test(raw);
-    for (const a of raw.matchAll(
-      /\b(alt|aria-label|title|content|placeholder)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi,
-    )) {
-      if (a[1].toLowerCase() === "content" && !(isMeta && metaOk)) continue;
-      out.push(decodeEntities(a[2] ?? a[3] ?? a[4] ?? ""));
-    }
-  }
-  return out;
 }
 
 function relOf(abs: string): string {
@@ -2047,8 +1945,13 @@ function faqLdAnswer(html: string, question: string): string {
 // Every alternative is pinned by the ablation check below.
 const PLAN_WORDING_RE =
   /Claude(?: Code)?(?:\.ai)? (?:plan|Pro|Max|Team|Enterprise|subscription|account|login|log-in|sign-?in|seat)\b|Claude\.ai\b|\b(?:Pro|Max|Team|Enterprise) (?:plan|subscription|seat)\b|\bPro\/Max\b|\bPro,? (?:or|and) Max\b|\bMax (?:or|and) Pro\b|\bAnthropic (?:subscription|account|login|plan)\b|\b(?:sign|log)(?:s|ged|ed)? ?in (?:to |with )?(?:Claude|Anthropic)\b|subscription (?:limits|tokens?|auth\w*)|usage limits|setup-token|\boauth\b/i;
+// `SaaS` left this list in Wave 2b (Ref #13980): on Segment B copy "your SaaS" is the
+// FOUNDER'S product ("an AI CTO that ships, fixes and maintains your SaaS"), never a
+// Soleur hosted tier, so treating it as one flagged the beta qualifier "SaaS, pre-revenue
+// to $10K MRR" as a hosted price. Soleur prices are owned by Guard 1
+// (segment-b-positioning-guard.test.ts).
 const HOSTED_RE =
-  /(?<!self-)\b(?:hosted|cloud platform|managed|Soleur Cloud|SaaS|web platform|cloud (?:version|tier|plan|edition)|web app|web dashboard|app\.soleur\.ai)\b/i;
+  /(?<!self-)\b(?:hosted|cloud platform|managed|Soleur Cloud|web platform|cloud (?:version|tier|plan|edition)|web app|web dashboard|app\.soleur\.ai)\b/i;
 const PRIVACY_OVERCLAIM_RE =
   /\bprivate(?:ly)?\b|\bconfidential\b|zero-knowledge|\bencrypt\w*|\bnever (?:see|sees|leaves?|reads?|shares?|stores?|touch(?:es)?|access(?:es)?|views?)\b|(?:do(?:es)? not|don['’]t|doesn['’]t|did(?:n['’]t| not)|cannot|can['’]t|won['’]t|will not) (?:see|read|access|store|view|touch)\b|stays? (?:on|in) your (?:machine|device|laptop)|keeps? your (?:data|code|files) (?:safe|secure)/i;
 // Soleur paying for, bundling or reselling Claude usage (CLO 6.1.3). The optional
@@ -2262,9 +2165,9 @@ const PROBES: Record<string, { re: RegExp; probes: string[]; minAlternatives: nu
   },
   HOSTED_RE: {
     re: HOSTED_RE,
-    minAlternatives: 14,
+    minAlternatives: 13,
     probes: [
-      "The hosted platform.", "The cloud platform.", "The managed service.", "The Soleur Cloud.", "The SaaS.",
+      "The hosted platform.", "The cloud platform.", "The managed service.", "The Soleur Cloud.",
       "The web platform.", "The cloud version.", "The cloud tier.", "The cloud plan.", "The cloud edition.",
       "The web app.", "The web dashboard.", "Open app.soleur.ai.",
     ],
@@ -2352,40 +2255,6 @@ function orderability(html: string): string[] {
   return why;
 }
 
-// The pricing tier cards: each must carry a "Coming Soon" badge and a waitlist link
-// before its own call to action (a waitlist link, or a mailto contact link for the
-// custom tier), so a card cannot be turned into a buy button while
-// the sentence-level guards (which only see hosted-token sentences) stay green.
-function pricingCardIssues(html: string): string[] {
-  const live = withoutInert(html);
-  const labels = (live.match(/class="pricing-card-label"/g) ?? []).length;
-  const cards = live.split('<div class="pricing-card">').slice(1);
-  const issues: string[] = [];
-  if (cards.length !== labels) issues.push(`${cards.length} cards but ${labels} tier labels`);
-  if (cards.length < 3) issues.push(`only ${cards.length} pricing cards`);
-  cards.forEach((chunk, n) => {
-    const ctaAt = chunk.indexOf("pricing-card-cta");
-    if (ctaAt === -1) {
-      issues.push(`card ${n + 1} has no call to action`);
-      return;
-    }
-    const region = chunk.slice(0, chunk.indexOf("</a>", ctaAt) + 4);
-    if (!/<span class="pricing-card-badge">Coming Soon<\/span>/.test(region)) issues.push(`card ${n + 1} has no Coming Soon badge`);
-    // EVERY link in the card (up to the card's closing tag) must be a waitlist or contact link:
-    // a second button next to an intact waitlist link is still a buy button.
-    const cardEnd = chunk.indexOf("</div>", ctaAt);
-    const card = chunk.slice(0, cardEnd === -1 ? chunk.length : cardEnd);
-    const anchors = [...card.matchAll(/<a\s([^>]*)>([\s\S]*?)<\/a>/g)];
-    if (!anchors.some((a) => /pricing-card-cta/.test(a[1]))) issues.push(`card ${n + 1} has no call to action`);
-    for (const a of anchors) {
-      const waitlist = /href="[^"]*#waitlist"/.test(a[1]) && /waitlist/i.test(a[2]);
-      const contact = /href="mailto:[^"]+"/.test(a[1]) && /\bcontact\b/i.test(a[2]);
-      if (!waitlist && !contact) issues.push(`card ${n + 1} call to action is neither a waitlist link nor a contact link`);
-    }
-  });
-  return issues;
-}
-
 // A page that shows "Last updated <date>" must carry the same date in its WebPage
 // dateModified (and so in the sitemap): page-freshness.njk asks for `date:` to equal
 // `last_updated:`, and a crawler that re-fetches on lastmod otherwise keeps stale copy.
@@ -2425,28 +2294,26 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
     expect(arms.marketing.hostedText.size, "marketing pages scanned").toBeGreaterThanOrEqual(20);
     expect(arms.blog.hostedText.size, "blog pages scanned").toBeGreaterThanOrEqual(25);
     const total = [...arms.marketing.hostedText.values()].reduce((a, b) => a + b, 0);
-    expect(total, "hosted sentences in marketing visible text (footer label excluded)").toBeGreaterThanOrEqual(40);
-    expect(arms.marketing.hostedLd, "hosted sentences in marketing JSON-LD").toBeGreaterThanOrEqual(20);
-    expect(arms.marketing.hostedAttr, "hosted sentences in marketing attributes").toBeGreaterThanOrEqual(20);
-    // The aggregate attribute count is mostly one footer string repeated on every page, so
-    // the pages whose own meta tags carry hosted wording get their own floor.
-    expect(arms.marketing.hostedAttrByPage.get("pricing/index.html") ?? 0, "pricing meta/og/twitter hosted sentences").toBeGreaterThanOrEqual(3);
+    // Re-measured 2026-12-13 for Wave 2b (Ref #13980): the hosted-tier copy (BYOK
+    // waitlist, "Hosted version (coming soon)") was retired from the homepage, /pricing/,
+    // /about/ and the footer by design, so the old floors (40 / 20 / 20 / pricing 3) and
+    // the per-page rows for those pages no longer describe the corpus. Measured: visible
+    // 17, JSON-LD 8, attributes 0, blog 26, llms.txt 2. The attribute arm keeps its
+    // synthetic self-tests below; it no longer has a corpus floor because no page's meta
+    // names a hosted tier any more.
+    expect(total, "hosted sentences in marketing visible text").toBeGreaterThanOrEqual(14);
+    expect(arms.marketing.hostedLd, "hosted sentences in marketing JSON-LD").toBeGreaterThanOrEqual(6);
     const blogHosted = [...arms.blog.hostedText.values()].reduce((a, b) => a + b, 0);
     expect(blogHosted, "hosted sentences in blog visible text").toBeGreaterThanOrEqual(19);
-    // Per page: the pages the CLO audit binds, and every page this PR rewrote, each
-    // carry hosted wording, so blinding one of them (aggregate still above its floor)
-    // cannot read as clean. The company-as-a-service count includes SaaS comparison
-    // sentences (9 measured, none about the hosted tier), so it only pins that the
-    // page is still read.
+    // Per page: the pages that still discuss hosted vs self-hosted, so blinding one of
+    // them (aggregate still above its floor) cannot read as clean.
     const perPage: [string, number][] = [
-      ["index.html", 4], ["pricing/index.html", 5], ["getting-started/index.html", 7],
-      ["about/index.html", 2], ["company-as-a-service/index.html", 8], ["vision/index.html", 1],
-      ["compare/soleur-vs-cursor/index.html", 2], ["compare/soleur-vs-devin/index.html", 1],
+      ["getting-started/index.html", 7], ["vision/index.html", 1], ["agents/index.html", 1],
     ];
     for (const [rel, min] of perPage) {
       expect(arms.marketing.hostedText.get(rel) ?? 0, `${rel} hosted sentences`).toBeGreaterThanOrEqual(min);
     }
-    expect(arms.llms.hosted, "hosted sentences in llms.txt").toBeGreaterThanOrEqual(3);
+    expect(arms.llms.hosted, "hosted sentences in llms.txt").toBeGreaterThanOrEqual(2);
   });
 
   test("rule self-test: known-bad sentences per arm are flagged, known-good wording is not", () => {
@@ -2620,26 +2487,6 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
     expect(pricingHtml, "no tier cards on /pricing/").not.toMatch(
       /\bclass=["'][^"']*\bpricing-card\b[^"']*["']/i,
     );
-    // Keep pricingCardIssues helper self-tests intact until Wave 2b's Guard 1 replaces this pin.
-    const card = (badge: string, cta: string, label = '<span class="pricing-card-label">Solo</span>') =>
-      `<div class="pricing-card">${label}${badge}${cta}</div>`;
-    const ok = card('<span class="pricing-card-badge">Coming Soon</span>', '<a href="/pricing/#waitlist" class="btn pricing-card-cta">Join the waitlist</a>');
-    expect(pricingCardIssues(ok.repeat(3))).toEqual([]);
-    expect(pricingCardIssues(ok.repeat(2)).join(), "too few cards").toContain("only 2 pricing cards");
-    const noBadge = card("", '<a href="/pricing/#waitlist" class="btn pricing-card-cta">Join the waitlist</a>');
-    expect(pricingCardIssues(ok + ok + noBadge).join(), "badge removed").toContain("card 3 has no Coming Soon badge");
-    const buy = card('<span class="pricing-card-badge">Coming Soon</span>', '<a href="/checkout" class="btn pricing-card-cta">Subscribe</a>');
-    expect(pricingCardIssues(ok + ok + buy).join(), "buy button").toContain("card 3 call to action is neither");
-    const contactCard = card('<span class="pricing-card-badge">Coming Soon</span>', '<a href="mailto:hello@soleur.ai" class="btn pricing-card-cta">Contact Us</a>');
-    expect(pricingCardIssues(ok + ok + contactCard), "a contact card is allowed").toEqual([]);
-    const fakeContact = card('<span class="pricing-card-badge">Coming Soon</span>', '<a href="/checkout" class="btn pricing-card-cta">Contact Us</a>');
-    expect(pricingCardIssues(ok + ok + fakeContact).join(), "contact text on a non-mailto link").toContain("neither");
-    const badgeAfter = card("", '<a href="/pricing/#waitlist" class="btn pricing-card-cta">Join the waitlist</a><span class="pricing-card-badge">Coming Soon</span>');
-    expect(pricingCardIssues(ok + ok + badgeAfter).join(), "badge only after the cta").toContain("card 3 has no Coming Soon badge");
-    const twoLinks = card('<span class="pricing-card-badge">Coming Soon</span>', '<a href="/pricing/#waitlist" class="btn pricing-card-cta">Join the waitlist</a><a href="/checkout" class="btn">Subscribe</a>');
-    expect(pricingCardIssues(ok + ok + twoLinks).join(), "a second, buy-style link beside an intact waitlist link").toContain("card 3 call to action is neither");
-    const extraLabel = `${ok}${ok}${ok}<span class="pricing-card-label">Orphan</span>`;
-    expect(pricingCardIssues(extraLabel).join(), "label without a card").toContain("tier labels");
   });
 
   test("no marketing page declares anything orderable or any priced Offer in structured data (Ref #13980)", () => {
@@ -2655,48 +2502,53 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
     expect(orderability(ld(',"potentialAction":{"@type":"ViewAction"}')).length, "potentialAction").toBe(1);
     expect(orderability(LD('{"@type":"BuyAction"}')).length, "BuyAction").toBe(1);
     expect(orderability(ld(',"offers":{"@type":"Offer","price":"49"}')), "price alone is not availability").toEqual([]);
-    // Price takedown (Ref #13980): across all marketing pages, zero AggregateOffer /
-    // UnitPriceSpecification / non-free Offers; on index.html only the single free
-    // Self-Hosted Offer ("price": "0") remains.
+    // Priced Offers anywhere are Guard 1's rule (segment-b-positioning-guard.test.ts);
+    // here only the homepage's single free Self-Hosted Offer is pinned.
     const homeOffers: Record<string, unknown>[] = [];
-    const pricedViolations: string[] = [];
-    const checkOfferTree = (rel: string, v: unknown): void => {
-      if (Array.isArray(v)) {
-        v.forEach((item) => checkOfferTree(rel, item));
-      } else if (v && typeof v === "object") {
+    const collectOffers = (v: unknown): void => {
+      if (Array.isArray(v)) v.forEach(collectOffers);
+      else if (v && typeof v === "object") {
         const o = v as Record<string, unknown>;
-        const types = Array.isArray(o["@type"]) ? o["@type"].map(String) : [String(o["@type"] ?? "")];
-        if (types.includes("AggregateOffer") || types.includes("UnitPriceSpecification")) {
-          pricedViolations.push(`${rel}: disallowed ${types.join(",")}`);
-        }
-        if ("lowPrice" in o || "highPrice" in o || "priceSpecification" in o) {
-          pricedViolations.push(`${rel}: disallowed price range/spec on ${types.join(",")}`);
-        }
-        if (types.includes("Offer")) {
-          if (rel === "index.html") homeOffers.push(o);
-          if (o.price !== "0" && o.price !== 0) {
-            pricedViolations.push(`${rel}: non-free Offer price=${JSON.stringify(o.price)}`);
-          }
-          if (/\$\s?\d/.test(String(o.description ?? ""))) {
-            pricedViolations.push(`${rel}: dollar price in Offer description`);
-          }
-        }
-        Object.values(o).forEach((child) => checkOfferTree(rel, child));
+        if (([] as unknown[]).concat(o["@type"] ?? []).map(String).includes("Offer")) homeOffers.push(o);
+        Object.values(o).forEach(collectOffers);
       }
     };
-    for (const { rel, html } of pages) {
-      for (const body of ldBodies(html)) checkOfferTree(rel, JSON.parse(body));
-    }
+    for (const body of ldBodies(readSite("index.html"))) collectOffers(JSON.parse(body));
     expect(homeOffers.length, "exactly one free Self-Hosted Offer remains on index.html").toBe(1);
     expect(homeOffers[0].price, "sole homepage Offer price is '0'").toBe("0");
-    expect(pricedViolations, pricedViolations.join("\n")).toEqual([]);
     const llms = readFileSync(join(SITE, "llms.txt"), "utf8").split("\n");
     for (const label of ["Getting Started", "Pricing"]) {
       const line = llms.find((l) => l.startsWith(`- [${label}]`));
       expect(line, `llms.txt ${label} entry present`).toBeDefined();
       expect(line!, `llms.txt ${label} entry says coming soon`).toMatch(/coming soon/i);
-      expect(line!, `llms.txt ${label} entry states no price`).not.toMatch(/\$\s?\d/);
     }
+  });
+
+  test("every inline <script> on every page parses (a CSP hash can be updated for a script that no longer runs)", () => {
+    // validate-csp.sh checks each inline script's hash, not that it parses: after a broken
+    // edit, re-hashing turns CI green while the script still throws on every page (Wave 2b review).
+    // An end tag may carry whitespace or junk before ">" (`</script >`, `</script foo>`); HTML still
+    // closes the script there, so the body must stop there too (CodeQL js/bad-tag-filter).
+    const inlineScript = /<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi;
+    const bodies = (h: string) => [...h.matchAll(inlineScript)].map((m) => m[2]);
+    expect(bodies("<script>a=1;</script foo><p>x</p><script>b=;</script >"), "junk/space end tags close").toEqual(["a=1;", "b=;"]);
+    const broken: string[] = [];
+    const pages = allPages();
+    let scripts = 0;
+    for (const { rel, html } of pages) {
+      for (const m of html.matchAll(inlineScript)) {
+        const attrs = m[1];
+        if (/\bsrc\s*=/i.test(attrs) || /application\/ld\+json/i.test(attrs)) continue;
+        scripts++;
+        try {
+          new Function(m[2]);
+        } catch (e) {
+          broken.push(`${rel}: ${String(e).slice(0, 120)}`);
+        }
+      }
+    }
+    expect(scripts, "inline scripts found").toBeGreaterThan(pages.length);
+    expect(broken, broken.slice(0, 10).join("\n")).toEqual([]);
   });
 
   test("a page's visible 'Last updated' date and its WebPage dateModified agree", () => {
@@ -2718,14 +2570,14 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
 
   test("edited FAQ answers are identical in the visible answer and the FAQPage JSON-LD twin, and carry the claim phrase", () => {
     const rows: { page: string; question: string; phrase?: string }[] = [
-      { page: "pricing/index.html", question: "Is there a free option?" },
-      { page: "pricing/index.html", question: "When do hosted plans open?", phrase: "reworked for the beta" },
-      { page: "pricing/index.html", question: "What about existing hosted accounts?", phrase: "hello@soleur.ai" },
-      { page: "index.html", question: "Is Soleur free?", phrase: "billed by Anthropic to you" },
-      { page: "index.html", question: "How do I get started?", phrase: "Anthropic API key" },
-      { page: "index.html", question: "What is Soleur?" },
-      { page: "getting-started/index.html", question: "What is the difference between the hosted version and self-hosted?", phrase: "(coming soon)" },
-      { page: "getting-started/index.html", question: "How much does Soleur cost?", phrase: "reworked for the beta" },
+      // Wave 2b (Ref #13980): /pricing/ is the Beta Tester application and the homepage
+      // carries no FAQ in the approved wireframe; these rows pin the FAQs that replaced them.
+      { page: "pricing/index.html", question: "Why are there no public prices during beta?", phrase: "before any paid work" },
+      { page: "pricing/index.html", question: "Do I keep my code, cloud and domains?", phrase: "in your own name" },
+      { page: "pricing/index.html", question: "I have a developer. Is there something they can use today?", phrase: "BSL 1.1" },
+      { page: "ai-cto/index.html", question: "How do I approve changes?", phrase: "pull request in your own GitHub repo" },
+      { page: "getting-started/index.html", question: "What is the difference between the hosted version and self-hosted?" },
+      { page: "getting-started/index.html", question: "How much does Soleur cost?" },
     ];
     for (const { page, question, phrase } of rows) {
       const html = readSite(page);
@@ -2748,8 +2600,10 @@ describe("#9579 Guard 2 — computed counts on the homepage (re-pin of #3165)", 
 
   test("raw index.njk and page-freshness.njk carry no literal count in prose", () => {
     const sources = [
-      { rel: "index.njk", floorOk: false, minLines: 200 },
-      { rel: "_includes/page-freshness.njk", floorOk: true, minLines: 25 },
+      // Wave 2b (Ref #13980): the Segment B homepage is shorter (hero + How it works),
+      // and the 60+ soft floor is itself banned now, so page-freshness gets no exemption.
+      { rel: "index.njk", floorOk: false, minLines: 60 },
+      { rel: "_includes/page-freshness.njk", floorOk: false, minLines: 25 },
     ];
     const hits: string[] = [];
     for (const { rel, floorOk, minLines } of sources) {
@@ -2780,13 +2634,14 @@ describe("#9579 Guard 2 — computed counts on the homepage (re-pin of #3165)", 
     expect(LITERAL_COUNT_RES.some((re) => [...("{{ stats.agents }} AI agents").matchAll(re)].length > 0)).toBe(false);
   });
 
-  test("built homepage hero-sub, FAQ (HTML + JSON-LD), final CTA, summary and stat strip carry the stats.js counts", async () => {
+  // Wave 2b (Ref #13980) inverted the two tests below. #9579 pinned COMPUTED counts on the
+  // homepage and a 60+ soft floor on the cascade pages; the Segment B brand guide bans
+  // agent/skill/department counts and "60+ agents" as marketing claims (Guard 1 owns the
+  // banned list), so the property is now: no page summary or homepage hero states a count.
+  test("built homepage hero-sub and page summary state no agent, skill or department count, and the stat strip is gone", async () => {
     const stats = (await import(STATS_JS)).default() as { agents: number; skills: number; departments: number };
     expect(stats.agents, "stats.agents is a positive integer").toBeGreaterThan(0);
-    expect(stats.skills, "stats.skills is a positive integer").toBeGreaterThan(0);
     const html = readSite("index.html");
-    const agentsRe = new RegExp(`\\b${stats.agents}\\s+(?:AI\\s+)?agents\\b`);
-    const skillsRe = new RegExp(`\\b${stats.skills}\\s+(?:AI\\s+)?skills\\b`);
     const grab = (re: RegExp, what: string): string => {
       const m = html.match(re);
       expect(m, `homepage ${what} present`).not.toBeNull();
@@ -2795,34 +2650,16 @@ describe("#9579 Guard 2 — computed counts on the homepage (re-pin of #3165)", 
     const surfaces: { what: string; text: string }[] = [
       { what: "hero-sub", text: grab(/<p class="hero-sub">([\s\S]*?)<\/p>/, "hero-sub") },
       { what: "page summary", text: grab(/<p class="page-summary">([\s\S]*?)<\/p>/, "page summary") },
-      { what: "FAQ 'What is Soleur?'", text: faqAnswer(html, "What is Soleur?") },
-      { what: "FAQPage JSON-LD 'What is Soleur?'", text: faqLdAnswer(html, "What is Soleur?") },
-      { what: "final CTA", text: grab(/<section class="landing-cta">[\s\S]*?<\/h2>\s*<p>([\s\S]*?)<\/p>/, "final CTA") },
     ];
+    const countRe = new RegExp(`\\b(?:${stats.agents}|${stats.skills}|${stats.departments}|\\d{2,3})\\+?\\s+(?:AI\\s+)?(?:agents|skills|departments)\\b`, "i");
     for (const { what, text } of surfaces) {
-      expect(text, `${what} agents count`).toMatch(agentsRe);
-      expect(text, `${what} skills count`).toMatch(skillsRe);
+      expect(countRe.test(text), `${what} states no count`).toBe(false);
       expect(text.includes("60+"), `${what} has no 60+ soft floor`).toBe(false);
     }
-    // The stat strip: value and label sit in sibling blocks, so pin the pair.
-    const strip = new Map<string, number>();
-    for (const m of html.matchAll(
-      /<div class="landing-stat-value"[^>]*>(\d+)<\/div>\s*<div class="landing-stat-label">([^<]+)<\/div>/g,
-    )) {
-      strip.set(m[2].trim(), Number(m[1]));
-    }
-    expect(strip.get("AI Agents"), "stat strip agents").toBe(stats.agents);
-    expect(strip.get("Skills"), "stat strip skills").toBe(stats.skills);
-    expect(strip.get("Departments"), "stat strip departments").toBe(stats.departments);
-    // statsLastVerified: a real ISO date, and the homepage renders exactly that value.
-    const verified = JSON.parse(readFileSync(SITE_JSON, "utf8")).statsLastVerified as string;
-    expect(verified, "statsLastVerified is an ISO date").toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    const stamps = [...html.matchAll(/data-last-verified="([^"]*)"/g)].map((m) => m[1]);
-    expect(stamps.length, "stat tiles carry the verification date").toBeGreaterThanOrEqual(2);
-    expect(new Set(stamps), "every tile renders site.json statsLastVerified").toEqual(new Set([verified]));
+    expect(html.includes('class="landing-stat-value"'), "homepage stat strip retired").toBe(false);
   });
 
-  test("pricing, about, vision, agents, skills, getting-started keep the 60+ soft floor in their page summary (opt-in flag is homepage-only)", () => {
+  test("pricing, about, vision, agents, skills, getting-started page summaries state no count (no 60+ floor, no exact count)", () => {
     const rels = [
       "pricing/index.html", "about/index.html", "vision/index.html",
       "agents/index.html", "skills/index.html", "getting-started/index.html",
@@ -2833,7 +2670,7 @@ describe("#9579 Guard 2 — computed counts on the homepage (re-pin of #3165)", 
       const m = html.match(/<p class="page-summary">([\s\S]*?)<\/p>/);
       expect(m, `${rel} has a page summary`).not.toBeNull();
       const text = plainText(m![1]);
-      expect(text.includes("60+"), `${rel} summary keeps the soft floor`).toBe(true);
+      expect(text.includes("60+"), `${rel} summary has no 60+ floor`).toBe(false);
       expect(/\b\d{2,3}\s+(?:AI\s+)?agents\b/.test(text), `${rel} summary has no exact agent count`).toBe(false);
       checked++;
     }
@@ -3000,11 +2837,14 @@ describe("#9579 Guard 3 — attribution (no false Inc.com subject claim, no unve
     expect(pages.length, "marketing pages scanned").toBeGreaterThanOrEqual(20);
     const offenders = attributionOffenders(pages);
     expect(offenders, offenders.join("\n")).toEqual([]);
-    // The attribution is still present and is a real anchor (not text inside a comment).
-    for (const rel of ["index.html", "about/index.html", "vision/index.html", "company-as-a-service/index.html"]) {
+    // The attribution is still present and is a real anchor (not text inside a comment)
+    // where it remains. Wave 2b (Ref #13980) removed the Amodei quote from the homepage and
+    // /about/ (the "billion-dollar company" framing is a banned claim outside the vision
+    // pages), so only the Phase 2+ vision pages keep it.
+    for (const rel of ["vision/index.html", "company-as-a-service/index.html"]) {
       expect(liveIncAnchor(readSite(rel)), `${rel} links the Inc. source`).toBe(true);
     }
-    for (const rel of ["about/index.html", "vision/index.html"]) {
+    for (const rel of ["vision/index.html"]) {
       expect(plainText(readSite(rel)), `${rel} says "as Inc. reported"`).toContain("as Inc. reported");
     }
     expect(plainText(readSite("company-as-a-service/index.html")), "CaaS dates the Krieger title").toContain(
@@ -3012,15 +2852,11 @@ describe("#9579 Guard 3 — attribution (no false Inc.com subject claim, no unve
     );
   });
 
-  test("the homepage quote section carries no quotation marks and keeps the non-affiliation line", () => {
+  test("the retired homepage quote section stays retired (Wave 2b, Ref #13980)", () => {
+    // The Amodei attribution section was removed with the Segment B homepage; its
+    // no-quotation-marks contract now lives on the vision pages via the arm test above.
     const home = withoutInert(readSite("index.html"));
-    const quote = home.match(/<section class="landing-quote">([\s\S]*?)<\/section>/);
-    expect(quote, "quote section present").not.toBeNull();
-    expect(/<(?:blockquote|q)[\s>]/i.test(quote![1]), "no quotation element in the quote section").toBe(false);
-    const text = plainText(quote![1]);
-    const quoteMarks = String.fromCharCode(0x22, 0x201c, 0x201d, 0xab, 0xbb);
-    expect([...text].filter((c) => quoteMarks.includes(c)), "no quotation marks around the attribution").toEqual([]);
-    expect(text.includes("not affiliated with"), "non-affiliation line sits in the quote section").toBe(true);
+    expect(home.includes('class="landing-quote"'), "no quote section on the homepage").toBe(false);
   });
 
   test("the site-wide non-affiliation line is in the footer element itself", () => {
@@ -3092,87 +2928,61 @@ describe("#9579 hiding predicate — which opening tags hide their contents", ()
   });
 });
 
-describe("#9579 hero structure — privacy line visible, one install CTA, hosted form labelled, compare link", () => {
+// Re-pinned for Wave 2b (Ref #13980) against homepage-hero-ai-engineering-department.pen
+// (operator-approved 2026-12-13). The #9579 contract (self-hosted install CTA, hosted
+// waitlist card, BYOK plan lines, FAQ + Discord line) described the retired hero.
+describe("Segment B hero structure — one Apply CTA, How it works scroll link, control tiles, beta-updates line below", () => {
   const classTokens = (attrs: string): string[] =>
     (attrs.match(/\bclass="([^"]*)"/)?.[1] ?? "").split(/\s+/).filter(Boolean);
 
-  test("hero follows the committed wireframe contract", () => {
-    // Inert markup (comments, <template>, <noscript>) is not what a visitor sees.
+  test("hero follows the approved wireframe contract", () => {
     const live = withoutInert(readSite("index.html"));
     const hero = live.match(/<section class="landing-hero">([\s\S]*?)<\/section>/);
     expect(hero, "hero section present").not.toBeNull();
     const h = hero![1];
+    expect(plainText(h.match(/<h1>([\s\S]*?)<\/h1>/)![1])).toBe("Your AI Engineering Department");
 
-    // Privacy line: visible, id kept, described-by resolves, same text as /pricing/.
-    const privOpen = h.match(/<p([^>]*\bid="homepage-waitlist-privacy"[^>]*)>([\s\S]*?)<\/p>/);
-    expect(privOpen, "privacy <p> present").not.toBeNull();
-    const tokens = classTokens(privOpen![1]);
-    expect(tokens, "privacy line uses the visible newsletter-privacy class").toContain("newsletter-privacy");
-    for (const hiding of HIDING_CLASSES) {
-      expect(tokens.includes(hiding), `privacy line is not class ${hiding}`).toBe(false);
-    }
-    expect(/\bhidden\b|\bstyle=/.test(privOpen![1].replace(/\bclass="[^"]*"/, "")), "privacy line has no hidden/style attribute").toBe(false);
-    // Nor does any element that contains it (the walk starts at the document root, so the
-    // hero section, <main> and <body> count too).
-    expect(hidingReasons(`<p${privOpen![1]}>`), "privacy line's own tag hides nothing").toEqual([]);
-    const heroAt = live.indexOf(hero![0]);
-    const ancestors = openAncestors(live, heroAt + hero![0].indexOf(privOpen![0]));
-    expect(ancestors.length, "privacy line sits inside the hero's markup").toBeGreaterThan(2);
-    expect(hiddenAncestors(live, heroAt + hero![0].indexOf(privOpen![0])), "no ancestor of the privacy line hides it").toEqual([]);
-    expect(h.includes('aria-describedby="homepage-waitlist-privacy"'), "input described by the privacy line").toBe(true);
-    const pricing = withoutInert(readSite("pricing/index.html"));
-    const pPriv = pricing.match(/<p[^>]*\bid="newsletter-privacy-pricing-waitlist"[^>]*>([\s\S]*?)<\/p>/);
-    expect(pPriv, "pricing privacy <p> present").not.toBeNull();
-    const heroPriv = plainText(privOpen![2]);
-    expect(heroPriv, "hero and pricing privacy text are identical").toBe(plainText(pPriv![1]));
-    expect(heroPriv, "names the processor").toContain("Buttondown");
-    expect(heroPriv, "links the Privacy Policy").toContain("Privacy Policy");
-
-    // Exactly one primary CTA in the hero: the tagged self-hosted install link.
-    const primaries = [...h.matchAll(/\bclass="([^"]*)"/g)].filter((m) =>
-      m[1].split(/\s+/).includes("btn-primary"),
-    );
+    // Exactly one primary CTA: Apply as a Beta Tester, tagged for Plausible.
+    const primaries = [...h.matchAll(/<a\s([^>]*)>([\s\S]*?)<\/a>/g)].filter((m) => classTokens(m[1]).includes("btn-primary"));
     expect(primaries.length, "exactly one btn-primary in the hero").toBe(1);
-    const installs = [...h.matchAll(/<a\s([^>]*)>([\s\S]*?)<\/a>/g)].filter((m) =>
-      /\bhref="\/getting-started\/#self-hosted"/.test(m[1]),
-    );
-    expect(installs.length, "exactly one install CTA").toBe(1);
-    const installTokens = classTokens(installs[0][1]);
-    expect(installTokens, "install CTA is the primary button").toContain("btn-primary");
-    expect(installTokens, "install CTA is tagged for Plausible via its class").toContain(
-      "plausible-event-name=Hero+Self-host+Click",
-    );
-    const installText = plainText(installs[0][2]);
-    expect(installText, "install button label").toBe("Get the self-hosted version");
-    expect(/\bfree\b/i.test(installText), "no 'free' on the install button").toBe(false);
+    expect(primaries[0][1]).toMatch(/\bhref="\/pricing\/#apply"/);
+    expect(plainText(primaries[0][2])).toBe("Apply as a Beta Tester");
+    expect(classTokens(primaries[0][1])).toContain("plausible-event-name=Hero+Apply+Click");
+    // Secondary: How it works scroll link to the on-page section.
+    expect(h).toMatch(/<a href="#how-it-works" class="btn btn-secondary">/);
+    expect(live.includes('id="how-it-works"'), "How it works section exists").toBe(true);
+    // The self-hosted link lives in the footer only, and no form sits in the hero.
+    expect(h.includes("/getting-started/"), "no self-hosted link in the hero").toBe(false);
+    expect(/<form\b/.test(h), "no form in the hero").toBe(false);
 
-    // Hosted submit is secondary; one compare link; old links gone.
-    const form = h.match(/<form[\s\S]*?<\/form>/);
-    expect(form, "hosted form present").not.toBeNull();
-    expect(/<button type="submit" class="btn btn-secondary">/.test(form![0]), "hosted submit is secondary").toBe(true);
-    expect(h.includes('href="/compare/soleur-vs-cursor/"'), "hero links the Cursor comparison page").toBe(true);
-    expect(h.includes('href="#soleur-vs-copilots"'), "old in-page anchor link removed from the hero").toBe(false);
-
-    // Plan line is two separate sentences; hosted one says API key only.
-    const sentences = sentencesOf(visibleText(h));
-    expect(sentences.some((s) => s.startsWith("Self-hosted runs inside your own Claude Code")), "self-hosted plan sentence").toBe(true);
-    const hostedLine = sentences.find((s) => s.startsWith("Hosted version (coming soon): bring your own Anthropic API key"));
-    expect(hostedLine, "hosted plan sentence present").toBeDefined();
-    expect(hostedLine!.includes("billed by Anthropic to you"), "hosted sentence names who bills").toBe(true);
+    // Beta microcopy and the four control tiles, in order.
+    expect(plainText(h)).toContain("Beta: we are hand-picking 3 to 5 founders.");
+    const tiles = [...h.matchAll(/<h2 class="control-tile-title">([\s\S]*?)<\/h2>/g)].map((m) => plainText(m[1]));
+    expect(tiles).toEqual([
+      "You approve every change before it ships",
+      "Spending limits you set",
+      "Human review during beta",
+      "Your code and accounts stay yours",
+    ]);
   });
 
-  test("a Discord line follows the FAQ list inside the FAQ section and uses site.discord", () => {
-    // Live markup only: a link moved into a comment is not a link.
-    const html = withoutInert(readSite("index.html"));
-    const discord = JSON.parse(readFileSync(SITE_JSON, "utf8")).discord as string;
-    const faqStart = html.indexOf('class="faq-list"');
-    expect(faqStart, "FAQ list located").toBeGreaterThan(-1);
-    const sectionEnd = html.indexOf("</section>", faqStart);
-    const lastItemEnd = html.lastIndexOf("</details>", sectionEnd);
-    const linkPos = html.indexOf(`href="${discord}"`, lastItemEnd);
-    // The footer also links Discord, so the link must sit before the FAQ section closes.
-    expect(linkPos > lastItemEnd && linkPos < sectionEnd, "Discord link sits after the last FAQ item, before the section closes").toBe(true);
-    expect(plainText(html.slice(lastItemEnd, sectionEnd)), "line names Discord").toContain("Discord");
+  test("the beta-updates line sits below How it works with a visible Buttondown privacy line", () => {
+    const live = withoutInert(readSite("index.html"));
+    const how = live.indexOf('id="how-it-works"');
+    const form = live.match(/<form\b[^>]*\bid="homepage-beta-updates"[\s\S]*?<\/form>/);
+    expect(form, "beta-updates form present").not.toBeNull();
+    const at = live.indexOf(form![0]);
+    expect(at > how, "beta-updates line renders after How it works").toBe(true);
+    const priv = form![0].match(/<p([^>]*\bid="beta-updates-privacy"[^>]*)>([\s\S]*?)<\/p>/);
+    expect(priv, "privacy <p> present").not.toBeNull();
+    expect(classTokens(priv![1])).toContain("newsletter-privacy");
+    expect(hidingReasons(`<p${priv![1]}>`), "privacy line's own tag hides nothing").toEqual([]);
+    expect(hiddenAncestors(live, at + form![0].indexOf(priv![0])), "no ancestor hides the privacy line").toEqual([]);
+    expect(form![0].includes('aria-describedby="beta-updates-privacy"'), "input described by the privacy line").toBe(true);
+    const text = plainText(priv![2]);
+    expect(text).toContain("Buttondown");
+    expect(text).toContain("Privacy Policy");
+    expect(/<button type="submit" class="btn btn-secondary">/.test(form![0]), "quiet secondary submit").toBe(true);
   });
 });
 
@@ -3202,9 +3012,10 @@ describe("pillar/cluster link graph — entry-point + mesh coverage", () => {
     "/compare/soleur-vs-devin/",
   ];
 
-  // Reachable via the homepage rail only — same coverage property (nav OR
-  // homepage body), deliberately not nav children. The three blog URLs are the
-  // "Crawled - currently not indexed" remediation set.
+  // Not nav children. The three blog URLs are the "Crawled - currently not indexed"
+  // remediation set. Wave 2b (Ref #13980) retired the homepage "Go deeper" rail with the
+  // Segment B homepage; these now reach a crawler from the site-wide footer
+  // (/goal-primitive/) or the /blog/ index, which the global nav links on every page.
   const RAIL_LINKED = [
     "/goal-primitive/",
     "/blog/soleur-vs-polsia/",
@@ -3228,6 +3039,11 @@ describe("pillar/cluster link graph — entry-point + mesh coverage", () => {
     "/legal/",
     "/known-external-tools/",
   ]);
+
+  // Beta Tester application result pages (Wave 2b, Ref #13980): reached only as 303
+  // targets of https://app.soleur.ai/api/apply, noindex and out of the sitemap by design
+  // (apply-form-contract.test.ts pins both), so no inbound link is expected.
+  const FORM_RESULT = new Set(["/apply/received/", "/apply/not-a-fit/", "/apply/error/"]);
 
   function pagePermalinks(): { file: string; url: string }[] {
     const out: { file: string; url: string }[] = [];
@@ -3280,40 +3096,44 @@ describe("pillar/cluster link graph — entry-point + mesh coverage", () => {
         PILLAR_CLUSTER.includes(url) ||
         RAIL_LINKED.includes(url) ||
         CHROME.has(url) ||
+        FORM_RESULT.has(url) ||
         url.startsWith("/legal/");
       if (!classified) unclassified.push(`${file} (${url})`);
     }
     expect(
       unclassified,
-      `unclassified pages — add to PILLAR_CLUSTER, RAIL_LINKED, or CHROME with a reason: ${unclassified.join(", ")}`,
+      `unclassified pages — add to PILLAR_CLUSTER, RAIL_LINKED, CHROME, or FORM_RESULT with a reason: ${unclassified.join(", ")}`,
     ).toEqual([]);
   });
 
-  test("every pillar/cluster URL is reachable from the global nav; rail members from nav or homepage body", () => {
-    // Nav subtree = <ul class="nav-links"> ... </header> (nav children render
-    // site-wide, so a non-homepage page proves the site-wide claim). Footer
-    // links do not count.
+  test("every pillar/cluster URL is reachable site-wide from the nav or footer; rail members also from the /blog/ index", () => {
+    // Wave 2b (Ref #13980): the approved Segment B header carries three links (How it
+    // works, Security, Blog) and the pillar/cluster pages moved to the footer's Learn,
+    // Company and Developers columns. Both regions render on every page, so the #8144
+    // property ("reachable from site chrome on every page") holds; a non-homepage page
+    // proves the site-wide claim. The homepage BODY no longer counts as chrome.
     const pricing = readSite("pricing/index.html");
     const navStart = pricing.indexOf('<ul class="nav-links">');
     expect(navStart, "nav-links block present on /pricing/").toBeGreaterThan(-1);
     const navEnd = pricing.indexOf("</header>", navStart);
     expect(navEnd, "</header> follows the nav block").toBeGreaterThan(navStart);
     const navSubtree = pricing.slice(navStart, navEnd);
-    // Homepage body = built index.html minus the footer region.
-    const indexHtml = readSite("index.html");
-    const body = indexHtml.slice(0, indexHtml.indexOf("<footer"));
-    // PILLAR_CLUSTER coverage is nav-specific (#8144 AC: "reachable from the
-    // global nav on every page") — a homepage-only link does not satisfy it.
+    const footStart = pricing.indexOf("<footer");
+    expect(footStart, "<footer> present on /pricing/").toBeGreaterThan(navEnd);
+    const footer = pricing.slice(footStart, pricing.indexOf("</footer>", footStart));
+    expect(footer.length, "footer region is non-empty").toBeGreaterThan(200);
+    expect(hasHref(navSubtree, "/blog/"), "nav links the blog index").toBe(true);
+    const blogIndex = readSite("blog/index.html");
     for (const url of PILLAR_CLUSTER) {
       expect(
-        hasHref(navSubtree, url),
-        `${url}: not reachable from the global nav`,
+        hasHref(navSubtree, url) || hasHref(footer, url),
+        `${url}: not reachable from the global nav or footer`,
       ).toBe(true);
     }
     for (const url of RAIL_LINKED) {
       expect(
-        hasHref(navSubtree, url) || hasHref(body, url),
-        `${url}: no entry-point inbound link (nav or homepage body)`,
+        hasHref(navSubtree, url) || hasHref(footer, url) || hasHref(blogIndex, url),
+        `${url}: no entry-point inbound link (nav, footer, or the /blog/ index)`,
       ).toBe(true);
     }
   });
@@ -3368,4 +3188,20 @@ describe("pillar/cluster link graph — entry-point + mesh coverage", () => {
       expect(hasHref(ae, url), `agentic-engineering links ${url}`).toBe(true);
     }
   });
+});
+
+describe("site validators on the built site", () => {
+  // CI's critical-css-gate and deploy-docs.yml run both validators on _site; running them here on
+  // the same build makes a page that breaks one fail locally too (Wave 2b: the noindex /apply/*
+  // pages failed validate-seo.sh only in CI).
+  for (const validator of ["validate-seo.sh", "validate-csp.sh"]) {
+    test(`${validator} passes on the built site`, () => {
+      const script = resolve(import.meta.dir, "../skills/seo-aeo/scripts", validator);
+      const r = Bun.spawnSync(["bash", script, SITE], { stdout: "pipe", stderr: "pipe" });
+      const out = r.stdout.toString() + r.stderr.toString();
+      const fails = out.split("\n").filter((l) => /^(FAIL|ERROR)\b/.test(l));
+      expect(fails, fails.slice(0, 10).join("\n") || out.slice(-2000)).toEqual([]);
+      expect(r.exitCode, out.slice(-2000)).toBe(0);
+    }, 60_000);
+  }
 });

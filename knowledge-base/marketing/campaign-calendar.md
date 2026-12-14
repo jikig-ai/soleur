@@ -6,7 +6,7 @@ last_updated: 2026-12-12
 
 Rolling view of content distributions. Auto-generated from `distribution-content/` frontmatter.
 
-> **[2026-12-12 Segment B Realignment Pause (#13980)]** Automated CaaS/CLI blog generation (`seo-refresh-queue.md`) and legacy scheduled social distributions are paused until Wave 2b (`soleur.ai` Segment B rewrite) is live. Zero items are currently scheduled.
+> **[2026-12-13 Segment B pause ended (#13980)]** Wave 2b (`soleur.ai` Segment B rewrite + Guard 1) is live: automated blog generation resumed with Segment B topics first. Legacy CaaS social posts stay parked; new distribution content dated on or after 2026-12-13 must pass Guard 1.
 
 ## Upcoming
 

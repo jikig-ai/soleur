@@ -91,6 +91,50 @@ const originRejectWarnThrottle = new SlidingWindowCounter({
 });
 startPruneInterval(originRejectWarnThrottle);
 
+// Separate throttle for submission-rejection Sentry warnings (parse/validate
+// failures and honeypot trips). Same flood rationale as the origin throttle.
+const submitRejectWarnThrottle = new SlidingWindowCounter({
+  windowMs: WINDOW_MS,
+  maxRequests: MAX_PER_WINDOW,
+});
+startPruneInterval(submitRejectWarnThrottle);
+
+/** Static rejection reason plus, when known, the contract field NAME (never its value). */
+interface RejectDetail {
+  reason: string;
+  field?: string;
+}
+
+/**
+ * Throttled, PII-free warning for a submission that never reaches the insert.
+ * `extra` carries only a static reason and a contract field NAME: never a
+ * submitted value, never a client-supplied (unknown) field name. Passes `null`
+ * per #8629 so pino's mirrorToSentry does not strip the feature/op tags.
+ */
+function warnSubmitRejected(
+  ip: string,
+  op: "validate" | "honeypot",
+  detail?: RejectDetail,
+): void {
+  if (!submitRejectWarnThrottle.isAllowed(ip)) return;
+  if (op === "honeypot") {
+    warnSilentFallback(null, {
+      feature: "beta-apply",
+      op,
+      message: "apply honeypot tripped",
+    });
+    return;
+  }
+  const extra: Record<string, string> = { reason: detail?.reason ?? "unknown" };
+  if (detail?.field) extra.field = detail.field;
+  warnSilentFallback(null, {
+    feature: "beta-apply",
+    op,
+    message: `apply submission rejected: ${extra.reason}`,
+    extra,
+  });
+}
+
 /** Return true iff an origin-rejection warning for this IP should be emitted to Sentry. */
 export function shouldEmitOriginRejectWarn(req: Request): boolean {
   const ip = req.headers.get("cf-connecting-ip")?.trim() || "unknown";
@@ -152,12 +196,12 @@ export function extractSafeErrorCode(err: unknown, fallback: string): string {
 async function readBoundedBody(
   req: Request,
   maxBytes: number,
-): Promise<{ ok: true; bytes: Uint8Array } | { ok: false }> {
+): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; reason: string }> {
   const clHeader = req.headers.get("content-length");
   if (clHeader !== null) {
     const declared = Number(clHeader);
     if (!Number.isFinite(declared) || declared < 0 || declared > maxBytes) {
-      return { ok: false };
+      return { ok: false, reason: "body_too_large" };
     }
   }
 
@@ -178,13 +222,13 @@ async function readBoundedBody(
       if (total > maxBytes) {
         // review: swallowed — best-effort stream cancel after cap breach; returning { ok: false } redirects to /apply/error/
         await reader.cancel().catch(() => {});
-        return { ok: false };
+        return { ok: false, reason: "body_too_large" };
       }
       chunks.push(value);
     }
   } catch {
     // review: swallowed — client-aborted or malformed body stream maps to generic 303 /apply/error/
-    return { ok: false };
+    return { ok: false, reason: "body_stream_error" };
   }
 
   const merged = new Uint8Array(total);
@@ -198,7 +242,7 @@ async function readBoundedBody(
 
 type ParseFormResult =
   | { ok: true; fields: Map<string, string> }
-  | { ok: false };
+  | ({ ok: false } & RejectDetail);
 
 async function parseFormFields(
   req: Request,
@@ -209,11 +253,11 @@ async function parseFormFields(
   const isUrlEncoded = mediaType === "application/x-www-form-urlencoded";
   const isMultipart = mediaType === "multipart/form-data";
   if (!isUrlEncoded && !isMultipart) {
-    return { ok: false };
+    return { ok: false, reason: "content_type" };
   }
 
   const bodyResult = await readBoundedBody(req, maxBytes);
-  if (!bodyResult.ok) return { ok: false };
+  if (!bodyResult.ok) return { ok: false, reason: bodyResult.reason };
 
   const fields = new Map<string, string>();
 
@@ -221,7 +265,7 @@ async function parseFormFields(
     const raw = new TextDecoder("utf-8", { fatal: false }).decode(bodyResult.bytes);
     const params = new URLSearchParams(raw);
     for (const [key, value] of params.entries()) {
-      if (fields.has(key)) return { ok: false };
+      if (fields.has(key)) return { ok: false, reason: "duplicate_field" };
       fields.set(key, value);
     }
     return { ok: true, fields };
@@ -234,14 +278,14 @@ async function parseFormFields(
       headers: { "content-type": rawContentType },
     }).formData();
     for (const [key, value] of formData.entries()) {
-      if (typeof value !== "string") return { ok: false };
-      if (fields.has(key)) return { ok: false };
+      if (typeof value !== "string") return { ok: false, reason: "non_string_part" };
+      if (fields.has(key)) return { ok: false, reason: "duplicate_field" };
       fields.set(key, value);
     }
     return { ok: true, fields };
   } catch {
     // review: swallowed — malformed multipart payload maps to generic 303 /apply/error/
-    return { ok: false };
+    return { ok: false, reason: "multipart_malformed" };
   }
 }
 
@@ -264,10 +308,13 @@ interface ValidatedApplication {
 
 function validateFields(
   fields: Map<string, string>,
-): { ok: true; data: ValidatedApplication } | { ok: false } {
+): { ok: true; data: ValidatedApplication } | ({ ok: false } & RejectDetail) {
+  // The unknown key is client-supplied text, so it is never echoed as `field`.
   for (const key of fields.keys()) {
-    if (!KNOWN_FIELD_NAMES.has(key)) return { ok: false };
+    if (!KNOWN_FIELD_NAMES.has(key)) return { ok: false, reason: "unknown_field" };
   }
+  const reject = (reason: string, field: string) =>
+    ({ ok: false, reason, field }) as const;
 
   const cleaned = new Map<string, string>();
 
@@ -278,31 +325,31 @@ function validateFields(
     let val = raw === undefined ? "" : raw.replace(/\r\n?/g, "\n").trim();
 
     // Reject NUL bytes on every field (PostgreSQL text columns reject \u0000 with 22P05).
-    if (val.includes("\u0000")) return { ok: false };
+    if (val.includes("\u0000")) return reject("nul_byte", name);
 
     if (def.type === "checkbox") {
       if (val === "") {
-        if (def.required) return { ok: false };
+        if (def.required) return reject("required", name);
       } else {
         const allowed = ALLOWED_ENUM_SETS.get(name);
-        if (!allowed || !allowed.has(val)) return { ok: false };
+        if (!allowed || !allowed.has(val)) return reject("not_allowed", name);
       }
       cleaned.set(name, val);
       continue;
     }
 
     if (val === "") {
-      if (def.required) return { ok: false };
+      if (def.required) return reject("required", name);
       cleaned.set(name, "");
       continue;
     }
 
     if (SINGLE_LINE_FIELDS.has(name) && SINGLE_LINE_FORBIDDEN_RE.test(val)) {
-      return { ok: false };
+      return reject("control_char", name);
     }
 
     if (name === "product_url" && DANGEROUS_URL_SCHEME_RE.test(val)) {
-      return { ok: false };
+      return reject("dangerous_scheme", name);
     }
 
     if (def.type === "email") {
@@ -310,20 +357,20 @@ function validateFields(
       // cannot pass validation and fail PostgreSQL CHECK(char_length(email) <= 254).
       val = val.toLowerCase();
       if (def.maxLength !== undefined && val.length > def.maxLength) {
-        return { ok: false };
+        return reject("too_long", name);
       }
-      if (!EMAIL_RE.test(val)) return { ok: false };
+      if (!EMAIL_RE.test(val)) return reject("invalid_email", name);
       cleaned.set(name, val);
       continue;
     }
 
     if (def.maxLength !== undefined && val.length > def.maxLength) {
-      return { ok: false };
+      return reject("too_long", name);
     }
 
     if (def.type === "enum") {
       const allowed = ALLOWED_ENUM_SETS.get(name);
-      if (!allowed || !allowed.has(val)) return { ok: false };
+      if (!allowed || !allowed.has(val)) return reject("not_allowed", name);
     }
 
     cleaned.set(name, val);
@@ -335,7 +382,7 @@ function validateFields(
     const controllingVal = cleaned.get(def.requiredWhen.field) ?? "";
     const targetVal = cleaned.get(name) ?? "";
     if (controllingVal === def.requiredWhen.equals && targetVal === "") {
-      return { ok: false };
+      return reject("required_when", name);
     }
   }
 
@@ -360,7 +407,7 @@ function validateFields(
     !trigger ||
     !email
   ) {
-    return { ok: false };
+    return { ok: false, reason: "post_check" };
   }
 
   const triggerOtherRaw = cleaned.get("trigger_other") ?? "";
@@ -428,18 +475,27 @@ export async function handleApplyPost(req: Request): Promise<Response> {
 
   const parsed = await parseFormFields(req, APPLY_CONTRACT.maxBodyBytes);
   if (!parsed.ok) {
+    warnSubmitRejected(ip, "validate", { reason: parsed.reason });
     return redirect303(APPLY_CONTRACT.redirects.error);
   }
 
-  // Honeypot checked FIRST, before any field validation: bots get a silent
-  // 303 to received with zero DB write, zero Buttondown call, and zero notice.
+  // Honeypot checked FIRST, before any field validation: bots get a 303 to
+  // received with zero DB write, zero Buttondown call, and zero notice. A
+  // password manager filling the honeypot would drop a real application the
+  // same way, so each trip emits a throttled, PII-free warning: the
+  // false-positive rate stays visible.
   const honeypotVal = parsed.fields.get(APPLY_CONTRACT.honeypotField);
   if (typeof honeypotVal === "string" && honeypotVal.trim() !== "") {
+    warnSubmitRejected(ip, "honeypot");
     return redirect303(APPLY_CONTRACT.redirects.received);
   }
 
   const validated = validateFields(parsed.fields);
   if (!validated.ok) {
+    warnSubmitRejected(ip, "validate", {
+      reason: validated.reason,
+      field: validated.field,
+    });
     return redirect303(APPLY_CONTRACT.redirects.error);
   }
 

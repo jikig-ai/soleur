@@ -10,7 +10,7 @@ sources:
 
 # ICP / MVP realignment brainstorm (companion record)
 
-> Companion to `2026-12-11-segment-b-icp-mvp-realignment-brainstorm.md` (#13980). Both sessions ran in parallel on 2026-12-11; the operator merged them into #13980. This file keeps the companion session's full record (operator answers, domain-leader findings, CTO rulings, UX-doc reading). Where it conflicts with the #13980 Key Decisions, see that file's "Reconciliation 2026-12-11" section, which is canonical.
+> Companion to `archive/20261213-123015-2026-12-11-segment-b-icp-mvp-realignment-brainstorm.md` (#13980). Both sessions ran in parallel on 2026-12-11; the operator merged them into #13980. This file keeps the companion session's full record (operator answers, domain-leader findings, CTO rulings, UX-doc reading). Where it conflicts with the #13980 Key Decisions, see that file's "Reconciliation 2026-12-11" section, which is canonical.
 
 ## What We're Building
 

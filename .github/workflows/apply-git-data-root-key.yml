@@ -92,7 +92,7 @@ jobs:
           # (#8209 O8) This root's backend bucket is the privileged one once the
           # loader emits git_data_root_state_bucket=soleur-terraform-state-privileged,
           # and that bucket answers ONLY to the GIT_DATA_ROOT_STATE_* pair the loader
-          # exports. The plain AWS_* pair is scoped to the legacy bucket, so it must
+          # exports. The plain AWS_* pair is scoped to the shared soleur-terraform-state bucket, so it must
           # not win precedence here — a HeadObject on the privileged bucket with it
           # returns 403 and the init fails (measured on the O8 migration run).
           KEY_ID="${GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID:-${AWS_ACCESS_KEY_ID:-$(doppler secrets get AWS_ACCESS_KEY_ID -p soleur -c prd_terraform --plain)}}" || {
@@ -137,6 +137,15 @@ jobs:
           echo "::notice::git_data_root_state_bucket=${STATE_BUCKET}"
           terraform init -input=false -lockfile=readonly \
             -backend-config="bucket=${STATE_BUCKET}"
+          # (#13199 P3) Endpoint notice: print the state host init configured as git_data_root_state_endpoint, or a warning; it never fails the step.
+          state_endpoint="$(jq -r '.backend.config.endpoints.s3 // empty' .terraform/terraform.tfstate 2>/dev/null)" || state_endpoint=""
+          state_endpoint="${state_endpoint#*://}"
+          state_endpoint="${state_endpoint%%/*}"
+          if [[ "$state_endpoint" =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+            echo "::notice::git_data_root_state_endpoint=${state_endpoint}"
+          else
+            echo "::warning::git_data_root_state_endpoint_unreadable no host at .backend.config.endpoints.s3 in .terraform/terraform.tfstate; the step goes on."
+          fi
 
       - name: Terraform plan
         working-directory: ${{ env.ROOT_KEY_DIR }}

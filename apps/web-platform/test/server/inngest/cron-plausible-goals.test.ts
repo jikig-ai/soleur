@@ -75,8 +75,8 @@ describe("source contains key constants", () => {
 // =============================================================================
 
 describe("CANONICAL_GOALS", () => {
-  it("exports exactly 8 canonical goals", () => {
-    expect(CANONICAL_GOALS).toHaveLength(8);
+  it("exports exactly 14 canonical goals", () => {
+    expect(CANONICAL_GOALS).toHaveLength(14);
   });
 
   it("contains both event and page goal types", () => {
@@ -95,6 +95,9 @@ describe("CANONICAL_GOALS", () => {
     expect(eventNames).toContain("kb.chat.opened");
     expect(eventNames).toContain("kb.chat.selection_sent");
     expect(eventNames).toContain("kb.chat.thread_resumed");
+    expect(eventNames).toContain("Hero Apply Click");
+    expect(eventNames).toContain("Apply Form Start");
+    expect(eventNames).toContain("Apply Form Submit");
   });
 
   it("contains the expected page goals", () => {
@@ -103,6 +106,9 @@ describe("CANONICAL_GOALS", () => {
       .map((g) => g.value);
     expect(pagePaths).toContain("/pages/getting-started.html");
     expect(pagePaths).toContain("/blog/*");
+    expect(pagePaths).toContain("/apply/received/");
+    expect(pagePaths).toContain("/apply/not-a-fit/");
+    expect(pagePaths).toContain("/apply/error/");
   });
 });
 
