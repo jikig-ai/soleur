@@ -1333,7 +1333,11 @@ it_uf_c() { # <phase>
   since="$(_uf_since "$1" 24h)"
   [[ -n "$since" ]] || { unv "no J-b2 merge time (--jb2-pr)"; return; }
   _bsq_env || { unv "$NO_BSQ"; return; }
-  rows="$(bash "$ROOT/scripts/betterstack-query.sh" --since "$since" --grep 'agent_sessions_live=' --limit 400 2> /dev/null)" || { unv "the control read failed"; return; }
+  # Control read only asserts newest reporter row per host is < 120s old; querying --since "$since" (24h)
+  # with --limit 400 scans 24h of S3 archive (~2,880 rows / ~868 KB) and deterministically trips curl's 60s
+  # --max-time (rc=28). --since 10m --limit 60 keeps the archive arm intact, returns in ~1s, and still fails
+  # closed on any missing or stale (>=120s) host.
+  rows="$(bash "$ROOT/scripts/betterstack-query.sh" --since 10m --grep 'agent_sessions_live=' --limit 60 2> /dev/null)" || { unv "the control read failed"; return; }
   now="$(_now)"
   rows="$(_bs_web_rows <<< "$rows")" || { unv "the control read did not decode"; return; }
   ages="$(jq -rs --argjson now "$now" 'map({h: ((.raw | fromjson? | .host_name) // "" | if IN("soleur-web-platform", "soleur-inngest-prd") then "web-1"

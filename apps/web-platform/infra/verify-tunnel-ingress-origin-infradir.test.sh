@@ -356,9 +356,13 @@ g3row "J1: holder web-1 (the default): the ssh. row is checked against web-1's a
 cfg "tcp://10.0.1.30:5000" "[]" "10.0.1.12" "10.0.1.70"; G3_JUMP_IP=10.0.1.70 g3run
 g3row "J2: holder bastion: ssh. at the bastion's address verifies green, deploy. still at web-1's" \
   'p_reads_soleur_tunnel && grep -qxF "ok: live ssh. ingress service == ssh://10.0.1.70:22" "$G3/out" && grep -qxF "ok: live deploy. ingress service == http://10.0.1.12:9000" "$G3/out"'
+# shellcheck source=scripts/lib/jump-holder.sh
+source "$REPO_ROOT/scripts/lib/jump-holder.sh"
+COMMITTED_HOLDER="$(jump_holder_committed "$REPO_ROOT")"
+[[ "$COMMITTED_HOLDER" =~ ^(bastion|web-[0-9]+)$ ]] || { echo "FAIL: J3: unreadable committed jump holder: '$COMMITTED_HOLDER'"; exit 1; }
 cfg "tcp://10.0.1.30:5000"; G3_JUMP_IP=10.0.1.70 g3run
 g3row "J3: holder bastion while the edge still serves ssh. at web-1: red, the ssh. row names the holder and its address" \
-  '[[ "$G3RC" -ne 0 ]] && grep -qF "::error::live ssh. ingress service is '"'"'ssh://10.0.1.12:22'"'"', expected '"'"'ssh://10.0.1.70:22'"'"' (the jump holder web-1" "$G3/out" && grep -qxF "ok: live deploy. ingress service == http://10.0.1.12:9000" "$G3/out"'
+  '[[ "$G3RC" -ne 0 ]] && grep -qF "::error::live ssh. ingress service is '"'"'ssh://10.0.1.12:22'"'"', expected '"'"'ssh://10.0.1.70:22'"'"' (the jump holder ${COMMITTED_HOLDER}" "$G3/out" && grep -qxF "ok: live deploy. ingress service == http://10.0.1.12:9000" "$G3/out"'
 cfg "tcp://10.0.1.30:5000" "[]" "10.0.1.12" "10.0.1.70"; g3run
 g3row "J4: holder web-1 while the edge serves ssh. at the bastion: red on the ssh. row" \
   '[[ "$G3RC" -ne 0 ]] && grep -qF "::error::live ssh. ingress service is '"'"'ssh://10.0.1.70:22'"'"', expected '"'"'ssh://10.0.1.12:22'"'"'" "$G3/out"'

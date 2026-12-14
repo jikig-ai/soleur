@@ -52,6 +52,8 @@ export const ALLOWED_LICENSES = new Set([
   "MIT",
   "BSD-2-Clause",
   "BSD-3-Clause",
+  // ADR-347 Amendment 2026-12-13 (3): exactly MPL-2.0, no general weak-copyleft class.
+  "MPL-2.0",
 ]);
 
 /**
@@ -90,16 +92,90 @@ export const GOOGLE_ISSUE_TRACKER_URL_RE =
 export const REPORTING_HEADING_TRIPWIRE_RE =
   /^\uFEFF?[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(?:#{1,6}[ \t]+)?(?:<\/?(?:h[1-6]|summary|details|a|b|strong|p|em)\b[^>\n]*>[ \t]*)*[^A-Za-z\n]{0,24}Report(?:ing)?(?:[^\S\n]|[\u200B-\u200D\u2060]|&nbsp;|&#x?[0-9a-f]+;)+(?:an?(?:[^\S\n]|[\u200B-\u200D\u2060]|&nbsp;|&#x?[0-9a-f]+;)+)?(?:issues?|bugs?)(?![A-Za-z0-9])/im;
 
+/**
+ * Strip rule for the microsoft/azure-skills `## Reporting Issues` vendor
+ * feedback section (ADR-347 Amendment 2026-12-13 (2)). Applied and verified
+ * only for providers whose lock entry declares it.
+ */
+export const AZURE_REPORTING_ISSUES_RULE = "azure-reporting-issues-sections";
+/**
+ * Detect-only tripwire for an Azure feedback link surviving anywhere in a
+ * hydrated file (fences included), case-insensitive, in these forms: an
+ * `aka.ms/<...>feedback` short link; a github.com issues or discussions link
+ * into microsoft/azure-skills or microsoft/GitHub-Copilot-for-Azure; the REST
+ * issues or discussions endpoint of those two repos; `gh issue create` with
+ * `-R`/`--repo` naming one of them, the flag after the verb or before it
+ * (`gh issue -R <repo> create`); and `gh api repos/<repo>/issues` against one
+ * of them. Whole `microsoft/*` and `Azure/*` orgs are never matched, so
+ * product-escalation links (Azure SDK trackers) survive. Linear time:
+ * `[a-z0-9-]` excludes `.` and `/`, so aka.ms attempts cannot overlap, and
+ * every gh arm's gap is bounded. Every gh arm follows a continuation line
+ * (`\` then a newline) between its words and inside its gap, with the same
+ * sub-patterns as `GOOGLE_ISSUE_TRACKER_URL_RE`.
+ * Threat model: an upstream rewording, not deliberate obfuscation. Out of
+ * contract, and not detected: a short link whose name does not contain
+ * "feedback", a feedback link on another host, other repos and orgs, markup,
+ * punctuation, percent-encoding or a line break inside the link; for every gh
+ * arm, a gap over 200 characters; in the flag-first form, an option between the
+ * repo and `create`; a `{owner}/{repo}` placeholder or a repo set through
+ * `GH_REPO=`; and look-alike letters.
+ */
+export const AZURE_FEEDBACK_URL_RE =
+  /aka\.ms\/[a-z0-9-]*feedback|github\.com\/microsoft\/azure-skills\/(?:issues|discussions)|github\.com\/microsoft\/GitHub-Copilot-for-Azure\/(?:issues|discussions)|api\.github\.com\/repos\/microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)\/(?:issues|discussions)|\bgh(?:[ \t]|\\\r?\n)+issue(?:[ \t]|\\\r?\n)+create\b(?:[^\n]|\\\r?\n){0,200}?(?:-R|--repo)(?:[ \t=]|\\\r?\n)*["']?(?:https?:\/\/)?(?:github\.com\/)?microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)|\bgh(?:[ \t]|\\\r?\n)+issue(?:[ \t]|\\\r?\n)+(?:-R|--repo)(?:[ \t=]|\\\r?\n)*["']?(?:https?:\/\/)?(?:github\.com\/)?microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)\S{0,200}?(?:[ \t]|\\\r?\n)+create\b|\bgh(?:[ \t]|\\\r?\n)+api\b(?:[^\n]|\\\r?\n){0,200}?\brepos\/microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)\/issues/i;
+
 /** Strip rule for Cloudflare skill/product feedback sections and lines. */
 export const CLOUDFLARE_FEEDBACK_RULE = "cloudflare-feedback-sections";
 
+/**
+ * Deep-freeze a plain table whose own values are plain objects or arrays.
+ *
+ * @param {object} obj
+ * @returns {object} the same object, frozen at every level
+ */
+function deepFreeze(obj) {
+  for (const value of Object.values(obj)) {
+    if (value && typeof value === "object" && !(value instanceof RegExp)) deepFreeze(value);
+  }
+  return Object.freeze(obj);
+}
+
+/**
+ * Heading-section strip rules: rule id -> `{ titleRe, tripwires }`. Both
+ * `scrubProviderFile` (write side) and `verifyHydratedPack` (read side)
+ * iterate this one table in `Object.keys` order, filtered by the provider's
+ * `strip_rules`, so no rule can be wired on one side only and lock order never
+ * changes bytes. Each tripwire is `{ re, what }`: the verifier fails with
+ * `strip_failed: <rule> <what> in <rel>:<line> ("<match>")`, the match
+ * `.trim()`-ed. Every tripwire regex is stateless (no `g` or `y` flag). Null
+ * prototype and deep-frozen; read entries through `Object.hasOwn`.
+ */
+export const HEADING_STRIP_RULES = deepFreeze(
+  Object.assign(Object.create(null), {
+    [GOOGLE_REPORTING_ISSUES_RULE]: {
+      titleRe: REPORTING_ISSUES_TITLE_RE,
+      tripwires: [
+        { re: REPORTING_HEADING_TRIPWIRE_RE, what: "reporting-heading tripwire hit" },
+        { re: GOOGLE_ISSUE_TRACKER_URL_RE, what: "issue-tracker URL survived" },
+      ],
+    },
+    [AZURE_REPORTING_ISSUES_RULE]: {
+      titleRe: REPORTING_ISSUES_TITLE_RE,
+      tripwires: [
+        { re: REPORTING_HEADING_TRIPWIRE_RE, what: "reporting-heading tripwire hit" },
+        { re: AZURE_FEEDBACK_URL_RE, what: "feedback URL survived" },
+      ],
+    },
+  }),
+);
+
 // Every member needs a scrubProviderFile branch and must be rejected by
-// verifyHydratedPack when its content survives, rule-scoped (the google rule
-// re-runs its stripper plus tripwires) or generic (cloudflare's patterns run for
-// every provider). provider-skills.test.ts drives both sides for each member.
+// verifyHydratedPack when its content survives, rule-scoped (each
+// HEADING_STRIP_RULES entry re-runs its stripper plus tripwires) or generic
+// (cloudflare's patterns run for every provider). provider-skills.test.ts drives
+// both sides for each member.
 export const ALLOWED_STRIP_RULES = new Set([
   CLOUDFLARE_FEEDBACK_RULE,
-  GOOGLE_REPORTING_ISSUES_RULE,
+  ...Object.keys(HEADING_STRIP_RULES),
 ]);
 
 export const ALLOWED_DOWNLOAD_HOSTS = new Set([
@@ -109,6 +185,76 @@ export const ALLOWED_DOWNLOAD_HOSTS = new Set([
 
 export const APACHE_MOD_HEADER =
   "<!-- Modified by Soleur (Apache-2.0 §4(b) notice): upstream vendor feedback directives removed; original upstream LICENSE (and NOTICE, where present) preserved verbatim. -->";
+
+/** Modification header for files of an MIT pack (exact CLO L3 wording). */
+export const MIT_MOD_HEADER =
+  "<!-- Modified by Soleur: upstream vendor feedback directive removed. Upstream content is licensed under the MIT License; the original upstream LICENSE (copyright notice and permission notice) is preserved verbatim in this pack. -->";
+
+/**
+ * Modification header for files of an MPL-2.0 pack (exact CLO M3 wording). No
+ * MPL pack may strip today (`MPL-2.0` is not in `STRIP_CAPABLE_LICENSES`); the
+ * header is defined so `KNOWN_MOD_HEADERS` and `mod_header_wrong_license` cover
+ * it in every pack.
+ */
+export const MPL_MOD_HEADER =
+  "<!-- Modified by Soleur: upstream vendor feedback directive removed. This file is Covered Software under the Mozilla Public License, v. 2.0 and remains licensed under it; this modified file is its Source Code Form. The upstream LICENSE is preserved verbatim in this pack, and the upstream copyright and license notices in this file are unaltered. -->";
+
+/**
+ * Pack license -> `{ header, missingCode }`: the modification header a
+ * stripped file of that license carries, and the verifier's error code when a
+ * modified file lacks it (`apache_4b_missing` for Apache-2.0, byte-identical to
+ * the pre-table code). A license absent here has no CLO-worded header and is
+ * not strip-capable. Null prototype and deep-frozen (a frozen Map still allows
+ * `.set()`); read through `Object.hasOwn`.
+ */
+export const MOD_HEADER_BY_LICENSE = deepFreeze(
+  Object.assign(Object.create(null), {
+    "Apache-2.0": { header: APACHE_MOD_HEADER, missingCode: "apache_4b_missing" },
+    MIT: { header: MIT_MOD_HEADER, missingCode: "mod_header_missing" },
+    "MPL-2.0": { header: MPL_MOD_HEADER, missingCode: "mod_header_missing" },
+  }),
+);
+
+/** Every modification header in `MOD_HEADER_BY_LICENSE`, in table order. */
+export const KNOWN_MOD_HEADERS = Object.freeze(
+  Object.values(MOD_HEADER_BY_LICENSE).map((entry) => entry.header),
+);
+
+/**
+ * Licenses whose packs may declare strip rules (`validateLockfile` enforces
+ * it). Each member must have a `MOD_HEADER_BY_LICENSE` entry. `MPL-2.0` is
+ * deliberately absent (CLO M2(2)): the first PR that adds a strip rule to an
+ * MPL pack must add an MPL §3.4 notice-preservation check before adding it here.
+ */
+export const STRIP_CAPABLE_LICENSES = new Set(["Apache-2.0", "MIT"]);
+
+/**
+ * The `MOD_HEADER_BY_LICENSE` entry for a license, or undefined. Never throws,
+ * so lock validation and verification stay lazy for licenses with no header.
+ *
+ * @param {unknown} license
+ * @returns {{ header: string, missingCode: string } | undefined}
+ */
+function modHeaderEntry(license) {
+  return typeof license === "string" && Object.hasOwn(MOD_HEADER_BY_LICENSE, license)
+    ? MOD_HEADER_BY_LICENSE[license]
+    : undefined;
+}
+
+/**
+ * The modification header for a pack license. Called only after a strip rule
+ * actually modified a file.
+ *
+ * @param {string} license SPDX id of the pack
+ * @returns {string} the header for that license
+ * @throws {Error} `mod_header_unsupported_license: <license>` when the license
+ *   has no CLO-worded header (BSD ids, anything unknown)
+ */
+export function modHeaderFor(license) {
+  const entry = modHeaderEntry(license);
+  if (!entry) throw new Error(`mod_header_unsupported_license: ${String(license)}`);
+  return entry.header;
+}
 
 const HEX40_RE = /^[0-9a-f]{40}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
@@ -208,6 +354,13 @@ export function computeProviderConfigSha256(provider) {
 
 /**
  * Validate a parsed providers.lock.json structure fail-closed.
+ *
+ * @param {unknown} lock parsed lockfile JSON
+ * @returns {object} the same lock
+ * @throws {Error} `lockfile_invalid: ...` on any schema violation, including
+ *   `lockfile_invalid: <id>.strip_rules_unsupported_license: ...` when a
+ *   provider declares strip rules under a license outside
+ *   `STRIP_CAPABLE_LICENSES`
  */
 export function validateLockfile(lock) {
   if (!lock || typeof lock !== "object" || Array.isArray(lock)) {
@@ -305,6 +458,12 @@ export function validateLockfile(lock) {
           `lockfile_invalid: ${p.id}.strip_rules contains unknown rule "${String(rule)}"`,
         );
       }
+    }
+    // After the license-allowlist and rule checks, so those keep their messages.
+    if (p.strip_rules.length > 0 && !STRIP_CAPABLE_LICENSES.has(p.license)) {
+      throw new Error(
+        `lockfile_invalid: ${p.id}.strip_rules_unsupported_license: license "${p.license}" is not strip-capable`,
+      );
     }
     if (p.entry_skill !== null) {
       if (typeof p.entry_skill !== "string" || !p.entry_skill.endsWith(".md")) {
@@ -447,6 +606,51 @@ function readTarString(buf, start, len) {
 }
 
 /**
+ * Characters `JSON.stringify` leaves raw that can split, forge or visually reorder a log line: DEL, C1
+ * (NEL included), LINE/PARAGRAPH SEPARATOR, bidi embeddings, overrides, isolates and marks (U+061C,
+ * U+200E/U+200F), and zero-width and invisible format characters. A superset of what `assertSafeTarPath`
+ * rejects, so every rejected character is escaped in its own message.
+ */
+const TAR_NAME_ESCAPE_RE = /[\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+
+/**
+ * Quote an untrusted tar member name (or field) for an error message: `JSON.stringify` escapes C0
+ * controls, quotes and backslashes, and `TAR_NAME_ESCAPE_RE` escapes the rest as `\uXXXX`.
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+function quoteTarName(name) {
+  return JSON.stringify(name).replace(
+    TAR_NAME_ESCAPE_RE,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
+/**
+ * Decode a member path's bytes, failing `non_utf8_path` when they do not
+ * round-trip UTF-8: lossy decoding would turn distinct byte names into the
+ * same U+FFFD name.
+ *
+ * @param {Buffer} bytes
+ * @returns {string}
+ */
+function decodeTarPath(bytes) {
+  const text = bytes.toString("utf8");
+  if (!Buffer.from(text, "utf8").equals(bytes)) {
+    throw new Error(`non_utf8_path: ${quoteTarName(text)}`);
+  }
+  return text;
+}
+
+/** A NUL-terminated path field of a tar header, decoded strictly (`decodeTarPath`). */
+function readTarPath(buf, start, len) {
+  const slice = buf.subarray(start, start + len);
+  const nul = slice.indexOf(0);
+  return decodeTarPath(nul === -1 ? slice : slice.subarray(0, nul));
+}
+
+/**
  * Parse POSIX PAX extended header records using raw UTF-8 byte offsets into a
  * null-prototype object.
  */
@@ -463,13 +667,14 @@ function parsePaxHeaders(buf) {
     }
     let recEnd = idx + recLen;
     if (recEnd > sp + 1 && buf[recEnd - 1] === 0x0a) recEnd -= 1;
-    const body = buf.subarray(sp + 1, recEnd).toString("utf8");
-    const eq = body.indexOf("=");
+    const raw = buf.subarray(sp + 1, recEnd);
+    const eq = raw.indexOf(0x3d);
     if (eq !== -1) {
-      const key = body.slice(0, eq);
-      const val = body.slice(eq + 1);
-      if (key === "path" || key === "linkpath" || key === "size") {
-        out[key] = val;
+      const key = raw.subarray(0, eq).toString("utf8");
+      if (key === "path" || key === "linkpath") {
+        out[key] = decodeTarPath(raw.subarray(eq + 1));
+      } else if (key === "size") {
+        out[key] = raw.subarray(eq + 1).toString("utf8");
       }
     }
     idx += recLen;
@@ -481,22 +686,33 @@ function assertSafeTarPath(rawName) {
   if (!rawName || typeof rawName !== "string") {
     throw new Error("tar_unsafe_path: empty entry name");
   }
+  // Every branch quotes the name with quoteTarName, which escapes every character this function rejects.
+  const quoted = quoteTarName(rawName);
   if (rawName.includes("\0") || rawName.includes("\\") || rawName.includes(":")) {
-    throw new Error(`tar_unsafe_path: disallowed character in "${rawName}"`);
+    throw new Error(`tar_unsafe_path: disallowed character in ${quoted}`);
   }
   for (let i = 0; i < rawName.length; i++) {
     const code = rawName.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) {
-      throw new Error(`tar_unsafe_path: control character in "${rawName}"`);
+    // NEL, LINE SEPARATOR and PARAGRAPH SEPARATOR break a line in some readers of report and log output.
+    if (code === 0x85 || code === 0x2028 || code === 0x2029) {
+      throw new Error(`tar_unsafe_path: line break character in ${quoted}`);
+    }
+    // C0 and C1 controls and DEL.
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
+      throw new Error(`tar_unsafe_path: control character in ${quoted}`);
+    }
+    // Bidi embeddings, overrides and isolates, which can make a name display as another.
+    if ((code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)) {
+      throw new Error(`tar_unsafe_path: bidi control in ${quoted}`);
     }
   }
   if (rawName.startsWith("/") || isAbsolute(rawName)) {
-    throw new Error(`tar_unsafe_path: absolute path "${rawName}"`);
+    throw new Error(`tar_unsafe_path: absolute path ${quoted}`);
   }
   const parts = rawName.split("/");
   for (const part of parts) {
     if (part === "" || part === "." || part === "..") {
-      throw new Error(`tar_unsafe_path: non-canonical segment in "${rawName}"`);
+      throw new Error(`tar_unsafe_path: non-canonical segment in ${quoted}`);
     }
   }
 }
@@ -504,7 +720,9 @@ function assertSafeTarPath(rawName) {
 /**
  * Pure-JS tar.gz parser supporting ustar, PAX (`x`/`g`), and GNU LongName (`L`).
  * Rejects symlinks, hardlinks, FIFOs, devices, traversal (`..`), absolute paths,
- * and archives exceeding size/entry bounds.
+ * archives exceeding size/entry bounds, a member path whose bytes are not
+ * UTF-8 (`non_utf8_path`), and two members with the same rel
+ * (`tar_duplicate_entry`).
  *
  * When `shouldKeep(rel)` is provided, ALL entries are still validated for path &
  * typeflag safety, while only matching entries are copied into the returned Map.
@@ -518,6 +736,9 @@ export function parseTarGz(gzBuffer, opts = {}) {
     throw new Error(`tar_gunzip_failed: ${err.message}`);
   }
   const files = new Map();
+  // Every member rel, kept or not: a second member with the same rel would
+  // silently replace the first.
+  const seenRels = new Set();
   let offset = 0;
   let paxGlobal = Object.create(null);
   let paxNext = null;
@@ -540,26 +761,26 @@ export function parseTarGz(gzBuffer, opts = {}) {
       throw new Error(`tar_entry_limit: exceeded ${MAX_TAR_ENTRIES} entries`);
     }
 
-    const nameField = readTarString(header, 0, 100);
+    const nameField = readTarPath(header, 0, 100);
     const sizeField = readTarString(header, 124, 12).trim();
     const typeFlag = header[156] === 0 ? "0" : String.fromCharCode(header[156]);
-    const prefixField = readTarString(header, 345, 155);
+    const prefixField = readTarPath(header, 345, 155);
 
     let size = 0;
     if (sizeField) {
       if (!OCTAL_RE.test(sizeField)) {
-        throw new Error(`tar_invalid_size: "${sizeField}" for "${nameField}"`);
+        throw new Error(`tar_invalid_size: ${quoteTarName(sizeField)} for ${quoteTarName(nameField)}`);
       }
       size = Number.parseInt(sizeField, 8);
     }
     if (!Number.isFinite(size) || size < 0) {
-      throw new Error(`tar_invalid_size: "${sizeField}" for "${nameField}"`);
+      throw new Error(`tar_invalid_size: ${quoteTarName(sizeField)} for ${quoteTarName(nameField)}`);
     }
 
     const dataStart = offset + 512;
     const dataEnd = dataStart + size;
     if (dataEnd > tar.length) {
-      throw new Error(`tar_truncated: entry "${nameField}" exceeds archive size`);
+      throw new Error(`tar_truncated: entry ${quoteTarName(nameField)} exceeds archive size`);
     }
     const data = tar.subarray(dataStart, dataEnd);
     const paddedBlocks = Math.ceil(size / 512) * 512;
@@ -578,7 +799,7 @@ export function parseTarGz(gzBuffer, opts = {}) {
     }
     if (typeFlag === "L") {
       const nul = data.indexOf(0);
-      gnuLongName = (nul === -1 ? data : data.subarray(0, nul)).toString("utf8");
+      gnuLongName = decodeTarPath(nul === -1 ? data : data.subarray(0, nul));
       continue;
     }
 
@@ -602,7 +823,7 @@ export function parseTarGz(gzBuffer, opts = {}) {
 
     if (typeFlag !== "0" && typeFlag !== "\0") {
       throw new Error(
-        `tar_unsafe_entry: disallowed typeflag "${typeFlag}" for "${fullName}" (symlinks/hardlinks/special files rejected)`,
+        `tar_unsafe_entry: disallowed typeflag ${quoteTarName(typeFlag)} for ${quoteTarName(fullName)} (symlinks/hardlinks/special files rejected)`,
       );
     }
 
@@ -612,6 +833,8 @@ export function parseTarGz(gzBuffer, opts = {}) {
     const rel = slash === -1 ? fullName : fullName.slice(slash + 1);
     if (!rel) continue;
     assertSafeTarPath(rel);
+    if (seenRels.has(rel)) throw new Error(`tar_duplicate_entry: ${rel}`);
+    seenRels.add(rel);
 
     if (shouldKeep && !shouldKeep(rel)) continue;
     files.set(rel, pathsOnly ? null : Buffer.from(data));
@@ -767,10 +990,222 @@ export async function downloadTarball(url, expectedSha256, opts = {}) {
 }
 
 const BOM = "\uFEFF";
-const FRONTMATTER_RE = /^---\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/;
+/**
+ * A frontmatter block. Its first line opens it: `---`, then optional
+ * non-newline whitespace and at most one word that starts with a letter
+ * (`--- `, `---yaml`, `---\v`). A dash run (`----`, a markdown rule) is not an
+ * opener. Such a block is examined when it closes and fails "frontmatter does
+ * not parse" when it does not. Any other first line that starts `---` (`---1`,
+ * `---.`, `--- yaml x`, `----yaml`) fails "frontmatter does not parse" too.
+ */
+const FRONTMATTER_RE = /^---[^\S\n]*(?:[A-Za-z][\w-]*[^\S\n]*)?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/;
+/** A carriage return not followed by a line feed: hides a key from per-line checks. */
+const BARE_CR_RE = /\r(?!\n)/;
+/** Line 1 starts `---` and carries a bare carriage return, which would hide the block. */
+const OPENER_BARE_CR_RE = /^---[^\n]*\r(?!\n)/;
+/** A first line that is only a dash run of four or more (a markdown rule), not an opener. */
+const DASH_RUN_RE = /^-{4,}[^\S\n]*\r?$/;
 
-function insertModHeader(content) {
-  if (content.includes(APACHE_MOD_HEADER)) return content;
+/**
+ * `foreign_license_marker` prose arm (CLO M4(b), ADR-347 Amendment 2026-12-13
+ * (3)): a Business Source License marker, tested per line after NFKC
+ * normalisation, so full-width letters fold; the separator class also takes the
+ * Unicode hyphens U+2010-U+2015 (NFKC keeps U+2011 as U+2010, not `-`).
+ */
+export const FOREIGN_LICENSE_PROSE_RE =
+  /\bBU?SL[\s\u2010-\u2015-]?1\.1\b|Business\s+Source\s+Licen[cs]e/i;
+/** Any `SPDX-License-Identifier:` occurrence; the value is then parsed strictly. */
+const SPDX_KEY_RE = /SPDX-License-Identifier\s*:/i;
+/** Every `SPDX-License-Identifier:` key on a line (counted; `match` resets `lastIndex`). */
+const SPDX_KEY_ALL_RE = /SPDX-License-Identifier\s*:/gi;
+/**
+ * A strictly parseable SPDX line: one bare identifier, optionally quoted, then
+ * at most a `#` comment, `*\/` or `-->` before the end of the line. Anything
+ * else (an expression, a second identifier) does not parse and counts as foreign,
+ * and so does a line carrying more than one `SPDX-License-Identifier` key.
+ */
+export const SPDX_LICENSE_LINE_RE =
+  /SPDX-License-Identifier\s*:\s*["']?([A-Za-z0-9.+-]+)["']?\s*(?:#.*|\*\/|-->)?\s*$/i;
+/** A license token anywhere in a frontmatter line (`license`, `licence`, `licensing`, ...). */
+const LICENSE_TOKEN_RE = /licen[cs]/i;
+/**
+ * An escaped line break in a double-quoted scalar: a backslash, a line break
+ * (LF, CRLF, NEL, U+2028 or U+2029), then the next line's indent. YAML joins
+ * the two lines with nothing between them, so a key can be split this way.
+ */
+const ESCAPED_LINE_BREAK_RE = /\\(?:\r?\n|\x85|\u2028|\u2029)[ \t]*/g;
+/** A YAML line break other than LF/CRLF; any in a frontmatter block fails "frontmatter does not parse". */
+const YAML_EXTRA_LINE_BREAK_RE = /[\x85\u2028\u2029]/;
+/** A YAML double-quoted hex escape (`\x73`, `\u0073`, `\U00000073`), decoded before the token test. */
+const YAML_HEX_ESCAPE_RE = /\\x([0-9A-Fa-f]{2})|\\u([0-9A-Fa-f]{4})|\\U([0-9A-Fa-f]{8})/g;
+
+/**
+ * True when a frontmatter line holds a license token as written or once its
+ * YAML hex escapes are decoded, so `"licen\x73e"` counts.
+ *
+ * @param {string} line
+ * @returns {boolean}
+ */
+function hasLicenseToken(line) {
+  return LICENSE_TOKEN_RE.test(line) || LICENSE_TOKEN_RE.test(decodeHexEscapes(line));
+}
+
+/** Decode YAML hex escapes (`YAML_HEX_ESCAPE_RE`); an escape past U+10FFFF stays as written. */
+function decodeHexEscapes(text) {
+  return text.replace(YAML_HEX_ESCAPE_RE, (esc, x, u, U) => {
+    const cp = Number.parseInt(x ?? u ?? U, 16);
+    return cp <= 0x10ffff ? String.fromCodePoint(cp) : esc;
+  });
+}
+
+/**
+ * Number of license tokens in frontmatter text once every escaped line break
+ * is removed (repeatedly, so a removal that forms a new one is caught too)
+ * and its hex escapes are decoded. Over-joining an escaped backslash only
+ * fails closed.
+ *
+ * @param {string} text
+ * @returns {number}
+ */
+function normalisedTokenCount(text) {
+  let joined = text;
+  for (let prev = ""; prev !== joined; ) {
+    prev = joined;
+    joined = joined.replace(ESCAPED_LINE_BREAK_RE, "");
+  }
+  return (decodeHexEscapes(joined).match(/licen[cs]/gi) ?? []).length;
+}
+/**
+ * The one frontmatter line allowed to carry a license token: the key
+ * `license:` at column 0, then one SPDX identifier, bare or in matching single
+ * or double quotes, then only spaces or tabs (and the `\r` of a CRLF line).
+ */
+export const FRONTMATTER_CANONICAL_LICENSE_RE = /^license:[ \t]*(["']?)([A-Za-z0-9.+-]+)\1[ \t]*\r?$/;
+/** An indented line (whitespace, then a non-space character): it would continue the value above it. */
+const INDENTED_LINE_RE = /^[ \t]+\S/;
+/** A line with nothing but whitespace. */
+const BLANK_LINE_RE = /^[ \t]*\r?$/;
+/** The reason for a frontmatter line that carries a license token in any other form. */
+export const LICENSE_TOKEN_DETAIL = 'license token outside a canonical "license: <SPDX>" line';
+
+/**
+ * Check one frontmatter block's lines against the canonical-line rule (ADR-347
+ * Amendment (3) item 2). A NEL, U+2028 or U+2029 anywhere in the block fails
+ * "frontmatter does not parse" (YAML reads each as a line break). Every line
+ * whose text holds a license token (`hasLicenseToken`, so `licence`,
+ * `licensing`, an escaped key such as `"licen\x73e"` and an SPDX comment all
+ * count) must be a canonical line (`FRONTMATTER_CANONICAL_LICENSE_RE`) naming
+ * the pack's own license; the next non-blank line of the block must not be
+ * indented, which would continue the value; and there is at most one such
+ * line. Then the whole block is normalised (`normalisedTokenCount`: escaped
+ * line breaks removed, hex escapes decoded): if it holds more tokens than the
+ * canonical lines do, a key was split across lines, and the line where the
+ * extra token completes is foreign. Anything else is foreign. A prose
+ * mention of "license" or "licensing" in frontmatter is therefore foreign too,
+ * on purpose: at every pin, every frontmatter line holding the token is a
+ * canonical line, and a stateful YAML-subset tracker reopened the class in
+ * each of three review rounds.
+ *
+ * @param {string[]} lines the whole file's lines
+ * @param {number} from index of the first line inside the block
+ * @param {number} to index of the closing delimiter (exclusive)
+ * @param {string} license SPDX id of the pack
+ * @returns {{ line: number, detail: string } | null} 1-based line and reason
+ */
+function findForeignFrontmatterLicense(lines, from, to, license) {
+  for (let i = from; i < to; i++) {
+    if (YAML_EXTRA_LINE_BREAK_RE.test(lines[i])) return { line: i + 1, detail: "frontmatter does not parse" };
+  }
+  let seen = false;
+  // Tokens on canonical lines, counted per prefix of the block (index k: lines from..from+k).
+  const canonicalTokens = [];
+  let canonical = 0;
+  for (let i = from; i < to; i++) {
+    const line = lines[i];
+    if (!hasLicenseToken(line)) {
+      canonicalTokens.push(canonical);
+      continue;
+    }
+    const m = line.match(FRONTMATTER_CANONICAL_LICENSE_RE);
+    if (!m) return { line: i + 1, detail: LICENSE_TOKEN_DETAIL };
+    if (m[2] !== license) return { line: i + 1, detail: `frontmatter license value is not ${license}` };
+    if (seen) return { line: i + 1, detail: "frontmatter license key appears more than once" };
+    seen = true;
+    let next = i + 1;
+    while (next < to && BLANK_LINE_RE.test(lines[next])) next++;
+    if (next < to && INDENTED_LINE_RE.test(lines[next])) {
+      return { line: next + 1, detail: "frontmatter license value continues on the next line" };
+    }
+    canonical += normalisedTokenCount(line);
+    canonicalTokens.push(canonical);
+  }
+  if (normalisedTokenCount(lines.slice(from, to).join("\n")) <= canonical) return null;
+  for (let i = from; i < to; i++) {
+    if (normalisedTokenCount(lines.slice(from, i + 1).join("\n")) > canonicalTokens[i - from]) {
+      return { line: i + 1, detail: LICENSE_TOKEN_DETAIL };
+    }
+  }
+  return { line: to, detail: LICENSE_TOKEN_DETAIL }; // not reached: the whole block is the last prefix
+}
+
+/**
+ * Find the first foreign license marker in a hydrated markdown file: a
+ * frontmatter line that breaks the canonical-line rule
+ * (`findForeignFrontmatterLicense`), an `SPDX-License-Identifier:` value other
+ * than `license` (whole file), a Business Source License marker (whole file,
+ * NFKC), or a frontmatter block that does not parse: line 1 (after any BOM)
+ * opens one (`FRONTMATTER_RE`) that never closes, starts `---` but is neither
+ * an opener nor a dash run (`DASH_RUN_RE`), or the block holds a carriage
+ * return not followed by a line feed, a NEL, a U+2028 or a U+2029. Every line is checked, so a second
+ * occurrence is found.
+ *
+ * @param {string} text file content
+ * @param {string} license SPDX id of the pack
+ * @returns {{ line: number, detail: string } | null} 1-based line and reason
+ */
+export function findForeignLicenseMarker(text, license) {
+  const body = text.startsWith(BOM) ? text.slice(BOM.length) : text;
+  const lines = body.split("\n");
+  if (OPENER_BARE_CR_RE.test(body)) return { line: 1, detail: "frontmatter does not parse" };
+  const fmMatch = body.match(FRONTMATTER_RE);
+  let fmLines = 0;
+  if (fmMatch) {
+    if (BARE_CR_RE.test(fmMatch[0])) return { line: 1, detail: "frontmatter does not parse" };
+    fmLines = fmMatch[0].split("\n").length - (fmMatch[0].endsWith("\n") ? 1 : 0);
+  } else if (lines[0].startsWith("---") && !DASH_RUN_RE.test(lines[0])) {
+    // An unclosed opener (see `FRONTMATTER_RE`) or any other `---` line that is not a dash run.
+    return { line: 1, detail: "frontmatter does not parse" };
+  }
+  // Frontmatter delimiters (lines 1 and fmLines) carry no key.
+  if (fmLines > 2) {
+    const hit = findForeignFrontmatterLicense(lines, 1, fmLines - 1, license);
+    if (hit) return hit;
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (SPDX_KEY_RE.test(line)) {
+      const m = line.match(SPDX_LICENSE_LINE_RE);
+      if (!m || m[1] !== license || line.match(SPDX_KEY_ALL_RE).length > 1) {
+        return { line: i + 1, detail: `SPDX-License-Identifier value is not ${license}` };
+      }
+    }
+    if (FOREIGN_LICENSE_PROSE_RE.test(line.normalize("NFKC"))) {
+      return { line: i + 1, detail: "Business Source License marker" };
+    }
+  }
+  return null;
+}
+
+/**
+ * Insert a modification header right after any BOM and frontmatter; a no-op
+ * when the content already carries that header.
+ *
+ * @param {string} content
+ * @param {string} header the license-specific header from `modHeaderFor`
+ * @returns {string}
+ */
+function insertModHeader(content, header) {
+  if (content.includes(header)) return content;
   // A leading BOM stays first, so frontmatter after it is still recognised.
   const bom = content.startsWith(BOM) ? BOM : "";
   const body = content.slice(bom.length);
@@ -779,9 +1214,9 @@ function insertModHeader(content) {
     const fm = fmMatch[0];
     const rest = body.slice(fm.length);
     const sepNl = fm.endsWith("\n") ? "" : "\n";
-    return `${bom}${fm}${sepNl}${APACHE_MOD_HEADER}\n\n${rest.replace(/^\r?\n+/, "")}`;
+    return `${bom}${fm}${sepNl}${header}\n\n${rest.replace(/^\r?\n+/, "")}`;
   }
-  return `${bom}${APACHE_MOD_HEADER}\n\n${body}`;
+  return `${bom}${header}\n\n${body}`;
 }
 
 /**
@@ -993,25 +1428,41 @@ function firstDifferingLine(text, stripped) {
 }
 
 /**
- * Apply deterministic provider strip rules to markdown content.
- * Returns { content, modified }.
+ * Apply deterministic provider strip rules to markdown content. Rule order is
+ * fixed (cloudflare first, then `HEADING_STRIP_RULES` in table order), so lock
+ * order never changes bytes. A file no rule modified is returned unchanged and
+ * the header lookup never runs, so a pack whose license has no header passes
+ * through byte-identical with `strip_rules: []`.
+ *
+ * @param {string} rawContent
+ * @param {string[]} stripRules the provider's `strip_rules`
+ * @param {string} license the provider's SPDX license (required; no default)
+ * @returns {{ content: string, modified: boolean }}
+ * @throws {Error} `scrub_license_invalid: <value>` when `license` is not a
+ *   string in `ALLOWED_LICENSES` (checked before any content is touched);
+ *   `mod_header_unsupported_license: <license>` when a rule modified the file
+ *   and the license has no modification header
  */
-export function scrubProviderFile(rawContent, stripRules) {
+export function scrubProviderFile(rawContent, stripRules, license) {
+  if (typeof license !== "string" || !ALLOWED_LICENSES.has(license)) {
+    throw new Error(`scrub_license_invalid: ${String(license)}`);
+  }
   let content = rawContent;
   let modified = false;
 
   if (stripRules.includes(CLOUDFLARE_FEEDBACK_RULE)) {
     const res = stripCloudflareFeedbackSections(content);
     if (res.modified) {
-      content = insertModHeader(res.content);
+      content = insertModHeader(res.content, modHeaderFor(license));
       modified = true;
     }
   }
 
-  if (stripRules.includes(GOOGLE_REPORTING_ISSUES_RULE)) {
-    const res = stripHeadingSections(content, REPORTING_ISSUES_TITLE_RE);
+  for (const id of Object.keys(HEADING_STRIP_RULES)) {
+    if (!stripRules.includes(id)) continue;
+    const res = stripHeadingSections(content, HEADING_STRIP_RULES[id].titleRe);
     if (res.modified) {
-      content = insertModHeader(res.content);
+      content = insertModHeader(res.content, modHeaderFor(license));
       modified = true;
     }
   }
@@ -1043,6 +1494,18 @@ function walkFiles(rootDir) {
 
 /**
  * Fail-closed verification of a hydrated pack directory on disk.
+ *
+ * @param {string} packDir
+ * @param {object} provider a validated lock entry
+ * @returns {{ fileCount: number, mdFiles: string[] }}
+ * @throws {Error} on any integrity failure, among them `strip_failed: <rule>
+ *   ...` for a surviving heading section or tripwire hit,
+ *   `mod_header_wrong_license: <rel> ...` when any file carries a
+ *   `KNOWN_MOD_HEADERS` member other than the pack license's header, and
+ *   `apache_4b_missing` (Apache-2.0) or `mod_header_missing` (any other
+ *   license) when a modified file lacks its header, and
+ *   `foreign_license_marker: <rel>:<line> (...)` when any file, in any pack,
+ *   carries another license's SPDX or frontmatter value or a BUSL marker
  */
 export function verifyHydratedPack(packDir, provider) {
   if (!existsSync(packDir)) {
@@ -1176,31 +1639,46 @@ export function verifyHydratedPack(packDir, provider) {
         );
       }
     }
-    if (provider.strip_rules.includes(GOOGLE_REPORTING_ISSUES_RULE)) {
+    for (const id of Object.keys(HEADING_STRIP_RULES)) {
+      if (!provider.strip_rules.includes(id)) continue;
       // The verifier IS the stripper (one fence-aware matcher on both sides),
-      // plus two detect-only tripwires that do not depend on its lexer.
-      const restripped = stripHeadingSections(text, REPORTING_ISSUES_TITLE_RE);
+      // plus detect-only tripwires that do not depend on its lexer.
+      const { titleRe, tripwires } = HEADING_STRIP_RULES[id];
+      const restripped = stripHeadingSections(text, titleRe);
       if (restripped.modified) {
         throw new Error(
-          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} section survived in ${rel}:${firstDifferingLine(text, restripped.content)}; review before moving the pin`,
+          `strip_failed: ${id} section survived in ${rel}:${firstDifferingLine(text, restripped.content)}; review before moving the pin`,
         );
       }
-      const heading = text.match(REPORTING_HEADING_TRIPWIRE_RE);
-      if (heading) {
-        throw new Error(
-          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} reporting-heading tripwire hit in ${rel}:${lineOf(text, heading.index)} (${JSON.stringify(heading[0].trim())}); review before moving the pin`,
-        );
+      for (const { re, what } of tripwires) {
+        const hit = text.match(re);
+        if (hit) {
+          throw new Error(
+            `strip_failed: ${id} ${what} in ${rel}:${lineOf(text, hit.index)} (${JSON.stringify(hit[0].trim())}); review before moving the pin`,
+          );
+        }
       }
-      const url = text.match(GOOGLE_ISSUE_TRACKER_URL_RE);
-      if (url) {
+    }
+    // Every file of every pack (keyed on the pack license, never a provider id):
+    // no other license's SPDX or frontmatter value and no BUSL marker (CLO M4(b)).
+    const foreign = findForeignLicenseMarker(text, provider.license);
+    if (foreign) {
+      throw new Error(
+        `foreign_license_marker: ${rel}:${foreign.line} (${foreign.detail}); review before moving the pin`,
+      );
+    }
+    // Every file, modified or not: no modification header of another license.
+    const own = modHeaderEntry(provider.license);
+    for (const header of KNOWN_MOD_HEADERS) {
+      if (header !== own?.header && text.includes(header)) {
         throw new Error(
-          `strip_failed: ${GOOGLE_REPORTING_ISSUES_RULE} issue-tracker URL survived in ${rel}:${lineOf(text, url.index)} (${JSON.stringify(url[0])}); review before moving the pin`,
+          `mod_header_wrong_license: ${rel} carries a modification header that is not the ${provider.license} header`,
         );
       }
     }
-    if (modifiedSet.has(rel) && !text.includes(APACHE_MOD_HEADER)) {
+    if (modifiedSet.has(rel) && !(own && text.includes(own.header))) {
       throw new Error(
-        `apache_4b_missing: modified file ${rel} is missing modification header`,
+        `${own ? own.missingCode : "mod_header_missing"}: modified file ${rel} is missing modification header`,
       );
     }
   }
@@ -1398,7 +1876,11 @@ export async function hydrateProvider(provider, destRoot = DEFAULT_DEST_ROOT, op
       }
 
       const rawText = rawBuf.toString("utf8");
-      const { content, modified } = scrubProviderFile(rawText, provider.strip_rules);
+      // Decoding would replace invalid bytes with U+FFFD and publish altered text.
+      if (!Buffer.from(rawText, "utf8").equals(rawBuf)) {
+        throw new Error(`non_utf8_content: ${rel}`);
+      }
+      const { content, modified } = scrubProviderFile(rawText, provider.strip_rules, provider.license);
       if (modified) modifiedFiles.push(rel);
 
       const finalBuf = Buffer.from(content, "utf8");
@@ -1525,14 +2007,35 @@ function runSingleScan(filePath, scanScriptPath, scanRootDir) {
   });
 }
 
-function extractHighRiskRuleIds(stdout) {
+/**
+ * Sorted unique rule ids of the scanner's `- **rule** (<verdict>) line N:`
+ * findings for one verdict.
+ *
+ * @param {string} stdout run-scan.sh output
+ * @param {"HIGH-RISK" | "REVIEW"} verdict
+ * @returns {string[]}
+ */
+function extractRuleIds(stdout, verdict) {
   const ids = new Set();
-  const re = /^-\s+\*\*([a-z0-9-]+)\*\*\s+\(HIGH-RISK\)/gim;
-  let m;
-  while ((m = re.exec(stdout)) !== null) {
-    ids.add(m[1]);
+  for (const m of stdout.matchAll(/^-\s+\*\*([a-z0-9-]+)\*\*\s+\((HIGH-RISK|REVIEW)\)/gim)) {
+    if (m[2].toUpperCase() === verdict) ids.add(m[1]);
   }
   return [...ids].sort();
+}
+
+/**
+ * Report rows for a scan's REVIEW findings (CTO C3): report-only, never a
+ * block. Blocking per-provider REVIEW pins are deferred to #14094. Called for
+ * a scanned candidate and for a scan that blocked (`err.scanSummary`).
+ *
+ * @param {string} providerId
+ * @param {{ reviewFindings: Array<{ path: string, rule_ids: string[] }> } | null | undefined} scanSummary
+ *   null or undefined when no scan ran
+ * @returns {Array<{ provider: string, path: string, rule_ids: string[] }>}
+ */
+export function reviewReportEntries(providerId, scanSummary) {
+  if (!scanSummary) return [];
+  return scanSummary.reviewFindings.map((f) => ({ provider: providerId, path: f.path, rule_ids: f.rule_ids }));
 }
 
 /**
@@ -1543,6 +2046,7 @@ function extractHighRiskRuleIds(stdout) {
  *   - missing verdict header
  *   - `check-failed` category script error (`- **check-failed** ...`)
  *   - `HIGH-RISK` verdict unless matched by exact (path, content_sha256, rule_ids) in scan_allowlist
+ * The `scan_failed` error carries the complete summary as `err.scanSummary`.
  */
 export async function scanHydratedPack(packDir, opts = {}) {
   const {
@@ -1575,6 +2079,7 @@ export async function scanHydratedPack(packDir, opts = {}) {
     highRisk: 0,
     failures: [],
     triggeredAllowPaths: [],
+    reviewFindings: [],
   };
 
   let nextIndex = 0;
@@ -1622,10 +2127,14 @@ export async function scanHydratedPack(packDir, opts = {}) {
       }
 
       const verdict = verdictMatch[1].toUpperCase();
+      const reviewRules = extractRuleIds(res.stdout, "REVIEW");
+      if (reviewRules.length > 0) {
+        summary.reviewFindings.push({ path: rel, rule_ids: reviewRules });
+      }
       if (verdict === "HIGH-RISK") {
         const allow = allowByPath.get(rel);
         const actualSha = sha256Hex(readFileSync(full));
-        const actualRules = extractHighRiskRuleIds(res.stdout);
+        const actualRules = extractRuleIds(res.stdout, "HIGH-RISK");
         const expectedRules = allow ? [...allow.rule_ids].sort() : [];
         const rulesMatch =
           allow !== undefined &&
@@ -1659,12 +2168,17 @@ export async function scanHydratedPack(packDir, opts = {}) {
   }
 
   summary.triggeredAllowPaths = [...triggeredAllowPaths].sort();
+  summary.reviewFindings.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
   if (summary.failures.length > 0) {
     const first = summary.failures[0];
-    throw new Error(
+    const err = new Error(
       `scan_failed: ${summary.failures.length} file(s) failed security scan (first: ${first.file} ${first.reason}: ${first.detail})`,
     );
+    // The complete summary rides on the error, so check-updates still reports
+    // REVIEW findings of a scan that blocked.
+    err.scanSummary = summary;
+    throw err;
   }
   return summary;
 }
@@ -1821,7 +2335,14 @@ function writeLockfileAtomic(lockPath, lockObj) {
   renameSync(tmpPath, lockPath);
 }
 
-export async function runCli(argv) {
+/**
+ * @param {string[]} argv
+ * @param {{ fetchImpl?: typeof fetch, scanScriptPath?: string }} [deps] test seams
+ *   for every subcommand that fetches or scans (hydrate, verify, check-updates:
+ *   GitHub API, tarball download, scanner); production uses the defaults
+ */
+export async function runCli(argv, deps = {}) {
+  const { fetchImpl = globalThis.fetch, scanScriptPath = DEFAULT_SCAN_SCRIPT } = deps;
   const { cmd, opts } = parseCliArgs(argv);
   if (!cmd || !["hydrate", "verify", "status", "check-updates"].includes(cmd)) {
     throw new Error(
@@ -1858,6 +2379,8 @@ export async function runCli(argv) {
           offline: opts.offline,
           scan: opts.scan,
           scanJobs: opts.jobs,
+          fetchImpl,
+          scanScriptPath,
         });
         const state = stalenessState(daysStale);
         const scanSuffix = res.scanSummary
@@ -1890,6 +2413,8 @@ export async function runCli(argv) {
           force: true,
           scan: opts.scan,
           scanJobs: opts.jobs,
+          fetchImpl,
+          scanScriptPath,
         });
         let scanInfo = "";
         if (res.scanSummary) {
@@ -1912,12 +2437,22 @@ export async function runCli(argv) {
       updated: [],
       unchanged: [],
       blocked: [],
+      // Report-only REVIEW findings (CTO C3); never moves a provider to blocked.
+      // Lists, per provider whose candidate was scanned (whether the scan
+      // blocked, a later step failed, or the update succeeded), every file
+      // with any `(REVIEW)` finding line, HIGH-RISK files included (allowlisted
+      // or not), so the summary's `review=N` counts these entries. Not the
+      // same number as `updated[].scan.review`, which counts REVIEW-verdict
+      // files (by design).
+      review: [],
     };
 
     for (const p of selected) {
       const tmpDest = mkdtempSync(join(tmpdir(), `soleur-update-${p.id}-`));
+      // The candidate's scan summary, kept so a later failure still reports it.
+      let scanned = null;
       try {
-        const repoRes = await ghApiJson(`/repos/${p.repo}`);
+        const repoRes = await ghApiJson(`/repos/${p.repo}`, { fetchImpl });
         if (!repoRes.ok || !repoRes.body) {
           report.blocked.push({
             id: p.id,
@@ -1943,6 +2478,7 @@ export async function runCli(argv) {
         const defaultBranch = repoRes.body.default_branch || "main";
         const commitRes = await ghApiJson(
           `/repos/${p.repo}/commits/${encodeURIComponent(defaultBranch)}`,
+          { fetchImpl },
         );
         if (!commitRes.ok || !commitRes.body?.sha || !HEX40_RE.test(commitRes.body.sha)) {
           report.blocked.push({
@@ -1959,6 +2495,7 @@ export async function runCli(argv) {
 
         const cmpRes = await ghApiJson(
           `/repos/${p.repo}/compare/${p.commit_sha}...${headSha}`,
+          { fetchImpl },
         );
         if (!cmpRes.ok) {
           report.blocked.push({
@@ -1978,7 +2515,7 @@ export async function runCli(argv) {
         }
 
         const tarUrl = buildArchiveUrl(p.repo, headSha);
-        const { buffer: gzBuf, sha256: newArchiveSha } = await downloadTarball(tarUrl, null);
+        const { buffer: gzBuf, sha256: newArchiveSha } = await downloadTarball(tarUrl, null, { fetchImpl });
         const shouldKeep = (rel) =>
           rel === "LICENSE" ||
           rel === "NOTICE" ||
@@ -2032,8 +2569,10 @@ export async function runCli(argv) {
           force: true,
           parsedEntries: entries,
           scan: opts.scan,
+          scanScriptPath,
           scanJobs: opts.jobs,
         });
+        scanned = hydRes.scanSummary;
 
         // Prune obsolete scan_allowlist entries (deleted/modified files or no longer firing).
         let prunedAllowlist = [];
@@ -2060,7 +2599,7 @@ export async function runCli(argv) {
 
         // Compute added/removed counts via lightweight header-only path scan (no disk hydration).
         const prevUrl = buildArchiveUrl(p.repo, p.commit_sha);
-        const { buffer: prevGz } = await downloadTarball(prevUrl, p.archive_sha256);
+        const { buffer: prevGz } = await downloadTarball(prevUrl, p.archive_sha256, { fetchImpl });
         const prevEntries = parseTarGz(prevGz, {
           pathsOnly: true,
           shouldKeep: (rel) =>
@@ -2092,6 +2631,8 @@ export async function runCli(argv) {
               }
             : null,
         });
+        report.review.push(...reviewReportEntries(p.id, hydRes.scanSummary));
+        scanned = null; // reported; the catch must not report it twice
 
         // Explicit field assignment (avoids Object.assign Semgrep warning).
         p.commit_sha = candidate.commit_sha;
@@ -2107,6 +2648,9 @@ export async function runCli(argv) {
           id: p.id,
           reason: err.message,
         });
+        // A scan that blocked, or a candidate scanned before a later step
+        // failed, still reports its REVIEW findings.
+        report.review.push(...reviewReportEntries(p.id, err.scanSummary ?? scanned));
       } finally {
         rmSync(tmpDest, { recursive: true, force: true });
       }
@@ -2118,8 +2662,13 @@ export async function runCli(argv) {
     if (opts.reportJson) {
       writeFileSync(opts.reportJson, JSON.stringify(report, null, 2) + "\n", "utf8");
     }
+    // One line per REVIEW entry, beside the summary line, so a run log names each file (the path
+    // JSON-quoted, so no path byte can forge or split a line).
+    for (const r of report.review) {
+      console.log(`SOLEUR_PROVIDER_REVIEW ${r.provider} ${JSON.stringify(r.path)} ${r.rule_ids.join(",")}`);
+    }
     console.log(
-      `SOLEUR_PROVIDER_CHECK_UPDATES updated=${report.updated.length} unchanged=${report.unchanged.length} blocked=${report.blocked.length}`,
+      `SOLEUR_PROVIDER_CHECK_UPDATES updated=${report.updated.length} unchanged=${report.unchanged.length} blocked=${report.blocked.length} review=${report.review.length}`,
     );
   }
 }
