@@ -15,6 +15,42 @@ lane: cross-domain
 
 # infra(r2): #13199 P4, move the shared Terraform state bucket to the Soleur account
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-14
+**Sections enhanced:** 12 (Proposed Solution, Cutover sequence, Implementation Phases, Files, Operator Holds,
+Class R Checks, Rollback, ADR/C4, Guard Contract, User-Brand Impact, Acceptance Criteria, Test Scenarios)
+**Agents used (plan review, then deepen):** spec-flow-analyzer re-check, soleur:engineering:cto (devex review
+and rulings P4-18 to P4-26), typescript-reviewer, code-simplicity-reviewer, architecture-strategist, a
+sharp-edges verification pass, a post-edit self-audit and verify-the-negative pass, and
+user-impact-reviewer. The deepen step's "run every agent" fan-out was scoped to these: the plan had already
+passed CTO, CLO, CPO, terraform-architect, two spec-flow passes and an advisor consult, and the remaining
+reviewers (Rails, frontend, data-migration) have no surface here. Context7 was out of quota; nothing in the
+plan relies on a library API it would have checked.
+
+### Key Improvements
+1. Each go is one line: the committed fence script `scripts/r2-p4-fence.sh` holds the only copy of every
+   chained command, with `--print` for review (CTO P4-18); arming stays a soleur:ship act.
+2. Two web-platform writers the YAML grep missed (`key-rotate.yml`, `inngest-key-rotate.yml`, which apply
+   through `kr_tf`) join CENSUS, and the census now follows workflow-run scripts and lists the automated
+   dispatchers whose red runs during the window are expected.
+3. Tenant copying is cut: any `tenants/` key refuses the fence (CTO P4-20); the manifest stays.
+4. The after-teardown rollback keeps `prd` on the Soleur pair until `delete-destination` proves the Soleur
+   side empty, and its legacy read doubles as the boundary read (CTO P4-21); the dashboard-delete path is gone.
+5. LUKS passphrase safety: a never-apply rule for any plan output that creates or replaces a LUKS password or
+   its Doppler secret, plus Doppler version-history reads (CTO P4-22).
+
+### New Considerations Discovered
+- The merge fires the routine web-platform release and deploy (no Terraform); a Class R read must show a bad
+  deploy rolls back without a disabled workflow (CTO P4-26).
+- Between step 5 and MERGED no apply path exists in either direction; the direction is fixed by rule, and a
+  pre-authorized break-glass go is persisted as an owner decision.
+- Both new pairs must be refused the privileged bucket, and mint (c) must be quoted as Object Read only
+  (CTO P4-23); the PII scan runs in process inside `inventory` (CTO P4-24); re-dispatch is per workflow at
+  main HEAD, never per sha (CTO P4-25).
+- The keyward account census accepts the Soleur endpoint by strip-then-scan, never an allowlist entry
+  (CTO P4-19).
+
 ## Overview
 
 Phase P4 of epic #13199 moves every object in the shared Terraform state bucket
@@ -27,7 +63,7 @@ The move covers nine roots, three tenant-state generators, keyward's second edit
 pairs. Planning ran read-only; every mint, copy, revoke, Doppler write, workflow disable or enable, bucket
 bootstrap, merge and deletion is an owner hold under `## Operator Holds`. The design rulings are recorded in
 `knowledge-base/project/specs/feat-one-shot-13199-p4-shared-state/decision-challenges.md` (CTO P4-1 to
-P4-16, CLO L1 to L6d).
+P4-21, CLO L1 to L6d).
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
@@ -233,7 +269,7 @@ The shared group:
 
 New read-only mode `inventory --group shared --side legacy|soleur [--pair tier-a]`: one `list-type=2`
 listing (refuses `IsTruncated=true`); each object body streams through the generic validator in process;
-it prints `inventory index=<n> key_class=root|excluded|unknown bytes=<b> etag=<e> serial=<s>
+it prints, per object, `pii index=<n> count=<c>` (CTO P4-24) and `inventory index=<n> key_class=root|excluded|unknown bytes=<b> etag=<e> serial=<s>
 lineage=<l> instances=<i>`. Root and excluded keys are printed by index only (their names are in the repo).
 A `tenants/` key is never printed, as a name or a hash; it ends the run with
 `refused reason=tenant-present count=<n>` and exit 1. Any `unknown` key ends with exit 1 and
@@ -253,7 +289,7 @@ both sides, then compares the manifest. After a recopy, the newest copy's receip
 lines) replaces the earlier one everywhere: `verify`, `state-meta` and the receipt comment. `state-meta --object <n>` takes that
 index's `--receipt-sha256`, `--receipt-serial` and `--receipt-lineage`.
 
-`say` gains only the fields `index` (`^[0-9]{1,3}$`), `count`, `manifest` (64 hex), `instances`, `group`, and
+`say` gains only the word `pii`, the fields `index` (`^[0-9]{1,3}$`), `count`, `manifest` (64 hex), `instances`, `group`, and
 the reasons `unknown-key` and `tenant-present`. The runbook's progress-comment regex list grows by the same words; the suite's vocab
 rows keep the runbook and `SAY_REASONS` equal.
 
@@ -306,7 +342,7 @@ includes tenant key names, token ids or raw wrapper output.
   - the unpublished personal-data scan.
 
   Then pin into the wrapper and the suite only the stable values: each index's validator class and its
-  address. The tenant count is not pinned; it must read 0 (CTO P4-20). A class change between P2 and the
+  address. Nothing tenant-related is pinned; the inventory must print no `tenant-present` refusal (CTO P4-20). A class change between P2 and the
   fence day (a rehearsal teardown, say) stops the fence; the re-pin is a reviewed branch commit and the PR's
   checks re-run. Serial, ETag, SHA-256 and `instances` are never pinned. They come from the step-0
   inventory and the copy receipt, so a legitimate apply between P2 and the fence day does not force a re-pin.
@@ -314,7 +350,7 @@ includes tenant key names, token ids or raw wrapper output.
 - **P5.** Mark the PR ready. Every required check is green except `sentry-destroy-required` and
   `rundevoo-destroy-required`, and each of those fails only with the init auth refusal against the Soleur
   host. Readying does not arm auto-merge. This is the documented exception to
-  `wg-after-marking-a-pr-ready-run-gh-pr-merge` (P3 Q-I precedent): the merge is the step 9 go.
+  `wg-after-marking-a-pr-ready-run-gh-pr-merge` (P3 Q-I precedent): arming is the step 9.1 hold.
 
 **Fence day.**
 
@@ -327,14 +363,14 @@ failed or is missing, the fence does not start that day.
   - the precondition and the latch;
   - the heartbeats `soleur-git-data-prd` plus the web-platform and inngest monitors (names read here), and
     no open web-platform or git-data Sentry alert;
-  - the inventory re-run, which must print the same key set, a tenant count of 0 and the same per-index class as P2 (its
+  - the inventory re-run, which must print the same key set, no `refused reason=tenant-present` line and the same per-index class as P2 (its
     `instances` values feed the step 9 init proofs);
   - the owner's typed quote of the legacy R2 token list;
   - the control probes `PRD_RUN WRAP probe-legacy --group shared --expect open` and `TIA_RUN WRAP probe-legacy
     --group shared --pair tier-a --expect open`. They print `open`, `<old_tfs_prefix>` and `<old_tia_prefix>`,
     which are then mapped to two rows of the token quote.
 - **1.** Create the branch config (hold). Run the D4 token-list read (0 tokens; `prd` slugs unchanged). Then
-  mints (a) and (b) (holds), each ending `ok`. Then the names-only read, the D4 read again, and
+  mints (a) and (b) (holds), each ending `ok`, mint (a) followed by its token-row quote (CTO P4-23). Then the names-only read, the D4 read again, and
   `BRANCH_RUN WRAP key-prefixes --group shared`. It prints `<new_tfs_prefix>` and `<legacy_read_prefix>`;
   the first must differ from `<old_tfs_prefix>` (D5). A mint that does not end `ok` gets one retry, the same
   act on its own go; a second failure takes the before-T0 Rollback.
@@ -367,11 +403,14 @@ failed or is missing, the fence does not start that day.
   `TIA_RUN WRAP key-prefixes --group shared --pair tier-a` prints `<new_tia_prefix>`.
 - **6.** Cross-probes, `bash scripts/r2-p4-fence.sh probe-cross <new_tfs_prefix> <new_tia_prefix>`:
   - `probe-legacy --expect refused --positive-control soleur` under `prd` and under Tier-A;
-  - `state-meta --object <n>` for every index under `prd`, each printing `before-boundary`.
+  - `state-meta --object <n>` for every index under `prd`, each printing `before-boundary`;
+  - the scope probe (CTO P4-23): under `prd` (mint (a)) and under Tier-A (mint (c)), a signed `list-type=2` of
+    `soleur-terraform-state-privileged` on the Soleur host is refused (401/403, with D3's `Date` check), with a
+    positive control on `soleur-terraform-state`. No write probe is used.
 - **7.** Teardown:
   - the owner deletes the temporary legacy token (`<legacy_read_prefix>`);
   - `bash scripts/r2-p4-fence.sh teardown-config` (hold): the D4 reads, the branch-config delete and
-    `doppler run clean` (P3 step 14 as fixed in f063991757);
+    `doppler run clean` (P3 runbook step 14 as corrected by this branch's P3 learning commit; the SHA is not cited because the squash replaces it);
   - a names-only listing prints only `prd`.
 - **8.** Re-run the PR's two required plan checks and the `infra-validation.yml` `plan` jobs, which read
   Tier-A at init and stay red until mint (c). All pass; each one's (address, action) set equals the baseline
@@ -383,7 +422,7 @@ failed or is missing, the fence does not start that day.
   `[skip-sentry-apply]` and `[skip-rundevoo-apply]` steps, extracted from the workflow files) against the
   exact squash message `gh pr view 14137 --json commits` yields, and both must print skip. The same check
   runs before a revert is merged.
-- **9.** Merge and proofs, each act on its own go (CTO P4-18 keeps the arm with soleur:ship):
+- **9.** Merge and proofs. Holds: 9.1, 9.4 and 9.7, each on its own go (CTO P4-18 keeps the arm with soleur:ship); the rest are reads:
   1. arm `gh pr merge 14137 --squash --auto --match-head-commit <head_sha>` through soleur:ship (hold);
   2. the agent polls `gh pr view 14137 --json state,mergeCommit` with Monitor until MERGED, bounded by
      T0+4h30; at the bound, R-10 disarm and Rollback;
@@ -400,10 +439,13 @@ failed or is missing, the fence does not start that day.
      other eight CENSUS workflows, re-reads each as `active` and records enable_utc. The open PRs listed at
      step 0 get their rebase note.
 
+  **A failed release or deploy before the enable** (CTO P4-26 (c)): as soon as the drift and init proofs pass,
+  the staged enable runs at once, `apply-web-platform-infra.yml` first.
+
   **A proof fails** (a set differs, an init fails, `state.pinned` is false, an apply ran for the merge SHA, or
   the drift run's `headSha` check fails): leave the writers disabled, disable drift again (hold), run
   `state-meta --object <n>` for every index, and take `## Rollback` by its boundary rule.
-- **10.** Post-window re-dispatch census. Then the receipt on #13199. Then fill the T+30 issue date and read it back.
+- **10.** Post-window re-dispatch census, its re-dispatch holds and a re-run of each listed dispatcher that ran in the window. Then the receipt on #13199. Then fill the T+30 issue date and read it back.
 
 **Bounds:**
 - the latest T0 is 11:00Z;
@@ -418,7 +460,7 @@ failed or is missing, the fence does not start that day.
 **Owner unreachable after T0** (no reply within 15 minutes of a hold's request): the agent does only what
 needs no go. That is the R-10 disarm (`gh pr merge 14137 --disable-auto` plus the GraphQL read), keeping
 every CENSUS writer disabled, the heartbeat reads, and a status progress comment every 30 minutes. It
-mints, revokes, writes and enables nothing. The 1-day TTL bounds that state. This rule wins over the 23:59Z
+mints, revokes, writes and enables nothing. The 1-day TTL does not bound that state: its expiry only kills the temporary token (b) and restores nothing, so writers stay disabled until the owner returns. This rule wins over the 23:59Z
 writer-restore bound: with the owner unreachable, every CENSUS workflow, drift included, stays disabled past
 23:59Z (the 18:00Z Inngest drift dispatch meets a disabled workflow), and the first reachable go restores
 them through the staged enable.
@@ -431,7 +473,9 @@ them through the staged enable.
 - a legacy listing change during the window, or an inventory key-set or class change against P2;
 - a required check that is green but whose (address, action) set differs from the baseline;
 - the owner unreachable;
-- an unexplained red required check.
+- an unexplained red required check;
+- any drift output, PR-time plan or init/plan proof that shows a create or replace of `random_password.*luks*`, or a create, update or replace of `doppler_secret.*luks*` (git_data, workspaces, workspaces_web, inngest_redis, registry); it is never applied, takes the failed-proof branch, and the rule holds after the enable until the first post-merge drift run reads clean (CTO P4-22);
+- a non-zero `pii` count (CTO P4-24), which stops the fence for `soleur:legal:clo`.
 
 **Day:** the owner's schedule call (operator class). The technical preference is the lowest-traffic UTC day
 on which the owner is reachable for the whole window.
@@ -444,25 +488,26 @@ on which the owner is reachable for the whole window.
 ### Phase A — tooling, tests first (no production meaning until the cutover)
 
 - **A1.** Write the failing tests first in `plugins/soleur/test/r2-state-move.test.sh`: the `### Guard 2`
-  mutation rows G1-G24 below, plus the P3 rows re-run with `--group privileged`. Run the suite and confirm
+  mutation rows G1-G26 below, plus the P3 rows re-run with `--group privileged`. Run the suite and confirm
   each new row is RED against the unchanged wrapper (cq-write-failing-tests-before).
 - **A2.** Implement `--group`, the shared constants, `inventory`, `--pair tier-a`, the copy loop, the
   manifest, `verify --receipt-manifest`, `state-meta --object`, the group `delete-destination` and the `say`
-  additions in `scripts/r2-state-move.sh`. The shared validator classes and tenant count are pinned to
+  additions in `scripts/r2-state-move.sh`. The shared validator classes are pinned to
   concrete initial values, all roots `populated` until P2 measures them; there is no tenant pin. The P2 re-pin is a
   reviewed commit on the branch.
 - **A3.** Add Guard 3 (the wire) rows to the same suite. Each of the nine backends' `endpoints.s3` equals the
   wrapper's `SOLEUR_HOST`. The set of backend `key`s whose bucket is `soleur-terraform-state` equals the
-  wrapper's root-key literals, in both directions. Each generator's heredoc endpoint equals `SOLEUR_HOST`.
+  wrapper's root-key literals, in both directions. The generators' legacy host is caught by Guard 5 S3 (W4 dropped), and their Soleur host by a positive assertion that each generator heredoc's endpoint equals `SOLEUR_HOST` (a check, not a mutation row).
 - **A4.** Write the mint receiver `scripts/r2-mint-receive.py` and its suite `plugins/soleur/test/r2-mint-receive.test.sh`, tests first (Guard 4; CTO P4-17).
 - **A5.** Raise the suite floor `print_results <N>` and `R2SM_FLOOR_MIN` to the new assertion count.
 - **A7.** Write the fence script `scripts/r2-p4-fence.sh` and its suite `plugins/soleur/test/r2-p4-fence.test.sh`,
-  tests first (Guard 6; CTO P4-18). One subcommand per hold: `copy`, `probe-revoked`, `verify`, `overwrite-prd`,
+  tests first (Guard 6; CTO P4-18). One subcommand per hold or chained read: `copy`, `probe-revoked`, `verify`, `overwrite-prd`,
   `probe-cross`, `teardown-config`, `enable-staged`, `redispatch`, each with `--print`. No merge subcommand.
 - **A6.** Write the runbook section `## P4: the shared state group` in
   `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`. It cites the shared
   model and P3 steps where identical. For each hold it shows the one-line command (a fence subcommand, a
-  dashboard act or a receiver line), its `Expected:` lines and its failure branches, and points at `--print`
+  dashboard act, a receiver line, or one of the single-command holds the plan names verbatim: the bootstrap,
+  `delete-destination`, the one recopy, and the rollback `get | set` pipes), its `Expected:` lines and its failure branches, and points at `--print`
   for the expanded commands; it never re-expands them (the script is the single copy, CTO P4-18). It extends the progress-comment regex list, adds the P4 receipt template
   with a T+30 date-fill and read-back step, and adds the group rollback. Every `Expected:` line is marked
   `Measured: <date>` or `Unmeasured until step <n>` (P3 learning).
@@ -524,6 +569,7 @@ on which the owner is reachable for the whole window.
   - the T+30 deletion issue (gate per CTO P4-14, register step per CLO L5);
   - the register step added to #14104 (CLO L5);
   - a P6 follow-up to destroy or rescope `cla_evidence_state_write` (CTO P4-6);
+  - a follow-up for a durable LUKS guard (`ignore_changes` on each LUKS `doppler_secret` value, or `prevent_destroy` on every LUKS `random_password`), outside P4's comments-only Terraform scope (CTO P4-22);
   - an Art. 30(1)(c) follow-up for the roots not recorded as activities (CLO L2).
 
   Each issue gets a milestone.
@@ -544,7 +590,7 @@ progress comments and the PR body, never into a commit, because a push resets th
 ## Files to Edit
 
 - `scripts/r2-state-move.sh` — `--group`, shared constants, `inventory`, `--pair tier-a`, the copy loop, the manifest, `--object`, the group `delete-destination`, `say` additions (A2).
-- `plugins/soleur/test/r2-state-move.test.sh` — Guard 2 rows G1-G24, the P3 rows under `--group privileged`, Guard 3 wire rows, the floor (A1, A3, A5).
+- `plugins/soleur/test/r2-state-move.test.sh` — Guard 2 rows G1-G26, the P3 rows under `--group privileged`, Guard 3 wire rows, the floor (A1, A3, A5).
 - `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md` — `## P4: the shared state group`, the regex list, the receipt template, the group rollback (A6).
 - `apps/web-platform/infra/main.tf` — backend endpoint and the `terraform_remote_state.sentry` endpoint and comment (B1); `r2_soleur` alias comment (B5).
 - `apps/web-platform/infra/sentry/main.tf`, `apps/web-platform/infra/lb-staging/main.tf`, `apps/web-platform/infra/rung2-rehearsal/main.tf`, `apps/web-platform/infra/inngest-provision-rehearsal/main.tf` — backend endpoint (B1).
@@ -624,7 +670,7 @@ Forward path:
 - Hold: Operator-authorizes: after MERGED, the four markers and no apply for the merge SHA: gh workflow enable scheduled-terraform-drift.yml (a reader; the post-merge drift proof needs it enabled).
 - Hold: Operator-authorizes: only when the drift proof, the five init proofs and keyward-admin preflight all passed: bash scripts/r2-p4-fence.sh enable-staged . It enables the eight other CENSUS workflows, re-reads each as active, then records date -u (enable_utc).
 - Hold: Operator-authorizes: on a failed proof, an apply run for the merge SHA, or a drift run whose headSha check fails: gh workflow disable scheduled-terraform-drift.yml , then stop for the Rollback boundary read.
-- Hold: Operator-authorizes: per commit found by the post-window re-dispatch census, bash scripts/r2-p4-fence.sh redispatch <sha> , each commit on its own go.
+- Hold: Operator-authorizes: once the post-window re-dispatch census lists the push-triggered workflows whose push runs were lost: bash scripts/r2-p4-fence.sh redispatch <workflow-file>... (CTO P4-25). Workflow names, de-duplicated, never a sha; each is dispatched once with --ref main after `git ls-remote origin refs/heads/main` captures main HEAD, and the run's headSha must equal it. Dispatch-only workflows (rehearsals, cf-lb-overlay) are never re-dispatched.
 
 Rollback path (`## Rollback` names which branch uses which):
 
@@ -650,22 +696,25 @@ the PR body and a progress comment only, never to a commit.
 - Checked: 2026-12-14 #12931 Phase 5 merged (PR #13300, `78c7e12c2d`); `cf-account-migration-complete.sh` absent on origin/main. Re-read at P0 and step 0: `git ls-tree -r origin/main --name-only | grep -c cf-account-migration-complete` prints 0.
 - Checked: 2026-12-14 `gh api repos/jikig-ai/soleur/actions/variables/GIT_DATA_ROOT_STATE_MIGRATED --jq .value` prints 1. Re-read before the bootstrap and at step 0 (CTO P4-16a).
 - Unverified: P2 census: `git grep -n -E 'terraform(\s+-chdir=\S+)?\s+init' -- .github scripts apps plugins/soleur/skills`, lines with `-backend=false` and comment lines dropped, gives these files (measured 2026-12-14), each classed:
-  - CENSUS (disabled): `apply-web-platform-infra.yml` (also the only caller of `.github/scripts/tf-init-retry.sh`), `apply-deploy-pipeline-fix.yml`, `apply-github-infra.yml`, `inngest-provision-rehearsal.yml`, `git-data-rung2-rehearsal.yml`, `cf-lb-overlay.yml`, `scheduled-terraform-drift.yml`, plus two writers the YAML grep cannot see because their init and apply run inside a script through `kr_tf`: `key-rotate.yml` (`scripts/key-rotate.sh`) and `inngest-key-rotate.yml` (`scripts/inngest-key-rotate.sh`), both on the web-platform root (P4-6 rule; architecture review). The census therefore also follows every `scripts/*.sh` a workflow runs: the scripts that run `terraform init` or `apply` and are called from a workflow are measured as `key-rotate.sh`, `inngest-key-rotate.sh` and `moved-block-wedge-5887.sh` (from `apply-deploy-pipeline-fix.yml`, in CENSUS); the rest named by the sweep run no backend init (`check-cloudflare-token-drift.sh` checks bearer tokens; the sentry scripts print `terraform state list` advice only);
+  - CENSUS (disabled): `apply-web-platform-infra.yml` (also the only caller of `.github/scripts/tf-init-retry.sh`), `apply-deploy-pipeline-fix.yml`, `apply-github-infra.yml`, `inngest-provision-rehearsal.yml`, `git-data-rung2-rehearsal.yml`, `cf-lb-overlay.yml`, `scheduled-terraform-drift.yml`, plus two writers the YAML grep cannot see because their init and apply run inside a script through `kr_tf`: `key-rotate.yml` (`scripts/key-rotate.sh`) and `inngest-key-rotate.yml` (`scripts/inngest-key-rotate.sh`), both on the web-platform root (P4-6 rule; architecture review). The census therefore also follows every `scripts/*.sh` a workflow runs: the scripts that run `terraform init` or `apply` and are called from a workflow are measured as `key-rotate.sh` and `inngest-key-rotate.sh` (`scripts/followthroughs/moved-block-wedge-5887.sh` is only named in an `apply-deploy-pipeline-fix.yml` comment and calls `gh run list`); the rest named by the sweep run no backend init (`check-cloudflare-token-drift.sh` checks bearer tokens; the sentry scripts print `terraform state list` advice only);
   - enabled with skip markers: `apply-sentry-infra.yml`, `apply-rundevoo-infra.yml` (required checks, CTO P4-6);
   - excluded: `apply-git-data-root-key.yml` (privileged bucket, not this group); `bastion-host-create.yml` and `bastion-host-replace.yml` (`workflow_call`-only from `apply-web-platform-infra.yml`); `workspaces-luks-recut.yml` (exits before its init; re-read at P2); `infra-validation.yml` (`plan` is pull_request-only and Tier-A read; re-run at step 8);
   - attended, under the Operator-reserved hold: `apps/keyward/bin/keyward-admin.ts`, `apps/cla-evidence/infra/bootstrap.sh`, `apps/web-platform/scripts/bootstrap-live-verify.sh`, `scripts/capture-bastion-host-key.sh`, the three provision scripts;
   - non-production (tests, fixtures, docs): every `*.test.sh`, `*.test.js`, `.github/scripts/test/*`, `apps/web-platform/test/fixtures/destroy-ask-corpus.json`, `apps/web-platform/infra/sentry/README.md`, `plugins/soleur/skills/{deploy/references/hetzner-setup.md,review/SKILL.md,work/SKILL.md}`.
   The 14 other workflows that load `.github/actions/infra-credentials` run no `terraform` command in YAML (`grep -cE` per file prints 0); the two of them that run a backend through a script are the two added above. A file outside these classes, or a class change, changes CENSUS and the fence script before any go.
 - Unverified: P2 dispatcher list: automated jobs that dispatch a CENSUS workflow, from `git grep -n -E 'gh workflow run (<CENSUS alternation>)' -- .github scripts`, measured 2026-12-14 as `scheduled-marketplace-drift.yml` (schedule, dispatches `apply-github-infra.yml`), `apply-delivery-gap-follower.yml` (`workflow_run`, dispatches `apply-deploy-pipeline-fix.yml`) and `registry-host-replace-dispatch.yml` (push, dispatches `apply-web-platform-infra.yml` only on `deliver=true`). During the window their dispatch meets a disabled workflow and goes red: that red is expected, not an abort trigger. Each one that ran in the window is re-run after the enable (listed in the re-dispatch census comment).
-- Unverified: step 0: `gh pr list --state open --json number,files` lists the open PRs touching `apps/web-platform/infra/sentry/` or `infra/rundevoo-run/`. Their required plan check goes red from step 5 (Tier-A is the Soleur pair, their branch still names the legacy host) until they rebase onto the merge; after the merge the agent comments a rebase note on each.
+- Unverified: step 0: `gh pr list --state open --json number,files` lists the open PRs touching `apps/web-platform/infra/sentry/` or `infra/rundevoo-run/`. Their required plan check goes red from T0 (the legacy Tier-A token is revoked) and stays red after step 5 (Tier-A is the Soleur pair, their branch still names the legacy host) until they rebase onto the merge; after the merge the agent comments a rebase note on each.
 - Unverified: P1 pre-create read: the GET of `/accounts/66d4f93f7397f196544e9fe84c3557c2/r2/buckets` through `bc_curl` lists no bucket named `soleur-terraform-state`.
 - Unverified: P1 readback: a GET of `/accounts/66d4f93f7397f196544e9fe84c3557c2/r2/buckets/soleur-terraform-state` returns the bucket, and the readback is the receipt.
 - Unverified: the bootstrap receipt's account is `66d4f93f7397f196544e9fe84c3557c2` and jurisdiction `default` (CLO L1, CTO P4-8). The create response carries no account id, so the account is proven by the readback GET succeeding on the path `/accounts/66d4f93f7397f196544e9fe84c3557c2/r2/buckets/soleur-terraform-state` plus `GET /accounts/66d4f93f7397f196544e9fe84c3557c2/tokens/verify` through `bc_curl` with the same token, projected to `.result.status`, printing `active`.
 - Unverified: posture, GET-only with `CF_API_TOKEN_R2_SOLEUR` through `bc_curl`, on `/accounts/66d4f93f7397f196544e9fe84c3557c2/r2/buckets/soleur-terraform-state`: the bucket (location recorded for the registers), `/domains/managed` `enabled: false`, `/domains/custom` zero domains, `/lifecycle` empty or exactly the default multipart-abort rule, `/lock` zero rules, `/cors` none. Paths are confirmed against developers.cloudflare.com at work time. Precedes the copy go and is repeated in the T+30 issue (lifecycle).
 - Unverified: P2 legacy lifecycle on `soleur-terraform-state` (account `4d5ba6f096b2686fbdd404167dd4e125`) passes the same predicate, so the rollback copy survives to T+30.
+- Unverified: after each Soleur mint and before its value is used, the owner's typed quote (or an agent read of the token row in the owner's signed-in session, navigation only) of the token row: mint (a) Object Read & Write, mint (c) Object Read only, bucket `soleur-terraform-state` only, no TTL. Any other permission or scope stops the fence and the owner re-mints (CTO P4-23, mirroring P3 Q-B).
+- Unverified: step 6 scope probe: the mint (a) and mint (c) pairs are each refused a listing of `soleur-terraform-state-privileged` and answer on `soleur-terraform-state` (CTO P4-23).
 - Unverified: the owner's typed quote of the legacy R2 token list (name, permission, bucket, TTL only), showing the Tier-A token as Object Read, `cla_evidence_state_write` as a known residual, and no other token with write on the bucket beyond `CF_API_TOKEN_R2` and account-admin tokens. Each Doppler pair's 8-character prefix is mapped to a row.
 - Unverified: TIA_RUN WRAP inventory --group shared --side legacy --pair tier-a prints the nine root indices, 1 excluded, zero unknown, and no `refused reason=tenant-present` line. Run at P2 and at step 0 with an equal result. A `tenant-present` refusal stops the fence for the CLO (CLO L4, CTO P4-20).
-- Unverified: a local scan of the state bodies at P2, never published, finds no end-user personal data (email-shaped strings outside operator identifiers) (CLO L2).
+- Unverified: the same inventory prints `pii index=<n> count=0` for every index (CTO P4-24: email-shaped strings whose domain is not on the wrapper-pinned operator-domain allowlist, counted in process; no match, offset or context byte is printed and no body touches disk). A non-zero count stops the fence for `soleur:legal:clo` (CLO L2). Residual: names, IPs and other non-email personal data are not detected.
+- Unverified: P2 and step 0: for each LUKS-backed Doppler secret (`GIT_DATA_LUKS_KEY` in `soleur/prd_git_data`, `WORKSPACES_LUKS_KEY` in `prd_workspaces_luks`, and the workspaces_web, inngest_redis and registry analogues; names confirmed against the `doppler_secret` resources at P2), the config log's latest entry id and time are recorded (metadata only, never a value), and Doppler's retention of prior versions is confirmed (CTO P4-22).
 - Unverified: P2: each rehearsal or staging root (indices 3, 4, 5) inventories as `empty`, or a ruling pins it `populated` (CTO P4-4).
 - Unverified: the baseline: the fence day's `scheduled-terraform-drift.yml` run created at or after 06:00Z has `conclusion` success before the disable go. Its `headSha` is recorded as the fence-start SHA, and its four (address, action) sets are recorded.
 - Unverified: step 0 heartbeats: Better Stack `GET https://uptime.betterstack.com/api/v2/heartbeats` and `/monitors` through `scripts/lib/bearer-curl.sh` with `BETTERSTACK_API_TOKEN_READONLY` from `soleur/prd_terraform`, projected to name, status and paused. `soleur-git-data-prd` and the web-platform and inngest monitors read `up`. No open Sentry issue alert on web-platform or git-data (Sentry API read). Repeated before every step from T0 to the last proof.
@@ -683,13 +732,18 @@ the PR body and a progress comment only, never to a commit.
 - Unverified: `doppler configs -p soleur-infra-privileged --json | jq -r '.[].name'` prints only prd after the teardown.
 - Unverified: the PR's re-run sentry and rundevoo plan checks and the `infra-validation.yml` `plan` job pass, the two required ones with (address, action) sets equal to the baseline, so `mergeStateStatus` reads CLEAN; the GraphQL `mergeQueue` read shows no other entry touching a census path.
 - Unverified: post-merge, for each of cla-evidence, keyward, inngest-provision-rehearsal, lb-staging, rung2-rehearsal from the merge commit with TIA_RUN: `terraform -chdir=<root> init -input=false -lockfile=readonly` exits 0 after `rm -rf <root>/.terraform`; `terraform -chdir=<root> state list` contains the index's pinned validator address (for a `populated` root) and its line count equals the inventory `instances`.
+- Unverified: step 8: `gh api repos/jikig-ai/soleur/actions/workflows/<file> --jq .state` prints `disabled_manually` for every CENSUS file; each kill-switch parser (the `[skip-sentry-apply]` and `[skip-rundevoo-apply]` steps extracted from the workflow files) prints skip on the squash message `gh pr view 14137 --json commits` yields.
+- Unverified: step 9.3: the squash body of `<merge_sha>` carries the four markers, each on its own line; `gh run list --commit <merge_sha> --event push` and `--event merge_group` list no apply workflow run.
+- Unverified: step 9.5: the drift proof run (id resolved as the newest `workflow_dispatch` run after the dispatch time) has `conclusion` success, `git merge-base --is-ancestor <merge_sha> <headSha>` exits 0, and `git diff --name-only <merge_sha> <headSha>` lists no path under the nine roots, `.github/actions/` or the drift workflow.
+- Unverified: step 9.7: after `enable-staged`, every CENSUS file reads `active`.
+- Unverified: before the arm hold (CTO P4-26 (a)): a read of `web-platform-release.yml`, `reusable-release.yml`, the ci-deploy webhook path and every script they call records that rolling back a bad deploy needs no CENSUS workflow (no `gh workflow run` of, or dependency on, an apply workflow). If it does not, the arm waits for a ruling.
 - Unverified: keyward-admin `preflight` shows `state.pinned true`; if the keyward ETags differed in the receipt, the recovery is recorded (CTO P4-10).
 - Unverified: the post-window re-dispatch census: `gh api --paginate 'repos/jikig-ai/soleur/commits?sha=main&since=<disable_utc>&until=<enable_utc>' --jq '.[].sha'`, then `gh api repos/jikig-ai/soleur/commits/<sha> --jq '.files[].filename'` for each, matched against each CENSUS and skip-marked workflow's push `paths:`. P4's own merge SHA is excluded (its markers skip it on purpose).
 - Unverified: the T+30 issue body after the date fill: `gh issue view <n> --json body --jq .body` contains the filled date literal from the receipt exactly once (`grep -cF '<date>'` prints 1) and `grep -c '<receipt'` prints 0.
 
 ## Rollback
 
-Ruled by CTO agent, 2026-12-14 (P4-10), carrying P3 F9/Q1/Q4/R4/D1/D6/D7/R-9/R-10 forward.
+Ruled by CTO agent, 2026-12-14 (P4-10), carrying P3 F9/Q1/Q4/R4/D1/D6/D7/R-10 forward (P3 R-9's dashboard-delete identity check has no use: CTO P4-21 removed the dashboard deletes).
 
 Every branch starts with the R-10 disarm: `gh pr merge 14137 --disable-auto`, then a GraphQL read of `state`,
 `autoMergeRequest` and `mergeQueueEntry`, then `dequeuePullRequest` if queued. `MERGED` takes the revert
@@ -699,13 +753,14 @@ Every branch ends, in order:
 1. The Soleur side emptied by `delete-destination --group shared` under the branch config (hold), which ends
    with its own `listing empty side=soleur` (`KeyCount=0`). No dashboard object delete is used (CTO P4-21).
 2. The deletion of the Soleur tokens from mints (a) and (c), after the legacy tokens are restored (hold).
-3. The deletion of the branch config and of a temporary legacy token still alive (holds).
+3. The deletion of the branch config and of the temporary legacy token from mint (b), if still alive (holds).
+   A legacy token re-minted on a rollback branch is never deleted: it is the restored production pair.
 4. The staged enable: the drift enable (hold), a drift run whose four sets equal the baseline, then
    `bash scripts/r2-p4-fence.sh enable-staged` (hold), which records enable_utc.
 5. The post-window re-dispatch census, its re-dispatch holds, and a re-run of each listed dispatcher that ran
    in the window.
 
-- **Before T0:** nothing production-affecting has happened (the merge go is step 9, so nothing has merged).
+- **Before T0:** nothing production-affecting has happened (arming is the step 9.1 hold, so nothing has merged).
   The branch config and the temporary legacy token still exist. Run the common ending.
 - **After T0 and before the teardown (step 7), every index `before-boundary`:** writers stay disabled
   throughout. In this order:
@@ -716,10 +771,7 @@ Every branch ends, in order:
      prints `open` and `<remint_tia_prefix>`.
   3. `PRD_RUN WRAP state-meta --group shared --side legacy --object <n> --expect-key-prefix <remint_tfs_prefix>`
      with the newest receipt's values prints `before-boundary` for every index, else stop for a CTO ruling.
-  4. If P4 merged: open the revert PR, carrying the four markers. Its two required plan checks now read the
-     legacy host with the restored legacy pair and pass. Run the kill-switch parser check, then merge it
-     (hold) and wait for MERGED.
-  5. The common ending.
+  4. The common ending. (P4 cannot have merged here: arming is step 9, after the teardown.)
 - **After the teardown, every index `before-boundary`** (CTO P4-21: `prd` keeps mint (a)'s Soleur pair until
   the Soleur side is proven empty). In this order:
   1. Recreate `prd_r2_move_13199` (hold) and deliver the legacy Object Read & Write re-mint into it under
@@ -747,8 +799,14 @@ Every branch ends, in order:
   is the 1-day TTL of the temporary token.
 - **Keyward ETag mismatch:** this is not a rollback trigger. Record it; the next deploy uses `--accept-state-etag <Soleur ETag from the receipt>`.
 - **Host incident inside the window:** go forward first when the last reads were `equal`/`before-boundary` and the PR is CLEAN.
+  Between step 5 and MERGED no apply path works in either direction (`main` names the legacy host, `prd`
+  holds the Soleur pair, and `apply-web-platform-infra.yml` refuses a non-main dispatch). The direction is
+  fixed by rule, not chosen in the moment (CTO, 2026-12-14): if the PR is CLEAN and armed, finish the merge,
+  the proofs, the staged enable and the dispatch; otherwise the P4-21 rollback, which restores the legacy
+  apply path. The bound is the P4-9 cut (MERGED by T0+4h30). A pre-authorized break-glass go for that
+  interval is an owner decision, recorded in `decision-challenges.md`.
 - **Outer limit and break-glass:** the after-T0 rollback restores writers by 23:59Z of the fence day (inside the 1-day TTL), unless the owner is unreachable or an after-boundary ruling is pending (both above). An emergency apply during the window or the rollback runs only after the per-object boundary read decides the direction. Forward: on the Soleur pair once step 6 passed. Back: on the restored legacy pair once every index read `before-boundary`. Until then, recovery waits, and that wait is the accepted cost.
-- **Losing a Soleur object after T+30:** R2 keeps no versions (#7992). The web-platform root is rebuilt by imports: `random_password` imports by value, and each passphrase has a Doppler copy. P4 adds no rehearsal (CTO P4-14), so this rebuild is unrehearsed. The T+30 issue's gate (b) records it, and the owner's decision weighs it against the leak exposure.
+- **Losing a Soleur object after T+30:** R2 keeps no versions (#7992). The web-platform root is rebuilt by imports: `random_password` imports by value, and each passphrase has a Doppler copy, provided no apply has regenerated it (the CTO P4-22 never-apply rule; Doppler's version history, recorded at P2 and step 0, is the fallback). P4 adds no rehearsal (CTO P4-14), so this rebuild is unrehearsed. The T+30 issue's gate (b) records it, and the owner's decision weighs it against the leak exposure.
 
 ## Infrastructure (IaC)
 
@@ -912,7 +970,7 @@ failure_modes:
     alert_route: "the agent stops the sequence and reports on #13199"
   - mode: "the merge fires a push apply against the moved state"
     detection: "gh run list for the push-triggered apply workflows shows no run whose headSha is the merge commit while they were disabled; the [skip-web-platform-apply] marker in the squash body"
-    alert_route: "the agent reads it in the merge-chain go before enabling writers"
+    alert_route: "the agent reads it in the step 9.3 reads, before the enable-staged hold"
 logs:
   where: "GitHub Actions logs; the wrapper's stdout in the agent session, condensed into #13199 progress and receipt comments"
   retention: "90 days (GitHub Actions default); the #13199 comments are permanent"
@@ -956,7 +1014,7 @@ group's bucket, key set and pair names come from.
 | G11 | Telegram key copied | RED (fake refuses the PUT; refusal log) |
 | G12 | A `tenants/` key (including a malformed one) in the legacy listing is classed `unknown`, copied, or read | RED unless `refused reason=tenant-present count=1` in `inventory` and `copy-and-prove`, zero GETs of that key, and its canary name in no captured stream |
 | G13 | `index` printed outside `^[0-9]{1,3}$`, or a key name in place of the index | RED (`say` refusal, exit 2) |
-| G14 | `--pair tier-a` accepted by `copy-and-prove` or `delete-destination` | RED unless `refused reason=misfit` |
+| G14 | `--pair tier-a` accepted by `copy-and-prove`, `delete-destination`, `verify` or `state-meta`, or refused by `probe-legacy`, `inventory` or `key-prefixes` | RED unless `refused reason=misfit` for the first four and a normal run for the last three |
 | G15 | Per-index validator class ignored (an `empty` object accepted where `populated` is pinned) | RED unless `refused reason=validator` |
 | G16 | `state-meta --object <n>` reads index n+1 | RED (receipt sha256 mismatch prints `unknown`) |
 | G17 | `delete-destination --group shared` deletes index k while the legacy re-read of k is older | RED unless `refused reason=destination-newer` for k and no DELETE |
@@ -967,6 +1025,8 @@ group's bucket, key set and pair names come from.
 | G22 | `inventory` sends a PUT or DELETE | RED (fake refusal) |
 | G23 | Equal-prefix refusal compares the override with itself instead of `prd` | RED unless `refused reason=key-prefix` on a fixture where both prefixes are equal |
 | G24 | `verify --receipt-manifest` checks the Soleur side only | RED (a legacy-side fixture difference must print `differ`) |
+| G25 | `inventory` prints the matched email, an offset or a context byte, or misses a synthesized canary address in a fixture body | RED unless exactly `pii index=<n> count=1` for the canary fixture and the canary string in no stream or file |
+| G26 | The privileged-bucket refusal probe accepts a 200 listing of `soleur-terraform-state-privileged`, or skips the positive control | RED unless `UNEXPECTED-OPEN` (or the probe's refusal word), exit 1 |
 
 **Harness rows:**
 - (H0) A shared happy path with three fixture roots must PASS, with exact output lines and the exact recorded request sequence.
@@ -1074,11 +1134,12 @@ goes through (it prints under `--print`, executes otherwise). The suite records 
 | F6 | Dispatch: an unknown subcommand falls through to a default that runs `copy` | RED unless `usage`, exit 64, zero calls |
 | F7 | A merge-arming command (`gh pr merge`) appears in any subcommand | RED (merge stays with soleur:ship, CTO P4-18) |
 | F8 | The wrapper launched without the `/usr/bin/env -u ...` prefix | RED (recorded argv prefix) |
+| F9 | `redispatch` dispatches at a sha older than main HEAD captured before the dispatch, accepts a sha argument, or dispatches a workflow twice | RED (CTO P4-25) |
 
 **Harness rows.** (FH1) The happy path per subcommand must PASS with the exact recorded call sequence. (FH2)
 A fake that records nothing must RED. (FH3) Parity: the set of subcommands named in the runbook's P4 section
-equals the script's dispatch set, and the runbook holds no expanded `copy-and-prove` or `doppler secrets set`
-line outside a `--print` excerpt. (FH4) A `print_results <N>` floor.
+equals the script's dispatch set, and no line of any subcommand's `--print` listing appears in the runbook
+outside a `--print` excerpt (the single-command holds the plan names verbatim are not subcommand lines). (FH4) A `print_results <N>` floor.
 
 **Anchor.** Not applicable: the script compares no stored value; verdicts come from the wrapper.
 
@@ -1107,8 +1168,12 @@ line outside a `--print` excerpt. (FH4) A `print_results <N>` floor.
 - **If this lands broken, the user experiences:** nothing at once; running hosts keep serving, and no
   apply runs during the fence. The worst delayed outcome: a lost or split web-platform state makes the next
   apply regenerate `random_password`. A new passphrase cannot open the existing LUKS volumes, so every
-  connected user would lose access to their workspaces and repositories until the old passphrase is
-  restored from its Doppler copy. The harm is delayed and lands on recovery: if a root's state is lost,
+  connected user would lose access to their workspaces and repositories. Worse, the same apply overwrites
+  the Doppler copy: `doppler_secret "git_data_luks_key"` and `"workspaces_luks_key"` take
+  `value = random_password.<x>.result`, and a lost or split state plans the passwords as creates, which
+  `prevent_destroy` would not stop. Recovery then depends on Doppler's version history, which P2 and step 0
+  confirm and record (CTO P4-22). The hard rule: any plan or drift output that creates or replaces a
+  `random_password.*luks*` or creates, updates or replaces a `doppler_secret.*luks*` is never applied. The harm is delayed and lands on recovery: if a root's state is lost,
   truncated or split between accounts, the next apply of that root plans to re-create resources that
   already exist (the web-platform root holds the app hosts, the git-data store's LUKS volumes and their
   passphrases, the firewall and the DNS), and an apply needed to recover from an incident (a host replace,
@@ -1122,7 +1187,7 @@ line outside a `--print` excerpt. (FH4) A `print_results <N>` floor.
   whether and how is the CLO's decision (`docs/legal/gdpr-policy.md` breach section,
   `knowledge-base/engineering/operations/runbooks/breach-access-log-investigation.md`). R2 keeps no per-read
   audit log, so access cannot be ruled out afterwards. The wrapper keeps bytes and credentials out of argv,
-  disk and output (Guard 2 rows 31, 43 carried forward); `tenants/` key names never reach a public surface
+  disk and output (P3 Guard 2 rows 31, 43 carried forward); `tenants/` key names never reach a public surface
   (CLO L4); the new bucket's r2.dev and custom domains are read off before the copy (CLO L6b). From T0 to
   the T+30 deletion, the passphrases sit in two buckets on two accounts. The legacy copy is a leak exposure
   as well as a fallback: `CF_API_TOKEN_R2`, account-admin tokens and `cla_evidence_state_write` can still
@@ -1130,9 +1195,11 @@ line outside a `--print` excerpt. (FH4) A `print_results <N>` floor.
   #7992 is open.
 - **During the cutover window, the user experiences:** nothing, unless an incident needs an apply while
   the writers are disabled (at most ~11 h on the forward path, from the 06:00Z drift conclusion to 17:45Z;
-  on an after-T0 rollback, until 23:59Z of the fence day at the latest, see `## Rollback`) (a web host or the git-data host fails, a firewall CIDR refresh, a Sentry
+  on an after-T0 rollback, until 23:59Z of the fence day; unbounded while the owner is unreachable or an
+  after-boundary ruling is pending, see `## Rollback`; between step 5 and MERGED no apply path exists in
+  either direction) (a web host or the git-data host fails, a firewall CIDR refresh, a Sentry
   alert fix). Then the recovery apply waits for the window to close or for the forward path to finish.
-  The window is bounded (see `### Cutover sequence`), the agent reads the Better Stack heartbeats before
+  The window's forward-path bounds are in `### Cutover sequence`, the agent reads the Better Stack heartbeats before
   every step, and a host incident takes the forward path when the last reads were `equal` or
   `before-boundary` (P3 D7 carried forward). Every rollback branch ends with the Soleur copies deleted, the
   new tokens deleted and the branch config deleted.
@@ -1143,7 +1210,7 @@ line outside a `--print` excerpt. (FH4) A `print_results <N>` floor.
 - **If the merge lands early or fires an apply:** an apply against a half-moved state is the worst case
   (it writes a new serial into whichever bucket its SHA points at). The writers are disabled before the
   copy and re-enabled only after the merge and the per-root plan-only proofs; the commit body carries
-  every per-workflow skip marker the edited paths trigger; the merge go reads that no push-triggered apply
+  every per-workflow skip marker the edited paths trigger; the step 9.3 reads confirm that no push-triggered apply
   ran for the merge commit.
 - **When the PR merges, the user sees:** what any `apps/web-platform/**` merge shows. Besides the four
   skip-marked applies, the merge fires, measured from each workflow's push `paths:` on 2026-12-14:
@@ -1151,7 +1218,7 @@ line outside a `--print` excerpt. (FH4) A `print_results <N>` floor.
   deploy, which runs no Terraform command); `registry-host-replace-dispatch.yml` (woken by the
   `variables.tf` comment edit; its render-diff gate decides, and a comment-only edit is a `deliver=false`
   run); `deploy-docs.yml` (the generator edits under `plugins/soleur/skills/**`); and
-  `version-bump-and-release.yml` (`plugins/soleur/**`). None reads Terraform state. The merge-chain reads
+  `version-bump-and-release.yml` (`plugins/soleur/**`). `infra-validation.yml` also fires on push for the infra and keyward paths, running static gates only. None reads Terraform state. The step 9 reads
   record each one's conclusion; a failed release takes its own existing path and is not a P4 rollback
   trigger. No `docs/legal/*` page changes (CLO L2).
 - **Brand-survival threshold:** `single-user incident`
@@ -1169,7 +1236,7 @@ CPO sign-off required at plan time before `soleur:work` (recorded under `## Doma
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** CTO rulings P4-1 to P4-17 (decision-challenges.md). There are three findings that change the
+**Assessment:** CTO rulings P4-1 to P4-21 (decision-challenges.md). There are three findings that change the
 brief: the Tier-A pair is read by two required PR checks, so a third mint is needed and the PR is not fully
 green before T0; four push applies need their own skip markers; and `cla_evidence_state_write` is a
 `prevent_destroy` residual. The wrapper gains a required `--group`; recovery is delete-and-recopy only; the
@@ -1231,7 +1298,7 @@ would fire a disabled apply, which the post-window re-dispatch census re-runs.
 |---|---|---|---|
 | 1 | "roots: apps/cla-evidence/infra, apps/web-platform/infra, inngest-provision-rehearsal, lb-staging, rung2-rehearsal, sentry, infra/github, infra/rundevoo-run, plus apps/keyward (ADR-341, keyward/terraform.tfstate). Verify each root's backend key and current endpoint from the repo" [brief] | Research Insights backend table; B1; Guard 3 | mapped |
 | 2 | "each root's state copied and proven by digest" [brief] | Proposed Solution wrapper; Cutover steps 2-4; Guard 2 | mapped |
-| 3 | "each plan must be unchanged after the backend switch" [brief] | fence-day baseline (06:00Z drift run); step 8; merge-chain go; Class R init proofs (CTO P4-7) | mapped |
+| 3 | "each plan must be unchanged after the backend switch" [brief] | fence-day baseline (06:00Z drift run); step 8; step 9.5 drift proof and 9.6 init proofs; Class R (CTO P4-7) | mapped |
 | 4 | "bootstrap the soleur-terraform-state bucket on the Soleur account outside Terraform (its own owner go)" [brief] | Proposed Solution bucket; bootstrap hold; posture reads | mapped |
 | 5 | "add the --group selector and multi-object loop to scripts/r2-state-move.sh (CTO R10), with tests in plugins/soleur/test/r2-state-move.test.sh (write failing tests first)" [brief] | A1, A2, A5; Guard 2 | mapped |
 | 6 | "fix the P4 checklist comments from #13199 issuecomment-7674724407" [brief] | B5 | mapped |
@@ -1278,9 +1345,9 @@ would fire a disabled apply, which the post-window re-dispatch census re-runs.
 
 ### Pre-merge (in repo)
 
-- [ ] `bash plugins/soleur/test/r2-state-move.test.sh` passes, with every G1-G24 and W2, W3, W5-W9 mutation proven RED in sandbox copies, harness rows H0-H7 and WH1-WH2 holding, and the P3 rows passing under `--group privileged`.
+- [ ] `bash plugins/soleur/test/r2-state-move.test.sh` passes, with every G1-G26 and W2, W3, W5-W9 mutation proven RED in sandbox copies, harness rows H0-H7 and WH1-WH2 holding, and the P3 rows passing under `--group privileged`.
 - [ ] `bash plugins/soleur/test/r2-mint-receive.test.sh` passes, with M1-M10 RED.
-- [ ] `bash plugins/soleur/test/r2-p4-fence.test.sh` passes, with F1-F8 RED and FH1-FH4 holding (the runbook parity row included).
+- [ ] `bash plugins/soleur/test/r2-p4-fence.test.sh` passes, with F1-F9 RED and FH1-FH4 holding (the runbook parity row included).
 - [ ] `bun test plugins/soleur/test/r2-legacy-endpoint-shrink.test.ts` passes with `LIVE` empty.
 - [ ] `bash plugins/soleur/test/git-data-root-key-state-account.test.sh` and `bash apps/web-platform/infra/r2-soleur-account.test.sh` pass unchanged.
 - [ ] `bash apps/keyward/infra/main.test.sh`, `bun test apps/keyward/worker/test/infra-parity.test.js` and `bun test apps/keyward/worker/test/account-census.test.js` pass.
@@ -1291,9 +1358,10 @@ would fire a disabled apply, which the post-window re-dispatch census re-runs.
 - [ ] A branch commit body carries the four markers, each on its own line, and so does the PR body.
 - [ ] The T+30 issue, the #14104 register step and the P6 and Art. 30(1)(c) follow-ups exist with milestones.
 
-### Cutover (before the merge go)
+### Cutover (before the arm hold)
 
-- [ ] Every Class R line above the merge-chain go reads `Checked:`.
+- [ ] Every Class R line above the arm hold reads `Checked:`.
+- [ ] Step 8 read: the PR is CLEAN with `autoMergeRequest` null and `state` OPEN; the queue read shows no census-path entry; every CENSUS workflow reads `disabled_manually`; both kill-switch parsers print skip on the exact squash message.
 - [ ] The bootstrap receipt shows account `66d4f93f…`, jurisdiction `default` and location as read back. The posture reads pass.
 - [ ] `copy-and-prove` printed one `copied index=` line per pinned index and `copied count=<N> manifest=<hex>`. `verify` printed `equal` on every limb and `listing unchanged`.
 - [ ] Both legacy pairs probe `refused`; both new pairs probe `refused` on legacy with a positive control on Soleur.
@@ -1305,6 +1373,7 @@ would fire a disabled apply, which the post-window re-dispatch census re-runs.
 - [ ] The squash body carries the four markers, and no apply ran for the merge SHA under the `push` or `merge_group` event; the other push workflows' conclusions are recorded.
 - [ ] The post-merge drift run's four (address, action) sets equal the baseline. The five local init proofs pass, each `state list` holding its pinned address with a count equal to the inventory.
 - [ ] keyward-admin `preflight` shows `state.pinned true`.
+- [ ] The drift proof run descends from the merge with no intervening root change; drift was enabled alone first, and after `enable-staged` every CENSUS workflow reads `active`, with enable_utc recorded.
 - [ ] The receipt is posted on #13199. The T+30 issue date is filled: the date literal appears exactly once and `grep -c '<receipt'` prints 0.
 - [ ] The post-window re-dispatch census is posted, with each match re-dispatched on its own go.
 
@@ -1316,7 +1385,7 @@ would fire a disabled apply, which the post-window re-dispatch census re-runs.
 - Tenant refusal: a `tenants/` key (well-formed or not) stops `inventory` and `copy-and-prove` with `tenant-present`, no GET of it, and its canary name in no stream (G12).
 - Privileged regression: every P3 row under `--group privileged` (H7).
 - Wire: a new shared-bucket root not in the wrapper fails, a `.tf.json` backend included; a wrapper key without its backend fails (W2, W3, W9).
-- Fence script: `--print` runs nothing; a stop at each step; one subcommand per hold; no merge arming; runbook parity (F1-F8, FH3).
+- Fence script: `--print` runs nothing; a stop at each step; one subcommand per hold; no merge arming; runbook parity (F1-F9, FH3).
 - Receiver: one POST, a nonce, shape checks, stdin-only writes, no echo on exception (M1-M10).
 - Dry measurement before the first real mint: the receiver against a fixture config through the dashboard-origin `fetch` (CTO P4-17 item 3).
 

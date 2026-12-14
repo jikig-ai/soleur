@@ -17,16 +17,16 @@ are operator-minted (ADR-130).
 ## 2. Core implementation (tests first)
 
 - [ ] 2.1 Wrapper `--group` (plan Phase A, Guard 2)
-  - [ ] 2.1.1 Write G1-G24 and H0-H7 in `plugins/soleur/test/r2-state-move.test.sh`; confirm each new row RED against the unchanged wrapper.
-  - [ ] 2.1.2 Implement `--group privileged|shared`, the shared constants, `inventory`, `--pair tier-a` (probe-legacy, inventory, key-prefixes), the `tenant-present` refusal (no tenant copy, CTO P4-20), the copy loop, the manifest, `verify --receipt-manifest`, `state-meta --object`, the group `delete-destination`, and the `say` additions in `scripts/r2-state-move.sh`.
+  - [ ] 2.1.1 Write G1-G26 and H0-H7 in `plugins/soleur/test/r2-state-move.test.sh`; confirm each new row RED against the unchanged wrapper.
+  - [ ] 2.1.2 Implement `--group privileged|shared`, the shared constants, `inventory`, `--pair tier-a` (probe-legacy, inventory, key-prefixes), the `tenant-present` refusal (no tenant copy, CTO P4-20), the in-process `pii index=<n> count=<c>` scan in `inventory` (CTO P4-24), the privileged-bucket scope probe (CTO P4-23), the copy loop, the manifest, `verify --receipt-manifest`, `state-meta --object`, the group `delete-destination`, and the `say` additions in `scripts/r2-state-move.sh`.
   - [ ] 2.1.3 Re-run every P3 row under `--group privileged` (H7).
 - [ ] 2.2 Guard 3 wire rows W2, W3, W5-W9 and WH1-WH2 in the same suite (backends incl. `*.tf.json`, `terraform_remote_state.sentry`, copy set).
 - [ ] 2.3 Mint receiver (Guard 4, CTO P4-17)
   - [ ] 2.3.1 Write `plugins/soleur/test/r2-mint-receive.test.sh` rows M1-M10 and MH1-MH3, RED first.
   - [ ] 2.3.2 Implement `scripts/r2-mint-receive.py` (stdlib, 127.0.0.1, nonce, one POST, one stdin-only Doppler write per name, length readback, `-I` required).
 - [ ] 2.3a Fence script (Guard 6, CTO P4-18)
-  - [ ] 2.3a.1 Write `plugins/soleur/test/r2-p4-fence.test.sh` rows F1-F8 and FH1-FH4 (runbook parity included), RED first.
-  - [ ] 2.3a.2 Implement `scripts/r2-p4-fence.sh`: `copy`, `probe-revoked`, `verify`, `overwrite-prd`, `probe-cross`, `teardown-config`, `enable-staged`, `redispatch`, each with `--print`; no merge arming; refuses xtrace; stops at the first unexpected line.
+  - [ ] 2.3a.1 Write `plugins/soleur/test/r2-p4-fence.test.sh` rows F1-F9 and FH1-FH4 (runbook parity included), RED first.
+  - [ ] 2.3a.2 Implement `scripts/r2-p4-fence.sh`: `copy`, `probe-revoked`, `verify`, `overwrite-prd`, `probe-cross`, `teardown-config`, `enable-staged`, `redispatch <workflow-file>...` (main HEAD only, CTO P4-25), each with `--print`; no merge arming; refuses xtrace; stops at the first unexpected line.
 - [ ] 2.4 Raise the suite floor `print_results <N>` and `R2SM_FLOOR_MIN`.
 - [ ] 2.5 Runbook `## P4: the shared state group` (per hold: the one-line command, `Expected:` lines, failure branches and a pointer to `--print`; never the expanded commands; regex list, receipt template with the T+30 date fill and read-back, group rollback, the operator-checkout `rm -rf .terraform` note naming every attended runner incl. `doppler-read.sh tfapply` and `bootstrap-live-verify.sh`; every `Expected:` marked measured or unmeasured).
 - [ ] 2.6 Flips (plan Phase B)
@@ -41,7 +41,7 @@ are operator-minted (ADR-130).
   - [ ] 2.7.3 `scripts/encryption-posture-ledger.json` `r2.terraform_state_backend` (B7).
   - [ ] 2.7.4 `compliance-posture.md` and `article-30-register.md` per CLO L2, conditioned wording (B8).
   - [ ] 2.7.5 `infra-credential-tiers-8209.md` pointer (B9).
-- [ ] 2.8 GitHub records (B10): T+30 deletion issue (P4-14 gate, CLO L5 register step, the owner's leak-vs-durability decision line); #14104 register step; P6 follow-up for `cla_evidence_state_write`; Art. 30(1)(c) follow-up. Each with a milestone.
+- [ ] 2.8 GitHub records (B10), including the durable-LUKS-guard follow-up (CTO P4-22): T+30 deletion issue (P4-14 gate, CLO L5 register step, the owner's leak-vs-durability decision line); #14104 register step; P6 follow-up for `cla_evidence_state_write`; Art. 30(1)(c) follow-up. Each with a milestone.
 - [ ] 2.9 A branch commit body and the PR body carry `[skip-web-platform-apply]`, `[skip-sentry-apply]`, `[skip-github-apply]`, `[skip-rundevoo-apply]`, each on its own line (B11).
 
 ## 3. Testing and readiness
@@ -54,4 +54,5 @@ are operator-minted (ADR-130).
 - [ ] 4.1 P0-P3: precondition and latch, pre-create GET, bootstrap (hold), readback and posture reads, P2 reads and pins, T+30 issue.
 - [ ] 4.2 Archive the plan in the PR and freeze the branch; from here `Checked:` results go to progress comments and the PR body only. P5: ready (no arming), required checks green except the two named Tier-A checks.
 - [ ] 4.3 Fence day steps 0-10 per `### Cutover sequence`, with a progress comment after each step (regex fields only).
-- [ ] 4.4 Receipt on #13199; fill the T+30 issue date and read it back (the date literal once, `grep -c '<receipt'` prints 0); re-dispatch census; re-run listed dispatchers; rebase notes on the step-0 PR list.
+- [ ] 4.3a Before the arm hold: the release-rollback read (CTO P4-26); the Soleur token-row quotes and the step 6 scope probe (CTO P4-23); the LUKS Doppler metadata reads at P2 and step 0 and the never-apply LUKS rule on every plan output (CTO P4-22).
+- [ ] 4.4 Receipt on #13199; fill the T+30 issue date and read it back (the date literal once, `grep -c '<receipt'` prints 0); re-dispatch census (workflow names at main HEAD); re-run listed dispatchers. (Rebase notes on the step-0 PR list go out at step 9.7, after `enable-staged`.)
