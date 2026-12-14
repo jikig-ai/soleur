@@ -22,8 +22,7 @@ export const GIT_DATA_UNAVAILABLE_FEATURE = "git-data-availability";
 /** The rule's `op in` list, in this order (`sentry-git-data-unavailable-alert-op-contract.test.ts`). */
 export const GIT_DATA_PAGING_OPS = ["git-data-unavailable", "git-data-store-tip-rescued"] as const;
 
-const GIT_DATA_UNAVAILABLE_REASONS = ["store_offline", "store_frozen", "host_unreachable"] as const;
-export type GitDataUnavailableReason = (typeof GIT_DATA_UNAVAILABLE_REASONS)[number];
+export type GitDataUnavailableReason = "store_offline" | "store_frozen" | "host_unreachable";
 /** The paging `reason` tag: a classified reason, or `other` when the classifier returned null. */
 type GitDataUnavailableTagReason = GitDataUnavailableReason | "other";
 type GitDataAvailabilityPhase = "session_start" | "session_end";

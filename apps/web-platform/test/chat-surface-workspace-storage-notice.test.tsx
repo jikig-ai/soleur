@@ -65,7 +65,7 @@ describe("WORKSPACE_STORAGE_NOTICE_COPY — approved copy", () => {
       }
       expect(body.endsWith("We've been alerted.")).toBe(true);
       expect(body).toContain("this project");
-      expect(/[^\x00-\x7F]/.test(text)).toBe(false);
+      expect([...text].filter((c) => (c.codePointAt(0) ?? 0) > 0x7f)).toEqual([]);
     },
   );
 });
