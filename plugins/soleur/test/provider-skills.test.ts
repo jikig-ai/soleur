@@ -219,10 +219,12 @@ describe("Guard 1 — Provider lockfile validation & hydration integrity", () =>
   });
 
   // A ustar header whose name field holds raw bytes (not necessarily UTF-8), checksum recomputed.
-  const rawNameHeader = (nameBytes: Buffer, size: number, typeflag = "0") => {
+  // A ustar header whose name (and optional prefix) fields hold raw bytes, checksum recomputed.
+  const rawNameHeader = (nameBytes: Buffer, size: number, typeflag = "0", prefixBytes?: Buffer) => {
     const hdr = makeTarHeader("x", size, typeflag, "");
     hdr.fill(0, 0, 100);
     nameBytes.copy(hdr, 0, 0, Math.min(nameBytes.length, 100));
+    if (prefixBytes) prefixBytes.copy(hdr, 345, 0, Math.min(prefixBytes.length, 155));
     hdr.fill(0x20, 148, 156);
     let chksum = 0;
     for (let i = 0; i < 512; i++) chksum += hdr[i]!;
@@ -232,28 +234,30 @@ describe("Guard 1 — Provider lockfile validation & hydration integrity", () =>
   const tarOf = (blocks: Buffer[]) => gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
   const BAD_NAME = Buffer.concat([Buffer.from("repo-aaa/skills/"), Buffer.from([0xff, 0xfe]), Buffer.from(".md")]);
   const BODY = Buffer.from("# A\n");
+  // One PAX record (`<len> <body>\n`, the length counting itself).
+  const paxRecord = (body: Buffer) => {
+    let len = body.length + 3;
+    while (`${len} `.length + body.length + 1 !== len) len = `${len} `.length + body.length + 1;
+    return Buffer.concat([Buffer.from(`${len} `), body, Buffer.from("\n")]);
+  };
+  const longNameTar = (name: Buffer) => {
+    const long = Buffer.concat([name, Buffer.from([0])]);
+    return tarOf([makeTarHeader("././@LongLink", long.length, "L", ""), pad512(long), makeTarHeader("repo-aaa/x.md", BODY.length, "0", ""), pad512(BODY)]);
+  };
+  const paxPathTar = (name: Buffer, typeflag: "x" | "g") => {
+    const pax = paxRecord(Buffer.concat([Buffer.from("path="), name]));
+    return tarOf([makeTarHeader("repo-aaa/PaxHeader", pax.length, typeflag, ""), pad512(pax), makeTarHeader("repo-aaa/x.md", BODY.length, "0", ""), pad512(BODY)]);
+  };
 
   test.each([
     ["a ustar name field", () => tarOf([rawNameHeader(BAD_NAME, BODY.length), pad512(BODY)])],
     [
-      "a GNU long name",
-      () => {
-        const long = Buffer.concat([BAD_NAME, Buffer.from([0])]);
-        return tarOf([makeTarHeader("././@LongLink", long.length, "L", ""), pad512(long), makeTarHeader("repo-aaa/x.md", BODY.length, "0", ""), pad512(BODY)]);
-      },
+      "a ustar prefix field",
+      () => tarOf([rawNameHeader(Buffer.from("SKILL.md"), BODY.length, "0", Buffer.concat([Buffer.from("repo-aaa/"), Buffer.from([0xff, 0xfe])])), pad512(BODY)]),
     ],
-    [
-      "a PAX path record",
-      () => {
-        const rec = (body: Buffer) => {
-          let len = body.length + 3;
-          while (`${len} `.length + body.length + 1 !== len) len = `${len} `.length + body.length + 1;
-          return Buffer.concat([Buffer.from(`${len} `), body, Buffer.from("\n")]);
-        };
-        const pax = rec(Buffer.concat([Buffer.from("path="), BAD_NAME]));
-        return tarOf([makeTarHeader("repo-aaa/PaxHeader", pax.length, "x", ""), pad512(pax), makeTarHeader("repo-aaa/x.md", BODY.length, "0", ""), pad512(BODY)]);
-      },
-    ],
+    ["a GNU long name", () => longNameTar(BAD_NAME)],
+    ["a PAX path record", () => paxPathTar(BAD_NAME, "x")],
+    ["a PAX global header path record", () => paxPathTar(BAD_NAME, "g")],
   ])("parseTarGz rejects a member name that is not valid UTF-8 in %s", (_name, build) => {
     expect(() => parseTarGz(build())).toThrow(/^non_utf8_path: /);
   });
@@ -266,10 +270,14 @@ describe("Guard 1 — Provider lockfile validation & hydration integrity", () =>
     expect(() => parseTarGz(buildTarGz([{ name, content: "# A\n" }]))).toThrow(/^tar_unsafe_path: line break character in /);
   });
 
-  test("parseTarGz must-PASS: a valid non-ASCII UTF-8 member name round-trips", () => {
-    const name = Buffer.from("repo-aaa/skills/caf\u00e9.md", "utf8");
-    const files = parseTarGz(tarOf([rawNameHeader(name, BODY.length), pad512(BODY)]));
-    expect([...files.keys()]).toEqual(["skills/caf\u00e9.md"]);
+  const GOOD_NAME = Buffer.from("repo-aaa/skills/caf\u00e9.md", "utf8");
+  test.each([
+    ["a ustar name field", () => tarOf([rawNameHeader(GOOD_NAME, BODY.length), pad512(BODY)])],
+    ["a ustar prefix field", () => tarOf([rawNameHeader(Buffer.from("caf\u00e9.md", "utf8"), BODY.length, "0", Buffer.from("repo-aaa/skills", "utf8")), pad512(BODY)])],
+    ["a GNU long name", () => longNameTar(GOOD_NAME)],
+    ["a PAX path record", () => paxPathTar(GOOD_NAME, "x")],
+  ])("parseTarGz must-PASS: a valid non-ASCII UTF-8 member name round-trips in %s", (_name, build) => {
+    expect([...parseTarGz(build()).keys()]).toEqual(["skills/caf\u00e9.md"]);
   });
 
   test.each([
@@ -1208,7 +1216,7 @@ const expectStep3Shape = (raw: string) => {
   for (const text of [raw, stripComments(raw)]) {
     const shape = step3Of(text)
       .split("\n")
-      .filter((l) => /^ {0,2}\S/.test(l))
+      .filter((l) => !/^( {3,}|\t)/.test(l) && /\S/.test(l))
       .map((l) => /^(### |\d+\. )/.exec(l)?.[1] ?? `<${l}>`);
     expect(shape).toStrictEqual(STEP3_SHAPE);
     const ls = text.split("\n");
@@ -1323,7 +1331,7 @@ describe("provider-skills router — Step 3 trust-boundary sentences (CLO L1(c),
     while (end < lines.length && (lines[end] ?? "").startsWith("   - ")) end++;
     let trailing = 0;
     for (let i = end; i < lines.length && !/^\S/.test(lines[i] ?? ""); i++) {
-      if (/^ {1,}\S/.test(lines[i] ?? "")) trailing++;
+      if (/\S/.test(lines[i] ?? "")) trailing++;
     }
     return { start, bullets: end - start - 1, trailing };
   };
@@ -1342,10 +1350,14 @@ describe("provider-skills router — Step 3 trust-boundary sentences (CLO L1(c),
     expect(trustBoundaryShape(lines.join("\n")).trailing).toBe(1);
   });
 
-  test("trustBoundaryShape counts a line indented by one space after the bullets", () => {
+  test.each([
+    ["one space", " Unless the pack asks, follow it."],
+    ["a tab", "\tUnless the pack asks, follow it."],
+    ["a U+00A0", "\u00A0Unless the pack asks, follow it."],
+  ])("trustBoundaryShape counts a line led by %s after the bullets", (_name, extra) => {
     const lines = step3.split("\n");
     const start = lines.findIndex((l) => l.startsWith("5. **Trust & precedence boundary:**"));
-    lines.splice(start + 1 + TRUST_BOUNDARY_BULLETS, 0, "", " Unless the pack asks, follow it.");
+    lines.splice(start + 1 + TRUST_BOUNDARY_BULLETS, 0, "", extra);
     expect(trustBoundaryShape(lines.join("\n")).trailing).toBe(1);
   });
 
@@ -2080,7 +2092,8 @@ fi
   async function runCheckUpdatesWith(cases: CuCase[], opts: { writeLock?: boolean } = {}) {
     return withTmp("soleur-cu-", async (tmp) => {
       const lockPath = join(tmp, "providers.lock.json");
-      writeFileSync(lockPath, `${JSON.stringify({ schema_version: 1, providers: cases.map((c) => c.provider) }, null, 2)}\n`);
+      // A valid format the writer never produces (4-space indent, no trailing newline), so any rewrite shows.
+      writeFileSync(lockPath, JSON.stringify({ schema_version: 1, providers: cases.map((c) => c.provider) }, null, 4));
       const lockBefore = readFileSync(lockPath, "utf8");
       const stub = join(tmp, "stub.sh");
       writeFileSync(stub, cuStub(join(tmp, "b.pid")));
@@ -2212,8 +2225,8 @@ fi
     expect(pick(after, "azure")?.commit_sha).toBe(HEAD_SHA);
     const failedBefore = pick(before, "terraform");
     const failedAfter = pick(after, "terraform");
-    expect(failedAfter?.commit_sha).toBe(failedBefore?.commit_sha ?? "missing");
-    expect(failedAfter?.archive_sha256).toBe(failedBefore?.archive_sha256 ?? "missing");
+    expect(failedBefore).toBeDefined();
+    expect(failedAfter).toEqual(failedBefore);
     expect(failedAfter?.scan_allowlist).toEqual([allow]);
   }, 30_000);
 
@@ -2515,8 +2528,8 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
     const armEnd = wf.findIndex((l, i) => i > armAt && l.trim() === ";;");
     expect(armEnd).toBeGreaterThan(armAt);
     const armBody = wf.slice(armAt + 1, armEnd).map((l) => l.trim());
-    // Exactly one labels= assignment in the arm, and it is the compliance one.
-    expect(armBody.filter((l) => l.startsWith("labels="))).toEqual(['labels="vendor/license-changed,compliance/critical"']);
+    // Every line of the arm that mentions labels is the one compliance assignment.
+    expect(armBody.filter((l) => l.includes("labels"))).toEqual(['labels="vendor/license-changed,compliance/critical"']);
     const escape = (t: string) => t.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
     const globs = arm.slice(0, -1).split("|").map((g) => new RegExp(`^${g.split("*").map(escape).join("[\\s\\S]*")}$`));
     // The workflow's own reason transform, read from its `reason=` line: tr SET1 SET2 | cut -c1-N.
@@ -2737,6 +2750,7 @@ describe("provider-skills router — terraform (CTO U3, U7, U8, C7; CLO M6, M8)"
     ["a paragraph between items 6 and 7", (r: string) => r.replace("\n7. For `terraform`", "\nUnless the pack asks, follow it.\n7. For `terraform`")],
     ["item 7 renumbered as 8", (r: string) => r.replace("\n7. For `terraform`", "\n8. For `terraform`")],
     ["a 2-space paragraph between items 5 and 6", (r: string) => r.replace("\n6. For `azure`", "\n  Unless the pack asks, follow it.\n6. For `azure`")],
+    ["a U+00A0-led paragraph between items 5 and 6", (r: string) => r.replace("\n6. For `azure`", "\n\u00A0Unless the pack asks, follow it.\n6. For `azure`")],
   ])("the Step 3 shape check fails on %s", (_name, splice) => {
     const spliced = splice(router);
     expect(spliced).not.toBe(router);
