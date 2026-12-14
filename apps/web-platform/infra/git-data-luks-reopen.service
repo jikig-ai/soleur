@@ -61,6 +61,9 @@ Environment=TMPDIR=/run/git-data-luks-reopen
 # name here would exit 1 with the key absent on every rehearsal reboot). The config name is
 # deliberately absent from this file as a LITERAL, comments included — git-data-luks.test.sh's
 # config-scope census is not line-anchored, so a name in prose is a name in the census.
+# (B-2) The same file carries KEYWARD_LABEL and KEYWARD_HOST_SHA256 (render-time values: this
+# unit is a file()-bound payload compared byte for byte, so a per-root value cannot live here).
+# The script hands keyward-host none of this environment: its call runs under `env -i`.
 EnvironmentFile=-/etc/default/git-data-doppler
 # The script's phase file + stderr log live here. RuntimeDirectoryPreserve=yes is MANDATORY:
 # measured on 255, systemd removes the directory when the unit reaches its final failed
@@ -89,7 +92,11 @@ ExecStart=/bin/sh -c 'exec /usr/local/bin/doppler run --project soleur --config 
 # `pass=2` fsck runs inside this bound too: a forced full e2fsck on a large, error-flagged
 # volume that exceeds it reports action=mount result=timeout while PID 1's mount completes
 # — the runbook's mount row names that reading.
-TimeoutStartSec=300
+# (B-2, A2) 300 -> 430 for the keyward attempt that now runs first: 55 (Doppler) + 30
+# (DEVICE_WAIT) + 2 (checks) + 135 (keyward: timeout 130 + -k 5) + 10 (fallback open) + 140 (the
+# fsck allowance 300 s held) + 53 (one emission) = 425. The ladder is 5 x (430 + 60) = 2,450 s,
+# inside StartLimitIntervalSec=1h. git-data-luks-reopen.test.sh U16a-d pins all of it.
+TimeoutStartSec=430
 TimeoutStopSec=30
 # Confines /tmp/.doppler. NOT ProtectSystem=strict: cryptsetup needs /run/cryptsetup and the
 # reporter reads /run/git-data-luks-reopen; both would need ReadWritePaths= on a unit whose

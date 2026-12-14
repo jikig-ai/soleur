@@ -230,12 +230,16 @@ else
   pass "strip expression contains no brace (brace-depth map scanner stays balanced)"
 fi
 
-n_entries=$(grep -cE '^[[:space:]]+git_data_[a-z_]+[[:space:]]*=[[:space:]]*replace\(file\(' "$TF")
+# (B-2) 16 -> 15: the liveness trio left user_data (fetched as pinned assets, rendered as
+# {url, sha256}) and keyward-enroll.sh + keyward-enroll@.service joined. The key pattern is
+# `[a-z_]+`, not `git_data_[a-z_]+`: the two keyward payload keys are not git_data_-prefixed,
+# and a prefix-scoped count would silently stop seeing a wrapped keyward entry.
+n_entries=$(grep -cE '^[[:space:]]+[a-z_]+[[:space:]]*=[[:space:]]*replace\(file\(' "$TF")
 CASES=$((CASES + 1))
-if [[ "$n_entries" -eq 16 ]]; then
-  pass "all 16 stripped map entries are each on ONE physical line"
+if [[ "$n_entries" -eq 15 ]]; then
+  pass "all 15 stripped map entries are each on ONE physical line"
 else
-  fail "expected 16 single-line stripped map entries in the render module, found ${n_entries}" \
+  fail "expected 15 single-line stripped map entries in the render module, found ${n_entries}" \
     "a wrapped entry defeats the line-based var parser in cloud-init-user-data-size.test.ts"
 fi
 
@@ -244,13 +248,27 @@ fi
 # git-data-userdata-budget.sh alone left this suite 8/8 green while that harness rendered
 # git-data-gc.sh UNSTRIPPED (22,920 B vs 20,448 B) — CI measuring and rehearsing a different
 # payload than production ships, the exact failure this file's header claims to catch.
-n_budget=$(grep -cE '^[[:space:]]+git_data_[a-z_]+[[:space:]]*=[[:space:]]*replace\(file\(' "$BUDGET")
+n_budget=$(grep -cE '^[[:space:]]+[a-z_]+[[:space:]]*=[[:space:]]*replace\(file\(' "$BUDGET")
 CASES=$((CASES + 1))
 if [[ "$n_budget" -eq "$n_entries" ]]; then
   pass "git-data-userdata-budget.sh applies the strip to the same ${n_entries} payloads"
 else
   fail "strip application DRIFTED: the render module wraps ${n_entries}, budget harness wraps ${n_budget}" \
     "CI would measure and rehearse a different payload than production ships"
+fi
+
+# (B-2) THE WHOLE KEY SET, not just the stripped count. The {url, sha256} keys of the fetched
+# files and the keyward keys are not replace(file()) entries, so the count above cannot see a
+# key the module renders and the budget forgot (the template would fail to render only in the
+# budget, or measure a different payload).
+_mod_keys="$(sed -n '/templatefile(/,/^  })/p' "$TF" | grep -oE '^    [a-z_0-9]+[[:space:]]*=' | tr -d ' =' | LC_ALL=C sort -u)"
+_bud_keys="$(sed -n '/^  vars = {/,/^  }/p' "$BUDGET" | grep -oE '^    [a-z_0-9]+[[:space:]]*=' | tr -d ' =' | LC_ALL=C sort -u)"
+CASES=$((CASES + 1))
+if [[ -n "$_mod_keys" && "$_mod_keys" == "$_bud_keys" ]]; then
+  pass "the budget harness renders the same $(printf '%s\n' "$_mod_keys" | grep -c .) template keys as the module"
+else
+  fail "the template key sets differ between the module and the budget harness" \
+    "module-only: $(comm -23 <(printf '%s\n' "$_mod_keys") <(printf '%s\n' "$_bud_keys") | tr '\n' ' ') | budget-only: $(comm -13 <(printf '%s\n' "$_mod_keys") <(printf '%s\n' "$_bud_keys") | tr '\n' ' ')"
 fi
 
 # ── NO COMMENT DIRECTLY AFTER A LINE CONTINUATION ─────────────────────────────────────
@@ -271,7 +289,7 @@ fi
 # maintainers comments are now free, which is exactly the belief that trips it.
 # THE FILE LIST IS DERIVED FROM THE RENDER MODULE, NOT HAND-TYPED. The first revision listed ten
 # files by name and the four #8210 payloads joined the strip map (9 -> 13 entries, asserted
-# just above; 13 -> 16 with the #9438 liveness feeder) without joining this list — so the one unit whose ExecStart is a ten-line
+# just above; 13 -> 16 with the #9438 liveness feeder; 16 -> 15 with B-2) without joining this list — so the one unit whose ExecStart is a ten-line
 # `\`-continued `sh -c` body (the reopen reporter, the sole emitter for every reopen failure)
 # sat outside the guard that exists for exactly that shape. Every `replace(file("…"))` operand
 # in the module, plus the template itself, is what the strip is applied to; read them.
@@ -309,7 +327,7 @@ if ! command -v terraform >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&
 else
   RENDER="$(mktemp -t gdstrip.XXXXXXXX.yml)" || { echo "mktemp failed" >&2; exit 2; }
   trap 'rm -f "$RENDER"' EXIT
-  if ! bash "$BUDGET" "$RENDER" >/dev/null 2>&1; then
+  if ! bash "$BUDGET" --min-headroom 512 "$RENDER" >/dev/null 2>&1; then
     CASES=$((CASES + 1))
     fail "render succeeded" "git-data-userdata-budget.sh returned non-zero (over cap, or the render itself failed)"
   else
@@ -425,17 +443,65 @@ PY
     # ever measured the first. Measured through the budget script's own seam, so this arm and
     # the gate cannot disagree about what "the render" is.
     CASES=$((CASES + 1))
-    _b_set="$(bash "$BUDGET" --json 2>/dev/null || true)"
-    _b_empty="$(GIT_DATA_BUDGET_VOLUME_ID="" bash "$BUDGET" --json 2>/dev/null || true)"
+    _b_set="$(bash "$BUDGET" --json --min-headroom 512 2>/dev/null || true)"
+    _b_empty="$(GIT_DATA_BUDGET_VOLUME_ID="" bash "$BUDGET" --json --min-headroom 512 2>/dev/null || true)"
     _s_set="$(sed -n 's/.*"stored":\([0-9]*\).*/\1/p' <<<"$_b_set")"
     _s_empty="$(sed -n 's/.*"stored":\([0-9]*\).*/\1/p' <<<"$_b_empty")"
     _cap="$(sed -n 's/.*"cap":\([0-9]*\).*/\1/p' <<<"$_b_set")"
+    # (B-2, Guard 2) under the cap BY AT LEAST 512 B on both branches, not merely under it.
     if [[ -n "$_s_set" && -n "$_s_empty" && -n "$_cap" ]] \
-       && [[ "$_s_set" -lt "$_cap" && "$_s_empty" -lt "$_cap" ]]; then
-      pass "both render branches are under the ${_cap} B cap (volume id set ${_s_set} B, empty ${_s_empty} B)"
+       && [[ $((_s_set + 512)) -le "$_cap" && $((_s_empty + 512)) -le "$_cap" ]]; then
+      pass "both render branches are >= 512 B under the ${_cap} B cap (volume id set ${_s_set} B, empty ${_s_empty} B)"
     else
-      fail "a render branch is over the Hetzner cap, or could not be measured" \
+      fail "a render branch is over the Hetzner cap or within 512 B of it, or could not be measured" \
         "set=${_s_set:-unmeasured} empty=${_s_empty:-unmeasured} cap=${_cap:-unmeasured}"
+    fi
+
+    # ── 3d. (B-2) --min-headroom is load-bearing, and refuses a malformed bound ─────────
+    CASES=$((CASES + 1))
+    bash "$BUDGET" --min-headroom 99999 >/dev/null 2>&1; _mh_rc=$?
+    bash "$BUDGET" --min-headroom x >/dev/null 2>&1; _mh_bad=$?
+    if [[ "$_mh_rc" -eq 1 && "$_mh_bad" -eq 2 ]]; then
+      pass "--min-headroom refuses headroom under the bound (rc 1) and a malformed bound (rc 2)"
+    else
+      fail "--min-headroom is not load-bearing" "unreachable bound rc=${_mh_rc} (want 1), malformed rc=${_mh_bad} (want 2)"
+    fi
+
+    # ── 3e. (B-2) the fetched files are pinned to THEIR OWN bytes in the render ────────
+    #
+    # The liveness trio left user_data; what ships is a {url, sha256} pair per file. The pin
+    # must be the sha256 of the committed file and the URL's tag must carry its first 16 hex
+    # and asset-generation, exactly as publish-git-data-assets.yml tags the release. A stale
+    # hand-copied hash here is a host that refuses its own feeder at every birth.
+    CASES=$((CASES + 1))
+    _gen="$(tr -d '[:space:]' < "$DIR/modules/git-data-userdata/asset-generation" 2>/dev/null)"
+    _lf_bad=""
+    for _lf in git-data-liveness.sh git-data-liveness.service git-data-liveness.timer; do
+      _sum="$(sha256sum "$DIR/$_lf" | cut -d' ' -f1)"
+      grep -qF "gd_fetch \"https://github.com/jikig-ai/soleur/releases/download/git-data-asset-${_sum:0:16}-g${_gen}/${_lf}\" \"${_sum}\" " "$RENDER" || _lf_bad+=" $_lf"
+    done
+    if [[ -n "$_gen" && -z "$_lf_bad" ]]; then
+      pass "each fetched liveness file is rendered as gd_fetch <tag-by-own-sha256 + g${_gen}> <own sha256>"
+    else
+      fail "a fetched liveness file's rendered pin is not its own bytes" "gen=[${_gen}] mismatched:${_lf_bad}"
+    fi
+    CASES=$((CASES + 1))
+    if ! grep -qE 'git-data-liveness\.(sh|service|timer)$' <(python3 -I -c 'import sys,yaml; [print(w["path"]) for w in yaml.safe_load(open(sys.argv[1]))["write_files"]]' "$RENDER"); then
+      pass "no liveness file is a write_files entry any more (it is fetched, not inlined)"
+    else
+      fail "a liveness file is still inlined in write_files" "it would be delivered twice, and the inlined copy is unpinned"
+    fi
+    CASES=$((CASES + 1))
+    _kw_pin="$DIR/../../keyward/host/keyward-host.sha256"
+    if [[ -e "$_kw_pin" ]]; then
+      _kw_sum="$(sed -nE 's/^([0-9a-f]{64})  keyward-host-linux-amd64$/\1/p' "$_kw_pin")"
+    else
+      _kw_sum="0000000000000000000000000000000000000000000000000000000000000000"
+    fi
+    if grep -qxF "      KEYWARD_HOST_SHA256=${_kw_sum}" "$RENDER" && grep -qF "case \"${_kw_sum}\" in" "$RENDER"; then
+      pass "the keyward-host pin reaches both the env file and the keyward_host_dl check ($([[ -e "$_kw_pin" ]] && echo committed pin || echo all-zero sentinel: pin absent))"
+    else
+      fail "the rendered keyward-host pin does not match apps/keyward/host/keyward-host.sha256" "want ${_kw_sum}"
     fi
   fi
 fi
@@ -513,16 +579,17 @@ fi
 # through the suspect cannot witness the suspect.
 #
 # Zero headroom against the current count (10 unconditional arms + the render arm + arm 3b's
-# five layout arms + arm 3c's two-branch budget arm + arm 4's four probes = 21), so any deletion
+# five layout arms + arm 3c's two-branch budget arm + arm 4's four probes = 21; B-2 adds the key-set
+# arm, 3d and the three 3e arms = 26), so any deletion
 # is loud — and so is a silently skipped conditional arm, because a skipped arm never
 # increments. Ratchet when adding arms.
-if [[ "$CASES" -lt 21 ]]; then
-  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= 21.\n' "$CASES" >&2
+if [[ "$CASES" -lt 26 ]]; then
+  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= 26.\n' "$CASES" >&2
   printf '  Arms were deleted or skipped; a green run here would be a coverage loss.\n' >&2
   printf '\n=== git-data-render-strip-parity: %d passed, %d failed ===\n\n' "$passes" "$fails"
   exit 1
 fi
-printf '  ok   anti-vacuity floor: %s assertions ran (floor 21)\n' "$CASES"
+printf '  ok   anti-vacuity floor: %s assertions ran (floor 26)\n' "$CASES"
 
 printf '\n=== git-data-render-strip-parity: %d passed, %d failed ===\n\n' "$passes" "$fails"
 [[ "$fails" -eq 0 ]]

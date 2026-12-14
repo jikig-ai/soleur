@@ -22,14 +22,29 @@
 #   key             GIT_DATA_LUKS_KEY injected (never an unencrypted fallback)
 #   device          the pinned by-id device answers blockdev within DEVICE_WAIT seconds
 #   header          cryptsetup isLuks rc 0 (any other rc refuses; rc is not a blankness verdict, #7240)
-#   open            luksOpen if the mapper is closed (ACTION=reopened) else noop
+#   target          exactly one fstab entry names the mapper (cutover-agnostic: #8211 repoints it).
+#                   An fstab read only, so it runs before the open: the decision row can name it.
+#   keyward-unlock  (B-2) the mapper is closed: ask keyward first (see THE DUAL PATH below)
+#   open            re-read the mapper; luksOpen from Doppler if it is still closed (ACTION=reopened)
+#   emit            (B-2, C4) THE ONE DECISION ROW for a run that opened the mapper, sent the moment
+#                   the unlock path is decided — before identity and mount, so a later failure and
+#                   the restart that follows cannot lose it. rc 0/1 pass; 2/126/127 refuse (exit 3).
 #   identity        the mapper's backing device is the pin (a stale pin after a volume swap must not pass)
-#   target          exactly one fstab entry names the mapper (cutover-agnostic: #8211 repoints it)
 #   mount           PID-1 mount via `systemctl start <target>.mount` if not mounted (ACTION=mounted)
 #   identity-mount  findmnt SOURCE of the target is the mapper (mountedness is not identity)
-#   emit            the success row's emitter is structurally sound (rc 0/1 pass; 2/126/127 refuse)
-# Success: ACTION=reopened|mounted emits ONE info row at stage luks_reopen_ok (deliberately absent
-# from every Sentry rule — git_data_boot_fatal has no level condition); ACTION=noop is silent.
+#   emit-mounted    the preopened run's mount row (ACTION=mounted), unlock_path=preopened
+# Rows: luks_reopen_ok (info) for unlock_path=keyward (reason opened|already_open|late_open), for
+# exit 19 (unlock_path=doppler reason=local_not_enrolled) and for the preopened mount;
+# luks_reopen_fallback (error) for every other keyward outcome. ACTION=noop is silent. Failures
+# are never emitted here: the OnFailure= reporter ships them (luks_reopen fatal).
+#
+# THE DUAL PATH (B-2, ADR-341 phase 1). When the mapper is closed and /usr/local/bin/keyward-host
+# is executable AND matches KEYWARD_HOST_SHA256 (the pin rendered into the env file; P3 holds on
+# every boot), it runs `keyward-host unlock` under `env -i` (D1: the unit's environment carries
+# DOPPLER_TOKEN; the binary reads no variable, and cryptsetup inherits its env) inside
+# `timeout -k 5 130` with --deadline 60s (T6/A2: at most 60 + OpenGrace 60 = 120 s). Any non-zero
+# exit or signal re-reads the mapper first (a late open is not a failure), then opens from
+# Doppler. class/reason come only from a strict class line; anything else is class=unparsed.
 #
 # TEST SEAMS. RUNDIR and DEVICE_WAIT are env-overridable so the suite can run this against a
 # scratch dir with a 1 s device fixture. Production sets neither (the suite REDs on a unit that
@@ -70,6 +85,9 @@ case "$DEVICE_WAIT" in
   ''|*[!0-9]*) printf '[FATAL] device wait %s is not a positive integer; refusing\n' "$DEVICE_WAIT" >&2; exit 2 ;;
 esac
 readonly DEVICE_WAIT
+# (B-2) Seams, like RUNDIR above; production sets neither.
+KW_BIN="${GIT_DATA_REOPEN_KEYWARD_BIN:-/usr/local/bin/keyward-host}"
+ID_FILE="${GIT_DATA_REOPEN_INSTANCE_ID:-/var/lib/cloud/data/instance-id}"
 MAPPER_NAME=git-data
 MAPPER="/dev/mapper/$MAPPER_NAME"
 UNIT=git-data-luks-reopen.service
@@ -114,32 +132,6 @@ _rc=0
 cryptsetup isLuks "$DEV" 2>>"$LOG" || _rc=$?
 [ "$_rc" -eq 0 ] || die "cryptsetup isLuks $DEV rc=$_rc: refusing to open a device that is not a LUKS header"
 
-phase open
-_st=0
-_status=$(cryptsetup status "$MAPPER_NAME" 2>>"$LOG") || _st=$?
-if [ "$_st" -eq 0 ]; then
-  :
-elif [ "$_st" -eq 4 ]; then
-  printf '%s' "$GIT_DATA_LUKS_KEY" | cryptsetup luksOpen --key-file - "$DEV" "$MAPPER_NAME" 2>>"$LOG" \
-    || die "cryptsetup luksOpen failed (wrong passphrase after a mis-rotation, or a damaged header)"
-  ACTION=reopened
-  _status=$(cryptsetup status "$MAPPER_NAME" 2>>"$LOG") || die "mapper not active after luksOpen"
-else
-  die "cryptsetup status $MAPPER_NAME rc=$_st"
-fi
-
-phase identity
-_backing=$(printf '%s\n' "$_status" | awk '/^[[:space:]]*device:/{print $2; exit}')
-[ -n "$_backing" ] || die "cryptsetup status reports no backing device"
-# Each realpath captured and REQUIRED non-empty before the comparison: `$(...)` inside `[` is
-# not errexit-checked, so two failing realpaths (a volume detached between the device and
-# identity phases) compared "" to "" and PASSED (review).
-_rb=$(realpath "$_backing" 2>>"$LOG") || die "realpath $_backing failed: the backing device vanished between phases"
-_rd=$(realpath "$DEV" 2>>"$LOG") || die "realpath $DEV failed: the pinned device vanished between phases"
-[ -n "$_rb" ] && [ -n "$_rd" ] || die "realpath returned an empty path for the backing device or the pin"
-[ "$_rb" = "$_rd" ] \
-  || die "mapper $MAPPER is backed by $_backing, not the pinned $DEV"
-
 phase target
 # findmnt exits 1 on no match, so the `|| true` is what lets the count below decide.
 _targets=$(findmnt --fstab -n -S "$MAPPER" -o TARGET 2>>"$LOG" || true)
@@ -156,6 +148,123 @@ case "$TARGET" in
   *) die "fstab points $MAPPER at '$TARGET', not /mnt/git-data" ;;
 esac
 
+phase keyward-unlock
+# One row's worth of facts, filled in below and emitted once (phase emit).
+KW_LABEL="${KEYWARD_LABEL:-}"
+KW_RAN=0; KW_RC=""; KW_CLASS=""; KW_REASON=""; UNLOCK_MS=0; UNLOCK_PATH=preopened; REASON=""
+SERVER_ID="$(head -c 32 "$ID_FILE" 2>/dev/null | tr -d '[:space:]' || true)"
+[[ "$SERVER_ID" =~ ^[0-9]{1,20}$ ]] || SERVER_ID=unknown
+SWAP=unknown
+if _sw="$(swapon --show=NAME --noheadings 2>/dev/null)"; then
+  if [ -n "$_sw" ]; then SWAP=present; else SWAP=absent; fi
+fi
+_st=0
+cryptsetup status "$MAPPER_NAME" >/dev/null 2>>"$LOG" || _st=$?
+if [ "$_st" -eq 4 ]; then
+  _sha="$(sha256sum "$KW_BIN" 2>/dev/null | cut -d' ' -f1 || true)"
+  if [ ! -x "$KW_BIN" ]; then
+    KW_CLASS=wrapper; KW_REASON=binary_absent
+  elif [ -z "$_sha" ] || [ "$_sha" != "${KEYWARD_HOST_SHA256:-}" ]; then
+    KW_CLASS=wrapper; KW_REASON=binary_mismatch
+  elif [[ ! "$KW_LABEL" =~ ^[a-z][a-z0-9-]{0,30}$ ]]; then
+    KW_CLASS=wrapper; KW_REASON=label_invalid
+  else
+    KW_RAN=1; KW_RC=0
+    _t0=$(date +%s%3N)
+    /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/nonexistent /usr/bin/timeout -k 5 130 "$KW_BIN" unlock --label "$KW_LABEL" --device "$DEV" --name "$MAPPER_NAME" --deadline 60s </dev/null >"${RUNDIR:?}/keyward.out" 2>"${RUNDIR:?}/keyward.err" || KW_RC=$?
+    _t1=$(date +%s%3N)
+    UNLOCK_MS=$((_t1 - _t0))
+    if [ "$KW_RC" -eq 0 ]; then
+      KW_CLASS=ok
+      KW_REASON="$(sed -nE 's/^keyward-host: class=ok reason=(opened|already_open)( .*|$)/\1/p' "${RUNDIR:?}/keyward.out" | tail -n 1 || true)"
+      [ -n "$KW_REASON" ] || KW_REASON=opened
+    else
+      # On a non-zero exit the outcome is the LAST non-warn class line; warn lines may precede
+      # and follow it, and a Go panic or timeout's kill leaves none.
+      _line="$(grep -E '^keyward-host: class=[a-z_]+ reason=[a-z0-9_]+' "${RUNDIR:?}/keyward.err" 2>/dev/null | grep -v '^keyward-host: class=warn ' | tail -n 1 || true)"
+      KW_CLASS="$(printf '%s' "$_line" | sed -nE 's/^keyward-host: class=([a-z_]+) .*/\1/p')"
+      KW_REASON="$(printf '%s' "$_line" | sed -nE 's/^keyward-host: class=[a-z_]+ reason=([a-z0-9_]+).*/\1/p')"
+      case "$KW_CLASS" in
+        pq_refused|tls_cert|network|upstream|terminal|no_window|usage|cryptsetup|recipient|state|unenrolled) : ;;
+        *) KW_CLASS=unparsed; KW_REASON=no_class_line ;;
+      esac
+    fi
+  fi
+elif [ "$_st" -ne 0 ]; then
+  die "cryptsetup status $MAPPER_NAME rc=$_st"
+fi
+
+phase open
+_st=0
+_status=$(cryptsetup status "$MAPPER_NAME" 2>>"$LOG") || _st=$?
+if [ "$_st" -eq 0 ]; then
+  # Active now. Keyward opened it (exit 0), or opened it late (a non-zero exit, but the open
+  # landed: info, non-paging, the class kept as a tag) — or it was open before this run.
+  if [ "$KW_RAN" -eq 1 ]; then
+    ACTION=reopened; UNLOCK_PATH=keyward
+    if [ "$KW_RC" -eq 0 ]; then REASON="$KW_REASON"; else REASON=late_open; fi
+  fi
+elif [ "$_st" -eq 4 ]; then
+  [ "$KW_CLASS" != ok ] || { KW_CLASS=unparsed; KW_REASON=exit0_mapper_closed; }
+  _lo=0
+  printf '%s' "$GIT_DATA_LUKS_KEY" | cryptsetup luksOpen --key-file - "$DEV" "$MAPPER_NAME" 2>>"$LOG" || _lo=$?
+  # The LAST log line carries keyward's class: the reporter ships a 180-byte tail.
+  [ "$_lo" -eq 0 ] || die "cryptsetup luksOpen failed (wrong passphrase after a mis-rotation, or a damaged header); doppler luksOpen rc=$_lo after keyward class=$KW_CLASS reason=$KW_REASON rc=${KW_RC:-none}"
+  ACTION=reopened; UNLOCK_PATH=doppler
+  _status=$(cryptsetup status "$MAPPER_NAME" 2>>"$LOG") || die "mapper not active after luksOpen"
+else
+  die "cryptsetup status $MAPPER_NAME rc=$_st"
+fi
+
+# The emitter's contract: 0 delivered, 1 transient (a POST failed), 2 structural (no curl / no
+# DSN); 126/127 are the shell's "not executable" / "not found". Only the first two are tolerated.
+# The refusal exits 3, NOT 1: the unit's RestartPreventExitStatus=3 makes that attempt terminal,
+# because a retry would find the store open, take the silent preopened branch and erase the
+# fault (review). The runbook's emit row says so.
+emit_rc_check() {
+  case "$1" in
+    0|1) : ;;
+    *) printf '%s\n' "git-data-emit rc=$1 after a successful reopen: a structural emitter fault, not a transient POST failure — every later failure on this host would be silent" >> "${LOG:?}"; exit 3 ;;
+  esac
+}
+_restarts=$(systemctl show --value -p NRestarts "$UNIT" 2>/dev/null || echo unknown)
+TAGS=("action=reopened" "target=$TARGET" "restarts=${_restarts:-unknown}" "label=${KW_LABEL:-unset}" "server_id=$SERVER_ID" "unlock_ms=$UNLOCK_MS" "swap=$SWAP")
+WARN=()
+[ "$SWAP" != present ] || WARN=("kw_warn=1")
+
+phase emit
+if [ "$ACTION" = reopened ]; then
+  _erc=0
+  if [ "$UNLOCK_PATH" = keyward ]; then
+    [ "$REASON" != late_open ] || TAGS+=("class=$KW_CLASS")
+    git-data-emit "git-data LUKS mapper reopened at boot" luks_reopen_ok info "" \
+      "${TAGS[@]}" "unlock_path=keyward" "reason=$REASON" "${WARN[@]}" || _erc=$?
+  elif [ "${KW_RC:-}" = 19 ]; then
+    # Exit 19: this host never enrolled. Info, so every boot has its row; on prd it also warns
+    # (DP-D5): after B-2 a prd exit 19 means a failed birth enroll or an unpaired replace.
+    [ "$KW_LABEL" != prd ] || WARN=("kw_warn=1")
+    git-data-emit "git-data LUKS mapper reopened at boot" luks_reopen_ok info "" \
+      "${TAGS[@]}" "unlock_path=doppler" "reason=local_not_enrolled" "${WARN[@]}" || _erc=$?
+  else
+    git-data-emit "git-data LUKS opened via Doppler after keyward class=$KW_CLASS reason=$KW_REASON" luks_reopen_fallback error "" \
+      "${TAGS[@]}" "unlock_path=doppler" "fallback_class=$KW_CLASS" "fallback_reason=$KW_REASON" "kw_rc=${KW_RC:-none}" "${WARN[@]}" || _erc=$?
+  fi
+  emit_rc_check "$_erc"
+fi
+
+
+phase identity
+_backing=$(printf '%s\n' "$_status" | awk '/^[[:space:]]*device:/{print $2; exit}')
+[ -n "$_backing" ] || die "cryptsetup status reports no backing device"
+# Each realpath captured and REQUIRED non-empty before the comparison: `$(...)` inside `[` is
+# not errexit-checked, so two failing realpaths (a volume detached between the device and
+# identity phases) compared "" to "" and PASSED (review).
+_rb=$(realpath "$_backing" 2>>"$LOG") || die "realpath $_backing failed: the backing device vanished between phases"
+_rd=$(realpath "$DEV" 2>>"$LOG") || die "realpath $DEV failed: the pinned device vanished between phases"
+[ -n "$_rb" ] && [ -n "$_rd" ] || die "realpath returned an empty path for the backing device or the pin"
+[ "$_rb" = "$_rd" ] \
+  || die "mapper $MAPPER is backed by $_backing, not the pinned $DEV"
+
 phase mount
 if ! mountpoint -q "$TARGET"; then
   _munit=$(systemd-escape -p --suffix=mount "$TARGET")
@@ -171,36 +280,17 @@ phase identity-mount
 _src=$(findmnt -n -o SOURCE "$TARGET" 2>>"$LOG" || true)
 [ "$_src" = "$MAPPER" ] || die "$TARGET is mounted from '${_src:-nothing}', not $MAPPER"
 
-# THE SUCCESS EMIT IS BEST-EFFORT FOR A TRANSIENT, AND LOUD FOR A STRUCTURAL FAULT. Everything
-# above has already succeeded — the mapper is open and the store is mounted from it — so the
-# emitter's rc=1 (its "transient: the POST failed" arm; a DNS or Sentry blip seconds after
-# network-online) must not fail the UNIT. Under plain `set -e` it did: the script died with the
-# phase file still reading `identity-mount`, the restart ladder re-ran it into the silent noop
-# branch (so the reopen was never evidenced and the rung-2 reboot probe read TRANSIENT), and
-# an exhausted ladder shipped a FALSE `action=identity-mount` fatal — whose runbook row points
-# at the ADR-068 backup/rebuild path — for a healthy host. But an emitter that CANNOT RUN
-# (rc 126/127: absent, not executable) or that reports its own structural fault (rc=2) is a
-# payload defect that would make every LATER failure on this host silent too, and that one is
-# reported, under its own phase, so the tag names what actually broke.
-phase emit
-if [ "$ACTION" != noop ]; then
-  _restarts=$(systemctl show --value -p NRestarts "$UNIT" 2>/dev/null || echo unknown)
+# THE PREOPENED MOUNT ROW. The mapper was open before this run (a restart after a post-decision
+# failure, or a hand-mounted store) and this run mounted it. Best-effort for a transient, loud
+# for a structural fault, exactly like the decision row above.
+phase emit-mounted
+if [ "$ACTION" = mounted ]; then
   _erc=0
   git-data-emit "git-data LUKS mapper reopened at boot" luks_reopen_ok info "" \
-    "action=$ACTION" "target=$TARGET" "restarts=${_restarts:-unknown}" || _erc=$?
-  # The emitter's contract: 0 delivered, 1 transient (a POST failed), 2 structural (no curl /
-  # no DSN); 126/127 are the shell's "not executable" / "not found". Only the first two are
-  # tolerated. The refusal exits 3, NOT 1: the unit's RestartPreventExitStatus=3 makes that
-  # attempt terminal, because a retry would find the store open, take the silent noop branch
-  # and erase the fault (review). It is reported by the reporter, which uses the SAME emitter —
-  # so action=emit is dark by construction off-host; what an agent sees is the unit `failed`
-  # with ExecMainStatus=3, the boolean luks_reopen_unit=no at birth, and the ABSENCE of a
-  # luks_reopen_ok row after a known reboot. The runbook's emit row says so.
-  case "$_erc" in
-    0|1) : ;;
-    *) printf '%s\n' "git-data-emit rc=$_erc after a successful reopen: a structural emitter fault, not a transient POST failure — every later failure on this host would be silent" >> "${LOG:?}"; exit 3 ;;
-  esac
+    "action=mounted" "target=$TARGET" "restarts=${_restarts:-unknown}" "label=${KW_LABEL:-unset}" \
+    "server_id=$SERVER_ID" "unlock_path=preopened" "swap=$SWAP" "${WARN[@]}" || _erc=$?
+  emit_rc_check "$_erc"
 fi
 # Both files go on success so a later same-boot failure inside `doppler run` cannot ship a
 # stale phase tag through the reporter.
-rm -f "$RUNDIR/action" "$LOG"
+rm -f "$RUNDIR/action" "$LOG" "$RUNDIR/keyward.out" "$RUNDIR/keyward.err"

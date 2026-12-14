@@ -81,8 +81,12 @@ n=$(grep -cE '^\s*trap ' "$SCRIPT_BODY" || true)
 ok "$((n != 0))" "S2 script sets no trap — the reporter unit is the single emitter (trap lines: $n)"
 n=$(grep -cE '(^|[;&|({][[:space:]]*|^[[:space:]]+)mount[[:space:]]' "$SCRIPT_BODY" || true)
 ok "$((n != 0))" "S3 script never calls mount(8), indented or not — PID 1 mounts via the fstab unit (mount calls: $n)"
-n=$(grep -c '/usr/local/bin/' "$SCRIPT_BODY" || true)
-ok "$((n != 0))" "S4 script names every external command bare, so a scratch PATH intercepts it (/usr/local/bin/ literals: $n)"
+# (B-2) ONE exception, and it is a seam default: keyward-host runs under `env -i` (D1), so its
+# path cannot come from PATH — it is the env-overridable KW_BIN, defaulting to the install path.
+n=$(grep '/usr/local/bin/' "$SCRIPT_BODY" | grep -vxF 'KW_BIN="${GIT_DATA_REOPEN_KEYWARD_BIN:-/usr/local/bin/keyward-host}"' | grep -c . || true)
+ok "$((n != 0))" "S4 script names every external command bare, so a scratch PATH intercepts it (/usr/local/bin/ literals beyond the KW_BIN seam: $n)"
+n=$(grep -cxF 'KW_BIN="${GIT_DATA_REOPEN_KEYWARD_BIN:-/usr/local/bin/keyward-host}"' "$SCRIPT_BODY" || true)
+ok "$((n != 1))" "S4b exactly one KW_BIN seam, defaulting to /usr/local/bin/keyward-host (got $n)"
 n=$(grep -cE 'git-data-emit .*(fatal|warning)' "$SCRIPT_BODY" || true)
 ok "$((n != 0))" "S5 script emits no fatal/warning itself (M17) — lines: $n"
 n=$(grep -cE '(^|[[:space:]])(set|(ba)?sh)[[:space:]]+-[a-z]*x' "$SCRIPT_BODY" || true)
@@ -106,7 +110,7 @@ ok "$((n != 0))" "S12 no 'doppler run --project soleur ' literal anywhere in the
 PHASES=$(grep -oE '^\s*phase [a-z-]+' "$SCRIPT_BODY" | awk '{print $2}')
 PHASE_COUNT=$(printf '%s\n' "$PHASES" | grep -c . || true)
 ok "$((PHASE_COUNT < 9))" "S13 the script declares >= 9 phases (found $PHASE_COUNT)"
-EXPECTED_ORDER="config key device header open identity target mount identity-mount emit"
+EXPECTED_ORDER="config key device header target keyward-unlock open emit identity mount identity-mount emit-mounted"
 ok "$([ "$(printf '%s\n' "$PHASES" | tr '\n' ' ' | sed 's/ $//')" = "$EXPECTED_ORDER" ]; echo $?)" \
   "S14 phase order is exactly: $EXPECTED_ORDER" "got: $(printf '%s\n' "$PHASES" | tr '\n' ' ')"
 # The success stage: the script's only info emit.
@@ -117,6 +121,32 @@ _bad=$(grep -nE '\$+\{?GIT_DATA_LUKS_KEY' "$SCRIPT_BODY" \
   | grep -vE '\[[[:space:]]+-n[[:space:]]+"\$+\{?GIT_DATA_LUKS_KEY' \
   | grep -vE "printf '%s' \"\\\$+\{?GIT_DATA_LUKS_KEY" | grep -c . || true)
 ok "$((_bad != 0))" "S16 every GIT_DATA_LUKS_KEY expansion is one of the two audited shapes (A28b)"
+
+# --- (B-2) the keyward dual path ----------------------------------------------------------
+# D1/Guard 5: every keyward-host call starts with the env -i allowlist (the unit's environment
+# carries DOPPLER_TOKEN; a deny list leaked it). Counted on both sides.
+_KW_CALL='/usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/nonexistent /usr/bin/timeout -k 5 130 "$KW_BIN" unlock --label "$KW_LABEL" --device "$DEV" --name "$MAPPER_NAME" --deadline 60s </dev/null'
+n=$(grep -cF -- "$_KW_CALL" "$SCRIPT_BODY" || true)
+ok "$((n != 1))" "K1 exactly one keyward-host call, under env -i + timeout -k 5 130, --deadline 60s, stdin </dev/null (T6/A2/D1) (got $n)"
+n=$(grep -cE '"\$KW_BIN" (unlock|enroll|info)' "$SCRIPT_BODY" || true)
+ok "$((n != 1))" "K1b no second invocation of the binary anywhere (got $n)"
+n=$(grep -cE '(^|[[:space:]])env[[:space:]]+-u' "$SCRIPT_BODY" || true)
+ok "$((n != 0))" "K1c no env -u deny list (D1) (got $n)"
+n=$(grep -cE -- '--deadline (6[1-9]|[7-9][0-9]|[1-9][0-9]{2,})s' "$SCRIPT_BODY" || true)
+ok "$((n != 0))" "K1d --deadline is never raised past 60s (T6 arithmetic) (got $n)"
+ok "$(grep -qE '^phase keyward-unlock$' "$SCRIPT_BODY"; echo $?)" "K2 the keyward attempt runs under its own phase (keyward-unlock)"
+ok "$(grep -qF "grep -E '^keyward-host: class=[a-z_]+ reason=[a-z0-9_]+'" "$SCRIPT_BODY"; echo $?)" "K3 class/reason are read only from a strict class line"
+# Guard 4 anchor: the accepted class set equals the producer's (transport.go) minus ok/warn.
+_TRANSPORT="$DIR/../../keyward/host/internal/wire/transport.go"
+_prod_classes=$(grep -oE 'Class[A-Za-z]+[[:space:]]+= "[a-z_]+"' "$_TRANSPORT" 2>/dev/null | grep -oE '"[a-z_]+"' | tr -d '"' | grep -vxE 'ok|warn' | LC_ALL=C sort | tr '\n' ' ')
+_script_classes=$(grep -E '^[[:space:]]+[a-z_|]+\) : ;;$' "$SCRIPT_BODY" | grep -F 'pq_refused' | sed -E 's/^[[:space:]]+//; s/\) : ;;$//' | tr '|' '\n' | LC_ALL=C sort | tr '\n' ' ')
+ok "$([ -n "$_prod_classes" ] && [ "$_prod_classes" = "$_script_classes" ]; echo $?)" "K4 the script's class set equals transport.go's producer classes (census)" "producer: $_prod_classes | script: $_script_classes"
+for tok in 'KW_CLASS=unparsed' 'KW_REASON=no_class_line' 'binary_absent' 'binary_mismatch' 'late_open' 'local_not_enrolled' 'unlock_path=preopened' 'KEYWARD_HOST_SHA256'; do
+  ok "$(grep -qF -- "$tok" "$SCRIPT_BODY"; echo $?)" "K5 the script handles '$tok'"
+done
+_emits=$(grep -oE 'git-data-emit "[^"]*" [a-z_]+ (info|error|warning|fatal)' "$SCRIPT_BODY" | awk '{print $(NF-1)" "$NF}' | sort | uniq -c | awk '{print $2" "$3"x"$1}' | tr '\n' ';')
+ok "$([ "$_emits" = "luks_reopen_fallback errorx1;luks_reopen_ok infox3;" ]; echo $?)" "K6 emits are exactly luks_reopen_ok (keyward/exit-19 decision + preopened mount) x3 and luks_reopen_fallback (error) x1 (got '$_emits')"
+ok "$(grep -qF 'doppler luksOpen rc=$_lo after keyward class=$KW_CLASS reason=$KW_REASON rc=${KW_RC:-none}' "$SCRIPT_BODY"; echo $?)" "K7 a Doppler failure after keyward names keyward's class in the LAST log line (the reporter's 180-byte tail)"
 
 # =====================================================================================
 # STATIC — the unit
@@ -155,6 +185,17 @@ ok "$(unit_has "$UNIT_BODY" 'ExecStartPre=/bin/rm -f /run/git-data-luks-reopen/a
 ok "$(unit_has "$UNIT_BODY" 'WantedBy=multi-user.target')" "U14 WantedBy=multi-user.target"
 ok "$(unit_has "$UNIT_BODY" 'After=network-online.target')" "U15 After=network-online.target"
 ok "$(grep -qE '^TimeoutStartSec=[0-9]+$' "$UNIT_BODY"; echo $?)" "U16 TimeoutStartSec set"
+# (B-2, A2) THE ARITHMETIC, not just the number: Doppler 55 + DEVICE_WAIT 30 + checks 2 + the
+# keyward bound 135 (timeout 130 + -k 5) + fallback open 10 + the fsck allowance 140 that
+# today's 300 s held + one emission 53.
+_tss=$(grep -oE '^TimeoutStartSec=[0-9]+$' "$UNIT_BODY" | cut -d= -f2)
+_rsec=$(grep -oE '^RestartSec=[0-9]+$' "$UNIT_BODY" | cut -d= -f2)
+_burst=$(grep -oE '^StartLimitBurst=[0-9]+$' "$UNIT_BODY" | cut -d= -f2)
+ok "$([ "${_tss:-0}" -eq 430 ]; echo $?)" "U16a TimeoutStartSec=430 (A2; got ${_tss:-?})"
+ok "$([ $((55 + 30 + 2 + 135 + 10 + 140 + 53)) -le "${_tss:-0}" ]; echo $?)" "U16b 55 + 30 + 2 + 135 + 10 + 140 + 53 = $((55 + 30 + 2 + 135 + 10 + 140 + 53)) <= TimeoutStartSec (${_tss:-?})"
+_kwb=$(grep -oE 'timeout -k [0-9]+ [0-9]+' "$SCRIPT_BODY" | awk '{print $3 + $4}' | sed -n '1p')
+ok "$([ "${_kwb:-999}" -le 135 ]; echo $?)" "U16c the script's keyward bound (timeout + kill grace = ${_kwb:-?}) fits the 135 s the arithmetic reserves"
+ok "$([ -n "$_burst" ] && [ -n "$_rsec" ] && [ $(( _burst * (_tss + _rsec) )) -lt 3600 ]; echo $?)" "U16d the restart ladder ${_burst:-?} x (${_tss:-?} + ${_rsec:-?}) = $(( ${_burst:-0} * (${_tss:-0} + ${_rsec:-0}) )) s stays under StartLimitIntervalSec=1h"
 DOPPLER_FLAGS='--config "$GIT_DATA_DOPPLER_CONFIG" --only-secrets GIT_DATA_LUKS_KEY --only-secrets BETTERSTACK_LOGS_TOKEN --no-fallback --'
 ok "$(grep -qF -- "ExecStart=/bin/sh -c 'exec /usr/local/bin/doppler run --project soleur $DOPPLER_FLAGS /usr/local/bin/git-data-luks-reopen.sh'" "$UNIT_BODY"; echo $?)" \
   "U17 ExecStart is the gc shape with templated --config + --only-secrets x2 + --no-fallback (M8/M9)"
@@ -209,8 +250,12 @@ ok "$(printf '%s\n' "$ENV_BLOCK" | grep -cxF '      GIT_DATA_LUKS_DEV=/dev/disk/
 ok "$(printf '%s\n' "$ENV_BLOCK" | grep -cxF '      GIT_DATA_DOPPLER_CONFIG=${doppler_config_name}' >/dev/null; echo $?)" "C8 env file carries the templated config name"
 n=$(printf '%s\n' "$ENV_BLOCK" | grep -c 'GIT_DATA_LUKS_KEY' || true)
 ok "$((n != 0))" "C9 the passphrase is never written to the env file (M6)"
+# (B-2) The two render-time keyward values ride this file: both reading units are file()-bound
+# payloads compared byte for byte, so a per-root value cannot live in them.
+ok "$(printf '%s\n' "$ENV_BLOCK" | grep -cxF '      KEYWARD_LABEL=${keyward_label}' >/dev/null; echo $?)" "C8b env file carries the templated keyward label"
+ok "$(printf '%s\n' "$ENV_BLOCK" | grep -cxF '      KEYWARD_HOST_SHA256=${keyward_host_sha256}' >/dev/null; echo $?)" "C8c env file carries the templated keyward-host pin"
 n=$(printf '%s\n' "$ENV_BLOCK" | grep -c . || true)
-ok "$((n != 6))" "C10 env file has exactly the 4 existing lines + 2 new (got $n)"
+ok "$((n != 8))" "C10 env file has exactly the 4 existing lines + 2 (#8210) + 2 keyward (got $n)"
 
 # runcmd arm item. THE CENTRAL WIRE OF THIS PR, and its first three revisions were raw-file
 # substring greps that a `#` prefix or an `$(echo …)` wrapper walked straight past (review:
@@ -467,12 +512,16 @@ mkstub cryptsetup <<'EOF'
 case "$1" in
   isLuks) rc=$(cat "$FX/isluks_rc" 2>/dev/null || echo 0); [ "$rc" -ne 0 ] && echo "Device $2 is not a valid LUKS device." >&2; exit "$rc" ;;
   luksOpen)
+    # A second open of an active mapper fails, as the real one does ("already exists"): that
+    # is what makes dropping the post-keyward status re-read observable (Guard 4).
+    [ -f "$FX/mapper_open" ] && { echo "Device $5 already exists." >&2; exit 5; }
     cat > "$FX/key_seen"
     [ -f "$FX/luksopen_kill" ] && kill -TERM "$PPID"
     rc=$(cat "$FX/luksopen_rc" 2>/dev/null || echo 0)
     [ "$rc" -ne 0 ] && { echo "No key available with this passphrase." >&2; exit "$rc"; }
     echo 1 > "$FX/mapper_open"; exit 0 ;;
   status)
+    [ -r "$FX/status_rc" ] && { echo "status failure" >&2; exit "$(cat "$FX/status_rc")"; }
     if [ -f "$FX/mapper_open" ]; then printf '/dev/mapper/%s is active.\n  type:    LUKS2\n  device:  %s\n' "$2" "$(cat "$FX/status_device" 2>/dev/null || echo /dev/disk/by-id/scsi-0HC_Volume_100000002)"; exit 0
     else echo "Device $2 is not active." >&2; exit 4; fi ;;
   luksFormat) echo "FORMAT MUST NEVER RUN" >&2; exit 99 ;;
@@ -530,6 +579,32 @@ EOF
 mkstub sleep <<'EOF'
 exit 0
 EOF
+mkstub swapon <<'EOF'
+[ -f "$FX/swap" ] && cat "$FX/swap"; exit 0
+EOF
+# (B-2) The keyward-host stub. It runs under `env -i`, so FX cannot reach it through the
+# environment: it reads the current fixture from a pointer file whose ABSOLUTE path is baked
+# in. It records its argv, its STARTING environ (/proc/$$/environ) and its stdin, logs a
+# calls.log line under the current phase tag, and behaves per kw_* fixture files. Default:
+# exit 19 (unenrolled) — the steady state of a host that predates enrollment, which keeps the
+# pre-B-2 scenarios on the Doppler path they describe.
+mkdir -p "$SCRATCH/kw"
+cat > "$SCRATCH/kw/keyward-host" <<KWEOF
+#!/bin/bash
+FX=\$(cat "$SCRATCH/kw/fx")
+_tag=\$(head -n1 "\$FX/run/action" 2>/dev/null | sed "s/^action=//")
+printf '%s|keyward-host|%s\n' "\${_tag:-none}" "\$*" >> "\$FX/calls.log"
+printf '%s\n' "\$*" > "\$FX/kw.argv"
+tr '\\0' '\\n' < /proc/\$\$/environ | cut -d= -f1 | LC_ALL=C sort | tr '\\n' ' ' > "\$FX/kw.envkeys"
+cat > "\$FX/kw.stdin"
+[ -f "\$FX/kw_open" ] && echo 1 > "\$FX/mapper_open"
+[ -f "\$FX/kw_stdout" ] && cat "\$FX/kw_stdout"
+[ -f "\$FX/kw_stderr" ] && cat "\$FX/kw_stderr" >&2
+[ -f "\$FX/kw_kill" ] && kill -KILL \$\$
+exit "\$(cat "\$FX/kw_rc" 2>/dev/null || echo 19)"
+KWEOF
+chmod +x "$SCRATCH/kw/keyward-host"
+KW_SHA=$(sha256sum "$SCRATCH/kw/keyward-host" | cut -d' ' -f1)
 # doppler stub for the reporter arm: mode from $FX/doppler_mode (ok|fail|hang)
 cat > "$SCRATCH/doppler" <<'EOF'
 #!/bin/bash
@@ -547,7 +622,7 @@ ln -s "$SCRATCH/bin/git-data-emit" "$SCRATCH/git-data-emit"
 
 # H1 — positive stub census, derived from the script: every external command it names must
 # resolve to OUR stub before any fixture runs (never a 127 mid-phase).
-EXTERNALS=$(grep -oE '\b(cryptsetup|findmnt|mountpoint|systemctl|journalctl|blockdev|realpath|git-data-emit|sleep)\b' "$SCRIPT_BODY" | sort -u)
+EXTERNALS=$(grep -oE '\b(cryptsetup|findmnt|mountpoint|systemctl|journalctl|blockdev|realpath|git-data-emit|sleep|swapon)\b' "$SCRIPT_BODY" | sort -u)
 n_ext=$(printf '%s\n' "$EXTERNALS" | grep -c . || true)
 ok "$((n_ext < 8))" "H1 the script names >= 8 stubbable externals (found $n_ext)"
 for c in $EXTERNALS; do
@@ -566,6 +641,8 @@ new_fixture() {
   rm -rf "$FX"; mkdir -p "$FX" "$RUNDIR"
   : > "$FX/calls.log"
   printf '/mnt/git-data\n' > "$FX/fstab_target"
+  printf '%s' "$FX" > "$SCRATCH/kw/fx"
+  printf '123456789\n' > "$FX/instance-id"
   export FX RUNDIR
 }
 run_script() {
@@ -576,6 +653,10 @@ run_script() {
     GIT_DATA_DOPPLER_CONFIG="${CFG_OVERRIDE:-prd_git_data}" \
     GIT_DATA_LUKS_KEY="${KEY_OVERRIDE-stub-passphrase-0000}" \
     GIT_DATA_REOPEN_RUNDIR="$RUNDIR" GIT_DATA_REOPEN_DEVICE_WAIT=1 \
+    DOPPLER_TOKEN=dp.st.stub-token-should-never-reach-keyward BETTERSTACK_LOGS_TOKEN=bs-stub \
+    KEYWARD_LABEL="${LABEL_OVERRIDE-prd}" KEYWARD_HOST_SHA256="${KWSHA_OVERRIDE-$KW_SHA}" \
+    GIT_DATA_REOPEN_KEYWARD_BIN="${KWBIN_OVERRIDE-$SCRATCH/kw/keyward-host}" \
+    GIT_DATA_REOPEN_INSTANCE_ID="$FX/instance-id" \
     bash "$SCRIPT" > "$FX/stdout" 2> "$FX/stderr"; _r=$?; exit "$_r" ) 2>/dev/null
 }
 action_file() { head -n1 "$RUNDIR/action" 2>/dev/null | sed 's/^action=//'; }
@@ -692,6 +773,8 @@ target-legacy|printf '/mnt/git-data-luks\n' > "$FX/fstab_target"|target|'/mnt/gi
 mount|echo 1 > "$FX/mount_start_rc"; printf 'wrong fs type, bad option, bad superblock\n' > "$FX/journal"|mount|bad superblock
 identity-mount|touch "$FX/mounted"; echo /dev/sdb1 > "$FX/mount_source"|identity-mount|/dev/sdb1
 emit|echo 2 > "$FX/emit_rc"|emit|structural
+keyward-unlock|echo 1 > "$FX/status_rc"|keyward-unlock|rc=1
+emit-mounted|touch "$FX/mapper_open"; echo 2 > "$FX/emit_rc"|emit-mounted|structural
 EOF
 )
 COVERED_PHASES=""
@@ -706,12 +789,20 @@ while IFS='|' read -r name setup phase needle; do
   ok "$([ "$(action_file)" = "$phase" ]; echo $?)" "F[$name] action file names phase '$phase'" "got '$(action_file)'; calls: $(tr '\n' ';' < "$FX/calls.log")"
   ok "$([ "$(grep -cE '\|(luksFormat|luksErase|mkfs|wipefs|blkdiscard)' "$FX/calls.log")" -eq 0 ]; echo $?)" "F[$name] luksFormat/mkfs/wipefs never called"
   ok "$(key_absent)" "F[$name] the passphrase is in no artifact the reporter could ship" "$(grep -arlF --exclude=key_seen -- 'stub-passphrase-0000' "$FX" "$RUNDIR" 2>/dev/null)"
-  if [ "$phase" = emit ]; then
+  if [ "$phase" = emit ] || [ "$phase" = emit-mounted ]; then
     # The one phase whose failure IS an emit: the script attempted exactly its info row and the
     # emitter refused it structurally. Anything else in the log (a fatal, a second row) is wrong.
     ok "$([ "$(grep -c . "$FX/emit.log")" -eq 1 ] && grep -q 'luks_reopen_ok info' "$FX/emit.log"; echo $?)" "F[$name] the script attempted exactly its ONE info row and nothing else" "$(cat "$FX/emit.log")"
   else
-    ok "$([ ! -s "$FX/emit.log" ]; echo $?)" "F[$name] the script emits nothing on failure (the reporter does)"
+    # (B-2, C4) A failure AFTER the decision point leaves exactly the one decision row this run
+    # already sent (the mapper was closed, so this run opened it) and nothing else — never a
+    # fatal; before it, or on a preopened mapper, the script emits nothing.
+    _pi=$(printf '%s\n' "$PHASES" | grep -nx -- "$phase" | cut -d: -f1); _ei=$(printf '%s\n' "$PHASES" | grep -nx -- emit | cut -d: -f1)
+    if [ "$_pi" -gt "$_ei" ] && [ "${setup#*mapper_open}" = "$setup" ]; then
+      ok "$([ "$(grep -c . "$FX/emit.log")" -eq 1 ] && grep -q 'luks_reopen_ok info .*action=reopened' "$FX/emit.log"; echo $?)" "F[$name] only the decision row sent before the failure (C4); the reporter ships the failure" "$(cat "$FX/emit.log")"
+    else
+      ok "$([ ! -s "$FX/emit.log" ]; echo $?)" "F[$name] the script emits nothing on failure (the reporter does)"
+    fi
   fi
   if [ -n "$needle" ]; then
     ok "$(grep -qF -- "$needle" "$RUNDIR/log"; echo $?)" "F[$name] log carries '$needle'" "log: $(cat "$RUNDIR/log")"
@@ -769,6 +860,135 @@ ok "$([ "$(grep -c 'luks_reopen fatal' "$FX/emit.log")" -eq 1 ]; echo $?)" "R-ha
 # first revision's `sleep 200` resolved to the suite's own no-op sleep stub, so the timeout arm
 # never ran and the row passed in 0-1 s with `timeout` stripped from the body (review).
 ok "$([ $((t1 - t0)) -ge 2 ] && [ $((t1 - t0)) -le 20 ]; echo $?)" "R-hang bounded by the timeout: elapsed $((t1 - t0))s, want 2..20 (a hang that returned in 0 s was a stub, not a hang)"
+
+# =====================================================================================
+# RUNTIME — (B-2) the keyward dual path (Guard 4, Test Scenarios 1-4, 15, 16)
+# =====================================================================================
+rowc() { grep -c . "$FX/emit.log" || true; }
+row_tag() { grep -qE "(^| )$1( |$)" "$FX/emit.log"; echo $?; }
+doppler_opens() { calls_of "|cryptsetup|luksOpen" | grep -c . || true; }
+KW_OK_LINE='keyward-host: class=ok reason=opened status=200 op=unlock'
+
+# K0 — keyward opens the volume: one luks_reopen_ok unlock_path=keyward, Doppler never opens.
+new_fixture k0; echo 0 > "$FX/kw_rc"; touch "$FX/kw_open"; printf '%s\n' "$KW_OK_LINE" > "$FX/kw_stdout"
+run_script; rc=$?
+ok "$rc" "K0 keyward success exits 0 (rc=$rc)" "$(cat "$FX/stderr")"
+ok "$([ "$(doppler_opens)" -eq 0 ]; echo $?)" "K0 the Doppler luksOpen never ran"
+ok "$([ "$(rowc)" -eq 1 ] && grep -q 'luks_reopen_ok info' "$FX/emit.log"; echo $?)" "K0 exactly one luks_reopen_ok row" "$(cat "$FX/emit.log")"
+for t in unlock_path=keyward reason=opened label=prd server_id=123456789 swap=absent action=reopened target=/mnt/git-data restarts=0; do
+  ok "$(row_tag "$t")" "K0 tag $t" "$(cat "$FX/emit.log")"
+done
+ok "$(grep -qE '(^| )unlock_ms=[0-9]+( |$)' "$FX/emit.log"; echo $?)" "K0 unlock_ms is a measured integer"
+ok "$([ "$(row_tag kw_warn=1)" -ne 0 ]; echo $?)" "K0 no kw_warn on a clean keyward open"
+ok "$([ "$(cat "$FX/kw.argv")" = "unlock --label prd --device /dev/disk/by-id/scsi-0HC_Volume_100000002 --name git-data --deadline 60s" ]; echo $?)" "K0 argv is exactly unlock --label prd --device <pin> --name git-data --deadline 60s" "got: $(cat "$FX/kw.argv")"
+ok "$([ "$(cat "$FX/kw.envkeys")" = "HOME PATH " ]; echo $?)" "K0 keyward-host's STARTING environ is exactly {HOME, PATH}: DOPPLER_TOKEN, GIT_DATA_LUKS_KEY and BETTERSTACK_LOGS_TOKEN set in the caller never reach it (D1)" "got: $(cat "$FX/kw.envkeys")"
+ok "$([ -e "$FX/kw.stdin" ] && [ ! -s "$FX/kw.stdin" ]; echo $?)" "K0 keyward-host's stdin is empty (the passphrase is never piped to the unlock)"
+ok "$(grep -q '^keyward-unlock|keyward-host|unlock ' "$FX/calls.log"; echo $?)" "K0 keyward-host runs under phase keyward-unlock"
+ok "$(key_absent)" "K0 the passphrase is in no artifact"
+# C4: the decision row is sent BEFORE the identity and mount phases.
+_le=$(grep -n '|git-data-emit|' "$FX/calls.log" | sed -n '1p' | cut -d: -f1)
+_lm=$(grep -n '^mount|systemctl|start' "$FX/calls.log" | sed -n '1p' | cut -d: -f1)
+_li=$(grep -n '^identity|' "$FX/calls.log" | sed -n '1p' | cut -d: -f1)
+ok "$([ -n "$_le" ] && [ -n "$_lm" ] && [ -n "$_li" ] && [ "$_le" -lt "$_li" ] && [ "$_le" -lt "$_lm" ]; echo $?)" "K0 the decision row is emitted before identity and mount (C4: emit@$_le identity@$_li mount@$_lm)"
+ok "$(grep -q '^emit|git-data-emit|' "$FX/calls.log"; echo $?)" "K0 the decision emit runs under phase emit"
+ok "$(( $(order_ok) != 1 ))" "K0 ORDER: every call is tagged with a declared phase in declared order" "$(cat "$FX/calls.log")"
+
+# K0b — exit 0 reason=already_open.
+new_fixture k0b; echo 0 > "$FX/kw_rc"; touch "$FX/kw_open"; printf 'keyward-host: class=ok reason=already_open status=0 op=unlock\n' > "$FX/kw_stdout"
+run_script
+ok "$([ "$(row_tag unlock_path=keyward)" -eq 0 ] && [ "$(row_tag reason=already_open)" -eq 0 ]; echo $?)" "K0b exit 0 already_open → unlock_path=keyward reason=already_open" "$(cat "$FX/emit.log")"
+
+# K-codes — every non-zero exit and every signal falls back to Doppler with ONE error row.
+_kc_ran=0
+for code in 2 10 11 12 13 14 15 16 17 18 124 137; do
+  case "$code" in
+    2) cls=usage ;; 10) cls=pq_refused ;; 11) cls=tls_cert ;; 12) cls=network ;; 13) cls=upstream ;;
+    14) cls=terminal ;; 15) cls=no_window ;; 16) cls=cryptsetup ;; 17) cls=recipient ;; 18) cls=state ;;
+    *) cls=unparsed ;;
+  esac
+  new_fixture "kc-$code"
+  if [ "$code" -eq 137 ]; then touch "$FX/kw_kill"; else echo "$code" > "$FX/kw_rc"; fi
+  # 124 and 137 leave no class line, exactly as timeout's kill does.
+  [ "$cls" = unparsed ] || printf 'keyward-host: class=%s reason=r%s status=0 op=unlock\n' "$cls" "$code" > "$FX/kw_stderr"
+  run_script; rc=$?
+  ok "$rc" "K[$code] Doppler still opens the volume (rc=$rc)" "$(cat "$FX/stderr")"
+  ok "$([ "$(doppler_opens)" -eq 1 ]; echo $?)" "K[$code] exactly one Doppler luksOpen"
+  ok "$([ "$(rowc)" -eq 1 ] && grep -q 'luks_reopen_fallback error' "$FX/emit.log"; echo $?)" "K[$code] exactly one luks_reopen_fallback error row" "$(cat "$FX/emit.log")"
+  ok "$(grep -q "after keyward class=$cls " "$FX/emit.log"; echo $?)" "K[$code] the message names class=$cls" "$(cat "$FX/emit.log")"
+  for t in unlock_path=doppler "fallback_class=$cls" "kw_rc=$code" label=prd server_id=123456789; do ok "$(row_tag "$t")" "K[$code] tag $t" "$(cat "$FX/emit.log")"; done
+  if [ "$cls" = unparsed ]; then ok "$(row_tag fallback_reason=no_class_line)" "K[$code] fallback_reason=no_class_line"; else ok "$(row_tag "fallback_reason=r$code")" "K[$code] fallback_reason=r$code"; fi
+  _kc_ran=$((_kc_ran + 1))
+done
+ok "$((_kc_ran != 12))" "K-codes ran every exit row: 2, 10-18, 124, 137 (got $_kc_ran)"
+
+# K19 — not enrolled: Doppler opens, info row, kw_warn=1 for prd only (DP-D5).
+new_fixture k19; printf 'keyward-host: class=unenrolled reason=local_not_enrolled status=0 op=unlock\n' > "$FX/kw_stderr"
+run_script; rc=$?
+ok "$rc" "K19 exit 19 opens via Doppler (rc=$rc)"
+ok "$([ "$(rowc)" -eq 1 ] && grep -q 'luks_reopen_ok info' "$FX/emit.log"; echo $?)" "K19 exactly one luks_reopen_ok info row (never a fallback)" "$(cat "$FX/emit.log")"
+for t in unlock_path=doppler reason=local_not_enrolled kw_warn=1; do ok "$(row_tag "$t")" "K19 tag $t" "$(cat "$FX/emit.log")"; done
+new_fixture k19r; LABEL_OVERRIDE=rehearsal run_script
+ok "$([ "$(row_tag reason=local_not_enrolled)" -eq 0 ] && [ "$(row_tag kw_warn=1)" -ne 0 ] && [ "$(row_tag label=rehearsal)" -eq 0 ]; echo $?)" "K19r a rehearsal exit 19 carries no kw_warn" "$(cat "$FX/emit.log")"
+
+# K-late — non-zero exit but the mapper is active on re-read: keyward, late_open, no Doppler open.
+new_fixture klate; echo 16 > "$FX/kw_rc"; touch "$FX/kw_open"; printf 'keyward-host: class=cryptsetup reason=open_timeout status=200 op=unlock\n' > "$FX/kw_stderr"
+run_script; rc=$?
+ok "$rc" "K-late exits 0 (rc=$rc)" "$(cat "$FX/stderr")"
+ok "$([ "$(doppler_opens)" -eq 0 ]; echo $?)" "K-late no second (Doppler) open of an active mapper — the status re-read ran"
+ok "$([ "$(rowc)" -eq 1 ] && grep -q 'luks_reopen_ok info' "$FX/emit.log"; echo $?)" "K-late one info row (non-paging)" "$(cat "$FX/emit.log")"
+for t in unlock_path=keyward reason=late_open class=cryptsetup; do ok "$(row_tag "$t")" "K-late tag $t" "$(cat "$FX/emit.log")"; done
+ok "$(grep -q '^identity|realpath|' "$FX/calls.log"; echo $?)" "K-late identity checks still run"
+
+# K-absent / K-mismatch — no call, Doppler, fallback with the reason.
+new_fixture kabs; KWBIN_OVERRIDE="$SCRATCH/kw/absent" run_script; rc=$?
+ok "$rc" "K-absent Doppler opens (rc=$rc)"
+ok "$([ ! -e "$FX/kw.argv" ] && [ "$(row_tag fallback_reason=binary_absent)" -eq 0 ] && grep -q 'luks_reopen_fallback error' "$FX/emit.log"; echo $?)" "K-absent fallback reason=binary_absent, binary never ran" "$(cat "$FX/emit.log")"
+new_fixture kmis; KWSHA_OVERRIDE="$(printf 'other' | sha256sum | cut -d' ' -f1)" run_script; rc=$?
+ok "$rc" "K-mismatch Doppler opens (rc=$rc)"
+ok "$([ ! -e "$FX/kw.argv" ] && [ "$(row_tag fallback_reason=binary_mismatch)" -eq 0 ]; echo $?)" "K-mismatch fallback reason=binary_mismatch, binary never ran (P3 every boot)" "$(cat "$FX/emit.log")"
+
+# K-parse (must-PASS) — leading junk and warn lines before the class line still parse.
+new_fixture kparse; echo 12 > "$FX/kw_rc"
+printf 'some go log line\nkeyward-host: class=warn reason=retry_network status=0 op=unlock\nkeyward-host: class=network reason=dial status=0 op=unlock\nkeyward-host: class=warn reason=swap_present status=0 op=unlock\n' > "$FX/kw_stderr"
+run_script
+ok "$([ "$(row_tag fallback_class=network)" -eq 0 ] && [ "$(row_tag fallback_reason=dial)" -eq 0 ]; echo $?)" "K-parse the outcome is the last NON-warn class line" "$(cat "$FX/emit.log")"
+new_fixture kparse2; echo 14 > "$FX/kw_rc"; printf 'keyward-host: class=bogus reason=x status=0 op=unlock\n' > "$FX/kw_stderr"
+run_script
+ok "$(row_tag fallback_class=unparsed)" "K-parse a class outside the producer set is class=unparsed" "$(cat "$FX/emit.log")"
+
+# K-preopened — the mapper was open at start: keyward is never called.
+new_fixture kpre; touch "$FX/mapper_open"
+run_script
+ok "$([ ! -e "$FX/kw.argv" ] && grep -q 'action=mounted' "$FX/emit.log" && [ "$(row_tag unlock_path=preopened)" -eq 0 ]; echo $?)" "K-preopened the mounted row carries unlock_path=preopened and keyward never ran" "$(cat "$FX/emit.log")"
+new_fixture knoop; touch "$FX/mapper_open" "$FX/mounted"
+run_script
+ok "$([ ! -e "$FX/kw.argv" ] && [ ! -s "$FX/emit.log" ]; echo $?)" "K-noop open+mounted: no keyward call, no row"
+
+# K-swap — swap on the host → swap=present kw_warn=1 on the decision row.
+new_fixture kswap; echo 0 > "$FX/kw_rc"; touch "$FX/kw_open"; printf '%s\n' "$KW_OK_LINE" > "$FX/kw_stdout"; echo /swap.img > "$FX/swap"
+run_script
+ok "$([ "$(row_tag swap=present)" -eq 0 ] && [ "$(row_tag kw_warn=1)" -eq 0 ]; echo $?)" "K-swap swap=present kw_warn=1" "$(cat "$FX/emit.log")"
+
+# K-restart (Scenario 16) — a post-decision failure, then the restart: ONE decision row in
+# total, plus at most one unlock_path=preopened row.
+new_fixture krst; echo 0 > "$FX/kw_rc"; touch "$FX/kw_open"; printf '%s\n' "$KW_OK_LINE" > "$FX/kw_stdout"; echo 1 > "$FX/mount_start_rc"
+run_script; rc1=$?
+rm -f "$FX/mount_start_rc" "$FX/kw_rc"
+run_script; rc2=$?
+ok "$([ "$rc1" -ne 0 ] && [ "$rc2" -eq 0 ]; echo $?)" "K-restart attempt 1 fails at mount (rc=$rc1), attempt 2 converges (rc=$rc2)"
+ok "$([ "$(grep -c 'unlock_path=keyward' "$FX/emit.log")" -eq 1 ] && [ "$(grep -c 'unlock_path=preopened' "$FX/emit.log")" -eq 1 ] && [ "$(rowc)" -eq 2 ]; echo $?)" "K-restart exactly one decision row and one preopened row across both attempts" "$(cat "$FX/emit.log")"
+ok "$([ "$(grep -c 'keyward-host|unlock' "$FX/calls.log")" -eq 1 ]; echo $?)" "K-restart keyward ran once (attempt 2 found the mapper open)"
+
+# K-dfail — keyward fails AND Doppler fails: no row (the reporter ships it), and the log's last
+# line carries keyward's class for the reporter's 180-byte tail.
+new_fixture kdf; echo 10 > "$FX/kw_rc"; printf 'keyward-host: class=pq_refused reason=no_mlkem status=0 op=unlock\n' > "$FX/kw_stderr"; echo 2 > "$FX/luksopen_rc"
+run_script; rc=$?
+ok "$((rc == 0))" "K-dfail exits non-zero (rc=$rc)"
+ok "$([ "$(action_file)" = open ] && [ ! -s "$FX/emit.log" ]; echo $?)" "K-dfail dies in phase open and emits nothing itself"
+ok "$(tail -n1 "$RUNDIR/log" | grep -q 'doppler luksOpen rc=2 after keyward class=pq_refused reason=no_mlkem rc=10'; echo $?)" "K-dfail the LAST log line names keyward's class, reason and rc" "$(tail -n1 "$RUNDIR/log")"
+: > "$FX/emit.log"; echo ok > "$FX/doppler_mode"; echo exit-code > "$FX/result"; echo 1 > "$FX/exec_status"; echo 1 > "$FX/exec_code"; echo 0 > "$FX/nrestarts"
+rep_body; rep_run
+ok "$(grep 'luks_reopen fatal' "$FX/emit.log" | grep -q 'class=pq_refused'; echo $?)" "K-dfail the reporter's luks_reopen fatal detail contains class=" "$(cat "$FX/emit.log")"
 
 # --- M20: ExecStartPre clears a stale phase file ---------------------------------------------
 new_fixture m20; assert_fixture_dir "$RUNDIR"
