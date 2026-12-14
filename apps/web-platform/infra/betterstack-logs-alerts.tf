@@ -1725,7 +1725,8 @@ resource "logtail_exploration_alert" "webhook_tls_probe_silent" {
 # or the dispatch failing) also reads absent: first check that scheduled-inngest-health ran in the last hour. Latency:
 # a health row every 5 minutes covers the trailing 16, so the last row with the session lands 11-16 min after it; the
 # query reads 15 minutes of rows (900 s), checked every 300 s, so the first all-absent check comes 26-36 min after the
-# session, and the alert confirms for 1800 s more: it pages about 56-66 minutes after the last session.
+# session, and the alert confirms for 1800 s more: 56-66 min, so it pages about 55-70 minutes after the last session
+# (one 5-minute row period of slack, plus ingest lag).
 locals {
   webhook_tls_terminator_ip   = split(":", trimprefix(local.tunnel_origin_deploy, "https://"))[0]
   webhook_tls_holder_all_ips  = [for k in var.tunnel_connector_holders : k == "bastion" ? local.bastion_private_ip : var.web_hosts[k].private_ip]
@@ -1799,7 +1800,7 @@ resource "logtail_exploration_alert" "webhook_tls_peer_absent" {
   sms            = false
   critical_alert = false
 
-  incident_cause = "Value 1 = NONE of the watched tunnel connector holders (the terminator host excluded) has an <ip>:<n> token in web-1's SOLEUR_WEBHOOK_TLS_HEALTH peer_sessions for 15+ min: no connector is reaching web-1:9443. First check that scheduled-inngest-health ran in the last hour: its watchdog dispatch clock is the routine deploy. traffic, and with no traffic every holder reads absent. Then the causes: a connector that rejected the config push (it keeps the old :9000 rule; a missing trust anchor is this case), or a holder whose trust anchor does not verify web-1's certificate (wrong or stale CA). With two holders this pages only when every holder is absent: per-holder proof stays with the AC10 readback, a per-holder page needs per-holder test traffic or a new ruling, and one connector still serving :9000 does not page. Pages about 56-66 min after the last session. If webhook_tls_probe_silent fires too, the health rows are missing, not the peers. First read: peer_sessions in the latest health rows. Runbook: ${local.webhook_tls_peer_runbook_url}"
+  incident_cause = "Value 1 = NONE of the watched tunnel connector holders (the terminator host excluded) has an <ip>:<n> token in web-1's SOLEUR_WEBHOOK_TLS_HEALTH peer_sessions for 15+ min: no connector is reaching web-1:9443. First check that scheduled-inngest-health ran in the last hour: its watchdog dispatch clock is the routine deploy. traffic, and with no traffic every holder reads absent. Then the causes: a connector that rejected the config push (it keeps the old :9000 rule; a missing trust anchor is this case), or a holder whose trust anchor does not verify web-1's certificate (wrong or stale CA). With two holders this pages only when every holder is absent: per-holder proof stays with the AC10 readback, a per-holder page needs per-holder test traffic or a new ruling, and one connector still serving :9000 does not page. Pages about 55-70 min after the last session. If webhook_tls_probe_silent fires too, the health rows are missing, not the peers. First read: peer_sessions in the latest health rows. Runbook: ${local.webhook_tls_peer_runbook_url}"
   metadata = {
     runbook = local.webhook_tls_peer_runbook_url
   }

@@ -1288,7 +1288,7 @@ assert re.search(r'escalation_target\s*\{[^}]*betterstack_paid_tier', al, re.S),
 _ic = attr(al, 'incident_cause') or ''
 for frag in ('Value 1 = NONE of the watched tunnel connector holders', 'First check that scheduled-inngest-health ran in the last hour',
              'a connector that rejected the config push', 'trust anchor does not verify', 'pages only when every holder is absent',
-             'one connector still serving :9000 does not page', 'about 56-66 min after the last session'):
+             'one connector still serving :9000 does not page', 'about 55-70 min after the last session'):
     assert frag in _ic, f"incident_cause must say {frag!r}"
 assert re.search(r'metadata\s*=\s*\{\s*runbook\s*=\s*local\.webhook_tls_peer_runbook_url\s*\}', al, re.S), "metadata.runbook = local.webhook_tls_peer_runbook_url"
 um = re.fullmatch(r'"https://github\.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/betterstack-log-query\.md#([^"]+)"', local('webhook_tls_peer_runbook_url'))

@@ -71,7 +71,7 @@ Live standing alarms over this source:
 - **`logtail_exploration_alert.webhook_tls_peer_absent`** (#13782 / ADR-346, evaluated every 300 s over a 900 s window,
   1800 s confirmation) — `soleur-webhook-tls-peer-absent-prd`. **What it means:** no watched connector holder (the holders
   in `var.tunnel_connector_holders`, the terminator host excluded) had a `peer_sessions` token with n>=1 in `web-1`'s
-  health rows: no connector is reaching `web-1:9443`. It pages about 56-66 min after the last session. Causes: a
+  health rows: no connector is reaching `web-1:9443`. It pages about 55-70 min after the last session. Causes: a
   connector rejected the config push and kept the old `:9000` rule (a missing anchor file lands here), a holder's
   anchor does not verify `web-1`'s certificate (wrong or stale CA), or no `deploy.` traffic reached a connector in the
   window. The routine traffic is the in-app watchdog dispatch clock (`watchdog-dispatch-clock.ts`, every 15 min, on both
