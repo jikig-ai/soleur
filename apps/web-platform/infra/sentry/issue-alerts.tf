@@ -219,7 +219,7 @@ resource "sentry_alert" "auth_per_user_loop" {
 # directive is absent from the `sshd -T` effective config or `-T` could not run. The rehearsal
 # row that carried the F11 measurement ("Unit sshd.service not found.") reached no rule at all;
 # the op-contract test now derives the emitter's warning vocabulary and set-compares it here.
-# `git_data_boot_fatal` above filters twelve stage values and neither is among them, and the rung-2
+# `git_data_boot_fatal` below filters fourteen stage values and neither is among them, and the rung-2
 # rehearsal's `_sentry_consult` is pinned to level:fatal BY DESIGN — its job is catching a boot
 # death the Better Stack read missed. ADR-198 states this plainly: as shipped, the mirror was "a
 # queryable record for whoever is already looking", which is a weaker claim than "not silent".
@@ -253,7 +253,8 @@ resource "sentry_alert" "auth_per_user_loop" {
 # from the provider docs: `frequency` -> `frequency_minutes`; `project` -> `monitor_ids`;
 # `conditions_v2.event_frequency{comparison_type="count"}` -> `trigger_conditions.
 # event_frequency_count` (proven at `git_data_boot_fatal` with the identical
-# `interval = "1h", value = 0`); `filter_match = "any"` -> `logic_type = "any-short"`, which is
+# `interval = "1h", value = 0`, until #13890 moved that block to an empty trigger group,
+# #13559); `filter_match = "any"` -> `logic_type = "any-short"`, which is
 # what LIVE carries — see below; `IS_IN` -> `match = "in"` with the SAME comma-joined string;
 # `IssueOwners`/`NoOne` -> `issue_owners`/`NoOne` (proven together at `byok_cap_exceeded`).
 #
@@ -1212,14 +1213,22 @@ resource "sentry_alert" "gh_pages_cert_reissue_failed" {
 # human SSH path (git-shell + three command=/no-pty forced commands), no console, and no log
 # shipper — so an unrouted Sentry event is the ONLY trace of a failed boot, read by nobody.
 #
-# `value = 0`. That comparison is a STRICT `>`, so `value = 1` means ">1 event in the interval".
-# git-data emits into a FRESH group: the host has never existed, so its first-ever boot fatal is
-# BY DEFINITION the first event in that group and `value = 1` would NOT page for it — the
-# failure class the ci_deploy_ghcr_fallback comment above warns about. When this rule was written,
+# EMPTY trigger group (#13559; migrated in #13890, which edited this block's stage rows; the
+# git_data_unavailable shape). It always fires, so a matching event pages unless the same (rule,
+# issue group) paged within `frequency_minutes`; the first event of a group pages at once.
+# git-data-emit sends the caller's message with no fingerprint, so issue groups follow the
+# message, not the stage: most stages send `git-data $STAGE FAILED`, and some emit several
+# distinct messages. The rule has no label filter, so rehearsal hosts share these groups with prd:
+# a rehearsal fatal can absorb a prd page of the same message within `frequency_minutes`. The old
+# `event_frequency_count {1h, value = 0}` trigger (count > 0, true on every event) paged the same
+# way, and Sentry now refuses that trigger on any write (HTTP 400, Guard 5). The first-event
+# property is load-bearing: a new message, or a new failure class, lands in a group of its own,
+# and a threshold trigger (`value = 1`, a STRICT `>`) would NOT page its first event — the failure class the
+# ci_deploy_ghcr_fallback comment above warns about. When this rule was written,
 # web_terminal_boot_fatal (below) used `value = 1` on the argument that its shared
 # `soleur-boot-emit` group is always already hot. That argument did not cover its `pull` stage,
 # which rides its own group, and the one seed fatal in 30 days could not page (#8036 1d); it has
-# used `value = 0` since, following THIS rule's precedent. Do not copy a `value = 1` onto a rule
+# used `value = 0` since, following THIS rule's precedent. Do not put a threshold on a rule
 # whose first event can land in a group of its own.
 #
 # `logic_type = "any"`: these stages are alternatives, not conjuncts — one boot dies at one
@@ -1232,8 +1241,8 @@ resource "sentry_alert" "gh_pages_cert_reissue_failed" {
 # would page on every healthy boot.
 #
 # (#8210) `luks_reopen_ok` is deliberately ABSENT for the same reason, and the reason is
-# load-bearing: this rule has NO `level` condition — its filters are `stage` rows under
-# `event_frequency_count value = 0` — so an `info` row on a routed stage would page the host's
+# load-bearing: this rule has NO `level` condition — its filters are `stage` rows under an
+# empty trigger group that always fires — so an `info` row on a routed stage would page the host's
 # only fatal channel on every healthy reboot. The reopen's SUCCESS row therefore lives on its
 # own unrouted stage, and its FAILURE row (`luks_reopen`, emitted once by the OnFailure
 # reporter with action=<phase>) plus the runcmd arm item's fatal (`gitdata_luks_reopen_arm`)
@@ -1250,9 +1259,7 @@ resource "sentry_alert" "git_data_boot_fatal" {
   frequency_minutes = 24
   monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
 
-  trigger_conditions = [
-    { event_frequency_count = { interval = "1h", value = 0 } },
-  ]
+  trigger_conditions = []
 
   action_filters = [
     {
@@ -1270,6 +1277,13 @@ resource "sentry_alert" "git_data_boot_fatal" {
         { tagged_event = { key = "stage", match = "eq", value = "gitdata_nftables_metadata" } },
         { tagged_event = { key = "stage", match = "eq", value = "gitdata_luks_reopen_arm" } },
         { tagged_event = { key = "stage", match = "eq", value = "luks_reopen" } },
+        # (#13890, keyward B-2) The two birth fetches: the sha256-pinned keyward-host binary
+        # (keyward_host_dl) and the three liveness release assets (liveness_fetch, CTO T1). Both are
+        # non-blocking (the boot continues on the Doppler path, and without the liveness timer), so
+        # this page is the only signal that the host booted without them. The keyward reopen and
+        # enroll stages are deliberately NOT here: they route to git-data-keyward below (T10).
+        { tagged_event = { key = "stage", match = "eq", value = "keyward_host_dl" } },
+        { tagged_event = { key = "stage", match = "eq", value = "liveness_fetch" } },
       ]
       actions = [
         { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
@@ -2077,7 +2091,8 @@ resource "sentry_alert" "web_private_nic_boot_gate" {
 # #8651 dark boot, WEB-PLATFORM-4T, 2026-09-23T20:10:21Z, stage=pull, fatal) was one event in its
 # own group, so `> 1` could never page it. `value = 0` fires on the first event of ANY group,
 # which is safe here only because every condition above is failure-only — the same precedent
-# git_data_boot_warning (and git_data_boot_fatal) already follow. Do not raise it back to 1.
+# git_data_boot_warning follows (git_data_boot_fatal, too, now as an empty trigger group with the
+# same first-event property, #13559). Do not raise it back to 1.
 #
 # Distinct `frequency_minutes = 24` avoids Sentry POST-time exact-duplicate dedup (taken: 5,10-23,30,60-62).
 # Events carry stage/host_id/region tags. FROM THE FIRST HOST BORN on an image containing #6969
@@ -2475,8 +2490,9 @@ resource "sentry_alert" "workspaces_luks_drift" {
 # so for a NEW or edited rule the fleet-independent setting is `trigger_conditions = []`;
 # README.md "Trigger conditions Sentry accepts".)
 #
-# web_terminal_boot_fatal (above) and git_data_boot_fatal use value = 0 for the same reason. Do
-# not raise any of them: a strict `>` over a threshold of 1 cannot page a single event in a group
+# web_terminal_boot_fatal (above) uses value = 0 for the same reason, and git_data_boot_fatal an
+# empty trigger group (#13559), which fires on the first event too. Do not raise any of them:
+# a strict `>` over a threshold of 1 cannot page a single event in a group
 # of its own, which is exactly what a first-ever terminal boot is.
 #
 # CHANGE-TRIGGER. Do not raise above 0 without re-deriving against the surviving emitters'
@@ -3508,6 +3524,128 @@ resource "sentry_alert" "keyward_refusal_or_watch" {
       conditions = [
         { tagged_event = { key = "component", match = "eq", value = "keyward" } },
         { tagged_event = { key = "event", match = "in", value = "refusal,clone_evidence,control_unreachable,deploy_mismatch,watch_blind,deploy_seen" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# ── git-data host side of keyward (#13890, slice B-2, ADR-341 amendment 2026-12-14) ─────────────
+# The git-data host asks keyward for its LUKS passphrase at every reopen and enrolls at birth. Its rows come
+# through git-data-emit (the host emitter, not the Worker), so they carry `stage` and `label`, never
+# `component=keyward`, and the two keyward rules above cannot see them. Three rules, split by emission
+# cadence (CTO R1, R2):
+#   git-data-keyward           a per-boot failure: luks_reopen_fallback (keyward failed, Doppler opened the
+#                              volume; class and reason in the message) or keyward_enroll (the birth enroll
+#                              failed, so R was never escrowed).
+#   git-data-keyward-hygiene   kw_warn=1 on an info row: swap present, keyslots >= 16 (around 29 slots a
+#                              correct R cannot open inside OpenGrace), or a prd reopen that found the host
+#                              unenrolled (exit 19, D5: after B-2 that means a failed birth enroll or an
+#                              unpaired replace, and the single birth page can be lost).
+#   git-data-keyward-unpaired  keyward_unpaired_replace, the once-only audit event of an override replace:
+#                              no keyward window, or a paired replace past an unreadable Sentry B-3 rule
+#                              (b3_rule=unreadable, D-2) (scripts/lib/git-data-keyward-preconditions.sh).
+#
+# EVERY RULE IS `all(label eq prd, …)`. The rung-2 rehearsal host renders with KEYWARD_LABEL=rehearsal and
+# emits the same stages; a rehearsal failure is read from the rehearsal workflow's own evidence step. Rehearsal
+# error rows can still reach git-data-boot-fatal (birth stages) and the vendor-default high-priority workflow;
+# the rehearsal runbook names both channels. The success rows (luks_reopen_ok, keyward_enroll_ok) are on NO
+# stage rule: git_data_boot_fatal has no level condition, and the kw_warn rule is how an info row pages.
+#
+# TRIGGER: an empty trigger group (`trigger_conditions = []`, #13559), as git_data_boot_fatal: it always fires,
+# so a matching row pages unless the same (rule, issue group) paged within `frequency_minutes`. git-data-emit
+# sends the caller's message with no fingerprint, and the callers put the stage, class and reason in it, so each
+# distinct message is its own issue group: a fallback alternating two classes pages once per class per window.
+# A recurring message lands in its already-open group, where a lifecycle trigger would not fire again, and Sentry
+# refuses the old `event_frequency_count {1h, 0}` trigger on any write (Guard 5). Resolve each open issue, never
+# archive (an archived issue fires no trigger).
+# FREQUENCIES 50, 9 and 8 are free in this root (taken: 5-7, 10-49, 60-63, 120, 240, 360, 720, 1440-1442) and
+# distinct, so Sentry's POST-time duplicate dedup (action shape + frequency) never merges two of them.
+# Contract: test/sentry-git-data-keyward-op-contract.test.ts (stage sets derived from the three emitters).
+resource "sentry_alert" "git_data_keyward" {
+  organization      = var.sentry_org
+  name              = "git-data-keyward"
+  enabled           = true
+  frequency_minutes = 50
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "label", match = "eq", value = "prd" } },
+        { tagged_event = { key = "stage", match = "in", value = "luks_reopen_fallback,keyward_enroll" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# kw_warn=1 is set by the emitters only (git-data-luks-reopen.sh on the reopen row; keyward-enroll.sh on the
+# keyward_enroll_ok row, which carries the swap check at birth because a birth has no reopen row). The level of
+# those rows stays info; this rule is what makes them page, prd only.
+resource "sentry_alert" "git_data_keyward_hygiene" {
+  organization      = var.sentry_org
+  name              = "git-data-keyward-hygiene"
+  enabled           = true
+  frequency_minutes = 9
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "label", match = "eq", value = "prd" } },
+        { tagged_event = { key = "kw_warn", match = "eq", value = "1" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# A once-only audit event (CTO R1): a git-data replace that ran with `unpaired_replace=true` because keyward was
+# unreachable. It falls back to the pre-B-2 Doppler posture and resets slice C's 14-day clock (CPO N1). Kept off
+# git-data-keyward so a per-boot signal's throttle can never swallow it. The CI emitter (the preconditions lib)
+# also writes a Better Stack row and, when a sink fails, an UNAUDITED annotation (D3a: no GitHub-issue sink).
+# The same stage carries a b3_rule=unreadable bypass (D-2). The runbook routes this stage to breach triage
+# (knowledge-base/legal/breach-register.md).
+resource "sentry_alert" "git_data_keyward_unpaired" {
+  organization      = var.sentry_org
+  name              = "git-data-keyward-unpaired"
+  enabled           = true
+  frequency_minutes = 8
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "stage", match = "eq", value = "keyward_unpaired_replace" } },
+        { tagged_event = { key = "label", match = "eq", value = "prd" } },
       ]
       actions = [
         { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },

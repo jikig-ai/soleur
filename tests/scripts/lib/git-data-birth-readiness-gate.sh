@@ -552,6 +552,16 @@ git_data_rung2_bound_files() {
   local _n_payloads=0
   while IFS= read -r _f; do
     [[ -n "$_f" ]] || continue
+    # (B-2) THE ONE TOLERATED ABSENCE: a payload that does not EXIST (not merely unreadable)
+    # and whose very path main.tf guards with `fileexists("${path.module}/<same>")`. The render
+    # then takes the absent branch and reads nothing from it, so the file is not an input of
+    # what ships; omitting it binds exactly what renders. Sound for the digest because the
+    # moment the file lands the roster changes, and with it the hash. Shipped instance: the
+    # keyward-host pin (apps/keyward/host/keyward-host.sha256) before operator act O1.
+    if [[ ! -e "${module_dir}/${_f}" && ! -L "${module_dir}/${_f}" ]] \
+      && grep -qF "fileexists(\"\${path.module}/${_f}\")" <<<"$_stripped"; then
+      continue
+    fi
     if [[ ! -r "${module_dir}/${_f}" ]]; then
       echo "git_data_rung2_bound_files: ABORT — ${module_tf} references payload '${_f}', but '${module_dir}/${_f}' cannot be read (absent, or present and unreadable). That payload renders into user_data, so hashing without it would bind the evidence to fewer files than ship. Fail-closed."
       return 1
@@ -675,7 +685,7 @@ git_data_rung2_user_data_sha256() {
 # (#7226, ADR-237) host_ssh_ed25519_private_key / host_ssh_ed25519_public_key join as IDENTITY
 # divergences: the rehearsal mints its own SSH host key (it must never hold production's), and
 # what boots with it — the ssh_keys install and the boot proof — is template text the hash binds.
-GIT_DATA_RUNG2_DIVERGENCE_ALLOWLIST="host_name git_data_volume_id git_data_luks_volume_id doppler_token doppler_config_name git_transport_pubkey git_provision_pubkey git_remove_pubkey host_ssh_ed25519_private_key host_ssh_ed25519_public_key"
+GIT_DATA_RUNG2_DIVERGENCE_ALLOWLIST="host_name git_data_volume_id git_data_luks_volume_id doppler_token doppler_config_name git_transport_pubkey git_provision_pubkey git_remove_pubkey host_ssh_ed25519_private_key host_ssh_ed25519_public_key keyward_label"
 
 # ── GUARD 4 (#8043 NFR2): A VOIDED ATTESTATION CANNOT BE MADE TO LOOK FRESH ──────────
 #

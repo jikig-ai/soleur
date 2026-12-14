@@ -63,6 +63,7 @@
   "hcloud_network",
   "hcloud_network_subnet",
   "hcloud_placement_group",
+  "hcloud_primary_ip",
   "hcloud_server",
   "hcloud_server_network",
   "hcloud_ssh_key",
@@ -966,7 +967,7 @@
    "in_transit": {
     "tls": "https / TLS 1.2+ at the Cloudflare edge of the dedicated keyward account; the CLI's Bun fetch and curl/OpenSSL 3.5+ negotiate TLS 1.3 with hybrid X25519MLKEM768 by default",
     "cert_verification": "on",
-    "does_not_defend": "a compromised operator machine; Cloudflare terminates TLS and sees admin envelopes (signed, not secret) and, for ack-recovery, nothing secret (R is decrypted locally); a classical-only admin call: the edge also accepts TLS 1.2 and classical groups, and ordinary admin calls are not forced to PQ per call (only deploy and smoke check the group); a runtime upgrade that drops the hybrid group, caught only at the next deploy; Terraform's connection to api.cloudflare.com, which carries the deploy token and the script, and slice B's host release call, which keeps its own requirement (#13762)",
+    "does_not_defend": "a compromised operator machine; Cloudflare terminates TLS and sees admin envelopes (signed, not secret) and, for ack-recovery, nothing secret (R is decrypted locally); a classical-only admin call: the edge also accepts TLS 1.2 and classical groups, and ordinary admin calls are not forced to PQ per call (only deploy and smoke check the group); a runtime upgrade that drops the hybrid group, caught only at the next deploy; Terraform's connection to api.cloudflare.com, which carries the deploy token and the script, and the git-data host's release and enroll calls, which are fail-closed PQ on the client and have their own row (git-data host -> keyward.soleur-keyward.workers.dev, #13890)",
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "1.2",
     "pqc_kex": "classical-exception",
@@ -979,6 +980,32 @@
     }
    }
   },
+ {
+  "connection": "git-data host -> keyward.soleur-keyward.workers.dev",
+  "enforced_at": "apps/keyward/host/internal/wire/transport.go (keyward-host's TLS client: TLS 1.3 only, CurvePreferences X25519MLKEM768 only, the negotiated group checked before any request byte, IPv4-only dial to the config ORIGIN) and apps/keyward/host/internal/wire/roots.go (RootCAs = the embedded roots only); run by apps/web-platform/infra/git-data-luks-reopen.sh (unlock) and apps/web-platform/infra/keyward-enroll.sh (enroll) under env -i, the binary sha256-checked against the committed keyward-host pin before every run",
+  "in_transit": {
+   "tls": "TLS 1.3 with hybrid X25519MLKEM768 only (client-enforced: no classical group is offered, so a classical-only edge fails the handshake with pq_refused, exit 10, and the host falls back to Doppler in the same boot)",
+   "cert_verification": "on",
+   "does_not_defend": "Cloudflare, which terminates TLS and runs keyward (it sees the signed release requests and, at enrollment, the age_r ciphertext; deploy custody is KEK custody, ADR-341); the phase-1 Doppler fallback, which still opens the volume over the Doppler CLI's classical TLS on any keyward failure (pages git-data-keyward) until slice C removes it; root on the running host; a substituted binary only if the pin in main is itself substituted (review and the ruleset are that control)",
+   "disclosed_as": "not-publicly-claimed",
+   "min_tls_version": "1.3",
+   "pqc_kex": "hybrid-mlkem",
+   "pqc_evidence": "[prod-unmeasured] Client-enforced by construction (the keyward-host wire tests pin TLS 1.3, the single X25519MLKEM768 curve preference and the pre-write group check); the edge offered kex=X25519MLKEM768 tls=TLSv1.3 on 2026-12-09 (#13799), and the daily chain probe (scheduled-keyward-host-watch.yml chain-probe job, go test -tags liveprobe -run TestLiveChain) re-dials it with the production client config. Not yet measured from the git-data host itself: the rung-2 rehearsal's keyward_enroll_ok and unlock_path=keyward rows (#13890 handover O3/O4) are that evidence and replace this marker."
+  }
+ },
+ {
+  "connection": "git-data host -> github.com (keyward-host and liveness release assets at first boot)",
+  "enforced_at": "apps/web-platform/infra/cloud-init-git-data.yml (bounded curl --proto =https under env -i, then sha256sum -c against the committed keyward-host pin and the git-data-userdata module's filesha256() values before install; stages keyward_host_dl and liveness_fetch page git-data-boot-fatal)",
+  "in_transit": {
+   "tls": "https / TLS 1.2+ (stock Ubuntu 24.04 curl/OpenSSL 3.0, classical groups; integrity of the downloaded bytes comes from the committed sha256, not from the transport)",
+   "cert_verification": "on",
+   "does_not_defend": "availability: a GitHub outage at birth leaves the host on the Doppler path without keyward or the liveness timer (paged); confidentiality of which public release assets the host fetched; a substituted asset only if the committed pin is itself substituted (review and the ruleset are that control)",
+   "disclosed_as": "not-publicly-claimed",
+   "min_tls_version": "1.2",
+   "pqc_kex": "vendor-blocked",
+   "pqc_evidence": "[prod-unmeasured] github.com and objects.githubusercontent.com HTTPS TLS termination is vendor-managed and classical (providers[] tls_endpoints: api.github.com expected_kex_group classical); live KEX probing tracked #13768. The assets are public and sha256-pinned, so a harvest-now-decrypt-later capture reveals nothing secret; measured from the host by the rung-2 rehearsal (#13890 handover O3/O4)."
+  }
+ },
   {
    "connection": "keyward Worker -> Sentry ingest",
    "enforced_at": "apps/keyward/worker/src/telemetry.js parseDsn() accepts only an https:// DSN; buildEvent() is an allowlist",

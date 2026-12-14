@@ -402,6 +402,9 @@ module "git_data_userdata" {
   # (#7226) The HOST key. private_key_openssh, never private_key_pem (PKCS#8 for ED25519).
   host_ssh_ed25519_private_key = tls_private_key.git_data_host_ssh.private_key_openssh
   host_ssh_ed25519_public_key  = trimspace(tls_private_key.git_data_host_ssh.public_key_openssh)
+  # (B-2, #13890) The keyward label this host enrolls and unlocks under. rehearsal.tf passes
+  # "rehearsal" (an identity divergence on the rung-2 allowlist).
+  keyward_label = "prd"
 }
 
 # (#8189, ADR-220) The git-data root key, minted in its OWN root (git-data-root-key/) so the
@@ -432,8 +435,11 @@ resource "hcloud_server" "git_data" {
   # `apt-get install git` in the bootstrap would fail. INGRESS on the public
   # interface is denied by hcloud_firewall.git_data below; transport is private-
   # net only.
+  # (keyward B-2, #13890) ipv4 is the managed primary IP (git-data-primary-ip.tf), so the
+  # address keyward's prd window pins survives a replace. Lands only through the replace.
   public_net {
     ipv4_enabled = true
+    ipv4         = hcloud_primary_ip.git_data_v4.id
     ipv6_enabled = true
   }
 
