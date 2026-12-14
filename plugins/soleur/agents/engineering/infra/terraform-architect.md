@@ -150,7 +150,7 @@ This agent handles infrastructure provisioning via Terraform only. Out of scope:
 - Drift detection (requires running `terraform plan`)
 - Application-level security (refer to soleur:engineering:review:security-sentinel agent)
 
-For HCL style, module refactoring, tests, Stacks or search/import, load `soleur:provider-skills` with provider `terraform`.
+For HCL style, module refactoring, tests, Stacks or search/import, load `soleur:provider-skills` with provider `terraform` as reference only; running commands stays out of scope. For a cloud's service behaviour, load it with provider `aws-core` or `cloudflare`.
 
 ## Sharp Edges
 
