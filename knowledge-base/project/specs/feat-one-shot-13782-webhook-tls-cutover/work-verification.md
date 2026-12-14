@@ -25,23 +25,38 @@ was then reverted to `trimprefix(local.tunnel_origin_deploy, "http://")`, and `r
 
 ## 5.5 Rollback rehearsal
 
-The partial revert per the plan's Rollback recipe was built in a scratch detached worktree on 25526e35f7. It restored from
-1c60db1657: `tunnel.tf`, the verify script, `tunnel-config-read.sh`, their fixtures, `bastion-connector-origins.lock`, the
-ledger, ADR-346, ADR-343 and C4. It also set the bastion origin row in `bastion.tf` back to `:9000`. The alert pair,
-workflow and bootstrap hunks were kept.
+The partial revert per the plan's Rollback recipe (as amended by review round 2, R2) was re-cut on the final review
+head f36a1b44db on 2026-12-15 and pushed as `revert-13782-cutover-partial` = **54a1568b1f** (one commit on
+f36a1b44db, replacing the first rehearsal's 0a1ce621c7, which branched before review round 1). What it does:
 
-| Check | Result |
+- Restores whole from 1c60db1657: `tunnel.tf`, the verify script, `scripts/lib/tunnel-config-read.sh` and their suites
+  and fixtures, `bastion-connector-origins.lock`, the ledger rows, ADR-346 (back to `adopting`), ADR-343, C4 and the
+  argv-bearer fixture.
+- Reverts only the bastion `:9443` origin row in `bastion.tf` and the `why=no_tls_origin` hunk of
+  `bastion-connector.sh` (with its test rows). The bastion CA write and the probe's anchor checks stay.
+- Removes D13 consistently (job timeout 61 back to 59, the mutex sums, the parity term and tests, the rationale
+  addendum, the postmerge watch bound 72 back to 70).
+- Sets `paused = true` on `logtail_exploration_alert.webhook_tls_peer_absent` (Guard 2b expects it), so a revert does
+  not page forever. `webhook_tls_probe_silent`, the fail-closed bootstrap and PR 2a stay.
+
+| Check (on the re-cut, after the rebase where it touched the suite) | Result |
 |---|---|
 | `verify-tunnel-ingress-origin-infradir.test.sh` | OK |
-| `betterstack-alert-structure.test.sh` | 110/110 (floor 110) |
-| `webhook-tls.test.sh` | 85/85 (floor 85) |
-| `bastion.test.sh` | 466/466 |
-| `bastion-origins-holder-swap.test.sh` | 23/23 |
 | `tunnel-origin-request-types.test.sh` / `tunnel-origin-relative-ingress.test.sh` | 5/5 / OK |
-| `terraform validate` / `terraform test` | ok / 41 passed, 0 failed |
+| `bastion.test.sh` / `bastion-connector.test.sh` / `bastion-runcmd-rehearsal.test.sh` | 466 / 40 / 250 passed |
+| `bastion-origins-holder-swap.test.sh` | 23/23 |
+| `webhook-tls.test.sh` / `betterstack-alert-structure.test.sh` | 115/115 / 110/110 |
+| `inngest-cutover-flip-silent-alert.test.sh` / `web-hosts-generic.test.sh` | 170/170 / 87 (KEY_CEIL back to 436) |
+| `guard-vacuity-floor.test.sh` / `lint-encryption-posture.test.sh` / repo-sweep | 32 / 394 / PASS |
+| `test-argv-bearer-sweep` / bun parity + workflow-file-size | 831 / 627 passed |
+| `terraform fmt -check` / `validate` / `test` | 0 / valid / 41 passed |
 
-The ready revert branch is `revert-13782-cutover-partial` (0a1ce621c7, pushed). Because CI runs only on PRs, rebase it
-onto `main` after PR 2b merges and open its PR only if an incident calls for it.
+Known residual on the revert: `webhook_tls_terminator_ip` parses `local.tunnel_origin_deploy` as `https://<ip>:<port>`,
+so on the restored `http://` origin it evaluates to `"http"`. It changes nothing while the alert is paused (the only
+holder is web-2, so nothing is excluded); unpausing the alert on `:9000` would need that local fixed first.
+
+Because CI runs only on PRs, rebase the branch onto `main` after PR 2b merges and open its PR only if an incident calls
+for it.
 
 The rehearsal turned up a flake in this branch's own Guard 4 test. G4.2's 1-day "expiring" anchor passed
 `-checkend 86400` when it was checked within its mint second (OpenSSL 4.1.1), and the suite exited 1. Fixed in
