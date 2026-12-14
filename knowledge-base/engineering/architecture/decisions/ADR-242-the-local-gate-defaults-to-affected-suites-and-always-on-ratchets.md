@@ -5,6 +5,7 @@ date: 2026-09-18
 amends: ADR-181, ADR-183, ADR-196, ADR-133
 related_adrs: [ADR-181, ADR-183, ADR-196, ADR-133, ADR-177, ADR-312]
 amended_by:
+  - "#14136 (2026-12-14) — the workflow-consumers selector runs its selection in a bounded pool (fixed width 4, chain/free/star over test-suite-lanes.sh tokens, least-loaded in selection order); named rows pass a static cost admission (reason=cost); census-check adds census-wall beside the unchanged 450000 ms work sum; --jobs 1 is the byte-identical serial reference; the lane retains the member log on PASS; see ## Amendment — 2026-12-14 (#14136)"
   - "#12728 (2026-12-12) — delegated runner budget expiry emits AFFECTED_GATE_BUDGET_EXPIRED on stdout for armed rc=124 (including failed-before-budget), prints a stdout deadline explanation on failed-before-budget, and scopes rc=137 'deferral still applies' strictly to budget-deferred; see ## Amendment — 2026-12-12 (#12728)"
   - "#13762 (2026-12-11) — the ratchet lane gains the `workflow-consumers` conditional member (selector, census registry, cap 12 over name-matched suites only, the branch-side change list) and the `UNMEASURED` verdict (exit 3: every non-PASS member a TIMEOUT sampled at load1 > cores; one retry with raised bounds); ready still requires PASS; the required `test` context stays the merge gate; see ## Amendment — 2026-12-11 (#13762)"
   - "#13707 (2026-12-08) — the pre-push ratchet lane now gates ship's `gh pr ready` (a `RATCHET_LANE verdict=PASS` on the pushed head), never merge; the required `test` context stays the merge gate; a lane RED that main's own CI also shows routes to red-on-main-quarantine.md; see ## Amendment — 2026-12-08 (#13707)"
@@ -1257,3 +1258,49 @@ unarmed. This amendment closes both attribution gaps in the delegated runner `12
 ## Addendum — 2026-12-13 (#14096)
 
 - 2026-12-13: The ratchet lane's branch-touched suite tier gains a fourth SKIP class, `reason=ci-step-only workflow=<file>.yml`, which narrows "the lane makes CI-only failure classes visible locally" (the merged-tree paragraph above). A branch-touched suite in no test-all group is skipped when a merged-tree `.github/workflows/*.yml` whose top-level `on:` names `pull_request` or `merge_group` executes it from a `run:` value in command position, followed only by plain arguments, and only while the membership probe is healthy; a failed scan runs the suite with a `ci-step-scan=degraded` receipt. Such a suite is then judged by that workflow's PR check, not by the `test` context (which never runs a group-less suite), so the ADR-183 reaffirmation above does not cover it; for 31 of the 33 measured suites that check is not required. Accepted gaps, where the scan can still skip a suite CI does not run or does not gate: job or step `if:`, `continue-on-error`, `working-directory`, `on.pull_request` `paths`/`types`/`branches` filters, and shell control flow inside a run block (`set +e`, an earlier `exit`, `if`/`case`, an uncalled function, a group or loop closed by `|| true`, a group, subshell or loop closed by a pipe or `&`, a left `&&` guard, heredoc bodies, a custom `shell:`). The skip is judged only over workflow files written in a YAML subset the scan reads (plain keys and list items (a dash and a space) with values closed on their line, block scalars); a structure line outside it refuses that whole file, well-formedness is not checked (a workflow GitHub rejects for duplicate keys or bad indentation can still skip; it fails visibly on the PR, #14107), three valid-YAML shapes that still skip are filed in #14112, a `run:` key counts only on an item of a job's `steps:` list, and a run value holding a quote, backslash or backtick is refused. The census on origin/main 69b2a43395 is unchanged at 33 under that subset. Measured on origin/main 69b2a43395: 33 suites take the class. Rulings and evidence: `knowledge-base/project/specs/archive/20261213-190529-feat-one-shot-14096-ratchet-lane-ci-step-only/decision-challenges.md`. The follow-up issue for step/job gating and for blocking ship on a red non-required naming check is linked there.
+
+## Amendment — 2026-12-14 (#14136)
+
+The `workflow-consumers` member ran every selected suite one at a time. The census rows alone cost about 448 s of CI
+time (`census-budget total_ms=448456`), and this host runs them 2x to 2.8x slower than CI (4.5x on the two heaviest
+suites at load above twice the core count), so every branch that edited a workflow ended
+`ABORT reason=budget-exceeded retry=load` at the 900 s conditional bound. This amendment changes how the member runs
+its selection. No bound, ceiling or census row moves. The rulings (D1-D8, R1-R11, R1a, R1b, DP1-DP4) and their
+reasons are in
+`knowledge-base/project/specs/feat-one-shot-14136-workflow-consumers-bound/decision-challenges.md`; they are not
+restated here.
+
+- **The pool.** `scripts/workflow-consumer-suites.sh --run` runs the selection 4 wide. It uses the lane tokens of
+  test-all's own parallel pool (`scripts/lib/test-suite-lanes.sh`): every token-bearing row runs in turn on one chain
+  worker, token-free rows go least-loaded to three free workers in selection order, and a `*` row runs alone after
+  every worker is reaped. Workers stay in the member's process group, forward TERM to their suite, and the selector
+  waits for them before it exits, so the lane's group kill and its `-k` KILL still reach every suite. A suite's
+  verdict is an rc file that must read exactly `0`. `--jobs N` overrides the width; `--jobs 1` is the old serial loop,
+  byte-identical apart from its new `done:` lines.
+- **Named-row cost admission.** On the pool path a name-matched suite runs only while its worker's modelled load, in
+  CI ms from the durations table, stays at or below `CENSUS_WALL_MS`. A suite that does not fit prints
+  `dropped suite=<f> workflow=<w> reason=cost`, and CI runs it. Census rows are never dropped. The cut is static and
+  printed, like `--cap`, so F4b''s objection to a runtime budget does not apply.
+- **`census-wall`.** `--census-check` keeps the `census-budget` line byte-identical and adds
+  `census-wall ms=<largest worker + star sum> jobs=4 limit_ms=<CENSUS_WALL_MS>`, which exits 2 as
+  `census-wall-over-budget` above the limit. The remedy is a reasoned `lane_declare` for a false `lock:test-all`, or
+  an `exclude ... cost:` row for the heaviest chain census row; never a higher limit. At this amendment the census
+  models `census-wall ms=157107` against a work sum of 448456 ms.
+- **`CENSUS_WALL_MS`.** It starts at 270000 = (900 s - 90 s of probes) / 3x. R10 lowers it to
+  floor((900 - 90) / chain slowdown) x 1000 when a valid acceptance run measures a chain slowdown above 3x.
+  TBD (Phase 4): the A1-A3 measurement table, the measured chain slowdown, and the final `CENSUS_WALL_MS` with its
+  derivation and run ids.
+- **The selector suite's own price.** `scripts/suite-durations.tsv` prices `scripts/workflow-consumer-suites` with an
+  `estimate` row (DP1), not the 60000 ms floor price. A `keyward-host.yml` or `main-health-monitor.yml` edit
+  name-selects that suite, but a workflow edit cannot turn it red, so admission may cost-drop it locally (CI runs it
+  on every PR). The floor price would have let the grown suite overrun the member's bound.
+- **The lane keeps the member's log on PASS** (`tally_member`), so every later run carries measured per-suite times
+  (`done: <f> rc=<n> seconds=<s>`), and so do the `pool`, `assign` and `drain` lines with their load samples.
+- **Unchanged.** The lane argv, `COND_TIMEOUT` (900 s), `CENSUS_BUDGET_MS` (450000), every census row's
+  classification, and the required `test` context as the only merge gate.
+
+Alternatives considered: a member bound derived from census cost times a measured slowdown (rejected, D1: about
+8 more minutes on every workflow PR and about 1400 of the lane's 1800 s budget); a lower census budget with the
+heaviest rows moved to `exclude cost:` (rejected, D1: about 9 rows go, including the #13884 incident suite); a
+backfill scheduler ported from test-all (rejected, D2: every token row shares `lock:test-all`, so it would build the
+same chain); a core-derived width (rejected, R2: `--census-check` would become host-dependent).
