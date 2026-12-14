@@ -862,22 +862,26 @@ _mk span 'sub_overwrite_prd() {' 'sub_overwrite_prd() {
 mut_caught span chk_happy "$MUT" overwrite-prd
 
 # --- FH4: floor --------------------------------------------------------------------------------
-# Exactly one column-0 `print_results <N>` call, no bare one, and N at least R2P4F_FLOOR_MIN.
-R2P4F_FLOOR_MIN=153
+# The assertion-count floor first: the literal bound and the counter sum sit on the simple-assignment
+# lines directly above the `if`, so the vacuity meta-guard (scripts/guard-vacuity-floor.test.sh) can
+# build its mutant; it reports by printf + exit 1, never through ok()/ko(). It runs before the one
+# FH4 assertion below, so its bound is print_results' N minus that one row.
+# shellcheck disable=SC2031  # the real counters; only the I.6 probe ran in a subshell
+_fh4_ran=$((PASS + FAIL))
+R2P4F_FLOOR_MIN=152
+if ((_fh4_ran < R2P4F_FLOOR_MIN)); then
+  printf 'FH4: %d assertions ran, floor is %d\n' "$_fh4_ran" "$R2P4F_FLOOR_MIN"
+  exit 1
+fi
+# Then exactly one column-0 `print_results <N>` call, no bare one, and N above R2P4F_FLOOR_MIN.
 _self="${BASH_SOURCE[0]}"
 _floor_lines="$(grep -cE '^print_results [0-9]+$' "$_self" || true)"
 _bare_lines="$(grep -cE '^[[:space:]]*print_results[[:space:]]*$' "$_self" || true)"
 _floor_val="$(sed -n 's/^print_results \([0-9][0-9]*\)$/\1/p' "$_self" | head -1)"
 _floor_ok=0
-if [[ "$_floor_lines" == 1 && "$_bare_lines" == 0 && -n "$_floor_val" ]] && ((_floor_val >= R2P4F_FLOOR_MIN)); then
+if [[ "$_floor_lines" == 1 && "$_bare_lines" == 0 && -n "$_floor_val" ]] && ((_floor_val > R2P4F_FLOOR_MIN)); then
   _floor_ok=1
 fi
-assert_eq 1 "$_floor_ok" "FH4: one print_results <N> with N >= $R2P4F_FLOOR_MIN, no bare call (floored=$_floor_lines bare=$_bare_lines N=${_floor_val:-none})"
-# shellcheck disable=SC2031  # the real counters; only the I.6 probe ran in a subshell
-if ((PASS + FAIL < R2P4F_FLOOR_MIN)); then
-  # shellcheck disable=SC2031  # as above
-  printf 'FH4: %d assertions ran, floor is %d\n' "$((PASS + FAIL))" "$R2P4F_FLOOR_MIN"
-  exit 1
-fi
+assert_eq 1 "$_floor_ok" "FH4: one print_results <N> with N > $R2P4F_FLOOR_MIN, no bare call (floored=$_floor_lines bare=$_bare_lines N=${_floor_val:-none})"
 
 print_results 153

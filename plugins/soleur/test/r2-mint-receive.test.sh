@@ -29,7 +29,7 @@
 #   M10 id write ok, secret write fails, `ok` printed     -> M10.* (doppler-fail, no readback)
 #   MH1 keys reordered, extra whitespace must PASS        -> MH1.*
 #   MH2 a fake doppler that records nothing must RED      -> MH2.* (the dispatch oracle fails)
-#   MH3 an assertion-count floor                          -> floor_check (printf + exit 1)
+#   MH3 an assertion-count floor                          -> the R2MR_FLOOR block at the tail (printf + exit 1)
 # Extra rows: SHAPE.* (other malformed bodies), SEAM.* (seam refusal), ARGS.*, ORIGIN.* (CORS for
 # the dashboard-origin fetch), RB.* (readback-fail), PATH.* (no seam), DISK.* (no value on disk).
 #
@@ -75,16 +75,6 @@ RECEIVER="${R2MR_SUITE_RECEIVER:-$REPO_ROOT/scripts/r2-mint-receive.py}"
 PY=/usr/bin/python3
 
 echo "=== r2-mint-receive.py (Guard 4) ==="
-
-# floor_check <min>: the assertion-count floor (MH3), reported by printf and exit 1, never by a helper.
-floor_check() {
-  local ran=$((PASS + FAIL))
-  if ((ran < $1)); then
-    printf 'FLOOR TRIPPED: %s assertion(s) ran, expected at least %s; this is NOT a pass\n' "$ran" "$1"
-    exit 1
-  fi
-  return 0
-}
 
 # --- PRE: missing tools fail, never skip -----------------------------------------------------------
 for tool in "$PY" /usr/bin/curl /usr/bin/timeout /usr/bin/sha256sum /usr/bin/od /usr/bin/env; do
@@ -363,11 +353,16 @@ assert_eq "0/1" "$got" "instrument: assert_eq counts a mismatch as a failure"
 got="$( (PASS=0; FAIL=0; assert_eq a a x >/dev/null; printf '%s/%s' "$PASS" "$FAIL") )"
 assert_eq "1/0" "$got" "instrument: assert_eq counts a match as a pass"
 assert_eq "01" "$(tv 1 -eq 1)$(tv 1 -eq 2)" "instrument: tv prints 0 for a true test and 1 for a false one"
-rc=0; (PASS=0; FAIL=0; floor_check 3) >/dev/null 2>&1 || rc=$?
-assert_eq 1 "$rc" "MH3: floor_check exits 1 when fewer assertions ran than the floor"
-rc=0; (PASS=3; FAIL=0; floor_check 3) >/dev/null 2>&1 || rc=$?
-assert_eq 0 "$rc" "MH3: floor_check passes a run that meets the floor"
-rc=0; (PASS=0; FAIL=0; export SKIPPED=0; print_results 5) >/dev/null 2>&1 || rc=$?
+# MH3 drives the REAL floor block (the column-0 `r2mr_ran=` line through its `fi` at the tail of
+# this file), not a copy, so the self-test cannot pass while the floor that runs is broken.
+floor_src="$(sed -n '/^r2mr_ran=/,/^fi$/p' "${BASH_SOURCE[0]}")"
+rc=0; (PASS=0; FAIL=0; eval "$floor_src") >/dev/null 2>&1 || rc=$?
+assert_eq 1 "$rc" "MH3: the tail floor block exits 1 when fewer assertions ran than the floor"
+rc=0; (PASS=999; FAIL=0; eval "$floor_src") >/dev/null 2>&1 || rc=$?
+assert_eq 0 "$rc" "MH3: the tail floor block passes a run that meets the floor"
+rc=0
+# shellcheck disable=SC2030  # a subshell on purpose: the probe must not touch the real counters
+(PASS=0; FAIL=0; export SKIPPED=0; print_results 5) >/dev/null 2>&1 || rc=$?
 assert_eq 1 "$rc" "MH3: print_results <N> fails a run with zero assertions"
 assert_eq 1 "$(needle_hits "a zz b" yy zz)" "instrument: needle_hits finds a planted needle"
 assert_eq 0 "$(needle_hits "a zz b" yy)" "instrument: needle_hits is quiet without one"
@@ -606,6 +601,14 @@ done
 assert_eq 0 "$hits" "DISK: zero files under the suite root hold a value or the canary"
 assert_eq 0 "$(tv "$RUN_N" -ge 30)" "DISK: at least 30 receiver runs executed (got $RUN_N)"
 
+# The assertion-count floor (MH3): a literal bound directly above a column-0 `if`, reported by printf
+# and exit 1, never through a verdict helper, so a neutered assert_eq cannot disarm it and the
+# vacuity meta-guard (scripts/guard-vacuity-floor.test.sh) can build its mutant.
+# shellcheck disable=SC2031  # the real counters; only the instrument probes ran in a subshell
+r2mr_ran=$((PASS + FAIL))
 R2MR_FLOOR=182
-floor_check "$R2MR_FLOOR"
+if ((r2mr_ran < R2MR_FLOOR)); then
+  printf 'FLOOR TRIPPED: only %s assertions ran, expected at least %s; this is NOT a pass\n' "$r2mr_ran" "$R2MR_FLOOR" >&2
+  exit 1
+fi
 print_results 182
