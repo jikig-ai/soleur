@@ -486,8 +486,8 @@ g3row "P2: a config-level noTLSVerify true (inherited by a deploy. rule that omi
 cfg_mut '.result.config.ingress[0].originRequest.bastionMode = true'; g3run
 g3row "P5: bastionMode true on the deploy. rule reds" 'p_tls_red bastionMode true'
 cfg_mut '.result.config.originRequest = {caPool: "/etc/soleur/other.pem"}'; g3run
-g3row "P11: a config-level caPool reds, saying it cannot reach the deploy. hop (that rule's caPool is exact) but changes every other rule" \
-  'p_cfg_red caPool "\"/etc/soleur/other.pem\"" && grep -qF "it does not reach the deploy. hop (that rule'"'"'s own caPool is checked exactly), but every OTHER rule without its own caPool would inherit it" "$G3/out" && ! grep -qF "every rule without its own caPool inherits it" "$G3/out"'
+g3row "P11: a config-level caPool reds on its own message (the deploy. rule's caPool outranks it only when set), not the generic config one" \
+  'p_cfg_red caPool "\"/etc/soleur/other.pem\"" && grep -qF "every rule without its own caPool inherits it (the deploy. rule'"'"'s own caPool, checked exactly above, outranks it only when set)" "$G3/out" && ! grep -qF "inherits it, and " "$G3/out" && ! grep -qF "does not reach the deploy. hop" "$G3/out"'
 # (#13782 Q6) One JSON line per rule: a comma stays inside its value, null is absent, a string "false" is not false.
 cfg_mut '.result.config.ingress[0].originRequest.caPool = "/etc/soleur/webhook-tls-ca.pem,/etc/soleur/webhook-tls-ca.pem"'; g3run
 g3row "Q6a: a comma inside caPool is one value, and it reds" 'p_tls_red caPool "\"/etc/soleur/webhook-tls-ca.pem,/etc/soleur/webhook-tls-ca.pem\""'

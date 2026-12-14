@@ -846,6 +846,12 @@ for l in blk.splitlines():
     t = l.strip()
     if re.match(r'(\[ |test |openssl |grep )', t):
         assert not re.search(r'\|\||\\$|&&$|\|$', t), f"gate softened: a gate line in the stage block carries || or continues onto the next line: {t}"
+# A group, subshell or compound closed by || or && disarms set -e for every gate inside it, and so does set +e: the
+# whole-line pins above see each gate line unchanged, so these are checked over the block, not per gate line.
+ors = [l.strip() for l in blk.splitlines() if "||" in l]
+assert ors == ["WTLS_TOK=$(sed -n 's/^DOPPLER_TOKEN=//p' /etc/default/webhook-deploy 2>/dev/null | tail -n 1 || true)"], f"an || outside the WTLS_TOK read is in the stage block (it disarms set -e for what it follows): {ors!r}"
+assert not re.search(r'^\s*(\}|\)|fi|done|esac)\s*(\|\||&&)', blk, re.M), "a closing }, ), fi, done or esac is followed by && or || (set -e is off inside it)"
+assert not re.search(r'^\s*set\s+\+|errexit|^\s*trap\b', blk, re.M), "set +e, errexit or a trap in the stage block (the PEM gates rely on set -e)"
 assert 'openssl x509 -in "$WTLS_CA_TMP" -out "$WTLS_CA_NORM"' in blk, "must canonicalize installed PEM via openssl x509 -out (VER-02)"
 ca_case = re.search(r'case "\$WTLS_CA_TEXT" in\n(.*?)\n\s*esac', blk, re.S)
 assert ca_case and "*'CA:TRUE'*|*'Certificate Sign'*)" in ca_case.group(1) and "exit 1" in ca_case.group(1), "CA:TRUE / Certificate Sign gate must rm & exit 1"
@@ -898,6 +904,19 @@ cases=$((cases + 1))
 if _g3mut ortok 's = s.replace("\n[ -n \"$WTLS_TOK\" ]\n", "\n[ -n \"$WTLS_TOK\" ] || :\n", 1)' 2>/dev/null \
    && _g3red "$TMP/g3-ortok.sh" "gate softened"; then pass
 else fail "T3n gate mutation ortok ([ -n \"\$WTLS_TOK\" ] || :) did not land or did not red on the no-|| gate-line row"; fi
+# Group-level disarms: every gate line stays a bare whole line, so only the block-level rows can red these.
+cases=$((cases + 1))
+if _g3mut grp 's = s.replace("\n  openssl x509 -in \"$WTLS_CA_TMP\" -noout -checkend 86400 >/dev/null\n", "\n  {\n  openssl x509 -in \"$WTLS_CA_TMP\" -noout -checkend 86400 >/dev/null\n  } || true\n", 1)' 2>/dev/null \
+   && _g3red "$TMP/g3-grp.sh" "outside the WTLS_TOK read"; then pass
+else fail "T3n group mutation grp (the -checkend gate wrapped in a group closed by || true) did not land or did not red on its block-level row"; fi
+cases=$((cases + 1))
+if _g3mut amp 's = s.replace("\n  openssl x509 -in \"$WTLS_CA_TMP\" -noout -checkend 86400 >/dev/null\n", "\n  {\n  openssl x509 -in \"$WTLS_CA_TMP\" -noout -checkend 86400 >/dev/null\n  } && :\n", 1)' 2>/dev/null \
+   && _g3red "$TMP/g3-amp.sh" "is followed by"; then pass
+else fail "T3n group mutation amp (the -checkend gate wrapped in a group closed by && :) did not land or did not red on its block-level row"; fi
+cases=$((cases + 1))
+if _g3mut sete 's = s.replace("\n  openssl x509 -in \"$WTLS_CA_TMP\" -noout -checkend 86400 >/dev/null\n", "\n  set +e\n  openssl x509 -in \"$WTLS_CA_TMP\" -noout -checkend 86400 >/dev/null\n", 1)' 2>/dev/null \
+   && _g3red "$TMP/g3-sete.sh" "set +e, errexit or a trap"; then pass
+else fail "T3n group mutation sete (set +e before the -checkend gate) did not land or did not red on its block-level row"; fi
 # Must-PASS non-canonical: extra comments/blank lines inside the block and a retry count 3 -> 4.
 cases=$((cases + 1))
 if _g3mut h1 's = s.replace("while [ \"$_wtls_try\" -lt 3 ]; do", "# a reviewer note\n\nwhile [ \"$_wtls_try\" -lt 4 ]; do", 1)' 2>/dev/null && _g3 "$TMP/g3-h1.sh"; then pass
@@ -1269,7 +1288,7 @@ assert re.search(r'escalation_target\s*\{[^}]*betterstack_paid_tier', al, re.S),
 _ic = attr(al, 'incident_cause') or ''
 for frag in ('Value 1 = NONE of the watched tunnel connector holders', 'First check that scheduled-inngest-health ran in the last hour',
              'a connector that rejected the config push', 'trust anchor does not verify', 'pages only when every holder is absent',
-             'one connector still serving :9000 does not page', 'about 45-65 min after the last session'):
+             'one connector still serving :9000 does not page', 'about 56-66 min after the last session'):
     assert frag in _ic, f"incident_cause must say {frag!r}"
 assert re.search(r'metadata\s*=\s*\{\s*runbook\s*=\s*local\.webhook_tls_peer_runbook_url\s*\}', al, re.S), "metadata.runbook = local.webhook_tls_peer_runbook_url"
 um = re.fullmatch(r'"https://github\.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/betterstack-log-query\.md#([^"]+)"', local('webhook_tls_peer_runbook_url'))
@@ -1715,8 +1734,8 @@ else fail "T3o: shim refusals recorded: $(cat "$SBX/shim-refusals.log")"; fi
 # + row 6 + H1, T5 + 2 mutants, minus PR 1's T3n). 98 after the #14073 review round: minus T3n's m2a/m2b (Q2, 83), plus
 # Guard 2's two F4 emitter mutants (85), plus Guard 2b's T4b + 11 mutants + H1 (Q1, 98). 112 after fix round 2: T3n's
 # 6 per-gate `|| true` mutants + the -checkend `|| :` + the gate-line `|| :` (106), Guard 2b's pa11-pa15 (111) and H2
-# (112). Keep the FLOOR line free of a semicolon (guard-vacuity-floor).
-FLOOR=112
+# (112). 115 after fix round 3: T3n's block-level grp, amp and sete mutants. Keep the FLOOR line free of a semicolon (guard-vacuity-floor).
+FLOOR=115
 if [[ "$cases" -lt "$FLOOR" ]]; then
   printf '[FATAL] webhook-tls.test.sh anti-vacuity floor: only %d cases ran (floor %d)\n' "$cases" "$FLOOR" >&2
   exit 1

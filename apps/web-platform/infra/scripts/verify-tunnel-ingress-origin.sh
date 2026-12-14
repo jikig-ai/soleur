@@ -269,8 +269,9 @@ tls_check() { # <scope: deploy|config> <key> <allowed JSON literal>...
     [[ "$ok" -eq 1 ]] && continue
     bad=1
     if [[ "$scope" == config && "$key" == caPool ]]; then
-      # The deploy. rule's own caPool is checked exactly above, so a config-level one cannot reach the deploy. hop.
-      echo "::error::live ${where} ${key} is '${v//[[:cntrl:]]/?}', expected ${allowed}: it does not reach the deploy. hop (that rule's own caPool is checked exactly), but every OTHER rule without its own caPool would inherit it, changing how those origins are verified, and a config-level caPool is not a posture this repo sets."
+      # The deploy. rule's own caPool is checked exactly above: it outranks this one only when it is set, and when it
+      # is missing that check is already red, so this message claims nothing about the deploy. hop.
+      echo "::error::live ${where} ${key} is '${v//[[:cntrl:]]/?}', expected ${allowed}: every rule without its own caPool inherits it (the deploy. rule's own caPool, checked exactly above, outranks it only when set), changing how those origins are verified, and a config-level caPool is not a posture this repo sets."
     elif [[ "$scope" == config ]]; then
       echo "::error::live ${where} ${key} is '${v//[[:cntrl:]]/?}', expected ${allowed}: every rule without its own ${key} inherits it, and ${why}."
     else
