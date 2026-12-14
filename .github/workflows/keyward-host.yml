@@ -287,8 +287,8 @@ jobs:
 
   # D2 chain probe (T9): the production dial against the real ORIGIN (TLS 1.3,
   # X25519MLKEM768, a chain ending in the embedded roots). The liveprobe tag keeps it
-  # out of the default go test; the exact `--- PASS:` line stops a rename from running
-  # zero tests and exiting 0.
+  # out of the default go test; apps/keyward/host/live-probe.sh (shared with the daily
+  # watch) requires the exact `--- PASS:` line, so a rename cannot run zero tests and exit 0.
   chain-probe:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -302,13 +302,9 @@ jobs:
           go-version-file: apps/keyward/host/go.mod
           cache: false
       - name: Live chain probe (go test -tags liveprobe)
-        working-directory: apps/keyward/host
         run: |
           set -euo pipefail
-          log="$RUNNER_TEMP/chain-probe.log"
-          go mod verify
-          go test -count=1 -tags liveprobe -run '^TestLiveChain$' -v ./internal/wire 2>&1 | tee "$log"
-          grep -qxF -- "--- PASS: TestLiveChain" <(sed -E 's/ \([0-9.]+s\)$//' "$log") || { echo "TestLiveChain did not report --- PASS" >&2; exit 1; }
+          bash apps/keyward/host/live-probe.sh
 
   # Publish (T3, C5, C6, D2). Push to main or a dispatch from main only. It builds
   # nothing: the ubuntu-24.04 repro artifacts (release mode on main, D5 settings) are

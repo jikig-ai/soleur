@@ -12,7 +12,8 @@
 #                exact normalised title match, never `--search` (a stale search index files duplicates). A filed
 #                finding is a GREEN run: every keyward-host bump is a git-data host replace (R2), so it is work for
 #                a human, not a failure of the watcher.
-#   chain-probe  `go test -tags liveprobe -run TestLiveChain ./internal/wire`: TLS 1.3, X25519MLKEM768 and a chain
+#   chain-probe  apps/keyward/host/live-probe.sh (shared with keyward-host.yml): go mod verify, then the
+#                liveprobe TestLiveChain, requiring its exact `--- PASS:` line: TLS 1.3, X25519MLKEM768 and a chain
 #                inside the embedded roots, against the live edge. A failure here means a deployed host would refuse
 #                keyward and fall back to Doppler at its next reopen.
 #   heartbeat    one Sentry check-in (monitor scheduled-keyward-host-watch): `ok` only when both jobs succeeded, so
@@ -35,12 +36,15 @@ concurrency:
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
   watch:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # Only this job files issues; chain-probe and heartbeat keep the workflow's contents: read.
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -206,9 +210,6 @@ jobs:
   chain-probe:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    env:
-      # A live probe must never be served from the test cache.
-      GOFLAGS: -count=1
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -219,10 +220,9 @@ jobs:
           go-version-file: apps/keyward/host/go.mod
           cache: false
       - name: Live chain probe (D2)
-        working-directory: apps/keyward/host
         run: |
           set -euo pipefail
-          go test -tags liveprobe -run TestLiveChain ./internal/wire
+          bash apps/keyward/host/live-probe.sh
 
   heartbeat:
     needs: [watch, chain-probe]

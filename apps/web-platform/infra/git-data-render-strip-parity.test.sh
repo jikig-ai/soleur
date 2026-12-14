@@ -271,6 +271,70 @@ else
     "module-only: $(comm -23 <(printf '%s\n' "$_mod_keys") <(printf '%s\n' "$_bud_keys") | tr '\n' ' ') | budget-only: $(comm -13 <(printf '%s\n' "$_mod_keys") <(printf '%s\n' "$_bud_keys") | tr '\n' ' ')"
 fi
 
+# (B-2, K4.6) THE keyward-host PIN REGEX is mirrored too: the budget measures the amd64 branch
+# of the module's regex. Comment-stripped, backslashes halved as in arm 1.
+_pin_re() { grep -vE '^[[:space:]]*(#|//)' "$1" | grep -oE 'keyward_host_sha256[[:space:]]*=.*regex\("[^"]*"' | sed -n '1p' | sed -E 's/.*regex\("//; s/"$//'; }
+_mod_pin_re="$(_pin_re "$TF")"
+_mod_pin_re="${_mod_pin_re//\$\{local.git_data_arch\}/amd64}"
+_bud_pin_re_raw="$(_pin_re "$BUDGET")"
+_bud_pin_re="${_bud_pin_re_raw//\\\\/\\}"
+CASES=$((CASES + 1))
+if [[ -n "$_mod_pin_re" && "$_mod_pin_re" == "$_bud_pin_re" ]]; then
+  pass "the keyward-host pin regex is identical in the module (amd64 branch) and the budget harness"
+else
+  fail "the keyward-host pin regex DRIFTED between the module and the budget harness" \
+    "module(amd64): [${_mod_pin_re}] | budget(as terraform sees it): [${_bud_pin_re}]"
+fi
+
+# (B-2, K4.2/K4.5) infra-validation.yml's budget step: comment-stripped, scoped to that one step.
+IV="$DIR/../../../.github/workflows/infra-validation.yml"
+_iv_body="$(mktemp -t gdivstep.XXXXXXXX)" || exit 2
+python3 -I - "$IV" "$_iv_body" <<'PY2' 2>/dev/null || : > "$_iv_body"
+import sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+runs = [s["run"] for j in jobs.values() for s in j.get("steps", [])
+        if s.get("name") == "Check git-data user_data stays under the Hetzner 32 KB cap" and "run" in s]
+assert len(runs) == 1, len(runs)
+open(sys.argv[2], "w").write(runs[0])
+PY2
+CASES=$((CASES + 1))
+if grep -qxE '[[:space:]]*bash apps/web-platform/infra/git-data-userdata-budget\.sh --min-headroom 512' < <(grep -vE '^[[:space:]]*#' "$_iv_body"); then
+  pass "infra-validation.yml's budget step runs git-data-userdata-budget.sh --min-headroom 512"
+else
+  fail "infra-validation.yml's budget step does not pass --min-headroom 512 (or the step is missing)" "$(tr '\n' '|' < "$_iv_body")"
+fi
+# Run the step body against a stub budget script: pin absent -> the seam names a synthetic pin in
+# build.sh's three-line shape with non-zero hashes; pin present -> the seam stays unset.
+_ivsb="$(mktemp -d -t gdivsb.XXXXXXXX)" || exit 2
+mkdir -p "$_ivsb/apps/web-platform/infra" "$_ivsb/apps/keyward/host" "$_ivsb/rt"
+cat > "$_ivsb/apps/web-platform/infra/git-data-userdata-budget.sh" <<'STUB'
+printf 'argv=%s\nseam=%s\n' "$*" "${GIT_DATA_BUDGET_KEYWARD_PIN:-}" > "$IV_REPORT"
+[[ -n "${GIT_DATA_BUDGET_KEYWARD_PIN:-}" ]] && cp "$GIT_DATA_BUDGET_KEYWARD_PIN" "$IV_REPORT.pin"
+exit 0
+STUB
+_iv_run() { (cd "$_ivsb" && env IV_REPORT="$_ivsb/report" RUNNER_TEMP="$_ivsb/rt" bash --noprofile --norc -eo pipefail "$_iv_body" >/dev/null 2>&1); }
+_iv_bad=""
+rm -f "$_ivsb/report" "$_ivsb/report.pin"
+_iv_run || _iv_bad+=" absent:rc"
+grep -qx 'argv=--min-headroom 512' "$_ivsb/report" 2>/dev/null || _iv_bad+=" absent:argv"
+if [[ -f "$_ivsb/report.pin" ]] \
+   && [[ "$(grep -cE '^[0-9a-f]{64}  keyward-host-linux-amd64$' "$_ivsb/report.pin")" == 1 ]] \
+   && [[ "$(sed -n 2p "$_ivsb/report.pin")" =~ ^[0-9a-f]{64}\ \ keyward-host-linux-arm64$ ]] \
+   && [[ "$(sed -n 3p "$_ivsb/report.pin")" =~ ^recipient_sha256\ [0-9a-f]{64}$ ]] \
+   && [[ "$(wc -l < "$_ivsb/report.pin" | tr -d ' ')" == 3 ]] \
+   && ! grep -qE '(^| )0{64}( |$)' "$_ivsb/report.pin"; then :; else _iv_bad+=" absent:no-synthetic-pin"; fi
+printf 'x\n' > "$_ivsb/apps/keyward/host/keyward-host.sha256"
+rm -f "$_ivsb/report" "$_ivsb/report.pin"
+_iv_run || _iv_bad+=" present:rc"
+grep -qx 'seam=' "$_ivsb/report" 2>/dev/null || _iv_bad+=" present:seam-set"
+CASES=$((CASES + 1))
+if [[ -z "$_iv_bad" ]]; then
+  pass "the budget step measures a synthetic three-line pin (non-zero hashes) while the real pin is absent, and the real one once committed"
+else
+  fail "the budget step's keyward pin seam is wrong" "${_iv_bad}"
+fi
+rm -rf "$_ivsb" "$_iv_body"
+
 # ── NO COMMENT DIRECTLY AFTER A LINE CONTINUATION ─────────────────────────────────────
 #
 # The strip deletes a whole-line comment INCLUDING its newline, so a comment sitting between a
@@ -503,6 +567,20 @@ PY
     else
       fail "the rendered keyward-host pin does not match apps/keyward/host/keyward-host.sha256" "want ${_kw_sum}"
     fi
+    # (B-2, K4.5) the seam renders a real-pin-sized payload: a synthetic pin's amd64 hash reaches
+    # the render, and that render keeps >= 512 B of headroom.
+    CASES=$((CASES + 1))
+    _sp="$(mktemp -t gdsynpin.XXXXXXXX)" || exit 2
+    _sh() { printf 'parity-%s' "$1" | sha256sum | cut -d' ' -f1; }
+    printf '%s  keyward-host-linux-amd64\n%s  keyward-host-linux-arm64\nrecipient_sha256 %s\n' "$(_sh amd64)" "$(_sh arm64)" "$(_sh recipient)" > "$_sp"
+    _spr="$(mktemp -t gdsynrender.XXXXXXXX)" || exit 2
+    _sp_json="$(GIT_DATA_BUDGET_KEYWARD_PIN="$_sp" bash "$BUDGET" --json --min-headroom 512 "$_spr" 2>/dev/null)"; _sp_rc=$?
+    if [[ "$_sp_rc" -eq 0 ]] && grep -qxF "      KEYWARD_HOST_SHA256=$(_sh amd64)" "$_spr"; then
+      pass "a synthetic pin through GIT_DATA_BUDGET_KEYWARD_PIN reaches the render with >= 512 B headroom (${_sp_json})"
+    else
+      fail "the synthetic-pin render failed, missed the pin, or fell under 512 B headroom" "rc=${_sp_rc} ${_sp_json}"
+    fi
+    rm -f "$_sp" "$_spr"
   fi
 fi
 
@@ -580,16 +658,17 @@ fi
 #
 # Zero headroom against the current count (10 unconditional arms + the render arm + arm 3b's
 # five layout arms + arm 3c's two-branch budget arm + arm 4's four probes = 21; B-2 adds the key-set
-# arm, 3d and the three 3e arms = 26), so any deletion
+# arm, 3d and the three 3e arms = 26; K4 adds the pin-regex parity, the two budget-step arms and the
+# synthetic-pin render; real count 31 (HEAD ran 27 against floor 26)), so any deletion
 # is loud — and so is a silently skipped conditional arm, because a skipped arm never
 # increments. Ratchet when adding arms.
-if [[ "$CASES" -lt 26 ]]; then
-  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= 26.\n' "$CASES" >&2
+if [[ "$CASES" -lt 31 ]]; then
+  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= 31.\n' "$CASES" >&2
   printf '  Arms were deleted or skipped; a green run here would be a coverage loss.\n' >&2
   printf '\n=== git-data-render-strip-parity: %d passed, %d failed ===\n\n' "$passes" "$fails"
   exit 1
 fi
-printf '  ok   anti-vacuity floor: %s assertions ran (floor 26)\n' "$CASES"
+printf '  ok   anti-vacuity floor: %s assertions ran (floor 31)\n' "$CASES"
 
 printf '\n=== git-data-render-strip-parity: %d passed, %d failed ===\n\n' "$passes" "$fails"
 [[ "$fails" -eq 0 ]]

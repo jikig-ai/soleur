@@ -58,9 +58,12 @@ crons = [c.get("cron") for c in (on or {}).get("schedule", []) or []]
 need("S2-one-daily-cron", len(crons) == 1 and re.fullmatch(r"\d{1,2} \d{1,2} \* \* \*", crons[0] or "") is not None)
 need("S2-dispatch", "workflow_dispatch" in (on or {}))
 need("S2-no-other-trigger", set((on or {}).keys()) <= {"schedule", "workflow_dispatch"})
-need("S2-permissions", doc.get("permissions") == {"contents": "read", "issues": "write"})
+need("S2-permissions", doc.get("permissions") == {"contents": "read"})
 jobs = doc.get("jobs", {})
 need("S3-jobs", set(jobs) == {"watch", "chain-probe", "heartbeat"})
+# issues: write on the filing job only (K4.4).
+need("S2-issues-write-watch-only", (jobs.get("watch") or {}).get("permissions") == {"contents": "read", "issues": "write"}
+     and all("issues" not in ((j or {}).get("permissions") or {}) for n, j in jobs.items() if n != "watch"))
 for name, job in jobs.items():
     need(f"S11-timeout-{name}", isinstance(job.get("timeout-minutes"), int) and job["timeout-minutes"] <= 15)
     for st in job.get("steps", []):
@@ -95,9 +98,10 @@ fenv = filing.get("env", {}) or {}
 need("S10-token-env", fenv.get("GH_TOKEN") == "${{ github.token }}")
 cp = jobs.get("chain-probe", {})
 cps = [s for s in cp.get("steps", []) if "run" in s]
-need("S5-chain-probe", any("go test -tags liveprobe -run TestLiveChain ./internal/wire" in (s.get("run") or "")
-                           and s.get("working-directory") == "apps/keyward/host" for s in cps))
-need("S5-chain-probe-uncached", (cp.get("env") or {}).get("GOFLAGS") == "-count=1")
+# The probe body is apps/keyward/host/live-probe.sh (shared with keyward-host.yml); L rows run it.
+cpl = [[l.strip() for l in (s.get("run") or "").splitlines() if l.strip() and not l.strip().startswith("#")] for s in cps]
+need("S5-chain-probe", cpl == [["set -euo pipefail", "bash apps/keyward/host/live-probe.sh"]]
+     and all("working-directory" not in s for s in cps))
 hb = jobs.get("heartbeat", {})
 need("S6-needs", sorted(hb.get("needs") or []) == ["chain-probe", "watch"])
 need("S6-job-always", "always()" in str(hb.get("if", "")))
@@ -141,6 +145,8 @@ mutate_shape "M1 filing step reachable when scan was skipped/cancelled (if: alwa
 mutate_shape "M2 a --search dedupe is RED" "S10-no-search" "--limit 200 --json number,title=>--limit 200 --search keyward --json number,title"
 mutate_shape "M3 a missing label create is RED" "S10-label-create" "gh label create keyward-host-bump=>gh label view keyward-host-bump"
 mutate_shape "M4 a denylist heartbeat status is RED" "S6-status-allowlist" "needs.watch.result == 'success'=>needs.watch.result != 'failure'"
+mutate_shape "M6 the old inline probe (no PASS-line check) is RED" "S5-chain-probe" "bash apps/keyward/host/live-probe.sh=>go test -tags liveprobe -run TestLiveChain ./internal/wire"
+mutate_shape "M7 issues: write back at workflow level is RED" "S2-permissions" $'permissions:\n  contents: read\n\njobs:=>permissions:\n  contents: read\n  issues: write\n\njobs:'
 
 # ── behavioural: the `file` step ─────────────────────────────────────────────────────────────────────────────
 python3 - "$WF" "$TMP/file.sh" "$TMP/scan.sh" <<'PY' || { fail "could not extract the scan/file step bodies"; finish; }
@@ -390,5 +396,51 @@ else pass "C8 a govulncheck run that wrote no report fails the step"; fi
 if run_scan godl-hostile.json age-current.json vclean; then fail "C9 a go.dev version failing ^go1\\.N\\.N\$ was accepted"
 elif [[ -z "$(titles)" ]]; then pass "C9 a hostile go.dev version token is never used in a title; the step fails"
 else fail "C9 $(why) titles=[$(titles)]"; fi
+
+# ── behavioural: apps/keyward/host/live-probe.sh (both chain-probe jobs, K4.1) ──────────────────────────────────
+# A stub go on PATH: `mod verify` exits LP_VERIFY_RC; `test` must carry the exact argv, prints LP_OUT, exits
+# LP_TEST_RC. No network: the real go never runs.
+LP="$ROOT/apps/keyward/host/live-probe.sh"
+mkdir -p "$TMP/lpbin"
+cat > "$TMP/lpbin/go" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$LP_LOG"
+case "$*" in
+  "mod verify") exit "${LP_VERIFY_RC:-0}" ;;
+  "test -count=1 -tags liveprobe -run ^TestLiveChain\$ -v ./internal/wire") printf '%b' "$LP_OUT"; exit "${LP_TEST_RC:-0}" ;;
+esac
+printf 'stub-go: unexpected argv: %s\n' "$*" >&2; exit 64
+STUB
+chmod +x "$TMP/lpbin/go"
+run_lp() { # run_lp <script> <go-test-output> [env...] -> rc
+  local script="$1" out="$2"; shift 2
+  : > "$TMP/lp.log"
+  env "$@" LP_LOG="$TMP/lp.log" LP_OUT="$out" PATH="$TMP/lpbin:$PATH" bash "$script" > "$TMP/lp.out" 2>&1
+}
+lpwhy() { printf 'out:%s | go:%s' "$(tr '\n' ' ' < "$TMP/lp.out")" "$(tr '\n' ';' < "$TMP/lp.log")"; }
+LP_PASS='=== RUN   TestLiveChain\n--- PASS: TestLiveChain (0.42s)\nPASS\nok  \tsoleur/keyward-host/internal/wire\t0.5s\n'
+LP_NONE='testing: warning: no tests to run\nPASS\nok  \tsoleur/keyward-host/internal/wire\t0.01s [no tests to run]\n'
+LP_NEAR='=== RUN   TestLiveChainX\n--- PASS: TestLiveChainX (0.10s)\n    --- PASS: TestLiveChain/sub (0.01s)\nPASS\n'
+
+if [[ ! -f "$LP" ]]; then fail "L0 apps/keyward/host/live-probe.sh exists"
+else
+  if run_lp "$LP" "$LP_PASS" && [[ "$(head -1 "$TMP/lp.log")" == "mod verify" ]] && [[ "$(wc -l < "$TMP/lp.log" | tr -d ' ')" == 2 ]]; then
+    pass "L1 live-probe: go mod verify, then the exact go test argv; the --- PASS: TestLiveChain line -> rc 0"
+  else fail "L1 $(lpwhy)"; fi
+  if run_lp "$LP" "$LP_NONE"; then fail "L2 live-probe accepted a run with no --- PASS: TestLiveChain line: $(lpwhy)"
+  elif grep -qF 'TestLiveChain did not report --- PASS' "$TMP/lp.out"; then pass "L2 live-probe: go test rc 0 without the PASS line -> non-zero"
+  else fail "L2 $(lpwhy)"; fi
+  if run_lp "$LP" "$LP_NEAR"; then fail "L3 live-probe accepted a near-miss PASS line (renamed test / subtest only): $(lpwhy)"
+  else pass "L3 live-probe: a renamed test's or a subtest's PASS line does not count"; fi
+  if run_lp "$LP" '--- FAIL: TestLiveChain (0.10s)\nFAIL\n' LP_TEST_RC=1; then fail "L4 live-probe: a failing go test was green"
+  else pass "L4 live-probe: a failing go test -> non-zero"; fi
+  if run_lp "$LP" "$LP_PASS" LP_VERIFY_RC=1; then fail "L5 live-probe: a failing go mod verify was green"
+  elif ! grep -q '^test ' "$TMP/lp.log"; then pass "L5 live-probe: go mod verify failure stops before go test"
+  else fail "L5 go test ran after a failed go mod verify: $(lpwhy)"; fi
+  # M8: without the PASS-line grep the L2 input goes green, so L2 is not vacuous.
+  mkdir -p "$TMP/lpsb"; grep -v -e 'grep -qxF' -e 'did not report' "$LP" > "$TMP/lpsb/live-probe.sh"
+  if run_lp "$TMP/lpsb/live-probe.sh" "$LP_NONE"; then pass "M8 a live-probe copy without the PASS-line check accepts the no-tests run (L2 bites)"
+  else fail "M8 the mutant without the PASS-line check still refused: $(lpwhy)"; fi
+fi
 
 finish

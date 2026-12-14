@@ -78,16 +78,17 @@ PY
 then pass "K1 publish: needs every verify job + chain-probe, release-publish env, sole contents: write, main push/dispatch only, sha256sum -c before the lib, builds nothing"
 else fail "K1 publish job shape"; fi
 
+# The probe body is apps/keyward/host/live-probe.sh, shared with the daily watch; its behaviour
+# (PASS-line refusal, go mod verify first) is pinned by scheduled-keyward-host-watch.test.sh L rows.
 if python3 - "$KW" <<'PY'
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 j = d["jobs"]["chain-probe"]
-runs = "\n".join(s.get("run", "") for s in j["steps"])
-assert "go test" in runs and "-tags liveprobe" in runs and "TestLiveChain" in runs and "./internal/wire" in runs, runs
-assert "--- PASS: TestLiveChain" in runs, "no exact PASS-line check"
+runs = [[l.strip() for l in s["run"].splitlines() if l.strip() and not l.strip().startswith("#")] for s in j["steps"] if "run" in s]
+assert runs == [["set -euo pipefail", "bash apps/keyward/host/live-probe.sh"]], runs
 assert "permissions" not in j or (j["permissions"] or {}).get("contents") != "write"
 PY
-then pass "K2 chain-probe runs go test -tags liveprobe TestLiveChain ./internal/wire and requires its --- PASS line"
+then pass "K2 chain-probe runs apps/keyward/host/live-probe.sh (the shared probe that requires the --- PASS: TestLiveChain line)"
 else fail "K2 chain-probe job shape"; fi
 
 if python3 - "$KW" <<'PY'

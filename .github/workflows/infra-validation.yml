@@ -1422,8 +1422,18 @@ jobs:
       # which is exactly what the measurement needs; the script would SKIP without it, so
       # registering it in a runner that lacks terraform would be a fake gate (#6454).
       # (#13890 B-2, Guard 2 / P5) and keeps >= 512 B of stored headroom on the real render.
+      # Until the keyward-host pin is committed, a synthetic pin in build.sh's shape stands in
+      # (a real hash gzips worse than the all-zero sentinel). Pinned by git-data-render-strip-parity.test.sh.
       - name: Check git-data user_data stays under the Hetzner 32 KB cap
-        run: bash apps/web-platform/infra/git-data-userdata-budget.sh --min-headroom 512
+        run: |
+          set -euo pipefail
+          if [[ ! -e apps/keyward/host/keyward-host.sha256 ]]; then
+            h() { printf 'budget-%s' "$1" | sha256sum | cut -d' ' -f1; }
+            pin="$RUNNER_TEMP/keyward-host.sha256"
+            printf '%s  keyward-host-linux-amd64\n%s  keyward-host-linux-arm64\nrecipient_sha256 %s\n' "$(h amd64)" "$(h arm64)" "$(h recipient)" > "$pin"
+            export GIT_DATA_BUDGET_KEYWARD_PIN="$pin"
+          fi
+          bash apps/web-platform/infra/git-data-userdata-budget.sh --min-headroom 512
 
       # (#8043 NFR2 / Guard 4, ARM 2) THE EVIDENCE-PROVENANCE GUARD, PR-RANGE ARM.
       #
