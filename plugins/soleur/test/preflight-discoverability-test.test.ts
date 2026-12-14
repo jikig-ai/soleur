@@ -3251,7 +3251,15 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // from Doppler soleur/prd_terraform for host-git refusal, overlay, and replication telemetry
   // shipped from web-1/web-2. NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read
   // surface, and no public endpoint exposes fleet host-git/overlay/replication logs without SSH. Genuine.
-  const BASELINE_DECLARED_PROBES = 117;
+  // 117 -> 118 on 2026-12-14 (#13881, PR #14184): the new entry is
+  // `archive/20261214-195049-2026-12-14-perf-reduce-no-tofu-ssh-mutation-runtime-plan.md`.
+  // PLACEMENT: a correctly-indented child of its `discoverability_test:` sub-block, value on one line.
+  // TRUTH: the probe (`bash scripts/followthroughs/no-tofu-ssh-mutation-runtime-13881.sh`) enforces
+  // `[[ -n "${GH_TOKEN:-}" ]]` and downloads post-merge `merge_group` ci.yml `suite-timings-scripts-*`
+  // artifact zips via `gh api` (actions:read + pull-requests:read). NO SUBSTITUTE: GitHub Actions
+  // artifact downloads require authentication even on public repositories, and no unauthenticated local
+  // surface holds post-merge `merge_group` timing artifacts. Genuine.
+  const BASELINE_DECLARED_PROBES = 118;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
