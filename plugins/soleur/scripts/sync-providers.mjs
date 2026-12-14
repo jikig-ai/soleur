@@ -606,6 +606,28 @@ function readTarString(buf, start, len) {
 }
 
 /**
+ * Characters `JSON.stringify` leaves raw that can split, forge or visually reorder a log line: DEL, C1
+ * (NEL included), LINE/PARAGRAPH SEPARATOR, bidi embeddings, overrides, isolates and marks (U+061C,
+ * U+200E/U+200F), and zero-width and invisible format characters. A superset of what `assertSafeTarPath`
+ * rejects, so every rejected character is escaped in its own message.
+ */
+const TAR_NAME_ESCAPE_RE = /[\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+
+/**
+ * Quote an untrusted tar member name (or field) for an error message: `JSON.stringify` escapes C0
+ * controls, quotes and backslashes, and `TAR_NAME_ESCAPE_RE` escapes the rest as `\uXXXX`.
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+function quoteTarName(name) {
+  return JSON.stringify(name).replace(
+    TAR_NAME_ESCAPE_RE,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
+/**
  * Decode a member path's bytes, failing `non_utf8_path` when they do not
  * round-trip UTF-8: lossy decoding would turn distinct byte names into the
  * same U+FFFD name.
@@ -616,7 +638,7 @@ function readTarString(buf, start, len) {
 function decodeTarPath(bytes) {
   const text = bytes.toString("utf8");
   if (!Buffer.from(text, "utf8").equals(bytes)) {
-    throw new Error(`non_utf8_path: ${JSON.stringify(text)}`);
+    throw new Error(`non_utf8_path: ${quoteTarName(text)}`);
   }
   return text;
 }
@@ -664,13 +686,8 @@ function assertSafeTarPath(rawName) {
   if (!rawName || typeof rawName !== "string") {
     throw new Error("tar_unsafe_path: empty entry name");
   }
-  // Every branch quotes the name: JSON.stringify escapes C0 controls, quotes and backslashes, and the
-  // replace escapes what it leaves raw (DEL, C1, NEL, LINE/PARAGRAPH SEPARATOR, bidi controls), so the
-  // message cannot split, forge or visually reorder a log line.
-  const quoted = JSON.stringify(rawName).replace(
-    /[\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
-    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  );
+  // Every branch quotes the name with quoteTarName, which escapes every character this function rejects.
+  const quoted = quoteTarName(rawName);
   if (rawName.includes("\0") || rawName.includes("\\") || rawName.includes(":")) {
     throw new Error(`tar_unsafe_path: disallowed character in ${quoted}`);
   }
@@ -752,18 +769,18 @@ export function parseTarGz(gzBuffer, opts = {}) {
     let size = 0;
     if (sizeField) {
       if (!OCTAL_RE.test(sizeField)) {
-        throw new Error(`tar_invalid_size: "${sizeField}" for "${nameField}"`);
+        throw new Error(`tar_invalid_size: ${quoteTarName(sizeField)} for ${quoteTarName(nameField)}`);
       }
       size = Number.parseInt(sizeField, 8);
     }
     if (!Number.isFinite(size) || size < 0) {
-      throw new Error(`tar_invalid_size: "${sizeField}" for "${nameField}"`);
+      throw new Error(`tar_invalid_size: ${quoteTarName(sizeField)} for ${quoteTarName(nameField)}`);
     }
 
     const dataStart = offset + 512;
     const dataEnd = dataStart + size;
     if (dataEnd > tar.length) {
-      throw new Error(`tar_truncated: entry "${nameField}" exceeds archive size`);
+      throw new Error(`tar_truncated: entry ${quoteTarName(nameField)} exceeds archive size`);
     }
     const data = tar.subarray(dataStart, dataEnd);
     const paddedBlocks = Math.ceil(size / 512) * 512;
@@ -806,7 +823,7 @@ export function parseTarGz(gzBuffer, opts = {}) {
 
     if (typeFlag !== "0" && typeFlag !== "\0") {
       throw new Error(
-        `tar_unsafe_entry: disallowed typeflag "${typeFlag}" for "${fullName}" (symlinks/hardlinks/special files rejected)`,
+        `tar_unsafe_entry: disallowed typeflag ${quoteTarName(typeFlag)} for ${quoteTarName(fullName)} (symlinks/hardlinks/special files rejected)`,
       );
     }
 

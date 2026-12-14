@@ -34,9 +34,12 @@ untracked in the same session.
    foreign. The tracker and five regexes were deleted; 0 hits at all five pins. Cost, recorded in ADR-347: a prose
    mention of "licensing" in frontmatter blocks the weekly sync and files an issue — deliberate, fail-closed.
 2. **Router lists are "for example", and a ban ships with the named operation it would otherwise block.** The
-   `main.tfvars.json` fix became a `sed -i -E` placeholder rewrite that never prints the file and works tracked or not,
-   guarded by `[ ! -L … ]`; other edits need a tracked mode-`100644` file. Every clause is pinned word for word and
-   mutation-checked.
+   `main.tfvars.json` fix became a `perl -pi -e` placeholder rewrite that never prints the file, works tracked or not,
+   and runs only when the file is not a symlink and `realpath` puts it inside the repository (a symlinked parent
+   directory defeats a bare `[ ! -L file ]`). `sed -i` is not portable (BSD sed takes the next argument as a backup
+   suffix) and `-i.bak` leaves a copy of a secret-bearing file. Reading the file to edit it needs a tracked
+   mode-`100644` file; otherwise the router says to stop and name the file. A router command is run by a test on a
+   scratch file, not only pinned as text: the text pin passed for both broken forms.
 
 ## Key Insight
 
@@ -62,7 +65,8 @@ cost of the heuristic is invisible.
 11. **A sandbox control run exited 1 because `soleur-sandbox.sh` omits `knowledge-base/`** (one test reads `compliance-posture.md`) — Recovery: copied the file into the sandbox — **Prevention:** filed (consolidated tracker).
 12. **The heuristic license detector took three rounds before the redesign** — Recovery: canonical-line rule (above) — **Prevention:** the Key Insight; routed to review.
 13. **Router bans twice blocked the router's own remedy** — Recovery: named non-printing operations — **Prevention:** before adding a ban, grep the router and the pack for every step that touches the banned files and give each a named allowed form.
-14. **Fix rounds reached 8 (the contract escalates at 3)** — Recovery: one escalated 10-seat panel, then a targeted verification seat per round, all attested honestly (one round recorded `degraded 1/2`) — **Prevention:** items 8 and 12.
+14. **Fix rounds reached 8 (the contract escalates at 3)** — Recovery: one escalated 10-seat panel, then a targeted verification seat for rounds 4–7 (one recorded `degraded 1/2`); the fixes in `ecc3884ab0`, `4c01ae0de5` and `631be60b82` had no seat until a second escalated 9-seat panel read `9a8511c741..3d44aa00b5` — **Prevention:** items 8 and 12; a round with no seat records that before the next fix commit.
+15. **The router's 6(h) rewrite shipped as GNU-only `sed -i -E`, then as `sed -E -i.bak … && rm -f …bak`** (BSD/macOS error; a transient secret copy that also clobbered a user's `.bak`) — Recovery: `perl -pi -e` with a symlink and `realpath` guard, and a test that runs the command — **Prevention:** a shell command a router tells agents to run gets a test that runs it on a scratch file; never `sed -i` in prose meant for both GNU and BSD hosts.
 
 ## Tags
 category: security-issues
