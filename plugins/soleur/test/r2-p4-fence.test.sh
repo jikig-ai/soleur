@@ -1255,6 +1255,7 @@ CZ_CLASSES=(
   'plugins/soleur/skills/deploy/references/hetzner-setup.md|non-production|doc'
   'plugins/soleur/skills/review/SKILL.md|non-production|doc'
   'plugins/soleur/skills/work/SKILL.md|non-production|doc'
+  'plugins/soleur/skills/provider-skills/SKILL.md|non-production|doc (agent guidance for a user project; runs no init here; #14117)'
 )
 # cz_lists <fence>: "C <wf>" per CENSUS entry and "G <wf>" per GATE entry, parsed from the fence's own
 # constants block in a subshell (the suite's oracle CENSUS/GATE above stay untouched).
