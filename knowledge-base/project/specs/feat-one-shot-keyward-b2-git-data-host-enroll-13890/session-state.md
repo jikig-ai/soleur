@@ -40,3 +40,9 @@
 - constraint: The first keyward-admin window and keyward-admin ack-recovery are operator-typed: print exact commands, never run them.
 - constraint: Stop after B-2. Slice C out of scope.
 - ci-is-the-gate: Heavy host load: rely on CI for full battery but still run ratchet lane
+
+## Work phase complete (2026-12-14)
+
+- Head 550b574970 pushed; draft PR #14129. Commits A, D, C, B, R, E, D3a (issue sink dropped; the job token is read-only), census row.
+- gdpr-gate: 88 paths, 0 matched, no findings. The affected gate falls back to the full battery (runner-changed), so CI is the battery under the heavy-load constraint.
+- Next: soleur:review on #14129 (full panel, code class) → fix-round → QA → compound → ship.
