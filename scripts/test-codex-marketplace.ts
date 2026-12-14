@@ -15,6 +15,7 @@ const scratch = mkdtempSync(join(repo, ".soleur/codex-test-"));
 const home = join(scratch, "Codex home");
 const migrated = join(scratch, "migration");
 const channel = join(scratch, "release");
+const origin = join(scratch, "origin.git");
 const project = join(scratch, "project");
 const remote = "https://example.invalid/fixture/soleur.git";
 const fixture = gitFixtureEnv(scratch);
@@ -24,8 +25,8 @@ const env = {
   ...Object.fromEntries(Object.entries(fixture).filter(([key]) => key.startsWith("GIT_"))),
   PATH: process.env.PATH, HOME: home, CODEX_HOME: home,
   GIT_ALLOW_PROTOCOL: "file", GIT_CONFIG_COUNT: "3",
-  GIT_CONFIG_KEY_1: "url." + pathToFileURL(channel).href + ".insteadOf", GIT_CONFIG_VALUE_1: remote,
-  GIT_CONFIG_KEY_2: "url." + pathToFileURL(channel).href + ".insteadOf",
+  GIT_CONFIG_KEY_1: "url." + pathToFileURL(origin).href + ".insteadOf", GIT_CONFIG_VALUE_1: remote,
+  GIT_CONFIG_KEY_2: "url." + pathToFileURL(origin).href + ".insteadOf",
   GIT_CONFIG_VALUE_2: "https://github.com/jikig-ai/soleur.git",
 };
 function run(cwd: string, bin: string, ...args: string[]) {
@@ -51,6 +52,7 @@ const health = (...args: string[]) => run(project, "node", client(), ...args);
 const save = (message: string) => {
   git("add", "-f", "--", ".agents/plugins", "plugins/soleur", "plugins/soleur-hooks");
   git("commit", "-qm", message);
+  git("push", "-q", "origin", "HEAD");
 };
 
 try {
@@ -58,8 +60,11 @@ try {
   mkdirSync(project);
   run(project, "git", "init", "-q");
   execFileSync("node", [join(repo, "scripts/build-codex-marketplace.mjs"), channel], { env: gitCleanEnv() });
+  // Keep the remote's default branch on main throughout both upgrades.
+  run(scratch, "git", "init", "--bare", "-q", "-b", "main", origin);
+  run(origin, "git", "config", "uploadpack.allowFilter", "true");
   git("init", "-q", "-b", "codex-marketplace");
-  git("config", "uploadpack.allowFilter", "true");
+  git("remote", "add", "origin", origin);
   save("First release");
   const tree = git("rev-parse", "HEAD^{tree}");
   // Both marketplace names come from the same Git URL. The default branch
@@ -135,7 +140,11 @@ try {
   assert.throws(() => health("--check-migration"), /hooks need attention \(untrusted\)/);
   reviewFixture();
   assert.throws(() => health(), /legacy Soleur plugin/);
-  assert.equal(health("--check-migration"), first);
+  const migrationSkill = join(migrated, "plugins/cache/soleur-codex/soleur/local/skills/go/SKILL.md");
+  appendFileSync(migrationSkill, "\nIncomplete upgrade.\n");
+  assert.throws(() => health("--check-migration"), /out of date/);
+  copyFileSync(join(channel, "plugins/soleur/skills/go/SKILL.md"), migrationSkill);
+  assert.equal(JSON.parse(health("--check-migration")).revision, git("rev-parse", "codex-marketplace"));
   codex("remove", "soleur@soleur");
   assert.equal(health(), first);
   codex("add", "soleur@soleur");

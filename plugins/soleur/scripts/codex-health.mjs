@@ -158,7 +158,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     const report = await inspectCodex(process.cwd());
     const mode = flag === "--check-migration" ? "migration" : single ? "legacy" : "split";
     const result = checkInstall(report, expectedInstall(root), mode);
-    if (flag === "--latest") result.revision = await latestRevision(root);
+    if (flag) result.revision = await latestRevision(root);
     console.log(JSON.stringify(result));
   } catch (error) {
     console.error(error.message);

@@ -35,8 +35,9 @@ Connect bundled MCP servers when prompted. Use `$soleur:go <intent>`,
    approvals per plugin. This first review is necessary even if you approved
    the original plugin. Avoid starting work while both copies are active.
 3. Close that session. Run the commands below together. The first check
-   tolerates the old plugin while requiring all new skills and enabled,
-   trusted hooks. If it fails, the old installation stays in place.
+   tolerates the old plugin while requiring the latest published files,
+   all new skills and enabled, trusted hooks. If it fails, the old installation
+   stays in place.
 
 ```bash
 health="${CODEX_HOME:-$HOME/.codex}/plugins/cache/soleur-codex/soleur/local/scripts/codex-health.mjs"
@@ -71,11 +72,11 @@ codex plugin marketplace upgrade soleur-codex &&
 ```
 
 A successful check reports skill and hook counts, `"trusted":true`, and the
-published Git revision. Without `--latest` the check only verifies local
+published Git revision. Without flags the check only verifies local
 discovery, hook trust and the pairing of the installed packages. The check
 starts a Codex app server and makes no model request. It never writes
-approvals. `--latest` also asks GitHub for the public branch head and fails
-if it cannot confirm freshness.
+approvals. Both `--latest` and `--check-migration` ask GitHub for the public
+branch head and fail if they cannot confirm freshness.
 
 - If Codex says **plugin contents changed** or reports modified hooks, review
   the new contents in `/hooks` and start a fresh session. An older session can

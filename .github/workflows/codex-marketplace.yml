@@ -7,6 +7,8 @@ on:
       - .agents/plugins/marketplace.json
       - plugins/soleur/**
       - scripts/*codex-marketplace.*
+      - scripts/setup-codex.sh
+      - scripts/codex-plugin-smoke.mjs
   push:
     branches: [main]
     paths:
@@ -14,6 +16,8 @@ on:
       - .agents/plugins/marketplace.json
       - plugins/soleur/**
       - scripts/*codex-marketplace.*
+      - scripts/setup-codex.sh
+      - scripts/codex-plugin-smoke.mjs
   workflow_dispatch:
 
 permissions:
@@ -47,6 +51,7 @@ jobs:
           [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           versions=("$BASELINE")
           if [[ "$latest" != "$BASELINE" ]]; then versions+=("$latest"); fi
+          tested=""
           for version in "${versions[@]}"; do
             prefix="$RUNNER_TEMP/codex-$version"
             npm install --ignore-scripts --no-audit --no-fund --prefix "$prefix" "@openai/codex@$version"
@@ -54,8 +59,13 @@ jobs:
             actual=$(codex --version)
             echo "Testing $actual"
             [[ "$actual" == "codex-cli $version" ]]
-            bun scripts/test-codex-marketplace.ts
+            GITHUB_OUTPUT="$prefix/verified" bun scripts/test-codex-marketplace.ts
+            result=$(<"$prefix/verified")
+            [[ "$result" =~ ^tree=[0-9a-f]{40}$ ]]
+            [[ -z "$tested" || "$result" == "$tested" ]]
+            tested="$result"
           done
+          echo "$tested" >> "$GITHUB_OUTPUT"
 
   publish:
     needs: verify
