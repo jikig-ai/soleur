@@ -77,7 +77,7 @@ chmod +x "$TMP/bin/gh"
 
 # build_fx <dir> <n-runs> <minutes-per-run> [bot-count] [machinery-count] [escape-pr] [tsv-mode] [arts-per-run]
 # tsv-mode: full = every gated skip_suite label (realized ~85.5 suite-min, PASS), lite = one cheap label
-# (realized ~0.19, FAIL under the bar), none = an empty artifact listing (evidence_absent → NOT YET).
+# (realized ~0.18, FAIL under the bar), none = an empty artifact listing (evidence_absent → NOT YET).
 # arts-per-run: how many suite-timings-(scripts|scripts-heavy)-N artifacts each run carries (a real run has ~11).
 build_fx() {
   local fx="$1" n="$2" mins="$3" bots="${4:-0}" mach="${5:-0}" esc="${6:-}" tsv_mode="${7:-full}" arts_n="${8:-1}"
@@ -141,7 +141,7 @@ expect() {
 
 build_fx "$TMP/s1" 25 40;           expect "PASS: 25 runs at 40 runner-min (realized ~85.5 suite-min clears the 20-min bar), a skipped job is not counted" 0 "PASS" "$TMP/s1"
 if grep -q 'runs/500[0-9]*/jobs' "$TMP/s1/requests.log"; then fail "a green push run issued a jobs read — the jobs read is red-run-only"; else pass "a green push run issues no jobs read (the need_min listing bound holds)"; fi
-build_fx "$TMP/s2" 25 70 0 0 "" lite; expect "FAIL: realized saving 0.19 suite-min is under the 20-min bar" 1 "FAIL: mean realized saving" "$TMP/s2"
+build_fx "$TMP/s2" 25 70 0 0 "" lite; expect "FAIL: realized saving 0.18 suite-min is under the 20-min bar" 1 "FAIL: mean realized saving" "$TMP/s2"
 build_fx "$TMP/s3" 25 40 0 0 110;   expect "FAIL: a green PR whose merge-commit push run is red is an escape" 1 "ESCAPE: PR 110" "$TMP/s3"
 build_fx "$TMP/s4" 5 40;            expect "NOT YET: 5 qualifying runs (< 20)" 2 "NOT YET" "$TMP/s4"
 build_fx "$TMP/s5" 25 40; printf '{"merged_at":null}\n' > "$TMP/s5/pr-9324.json"
@@ -153,7 +153,7 @@ build_fx "$TMP/s8" 25 40 10;        expect "bot PRs are excluded (25 - 10 = 15 <
 build_fx "$TMP/s9" 25 40;           expect "an unset GH_TOKEN is CANNOT ESTABLISH, never a pass" 3 "GH_TOKEN is not set" "$TMP/s9" GH_TOKEN=
 # --- boundaries and the qualification rules a reviewer found unpinned -----------------------------------
 build_fx "$TMP/b1" 20 56;           expect "realized saving at the full gated skip set (~85.5 suite-min) meets the 20-min bar" 0 "PASS" "$TMP/b1"
-build_fx "$TMP/b2" 20 56.1 0 0 "" lite; expect "realized saving under the bar FAILs honestly (0.19 suite-min, never a baseline pass)" 1 "FAIL: mean realized saving" "$TMP/b2"
+build_fx "$TMP/b2" 20 56.1 0 0 "" lite; expect "realized saving under the bar FAILs honestly (0.18 suite-min, never a baseline pass)" 1 "FAIL: mean realized saving" "$TMP/b2"
 build_fx "$TMP/b3" 19 40;           expect "boundary: 19 qualifying runs is NOT YET" 2 "NOT YET: 19" "$TMP/b3"
 build_fx "$TMP/b4" 25 2; sed -i 's/"conclusion":"success"/"conclusion":"failure"/g' "$TMP/b4/runs.json"
                                     expect "red runs are excluded: 25 cheap FAILED runs must not read as a saving" 2 "NOT YET: 0" "$TMP/b4"

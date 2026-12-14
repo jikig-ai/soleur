@@ -20,9 +20,10 @@ generated artifact that lands on every sibling PR.
 
 AGGREGATION + FLOOR (#9232)
 ---------------------------
-Weights aggregate across the last N green runs of the --event-resolved
-population (merge_group for the ci.yml matrices, main pushes for infra) by
-MEDIAN per label — a
+Weights aggregate across up to N most recent artifact-bearing green runs of
+the --event-resolved population (scanning up to max(4*N, 20) candidates to
+skip docs-only runs; merge_group for the ci.yml matrices, main-branch runs
+for infra) by MEDIAN per label — a
 sustained drift moves a weight; a one-run spike does not. A registered label
 absent from every timing input is still tabled, at the floor weight
 (median of the group's measured labels, else DEFAULT_SUITE_MS), marked
@@ -75,7 +76,7 @@ consuming leg weight for nothing. Source precedence: `--durations` >
 
 USAGE
 -----
-    python3 scripts/regenerate-shard-manifest.py --runs 5 --write   # median over last 5 green runs
+    python3 scripts/regenerate-shard-manifest.py --runs 5 --write   # median over up to 5 artifact-bearing green runs
     python3 scripts/regenerate-shard-manifest.py --run 35840517639 --write   # single-run override
     python3 scripts/regenerate-shard-manifest.py --timings-dir /tmp/timings --write
     python3 scripts/regenerate-shard-manifest.py --group heavy --runs 5 --write
@@ -121,6 +122,9 @@ EPSILON_FRACTION = 0.05  # of mean leg load
 # this constant when nothing measured at all (the all-floor degrade).
 DEFAULT_SUITE_MS = 60000
 ARTIFACTS_PER_PAGE = 100
+DEFAULT_RUNS = 5
+OVERFETCH_MULTIPLIER = 4
+OVERFETCH_MIN_CANDIDATES = 20
 
 # Committed-weight drift gate (#11662, G1): a --write to the group's committed
 # durations table refuses when measured weight drifts past these thresholds vs
@@ -242,7 +246,11 @@ def list_run_artifacts(run_id):
         for a in batch:
             if a["id"] not in seen:  # dedupe: offset paging can resurface a row
                 seen.add(a["id"])    # at a boundary mid-enumeration
-                arts.append({"id": a["id"], "name": a["name"]})
+                arts.append({
+                    "id": a["id"],
+                    "name": a["name"],
+                    "expired": bool(a.get("expired", False)),
+                })
         total = chunk.get("total_count", total)
         if len(batch) < ARTIFACTS_PER_PAGE or (total is not None and len(arts) >= total):
             return arts
@@ -251,9 +259,9 @@ def list_run_artifacts(run_id):
 
 def fetch_timings_from_run(run_id, artifact_re, expected_legs=None, allow_empty=False):
     """Return {label: ms} merged across the group's timing artifacts of RUN_ID.
-    In multi-run aggregation (allow_empty) a run that uploaded no artifacts for
-    the group warns and contributes nothing instead of dying — one shape-dead
-    run must not void the other N-1."""
+    Under --runs candidate scanning (allow_empty) a run that uploaded no live
+    artifacts or zero usable timings warns and contributes nothing instead of
+    dying — one shape-dead or expired run must not void the rest."""
     arts = list_run_artifacts(run_id)
     names = [a for a in arts if artifact_re.match(a["name"])]
     if not names:
@@ -262,6 +270,21 @@ def fetch_timings_from_run(run_id, artifact_re, expected_legs=None, allow_empty=
                   f"it contributes nothing to the aggregation", file=sys.stderr)
             return {}
         die(f"run {run_id} has no {artifact_re.pattern} artifacts")
+    expired = [a for a in names if a.get("expired")]
+    if expired:
+        if allow_empty:
+            names = [a for a in names if not a.get("expired")]
+            if not names:
+                print(f"WARN: run {run_id} matching {artifact_re.pattern} "
+                      f"artifact(s) are expired — it contributes nothing to "
+                      f"the aggregation", file=sys.stderr)
+                return {}
+            print(f"WARN: run {run_id} has {len(expired)} expired "
+                  f"{artifact_re.pattern} artifact(s) — skipping expired entries",
+                  file=sys.stderr)
+        else:
+            die(f"run {run_id} has {len(expired)} expired "
+                f"{artifact_re.pattern} artifact(s)")
     if expected_legs is not None and len(names) != expected_legs:
         print(f"WARN: run {run_id} produced {len(names)} {artifact_re.pattern} "
               f"artifact(s), expected {expected_legs} — a leg died before its "
@@ -292,9 +315,12 @@ def fetch_timings_from_run(run_id, artifact_re, expected_legs=None, allow_empty=
                     merge_tsv(io.TextIOWrapper(tf, encoding="utf-8"), merged,
                               source=a["name"])
     if not merged:
-        print(f"WARN: run {run_id} artifacts ({len(names)}) yielded zero "
-              f"usable timings — it contributes nothing to the aggregation",
-              file=sys.stderr)
+        if allow_empty:
+            print(f"WARN: run {run_id} artifacts ({len(names)}) yielded zero "
+                  f"usable timings — it contributes nothing to the aggregation",
+                  file=sys.stderr)
+            return {}
+        die(f"run {run_id} artifacts ({len(names)}) yielded zero usable timings")
     return merged
 
 
@@ -941,7 +967,8 @@ def main():
                          "test-scripts-heavy, or deploy-script-tests (infra)")
     ap.add_argument("--run", type=int, default=None,
                     help="CI run id to read timings from (explicit single-run "
-                         "override; equivalent to --runs 1 over that run)")
+                         "override; fails closed if that run lacks matching "
+                         "live artifacts or usable timings)")
     ap.add_argument("--runs", type=int, default=None,
                     help="aggregate timings over up to N most recent "
                          "artifact-bearing green runs of the group's "
@@ -983,9 +1010,9 @@ def main():
                     help="read-only drift probe (#11564): compare fresh "
                          "cross-run medians from repeated --timings-dir dirs "
                          "against the committed durations/manifest pricing and "
-                         "emit DRIFT_ROW / FLOOR_UNMEASURED / GROUP_SHAPE / "
-                         "LEG_PREDICTED / LEG_OBSERVED / BOUND_PERFECT rows; "
-                         "writes nothing, exits 0 on findings; refuses "
+                         "emit DRIFT_ROW / PRICE_DRIFT_ROW / FLOOR_UNMEASURED / "
+                         "GROUP_SHAPE / LEG_PREDICTED / LEG_OBSERVED / "
+                         "BOUND_PERFECT rows; writes nothing, exits 0 on "
                          "--write/--incremental/--legs/--run/--runs/"
                          "--durations-out/--registered-file/--event")
     ap.add_argument("--manifest", default=None,
@@ -1023,6 +1050,8 @@ def main():
 
     if args.legs is not None and args.legs < 1:
         die("--legs must be >= 1")
+    if args.run is not None and args.run < 1:
+        die("--run must be >= 1")
     if args.runs is not None and args.runs < 1:
         die("--runs must be >= 1")
 
@@ -1289,7 +1318,7 @@ def main():
 
     # Input-source precedence mirrors the file's pairing rule: whichever source
     # actually fed stamps the provenance. --durations > --timings-dir > gh.
-    if args.event != "auto" and (args.durations or args.timings_dir or args.run):
+    if args.event != "auto" and (args.durations or args.timings_dir or args.run is not None):
         print("WARN: --event selects the gh run population — it has no "
               "effect with --durations/--timings-dir/--run", file=sys.stderr)
     floor_inputs = set()
@@ -1299,7 +1328,7 @@ def main():
     if args.durations:
         weights, floor_inputs, est_inputs = read_durations(args.durations)
         src = f"durations:{args.durations}"
-        if args.timings_dir or args.run or args.runs is not None:
+        if args.timings_dir or args.run is not None or args.runs is not None:
             print(f"WARN: --durations wins over "
                   f"--timings-dir/--run/--runs (source precedence)",
                   file=sys.stderr)
@@ -1317,15 +1346,16 @@ def main():
         src = "dir:" + ",".join(
             os.path.basename(os.path.abspath(d)) for d in args.timings_dir)
     else:
-        if args.run:
+        if args.run is not None:
             run_ids = [args.run]
             per_run.append((f"run:{args.run}",
                             fetch_timings_from_run(
                                 args.run, artifact_re, expected_legs=n_wf,
                                 allow_empty=False)))
         else:
-            target_n = args.runs if args.runs is not None else 5
-            scan_n = max(target_n * 4, 20)
+            target_n = args.runs if args.runs is not None else DEFAULT_RUNS
+            scan_n = max(target_n * OVERFETCH_MULTIPLIER,
+                         OVERFETCH_MIN_CANDIDATES)
             cand_ids = green_main_runs(os.path.basename(workflow),
                                        scan_n, event)
             bearing_ids = []
@@ -1337,10 +1367,12 @@ def main():
                     per_run.append((f"run:{r}", t))
                     if len(bearing_ids) >= target_n:
                         break
-            if 0 < len(bearing_ids) < target_n:
-                print(f"WARN: only {len(bearing_ids)}/{target_n} candidate "
-                      f"run(s) carried {artifact_re.pattern} artifacts "
-                      f"(scanned {len(cand_ids)})", file=sys.stderr)
+            if len(bearing_ids) < target_n:
+                print(f"WARN: only {len(bearing_ids)}/{target_n} requested "
+                      f"artifact-bearing run(s) yielded usable "
+                      f"{artifact_re.pattern} timings "
+                      f"(scanned {len(cand_ids)} candidates)",
+                      file=sys.stderr)
             run_ids = bearing_ids if bearing_ids else cand_ids[:target_n]
         src = "run:" + ",".join(str(r) for r in run_ids)
 

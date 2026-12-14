@@ -29,7 +29,7 @@ rows; for leg-balance corrections use the full
 | Job | Legs | Contents | Worst leg |
 |---|---|---|---|
 | `test-scripts` | K=12 | light `scripts` group, manifest lookup + hash fallback | read the committed `scripts/suite-shard-legs.tsv` totals — per-leg predicted suite time drifts with every regen (the ~9.5-min figure once written here measured 54.9 min on the worst leg by #11562). Post-#11562 the atomic mega-suites register as `--rows` arms: `scripts/test-all-affected-{a,b,c,d}` (DECLARED_TOTAL=38 → 1-13/14-32/33-36/37-38); the orphan-suite battery is two `--rows` halves (Measured history 2026-09-26). The replay triple's arms retired with S4 on 2026-11-09. |
-| `test-scripts-heavy` | K=3 | heavy manifest lookup + hash fallback | battery floor ≈ 9 min + setup |
+| `test-scripts-heavy` | K=3 | heavy manifest lookup + hash fallback | read `scripts/suite-durations-heavy.tsv` (atomic floor ≈ 12.4 min + setup on 2026-12-14 medians) |
 | `shard-totality-mutations` | 3 | battery rows split `--rows 1-14` / `15-28` / `29-42` | ~6 min each + setup |
 
 Heavy legs (manifest-assigned, sticky-LPT over measured durations):
@@ -77,8 +77,9 @@ benchmark the lookup, not the parse.
 # --run/--runs/--timings-dir/--event.
 python3 scripts/regenerate-shard-manifest.py --incremental --write
 python3 scripts/regenerate-shard-manifest.py --group heavy --incremental --write
-# Full regen — the balance-correction path; median over the last 5 green
-# merge_group runs of ci.yml (the ci.yml groups default --event to
+# Full regen — the balance-correction path; median over up to 5 most recent
+# artifact-bearing green merge_group runs of ci.yml (scanning up to max(4*N, 20)
+# candidates to skip docs-only runs; the ci.yml groups default --event to
 # merge_group: only queue runs carry the full required battery — push runs on
 # main are selection-reduced and ship no suite-timings artifacts. Override
 # with --event {auto,push,merge_group}; infra-validation keeps its
@@ -859,7 +860,7 @@ span to the NEXT registered mark.
     heavy (`total 1,615,774 -> 1,785,019 ms`, `+10.5%`), plus 14 floor->measured
     promotions led by `scripts/jump-flip-preflight` (`509,421 ms`) and
     `scripts/workflow-consumer-suites` (`63,290 ms`); `scripts/test-all-group-affected`
-    also crossed the 600 s cap (`559,517 -> 633,622 ms`).
+    also crossed the 600 s cap (`529,375 -> 633,622 ms`).
   - **Downstream reconciliations & hardening:** added 4 bounded temporary
     exemptions (`~1.14x` cap, CTO ruling T1) in `scripts/suite-weight-exemptions.tsv`
     for `scripts/test-all-affected-c` (`1,196,214 ms`), `scripts/test-all-affected-d`

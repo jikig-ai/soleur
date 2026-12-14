@@ -75,26 +75,32 @@ WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/watch-shard-balance.XXXXXXXX")" || { echo
 trap 'rm -rf "$WORK"' EXIT
 
 # ---- (1) sample: scan up to SCAN_LIMIT green merge_group runs for SAMPLE bearing
-runs="$(gh run list --workflow ci.yml --event merge_group --status success -L "$SCAN_LIMIT" --json databaseId --jq '.[].databaseId' 2>"$WORK/err")" || {
+runs="$(gh run list -R "$GH_REPO" --workflow ci.yml --event merge_group --status success -L "$SCAN_LIMIT" --json databaseId --jq '.[].databaseId // empty' 2>"$WORK/err")" || {
   echo "::error::gh run list failed: $(tail -1 "$WORK/err")" >&2; exit 3; }
 [[ -n "$runs" ]] || { echo "::error::no green merge_group ci.yml runs returned" >&2; exit 3; }
 echo "candidate runs: $(printf '%s' "$runs" | tr '\n' ' ')"
 
 # ---- (2) download each run's suite-timings artifacts until SAMPLE bearing -----
 run_dirs=(); scanned=0
-for rid in $runs; do
+while IFS= read -r rid; do
+  [[ -n "$rid" ]] || continue
+  if [[ ! "$rid" =~ ^[0-9]+$ ]]; then
+    echo "::warning::ignoring non-numeric run id from gh run list" >&2
+    continue
+  fi
+  (( scanned >= SCAN_LIMIT )) && break
   scanned=$((scanned + 1))
   d="$WORK/runs/$rid"; mkdir -p "$d"
   if gh run download "$rid" -R "$GH_REPO" -p 'suite-timings-scripts-*' -D "$d" 2>"$WORK/err"; then
     # A run counts as artifact-bearing only when an ARTIFACT_NAME_RE-named
-    # artifact dir (the -p pattern also covers the -heavy- legs) actually
-    # carries the timings payload — an artifact-shaped dir without the tsv, a
-    # differently-named artifact's tsv, or a non-digit suffix does not
-    # establish a measurement.
+    # artifact dir carries a suite-timings.tsv with at least one usable timing
+    # row (mirroring regenerate-shard-manifest.py › merge_tsv(): excluding
+    # __run_boundary*, skip=*, FAIL, KILLED, TRIPWIRE, and non-numeric ms).
     bearing=0
     for t in "$d"/*/suite-timings.tsv; do
       [[ -f "$t" ]] || continue   # unmatched glob iterates once literally
-      if [[ "$(basename "$(dirname "$t")")" =~ $ARTIFACT_NAME_RE ]]; then
+      if [[ "$(basename "$(dirname "$t")")" =~ $ARTIFACT_NAME_RE ]] \
+         && awk -F'\t' 'NF>=2 && $1 !~ /^__run_boundary/ && $2 ~ /^[0-9]+$/ && $3 !~ /^skip=/ && $3 != "FAIL" && $3 != "KILLED" && $3 != "TRIPWIRE" { found=1; exit } END { exit !found }' "$t"; then
         bearing=1; break
       fi
     done
@@ -102,15 +108,18 @@ for rid in $runs; do
       run_dirs+=("$d")
       (( ${#run_dirs[@]} >= SAMPLE )) && break
     else
-      echo "::warning::run $rid downloaded no suite-timings-(scripts|scripts-heavy)-N/suite-timings.tsv — skipped" >&2
+      echo "::warning::run $rid downloaded no usable suite-timings-(scripts|scripts-heavy)-N/suite-timings.tsv — skipped" >&2
     fi
   else
     echo "::warning::run $rid: gh run download failed — skipped ($(tail -1 "$WORK/err"))" >&2
   fi
-done
+done <<<"$runs"
 if [[ "${#run_dirs[@]}" -eq 0 ]]; then
   echo "::error::zero suite-timings artifacts across every sampled run — cannot establish a measurement (retention expiry or upstream rename); never a green all-clear" >&2
   exit 3
+fi
+if [[ "${#run_dirs[@]}" -lt "$SAMPLE" ]]; then
+  echo "::warning::only ${#run_dirs[@]}/${SAMPLE} artifact-bearing run(s) found across ${scanned} scanned run(s)" >&2
 fi
 echo "artifact-bearing runs: ${#run_dirs[@]}"
 
@@ -155,13 +164,13 @@ while IFS= read -r line; do
       [[ "$committed" =~ ^[0-9]+$ && "$fresh" =~ ^[0-9]+$ && "$ts" =~ ^[0-9]+/[0-9]+$ ]] || continue
       findings+=("price-drift $g $(sanitize_label "$label") committed=${committed}ms median=${fresh}ms timed=${ts}") ;;
     GROUP_SHAPE\ *|LEG_PREDICTED\ *|LEG_OBSERVED\ *)
-      if [[ "$line" == GROUP_SHAPE\ * ]]; then
-        g="" ns="" nl="" rest=""
-        read -r _ g ns nl rest <<<"$line"
-        [[ -z "$rest" && "$g" =~ ^[A-Za-z0-9_-]+$ && "$ns" =~ ^[0-9]+$ && "$nl" =~ ^[0-9]+$ ]] || continue
-        line="GROUP_SHAPE $g $ns $nl"
-      fi
-      printf '%s\n' "$line" >> "$WORK/legs.txt" ;;
+      # Folded into a single >> "$WORK/legs.txt" arm to preserve the exact
+      # fixture-relative-assert.baseline.txt site count (5); validate all three
+      # 4-field shapes identically before entering awk.
+      tag="" g="" a3="" a4="" rest=""
+      read -r tag g a3 a4 rest <<<"$line"
+      [[ -z "$rest" && "$g" =~ ^[A-Za-z0-9_-]+$ && "$a3" =~ ^[0-9]+$ && "$a4" =~ ^[0-9]+$ ]] || continue
+      printf '%s %s %s %s\n' "$tag" "$g" "$a3" "$a4" >> "$WORK/legs.txt" ;;
     BOUND_PERFECT\ *) bound_light="${line##* }"
       [[ "$bound_light" =~ ^[0-9]+$ ]] || bound_light="" ;;
     FLOOR_UNMEASURED\ *) unmeasured_lines+=("$line") ;;
@@ -174,7 +183,7 @@ while IFS= read -r flag; do
   findings+=("$flag")
 done < <(awk -v ratio="$LEG_DRIFT_RATIO" '
   $1 == "GROUP_SHAPE" && NF == 4 { sh_s[$2]=$3+0; sh_l[$2]=$4+0; has_sh[$2]=1; next }
-  $1 == "LEG_PREDICTED" { s[$2"\t"$3]=$4+0 }
+  $1 == "LEG_PREDICTED" && NF == 4 { s[$2"\t"$3]=$4+0 }
   END {
     for (k in s) { split(k,a,"\t"); tot[a[1]]+=s[k]; if (s[k]>mx[a[1]]) mx[a[1]]=s[k] }
     for (g in mx) {
@@ -184,7 +193,7 @@ done < <(awk -v ratio="$LEG_DRIFT_RATIO" '
         printf "leg-predicted %s max=%dms mean=%dms\n", g, mx[g], mean }
   }' "$WORK/legs.txt" 2>/dev/null)
 if [[ -n "${bound_light:-}" && "${bound_light:-0}" -gt 0 ]]; then
-  obs_max="$(awk '/^LEG_OBSERVED/{if($4>m)m=$4} END{print m+0}' "$WORK/legs.txt")"
+  obs_max="$(awk '$1 == "LEG_OBSERVED" && NF == 4 { v=$4+0; if (v>m) m=v } END { print m+0 }' "$WORK/legs.txt")"
   if awk -v m="$obs_max" -v b="$bound_light" -v r="$LEG_DRIFT_RATIO" \
        'BEGIN{exit !(m/b > r)}'; then
     findings+=("leg-observed light max=${obs_max}ms bound=${bound_light}ms")

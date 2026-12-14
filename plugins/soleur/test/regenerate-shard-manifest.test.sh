@@ -1976,6 +1976,8 @@ zipfile.ZipFile(f"{root}/art-9104.zip", "w").writestr(
     "suite-timings.tsv", "ov-a\t300\nov-b\t400\n")
 zipfile.ZipFile(f"{root}/art-9105.zip", "w").writestr(
     "suite-timings.tsv", "ov-a\t99999\nov-b\t99999\n")
+zipfile.ZipFile(f"{root}/art-9106.zip", "w").writestr(
+    "suite-timings.tsv", "__run_boundary\t0\nov-a\t0\tskip=relevance\nov-b\t12\tFAIL\n")
 PYEOF
 cat > "$FZ10/bin/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -2004,9 +2006,15 @@ case "$url" in
     printf '{"total_count":1,"artifacts":[{"id":9104,"name":"suite-timings-scripts-0"}]}' ;;
   *'/runs/4245/artifacts?'*)
     printf '{"total_count":1,"artifacts":[{"id":9105,"name":"suite-timings-scripts-0"}]}' ;;
+  *'/runs/4246/artifacts?'*)
+    printf '{"total_count":1,"artifacts":[{"id":9106,"name":"suite-timings-scripts-0"}]}' ;;
+  *'/runs/4247/artifacts?'*)
+    printf '{"total_count":1,"artifacts":[{"id":9107,"name":"suite-timings-scripts-0","expired":true}]}' ;;
   *'/artifacts/9102/zip') cat "$FIXTURE_DIR/art-9102.zip" ;;
   *'/artifacts/9104/zip') cat "$FIXTURE_DIR/art-9104.zip" ;;
   *'/artifacts/9105/zip') cat "$FIXTURE_DIR/art-9105.zip" ;;
+  *'/artifacts/9106/zip') cat "$FIXTURE_DIR/art-9106.zip" ;;
+  *'/artifacts/9107/zip') echo "410 Gone" >&2; exit 1 ;;
   *) echo "STUB-UNEXPECTED: $*" >> "$FIXTURE_DIR/calls.log"; exit 64 ;;
 esac
 STUB
@@ -2068,15 +2076,87 @@ else
   check fail "Z10b: all-empty rows wrong: $(cat "$FZ10/empty-d.tsv")"
 fi
 
-# Z10c: --runs 0 is refused before any gh fetch
-if python3 "$GEN" --runs 0 --registered-file "$FZ10/registered.txt" \
+# Z10c: --runs 0 and --run 0 are refused BEFORE any gh fetch (pinned to stub PATH)
+: > "$FZ10/calls.log"
+if FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --runs 0 \
+     --registered-file "$FZ10/registered.txt" \
      --manifest "$FZ10/zero-m.tsv" --durations-out "$FZ10/zero-d.tsv" \
      > /dev/null 2> "$FZ10/zero-err.txt"; then
   check fail "Z10c: --runs 0 was accepted"
-elif grep -qi -- '--runs must be >= 1' "$FZ10/zero-err.txt"; then
-  check pass "Z10c: --runs 0 refuses with clear message"
+elif grep -qi -- '--runs must be >= 1' "$FZ10/zero-err.txt" && [[ ! -s "$FZ10/calls.log" ]]; then
+  check pass "Z10c: --runs 0 refuses with clear message and zero gh calls"
 else
-  check fail "Z10c: --runs 0 refused with wrong message: $(tail -1 "$FZ10/zero-err.txt")"
+  check fail "Z10c: --runs 0 wrong msg or called gh: $(tail -1 "$FZ10/zero-err.txt") calls=$(wc -l < "$FZ10/calls.log")"
+fi
+: > "$FZ10/calls.log"
+if FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --run 0 \
+     --registered-file "$FZ10/registered.txt" \
+     --manifest "$FZ10/zero-m.tsv" --durations-out "$FZ10/zero-d.tsv" \
+     > /dev/null 2> "$FZ10/zero-run-err.txt"; then
+  check fail "Z10c: --run 0 was accepted"
+elif grep -qi -- '--run must be >= 1' "$FZ10/zero-run-err.txt" && [[ ! -s "$FZ10/calls.log" ]]; then
+  check pass "Z10c: --run 0 refuses with clear message and zero gh calls"
+else
+  check fail "Z10c: --run 0 wrong msg or called gh: $(tail -1 "$FZ10/zero-run-err.txt")"
+fi
+
+# Z10e: --runs 6 scales -L to 24 (4*N > 20) and warns on partial shortfall (2/6)
+printf '4241\n4242\n4243\n4244\n' > "$FZ10/run_ids"
+: > "$FZ10/calls.log"
+if FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --runs 6 \
+     --registered-file "$FZ10/registered.txt" \
+     --manifest "$FZ10/sf-m.tsv" --durations-out "$FZ10/sf-d.tsv" \
+     --write > "$FZ10/sf-out.txt" 2> "$FZ10/sf-err.txt" \
+   && grep -q -- '-L 24' < <(grep 'run list' "$FZ10/calls.log") \
+   && grep -q 'only 2/6 requested artifact-bearing run(s)' "$FZ10/sf-err.txt"; then
+  check pass "Z10e: --runs 6 queries -L 24 and warns on 2/6 partial shortfall"
+else
+  check fail "Z10e: --runs 6 scaling/shortfall failed: $(cat "$FZ10/sf-err.txt") calls=$(grep 'run list' "$FZ10/calls.log")"
+fi
+
+# Z10f: all-excluded zip (4246) + expired artifact (4247) skipped under --runs 2;
+# explicit --run 4241 / --run 4246 / --run 4247 all fail closed (allow_empty=False).
+printf '4246\n4247\n4242\n4244\n' > "$FZ10/run_ids"
+: > "$FZ10/calls.log"
+if FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --runs 2 \
+     --registered-file "$FZ10/registered.txt" \
+     --manifest "$FZ10/ex-m.tsv" --durations-out "$FZ10/ex-d.tsv" \
+     --write > "$FZ10/ex-out.txt" 2> "$FZ10/ex-err.txt" \
+   && grep -q 'yielded zero usable timings' "$FZ10/ex-err.txt" \
+   && grep -q 'are expired' "$FZ10/ex-err.txt" \
+   && ! grep -q 'artifacts/9107/zip' "$FZ10/calls.log" \
+   && grep -qxF '# generated-from-runs=4242,4244' "$FZ10/ex-d.tsv"; then
+  check pass "Z10f: --runs 2 warns & skips all-excluded (4246) and expired (4247) runs without 410 download"
+else
+  check fail "Z10f: all-excluded/expired skip failed: $(cat "$FZ10/ex-err.txt")"
+fi
+if ! FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --run 4241 \
+     --registered-file "$FZ10/registered.txt" \
+     --manifest "$FZ10/sr-m.tsv" --durations-out "$FZ10/sr-d.tsv" \
+     > /dev/null 2> "$FZ10/sr1-err.txt" \
+   && ! FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --run 4246 \
+     --registered-file "$FZ10/registered.txt" \
+     --manifest "$FZ10/sr-m.tsv" --durations-out "$FZ10/sr-d.tsv" \
+     > /dev/null 2> "$FZ10/sr2-err.txt" \
+   && ! FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --run 4247 \
+     --registered-file "$FZ10/registered.txt" \
+     --manifest "$FZ10/sr-m.tsv" --durations-out "$FZ10/sr-d.tsv" \
+     > /dev/null 2> "$FZ10/sr3-err.txt"; then
+  check pass "Z10f: explicit --run <id> fails closed on artifact-less (4241), all-excluded (4246), and expired (4247)"
+else
+  check fail "Z10f: explicit --run <id> did not fail closed on empty/excluded/expired"
+fi
+
+# Z10g: committed --runs 2 --write over an all-empty pool refuses (Guard 1 Mutation #3)
+printf '4241\n4243\n' > "$FZ10/run_ids"
+if FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$FZ9/repo/scripts/regenerate-shard-manifest.py" \
+     --runs 2 --registered-file "$FZ9/registered.txt" \
+     --write > "$FZ10/cm-out.txt" 2> "$FZ10/cm-err.txt"; then
+  check fail "Z10g: committed --runs 2 --write accepted zero-bearing pool"
+elif grep -qiE 'refus.{0,80}zero measured|zero measured.{0,80}refus' "$FZ10/cm-err.txt"; then
+  check pass "Z10g: committed --runs 2 --write refuses zero-bearing pool (exit 2)"
+else
+  check fail "Z10g: committed --runs 2 --write refused for wrong reason: $(tail -1 "$FZ10/cm-err.txt")"
 fi
 
 # Z10d: GROUP_SHAPE emitted in --drift-report for both n_suites==n_legs and n_suites>n_legs
@@ -2121,7 +2201,7 @@ fi
 # --- ASSERTION FLOOR (ADR-193) -------------------------------------------------------------
 # printf + exit, NEVER through fail(). MIN_CASES sits on the line directly above its
 # `if` so guard-vacuity-floor's backward slice-widening binds it.
-MIN_CASES=195
+MIN_CASES=200
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] anti-vacuity floor: only %d check(s) ran, expected >= %d. The suite did not run to completion.\n' "$cases" "$MIN_CASES" >&2
   exit 1

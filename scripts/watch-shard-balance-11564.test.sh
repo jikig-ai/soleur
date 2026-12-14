@@ -573,7 +573,9 @@ seed 101 suite-timings-scripts-0 <<'EOF'
 f-meas-x	5000
 f-meas-y	5000
 EOF
-# S28a: heavy 3-on-3 skewed suppressed while light 4-on-2 skewed fires independently
+# S28a: heavy 3-on-3 skewed suppressed while light 10-on-2 AND infra 10-on-2
+# fire independently (multi-digit 10 > 2 pins awk +0 numeric compare, and two
+# packable groups kill any `continue` -> `break` mutant regardless of awk hash order)
 WATCH_GEN="$MOCKD/fake-gen-a.py"
 assert_fixture_dir "$WATCH_GEN"
 cat > "$WATCH_GEN" <<'PYEOF'
@@ -581,26 +583,32 @@ print("GROUP_SHAPE heavy 3 3")
 print("LEG_PREDICTED heavy 1 900000")
 print("LEG_PREDICTED heavy 2 100000")
 print("LEG_PREDICTED heavy 3 100000")
-print("GROUP_SHAPE light 4 2")
+print("GROUP_SHAPE light 10 2")
 print("LEG_PREDICTED light 1 900000")
 print("LEG_PREDICTED light 2 100000")
+print("GROUP_SHAPE infra 10 2")
+print("LEG_PREDICTED infra 1 900000")
+print("LEG_PREDICTED infra 2 100000")
 PYEOF
 run --dry-run
 unset WATCH_GEN
 if [[ "$RC" -eq 0 && "$OUT" == *'leg-predicted light max=900000ms mean=500000ms'* \
+   && "$OUT" == *'leg-predicted infra max=900000ms mean=500000ms'* \
    && "$OUT" != *'leg-predicted heavy'* ]]; then
-  pass "S28a multi-group GROUP_SHAPE: heavy 3-on-3 suppressed while light 4-on-2 fires"
+  pass "S28a multi-group GROUP_SHAPE: heavy 3-on-3 suppressed while multi-digit light+infra 10-on-2 both fire"
 else
   fail "S28a (rc=$RC out=$(printf '%s' "$OUT" | grep -E 'flagged|leg-predicted' | tr '\n' ';'))"
 fi
 
-# S28b: hostile GROUP_SHAPE rejected before awk; no command eval; falls back to packable
+# S28b: hostile GROUP_SHAPE ($ns, $g, $nl) rejected before awk; no eval; falls back to packable
 WATCH_GEN="$MOCKD/fake-gen-b.py"
 assert_fixture_dir "$WATCH_GEN"
 cat > "$WATCH_GEN" <<'PYEOF'
 import os
 m = os.environ["MOCKD"]
 print(f"GROUP_SHAPE light a[$(touch${{IFS}}{m}/pwned)] 2")
+print("GROUP_SHAPE light;evil 1 2")
+print("GROUP_SHAPE light 1 badnl")
 print("LEG_PREDICTED light 1 900000")
 print("LEG_PREDICTED light 2 100000")
 PYEOF
@@ -608,25 +616,56 @@ run --dry-run
 unset WATCH_GEN
 if [[ "$RC" -eq 0 && ! -e "$MOCKD/pwned" \
    && "$OUT" == *'leg-predicted light max=900000ms mean=500000ms'* ]]; then
-  pass "S28b hostile GROUP_SHAPE dropped safely (no eval) and falls back to packable"
+  pass "S28b hostile GROUP_SHAPE (\$ns/\$g/\$nl) dropped safely (no eval) and falls back to packable"
 else
   fail "S28b (rc=$RC pwned=$(test -e "$MOCKD/pwned" && echo yes || echo no))"
 fi
 
-# S28c: non-canonical must-PASS — packable 4-on-2 with ratio 1.25 <= 1.30 stays silent
+# S28c: non-canonical must-PASS — packable multi-digit 10-on-2 with ratio 1.25 <= 1.30 stays silent
 WATCH_GEN="$MOCKD/fake-gen-c.py"
 assert_fixture_dir "$WATCH_GEN"
 cat > "$WATCH_GEN" <<'PYEOF'
-print("GROUP_SHAPE light 4 2")
+print("GROUP_SHAPE light 10 2")
 print("LEG_PREDICTED light 1 625000")
 print("LEG_PREDICTED light 2 375000")
 PYEOF
 run --dry-run
 unset WATCH_GEN
 if [[ "$RC" -eq 0 && "$OUT" == *'flagged findings: 0'* ]]; then
-  pass "S28c packable 4-on-2 with compliant ratio 1.25 <= 1.30 produces 0 findings"
+  pass "S28c packable 10-on-2 with compliant ratio 1.25 <= 1.30 produces 0 findings"
 else
   fail "S28c (rc=$RC out=$(printf '%s' "$OUT" | grep -E 'flagged|leg-predicted' | tr '\n' ';'))"
+fi
+
+# ---- S29: non-numeric/traversal run IDs & all-excluded TSV runs skipped ------
+mkscene
+assert_fixture_dir "$MOCKD"
+printf '../escape\nbad-id\n211\n212\n' > "$MOCKD/run_ids"
+seed 211 suite-timings-scripts-0 <<'EOF'
+__run_boundary	0
+f-meas-x	0	skip=relevance
+f-meas-y	12	FAIL
+EOF
+seed 212 suite-timings-scripts-0 <<'EOF'
+f-meas-x	5000
+f-meas-y	5000
+EOF
+run --dry-run
+if [[ "$RC" -eq 0 && "$OUT" == *'artifact-bearing runs: 1'* \
+   && "$ERR" == *'ignoring non-numeric run id'* \
+   && "$ERR" == *'only 1/5 artifact-bearing run(s)'* ]] \
+   && ! grep -q '^run download \.\./escape' "$MOCKD/calls"; then
+  pass "S29a non-numeric/traversal run IDs and all-excluded TSV run 211 skipped; partial sample warned"
+else
+  fail "S29a (rc=$RC out=$(printf '%s' "$OUT" | grep -E 'artifact-bearing|Sample:' | tr '\n' ';') err=$(printf '%s' "$ERR" | tr '\n' ';'))"
+fi
+# All-excluded run ONLY -> must fail closed exit 3 (never all-clear)
+printf '211\n' > "$MOCKD/run_ids"
+run --dry-run
+if [[ "$RC" -eq 3 && "$ERR" == *'zero suite-timings artifacts'* ]]; then
+  pass "S29b all-excluded suite-timings.tsv run alone fails closed (exit 3), never all-clear"
+else
+  fail "S29b (rc=$RC err=$(printf '%s' "$ERR" | tail -n 3 | tr '\n' ';'))"
 fi
 
 # ---- S10: workflow contract --------------------------------------------------
@@ -667,7 +706,7 @@ else
 fi
 
 echo; echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
-MIN_ASSERTIONS=37
+MIN_ASSERTIONS=39
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: assertion floor breached (TOTAL=%s < %s)\n' "$TOTAL" "$MIN_ASSERTIONS" >&2; exit 2
 fi
