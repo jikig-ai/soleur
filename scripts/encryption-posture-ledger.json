@@ -85,9 +85,13 @@
   "tls_private_key",
   "tls_self_signed_cert",
   "cloudflare_account_token",
+  "cloudflare_queue",
+  "cloudflare_queue_consumer",
+  "cloudflare_r2_bucket_lifecycle",
   "cloudflare_workers_custom_domain",
   "cloudflare_workers_script",
-  "cloudflare_workers_script_subdomain"
+  "cloudflare_workers_script_subdomain",
+  "cloudflare_workflow"
  ],
  "non_iac_stores": [
   "supabase.prd",
@@ -96,6 +100,7 @@
   "betterstack.logs",
   "r2.terraform_state_backend",
   "keyward.durable_objects",
+  "factory_orchestrator.durable_objects",
   "web_host.container_writable_layer",
   "byok.encryption_envelope"
  ],
@@ -113,6 +118,38 @@
     "disclosed_as": "not-publicly-claimed",
     "live_verification": "unavailable:named SOC 2 attestation formalization pending; tracked #6911",
     "pqc_status": "unverified"
+   }
+  },
+  {
+   "store": "cloudflare_r2_bucket.factory_artifact_store_eu",
+   "kind": "provider-bucket",
+   "at_rest": {
+    "mechanism": "provider-managed:Cloudflare-R2-SOC2-Type-II",
+    "evidence": "apps/factory-orchestrator/infra/storage.tf resource \"cloudflare_r2_bucket\" \"factory_artifact_store_eu\" (jurisdiction = \"eu\", location = \"weur\") + lifecycle TTL rules (30d v1/forensic-transcripts/, 90d v1/structured-evidence/ and v1/stage-manifests/). Cloudflare R2 encrypts stored objects at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/) and holds an AICPA SOC 2 Type II attestation in scope per Cloudflare Trust Hub. Gate 2 staging root (synthetic test artifacts only; pre-LLM redacted before put by apps/factory-orchestrator/worker/src/compounding-pipeline.ts).",
+    "attestation_url": "https://www.cloudflare.com/trust-hub/compliance-resources/soc-2/",
+    "retrieved_on": "2026-12-13",
+    "defends_against": "Cloudflare-managed at-rest encryption of stored pre-redacted factory artifacts against physical-media compromise in Cloudflare EU infrastructure",
+    "does_not_defend": "a leaked R2/Workers API token, an application-layer read via the bound Worker, or Cloudflare US corporate importer Chapter V posture (pre-Gate-3 L1a verification tracked on #14053); provider-managed keys are not customer-held keys",
+    "disclosed_as": "not-publicly-claimed",
+    "live_verification": "unavailable:provider-managed at-rest; staging root not yet live-applied (gated on operator per-command go-ahead, Ref #14038/#14053); SOC 2 Type II report is NDA-gated",
+    "symmetric_key_bits": 256,
+    "pqc_status": "symmetric-256-grover-safe"
+   }
+  },
+  {
+   "store": "factory_orchestrator.durable_objects",
+   "kind": "provider-db",
+   "at_rest": {
+    "mechanism": "provider-managed:Cloudflare-Durable-Objects-LUKS-AES-256",
+    "evidence": "MainGuardDOEntrypoint and CallbackInboxDOEntrypoint SQLite storage in EU jurisdiction (apps/factory-orchestrator/infra/worker.tf new_sqlite_classes, pinned via .jurisdiction(\"eu\") in apps/factory-orchestrator/worker/src/main-guard-do.ts and cf-adapters.ts). Holds ephemeral coordination state only (1-row repo_guard_state fencing/health signals and bounded TTL-pruned nonce/callback dedup keys) — zero customer source code, zero PII, and zero credentials.",
+    "attestation_url": "https://developers.cloudflare.com/durable-objects/reference/data-security/",
+    "retrieved_on": "2026-12-13",
+    "defends_against": "physical-media compromise of retired or seized Cloudflare disks holding Durable Object SQLite storage",
+    "does_not_defend": "a compromised Worker deployment or Cloudflare API token with Workers Scripts Write, or Cloudflare itself as operator of the edge runtime",
+    "disclosed_as": "not-publicly-claimed",
+    "live_verification": "unavailable:Cloudflare exposes no at-rest attestation API for Durable Object storage; staging root not yet live-applied (Ref #14038/#14053)",
+    "symmetric_key_bits": 256,
+    "pqc_status": "symmetric-256-grover-safe"
    }
   },
   {
@@ -361,11 +398,11 @@
    "kind": "provider-bucket",
    "at_rest": {
     "mechanism": "provider-managed:Cloudflare-R2-SOC2-Type-II",
-    "evidence": "Cloudflare R2 stores objects encrypted at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/); Cloudflare holds an AICPA SOC 2 Type II attestation (Security/Confidentiality/Availability) with R2 in scope per the Cloudflare Trust Hub — the report is available under NDA, the attestation's existence and scope are public. This is the TIER-B state bucket (soleur-terraform-state-privileged, infra-privileged-environment.tf) introduced by #8209/ADR-241: its read/write keys live only in the soleur-infra-privileged Doppler project and reach a job only as a main-only GitHub environment secret, so unlike r2.terraform_state_backend its credentials are not reachable from a branch workflow. Same provider mechanism, narrower credential exposure.",
+    "evidence": "Cloudflare R2 stores objects encrypted at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/); Cloudflare holds an AICPA SOC 2 Type II attestation (Security/Confidentiality/Availability) with R2 in scope per the Cloudflare Trust Hub — the report is available under NDA, the attestation's existence and scope are public. This is the TIER-B state bucket (soleur-terraform-state-privileged, infra-privileged-environment.tf) introduced by #8209/ADR-241: until the #13199 P3 revoke its read/write keys lived only in the soleur-infra-privileged Doppler project and reach a job only as a main-only GitHub environment secret, so unlike r2.terraform_state_backend its credentials are not reachable from a branch workflow. Same provider mechanism, narrower credential exposure. Since #13199 P3 (merge of #14068) the git-data root-key state is read from the same-named bucket on the Soleur account (terraform_state_privileged_soleur); this bucket keeps a stale copy with no minted S3 write pair until its dated deletion issue.",
     "attestation_url": "https://www.cloudflare.com/trust-hub/compliance-resources/soc-2/",
     "retrieved_on": "2026-09-23",
     "defends_against": "physical-media compromise of the privileged Terraform state store",
-    "does_not_defend": "a leaked Tier-B R2 token; Terraform state contains resource metadata and any non-sensitive-marked values. At-rest encryption is not the control #8209 relies on — the control is that no branch-reachable credential can read this bucket.",
+    "does_not_defend": "a leaked legacy-account CF_API_TOKEN_R2, which reaches objects here through the R2 object REST API and can be turned into an S3 pair, so it reads the stale root-key copy until that copy is deleted (#13199 P3 deletion issue); Terraform state contains resource metadata and any non-sensitive-marked values. At-rest encryption is not the control #8209 relies on — the control is that no branch-reachable credential can read this bucket.",
     "disclosed_as": "not-publicly-claimed",
     "live_verification": "unavailable:provider-managed at-rest; SOC 2 Type II report is NDA-gated — public attestation cited via mechanism/attestation_url; no customer-side live probe of Cloudflare disk encryption",
     "symmetric_key_bits": 256,
@@ -377,11 +414,11 @@
    "kind": "provider-bucket",
    "at_rest": {
     "mechanism": "provider-managed:Cloudflare-R2-SOC2-Type-II",
-    "evidence": "Cloudflare R2 stores objects encrypted at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/); Cloudflare holds an AICPA SOC 2 Type II attestation (Security/Confidentiality/Availability) with R2 in scope per the Cloudflare Trust Hub - the report is available under NDA, the attestation's existence and scope are public. On the Soleur account (r2-soleur-account.tf, provider cloudflare.r2_soleur); empty until its group's cutover (#13199), when it becomes the Tier-B privileged state bucket.",
+    "evidence": "Cloudflare R2 stores objects encrypted at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/); Cloudflare holds an AICPA SOC 2 Type II attestation (Security/Confidentiality/Availability) with R2 in scope per the Cloudflare Trust Hub - the report is available under NDA, the attestation's existence and scope are public. On the Soleur account (r2-soleur-account.tf, provider cloudflare.r2_soleur). From the merge of #14068 (#13199 P3) it is the Tier-B privileged state bucket: it holds the git-data root-key state (web-platform/git-data-root-key/terraform.tfstate), copied from the legacy-account bucket of the same name and proven equal by SHA-256, serial and lineage before the merge.",
     "attestation_url": "https://www.cloudflare.com/trust-hub/compliance-resources/soc-2/",
     "retrieved_on": "2026-12-02",
     "defends_against": "physical-media compromise of stored objects in Cloudflare's infrastructure",
-    "does_not_defend": "a leaked CF_API_TOKEN_R2_SOLEUR (read, write and delete on every R2 bucket of the Soleur account through derived S3 credentials, not bucket-scoped; re-evaluate with bucket-scoped credentials at this group's #13199 cutover); after cutover that reach includes this state bucket, so P3 must re-evaluate before the privileged state moves in; a provider-managed key is not customer-held; WEUR is a placement hint, not a jurisdiction: custody by Cloudflare, Inc. (US) is a Chapter V transfer wherever the bytes rest. The infra-credentials loader delivers this token only to apply-web-platform-infra.yml::apply, apply-deploy-pipeline-fix.yml::apply and the apps/web-platform/infra leg of scheduled-terraform-drift.yml::drift-check (#13199 P3), reading it from the isolated Doppler project soleur-r2-account-tokens/prd with the read token DOPPLER_TOKEN_R2_ACCOUNT_TOKENS (#13623-B); every other loader job gets an inert stand-in. It stays readable by any holder of DOPPLER_TOKEN_TF, which reads every project (the 35 loader jobs opted in with doppler-token-tf, #13626); by any holder of DOPPLER_TOKEN_INFRA_PRIVILEGED (the broad copy in soleur-infra-privileged/prd until R2-O4, then a two-hop route through DOPPLER_TOKEN_TF until #13790); and by workplace members. Exact reach: ADR-241 amendment 2026-12-08.",
+    "does_not_defend": "a leaked CF_API_TOKEN_R2_SOLEUR (read, write and delete on every R2 bucket of the Soleur account through derived S3 credentials, not bucket-scoped), which since #13199 P3 reads the git-data root key in this bucket; a leaked bucket-scoped GIT_DATA_ROOT_STATE_AWS_* pair (a Soleur-account token since #13199 P3), which the infra-credentials loader exports to every Tier-B job and which reads and writes the root key (re-evaluated at P3, 2026-12-13); a provider-managed key is not customer-held; WEUR is a placement hint, not a jurisdiction: custody by Cloudflare, Inc. (US) is a Chapter V transfer wherever the bytes rest. The infra-credentials loader delivers this token only to apply-web-platform-infra.yml::apply, apply-deploy-pipeline-fix.yml::apply and the apps/web-platform/infra leg of scheduled-terraform-drift.yml::drift-check (#13199 P3), reading it from the isolated Doppler project soleur-r2-account-tokens/prd with the read token DOPPLER_TOKEN_R2_ACCOUNT_TOKENS (#13623-B); every other loader job gets an inert stand-in. It stays readable by any holder of DOPPLER_TOKEN_TF, which reads every project (the 35 loader jobs opted in with doppler-token-tf, #13626); by any holder of DOPPLER_TOKEN_INFRA_PRIVILEGED (the broad copy in soleur-infra-privileged/prd until R2-O4, then a two-hop route through DOPPLER_TOKEN_TF until #13790); and by workplace members. Exact reach: ADR-241 amendment 2026-12-08.",
     "disclosed_as": "not-publicly-claimed",
     "live_verification": "unavailable:provider-managed at-rest; SOC 2 Type II report is NDA-gated - public attestation cited via mechanism/attestation_url; no customer-side live probe of Cloudflare disk encryption",
     "symmetric_key_bits": 256,

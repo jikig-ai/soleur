@@ -1,0 +1,62 @@
+# factory-orchestrator (staging): ADR-344 Gate 2 Cloudflare Strangler substrate.
+#
+# Targets ONLY the main `Soleur` Cloudflare account (`66d4f93f7397f196544e9fe84c3557c2`).
+# Strictly isolated from:
+# - `Soleur Keyward` (`ef4cdddb9aae42cb52055c99a4e8b912`, ADR-341 Guard 3)
+# - Retiring legacy account (`4d5ba6f096b2686fbdd404167dd4e125`, #13199)
+# - Production `apps/web-platform/infra/tunnel.tf` and `deploy.soleur.ai` Access trio (ADR-241)
+#
+# Applied ONLY with explicit per-command operator go-ahead (`hr-menu-option-ack-not-prod-write-auth`).
+# No CI workflow applies this root.
+#
+# State backend uses the Soleur account's literal R2 endpoint so this new root
+# never adds to the frozen legacy R2 census (`r2-legacy-endpoint-shrink.test.ts`).
+
+terraform {
+  backend "s3" {
+    bucket                      = "soleur-terraform-state"
+    key                         = "factory-orchestrator/terraform.tfstate"
+    region                      = "auto"
+    endpoints                   = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }
+    skip_credentials_validation = true
+    skip_requesting_account_id  = true
+    skip_metadata_api_check     = true
+    skip_region_validation      = true
+    skip_s3_checksum            = true
+    use_path_style              = true
+    use_lockfile                = false # R2 has no S3 conditional writes: one operator applies at a time.
+  }
+
+  required_providers {
+    cloudflare = {
+      source = "cloudflare/cloudflare"
+      # 5.30.0 is the first release that stops re-sending Durable Object
+      # migrations on every apply and supports native EU jurisdiction on R2,
+      # Queues, and Workflows (same pin as apps/keyward/infra/main.tf).
+      version = "~> 5.30"
+    }
+    doppler = {
+      source  = "DopplerHQ/doppler"
+      version = "~> 1.21"
+    }
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.6"
+    }
+  }
+  required_version = ">= 1.7"
+}
+
+provider "cloudflare" {
+  api_token = var.cf_factory_api_token
+
+  # 5xx retry budget ~7.75min/request (15+30+60+120+120+120s), matching
+  # apps/keyward/infra/main.tf and apps/web-platform/infra/main.tf (#10643).
+  retries     = 6
+  min_backoff = 15
+  max_backoff = 120
+}
+
+provider "doppler" {
+  doppler_token = var.doppler_token_tf
+}

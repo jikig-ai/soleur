@@ -10,13 +10,15 @@
 #           cloudflare-service-token-rotation.md (rotation, partial-write recovery, leaked token).
 #
 # Usage:
-#   cf-access-deploy-token-mint.sh [--apply]
-#       first mint: dry run by default; --apply mints, writes, verifies.
-#   cf-access-deploy-token-mint.sh --rotate-secret --expires-at <RFC3339Z> [--apply]
+#   cf-access-deploy-token-mint.sh [--target deploy] [--apply]
+#       first mint (deploy target only): dry run by default; --apply mints, writes, verifies.
+#   cf-access-deploy-token-mint.sh [--target deploy|ci-ssh] --rotate-secret --expires-at <RFC3339Z> [--apply]
 #       routine rotation: the previous secret stays accepted until <RFC3339Z> (1 hour to 30 days ahead).
-#   cf-access-deploy-token-mint.sh --rotate-secret --revoke-previous-now [--apply]
+#   cf-access-deploy-token-mint.sh [--target deploy|ci-ssh] --rotate-secret --revoke-previous-now [--apply]
 #       leaked-secret rotation: the previous secret is revoked at once (the rotate body is an empty JSON object `{}`), so
-#       deploys fail until both holder writes land (and, for a disabled token, until it is re-enabled).
+#       deploys fail until holder writes land (and, for a disabled token, until it is re-enabled).
+#   Note: --target ci-ssh supports --rotate-secret only (refuses first-mint) and writes strictly to
+#   single-holder soleur-ssh-bridge/prd (CI_SSH_ACCESS_TOKEN_SECRET).
 #
 # Cloudflare API credentials, read from Doppler by this script and never taken from argv:
 #   first mint: soleur/prd_terraform CF_API_TOKEN_ACCESS_MINT (or its staged _NEXT; both present refuses);
@@ -57,17 +59,19 @@ umask 077
 readonly P="cf-access-deploy-token-mint"
 readonly ACCOUNT_ID="66d4f93f7397f196544e9fe84c3557c2"
 readonly TOKEN_NAME="github-actions-deploy"
+readonly CI_SSH_TOKEN_NAME="github-actions-ci-ssh"
 readonly TOKEN_DURATION="8760h"
 # Non-secret identity of the live deploy token; native rotation keeps it. The deploy-access test pins it
 # as a member of local.deploy_service_token_ids in tunnel.tf.
 readonly DEPLOY_TOKEN_UUID="1755f023-7f9b-456b-90ca-97ce27d3420e"
+# Non-secret identity of the live ci_ssh token (#10582 G1b); native rotation keeps it.
+readonly CI_SSH_TOKEN_UUID="72661962-376e-4f77-8b9a-5205d6bab3f4"
 readonly CF_TOKENS_URL="https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/access/service_tokens"
 readonly PROJ="soleur"
 readonly TFC="prd_terraform"
 readonly PRIV_HOLDER="soleur-infra-privileged/prd"
 readonly DEPLOY_HOLDER="soleur-deploy-channel/prd"
-readonly NAMES=(CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET)
-readonly ROTATE_NAMES=(CF_ACCESS_CLIENT_SECRET)
+readonly SSH_BRIDGE_HOLDER="soleur-ssh-bridge/prd"
 readonly UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 readonly RFC3339Z_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 # Pre-POST reads and the probe may take their time (nothing is at stake yet); after the POST the new secret
@@ -75,7 +79,13 @@ readonly RFC3339Z_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 readonly DOPPLER_TIMEOUT=60
 readonly POST_DOPPLER_TIMEOUT=25
 
-MINT_TOKEN="" MINTED_ID="" MINTED_SECRET="" CURRENT_ID="" CURRENT_SECRET=""
+TARGET="deploy"
+TARGET_NAME="$TOKEN_NAME"
+TARGET_UUID="$DEPLOY_TOKEN_UUID"
+TARGET_SECRET_KEY="CF_ACCESS_CLIENT_SECRET"
+NAMES=(CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET)
+ROTATE_NAMES=(CF_ACCESS_CLIENT_SECRET)
+MINT_TOKEN="" MINTED_ID="" MINTED_SECRET="" CURRENT_ID="" CURRENT_SECRET="" PRE_POST_SECRET_SHA256=""
 HTTP_RC=0 HTTP_CODE="" HTTP_BODY=""
 HOLDERS=()
 TOKEN_UUID=""
@@ -94,9 +104,10 @@ refuse() { # <reason> <message> [<extra fields>]
 }
 csv() { local IFS=,; printf '%s' "$*"; }
 usage() {
-  printf 'usage: %s [--apply]\n' "${0##*/}" >&2
-  printf '       %s --rotate-secret --expires-at <RFC3339Z> [--apply]\n' "${0##*/}" >&2
-  printf '       %s --rotate-secret --revoke-previous-now [--apply]\n' "${0##*/}" >&2
+  printf 'usage: %s [--target deploy] [--apply]\n' "${0##*/}" >&2
+  printf '       %s [--target deploy|ci-ssh] --rotate-secret --expires-at <RFC3339Z> [--apply]\n' "${0##*/}" >&2
+  printf '       %s [--target deploy|ci-ssh] --rotate-secret --revoke-previous-now [--apply]\n' "${0##*/}" >&2
+  printf '       (--target ci-ssh supports --rotate-secret only)\n' >&2
   exit 2
 }
 
@@ -107,7 +118,7 @@ DOPPLER_READ="$SELF/../../../../scripts/lib/doppler-read.sh"
 [[ -f "$DOPPLER_READ" ]] || refuse setup "cannot find scripts/lib/doppler-read.sh"
 
 cleanup() {
-  MINT_TOKEN="" MINTED_ID="" MINTED_SECRET="" CURRENT_ID="" CURRENT_SECRET="" HTTP_BODY=""
+  MINT_TOKEN="" MINTED_ID="" MINTED_SECRET="" CURRENT_ID="" CURRENT_SECRET="" PRE_POST_SECRET_SHA256="" HTTP_BODY=""
 }
 
 # http <token-variable-name> <method> <url> [<json body>]: sets HTTP_RC, HTTP_CODE, HTTP_BODY.
@@ -131,19 +142,24 @@ names_of() {
 }
 in_names() { grep -qxF -- "$1" <<<"$2"; }
 discover_holders() {
-  # Exactly the two surviving Tier-B holders. This is deliberately NOT inventory-driven:
-  # discovering and rewriting every legacy copy was the pre-deletion shape. A copy in
-  # soleur/prd_terraform or a repository-level GitHub secret must stay absent after #9294.
-  # Rotation never reads soleur/prd_terraform: its token lives in the privileged holder.
+  # Exactly the surviving Tier-B holders for the selected target. Never inventory-driven:
+  # copies in soleur/prd_terraform or repo-level GitHub secrets must stay absent.
+  # Rotation always reads CF_API_TOKEN_ACCESS_ROTATE from PRIV_HOLDER (soleur-infra-privileged/prd).
   if [[ "$ACTION" == mint ]]; then
     TF_NAMES="$(names_of "$PROJ" "$TFC")" \
       || refuse holders-unreadable "the names listing of ${PROJ}/${TFC} is unreadable, so the mint token cannot be resolved; nothing was minted." "holder=${PROJ}/${TFC}"
   fi
   PRIV_NAMES="$(names_of "${PRIV_HOLDER%%/*}" "${PRIV_HOLDER#*/}")" \
     || refuse holders-unreadable "the names listing of ${PRIV_HOLDER} is unreadable; nothing was minted or rotated." "holder=${PRIV_HOLDER}"
-  names_of "${DEPLOY_HOLDER%%/*}" "${DEPLOY_HOLDER#*/}" >/dev/null \
-    || refuse holders-unreadable "the names listing of ${DEPLOY_HOLDER} is unreadable; nothing was minted or rotated." "holder=${DEPLOY_HOLDER}"
-  HOLDERS=("$PRIV_HOLDER" "$DEPLOY_HOLDER")
+  if [[ "$TARGET" == ci-ssh ]]; then
+    names_of "${SSH_BRIDGE_HOLDER%%/*}" "${SSH_BRIDGE_HOLDER#*/}" >/dev/null \
+      || refuse holders-unreadable "the names listing of ${SSH_BRIDGE_HOLDER} is unreadable; nothing was minted or rotated." "holder=${SSH_BRIDGE_HOLDER}"
+    HOLDERS=("$SSH_BRIDGE_HOLDER")
+  else
+    names_of "${DEPLOY_HOLDER%%/*}" "${DEPLOY_HOLDER#*/}" >/dev/null \
+      || refuse holders-unreadable "the names listing of ${DEPLOY_HOLDER} is unreadable; nothing was minted or rotated." "holder=${DEPLOY_HOLDER}"
+    HOLDERS=("$PRIV_HOLDER" "$DEPLOY_HOLDER")
+  fi
 }
 
 read_mint_token() {
@@ -230,44 +246,59 @@ validate_expiry() {
 
 read_pair() { # <project/config>: prints "<id>\n<secret>" or rc 1. Never log the output.
   local p="${1%%/*}" c="${1#*/}" id secret
-  id="$(timeout -s KILL "$DOPPLER_TIMEOUT" doppler secrets get CF_ACCESS_CLIENT_ID --plain --raw -p "$p" -c "$c" 2>/dev/null)" || return 1
-  secret="$(timeout -s KILL "$DOPPLER_TIMEOUT" doppler secrets get CF_ACCESS_CLIENT_SECRET --plain --raw -p "$p" -c "$c" 2>/dev/null)" || return 1
+  if [[ "$TARGET" == ci-ssh ]]; then
+    id="$(timeout -s KILL "$DOPPLER_TIMEOUT" doppler secrets get CI_SSH_ACCESS_TOKEN_ID --plain --raw -p "$p" -c "$c" 2>/dev/null)" || return 1
+    secret="$(timeout -s KILL "$DOPPLER_TIMEOUT" doppler secrets get CI_SSH_ACCESS_TOKEN_SECRET --plain --raw -p "$p" -c "$c" 2>/dev/null)" || return 1
+  else
+    id="$(timeout -s KILL "$DOPPLER_TIMEOUT" doppler secrets get CF_ACCESS_CLIENT_ID --plain --raw -p "$p" -c "$c" 2>/dev/null)" || return 1
+    secret="$(timeout -s KILL "$DOPPLER_TIMEOUT" doppler secrets get CF_ACCESS_CLIENT_SECRET --plain --raw -p "$p" -c "$c" 2>/dev/null)" || return 1
+  fi
   [[ -n "$id" && -n "$secret" && "$id" != *$'\n'* && "$secret" != *$'\n'* ]] || return 1
   printf '%s\n%s\n' "$id" "$secret"
 }
 
 read_current_pair() {
   local first="" second=""
-  first="$(read_pair "$PRIV_HOLDER")" || refuse current-pair-unreadable "the current pair in ${PRIV_HOLDER} is unreadable or malformed; nothing was rotated." "holder=${PRIV_HOLDER}"
-  second="$(read_pair "$DEPLOY_HOLDER")" || refuse current-pair-unreadable "the current pair in ${DEPLOY_HOLDER} is unreadable or malformed; nothing was rotated." "holder=${DEPLOY_HOLDER}"
-  if [[ "$first" != "$second" ]]; then
+  if [[ "$TARGET" == ci-ssh ]]; then
+    first="$(read_pair "$SSH_BRIDGE_HOLDER")" || refuse current-pair-unreadable "the current pair in ${SSH_BRIDGE_HOLDER} is unreadable or malformed; nothing was rotated." "holder=${SSH_BRIDGE_HOLDER}"
+    CURRENT_ID="${first%%$'\n'*}"
+    CURRENT_SECRET="${first#*$'\n'}"
+    first=""
+  else
+    first="$(read_pair "$PRIV_HOLDER")" || refuse current-pair-unreadable "the current pair in ${PRIV_HOLDER} is unreadable or malformed; nothing was rotated." "holder=${PRIV_HOLDER}"
+    second="$(read_pair "$DEPLOY_HOLDER")" || refuse current-pair-unreadable "the current pair in ${DEPLOY_HOLDER} is unreadable or malformed; nothing was rotated." "holder=${DEPLOY_HOLDER}"
+    if [[ "$first" != "$second" ]]; then
+      first="" second=""
+      refuse current-pair-skewed "the two holders do not carry the same pair; converge them first (runbook copy recipe). Nothing was rotated."
+    fi
+    CURRENT_ID="${first%%$'\n'*}"
+    CURRENT_SECRET="${first#*$'\n'}"
     first="" second=""
-    refuse current-pair-skewed "the two holders do not carry the same pair; converge them first (runbook copy recipe). Nothing was rotated."
   fi
-  CURRENT_ID="${first%%$'\n'*}"
-  CURRENT_SECRET="${first#*$'\n'}"
-  first="" second=""
   bc_ok_var CURRENT_ID || refuse current-pair-unreadable "the current client id is not a usable header value; nothing was rotated."
   bc_ok_var CURRENT_SECRET || refuse current-pair-unreadable "the current client secret is not a usable header value; nothing was rotated."
+  # Capture pre-POST SHA-256 in memory (never printed) so single-holder recovery can detect whether
+  # soleur-ssh-bridge/prd changed after a write-timeout or readback-failed outcome.
+  PRE_POST_SECRET_SHA256="$(printf '%s' "$CURRENT_SECRET" | sha256sum | cut -d' ' -f1)"
 }
 
 check_rotate_target() {
   local disabled expires
-  http MINT_TOKEN GET "$CF_TOKENS_URL/$DEPLOY_TOKEN_UUID"
-  http_ok || refuse token-read-unreadable "the rotation token could not read the deploy service token (http=${HTTP_CODE:0:3} e=${HTTP_RC}); nothing was rotated." "token_id=$DEPLOY_TOKEN_UUID"
+  http MINT_TOKEN GET "$CF_TOKENS_URL/$TARGET_UUID"
+  http_ok || refuse token-read-unreadable "the rotation token could not read the ${TARGET} service token (http=${HTTP_CODE:0:3} e=${HTTP_RC}); nothing was rotated." "token_id=$TARGET_UUID"
   # The client id reaches jq through a per-command environment prefix, never argv. An absent `enabled`
   # counts as enabled. Cloudflare's docs say a token reported as leaked cannot be re-enabled until its secret
   # is rotated and that rotation does not re-enable it (that a report disables it is unverified), so
   # --revoke-previous-now (the leaked-secret path) accepts a disabled target; --expires-at does not.
-  if ! printf '%s' "$HTTP_BODY" | CID="$CURRENT_ID" jq -e --arg id "$DEPLOY_TOKEN_UUID" --arg n "$TOKEN_NAME" --argjson now "$REVOKE_NOW" '
+  if ! printf '%s' "$HTTP_BODY" | CID="$CURRENT_ID" jq -e --arg id "$TARGET_UUID" --arg n "$TARGET_NAME" --argjson now "$REVOKE_NOW" '
       .success == true and .result.id == $id and .result.name == $n and
       ($now == 1 or .result.enabled != false) and .result.client_id == $ENV.CID' >/dev/null 2>&1; then
     HTTP_BODY=""
-    refuse token-target-mismatch "the Cloudflare token is missing, disabled, renamed, or its client id differs from the holders; nothing was rotated." "token_id=$DEPLOY_TOKEN_UUID"
+    refuse token-target-mismatch "the Cloudflare token is missing, disabled, renamed, or its client id differs from the holders; nothing was rotated." "token_id=$TARGET_UUID"
   fi
   { read -r disabled; read -r expires; } < <(printf '%s' "$HTTP_BODY" | jq -r '(.result.enabled == false | tostring), (.result.expires_at // "unknown" | tostring)' 2>/dev/null)
   HTTP_BODY=""
-  TOKEN_UUID="$DEPLOY_TOKEN_UUID"
+  TOKEN_UUID="$TARGET_UUID"
   [[ "$expires" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]{8,16}(Z|[+-][0-9]{2}:[0-9]{2})$ ]] || expires=unknown
   say '%s token_expires_at=%s\n' "$P" "$expires"
   if [[ "$disabled" == true ]]; then
@@ -277,7 +308,11 @@ check_rotate_target() {
 
 banner() {
   if ((REVOKE_NOW)); then
-    printf '%s hazard=revoke-previous-now note=the-previous-secret-is-revoked-at-the-POST;deploys-fail-until-both-writes-land\n' "$P"
+    if [[ "$TARGET" == ci-ssh ]]; then
+      printf '%s hazard=revoke-previous-now note=the-previous-secret-is-revoked-at-the-POST;ssh-bridge-fails-until-holder-write-lands\n' "$P"
+    else
+      printf '%s hazard=revoke-previous-now note=the-previous-secret-is-revoked-at-the-POST;deploys-fail-until-both-writes-land\n' "$P"
+    fi
   else
     printf '%s hazard=one-previous-secret note=cloudflare-keeps-one-previous-secret;a-second-rotation-probably-revokes-the-original-at-once;converge-a-partial-write-instead-of-re-running\n' "$P"
   fi
@@ -289,15 +324,18 @@ probe_holders() {
   local h other recipe
   PROBE=1
   for h in "${HOLDERS[@]}"; do
-    if ! write_doppler "$h" CF_ACCESS_CLIENT_SECRET; then
-      other="$DEPLOY_HOLDER" recipe=restore; [[ "$h" != "$DEPLOY_HOLDER" ]] || { other="$PRIV_HOLDER"; recipe=copy; }
+    if ! write_doppler "$h" "$TARGET_SECRET_KEY"; then
       # The probe writes the value the holder already carries, so a refused or killed write changed nothing.
       case "$WRITE_CAUSE" in write-refused | write-timeout)
         refuse write-probe-failed "the same-value probe write to ${h} failed (${WRITE_CAUSE}), so nothing was rotated; fix write access and re-run." "holder=$h cause=$WRITE_CAUSE" ;;
       esac
+      if [[ "$TARGET" == ci-ssh ]]; then
+        refuse write-probe-failed "the same-value probe write to single holder ${h} did not verify (${WRITE_CAUSE}); nothing was rotated, but ${h} may now hold a corrupted value: verify ${h} with the SSH bridge liveness gate before re-running." "holder=$h cause=$WRITE_CAUSE"
+      fi
+      other="$DEPLOY_HOLDER" recipe=restore; [[ "$h" != "$DEPLOY_HOLDER" ]] || { other="$PRIV_HOLDER"; recipe=copy; }
       refuse write-probe-failed "the same-value probe write to ${h} did not verify (${WRITE_CAUSE}); nothing was rotated, but ${h} may now hold a wrong value: restore it from ${other} with the runbook's no-print ${recipe} recipe, then run the compare recipe until it prints equal, then re-run." "holder=$h cause=$WRITE_CAUSE"
     fi
-    printf '%s probe=ok holder=%s name=CF_ACCESS_CLIENT_SECRET\n' "$P" "$h"
+    printf '%s probe=ok holder=%s name=%s\n' "$P" "$h" "$TARGET_SECRET_KEY"
   done
   PROBE=0
 }
@@ -308,7 +346,7 @@ post_refuse() { # <reason> <what went wrong> [yes]: occurred=maybe, or occurred=
   if ((REVOKE_NOW)); then tail="the original secret may already be revoked, so re-run the same command now."
   else tail="the original secret stays accepted until ${EXPIRES_AT} if a rotation occurred; see the runbook's partial-write section before re-running."
   fi
-  refuse "$1" "$2; ${lead}, and the new secret was not stored. Nothing was written to the holders; ${tail}" "token_id=$DEPLOY_TOKEN_UUID occurred=$occurred"
+  refuse "$1" "$2; ${lead}, and the new secret was not stored. Nothing was written to the holders; ${tail}" "token_id=$TARGET_UUID occurred=$occurred"
 }
 
 rotate_service_token() {
@@ -316,13 +354,13 @@ rotate_service_token() {
   if ((REVOKE_NOW)); then body='{}'
   else body="$(jq -nc --arg e "$EXPIRES_AT" '{previous_client_secret_expires_at:$e}')"
   fi
-  http MINT_TOKEN POST "$CF_TOKENS_URL/$DEPLOY_TOKEN_UUID/rotate" "$body"
+  http MINT_TOKEN POST "$CF_TOKENS_URL/$TARGET_UUID/rotate" "$body"
   if ! http_ok; then HTTP_BODY=""; post_refuse rotate-failed "the rotate call failed (http=${HTTP_CODE:0:3} e=${HTTP_RC})"; fi
-  ok="$(printf '%s' "$HTTP_BODY" | CID="$CURRENT_ID" jq -r --arg id "$DEPLOY_TOKEN_UUID" --arg n "$TOKEN_NAME" '
+  ok="$(printf '%s' "$HTTP_BODY" | CID="$CURRENT_ID" jq -r --arg id "$TARGET_UUID" --arg n "$TARGET_NAME" '
       .success == true and .result.id == $id and .result.name == $n and .result.client_id == $ENV.CID' 2>/dev/null)" || ok=false
   MINTED_SECRET="$(printf '%s' "$HTTP_BODY" | jq -r '.result.client_secret // empty' 2>/dev/null)" || MINTED_SECRET=""
   HTTP_BODY=""
-  if [[ "$ok" != true ]]; then MINTED_SECRET=""; post_refuse rotate-response-invalid "the rotate response did not describe the unchanged deploy token"; fi
+  if [[ "$ok" != true ]]; then MINTED_SECRET=""; post_refuse rotate-response-invalid "the rotate response did not describe the unchanged ${TARGET} token"; fi
   [[ -n "$MINTED_SECRET" ]] || post_refuse rotate-response-invalid "the rotate response carried no secret"
   if [[ "$MINTED_SECRET" == *[[:cntrl:]]* ]]; then
     MINTED_SECRET=""
@@ -373,12 +411,62 @@ write_doppler() { # <project/config> <name>: rc 0 on a verified write; prints no
   rb=""
   [[ "$want" == "$got" ]] || { WRITE_CAUSE=digest-mismatch; return 1; }
 }
+# single_holder_probe_state: for --target ci-ssh (1 holder), re-read soleur-ssh-bridge/prd once
+# under timeout -s KILL and compare its SHA-256 in memory against PRE_POST_SECRET_SHA256 and
+# MINTED_SECRET without printing any value or digest. Prints: landed | unchanged | unexpected | unreadable.
+single_holder_probe_state() {
+  local p="${SSH_BRIDGE_HOLDER%%/*}" c="${SSH_BRIDGE_HOLDER#*/}" rb="" got="" want_new=""
+  rb="$(timeout -s KILL "$POST_DOPPLER_TIMEOUT" doppler secrets get CI_SSH_ACCESS_TOKEN_SECRET --plain --raw -p "$p" -c "$c" 2>/dev/null)" || { printf 'unreadable'; return 0; }
+  [[ -n "$rb" ]] || { printf 'unreadable'; return 0; }
+  got="$(printf '%s' "$rb" | sha256sum | cut -d' ' -f1)"
+  rb=""
+  want_new="$(printf '%s' "$MINTED_SECRET" | sha256sum | cut -d' ' -f1)"
+  if [[ "$got" == "$want_new" ]]; then printf 'landed'
+  elif [[ "$got" == "$PRE_POST_SECRET_SHA256" ]]; then printf 'unchanged'
+  else printf 'unexpected'
+  fi
+}
+
 # rotate_recovery <index of the failed target>: the recovery text, keyed on the cause and on whether a
 # holder already holds the new secret.
 rotate_recovery() {
-  local deadline rerun
-  if ((REVOKE_NOW)); then deadline="the original secret is already revoked, so deploys fail until both holders hold the new one"
+  local deadline rerun state
+  if ((REVOKE_NOW)); then
+    if [[ "$TARGET" == ci-ssh ]]; then deadline="the original secret is already revoked, so SSH bridge runs fail until ${SSH_BRIDGE_HOLDER} holds the new one"
+    else deadline="the original secret is already revoked, so deploys fail until both holders hold the new one"
+    fi
   else deadline="the original secret is still accepted until ${EXPIRES_AT}"
+  fi
+  if [[ "$TARGET" == ci-ssh ]]; then
+    case "$WRITE_CAUSE" in
+      write-timeout|readback-failed|digest-mismatch)
+        state="$(single_holder_probe_state)"
+        case "$state" in
+          landed)
+            printf 'single-holder check (%s): single_holder_state=landed — %s already carries the new secret; do NOT re-rotate, run the SSH bridge canary now; %s.' "$SSH_BRIDGE_HOLDER" "$SSH_BRIDGE_HOLDER" "$deadline" ;;
+          unchanged)
+            if ((REVOKE_NOW)); then rerun="Re-run the same command now."
+            else rerun="A canary cannot distinguish the old secret from the new one during the overlap, so do not trust it; re-run the same command when no SSH bridge run is in flight (runbook hazard: a second rotation probably revokes the original secret at once)."
+            fi
+            printf 'single-holder check (%s): single_holder_state=unchanged — the write did not land and %s still carries the pre-POST secret (the new secret is lost); %s. %s' "$SSH_BRIDGE_HOLDER" "$SSH_BRIDGE_HOLDER" "$deadline" "$rerun" ;;
+          unreadable)
+            if ((REVOKE_NOW)); then rerun="Fix Doppler read access and canary the SSH bridge before re-running."
+            else rerun="Fix Doppler read access and re-read %s before acting (a canary cannot distinguish the old secret from the new one during the overlap)."
+            fi
+            printf 'single-holder check (%s): single_holder_state=unreadable — cannot read %s to verify whether the write landed; %s; %s.' "$SSH_BRIDGE_HOLDER" "$SSH_BRIDGE_HOLDER" "${rerun//%s/$SSH_BRIDGE_HOLDER}" "$deadline" ;;
+          *)
+            if ((REVOKE_NOW)); then rerun="Canary the SSH bridge and re-run --rotate-secret if it fails."
+            else rerun="A canary cannot distinguish the old secret from the new one during the overlap, so do not trust it; re-run --rotate-secret when no SSH bridge run is in flight to converge."
+            fi
+            printf 'single-holder check (%s): single_holder_state=unexpected — %s matches neither the pre-POST nor new secret; %s; %s.' "$SSH_BRIDGE_HOLDER" "$SSH_BRIDGE_HOLDER" "$rerun" "$deadline" ;;
+        esac ;;
+      *)
+        if ((REVOKE_NOW)); then rerun="Re-run the same command (the original secret is already revoked, so a re-run is safe)."
+        else rerun="Re-run the same command when no SSH bridge run is in flight (runbook hazard: a second rotation probably revokes the original secret at once)."
+        fi
+        printf 'nothing holds the new secret, so the new secret is probably lost; %s. %s' "$deadline" "$rerun" ;;
+    esac
+    return
   fi
   if (($1 > 0)); then
     printf '%s holds the new secret: converge the failed holder from the written one with the runbook copy recipe (holder 1 to holder 2), then compare; %s.' "$PRIV_HOLDER" "$deadline"
@@ -437,12 +525,17 @@ write_all() {
 expiry_label() { if ((REVOKE_NOW)); then printf now; else printf '%s' "$EXPIRES_AT"; fi; }
 
 parse_args() {
-  local seen_apply=0 seen_rotate=0 seen_expiry=0 seen_now=0
+  local seen_apply=0 seen_rotate=0 seen_expiry=0 seen_now=0 seen_target=0
   while (($#)); do
     case "$1" in
       --apply) seen_apply=$((seen_apply + 1)) ;;
       --rotate-secret) seen_rotate=$((seen_rotate + 1)) ;;
       --revoke-previous-now) seen_now=$((seen_now + 1)) ;;
+      --target)
+        shift
+        (($#)) || usage
+        TARGET="$1"; seen_target=$((seen_target + 1)) ;;
+      --target=*) TARGET="${1#--target=}"; seen_target=$((seen_target + 1)) ;;
       --expires-at)
         shift
         (($#)) || usage
@@ -452,12 +545,30 @@ parse_args() {
     esac
     shift
   done
-  ((seen_apply <= 1 && seen_rotate <= 1 && seen_expiry <= 1 && seen_now <= 1)) || usage
+  ((seen_apply <= 1 && seen_rotate <= 1 && seen_expiry <= 1 && seen_now <= 1 && seen_target <= 1)) || usage
+  case "$TARGET" in
+    deploy)
+      TARGET_NAME="$TOKEN_NAME"
+      TARGET_UUID="$DEPLOY_TOKEN_UUID"
+      TARGET_SECRET_KEY="CF_ACCESS_CLIENT_SECRET"
+      NAMES=(CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET)
+      ROTATE_NAMES=(CF_ACCESS_CLIENT_SECRET) ;;
+    ci-ssh)
+      TARGET_NAME="$CI_SSH_TOKEN_NAME"
+      TARGET_UUID="$CI_SSH_TOKEN_UUID"
+      TARGET_SECRET_KEY="CI_SSH_ACCESS_TOKEN_SECRET"
+      NAMES=()
+      ROTATE_NAMES=(CI_SSH_ACCESS_TOKEN_SECRET) ;;
+    *) usage ;;
+  esac
   if ((seen_rotate)); then
     # Exactly one of --expires-at and --revoke-previous-now.
     ((seen_expiry + seen_now == 1)) || usage
     ACTION=rotate REVOKE_NOW="$seen_now"
   elif ((seen_expiry || seen_now)); then
+    usage
+  elif [[ "$TARGET" == ci-ssh ]]; then
+    # --target ci-ssh supports --rotate-secret only (refuses unused first-mint path).
     usage
   fi
   if ((seen_apply)); then MODE=apply; fi
@@ -497,7 +608,7 @@ main() {
   check_rotate_target
   if [[ "$MODE" == dry ]]; then
     for h in "${HOLDERS[@]}"; do printf '%s would-write action=rotate-secret holder=%s names=%s\n' "$P" "$h" "$(csv "${ROTATE_NAMES[@]}")"; done
-    printf '%s verdict=dry-run action=rotate-secret token_id=%s expires_at=%s holders=%s\n' "$P" "$DEPLOY_TOKEN_UUID" "$(expiry_label)" "${#HOLDERS[@]}"
+    printf '%s verdict=dry-run action=rotate-secret token_id=%s expires_at=%s holders=%s\n' "$P" "$TARGET_UUID" "$(expiry_label)" "${#HOLDERS[@]}"
     return 0
   fi
   probe_holders
