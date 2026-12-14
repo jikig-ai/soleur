@@ -21,7 +21,7 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan; agents cto, clo, code-simpl
 
 ### Collision re-probe (post-plan)
 - #14084 linked/body probes: no open PR; overlap preflight exit=13 (shared-file name overlap only, e.g. model.c4); continue.
-cto_spawns=1
+cto_spawns=2
 run_health_dir: .soleur/runs/feat-one-shot-azure-skills-provider-20261213T204334Z
 
 ## Operator Constraints
