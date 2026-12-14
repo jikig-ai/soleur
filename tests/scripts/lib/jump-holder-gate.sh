@@ -70,7 +70,8 @@ JUMP_GATE_CI_KEY_ADDR="tls_private_key.ci_ssh"
 # key changed) and the authorized_keys append (replaced exactly when the key changes) roll with the key.
 JUMP_GATE_CI_SECRET_ADDR="doppler_secret.deploy_ssh_private_key"
 JUMP_GATE_CI_AUTHKEYS_ADDR="terraform_data.root_authorized_keys"
-JUMP_GATE_KEY_DESC="tls_private_key.ci_ssh, doppler_secret.deploy_ssh_private_key or terraform_data.root_authorized_keys"
+JUMP_GATE_CI_AUTHKEYS_WEB2_ADDR="terraform_data.root_authorized_keys_web2"
+JUMP_GATE_KEY_DESC="tls_private_key.ci_ssh, doppler_secret.deploy_ssh_private_key, terraform_data.root_authorized_keys or terraform_data.root_authorized_keys_web2"
 # A plan that DELETES the bastion server (a replace: user_data, image and location are ForceNew) cuts the jump just as a
 # key rotation does, wherever it is applied, so C2 covers it too (review 2026-12-08, #21: the DR-1 sweep marks only a
 # literal -replace). So does deleting the bastion's network attachment (an ip change is ForceNew) or its firewall or
@@ -265,13 +266,13 @@ _jhg_grade() {
   # Each address is matched as it is now and as it was (previous_address: a moved{} rename), with any [index].
   local is_key='def is(a; $k): (a // "") as $x | ($x == $k or ($x | startswith($k + "["))); def on($k): is(.address; $k) or is(.previous_address; $k)'
   local is_bas='def is(a; $k): (a // "") as $x | ($x == $k or ($x | startswith($k + "["))); def bas(a): (a // "") as $x | (($x | test($r)) or any($t[]; . as $k | is($x; $k))); bas(.address) or bas(.previous_address)'
-  # The key set: the key and the authorized_keys append when deleted, created or forgotten; the Doppler secret on any
-  # action but no-op/read (fix round 4).
-  local keysel='(((on($k) or on($a)) and (.change.actions | any(. == "delete" or . == "create" or . == "forget")))
+  # The key set: the key and the authorized_keys reconcilers (web-1 and web-2, #10582 G1b PR-C) when deleted,
+  # created or forgotten; the legacy Doppler secret on any action but no-op/read (defense-in-depth).
+  local keysel='(((on($k) or on($a) or on($a2)) and (.change.actions | any(. == "delete" or . == "create" or . == "forget")))
       or (on($s) and (.change.actions | any(. != "no-op" and . != "read"))))'
-  touched="$(jq --arg k "$JUMP_GATE_CI_KEY_ADDR" --arg a "$JUMP_GATE_CI_AUTHKEYS_ADDR" --arg s "$JUMP_GATE_CI_SECRET_ADDR" \
+  touched="$(jq --arg k "$JUMP_GATE_CI_KEY_ADDR" --arg a "$JUMP_GATE_CI_AUTHKEYS_ADDR" --arg a2 "$JUMP_GATE_CI_AUTHKEYS_WEB2_ADDR" --arg s "$JUMP_GATE_CI_SECRET_ADDR" \
       "${is_key}; [(.resource_changes // [])[] | select(${keysel})] | length" < "$plan" 2>/dev/null)" || touched=""
-  tnames="$(jq -r --arg k "$JUMP_GATE_CI_KEY_ADDR" --arg a "$JUMP_GATE_CI_AUTHKEYS_ADDR" --arg s "$JUMP_GATE_CI_SECRET_ADDR" \
+  tnames="$(jq -r --arg k "$JUMP_GATE_CI_KEY_ADDR" --arg a "$JUMP_GATE_CI_AUTHKEYS_ADDR" --arg a2 "$JUMP_GATE_CI_AUTHKEYS_WEB2_ADDR" --arg s "$JUMP_GATE_CI_SECRET_ADDR" \
       "${is_key}; [(.resource_changes // [])[] | select(${keysel}) | .address] | unique | join(\",\")" < "$plan" 2>/dev/null \
       | tr -cd 'a-z0-9_.,[]"-' | cut -c1-200)" || tnames=""
   if [[ -n "$btab" ]]; then
@@ -288,7 +289,7 @@ _jhg_grade() {
     return 1
   fi
   if [[ "$touched" -eq 0 && "$bdel" -eq 0 ]]; then
-    echo "${g}: PASS — the plan neither deletes, creates nor forgets ${JUMP_GATE_CI_KEY_ADDR} or ${JUMP_GATE_CI_AUTHKEYS_ADDR}, changes no ${JUMP_GATE_CI_SECRET_ADDR}, and deletes or forgets no part of ${JUMP_GATE_BASTION_DESC} (no live read)."
+    echo "${g}: PASS — the plan neither deletes, creates nor forgets ${JUMP_GATE_CI_KEY_ADDR}, ${JUMP_GATE_CI_AUTHKEYS_ADDR} or ${JUMP_GATE_CI_AUTHKEYS_WEB2_ADDR}, changes no ${JUMP_GATE_CI_SECRET_ADDR}, and deletes or forgets no part of ${JUMP_GATE_BASTION_DESC} (no live read)."
     return 0
   fi
   v="$(jump_holder_verdict "$root")"   # its cause line (stderr) lands in the log above the ABORT

@@ -286,29 +286,29 @@ run "pin_match_still_passes_as_a_plan" {
   }
 }
 
-# ── C2: pin the root CI SSH key resource addresses (#13764) ──────────────────────────────────────────────────────
-# ci_key_rotation_gate (tests/scripts/lib/jump-holder-gate.sh) matches tls_private_key.ci_ssh,
-# doppler_secret.deploy_ssh_private_key, and terraform_data.root_authorized_keys by root address. Renaming or
-# moving any of the three into a module fails this plan immediately.
+# ── C2: pin the root CI SSH key resource addresses (#13764, #10582 G1b PR-C) ──────────────────────────────────────
+# ci_key_rotation_gate (tests/scripts/lib/jump-holder-gate.sh) matches terraform_data.root_authorized_keys and
+# terraform_data.root_authorized_keys_web2 by root address (plus legacy tls_private_key.ci_ssh and
+# doppler_secret.deploy_ssh_private_key as defense-in-depth). Renaming or moving either reconciler into a module
+# fails this plan immediately.
 run "c2_ci_ssh_key_address_pin" {
   command = plan
   plan_options {
     target = [
-      tls_private_key.ci_ssh,
-      doppler_secret.deploy_ssh_private_key,
       terraform_data.root_authorized_keys,
+      terraform_data.root_authorized_keys_web2,
     ]
   }
   assert {
-    condition     = tls_private_key.ci_ssh.algorithm == "ED25519"
-    error_message = "C2 address pin: tls_private_key.ci_ssh must remain at the root address with algorithm ED25519."
+    condition     = length(local.ci_ssh_public_keys) >= 1 && alltrue([for k in local.ci_ssh_public_keys : startswith(trimspace(k), "ssh-ed25519 ")])
+    error_message = "C2 address pin: local.ci_ssh_public_keys must carry at least one ssh-ed25519 public key."
   }
   assert {
-    condition     = doppler_secret.deploy_ssh_private_key.name == "DEPLOY_SSH_PRIVATE_KEY" && doppler_secret.deploy_ssh_private_key.project == "soleur" && doppler_secret.deploy_ssh_private_key.config == "prd_terraform"
-    error_message = "C2 address pin: doppler_secret.deploy_ssh_private_key must remain at the root address targeting soleur/prd_terraform/DEPLOY_SSH_PRIVATE_KEY."
+    condition     = terraform_data.root_authorized_keys.triggers_replace.keys_sha == sha256(join("\n", [for k in local.ci_ssh_public_keys : trimspace(k)]))
+    error_message = "C2 address pin: terraform_data.root_authorized_keys must remain at the root address keyed on local.ci_ssh_public_keys."
   }
   assert {
-    condition     = terraform_data.root_authorized_keys.triggers_replace == sha256(tls_private_key.ci_ssh.public_key_openssh)
-    error_message = "C2 address pin: terraform_data.root_authorized_keys must remain at the root address keyed on sha256(tls_private_key.ci_ssh.public_key_openssh)."
+    condition     = terraform_data.root_authorized_keys_web2.triggers_replace.keys_sha == sha256(join("\n", [for k in local.ci_ssh_public_keys : trimspace(k)]))
+    error_message = "C2 address pin: terraform_data.root_authorized_keys_web2 must remain at the root address keyed on local.ci_ssh_public_keys."
   }
 }

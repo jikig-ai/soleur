@@ -1929,17 +1929,17 @@ else
 fi
 
 echo "W2: the scoped check is not duplicated per bridge caller"
-# There are exactly two legitimate call sites repo-wide and they are different consumers:
-#   1. the composite    — gates the SSH bridge before any terraform destroy
-#   2. the replace arm  — the AC10 halt gate, asserting a freshly minted credential is
-#                         admitted BEFORE the operator is told the re-mint worked
-# A third is per-caller duplication, which R2 rejected.
+# There is exactly one legitimate call site repo-wide (#10582 G1b PR-C retired the legacy
+# `ci_ssh_token_replace` arm in apply-web-platform-infra.yml; rotation now uses
+# `cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret` against Tier-B):
+#   1. the composite — gates the SSH bridge before any terraform destroy
+# A second is per-caller duplication, which R2 rejected.
 W2_TOTAL=$(grep -rhE "$SCOPED_RE" "$GH_DIR" 2>/dev/null | grep -vcE "$CAUSE_RE" || true)
 W2_IN_INFRA=$(scoped_gate_lines "$INFRA_WF" | grep -c . || true)
-if [[ "$W2_TOTAL" == "2" && "$W2_IN_INFRA" == "1" ]]; then
-  pass "two call sites: the shared composite gate + the re-mint halt gate"
+if [[ "$W2_TOTAL" == "1" && "$W2_IN_INFRA" == "0" ]]; then
+  pass "one call site: the shared composite gate (ci_ssh_token_replace retired in #10582)"
 else
-  fail "expected exactly 2 scoped call sites across .github/ (composite + re-mint halt gate), found $W2_TOTAL with $W2_IN_INFRA in apply-web-platform-infra.yml — a third means a caller re-implemented the bridge gate"
+  fail "expected exactly 1 scoped call site across .github/ (shared composite only; ci_ssh_token_replace retired in #10582), found $W2_TOTAL with $W2_IN_INFRA in apply-web-platform-infra.yml — a second means a caller re-implemented the bridge gate"
 fi
 
 echo "W1b: the jump up-check's cause read is one site, inside the up-check step, before the gate"
@@ -1984,14 +1984,12 @@ echo "W4: DEAD and UNVERIFIABLE do not collapse into one reason"
 # remedies are opposite — #7127 exists because conflating them sends an operator to
 # overwrite a healthy secret. Both consumers must branch on the structured verdict.
 W4_OK=1
-for _f in "$BRIDGE_ACTION" "$INFRA_WF"; do
-  grep -qE '^\s*echo "::error::ci_ssh_liveness_unverifiable' "$_f" || W4_OK=0
-  grep -qE '^\s*bash scripts/check-cloudflare-token-drift\.sh --only CI_SSH_ACCESS_TOKEN --json-file' "$_f" || W4_OK=0
-done
+grep -qE '^\s*echo "::error::ci_ssh_liveness_unverifiable' "$BRIDGE_ACTION" || W4_OK=0
+grep -qE '^\s*bash scripts/check-cloudflare-token-drift\.sh --only CI_SSH_ACCESS_TOKEN --json-file' "$BRIDGE_ACTION" || W4_OK=0
 if [[ "$W4_OK" == "1" ]]; then
-  pass "both consumers branch on --json-file; unverifiable gets its own reason"
+  pass "the composite gate branches on --json-file; unverifiable gets its own reason"
 else
-  fail "EVERY consumer must branch on the JSON verdict (dead vs unverifiable), not the bare exit code — exit 1 covers both. Missing in the composite and/or the re-mint halt gate."
+  fail "the composite gate must branch on the JSON verdict (dead vs unverifiable), not the bare exit code — exit 1 covers both."
 fi
 
 echo "W5: an unmeasured scan cannot be reported as clean"
@@ -1999,11 +1997,9 @@ echo "W5: an unmeasured scan cannot be reported as clean"
 # but every value read comes back empty (that read's status is discarded upstream). A gate
 # that only checks dead/unverifiable then certifies ZERO pairs and lets terraform destroy.
 W5_OK=1
-for _f in "$BRIDGE_ACTION" "$INFRA_WF"; do
-  grep -qE '^\s*if \[\[ "\$live" -gt 0 ' "$_f" || W5_OK=0
-done
+grep -qE '^\s*if \[\[ "\$live" -gt 0 ' "$BRIDGE_ACTION" || W5_OK=0
 if [[ "$W5_OK" == "1" ]]; then
-  pass "both consumers require a positive live count before reporting clean"
+  pass "the composite gate requires a positive live count before reporting clean"
 else
   fail "a clean verdict must be asserted POSITIVELY on live>0 — reaching success by exhausting negative branches reports clean on a scan that measured nothing"
 fi
@@ -2080,19 +2076,17 @@ else
   fail "a -replace target names the .deploy service token — this can strand an unreplaceable host: $W8_HITS"
 fi
 
-echo "W9: the ci-ssh-token-replace arm exists, is typo-guarded, and replaces the token"
-# Anchored on the SHELL COMPARISON, not the token string: the confirm literal also appears
-# in the dispatch-input DESCRIPTION prose, so a bare grep passed with the entire typo-guard
-# step deleted. Likewise `-replace=` is anchored at flag position — MEASURED, commenting
-# out the real flag left the previous form green while the arm planned nothing.
+echo "W9: the legacy ci-ssh-token-replace arm is retired (#10582 G1b PR-C; out-of-band /rotate)"
+# ci_ssh is evicted from Terraform state via `removed { destroy = false }` (#10582 G1b PR-C)
+# and rotated out-of-band via `cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret`.
+# Neither the ci-ssh-token-replace enum option nor any `-replace=...ci_ssh` flag may reappear.
 W9_OK=1
-grep -qE '^\s+- ci-ssh-token-replace\s*$' "$INFRA_WF" || W9_OK=0
-grep -qE '^\s*-replace=cloudflare_zero_trust_access_service_token\.ci_ssh' "$INFRA_WF" || W9_OK=0
-grep -qE '"\$CONFIRM_RAW" != "REPLACE-CI-SSH-TOKEN"' "$INFRA_WF" || W9_OK=0
+grep -qE '^\s+- ci-ssh-token-replace\s*$' "$INFRA_WF" && W9_OK=0
+grep -qE '^\s*-replace[= ]+["'"'"']?[^ ]*access_service_token\.ci_ssh' "$INFRA_WF" && W9_OK=0
 if [[ "$W9_OK" == "1" ]]; then
-  pass "enum option, flag-position -replace, and an enforced typo-guard"
+  pass "legacy ci-ssh-token-replace enum option and -replace flag are retired"
 else
-  fail "apply-web-platform-infra.yml needs the ci-ssh-token-replace enum option, a -replace= at flag position on the ci_ssh token, and a CONFIRM_RAW comparison against REPLACE-CI-SSH-TOKEN"
+  fail "apply-web-platform-infra.yml must NOT carry the retired ci-ssh-token-replace option or a -replace= target on access_service_token.ci_ssh (#10582)"
 fi
 
 echo "W10: the DEAD verdict's escalation is bound to the DEAD verdict"

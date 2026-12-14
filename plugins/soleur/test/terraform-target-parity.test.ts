@@ -220,7 +220,7 @@ const INNGEST_KEY_ROTATE_WORKFLOW = resolve(
 // until the hold is released: a deliberate edit of BOTH sets plus that list (the pin test "host-kernel-marker installers are held"
 // fails until all three agree), followed by an apply.
 const HOST_KERNEL_MARKER_INSTALLERS = ["host_kernel_marker_install", "host_kernel_marker_install_web2"] as const;
-const EXCLUSION_ALLOWLIST = new Set<string>(["root_authorized_keys", ...HOST_KERNEL_MARKER_INSTALLERS]);
+const EXCLUSION_ALLOWLIST = new Set<string>([...HOST_KERNEL_MARKER_INSTALLERS]);
 
 // Sentinel: 8 in server.tf (7 hardening siblings + infra_config_handler_bootstrap)
 // + root_authorized_keys in ci-ssh-key.tf. `>=` (not `===`) so adding a new
@@ -1454,7 +1454,6 @@ const OPERATOR_APPLIED_EXCLUSIONS = new Set<string>([
   "hcloud_ssh_key.default",
   "hcloud_volume.workspaces",
   "hcloud_volume_attachment.workspaces",
-  "terraform_data.root_authorized_keys",
   // #12007 — the SOLEUR_HOST_KERNEL collector installers for the RUNNING web hosts: SSH-provisioned but HELD by the owner's
   // ruling (a merge must not mutate a running host, #12386); no dispatch mode targets them, so delivery needs an operator edit.
   // Releasing the hold moves both into the SSH stage of apply-web-platform-infra.yml and out of this set and EXCLUSION_ALLOWLIST.
@@ -8837,100 +8836,15 @@ function channelGuardViolations(wfText: string): string[] {
   return out;
 }
 
-describe("ci_ssh_token_replace blast-radius gate refuses a widened ci_ssh policy", () => {
-  const POLICY = "cloudflare_zero_trust_access_policy.ci_ssh_service_token";
-  const TOKEN = "cloudflare_zero_trust_access_service_token.ci_ssh";
-  const APP = "cloudflare_zero_trust_access_application.ssh";
-  const gate = (() => {
-    const doc = parseYaml(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8")) as { jobs: Record<string, { steps: Array<Record<string, unknown>> }> };
-    const step = doc.jobs.ci_ssh_token_replace.steps.find((s) => s.name === "Blast-radius gate (reads the PLAN, not the flags)");
-    const m = /<<'PY'\n([\s\S]*?)\nPY\n/.exec(String(step?.run ?? ""));
-    return m ? m[1] : "";
-  })();
-  const inc = (extra: Record<string, unknown> = {}) => ({ service_token: [null], everyone: false, email: [], group: [], ...extra });
-  const APP_NOW = { type: "ssh", domain: "ssh.soleur.ai", policies: ["p1"], options_preflight_bypass: false, session_duration: "24h" };
-  const run = (policyAfter: Record<string, unknown>, policyUnknown: Record<string, unknown> = {}, appAfter: Record<string, unknown> = APP_NOW) => {
-    const dir = mkdtempSync(join(tmpdir(), "ci-ssh-gate-"));
-    try {
-      writeFileSync(join(dir, "gate.py"), gate);
-      writeFileSync(join(dir, "plan.json"), JSON.stringify({ resource_changes: [
-        { address: TOKEN, type: "cloudflare_zero_trust_access_service_token", change: { actions: ["create", "delete"], after: {} } },
-        { address: POLICY, type: "cloudflare_zero_trust_access_policy", change: { actions: ["update"], after: policyAfter, after_unknown: policyUnknown } },
-        { address: APP, type: "cloudflare_zero_trust_access_application", change: { actions: ["update"], before: APP_NOW, after: appAfter } },
-      ] }));
-      const r = spawnSync("python3", ["-I", join(dir, "gate.py"), join(dir, "plan.json")], { encoding: "utf8" });
-      return { rc: r.status, out: `${r.stdout}${r.stderr}` };
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  };
-  test("the gate body was extracted", () => {
-    expect(gate).toContain("REPLACE_TARGET");
-  });
-  test.each([
-    ["a known one-token re-point", { decision: "non_identity", include: [inc()] }, {}],
-    ["a wholly unknown service_token (the replaced token's id)", { decision: "non_identity", include: [{ everyone: false }] }, { include: [{ service_token: true }] }],
-    ["a one-element service_token whose element is unknown", { decision: "non_identity", include: [inc()] }, { include: [{ service_token: [true] }] }],
-  ])("passes %s with an unchanged app", (_label, after, unknown) => {
-    const r = run(after as Record<string, unknown>, unknown as Record<string, unknown>);
-    expect(r.out).toContain("Blast-radius gate passed");
-    expect(r.rc).toBe(0);
-  });
-  test.each([
-    ["everyone = true", { decision: "non_identity", include: [inc({ everyone: true })] }],
-    ["an email include", { decision: "non_identity", include: [inc({ email: ["x@example.com"] })] }],
-    ["a second include block", { decision: "non_identity", include: [inc(), { everyone: true }] }],
-    ["decision = allow", { decision: "allow", include: [inc()] }],
-    ["w1: two service tokens", { decision: "non_identity", include: [inc({ service_token: ["a", "b"] })] }],
-    ["w2: a second include block holding another token", { decision: "non_identity", include: [inc(), inc()] }],
-    ["no include block", { decision: "non_identity", include: [] }],
-  ])("refuses a policy update with %s", (_label, after) => {
-    const r = run(after as Record<string, unknown>);
-    expect(r.out).toContain(`${POLICY} widens past its token`);
-    expect(r.rc).toBe(1);
-  });
-  test.each([
-    ["w3: an unknown ip include", { include: [{ service_token: [true], ip: true }] }],
-    ["an unknown everyone include", { include: [{ everyone: true }] }],
-    ["a wholly unknown include", { include: true }],
-    ["a second unknown include block", { include: [{}, { service_token: true }] }],
-  ])("refuses a policy whose after_unknown carries %s", (_label, unknown) => {
-    const r = run({ decision: "non_identity", include: [inc()] }, unknown as Record<string, unknown>);
-    expect(r.out).toContain(`${POLICY} widens past its token`);
-    expect(r.rc).toBe(1);
-  });
-  test.each([
-    ["w4: options_preflight_bypass + session_duration", { options_preflight_bypass: true, session_duration: "720h" }],
-    ["a type change", { type: "self_hosted" }],
-    ["a domain change", { domain: "*.soleur.ai" }],
-    ["a policies change", { policies: ["p1", "p2"] }],
-  ])("refuses an ssh app update with %s", (_label, change) => {
-    const r = run({ decision: "non_identity", include: [inc()] }, {}, { ...APP_NOW, ...(change as Record<string, unknown>) });
-    expect(r.out).toContain(`${APP} widens past its token`);
-    expect(r.rc).toBe(1);
-  });
-  // The publish lines drop BOTH streams (#7133: Doppler prints the config table) yet a refusal still fails loudly (#4195).
-  // #10582 G1b PR-B deleted apply::"Sync CF Access CI-SSH service token to Doppler" (ci_ssh_token_replace retains its step until PR-C retires that job).
-  test.each(["Sync the new CI-SSH service token to Doppler"])("%s: a refused write prints ::error:: and no Doppler output", (name) => {
+describe("G1b Tier-B ssh-bridge, retired ci_ssh_token_replace, and Stage 2 authorized_keys reconcilers (#10582)", () => {
+  test("ci_ssh_token_replace is retired and Stage 2 targets root_authorized_keys and root_authorized_keys_web2 (#10582 G1b PR-C)", () => {
     const doc = parseYaml(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8")) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> };
-    const body = Object.values(doc.jobs).flatMap((j) => j.steps ?? []).filter((s) => s.name === name).map((s) => String(s.run ?? ""));
-    expect(body).toHaveLength(1);
-    const pub = body[0].split("\n").filter((l) => /^\s*pub\(\) \{/.test(l));
-    expect(pub).toHaveLength(1);
-    expect(body[0].match(/\| pub CI_SSH_ACCESS_TOKEN_(ID|SECRET)$/gm)).toHaveLength(2);
-    expect(body[0]).not.toMatch(/doppler secrets set CI_SSH/);
-    const dir = mkdtempSync(join(tmpdir(), "ci-ssh-pub-"));
-    try {
-      writeFileSync(join(dir, "doppler"), '#!/usr/bin/env bash\ncat >/dev/null\necho "SYNTH_TABLE_OUT"\necho "SYNTH_TABLE_ERR" >&2\nexit 1\n', { mode: 0o755 });
-      const r = spawnSync("bash", ["-eo", "pipefail", "-c", `${pub[0]}\nprintf x | pub CI_SSH_ACCESS_TOKEN_ID\necho after`], { encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin` } });
-      const out = `${r.stdout}${r.stderr}`;
-      expect(r.status).toBe(1);
-      expect(out).toContain("::error::Doppler refused the CI_SSH_ACCESS_TOKEN_ID write");
-      expect(out).not.toContain("SYNTH_TABLE");
-      expect(out).not.toContain("after");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    expect(doc.jobs.ci_ssh_token_replace).toBeUndefined();
+    const sshStep = (doc.jobs.apply.steps ?? []).find((s) => s.name === "Terraform apply (SSH-provisioned resources, over the bridge)");
+    expect(sshStep).toBeDefined();
+    const run = String(sshStep!.run ?? "");
+    expect(run).toContain("-target=terraform_data.root_authorized_keys");
+    expect(run).toContain("-target=terraform_data.root_authorized_keys_web2");
   });
   test("apply::ssh_token_gate reads soleur-ssh-bridge/prd via DOPPLER_TOKEN_SSH_BRIDGE and drops retired Tier-A sync steps (#10582 G1b PR-B)", () => {
     const doc = parseYaml(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8")) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> };
@@ -13507,7 +13421,8 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
     expect(rawTfApplyCount(wfDoc)).toBe(inv.length);
     const graded = inv.filter((i) => i.graded);
     // 15 -> 14 at #13782 (#8385 slice 3 moved workspaces_luks_recut to reusable workspaces-luks-recut.yml).
-    expect(graded.length).toBeGreaterThanOrEqual(14);
+    // 14 -> 13 at #10582 G1b PR-C (ci_ssh_token_replace retired).
+    expect(graded.length).toBeGreaterThanOrEqual(13);
     expect(new Set(graded.map((i) => i.job)).size).toBe(graded.length);
     expect(inv.filter((i) => !i.graded).map((i) => `${i.job}/${i.name}`)).toEqual([`apply/${BRIDGE_NAME}`]);
   });
@@ -14514,7 +14429,8 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
   test("W4: a graded apply outside the apply job whose words drift (an added -replace) is RED; the live sites are all in GRADED_APPLY_LINES", () => {
     const inv = tfApplyInvocations(wfDoc).filter((i) => i.graded && i.job !== "apply");
     // 14 -> 13 at #13782 (#8385 slice 3 moved workspaces_luks_recut to reusable workspaces-luks-recut.yml).
-    expect(inv.length).toBeGreaterThanOrEqual(13);
+    // 13 -> 12 at #10582 G1b PR-C (ci_ssh_token_replace retired).
+    expect(inv.length).toBeGreaterThanOrEqual(12);
     expect(inv.filter((i) => !GRADED_APPLY_LINES.has(tfLineText(i)))).toEqual([]);
     const d = structuredClone(wfDoc);
     const site = inv.find((i) => i.job === "vector_redeliver") as TfCmd;

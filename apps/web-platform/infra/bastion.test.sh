@@ -2181,15 +2181,16 @@ if jump_infra '  default     = ["web-2"]' '  default     = ["web-1", "bastion"]'
 else cases=$((cases + 1)); fail "jump: the web holder moved (did not land)" "$(cat "$WORK/ji.out")"; fi
 sed 's/^ssh_source_ip .*/ssh_source_ip 10.0.1.12/' "$JUMP_LOCK" > "$WORK/lock.bad"
 EXPECT="ssh_source_ip" check "jump: a lock naming another source" RED python3 "$LINT" jump "$DIR" "$WORK/lock.bad"
-# (#12867 J-b2, R11 / U7) Birth-input freeze while local.jump_holder == bastion: while the committed holder is
+# (#12867 J-b2, R11 / U7; #10582 G1b PR-C) Birth-input freeze while local.jump_holder == bastion: while the committed holder is
 # bastion, bastion-jump-inputs.lock must match both the derived jump values AND the J-b2 pinned sha256 (so a PR cannot
-# edit variables.tf + lock together without draining via J-c first), and resource "tls_private_key" "ci_ssh" in
-# ci-ssh-key.tf must match its J-b2 pinned sha256. Inert while the committed holder is not bastion, so J-c does not
-# touch this file. scripts/jump-flip-preflight.sh it_r11_lock_row pins this file's call to jump_holder_committed.
+# edit variables.tf + lock together without draining via J-c first), and the ci_ssh_public_keys/ci_ssh_pubkey locals slice in
+# ci-ssh-key.tf (which feeds bastion.tf's jump_authorized_key; previously resource "tls_private_key" "ci_ssh") must match its
+# pinned sha256. Inert while the committed holder is not bastion, so J-c does not touch this file.
+# scripts/jump-flip-preflight.sh it_r11_lock_row pins this file's call to jump_holder_committed.
 # shellcheck source=../../../scripts/lib/jump-holder.sh
 source "$ROOT/scripts/lib/jump-holder.sh" || harness "jump-holder.sh did not load"
 R11_LOCK_SHA256="20506d46e55a7a55e8b8cfe8d6ab154f07f8845022f3ed4c526e32b938ae532a"
-R11_CISSH_SHA256="6b7f46dfc7fa6987523d82d8724081113c297df8394a115ecd5cabfcf9b8ef42"
+R11_CISSH_SHA256="fe6e47bc7a17223c1a67fbaa9a075190192cc72a66c42a13beed0542e6f2b132"
 r11_lock_freeze() { # <repo-root> <infra-dir> <lock-file>
   local h lock_sha ci_block ci_sha
   h="$(jump_holder_committed "$1")" || { echo "r11: jump_holder_committed refused"; return 1; }
@@ -2201,11 +2202,11 @@ r11_lock_freeze() { # <repo-root> <infra-dir> <lock-file>
       return 1
     fi
     [[ -f "$2/ci-ssh-key.tf" ]] || { echo "r11: missing $2/ci-ssh-key.tf"; return 1; }
-    ci_block="$(awk '/^resource "tls_private_key" "ci_ssh" \{/{f=1} f{print} f && /^\}/{exit}' "$2/ci-ssh-key.tf")"
-    [[ -n "$ci_block" ]] || { echo "r11: resource tls_private_key.ci_ssh missing from ci-ssh-key.tf"; return 1; }
+    ci_block="$(awk '/^[[:space:]]*ci_ssh_public_keys[[:space:]]*=/{f=1} f{print} f && /^[[:space:]]*ci_ssh_pubkey[[:space:]]*=/{exit}' "$2/ci-ssh-key.tf")"
+    [[ -n "$ci_block" ]] || { echo "r11: ci_ssh_public_keys/ci_ssh_pubkey slice missing from ci-ssh-key.tf"; return 1; }
     ci_sha="$(printf '%s\n' "$ci_block" | sha256sum | awk '{print $1}')"
     if [[ "$ci_sha" != "$R11_CISSH_SHA256" ]]; then
-      echo "r11: bastion holds jump and tls_private_key.ci_ssh block hash drifted ($ci_sha != $R11_CISSH_SHA256; merge J-c first)"
+      echo "r11: bastion holds jump and ci_ssh_public_keys/ci_ssh_pubkey slice hash drifted ($ci_sha != $R11_CISSH_SHA256; merge J-c first)"
       return 1
     fi
   fi
@@ -2225,14 +2226,14 @@ mutate "$DIR/variables.tf" "$R11_COUP/variables.tf" "$WEB2_LINE" "$WEB2_LINE
     \"web-3\" = { location = \"hel1\", private_ip = \"10.0.1.12\", lb_weight = 1 }" > "$WORK/r11-coup.out" \
   && sed 's/^jump_targets \(.*\) 10\.0\.1\.20$/jump_targets \1 10.0.1.12 10.0.1.20/' "$JUMP_LOCK" > "$WORK/lock.coup"
 EXPECT="bastion-jump-inputs.lock hash drifted" check "jump R11: co-updated variables+lock under bastion fails RED (pinned lock hash)" RED r11_lock_freeze "$R11_BASTION_ROOT" "$R11_COUP" "$WORK/lock.coup"
-# Mutated tls_private_key.ci_ssh block in ci-ssh-key.tf must RED under bastion.
+# Mutated ci_ssh_public_keys/ci_ssh_pubkey slice in ci-ssh-key.tf must RED under bastion.
 R11_CIKEY="$WORK/r11-cikey"
 mkdir -p "$R11_CIKEY"
 cp "$DIR/variables.tf" "$R11_CIKEY/variables.tf"
 cp "$DIR/git-data.tf" "$R11_CIKEY/git-data.tf"
 cp "$DIR/bastion-hostkey-proof.sh" "$R11_CIKEY/bastion-hostkey-proof.sh"
-sed 's/algorithm = "ED25519"/algorithm = "RSA"/' "$DIR/ci-ssh-key.tf" > "$R11_CIKEY/ci-ssh-key.tf"
-EXPECT="tls_private_key.ci_ssh block hash drifted" check "jump R11: mutated tls_private_key.ci_ssh block under bastion fails RED" RED r11_lock_freeze "$R11_BASTION_ROOT" "$R11_CIKEY" "$JUMP_LOCK"
+sed 's/ssh-ed25519 /ssh-rsa /' "$DIR/ci-ssh-key.tf" > "$R11_CIKEY/ci-ssh-key.tf"
+EXPECT="ci_ssh_public_keys/ci_ssh_pubkey slice hash drifted" check "jump R11: mutated ci_ssh_public_keys/ci_ssh_pubkey slice under bastion fails RED" RED r11_lock_freeze "$R11_BASTION_ROOT" "$R11_CIKEY" "$JUMP_LOCK"
 R11_WEB_ROOT="$WORK/r11-web"
 mkdir -p "$R11_WEB_ROOT/apps/web-platform/infra"
 printf 'locals {\n  jump_holder = "web-3"\n}\n' > "$R11_WEB_ROOT/apps/web-platform/infra/tunnel.tf"

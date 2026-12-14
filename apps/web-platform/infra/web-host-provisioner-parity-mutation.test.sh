@@ -1398,9 +1398,9 @@ s = s[:j] + "\n      \"sudo useradd -l -d /usr/local/bin/phantom-useradd.sh svcu
 
 # ── GUARD 2 (#7226, ADR-237): every Terraform connection block pins host_key ─────────────
 # Rows 1-6 of the plan's Guard 2 matrix, each attributed to its own [FAIL] text. Row 3's floor is
-# reached by renaming server.tf's blocks away (ci-ssh-key.tf's block and workspaces-luks.tf's three
-# remain, so the walk reports 4 -- #8632 added the second, #8706 the third, #9123 the fourth
-# (workspaces_boot_unlock_install)). Row 4 edits a DIFFERENT .tf, which only Guard 2's directory walk can see.
+# reached by renaming server.tf's blocks away (ci-ssh-key.tf's two blocks and workspaces-luks.tf's three
+# remain, so the walk reports 5 -- #8632 added the second, #8706 the third, #9123 the fourth
+# (workspaces_boot_unlock_install), #10582 the fifth (root_authorized_keys_web2)). Row 4 edits a DIFFERENT .tf, which only Guard 2's directory walk can see.
 expect_red "G2-1 (host_key deleted from the FIRST block)" server.tf "(host_key x0)" '
 old = "    host_key    = local.web_1_ssh_host_key\n"
 assert old in s
@@ -1414,7 +1414,7 @@ s = s[:i] + s[i + len(old):]
 '
 
 expect_red "G2-3 (floor: the walk stops finding server.tf blocks)" server.tf \
-  "G2: swept only 4 SSH connection blocks" '
+  "G2: swept only 5 SSH connection blocks" '
 assert s.count("  connection {\n") >= 19
 s = s.replace("  connection {\n", "  connexion {\n")
 '
@@ -1506,11 +1506,14 @@ resource "terraform_data" "g2_phantom_wl2" {
 expect_red "G2-22 (residence allowance entry gone stale)" ci-ssh-key.tf \
   "stale EXT_RESIDENCE" '
 old = """  connection {
-    type     = "ssh"
-    host     = hcloud_server.web["web-1"].ipv4_address
-    user     = "root"
-    agent    = true
-    host_key = local.web_1_ssh_host_key
+    type        = "ssh"
+    host        = hcloud_server.web["web-1"].ipv4_address
+    user        = "root"
+    private_key = var.ci_ssh_private_key         # null in operator-local context
+    agent       = var.ci_ssh_private_key == null # agent locally, explicit key in CI
+    host_key    = local.web_1_ssh_host_key
+    script_path = "/root/tf-root-authorized-keys-%RAND%.sh"
+    timeout     = "5m"
   }
 """
 assert old in s
@@ -1826,8 +1829,9 @@ locals
 expect_green "G2-C5 (a second web-1 connection INSIDE a member stays exempt)" ci-ssh-key.tf '
 old = """  provisioner "remote-exec" {
     inline = [
-      "set -e",
-      "mkdir -p /root/.ssh","""
+      local.ci_ssh_authorized_keys_reconcile_script,
+    ]
+  }"""
 assert old in s
 s = s.replace(old, """  connection {
     type     = "ssh"

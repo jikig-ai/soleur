@@ -1383,7 +1383,7 @@ else:
        "inherit an EXT_RESIDENCE member's exemption: " + ", ".join(dup_addrs))
 
 ssh_blocks = [(loc, b, a) for loc, b, a, _k in blocks if not is_winrm(b)]
-FLOOR_BLOCKS = 31  # +2 #12007 (host_kernel_marker_install + _web2); +2 #12167 PR-G (nonlocal_bind_sysctl + _web2; the pre-existing one-block slack is preserved, measured 32 vs floor 31 after both). floor = census: 23 server.tf + 1 ci-ssh-key.tf + 3 workspaces-luks.tf (#8632/#8706/#9123/#9151/#9529/#10455); slack below census lets blocks vanish unflagged
+FLOOR_BLOCKS = 32  # +1 #10582 G1b PR-C (terraform_data.root_authorized_keys_web2 in ci-ssh-key.tf; was 31). +2 #12007 (host_kernel_marker_install + _web2); +2 #12167 PR-G (nonlocal_bind_sysctl + _web2; the pre-existing one-block slack is preserved, measured 32 vs floor 31 after both). floor = census: 23 server.tf + 2 ci-ssh-key.tf + 3 workspaces-luks.tf (#8632/#8706/#9123/#9151/#9529/#10455); slack below census lets blocks vanish unflagged
 if len(ssh_blocks) >= FLOOR_BLOCKS:
     ok(f"G2: swept {len(ssh_blocks)} SSH connection blocks (floor {FLOOR_BLOCKS})")
 else:
@@ -1505,12 +1505,16 @@ EXT_RESIDENCE = {
     "apps/web-platform/infra/ci-ssh-key.tf": {
         "terraform_data.root_authorized_keys": {
             "hosts": frozenset({"web-1"}),
-            # wiring-level pin (--target presence + exclusion allowlist), not a
-            # body pin -- the asymmetry is declared, not hidden (#10147)
+            # wiring-level pin (--target presence in Stage 2 + C2 gate), plus reconciler pin
             "pin": "plugins/soleur/test/terraform-target-parity.test.ts",
-            "reason": "operator-local one-off authorized_keys install on web-1 "
-                      "(the file's own header scopes it to operator-local apply), "
-                      "not fleet provisioning",
+            "reason": "managed CI SSH authorized_keys reconciler on web-1 "
+                      "(#10582 G1b PR-C; public keys only, zero secrets)",
+        },
+        "terraform_data.root_authorized_keys_web2": {
+            "hosts": frozenset({"web-2"}),
+            "pin": "plugins/soleur/test/terraform-target-parity.test.ts",
+            "reason": "managed CI SSH authorized_keys reconciler twin on web-2 "
+                      "(#10582 G1b PR-C; public keys only, zero secrets)",
         },
     },
     "apps/web-platform/infra/workspaces-luks.tf": {
@@ -1810,4 +1814,90 @@ print(f"=== web-host-provisioner-parity Guard 2: {npass} passed, {nfail} failed 
 sys.exit(1 if nfail else 0)
 G2EOF
 g2_rc=$?
-[[ "$main_rc" -eq 0 && "$g2_rc" -eq 0 ]]
+
+# ── Guard 3 (#10582 G1b PR-C): live execution of ci-ssh-key.tf's managed authorized_keys reconciler ──
+g3_rc=0
+if [[ -f "$INFRA/ci-ssh-key.tf" ]]; then
+  python3 - "$INFRA/ci-ssh-key.tf" <<'G3EOF' || g3_rc=1
+import os, re, shutil, stat, subprocess, sys, tempfile
+
+tf_path = sys.argv[1]
+src = open(tf_path, encoding="utf-8").read()
+m = re.search(r'ci_ssh_authorized_keys_reconcile_script\s*=\s*<<-RECONCILE\n(.*?)\nRECONCILE\b', src, re.S)
+if not m:
+    print("[FAIL] G3: ci_ssh_authorized_keys_reconcile_script heredoc not found in ci-ssh-key.tf")
+    sys.exit(1)
+tmpl = m.group(1)
+npass = nfail = 0
+def ok(msg):
+    global npass; npass += 1; print(f"[ok] {msg}")
+def no(msg):
+    global nfail; nfail += 1; print(f"[FAIL] {msg}")
+
+OLD_K = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOldSynthKey00000000000000000000000000000001"
+NEW_K = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINewSynthKey00000000000000000000000000000002"
+OP_K  = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOpSynthKey000000000000000000000000000000003 op@host"
+
+def render(sshdir, keys):
+    body = tmpl.replace("SSHDIR=/root/.ssh", f"SSHDIR={sshdir}", 1)
+    body = re.sub(r'\$\{join\([^}]+\)\}', "\n".join(keys), body, count=1)
+    return body
+
+td = tempfile.mkdtemp(prefix="ci-ssh-reconcile-g3.")
+try:
+    # 1. Stage A overlap: absorbs bare OLD_K, preserves OP_K, writes 0600 managed block
+    s1 = os.path.join(td, "s1"); os.makedirs(s1, mode=0o700)
+    af = os.path.join(s1, "authorized_keys")
+    open(af, "w").write(OP_K + "\n" + OLD_K + "\n")
+    os.chmod(af, 0o600)
+    r = subprocess.run(["bash", "-c", render(s1, [OLD_K, NEW_K])], capture_output=True, text=True)
+    got = open(af).read().splitlines()
+    mode = stat.S_IMODE(os.stat(af).st_mode)
+    if r.returncode == 0 and got == [OP_K, "# BEGIN SOLEUR-CI-SSH-KEYS", OLD_K, NEW_K, "# END SOLEUR-CI-SSH-KEYS"] and mode == 0o600:
+        ok("G3-1: Stage A overlap absorbs legacy bare old_pub, preserves operator key, writes 0600 managed block")
+    else:
+        no(f"G3-1: rc={r.returncode} mode={oct(mode)} got={got} err={r.stderr}")
+
+    # 2. Idempotence: re-running Stage A is byte-identical
+    before_bytes = open(af, "rb").read()
+    r2 = subprocess.run(["bash", "-c", render(s1, [OLD_K, NEW_K])], capture_output=True, text=True)
+    if r2.returncode == 0 and open(af, "rb").read() == before_bytes:
+        ok("G3-2: Stage A reconcile is idempotent")
+    else:
+        no(f"G3-2: rc={r2.returncode} err={r2.stderr}")
+
+    # 3. Stage C shrink: removes OLD_K completely while keeping OP_K and NEW_K
+    r3 = subprocess.run(["bash", "-c", render(s1, [NEW_K])], capture_output=True, text=True)
+    got3 = open(af).read().splitlines()
+    if r3.returncode == 0 and got3 == [OP_K, "# BEGIN SOLEUR-CI-SSH-KEYS", NEW_K, "# END SOLEUR-CI-SSH-KEYS"] and OLD_K not in got3:
+        ok("G3-3: Stage C shrink removes old_pub completely and preserves operator key")
+    else:
+        no(f"G3-3: rc={r3.returncode} got={got3} err={r3.stderr}")
+
+    # 4. Symlink refusal: authorized_keys symlink fails closed without modifying target
+    s4 = os.path.join(td, "s4"); os.makedirs(s4, mode=0o700)
+    tgt = os.path.join(td, "target"); open(tgt, "w").write("untouched\n")
+    os.symlink(tgt, os.path.join(s4, "authorized_keys"))
+    r4 = subprocess.run(["bash", "-c", render(s4, [NEW_K])], capture_output=True, text=True)
+    if r4.returncode != 0 and open(tgt).read() == "untouched\n":
+        ok("G3-4: symlink authorized_keys is refused without modifying target")
+    else:
+        no(f"G3-4: expected symlink refusal, rc={r4.returncode} tgt={open(tgt).read()!r}")
+
+    # 5. Unbalanced marker refusal: missing END marker fails closed and leaves file intact
+    s5 = os.path.join(td, "s5"); os.makedirs(s5, mode=0o700)
+    af5 = os.path.join(s5, "authorized_keys")
+    orig5 = OP_K + "\n# BEGIN SOLEUR-CI-SSH-KEYS\n" + OLD_K + "\n"
+    open(af5, "w").write(orig5)
+    r5 = subprocess.run(["bash", "-c", render(s5, [NEW_K])], capture_output=True, text=True)
+    if r5.returncode != 0 and open(af5).read() == orig5:
+        ok("G3-5: unbalanced SOLEUR-CI-SSH-KEYS marker is refused without clobbering authorized_keys")
+    else:
+        no(f"G3-5: expected unbalanced marker refusal, rc={r5.returncode}")
+finally:
+    shutil.rmtree(td, ignore_errors=True)
+print(f"=== web-host-provisioner-parity Guard 3 (reconciler): {npass} passed, {nfail} failed ===")
+sys.exit(1 if nfail else 0)
+G3EOF
+fi
+[[ "$main_rc" -eq 0 && "$g2_rc" -eq 0 && "$g3_rc" -eq 0 ]]

@@ -700,12 +700,12 @@ if cmp -s "${WFM}/m1b.yml" "$APPLY_WF"; then row "M1b (mutation matched)" 1 "the
   expect_red "M1b a target whose DEPENDENCY CLOSURE reaches the git-data host -> RED" "->hcloud_server.git_data"
 fi
 
-# M1c the wedge host added to a job with no gate that can be fed (the ci_ssh token replace).
-awk '/Terraform plan \(ci_ssh token replace/ { f=1 } f && /^ *-replace=/ && !d { match($0, /^ */); printf "%s-target=hcloud_server.git_data \\\n", substr($0, 1, RLENGTH); d=1 } { print }' "$APPLY_WF" > "${WFM}/m1c.yml"
-if cmp -s "${WFM}/m1c.yml" "$APPLY_WF"; then row "M1c (mutation matched)" 1 "the ci_ssh plan anchor drifted; the mutation changed nothing"; else
+# M1c the wedge host added to a job with no gate that can be fed (inngest_link_flag; ci_ssh_token_replace retired #10582).
+awk '/^  inngest_link_flag:/ { f=1 } f && /^ *-target=doppler_secret\.inngest_link_tls/ && !d { match($0, /^ */); printf "%s-target=hcloud_server.git_data \\\n", substr($0, 1, RLENGTH); d=1 } { print }' "$APPLY_WF" > "${WFM}/m1c.yml"
+if cmp -s "${WFM}/m1c.yml" "$APPLY_WF"; then row "M1c (mutation matched)" 1 "the inngest_link_flag plan anchor drifted; the mutation changed nothing"; else
   mutate_list "${TMP}/m1c.list" "${WFM}/m1c.yml:${APPLY_WF}"
   wedge_run m1c "${TMP}/m1c.list" "${FX}/f1.json" "${FX}/f2.json" "${FX}/ctl.json"
-  expect_red "M1c hcloud_server.git_data added to an ungated job's -target set -> RED" "WEDGE-OPEN: m1c.yml::ci_ssh_token_replace"
+  expect_red "M1c hcloud_server.git_data added to an ungated job's -target set -> RED" "WEDGE-OPEN: m1c.yml::inngest_link_flag"
 fi
 
 # M2 an untargeted apply path: a new workflow that applies the root with no -target.

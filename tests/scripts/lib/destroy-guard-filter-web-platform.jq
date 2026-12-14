@@ -253,9 +253,10 @@ def destroyed_at($addr):
 # only a no-op or an in-place update in the committed shape is admissible: a create means state lost the
 # entry or the account id flipped ahead of the phase, and a delete, forget or replace opens the host.
 def deploy_policy_addr: "cloudflare_zero_trust_access_policy.deploy_service_token";
+def ci_ssh_policy_addr: "cloudflare_zero_trust_access_policy.ci_ssh_service_token";
 def access_policy_refs: {
   "cloudflare_zero_trust_access_policy.deploy_service_token": "local.deploy_service_token_ids",
-  "cloudflare_zero_trust_access_policy.ci_ssh_service_token": "cloudflare_zero_trust_access_service_token.ci_ssh",
+  "cloudflare_zero_trust_access_policy.ci_ssh_service_token": "local.ci_ssh_service_token_ids",
   "cloudflare_zero_trust_access_policy.registry_push_service_token": "cloudflare_zero_trust_access_service_token.registry_push"
 };
 def access_policy_addrs: access_policy_refs | keys;
@@ -293,7 +294,7 @@ def access_policy_ref_ok($plan; $addr):
 # `.` is one resource_changes entry at a gated policy. Anything but a no-op or an in-place update is
 # unsafe (header). The include is an allowlist: only service_token may carry a value (known or unknown),
 # and decision must be a known "non_identity".
-def access_policy_unsafe($plan; $ids):
+def access_policy_unsafe($plan; $ids; $ci_ssh_ids):
   (.change.actions? // []) as $act
   | ((.change.after // {}) | .include? // []) as $inc
   | (.change.after_unknown.include? // []) as $unk
@@ -310,6 +311,10 @@ def access_policy_unsafe($plan; $ids):
       ($unk | deploy_policy_has_true)
       or (($ids | type) != "array") or (($ids | length) == 0)
       or (($inc[0].service_token? // null) != $ids)
+    elif .address == ci_ssh_policy_addr then
+      ($unk | deploy_policy_has_true)
+      or (($ci_ssh_ids | type) != "array") or (($ci_ssh_ids | length) == 0)
+      or (($inc[0].service_token? // null) != $ci_ssh_ids)
     # The real provider plans a token replaced in the same apply as service_token absent from `after`
     # and wholly unknown; ref_ok above already bound it to this policy's own token. ref_ok cannot see a
     # LITERAL id beside the reference (config `references` list no constants), so while the token is
@@ -796,32 +801,35 @@ def access_family_unsafe:
   # acknowledgeable change: an in-place update in the committed shape, carrying [ack-deploy-policy].
   deploy_policy_changes: (
     (if ([ .resource_changes[]? | select(.address == deploy_policy_addr) ] | length) == 0 then 1 else 0 end)
+    + (if ([ .resource_changes[]? | select(.address == ci_ssh_policy_addr) ] | length) == 0 then 1 else 0 end)
     + ([ .resource_changes[]?
          | select(IN(.address; access_gated_addrs[]))
          | select(.change.actions != ["no-op"]) ] | length)
   ),
   # deploy_policy_unsafe: never acknowledgeable, this is the lockout shape. A gated policy that would be
   # created, deleted, forgotten or replaced, or whose planned update leaves its include other than ONE block
-  # bound to its own committed reference (the deploy one: the planned id list must EQUAL `--argjson ids`, the
-  # list committed in tunnel.tf), sets any include key but service_token, or a decision other than
-  # non_identity. access_family_unsafe adds every Access app/policy change outside the address allowlist and
-  # a gated app off its committed shape.
+  # bound to its own committed reference (the deploy/ci_ssh ones: the planned id list must EQUAL `--argjson ids` /
+  # `--argjson ci_ssh_ids`, the lists committed in tunnel.tf), sets any include key but service_token, or a decision
+  # other than non_identity. access_family_unsafe adds every Access app/policy change outside the address allowlist
+  # and a gated app off its committed shape.
   deploy_policy_unsafe: (
     . as $plan
     | ($ARGS.named.ids // null) as $ids
+    | ($ARGS.named.ci_ssh_ids // null) as $ci_ssh_ids
     | ([ .resource_changes[]?
          | select(IN(.address; access_policy_addrs[]))
-         | select(access_policy_unsafe($plan; $ids)) ] | length)
+         | select(access_policy_unsafe($plan; $ids; $ci_ssh_ids)) ] | length)
       + access_family_unsafe
   ),
-  # access_token_stray_forgets: a forget of an Access service token other than the deploy token this PR
-  # forgets on purpose (the ci_ssh and registry_push tokens are other credentials). Once the forget has
-  # applied, the `removed` tombstone yields no plan entry, so the permanent rule needs no maintenance.
+  # access_token_stray_forgets: a forget of an Access service token other than the deploy (#9294 G1) or
+  # ci_ssh (#10582 G1b) tokens forgotten on purpose (registry_push is another credential and stays blocked).
+  # Once a forget has applied, the `removed` tombstone yields no plan entry, so the permanent rule needs no maintenance.
   access_token_stray_forgets: (
     [ .resource_changes[]?
       | select(.type == "cloudflare_zero_trust_access_service_token")
       | select((.change.actions? // []) | any(. == "forget"))
-      | select(.address != "cloudflare_zero_trust_access_service_token.deploy") ]
+      | select(.address != "cloudflare_zero_trust_access_service_token.deploy"
+               and .address != "cloudflare_zero_trust_access_service_token.ci_ssh") ]
     | length
   )
 }

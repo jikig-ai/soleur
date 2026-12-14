@@ -804,46 +804,6 @@ scope — the sourced git_data_host_replace_gate's luks_passphrase_touched backs
 The sourced git_data_host_replace_gate (no [ack-destroy] bypass) reads the STRUCTURED plan
 JSON and ABORTS unless the plan is EXACTLY this scoped recreate with the LUKS volume preserved.
 
-## ci_ssh_token_replace
-
-See also: knowledge-base/engineering/operations/runbooks/ci-ssh-token-replace.md
-
-── #7095: re-mint the CF Access ci_ssh service token ──────────────────────
-
-WHY THIS ARM EXISTS. On 2026-07-28 the ci_ssh Access service token was rotated
-out-of-band during incident response. Cloudflare never returns `client_secret`
-after creation, so `terraform plan` stayed clean while the credential was dead —
-and every remote write path to web-1 runs over the SSH bridge that authenticates
-with it. Production could not be redeployed for three days.
-
-The repair is `terraform apply -replace=` on ONE resource. Before this arm, no
-workflow could run a `-replace`, so the documented recovery was a laptop-local
-`terraform apply` outside CI — i.e. exactly the out-of-band infra step this repo's rules forbid
-(hr-all-infrastructure-provisioning-servers). This is the in-band replacement.
-
-WHY IT IS NARROW, not a general `-replace` input. A free-text `-replace` would let
-a typo destroy an hcloud_server, and the dispatch-input budget is near its 10-input
-cap. The -target set below is TWO addresses and is enumerated in full; the gate
-then re-reads the PLAN and refuses anything outside it. Membership is asserted
-against the plan, not against the flag list — a `-target` is transitive on
-dependencies, so the written flags are a request, never a proof of blast radius.
-
-WHY `.deploy` IS ABSENT AND MUST STAY ABSENT. The sibling
-`cloudflare_zero_trust_access_service_token.deploy` is the only OTHER remote write
-path to web-1. web-1 sits on a cx33, which has been out of stock in all six Hetzner
-datacenters — so the host cannot be replaced if it is stranded. Replacing both
-tokens in one apply means any failure between destroy and Doppler republish leaves
-an unreachable, unreplaceable host. `check-cloudflare-token-drift.test.sh` (W7)
-asserts no `-replace` in this repo ever names `.deploy`.
-
-NO `environment:` REVIEWER GATE, deliberately. This arm's purpose is to restore a
-DEAD control plane; gating recovery behind a reviewer click is how a three-day
-outage becomes a four-day one. It matches the `apply` job's posture (PR #4220
-removed that gate for the same reason). The authorization is the dispatch itself
-plus the typo-guard below, per hr-menu-option-ack-not-prod-write-auth. The
-workflow-level `concurrency:` group still serializes it against every other
-terraform apply, which is the property the lockless R2 backend actually needs.
-
 ## registry_store_restore
 
 ── the chained REAL restore (#7277) ────────────────────────────────────────────────────────

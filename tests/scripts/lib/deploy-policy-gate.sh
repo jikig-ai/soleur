@@ -64,12 +64,36 @@ deploy_policy_committed_ids() { # <tunnel.tf>
   jq -c . <<<"$list"
 }
 
+# ci_ssh_policy_committed_ids <tunnel.tf> -> the committed `ci_ssh_service_token_ids = [...]` list as
+# compact JSON on stdout (#10582 G1b PR-C). Exactly ONE non-comment line may declare it, carrying 1 or 2
+# distinct non-nil UUIDs; a trailing `# ...` comment is allowed.
+ci_ssh_policy_committed_ids() { # <tunnel.tf>
+  local tf="$1" lines n list
+  lines="$(grep -E '^[[:space:]]*ci_ssh_service_token_ids[[:space:]]*=' "$tf" 2>/dev/null || true)"
+  n=0; [[ -n "$lines" ]] && n="$(grep -c . <<<"$lines")"
+  if [[ "$n" != "1" ]]; then
+    echo "::error::deploy policy guard: ${tf} declares ci_ssh_service_token_ids on ${n} line(s), expected exactly 1. Refusing to apply." >&2
+    return 1
+  fi
+  list="$(sed -nE 's/^[[:space:]]*ci_ssh_service_token_ids[[:space:]]*=[[:space:]]*(\[[^]#]*\])[[:space:]]*(#.*)?$/\1/p' <<<"$lines")"
+  if ! jq -ce --arg re "$UUID_ERE" 'if type == "array" and length >= 1 and length <= 2 and ((unique | length) == length) and all(.[]; type == "string" and test($re)) then . else error("bad") end' <<<"${list:-null}" >/dev/null 2>&1; then
+    echo "::error::deploy policy guard: ci_ssh_service_token_ids in ${tf} is not a 1-2 element list of distinct literal UUIDs (got '${list}'). Refusing to apply." >&2
+    return 1
+  fi
+  if jq -e --arg nil "$NIL_UUID" 'any(.[]; . == $nil)' <<<"$list" >/dev/null 2>&1; then
+    echo "::error::deploy policy guard: placeholder ci_ssh token id still committed in ${tf}. Refusing to apply." >&2
+    return 1
+  fi
+  jq -c . <<<"$list"
+}
+
 # deploy_policy_counts <tfplan.json> <tunnel.tf> <filter.jq> -> the destroy-guard counters with the committed
-# deploy id list bound as $ids. Returns 1 (with an ::error::) when either read fails.
+# deploy and ci_ssh id lists bound as $ids and $ci_ssh_ids. Returns 1 (with an ::error::) when any read fails.
 deploy_policy_counts() { # <tfplan.json> <tunnel.tf> <filter.jq>
-  local plan="$1" tf="$2" filter="$3" ids out
+  local plan="$1" tf="$2" filter="$3" ids ci_ssh_ids out
   ids="$(deploy_policy_committed_ids "$tf")" || return 1
-  if ! out="$(jq --argjson ids "$ids" -f "$filter" < "$plan" 2>/dev/null)" || [[ -z "$out" ]]; then
+  ci_ssh_ids="$(ci_ssh_policy_committed_ids "$tf")" || return 1
+  if ! out="$(jq --argjson ids "$ids" --argjson ci_ssh_ids "$ci_ssh_ids" -f "$filter" < "$plan" 2>/dev/null)" || [[ -z "$out" ]]; then
     echo "::error::deploy policy guard: the destroy-guard filter could not read ${plan} with the committed ids. Refusing to apply." >&2
     return 1
   fi

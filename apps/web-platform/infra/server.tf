@@ -546,10 +546,10 @@ resource "hcloud_server" "web" {
     # has already created at the final 640 root:deploy, so the redirect never opens a
     # world-readable window.
     soleur_doppler_token_env_b64 = base64encode(local.webhook_doppler_token_env)
-    # Fresh-host parity for the CI SSH keypair generated in
-    # ci-ssh-key.tf. local.ci_ssh_pubkey is trimspaced — see locals{}
-    # block in ci-ssh-key.tf for the rationale.
-    ci_ssh_public_key_openssh = local.ci_ssh_pubkey
+    # Fresh-host parity for the CI SSH public key list in ci-ssh-key.tf
+    # (#10582 G1b PR-C: supports 1-key steady state and 2-key Stage A overlap
+    # without editing cloud-init.yml's `ssh_authorized_keys:` YAML block).
+    ci_ssh_public_key_openssh = join("\n  - ", [for k in local.ci_ssh_public_keys : trimspace(k)])
     # #6178 — gates the "Bootstrap Inngest server on first boot" runcmd item via a
     # templatefile `%{ if web_colocate_inngest }` directive. Default false (dedicated
     # scheduler, ADR-100). Bool is load-bearing (see variables.tf).
@@ -3417,6 +3417,8 @@ resource "terraform_data" "egress_gateway" {
 #     credential-free script update preserving existing /etc/default/disk-monitor)
 #   terraform_data.webhook_tls_ca_web2 — /etc/soleur/webhook-tls-ca.pem + live 3-leg
 #     TLS 1.3 probe against web-1:9443 (#13782; public CA only, zero credential material)
+#   terraform_data.root_authorized_keys_web2 — managed `# BEGIN/END SOLEUR-CI-SSH-KEYS`
+#     block in /root/.ssh/authorized_keys on web-2 (#10582 G1b PR-C; public keys only)
 # Everything else reaches a running web-2 only via -replace (birth set) or
 # not at all by role. web-host-provisioner-parity.test.sh forces every new
 # web-1 SSH provisioner through this classification — add the twin here or

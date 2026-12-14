@@ -515,7 +515,7 @@ for w in sorted(sys.argv[2:]):
 SJPY
 swap_jobs() { python3 "$TMP/swapjobs.py" "$REPO_ROOT/.github/workflows" "$@"; }
 mapfile -t SWAP_WFS < <(tr ' ' '\n' <<<"$INF" | sort)
-SWAP_JOBS_LIT="apply-deploy-pipeline-fix.yml:apply apply-web-platform-infra.yml:ci_ssh_token_replace,vector_redeliver,web_host_create,web_host_replace,workspaces_luks_cutover,workspaces_luks_recut web-platform-release.yml:deploy"
+SWAP_JOBS_LIT="apply-deploy-pipeline-fix.yml:apply apply-web-platform-infra.yml:vector_redeliver,web_host_create,web_host_replace,workspaces_luks_cutover,workspaces_luks_recut web-platform-release.yml:deploy"
 PARITY="$REPO_ROOT/apps/web-platform/infra/web-1-swap-concurrency-parity.test.sh"
 eq "B37 N3 the web-1-swap members the redeploy poll skips equal the literal pair; the per-JOB map of the in-flight workflows (parsed from the yml) equals the literal map: the pipeline-fix apply job, six apply-web-platform-infra jobs and the release deploy job; the parity test enrols both members" \
   "$(swap_probe "$BODY")|$(swap_jobs "${SWAP_WFS[@]}" | tr '\n' ' ' | sed 's/ $//')|$(grep -cE 'assert_member "\$(RELEASE|PIPELINE_FIX)_WF"' "$PARITY")" "$SWAP_LIT|$SWAP_JOBS_LIT|2"
