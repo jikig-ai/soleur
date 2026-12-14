@@ -42,6 +42,25 @@ const byokRequest = (over: Partial<Parameters<typeof resolveOpencodeRoute>[1]> =
 });
 
 describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
+  it("fix2: reserved credential env var and cross-provider model prefix deny route_shape_invalid", () => {
+    const clobber = resolveOpencodeRoute(
+      [confirmed({ credentialEnvVar: "PATH" })],
+      byokRequest(),
+    );
+    expect(clobber).toEqual({ ok: false, code: "opencode_route_unavailable", reason: "route_shape_invalid" });
+    const ld = resolveOpencodeRoute(
+      [confirmed({ credentialEnvVar: "LD_PRELOAD" })],
+      byokRequest(),
+    );
+    expect(ld).toEqual({ ok: false, code: "opencode_route_unavailable", reason: "route_shape_invalid" });
+    const crossProvider = resolveOpencodeRoute(
+      [confirmed({ modelId: "anthropic/claude-synthetic#default" })],
+      byokRequest({ modelId: "anthropic/claude-synthetic#default" }),
+    );
+    expect(crossProvider).toEqual({ ok: false, code: "opencode_route_unavailable", reason: "route_shape_invalid" });
+  });
+
+
   it("registers no customer route in production: every production route resolves disabled", () => {
     expect(OPENCODE_ENGINE_ID).toBe("opencode");
     expect(OPENCODE_PRODUCTION_ROUTES.length).toBeGreaterThan(0);

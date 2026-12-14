@@ -204,7 +204,9 @@ describe("opencode sandbox deny-read of tenant roots (Phase 4.3)", () => {
 });
 
 describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => {
-  const allowed = new Set(["opencode-code-adapter.ts", "agent-engine-adapter-composition.ts"]);
+  // Exact location, not basename anywhere: a same-named file in a subdirectory
+  // of server/ is NOT the allowed module (basename exemption survivor, fix2).
+  const ALLOWED_PATH = /(^|\/)server\/(opencode-code-adapter|agent-engine-adapter-composition)\.ts$/;
 
   /**
    * AST census on the TypeScript compiler API: a direct call site is a
@@ -217,8 +219,7 @@ describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => 
   function findDirectCallSites(files: { path: string; content: string }[]): string[] {
     const hits: string[] = [];
     for (const f of files) {
-      const base = f.path.split("/").pop() ?? f.path;
-      if (allowed.has(base)) continue;
+      if (ALLOWED_PATH.test(f.path.replaceAll("\\", "/"))) continue;
       const sf = ts.createSourceFile(f.path, f.content, ts.ScriptTarget.Latest, true);
       const resolved = new Set<string>(["createOpencodeCodeAdapter"]);
       // Pass 1: import bindings (`{ createOpencodeCodeAdapter as makeOc }`,
@@ -253,6 +254,13 @@ describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => 
       const visitCalls = (node: ts.Node): void => {
         if (found) return;
         if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && resolved.has(node.expression.text)) {
+          found = true;
+          return;
+        }
+        // Namespace-member callee (`oc.createOpencodeCodeAdapter(...)`): the
+        // member name is this module's factory name; flag it regardless of the
+        // origin object (a false positive here costs a rename, a miss costs Guard 1).
+        if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "createOpencodeCodeAdapter") {
           found = true;
           return;
         }
@@ -304,6 +312,18 @@ describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => 
       content: "import { createOpencodeCodeAdapter } from './opencode-code-adapter'; const make = createOpencodeCodeAdapter; const a = make(t, a2);",
     }];
     expect(findDirectCallSites(assignAlias)).toEqual(["server/nested/alias-dispatch.ts"]);
+    // Namespace-import member call — survived the Identifier-only pass (fix2).
+    const namespaceMember = [{
+      path: "server/namespace-dispatch.ts",
+      content: "import * as oc from './opencode-code-adapter'; const a = oc.createOpencodeCodeAdapter(t, a2);",
+    }];
+    expect(findDirectCallSites(namespaceMember)).toEqual(["server/namespace-dispatch.ts"]);
+    // Allowed basename in a subdirectory is not the allowed module (fix2).
+    const subdirBasename = [{
+      path: "server/zz-probe-base/opencode-code-adapter.ts",
+      content: "const a = createOpencodeCodeAdapter(t, a2);",
+    }];
+    expect(findDirectCallSites(subdirBasename)).toEqual(["server/zz-probe-base/opencode-code-adapter.ts"]);
     expect(findDirectCallSites([])).toEqual([]);
   });
 

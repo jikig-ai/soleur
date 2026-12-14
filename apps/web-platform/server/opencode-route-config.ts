@@ -203,6 +203,7 @@ export const OPENCODE_PRODUCTION_ROUTES: readonly OpencodeRoute[] = Object.freez
 
 export type OpencodeRouteDenyReason =
   | "route_missing"
+  | "route_shape_invalid"
   | "subscription_provider"
   | "register_unverified"
   | "residency"
@@ -271,6 +272,12 @@ export function isFixtureOpencodeModelId(modelId: string): boolean {
   return !modelId.trim() || /-fixture(?:$|#)/.test(modelId);
 }
 
+/** Process variables a credential lease must never overwrite in the launcher env. */
+export const OPENCODE_RESERVED_ENV_VARS: ReadonlySet<string> = new Set([
+  "PATH", "HOME", "NODE_OPTIONS", "NODE_PATH", "OPENCODE_BIN", "OPENCODE_CONFIG",
+  "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR",
+]);
+
 /**
  * THE Guard 1 mechanism (#14176): residency + cap + billing + subscription
  * + register + qualification + credential shape in one resolver. The web
@@ -296,6 +303,23 @@ export function resolveOpencodeRoute(
       r.engineId === OPENCODE_ENGINE_ID,
   );
   if (!route) return deny("route_missing");
+  // Route-shape validity (#14182 fix2, security P3): the model string must be
+  // `providerId/model[#variant]` for the route's own provider (a cross-provider
+  // model string would silently bill/route under the wrong provider), and the
+  // credential env var must be a plain provider-key name — never a reserved
+  // process variable (PATH/HOME/LD_*/NODE_OPTIONS clobber the launcher env).
+  const modelProvider = request.modelId.split("/")[0];
+  if (!request.modelId.includes("/") || normalizeOpencodeProviderId(modelProvider) !== providerId) {
+    return deny("route_shape_invalid");
+  }
+  if (
+    !/^[A-Z][A-Z0-9_]*$/.test(route.credentialEnvVar) ||
+    OPENCODE_RESERVED_ENV_VARS.has(route.credentialEnvVar) ||
+    route.credentialEnvVar.startsWith("LD_") ||
+    route.credentialEnvVar.startsWith("DYLD_")
+  ) {
+    return deny("route_shape_invalid");
+  }
   if (route.registerCellState !== "CONFIRMED") return deny("register_unverified");
   if (request.dataClass === "customer") return deny("qualification_unavailable");
   if (isFixtureOpencodeModelId(route.modelId) || isFixtureOpencodeModelId(request.modelId)) {
