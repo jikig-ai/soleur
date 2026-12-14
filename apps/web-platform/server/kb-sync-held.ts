@@ -10,9 +10,10 @@
 //     upstream changes not yet pulled are not counted). Files, not commits: a commit count stays stale after a squash
 //     merge and drops to 0 under pathspec history simplification while the work is still unmerged (probe6 C1-C3).
 //   - every set-aside tip (W4, D39(c)/(d)): the recovered kb-sync branches (`refs/heads/soleur/recovered-kb-sync-*`, the
-//     legacy self-heal's) and the rescued store tips (`refs/heads/soleur-store-tip-<12 hex>`, the git-data overlay's).
-//     A tip's files are the INTERSECTION of the three-dot `<T>...<tip>` and the two-dot `<T> <tip>` diffs: changed since
-//     the merge base AND still different from `T`, so work GitHub squash- or rebase-merged clears (arch F3).
+//     legacy self-heal's) and the rescued store tips (`refs/heads/soleur-store-tip-<12 to 64 hex>`, the session-start
+//     overlay's and the session-end pre-push check's). A tip's files are the INTERSECTION of the three-dot
+//     `<T>...<tip>` and the two-dot `<T> <tip>` diffs: changed since the merge base AND still different from `T`, so
+//     work GitHub squash- or rebase-merged clears (arch F3).
 //   - the union, deduplicated, clamped to 0..HELD_FILES_MAX. A stored HELD_FILES_MAX means "HELD_FILES_MAX or more"
 //     (D39(e)); the copy renders it as a lower bound, and no column records the clamp.
 // `T` is the authoritative tip the hardened `ls-remote` returned in that run, never `refs/remotes/origin/*`. Every
@@ -40,6 +41,7 @@ import { runIsolatedGitLocal } from "./git-isolated-local";
 import type { IsolatedPushDir } from "./git-hardened-env";
 import { KB_EXCLUDE_PATHSPEC } from "./kb-root";
 import { createChildLogger } from "./logger";
+import { isRescueBranchName, RESCUE_BRANCH_PREFIX } from "./git-data-rescue";
 
 const log = createChildLogger("kb-sync-held");
 
@@ -57,16 +59,25 @@ export const HELD_COUNT_BUDGET_MS = 5_000;
 export const HELD_DIFF_CONCURRENCY = 4;
 /** The branch prefix the legacy self-heal set work aside on (`server/workspace-sync.ts`, the recovery-branch block). */
 export const RECOVERED_REF_PREFIX = "refs/heads/soleur/recovered-kb-sync-";
-/** The branch prefix the git-data overlay parks a rescued store tip on (`soleur-store-tip-<12 hex>`, ensure-workspace-repo). */
-export const STORE_TIP_REF_PREFIX = "refs/heads/soleur-store-tip-";
+/**
+ * The branch prefix a rescued store tip is parked on (`soleur-store-tip-<12 to 64 hex>`, by the session-start overlay and
+ * the session-end pre-push check). Derived from the writer's own constant so the two can never drift (#13891 B17).
+ */
+export const STORE_TIP_REF_PREFIX = `refs/heads/${RESCUE_BRANCH_PREFIX}`;
 
 /** Why a count is null (D39(b)): the closed `nullCause` of the `kb-sync.held-files` line. */
 export type HeldNullCause = "recovered_unreadable" | "no_merge_base" | "git_failed" | "invalid_rev" | "budget";
 
 const RECOVERED_LEAF = /^recovered-kb-sync-[0-9A-Za-z_-]{1,64}$/;
-const STORE_TIP_LEAF = /^soleur-store-tip-[0-9a-f]{12}$/;
 const RECOVERED_REF = /^refs\/heads\/soleur\/recovered-kb-sync-[0-9A-Za-z_-]{1,64}$/;
-const STORE_TIP_REF = /^refs\/heads\/soleur-store-tip-[0-9a-f]{12}$/;
+const HEADS = "refs/heads/";
+/**
+ * A rescued store-tip ref: `refs/heads/` + a name the writer's own rule accepts ({@link isRescueBranchName}, every name
+ * `rescueBranchNames` gives, 12 to 64 hex), so the reader and the writer cannot disagree (exported for the parity test).
+ */
+export function isStoreTipRef(ref: string): boolean {
+  return ref.startsWith(HEADS) && isRescueBranchName(ref.slice(HEADS.length));
+}
 const LOOSE_REF_MAX_BYTES = 64;
 const PACKED_REFS_MAX_BYTES = 1024 * 1024;
 
@@ -206,6 +217,14 @@ async function compute(input: ComputeHeldFilesInput, cap: number, deadline: numb
 
 type DirState = "dir" | "absent" | "refuse";
 
+function isPlainFile(path: string): boolean {
+  try {
+    return lstatSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function dirState(path: string): DirState {
   try {
     const st = lstatSync(path);
@@ -222,24 +241,30 @@ function stripOneNewline(body: string): string {
 }
 
 /** The loose leaf names of `dir` that match `leaf`; `[]` when the dir is absent, `null` when it cannot be read safely. */
-function looseLeaves(dir: string, leaf: RegExp): string[] | null {
+function looseLeaves(dir: string, leaf: (name: string) => boolean): string[] | null {
   const st = dirState(dir);
   if (st === "absent") return [];
   if (st === "refuse") return null;
   try {
-    return readdirSync(dir).filter((n) => leaf.test(n));
+    return readdirSync(dir).filter((n) => leaf(n));
   } catch {
     return null;
   }
 }
 
+/** The set-aside refs of a workspace as names: loose (full refname -> file path, unread) and packed (refname -> sha). */
+interface SetAsideRefs {
+  readonly loose: ReadonlyMap<string, string>;
+  readonly packed: ReadonlyMap<string, string>;
+}
+
 /**
- * The set-aside tips of the workspace (W4, D39(d)): the recovered kb-sync branches and the rescued store tips, the first
- * RECOVERED_TIPS_MAX full refnames in sorted ref order (one `tips_truncated` warning past that), deduplicated by sha.
- * `[]` when there are none; `null` when the refs cannot be read safely (a symlink in the chain, an oversized,
- * non-regular or non-HEX40 ref, an oversized or unreadable `packed-refs`, a reftable repository). Spawns nothing.
+ * The ONE walk of the set-aside refs (W4, D39(d)), shared by {@link readRecoveredKbSyncTips} and
+ * {@link hasLocalStoreTipBranch}: the loose rescued-store-tip and recovered kb-sync leaves (listed, not read) and the
+ * matching `packed-refs` lines. `null` when the refs cannot be read safely: a symlink anywhere in the chain, a reftable
+ * repository, an oversized or unreadable `packed-refs`, a packed line whose sha is not HEX40. Spawns nothing.
  */
-export function readRecoveredKbSyncTips(workspacePath: string, opts: { readonly workspaceId?: string } = {}): string[] | null {
+function walkSetAsideRefs(workspacePath: string): SetAsideRefs | null {
   let ws: string;
   try {
     ws = realpathSync(workspacePath);
@@ -256,14 +281,16 @@ export function readRecoveredKbSyncTips(workspacePath: string, opts: { readonly 
   if (refsState === "refuse") return null;
   if (refsState === "dir") {
     const headsDir = join(gitDir, "refs", "heads");
-    const storeLeaves = looseLeaves(headsDir, STORE_TIP_LEAF);
+    const storeLeaves = looseLeaves(headsDir, isRescueBranchName);
     if (storeLeaves === null) return null;
-    for (const n of storeLeaves) loose.set(`refs/heads/${n}`, join(headsDir, n));
+    for (const n of storeLeaves) loose.set(`${HEADS}${n}`, join(headsDir, n));
     if (dirState(headsDir) === "dir") {
       const recoveredDir = join(headsDir, "soleur");
-      const recoveredLeaves = looseLeaves(recoveredDir, RECOVERED_LEAF);
+      // A user branch named exactly `soleur` makes refs/heads/soleur a plain file: there is then no recovered
+      // `soleur/<leaf>` ref at all, which is "none", not a refusal (a symlink there still refuses).
+      const recoveredLeaves = isPlainFile(recoveredDir) ? [] : looseLeaves(recoveredDir, (n) => RECOVERED_LEAF.test(n));
       if (recoveredLeaves === null) return null;
-      for (const n of recoveredLeaves) loose.set(`refs/heads/soleur/${n}`, join(recoveredDir, n));
+      for (const n of recoveredLeaves) loose.set(`${HEADS}soleur/${n}`, join(recoveredDir, n));
     }
   }
 
@@ -285,12 +312,61 @@ export function readRecoveredKbSyncTips(workspacePath: string, opts: { readonly 
       const sp = line.indexOf(" ");
       if (sp < 0) continue;
       const name = line.slice(sp + 1);
-      if (!RECOVERED_REF.test(name) && !STORE_TIP_REF.test(name)) continue;
+      if (!RECOVERED_REF.test(name) && !isStoreTipRef(name)) continue;
       const sha = line.slice(0, sp);
       if (!HEX40.test(sha)) return null;
       packed.set(name, sha);
     }
   }
+  return { loose, packed };
+}
+
+/**
+ * (#13891 review, CTO D3) Whether to give the agent the rescue-branch sentence: `true` when the workspace holds at least
+ * one local `soleur-store-tip-<hex>` branch, loose or packed. Never throws; spawns nothing and reads no loose ref file.
+ *
+ * It errs toward `true`, which is the safe direction: a sentence with no rescue branch behind it costs the agent one
+ * `git branch --list`, while a missing sentence hides set-aside work. So its refusals are NOT those of
+ * {@link readRecoveredKbSyncTips}. When the shared walk refuses for ANY reason (a symlinked `packed-refs` or
+ * `refs/heads/soleur`, an oversized `packed-refs`, a non-HEX40 packed line, ...), a loose rescue leaf listed by name
+ * under real `.git/`, `refs/` and `refs/heads/` directories still answers `true`. It answers `false` when no rescue
+ * name is found, or when that fallback listing cannot run: the workspace path does not resolve, `.git`, `refs` or
+ * `refs/heads` is missing, a symlink, not a directory or unreadable, or the repository uses reftable.
+ */
+export function hasLocalStoreTipBranch(workspacePath: string): boolean {
+  const refs = walkSetAsideRefs(workspacePath);
+  if (refs !== null) return [...refs.loose.keys(), ...refs.packed.keys()].some(isStoreTipRef);
+  // The walk refused as a whole. Fall back to listing the loose rescue leaf names (no ref file is read). The listing
+  // needs only real `.git/`, `refs/` and `refs/heads/` directories and no reftable; every other refusal of the walk
+  // (a symlinked `packed-refs` or `refs/heads/soleur`, an oversized `packed-refs`, a non-HEX40 packed line) does not
+  // stop a listed loose leaf from answering `true`. Showing the sentence is the safe direction.
+  return looseStoreTipListed(workspacePath);
+}
+
+function looseStoreTipListed(workspacePath: string): boolean {
+  let ws: string;
+  try {
+    ws = realpathSync(workspacePath);
+  } catch {
+    return false;
+  }
+  const gitDir = join(ws, ".git");
+  if (dirState(gitDir) !== "dir" || dirState(join(gitDir, "reftable")) !== "absent") return false;
+  if (dirState(join(gitDir, "refs")) !== "dir") return false;
+  const leaves = looseLeaves(join(gitDir, "refs", "heads"), isRescueBranchName);
+  return leaves !== null && leaves.length > 0;
+}
+
+/**
+ * The set-aside tips of the workspace (W4, D39(d)): the recovered kb-sync branches and the rescued store tips, the first
+ * RECOVERED_TIPS_MAX full refnames in sorted ref order (one `tips_truncated` warning past that), deduplicated by sha.
+ * `[]` when there are none; `null` when the refs cannot be read safely (see {@link walkSetAsideRefs}, plus an
+ * oversized, non-regular or non-HEX40 loose ref). Spawns nothing.
+ */
+export function readRecoveredKbSyncTips(workspacePath: string, opts: { readonly workspaceId?: string } = {}): string[] | null {
+  const refs = walkSetAsideRefs(workspacePath);
+  if (refs === null) return null;
+  const { loose, packed } = refs;
 
   // Byte order of the full refname, as `git for-each-ref` sorts (so `soleur-store-tip-*` precedes `soleur/`).
   const all = [...new Set([...loose.keys(), ...packed.keys()])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));

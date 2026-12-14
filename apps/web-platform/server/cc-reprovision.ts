@@ -17,6 +17,15 @@ import {
 import { withWorkspacePermissionLock } from "./workspace-permission-lock";
 
 /**
+ * #13891 (CTO D7) — optional out-parameter the warm dispatch gate reads. `recloned` is set only when this call reached
+ * `ensureWorkspaceRepoCloned` (never on the ready-tree short-circuit or a resolver skip), carrying the membership-verified
+ * workspace id the clone targeted, so the caller can check the overlay marker a fresh graft may have just written.
+ */
+export interface ReprovisionObserver {
+  recloned?: { workspaceId: string };
+}
+
+/**
  * Per-dispatch workspace re-provision for the Concierge (cc-soleur-go) path
  * (#5340 / #5240 design item #2).
  *
@@ -54,6 +63,7 @@ import { withWorkspacePermissionLock } from "./workspace-permission-lock";
  */
 export async function reprovisionWorkspaceOnDispatch(
   userId: string,
+  observe?: ReprovisionObserver,
 ): Promise<ReprovisionOutcome> {
   try {
     // Resolve the active workspace ONCE (membership-verified). One tenant client,
@@ -175,6 +185,7 @@ export async function reprovisionWorkspaceOnDispatch(
       installationId: storedInstallationId,
       repoUrl,
     });
+    if (observe) observe.recloned = { workspaceId: activeWorkspaceId };
     return await ensureWorkspaceRepoCloned({
       userId,
       workspacePath,
