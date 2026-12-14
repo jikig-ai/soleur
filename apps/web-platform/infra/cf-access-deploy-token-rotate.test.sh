@@ -37,6 +37,7 @@ MINT="$MINT0"
 
 NA=66d4f93f7397f196544e9fe84c3557c2
 UUID=1755f023-7f9b-456b-90ca-97ce27d3420e
+CI_SSH_UUID=72661962-376e-4f77-8b9a-5205d6bab3f4
 BASE="https://api.cloudflare.com/client/v4/accounts/$NA/access/service_tokens"
 FAKE_NOW=1800000000 # 2027-01-15T08:00:00Z, pinned so boundary rows never read the live clock
 at() { "$REAL_DATE" -u -d "@$((FAKE_NOW + $1))" +%Y-%m-%dT%H:%M:%SZ; }
@@ -75,7 +76,7 @@ deliver() {
   kill -s "$(cat "$D/sig.$1")" "$(cat "$D/sutpid")" 2>/dev/null; printf '%s' "$?" >"$D/sig.kill"
 }
 key() { printf '%s/store/%s__%s__%s' "$D" "$1" "$2" "$3"; }
-holder() { case "$1/$2" in soleur-infra-privileged/prd|soleur-deploy-channel/prd) return 0 ;; esac; return 1; }
+holder() { case "$1/$2" in soleur-infra-privileged/prd|soleur-deploy-channel/prd|soleur-ssh-bridge/prd) return 0 ;; esac; return 1; }
 if [[ $# -eq 7 && "$1 $2 $3 $4 $6" == "secrets --only-names --json -p -c" ]]; then
   holder "$5" "$7" || [[ "$5/$7" == soleur/prd_terraform ]] || no "$@"
   [[ ! -f "$D/nolist.$5.$7" ]] || exit 1
@@ -87,6 +88,7 @@ if [[ $# -eq 9 && "$1 $2 $4 $5 $6 $8" == "secrets get --plain --raw -p -c" ]]; t
     soleur-infra-privileged/prd/CF_API_TOKEN_ACCESS_ROTATE|soleur-infra-privileged/prd/CF_API_TOKEN_ACCESS_ROTATE_NEXT) ;;
     soleur-infra-privileged/prd/CF_ACCESS_CLIENT_ID|soleur-infra-privileged/prd/CF_ACCESS_CLIENT_SECRET) ;;
     soleur-deploy-channel/prd/CF_ACCESS_CLIENT_ID|soleur-deploy-channel/prd/CF_ACCESS_CLIENT_SECRET) ;;
+    soleur-ssh-bridge/prd/CI_SSH_ACCESS_TOKEN_ID|soleur-ssh-bridge/prd/CI_SSH_ACCESS_TOKEN_SECRET) ;;
     soleur/prd_terraform/CF_API_TOKEN_ACCESS_MINT|soleur/prd_terraform/CF_API_TOKEN_ACCESS_MINT_NEXT) ;;
     *) no "$@" ;;
   esac
@@ -98,11 +100,20 @@ if [[ $# -eq 9 && "$1 $2 $4 $5 $6 $8" == "secrets get --plain --raw -p -c" ]]; t
   cat "$f"; printf '\n'; exit 0
 fi
 if [[ $# -eq 9 && "$1 $2 $4 $5 $6 $8" == "secrets set --silent --no-interactive -p -c" ]]; then
-  holder "$7" "$9" || no "$@"
-  [[ "$3" == CF_ACCESS_CLIENT_SECRET ]] || no "$@"
+  case "$7/$9/$3" in
+    soleur-infra-privileged/prd/CF_ACCESS_CLIENT_SECRET|soleur-deploy-channel/prd/CF_ACCESS_CLIENT_SECRET) ;;
+    soleur-ssh-bridge/prd/CI_SSH_ACCESS_TOKEN_SECRET) ;;
+    *) no "$@" ;;
+  esac
   [[ ! -f "$D/setfail.$7.$9.$3" ]] || exit 1
   [[ ! -f "$D/setfail-new.$7.$9.$3" || "$v" != "$S_NEW" ]] || exit 1
   [[ ! -f "$D/setkill.$7.$9.$3" ]] || exit 137 # the timeout -s KILL fired (any value, so the probe too)
+  # setkill-landed-new: write succeeds on disk, THEN exits 137 (simulates timeout firing after write landed).
+  if [[ -f "$D/setkill-landed-new.$7.$9.$3" && "$v" == "$S_NEW" ]]; then
+    printf '%s' "$v" >"$(key "$7" "$9" "$3")"
+    printf '%s %s %s\n' "$7" "$9" "$3" >>"$D/writes.log"
+    exit 137
+  fi
   # setkill-new holds the exit status to report (empty: 137); GNU timeout itself exits 124 when it kills.
   [[ ! -f "$D/setkill-new.$7.$9.$3" || "$v" != "$S_NEW" ]] || { rcf="$(cat "$D/setkill-new.$7.$9.$3")"; exit "${rcf:-137}"; }
   # setfail-once: the first set of the new secret fails, the retry succeeds.
@@ -160,6 +171,7 @@ deliver() {
 sig() { if [[ -f "$D/sig.$1" && ! -f "$D/sig.sent" ]]; then deliver "$1"; fi; }
 reply() { if [[ -f "$D/reply.$1" ]]; then cat "$D/reply.$1"; else printf '%s\n%s' "$2" "$3"; fi; exit 0; }
 CF="BASE_URL/1755f023-7f9b-456b-90ca-97ce27d3420e"
+CF_SSH="BASE_URL/72661962-376e-4f77-8b9a-5205d6bab3f4"
 case "$method $url" in
   "GET $CF")
     [[ "$hdr" == "header = \"Authorization: Bearer $S_ROTATE\"" ]] || no "(not the rotation token)"
@@ -170,6 +182,15 @@ case "$method $url" in
     $J -e --argjson want "$EXPECT_BODY" '. == $want' <<<"$data" >/dev/null 2>&1 || no "(bad rotate body)"
     sig post
     reply cfrotate "$($J -nc --arg id "$S_ID" --arg s "$S_NEW" '{success:true,result:{id:"1755f023-7f9b-456b-90ca-97ce27d3420e",name:"github-actions-deploy",client_id:$id,client_secret:$s}}')" 200 ;;
+  "GET $CF_SSH")
+    [[ "$hdr" == "header = \"Authorization: Bearer $S_ROTATE\"" ]] || no "(not the rotation token)"
+    sig get
+    reply cfget "$($J -nc --arg id "$S_ID" '{success:true,result:{id:"72661962-376e-4f77-8b9a-5205d6bab3f4",name:"github-actions-ci-ssh",enabled:true,client_id:$id,expires_at:"2027-03-21T10:00:00Z"}}')" 200 ;;
+  "POST $CF_SSH/rotate")
+    [[ "$hdr" == "header = \"Authorization: Bearer $S_ROTATE\"" ]] || no "(not the rotation token)"
+    $J -e --argjson want "$EXPECT_BODY" '. == $want' <<<"$data" >/dev/null 2>&1 || no "(bad rotate body)"
+    sig post
+    reply cfrotate "$($J -nc --arg id "$S_ID" --arg s "$S_NEW" '{success:true,result:{id:"72661962-376e-4f77-8b9a-5205d6bab3f4",name:"github-actions-ci-ssh",client_id:$id,client_secret:$s}}')" 200 ;;
   "GET BASE_URL?per_page=100")
     [[ "$hdr" == "header = \"Authorization: Bearer $S_MINTTOK\"" ]] || no "(not the mint token)"
     reply cflist '{"success":true,"result":[]}' 200 ;;
@@ -251,7 +272,7 @@ kill_sites() {
   local n_dop n_to n_kill
   n_dop="$(grep -cE 'dopple[r]\s+secrets\s+(get|set|--only-names)\s' "$1")"
   n_to="$(grep -cE '(^|[^A-Za-z_-])timeout ' "$1")"
-  n_kill="$(grep -cE 'timeout -s KILL "\$(DOPPLER_TIMEOUT|tmo)" dopple[r]\s+secrets\s+(get|set|--only-names)\s' "$1")"
+  n_kill="$(grep -cE 'timeout -s KILL "\$(DOPPLER_TIMEOUT|POST_DOPPLER_TIMEOUT|tmo)" dopple[r]\s+secrets\s+(get|set|--only-names)\s' "$1")"
   [[ "$n_dop" -ge 5 && "$n_to" -eq "$n_dop" && "$n_kill" -eq "$n_dop" ]]
 }
 # timeout_pin <comment-stripped script>: both bounds are positive integers (0 would disable `timeout`), and the post-POST
@@ -889,12 +910,75 @@ prose "R5: a disabled token keeps deploys failing until re-enabled; re-enable is
 r=0; ! grep -qE 'printf [^|]*\| *grep -q' "$SBX/rb-sec.md" || r=1
 check "$r" "R6: no recipe in the rotation section pipes printf into grep -q (the names-only check uses a here-string)"
 
+# ---- --target ci-ssh (G1b #10582): single-holder soleur-ssh-bridge/prd rotation ----------------
+printf '\n[--target ci-ssh]\n'
+ssh_case() {
+  new_case "ci-ssh-$1"
+  put soleur-ssh-bridge prd CI_SSH_ACCESS_TOKEN_ID "$S_ID"
+  put soleur-ssh-bridge prd CI_SSH_ACCESS_TOKEN_SECRET "$S_OLD"
+}
+ssh_case first-mint-refused; raw --target ci-ssh --apply
+r=1; [[ "$RC" -eq 2 && ! -s "$D/calls.log" && "$(n_writes)" -eq 0 ]] && r=0
+check "$r" "--target ci-ssh without --rotate-secret exits 2 and makes zero calls"
+ssh_case bad-target; raw --target invalid --rotate-secret --expires-at "$EXP"
+r=1; [[ "$RC" -eq 2 && ! -s "$D/calls.log" && "$(n_writes)" -eq 0 ]] && r=0
+check "$r" "unknown --target value exits 2 and makes zero calls"
+ssh_case dry; raw --target ci-ssh --rotate-secret --expires-at "$EXP"
+r=1; [[ "$RC" -eq 0 && "$(rotated)" -eq 0 && "$(n_writes)" -eq 0 ]] \
+  && has "would-write action=rotate-secret holder=soleur-ssh-bridge/prd names=CI_SSH_ACCESS_TOKEN_SECRET" \
+  && has "verdict=dry-run action=rotate-secret token_id=$CI_SSH_UUID expires_at=$EXP holders=1" \
+  && ! has 'holder=soleur-deploy-channel/prd' && ! has 'holder=soleur-infra-privileged/prd' && r=0
+check "$r" "--target ci-ssh dry run targets soleur-ssh-bridge/prd exclusively (holders=1, zero writes)"
+ssh_case apply; raw --target ci-ssh --rotate-secret --expires-at "$EXP" --apply
+r=1; [[ "$RC" -eq 0 && "$(rotated)" -eq 1 && "$(n_writes)" -eq 2 ]] \
+  && [[ "$(val soleur-ssh-bridge prd CI_SSH_ACCESS_TOKEN_SECRET)" == "$S_NEW" ]] \
+  && [[ "$(val soleur-infra-privileged prd CF_ACCESS_CLIENT_SECRET)" == "$S_OLD" ]] \
+  && [[ "$(val soleur-deploy-channel prd CF_ACCESS_CLIENT_SECRET)" == "$S_OLD" ]] \
+  && has "verdict=ok action=rotate-secret token_id=$CI_SSH_UUID written=1 expires_at=$EXP" && r=0
+check "$r" "--target ci-ssh --apply probes + writes CI_SSH_ACCESS_TOKEN_SECRET only to soleur-ssh-bridge/prd"
+ssh_case revoke-now; EXPECT_BODY='{}'; raw --target ci-ssh --rotate-secret --revoke-previous-now --apply
+r=1; [[ "$RC" -eq 0 && "$(rotated)" -eq 1 && "$(val soleur-ssh-bridge prd CI_SSH_ACCESS_TOKEN_SECRET)" == "$S_NEW" ]] \
+  && has 'hazard=revoke-previous-now note=the-previous-secret-is-revoked-at-the-POST;ssh-bridge-fails-until-holder-write-lands' \
+  && has "verdict=ok action=rotate-secret token_id=$CI_SSH_UUID written=1 expires_at=now" && r=0
+check "$r" "--target ci-ssh --revoke-previous-now sends empty JSON object and updates single holder"
+ssh_case timeout-landed; : >"$D/setkill-landed-new.soleur-ssh-bridge.prd.CI_SSH_ACCESS_TOKEN_SECRET"
+raw --target ci-ssh --rotate-secret --expires-at "$EXP" --apply
+r=1; [[ "$RC" -eq 1 ]] && has 'verdict=partial action=rotate-secret' && has 'cause=write-timeout' \
+  && has 'single_holder_state=landed' && ! has 'holder 2' && ! has 'compare recipe' && r=0
+check "$r" "--target ci-ssh single-holder recovery detects landed write after timeout (no nonexistent sibling holder)"
+ssh_case timeout-unchanged; : >"$D/setkill-new.soleur-ssh-bridge.prd.CI_SSH_ACCESS_TOKEN_SECRET"
+raw --target ci-ssh --rotate-secret --expires-at "$EXP" --apply
+r=1; [[ "$RC" -eq 1 ]] && has 'verdict=partial action=rotate-secret' && has 'cause=write-timeout' \
+  && has 'single_holder_state=unchanged' && ! has 'holder 2' && ! has 'compare recipe' && r=0
+check "$r" "--target ci-ssh single-holder recovery detects unchanged secret after timeout"
+ssh_case readback-unreadable; : >"$D/getfail.soleur-ssh-bridge.prd.CI_SSH_ACCESS_TOKEN_SECRET"
+raw --target ci-ssh --rotate-secret --expires-at "$EXP" --apply
+r=1; [[ "$RC" -eq 1 ]] && has 'cause=readback-failed' && has 'single_holder_state=unreadable' && has 'cannot distinguish the old secret' && ! has 'holder 2' && r=0
+check "$r" "--target ci-ssh single-holder recovery reports unreadable and warns against overlap canary"
+ssh_case digest-mismatch-unexpected; : >"$D/corrupt-new.soleur-ssh-bridge.prd.CI_SSH_ACCESS_TOKEN_SECRET"
+raw --target ci-ssh --rotate-secret --expires-at "$EXP" --apply
+r=1; [[ "$RC" -eq 1 ]] && has 'cause=digest-mismatch' && has 'single_holder_state=unexpected' && has 'cannot distinguish the old secret' && ! has 'holder 2' && r=0
+check "$r" "--target ci-ssh digest-mismatch runs single_holder_probe_state and warns against overlap canary"
+ssh_case write-refused; : >"$D/setfail-new.soleur-ssh-bridge.prd.CI_SSH_ACCESS_TOKEN_SECRET"
+raw --target ci-ssh --rotate-secret --expires-at "$EXP" --apply
+r=1; [[ "$RC" -eq 1 ]] && has 'cause=write-refused' && has 'nothing holds the new secret' && ! has 'holder 2' && r=0
+check "$r" "--target ci-ssh write-refused emits single-holder rerun guidance"
+ssh_case probe-corrupt; : >"$D/corrupt.soleur-ssh-bridge.prd.CI_SSH_ACCESS_TOKEN_SECRET"
+raw --target ci-ssh --rotate-secret --expires-at "$EXP" --apply
+r=1; [[ "$RC" -eq 1 && "$(rotated)" -eq 0 ]] && has 'reason=write-probe-failed' \
+  && has 'single holder soleur-ssh-bridge/prd' && ! has 'restore it from' && r=0
+check "$r" "--target ci-ssh probe digest mismatch refuses before POST without referencing a nonexistent sibling holder"
+r=1; grep -qE '^readonly CI_SSH_TOKEN_UUID="72661962-376e-4f77-8b9a-5205d6bab3f4"$' "$SUT" && r=0
+check "$r" "script pins live CI_SSH_TOKEN_UUID constant"
+
 # ---- instrument controls and end-of-suite scans --------------------------------------------------
 printf '\n[no secret anywhere]\n'
-leak_scan() { # <runs dir>: prints the run dirs whose output or recorded argv carries a credential value
+S_OLD_SHA="$(printf '%s' "$S_OLD" | sha256sum | cut -d' ' -f1)"
+S_NEW_SHA="$(printf '%s' "$S_NEW" | sha256sum | cut -d' ' -f1)"
+leak_scan() { # <runs dir>: prints the run dirs whose output or recorded argv carries a credential value or secret digest
   local d v
   for d in "$1"/*/; do
-    for v in "$S_ROTATE" "$S_MINTTOK" "$S_ID" "$S_OLD" "$S_NEW"; do
+    for v in "$S_ROTATE" "$S_MINTTOK" "$S_ID" "$S_OLD" "$S_NEW" "$S_OLD_SHA" "$S_NEW_SHA"; do
       if grep -qF -- "$v" "$d/out" "$d/argv.log" 2>/dev/null; then printf ' %s' "${d%/}"; break; fi
     done
   done
@@ -914,7 +998,7 @@ check "$r" "every run left a non-empty output$empty"
 
 # ---- floor ---------------------------------------------------------------------------------------
 printf '\ncf-access-deploy-token-rotate: %d passed, %d failed\n' "$PASS" "$FAIL"
-MIN_CASES=177
+MIN_CASES=189
 if [[ "$((PASS + FAIL))" -lt "$MIN_CASES" ]]; then
   printf '[VACUITY] only %d cases ran, floor %d\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
   exit 1

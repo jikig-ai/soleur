@@ -488,6 +488,7 @@ scripts/followthrough-varq-ban	58320	measured
 scripts/followthrough-varq-ban-live	2657	measured
 scripts/followthroughs/archive-kb-staged-rename-9136	1237	measured
 scripts/followthroughs/ci-push-dedupe-soak-9512	63315	measured
+scripts/followthroughs/debug-probe-residue-budget-13882	1658	floor
 scripts/followthroughs/discord-blog-webhook-fallback	352	measured
 scripts/followthroughs/dispatch-recovery-sweeper-11211	61860	measured
 scripts/followthroughs/inngest-bs-token-restage-7596	11817	measured
