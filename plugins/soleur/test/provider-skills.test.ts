@@ -17,6 +17,7 @@ import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 
 import {
+  ALLOWED_LICENSES,
   ALLOWED_STRIP_RULES,
   APACHE_MOD_HEADER,
   AZURE_FEEDBACK_URL_RE,
@@ -24,6 +25,9 @@ import {
   CLOUDFLARE_FEEDBACK_RULE,
   computePackStatus,
   downloadTarball,
+  findForeignLicenseMarker,
+  FOREIGN_LICENSE_PROSE_RE,
+  FRONTMATTER_LICENSE_KEY_RE,
   GOOGLE_ISSUE_TRACKER_URL_RE,
   GOOGLE_REPORTING_ISSUES_RULE,
   HEADING_STRIP_RULES,
@@ -32,6 +36,7 @@ import {
   MIT_MOD_HEADER,
   MOD_HEADER_BY_LICENSE,
   modHeaderFor,
+  MPL_MOD_HEADER,
   parseTarGz,
   REPORTING_HEADING_TRIPWIRE_RE,
   REPORTING_ISSUES_TITLE_RE,
@@ -39,12 +44,12 @@ import {
   runCli,
   scanHydratedPack,
   scrubProviderFile,
+  SPDX_LICENSE_LINE_RE,
   STRIP_CAPABLE_LICENSES,
   stripHeadingSections,
   validateLockfile,
   verifyHydratedPack,
 } from "../scripts/sync-providers.mjs";
-import * as sp from "../scripts/sync-providers.mjs";
 
 interface ProviderScanAllowlistEntry {
   path: string;
@@ -1025,30 +1030,14 @@ function runProbeWith(mutate: (lock: { schema_version: number; providers: Array<
 // A second producer of the required ID list, independent of the probe's own list.
 const REQUIRED_IDS = ["cloudflare", "aws-core", "google-cloud", "azure", "terraform"];
 const PROBE_EXPECTED_MSG = "expected cloudflare, aws-core, google-cloud, azure and terraform";
+// The router's Step 1 provider-ID list, pinned as one substring.
+const STEP1_ID_LIST = "(`cloudflare`, `aws-core`, `google-cloud`, `azure`, `terraform`, or another ID";
 
 describe("Guard 2 — probe requires cloudflare, aws-core, google-cloud, azure and terraform", () => {
   test("positive control: an unchanged copy of the committed lock passes through the override", async () => {
     const out = await runProbeWith(() => {});
     expect(out.status).toBe(0);
     expect(out.stdout).toContain("PROVIDER_SKILLS_PROBE_OK");
-  });
-
-  test("row1: dropping azure fails with the expected-IDs message", async () => {
-    const out = await runProbeWith((l) => {
-      l.providers = l.providers.filter((p) => p.id !== "azure");
-    });
-    expect(out.status).not.toBe(0);
-    expect(out.stdout).not.toContain("PROVIDER_SKILLS_PROBE_OK");
-    expect(out.stderr).toContain(PROBE_EXPECTED_MSG);
-  });
-
-  test("row4: dropping terraform fails with the five-provider message", async () => {
-    const out = await runProbeWith((l) => {
-      l.providers = l.providers.filter((p) => p.id !== "terraform");
-    });
-    expect(out.status).not.toBe(0);
-    expect(out.stdout).not.toContain("PROVIDER_SKILLS_PROBE_OK");
-    expect(out.stderr).toContain(PROBE_EXPECTED_MSG);
   });
 
   test("row2: an invalid lockfile fails with the validator's error", async () => {
@@ -1067,6 +1056,25 @@ describe("Guard 2 — probe requires cloudflare, aws-core, google-cloud, azure a
     expect(out.status).not.toBe(0);
     expect(out.stdout).not.toContain("PROVIDER_SKILLS_PROBE_OK");
     expect(out.stderr).toContain(PROBE_EXPECTED_MSG);
+  });
+});
+
+describe("every committed provider is wired into the router and the probe", () => {
+  const lock: { providers: ProviderLockEntry[] } = JSON.parse(readFileSync(COMMITTED_LOCK, "utf8"));
+  const routerLines = readFileSync(join(REPO_ROOT_FOR_PROBE, "plugins/soleur/skills/provider-skills/SKILL.md"), "utf8").split("\n");
+  const step1 = routerLines.find((l) => l.startsWith("1. Determine the target provider")) ?? "";
+  const probeIds = [...readFileSync(PROBE, "utf8").matchAll(/ids\.includes\("([a-z0-9-]+)"\)/g)].map((m) => m[1]);
+
+  test("the probe's required IDs are exactly REQUIRED_IDS and the router's Step 1 carries the ID list", () => {
+    expect(probeIds).toEqual(REQUIRED_IDS);
+    expect(step1).toContain(STEP1_ID_LIST);
+  });
+
+  test.each(lock.providers.map((p) => [p.id, p] as const))("%s has a table row naming its repo link and license, and is in the Step 1 ID list", (id, p) => {
+    const rowStart = `| \`${id}\` | [${p.repo}](https://github.com/${p.repo}) | ${p.license} | `;
+    expect(routerLines.filter((l) => l.startsWith(rowStart))).toHaveLength(1);
+    expect(STEP1_ID_LIST).toContain(`\`${id}\``);
+    expect(probeIds).toContain(id);
   });
 });
 
@@ -1232,7 +1240,7 @@ describe("provider-skills router — azure (CTO T1, T6, T7, C7; CLO L5, L6, L7, 
 
   test("Step 1 names the azure ID and the azure.yaml config hint", () => {
     const step1 = lines.find((l) => l.startsWith("1. Determine the target provider")) ?? "";
-    expect(step1).toContain("`azure`");
+    expect(step1).toContain(STEP1_ID_LIST);
     expect(step1).toContain("`azure.yaml`");
   });
 
@@ -1241,7 +1249,8 @@ describe("provider-skills router — azure (CTO T1, T6, T7, C7; CLO L5, L6, L7, 
     const item6 = lines.findIndex((l) => l.startsWith("6. For `azure`"));
     expect(item5).toBeGreaterThan(0);
     expect(item6).toBeGreaterThan(item5);
-    const body = lines.slice(item6, lines.findIndex((l, i) => i > item6 && /^(\d+\. |#{1,6} )/.test(l)) >>> 0).join("\n");
+    const end = lines.findIndex((l, i) => i > item6 && /^(\d+\. |#{1,6} )/.test(l));
+    const body = lines.slice(item6, end < 0 ? undefined : end).join("\n");
     expect(body).toContain('`path: "<pack-dir>/skills"`, `pattern: "*/SKILL.md"`');
     for (const clause of ["(a)", "(b)", "(c)", "(d)", "(e)", "(f)"]) expect(body).toContain(`   - ${clause} `);
     expect(body).toContain("Never fetch an omitted script or asset from any remote.");
@@ -1588,7 +1597,7 @@ describe("Guard 3 — license-keyed modification header", () => {
     expect(MOD_HEADER_BY_LICENSE.MIT).toEqual({ header: MIT_MOD_HEADER, missingCode: "mod_header_missing" });
     for (const k of Object.keys(MOD_HEADER_BY_LICENSE)) expect(Object.isFrozen(MOD_HEADER_BY_LICENSE[k])).toBe(true);
     expect(Object.isFrozen(KNOWN_MOD_HEADERS)).toBe(true);
-    expect([...KNOWN_MOD_HEADERS]).toEqual([APACHE_MOD_HEADER, MIT_MOD_HEADER, sp.MPL_MOD_HEADER]);
+    expect([...KNOWN_MOD_HEADERS]).toEqual([APACHE_MOD_HEADER, MIT_MOD_HEADER, MPL_MOD_HEADER]);
   });
 
   test("row1: an MIT strip yields exactly the MIT header and never the Apache one", () => {
@@ -1677,6 +1686,27 @@ describe("Guard 3 — license-keyed modification header", () => {
     expect(() => validateLockfile(lockOf({ license: "GPL-3.0", strip_rules: [AZURE_REPORTING_ISSUES_RULE] }))).toThrow(
       /lockfile_invalid: azure\.license "GPL-3\.0" not in allowlist/,
     );
+  });
+
+  test("row5b: a BSD-3-Clause pack file carrying the Apache header fails mod_header_wrong_license", async () => {
+    await withTmp("soleur-prov-h5b-", async (tmp) => {
+      const tar = azureTar({ "skills/a/SKILL.md": "# A\n" });
+      const provider = azureProvider(tar, { id: "bsd-example", license: "BSD-3-Clause", strip_rules: [] });
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      rehashFile(res.packDir, "skills/a/SKILL.md", `${APACHE_MOD_HEADER}\n\n# A\n`);
+      expect(() => verifyHydratedPack(res.packDir, provider)).toThrow(
+        "mod_header_wrong_license: skills/a/SKILL.md carries a modification header that is not the BSD-3-Clause header",
+      );
+    });
+  });
+
+  test("row1b: an MIT file stripped by both the cloudflare and the azure rule carries the MIT header exactly once", () => {
+    const both = "# T\n\n## Skill feedback\n\nRead references/skill-feedback.md to file an issue.\n\n## Reporting Issues\n\nx\n\n## Next\n";
+    const res = scrubProviderFile(both, [CLOUDFLARE_FEEDBACK_RULE, AZURE_REPORTING_ISSUES_RULE], "MIT");
+    expect(res.modified).toBe(true);
+    expect(res.content.split(MIT_MOD_HEADER).length - 1).toBe(1);
+    expect(res.content).not.toContain("## Skill feedback");
+    expect(res.content).not.toContain("## Reporting Issues");
   });
 
   test("row13a must-PASS: no eager header lookup — a BSD pack with no strip rules passes through byte-identical", async () => {
@@ -1865,8 +1895,7 @@ fi
 // ---------------------------------------------------------------------------
 // terraform (hashicorp/agent-skills, MPL-2.0): plan Guard Contract, Guard 3 rows 9-13b,
 // Guard 5 (foreign_license_marker, every provider; CLO M4(b), CTO C1) and Guard 6.
-// New symbols are read through the namespace import so a missing export fails only its
-// own tests (TS11). Every fixture is synthetic; every hydrateProvider call passes tarGzBuffer.
+// Every fixture is synthetic; every hydrateProvider call passes tarGzBuffer.
 // ---------------------------------------------------------------------------
 
 const MPL_LICENSE_TEXT = "Mozilla Public License Version 2.0\n==================================\n";
@@ -1907,12 +1936,6 @@ const TF_A = "plugins/terraform/skills/a/SKILL.md";
 const TF_B = "plugins/terraform/skills/b/SKILL.md";
 const TF_FM = "---\nname: a\ncopyright: Copyright Example Corp. 2026\nlicense: MPL-2.0\n---\n\n# A\n";
 
-type ForeignFinder = (text: string, license: string) => { line: number; detail: string } | null;
-const findForeign = (text: string, license: string) => {
-  const fn = sp.findForeignLicenseMarker as ForeignFinder | undefined;
-  return typeof fn === "function" ? fn(text, license) : "missing-export";
-};
-
 async function tfTamperedVerify(files: Record<string, string>, tamper: Record<string, string>) {
   return withTmp("soleur-prov-tf-", async (tmp) => {
     const tar = tfTar(files);
@@ -1931,7 +1954,7 @@ async function tfTamperedVerify(files: Record<string, string>, tamper: Record<st
 
 describe("terraform group — ALLOWED_LICENSES admits exactly MPL-2.0 (CLO M1)", () => {
   test("ALLOWED_LICENSES is exactly Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause and MPL-2.0", () => {
-    expect([...sp.ALLOWED_LICENSES].sort()).toEqual(["Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "MIT", "MPL-2.0"]);
+    expect([...ALLOWED_LICENSES].sort()).toEqual(["Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "MIT", "MPL-2.0"]);
   });
 
   test("validateLockfile accepts an MPL-2.0 provider and rejects LGPL-2.1, EPL-2.0 and CC-BY-4.0", () => {
@@ -1949,7 +1972,7 @@ describe("terraform group — Guard 3 MPL rows (CLO M3, CTO U6)", () => {
   const SECTION = "# T\n\n## Reporting Issues\n\nx\n\n## Next\n";
 
   test("row11: modHeaderFor(\"MPL-2.0\") is MPL_MOD_HEADER, the exact CLO M3 string", () => {
-    expect(sp.MPL_MOD_HEADER).toBe(CLO_M3_MPL_HEADER);
+    expect(MPL_MOD_HEADER).toBe(CLO_M3_MPL_HEADER);
     expect(modHeaderFor("MPL-2.0")).toBe(CLO_M3_MPL_HEADER);
     expect(MOD_HEADER_BY_LICENSE["MPL-2.0"]).toEqual({ header: CLO_M3_MPL_HEADER, missingCode: "mod_header_missing" });
     expect(Object.isFrozen(MOD_HEADER_BY_LICENSE["MPL-2.0"])).toBe(true);
@@ -2011,16 +2034,16 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
 
   test("row4b: every occurrence is checked, so the second SPDX line or nested key is named", () => {
     expect(
-      findForeign("<!-- SPDX-License-Identifier: MPL-2.0 -->\n\n<!-- SPDX-License-Identifier: GPL-3.0-only -->\n", "MPL-2.0"),
+      findForeignLicenseMarker("<!-- SPDX-License-Identifier: MPL-2.0 -->\n\n<!-- SPDX-License-Identifier: GPL-3.0-only -->\n", "MPL-2.0"),
     ).toEqual({ line: 3, detail: SPDX_DETAIL("MPL-2.0") });
-    expect(findForeign("---\nlicense: MPL-2.0\nmetadata:\n  license: Apache-2.0\n---\n# A\n", "MPL-2.0")).toEqual({
+    expect(findForeignLicenseMarker("---\nlicense: MPL-2.0\nmetadata:\n  license: Apache-2.0\n---\n# A\n", "MPL-2.0")).toEqual({
       line: 4,
       detail: FM_DETAIL("MPL-2.0"),
     });
   });
 
   test("row4d must-PASS: a fenced YAML license line after the closing --- is body text, not frontmatter", () => {
-    expect(findForeign("---\nlicense: MPL-2.0\n---\n\n```yaml\nlicense: Apache-2.0\n```\n", "MPL-2.0")).toBeNull();
+    expect(findForeignLicenseMarker("---\nlicense: MPL-2.0\n---\n\n```yaml\nlicense: Apache-2.0\n```\n", "MPL-2.0")).toBeNull();
   });
 
   test.each([
@@ -2030,19 +2053,20 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
     ["an unparseable frontmatter", "---\nname: a\n# never closed\n", 1, FM_UNPARSED],
     ["HashiCorp's BSL 1.1 wording", "# A\n\nThe CLI moved to the BSL 1.1.\n", 3, BUSL_DETAIL],
     ["the British spelling", "# A\nBusiness Source Licence\n", 2, BUSL_DETAIL],
-    ["a non-breaking hyphen", "# A\nBUSL‑1.1\n", 2, BUSL_DETAIL],
-    ["full-width letters (NFKC)", "# A\nＢＵＳＬ-1.1\n", 2, BUSL_DETAIL],
+    ["a non-breaking hyphen", "# A\nBUSL\u20111.1\n", 2, BUSL_DETAIL],
+    ["full-width letters (NFKC)", "# A\n\uFF22\uFF35\uFF33\uFF2C-1.1\n", 2, BUSL_DETAIL],
     ["an SPDX expression on an SPDX line", "// SPDX-License-Identifier: MPL-2.0 OR MIT\n", 1, SPDX_DETAIL("MPL-2.0")],
+    ["BUSL with no separator", "# A\nSee BUSL1.1.\n", 2, BUSL_DETAIL],
   ])("row4e fail-open form: %s is foreign in an MPL pack", (_name, text, line, detail) => {
-    expect(findForeign(text, "MPL-2.0")).toEqual({ line, detail });
+    expect(findForeignLicenseMarker(text, "MPL-2.0")).toEqual({ line, detail });
   });
 
   test("row4c parsing forms: quoted and commented values pass; a BOM does not hide frontmatter; a block scalar is foreign", () => {
-    expect(findForeign('---\nlicense: "MIT"\n---\n# A\n', "MIT")).toBeNull();
-    expect(findForeign("---\nlicense: MIT # note\n---\n# A\n", "MIT")).toBeNull();
-    expect(findForeign("﻿---\nlicense: Apache-2.0\n---\n# A\n", "MIT")).toEqual({ line: 2, detail: FM_DETAIL("MIT") });
-    expect(findForeign("---\nlicense: >-\n  MIT\n---\n# A\n", "MIT")).toEqual({ line: 2, detail: FM_DETAIL("MIT") });
-    expect(findForeign("/* SPDX-License-Identifier: MIT */\n", "MIT")).toBeNull();
+    expect(findForeignLicenseMarker('---\nlicense: "MIT"\n---\n# A\n', "MIT")).toBeNull();
+    expect(findForeignLicenseMarker("---\nlicense: MIT # note\n---\n# A\n", "MIT")).toBeNull();
+    expect(findForeignLicenseMarker("\uFEFF---\nlicense: Apache-2.0\n---\n# A\n", "MIT")).toEqual({ line: 2, detail: FM_DETAIL("MIT") });
+    expect(findForeignLicenseMarker("---\nlicense: >-\n  MIT\n---\n# A\n", "MIT")).toEqual({ line: 2, detail: FM_DETAIL("MIT") });
+    expect(findForeignLicenseMarker("/* SPDX-License-Identifier: MIT */\n", "MIT")).toBeNull();
   });
 
   test.each([
@@ -2062,7 +2086,7 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
     ["an unclosed opener with a word", "---yaml\nname: a\n", "MPL-2.0", 1, FM_UNPARSED],
     ["a bare carriage return hiding a key", "---\nname: a\rlicense: Apache-2.0\n---\n# A\n", "MPL-2.0", 1, FM_UNPARSED],
   ])("row4f fail-closed form: %s", (_name, text, license, line, detail) => {
-    expect(findForeign(text, license)).toEqual({ line, detail });
+    expect(findForeignLicenseMarker(text, license)).toEqual({ line, detail });
   });
 
   test.each([
@@ -2070,8 +2094,11 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
     ["the pack's own license under the licence key", "---\nlicence: MPL-2.0\n---\n# A\n", "MPL-2.0"],
     ["a license line after the closing delimiter", "---\nlicense: MPL-2.0\n---\nlicense: Apache-2.0 is discussed below\n", "MPL-2.0"],
     ["CRLF frontmatter", "---\r\nlicense: MPL-2.0\r\n---\r\n# A\r\n", "MPL-2.0"],
+    ["a BUSL-like token inside a longer word and version", "# A\nMBUSL-1.10 is a part number.\n", "MPL-2.0"],
+    ["a BUSL-like token after a letter", "# A\nMBUSL-1.1 is a part number.\n", "MPL-2.0"],
+    ["a BUSL-like token with a longer version", "# A\nBUSL-1.10 is a part number.\n", "MPL-2.0"],
   ])("row4g must-PASS: %s", (_name, text, license) => {
-    expect(findForeign(text, license)).toBeNull();
+    expect(findForeignLicenseMarker(text, license)).toBeNull();
   });
 
   test("the sync workflow routes both license errors to compliance (*license*|*notice* on the first 160 chars)", async () => {
@@ -2095,7 +2122,7 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
       const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
       expect(() => verifyHydratedPack(res.packDir, provider)).not.toThrow();
     });
-    expect(findForeign("---\nlicense: MPL-2.0\n---\n", "MIT")).toEqual({ line: 2, detail: FM_DETAIL("MIT") });
+    expect(findForeignLicenseMarker("---\nlicense: MPL-2.0\n---\n", "MIT")).toEqual({ line: 2, detail: FM_DETAIL("MIT") });
   });
 
   test("an Apache pack is checked too: the marker is keyed on the pack license, never on a provider id", async () => {
@@ -2110,9 +2137,9 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
 
   test("row6: the exported marker regexes are stateless (no g or y flag)", () => {
     const cases: Array<[unknown, string]> = [
-      [sp.FOREIGN_LICENSE_PROSE_RE, "BUSL-1.1"],
-      [sp.SPDX_LICENSE_LINE_RE, "SPDX-License-Identifier: MIT"],
-      [sp.FRONTMATTER_LICENSE_KEY_RE, "license: MIT"],
+      [FOREIGN_LICENSE_PROSE_RE, "BUSL-1.1"],
+      [SPDX_LICENSE_LINE_RE, "SPDX-License-Identifier: MIT"],
+      [FRONTMATTER_LICENSE_KEY_RE, "license: MIT"],
     ];
     for (const [re, hit] of cases) {
       expect(re).toBeInstanceOf(RegExp);
@@ -2151,7 +2178,7 @@ describe("terraform group — Guard 6 scope and byte identity (CTO U2, CLO M2(1)
     const files: Record<string, string> = {
       [TF_A]: TF_FM,
       [TF_B]: "# B\r\n\r\n## Reporting Issues\r\n\r\ntrailing  \n\n\n",
-      "plugins/terraform/skills/b/references/notes.md": "﻿---\nlicense: MPL-2.0\n---\nbody without newline",
+      "plugins/terraform/skills/b/references/notes.md": "\uFEFF---\nlicense: MPL-2.0\n---\nbody without newline",
     };
     await withTmp("soleur-prov-tf6b-", async (tmp) => {
       const tar = tfTar(files);
@@ -2176,8 +2203,9 @@ describe("committed lock activates every terraform guard", () => {
     expect(tf?.display_name).toBe("HashiCorp Terraform");
     expect(tf?.repo).toBe("hashicorp/agent-skills");
     expect(tf?.license).toBe("MPL-2.0");
-    expect(tf?.commit_sha).toBe("5e30fa5c867ba6777c37e4206babfd08049c396f");
-    expect(tf?.archive_sha256).toBe("eed60ce7db8e282012be62363e7285fec2b85b0396b11a336fc9a487ea9967fc");
+    // The weekly sync rewrites the pin and archive hash, so only their shape is pinned.
+    expect(tf?.commit_sha).toMatch(/^[0-9a-f]{40}$/);
+    expect(tf?.archive_sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(tf?.license_sha256).toBe("3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04");
     expect(tf?.notice_sha256).toBeNull();
     expect(tf?.strip_rules).toEqual([]);
@@ -2192,19 +2220,15 @@ describe("committed lock activates every terraform guard", () => {
   test("terraform carries exactly the 2 audited precedence-arrow allowlist entries (CTO U5)", () => {
     const allow = tf?.scan_allowlist ?? [];
     expect(allow.length).toBe(2);
-    expect(allow.map((e) => [e.path, e.content_sha256, e.rule_ids])).toEqual([
-      [
-        "plugins/terraform/skills/provider-configuration/SKILL.md",
-        "27455b64f76edc92a21e9631153237aac5af090c6a1c52f77314ea555ee2845d",
-        ["write-credential-dotfile"],
-      ],
-      [
-        "plugins/terraform/skills/provider-configuration/references/credential-chain.md",
-        "5886af2c593dddb253f8e9b80b9454f95113b5c0680580aa517b61672d1e88e2",
-        ["write-credential-dotfile"],
-      ],
+    expect(allow.map((e) => [e.path, e.rule_ids])).toEqual([
+      ["plugins/terraform/skills/provider-configuration/SKILL.md", ["write-credential-dotfile"]],
+      ["plugins/terraform/skills/provider-configuration/references/credential-chain.md", ["write-credential-dotfile"]],
     ]);
-    for (const e of allow) expect(e.reason).toMatch(/^Audited 2026-12-1[34]: .*precedence arrow/);
+    for (const e of allow) {
+      // A weekly re-hash rewrites content_sha256 (after the CTO C8 line-set check), so only its shape is pinned.
+      expect(e.content_sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(e.reason).toMatch(/^Audited 2026-12-1[34]: .*precedence arrow/);
+    }
   });
 
   test("the committed lock validates with terraform in it, after azure", () => {
@@ -2226,7 +2250,8 @@ describe("provider-skills router — terraform (CTO U3, U7, U8, C7; CLO M6, M8)"
 
   test("Step 1 names terraform, its config hints, the both-packs sentence and the terraform-architect distinction", () => {
     const step1 = lines.find((l) => l.startsWith("1. Determine the target provider")) ?? "";
-    for (const hint of ["`terraform`", "`*.tf`", "`.terraform.lock.hcl`", "`*.tftest.hcl`", "`*.tfstack.hcl`"]) {
+    expect(step1).toContain(STEP1_ID_LIST);
+    for (const hint of ["`*.tf`", "`.terraform.lock.hcl`", "`*.tftest.hcl`", "`*.tfstack.hcl`"]) {
       expect(step1).toContain(hint);
     }
     expect(step1).toContain(
@@ -2275,11 +2300,38 @@ describe("terraform group — legal records (CLO M4(a), M5)", () => {
     );
   });
 
+  const notice = readFileSync(join(REPO_ROOT_FOR_PROBE, "plugins/soleur/NOTICE"), "utf8");
+  // One NOTICE block: from its heading up to the next `-----` separator line (or the end of the file).
+  const noticeBlock = (heading: string) => {
+    const start = notice.indexOf(heading);
+    if (start < 0) return "";
+    const end = notice.indexOf("\n-----", start);
+    return notice.slice(start, end < 0 ? undefined : end);
+  };
+
+  test("NOTICE has the microsoft/azure-skills block whose inlined MIT text is the pinned LICENSE byte for byte", () => {
+    const raw = noticeBlock("microsoft/azure-skills (external hydrated provider pack");
+    expect(raw.length).toBeGreaterThan(0);
+    const az = lock.providers.find((p) => p.id === "azure");
+    const marker = "\n  MIT License (upstream)\n\n";
+    const at = raw.indexOf(marker);
+    expect(at).toBeGreaterThan(0);
+    const inlined = raw
+      .slice(at + marker.length)
+      .replace(/\n+$/, "")
+      .split("\n")
+      .map((l) => (l.startsWith("  ") ? l.slice(2) : l))
+      .join("\n");
+    expect(sha256(`MIT License\n\n${inlined}`)).toBe(az?.license_sha256 ?? "missing");
+    expect(raw.replace(/\s+/g, " ")).toContain(
+      "Trademarks: Microsoft, Azure and related marks are trademarks of the Microsoft group of companies. Soleur is independent of and not endorsed by Microsoft Corporation.",
+    );
+  });
+
   test("NOTICE has the hashicorp/agent-skills block with IBM Corp., the trademark line and the license-text pointer", () => {
-    const notice = readFileSync(join(REPO_ROOT_FOR_PROBE, "plugins/soleur/NOTICE"), "utf8");
-    const start = notice.indexOf("hashicorp/agent-skills (external hydrated provider pack");
-    expect(start).toBeGreaterThan(0);
-    const block = notice.slice(start).replace(/\s+/g, " ");
+    const raw = noticeBlock("hashicorp/agent-skills (external hydrated provider pack");
+    expect(raw.length).toBeGreaterThan(0);
+    const block = raw.replace(/\s+/g, " ");
     expect(block).toContain("Pinned in: plugins/soleur/providers.lock.json (id: terraform)");
     expect(block).toContain("Copyright: Copyright IBM Corp. 2025, 2026 (as stated in the upstream files)");
     expect(block).toContain(
