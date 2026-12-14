@@ -68,21 +68,21 @@ export function BillingSection({
   }, [isActive, isPastDue, isUnpaid]);
 
   // feat-ui-action-feedback: usePendingAction supplies the pending contract
-  // the hand-rolled version lacked — a hung /api/checkout POST previously
+  // the hand-rolled version lacked — a hung /api/billing/portal POST previously
   // left every billing control disabled forever (no watchdog). latch() marks
   // ONLY the hard-nav path terminal; every error path releases so the user
   // can retry (cq-silent-fallback: hangs still report via the watchdog).
-  const { run: redirectTo, pending: loading, latch } = usePendingAction(
-    async (endpoint: string, fallbackError: string) => {
+  const { run: handlePortalRedirect, pending: loading, latch } = usePendingAction(
+    async () => {
       setError("");
       try {
-        const res = await fetch(endpoint, { method: "POST" });
+        const res = await fetch("/api/billing/portal", { method: "POST" });
         // res.json() inside the try: a non-JSON error body (CDN/proxy HTML
         // page, truncated response) throws — it must land in the catch, not
         // in the hook's error slot nobody renders.
         const data = await res.json();
         if (!res.ok) {
-          setError(data.error || fallbackError);
+          setError(data.error || "Failed to open billing portal");
           return;
         }
         if (data.url) {
@@ -94,11 +94,9 @@ export function BillingSection({
           window.location.href = data.url;
           return;
         }
-        // res.ok with no url: /api/checkout returns {clientSecret, url:null}
-        // for embedded sessions — a host-page caller gets a silent dead
-        // click without this branch (pending must terminate into success OR
-        // a visible error; neither happened).
-        setError("Checkout is temporarily unavailable — please try again.");
+        // res.ok with no url: pending must terminate into success OR a visible
+        // error rather than leaving the user on a silent dead click.
+        setError("Billing portal is temporarily unavailable — please try again.");
       } catch {
         setError("Something went wrong. Please try again.");
       }
@@ -115,11 +113,6 @@ export function BillingSection({
     const timer = setTimeout(() => setStillWorking(true), ESCALATION_DELAY_MS);
     return () => clearTimeout(timer);
   }, [loading]);
-
-  const handlePortalRedirect = () =>
-    redirectTo("/api/billing/portal", "Failed to open billing portal");
-  const handleSubscribe = () =>
-    redirectTo("/api/checkout", "Failed to create checkout session");
 
   function statusBadge() {
     if (isUnpaid) {
@@ -212,42 +205,43 @@ export function BillingSection({
           </div>
         )}
 
-        {/* No subscription */}
+        {/* No subscription (beta partner enrollment) */}
         {!isActive && !isCancelled && !isPastDue && !isUnpaid && (
-          <div className="flex flex-col items-center gap-4 py-4">
-            <div className="h-12 w-12 rounded-full bg-soleur-bg-surface-2" />
-            <p className="text-sm text-soleur-text-secondary">No active subscription</p>
-            <p className="text-sm text-soleur-text-muted">
-              Subscribe to access the full Soleur platform.
+          <div className="flex flex-col items-center gap-3 py-4 text-center">
+            <span className="rounded-full border border-soleur-border-default bg-soleur-bg-surface-2 px-3 py-1 text-xs font-medium text-soleur-text-primary">
+              Beta Program
+            </span>
+            <p className="max-w-md text-sm text-soleur-text-secondary">
+              Your account is enrolled in the Soleur beta. Commercial terms are
+              agreed directly with each beta partner &mdash; email{" "}
+              <a
+                href="mailto:hello@soleur.ai"
+                className="text-soleur-accent-gold-fg underline"
+              >
+                hello@soleur.ai
+              </a>{" "}
+              if you have billing or plan questions.
             </p>
-            <Button
-              variant="gold"
-              type="button"
-              onClick={handleSubscribe}
-              loading={loading}
-              loadingLabel="Redirecting"
-            >
-              Subscribe
-            </Button>
           </div>
         )}
 
         {/* Cancelled / expired */}
         {isCancelled && (
-          <div className="flex flex-col items-center gap-4 py-4">
+          <div className="flex flex-col items-center gap-3 py-4 text-center">
             <p className="text-sm text-soleur-text-secondary">
               Your subscription ended
               {formattedPeriodEnd ? ` on ${formattedPeriodEnd}` : ""}.
             </p>
-            <Button
-              variant="gold"
-              type="button"
-              onClick={handleSubscribe}
-              loading={loading}
-              loadingLabel="Redirecting"
-            >
-              Resubscribe
-            </Button>
+            <p className="max-w-md text-sm text-soleur-text-muted">
+              Commercial terms are agreed directly during the Soleur beta. Email{" "}
+              <a
+                href="mailto:hello@soleur.ai"
+                className="text-soleur-accent-gold-fg underline"
+              >
+                hello@soleur.ai
+              </a>{" "}
+              to discuss reopening your workspace.
+            </p>
           </div>
         )}
 
@@ -279,7 +273,7 @@ export function BillingSection({
               <div>
                 <p className="text-xs text-soleur-text-muted">Plan</p>
                 <p className="text-sm font-medium text-soleur-text-primary">
-                  Solo — $49/mo
+                  Current Plan
                 </p>
               </div>
               {statusBadge()}

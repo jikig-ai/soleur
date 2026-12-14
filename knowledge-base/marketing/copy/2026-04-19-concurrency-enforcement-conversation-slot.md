@@ -6,10 +6,12 @@ feature: feat-plan-concurrency-enforcement
 issue: 1162
 pr: 2617
 supersedes: none
-status: final
+status: superseded
 ---
 
 # Concurrency Enforcement Copy — Conversation-Slot Pivot
+
+> **Superseded 2026-12-14 (#14089):** Public `$49/$149/$499` tier names, CaaS multi-department upgrade copy, and relative `/pricing` links (`#14002`) were retired under the Segment B beta realignment (CMO ruling 2026-12-14). Active beta concurrency copy lives in `apps/web-platform/components/concurrency/upgrade-copy.ts`.
 
 Copy execution for feature #1162 (Plan-Based Conversation Concurrency Enforcement). This artifact follows brainstorm Amendment A (2026-04-19): the public noun is **"concurrent conversations"**. No copy uses "agents" to refer to slots, parallelism, or capacity. Internal-only surfaces (telemetry, admin runbooks, DB columns) retain "slots".
 

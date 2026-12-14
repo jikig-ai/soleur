@@ -217,7 +217,7 @@ export function UpgradeAtCapacityModal() {
                 </Button>
               ) : (
                 <NavLink
-                  href="mailto:jean@soleur.ai"
+                  href="mailto:hello@soleur.ai"
                   className="rounded-lg bg-soleur-accent-gold-fill px-4 py-2 text-sm font-medium text-soleur-text-on-accent hover:opacity-90"
                 >
                   {copy.primaryCtaLabel}
@@ -227,7 +227,16 @@ export function UpgradeAtCapacityModal() {
                 <NavLink href={copy.secondaryLink.href} className="text-sm text-soleur-text-secondary hover:text-soleur-text-primary">
                   {copy.secondaryLink.label}
                 </NavLink>
-              ) : null}
+              ) : (
+                <Button
+                  variant="ghost"
+                  type="button"
+                  onClick={close}
+                  className="hover:text-soleur-text-primary"
+                >
+                  Dismiss
+                </Button>
+              )}
             </div>
           </div>
         )}
@@ -296,14 +305,14 @@ function EnterpriseCapBody({ cap, onClose }: { cap: number; onClose: () => void 
         All {cap} of your conversations are working.
       </h2>
       <p className="mt-2 text-sm text-soleur-text-secondary">
-        50 in parallel is the platform ceiling today. Your Enterprise contract can carry more — let&apos;s size a custom quota against your usage.
+        Your workspace is at its current parallel ceiling. Reach out and we&apos;ll size a custom quota against your usage.
       </p>
       <div className="mt-6 flex items-center justify-between">
         <NavLink
-          href="mailto:jean@soleur.ai"
+          href="mailto:hello@soleur.ai"
           className="rounded-lg bg-soleur-accent-gold-fill px-4 py-2 text-sm font-medium text-soleur-text-on-accent hover:opacity-90"
         >
-          Contact your account team
+          Email us for a custom quota
         </NavLink>
         <Button
           variant="ghost"

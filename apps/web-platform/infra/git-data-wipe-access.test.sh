@@ -685,14 +685,15 @@ class Census:
                 dt[skey(s)] = n
         total_dt = sum(dt.values())
         c("G1-secret-doppler-token: secrets.DOPPLER_TOKEN is bound in exactly these steps of the wipe job, once each (live total reported)",
-          dt == {"wipe_identity": 1, "wipe_boot_read": 1, "wipe_bridge": 1, "wipe_reread": 1, "wipe_readback": 1} and total_dt == 5, "total=%d %s" % (total_dt, dt))
+          dt == {"wipe_identity": 1, "wipe_boot_read": 1, "wipe_reread": 1, "wipe_readback": 1} and total_dt == 4, "total=%d %s" % (total_dt, dt))
         sec = {}
         for s in steps:
             for n_ in SECRET_RE.findall(json.dumps(s, default=str)):
                 sec.setdefault(n_, set()).add(skey(s))
         sec = {k: sorted(v) for k, v in sec.items()}
-        c("G1-secret-map: every secrets.* name of the wipe job and the steps that bind it are pinned (INFRA_PRIVILEGED only at the loader; PRD only at the two flag steps; GIT_DATA_ROOT only at the key fetch; no flag-write, Resend or Sentry secret)",
-          sec == {"DOPPLER_TOKEN": ["wipe_boot_read", "wipe_bridge", "wipe_identity", "wipe_readback", "wipe_reread"],
+        c("G1-secret-map: every secrets.* name of the wipe job and the steps that bind it are pinned (INFRA_PRIVILEGED only at the loader; SSH_BRIDGE only at the bridge; PRD only at the two flag steps; GIT_DATA_ROOT only at the key fetch; no flag-write, Resend or Sentry secret)",
+          sec == {"DOPPLER_TOKEN": ["wipe_boot_read", "wipe_identity", "wipe_readback", "wipe_reread"],
+                  "DOPPLER_TOKEN_SSH_BRIDGE": ["wipe_bridge"],
                   "DOPPLER_TOKEN_PRD": ["wipe_flag_precheck", "wipe_flag_reread"], "DOPPLER_TOKEN_GIT_DATA_ROOT": ["wipe_key_fetch"],
                   "DOPPLER_TOKEN_INFRA_PRIVILEGED": ["wipe_loader"], "GITHUB_TOKEN": ["wipe_flag_precheck", "wipe_origin_check"]}
           and "secrets" not in json.dumps({k: v for k, v in wipe.items() if k != "steps"}), sec)
