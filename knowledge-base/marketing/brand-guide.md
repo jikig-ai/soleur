@@ -366,7 +366,7 @@ These guardrails apply in both automatic mode (fetch-mentions) and manual mode. 
 
 #### Profile Banner
 
-- File: `plugins/soleur/docs/images/x-banner-1500x500.png` (1500x500px; update in Wave 4 visual refresh to retire legacy CaaS metrics `"60+ Agents · 8 Departments · 1 Founder"` and `"Build a Billion-Dollar Company. Alone."`).
+- File: `plugins/soleur/docs/images/x-banner-1500x500.png` (1500x500px; refreshed for Segment B: `"Your AI Engineering Department."` / `"AI CTO for SaaS Founders · You Approve Every Change"`).
 
 ### LinkedIn Personal
 
@@ -380,7 +380,7 @@ These guardrails apply in both automatic mode (fetch-mentions) and manual mode. 
 - Official third-person company voice for product updates, readiness guides, and milestone announcements.
 - ~1,300 chars optimal, 3,000 max; 1–2 hashtags max.
 - Cross-reference `### LinkedIn Personal` and `### X/Twitter` for cadence, skip rules, and banned-claims guardrails.
-- Cover file: `plugins/soleur/docs/images/linkedin-cover-1128x191.png` (update in Wave 4 visual refresh alongside the X banner to retire legacy CaaS headline/metrics).
+- Cover file: `plugins/soleur/docs/images/linkedin-cover-1128x191.png` (1128x191px; refreshed for Segment B alongside the X banner: `"Your AI Engineering Department."` / `"AI CTO for SaaS Founders · You Approve Every Change"`).
 
 ### Bluesky
 
