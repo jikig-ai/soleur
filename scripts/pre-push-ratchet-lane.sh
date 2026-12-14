@@ -52,7 +52,9 @@
 #     and F3 scores that kill. Blind spots: a workflow moved only on main; consumers
 #     outside the `scripts` group (needs-deps SKIP); a suite reading a workflow
 #     through a composed path (neither the name match nor the idiom sees it); census
-#     rows moved to `exclude` for cost (CI runs them).
+#     rows moved to `exclude` for cost (CI runs them). Since #14136 the selector runs its selection in a bounded
+#     pool (width 4, lane tokens from scripts/lib/test-suite-lanes.sh) and prints `dropped ... reason=cost` for a
+#     named suite its static cost admission cuts (CI runs it); its log is retained on PASS too (R8, tally_member).
 #   Any OTHER conditional name is not silently skipped: it fires with
 #   `trigger=unknown-member-trigger:<name>` (fail toward coverage).
 # KB-CONSUMERS TRIGGER COVERS DECLARED INPUTS ONLY. The runner's `--affected`
@@ -823,6 +825,9 @@ members_hard_red=0; members_timeout_over=0
 # overloaded-TIMEOUT tallies) so the two loops cannot drift. Reads TL_OVER.
 tally_member() {
   local tn="$1" tlog="$2" tv="$3" tto="$4"
+  # R8 (#14136): the workflow-consumers member's log also survives a PASS, so its per-suite `done:` lines (the
+  # measured local slowdown its pooled-wall limit is derived from) outlive the scratch cleanup
+  [[ "$tv" == PASS && "$tn" == workflow-consumers ]] && retain_log "$tn" "$tlog"
   if [[ "$tv" != "PASS" ]]; then
     retain_log "$tn" "$tlog"
     local pb; pb="$(sed -n 's/^WORKFLOW_CONSUMERS blocked reason=probe-timeout .* bound=\([0-9]*\)s$/\1/p' "$tlog" 2>/dev/null | head -1)"
