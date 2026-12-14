@@ -51,6 +51,16 @@ on:
         required: false
         default: false
         type: boolean
+      # (keyward B-2, #13890, D3) Bypasses ONLY the no-window refusal of the git-data keyward preconditions; pages.
+      unpaired_replace:
+        description: "[git-data-host-replace/-rotate/-create] Proceed WITHOUT a keyward prd window (keyward unreachable only). Pages, files the audit, resets slice C's clock. Needs unpaired_reason."
+        required: false
+        default: false
+        type: boolean
+      unpaired_reason:
+        description: "With unpaired_replace: must start with UNPAIRED-REPLACE: then why (typo-guard, not the authorization)."
+        required: false
+        type: string
       confirm:
         description: "Typo-guard for destructive/creative targets. NOT the authorization. REVIEWER-gated: web-host-create, web-host-replace, git-data-host-create, bastion-host-create, bastion-host-replace, vector-redeliver (workspaces-luks-recut is RETIRED -- its first step exits 1 on every dispatch). Since #8209 every OTHER target carries environment: infra-privileged -- no reviewer, but main-only, so a branch dispatch is refused; for those the gate chain, destroy-guard and id-pin are the rest of the protection. The exact token is in that target's job header and runbook (inngest-host-replace: REPLACE-INNGEST-HOST; inngest-host takes none). Birth and replace tokens are always distinct, so a token typed for a birth cannot authorize a destroy."
         required: false
@@ -602,6 +612,7 @@ jobs:
               -target=doppler_secret.git_data_heartbeat_url_prd \
               -target=betteruptime_heartbeat.git_data_host_prd \
               -target=doppler_secret.git_data_host_heartbeat_url_prd \
+              -target=hcloud_primary_ip.git_data_v4 \
               -target=betteruptime_heartbeat.bastion \
               -target=doppler_secret.zot_heartbeat_url_prd \
               -target=random_password.inngest_redis_password_prd \
@@ -1376,6 +1387,9 @@ jobs:
           else
             SSH_STAGE="ran"
           fi
+          # (keyward B-2 PR-D2) the address keyward's prd window pins; copied into the tracking issue's O5 row.
+          ip=$(terraform -chdir="$INFRA_DIR" output -raw git_data_primary_ipv4 2>/dev/null) || ip=""
+          [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || ip="unreadable"
           {
             echo "## Apply web-platform infra"
             echo ""
@@ -1384,6 +1398,7 @@ jobs:
             echo "**Reason (manual only):** ${REASON:-n/a}"
             echo "**Status:** ${JOB_STATUS}"
             echo "**SSH stage:** ${SSH_STAGE}"
+            echo "**git-data primary IPv4:** ${ip}"
             echo "**Run:** ${RUN_URL}"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -3673,7 +3688,8 @@ jobs:
     # runs before `Terraform plan`, and overrunning it cancels the job MID-POLL with no
     # VERDICT line — the "could not tell" state this PR removes. Pinned by the `need` floor
     # in tests/scripts/test-git-data-boot-signal-poll.sh (S19); raise both or neither.
-    timeout-minutes: 50
+    # 50 -> 80 (keyward B-2): +20 pre-apply window poll, +10 enroll readback.
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -4028,6 +4044,23 @@ jobs:
           echo "git-data-host-replace plan is the exact scoped recreate. Plan summary:"
           grep -E '^Plan:' tfplan.txt || true
 
+      # (keyward B-2, #13890, Guard 3) Assets, B-3, live pin, then the prd window (last, so a refusal never
+      # spends it). No `if:` (G5c): under plan_only it reads the window once and prints the decision.
+      - name: Keyward preconditions (assets, B-3, pin, window)
+        timeout-minutes: 30
+        env:
+          APPLY_TARGET: ${{ inputs.apply_target }}
+          KW_PRE_PLAN_ONLY: ${{ inputs.plan_only }}
+          UNPAIRED_REPLACE: ${{ inputs.unpaired_replace }}
+          UNPAIRED_REASON: ${{ inputs.unpaired_reason }}
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source "${GITHUB_WORKSPACE}/scripts/lib/git-data-keyward-preconditions.sh"
+          kw_preconditions "$APPLY_TARGET"
+
       - name: Stamp boot-trail run anchor (git-data replace)
         if: inputs.plan_only != true
         id: boot_anchor
@@ -4163,6 +4196,17 @@ jobs:
             echo ""
             echo "Not yet checked: that git transport SERVES. The web-host \`git ls-remote\` probe is #5274 PR C; the existing web-host probe only proves :22 is open. git-data is a deny-all blind host (no SSH)."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # (keyward B-2, T7/PR-D3) Prints the ack-recovery line; never fails. scripts/lib/keyward-enroll-readback.sh.
+      - name: Keyward enroll readback (prints the ack-recovery line; never fails)
+        if: ${{ !cancelled() && steps.apply.outcome == 'success' }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          SINCE: ${{ steps.boot_anchor.outputs.epoch }}
+        run: |
+          set -euo pipefail
+          source "${GITHUB_WORKSPACE}/scripts/lib/keyward-enroll-readback.sh"
+          keyward_enroll_readback_step prd "${SINCE:-}"
 
       - name: Dispatch summary
         if: always()
@@ -5357,7 +5401,8 @@ jobs:
     # reads as "the poll did not run", i.e. NOT YET forever. The margin is pinned by the
     # `need` floor in tests/scripts/test-git-data-boot-signal-poll.sh (S19); raise both or
     # neither.
-    timeout-minutes: 50
+    # 50 -> 80 (keyward B-2, S19): +20 window poll, +10 enroll readback.
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -5635,6 +5680,23 @@ jobs:
           echo "birth gate + stock preflight PASSED. Plan summary:"
           grep -E '^Plan:' tfplan.txt || true
 
+      # (keyward B-2, #13890, Guard 3) Assets, B-3, live pin, then the prd window (last, so a refusal never
+      # spends it). No `if:` (G5c): under plan_only it reads the window once and prints the decision.
+      - name: Keyward preconditions (assets, B-3, pin, window)
+        timeout-minutes: 30
+        env:
+          APPLY_TARGET: git-data-host-create
+          KW_PRE_PLAN_ONLY: "false"
+          UNPAIRED_REPLACE: ${{ inputs.unpaired_replace }}
+          UNPAIRED_REASON: ${{ inputs.unpaired_reason }}
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source "${GITHUB_WORKSPACE}/scripts/lib/git-data-keyward-preconditions.sh"
+          kw_preconditions git-data-host-create
+
       - name: Stamp boot-trail run anchor (git-data create)
         id: boot_anchor
         # (#8178) STAMPED BEFORE APPLY, DELIBERATELY. The poll's predicate becomes
@@ -5742,6 +5804,17 @@ jobs:
           # The Tier-B loader step above exported (and masked) the trio into this job's env; track.sh refuses
           # (verdict=redeploy_credential_absent) when it is missing, and there is no fallback read (#9294).
           bash .github/actions/dispatch-web-redeploy/track.sh
+
+      # (keyward B-2, T7/PR-D3) Prints the ack-recovery line; never fails. scripts/lib/keyward-enroll-readback.sh.
+      - name: Keyward enroll readback (prints the ack-recovery line; never fails)
+        if: ${{ !cancelled() && steps.apply.outcome == 'success' }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          SINCE: ${{ steps.boot_anchor.outputs.epoch }}
+        run: |
+          set -euo pipefail
+          source "${GITHUB_WORKSPACE}/scripts/lib/keyward-enroll-readback.sh"
+          keyward_enroll_readback_step prd "${SINCE:-}"
 
       - name: Dispatch summary
         if: always()

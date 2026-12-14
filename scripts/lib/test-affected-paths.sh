@@ -1945,6 +1945,46 @@ AFFECTED_TESTS_SCRIPTS_GIT_DATA_BOOT_SIGNAL_POLL_PATHS=(
   "tests/scripts/test-git-data-boot-signal-poll.sh"
 )
 
+# tests/scripts/keyward-enroll-readback (keyward B-2, #13890) — the readback lib, the boot-poll lib it sources,
+# the apply workflow whose readback steps it parses, and the emitter-read census it greps.
+AFFECTED_TESTS_SCRIPTS_KEYWARD_ENROLL_READBACK_PATHS=(
+  ".github/workflows/apply-web-platform-infra.yml"
+  "scripts/lib/git-data-boot-signal-poll.sh"
+  "scripts/lib/keyward-enroll-readback.sh"
+  "scripts/lint-betterstack-emitter-read.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-keyward-enroll-readback.sh"
+)
+
+# tests/scripts/git-data-keyward-preconditions (keyward B-2, #13890, Guard 3) — the preconditions lib, the
+# bearer-curl lib it sources, the apply workflow whose preconditions steps it parses (census), the module and
+# pin files the asset list is derived from (apps/keyward/host/ holds the pin, untracked until it lands).
+AFFECTED_TESTS_SCRIPTS_GIT_DATA_KEYWARD_PRECONDITIONS_PATHS=(
+  ".github/workflows/"
+  "apps/keyward/host/"
+  "apps/web-platform/infra/git-data-liveness.service"
+  "apps/web-platform/infra/git-data-liveness.sh"
+  "apps/web-platform/infra/git-data-liveness.timer"
+  "apps/web-platform/infra/modules/git-data-userdata/"
+  "apps/web-platform/infra/variables.tf"
+  "scripts/lib/bearer-curl.sh"
+  "scripts/lib/betterstack-sources.sh"
+  "scripts/lib/git-data-keyward-preconditions.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-git-data-keyward-preconditions.sh"
+)
+
+# plugins/soleur/test/git-data-host-reboot.test.sh (keyward B-2, #13890, §5b) — parses the reboot workflow and
+# runs its step bodies against stubs that source the readback lib and bearer-curl.
+AFFECTED_PLUGINS_SOLEUR_TEST_GIT_DATA_HOST_REBOOT_TEST_SH_PATHS=(
+  ".github/workflows/git-data-host-reboot.yml"
+  "plugins/soleur/test/git-data-host-reboot.test.sh"
+  "scripts/lib/bearer-curl.sh"
+  "scripts/lib/git-data-boot-signal-poll.sh"
+  "scripts/lib/keyward-enroll-readback.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # tests/scripts/git-data-birth-disclosure-wiring (#8385 slice 2) — the suite parses both workflow files by
 # path inside an embedded python3 block; neither is an argv literal or a source edge.
 AFFECTED_TESTS_SCRIPTS_GIT_DATA_BIRTH_DISCLOSURE_WIRING_PATHS=(
@@ -5558,6 +5598,8 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "apps/cla-evidence/freetsa/cacert.pem"
   "apps/cla-evidence/freetsa/tsa.crt"
   "apps/keyward/bin/keyward-admin.ts"
+  "apps/keyward/host/internal/wire/roots.go"  # cited by the ledger row git-data host -> keyward (#13890)
+  "apps/keyward/host/internal/wire/transport.go"  # same row
   "apps/keyward/worker/src/config.js"
   "apps/keyward/worker/src/crypto.js"
   "apps/keyward/worker/src/label-do.js"

@@ -6931,6 +6931,10 @@ if want_scripts; then
   run_suite "tests/scripts/git-data-host-birth-gate" bash tests/scripts/test-git-data-host-birth-gate.sh
   run_suite "tests/scripts/betterstack-read-classify" bash tests/scripts/test-betterstack-read-classify.sh
   run_suite "tests/scripts/git-data-boot-signal-poll" bash tests/scripts/test-git-data-boot-signal-poll.sh
+  # (keyward B-2, #13890) The replace dispatch's keyward preconditions (Guard 3) and the post-replace enroll
+  # readback; tests/scripts/ is outside both auto-globs, so these lines are their only registration.
+  run_suite "tests/scripts/git-data-keyward-preconditions" bash tests/scripts/test-git-data-keyward-preconditions.sh
+  run_suite "tests/scripts/keyward-enroll-readback" bash tests/scripts/test-keyward-enroll-readback.sh
   # #8385 slice 2: the birth disclosure's caller, needs: edge and reusable-file pins; same reason.
   run_suite "tests/scripts/git-data-birth-disclosure-wiring" bash tests/scripts/test-git-data-birth-disclosure-wiring.sh
   # #12866 (ADR-327 step 2a): the bastion birth gate and its boot-verify decision; same

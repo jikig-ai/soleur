@@ -208,6 +208,7 @@ LINT_ORPHAN_BATTERY_PATHS=(
   ".github/workflows/egress-injector-spike.yml"
   ".github/workflows/gdpr-gate-self-test.yml"
   ".github/workflows/git-data-cutover.yml"
+  ".github/workflows/git-data-host-reboot.yml"
   ".github/workflows/git-data-rung2-rehearsal.yml"
   ".github/workflows/image-cve-scan.yml"
   ".github/workflows/image-cve-verdict.yml"

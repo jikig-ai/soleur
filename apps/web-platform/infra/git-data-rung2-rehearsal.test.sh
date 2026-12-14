@@ -632,9 +632,11 @@ fi
 # they name WHICH host identity boots, never WHAT boots, and each root mints its own key — a
 # rehearsal holding production's host private key would be a second copy of the key every
 # pinned consumer trusts. Both are therefore on the divergence allowlist below.
-_mod_var_expected="betterstack_ingest_url,betterstack_logs_token,doppler_config_name,doppler_token,git_data_luks_volume_id,git_data_server_type,git_data_volume_id,git_provision_pubkey,git_remove_pubkey,git_transport_pubkey,host_name,host_ssh_ed25519_private_key,host_ssh_ed25519_public_key,sentry_dsn"
+# 14 -> 15 (B-2, #13890): keyward_label, reviewed as MAY DIVERGE (identity class): WHICH keyward
+# label the host enrolls under (prd | rehearsal), never what boots. On the gate's divergence allowlist.
+_mod_var_expected="betterstack_ingest_url,betterstack_logs_token,doppler_config_name,doppler_token,git_data_luks_volume_id,git_data_server_type,git_data_volume_id,git_provision_pubkey,git_remove_pubkey,git_transport_pubkey,host_name,host_ssh_ed25519_private_key,host_ssh_ed25519_public_key,keyward_label,sentry_dsn"
 if [[ "$_mod_var_names" == "$_mod_var_expected" ]]; then
-  cases=$((cases + 1)); pass "the module's input surface is exactly the pinned 14 — no doppler arch/checksum input exists, and no new input can appear unreviewed"
+  cases=$((cases + 1)); pass "the module's input surface is exactly the pinned 15 — no doppler arch/checksum input exists, and no new input can appear unreviewed"
 else
   cases=$((cases + 1)); fail "the module's input surface drifted from the pinned set" \
     "expected=${_mod_var_expected} actual=${_mod_var_names}"
@@ -750,10 +752,14 @@ PY
   # interlock; a workflow that could push it to main would be self-approving.
   # The map now merges workflow-level with EVERY job-level block, so a job-scoped
   # `contents: write` shows up as `contents@<job>:write` and breaks this exact-match.
+  # (keyward B-2, C7/B10) The rehearse job adds exactly `actions: read`: the watcher interlock reads
+  # scheduled-keyward-host-watch.yml's run records with the job's own GITHUB_TOKEN. Read-only; the
+  # job-level block REPLACES the workflow-level one, so contents:read is restated there. Any other
+  # scope, or any write, still breaks this exact match.
   cases=$((cases + 1))
-  [[ "$(_wf PERMS)" == "contents:read" ]] \
-    && pass "permissions are contents:read ONLY — the workflow structurally CANNOT commit its own evidence" \
-    || fail "workflow permissions are '$(_wf PERMS)', not exactly contents:read — it may be able to commit the file that releases the birth interlock"
+  [[ "$(_wf PERMS)" == "actions@rehearse:read,contents:read,contents@rehearse:read" ]] \
+    && pass "permissions are contents:read (+ actions:read on rehearse for the watcher interlock) — the workflow structurally CANNOT commit its own evidence" \
+    || fail "workflow permissions are '$(_wf PERMS)', not exactly contents:read plus rehearse's actions:read — it may be able to commit the file that releases the birth interlock"
   # AND THE JOB SET IS PINNED. Every job-scoped arm below reads d["jobs"]["rehearse"], so an
   # APPENDED job is unexamined by all of them: measured, a second job carrying contents:write,
   # an unpinned checkout, no environment, and `git commit && git push` left this suite green.
@@ -2731,6 +2737,318 @@ else
     "$(grep '^SHORT=' <<<"$_w6" | head -3 | tr '\n' ' ')"
 fi
 
+# ══ (keyward B-2, plan §6; rulings C7, T4(iv), S11, PR-D3, A6) THE KEYWARD ARMS ═══════════════
+#
+# The rehearsal cannot read a rehearsal window (T4(iv)), so its evidence must carry the keyward
+# facts themselves: a keyward_enroll_ok row (label rehearsal) from payload boot #1, a reopen row
+# with unlock_path=keyward after the hard reset (plus its unlock_ms, the --key-slot measurement),
+# and a keyward_enroll_ok row from boot #2 inside a SECOND, operator-opened window that this run
+# prints and waits 30 min for (S11). B10 (C7) refuses before any host is spent unless the newest
+# completed scheduled run of the bump watcher on main succeeded within 48 h; A6 runs the pinned
+# asset precondition first. Steps are found by `id:` (free-text names have no consumers) and the
+# gate-bearing ones are EXECUTED against stubbed collaborators, not grepped.
+_KW_ROOT="$(mktemp -d -t gdr2kw.XXXXXXXX)" || exit 2
+assert_fixture_dir "$_KW_ROOT"
+_kw_meta="$(python3 - "$WF" <<'KWPY'
+import re, sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+j = d["jobs"]["rehearse"]
+steps = j["steps"]
+ids = [str(s.get("id") or "") for s in steps]
+def at(i):
+    return ids.index(i) if i in ids else -1
+for i in ["kw_watch", "kw_assets", "plan_seed", "apply_seed", "apply", "capture", "kw_enroll1", "reset",
+          "reboot_probe", "kw_reboot", "kw_window2_cmd", "plan_replace", "apply_replace", "replace_probe", "kw_window2"]:
+    print("AT_%s=%d" % (i, at(i)))
+up = next((n for n, s in enumerate(steps) if s.get("name") == "Upload the evidence file as an artifact"), -1)
+print("AT_upload=%d" % up)
+print("UPLOAD_IF=%s" % (" ".join(str(steps[up].get("if", "")).split()) if up >= 0 else ""))
+kw = [s for s in steps if str(s.get("id", "")).startswith("kw_")]
+print("KW_N=%d" % len(kw))
+print("KW_BAD_SET=%s" % ",".join(s["id"] for s in kw if not str(s.get("run", "")).lstrip().startswith("set -euo pipefail")))
+print("KW_BAD_EXPR=%s" % ",".join(s["id"] for s in kw if "${{" in str(s.get("run", ""))))
+w = next((s for s in steps if s.get("id") == "kw_watch"), {})
+print("WATCH_HAS_IF=%s" % ("if" in w))
+print("PERM_REHEARSE=%s" % ",".join("%s:%s" % kv for kv in sorted((j.get("permissions") or {}).items())))
+rp = next((s for s in steps if s.get("id") == "reboot_probe"), {})
+m = re.search(r'deadline=\$\(\( SECONDS \+ ([0-9]+) \* 60 \)\)', str(rp.get("run", "")))
+print("REBOOT_DEADLINE_MIN=%s" % (m.group(1) if m else ""))
+w2 = next((s for s in steps if s.get("id") == "kw_window2"), {})
+m = re.search(r'deadline=\$\(\( SECONDS \+ ([0-9]+) \* 60 \)\)', str(w2.get("run", "")))
+print("W2_DEADLINE_MIN=%s" % (m.group(1) if m else ""))
+KWPY
+)" || _kw_meta=""
+_kwm() { printf '%s\n' "$_kw_meta" | sed -n "s/^$1=//p" | sed -n '1p'; }
+_kw_lt() { local a b; a="$(_kwm "AT_$1")"; b="$(_kwm "AT_$2")"; [[ "$a" =~ ^[0-9]+$ && "$b" =~ ^[0-9]+$ ]] && (( a < b )); }
+
+# K1 — B10 and the asset precondition run BEFORE anything is planned or applied, and B10 is
+# unconditional (a skipped interlock reads as a pass; teardown_only is exempted INSIDE the body).
+cases=$((cases + 1))
+if _kw_lt kw_watch kw_assets && _kw_lt kw_assets plan_seed && _kw_lt plan_seed apply_seed && [[ "$(_kwm WATCH_HAS_IF)" == "False" ]]; then
+  pass "keyward: the watcher interlock (no if:) and the asset precondition run before the seed plan and every apply"
+else
+  fail "keyward: kw_watch/kw_assets missing, conditional, or not before plan_seed/apply_seed" "$(printf '%s\n' "$_kw_meta" | grep -E '^(AT_kw_watch|AT_kw_assets|AT_plan_seed|WATCH_HAS_IF)=' | tr '\n' ' ')"
+fi
+# K2 — boot #1 enroll is asserted BEFORE the reset (a reset mid-enroll strands a keyslot, S10),
+# and the keyward reopen check follows the reboot probe and precedes the replace arm.
+cases=$((cases + 1))
+if _kw_lt capture kw_enroll1 && _kw_lt kw_enroll1 reset && _kw_lt reboot_probe kw_reboot && _kw_lt kw_reboot plan_replace; then
+  pass "keyward: boot #1 enroll is asserted after capture and before the reset; the reopen check sits between the reboot probe and the replace plan"
+else
+  fail "keyward: kw_enroll1/kw_reboot are missing or out of order" "$(printf '%s\n' "$_kw_meta" | grep -E '^AT_(capture|kw_enroll1|reset|reboot_probe|kw_reboot|plan_replace)=' | tr '\n' ' ')"
+fi
+# K3 — the second-window command is printed BEFORE the replace plan, and the wait follows the
+# replace boot's capture and precedes the evidence upload.
+cases=$((cases + 1))
+if _kw_lt kw_window2_cmd plan_replace && _kw_lt apply_replace replace_probe && _kw_lt replace_probe kw_window2 && _kw_lt kw_window2 upload; then
+  pass "keyward: the second-window command prints before the replace plan; the 30-min wait runs after the replace capture and before the upload"
+else
+  fail "keyward: kw_window2_cmd/kw_window2 are missing or out of order" "$(printf '%s\n' "$_kw_meta" | grep -E '^AT_(kw_window2_cmd|plan_replace|replace_probe|kw_window2|upload)=' | tr '\n' ' ')"
+fi
+# K4 — no releasing evidence unless every keyward arm succeeded (named on the upload's own if:).
+cases=$((cases + 1))
+_kw_uif="$(_kwm UPLOAD_IF)"
+if [[ "$_kw_uif" == *"steps.kw_enroll1.outcome == 'success'"* && "$_kw_uif" == *"steps.kw_reboot.outcome == 'success'"* \
+      && "$_kw_uif" == *"steps.kw_window2.outcome == 'success'"* ]]; then
+  pass "keyward: the evidence upload's if: requires kw_enroll1, kw_reboot and kw_window2 to have succeeded"
+else
+  fail "keyward: the evidence upload does not gate on all three keyward arms" "got: ${_kw_uif:-<none>}"
+fi
+# K5 — hygiene: six kw_ steps, each run: opens with set -euo pipefail and carries no ${{ }}.
+cases=$((cases + 1))
+if [[ "$(_kwm KW_N)" == 6 && -z "$(_kwm KW_BAD_SET)" && -z "$(_kwm KW_BAD_EXPR)" ]]; then
+  pass "keyward: all 6 kw_ steps open with set -euo pipefail and take inputs/outputs only through env:"
+else
+  fail "keyward: kw_ step hygiene (n=$(_kwm KW_N), no-set='$(_kwm KW_BAD_SET)', inline-expr='$(_kwm KW_BAD_EXPR)')"
+fi
+# K6 — the rehearse job's own permissions are exactly contents:read + actions:read.
+cases=$((cases + 1))
+if [[ "$(_kwm PERM_REHEARSE)" == "actions:read,contents:read" ]]; then
+  pass "keyward: the rehearse job carries exactly contents:read + actions:read (the watcher run list)"
+else
+  fail "keyward: rehearse job permissions are '$(_kwm PERM_REHEARSE)', expected 'actions:read,contents:read'"
+fi
+# K7 — static anchors: the asset call, the exact second-window command, the 30-min wait (S11).
+_kw_body() { python3 - "$WF" "$1" <<'KWB'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+st = next((s for s in d["jobs"]["rehearse"]["steps"] if s.get("id") == sys.argv[2]), {})
+sys.stdout.write(str(st.get("run", "")))
+KWB
+}
+cases=$((cases + 1))
+_kw_ab="$(_kw_body kw_assets)"
+if grep -qF 'source "${GITHUB_WORKSPACE}/scripts/lib/git-data-keyward-preconditions.sh"' <<<"$_kw_ab" \
+   && grep -qxE '[[:space:]]*kw_pre_assets_check "\$\{GITHUB_WORKSPACE\}/apps/web-platform/infra"' <<<"$_kw_ab"; then
+  pass "keyward: kw_assets sources the preconditions lib and calls kw_pre_assets_check on the infra root (A6)"
+else
+  fail "keyward: kw_assets does not call kw_pre_assets_check from the preconditions lib" "$_kw_ab"
+fi
+cases=$((cases + 1))
+if grep -qF "bun apps/keyward/bin/keyward-admin.ts window --label rehearsal --minutes 30 --no-pin --expect-kek --discard-unacked-recovery" <<<"$(_kw_body kw_window2_cmd)"; then
+  pass "keyward: the replace arm prints the exact second-window command (--minutes 30, --expect-kek, --discard-unacked-recovery)"
+else
+  fail "keyward: kw_window2_cmd does not print the exact second-window command"
+fi
+cases=$((cases + 1))
+if [[ "$(_kwm W2_DEADLINE_MIN)" == 30 ]]; then
+  pass "keyward: the second-window wait is bounded at exactly 30 min (S11)"
+else
+  fail "keyward: the second-window wait deadline is '$(_kwm W2_DEADLINE_MIN)' min, expected 30"
+fi
+# K8 — A2 re-derivation: one full reopen start (TimeoutStartSec, read from the unit) plus a boot
+# allowance of 90 s must fit inside the reboot probe's deadline, whatever the unit's value is.
+cases=$((cases + 1))
+_kw_tss="$(sed -n 's/^TimeoutStartSec=\([0-9]\+\)$/\1/p' "$DIR/git-data-luks-reopen.service" | sed -n '1p')"
+_kw_rdl="$(_kwm REBOOT_DEADLINE_MIN)"
+if [[ "$_kw_tss" =~ ^[0-9]+$ && "$_kw_rdl" =~ ^[0-9]+$ ]] && (( _kw_rdl * 60 >= _kw_tss + 90 )); then
+  pass "keyward: the reboot probe's ${_kw_rdl}-min deadline holds one full reopen start (TimeoutStartSec=${_kw_tss}) plus 90 s of boot (A2 re-derived)"
+else
+  fail "keyward: the reboot probe deadline (${_kw_rdl:-?} min) is shorter than TimeoutStartSec (${_kw_tss:-?} s) + 90 s"
+fi
+
+# The executed arms. One fixture workspace: a stub readback lib, the real bearer-curl.sh, and a
+# stub curl answering the Hetzner exact-name read. The stub lib honours the parent's contract:
+# keyward_enroll_row_present -> 0 present / 1 absent / 2 unreadable; keyward_enroll_readback prints
+# the ack-recovery line only for an ok row (an enroll-failure row prints the ::error:: instead);
+# keyward_reopen_verify -> 0 + `unlock_path=keyward … unlock_ms=N` / 1 otherwise.
+_kw_ws="$_KW_ROOT/ws"; mkdir -p "$_kw_ws/scripts/lib" "$_KW_ROOT/bin"
+cp "$ROOT/scripts/lib/bearer-curl.sh" "$_kw_ws/scripts/lib/bearer-curl.sh"
+cat > "$_kw_ws/scripts/lib/keyward-enroll-readback.sh" <<'KWLIB'
+keyward_enroll_row_present() { printf 'row_present %s\n' "$*" >> "$STUB_DIR/calls"; case "${STUB_ROW:-present}" in present) return 0 ;; absent) return 1 ;; *) return 2 ;; esac; }
+keyward_enroll_readback() {
+  printf 'readback %s\n' "$*" >> "$STUB_DIR/calls"
+  case "${STUB_RB:-ok}" in
+    ok) printf 'host_key_fp=SHA256:fixture kek_version=1 keyslots=3\n'
+        printf 'pass show keyward/age-identity | bun apps/keyward/bin/keyward-admin.ts ack-recovery --label %s --expect-r-sha256 %s --expect-age-r-sha256 %s\n' "$1" "$(printf 'a%.0s' $(seq 64))" "$(printf 'b%.0s' $(seq 64))"
+        printf 'ack deadline: 2026-12-15T12:00:00Z\n' ;;
+    err) printf '::error title=keyward enroll failed::class=terminal reason=no_window op=enroll rc=19\n' ;;
+  esac
+  return 0
+}
+keyward_reopen_verify() {
+  printf 'reopen %s\n' "$*" >> "$STUB_DIR/calls"
+  case "${STUB_RV:-ok}" in
+    ok) printf 'unlock_path=keyward reason=opened unlock_ms=1234\n'; return 0 ;;
+    *) printf 'unlock_path=doppler reason=local_not_enrolled unlock_ms=0\n'; return 1 ;;
+  esac
+}
+KWLIB
+cat > "$_KW_ROOT/bin/curl" <<'KWCURL'
+#!/usr/bin/env bash
+cat > /dev/null
+case "${STUB_SERVERS:-one}" in
+  one) printf '{"servers":[{"id":%s,"name":"%s"}]}' "${STUB_SID:-4242}" "$REHEARSAL_HOST" ;;
+  two) printf '{"servers":[{"id":1,"name":"%s"},{"id":2,"name":"%s"}]}' "$REHEARSAL_HOST" "$REHEARSAL_HOST" ;;
+esac
+KWCURL
+cat > "$_KW_ROOT/bin/gh" <<'KWGH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_DIR/gh_argv"
+case "${STUB_GH:-}" in
+  fail) echo "gh: HTTP 403" >&2; exit 1 ;;
+  garbage) echo "not json" ;;
+  empty) echo "[]" ;;
+  *) printf '[{"conclusion":"%s","createdAt":"%s","databaseId":777}]\n' "${STUB_GH%%@*}" "${STUB_GH#*@}" ;;
+esac
+KWGH
+printf '%s\n%s\n' '#!/usr/bin/env bash' 'exit 0' > "$_KW_ROOT/bin/sleep"
+chmod +x "$_KW_ROOT/bin/curl" "$_KW_ROOT/bin/gh" "$_KW_ROOT/bin/sleep"
+_KW_HOST="soleur-git-data-rehearsal-30560266736"
+_KW_EV=/tmp/rung2/git-data-rung2-boot-evidence.env
+_kw_run() {  # $1 step id, then VAR=value overrides -> "<exit>|<outdir>"
+  local id="$1" od; shift
+  od="$(mktemp -d -p "$_KW_ROOT" run.XXXXXXXX)" || { echo "99999|"; return 0; }
+  assert_fixture_dir "$od"
+  if ! _step_extract "$id" "$od/body" "$od/env" || [[ ! -s "$od/body" ]]; then echo "98|$od"; return 0; fi
+  : > "$od/calls"; : > "$od/gh_argv"
+  rm -rf /tmp/rung2; mkdir -p /tmp/rung2; printf 'RUNG2_BOOT_REHEARSAL=PASS\n' > "$_KW_EV"
+  (
+    export PATH="$_KW_ROOT/bin:$PATH" STUB_DIR="$od"
+    export GITHUB_OUTPUT="$od/gh_output" GITHUB_STEP_SUMMARY="$od/gh_summary" GITHUB_WORKSPACE="$_kw_ws"
+    export GITHUB_SERVER_URL="https://github.com" GITHUB_REPOSITORY="jikig-ai/soleur" GITHUB_RUN_ID="30560266736"
+    set -a
+    # shellcheck source=/dev/null
+    . "$od/env"
+    set +a
+    export HCLOUD_TOKEN="fixture-hcloud-token-0123456789abcdef" REHEARSAL_HOST="$_KW_HOST"
+    export RUNG2_APPLY_SINCE_EPOCH=1765000000 RUNG2_REBOOT_SINCE_EPOCH=1765000600 RUNG2_REPLACE_SINCE_EPOCH=1765001200
+    local kv; for kv in "$@"; do export "${kv?}"; done
+    bash -e "$od/body" </dev/null
+  ) > "$od/stdout" 2>&1
+  local rc=$?
+  cp "$_KW_EV" "$od/evidence" 2>/dev/null || : > "$od/evidence"
+  printf '%s|%s\n' "$rc" "$od"
+}
+_kw_rc() { printf '%s' "${1%%|*}"; }
+_kw_od() { printf '%s' "${1#*|}"; }
+
+# K9 — B10 executed: a green scheduled run inside 48 h passes, read with the exact filters.
+_kw_now1="$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)"; _kw_now47="$(date -u -d '-47 hours' +%Y-%m-%dT%H:%M:%SZ)"
+_kw_now49="$(date -u -d '-49 hours' +%Y-%m-%dT%H:%M:%SZ)"
+_r="$(_kw_run kw_watch TEARDOWN_ONLY=false "STUB_GH=success@${_kw_now1}")"; _o="$(_kw_od "$_r")"
+_r47="$(_kw_run kw_watch TEARDOWN_ONLY=false "STUB_GH=success@${_kw_now47}")"
+cases=$((cases + 1))
+if [[ "$(_kw_rc "$_r")" == 0 && "$(_kw_rc "$_r47")" == 0 ]] \
+   && grep -qE -- '--workflow scheduled-keyward-host-watch\.yml' "$_o/gh_argv" && grep -qE -- '--branch main' "$_o/gh_argv" \
+   && grep -qE -- '--event schedule' "$_o/gh_argv" && grep -qE -- '--status completed' "$_o/gh_argv" && grep -qE -- '--limit 1( |$)' "$_o/gh_argv"; then
+  pass "B10: a green scheduled watcher run 1 h / 47 h old passes, read with --workflow/--branch main/--event schedule/--status completed/--limit 1"
+else
+  fail "B10: a green recent run did not pass, or the read lacks its filters (rc=$(_kw_rc "$_r")/$(_kw_rc "$_r47"))" "$(cat "$_o/gh_argv" "$_o/stdout" 2>/dev/null | head -5)"
+fi
+# K10 — B10 fails closed on a red, stale, absent, unreadable or garbled answer.
+_kw_b10_bad=""
+for _m in "failure@${_kw_now1}:watcher_not_green" "success@${_kw_now49}:watcher_stale" "empty:watcher_absent" "fail:watcher_unreadable" "garbage:watcher_unreadable"; do
+  _r="$(_kw_run kw_watch TEARDOWN_ONLY=false "STUB_GH=${_m%:*}")"; _o="$(_kw_od "$_r")"
+  { [[ "$(_kw_rc "$_r")" == 1 ]] && grep -q "verdict=${_m##*:}" "$_o/stdout"; } || _kw_b10_bad+=" ${_m##*:}(rc=$(_kw_rc "$_r"))"
+done
+cases=$((cases + 1))
+if [[ -z "$_kw_b10_bad" ]]; then
+  pass "B10: a failed, 49-h-old, absent, unreadable or non-JSON watcher answer each refuses with its own verdict"
+else
+  fail "B10: did not fail closed:${_kw_b10_bad}"
+fi
+# K11 — the teardown_only recovery arm is never blocked by B10 and reads nothing.
+_r="$(_kw_run kw_watch TEARDOWN_ONLY=true STUB_GH=fail)"; _o="$(_kw_od "$_r")"
+cases=$((cases + 1))
+if [[ "$(_kw_rc "$_r")" == 0 && ! -s "$_o/gh_argv" ]]; then
+  pass "B10: teardown_only skips the interlock without reading the run list (recovery is never held)"
+else
+  fail "B10: teardown_only was held or read the run list (rc=$(_kw_rc "$_r"))"
+fi
+
+# K12 — boot #1: an ok enroll row passes, records RUNG2_KEYWARD_ENROLL=PASS, reads THIS server
+# after THIS apply, and does NOT print boot #1's ack-recovery line (boot #2's enroll supersedes R).
+_r="$(_kw_run kw_enroll1 STUB_ROW=present STUB_RB=ok)"; _o="$(_kw_od "$_r")"
+cases=$((cases + 1))
+if [[ "$(_kw_rc "$_r")" == 0 ]] && grep -qx 'RUNG2_KEYWARD_ENROLL=PASS' "$_o/evidence" \
+   && grep -qx 'row_present rehearsal 4242' "$_o/calls" && grep -qE '^readback rehearsal 4242 1765000000( |$)' "$_o/calls" \
+   && grep -qx 'server_id=4242' "$_o/gh_output" && ! grep -q 'ack-recovery' "$_o/stdout"; then
+  pass "boot #1: an ok enroll row passes (server 4242 after the apply epoch), records RUNG2_KEYWARD_ENROLL=PASS, prints no superseded ack line"
+else
+  fail "boot #1: the ok path is wrong (rc=$(_kw_rc "$_r"))" "$(cat "$_o/calls" "$_o/stdout" 2>/dev/null | head -8)"
+fi
+# K13 — boot #1 refusals: an enroll-failure row, no row within the deadline, an unreadable read,
+# and an ambiguous server resolution each fail and record nothing.
+_kw_e1_bad=""
+for _m in "STUB_ROW=present STUB_RB=err:keyward enroll failed" "STUB_ROW=absent:keyward-window-line.ts --label rehearsal --no-pin" "STUB_ROW=unreadable:unreadable" "STUB_SERVERS=two:exactly one server"; do
+  # shellcheck disable=SC2086
+  _r="$(_kw_run kw_enroll1 ${_m%%:*})"; _o="$(_kw_od "$_r")"
+  { [[ "$(_kw_rc "$_r")" == 1 ]] && grep -qF "${_m#*:}" "$_o/stdout" && ! grep -q 'RUNG2_KEYWARD_ENROLL' "$_o/evidence"; } || _kw_e1_bad+=" [${_m%%:*}](rc=$(_kw_rc "$_r"))"
+done
+cases=$((cases + 1))
+if [[ -z "$_kw_e1_bad" ]]; then
+  pass "boot #1: an enroll-failure row, no row, an unreadable read and two same-named servers each fail and record nothing"
+else
+  fail "boot #1: refusal arms wrong:${_kw_e1_bad}"
+fi
+# K14 — the reboot: unlock_path=keyward passes and records RUNG2_KEYWARD_REBOOT=PASS plus unlock_ms.
+_r="$(_kw_run kw_reboot SERVER_ID=4242 STUB_RV=ok)"; _o="$(_kw_od "$_r")"
+cases=$((cases + 1))
+if [[ "$(_kw_rc "$_r")" == 0 ]] && grep -qx 'RUNG2_KEYWARD_REBOOT=PASS' "$_o/evidence" && grep -qx 'RUNG2_KEYWARD_UNLOCK_MS=1234' "$_o/evidence" \
+   && grep -qE '^reopen rehearsal 4242 1765000600 verify( |$)' "$_o/calls"; then
+  pass "reboot: unlock_path=keyward passes in verify mode after the reset epoch and records RUNG2_KEYWARD_REBOOT=PASS + RUNG2_KEYWARD_UNLOCK_MS"
+else
+  fail "reboot: the keyward path is wrong (rc=$(_kw_rc "$_r"))" "$(cat "$_o/calls" "$_o/stdout" 2>/dev/null | head -6)"
+fi
+# K15 — a Doppler-path reopen fails the rehearsal and records nothing.
+_r="$(_kw_run kw_reboot SERVER_ID=4242 STUB_RV=doppler)"; _o="$(_kw_od "$_r")"
+cases=$((cases + 1))
+if [[ "$(_kw_rc "$_r")" == 1 ]] && ! grep -q 'RUNG2_KEYWARD_' "$_o/evidence"; then
+  pass "reboot: a reopen that did not take unlock_path=keyward fails and records nothing"
+else
+  fail "reboot: a Doppler-path reopen did not fail closed (rc=$(_kw_rc "$_r"))"
+fi
+# K16 — boot #2: an ok row inside the second window passes, prints the binding ack-recovery line
+# and the ack deadline (PR-D3), reads the NEW server after the replace epoch.
+_r="$(_kw_run kw_window2 STUB_SID=5151 STUB_ROW=present STUB_RB=ok)"; _o="$(_kw_od "$_r")"
+cases=$((cases + 1))
+if [[ "$(_kw_rc "$_r")" == 0 ]] && grep -qx 'RUNG2_KEYWARD_REPLACE_ENROLL=PASS' "$_o/evidence" \
+   && grep -qE '^readback rehearsal 5151 1765001200( |$)' "$_o/calls" \
+   && grep -qF 'ack-recovery --label rehearsal' "$_o/stdout" && grep -qF 'ack deadline' "$_o/stdout"; then
+  pass "boot #2: an ok enroll row passes, prints the exact ack-recovery line and its deadline for server 5151 after the replace epoch"
+else
+  fail "boot #2: the ok path is wrong (rc=$(_kw_rc "$_r"))" "$(cat "$_o/calls" "$_o/stdout" 2>/dev/null | head -8)"
+fi
+# K17 — boot #2 refusals: no row in 30 min (no second window) and a no_window failure row.
+_kw_w2_bad=""
+for _m in "STUB_ROW=absent:no_window" "STUB_ROW=present STUB_RB=err:keyward enroll failed"; do
+  # shellcheck disable=SC2086
+  _r="$(_kw_run kw_window2 STUB_SID=5151 ${_m%%:*})"; _o="$(_kw_od "$_r")"
+  { [[ "$(_kw_rc "$_r")" == 1 ]] && grep -qF "${_m#*:}" "$_o/stdout" && ! grep -q 'RUNG2_KEYWARD_REPLACE_ENROLL' "$_o/evidence"; } || _kw_w2_bad+=" [${_m%%:*}](rc=$(_kw_rc "$_r"))"
+done
+cases=$((cases + 1))
+if [[ -z "$_kw_w2_bad" ]]; then
+  pass "boot #2: no enroll row within 30 min (no_window) and an enroll-failure row each fail the rehearsal and record nothing"
+else
+  fail "boot #2: refusal arms wrong:${_kw_w2_bad}"
+fi
+rm -rf "$_KW_ROOT" /tmp/rung2
+
+# RAISED 143 -> 162 (keyward B-2, §6), ITEMISED: the PERMS row changed in place (0); K1-K6 layout
+# and hygiene (6); K7 three static anchors (3); K8 the A2 reboot-window re-derivation (1); K9-K11
+# B10 executed (3); K12-K13 boot #1 enroll executed (2); K14-K15 reboot keyward executed (2);
+# K16-K17 boot #2 second window executed (2). 143 + 19 = 162.
 # RAISED 94 -> 100 (#8010), ITEMISED — arm (f2), the ack decision after the reset probe:
 #     1  the step body is extractable by `id: sentry_ack` and parses as bash (`bash -n` on the
 #        EXTRACTED snippet, never on the YAML — task 3.11)
@@ -2763,13 +3081,13 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
     "$passes" "$fails" "$((passes + fails))" "$cases" >&2
   exit 1
 fi
-if [[ "$cases" -lt 143 ]]; then
-  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, floor is 143.\n' "$cases" >&2
+if [[ "$cases" -lt 162 ]]; then
+  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, floor is 162.\n' "$cases" >&2
   printf '  Arms were deleted, skipped, or the suite exited early.\n' >&2
   printf '\n=== git-data-rung2-rehearsal: %d passed, %d failed (%d cases) ===\n\n' "$passes" "$fails" "$cases"
   exit 1
 fi
-printf '  ok   anti-vacuity floor: %d assertions ran (floor 143)\n' "$cases"
+printf '  ok   anti-vacuity floor: %d assertions ran (floor 162)\n' "$cases"
 
 printf '\n=== git-data-rung2-rehearsal: %d passed, %d failed ===\n\n' "$passes" "$fails"
 # `exit $(( fails > 0 ))`, NOT a trailing `[[ "$fails" -eq 0 ]]`. A bare final test expression

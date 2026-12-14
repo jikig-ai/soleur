@@ -75,7 +75,7 @@ env:
   # It is declared HERE, by the dispatcher, and not computed by the capture script: that script
   # reads Better Stack, not terraform state, so it cannot know. It used to echo the gate's own
   # allowlist back out, which made the check allowlist-subset-of-allowlist and refused nothing.
-  REHEARSAL_DIVERGENCE: host_name,git_data_volume_id,git_data_luks_volume_id,doppler_token,doppler_config_name,git_transport_pubkey,git_provision_pubkey,git_remove_pubkey,host_ssh_ed25519_private_key,host_ssh_ed25519_public_key
+  REHEARSAL_DIVERGENCE: host_name,git_data_volume_id,git_data_luks_volume_id,doppler_token,doppler_config_name,git_transport_pubkey,git_provision_pubkey,git_remove_pubkey,host_ssh_ed25519_private_key,host_ssh_ed25519_public_key,keyward_label
 
 jobs:
   rehearse:
@@ -91,17 +91,25 @@ jobs:
     # the dry_run default — and recorded in ADR-149 with the alternative (a dedicated
     # environment) and its DP-11 F8 cost, rather than left as an unstated trade.
     environment: web-platform-infra-apply
+    # (keyward B-2, C7/B10) `actions: read` ONLY, for the watcher interlock's run-list read with this
+    # job's own GITHUB_TOKEN. A job-level block REPLACES the workflow-level one, so `contents: read` is
+    # restated; no write scope, so the evidence still cannot be committed by this workflow.
+    permissions:
+      contents: read
+      actions: read
     # Budget = the SUM OF EVERY STEP'S OWN `timeout-minutes` (#5274 review W6), not a sum of the
-    # waits someone remembered: all 29 steps carry one, and they total 207 min. The three applies
+    # waits someone remembered: all 35 steps carry one, and they total 283 min (the six keyward
+    # steps added 76: watcher 2, assets 5, boot-#1 enroll 30, reboot keyward 5, window print 1,
+    # second-window wait 33). The three applies
     # are 15 + 25 + 15; each bounded poll's step bound sits above its deadline (seed off 10 -> 12,
     # capture 16 -> 20, reboot probe 10 -> 13, replace capture 16 -> 20) because an attempt may
     # start just before the deadline. The ceiling adds a 10-minute margin for the runner's own
-    # set-up and post-job steps: 207 + 10 = 217. The teardown_only recovery arm (15) and the real
+    # set-up and post-job steps: 283 + 10 = 293. The teardown_only recovery arm (15) and the real
     # arm never both run, so the true worst case is lower; the sum is the conservative bound.
     # Teardown is its OWN job (`needs: rehearse`, `if: always()`), so a ceiling reached here does
     # not starve it. git-data-rung2-rehearsal.test.sh REDs a step without a bound, a poll whose
     # step bound does not exceed its deadline, and a ceiling below the step sum.
-    timeout-minutes: 217
+    timeout-minutes: 293
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         timeout-minutes: 2
@@ -135,6 +143,46 @@ jobs:
             exit 1
           fi
           echo "dispatch validated"
+
+      # (keyward B-2, C7 / B10) THE WATCHER INTERLOCK, before anything reads a host-spending secret.
+      # The rehearsal boots the pinned keyward-host binary; this refuses unless the NEWEST COMPLETED
+      # scheduled run of scheduled-keyward-host-watch.yml on main concluded `success` within 48 h (a
+      # bump finding is a successful run that files an issue, S13 as amended by C7). Fail-closed on an
+      # unreadable list or no run. NO `if:`: a skipped interlock reads as a pass; the teardown_only
+      # recovery arm spends no host and is exempted INSIDE the body, so recovery is never held.
+      - name: Keyward watcher interlock (refuses without a green scheduled run in 48 h)
+        id: kw_watch
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TEARDOWN_ONLY: ${{ inputs.teardown_only }}
+        run: |
+          set -euo pipefail
+          if [[ "$TEARDOWN_ONLY" == "true" ]]; then
+            echo "keyward watcher interlock: n/a (teardown_only recovery arm spends no host)"
+            exit 0
+          fi
+          refuse() { echo "::error title=rung-2 keyward watcher interlock::verdict=$1"; echo "remedy: $2"; exit 1; }
+          runs="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow scheduled-keyward-host-watch.yml \
+                    --branch main --event schedule --status completed --limit 1 \
+                    --json conclusion,createdAt,databaseId)" \
+            || refuse watcher_unreadable "gh run list failed (API, rate limit or a missing actions: read scope); re-dispatch once it reads."
+          jq -e 'type == "array"' <<<"$runs" >/dev/null 2>&1 \
+            || refuse watcher_unreadable "the run list is not a JSON array; nothing about the watcher is known."
+          [[ "$(jq 'length' <<<"$runs")" -ge 1 ]] \
+            || refuse watcher_absent "no completed scheduled run of scheduled-keyward-host-watch.yml exists on main; wait for its first daily run to succeed (handover O3)."
+          concl="$(jq -r '.[0].conclusion // ""' <<<"$runs")"; concl="${concl//[^a-z_]/}"
+          created="$(jq -r '.[0].createdAt // ""' <<<"$runs")"
+          rid="$(jq -r '.[0].databaseId // ""' <<<"$runs")"; [[ "$rid" =~ ^[0-9]+$ ]] || rid=n/a
+          [[ "$concl" == success ]] \
+            || refuse watcher_not_green "the newest scheduled watcher run (${rid}) concluded '${concl:-none}'; read it, fix the probe or the binary, and re-dispatch after a green scheduled run."
+          [[ "$created" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+            || refuse watcher_unreadable "the newest scheduled watcher run (${rid}) has no readable createdAt."
+          epoch="$(date -u -d "$created" +%s)" || refuse watcher_unreadable "createdAt of run ${rid} did not parse."
+          age=$(( $(date -u +%s) - epoch ))
+          (( age >= 0 && age <= 48 * 3600 )) \
+            || refuse watcher_stale "the newest green scheduled watcher run (${rid}) is $(( age / 3600 )) h old (> 48 h): the daily run has stopped; restore it before spending a host."
+          echo "keyward watcher interlock: scheduled run ${rid} concluded success $(( age / 3600 )) h ago (<= 48 h)"
 
       # THE INVARIANT THIS WORKFLOW MUST NEVER VIOLATE, asserted before anything is planned.
       # The whole safety argument for this route is that it operates a SEPARATE Terraform
@@ -206,6 +254,21 @@ jobs:
             terraform destroy -auto-approve -input=false \
               -var "rehearsal_run_id=${GITHUB_RUN_ID}" -var rehearsal_phase=payload
           echo "teardown-only complete"
+
+      # (keyward B-2, A6) THE PINNED-ASSET PRECONDITION, before any plan: every liveness asset and the
+      # keyward-host asset for the active arch must be published and match the module's pins, or the
+      # host would boot without them. Same lib the prd replace runs (verdict=asset_missing). Runs on
+      # dry_run too (it spends nothing); the teardown_only arm plans nothing and skips it.
+      - name: Keyward asset precondition (refuses an unpublished or mismatched pinned asset)
+        id: kw_assets
+        if: '!inputs.teardown_only'
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          # shellcheck source=scripts/lib/git-data-keyward-preconditions.sh
+          source "${GITHUB_WORKSPACE}/scripts/lib/git-data-keyward-preconditions.sh" \
+            || { echo "::error::scripts/lib/git-data-keyward-preconditions.sh could not be loaded; the pinned assets are unchecked, so no host is spent."; exit 1; }
+          kw_pre_assets_check "${GITHUB_WORKSPACE}/apps/web-platform/infra"
 
       # (#5274) THE SEED PHASE. `rehearsal_phase` has no default, so a run that forgot the seed
       # fails at plan time rather than silently rehearsing a clean journal. The dry-run arm plans
@@ -341,6 +404,8 @@ jobs:
           # chasing a failure that is already repaired. Taken before the apply so no event
           # this rehearsal produces can fall outside the window.
           echo "RUNG2_SENTRY_SINCE=$(date -u +%Y-%m-%dT%H:%M:%S)" >> "$GITHUB_ENV"
+          # (keyward B-2) The same instant as epoch seconds, for the keyward readback's after-apply filter.
+          echo "RUNG2_APPLY_SINCE_EPOCH=$(date -u +%s)" >> "$GITHUB_ENV"
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -auto-approve -input=false tfplan
           echo "host=${REHEARSAL_PREFIX}${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
@@ -574,6 +639,69 @@ jobs:
           fi
           exit "$rc"
 
+      # (keyward B-2, §6) BOOT #1 ENROLLED THROUGH KEYWARD. The rehearsal cannot read a rehearsal
+      # window (T4(iv)), so the evidence carries the fact itself: a keyward_enroll_ok row (label
+      # rehearsal) from THIS server after THIS apply. Asserted BEFORE the reset, so the reset never
+      # lands mid-enroll (an interrupted enroll can leave an untracked keyslot, S10). Waits up to
+      # 26 min: the host's enroll waits up to 25 min (--deadline 1500s) for an open window. boot #1's
+      # ack-recovery line is NOT printed: boot #2's enroll (--discard-unacked-recovery) supersedes R,
+      # and the ack must use the newest line, which the second-window step prints.
+      - name: Assert boot #1 enrolled through keyward (keyward_enroll_ok, label rehearsal)
+        id: kw_enroll1
+        if: ${{ !inputs.teardown_only && !inputs.dry_run && steps.capture.outputs.capture_rc == '0' }}
+        timeout-minutes: 30
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          REHEARSAL_HOST: ${{ steps.apply.outputs.host }}
+        run: |
+          set -euo pipefail
+          ev=/tmp/rung2/git-data-rung2-boot-evidence.env
+          [[ "${RUNG2_APPLY_SINCE_EPOCH:-}" =~ ^[1-9][0-9]{9}$ ]] \
+            || { echo "::error::RUNG2_APPLY_SINCE_EPOCH is missing or malformed; an unanchored read could match an earlier host's row (AP-027)."; exit 1; }
+          [[ -f "$ev" ]] || { echo "::error::${ev} is absent after a PASS capture; a wiring fault."; exit 1; }
+          TOKEN="${HCLOUD_TOKEN:-}"  # loader-exported (#8209)
+          [[ -n "$TOKEN" ]] || { echo "::error::HCLOUD_TOKEN is empty: the rehearsal server id cannot be resolved. A credential fault, not a keyward finding."; exit 1; }
+          printf '::add-mask::%s\n' "$TOKEN"
+          source "${GITHUB_WORKSPACE:?}/scripts/lib/bearer-curl.sh" || { echo "::error::scripts/lib/bearer-curl.sh could not be loaded from the job checkout."; exit 1; }
+          # EXACT NAME (the reset step's rule): a prefix match reaches soleur-git-data or a survivor.
+          body="$(bc_curl git-data-rung2-rehearsal 'Authorization:Bearer :TOKEN' -- --connect-timeout 5 -m 30 -sS -f \
+                    "https://api.hetzner.cloud/v1/servers?name=${REHEARSAL_HOST}")" \
+            || { echo "::error::could not resolve ${REHEARSAL_HOST} through the Hetzner API; failing closed."; exit 1; }
+          sid="$(printf '%s' "$body" | jq -r --arg n "$REHEARSAL_HOST" '[.servers[]? | select(.name == $n) | .id] | if length == 1 then (.[0] | tostring) else "" end')"
+          [[ "$sid" =~ ^[0-9]+$ ]] || { echo "::error::expected exactly one server named ${REHEARSAL_HOST}; refusing to read another host's keyward rows."; exit 1; }
+          echo "server_id=${sid}" >> "$GITHUB_OUTPUT"
+          # shellcheck source=scripts/lib/keyward-enroll-readback.sh
+          source "${GITHUB_WORKSPACE}/scripts/lib/keyward-enroll-readback.sh" \
+            || { echo "::error::scripts/lib/keyward-enroll-readback.sh could not be loaded; boot #1's enroll is unverified."; exit 1; }
+          echo "::notice title=keyward rehearsal window::boot #1 enrolls only inside an open rehearsal window. If none is open, run: bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin  and then the window line it prints; the host waits up to 25 min."
+          seen=no; last=none
+          deadline=$(( SECONDS + 26 * 60 ))
+          for attempt in $(seq 1 60); do
+            (( SECONDS < deadline )) || break
+            rc=0; keyward_enroll_row_present rehearsal "$sid" || rc=$?
+            case "$rc" in
+              0) seen=yes; break ;;
+              1) last=absent ;;
+              *) last=unreadable ;;
+            esac
+            echo "boot #1 enroll poll ${attempt}: ${last}"
+            sleep 30
+          done
+          if [[ "$seen" != yes ]]; then
+            echo "::error title=rung-2 keyward::no keyward_enroll row from boot #1 (server ${sid}) within 26 min (last read: ${last}). If the read was unreadable, the query path is the suspect, not the host. Otherwise no rehearsal window was open: run bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin and its window line, then re-dispatch. The teardown job destroys this host."
+            exit 1
+          fi
+          rb_rc=0
+          out="$(keyward_enroll_readback rehearsal "$sid" "$RUNG2_APPLY_SINCE_EPOCH" 2 15 2>&1)" || rb_rc=$?
+          if [[ "$rb_rc" -ne 0 ]] || ! grep -qF 'ack-recovery --label rehearsal ' <<<"$out"; then
+            printf '%s\n' "$out"
+            echo "::error title=rung-2 keyward::boot #1 (server ${sid}) has no valid keyward_enroll_ok row (an enroll failure row, or a row failing validation; readback rc=${rb_rc}). The rehearsal does not prove keyward enrollment, so it releases nothing."
+            exit 1
+          fi
+          grep -v 'ack-recovery' <<<"$out" || :
+          echo "RUNG2_KEYWARD_ENROLL=PASS" >> "$ev"
+          echo "### Rung-2 keyward: boot #1 enrolled (keyward_enroll_ok, server ${sid}); its R is superseded by boot #2's enroll" >> "$GITHUB_STEP_SUMMARY"
+
       # ══ (#8210) THE REBOOT ARM ═══════════════════════════════════════════════════════
       #
       # Everything above proves the BIRTH boot. The defect #8210 closes is invisible to it: the
@@ -628,6 +756,7 @@ jobs:
           # can sit after the host has already booted and emitted, so the probe's window would
           # exclude the very row it exists to find and every healthy reset would read TRANSIENT.
           echo "RUNG2_REBOOT_SINCE=$(date -u +%Y-%m-%dT%H:%M:%S)" >> "$GITHUB_ENV"
+          echo "RUNG2_REBOOT_SINCE_EPOCH=$(date -u +%s)" >> "$GITHUB_ENV"
           # HARD reset (power cycle), not a graceful shutdown: an ACPI reboot leaves the
           # question of whether systemd unmounted cleanly, and the ext4 journal replay on the
           # mapper is part of what this arm is for.
@@ -689,6 +818,66 @@ jobs:
           fi
           exit "$rc"
 
+      # (keyward B-2, §6) THE REBOOT OPENED THROUGH KEYWARD. The reboot probe above proves the mapper
+      # reopened unattended; this proves HOW: the reopen row after the reset must carry
+      # unlock_path=keyward (a Doppler fallback is a FAIL here), and its unlock_ms is recorded in the
+      # evidence (the --key-slot measurement, T12). Same server as boot #1 (a reset keeps the id).
+      #
+      # (A2) The reboot probe's 10-min deadline was re-derived against the reopen unit's
+      # TimeoutStartSec 430: one full start (430 s) plus ~90 s of boot is 520 s < 600 s; the suite
+      # reads the unit's value and REDs if the two drift apart.
+      - name: Assert the reboot opened through keyward (unlock_path=keyward, unlock_ms)
+        id: kw_reboot
+        if: ${{ !inputs.teardown_only && !inputs.dry_run && steps.capture.outputs.capture_rc == '0' && steps.reboot_probe.outputs.reboot_rc == '0' }}
+        timeout-minutes: 5
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          SERVER_ID: ${{ steps.kw_enroll1.outputs.server_id }}
+        run: |
+          set -euo pipefail
+          ev=/tmp/rung2/git-data-rung2-boot-evidence.env
+          [[ "${SERVER_ID:-}" =~ ^[0-9]+$ ]] || { echo "::error::boot #1's server id is missing or malformed; a wiring fault."; exit 1; }
+          [[ "${RUNG2_REBOOT_SINCE_EPOCH:-}" =~ ^[1-9][0-9]{9}$ ]] \
+            || { echo "::error::RUNG2_REBOOT_SINCE_EPOCH is missing or malformed; refusing an unanchored read (AP-027)."; exit 1; }
+          [[ -f "$ev" ]] || { echo "::error::${ev} is absent; a wiring fault."; exit 1; }
+          # shellcheck source=scripts/lib/keyward-enroll-readback.sh
+          source "${GITHUB_WORKSPACE}/scripts/lib/keyward-enroll-readback.sh" \
+            || { echo "::error::scripts/lib/keyward-enroll-readback.sh could not be loaded; the reboot's unlock path is unverified."; exit 1; }
+          rc=0
+          out="$(keyward_reopen_verify rehearsal "$SERVER_ID" "$RUNG2_REBOOT_SINCE_EPOCH" verify 3 20 2>&1)" || rc=$?
+          printf '%s\n' "$out"
+          if [[ "$rc" -ne 0 ]] || ! grep -qE '(^| )unlock_path=keyward( |$)' <<<"$out"; then
+            echo "::error title=rung-2 keyward::the reopen after the reset did not take unlock_path=keyward (rc=${rc}); the volume opened another way or the row is missing. The rehearsal releases nothing."
+            exit 1
+          fi
+          ms="$(grep -oE '(^| )unlock_ms=[0-9]+' <<<"$out" | sed -n '1p' | sed 's/.*=//')"
+          [[ "$ms" =~ ^[0-9]{1,7}$ ]] || { echo "::error::the keyward reopen row carries no numeric unlock_ms; the evidence must record it."; exit 1; }
+          printf 'RUNG2_KEYWARD_REBOOT=PASS\nRUNG2_KEYWARD_UNLOCK_MS=%s\n' "$ms" >> "$ev"
+          echo "### Rung-2 keyward: the reboot opened through keyward in ${ms} ms" >> "$GITHUB_STEP_SUMMARY"
+
+      # (keyward B-2, T4(iv), S11) THE SECOND WINDOW, printed BEFORE the replace arm spends its host.
+      # Boot #1's window was single-use; boot #2 enrolls only inside a second rehearsal window, which
+      # the operator opens with this exact command (keyward custody act, operator-typed, ADR-341). The
+      # label already holds a KEK and an unacked R from boot #1, hence --expect-kek and
+      # --discard-unacked-recovery; --minutes 30 always (CPO N4).
+      - name: Print the second keyward window command (replace arm)
+        id: kw_window2_cmd
+        if: ${{ !inputs.teardown_only && !inputs.dry_run && steps.capture.outputs.capture_rc == '0' && steps.reboot_probe.outputs.reboot_rc == '0' }}
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          cmd='bun apps/keyward/bin/keyward-admin.ts window --label rehearsal --minutes 30 --no-pin --expect-kek --discard-unacked-recovery'
+          echo "::notice title=keyward second window (open it now)::${cmd}"
+          {
+            echo "### Rung-2 replace arm: open the second keyward window now"
+            echo ""
+            echo "Boot #2 enrolls only inside a second rehearsal window. This run waits up to 30 min for its keyward_enroll_ok row after the replace boot, then fails and the teardown job destroys the host."
+            echo ""
+            echo '```bash'
+            echo "$cmd"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       # ══ (#5274) THE REPLACE ARM (P8) ═══════════════════════════════════════════════════
       #
       # Boot #1 took the fresh-format arm of the LUKS stage and was then hard-reset mid-mount, so
@@ -736,6 +925,7 @@ jobs:
           # STAMPED BEFORE THE APPLY, into its OWN variable (never RUNG2_SENTRY_SINCE, whose last
           # write would win in GITHUB_ENV and narrow boot #1's Sentry cross-check).
           echo "RUNG2_REPLACE_SINCE=$(date -u +%Y-%m-%dT%H:%M:%S)" >> "$GITHUB_ENV"
+          echo "RUNG2_REPLACE_SINCE_EPOCH=$(date -u +%s)" >> "$GITHUB_ENV"
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -auto-approve -input=false tfplan-replace
           echo "host=${REHEARSAL_PREFIX}${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
@@ -815,6 +1005,69 @@ jobs:
           fi
           exit "$rc"
 
+      # (keyward B-2, §6, S11, PR-D3) BOOT #2 ENROLLED IN THE SECOND WINDOW. Waits up to 30 min for a
+      # keyward_enroll row from the NEW server after the replace apply; none (no second window, i.e.
+      # no_window) or an enroll-failure row fails the rehearsal, and the teardown job (needs:
+      # rehearse, if: always()) destroys the host. On success it prints the readback: the exact
+      # ack-recovery line and the ack deadline (enroll + 24 h; an unacked R degrades keyward /health
+      # for every label after 24 h, S11). Those values are the ones handover O3 acknowledges.
+      - name: Wait for boot #2's keyward enroll in the second window (30 min)
+        id: kw_window2
+        if: ${{ !inputs.teardown_only && !inputs.dry_run && steps.capture.outputs.capture_rc == '0' && steps.reboot_probe.outputs.reboot_rc == '0' && steps.replace_probe.outputs.replace_rc == '0' }}
+        timeout-minutes: 33
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          REHEARSAL_HOST: ${{ steps.apply_replace.outputs.host }}
+        run: |
+          set -euo pipefail
+          ev=/tmp/rung2/git-data-rung2-boot-evidence.env
+          [[ "${RUNG2_REPLACE_SINCE_EPOCH:-}" =~ ^[1-9][0-9]{9}$ ]] \
+            || { echo "::error::RUNG2_REPLACE_SINCE_EPOCH is missing or malformed; boot #1's row could be read as boot #2's (AP-027)."; exit 1; }
+          [[ -f "$ev" ]] || { echo "::error::${ev} is absent; a wiring fault."; exit 1; }
+          TOKEN="${HCLOUD_TOKEN:-}"  # loader-exported (#8209)
+          [[ -n "$TOKEN" ]] || { echo "::error::HCLOUD_TOKEN is empty: the rehearsal server id cannot be resolved. A credential fault, not a keyward finding."; exit 1; }
+          printf '::add-mask::%s\n' "$TOKEN"
+          source "${GITHUB_WORKSPACE:?}/scripts/lib/bearer-curl.sh" || { echo "::error::scripts/lib/bearer-curl.sh could not be loaded from the job checkout."; exit 1; }
+          # EXACT NAME (the reset step's rule): a prefix match reaches soleur-git-data or a survivor.
+          body="$(bc_curl git-data-rung2-rehearsal 'Authorization:Bearer :TOKEN' -- --connect-timeout 5 -m 30 -sS -f \
+                    "https://api.hetzner.cloud/v1/servers?name=${REHEARSAL_HOST}")" \
+            || { echo "::error::could not resolve ${REHEARSAL_HOST} through the Hetzner API; failing closed."; exit 1; }
+          sid="$(printf '%s' "$body" | jq -r --arg n "$REHEARSAL_HOST" '[.servers[]? | select(.name == $n) | .id] | if length == 1 then (.[0] | tostring) else "" end')"
+          [[ "$sid" =~ ^[0-9]+$ ]] || { echo "::error::expected exactly one server named ${REHEARSAL_HOST}; refusing to read another host's keyward rows."; exit 1; }
+          # shellcheck source=scripts/lib/keyward-enroll-readback.sh
+          source "${GITHUB_WORKSPACE}/scripts/lib/keyward-enroll-readback.sh" \
+            || { echo "::error::scripts/lib/keyward-enroll-readback.sh could not be loaded; boot #2's enroll is unverified."; exit 1; }
+          seen=no; last=none
+          deadline=$(( SECONDS + 30 * 60 ))
+          for attempt in $(seq 1 60); do
+            (( SECONDS < deadline )) || break
+            rc=0; keyward_enroll_row_present rehearsal "$sid" || rc=$?
+            case "$rc" in
+              0) seen=yes; break ;;
+              1) last=absent ;;
+              *) last=unreadable ;;
+            esac
+            echo "boot #2 enroll poll ${attempt}: ${last}"
+            sleep 30
+          done
+          if [[ "$seen" != yes ]]; then
+            echo "::error title=rung-2 keyward::verdict=no_window: no keyward_enroll row from boot #2 (server ${sid}) within 30 min (last read: ${last}). The second window was not opened in time, or the read path failed. The teardown job destroys this host; re-dispatch and open the second window when the replace arm prints it."
+            exit 1
+          fi
+          rb_rc=0
+          out="$(keyward_enroll_readback rehearsal "$sid" "$RUNG2_REPLACE_SINCE_EPOCH" 2 15 2>&1)" || rb_rc=$?
+          printf '%s\n' "$out"
+          if [[ "$rb_rc" -ne 0 ]] || ! grep -qF 'ack-recovery --label rehearsal ' <<<"$out"; then
+            echo "::error title=rung-2 keyward::boot #2 (server ${sid}) has no valid keyward_enroll_ok row (an enroll failure row such as no_window, or a row failing validation; readback rc=${rb_rc}). The rehearsal releases nothing; the teardown job destroys this host."
+            exit 1
+          fi
+          echo "RUNG2_KEYWARD_REPLACE_ENROLL=PASS" >> "$ev"
+          {
+            echo "### Rung-2 keyward: boot #2 enrolled in the second window (server ${sid})"
+            echo ""
+            echo "Acknowledge R within 24 h with the ack-recovery line and deadline printed in this step's log (handover O3)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       # ── THE ACK DECISION, EMITTED ONCE, AFTER THE RESET AND REPLACE PROBES (#8010) ──
       #
       # git_data_rung2_rehearsal_gate no longer treats an UNAVAILABLE Sentry cross-check as
@@ -874,7 +1127,9 @@ jobs:
         # unattended must not be publishable — that is the shape the reboot arm exists to catch,
         # and gating only on capture_rc would upload it. (#5274) The replace arm too: no releasing
         # evidence may exist unless boot #2 adopted the LUKS volume and read the journal dirty.
-        if: ${{ !inputs.teardown_only && !inputs.dry_run && steps.capture.outputs.capture_rc == '0' && steps.reboot_probe.outputs.reboot_rc == '0' && steps.replace_probe.outputs.replace_rc == '0' }}
+        # (keyward B-2) And every keyward arm: boot #1 enrolled, the reboot opened through keyward, and
+        # boot #2 enrolled in the second window.
+        if: ${{ !inputs.teardown_only && !inputs.dry_run && steps.capture.outputs.capture_rc == '0' && steps.reboot_probe.outputs.reboot_rc == '0' && steps.replace_probe.outputs.replace_rc == '0' && steps.kw_enroll1.outcome == 'success' && steps.kw_reboot.outcome == 'success' && steps.kw_window2.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: git-data-rung2-boot-evidence

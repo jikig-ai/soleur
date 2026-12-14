@@ -49,9 +49,9 @@ const LIVE_SENTINEL = "apply-web-platform-infra.yml";
 // 200,000 stays decoy-proof and survives the planned per-target split (ADR-231 §3) taking the
 // file well below its current size; retune if the split ever halves it again.
 const LIVE_SENTINEL_MIN_BYTES = 200_000;
-// The sentinel's own ceiling, below the shared gate (#12879 Q-R5; ADR-231 2026-11-28 addendum). The
-// #8385 counter has tripped, so the next PR that adds caller bytes to this file takes the split rather
-// than another relocation round or a raised ceiling.
+// The sentinel's own ceiling, below the shared gate (#12879 Q-R5; ADR-231 2026-11-28 addendum). Slice 3
+// (#14027) discharged the #8385 split duty; the counter re-arms at 485,000 B (ADR-231 2026-12-14 addendum):
+// a PR that takes this file to 485,000 B or more takes the next split slice, never a raised ceiling.
 const APPLY_WEB_PLATFORM_INFRA_CEILING_BYTES = 488_000;
 
 /** The sentinel's per-file ceiling verdict: [] under it, else one operator-readable line. */
