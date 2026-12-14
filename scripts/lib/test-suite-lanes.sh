@@ -132,6 +132,12 @@ lane_declare "scripts/test-all-parallel-contention" "lock:test-all" \
 lane_declare "scripts/test-all-parallel-benchmark" "lock:test-all" \
   "self-SUT: times sandboxed runner arms — wall-clock is the measurement"
 
+# #14136 (R10/R11 contingent remedy after #14157 repriced durations and pushed census-wall to 143755 ms > 142000 ms):
+# grep-false-positive lock:test-all — only mentions test-all.sh in a header comment ("scripts/test-all.sh's scripts
+# group"), never invokes the runner, and writes only inside its own mktemp directory.
+lane_declare "tests/scripts/git-data-root-token-census" "" \
+  "#14136: grep-false-positive lock:test-all — comment-only mention of test-all.sh; pure read-only census + mktemp mutations"
+
 
 # --- The classifier ----------------------------------------------------------
 
