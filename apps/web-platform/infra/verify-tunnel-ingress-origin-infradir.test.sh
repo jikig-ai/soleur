@@ -486,7 +486,8 @@ g3row "P2: a config-level noTLSVerify true (inherited by a deploy. rule that omi
 cfg_mut '.result.config.ingress[0].originRequest.bastionMode = true'; g3run
 g3row "P5: bastionMode true on the deploy. rule reds" 'p_tls_red bastionMode true'
 cfg_mut '.result.config.originRequest = {caPool: "/etc/soleur/other.pem"}'; g3run
-g3row "P11: a config-level caPool reds" 'p_cfg_red caPool "\"/etc/soleur/other.pem\""'
+g3row "P11: a config-level caPool reds, saying it cannot reach the deploy. hop (that rule's caPool is exact) but changes every other rule" \
+  'p_cfg_red caPool "\"/etc/soleur/other.pem\"" && grep -qF "it does not reach the deploy. hop (that rule'"'"'s own caPool is checked exactly), but every OTHER rule without its own caPool would inherit it" "$G3/out" && ! grep -qF "every rule without its own caPool inherits it" "$G3/out"'
 # (#13782 Q6) One JSON line per rule: a comma stays inside its value, null is absent, a string "false" is not false.
 cfg_mut '.result.config.ingress[0].originRequest.caPool = "/etc/soleur/webhook-tls-ca.pem,/etc/soleur/webhook-tls-ca.pem"'; g3run
 g3row "Q6a: a comma inside caPool is one value, and it reds" 'p_tls_red caPool "\"/etc/soleur/webhook-tls-ca.pem,/etc/soleur/webhook-tls-ca.pem\""'
@@ -497,6 +498,24 @@ g3row "Q6c: a string \"false\" noTLSVerify is not the boolean false, and it reds
 cfg_mut 'del(.result.config.ingress[0])'; g3run
 g3row "Q6d: zero deploy. rules reds every rule-scope TLS check (none passes vacuously) and the first-match walk" \
   '[[ "$G3RC" -ne 0 ]] && [[ "$(grep -cE "^::error::live deploy\. originRequest (caPool|noTLSVerify|originServerName|httpHostHeader|bastionMode|proxyType): there is no deploy\. rule to check" "$G3/out")" -eq 6 ]] && ! grep -qF "ok: live deploy. originRequest" "$G3/out" && p_fm_red 2 "<catch-all> -> http_status:404"'
+# (#13782 fix round 2) First-match holes the prefix read cannot see, and the measured production shape.
+cfg_mut '.result.config.ingress |= ([{hostname: "deploy.soleur.ai", path: "/hooks/.*", service: "https://10.0.1.12:9443", originRequest: {caPool: "/etc/soleur/webhook-tls-ca.pem"}}] + .)'; g3run
+g3row "P4: a path-scoped deploy.<base> rule above the deploy. rule (full TLS posture copied) reds on the first-match walk, naming its path" \
+  'p_fm_red 0 "deploy.soleur.ai path=/hooks/.* -> https://10.0.1.12:9443"'
+# shellcheck disable=SC2034  # read inside P6's g3row predicate string, which g3row evals
+FW_DEPLOY="$(jq -rn '"\uff44\uff45\uff50\uff4c\uff4f\uff59"')"  # fullwidth "deploy", kept as escapes so this file stays ASCII
+cfg_mut '.result.config.ingress |= ([{hostname: "\uff44\uff45\uff50\uff4c\uff4f\uff59.soleur.ai", service: "http://10.0.1.12:9000"}] + .)'; g3run
+g3row "P6: a non-ASCII (fullwidth) deploy. spelling above the deploy. rule reds on the first-match walk (fail closed)" \
+  'p_fm_red 0 "${FW_DEPLOY}.soleur.ai -> http://10.0.1.12:9000"'
+cfg_mut '.result.config.ingress |= (.[0:1] + [{hostname: "\uff44\uff45\uff50\uff4c\uff4f\uff59.soleur.ai", service: "http://10.0.1.12:9000"}] + .[1:])'; g3run
+g3row "P6b must-PASS: the same non-ASCII rule BELOW the deploy. rule verifies green" p_tls_ok
+cfg_mut '.result.config.ingress |= (.[0:3] + [{hostname: 7, service: "http://10.0.1.12:9000"}] + .[3:])'; g3run
+g3row "P7: a numeric hostname reds rc 1 with named lines (route read and first-match walk), never a silent set -e exit, before any deploy-status call" \
+  '[[ "$G3RC" -eq 1 ]] && [[ "$(grep -cE "^::error::could not read the live ingress rules for (deploy|ssh|registry)\. \(the helper failed" "$G3/out")" -eq 3 ]] && grep -qF "::error::could not walk the live ingress rules for deploy.soleur.ai" "$G3/out" && [[ "$(n_status)" -eq 0 ]]'
+# The production shape measured read-only (#13782): config-level originRequest {}, a rule that sets originRequest carries
+# every provider default, a rule that does not carries null.
+cfg_mut '(.result.config.originRequest = {}) | (.result.config.ingress[0].originRequest = {caPool: "/etc/soleur/webhook-tls-ca.pem", proxyType: "", bastionMode: false, http2Origin: false, noTLSVerify: false, originServerName: "", httpHostHeader: "", proxyAddress: "127.0.0.1", proxyPort: 0, connectTimeout: 5, keepAliveTimeout: 90, keepAliveConnections: 100, noHappyEyeballs: false, disableChunkedEncoding: false, tlsTimeout: 10, tcpKeepAlive: 30}) | (.result.config.ingress[1].originRequest = null) | (.result.config.ingress[2].originRequest = {caPool: "", proxyType: "", bastionMode: false, http2Origin: false, noTLSVerify: false, originServerName: "", httpHostHeader: "", proxyAddress: "127.0.0.1", connectTimeout: 5, noHappyEyeballs: true})'; g3run
+g3row "LIVE0 must-PASS: the measured production shape (config {}, every provider default on a rule with originRequest, null elsewhere) verifies green" p_tls_ok
 cfg "tcp://10.0.1.30:5000"; G3_DEPLOY_SEQ="200 200 502" g3run
 g3row "D13: a 200 at reachability then a 502 after the pickup wait reds (origin-not-serving names :9443 and the terminator)" \
   '[[ "$G3RC" -ne 0 ]] && grep -qxF "SOLEUR_TUNNEL_VERIFY cause=origin-not-serving tunnel=${NEW_TUN} connections=1" "$G3/out" && grep -qF "the pinned origin 10.0.1.12:9443 (stunnel4 TLS terminator" "$G3/out" && [[ "$(n_status)" -eq 3 ]] && one_marker'
@@ -724,7 +743,7 @@ fi
 # Floor, exiting directly (not through g3fail): rows that silently stop running must not read as green.
 # 4 of these are the real-binary rows, waived only on a local run without terraform. Decided here, outside the block that
 # holds them, so deleting that block cannot lower the floor too.
-G3_FLOOR=119  # #13782 review round: -2 (TLS6, MTLS3: the deleted n_tls_checked floor), +13 (L1-L3, P1, P1b, P2, P3, P5, P11, Q6a-Q6d); #13782 PR 2: +24 (TLS0-TLS7, H2a-H2c, D13 rows, LIB1-LIB3, MLIB1, TLS6, MD13, MTLS3); #12867 C-a: +1 (T6, under_expected); J-a: +17 (J0-J9, T5a/T5b, MJ1-MJ4, MT5); was 66
+G3_FLOOR=124  # #13782 fix round 2: +5 (P4, P6, P6b, P7, LIVE0); review round: -2 (TLS6, MTLS3: the deleted n_tls_checked floor), +13 (L1-L3, P1, P1b, P2, P3, P5, P11, Q6a-Q6d); #13782 PR 2: +24 (TLS0-TLS7, H2a-H2c, D13 rows, LIB1-LIB3, MLIB1, TLS6, MD13, MTLS3); #12867 C-a: +1 (T6, under_expected); J-a: +17 (J0-J9, T5a/T5b, MJ1-MJ4, MT5); was 66
 [[ -z "$REAL_TF" && -z "${CI:-}" ]] && G3_FLOOR=$((G3_FLOOR - 4))
 [[ "$g3rows" -ge "$G3_FLOOR" ]] || { printf 'FAIL: only %s Guard 3 rows ran (floor %s)\n' "$g3rows" "$G3_FLOOR"; exit 1; }
 [[ "$fails" -eq 0 ]] || exit 1

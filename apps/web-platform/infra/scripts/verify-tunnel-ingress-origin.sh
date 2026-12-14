@@ -182,9 +182,12 @@ n_checked=0
 for pair in "deploy|https://${WEB1_IP}:9443" "ssh|ssh://${JUMP_IP}:22" "registry|tcp://${REGISTRY_ENDPOINT}"; do
   sub="${pair%%|*}"
   want="${pair#*|}"
-  got=$(tunnel_config_route_services "$CFG_JSON" "$sub")
   n_checked=$((n_checked + 1))
-  if [[ -z "$got" ]]; then
+  # A failed read is named and red, never a silent `set -e` exit: a hostname that is not a string makes jq fail here.
+  if ! got=$(tunnel_config_route_services "$CFG_JSON" "$sub"); then
+    echo "::error::could not read the live ingress rules for ${sub}. (the helper failed: a hostname that is not a string?). Refusing to treat an unreadable rule list as a pass."
+    rc=1
+  elif [[ -z "$got" ]]; then
     echo "::error::live tunnel config has NO ingress rule for ${sub}. — the route is missing entirely."
     rc=1
   elif [[ "$got" != "$want" && "$sub" == ssh ]]; then
@@ -200,9 +203,9 @@ done
 [[ "$n_checked" -eq 3 ]] || { echo "::error::internal: checked ${n_checked} routes, expected 3"; rc=1; }
 
 # (#13782 Q4 i) Rules are first-match, and the route check above reads only rules whose hostname starts with "deploy.".
-# A wildcard (*.<base>), a case variant (DEPLOY.<base>), a path-scoped rule or a hostname-less rule ABOVE the deploy. rule
-# would serve deploy. with none of the TLS posture checked below. So the first rule that would match deploy.<base> must be
-# the deploy. rule itself: that exact hostname, no path.
+# A wildcard (*.<base>), a case variant (DEPLOY.<base>), a non-ASCII spelling, a path-scoped rule or a hostname-less rule
+# ABOVE the deploy. rule would serve deploy. with none of the TLS posture checked below. So the first rule that would match
+# deploy.<base> must be the deploy. rule itself: that exact hostname, no path.
 FM_RC=0
 FM="$(tunnel_config_first_match "$CFG_JSON" "$DEPLOY_HOST")" || FM_RC=$?
 if [[ "$FM_RC" -ne 0 ]]; then
@@ -224,10 +227,11 @@ fi
 # `absent` (the CF API omits unset keys; null reads as absent); tunnel_config_origin_request prints the config-level
 # default every rule without its own key inherits. Each line must equal one of the allowed JSON literals as a whole
 # string, so a comma inside a value stays one value and a string "false" is not the boolean false. The connector must
-# verify web-1's IP-SAN-only certificate against the pinned trust anchor: caPool exact on the rule, no verification
-# switch-off and NO TLS-name override (a name of deploy.<base> fails verification against that cert), no bastion mode or
-# proxy type, at either level. Timeouts are availability, pinned in tunnel.tf by tunnel-origin-request-types.test.sh,
-# not here. A rule-scope check that sees no deploy. rule, or a line count other than the rule count, is red.
+# verify web-1's IP-SAN-only certificate, which it trusts through the web-1 certificate at caPool (added to cloudflared's
+# trust pool, not an exclusive pin): caPool exact on the rule, no verification switch-off and NO TLS-name override (a name
+# of deploy.<base> fails verification against that cert), no bastion mode or proxy type, at either level. Timeouts are
+# availability, pinned in tunnel.tf by tunnel-origin-request-types.test.sh, not here. A rule-scope check that sees no
+# deploy. rule, or a line count other than the rule count, is red.
 DEPLOY_CA_POOL="/etc/soleur/webhook-tls-ca.pem"
 N_DEPLOY_RULES="$(tunnel_config_route_count "$CFG_JSON" deploy 2>/dev/null)" || N_DEPLOY_RULES=0
 [[ "$N_DEPLOY_RULES" =~ ^[0-9]+$ ]] || N_DEPLOY_RULES=0
@@ -236,7 +240,7 @@ tls_check() { # <scope: deploy|config> <key> <allowed JSON literal>...
   shift 2
   allowed="$(printf ' or %s' "$@")"; allowed="${allowed# or }"
   case "$key" in
-    caPool) why="the connector would not verify web-1's stunnel certificate against the pinned trust anchor" ;;
+    caPool) why="without the web-1 certificate at caPool (added to cloudflared's trust pool) the connector cannot verify web-1's stunnel certificate" ;;
     noTLSVerify) why="verification off makes the 10.0.1.0/24 hop interceptable while the ledger says cert_verification on" ;;
     originServerName|httpHostHeader) why="web-1's certificate is IP-SAN-only, so a TLS-name override fails verification (502)" ;;
     *) why="the connector would not be a verifying TLS client of web-1's terminator" ;;
@@ -264,7 +268,10 @@ tls_check() { # <scope: deploy|config> <key> <allowed JSON literal>...
     for a in "$@"; do [[ "$v" == "$a" ]] && ok=1; done
     [[ "$ok" -eq 1 ]] && continue
     bad=1
-    if [[ "$scope" == config ]]; then
+    if [[ "$scope" == config && "$key" == caPool ]]; then
+      # The deploy. rule's own caPool is checked exactly above, so a config-level one cannot reach the deploy. hop.
+      echo "::error::live ${where} ${key} is '${v//[[:cntrl:]]/?}', expected ${allowed}: it does not reach the deploy. hop (that rule's own caPool is checked exactly), but every OTHER rule without its own caPool would inherit it, changing how those origins are verified, and a config-level caPool is not a posture this repo sets."
+    elif [[ "$scope" == config ]]; then
       echo "::error::live ${where} ${key} is '${v//[[:cntrl:]]/?}', expected ${allowed}: every rule without its own ${key} inherits it, and ${why}."
     else
       echo "::error::live ${where} ${key} is '${v//[[:cntrl:]]/?}' on deploy. rule ${i} of ${want_n}, expected ${allowed}: ${why}."

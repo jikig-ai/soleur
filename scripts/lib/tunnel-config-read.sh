@@ -33,9 +33,11 @@
 #     key inherits. A missing config-level originRequest reads as `absent` for every key.
 #   tunnel_config_first_match <cfg-json> <hostname>
 #     Prints "<index> <rule-json>" of the FIRST ingress rule that would serve <hostname> (rules are first-match), nothing
-#     when none would. A rule matches when its hostname is missing or empty, equals <hostname> case-insensitively, or is a
-#     "*" wildcard whose remainder ends <hostname>. A path does not narrow the match: a path-scoped rule serves some of the
-#     host's requests, so it counts.
+#     when none would. A rule matches when its hostname is missing or empty, equals <hostname> case-insensitively, is a
+#     "*" wildcard whose remainder ends <hostname>, or holds any non-ASCII character: ascii_downcase leaves those alone, and
+#     whether cloudflared maps such a spelling (fullwidth, IDNA) onto <hostname> is unverified, so it counts (fail closed).
+#     A path does not narrow the match: a path-scoped rule serves some of the host's requests, so it counts. A hostname
+#     that is not a string is a jq error and a non-zero exit.
 #
 # Transport (#7797, #9597): the bearer rides curl's STDIN config (`--config -`), never its argument list; `--disable` first
 # (it aborts ~/.curlrc parsing) and `--noproxy '*'` keep a runner-level curlrc or proxy variable from redirecting the
@@ -103,6 +105,7 @@ tunnel_config_first_match() {
            | [.result.config.ingress // [] | to_entries[]
               | select((.value.hostname // "") as $n
                        | $n == "" or ($n | ascii_downcase) == $d
-                         or (($n | startswith("*")) and ($d | endswith($n[1:] | ascii_downcase))))]
+                         or (($n | startswith("*")) and ($d | endswith($n[1:] | ascii_downcase)))
+                         or ($n | explode | any(. > 127)))]
            | first // empty | "\(.key) \(.value | tojson)"' <"${1:?cfg-json}"
 }

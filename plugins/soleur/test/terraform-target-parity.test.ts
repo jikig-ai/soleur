@@ -186,8 +186,10 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 562 -> 563 (#13917 slice 7, +1): NB-1, the walk's null-body arm (a bridge target whose block the walk cannot find). Exact: grep -cE '^\s*test\(' = 563.
 // 563 -> 567 (#13917 slice 8, +4): Guard 6 rows M6-1..M6-4 (memoText bounded by key characters held). Exact: grep -cE '^\s*test\(' = 567.
 // 567 -> 569 (#13917 Phase 9 item 2, +2): P5s (bare heredoc text after a `word.` is still a reach) and HT-1 (hclLexText passes hclText = true). Exact: grep -cE '^\s*test\(' = 569.
-// 569 -> 572 (#14073 review round Q7, +3): D13 RED, D13 parse RED, D13 parse PASS (the tunnel verify's post-pickup wait priced in the ARM ladder). Exact: grep -cE '^\s*test\(' = 572.
-const TEST_FLOOR = 572;
+// 569 -> 570 (#13782 D14, +1): D14 (tunnel_verify runs after a failed, not skipped/cancelled, Leg 1 apply). Exact: 570.
+// 570 -> 573 (#14073 review round Q7, +3): D13 RED, D13 parse RED, D13 parse PASS (the tunnel verify's post-pickup wait priced in the ARM ladder). Exact: 573.
+// 573 -> 578 (#14073 fix round 2, +5): D13 parse FAIL rows (--retry on the probe curl; sleep "$EXTRA"; sleep 10.9; guard text in a comment; timeout 300 x). Exact: grep -cE '^\s*test\(' = 578.
+const TEST_FLOOR = 578;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -9576,12 +9578,20 @@ const VERIFY_TUNNEL_SCRIPT = resolve(INFRA_DIR, "scripts/verify-tunnel-ingress-o
  * on top of the pre-gate maximum (measured before D13 existed).
  *
  * Every number is READ from the script, the way bridgeStepCapS reads its cap, so changing one moves the ladder. The
- * parse keys on shape, not on line numbers or messages, so edits around it (the Guard 1 block, echo wording) do not
- * move it: comments are dropped first; the probe ceiling is the ONE `--max-time N` inside `deploy_status_probe() {…}`;
- * the post-pickup block is the ONE `sleep N` line directly followed (same indent) by `for <v> in <n…>; do … done`
- * whose body calls deploy_status_probe once and sleeps once. An interval guarded by `[[ "$v" -eq <last> ]] ||` sleeps
- * N − 1 times; any other spelling is priced at N. Anything else FAILS CLOSED: an unparseable term would otherwise be
- * dropped from the sum, which is how a budget guard certifies less than the code spends.
+ * parse keys on shape, not on line numbers or messages. Full-line comments are dropped first. What it checks, and
+ * throws on otherwise:
+ * - the probe: `deploy_status_probe() {…}` at column 0 carries exactly ONE `--max-time N`, and no `retry` token
+ *   (`--retry`, `--retry-max-time`, `--retry-all-errors`, a config-file `retry =`), which would multiply that ceiling;
+ * - the block: exactly ONE `sleep N` line directly followed (same indent) by `for <v> in <n…>; do … done`;
+ * - the loop body, line by line: only `deploy_status_probe` (exactly once), `echo "…"`, `if [[ … ]]; then`, `then`,
+ *   `else`, `fi`, `break`, blank lines, and exactly ONE integer `sleep N`, either plain (priced N times) or on its own
+ *   line as `[[ "$v" -eq <last item> ]] || sleep N` (priced N − 1 times). Any other `sleep` (a variable, a fraction, a
+ *   different guard), any `$(…)` or backtick, and any other statement (a `timeout`, a nested loop, a trailing comment)
+ *   throws, because an unparseable term would otherwise be dropped from the sum, which is how a budget guard certifies
+ *   less than the code spends.
+ * Residual, NOT covered by this parse: waits outside the D13 block (the pre-existing `for attempt in 1 2 3 4 5` retry
+ * loop before it, the census curl after it) and a `-m` short-form ceiling on the probe. The pre-D13 waits are inside
+ * the measured pre-gate maximum (the 111 s measurement), not this term.
  */
 function d13PickupWaitS(scriptText: string): number {
   const code = scriptText.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
@@ -9589,20 +9599,38 @@ function d13PickupWaitS(scriptText: string): number {
   if (!fn) throw new Error("verify-tunnel-ingress-origin.sh defines no deploy_status_probe() { … } at column 0");
   const maxTimes = [...fn[1].matchAll(/--max-time\s+(\d+)\b/g)];
   if (maxTimes.length !== 1) throw new Error(`deploy_status_probe carries ${maxTimes.length} --max-time ceilings, expected exactly 1`);
+  if (/\bretry/.test(fn[1])) throw new Error("deploy_status_probe's curl retries (a retry option multiplies its --max-time ceiling)");
   const probeS = Number(maxTimes[0][1]);
   const blocks = [
-    ...code.matchAll(/^([ \t]*)sleep[ \t]+(\d+)[ \t]*\n\1for[ \t]+(\w+)[ \t]+in[ \t]+((?:\d+[ \t]*)+);[ \t]*do[ \t]*\n([\s\S]*?)\n\1done\b/gm),
+    ...code.matchAll(/^([ \t]*)sleep[ \t]+(\d+)[ \t]*\n\1for[ \t]+(\w+)[ \t]+in[ \t]+(\d+(?:[ \t]+\d+)*)[ \t]*;[ \t]*do[ \t]*\n([\s\S]*?)\n\1done\b/gm),
   ];
   if (blocks.length !== 1) throw new Error(`expected exactly 1 post-pickup "sleep N" + "for … do … done" block, found ${blocks.length}`);
   const [, , pickup, loopVar, list, body] = blocks[0];
   const items = list.trim().split(/\s+/);
   const n = items.length;
-  const probes = body.match(/\bdeploy_status_probe\b/g)?.length ?? 0;
+  const known = [/^deploy_status_probe$/, /^echo[ \t]+"[^"]*"$/, /^if[ \t]+\[\[[^\]]*\]\];[ \t]*then$/, /^(?:then|else|fi|break)$/];
+  let probes = 0;
+  const sleeps: string[] = [];
+  for (const raw of body.split("\n")) {
+    const line = raw.trim();
+    if (line === "") continue;
+    if (/\$\(|`/.test(line)) throw new Error(`the post-pickup loop runs a command substitution: ${line}`);
+    const sleep = /^(?:\[\[[ \t]*"\$\w+"[ \t]+-eq[ \t]+\d+[ \t]*\]\][ \t]*\|\|[ \t]*)?sleep[ \t]+(\d+)(?![.\w])[ \t]*$/.exec(line);
+    if (sleep) sleeps.push(sleep[1]);
+    else if (/\bsleep\b/.test(line)) throw new Error(`the post-pickup loop has a sleep this parse cannot price: ${line}`);
+    else if (line === "deploy_status_probe") probes++;
+    else if (!known.some((re) => re.test(line))) throw new Error(`the post-pickup loop has a statement this parse cannot price: ${line}`);
+  }
   if (probes !== 1) throw new Error(`the post-pickup loop calls deploy_status_probe ${probes} times, expected 1`);
-  const sleeps = [...body.matchAll(/\bsleep[ \t]+(\d+)\b/g)];
   if (sleeps.length !== 1) throw new Error(`the post-pickup loop has ${sleeps.length} sleeps, expected exactly 1`);
-  const intervalS = Number(sleeps[0][1]);
-  const guarded = new RegExp(`\\[\\[\\s*"\\$${loopVar}"\\s+-eq\\s+${items[n - 1]}\\s*\\]\\]\\s*\\|\\|\\s*sleep\\b`).test(body);
+  const intervalS = Number(sleeps[0]);
+  const guarded = new RegExp(
+    `^[ \\t]*\\[\\[[ \\t]*"\\$${loopVar}"[ \\t]+-eq[ \\t]+${items[n - 1]}[ \\t]*\\]\\][ \\t]*\\|\\|[ \\t]*sleep[ \\t]+${intervalS}[ \\t]*$`,
+    "m",
+  ).test(body);
+  if (!guarded && !/^[ \t]*sleep[ \t]+\d+[ \t]*$/m.test(body)) {
+    throw new Error(`the post-pickup loop's sleep is guarded by something other than [[ "$${loopVar}" -eq ${items[n - 1]} ]] ||`);
+  }
   return Number(pickup) + (guarded ? n - 1 : n) * intervalS + n * probeS;
 }
 
@@ -9985,11 +10013,52 @@ describe("Guard 2 mutation battery (#7587)", () => {
     expect(() => d13PickupWaitS(VERIFY_SRC.replace(/^(\s*)sleep 60\n/m, ""))).toThrow(/post-pickup/);
   });
 
-  test("D13 parse PASS: an echo and a comment around the pickup block do not move the term", () => {
-    const edited = VERIFY_SRC.replace(/^(\s*)sleep 60$/m, '$1echo "waiting for the connector"\n$1sleep 60\n$1# a reviewer note')
-      .replace(/^(\s*)deploy_status_probe$/m, "$1: noop\n$1deploy_status_probe");
-    expect(edited).not.toBe(VERIFY_SRC);
+  // The post-pickup probe call (4-space indent, followed by its `if [[`), NOT the first retry loop's 2-space call.
+  const POST_PICKUP_PROBE = /^    deploy_status_probe\n    if \[\[/m;
+  /** Apply one edit to the shipped script and assert it landed, so a stale anchor cannot pass a row vacuously. */
+  const mutate = (src: string, re: RegExp, to: string): string => {
+    const out = src.replace(re, to);
+    expect(out).not.toBe(src);
+    return out;
+  };
+
+  test("D13 parse PASS: an echo and a comment around the pickup block and in the loop body do not move the term", () => {
+    const outer = mutate(VERIFY_SRC, /^(\s*)sleep 60$/m, '$1echo "waiting for the connector"\n$1sleep 60\n$1# a reviewer note');
+    const edited = mutate(outer, POST_PICKUP_PROBE, '    # re-read after pickup\n    echo "re-reading"\n    deploy_status_probe\n    if [[');
+    // The edit landed in the D13 loop body, not in the first retry loop.
+    expect(edited).toMatch(/for check in 1 2 3; do\n    # re-read after pickup\n    echo "re-reading"\n    deploy_status_probe\n/);
     expect(d13PickupWaitS(edited)).toBe(T.d13S);
+  });
+
+  test("D13 parse FAIL: a --retry on the probe's curl throws (it multiplies the --max-time ceiling)", () => {
+    const edited = mutate(VERIFY_SRC, / --max-time 15 --config - \\\n/, " --max-time 15 --retry 3 --config - \\\n");
+    expect(() => d13PickupWaitS(edited)).toThrow(/retr/);
+  });
+
+  test("D13 parse FAIL: a sleep with a variable argument in the loop body throws", () => {
+    const edited = mutate(VERIFY_SRC, POST_PICKUP_PROBE, '    sleep "$EXTRA"\n    deploy_status_probe\n    if [[');
+    expect(edited).toMatch(/for check in 1 2 3; do\n    sleep "\$EXTRA"\n/);
+    expect(() => d13PickupWaitS(edited)).toThrow(/sleep this parse cannot price/);
+  });
+
+  test("D13 parse FAIL: a fractional interval sleep throws instead of pricing its integer part", () => {
+    const edited = mutate(VERIFY_SRC, /\[\[ "\$check" -eq 3 \]\] \|\| sleep 10$/m, '[[ "$check" -eq 3 ]] || sleep 10.9');
+    expect(() => d13PickupWaitS(edited)).toThrow(/sleep this parse cannot price/);
+  });
+
+  test("D13 parse FAIL: guard text in a comment does not credit an unguarded sleep", () => {
+    // A trailing comment carrying the guard text after an unguarded sleep: an unknown line, so it throws.
+    const trailing = mutate(VERIFY_SRC, /^    \[\[ "\$check" -eq 3 \]\] \|\| sleep 10$/m, '    sleep 10 # [[ "$check" -eq 3 ]] || sleep 10');
+    expect(() => d13PickupWaitS(trailing)).toThrow(/sleep this parse cannot price/);
+    // The same text on its own comment line is dropped, and the unguarded sleep is priced N times, not N − 1.
+    const ownLine = mutate(VERIFY_SRC, /^    \[\[ "\$check" -eq 3 \]\] \|\| sleep 10$/m, '    # [[ "$check" -eq 3 ]] || sleep 10\n    sleep 10');
+    expect(d13PickupWaitS(ownLine)).toBe(T.d13S + 10);
+  });
+
+  test("D13 parse FAIL: an extra statement in the loop body (timeout 300 x) throws", () => {
+    const edited = mutate(VERIFY_SRC, POST_PICKUP_PROBE, "    timeout 300 x\n    deploy_status_probe\n    if [[");
+    expect(edited).toMatch(/for check in 1 2 3; do\n    timeout 300 x\n/);
+    expect(() => d13PickupWaitS(edited)).toThrow(/statement this parse cannot price: timeout 300 x/);
   });
 
   test("M1 RED: lowering the job back to 15 min while leaving the deadlines alone — #7587 restored", () => {

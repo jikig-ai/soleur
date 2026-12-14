@@ -558,7 +558,7 @@ None. Every test addition extends an already-registered suite (D5 Cut).
 - The revert lands through the Cloudflare API, not through `deploy.`, which is the recovery line already in `verify-tunnel-ingress-origin.sh:279`.
 
 **Rollback (CPO-6), proven structurally:**
-- **The recipe is a partial revert.** It reverts the `tunnel.tf` hunk, the verify-script/lib hunks and their fixtures, the bastion origin row and lock, and the ledger/ADR/C4 hunks. It keeps the alert pair and the bootstrap fail-closed in place; PR 2a (`peer_sessions`, `reinstall_generation`) is not reverted.
+- **The recipe is a partial revert.** It reverts the `tunnel.tf` hunk, the verify-script/lib hunks and their fixtures, the bastion origin row and lock, this PR's `why=no_tls_origin` hunk in `bastion-connector.sh` with its test rows, and the ledger/ADR/C4 hunks. It keeps the `webhook_tls_probe_silent` pair and the bootstrap fail-closed in place, and pauses `webhook_tls_peer_absent` (`paused = true`). It keeps that resource and its `-target` lines: deleting them would orphan it, or need `[ack-destroy]`, and an orphaned alert pages forever once no `:9443` sessions exist (review round 2, R2). PR 2a (`peer_sessions`, `reinstall_generation`) is not reverted.
   - A full revert would delete the alert under a target-scoped apply. That is a silent no-op that orphans the resource in state.
   - It would also restore the fail-open bootstrap.
 - **Rehearsed in the work phase.** In a scratch detached worktree, `git revert --no-commit` the cutover hunks, then run the Phase 2 battery and `betterstack-alert-structure.test.sh`. Record the result in the spec dir.

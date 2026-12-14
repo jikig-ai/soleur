@@ -46,3 +46,16 @@ onto `main` after PR 2b merges and open its PR only if an incident calls for it.
 The rehearsal turned up a flake in this branch's own Guard 4 test. G4.2's 1-day "expiring" anchor passed
 `-checkend 86400` when it was checked within its mint second (OpenSSL 4.1.1), and the suite exited 1. Fixed in
 25526e35f7, with 39/39 on three consecutive runs.
+
+## Review round 1: the new verify checks against the live config shape
+
+The review-round checks (first-match walk, config-level `originRequest`, one JSON line per deploy rule) had not run
+against production. On 2026-12-14 the live config of tunnel `soleur-web-platform` was read through
+`tunnel_config_read` (GET `cfd_tunnel/<id>/configurations`, read-only, token on curl's stdin). It is still the
+pre-cutover config: `deploy.` → `http://<web-1>:9000` with no `originRequest`, `ssh.`, `registry.` (whose
+`originRequest` carries every provider default: `caPool ""`, `proxyType ""`, `bastionMode false`, `http2Origin false`,
+`noTLSVerify false`, `originServerName ""`, `httpHostHeader ""`), a catch-all, and a config-level `originRequest` of
+`{}`. With the deploy rule rewritten to its post-cutover form (service `https://<web-1>:9443`, the registry rule's
+defaults with `caPool` set to the anchor path), the helpers return: deploy `caPool` = the anchor path, the other five
+keys `false`/`""`; config-level every key `absent`; one deploy rule; the first match is rule 0, the deploy rule. Every
+value is in the allowed set, so a correct cutover config passes these checks.

@@ -60,7 +60,7 @@ resource "tls_private_key" "webhook_tls" {
   ecdsa_curve = "P256"
 
   lifecycle {
-    # Re-issue only through ADR-346 "Trust-anchor rotation" (four PRs).
+    # Never re-issue in place: rotate through ADR-346 "Trust-anchor rotation" (three PRs, a separate _next pair).
     prevent_destroy = true
   }
 }
@@ -89,7 +89,7 @@ resource "tls_self_signed_cert" "webhook_tls" {
   ]
 
   lifecycle {
-    # Re-issue only through ADR-346 "Trust-anchor rotation" (four PRs).
+    # Never re-issue in place: rotate through ADR-346 "Trust-anchor rotation" (three PRs, a separate _next pair).
     prevent_destroy = true
     # (#6964 / #13782) Prevent ForceNew plan failures when var.web_hosts evolves (web-1 retirement
     # or web-3 addition); re-issuing SANs is a deliberate coordinated rotation, never an apply error.

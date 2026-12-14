@@ -65,17 +65,27 @@ Live standing alarms over this source:
   `terraform_data.webhook_tls_install` (`server.tf`) in a PR. Its Leg 2 apply reinstalls the terminator and the
   health timer from the repo. The bump restarts `stunnel4` and its merge starts a release, so follow §"No-SSH reinstall" (its post-cutover procedure). If `web-1` itself
   is unhealthy, the web-host replace path does not help: it refuses web-1 (#6964). Recovering web-1 is outside this
-  runbook; to restore the `deploy.` route meanwhile, use the partial revert in ADR-346 "Rollback". A silent emitter does not justify reverting the #13782 cutover; only a
+  runbook (its tracker is #6964), and the partial revert does not restore `deploy.` either: it routes to `web-1:9000`
+  on the same host. A silent emitter does not justify reverting the #13782 cutover; only a
   missing connector IP in `peer_sessions` does (ADR-346 "PR 2 Cutover"). The `:9000` peer fan-out residual is #14081.
 - **`logtail_exploration_alert.webhook_tls_peer_absent`** (#13782 / ADR-346, evaluated every 300 s over a 900 s window,
-  1800 s confirmation) — `soleur-webhook-tls-peer-absent-prd`. **What it means:** at least one connector holder in
-  `var.tunnel_connector_holders` (web-1 excluded) had no `peer_sessions` token with n>=1 in `web-1`'s health rows for
-  about an hour: a connector is not reaching `web-1:9443` (its config push was rejected and it kept the old `:9000` rule,
-  or the holder lacks the CA). It needs `deploy.` traffic: the routine source is `scheduled-inngest-health.yml` (every
-  15 min), so a delayed or disabled watchdog also reads as absent. **First read:** §"`peer_sessions` and
-  `self_sessions`" (the post-cutover holder verdict) with the pinned SQL, then the latest watchdog run. **Remediation:**
-  if a valid read shows the holder missing, run the partial revert in ADR-346 "Rollback" and reopen #13782; if the
-  watchdog did not run, re-read after it does, never revert.
+  1800 s confirmation) — `soleur-webhook-tls-peer-absent-prd`. **What it means:** no watched connector holder (the holders
+  in `var.tunnel_connector_holders`, the terminator host excluded) had a `peer_sessions` token with n>=1 in `web-1`'s
+  health rows: no connector is reaching `web-1:9443`. It pages about 45-65 min after the last session. Causes: a
+  connector rejected the config push and kept the old `:9000` rule (a missing anchor file lands here), a holder's
+  anchor does not verify `web-1`'s certificate (wrong or stale CA), or no `deploy.` traffic reached a connector in the
+  window. The routine traffic is the in-app watchdog dispatch clock (`watchdog-dispatch-clock.ts`, every 15 min, on both
+  web hosts) driving `scheduled-inngest-health.yml`; GitHub's own cron for it is a fallback delivered every 2-7 h, so an
+  app outage on both hosts also reads as absent. With two holders, one can be absent from routine traffic alone, so the
+  alert reads 1 only when every holder is absent; the per-holder proof is the AC10 holder verdict, which needs a single
+  holder. A second holder needs per-holder test traffic or a fresh ruling before a per-holder page is trusted.
+  **First read:** that `scheduled-inngest-health.yml` ran in the last hour and its log shows a request reached a
+  connector (the grep in §"`peer_sessions` and `self_sessions`"); then the trailing 45 minutes of
+  `SOLEUR_WEBHOOK_TLS_HEALTH` rows with the pinned SQL there, read with the holder verdict's PASS/REVERT rules.
+  **Remediation:** if the watchdog did not run, start it (`gh workflow run scheduled-inngest-health.yml`) and re-read
+  after it does; never revert on a window with no traffic. If a valid read shows every holder missing, run the partial
+  revert in ADR-346 "Rollback" and reopen #13782. The revert pauses this alert (`paused = true`), so a page after a
+  revert means the revert's apply did not land.
 - **`logtail_exploration_alert.inngest_luks_wrong_volume`** (#6894 / ADR-142, evaluated every 300 s
   over a 5400 s window) — `soleur-inngest-luks-wrong-volume-prd`. Pages when the dedicated Inngest
   host's hourly `SOLEUR_INNGEST_SERVER_PROBE` row reports `/mnt/data` backed by a by-id alias that
@@ -2121,8 +2131,8 @@ confirm `WEBHOOK_TLS_INSTALL_OK` in that apply's log.
     `deploy.` traffic in the window, followed by at least two health rows dated at least 9 minutes after that traffic
     ended (cloudflared holds the connection open for about 90 s, so stunnel logs the close late). Real traffic is the
     verify step's post-pickup requests; a `scheduled-inngest-health.yml` run whose log shows a request reached a connector
-    (`gh run view <id> --log | grep -m1 -E 'Inngest healthy on attempt|\(HTTP 5[0-9][0-9]'`; a 000 or a 403 alone does
-    not count); or a release whose deploy POST to last poll took 9 minutes or less.
+    (`gh run view <id> --log | grep -m1 -E 'Inngest healthy on attempt|liveness hook HTTP [0-9]{3} inngest unreachable|\(HTTP 50[0-9]'`;
+    a 000, a 403 or a Cloudflare 530 alone does not count: a 530 means no connector took the request); or a release whose deploy POST to last poll took 9 minutes or less.
   - *PASS.* Every holder IP in `var.tunnel_connector_holders` appears with n > 0 in at least one row. Take the union
     across rows; never add counts.
   - *REVERT.* After a valid read, a holder IP that is missing from every row, or never above 0: run the partial revert in

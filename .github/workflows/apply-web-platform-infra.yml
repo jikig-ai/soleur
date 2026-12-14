@@ -1531,7 +1531,7 @@ jobs:
           # The cause picks a sentence; never interpolated.
           case "${TUNNEL_VERIFY_CAUSE:-}" in
             no-connector)
-              action_msg="${action_msg} <strong>Cause: no-connector.</strong> 0 tunnel connections, so deploy./ssh./registry. are dark; the change applied. Expected on the first apply after the tunnel moved; otherwise the connector is down." ;;
+              action_msg="${action_msg} <strong>Cause: no-connector.</strong> 0 tunnel connections, so deploy./ssh./registry. are dark (the verify runs even when the Leg 1 apply failed: read its outcome in the job log). Expected on the first apply after the tunnel moved; otherwise the connector is down." ;;
             origin-not-serving)
               action_msg="${action_msg} <strong>Cause: origin-not-serving.</strong> The tunnel has a connector, but the deploy origin configured in tunnel.tf (see ADR-346) did not answer 200; a certificate-verify failure on a TLS origin lands here too." ;;
             connections-unreadable)
