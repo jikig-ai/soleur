@@ -133,6 +133,7 @@ H_ID="$(sha_of "$ID_VAL")"
 H_SEC="$(sha_of "$SEC_VAL")"
 
 # The fake doppler. Quoted heredoc: nothing in its body expands here.
+assert_fixture_dir "$TOOLDIR"
 cat >"$TOOLDIR/doppler" <<'FAKE_DOPPLER'
 #!/usr/bin/bash
 # Fake doppler for r2-mint-receive.test.sh. Records argv shape, stdin length and stdin SHA-256 per
