@@ -420,10 +420,12 @@ PY
 # strings, and a branch workflow run directly; those are bounded by who can run a workflow, not by this census.
 RH_ALLOWED=$'.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh\n.github/workflows/jump-dial-probe.yml'
 RH_TESTS=$'.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.test.sh\napps/web-platform/infra/scripts/jump-dial-probe.test.sh\ntests/scripts/test-no-tofu-ssh.sh\ntests/scripts/test-no-tofu-ssh-mutation.sh'
+P_G8="--rehearsal""-via"
 
 if [[ "$_SCANNER" == "rg" ]]; then
   # ── Fast path (CTO T2, #13881): single Python git ls-files + lstat enumeration, single
-  #    foreground rg Stage-1 prefilter (verbatim P_*), Stage-2 GIT_LITERAL_PATHSPECS=1 git grep --no-index -I.
+  #    foreground rg Stage-1 prefilter (derived verbatim from ALL_PATTERNS/DIAL_PATTERNS/P_*),
+  #    Stage-2 GIT_LITERAL_PATHSPECS=1 git grep --no-index -I.
   printf '%s\0' "${DIAL_EXEMPT[@]}" >"$_SCAN_TMP/dial_exempt.z"
   if (( ${#G2_DIAL_PATHS[@]} > 0 )); then
     printf '%s\0' "${G2_DIAL_PATHS[@]}" >"$_SCAN_TMP/g2_dial_paths.z"
@@ -536,78 +538,91 @@ def ancestors_ok(rel_path):
         dir_ok[d] = ok
     return ok
 
-with open(os.path.join(tmp, "rg_files.z"), "wb") as fh:
-    for p in sorted(all_paths):
-        if not ancestors_ok(p):
-            continue
-        try:
-            st = os.lstat(os.path.join(root, p))
-        except OSError:
-            continue
-        if stat.S_ISREG(st.st_mode):
-            fh.write(p + b"\0")
+# Partition regular-file paths into ARG_MAX-safe byte-budgeted batch files (keeps Linux at 1 batch
+# today while preventing E2BIG on deep trees or macOS). Prefix every path with `./` so a root file
+# literally named `-` is never interpreted by ripgrep as `<stdin>` even after `--`.
+try:
+    arg_max = os.sysconf("SC_ARG_MAX")
+    byte_budget = min(1024 * 1024, max(262144, arg_max // 2))
+except (ValueError, OSError, AttributeError):
+    byte_budget = 524288
+
+batch_idx = 0
+cur_bytes = 0
+cur_fh = None
+for p in sorted(all_paths):
+    if not ancestors_ok(p):
+        continue
+    try:
+        st = os.lstat(os.path.join(root, p))
+    except OSError:
+        continue
+    if not stat.S_ISREG(st.st_mode):
+        continue
+    prefixed = b"./" + p
+    entry_cost = len(prefixed) + 1 + 8  # NUL + pointer overhead
+    if cur_fh is not None and cur_bytes + entry_cost > byte_budget:
+        cur_fh.close()
+        cur_fh = None
+        batch_idx += 1
+        cur_bytes = 0
+    if cur_fh is None:
+        cur_fh = open(os.path.join(tmp, f"rg_batch_{batch_idx:04d}.z"), "wb")
+    cur_fh.write(prefixed + b"\0")
+    cur_bytes += entry_cost
+if cur_fh is not None:
+    cur_fh.close()
 PY
   if (( _enum_rc != 0 )); then
     printf 'FAIL: universe enumeration failed (rc=%d)\n' "$_enum_rc" >&2
     exit 2
   fi
 
-  # Stage 1: single foreground ripgrep batch loop built verbatim from P_* variables.
-  RG_PATTERNS=(
-    -e "(?i-u:${P_STRICT})"
-    -e "(?i-u:${P_USERKH})"
-    -e "(?i-u:${P_KHC})"
-    -e "(?i-u:${P_KS_REDIR})"
-    -e "(?i-u:${P_KS_SINK})"
-    -e "(?i-u:${P_KS_KH})"
-    -e "(?i-u:${P_HKA})"
-    -e "(?i-u:${P_PROXY})"
-    -e "(?i-u:${P_ROOTLO})"
-    -e "(?i-u:${P_NAT})"
-    -e "(?i-u:${P_CFSSH})"
-    -e "(?i-u:${P_W})"
-    -e "(?i-u:${P_WVAR})"
-    -e "(?i-u:${P_WSSH})"
-    -e "(?i-u:${P_LROOT})"
-    -e "(?i-u:${P_LPORT})"
-    -e "(?i-u:${P_LPORTFWD})"
+  # Stage 1: single foreground ripgrep batch loop derived programmatically from ALL_PATTERNS,
+  # DIAL_PATTERNS, and standalone guard patterns so future pattern additions cannot drift.
+  RG_PATTERNS=()
+  for _tok in "${ALL_PATTERNS[@]}" "${DIAL_PATTERNS[@]}"; do
+    [[ "$_tok" == "-e" ]] && continue
+    RG_PATTERNS+=(-e "(?i-u:${_tok})")
+  done
+  RG_PATTERNS+=(
     -e "(?i-u:${P_OVR})"
     -e "(?i-u:${P_TF_BASTION})"
     -e "(?-u:${P_J})"
     -e "(?-u:${P_ROLE})"
     -e "(?-u:${P_HJUMP})"
-    -e "(?-u:--rehearsal""-via)"
+    -e "(?-u:${P_G8})"
   )
-  _nproc="$(nproc 2>/dev/null || echo 2)"
+  _nproc="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
   [[ "$_nproc" =~ ^[0-9]+$ ]] || _nproc=2
-  RG_THREADS=$(( _nproc - 1 ))
+  RG_THREADS="$_nproc"
   (( RG_THREADS < 1 )) && RG_THREADS=1
-  (( RG_THREADS > 3 )) && RG_THREADS=3
+  (( RG_THREADS > 4 )) && RG_THREADS=4
 
   : >"$_SCAN_TMP/rg_cand.z"
-  if [[ -s "$_SCAN_TMP/rg_files.z" ]]; then
-    _stage1_rc=0
-    (
-      cd "$ROOT" || exit 2
-      exec 3<"$_SCAN_TMP/rg_files.z"
-      while mapfile -u 3 -d '' -t -n 10000 _batch && (( ${#_batch[@]} > 0 )); do
-        _rc=0
-        env -u RIPGREP_CONFIG_PATH rg --no-config -a --encoding none -j "$RG_THREADS" -l -0 "${RG_PATTERNS[@]}" -- "${_batch[@]}" >>"$_SCAN_TMP/rg_cand.z" || _rc=$?
-        if (( _rc > 1 )); then
-          printf 'FAIL: stage-1 rg scanner failed (rc=%d)\n' "$_rc" >&2
-          exit "$_rc"
-        fi
-      done
-      exec 3<&-
-    ) || _stage1_rc=$?
-    if (( _stage1_rc != 0 )); then
-      printf 'FAIL: stage-1 rg prefilter failed (rc=%d)\n' "$_stage1_rc" >&2
-      exit 2
-    fi
+  _stage1_rc=0
+  (
+    cd "$ROOT" || exit 2
+    shopt -s nullglob
+    for _bf in "$_SCAN_TMP"/rg_batch_*.z; do
+      [[ -s "$_bf" ]] || continue
+      mapfile -d '' -t _batch <"$_bf"
+      (( ${#_batch[@]} > 0 )) || continue
+      _rc=0
+      env -u RIPGREP_CONFIG_PATH rg --no-config -a --encoding none -j "$RG_THREADS" -l -0 "${RG_PATTERNS[@]}" -- "${_batch[@]}" </dev/null >>"$_SCAN_TMP/rg_cand.z" || _rc=$?
+      if (( _rc > 1 )); then
+        printf 'FAIL: stage-1 rg scanner failed (rc=%d)\n' "$_rc" >&2
+        exit "$_rc"
+      fi
+    done
+  ) || _stage1_rc=$?
+  if (( _stage1_rc != 0 )); then
+    printf 'FAIL: stage-1 rg prefilter failed (rc=%d)\n' "$_stage1_rc" >&2
+    exit 2
   fi
   LC_ALL=C sort -z -u "$_SCAN_TMP/rg_cand.z" -o "$_SCAN_TMP/rg_cand_sorted.z"
 
-  # Stage 2: pre-truncate all 15 result files, partition candidates in-memory, run 4 parallel groups.
+  # Stage 2: pre-truncate all 15 result files, partition candidates in-memory, run 5 parallel groups.
   for _sf in g1_strict g1_khc g1_ks g2_dial_a g2_dial_w g2_dial_b g2_dial_c g2_dial_hit g2_ovr_o g2_ovr_j g2_ovr_hit_o g2_ovr_hit_j g2_tf_bastion g2_role g8_all; do
     : >"$_SCAN_TMP/$_sf"
   done
@@ -628,6 +643,7 @@ PY
   CAND_G2_ROLE=()
   CAND_G8=()
   while IFS= read -r -d '' _c; do
+    _c="${_c#./}"
     [[ -z "$_c" ]] && continue
     if [[ "$_c" != knowledge-base/* ]]; then
       CAND_G1+=("$_c")
@@ -657,7 +673,7 @@ PY
     if (( ${#CAND_G1[@]} > 0 )); then
       _git_grep_lit_files -i -E --no-color -o -z -e "$P_STRICT" -e "$P_USERKH" -- "${CAND_G1[@]}" >"$_SCAN_TMP/g1_strict"
       _git_grep_lit_files -i -E --no-color -o -z -e "$P_KHC" -- "${CAND_G1[@]}" >"$_SCAN_TMP/g1_khc"
-      _git_grep_lit_files -i -E --no-color -c -z -e "$P_KS_REDIR" -e "$P_KS_SINK" -e "$P_KS_KH" -- "${CAND_G1[@]}" >"$_SCAN_TMP/g1_ks"
+      _git_grep_lit_files -i -E --no-color -c -z -e "$KS" --and \( -e "$P_KS_REDIR" -e "$P_KS_SINK" -e "$P_KS_KH" \) -- "${CAND_G1[@]}" >"$_SCAN_TMP/g1_ks"
     fi
   ) & _PIDS+=($!)
 
@@ -679,19 +695,19 @@ PY
       _git_grep_lit_files -i -l -z -E "${DIAL_PATTERNS[@]}" -- "${CAND_G2_DIAL_ALLOW[@]}" >"$_SCAN_TMP/g2_dial_hit"
     fi
     if (( ${#CAND_G8[@]} > 0 )); then
-      _git_grep_lit_files -l -F -e '--rehearsal-via' -- "${CAND_G8[@]}" | LC_ALL=C sort >"$_SCAN_TMP/g8_all"
+      _git_grep_lit_files -l -F -e "$P_G8" -- "${CAND_G8[@]}" | LC_ALL=C sort >"$_SCAN_TMP/g8_all"
     fi
   ) & _PIDS+=($!)
 
-  # Group 3: Guard 2 override arms + allow
+  # Group 3: Guard 2 override arms + allow (retaining fixed-string --and prefilters for speed)
   (
     if (( ${#CAND_G2_OVR[@]} > 0 )); then
-      _git_grep_lit_files -i -n -E --no-color -e "$P_OVR" -- "${CAND_G2_OVR[@]}" >"$_SCAN_TMP/g2_ovr_o"
-      _git_grep_lit_files -n -E --no-color -e "$P_J" -- "${CAND_G2_OVR[@]}" >"$_SCAN_TMP/g2_ovr_j"
+      _git_grep_lit_files -i -n -E --no-color \( "${P_OVR_PRE[@]}" \) --and -e "$P_OVR" -- "${CAND_G2_OVR[@]}" >"$_SCAN_TMP/g2_ovr_o"
+      _git_grep_lit_files -n -E --no-color -e 'J' --and -e "$P_J" -- "${CAND_G2_OVR[@]}" >"$_SCAN_TMP/g2_ovr_j"
     fi
     if (( ${#CAND_G2_OVR_ALLOW[@]} > 0 )); then
-      _git_grep_lit_files -i -l -z -E -e "$P_OVR" -- "${CAND_G2_OVR_ALLOW[@]}" >"$_SCAN_TMP/g2_ovr_hit_o"
-      _git_grep_lit_files -l -z -E -e "$P_J" -- "${CAND_G2_OVR_ALLOW[@]}" >"$_SCAN_TMP/g2_ovr_hit_j"
+      _git_grep_lit_files -i -l -z -E \( "${P_OVR_PRE[@]}" \) --and -e "$P_OVR" -- "${CAND_G2_OVR_ALLOW[@]}" >"$_SCAN_TMP/g2_ovr_hit_o"
+      _git_grep_lit_files -l -z -E -e 'J' --and -e "$P_J" -- "${CAND_G2_OVR_ALLOW[@]}" >"$_SCAN_TMP/g2_ovr_hit_j"
     fi
   ) & _PIDS+=($!)
 
@@ -701,7 +717,7 @@ PY
       _git_grep_lit_files -i -n -E --no-color -e "$P_TF_BASTION" -- "${CAND_G2_TF[@]}" >"$_SCAN_TMP/g2_tf_bastion"
     fi
     if (( ${#CAND_G2_ROLE[@]} > 0 )); then
-      _git_grep_lit_files -n -E --no-color -e "$P_ROLE" -e "$P_HJUMP" -- "${CAND_G2_ROLE[@]}" >"$_SCAN_TMP/g2_role"
+      _git_grep_lit_files -n -E --no-color -e "ju""mp" --and \( -e "$P_ROLE" -e "$P_HJUMP" \) -- "${CAND_G2_ROLE[@]}" >"$_SCAN_TMP/g2_role"
     fi
   ) & _PIDS+=($!)
 else
@@ -736,7 +752,7 @@ else
   (_git_grep --untracked -I -i -n -E --no-color -e "$P_TF_BASTION" -- '*.tf' '*.tftest.hcl' '*.tf.json' >"$_SCAN_TMP/g2_tf_bastion") & _PIDS+=($!)
   (git -C "$ROOT" ls-files --cached --others --exclude-standard -- '*.tf' '*.tftest.hcl' '*.tf.json' '*.test.sh' | wc -l | tr -d ' ' >"$_SCAN_TMP/g2_census_scanned") & _PIDS+=($!)
   (_git_grep --untracked -I -n -E --no-color -e "$P_ROLE" -e "$P_HJUMP" -- '*.tf' '*.tftest.hcl' '*.tf.json' '*.test.sh' >"$_SCAN_TMP/g2_role") & _PIDS+=($!)
-  (_git_grep --untracked -I -l -F -e '--rehearsal-via' -- . ':(exclude)knowledge-base/**' ':(exclude)*.md' \
+  (_git_grep --untracked -I -l -F -e "$P_G8" -- . ':(exclude)knowledge-base/**' ':(exclude)*.md' \
     | LC_ALL=C sort >"$_SCAN_TMP/g8_all") & _PIDS+=($!)
 fi
 

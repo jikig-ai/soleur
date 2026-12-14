@@ -19,7 +19,6 @@ TARGET_SUITE="tests/scripts/no-tofu-ssh-mutation"
 PREF_LEG_1B="7"
 PREF_ART="suite-timings-scripts-6"
 OTHER_ART="suite-timings-scripts-0"
-FALLBACK_ART="suite-timings-scripts-11"
 
 pass=0
 fail=0
@@ -70,10 +69,11 @@ set -u
 printf '%s\n' "$*" >> "$FIXTURE_DIR/calls.log"
 jqargs=()
 api_args=()
+saw_paginate=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --jq) jqargs+=("$2"); shift 2 ;;
-    --paginate) shift ;;
+    --paginate) saw_paginate=1; shift ;;
     api) shift ;;
     -f|-F|-X|--method|--field|--raw-field)
       echo "STUB-UNEXPECTED-FLAG: $1" >> "$FIXTURE_DIR/calls.log"
@@ -99,6 +99,11 @@ case "$url" in
   "repos/jikig-ai/soleur/actions/workflows/ci.yml/runs?event=merge_group&status=completed&per_page=100")
     target="$FIXTURE_DIR/runs.json" ;;
   repos/jikig-ai/soleur/actions/runs/[0-9]*/artifacts\?per_page=100)
+    if [[ "$saw_paginate" -ne 1 || "${#jqargs[@]}" -gt 0 ]]; then
+      echo "STUB-UNEXPECTED-PAGINATE-OR-JQ: paginate=$saw_paginate jq=${#jqargs[@]}" >> "$FIXTURE_DIR/calls.log"
+      [ -t 0 ] || cat >/dev/null
+      exit 64
+    fi
     id="$(printf '%s' "$url" | sed -nE 's#.*/runs/([0-9]+)/artifacts\?per_page=100$#\1#p')"
     target="$FIXTURE_DIR/arts-$id.json" ;;
   repos/jikig-ai/soleur/actions/artifacts/[0-9]*/zip)
@@ -261,13 +266,16 @@ rc=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc=$?
 out="$(cat "$FIXTURE_DIR/out.log")"
 zip_downloads="$(grep -c '/artifacts/.*/zip' "$FIXTURE_DIR/calls.log" || true)"
 unexpected_calls="$(grep -c 'STUB-UNEXPECTED' "$FIXTURE_DIR/calls.log" || true)"
+art_calls="$(grep -E '/actions/runs/.*/artifacts' "$FIXTURE_DIR/calls.log" | grep -vc '/zip' || true)"
+art_paginated="$(grep -E '/actions/runs/.*/artifacts' "$FIXTURE_DIR/calls.log" | grep -v '/zip' | grep -c -- '--paginate' || true)"
 cases=$((cases + 1))
 if [[ "$rc" -eq 0 && "$out" == *"PASS:"* && "$out" == *"median=180000ms"* && "$out" == *"max=299999ms"* \
    && "$out" == *"9106"* && "$out" != *"9100"* && "$out" != *"9107"* && "$out" != *"9108"* \
-   && "$zip_downloads" -eq 5 && "$unexpected_calls" -eq 0 ]]; then
-  ok "PASS boundary (median=180000ms, max=299999ms, repriced measured, 5 zips, failed/pre-merge/6th ignored)"
+   && "$zip_downloads" -eq 5 && "$unexpected_calls" -eq 0 \
+   && "$art_calls" -gt 0 && "$art_calls" -eq "$art_paginated" ]]; then
+  ok "PASS boundary (median=180000ms, max=299999ms, repriced measured, 5 zips, all paginated, failed/pre-merge/6th ignored)"
 else
-  bad "PASS boundary failed: rc=$rc zips=$zip_downloads unexp=$unexpected_calls out=[$out]"
+  bad "PASS boundary failed: rc=$rc zips=$zip_downloads unexp=$unexpected_calls pag=$art_paginated/$art_calls out=[$out]"
 fi
 
 # --- Case 2: FAIL on max == 300000 (strict < 300000) EVEN WITH stale suite-durations.tsv -------
@@ -285,8 +293,10 @@ else
   bad "FAIL max==300000 failed: rc=$rc out=[$out]"
 fi
 
-# --- Case 3: FAIL on median == 180001 (all runs < 300000) --------------------------------------
+# --- Case 3: FAIL on median == 180001 (all runs < 300000) EVEN WITH missing durations file -----
+# Deleting suite-durations.tsv here pins exit-1 precedence over exit-3.
 setup
+rm -f "$FIXTURE_DIR/scripts/suite-durations.tsv"
 mk_pr "closed" '"2099-06-01T12:00:00Z"'
 mk_runs "9215|2099-06-06T00:00:00Z" "9214|2099-06-05T00:00:00Z" "9213|2099-06-04T00:00:00Z" "9212|2099-06-03T00:00:00Z" "9211|2099-06-02T00:00:00Z"
 mk_ok_run 9215 100000; mk_ok_run 9214 150000; mk_ok_run 9213 180001; mk_ok_run 9212 200000; mk_ok_run 9211 210000
@@ -294,12 +304,12 @@ rc=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc=$?
 out="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
 if [[ "$rc" -eq 1 && "$out" == *"FAIL:"* && "$out" == *"median=180001ms"* ]]; then
-  ok "FAIL on median == 180001ms despite max < 300000ms"
+  ok "FAIL on median == 180001ms despite max < 300000ms (precedes missing suite-durations.tsv exit-3)"
 else
   bad "FAIL median==180001 failed: rc=$rc out=[$out]"
 fi
 
-# --- Case 4: ACTION REQUIRED (rc=5) when timing passes but suite-durations.tsv stale 337702 ----
+# --- Case 4: ACTION REQUIRED (rc=5) when timing passes but suite-durations.tsv stale (337702 & 180001) ---
 setup
 set_durations "$(printf '# stale\n%s\t337702\tmeasured\n' "$TARGET_SUITE")"
 mk_pr "closed" '"2099-06-01T12:00:00Z"'
@@ -308,12 +318,17 @@ mk_ok_run 9225 65000; mk_ok_run 9224 70000; mk_ok_run 9223 75000; mk_ok_run 9222
 rc=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc=$?
 out="$(cat "$FIXTURE_DIR/out.log")"
 out_bytes="$(wc -c < "$FIXTURE_DIR/out.log" | tr -d ' ')"
+set_durations "$(printf '# boundary\n%s\t180001\tmeasured\n' "$TARGET_SUITE")"
+rc_b=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_b=$?
+out_b="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
 if [[ "$rc" -eq 5 && "$out" == *"ACTION REQUIRED:"* && "$out" == *"337702ms"* \
-   && "$out" == *"9225"* && "$out" == *"9221"* && "$out_bytes" -lt 4096 ]]; then
-  ok "ACTION REQUIRED (rc=5) on stale 337702ms measured row (<4KB summary with 5 run IDs)"
+   && "$out" == *"--runs 5 --write"* && "$out" == *"--incremental --durations"* \
+   && "$out" == *"9225"* && "$out" == *"9221"* && "$out_bytes" -lt 4096 \
+   && "$rc_b" -eq 5 && "$out_b" == *"ACTION REQUIRED:"* && "$out_b" == *"180001ms"* ]]; then
+  ok "ACTION REQUIRED (rc=5) on stale 337702ms & boundary 180001ms measured rows (<4KB, valid CLI)"
 else
-  bad "ACTION REQUIRED stale case failed: rc=$rc bytes=$out_bytes out=[$out]"
+  bad "ACTION REQUIRED stale/boundary failed: rc=$rc rc_b=$rc_b bytes=$out_bytes out=[$out] out_b=[$out_b]"
 fi
 
 # --- Case 5: ACTION REQUIRED (rc=5) when src is floor or estimate ------------------------------
@@ -323,13 +338,16 @@ mk_pr "closed" '"2099-06-01T12:00:00Z"'
 mk_runs "9235|2099-06-06T00:00:00Z" "9234|2099-06-05T00:00:00Z" "9233|2099-06-04T00:00:00Z" "9232|2099-06-03T00:00:00Z" "9231|2099-06-02T00:00:00Z"
 mk_ok_run 9235 65000; mk_ok_run 9234 70000; mk_ok_run 9233 75000; mk_ok_run 9232 80000; mk_ok_run 9231 85000
 rc_fl=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_fl=$?
+out_fl="$(cat "$FIXTURE_DIR/out.log")"
 set_durations "$(printf '# estimate\n%s\t90000\testimate\n' "$TARGET_SUITE")"
 rc_es=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_es=$?
+out_es="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
-if [[ "$rc_fl" -eq 5 && "$rc_es" -eq 5 ]]; then
+if [[ "$rc_fl" -eq 5 && "$out_fl" == *"ACTION REQUIRED:"* && "$out_fl" == *"(floor)"* \
+   && "$rc_es" -eq 5 && "$out_es" == *"ACTION REQUIRED:"* && "$out_es" == *"(estimate)"* ]]; then
   ok "ACTION REQUIRED (rc=5) when suite-durations.tsv src is floor or estimate"
 else
-  bad "ACTION REQUIRED floor/estimate failed: rc_fl=$rc_fl rc_es=$rc_es"
+  bad "ACTION REQUIRED floor/estimate failed: rc_fl=$rc_fl out_fl=[$out_fl] rc_es=$rc_es out_es=[$out_es]"
 fi
 
 # --- Case 6: PR #14184 still open -> NOT YET (rc=2) --------------------------------------------
@@ -444,13 +462,16 @@ mk_runs "9701|2099-06-02T00:00:00Z"
 mk_arts 9701 "970101:$PREF_ART"
 mk_zip_corrupt 970101
 rc_c=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_c=$?
+out_c="$(cat "$FIXTURE_DIR/out.log")"
 mk_zip_no_tsv 970101
 rc_m=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_m=$?
+out_m="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
-if [[ "$rc_c" -eq 3 && "$rc_m" -eq 3 ]]; then
-  ok "corrupt zip & missing suite-timings.tsv -> CANNOT ESTABLISH (rc=3)"
+if [[ "$rc_c" -eq 3 && "$out_c" == *"corrupt or missing suite-timings.tsv"* \
+   && "$rc_m" -eq 3 && "$out_m" == *"corrupt or missing suite-timings.tsv"* ]]; then
+  ok "corrupt zip & missing suite-timings.tsv -> CANNOT ESTABLISH (rc=3, exact diagnostic)"
 else
-  bad "corrupt/missing zip failed: rc_c=$rc_c rc_m=$rc_m"
+  bad "corrupt/missing zip failed: rc_c=$rc_c out_c=[$out_c] rc_m=$rc_m out_m=[$out_m]"
 fi
 
 # --- Case 13: gh api failure -> CANNOT ESTABLISH (rc=3) ----------------------------------------
@@ -459,57 +480,73 @@ setup
 rc=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc=$?
 out="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
-if [[ "$rc" -eq 3 && "$out" == *"CANNOT ESTABLISH"* ]]; then
+if [[ "$rc" -eq 3 && "$out" == *"CANNOT ESTABLISH: gh api pulls/14184 failed"* ]]; then
   ok "gh api failure -> CANNOT ESTABLISH (rc=3)"
 else
   bad "gh api failure case failed: rc=$rc out=[$out]"
 fi
 
-# --- Case 14: Absent/missing-row/duplicate/0ms/unknown-src suite-durations.tsv -> rc=3 ---------
+# --- Case 14: Absent/missing-row/duplicate/2-col/0ms/unknown-src suite-durations.tsv -> rc=3 ---
 setup
 mk_pr "closed" '"2099-06-01T00:00:00Z"'
 mk_runs "9805|2099-06-06T00:00:00Z" "9804|2099-06-05T00:00:00Z" "9803|2099-06-04T00:00:00Z" "9802|2099-06-03T00:00:00Z" "9801|2099-06-02T00:00:00Z"
 mk_ok_run 9805 60000; mk_ok_run 9804 60000; mk_ok_run 9803 60000; mk_ok_run 9802 60000; mk_ok_run 9801 60000
 rm -f "$FIXTURE_DIR/scripts/suite-durations.tsv"
-rc_abs=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_abs=$?
+rc_abs=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_abs=$?; out_abs="$(cat "$FIXTURE_DIR/out.log")"
 set_durations "$(printf '# empty\nother-suite\t1000\tmeasured\n')"
-rc_mis=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_mis=$?
+rc_mis=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_mis=$?; out_mis="$(cat "$FIXTURE_DIR/out.log")"
 set_durations "$(printf '%s\t60000\tmeasured\n%s\t70000\tmeasured\n' "$TARGET_SUITE" "$TARGET_SUITE")"
-rc_dup=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_dup=$?
+rc_dup=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_dup=$?; out_dup="$(cat "$FIXTURE_DIR/out.log")"
+set_durations "$(printf '%s\t60000\n' "$TARGET_SUITE")"
+rc_col=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_col=$?; out_col="$(cat "$FIXTURE_DIR/out.log")"
 set_durations "$(printf '%s\t0\tmeasured\n' "$TARGET_SUITE")"
-rc_zero=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_zero=$?
+rc_zero=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_zero=$?; out_zero="$(cat "$FIXTURE_DIR/out.log")"
 set_durations "$(printf '%s\t60000\tbogus\n' "$TARGET_SUITE")"
-rc_src=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_src=$?
+rc_src=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_src=$?; out_src="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
-if [[ "$rc_abs" -eq 3 && "$rc_mis" -eq 3 && "$rc_dup" -eq 3 && "$rc_zero" -eq 3 && "$rc_src" -eq 3 ]]; then
-  ok "suite-durations.tsv absent/missing-row/duplicate/0ms/unknown-src -> CANNOT ESTABLISH (rc=3)"
+if [[ "$rc_abs" -eq 3 && "$out_abs" == *"not readable"* \
+   && "$rc_mis" -eq 3 && "$out_mis" == *"ERR missing"* \
+   && "$rc_dup" -eq 3 && "$out_dup" == *"ERR duplicate"* \
+   && "$rc_col" -eq 3 && "$out_col" == *"ERR malformed"* \
+   && "$rc_zero" -eq 3 && "$out_zero" == *"ERR bad-ms"* \
+   && "$rc_src" -eq 3 && "$out_src" == *"ERR unknown-src"* ]]; then
+  ok "suite-durations.tsv absent/missing/duplicate/2-col/0ms/unknown-src -> CANNOT ESTABLISH (rc=3, exact reasons)"
 else
-  bad "suite-durations.tsv validation failed: abs=$rc_abs mis=$rc_mis dup=$rc_dup zero=$rc_zero src=$rc_src"
+  bad "suite-durations.tsv validation failed: abs=$rc_abs mis=$rc_mis dup=$rc_dup col=$rc_col zero=$rc_zero src=$rc_src"
 fi
 
-# --- Case 15: Missing GH_TOKEN or unset/bad SOLEUR_FT_EARLIEST -> NOT YET (rc=2) ---------------
+# --- Case 15: Missing GH_TOKEN & unset/non-canonical/invalid-calendar SOLEUR_FT_EARLIEST -> rc=2 -
 setup
-rc_tok=0; TEST_GH_TOKEN="" SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_tok=$?
-rc_uns=0; SOLEUR_FT_EARLIEST="" run_probe || rc_uns=$?
-rc_bad=0; SOLEUR_FT_EARLIEST="2099-06-01" run_probe || rc_bad=$?
+rc_tok=0; TEST_GH_TOKEN="" SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_tok=$?; out_tok="$(cat "$FIXTURE_DIR/out.log")"
+rc_uns=0; SOLEUR_FT_EARLIEST="" run_probe || rc_uns=$?; out_uns="$(cat "$FIXTURE_DIR/out.log")"
+rc_bad=0; SOLEUR_FT_EARLIEST="2099-06-01" run_probe || rc_bad=$?; out_bad="$(cat "$FIXTURE_DIR/out.log")"
+rc_cal=0; SOLEUR_FT_EARLIEST="2099-02-30T00:00:00Z" run_probe || rc_cal=$?; out_cal="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
-if [[ "$rc_tok" -eq 2 && "$rc_uns" -eq 2 && "$rc_bad" -eq 2 ]]; then
-  ok "missing GH_TOKEN and unset/non-canonical SOLEUR_FT_EARLIEST -> NOT YET (rc=2)"
+if [[ "$rc_tok" -eq 2 && "$out_tok" == *"GH_TOKEN not set"* \
+   && "$rc_uns" -eq 2 && "$out_uns" == *"SOLEUR_FT_EARLIEST unset"* \
+   && "$rc_bad" -eq 2 && "$out_bad" == *"not canonical ISO-8601 UTC"* \
+   && "$rc_cal" -eq 2 && "$out_cal" == *"not a valid calendar UTC timestamp"* ]]; then
+  ok "missing GH_TOKEN and unset/non-canonical/invalid-calendar SOLEUR_FT_EARLIEST -> NOT YET (rc=2, exact reasons)"
 else
-  bad "prereq validation failed: tok=$rc_tok uns=$rc_uns bad=$rc_bad"
+  bad "prereq validation failed: tok=$rc_tok uns=$rc_uns bad=$rc_bad cal=$rc_cal"
 fi
 
 # --- Case 16: Zip download cap (60) reached before MIN_RUNS -> NOT YET (rc=2) ------------------
+# 6 runs x 12 artifacts each = 72 total (hits cap 60 on run 6 with 54 fewer gh/jq cycles).
 setup
 mk_pr "closed" '"2099-06-01T00:00:00Z"'
 run_specs=()
-for i in $(seq 1 65); do
+for i in 1 2 3 4 5 6; do
   rid=$((99000 + i))
-  day=$(( (i % 20) + 2 ))
-  day_pad="$(printf '%02d' "$day")"
+  day_pad="$(printf '%02d' $((i + 1)))"
   run_specs+=("${rid}|2099-06-${day_pad}T00:00:00Z")
-  mk_arts "$rid" "${rid}01:$FALLBACK_ART"
-  mk_zip "${rid}01" "$(printf 'other-suite\t100\ttmp_delta=0\n')"
+  art_args=()
+  for leg in 0 1 2 3 4 5 6 7 8 9 10 11; do
+    aid=$((rid * 100 + leg))
+    art_args+=("${aid}:suite-timings-scripts-${leg}")
+    mk_zip "$aid" "$(printf 'other-suite\t100\ttmp_delta=0\n')"
+  done
+  mk_arts "$rid" "${art_args[@]}"
 done
 mk_runs "${run_specs[@]}"
 rc=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc=$?
@@ -521,16 +558,25 @@ else
   bad "zip cap case failed: rc=$rc out=[$out]"
 fi
 
-# --- Case 17: Rule A xtrace refusal with GH_TOKEN set -> exit 78 -------------------------------
+# --- Case 17: Rule A xtrace refusal across all 3 GitHub token vars + zero sentinel leakage -----
 setup
-rc=0
-env -i "PATH=$FIXTURE_DIR/bin:$PATH" "GH_TOKEN=dummy" bash -x "$STAGED_PROBE" </dev/null > "$FIXTURE_DIR/out.log" 2>&1 || rc=$?
-out="$(cat "$FIXTURE_DIR/out.log")"
+_xt_ok=1
+_xt_detail=""
+for _tokvar in GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN; do
+  _sentinel="tok-sentinel-${_tokvar}-987654"
+  _xt_rc=0
+  env -i "PATH=$FIXTURE_DIR/bin:$PATH" "${_tokvar}=${_sentinel}" bash -x "$STAGED_PROBE" </dev/null > "$FIXTURE_DIR/out.log" 2>&1 || _xt_rc=$?
+  _xt_out="$(cat "$FIXTURE_DIR/out.log")"
+  if [[ "$_xt_rc" -ne 78 || "$_xt_out" != *"refusing to trace"* || "$_xt_out" == *"$_sentinel"* ]]; then
+    _xt_ok=0
+    _xt_detail="${_xt_detail} ${_tokvar}:rc=${_xt_rc}"
+  fi
+done
 cases=$((cases + 1))
-if [[ "$rc" -eq 78 && "$out" == *"refusing to trace"* ]]; then
-  ok "Rule A xtrace refusal with live token -> exit 78"
+if [[ "$_xt_ok" -eq 1 ]]; then
+  ok "Rule A xtrace refusal across GH_TOKEN/GITHUB_TOKEN/GH_ENTERPRISE_TOKEN -> exit 78 (zero token leak)"
 else
-  bad "xtrace refusal failed: rc=$rc out=[$out]"
+  bad "xtrace refusal failed:${_xt_detail}"
 fi
 
 # --- ADR-193 accounting conservation (MUST precede MIN_CASES; unquoted $((pass + fail))) -------

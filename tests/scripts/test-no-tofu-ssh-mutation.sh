@@ -88,6 +88,7 @@
 #
 # Env: NO_TOFU_SRC  tree to copy (default: this repo's toplevel).
 set -euo pipefail
+unset NO_TOFU_SCANNER
 
 export TMPDIR="${TMPDIR:-/var/tmp}"
 SRC="${NO_TOFU_SRC:-$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)}"
@@ -142,11 +143,15 @@ _MODIFIED_FILES=()
 declare -A _MODIFIED_SET=()
 
 _record_new_dirs() {
-  local _d
+  local _d _i
+  local -a _chain=()
   _d="$(dirname "$1")"
   while [[ "$_d" != "." && "$_d" != "/" && ! -d "$COPY/$_d" ]]; do
-    _PLANTED_DIRS+=("$_d")
+    _chain+=("$_d")
     _d="$(dirname "$_d")"
+  done
+  for (( _i=${#_chain[@]}-1; _i>=0; _i-- )); do
+    _PLANTED_DIRS+=("${_chain[$_i]}")
   done
 }
 
@@ -188,12 +193,14 @@ _track_edit() {
 }
 
 _restore() {
-  local _f _d
+  local _f _i
   if (( ${#_PLANTED_FILES[@]} > 0 )); then
     for _f in "${_PLANTED_FILES[@]}"; do rm -f "$COPY/$_f"; done
   fi
   if (( ${#_PLANTED_DIRS[@]} > 0 )); then
-    for _d in "${_PLANTED_DIRS[@]}"; do rmdir "$COPY/$_d" 2>/dev/null || true; done
+    for (( _i=${#_PLANTED_DIRS[@]}-1; _i>=0; _i-- )); do
+      rmdir "$COPY/${_PLANTED_DIRS[$_i]}" 2>/dev/null || true
+    done
   fi
   if (( ${#_MODIFIED_FILES[@]} > 0 )); then
     GIT_LITERAL_PATHSPECS=1 git -C "$COPY" checkout -q -- "${_MODIFIED_FILES[@]}"
@@ -239,11 +246,22 @@ if [[ "${CI:-}" == "true" ]]; then
   fi
 fi
 
-# Baseline: the unmutated copy must be green.
-if ! _check_pass; then
-  echo "FAIL: baseline copy is RED, so no mutation row can be interpreted. Guard output:" >&2
-  sed 's/^/    /' "$WORK/out" >&2
-  exit 1
+# Baseline: the unmutated copy must be green. Pin NO_TOFU_SCANNER=rg when ripgrep is present so
+# PARITY-baseline can never degrade into a tautological git-vs-git comparison.
+if (( _HAS_RG )); then
+  _base_ok=0
+  NO_TOFU_SCANNER=rg _run_guard || _base_ok=$?
+  if (( _base_ok != 0 )); then
+    echo "FAIL: baseline copy is RED under NO_TOFU_SCANNER=rg, so no mutation row can be interpreted. Guard output:" >&2
+    sed 's/^/    /' "$WORK/out" >&2
+    exit 1
+  fi
+else
+  if ! _check_pass; then
+    echo "FAIL: baseline copy is RED, so no mutation row can be interpreted. Guard output:" >&2
+    sed 's/^/    /' "$WORK/out" >&2
+    exit 1
+  fi
 fi
 cp "$WORK/out" "$WORK/baseline-rg.out"
 _report "baseline (unmutated copy) -> PASS" ok
@@ -581,6 +599,14 @@ fi
 _restore
 
 # ── Differential rg-vs-git parity, fail-closed scanner, symlink & long-line rows (#13881) ────────
+# 1-file tracked mini-repo so SCAN-auto-fallback, SCAN-auto-selects-rg, SCAN-rg-stage1-error, and
+# PERF-longline exercise Stage-1 rg non-vacuously without full-repo timing noise.
+MINI="$WORK/mini"
+mkdir -p "$MINI"
+git -C "$MINI" init -q
+printf 'ssh -o %s=no host true\n' "$SHKC" > "$MINI/mini-hit.sh"
+git -C "$MINI" add -A >/dev/null 2>&1
+
 # SCAN-invalid: unknown NO_TOFU_SCANNER value must fail closed (rc >= 2).
 _sc_rc=0
 NO_TOFU_SCANNER=bogus NO_TOFU_ROOT="$EMPTY" bash "$GUARD" >"$WORK/out" 2>&1 || _sc_rc=$?
@@ -590,11 +616,36 @@ else
   _report "SCAN-invalid bogus NO_TOFU_SCANNER" bad "(rc=$_sc_rc)"; sed 's/^/    /' "$WORK/out" >&2
 fi
 
-# Fake ugrep shim & rg-excluded bin dir for SCAN-rg-missing and SCAN-auto-fallback.
-mkdir -p "$WORK/ugrep-bin" "$WORK/no-rg-bin"
-printf '#!/usr/bin/env bash\nprintf "ugrep 6.0.0\\n"\n' > "$WORK/ugrep-bin/rg"
+# Shims: (a) ugrep-bin/rg rejects --version as ugrep and exits 99 on any scan call (kills never-fallback mutant);
+# (b) no-rg-bin excludes rg entirely; (c) stage1-err-bin/rg passes --version as ripgrep and exits 2 on scan;
+# (d) rec-rg-bin/rg records invocation and execs real rg (kills always-git mutant).
+mkdir -p "$WORK/ugrep-bin" "$WORK/no-rg-bin" "$WORK/stage1-err-bin" "$WORK/rec-rg-bin"
+cat > "$WORK/ugrep-bin/rg" <<'SHIM'
+#!/usr/bin/env bash
+for _a in "$@"; do
+  if [[ "$_a" == "--version" ]]; then
+    printf 'ugrep 6.0.0\n'
+    exit 0
+  fi
+done
+exit 99
+SHIM
 chmod +x "$WORK/ugrep-bin/rg"
-for _tool in bash git python3 awk sed grep sort cat wc tr mktemp rm dirname head cut env nproc; do
+
+cat > "$WORK/stage1-err-bin/rg" <<'SHIM'
+#!/usr/bin/env bash
+for _a in "$@"; do
+  if [[ "$_a" == "--version" ]]; then
+    printf 'ripgrep 14.0.0\n'
+    exit 0
+  fi
+done
+printf 'simulated stage-1 I/O error\n' >&2
+exit 2
+SHIM
+chmod +x "$WORK/stage1-err-bin/rg"
+
+for _tool in bash git python3 awk sed grep sort cat wc tr mktemp rm dirname head cut env nproc sysctl; do
   _tpath="$(command -v "$_tool" 2>/dev/null || true)"
   [[ -n "$_tpath" ]] && ln -sf "$_tpath" "$WORK/no-rg-bin/$_tool"
 done
@@ -616,15 +667,54 @@ else
 fi
 
 _sc_rc=0
-PATH="$WORK/ugrep-bin:$PATH" NO_TOFU_SCANNER=auto NO_TOFU_ROOT="$EMPTY" bash "$GUARD" >"$WORK/out" 2>&1 || _sc_rc=$?
-if (( _sc_rc == 1 )) && grep -qF "scanned files: 0" "$WORK/out"; then
-  _report "SCAN-auto-fallback ugrep shim degrades cleanly to git on empty repo (rc=1)" ok
+PATH="$WORK/ugrep-bin:$PATH" NO_TOFU_SCANNER=auto NO_TOFU_ROOT="$MINI" \
+  NO_TOFU_MIN_FILES=0 NO_TOFU_DIAL_MIN_FILES=0 NO_TOFU_CENSUS_MIN_FILES=0 \
+  NO_TOFU_MIN_BRIDGE_JOBS=0 NO_TOFU_MIN_BASH_BRIDGE_STEPS=0 \
+  bash "$GUARD" >"$WORK/out" 2>&1 || _sc_rc=$?
+if (( _sc_rc == 1 )) && grep -qF "mini-hit.sh: 1 unpinned SSH host-key hit(s)" "$WORK/out"; then
+  _report "SCAN-auto-fallback ugrep shim falls back to git on 1-file repo (rc=1, mini-hit.sh caught)" ok
 else
-  _report "SCAN-auto-fallback ugrep shim degrades cleanly to git" bad "(rc=$_sc_rc)"; sed 's/^/    /' "$WORK/out" >&2
+  _report "SCAN-auto-fallback ugrep shim falls back to git" bad "(rc=$_sc_rc)"; sed 's/^/    /' "$WORK/out" >&2
+fi
+
+_sc_rc=0
+PATH="$WORK/stage1-err-bin:$PATH" NO_TOFU_SCANNER=rg NO_TOFU_ROOT="$MINI" \
+  NO_TOFU_MIN_FILES=0 NO_TOFU_DIAL_MIN_FILES=0 NO_TOFU_CENSUS_MIN_FILES=0 \
+  NO_TOFU_MIN_BRIDGE_JOBS=0 NO_TOFU_MIN_BASH_BRIDGE_STEPS=0 \
+  bash "$GUARD" >"$WORK/out" 2>&1 || _sc_rc=$?
+if (( _sc_rc == 2 )) && grep -qF "stage-1 rg" "$WORK/out"; then
+  _report "SCAN-rg-stage1-error Stage-1 rg rc=2 fails closed (rc=2)" ok
+else
+  _report "SCAN-rg-stage1-error Stage-1 rg rc=2 fails closed" bad "(rc=$_sc_rc)"; sed 's/^/    /' "$WORK/out" >&2
 fi
 
 if (( _HAS_RG )); then
-  # PARITY-baseline (1x git, reusing baseline rg stdout): exact byte-for-byte stdout equality.
+  _REAL_RG="$(command -v rg)"
+  cat > "$WORK/rec-rg-bin/rg" <<SHIM
+#!/usr/bin/env bash
+for _a in "\$@"; do
+  if [[ "\$_a" == "--version" ]]; then
+    exec "$_REAL_RG" "\$@"
+  fi
+done
+: > "$WORK/rg-invoked"
+exec "$_REAL_RG" "\$@"
+SHIM
+  chmod +x "$WORK/rec-rg-bin/rg"
+  rm -f "$WORK/rg-invoked"
+  _sc_rc=0
+  PATH="$WORK/rec-rg-bin:$PATH" NO_TOFU_SCANNER=auto NO_TOFU_ROOT="$MINI" \
+    NO_TOFU_MIN_FILES=0 NO_TOFU_DIAL_MIN_FILES=0 NO_TOFU_CENSUS_MIN_FILES=0 \
+    NO_TOFU_MIN_BRIDGE_JOBS=0 NO_TOFU_MIN_BASH_BRIDGE_STEPS=0 \
+    bash "$GUARD" >"$WORK/out" 2>&1 || _sc_rc=$?
+  if (( _sc_rc == 1 )) && [[ -f "$WORK/rg-invoked" ]] && grep -qF "mini-hit.sh: 1 unpinned SSH host-key hit(s)" "$WORK/out"; then
+    _report "SCAN-auto-selects-rg auto dispatches real rg on 1-file repo (rc=1, marker written)" ok
+  else
+    _report "SCAN-auto-selects-rg auto dispatches real rg" bad "(rc=$_sc_rc invoked=$([[ -f "$WORK/rg-invoked" ]] && echo yes || echo no))"
+    sed 's/^/    /' "$WORK/out" >&2
+  fi
+
+  # PARITY-baseline (1x git, reusing pinned NO_TOFU_SCANNER=rg baseline stdout): byte-identical stdout.
   _pg_rc=0
   NO_TOFU_SCANNER=git bash "$GUARD" >"$WORK/baseline-git.out" 2>&1 || _pg_rc=$?
   if (( _pg_rc == 0 )) && cmp -s "$WORK/baseline-rg.out" "$WORK/baseline-git.out"; then
@@ -634,11 +724,12 @@ if (( _HAS_RG )); then
     diff -u "$WORK/baseline-git.out" "$WORK/baseline-rg.out" | head -n 40 | sed 's/^/    /' >&2 || true
   fi
 
-  # PARITY-multi-red (1x rg vs 1x git across 7 simultaneous violation classes).
+  # PARITY-multi-red (1x rg vs 1x git across 8 simultaneous violation classes, incl. root `-`).
   _plant scripts/zz-par-g1.sh "ssh -o ${SHKC}=no host true"
   _plant scripts/zz-par-g2.sh "ssh -""W 10.0.1.11:22 -""o Port=2222 jump"
   _plant scripts/zz-par-g8.sh "bash write-ssh-config.sh ${RHF} web-2"
   _plant 'scripts/zz-glob-[id]/evil.sh' "ssh -o ${SHKC}=no host true"
+  _plant "-" "ssh -o ${SHKC}=no host true"
   _plant_prepare scripts/zz-par-bom.sh
   _plant_prepare scripts/zz-par-nul8k.sh
   python3 -I - "$COPY/scripts/zz-par-bom.sh" "$COPY/scripts/zz-par-nul8k.sh" "$SHKC" <<'PY'
@@ -662,6 +753,7 @@ PY
     "scripts/zz-par-g2.sh" \
     "scripts/zz-par-g8.sh" \
     "scripts/zz-glob-[id]/evil.sh" \
+    "-: 1 unpinned SSH host-key hit(s)" \
     "scripts/zz-par-bom.sh" \
     "scripts/zz-par-nul8k.sh" \
     "knowledge-base/zz-par-kb.tf"; do
@@ -670,41 +762,56 @@ PY
     fi
   done
   if (( _rg_rc == 1 && _gt_rc == 1 )) && [[ -z "$_par_missing" ]] && cmp -s "$WORK/par-rg.sorted" "$WORK/par-git.sorted"; then
-    _report "PARITY-multi-red rg vs git exact sorted diagnostics across 7 classes -> RED" ok
+    _report "PARITY-multi-red rg vs git exact sorted diagnostics across 8 classes -> RED" ok
   else
     _report "PARITY-multi-red rg vs git" bad "(rg_rc=$_rg_rc git_rc=$_gt_rc missing=[$_par_missing])"
     diff -u "$WORK/par-git.sorted" "$WORK/par-rg.sorted" | head -n 40 | sed 's/^/    /' >&2 || true
   fi
   _restore
 
-  # SYM-parity (non-vacuous): symlinks to dirs, hitting files, dangling targets, and tracked->symlink swap.
+  # SYM-parity (non-vacuous): leaf dir/file-hit/dangling/tracked-swap + ancestor-dir symlink swap
+  # (exercises ancestors_ok() where os.lstat on the leaf follows the intermediate symlink to S_ISREG).
   _plant_symlink scripts/zz-sym-dir ../apps/web-platform/infra
   _plant_symlink scripts/zz-sym-hit ../tests/scripts/test-no-tofu-ssh.sh
   _plant_symlink scripts/zz-sym-dangling /nonexistent-no-tofu-target
   _track_edit apps/web-platform/package.json
   rm -f "$COPY/apps/web-platform/package.json"
   ln -s ../../tests/scripts/test-no-tofu-ssh.sh "$COPY/apps/web-platform/package.json"
+  mkdir -p "$WORK/evil-ancestor-dir"
+  printf 'ssh -o %s=no host true\n' "$SHKC" > "$WORK/evil-ancestor-dir/sample-stream.ndjson"
+  _track_edit scripts/dogfood/fixtures/sample-stream.ndjson
+  rm -rf "$COPY/scripts/dogfood/fixtures"
+  ln -s "$WORK/evil-ancestor-dir" "$COPY/scripts/dogfood/fixtures"
   _sym_rc=0; NO_TOFU_SCANNER=rg bash "$GUARD" >"$WORK/out" 2>&1 || _sym_rc=$?
+  rm -f "$COPY/scripts/dogfood/fixtures"
   if (( _sym_rc == 0 )) && grep -qF "[ok] allow-list tests/scripts/test-no-tofu-ssh.sh = 5" "$WORK/out"; then
-    _report "SYM-parity non-vacuous symlinks (dir/file-hit/dangling/tracked-swap) -> PASS" ok
+    _report "SYM-parity non-vacuous symlinks (dir/file-hit/dangling/tracked-swap/ancestor-dir) -> PASS" ok
   else
     _report "SYM-parity non-vacuous symlinks" bad "(rc=$_sym_rc)"; sed 's/^/    /' "$WORK/out" >&2
   fi
   _restore
 
-  # PERF-longline: ~160 KB single line of benign flags ending in a Guard 1 hit must still RED fast.
+  # PERF-longline: ~160 KB single line of benign flags ending in a Guard 1 hit in an isolated 1-file
+  # repo so elapsed time measures only the long-line scan without full-repo or Guard-7 clock noise.
+  LONGLINE_REPO="$WORK/longline"
+  mkdir -p "$LONGLINE_REPO"
+  git -C "$LONGLINE_REPO" init -q
   _ll="-o ConnectTimeout=5 -p 8080 -j ACCEPT "
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do _ll="${_ll}${_ll}"; done
-  _plant scripts/zz-perf-longline.sh "${_ll}ssh -o ${SHKC}=no host"
+  printf '%sssh -o %s=no host\n' "$_ll" "$SHKC" > "$LONGLINE_REPO/zz-perf-longline.sh"
+  git -C "$LONGLINE_REPO" add -A >/dev/null 2>&1
   _ll_t0="$(date +%s)"
-  _ll_rc=0; NO_TOFU_SCANNER=rg bash "$GUARD" >"$WORK/out" 2>&1 || _ll_rc=$?
+  _ll_rc=0
+  NO_TOFU_SCANNER=rg NO_TOFU_ROOT="$LONGLINE_REPO" \
+    NO_TOFU_MIN_FILES=0 NO_TOFU_DIAL_MIN_FILES=0 NO_TOFU_CENSUS_MIN_FILES=0 \
+    NO_TOFU_MIN_BRIDGE_JOBS=0 NO_TOFU_MIN_BASH_BRIDGE_STEPS=0 \
+    bash "$GUARD" >"$WORK/out" 2>&1 || _ll_rc=$?
   _ll_dt=$(( $(date +%s) - _ll_t0 ))
-  if (( _ll_rc == 1 && _ll_dt < 10 )) && grep -qF "zz-perf-longline.sh" "$WORK/out"; then
-    _report "PERF-longline (~160KB single line -> RED in ${_ll_dt}s)" ok
+  if (( _ll_rc == 1 && _ll_dt < 5 )) && grep -qF "zz-perf-longline.sh" "$WORK/out"; then
+    _report "PERF-longline (~160KB single line in isolated repo -> RED in ${_ll_dt}s)" ok
   else
     _report "PERF-longline" bad "(rc=$_ll_rc elapsed=${_ll_dt}s)"; sed 's/^/    /' "$WORK/out" >&2
   fi
-  _restore
 fi
 
 # End-of-suite cleanliness invariant: proves targeted _restore left zero drift or stray files/dirs.

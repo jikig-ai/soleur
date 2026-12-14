@@ -116,9 +116,9 @@ if [[ -z "${MERGED_AT_EPOCH:-}" ]]; then
   echo "CANNOT ESTABLISH: PR #$PR_NUM merged_at '$PR_MERGED_AT' is not a valid canonical UTC timestamp." >&2
   exit 3
 fi
-EFFECTIVE_CUTOFF="$CUTOFF_EPOCH"
-if [[ "$MERGED_AT_EPOCH" -gt "$EFFECTIVE_CUTOFF" ]]; then
-  EFFECTIVE_CUTOFF="$MERGED_AT_EPOCH"
+EFFECTIVE_CUTOFF_ISO="$CUTOFF"
+if [[ "$MERGED_AT_EPOCH" -gt "$CUTOFF_EPOCH" ]]; then
+  EFFECTIVE_CUTOFF_ISO="$PR_MERGED_AT"
 fi
 
 WORK="$(mktemp -d)"
@@ -152,16 +152,17 @@ declare -a sample_ms=()
 
 while IFS=$'\t' read -r id created; do
   [[ "$id" =~ ^[0-9]+$ ]] || continue
-  created_epoch="$(iso_epoch "$created" || true)"
-  [[ -n "${created_epoch:-}" ]] || continue
-  [[ "$created_epoch" -le "$EFFECTIVE_CUTOFF" ]] && continue
+  # Canonical ISO-8601 UTC strings (YYYY-MM-DDTHH:MM:SSZ) compare lexicographically in pure bash.
+  [[ "$created" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || continue
+  [[ ! "$created" > "$EFFECTIVE_CUTOFF_ISO" ]] && continue
   examined=$((examined + 1))
 
   # Paginated artifact listing WITHOUT --jq (applied per page by gh), excluding expired
-  # artifacts, sorted preferred-leg-first then numeric leg ascending then newest attempt (-id).
+  # artifacts, deduplicated per artifact name to newest attempt (max_by(.id)), then sorted
+  # preferred-leg-first and numeric leg ascending.
   ARTS_TSV="$(gh api --paginate "repos/$REPO/actions/runs/$id/artifacts?per_page=100" \
               | jq -rs --arg pref "$PREFERRED_ART" \
-                '[.[].artifacts[] | select(.expired != true and (.name | test("^suite-timings-scripts-[0-9]+$"))) | {id: .id, name: .name}] | sort_by([(.name != $pref), (.name | ltrimstr("suite-timings-scripts-") | tonumber), -(.id)]) | .[] | [.id, .name] | @tsv')" \
+                '[.[].artifacts[] | select(.expired != true and (.name | test("^suite-timings-scripts-[0-9]+$"))) | {id: .id, name: .name}] | group_by(.name) | map(max_by(.id)) | sort_by([(.name != $pref), (.name | ltrimstr("suite-timings-scripts-") | tonumber)]) | .[] | [.id, .name] | @tsv')" \
     || { echo "CANNOT ESTABLISH: artifacts list for run $id unreadable" >&2; exit 3; }
   [[ -n "$ARTS_TSV" ]] || continue  # docs-only merge_group run (0 active timing artifacts)
 
@@ -191,9 +192,14 @@ try:
             print("CANNOT-READ")
             sys.exit(0)
         with fh:
+            max_bytes = 16 * 1024 * 1024
+            raw_bytes = fh.read(max_bytes + 1)
+            if len(raw_bytes) > max_bytes:
+                print("CANNOT-READ")
+                sys.exit(0)
             found_ms = None
             saw_skip = False
-            for raw in fh.read().decode("utf-8").splitlines():
+            for raw in raw_bytes.decode("utf-8").splitlines():
                 f = raw.split("\t")
                 if not f or f[0] != target:
                     continue
@@ -331,7 +337,7 @@ case "$dur_check" in
 esac
 
 if [[ "$dur_src" != "measured" || "$dur_ms" -gt "$MEDIAN_CAP_MS" ]]; then
-  echo "ACTION REQUIRED: 5 post-merge merge_group runs passed (median=${median_ms}ms <= ${MEDIAN_CAP_MS}ms, max=${max_ms}ms < ${MAX_CAP_MS}ms; runs: $summary), but scripts/suite-durations.tsv still records ${TARGET_SUITE}=${dur_ms}ms (${dur_src}). Reprice via ADR-242: python3 scripts/regenerate-shard-manifest.py --from-runs ${sample_ids[0]},${sample_ids[1]},${sample_ids[2]},${sample_ids[3]},${sample_ids[4]} --write (or update ${TARGET_SUITE} to ${median_ms} measured)."
+  echo "ACTION REQUIRED: $qualifying post-merge merge_group runs passed (median=${median_ms}ms <= ${MEDIAN_CAP_MS}ms, max=${max_ms}ms < ${MAX_CAP_MS}ms; runs: $summary), but scripts/suite-durations.tsv still records ${TARGET_SUITE}=${dur_ms}ms (${dur_src}). Reprice via ADR-242: python3 scripts/regenerate-shard-manifest.py --runs ${qualifying} --write (or update ${TARGET_SUITE} to ${median_ms} measured and run python3 scripts/regenerate-shard-manifest.py --incremental --durations scripts/suite-durations.tsv --write)."
   exit 5
 fi
 
