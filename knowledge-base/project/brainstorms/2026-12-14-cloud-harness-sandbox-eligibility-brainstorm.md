@@ -61,6 +61,8 @@ Capture this matrix, then obtain written vendor confirmations for the UNVERIFIED
 - **Cons:** serializes the build behind vendor timelines; confirmations may never arrive or arrive scoped too narrowly.
 
 ### D. Multi-harness routing engine (operator-proposed)
+
+> Expanded 2026-12-14: `knowledge-base/project/specs/feat-cloud-harness-sandbox-eligibility/exploration/approach-d-routing.md` (routing policy dimensions, per-route eligibility, failure modes, phased A→proto-D→full-D path).
 A routing layer selects the harness/model per task (e.g. cheap/fast tier for mechanical work, deep tier for judgment, failover on throttle/ban), along the lines of the existing semantic-tier precedent (ADR-053/ADR-110 tier maps).
 - **Pros:** resilience — a vendor ban/throttle degrades one route, not the whole tenant base (the single-user-incident shape CPO rated worst under pooling); task-fit and cost arbitrage across providers (DeepSeek/Gemini API price points vs frontier); routing *inside* the product is invisible to founders if kept unmarketed; de-risks any single UNVERIFIED cell by containing it to one route.
 - **Cons:** largest build by far (CTO: week+ substrate; per-harness decoy-credential gauntlets for six unmeasured harnesses; per-tenant egress profiles; pinned adapters for beta/preview harnesses); legal surface multiplies — every route is a distinct (harness × model) verdict cell to keep current as terms drift; quality variance across harnesses needs eval coverage per route; public "multi-harness" positioning is frozen by the Epic's competitive freeze (must stay invisible infrastructure, which limits marketing value); routing *policy* (cost vs quality vs data-residency per task class) is itself an undecided design.
@@ -87,7 +89,7 @@ A routing layer selects the harness/model per task (e.g. cheap/fast tier for mec
 
 - **Approach selection A/B/C/D** — parked per operator; multi-harness routing (D) to be explored with pros/cons before committing. (open)
 - Written confirmations: xAI Model 1 (Bundled Service vs competing-service bar); OpenAI BYOK API-key transfer reading (§3.3(g)); Anthropic §D.4 competing-product reading for an AI-CTO product. Draft pack (register + 3 letters + DeepSeek docs check) prepared 2026-12-14 at `knowledge-base/project/specs/feat-cloud-harness-sandbox-eligibility/vendor-confirmations/` — not sent; operator + counsel approval required first. (open)
-- DeepSeek EU posture: no DPA/ZDR text found in fetched English terms — unverified for EU B2B customer repos. Docs check only, no letter: the harness is MIT/self-hostable and Open Platform §1.1 already permits API integration for end users; the check decides only whether the DeepSeek *API* route may carry EU tenant data. (open)
+- DeepSeek EU posture: **docs check completed 2026-12-14 — DeepSeek API route excluded for EU tenant data.** CN Open Platform Privacy Policy §七.2 reserves training use on de-identified API inputs/outputs absent written agreement; no EU DPA/ZDR/transfer mechanism found. Harness remains usable self-hosted with other providers. Detail: `vendor-confirmations/deepseek-dpa-check.md`. (closed)
 - Routing policy, if D is chosen: which task classes route where, on what signals (cost/quality/latency/residency), and who owns the route table's legal currency as terms drift. (open, out of scope until D is selected)
 
 ## Domain Assessments
