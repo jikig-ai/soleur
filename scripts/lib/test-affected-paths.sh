@@ -1990,8 +1990,13 @@ AFFECTED_TESTS_SCRIPTS_GIT_DATA_KEYWARD_PRECONDITIONS_PATHS=(
 # runs its step bodies against stubs that source the readback lib and bearer-curl.
 AFFECTED_PLUGINS_SOLEUR_TEST_GIT_DATA_HOST_REBOOT_TEST_SH_PATHS=(
   ".github/workflows/git-data-host-reboot.yml"
+  "apps/web-platform/infra/git-data-luks-reopen.service"
+  "apps/web-platform/infra/keyward-enroll@.service"
   "plugins/soleur/test/git-data-host-reboot.test.sh"
   "scripts/lib/bearer-curl.sh"
+  "scripts/lib/betterstack-absence.sh"
+  "scripts/lib/betterstack-read-classify.sh"
+  "scripts/lib/betterstack-sources.sh"
   "scripts/lib/git-data-boot-signal-poll.sh"
   "scripts/lib/keyward-enroll-readback.sh"
   "scripts/lib/test-affected-paths.sh"

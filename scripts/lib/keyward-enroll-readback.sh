@@ -20,8 +20,10 @@
 #
 # FUNCTIONS (contract shared with git-data-host-reboot.yml and git-data-rung2-rehearsal.yml):
 #   keyward_enroll_readback <label> <server_id> <since_epoch> [max_polls=20] [interval_s=30]
-#                                                           wall-clock bound max_polls x interval_s (+ one read)
+#                                                           when interval_s > 0, wall-clock bound
+#                                                           max_polls x interval_s (+ one read)
 #   keyward_enroll_row_present <label> <server_id> [since]  rc 0 present, 1 absent, 2 unreadable/bad args
+#                                                           (counts ok rows and mode=birth failure rows)
 #   keyward_reopen_verify <label> <server_id> <since_epoch> <verify|any> [max_polls=20] [interval_s=30]
 #                                                           rc 0 green, 1 red, 2 bad args/unreadable
 #   keyward_git_data_server_id                              prints the live soleur-git-data id (Hetzner)
@@ -35,7 +37,10 @@ _kwrb_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The SQL takes its operands from these globals, set only by _kwrb_rows after validation:
 # _git_data_bs_read calls an argument-less SQL function.
 KWRB_LABEL=""; KWRB_SERVER=""; KWRB_SINCE=""; KWRB_KIND=""
-KWRB_ROWS=""; KWRB_CLASS="none"
+KWRB_ROWS=""; KWRB_CLASS="none"; KWRB_REPRINT_WARNED=0
+# The rows that can decide birth state (C4): every keyward_enroll_ok row and mode=birth failure rows.
+# A mode=reprint failure row (a later boot's reprint, or the launch row for the reprint unit) never does.
+KWRB_DECIDING='select(.stage == "keyward_enroll_ok" or (.stage == "keyward_enroll" and .mode == "birth"))'
 
 # _kwrb_args_ok <label> <server_id> <since_epoch>
 # The only gate in front of the SQL: label is one of two words, server_id is digits, since is a
@@ -133,24 +138,39 @@ _kwrb_rows() {
 # _kwrb_word <value> — a value from a row reduced to [a-z0-9_], at most 40 characters; `unknown` if empty.
 _kwrb_word() { local w; w="$(printf '%s' "${1-}" | LC_ALL=C tr -cd 'a-z0-9_' | cut -c1-40)"; printf '%s' "${w:-unknown}"; }
 
+# _kwrb_flags <row> — the class/reason/op/rc words of a failure row.
+_kwrb_flags() {
+  printf 'class=%s reason=%s op=%s rc=%s' "$(_kwrb_word "$(jq -r '.class' <<<"$1")")" "$(_kwrb_word "$(jq -r '.reason' <<<"$1")")" \
+    "$(_kwrb_word "$(jq -r '.op' <<<"$1")")" "$(_kwrb_word "$(jq -r '.rc' <<<"$1")")"
+}
+
 # _kwrb_judge_enroll <label> — reads KWRB_ROWS. Prints the verdict line and the printout.
-# rc 0 = the ack-recovery line was printed; 1 = an enroll failure row decided; 3 = refused
-# (disagreeing or malformed values); 4 = no row yet. A newest mode=reprint failure is a reprint
-# fault: it is warned, and the ok rows still decide.
+# rc 0 = the ack-recovery line was printed; 1 = a birth failure row decided; 3 = refused
+# (disagreeing or malformed values); 4 = no deciding row yet. The newest KWRB_DECIDING row decides;
+# a newer non-deciding failure row is warned (once per readback when nothing decides yet).
 _kwrb_judge_enroll() {
-  local label="$1" newest stage ok n r a fp kek slots first_epoch deadline fl
+  local label="$1" newest dec stage ok n r a fp kek slots first_epoch deadline
   newest="$(head -1 <<<"$KWRB_ROWS")"
   [[ -n "$newest" ]] || return 4
-  stage="$(jq -r '.stage' <<<"$newest")"
+  dec="$(jq -c "$KWRB_DECIDING" <<<"$KWRB_ROWS")"
   ok="$(jq -c 'select(.stage == "keyward_enroll_ok")' <<<"$KWRB_ROWS")"
-  if [[ "$stage" == "keyward_enroll" ]]; then
-    fl="class=$(_kwrb_word "$(jq -r '.class' <<<"$newest")") reason=$(_kwrb_word "$(jq -r '.reason' <<<"$newest")") op=$(_kwrb_word "$(jq -r '.op' <<<"$newest")") rc=$(_kwrb_word "$(jq -r '.rc' <<<"$newest")")"
-    if [[ "$(jq -r '.mode' <<<"$newest")" == "reprint" && -n "$ok" ]]; then
-      printf '::warning title=keyward reprint failed::%s (server_id=%s): a reprint fault on a later boot; the enrollment stands and its ok rows decide below.\n' "$fl" "$KWRB_SERVER"
-    else
-      printf '::error title=keyward enroll failed::%s (server_id=%s). No ack-recovery line is printed from a failure row. Repair is a window plus a replace (ADR-341, runbook git-data-luks-cutover-5274.md).\n' "$fl" "$KWRB_SERVER"
-      return 1
+  if [[ "$(jq -r '.stage' <<<"$newest")" == "keyward_enroll" && "$(jq -r '.mode' <<<"$newest")" != "birth" ]]; then
+    if [[ -n "$ok" ]]; then
+      printf '::warning title=keyward reprint failed::%s (server_id=%s): a reprint fault on a later boot; the enrollment stands and its ok rows decide below.\n' "$(_kwrb_flags "$newest")" "$KWRB_SERVER"
+    elif [[ -z "$dec" ]]; then
+      if [[ "$KWRB_REPRINT_WARNED" != 1 ]]; then
+        KWRB_REPRINT_WARNED=1
+        printf '::warning title=keyward reprint failed::%s (server_id=%s): reprint fault on an enrolled host (or launch fault at birth): not a birth verdict; no replace.\n' "$(_kwrb_flags "$newest")" "$KWRB_SERVER"
+      fi
+      return 4
     fi
+  fi
+  newest="$(head -1 <<<"$dec")"
+  [[ -n "$newest" ]] || return 4
+  stage="$(jq -r '.stage' <<<"$newest")"
+  if [[ "$stage" == "keyward_enroll" ]]; then
+    printf '::error title=keyward enroll failed::%s (server_id=%s). No ack-recovery line is printed from a failure row. Repair is a window plus a replace (ADR-341, runbook git-data-luks-cutover-5274.md).\n' "$(_kwrb_flags "$newest")" "$KWRB_SERVER"
+    return 1
   fi
   n="$(jq -s '[.[] | [.r_sha256, .age_r_sha256]] | unique | length' <<<"$ok")"
   if [[ "$n" != "1" ]]; then
@@ -189,11 +209,13 @@ _kwrb_judge_enroll() {
 
 # keyward_enroll_readback <label> <server_id> <since_epoch> [max_polls] [interval_s]
 keyward_enroll_readback() {
-  local label="${1-}" server="${2-}" since="${3-}" max="${4:-20}" interval="${5:-30}" i rc v deadline
+  local label="${1-}" server="${2-}" since="${3-}" max="${4:-20}" interval="${5:-30}" i rc v deadline start reads=0
   _kwrb_args_ok "$label" "$server" "$since" || return 2
-  [[ "$max" =~ ^[1-9][0-9]{0,2}$ && "$interval" =~ ^[0-9]{1,3}$ ]] || { echo "::error::keyward readback: bad poll budget"; return 2; }
+  [[ "$max" =~ ^[1-9][0-9]{0,2}$ && "$interval" =~ ^(0|[1-9][0-9]{0,2})$ ]] || { echo "::error::keyward readback: bad poll budget"; return 2; }
+  KWRB_REPRINT_WARNED=0; start=$SECONDS
   deadline=$(( SECONDS + max * interval ))
   for (( i = 1; i <= max; i++ )); do
+    reads=$i
     rc=0; _kwrb_rows enroll "$label" "$server" "$since" || rc=$?
     if (( rc == 0 )); then
       v=0; _kwrb_judge_enroll "$label" || v=$?
@@ -210,30 +232,33 @@ keyward_enroll_readback() {
       sleep "$interval"
     fi
   done
-  printf '::warning title=keyward enroll readback::no keyward enroll row from server_id=%s (label=%s) within %d reads (last class=%s). The replace stands. Re-run the readback alone (it reboots nothing): gh workflow run git-data-host-reboot.yml --ref main -f mode=readback -f label=%s -f server_id=%s -f since_epoch=%s\n' \
-    "$server" "$label" "$max" "$KWRB_CLASS" "$label" "$server" "$since"
+  printf '::warning title=keyward enroll readback::no keyward enroll row from server_id=%s (label=%s) within %d reads over %d s (last class=%s). The replace stands. Re-run the readback alone (it reboots nothing): gh workflow run git-data-host-reboot.yml --ref main -f mode=readback -f label=%s -f server_id=%s -f since_epoch=%s\n' \
+    "$server" "$label" "$reads" "$(( SECONDS - start ))" "$KWRB_CLASS" "$label" "$server" "$since"
   return 0
 }
 
-# keyward_enroll_row_present <label> <server_id> [since] — any enroll row (ok or failure) for that
-# server after <since> (default: the whole archive).
+# keyward_enroll_row_present <label> <server_id> [since] — a KWRB_DECIDING enroll row (ok, or a
+# mode=birth failure) for that server after <since> (default: the whole archive). A reprint row is
+# not one (C4): it does not prove the birth enroll finished.
 keyward_enroll_row_present() {
-  local rc=0 since="${3:-1000000000}"
+  local rc=0 since="${3:-1000000000}" dec
   _kwrb_args_ok "${1-}" "${2-}" "$since" || return 2
   _kwrb_rows enroll "$1" "$2" "$since" || rc=$?
   (( rc == 0 )) || return 2
-  [[ -n "$KWRB_ROWS" ]] && return 0
+  dec="$(jq -c "$KWRB_DECIDING" <<<"$KWRB_ROWS" 2>/dev/null)" || return 2
+  [[ -n "$dec" ]] && return 0
   return 1
 }
 
 # keyward_reopen_verify <label> <server_id> <since_epoch> <verify|any> [max_polls] [interval_s]
 # The newest reopen row from that server after <since> decides. Green needs a well-formed row
-# (stage, unlock_path non-empty); in `verify` mode also unlock_path=keyward.
+# (stage, unlock_path non-empty); in `verify` mode also unlock_path=keyward; in `any` mode a
+# luks_reopen_ok row (a newest luks_reopen_fallback is red: it is sent before the mount).
 keyward_reopen_verify() {
   local label="${1-}" server="${2-}" since="${3-}" mode="${4-}" max="${5:-20}" interval="${6:-30}" i rc newest up rs ms st cl fc fr kr ex final=unread
   _kwrb_args_ok "$label" "$server" "$since" || return 2
   case "$mode" in verify|any) : ;; *) echo "::error::keyward_reopen_verify: mode must be verify or any"; return 2 ;; esac
-  [[ "$max" =~ ^[1-9][0-9]{0,2}$ && "$interval" =~ ^[0-9]{1,3}$ ]] || { echo "::error::keyward_reopen_verify: bad poll budget"; return 2; }
+  [[ "$max" =~ ^[1-9][0-9]{0,2}$ && "$interval" =~ ^(0|[1-9][0-9]{0,2})$ ]] || { echo "::error::keyward_reopen_verify: bad poll budget"; return 2; }
   for (( i = 1; i <= max; i++ )); do
     rc=0; _kwrb_rows reopen "$label" "$server" "$since" || rc=$?
     if (( rc == 0 )); then
@@ -256,6 +281,10 @@ keyward_reopen_verify() {
           printf '::error title=keyward reopen::the reboot reopened through unlock_path=%s (reason=%s%s), not keyward. The volume is open; the keyward path is not proven.\n' "$up" "${rs:-none}" "$ex"
           return 1
         fi
+        if [[ "$st" == "luks_reopen_fallback" ]]; then
+          printf '::error title=keyward reopen::the newest reopen row is luks_reopen_fallback (unlock_path=%s%s): sent before the mount; a later luks_reopen fatal means it did not mount.\n' "$up" "$ex"
+          return 1
+        fi
         return 0
       fi
       printf 'reopen %d/%d: answered, no reopen row from server_id=%s yet\n' "$i" "$max" "$server"
@@ -265,7 +294,10 @@ keyward_reopen_verify() {
     fi
     if (( i < max )) && [[ "$interval" != "0" ]]; then sleep "$interval"; fi
   done
-  if [[ "$final" == "answered" ]]; then
+  if [[ "$final" == "answered" && "$mode" == "any" ]]; then
+    printf '::error title=keyward reopen::no reopen since %s: the host has not rebooted since then (server_id=%s).\n' "$since" "$server"
+    return 1
+  elif [[ "$final" == "answered" ]]; then
     printf '::error title=keyward reopen::no luks_reopen_ok/luks_reopen_fallback row from server_id=%s within %d reads after the reboot. If the host did not come back, the host-down monitors page; the remedy is the replace route.\n' "$server" "$max"
     return 1
   fi

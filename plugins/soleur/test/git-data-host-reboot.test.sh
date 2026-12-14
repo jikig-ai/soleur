@@ -47,12 +47,14 @@ fi
 # ---------------------------------------------------------------------------------------------
 # S — structure (parsed)
 # ---------------------------------------------------------------------------------------------
-python3 -I - "$WF" \
+UNIT_ENROLL="$ROOT/apps/web-platform/infra/keyward-enroll@.service"
+UNIT_REOPEN="$ROOT/apps/web-platform/infra/git-data-luks-reopen.service"
+python3 -I - "$WF" "$UNIT_ENROLL" "$UNIT_REOPEN" \
   "$S_VALIDATE" "$S_RESOLVE" "$S_INTERLOCK" "$S_REBOOT" "$S_VERIFY" "$S_READBACK" "$S_SUMMARY" \
   > "$T/static.tsv" 2>&1 <<'PY'
 import re, sys, yaml
-wf_path = sys.argv[1]
-names = sys.argv[2:]
+wf_path, unit_enroll, unit_reopen = sys.argv[1:4]
+names = sys.argv[4:]
 S_VALIDATE, S_RESOLVE, S_INTERLOCK, S_REBOOT, S_VERIFY, S_READBACK, S_SUMMARY = names
 rows = []
 def check(name, cond, detail=""):
@@ -141,6 +143,16 @@ ilr = str(il.get("run"))
 check("S26: the interlock calls keyward_enroll_row_present prd <server_id> <created-300>, bounds at 4850 s and prints `retry after` (D-5)",
       re.search(r'keyward_enroll_row_present prd "\$SERVER_ID" "\$\(\(CREATED_EPOCH - 300\)\)"', ilr) is not None
       and "retry after" in ilr and len(re.findall(r"\b4850\b", ilr)) >= 2 and "1700" not in ilr, "")
+# FR-P7: 4850 = birth poll 610 + reopen ladder 5 x (TimeoutStartSec + 60) + RuntimeMaxSec + 90, read from the units.
+def unit_int(path, key):
+    try:
+        m = re.findall(r"^%s=([0-9]+)$" % key, open(path).read(), re.M)
+    except OSError:
+        return None
+    return int(m[0]) if len(m) == 1 else None
+t_reopen = unit_int(unit_reopen, "TimeoutStartSec"); r_enroll = unit_int(unit_enroll, "RuntimeMaxSec")
+check("S26c: the 4850 s bound is 610 + 5 x (reopen TimeoutStartSec + 60) + enroll RuntimeMaxSec + 90 (D-5)",
+      t_reopen is not None and r_enroll is not None and 610 + 5 * (t_reopen + 60) + r_enroll + 90 == 4850, (t_reopen, r_enroll))
 b3 = ilr.find("kw_pre_b3_check"); bnd = ilr.find("(( age >= 4850 ))")
 check("S26b: the interlock sources the preconditions lib and runs kw_pre_b3_check before the age pass (K2.10)",
       'source "${GITHUB_WORKSPACE:?}/scripts/lib/git-data-keyward-preconditions.sh"' in ilr and 0 <= b3 < bnd, (b3, bnd))
@@ -153,6 +165,9 @@ for n in (S_INTERLOCK, S_VERIFY, S_READBACK):
     check("S28: %s binds DOPPLER_TOKEN (the lib reads Better Stack through doppler run)" % n,
           e.get("DOPPLER_TOKEN") == "${{ secrets.DOPPLER_TOKEN }}", sorted(e))
 src = "source \"${GITHUB_WORKSPACE:?}/scripts/lib/keyward-enroll-readback.sh\""
+ile = il.get("env") or {}
+check("S28b: the interlock binds SENTRY_ACTIONS_RO_TOKEN (kw_pre_b3_check reads the Sentry rule) and KW_PRE_NO_OVERRIDE \"1\" (C2: no override remedy)",
+      ile.get("SENTRY_ACTIONS_RO_TOKEN") == "${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}" and ile.get("KW_PRE_NO_OVERRIDE") == "1", sorted(ile))
 check("S29: the three Better Stack steps source the readback lib from the checkout",
       all(src in str((by.get(n) or {}).get("run")) for n in (S_INTERLOCK, S_VERIFY, S_READBACK)), "")
 hz = [n for n, r in runs if "api.hetzner.cloud" in r]
@@ -228,7 +243,7 @@ keyward_enroll_readback() {
 }
 SH
 cat > "$WS/scripts/lib/git-data-keyward-preconditions.sh" <<'SH'
-kw_pre_b3_check() { printf 'b3_check\n' >> "$STUB_LOG"; [[ "${STUB_B3_RC:-0}" == 0 ]] || echo "verdict=b3_absent"; return "${STUB_B3_RC:-0}"; }
+kw_pre_b3_check() { printf 'b3_check no_override=%s\n' "${KW_PRE_NO_OVERRIDE:-unset}" >> "$STUB_LOG"; [[ "${STUB_B3_RC:-0}" == 0 ]] || echo "verdict=${STUB_B3_VERDICT:-b3_absent}"; return "${STUB_B3_RC:-0}"; }
 SH
 
 for s in VALIDATE RESOLVE INTERLOCK REBOOT VERIFY READBACK; do
@@ -290,6 +305,7 @@ expect_rc "R23b: a torn-down rehearsal host (404) with since_epoch still resolve
 if grep -qx "id=777" "$T/out" && grep -qx "since=1765000000" "$T/out"; then ok "R23c: the 404 path publishes the given id and since"; else bad "R23c" "$(cat "$T/out")"; fi
 run_body RESOLVE HCLOUD_TOKEN=tok-abc MODE=readback LABEL=rehearsal SERVER_ID_IN=777 SINCE_IN= STUB_SERVER='{}' STUB_SERVER_CODE=404
 expect_rc "R23d: a 404 without since_epoch refuses" 1
+expect_out "R23e: ...and names the since_epoch re-dispatch (FR-AN7)" "re-dispatch with -f since_epoch="
 
 # Interlock (S10 as amended by C3 and D-5; PR-D5: no force, a retry-after time)
 NOW=$(date -u +%s)
@@ -305,8 +321,34 @@ if grep -qx "row_present prd 4242 $((YOUNG - 300))" "$T/log"; then ok "R27: the 
 run_body INTERLOCK "${I[@]}" CREATED_EPOCH="$OLD" STUB_ROW_RC=1; expect_rc "R28: birth >= 4850 s passes without reading" 0
 if ! grep -q row_present "$T/log"; then ok "R29: an old birth reads nothing"; else bad "R29" "$(cat "$T/log")"; fi
 run_body INTERLOCK "${I[@]}" CREATED_EPOCH="$OLD" STUB_B3_RC=1; expect_rc "R29b: B-3 not live refuses before any reboot (K2.10)" 1
-if grep -qx b3_check "$T/log" && ! grep -q row_present "$T/log"; then ok "R29c: the B-3 refusal reads no enroll row"; else bad "R29c" "$(cat "$T/log")"; fi
+if grep -q '^b3_check' "$T/log" && ! grep -q row_present "$T/log"; then ok "R29c: the B-3 refusal reads no enroll row"; else bad "R29c" "$(cat "$T/log")"; fi
+expect_out "R29d: a b3_absent refusal says B-3 is not proven live" "B-3 is not proven live"
+run_body INTERLOCK "${I[@]}" CREATED_EPOCH="$OLD" STUB_B3_RC=1 STUB_B3_VERDICT=b3_rule_unreadable KW_PRE_NO_OVERRIDE=1
+expect_rc "R29e: an unreadable Sentry rule refuses" 1
+expect_out "R29f: ...says whether B-3 is live is unknown and names no override (FR-X2)" "whether B-3 is live is unknown. A reboot has no override: wait for the Sentry outage, then re-dispatch."
+if grep -qF "no web degrade" <<<"$OUT"; then bad "R29g: ...and does not claim B-3 is absent" "$OUT"; else ok "R29g: ...and does not claim B-3 is absent"; fi
+expect_out "R29h: the lib's own verdict line reaches the log" "verdict=b3_rule_unreadable"
+run_body INTERLOCK "${I[@]}" CREATED_EPOCH="$OLD" STUB_B3_RC=1 STUB_B3_VERDICT=b3_unverifiable
+expect_out "R29i: a b3_unverifiable refusal names that verdict" "B-3 could not be verified (verdict b3_unverifiable"
 run_body INTERLOCK "${I[@]}" CREATED_EPOCH=garbage STUB_ROW_RC=0; expect_rc "R30: a malformed created_epoch refuses" 1
+
+# C4 through the REAL readback lib (only Better Stack and doppler are stubbed): the birth launch row
+# for the reprint unit (keyward_enroll mode=reprint op=launch) is not an enroll row, so the interlock holds.
+WS2="$T/ws2"; mkdir -p "$WS2/scripts/lib"
+for f in keyward-enroll-readback.sh git-data-boot-signal-poll.sh betterstack-absence.sh betterstack-read-classify.sh betterstack-sources.sh; do
+  cp "$ROOT/scripts/lib/$f" "$WS2/scripts/lib/$f"
+done
+cp "$WS/scripts/lib/git-data-keyward-preconditions.sh" "$WS2/scripts/lib/"
+printf '#!/usr/bin/env bash\nwhile [[ $# -gt 0 && "$1" != "--" ]]; do shift; done\nshift || true\nexec "$@"\n' > "$T/bin/doppler"; chmod +x "$T/bin/doppler"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$STUB_BS_ROWS"\n' > "$T/bsreader.sh"; chmod +x "$T/bsreader.sh"
+LROW="{\"dt\":\"x\",\"epoch\":$((YOUNG + 60)),\"stage\":\"keyward_enroll\",\"label\":\"prd\",\"server_id\":\"4242\",\"class\":\"\",\"reason\":\"reprint_enable_failed\",\"mode\":\"reprint\",\"op\":\"launch\",\"rc\":\"\"}"
+BROW="${LROW//reprint_enable_failed/launch_failed}"; BROW="${BROW//\"mode\":\"reprint\"/\"mode\":\"birth\"}"
+L2=(SERVER_ID=4242 DOPPLER_TOKEN=dp CREATED_EPOCH="$YOUNG" GITHUB_WORKSPACE="$WS2" BETTERSTACK_QUERY_SCRIPT="$T/bsreader.sh")
+run_body INTERLOCK "${L2[@]}" STUB_BS_ROWS="$LROW"
+expect_rc "R30b: a young birth whose only row is the reprint-unit launch row refuses (C4, real lib)" 1
+expect_out "R30c: ...as no enroll row yet" "no keyward_enroll_ok/keyward_enroll row for it exists yet"
+run_body INTERLOCK "${L2[@]}" STUB_BS_ROWS="$BROW"
+expect_rc "R30d: a mode=birth launch_failed row passes (the birth enroll will not run; real lib)" 0
 
 # Reboot (the one write)
 P=(HCLOUD_TOKEN=tok-abc SERVER_ID=4242)
@@ -332,7 +374,9 @@ run_body VERIFY SERVER_ID=4242 FINISHED_EPOCH="$FIN_E" DOPPLER_TOKEN=dp STUB_VER
 if grep -qx "reopen_verify prd 4242 $FIN_E verify 20 30" "$T/log"; then ok "R40: keyward_reopen_verify prd <id> <finished_epoch> verify 20 30"; else bad "R40" "$(cat "$T/log")"; fi
 expect_out "R41: the reopen fields are printed" "unlock_path=keyward"
 run_body VERIFY SERVER_ID=4242 FINISHED_EPOCH="$FIN_E" DOPPLER_TOKEN=dp STUB_VERIFY_RC=1; expect_rc "R42: verify red when the lib returns 1" 1
+expect_out "R42b: the fallback-tags pointer is qualified (FR-P6)" "printed above (when the newest row is a fallback)"
 run_body VERIFY SERVER_ID=4242 FINISHED_EPOCH="$FIN_E" DOPPLER_TOKEN=dp STUB_VERIFY_RC=2; expect_rc "R43: verify red (rc 2) when the lib could not read" 2
+expect_out "R43b: the unread remedy is the reopen readback anchored on the action's finished time (FR-AN3)" "gh workflow run git-data-host-reboot.yml --ref main -f mode=readback -f kind=reopen -f since_epoch=$FIN_E"
 run_body VERIFY SERVER_ID=4242 FINISHED_EPOCH= DOPPLER_TOKEN=dp; expect_rc "R44: verify refuses without a finished time" 1
 RB=(KIND=enroll SINCE_EPOCH=1765000000 DOPPLER_TOKEN=dp)
 run_body READBACK "${RB[@]}" READBACK_LABEL=rehearsal SERVER_ID=777; expect_rc "R45: readback exits 0 when the ack line printed" 0
@@ -343,7 +387,7 @@ for o in fail none; do
   run_body READBACK "${RB[@]}" READBACK_LABEL=prd SERVER_ID=4242 STUB_READBACK_OUT=$o; expect_rc "R47b: readback is red without an ack line ($o) (K2.3)" 1
 done
 run_body READBACK KIND=reopen SINCE_EPOCH=1765000000 DOPPLER_TOKEN=dp READBACK_LABEL=prd SERVER_ID=4242; expect_rc "R48: kind=reopen exits the verify rc" 0
-if grep -qx 'reopen_verify prd 4242 1765000000 any 20 30' "$T/log" && ! grep -q '^readback ' "$T/log"; then ok "R48b: kind=reopen calls keyward_reopen_verify <label> <id> <since> any 20 30 (K2.9)"; else bad "R48b" "$(cat "$T/log")"; fi
+if grep -qx 'reopen_verify prd 4242 1765000000 any 1 0' "$T/log" && ! grep -q '^readback ' "$T/log"; then ok "R48b: kind=reopen makes ONE read: keyward_reopen_verify <label> <id> <since> any 1 0 (FR-AN4)"; else bad "R48b" "$(cat "$T/log")"; fi
 run_body READBACK KIND=reopen SINCE_EPOCH=1765000000 DOPPLER_TOKEN=dp READBACK_LABEL=prd SERVER_ID=4242 STUB_VERIFY_RC=1; expect_rc "R48c: kind=reopen is red when the read is" 1
 
 printf '\n=== git-data-host-reboot: %d passed, %d failed ===\n' "$PASS" "$FAIL"

@@ -87,6 +87,9 @@ okrow() { # okrow <epoch> <server> <label> [r] [a] [fp] [keyslots]
     "$1" "$3" "$2" "${6:-$FP}" "${4:-$R1}" "${5:-$A1}" "${7:-2}"
 }
 errrow() { printf '{"dt":"x","epoch":%s,"stage":"keyward_enroll","label":"prd","server_id":"%s","host_key_fp":"","r_sha256":"%s","age_r_sha256":"%s","kek_version":"","keyslots":"","class":"transport","reason":"window_closed","mode":"%s","op":"enroll","rc":"12","unlock_path":"","unlock_ms":""}' "$1" "$2" "$R1" "$A1" "${3:-birth}"; }
+# launchrow <epoch> <mode> <reason>: cloud-init's launch row (op=launch, no class/rc), e.g. the
+# reprint unit's reprint_enable_failed row written at birth.
+launchrow() { printf '{"dt":"x","epoch":%s,"stage":"keyward_enroll","label":"prd","server_id":"4242","host_key_fp":"","r_sha256":"","age_r_sha256":"","kek_version":"","keyslots":"","class":"","reason":"%s","mode":"%s","op":"launch","rc":"","unlock_path":"","unlock_ms":""}' "$1" "$3" "$2"; }
 reoprow() { printf '{"dt":"x","epoch":%s,"stage":"%s","label":"prd","server_id":"4242","host_key_fp":"","r_sha256":"","age_r_sha256":"","kek_version":"","keyslots":"","class":"","reason":"%s","op":"","rc":"","unlock_path":"%s","unlock_ms":"%s"}' "$1" "$2" "$3" "$4" "$5"; }
 # fbrow <fallback_class> [kw_rc]: the projection of a luks_reopen_fallback row carrying the producer's
 # tags (git-data-luks-reopen.sh); it writes no `reason`, so that column reads "".
@@ -143,6 +146,12 @@ if [[ "$(wc -l < "$d/count")" == 2 ]]; then _report "R3f polls exactly max_polls
 d=$(mkshim "0|"); echo 2 > "$d/delay"
 rc_is "R3g a slow read path still ends rc 0" 0 "$(in_step "$d" "keyward_enroll_readback prd 4242 $SINCE 4 1")"
 if [[ "$(wc -l < "$d/count")" == 2 ]]; then _report "R3g no read starts past max_polls x interval_s" ok; else _report "R3g no read starts past max_polls x interval_s" bad "reads=$(wc -l < "$d/count")"; fi
+have "R3h the timeout warning counts the reads actually made, not max_polls (FR-F2)" "within 2 reads over "
+# FR-Q2: a leading-zero interval is base-8 in bash arithmetic; refused as a bad budget.
+d=$(mkshim "0|")
+rc_is "R3i interval 08 refused rc 2 (enroll readback)" 2 "$(in_step "$d" "keyward_enroll_readback prd 4242 $SINCE 1 08")"
+rc_is "R3j interval 08 refused rc 2 (reopen verify)" 2 "$(in_step "$d" "keyward_reopen_verify prd 4242 $SINCE any 1 08")"
+rc_is "R3k interval 0 still accepted" 0 "$(in_step "$d" "keyward_enroll_readback prd 4242 $SINCE 1 0")"
 
 # ── R4 failure row stops early and prints no ack line ───────────────────────────────────────────
 d=$(mkshim "0|$(errrow 1765000200 4242)\n$(okrow 1765000100 4242 prd)")
@@ -154,10 +163,26 @@ d=$(mkshim "0|$(errrow 1765000200 4242 reprint)\n$(okrow 1765000100 4242 prd)")
 rc_is "R4e a newer reprint failure row -> rc 0" 0 "$(in_step "$d" "keyward_enroll_readback prd 4242 $SINCE 1 0")"
 have "R4f a reprint failure is warned as a reprint fault" "::warning title=keyward reprint failed::class=transport reason=window_closed op=enroll rc=12"
 have "R4g the consistent ok rows still print the ack line" "$ACK"
+# C4: a mode=reprint row never decides birth state. Alone, it is warned once and the poll goes on.
+C4W="reprint fault on an enrolled host (or launch fault at birth): not a birth verdict; no replace."
 d=$(mkshim "0|$(errrow 1765000200 4242 reprint)")
-in_step "$d" "keyward_enroll_readback prd 4242 $SINCE 1 0" >/dev/null
-have "R4h a reprint failure with no ok row is still an enroll failure" "::error title=keyward enroll failed::"
+rc_is "R4h0 a reprint failure with no ok row -> rc 0" 0 "$(in_step "$d" "keyward_enroll_readback prd 4242 $SINCE 3 0")"
+havent "R4h a reprint failure with no ok row is NOT an enroll failure (C4)" "::error title=keyward enroll failed::"
+have "R4h2 ...it is warned as not a birth verdict" "$C4W"
+[[ "$(grep -cF -- "$C4W" "$SANDBOX/out")" == 1 ]] && _report "R4h3 ...once, not once per read" ok || _report "R4h3 ...once, not once per read" bad "$(grep -cF -- "$C4W" "$SANDBOX/out")"
+[[ "$(wc -l < "$d/count")" == 3 ]] && _report "R4h4 ...and the poll keeps reading (max_polls reads)" ok || _report "R4h4 ...and the poll keeps reading" bad "$(wc -l < "$d/count")"
 havent "R4i ...and prints no ack line" "ack-recovery --label"
+d=$(mkshim "0|$(launchrow 1765000050 reprint reprint_enable_failed)" "0|$(launchrow 1765000050 reprint reprint_enable_failed)\n$(okrow 1765000040 4242 prd)")
+in_step "$d" "keyward_enroll_readback prd 4242 $SINCE 3 0" >/dev/null
+have "R4j the birth launch row for the reprint unit is warned, not a verdict (C4)" "$C4W"
+havent "R4j2 ...no enroll failure from it" "::error title=keyward enroll failed::"
+have "R4j3 a later read with the ok row prints the ack line" "$ACK"
+d=$(mkshim "0|$(errrow 1765000300 4242 reprint)\n$(errrow 1765000200 4242 birth)")
+in_step "$d" "keyward_enroll_readback prd 4242 $SINCE 1 0" >/dev/null
+have "R4k a birth failure under a newer reprint row still decides" "::error title=keyward enroll failed::"
+d=$(mkshim "0|$(launchrow 1765000050 birth launch_failed)")
+in_step "$d" "keyward_enroll_readback prd 4242 $SINCE 1 0" >/dev/null
+have "R4l the birth launch_failed row (mode=birth) is an enroll failure" "::error title=keyward enroll failed::class=unknown reason=launch_failed op=launch rc=unknown"
 
 # ── R5 refusals: disagreeing rows, malformed values ─────────────────────────────────────────────
 d=$(mkshim "0|$(okrow 1765000300 4242 prd "$R2")\n$(okrow 1765000100 4242 prd)")
@@ -191,6 +216,14 @@ d=$(mkshim "0|$(okrow 1765000100 4242 prd)")
 rc_is "R7a row present -> 0" 0 "$(in_step "$d" "keyward_enroll_row_present prd 4242")"
 d=$(mkshim "0|$(errrow 1765000100 4242)")
 rc_is "R7b a failure row also counts as present -> 0" 0 "$(in_step "$d" "keyward_enroll_row_present prd 4242")"
+d=$(mkshim "0|$(errrow 1765000100 4242 reprint)")
+rc_is "R7b2 a reprint failure row alone is NOT present -> 1 (C4)" 1 "$(in_step "$d" "keyward_enroll_row_present prd 4242")"
+d=$(mkshim "0|$(launchrow 1765000100 reprint reprint_enable_failed)")
+rc_is "R7b3 the birth launch row for the reprint unit is NOT present -> 1 (C4: the interlock holds)" 1 "$(in_step "$d" "keyward_enroll_row_present prd 4242")"
+d=$(mkshim "0|$(launchrow 1765000100 birth launch_failed)")
+rc_is "R7b4 the birth launch_failed row counts as present -> 0" 0 "$(in_step "$d" "keyward_enroll_row_present prd 4242")"
+d=$(mkshim "0|$(launchrow 1765000200 reprint reprint_enable_failed)\n$(okrow 1765000100 4242 prd)")
+rc_is "R7b5 a reprint row over an ok row is present -> 0" 0 "$(in_step "$d" "keyward_enroll_row_present prd 4242")"
 d=$(mkshim "0|")
 rc_is "R7c answered, no row -> 1" 1 "$(in_step "$d" "keyward_enroll_row_present prd 4242")"
 d=$(mkshim "28|")
@@ -213,7 +246,11 @@ d=$(mkshim "0|$(fbrow network)")
 rc_is "R8d doppler fallback, verify -> 1" 1 "$(in_step "$d" "keyward_reopen_verify prd 4242 $SINCE verify 2 0")"
 have "R8d2 the verify refusal names the fallback class" "not keyward"
 have "R8d3 the fallback row prints fallback_class, fallback_reason, kw_rc" "unlock_path=doppler reason=none unlock_ms=60123 fallback_class=network fallback_reason=deadline_exceeded kw_rc=12"
-rc_is "R8e doppler fallback, any -> 0" 0 "$(in_step "$d" "keyward_reopen_verify prd 4242 $SINCE any 2 0")"
+rc_is "R8e doppler fallback, any -> 1 (the fallback row is sent before the mount)" 1 "$(in_step "$d" "keyward_reopen_verify prd 4242 $SINCE any 2 0")"
+have "R8e3 ...it prints the fallback row" "stage=luks_reopen_fallback unlock_path=doppler"
+have "R8e4 ...and says the fallback row is no mount proof (FR-DI3)" "sent before the mount; a later luks_reopen fatal means it did not mount"
+d5=$(mkshim "0|$(reoprow 1765000100 luks_reopen_ok local_not_enrolled doppler 900)")
+rc_is "R8e5 luks_reopen_ok through doppler, any -> 0" 0 "$(in_step "$d5" "keyward_reopen_verify prd 4242 $SINCE any 1 0")"
 rc_is "R8e2 a malformed fallback_class -> 1" 1 "$(in_step "$(mkshim "0|$(fbrow 'x;rm')")" "keyward_reopen_verify prd 4242 $SINCE any 1 0")"
 # The reader's fallback fields are the producer's own tag names on its luks_reopen_fallback emit.
 fb_emit="$(grep -E '^TAGS=\(' "$REOPEN"; awk '/luks_reopen_fallback error/{p=1} p{print; if ($0 !~ /\\$/) exit}' "$REOPEN")"
@@ -225,6 +262,10 @@ done
 [[ -z "$fb_bad" ]] && _report "R8k the fallback fields match the producer's emit tags" ok || _report "R8k the fallback fields match the producer's emit tags" bad "$fb_bad"
 d=$(mkshim "0|")
 rc_is "R8f no row (answered) -> 1" 1 "$(in_step "$d" "keyward_reopen_verify prd 4242 $SINCE verify 2 0")"
+have "R8f2 verify no-row names the replace route" "the remedy is the replace route"
+rc_is "R8f3 no row (answered), any -> 1" 1 "$(in_step "$d" "keyward_reopen_verify prd 4242 $SINCE any 1 0")"
+have "R8f4 any no-row says the host has not rebooted since <since>" "no reopen since $SINCE: the host has not rebooted since then"
+havent "R8f5 ...and names no replace route" "replace route"
 d=$(mkshim "28|")
 rc_is "R8g unreadable -> 2" 2 "$(in_step "$d" "keyward_reopen_verify prd 4242 $SINCE verify 2 0")"
 d=$(mkshim "0|$(reoprow 1765000100 luks_reopen_ok 'x;rm' keyward 1)")
