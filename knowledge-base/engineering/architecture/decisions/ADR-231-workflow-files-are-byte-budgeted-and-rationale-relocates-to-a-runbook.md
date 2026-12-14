@@ -177,7 +177,7 @@ committed file, so there is no render step to strip at.
   - +30 `timeout-minutes` on both jobs.
 
   The decisions live in the two sourced scripts, not in the workflow.
-- **Measured with `wc -c`.** Before B-2 the file was **474,352 bytes**. After B-2 it is **478,542 bytes** (+4,190).
-  That is 6,458 bytes under the 485,000 re-arm point and 9,458 under the 488,000 ceiling, so B-2 takes no split slice.
+- **Measured with `wc -c`.** On `main` before B-2 the file was **474,615 bytes**. After B-2 (review fixes included) it is **478,785 bytes** (+4,170).
+  That is 6,215 bytes under the 485,000 re-arm point and 9,215 under the 488,000 ceiling, so B-2 takes no split slice.
   `plugins/soleur/test/workflow-file-size.test.ts` asserts the file stays under 485,000 bytes, so the re-arm point is a
   red test, not a number to remember.

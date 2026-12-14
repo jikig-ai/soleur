@@ -173,7 +173,7 @@ _kwrb_judge_enroll() {
   fi
   printf 'keyward readback: keyward_enroll_ok from server_id=%s (label=%s)\n' "$KWRB_SERVER" "$label"
   printf '  host_key_fp=%s kek_version=%s keyslots=%s\n' "$fp" "$kek" "$slots"
-  if [[ "$slots" =~ ^[0-9]+$ ]] && (( slots >= 16 )); then
+  if [[ "$slots" =~ ^[0-9]+$ ]] && (( 10#$slots >= 16 )); then
     printf '::warning title=keyward keyslots::keyslots=%s (>= 16): around 29 a correct R cannot open inside OpenGrace; plan a slice-C retire.\n' "$slots"
   fi
   printf '  ack deadline: %s (keyward /health degrades for every label after 24 h unacked)\n' "$deadline"

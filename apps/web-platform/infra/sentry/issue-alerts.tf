@@ -3569,8 +3569,9 @@ resource "sentry_alert" "git_data_keyward_hygiene" {
 # A once-only audit event (CTO R1): a git-data replace that ran with `unpaired_replace=true` because keyward was
 # unreachable. It falls back to the pre-B-2 Doppler posture and resets slice C's 14-day clock (CPO N1). Kept off
 # git-data-keyward so a per-boot signal's throttle can never swallow it. The CI emitter (the preconditions lib)
-# also writes a Better Stack row and, when a sink fails, an UNAUDITED annotation plus an action-required issue
-# (DP-D3). The runbook routes this stage to breach triage (knowledge-base/legal/breach-register.md).
+# also writes a Better Stack row and, when a sink fails, an UNAUDITED annotation (D3a: no GitHub-issue sink).
+# The same stage carries a b3_rule=unreadable bypass (D-2). The runbook routes this stage to breach triage
+# (knowledge-base/legal/breach-register.md).
 resource "sentry_alert" "git_data_keyward_unpaired" {
   organization      = var.sentry_org
   name              = "git-data-keyward-unpaired"

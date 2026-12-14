@@ -157,7 +157,7 @@ log_hasnt() { if grep -qF -- "$3" "$SB/$2"; then _report "$1" bad "$2 has: $3"; 
 calls() { grep -c "^KEY=$1\$" "$SB/curl.log" || true; }
 
 printf 'canary\n' > "$SB/out"
-for c in "have x __absent__" "havent x canary" "rc_is x 0 1"; do
+for c in "have x __absent__" "havent x canary" "rc_is x 0 1" "log_has x out __absent__" "log_hasnt x out canary"; do
   b=$fail; $c >/dev/null 2>&1 || :
   (( fail == b + 1 )) || { echo "FAIL: helper canary '$c' cannot fail" >&2; exit 1; }
   fail=$((fail - 1))
@@ -180,7 +180,7 @@ if grep -A2 "^URL=$WINDOW_URL\$" "$SB/curl.log" | grep -q -- "--proto =https" &&
 log_has "P1h the B-3 read is prod /health" curl.log "URL=https://app.soleur.ai/health"
 log_has "P1i the rule read is pinned to the org host" curl.log "URL=https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/workflows/"
 log_hasnt "P1j the Sentry token never reaches argv" curl.log "ARGS=*syntheticsentrytoken"
-if grep '^ARGS=' "$SB/curl.log" | grep -q -e syntheticsentrytoken -e synthetichcloudtoken; then _report "P1k no bearer token in any curl argv" bad; else _report "P1k no bearer token in any curl argv" ok; fi
+if grep -qE '^ARGS=.*(syntheticsentrytoken|synthetichcloudtoken)' "$SB/curl.log"; then _report "P1k no bearer token in any curl argv" bad; else _report "P1k no bearer token in any curl argv" ok; fi
 log_has "P1l the build_sha is checked for ancestry of origin/main" git.log "merge-base --is-ancestor $SHA origin/main"
 log_has "P1m the B-3 file is read at the build_sha" git.log "cat-file -e $SHA:apps/web-platform/server/git-data-availability.ts"
 log_hasnt "P1n no audit is sent on a paired replace" curl.log "KEY=sentry_store"
@@ -211,6 +211,9 @@ for row in '0|500|{}' '0|200|{"primary_ips":[]}' '0|200|{"primary_ips":[{"ip":"9
   have "P3 primary-IP read '$row' -> verdict=pin_unreadable" "verdict=pin_unreadable"
   [[ "$(calls window)" == 0 ]] && _report "P3 no window read after pin_unreadable" ok || _report "P3 no window read after pin_unreadable" bad
 done
+fixtures "$F"; printf '0|200|{"primary_ips":[{"id":9,"name":"soleur-web-ipv4","ip":"%s"}]}\n' "$IP" > "$F/ip"
+rc_is "P3e a primary IP not named soleur-git-data-ipv4 -> refuse" 1 "$(run_pre "$F" "$PRE")"; have "P3e verdict" "verdict=pin_unreadable"
+have "P3e2 the pin_unreadable remedy names the check" "check HCLOUD_TOKEN (Doppler prd_terraform)"
 fixtures "$F"
 rc_is "P3f a malformed GITHUB_SHA -> refuse" 1 "$(run_pre "$F" "$PRE" GITHUB_SHA='abc;id')"
 have "P3g a malformed GITHUB_SHA -> pin_unreadable" "verdict=pin_unreadable"
@@ -219,16 +222,24 @@ have "P3g a malformed GITHUB_SHA -> pin_unreadable" "verdict=pin_unreadable"
 fixtures "$F"; printf '0|404|Not Found\n' > "$F/asset_git-data-liveness.timer"
 rc_is "P4a a missing liveness asset -> refuse" 1 "$(run_pre "$F" "$PRE")"
 have "P4b -> verdict=asset_missing" "verdict=asset_missing"
+have "P4b2 a 404 asset names the publish workflows" "is not published: let publish-git-data-assets.yml"
+have "P4b3 the ::error annotation carries the remedy (K3.7)" "::error title=git-data keyward preconditions::verdict=asset_missing remedy: "
 [[ "$(calls health)" == 0 ]] && _report "P4c no B-3 read after asset_missing (cheapest first)" ok || _report "P4c no B-3 read after asset_missing" bad
 fixtures "$F"; printf '0|200|@%s\n' "$SB/assets/keyward-host-linux-arm64" > "$F/asset_keyward-host-linux-amd64"
 rc_is "P4d keyward-host bytes that miss the pin -> refuse" 1 "$(run_pre "$F" "$PRE")"
 have "P4e -> verdict=asset_missing" "verdict=asset_missing"
+have "P4e2 published bytes that miss the pin name the squat procedure" "(a squat): delete that release, bump its generation file"
 fixtures "$F"; mv "$PIN" "$PIN.bak"
 rc_is "P4f no pin file -> refuse asset_missing" 1 "$(run_pre "$F" "$PRE")"; have "P4f verdict" "verdict=asset_missing"
 mv "$PIN.bak" "$PIN"
 fixtures "$F"; sed -i 's/^[0-9a-f]\{64\}  keyward-host-linux-amd64$/'"$(printf '0%.0s' {1..64})"'  keyward-host-linux-amd64/' "$PIN"
 rc_is "P4g an all-zero placeholder pin -> refuse asset_missing" 1 "$(run_pre "$F" "$PRE")"; have "P4g verdict" "verdict=asset_missing"
 write_pin
+for g in "$INFRA/modules/git-data-userdata/asset-generation" "$ROOT/apps/keyward/host/release-generation"; do
+  fixtures "$F"; printf '0\n' > "$g"
+  rc_is "P4m generation 0 in ${g##*/} -> refuse (the module never renders -g0)" 1 "$(run_pre "$F" "$PRE")"; have "P4m ${g##*/} verdict" "verdict=asset_missing"
+  printf '1\n' > "$g"
+done
 fixtures "$F"
 run_pre "$F" "$PRE" >/dev/null
 for f in git-data-liveness.sh git-data-liveness.service git-data-liveness.timer; do
@@ -256,8 +267,7 @@ for rules in '[{"id":"77","name":"git-data-unavailable","enabled":false}]' '[{"i
   rc_is "P5c rule '$rules' -> refuse" 1 "$(run_pre "$F" "$PRE")"; have "P5c rule verdict b3_absent" "verdict=b3_absent"
 done
 for spec in "health|7|000|" "health|0|200|{\"version\":\"1\"}" "health|0|200|{\"build_sha\":\"dev\"}" "health|0|503|{}" \
-            "rules|0|401|{}" "rules|0|200|[{\"name\":\"git-data-unavailable\",\"enabled\":true},{\"name\":\"git-data-unavailable\",\"enabled\":true}]" \
-            "rules|0|200|{\"detail\":\"x\"}"; do
+            "rules|0|200|[{\"name\":\"git-data-unavailable\",\"enabled\":true},{\"name\":\"git-data-unavailable\",\"enabled\":true}]"; do
   fixtures "$F"; printf '%s\n' "${spec#*|}" > "$F/${spec%%|*}"
   rc_is "P5d '$spec' -> refuse" 1 "$(run_pre "$F" "$PRE")"; have "P5d '$spec' -> b3_unverifiable" "verdict=b3_unverifiable"
 done
@@ -267,6 +277,21 @@ rc_is "P5f build_sha absent locally and unfetchable -> refuse" 1 "$(run_pre "$F"
 run_pre "$F" "$PRE" GIT_COMMIT_RC=1 >/dev/null
 log_has "P5g a missing commit is fetched with --end-of-options" git.log "fetch --depth=1 --no-tags origin --end-of-options $SHA"
 rc_is "P5h SENTRY_API_HOST not the pinned org host -> refuse" 1 "$(run_pre "$F" "$PRE" SENTRY_API_HOST=evil.example.com)"; have "P5h verdict" "verdict=b3_unverifiable"
+# remedies name an action (K3.8)
+run_pre "$F" "$PRE" GIT_FILE_RC=1 >/dev/null; have "P5j b3_absent (build file) names B-3's PR" "B-3 is PR #13975: merge and deploy it"
+run_pre "$F" "$PRE" GIT_ANCESTOR_RC=1 >/dev/null; have "P5k a non-main build names the deploy" "deploy a build from main (web-platform-release.yml)"
+run_pre "$F" "$PRE" GIT_COMMIT_RC=1 GIT_FETCH_RC=1 >/dev/null; have "P5l an unfetchable build names the re-dispatch" "re-dispatch (a transient fetch)"
+printf '0|200|[{"id":"77","name":"git-data-unavailable","enabled":false}]\n' > "$F/rules"
+run_pre "$F" "$PRE" >/dev/null; have "P5m a disabled rule names the Sentry re-apply" "gh workflow run apply-sentry-infra.yml --ref main"
+printf '0|200|[{"id":"78","name":"other","enabled":true}]\n' > "$F/rules"
+run_pre "$F" "$PRE" >/dev/null; have "P5n a missing rule names B-3's PR" "B-3 is PR #13975: merge and deploy it"
+# D-2: a Sentry rule-read failure is its own verdict (refused here; P6x covers the bypass)
+for row in '0|401|{}' '0|500|' '7|000|' '0|200|{"detail":"x"}' '0|200|not json' '0|200|'; do
+  fixtures "$F"; printf '%s\n' "$row" > "$F/rules"
+  rc_is "P5i rule read '$row' without the override -> refuse" 1 "$(run_pre "$F" "$PRE")"
+  have "P5i rule read '$row' -> verdict=b3_rule_unreadable" "verdict=b3_rule_unreadable"
+  [[ "$(calls ip)" == 0 && "$(calls window)" == 0 ]] && _report "P5i '$row' no pin or window read" ok || _report "P5i '$row' no pin or window read" bad
+done
 
 # ── P6 the unpaired override (D3) ────────────────────────────────────────────────────────────────
 REASON="UNPAIRED-REPLACE: keyward unreachable since 10:00"
@@ -275,6 +300,8 @@ rc_is "P6a override without a reason refuses before any read" 1 "$(run_pre "$F" 
 have "P6a verdict" "verdict=unpaired_reason_missing"
 [[ ! -s "$SB/curl.log" ]] && _report "P6b no read before the override check" ok || _report "P6b no read before the override check" bad
 rc_is "P6c a reason without the confirm word refuses" 1 "$(run_pre "$F" "$PRE" UNPAIRED_REPLACE=true UNPAIRED_REASON='keyward down')"
+rc_is "P6c2 the remedy's own placeholder reason refuses" 1 "$(run_pre "$F" "$PRE" UNPAIRED_REPLACE=true 'UNPAIRED_REASON=UNPAIRED-REPLACE: <why>')"
+have "P6c2 verdict" "verdict=unpaired_reason_missing"
 fixtures "$F"; printf '0|200|{"open":false}\n' > "$F/window"
 rc_is "P6d override + closed window + all sinks up -> proceed" 0 "$(run_pre "$F" "$PRE" UNPAIRED_REPLACE=true "UNPAIRED_REASON=$REASON")"
 have "P6e verdict=unpaired_override" "verdict=unpaired_override"
@@ -283,6 +310,7 @@ log_has "P6g ...and label=prd" curl.log '"label":"prd"'
 log_has "P6h ...and the actor" curl.log '"actor":"synthetic-actor"'
 log_has "P6i ...and the run URL" curl.log '"run_url":"https://github.com/jikig-ai/soleur/actions/runs/4242"'
 log_has "P6j the Better Stack row was sent" curl.log "KEY=bs_ingest"
+if grep -qE '^ARGS=.*syntheticbstoken' "$SB/curl.log"; then _report "P6k2 the Better Stack token never reaches curl argv" bad; else _report "P6k2 the Better Stack token never reaches curl argv" ok; fi
 log_has "P6k the Sentry key rides the stdin config, not argv" curl.log "STDIN=header = \"X-Sentry-Auth: Sentry sentry_version=7, sentry_key=0123456789abcdef0123456789abcdef\""
 fixtures "$F"; printf '0|200|{"open":false}\n' > "$F/window"; printf '0|500|\n' > "$F/sentry_store"
 rc_is "P6m Sentry down -> still proceed" 0 "$(run_pre "$F" "$PRE" UNPAIRED_REPLACE=true "UNPAIRED_REASON=$REASON")"
@@ -291,6 +319,7 @@ log_hasnt "P6o no GitHub issue sink (the job token is contents/actions read only
 fixtures "$F"; printf '0|200|{"open":false}\n' > "$F/window"; printf '0|500|\n' > "$F/sentry_store"; printf '0|401|\n' > "$F/bs_ingest"
 rc_is "P6q both sinks down -> refuse" 1 "$(run_pre "$F" "$PRE" UNPAIRED_REPLACE=true "UNPAIRED_REASON=$REASON")"
 have "P6r verdict=audit_unsent" "verdict=audit_unsent"
+havent "P6r2 the audit_unsent remedy names no GitHub-issue sink (D-4)" "GitHub issue"
 fixtures "$F"; printf '0|200|{"open":false}\n' > "$F/window"
 rc_is "P6s override never bypasses B-3" 1 "$(run_pre "$F" "$PRE" UNPAIRED_REPLACE=true "UNPAIRED_REASON=$REASON" GIT_FILE_RC=1)"
 have "P6s verdict b3_absent" "verdict=b3_absent"
@@ -300,6 +329,14 @@ rc_is "P6u override never bypasses pin_unreadable" 1 "$(run_pre "$F" "$PRE" UNPA
 fixtures "$F"
 rc_is "P6v an override with an OPEN window sends no audit" 0 "$(run_pre "$F" "$PRE" UNPAIRED_REPLACE=true "UNPAIRED_REASON=$REASON")"
 log_hasnt "P6v no audit" curl.log "KEY=sentry_store"
+have "P6v2 an override with an open window is verdict=ok (D-7)" "verdict=ok"
+# D-7: an override run reads the window exactly once, whatever the poll budget
+fixtures "$F"; printf '0|200|{"open":false}\n' > "$F/window"
+rc_is "P6y override + closed window, KW_PRE_POLL_MAX=5 -> proceed" 0 "$(run_pre "$F" "$PRE" UNPAIRED_REPLACE=true "UNPAIRED_REASON=$REASON" KW_PRE_POLL_MAX=5)"
+[[ "$(calls window)" == 1 ]] && _report "P6y the override reads window-open exactly once" ok || _report "P6y the override reads window-open exactly once" bad "$(calls window)"
+fixtures "$F"; printf '0|200|{"open":false}\n' > "$F/window"
+run_pre "$F" "$PRE" >/dev/null
+have "P6z the no_window remedy says to open the window before an override run" "open it before dispatching if pairing is still wanted"
 # sanitising: control bytes, U+2028/U+2029 stripped, 200-char cap, JSON built by jq
 fixtures "$F"; printf '0|200|{"open":false}\n' > "$F/window"
 long="UNPAIRED-REPLACE: a"$'\x01\x1b'"b"$' '"c"$' '"\"q\"$(printf 'x%.0s' {1..300})"
@@ -307,6 +344,42 @@ run_pre "$F" "$PRE" UNPAIRED_REPLACE=true "UNPAIRED_REASON=$long" >/dev/null
 reason_sent="$(awk '/^KEY=sentry_store$/{f=1} f&&/^DATA=/{sub(/^DATA=/,""); print; exit}' "$SB/curl.log" | jq -r '.tags.reason' 2>/dev/null || true)"
 if [[ -n "$reason_sent" && "${#reason_sent}" -le 200 && "$reason_sent" != *$'\x01'* && "$reason_sent" != *$' '* && "$reason_sent" != *$' '* && "$reason_sent" == 'UNPAIRED-REPLACE: abc"q"x'* ]]; then
   _report "P6w the reason is stripped, capped at 200 and JSON-escaped" ok; else _report "P6w the reason is stripped, capped at 200 and JSON-escaped" bad "${reason_sent:0:80} len=${#reason_sent}"; fi
+
+# ── P6x D-2: the override bypasses b3_rule_unreadable, audited whatever the window ────────────────
+audit_tag() { awk '/^KEY=sentry_store$/{f=1} f&&/^DATA=/{sub(/^DATA=/,""); print; exit}' "$SB/curl.log" | jq -r ".tags.$1" 2>/dev/null || true; }
+fixtures "$F"; printf '0|503|\n' > "$F/rules"
+rc_is "P6x1 rule unreadable + override + open window -> proceed" 0 "$(run_pre "$F" "$PRE" UNPAIRED_REPLACE=true "UNPAIRED_REASON=$REASON")"
+have "P6x1 verdict=b3_rule_bypassed" "verdict=b3_rule_bypassed"
+[[ "$(calls sentry_store)" == 1 ]] && _report "P6x1 the audit is sent although the window is open" ok || _report "P6x1 audit sent with an open window" bad "$(calls sentry_store)"
+[[ "$(audit_tag b3_rule)" == unreadable && "$(audit_tag window)" == open ]] && _report "P6x1 audit tagged b3_rule=unreadable window=open" ok || _report "P6x1 audit tags" bad "$(audit_tag b3_rule) $(audit_tag window)"
+fixtures "$F"; printf '0|200|{"detail":"x"}\n' > "$F/rules"; printf '0|200|{"open":false}\n' > "$F/window"
+rc_is "P6x2 rule unreadable + override + closed window -> proceed" 0 "$(run_pre "$F" "$PRE" UNPAIRED_REPLACE=true "UNPAIRED_REASON=$REASON")"
+have "P6x2 verdict=unpaired_override" "verdict=unpaired_override"
+[[ "$(calls sentry_store)" == 1 ]] && _report "P6x2 exactly one audit for both bypasses" ok || _report "P6x2 one audit" bad "$(calls sentry_store)"
+[[ "$(audit_tag b3_rule)" == unreadable && "$(audit_tag window)" == none ]] && _report "P6x2 audit tagged b3_rule=unreadable window=none" ok || _report "P6x2 audit tags" bad "$(audit_tag b3_rule) $(audit_tag window)"
+fixtures "$F"; printf '0|503|\n' > "$F/rules"; printf '0|500|\n' > "$F/sentry_store"; printf '0|401|\n' > "$F/bs_ingest"
+rc_is "P6x3 rule unreadable + override + both sinks down -> refuse" 1 "$(run_pre "$F" "$PRE" UNPAIRED_REPLACE=true "UNPAIRED_REASON=$REASON")"
+have "P6x3 verdict=audit_unsent" "verdict=audit_unsent"
+fixtures "$F"
+rc_is "P6x4 a paired run with a live rule sends no audit" 0 "$(run_pre "$F" "$PRE" UNPAIRED_REPLACE=true "UNPAIRED_REASON=$REASON")"
+[[ "$(calls sentry_store)" == 0 ]] && _report "P6x4 no audit" ok || _report "P6x4 no audit" bad
+# the override bypasses no other B-3 arm
+for spec in "rules|0|200|[{\"name\":\"git-data-unavailable\",\"enabled\":true},{\"name\":\"git-data-unavailable\",\"enabled\":true}]|b3_unverifiable" \
+            "rules|0|200|[{\"name\":\"git-data-unavailable\",\"enabled\":false}]|b3_absent" "rules|0|200|[]|b3_absent" \
+            "health|0|503|{}|b3_unverifiable" "health|7|000||b3_unverifiable"; do
+  want="${spec##*|}"; row="${spec%|*}"
+  fixtures "$F"; printf '%s\n' "${row#*|}" > "$F/${row%%|*}"
+  rc_is "P6x5 override never bypasses '$row'" 1 "$(run_pre "$F" "$PRE" UNPAIRED_REPLACE=true "UNPAIRED_REASON=$REASON")"
+  have "P6x5 '$row' -> $want" "verdict=$want"
+  [[ "$(calls sentry_store)" == 0 ]] && _report "P6x5 '$row' no audit" ok || _report "P6x5 '$row' no audit" bad
+done
+rc_is "P6x6 override never bypasses the build-file arm" 1 "$(run_pre "$F" "$PRE" UNPAIRED_REPLACE=true "UNPAIRED_REASON=$REASON" GIT_FILE_RC=1)"
+fixtures "$F"; printf '0|503|\n' > "$F/rules"
+rc_is "P6x7 plan_only + override + rule unreadable -> rc 0" 0 "$(run_pre "$F" "$PRE" KW_PRE_PLAN_ONLY=true UNPAIRED_REPLACE=true "UNPAIRED_REASON=$REASON")"
+have "P6x7 plan_only names the audited bypass" "plan_only: would proceed past b3_rule_unreadable (audited)"
+log_hasnt "P6x7 plan_only sends no audit" curl.log "KEY=sentry_store"
+rc_is "P6x8 plan_only without the override names b3_rule_unreadable" 0 "$(run_pre "$F" "$PRE" KW_PRE_PLAN_ONLY=true)"
+have "P6x8 line" "plan_only: would refuse verdict=b3_rule_unreadable"
 
 # ── P7 plan_only ─────────────────────────────────────────────────────────────────────────────────
 fixtures "$F"; printf '0|200|{"open":false}\n' > "$F/window"
@@ -327,6 +400,9 @@ rc_is "P7h plan_only all green -> rc 0, would proceed" 0 "$(run_pre "$F" "$PRE" 
 fixtures "$F"
 rc_is "P8a an unknown target is a wiring fault" 2 "$(run_pre "$F" "kw_preconditions web-host-replace")"
 for t in git-data-host-rotate git-data-host-create; do rc_is "P8b $t runs the gate" 0 "$(run_pre "$F" "kw_preconditions $t")"; done
+for iv in 08 010 1000; do
+  rc_is "P8c KW_PRE_POLL_INTERVAL_S=$iv is a bad poll budget (no octal)" 2 "$(run_pre "$F" "$PRE" KW_PRE_POLL_INTERVAL_S=$iv)"; have "P8c $iv line" "bad poll budget"
+done
 
 # ── P9 census (Guard 3): every job that -target/-replace-s hcloud_server.git_data calls the gate ──
 census() {
@@ -338,6 +414,13 @@ EXEMPT = {
     ("git-data-rung2-rehearsal.yml", "rehearse"),
 }
 TGT = re.compile(r"-(?:target|replace)=['\"]?hcloud_server\.git_data\b")
+# K3.1: per-member pins. A member not listed here is a violation until it is pinned.
+SRC = 'source "${GITHUB_WORKSPACE}/scripts/lib/git-data-keyward-preconditions.sh"'
+PIN = {
+    "git_data_host_replace": ('kw_preconditions "$APPLY_TARGET"', "${{ inputs.apply_target }}", "${{ inputs.plan_only }}"),
+    "git_data_host_create": ("kw_preconditions git-data-host-create", "git-data-host-create", "false"),
+}
+GATE_IF = re.compile(r"always\(\)|cancelled\(\)|failure\(\)")
 viol, members = [], []
 for path in sys.argv[1:]:
     wf = yaml.safe_load(open(path)) or {}
@@ -363,6 +446,16 @@ for path in sys.argv[1:]:
         if "if" in s: viol.append(f"{base}:{jid} gate step carries if: (G5c)")
         if "${{" in str(s.get("run", "")): viol.append(f"{base}:{jid} gate run body inlines an expression")
         if not str(s.get("run", "")).lstrip().startswith("set -euo pipefail"): viol.append(f"{base}:{jid} gate run lacks set -euo pipefail")
+        if jid not in PIN: viol.append(f"{base}:{jid} has no pinned gate expectation"); continue
+        call, tgt, po = PIN[jid]
+        body = [l.strip() for l in str(s.get("run", "")).splitlines() if l.strip() and not l.strip().startswith("#")]
+        if body != ["set -euo pipefail", SRC, call]: viol.append(f"{base}:{jid} gate run body is not the pinned three lines")
+        if "continue-on-error" in s or "continue-on-error" in (job or {}): viol.append(f"{base}:{jid} continue-on-error on the gate")
+        env = s.get("env") or {}
+        if str(env.get("APPLY_TARGET", "")) != tgt: viol.append(f"{base}:{jid} gate APPLY_TARGET is not {tgt}")
+        if str(env.get("KW_PRE_PLAN_ONLY", "")) != po: viol.append(f"{base}:{jid} gate KW_PRE_PLAN_ONLY is not {po}")
+        for a in apply_:
+            if GATE_IF.search(str(steps[a].get("if", ""))): viol.append(f"{base}:{jid} apply step if: runs past a failed gate")
 print("MEMBERS " + " ".join(sorted(members)))
 for v in viol: print("VIOL " + v)
 PY
@@ -394,6 +487,39 @@ PY
 census "$SB/mut2.yml" > "$SB/census-mut2.txt"
 grep -q 'inlines an expression' "$SB/census-mut2.txt" && _report "P9d mutation: \${{ inputs.* }} inlined in the gate run -> RED" ok || _report "P9d mutation: inlined input" bad "$(cat "$SB/census-mut2.txt")"
 
+# K3.1 mutations, each on a copy of the workflow: every new census pin goes RED.
+# mutate <out> <job> <old> <new> — replace the first <old> after the job's key with <new>.
+mutate() {
+  python3 -I - "$WF" "$SB/$1" "$2" "$3" "$4" <<'PY'
+import sys
+src, dst, job, a, b = sys.argv[1:6]
+s = open(src).read()
+i = s.index(f"  {job}:\n")
+j = s.index(a, i)
+open(dst, "w").write(s[:j] + b + s[j + len(a):])
+PY
+}
+m=0
+census_mut() {  # <job> <old> <new> <expected VIOL suffix>
+  m=$((m + 1))
+  mutate "mutk$m.yml" "$1" "$2" "$3"
+  census "$SB/mutk$m.yml" > "$SB/census-mutk$m.txt" || :
+  grep -qF "VIOL mutk$m.yml:$1 $4" "$SB/census-mutk$m.txt" \
+    && _report "P9e mutation $m ($1: $4) -> census RED" ok || _report "P9e mutation $m ($1: $4)" bad "$(cat "$SB/census-mutk$m.txt")"
+}
+NL=$'\n'
+GH='      - name: Keyward preconditions (assets, B-3, pin, window)'"$NL"'        timeout-minutes: 30'"$NL"
+census_mut git_data_host_replace 'kw_preconditions "$APPLY_TARGET"'"$NL" 'kw_preconditions "$APPLY_TARGET" || true'"$NL" "gate run body is not the pinned three lines"
+census_mut git_data_host_create "kw_preconditions git-data-host-create$NL" "kw_preconditions git-data-host-create$NL          echo extra$NL" "gate run body is not the pinned three lines"
+census_mut git_data_host_replace "$GH" "$GH        continue-on-error: true$NL" "continue-on-error on the gate"
+census_mut git_data_host_create '          KW_PRE_PLAN_ONLY: "false"'"$NL" '          KW_PRE_PLAN_ONLY: ${{ inputs.plan_only }}'"$NL" "gate KW_PRE_PLAN_ONLY is not false"
+census_mut git_data_host_replace '          KW_PRE_PLAN_ONLY: ${{ inputs.plan_only }}'"$NL" '          KW_PRE_PLAN_ONLY: "false"'"$NL" 'gate KW_PRE_PLAN_ONLY is not ${{ inputs.plan_only }}'
+census_mut git_data_host_create "          APPLY_TARGET: git-data-host-create$NL" "" "gate APPLY_TARGET is not git-data-host-create"
+census_mut git_data_host_replace "$GH        env:$NL"'          APPLY_TARGET: ${{ inputs.apply_target }}'"$NL" "$GH        env:$NL" 'gate APPLY_TARGET is not ${{ inputs.apply_target }}'
+census_mut git_data_host_replace "if: inputs.plan_only != true$NL        id: apply$NL" "if: always() && inputs.plan_only != true$NL        id: apply$NL" "apply step if: runs past a failed gate"
+census_mut git_data_host_create "      - name: Terraform apply (git-data birth)$NL        id: apply$NL" "      - name: Terraform apply (git-data birth)$NL"'        if: ${{ !cancelled() }}'"$NL        id: apply$NL" "apply step if: runs past a failed gate"
+(( m == 9 )) && _report "P9f all nine census mutations ran" ok || _report "P9f census mutations ran" bad "$m"
+
 # ── P10 the dispatch inputs ──────────────────────────────────────────────────────────────────────
 python3 -I - "$WF" > "$SB/inputs.txt" <<'PY'
 import sys, yaml
@@ -421,4 +547,8 @@ for job in git_data_host_replace git_data_host_create; do
 done
 
 echo "git-data-keyward-preconditions: $pass passed, $fail failed"
-(( fail == 0 ))
+# Assertion floor (the real count): a block that silently stops running cannot pass as green.
+FLOOR=222
+if (( pass + fail < FLOOR )); then printf 'FAIL: %d assertions ran, floor is %d\n' "$((pass + fail))" "$FLOOR" >&2; exit 1; fi
+(( fail == 0 )) || exit 1
+exit 0

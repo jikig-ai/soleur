@@ -2712,15 +2712,17 @@ by the step named, and the values in `<…>` come only from that CI output. `win
 - **`verdict=b3_rule_unreadable`.** The Sentry rule list could not be read (HTTP other than 200, or a
   body that is not an array). On 401 or 403 rotate `SENTRY_ACTIONS_RO_TOKEN`; otherwise wait out the
   Sentry outage, or, if users are locked out now, dispatch with the typed `unpaired_replace` override,
-  which bypasses this verdict too (D-2) and sends the audit before apply, tagged `b3_rule=unreadable`.
+  which bypasses this verdict too (D-2) and sends the audit before apply, tagged `b3_rule=unreadable`. The run then ends
+  `verdict=b3_rule_bypassed` (window open, paired enroll) or `verdict=unpaired_override` (no window); the
+  audit also carries `window=open|none`, and both page `git-data-keyward-unpaired`.
 - **`verdict=b3_absent` or `verdict=b3_unverifiable` (the T5 deadlock exits).** The running web image
   lacks B-3's `git-data-availability.ts`, the `git-data-unavailable` rule is missing, disabled or
   listed twice, or the running build could not be verified from `/health` (unreachable, no 40-hex
   `build_sha`, or not on `main`). Nothing bypasses these, by design (PR-C8, kept by D-2): a git-data
   replace without B-3 shows users a broken state instead of the unavailable notice. The exits are on the web side:
   if web was rolled back past B-3, roll web forward (a release that contains B-3) and re-dispatch;
-  if the rule is missing or disabled, restore it through `apps/web-platform/infra/sentry/` (its
-  apply runs on merge) and re-dispatch; if web itself is down, recover web first. A bypass would be
+  if the rule is missing or disabled, restore it with `gh workflow run apply-sentry-infra.yml --ref main`
+  (or merge the fix under `apps/web-platform/infra/sentry/`) and re-dispatch; if web itself is down, recover web first. A bypass would be
   an operator risk acceptance recorded in a new ruling, not a flag in this workflow.
 
 ### When the host falls back to Doppler

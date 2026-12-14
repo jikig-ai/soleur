@@ -13,18 +13,19 @@
 #   2. B-3     prod /health's build_sha is a 40-hex ancestor of origin/main and holds
 #              apps/web-platform/server/git-data-availability.ts, and the Sentry rule named
 #              git-data-unavailable is live and enabled                 refuse verdict=b3_absent
-#              (an unreachable /health, a missing/odd build_sha, an unfetchable or non-main commit, an
-#              unreadable or ambiguous rule list)                       refuse verdict=b3_unverifiable
+#              (an unreachable /health, a missing/odd build_sha, an unfetchable or non-main commit, a
+#              rule listed twice)                                       refuse verdict=b3_unverifiable
+#              (the Sentry rule read failed: HTTP != 200 or a non-array body)
+#                                                                       refuse verdict=b3_rule_unreadable
 #   3. pin     the live hcloud_primary_ip.git_data_v4 address, read from Hetzner, printed with the exact
 #              keyward-window-line.ts command (C1: this printout is the operator's only source for it)
 #                                                                       refuse verdict=pin_unreadable
-#   4. window  `polling window-open`: keyward's window-open?label=prd every 15 s for up to 20 min (S9)
-#                                                                       refuse verdict=no_window
+#   4. window  `polling window-open`: keyward's window-open?label=prd every 15 s for up to 20 min (S9);
+#              an override run reads it once (D-7)                      refuse verdict=no_window
 # The typed override (unpaired_replace=true + an unpaired_reason that starts with the confirm word
-# `UNPAIRED-REPLACE:`) bypasses ONLY no_window. It first sends the audit (D3) to Sentry and Better Stack;
-# if either fails it writes an ::error UNAUDITED annotation and files one action-required issue; it
-# proceeds if at least one of the three sinks succeeded, else refuses verdict=audit_unsent. B-3 has no
-# bypass (C8): the runbook documents the exits.
+# `UNPAIRED-REPLACE:`) bypasses ONLY no_window and b3_rule_unreadable (D-2). Either bypass first sends
+# the audit (D3a) to Sentry and Better Stack; a partial delivery writes an ::error UNAUDITED annotation;
+# both failing refuses verdict=audit_unsent. Every other B-3 arm has no bypass (C8).
 #
 # plan_only (KW_PRE_PLAN_ONLY=true): every static check runs, window-open is read ONCE, the decision is
 # printed (`plan_only: would refuse verdict=<v>` / `plan_only: would proceed`) and the call returns 0.
@@ -51,12 +52,13 @@ KW_PRE_B3_FILE='apps/web-platform/server/git-data-availability.ts'
 KW_PRE_IP_URL='https://api.hetzner.cloud/v1/primary_ips?name=soleur-git-data-ipv4'
 KW_PRE_RELEASES='https://github.com/jikig-ai/soleur/releases/download'
 KW_PRE_CONFIRM='UNPAIRED-REPLACE:'
-# The module (modules/git-data-userdata/main.tf) pins exactly this many fetched assets: the three
-# liveness files and keyward-host for the active arch. A lib that checked fewer would pass vacuously.
-KW_PRE_EXPECTED_ASSETS=4
 KW_PRE_LIVENESS_FILES="git-data-liveness.sh git-data-liveness.service git-data-liveness.timer"
 
-_kwpre_refuse() { printf '::error title=git-data keyward preconditions::verdict=%s\n' "$1"; printf 'verdict=%s\n' "$1"; [[ -n "${2:-}" ]] && printf 'remedy: %s\n' "$2"; return 1; }
+_kwpre_refuse() {
+  local m="${2:-}"; m="${m//%/%25}"
+  printf '::error title=git-data keyward preconditions::verdict=%s%s\n' "$1" "${m:+ remedy: $m}"
+  printf 'verdict=%s\n' "$1"; [[ -n "${2:-}" ]] && printf 'remedy: %s\n' "$2"; return 1
+}
 _kwpre_tmp() { mktemp "${TMPDIR:-/tmp}/kwpre.XXXXXXXX"; }
 
 # kw_pre_sanitize_reason <raw> — strip C0 controls, DEL, U+2028 and U+2029; cap at 200 characters.
@@ -85,7 +87,7 @@ kw_pre_asset_list() {
   local infra="$1" root gen hgen f sha pin arch line hsha ptag
   root="$(cd "$infra/../../.." 2>/dev/null && pwd)" || return 1
   gen="$(tr -d '[:space:]' < "$infra/modules/git-data-userdata/asset-generation" 2>/dev/null)" || return 1
-  [[ "$gen" =~ ^[0-9]{1,6}$ ]] || return 1
+  [[ "$gen" =~ ^[1-9][0-9]*$ ]] || return 1
   for f in $KW_PRE_LIVENESS_FILES; do
     sha="$(sha256sum "$infra/$f" 2>/dev/null | cut -d' ' -f1)"
     [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || return 1
@@ -94,7 +96,7 @@ kw_pre_asset_list() {
   pin="$root/apps/keyward/host/keyward-host.sha256"
   [[ -r "$pin" ]] || return 1
   hgen="$(tr -d '[:space:]' < "$root/apps/keyward/host/release-generation" 2>/dev/null)" || return 1
-  [[ "$hgen" =~ ^[0-9]{1,6}$ ]] || return 1
+  [[ "$hgen" =~ ^[1-9][0-9]*$ ]] || return 1
   arch="$(_kwpre_arch "$infra")" || return 1
   line="$(grep -E "^[0-9a-f]{64}  keyward-host-linux-${arch}\$" "$pin" | head -1)"
   hsha="${line%% *}"
@@ -115,19 +117,19 @@ kw_pre_assets_check() {
     got="$(sha256sum "$tmp" 2>/dev/null | cut -d' ' -f1)"; rm -f "$tmp"
     if [[ "$code" != "200" || "$got" != "$want" ]]; then
       printf 'asset %s: http=%s sha256 %s (want %s)\n' "${url##*/}" "$code" "${got:-none}" "$want"
-      _kwpre_refuse asset_missing "the pinned prerelease asset ${url} is not published or its bytes do not match the pin; let publish-git-data-assets.yml / keyward-host.yml publish it (or dispatch them on main), then re-dispatch"
+      if [[ "$code" == "200" ]]; then
+        _kwpre_refuse asset_missing "${url} is published but its bytes miss the pin (a squat): delete that release, bump its generation file (asset-generation or apps/keyward/host/release-generation) in a reviewed PR, let the merge publish, then re-dispatch"
+      else
+        _kwpre_refuse asset_missing "${url} is not published: let publish-git-data-assets.yml / keyward-host.yml publish it (or dispatch them on main), then re-dispatch"
+      fi
       return 1
     fi
     n=$((n + 1))
   done <<<"$list"
-  if (( n != KW_PRE_EXPECTED_ASSETS )); then
-    _kwpre_refuse asset_missing "checked ${n} assets, the module pins ${KW_PRE_EXPECTED_ASSETS}: the asset list and the module have drifted"
-    return 1
-  fi
   printf 'assets checked=%d (every pinned asset is published and matches its pin)\n' "$n"
 }
 
-# kw_pre_b3_check — T5. rc 0, or refuse b3_absent / b3_unverifiable.
+# kw_pre_b3_check — T5. rc 0, or refuse b3_absent / b3_unverifiable / b3_rule_unreadable (D-2).
 kw_pre_b3_check() {
   local root="${GITHUB_WORKSPACE:-.}" tmp code sha host rules n enabled
   tmp="$(_kwpre_tmp)" || return 1
@@ -138,12 +140,12 @@ kw_pre_b3_check() {
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { _kwpre_refuse b3_unverifiable "prod /health carries no 40-hex build_sha: recover web first, then replace"; return 1; }
   if ! git -C "$root" cat-file -e "${sha}^{commit}" 2>/dev/null; then
     git -C "$root" fetch --depth=1 --no-tags origin --end-of-options "$sha" >/dev/null 2>&1 \
-      || { _kwpre_refuse b3_unverifiable "the running build ${sha} could not be fetched from origin"; return 1; }
+      || { _kwpre_refuse b3_unverifiable "the running build ${sha} could not be fetched from origin: re-dispatch (a transient fetch); if it repeats, roll web forward to a build on main"; return 1; }
   fi
   git -C "$root" merge-base --is-ancestor "$sha" origin/main 2>/dev/null \
-    || { _kwpre_refuse b3_unverifiable "the running build ${sha} is not an ancestor of origin/main (a lying or non-main /health cannot pass T5)"; return 1; }
+    || { _kwpre_refuse b3_unverifiable "the running build ${sha} is not an ancestor of origin/main (a lying or non-main /health cannot pass T5): deploy a build from main (web-platform-release.yml), then re-dispatch"; return 1; }
   git -C "$root" cat-file -e "${sha}:${KW_PRE_B3_FILE}" 2>/dev/null \
-    || { _kwpre_refuse b3_absent "the running build ${sha} does not contain ${KW_PRE_B3_FILE} (B-3 is not live; after a web rollback, roll web forward to a build that has it, then replace)"; return 1; }
+    || { _kwpre_refuse b3_absent "the running build ${sha} does not contain ${KW_PRE_B3_FILE} (B-3 is not live: B-3 is PR #13975: merge and deploy it; after a web rollback, roll web forward to a build that has it, then replace)"; return 1; }
   # Live rule read, cutover pattern (git-data-cutover.yml flip preconditions): pinned host, read-only token
   # on the stdin config, identity AND state. Read by NAME (B-3 owns the id); exactly one match.
   host="${SENTRY_API_HOST:-$KW_PRE_SENTRY_HOST}"; host="${host#https://}"
@@ -152,15 +154,16 @@ kw_pre_b3_check() {
   code="$(bc_curl git-data-keyward-preconditions 'Authorization:Bearer :SENTRY_ACTIONS_RO_TOKEN' -- -sS --proto =https --max-redirs 0 --max-time 20 \
             -o "$tmp" -w '%{http_code}' "https://${host}/api/0/organizations/jikigai-eu/workflows/?per_page=100&query=${KW_PRE_RULE_NAME}" 2>/dev/null)" || code=000
   rules="$(cat "$tmp" 2>/dev/null)"; rm -f "$tmp"
-  [[ "$code" == "200" ]] || { _kwpre_refuse b3_unverifiable "the Sentry workflow list answered http=${code}; check SENTRY_ACTIONS_RO_TOKEN"; return 1; }
+  [[ "$code" == "200" ]] || { _kwpre_refuse b3_rule_unreadable "the Sentry workflow list answered http=${code}: on 401/403 rotate SENTRY_ACTIONS_RO_TOKEN; else wait out the Sentry outage, or bypass with unpaired_replace=true (audited)"; return 1; }
   n="$(jq -r --arg n "$KW_PRE_RULE_NAME" 'if type == "array" then ([.[] | select(.name == $n)] | length) else "x" end' <<<"$rules" 2>/dev/null)" || n=x
   case "$n" in
-    0) _kwpre_refuse b3_absent "no Sentry rule named ${KW_PRE_RULE_NAME} exists: B-3's alert is not live"; return 1 ;;
+    0) _kwpre_refuse b3_absent "no Sentry rule named ${KW_PRE_RULE_NAME} exists: B-3 is PR #13975: merge and deploy it"; return 1 ;;
     1) : ;;
-    *) _kwpre_refuse b3_unverifiable "the Sentry rule list is unreadable or names ${KW_PRE_RULE_NAME} more than once"; return 1 ;;
+    [1-9]*) _kwpre_refuse b3_unverifiable "the Sentry rule list names ${KW_PRE_RULE_NAME} more than once: delete the stray rule in Sentry, then gh workflow run apply-sentry-infra.yml --ref main"; return 1 ;;
+    *) _kwpre_refuse b3_rule_unreadable "the Sentry rule list is not a JSON array: wait out the Sentry outage, or bypass with unpaired_replace=true (audited)"; return 1 ;;
   esac
   enabled="$(jq -r --arg n "$KW_PRE_RULE_NAME" '[.[] | select(.name == $n)][0].enabled == true' <<<"$rules" 2>/dev/null)" || enabled=false
-  [[ "$enabled" == "true" ]] || { _kwpre_refuse b3_absent "the Sentry rule ${KW_PRE_RULE_NAME} is disabled: enable it before the replace"; return 1; }
+  [[ "$enabled" == "true" ]] || { _kwpre_refuse b3_absent "the Sentry rule ${KW_PRE_RULE_NAME} is disabled: gh workflow run apply-sentry-infra.yml --ref main (restores enabled = true), then re-dispatch"; return 1; }
   printf 'B-3 live: build %s contains %s; rule %s enabled\n' "$sha" "$KW_PRE_B3_FILE" "$KW_PRE_RULE_NAME"
 }
 
@@ -171,7 +174,7 @@ kw_pre_pin_read() {
   code="$(bc_curl git-data-keyward-preconditions 'Authorization:Bearer :HCLOUD_TOKEN' -- -sS --proto =https --max-redirs 0 --max-time 20 \
             -o "$tmp" -w '%{http_code}' "$KW_PRE_IP_URL" 2>/dev/null)" || code=000
   if [[ "$code" == "200" ]]; then
-    ip="$(jq -r 'if (.primary_ips | type) == "array" and (.primary_ips | length) == 1 then (.primary_ips[0].ip // empty) else empty end' "$tmp" 2>/dev/null)" || ip=""
+    ip="$(jq -r 'if (.primary_ips | type) == "array" and (.primary_ips | length) == 1 and .primary_ips[0].name == "soleur-git-data-ipv4" then (.primary_ips[0].ip // empty) else empty end' "$tmp" 2>/dev/null)" || ip=""
   fi
   rm -f "$tmp"
   [[ "${ip:-}" =~ ^(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}$ ]] || return 1
@@ -213,22 +216,24 @@ _kwpre_bs_audit() {
   [[ "$code" =~ ^2[0-9][0-9]$ ]]
 }
 
-# kw_pre_unpaired_audit <target> <clean-reason> — D3 (as amended 2026-12-14, decision-challenges
-# row D3a): rc 0 when Sentry or Better Stack took the event. The git-data jobs hold exactly
-# `contents: read` + `actions: read` (ADR-239 pin, terraform-target-parity), so there is no
-# GitHub-issue sink; a partial delivery writes an ::error annotation, and both failing refuses
-# `audit_unsent` before apply.
+# kw_pre_unpaired_audit <target> <clean-reason> [window open|none] [b3_rule live|unreadable] — D3a:
+# rc 0 when Sentry or Better Stack took the event. No GitHub-issue sink (the git-data jobs hold
+# contents/actions read only, ADR-239); a partial delivery writes an ::error annotation, and both
+# failing refuses `audit_unsent` before apply.
 kw_pre_unpaired_audit() {
-  local target="$1" reason="$2" run_url actor run_id sev bs s_ok=0 b_ok=0
+  local target="$1" reason="$2" win="${3:-none}" b3="${4:-live}" run_url actor run_id sev bs m s_ok=0 b_ok=0
   run_id="${GITHUB_RUN_ID:-unknown}"; [[ "$run_id" =~ ^[0-9]+$ ]] || run_id=unknown
   actor="$(printf '%s' "${GITHUB_ACTOR:-unknown}" | LC_ALL=C tr -cd 'A-Za-z0-9_.[]-' | cut -c1-40)"
   run_url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-jikig-ai/soleur}/actions/runs/${run_id}"
-  sev="$(jq -nc --arg m "git-data keyward UNPAIRED replace (${target}): no prd window; Doppler-only posture, slice C clock reset" \
+  if [[ "$win" == open ]]; then m="git-data keyward replace (${target}) past an unreadable Sentry B-3 rule; prd window open"
+  else m="git-data keyward UNPAIRED replace (${target}): no prd window; Doppler-only posture, slice C clock reset"; fi
+  [[ "$b3" == unreadable && "$win" != open ]] && m="${m}; Sentry B-3 rule unreadable"
+  sev="$(jq -nc --arg m "$m" --arg w "$win" --arg b "$b3" \
            --arg t "$target" --arg a "$actor" --arg r "$run_id" --arg u "$run_url" --arg why "$reason" \
-           '{message: $m, level: "error", tags: {stage: "keyward_unpaired_replace", label: "prd", host_name: "ci", target: $t, actor: $a, run_id: $r, run_url: $u, reason: $why}}')"
-  bs="$(jq -nc --arg m "git-data keyward UNPAIRED replace (${target})" \
+           '{message: $m, level: "error", tags: {stage: "keyward_unpaired_replace", label: "prd", host_name: "ci", target: $t, window: $w, b3_rule: $b, actor: $a, run_id: $r, run_url: $u, reason: $why}}')"
+  bs="$(jq -nc --arg m "$m" --arg w "$win" --arg b "$b3" \
            --arg t "$target" --arg a "$actor" --arg r "$run_id" --arg u "$run_url" --arg why "$reason" \
-           '{message: $m, level: "error", stage: "keyward_unpaired_replace", label: "prd", host_name: "ci", target: $t, actor: $a, run_id: $r, run_url: $u, reason: $why}')"
+           '{message: $m, level: "error", stage: "keyward_unpaired_replace", label: "prd", host_name: "ci", target: $t, window: $w, b3_rule: $b, actor: $a, run_id: $r, run_url: $u, reason: $why}')"
   _kwpre_sentry_audit "$sev" && s_ok=1
   _kwpre_bs_audit "$bs" && b_ok=1
   if (( s_ok == 0 || b_ok == 0 )); then
@@ -241,7 +246,8 @@ kw_pre_unpaired_audit() {
 
 # kw_preconditions <git-data-host-replace|git-data-host-rotate|git-data-host-create>
 kw_preconditions() {
-  local target="${1-}" plan_only=false override=false reason="" first="" ip infra max interval i deadline
+  local target="${1-}" plan_only=false override=false reason="" first="" ip infra max interval i deadline why v
+  local b3=live win=none
   case "$target" in
     git-data-host-replace|git-data-host-rotate|git-data-host-create) : ;;
     *) printf '::error::kw_preconditions: unknown target %q — a workflow wiring fault\n' "$target"; return 2 ;;
@@ -249,16 +255,18 @@ kw_preconditions() {
   [[ "${KW_PRE_PLAN_ONLY:-false}" == "true" ]] && plan_only=true
   [[ "${UNPAIRED_REPLACE:-false}" == "true" ]] && override=true
   max="${KW_PRE_POLL_MAX:-80}"; interval="${KW_PRE_POLL_INTERVAL_S:-15}"
-  [[ "$max" =~ ^[1-9][0-9]{0,3}$ && "$interval" =~ ^[0-9]{1,3}$ ]] || { echo "::error::kw_preconditions: bad poll budget"; return 2; }
+  [[ "$max" =~ ^[1-9][0-9]{0,3}$ && "$interval" =~ ^(0|[1-9][0-9]{0,2})$ ]] || { echo "::error::kw_preconditions: bad poll budget"; return 2; }
   infra="${GITHUB_WORKSPACE:-.}/apps/web-platform/infra"
 
   # The override is validated before any read, so a typo costs nothing (no 20-minute wait to learn it).
   if [[ "$override" == true ]]; then
     reason="$(kw_pre_sanitize_reason "${UNPAIRED_REASON:-}")"
-    if [[ "$reason" != "$KW_PRE_CONFIRM"* || -z "$(printf '%s' "${reason#"$KW_PRE_CONFIRM"}" | tr -d '[:space:]')" ]]; then
-      _kwpre_refuse unpaired_reason_missing "unpaired_replace=true needs unpaired_reason starting with '${KW_PRE_CONFIRM}' followed by why (the confirm word is a typo-guard; it never bypasses B-3, assets or the pin)"
+    why="$(printf '%s' "${reason#"$KW_PRE_CONFIRM"}" | tr -d '[:space:]')"
+    if [[ "$reason" != "$KW_PRE_CONFIRM"* || -z "$why" || "$why" == "<why>" ]]; then
+      _kwpre_refuse unpaired_reason_missing "unpaired_replace=true needs unpaired_reason starting with '${KW_PRE_CONFIRM}' followed by why (the confirm word is a typo-guard; it bypasses only no_window and b3_rule_unreadable)"
       return 1
     fi
+    max=1 # D-7: an override run reads the window once
   fi
 
   local out
@@ -268,10 +276,13 @@ kw_preconditions() {
   }
   out="$(kw_pre_b3_check)" && { printf '%s\n' "$out"; } || {
     printf '%s\n' "$out"
-    if [[ "$plan_only" == true ]]; then first="${first:-$(sed -n 's/^verdict=//p' <<<"$out" | head -1)}"; else return 1; fi
+    v="$(sed -n 's/^verdict=//p' <<<"$out" | head -1)"
+    if [[ "$v" == b3_rule_unreadable && "$override" == true ]]; then
+      b3=unreadable; printf 'b3_rule_unreadable: bypassed by unpaired_replace=true; the audit is sent before apply\n'
+    elif [[ "$plan_only" == true ]]; then first="${first:-$v}"; else return 1; fi
   }
   if ! [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || ! ip="$(kw_pre_pin_read)"; then
-    _kwpre_refuse pin_unreadable "the live primary IPv4 (hcloud_primary_ip.git_data_v4, name soleur-git-data-ipv4) could not be read from Hetzner, or GITHUB_SHA is malformed; there is no IP to give the window command" || :
+    _kwpre_refuse pin_unreadable "the live primary IPv4 (hcloud_primary_ip.git_data_v4, name soleur-git-data-ipv4) could not be read from Hetzner, or GITHUB_SHA is malformed: check HCLOUD_TOKEN (Doppler prd_terraform) and that exactly one primary IP named soleur-git-data-ipv4 exists, then re-dispatch" || :
     if [[ "$plan_only" == true ]]; then first="${first:-pin_unreadable}"; ip=""; else return 1; fi
   fi
   if [[ -n "${ip:-}" ]]; then
@@ -286,7 +297,9 @@ kw_preconditions() {
 
   if [[ "$plan_only" == true ]]; then
     kw_pre_window_open_once || first="${first:-no_window}"
-    if [[ -n "$first" ]]; then printf 'plan_only: would refuse verdict=%s\n' "$first"; else printf 'plan_only: would proceed\n'; fi
+    if [[ -n "$first" ]]; then printf 'plan_only: would refuse verdict=%s\n' "$first"
+    elif [[ "$b3" == unreadable ]]; then printf 'plan_only: would proceed past b3_rule_unreadable (audited)\n'
+    else printf 'plan_only: would proceed\n'; fi
     return 0
   fi
 
@@ -297,21 +310,22 @@ kw_preconditions() {
   for (( i = 1; i <= max; i++ )); do
     if (( i > 1 && interval > 0 )) && (( $(date +%s) >= deadline )); then break; fi
     if kw_pre_window_open_once; then
-      printf 'window-open: open on read %d/%d\n' "$i" "$max"
-      printf 'verdict=ok\n'
-      return 0
+      printf 'window-open: open on read %d/%d\n' "$i" "$max"; win=open; break
     fi
     if (( i < max )) && [[ "$interval" != "0" ]]; then sleep "$interval"; fi
   done
-  if [[ "$override" == true ]]; then
-    printf 'window-open: no open prd window within the poll; unpaired_replace=true — sending the audit\n'
-    if kw_pre_unpaired_audit "$target" "$reason"; then
-      printf '::warning title=keyward unpaired replace::proceeding WITHOUT a prd window (paged at stage keyward_unpaired_replace). The new host opens through Doppler only.\n'
-      printf 'verdict=unpaired_override\n'
-      return 0
-    fi
-    _kwpre_refuse audit_unsent "Sentry, Better Stack and the GitHub issue all failed: an unaudited unpaired replace is refused"
+  if [[ "$win" == open && "$b3" == live ]]; then printf 'verdict=ok\n'; return 0; fi
+  if [[ "$override" != true ]]; then
+    _kwpre_refuse no_window "no open keyward prd window within the poll. Run the printed keyward-window-line.ts command and the window line it prints, then re-dispatch; or, only if keyward is unreachable, dispatch with unpaired_replace=true and unpaired_reason='${KW_PRE_CONFIRM} <why>' (an override run reads the window once: open it before dispatching if pairing is still wanted; pages and resets slice C's clock)"
     return 1
   fi
-  _kwpre_refuse no_window "no open keyward prd window within the poll. Run the printed keyward-window-line.ts command and the window line it prints, then re-dispatch; or, only if keyward is unreachable, dispatch with unpaired_replace=true and unpaired_reason='${KW_PRE_CONFIRM} <why>' (pages and resets slice C's clock)"
+  printf 'override decided (window=%s b3_rule=%s): sending the audit\n' "$win" "$b3"
+  if kw_pre_unpaired_audit "$target" "$reason" "$win" "$b3"; then
+    if [[ "$win" == open ]]; then printf 'verdict=b3_rule_bypassed\n'; return 0; fi
+    printf '::warning title=keyward unpaired replace::proceeding WITHOUT a prd window (paged at stage keyward_unpaired_replace). The new host opens through Doppler only.\n'
+    printf 'verdict=unpaired_override\n'
+    return 0
+  fi
+  _kwpre_refuse audit_unsent "neither Sentry nor Better Stack took the audit: an unaudited override is refused; re-dispatch once either is reachable"
+  return 1
 }
