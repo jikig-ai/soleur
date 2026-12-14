@@ -311,6 +311,7 @@ keyward_git_data_server_id() {
   local body code id
   # shellcheck source=scripts/lib/bearer-curl.sh
   . "$_kwrb_dir/bearer-curl.sh" || return 1
+  # lint-trap-ownership: ok sourced library (a trap would REPLACE the caller's, ADR-129); the one rm -f below runs on every path (curl and jq failures are absorbed, no return in between)
   body="$(mktemp)" || return 1
   code="$(bc_curl keyward-readback 'Authorization:Bearer :HCLOUD_TOKEN' -- -sS --proto =https --max-redirs 0 --max-time 20 \
             -o "$body" -w '%{http_code}' 'https://api.hetzner.cloud/v1/servers?name=soleur-git-data' 2>/dev/null)" || code=000
