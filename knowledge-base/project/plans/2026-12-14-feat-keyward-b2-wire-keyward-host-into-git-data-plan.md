@@ -743,7 +743,7 @@ The `[prod-unmeasured]` tag lives in `knowledge-base/legal/public-security-claim
 
 ## Class R Checks
 
-Unverified: prod /health build_sha contains apps/web-platform/server/git-data-availability.ts (B-3 deployed per D-2; re-read immediately before merge), other: B-3 #13975 is not merged and this review-fix session reads no production endpoint; the pre-merge session writes the Checked: line, 2026-12-14T03:39Z
+Checked: prod /health build_sha contains apps/web-platform/server/git-data-availability.ts — https://app.soleur.ai/health served build_sha 6cf89f6342 (supabase connected); `git cat-file -e 6cf89f6342:apps/web-platform/server/git-data-availability.ts` succeeds and B-3's merge bf4a6fbd88 is its ancestor, 2026-12-14T13:50Z (re-read immediately before merge)
 
 ## Acceptance Criteria
 
