@@ -56,6 +56,13 @@ deletes them; from that merge the loader never exports them. From the same merge
 is withheld too: only jobs that opt in get the real value. See §DOPPLER_TOKEN_TF: withheld by default (#13626). The reasoning and the exact reach are in
 ADR-241's 2026-12-08 amendment.
 
+**Dated note, 2026-12-14 (#13199 P4), effective from the merge of PR #14137 (conditioned on the merge
+and the receipt on #13199).** Tier-B `TF_STATE_AWS_*` (`soleur-infra-privileged/prd`) and Tier-A `AWS_*`
+(`soleur/prd_terraform`) become Soleur-account tokens scoped to `soleur-terraform-state` only (Object Read
+& Write and Object Read respectively); the legacy-account tokens they replace are revoked at T0. The
+legacy-account endpoint in §State migration is historical (its 2026-12-13 note). Record: ADR-241's 2026-12-14
+amendment; procedure: [r2-soleur-account-move-13199.md](r2-soleur-account-move-13199.md).
+
 **Residual R1, stated up front because it bounds every claim below.** The `soleur-ai` App's
 *runtime* private key stays in Doppler `prd`, readable by `DOPPLER_TOKEN_PRD` and by every `prd_*`
 branch-config repository secret, and that App holds `administration:write` on `jikig-ai/soleur` — so
