@@ -50,7 +50,8 @@ export function opencodeTenantSegment(tenantKey: string): string {
  * Per-tenant HOME + all four XDG roots (measured necessity: setting only
  * HOME lets XDG_CACHE_HOME etc. resolve back to a shared host dir).
  * Every root is created 0700 — the opencode data dir holds the session DB
- * and logs and is itself deny-read from the tenant's own tools (Phase 4).
+ * and logs and must be deny-read from the tenant's own tools; that wiring is
+ * a recorded residual at the future production-caller seam (#14182).
  * A missing/relative base fails closed typed (#14178): no silent /tmp.
  */
 export function createOpencodeTenantRoots(base: string, tenantKey: string): OpencodeTenantRoots {

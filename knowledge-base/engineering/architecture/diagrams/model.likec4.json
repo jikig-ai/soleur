@@ -1509,7 +1509,7 @@
 },
 "technology": "HOME + XDG config/data/cache/state (0700)",
 "description": {
-"txt": "Per-tenant opencode HOME/XDG roots holding opencode.db, logs and config; deny-read from the tenant's own sandboxed Bash; erased on teardown. No materialized auth.json with a real key ever lands here"
+"txt": "Per-tenant opencode HOME/XDG roots holding opencode.db, logs and config; erased via erase() (kill+await all live runs on the root, realpath-contained). Deny-read from the tenant's own sandboxed Bash is a recorded residual at the future production-caller seam — the deny-read opt was deleted as callerless (#14182), no production caller passes tenant roots today. No materialized auth.json with a real key ever lands here"
 },
 "title": "Per-Tenant OpenCode Roots",
 "kind": "component",
@@ -36084,7 +36084,7 @@
 "size": "md"
 },
 "description": {
-"txt": "Per-tenant opencode HOME/XDG roots holding opencode.db, logs and config; deny-read from the tenant's own sandboxed Bash; erased on teardown. No materialized auth.json with a real key ever lands here"
+"txt": "Per-tenant opencode HOME/XDG roots holding opencode.db, logs and config; erased via erase() (kill+await all live runs on the root, realpath-contained). Deny-read from the tenant's own sandboxed Bash is a recorded residual at the future production-caller seam — the deny-read opt was deleted as callerless (#14182), no production caller passes tenant roots today. No materialized auth.json with a real key ever lands here"
 },
 "tags": [],
 "notation": "Component",
