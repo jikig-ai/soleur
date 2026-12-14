@@ -165,3 +165,9 @@ The escalation cap (2) was reached; the capped verification seat over `397ee1958
 5. Every new router shell command should get a run test under `gitFixtureEnv`, including a non-repo row.
 6. The content-strategy P3 row says playbook commands or templates are shown before they run; the router shows code only for templates fetched on an upstream instruction plus a few named commands.
 
+Second capped seat over `200991dbb3..65d84564c2` (0 P1, 0 P2), three more P3s:
+
+7. The create check refuses a not-yet-created `INFRA_DIR` on macOS (BSD `realpath` fails on a missing path; GNU resolves it). Fails closed. Fix: `mkdir -p` INFRA_DIR inside the repository first, or check `realpath` of its parent.
+8. Under Git for Windows, `git rev-parse --show-toplevel` prints `C:/...` and MSYS `realpath` prints `/c/...`, so both guards always refuse. Fails closed. Fix: compare against `"$(cd "$t" && pwd -P)"`.
+9. The create check prints nothing when it refuses, so the agent cannot say which condition failed. Fix: give each test its own stderr line.
+
