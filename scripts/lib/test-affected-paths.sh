@@ -1758,6 +1758,10 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "tests/scripts/lib/web-host-birth-gate.sh"
   "tests/scripts/lib/web-host-replace-gate.sh"
   "eleventy.config.js"  # docs build config: the built-site suites (Guard 1, apply-form contract, seo-aeo) read its output
+  "apps/web-platform/app/"  # Guard 1 scanOffSiteSources walks apps/web-platform/app (*.ts, *.tsx) (#14089)
+  "apps/web-platform/components/"  # Guard 1 scanOffSiteSources walks apps/web-platform/components (*.ts, *.tsx) (#14089)
+  "apps/web-platform/supabase/templates/"  # Guard 1 scanOffSiteSources walks auth email templates (*.html) (#14089)
+  "infra/github/soleur-marketplace-manifest.json"  # Guard 1 scanOffSiteSources scans marketplace manifest (#14089)
 )
 
 # scripts/audit-suite-reads — the committed read recorder and its reader. Its verdict function
