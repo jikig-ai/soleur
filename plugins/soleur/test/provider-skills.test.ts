@@ -258,6 +258,14 @@ describe("Guard 1 — Provider lockfile validation & hydration integrity", () =>
     expect(() => parseTarGz(build())).toThrow(/^non_utf8_path: /);
   });
 
+  test.each([
+    ["NEL (U+0085)", "repo-aaa/skills/a\u0085b.md"],
+    ["LINE SEPARATOR (U+2028)", "repo-aaa/skills/a\u2028b.md"],
+    ["PARAGRAPH SEPARATOR (U+2029)", "repo-aaa/skills/a\u2029b.md"],
+  ])("parseTarGz rejects a member name holding a Unicode line break: %s", (_name, name) => {
+    expect(() => parseTarGz(buildTarGz([{ name, content: "# A\n" }]))).toThrow(/^tar_unsafe_path: line break character in /);
+  });
+
   test("parseTarGz must-PASS: a valid non-ASCII UTF-8 member name round-trips", () => {
     const name = Buffer.from("repo-aaa/skills/caf\u00e9.md", "utf8");
     const files = parseTarGz(tarOf([rawNameHeader(name, BODY.length), pad512(BODY)]));
@@ -2058,7 +2066,7 @@ else
 fi
 `;
 
-  // One `SOLEUR_PROVIDER_REVIEW <provider> <path> <rule_ids,>` stdout line per report.review entry.
+  // One `SOLEUR_PROVIDER_REVIEW <provider> <JSON path> <rule_ids,>` stdout line per report.review entry.
   const reviewLines = (stdout: string) => stdout.split("\n").filter((l) => l.startsWith("SOLEUR_PROVIDER_REVIEW "));
 
   // console.log is spied per run and restored in a finally; afterEach restores any spy a failed
@@ -2130,7 +2138,7 @@ fi
       { provider: "azure", path: "skills/b/SKILL.md", rule_ids: ["path-traversal-absolute", "zero-width-char"] },
     ]);
     expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=1 unchanged=0 blocked=0 review=1");
-    expect(reviewLines(stdout)).toEqual(["SOLEUR_PROVIDER_REVIEW azure skills/b/SKILL.md path-traversal-absolute,zero-width-char"]);
+    expect(reviewLines(stdout)).toEqual(["SOLEUR_PROVIDER_REVIEW azure \"skills/b/SKILL.md\" path-traversal-absolute,zero-width-char"]);
   });
 
   test("CLI must-PASS: an update with no REVIEW finding prints no SOLEUR_PROVIDER_REVIEW line", async () => {
@@ -2160,8 +2168,8 @@ fi
     ]);
     expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=0 unchanged=0 blocked=1 review=2");
     expect(reviewLines(stdout)).toEqual([
-      "SOLEUR_PROVIDER_REVIEW azure skills/a/SKILL.md zero-width-char",
-      "SOLEUR_PROVIDER_REVIEW azure skills/b/SKILL.md path-traversal-absolute,zero-width-char",
+      "SOLEUR_PROVIDER_REVIEW azure \"skills/a/SKILL.md\" zero-width-char",
+      "SOLEUR_PROVIDER_REVIEW azure \"skills/b/SKILL.md\" path-traversal-absolute,zero-width-char",
     ]);
   }, 30_000);
 
@@ -2179,7 +2187,7 @@ fi
       { provider: "azure", path: "skills/b/SKILL.md", rule_ids: ["path-traversal-absolute", "zero-width-char"] },
     ]);
     expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=0 unchanged=0 blocked=1 review=1");
-    expect(reviewLines(stdout)).toEqual(["SOLEUR_PROVIDER_REVIEW azure skills/b/SKILL.md path-traversal-absolute,zero-width-char"]);
+    expect(reviewLines(stdout)).toEqual(["SOLEUR_PROVIDER_REVIEW azure \"skills/b/SKILL.md\" path-traversal-absolute,zero-width-char"]);
   });
 
   test("CLI --write-lock: one provider updates, one fails late; the failed entry keeps its pin and allowlist", async () => {
@@ -2428,7 +2436,14 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
     ["a key with a \\x escape on its first letter", '---\n"\\x6cicense": GPL-3.0-only\n---\n# A\n', 2, LICENSE_TOKEN_DETAIL],
     ["a key with a \\u escape", '---\n"lic\\u0065nse": GPL-3.0-only\n---\n# A\n', 2, LICENSE_TOKEN_DETAIL],
     ["a key with a \\U escape", '---\n"licen\\U00000073e": GPL-3.0-only\n---\n# A\n', 2, LICENSE_TOKEN_DETAIL],
-    ["a key split by an escaped line break", '---\n"lic\\\n  ense": GPL-3.0-only\n---\n# A\n', 2, LICENSE_TOKEN_DETAIL],
+    ["a key split by an escaped line break", '---\n"lic\\\n  ense": GPL-3.0-only\n---\n# A\n', 3, LICENSE_TOKEN_DETAIL],
+    ["an explicit key split across three lines by escaped line breaks", '---\n? "li\\\n  ce\\\n  nse"\n: GPL-3.0-only\n---\n# A\n', 4, LICENSE_TOKEN_DETAIL],
+    ["a flow key split across three lines by escaped line breaks", '---\nm: {"li\\\n  ce\\\n  nse": GPL-3.0-only}\n---\n# A\n', 4, LICENSE_TOKEN_DETAIL],
+    ["a split key beside the canonical line", '---\nlicense: MIT\nx: "li\\\n  cense"\n---\n# A\n', 4, LICENSE_TOKEN_DETAIL],
+    ["a key split by an escaped NEL", '---\n? "lic\\\u0085ense"\n: GPL-3.0-only\n---\n# A\n', 2, FM_UNPARSED],
+    ["a U+2028 line separator in a frontmatter value", "---\nname: a\u2028b\nlicense: MIT\n---\n# A\n", 2, FM_UNPARSED],
+    ["a U+2029 paragraph separator in a frontmatter value", "---\nname: a\u2029b\n---\n# A\n", 2, FM_UNPARSED],
+    ["a tab-indented continuation", "---\nlicense: MIT\n\tAND GPL-3.0-only\n---\n# A\n", 3, CONT_DETAIL],
     ["a quoted key", '---\n"license": MIT\n---\n# A\n', 2, LICENSE_TOKEN_DETAIL],
     ["a YAML explicit key", "---\n? license\n: GPL-3.0-only\n---\n# A\n", 2, LICENSE_TOKEN_DETAIL],
     ["a capitalised key", "---\nLicense: MIT\n---\n# A\n", 2, LICENSE_TOKEN_DETAIL],
@@ -2465,6 +2480,8 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
     ["a double-quoted value with hex escapes and no license token", '---\nname: "caf\\u00e9 \\x41"\nlicense: MIT\n---\n# A\n', "MIT"],
     ["an escape past the Unicode range", '---\nname: "\\UFFFFFFFF"\n---\n# A\n', "MIT"],
     ["a value continued by an escaped line break with no license token", '---\nname: "a long \\\n  value"\nlicense: MIT\n---\n# A\n', "MIT"],
+    ["a value split across three lines with no license token", '---\nname: "ca\\\n  fe\\\n  s"\nlicense: MIT\n---\n# A\n', "MIT"],
+    ["NEL, U+2028 and U+2029 in the body", "---\nlicense: MIT\n---\nText\u0085more\u2028and\u2029end\n", "MIT"],
   ])("row4g must-PASS: %s", (_name, text, license) => {
     expect(findForeignLicenseMarker(text, license)).toBeNull();
   });

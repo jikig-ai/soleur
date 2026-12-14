@@ -672,6 +672,10 @@ function assertSafeTarPath(rawName) {
     if (code < 0x20 || code === 0x7f) {
       throw new Error(`tar_unsafe_path: control character in "${rawName}"`);
     }
+    // NEL, LINE SEPARATOR and PARAGRAPH SEPARATOR break a line in some readers of report and log output.
+    if (code === 0x85 || code === 0x2028 || code === 0x2029) {
+      throw new Error(`tar_unsafe_path: line break character in ${JSON.stringify(rawName)}`);
+    }
   }
   if (rawName.startsWith("/") || isAbsolute(rawName)) {
     throw new Error(`tar_unsafe_path: absolute path "${rawName}"`);
@@ -995,8 +999,14 @@ export const SPDX_LICENSE_LINE_RE =
   /SPDX-License-Identifier\s*:\s*["']?([A-Za-z0-9.+-]+)["']?\s*(?:#.*|\*\/|-->)?\s*$/i;
 /** A license token anywhere in a frontmatter line (`license`, `licence`, `licensing`, ...). */
 const LICENSE_TOKEN_RE = /licen[cs]/i;
-/** A line ending in a backslash: in a double-quoted scalar, an escaped line break that joins the next line. */
-const ESCAPED_LINE_BREAK_RE = /\\\r?$/;
+/**
+ * An escaped line break in a double-quoted scalar: a backslash, a line break
+ * (LF, CRLF, NEL, U+2028 or U+2029), then the next line's indent. YAML joins
+ * the two lines with nothing between them, so a key can be split this way.
+ */
+const ESCAPED_LINE_BREAK_RE = /\\(?:\r?\n|\x85|\u2028|\u2029)[ \t]*/g;
+/** A YAML line break other than LF/CRLF; any in a frontmatter block fails "frontmatter does not parse". */
+const YAML_EXTRA_LINE_BREAK_RE = /[\x85\u2028\u2029]/;
 /** A YAML double-quoted hex escape (`\x73`, `\u0073`, `\U00000073`), decoded before the token test. */
 const YAML_HEX_ESCAPE_RE = /\\x([0-9A-Fa-f]{2})|\\u([0-9A-Fa-f]{4})|\\U([0-9A-Fa-f]{8})/g;
 
@@ -1008,12 +1018,33 @@ const YAML_HEX_ESCAPE_RE = /\\x([0-9A-Fa-f]{2})|\\u([0-9A-Fa-f]{4})|\\U([0-9A-Fa
  * @returns {boolean}
  */
 function hasLicenseToken(line) {
-  if (LICENSE_TOKEN_RE.test(line)) return true;
-  const decoded = line.replace(YAML_HEX_ESCAPE_RE, (esc, x, u, U) => {
+  return LICENSE_TOKEN_RE.test(line) || LICENSE_TOKEN_RE.test(decodeHexEscapes(line));
+}
+
+/** Decode YAML hex escapes (`YAML_HEX_ESCAPE_RE`); an escape past U+10FFFF stays as written. */
+function decodeHexEscapes(text) {
+  return text.replace(YAML_HEX_ESCAPE_RE, (esc, x, u, U) => {
     const cp = Number.parseInt(x ?? u ?? U, 16);
     return cp <= 0x10ffff ? String.fromCodePoint(cp) : esc;
   });
-  return LICENSE_TOKEN_RE.test(decoded);
+}
+
+/**
+ * Number of license tokens in frontmatter text once every escaped line break
+ * is removed (repeatedly, so a removal that forms a new one is caught too)
+ * and its hex escapes are decoded. Over-joining an escaped backslash only
+ * fails closed.
+ *
+ * @param {string} text
+ * @returns {number}
+ */
+function normalisedTokenCount(text) {
+  let joined = text;
+  for (let prev = ""; prev !== joined; ) {
+    prev = joined;
+    joined = joined.replace(ESCAPED_LINE_BREAK_RE, "");
+  }
+  return (decodeHexEscapes(joined).match(/licen[cs]/gi) ?? []).length;
 }
 /**
  * The one frontmatter line allowed to carry a license token: the key
@@ -1030,13 +1061,17 @@ export const LICENSE_TOKEN_DETAIL = 'license token outside a canonical "license:
 
 /**
  * Check one frontmatter block's lines against the canonical-line rule (ADR-347
- * Amendment (3) item 2). Every line whose text holds a license token
- * (`hasLicenseToken`, so `licence`, `licensing`, an escaped key such as
- * `"licen\x73e"`, a key split by an escaped line break and an SPDX comment
- * all count) must be a canonical line
- * (`FRONTMATTER_CANONICAL_LICENSE_RE`) naming the pack's own license; the next
- * non-blank line of the block must not be indented, which would continue the
- * value; and there is at most one such line. Anything else is foreign. A prose
+ * Amendment (3) item 2). A NEL, U+2028 or U+2029 anywhere in the block fails
+ * "frontmatter does not parse" (YAML reads each as a line break). Every line
+ * whose text holds a license token (`hasLicenseToken`, so `licence`,
+ * `licensing`, an escaped key such as `"licen\x73e"` and an SPDX comment all
+ * count) must be a canonical line (`FRONTMATTER_CANONICAL_LICENSE_RE`) naming
+ * the pack's own license; the next non-blank line of the block must not be
+ * indented, which would continue the value; and there is at most one such
+ * line. Then the whole block is normalised (`normalisedTokenCount`: escaped
+ * line breaks removed, hex escapes decoded): if it holds more tokens than the
+ * canonical lines do, a key was split across lines, and the line where the
+ * extra token completes is foreign. Anything else is foreign. A prose
  * mention of "license" or "licensing" in frontmatter is therefore foreign too,
  * on purpose: at every pin, every frontmatter line holding the token is a
  * canonical line, and a stateful YAML-subset tracker reopened the class in
@@ -1049,13 +1084,19 @@ export const LICENSE_TOKEN_DETAIL = 'license token outside a canonical "license:
  * @returns {{ line: number, detail: string } | null} 1-based line and reason
  */
 function findForeignFrontmatterLicense(lines, from, to, license) {
+  for (let i = from; i < to; i++) {
+    if (YAML_EXTRA_LINE_BREAK_RE.test(lines[i])) return { line: i + 1, detail: "frontmatter does not parse" };
+  }
   let seen = false;
+  // Tokens on canonical lines, counted per prefix of the block (index k: lines from..from+k).
+  const canonicalTokens = [];
+  let canonical = 0;
   for (let i = from; i < to; i++) {
     const line = lines[i];
-    // A double-quoted scalar can break a word with a trailing `\` (an escaped line break), so such a
-    // line is tested joined to the next one; joining an escaped backslash too only fails closed.
-    const joined = ESCAPED_LINE_BREAK_RE.test(line) && i + 1 < to ? line.replace(ESCAPED_LINE_BREAK_RE, "") + lines[i + 1].replace(/^[ \t]+/, "") : line;
-    if (!hasLicenseToken(joined)) continue;
+    if (!hasLicenseToken(line)) {
+      canonicalTokens.push(canonical);
+      continue;
+    }
     const m = line.match(FRONTMATTER_CANONICAL_LICENSE_RE);
     if (!m) return { line: i + 1, detail: LICENSE_TOKEN_DETAIL };
     if (m[2] !== license) return { line: i + 1, detail: `frontmatter license value is not ${license}` };
@@ -1066,8 +1107,16 @@ function findForeignFrontmatterLicense(lines, from, to, license) {
     if (next < to && INDENTED_LINE_RE.test(lines[next])) {
       return { line: next + 1, detail: "frontmatter license value continues on the next line" };
     }
+    canonical += normalisedTokenCount(line);
+    canonicalTokens.push(canonical);
   }
-  return null;
+  if (normalisedTokenCount(lines.slice(from, to).join("\n")) <= canonical) return null;
+  for (let i = from; i < to; i++) {
+    if (normalisedTokenCount(lines.slice(from, i + 1).join("\n")) > canonicalTokens[i - from]) {
+      return { line: i + 1, detail: LICENSE_TOKEN_DETAIL };
+    }
+  }
+  return { line: to, detail: LICENSE_TOKEN_DETAIL }; // not reached: the whole block is the last prefix
 }
 
 /**
@@ -2584,9 +2633,10 @@ export async function runCli(argv, deps = {}) {
     if (opts.reportJson) {
       writeFileSync(opts.reportJson, JSON.stringify(report, null, 2) + "\n", "utf8");
     }
-    // One line per REVIEW entry, beside the summary line, so a run log names each file.
+    // One line per REVIEW entry, beside the summary line, so a run log names each file (the path
+    // JSON-quoted, so no path byte can forge or split a line).
     for (const r of report.review) {
-      console.log(`SOLEUR_PROVIDER_REVIEW ${r.provider} ${r.path} ${r.rule_ids.join(",")}`);
+      console.log(`SOLEUR_PROVIDER_REVIEW ${r.provider} ${JSON.stringify(r.path)} ${r.rule_ids.join(",")}`);
     }
     console.log(
       `SOLEUR_PROVIDER_CHECK_UPDATES updated=${report.updated.length} unchanged=${report.unchanged.length} blocked=${report.blocked.length} review=${report.review.length}`,
