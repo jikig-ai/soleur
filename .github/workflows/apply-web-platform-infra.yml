@@ -4055,7 +4055,6 @@ jobs:
           UNPAIRED_REASON: ${{ inputs.unpaired_reason }}
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
           SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           source "${GITHUB_WORKSPACE}/scripts/lib/git-data-keyward-preconditions.sh"
@@ -5691,7 +5690,6 @@ jobs:
           UNPAIRED_REASON: ${{ inputs.unpaired_reason }}
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
           SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           source "${GITHUB_WORKSPACE}/scripts/lib/git-data-keyward-preconditions.sh"

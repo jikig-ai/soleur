@@ -65,3 +65,9 @@ Carried and binding (not re-ruled): B1-B11, R1-R5, D1-D5 and CPO C1-C4 from
 | R2 Rehearsal paging and rule shape (CTO risk 10) | technical | Ruled by CTO agent, 2026-12-14: supersedes T10's single any-of rule (a `label eq prd` filter needs `logic_type = "all"`): `git-data-keyward` = all(`label eq prd`, `stage in "luks_reopen_fallback,keyward_enroll"`), frequency 50; `git-data-keyward-hygiene` = all(`label eq prd`, `kw_warn eq 1`), frequency 9, where the emitter sets `kw_warn=1` on the boot's row for swap present or keyslots ≥ 16; op-contract test asserts the `label` tag on every listed stage, `logic_type = "all"` + `label eq prd` on all three rules, distinct frequencies; rehearsal rows reaching git-data-boot-fatal and the vendor-default workflow are accepted and named in the rehearsal runbook. |
 | Keyslot accumulation warning (CTO risk 6) | technical | Ruled by CTO agent, 2026-12-14: a `keyslots` tag with a warning threshold of 16 or more routes to `git-data-keyward` - around 29 slots a correct R cannot open inside OpenGrace. |
 <!-- lint-infra-ignore end -->
+
+## Work-phase rulings
+
+| Item | Class | Ruling |
+|---|---|---|
+| D3a The unpaired-override GitHub-issue sink cannot be filed (work phase) | technical | Ruled by the work-phase lead, 2026-12-14: both git-data jobs hold exactly `contents: read` + `actions: read` (ADR-239, pinned by `terraform-target-parity.test.ts`) and the infra App has no `issues` permission, so the issue sink is dropped rather than widening a pinned privileged job. The override proceeds when Sentry or Better Stack accepts the audit (partial delivery writes an `::error` annotation) and refuses `audit_unsent` when both fail. Stricter than D3's "any of three"; no App or permission change. |

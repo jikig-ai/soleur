@@ -284,14 +284,12 @@ log_has "P6h ...and the actor" curl.log '"actor":"synthetic-actor"'
 log_has "P6i ...and the run URL" curl.log '"run_url":"https://github.com/jikig-ai/soleur/actions/runs/4242"'
 log_has "P6j the Better Stack row was sent" curl.log "KEY=bs_ingest"
 log_has "P6k the Sentry key rides the stdin config, not argv" curl.log "STDIN=header = \"X-Sentry-Auth: Sentry sentry_version=7, sentry_key=0123456789abcdef0123456789abcdef\""
-[[ ! -s "$SB/gh.log" ]] && _report "P6l no issue when both sinks succeeded" ok || _report "P6l no issue when both sinks succeeded" bad
 fixtures "$F"; printf '0|200|{"open":false}\n' > "$F/window"; printf '0|500|\n' > "$F/sentry_store"
 rc_is "P6m Sentry down -> still proceed" 0 "$(run_pre "$F" "$PRE" UNPAIRED_REPLACE=true "UNPAIRED_REASON=$REASON")"
 have "P6n ::error UNAUDITED annotation" "::error title=keyward unpaired replace UNAUDITED::"
-log_has "P6o one action-required issue filed" gh.log "--label action-required"
-log_has "P6p the issue body names the run" gh.log "https://github.com/jikig-ai/soleur/actions/runs/4242"
+log_hasnt "P6o no GitHub issue sink (the job token is contents/actions read only)" gh.log "issue create"
 fixtures "$F"; printf '0|200|{"open":false}\n' > "$F/window"; printf '0|500|\n' > "$F/sentry_store"; printf '0|401|\n' > "$F/bs_ingest"
-rc_is "P6q all three sinks down -> refuse" 1 "$(run_pre "$F" "$PRE" UNPAIRED_REPLACE=true "UNPAIRED_REASON=$REASON" GH_RC=1)"
+rc_is "P6q both sinks down -> refuse" 1 "$(run_pre "$F" "$PRE" UNPAIRED_REPLACE=true "UNPAIRED_REASON=$REASON")"
 have "P6r verdict=audit_unsent" "verdict=audit_unsent"
 fixtures "$F"; printf '0|200|{"open":false}\n' > "$F/window"
 rc_is "P6s override never bypasses B-3" 1 "$(run_pre "$F" "$PRE" UNPAIRED_REPLACE=true "UNPAIRED_REASON=$REASON" GIT_FILE_RC=1)"

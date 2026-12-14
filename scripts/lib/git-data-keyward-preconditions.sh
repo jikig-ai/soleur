@@ -34,7 +34,7 @@
 #   APPLY_TARGET-equivalent first argument; KW_PRE_PLAN_ONLY; UNPAIRED_REPLACE; UNPAIRED_REASON;
 #   HCLOUD_TOKEN (loader-exported); SENTRY_ACTIONS_RO_TOKEN + SENTRY_API_HOST (read-only rule read);
 #   DOPPLER_TOKEN (prd_terraform: SENTRY_DSN + GIT_DATA_BETTERSTACK_LOGS_TOKEN for the audit only);
-#   GH_TOKEN (the audit issue); GITHUB_* (runner). Test-only knobs: KW_PRE_POLL_MAX, KW_PRE_POLL_INTERVAL_S.
+#   GITHUB_* (runner). Test-only knobs: KW_PRE_POLL_MAX, KW_PRE_POLL_INTERVAL_S.
 # Credentials reach curl on its stdin config (bearer-curl.sh, ADR-280), never on argv.
 
 _kwpre_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -213,9 +213,13 @@ _kwpre_bs_audit() {
   [[ "$code" =~ ^2[0-9][0-9]$ ]]
 }
 
-# kw_pre_unpaired_audit <target> <clean-reason> — D3. rc 0 when at least one sink took it.
+# kw_pre_unpaired_audit <target> <clean-reason> — D3 (as amended 2026-12-14, decision-challenges
+# row D3a): rc 0 when Sentry or Better Stack took the event. The git-data jobs hold exactly
+# `contents: read` + `actions: read` (ADR-239 pin, terraform-target-parity), so there is no
+# GitHub-issue sink; a partial delivery writes an ::error annotation, and both failing refuses
+# `audit_unsent` before apply.
 kw_pre_unpaired_audit() {
-  local target="$1" reason="$2" run_url actor run_id sev bs ok=0 s_ok=0 b_ok=0 g_ok=0 body
+  local target="$1" reason="$2" run_url actor run_id sev bs s_ok=0 b_ok=0
   run_id="${GITHUB_RUN_ID:-unknown}"; [[ "$run_id" =~ ^[0-9]+$ ]] || run_id=unknown
   actor="$(printf '%s' "${GITHUB_ACTOR:-unknown}" | LC_ALL=C tr -cd 'A-Za-z0-9_.[]-' | cut -c1-40)"
   run_url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-jikig-ai/soleur}/actions/runs/${run_id}"
@@ -228,24 +232,11 @@ kw_pre_unpaired_audit() {
   _kwpre_sentry_audit "$sev" && s_ok=1
   _kwpre_bs_audit "$bs" && b_ok=1
   if (( s_ok == 0 || b_ok == 0 )); then
-    printf '::error title=keyward unpaired replace UNAUDITED::sentry=%s betterstack=%s for run %s (actor %s, target %s). Filing one action-required issue.\n' \
+    printf '::error title=keyward unpaired replace UNAUDITED::sentry=%s betterstack=%s for run %s (actor %s, target %s).\n' \
       "$([[ $s_ok == 1 ]] && echo sent || echo FAILED)" "$([[ $b_ok == 1 ]] && echo sent || echo FAILED)" "$run_url" "$actor" "$target"
-    body="$(_kwpre_tmp)" || body=""
-    if [[ -n "$body" ]]; then
-      {
-        printf 'An unpaired git-data replace (`%s`) is proceeding without a keyward prd window, and the audit did not reach every sink (sentry=%s, betterstack=%s).\n\n' \
-          "$target" "$([[ $s_ok == 1 ]] && echo sent || echo failed)" "$([[ $b_ok == 1 ]] && echo sent || echo failed)"
-        printf -- '- run: %s\n- actor: %s\n- reason:\n\n```\n%s\n```\n\nThis resets slice C'"'"'s 14-day clock (CPO N1). The new host opens through Doppler only until a window plus a replace re-enrolls it.\n' \
-          "$run_url" "$actor" "$reason"
-      } > "$body"
-      gh issue create --repo "${GITHUB_REPOSITORY:-jikig-ai/soleur}" --title "keyward unpaired replace UNAUDITED: run ${run_id}" \
-        --label action-required --body-file "$body" >/dev/null 2>&1 && g_ok=1
-      rm -f "$body"
-    fi
   fi
-  ok=$((s_ok + b_ok + g_ok))
-  printf 'unpaired audit: sentry=%s betterstack=%s issue=%s\n' "$s_ok" "$b_ok" "$g_ok"
-  (( ok >= 1 ))
+  printf 'unpaired audit: sentry=%s betterstack=%s\n' "$s_ok" "$b_ok"
+  (( s_ok + b_ok >= 1 ))
 }
 
 # kw_preconditions <git-data-host-replace|git-data-host-rotate|git-data-host-create>
