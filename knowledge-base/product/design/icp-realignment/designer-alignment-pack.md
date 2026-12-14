@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-12
-last_reviewed: 2026-12-12
+last_updated: 2026-12-14
+last_reviewed: 2026-12-14
 owner: CPO
 issue: 13980
 depends_on:
@@ -109,6 +109,10 @@ The approved `.pen` wireframes under `knowledge-base/product/design/icp-realignm
    - Uptime copy (Operator Decision 3): `"Watches your app and fixes what breaks, with your approval. During beta the Soleur team responds Mon–Fri, CET business hours."` Replaces both `"we keep it running"` in `homepage-hero-ai-engineering-department.pen` and `"We do: Keep your app online and get it launch-ready"` in `design-partner-application.pen`.
    - Received page: states 2-business-day reply time (Mon–Fri, CET), repeat submission OK, and production access requires a signed agreement first.
 6. **Security nav link:** No standalone `/security/` page is built in Wave 2b; the `"Security"` nav/footer link points to the Service Boundaries & Security section anchor on `/ai-cto/`.
+7. **Wave 2b follow-up wireframe updates (`#14090`, 2026-12-14 — pending operator approval of updated `.pen` / screenshots before build):**
+   - **Homepage (`homepage-hero-ai-engineering-department.pen`):** Added a centered primary `"Apply as a Beta Tester"` CTA button + `"What the AI CTO does, and what it never does →"` link directly below the 3 `"How it works"` steps (desktop & mobile), separated by a `1px` `#2A2A2A` divider from the quiet `#beta-updates` line below.
+   - **Mobile skip link (`design-partner-application.pen`):** Added a mobile-only (`<= 960px`, hidden on desktop `> 960px`) full-width `"Skip to the application form ↓"` jump bar at the top of `<section id="apply">` (visible after `/pricing/#apply` anchor jumps) targeting `#apply-form-card` with `scroll-margin-top` to clear the `56px` fixed header.
+   - **Regulated-data question first (`design-partner-application.pen`):** Moved `#apply-regulated` to an unnumbered `"Before you start"` inset gate card at the very top of `#apply-form` (above numbered groups 1–3) with an always-visible 1-line eligibility hint for no-JS visitors, moved `Your email` + unchecked `beta_updates_opt_in` into a shared contact block below Step 3, and updated `Application - Inline Not-a-Fit State (JS on)` (`17-application-inline-not-a-fit.png`) to show Steps 1–3 hidden & disabled while keeping email, unchecked Buttondown opt-in, `Jikigai SARL` Art. 13 privacy notice (`legal@jikigai.com`), and dynamic submit button visible. Corrected the two stale `Jikigai SAS` / `hello@soleur.ai` privacy footer strings in the `.pen` file to canonical `Jikigai SARL` / `legal@jikigai.com (subject "GDPR")`.
 
 ---
 

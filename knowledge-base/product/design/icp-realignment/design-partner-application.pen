@@ -948,6 +948,129 @@
                     },
                     {
                       "type": "frame",
+                      "id": "f14090GateDesk",
+                      "name": "Gate - Before you start (#apply-regulated, #14090 Item 3)",
+                      "width": "fill_container",
+                      "fill": "$bg",
+                      "cornerRadius": 10,
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "layout": "vertical",
+                      "gap": 10,
+                      "padding": [
+                        16,
+                        20
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "f14090GateLblDesk",
+                          "name": "Gate Eyebrow",
+                          "fill": "$gold",
+                          "content": "BEFORE YOU START",
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "600",
+                          "letterSpacing": 2
+                        },
+                        {
+                          "type": "frame",
+                          "id": "cUcg8",
+                          "name": "Field - Does your product handle government, health, fintech or crypto data?",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 8,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "JNZmZ",
+                              "name": "Label",
+                              "fill": "$text-primary",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Does your product handle government, health, fintech or crypto data?",
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "500"
+                            },
+                            {
+                              "type": "text",
+                              "id": "f14090RegHintDesk",
+                              "name": "Hint",
+                              "fill": "$text-tertiary",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "During beta we can't take on regulated workloads. Pick No to continue, or Yes if your product handles any of these.",
+                              "lineHeight": 1.45,
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "frame",
+                              "id": "gWMtR",
+                              "name": "Options",
+                              "width": "fill_container",
+                              "gap": 8,
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "JcOEo",
+                                  "name": "Option - Yes",
+                                  "width": "fill_container",
+                                  "height": 44,
+                                  "fill": "$surface-2",
+                                  "cornerRadius": 8,
+                                  "stroke": "$border",
+                                  "strokeWidth": 1,
+                                  "justifyContent": "center",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "XPi4M",
+                                      "name": "Option Label",
+                                      "fill": "$text-primary",
+                                      "content": "Yes",
+                                      "fontFamily": "Inter",
+                                      "fontSize": 14,
+                                      "fontWeight": "normal"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "aBmjy",
+                                  "name": "Option - No",
+                                  "width": "fill_container",
+                                  "height": 44,
+                                  "fill": "#C9A96222",
+                                  "cornerRadius": 8,
+                                  "stroke": "$gold",
+                                  "strokeWidth": 1,
+                                  "justifyContent": "center",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "zicTv",
+                                      "name": "Option Label",
+                                      "fill": "$gold",
+                                      "content": "No",
+                                      "fontFamily": "Inter",
+                                      "fontSize": 14,
+                                      "fontWeight": "600"
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
                       "id": "ummZB",
                       "name": "Group - Your product",
                       "width": "fill_container",
@@ -1801,87 +1924,6 @@
                               ]
                             }
                           ]
-                        },
-                        {
-                          "type": "frame",
-                          "id": "cUcg8",
-                          "name": "Field - Does your product handle government, health, fintech or crypto data?",
-                          "width": "fill_container",
-                          "layout": "vertical",
-                          "gap": 8,
-                          "children": [
-                            {
-                              "type": "text",
-                              "id": "JNZmZ",
-                              "name": "Label",
-                              "fill": "$text-primary",
-                              "textGrowth": "fixed-width",
-                              "width": "fill_container",
-                              "content": "Does your product handle government, health, fintech or crypto data?",
-                              "fontFamily": "Inter",
-                              "fontSize": 14,
-                              "fontWeight": "500"
-                            },
-                            {
-                              "type": "frame",
-                              "id": "gWMtR",
-                              "name": "Options",
-                              "width": "fill_container",
-                              "gap": 8,
-                              "children": [
-                                {
-                                  "type": "frame",
-                                  "id": "JcOEo",
-                                  "name": "Option - Yes",
-                                  "width": "fill_container",
-                                  "height": 44,
-                                  "fill": "$surface-2",
-                                  "cornerRadius": 8,
-                                  "stroke": "$border",
-                                  "strokeWidth": 1,
-                                  "justifyContent": "center",
-                                  "alignItems": "center",
-                                  "children": [
-                                    {
-                                      "type": "text",
-                                      "id": "XPi4M",
-                                      "name": "Option Label",
-                                      "fill": "$text-primary",
-                                      "content": "Yes",
-                                      "fontFamily": "Inter",
-                                      "fontSize": 14,
-                                      "fontWeight": "normal"
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "frame",
-                                  "id": "aBmjy",
-                                  "name": "Option - No",
-                                  "width": "fill_container",
-                                  "height": 44,
-                                  "fill": "#C9A96222",
-                                  "cornerRadius": 8,
-                                  "stroke": "$gold",
-                                  "strokeWidth": 1,
-                                  "justifyContent": "center",
-                                  "alignItems": "center",
-                                  "children": [
-                                    {
-                                      "type": "text",
-                                      "id": "zicTv",
-                                      "name": "Option Label",
-                                      "fill": "$gold",
-                                      "content": "No",
-                                      "fontFamily": "Inter",
-                                      "fontSize": 14,
-                                      "fontWeight": "600"
-                                    }
-                                  ]
-                                }
-                              ]
-                            }
-                          ]
                         }
                       ]
                     },
@@ -2305,7 +2347,31 @@
                               ]
                             }
                           ]
-                        },
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "f14090ContactDivDesk",
+                      "name": "Divider before Contact Block",
+                      "width": "fill_container",
+                      "height": 1,
+                      "fill": "$border"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "f14090ContactDesk",
+                      "name": "Shared Contact & Opt-in Block (stays visible when Steps 1-3 collapse)",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 20,
+                      "padding": [
+                        20,
+                        0,
+                        0,
+                        0
+                      ],
+                      "children": [
                         {
                           "type": "frame",
                           "id": "AqQF1",
@@ -2410,7 +2476,7 @@
                               "fill": "$text-secondary",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "Send me occasional Soleur beta updates by email (optional — separate double opt-in; never required to apply).",
+                              "content": "Send me occasional Soleur beta updates by email, sent through Buttondown (optional — separate double opt-in; never required to apply).",
                               "lineHeight": 1.45,
                               "fontFamily": "Inter",
                               "fontSize": 13,
@@ -2427,7 +2493,7 @@
                       "fill": "$text-secondary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Jikigai SAS (Soleur) uses your answers only to assess beta fit (retained 12 months). Access or erase your data anytime at hello@soleur.ai. Read our Privacy Policy.",
+                      "content": "Jikigai SARL (Soleur) uses your answers only to assess beta fit (retained 12 months). Access or erase your data anytime at legal@jikigai.com (subject \"GDPR\"). Read our Privacy Policy.",
                       "lineHeight": 1.45,
                       "fontFamily": "Inter",
                       "fontSize": 12,
@@ -2635,6 +2701,34 @@
                       "fontFamily": "Inter",
                       "fontSize": 13,
                       "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "f14090SkipMob",
+                  "name": "Mobile Skip Link (<= 960px only, #14090 Item 2)",
+                  "width": "fill_container",
+                  "fill": "$surface",
+                  "cornerRadius": 8,
+                  "stroke": "$gold",
+                  "strokeWidth": 1,
+                  "padding": [
+                    12,
+                    16
+                  ],
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "f14090SkipMobTxt",
+                      "name": "Skip Link Label",
+                      "fill": "$gold",
+                      "content": "Skip to the application form ↓",
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "600"
                     }
                   ]
                 },
@@ -3399,6 +3493,129 @@
                   "fontFamily": "Inter",
                   "fontSize": 22,
                   "fontWeight": "600"
+                },
+                {
+                  "type": "frame",
+                  "id": "f14090GateMob",
+                  "name": "Gate - Before you start (#apply-regulated, #14090 Item 3)",
+                  "width": "fill_container",
+                  "fill": "$bg",
+                  "cornerRadius": 10,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 10,
+                  "padding": [
+                    14,
+                    16
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "f14090GateLblMob",
+                      "name": "Gate Eyebrow",
+                      "fill": "$gold",
+                      "content": "BEFORE YOU START",
+                      "fontFamily": "Inter",
+                      "fontSize": 11,
+                      "fontWeight": "600",
+                      "letterSpacing": 2
+                    },
+                    {
+                      "type": "frame",
+                      "id": "Q9bO3",
+                      "name": "Field - Does your product handle government, health, fintech or crypto data?",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 8,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "zYaqP",
+                          "name": "Label",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Does your product handle government, health, fintech or crypto data?",
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "500"
+                        },
+                        {
+                          "type": "text",
+                          "id": "f14090RegHintMob",
+                          "name": "Hint",
+                          "fill": "$text-tertiary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "During beta we can't take on regulated workloads. Pick No to continue, or Yes if your product handles any of these.",
+                          "lineHeight": 1.45,
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "zoUpX",
+                          "name": "Options",
+                          "width": "fill_container",
+                          "gap": 8,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "g5bye",
+                              "name": "Option - Yes",
+                              "width": "fill_container",
+                              "height": 44,
+                              "fill": "$surface-2",
+                              "cornerRadius": 8,
+                              "stroke": "$border",
+                              "strokeWidth": 1,
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "CEhnG",
+                                  "name": "Option Label",
+                                  "fill": "$text-primary",
+                                  "content": "Yes",
+                                  "fontFamily": "Inter",
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "lNE4m",
+                              "name": "Option - No",
+                              "width": "fill_container",
+                              "height": 44,
+                              "fill": "#C9A96222",
+                              "cornerRadius": 8,
+                              "stroke": "$gold",
+                              "strokeWidth": 1,
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "I2KKt1",
+                                  "name": "Option Label",
+                                  "fill": "$gold",
+                                  "content": "No",
+                                  "fontFamily": "Inter",
+                                  "fontSize": 14,
+                                  "fontWeight": "600"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
                 },
                 {
                   "type": "frame",
@@ -4256,87 +4473,6 @@
                           ]
                         }
                       ]
-                    },
-                    {
-                      "type": "frame",
-                      "id": "Q9bO3",
-                      "name": "Field - Does your product handle government, health, fintech or crypto data?",
-                      "width": "fill_container",
-                      "layout": "vertical",
-                      "gap": 8,
-                      "children": [
-                        {
-                          "type": "text",
-                          "id": "zYaqP",
-                          "name": "Label",
-                          "fill": "$text-primary",
-                          "textGrowth": "fixed-width",
-                          "width": "fill_container",
-                          "content": "Does your product handle government, health, fintech or crypto data?",
-                          "fontFamily": "Inter",
-                          "fontSize": 14,
-                          "fontWeight": "500"
-                        },
-                        {
-                          "type": "frame",
-                          "id": "zoUpX",
-                          "name": "Options",
-                          "width": "fill_container",
-                          "gap": 8,
-                          "children": [
-                            {
-                              "type": "frame",
-                              "id": "g5bye",
-                              "name": "Option - Yes",
-                              "width": "fill_container",
-                              "height": 44,
-                              "fill": "$surface-2",
-                              "cornerRadius": 8,
-                              "stroke": "$border",
-                              "strokeWidth": 1,
-                              "justifyContent": "center",
-                              "alignItems": "center",
-                              "children": [
-                                {
-                                  "type": "text",
-                                  "id": "CEhnG",
-                                  "name": "Option Label",
-                                  "fill": "$text-primary",
-                                  "content": "Yes",
-                                  "fontFamily": "Inter",
-                                  "fontSize": 14,
-                                  "fontWeight": "normal"
-                                }
-                              ]
-                            },
-                            {
-                              "type": "frame",
-                              "id": "lNE4m",
-                              "name": "Option - No",
-                              "width": "fill_container",
-                              "height": 44,
-                              "fill": "#C9A96222",
-                              "cornerRadius": 8,
-                              "stroke": "$gold",
-                              "strokeWidth": 1,
-                              "justifyContent": "center",
-                              "alignItems": "center",
-                              "children": [
-                                {
-                                  "type": "text",
-                                  "id": "I2KKt1",
-                                  "name": "Option Label",
-                                  "fill": "$gold",
-                                  "content": "No",
-                                  "fontFamily": "Inter",
-                                  "fontSize": 14,
-                                  "fontWeight": "600"
-                                }
-                              ]
-                            }
-                          ]
-                        }
-                      ]
                     }
                   ]
                 },
@@ -4760,7 +4896,31 @@
                           ]
                         }
                       ]
-                    },
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "f14090ContactDivMob",
+                  "name": "Divider before Contact Block",
+                  "width": "fill_container",
+                  "height": 1,
+                  "fill": "$border"
+                },
+                {
+                  "type": "frame",
+                  "id": "f14090ContactMob",
+                  "name": "Shared Contact & Opt-in Block (stays visible when Steps 1-3 collapse)",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "gap": 18,
+                  "padding": [
+                    18,
+                    0,
+                    0,
+                    0
+                  ],
+                  "children": [
                     {
                       "type": "frame",
                       "id": "YyNkC",
@@ -4865,7 +5025,7 @@
                           "fill": "$text-secondary",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "Send me occasional Soleur beta updates by email (optional — separate double opt-in; never required to apply).",
+                          "content": "Send me occasional Soleur beta updates by email, sent through Buttondown (optional — separate double opt-in; never required to apply).",
                           "lineHeight": 1.45,
                           "fontFamily": "Inter",
                           "fontSize": 13,
@@ -4882,7 +5042,7 @@
                   "fill": "$text-secondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Jikigai SAS (Soleur) uses your answers only to assess beta fit (retained 12 months). Access or erase your data anytime at hello@soleur.ai. Read our Privacy Policy.",
+                  "content": "Jikigai SARL (Soleur) uses your answers only to assess beta fit (retained 12 months). Access or erase your data anytime at legal@jikigai.com (subject \"GDPR\"). Read our Privacy Policy.",
                   "lineHeight": 1.45,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -5671,7 +5831,7 @@
           "fill": "$text-secondary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "• Hard disqualifier (route to 'Not a fit yet'): regulated data = Yes. That is the only one.",
+          "content": "• Hard disqualifier (route to 'Not a fit yet'): regulated data = Yes. Placed FIRST in an unnumbered 'Before you start' gate at the top of the form (#14090 Item 3) so disqualified founders never fill Steps 1–3.",
           "lineHeight": 1.5,
           "fontFamily": "Inter",
           "fontSize": 13,
@@ -5736,7 +5896,7 @@
           "fill": "$text-secondary",
           "textGrowth": "fixed-width",
           "width": "fill_container",
-          "content": "• Form is single page with 3 numbered groups. Consider 3-step wizard on mobile (open question).",
+          "content": "• Layout: 'Before you start' eligibility gate + 3 numbered groups + shared email/opt-in block. On mobile (<= 960px), a full-width 'Skip to the application form ↓' bar sits at the top of #apply (hidden on desktop > 960px; scroll-margin-top clears the 56px header; #14090 Item 2).",
           "lineHeight": 1.5,
           "fontFamily": "Inter",
           "fontSize": 13,
@@ -5767,6 +5927,19 @@
           "fontFamily": "Inter",
           "fontSize": 13,
           "fontWeight": "normal"
+        },
+        {
+          "type": "text",
+          "id": "f14090Note8",
+          "name": "Note 8 (#14090 Regulated-first + Honeypot)",
+          "fill": "$text-secondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "• JS-on regulated Yes hides & disables Steps 1–3 (not submitted) while keeping email, unchecked Buttondown opt-in, Jikigai SARL Art. 13 notice, and submit visible. Server /api/apply short-circuits on regulated_data=yes without requiring Steps 1–3. Honeypot renamed from url to opaque sol_b7k2 (#14090 Item 4).",
+          "lineHeight": 1.5,
+          "fontFamily": "Inter",
+          "fontSize": 13,
+          "fontWeight": "normal"
         }
       ]
     },
@@ -5788,7 +5961,7 @@
           "id": "w2bInlLbl",
           "name": "State Label",
           "fill": "$gold",
-          "content": "INLINE STATE ON /PRICING/ (JS ENABLED)",
+          "content": "INLINE STATE ON /PRICING/ (JS ENABLED — AFTER SELECTING YES)",
           "fontFamily": "Inter",
           "fontSize": 11,
           "fontWeight": "600",
@@ -5797,80 +5970,279 @@
         {
           "type": "frame",
           "id": "w2bInlCard",
-          "name": "Form Card Excerpt",
+          "name": "Collapsed Form Card (regulated_data = Yes)",
           "width": "fill_container",
           "fill": "$surface",
           "cornerRadius": 16,
           "stroke": "$border",
           "strokeWidth": 1,
           "layout": "vertical",
-          "gap": 16,
-          "padding": 24,
+          "gap": 20,
+          "padding": 32,
           "children": [
             {
               "type": "text",
-              "id": "w2bInlQ",
-              "name": "Question Label",
+              "id": "f14090InlTitle",
+              "name": "Form Title",
               "fill": "$text-primary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "Does your product handle government, health, fintech or crypto data?",
-              "lineHeight": 1.4,
+              "content": "Apply in about 5 minutes",
               "fontFamily": "Inter",
-              "fontSize": 15,
-              "fontWeight": "500"
+              "fontSize": 22,
+              "fontWeight": "600"
             },
             {
               "type": "frame",
-              "id": "w2bInlOpts",
-              "name": "Options",
+              "id": "f14090InlGate",
+              "name": "Gate - Before you start (Yes selected)",
               "width": "fill_container",
+              "fill": "$bg",
+              "cornerRadius": 10,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
               "gap": 12,
+              "padding": [
+                16,
+                20
+              ],
               "children": [
                 {
-                  "type": "frame",
-                  "id": "w2bInlYes",
-                  "name": "Option - Yes (Selected)",
+                  "type": "text",
+                  "id": "f14090InlGateLbl",
+                  "name": "Gate Eyebrow",
+                  "fill": "$gold",
+                  "content": "BEFORE YOU START",
+                  "fontFamily": "Inter",
+                  "fontSize": 11,
+                  "fontWeight": "600",
+                  "letterSpacing": 2
+                },
+                {
+                  "type": "text",
+                  "id": "w2bInlQ",
+                  "name": "Question Label",
+                  "fill": "$text-primary",
+                  "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "height": 44,
-                  "fill": "#F5A52422",
-                  "cornerRadius": 8,
-                  "stroke": "$warn",
-                  "strokeWidth": 1,
-                  "justifyContent": "center",
-                  "alignItems": "center",
+                  "content": "Does your product handle government, health, fintech or crypto data?",
+                  "lineHeight": 1.4,
+                  "fontFamily": "Inter",
+                  "fontSize": 15,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "frame",
+                  "id": "w2bInlOpts",
+                  "name": "Options",
+                  "width": "fill_container",
+                  "gap": 12,
                   "children": [
                     {
-                      "type": "text",
-                      "id": "w2bInlYesT",
-                      "name": "Label",
-                      "fill": "$warn",
-                      "content": "Yes",
-                      "fontFamily": "Inter",
-                      "fontSize": 14,
-                      "fontWeight": "600"
+                      "type": "frame",
+                      "id": "w2bInlYes",
+                      "name": "Option - Yes (Selected)",
+                      "width": "fill_container",
+                      "height": 44,
+                      "fill": "#F5A52422",
+                      "cornerRadius": 8,
+                      "stroke": "$warn",
+                      "strokeWidth": 1,
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "w2bInlYesT",
+                          "name": "Label",
+                          "fill": "$warn",
+                          "content": "Yes",
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "w2bInlNo",
+                      "name": "Option - No",
+                      "width": "fill_container",
+                      "height": 44,
+                      "fill": "$surface-2",
+                      "cornerRadius": 8,
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "w2bInlNoT",
+                          "name": "Label",
+                          "fill": "$text-primary",
+                          "content": "No",
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
                     }
                   ]
                 },
                 {
                   "type": "frame",
-                  "id": "w2bInlNo",
-                  "name": "Option - No",
+                  "id": "w2bInlNotice",
+                  "name": "Inline Not-a-Fit Notice",
                   "width": "fill_container",
-                  "height": 44,
-                  "fill": "$surface-2",
-                  "cornerRadius": 8,
+                  "fill": "#F5A52414",
+                  "cornerRadius": 12,
+                  "stroke": "$warn",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 10,
+                  "padding": 18,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "w2bInlNoticeHdr",
+                      "name": "Notice Header",
+                      "width": "fill_container",
+                      "gap": 10,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "w2bInlIcon",
+                          "name": "Alert Icon",
+                          "width": 18,
+                          "height": 18,
+                          "icon": "info",
+                          "library": "lucide",
+                          "fill": "$warn"
+                        },
+                        {
+                          "type": "text",
+                          "id": "w2bInlTitle",
+                          "name": "Notice Title",
+                          "fill": "$text-primary",
+                          "content": "Not a fit during beta",
+                          "fontFamily": "Inter",
+                          "fontSize": 15,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "w2bInlBody",
+                      "name": "Notice Body",
+                      "fill": "#B5B0A6",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "During the beta we can't take on products that handle government, health, fintech or crypto data. You don't need to fill out the rest of the form. Want to hear when regulated support opens? Enter your email, tick the beta-updates box below, and submit — nothing else is stored.",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "text",
+                      "id": "w2bInlDev",
+                      "name": "Self-hosted Fallback Link",
+                      "fill": "$gold",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Have a developer? Try the free self-hosted BSL 1.1 plugin →",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "500"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "f14090InlCollapsedNote",
+              "name": "Collapsed Steps Annotation",
+              "width": "fill_container",
+              "fill": "#111111",
+              "cornerRadius": 8,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "padding": [
+                10,
+                14
+              ],
+              "children": [
+                {
+                  "type": "text",
+                  "id": "f14090InlCollapsedTxt",
+                  "name": "Collapsed Note",
+                  "fill": "$text-tertiary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Steps 1–3 (Your product, Your setup, Why now) are hidden and disabled — never required or transmitted.",
+                  "lineHeight": 1.45,
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "f14090InlEmailWrap",
+              "name": "Field - Your email (optional unless opt-in checked)",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "f14090InlEmailLbl",
+                  "name": "Label",
+                  "fill": "$text-primary",
+                  "content": "Your email",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "f14090InlEmailHint",
+                  "name": "Regulated Mode Hint",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Used only if you tick the beta-updates box below. Otherwise nothing is stored.",
+                  "lineHeight": 1.45,
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "f14090InlEmailInput",
+                  "name": "Input Box",
+                  "width": "fill_container",
+                  "fill": "$bg",
+                  "cornerRadius": 6,
                   "stroke": "$border",
                   "strokeWidth": 1,
-                  "justifyContent": "center",
-                  "alignItems": "center",
+                  "padding": [
+                    12,
+                    14
+                  ],
                   "children": [
                     {
                       "type": "text",
-                      "id": "w2bInlNoT",
-                      "name": "Label",
-                      "fill": "$text-primary",
-                      "content": "No",
+                      "id": "f14090InlEmailPh",
+                      "name": "Placeholder",
+                      "fill": "$text-tertiary",
+                      "content": "you@company.com",
                       "fontFamily": "Inter",
                       "fontSize": 14,
                       "fontWeight": "normal"
@@ -5881,73 +6253,108 @@
             },
             {
               "type": "frame",
-              "id": "w2bInlNotice",
-              "name": "Inline Not-a-Fit Notice",
+              "id": "f14090InlOptIn",
+              "name": "Beta updates opt-in (unchecked by default)",
               "width": "fill_container",
-              "fill": "#F5A52414",
-              "cornerRadius": 12,
-              "stroke": "$warn",
-              "strokeWidth": 1,
-              "layout": "vertical",
-              "gap": 10,
-              "padding": 18,
+              "gap": 12,
+              "alignItems": "start",
               "children": [
                 {
                   "type": "frame",
-                  "id": "w2bInlNoticeHdr",
-                  "name": "Notice Header",
-                  "width": "fill_container",
-                  "gap": 10,
-                  "alignItems": "center",
-                  "children": [
-                    {
-                      "type": "icon",
-                      "id": "w2bInlIcon",
-                      "name": "Alert Icon",
-                      "width": 18,
-                      "height": 18,
-                      "icon": "info",
-                      "library": "lucide",
-                      "fill": "$warn"
-                    },
-                    {
-                      "type": "text",
-                      "id": "w2bInlTitle",
-                      "name": "Notice Title",
-                      "fill": "$text-primary",
-                      "content": "Not a fit during beta",
-                      "fontFamily": "Inter",
-                      "fontSize": 15,
-                      "fontWeight": "600"
-                    }
-                  ]
+                  "id": "f14090InlChk",
+                  "name": "Unchecked Checkbox",
+                  "width": 18,
+                  "height": 18,
+                  "fill": "$bg",
+                  "cornerRadius": 4,
+                  "stroke": "$border",
+                  "strokeWidth": 1
                 },
                 {
                   "type": "text",
-                  "id": "w2bInlBody",
-                  "name": "Notice Body",
+                  "id": "f14090InlOptInTxt",
+                  "name": "Opt-in Label",
                   "fill": "$text-secondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "During the beta we can't take on products that handle government, health, fintech or crypto data. Submitting with Yes stores none of your answers — if you want to hear when regulated support opens, tick the beta-updates box below before submitting.",
-                  "lineHeight": 1.5,
-                  "fontFamily": "Inter",
-                  "fontSize": 14,
-                  "fontWeight": "normal"
-                },
-                {
-                  "type": "text",
-                  "id": "w2bInlDev",
-                  "name": "Self-hosted Fallback Link",
-                  "fill": "$gold",
-                  "textGrowth": "fixed-width",
-                  "width": "fill_container",
-                  "content": "Have a developer? Try the free self-hosted BSL 1.1 plugin →",
+                  "content": "Send me occasional Soleur beta updates by email, sent through Buttondown (optional — separate double opt-in; never required to apply).",
+                  "lineHeight": 1.45,
                   "fontFamily": "Inter",
                   "fontSize": 13,
-                  "fontWeight": "500"
+                  "fontWeight": "normal"
                 }
               ]
+            },
+            {
+              "type": "text",
+              "id": "f14090InlGdpr",
+              "name": "Point-of-collection GDPR Notice (always visible)",
+              "fill": "$text-tertiary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Jikigai SARL (Soleur) uses your answers only to assess beta fit (retained 12 months). Access or erase your data anytime at legal@jikigai.com (subject \"GDPR\"). Read our Privacy Policy.",
+              "lineHeight": 1.45,
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "frame",
+              "id": "f14090InlSubmit",
+              "name": "Submit Button (regulated mode)",
+              "width": "fill_container",
+              "fill": {
+                "type": "gradient",
+                "gradientType": "linear",
+                "enabled": true,
+                "rotation": 90,
+                "size": {
+                  "height": 1
+                },
+                "colors": [
+                  {
+                    "color": "$gold-start",
+                    "position": 0
+                  },
+                  {
+                    "color": "$gold-end",
+                    "position": 1
+                  }
+                ]
+              },
+              "cornerRadius": 8,
+              "padding": [
+                14,
+                24
+              ],
+              "justifyContent": "center",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "f14090InlSubmitTxt",
+                  "name": "Label",
+                  "fill": "$on-gold",
+                  "content": "Continue (nothing saved)",
+                  "fontFamily": "Inter",
+                  "fontSize": 15,
+                  "fontWeight": "600"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "f14090InlBtnNote",
+              "name": "Dynamic Submit Note",
+              "fill": "$text-tertiary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "textAlign": "center",
+              "content": "Label switches to \"Notify me when regulated support opens\" (and email becomes required) when the beta-updates box is checked. The 2-business-day reply footnote is hidden.",
+              "lineHeight": 1.45,
+              "fontFamily": "Inter",
+              "fontSize": 12,
+              "fontWeight": "normal"
             }
           ]
         }
