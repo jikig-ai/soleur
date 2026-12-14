@@ -25,6 +25,23 @@
 | `deepseek-harness-custom` | DeepSeek Harness (MIT) | tenant-configured provider (inherits that provider's route verdict) | n/a (harness-neutral) | per configured provider | per provider | — |
 | `devin` | — | Cognition | **disabled — prohibited absent written approval** | — | — | — |
 
+## OpenCode adapter rows (2026-12-14 amendment, ADR-349)
+
+OpenCode (MIT, self-hosted pinned binary) is the first adapter built under this table. Eligibility is inherited per (provider × billing) cell — the harness row confers nothing. Every row below is **config-off** as of 2026-12-14: cells #1–#6 are SENT/UNVERIFIED (gate 2026-12-28), #7 is EXCLUDED for EU data, and the backstop has no register cell. Route config mirrors this table in `apps/web-platform/server/opencode-route-config.ts` (`OPENCODE_PRODUCTION_ROUTES`); a cell flip edits exactly its row(s) in the flipping PR.
+
+| Route id | Harness | Provider / billing | Enabled by (register cells) | EU tenant data | Task classes | Failover |
+|---|---|---|---|---|---|---|
+| `opencode-anthropic-model1` | OpenCode (pinned binary, `--standalone`) | Anthropic API / Soleur per-tenant key | #1 CONFIRMED | Yes (route caveat as `claude-api-primary`) | judgment, mechanical | → `opencode-openai-model1` |
+| `opencode-anthropic-byok` | OpenCode | Anthropic API / tenant key | #2 CONFIRMED | Yes | judgment, mechanical | none |
+| `opencode-openai-model1` | OpenCode | OpenAI API / Soleur per-tenant key | #4 CONFIRMED | Yes | mechanical first | → `opencode-gemini-vertex-backstop` |
+| `opencode-openai-byok` | OpenCode | OpenAI API / tenant key | #3 CONFIRMED | Yes | mechanical | none |
+| `opencode-gemini-vertex-backstop` | OpenCode | Gemini API/Vertex paid / Soleur GCP | documented surface (no register cell; re-verify trigger on terms change) | Yes (paid tier) | mechanical | terminal |
+| `opencode-xai-model1` | OpenCode | xAI API / Soleur per-tenant key | #5 CONFIRMED | Only via ZDR API if confirmed in reply | mechanical | → `opencode-gemini-vertex-backstop` |
+| `opencode-xai-byok` | OpenCode | xAI API / tenant key | #6 CONFIRMED | As above | mechanical | none |
+| `opencode-deepseek-model1` | OpenCode | DeepSeek API / Soleur per-tenant key | **disabled — EXCLUDED cell #7** | **No** | — | — |
+
+Subscription-billed/hosted OpenCode providers (`opencode`, `opencode-go` — probe-derived denial set) have **no row by construction**: no route can select them.
+
 ## Routing algorithm (proto-D, deliberately boring)
 
 ```
