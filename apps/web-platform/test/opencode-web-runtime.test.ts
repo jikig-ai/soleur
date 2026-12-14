@@ -27,7 +27,12 @@ const providerFor = (mode: "byok" | "model1"): OpencodeAuthProvider => ({
 
 const base = {
   userId: "user-1",
-  route: route(),
+  // #14182: factory resolves by provider/model/billing ids against the
+  // route table (fixture seam here; production default is the prod table).
+  providerId: "openai",
+  modelId: "openai/gpt-synthetic#default",
+  euTenant: false,
+  routeTable: [route()],
   transport: {} as never,
   tenantBase: () => "/tmp/opencode-test",
   tenantKey: "tenant-1",
@@ -55,15 +60,23 @@ describe("OpenCode Web runtime composition (Guard 1)", () => {
   });
 
   it("never falls back between credential modes (mode-lock both directions)", () => {
+    // #14182: billing is part of the resolution request — a model1 request
+    // against the byok-only table denies route_missing at the resolver…
     expect(() => createOpencodeWebEngineFactories({
       ...base, authMode: "model1", byokProvider: providerFor("byok"),
+    })).toThrowError(expect.objectContaining({ code: "opencode_route_unavailable", reason: "route_missing" }));
+    // …and with a model1 route present, the absent model1 provider still
+    // refuses typed (never falls back to the byok provider).
+    expect(() => createOpencodeWebEngineFactories({
+      ...base, authMode: "model1", byokProvider: providerFor("byok"),
+      routeTable: [route({ billingModel: "model1" })],
     })).toThrowError(expect.objectContaining({ code: "opencode_model1_unconfigured" }));
     expect(() => createOpencodeWebEngineFactories({
       ...base, authMode: "byok", byokProvider: providerFor("model1"),
     })).toThrowError(expect.objectContaining({ code: "opencode_auth_mode_mismatch" }));
     expect(() => createOpencodeWebEngineFactories({
       ...base, authMode: "model1", model1Provider: providerFor("byok"),
-      route: route({ billingModel: "model1" }),
+      routeTable: [route({ billingModel: "model1" })],
     })).toThrowError(expect.objectContaining({ code: "opencode_auth_mode_mismatch" }));
   });
 
@@ -78,18 +91,19 @@ describe("OpenCode Web runtime composition (Guard 1)", () => {
   it("refuses a route whose register cell is not CONFIRMED and subscription providers outright", () => {
     expect(() => createOpencodeWebEngineFactories({
       ...base, authMode: "byok", byokProvider: providerFor("byok"),
-      route: route({ registerCellState: "UNVERIFIED" }),
+      routeTable: [route({ registerCellState: "UNVERIFIED" })],
     })).toThrowError(expect.objectContaining({ code: "opencode_route_unavailable", reason: "register_unverified" }));
     expect(() => createOpencodeWebEngineFactories({
       ...base, authMode: "byok", byokProvider: providerFor("byok"),
-      route: route({ providerId: "opencode", modelId: "opencode/big-pickle" }),
+      providerId: "opencode", modelId: "opencode/big-pickle",
+      routeTable: [route({ providerId: "opencode", modelId: "opencode/big-pickle" })],
     })).toThrowError(expect.objectContaining({ code: "opencode_route_unavailable", reason: "subscription_provider" }));
   });
 
   it("env-shape routes fail closed typed at the factory (#14177)", () => {
     expect(() => createOpencodeWebEngineFactories({
       ...base, authMode: "byok", byokProvider: providerFor("byok"),
-      route: route({ credentialShape: "env", proxyBaseUrl: undefined }),
+      routeTable: [route({ credentialShape: "env", proxyBaseUrl: undefined })],
     })).toThrowError(expect.objectContaining({ code: "opencode_route_unavailable", reason: "credential_shape_env" }));
   });
 
@@ -114,7 +128,7 @@ describe("OpenCode Web runtime composition (Guard 1)", () => {
     const events: unknown[] = [];
     expect(() => createOpencodeWebEngineFactories({
       ...base, authMode: "byok", byokProvider: providerFor("byok"),
-      route: route({ registerCellState: "UNVERIFIED" }),
+      routeTable: [route({ registerCellState: "UNVERIFIED" })],
       onRouteDecision: (ev) => events.push(ev),
     })).toThrowError(expect.objectContaining({ code: "opencode_route_unavailable" }));
     expect(events).toEqual([expect.objectContaining({ enabled: false, reason: "register_unverified" })]);
@@ -134,5 +148,32 @@ describe("OpenCode Web runtime composition (Guard 1)", () => {
       ...base, transport: {} as never,
       binding: { engineId: "opencode", authMode: "managed" },
     })).toThrowError(expect.objectContaining({ code: "opencode_auth_mode_invalid" }));
+  });
+
+  it("#14182 a caller-fabricated route OBJECT is not accepted: ids resolve against the production table (route_missing)", () => {
+    const { routeTable: _seam, ...withoutSeam } = base;
+    expect(() => createOpencodeWebEngineFactories({
+      ...withoutSeam, authMode: "byok", byokProvider: providerFor("byok"),
+      // forged CONFIRMED route passed as a stray field — must be ignored
+      route: route(),
+    } as never)).toThrowError(expect.objectContaining({ code: "opencode_route_unavailable", reason: "route_missing" }));
+  });
+
+  it("#14182 euTenant omission repro: CONFIRMED euEligible:false route + omitted euTenant denies residency, zero construction", () => {
+    const { euTenant: _omit, ...withoutEu } = base;
+    expect(() => createOpencodeWebEngineFactories({
+      ...withoutEu, authMode: "byok", byokProvider: providerFor("byok"),
+      routeTable: [route({ euEligible: false })],
+      euTenant: undefined as never,
+    })).toThrowError(expect.objectContaining({ code: "opencode_route_unavailable", reason: "residency" }));
+    // explicit true denies the ineligible route; explicit false allows it
+    expect(() => createOpencodeWebEngineFactories({
+      ...base, authMode: "byok", byokProvider: providerFor("byok"),
+      routeTable: [route({ euEligible: false })], euTenant: true,
+    })).toThrowError(expect.objectContaining({ code: "opencode_route_unavailable", reason: "residency" }));
+    expect(createOpencodeWebEngineFactories({
+      ...base, authMode: "byok", byokProvider: providerFor("byok"),
+      routeTable: [route({ euEligible: false })], euTenant: false,
+    }).opencode).toBeTypeOf("function");
   });
 });

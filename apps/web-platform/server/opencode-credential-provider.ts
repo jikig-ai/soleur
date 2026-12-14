@@ -1,7 +1,7 @@
 import { decryptKey, decryptKeyLegacy, zeroize } from "./byok";
 import { getFreshTenantClient } from "@/lib/supabase/tenant";
 import type { OpencodeAuthProvider, OpencodeCredentialLease } from "./opencode-code-adapter";
-import { opencodeError, type OpencodeAuthMode } from "./opencode-route-config";
+import { isOpencodeCodedError, opencodeError, type OpencodeAuthMode } from "./opencode-route-config";
 
 const DEFAULT_LEASE_TTL_MS = 5 * 60 * 1_000;
 
@@ -82,7 +82,9 @@ export function createOpencodeByokProvider(options: {
           zeroize(plaintext);
         }
       } catch (error) {
-        if (error instanceof Error && "code" in error) throw error;
+        // #14182: rethrow ONLY our own coded errors verbatim; foreign coded
+        // errors (crypto/Node) are wrapped typed, never leaked as-is.
+        if (isOpencodeCodedError(error)) throw error;
         throw opencodeError("OpenCode BYOK credential could not be decrypted", "opencode_credentials_invalid");
       }
     },

@@ -9,6 +9,7 @@ import {
   buildOpencodeRouteDecisionEvent,
   describeOpencodeEligibility,
   enumerateResolvableOpencodeRoutes,
+  isOpencodeRouteVerdict,
   resolveOpencodeRoute,
   type OpencodeRoute,
 } from "@/server/opencode-route-config";
@@ -36,7 +37,8 @@ const confirmed = (over: Partial<OpencodeRoute> = {}): OpencodeRoute => ({
 
 const byokRequest = (over: Partial<Parameters<typeof resolveOpencodeRoute>[1]> = {}) => ({
   providerId: "openai", modelId: "openai/gpt-synthetic#default", billingModel: "byok" as const,
-  capWithinLimit: true, ...over,
+  // #14182: euTenant is REQUIRED — explicit false = non-EU baseline here.
+  euTenant: false, capWithinLimit: true, ...over,
 });
 
 describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
@@ -46,7 +48,7 @@ describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
     for (const route of OPENCODE_PRODUCTION_ROUTES) {
       expect(route.registerCellState, route.routeId).not.toBe("CONFIRMED");
     }
-    expect(enumerateResolvableOpencodeRoutes(OPENCODE_PRODUCTION_ROUTES, { capWithinLimit: true })).toEqual([]);
+    expect(enumerateResolvableOpencodeRoutes(OPENCODE_PRODUCTION_ROUTES, { euTenant: false, capWithinLimit: true })).toEqual([]);
     expect(describeOpencodeEligibility()).toEqual({ eligible: false, reason: "register_unverified" });
   });
 
@@ -83,7 +85,7 @@ describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
         providerId,
       ).toMatchObject({ ok: false, reason: "subscription_provider" });
     }
-    const resolvable = enumerateResolvableOpencodeRoutes(routes, { capWithinLimit: true });
+    const resolvable = enumerateResolvableOpencodeRoutes(routes, { euTenant: false, capWithinLimit: true });
     expect(resolvable.map((r) => r.providerId)).toEqual(["openai"]);
   });
 
@@ -98,6 +100,28 @@ describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
     const prod = OPENCODE_PRODUCTION_ROUTES.find((r) => r.providerId === "deepseek")!;
     expect(prod.registerCellState).toBe("EXCLUDED");
     expect(prod.euEligible).toBe(false);
+  });
+
+  it("#14182 euTenant fail-closed: omission denies residency (CONFIRMED euEligible:false repro + euEligible:true); explicit true denies ineligible, explicit false allows", () => {
+    const ineligible = [confirmed({ providerId: "deepseek", modelId: "deepseek/deepseek-chat", credentialEnvVar: "DEEPSEEK_API_KEY", euEligible: false })];
+    const omitted = byokRequest({ providerId: "deepseek", modelId: "deepseek/deepseek-chat", euTenant: undefined as never });
+    expect(resolveOpencodeRoute(ineligible, omitted)).toMatchObject({ ok: false, reason: "residency" });
+    // Omission denies even an EU-eligible route: unknown residency ≠ non-EU.
+    expect(resolveOpencodeRoute([confirmed()], byokRequest({ euTenant: undefined as never })))
+      .toMatchObject({ ok: false, reason: "residency" });
+    expect(resolveOpencodeRoute(ineligible, byokRequest({ providerId: "deepseek", modelId: "deepseek/deepseek-chat", euTenant: true })))
+      .toMatchObject({ ok: false, reason: "residency" });
+    expect(resolveOpencodeRoute(ineligible, byokRequest({ providerId: "deepseek", modelId: "deepseek/deepseek-chat", euTenant: false })).ok).toBe(true);
+  });
+
+  it("#14182 branded verdict: resolver-minted passes, fabricated/spread look-alikes fail", () => {
+    const ok = resolveOpencodeRoute([confirmed()], byokRequest());
+    expect(ok.ok).toBe(true);
+    expect(isOpencodeRouteVerdict(ok)).toBe(true);
+    expect(isOpencodeRouteVerdict({ ok: true, route: confirmed() })).toBe(false);
+    if (ok.ok) expect(isOpencodeRouteVerdict({ ...ok })).toBe(false);
+    expect(isOpencodeRouteVerdict(true)).toBe(false);
+    expect(isOpencodeRouteVerdict(undefined)).toBe(false);
   });
 
   it("billing model is part of route identity: BYOK never resolves a Model-1 route", () => {

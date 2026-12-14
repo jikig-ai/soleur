@@ -12,7 +12,9 @@ import type { EngineAdapterFactory } from "./agent-engine-adapter-factory";
 import type { OpencodeRoute, OpencodeRouteDecisionEvent, OpencodeRouteDenyReason } from "./opencode-route-config";
 import {
   OPENCODE_ENGINE_ID,
+  OPENCODE_PRODUCTION_ROUTES,
   buildOpencodeRouteDecisionEvent,
+  normalizeOpencodeProviderId,
   opencodeError,
   resolveOpencodeRoute,
 } from "./opencode-route-config";
@@ -28,15 +30,27 @@ import type { OpencodeAuthMode } from "./opencode-route-config";
 export interface OpencodeWebRuntimeOptions {
   userId: string;
   authMode: OpencodeAuthMode;
-  /** Candidate route; the factory resolves it through `resolveOpencodeRoute`
-   *  (the single Guard 1 mechanism, #14176) before constructing anything. */
-  route: OpencodeRoute;
+  /**
+   * Resolution REQUEST by ids (#14182): the factory resolves
+   * provider/model/billing(=authMode) against the production route table
+   * (or the test-seam `routeTable`) through `resolveOpencodeRoute` before
+   * constructing anything. A caller-fabricated route OBJECT is not accepted.
+   */
+  providerId: string;
+  modelId: string;
+  /** Test seam ONLY: fixture route table. Production default is
+   *  `OPENCODE_PRODUCTION_ROUTES` — never caller-supplied rows. */
+  routeTable?: readonly OpencodeRoute[];
   /** Cohort flag gate: factory exists only when explicitly enabled.
    *  Absent/false ⇒ no opencode factory (flag-OFF posture, #14176). */
   enabled?: boolean;
   /** Founder-cap pre-check; absent ⇒ resolver denies for every billing model. */
   capWithinLimit?: boolean;
-  euTenant?: boolean;
+  /** REQUIRED (#14182): only explicit `false` means non-EU. */
+  euTenant: boolean;
+  /** Test seam: explicit binary path (pin-only in production, #14182). */
+  binaryPath?: string;
+  runId?: string;
   /** Synthetic-only until Phase 5 criteria are recorded (default synthetic). */
   dataClass?: "synthetic" | "customer";
   transport?: OpencodeCodeAdapterTransport;
@@ -75,26 +89,43 @@ export function createOpencodeWebEngineFactories(
   options: OpencodeWebRuntimeOptions,
 ): Partial<Record<string, EngineAdapterFactory>> {
   const dataClass = options.dataClass ?? "synthetic";
-  const decision = (enabled: boolean, reason?: OpencodeRouteDenyReason) =>
-    options.onRouteDecision?.(buildOpencodeRouteDecisionEvent({
-      route: options.route,
-      dataClass,
-      credentialSource: options.authMode,
-      enabled,
-      reason,
-      tenantId: options.workspaceId,
-    }));
+  const routeTable = options.routeTable ?? OPENCODE_PRODUCTION_ROUTES;
+  const candidate = routeTable.find(
+    (r) =>
+      normalizeOpencodeProviderId(r.providerId) === normalizeOpencodeProviderId(options.providerId) &&
+      r.modelId === options.modelId &&
+      r.billingModel === options.authMode,
+  );
+  const decision = (enabled: boolean, reason?: OpencodeRouteDenyReason) => {
+    if (!options.onRouteDecision) return;
+    if (candidate) {
+      options.onRouteDecision(buildOpencodeRouteDecisionEvent({
+        route: candidate, dataClass, credentialSource: options.authMode,
+        enabled, reason, tenantId: options.workspaceId, runId: options.runId,
+      }));
+      return;
+    }
+    // No candidate row (route_missing): still emit ids/states, never secrets.
+    options.onRouteDecision({
+      feature: "opencode-harness", op: "route-decision", routeId: "unresolved",
+      engineId: OPENCODE_ENGINE_ID, providerId: options.providerId, modelId: options.modelId,
+      billingModel: options.authMode, registerCellState: "UNKNOWN",
+      credentialSource: options.authMode, dataClass, enabled,
+      ...(reason !== undefined ? { reason } : {}),
+      ...(options.workspaceId ? { tenantId: options.workspaceId } : {}),
+      ...(options.runId ? { runId: options.runId } : {}),
+    });
+  };
   if (options.enabled !== true) {
     decision(false, "flag_off");
     return composeReviewedEngineFactories({
       additionalFactories: options.additionalFactories,
-      opencodeEnabled: false,
     });
   }
-  const resolution = resolveOpencodeRoute([options.route], {
-    providerId: options.route.providerId,
-    modelId: options.route.modelId,
-    billingModel: options.route.billingModel,
+  const resolution = resolveOpencodeRoute(routeTable, {
+    providerId: options.providerId,
+    modelId: options.modelId,
+    billingModel: options.authMode,
     euTenant: options.euTenant,
     capWithinLimit: options.capWithinLimit,
     dataClass,
@@ -105,7 +136,7 @@ export function createOpencodeWebEngineFactories(
     warnSilentFallback(error, {
       feature: "opencode-harness",
       op: "route-denied",
-      extra: { reason: resolution.reason, providerId: options.route.providerId, workspaceId: options.workspaceId },
+      extra: { reason: resolution.reason, providerId: options.providerId, workspaceId: options.workspaceId },
     });
     throw error;
   }
@@ -151,13 +182,13 @@ export function createOpencodeWebEngineFactories(
     };
   };
   const transport = options.transport ?? createOpencodeRunTransport({
-    route,
+    verdict: resolution,
     tenantBase: options.tenantBase!,
     tenantKey: options.tenantKey ?? options.userId,
     dataClass,
     onRouteDecision: options.onRouteDecision,
     launcherFor: (args, env) => createOpencodeLauncher({
-      command: resolveOpencodeBinary(),
+      command: resolveOpencodeBinary({ binaryPath: options.binaryPath }),
       cwd: options.cwd!,
       environment: () => env,
       buildArgs: () => args,
@@ -171,7 +202,7 @@ export function createOpencodeWebEngineFactories(
     additionalFactories: options.additionalFactories,
     opencodeTransport: transport,
     opencodeAuth: auth,
-    opencodeEnabled: true,
+    opencodeVerdict: resolution,
     createOpencode: options.createOpencode,
   });
 }

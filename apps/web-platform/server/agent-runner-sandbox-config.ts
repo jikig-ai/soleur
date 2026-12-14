@@ -29,6 +29,12 @@ import { reportSilentFallback, warnSilentFallback } from "./observability";
 // that stub `createChildLogger` (not the default export) keep working.
 const log = createChildLogger("agent-sandbox");
 
+/** Memoized (#14182, perf F2): the production route table is frozen, so the
+ *  derived credential census is computed once at module load, not per config. */
+const OPENCODE_CREDENTIAL_ENV_VARS: readonly string[] = Object.freeze(
+  deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES),
+);
+
 // Sandbox config helper extracted from agent-runner.ts so two consumers
 // — `startAgentSession` (legacy domain-leader path) and the cc-soleur-go
 // `realSdkQueryFactory` in `cc-dispatcher.ts` — share the same literal
@@ -466,9 +472,13 @@ export function buildAgentSandboxConfig(
     /** #10455 (a) — the resolved runtime flag `agent-sandbox-unix-deny` (default OFF). Recorded with the
      *  session's egress so `checkSeccompAgreement` can check it against `buildAgentEnv`'s selector. */
     sandboxUnixDeny?: boolean;
-    /** ADR-349 Phase 4.3 — per-tenant opencode HOME/XDG roots (config/data/
-     *  cache/state) deny-read for opencode runs, via the same denyRead set. */
-    opencodeDenyReadRoots?: readonly string[];
+    // #14182: the ADR-349 `opencodeDenyReadRoots` opt is DELETED — it had no
+    // production caller (test-only), and the prod sandbox-config caller in
+    // agent-runner-query-options.ts has no opencode tenant BASE available
+    // (the base is injected by the opencode web-runtime caller, which has no
+    // prod wiring yet), so roots derived there could never match the real
+    // spawn roots. Residual recorded in opencode-adapter-design.md: wire at
+    // the seam that owns the tenant base when that caller lands.
   },
 ): AgentSandboxConfig {
   // ADR-113 — support-persona containment: additional absolute paths to obscure
@@ -631,9 +641,6 @@ export function buildAgentSandboxConfig(
       // `<root>/<id>/claude-<uid>` is re-bound writable by the builder (the CLI's own allowWrite), nothing else is.
       AGENT_SESSION_TMP_ROOT,
       ...(opts?.allowWebEgress ? webEgressDenyReadPaths() : []),
-      // ADR-349 Phase 4.3: per-tenant opencode roots (the session DB, logs,
-      // and config live there) are deny-read for opencode runs.
-      ...(opts?.opencodeDenyReadRoots ?? []),
     ]),
   );
   // Structured, no-SSH observability of the isolation decision per dispatch
@@ -783,7 +790,7 @@ export function buildAgentSandboxConfig(
         // the one derivation point — no caller/test-only opts seam. A new
         // env-shape route lands its name in the deny census the moment it
         // lands in the table. Deduped against both prior blocks.
-        deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)
+        OPENCODE_CREDENTIAL_ENV_VARS
           .filter(
             (n) =>
               !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(n) &&

@@ -11,7 +11,7 @@ import {
   validateOpencodeEvent,
   type OpencodeAuthProvider,
 } from "@/server/opencode-code-adapter";
-import { OPENCODE_ENGINE_ID, type OpencodeRoute } from "@/server/opencode-route-config";
+import { OPENCODE_ENGINE_ID, resolveOpencodeRoute, type OpencodeRoute } from "@/server/opencode-route-config";
 import { createOpencodeTenantRoots, type OpencodeRunProcess } from "@/server/opencode-launcher";
 
 const provider = (mode: "byok" | "model1"): OpencodeAuthProvider => ({
@@ -116,6 +116,46 @@ describe("OpenCode run JSON event translation", () => {
     expect(events[0].payload).toEqual({ type: "text", text: "ok" });
   });
 
+  it("#14182 runaway line hits the cap: typed overflow event + diagnostic, buffer reset, next valid line still translates", async () => {
+    const diags: unknown[] = [];
+    const valid = JSON.stringify({ type: "text", part: { id: "p9", type: "text", text: "after" } });
+    const chunks = ["x".repeat(64), "y".repeat(64), "\n", `${valid}\n`];
+    const events = [];
+    for await (const e of translateOpencodeRunStream(chunks, "run-1", {
+      maxLineChars: 100,
+      onDiagnostic: (err, extra) => diags.push({ err, extra }),
+    })) events.push(e);
+    expect(events).toHaveLength(2);
+    expect(events[0].payload).toEqual({ type: "error", code: "opencode_stream_overflow", retryable: false });
+    expect(events[1].payload).toEqual({ type: "text", text: "after" });
+    expect(diags.some((d) => (d as { extra: { reason?: string } }).extra.reason === "line_too_long")).toBe(true);
+  });
+
+  it("#14182 negative/non-finite token+cost numerics clamp to finite >=0 (cost unavailable when non-finite)", async () => {
+    const lines = [
+      JSON.stringify({ type: "step_finish", part: { id: "p1", tokens: { input: -5, output: "x" }, cost: -2 } }),
+    ];
+    const events = [];
+    for await (const e of translateOpencodeRunStream(lines.map((l) => `${l}\n`), "run-1", { onDiagnostic: () => undefined })) events.push(e);
+    expect(events[0].payload.type).toBe("usage");
+    if (events[0].payload.type === "usage") {
+      expect(events[0].payload.usage.native).toEqual([
+        { unit: "input_tokens", value: 0 },
+        { unit: "output_tokens", value: 0 },
+      ]);
+      expect(events[0].payload.usage.cost).toEqual({ provenance: "reported", amount: 0, currency: "USD" });
+    }
+  });
+
+  it("#14182 unknown records report via the diagnostic seam (no silent drop, no line content)", async () => {
+    const diags: { extra: Record<string, unknown> }[] = [];
+    const lines = [`${JSON.stringify({ type: "retry", part: { id: "p1" } })}\n`];
+    const events = [];
+    for await (const e of translateOpencodeRunStream(lines, "run-1", { onDiagnostic: (_err, extra) => diags.push({ extra }) })) events.push(e);
+    expect(events).toHaveLength(0);
+    expect(diags).toEqual([expect.objectContaining({ extra: expect.objectContaining({ reason: "unknown_record_type", recordType: "retry" }) })]);
+  });
+
   it("validates events against the bound run", () => {
     const ev = { runId: "run-1", eventId: "e1", sequence: 1, payload: { type: "text", text: "ok" } as const };
     expect(validateOpencodeEvent(ev, "run-1")).toEqual(ev);
@@ -153,11 +193,21 @@ describe("OpenCode run transport (fake launcher)", () => {
 
   const lease = { accessToken: "tok", expiresAt: Date.now() + 60_000, credentialSource: "byok" as const, providerId: "openai" };
 
+  // #14182: transport takes a resolver-minted branded verdict, not a route.
+  const verdictOf = (r: OpencodeRoute) => {
+    const res = resolveOpencodeRoute([r], {
+      providerId: r.providerId, modelId: r.modelId, billingModel: r.billingModel,
+      euTenant: false, capWithinLimit: true,
+    });
+    if (!res.ok) throw new Error(`fixture route denied: ${res.reason}`);
+    return res;
+  };
+
   it("start emits the FR7 route-decision before spawn and drives --session on continue", async () => {
     const order: string[] = [];
     const spawns: { args: readonly string[] }[] = [];
     const transport = createOpencodeRunTransport({
-      route,
+      verdict: verdictOf(route),
       tenantBase: () => { base = mkdtempSync(join(tmpdir(), "opencode-adapter-")); return base; },
       tenantKey: "tenant-1",
       onRouteDecision: (ev) => order.push(`decision:${ev.routeId}:${ev.dataClass}:${ev.enabled}`),
@@ -187,26 +237,36 @@ describe("OpenCode run transport (fake launcher)", () => {
     expect(spawns[1].args).not.toContain("--auto");
   });
 
-  it("env-shape route refuses at spawn with a denial decision (#14177)", async () => {
+  it("env-shape route refuses at the resolver; a forged env verdict refuses at spawn typed, zero spawns (#14177/#14182)", async () => {
+    const envRoute = { ...route, credentialShape: "env" as const, proxyBaseUrl: undefined };
+    // The resolver is the Guard-1 gate: env shape never mints a verdict.
+    expect(resolveOpencodeRoute([envRoute], {
+      providerId: envRoute.providerId, modelId: envRoute.modelId, billingModel: envRoute.billingModel,
+      euTenant: false, capWithinLimit: true,
+    })).toMatchObject({ ok: false, reason: "credential_shape_env" });
+    // A caller-fabricated verdict wrapping the env route is not branded:
+    // spawn re-checks the brand and refuses before any launcher call.
     const decisions: unknown[] = [];
+    const launcherFor = vi.fn(() => { throw new Error("must not spawn"); });
     const transport = createOpencodeRunTransport({
-      route: { ...route, credentialShape: "env", proxyBaseUrl: undefined },
+      verdict: { ok: true, route: envRoute } as never,
       tenantBase: () => { base = mkdtempSync(join(tmpdir(), "opencode-adapter-")); return base; },
       tenantKey: "tenant-1",
       onRouteDecision: (ev) => decisions.push(ev),
-      launcherFor: () => { throw new Error("must not spawn"); },
+      launcherFor,
       dataClass: "synthetic",
     });
     const gen = transport.start({ runId: "run-1" } as never, { text: "hi", attachmentIds: [] }, lease);
     await expect((async () => { for await (const _e of gen) { /* drain */ } })())
-      .rejects.toMatchObject({ code: "opencode_credential_shape_env" });
-    expect(decisions).toEqual([expect.objectContaining({ enabled: false, reason: "credential_shape_env" })]);
+      .rejects.toMatchObject({ code: "opencode_route_verdict_invalid" });
+    expect(launcherFor).not.toHaveBeenCalled();
+    expect(decisions).toEqual([expect.objectContaining({ enabled: false, reason: "verdict_invalid" })]);
   });
 
   it("abandoning iteration kills the subprocess (#14179)", async () => {
     const kill = vi.fn();
     const transport = createOpencodeRunTransport({
-      route,
+      verdict: verdictOf(route),
       tenantBase: () => { base = mkdtempSync(join(tmpdir(), "opencode-adapter-")); return base; },
       tenantKey: "tenant-1",
       launcherFor: () => ({
@@ -231,7 +291,7 @@ describe("OpenCode run transport (fake launcher)", () => {
 
   it("respondToApproval is typed-unsupported — approvals are never auto-granted", async () => {
     const transport = createOpencodeRunTransport({
-      route, tenantBase: () => { base = mkdtempSync(join(tmpdir(), "opencode-adapter-")); return base; },
+      verdict: verdictOf(route), tenantBase: () => { base = mkdtempSync(join(tmpdir(), "opencode-adapter-")); return base; },
       tenantKey: "tenant-1", launcherFor: () => { throw new Error("must not spawn"); },
       dataClass: "synthetic",
     });
@@ -249,7 +309,7 @@ describe("OpenCode run transport (fake launcher)", () => {
     let resolveExit: (r: { kind: "exit"; code: number | null; signal: string | null }) => void = () => undefined;
     const exitPromise = new Promise<{ kind: "exit"; code: number | null; signal: string | null }>((res) => { resolveExit = res; });
     const transport = createOpencodeRunTransport({
-      route, tenantBase: () => base,
+      verdict: verdictOf(route), tenantBase: () => base,
       tenantKey: "tenant-erase",
       launcherFor: () => ({
         spawnRun: () => ({
@@ -279,9 +339,53 @@ describe("OpenCode run transport (fake launcher)", () => {
     expect(existsSync(roots.tenantRoot)).toBe(false);
   });
 
+  it("#14182 erase kills+awaits a SIBLING transport's live run on the same root (no resurrection)", async () => {
+    base = mkdtempSync(join(tmpdir(), "opencode-adapter-"));
+    const roots = createOpencodeTenantRoots(base, "tenant-sibling");
+    const sentinel = join(roots.dataDir, "opencode.db");
+    writeFileSync(sentinel, "transcript");
+    const siblingKill = vi.fn();
+    let resolveSiblingExit: (r: { kind: "exit"; code: number | null; signal: string | null }) => void = () => undefined;
+    const siblingExit = new Promise<{ kind: "exit"; code: number | null; signal: string | null }>((res) => { resolveSiblingExit = res; });
+    const sibling = createOpencodeRunTransport({
+      verdict: verdictOf(route), tenantBase: () => base, tenantKey: "tenant-sibling",
+      launcherFor: () => ({
+        spawnRun: () => ({
+          stdout: (async function* () {
+            yield `${JSON.stringify({ type: "text", part: { id: "p1", type: "text", text: "live" } })}\n`;
+            await siblingExit;
+          })(),
+          kill: siblingKill,
+          onExit: () => () => undefined,
+          whenExit: () => siblingExit,
+        }) as never,
+      }),
+      dataClass: "synthetic",
+    });
+    const eraser = createOpencodeRunTransport({
+      verdict: verdictOf(route), tenantBase: () => base, tenantKey: "tenant-sibling",
+      launcherFor: () => { throw new Error("eraser must not spawn"); },
+      dataClass: "synthetic",
+    });
+    const siblingRun = (async () => {
+      for await (const _e of sibling.start({ runId: "run-sibling" } as never, { text: "hi", attachmentIds: [] }, lease)) { /* drain */ }
+    })();
+    await vi.waitFor(() => expect(siblingKill).not.toHaveBeenCalled());
+    // Give the sibling spawn a tick to register its live run.
+    await new Promise((r) => setTimeout(r, 20));
+    const erasePromise = eraser.erase({ runId: "run-other" } as never, { resumeHandle: "ses_1", sessionId: null });
+    await vi.waitFor(() => expect(siblingKill).toHaveBeenCalled());
+    expect(existsSync(sentinel)).toBe(true); // not deleted until sibling exit is awaited
+    resolveSiblingExit({ kind: "exit", code: null, signal: "SIGTERM" });
+    await expect(erasePromise).resolves.toBe("confirmed");
+    await siblingRun.catch(() => undefined);
+    expect(existsSync(sentinel)).toBe(false);
+    expect(existsSync(roots.tenantRoot)).toBe(false);
+  });
+
   it("erase refuses traversal tenant keys typed (#14178)", async () => {
     const transport = createOpencodeRunTransport({
-      route, tenantBase: () => { base = mkdtempSync(join(tmpdir(), "opencode-adapter-")); return base; },
+      verdict: verdictOf(route), tenantBase: () => { base = mkdtempSync(join(tmpdir(), "opencode-adapter-")); return base; },
       tenantKey: "../escape",
       launcherFor: () => ({ spawnRun: () => fakeProc([]) }) as never,
       dataClass: "synthetic",

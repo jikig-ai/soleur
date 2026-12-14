@@ -338,18 +338,9 @@ export async function isCodexEngineEnabled(
   return isEngineRolloutEnabled("codex", orgId, identity);
 }
 
-/**
- * feat-cloud-harness-sandbox-eligibility — internal OpenCode rollout gate.
- * Default OFF in every environment; dispatch still must resolve the route
- * through opencode-route-config and the persisted binding through the
- * registry. This flag only controls cohort exposure.
- */
-export async function isOpencodeEngineEnabled(
-  orgId: string | null | undefined,
-  identity: Identity,
-): Promise<boolean> {
-  return isEngineRolloutEnabled("opencode", orgId, identity);
-}
+// #14182: `isOpencodeEngineEnabled` deleted — zero callers (grep-proven);
+// the opencode cohort gate is the route resolver + factory `enabled` opt in
+// opencode-web-runtime.ts. Reintroduce with a real caller when dispatch wires.
 
 /**
  * feat-debug-mode-stream — availability of the harness instruction stream for

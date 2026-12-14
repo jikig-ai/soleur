@@ -8,7 +8,10 @@
 //
 // Dependency-free on purpose. The canary capture path imports the sandbox config
 // lazily, and importing it must not pull `agent-env`'s graph (providers,
-// plugin-path) behind it, so the names live in a module with no imports.
+// plugin-path) behind it, so the names live in a module with no runtime
+// imports. The "env"|"proxy" union is sourced ONCE in opencode-route-config
+// (`OpencodeCredentialShape`, #14182); the type-only import is erased.
+import type { OpencodeCredentialShape } from "./opencode-route-config";
 
 /** Raw Anthropic API key (per-token billing). */
 export const API_KEY_ENV_VAR = "ANTHROPIC_API_KEY" as const;
@@ -34,7 +37,7 @@ export const AGENT_AUTH_ENV_VARS = Object.freeze([
  */
 export interface OpencodeCredentialRouteShape {
   readonly credentialEnvVar: string;
-  readonly credentialShape: "env" | "proxy";
+  readonly credentialShape: OpencodeCredentialShape;
 }
 
 export function deriveOpencodeCredentialEnvVars(

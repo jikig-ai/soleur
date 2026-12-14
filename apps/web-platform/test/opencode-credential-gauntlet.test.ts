@@ -11,19 +11,18 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync }
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AGENT_AUTH_ENV_VARS } from "@/server/agent-auth-env-vars";
+import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "@/server/agent-auth-env-vars";
 import { buildAgentSandboxConfig } from "@/server/agent-runner-sandbox-config";
 import {
   buildOpencodeEnvironment,
   buildOpencodeRunArgs,
   createOpencodeTenantRoots,
-  opencodeDenyReadRoots,
 } from "@/server/opencode-launcher";
 import {
   OPENCODE_PRODUCTION_ROUTES,
-  deriveOpencodeCredentialEnvVars,
   type OpencodeRoute,
 } from "@/server/opencode-route-config";
+import * as ts from "typescript";
 import { sanitizeOpencodeError } from "@/server/opencode-code-adapter";
 
 const DECOY = "decoy-synthetic-not-real-7c1e4f";
@@ -190,15 +189,10 @@ describe("opencode credential gauntlet — proxy shape (CI arm)", () => {
 });
 
 describe("opencode sandbox deny-read of tenant roots (Phase 4.3)", () => {
-  it("opencodeDenyReadRoots land in denyRead when passed through the opt", () => {
-    const roots = createOpencodeTenantRoots(root, "tenant-1");
-    const cfg = buildAgentSandboxConfig(own, { opencodeDenyReadRoots: opencodeDenyReadRoots(roots) });
-    for (const dir of opencodeDenyReadRoots(roots)) {
-      expect(cfg.filesystem.denyRead, dir).toContain(dir);
-      expect(existsSync(dir)).toBe(true);
-    }
-  });
-
+  // #14182: the test-only `opencodeDenyReadRoots` opt was DELETED (no prod
+  // caller; the query-options seam has no opencode tenant base) — residual
+  // recorded in opencode-adapter-design.md. The credential census below is
+  // the production-derived deny that remains.
   it("default config denies the builder-derived opencode census (#14177)", () => {
     const cfg = buildAgentSandboxConfig(own);
     const expected = [...new Set([
@@ -209,31 +203,68 @@ describe("opencode sandbox deny-read of tenant roots (Phase 4.3)", () => {
   });
 });
 
-describe("Guard 1 harness row 5 — direct-adapter census", () => {
+describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => {
   const allowed = new Set(["opencode-code-adapter.ts", "agent-engine-adapter-composition.ts"]);
 
-  /** Whitespace-normalised, alias-aware call-site finder (#14176): a
-   *  multiline `createOpencodeCodeAdapter\n(...)` call reddens, as does an
-   *  import-aliased binding called under its alias. */
+  /**
+   * AST census on the TypeScript compiler API: a direct call site is a
+   * CallExpression whose callee identifier resolves — directly, via an
+   * import alias, or via simple identifier-assignment aliases
+   * (`const make = createOpencodeCodeAdapter`) — to the adapter factory.
+   * Comment-proof and multiline-proof by construction (the parser owns
+   * both); recursive over server/ in the real-tree row below.
+   */
   function findDirectCallSites(files: { path: string; content: string }[]): string[] {
     const hits: string[] = [];
     for (const f of files) {
       const base = f.path.split("/").pop() ?? f.path;
       if (allowed.has(base)) continue;
-      const normalised = f.content.replace(/\s+/g, " ");
-      const names = new Set<string>(["createOpencodeCodeAdapter"]);
-      for (const m of normalised.matchAll(/createOpencodeCodeAdapter\s+as\s+([A-Za-z_$][\w$]*)/g)) {
-        names.add(m[1]);
+      const sf = ts.createSourceFile(f.path, f.content, ts.ScriptTarget.Latest, true);
+      const resolved = new Set<string>(["createOpencodeCodeAdapter"]);
+      // Pass 1: import bindings (`{ createOpencodeCodeAdapter as makeOc }`,
+      // plus any import of that name from the adapter module under its own name).
+      const visitImports = (node: ts.Node): void => {
+        if (ts.isImportDeclaration(node) && node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings)) {
+          for (const el of node.importClause.namedBindings.elements) {
+            const imported = el.propertyName?.text ?? el.name.text;
+            if (imported === "createOpencodeCodeAdapter") resolved.add(el.name.text);
+          }
+        }
+        ts.forEachChild(node, visitImports);
+      };
+      visitImports(sf);
+      // Pass 2 (fixpoint): identifier-assignment aliases of a resolved name.
+      const aliases: [string, string][] = [];
+      const visitVars = (node: ts.Node): void => {
+        if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isIdentifier(node.initializer)) {
+          aliases.push([node.name.text, node.initializer.text]);
+        }
+        ts.forEachChild(node, visitVars);
+      };
+      visitVars(sf);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const [alias, source] of aliases) {
+          if (resolved.has(source) && !resolved.has(alias)) { resolved.add(alias); grew = true; }
+        }
       }
-      for (const name of names) {
-        const re = new RegExp(`\\b${name}\\s*\\(`);
-        if (re.test(normalised)) { hits.push(f.path); break; }
-      }
+      let found = false;
+      const visitCalls = (node: ts.Node): void => {
+        if (found) return;
+        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && resolved.has(node.expression.text)) {
+          found = true;
+          return;
+        }
+        ts.forEachChild(node, visitCalls);
+      };
+      visitCalls(sf);
+      if (found) hits.push(f.path);
     }
     return hits;
   }
 
-  it("must-PASS: a non-canonical compliant route config stays green; planted bypasses redden", () => {
+  it("must-PASS: a non-canonical compliant route config stays green; planted bypasses redden (multiline/comment/alias/subdir)", () => {
     const compliant = [{
       path: "server/opencode-route-config.ts",
       content: "export const routes = [{ providerId: 'provider-b', modelId: 'provider-b/model-b' }];",
@@ -249,18 +280,30 @@ describe("Guard 1 harness row 5 — direct-adapter census", () => {
       content: "const a = createOpencodeCodeAdapter(fakeTransport, fakeAuth);",
     }];
     expect(findDirectCallSites(bypass)).toEqual(["server/some-dispatch.ts"]);
-    // Multiline call site — the proven survivor under the old regex.
+    // Multiline call site.
     const multiline = [{
       path: "server/multiline-dispatch.ts",
       content: "const a = createOpencodeCodeAdapter\n  (fakeTransport,\n   fakeAuth);",
     }];
     expect(findDirectCallSites(multiline)).toEqual(["server/multiline-dispatch.ts"]);
+    // Comment between callee and `(` — survived the regex census.
+    const commented = [{
+      path: "server/comment-dispatch.ts",
+      content: "const a = createOpencodeCodeAdapter /* sneak */ (fakeTransport, fakeAuth);",
+    }];
+    expect(findDirectCallSites(commented)).toEqual(["server/comment-dispatch.ts"]);
     // Import-aliased call site.
     const aliased = [{
       path: "server/aliased-dispatch.ts",
       content: "import { createOpencodeCodeAdapter as makeOc } from './opencode-code-adapter'; const a = makeOc(t, a2);",
     }];
     expect(findDirectCallSites(aliased)).toEqual(["server/aliased-dispatch.ts"]);
+    // Identifier-assignment alias in a subdirectory — survived the regex census.
+    const assignAlias = [{
+      path: "server/nested/alias-dispatch.ts",
+      content: "import { createOpencodeCodeAdapter } from './opencode-code-adapter'; const make = createOpencodeCodeAdapter; const a = make(t, a2);",
+    }];
+    expect(findDirectCallSites(assignAlias)).toEqual(["server/nested/alias-dispatch.ts"]);
     expect(findDirectCallSites([])).toEqual([]);
   });
 

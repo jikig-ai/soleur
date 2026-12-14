@@ -10,8 +10,6 @@
  * every production route below is config-off — no cell is asserted
  * CONFIRMED by this module (register.md is the outside-the-commit anchor).
  */
-import { deriveOpencodeCredentialEnvVars, type OpencodeCredentialRouteShape } from "./agent-auth-env-vars";
-
 export const OPENCODE_ENGINE_ID = "opencode" as const;
 
 /** Pinned runner-image binary (Dockerfile Stage 3; pin-agreement test). */
@@ -54,6 +52,16 @@ export function opencodeError(
   extra?: Record<string, unknown>,
 ): OpencodeCodedError {
   return Object.assign(new Error(message), { code }, extra) as OpencodeCodedError;
+}
+
+/** True only for errors minted by {@link opencodeError} (`opencode_*` code) —
+ *  foreign coded errors (crypto, Node) are NOT rethrown verbatim by callers. */
+export function isOpencodeCodedError(error: unknown): error is OpencodeCodedError {
+  return (
+    error instanceof Error &&
+    typeof (error as unknown as { code?: unknown }).code === "string" &&
+    ((error as unknown as { code: string }).code).startsWith("opencode_")
+  );
 }
 
 /** Provider ids compare case/whitespace-insensitively (#14180). */
@@ -203,18 +211,46 @@ export type OpencodeRouteDenyReason =
   | "credential_shape_env"
   | "qualification_unavailable"
   | "lease_mismatch"
-  | "flag_off";
+  | "flag_off"
+  | "verdict_invalid";
+
+/**
+ * Branded allow-verdict (#14182): only an object minted by
+ * `resolveOpencodeRoute` is a member of the brand set — a caller-fabricated
+ * `{ok:true, route}` look-alike (spread, literal, JSON) is not, so the
+ * transport/composition cannot be handed a forged enablement.
+ */
+declare const opencodeVerdictBrand: unique symbol;
+export type OpencodeRouteVerdict = { ok: true; route: OpencodeRoute } & {
+  readonly [opencodeVerdictBrand]: "opencode-route-verdict";
+};
+const brandedVerdicts = new WeakSet<object>();
+const OPENCODE_VERDICT_BRAND_VALUE = Symbol("opencode-route-verdict") as typeof opencodeVerdictBrand;
+
+export function isOpencodeRouteVerdict(value: unknown): value is OpencodeRouteVerdict {
+  return typeof value === "object" && value !== null && brandedVerdicts.has(value);
+}
+
+export function assertOpencodeRouteVerdict(value: unknown): asserts value is OpencodeRouteVerdict {
+  if (!isOpencodeRouteVerdict(value)) {
+    throw opencodeError("OpenCode route verdict is not a resolver-minted verdict", "opencode_route_verdict_invalid");
+  }
+}
 
 export type OpencodeRouteResolution =
-  | { ok: true; route: OpencodeRoute }
+  | OpencodeRouteVerdict
   | { ok: false; code: "opencode_route_unavailable"; reason: OpencodeRouteDenyReason };
 
 export interface OpencodeRouteRequest {
   readonly providerId: string;
   readonly modelId: string;
   readonly billingModel: OpencodeBillingModel;
-  /** EU tenant payloads may only dispatch to `euEligible` routes. */
-  readonly euTenant?: boolean;
+  /**
+   * REQUIRED (#14182): EU tenant payloads may only dispatch to `euEligible`
+   * routes. Only explicit `false` means non-EU; omission (`undefined` at
+   * runtime) denies with the residency reason — fail-closed.
+   */
+  readonly euTenant: boolean;
   /** Founder-cap pre-check result; absent means "not yet checked" = deny
    *  for ALL billing models (#14180) — an absent hook never passes uncapped. */
   readonly capWithinLimit?: boolean;
@@ -265,6 +301,10 @@ export function resolveOpencodeRoute(
   if (isFixtureOpencodeModelId(route.modelId) || isFixtureOpencodeModelId(request.modelId)) {
     return deny("fixture_model");
   }
+  // Fail-closed residency (#14182): only an explicit boolean is a residency
+  // statement. `undefined` (omitted) denies; `true` denies EU-ineligible
+  // routes; only explicit `false` means non-EU and may use them.
+  if (request.euTenant !== true && request.euTenant !== false) return deny("residency");
   if (request.euTenant && !route.euEligible) return deny("residency");
   if (request.capWithinLimit !== true) return deny("cap_exceeded");
   if (
@@ -273,7 +313,9 @@ export function resolveOpencodeRoute(
   ) {
     return deny("credential_shape_env");
   }
-  return { ok: true, route };
+  const verdict = { ok: true, route, [OPENCODE_VERDICT_BRAND_VALUE]: "opencode-route-verdict" } as OpencodeRouteVerdict;
+  brandedVerdicts.add(verdict);
+  return verdict;
 }
 
 /** Every route that would currently resolve — the FR2 enumeration surface,
@@ -281,7 +323,7 @@ export function resolveOpencodeRoute(
  *  the factory gate (residency/cap/billing/shape included). */
 export function enumerateResolvableOpencodeRoutes(
   routes: readonly OpencodeRoute[],
-  ctx: { euTenant?: boolean; capWithinLimit?: boolean; dataClass?: "synthetic" | "customer" } = {},
+  ctx: { euTenant: boolean; capWithinLimit?: boolean; dataClass?: "synthetic" | "customer" },
 ): OpencodeRoute[] {
   return routes.filter(
     (r) =>
@@ -301,32 +343,25 @@ export function enumerateResolvableOpencodeRoutes(
 export function describeOpencodeEligibility(
   routes: readonly OpencodeRoute[] = OPENCODE_PRODUCTION_ROUTES,
 ): { eligible: boolean; reason?: OpencodeRouteDenyReason } {
+  // Single pass (#14182): one resolution per candidate route; the first
+  // route's deny reason is the summary when none resolves (typed union,
+  // never a bare string cast). `euTenant:false` — the settings surface
+  // asks whether ANY route could resolve for a non-EU tenant.
+  let firstReason: OpencodeRouteDenyReason | undefined;
   for (const route of routes) {
     const resolution = resolveOpencodeRoute(routes, {
       providerId: route.providerId,
       modelId: route.modelId,
       billingModel: route.billingModel,
+      euTenant: false,
       capWithinLimit: true,
       dataClass: "synthetic",
     });
     if (resolution.ok) return { eligible: true };
+    firstReason ??= resolution.reason;
   }
-  const first = routes[0];
-  if (!first) return { eligible: false, reason: "route_missing" };
-  const resolution = resolveOpencodeRoute(routes, {
-    providerId: first.providerId,
-    modelId: first.modelId,
-    billingModel: first.billingModel,
-    capWithinLimit: true,
-    dataClass: "synthetic",
-  });
-  return resolution.ok
-    ? { eligible: true }
-    : { eligible: false, reason: resolution.reason };
+  return { eligible: false, reason: firstReason ?? "route_missing" };
 }
-
-export { deriveOpencodeCredentialEnvVars };
-export type { OpencodeCredentialRouteShape };
 
 /** FR7 audit event, emitted pre-spawn on ALLOW and on DENY (#14180).
  *  Carries ids and states, never secrets. `enabled` records the decision

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { accessSync, chmodSync, constants, mkdirSync, rmSync } from "fs";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, realpathSync, rmSync } from "fs";
 import { isAbsolute, join, resolve, sep } from "path";
 import {
   OPENCODE_BINARY_PATH,
@@ -74,7 +74,25 @@ export function createOpencodeTenantRoots(base: string, tenantKey: string): Open
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     try { chmodSync(dir, 0o700); } catch { /* pre-existing dir owned elsewhere: creation mode already applied where permitted */ }
   }
+  // Realpath containment (#14182): a pre-planted symlink at the tenant root
+  // must not silently redirect the roots outside the base.
+  assertRealpathContained(roots);
   return roots;
+}
+
+/** Refuse when the (existing) tenant root resolves outside the resolved base. */
+function assertRealpathContained(roots: OpencodeTenantRoots): void {
+  let baseReal: string;
+  let rootReal: string;
+  try {
+    baseReal = realpathSync(roots.tenantBase);
+    rootReal = realpathSync(roots.tenantRoot);
+  } catch {
+    return; // target absent — lexical containment already proven by construction
+  }
+  if (rootReal === baseReal || !rootReal.startsWith(baseReal + sep)) {
+    throw opencodeError("opencode tenant root escapes the tenant base via symlink", "opencode_erase_refused");
+  }
 }
 
 /**
@@ -88,12 +106,43 @@ export function eraseOpencodeTenantRoots(roots: OpencodeTenantRoots): void {
   if (target === base || !target.startsWith(base + sep)) {
     throw opencodeError("opencode erase target escapes the tenant base", "opencode_erase_refused");
   }
+  // Realpath containment (#14182): resolve symlinks on the EXISTING root —
+  // a pre-planted symlink at the tenant root pointing outside the base
+  // refuses the erase before any delete can escape.
+  if (existsSync(target)) assertRealpathContained(roots);
   rmSync(target, { recursive: true, force: true });
 }
 
-/** Roots the tenant's own Bash tools must not read (sandbox denyRead seam). */
-export function opencodeDenyReadRoots(roots: OpencodeTenantRoots): string[] {
-  return [roots.configHome, roots.dataHome, roots.cacheHome, roots.stateHome];
+/**
+ * Module-level live-run registry keyed by tenant root (#14182): erase must
+ * kill+await EVERY live run on the root — including runs owned by sibling
+ * transport instances — or a survivor can resurrect data (WAL rewrite)
+ * after a "confirmed" erase.
+ */
+const liveRunsByTenantRoot = new Map<string, Set<OpencodeRunProcess>>();
+
+export function registerLiveOpencodeRun(tenantRoot: string, proc: OpencodeRunProcess): void {
+  const key = resolve(tenantRoot);
+  let set = liveRunsByTenantRoot.get(key);
+  if (!set) { set = new Set(); liveRunsByTenantRoot.set(key, set); }
+  set.add(proc);
+}
+
+export function unregisterLiveOpencodeRun(tenantRoot: string, proc: OpencodeRunProcess): void {
+  const key = resolve(tenantRoot);
+  const set = liveRunsByTenantRoot.get(key);
+  if (!set) return;
+  set.delete(proc);
+  if (set.size === 0) liveRunsByTenantRoot.delete(key);
+}
+
+/** Kill + await all live runs registered on this tenant root. */
+export async function stopLiveOpencodeRunsOnTenantRoot(tenantRoot: string): Promise<void> {
+  const set = liveRunsByTenantRoot.get(resolve(tenantRoot));
+  if (!set || set.size === 0) return;
+  const procs = [...set];
+  for (const proc of procs) proc.kill();
+  await Promise.allSettled(procs.map((p) => p.whenExit()));
 }
 
 /**
@@ -140,29 +189,24 @@ export function buildOpencodeEnvironment(
   return env;
 }
 
-const BINARY_CANDIDATES = [OPENCODE_BINARY_PATH, "/usr/bin/opencode"] as const;
-
 /**
- * Binary resolution: the Dockerfile-pinned image path first, then the host
- * path. Absent everywhere → typed failure carrying the candidate list
- * (never a silent PATH-discovered different binary).
+ * Binary resolution — PIN-ONLY (#14182, ADR-349 §5): production resolves
+ * the Dockerfile-pinned path ONLY. No `OPENCODE_BIN` env-first override, no
+ * `/usr/bin/opencode` fallback, no PATH discovery. Tests inject an explicit
+ * `binaryPath` via this opts seam. Absent → typed unavailable.
  */
 export function resolveOpencodeBinary(options: {
   exists?: (path: string) => boolean;
-  env?: Record<string, string | undefined>;
+  /** Explicit injected path (tests only); replaces the pinned default. */
+  binaryPath?: string;
 } = {}): string {
   const exists = options.exists ?? ((p: string) => {
     try { accessSync(p, constants.X_OK); return true; } catch { return false; }
   });
-  const candidates = [
-    ...(options.env?.OPENCODE_BIN ? [options.env.OPENCODE_BIN] : []),
-    ...BINARY_CANDIDATES,
-  ];
-  for (const candidate of candidates) {
-    if (exists(candidate)) return candidate;
-  }
+  const candidate = options.binaryPath ?? OPENCODE_BINARY_PATH;
+  if (exists(candidate)) return candidate;
   throw opencodeError("opencode binary unavailable", "opencode_binary_unavailable", {
-    resolvedCandidates: [...candidates],
+    resolvedCandidates: [candidate],
   });
 }
 
@@ -265,8 +309,12 @@ export function createOpencodeLauncher(options: {
         notifyExit({ kind: "spawn_error", error });
       });
       const escalationMs = options.killEscalationMs ?? 2_000;
+      // Latched kill escalation (#14182, perf F3): repeated kill() calls do
+      // not re-SIGTERM or stack escalation timers — first kill wins.
+      let killRequested = false;
       const killChild = () => {
-        if (settled) return;
+        if (settled || killRequested) return;
+        killRequested = true;
         spawned.kill("SIGTERM");
         const timer = setTimeout(() => { if (!settled) spawned.kill("SIGKILL"); }, escalationMs);
         timer.unref?.();

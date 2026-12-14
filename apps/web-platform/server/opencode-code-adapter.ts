@@ -15,16 +15,20 @@ import type {
 } from "./opencode-route-config";
 import {
   OPENCODE_ENV_SHAPE_GAUNTLET_APPROVED_PROVIDERS,
-  assertOpencodeEndpoint,
   buildOpencodeRouteDecisionEvent,
+  isOpencodeRouteVerdict,
   normalizeOpencodeProviderId,
   opencodeError,
+  type OpencodeRouteVerdict,
 } from "./opencode-route-config";
 import {
   buildOpencodeEnvironment,
   buildOpencodeRunArgs,
   createOpencodeTenantRoots,
   eraseOpencodeTenantRoots,
+  registerLiveOpencodeRun,
+  stopLiveOpencodeRunsOnTenantRoot,
+  unregisterLiveOpencodeRun,
   type OpencodeLauncher,
   type OpencodeRunProcess,
   type OpencodeTenantRoots,
@@ -157,10 +161,25 @@ interface OpencodePartLike {
  * dropped without breaking sequence monotonicity; provider error text is
  * never forwarded (it may carry request detail).
  */
+/** Hard cap on one partial NDJSON line (#14182): 1 MiB. A runaway stream
+ *  must not grow the shared web process's heap without bound. */
+export const OPENCODE_MAX_STREAM_LINE_CHARS = 1_048_576;
+
+export interface TranslateOpencodeRunStreamOptions {
+  /** Diagnostic seam for dropped records; default mirrors to Sentry (#14182). */
+  onDiagnostic?: (error: unknown, extra: Record<string, unknown>) => void;
+  maxLineChars?: number;
+}
+
 export async function* translateOpencodeRunStream(
   lines: AsyncIterable<string> | Iterable<string>,
   runId: string,
+  options: TranslateOpencodeRunStreamOptions = {},
 ): AsyncIterable<EngineEvent> {
+  const maxLineChars = options.maxLineChars ?? OPENCODE_MAX_STREAM_LINE_CHARS;
+  const diagnostic = options.onDiagnostic ?? ((error, extra) => {
+    warnSilentFallback(error, { feature: "opencode-harness", op: "stream-record-dropped", extra });
+  });
   let sequence = 0;
   const emit = (payload: EngineEvent["payload"], anchor: string): EngineEvent => ({
     runId,
@@ -168,55 +187,102 @@ export async function* translateOpencodeRunStream(
     sequence,
     payload,
   });
-  // Line-buffer across chunks (#14179): a JSON record split at a chunk
-  // boundary must parse whole, never drop. The trailing partial line is
-  // flushed once the stream ends.
+  // Offset-tracked line buffer (#14182): `scanOffset` only moves forward —
+  // no per-chunk rescan from 0, and the consumed prefix is sliced off ONCE
+  // per chunk (not per line). The unconsumed tail is the partial line.
   let buffered = "";
+  let scanOffset = 0;
+  let discarding = false; // inside an overflowed line: drop until its newline
+  const clampNumerics = (v: unknown): number =>
+    typeof v === "number" && Number.isFinite(v) ? Math.max(0, v) : 0;
   const handleLine = function* (line: string): Generator<EngineEvent> {
     if (!line.trim()) return;
     let parsed: unknown;
-    try { parsed = JSON.parse(line); } catch { return; }
+    try { parsed = JSON.parse(line); } catch (error) {
+      diagnostic(error, { runId, reason: "parse_failed" });
+      return;
+    }
     // null / non-object JSON lines are typed skips, never a throw (#14179).
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      diagnostic(new Error("opencode stream record is not an object"), { runId, reason: "non_object_record" });
+      return;
+    }
     const record = parsed as { type?: unknown; part?: OpencodePartLike };
     const part = record.part ?? {};
-      const anchor = typeof part.id === "string" && part.id ? part.id : String(record.type ?? "event");
-      if (record.type === "text" && typeof part.text === "string") {
-        yield emit({ type: "text", text: part.text }, anchor);
-      } else if (record.type === "step_start" || record.type === "step-start") {
-        yield emit({ type: "progress", message: "step_start" }, anchor);
-      } else if (record.type === "step_finish" || record.type === "step-finish") {
-        const input = typeof part.tokens?.input === "number" ? part.tokens.input : 0;
-        const output = typeof part.tokens?.output === "number" ? part.tokens.output : 0;
-        yield emit({
-          type: "usage",
-          usage: {
-            native: [
-              { unit: "input_tokens", value: input },
-              { unit: "output_tokens", value: output },
-            ],
-            cost: typeof part.cost === "number"
-              ? { provenance: "reported", amount: part.cost, currency: "USD" }
-              : { provenance: "unavailable" },
-          },
-        }, anchor);
-      } else if (record.type === "error") {
-        yield emit({ type: "error", code: "opencode_provider_error", retryable: false }, anchor);
-      }
-    // step_start-adjacent/retry/unknown records: no neutral event (retry
-    // detail stays in the drained stderr, never forwarded).
+    const anchor = typeof part.id === "string" && part.id ? part.id : String(record.type ?? "event");
+    if (record.type === "text" && typeof part.text === "string") {
+      yield emit({ type: "text", text: part.text }, anchor);
+    } else if (record.type === "step_start" || record.type === "step-start") {
+      yield emit({ type: "progress", message: "step_start" }, anchor);
+    } else if (record.type === "step_finish" || record.type === "step-finish") {
+      yield emit({
+        type: "usage",
+        usage: {
+          native: [
+            { unit: "input_tokens", value: clampNumerics(part.tokens?.input) },
+            { unit: "output_tokens", value: clampNumerics(part.tokens?.output) },
+          ],
+          cost: typeof part.cost === "number" && Number.isFinite(part.cost)
+            ? { provenance: "reported", amount: Math.max(0, part.cost), currency: "USD" }
+            : { provenance: "unavailable" },
+        },
+      }, anchor);
+    } else if (record.type === "error") {
+      yield emit({ type: "error", code: "opencode_provider_error", retryable: false }, anchor);
+    } else {
+      // Unknown/retry records: no neutral event, but not silent (#14182).
+      // Record TYPE only — never line content (may carry provider detail).
+      diagnostic(new Error("opencode stream record dropped"), {
+        runId, reason: "unknown_record_type", recordType: String(record.type ?? "none"),
+      });
+    }
+  };
+  const overflowEvent = (): EngineEvent => {
+    const err = opencodeError("opencode stream line exceeded the size cap", "opencode_stream_overflow");
+    diagnostic(err, { runId, reason: "line_too_long", maxLineChars });
+    return emit({ type: "error", code: "opencode_stream_overflow", retryable: false }, "overflow");
   };
   for await (const raw of lines) {
     buffered += raw;
-    let newline = buffered.indexOf("\n");
-    while (newline >= 0) {
-      const line = buffered.slice(0, newline);
-      buffered = buffered.slice(newline + 1);
-      yield* handleLine(line);
-      newline = buffered.indexOf("\n");
+    let lineStart = 0;
+    let searchFrom = scanOffset;
+    for (;;) {
+      // Length guard BEFORE scanning for a newline past the cap.
+      if (!discarding && buffered.length - lineStart > maxLineChars) {
+        const nl = buffered.indexOf("\n", lineStart);
+        if (nl < 0 || nl - lineStart > maxLineChars) {
+          yield overflowEvent();
+          if (nl < 0) { discarding = true; buffered = ""; lineStart = 0; searchFrom = 0; break; }
+          lineStart = nl + 1; searchFrom = lineStart; continue;
+        }
+      }
+      const newline = discarding
+        ? buffered.indexOf("\n", searchFrom)
+        : buffered.indexOf("\n", searchFrom);
+      if (newline < 0) break;
+      if (discarding) {
+        discarding = false;
+        lineStart = newline + 1;
+      } else {
+        yield* handleLine(buffered.slice(lineStart, newline));
+        lineStart = newline + 1;
+      }
+      searchFrom = lineStart;
+    }
+    // Single consumed-prefix slice per chunk; the remainder is a partial
+    // line with no newline in it, so the next search resumes at its end.
+    if (discarding) {
+      buffered = "";
+      scanOffset = 0;
+    } else {
+      buffered = buffered.slice(lineStart);
+      scanOffset = buffered.length;
     }
   }
-  if (buffered.trim()) yield* handleLine(buffered);
+  if (!discarding && buffered.trim()) {
+    if (buffered.length > maxLineChars) yield overflowEvent();
+    else yield* handleLine(buffered);
+  }
 }
 
 export interface OpencodeCodeAdapterTransport {
@@ -232,7 +298,9 @@ export interface OpencodeCodeAdapterTransport {
 }
 
 export interface OpencodeRunTransportOptions {
-  route: OpencodeRoute;
+  /** Branded resolver verdict (#14182) — a plain route object is NOT accepted;
+   *  spawn re-checks the brand and refuses forgeries typed, zero spawns. */
+  verdict: OpencodeRouteVerdict;
   tenantBase: () => string;
   tenantKey: string;
   dataClass: "synthetic" | "customer";
@@ -248,6 +316,7 @@ export interface OpencodeRunTransportOptions {
  * emitted pre-spawn. Continue resumes via `--session <nativeId>`.
  */
 export function createOpencodeRunTransport(options: OpencodeRunTransportOptions): OpencodeCodeAdapterTransport {
+  const route: OpencodeRoute = options.verdict?.route;
   const rootsFor = options.rootsFor ?? createOpencodeTenantRoots;
   const active = new Map<string, OpencodeRunProcess>();
   const lastSessionByRun = new Map<string, string>();
@@ -258,7 +327,7 @@ export function createOpencodeRunTransport(options: OpencodeRunTransportOptions)
     enabled: boolean,
     reason?: OpencodeRouteDenyReason,
   ) => options.onRouteDecision?.(buildOpencodeRouteDecisionEvent({
-    route: options.route,
+    route,
     dataClass: options.dataClass,
     credentialSource: lease.credentialSource,
     enabled,
@@ -284,41 +353,47 @@ export function createOpencodeRunTransport(options: OpencodeRunTransportOptions)
       });
       throw error;
     };
+    // Brand re-check (#14182): a forged verdict never spawns.
+    if (!isOpencodeRouteVerdict(options.verdict)) {
+      denySpawn("verdict_invalid", opencodeError("OpenCode route verdict is not a resolver-minted verdict", "opencode_route_verdict_invalid"));
+    }
     if (
-      normalizeOpencodeProviderId(lease.providerId) !== normalizeOpencodeProviderId(options.route.providerId) ||
-      lease.credentialSource !== options.route.billingModel
+      normalizeOpencodeProviderId(lease.providerId) !== normalizeOpencodeProviderId(route.providerId) ||
+      lease.credentialSource !== route.billingModel
     ) {
       denySpawn("lease_mismatch", opencodeError("OpenCode lease does not match the route provider/billing", "opencode_lease_mismatch"));
     }
     if (
-      options.route.credentialShape === "env" &&
-      !OPENCODE_ENV_SHAPE_GAUNTLET_APPROVED_PROVIDERS.has(normalizeOpencodeProviderId(options.route.providerId))
+      route.credentialShape === "env" &&
+      !OPENCODE_ENV_SHAPE_GAUNTLET_APPROVED_PROVIDERS.has(normalizeOpencodeProviderId(route.providerId))
     ) {
       denySpawn("credential_shape_env", opencodeError("OpenCode env-shape credential delivery is not gauntlet-approved for this provider", "opencode_credential_shape_env"));
     }
-    if (options.route.credentialShape === "proxy") {
-      if (!options.route.proxyBaseUrl) {
-        denySpawn("credential_shape_env", opencodeError("OpenCode proxy route has no proxyBaseUrl configured", "opencode_proxy_unconfigured"));
-      }
-      try {
-        assertOpencodeEndpoint(options.route.proxyBaseUrl!, options.route.egressHosts);
-      } catch (error) {
-        denySpawn("credential_shape_env", error instanceof Error ? error : opencodeError("opencode egress denied", "opencode_egress_denied"));
-      }
+    if (route.credentialShape === "proxy" && !route.proxyBaseUrl) {
+      denySpawn("credential_shape_env", opencodeError("OpenCode proxy route has no proxyBaseUrl configured", "opencode_proxy_unconfigured"));
     }
+    // NOTE (#14182): the proxy endpoint assertion runs ONCE, in the launcher
+    // spawn path (`createOpencodeLauncher` endpoint opt) — not again here.
     routeDecision(context, lease, true);
     const roots = rootsFor(options.tenantBase(), options.tenantKey);
     const args = buildOpencodeRunArgs({
-      model: options.route.modelId, message: input.text, sessionId,
+      model: route.modelId, message: input.text, sessionId,
     });
-    const env = buildOpencodeEnvironment(lease, options.route, roots);
+    const env = buildOpencodeEnvironment(lease, route, roots);
     const launcher = options.launcherFor(args, env, roots);
     const proc = launcher.spawnRun();
+    // Guarded registration (#14182): a second run for the same runId kills
+    // the displaced predecessor instead of silently overwriting it.
+    const displaced = active.get(context.runId);
+    if (displaced && displaced !== proc) { displaced.kill(); unregisterLiveOpencodeRun(roots.tenantRoot, displaced); }
     active.set(context.runId, proc);
+    registerLiveOpencodeRun(roots.tenantRoot, proc);
     let exited = false;
     proc.onExit((result) => {
       exited = true;
-      active.delete(context.runId);
+      // Delete only if still the registered instance (#14182).
+      if (active.get(context.runId) === proc) active.delete(context.runId);
+      unregisterLiveOpencodeRun(roots.tenantRoot, proc);
       if (result.kind === "exit" && result.code === 0) lastSessionByRun.delete(context.runId);
     });
     let lastSequence = 0;
@@ -362,16 +437,18 @@ export function createOpencodeRunTransport(options: OpencodeRunTransportOptions)
       throw opencodeError("OpenCode approvals are unsupported in v1; never auto-granted", "opencode_approval_unsupported");
     },
     erase: async (context) => {
-      // Kill + await the live run before deleting (#14178): a running
-      // opencode holding the session DB open could resurrect transcripts
-      // (WAL rewrite) after a "confirmed" erase.
+      // Kill + await ALL live runs on this tenant root before deleting
+      // (#14182): a sibling transport's run holding the session DB open
+      // could resurrect transcripts (WAL rewrite) after a "confirmed" erase.
+      const roots = rootsFor(options.tenantBase(), options.tenantKey);
+      await stopLiveOpencodeRunsOnTenantRoot(roots.tenantRoot);
       const proc = active.get(context.runId);
       if (proc) {
         proc.kill();
         await proc.whenExit();
-        active.delete(context.runId);
+        if (active.get(context.runId) === proc) active.delete(context.runId);
       }
-      eraseOpencodeTenantRoots(rootsFor(options.tenantBase(), options.tenantKey));
+      eraseOpencodeTenantRoots(roots);
       return "confirmed";
     },
     dispose: async () => {

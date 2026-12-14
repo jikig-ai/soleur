@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -126,18 +126,45 @@ describe("opencode launcher environment minimality", () => {
     expect(() => eraseOpencodeTenantRoots(outside))
       .toThrowError(expect.objectContaining({ code: "opencode_erase_refused" }));
   });
+
+  it("#14182 erase refuses a symlink planted at the tenant root escaping the base (realpath containment)", () => {
+    const roots = createOpencodeTenantRoots(base, "tenant-link");
+    const outside = join(base, "..", `opencode-outside-${process.pid}`);
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "keep.txt"), "do-not-delete");
+    rmSync(roots.tenantRoot, { recursive: true, force: true });
+    symlinkSync(outside, roots.tenantRoot, "dir");
+    try {
+      expect(() => eraseOpencodeTenantRoots(roots))
+        .toThrowError(expect.objectContaining({ code: "opencode_erase_refused" }));
+      expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("do-not-delete");
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("opencode binary resolution", () => {
-  it("prefers the pinned image path, then the host path; typed failure when absent", () => {
+  it("#14182 pin-only: ONLY the Dockerfile-pinned path (or an explicit injected test path) resolves; typed failure otherwise", () => {
     const exists = (p: string) => p === OPENCODE_BINARY_PATH;
     expect(resolveOpencodeBinary({ exists })).toBe(OPENCODE_BINARY_PATH);
+    // The old fallbacks are gone: /usr/bin/opencode and env overrides never resolve.
+    expect(() => resolveOpencodeBinary({ exists: (p) => p === "/usr/bin/opencode" })).toThrowError(
+      expect.objectContaining({ code: "opencode_binary_unavailable" }),
+    );
     expect(() => resolveOpencodeBinary({ exists: () => false })).toThrowError(
       expect.objectContaining({ code: "opencode_binary_unavailable" }),
     );
     const err = (() => { try { resolveOpencodeBinary({ exists: () => false }); } catch (e) { return e as Error & { resolvedCandidates?: string[] }; } })();
-    expect(err?.resolvedCandidates).toContain(OPENCODE_BINARY_PATH);
+    expect(err?.resolvedCandidates).toEqual([OPENCODE_BINARY_PATH]);
+    // Explicit injected path (tests) is the only override seam.
+    expect(resolveOpencodeBinary({ binaryPath: "/fake/bin/opencode", exists: (p) => p === "/fake/bin/opencode" }))
+      .toBe("/fake/bin/opencode");
+    expect(() => resolveOpencodeBinary({ binaryPath: "/fake/bin/opencode", exists: () => false })).toThrowError(
+      expect.objectContaining({ code: "opencode_binary_unavailable" }),
+    );
   });
+
 });
 
 describe("opencode launcher spawn contract (codex launcher mirror)", () => {
@@ -169,6 +196,26 @@ describe("opencode launcher spawn contract (codex launcher mirror)", () => {
     for await (const line of proc.stdout) lines.push(line);
     expect(lines).toEqual(['{"type":"step_start"}\n']);
     proc.kill();
+    expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+  });
+
+  it("#14182 kill escalation is latched: repeated kill() sends SIGTERM once", async () => {
+    const child = {
+      stdin: { write: vi.fn((_c: string, cb?: () => void) => cb?.()) },
+      stdout: (async function* () { await new Promise(() => undefined); })(),
+      stderr: (async function* () { await new Promise(() => undefined); })(),
+      kill: vi.fn(() => true),
+      once: vi.fn(), on: vi.fn(),
+    };
+    const launcher = createOpencodeLauncher({
+      command: OPENCODE_BINARY_PATH, spawn: () => child,
+      cwd: "/srv/soleur", environment: () => ({}), buildArgs: () => [],
+    });
+    const proc = launcher.spawnRun();
+    proc.kill();
+    proc.kill();
+    proc.kill();
+    expect(child.kill).toHaveBeenCalledTimes(1);
     expect(child.kill).toHaveBeenCalledWith("SIGTERM");
   });
 
