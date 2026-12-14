@@ -2082,11 +2082,12 @@ echo "W9: the legacy ci-ssh-token-replace arm is retired (#10582 G1b PR-C; out-o
 # Neither the ci-ssh-token-replace enum option nor any `-replace=...ci_ssh` flag may reappear.
 W9_OK=1
 grep -qE '^\s+- ci-ssh-token-replace\s*$' "$INFRA_WF" && W9_OK=0
-grep -qE '^\s*-replace[= ]+["'"'"']?[^ ]*access_service_token\.ci_ssh' "$INFRA_WF" && W9_OK=0
+W9_HITS=$(grep -rEn -- '-replace[= ]+["'"'"']?[^ ]*access_service_token\.ci_ssh' "$GH_DIR" 2>/dev/null || true)
+[[ -z "$W9_HITS" ]] || W9_OK=0
 if [[ "$W9_OK" == "1" ]]; then
   pass "legacy ci-ssh-token-replace enum option and -replace flag are retired"
 else
-  fail "apply-web-platform-infra.yml must NOT carry the retired ci-ssh-token-replace option or a -replace= target on access_service_token.ci_ssh (#10582)"
+  fail ".github/ workflows must NOT carry the retired ci-ssh-token-replace option or a -replace= target on access_service_token.ci_ssh (#10582): ${W9_HITS:-ci-ssh-token-replace option present}"
 fi
 
 echo "W10: the DEAD verdict's escalation is bound to the DEAD verdict"

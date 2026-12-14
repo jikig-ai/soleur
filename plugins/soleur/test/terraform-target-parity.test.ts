@@ -240,7 +240,7 @@ const EXCLUSION_ALLOWLIST = new Set<string>([...HOST_KERNEL_MARKER_INSTALLERS]);
 // #12167 PR-G: raised 22 -> 24 for terraform_data.nonlocal_bind_sysctl and terraform_data.nonlocal_bind_sysctl_web2 (server.tf).
 // #12007: raised 24 -> 26 for terraform_data.host_kernel_marker_install and terraform_data.host_kernel_marker_install_web2 (server.tf).
 // #13311: raised 26 -> 27 for terraform_data.disk_monitor_install_web2 (server.tf).
-const MIN_SSH_PROVISIONED = 27;
+const MIN_SSH_PROVISIONED = 28;
 
 interface TerraformDataResource {
   name: string;
@@ -8843,8 +8843,12 @@ describe("G1b Tier-B ssh-bridge, retired ci_ssh_token_replace, and Stage 2 autho
     const sshStep = (doc.jobs.apply.steps ?? []).find((s) => s.name === "Terraform apply (SSH-provisioned resources, over the bridge)");
     expect(sshStep).toBeDefined();
     const run = String(sshStep!.run ?? "");
-    expect(run).toContain("-target=terraform_data.root_authorized_keys");
-    expect(run).toContain("-target=terraform_data.root_authorized_keys_web2");
+    const nonCommentRun = run
+      .split("\n")
+      .filter((line) => !/^\s*#/.test(line))
+      .join("\n");
+    expect(nonCommentRun).toMatch(/(?:^|\n)\s*-target=terraform_data\.root_authorized_keys(?:\s|\\|$)/);
+    expect(nonCommentRun).toMatch(/(?:^|\n)\s*-target=terraform_data\.root_authorized_keys_web2(?:\s|\\|$)/);
   });
   test("apply::ssh_token_gate reads soleur-ssh-bridge/prd via DOPPLER_TOKEN_SSH_BRIDGE and drops retired Tier-A sync steps (#10582 G1b PR-B)", () => {
     const doc = parseYaml(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8")) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> };

@@ -383,9 +383,7 @@ in every config. Do not rotate it through Cloudflare's `/rotate` endpoint: state
 Doppler. Do not adopt this token with `import {}`: an imported token reads its secret empty, so the apply would publish an empty
 value.
 
-**`ci_ssh` (Terraform-managed).** Rotation stays the `apply_target=ci-ssh-token-replace` dispatch of
-`apply-web-platform-infra.yml`. The pair reaches Doppler `soleur/prd_terraform` through
-the apply's CI-SSH sync step, which fails when this run creates the token but its outputs are empty.
+**`ci_ssh` (evicted from Terraform state, #10582).** Out-of-band `/rotate` into single-holder Tier-B Doppler `soleur-ssh-bridge/prd`; see [`ci_ssh` Service Token (`--target ci-ssh`, #10582)](#ci_ssh-service-token---target-ci-ssh-10582) below. The legacy `apply_target=ci-ssh-token-replace` workflow arm and `sync-ci-ssh-access-token.sh` are retired.
 
 ## Verification
 
@@ -701,7 +699,7 @@ Three limits to state with the result. (1) `deploy.soleur.ai` is pinned to web-1
 
 `cloudflare_zero_trust_access_service_token.ci_ssh` was evicted from Tier-A-readable Terraform state in #10582 G1b PR-C (`removed { destroy = false }`; `ci_ssh_token_replace` and `sync-ci-ssh-access-token.sh` retired). Its committed UUID (`local.ci_ssh_service_token_ids` in `apps/web-platform/infra/tunnel.tf`, `CI_SSH_TOKEN_UUID` in `cf-access-deploy-token-mint.sh`) is `72661962-376e-4f77-8b9a-5205d6bab3f4`.
 
-- **Single holder:** `soleur-ssh-bridge/prd` (`CI_SSH_ACCESS_TOKEN_ID`, `CI_SSH_ACCESS_TOKEN_SECRET`). No copy exists in `soleur/prd_terraform` after O-SSH-2 (continuously verified by `scheduled-terraform-drift.yml::deploy-channel-absent-check` once PR-D widens `tests/scripts/trio-baseline.tsv`).
+- **Single holder:** `soleur-ssh-bridge/prd` (`CI_SSH_ACCESS_TOKEN_ID`, `CI_SSH_ACCESS_TOKEN_SECRET`). No copy exists in `soleur/prd_terraform` after O-SSH-2 (continuously verified by `scheduled-terraform-drift.yml::deploy-channel-absent-check` once PR-D widens `tests/scripts/trio-baseline.tsv`). Because `ci_ssh` has only one Doppler holder, the dual-holder `Partial writes` copy/restore/compare recipes above do not apply; if a `--apply` write fails after the Cloudflare POST, re-run `--target ci-ssh --rotate-secret --expires-at <RFC3339Z> --apply` once write access is fixed.
 - **Routine rotation (detached `setsid nohup`, same steps 1–5 as `deploy` above):**
   1. Derive IPv4 + IPv6 `/64` egress via `api.cloudflare.com/cdn-cgi/trace`, mint a short-lived `Access: Service Tokens Edit` token, and stage it into `soleur-infra-privileged/prd` as `CF_API_TOKEN_ACCESS_ROTATE` via `read -rs` (no concurrent Tier-B dispatches).
   2. Dry run (**agent-runnable, read-only**):

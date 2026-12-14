@@ -52,7 +52,7 @@ locals {
   # NOTE: keep the script body free of `<snake>.<ident>` / `local.<ident>` tokens so
   # `terraform-target-parity.test.ts` `bridgeApplyViolations` never reads shell text as an HCL ref.
   ci_ssh_authorized_keys_reconcile_script = <<-RECONCILE
-set -euo pipefail
+set -eu
 umask 077
 SSHDIR=/root/.ssh
 AUTHFILE="$SSHDIR/authorized_keys"
@@ -70,17 +70,17 @@ trap 'rm -rf "$WORK"' EXIT
 cat <<'DESIRED_KEYS' > "$WORK/desired"
 ${join("\n", [for k in local.ci_ssh_public_keys : trimspace(k)])}
 DESIRED_KEYS
-[ -s "$WORK/desired" ] || { echo "refusing empty desired CI SSH key list" >&2; exit 1; }
+grep -q '[^[:space:]]' "$WORK/desired" || { echo "refusing empty desired CI SSH key list" >&2; exit 1; }
 awk -v b="$BEGIN_MARK" -v e="$END_MARK" '
   $0 == b { if (in_blk) { exit 2 }; in_blk = 1; bc++; next }
   $0 == e { if (!in_blk) { exit 3 }; in_blk = 0; ec++; next }
   END { if (in_blk || bc != ec || bc > 1) exit 4 }
 ' "$AUTHFILE" || { echo "refusing unbalanced or duplicate SOLEUR-CI-SSH-KEYS markers in $AUTHFILE" >&2; exit 1; }
 awk -v b="$BEGIN_MARK" -v e="$END_MARK" '
-  NR == FNR { want[$0] = 1; next }
+  NR == FNR { if (NF > 0) want[$0] = 1; next }
   $0 == b { in_blk = 1; next }
   $0 == e { in_blk = 0; next }
-  !in_blk && !($0 in want) { print }
+  !in_blk && !($0 in want) && !($1 == "ssh-ed25519" && ($1 " " $2) in want) { print }
 ' "$WORK/desired" "$AUTHFILE" > "$WORK/nonci-before"
 CK_BEFORE="$(cksum < "$WORK/nonci-before")"
 {
@@ -90,17 +90,20 @@ CK_BEFORE="$(cksum < "$WORK/nonci-before")"
   printf '%s\n' "$END_MARK"
 } > "$WORK/candidate"
 awk -v b="$BEGIN_MARK" -v e="$END_MARK" '
-  NR == FNR { want[$0] = 1; next }
+  NR == FNR { if (NF > 0) want[$0] = 1; next }
   $0 == b { in_blk = 1; next }
   $0 == e { in_blk = 0; next }
-  !in_blk && !($0 in want) { print }
+  !in_blk && !($0 in want) && !($1 == "ssh-ed25519" && ($1 " " $2) in want) { print }
 ' "$WORK/desired" "$WORK/candidate" > "$WORK/nonci-after"
 CK_AFTER="$(cksum < "$WORK/nonci-after")"
 [ "$CK_BEFORE" = "$CK_AFTER" ] || { echo "refusing write: non-CI authorized_keys lines changed" >&2; exit 1; }
+DESIRED_COUNT=0
 while IFS= read -r k; do
   [ -n "$k" ] || continue
   grep -qxF -- "$k" "$WORK/candidate" || { echo "refusing write: desired key missing from candidate" >&2; exit 1; }
+  DESIRED_COUNT=$((DESIRED_COUNT + 1))
 done < "$WORK/desired"
+[ "$DESIRED_COUNT" -ge 1 ] || { echo "refusing empty desired CI SSH key list" >&2; exit 1; }
 chmod 600 "$WORK/candidate"
 mv -f "$WORK/candidate" "$AUTHFILE"
 chmod 600 "$AUTHFILE"
@@ -112,6 +115,18 @@ resource "terraform_data" "root_authorized_keys" {
   triggers_replace = {
     keys_sha   = sha256(join("\n", [for k in local.ci_ssh_public_keys : trimspace(k)]))
     script_sha = sha256(local.ci_ssh_authorized_keys_reconcile_script)
+  }
+
+  lifecycle {
+    precondition {
+      condition = (
+        length(local.ci_ssh_public_keys) >= 1
+        && length(local.ci_ssh_public_keys) <= 2
+        && length(distinct([for k in local.ci_ssh_public_keys : trimspace(k)])) == length(local.ci_ssh_public_keys)
+        && alltrue([for k in local.ci_ssh_public_keys : can(regex("^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$", trimspace(k)))])
+      )
+      error_message = "local.ci_ssh_public_keys must contain 1 or 2 distinct canonical OpenSSH ssh-ed25519 public keys (no comments or options)."
+    }
   }
 
   connection {
@@ -137,6 +152,18 @@ resource "terraform_data" "root_authorized_keys_web2" {
   triggers_replace = {
     keys_sha   = sha256(join("\n", [for k in local.ci_ssh_public_keys : trimspace(k)]))
     script_sha = sha256(local.ci_ssh_authorized_keys_reconcile_script)
+  }
+
+  lifecycle {
+    precondition {
+      condition = (
+        length(local.ci_ssh_public_keys) >= 1
+        && length(local.ci_ssh_public_keys) <= 2
+        && length(distinct([for k in local.ci_ssh_public_keys : trimspace(k)])) == length(local.ci_ssh_public_keys)
+        && alltrue([for k in local.ci_ssh_public_keys : can(regex("^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$", trimspace(k)))])
+      )
+      error_message = "local.ci_ssh_public_keys must contain 1 or 2 distinct canonical OpenSSH ssh-ed25519 public keys (no comments or options)."
+    }
   }
 
   connection {

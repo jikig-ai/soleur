@@ -1815,89 +1815,169 @@ sys.exit(1 if nfail else 0)
 G2EOF
 g2_rc=$?
 
-# ── Guard 3 (#10582 G1b PR-C): live execution of ci-ssh-key.tf's managed authorized_keys reconciler ──
+# ── Guard 3 (#10582 G1b PR-C): live POSIX /bin/sh execution of ci-ssh-key.tf's managed authorized_keys reconciler ──
 g3_rc=0
-if [[ -f "$INFRA/ci-ssh-key.tf" ]]; then
-  python3 - "$INFRA/ci-ssh-key.tf" <<'G3EOF' || g3_rc=1
+python3 - "$INFRA/ci-ssh-key.tf" <<'G3EOF' || g3_rc=1
 import os, re, shutil, stat, subprocess, sys, tempfile
 
 tf_path = sys.argv[1]
-src = open(tf_path, encoding="utf-8").read()
-m = re.search(r'ci_ssh_authorized_keys_reconcile_script\s*=\s*<<-RECONCILE\n(.*?)\nRECONCILE\b', src, re.S)
-if not m:
-    print("[FAIL] G3: ci_ssh_authorized_keys_reconcile_script heredoc not found in ci-ssh-key.tf")
-    sys.exit(1)
-tmpl = m.group(1)
 npass = nfail = 0
 def ok(msg):
     global npass; npass += 1; print(f"[ok] {msg}")
 def no(msg):
-    global nfail; nfail += 1; print(f"[FAIL] {msg}")
+    global nfail; nfail += 1; print(f"[FAIL] {msg}", file=sys.stderr)
+
+if not os.path.isfile(tf_path):
+    no(f"G3: missing {tf_path} — cannot validate CI SSH authorized_keys reconciler")
+    sys.exit(1)
+
+src = open(tf_path, encoding="utf-8").read()
+m = re.search(r'ci_ssh_authorized_keys_reconcile_script\s*=\s*<<-RECONCILE\n(.*?)\nRECONCILE\b', src, re.S)
+if not m:
+    no("G3: ci_ssh_authorized_keys_reconcile_script heredoc not found in ci-ssh-key.tf")
+    sys.exit(1)
+tmpl = m.group(1)
+
+# G3-0: Terraform remote-exec inline always runs under /bin/sh (dash 0.5.12 on Ubuntu 24.04);
+# reject pipefail and bash-only syntax before executing fixtures under /bin/sh.
+bashisms = [tok for tok in ("pipefail", "[[", "<<<", "local ", "source ") if tok in tmpl]
+if not bashisms:
+    ok("G3-0: reconciler script is POSIX /bin/sh clean (no pipefail or bashisms)")
+else:
+    no(f"G3-0: reconciler script contains non-POSIX bashisms incompatible with Ubuntu /bin/sh (dash): {bashisms}")
 
 OLD_K = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOldSynthKey00000000000000000000000000000001"
 NEW_K = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINewSynthKey00000000000000000000000000000002"
 OP_K  = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOpSynthKey000000000000000000000000000000003 op@host"
 
 def render(sshdir, keys):
+    if "SSHDIR=/root/.ssh" not in tmpl:
+        raise AssertionError("G3 render(): SSHDIR=/root/.ssh anchor missing from reconciler script")
     body = tmpl.replace("SSHDIR=/root/.ssh", f"SSHDIR={sshdir}", 1)
-    body = re.sub(r'\$\{join\([^}]+\)\}', "\n".join(keys), body, count=1)
+    body, n = re.subn(r'\$\{join\([^}]+\)\}', "\n".join(keys), body, count=1)
+    if n != 1:
+        raise AssertionError(f"G3 render(): expected 1 HCL join() interpolation, replaced {n}")
     return body
+
+def run_sh(script):
+    return subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True)
 
 td = tempfile.mkdtemp(prefix="ci-ssh-reconcile-g3.")
 try:
-    # 1. Stage A overlap: absorbs bare OLD_K, preserves OP_K, writes 0600 managed block
+    # G3-1: Stage A overlap absorbs bare OLD_K (incl. trailing comment/spaces), preserves OP_K, writes 0600 managed block
     s1 = os.path.join(td, "s1"); os.makedirs(s1, mode=0o700)
     af = os.path.join(s1, "authorized_keys")
-    open(af, "w").write(OP_K + "\n" + OLD_K + "\n")
+    open(af, "w").write(OP_K + "\n" + OLD_K + "  legacy-comment\n")
     os.chmod(af, 0o600)
-    r = subprocess.run(["bash", "-c", render(s1, [OLD_K, NEW_K])], capture_output=True, text=True)
+    r = run_sh(render(s1, [OLD_K, NEW_K]))
     got = open(af).read().splitlines()
     mode = stat.S_IMODE(os.stat(af).st_mode)
     if r.returncode == 0 and got == [OP_K, "# BEGIN SOLEUR-CI-SSH-KEYS", OLD_K, NEW_K, "# END SOLEUR-CI-SSH-KEYS"] and mode == 0o600:
-        ok("G3-1: Stage A overlap absorbs legacy bare old_pub, preserves operator key, writes 0600 managed block")
+        ok("G3-1: Stage A overlap absorbs legacy bare old_pub (incl. trailing comment), preserves operator key, writes 0600 managed block")
     else:
         no(f"G3-1: rc={r.returncode} mode={oct(mode)} got={got} err={r.stderr}")
 
-    # 2. Idempotence: re-running Stage A is byte-identical
+    # G3-2: Idempotence: re-running Stage A is byte-identical
     before_bytes = open(af, "rb").read()
-    r2 = subprocess.run(["bash", "-c", render(s1, [OLD_K, NEW_K])], capture_output=True, text=True)
+    r2 = run_sh(render(s1, [OLD_K, NEW_K]))
     if r2.returncode == 0 and open(af, "rb").read() == before_bytes:
         ok("G3-2: Stage A reconcile is idempotent")
     else:
         no(f"G3-2: rc={r2.returncode} err={r2.stderr}")
 
-    # 3. Stage C shrink: removes OLD_K completely while keeping OP_K and NEW_K
-    r3 = subprocess.run(["bash", "-c", render(s1, [NEW_K])], capture_output=True, text=True)
+    # G3-3: Stage C shrink removes OLD_K completely while keeping OP_K and NEW_K
+    r3 = run_sh(render(s1, [NEW_K]))
     got3 = open(af).read().splitlines()
     if r3.returncode == 0 and got3 == [OP_K, "# BEGIN SOLEUR-CI-SSH-KEYS", NEW_K, "# END SOLEUR-CI-SSH-KEYS"] and OLD_K not in got3:
         ok("G3-3: Stage C shrink removes old_pub completely and preserves operator key")
     else:
         no(f"G3-3: rc={r3.returncode} got={got3} err={r3.stderr}")
 
-    # 4. Symlink refusal: authorized_keys symlink fails closed without modifying target
+    # G3-4: authorized_keys symlink refused with exact stderr anchor without modifying target
     s4 = os.path.join(td, "s4"); os.makedirs(s4, mode=0o700)
     tgt = os.path.join(td, "target"); open(tgt, "w").write("untouched\n")
     os.symlink(tgt, os.path.join(s4, "authorized_keys"))
-    r4 = subprocess.run(["bash", "-c", render(s4, [NEW_K])], capture_output=True, text=True)
-    if r4.returncode != 0 and open(tgt).read() == "untouched\n":
-        ok("G3-4: symlink authorized_keys is refused without modifying target")
+    r4 = run_sh(render(s4, [NEW_K]))
+    if r4.returncode != 0 and "refusing symlink:" in r4.stderr and open(tgt).read() == "untouched\n":
+        ok("G3-4: symlink authorized_keys is refused with refusing symlink stderr without modifying target")
     else:
-        no(f"G3-4: expected symlink refusal, rc={r4.returncode} tgt={open(tgt).read()!r}")
+        no(f"G3-4: expected symlink refusal, rc={r4.returncode} err={r4.stderr!r} tgt={open(tgt).read()!r}")
 
-    # 5. Unbalanced marker refusal: missing END marker fails closed and leaves file intact
+    # G3-5: Unbalanced BEGIN marker refused with exact stderr anchor and file intact
     s5 = os.path.join(td, "s5"); os.makedirs(s5, mode=0o700)
     af5 = os.path.join(s5, "authorized_keys")
     orig5 = OP_K + "\n# BEGIN SOLEUR-CI-SSH-KEYS\n" + OLD_K + "\n"
     open(af5, "w").write(orig5)
-    r5 = subprocess.run(["bash", "-c", render(s5, [NEW_K])], capture_output=True, text=True)
-    if r5.returncode != 0 and open(af5).read() == orig5:
-        ok("G3-5: unbalanced SOLEUR-CI-SSH-KEYS marker is refused without clobbering authorized_keys")
+    r5 = run_sh(render(s5, [NEW_K]))
+    if r5.returncode != 0 and "refusing unbalanced or duplicate SOLEUR-CI-SSH-KEYS markers" in r5.stderr and open(af5).read() == orig5:
+        ok("G3-5: unbalanced SOLEUR-CI-SSH-KEYS marker is refused with marker-error stderr without clobbering authorized_keys")
     else:
-        no(f"G3-5: expected unbalanced marker refusal, rc={r5.returncode}")
+        no(f"G3-5: expected unbalanced marker refusal, rc={r5.returncode} err={r5.stderr!r}")
+
+    # G3-6: Empty desired key list refused fail-closed without overwriting authorized_keys
+    s6 = os.path.join(td, "s6"); os.makedirs(s6, mode=0o700)
+    af6 = os.path.join(s6, "authorized_keys")
+    orig6 = OP_K + "\n" + OLD_K + "\n"
+    open(af6, "w").write(orig6)
+    r6 = run_sh(render(s6, []))
+    if r6.returncode != 0 and "refusing empty desired CI SSH key list" in r6.stderr and open(af6).read() == orig6:
+        ok("G3-6: empty desired CI SSH key list is refused fail-closed without touching authorized_keys")
+    else:
+        no(f"G3-6: expected empty-key refusal, rc={r6.returncode} err={r6.stderr!r} content={open(af6).read()!r}")
+
+    # G3-7: $SSHDIR symlink refused with exact stderr anchor
+    real_d = os.path.join(td, "real-ssh"); os.makedirs(real_d, mode=0o700)
+    s7 = os.path.join(td, "s7-link")
+    os.symlink(real_d, s7)
+    r7 = run_sh(render(s7, [NEW_K]))
+    if r7.returncode != 0 and "refusing symlink:" in r7.stderr and not os.path.exists(os.path.join(real_d, "authorized_keys")):
+        ok("G3-7: symlink SSHDIR is refused with refusing symlink stderr")
+    else:
+        no(f"G3-7: expected SSHDIR symlink refusal, rc={r7.returncode} err={r7.stderr!r}")
+
+    # G3-8: Non-regular authorized_keys (directory) refused with exact stderr anchor
+    s8 = os.path.join(td, "s8"); os.makedirs(os.path.join(s8, "authorized_keys"), mode=0o700)
+    r8 = run_sh(render(s8, [NEW_K]))
+    if r8.returncode != 0 and "refusing non-regular file:" in r8.stderr:
+        ok("G3-8: non-regular authorized_keys (directory) is refused with non-regular stderr")
+    else:
+        no(f"G3-8: expected non-regular file refusal, rc={r8.returncode} err={r8.stderr!r}")
+
+    # G3-9: Duplicate marker blocks and END-before-BEGIN both refused without clobbering
+    s9a = os.path.join(td, "s9a"); os.makedirs(s9a, mode=0o700)
+    af9a = os.path.join(s9a, "authorized_keys")
+    orig9a = (OP_K + "\n# BEGIN SOLEUR-CI-SSH-KEYS\n" + OLD_K + "\n# END SOLEUR-CI-SSH-KEYS\n"
+              "# BEGIN SOLEUR-CI-SSH-KEYS\n" + NEW_K + "\n# END SOLEUR-CI-SSH-KEYS\n")
+    open(af9a, "w").write(orig9a)
+    r9a = run_sh(render(s9a, [NEW_K]))
+    s9b = os.path.join(td, "s9b"); os.makedirs(s9b, mode=0o700)
+    af9b = os.path.join(s9b, "authorized_keys")
+    orig9b = OP_K + "\n# END SOLEUR-CI-SSH-KEYS\n# BEGIN SOLEUR-CI-SSH-KEYS\n"
+    open(af9b, "w").write(orig9b)
+    r9b = run_sh(render(s9b, [NEW_K]))
+    if (r9a.returncode != 0 and "refusing unbalanced or duplicate SOLEUR-CI-SSH-KEYS markers" in r9a.stderr and open(af9a).read() == orig9a
+        and r9b.returncode != 0 and "refusing unbalanced or duplicate SOLEUR-CI-SSH-KEYS markers" in r9b.stderr and open(af9b).read() == orig9b):
+        ok("G3-9: duplicate marker blocks and END-before-BEGIN are both refused without clobbering")
+    else:
+        no(f"G3-9: dup rc={r9a.returncode} err={r9a.stderr!r}; rev rc={r9b.returncode} err={r9b.stderr!r}")
+
+    # G3-10: Fresh host with missing authorized_keys creates 0600 file cleanly
+    s10 = os.path.join(td, "s10")
+    r10 = run_sh(render(s10, [OLD_K, NEW_K]))
+    af10 = os.path.join(s10, "authorized_keys")
+    got10 = open(af10).read().splitlines() if os.path.isfile(af10) else []
+    mode10 = stat.S_IMODE(os.stat(af10).st_mode) if os.path.isfile(af10) else 0
+    if r10.returncode == 0 and got10 == ["# BEGIN SOLEUR-CI-SSH-KEYS", OLD_K, NEW_K, "# END SOLEUR-CI-SSH-KEYS"] and mode10 == 0o600:
+        ok("G3-10: fresh host with missing authorized_keys creates 0600 managed file cleanly")
+    else:
+        no(f"G3-10: rc={r10.returncode} mode={oct(mode10)} got={got10} err={r10.stderr!r}")
 finally:
     shutil.rmtree(td, ignore_errors=True)
+
+G3_FLOOR = 11
+if npass + nfail < G3_FLOOR:
+    no(f"G3-floor: only {npass + nfail} Guard 3 rows ran (floor {G3_FLOOR})")
 print(f"=== web-host-provisioner-parity Guard 3 (reconciler): {npass} passed, {nfail} failed ===")
 sys.exit(1 if nfail else 0)
 G3EOF
-fi
 [[ "$main_rc" -eq 0 && "$g2_rc" -eq 0 && "$g3_rc" -eq 0 ]]

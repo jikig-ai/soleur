@@ -18,7 +18,7 @@
 # delete. The three counters come from tests/scripts/lib/destroy-guard-filter-web-platform.jq; this function only decides.
 #
 #   deploy_policy_unsafe > 0 or access_token_stray_forgets > 0  -> refuse, no ack (the lockout shape, or a forget of an
-#                                                                  Access token other than the deploy token)
+#                                                                  Access token other than the deploy/ci_ssh tokens)
 #   deploy_policy_changes > 0 and no own-line [ack-deploy-policy] -> refuse (the PR that forgets the deploy token must
 #                                                                  show the policy UNCHANGED; a rotation PR changes the
 #                                                                  include on purpose and carries the ack)
@@ -100,7 +100,7 @@ deploy_policy_counts() { # <tfplan.json> <tunnel.tf> <filter.jq>
   printf '%s\n' "$out"
 }
 
-DEPLOY_POLICY_UNWEDGE="UNWEDGE: fix local.deploy_service_token_ids in tunnel.tf (it must hold the LIVE token id); if the plan creates or replaces a gated Access address, do not apply it: that change needs its own reviewed PR with a CTO ruling, never an ack or an apply override (their one-time create ran in the #12931 migration, ADR-329); or add a line containing exactly '[skip-web-platform-apply]' to the merge commit message."
+DEPLOY_POLICY_UNWEDGE="UNWEDGE: fix local.deploy_service_token_ids or local.ci_ssh_service_token_ids in tunnel.tf (each must hold the LIVE token id); if the plan creates or replaces a gated Access address, do not apply it: that change needs its own reviewed PR with a CTO ruling, never an ack or an apply override (their one-time create ran in the #12931 migration, ADR-329); or add a line containing exactly '[skip-web-platform-apply]' to the merge commit message."
 deploy_policy_gate() { # <counts-json> <combined tip+push-commit messages>
   local counts="$1" msg="${2-}" k v
   local -A n=()
@@ -113,12 +113,12 @@ deploy_policy_gate() { # <counts-json> <combined tip+push-commit messages>
     n[$k]="$v"
   done
   if [[ "${n[deploy_policy_unsafe]}" -gt 0 || "${n[access_token_stray_forgets]}" -gt 0 ]]; then
-    echo "::error::deploy policy guard: the plan would create, delete, forget or replace a gated Access policy or app (deploy, ssh/ci_ssh or registry/registry_push; their one-time create ran in the #12931 migration, ADR-329, and any later create or replace is a reviewed PR with a CTO ruling), leave an include other than ONE service_token-only block bound to its own committed token (the deploy one: exactly local.deploy_service_token_ids) with decision non_identity, change a gated app's zone_id/domain/type/policies/options_preflight_bypass/self_hosted_domains/destinations/cors_headers, change any Access app or policy whose address is not in the filter's access_family_table, or forget an Access token other than the deploy token (unsafe=${n[deploy_policy_unsafe]}, stray_forgets=${n[access_token_stray_forgets]}). That locks the deploy webhook, CI SSH or registry push out. No ack reaches this HALT." >&2
+    echo "::error::deploy policy guard: the plan would create, delete, forget or replace a gated Access policy or app (deploy, ssh/ci_ssh or registry/registry_push; their one-time create ran in the #12931 migration, ADR-329, and any later create or replace is a reviewed PR with a CTO ruling), leave an include other than ONE service_token-only block bound to its own committed token (deploy: local.deploy_service_token_ids; ci_ssh: local.ci_ssh_service_token_ids) with decision non_identity, change a gated app's zone_id/domain/type/policies/options_preflight_bypass/self_hosted_domains/destinations/cors_headers, change any Access app or policy whose address is not in the filter's access_family_table, or forget an Access token other than deploy or ci_ssh (unsafe=${n[deploy_policy_unsafe]}, stray_forgets=${n[access_token_stray_forgets]}). That locks the deploy webhook, CI SSH or registry push out. No ack reaches this HALT." >&2
     echo "::error::${DEPLOY_POLICY_UNWEDGE}" >&2
     return 1
   fi
   if [[ "${n[deploy_policy_changes]}" -gt 0 ]] && ! [[ "$msg" =~ (^|$'\n')\[ack-deploy-policy\]($|$'\n') ]]; then
-    echo "::error::deploy policy guard: the plan changes a gated Access policy or app in place, or does not plan the deploy policy at all (changes=${n[deploy_policy_changes]}). The PR that forgets the deploy token must show it UNCHANGED; a PR that updates a gated policy or app on purpose (an id rotation) adds a line containing exactly '[ack-deploy-policy]' to the merge commit message ([ack-destroy] does not count)." >&2
+    echo "::error::deploy policy guard: the plan changes a gated Access policy or app in place, or omits the deploy or ci_ssh policy from the plan (changes=${n[deploy_policy_changes]}). The PR that forgets a token must show its policy UNCHANGED; a PR that updates a gated policy or app on purpose (an id rotation) adds a line containing exactly '[ack-deploy-policy]' to the merge commit message ([ack-destroy] does not count)." >&2
     echo "::error::${DEPLOY_POLICY_UNWEDGE}" >&2
     return 1
   fi

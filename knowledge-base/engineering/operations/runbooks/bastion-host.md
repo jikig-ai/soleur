@@ -520,8 +520,8 @@ just before each apply, refuses unless the file still has that sha256. So the pl
 applied. Which applies carry the two calls (and which are guarded by other gates instead), what the gate grades and
 every ABORT word are stated once, in the header of `tests/scripts/lib/jump-holder-gate.sh`; the design record is the
 ADR-327 addendum of 2026-12-09, "J-a fix round 4". What matters for a rotation: a plan that touches the CI key
-(`tls_private_key.ci_ssh` or `terraform_data.root_authorized_keys` deleted, created or forgotten, or
-`doppler_secret.deploy_ssh_private_key` changed in any way) or deletes or forgets any part of the bastion passes only on
+(`tls_private_key.ci_ssh`, `terraform_data.root_authorized_keys`, or `terraform_data.root_authorized_keys_web2` deleted,
+created or forgotten, or `doppler_secret.deploy_ssh_private_key` changed in any way) or deletes or forgets any part of the bastion passes only on
 `clear`. A plan that does neither passes with no live read.
 
 The rotation recipe lives in one place: [ci-ssh-key-rotation.md](ci-ssh-key-rotation.md) (#10582 G1b PR-C retired the

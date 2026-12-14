@@ -53,7 +53,7 @@ source "$ROOT/tests/scripts/lib/hcl-effective-text.sh"
 # shellcheck source=lib/deploy-policy-gate.sh
 source "$GATE"
 
-MIN_ASSERTIONS=215
+MIN_ASSERTIONS=236  # #10582 G1b PR-C (+21: F6b, F7b, H7c, R5b, C1b..h, C2c, C2d, C9b, MG1c, MG3b, S1b, S2b, S6c, Q7b, MQ7b; was 215)
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; }
@@ -90,17 +90,23 @@ p_locals_uuid()   {
 p_locals_once()   { [[ "$(eff "$1" | grep -cE '^[[:space:]]*deploy_service_token_ids[[:space:]]*=')" == "1" ]]; }
 # no `variable "deploy_service_token_ids"` in ANY .tf of the root dir (arg 1), and no override/JSON config that could re-add one
 p_no_variable()   { local f; for f in "$1"/*.tf; do if grep -qE '^variable[[:space:]]+"deploy_service_token_ids"' <<<"$(eff "$f")"; then return 1; fi; done; [[ "$(p_b4_no_override_files "$1")" == "1" ]]; }
+p_ci_no_resource() { ! grep -qE '^resource[[:space:]]+"cloudflare_zero_trust_access_service_token"[[:space:]]+"ci_ssh"' <<<"$(eff "$1")"; }
+p_ci_removed()     { grep -qE 'removed[[:space:]]*\{[[:space:]]*from[[:space:]]*=[[:space:]]*cloudflare_zero_trust_access_service_token\.ci_ssh[[:space:]]*lifecycle[[:space:]]*\{[[:space:]]*destroy[[:space:]]*=[[:space:]]*false[[:space:]]*\}' <<<"$(eff "$1" | tr -d '\n')"; }
+p_ci_no_variable() { local f; for f in "$1"/*.tf; do if grep -qE '^variable[[:space:]]+"ci_ssh_service_token_ids"' <<<"$(eff "$f")"; then return 1; fi; done; [[ "$(p_b4_no_override_files "$1")" == "1" ]]; }
 
 echo "=== deploy Access token forget (G1, PR-2; #9294) ==="
 
 check     "S1: the deploy token is not a declared resource any more (re-declaring it would mint a token no Doppler project holds)" p_no_resource "$TF"
+check     "S1b (#10582): the ci_ssh token is not a declared resource any more (evicted via removed {})" p_ci_no_resource "$TF"
 check     "S2: a removed block forgets the deploy token with destroy = false (effective text, all three comment forms stripped)" p_removed "$TF"
+check     "S2b (#10582): a removed block forgets the ci_ssh token with destroy = false (effective text)" p_ci_removed "$TF"
 check     "S3: the deploy policy admits local.deploy_service_token_ids inside its own resource block" p_policy_local "$TF"
 check     "S4: the policy carries a precondition refusing an empty or non-UUID list" p_precondition "$TF"
 check     "S5: no output block reads the deploy token (its client_id/client_secret sat in Tier-A-readable state)" p_no_outputs "$TF"
 check     "S5b: nothing in tunnel.tf reads .client_ of the deploy token" p_no_client_ref "$TF"
 check     "S6: the id list is declared exactly once, as a local (a variable is overridable from prd_terraform through tf-var)" p_locals_once "$TF"
 check     "S6b: no variable of that name exists in any .tf of the root, and no override or JSON config could add one" p_no_variable "$INFRA"
+check     "S6c (#10582): no variable ci_ssh_service_token_ids exists in any .tf of the root" p_ci_no_variable "$INFRA"
 # OWNER (draft state): the constant is empty until the live token id (read-only state read, id line only) is committed.
 check     "S7: OWNER — local.deploy_service_token_ids holds at least one non-nil UUID (CI cannot know the live id; this fails while it is empty or the nil placeholder)" p_locals_uuid "$TF"
 
@@ -341,6 +347,12 @@ printf 'locals {\n  ci_ssh_service_token_ids = ["00000000-0000-4000-8000-0000000
 check_not "C1d (#10582): ci_ssh_policy_committed_ids refuses duplicate UUIDs" ci_ssh_policy_committed_ids "$SBX/ssh-ids-dup.tf"
 printf 'locals {\n  ci_ssh_service_token_ids = ["00000000-0000-4000-8000-0000000000b1","00000000-0000-4000-8000-0000000000b2","00000000-0000-4000-8000-0000000000b3"]\n}\n' > "$SBX/ssh-ids-three.tf"
 check_not "C1e (#10582): ci_ssh_policy_committed_ids refuses >2 UUIDs" ci_ssh_policy_committed_ids "$SBX/ssh-ids-three.tf"
+printf 'locals {\n  ci_ssh_service_token_ids = ["%s"]\n}\n' "$NIL_ID" > "$SBX/ssh-ids-nil.tf"
+check_not "C1f (#10582): ci_ssh_policy_committed_ids refuses the nil UUID placeholder" ci_ssh_policy_committed_ids "$SBX/ssh-ids-nil.tf"
+printf 'locals {\n  ci_ssh_service_token_ids = []\n}\n' > "$SBX/ssh-ids-empty.tf"
+check_not "C1g (#10582): ci_ssh_policy_committed_ids refuses an empty list" ci_ssh_policy_committed_ids "$SBX/ssh-ids-empty.tf"
+printf '  ci_ssh_service_token_ids = ["00000000-0000-4000-8000-0000000000b1"]\n  ci_ssh_service_token_ids = ["00000000-0000-4000-8000-0000000000b2"]\n' > "$SBX/ssh-ids-twice.tf"
+check_not "C1h (#10582): ci_ssh_policy_committed_ids refuses duplicate declarations" ci_ssh_policy_committed_ids "$SBX/ssh-ids-twice.tf"
 c2() {
   local ids c; ids="$(deploy_policy_committed_ids "$TF_FILLED" 2>/dev/null)" || return 1
   pol_plan "$UPD" "$NOOP" "$NOOP" | jq --argjson ids "$ids" '(.resource_changes[0].change.after.include[0].service_token) = $ids' > "$SBX/c2.json"
@@ -350,6 +362,19 @@ c2() {
 check     "C2: deploy_policy_counts binds the committed ids, so an update to the committed list is counted and not unsafe" c2
 c2b() { pol_plan "$UPD" "$NOOP" "$NOOP" | jq '(.resource_changes[0].change.after.include[0].service_token) = ["00000000-0000-4000-8000-0000000000ee"]' > "$SBX/c2b.json"; [[ "$(deploy_policy_counts "$SBX/c2b.json" "$TF_FILLED" "$FILTER" 2>/dev/null | jq -r .deploy_policy_unsafe)" == "1" ]]; }
 check     "C2b: ... and a planned id that is not the committed one is unsafe through the same helper" c2b
+c2c() {
+  local cids c; cids="$(ci_ssh_policy_committed_ids "$TF_FILLED" 2>/dev/null)" || return 1
+  pol_plan "$NOOP" "$UPD" "$NOOP" | jq --argjson cids "$cids" '(.resource_changes[1].change.after.include[0].service_token) = $cids | (.resource_changes[1].change.after_unknown.include[0].service_token) = [false]' > "$SBX/c2c.json"
+  c="$(deploy_policy_counts "$SBX/c2c.json" "$TF_FILLED" "$FILTER" 2>/dev/null)" || return 1
+  [[ "$(jq -r .deploy_policy_unsafe <<<"$c")/$(jq -r .deploy_policy_changes <<<"$c")" == "0/1" ]]
+}
+check     "C2c (#10582): deploy_policy_counts binds ci_ssh_ids distinctly from deploy ids, so a ci_ssh update to committed ci_ssh_ids is 0/1" c2c
+c2d() {
+  local ids; ids="$(deploy_policy_committed_ids "$TF_FILLED" 2>/dev/null)" || return 1
+  pol_plan "$NOOP" "$UPD" "$NOOP" | jq --argjson ids "$ids" '(.resource_changes[1].change.after.include[0].service_token) = $ids | (.resource_changes[1].change.after_unknown.include[0].service_token) = [false]' > "$SBX/c2d.json"
+  [[ "$(deploy_policy_counts "$SBX/c2d.json" "$TF_FILLED" "$FILTER" 2>/dev/null | jq -r .deploy_policy_unsafe)" == "1" ]]
+}
+check     "C2d (#10582): ... and a ci_ssh update carrying deploy's id instead of ci_ssh_ids is unsafe (1) through deploy_policy_counts" c2d
 cids() { deploy_policy_committed_ids "$1" >/dev/null 2>&1; }
 printf 'locals {\n  deploy_service_token_ids = ["00000000-0000-4000-8000-0000000000a1"] # trailing note\n}\n' > "$SBX/ids-ok.tf"
 check     "C3: a trailing # comment on the committed line is allowed" cids "$SBX/ids-ok.tf"
@@ -367,6 +392,8 @@ check_not "C7: an empty list is refused" cids "$SBX/ids-empty.tf"
 printf '  deploy_service_token_ids = var.x\n' > "$SBX/ids-var.tf"
 check_not "C8: a non-literal expression is refused" cids "$SBX/ids-var.tf"
 check_not "C9: deploy_policy_counts refuses when the ids cannot be read" deploy_policy_counts "$SBX/pol-create-all.json" "$SBX/ids-bad.tf" "$FILTER"
+printf 'locals {\n  deploy_service_token_ids = ["00000000-0000-4000-8000-0000000000a1"]\n  ci_ssh_service_token_ids = ["not-a-uuid"]\n}\n' > "$SBX/ssh-ids-bad-deploy-ok.tf"
+check_not "C9b (#10582): deploy_policy_counts refuses when deploy_service_token_ids is valid but ci_ssh_service_token_ids is invalid" deploy_policy_counts "$SBX/pol-create-all.json" "$SBX/ssh-ids-bad-deploy-ok.tf" "$FILTER"
 
 # ── mutation proof: each Guard 2 row reds when its guard is removed from the REAL filter ────────────────────────────────
 mfilter() { # <name> <python-snippet editing s>
@@ -383,12 +410,18 @@ mfilter f_nosel 's = s.replace("         | select(IN(.address; access_gated_addr
 sp "$UPD" "$NOOP" "$NOOP"
 check     "MG1: with the gated addresses dropped from the selector, R5c's un-acked update would PASS (R5c depends on the selector)" sgate "$SBX/sp.json" "merge" "$SBX/f_nosel.jq"
 check_not "MG1b: ... and R4's three-address count would not hold" test "$(scnt "$SBX/pol-upd-all.json" deploy_policy_changes "$SBX/f_nosel.jq")" = "3"
+mfilter f_nocisshpres 's = s.replace("    + (if ([ .resource_changes[]? | select(.address == ci_ssh_policy_addr) ] | length) == 0 then 1 else 0 end)\n", "", 1)' || bad "M-landing: f_nocisshpres"
+jq 'del(.resource_changes[] | select(.address == "cloudflare_zero_trust_access_policy.ci_ssh_service_token"))' "$FIX_FULL" > "$SBX/pol-no-cissh.json"
+check     "MG1c (#10582): without the ci_ssh plan-presence term, omitting ci_ssh_service_token from the plan would PASS without ack" sgate "$SBX/pol-no-cissh.json" "merge" "$SBX/f_nocisshpres.jq"
 mfilter f_noref 's = s.replace("    elif (access_policy_ref_ok($plan; .address) | not) then true\n", "", 1)' || bad "M-landing: f_noref"
 spm "$NOOP" "$UPD" "$NOOP" "$XWIRE"
 check     "MG2: without the reference binding, R7's cross-wired ci_ssh policy would PASS" sgate "$SBX/sp.json" "$ACK" "$SBX/f_noref.jq"
 mfilter f_noids 's = s.replace("      or (($inc[0].service_token? // null) != $ids)\n", "", 1)' || bad "M-landing: f_noids"
 spm "$UPD" "$NOOP" "$NOOP" '(.resource_changes[0].change.after.include[0].service_token) = ["00000000-0000-4000-8000-0000000000ff"]'
 check     "MG3: without the id-equality check, R5's wrong-id update would PASS" sgate "$SBX/sp.json" "$ACK" "$SBX/f_noids.jq"
+mfilter f_nocisshids 's = s.replace("      or (($inc[0].service_token? // null) != $ci_ssh_ids)\n", "", 1)' || bad "M-landing: f_nocisshids"
+spm "$NOOP" "$UPD" "$NOOP" '(.resource_changes[1].change.after.include[0].service_token) = ["00000000-0000-4000-8000-0000000000ff"] | (.resource_changes[1].change.after_unknown.include[0].service_token) = [false]'
+check     "MG3b (#10582): without the ci_ssh_ids equality check, R5b's wrong-id ci_ssh update would PASS" sgate "$SBX/sp.json" "$ACK" "$SBX/f_nocisshids.jq"
 mfilter f_noinc 's = s.replace("    elif ($inc | type) != \"array\" or ($inc | length) != 1 or ($inc[0] | type) != \"object\" then true\n", "", 1)' || bad "M-landing: f_noinc"
 spm "$NOOP" "$UPD" "$NOOP" '(.resource_changes[1].change.after.include) += [{"service_token":[null]}]'
 check     "MG4: without the one-include check, a ci_ssh update with two include blocks would PASS" sgate "$SBX/sp.json" "$ACK" "$SBX/f_noinc.jq"
@@ -577,6 +610,7 @@ p_gated_app() { # <tf> <app-name> <host> <duration>
   return 0
 }
 p_gated_precond() { local b; b="$(block_of "$1" cloudflare_zero_trust_access_policy deploy_service_token)"; grep -qF 'length(local.deploy_service_token_ids) > 0' <<<"$b" && grep -qF '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' <<<"$b" && grep -qF "&& id != \"$NIL_ID\"" <<<"$b"; }
+p_ci_gated_precond() { local b; b="$(block_of "$1" cloudflare_zero_trust_access_policy ci_ssh_service_token)"; grep -qF 'length(local.ci_ssh_service_token_ids) >= 1' <<<"$b" && grep -qF 'length(local.ci_ssh_service_token_ids) <= 2' <<<"$b" && grep -qF 'length(distinct(local.ci_ssh_service_token_ids))' <<<"$b" && grep -qF '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' <<<"$b" && grep -qF "&& id != \"$NIL_ID\"" <<<"$b"; }
 INC_DEPLOY='local\.deploy_service_token_ids'
 INC_SSH='local\.ci_ssh_service_token_ids'
 INC_REG='\[cloudflare_zero_trust_access_service_token\.registry_push\.id\]'
@@ -587,6 +621,7 @@ check     "Q4: the deploy app is zone-scoped, self_hosted, deploy.<base>, 24h" p
 check     "Q5: the ssh app is zone-scoped, self_hosted, ssh.<base>, 15m" p_gated_app "$TF" ssh ssh 15m
 check     "Q6: the registry app is zone-scoped, self_hosted, registry.<base>, 15m" p_gated_app "$TF" registry registry 15m
 check     "Q7: the deploy policy's UUID precondition reads its own local and refuses the nil placeholder" p_gated_precond "$TF"
+check     "Q7b (#10582): the ci_ssh policy's UUID precondition enforces 1-2 distinct non-nil UUIDs" p_ci_gated_precond "$TF"
 # OWNER (draft state): RED until the minted deploy token id replaces the nil placeholder (CI cannot know the live id).
 if grep -qF "\"$NIL_ID\"" <<<"$(eff "$TF" | grep -E '^[[:space:]]*deploy_service_token_ids[[:space:]]*=')"; then
   bad "Q8: placeholder deploy token id still committed (FILL-AT-PHASE-3.1)"
@@ -609,6 +644,8 @@ mtf q_appacct 's = s.replace("resource \"cloudflare_zero_trust_access_applicatio
 check_not "MQ6b: an account-scoped deploy app fails Q4" p_gated_app "$SBX/q_appacct.tf" deploy deploy 24h
 mtf q_noprecond 's = s.replace("length(local.deploy_service_token_ids) > 0", "true", 1)' || bad "M-landing: q_noprecond"
 check_not "MQ7: dropping the UUID precondition fails Q7" p_gated_precond "$SBX/q_noprecond.tf"
+mtf q_ci_noprecond 's = s.replace("length(local.ci_ssh_service_token_ids) <= 2", "true", 1)' || bad "M-landing: q_ci_noprecond"
+check_not "MQ7b (#10582): dropping the ci_ssh <=2 precondition fails Q7b" p_ci_gated_precond "$SBX/q_ci_noprecond.tf"
 
 # Q12: ONE table. The filter's access_family_table (evaluated by jq, so the static side reads what the gate reads) must
 # list exactly the Access app/policy addresses declared in apps/web-platform/infra/**/*.tf: every `resource` block of the
