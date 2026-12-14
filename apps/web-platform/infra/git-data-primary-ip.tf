@@ -11,8 +11,11 @@
 #     cannot reach hcloud_server.git_data, which stays an operator-applied exclusion.
 #     plugins/soleur/test/terraform-target-parity.test.ts pins that (refClosure has no
 #     hcloud_server.*).
-#   - assignee_type = "server" is the only type Hetzner offers; the assignment happens when the
-#     replace's new server references this IP, and ignore_changes = [assignee_id] keeps the
+#   - In hetznercloud/hcloud 1.63.0, assignee_type is deprecated/optional when assignee_id is
+#     unset and the provider returns "unassigned" on create (setting assignee_type = "server"
+#     without assignee_id triggers an inconsistent-result error; #14198). The assignment happens
+#     when the replace's new server references this IP (transitioning assignee_type from
+#     "unassigned" to "server"), and ignore_changes = [assignee_id, assignee_type] keeps the
 #     per-merge plan a no-op after that.
 #   - auto_delete = false: a server replace must never delete the address (the next host
 #     takes it). delete_protection + prevent_destroy: removing the IP releases the pin, so it
@@ -21,7 +24,6 @@
 resource "hcloud_primary_ip" "git_data_v4" {
   name              = "soleur-git-data-ipv4"
   type              = "ipv4"
-  assignee_type     = "server"
   auto_delete       = false
   delete_protection = true
   location          = var.location
@@ -32,7 +34,7 @@ resource "hcloud_primary_ip" "git_data_v4" {
 
   lifecycle {
     prevent_destroy = true
-    ignore_changes  = [assignee_id]
+    ignore_changes  = [assignee_id, assignee_type]
   }
 }
 
