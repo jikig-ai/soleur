@@ -147,7 +147,7 @@ describe("opencode credential gauntlet — env shape (CI arm, synthetic builder 
   });
 
   it("decoy absent from argv, sanitized errors, and every file under the tenant roots", () => {
-    const roots = createOpencodeTenantRoots(root, "tenant-1");
+    createOpencodeTenantRoots(root, "tenant-1");
     const argv = buildOpencodeRunArgs({ model: route().modelId, message: "hi" });
     expect(argv.join(" ")).not.toContain(DECOY);
     const err = sanitizeOpencodeError(Object.assign(new Error(`failed ${DECOY}`), { code: "x" }));

@@ -202,8 +202,8 @@ describe("opencode launcher spawn contract (codex launcher mirror)", () => {
   it("#14182 kill escalation is latched: repeated kill() sends SIGTERM once", async () => {
     const child = {
       stdin: { write: vi.fn((_c: string, cb?: () => void) => cb?.()) },
-      stdout: (async function* () { await new Promise(() => undefined); })(),
-      stderr: (async function* () { await new Promise(() => undefined); })(),
+      stdout: (async function* () { await new Promise(() => undefined); yield* []; })(),
+      stderr: (async function* () { await new Promise(() => undefined); yield* []; })(),
       kill: vi.fn(() => true),
       once: vi.fn(), on: vi.fn(),
     };
@@ -243,7 +243,7 @@ describe("opencode launcher spawn contract (codex launcher mirror)", () => {
     const child = {
       stdin: { write: vi.fn((_c: string, cb?: () => void) => cb?.()) },
       stdout: (async function* () { yield "x\n"; })(),
-      stderr: (async function* () { throw new Error("stderr iterator exploded"); })(),
+      stderr: (async function* () { yield* []; throw new Error("stderr iterator exploded"); })(),
       kill: vi.fn(() => true),
       once: vi.fn(), on: vi.fn(),
     };
@@ -264,8 +264,9 @@ describe("opencode launcher spawn contract (codex launcher mirror)", () => {
       stdout: (async function* () {
         yield "first\n";
         await new Promise(() => undefined);
+        yield* [];
       })(),
-      stderr: (async function* () { await new Promise(() => undefined); })(),
+      stderr: (async function* () { await new Promise(() => undefined); yield* []; })(),
       kill: vi.fn(() => true),
       once: vi.fn(), on: vi.fn(),
     };

@@ -35,12 +35,11 @@ export const OPENCODE_SUBSCRIPTION_PROVIDER_IDS = Object.freeze([
 /** The ONE auth-mode union (#14181): billing model and credential source are
  *  the same "byok" | "model1" vocabulary, spelled once here. */
 export type OpencodeAuthMode = "byok" | "model1";
+export type OpencodeCredentialShape = "env" | "proxy";
 export type OpencodeBillingModel = OpencodeAuthMode;
 export type OpencodeCredentialSource = OpencodeAuthMode;
 export type OpencodeRegisterCellState =
   | "CONFIRMED" | "UNVERIFIED" | "SENT" | "EXCLUDED" | "UNKNOWN";
-export type OpencodeCredentialShape = "env" | "proxy";
-
 /** Typed coded error (#14181) — replaces `Object.assign(Error,{code})` casts. */
 export interface OpencodeCodedError extends Error {
   readonly code: string;

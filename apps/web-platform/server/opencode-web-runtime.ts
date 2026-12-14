@@ -1,7 +1,6 @@
 import { spawn } from "child_process";
 import { composeReviewedEngineFactories } from "./agent-engine-adapter-composition";
 import {
-  createOpencodeAuthBoundary,
   createOpencodeRunTransport,
   type OpencodeAuthBoundary,
   type OpencodeAuthProvider,
@@ -218,6 +217,6 @@ export function createOpencodeWebEngineFactoriesForBinding(
     throw opencodeError("persisted OpenCode auth mode is invalid", "opencode_auth_mode_invalid");
   }
   const authMode = options.binding.authMode;
-  const { binding, ...runtime } = options;
+  const { binding: _binding, ...runtime } = options;
   return createOpencodeWebEngineFactories({ ...runtime, authMode });
 }
