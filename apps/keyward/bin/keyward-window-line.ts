@@ -163,7 +163,9 @@ export async function checkCommitRecipient(commit: string, d: Pick<Deps, "run" |
   const mine = await sha256Hex(recipient);
   if (mine !== pinned[0]) {
     d.err(`pinned recipient_sha256 at ${commit}: ${pinned[0]}\nyour identity's recipient_sha256:   ${mine}\n`);
-    throw new AdminError("the recipient pinned in this commit is not your identity's: do not open a window; nothing printed");
+    throw new AdminError(
+      'the recipient pinned in this commit is not your identity\'s: do not open a window; nothing printed. This is a breach trigger (git-data-luks-cutover-5274.md "Breach-triage trigger"): run bun apps/keyward/bin/keyward-admin.ts lock --lock-key --reason "recipient mismatch", then open an incident',
+    );
   }
 }
 

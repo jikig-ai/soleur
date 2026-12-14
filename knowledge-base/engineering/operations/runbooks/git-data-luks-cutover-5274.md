@@ -2183,19 +2183,22 @@ this host ships no journal and has no SSH fallback.
 | `open` | `luksOpen` refused the passphrase — a mis-rotation | `doppler configs logs --project soleur --config prd_git_data` (the config audit log: when a secret last changed; `doppler activity` takes no `--project`) for when the secret last changed | **DO NOT REPLACE.** `doppler configs logs rollback <log_id> --project soleur --config prd_git_data` with the id from the logs read — and only if the change was out-of-band: `doppler_secret.git_data_luks_key` is Terraform-managed (`git-data-luks.tf`), so a `-replace=random_password.git_data_luks` rotation re-converges to the NEW value on the next create-path apply. A replace with the wrong passphrase dies at the birth heredoc's `luks_open` and leaves the host dark. |
 | `identity` | The mapper is open but backed by a device other than the pin — a stale pin after a volume swap | `GET /v1/servers/{id}` attached volume ids vs the pin | Correct the pin in the payload, then replace. A host-config change is delivered by replace, never in place. |
 | `target` | `/etc/fstab` names the mapper zero times or more than once — a bad #8211 cutover | The rendered payload's fstab line, as for `config` | A payload defect. Fix, then replace. |
-| `mount` | The mount unit failed. `detail` carries the mount unit's journal tail | Read `detail` | `wrong fs type … bad superblock` is **filesystem damage**: the lever is the GitHub rehydration route named in the `header` row, NOT a replace. If `detail` reads `result=timeout` with the mount journal EMPTY, read the `luks_reopen_ok` rows first: a forced full e2fsck (`pass=2`) on a large error-flagged volume can exceed `TimeoutStartSec=300` while PID 1's mount completes, and the next attempt then reads `noop` — silently, so the fatal is never contradicted. A unit/payload defect is a payload fix plus a replace. |
+| `mount` | The mount unit failed. `detail` carries the mount unit's journal tail | Read `detail` | `wrong fs type … bad superblock` is **filesystem damage**: the lever is the GitHub rehydration route named in the `header` row, NOT a replace. If `detail` reads `result=timeout` with the mount journal EMPTY, read the `luks_reopen_ok` rows first: a forced full e2fsck (`pass=2`) on a large error-flagged volume can exceed `TimeoutStartSec` (430 since B-2) while PID 1's mount completes, and the next attempt then reads `noop` — silently, so the fatal is never contradicted. A unit/payload defect is a payload fix plus a replace. |
 | `identity-mount` | The target is mounted from something that is not the mapper | Read `detail` — it names the actual source | Same split as `mount`: damage → the GitHub rehydration route (not yet automated); payload defect → fix and replace. |
-| `emit` | The store is OPEN AND MOUNTED — this row is not a store fault. The success emitter returned a STRUCTURAL rc (2, or 126/127 = absent/not executable) after a real reopen; a transient rc=1 is tolerated and never reaches here. **This row is DARK by construction**: the reporter ships through the same emitter, so no `action=emit` event can arrive. The unit exits 3 and `RestartPreventExitStatus=3` keeps it `failed` (a retry would take the silent noop branch and erase the fault). | What an agent sees: at birth, `luks_reopen_unit=no` in `boot_complete` (the boolean requires `ActiveState=active`); after a reboot, the ABSENCE of a `luks_reopen_ok` row where one is due, with no `luks_reopen` fatal either | A payload defect in the emitter, and an urgent one: every LATER failure on this host would be silent too. Fix the payload, then replace. Do NOT touch the volume — the data path is healthy. |
+| `emit` | The store is OPEN AND MOUNTED — this row is not a store fault. The emitter returned a STRUCTURAL rc (2, or 126/127 = absent/not executable) after a real reopen, for the `luks_reopen_ok` row or (checked here, after the mount, since B-2's D-1) for the `luks_reopen_fallback` row sent at the decision point; a transient rc=1 is tolerated and never reaches here. **This row is DARK by construction**: the reporter ships through the same emitter, so no `action=emit` event can arrive. The unit exits 3 and `RestartPreventExitStatus=3` keeps it `failed` (a retry would take the silent noop branch and erase the fault). | What an agent sees: at birth, `luks_reopen_unit=no` in `boot_complete` (the boolean requires `ActiveState=active`); after a reboot, the ABSENCE of a `luks_reopen_ok` or `luks_reopen_fallback` row where one is due, with no `luks_reopen` fatal either | A payload defect in the emitter, and an urgent one: every LATER failure on this host would be silent too. Fix the payload, then replace. Do NOT touch the volume — the data path is healthy. |
 | `unit` | The script never ran: `doppler run` failed, exec failed, or the unit hit its start timeout. Key on `result=` (`exit-code` / `timeout` / `signal` / `start-limit-hit`) and `rc=`; `detail` carries the doppler CLI's own error line | `doppler configs --project soleur` (the config exists) and `doppler configs logs --project soleur --config prd_git_data` (the config audit log: when a secret last changed; `doppler activity` takes no `--project`) (when the token was last used) — both read-only CLI reads needing no host access | A token/config fault is corrected in Doppler; no replace. A `timeout` against a healthy Doppler is a slow boot, which the bounded restarts cover — `restarts=` on the next success row records that it recovered. **An ABSENT `/etc/default/git-data-doppler` lands here, not on `config`:** the unit's `EnvironmentFile=-` makes a missing file a no-op rather than an error, so `DOPPLER_TOKEN` is unset and `doppler run` dies before the script reaches a phase. The off-host check is the same rendered-payload read as the `config` row — a `write_files` entry that failed to render leaves no file at all. |
-| `reopened` | Not a failure. The mapper was closed and is now open and mounted — the ordinary post-reboot success | — | None. Emitted at `info` on `luks_reopen_ok`; `restarts=` says whether a transient blip was absorbed |
+| `reopened` | Not a failure. The mapper was closed and is now open and mounted — the ordinary post-reboot success | — | None. Emitted at `info` on `luks_reopen_ok` after the mount when keyward opened it or the host is unenrolled (exit 19); a Doppler open after any other keyward outcome is `luks_reopen_fallback` (error, sent at the decision point, B-2). `restarts=` says whether a transient blip was absorbed |
 | `mounted` | Not a failure. The mapper was already open and the target was not mounted — a retry after a failed mount job | — | None, unless it repeats: a mapper open with the target unmounted at every boot means the mount unit is failing for another reason |
 | `noop` | Not a failure. Open and mounted already — the birth case, where the runcmd heredoc has just done both | — | None; this path emits nothing at all. In a REHEARSAL after a reset it is a FAIL (see below) |
 
 **Success and no-op rows.** `action=reopened` (the mapper was closed and is now open and mounted)
 and `action=mounted` (it was open, the target was not mounted) are emitted at `info` on stage
-`luks_reopen_ok`, which is deliberately routed by NO Sentry rule — the fatal router has no
-`level` condition, so routing it would page on every healthy reboot. `action=noop` (open and
-mounted already, the birth case) emits nothing at all. Read the success rows with:
+`luks_reopen_ok`, which no stage rule routes — the fatal router has no `level` condition, so
+routing the stage would page on every healthy reboot. Since B-2 a `luks_reopen_ok` row means open
+AND mounted (it is sent after `identity-mount`, review ruling D-1, ADR-341), and on `label=prd` a row tagged
+`kw_warn=1` (swap present, or exit 19 `reason=local_not_enrolled`) pages
+`git-data-keyward-hygiene`. `action=noop` (open and mounted already, the birth case) emits
+nothing at all. Read the success rows with:
 
 ```bash
 doppler run -p soleur -c prd -- bash scripts/sentry-issue.sh --host-events soleur-git-data --stage luks_reopen_ok \
@@ -2627,14 +2630,15 @@ these is seen:
   chain outside the embedded roots), or the daily watcher's chain probe failing on a certificate
   outside the embedded roots: either one can mean an interception of the key-release path;
 - (keyward B-2) a `recipient_sha256` mismatch: the window helper refusing because the commit's pinned
-  recipient does not match the operator's identity, or a replace readback whose recipient hash is not
-  the pinned one, which can mean R was escrowed to a key the operator does not hold;
+  recipient does not match the operator's identity, which can mean R would be escrowed to a key the
+  operator does not hold;
 - (keyward B-2) any `keyward_unpaired_replace` row (Sentry `git-data-keyward-unpaired`) that the
   operator did not dispatch, or whose `unpaired_reason` does not explain it.
 
 For the keyward triggers, record the incident in `knowledge-base/legal/breach-register.md` through
-`/soleur:incident`, run `keyward-admin lock --lock-key` first (it stops every release; the Doppler
-path still opens the volume), and do not open a new window until the cause is understood.
+`/soleur:incident`, run `bun apps/keyward/bin/keyward-admin.ts lock --lock-key --reason "<trigger>"`
+first (it stops every release; the Doppler path still opens the volume), and do not open a new window
+until the cause is understood.
 
 Before any repository exists, a leaked root key already reaches the host's own Doppler token
 (`prd_git_data`, #6167). Once repositories exist, a leak is likely an Art. 33 event (ADR-220 D4).
@@ -2682,9 +2686,9 @@ by the step named, and the values in `<…>` come only from that CI output. `win
 <!-- lint-infra-ignore start: operator-typed keyward custody acts (ADR-341, binding brief); an agent prints these and never runs them -->
 | # | When | Act | Command |
 |---|---|---|---|
-| O3 | After the first green scheduled run of `scheduled-keyward-host-watch.yml` | Rung-2 rehearsal | `bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin`, type the `window` line it prints, then dispatch `git-data-rung2-rehearsal.yml` (`confirm=REHEARSE-GIT-DATA`, `dry_run=false`). At the replace arm, type the second-window command the job prints. Within 24 h of boot #2's enroll: `pass show keyward/age-identity \| bun apps/keyward/bin/keyward-admin.ts ack-recovery --label rehearsal --expect-r-sha256 <r_sha256> --expect-age-r-sha256 <age_r_sha256>` with the values the rehearsal prints. See `git-data-rung2-rehearsal.md` "keyward on the rehearsal host". |
+| O3 | After the first green scheduled run of `scheduled-keyward-host-watch.yml` | Rung-2 rehearsal | `bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin`, type the `window` line it prints, then dispatch `git-data-rung2-rehearsal.yml` (`confirm=REHEARSE-GIT-DATA`, `dry_run=false`). At the replace arm the job prints `bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin`: run it, then type the window line it prints (D-3: the helper derives `--expect-kek` and `--discard-unacked-recovery` from keyward's status). Within 24 h of boot #2's enroll: `pass show keyward/age-identity \| bun apps/keyward/bin/keyward-admin.ts ack-recovery --label rehearsal --expect-r-sha256 <r_sha256> --expect-age-r-sha256 <age_r_sha256>` with the values the rehearsal prints. See `git-data-rung2-rehearsal.md` "keyward on the rehearsal host". |
 | O4 | After the rehearsal | Evidence PR | Merge the evidence PR (the rung-2 evidence file and the ledger rows' measured `pqc_evidence`). |
-| O5 | After O4, with B-3 deployed and testers given the notice | First prd window and replace | Dispatch `git-data-host-replace`. When its log prints `polling window-open` it also prints the primary IPv4 and `bun apps/keyward/bin/keyward-window-line.ts --label prd --pin-ipv4 <ip> --commit <sha>`. Run that helper, then type the `window` line it prints. The job sees the window and applies. |
+| O5 | After O4, with B-3 deployed and testers given the notice | First prd window and replace | Dispatch `git-data-host-replace`. When its log prints `polling window-open` it also prints the primary IPv4 and `bun apps/keyward/bin/keyward-window-line.ts --label prd --pin-ipv4 <ip> --commit <sha>`. Run that helper, then type the `window` line it prints. The job sees the window and applies. A `plan_only=true` dispatch prints the same IPv4 and helper line in a run that completes without applying. |
 | O6 | Inside O5's maintenance slot | Verification reboot | Dispatch `git-data-host-reboot.yml` (`confirm=REBOOT-GIT-DATA`); it reboots through the Hetzner API and waits for `luks_reopen_ok unlock_path=keyward`. |
 | O7 | After O5's readback | Acknowledge R | `pass show keyward/age-identity \| bun apps/keyward/bin/keyward-admin.ts ack-recovery --label prd --expect-r-sha256 <r_sha256> --expect-age-r-sha256 <age_r_sha256>`, values only from the replace job's readback printout. |
 <!-- lint-infra-ignore end -->
@@ -2694,18 +2698,26 @@ by the step named, and the values in `<…>` come only from that CI output. `win
 - **`verdict=no_window`.** No `prd` window opened within 20 minutes. Re-dispatch and open the window
   while the job polls. If keyward itself is unreachable and the host must be replaced anyway, the
   only bypass is `unpaired_replace=true` with an `unpaired_reason` that starts with the confirm word
-  `UNPAIRED-REPLACE:` followed by why. It sends the audit to Sentry (pages
-  `git-data-keyward-unpaired`) and Better Stack first, refuses `verdict=audit_unsent` if no audit
-  sink took it, and restarts slice C's 14-day clock. The new host then opens through Doppler only.
+  `UNPAIRED-REPLACE:` followed by why. An override run reads the window once, not for 20 minutes
+  (D-7): if you still want the replace paired, open the window before dispatching. Without an open
+  window it sends the audit to Sentry (pages `git-data-keyward-unpaired`) and Better Stack first;
+  one sink failing writes `::error UNAUDITED` and proceeds, both failing refuse
+  `verdict=audit_unsent`. It restarts slice C's 14-day clock, and the new host opens through Doppler
+  only.
 - **`verdict=asset_missing`.** A pinned asset (the `keyward-host` binary for the active arch or a
   liveness file) is not published or does not match its pin. Re-run the publish workflow for it
   (`keyward-host.yml` on main, or `publish-git-data-assets.yml`) and re-dispatch.
 - **`verdict=pin_unreadable`.** The job could not read the primary IPv4 from Hetzner. Fix the read
   (token, API) and re-dispatch; never type an address from anywhere else.
+- **`verdict=b3_rule_unreadable`.** The Sentry rule list could not be read (HTTP other than 200, or a
+  body that is not an array). On 401 or 403 rotate `SENTRY_ACTIONS_RO_TOKEN`; otherwise wait out the
+  Sentry outage, or, if users are locked out now, dispatch with the typed `unpaired_replace` override,
+  which bypasses this verdict too (D-2) and sends the audit before apply, tagged `b3_rule=unreadable`.
 - **`verdict=b3_absent` or `verdict=b3_unverifiable` (the T5 deadlock exits).** The running web image
-  lacks B-3's `git-data-availability.ts`, or the `git-data-unavailable` rule is not live and enabled,
-  or either could not be read. Nothing bypasses this, by design (PR-C8): a git-data replace without
-  B-3 shows users a broken state instead of the unavailable notice. The exits are on the web side:
+  lacks B-3's `git-data-availability.ts`, the `git-data-unavailable` rule is missing, disabled or
+  listed twice, or the running build could not be verified from `/health` (unreachable, no 40-hex
+  `build_sha`, or not on `main`). Nothing bypasses these, by design (PR-C8, kept by D-2): a git-data
+  replace without B-3 shows users a broken state instead of the unavailable notice. The exits are on the web side:
   if web was rolled back past B-3, roll web forward (a release that contains B-3) and re-dispatch;
   if the rule is missing or disabled, restore it through `apps/web-platform/infra/sentry/` (its
   apply runs on merge) and re-dispatch; if web itself is down, recover web first. A bypass would be
@@ -2717,6 +2729,22 @@ Every keyward failure on the host opens the volume from Doppler in the same boot
 `git-data-keyward`; users see no outage. Read the row's `fallback_class` and `fallback_reason` and
 look them up in the README's exit-code table. An enroll failure row (`keyward_enroll`, `op=` names
 the step) leaves the host unenrolled; the repair is a new window plus a replace, never SSH.
+
+The info rows (`luks_reopen_ok`, `keyward_enroll_ok`) page only on `label=prd` and only when tagged
+`kw_warn=1`, through `git-data-keyward-hygiene`: swap present, `keyslots` at 16 or more (enroll row),
+or a reopen that found the host unenrolled (exit 19 `reason=local_not_enrolled`: a failed birth
+enroll or an unpaired replace; repair is a window plus a replace). The row's `swap`, `keyslots` or
+`reason` tag names which one.
+
+### When `git-data-boot-fatal` names `keyward_host_dl` or `liveness_fetch`
+
+The host is up and serving: both fetch stages are non-blocking and the volume opens from Doppler.
+**Do not replace in a hurry.** `keyward_host_dl` means no `keyward-host` binary was installed, so the
+host is unenrolled and every later reopen falls back (`luks_reopen_fallback fallback_reason=binary_absent`,
+paged). `liveness_fetch` means the liveness timer was never armed, so the
+`soleur-git-data-host-prd` heartbeat is blind. Check the asset (`keyward-host.yml` or
+`publish-git-data-assets.yml` publish run, and that the prerelease asset matches its pin), fix and
+re-publish it, then plan a replace with a `prd` window in a maintenance slot.
 
 ### Rollback
 
@@ -2733,7 +2761,13 @@ the step) leaves the host unenrolled; the repair is a new window plus a replace,
   then a replace. The keyslot added at enrollment stays in the LUKS header (add-only; slice C's
   `retire` removes it).
 - **Untargeted local applies are out of bounds.** This root is CI-only; no workflow gate can see a
-  local apply, so none is a rollback path.
+  local apply, so none is a rollback path. The printed break-glass full-apply texts say to abort if
+  the plan replaces `hcloud_server.git_data` or touches `hcloud_volume.git_data_luks` or
+  `hcloud_primary_ip.git_data_v4` (only `apply_target=git-data-host-replace` may, D-9).
+- **Between merge and O4.** The merge changes the template hash, so the rung-2 interlock refuses
+  every git-data replace until O4's evidence PR lands (as in "The rung-2 emergency-replace gap").
+  If the host is lost in that gap, revert B-2 (as "Before O5" above): the reverted template matches
+  the committed rung-2 evidence again, so the replace route opens, on the Doppler-only template.
 
 ## References
 

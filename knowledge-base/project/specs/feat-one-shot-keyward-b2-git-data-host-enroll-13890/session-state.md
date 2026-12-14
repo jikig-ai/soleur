@@ -46,3 +46,8 @@
 - Head 550b574970 pushed; draft PR #14129. Commits A, D, C, B, R, E, D3a (issue sink dropped; the job token is read-only), census row.
 - gdpr-gate: 88 paths, 0 matched, no findings. The affected gate falls back to the full battery (runner-changed), so CI is the battery under the heavy-load constraint.
 - Next: soleur:review on #14129 (full panel, code class) → fix-round → QA → compound → ship.
+
+## Review phase progress (2026-12-14)
+- PANEL_SHA c6e0417a6c. Design pass (arch+simp) + 11-seat panel all returned. Ledger: .git/worktrees/<wt>/review-ledger.md (K1-K7); dissents D-1..D-10 in review-dissents.md -> CTO ruling pending; legal rows -> CLO pending.
+- Fix agents running: K5 (TS), K6 (Go). Remaining clusters K1-K4, K7 wait on CTO rulings.
+- O1 (operator writes apps/keyward/host/recipient.txt) blocks merge per plan line 815; D-6 proposes a required check enforcing it.

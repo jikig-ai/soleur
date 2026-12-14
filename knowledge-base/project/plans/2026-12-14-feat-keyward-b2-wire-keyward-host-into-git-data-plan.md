@@ -183,6 +183,16 @@ Full text: `knowledge-base/project/specs/feat-one-shot-keyward-b2-git-data-host-
 | T11 | Fold in #13942 entirely; close it. |
 | T12 | One PR; evidence PR after the rehearsal; `--key-slot` deferred to slice C; split only if review round 1 > 3 P1/P2. The CTO's "`Ref` not `Closes`" is a User-Challenge to the operator's stated scope: the plan keeps `Closes #13762`, `Closes #13890` per the brief and files a tracking issue for the post-merge acts (decision-challenges row T12a). |
 
+**Amended 2026-12-14 (review, PR #14129).** These review rulings (full text in `decision-challenges.md` D-1 to D-10) supersede the sections below where they differ:
+
+- **D-1:** only `luks_reopen_fallback` is sent at the decision point (its emit rc checked after `identity-mount`); both `luks_reopen_ok` rows are sent after `identity-mount`, so `luks_reopen_ok` means mounted. The rung-2 reboot arm reads both stages.
+- **D-2:** a failed Sentry rule read is `b3_rule_unreadable`, bypassable by the typed override (audited, `b3_rule=unreadable`); the build-file arm, the `/health` arms and a missing, disabled or duplicated rule stay no-bypass. This PR merges only after B-3 (#13975) is merged and deployed (the holds section below).
+- **D-4:** the override audit has two sinks, Sentry and Better Stack (D3a): one failing writes `::error UNAUDITED` and proceeds; both failing refuse `audit_unsent`. No GitHub-issue sink.
+- **D-5:** the reboot interlock bound is 4,850 s, not 1,700 s (for the pass test and `retry_at`); below it only an enroll row for that server passes.
+- **D-6:** a case in the required `test` check fails unless `recipient.txt` is non-empty and the pin file has exactly three well-formed lines with no all-zero hash, so the merge waits on O1 and the pin.
+- **D-7:** an override run reads `window-open` once instead of polling 20 minutes; an open window still proceeds paired.
+- **D-9:** the printed break-glass full-apply texts gain the abort clause for `hcloud_server.git_data`, `hcloud_volume.git_data_luks` and `hcloud_primary_ip.git_data_v4`.
+
 ## Proposed Solution
 
 ### 1. Recipient, pin and publish (`apps/keyward/host`, `keyward-host.yml`)
@@ -192,7 +202,7 @@ Full text: `knowledge-base/project/specs/feat-one-shot-keyward-b2-git-data-host-
 - **Filled-slot PR mode.** On `pull_request`, the `repro` job builds in release mode when `recipient.txt` is non-empty, so `repro-compare` compares release bytes across ubuntu-24.04 and 22.04, and a new step requires byte equality with the committed pin and prints the expected pin to `$GITHUB_STEP_SUMMARY`. With an empty slot it keeps today's `--check` mode.
 - **`chain-probe` job** runs `go test -tags liveprobe -run TestLiveChain ./internal/wire` (the D2 probe, T9).
 - **`publish` job** (push to main and `workflow_dispatch` only, with `if: github.ref == 'refs/heads/main'`; `needs: [vuln, repro, repro-compare, luks, chain-probe]`; job-level `permissions: contents: write`; `environment: release-publish` (D2: main-only branch policy, no secrets, ADR-241 D2 precedent; `infra-privileged` rejected because it holds four Doppler tokens); `concurrency: keyward-host-publish-<tag>`): (C6) downloads the `repro` job's release-mode artifacts (on push to main `repro` runs in release mode with `cache: false`, explicit `GOPROXY`/`GOSUMDB` and the verified toolchain, D5) and runs `sha256sum -c` against `apps/keyward/host/keyward-host.sha256` from the checked-out commit (never a hash a prior job wrote); a mismatch fails before any release call; the D5 "release builds run only in the publish job" assumption in `build.sh` is updated in the same PR. Then (C5) `scripts/lib/publish-pinned-release.sh <tag> <expected-sha256-file> <file>...`: read tag, delete stale drafts, `create --draft --prerelease`, upload, `edit --draft=false --prerelease --latest=false`; an existing tag downloads and `sha256sum -c`, exit 0 on match, fail on mismatch. The workflow's top-level `permissions: contents: read` stays.
-- **#13942 fold-in (T11):** `enroll.go` refuses at phase `enrolled` when `age_r` is empty or differs from the pending body's (kept-file reason, new test in `internal/enroll`); comment fixes in `build.test.sh`, `census_test.go`, `main_test.go`; README and ADR-341 wording; CQA-V1 (`knowledge-base/marketing/content-strategy.md` #13672 row) and CQA-V2 (2026-12-10 keyward-host learning count).
+- **#13942 fold-in (T11):** `enroll.go` refuses at phase `enrolled` when `age_r` is empty or differs from the pending body's (kept-file reason, new test in `internal/enroll`); comment fixes in `build.test.sh`, `census_test.go`, `main_test.go`; README and ADR-341 wording; CQA-V1 (the `knowledge-base/marketing/content-strategy.md` #13672 row; that row was removed on main by #13979, so there is nothing left to edit) and CQA-V2 (2026-12-10 keyward-host learning count).
 
 ### 2. Liveness assets (T1)
 
@@ -268,7 +278,7 @@ Each command below is printed verbatim by the PR body and by the relevant workfl
 |---|---|---|---|
 | O1 | Before merge, on this branch | Recipient commit | The operator writes their own `age1pq1…` recipient (from their act-1 record) into `apps/keyward/host/recipient.txt` and commits it. The GitHub web editor on this branch is enough. Then compares a hash derived from the identity, not from the file: `pass show keyward/age-identity \| age-keygen -y \| tr -d '\n' \| sha256sum` against the `recipient_sha256` the filled-slot CI job prints (catches a recipient from the wrong identity; whether `age-keygen -y` reads stdin is verified in the work phase, else the printed command uses a temporary file). |
 | O2 | Merge | Merge authorization | Merging runs the per-merge apply, which creates `hcloud_primary_ip.git_data_v4` (about EUR 0.50/month) and nothing on the git-data server; `keyward-host.yml` publishes the binary; `publish-git-data-assets.yml` publishes the liveness assets. |
-| O3 | After the watcher's first green scheduled run | Rung-2 rehearsal | `bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin` and run the `window` line it prints (after the first rehearsal the label holds a KEK, so `--expect-kek` and possibly `--discard-unacked-recovery` are needed; the helper decides from signed `status`: no `.labels[]` entry means no KEK and no recovery, an `error` entry means stop), then dispatch `git-data-rung2-rehearsal.yml` (confirm `REHEARSE-GIT-DATA`, `dry_run=false`). At its replace arm the workflow prints: `bun apps/keyward/bin/keyward-admin.ts window --label rehearsal --minutes 30 --no-pin --expect-kek --discard-unacked-recovery`. Within 24 h of the last rehearsal enroll (keyward `/health` degrades for every label after 24 h unacked): `pass show keyward/age-identity \| bun apps/keyward/bin/keyward-admin.ts ack-recovery --label rehearsal --expect-r-sha256 <r_sha256> --expect-age-r-sha256 <age_r_sha256>`, values from the rehearsal's readback, which the rehearsal's evidence step prints with the ack deadline (S11). |
+| O3 | After the watcher's first green scheduled run | Rung-2 rehearsal | `bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin` and run the `window` line it prints (after the first rehearsal the label holds a KEK, so `--expect-kek` and possibly `--discard-unacked-recovery` are needed; the helper decides from signed `status`: no `.labels[]` entry means no KEK and no recovery, an `error` entry means stop), then dispatch `git-data-rung2-rehearsal.yml` (confirm `REHEARSE-GIT-DATA`, `dry_run=false`). At its replace arm the workflow prints `bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin` and "then run the window line it prints" (D-3: the helper derives `--expect-kek` and `--discard-unacked-recovery` from keyward's status). Within 24 h of the last rehearsal enroll (keyward `/health` degrades for every label after 24 h unacked): `pass show keyward/age-identity \| bun apps/keyward/bin/keyward-admin.ts ack-recovery --label rehearsal --expect-r-sha256 <r_sha256> --expect-age-r-sha256 <age_r_sha256>`, values from the rehearsal's readback, which the rehearsal's evidence step prints with the ack deadline (S11). |
 | O4 | After the rehearsal | Evidence PR | Merge the evidence PR the agent opens (the rung-2 evidence file and the ledger row's measured `pqc_evidence`). |
 | O5 | After O4, with B-3 deployed (T5 refuses otherwise) and testers given the Variant 0 notice | First prd window and replace | Dispatch `git-data-host-replace` (no IP input). When the job log prints `polling window-open` (it polls up to 20 min), it also prints the live primary IPv4 and the exact helper command `bun apps/keyward/bin/keyward-window-line.ts --label prd --pin-ipv4 <ip> --commit <github.sha>` (C1). Run that helper (it refuses if the commit's pinned `recipient_sha256` does not match your own identity, D4): it calls signed `status` and prints the exact `window --label prd --minutes 30 [--expect-kek] [--discard-unacked-recovery] --pin-ipv4 <ip>` line and never runs it (PR-D1). Then run the printed `window` line. The `git_data_primary_ipv4` output in the merge apply summary (copied into the tracking issue's O5 row by the post-merge agent) is the same address, for reference. |
 | O6 | Inside O5's maintenance slot | Verification reboot | Dispatch `git-data-host-reboot.yml` (new, §5b; confirm word `REBOOT-GIT-DATA`); it reboots through the Hetzner API and waits for `luks_reopen_ok unlock_path=keyward` from the host. |
@@ -326,7 +336,7 @@ Local gate for every phase: the ratchet lane (`PREPUSH_LANE_CONDITIONAL_TIMEOUT=
 - `scripts/encryption-posture-ledger.json`
 - `knowledge-base/engineering/architecture/diagrams/model.c4` (+ regenerated outputs), `knowledge-base/engineering/architecture/decisions/ADR-341-off-provider-authenticated-key-release-for-git-data-luks.md`
 - `knowledge-base/engineering/operations/runbooks/git-data-rung2-rehearsal.md`, `git-data-luks-cutover-5274.md`, `apply-web-platform-infra-job-rationale.md`
-- `knowledge-base/operations/expenses.md`, `knowledge-base/marketing/content-strategy.md` (CQA-V1), `knowledge-base/project/learnings/2026-12-10-keyward-host-review-converged-when-the-bad-state-became-unrepresentable.md` (CQA-V2)
+- `knowledge-base/operations/expenses.md`, `knowledge-base/marketing/content-strategy.md` (CQA-V1; not edited: #13979 removed the row), `knowledge-base/project/learnings/2026-12-10-keyward-host-review-converged-when-the-bad-state-became-unrepresentable.md` (CQA-V2)
 
 ## Scope Check
 
@@ -418,7 +428,9 @@ Per-class impact once B-2 wires the client (CPO C1, updated for B-2's pinned dea
 | keyward-host binary missing or failed its sha256 at birth (GitHub down, bad asset) | the birth stage fails and pages; the reopen path never needs the binary to open via Doppler (CPO C2 widened) | next attended replace |
 | liveness feeder missing (moved out of `user_data`, T1) | nothing at first; host-liveness monitoring blind | its fetch failure pages at birth; the `soleur-git-data-host-prd` heartbeat (born paused, `arming_pending`) catches absence once armed |
 | prd window expired mid-replace (CPO N4) | nothing beyond the window; host unenrolled, Doppler opens | enroll waits up to 1,500 s, so a new window in that time completes it; after that, a new window plus a host replace (D3; the key-bearing enroll runs only at birth, and a later boot only reprints or signals `local_not_enrolled`, C3); `--minutes 30` always |
-| keyward unreachable when the replace is dispatched (CPO N1) | a recovery replace is not blocked | typed `unpaired_replace` override pages and resets slice C's clock (T4) |
+| keyward unreachable when the replace is dispatched (CPO N1) | a recovery replace is not blocked; the override run reads the window once, so it adds no 20-minute poll (D-7) | typed `unpaired_replace` override; its audit goes to two sinks before apply, Sentry (pages `git-data-keyward-unpaired`) and Better Stack: one failing writes `::error UNAUDITED` and proceeds, both failing refuse `audit_unsent` (D3a, D-4); resets slice C's clock (T4) |
+| Sentry rule list unreadable when the replace is dispatched (D-2) | a recovery replace is not blocked by an instrument outage | the same typed override bypasses `b3_rule_unreadable` with its audit; B-3's build-file check still applies |
+| Doppler down at a reboot | the store stays closed and git-data is unavailable (the B-3 notice) even with keyward healthy: the reopen unit runs under `doppler run`, so keyward is never asked | `luks_reopen` fatal (`action=unit`) pages; the restart ladder and the hourly timer reopen once Doppler is back; no replace. Slice C removes the dependency |
 | `ack-recovery` never done | nothing in phase 1; the next replace needs `--discard-unacked-recovery` | `keyward_enroll_ok` re-emits the fields every boot and the readback script re-prints the command (T7) |
 | keyslots accumulate (R1 add-only) | nothing until ~29 slots, then every boot falls back | `keyslots>=16` warns through `git-data-keyward-hygiene`; slice C `retire` |
 | unplanned reboot while keyward is down | up to 60 s (135 s worst) of extra unavailability outside a window | accepted; the B-3 `git-data-unavailable` alert drives the tester message |
@@ -524,7 +536,7 @@ tasks:
     services: reads the Hetzner server id and Better Stack reopen/enroll rows; writes one Hetzner reboot action (verify only)
     next: nothing automatic; prints unlock_path, reason, unlock_ms or the ack-recovery line
     human_reentry: operator-dispatched only; cancel the run; a refused run prints retry-after time
-    dedupe: concurrency group git-data-state serializes with replaces, plus a refusal precheck (birth under 1,700 s with no enroll row) and an action-finished-time filter so a poll never counts rows from an earlier boot
+    dedupe: concurrency group git-data-state serializes with replaces, plus a refusal precheck (birth under 4,850 s with no enroll row, D-5) and an action-finished-time filter so a poll never counts rows from an earlier boot
     source_dedupe: not a ticket source
 ```
 
@@ -578,8 +590,9 @@ tasks:
 | Lib exits 0 having checked zero assets | RED: the lib asserts the asset count equals the module's (own dispatch) |
 | Override set without `unpaired_reason` | refuse |
 | Override set while B-3 absent | refuse `b3_absent` |
-| Override set and all three audit sinks (Sentry, Better Stack, GitHub issue) fail | refuse `audit_unsent` |
-| Override set and only Sentry fails | proceed with the UNAUDITED annotation and one action-required issue |
+| Override set while the Sentry rule read fails (D-2) | proceed past `b3_rule_unreadable` after the audit, tagged `b3_rule=unreadable` |
+| Override set and both audit sinks (Sentry, Better Stack) fail | refuse `audit_unsent` |
+| Override set and only Sentry fails | proceed with the UNAUDITED annotation (D3a: no issue sink) |
 | `build_sha` from `/health` is not an ancestor of `origin/main`, or fails `^[0-9a-f]{40}$` | refuse `b3_unverifiable` |
 | A new step inlines `${{ inputs.* }}` inside a `run:` body | census RED |
 
@@ -691,6 +704,8 @@ Added by deepen-plan (Phase 4.55). Three operations in B-2 touch the serving git
 |---|---|---|---|
 | Merge (per-merge apply) | none | No | Creates only `hcloud_primary_ip.git_data_v4` (`assignee_type = "server"`, `ignore_changes = [assignee_id]`, unassigned until the next replace). `hcloud_server.git_data` stays in `OPERATOR_APPLIED_EXCLUSIONS`, so the per-merge plan cannot touch the server; Guard 7 and the new parity describe block reject any per-merge `hcloud_server.git_data` change. Zero-downtime by construction, no reboot. |
 | O5 first prd replace | git-data host (every user's repos, via web sessions) | Yes, bounded | The `public_net` change to the primary IP, the new `user_data` (keyward-host, enroll, dual-path reopen) and the asset fetches all need a new host: `hcloud_server` `user_data` changes force a replace (no `ignore_changes` on git-data `user_data`). A zero-downtime path was evaluated and is not available: the git-data LUKS volume is a single Hetzner volume that attaches to one server at a time, so blue-green (provision new, drain, cut over) cannot hold the data on two hosts, and rolling or expand-contract does not apply to a singleton host. Residual downtime is accepted under these bounds: (1) it runs only in the announced maintenance slot after the Variant 0 tester notice (CPO); (2) it runs only with B-3 live (T5), so during the gap the web app shows the git-data-unavailable state and saves never overwrite newer work; (3) the window is the existing replace route's: delete, create, boot-completion poll, pin-load (the readback runs after pin-load so it adds no user downtime); `git_data_host_replace` `timeout-minutes` rises from 50 to 80 only to cover the pre-apply window poll, which happens before the delete and costs no downtime; (4) per-stage verification: plan-shape gate (`server_replaced == 1`), boot-completion signal, pin-load, then `luks_reopen_ok`/`keyward_enroll_ok` readback; (5) rollback is the Rollback section's revert-and-replace, and keyward failure at boot falls back to Doppler inside the same boot (no extra downtime, B11). Operator sign-off: the O5 dispatch itself (operator-typed, production-mutating authorization). |
+| Merge until O4 (rung-2 gap) | git-data replace route | No outage, but no replace | The merge changes the template hash, so the rung-2 interlock refuses every git-data replace until O4's evidence PR merges. If the host is lost in that gap, the recovery is a revert of B-2: the reverted template matches the committed evidence again (B-2 does not touch the evidence file), so the replace route opens on the Doppler-only template (cutover runbook, Rollback). Keep the gap short: the rehearsal runs right after merge. |
+| Unplanned reboots after O5 (phase 1) | git-data host | Yes, as today, plus the unlock | Every non-birth boot runs `keyward-host unlock` before the Doppler fallback. Healthy keyward adds the row's `unlock_ms` (one release plus the argon2id open). Unreachable keyward adds up to 135 s (60 s deadline, 60 s `OpenGrace`, kill grace) before Doppler opens the volume. A Doppler outage fails the reopen whatever keyward does (see User-Brand Impact). No zero-downtime alternative exists for a reboot of a singleton host. |
 | O6 verification reboot | git-data host | Yes, short | A Hetzner reboot is the property under test (reopen after a non-birth boot) and cannot be replaced by a zero-downtime operation. Bounded by bundling it inside O5's maintenance slot (CPO), refused while the birth enroll may still run, gated on the rehearsal's measured reboot evidence (`unlock_ms`); if the host does not return, host-down monitors page and the remedy is the replace route. |
 <!-- lint-infra-ignore end -->
 
@@ -721,17 +736,26 @@ The `[prod-unmeasured]` tag lives in `knowledge-base/legal/public-security-claim
   - `scheduled-keyward-host-watch.yml` is a scheduled GitHub workflow with a Sentry heartbeat: add its edges per the scheduled-workflow convention (`github -> cloudflare` chain probe, `github -> sentry` heartbeat if the convention requires it) and update `plugins/soleur/test/c4-count-parity.test.sh` counts.
   - Regenerate with `scripts/regenerate-c4-model.sh`; `plugins/soleur/test/c4-model-freshness.test.sh` and the canonical tests gate it. The renderer warning in the keyward comment (`cloudflare -> sentry` plus `founder -> cloudflare` drops the containers view) is respected: B-2 adds no `cloudflare -> sentry` edge.
 
+## Operator Holds
+
+- Hold: merge #14129 after B-3 is merged and deployed
+  Gate: pr-merged 13975
+
+## Class R Checks
+
+Unverified: prod /health build_sha contains apps/web-platform/server/git-data-availability.ts (B-3 deployed per D-2; re-read immediately before merge), other: B-3 #13975 is not merged and this review-fix session reads no production endpoint; the pre-merge session writes the Checked: line, 2026-12-14T03:39Z
+
 ## Acceptance Criteria
 
 ### Pre-merge
 
-- [ ] `apps/keyward/host/recipient.txt` holds the operator's recipient, committed by the operator (O1); no agent commit touches it.
-- [ ] No all-zero placeholder pin remains (a required test fails while it does, A5); `apps/keyward/host/keyward-host.sha256` equals the filled-slot job's printed pin; CI's filled-slot comparison is green on both runner images (`keyward-host.yml` repro-compare + filled-slot step).
+- [ ] The merge waits on O1 and the pin, enforced by the D-6 test in the required `test` check (fails unless `recipient.txt` is non-empty and `keyward-host.sha256` has exactly three well-formed lines with no all-zero hash): `apps/keyward/host/recipient.txt` holds the operator's recipient, committed by the operator (O1); no agent commit touches it.
+- [ ] No all-zero placeholder pin remains (the same D-6 test, A5); `apps/keyward/host/keyward-host.sha256` equals the filled-slot job's printed pin; CI's filled-slot comparison is green on both runner images (`keyward-host.yml` repro-compare + filled-slot step).
 - [ ] `keyward-host.yml` has `chain-probe` and `publish` jobs; `publish` `needs` every verify job, is the only job with `contents: write`, and runs only on push to main or dispatch (workflow test).
 - [ ] `scripts/lib/publish-pinned-release.sh` and its stub-`gh` test cover create, matching existing tag, mismatching existing tag, stale draft; both `publish-git-data-assets.yml` and the `keyward-host.yml` `publish` job call it (C5); `publish` checks the `repro` artifacts against the committed pin before any release call (C6).
 - [ ] `bash apps/web-platform/infra/git-data-userdata-budget.sh --json --min-headroom 512` exits 0 on the real render; a padded render exits non-zero (budget suite).
 - [ ] The module reads the keyward-host sha from the pin file by `regex()` and the liveness pins by `filesha256()`; no hand-copied hash exists (static test).
-- [ ] `git-data-luks-reopen.test.sh` runtime arm covers exit codes 0, 2, 10-19, 124, 137 and a missing binary, each with exactly one emission (Guard 4); the static arm pins `--deadline 60s`, `timeout -k 5 130`, `TimeoutStartSec=430` with the A2 arithmetic, the emit-at-decision point (row sent before mount/identity phases; restart after a fallback takes the `mounted`/`noop` branch with no duplicate decision row), and the `late_open`/`already_open`/`preopened` tags (C4).
+- [ ] `git-data-luks-reopen.test.sh` runtime arm covers exit codes 0, 2, 10-19, 124, 137 and a missing binary, each with exactly one emission (Guard 4); the static arm pins `--deadline 60s`, `timeout -k 5 130`, `TimeoutStartSec=430` with the A2 arithmetic, the D-1 emit points (`luks_reopen_fallback` at the decision point with its rc checked after `identity-mount`, `luks_reopen_ok` after `identity-mount`; a restart takes the `mounted`/`noop` branch with no duplicate row), and the `late_open`/`already_open`/`preopened` tags (C4).
 - [ ] `keyward-enroll.test.sh` covers the enrolled (`</dev/null`) and unenrolled paths, EPIPE tolerance, field tags and the `kw_warn` threshold; the per-boot unit runs only the reprint and exits 0 silently without `enrolled.json` (no key read; C3), the birth path runs only with `--birth`, `server_id` tags; the unit has `Type=exec`, `RuntimeMaxSec=1700`, `After=git-data-luks-reopen.service`, no `TimeoutStartSec`/`LimitMEMLOCK`/`MemoryMax`/`User=`.
 - [ ] The key-form census (Guard 5) passes; `git-data-luks-reopen-failure.service` still reads `GIT_DATA_LUKS_KEY` (T8).
 - [ ] `scripts/lib/git-data-keyward-preconditions.sh` rows (Guard 3) pass, including the census that every job whose `-target`/`-replace` set names `hcloud_server.git_data` (or that applies the root untargeted) calls it after the plan and destroy-guard steps and immediately before the anchor/apply step, or is listed in the commented exemption set (the rehearsal).
@@ -742,7 +766,7 @@ The `[prod-unmeasured]` tag lives in `knowledge-base/legal/public-security-claim
 - [ ] `scheduled-keyward-host-watch.yml` carries the gate-override marker, LIST-endpoint dedupe and a heartbeat step with `continue-on-error: true`; its test passes.
 - [ ] `git-data-rung2-rehearsal.yml` refuses without a green scheduled watcher run within 48 h and requires `keyward_enroll_ok` plus a keyward reboot in its evidence; Guard 6 passes.
 - [ ] `git-data-host-reboot.yml` and its test pass.
-- [ ] #13942 items 1-4 and CQA-V1/V2 fixed; `enroll.go` test rows pass.
+- [ ] #13942 items 1-4 and CQA-V2 fixed; `enroll.go` test rows pass. CQA-V1 cannot be fixed here: its target row (#13672 in `content-strategy.md`) was removed on main by #13979, so ship records CQA-V1 as void against #13942 when it closes that issue.
 - [ ] ADR-341 amendment, C4 edges (regenerated; freshness and count-parity green), README, runbooks (incl. the breach-triage routing and the T5 deadlock exits) and expenses row updated; `article-30-register.md` PA-36 amendment (effective at O5) and the `compliance-posture.md` Keyward DPA line added (gdpr-gate).
 - [ ] `workflow-file-size.test.ts` green for `apply-web-platform-infra.yml` (488,000 B ceiling); ADR-231 addendum records before/after `wc -c`; the comment above `APPLY_WEB_PLATFORM_INFRA_CEILING_BYTES` updated (counter re-armed at 485,000 after slice 3); slice 4 taken here only if the file reaches 485,000 (C10).
 - [ ] `python3 scripts/lint-infra-no-human-steps.py --changed` clean; ratchet lane green locally; CI's required `test` check green on the pushed head.
@@ -796,7 +820,7 @@ CPO sign-off 2026-12-14: approved with conditions C1-C4 (carried; C1 table updat
 4. Exit 19 → one `luks_reopen_ok unlock_path=doppler reason=local_not_enrolled` info row.
 5. Enroll wrapper with `enrolled.json` present → binary called with `</dev/null`, no Doppler read, `keyward_enroll_ok` row with all fields.
 6. Enroll wrapper `--birth`, binary exits before reading stdin → wrapper reports the binary's result, not a pipe failure.
-7. Preconditions: window closed, 503, timeout, primary-IP read fails (`pin_unreadable`), missing asset, B-3 file absent, rule disabled, `/health` unreachable (`b3_unverifiable`), override with and without reason, override with B-3 absent still refuses, `plan_only` runs the static checks once and exits 0.
+7. Preconditions: window closed, 503, timeout, primary-IP read fails (`pin_unreadable`), missing asset, B-3 file absent, rule disabled, `/health` unreachable (`b3_unverifiable`), override with and without reason, override with B-3 absent still refuses, override past `b3_rule_unreadable` sends the audit first (D-2), an override run reads the window once (D-7), `plan_only` runs the static checks once and exits 0.
 8. Readback: rows from an old server id or before apply start are ignored; a fresh row prints the exact `ack-recovery` command; no row → exit 0 with the re-run line.
 9. Publish: new tag publishes; existing matching tag exits 0; existing mismatching tag fails; stale draft deleted first.
 10. Watcher: an existing open issue with the same title → no new issue; a different finding → one new issue; chain-probe failure → error check-in.
@@ -805,14 +829,14 @@ CPO sign-off 2026-12-14: approved with conditions C1-C4 (carried; C1 table updat
 13. `enroll.go`: phase `enrolled` with empty `age_r` or a mismatched `age_r` refuses and keeps the file.
 14. Per-boot enroll unit without `enrolled.json` exits 0 silently with no Doppler or key read; with it, runs the reprint with `</dev/null`.
 15. Reopen tags: `late_open`, `already_open`, and `preopened` on the `mounted` branch.
-16. Reopen emits at the decision point; a restart after a post-decision mount failure produces no second decision row (at most one `unlock_path=preopened` info row).
-17. Reboot workflow: refuses while the birth is under 1,700 s old with no enroll row (prints retry-after); green only on a positive row count after the Hetzner action's finished time; `readback` mode reboots nothing.
+16. Reopen (D-1): `luks_reopen_fallback` is sent at the decision point, `luks_reopen_ok` only after `identity-mount`; a restart after a post-decision mount failure produces no second keyward or fallback row (at most one `unlock_path=preopened` info row).
+17. Reboot workflow: refuses while the birth is under 4,850 s old with no enroll row (D-5) (prints retry-after); green only on a positive row count after the Hetzner action's finished time; `readback` mode reboots nothing.
 18. Primary-IP merge-apply plan shape (Guard 7): IP `create`, server untouched; the parity describe block reds on a per-merge `hcloud_server.git_data` target.
 
 ## Dependencies & Risks
 
 - **B-3 (PR #13975)** must merge and deploy before O5; T5 enforces it. Its Sentry rule name `git-data-unavailable` and file `apps/web-platform/server/git-data-availability.ts` are the keys; if B-3 renames either before merge, update T5's keys.
-- **Operator O1** blocks Phase 8 and the merge.
+- **Operator O1** blocks Phase 8 and the merge (the D-6 test fails until O1 and the pin land).
 - **State lock ordering** (enroll holds the flock up to 1,500 s): enroll runs `After=` the reopen unit; a test pins it.
 - **Single-use windows / unacked recovery:** the rehearsal's replace arm and any second prd replace before ack need `--discard-unacked-recovery` (printed by the workflow).
 - **Primary IP vs the replace gate:** `ignore_changes = [assignee_id]` plus a gate fixture row; verify against a real plan in the work phase.
@@ -820,7 +844,7 @@ CPO sign-off 2026-12-14: approved with conditions C1-C4 (carried; C1 table updat
 - **Workflow size:** all new logic in sourced libs; `workflow-file-size.test.ts` gates it.
 - **Window expiry:** in `git_data_host_replace` (no reviewer) the poll starts at dispatch; in `git_data_host_create` (reviewer-gated) it starts after approval, right before apply.
 - **Unverified (Context7 quota):** `hcloud_primary_ip` argument set and `public_net` replace semantics on provider `~> 1.49`; verified with `terraform validate` and a plan in the work phase.
-- **Unverified by the CTO:** the boot-poll shape (20 × 30 s), argon2id ~2 s per slot on cpx22 (the rehearsal's `unlock_ms` measures it).
+- **Unverified by the CTO:** the boot-poll shape (20 × 30 s), argon2id ~2 s per slot on cpx22. The rehearsal's `unlock_ms` is the stand-in: the wall time of the whole `keyward-host unlock` run (lock, one release round trip, `cryptsetup open` over the slots it tries) on a cpx22 like prd, so an upper bound rather than a per-slot figure; argon2id memory (OOM risk) is not measured.
 - **Expenses:** EUR ~0.50/month from the merge apply until the replace releases the auto-assigned IP; the row is already approved (`approved-not-billing`).
 
 ### What the merge does to production (every workflow whose push paths match B-2's files)

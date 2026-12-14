@@ -131,8 +131,9 @@ artifact as sensitive.
 
 Since B-2 the rehearsal host boots the pinned `keyward-host` binary under the label `rehearsal`
 (ADR-341 amendment 2026-12-14). A real run adds four keyward facts to the evidence, and two
-keyward custody acts by you. Nothing here pages for the label `rehearsal`: every keyward Sentry
-rule filters on `label=prd`.
+keyward custody acts by you. Of the git-data Sentry rules only `git-data-boot-fatal` pages for the
+label `rehearsal` (its birth stages, any label); every keyward rule filters on `label=prd`. See
+"Paging during the rehearsal" below.
 
 **Before dispatch.**
 
@@ -159,13 +160,22 @@ rule filters on `label=prd`.
 | Step | Passes when |
 |---|---|
 | Boot #1 enrolled through keyward | a `keyward_enroll_ok` row, label `rehearsal`, from this server after this apply (waits up to 26 minutes) |
-| The reboot opened through keyward | the reopen row after the reset carries `unlock_path=keyward`; its `unlock_ms` goes into the evidence. A Doppler fallback fails the run |
+| The reboot opened through keyward | the reopen row after the reset (`luks_reopen_ok`, sent once the store is mounted) carries `unlock_path=keyward`; its `unlock_ms` goes into the evidence. A `luks_reopen_fallback` row fails the run and names its class |
 | Boot #2 enrolled in the second window | a `keyward_enroll_ok` row from the new server after the replace apply, within 30 minutes. A failure row or no row (no second window) fails the run, and teardown still destroys the host |
 
 **The second window (replace arm).** Boot #1's window is single-use. Before the replace arm spends
-its host, the job prints the exact second-window command (`--expect-kek
---discard-unacked-recovery --minutes 30`, because boot #1 left a KEK and an unacknowledged R).
-Type it as printed; this is a custody act and stays operator-typed.
+its host, the job prints `bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin`:
+run it, then type the window line it prints. The helper reads keyward's signed status and adds
+`--expect-kek` and `--discard-unacked-recovery` when boot #1 left a KEK and an unacknowledged R
+(D-3), so a wrong flag cannot refuse the window and waste the host. This is a custody act and stays
+operator-typed.
+
+**What `unlock_ms` measures.** It is the wall time of the whole `keyward-host unlock` run on the
+reboot: the state lock, one signed release round trip, and `cryptsetup open`, whose cost is the
+argon2id derivation for each keyslot it tries. The rehearsal host is the same server type as prd
+(`cpx22` default in both roots), so this is the plan's stand-in for the argon2id cost: an upper
+bound, not a per-slot figure. Memory is not measured: a cryptsetup killed for memory would show up
+as a `luks_reopen_fallback` row with `fallback_class=cryptsetup`, not as a number.
 
 **After boot #2: acknowledge within 24 hours.** On success the job prints the exact
 `ack-recovery` line and the ack deadline (enroll + 24 h). Run it before the deadline: an
