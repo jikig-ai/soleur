@@ -1,19 +1,19 @@
 ---
 title: Soleur
 seoTitle: "Soleur — Your AI Engineering Department | An AI CTO for Your SaaS"
-description: "An AI CTO that ships, fixes and maintains your SaaS. You approve every production release in your own GitHub repo. Beta: 3 to 5 SaaS founders, EU or US."
+description: "An AI CTO and AI engineering team that ships, operates and maintains your SaaS. You approve every production release. Beta for 3 to 5 SaaS founders."
 layout: base.njk
 permalink: index.html
-date: 2026-12-13
-last_updated: 2026-12-13
+date: 2026-12-14
+last_updated: 2026-12-14
 summaryCounts: computed
 hideNewsletter: true
 ---
 
-    <!-- Hero (homepage-hero-ai-engineering-department.pen, approved 2026-12-13) -->
+    <!-- Hero (homepage-hero-ai-engineering-department.pen, updated 2026-12-14, #14090) -->
     <section class="landing-hero">
       <h1>Your AI Engineering Department</h1>
-      <p class="hero-sub">The technical co-founder you never had to hire: an AI CTO that ships, fixes and maintains your SaaS. You approve every production release before it ships and keep everything you own.</p>
+      <p class="hero-sub">The technical co-founder you never had to hire: an AI CTO and AI engineering team that ships, operates and maintains your SaaS. You approve every production release before it ships and keep everything you own.</p>
       <div class="hero-cta">
         <a href="/pricing/#apply" class="btn btn-primary plausible-event-name=Hero+Apply+Click">Apply as a Beta Tester</a>
         <a href="#how-it-works" class="btn btn-secondary">How it works <span aria-hidden="true">&darr;</span></a>
@@ -63,12 +63,15 @@ hideNewsletter: true
             <p class="how-step-body">Watches your app and fixes what breaks, with your approval. During beta the Soleur team responds Mon&ndash;Fri, CET business hours.</p>
           </li>
         </ol>
-        <p class="how-steps-more"><a href="/ai-cto/">What the AI CTO does, and what it never does <span aria-hidden="true">&rarr;</span></a></p>
+        <div class="how-steps-cta">
+          <a href="/pricing/#apply" class="btn btn-primary">Apply as a Beta Tester</a>
+          <p class="how-steps-more"><a href="/ai-cto/">What the AI CTO does, and what it never does <span aria-hidden="true">&rarr;</span></a></p>
+        </div>
       </div>
     </section>
 
     <!-- Not ready yet: one quiet line for beta updates (Buttondown, tag beta-updates) -->
-    <section class="beta-updates-line" aria-labelledby="beta-updates-label">
+    <section class="beta-updates-line" id="beta-updates" tabindex="-1" aria-labelledby="beta-updates-label">
       <form class="newsletter-form waitlist-form beta-updates-form" id="homepage-beta-updates"
         action="https://buttondown.com/api/emails/embed-subscribe/{{ site.newsletter.username }}"
         method="post">
@@ -80,7 +83,7 @@ hideNewsletter: true
         <input type="hidden" name="embed" value="1" />
         <input type="hidden" name="tag" value="beta-updates" />
         <div class="honeypot-trap" aria-hidden="true">
-          <input type="text" name="url" tabindex="-1" autocomplete="off" />
+          <input type="text" name="sol_b7k2" tabindex="-1" autocomplete="off" />
         </div>
         <button type="submit" class="btn btn-secondary">Get beta updates</button>
         <p id="beta-updates-privacy" class="newsletter-privacy">Occasional Soleur beta updates by email. Unsubscribe any time. Sent through Buttondown. <a href="/legal/privacy-policy/">Privacy Policy</a>.</p>

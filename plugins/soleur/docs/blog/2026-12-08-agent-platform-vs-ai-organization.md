@@ -91,7 +91,7 @@ It depends on your job. If you are running a company and need marketing, legal, 
 
 Record a decision in one area, such as a refund policy, then ask for work in another area, such as a marketing page. If the second piece of work respects the first decision without you repeating it, the team shares memory. If not, you are assembling a toolkit.
 
-Running a company alone should not mean doing everything alone. Soleur gives you a full team of AI specialists that learn your business and work together. [Join the waitlist](https://soleur.ai/pricing/#waitlist).
+Running a company alone should not mean doing everything alone. Soleur gives you a full team of AI specialists that learn your business and work together. [Get beta updates](https://soleur.ai/#beta-updates).
 
 <script type="application/ld+json">
 {

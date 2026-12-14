@@ -95,7 +95,7 @@ You cannot personally check everything your AI tools produce. Nobody running a c
 
 It looks like this: checks that behave like a real user, rules tested against thousands of cases you would never think to try, a map of the product that cannot quietly drift, proof when new replaces old, and flakes quarantined instead of retried into silence. And then — the part those four days taught us — reviewers who grade the checks themselves, so a green light means something was actually tested, not merely run.
 
-You stay the decision-maker. What changes is what deciding costs: evidence arrives already examined, and the examiners were examined too. If "what if it's wrong?" is the question keeping you from delegating real work to AI, [join the waitlist](https://soleur.ai/pricing/#waitlist) — this is the system we built to answer it.
+You stay the decision-maker. What changes is what deciding costs: evidence arrives already examined, and the examiners were examined too. If "what if it's wrong?" is the question keeping you from delegating real work to AI, [get beta updates](https://soleur.ai/#beta-updates) — this is the system we built to answer it.
 
 For the technical write-up — every defect named, every fix shown — see [the public tracking record on GitHub](https://github.com/jikig-ai/soleur/issues/10397).
 

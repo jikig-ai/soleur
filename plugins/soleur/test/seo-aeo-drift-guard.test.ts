@@ -1222,7 +1222,7 @@ describe("#3165/#3166/#3167/#3168/#3996 marketing copy invariants", () => {
     const sub = html.match(/<p class="hero-sub">([\s\S]*?)<\/p>/);
     expect(sub, "homepage has a hero-sub line").not.toBeNull();
     const text = sub![1];
-    expect(text).toContain("an AI CTO that ships, fixes and maintains your SaaS");
+    expect(text).toContain("an AI CTO and AI engineering team that ships, operates and maintains your SaaS");
     expect(text, "control sentence scoped to production releases (C2)").toContain(
       "You approve every production release before it ships",
     );
@@ -1967,7 +1967,7 @@ const NEGATES_COVER_RE = /(?:\bnot|\bnever|\bno|n['’]t)\s+(?:\w+\s+){0,2}(?:bu
 const AVAILABILITY_RE =
   /\$\s?\d|\b\d+ dollars\b|per month|\/month|\bplans? (?:start|from)\b|choose a paid|upgrade to|sign up for|subscribe/i;
 const NOT_YET_RE =
-  /coming soon|waitlist|not yet|pre-?launch|\b(?:once|until|when|after)\b[^.]{0,40}\b(?:opens?|launch\w*|(?:is|are) available|(?:is|are) ready)\b/i;
+  /coming soon|waitlist|not yet|pre-?launch|\b(?:once|until|when|after)\b[^.]{0,40}\b(?:opens?|launch\w*|(?:is|are) available|(?:is|are) ready)\b|hand-picked beta|by application(?: only)?|closed beta|invite-only/i;
 const SELLS_NOW_RE =
   /\b(?:no|without) waitlist\b|\bcheckout\b|\bbuy now\b|\b(?:available|open|live) now\b|\bsign up now\b|\bstart (?:today|now)\b/i;
 // No pricing tier has a priority-support line (Solo: email support; Startup: a
@@ -2217,13 +2217,15 @@ const PROBES: Record<string, { re: RegExp; probes: string[]; minAlternatives: nu
   },
   NOT_YET_RE: {
     re: NOT_YET_RE,
-    minAlternatives: 17,
+    minAlternatives: 21,
     probes: [
       "Hosted costs $49, coming soon.", "Hosted costs $49, join the waitlist.", "Hosted costs $49, not yet.",
       "Hosted costs $49, pre-launch.", "Hosted costs $49 once it opens.", "Hosted costs $49 until launch.",
       "Hosted costs $49 when it opens.", "Hosted costs $49 after launch.", "Hosted costs $49 when it is available.",
       "Hosted costs $49 after it is ready.", "Hosted costs $49 when plans are available.",
       "Hosted costs $49 after plans are ready.",
+      "Hosted costs $49, hand-picked beta.", "Hosted costs $49, by application.",
+      "Hosted costs $49, closed beta.", "Hosted costs $49, invite-only.",
     ],
   },
   SELLS_NOW_RE: {
@@ -2361,6 +2363,7 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
       ["Hosted data stays on your machine.", "marketing"],
       ["The hosted version keeps your data safe.", "marketing"],
       ["Hosted plans start at $49 per month.", "marketing"],
+      ["Hosted beta plans start at $49 per month.", "marketing"],
       ["Choose a paid tier for managed infrastructure.", "marketing"],
       ["Upgrade to the hosted version whenever you are ready.", "marketing"],
       ["Hosted plans start at $49 per month, no waitlist.", "marketing"],
@@ -2377,6 +2380,7 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
       ["Hosted plans no longer include Claude usage.", "marketing"],
       ["It runs inside your own Claude Code, so you pay for your own Claude usage.", "marketing"],
       ["The hosted version is coming soon, from $49 per month.", "marketing"],
+      ["The hosted AI Engineering Department is in a hand-picked beta for 3 to 5 SaaS founders by application — no public prices during beta; scope and terms are agreed on a call before any paid work.", "marketing"],
       ["Hosted plans start at $49 per month once the waitlist opens.", "marketing"],
       ["Hosted plans are $49 per month once hosted plans open.", "marketing"],
       ["Join the waitlist for the hosted version.", "marketing"],
@@ -2520,7 +2524,9 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
     for (const label of ["Getting Started", "Pricing"]) {
       const line = llms.find((l) => l.startsWith(`- [${label}]`));
       expect(line, `llms.txt ${label} entry present`).toBeDefined();
-      expect(line!, `llms.txt ${label} entry says coming soon`).toMatch(/coming soon/i);
+      expect(line!, `llms.txt ${label} entry says hand-picked beta`).toMatch(/hand-picked beta/i);
+      expect(line!, `llms.txt ${label} entry says by application`).toMatch(/by application/i);
+      expect(line!, `llms.txt ${label} entry retires coming soon`).not.toMatch(/coming soon/i);
     }
   });
 
@@ -2576,8 +2582,10 @@ describe("#9579 Guard 1 — hosted-claims copy (no Claude-plan wording on hosted
       { page: "pricing/index.html", question: "Do I keep my code, cloud and domains?", phrase: "in your own name" },
       { page: "pricing/index.html", question: "I have a developer. Is there something they can use today?", phrase: "BSL 1.1" },
       { page: "ai-cto/index.html", question: "How do I approve changes?", phrase: "pull request in your own GitHub repo" },
-      { page: "getting-started/index.html", question: "What is the difference between the hosted version and self-hosted?" },
-      { page: "getting-started/index.html", question: "How much does Soleur cost?" },
+      { page: "getting-started/index.html", question: "What do I need to run Soleur?", phrase: "hand-picked beta" },
+      { page: "getting-started/index.html", question: "What is the difference between the hosted version and self-hosted?", phrase: "hand-picked beta" },
+      { page: "getting-started/index.html", question: "How much does Soleur cost?", phrase: "hand-picked beta" },
+      { page: "compare/soleur-vs-cursor/index.html", question: "How does pricing compare between Cursor and Soleur?", phrase: "hand-picked beta" },
     ];
     for (const { page, question, phrase } of rows) {
       const html = readSite(page);

@@ -14,7 +14,7 @@
 
 import { describe, test, expect, beforeAll } from "bun:test";
 import { resolve, join } from "path";
-import { existsSync, readFileSync } from "fs";
+import { existsSync, readdirSync, readFileSync } from "fs";
 import { builtSite, REPO_ROOT, tagAttrs as attrs } from "./lib/built-site";
 import { tagsOf, visibleText } from "./lib/visible-text";
 
@@ -176,7 +176,9 @@ describe("apply form on /pricing/ equals the server contract", () => {
     expect(c!.a.get("autocomplete")).toBe("url");
   });
 
-  test("honeypot field is present, hidden from people and skipped by keyboard", () => {
+  test("honeypot field is sol_b7k2 (never url), hidden from people and skipped by keyboard", () => {
+    expect(contract.honeypotField).toBe("sol_b7k2");
+    expect(contract.honeypotField).not.toBe("url");
     const html = readBuilt("pricing/index.html");
     const { controls } = applyFormControls(html);
     const hp = controls.filter((c) => c.a.get("name") === contract.honeypotField);
@@ -188,6 +190,39 @@ describe("apply form on /pricing/ equals the server contract", () => {
     const formStart = html.indexOf(`action="${FORM_ACTION}"`);
     const trap = html.indexOf('class="honeypot-trap" aria-hidden="true"', formStart);
     expect(trap, "honeypot-trap wrapper inside the apply form").toBeGreaterThan(formStart);
+  });
+
+  test("no built HTML form control anywhere on soleur.ai carries name=\"url\" (#14090)", () => {
+    const offenders: string[] = [];
+    const walk = (dir: string, prefix = ""): void => {
+      for (const ent of readdirSync(dir, { withFileTypes: true })) {
+        const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
+        const full = join(dir, ent.name);
+        if (ent.isDirectory()) walk(full, rel);
+        else if (ent.isFile() && ent.name.endsWith(".html")) {
+          const html = readFileSync(full, "utf8");
+          for (const t of tagsOf(html)) {
+            if (t.raw.startsWith("</")) continue;
+            const tn = tagName(t.raw);
+            if (tn !== "input" && tn !== "select" && tn !== "textarea") continue;
+            if (attrs(t.raw).get("name") === "url") offenders.push(`${rel}: ${t.raw}`);
+          }
+        }
+      }
+    };
+    walk(SITE);
+    expect(offenders, offenders.join("\n")).toEqual([]);
+  });
+
+  test("regulated-data question appears before product_name and #beta-updates exists on homepage (#14090)", () => {
+    const pricing = readBuilt("pricing/index.html");
+    const regPos = pricing.indexOf('id="apply-regulated"');
+    const prodPos = pricing.indexOf('id="apply-product-name"');
+    expect(regPos, "#apply-regulated exists").toBeGreaterThan(0);
+    expect(prodPos, "#apply-product-name exists").toBeGreaterThan(0);
+    expect(regPos, "#apply-regulated precedes #apply-product-name").toBeLessThan(prodPos);
+    const home = readBuilt("index.html");
+    expect(home, "homepage exposes #beta-updates anchor").toMatch(/id="beta-updates"/);
   });
 
   test("a single submit button labelled Send application", () => {
