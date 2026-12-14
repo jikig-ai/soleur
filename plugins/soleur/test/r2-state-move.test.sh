@@ -1502,7 +1502,7 @@ assert_eq "$(printf '%s\n' "${S_VALID[@]}")" "$(printf '%s\n' "${W_VALID[@]}")" 
 bad_pins=""
 for v in "${W_VALID[@]}"; do [[ "$v" =~ ^(populated\ [a-z0-9_]+\.[a-z0-9_]+|empty)$ ]] || bad_pins+=" [$v]"; done
 assert_eq "" "$bad_pins" "P4: every pin is 'populated <type>.<name>' or 'empty'"
-dup_pins="$(printf '%s\n' "${W_VALID[@]}" | grep -v '^empty$' | LC_ALL=C sort | uniq -d | tr '\n' ' ')"
+dup_pins="$(printf '%s\n' "${W_VALID[@]}" | grep -v '^empty$' | LC_ALL=C sort | uniq -d | tr '\n' ' ')" || true
 assert_eq "" "$dup_pins" "TD4: no two indices share a populated pin, so a body swap between them cannot validate"
 arr_needle='(?:readonly[ \t]+-a[ \t]+)?" + re.esc''ape('  # split so this line is not a match
 n_arr_parsers="$(grep -cF "$arr_needle" "${BASH_SOURCE[0]}" || true)"
@@ -2330,11 +2330,12 @@ assert_eq 2 "$(grep -cF 'read_object soleur "$MAIN_ID" "$MAIN_SECRET" allow-404'
 a404_fns="$(awk '/^[a-z_]+\(\) \{/ { fn = $1; sub(/\(\)/, "", fn) } /read_object .* allow-404$/ { print fn }' "$WRAPPER" | LC_ALL=C sort | tr '\n' ' ')"
 assert_eq "delete_decide mode_verify_shared " "$a404_fns" "R-4/D4: the allow-404 reads are delete-destination's decision read and shared verify's Soleur read"
 # Q5: the bash floor refuses by name before any bash-5 construct runs.
-floor_line="$(grep -nF 'if ((BASH_VERSINFO[0] < 5)); then' "$WRAPPER" | cut -d: -f1)"
-first_ps="$(grep -nE '(<|>)\(' "$WRAPPER" | grep -vE '^[0-9]+:[[:space:]]*#' | head -1 | cut -d: -f1)"
+floor_line="$(grep -nF 'if ((BASH_VERSINFO[0] < 5)); then' "$WRAPPER" | cut -d: -f1)" || true
+first_ps="$(grep -nE '(<|>)\(' "$WRAPPER" | grep -vE '^[0-9]+:[[:space:]]*#' | head -1 | cut -d: -f1)" || true
 assert_eq 0 "$(tv -n "$floor_line" -a "$(printf '%s\n' "$floor_line" | wc -l)" -eq 1)" "Q5: the wrapper carries one bash >= 5 floor check"
 assert_eq 0 "$(tv "${floor_line:-99999}" -lt "${first_ps:-0}")" "Q5: the floor check precedes the first process substitution (floor=$floor_line first=$first_ps)"
 new_run "Q5-floor" copy-and-prove
+assert_fixture_dir "$RUN"
 sed 's/^if ((BASH_VERSINFO\[0\] < 5)); then$/if ((BASH_VERSINFO[0] < 99)); then/' "$WRAPPER" >"$RUN/floor99.sh"
 assert_eq 1 "$(grep -cF 'if ((BASH_VERSINFO[0] < 99)); then' "$RUN/floor99.sh" || true)" "Q5: the raised-floor copy was built"
 W_SAVED_WRAPPER="$WRAPPER"; WRAPPER="$RUN/floor99.sh"

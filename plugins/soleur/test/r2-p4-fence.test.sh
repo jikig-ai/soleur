@@ -127,6 +127,7 @@ TOKEN_CANARY="dp.st.${NONCE}"
 IDV="$(rand_hex 16)"; SECV="$(rand_hex 32)"
 NEEDLES=("$SECRET_NEEDLE" "$CANARY" "$EMAIL_CANARY" "$TOKEN_CANARY" "$IDV" "$SECV")
 SAYLOG="$SUITE_ROOT/saylog"
+assert_fixture_dir "$SUITE_ROOT"
 : >"$SAYLOG"
 
 # q/render: the quoting the script's --print uses. A word of safe characters prints bare; anything
@@ -480,7 +481,7 @@ listing_cmds() {
     rest="$cmd"
     while :; do
       seg="${rest%% | *}"; seg="${seg% >/dev/null}"
-      case "${seg%% *}" in gh | doppler | git | date) printf '%s\n' "$seg" ;; esac
+      case "${seg%% *}" in gh|doppler|date|git) printf '%s\n' "$seg" ;; esac
       [[ "$rest" == *" | "* ]] || break
       rest="${rest#* | }"
     done
@@ -807,7 +808,7 @@ assert_eq 0 "$(grep -c '^date' "$RUN/log" || true)" "F2.enable-staged.nodate: en
 
 echo "--- overwrite-prd: the verify gate, the gated pipe, the write-time read (UI-2, S5, Q3, AN-6) ---"
 _ow=("$OLD_TFS" "$NEW_TFS" "$HEX")
-_no_set() { [[ ! -s "$RUN/sets" ]] && ! grep -q 'secrets set' "$RUN/log"; }
+_no_set() { if [[ ! -s "$RUN/sets" ]] && ! grep -q 'secrets set' "$RUN/log"; then return 0; fi; return 1; }
 expect_ok "OW.verify: verify printing differ stops at step 1 before any secret is read" chk_stop "$FENCE" overwrite-prd verify-differ 1 "wrapper-differ wrapper_rc=1" 1 "${_ow[@]}"
 assert_eq 0 "$(grep -c 'secrets get' "$RUN/log" || true)" "OW.verify.noget: no secret read after the verify stop"
 expect_ok "OW.verify.final: verify without its receipt line stops at step 1" chk_stop "$FENCE" overwrite-prd verify-no-final 1 missing-line 1 "${_ow[@]}"
@@ -1194,8 +1195,9 @@ td2_mut() {
   TD2_MUT=""
   [[ "$(grep -cF -- "$2" "$_real_wrapper" || true)" == 1 ]] || return 0
   src="$(cat "$_real_wrapper")"
+  assert_fixture_dir "$TD2_DIR"
   TD2_MUT="$TD2_DIR/$1.sh"
-  printf '%s\n' "${src/"$2"/"$3"}" >"$TD2_MUT"
+  printf '%s\n' "${src/"$2"/"$3"}" >"$TD2_DIR/$1.sh"
 }
 # Each mutant rewords one site whose words other modes (or the privileged group) still print; keyed
 # by mode, each must red. relist() is reached only from the privileged modes, so rewording it leaves
