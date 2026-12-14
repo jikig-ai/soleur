@@ -81,4 +81,4 @@
   - `bash scripts/lint-legal-registers.sh`
   - `python3 scripts/lint-encryption-posture.py`
   - `bash scripts/probe-legal-corpus-truth.sh` (must print `CORPUS-OK`)
-- [ ] **5.4** Run `soleur:gdpr-gate` work-exit check (0 Critical findings) and ensure CI's required `test` and `tc-document-sha-guard` checks pass on the pushed head, with PR #14128 body stating Tier 2 T&C + Tier 1/2 non-T&C classifications and citing #14130.
+- [x] **5.4** Run `soleur:gdpr-gate` work-exit check (0 Critical findings) and ensure CI's required `test` and `tc-document-sha-guard` checks pass on the pushed head, with PR #14128 body stating Tier 2 T&C + Tier 1/2 non-T&C classifications and citing #14130.
