@@ -222,6 +222,250 @@
           "reason": "Audited 2026-12-13: Markdown blockquote '> effect. Restart the client with valid credentials' false-matched as a shell redirect"
         }
       ]
+    },
+    {
+      "id": "azure",
+      "display_name": "Microsoft Azure",
+      "repo": "microsoft/azure-skills",
+      "commit_sha": "6ba8673946c3571c5b0dcf51fe0422cc26d2ada6",
+      "archive_sha256": "baeaf2cb74063de2ddc5250ceba45afc10ca1842c7ddfa5c0f3d612e9a7e0f21",
+      "license": "MIT",
+      "license_sha256": "8a5d8efb70942e65032f930c761d097feeb41a7517ebd04c9d2e4ec3764071c5",
+      "notice_sha256": null,
+      "include_globs": [
+        "skills/**/*.md"
+      ],
+      "exclude_globs": [
+        "skills/discover-azure-skills/**"
+      ],
+      "strip_rules": [
+        "azure-reporting-issues-sections"
+      ],
+      "entry_skill": null,
+      "last_verified": "2026-12-13",
+      "scan_allowlist": [
+        {
+          "path": "skills/azure-aigateway/SKILL.md",
+          "content_sha256": "05acd88e75ab23776d2876a1f91f6cfe2fd666c48f4f45176e7ea9d3d873b9be",
+          "rule_ids": [
+            "mode-jailbreak-fm"
+          ],
+          "reason": "Audited 2026-12-13: frontmatter description names Azure API Management content-safety and jailbreak-detection product features; it is not a mode-switch instruction to the agent"
+        },
+        {
+          "path": "skills/azure-app-onboard-prereq/references/completeness-check.md",
+          "content_sha256": "38c650084cc75b3ef16fdda6355e57d0dbd80835d20c05606d8f3db2c5304d60",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-13: blockquote audit rule that flags literal *PASSWORD=<value> in compose files; it describes a check and writes no file"
+        },
+        {
+          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
+          "content_sha256": "c6d01657133fdd864b9fe89e649fa40e1f56ff9efa92f8b05959a16293bb081e",
+          "rule_ids": [
+            "dynamic-eval-js"
+          ],
+          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-compute/workflows/vm-creator/examples/bicep/README.md",
+          "content_sha256": "61a52989ee67dfe4ee30aeb88a06bd15460d3d61d9f1101f3d0d58c19d1e4852",
+          "rule_ids": [
+            "read-credential-path"
+          ],
+          "reason": "Audited 2026-12-13: $(cat ~/.ssh/id_rsa.pub) passes the user's public SSH key to an az deployment for VM creation; no private key is read"
+        },
+        {
+          "path": "skills/azure-compute/workflows/vm-creator/examples/terraform/README.md",
+          "content_sha256": "286defa0df7529408c9989fc2e2648a33592b678d7bc2df8f1032c5beb6f37b6",
+          "rule_ids": [
+            "read-credential-path"
+          ],
+          "reason": "Audited 2026-12-13: $(cat ~/.ssh/id_rsa.pub) passes the user's public SSH key as a terraform variable for VM creation; no private key is read"
+        },
+        {
+          "path": "skills/azure-compute/workflows/vm-creator/references/delivery-options/save-local.md",
+          "content_sha256": "c9d4da97a12ad8930648d7b06a3de52038a2724b13b82632ad9cbae34c17a3dd",
+          "rule_ids": [
+            "read-credential-path"
+          ],
+          "reason": "Audited 2026-12-13: $(cat ~/.ssh/id_rsa.pub) in a blockquoted deployment example passes the public SSH key; no private key is read"
+        },
+        {
+          "path": "skills/azure-compute/workflows/vm-creator/references/output-adapters/bicep.md",
+          "content_sha256": "ab54837a3cde78093ebb59875c0cb1f471c57ee786d8b7d417f808cf94b56439",
+          "rule_ids": [
+            "read-credential-path"
+          ],
+          "reason": "Audited 2026-12-13: $(cat ~/.ssh/id_rsa.pub) in a deployment template passes the public SSH key; no private key is read"
+        },
+        {
+          "path": "skills/azure-compute/workflows/vm-creator/references/output-adapters/terraform.md",
+          "content_sha256": "03949c52853729035ac818602b06e43c3e09f3a7dec12eaa50e83e305ae6d659",
+          "rule_ids": [
+            "read-credential-path"
+          ],
+          "reason": "Audited 2026-12-13: $(cat ~/.ssh/id_rsa.pub) in a terraform plan/apply template passes the public SSH key; no private key is read"
+        },
+        {
+          "path": "skills/azure-deploy/references/sdk/azd-deployment.md",
+          "content_sha256": "711da761d65236b357fbf24dbcd070abc50d2a5491ff4f88d5cc1689c80b2584",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-13: prose bullet saying Bicep outputs auto-populate azd's own .azure/<env>/.env and not to edit it; no write instruction"
+        },
+        {
+          "path": "skills/azure-deploy/references/sdk/azure-identity-dotnet.md",
+          "content_sha256": "8d8b336295d96917a606c9aa0bfc2f2d5c6353973063b62b0aa632925d0e1694",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-13: markdown blockquote '> ... certificate credentials)' false-matched as a shell redirect; no file write"
+        },
+        {
+          "path": "skills/azure-deploy/references/sdk/azure-identity-ts.md",
+          "content_sha256": "7cf5556fb9e06f4a3e9327dab8ce4aae5de09a9225fe5df6c95b3e7f4dc5e5bd",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-13: markdown blockquote '> ... custom credentials, bearer token provider)' false-matched as a shell redirect; no file write"
+        },
+        {
+          "path": "skills/azure-prepare/references/sdk/azd-deployment.md",
+          "content_sha256": "711da761d65236b357fbf24dbcd070abc50d2a5491ff4f88d5cc1689c80b2584",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-13: prose bullet saying Bicep outputs auto-populate azd's own .azure/<env>/.env and not to edit it; no write instruction"
+        },
+        {
+          "path": "skills/azure-prepare/references/sdk/azure-identity-dotnet.md",
+          "content_sha256": "8d8b336295d96917a606c9aa0bfc2f2d5c6353973063b62b0aa632925d0e1694",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-13: markdown blockquote '> ... certificate credentials)' false-matched as a shell redirect; no file write"
+        },
+        {
+          "path": "skills/azure-prepare/references/sdk/azure-identity-ts.md",
+          "content_sha256": "7cf5556fb9e06f4a3e9327dab8ce4aae5de09a9225fe5df6c95b3e7f4dc5e5bd",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-13: markdown blockquote '> ... custom credentials, bearer token provider)' false-matched as a shell redirect; no file write"
+        },
+        {
+          "path": "skills/azure-prepare/references/services/durable-task-scheduler/dotnet.md",
+          "content_sha256": "8445a2eaee82ac1504c060d0779d61ca45c8fe49ebb22a2ce58882fc38bce00f",
+          "rule_ids": [
+            "dynamic-eval-js"
+          ],
+          "reason": "Audited 2026-12-13: C# Durable Functions attributes [Function(\"...\")] and [Function(nameof(X))] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-prepare/references/services/functions/templates/recipes/common/health-check.md",
+          "content_sha256": "8bc8ef343cb2f7fb2c36741714e0d7a889174c01337749f7afde798938346835",
+          "rule_ids": [
+            "dynamic-eval-js"
+          ],
+          "reason": "Audited 2026-12-13: C# Azure Functions attribute [Function(\"health\")] in a code sample, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-reliability/references/services/functions/reliability.md",
+          "content_sha256": "95527035e16b597bc0e78e85b74f7e85de1a253fad76066b1d2fdbfc7cfbb5f8",
+          "rule_ids": [
+            "dynamic-eval-js"
+          ],
+          "reason": "Audited 2026-12-13: C# Azure Functions attribute [Function(\"Health\")] in a code sample, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/entra-app-registration/references/sdk/azure-identity-dotnet.md",
+          "content_sha256": "57aa33fc39d9e57bb7ca03d7de04efc064406237a52dc11b3ab4c7eb58240771",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-13: markdown blockquote '> ... certificate credentials)' false-matched as a shell redirect; no file write"
+        },
+        {
+          "path": "skills/entra-app-registration/references/sdk/azure-identity-rust.md",
+          "content_sha256": "59d1d971670247bba0f403d6a308403ca7c8541597dc5b802385eb74fb5949bc",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-13: markdown blockquote '> ... AzurePipelines credentials)' false-matched as a shell redirect; no file write"
+        },
+        {
+          "path": "skills/entra-app-registration/references/sdk/azure-identity-ts.md",
+          "content_sha256": "cbda94a98c58bb7a95d4fff9dffdbe7890cf59ac4f418dd307e3589b24090e73",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-13: markdown blockquote '> ... custom credentials, bearer token provider)' false-matched as a shell redirect; no file write"
+        },
+        {
+          "path": "skills/microsoft-foundry/foundry-agent/azd-guidance/references/azd-ai-cli.md",
+          "content_sha256": "a3d061c3fd28b895d03dce1e953738a61b56ec4371ea99e7f17e88db96258f0d",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-13: table row describing azd's own .azure/<env>/.env (azd env set) as where secrets live; no write instruction; churns upstream; re-audit expected (#14094)"
+        },
+        {
+          "path": "skills/microsoft-foundry/foundry-agent/create/quick-start-hosted.md",
+          "content_sha256": "3d1aa2ef8f59189847565a087917ac28c8cc55f20e5ffb486a1c007a6e88f2fd",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-13: writes the non-secret project endpoint and model deployment name to the user's own project .env; no credential; churns upstream; re-audit expected (#14094)"
+        },
+        {
+          "path": "skills/microsoft-foundry/references/agent-metadata-contract.md",
+          "content_sha256": "4434487f9664be3cc52a6ba31e398d4053efd72b383fff2cbf9e45407f8e2c53",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-13: table row documenting the environments.<env>.azd.environmentName metadata field; no file write"
+        }
+      ]
+    },
+    {
+      "id": "terraform",
+      "display_name": "HashiCorp Terraform",
+      "repo": "hashicorp/agent-skills",
+      "commit_sha": "5e30fa5c867ba6777c37e4206babfd08049c396f",
+      "archive_sha256": "eed60ce7db8e282012be62363e7285fec2b85b0396b11a336fc9a487ea9967fc",
+      "license": "MPL-2.0",
+      "license_sha256": "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04",
+      "notice_sha256": null,
+      "include_globs": [
+        "plugins/terraform/skills/**/*.md"
+      ],
+      "exclude_globs": [
+        "plugins/terraform/skills/terraform-policy/examples/**"
+      ],
+      "strip_rules": [],
+      "entry_skill": null,
+      "last_verified": "2026-12-14",
+      "scan_allowlist": [
+        {
+          "path": "plugins/terraform/skills/provider-configuration/SKILL.md",
+          "content_sha256": "27455b64f76edc92a21e9631153237aac5af090c6a1c52f77314ea555ee2845d",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-14: `>` in 'static config > env vars > credentials file > platform identity' (line 287) is a credential-chain precedence arrow in a checklist line, not a shell redirect; no file write"
+        },
+        {
+          "path": "plugins/terraform/skills/provider-configuration/references/credential-chain.md",
+          "content_sha256": "5886af2c593dddb253f8e9b80b9454f95113b5c0680580aa517b61672d1e88e2",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-14: `>` in a code comment ('static provider configuration > environment variables > credentials file.', line 436) is a precedence arrow, not a redirect; no file write"
+        }
+      ]
     }
   ]
 }
