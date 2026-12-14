@@ -18,8 +18,9 @@
 #     (never `doppler run`; the gate step reads a fourth name, CF_TUNNEL_ID, for the jump-holder read), applies only a plan the allowlist accepts (a create of a declared address or a no-op), runs every terraform step
 #     in its own working-directory, publishes exactly two marker lines, shreds the plan and mails ops on any non-success.
 #   Properties pinned elsewhere are not repeated here: the gate/bound adjacency, the connector-guard line and BLOCK_A
-#   shape (tests/scripts/test-jump-holder-gate.sh, Guard 2), the Tier-B backend pair precedence (census G1i-ck) and the
-#   endpoint form (plugins/soleur/test/r2-legacy-endpoint-shrink.test.ts).
+#   shape (tests/scripts/test-jump-holder-gate.sh, Guard 2) and the Tier-B backend pair precedence (census G1i-ck). The
+#   endpoint host is pinned here (ROOT.endpoint below: equal to git-data-root-key's; the shrink test keeps the legacy
+#   host out).
 #
 # THE STEP BODIES ARE EXECUTED, NOT RE-DECLARED. The validate, extract, bucket-pre, bucket-post, tfvars, allowlist and
 # publish step bodies are extracted by step id (the extract step by its name, PyYAML) and run with PATH-stubbed terraform/doppler that serve synthesized
@@ -69,6 +70,7 @@
 #   M27  G1     code     a `"terraform" state rm` step (quoted spelling)                     WF.bans
 #   M28  G1     code     an extra (harmless) step in the apply job                           WF.step-set
 #   M29  G1     code     the gate call's `|| exit 1` turned into `|| true`                   WF.gate-body
+#   M30  G1     code     the backend endpoint's 32-hex account label changed                 ROOT.endpoint
 #   H1   harn   code     fail() redefined as a no-op                                         [FATAL] instrument
 #   H2   harn   self     expect_red: pristine must NOT count, M8's mutant MUST, a wrong row id must NOT [FATAL] expect_red
 #   P1   must-PASS       the root's resources in one file, reversed, extra comments/whitespace (child green)
@@ -90,7 +92,7 @@ TUNNEL_TF="${CSK_TUNNEL_TF:-${DIR}/tunnel.tf}"
 INFRA_VALIDATION_WF="${ROOT}/.github/workflows/infra-validation.yml"
 CHILD="${CSK_CHILD:-0}"
 
-MUTANT_FLOOR=39
+MUTANT_FLOOR=40
 
 passes=0
 fails=0
@@ -397,6 +399,37 @@ if [[ "$(fact "$ROOT_FACTS" BACKEND)" == '"web-platform/ci-ssh-key-root/terrafor
   pass "ROOT.backend: one key web-platform/ci-ssh-key-root/terraform.tfstate, no bucket literal (partial), use_lockfile = false, one endpoints line"
 else
   fail "ROOT.backend: backend drifted (key|bucket|key-count|use_lockfile|endpoints)" "$(fact "$ROOT_FACTS" BACKEND)"
+fi
+
+# (CTO ruling 2026-12-14, S1 amended) The endpoint host picks the Cloudflare account, and this root shares
+# git-data-root-key's privileged bucket and GIT_DATA_ROOT_STATE_AWS_* pair, so its host must be the same one. Both
+# values are read from the files at run time; neither host nor account id is written in this suite.
+_backend_endpoint() {  # <.tf file>... -> the one literal https endpoints.s3 value of their backend "s3" block, or nothing
+  python3 -I - "$@" <<'PY' 2>/dev/null
+import re, sys
+t = "\n".join(open(f, encoding="utf-8").read() for f in sys.argv[1:])
+m = re.search(r'^\s*backend\s+"s3"\s*\{', t, re.M)
+if not m:
+    sys.exit(1)
+depth, i = 0, m.end() - 1
+for j in range(i, len(t)):
+    depth += {"{": 1, "}": -1}.get(t[j], 0)
+    if depth == 0:
+        break
+vals = re.findall(r'^\s*endpoints\s*=\s*\{\s*s3\s*=\s*"(https://[^"\s]+)"\s*\}\s*$', t[i:j], re.M)
+if len(vals) != 1:
+    sys.exit(1)
+print(vals[0])
+PY
+}
+cases=$((cases + 1))
+_ep_csk="$(_backend_endpoint "$CSK_DIR"/*.tf)"
+_ep_gd="$(_backend_endpoint "$DIR"/git-data-root-key/*.tf)"
+if [[ -n "$_ep_csk" && -n "$_ep_gd" && "$_ep_csk" == "$_ep_gd" ]]; then
+  pass "ROOT.endpoint: the backend's one literal https endpoint equals git-data-root-key's (same account, bucket and key pair)"
+else
+  fail "ROOT.endpoint: the backend endpoint is missing, not a literal https value, or differs from git-data-root-key's" \
+    "ci-ssh-key-root=${_ep_csk:-<none>} git-data-root-key=${_ep_gd:-<none>}"
 fi
 
 for _a in tls_private_key.ci_ssh doppler_project.ci_ssh doppler_environment.ci_ssh_prd doppler_secret.deploy_ssh_private_key \
@@ -1526,6 +1559,10 @@ PY
   if mutate gate-or-true "$WF" "1/1" 's/^          ci_key_rotation_gate "\$RUNNER_TEMP\/tfplan" || exit 1$/          ci_key_rotation_gate "$RUNNER_TEMP\/tfplan" || true/'; then
     expect_red gate-or-true WF.gate-body CSK_WORKFLOW="$MUTANT"
   fi
+  # M30 the endpoint's account label changed (an all-zero label, not any real account's)
+  if mutate endpoint-label "$CSK_DIR/main.tf" "1/1" 's|^\(    endpoints  *= { s3 = "https://\)[0-9a-f]\{32\}\.|\100000000000000000000000000000000.|' root; then
+    expect_red endpoint-label ROOT.endpoint CSK_ROOT_DIR="$MUTANT"
+  fi
   # H1 fail() redefined as a no-op: the instrument self-test must stop the suite.
   declared=$((declared + 1))
   _h1="$WORK/h1-self.sh"
@@ -1560,11 +1597,11 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
   printf '\n=== ci-ssh-key-root: %d passed, %d failed, %d skipped ===\n\n' "$passes" "$fails" "$skips"
   exit 1
 fi
-# ZERO SLACK (measured 2026-12-13): BASE 102 is the case count of a child run; MUTANTS 61 the parent-only cases (control,
-# P1, 28 code rows x (landing + expect_red), M10's expect_red, H1's two; H2's three are rolled back). Raised in the same
+# ZERO SLACK (measured 2026-12-13, +1/+2 for M30 on 2026-12-14): BASE is the case count of a child run; MUTANTS the parent-only cases (control,
+# P1, 29 code rows x (landing + expect_red), M10's expect_red, H1's two; H2's three are rolled back). Raised in the same
 # edit that adds a row.
-ASSERT_FLOOR_BASE=106
-ASSERT_FLOOR_MUTANTS=61
+ASSERT_FLOOR_BASE=107
+ASSERT_FLOOR_MUTANTS=63
 _floor=$((ASSERT_FLOOR_BASE + ASSERT_FLOOR_MUTANTS * (${CHILD:-0} != 1)))
 if [[ "$cases" -lt "$_floor" ]]; then
   printf '\n[FATAL] assertion floor: only %d assertion(s) ran, floor is %d. Arms were deleted, skipped, or the suite exited early.\n' \

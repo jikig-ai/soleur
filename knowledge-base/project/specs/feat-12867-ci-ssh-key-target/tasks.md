@@ -10,7 +10,7 @@ Plan: `knowledge-base/project/plans/2026-12-13-feat-ci-key-custody-move-plan.md`
 
 ## 2. Root (M1.2)
 
-- [x] 2.1 `main.tf` (partial backend, literal legacy endpoint line, providers), `variables.tf`.
+- [x] 2.1 `main.tf` (partial backend, literal Soleur-account endpoint line, equal to git-data-root-key's, providers), `variables.tf`.
 - [x] 2.2 `key.tf` (key, key secret), `access.tf` (project, environment, token with `duration`, own Access policy, token secrets with `.client_id`).
 - [x] 2.3 Read the SSH application id with a read-only Cloudflare read; commit it with a UUID precondition.
 - [x] 2.4 `.terraform.lock.hcl` via `terraform providers lock` (linux_amd64, parent versions); `validate` on 1.10.5. (The `duration` ForceNew question moved to M3, CTO V3: `providers schema -json` cannot show ForceNew.) (Done by copying the parent lock's exact blocks: `providers lock` resolved the latest versions, not the parent's.)
@@ -30,7 +30,7 @@ Plan: `knowledge-base/project/plans/2026-12-13-feat-ci-key-custody-move-plan.md`
 
 ## 5. Docs (M1.5, last)
 
-- [x] 5.1 Shrink-test ruled member, `CAPS.roots` 11, PROPERTY paragraph.
+- [x] 5.1 Shrink test unchanged from main: the root is on the Soleur host, not a member, `CAPS.roots` stays 10 (S1 amended 2026-12-14).
 - [x] 5.2 AGENTS rule body (budget measured before and after).
 - [x] 5.3 ADR-327 addendum, ADR-320 progress line, C4 edits, runbook lines.
 

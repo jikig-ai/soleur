@@ -17,7 +17,7 @@ Technical forks raised while planning, each ruled by the CTO agent (binding). No
 | R5 validate job | technical | Ruled by CTO agent, 2026-12-13: keep the single job; a job outside the environment cannot plan. |
 | R6 anchored re-mint refusal | technical | Ruled by CTO agent, 2026-12-13: ships in M1, inert until the .pub is committed; verdicts ci_ssh_key_remint_refused and use_remint_arm. |
 | R7 M4 evidence | technical | Ruled by CTO agent, 2026-12-13: the new-credential probe stands in for workspaces-luks-cutover first green; add no-inflight-run scheduled-terraform-drift.yml. |
-| S1 R2 endpoint | technical | Ruled by CTO agent, 2026-12-13: legacy-account endpoint host as a ruled member of r2-legacy-endpoint-shrink (CAPS.roots 11); moves with git-data-root-key in #13199. |
+| S1 R2 endpoint | technical | Ruled by CTO agent, 2026-12-14: Soleur-account endpoint host, the same as git-data-root-key since #14068; not a shrink-test member, CAPS.roots stays 10 - #13199 step 11 made the shared GIT_DATA_ROOT_STATE_AWS_* pair a Soleur-account token and step 8 revoked the legacy pair, so the 2026-12-13 legacy-host ruling (superseded) would fail at init. Dissent: keep a baseline slot so a rollback stays green; rejected, no legacy credential remains. |
 | S2 merge triggers | technical | Ruled by CTO agent, 2026-12-13: accept the release and push-apply triggers, state them in the PR body and merge go, and check zero pending drift first. |
 
 ## Plan-review round 2
