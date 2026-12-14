@@ -264,6 +264,7 @@
 1	apps/web-platform/infra/inngest-wiped-volume-verify.sh
 1	apps/web-platform/infra/inngest-wiped-volume-verify.test.sh
 119	apps/web-platform/infra/key-rotate-workflow.test.sh
+2	apps/web-platform/infra/keyward-enroll.sh
 3	apps/web-platform/infra/lb-weight-gate.test.sh
 26	apps/web-platform/infra/lb-weight-gate-with-marker.test.sh
 5	apps/web-platform/infra/luks-monitor.test.sh

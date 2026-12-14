@@ -236,11 +236,13 @@ zh=$(printf '0%.0s' {1..64})
 h1=$(printf 'kh-a' | sha256sum | cut -d' ' -f1) h2=$(printf 'kh-b' | sha256sum | cut -d' ' -f1)
 h3=$(printf 'kh-r' | sha256sum | cut -d' ' -f1)
 pin_fx() { # pin_fx <slot: full|empty> <pin text, or - for no pin file>
+  assert_fixture_dir "$pd" || exit 2
   rm -rf "$pd"; mkdir -p "$pd"
   if [[ $1 == full ]]; then printf 'fixture-slot-not-a-recipient\n' >"$pd/recipient.txt"; else : >"$pd/recipient.txt"; fi
   if [[ $2 != - ]]; then printf '%s' "$2" >"$pd/keyward-host.sha256"; fi
 }
 pin_row() { # pin_row <name> <want_rc> <needle> ; runs the gate on $pd
+  assert_fixture_dir "$log" || exit 2
   local rc; bash "$pg" "$pd" >"$log" 2>&1; rc=$?
   if ((rc == $2)) && grep -qF -- "$3" "$log"; then ok "$1"; else ko "$1 (rc=$rc: $(tr '\n' ' ' <"$log"))"; fi
 }
@@ -268,6 +270,7 @@ pin_fx full "${good/$h1/$zh}"; pin_row "D-6 gate: an all-zero amd64 hash fails" 
 pin_fx full "${good/$h2/$zh}"; pin_row "D-6 gate: an all-zero arm64 hash fails" 1 "carries an all-zero hash"
 pin_fx full "${good/$h3/$zh}"; pin_row "D-6 gate: an all-zero recipient hash fails" 1 "carries an all-zero hash"
 # The real slot and pin. Red until O1 (CTO ruling D-6): blocks merge until the operator acts.
+assert_fixture_dir "$log" || exit 2
 if bash "$pg" >"$log" 2>&1; then ok "D-6 O1 gate: recipient.txt and keyward-host.sha256 committed and well-formed"
 else ko "D-6 O1 gate: $(tr '\n' ';' <"$log")"; fi
 

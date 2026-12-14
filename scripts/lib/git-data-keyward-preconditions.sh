@@ -58,6 +58,20 @@ KW_PRE_RELEASES='https://github.com/jikig-ai/soleur/releases/download'
 KW_PRE_CONFIRM='UNPAIRED-REPLACE:'
 KW_PRE_LIVENESS_FILES="git-data-liveness.sh git-data-liveness.service git-data-liveness.timer"
 
+# Canonical copy of plugins/soleur/test/test-helpers.sh's guard (the fixture-dir-operand-assert suite
+# pins every tracked copy byte-identical). It guards kw_pre_b3_check's git -C root, which comes from the
+# environment ($GITHUB_WORKSPACE).
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
 _kwpre_refuse() {
   local m="${2:-}"; m="${m//%/%25}"
   printf '::error title=git-data keyward preconditions::verdict=%s%s\n' "$1" "${m:+ remedy: $m}"
@@ -141,7 +155,8 @@ kw_pre_assets_check() {
 
 # kw_pre_b3_check — T5. rc 0, or refuse b3_absent / b3_unverifiable / b3_rule_unreadable (D-2).
 kw_pre_b3_check() {
-  local root="${GITHUB_WORKSPACE:-.}" tmp code sha host rules n enabled rc
+  local root="${GITHUB_WORKSPACE:-$PWD}" tmp code sha host rules n enabled rc
+  assert_fixture_dir "$root"
   tmp="$(_kwpre_tmp)" || return 1
   code="$(curl -sS --proto =https --max-redirs 0 --max-time 15 -o "$tmp" -w '%{http_code}' "$KW_PRE_HEALTH_URL" 2>/dev/null)" || code=000
   sha="$(jq -r 'if type == "object" and (.build_sha | type) == "string" then .build_sha else empty end' "$tmp" 2>/dev/null)" || sha=""
@@ -162,7 +177,7 @@ kw_pre_b3_check() {
   [[ "$host" == "$KW_PRE_SENTRY_HOST" ]] || { _kwpre_refuse b3_unverifiable "SENTRY_API_HOST is not the pinned org host ${KW_PRE_SENTRY_HOST}; the rule was not read"; return 1; }
   # An empty/malformed token or a bc_curl local refusal (rc 2/64/78) is a wiring fault, never the
   # bypassable b3_rule_unreadable.
-  bc_ok_var SENTRY_ACTIONS_RO_TOKEN || { _kwpre_refuse b3_unverifiable "SENTRY_ACTIONS_RO_TOKEN is empty or malformed: a secret/wiring fault, not an outage; set the repo secret (read-only Sentry token), then re-dispatch"; return 1; }
+  bc_ok_var SENTRY_ACTIONS_RO_TOKEN || { _kwpre_refuse b3_unverifiable "SENTRY_ACTIONS_RO_TOKEN is empty or malformed (checked locally; no Sentry call was made); set the repo secret (read-only Sentry token), then re-dispatch"; return 1; }
   tmp="$(_kwpre_tmp)" || return 1
   rc=0
   code="$(bc_curl git-data-keyward-preconditions 'Authorization:Bearer :SENTRY_ACTIONS_RO_TOKEN' -- -sS --proto =https --max-redirs 0 --max-time 20 \

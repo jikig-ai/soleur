@@ -18,6 +18,18 @@ _report() {
   if [[ "$2" == "ok" ]]; then pass=$((pass + 1)); echo "[ok] $1"
   else fail=$((fail + 1)); echo "[FAIL] $1 ${3:-}" >&2; fi
 }
+# Canonical copy of plugins/soleur/test/test-helpers.sh's guard (the fixture-dir-operand-assert suite
+# pins every tracked copy byte-identical). It guards the fixture writes below.
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
 _report "instrument self-test (pass arm)" ok
 _report "instrument self-test (fail arm)" bad "expected — unwound below"
 (( pass == 1 && fail == 1 )) || { echo "FAIL: instrument self-test" >&2; exit 1; }
@@ -121,7 +133,8 @@ RULES_OK='[{"id":"77","name":"git-data-unavailable","enabled":true},{"id":"78","
 
 # fixtures <dir> — the all-green fixture set; a test then overrides single files.
 fixtures() {
-  local d="$1"; rm -rf "$d"; mkdir -p "$d"
+  local d="$1"; assert_fixture_dir "$d" || exit 2
+  rm -rf "$d"; mkdir -p "$d"
   printf '0|200|{"version":"1.2.3","build_sha":"%s"}\n' "$SHA" > "$d/health"
   printf '0|200|%s\n' "$RULES_OK" > "$d/rules"
   printf '0|200|{"primary_ips":[{"id":9,"name":"soleur-git-data-ipv4","ip":"%s"}]}\n' "$IP" > "$d/ip"
@@ -175,7 +188,7 @@ have "P1d prints the exact window-line helper command with the live IP and the c
   "bun apps/keyward/bin/keyward-window-line.ts --label prd --pin-ipv4 $IP --commit $SHA"
 have "P1e reports four assets checked" "assets checked=4"
 log_has "P1f the window read uses the exact Worker URL" curl.log "URL=$WINDOW_URL"
-if grep -A2 "^URL=$WINDOW_URL\$" "$SB/curl.log" | grep -q -- "--proto =https" && grep -A2 "^URL=$WINDOW_URL\$" "$SB/curl.log" | grep -q -- "--max-redirs 0"; then
+if grep -q -- "--proto =https" < <(grep -A2 "^URL=$WINDOW_URL\$" "$SB/curl.log") && grep -q -- "--max-redirs 0" < <(grep -A2 "^URL=$WINDOW_URL\$" "$SB/curl.log"); then
   _report "P1g the window read pins --proto =https --max-redirs 0" ok; else _report "P1g the window read pins --proto =https --max-redirs 0" bad; fi
 log_has "P1h the B-3 read is prod /health" curl.log "URL=https://app.soleur.ai/health"
 log_has "P1i the rule read is pinned to the org host" curl.log "URL=https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/workflows/"
@@ -236,6 +249,7 @@ fixtures "$F"; sed -i 's/^[0-9a-f]\{64\}  keyward-host-linux-amd64$/'"$(printf '
 rc_is "P4g an all-zero placeholder pin -> refuse asset_missing" 1 "$(run_pre "$F" "$PRE")"; have "P4g verdict" "verdict=asset_missing"
 write_pin
 for g in "$INFRA/modules/git-data-userdata/asset-generation" "$ROOT/apps/keyward/host/release-generation"; do
+  assert_fixture_dir "$g" || exit 2
   fixtures "$F"; printf '0\n' > "$g"
   rc_is "P4m generation 0 in ${g##*/} -> refuse (the module never renders -g0)" 1 "$(run_pre "$F" "$PRE")"; have "P4m ${g##*/} verdict" "verdict=asset_missing"
   printf '1\n' > "$g"
@@ -300,7 +314,7 @@ for tok in '' 'bad token'; do
   fixtures "$F"
   rc_is "P5i token '$tok' -> refuse" 1 "$(run_pre "$F" "$PRE" "SENTRY_ACTIONS_RO_TOKEN=$tok")"
   have "P5i token '$tok' -> verdict=b3_unverifiable" "verdict=b3_unverifiable"
-  have "P5i token '$tok' -> the precheck names the secret as a wiring fault" "SENTRY_ACTIONS_RO_TOKEN is empty or malformed: a secret/wiring fault, not an outage"
+  have "P5i token '$tok' -> the precheck names the secret and says no Sentry call was made" "SENTRY_ACTIONS_RO_TOKEN is empty or malformed (checked locally; no Sentry call was made)"
   [[ "$(calls rules)" == 0 && "$(calls ip)" == 0 ]] && _report "P5i token '$tok' no rule, pin or window read" ok || _report "P5i token '$tok' no rule, pin or window read" bad
 done
 fixtures "$F"; printf '2|000|\n' > "$F/rules"

@@ -1015,10 +1015,10 @@ new_fixture kdf; echo 10 > "$FX/kw_rc"; printf 'keyward-host: class=pq_refused r
 run_script; rc=$?
 ok "$((rc == 0))" "K-dfail exits non-zero (rc=$rc)"
 ok "$([ "$(action_file)" = open ] && [ ! -s "$FX/emit.log" ]; echo $?)" "K-dfail dies in phase open and emits nothing itself"
-ok "$(tail -n1 "$RUNDIR/log" | grep -q 'doppler luksOpen rc=2 after keyward class=pq_refused reason=no_mlkem rc=10'; echo $?)" "K-dfail the LAST log line names keyward's class, reason and rc" "$(tail -n1 "$RUNDIR/log")"
+ok "$(grep -q 'doppler luksOpen rc=2 after keyward class=pq_refused reason=no_mlkem rc=10' < <(tail -n1 "$RUNDIR/log"); echo $?)" "K-dfail the LAST log line names keyward's class, reason and rc" "$(tail -n1 "$RUNDIR/log")"
 : > "$FX/emit.log"; echo ok > "$FX/doppler_mode"; echo exit-code > "$FX/result"; echo 1 > "$FX/exec_status"; echo 1 > "$FX/exec_code"; echo 0 > "$FX/nrestarts"
 rep_body; rep_run
-ok "$(grep 'luks_reopen fatal' "$FX/emit.log" | grep -q 'class=pq_refused'; echo $?)" "K-dfail the reporter's luks_reopen fatal detail contains class=" "$(cat "$FX/emit.log")"
+ok "$(grep -q 'class=pq_refused' < <(grep 'luks_reopen fatal' "$FX/emit.log"); echo $?)" "K-dfail the reporter's luks_reopen fatal detail contains class=" "$(cat "$FX/emit.log")"
 
 # --- M20: ExecStartPre clears a stale phase file ---------------------------------------------
 new_fixture m20; assert_fixture_dir "$RUNDIR"

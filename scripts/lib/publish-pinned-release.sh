@@ -30,6 +30,19 @@
 set -euo pipefail
 
 die() { echo "::error::publish-pinned-release: $*" >&2; exit 1; }
+# Canonical copy of plugins/soleur/test/test-helpers.sh's guard (the fixture-dir-operand-assert suite
+# pins every tracked copy byte-identical). It guards the scratch root, which comes from the environment
+# ($RUNNER_TEMP / $TMPDIR).
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
 usage() { echo "publish-pinned-release: $*" >&2; echo "usage: publish-pinned-release.sh <tag> <expected-sha256-file> <file>..." >&2; exit 2; }
 
 (($# >= 3)) || usage "need a tag, a pin file and at least one file"
@@ -51,6 +64,7 @@ done
 repo=$GITHUB_REPOSITORY
 
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/publish-pinned.XXXXXX")
+assert_fixture_dir "$work"
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/local" "$work/dl"
 
@@ -67,6 +81,7 @@ done
 
 # verify_dir <dir> <what>: sha256sum -c --strict of every pinned file in <dir>; prints the result.
 verify_dir() {
+  assert_fixture_dir "$work"
   local rc=0
   (cd "$1" && sha256sum -c --strict "$expected") > "$work/check.out" 2>&1 || rc=$?
   sed "s/^/  $2: /" "$work/check.out"
@@ -79,6 +94,7 @@ verify_dir "$work/local" local || die "the local files do not match the pin $pin
 
 # download_and_verify <what>: fetch every pinned asset of $tag into a fresh dir and check it.
 download_and_verify() {
+  assert_fixture_dir "$work"
   rm -rf "$work/dl"; mkdir "$work/dl"
   local b
   for b in "${names[@]}"; do

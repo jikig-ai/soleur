@@ -644,12 +644,12 @@ for pair in "script:/usr/local/bin/git-data-liveness.sh:git_data_liveness:0755" 
   ok "$((n != 0))" "D1b the $label is no longer a write_files entry (got $n)"
 done
 ok "$(grep -qE 'git-data-emit "[^"]*" liveness_fetch fatal' <<<"$fetch_item"; echo $?)" "D1c a failed fetch or checksum emits liveness_fetch at FATAL (git-data-boot-fatal)"
-ok "$(awk '/STAGE=liveness_timer/{f=1} f{print} f&&/^    fi$/{exit}' "$CI_BODY" | grep -qxF '    if [ "$_lf_rc" -eq 0 ]; then'; echo $?)" "D1d the timer is armed only when all three fetched and verified"
+ok "$(grep -qxF '    if [ "$_lf_rc" -eq 0 ]; then' < <(awk '/STAGE=liveness_timer/{f=1} f{print} f&&/^    fi$/{exit}' "$CI_BODY"); echo $?)" "D1d the timer is armed only when all three fetched and verified"
 gdf=$(awk '/^    gd_fetch\(\) \{$/{f=1} f{print} f&&/^    \}$/{exit}' "$CI_BODY")
 ok "$(grep -qF 'printf '"'"'%s  %s\n'"'"' "$2" "$_gd_d/f" | sha256sum -c - >/dev/null 2>>"$GIT_DATA_RUNCMD_DETAIL" || _gd_rc=$?' <<<"$gdf"; echo $?)" "D1e gd_fetch checks the pin with an explicit sha256sum -c rc capture (never errexit-dependent)"
 ok "$(grep -qF 'env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/nonexistent curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-max-time 120' <<<"$gdf"; echo $?)" "D1f gd_fetch's curl is bounded and runs under env -i"
 _inst=$(grep -n 'install -m "$4"' <<<"$gdf" | cut -d: -f1); _chk=$(grep -n 'sha256sum -c' <<<"$gdf" | cut -d: -f1)
-ok "$([ -n "$_inst" ] && [ -n "$_chk" ] && [ "$_inst" -gt "$_chk" ] && grep -qF 'rm -rf "$_gd_d"' <<<"$gdf"; echo $?)" "D1g gd_fetch installs only after the check and removes its temp dir on every branch"
+ok "$([ -n "$_inst" ] && [ -n "$_chk" ] && [ "$_inst" -gt "$_chk" ] && grep -qE 'rm -rf "[$]_gd_d"' <<<"$gdf"; echo $?)" "D1g gd_fetch installs only after the check and removes its temp dir on every branch"
 ok "$([ "$(grep -c 'systemctl enable --now git-data-liveness.timer' "$CI_BODY")" = 1 ]; echo $?)" "D2 the timer is armed by exactly one 'systemctl enable --now git-data-liveness.timer' line"
 la=$(grep -n 'systemctl enable --now git-data-liveness.timer' "$CI_BODY" | head -1 | cut -d: -f1)
 lg=$(grep -n 'systemctl enable --now git-data-gc.timer' "$CI_BODY" | head -1 | cut -d: -f1)

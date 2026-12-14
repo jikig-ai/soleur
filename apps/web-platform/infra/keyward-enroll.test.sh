@@ -60,7 +60,7 @@ RBODY="$SCRATCH/reopen.body"; strip "$REOPEN_UNIT" > "$RBODY"
 # =====================================================================================
 # STATIC — the wrapper
 # =====================================================================================
-ok "$(head -n1 "$SCRIPT" | grep -qxF '#!/bin/bash'; echo $?)" "W1 the wrapper is bash"
+ok "$(grep -qxF '#!/bin/bash' < <(head -n1 "$SCRIPT"); echo $?)" "W1 the wrapper is bash"
 ok "$(grep -qxE 'set -uo pipefail' "$BODY"; echo $?)" "W2 the wrapper runs under set -uo pipefail"
 n=$(grep -cE '(^|[[:space:]])(set|(ba)?sh)[[:space:]]+-[a-z]*x|xtrace|BASH_XTRACEFD' "$BODY" || true)
 ok "$((n != 0))" "W3 no xtrace in the wrapper (it would print the expanded key to journald) (got $n)"
@@ -92,7 +92,7 @@ _dl=$(grep -cE -- '--deadline 1500s' "$BODY" || true)
 ok "$((_dl != 2))" "W8 both enroll calls pass --deadline 1500s explicitly (got $_dl)"
 _rmax=$(grep -oE '^RuntimeMaxSec=[0-9]+$' "$UBODY" | cut -d= -f2)
 ok "$([ -n "$_rmax" ] && [ $((1500 + 55 + 5 + 53)) -le "${_rmax:-0}" ]; echo $?)" "W8b 1500 (enroll) + 55 (doppler) + 5 (luksDump) + 53 (one emission) = $((1500 + 55 + 5 + 53)) <= RuntimeMaxSec (${_rmax:-?})"
-ok "$(grep -E '"\$KW_BIN" enroll ' "$BODY" | grep -qF '</dev/null'; echo $?)" "W9 the reprint call reads </dev/null (no key on the per-boot path)"
+ok "$(grep -qF '</dev/null' < <(grep -E '"\$KW_BIN" enroll ' "$BODY"); echo $?)" "W9 the reprint call reads </dev/null (no key on the per-boot path)"
 ok "$(grep -qE '^[[:space:]]*trap [a-z_]+ TERM$' "$BODY"; echo $?)" "W10 the wrapper traps TERM (RuntimeMaxSec expiry emits a row)"
 ok "$(grep -qF '/var/lib/cloud/data/instance-id' "$BODY"; echo $?)" "W11 server_id comes from the cloud-init instance id (S4)"
 ok "$(grep -qF 'luksDump --dump-json-metadata' "$BODY"; echo $?)" "W12 keyslots come from the luksDump JSON header (no key read)"
@@ -147,7 +147,7 @@ ok "$(grep -qxF '    systemctl start --no-block keyward-enroll@birth.service || 
   "U-birth the runcmd starts keyward-enroll@birth.service --no-block and emits keyward_enroll (label=, server_id=) on a launch failure"
 ok "$(grep -qxF '        "$_kwe_err" "reason=reprint_enable_failed" "op=launch" "mode=reprint" "label=${keyward_label}" "server_id=$_kw_sid" || true' <<<"$_rc_body"; echo $?)" "U-reprint-row the reprint enable failure row carries label= and server_id= (K1.1)"
 ok "$(grep -qxF '      /usr/local/bin/git-data-emit "git-data keyward reprint unit failed to enable" keyward_enroll error \' <<<"$_rc_body"; echo $?)" "U-reprint-stage the reprint enable failure row is stage keyward_enroll, level error (FR-T3)"
-ok "$(grep -E '^      env -i .* curl -fsSL ' <<<"$_rc_body" | grep -qF -- ' --proto =https --proto-redir =https '; echo $?)" "U-proto gd_fetch's curl refuses non-https, redirects included (K1.5)"
+ok "$(grep -qF -- ' --proto =https --proto-redir =https ' < <(grep -E '^      env -i .* curl -fsSL ' <<<"$_rc_body"); echo $?)" "U-proto gd_fetch's curl refuses non-https, redirects included (K1.5)"
 # K1.8: the birth enroll is launched only after the luks_open stage formatted and opened the volume.
 _l_open=$(grep -nxF '    STAGE=luks_open' <<<"$_rc_body" | cut -d: -f1)
 _l_kw=$(grep -nF 'systemctl start --no-block keyward-enroll@birth.service' <<<"$_rc_body" | cut -d: -f1)
@@ -365,7 +365,7 @@ ok "$([ "$(row_has class=unparsed)" -eq 0 ] && [ "$(row_has reason=no_class_line
 # K1.6: the strict class-line regex is the only filter; no copy of transport.go's class list.
 new_fixture r9-unknown; echo 14 > "$FX/kw_rc"; printf 'keyward-host: class=bogus reason=x status=0 op=enroll\n' > "$FX/kw_stderr"
 run_wrapper --birth
-ok "$(awk -F'|' '{print $NF}' "$FX/emit.log" | grep -qE '(^| )class=bogus( |$)'; echo $?)" "R9 a well-formed class line passes through verbatim as the class tag (K1.6)" "$(cat "$FX/emit.log")"
+ok "$(grep -qE '(^| )class=bogus( |$)' < <(awk -F'|' '{print $NF}' "$FX/emit.log"); echo $?)" "R9 a well-formed class line passes through verbatim as the class tag (K1.6)" "$(cat "$FX/emit.log")"
 # R9c (FR-X5): the class line is anchored whole (wire.FormatLine): a line with trailing text is
 # not the outcome and never reaches the row.
 new_fixture r9c; echo 14 > "$FX/kw_rc"

@@ -262,6 +262,7 @@ plugins/soleur/test/flip-update-existing-override.test.sh	744	measured
 plugins/soleur/test/gdpr-gate-glob-liveness.test.sh	8	measured
 plugins/soleur/test/gdpr-gate-self-test.test.sh	351	measured
 plugins/soleur/test/generate-kb-index.test.sh	665	measured
+plugins/soleur/test/git-data-host-reboot.test.sh	1658	floor
 plugins/soleur/test/git-data-root-key-state-account.test.sh	1658	floor
 plugins/soleur/test/git-env-list-parity.test.sh	54	measured
 plugins/soleur/test/git-fixture-containment.test.sh	804	measured
@@ -289,6 +290,7 @@ plugins/soleur/test/kb-search-lockstep.test.sh	48	measured
 plugins/soleur/test/kb-search-support-path.test.sh	50	measured
 plugins/soleur/test/kb-semantic-guards.test.sh	1122	measured
 plugins/soleur/test/kb-semantic-stage2.test.sh	5152	measured
+plugins/soleur/test/keyward-host-publish-workflow.test.sh	1658	floor
 plugins/soleur/test/lane-frontmatter.test.sh	30	measured
 plugins/soleur/test/lefthook-bun-test-merge-skip.test.sh	53	measured
 plugins/soleur/test/lefthook-typecheck-heap.test.sh	78	measured
@@ -354,6 +356,7 @@ plugins/soleur/test/roadmap-reconcile.test.sh	6198	measured
 plugins/soleur/test/rtk-grammar-parity.test.sh	75	measured
 plugins/soleur/test/schedule-skill-once.test.sh	57	measured
 plugins/soleur/test/schedule-task-design.test.sh	131	measured
+plugins/soleur/test/scheduled-keyward-host-watch.test.sh	1658	floor
 plugins/soleur/test/scheduled-realtime-probe-guard.test.sh	493	measured
 plugins/soleur/test/scripts-shard-manifest.test.sh	1004	measured
 plugins/soleur/test/scripts-shard-runtime-coverage.test.sh	3948	measured
@@ -779,6 +782,7 @@ tests/scripts/git-data-birth-readiness-gate	147806	measured
 tests/scripts/git-data-boot-signal-poll	3458	measured
 tests/scripts/git-data-host-birth-gate	24996	measured
 tests/scripts/git-data-host-replace-gate	3329	measured
+tests/scripts/git-data-keyward-preconditions	1658	floor
 tests/scripts/git-data-root-key-arm	4215	measured
 tests/scripts/git-data-root-token-census	19415	measured
 tests/scripts/git-data-rung2-evidence-capture	11012	measured
@@ -793,6 +797,7 @@ tests/scripts/inngest-host-shape-gate	3290	measured
 tests/scripts/inngest-provision-plan-shape	785	measured
 tests/scripts/jump-holder-gate	23048	measured
 tests/scripts/kb-drift-walker	59	measured
+tests/scripts/keyward-enroll-readback	1658	floor
 tests/scripts/keyward-mint-browser	2713	measured
 tests/scripts/lint-ratchet	27146	measured
 tests/scripts/lint-rule-bodies	3473	measured
@@ -802,6 +807,7 @@ tests/scripts/no-tofu-ssh	6573	measured
 tests/scripts/no-tofu-ssh-mutation	361931	measured
 tests/scripts/plan-gate-preamble	153	measured
 tests/scripts/preapply-entrypoint-gate	2432	measured
+tests/scripts/publish-pinned-release	1658	floor
 tests/scripts/registry-d10-workflow-wiring	24591	measured
 tests/scripts/registry-delivery-change	1549	measured
 tests/scripts/registry-delivery-change-mutation-battery	52207	measured

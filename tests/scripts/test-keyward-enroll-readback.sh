@@ -39,6 +39,19 @@ exec "$@"
 STUB
 chmod +x "$SANDBOX/bin/doppler"
 
+# Canonical copy of plugins/soleur/test/test-helpers.sh's guard (the fixture-dir-operand-assert suite
+# pins every tracked copy byte-identical). It guards the shim-dir writes below.
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
 # mkshim <spec-line>... -> prints the shim dir
 mkshim() {
   local d; d="$(mktemp -d "$SANDBOX/shim.XXXXXX")"
@@ -143,7 +156,7 @@ rc_is "R3e no row at all -> rc 0 (never fails the replace)" 0 "$(in_step "$d" "k
 have "R3e no row -> ::warning" "::warning title=keyward enroll readback::"
 if [[ "$(wc -l < "$d/count")" == 2 ]]; then _report "R3f polls exactly max_polls times" ok; else _report "R3f polls exactly max_polls times" bad "$(wc -l < "$d/count")"; fi
 # K2.6: 4 polls x 1 s is a 4 s wall clock; 2 s reads leave room for 2 reads, never 4.
-d=$(mkshim "0|"); echo 2 > "$d/delay"
+d=$(mkshim "0|"); assert_fixture_dir "$d" || exit 2; echo 2 > "$d/delay"
 rc_is "R3g a slow read path still ends rc 0" 0 "$(in_step "$d" "keyward_enroll_readback prd 4242 $SINCE 4 1")"
 if [[ "$(wc -l < "$d/count")" == 2 ]]; then _report "R3g no read starts past max_polls x interval_s" ok; else _report "R3g no read starts past max_polls x interval_s" bad "reads=$(wc -l < "$d/count")"; fi
 have "R3h the timeout warning counts the reads actually made, not max_polls (FR-F2)" "within 2 reads over "

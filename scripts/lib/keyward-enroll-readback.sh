@@ -45,6 +45,19 @@ KWRB_DECIDING='select(.stage == "keyward_enroll_ok" or (.stage == "keyward_enrol
 # _kwrb_args_ok <label> <server_id> <since_epoch>
 # The only gate in front of the SQL: label is one of two words, server_id is digits, since is a
 # 10-digit epoch. Nothing else ever reaches the query text.
+# Canonical copy of plugins/soleur/test/test-helpers.sh's guard (the fixture-dir-operand-assert suite
+# pins every tracked copy byte-identical). It guards kwrb_read's stdout file, a caller-supplied path.
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
 _kwrb_args_ok() {
   case "${1-}" in prd|rehearsal) : ;; *) printf '::error::keyward readback: label must be prd or rehearsal (got %q)\n' "${1-}"; return 2 ;; esac
   [[ "${2-}" =~ ^[0-9]{1,12}$ ]] || { printf '::error::keyward readback: server_id must be 1-12 digits (got %q)\n' "${2-}"; return 2; }
@@ -98,6 +111,7 @@ kwrb_read() {
   local outfile="$1" errfile="$2" reader
   case "$outfile" in /*) : ;; *) return 78 ;; esac
   case "$errfile" in /*) : ;; *) return 78 ;; esac
+  assert_fixture_dir "$outfile"
   reader="$(bs_absence_query_script)"
   BS_TABLE="$BS_GIT_DATA_TABLE" BS_TABLE_S3="$BS_GIT_DATA_TABLE_S3" \
     timeout -k 5 "$GIT_DATA_BOOT_READ_TIMEOUT_S" \

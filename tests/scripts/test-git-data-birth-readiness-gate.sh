@@ -3409,7 +3409,7 @@ fi
 _b2_live="$(git_data_rung2_bound_files "$LIVE" 2>&1)"; _b2_live_rc=$?
 _b2_missing=""
 for _b2_f in git-data-liveness.sh git-data-liveness.service git-data-liveness.timer keyward-enroll.sh 'keyward-enroll@.service' asset-generation git-data-luks-reopen.sh git-data-luks-reopen.service; do
-  printf '%s\n' "$_b2_live" | grep -q "/${_b2_f}\$" || _b2_missing+=" $_b2_f"
+  grep -q "/${_b2_f}\$" <<<"$_b2_live" || _b2_missing+=" $_b2_f"
 done
 if [[ "$_b2_live_rc" -eq 0 && -z "$_b2_missing" ]]; then
   pass "B2i: the live roster binds the fetched liveness trio, asset-generation, keyward-enroll.sh/@.service and the reopen payloads"
@@ -3417,9 +3417,9 @@ else
   fail "B2i: the live roster is missing bound files" "$_b2_live_rc" "missing:${_b2_missing} :: $_b2_live"
 fi
 if [[ -e "${ROOT}/apps/keyward/host/keyward-host.sha256" ]]; then
-  printf '%s\n' "$_b2_live" | grep -q '/keyward-host\.sha256$' && pass "B2j: the committed keyward pin is bound" || fail "B2j: the committed keyward pin must be bound" "n/a" "$_b2_live"
+  grep -q '/keyward-host\.sha256$' <<<"$_b2_live" && pass "B2j: the committed keyward pin is bound" || fail "B2j: the committed keyward pin must be bound" "n/a" "$_b2_live"
 else
-  printf '%s\n' "$_b2_live" | grep -q 'keyward-host\.sha256' && fail "B2j: an absent pin must not be in the roster" "n/a" "$_b2_live" || pass "B2j: the absent keyward pin is omitted from the live roster (before O1)"
+  grep -q 'keyward-host\.sha256' <<<"$_b2_live" && fail "B2j: an absent pin must not be in the roster" "n/a" "$_b2_live" || pass "B2j: the absent keyward pin is omitted from the live roster (before O1)"
 fi
 
 # A floor, not equality: it is developer-incremented, so `-eq` would redden the suite on every
