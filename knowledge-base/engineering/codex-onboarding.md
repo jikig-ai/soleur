@@ -1,36 +1,100 @@
 ---
 title: Codex onboarding for Soleur
-last_updated: 2026-09-11
+last_updated: 2026-12-14
 tags: [codex, harness, onboarding]
 domain: engineering
 ---
 
 # Soleur on Codex
 
-Soleur packages the same canonical skills, agents, and MCP connections for
-Claude Code, Grok Build, and Codex. Native discovery was verified with
-`codex-cli 0.154.0`: 95 workflow skills plus three command wrappers.
+Use the `soleur-codex` marketplace for the latest tested build. It delivers
+skills and hooks separately so that updating a skill keeps your existing
+hook approvals. Changes to the hook package still require your review.
 
 ## Install
 
+Use a current Codex CLI, Git, Bash, jq and Node.js 22 or later. If you have
+`soleur@soleur`, read [the migration steps](#migrate-an-existing-installation) first.
+
 ```bash
-codex plugin marketplace add jikig-ai/soleur --sparse .agents/plugins --sparse plugins/soleur
-codex plugin add soleur@soleur
+codex plugin marketplace add jikig-ai/soleur --ref codex-marketplace --sparse .agents/plugins --sparse plugins
+codex plugin add soleur-hooks@soleur-codex
+codex plugin add soleur@soleur-codex
 ```
 
-The Codex marketplace is in this repository. The separate
-`jikig-ai/soleur-marketplace` repository remains the Claude distribution source.
-
-Start a new Codex conversation. Open `/hooks` and review the plugin hooks.
+In a new Codex session, open `/hooks` and inspect the hooks belonging to
+`soleur-hooks@soleur-codex`. Approve them only if you trust the commands.
 Connect bundled MCP servers when prompted. Use `$soleur:go <intent>`,
 `$soleur:sync`, or `$soleur:help` in the composer.
 
-## Work in this repository
+## Migrate an existing installation
 
-From the checkout or feature worktree:
+1. Keep `soleur@soleur` installed. Run the three [install commands](#install)
+   above in the same Codex home. The new marketplace has its own name.
+2. In a new session, use `/hooks` to review the new package. Codex stores
+   approvals per plugin. This first review is necessary even if you approved
+   the original plugin. Avoid starting work while both copies are active.
+3. Close that session. Run the commands below together. The first check
+   tolerates the old plugin while requiring all new skills and enabled,
+   trusted hooks. If it fails, the old installation stays in place.
 
 ```bash
-bash scripts/setup-codex.sh
+health="${CODEX_HOME:-$HOME/.codex}/plugins/cache/soleur-codex/soleur/local/scripts/codex-health.mjs"
+node "$health" --check-migration &&
+  codex plugin remove soleur@soleur &&
+  node "$health" --latest
+```
+
+Keep the original marketplace for rollback. To go back, restore the original
+plugin first, then remove the new pair. If you stopped during step 2, the
+original plugin is still installed and you can omit the first command.
+
+```bash
+codex plugin add soleur@soleur &&
+  codex plugin remove soleur@soleur-codex &&
+  codex plugin remove soleur-hooks@soleur-codex
+```
+
+Start a new session and check `/hooks` again. The original package may have
+changed since your last review.
+
+## Update and validate
+
+The Git branch follows tested updates. Keep the branch name in `--ref`.
+A full commit hash pins the installation. To request an immediate update
+and check that the installed files match the published revision, run both
+commands in the same Codex home.
+
+```bash
+codex plugin marketplace upgrade soleur-codex &&
+  node "${CODEX_HOME:-$HOME/.codex}/plugins/cache/soleur-codex/soleur/local/scripts/codex-health.mjs" --latest
+```
+
+A successful check reports skill and hook counts, `"trusted":true`, and the
+published Git revision. Without `--latest` the check only verifies local
+discovery, hook trust and the pairing of the installed packages. The check
+starts a Codex app server and makes no model request. It never writes
+approvals. `--latest` also asks GitHub for the public branch head and fails
+if it cannot confirm freshness.
+
+- If Codex says **plugin contents changed** or reports modified hooks, review
+  the new contents in `/hooks` and start a fresh session. An older session can
+  retain its previous approval state. If the check already reports all hooks
+  trusted, try the new session first.
+- If the packages disagree or an update was interrupted, repeat the upgrade.
+  If a package is missing, repeat its `codex plugin add` command.
+- If the channel is behind `main`, check the [marketplace workflow](https://github.com/jikig-ai/soleur/actions/workflows/codex-marketplace.yml).
+  Failed candidates leave the previous published build in place.
+- The original single-plugin Git install still uses `codex plugin marketplace upgrade soleur`.
+  Codex checks that whole package for changes, including skill and documentation edits.
+
+## Work in this repository
+
+To use the published channel from a checkout or feature worktree, add the
+repository guards separately.
+
+```bash
+bash scripts/setup-codex.sh --project-only
 codex
 ```
 
@@ -43,50 +107,40 @@ Untrusted hooks are listed but do not execute.
 Codex reads linked-worktree hooks from the shared repository root.
 The setup script installs the checked-in configuration there when missing,
 preserves an identical existing configuration, and refuses to overwrite
-different configuration or follow a configuration symlink. It registers the
-current checkout as the local marketplace, so plugin edits come from that
-checkout while hook commands resolve the active worktree at execution time.
+different configuration or follow a configuration symlink.
 
 The repository's remaining Claude hooks are not automatically imported.
 In particular, Claude Write/Edit hooks expect per-file payloads whereas Codex
-uses `apply_patch`; no file-edit guard parity is claimed by this setup.
+uses `apply_patch`. These file-edit guards have different coverage.
 Project permissions remain governed by Codex's own sandbox and approval policy.
 
-## Update and validate
-
-For a Git-backed marketplace:
-
-```bash
-codex plugin marketplace upgrade soleur
-codex plugin add soleur@soleur
-```
-
-For a local checkout, repeat only the second command after editing source.
-Restart the conversation after refreshing the installed cache. Manifests
-intentionally omit `version`; local installs report `local`.
+To test unpublished plugin edits, use a separate Codex home. With no
+`soleur-codex` packages cached, `bash scripts/setup-codex.sh` installs the
+checkout as a local marketplace. Repeat `codex plugin add soleur@soleur`
+after edits. Manifests intentionally omit `version` and local installs report
+`local`. Restart the session and review changes in `/hooks`.
 
 ```bash
-codex plugin list --marketplace soleur --json
 node scripts/codex-plugin-smoke.mjs
-bun test plugins/soleur/test/codex-harness.test.ts plugins/soleur/test/codex-plugin.test.ts
+bun test plugins/soleur/test/codex-*.test.ts
+bun scripts/test-codex-marketplace.ts
 ```
 
-The smoke test starts an app server, lists installed skills and hooks, and
-exits without model inference. A process-local project-trust override lets
-it inspect the repository layer without changing persistent project trust.
-It executes no hooks and does not bypass hook trust. It needs ordinary access
-to Codex's state directory.
+The smoke test checks the actual project and plugin trust state. It requires
+access to Codex's state directory. The native integration test creates its own
+temporary Git remote and Codex homes. It exercises install, migration, rollback,
+and two upgrades without making a model request.
 
 ## Compatibility contract
 
 - The Codex manifest explicitly lists both skill roots. In the tested CLI, a
   custom `skills` path replaces default discovery; naming only command wrappers
-  hides the 95 canonical skills. Native discovery tests cover both roots.
-- Command wrappers link back to `commands/`; workflow definitions are not
-  copied or rewritten. Component counts remain 95 skills and three commands.
+  hides the canonical skills. Native discovery tests cover both roots.
+- The three command wrappers link back to `commands/`. Workflow definitions
+  come from the canonical plugin.
 - Agents run through Codex delegation with canonical definition paths in
-  their prompts. All 67 agent definitions resolve; custom Codex agent types
-  and Anthropic model aliases are not required.
+  their prompts. Custom Codex agent types and Anthropic model aliases are
+  unnecessary.
 - Skill chaining loads each complete skill. Claude Workflow scripts require
   equivalent orchestration using the tools available to Codex.
 - Direct shell execution of installed scripts must bind
@@ -98,6 +152,7 @@ to Codex's state directory.
 
 ## Sources
 
+- [Codex plugin content verification](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/hooks/src/engine/plugin_trust.rs)
 - [OpenAI plugin packaging](https://developers.openai.com/plugins/build/plugins)
 - [Codex hooks](https://learn.chatgpt.com/docs/hooks)
 - [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents)

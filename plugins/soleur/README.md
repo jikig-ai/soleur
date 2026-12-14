@@ -43,10 +43,17 @@ directory self-ignores in git and nothing leaves your machine). Opt out with
 `SOLEUR_DISABLE_DECISION_LOG=1`. See
 [ADR-254](../../knowledge-base/engineering/architecture/decisions/ADR-254-tester-owned-local-decision-log.md).
 
-**Codex:** install with `codex plugin marketplace add jikig-ai/soleur --sparse .agents/plugins --sparse plugins/soleur`,
-then `codex plugin add soleur@soleur`. Start a new session, review `/hooks`,
-and use `$soleur:go <intent>`. Codex shares the same skills and agent
-definitions; see [compatibility instructions](codex/INSTRUCTIONS.md).
+**Codex** follows the latest tested skills and hooks through one marketplace.
+For an existing installation, use the [migration guide](https://github.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/codex-onboarding.md#migrate-an-existing-installation).
+
+```bash
+codex plugin marketplace add jikig-ai/soleur --ref codex-marketplace --sparse .agents/plugins --sparse plugins
+codex plugin add soleur-hooks@soleur-codex
+codex plugin add soleur@soleur-codex
+```
+
+In a new session, review `soleur-hooks` in `/hooks` and use
+`$soleur:go <intent>`. See [compatibility instructions](codex/INSTRUCTIONS.md).
 
 **Devin CLI:** install with `devin plugins install jikig-ai/soleur#plugins/soleur -y` and update with `devin plugins update soleur`. To work
 on the plugin from this checkout, run `bash scripts/setup-devin.sh`, start a Devin session,

@@ -29,15 +29,18 @@ The plugin also loads in **Devin Cloud** sessions (`/handoff` or web app). Cloud
 
 **Codex:**
 
+Already using `soleur@soleur`? Follow the [migration guide](knowledge-base/engineering/codex-onboarding.md#migrate-an-existing-installation) to keep it available until the new hooks pass review.
+
 ```bash
-codex plugin marketplace add jikig-ai/soleur --sparse .agents/plugins --sparse plugins/soleur
-codex plugin add soleur@soleur
+codex plugin marketplace add jikig-ai/soleur --ref codex-marketplace --sparse .agents/plugins --sparse plugins
+codex plugin add soleur-hooks@soleur-codex
+codex plugin add soleur@soleur-codex
 ```
 
-Start a new Codex session, review the bundled hooks in `/hooks`, and use
-`$soleur:go <what you want to do>`. See the
-[Codex setup guide](knowledge-base/engineering/codex-onboarding.md) for local
-development, updates, and compatibility details.
+Start a new Codex session, review `soleur-hooks` in `/hooks`, and use
+`$soleur:go <what you want to do>`. This channel follows the latest tested
+build. Skill updates leave hook approvals intact. Changes to the hook package
+require review. See [updates and verification](knowledge-base/engineering/codex-onboarding.md#update-and-validate).
 
 **Grok Build:**
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { tmpdir } from "os";
 import { gitFixtureEnv } from "./lib/git-fixture-env";
@@ -21,6 +21,7 @@ beforeEach(() => {
   worktree = join(temporary, "feature");
   mkdirSync(repository);
   environment = gitFixtureEnv(temporary);
+  environment.CODEX_HOME = join(temporary, "codex home");
   git("init");
   git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-m", "fixture");
   git("worktree", "add", "-b", "feature", worktree);
@@ -37,9 +38,21 @@ beforeEach(() => {
 
 afterEach(() => rmSync(temporary, { recursive: true, force: true }));
 
-function setup() {
-  return Bun.spawnSync(["bash", join(worktree, "scripts/setup-codex.sh")], { cwd: temporary, env: environment });
+function setup(...args: string[]) {
+  return Bun.spawnSync(["bash", join(worktree, "scripts/setup-codex.sh"), ...args], { cwd: temporary, env: environment });
 }
+
+test("using the published channel installs project guards without adding a second plugin", () => {
+  expect(setup("--project-only").exitCode).toBe(0);
+  expect(readFileSync(join(repository, ".codex/config.toml"))).toEqual(readFileSync(join(sourceRoot, ".codex/config.toml")));
+  expect(existsSync(join(temporary, "calls"))).toBe(false);
+  expect(setup("--unknown").exitCode).not.toBe(0);
+  const cached = join(temporary, "codex home/plugins/cache/soleur-codex/soleur/local/.codex-plugin");
+  mkdirSync(cached, { recursive: true });
+  writeFileSync(join(cached, "plugin.json"), "{}");
+  expect(setup().exitCode).toBe(0);
+  expect(existsSync(join(temporary, "calls"))).toBe(false);
+});
 
 test("installs at the shared root from a linked worktree, including paths with spaces", () => {
   expect(setup().exitCode).toBe(0);

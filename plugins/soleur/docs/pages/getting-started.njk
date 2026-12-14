@@ -74,15 +74,16 @@ grok            # interactive session</code></pre>
 
         <h3 class="section-subtitle">Codex</h3>
 
-        <p>Codex installs from a marketplace defined in this repository:</p>
+        <p>The Codex marketplace delivers the latest tested skills and hooks separately. If you already use Soleur, follow the <a href="{{ site.github }}/blob/main/knowledge-base/engineering/codex-onboarding.md#migrate-an-existing-installation" rel="noopener noreferrer">migration guide</a> first.</p>
 
-        <!-- verified: 2026-09-11 source: knowledge-base/engineering/codex-onboarding.md -->
+        <!-- verified: 2026-12-14 source: knowledge-base/engineering/codex-onboarding.md -->
         <div class="quickstart-code">
-          <pre><code>codex plugin marketplace add jikig-ai/soleur --sparse .agents/plugins --sparse plugins/soleur
-codex plugin add soleur@soleur</code></pre>
+          <pre><code>codex plugin marketplace add jikig-ai/soleur --ref codex-marketplace --sparse .agents/plugins --sparse plugins
+codex plugin add soleur-hooks@soleur-codex
+codex plugin add soleur@soleur-codex</code></pre>
         </div>
 
-        <p>Then read the <a href="{{ site.github }}/blob/main/knowledge-base/engineering/codex-onboarding.md" rel="noopener noreferrer">Codex setup guide</a> for local development, updates, and compatibility details.</p>
+        <p>Start a new session and review <code>soleur-hooks</code> in <code>/hooks</code>. Skill updates keep those approvals. The <a href="{{ site.github }}/blob/main/knowledge-base/engineering/codex-onboarding.md" rel="noopener noreferrer">Codex setup guide</a> shows how to verify the installation and review changes to the hooks.</p>
 
         <h3 class="section-subtitle">Devin CLI</h3>
 

@@ -34,6 +34,17 @@ CI job rather than a file at all.
 | `plugins/soleur/test/devin-cloud-mode.test.ts` | The cloud-mode marker fleet is byte-identical across its curated set | A skill's cloud-mode block drifted | ADR-221 |
 | `plugins/soleur/test/workflow-fidelity.test.ts` | Grok routing semantics, asserted without reading the invoke block's bytes | The routing contract changed. This is the anchor OUTSIDE the Grok block's own md5 pin | #6320 (closed) |
 
+## Codex marketplace updates
+
+`bun scripts/test-codex-marketplace.ts` installs the generated packages in
+disposable Codex homes. It checks migration and rollback, executes the
+installed hooks with synthetic inputs, detects stale files, and verifies that
+a skill edit preserves trust while a hook helper edit requires review.
+`.github/workflows/codex-marketplace.yml` runs this check on the baseline
+and latest stable CLI before publishing a tested tree. A failure holds the
+Codex channel at the previous build. The separate checkout discovery job
+below still exercises the original single-plugin layout.
+
 ## What a red `harness-discovery` does and does not block
 
 It blocks **no merge**: the job is absent from the `test` aggregator's `needs:`, so
