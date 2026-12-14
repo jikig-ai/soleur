@@ -187,6 +187,7 @@ printf '%s\n' "$*" >> "$JFP_FX/chv_calls"
 f="$JFP_FX/chv_$2"; if [[ -f "$f" ]]; then cat "$f"; else echo "SOLEUR_CI_HEAD_VERDICT state=full-decided pr=$2 sha=0 run=1 reason=run-failure"; fi
 S
   cat > "$r/scripts/betterstack-query.sh" <<'S'
+printf '%s\n' "$*" >> "$JFP_FX/bsq_argv"
 g=""; while [[ $# -gt 0 ]]; do case "$1" in --grep) g="$2"; shift 2 ;; *) shift ;; esac; done
 printf '%s\n' "$g" >> "$JFP_FX/bsq_calls"
 k="$(printf '%s' "$g" | LC_ALL=C tr -c 'A-Za-z0-9' '_')"; f="$JFP_FX/bsq_$k"
@@ -2023,8 +2024,26 @@ done
 env -u BETTERSTACK_QUERY_PASSWORD -u BS_TOKEN -u BETTERSTACK_API_TOKEN_READONLY -u CF_API_TOKEN_TUNNEL_READ -u CF_API_TOKEN bash -x "$SUT" > /dev/null 2> "$XT_ERR"; xt_rc=$?
 eq "#7797 xtrace with no credential set is not refused (usage error, exit 2)" "$xt_rc" "2"
 
+# Regression (#12867): it_uf_c control read (agent_sessions_live=) uses bounded 10m/60 window (no --no-archive),
+# while all 5 UFC_PHRASES fault reads keep the full soak --since window and --limit 400.
+fresh jb2-merge
+act_run jb2-merge
+_ctrl_argv="$(grep -F 'agent_sessions_live=' "$FX/bsq_argv" | head -n 1 || true)"
+eq "uf_c_before control read passes bounded --since 10m --limit 60 (no --no-archive)" \
+  "$_ctrl_argv" "--since 10m --grep agent_sessions_live= --limit 60"
+_fault_24h="$(grep -F -v 'agent_sessions_live=' "$FX/bsq_argv" | grep -cE '^--since 24h --grep .+ --limit 400$' || true)"
+eq "uf_c_before fault reads keep full --since 24h --limit 400 across all 5 phrases" "$_fault_24h" "5"
+
+fresh post-flip
+act_run post-flip
+_ctrl_during="$(grep -F 'agent_sessions_live=' "$FX/bsq_argv" | head -n 1 || true)"
+eq "uf_c_during control read passes bounded --since 10m --limit 60" \
+  "$_ctrl_during" "--since 10m --grep agent_sessions_live= --limit 60"
+_fault_during="$(grep -F -v 'agent_sessions_live=' "$FX/bsq_argv" | grep -cE '^--since 2026-12-10T10:00:00Z --grep .+ --limit 400$' || true)"
+eq "uf_c_during fault reads keep merge-time --since and --limit 400 across all 5 phrases" "$_fault_during" "5"
+
 echo
-MIN_CASES=602
+MIN_CASES=606
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1
