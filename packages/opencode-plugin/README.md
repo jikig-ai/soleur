@@ -1,6 +1,6 @@
 # @soleur/opencode
 
-Soleur AI organization plugin for [OpenCode](https://opencode.ai) — 67 specialized AI agents, 4 commands, and 103 workflow skills across engineering, finance, legal, marketing, operations, product, sales, and support.
+Your AI Engineering Department plugin for [OpenCode](https://opencode.ai) — an AI CTO, specialized engineering workflows, compounding git-tracked project memory, and optional cross-functional specialists.
 
 ## Installation
 

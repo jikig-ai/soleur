@@ -31,7 +31,7 @@ function typeEmail(value = "user@company.com") {
 }
 
 function joinButton() {
-  return screen.getByRole("button", { name: /^join$/i }) as HTMLButtonElement;
+  return screen.getByRole("button", { name: /^get beta updates$/i }) as HTMLButtonElement;
 }
 
 describe("CtaBanner waitlist form", () => {
@@ -44,13 +44,21 @@ describe("CtaBanner waitlist form", () => {
     expect(live!.textContent).toBe("");
   });
 
-  it("shows the privacy notice + Privacy Policy link in idle", () => {
+  it("shows Segment B header, beta updates notice, Apply CTA, aria-describedby, and canonical Privacy Policy link in idle", () => {
     render(<CtaBanner />);
-    expect(screen.getByText(/no spam\. we email you once/i)).toBeTruthy();
+    expect(screen.getByText(/your ai engineering department/i)).toBeTruthy();
+    expect(
+      screen.getByText(/occasional soleur beta updates by email\. unsubscribe any time\. sent through buttondown\./i),
+    ).toBeTruthy();
+    const applyLink = screen.getByRole("link", {
+      name: /apply as a beta tester/i,
+    }) as HTMLAnchorElement;
+    expect(applyLink.href).toBe("https://soleur.ai/pricing/#apply");
+    expect(emailInput().getAttribute("aria-describedby")).toBe("waitlist-privacy");
     const link = screen.getByRole("link", {
       name: /privacy policy/i,
     }) as HTMLAnchorElement;
-    expect(link.href).toContain("soleur.ai/pages/legal/privacy-policy.html");
+    expect(link.href).toBe("https://soleur.ai/legal/privacy-policy/");
   });
 
   it("on success replaces the form with the confirm-inbox copy", async () => {
@@ -87,7 +95,7 @@ describe("CtaBanner waitlist form", () => {
     );
   });
 
-  it("shows a 'Joining…' affordance while in-flight, then success (manual-trigger timing)", async () => {
+  it("shows a 'Sending…' affordance while in-flight, then success (manual-trigger timing)", async () => {
     let resolveFetch!: (v: Response) => void;
     const pending = new Promise<Response>((r) => {
       resolveFetch = r;
@@ -99,10 +107,10 @@ describe("CtaBanner waitlist form", () => {
 
     // Intermediate submitting state: label flips and the button disables.
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /joining/i })).toBeTruthy(),
+      expect(screen.getByRole("button", { name: /sending/i })).toBeTruthy(),
     );
     expect(
-      (screen.getByRole("button", { name: /joining/i }) as HTMLButtonElement)
+      (screen.getByRole("button", { name: /sending/i }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
 
