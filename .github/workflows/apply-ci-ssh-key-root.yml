@@ -240,7 +240,12 @@ jobs:
           end
           JQ
           )"
-          report="$(terraform show -json "$RUNNER_TEMP/tfplan" | jq -r -s "$program"; echo "rc=${PIPESTATUS[0]},${PIPESTATUS[1]}")"
+          set +e
+          report="$(
+            terraform show -json "$RUNNER_TEMP/tfplan" | jq -r -s "$program"
+            echo "rc=${PIPESTATUS[0]},${PIPESTATUS[1]}"
+          )"
+          set -e
           rcs="${report##*$'\n'}"
           report="${report%$'\n'*}"
           [[ "$report" == "$rcs" ]] && report=""
