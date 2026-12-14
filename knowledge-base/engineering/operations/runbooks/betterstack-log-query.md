@@ -2252,7 +2252,9 @@ Constraints for the post-cutover procedure:
 Post-cutover procedure:
 
 1. Check that nothing is in flight (constraint 1):
-   `gh run list --workflow web-platform-release.yml --limit 5 --json databaseId,status` and
+   `gh run list --workflow web-platform-release.yml --event push --limit 5 --json databaseId,status`,
+   `gh run list --workflow web-platform-release.yml --event workflow_run --limit 5 --json databaseId,status` (each merge
+   starts both arms; the `workflow_run` one deploys) and
    `gh run list --workflow ci.yml --branch main --limit 5 --json databaseId,status`. Every `status` must be `completed`.
 2. Open a one-line PR that increments `reinstall_generation` on `webhook_tls_install` in
    `apps/web-platform/infra/server.tf` (a string: `"1"` -> `"2"`). Re-check step 1 just before merging.
