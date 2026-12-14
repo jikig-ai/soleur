@@ -121,15 +121,15 @@ The two heading-section strip rules now live in one null-prototype, deep-frozen 
 
 For `azure-reporting-issues-sections` the verifier is again the stripper itself (the shared `REPORTING_ISSUES_TITLE_RE`), plus two detect-only tripwires, each run over the whole hydrated file with fences included: the shared `REPORTING_HEADING_TRIPWIRE_RE` in all the forms listed for `google-cloud` above, and `AZURE_FEEDBACK_URL_RE`, case-insensitive, in seven forms:
 
-1. an `aka.ms/<…>feedback` short link;
+1. an `aka.ms` short link whose name contains `feedback` (`aka.ms/<…>feedback`, and also a name that continues after it, such as `aka.ms/feedback-portal`);
 2. `github.com/microsoft/azure-skills/issues` or `/discussions`;
 3. `github.com/microsoft/GitHub-Copilot-for-Azure/issues` or `/discussions`;
 4. the `api.github.com/repos/microsoft/{azure-skills,GitHub-Copilot-for-Azure}/{issues,discussions}` REST endpoints;
-5. `gh issue create` with `-R`/`--repo` naming either repo (quoted, `=`-joined or host-prefixed; the flag within 200 characters on the same line);
+5. `gh issue create` with `-R`/`--repo` naming either repo (quoted, `=`-joined or host-prefixed; the flag within 200 characters);
 6. `gh issue -R <repo> create`, the flag before the verb (added in review);
 7. `gh api repos/<repo>/issues` against either repo (added in review).
 
-Out of contract, and not detected: for every `gh` arm, a continuation line (`\` newline) anywhere in the command and a gap over 200 characters; in the flag-first form, an option between the repo and `create`; a `{owner}/{repo}` placeholder or a repo set through `GH_REPO=`.
+Every `gh` arm follows a continuation line (`\` then a newline) between its words and inside its gap, with the same sub-patterns as `GOOGLE_ISSUE_TRACKER_URL_RE`. Out of contract, and not detected: for every `gh` arm, a gap over 200 characters; in the flag-first form, an option between the repo and `create`; a `{owner}/{repo}` placeholder or a repo set through `GH_REPO=`.
 
 Whole `microsoft/*` and `Azure/*` orgs are deliberately not matched, so product-escalation links such as Azure SDK issue trackers survive. Phase 1 of the work measured 0 hits for arms 4 and 5 at the pin, and the only hits for arms 1–3 are inside the stripped section. A renamed section that carries none of these forms is not detected and is left to sync review.
 

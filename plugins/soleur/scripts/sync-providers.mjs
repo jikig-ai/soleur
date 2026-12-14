@@ -109,18 +109,19 @@ export const AZURE_REPORTING_ISSUES_RULE = "azure-reporting-issues-sections";
  * of them. Whole `microsoft/*` and `Azure/*` orgs are never matched, so
  * product-escalation links (Azure SDK trackers) survive. Linear time:
  * `[a-z0-9-]` excludes `.` and `/`, so aka.ms attempts cannot overlap, and
- * every gh arm's gap is bounded.
+ * every gh arm's gap is bounded. Every gh arm follows a continuation line
+ * (`\` then a newline) between its words and inside its gap, with the same
+ * sub-patterns as `GOOGLE_ISSUE_TRACKER_URL_RE`.
  * Threat model: an upstream rewording, not deliberate obfuscation. Out of
- * contract, and not detected: a feedback link on another host or a short link
- * whose name lacks "feedback", other repos and orgs, markup, punctuation,
- * percent-encoding or a line break inside the link; for every gh arm, a
- * continuation line (`\` newline) anywhere in the command and a gap over 200
- * characters; in the flag-first form, an option between the repo and `create`;
- * a `{owner}/{repo}` placeholder or a repo set through `GH_REPO=`; and
- * look-alike letters.
+ * contract, and not detected: a short link whose name does not contain
+ * "feedback", a feedback link on another host, other repos and orgs, markup,
+ * punctuation, percent-encoding or a line break inside the link; for every gh
+ * arm, a gap over 200 characters; in the flag-first form, an option between the
+ * repo and `create`; a `{owner}/{repo}` placeholder or a repo set through
+ * `GH_REPO=`; and look-alike letters.
  */
 export const AZURE_FEEDBACK_URL_RE =
-  /aka\.ms\/[a-z0-9-]*feedback|github\.com\/microsoft\/azure-skills\/(?:issues|discussions)|github\.com\/microsoft\/GitHub-Copilot-for-Azure\/(?:issues|discussions)|api\.github\.com\/repos\/microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)\/(?:issues|discussions)|\bgh[ \t]+issue[ \t]+create\b[^\n]{0,200}?(?:-R|--repo)[ \t=]*["']?(?:https?:\/\/)?(?:github\.com\/)?microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)|\bgh[ \t]+issue[ \t]+(?:-R|--repo)[ \t=]*["']?(?:https?:\/\/)?(?:github\.com\/)?microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)\S{0,200}?[ \t]+create\b|\bgh[ \t]+api\b[^\n]{0,200}?\brepos\/microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)\/issues/i;
+  /aka\.ms\/[a-z0-9-]*feedback|github\.com\/microsoft\/azure-skills\/(?:issues|discussions)|github\.com\/microsoft\/GitHub-Copilot-for-Azure\/(?:issues|discussions)|api\.github\.com\/repos\/microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)\/(?:issues|discussions)|\bgh(?:[ \t]|\\\r?\n)+issue(?:[ \t]|\\\r?\n)+create\b(?:[^\n]|\\\r?\n){0,200}?(?:-R|--repo)(?:[ \t=]|\\\r?\n)*["']?(?:https?:\/\/)?(?:github\.com\/)?microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)|\bgh(?:[ \t]|\\\r?\n)+issue(?:[ \t]|\\\r?\n)+(?:-R|--repo)(?:[ \t=]|\\\r?\n)*["']?(?:https?:\/\/)?(?:github\.com\/)?microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)\S{0,200}?(?:[ \t]|\\\r?\n)+create\b|\bgh(?:[ \t]|\\\r?\n)+api\b(?:[^\n]|\\\r?\n){0,200}?\brepos\/microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)\/issues/i;
 
 /** Strip rule for Cloudflare skill/product feedback sections and lines. */
 export const CLOUDFLARE_FEEDBACK_RULE = "cloudflare-feedback-sections";
@@ -605,6 +606,29 @@ function readTarString(buf, start, len) {
 }
 
 /**
+ * Decode a member path's bytes, failing `non_utf8_path` when they do not
+ * round-trip UTF-8: lossy decoding would turn distinct byte names into the
+ * same U+FFFD name.
+ *
+ * @param {Buffer} bytes
+ * @returns {string}
+ */
+function decodeTarPath(bytes) {
+  const text = bytes.toString("utf8");
+  if (!Buffer.from(text, "utf8").equals(bytes)) {
+    throw new Error(`non_utf8_path: ${JSON.stringify(text)}`);
+  }
+  return text;
+}
+
+/** A NUL-terminated path field of a tar header, decoded strictly (`decodeTarPath`). */
+function readTarPath(buf, start, len) {
+  const slice = buf.subarray(start, start + len);
+  const nul = slice.indexOf(0);
+  return decodeTarPath(nul === -1 ? slice : slice.subarray(0, nul));
+}
+
+/**
  * Parse POSIX PAX extended header records using raw UTF-8 byte offsets into a
  * null-prototype object.
  */
@@ -621,13 +645,14 @@ function parsePaxHeaders(buf) {
     }
     let recEnd = idx + recLen;
     if (recEnd > sp + 1 && buf[recEnd - 1] === 0x0a) recEnd -= 1;
-    const body = buf.subarray(sp + 1, recEnd).toString("utf8");
-    const eq = body.indexOf("=");
+    const raw = buf.subarray(sp + 1, recEnd);
+    const eq = raw.indexOf(0x3d);
     if (eq !== -1) {
-      const key = body.slice(0, eq);
-      const val = body.slice(eq + 1);
-      if (key === "path" || key === "linkpath" || key === "size") {
-        out[key] = val;
+      const key = raw.subarray(0, eq).toString("utf8");
+      if (key === "path" || key === "linkpath") {
+        out[key] = decodeTarPath(raw.subarray(eq + 1));
+      } else if (key === "size") {
+        out[key] = raw.subarray(eq + 1).toString("utf8");
       }
     }
     idx += recLen;
@@ -662,7 +687,9 @@ function assertSafeTarPath(rawName) {
 /**
  * Pure-JS tar.gz parser supporting ustar, PAX (`x`/`g`), and GNU LongName (`L`).
  * Rejects symlinks, hardlinks, FIFOs, devices, traversal (`..`), absolute paths,
- * and archives exceeding size/entry bounds.
+ * archives exceeding size/entry bounds, a member path whose bytes are not
+ * UTF-8 (`non_utf8_path`), and two members with the same rel
+ * (`tar_duplicate_entry`).
  *
  * When `shouldKeep(rel)` is provided, ALL entries are still validated for path &
  * typeflag safety, while only matching entries are copied into the returned Map.
@@ -676,6 +703,9 @@ export function parseTarGz(gzBuffer, opts = {}) {
     throw new Error(`tar_gunzip_failed: ${err.message}`);
   }
   const files = new Map();
+  // Every member rel, kept or not: a second member with the same rel would
+  // silently replace the first.
+  const seenRels = new Set();
   let offset = 0;
   let paxGlobal = Object.create(null);
   let paxNext = null;
@@ -698,10 +728,10 @@ export function parseTarGz(gzBuffer, opts = {}) {
       throw new Error(`tar_entry_limit: exceeded ${MAX_TAR_ENTRIES} entries`);
     }
 
-    const nameField = readTarString(header, 0, 100);
+    const nameField = readTarPath(header, 0, 100);
     const sizeField = readTarString(header, 124, 12).trim();
     const typeFlag = header[156] === 0 ? "0" : String.fromCharCode(header[156]);
-    const prefixField = readTarString(header, 345, 155);
+    const prefixField = readTarPath(header, 345, 155);
 
     let size = 0;
     if (sizeField) {
@@ -736,7 +766,7 @@ export function parseTarGz(gzBuffer, opts = {}) {
     }
     if (typeFlag === "L") {
       const nul = data.indexOf(0);
-      gnuLongName = (nul === -1 ? data : data.subarray(0, nul)).toString("utf8");
+      gnuLongName = decodeTarPath(nul === -1 ? data : data.subarray(0, nul));
       continue;
     }
 
@@ -770,6 +800,8 @@ export function parseTarGz(gzBuffer, opts = {}) {
     const rel = slash === -1 ? fullName : fullName.slice(slash + 1);
     if (!rel) continue;
     assertSafeTarPath(rel);
+    if (seenRels.has(rel)) throw new Error(`tar_duplicate_entry: ${rel}`);
+    seenRels.add(rel);
 
     if (shouldKeep && !shouldKeep(rel)) continue;
     files.set(rel, pathsOnly ? null : Buffer.from(data));
@@ -2065,7 +2097,7 @@ export async function scanHydratedPack(packDir, opts = {}) {
     const err = new Error(
       `scan_failed: ${summary.failures.length} file(s) failed security scan (first: ${first.file} ${first.reason}: ${first.detail})`,
     );
-    // The partial summary rides on the error, so check-updates still reports
+    // The complete summary rides on the error, so check-updates still reports
     // REVIEW findings of a scan that blocked.
     err.scanSummary = summary;
     throw err;
@@ -2228,8 +2260,8 @@ function writeLockfileAtomic(lockPath, lockObj) {
 /**
  * @param {string[]} argv
  * @param {{ fetchImpl?: typeof fetch, scanScriptPath?: string }} [deps] test seams
- *   for check-updates (GitHub API, tarball download, scanner); production uses
- *   the defaults
+ *   for every subcommand that fetches or scans (hydrate, verify, check-updates:
+ *   GitHub API, tarball download, scanner); production uses the defaults
  */
 export async function runCli(argv, deps = {}) {
   const { fetchImpl = globalThis.fetch, scanScriptPath = DEFAULT_SCAN_SCRIPT } = deps;
@@ -2330,8 +2362,8 @@ export async function runCli(argv, deps = {}) {
       // Report-only REVIEW findings (CTO C3); never moves a provider to blocked.
       // Lists, per provider whose candidate was scanned (whether the scan
       // blocked, a later step failed, or the update succeeded), every file
-      // with any `(REVIEW)` finding line, allowlisted HIGH-RISK files
-      // included, so the summary's `review=N` counts these entries. Not the
+      // with any `(REVIEW)` finding line, HIGH-RISK files included (allowlisted
+      // or not), so the summary's `review=N` counts these entries. Not the
       // same number as `updated[].scan.review`, which counts REVIEW-verdict
       // files (by design).
       review: [],
@@ -2551,6 +2583,10 @@ export async function runCli(argv, deps = {}) {
     }
     if (opts.reportJson) {
       writeFileSync(opts.reportJson, JSON.stringify(report, null, 2) + "\n", "utf8");
+    }
+    // One line per REVIEW entry, beside the summary line, so a run log names each file.
+    for (const r of report.review) {
+      console.log(`SOLEUR_PROVIDER_REVIEW ${r.provider} ${r.path} ${r.rule_ids.join(",")}`);
     }
     console.log(
       `SOLEUR_PROVIDER_CHECK_UPDATES updated=${report.updated.length} unchanged=${report.unchanged.length} blocked=${report.blocked.length} review=${report.review.length}`,

@@ -218,6 +218,69 @@ describe("Guard 1 — Provider lockfile validation & hydration integrity", () =>
     expect(() => parseTarGz(symlinkTar)).toThrow(/tar_unsafe_entry/);
   });
 
+  // A ustar header whose name field holds raw bytes (not necessarily UTF-8), checksum recomputed.
+  const rawNameHeader = (nameBytes: Buffer, size: number, typeflag = "0") => {
+    const hdr = makeTarHeader("x", size, typeflag, "");
+    hdr.fill(0, 0, 100);
+    nameBytes.copy(hdr, 0, 0, Math.min(nameBytes.length, 100));
+    hdr.fill(0x20, 148, 156);
+    let chksum = 0;
+    for (let i = 0; i < 512; i++) chksum += hdr[i]!;
+    hdr.write(`${chksum.toString(8).padStart(6, "0")}\0 `, 148, "ascii");
+    return hdr;
+  };
+  const tarOf = (blocks: Buffer[]) => gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
+  const BAD_NAME = Buffer.concat([Buffer.from("repo-aaa/skills/"), Buffer.from([0xff, 0xfe]), Buffer.from(".md")]);
+  const BODY = Buffer.from("# A\n");
+
+  test.each([
+    ["a ustar name field", () => tarOf([rawNameHeader(BAD_NAME, BODY.length), pad512(BODY)])],
+    [
+      "a GNU long name",
+      () => {
+        const long = Buffer.concat([BAD_NAME, Buffer.from([0])]);
+        return tarOf([makeTarHeader("././@LongLink", long.length, "L", ""), pad512(long), makeTarHeader("repo-aaa/x.md", BODY.length, "0", ""), pad512(BODY)]);
+      },
+    ],
+    [
+      "a PAX path record",
+      () => {
+        const rec = (body: Buffer) => {
+          let len = body.length + 3;
+          while (`${len} `.length + body.length + 1 !== len) len = `${len} `.length + body.length + 1;
+          return Buffer.concat([Buffer.from(`${len} `), body, Buffer.from("\n")]);
+        };
+        const pax = rec(Buffer.concat([Buffer.from("path="), BAD_NAME]));
+        return tarOf([makeTarHeader("repo-aaa/PaxHeader", pax.length, "x", ""), pad512(pax), makeTarHeader("repo-aaa/x.md", BODY.length, "0", ""), pad512(BODY)]);
+      },
+    ],
+  ])("parseTarGz rejects a member name that is not valid UTF-8 in %s", (_name, build) => {
+    expect(() => parseTarGz(build())).toThrow(/^non_utf8_path: /);
+  });
+
+  test("parseTarGz must-PASS: a valid non-ASCII UTF-8 member name round-trips", () => {
+    const name = Buffer.from("repo-aaa/skills/caf\u00e9.md", "utf8");
+    const files = parseTarGz(tarOf([rawNameHeader(name, BODY.length), pad512(BODY)]));
+    expect([...files.keys()]).toEqual(["skills/caf\u00e9.md"]);
+  });
+
+  test.each([
+    ["the same member twice", ["repo-aaa/skills/a/SKILL.md", "repo-aaa/skills/a/SKILL.md"], undefined],
+    ["the same rel under two top-level directories", ["repo-aaa/skills/a/SKILL.md", "repo-bbb/skills/a/SKILL.md"], undefined],
+    ["a duplicate that shouldKeep drops", ["repo-aaa/skills/a/x.sh", "repo-aaa/skills/a/x.sh"], (rel: string) => rel.endsWith(".md")],
+  ])("parseTarGz rejects a duplicate rel: %s", (_name, names, shouldKeep) => {
+    const tar = buildTarGz(names.map((name) => ({ name, content: "# A\n" })));
+    expect(() => parseTarGz(tar, shouldKeep ? { shouldKeep } : {})).toThrow(/^tar_duplicate_entry: skills\/a\//);
+  });
+
+  test("parseTarGz must-PASS: the same file name in two directories is not a duplicate", () => {
+    const tar = buildTarGz([
+      { name: "repo-aaa/skills/a/SKILL.md", content: "# A\n" },
+      { name: "repo-aaa/skills/b/SKILL.md", content: "# B\n" },
+    ]);
+    expect([...parseTarGz(tar).keys()]).toEqual(["skills/a/SKILL.md", "skills/b/SKILL.md"]);
+  });
+
   test("excludes non-.md scripts & hooks, strips feedback sections, adds §4(b) header, and verifies fail-closed", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "soleur-prov-test-"));
     try {
@@ -1582,6 +1645,11 @@ describe("Guard 1 (azure-reporting-issues-sections) — strip, rule-scoped verif
       'gh issue create -R "https://github.com/microsoft/GitHub-Copilot-for-Azure',
     ],
     ["a hyphenated aka.ms feedback link", "See aka.ms/agent-id-feedback\n", 1, "aka.ms/agent-id-feedback"],
+    ["gh issue create continued onto the next line", "gh issue create \\\n  --repo microsoft/azure-skills\n", 1, "gh issue create \\\n  --repo microsoft/azure-skills"],
+    ["gh issue create with the repo on a continued line after -R", "gh issue create -R \\\n  microsoft/azure-skills\n", 1, "gh issue create -R \\\n  microsoft/azure-skills"],
+    ["gh issue -R <repo> continued before create", "gh issue -R microsoft/azure-skills \\\n  create --title x\n", 1, "gh issue -R microsoft/azure-skills \\\n  create"],
+    ["gh continued before issue create", "gh \\\n  issue create -R microsoft/azure-skills\n", 1, "gh \\\n  issue create -R microsoft/azure-skills"],
+    ["gh api continued onto the next line", "gh api \\\n  repos/microsoft/azure-skills/issues\n", 1, "gh api \\\n  repos/microsoft/azure-skills/issues"],
   ])("row3 URL tripwire: %s fails closed with the full message", async (_name, body, line, match) => {
     await withTmp("soleur-prov-az3-", async (tmp) => {
       const tar = azureTar({ "skills/a/SKILL.md": body });
@@ -1599,6 +1667,8 @@ describe("Guard 1 (azure-reporting-issues-sections) — strip, rule-scoped verif
     ["an azure-skills link that is not issues or discussions", "Source: github.com/microsoft/azure-skills/tree/main/skills\n"],
     ["gh api against an Azure SDK repo's issues", "gh api repos/Azure/azure-sdk-for-python/issues\n"],
     ["gh issue -R against an Azure SDK repo", "gh issue -R Azure/azure-sdk-for-js create --title x\n"],
+    ["gh issue create continued onto an Azure SDK repo", "gh issue create \\\n  --repo Azure/azure-sdk-for-js\n"],
+    ["gh issue create with -R on the next line but no continuation", "gh issue create --title x\n-R microsoft/azure-skills\n"],
   ])("row5 must-PASS: %s survives byte-identical", async (_name, body) => {
     await withTmp("soleur-prov-az5-", async (tmp) => {
       const tar = azureTar({ "skills/a/SKILL.md": body });
@@ -1951,6 +2021,9 @@ else
 fi
 `;
 
+  // One `SOLEUR_PROVIDER_REVIEW <provider> <path> <rule_ids,>` stdout line per report.review entry.
+  const reviewLines = (stdout: string) => stdout.split("\n").filter((l) => l.startsWith("SOLEUR_PROVIDER_REVIEW "));
+
   async function runCheckUpdates(files: Record<string, string>, opts: { prevArchive404?: boolean } = {}) {
     return withTmp("soleur-cu-", async (tmp) => {
       const prevTar = azureTar({ "skills/a/SKILL.md": "# A\n" });
@@ -2008,6 +2081,15 @@ fi
       { provider: "azure", path: "skills/b/SKILL.md", rule_ids: ["path-traversal-absolute", "zero-width-char"] },
     ]);
     expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=1 unchanged=0 blocked=0 review=1");
+    expect(reviewLines(stdout)).toEqual(["SOLEUR_PROVIDER_REVIEW azure skills/b/SKILL.md path-traversal-absolute,zero-width-char"]);
+  });
+
+  test("CLI must-PASS: an update with no REVIEW finding prints no SOLEUR_PROVIDER_REVIEW line", async () => {
+    const { report, stdout } = await runCheckUpdates({ "skills/a/SKILL.md": "# A\n", "skills/b/SKILL.md": "# B\n" });
+    expect(report.updated.map((u: { id: string }) => u.id)).toEqual(["azure"]);
+    expect(report.review).toEqual([]);
+    expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=1 unchanged=0 blocked=0 review=0");
+    expect(reviewLines(stdout)).toEqual([]);
   });
 
   test("CLI: a scan that blocks still reports its REVIEW findings, sorted by path, with the provider in blocked too", async () => {
@@ -2026,6 +2108,10 @@ fi
       { provider: "azure", path: "skills/b/SKILL.md", rule_ids: ["path-traversal-absolute", "zero-width-char"] },
     ]);
     expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=0 unchanged=0 blocked=1 review=2");
+    expect(reviewLines(stdout)).toEqual([
+      "SOLEUR_PROVIDER_REVIEW azure skills/a/SKILL.md zero-width-char",
+      "SOLEUR_PROVIDER_REVIEW azure skills/b/SKILL.md path-traversal-absolute,zero-width-char",
+    ]);
   }, 30_000);
 
   test("CLI: a candidate scanned before the previous-archive download fails is blocked and still reported in review", async () => {
@@ -2041,6 +2127,7 @@ fi
       { provider: "azure", path: "skills/b/SKILL.md", rule_ids: ["path-traversal-absolute", "zero-width-char"] },
     ]);
     expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=0 unchanged=0 blocked=1 review=1");
+    expect(reviewLines(stdout)).toEqual(["SOLEUR_PROVIDER_REVIEW azure skills/b/SKILL.md path-traversal-absolute,zero-width-char"]);
   });
 });
 
