@@ -6,7 +6,8 @@ import {
   workspaceEffectiveRoot,
   workspaceTenantDenyRoots,
 } from "./workspace-resolver";
-import { AGENT_AUTH_ENV_VARS } from "./agent-auth-env-vars";
+import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "./agent-auth-env-vars";
+import { OPENCODE_PRODUCTION_ROUTES } from "./opencode-route-config";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "path";
 import { homedir } from "os";
 import * as Sentry from "@sentry/nextjs";
@@ -465,11 +466,6 @@ export function buildAgentSandboxConfig(
     /** #10455 (a) — the resolved runtime flag `agent-sandbox-unix-deny` (default OFF). Recorded with the
      *  session's egress so `checkSeccompAgreement` can check it against `buildAgentEnv`'s selector. */
     sandboxUnixDeny?: boolean;
-    /** ADR-349 Phase 3/4 — OpenCode provider credential env names derived by
-     *  `deriveOpencodeCredentialEnvVars` (agent-auth-env-vars.ts, the one
-     *  derivation point). Denied to sandboxed Bash exactly like the W1
-     *  baseline; absent ⇒ today's config byte-identical. */
-    opencodeCredentialEnvVars?: readonly string[];
     /** ADR-349 Phase 4.3 — per-tenant opencode HOME/XDG roots (config/data/
      *  cache/state) deny-read for opencode runs, via the same denyRead set. */
     opencodeDenyReadRoots?: readonly string[];
@@ -782,9 +778,12 @@ export function buildAgentSandboxConfig(
             mode: "deny" as const,
           })),
       ).concat(
-        // ADR-349 Guard 2: opencode provider credential names (derived set,
-        // never hand-copied here), deduped against both prior blocks.
-        (opts?.opencodeCredentialEnvVars ?? [])
+        // ADR-349 Guard 2 (#14177): opencode provider credential names are
+        // DERIVED inside the builder from the production route table via
+        // the one derivation point — no caller/test-only opts seam. A new
+        // env-shape route lands its name in the deny census the moment it
+        // lands in the table. Deduped against both prior blocks.
+        deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)
           .filter(
             (n) =>
               !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(n) &&

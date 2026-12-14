@@ -1,9 +1,8 @@
-import { mkdtempSync, rmSync } from "fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  OPENCODE_ENGINE_ID,
   createOpencodeAuthBoundary,
   createOpencodeCodeAdapter,
   createOpencodeRunTransport,
@@ -12,8 +11,8 @@ import {
   validateOpencodeEvent,
   type OpencodeAuthProvider,
 } from "@/server/opencode-code-adapter";
-import type { OpencodeRoute } from "@/server/opencode-route-config";
-import type { OpencodeRunProcess } from "@/server/opencode-launcher";
+import { OPENCODE_ENGINE_ID, type OpencodeRoute } from "@/server/opencode-route-config";
+import { createOpencodeTenantRoots, type OpencodeRunProcess } from "@/server/opencode-launcher";
 
 const provider = (mode: "byok" | "model1"): OpencodeAuthProvider => ({
   mode,
@@ -67,14 +66,15 @@ describe("OpenCode run JSON event translation", () => {
       JSON.stringify({ type: "step_finish", sessionID: "ses_1", part: { id: "prt_3", type: "step-finish", tokens: { input: 12, output: 8 }, cost: 0.04 } }),
     ];
     const events = [];
-    for await (const e of translateOpencodeRunStream(lines, "run-1")) events.push(e);
+    for await (const e of translateOpencodeRunStream(lines.map((l) => `${l}\n`), "run-1")) events.push(e);
     expect(events.map((e) => e.sequence)).toEqual([1, 2, 3]);
     expect(events[0].payload).toEqual({ type: "progress", message: "step_start" });
     expect(events[1].payload).toEqual({ type: "text", text: "hello" });
     expect(events[2].payload.type).toBe("usage");
     if (events[2].payload.type === "usage") {
       expect(events[2].payload.usage.native).toEqual([
-        { unit: "input_tokens", value: 12 }, { unit: "output_tokens", value: 8 },
+        { unit: "input_tokens", value: 12 },
+        { unit: "output_tokens", value: 8 },
       ]);
       expect(events[2].payload.usage.cost).toEqual({ provenance: "reported", amount: 0.04, currency: "USD" });
     }
@@ -86,10 +86,34 @@ describe("OpenCode run JSON event translation", () => {
       JSON.stringify({ type: "error", sessionID: "ses_1", error: { message: "boom with sk-live-should-not-leak" } }),
     ];
     const events = [];
-    for await (const e of translateOpencodeRunStream(lines, "run-1")) events.push(e);
+    for await (const e of translateOpencodeRunStream(lines.map((l) => `${l}\n`), "run-1")) events.push(e);
     expect(events).toHaveLength(1);
     expect(events[0].payload).toEqual({ type: "error", code: "opencode_provider_error", retryable: false });
     expect(JSON.stringify(events)).not.toContain("sk-live");
+  });
+
+  it("chunk-split: a record split across chunk boundaries parses whole (#14179)", async () => {
+    const whole = JSON.stringify({ type: "text", sessionID: "ses_1", part: { id: "p1", type: "text", text: "hello" } });
+    const chunks = [whole.slice(0, 17), whole.slice(17, 41), `${whole.slice(41)}\n`];
+    const events = [];
+    for await (const e of translateOpencodeRunStream(chunks, "run-1")) events.push(e);
+    expect(events).toHaveLength(1);
+    expect(events[0].payload).toEqual({ type: "text", text: "hello" });
+  });
+
+  it("null/non-object JSON lines are typed skips — no throw (#14179)", async () => {
+    const lines = [
+      "null\n",
+      "42\n",
+      '"a string"\n',
+      "true\n",
+      "[1,2]\n",
+      `${JSON.stringify({ type: "text", part: { id: "p9", type: "text", text: "ok" } })}\n`,
+    ];
+    const events = [];
+    for await (const e of translateOpencodeRunStream(lines.map((l) => `${l}\n`), "run-1")) events.push(e);
+    expect(events).toHaveLength(1);
+    expect(events[0].payload).toEqual({ type: "text", text: "ok" });
   });
 
   it("validates events against the bound run", () => {
@@ -114,14 +138,20 @@ describe("OpenCode run transport (fake launcher)", () => {
     stdout: (async function* () { for (const l of lines) yield `${l}\n`; })(),
     kill: vi.fn(() => onKill?.()),
     onExit: () => () => undefined,
+    whenExit: async () => ({ kind: "exit" as const, code: 0, signal: null }),
   });
 
+  // Updated for #14177: transport routes are proxy-shape (env shape fails
+  // closed at spawn until a gauntlet record exists).
   const route: OpencodeRoute = {
     routeId: "fixture", engineId: "opencode", providerId: "openai",
-    modelId: "openai/gpt-fixture#default", billingModel: "byok",
+    modelId: "openai/gpt-synthetic#default", billingModel: "byok",
     registerCellState: "CONFIRMED", registerCellRef: "fixture", euEligible: true,
-    credentialEnvVar: "OPENAI_API_KEY", credentialShape: "env", egressHosts: ["api.openai.com"],
+    credentialEnvVar: "OPENAI_API_KEY", credentialShape: "proxy",
+    proxyBaseUrl: "http://127.0.0.1:4010/v1", egressHosts: ["127.0.0.1"],
   };
+
+  const lease = { accessToken: "tok", expiresAt: Date.now() + 60_000, credentialSource: "byok" as const, providerId: "openai" };
 
   it("start emits the FR7 route-decision before spawn and drives --session on continue", async () => {
     const order: string[] = [];
@@ -130,7 +160,7 @@ describe("OpenCode run transport (fake launcher)", () => {
       route,
       tenantBase: () => { base = mkdtempSync(join(tmpdir(), "opencode-adapter-")); return base; },
       tenantKey: "tenant-1",
-      onRouteDecision: (ev) => order.push(`decision:${ev.routeId}:${ev.dataClass}`),
+      onRouteDecision: (ev) => order.push(`decision:${ev.routeId}:${ev.dataClass}:${ev.enabled}`),
       launcherFor: (args) => {
         order.push("spawn");
         spawns.push({ args });
@@ -140,11 +170,10 @@ describe("OpenCode run transport (fake launcher)", () => {
       },
       dataClass: "synthetic",
     });
-    const lease = { accessToken: "tok", expiresAt: Date.now() + 60_000, credentialSource: "byok" as const, providerId: "openai" };
     const events = [];
     for await (const e of transport.start({ runId: "run-1" } as never, { text: "hi", attachmentIds: [] }, lease)) events.push(e);
     expect(events[0].payload).toEqual({ type: "text", text: "ok" });
-    expect(order[0]).toBe("decision:fixture:synthetic");
+    expect(order[0]).toBe("decision:fixture:synthetic:true");
     expect(order[1]).toBe("spawn");
     expect(spawns[0].args).toContain("-m");
     for await (const _e of transport.continue(
@@ -158,6 +187,48 @@ describe("OpenCode run transport (fake launcher)", () => {
     expect(spawns[1].args).not.toContain("--auto");
   });
 
+  it("env-shape route refuses at spawn with a denial decision (#14177)", async () => {
+    const decisions: unknown[] = [];
+    const transport = createOpencodeRunTransport({
+      route: { ...route, credentialShape: "env", proxyBaseUrl: undefined },
+      tenantBase: () => { base = mkdtempSync(join(tmpdir(), "opencode-adapter-")); return base; },
+      tenantKey: "tenant-1",
+      onRouteDecision: (ev) => decisions.push(ev),
+      launcherFor: () => { throw new Error("must not spawn"); },
+      dataClass: "synthetic",
+    });
+    const gen = transport.start({ runId: "run-1" } as never, { text: "hi", attachmentIds: [] }, lease);
+    await expect((async () => { for await (const _e of gen) { /* drain */ } })())
+      .rejects.toMatchObject({ code: "opencode_credential_shape_env" });
+    expect(decisions).toEqual([expect.objectContaining({ enabled: false, reason: "credential_shape_env" })]);
+  });
+
+  it("abandoning iteration kills the subprocess (#14179)", async () => {
+    const kill = vi.fn();
+    const transport = createOpencodeRunTransport({
+      route,
+      tenantBase: () => { base = mkdtempSync(join(tmpdir(), "opencode-adapter-")); return base; },
+      tenantKey: "tenant-1",
+      launcherFor: () => ({
+        spawnRun: () => ({
+          stdout: (async function* () {
+            yield `${JSON.stringify({ type: "text", part: { id: "p1", type: "text", text: "first" } })}\n`;
+            await new Promise(() => undefined);
+          })(),
+          kill,
+          onExit: () => () => undefined,
+          whenExit: async () => ({ kind: "exit" as const, code: null, signal: "SIGTERM" }),
+        }) as never,
+      }),
+      dataClass: "synthetic",
+    });
+    for await (const e of transport.start({ runId: "run-1" } as never, { text: "hi", attachmentIds: [] }, lease)) {
+      expect(e.payload).toEqual({ type: "text", text: "first" });
+      break;
+    }
+    expect(kill).toHaveBeenCalled();
+  });
+
   it("respondToApproval is typed-unsupported — approvals are never auto-granted", async () => {
     const transport = createOpencodeRunTransport({
       route, tenantBase: () => { base = mkdtempSync(join(tmpdir(), "opencode-adapter-")); return base; },
@@ -165,21 +236,59 @@ describe("OpenCode run transport (fake launcher)", () => {
       dataClass: "synthetic",
     });
     await expect(transport.respondToApproval(
-      { runId: "run-1" } as never, "req-1", "allow",
-      { accessToken: "tok", expiresAt: Date.now() + 60_000, credentialSource: "byok", providerId: "openai" },
+      { runId: "run-1" } as never, "req-1", "allow", lease,
     )).rejects.toMatchObject({ code: "opencode_approval_unsupported" });
   });
 
-  it("erase deletes the per-tenant roots and confirms", async () => {
+  it("erase kills the live run, awaits exit, then deletes the planted sentinel tree (#14178)", async () => {
+    base = mkdtempSync(join(tmpdir(), "opencode-adapter-"));
+    const roots = createOpencodeTenantRoots(base, "tenant-erase");
+    const sentinel = join(roots.dataDir, "opencode.db");
+    writeFileSync(sentinel, "transcript");
+    const kill = vi.fn();
+    let resolveExit: (r: { kind: "exit"; code: number | null; signal: string | null }) => void = () => undefined;
+    const exitPromise = new Promise<{ kind: "exit"; code: number | null; signal: string | null }>((res) => { resolveExit = res; });
+    const transport = createOpencodeRunTransport({
+      route, tenantBase: () => base,
+      tenantKey: "tenant-erase",
+      launcherFor: () => ({
+        spawnRun: () => ({
+          stdout: (async function* () {
+            yield `${JSON.stringify({ type: "text", part: { id: "p1", type: "text", text: "live" } })}\n`;
+            await exitPromise;
+          })(),
+          kill,
+          onExit: () => () => undefined,
+          whenExit: () => exitPromise,
+        }) as never,
+      }),
+      dataClass: "synthetic",
+    });
+    const ctx = { runId: "run-erase" } as never;
+    for await (const e of transport.start(ctx, { text: "hi", attachmentIds: [] }, lease)) {
+      expect(e.payload).toEqual({ type: "text", text: "live" });
+      const erasePromise = transport.erase(ctx, { resumeHandle: "ses_1", sessionId: null });
+      // Erase must kill first and wait for exit before deleting.
+      await vi.waitFor(() => expect(kill).toHaveBeenCalled());
+      expect(existsSync(sentinel)).toBe(true);
+      resolveExit({ kind: "exit", code: null, signal: "SIGTERM" });
+      await expect(erasePromise).resolves.toBe("confirmed");
+      break;
+    }
+    expect(existsSync(sentinel)).toBe(false);
+    expect(existsSync(roots.tenantRoot)).toBe(false);
+  });
+
+  it("erase refuses traversal tenant keys typed (#14178)", async () => {
     const transport = createOpencodeRunTransport({
       route, tenantBase: () => { base = mkdtempSync(join(tmpdir(), "opencode-adapter-")); return base; },
-      tenantKey: "tenant-erase", launcherFor: () => ({ spawnRun: () => fakeProc([]) }) as never,
+      tenantKey: "../escape",
+      launcherFor: () => ({ spawnRun: () => fakeProc([]) }) as never,
       dataClass: "synthetic",
     });
     await expect(transport.erase(
       { runId: "run-1" } as never, { resumeHandle: "ses_1", sessionId: null },
-      { accessToken: "tok", expiresAt: Date.now() + 60_000, credentialSource: "byok", providerId: "openai" },
-    )).resolves.toBe("confirmed");
+    )).rejects.toMatchObject({ code: "opencode_tenant_key_invalid" });
   });
 });
 
@@ -204,5 +313,27 @@ describe("OpenCode neutral adapter wrapper", () => {
     for await (const e of adapter.start({ runId: "run-1" } as never, { text: "hi", attachmentIds: [] })) events.push(e);
     expect(events).toHaveLength(1);
     expect(transport.start).toHaveBeenCalledOnce();
+  });
+
+  it("erase proceeds without a live credential lease (#14178)", async () => {
+    const revoked = provider("byok");
+    revoked.acquire = vi.fn(async () => { throw Object.assign(new Error("revoked"), { code: "opencode_credentials_revoked" }); });
+    const auth = createOpencodeAuthBoundary(revoked);
+    const transport = {
+      start: vi.fn(async function* () { yield* []; }),
+      continue: vi.fn(async function* () { yield* []; }),
+      cancel: vi.fn().mockResolvedValue("confirmed" as const),
+      reconcile: vi.fn().mockResolvedValue("failed" as const),
+      resumeFromCursor: vi.fn(async function* () { yield* []; }),
+      respondToApproval: vi.fn().mockResolvedValue(undefined),
+      erase: vi.fn().mockResolvedValue("confirmed" as const),
+      dispose: vi.fn().mockResolvedValue(undefined),
+    };
+    const adapter = createOpencodeCodeAdapter(transport, auth);
+    await expect(adapter.erase(
+      { runId: "run-1" } as never, { resumeHandle: "ses_1", sessionId: null },
+    )).resolves.toBe("confirmed");
+    expect(revoked.acquire).not.toHaveBeenCalled();
+    expect(transport.erase).toHaveBeenCalledOnce();
   });
 });

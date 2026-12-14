@@ -1,19 +1,22 @@
-import { accessSync, constants, mkdirSync, rmSync, writeFileSync } from "fs";
-import { join } from "path";
-import { OPENCODE_BINARY_PATH } from "./opencode-route-config";
+import { createHash } from "node:crypto";
+import { accessSync, chmodSync, constants, mkdirSync, rmSync } from "fs";
+import { isAbsolute, join, resolve, sep } from "path";
+import {
+  OPENCODE_BINARY_PATH,
+  assertOpencodeEndpoint,
+  opencodeError,
+} from "./opencode-route-config";
 import type { OpencodeRoute } from "./opencode-route-config";
-
-export { OPENCODE_BINARY_PATH };
+import { warnSilentFallback } from "./observability";
 
 /** Non-secret value placed in a proxy-shape route's credential env slot. */
 export const OPENCODE_PROXY_PLACEHOLDER = "opencode-proxy-placeholder" as const;
 
-export interface OpencodeLeaseLike {
-  readonly accessToken: string;
-  readonly expiresAt: number;
-}
-
 export interface OpencodeTenantRoots {
+  /** Resolved tenant base the tenant root must stay contained under. */
+  readonly tenantBase: string;
+  /** Resolved `<base>/<hashed-tenant-segment>` — the erase target. */
+  readonly tenantRoot: string;
   readonly home: string;
   readonly configHome: string;
   readonly dataHome: string;
@@ -24,14 +27,41 @@ export interface OpencodeTenantRoots {
 }
 
 /**
+ * Tenant segment is hashed (agent-session-tmp.ts precedent, #14178) so no
+ * caller-supplied key can traverse, alias ".", or collide with another
+ * tenant's predictable path. Traversal-shaped keys are refused outright
+ * (typed) before any filesystem operation.
+ */
+export function opencodeTenantSegment(tenantKey: string): string {
+  if (
+    !tenantKey.trim() ||
+    tenantKey === "." ||
+    tenantKey === ".." ||
+    tenantKey.includes("/") ||
+    tenantKey.includes("\\") ||
+    tenantKey.includes("\0")
+  ) {
+    throw opencodeError("opencode tenant key is invalid", "opencode_tenant_key_invalid");
+  }
+  return createHash("sha256").update(tenantKey).digest("hex").slice(0, 16);
+}
+
+/**
  * Per-tenant HOME + all four XDG roots (measured necessity: setting only
  * HOME lets XDG_CACHE_HOME etc. resolve back to a shared host dir).
  * Every root is created 0700 — the opencode data dir holds the session DB
  * and logs and is itself deny-read from the tenant's own tools (Phase 4).
+ * A missing/relative base fails closed typed (#14178): no silent /tmp.
  */
 export function createOpencodeTenantRoots(base: string, tenantKey: string): OpencodeTenantRoots {
-  const root = join(base, tenantKey);
+  if (!base.trim() || !isAbsolute(base)) {
+    throw opencodeError("opencode tenant base is not configured", "opencode_tenant_base_unconfigured");
+  }
+  const resolvedBase = resolve(base);
+  const root = join(resolvedBase, opencodeTenantSegment(tenantKey));
   const roots: OpencodeTenantRoots = {
+    tenantBase: resolvedBase,
+    tenantRoot: root,
     home: join(root, "home"),
     configHome: join(root, "xdg-config"),
     dataHome: join(root, "xdg-data"),
@@ -40,14 +70,25 @@ export function createOpencodeTenantRoots(base: string, tenantKey: string): Open
     configDir: join(root, "xdg-config", "opencode"),
     dataDir: join(root, "xdg-data", "opencode"),
   };
-  for (const dir of [roots.home, roots.configHome, roots.dataHome, roots.cacheHome, roots.stateHome, roots.configDir, roots.dataDir]) {
+  for (const dir of [root, roots.home, roots.configHome, roots.dataHome, roots.cacheHome, roots.stateHome, roots.configDir, roots.dataDir]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try { chmodSync(dir, 0o700); } catch { /* pre-existing dir owned elsewhere: creation mode already applied where permitted */ }
   }
   return roots;
 }
 
+/**
+ * Recursive erase with containment proof (#14178): the resolved tenant
+ * root must sit strictly inside the resolved base — never the base itself,
+ * never outside it — before any delete.
+ */
 export function eraseOpencodeTenantRoots(roots: OpencodeTenantRoots): void {
-  rmSync(join(roots.home, ".."), { recursive: true, force: true });
+  const target = resolve(roots.tenantRoot);
+  const base = resolve(roots.tenantBase);
+  if (target === base || !target.startsWith(base + sep)) {
+    throw opencodeError("opencode erase target escapes the tenant base", "opencode_erase_refused");
+  }
+  rmSync(target, { recursive: true, force: true });
 }
 
 /** Roots the tenant's own Bash tools must not read (sandbox denyRead seam). */
@@ -75,11 +116,13 @@ export function buildOpencodeRunArgs(input: {
 /**
  * Minimal lease environment — no ambient inheritance (codex launcher
  * precedent). `env` shape: the leased key under exactly the route's one
- * credential env name. `proxy` shape: only the non-secret placeholder;
- * the real key is stamped by the loopback credential-injecting proxy.
+ * credential env name (synthetic census seam only — the factory refuses
+ * env shape until a per-provider gauntlet record exists, #14177). `proxy`
+ * shape: only the non-secret placeholder; the real key is stamped by the
+ * loopback credential-injecting proxy.
  */
 export function buildOpencodeEnvironment(
-  lease: OpencodeLeaseLike,
+  lease: { readonly accessToken: string },
   route: OpencodeRoute,
   roots: OpencodeTenantRoots,
 ): Record<string, string> {
@@ -95,37 +138,6 @@ export function buildOpencodeEnvironment(
   env[route.credentialEnvVar] =
     route.credentialShape === "proxy" ? OPENCODE_PROXY_PLACEHOLDER : lease.accessToken;
   return env;
-}
-
-/**
- * Server-generated tenant config for a proxy-shape route (DC-7 probe
- * shape, verified against opencode v2.5.1): an OpenAI-compatible custom
- * provider whose baseURL is the loopback proxy and whose apiKey is an
- * `{env:NAME}` reference — the file names the env slot, never the secret.
- */
-export function writeOpencodeProxyTenantConfig(roots: OpencodeTenantRoots, route: OpencodeRoute): void {
-  if (route.credentialShape !== "proxy" || !route.proxyBaseUrl) {
-    throw Object.assign(new Error("opencode proxy tenant config requires a proxy route with a proxyBaseUrl"), {
-      code: "opencode_proxy_unconfigured",
-    });
-  }
-  const config = {
-    $schema: "https://opencode.ai/config.json",
-    provider: {
-      [route.providerId]: {
-        npm: "@ai-sdk/openai-compatible",
-        name: route.providerId,
-        options: {
-          baseURL: route.proxyBaseUrl,
-          apiKey: `{env:${route.credentialEnvVar}}`,
-        },
-        models: {
-          [route.modelId.slice(route.providerId.length + 1)]: { name: route.modelId },
-        },
-      },
-    },
-  };
-  writeFileSync(join(roots.configDir, "opencode.json"), JSON.stringify(config, null, 2), { mode: 0o600 });
 }
 
 const BINARY_CANDIDATES = [OPENCODE_BINARY_PATH, "/usr/bin/opencode"] as const;
@@ -149,14 +161,13 @@ export function resolveOpencodeBinary(options: {
   for (const candidate of candidates) {
     if (exists(candidate)) return candidate;
   }
-  throw Object.assign(new Error("opencode binary unavailable"), {
-    code: "opencode_binary_unavailable",
+  throw opencodeError("opencode binary unavailable", "opencode_binary_unavailable", {
     resolvedCandidates: [...candidates],
   });
 }
 
 interface ChildProcessLike {
-  stdin: { write(chunk: string, callback: (error?: Error | null) => void): void };
+  stdin: { write(chunk: string, callback?: (error?: Error | null) => void): unknown };
   stdout: AsyncIterable<Buffer | string>;
   stderr: AsyncIterable<Buffer | string>;
   kill(signal?: string): boolean;
@@ -164,63 +175,126 @@ interface ChildProcessLike {
   on(event: "error" | "exit", listener: (...args: unknown[]) => void): void;
 }
 
+/** Discriminated spawn outcome (#14179) — a spawn `Error` is never cast
+ *  into an exit code. */
+export type OpencodeExitResult =
+  | { kind: "exit"; code: number | null; signal: string | null }
+  | { kind: "spawn_error"; error: unknown };
+
 export interface OpencodeRunProcess {
   stdout: AsyncIterable<string>;
   kill(): void;
-  onExit(handler: (code?: number | null, signal?: string | null) => void): () => void;
+  onExit(handler: (result: OpencodeExitResult) => void): () => void;
+  whenExit(): Promise<OpencodeExitResult>;
 }
 
 export interface OpencodeLauncher {
   spawnRun(): OpencodeRunProcess;
 }
 
+export type OpencodeSpawnFn = (
+  command: string,
+  args: readonly string[],
+  opts: { cwd: string; env: Record<string, string>; stdio: ["pipe", "pipe", "pipe"] },
+) => ChildProcessLike;
+
 /**
  * Server-owned subprocess launcher (codex-app-server-launcher mirror):
  * the caller supplies the approved binary, cwd, argv builder, and minimal
  * lease env; stderr is drained and discarded (provider diagnostics never
- * reach logs); abort escalates SIGTERM → SIGKILL.
+ * reach logs) with its rejection reported, never unhandled; abort
+ * escalates SIGTERM → SIGKILL; abandoning stdout iteration kills the
+ * child. When `endpoint` is supplied it is asserted against the route's
+ * exact-host allowlist before every spawn (#14177).
  */
 export function createOpencodeLauncher(options: {
   command: string;
   cwd: string;
   environment: () => Record<string, string>;
   buildArgs: () => readonly string[];
-  spawn: (command: string, args: readonly string[], opts: { cwd: string; env: Record<string, string>; stdio: ["pipe", "pipe", "pipe"] }) => ChildProcessLike;
+  spawn: OpencodeSpawnFn;
   killEscalationMs?: number;
+  endpoint?: { url: string; allowedHosts: readonly string[] };
+  onDiagnostic?: (error: unknown) => void;
 }): OpencodeLauncher {
+  const report = options.onDiagnostic ?? ((error: unknown) => {
+    warnSilentFallback(error, { feature: "opencode-launcher", op: "diagnostic" });
+  });
   return {
     spawnRun: () => {
-      const child = options.spawn(options.command, options.buildArgs(), {
-        cwd: options.cwd,
-        env: options.environment(),
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-      let exited = false;
-      const exitListeners = new Set<(code?: number | null, signal?: string | null) => void>();
-      const notifyExit = (...args: unknown[]) => {
-        if (exited) return;
-        exited = true;
-        for (const listener of exitListeners) listener(args[0] as number | null, args[1] as string | null);
+      let child: ChildProcessLike;
+      try {
+        if (options.endpoint) {
+          assertOpencodeEndpoint(options.endpoint.url, options.endpoint.allowedHosts);
+        }
+        child = options.spawn(options.command, options.buildArgs(), {
+          cwd: options.cwd,
+          env: options.environment(),
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+      } catch (error) {
+        report(error);
+        const failed: OpencodeExitResult = { kind: "spawn_error", error };
+        return {
+          stdout: (async function* () { /* spawn failed: no stream */ })(),
+          kill: () => undefined,
+          onExit: (handler) => { handler(failed); return () => undefined; },
+          whenExit: async () => failed,
+        };
+      }
+      let settled: OpencodeExitResult | null = null;
+      const exitListeners = new Set<(result: OpencodeExitResult) => void>();
+      let settleExit!: (result: OpencodeExitResult) => void;
+      const exitPromise = new Promise<OpencodeExitResult>((res) => { settleExit = res; });
+      const notifyExit = (result: OpencodeExitResult) => {
+        if (settled) return;
+        settled = result;
+        settleExit(result);
+        for (const listener of exitListeners) listener(result);
       };
-      child.on("exit", notifyExit);
-      child.on("error", notifyExit);
-      void (async () => {
-        for await (const _chunk of child.stderr) { /* intentionally discarded */ }
-      })();
+      const spawned = child;
+      spawned.on("exit", (code: unknown, signal: unknown) => {
+        notifyExit({
+          kind: "exit",
+          code: typeof code === "number" ? code : null,
+          signal: typeof signal === "string" ? signal : null,
+        });
+      });
+      spawned.on("error", (error: unknown) => {
+        report(error);
+        notifyExit({ kind: "spawn_error", error });
+      });
       const escalationMs = options.killEscalationMs ?? 2_000;
+      const killChild = () => {
+        if (settled) return;
+        spawned.kill("SIGTERM");
+        const timer = setTimeout(() => { if (!settled) spawned.kill("SIGKILL"); }, escalationMs);
+        timer.unref?.();
+      };
+      void (async () => {
+        for await (const _chunk of spawned.stderr) { /* intentionally discarded */ }
+      })().catch((error: unknown) => {
+        report(error);
+      });
       return {
         stdout: (async function* () {
-          for await (const chunk of child.stdout) yield typeof chunk === "string" ? chunk : chunk.toString("utf8");
+          try {
+            for await (const chunk of spawned.stdout) {
+              yield typeof chunk === "string" ? chunk : chunk.toString("utf8");
+            }
+          } finally {
+            // Consumer abandoned iteration (or stream ended): never leave
+            // the subprocess running behind a dropped iterator (#14179).
+            killChild();
+          }
         })(),
-        kill: () => {
-          child.kill("SIGTERM");
-          const timer = setTimeout(() => { if (!exited) child.kill("SIGKILL"); }, escalationMs);
-          timer.unref?.();
-        },
+        kill: killChild,
         onExit: (handler) => {
+          if (settled) { handler(settled); return () => undefined; }
           exitListeners.add(handler);
           return () => exitListeners.delete(handler);
         },
+        whenExit: () => exitPromise,
       };
     },
   };

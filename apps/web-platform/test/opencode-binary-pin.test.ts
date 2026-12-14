@@ -10,7 +10,8 @@ import {
   OPENCODE_BINARY_SHA256,
   OPENCODE_BINARY_VERSION,
 } from "@/server/opencode-route-config";
-import { OPENCODE_BINARY_PATH as LAUNCHER_PATH } from "@/server/opencode-launcher";
+// #14181: the launcher's re-export shim is deleted — route-config is the
+// single source for the pinned path.
 
 const APP_ROOT = join(__dirname, "..");
 
@@ -29,7 +30,6 @@ describe("opencode binary pin agreement", () => {
     const shaPins = [...src.matchAll(/OPENCODE_SHA256=([0-9a-f]{64})/g)].map((m) => m[1]);
     expect(shaPins).toEqual([OPENCODE_BINARY_SHA256]);
     expect(src).toContain("/usr/local/bin/opencode");
-    expect(LAUNCHER_PATH).toBe(OPENCODE_BINARY_PATH);
     expect(OPENCODE_BINARY_PATH).toBe("/usr/local/bin/opencode");
   });
 

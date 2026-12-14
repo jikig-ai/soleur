@@ -6,19 +6,30 @@ import type {
   EngineRunStatus,
   NativeSessionReference,
 } from "./agent-engine-contract";
-import type { OpencodeCredentialSource, OpencodeRoute, OpencodeRouteDecisionEvent } from "./opencode-route-config";
-import { buildOpencodeRouteDecisionEvent } from "./opencode-route-config";
+import type {
+  OpencodeAuthMode,
+  OpencodeCredentialSource,
+  OpencodeRoute,
+  OpencodeRouteDecisionEvent,
+  OpencodeRouteDenyReason,
+} from "./opencode-route-config";
+import {
+  OPENCODE_ENV_SHAPE_GAUNTLET_APPROVED_PROVIDERS,
+  assertOpencodeEndpoint,
+  buildOpencodeRouteDecisionEvent,
+  normalizeOpencodeProviderId,
+  opencodeError,
+} from "./opencode-route-config";
 import {
   buildOpencodeEnvironment,
   buildOpencodeRunArgs,
   createOpencodeTenantRoots,
   eraseOpencodeTenantRoots,
   type OpencodeLauncher,
+  type OpencodeRunProcess,
   type OpencodeTenantRoots,
 } from "./opencode-launcher";
-
-export const OPENCODE_ENGINE_ID = "opencode" as const;
-export type OpencodeAuthMode = "byok" | "model1";
+import { warnSilentFallback } from "./observability";
 
 export interface OpencodeCredentialLease {
   readonly accessToken: string;
@@ -32,12 +43,12 @@ export function sanitizeOpencodeError(error: unknown): Error {
   const code = typeof candidate?.code === "string" && /^[a-z0-9_-]{1,64}$/i.test(candidate.code)
     ? candidate.code
     : "opencode_provider_error";
-  return Object.assign(new Error("OpenCode provider request failed"), { code });
+  return opencodeError("OpenCode provider request failed", code);
 }
 
 export function validateOpencodeEvent(event: EngineEvent, expectedRunId: string): EngineEvent {
   if (event.runId !== expectedRunId || !event.eventId || !Number.isInteger(event.sequence) || event.sequence < 1) {
-    throw Object.assign(new Error("OpenCode event does not match the bound run"), { code: "opencode_event_invalid" });
+    throw opencodeError("OpenCode event does not match the bound run", "opencode_event_invalid");
   }
   return event;
 }
@@ -82,17 +93,17 @@ export async function runWithOpencodeRecovery<T>(
 function normalizeAuthError(error: unknown): Error {
   const code = (error as { code?: unknown } | null)?.code;
   if (code === "invalid_grant" || code === "revoked" || code === "unauthorized") {
-    return Object.assign(new Error("OpenCode credentials are revoked"), { code: "opencode_credentials_revoked" });
+    return opencodeError("OpenCode credentials are revoked", "opencode_credentials_revoked");
   }
   return error instanceof Error ? error : new Error("OpenCode authentication failed");
 }
 
 function validateLease(lease: OpencodeCredentialLease): OpencodeCredentialLease {
   if (!Number.isFinite(lease.expiresAt) || lease.expiresAt <= Date.now()) {
-    throw Object.assign(new Error("OpenCode credential lease expired"), { code: "opencode_credential_expired" });
+    throw opencodeError("OpenCode credential lease expired", "opencode_credential_expired");
   }
   if (!lease.accessToken.trim()) {
-    throw Object.assign(new Error("OpenCode credential lease is empty"), { code: "opencode_credential_invalid" });
+    throw opencodeError("OpenCode credential lease is empty", "opencode_credential_invalid");
   }
   return lease;
 }
@@ -103,14 +114,12 @@ export function createOpencodeAuthBoundary(provider: OpencodeAuthProvider): Open
   let loggedOut = false;
   const assertStableMode = () => {
     if (provider.mode !== mode) {
-      throw Object.assign(new Error("OpenCode auth mode changed during a session"), {
-        code: "opencode_auth_mode_changed",
-      });
+      throw opencodeError("OpenCode auth mode changed during a session", "opencode_auth_mode_changed");
     }
   };
   const assertActive = () => {
     if (loggedOut) {
-      throw Object.assign(new Error("OpenCode credentials have been logged out"), { code: "opencode_credentials_logged_out" });
+      throw opencodeError("OpenCode credentials have been logged out", "opencode_credentials_logged_out");
     }
   };
   return {
@@ -159,12 +168,18 @@ export async function* translateOpencodeRunStream(
     sequence,
     payload,
   });
-  for await (const raw of lines) {
-    for (const line of raw.split("\n")) {
-      if (!line.trim()) continue;
-      let record: { type?: unknown; part?: OpencodePartLike };
-      try { record = JSON.parse(line) as typeof record; } catch { continue; }
-      const part = record.part ?? {};
+  // Line-buffer across chunks (#14179): a JSON record split at a chunk
+  // boundary must parse whole, never drop. The trailing partial line is
+  // flushed once the stream ends.
+  let buffered = "";
+  const handleLine = function* (line: string): Generator<EngineEvent> {
+    if (!line.trim()) return;
+    let parsed: unknown;
+    try { parsed = JSON.parse(line); } catch { return; }
+    // null / non-object JSON lines are typed skips, never a throw (#14179).
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return;
+    const record = parsed as { type?: unknown; part?: OpencodePartLike };
+    const part = record.part ?? {};
       const anchor = typeof part.id === "string" && part.id ? part.id : String(record.type ?? "event");
       if (record.type === "text" && typeof part.text === "string") {
         yield emit({ type: "text", text: part.text }, anchor);
@@ -188,10 +203,20 @@ export async function* translateOpencodeRunStream(
       } else if (record.type === "error") {
         yield emit({ type: "error", code: "opencode_provider_error", retryable: false }, anchor);
       }
-      // step_start-adjacent/retry/unknown records: no neutral event (retry
-      // detail stays in the drained stderr, never forwarded).
+    // step_start-adjacent/retry/unknown records: no neutral event (retry
+    // detail stays in the drained stderr, never forwarded).
+  };
+  for await (const raw of lines) {
+    buffered += raw;
+    let newline = buffered.indexOf("\n");
+    while (newline >= 0) {
+      const line = buffered.slice(0, newline);
+      buffered = buffered.slice(newline + 1);
+      yield* handleLine(line);
+      newline = buffered.indexOf("\n");
     }
   }
+  if (buffered.trim()) yield* handleLine(buffered);
 }
 
 export interface OpencodeCodeAdapterTransport {
@@ -201,7 +226,8 @@ export interface OpencodeCodeAdapterTransport {
   reconcile(context: EngineRunContext, session: NativeSessionReference, lease: OpencodeCredentialLease): Promise<EngineRunStatus>;
   resumeFromCursor(context: EngineRunContext, cursor: string | null, lease: OpencodeCredentialLease): AsyncIterable<EngineEvent>;
   respondToApproval(context: EngineRunContext, requestId: string, decision: "allow" | "deny", lease: OpencodeCredentialLease): Promise<void>;
-  erase(context: EngineRunContext, session: NativeSessionReference, lease: OpencodeCredentialLease): Promise<"confirmed" | "unsupported">;
+  /** Erase takes NO lease (#14178): deletion must not depend on a live credential. */
+  erase(context: EngineRunContext, session: NativeSessionReference): Promise<"confirmed" | "unsupported">;
   dispose(): Promise<void>;
 }
 
@@ -209,7 +235,6 @@ export interface OpencodeRunTransportOptions {
   route: OpencodeRoute;
   tenantBase: () => string;
   tenantKey: string;
-  cwd?: string;
   dataClass: "synthetic" | "customer";
   onRouteDecision?: (event: OpencodeRouteDecisionEvent) => void;
   /** Builds the launcher for one spawn; tests inject a fake binary process. */
@@ -224,8 +249,23 @@ export interface OpencodeRunTransportOptions {
  */
 export function createOpencodeRunTransport(options: OpencodeRunTransportOptions): OpencodeCodeAdapterTransport {
   const rootsFor = options.rootsFor ?? createOpencodeTenantRoots;
-  const active = new Map<string, { kill: () => void }>();
+  const active = new Map<string, OpencodeRunProcess>();
   const lastSessionByRun = new Map<string, string>();
+
+  const routeDecision = (
+    context: EngineRunContext,
+    lease: OpencodeCredentialLease,
+    enabled: boolean,
+    reason?: OpencodeRouteDenyReason,
+  ) => options.onRouteDecision?.(buildOpencodeRouteDecisionEvent({
+    route: options.route,
+    dataClass: options.dataClass,
+    credentialSource: lease.credentialSource,
+    enabled,
+    reason,
+    tenantId: context.binding?.workspaceId,
+    runId: context.runId,
+  }));
 
   async function* spawn(
     context: EngineRunContext,
@@ -233,12 +273,40 @@ export function createOpencodeRunTransport(options: OpencodeRunTransportOptions)
     lease: OpencodeCredentialLease,
     sessionId?: string,
   ): AsyncIterable<EngineEvent> {
-    options.onRouteDecision?.(buildOpencodeRouteDecisionEvent({
-      route: options.route,
-      dataClass: options.dataClass,
-      credentialSource: lease.credentialSource,
-      enabled: true,
-    }));
+    // Lease↔route binding + credential-shape + endpoint gates (#14180/#14177),
+    // each emitting a DENIAL route-decision before refusing (#14180).
+    const denySpawn = (reason: OpencodeRouteDenyReason, error: Error): never => {
+      routeDecision(context, lease, false, reason);
+      warnSilentFallback(error, {
+        feature: "opencode-harness",
+        op: "route-denied",
+        extra: { reason, runId: context.runId, workspaceId: context.binding?.workspaceId },
+      });
+      throw error;
+    };
+    if (
+      normalizeOpencodeProviderId(lease.providerId) !== normalizeOpencodeProviderId(options.route.providerId) ||
+      lease.credentialSource !== options.route.billingModel
+    ) {
+      denySpawn("lease_mismatch", opencodeError("OpenCode lease does not match the route provider/billing", "opencode_lease_mismatch"));
+    }
+    if (
+      options.route.credentialShape === "env" &&
+      !OPENCODE_ENV_SHAPE_GAUNTLET_APPROVED_PROVIDERS.has(normalizeOpencodeProviderId(options.route.providerId))
+    ) {
+      denySpawn("credential_shape_env", opencodeError("OpenCode env-shape credential delivery is not gauntlet-approved for this provider", "opencode_credential_shape_env"));
+    }
+    if (options.route.credentialShape === "proxy") {
+      if (!options.route.proxyBaseUrl) {
+        denySpawn("credential_shape_env", opencodeError("OpenCode proxy route has no proxyBaseUrl configured", "opencode_proxy_unconfigured"));
+      }
+      try {
+        assertOpencodeEndpoint(options.route.proxyBaseUrl!, options.route.egressHosts);
+      } catch (error) {
+        denySpawn("credential_shape_env", error instanceof Error ? error : opencodeError("opencode egress denied", "opencode_egress_denied"));
+      }
+    }
+    routeDecision(context, lease, true);
     const roots = rootsFor(options.tenantBase(), options.tenantKey);
     const args = buildOpencodeRunArgs({
       model: options.route.modelId, message: input.text, sessionId,
@@ -247,11 +315,31 @@ export function createOpencodeRunTransport(options: OpencodeRunTransportOptions)
     const launcher = options.launcherFor(args, env, roots);
     const proc = launcher.spawnRun();
     active.set(context.runId, proc);
-    proc.onExit((code) => {
+    let exited = false;
+    proc.onExit((result) => {
+      exited = true;
       active.delete(context.runId);
-      if (code === 0) lastSessionByRun.delete(context.runId);
+      if (result.kind === "exit" && result.code === 0) lastSessionByRun.delete(context.runId);
     });
-    yield* translateOpencodeRunStream(proc.stdout, context.runId);
+    let lastSequence = 0;
+    try {
+      for await (const event of translateOpencodeRunStream(proc.stdout, context.runId)) {
+        lastSequence = event.sequence;
+        yield event;
+      }
+    } finally {
+      // Consumer abandoned iteration: kill the subprocess (#14179).
+      if (!exited) proc.kill();
+    }
+    const outcome = await proc.whenExit();
+    if (outcome.kind === "spawn_error") {
+      yield {
+        runId: context.runId,
+        eventId: `opencode:spawn:${lastSequence + 1}`,
+        sequence: lastSequence + 1,
+        payload: { type: "error", code: "opencode_spawn_failed", retryable: false },
+      } as EngineEvent;
+    }
   }
 
   return {
@@ -271,11 +359,18 @@ export function createOpencodeRunTransport(options: OpencodeRunTransportOptions)
       } as EngineEvent;
     },
     respondToApproval: async () => {
-      throw Object.assign(new Error("OpenCode approvals are unsupported in v1; never auto-granted"), {
-        code: "opencode_approval_unsupported",
-      });
+      throw opencodeError("OpenCode approvals are unsupported in v1; never auto-granted", "opencode_approval_unsupported");
     },
-    erase: async () => {
+    erase: async (context) => {
+      // Kill + await the live run before deleting (#14178): a running
+      // opencode holding the session DB open could resurrect transcripts
+      // (WAL rewrite) after a "confirmed" erase.
+      const proc = active.get(context.runId);
+      if (proc) {
+        proc.kill();
+        await proc.whenExit();
+        active.delete(context.runId);
+      }
       eraseOpencodeTenantRoots(rootsFor(options.tenantBase(), options.tenantKey));
       return "confirmed";
     },
@@ -293,7 +388,10 @@ export function createOpencodeCodeAdapter(
 ): EngineAdapter {
   async function* stream<T extends AsyncIterable<EngineEvent>>(load: (lease: OpencodeCredentialLease) => Promise<T>, runId: string): AsyncIterable<EngineEvent> {
     let lease: OpencodeCredentialLease;
-    try { lease = await auth.acquire(); } catch (error) { throw sanitizeOpencodeError(error); }
+    try { lease = await auth.acquire(); } catch (error) {
+      warnSilentFallback(error, { feature: "opencode-harness", op: "lease-acquire", extra: { runId } });
+      throw sanitizeOpencodeError(error);
+    }
     let refreshed = false;
     let lastSequence = 0;
     while (true) {
@@ -301,9 +399,7 @@ export function createOpencodeCodeAdapter(
         for await (const event of await load(lease)) {
           const validated = validateOpencodeEvent(event, runId);
           if (validated.sequence <= lastSequence) {
-            throw Object.assign(new Error("OpenCode event sequence is stale or duplicated"), {
-              code: "opencode_event_sequence_invalid",
-            });
+            throw opencodeError("OpenCode event sequence is stale or duplicated", "opencode_event_sequence_invalid");
           }
           lastSequence = validated.sequence;
           yield validated;
@@ -331,7 +427,13 @@ export function createOpencodeCodeAdapter(
     reconcile: async (context, session) => call((lease) => transport.reconcile(context, session, lease)),
     resumeFromCursor: (context, cursor) => stream(async (lease) => transport.resumeFromCursor(context, cursor, lease), context.runId),
     respondToApproval: async (context, requestId, decision) => call((lease) => transport.respondToApproval(context, requestId, decision, lease)),
-    erase: async (context, session) => call((lease) => transport.erase(context, session, lease)),
+    // No lease acquisition (#14178): erasure must proceed when the
+    // credential was revoked/deleted — the very state erase exists for.
+    erase: async (context, session) => {
+      try {
+        return await transport.erase(context, session);
+      } catch (error) { throw sanitizeOpencodeError(error); }
+    },
     dispose: () => transport.dispose(),
   };
 }

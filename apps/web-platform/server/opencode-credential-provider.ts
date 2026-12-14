@@ -1,6 +1,7 @@
 import { decryptKey, decryptKeyLegacy, zeroize } from "./byok";
 import { getFreshTenantClient } from "@/lib/supabase/tenant";
 import type { OpencodeAuthProvider, OpencodeCredentialLease } from "./opencode-code-adapter";
+import { opencodeError, type OpencodeAuthMode } from "./opencode-route-config";
 
 const DEFAULT_LEASE_TTL_MS = 5 * 60 * 1_000;
 
@@ -11,8 +12,38 @@ interface EncryptedOpencodeCredentialRow {
   key_version: number;
 }
 
-function credentialError(message: string, code: string): Error {
-  return Object.assign(new Error(message), { code });
+/**
+ * Shared lease-provider skeleton (#14181 dedupe): logout latch + expiry
+ * stamping, with the token load injected per mode. Cross-file mirroring
+ * of the Codex provider stays deliberate; the BYOK/Model-1 duplication
+ * INSIDE this file does not.
+ */
+function createOpencodeLeaseProvider(options: {
+  mode: OpencodeAuthMode;
+  providerId: string;
+  loadToken: () => Promise<string>;
+  now?: () => number;
+  leaseTtlMs?: number;
+}): OpencodeAuthProvider {
+  const now = options.now ?? Date.now;
+  const leaseTtlMs = options.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS;
+  let loggedOut = false;
+  const loadLease = async (): Promise<OpencodeCredentialLease> => {
+    if (loggedOut) throw opencodeError("OpenCode credentials have been logged out", "opencode_credentials_logged_out");
+    const accessToken = await options.loadToken();
+    return {
+      accessToken,
+      expiresAt: now() + leaseTtlMs,
+      credentialSource: options.mode,
+      providerId: options.providerId,
+    };
+  };
+  return {
+    mode: options.mode,
+    acquire: loadLease,
+    refresh: loadLease,
+    logout: async () => { loggedOut = true; },
+  };
 }
 
 /**
@@ -28,45 +59,34 @@ export function createOpencodeByokProvider(options: {
   now?: () => number;
   leaseTtlMs?: number;
 }): OpencodeAuthProvider {
-  const now = options.now ?? Date.now;
-  const leaseTtlMs = options.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS;
-  let loggedOut = false;
-
-  const loadLease = async (): Promise<OpencodeCredentialLease> => {
-    if (loggedOut) throw credentialError("OpenCode credentials have been logged out", "opencode_credentials_logged_out");
-    const row = await options.load();
-    if (!row) throw credentialError("OpenCode BYOK credential is not configured", "opencode_credentials_missing");
-    try {
-      const encrypted = Buffer.from(row.encrypted_key, "base64");
-      const iv = Buffer.from(row.iv, "base64");
-      const tag = Buffer.from(row.auth_tag, "base64");
-      const plaintext = row.key_version === 1
-        ? decryptKeyLegacy(encrypted, iv, tag)
-        : decryptKey(encrypted, iv, tag, options.userId);
-      try {
-        const accessToken = plaintext.toString("utf8");
-        if (!accessToken.trim()) throw credentialError("OpenCode BYOK credential is empty", "opencode_credentials_invalid");
-        return {
-          accessToken,
-          expiresAt: now() + leaseTtlMs,
-          credentialSource: "byok",
-          providerId: options.providerId,
-        };
-      } finally {
-        zeroize(plaintext);
-      }
-    } catch (error) {
-      if (error instanceof Error && "code" in error) throw error;
-      throw credentialError("OpenCode BYOK credential could not be decrypted", "opencode_credentials_invalid");
-    }
-  };
-
-  return {
+  return createOpencodeLeaseProvider({
     mode: "byok",
-    acquire: loadLease,
-    refresh: loadLease,
-    logout: async () => { loggedOut = true; },
-  };
+    providerId: options.providerId,
+    now: options.now,
+    leaseTtlMs: options.leaseTtlMs,
+    loadToken: async () => {
+      const row = await options.load();
+      if (!row) throw opencodeError("OpenCode BYOK credential is not configured", "opencode_credentials_missing");
+      try {
+        const encrypted = Buffer.from(row.encrypted_key, "base64");
+        const iv = Buffer.from(row.iv, "base64");
+        const tag = Buffer.from(row.auth_tag, "base64");
+        const plaintext = row.key_version === 1
+          ? decryptKeyLegacy(encrypted, iv, tag)
+          : decryptKey(encrypted, iv, tag, options.userId);
+        try {
+          const accessToken = plaintext.toString("utf8");
+          if (!accessToken.trim()) throw opencodeError("OpenCode BYOK credential is empty", "opencode_credentials_invalid");
+          return accessToken;
+        } finally {
+          zeroize(plaintext);
+        }
+      } catch (error) {
+        if (error instanceof Error && "code" in error) throw error;
+        throw opencodeError("OpenCode BYOK credential could not be decrypted", "opencode_credentials_invalid");
+      }
+    },
+  });
 }
 
 /** Production BYOK loader: RLS-scoped to the authenticated settings credential. */
@@ -84,7 +104,7 @@ export function createOpencodeByokProviderForUser(userId: string, providerId: st
         .eq("is_valid", true)
         .limit(1)
         .maybeSingle();
-      if (error) throw credentialError("OpenCode credential lookup failed", "opencode_credentials_lookup_failed");
+      if (error) throw opencodeError("OpenCode credential lookup failed", "opencode_credentials_lookup_failed");
       return (data as EncryptedOpencodeCredentialRow | null) ?? null;
     },
   });
@@ -107,31 +127,20 @@ export function createOpencodeModel1Provider(options: {
   now?: () => number;
   leaseTtlMs?: number;
 }): OpencodeAuthProvider {
-  const now = options.now ?? Date.now;
-  const leaseTtlMs = options.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS;
-  let loggedOut = false;
-
-  const loadLease = async (): Promise<OpencodeCredentialLease> => {
-    if (loggedOut) throw credentialError("OpenCode credentials have been logged out", "opencode_credentials_logged_out");
-    if (!(await options.capWithinLimit())) {
-      throw credentialError("OpenCode Model-1 founder cap exceeded", "opencode_cap_exceeded");
-    }
-    const accessToken = await options.loadKey();
-    if (!accessToken?.trim()) {
-      throw credentialError("No per-tenant Model-1 key is minted for this tenant", "opencode_model1_key_missing");
-    }
-    return {
-      accessToken,
-      expiresAt: now() + leaseTtlMs,
-      credentialSource: "model1",
-      providerId: options.providerId,
-    };
-  };
-
-  return {
+  return createOpencodeLeaseProvider({
     mode: "model1",
-    acquire: loadLease,
-    refresh: loadLease,
-    logout: async () => { loggedOut = true; },
-  };
+    providerId: options.providerId,
+    now: options.now,
+    leaseTtlMs: options.leaseTtlMs,
+    loadToken: async () => {
+      if (!(await options.capWithinLimit())) {
+        throw opencodeError("OpenCode Model-1 founder cap exceeded", "opencode_cap_exceeded");
+      }
+      const accessToken = await options.loadKey();
+      if (!accessToken?.trim()) {
+        throw opencodeError("No per-tenant Model-1 key is minted for this tenant", "opencode_model1_key_missing");
+      }
+      return accessToken;
+    },
+  });
 }

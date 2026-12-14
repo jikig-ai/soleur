@@ -21,6 +21,22 @@ describe("reviewed adapter composition", () => {
     expect(factories.codex).toBeUndefined();
   });
 
+  it("registers opencode ONLY when resolver-enabled (#14176)", () => {
+    const oc = {} as never;
+    const withDeps = {
+      opencodeTransport: {} as never,
+      opencodeAuth: {} as never,
+      createOpencode: () => oc,
+    };
+    // transport+auth possession alone never suffices
+    expect(composeReviewedEngineFactories(withDeps).opencode).toBeUndefined();
+    expect(composeReviewedEngineFactories({ ...withDeps, opencodeEnabled: false }).opencode).toBeUndefined();
+    expect(composeReviewedEngineFactories({ ...withDeps, opencodeEnabled: true }).opencode!()).toBe(oc);
+    // enabled but missing a dependency ⇒ still omitted
+    expect(composeReviewedEngineFactories({ opencodeEnabled: true, opencodeTransport: {} as never }).opencode).toBeUndefined();
+    expect(composeReviewedEngineFactories({ opencodeEnabled: true, opencodeAuth: {} as never }).opencode).toBeUndefined();
+  });
+
   it("registers a future engine through an additive factory map", () => {
     const grok = {} as never;
     const factories = composeReviewedEngineFactories({

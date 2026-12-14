@@ -12,6 +12,10 @@ export function composeReviewedEngineFactories(options: {
   codexAuth?: CodexAuthProvider;
   opencodeTransport?: OpencodeCodeAdapterTransport;
   opencodeAuth?: OpencodeAuthProvider;
+  /** Resolver-enable gate (#14176): the opencode factory registers ONLY
+   *  when the route resolver yielded an enabled route (and the cohort
+   *  flag is on) — transport+auth possession alone never suffices. */
+  opencodeEnabled?: boolean;
   createClaude?: (transport: ClaudeCodeAdapterTransport) => EngineAdapter;
   createCodex?: (transport: CodexCodeAdapterTransport, auth: ReturnType<typeof createCodexAuthBoundary>) => EngineAdapter;
   createOpencode?: (transport: OpencodeCodeAdapterTransport, auth: ReturnType<typeof createOpencodeAuthBoundary>) => EngineAdapter;
@@ -25,7 +29,7 @@ export function composeReviewedEngineFactories(options: {
     const create = options.createCodex ?? createCodexCodeAdapter;
     factories.codex = () => create(options.codexTransport!, createCodexAuthBoundary(options.codexAuth!));
   }
-  if (options.opencodeTransport && options.opencodeAuth) {
+  if (options.opencodeTransport && options.opencodeAuth && options.opencodeEnabled === true) {
     const create = options.createOpencode ?? createOpencodeCodeAdapter;
     factories.opencode = () => create(options.opencodeTransport!, createOpencodeAuthBoundary(options.opencodeAuth!));
   }

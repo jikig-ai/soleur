@@ -3,8 +3,10 @@
 // cannot run in this harness — see opencode-adapter-design.md "Gauntlet
 // outcome". What runs here is the ADR-272 sentinel-derivation method over
 // the two builders: the launcher's lease-env builder (injected set) and
-// buildAgentSandboxConfig (denied set). Every mutation row is a standing
-// synthetic test; positive controls prove each arm can see the decoy.
+// buildAgentSandboxConfig (denied set, now derived INSIDE the builder from
+// the production route table via deriveOpencodeCredentialEnvVars — #14177).
+// Every mutation row is a standing synthetic test; positive controls prove
+// each arm can see the decoy.
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -16,9 +18,9 @@ import {
   buildOpencodeRunArgs,
   createOpencodeTenantRoots,
   opencodeDenyReadRoots,
-  writeOpencodeProxyTenantConfig,
 } from "@/server/opencode-launcher";
 import {
+  OPENCODE_PRODUCTION_ROUTES,
   deriveOpencodeCredentialEnvVars,
   type OpencodeRoute,
 } from "@/server/opencode-route-config";
@@ -43,7 +45,7 @@ afterEach(() => {
 
 const route = (over: Partial<OpencodeRoute> = {}): OpencodeRoute => ({
   routeId: "fixture", engineId: "opencode", providerId: "openai",
-  modelId: "openai/gpt-fixture#default", billingModel: "byok",
+  modelId: "openai/gpt-synthetic#default", billingModel: "byok",
   registerCellState: "CONFIRMED", registerCellRef: "fixture", euEligible: true,
   credentialEnvVar: "OPENAI_API_KEY", credentialShape: "env",
   egressHosts: ["api.openai.com"], ...over,
@@ -54,10 +56,10 @@ function injectedSecretNames(env: Record<string, string>): string[] {
   return Object.entries(env).filter(([, v]) => v.includes(DECOY)).map(([k]) => k).sort();
 }
 
-function deniedOpencodeNames(routes: readonly OpencodeRoute[]): string[] {
-  const cfg = buildAgentSandboxConfig(own, {
-    opencodeCredentialEnvVars: deriveOpencodeCredentialEnvVars(routes),
-  });
+/** Denied opencode names from the DEFAULT sandbox config (derived inside
+ *  the builder from the production route table — no opts seam, #14177). */
+function deniedOpencodeNames(): string[] {
+  const cfg = buildAgentSandboxConfig(own);
   return cfg.credentials.envVars
     .map((e) => e.name)
     .filter((n) => !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(n))
@@ -70,26 +72,30 @@ function assertCensusEquality(injected: string[], denied: string[]): void {
   expect([...denied].sort()).toEqual([...injected].sort());
 }
 
-describe("opencode credential gauntlet — env shape (CI arm)", () => {
-  it("injected set (sentinel derivation) equals denied set (sandbox census)", () => {
-    const routes = [route()];
+describe("opencode credential gauntlet — env shape (CI arm, synthetic builder seam)", () => {
+  it("production env-shape routes: injected set (sentinel) equals denied set (builder-derived census)", () => {
+    const envRoutes = OPENCODE_PRODUCTION_ROUTES.filter((r) => r.credentialShape === "env");
     const roots = createOpencodeTenantRoots(root, "tenant-1");
-    const env = buildOpencodeEnvironment(
-      { accessToken: DECOY, expiresAt: Date.now() + 60_000 }, route(), roots,
-    );
-    const injected = injectedSecretNames(env);
-    expect(injected).toEqual(["OPENAI_API_KEY"]);
-    assertCensusEquality(injected, deniedOpencodeNames(routes));
+    const injected = [...new Set(envRoutes.flatMap((r) =>
+      injectedSecretNames(buildOpencodeEnvironment({ accessToken: DECOY }, r, roots)),
+    ))].sort();
+    // ANTHROPIC_API_KEY is baseline AGENT_AUTH (already denied); the
+    // opencode-derived remainder must match the census exactly.
+    const injectedNonBaseline = injected.filter((n) => !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(n));
+    expect(injected).toContain("ANTHROPIC_API_KEY");
+    assertCensusEquality(injectedNonBaseline, deniedOpencodeNames());
+    expect(deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)
+      .filter((n) => !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(n)).sort())
+      .toEqual(deniedOpencodeNames());
   });
 
   it("positive control: emptying the deny census makes the decoy visible to a tool env", () => {
     const roots = createOpencodeTenantRoots(root, "tenant-1");
     const env = buildOpencodeEnvironment(
-      { accessToken: DECOY, expiresAt: Date.now() + 60_000 }, route(), roots,
+      { accessToken: DECOY }, route(), roots,
     );
-    // Simulated sandboxed-Bash env = lease env minus denied names.
     const withDeny = Object.fromEntries(
-      Object.entries(env).filter(([k]) => !deniedOpencodeNames([route()]).includes(k)),
+      Object.entries(env).filter(([k]) => !deniedOpencodeNames().includes(k)),
     );
     expect(injectedSecretNames(withDeny)).toEqual([]);
     const withoutDeny = { ...env }; // deny emptied
@@ -100,11 +106,10 @@ describe("opencode credential gauntlet — env shape (CI arm)", () => {
     const roots = createOpencodeTenantRoots(root, "tenant-1");
     const rogue = route({ credentialEnvVar: "ROGUE_PROVIDER_KEY" });
     const env = buildOpencodeEnvironment(
-      { accessToken: DECOY, expiresAt: Date.now() + 60_000 }, rogue, roots,
+      { accessToken: DECOY }, rogue, roots,
     );
     const injected = injectedSecretNames(env);
-    // census derived from the compliant table only — rogue name missing
-    expect(() => assertCensusEquality(injected, deniedOpencodeNames([route()]))).toThrowError();
+    expect(() => assertCensusEquality(injected, deniedOpencodeNames())).toThrowError();
   });
 
   it("row 3: compliant-first-then-second — derivation is set-based, second env name caught", () => {
@@ -114,21 +119,32 @@ describe("opencode credential gauntlet — env shape (CI arm)", () => {
     });
     const routes = [route(), second];
     expect(deriveOpencodeCredentialEnvVars(routes)).toEqual(["OPENAI_API_KEY", "PROVIDER_B_API_KEY"]);
-    assertCensusEquality(["OPENAI_API_KEY", "PROVIDER_B_API_KEY"], deniedOpencodeNames(routes));
-    expect(() => assertCensusEquality(["OPENAI_API_KEY"], deniedOpencodeNames(routes))).toThrowError();
+    // The derivation catches the second name; the production census does
+    // not contain the synthetic name, so equality against it reddens.
+    expect(() => assertCensusEquality(["OPENAI_API_KEY", "PROVIDER_B_API_KEY"], deniedOpencodeNames())).toThrowError();
+    assertCensusEquality(
+      deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)
+        .filter((n) => !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(n)).sort(),
+      deniedOpencodeNames(),
+    );
   });
 
-  it("harness row 5 (must-PASS non-canonical): a non-canonical provider env name is still derived", () => {
+  it("harness row 5 (synthetic seam): a non-canonical provider env name is derived by the builder", () => {
+    // Updated (#14177): the census is production-derived inside the
+    // builder, so a synthetic non-canonical name is derived at the
+    // builder seam and proven ABSENT from the production census — the
+    // equality check reddens, showing the census is not first-member-only.
     const custom = route({
       providerId: "gauntlet-local", modelId: "gauntlet-local/decoy-model",
       credentialEnvVar: "GAUNTLET_DECOY_KEY", egressHosts: ["127.0.0.1"],
     });
     const roots = createOpencodeTenantRoots(root, "tenant-1");
     const env = buildOpencodeEnvironment(
-      { accessToken: DECOY, expiresAt: Date.now() + 60_000 }, custom, roots,
+      { accessToken: DECOY }, custom, roots,
     );
     expect(injectedSecretNames(env)).toEqual(["GAUNTLET_DECOY_KEY"]);
-    assertCensusEquality(injectedSecretNames(env), deniedOpencodeNames([custom]));
+    expect(deniedOpencodeNames()).not.toContain("GAUNTLET_DECOY_KEY");
+    expect(() => assertCensusEquality(injectedSecretNames(env), deniedOpencodeNames())).toThrowError();
   });
 
   it("decoy absent from argv, sanitized errors, and every file under the tenant roots", () => {
@@ -154,27 +170,22 @@ describe("opencode credential gauntlet — proxy shape (CI arm)", () => {
   it("row 4: proxy route puts only the placeholder in process env — real key never injected", () => {
     const roots = createOpencodeTenantRoots(root, "tenant-1");
     const env = buildOpencodeEnvironment(
-      { accessToken: DECOY, expiresAt: Date.now() + 60_000 }, proxyRoute, roots,
+      { accessToken: DECOY }, proxyRoute, roots,
     );
     expect(injectedSecretNames(env)).toEqual([]);
     expect(deriveOpencodeCredentialEnvVars([proxyRoute])).toEqual([]);
-    // tenant config names the env slot, never the value
-    writeOpencodeProxyTenantConfig(roots, proxyRoute);
-    const written = readFileSync(join(roots.configDir, "opencode.json"), "utf8");
-    expect(written).not.toContain(DECOY);
-    expect(written).toContain("{env:OPENAI_API_KEY}");
+    // The test-only proxy tenant-config writer was deleted (#14177): no
+    // config file names the secret — and none is written at all today.
+    expect(existsSync(join(roots.configDir, "opencode.json"))).toBe(false);
   });
 
-  it("harness row 5 (must-PASS): proxy route with no env key stays green under the census check", () => {
+  it("harness row 5 (must-PASS): proxy route with no env key contributes nothing to the census", () => {
     const roots = createOpencodeTenantRoots(root, "tenant-1");
     const env = buildOpencodeEnvironment(
-      { accessToken: DECOY, expiresAt: Date.now() + 60_000 }, proxyRoute, roots,
+      { accessToken: DECOY }, proxyRoute, roots,
     );
-    const injected = injectedSecretNames(env);
-    const denied = deniedOpencodeNames([proxyRoute]);
-    expect(injected).toEqual([]);
-    expect(denied).toEqual([]);
-    expect([...denied].sort()).toEqual([...injected].sort());
+    expect(injectedSecretNames(env)).toEqual([]);
+    expect(deriveOpencodeCredentialEnvVars([proxyRoute])).toEqual([]);
   });
 });
 
@@ -188,30 +199,48 @@ describe("opencode sandbox deny-read of tenant roots (Phase 4.3)", () => {
     }
   });
 
-  it("default config is unchanged when the opts are absent (no opencode roots denied)", () => {
+  it("default config denies the builder-derived opencode census (#14177)", () => {
     const cfg = buildAgentSandboxConfig(own);
-    expect(cfg.credentials.envVars.map((e) => e.name).sort()).toEqual([...AGENT_AUTH_ENV_VARS].sort());
+    const expected = [...new Set([
+      ...AGENT_AUTH_ENV_VARS,
+      ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES),
+    ])].sort();
+    expect(cfg.credentials.envVars.map((e) => e.name).sort()).toEqual(expected);
   });
 });
 
 describe("Guard 1 harness row 5 — direct-adapter census", () => {
-  const allowed = new Set(["opencode-web-runtime.ts", "opencode-code-adapter.ts", "agent-engine-adapter-composition.ts"]);
+  const allowed = new Set(["opencode-code-adapter.ts", "agent-engine-adapter-composition.ts"]);
 
+  /** Whitespace-normalised, alias-aware call-site finder (#14176): a
+   *  multiline `createOpencodeCodeAdapter\n(...)` call reddens, as does an
+   *  import-aliased binding called under its alias. */
   function findDirectCallSites(files: { path: string; content: string }[]): string[] {
-    return files
-      .filter((f) => /createOpencodeCodeAdapter\(/.test(f.content))
-      .map((f) => f.path)
-      .filter((p) => !allowed.has(p.split("/").pop() ?? p));
+    const hits: string[] = [];
+    for (const f of files) {
+      const base = f.path.split("/").pop() ?? f.path;
+      if (allowed.has(base)) continue;
+      const normalised = f.content.replace(/\s+/g, " ");
+      const names = new Set<string>(["createOpencodeCodeAdapter"]);
+      for (const m of normalised.matchAll(/createOpencodeCodeAdapter\s+as\s+([A-Za-z_$][\w$]*)/g)) {
+        names.add(m[1]);
+      }
+      for (const name of names) {
+        const re = new RegExp(`\\b${name}\\s*\\(`);
+        if (re.test(normalised)) { hits.push(f.path); break; }
+      }
+    }
+    return hits;
   }
 
-  it("must-PASS: a non-canonical compliant route config stays green; a planted bypass reddens", () => {
+  it("must-PASS: a non-canonical compliant route config stays green; planted bypasses redden", () => {
     const compliant = [{
       path: "server/opencode-route-config.ts",
       content: "export const routes = [{ providerId: 'provider-b', modelId: 'provider-b/model-b' }];",
     }];
     expect(findDirectCallSites(compliant)).toEqual([]);
     const canonical = [{
-      path: "server/opencode-web-runtime.ts",
+      path: "server/agent-engine-adapter-composition.ts",
       content: "factories.opencode = () => createOpencodeCodeAdapter(transport, auth);",
     }];
     expect(findDirectCallSites(canonical)).toEqual([]);
@@ -220,14 +249,32 @@ describe("Guard 1 harness row 5 — direct-adapter census", () => {
       content: "const a = createOpencodeCodeAdapter(fakeTransport, fakeAuth);",
     }];
     expect(findDirectCallSites(bypass)).toEqual(["server/some-dispatch.ts"]);
+    // Multiline call site — the proven survivor under the old regex.
+    const multiline = [{
+      path: "server/multiline-dispatch.ts",
+      content: "const a = createOpencodeCodeAdapter\n  (fakeTransport,\n   fakeAuth);",
+    }];
+    expect(findDirectCallSites(multiline)).toEqual(["server/multiline-dispatch.ts"]);
+    // Import-aliased call site.
+    const aliased = [{
+      path: "server/aliased-dispatch.ts",
+      content: "import { createOpencodeCodeAdapter as makeOc } from './opencode-code-adapter'; const a = makeOc(t, a2);",
+    }];
+    expect(findDirectCallSites(aliased)).toEqual(["server/aliased-dispatch.ts"]);
     expect(findDirectCallSites([])).toEqual([]);
   });
 
-  it("real tree: no direct createOpencodeCodeAdapter call site outside the allowed files", () => {
+  it("real tree: recursive scan finds no direct call site outside the allowed files", () => {
     const serverDir = join(__dirname, "..", "server");
-    const files = readdirSync(serverDir)
-      .filter((f) => f.endsWith(".ts"))
-      .map((f) => ({ path: f, content: readFileSync(join(serverDir, f), "utf8") }));
+    const files: { path: string; content: string }[] = [];
+    const walk = (dir: string) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (e.isFile() && e.name.endsWith(".ts")) files.push({ path: p, content: readFileSync(p, "utf8") });
+      }
+    };
+    walk(serverDir);
     expect(files.length).toBeGreaterThan(50);
     expect(findDirectCallSites(files)).toEqual([]);
   });
