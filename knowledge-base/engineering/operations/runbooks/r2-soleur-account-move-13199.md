@@ -1037,6 +1037,7 @@ Each hold row is one owner go containing only that command or dashboard act. A r
 
 | Step | Hold (the go names exactly this) or **read** | Expected (Unmeasured until that step) | On anything else |
 |---|---|---|---|
+| 0 | **read:** the P2 census grep on main at the fence-start SHA: `git grep -n -E 'terraform(\s+-chdir=\S+)?\s+init' <fence-start-sha> -- .github scripts apps plugins/soleur/skills`, `-backend=false` and comment lines dropped | every file is in a plan census class (suite rows `CZ.*`) | stop before any go; update CENSUS and `scripts/r2-p4-fence.sh` first |
 | 1 | `doppler configs create --environment prd --name prd_r2_move_13199 -p soleur-infra-privileged` | the config is listed; `doppler configs tokens ... \| jq length` prints 0 | stop; before-T0 Rollback |
 | 1 | `python3 -I scripts/r2-mint-receive.py TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY soleur-infra-privileged prd_r2_move_13199` (mint (a), then the token-row quote) | `listen http://127.0.0.1:<port>/<nonce>`, `readback <NAME> len=32`, `readback <NAME> len=64`, last line `ok` | one retry on its own go, then the before-T0 Rollback |
 | 1 | `python3 -I scripts/r2-mint-receive.py R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY soleur-infra-privileged prd_r2_move_13199` (mint (b), TTL 1 day) | as above, last line `ok`; then `BRANCH_RUN WRAP key-prefixes --group shared` prints two different prefixes, the first not `<old_tfs_prefix>` | as above |

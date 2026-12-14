@@ -27,7 +27,8 @@
 # Review round 1 (PR #14137): OW.* (overwrite-prd verify gate UI-2, gated pipe S5, scoped and based
 # write-time read Q3/AN-6), AN4.* (idempotent toggles, gh-faithful stub), S6.* (-R on every gh call),
 # PERF2.* (per-step timeout), Q1.* (SHARED_COUNT = the wrapper's SHARED_COPY_KEYS), Q5.* (bash
-# floor), F9.skew/noid (Q2), F2.* wrapper verdicts (AN-3), TD2.* (fake say bodies = real formats).
+# floor), F9.skew/noid (Q2), F2.* wrapper verdicts (AN-3), TD2.* (fake say bodies = real formats),
+# CZ.* (the plan's census grep re-run on the tree; every file in the real CENSUS/GATE or a plan class).
 # HARNESS: FH1 happy path per subcommand with the exact call sequence; FH2 a fake that records nothing
 # must RED; FH3 runbook parity (section `## P4: the shared state group`); FH4 the print_results floor.
 #
@@ -1222,6 +1223,117 @@ else
     "TD2.scope: rewording relist() (privileged-only) leaves the shared parity green ($TD2_UNMATCHED unmatched)"
 fi
 
+echo "--- CZ: the census is re-derived from the tree ---"
+# The plan's P2 census command (## Class R Checks, "P2 census"), run on the live worktree read-only.
+# Every file it prints must be in the REAL fence's CENSUS or GATE, or in CZ_CLASSES below, which
+# mirrors the plan's classes with a reason each. A workflow merged after P2 that inits a copy-set root
+# reds here by name instead of running unfenced in the window (coverage consult, review round 1).
+_cz_fence="$REPO_ROOT/scripts/r2-p4-fence.sh"
+_cz_git="$(command -v git)"
+CZ_RE='terraform(\s+-chdir=\S+)?\s+init'
+CZ_PATHS=(.github scripts apps plugins/soleur/skills)
+# pattern|class|reason. Patterns are bash globs on the repo-relative path.
+CZ_CLASSES=(
+  '.github/scripts/tf-init-retry.sh|census-helper|called only by apply-web-platform-infra.yml (CENSUS)'
+  '.github/workflows/apply-git-data-root-key.yml|excluded|privileged bucket, not this group'
+  '.github/workflows/bastion-host-create.yml|excluded|workflow_call-only from apply-web-platform-infra.yml'
+  '.github/workflows/bastion-host-replace.yml|excluded|workflow_call-only from apply-web-platform-infra.yml'
+  '.github/workflows/workspaces-luks-recut.yml|excluded|exits before its init'
+  '.github/workflows/infra-validation.yml|excluded|plan is pull_request-only, Tier-A read'
+  '.github/workflows/scheduled-zot-restart-loop.yml|excluded|no terraform command, text only'
+  '.github/actions/infra-credentials/action.yml|excluded|an output description names init; runs no terraform'
+  'apps/keyward/bin/keyward-admin.ts|attended|Operator-reserved hold'
+  'apps/cla-evidence/infra/bootstrap.sh|attended|Operator-reserved hold'
+  'apps/web-platform/scripts/bootstrap-live-verify.sh|attended|Operator-reserved hold'
+  'scripts/capture-bastion-host-key.sh|attended|Operator-reserved hold'
+  'plugins/soleur/skills/provision-*/scripts/provision-*.sh|attended|the three provision scripts'
+  '*.test.sh|non-production|test'
+  '*.test.js|non-production|test'
+  '.github/scripts/test/*|non-production|test'
+  'apps/web-platform/test/fixtures/destroy-ask-corpus.json|non-production|fixture'
+  'apps/web-platform/infra/sentry/README.md|non-production|doc'
+  'plugins/soleur/skills/deploy/references/hetzner-setup.md|non-production|doc'
+  'plugins/soleur/skills/review/SKILL.md|non-production|doc'
+  'plugins/soleur/skills/work/SKILL.md|non-production|doc'
+)
+# cz_lists <fence>: "C <wf>" per CENSUS entry and "G <wf>" per GATE entry, parsed from the fence's own
+# constants block in a subshell (the suite's oracle CENSUS/GATE above stay untouched).
+cz_lists() {
+  local blk
+  blk="$(sed -n -e '/^CENSUS=(/,/)$/p' -e '/^GATE=(/p' "$1")"
+  (
+    CENSUS=() GATE=()
+    eval "$blk"
+    printf 'C %s\n' "${CENSUS[@]}"
+    printf 'G %s\n' "${GATE[@]}"
+  )
+}
+# cz_files <root> [--no-index]: the census grep's file set, -backend=false and comment lines dropped.
+cz_files() {
+  local root="$1" rc=0 out
+  shift
+  out="$(cd "$root" && "$_cz_git" grep "$@" -n -E "$CZ_RE" -- "${CZ_PATHS[@]}" 2>&1)" || rc=$?
+  if ((rc > 1)); then
+    printf 'GREP-ERROR rc=%d %s\n' "$rc" "$out"
+    return 0
+  fi
+  [[ -n "$out" ]] || return 0
+  grep -vF -- '-backend=false' <<<"$out" |
+    awk '{ l = $0; sub(/^[^:]*:[^:]*:/, "", l); if (l ~ /^[[:space:]]*(#|\/\/)/) next; f = $0; sub(/:.*/, "", f); print f }' |
+    sort -u
+}
+# cz_unclassified <fence> <file list>: each file in no class, one per line.
+cz_unclassified() {
+  local lists f b e pat cls
+  lists="$(cz_lists "$1")"
+  while IFS= read -r f; do
+    [[ -n "$f" ]] || continue
+    cls=""
+    if [[ "$f" == .github/workflows/* ]]; then
+      b="${f#.github/workflows/}"
+      grep -qxF -- "C $b" <<<"$lists" && cls=census
+      [[ -z "$cls" ]] && grep -qxF -- "G $b" <<<"$lists" && cls=gate
+    fi
+    if [[ -z "$cls" ]]; then
+      for e in "${CZ_CLASSES[@]}"; do
+        pat="${e%%|*}"
+        # shellcheck disable=SC2053  # the right side is a glob on purpose
+        if [[ "$f" == $pat ]]; then cls="${e#*|}"; cls="${cls%%|*}"; break; fi
+      done
+    fi
+    # The helper class holds only while its one caller is still fenced.
+    if [[ "$cls" == census-helper ]] && ! grep -qxF -- "C apply-web-platform-infra.yml" <<<"$lists"; then cls=""; fi
+    [[ -n "$cls" ]] || printf '%s\n' "$f"
+  done <<<"$2"
+}
+
+_cz_lists="$(cz_lists "$_cz_fence")"
+check "$( [[ "$(grep -c '^C ' <<<"$_cz_lists")" == 9 && "$(grep -c '^G ' <<<"$_cz_lists")" == 11 ]] && echo 0 || echo 1)" \
+  "CZ.parse: CENSUS (9) and GATE (11) parse from the real fence's constants block"
+_cz_live="$(cz_files "$REPO_ROOT")"
+check "$( grep -q '^GREP-ERROR' <<<"$_cz_live" || ! grep -qxF .github/workflows/apply-web-platform-infra.yml <<<"$_cz_live" && echo 1 || echo 0)" \
+  "CZ.grep: the census grep runs on the worktree and sees a CENSUS workflow ($(grep -c . <<<"$_cz_live" || true) files)"
+_cz_un="$(cz_unclassified "$_cz_fence" "$_cz_live")"
+[[ -z "$_cz_un" ]] || sed 's/^/    unclassified: /' <<<"$_cz_un"
+assert_eq "" "$_cz_un" "CZ.classified: every file the census grep prints is in CENSUS, GATE or a plan class"
+# Controls on a scratch copy of the grep's file set (plain files, searched with --no-index).
+_cz_tree="$SUITE_ROOT/cz-tree"
+assert_fixture_dir "$_cz_tree"
+mkdir -p "$_cz_tree"
+for _p in "${CZ_PATHS[@]}"; do mkdir -p "$_cz_tree/$_p"; done
+while IFS= read -r _f; do
+  [[ -n "$_f" && "$_f" != GREP-ERROR* ]] || continue
+  mkdir -p "$_cz_tree/$(dirname "$_f")"
+  cp "$REPO_ROOT/$_f" "$_cz_tree/$_f"
+done <<<"$_cz_live"
+_cz_clean="$(cz_unclassified "$_cz_fence" "$(cz_files "$_cz_tree" --no-index)")"
+assert_eq "" "$_cz_clean" "CZ.control.clean: the scratch copy of the file set classifies with zero misses"
+printf 'on: workflow_dispatch\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: terraform -chdir=apps/web-platform/infra/sentry init\n' \
+  >"$_cz_tree/.github/workflows/zz-census-probe.yml"
+_cz_extra="$(cz_unclassified "$_cz_fence" "$(cz_files "$_cz_tree" --no-index)")"
+assert_eq ".github/workflows/zz-census-probe.yml" "$_cz_extra" \
+  "CZ.control.extra: one extra workflow running a sentry-root init reds by name"
+
 # --- FH4: floor --------------------------------------------------------------------------------
 # The assertion-count floor first: the literal bound and the counter sum sit on the simple-assignment
 # lines directly above the `if`, so the vacuity meta-guard (scripts/guard-vacuity-floor.test.sh) can
@@ -1229,7 +1341,7 @@ fi
 # FH4 assertion below, so its bound is print_results' N minus that one row.
 # shellcheck disable=SC2031  # the real counters; only the I.6 probe ran in a subshell
 _fh4_ran=$((PASS + FAIL))
-R2P4F_FLOOR_MIN=209
+R2P4F_FLOOR_MIN=214
 if ((_fh4_ran < R2P4F_FLOOR_MIN)); then
   printf 'FH4: %d assertions ran, floor is %d\n' "$_fh4_ran" "$R2P4F_FLOOR_MIN"
   exit 1
@@ -1245,4 +1357,4 @@ if [[ "$_floor_lines" == 1 && "$_bare_lines" == 0 && -n "$_floor_val" ]] && ((_f
 fi
 assert_eq 1 "$_floor_ok" "FH4: one print_results <N> with N > $R2P4F_FLOOR_MIN, no bare call (floored=$_floor_lines bare=$_bare_lines N=${_floor_val:-none})"
 
-print_results 210
+print_results 215
