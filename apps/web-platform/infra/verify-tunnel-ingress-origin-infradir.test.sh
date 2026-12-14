@@ -327,7 +327,7 @@ one_marker() { [[ "$(grep -c "SOLEUR_TUNNEL_VERIFY" "$G3/out")" -eq 1 ]]; }
 conns 0; G3_DEPLOY_CODE=530 g3run
 g3row "T1: 0 connectors -> 'SOLEUR_TUNNEL_VERIFY cause=no-connector tunnel=<id> connections=0', a non-zero exit, census read from the TF-output account + tunnel" p_t1
 g3row "T1c: ... the annotation carries the full web-2 rebake dispatch (confirm included) and never blames the origin or prescribes the pin revert" \
-  'grep -qF "::error::Tunnel verify (no-connector):" "$G3/out" && grep -qF "gh workflow run apply-web-platform-infra.yml -f apply_target=web-host-replace -f web_host_key=web-2 -f confirm=REPLACE-web-2" "$G3/out" && ! grep -qF "management plane is down" "$G3/out" && ! grep -qF "revert-13782-cutover-partial" "$G3/out"'
+  'grep -qF "::error::Tunnel verify (no-connector):" "$G3/out" && grep -qF "gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=web-host-replace -f web_host_key=web-2 -f confirm=REPLACE-web-2 -f reason=" "$G3/out" && ! grep -qF "management plane is down" "$G3/out" && ! grep -qF "revert-13782-cutover-partial" "$G3/out"'
 g3row "T1d: ... exactly one SOLEUR_TUNNEL_VERIFY line (no-connector)" one_marker
 g3row "T1b: ... the cause reaches GITHUB_OUTPUT (the failure email reads it) and the step summary explains it" \
   'grep -qxF "cause=no-connector" "$G3/gh_output" && grep -qF "no connector" "$G3/gh_summary"'
@@ -335,7 +335,7 @@ conns 1; G3_DEPLOY_CODE=502 g3run
 g3row "T2: a live connector but a dead origin -> cause=origin-not-serving connections=1, non-zero exit" \
   '[[ "$G3RC" -ne 0 ]] && grep -qxF "SOLEUR_TUNNEL_VERIFY cause=origin-not-serving tunnel=${NEW_TUN} connections=1" "$G3/out" && ! grep -q . "$G3/gh_summary"'
 g3row "T2b: ... and only origin-not-serving prints the origin-down annotation, the partial-revert recovery and the wrong-vs-missing anchor split" \
-  'grep -qF "management plane is down" "$G3/out" && grep -qF "ADR-346 \"PR 2 Cutover\" partial-revert rollback, from the ready branch revert-13782-cutover-partial" "$G3/out" && grep -qF "reverting tunnel.tf alone leaves this script asserting" "$G3/out" && grep -qF "A WRONG anchor" "$G3/out" && grep -qF "A MISSING anchor does not 502" "$G3/out" && grep -qF "WEBHOOK_TLS_WEB2_VERIFY_OK .*legA=403" "$G3/out" && grep -qF "soleur-host-bootstrap failed\" tagged stage=webhook_tls_ca" "$G3/out" && ! grep -qF "fresh_boot_not_ready_webhook_tls_ca" "$G3/out"'
+  'grep -qF "management plane is down" "$G3/out" && grep -qF "ADR-346 \"PR 2 Cutover\" partial-revert rollback, from the ready branch revert-13782-cutover-partial" "$G3/out" && grep -qF "reverting tunnel.tf alone leaves this script asserting" "$G3/out" && grep -qF "A WRONG anchor" "$G3/out" && grep -qF "A MISSING anchor does not 502" "$G3/out" && grep -qF "WEBHOOK_TLS_WEB2_VERIFY_OK .*legA=403" "$G3/out" && grep -qF "booted DARK at stage webhook_tls_ca" "$G3/out" && ! grep -qF "fresh_boot_not_ready_webhook_tls_ca" "$G3/out"'
 g3row "T2c: ... exactly one SOLEUR_TUNNEL_VERIFY line (origin-not-serving)" one_marker
 # Access's own 403 carries its stamp; the webhook's 403 (hooks.json HMAC rule) does not.
 G3_DEPLOY_CODE=403 G3_DEPLOY_HDR='cf-access-aud: synthaud\r\ncf-access-domain: deploy.soleur.ai' g3run
@@ -486,6 +486,8 @@ g3row "P2: a config-level noTLSVerify true (inherited by a deploy. rule that omi
 cfg_mut '.result.config.ingress[0].originRequest.bastionMode = true'; g3run
 g3row "P5: bastionMode true on the deploy. rule reds" 'p_tls_red bastionMode true'
 cfg_mut '.result.config.originRequest = {caPool: "/etc/soleur/other.pem"}'; g3run
+g3row "P12: a section-(a) mismatch ends with the remedy line, naming both a failed read and drift, and the re-push command" \
+  'p_cfg_red caPool "\"/etc/soleur/other.pem\"" && grep -qF "does not match tunnel.tf, or could not be read (the lines above name which)" "$G3/out" && grep -qF "If a read failed, fix that read and re-run this step." "$G3/out" && grep -qF "gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun" "$G3/out"'
 g3row "P11: a config-level caPool reds on its own message (the deploy. rule's caPool outranks it only when set), not the generic config one" \
   'p_cfg_red caPool "\"/etc/soleur/other.pem\"" && grep -qF "every rule without its own caPool inherits it (the deploy. rule'"'"'s own caPool, checked exactly above, outranks it only when set)" "$G3/out" && ! grep -qF "inherits it, and " "$G3/out" && ! grep -qF "does not reach the deploy. hop" "$G3/out"'
 # (#13782 Q6) One JSON line per rule: a comma stays inside its value, null is absent, a string "false" is not false.
@@ -743,7 +745,7 @@ fi
 # Floor, exiting directly (not through g3fail): rows that silently stop running must not read as green.
 # 4 of these are the real-binary rows, waived only on a local run without terraform. Decided here, outside the block that
 # holds them, so deleting that block cannot lower the floor too.
-G3_FLOOR=124  # #13782 fix round 2: +5 (P4, P6, P6b, P7, LIVE0); review round: -2 (TLS6, MTLS3: the deleted n_tls_checked floor), +13 (L1-L3, P1, P1b, P2, P3, P5, P11, Q6a-Q6d); #13782 PR 2: +24 (TLS0-TLS7, H2a-H2c, D13 rows, LIB1-LIB3, MLIB1, TLS6, MD13, MTLS3); #12867 C-a: +1 (T6, under_expected); J-a: +17 (J0-J9, T5a/T5b, MJ1-MJ4, MT5); was 66
+G3_FLOOR=125  # #13782 review round 5: +1 (P12). #13782 fix round 2: +5 (P4, P6, P6b, P7, LIVE0); review round: -2 (TLS6, MTLS3: the deleted n_tls_checked floor), +13 (L1-L3, P1, P1b, P2, P3, P5, P11, Q6a-Q6d); #13782 PR 2: +24 (TLS0-TLS7, H2a-H2c, D13 rows, LIB1-LIB3, MLIB1, TLS6, MD13, MTLS3); #12867 C-a: +1 (T6, under_expected); J-a: +17 (J0-J9, T5a/T5b, MJ1-MJ4, MT5); was 66
 [[ -z "$REAL_TF" && -z "${CI:-}" ]] && G3_FLOOR=$((G3_FLOOR - 4))
 [[ "$g3rows" -ge "$G3_FLOOR" ]] || { printf 'FAIL: only %s Guard 3 rows ran (floor %s)\n' "$g3rows" "$G3_FLOOR"; exit 1; }
 [[ "$fails" -eq 0 ]] || exit 1

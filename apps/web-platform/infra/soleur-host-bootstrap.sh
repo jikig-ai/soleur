@@ -880,9 +880,12 @@ test -f /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf
 # rule verifies against this file and a connector without it cannot serve deploy. The fail-closed
 # property: every failure path in this stage reaches `exit 1`, either directly or through a bare
 # gate line that `set -e` stops on (the EXIT trap then exits 1). Each gate is its own line: in
-# `a && b` a failing `a` does not trip `set -e`, so the byte-count bounds are two lines. The cert is
-# checked once (the `-checkend 86400` on the temp file) before it is normalised and installed.
-# webhook-tls.test.sh T3n runs this block under `sh -e` on synthesized certs (behavioural rows).
+# `a && b` a failing `a` does not trip `set -e`, so the byte-count bounds are two lines. No pipefail
+# is set, so a `base64 -d` error in the decode pipeline is masked (tr's status wins); the byte-count
+# and PEM gates then judge whatever bytes were decoded. The cert is checked once (the
+# `-checkend 86400` on the temp file) before it is normalised and installed.
+# webhook-tls.test.sh T3n runs this block with plain `sh`, behind this file's own `set` lines above
+# it (so the top-level `set -e` is what arms the gates), on synthesized certs (behavioural rows).
 STAGE=webhook_tls_ca; FAILED_FILE=webhook-tls-ca.pem
 [ ! -L /etc/soleur ]
 install -d -o root -g root -m 0755 /etc/soleur

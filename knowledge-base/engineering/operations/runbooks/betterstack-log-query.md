@@ -89,8 +89,11 @@ Live standing alarms over this source:
   connector (the grep in §"`peer_sessions` and `self_sessions`"); then the trailing 45 minutes of
   `SOLEUR_WEBHOOK_TLS_HEALTH` rows with the pinned SQL there, read with the holder verdict's PASS/REVERT rules.
   **Remediation:** if the watchdog did not run, start it (`gh workflow run scheduled-inngest-health.yml`) and re-read
-  after it does; never revert on a window with no traffic. 530 only, or zero connectors (the watchdog log shows only
-  Cloudflare 530s, so no connector took a request): re-bake the connector (web-host-replace web-2), never revert. If a
+  after it does; never revert on a window with no traffic. 530 only, or zero connectors (the watchdog log's
+  only results are `attempt [0-9]/3: liveness hook HTTP 530`, so no connector took a request): re-bake the connector
+  with `gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=web-host-replace -f web_host_key=web-2
+  -f confirm=REPLACE-web-2 -f reason='re-bake dead connector'` (reviewer-gated: the owner approves the run), never
+  revert. Its F8 guard refuses only while a live connector would be lost, so it runs when none is live. If a
   valid read shows every holder missing, run the partial revert in ADR-346 "Rollback" and reopen #13782. The revert
   pauses this alert (`paused = true`), so a page after a revert means the revert's apply did not land.
 - **`logtail_exploration_alert.inngest_luks_wrong_volume`** (#6894 / ADR-142, evaluated every 300 s
@@ -2142,8 +2145,10 @@ confirm `WEBHOOK_TLS_INSTALL_OK` in that apply's log.
     `deploy.` traffic in the window, followed by at least two health rows dated at least 9 minutes after that traffic
     ended (cloudflared holds the connection open for about 90 s, so stunnel logs the close late). Real traffic is the
     verify step's post-pickup requests; a `scheduled-inngest-health.yml` run whose log shows a request reached a connector
-    (`gh run view <id> --log | grep -m1 -E 'Inngest healthy on attempt|liveness hook HTTP [0-9]{3} inngest unreachable|\(HTTP 50[0-9]|liveness 200 but|/health=200|web scheduler QUIESCED since'`;
-    a 000, a 403 or a Cloudflare 530 alone does not count: a 530 means no connector took the request); or a release whose deploy POST to last poll took 9 minutes or less.
+    (`gh run view <id> --log | grep -m1 -E 'Inngest healthy on attempt [0-9]/3: functions=[0-9]|attempt [0-9]/3: liveness hook HTTP (50[0-9]|[1-4][0-9]{2}) inngest unreachable|attempt [0-9]/3: liveness 200 but|attempt [0-9]/3: /v0/gql functions transiently unreachable but /health=200|web scheduler QUIESCED since ([0-9]|unknown)'`.
+    Every alternative needs an expanded value: GitHub prints each step's `run:` script into the log, so a bare phrase from
+    that script matches every run, even one that sent no request. A 000, a 403 or a Cloudflare 530 alone does not count:
+    a 530 means no connector took the request); or a release whose deploy POST to last poll took 9 minutes or less.
   - *PASS.* Every holder IP in `var.tunnel_connector_holders` appears with n > 0 in at least one row. Take the union
     across rows; never add counts.
   - *REVERT.* After a valid read, a holder IP that is missing from every row, or never above 0: run the partial revert in
@@ -2253,8 +2258,9 @@ Post-cutover procedure:
 
 1. Check that nothing is in flight (constraint 1):
    `gh run list --workflow web-platform-release.yml --event push --limit 5 --json databaseId,status`,
-   `gh run list --workflow web-platform-release.yml --event workflow_run --limit 5 --json databaseId,status` (each merge
-   starts both arms; the `workflow_run` one deploys) and
+   `gh run list --workflow web-platform-release.yml --event workflow_run --limit 5 --json databaseId,status`,
+   `gh run list --workflow web-platform-release.yml --event workflow_dispatch --limit 5 --json databaseId,status` (each
+   merge starts the push and `workflow_run` arms, the `workflow_run` one deploys, and a manual dispatch also deploys) and
    `gh run list --workflow ci.yml --branch main --limit 5 --json databaseId,status`. Every `status` must be `completed`.
 2. Open a one-line PR that increments `reinstall_generation` on `webhook_tls_install` in
    `apps/web-platform/infra/server.tf` (a string: `"1"` -> `"2"`). Re-check step 1 just before merging.

@@ -190,7 +190,8 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 570 -> 573 (#14073 review round Q7, +3): D13 RED, D13 parse RED, D13 parse PASS (the tunnel verify's post-pickup wait priced in the ARM ladder). Exact: 573.
 // 573 -> 578 (#14073 fix round 2, +5): D13 parse FAIL rows (--retry on the probe curl; sleep "$EXTRA"; sleep 10.9; guard text in a comment; timeout 300 x). Exact: grep -cE '^\s*test\(' = 578.
 // 578 -> 582 (#14073 escalated panel fix, +4): D13 parse FAIL rows (a statement chained on the closing done; a second deploy_status_probe definition; a second curl, sleep or loop in the probe body; a --max-time outside the curl line or fractional). Exact: grep -cE '^\s*test\(' = 582.
-const TEST_FLOOR = 582;
+// 582 -> 586 (#14073 escalated panel 2, CTO ruling 2026-12-14, +4): D13 parse FAIL rows (a second --max-time on the probe curl's continuation line; --max-time 15 --max-time 300.5; --max-time only inside a quoted -w string; the -m short form). Exact: grep -cE '^\s*test\(' = 586.
+const TEST_FLOOR = 586;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -9591,9 +9592,13 @@ const VERIFY_TUNNEL_SCRIPT = resolve(INFRA_DIR, "scripts/verify-tunnel-ingress-o
  * - the probe: `deploy_status_probe` is defined exactly ONCE in the script, in either form (`name()` or `function name`),
  *   because bash calls the last definition and this parse reads the column-0 `deploy_status_probe() {…}`. Its body runs
  *   exactly ONE `curl`, no `sleep`, no `for`/`while`/`until` (a loop multiplies the ceiling), and no `retry` token
- *   (`--retry`, `--retry-max-time`, `--retry-all-errors`, a config-file `retry =`). The ceiling is exactly ONE integer
- *   `--max-time N` read from the curl command line itself, after `curl` and before any `#` on that line, so a comment or
- *   an echo carrying the text does not count, and a fractional `--max-time 15.9` throws instead of pricing 15;
+ *   (`--retry`, `--retry-max-time`, `--retry-all-errors`, a config-file `retry =`). Backslash-newline continuations are
+ *   joined first, so a `\`-continued curl is read as the one command curl sees. The ceiling is read from the body's
+ *   shell words after quoted text (`'…'`, `"…"`) is blanked and trailing comments are dropped: there must be exactly
+ *   ONE ceiling token (`--max-time N`, `--max-time=N` or `-m N`). Zero or two (curl uses the LAST, so a second
+ *   `--max-time 300` on a continuation line would otherwise go unpriced) throw; so does a value that is not a whole
+ *   integer (`15.9`, `"300"`, `$VAR`) and any `-m` short form (spell it `--max-time N`). Text carrying `--max-time` in a
+ *   comment, an echo or a `-w '…'` format string therefore does not count;
  * - the block: exactly ONE `sleep N` line directly followed (same indent) by `for <v> in <n…>; do … done`, with the
  *   closing `done` alone on its line (`done; sleep 300`, `done && …`, `done | …` throw);
  * - the loop body, line by line: only `deploy_status_probe` (exactly once), `echo "…"`, `if [[ … ]]; then`, `then`,
@@ -9602,11 +9607,19 @@ const VERIFY_TUNNEL_SCRIPT = resolve(INFRA_DIR, "scripts/verify-tunnel-ingress-o
  *   different guard), any `$(…)` or backtick, and any other statement (a `timeout`, a nested loop, a trailing comment)
  *   throws, because an unparseable term would otherwise be dropped from the sum, which is how a budget guard certifies
  *   less than the code spends.
- * Residual, NOT covered by this parse: waits outside the D13 block (the pre-existing `for attempt in 1 2 3 4 5` retry
- * loop before it, a statement on its own line between the loop's `done` and the `fi`, the census curl after it); a
- * `-m` short-form ceiling, or a `max-time` line in the `--config -` stream that overrides the command-line one; and
- * anything the probe body calls by another name (a helper function or a command that waits). The pre-D13 waits are inside the measured pre-gate maximum (the 111 s
- * measurement), not this term.
+ * Threat model: ACCIDENTAL regression (an honest edit that lengthens the wait without moving the budget), not an
+ * adversarial author; a deliberate bypass is a review matter. Residual, NOT covered by this parse:
+ * - waits outside the D13 block: the pre-existing `for attempt in 1 2 3 4 5` retry loop before it, a statement on its
+ *   own line between the loop's `done` and the `fi`, and the census curl after it;
+ * - a redefinition of `deploy_status_probe` through `eval` or an `alias` (the definition count sees neither);
+ * - a column-0 `}` inside the probe body (in a multi-line string or a heredoc): the body capture stops at the first one,
+ *   so the checks never see the text after it;
+ * - more than one transfer per probe curl (a URL glob such as `[1-20]`, or several URLs): `--max-time` bounds each
+ *   transfer, so the ceiling multiplies;
+ * - recursion (the probe calling itself), a loop with no loop keyword;
+ * - a `max-time` line in the `--config -` stream, which overrides the command-line ceiling;
+ * - anything the probe body calls by another name (a helper function or a command that waits).
+ * The pre-D13 waits are inside the measured pre-gate maximum (the 111 s measurement), not this term.
  */
 function d13PickupWaitS(scriptText: string): number {
   const code = scriptText.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
@@ -9615,13 +9628,20 @@ function d13PickupWaitS(scriptText: string): number {
   if (defs !== 1) throw new Error(`deploy_status_probe is defined ${defs} times, expected exactly 1`);
   const fn = /^deploy_status_probe\(\)\s*\{\n([\s\S]*?)\n\}/m.exec(code);
   if (!fn) throw new Error("verify-tunnel-ingress-origin.sh defines no deploy_status_probe() { … } at column 0");
-  if ((fn[1].match(/\bcurl\b/g) ?? []).length !== 1) throw new Error("deploy_status_probe must run exactly one curl");
-  if (/\bsleep\b/.test(fn[1])) throw new Error("deploy_status_probe must not sleep");
-  if (/\b(?:for|while|until)\b/.test(fn[1])) throw new Error("deploy_status_probe must not loop (a loop multiplies its --max-time ceiling)");
-  // The ceiling must sit on the curl command line itself (not a comment or a string), as a whole integer.
-  const maxTimes = [...fn[1].matchAll(/\bcurl\b[^\n#]*--max-time[ \t]+(\d+)(?![.\w])/g)];
-  if (maxTimes.length !== 1) throw new Error(`deploy_status_probe carries ${maxTimes.length} --max-time ceilings, expected exactly 1`);
-  if (/\bretry/.test(fn[1])) throw new Error("deploy_status_probe's curl retries (a retry option multiplies its --max-time ceiling)");
+  // One logical line per command: curl reads every physical line of a `\`-continued command, and uses the LAST ceiling.
+  const probe = fn[1].replace(/\\\n/g, " ");
+  if ((probe.match(/\bcurl\b/g) ?? []).length !== 1) throw new Error("deploy_status_probe must run exactly one curl");
+  if (/\bsleep\b/.test(probe)) throw new Error("deploy_status_probe must not sleep");
+  if (/\b(?:for|while|until)\b/.test(probe)) throw new Error("deploy_status_probe must not loop (a loop multiplies its --max-time ceiling)");
+  // Shell words only: quoted text is blanked and trailing comments dropped, so neither can carry or hide a ceiling.
+  const words = probe.replace(/'[^']*'|"[^"]*"/g, "''").replace(/(^|[ \t;&|(])#[^\n]*/gm, "$1");
+  const maxTimes = [...words.matchAll(/(?<![^\s;&|(])--max-time(?:=|[ \t]+)?([^\s;&|()<>]*)/g)];
+  const shortForms = [...words.matchAll(/(?<![^\s;&|(])-[A-Za-z]*m/g)];
+  const ceilings = maxTimes.length + shortForms.length;
+  if (ceilings !== 1) throw new Error(`deploy_status_probe carries ${ceilings} --max-time ceilings (counting -m), expected exactly 1`);
+  if (shortForms.length) throw new Error(`deploy_status_probe sets its ceiling with the short form ${shortForms[0][0]}: spell it --max-time N`);
+  if (!/^\d+$/.test(maxTimes[0][1])) throw new Error(`deploy_status_probe's --max-time value "${maxTimes[0][1]}" is not a whole integer`);
+  if (/\bretry/.test(probe)) throw new Error("deploy_status_probe's curl retries (a retry option multiplies its --max-time ceiling)");
   const probeS = Number(maxTimes[0][1]);
   const blocks = [
     ...code.matchAll(/^([ \t]*)sleep[ \t]+(\d+)[ \t]*\n\1for[ \t]+(\w+)[ \t]+in[ \t]+(\d+(?:[ \t]+\d+)*)[ \t]*;[ \t]*do[ \t]*\n([\s\S]*?)\n\1done[ \t]*$/gm),
@@ -10130,7 +10150,36 @@ describe("Guard 2 mutation battery (#7587)", () => {
     }
     const fractional = mutate(VERIFY_SRC, CURL_CEILING, " --max-time 15.9 --config - \\\n");
     expect(fractional).toContain("-w '%{http_code}' --max-time 15.9 --config -");
-    expect(() => d13PickupWaitS(fractional)).toThrow(/carries 0 --max-time ceilings/);
+    expect(() => d13PickupWaitS(fractional)).toThrow(/--max-time value "15\.9" is not a whole integer/);
+  });
+
+  // The probe curl's own ceiling and its continuation line, both unique in the shipped script.
+  const PROBE_CEILING = /-w '%\{http_code\}' --max-time 15 --config - \\\n/;
+  const PROBE_URL_LINE = /(\/hooks\/deploy-status") 2>\/dev\/null \\\n/;
+
+  test("D13 parse FAIL: a second --max-time on the probe curl's continuation line throws (curl uses the last one)", () => {
+    const edited = mutate(VERIFY_SRC, PROBE_URL_LINE, "$1 --max-time 300 2>/dev/null \\\n");
+    expect(edited).toContain('/hooks/deploy-status" --max-time 300 2>/dev/null \\\n');
+    expect(edited).toContain("-w '%{http_code}' --max-time 15 --config - \\\n");
+    expect(() => d13PickupWaitS(edited)).toThrow(/carries 2 --max-time ceilings/);
+  });
+
+  test("D13 parse FAIL: --max-time 15 --max-time 300.5 throws (no backtracking to the earlier integer)", () => {
+    const edited = mutate(VERIFY_SRC, PROBE_CEILING, "-w '%{http_code}' --max-time 15 --max-time 300.5 --config - \\\n");
+    expect(edited).toContain("-w '%{http_code}' --max-time 15 --max-time 300.5 --config - \\\n");
+    expect(() => d13PickupWaitS(edited)).toThrow(/carries 2 --max-time ceilings/);
+  });
+
+  test("D13 parse FAIL: --max-time inside a quoted -w format string does not count as the ceiling", () => {
+    const edited = mutate(VERIFY_SRC, PROBE_CEILING, "-w '%{http_code} --max-time 15' --config - \\\n");
+    expect(edited).toContain("-w '%{http_code} --max-time 15' --config - \\\n");
+    expect(() => d13PickupWaitS(edited)).toThrow(/carries 0 --max-time ceilings/);
+  });
+
+  test("D13 parse FAIL: the -m short form in place of --max-time 15 throws", () => {
+    const edited = mutate(VERIFY_SRC, PROBE_CEILING, "-w '%{http_code}' -m 15 --config - \\\n");
+    expect(edited).toContain("-w '%{http_code}' -m 15 --config - \\\n");
+    expect(() => d13PickupWaitS(edited)).toThrow(/short form -m: spell it --max-time N/);
   });
 
   test("M1 RED: lowering the job back to 15 min while leaving the deadlines alone — #7587 restored", () => {

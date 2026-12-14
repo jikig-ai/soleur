@@ -1621,8 +1621,9 @@ resource "logtail_exploration_alert" "egress_gw_probe_silent" {
 # An aggregate without GROUP BY always returns one row, so a dark window yields 1, not "no data". The filters:
 # the SYSLOG_IDENTIFIER predicate selects rows tagged as the timer's, so a doppler line quoting the marker does not
 # count. The tag is caller-set: ANY local user on web-1 (not only code running as deploy) can forge a
-# SOLEUR_WEBHOOK_TLS_HEALTH row with logger, and a forged row keeps this alert and webhook_tls_peer_absent quiet.
-# Accepted, and recorded in the deploy.soleur.ai ledger row's does_not_defend. host_name is
+# SOLEUR_WEBHOOK_TLS_HEALTH row with logger, and any holder of the shared Better Stack ingest token can post one
+# directly with any host_name and SYSLOG_IDENTIFIER; a forged row keeps this alert and webhook_tls_peer_absent quiet.
+# Accepted, and recorded in the deploy.soleur.ai ledger row's does_not_defend. On Vector-shipped rows host_name is
 # Vector's injected per-host field, read live 2026-12-13 as 'soleur-web-platform' for web-1 (Phase 0.2 readback);
 # startsWith anchors the 5-minute health row, so SOLEUR_WEBHOOK_TLS_REFUSED rows (monitor_send_failed's) never
 # satisfy it. toInt64 on both operands and greatest(..., 0) for the same unsigned-wrap reason as egress_gw.

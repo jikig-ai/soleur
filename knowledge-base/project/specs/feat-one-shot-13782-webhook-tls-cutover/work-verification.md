@@ -25,9 +25,12 @@ was then reverted to `trimprefix(local.tunnel_origin_deploy, "http://")`, and `r
 
 ## 5.5 Rollback rehearsal
 
-The partial revert per the plan's Rollback recipe (as amended by review round 2, R2) was re-cut on the review head
-f36a1b44db on 2026-12-14 and pushed as `revert-13782-cutover-partial` = **54a1568b1f** (one commit on
-f36a1b44db, replacing the first rehearsal's 0a1ce621c7, which branched before review round 1). What it does:
+The partial revert per the plan's Rollback recipe (as amended by review round 2, R2) was rehearsed on the review head
+f36a1b44db on 2026-12-14 as `revert-13782-cutover-partial` = 54a1568b1f (one commit on f36a1b44db, replacing the
+first rehearsal's 0a1ce621c7, which branched before review round 1). Later review rounds moved the head, so the branch
+is re-cut as the last step before the PR goes ready, as one commit on the final head; that re-cut's SHA, parent and
+battery results are in the PR #14073 body, not here, because a record in the tree would move the head it names. What
+it does:
 
 - Restores whole from 1c60db1657: `tunnel.tf`, the verify script, `scripts/lib/tunnel-config-read.sh` and their suites
   and fixtures, `bastion-connector-origins.lock`, the ledger rows, ADR-346 (back to `adopting`), ADR-343, C4 and the
@@ -53,7 +56,8 @@ f36a1b44db, replacing the first rehearsal's 0a1ce621c7, which branched before re
 
 Residual closed in review round 4: `webhook_tls_terminator_ip` now takes the host with
 `regex("^[a-z]+://([^:/]+)", local.tunnel_origin_deploy)[0]`, so it reads the IP on both the `https://` origin and the
-restored `http://` one (Guard 2b checks both shapes). The branch is re-cut on the final review head after round 4.
+restored `http://` one (Guard 2b checks both shapes). The table above is the f36a1b44db rehearsal; the final re-cut
+re-runs the same battery and reports it in the PR body.
 
 The D14 verify gate stays on the revert. Because CI runs only on PRs, move the one revert commit onto `main` after PR 2b
 merges with `git rebase --onto origin/main revert-13782-cutover-partial~1 revert-13782-cutover-partial` (main
