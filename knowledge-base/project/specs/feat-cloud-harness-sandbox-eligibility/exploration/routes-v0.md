@@ -37,7 +37,7 @@ OpenCode (MIT, self-hosted pinned binary) is the first adapter built under this 
 | `opencode-openai-byok` | OpenCode | OpenAI API / tenant key | #3 CONFIRMED | Yes | mechanical | none |
 | `opencode-gemini-vertex-backstop` | OpenCode | Gemini API/Vertex paid / Soleur GCP | documented surface (no register cell; re-verify trigger on terms change) | Yes (paid tier) | mechanical | terminal |
 | `opencode-xai-model1` | OpenCode | xAI API / Soleur per-tenant key | #5 CONFIRMED | Only via ZDR API if confirmed in reply | mechanical | → `opencode-gemini-vertex-backstop` |
-| `opencode-xai-byok` | OpenCode | xAI API / tenant key | #6 CONFIRMED | As above | mechanical | none |
+| `opencode-xai-byok` | OpenCode | xAI API / tenant key | #6 CONFIRMED | As above | mechanical | none | **Row removed from production config 2026-12-14 (#14181): keys API has no xai write path yet — re-add with that PR (see adapter design doc residuals).** |
 | `opencode-deepseek-model1` | OpenCode | DeepSeek API / Soleur per-tenant key | **disabled — EXCLUDED cell #7** | **No** | — | — |
 
 Subscription-billed/hosted OpenCode providers (`opencode`, `opencode-go` — probe-derived denial set) have **no row by construction**: no route can select them.

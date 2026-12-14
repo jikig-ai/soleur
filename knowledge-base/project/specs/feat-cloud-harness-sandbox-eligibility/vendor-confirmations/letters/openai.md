@@ -40,3 +40,7 @@ We would appreciate a written reply referencing the governing clauses. We are ha
 
 Yours faithfully,
 Jean Deruelle
+
+---
+
+**Corrigendum (appended 2026-12-14, append-only record).** The "Not sent" status line at the head of this letter is superseded: vendor-confirmations/register.md records this letter as **sent on 2026-12-14** (channel and confirmation recorded per register row). The original text above is preserved unchanged; this note is the correction of record.

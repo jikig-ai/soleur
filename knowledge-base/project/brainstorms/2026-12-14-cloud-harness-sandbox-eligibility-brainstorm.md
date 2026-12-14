@@ -118,3 +118,7 @@ roadmap.md was not edited by this brainstorm.
 1. Operator explores approaches A–D (multi-harness routing included) and selects, or commissions the written vendor confirmations in Approach C first.
 2. Record the harness/billing architecture decision as an ADR amendment (ADR-030 interaction) once selected — technical fork owned by the CTO lane, not the operator.
 3. Proceed to `plan` for the selected approach: prerequisites #9773 + credential gauntlets sequence before any second harness carries tenant credentials.
+
+---
+
+**Corrigendum (appended 2026-12-14, append-only record).** The "not sent; operator + counsel approval required first" note above (Next Steps / open items) is superseded: `vendor-confirmations/register.md` records all three letters as **sent on 2026-12-14**. The original text is preserved unchanged; this note is the correction of record. Cell states remain SENT/UNVERIFIED pending replies (gate 2026-12-28) — sending changed the pack's status, not any cell.
