@@ -12,6 +12,7 @@ import {
   type ConcurrencyCapHitPreamble,
   type TierChangedPreamble,
   type MembershipRevokedPreamble,
+  type WorkspaceStorageNoticeVariant,
 } from "@/lib/types";
 import type { DomainLeaderId } from "@/server/domain-leaders";
 import {
@@ -19,6 +20,8 @@ import {
   applyTimeout,
   foldNarrationIntoTrail,
   sweepTransitional,
+  applyWorkspaceStorageNotice,
+  type WorkspaceStorageNoticeSlot,
   type ChatMessage,
   type StreamEventResult,
   type WorkflowLifecycleState,
@@ -188,6 +191,9 @@ interface UseWebSocketReturn {
   liveNarration: string | null;
   /** #9515 — ms epoch the current narration began; elapsed renders live. */
   liveNarrationStartedAt?: number | null;
+  /** #13891 (CTO V7) — the workspace storage card for the mounted conversation, or `null`. A slot recorded for another
+   *  conversation id is never exposed (one card slot per conversation). */
+  storageNotice: WorkspaceStorageNoticeSlot | null;
   /** User-initiated Stop. Sends `{ type: "abort_turn", conversationId }` and
    *  optimistically transitions `streamState` to `"stopping"`. No-op when
    *  `streamState !== "streaming"` (idempotent under double-click) or when
@@ -312,6 +318,13 @@ export interface ChatState {
    *  when a narration is superseded it folds into the tip bubble's
    *  `activity[]` carrying this as `startedAt`. */
   liveNarrationStartedAt?: number | null;
+  /**
+   * #13891 (keyward B-3, CTO V7) — the ONE workspace storage card slot. Not a message: replaced (never appended) by
+   * each `workspace_storage_notice` frame, removed by `null`, never persisted. Independent of `streamState` and
+   * `activeStreams` (the progress contract: the card never clears or hides the working indicator). Optional so
+   * pre-existing state fixtures stay valid; absent = no card.
+   */
+  storageNotice?: WorkspaceStorageNoticeSlot | null;
 }
 
 export type StreamEventMsg = Parameters<typeof applyStreamEvent>[2];
@@ -353,6 +366,13 @@ export type ChatAction =
    *  blocks the turn. No-op unless the last message is a user message. Session
    *  only: never persisted, dropped by a history hydrate. */
   | { type: "mark_last_user_unanswered" }
+  /** #13891 (CTO V7) — a `workspace_storage_notice` state frame already filtered to the mounted conversation by the
+   *  ws arm. Never routed through `stream_event`, so it cannot touch `streamState` or dispatch `clear_streams`. */
+  | {
+      type: "workspace_storage_notice";
+      conversationId: string;
+      variant: WorkspaceStorageNoticeVariant | null;
+    }
   | {
       type: "resolve_interactive_prompt";
       promptId: string;
@@ -606,7 +626,19 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "filter_prepend": {
       const existingIds = new Set(state.messages.map(m => m.id));
       const unique = action.messages.filter(m => !existingIds.has(m.id));
-      return { ...state, messages: [...unique, ...state.messages] };
+      // #13891 — a storage card that arrived before the history backfill (anchored "first") moves to after the last
+      // history message, before new activity (brief frame 3).
+      const lastHistory = unique[unique.length - 1];
+      const storageNotice =
+        state.storageNotice && state.storageNotice.anchorId === null && lastHistory
+          ? { ...state.storageNotice, anchorId: lastHistory.id }
+          : state.storageNotice;
+      return { ...state, messages: [...unique, ...state.messages], storageNotice };
+    }
+    case "workspace_storage_notice": {
+      const current = state.storageNotice ?? null;
+      const next = applyWorkspaceStorageNotice(current, state.messages, action.conversationId, action.variant);
+      return next === current ? state : { ...state, storageNotice: next };
     }
     case "gate_error":
       return {
@@ -1213,6 +1245,16 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
             reattachPendingRef.current = false;
             dispatch({ type: "connection_change", phase: "live", resumedAt: Date.now() });
           }
+          break;
+        }
+
+        case "workspace_storage_notice": {
+          // #13891 (CTO V7) — own arm, NOT the `stream_event` fall-through: the frame never resets a stream, never
+          // dispatches `clear_streams` and never promotes the State-4 reattach notice. Live-only (no seq). sendToClient
+          // is user-scoped, so drop a frame bound to another conversation's surface (the approval_request guard; the
+          // context_reset arm has no such filter and must not be copied).
+          if (msg.conversationId !== realConversationIdRef.current) break;
+          dispatch({ type: "workspace_storage_notice", conversationId: msg.conversationId, variant: msg.variant });
           break;
         }
 
@@ -2415,6 +2457,10 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     streamState: chatState.streamState,
     liveNarration: chatState.liveNarration,
     liveNarrationStartedAt: chatState.liveNarrationStartedAt,
+    storageNotice:
+      chatState.storageNotice && chatState.storageNotice.conversationId === realConversationId
+        ? chatState.storageNotice
+        : null,
     abort,
     connection: chatState.connection,
     resumeAfterUnrecoverable,

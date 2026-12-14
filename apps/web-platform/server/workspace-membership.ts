@@ -6,6 +6,7 @@ import { sessions } from "@/server/session-registry";
 import { closeWithPreamble } from "@/lib/ws-close-helper";
 import { WS_CLOSE_CODES } from "@/lib/types";
 import { reportSilentFallback } from "@/server/observability";
+import { removeUserGitDataMarkers } from "@/server/git-data-markers";
 import { validateWorkspaceName } from "@/lib/workspace-name";
 
 // PERMANENT service-role surface (.service-role-allowlist line 133):
@@ -313,6 +314,12 @@ export async function removeWorkspaceMember(
     }
     return { ok: false, reason: "rpc_failed", detail: msg };
   }
+
+  // #13891 (CLO L1, Art. 5(1)(e)): the removed member's host-only git-data markers in this workspace carry a keyed
+  // hash of their id; they go with the membership. Never throws; a failure is reported inside, with the 8-hex prefix
+  // only (no id, no path), and never fails the removal. Markers on another web host are not reached here (they drive
+  // only an in-chat card; workspace reap and account erasure remove them on the host that runs those).
+  removeUserGitDataMarkers(args.inviteeUserId, args.workspaceId);
 
   // SIGTERM in-flight sessions for the removed user IF their currently-bound
   // workspace matches. Kieran C5: this is safe because the registry only

@@ -41,6 +41,7 @@ import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { HEX40, readSmallRegularFile, SmallFileError } from "./approval/workspace-head";
 import { AGENT_SESSION_TMP_ROOT } from "./agent-session-tmp";
 import { ISOLATED_PUSH_DIR_BRAND, isSafeGitPath, isUnder, type IsolatedPushDir } from "./git-hardened-env";
+import { WORKTREE_ROOT_DEFAULT } from "./worktree-root-default";
 import { isInertSandboxAlternatesAnchor } from "./host-git";
 
 export type IsolatedPushDirReason =
@@ -79,7 +80,6 @@ export interface IsolatedPushDirLimits {
 const SHALLOW_MAX_BYTES = 64 * 1024;
 const SOLEUR_PUSH_ROOT = ".soleur-push";
 const WORKSPACES_ROOT_DEFAULT = "/workspaces";
-const WORKTREE_ROOT_DEFAULT = "/var/lib/soleur/worktrees";
 const FAN_OUT = /^[0-9a-f]{2}$/;
 
 /**
@@ -125,7 +125,8 @@ function resolveIfExists(p: string): string {
  * The ONE list of directories the agent can write (or that hold other tenants' trees), used for BOTH the `HOME` placement check
  * and the `PATH` / `SSL_CERT_*` check: the resolved workspace, the forwarded `TMPDIR`, the CLI session tmp root, the workspaces
  * root and the worktree root. The sandbox's own set is `workspaceTenantDenyRoots()` (server/workspace-resolver.ts); importing that
- * module pulls in the error reporter, so this mirrors its two environment variables and defaults. A test pins it ONE WAY only:
+ * module pulls in the error reporter, so this mirrors its two environment variables and the workspaces default (the worktree
+ * default is imported from the shared leaf ./worktree-root-default, which imports nothing). A test pins it ONE WAY only:
  * the mirror must contain every root `workspaceTenantDenyRoots()` returns (a third sandbox root fails the test; a stale extra root
  * in the mirror does not), and it covers two environment settings. The mirror also differs on a bad value: the sandbox function
  * throws for a root of "/" or a relative root, while the mirror skips "/" (a root of "/" would put everything under it) and keeps
