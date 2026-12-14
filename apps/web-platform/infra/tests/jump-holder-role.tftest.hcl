@@ -17,10 +17,11 @@
 # value its defining file holds.
 #
 # Guard 3 runs on Terraform 1.10.5 (the CI pin): an override_resource value is unknown at plan and override_during
-# arrives only in 1.11.0, so a plan cannot fire the pin precondition until the key is in state. The pin runs therefore
-# start with `command = apply` targeted at hcloud_server.bastion, the mismatch run FIRST (nothing is in state yet, so
-# its precondition defers to apply and fails there); after the matching apply has written the key, the remaining pin
-# runs are plans.
+# arrives only in 1.11.0, so a plan cannot fire the pin precondition until tls_private_key.bastion_host_ssh is in state.
+# Applying hcloud_server.bastion itself would also pull tls_self_signed_cert.webhook_tls / tls_private_key.webhook_tls
+# (referenced by bastion.tf's bastion_webhook_tls_ca_b64), both of which carry lifecycle.prevent_destroy = true and
+# fail Terraform 1.10.5 teardown (CTO CI-1, #13782). So `seed_bastion_host_key` applies ONLY tls_private_key.bastion_host_ssh
+# first, and every pin run (mismatch, match, and all mutations) runs as `command = plan` against hcloud_server.bastion.
 
 mock_provider "cloudflare" {}
 mock_provider "hcloud" {
@@ -211,11 +212,24 @@ run "reject_a_pin_path_outside_the_module" {
   expect_failures = [var.bastion_pin_path]
 }
 
-# ── Guard 3: the bastion pin precondition (mismatch apply FIRST) ────────────────────────────────────────────────
+# ── Guard 3: the bastion pin precondition (seed key first, then plan-time pin checks) ───────────────────────────
+# Seed tls_private_key.bastion_host_ssh (for the pin runs) and tls_private_key.ci_ssh (for c2_ci_ssh_key_address_pin)
+# into test state without instantiating hcloud_server.bastion (or its prevent_destroy = true webhook_tls dependencies,
+# which fail Terraform 1.10.5 teardown).
+run "seed_bastion_host_key" {
+  command = apply
+  plan_options {
+    target = [
+      tls_private_key.bastion_host_ssh,
+      tls_private_key.ci_ssh,
+    ]
+  }
+}
+
 # Mutation 1: the pin holds a different valid ED25519 key. Mutation 4 (the condition replaced by true) turns this
 # run red, because nothing fails.
 run "pin_mismatch_fails_the_bastion" {
-  command = apply
+  command = plan
   plan_options {
     target = [hcloud_server.bastion]
   }
@@ -225,9 +239,9 @@ run "pin_mismatch_fails_the_bastion" {
   expect_failures = [hcloud_server.bastion]
 }
 
-# Must-PASS: the matching key, with an extra header line. This apply writes the key to state.
+# Must-PASS: the matching key, with an extra header line.
 run "pin_match_passes" {
-  command = apply
+  command = plan
   plan_options {
     target = [hcloud_server.bastion]
   }
