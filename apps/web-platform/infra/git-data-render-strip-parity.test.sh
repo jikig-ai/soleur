@@ -268,7 +268,7 @@ if [[ -n "$_mod_keys" && "$_mod_keys" == "$_bud_keys" ]]; then
   pass "the budget harness renders the same $(printf '%s\n' "$_mod_keys" | grep -c .) template keys as the module"
 else
   fail "the template key sets differ between the module and the budget harness" \
-    "module-only: $(comm -23 <(printf '%s\n' "$_mod_keys") <(printf '%s\n' "$_bud_keys") | tr '\n' ' ') | budget-only: $(comm -13 <(printf '%s\n' "$_mod_keys") <(printf '%s\n' "$_bud_keys") | tr '\n' ' ')"
+    "module-only: $(LC_ALL=C comm -23 <(printf '%s\n' "$_mod_keys") <(printf '%s\n' "$_bud_keys") | tr '\n' ' ') | budget-only: $(LC_ALL=C comm -13 <(printf '%s\n' "$_mod_keys") <(printf '%s\n' "$_bud_keys") | tr '\n' ' ')"
 fi
 
 # (B-2, K4.6) THE keyward-host PIN REGEX is mirrored too: the budget measures the amd64 branch

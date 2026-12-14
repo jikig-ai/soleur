@@ -379,6 +379,7 @@ GIT_DATA_BIRTH_READINESS_GATE_PATHS=(
   "apps/web-platform/infra/cloud-init-git-data.yml"        # the live fixture the gate hashes and interlocks on
   "apps/web-platform/infra/git-data.tf"                    # the plaintext-id interlock fixture
   "apps/web-platform/infra/modules/git-data-userdata"      # the render-module corpus the bound-file digest quantifies over (derived from dirname(cloud-init) — invisible to the operand extraction)
+  "apps/keyward/host/keyward-host.sha256"                  # live B2j pin-existence probe (${ROOT}/apps/keyward/host/keyward-host.sha256)
   ".claude/hooks/grep-q-pipe-guard.test.sh"                # canonical W2_PATTERN source
   "${PR_GATE_MACHINERY_PATHS[@]}"
   "tests/scripts/test-git-data-birth-readiness-gate.sh"    # SELF — see the note above
@@ -607,6 +608,7 @@ webplat_related_files() {
 
 TEST_RELEVANCE_PREFIXES=(
   "apps/web-platform"
+  "apps/keyward"
   "scripts"
   "tests/scripts"
   ".github"

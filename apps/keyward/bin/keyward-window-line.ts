@@ -149,7 +149,7 @@ export async function checkCommitRecipient(commit: string, d: Pick<Deps, "run" |
   const anc = git(d, ["merge-base", "--is-ancestor", commit, "origin/main"]);
   if (anc.status !== 0)
     throw new AdminError(
-      `commit ${commit} is not on origin/main (git merge-base rc=${anc.status}): run \`git fetch origin main\` and retry with the sha the replace job printed; nothing printed`,
+      `commit ${commit} is not on origin/main (git merge-base rc=${anc.status}): run \`git fetch --no-tags origin main\` and retry with the sha the replace job printed; nothing printed`,
     );
   const show = git(d, ["show", `${commit}:${PIN_PATH}`]);
   if (show.status !== 0) throw new AdminError(`could not read ${PIN_PATH} at ${commit}; nothing printed`);

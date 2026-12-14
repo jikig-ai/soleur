@@ -198,7 +198,7 @@ log_has "P1l the build_sha is checked for ancestry of origin/main" git.log "merg
 log_has "P1m the B-3 file is read at the build_sha" git.log "cat-file -e $SHA:apps/web-platform/server/git-data-availability.ts"
 log_hasnt "P1n no audit is sent on a paired replace" curl.log "KEY=sentry_store"
 # ordering: the window poll is the LAST read (a refusal never spends an opened window)
-last="$(grep '^KEY=' "$SB/curl.log" | tail -1)"
+last="$(grep '^KEY=' "$SB/curl.log" | tail -1 || true)"
 [[ "$last" == "KEY=window" ]] && _report "P1o the window is read last" ok || _report "P1o the window is read last" bad "$last"
 first_win=$(grep -n '^KEY=window' "$SB/curl.log" | head -1 | cut -d: -f1); ip_at=$(grep -n '^KEY=ip' "$SB/curl.log" | head -1 | cut -d: -f1)
 health_at=$(grep -n '^KEY=health' "$SB/curl.log" | head -1 | cut -d: -f1); asset_at=$(grep -n '^KEY=asset_' "$SB/curl.log" | head -1 | cut -d: -f1)
@@ -520,7 +520,7 @@ for v in viol: print("VIOL " + v)
 PY
 }
 census "$REPO_ROOT"/.github/workflows/*.yml > "$SB/census.txt" || _report "P9 census ran" bad
-members="$(grep '^MEMBERS' "$SB/census.txt")"
+members="$(grep '^MEMBERS' "$SB/census.txt" || true)"
 [[ "$members" == *"apply-web-platform-infra.yml:git_data_host_create"* && "$members" == *"apply-web-platform-infra.yml:git_data_host_replace"* ]] \
   && _report "P9a census finds both git-data apply jobs (non-vacuity)" ok || _report "P9a census finds both git-data apply jobs" bad "$members"
 if grep -q '^VIOL' "$SB/census.txt"; then _report "P9b live tree: every member calls the gate in place" bad "$(grep '^VIOL' "$SB/census.txt" | tr '\n' ' ')"

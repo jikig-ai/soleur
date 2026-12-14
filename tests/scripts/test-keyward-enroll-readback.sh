@@ -135,7 +135,7 @@ for f in stage label server_id host_key_fp r_sha256 age_r_sha256 kek_version key
   n="$(grep -cE "JSONExtractString\(raw,'$f'\)[[:space:]]+AS $f,?\$" <<<"$sql" || true)"
   [[ "$n" == 1 ]] || proj_bad+=" $f($n)"
 done
-swap="$(grep -oE "JSONExtractString\(raw,'[a-z_0-9]+'\)[[:space:]]+AS [a-z_0-9]+" <<<"$sql" | sed -E "s/^JSONExtractString\(raw,'([a-z_0-9]+)'\)[[:space:]]+AS ([a-z_0-9]+)$/\1 \2/" | awk '$1 != $2 {printf "%s->%s ", $1, $2}')"
+swap="$(grep -oE "JSONExtractString\(raw,'[a-z_0-9]+'\)[[:space:]]+AS [a-z_0-9]+" <<<"$sql" | sed -E "s/^JSONExtractString\(raw,'([a-z_0-9]+)'\)[[:space:]]+AS ([a-z_0-9]+)$/\1 \2/" | awk '$1 != $2 {printf "%s->%s ", $1, $2}' || true)"
 if [[ -z "$proj_bad" && -z "$swap" ]]; then _report "R2j each projection is JSONExtractString(raw,'X') AS X exactly once" ok
 else _report "R2j each projection is JSONExtractString(raw,'X') AS X exactly once" bad "count:${proj_bad:-ok} swap:${swap:-none}"; fi
 if grep -qx 'BS_TABLE=t520508_soleur_git_data_prd_logs' "$d/tables"; then _report "R2h the library pins the git-data table" ok; else _report "R2h the library pins the git-data table" bad "$(cat "$d/tables")"; fi
