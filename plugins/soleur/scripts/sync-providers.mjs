@@ -664,26 +664,33 @@ function assertSafeTarPath(rawName) {
   if (!rawName || typeof rawName !== "string") {
     throw new Error("tar_unsafe_path: empty entry name");
   }
+  // Every branch quotes the name with JSON.stringify, so no byte of it can forge or split a log line.
+  const quoted = JSON.stringify(rawName);
   if (rawName.includes("\0") || rawName.includes("\\") || rawName.includes(":")) {
-    throw new Error(`tar_unsafe_path: disallowed character in "${rawName}"`);
+    throw new Error(`tar_unsafe_path: disallowed character in ${quoted}`);
   }
   for (let i = 0; i < rawName.length; i++) {
     const code = rawName.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) {
-      throw new Error(`tar_unsafe_path: control character in "${rawName}"`);
-    }
     // NEL, LINE SEPARATOR and PARAGRAPH SEPARATOR break a line in some readers of report and log output.
     if (code === 0x85 || code === 0x2028 || code === 0x2029) {
-      throw new Error(`tar_unsafe_path: line break character in ${JSON.stringify(rawName)}`);
+      throw new Error(`tar_unsafe_path: line break character in ${quoted}`);
+    }
+    // C0 and C1 controls and DEL.
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
+      throw new Error(`tar_unsafe_path: control character in ${quoted}`);
+    }
+    // Bidi embeddings, overrides and isolates, which can make a name display as another.
+    if ((code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)) {
+      throw new Error(`tar_unsafe_path: bidi control in ${quoted}`);
     }
   }
   if (rawName.startsWith("/") || isAbsolute(rawName)) {
-    throw new Error(`tar_unsafe_path: absolute path "${rawName}"`);
+    throw new Error(`tar_unsafe_path: absolute path ${quoted}`);
   }
   const parts = rawName.split("/");
   for (const part of parts) {
     if (part === "" || part === "." || part === "..") {
-      throw new Error(`tar_unsafe_path: non-canonical segment in "${rawName}"`);
+      throw new Error(`tar_unsafe_path: non-canonical segment in ${quoted}`);
     }
   }
 }

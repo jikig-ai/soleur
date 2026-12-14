@@ -270,6 +270,36 @@ describe("Guard 1 — Provider lockfile validation & hydration integrity", () =>
     expect(() => parseTarGz(buildTarGz([{ name, content: "# A\n" }]))).toThrow(/^tar_unsafe_path: line break character in /);
   });
 
+  test.each([
+    ["a C0 control (U+0001)", "repo-aaa/skills/a\u0001b.md", "control character in", '"repo-aaa/skills/a\\u0001b.md"'],
+    ["a C1 control (U+0080)", "repo-aaa/skills/a\u0080b.md", "control character in", '"repo-aaa/skills/a\u0080b.md"'],
+    ["a C1 control (U+009F)", "repo-aaa/skills/a\u009fb.md", "control character in", '"repo-aaa/skills/a\u009fb.md"'],
+    ["a bidi embedding (U+202A)", "repo-aaa/skills/a\u202ab.md", "bidi control in", '"repo-aaa/skills/a\u202ab.md"'],
+    ["a bidi override (U+202E)", "repo-aaa/skills/a\u202eb.md", "bidi control in", '"repo-aaa/skills/a\u202eb.md"'],
+    ["a bidi isolate (U+2066)", "repo-aaa/skills/a\u2066b.md", "bidi control in", '"repo-aaa/skills/a\u2066b.md"'],
+    ["a bidi isolate end (U+2069)", "repo-aaa/skills/a\u2069b.md", "bidi control in", '"repo-aaa/skills/a\u2069b.md"'],
+    ["a backslash", "repo-aaa/skills/a\\b.md", "disallowed character in", '"repo-aaa/skills/a\\\\b.md"'],
+    ["an absolute path with a double quote", '/repo-aaa/"x".md', "absolute path", '"/repo-aaa/\\"x\\".md"'],
+    ["a NEL (U+0085)", "repo-aaa/skills/a\u0085b.md", "line break character in", '"repo-aaa/skills/a\u0085b.md"'],
+    ["a double quote in a traversal", 'repo-aaa/skills/../"x".md', "non-canonical segment in", '"repo-aaa/skills/../\\"x\\".md"'],
+  ])("parseTarGz rejects a member name holding %s, quoted as JSON", (_name, name, kind, quoted) => {
+    let msg = "";
+    try {
+      parseTarGz(buildTarGz([{ name, content: "# A\n" }]));
+    } catch (e) {
+      msg = (e as Error).message;
+    }
+    expect(msg).toBe(`tar_unsafe_path: ${kind} ${quoted}`);
+  });
+
+  test.each([
+    ["U+00A0 (no-break space, after the C1 range)", "repo-aaa/skills/a\u00a0b.md", "skills/a\u00a0b.md"],
+    ["U+2065 and U+206A (beside the bidi isolates)", "repo-aaa/skills/a\u2065\u206ab.md", "skills/a\u2065\u206ab.md"],
+    ["U+202F (beside the bidi embeddings)", "repo-aaa/skills/a\u202fb.md", "skills/a\u202fb.md"],
+  ])("parseTarGz must-PASS: a member name holding %s", (_name, name, rel) => {
+    expect([...parseTarGz(buildTarGz([{ name, content: "# A\n" }])).keys()]).toEqual([rel]);
+  });
+
   const GOOD_NAME = Buffer.from("repo-aaa/skills/caf\u00e9.md", "utf8");
   test.each([
     ["a ustar name field", () => tarOf([rawNameHeader(GOOD_NAME, BODY.length), pad512(BODY)])],
