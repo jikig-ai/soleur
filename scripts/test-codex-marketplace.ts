@@ -18,16 +18,15 @@ const channel = join(scratch, "release");
 const origin = join(scratch, "origin.git");
 const project = join(scratch, "project");
 const remote = "https://example.invalid/fixture/soleur.git";
+const bin = join(scratch, "bin");
 const fixture = gitFixtureEnv(scratch);
 // The CLI can only transport Git objects from this local fixture. No inherited
 // Codex credentials, cloud environment or parent worktree variables.
 const env = {
   ...Object.fromEntries(Object.entries(fixture).filter(([key]) => key.startsWith("GIT_"))),
-  PATH: process.env.PATH, HOME: home, CODEX_HOME: home,
-  GIT_ALLOW_PROTOCOL: "file", GIT_CONFIG_COUNT: "3",
+  PATH: bin + ":" + process.env.PATH, HOME: home, CODEX_HOME: home,
+  GIT_ALLOW_PROTOCOL: "file", GIT_CONFIG_COUNT: "2",
   GIT_CONFIG_KEY_1: "url." + pathToFileURL(origin).href + ".insteadOf", GIT_CONFIG_VALUE_1: remote,
-  GIT_CONFIG_KEY_2: "url." + pathToFileURL(origin).href + ".insteadOf",
-  GIT_CONFIG_VALUE_2: "https://github.com/jikig-ai/soleur.git",
 };
 function run(cwd: string, bin: string, ...args: string[]) {
   // Node's console can silently drop writes to Bun's captured descriptors
@@ -58,6 +57,21 @@ const save = (message: string) => {
 try {
   mkdirSync(home);
   mkdirSync(project);
+  // Only the GitHub lookup is simulated. Reject inherited URL rewrites or
+  // repository configuration before substituting our isolated remote.
+  mkdirSync(bin);
+  writeFileSync(join(bin, "git"), `#!/usr/bin/env bash
+set -eu
+export PATH="\${PATH#*:}"
+if [[ $1 == ls-remote && $* == *github.com* ]]; then
+  [[ $* == "ls-remote --exit-code --heads https://github.com/jikig-ai/soleur.git refs/heads/codex-marketplace" ]]
+  [[ $PWD == / && -z \${GIT_CONFIG_COUNT:-} && $GIT_CONFIG_NOSYSTEM == 1 && $GIT_CONFIG_GLOBAL == /dev/null ]]
+  [[ $GIT_ALLOW_PROTOCOL == https && $GIT_TERMINAL_PROMPT == 0 ]]
+  export GIT_ALLOW_PROTOCOL=file
+  exec git ls-remote --exit-code --heads "$(dirname "$0")/../origin.git" "$5"
+fi
+exec git "$@"
+`, { mode: 0o755 });
   run(project, "git", "init", "-q");
   execFileSync("node", [join(repo, "scripts/build-codex-marketplace.mjs"), channel], { env: gitCleanEnv() });
   // Keep the remote's default branch on main throughout both upgrades.
@@ -143,12 +157,24 @@ try {
   const migrationSkill = join(migrated, "plugins/cache/soleur-codex/soleur/local/skills/go/SKILL.md");
   appendFileSync(migrationSkill, "\nIncomplete upgrade.\n");
   assert.throws(() => health("--check-migration"), /out of date/);
+  const { marketplaces } = JSON.parse(codex("marketplace", "list", "--json"));
+  const checkout = marketplaces.find((m: { name: string }) => m.name === "soleur-codex").root;
+  const checkedOutSkill = join(checkout, "plugins/soleur/skills/go/SKILL.md");
+  copyFileSync(migrationSkill, checkedOutSkill);
+  assert.throws(() => health("--check-migration"), /out of date/);
+  copyFileSync(join(channel, "plugins/soleur/skills/go/SKILL.md"), checkedOutSkill);
   copyFileSync(join(channel, "plugins/soleur/skills/go/SKILL.md"), migrationSkill);
   assert.equal(JSON.parse(health("--check-migration")).revision, git("rev-parse", "codex-marketplace"));
   codex("remove", "soleur@soleur");
   assert.equal(health(), first);
+  assert.throws(() => health("--check-rollback"), /soleur@soleur/);
   codex("add", "soleur@soleur");
   assert.throws(() => health(), /legacy Soleur plugin/);
+  const legacySkill = join(migrated, "plugins/cache/soleur/soleur/local/skills/go/SKILL.md");
+  appendFileSync(legacySkill, "\nLegacy content changed.\n");
+  assert.throws(() => health("--check-rollback"), /hooks need attention \(modified\)/);
+  copyFileSync(join(channel, "plugins/soleur/skills/go/SKILL.md"), legacySkill);
+  assert.equal(health("--check-rollback"), original);
   codex("remove", "soleur@soleur-codex");
   codex("remove", "soleur-hooks@soleur-codex");
   assert.equal(legacyHealth(), original);
@@ -158,6 +184,10 @@ try {
 
   const skill = "skills/go/SKILL.md";
   appendFileSync(join(channel, "plugins/soleur", skill), "\nSkill-only release.\n");
+  const manifest = join(channel, "plugins/soleur/codex/expected-hooks.json");
+  const expected = JSON.parse(readFileSync(manifest, "utf8"));
+  expected.skillsDigest = runtimeDigest(join(channel, "plugins/soleur"), "codex/expected-hooks.json");
+  writeFileSync(manifest, JSON.stringify(expected));
   save("New skill documentation");
   assert.throws(() => health("--latest"), /out of date/);
   codex("marketplace", "upgrade", "soleur-codex");
@@ -172,8 +202,6 @@ try {
 
   const helper = "hooks/lib/hook-tool-kind.sh";
   appendFileSync(join(channel, "plugins/soleur-hooks", helper), "\n# New hook dependency\n");
-  const manifest = join(channel, "plugins/soleur/codex/expected-hooks.json");
-  const expected = JSON.parse(readFileSync(manifest, "utf8"));
   expected.digest = runtimeDigest(join(channel, "plugins/soleur-hooks"));
   writeFileSync(manifest, JSON.stringify(expected));
   save("Updated guard helper");

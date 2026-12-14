@@ -47,9 +47,9 @@ directory self-ignores in git and nothing leaves your machine). Opt out with
 For an existing installation, use the [migration guide](https://github.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/codex-onboarding.md#migrate-an-existing-installation).
 
 ```bash
-codex plugin marketplace add jikig-ai/soleur --ref codex-marketplace --sparse .agents/plugins --sparse plugins
-codex plugin add soleur-hooks@soleur-codex
-codex plugin add soleur@soleur-codex
+codex plugin marketplace add jikig-ai/soleur --ref codex-marketplace --sparse .agents/plugins --sparse plugins &&
+  codex plugin add soleur-hooks@soleur-codex &&
+  codex plugin add soleur@soleur-codex
 ```
 
 In a new session, review `soleur-hooks` in `/hooks` and use

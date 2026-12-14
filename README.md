@@ -32,9 +32,9 @@ The plugin also loads in **Devin Cloud** sessions (`/handoff` or web app). Cloud
 Already using `soleur@soleur`? Follow the [migration guide](knowledge-base/engineering/codex-onboarding.md#migrate-an-existing-installation) to keep it available until the new hooks pass review.
 
 ```bash
-codex plugin marketplace add jikig-ai/soleur --ref codex-marketplace --sparse .agents/plugins --sparse plugins
-codex plugin add soleur-hooks@soleur-codex
-codex plugin add soleur@soleur-codex
+codex plugin marketplace add jikig-ai/soleur --ref codex-marketplace --sparse .agents/plugins --sparse plugins &&
+  codex plugin add soleur-hooks@soleur-codex &&
+  codex plugin add soleur@soleur-codex
 ```
 
 Start a new Codex session, review `soleur-hooks` in `/hooks`, and use

@@ -3,7 +3,7 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -11,8 +11,9 @@ import { promisify } from "node:util";
 const legacy = "soleur@soleur";
 const skillsId = "soleur@soleur-codex";
 const hooksId = "soleur-hooks@soleur-codex";
+const manifest = "codex/expected-hooks.json";
 
-export async function inspectCodex(cwd) {
+export async function inspectCodex(cwd, timeoutMs = 45_000) {
   const server = spawn("codex", ["app-server"], { cwd, stdio: ["pipe", "pipe", "inherit"] });
   const lines = createInterface({ input: server.stdout });
   const replies = lines[Symbol.asyncIterator]();
@@ -20,9 +21,12 @@ export async function inspectCodex(cwd) {
   server.on("error", err => { failure = err; lines.close(); });
   server.stdin.on("error", err => { failure = err; lines.close(); });
   const timeout = setTimeout(() => {
-    failure = new Error("Codex discovery timed out after 45 seconds");
-    server.kill("SIGKILL");
-  }, 45000);
+    failure = new Error("Codex discovery timed out after " + timeoutMs / 1000 + " seconds");
+    // A launcher and its child can share stdout. End the pending read
+    // directly, then let the launcher forward SIGTERM in the cleanup below.
+    lines.close();
+    server.stdout.destroy();
+  }, timeoutMs);
   async function request(id, method, params) {
     server.stdin.write(JSON.stringify({ id, method, params }) + "\n");
     for (;;) {
@@ -48,21 +52,27 @@ export async function inspectCodex(cwd) {
     lines.close();
     server.stdin.end();
     server.kill();
+    if (server.exitCode === null && server.signalCode === null) {
+      const force = setTimeout(() => server.kill("SIGKILL"), 1000);
+      force.unref();
+      server.once("exit", () => clearTimeout(force));
+    }
   }
 }
 
 // Detect a partial refresh even when the previous companion is still trusted.
 // Only Codex determines trust. This checksum is never put into Codex config.
-export function runtimeDigest(root) {
+export function runtimeDigest(root, exclude) {
   const hash = createHash("sha256");
   function visit(dir) {
     const entries = readdirSync(join(root, dir), { withFileTypes: true });
     for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : 1)) {
       const path = join(dir, entry.name);
+      if (path === exclude) continue;
       if (entry.isDirectory()) visit(path);
       else if (entry.isFile()) {
         hash.update(path).update("\0").update(createHash("sha256").update(readFileSync(join(root, path))).digest());
-      } else throw new Error("Unexpected entry in Soleur hooks: " + path);
+      } else throw new Error("Unexpected entry in Soleur package: " + path);
     }
   }
   visit("");
@@ -77,7 +87,7 @@ export function expectedInstall(root) {
   // Keep the expected registrations on the skills side too, so a partially
   // refreshed or missing companion cannot define its own expected hook set.
   const single = existsSync(join(root, "hooks/hooks.json"));
-  const declarations = read(single ? "hooks/hooks.json" : "codex/expected-hooks.json");
+  const declarations = read(single ? "hooks/hooks.json" : manifest);
   if (!single && !/^[a-f0-9]{64}$/.test(declarations.digest)) throw new Error("Missing Soleur hooks checksum");
   const hooks = Object.entries(declarations.hooks).flatMap(([event, groups]) =>
     groups.flatMap(group => group.hooks.map(hook =>
@@ -86,13 +96,13 @@ export function expectedInstall(root) {
 }
 
 export function checkInstall(report, expected, mode = "split") {
-  const single = mode === "legacy";
+  const single = mode === "legacy" || mode === "rollback";
   const active = [...report.skills, ...report.hooks].filter(item => item.enabled);
   if (report.errors.length) throw new Error("Codex reported discovery errors: " + JSON.stringify(report.errors));
   if (mode === "split" && active.some(item => item.pluginId === legacy)) {
     throw new Error("The legacy Soleur plugin is still active. Check the new pair with --check-migration.");
   }
-  if (single && active.some(item => [skillsId, hooksId].includes(item.pluginId))) {
+  if (mode === "legacy" && active.some(item => [skillsId, hooksId].includes(item.pluginId))) {
     throw new Error("Both Soleur installations are active. Finish the migration before using Soleur.");
   }
   const plugin = single ? legacy : skillsId;
@@ -125,40 +135,71 @@ export function checkInstall(report, expected, mode = "split") {
   return { plugin, skills: skills.length, hooks: hooks.length, trusted: true };
 }
 
+function installedRoot(report, pluginId) {
+  const entry = report.skills.find(skill => skill.enabled && skill.pluginId === pluginId &&
+    skill.path?.endsWith("/codex/skills/go/SKILL.md"));
+  if (!entry) throw new Error("Missing enabled go skill for " + pluginId);
+  return resolve(dirname(entry.path), "../../..");
+}
+
+export function checkDeveloperInstall(report, source) {
+  const expected = expectedInstall(source);
+  if (!report.skills.some(skill => skill.pluginId === skillsId && skill.enabled)) {
+    return checkInstall(report, expected, "legacy");
+  }
+  // Keep the checkout's expected skill names and registrations. Only the
+  // installed split release knows the checksum of its matching companion.
+  const { digest } = expectedInstall(installedRoot(report, skillsId));
+  if (!digest) throw new Error("Missing Soleur hooks checksum");
+  return checkInstall(report, { ...expected, digest });
+}
+
 // An enabled, trusted installation can still be stale. Check both the Git
 // checkout Codex manages and the copy it actually loads. Contact only the
 // public distribution URL, never an origin supplied by the current project.
 async function latestRevision(root) {
-  const run = async (command, ...args) => {
-    const { stdout } = await promisify(execFile)(command, args, { timeout: 20000, encoding: "utf8" });
-    return stdout.trim();
-  };
-  const { marketplaces } = JSON.parse(await run("codex", "plugin", "marketplace", "list", "--json"));
+  const run = promisify(execFile);
+  const { stdout } = await run("codex", ["plugin", "marketplace", "list", "--json"], { timeout: 20000 });
+  const { marketplaces } = JSON.parse(stdout);
   const channel = marketplaces.find(item => item.name === "soleur-codex");
   if (channel?.marketplaceSource?.sourceType !== "git") throw new Error("Missing Git marketplace soleur-codex.");
   const ref = "refs/heads/codex-marketplace";
-  const remote = await run("git", "ls-remote", "--exit-code", "--heads", "https://github.com/jikig-ai/soleur.git", ref);
-  const revision = await run("git", "--git-dir", join(channel.root, ".git"), "rev-parse", "HEAD");
-  if (!/^[0-9a-f]{40}$/.test(revision) || remote !== revision + "\t" + ref ||
-      runtimeDigest(root) !== runtimeDigest(join(channel.root, "plugins/soleur"))) {
-    throw new Error("Soleur is out of date. Run codex plugin marketplace upgrade soleur-codex and check again.");
-  }
+  // Project config, URL rewrites and replacement objects must not select
+  // the authority for an upgrade. Only the public lookup needs the network.
+  const git = async (...args) => (await run("git", args, {
+    cwd: "/", timeout: 20000, env: {
+      PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0",
+      GIT_ALLOW_PROTOCOL: args[0] === "ls-remote" ? "https" : "",
+    },
+  })).stdout;
+  const remote = await git("ls-remote", "--exit-code", "--heads", "https://github.com/jikig-ai/soleur.git", ref);
+  const directory = join(channel.root, ".git");
+  const revision = (await git("--git-dir", directory, "rev-parse", "HEAD")).trim();
+  const stale = new Error("Soleur is out of date. Run codex plugin marketplace upgrade soleur-codex and check again.");
+  if (!/^[0-9a-f]{40}$/.test(revision) || remote.trim() !== revision + "\t" + ref) throw stale;
+  // Read the manifest from the commit, independent of both mutable copies.
+  const published = await git("--git-dir", directory, "show", revision + ":plugins/soleur/" + manifest);
+  if (readFileSync(join(root, manifest), "utf8") !== published ||
+      runtimeDigest(root, manifest) !== JSON.parse(published).skillsDigest) throw stale;
   return revision;
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const flag = process.argv[2];
-    if (process.argv.length > 3 || ![undefined, "--latest", "--check-migration"].includes(flag)) {
-      throw new Error("Usage: codex-health.mjs [--latest | --check-migration]");
+    if (process.argv.length > 3 || ![undefined, "--latest", "--check-migration", "--check-rollback"].includes(flag)) {
+      throw new Error("Usage: codex-health.mjs [--latest | --check-migration | --check-rollback]");
     }
     const root = fileURLToPath(new URL("../", import.meta.url));
     const single = existsSync(join(root, "hooks/hooks.json"));
     if (single && flag) throw new Error("Run this check from the published skills package soleur@soleur-codex.");
     const report = await inspectCodex(process.cwd());
-    const mode = flag === "--check-migration" ? "migration" : single ? "legacy" : "split";
-    const result = checkInstall(report, expectedInstall(root), mode);
-    if (flag) result.revision = await latestRevision(root);
+    const rollback = flag === "--check-rollback";
+    const target = rollback ? installedRoot(report, legacy) : root;
+    const mode = rollback ? "rollback" : flag === "--check-migration" ? "migration" : single ? "legacy" : "split";
+    const result = checkInstall(report, expectedInstall(target), mode);
+    if (flag && !rollback) result.revision = await latestRevision(root);
     console.log(JSON.stringify(result));
   } catch (error) {
     console.error(error.message);

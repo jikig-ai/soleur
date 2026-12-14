@@ -17,9 +17,9 @@ Use a current Codex CLI, Git, Bash, jq and Node.js 22 or later. If you have
 `soleur@soleur`, read [the migration steps](#migrate-an-existing-installation) first.
 
 ```bash
-codex plugin marketplace add jikig-ai/soleur --ref codex-marketplace --sparse .agents/plugins --sparse plugins
-codex plugin add soleur-hooks@soleur-codex
-codex plugin add soleur@soleur-codex
+codex plugin marketplace add jikig-ai/soleur --ref codex-marketplace --sparse .agents/plugins --sparse plugins &&
+  codex plugin add soleur-hooks@soleur-codex &&
+  codex plugin add soleur@soleur-codex
 ```
 
 In a new Codex session, open `/hooks` and inspect the hooks belonging to
@@ -46,18 +46,24 @@ node "$health" --check-migration &&
   node "$health" --latest
 ```
 
-Keep the original marketplace for rollback. To go back, restore the original
-plugin first, then remove the new pair. If you stopped during step 2, the
-original plugin is still installed and you can omit the first command.
+### Roll back
+
+Keep the original marketplace. If you removed the original plugin, restore
+it first with `codex plugin add soleur@soleur`. Leave the new pair installed.
+In a new session, check `/hooks` for `soleur@soleur`. Review the commands again
+if the original package has changed, then close that session.
+
+Run the following together. The check verifies the original skills and hook
+approvals independently. If it fails, both new packages stay installed.
 
 ```bash
-codex plugin add soleur@soleur &&
+health="${CODEX_HOME:-$HOME/.codex}/plugins/cache/soleur-codex/soleur/local/scripts/codex-health.mjs"
+node "$health" --check-rollback &&
   codex plugin remove soleur@soleur-codex &&
   codex plugin remove soleur-hooks@soleur-codex
 ```
 
-Start a new session and check `/hooks` again. The original package may have
-changed since your last review.
+Start a fresh session after switching. Avoid running work with both copies active.
 
 ## Update and validate
 
@@ -76,7 +82,9 @@ published Git revision. Without flags the check only verifies local
 discovery, hook trust and the pairing of the installed packages. The check
 starts a Codex app server and makes no model request. It never writes
 approvals. Both `--latest` and `--check-migration` ask GitHub for the public
-branch head and fail if they cannot confirm freshness.
+branch head and verify the installed packages against its committed manifest.
+These checks use direct HTTPS and ignore local Git URL rewrites. If the
+network or a proxy blocks verification, the check stops before migration.
 
 - If Codex says **plugin contents changed** or reports modified hooks, review
   the new contents in `/hooks` and start a fresh session. An older session can

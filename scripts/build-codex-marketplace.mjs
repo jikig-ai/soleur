@@ -55,10 +55,9 @@ const runtime = new Set([
   "LICENSE", "NOTICE", "licenses/Apache-2.0.txt",
   "hooks/lib/hook-tool-kind.sh", "hooks/lib/shell-argv.pl",
   "codex/INSTRUCTIONS.md", "devin/INSTRUCTIONS.md",
-  "scripts/resolve-git-root.sh", "scripts/pipeline-tally.sh", "scripts/plugin-version.sh",
+  "scripts/resolve-git-root.sh", "scripts/pipeline-tally.sh",
   "scripts/lib/context-sanitize.sh", "scripts/lib/session-state.sh", "scripts/lib/operator-script.sh",
   "skills/session-retrospective-compound/scripts/triage-session.sh",
-  "skills/agent-browser/scripts/redact-a11y-snapshot.py",
 ]);
 const registrations = read(join(source, "hooks/hooks.json"));
 for (const group of Object.values(registrations.hooks).flat()) {
@@ -77,7 +76,9 @@ write(join(guards, ".codex-plugin/plugin.json"), {
   name: "soleur-hooks",
   description: "Soleur lifecycle hooks and command guards. Review them in /hooks before using Soleur.",
 });
-write(join(skills, "codex/expected-hooks.json"), { digest: runtimeDigest(guards), hooks: registrations.hooks });
+write(join(skills, "codex/expected-hooks.json"), {
+  skillsDigest: runtimeDigest(skills), digest: runtimeDigest(guards), hooks: registrations.hooks,
+});
 const [canonical] = read(join(repo, ".agents/plugins/marketplace.json")).plugins;
 write(join(out, ".agents/plugins/marketplace.json"), {
   name: "soleur-codex",
