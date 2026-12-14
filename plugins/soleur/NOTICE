@@ -519,7 +519,7 @@ microsoft/azure-skills (external hydrated provider pack — not committed in git
 
 hashicorp/agent-skills (external hydrated provider pack — not committed in git)
   License: MPL-2.0
-  Copyright: Copyright IBM Corp. 2025, 2026 (as stated in the upstream files)
+  Copyright: Copyright IBM Corp. 2026 (as stated in the hydrated files that carry a notice)
   URL: https://github.com/hashicorp/agent-skills
   Pinned in: plugins/soleur/providers.lock.json (id: terraform)
   Description: Upstream MPL-2.0 HashiCorp Terraform skills

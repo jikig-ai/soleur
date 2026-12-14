@@ -2394,7 +2394,7 @@ describe("terraform group — legal records (CLO M4(a), M5)", () => {
     expect(raw.length).toBeGreaterThan(0);
     const block = raw.replace(/\s+/g, " ");
     expect(block).toContain("Pinned in: plugins/soleur/providers.lock.json (id: terraform)");
-    expect(block).toContain("Copyright: Copyright IBM Corp. 2025, 2026 (as stated in the upstream files)");
+    expect(block).toContain("Copyright: Copyright IBM Corp. 2026 (as stated in the hydrated files that carry a notice)");
     expect(block).toContain(
       "HashiCorp, Terraform and related marks are trademarks of HashiCorp, Inc., an IBM company. Soleur is independent of and not endorsed by HashiCorp, Inc. or IBM Corp.",
     );
