@@ -624,6 +624,7 @@ per-prerequisite behaviour (skip / warn / poll).
 ## Notes
 
 - Always read merged files out of git by **merge commit SHA** (`git show <merge-sha>:<path>`), never the local `main` ref — and `git fetch origin main` FIRST (the merge object may be absent locally, and git's `exists on disk, but not in <sha>` wording reads like a file verdict). See Phase 4 for the full doctrine.
+- `gh run view <id> --log` echoes each `run:` step's script source as `ESC[36;1m` lines before its output, so a verdict grep also matches the script's own `echo "verdict=ok"`: pipe through `grep -vF '36;1m'` first. See `knowledge-base/project/learnings/2026-12-14-r2-p3-pilot-leak-free-mint-and-unmeasured-runbook-claims.md`.
 - MCP tools resolve paths from the repo root. Use absolute paths when in a worktree.
 - This skill is designed to run after `soleur:merge-pr` completes. It can also be invoked standalone with a PR number.
 - **Sharp edge:** once the PR is MERGED its worktree is reapable, so run every Monitor and every `gh`/`git` command from the repo root (the parent of `git rev-parse --git-common-dir`), never `cd` into the worktree.

@@ -583,6 +583,11 @@ After `verify` prints `equal`, the owner overwrites `GIT_DATA_ROOT_STATE_AWS_ACC
 `GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY` together in `soleur-infra-privileged/prd` with the new Soleur
 pair, using the [`prd` paste lines](#owner-paste-lines).
 
+Record the overwrite time from the Doppler activity log (`doppler activity --json`), not from memory: it
+logs one `Modified secrets in prd` entry per key. The P3 receipt's `prd overwrite (UTC): 2026-12-13T23:01:30Z`
+is approximate (inside the window between step 10's `equal`, 23:00:53Z, and step 12's read, 23:01:58Z); the
+activity log shows the two keys written at 23:01:45.847Z and 23:01:46.750Z.
+
 #### Step 12: prove the new pair cannot reach the legacy account
 
 ```bash
@@ -617,7 +622,10 @@ doppler run clean --all
 
 Expected: the listing prints only `prd`. `doppler run clean` cannot pick one project, so `--all` removes
 every fallback file on the workstation. That is safe: fallback files are a cache and the next online run
-rebuilds them. With `--no-fallback` on every line above, the dry run should list nothing.
+rebuilds them. The dry run does not list nothing: `--no-fallback` stops this runbook's own lines from
+writing fallback files, but `--all` covers every project on the workstation, so it lists the fallback files
+other projects left behind (about 200 in the P3 run, 2026-12-13). Read the dry run for any path naming
+`soleur-infra-privileged` or `prd_r2_move_13199`; a non-empty list of other projects' files is expected.
 
 #### Step 15: merge, enable, dispatch (one go)
 
