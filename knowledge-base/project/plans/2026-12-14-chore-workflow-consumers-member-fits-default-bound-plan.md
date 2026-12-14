@@ -897,13 +897,13 @@ common dir, which Check 10's read-only sandbox may not expose, so it is not the 
 
 - [ ] `bash scripts/workflow-consumer-suites.test.sh` is green, including every new row, the rewritten L4, and PM1-PM17 plus PM19.
   Each new row was observed RED against the pre-change selector, quoted in the PR body.
-- [ ] `bash scripts/pre-push-ratchet-lane.test.sh` is green, including arm 28 with `pool jobs=` asserted
+- [x] `bash scripts/pre-push-ratchet-lane.test.sh` is green, including arm 28 with `pool jobs=` asserted
   and the new retain-on-PASS row.
-- [ ] `bash scripts/workflow-consumer-suites.sh --census-check` exits 0. Its `census-budget` line equals
+- [x] `bash scripts/workflow-consumer-suites.sh --census-check` exits 0. Its `census-budget` line equals
   the line recorded after the last `origin/main` merge into the branch. It prints
   `census-wall ms=<n> jobs=4 limit_ms=<CENSUS_WALL_MS>` with `n` at or below the limit.
-- [ ] `grep -cF '(( run )) || exit 0' scripts/workflow-consumer-suites.sh` prints `1`.
-- [ ] `grep -nE '^[[:space:]]*[^#[:space:]][^#]*\b(setsid|setpgid)\b' scripts/workflow-consumer-suites.sh`
+- [x] `grep -cF '(( run )) || exit 0' scripts/workflow-consumer-suites.sh` prints `1`.
+- [x] `grep -nE '^[[:space:]]*[^#[:space:]][^#]*\b(setsid|setpgid)\b' scripts/workflow-consumer-suites.sh`
   prints nothing. The behaviour itself is pinned by PM15.
 - [ ] `scripts/lib/test-suite-lanes.test.sh` is green, if the contingent overrides were added.
 - [ ] ADR-242 carries the `#14136 (2026-12-14)` `amended_by` row and the amendment section, with the
