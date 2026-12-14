@@ -1270,6 +1270,13 @@ resource "sentry_alert" "git_data_boot_fatal" {
         { tagged_event = { key = "stage", match = "eq", value = "gitdata_nftables_metadata" } },
         { tagged_event = { key = "stage", match = "eq", value = "gitdata_luks_reopen_arm" } },
         { tagged_event = { key = "stage", match = "eq", value = "luks_reopen" } },
+        # (#13890, keyward B-2) The two birth fetches: the sha256-pinned keyward-host binary
+        # (keyward_host_dl) and the three liveness release assets (liveness_fetch, CTO T1). Both are
+        # non-blocking (the boot continues on the Doppler path, and without the liveness timer), so
+        # this page is the only signal that the host booted without them. The keyward reopen and
+        # enroll stages are deliberately NOT here: they route to git-data-keyward below (T10).
+        { tagged_event = { key = "stage", match = "eq", value = "keyward_host_dl" } },
+        { tagged_event = { key = "stage", match = "eq", value = "liveness_fetch" } },
       ]
       actions = [
         { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
@@ -3459,6 +3466,128 @@ resource "sentry_alert" "keyward_refusal_or_watch" {
       conditions = [
         { tagged_event = { key = "component", match = "eq", value = "keyward" } },
         { tagged_event = { key = "event", match = "in", value = "refusal,clone_evidence,control_unreachable,deploy_mismatch,watch_blind,deploy_seen" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# ── git-data host side of keyward (#13890, slice B-2, ADR-341 amendment 2026-12-14) ─────────────
+# The git-data host asks keyward for its LUKS passphrase at every reopen and enrolls at birth. Its rows come
+# through git-data-emit (the host emitter, not the Worker), so they carry `stage` and `label`, never
+# `component=keyward`, and the two keyward rules above cannot see them. Three rules, split by emission
+# cadence (CTO R1, R2):
+#   git-data-keyward           a per-boot failure: luks_reopen_fallback (keyward failed, Doppler opened the
+#                              volume; class and reason in the message) or keyward_enroll (the birth enroll
+#                              failed, so R was never escrowed).
+#   git-data-keyward-hygiene   kw_warn=1 on an info row: swap present, keyslots >= 16 (around 29 slots a
+#                              correct R cannot open inside OpenGrace), or a prd reopen that found the host
+#                              unenrolled (exit 19, D5: after B-2 that means a failed birth enroll or an
+#                              unpaired replace, and the single birth page can be lost).
+#   git-data-keyward-unpaired  keyward_unpaired_replace, the once-only audit event of a replace dispatched
+#                              without a keyward window (scripts/lib/git-data-keyward-preconditions.sh).
+#
+# EVERY RULE IS `all(label eq prd, …)`. The rung-2 rehearsal host renders with KEYWARD_LABEL=rehearsal and
+# emits the same stages; a rehearsal failure is read from the rehearsal workflow's own evidence step. Rehearsal
+# error rows can still reach git-data-boot-fatal (birth stages) and the vendor-default high-priority workflow;
+# the rehearsal runbook names both channels. The success rows (luks_reopen_ok, keyward_enroll_ok) are on NO
+# stage rule: git_data_boot_fatal has no level condition, and the kw_warn rule is how an info row pages.
+#
+# TRIGGER: `event_frequency_count {1h, 0}`, as git_data_boot_fatal: git-data-emit sends one shared message for
+# every stage, so all rows land in one perpetually-active issue group and a lifecycle trigger would fire once
+# and go inert. Resolve, never archive (an archived issue fires no trigger).
+# FREQUENCIES 50, 9 and 8 are free in this root (taken: 5-7, 10-49, 60-63, 120, 240, 360, 720, 1440-1442) and
+# distinct, so Sentry's POST-time duplicate dedup (action shape + frequency) never merges two of them.
+# Contract: test/sentry-git-data-keyward-op-contract.test.ts (stage sets derived from the three emitters).
+resource "sentry_alert" "git_data_keyward" {
+  organization      = var.sentry_org
+  name              = "git-data-keyward"
+  enabled           = true
+  frequency_minutes = 50
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { event_frequency_count = { interval = "1h", value = 0 } },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "label", match = "eq", value = "prd" } },
+        { tagged_event = { key = "stage", match = "in", value = "luks_reopen_fallback,keyward_enroll" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# kw_warn=1 is set by the emitters only (git-data-luks-reopen.sh on the reopen row; keyward-enroll.sh on the
+# keyward_enroll_ok row, which carries the swap check at birth because a birth has no reopen row). The level of
+# those rows stays info; this rule is what makes them page, prd only.
+resource "sentry_alert" "git_data_keyward_hygiene" {
+  organization      = var.sentry_org
+  name              = "git-data-keyward-hygiene"
+  enabled           = true
+  frequency_minutes = 9
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { event_frequency_count = { interval = "1h", value = 0 } },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "label", match = "eq", value = "prd" } },
+        { tagged_event = { key = "kw_warn", match = "eq", value = "1" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# A once-only audit event (CTO R1): a git-data replace that ran with `unpaired_replace=true` because keyward was
+# unreachable. It falls back to the pre-B-2 Doppler posture and resets slice C's 14-day clock (CPO N1). Kept off
+# git-data-keyward so a per-boot signal's throttle can never swallow it. The CI emitter (the preconditions lib)
+# also writes a Better Stack row and, when a sink fails, an UNAUDITED annotation plus an action-required issue
+# (DP-D3). The runbook routes this stage to breach triage (knowledge-base/legal/breach-register.md).
+resource "sentry_alert" "git_data_keyward_unpaired" {
+  organization      = var.sentry_org
+  name              = "git-data-keyward-unpaired"
+  enabled           = true
+  frequency_minutes = 8
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { event_frequency_count = { interval = "1h", value = 0 } },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "stage", match = "eq", value = "keyward_unpaired_replace" } },
+        { tagged_event = { key = "label", match = "eq", value = "prd" } },
       ]
       actions = [
         { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },

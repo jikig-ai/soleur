@@ -2623,6 +2623,18 @@ these is seen:
 - a dry run refusing `verdict=store_not_on_mapper`, `verdict=cutover_frozen`, or
   `verdict=store_unverified reason=marker_mismatch` with no matching boot FATAL;
 - a `git-data-root-key` state object or `soleur-git-data-root` Doppler access that no dispatch explains.
+- (keyward B-2, #13890) a git-data reopen or enroll failing `class=tls_cert` (the keyward edge served a
+  chain outside the embedded roots), or the daily watcher's chain probe failing on a certificate
+  outside the embedded roots: either one can mean an interception of the key-release path;
+- (keyward B-2) a `recipient_sha256` mismatch: the window helper refusing because the commit's pinned
+  recipient does not match the operator's identity, or a replace readback whose recipient hash is not
+  the pinned one, which can mean R was escrowed to a key the operator does not hold;
+- (keyward B-2) any `keyward_unpaired_replace` row (Sentry `git-data-keyward-unpaired`) that the
+  operator did not dispatch, or whose `unpaired_reason` does not explain it.
+
+For the keyward triggers, record the incident in `knowledge-base/legal/breach-register.md` through
+`/soleur:incident`, run `keyward-admin lock --lock-key` first (it stops every release; the Doppler
+path still opens the volume), and do not open a new window until the cause is understood.
 
 Before any repository exists, a leaked root key already reaches the host's own Doppler token
 (`prd_git_data`, #6167). Once repositories exist, a leak is likely an Art. 33 event (ADR-220 D4).
@@ -2658,6 +2670,70 @@ These stay recorded for the rebuild; none applies to the read-only proof.
   (`followthrough-convention.md`), whose directive carries `secrets=SENTRY_AUTH_TOKEN`. When it closes,
   ADR-068 moves `adopting` → `accepted`.
 - **Replication-signal read (#11704).** During the soak, `scripts/followthroughs/git-data-replication-signal.sh --since '<stamp>'` must read `MARKERS_PRESENT`; only that verdict satisfies the signal before the owner is told the soak passed. It is presence evidence of at least one replication in the window, not per-user coverage (the marker is rate-capped per process and one synthetic account can satisfy it). `ZERO_MARKERS_WITH_SESSIONS` is the alarm (live sessions with no replication-success marker), `NO_SESSIONS` and `READ_UNCLEAN` are unresolved, never a pass. The pause check in the flip preconditions is a precondition-time read, not a lock held across the sequence: the R1 sequence re-reads the control line immediately before and after the dispatch, the finalizer unwinds on failure, and the go gate aborts on any `new_sessions_paused=0` row (accepted gap, ruled by the CTO agent 2026-10-31).
+
+## keyward B-2 handover (#13890)
+
+B-2 wires keyward into the git-data host (ADR-341 amendment 2026-12-14; operating manual:
+`apps/keyward/README.md` "Host client (slice B)"). O1 (the recipient commit) and O2 (the merge)
+happen on the PR. The steps below are the operator's after merge; each command is printed verbatim
+by the step named, and the values in `<…>` come only from that CI output. `window`, `arm` and
+`ack-recovery` are keyward custody acts: an agent prints them and never runs them.
+
+<!-- lint-infra-ignore start: operator-typed keyward custody acts (ADR-341, binding brief); an agent prints these and never runs them -->
+| # | When | Act | Command |
+|---|---|---|---|
+| O3 | After the first green scheduled run of `scheduled-keyward-host-watch.yml` | Rung-2 rehearsal | `bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin`, type the `window` line it prints, then dispatch `git-data-rung2-rehearsal.yml` (`confirm=REHEARSE-GIT-DATA`, `dry_run=false`). At the replace arm, type the second-window command the job prints. Within 24 h of boot #2's enroll: `pass show keyward/age-identity \| bun apps/keyward/bin/keyward-admin.ts ack-recovery --label rehearsal --expect-r-sha256 <r_sha256> --expect-age-r-sha256 <age_r_sha256>` with the values the rehearsal prints. See `git-data-rung2-rehearsal.md` "keyward on the rehearsal host". |
+| O4 | After the rehearsal | Evidence PR | Merge the evidence PR (the rung-2 evidence file and the ledger rows' measured `pqc_evidence`). |
+| O5 | After O4, with B-3 deployed and testers given the notice | First prd window and replace | Dispatch `git-data-host-replace`. When its log prints `polling window-open` it also prints the primary IPv4 and `bun apps/keyward/bin/keyward-window-line.ts --label prd --pin-ipv4 <ip> --commit <sha>`. Run that helper, then type the `window` line it prints. The job sees the window and applies. |
+| O6 | Inside O5's maintenance slot | Verification reboot | Dispatch `git-data-host-reboot.yml` (`confirm=REBOOT-GIT-DATA`); it reboots through the Hetzner API and waits for `luks_reopen_ok unlock_path=keyward`. |
+| O7 | After O5's readback | Acknowledge R | `pass show keyward/age-identity \| bun apps/keyward/bin/keyward-admin.ts ack-recovery --label prd --expect-r-sha256 <r_sha256> --expect-age-r-sha256 <age_r_sha256>`, values only from the replace job's readback printout. |
+<!-- lint-infra-ignore end -->
+
+### When the replace refuses
+
+- **`verdict=no_window`.** No `prd` window opened within 20 minutes. Re-dispatch and open the window
+  while the job polls. If keyward itself is unreachable and the host must be replaced anyway, the
+  only bypass is `unpaired_replace=true` with an `unpaired_reason` that starts with the confirm word
+  `UNPAIRED-REPLACE:` followed by why. It sends the audit to Sentry (pages
+  `git-data-keyward-unpaired`) and Better Stack first, refuses `verdict=audit_unsent` if no audit
+  sink took it, and restarts slice C's 14-day clock. The new host then opens through Doppler only.
+- **`verdict=asset_missing`.** A pinned asset (the `keyward-host` binary for the active arch or a
+  liveness file) is not published or does not match its pin. Re-run the publish workflow for it
+  (`keyward-host.yml` on main, or `publish-git-data-assets.yml`) and re-dispatch.
+- **`verdict=pin_unreadable`.** The job could not read the primary IPv4 from Hetzner. Fix the read
+  (token, API) and re-dispatch; never type an address from anywhere else.
+- **`verdict=b3_absent` or `verdict=b3_unverifiable` (the T5 deadlock exits).** The running web image
+  lacks B-3's `git-data-availability.ts`, or the `git-data-unavailable` rule is not live and enabled,
+  or either could not be read. Nothing bypasses this, by design (PR-C8): a git-data replace without
+  B-3 shows users a broken state instead of the unavailable notice. The exits are on the web side:
+  if web was rolled back past B-3, roll web forward (a release that contains B-3) and re-dispatch;
+  if the rule is missing or disabled, restore it through `apps/web-platform/infra/sentry/` (its
+  apply runs on merge) and re-dispatch; if web itself is down, recover web first. A bypass would be
+  an operator risk acceptance recorded in a new ruling, not a flag in this workflow.
+
+### When the host falls back to Doppler
+
+Every keyward failure on the host opens the volume from Doppler in the same boot (phase 1) and pages
+`git-data-keyward`; users see no outage. Read the row's `fallback_class` and `fallback_reason` and
+look them up in the README's exit-code table. An enroll failure row (`keyward_enroll`, `op=` names
+the step) leaves the host unenrolled; the repair is a new window plus a replace, never SSH.
+
+### Rollback
+
+- **Before O5 (no host runs the new template).** Revert the code PR. The per-merge apply would then
+  plan a destroy of `hcloud_primary_ip.git_data_v4`, which `prevent_destroy` and Hetzner's
+  `delete_protection` refuse, so the revert keeps the resource out of the destroy: either keep the
+  resource declared and unattached, or add a `removed { from = hcloud_primary_ip.git_data_v4
+  lifecycle { destroy = false } }` block and release the address later on purpose. The published
+  prereleases stay; they are immutable and harmless.
+- **After O5 (the host runs keyward).** A revert changes the template hash, so the rung-2 gate re-holds
+  and blocks the replace that would return the host to Doppler-only. Fix forward instead: Doppler
+  already opens the volume on every keyward failure, so the host keeps serving while the fix lands.
+  A full return to the old template needs a rehearsal of the reverted template and its evidence PR,
+  then a replace. The keyslot added at enrollment stays in the LUKS header (add-only; slice C's
+  `retire` removes it).
+- **Untargeted local applies are out of bounds.** This root is CI-only; no workflow gate can see a
+  local apply, so none is a rollback path.
 
 ## References
 
