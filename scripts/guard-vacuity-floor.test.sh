@@ -1246,7 +1246,7 @@ DEFERRED_DIRS='^(apps/web-platform/infra/|apps/web-platform/scripts/|apps/web-pl
 # `apps/web-platform/infra/keyward-enroll.test.sh` added by #13890 (keyward B-2, the git-data host's enroll unit). A NEW
 # floor-bearing suite in a deferred directory grew the ledger 47 -> 48; PROMOTED as a FILE, not by raising MAX_DEFERRED.
 # It qualifies: `-lt "$MIN_ASSERTIONS"` over `$cases` via `printf >&2` + `exit 1` (ADR-193), an instrument self-test
-# ahead of it, and the literal `MIN_ASSERTIONS=150` directly above the `if`.
+# ahead of it, and the literal `MIN_ASSERTIONS=150` just above the `if` (one `total=` line between).
 # count pin below reds ANY second assignment-shaped site: an indented `  PROMOTED_FILES=…`,
 # a double-quoted `PROMOTED_FILES="…"`, or a `PROMOTED_FILES+=` append all count, so a
 # drift site cannot be smuggled past the anchor by shape. (#11899 deleted the three stale

@@ -107,21 +107,27 @@ WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filte
      nested delete, so `plan_pr` fails and `sentry-destroy-required` stays red without the ack. Creating a rule with `[]`
      removes nothing and needs no ack. The ack reaches only the destroy gates, never Guard 5.
      - **It is one repo-wide token.** Every apply-* destroy gate the merge triggers reads the same line: the Sentry
-       destroy gate and, when the PR also touches its paths, `apply-web-platform-infra.yml`'s. It acknowledges ALL
+       destroy gate and `apply-web-platform-infra.yml`'s. It acknowledges ALL
        destructive changes in each of those plans, not just your trigger list. The gate output lists only
        resource-level deletes and forgets, never nested removals, so a dropped action or filter hides inside the count.
-     - **Before you add it, check both plans.** For the Sentry plan (built per "Drift detection" below), every row this
-       prints must be a rule you migrated, with a positive first number (triggers removed) and zeros after it (filter
-       conditions, then actions):
+     - **Before you add it, check both plans** with the gates' own counters. Build the Sentry plan JSON per "Drift
+       detection" below (`/var/tmp/sentry-plan.json`), then:
 
        ```bash
-       terraform show -json tfplan | jq -r '.resource_changes[] | select(.type=="sentry_alert" and (.change.actions|index("delete")|not)) | [.address, ([.change.before.trigger_conditions[]?]|length)-([.change.after.trigger_conditions[]?]|length), ([.change.before.action_filters[]?.conditions[]?]|length)-([.change.after.action_filters[]?.conditions[]?]|length), ([.change.before.action_filters[]?.actions[]?]|length)-([.change.after.action_filters[]?.actions[]?]|length)] | select(.[1]>0 or .[2]>0 or .[3]>0) | @tsv'
+       jq -c -f "$(git rev-parse --show-toplevel)/tests/scripts/lib/destroy-guard-filter-sentry.jq" /var/tmp/sentry-plan.json
        ```
 
-       If the PR also triggers `apply-web-platform-infra.yml`, run its counter on that plan too:
-       `jq -c -f tests/scripts/lib/destroy-guard-filter-web-platform.jq < tfplan.json` (from `apps/web-platform/infra`,
-       after `terraform show -json tfplan > tfplan.json`). Every delete it counts (`resource_deletes`, `nested_deletes`)
-       is covered by the same ack, so each one must be a change you intend.
+       `nested_deletes` must equal the number of trigger elements your migrated rules drop. Any excess is another
+       removal (an action, a filter condition, a whole filter, or a legacy trigger, on any rule), and the ack would
+       release it too: find it in the plan before you ack. `apply-web-platform-infra.yml` also runs on every Sentry PR
+       (`sentry/` is under its paths), so from `apps/web-platform/infra`, after `terraform show -json tfplan > tfplan.json`:
+
+       ```bash
+       jq -c -f "$(git rev-parse --show-toplevel)/tests/scripts/lib/destroy-guard-filter-web-platform.jq" tfplan.json
+       ```
+
+       The ack releases its `resource_deletes`, `nested_deletes` and `reboot_updates` (a reboot-forcing update of a
+       production host); each must be 0 or a change you intend.
      - **The exact form.** A line holding only `[ack-destroy]`, in a commit BODY on the branch (not the subject), for
        example `git commit --allow-empty -m "<subject>" -m "[ack-destroy]"`.
 
