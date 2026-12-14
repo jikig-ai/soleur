@@ -1421,8 +1421,9 @@ jobs:
       # already installs terraform with terraform_wrapper:false (for `terraform console`),
       # which is exactly what the measurement needs; the script would SKIP without it, so
       # registering it in a runner that lacks terraform would be a fake gate (#6454).
+      # (#13890 B-2, Guard 2 / P5) and keeps >= 512 B of stored headroom on the real render.
       - name: Check git-data user_data stays under the Hetzner 32 KB cap
-        run: bash apps/web-platform/infra/git-data-userdata-budget.sh
+        run: bash apps/web-platform/infra/git-data-userdata-budget.sh --min-headroom 512
 
       # (#8043 NFR2 / Guard 4, ARM 2) THE EVIDENCE-PROVENANCE GUARD, PR-RANGE ARM.
       #

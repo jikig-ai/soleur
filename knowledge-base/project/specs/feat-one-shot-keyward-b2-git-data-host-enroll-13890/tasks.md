@@ -6,7 +6,9 @@ Local gate: ratchet lane (`PREPUSH_LANE_CONDITIONAL_TIMEOUT=3000 PREPUSH_LANE_BU
 
 ## 1. Setup
 
+<!-- lint-infra-ignore start: Phase 0 probes are agent-run read-only control calls; the reboot route is the CI workflow git-data-host-reboot.yml -->
 - 1.0 Surface probes (Phase 0): Hetzner primary-IP read and the reboot route's write tier (privileged-tier census), Sentry rule read by name, Better Stack read, names-only Doppler listing (`BETTERSTACK_LOGS_TOKEN`, `GIT_DATA_LUKS_KEY`), `terraform validate` on the real `hcloud_primary_ip` arguments.
+<!-- lint-infra-ignore end -->
 - 1.0a Request the operator's O1 recipient commit; commit an all-zero placeholder pin with a required test that fails on zeros (A5).
 
 - 1.1 Re-measure `bash apps/web-platform/infra/git-data-userdata-budget.sh --json` on the branch head; record it.

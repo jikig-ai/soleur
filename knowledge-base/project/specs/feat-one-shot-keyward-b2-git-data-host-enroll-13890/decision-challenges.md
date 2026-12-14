@@ -6,6 +6,7 @@ Carried and binding (not re-ruled): B1-B11, R1-R5, D1-D5 and CPO C1-C4 from
 
 ## Decision Classes
 
+<!-- lint-infra-ignore start: CTO rulings record the design of operator-reserved keyward acts and CI routes (ADR-341, binding brief); they name no step an agent hands to a human -->
 | Item | Class | Ruling |
 |---|---|---|
 | T1 Room for the 512 B `user_data` floor (measured: 1,668 B today, 380 B with lean B-2 stanzas) | technical | Ruled by CTO agent, 2026-12-14: the liveness trio (`git-data-liveness.sh`, `.service`, `.timer`) leaves `user_data`; each file is published unstripped as an immutable prerelease asset tagged `git-data-asset-<sha256(file)[:16]>` by a new `publish-git-data-assets.yml` (zot contract, idempotent compare on an existing tag); the module derives URL and sha with `filesha256()`; runcmd fetches with `curl` + `sha256sum -c`; a failed fetch emits `liveness_fetch` (added to git-data-boot-fatal's stage list) and the boot continues; the replace preconditions GET each asset and check its sha before apply - frees ~3,956 B (headroom ~4,336 B with B-2), keeps pins derived, not copied. Rejected: raw URL at a commit, keyward-shell tarball, trim-only. |
@@ -63,3 +64,4 @@ Carried and binding (not re-ruled): B1-B11, R1-R5, D1-D5 and CPO C1-C4 from
 | CPO C4 schedule (B-3 deployed before the prd window) | operator (schedule) | Carried from 2026-12-10; now also enforced mechanically by T5. |
 | R2 Rehearsal paging and rule shape (CTO risk 10) | technical | Ruled by CTO agent, 2026-12-14: supersedes T10's single any-of rule (a `label eq prd` filter needs `logic_type = "all"`): `git-data-keyward` = all(`label eq prd`, `stage in "luks_reopen_fallback,keyward_enroll"`), frequency 50; `git-data-keyward-hygiene` = all(`label eq prd`, `kw_warn eq 1`), frequency 9, where the emitter sets `kw_warn=1` on the boot's row for swap present or keyslots ≥ 16; op-contract test asserts the `label` tag on every listed stage, `logic_type = "all"` + `label eq prd` on all three rules, distinct frequencies; rehearsal rows reaching git-data-boot-fatal and the vendor-default workflow are accepted and named in the rehearsal runbook. |
 | Keyslot accumulation warning (CTO risk 6) | technical | Ruled by CTO agent, 2026-12-14: a `keyslots` tag with a warning threshold of 16 or more routes to `git-data-keyward` - around 29 slots a correct R cannot open inside OpenGrace. |
+<!-- lint-infra-ignore end -->
