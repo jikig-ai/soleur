@@ -1132,7 +1132,7 @@ also has to change those.
   `soleur-terraform-state` that Guard 3 cannot see; the wrapper fails closed on it (`unknown` or
   `destination-not-empty`), and the only preventive guard is the latch in that root's `main.tf`.
 - The operator's own shell and home stay trusted (fix-round security F1, F3). The receiver refuses
-  Doppler redirect variables, but a `~/.doppler/.doppler.yaml` scoped `api-host`/`verify-tls` still
+  Doppler redirect variables, but a Doppler CLI config file (under `~/.doppler/`) scoped `api-host`/`verify-tls` still
   applies. The fence's `doppler run` launches and its overwrite pipe inherit the caller's environment,
   including exported bash functions, because the shebang has no `-p`. Anyone who can write those files or
   that environment already holds the operator's Doppler token. So this crosses no trust boundary, and it
