@@ -19,6 +19,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 
+import { gitFixtureEnv } from "./lib/git-fixture-env";
+
 import {
   ALLOWED_LICENSES,
   ALLOWED_STRIP_RULES,
@@ -1449,7 +1451,7 @@ describe("provider-skills router — Step 3 trust-boundary sentences (CLO L1(c),
   test("pins the secret-output rule as a whole bullet", () => {
     expect(
       bulletCount(
-        "Never print a secret (access tokens, client secrets or passwords, storage account keys, connection strings, Terraform state values) to the transcript, and never write a secret into a file git would track (tracked, or untracked and not ignored); a gitignored local-secrets file the user asks for, or one a CLI writes itself, is fine. Capture and consume a secret in the same command invocation: an inline `$(...)` used directly as an argument or header, a shell variable set and used within that one command, or a pipe straight into the consuming command's stdin (for example `--password-stdin`). Never rely on a shell variable from an earlier tool call (each call starts a fresh shell), never echo a secret to check it, and never run the consuming command in a verbose or trace mode (`-v`, `--debug`, `set -x`, `TF_LOG`), which can echo it. Filter the output of an `az` command that returns a secret (for example `az storage account keys list` and the other `keys list` commands, `az storage account show-connection-string`, `az keyvault secret show`, `az acr credential show`, `az webapp deployment list-publishing-credentials`, `az webapp config appsettings list`, `az functionapp config appsettings list`, `az ad app credential reset`, `az account get-access-token`, `az ad sp create-for-rbac`) with a `--query` that leaves the secret field out (any other `--query` is not enough) or with `-o none`, unless it is consumed inline as above, for example `$(az account get-access-token --query accessToken -o tsv)`; output that contains no secret, such as `az account show`, stays visible. For Terraform, human-readable `terraform plan` and `terraform show PLANFILE` output is fine (both mask values marked sensitive); never send `terraform show -json` (a plan file included), plain `terraform show` (the current state), `terraform plan -json`, `terraform state pull`, `terraform state show`, `terraform output -json`, `terraform console` or any `.values`/`.attributes` to the transcript. Read resource addresses with `terraform state list`. Consume a Terraform output marked sensitive, or one that holds a secret, as `terraform output -raw NAME` inside the command that uses it, and an azd key that holds a secret as `azd env get-value KEY` inside the command that uses it; never print `azd env get-values`. Values that hold no secret, such as `AZURE_SUBSCRIPTION_ID`, `AZURE_LOCATION` or a registry login server, stay visible. Never open, read, search or print (Read, Grep, `cat`, `head`, `jq` …) `.azure/ENV_NAME/.env`, `*.tfstate*`, `*.tfvars`, `*.tfvars.json`, `local.settings.json`, `~/.azure/msal_token_cache.*`, `~/.azure/service_principal_entries.*`, `.terraform/terraform.tfstate`, `~/.terraform.d/credentials.tfrc.json` or the `credentials` blocks of `~/.terraformrc` or `terraform.rc`. The only allowed reads of these are `jq empty INFRA_DIR/main.tfvars.json` (6(h)'s syntax check, which prints nothing on success), `grep -rlE '\\{\\{ *\\.Env\\.' INFRA_DIR` (6(h)'s template-variable search, file names only) and the two `jq` commands 7(e) names for the credentials file. To apply 6(h)'s template-variable fix, rewrite the placeholders without reading the file, tracked or not, and only when the file is not a symlink and resolves inside the repository: `[ ! -L INFRA_DIR/main.tfvars.json ] && case \"$(realpath INFRA_DIR/main.tfvars.json)\" in \"$(git rev-parse --show-toplevel)\"/*) perl -pi -e 's/\\{\\{ *\\.Env\\.([A-Za-z_][A-Za-z0-9_]*) *\\}\\}/\\$\\{$1\\}/g' INFRA_DIR/main.tfvars.json;; *) false;; esac`, then re-run the `grep -rlE` search and `jq empty`. Writing a new `main.tfvars.json` whole, without reading any existing copy, is fine. Reading an existing one in order to edit it is allowed only when `git ls-files -s` shows it tracked with mode `100644` (not a symlink). If the rewrite fails or is refused (`perl` or `realpath` missing included), the search still lists a file, or `jq empty` fails on a file you may not read, do not open it: tell the user the file name and the check's message (jq's line and column), and record that step as failed.",
+        "Never print a secret (access tokens, client secrets or passwords, storage account keys, connection strings, Terraform state values) to the transcript, and never write a secret into a file git would track (tracked, or untracked and not ignored); a gitignored local-secrets file the user asks for, or one a CLI writes itself, is fine. Capture and consume a secret in the same command invocation: an inline `$(...)` used directly as an argument or header, a shell variable set and used within that one command, or a pipe straight into the consuming command's stdin (for example `--password-stdin`). Never rely on a shell variable from an earlier tool call (each call starts a fresh shell), never echo a secret to check it, and never run the consuming command in a verbose or trace mode (`-v`, `--debug`, `set -x`, `TF_LOG`), which can echo it. Filter the output of an `az` command that returns a secret (for example `az storage account keys list` and the other `keys list` commands, `az storage account show-connection-string`, `az keyvault secret show`, `az acr credential show`, `az webapp deployment list-publishing-credentials`, `az webapp config appsettings list`, `az functionapp config appsettings list`, `az ad app credential reset`, `az account get-access-token`, `az ad sp create-for-rbac`) with a `--query` that leaves the secret field out (any other `--query` is not enough) or with `-o none`, unless it is consumed inline as above, for example `$(az account get-access-token --query accessToken -o tsv)`; output that contains no secret, such as `az account show`, stays visible. For Terraform, human-readable `terraform plan` and `terraform show PLANFILE` output is fine (both mask values marked sensitive); never send `terraform show -json` (a plan file included), plain `terraform show` (the current state), `terraform plan -json`, `terraform state pull`, `terraform state show`, `terraform output -json`, `terraform console` or any `.values`/`.attributes` to the transcript. Read resource addresses with `terraform state list`. Consume a Terraform output marked sensitive, or one that holds a secret, as `terraform output -raw NAME` inside the command that uses it, and an azd key that holds a secret as `azd env get-value KEY` inside the command that uses it; never print `azd env get-values`. Values that hold no secret, such as `AZURE_SUBSCRIPTION_ID`, `AZURE_LOCATION` or a registry login server, stay visible. Never open, read, search or print (Read, Grep, `cat`, `head`, `jq` …) `.azure/ENV_NAME/.env`, `*.tfstate*`, `*.tfvars`, `*.tfvars.json`, `local.settings.json`, `~/.azure/msal_token_cache.*`, `~/.azure/service_principal_entries.*`, `.terraform/terraform.tfstate`, `~/.terraform.d/credentials.tfrc.json` or the `credentials` blocks of `~/.terraformrc` or `terraform.rc`. The only allowed reads of these are `jq empty INFRA_DIR/main.tfvars.json` (6(h)'s syntax check, which prints nothing on success), `grep -rlE '\\{\\{ *\\.Env\\.' INFRA_DIR` (6(h)'s template-variable search, file names only) and the two `jq` commands 7(e) names for the credentials file. To apply 6(h)'s template-variable fix, rewrite the placeholders without reading the file, tracked or not, and only when the file is not a symlink and resolves inside the repository: `t=\"$(git rev-parse --show-toplevel)\" && [ -n \"$t\" ] && [ ! -L INFRA_DIR/main.tfvars.json ] && case \"$(realpath INFRA_DIR/main.tfvars.json)\" in \"$t\"/*) perl -pi -e 's/\\{\\{ *\\.Env\\.([A-Za-z_][A-Za-z0-9_]*) *\\}\\}/\\$\\{$1\\}/g' INFRA_DIR/main.tfvars.json;; *) false;; esac`, then re-run the `grep -rlE` search and `jq empty`. Creating `main.tfvars.json`, without reading anything, is fine only when nothing exists at that path and its directory resolves inside the repository: check first with `t=\"$(git rev-parse --show-toplevel)\" && [ -n \"$t\" ] && [ ! -e INFRA_DIR/main.tfvars.json ] && [ ! -L INFRA_DIR/main.tfvars.json ] && case \"$(realpath INFRA_DIR)\" in \"$t\"|\"$t\"/*) true;; *) false;; esac`; the secret rule above still applies to what it holds. Reading an existing one in order to edit it is allowed only when `git ls-files -s` shows it tracked with mode `100644` (not a symlink). If the rewrite or that check fails or is refused (`git`, `perl` or `realpath` missing, or not inside a git repository, included), the search still lists a file, or `jq empty` fails on a file you may not read, do not open it: tell the user the file name and the check's message (jq's line and column), and record that step as failed.",
       ),
     ).toBe(1);
   });
@@ -1484,10 +1486,12 @@ describe("provider-skills router — azure (CTO T1, T6, T7, C7; CLO L5, L6, L7, 
     const m = router.match(/`([^`]*\bperl -pi[^`]*INFRA_DIR\/main\.tfvars\.json[^`]*)`/);
     return m ? m[1]! : "";
   })();
-  const runRewrite = (cwd: string) => spawnSync("bash", ["-c", rewriteCmd.replaceAll("INFRA_DIR", "infra")], { cwd, encoding: "utf8" });
+  const runRewrite = (cwd: string) =>
+    spawnSync("bash", ["-c", rewriteCmd.replaceAll("INFRA_DIR", "infra")], { cwd, encoding: "utf8", env: gitFixtureEnv(cwd) });
   const scratchRepo = () => {
     const repo = mkdtempSync(join(tmpdir(), "ps-rewrite-"));
-    spawnSync("git", ["init", "-q"], { cwd: repo });
+    const init = spawnSync("git", ["init", "-q"], { cwd: repo, env: gitFixtureEnv(repo) });
+    expect(init.status).toBe(0);
     return repo;
   };
   const TFVARS = '{"a":"{{ .Env.AZ_LOC }}","b":"{{.Env.B_1}}","c":"{{ .Env.1BAD }}"}\n';
@@ -1541,6 +1545,58 @@ describe("provider-skills router — azure (CTO T1, T6, T7, C7; CLO L5, L6, L7, 
     } finally {
       rmSync(repo, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  test("6(h) rewrite refuses when not inside a git repository, even through an outside-pointing directory symlink", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ps-norepo-"));
+    const outside = mkdtempSync(join(tmpdir(), "ps-outside-"));
+    try {
+      writeFileSync(join(outside, "main.tfvars.json"), TFVARS);
+      symlinkSync(outside, join(dir, "infra"));
+      const r = runRewrite(dir);
+      expect(r.status).not.toBe(0);
+      expect(readFileSync(join(outside, "main.tfvars.json"), "utf8")).toBe(TFVARS);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  // The create-only check that guards writing main.tfvars.json whole.
+  const createCheck = (() => {
+    const m = router.match(/check first with `([^`]*\[ ! -e INFRA_DIR\/main\.tfvars\.json \][^`]*)`/);
+    return m ? m[1]! : "";
+  })();
+  const runCreateCheck = (cwd: string) =>
+    spawnSync("bash", ["-c", createCheck.replaceAll("INFRA_DIR", "infra")], { cwd, encoding: "utf8", env: gitFixtureEnv(cwd) });
+
+  test("create check: passes for an absent file in a repo directory, refuses an existing file, a symlink, an outside directory and no repo", () => {
+    expect(createCheck).not.toBe("");
+    const repo = scratchRepo();
+    const outside = mkdtempSync(join(tmpdir(), "ps-outside-"));
+    const norepo = mkdtempSync(join(tmpdir(), "ps-norepo-"));
+    try {
+      mkdirSync(join(repo, "infra"));
+      expect(runCreateCheck(repo).status).toBe(0);
+      writeFileSync(join(repo, "target.json"), "{}\n");
+      symlinkSync("../target.json", join(repo, "infra/main.tfvars.json"));
+      expect(runCreateCheck(repo).status).not.toBe(0);
+      unlinkSync(join(repo, "infra/main.tfvars.json"));
+      symlinkSync(join(outside, "absent.json"), join(repo, "infra/main.tfvars.json"));
+      expect(runCreateCheck(repo).status).not.toBe(0);
+      unlinkSync(join(repo, "infra/main.tfvars.json"));
+      writeFileSync(join(repo, "infra/main.tfvars.json"), "{}\n");
+      expect(runCreateCheck(repo).status).not.toBe(0);
+      rmSync(join(repo, "infra"), { recursive: true, force: true });
+      symlinkSync(outside, join(repo, "infra"));
+      expect(runCreateCheck(repo).status).not.toBe(0);
+      mkdirSync(join(norepo, "infra"));
+      expect(runCreateCheck(norepo).status).not.toBe(0);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+      rmSync(norepo, { recursive: true, force: true });
     }
   });
 
