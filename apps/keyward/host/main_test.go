@@ -596,6 +596,18 @@ func TestEnrollEndToEnd(t *testing.T) {
 	}
 	R, _ := io.ReadAll(r)
 	h.secretScan(out+uout, errb+uerr, existingKey, []byte(h.worker.Passphrase), R)
+	// D3 reprint (#13890 B-2): a later boot runs enroll with an empty stdin
+	// (`</dev/null`); an enrolled host reprints its keyward_enroll line and
+	// sends nothing, where an unenrolled one still refuses reason=stdin
+	// (TestUsageErrors).
+	sent := len(h.worker.Requests())
+	if rc, rout, rerr := h.run(nil, enrollArgs...); rc != 0 || rerr != "" || rout != lines[1]+"\n" || len(h.worker.Requests()) != sent {
+		t.Fatalf("reprint: rc=%d stdout=%q stderr=%q sent=%d", rc, rout, rerr, len(h.worker.Requests())-sent)
+	}
+	// An enrolled host asked to enroll another label with no key still refuses on stdin.
+	if rc, _, rerr := h.run(nil, "enroll", "--label", "rehearsal", "--device", testkw.StubDevice); rc != 2 || rerr != "keyward-host: class=usage reason=stdin status=0 op=enroll\n" {
+		t.Fatalf("other-label empty stdin: rc=%d %q", rc, rerr)
+	}
 	// An open mapper is reported, and nothing is sent.
 	os.WriteFile(filepath.Join(h.root, "mapper", "git-data"), nil, 0o600)
 	n := len(h.worker.Requests())
