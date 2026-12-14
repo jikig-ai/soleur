@@ -285,6 +285,14 @@ describe("git-data keyward rules: emitter reconciliation (T10, D5)", () => {
     }
   });
 
+  it("the template's keyward_enroll launch rows carry label= among their own arguments (R2, K1.1)", () => {
+    // The runcmd calls the emitter by absolute path; normalise it to the command-position shape EMIT_RE reads.
+    const code = shellCode(read(TEMPLATE)).replaceAll("/usr/local/bin/git-data-emit", "git-data-emit");
+    const calls = emitCalls(code).filter((c) => c.stages.some((s) => (ENROLL_STAGES as readonly string[]).includes(s)));
+    expect(calls.length, "the birth launch and reprint enable rows").toBe(2);
+    for (const c of calls) expect(argsCarryLabel(code, c.args), `template emit has no label= tag (args: ${c.args})`).toBe(true);
+  });
+
   it("literal levels match the severity split: success rows info, failure rows error or fatal", () => {
     for (const path of [EMITTERS.reopen, EMITTERS.enroll]) {
       for (const c of emitCalls(emitter(path))) {

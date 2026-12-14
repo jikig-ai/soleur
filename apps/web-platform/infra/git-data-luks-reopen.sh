@@ -26,17 +26,20 @@
 #                   An fstab read only, so it runs before the open: the decision row can name it.
 #   keyward-unlock  (B-2) the mapper is closed: ask keyward first (see THE DUAL PATH below)
 #   open            re-read the mapper; luksOpen from Doppler if it is still closed (ACTION=reopened)
-#   emit            (B-2, C4) THE ONE DECISION ROW for a run that opened the mapper, sent the moment
-#                   the unlock path is decided — before identity and mount, so a later failure and
-#                   the restart that follows cannot lose it. rc 0/1 pass; 2/126/127 refuse (exit 3).
+#   emit-fallback   (B-2, D-1) the paging luks_reopen_fallback row, sent at the decision point so a
+#                   later failure and its restart cannot lose it; its rc is checked only after
+#                   identity-mount.
 #   identity        the mapper's backing device is the pin (a stale pin after a volume swap must not pass)
 #   mount           PID-1 mount via `systemctl start <target>.mount` if not mounted (ACTION=mounted)
 #   identity-mount  findmnt SOURCE of the target is the mapper (mountedness is not identity)
+#   emit            (D-1) the store is open AND mounted: the deferred fallback rc check, then the
+#                   luks_reopen_ok row of a run that opened the mapper. rc 0/1 pass; 2/126/127
+#                   refuse (exit 3), so a structural emit exit always follows the mount.
 #   emit-mounted    the preopened run's mount row (ACTION=mounted), unlock_path=preopened
-# Rows: luks_reopen_ok (info) for unlock_path=keyward (reason opened|already_open|late_open), for
-# exit 19 (unlock_path=doppler reason=local_not_enrolled) and for the preopened mount;
-# luks_reopen_fallback (error) for every other keyward outcome. ACTION=noop is silent. Failures
-# are never emitted here: the OnFailure= reporter ships them (luks_reopen fatal).
+# Rows: luks_reopen_ok (info, "mounted") for unlock_path=keyward (reason opened|already_open|
+# late_open), for exit 19 (unlock_path=doppler reason=local_not_enrolled) and for the preopened
+# mount; luks_reopen_fallback (error) for every other keyward outcome. ACTION=noop is silent.
+# Failures are never emitted here: the OnFailure= reporter ships them (luks_reopen fatal).
 #
 # THE DUAL PATH (B-2, ADR-341 phase 1). When the mapper is closed and /usr/local/bin/keyward-host
 # is executable AND matches KEYWARD_HOST_SHA256 (the pin rendered into the env file; P3 holds on
@@ -149,7 +152,7 @@ case "$TARGET" in
 esac
 
 phase keyward-unlock
-# One row's worth of facts, filled in below and emitted once (phase emit).
+# One row's worth of facts, filled in below and emitted once (phase emit-fallback or emit).
 KW_LABEL="${KEYWARD_LABEL:-}"
 KW_RAN=0; KW_RC=""; KW_CLASS=""; KW_REASON=""; UNLOCK_MS=0; UNLOCK_PATH=preopened; REASON=""
 SERVER_ID="$(head -c 32 "$ID_FILE" 2>/dev/null | tr -d '[:space:]' || true)"
@@ -184,10 +187,7 @@ if [ "$_st" -eq 4 ]; then
       _line="$(grep -E '^keyward-host: class=[a-z_]+ reason=[a-z0-9_]+' "${RUNDIR:?}/keyward.err" 2>/dev/null | grep -v '^keyward-host: class=warn ' | tail -n 1 || true)"
       KW_CLASS="$(printf '%s' "$_line" | sed -nE 's/^keyward-host: class=([a-z_]+) .*/\1/p')"
       KW_REASON="$(printf '%s' "$_line" | sed -nE 's/^keyward-host: class=[a-z_]+ reason=([a-z0-9_]+).*/\1/p')"
-      case "$KW_CLASS" in
-        pq_refused|tls_cert|network|upstream|terminal|no_window|usage|cryptsetup|recipient|state|unenrolled) : ;;
-        *) KW_CLASS=unparsed; KW_REASON=no_class_line ;;
-      esac
+      [ -n "$KW_CLASS" ] || { KW_CLASS=unparsed; KW_REASON=no_class_line; }
     fi
   fi
 elif [ "$_st" -ne 0 ]; then
@@ -231,27 +231,25 @@ _restarts=$(systemctl show --value -p NRestarts "$UNIT" 2>/dev/null || echo unkn
 TAGS=("action=reopened" "target=$TARGET" "restarts=${_restarts:-unknown}" "label=${KW_LABEL:-unset}" "server_id=$SERVER_ID" "unlock_ms=$UNLOCK_MS" "swap=$SWAP")
 WARN=()
 [ "$SWAP" != present ] || WARN=("kw_warn=1")
-
-phase emit
+# The luks_reopen_ok tags this run owes after identity-mount; none on a reopen means fallback.
+OK=(); _erc_early=0
 if [ "$ACTION" = reopened ]; then
-  _erc=0
   if [ "$UNLOCK_PATH" = keyward ]; then
-    [ "$REASON" != late_open ] || TAGS+=("class=$KW_CLASS")
-    git-data-emit "git-data LUKS mapper reopened at boot" luks_reopen_ok info "" \
-      "${TAGS[@]}" "unlock_path=keyward" "reason=$REASON" "${WARN[@]}" || _erc=$?
+    OK=("unlock_path=keyward" "reason=$REASON")
+    [ "$REASON" != late_open ] || OK+=("class=$KW_CLASS")
   elif [ "${KW_RC:-}" = 19 ]; then
     # Exit 19: this host never enrolled. Info, so every boot has its row; on prd it also warns
     # (DP-D5): after B-2 a prd exit 19 means a failed birth enroll or an unpaired replace.
+    OK=("unlock_path=doppler" "reason=local_not_enrolled")
     [ "$KW_LABEL" != prd ] || WARN=("kw_warn=1")
-    git-data-emit "git-data LUKS mapper reopened at boot" luks_reopen_ok info "" \
-      "${TAGS[@]}" "unlock_path=doppler" "reason=local_not_enrolled" "${WARN[@]}" || _erc=$?
-  else
-    git-data-emit "git-data LUKS opened via Doppler after keyward class=$KW_CLASS reason=$KW_REASON" luks_reopen_fallback error "" \
-      "${TAGS[@]}" "unlock_path=doppler" "fallback_class=$KW_CLASS" "fallback_reason=$KW_REASON" "kw_rc=${KW_RC:-none}" "${WARN[@]}" || _erc=$?
   fi
-  emit_rc_check "$_erc"
 fi
 
+phase emit-fallback
+if [ "$ACTION" = reopened ] && [ "${#OK[@]}" -eq 0 ]; then
+  git-data-emit "git-data LUKS opened via Doppler after keyward class=$KW_CLASS reason=$KW_REASON" luks_reopen_fallback error "" \
+    "${TAGS[@]}" "unlock_path=doppler" "fallback_class=$KW_CLASS" "fallback_reason=$KW_REASON" "kw_rc=${KW_RC:-none}" "${WARN[@]}" || _erc_early=$?
+fi
 
 phase identity
 _backing=$(printf '%s\n' "$_status" | awk '/^[[:space:]]*device:/{print $2; exit}')
@@ -280,9 +278,17 @@ phase identity-mount
 _src=$(findmnt -n -o SOURCE "$TARGET" 2>>"$LOG" || true)
 [ "$_src" = "$MAPPER" ] || die "$TARGET is mounted from '${_src:-nothing}', not $MAPPER"
 
+phase emit
+emit_rc_check "$_erc_early"
+if [ "${#OK[@]}" -gt 0 ]; then
+  _erc=0
+  git-data-emit "git-data LUKS mapper reopened at boot" luks_reopen_ok info "" "${TAGS[@]}" "${OK[@]}" "${WARN[@]}" || _erc=$?
+  emit_rc_check "$_erc"
+fi
+
 # THE PREOPENED MOUNT ROW. The mapper was open before this run (a restart after a post-decision
 # failure, or a hand-mounted store) and this run mounted it. Best-effort for a transient, loud
-# for a structural fault, exactly like the decision row above.
+# for a structural fault, exactly like the rows above.
 phase emit-mounted
 if [ "$ACTION" = mounted ]; then
   _erc=0

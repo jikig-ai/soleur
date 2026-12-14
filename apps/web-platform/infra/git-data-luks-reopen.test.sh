@@ -110,7 +110,7 @@ ok "$((n != 0))" "S12 no 'doppler run --project soleur ' literal anywhere in the
 PHASES=$(grep -oE '^\s*phase [a-z-]+' "$SCRIPT_BODY" | awk '{print $2}')
 PHASE_COUNT=$(printf '%s\n' "$PHASES" | grep -c . || true)
 ok "$((PHASE_COUNT < 9))" "S13 the script declares >= 9 phases (found $PHASE_COUNT)"
-EXPECTED_ORDER="config key device header target keyward-unlock open emit identity mount identity-mount emit-mounted"
+EXPECTED_ORDER="config key device header target keyward-unlock open emit-fallback identity mount identity-mount emit emit-mounted"
 ok "$([ "$(printf '%s\n' "$PHASES" | tr '\n' ' ' | sed 's/ $//')" = "$EXPECTED_ORDER" ]; echo $?)" \
   "S14 phase order is exactly: $EXPECTED_ORDER" "got: $(printf '%s\n' "$PHASES" | tr '\n' ' ')"
 # The success stage: the script's only info emit.
@@ -136,16 +136,14 @@ n=$(grep -cE -- '--deadline (6[1-9]|[7-9][0-9]|[1-9][0-9]{2,})s' "$SCRIPT_BODY" 
 ok "$((n != 0))" "K1d --deadline is never raised past 60s (T6 arithmetic) (got $n)"
 ok "$(grep -qE '^phase keyward-unlock$' "$SCRIPT_BODY"; echo $?)" "K2 the keyward attempt runs under its own phase (keyward-unlock)"
 ok "$(grep -qF "grep -E '^keyward-host: class=[a-z_]+ reason=[a-z0-9_]+'" "$SCRIPT_BODY"; echo $?)" "K3 class/reason are read only from a strict class line"
-# Guard 4 anchor: the accepted class set equals the producer's (transport.go) minus ok/warn.
-_TRANSPORT="$DIR/../../keyward/host/internal/wire/transport.go"
-_prod_classes=$(grep -oE 'Class[A-Za-z]+[[:space:]]+= "[a-z_]+"' "$_TRANSPORT" 2>/dev/null | grep -oE '"[a-z_]+"' | tr -d '"' | grep -vxE 'ok|warn' | LC_ALL=C sort | tr '\n' ' ')
-_script_classes=$(grep -E '^[[:space:]]+[a-z_|]+\) : ;;$' "$SCRIPT_BODY" | grep -F 'pq_refused' | sed -E 's/^[[:space:]]+//; s/\) : ;;$//' | tr '|' '\n' | LC_ALL=C sort | tr '\n' ' ')
-ok "$([ -n "$_prod_classes" ] && [ "$_prod_classes" = "$_script_classes" ]; echo $?)" "K4 the script's class set equals transport.go's producer classes (census)" "producer: $_prod_classes | script: $_script_classes"
+# K1.6: the strict class-line regex is the only filter; no copy of the producer's class list.
+n=$(grep -cE 'pq_refused|tls_cert|no_window' "$SCRIPT_BODY" || true)
+ok "$((n != 0))" "K4 the script carries no copy of transport.go's class allowlist (got $n)"
 for tok in 'KW_CLASS=unparsed' 'KW_REASON=no_class_line' 'binary_absent' 'binary_mismatch' 'late_open' 'local_not_enrolled' 'unlock_path=preopened' 'KEYWARD_HOST_SHA256'; do
   ok "$(grep -qF -- "$tok" "$SCRIPT_BODY"; echo $?)" "K5 the script handles '$tok'"
 done
 _emits=$(grep -oE 'git-data-emit "[^"]*" [a-z_]+ (info|error|warning|fatal)' "$SCRIPT_BODY" | awk '{print $(NF-1)" "$NF}' | sort | uniq -c | awk '{print $2" "$3"x"$1}' | tr '\n' ';')
-ok "$([ "$_emits" = "luks_reopen_fallback errorx1;luks_reopen_ok infox3;" ]; echo $?)" "K6 emits are exactly luks_reopen_ok (keyward/exit-19 decision + preopened mount) x3 and luks_reopen_fallback (error) x1 (got '$_emits')"
+ok "$([ "$_emits" = "luks_reopen_fallback errorx1;luks_reopen_ok infox2;" ]; echo $?)" "K6 emits are exactly luks_reopen_ok (the keyward/exit-19 row after identity-mount + the preopened mount) x2 and luks_reopen_fallback (error) x1 (got '$_emits')"
 ok "$(grep -qF 'doppler luksOpen rc=$_lo after keyward class=$KW_CLASS reason=$KW_REASON rc=${KW_RC:-none}' "$SCRIPT_BODY"; echo $?)" "K7 a Doppler failure after keyward names keyward's class in the LAST log line (the reporter's 180-byte tail)"
 
 # =====================================================================================
@@ -185,15 +183,21 @@ ok "$(unit_has "$UNIT_BODY" 'ExecStartPre=/bin/rm -f /run/git-data-luks-reopen/a
 ok "$(unit_has "$UNIT_BODY" 'WantedBy=multi-user.target')" "U14 WantedBy=multi-user.target"
 ok "$(unit_has "$UNIT_BODY" 'After=network-online.target')" "U15 After=network-online.target"
 ok "$(grep -qE '^TimeoutStartSec=[0-9]+$' "$UNIT_BODY"; echo $?)" "U16 TimeoutStartSec set"
-# (B-2, A2) THE ARITHMETIC, not just the number: Doppler 55 + DEVICE_WAIT 30 + checks 2 + the
-# keyward bound 135 (timeout 130 + -k 5) + fallback open 10 + the fsck allowance 140 that
-# today's 300 s held + one emission 53.
+# (B-2, A2) THE ARITHMETIC, not just the number: Doppler 55 + DEVICE_WAIT + checks 2 + the
+# keyward bound + fallback open 10 + one emission, the rest left for the mount/fsck. DEVICE_WAIT,
+# the keyward bound and the emission bound are read from source. One emission = every curl in
+# git-data-emit run back to back, each -m x (retries + 1) plus curl's 1 s, 2 s, ... backoff.
+_dw=$(grep -oE '^DEVICE_WAIT="\$\{GIT_DATA_REOPEN_DEVICE_WAIT:-[0-9]+\}"$' "$SCRIPT_BODY" | grep -oE '[0-9]+\}' | tr -d '}')
+_emitb=$(awk '/^  - path: \/usr\/local\/bin\/git-data-emit$/{f=1;next} f&&/^  - path: /{exit} f' "$CLOUD_INIT" | grep -vE '^[[:space:]]*#' \
+  | grep -E '(^|[|])[[:space:]]*curl ' | awk '{m=0; r=0; for (i = 1; i < NF; i++) { if ($i == "-m" || $i == "--max-time") m = $(i+1); if ($i == "--retry") r = $(i+1) } b = 0; for (k = 0; k < r; k++) b += 2 ^ k; t += m * (r + 1) + b; n++} END {if (n) print t}')
 _tss=$(grep -oE '^TimeoutStartSec=[0-9]+$' "$UNIT_BODY" | cut -d= -f2)
 _rsec=$(grep -oE '^RestartSec=[0-9]+$' "$UNIT_BODY" | cut -d= -f2)
 _burst=$(grep -oE '^StartLimitBurst=[0-9]+$' "$UNIT_BODY" | cut -d= -f2)
 ok "$([ "${_tss:-0}" -eq 430 ]; echo $?)" "U16a TimeoutStartSec=430 (A2; got ${_tss:-?})"
-ok "$([ $((55 + 30 + 2 + 135 + 10 + 140 + 53)) -le "${_tss:-0}" ]; echo $?)" "U16b 55 + 30 + 2 + 135 + 10 + 140 + 53 = $((55 + 30 + 2 + 135 + 10 + 140 + 53)) <= TimeoutStartSec (${_tss:-?})"
 _kwb=$(grep -oE 'timeout -k [0-9]+ [0-9]+' "$SCRIPT_BODY" | awk '{print $3 + $4}' | sed -n '1p')
+ok "$([ "${_dw:-0}" -gt 0 ] && [ "${_emitb:-0}" -gt 0 ] && [ "${_kwb:-0}" -gt 0 ]; echo $?)" "U16b0 DEVICE_WAIT (${_dw:-?}), the emission bound (${_emitb:-?}) and the keyward bound (${_kwb:-?}) were read from source"
+_fsck=$(( ${_tss:-0} - (55 + ${_dw:-999} + 2 + ${_kwb:-999} + 10 + ${_emitb:-999}) ))
+ok "$([ "$_fsck" -ge 140 ]; echo $?)" "U16b ${_tss:-?} - (55 + ${_dw:-?} + 2 + ${_kwb:-?} + 10 + ${_emitb:-?}) = $_fsck s left for the mount/fsck, >= 140"
 ok "$([ "${_kwb:-999}" -le 135 ]; echo $?)" "U16c the script's keyward bound (timeout + kill grace = ${_kwb:-?}) fits the 135 s the arithmetic reserves"
 ok "$([ -n "$_burst" ] && [ -n "$_rsec" ] && [ $(( _burst * (_tss + _rsec) )) -lt 3600 ]; echo $?)" "U16d the restart ladder ${_burst:-?} x (${_tss:-?} + ${_rsec:-?}) = $(( ${_burst:-0} * (${_tss:-0} + ${_rsec:-0}) )) s stays under StartLimitIntervalSec=1h"
 DOPPLER_FLAGS='--config "$GIT_DATA_DOPPLER_CONFIG" --only-secrets GIT_DATA_LUKS_KEY --only-secrets BETTERSTACK_LOGS_TOKEN --no-fallback --'
@@ -571,6 +575,8 @@ m="${1:-}"; st="${2:-}"; lv="${3:-}"; d="${4:-}"
 if [ -n "$d" ] && [ -r "$d" ] && [ -s "$d" ]; then d=$(tr '\n' ' ' < "$d"); fi
 if [ "$#" -ge 4 ]; then shift 4; else shift "$#"; fi
 printf '%s\n' "$m $st $lv ${d} $*" >> "$FX/emit.log"
+# `emit_kill`: the script is killed while this row is in flight (TimeoutStartSec mid-emit).
+[ -f "$FX/emit_kill" ] && kill -TERM "$PPID"
 # `emit_rc` in the fixture: the emitter's own exit code (1 = transient POST failure, 2 =
 # structural), so the script's tolerate-vs-refuse split can be driven from both sides.
 [ -r "$FX/emit_rc" ] && exit "$(cat "$FX/emit_rc")"
@@ -773,6 +779,7 @@ target-legacy|printf '/mnt/git-data-luks\n' > "$FX/fstab_target"|target|'/mnt/gi
 mount|echo 1 > "$FX/mount_start_rc"; printf 'wrong fs type, bad option, bad superblock\n' > "$FX/journal"|mount|bad superblock
 identity-mount|touch "$FX/mounted"; echo /dev/sdb1 > "$FX/mount_source"|identity-mount|/dev/sdb1
 emit|echo 2 > "$FX/emit_rc"|emit|structural
+emit-fallback|echo 10 > "$FX/kw_rc"; touch "$FX/emit_kill"|emit-fallback|
 keyward-unlock|echo 1 > "$FX/status_rc"|keyward-unlock|rc=1
 emit-mounted|touch "$FX/mapper_open"; echo 2 > "$FX/emit_rc"|emit-mounted|structural
 EOF
@@ -793,16 +800,14 @@ while IFS='|' read -r name setup phase needle; do
     # The one phase whose failure IS an emit: the script attempted exactly its info row and the
     # emitter refused it structurally. Anything else in the log (a fatal, a second row) is wrong.
     ok "$([ "$(grep -c . "$FX/emit.log")" -eq 1 ] && grep -q 'luks_reopen_ok info' "$FX/emit.log"; echo $?)" "F[$name] the script attempted exactly its ONE info row and nothing else" "$(cat "$FX/emit.log")"
+    # (D-1) the structural refusal exits 3, and only once the store is mounted.
+    ok "$([ "$rc" -eq 3 ] && [ -f "$FX/mounted" ] && grep -q '^identity-mount|findmnt|-n -o SOURCE' "$FX/calls.log"; echo $?)" "F[$name] exits 3 only after the mount and identity-mount (rc=$rc)" "$(tr '\n' ';' < "$FX/calls.log")"
+  elif [ "$phase" = emit-fallback ]; then
+    ok "$([ "$(grep -c . "$FX/emit.log")" -eq 1 ] && grep -q 'luks_reopen_fallback error' "$FX/emit.log"; echo $?)" "F[$name] the in-flight fallback row is the only row" "$(cat "$FX/emit.log")"
   else
-    # (B-2, C4) A failure AFTER the decision point leaves exactly the one decision row this run
-    # already sent (the mapper was closed, so this run opened it) and nothing else — never a
-    # fatal; before it, or on a preopened mapper, the script emits nothing.
-    _pi=$(printf '%s\n' "$PHASES" | grep -nx -- "$phase" | cut -d: -f1); _ei=$(printf '%s\n' "$PHASES" | grep -nx -- emit | cut -d: -f1)
-    if [ "$_pi" -gt "$_ei" ] && [ "${setup#*mapper_open}" = "$setup" ]; then
-      ok "$([ "$(grep -c . "$FX/emit.log")" -eq 1 ] && grep -q 'luks_reopen_ok info .*action=reopened' "$FX/emit.log"; echo $?)" "F[$name] only the decision row sent before the failure (C4); the reporter ships the failure" "$(cat "$FX/emit.log")"
-    else
-      ok "$([ ! -s "$FX/emit.log" ]; echo $?)" "F[$name] the script emits nothing on failure (the reporter does)"
-    fi
+    # (D-1) luks_reopen_ok means mounted: a failure before the emit phase (identity, mount and
+    # identity-mount included, on a run that opened the mapper) leaves no row; the reporter ships it.
+    ok "$([ ! -s "$FX/emit.log" ]; echo $?)" "F[$name] the script emits nothing on failure (the reporter does)" "$(cat "$FX/emit.log" 2>/dev/null)"
   fi
   if [ -n "$needle" ]; then
     ok "$(grep -qF -- "$needle" "$RUNDIR/log"; echo $?)" "F[$name] log carries '$needle'" "log: $(cat "$RUNDIR/log")"
@@ -815,7 +820,7 @@ while IFS='|' read -r name setup phase needle; do
 
   # Composition: feed the reporter the files this fixture left. It must emit ONE fatal naming P.
   # The reporter's emitter must not inherit the script fixture's forced rc (the `emit` row).
-  : > "$FX/emit.log"; rm -f "$FX/emit_rc"; echo ok > "$FX/doppler_mode"
+  : > "$FX/emit.log"; rm -f "$FX/emit_rc" "$FX/emit_kill"; echo ok > "$FX/doppler_mode"
   echo exit-code > "$FX/result"; echo 1 > "$FX/exec_status"; echo 1 > "$FX/exec_code"; echo 2 > "$FX/nrestarts"
   rep_body; rep_run
   ok "$([ "$(grep -c 'luks_reopen fatal' "$FX/emit.log")" -eq 1 ]; echo $?)" "F[$name] reporter emitted exactly one luks_reopen fatal" "$(cat "$FX/emit.log" "$FX/rep.out")"
@@ -885,12 +890,12 @@ ok "$([ "$(cat "$FX/kw.envkeys")" = "HOME PATH " ]; echo $?)" "K0 keyward-host's
 ok "$([ -e "$FX/kw.stdin" ] && [ ! -s "$FX/kw.stdin" ]; echo $?)" "K0 keyward-host's stdin is empty (the passphrase is never piped to the unlock)"
 ok "$(grep -q '^keyward-unlock|keyward-host|unlock ' "$FX/calls.log"; echo $?)" "K0 keyward-host runs under phase keyward-unlock"
 ok "$(key_absent)" "K0 the passphrase is in no artifact"
-# C4: the decision row is sent BEFORE the identity and mount phases.
+# D-1: luks_reopen_ok is sent only AFTER the mount and identity-mount.
 _le=$(grep -n '|git-data-emit|' "$FX/calls.log" | sed -n '1p' | cut -d: -f1)
 _lm=$(grep -n '^mount|systemctl|start' "$FX/calls.log" | sed -n '1p' | cut -d: -f1)
-_li=$(grep -n '^identity|' "$FX/calls.log" | sed -n '1p' | cut -d: -f1)
-ok "$([ -n "$_le" ] && [ -n "$_lm" ] && [ -n "$_li" ] && [ "$_le" -lt "$_li" ] && [ "$_le" -lt "$_lm" ]; echo $?)" "K0 the decision row is emitted before identity and mount (C4: emit@$_le identity@$_li mount@$_lm)"
-ok "$(grep -q '^emit|git-data-emit|' "$FX/calls.log"; echo $?)" "K0 the decision emit runs under phase emit"
+_lim=$(grep -n '^identity-mount|findmnt|' "$FX/calls.log" | sed -n '1p' | cut -d: -f1)
+ok "$([ -n "$_le" ] && [ -n "$_lm" ] && [ -n "$_lim" ] && [ "$_le" -gt "$_lim" ] && [ "$_le" -gt "$_lm" ]; echo $?)" "K0 luks_reopen_ok is emitted after mount and identity-mount (D-1: emit@$_le mount@$_lm identity-mount@$_lim)"
+ok "$(grep -q '^emit|git-data-emit|' "$FX/calls.log"; echo $?)" "K0 the ok row runs under phase emit"
 ok "$(( $(order_ok) != 1 ))" "K0 ORDER: every call is tagged with a declared phase in declared order" "$(cat "$FX/calls.log")"
 
 # K0b — exit 0 reason=already_open.
@@ -917,6 +922,9 @@ for code in 2 10 11 12 13 14 15 16 17 18 124 137; do
   ok "$(grep -q "after keyward class=$cls " "$FX/emit.log"; echo $?)" "K[$code] the message names class=$cls" "$(cat "$FX/emit.log")"
   for t in unlock_path=doppler "fallback_class=$cls" "kw_rc=$code" label=prd server_id=123456789; do ok "$(row_tag "$t")" "K[$code] tag $t" "$(cat "$FX/emit.log")"; done
   if [ "$cls" = unparsed ]; then ok "$(row_tag fallback_reason=no_class_line)" "K[$code] fallback_reason=no_class_line"; else ok "$(row_tag "fallback_reason=r$code")" "K[$code] fallback_reason=r$code"; fi
+  # D-1: the paging row stays at the decision point, before identity.
+  _le=$(grep -n '^emit-fallback|git-data-emit|' "$FX/calls.log" | sed -n '1p' | cut -d: -f1); _li=$(grep -n '^identity|' "$FX/calls.log" | sed -n '1p' | cut -d: -f1)
+  ok "$([ -n "$_le" ] && [ -n "$_li" ] && [ "$_le" -lt "$_li" ]; echo $?)" "K[$code] the fallback row is sent under emit-fallback, before identity (emit@${_le:-?} identity@${_li:-?})"
   _kc_ran=$((_kc_ran + 1))
 done
 ok "$((_kc_ran != 12))" "K-codes ran every exit row: 2, 10-18, 124, 137 (got $_kc_ran)"
@@ -954,7 +962,10 @@ run_script
 ok "$([ "$(row_tag fallback_class=network)" -eq 0 ] && [ "$(row_tag fallback_reason=dial)" -eq 0 ]; echo $?)" "K-parse the outcome is the last NON-warn class line" "$(cat "$FX/emit.log")"
 new_fixture kparse2; echo 14 > "$FX/kw_rc"; printf 'keyward-host: class=bogus reason=x status=0 op=unlock\n' > "$FX/kw_stderr"
 run_script
-ok "$(row_tag fallback_class=unparsed)" "K-parse a class outside the producer set is class=unparsed" "$(cat "$FX/emit.log")"
+ok "$(row_tag fallback_class=bogus)" "K-parse a well-formed class line passes through verbatim (no allowlist copy, K1.6)" "$(cat "$FX/emit.log")"
+new_fixture kparse3; echo 14 > "$FX/kw_rc"; printf 'keyward-host: class=Bogus! reason=x status=0 op=unlock\n' > "$FX/kw_stderr"
+run_script
+ok "$([ "$(row_tag fallback_class=unparsed)" -eq 0 ] && [ "$(row_tag fallback_reason=no_class_line)" -eq 0 ]; echo $?)" "K-parse a malformed class line is class=unparsed reason=no_class_line" "$(cat "$FX/emit.log")"
 
 # K-preopened — the mapper was open at start: keyward is never called.
 new_fixture kpre; touch "$FX/mapper_open"
@@ -969,15 +980,34 @@ new_fixture kswap; echo 0 > "$FX/kw_rc"; touch "$FX/kw_open"; printf '%s\n' "$KW
 run_script
 ok "$([ "$(row_tag swap=present)" -eq 0 ] && [ "$(row_tag kw_warn=1)" -eq 0 ]; echo $?)" "K-swap swap=present kw_warn=1" "$(cat "$FX/emit.log")"
 
-# K-restart (Scenario 16) — a post-decision failure, then the restart: ONE decision row in
-# total, plus at most one unlock_path=preopened row.
+# K-restart (Scenario 16, D-1) — keyward opens, the mount fails, the restart mounts: no
+# luks_reopen_ok before the mount, so the ladder carries only the preopened row.
 new_fixture krst; echo 0 > "$FX/kw_rc"; touch "$FX/kw_open"; printf '%s\n' "$KW_OK_LINE" > "$FX/kw_stdout"; echo 1 > "$FX/mount_start_rc"
 run_script; rc1=$?
+ok "$([ "$rc1" -ne 0 ] && [ ! -s "$FX/emit.log" ]; echo $?)" "K-restart attempt 1 fails at mount (rc=$rc1) with no row: luks_reopen_ok means mounted" "$(cat "$FX/emit.log" 2>/dev/null)"
 rm -f "$FX/mount_start_rc" "$FX/kw_rc"
 run_script; rc2=$?
 ok "$([ "$rc1" -ne 0 ] && [ "$rc2" -eq 0 ]; echo $?)" "K-restart attempt 1 fails at mount (rc=$rc1), attempt 2 converges (rc=$rc2)"
-ok "$([ "$(grep -c 'unlock_path=keyward' "$FX/emit.log")" -eq 1 ] && [ "$(grep -c 'unlock_path=preopened' "$FX/emit.log")" -eq 1 ] && [ "$(rowc)" -eq 2 ]; echo $?)" "K-restart exactly one decision row and one preopened row across both attempts" "$(cat "$FX/emit.log")"
+ok "$([ "$(grep -c 'unlock_path=keyward' "$FX/emit.log")" -eq 0 ] && [ "$(grep -c 'unlock_path=preopened' "$FX/emit.log")" -eq 1 ] && [ "$(rowc)" -eq 1 ]; echo $?)" "K-restart exactly one row across both attempts, the preopened mount row" "$(cat "$FX/emit.log")"
 ok "$([ "$(grep -c 'keyward-host|unlock' "$FX/calls.log")" -eq 1 ]; echo $?)" "K-restart keyward ran once (attempt 2 found the mapper open)"
+
+# K-fb-restart (D-1) — keyward fails, Doppler opens, the mount fails: the paging fallback row was
+# already sent at the decision point and survives the restart, which adds the preopened row.
+new_fixture kfbrst; echo 10 > "$FX/kw_rc"; printf 'keyward-host: class=pq_refused reason=no_mlkem status=0 op=unlock\n' > "$FX/kw_stderr"; echo 1 > "$FX/mount_start_rc"
+run_script; rc1=$?
+ok "$([ "$rc1" -ne 0 ] && [ "$(action_file)" = mount ] && [ "$(rowc)" -eq 1 ] && grep -q 'luks_reopen_fallback error' "$FX/emit.log"; echo $?)" "K-fb-restart attempt 1 fails at mount (rc=$rc1) after sending the fallback row" "$(cat "$FX/emit.log" 2>/dev/null)"
+rm -f "$FX/mount_start_rc"
+run_script; rc2=$?
+ok "$([ "$rc2" -eq 0 ] && [ "$(grep -c 'luks_reopen_fallback error' "$FX/emit.log")" -eq 1 ] && [ "$(grep -c 'unlock_path=preopened' "$FX/emit.log")" -eq 1 ] && [ "$(rowc)" -eq 2 ]; echo $?)" "K-fb-restart one fallback row and one preopened row across both attempts (rc2=$rc2)" "$(cat "$FX/emit.log")"
+
+# K-fb-s3 (D-1) — the fallback row's structural emitter fault exits 3, but only after the mount:
+# its rc is held and checked in phase emit, never at the decision point.
+new_fixture kfbs3; echo 10 > "$FX/kw_rc"; printf 'keyward-host: class=pq_refused reason=no_mlkem status=0 op=unlock\n' > "$FX/kw_stderr"; echo 2 > "$FX/emit_rc"
+run_script; rc=$?
+ok "$([ "$rc" -eq 3 ] && [ "$(action_file)" = emit ]; echo $?)" "K-fb-s3 a structural fallback emit exits 3 in phase emit (rc=$rc, action=$(action_file))"
+ok "$([ -f "$FX/mounted" ] && grep -q '^mount|systemctl|start' "$FX/calls.log" && grep -q '^identity-mount|findmnt|-n -o SOURCE' "$FX/calls.log"; echo $?)" "K-fb-s3 the store was mounted and identity-checked before the exit" "$(tr '\n' ';' < "$FX/calls.log")"
+ok "$([ "$(rowc)" -eq 1 ] && grep -q 'luks_reopen_fallback error' "$FX/emit.log"; echo $?)" "K-fb-s3 exactly the one fallback row was attempted" "$(cat "$FX/emit.log")"
+ok "$(grep -q 'git-data-emit rc=2 after a successful reopen' "$RUNDIR/log"; echo $?)" "K-fb-s3 the log names the structural rc for the reporter"
 
 # K-dfail — keyward fails AND Doppler fails: no row (the reporter ships it), and the log's last
 # line carries keyward's class for the reporter's 180-byte tail.

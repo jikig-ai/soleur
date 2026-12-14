@@ -1072,7 +1072,9 @@ _require_answer "$fatal_out" "unbounded fatal"
 # drop an ingest (#7855), and the Sentry row is level:info on an unrouted stage, which the
 # default fatal-pinned host-events query cannot see — hence sentry-issue.sh's --stage.
 if [[ -n "$REBOOT_SINCE" ]]; then
-  _bs_reopen="$(grep 'luks_reopen_ok' <<<"$host_out" || true)"
+  # (B-2, D-1) A keyward fallback reopens too (luks_reopen_fallback, action=reopened): it passes
+  # this arm and fails the rehearsal's keyward step, which names its class.
+  _bs_reopen="$(grep -E '"stage":"luks_reopen_(ok|fallback)"' <<<"$host_out" || true)"
   _bs_fatal="$(grep '"level":"fatal"' <<<"$fatal_out" || true)"
 
   # (#8010 item 5) RESOLVE THE WINDOW ONCE, BEFORE THE CALL, and record THAT.

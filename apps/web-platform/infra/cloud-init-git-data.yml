@@ -1041,7 +1041,7 @@ runcmd:
     gd_fetch() {
       _gd_d=$(mktemp -d) || return 1
       _gd_rc=0
-      env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/nonexistent curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-max-time 120 -o "$_gd_d/f" "$1" 2>>"$GIT_DATA_RUNCMD_DETAIL" || _gd_rc=$?
+      env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/nonexistent curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-max-time 120 --proto =https --proto-redir =https -o "$_gd_d/f" "$1" 2>>"$GIT_DATA_RUNCMD_DETAIL" || _gd_rc=$?
       if [ "$_gd_rc" -eq 0 ]; then
         printf '%s  %s\n' "$2" "$_gd_d/f" | sha256sum -c - >/dev/null 2>>"$GIT_DATA_RUNCMD_DETAIL" || _gd_rc=$?
       fi
@@ -1311,12 +1311,13 @@ runcmd:
   # started: from the next boot it emits the no-secret keyward_enroll_ok. A failure to launch
   # either is a keyward_enroll error row — enroll failures stay off git-data-boot-fatal.
   - |
-    systemctl start --no-block keyward-enroll@birth.service || /usr/local/bin/git-data-emit "git-data keyward enroll launch FAILED" keyward_enroll error "" "reason=launch_failed" "op=launch" "mode=birth" || true
+    _kw_sid=$(cat /var/lib/cloud/data/instance-id 2>/dev/null) || _kw_sid=unset
+    systemctl start --no-block keyward-enroll@birth.service || /usr/local/bin/git-data-emit "git-data keyward enroll launch FAILED" keyward_enroll error "" "reason=launch_failed" "op=launch" "mode=birth" "label=${keyward_label}" "server_id=$_kw_sid" || true
     _kwe_rc=0
     _kwe_err="$(systemctl enable keyward-enroll@reprint.service 2>&1)" || _kwe_rc=$?
     if [ "$_kwe_rc" -ne 0 ]; then
       /usr/local/bin/git-data-emit "git-data keyward reprint unit failed to enable" keyward_enroll error \
-        "$_kwe_err" "reason=reprint_enable_failed" "op=launch" "mode=reprint" || true
+        "$_kwe_err" "reason=reprint_enable_failed" "op=launch" "mode=reprint" "label=${keyward_label}" "server_id=$_kw_sid" || true
     fi
 
   # (#7772 item 2) Arm the metadata-endpoint drop. PLACED BEFORE THE BOOTSTRAP ITEM, and the

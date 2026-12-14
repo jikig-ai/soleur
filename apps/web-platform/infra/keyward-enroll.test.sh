@@ -83,7 +83,11 @@ ok "$((n != 0))" "W6 no env -u deny list (D1: it leaked DOPPLER_TOKEN) (got $n)"
 # The reopen unit's exact Doppler flags, read FROM the reopen unit so the two cannot drift.
 _dflags=$(grep -oE 'doppler run --project soleur --config "\$GIT_DATA_DOPPLER_CONFIG" [^/]* -- ' "$RBODY" | sed -n '1p' | sed 's/^doppler run //')
 ok "$([ -n "$_dflags" ]; echo $?)" "W7a the reopen unit's Doppler flags were extracted (got '$_dflags')"
-ok "$(grep -qF -- "\"\$DOPPLER\" run $_dflags" "$BODY"; echo $?)" "W7 birth runs under the reopen unit's exact Doppler argv"
+# K1.2: minus BETTERSTACK_LOGS_TOKEN — the wrapper emits outside `doppler run`, so the token is unused there.
+_dflags_kw="${_dflags/ --only-secrets BETTERSTACK_LOGS_TOKEN/}"
+ok "$([ "$_dflags_kw" != "$_dflags" ] && grep -qF -- "\"\$DOPPLER\" run $_dflags_kw" "$BODY"; echo $?)" "W7 birth runs under the reopen unit's Doppler argv minus the Better Stack token"
+n=$(grep -c 'BETTERSTACK_LOGS_TOKEN' "$BODY" || true)
+ok "$((n != 0))" "W7b the birth doppler run injects no BETTERSTACK_LOGS_TOKEN (got $n)"
 _dl=$(grep -cE -- '--deadline 1500s' "$BODY" || true)
 ok "$((_dl != 2))" "W8 both enroll calls pass --deadline 1500s explicitly (got $_dl)"
 _rmax=$(grep -oE '^RuntimeMaxSec=[0-9]+$' "$UBODY" | cut -d= -f2)
@@ -129,8 +133,15 @@ done
 _rc_body="$(awk '/^runcmd:/{f=1} f' "$CLOUD_INIT" | grep -vE '^[[:space:]]*#')"
 n=$(grep -cE "$_CENSUS" <<<"$_rc_body" || true)
 ok "$((n != 0))" "U-census no systemd-run/--setenv/-E/Environment=DOPPLER in the cloud-init runcmd (got $n)"
-ok "$(grep -qxF '    systemctl start --no-block keyward-enroll@birth.service || /usr/local/bin/git-data-emit "git-data keyward enroll launch FAILED" keyward_enroll error "" "reason=launch_failed" "op=launch" "mode=birth" || true' <<<"$_rc_body"; echo $?)" \
-  "U-birth the runcmd starts keyward-enroll@birth.service --no-block and emits keyward_enroll on a launch failure"
+ok "$(grep -qxF '    _kw_sid=$(cat /var/lib/cloud/data/instance-id 2>/dev/null) || _kw_sid=unset' <<<"$_rc_body"; echo $?)" "U-sid the launch item reads server_id from the cloud-init instance id, falling back to unset"
+ok "$(grep -qxF '    systemctl start --no-block keyward-enroll@birth.service || /usr/local/bin/git-data-emit "git-data keyward enroll launch FAILED" keyward_enroll error "" "reason=launch_failed" "op=launch" "mode=birth" "label=${keyward_label}" "server_id=$_kw_sid" || true' <<<"$_rc_body"; echo $?)" \
+  "U-birth the runcmd starts keyward-enroll@birth.service --no-block and emits keyward_enroll (label=, server_id=) on a launch failure"
+ok "$(grep -qxF '        "$_kwe_err" "reason=reprint_enable_failed" "op=launch" "mode=reprint" "label=${keyward_label}" "server_id=$_kw_sid" || true' <<<"$_rc_body"; echo $?)" "U-reprint-row the reprint enable failure row carries label= and server_id= (K1.1)"
+ok "$(grep -E '^      env -i .* curl -fsSL ' <<<"$_rc_body" | grep -qF -- ' --proto =https --proto-redir =https '; echo $?)" "U-proto gd_fetch's curl refuses non-https, redirects included (K1.5)"
+# K1.8: the birth enroll is launched only after the luks_open stage formatted and opened the volume.
+_l_open=$(grep -nxF '    STAGE=luks_open' <<<"$_rc_body" | cut -d: -f1)
+_l_kw=$(grep -nF 'systemctl start --no-block keyward-enroll@birth.service' <<<"$_rc_body" | cut -d: -f1)
+ok "$([ -n "$_l_open" ] && [ "$(printf '%s\n' "$_l_kw" | grep -c .)" -eq 1 ] && [ "$_l_kw" -gt "$_l_open" ]; echo $?)" "U-order the birth enroll launch follows STAGE=luks_open in the runcmd (luks_open@${_l_open:-?} enroll@${_l_kw:-?})"
 ok "$(grep -qE '^    _kwe_err="\$\(systemctl enable keyward-enroll@reprint\.service 2>&1\)" \|\| _kwe_rc=\$\?$' <<<"$_rc_body"; echo $?)" "U-reprint the runcmd enables keyward-enroll@reprint.service (no --now)"
 if command -v systemd-analyze >/dev/null 2>&1; then
   assert_fixture_dir "$SCRATCH"; mkdir -p "$SCRATCH/units"
@@ -259,7 +270,7 @@ ok "$([ "$(row_has kw_warn=1)" -ne 0 ]; echo $?)" "R2 no kw_warn with 2 keyslots
 new_fixture r3; good_event prd > "$FX/kw_stdout"
 run_wrapper --birth; rc=$?
 ok "$rc" "R3 birth exits 0 (rc=$rc)" "$(cat "$FX/stderr") $(cat "$FX/emit.log")"
-ok "$(grep -q '^run --project soleur --config prd_git_data --only-secrets GIT_DATA_LUKS_KEY --only-secrets BETTERSTACK_LOGS_TOKEN --no-fallback -- /bin/sh -c ' "$FX/doppler.argv" 2>/dev/null; echo $?)" "R3 doppler ran with the reopen unit's argv and a /bin/sh -c child" "got: $(cat "$FX/doppler.argv" 2>/dev/null)"
+ok "$(grep -q '^run --project soleur --config prd_git_data --only-secrets GIT_DATA_LUKS_KEY --no-fallback -- /bin/sh -c ' "$FX/doppler.argv" 2>/dev/null; echo $?)" "R3 doppler ran with the key-only argv and a /bin/sh -c child" "got: $(cat "$FX/doppler.argv" 2>/dev/null)"
 ok "$([ ! -e "$FX/key_in_caller" ]; echo $?)" "R3 the key was NOT in the wrapper's own environment (only doppler's child has it)"
 ok "$([ "$(cat "$FX/kw.stdin" 2>/dev/null)" = "$(cat "$FX/key")" ]; echo $?)" "R3 the key reached keyward-host on stdin, byte for byte (non-empty)"
 ok "$([ "$(cat "$FX/kw.envkeys" 2>/dev/null)" = "HOME PATH " ]; echo $?)" "R3 keyward-host's STARTING environ is exactly {HOME, PATH} — DOPPLER_TOKEN, GIT_DATA_LUKS_KEY, BETTERSTACK_LOGS_TOKEN all stripped (D1)" "got: $(cat "$FX/kw.envkeys" 2>/dev/null)"
@@ -277,6 +288,12 @@ ok "$((rc == 0))" "R4 an early binary exit fails the wrapper (rc=$rc)"
 ok "$([ "$(rows)" -eq 1 ] && grep -q '|keyward_enroll|error|' "$FX/emit.log"; echo $?)" "R4 exactly one keyward_enroll error row" "$(cat "$FX/emit.log")"
 for t in rc=17 class=recipient reason=absent op=enroll; do ok "$(row_has "$t")" "R4 tag $t (the binary's result, not a pipe failure)" "$(cat "$FX/emit.log")"; done
 ok "$([ "$(row_has rc=141)" -ne 0 ]; echo $?)" "R4 rc is never the writer's SIGPIPE (141)"
+# R4b (K1.2): the row's detail is the extracted class line only, never the child's raw stderr.
+new_fixture r4b; echo 17 > "$FX/kw_rc"
+printf 'some-child-output-%s\nkeyward-host: class=recipient reason=absent status=0 op=enroll\n' "$$" > "$FX/kw_stderr"
+run_wrapper --birth
+ok "$(grep -qF '|keyward-host: class=recipient reason=absent status=0 op=enroll|' "$FX/emit.log"; echo $?)" "R4b the detail is the class line" "$(cat "$FX/emit.log")"
+ok "$(! grep -qF "some-child-output-$$" "$FX/emit.log"; echo $?)" "R4b the child's other stderr never reaches the row" "$(cat "$FX/emit.log")"
 
 # --- R5: Doppler's own failure → op=doppler, binary never ran ------------------------------
 new_fixture r5; echo fail > "$FX/doppler_mode"
@@ -289,10 +306,12 @@ for t in op=doppler rc=1; do ok "$(row_has "$t")" "R5 tag $t" "$(cat "$FX/emit.l
 new_fixture r6; BIN_OVERRIDE="$SCRATCH/kw/absent" run_wrapper --birth; rc=$?
 ok "$((rc == 0))" "R6 missing binary fails the wrapper (rc=$rc)"
 ok "$(row_has op=binary_absent)" "R6 op=binary_absent" "$(cat "$FX/emit.log")"
+ok "$(row_has rc=none)" "R6 rc=none: no binary ran (K1.4)" "$(cat "$FX/emit.log")"
 ok "$([ ! -e "$FX/doppler.argv" ]; echo $?)" "R6 doppler never ran (no key fetched for a binary that is not there)"
 new_fixture r7; SHA_OVERRIDE="$(printf 'other' | sha256sum | cut -d' ' -f1)" run_wrapper --birth; rc=$?
 ok "$((rc == 0))" "R7 mismatched binary fails the wrapper (rc=$rc)"
 ok "$(row_has op=binary_mismatch)" "R7 op=binary_mismatch (P3: the pin is checked before every run)" "$(cat "$FX/emit.log")"
+ok "$(row_has rc=none)" "R7 rc=none: no binary ran (K1.4)" "$(cat "$FX/emit.log")"
 ok "$([ ! -e "$FX/kw.argv" ] && [ ! -e "$FX/doppler.argv" ]; echo $?)" "R7 neither the binary nor doppler ran"
 new_fixture r7b; echo '{}' > "$FX/enrolled.json"; SHA_OVERRIDE="$(printf 'other' | sha256sum | cut -d' ' -f1)" run_wrapper --reprint; rc=$?
 ok "$(row_has op=binary_mismatch)" "R7b the reprint checks the pin too" "$(cat "$FX/emit.log")"
@@ -328,6 +347,12 @@ ok "$((_codes_ran != 11))" "R9 all 11 failure codes ran (got $_codes_ran)"
 new_fixture r9-noline; echo 14 > "$FX/kw_rc"; printf 'panic: runtime error\n' > "$FX/kw_stderr"
 run_wrapper --birth
 ok "$([ "$(row_has class=unparsed)" -eq 0 ] && [ "$(row_has reason=no_class_line)" -eq 0 ]; echo $?)" "R9 no class line → class=unparsed reason=no_class_line" "$(cat "$FX/emit.log")"
+# K1.6: the strict class-line regex is the only filter; no copy of transport.go's class list.
+new_fixture r9-unknown; echo 14 > "$FX/kw_rc"; printf 'keyward-host: class=bogus reason=x status=0 op=enroll\n' > "$FX/kw_stderr"
+run_wrapper --birth
+ok "$(awk -F'|' '{print $NF}' "$FX/emit.log" | grep -qE '(^| )class=bogus( |$)'; echo $?)" "R9 a well-formed class line passes through verbatim as the class tag (K1.6)" "$(cat "$FX/emit.log")"
+n=$(grep -cE 'pq_refused|tls_cert|no_window' "$BODY" || true)
+ok "$((n != 0))" "R9 the wrapper carries no copy of the producer's class allowlist (got $n)"
 
 # --- R10: signal death of the binary → class=signal ---------------------------------------
 new_fixture r10; touch "$FX/kw_kill"
@@ -348,7 +373,7 @@ _pg=$(cat "$FX/pid" 2>/dev/null)
 [ -n "$_pg" ] && kill -TERM -- "-$_pg" 2>/dev/null
 wait "$_bg" 2>/dev/null
 ok "$([ "$(rows)" -eq 1 ]; echo $?)" "R11 a TERM to the unit's process group emits exactly one row" "$(cat "$FX/emit.log")"
-ok "$([ "$(row_has class=signal)" -eq 0 ] && [ "$(row_has reason=runtime_max)" -eq 0 ] && grep -q '|keyward_enroll|error|' "$FX/emit.log"; echo $?)" "R11 …keyward_enroll error class=signal reason=runtime_max" "$(cat "$FX/emit.log")"
+ok "$([ "$(row_has class=signal)" -eq 0 ] && [ "$(row_has reason=sigterm)" -eq 0 ] && grep -q '|keyward_enroll|error|' "$FX/emit.log"; echo $?)" "R11 …keyward_enroll error class=signal reason=sigterm (any TERM, not only RuntimeMaxSec, K1.3)" "$(cat "$FX/emit.log")"
 
 # --- R12/R13: hygiene → kw_warn=1 --------------------------------------------------------
 new_fixture r12; good_event prd > "$FX/kw_stdout"; echo 16 > "$FX/keyslots"
@@ -372,6 +397,7 @@ new_fixture r15; run_wrapper --bogus; rc=$?
 ok "$((rc == 0))" "R15 an unknown mode exits non-zero (rc=$rc)"
 ok "$([ ! -e "$FX/kw.argv" ] && [ ! -e "$FX/doppler.argv" ]; echo $?)" "R15 …and runs nothing"
 ok "$(row_has reason=bad_mode)" "R15 …and emits keyward_enroll reason=bad_mode" "$(cat "$FX/emit.log")"
+ok "$(row_has rc=none)" "R15 rc=none (K1.4)" "$(cat "$FX/emit.log")"
 
 # --- R16: the label comes from KEYWARD_LABEL (the rehearsal render enrolls as rehearsal) ---
 new_fixture r16; good_event rehearsal > "$FX/kw_stdout"
@@ -381,6 +407,7 @@ ok "$(grep -q -- '--label rehearsal ' "$FX/kw.argv"; echo $?)" "R16 --label is \
 new_fixture r16b; LABEL_OVERRIDE='prd;x' run_wrapper --birth; rc=$?
 ok "$((rc == 0))" "R16b a malformed label is refused (rc=$rc)"
 ok "$([ ! -e "$FX/doppler.argv" ]; echo $?)" "R16b …before any key is fetched"
+ok "$(row_has rc=none)" "R16b rc=none (K1.4)" "$(cat "$FX/emit.log")"
 
 # =====================================================================================
 # Instrument self-test + floor

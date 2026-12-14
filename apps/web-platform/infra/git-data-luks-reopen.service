@@ -93,8 +93,8 @@ ExecStart=/bin/sh -c 'exec /usr/local/bin/doppler run --project soleur --config 
 # volume that exceeds it reports action=mount result=timeout while PID 1's mount completes
 # — the runbook's mount row names that reading.
 # (B-2, A2) 300 -> 430 for the keyward attempt that now runs first: 55 (Doppler) + 30
-# (DEVICE_WAIT) + 2 (checks) + 135 (keyward: timeout 130 + -k 5) + 10 (fallback open) + 140 (the
-# fsck allowance 300 s held) + 53 (one emission) = 425. The ladder is 5 x (430 + 60) = 2,450 s,
+# (DEVICE_WAIT) + 2 (checks) + 135 (keyward: timeout 130 + -k 5) + 10 (fallback open) + 53 (one
+# emission) = 285, leaving 145 for the mount/fsck (300 s left 150). The ladder is 5 x (430 + 60) = 2,450 s,
 # inside StartLimitIntervalSec=1h. git-data-luks-reopen.test.sh U16a-d pins all of it.
 TimeoutStartSec=430
 TimeoutStopSec=30

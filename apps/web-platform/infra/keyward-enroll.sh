@@ -56,22 +56,23 @@ if _sw="$(swapon --show=NAME --noheadings 2>/dev/null)"; then
 fi
 EMITTED=0
 OP=wrapper
+DETAIL=""
 
 # One failure row per run, whatever path reaches it (the TERM trap included).
 fail_row() {  # class reason status op rc
   [ "$EMITTED" -eq 0 ] || return 0
   EMITTED=1
-  git-data-emit "git-data keyward enroll FAILED class=$1 reason=$2" keyward_enroll error "$ERR" \
+  git-data-emit "git-data keyward enroll FAILED class=$1 reason=$2" keyward_enroll error "$DETAIL" \
     "label=${LABEL:-unset}" "server_id=$SERVER_ID" "mode=${MODE_NAME:-none}" "class=$1" "reason=$2" \
     "status=$3" "op=$4" "rc=$5" "swap=$SWAP" || true
 }
 # shellcheck disable=SC2329  # invoked from the TERM trap
-on_term() { fail_row signal runtime_max 0 "$OP" 143; exit 143; }
+on_term() { fail_row signal sigterm 0 "$OP" 143; exit 143; }
 trap on_term TERM
 
 case "$MODE" in
   --birth|--reprint) : ;;
-  *) fail_row wrapper bad_mode 0 wrapper 2; exit 2 ;;
+  *) fail_row wrapper bad_mode 0 wrapper none; exit 2 ;;
 esac
 
 # A later boot never reads the key: without a completed enrollment there is nothing to reprint.
@@ -79,25 +80,25 @@ if [ "$MODE" = --reprint ] && [ ! -f "$STATE_FILE" ]; then
   exit 0
 fi
 
-[[ "$LABEL" =~ ^[a-z][a-z0-9-]{0,30}$ ]] || { fail_row wrapper label_invalid 0 wrapper 2; exit 1; }
+[[ "$LABEL" =~ ^[a-z][a-z0-9-]{0,30}$ ]] || { fail_row wrapper label_invalid 0 wrapper none; exit 1; }
 DEV="${GIT_DATA_LUKS_DEV:-}"
-[[ "$DEV" =~ ^/dev/disk/by-id/scsi-0HC_Volume_[0-9]+$ ]] || { fail_row wrapper device_invalid 0 wrapper 2; exit 1; }
-if [ ! -x "$KW_BIN" ]; then fail_row wrapper binary_absent 0 binary_absent 0; exit 1; fi
+[[ "$DEV" =~ ^/dev/disk/by-id/scsi-0HC_Volume_[0-9]+$ ]] || { fail_row wrapper device_invalid 0 wrapper none; exit 1; }
+if [ ! -x "$KW_BIN" ]; then fail_row wrapper binary_absent 0 binary_absent none; exit 1; fi
 _sha="$(sha256sum "$KW_BIN" 2>/dev/null | cut -d' ' -f1)"
 if [ -z "$_sha" ] || [ "$_sha" != "${KEYWARD_HOST_SHA256:-}" ]; then
-  fail_row wrapper binary_mismatch 0 binary_mismatch 0; exit 1
+  fail_row wrapper binary_mismatch 0 binary_mismatch none; exit 1
 fi
 
 rc=0
 OP=enroll
 if [ "$MODE" = --birth ]; then
-  [[ "${GIT_DATA_DOPPLER_CONFIG:-}" =~ ^[a-z0-9_]+$ ]] || { fail_row wrapper config_invalid 0 wrapper 2; exit 1; }
+  [[ "${GIT_DATA_DOPPLER_CONFIG:-}" =~ ^[a-z0-9_]+$ ]] || { fail_row wrapper config_invalid 0 wrapper none; exit 1; }
   # The child script, verbatim. $1..$3 are the binary, the label and the device.
   INNER=$(cat <<'EOF'
 printf '%s' "$GIT_DATA_LUKS_KEY" | /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/nonexistent "$1" enroll --label "$2" --device "$3" --deadline 1500s
 EOF
 )
-  "$DOPPLER" run --project soleur --config "$GIT_DATA_DOPPLER_CONFIG" --only-secrets GIT_DATA_LUKS_KEY --only-secrets BETTERSTACK_LOGS_TOKEN --no-fallback -- \
+  "$DOPPLER" run --project soleur --config "$GIT_DATA_DOPPLER_CONFIG" --only-secrets GIT_DATA_LUKS_KEY --no-fallback -- \
     /bin/sh -c "$INNER" keyward-enroll "$KW_BIN" "$LABEL" "$DEV" >"$OUT" 2>"$ERR" || rc=$?
 else
   /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/nonexistent "$KW_BIN" enroll --label "$LABEL" --device "$DEV" --deadline 1500s </dev/null >"$OUT" 2>"$ERR" || rc=$?
@@ -112,10 +113,8 @@ if [ "$rc" -ne 0 ]; then
   _class="$(printf '%s' "$_line" | sed -nE 's/^keyward-host: class=([a-z_]+) .*/\1/p')"
   _reason="$(printf '%s' "$_line" | sed -nE 's/^keyward-host: class=[a-z_]+ reason=([a-z0-9_]+).*/\1/p')"
   _status="$(printf '%s' "$_line" | sed -nE 's/.* status=([0-9]{1,3})( .*|$)/\1/p')"
-  case "$_class" in
-    pq_refused|tls_cert|network|upstream|terminal|no_window|usage|cryptsetup|recipient|state|unenrolled) : ;;
-    *) _class=unparsed; _reason=no_class_line ;;
-  esac
+  [ -n "$_class" ] || { _class=unparsed; _reason=no_class_line; }
+  DETAIL="$_line"
   fail_row "$_class" "${_reason:-no_class_line}" "${_status:-0}" enroll "$rc"
   exit 1
 fi
@@ -137,7 +136,6 @@ KEYSLOTS="$(cryptsetup luksDump --dump-json-metadata "$DEV" 2>/dev/null \
   | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)["keyslots"]))' 2>/dev/null)"
 [[ "$KEYSLOTS" =~ ^[0-9]{1,3}$ ]] || KEYSLOTS=unknown
 WARN=()
-DETAIL=""
 if [ "$KEYSLOTS" != unknown ] && [ "$KEYSLOTS" -ge 16 ]; then
   WARN=("kw_warn=1"); DETAIL="keyslots=$KEYSLOTS >= 16: retire stale slots before about 29"
 fi
