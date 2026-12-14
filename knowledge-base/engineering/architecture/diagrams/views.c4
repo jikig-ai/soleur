@@ -173,7 +173,6 @@ views {
       platform.engine.opencodeEngine.opencodeAdapter,
       platform.engine.opencodeEngine.opencodeLauncher,
       platform.engine.opencodeEngine.opencodeRouteConfig,
-      platform.engine.opencodeEngine.opencodeCredentialProxy,
       platform.engine.opencodeEngine.opencodeTenantRoots,
       platform.webapp.egressForwarder
 

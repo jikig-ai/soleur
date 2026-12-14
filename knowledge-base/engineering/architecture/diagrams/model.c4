@@ -226,7 +226,7 @@ model {
       // the runner boundary, synthetic-only and flag-off until Phase 5 gates.
       opencodeEngine = container "OpenCode Engine (sandbox)" {
         technology "Pinned opencode binary v2.5.1 (SHA256-verified, Dockerfile Stage 3)"
-        description "Vendor-neutral sandbox harness: opencode-code-adapter.ts drives `opencode run --standalone --format json` per turn; opencode-route-config.ts is the eligibility chokepoint (CONFIRMED cell + residency + non-subscription provider, default-deny); credentials lease per run (BYOK or per-tenant Model-1) and are stamped by a loopback credential-injecting proxy — never in tenant-readable env or files. Synthetic-only qualification; `opencode-engine` flag default OFF."
+        description "Vendor-neutral sandbox harness: opencode-code-adapter.ts drives `opencode run --standalone --format json` per turn; opencode-route-config.ts is the eligibility chokepoint (CONFIRMED cell + residency + non-subscription provider, default-deny); credentials lease per run (BYOK or per-tenant Model-1); a loopback credential-injecting proxy that stamps real keys server-side is PLANNED, not built (#14182) — until it lands, env-shape delivery fails closed at the resolver and proxy-shape carries only a non-secret placeholder. Synthetic-only qualification; `opencode-engine` flag default OFF."
         opencodeAdapter = component "OpenCode Adapter" {
           technology "EngineAdapter over run --format json"
           description "Translates the opencode JSON event stream to neutral EngineEvents; continue via --session; approvals typed-unsupported (never --auto); emits the FR7 route-decision audit event pre-spawn"
@@ -239,10 +239,9 @@ model {
           technology "Default-deny route resolution"
           description "Mirrors the vendor-confirmation register; denies subscription-billed providers (opencode, opencode-go) by construction; residency and founder-cap pre-checks run pre-spawn in code"
         }
-        opencodeCredentialProxy = component "OpenCode Credential Proxy" {
-          technology "Loopback credential-injecting proxy (ADR-278 forwarder pattern)"
-          description "Stamps the leased per-tenant Authorization header server-side for exact per-route egress hosts; the opencode process env carries only a non-secret placeholder"
-        }
+        // #14182: no Credential Proxy component is drawn — the loopback
+        // credential-injecting proxy is PLANNED, not built (proxy-shape env
+        // carries only the placeholder; no proxy process stamps real keys yet).
         opencodeTenantRoots = component "Per-Tenant OpenCode Roots" {
           technology "HOME + XDG config/data/cache/state (0700)"
           description "Per-tenant opencode HOME/XDG roots holding opencode.db, logs and config; deny-read from the tenant's own sandboxed Bash; erased on teardown. No materialized auth.json with a real key ever lands here"
@@ -524,11 +523,9 @@ model {
   platform.engine.claude.factory -> platform.engine.claude.composition "Resolves provider composition"
   platform.engine.claude.composition -> platform.engine.claude.adapter "Builds neutral lifecycle adapters"
   // ADR-349 edges (both endpoints listed in the views that render them, #7332).
-  platform.engine.opencodeEngine.opencodeAdapter -> platform.engine.opencodeEngine.opencodeRouteConfig "Resolves only CONFIRMED, residency-eligible, non-subscription routes before spawn"
+  platform.engine.opencodeEngine.opencodeAdapter -> platform.engine.opencodeEngine.opencodeRouteConfig "Web-runtime factory resolves provider/model/billing ids against the production route table (single Guard-1 resolver); transport spawn re-checks the branded verdict before spawn"
   platform.engine.opencodeEngine.opencodeAdapter -> platform.engine.opencodeEngine.opencodeLauncher "Spawns the pinned binary per turn (run --standalone --format json)"
   platform.engine.opencodeEngine.opencodeLauncher -> platform.engine.opencodeEngine.opencodeTenantRoots "Per-tenant HOME/XDG roots: session DB, logs, config" { technology "File I/O" }
-  platform.engine.opencodeEngine.opencodeLauncher -> platform.engine.opencodeEngine.opencodeCredentialProxy "Loopback proxy baseURL; lease token never enters the process env" { technology "HTTP loopback" }
-  platform.engine.opencodeEngine.opencodeCredentialProxy -> platform.webapp.egressForwarder "Provider egress via the per-dispatch forwarder, exact per-route hosts only (ADR-278 pattern)" { technology "HTTPS via CONNECT forwarder" }
 
   // ---- External systems (third-party, outside the platform boundary) ------
   anthropic = system "Anthropic API" {
