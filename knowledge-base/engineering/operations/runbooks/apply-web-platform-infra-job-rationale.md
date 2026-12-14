@@ -366,6 +366,10 @@ later merge-to-main apply arms them. The Dispatch summary says so explicitly.
 
 ```
 
+### keyward B-2 steps (#13890)
+
+Same preconditions step, readback step and `timeout-minutes` 50 -> 105 as `git_data_host_replace` (see its "keyward B-2 steps" subsection). A birth enrolls a label for the first time, so the window it waits for is the first `prd` window (no `--expect-kek`).
+
 ## web_host_create
 
 See also: knowledge-base/engineering/operations/runbooks/web-host-birth.md
@@ -803,6 +807,14 @@ scope — the sourced git_data_host_replace_gate's luks_passphrase_touched backs
 
 The sourced git_data_host_replace_gate (no [ack-destroy] bypass) reads the STRUCTURED plan
 JSON and ABORTS unless the plan is EXACTLY this scoped recreate with the LUKS volume preserved.
+
+### keyward B-2 steps (#13890, ADR-341 amendment 2026-12-14)
+
+The same additions sit in `git_data_host_create`; read this subsection for both jobs.
+
+- **`Keyward preconditions (assets, B-3, pin, window)` step (T4, T5, PR-C1, PR-C8).** Sources `scripts/lib/git-data-keyward-preconditions.sh` and calls `kw_preconditions "$APPLY_TARGET"` after the plan and destroy-guard and before the boot-trail anchor, so the anchor is never stale; `timeout-minutes: 30` covers the 20-minute window poll. It is unconditional (no `if:`): the G5c census forbids `if:` on gate steps, so `plan_only` runs it too, where it runs every static check, reads `window-open` once, prints what it would decide and exits 0. Order is cheapest first and the window poll last, so a refusal never spends a single-use window: the pinned release assets and their sha256, then the B-3 check (the running web build must contain `apps/web-platform/server/git-data-availability.ts` and the Sentry rule `git-data-unavailable` must be live and enabled; the build-file arm, the `/health` arms and a missing, disabled or duplicated rule have no bypass, but a failed Sentry rule read is `b3_rule_unreadable`, which the override below bypasses, D-2), then the primary-IPv4 printout (a read-only Hetzner read of `hcloud_primary_ip.git_data_v4`, printed with the exact `keyward-window-line.ts` command at the `polling window-open` line; `verdict=pin_unreadable` if it cannot be read), then the window poll (`/v1/window-open?label=prd` every 15 s for up to 20 minutes, `verdict=no_window` on timeout; an override run reads it once, D-7). The pinned-asset check refuses `verdict=asset_missing`. The only bypass is `unpaired_replace=true` with an `unpaired_reason` that starts with `UNPAIRED-REPLACE:`, and it bypasses `no_window` and `b3_rule_unreadable` (D-2): it first sends the `keyward_unpaired_replace` audit to Sentry (`git-data-keyward-unpaired`) and Better Stack (tagged `b3_rule=unreadable` for the second bypass), writes `::error UNAUDITED` and proceeds if one sink fails (D-4 upholds D3a), and refuses `verdict=audit_unsent` when neither took it (no GitHub-issue sink: the job token is `contents: read` + `actions: read` only, decision-challenges D3a). The decisions live in the lib, driven by `tests/scripts/test-git-data-keyward-preconditions.sh`; the workflow holds a thin call. Inputs reach it only through `env:`.
+- **Keyward enroll readback step (T7, PR-D3).** `if: ${{ !cancelled() && steps.apply.outcome == 'success' }}`, after the boot poll. It sources `scripts/lib/keyward-enroll-readback.sh` and calls `keyward_enroll_readback_step prd "$SINCE"` with the boot anchor's epoch, reading the new host's `keyward_enroll_ok` row from Better Stack (field-scoped on stage, label and server id; anchored on the ingest clock) and printing the exact `ack-recovery` command. It returns 0 on every outcome: a missing or failed enroll leaves the host on the Doppler path, which still opens the volume, so it must not red a replace whose volume is mounted. `DOPPLER_TOKEN` is the same `prd_terraform` binding the boot poll uses.
+- **`timeout-minutes` 50 -> 105 (S19; re-priced in review, K2.6 and fix round 1).** The preconditions step is priced at its own 30-minute step cap (asset GETs, B-3, the 20-minute window poll and the audit) and the readback at its 600 s wall-clock deadline plus one 50 s read (11 minutes). The floor also counts the `Load the rotated git-data pin` step (its `REDEPLOY_TIMEOUT_S` of 1,200 s) and its 20 s server-id lookup, which the first floor left out. With the 27-minute boot poll, 10 minutes for plan and apply and 5 for the steps before plan, the floor is about 104. The window poll runs before the delete and the readback after pin-load, so neither adds downtime.
 
 ## registry_store_restore
 
@@ -1355,6 +1367,10 @@ bridge apply and every graded apply line (each right after `ci_key_rotation_boun
 key set, env and runner, and the workflow's keys, env names and INFRA_DIR value. C2's placement and blocking grammar is owned by
 `tests/scripts/test-jump-holder-gate.sh`; the parity test's BRIDGE_GATE and MAIN_GATE_TAIL deliberately freeze J-a's in-step
 shape, so a change to a J-a call line edits both suites.
+
+### keyward B-2: the git-data primary IPv4 (#13890, T4, PR-D2)
+
+`-target=hcloud_primary_ip.git_data_v4` joins the per-merge allow-list. The resource has no `assignee_id`, so creating it cannot pull `hcloud_server.git_data` into a per-merge plan; the server takes it only in the next `git-data-host-replace` workflow run. The step summary prints `git_data_primary_ipv4` (or `unreadable`) so the address keyward's `prd` window pins is in the run record before the first replace. Cost: about EUR 0.50 a month from the merge apply (`knowledge-base/operations/expenses.md`).
 
 ## registry-host scoped -replace
 

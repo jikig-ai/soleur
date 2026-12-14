@@ -331,3 +331,16 @@
 /plugins/soleur/scripts/admin-merge-ready.sh            @deruelle
 /plugins/soleur/scripts/monitor-pr-checks.sh            @deruelle
 /apps/web-platform/server/webhook-draft-ci-run.ts       @deruelle
+
+# keyward-host release inputs (keyward slice B-2, #13890; CTO ruling DP-D4). The recipient slot
+# (operator act O1: only the operator writes it), the pin the git-data host checks before running
+# keyward-host, the release generation that suffixes the publish tag, and the shared publisher lib.
+# Documentation only: the `*` fallback already assigns them and, as the header says, CODEOWNERS
+# review is only an anchor once branch protection requires it. The enforcing check on the recipient
+# is keyward-window-line.ts's recipient_sha256 comparison before every window (DP-D4). The two
+# publisher workflows are covered by the /.github/workflows/ umbrella row above.
+/apps/keyward/host/                                     @deruelle
+/apps/keyward/host/recipient.txt                        @deruelle
+/apps/keyward/host/keyward-host.sha256                  @deruelle
+/apps/keyward/host/release-generation                   @deruelle
+/scripts/lib/publish-pinned-release.sh                  @deruelle

@@ -119,6 +119,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/agent-sandbox-seccomp-selector.test.ts",
   "test/scripts/run-migrations-unmerged-gate.test.ts",
   "test/sentry-egress-ghcr-deny-alert-op-contract.test.ts",
+  "test/sentry-git-data-keyward-op-contract.test.ts",
   "test/sentry-keyward-alerts-op-contract.test.ts",
   "test/sentry-seccomp-alerts-op-contract.test.ts",
   "test/sentry-zot-mirror-fallback-alert-op-contract.test.ts",

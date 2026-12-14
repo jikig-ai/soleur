@@ -508,8 +508,9 @@ func TestHardenFailureBeforeSwapRefusal(t *testing.T) {
 	}
 }
 
-// D1 through run(): main passes the slot's sha256, so a pending escrowed under
-// another recipient is refused (exit 2, pending_recipient) and kept.
+// D1 through run(): main passes the parsed slot recipient and enroll hashes it
+// as info hashes the slot, so a pending escrowed under another recipient is
+// refused (exit 2, pending_recipient) and kept.
 func TestEnrollRefusesPendingForOtherRecipient(t *testing.T) {
 	h := newHarness(t, hybridRecipient(t))
 	h.worker.Window = false
@@ -595,6 +596,19 @@ func TestEnrollEndToEnd(t *testing.T) {
 	}
 	R, _ := io.ReadAll(r)
 	h.secretScan(out+uout, errb+uerr, existingKey, []byte(h.worker.Passphrase), R)
+	// D3 reprint (#13890 B-2): a later boot runs enroll with an empty stdin
+	// (`</dev/null`); an enrolled host reprints its keyward_enroll line and
+	// sends nothing, where an unenrolled one still refuses reason=stdin
+	// (TestUsageErrors).
+	sent := len(h.worker.Requests())
+	if rc, rout, rerr := h.run(nil, enrollArgs...); rc != 0 || rerr != "" || rout != lines[1]+"\n" || len(h.worker.Requests()) != sent {
+		t.Fatalf("reprint: rc=%d stdout=%q stderr=%q sent=%d", rc, rout, rerr, len(h.worker.Requests())-sent)
+	}
+	// An enrolled host asked to enroll another label with no key refuses
+	// label_mismatch (e.Run's D3 check precedes its stdin check) and sends nothing.
+	if rc, rout, rerr := h.run(nil, "enroll", "--label", "rehearsal", "--device", testkw.StubDevice); rc != 2 || rout != "" || rerr != "keyward-host: class=usage reason=label_mismatch status=0 op=enroll\n" || len(h.worker.Requests()) != sent {
+		t.Fatalf("other-label empty stdin: rc=%d stdout=%q stderr=%q sent=%d", rc, rout, rerr, len(h.worker.Requests())-sent)
+	}
 	// An open mapper is reported, and nothing is sent.
 	os.WriteFile(filepath.Join(h.root, "mapper", "git-data"), nil, 0o600)
 	n := len(h.worker.Requests())
@@ -632,7 +646,8 @@ func (h *harness) secretScan(stdout, stderr string, secrets ...[]byte) {
 }
 
 // R-8: unlock's cryptsetup open is killed at the unlock deadline + 60 s, so the
-// whole run fits 240 s inside TimeoutStartSec=300.
+// whole run at the default deadline fits 240 s (the reopen unit pins
+// --deadline 60s: 120 s, inside `timeout -k 5 130`).
 func TestUnlockOpenBound(t *testing.T) {
 	newHarness(t, nil)
 	c := &common{label: "prd", device: testkw.StubDevice, deadline: defaultUnlockDeadline}
@@ -676,8 +691,13 @@ func TestUsageErrors(t *testing.T) {
 			t.Fatalf("%v: rc=%d out=%q err=%q", args, rc, out, errb)
 		}
 	}
-	if rc, _, errb := h.run(nil, enrollArgs...); rc != 2 || errb != "keyward-host: class=usage reason=stdin status=0 op=enroll\n" {
-		t.Fatalf("empty stdin accepted: %q", errb)
+	// An empty stdin on a host not enrolled: e.Run refuses reason=stdin
+	// before a host key exists or a request is sent.
+	if rc, out, errb := h.run(nil, enrollArgs...); rc != 2 || out != "" || errb != "keyward-host: class=usage reason=stdin status=0 op=enroll\n" || len(h.worker.Requests()) != 0 {
+		t.Fatalf("empty stdin accepted: rc=%d out=%q err=%q sent=%d", rc, out, errb, len(h.worker.Requests()))
+	}
+	if _, err := os.Stat(filepath.Join(h.root, "var-lib-keyward", "host.key")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("empty stdin created a host key: %v", err)
 	}
 	if rc, _, _ := h.run(bytes.Repeat([]byte{'k'}, 8193), enrollArgs...); rc != 2 {
 		t.Fatal("an 8193-byte key accepted")
@@ -700,6 +720,13 @@ func TestReadKey(t *testing.T) {
 	}
 	if _, err := readKey(iotestErr{}); err == nil {
 		t.Fatal("a read error accepted")
+	}
+	// Empty stdin is nil, nil: e.Run decides (D3 reprint or reason=stdin).
+	if got, err := readKey(bytes.NewReader(nil)); err != nil || got != nil {
+		t.Fatalf("empty stdin: %q %v", got, err)
+	}
+	if _, err := readKey(bytes.NewReader(bytes.Repeat([]byte{'k'}, 8193))); err == nil {
+		t.Fatal("an 8193-byte key accepted")
 	}
 }
 

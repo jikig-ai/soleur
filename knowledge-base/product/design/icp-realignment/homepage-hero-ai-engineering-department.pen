@@ -148,7 +148,7 @@
                   "fill": "$text-secondary",
                   "textGrowth": "fixed-width",
                   "width": 900,
-                  "content": "The technical co-founder you never had to hire: an AI CTO that ships, fixes and maintains your SaaS. You approve every production release before it ships and keep everything you own.",
+                  "content": "The technical co-founder you never had to hire: an AI CTO and AI engineering team that ships, operates and maintains your SaaS. You approve every production release before it ships and keep everything you own.",
                   "lineHeight": 1.5,
                   "textAlign": "center",
                   "fontFamily": "Inter",
@@ -732,11 +732,89 @@
             },
             {
               "type": "frame",
+              "id": "f14090HowCtaDesk",
+              "name": "How It Works CTA (#14090 Item 1)",
+              "width": "fill_container",
+              "layout": "vertical",
+              "alignItems": "center",
+              "gap": 16,
+              "padding": [
+                8,
+                0,
+                0,
+                0
+              ],
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "f14090HowBtnDesk",
+                  "name": "Primary CTA - Apply as a Beta Tester",
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "rotation": 90,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "$gold-start",
+                        "position": 0
+                      },
+                      {
+                        "color": "$gold-end",
+                        "position": 1
+                      }
+                    ]
+                  },
+                  "cornerRadius": 10,
+                  "padding": [
+                    16,
+                    32
+                  ],
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "f14090HowBtnDeskTxt",
+                      "name": "Label",
+                      "fill": "$on-gold",
+                      "content": "Apply as a Beta Tester",
+                      "fontFamily": "Inter",
+                      "fontSize": 16,
+                      "fontWeight": "600"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "f14090HowLinkDesk",
+                  "name": "Secondary Link - AI CTO Boundaries",
+                  "fill": "$gold",
+                  "content": "What the AI CTO does, and what it never does →",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "f14090HowDivDesk",
+              "name": "Divider before Quiet Beta Updates",
+              "width": "fill_container",
+              "height": 1,
+              "fill": "$border"
+            },
+            {
+              "type": "frame",
               "id": "w2bWaitDesk",
               "name": "Quiet Beta Updates Line",
               "width": "fill_container",
               "padding": [
-                16,
+                8,
                 0,
                 0,
                 0
@@ -764,7 +842,8 @@
                   "fontSize": 14,
                   "fontWeight": "500"
                 }
-              ]
+              ],
+              "justifyContent": "center"
             }
           ]
         },
@@ -907,7 +986,7 @@
               "fill": "$text-secondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "The technical co-founder you never had to hire: an AI CTO that ships, fixes and maintains your SaaS. You approve every production release before it ships and keep everything you own.",
+              "content": "The technical co-founder you never had to hire: an AI CTO and AI engineering team that ships, operates and maintains your SaaS. You approve every production release before it ships and keep everything you own.",
               "lineHeight": 1.5,
               "fontFamily": "Inter",
               "fontSize": 17,
@@ -1392,11 +1471,93 @@
             },
             {
               "type": "frame",
+              "id": "f14090HowCtaMob",
+              "name": "How It Works CTA Mobile (#14090 Item 1)",
+              "width": "fill_container",
+              "layout": "vertical",
+              "alignItems": "center",
+              "gap": 16,
+              "padding": [
+                8,
+                0,
+                0,
+                0
+              ],
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "f14090HowBtnMob",
+                  "name": "Primary CTA - Apply as a Beta Tester",
+                  "width": "fill_container",
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "rotation": 90,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "$gold-start",
+                        "position": 0
+                      },
+                      {
+                        "color": "$gold-end",
+                        "position": 1
+                      }
+                    ]
+                  },
+                  "cornerRadius": 10,
+                  "padding": [
+                    16,
+                    0
+                  ],
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "f14090HowBtnMobTxt",
+                      "name": "Label",
+                      "fill": "$on-gold",
+                      "content": "Apply as a Beta Tester",
+                      "fontFamily": "Inter",
+                      "fontSize": 16,
+                      "fontWeight": "600"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "f14090HowLinkMob",
+                  "name": "Secondary Link - AI CTO Boundaries",
+                  "fill": "$gold",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "textAlign": "center",
+                  "content": "What the AI CTO does, and what it never does →",
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "500"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "f14090HowDivMob",
+              "name": "Divider before Quiet Beta Updates",
+              "width": "fill_container",
+              "height": 1,
+              "fill": "$border"
+            },
+            {
+              "type": "frame",
               "id": "w2bWaitMob",
               "name": "Quiet Beta Updates Line",
               "width": "fill_container",
               "padding": [
-                12,
+                8,
                 0,
                 0,
                 0
@@ -1424,7 +1585,8 @@
                   "fontSize": 14,
                   "fontWeight": "500"
                 }
-              ]
+              ],
+              "justifyContent": "center"
             }
           ]
         },

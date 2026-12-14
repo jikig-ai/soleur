@@ -974,3 +974,34 @@ resource "sentry_cron_monitor" "scheduled_agent_spawn_stale_settle" {
   recovery_threshold      = 1
   timezone                = "UTC"
 }
+
+# 2026-12-14 (#13890, keyward slice B-2, CTO ruling T9): `schedule:`-fired GitHub workflow
+# `.github/workflows/scheduled-keyward-host-watch.yml` (govulncheck + Go/age bump watch, and the D2
+# live chain probe that a deployed keyward-host depends on). Its `heartbeat` job checks in `ok` only
+# when both `watch` and `chain-probe` succeeded, so a failed probe or tool error pages as `error` and
+# a run that never started or never finished pages as missed. A filed bump issue is a green run.
+#
+# crontab equals the workflow cron string exactly (#8450 parity guard plus the B-2 block in
+# sentry-monitor-iac-parity.test.ts). MARGIN IS MEASURED, NOT COPIED: the last 30 scheduled runs of the
+# closest analogue (workspaces-luks-verify.yml, a daily `schedule:` here) were created 0 to 1109 min
+# after their cron time (median ~550), measured 2026-12-14 with
+#   gh run list --workflow workspaces-luks-verify.yml --event schedule -L 30 --json createdAt
+# 1320 = the 1109-min maximum + the 15-min job ceiling + ~3 h headroom, kept under the 1440-min interval
+# so a maximally late run is never read as the next tick. Threshold 1 (convention): an explicit
+# `error` check-in is the chain probe failing, which must page on its first occurrence. A dark
+# schedule pages ~46 h after the last check-in. max_runtime_minutes tracks the 15-min job ceiling and
+# is decorative under a single terminal heartbeat (see the header).
+#
+# ROUTING: listed in local.cron_monitor_alert_unrouted (cron-monitor-alerts.tf) under the two-PR rule;
+# the move into cron_monitor_failure plus the alert-reference.json regeneration ride the B-2 evidence PR.
+resource "sentry_cron_monitor" "scheduled_keyward_host_watch" {
+  organization            = var.sentry_org
+  project                 = data.sentry_project.web_platform.slug
+  name                    = "scheduled-keyward-host-watch"
+  schedule                = { crontab = "23 5 * * *" }
+  checkin_margin_minutes  = 1320
+  max_runtime_minutes     = 15
+  failure_issue_threshold = 1
+  recovery_threshold      = 1
+  timezone                = "UTC"
+}

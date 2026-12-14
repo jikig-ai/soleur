@@ -436,9 +436,14 @@ p_doppler_config_scope() {
   # pins that line). Any other `$X` is NOT accepted — the variable NAME is the contract.
   for _sib in "${DIR}/git-data-cutover.sh" "${DIR}/git-data-gc-failure.service" \
            "${DIR}/git-data-gc.service" "${DIR}/git-data-luks-reopen.service" \
-           "${DIR}/git-data-luks-reopen-failure.service" "${DIR}/git-data-liveness.sh"; do
+           "${DIR}/git-data-luks-reopen-failure.service" "${DIR}/git-data-liveness.sh" \
+           "${DIR}/keyward-enroll.sh" "${DIR}/keyward-enroll@.service"; do
     [ -f "$_sib" ] || continue
-    n_run=$(( n_run + $(grep -Ec 'doppler run --project soleur ' "$_sib" || true) ))
+    # (B-2) keyward-enroll.sh runs Doppler through its "$DOPPLER" seam (default
+    # /usr/local/bin/doppler), so `run --project soleur` after either spelling is a run; it is
+    # scoped only by the same runtime-config literal the reopen unit uses.
+    n_run=$(( n_run + $(grep -Ec '(doppler|"\$DOPPLER") run --project soleur ' "$_sib" || true) ))
+    n_scoped=$(( n_scoped + $(grep -Fc '"$DOPPLER" run --project soleur --config "$GIT_DATA_DOPPLER_CONFIG" ' "$_sib" || true) ))
     n_scoped=$(( n_scoped + $(grep -Ec 'doppler run --project soleur --config prd_git_data ' "$_sib" || true) ))
     n_scoped=$(( n_scoped + $(grep -Fc 'doppler run --project soleur --config "$GIT_DATA_DOPPLER_CONFIG" ' "$_sib" || true) ))
   done
@@ -971,6 +976,10 @@ boot_path_files() {
   # passphrase path, and A28 must cover that script from the day it does, not the day someone
   # remembers. The property is about the PASSPHRASE, not about user_data membership.
   [ -f "$CUTOVER" ] && printf '%s\n' "$CUTOVER"
+  # (B-2, T1) git-data-liveness.sh left user_data: it is FETCHED at birth as a pinned asset and
+  # bound by filesha256(), which the file()/replace(file()) derivation below does not match. It
+  # still runs on this host as root on a 60 s timer, so it stays in the quantifier by name.
+  [ -f "$DIR/git-data-liveness.sh" ] && printf '%s\n' "$DIR/git-data-liveness.sh"
   sed -nE 's/^[[:space:]]*[a-z_]+[[:space:]]*=[[:space:]]*(replace\()?file\("\$\{path\.module\}\/([^"]+)".*/\2/p' \
     "$GIT_DATA_USERDATA_MODULE/main.tf" | sort -u | while read -r f; do
       [ -n "$f" ] && [ -f "$GIT_DATA_USERDATA_MODULE/$f" ] && printf '%s\n' "$GIT_DATA_USERDATA_MODULE/$f"

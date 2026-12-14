@@ -169,3 +169,18 @@ variable "host_ssh_ed25519_public_key" {
     error_message = "host_ssh_ed25519_public_key must be exactly one bare ssh-ed25519 key (no comment, no newline)."
   }
 }
+
+# (B-2, #13890) The keyward label this host enrolls and unlocks under. An IDENTITY divergence
+# between the two roots (which label, never what boots): production passes "prd", the rung-2
+# rehearsal passes "rehearsal", and the rung-2 gate's divergence allowlist names it. Rendered into
+# /etc/default/git-data-doppler (KEYWARD_LABEL) for git-data-luks-reopen.service and
+# keyward-enroll@.service. No default: a caller that forgets it must not silently enroll as prd.
+variable "keyward_label" {
+  description = "The keyward label the git-data host enrolls and unlocks under: \"prd\" (production) or \"rehearsal\" (the rung-2 rehearsal root)."
+  type        = string
+
+  validation {
+    condition     = contains(["prd", "rehearsal"], var.keyward_label)
+    error_message = "keyward_label must be \"prd\" or \"rehearsal\": it is rendered into /etc/default/git-data-doppler and passed to keyward-host --label."
+  }
+}

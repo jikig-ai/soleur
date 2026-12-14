@@ -1,0 +1,246 @@
+# <!-- gate-override: new-scheduled-cron-prefer-inngest -->
+# Override (ADR-033): this watcher must run in GitHub Actions, not as an Inngest cron. Its two checks need the Go
+# toolchain (govulncheck symbol mode over apps/keyward/host, built per arch) and the keyward-host binary's own TLS
+# stack (the D2 chain probe dials keyward's ORIGIN with the production client config and the embedded roots), and
+# neither exists in the web app's Inngest runtime. It holds no secret beyond the run's own GITHUB_TOKEN and the
+# Sentry heartbeat DSN parts.
+#
+# keyward slice B-2 (#13890, ADR-341 amendment 2026-12-14, CTO ruling T9; Guard 8). Daily:
+#   watch        govulncheck v1.10.0 in symbol mode for linux/amd64 and linux/arm64; the Go patch/support state of
+#                go.mod's toolchain from go.dev/dl JSON; filippo.io/age's latest from the module proxy. Each finding
+#                becomes one `keyward-host-bump` issue, deduped through the LIST endpoint (gh issue list) with an
+#                exact normalised title match, never `--search` (a stale search index files duplicates). A filed
+#                finding is a GREEN run: every keyward-host bump is a git-data host replace (R2), so it is work for
+#                a human, not a failure of the watcher.
+#   chain-probe  apps/keyward/host/live-probe.sh (shared with keyward-host.yml): go mod verify, then the
+#                liveprobe TestLiveChain, requiring its exact `--- PASS:` line: TLS 1.3, X25519MLKEM768 and a chain
+#                inside the embedded roots, against the live edge. A failure here means a deployed host would refuse
+#                keyward and fall back to Doppler at its next reopen.
+#   heartbeat    one Sentry check-in (monitor scheduled-keyward-host-watch): `ok` only when both jobs succeeded, so
+#                a failed probe, a tool error or an unfinished run pages through the cron monitor.
+# The rung-2 rehearsal (git-data-rung2-rehearsal.yml, B10) refuses unless the newest completed scheduled run of this
+# workflow on main succeeded within 48 h. Measured 2026-12-14 on a daily `schedule:` here (workspaces-luks-verify,
+# last 30 scheduled runs): GitHub starts these 0 to 18.5 h late (median about 9 h), so consecutive runs can be up to
+# about 42.5 h apart and the 48 h window still holds; the cron monitor's margin is sized from the same measurement.
+# Runbook: knowledge-base/engineering/operations/runbooks/git-data-rung2-rehearsal.md.
+name: "Scheduled: keyward-host watch"
+
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch: {}
+
+concurrency:
+  group: scheduled-keyward-host-watch
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Only this job files issues; chain-probe and heartbeat keep the workflow's contents: read.
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Setup Go (go.mod version)
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: apps/keyward/host/go.mod
+          # Analysis only (nothing built here ships), so the module cache may be reused.
+          cache: true
+          cache-dependency-path: apps/keyward/host/go.sum
+
+      # Every value that reaches a title passes a fixed regex (go1.N.N, vN.N.N, GO-YYYY-NNNN+); anything else either
+      # fails the step (a version token: a bump must never be silently dropped) or is dropped and counted (a vuln id,
+      # with the step failing when a non-empty reachable report parses to zero valid ids). Tool output goes to a
+      # per-finding detail file that the `file` step fences and caps; it never reaches a title.
+      - name: Scan the toolchain, filippo.io/age and govulncheck
+        id: scan
+        working-directory: apps/keyward/host
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/keyward-watch"
+          rm -rf "$out"
+          mkdir -p "$out/findings"
+          n=0
+          add() { # add <title> <detail-file>
+            n=$((n + 1))
+            printf '%s\n' "$1" > "$out/findings/$n.title"
+            cp "$2" "$out/findings/$n.detail"
+          }
+          newer() { [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" == "$1" ]]; }
+          fetch() { curl -fsSL --proto =https --proto-redir =https --max-time 30 --retry 2 "$1" -o "$2"; }
+          GO_RE='^go1\.[0-9]+\.[0-9]+$'
+          MOD_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          OSV_RE='^GO-[0-9]{4}-[0-9]{4,}$'
+
+          pinned_go="go$(awk '$1 == "go" { print $2; exit }' go.mod)"
+          [[ "$pinned_go" =~ $GO_RE ]] || { echo "::error::go.mod carries no full go1.N.N toolchain line"; exit 1; }
+          pinned_age=$(awk '($1 == "require" && $2 == "filippo.io/age") { print $3; exit } $1 == "filippo.io/age" { print $2; exit }' go.mod)
+          [[ "$pinned_age" =~ $MOD_RE ]] || { echo "::error::go.mod carries no filippo.io/age vN.N.N requirement"; exit 1; }
+
+          # 1. Go: the newest stable patch of the pinned minor, or out of support when go.dev lists none.
+          fetch 'https://go.dev/dl/?mode=json' "$out/go-dl.json"
+          jq -e 'type == "array" and length > 0' "$out/go-dl.json" >/dev/null || { echo "::error::go.dev/dl JSON is not a non-empty array"; exit 1; }
+          minor="${pinned_go%.*}."
+          latest_go=$(jq -r --arg m "$minor" '[.[] | select(.stable == true) | .version | strings | select(startswith($m))] | first // ""' "$out/go-dl.json")
+          jq -r '[.[] | select(.stable == true) | .version | strings] | join(" ")' "$out/go-dl.json" | head -c 400 > "$out/go-detail.txt"
+          if [[ -z "$latest_go" ]]; then
+            add "keyward-host: pinned Go ${pinned_go} is out of support" "$out/go-detail.txt"
+          elif [[ ! "$latest_go" =~ $GO_RE ]]; then
+            echo "::error::go.dev lists a version for ${minor%.} that is not go1.N.N; refusing to use it"
+            exit 1
+          elif newer "$latest_go" "$pinned_go"; then
+            add "keyward-host: Go ${latest_go} is available (pinned ${pinned_go})" "$out/go-detail.txt"
+          fi
+
+          # 2. filippo.io/age from the module proxy.
+          fetch 'https://proxy.golang.org/filippo.io/age/@latest' "$out/age.json"
+          latest_age=$(jq -r '.Version // "" | strings' "$out/age.json")
+          [[ "$latest_age" =~ $MOD_RE ]] || { echo "::error::proxy.golang.org returned no vN.N.N for filippo.io/age"; exit 1; }
+          if newer "$latest_age" "$pinned_age"; then
+            printf 'filippo.io/age %s (pinned %s)\n' "$latest_age" "$pinned_age" > "$out/age-detail.txt"
+            add "keyward-host: filippo.io/age ${latest_age} is available (pinned ${pinned_age})" "$out/age-detail.txt"
+          fi
+
+          # 3. govulncheck, symbol mode, per arch. JSON mode exits 0 whatever it finds, so any non-zero rc is a
+          # tool error. A reachable finding is one whose trace reaches a function.
+          : > "$out/osv-raw.txt"
+          for arch in amd64 arm64; do
+            rc=0
+            GOOS=linux GOARCH="$arch" go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -scan symbol -format json ./... \
+              > "$out/vuln-$arch.json" 2> "$out/vuln-$arch.err" || rc=$?
+            if [[ "$rc" -ne 0 ]]; then
+              echo "::error::govulncheck linux/$arch exited $rc"
+              tail -c 2000 "$out/vuln-$arch.err" | LC_ALL=C tr -d '\000-\010\013-\037\177' | sed 's/^::/ ::/'
+              exit 1
+            fi
+            jq -e -s 'any(.[]; type == "object" and has("config"))' "$out/vuln-$arch.json" >/dev/null 2>&1 \
+              || { echo "::error::govulncheck linux/$arch wrote no report"; exit 1; }
+            jq -r -s '.[] | select(type == "object" and has("finding")) | .finding
+                      | select(((.trace // [])[0].function // "") != "") | .osv | strings' "$out/vuln-$arch.json" \
+              | sed "s/\$/ $arch/" >> "$out/osv-raw.txt"
+          done
+          raw=$(cut -d' ' -f1 "$out/osv-raw.txt" | sort -u | grep -c . || true)
+          valid=0
+          dropped=0
+          while IFS= read -r id; do
+            [[ -n "$id" ]] || continue
+            if [[ ! "$id" =~ $OSV_RE ]]; then dropped=$((dropped + 1)); continue; fi
+            valid=$((valid + 1))
+            {
+              printf 'reachable on linux/%s\n' "$(awk -v i="$id" '$1 == i { print $2 }' "$out/osv-raw.txt" | sort -u | paste -sd, -)"
+              jq -r -s --arg id "$id" '[.[] | select(type == "object" and has("osv")) | .osv | select(.id == $id) | .summary | strings] | first // ""' \
+                "$out/vuln-amd64.json" "$out/vuln-arm64.json" | head -c 400
+            } > "$out/vuln-detail.txt"
+            add "keyward-host: govulncheck ${id} is reachable" "$out/vuln-detail.txt"
+          done < <(cut -d' ' -f1 "$out/osv-raw.txt" | sort -u)
+          if [[ "$raw" -gt 0 && "$valid" -eq 0 ]]; then
+            echo "::error::govulncheck reported $raw reachable finding(s) and none carries a GO-YYYY-NNNN id; refusing to report a clean run"
+            exit 1
+          fi
+          [[ "$dropped" -eq 0 ]] || echo "::warning::dropped $dropped reachable finding id(s) that are not GO-YYYY-NNNN"
+
+          echo "count=$n" >> "$GITHUB_OUTPUT"
+          printf 'keyward-host watch: %s finding(s); pinned %s, filippo.io/age %s\n' "$n" "$pinned_go" "$pinned_age" >> "$GITHUB_STEP_SUMMARY"
+
+      # Files only after `scan` completed: the default `success()` plus the explicit outcome check, never always().
+      # Fail-closed dedupe: an unreadable open-issue list fails the run (the heartbeat then checks in `error`) rather
+      # than filing a possible duplicate. There is no close path; the operator closes a bump issue.
+      - name: File keyward-host-bump issues (deduped)
+        id: file
+        if: ${{ success() && steps.scan.outcome == 'success' && steps.scan.outputs.count != '0' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/keyward-watch/findings"
+          shopt -s nullglob
+          findings=("$dir"/*.title)
+          [[ "${#findings[@]}" -gt 0 ]] || { echo "no findings to file"; exit 0; }
+          # One normalisation for both sides of the comparison: strip C0 controls, DEL, U+2028 and U+2029, then trim.
+          norm() {
+            printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177' \
+              | LC_ALL=C sed -e 's/\xe2\x80\xa8//g; s/\xe2\x80\xa9//g' -e 's/^[[:space:]]*//; s/[[:space:]]*$//'
+          }
+          gh label create keyward-host-bump --color B60205 --force \
+            --description "A keyward-host toolchain, dependency or vulnerability bump (each one is a git-data host replace)"
+          list_rc=0
+          # dedupe: fail-closed an unreadable open list must not file a possible duplicate; the red run pages via the heartbeat
+          existing=$(gh issue list --state open --label keyward-host-bump --limit 200 --json number,title) || list_rc=$?
+          if [[ "$list_rc" -ne 0 ]]; then
+            echo "::error::keyward-host watch: the open keyward-host-bump issue list could not be read (rc=$list_rc); nothing filed"
+            exit 1
+          fi
+          seen="$RUNNER_TEMP/keyward-watch/open-titles"
+          : > "$seen"
+          while IFS= read -r t; do norm "$t" >> "$seen"; printf '\n' >> "$seen"; done < <(jq -r '.[].title' <<<"$existing")
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          filed=0
+          mapfile -t ordered < <(printf '%s\n' "${findings[@]}" | sort -V)
+          for f in "${ordered[@]}"; do
+            title=$(norm "$(cat "$f")")
+            [[ -n "$title" ]] || continue
+            if grep -qxF -- "$title" "$seen"; then
+              echo "already open: $title"
+              continue
+            fi
+            body="${f%.title}.body"
+            {
+              printf 'Filed by scheduled-keyward-host-watch.yml (run %s).\n\n' "$run_url"
+              printf 'Every keyward-host bump is a git-data host replace (R2): rebuild the pinned binary, run the rung-2 rehearsal, then the prd replace. Runbook: knowledge-base/engineering/operations/runbooks/git-data-rung2-rehearsal.md.\n\n'
+              printf 'Tool output (untrusted, capped):\n\n```text\n'
+              LC_ALL=C tr -d '\000-\010\013-\037\177' < "${f%.title}.detail" | tr '`' "'" | sed 's/@/@\xe2\x80\x8b/g' | head -c 3000
+              printf '\n```\n'
+            } > "$body"
+            gh issue create --title "$title" --label keyward-host-bump --body-file "$body"
+            printf '%s\n' "$title" >> "$seen"
+            filed=$((filed + 1))
+          done
+          printf 'keyward-host watch: filed %s new issue(s)\n' "$filed" >> "$GITHUB_STEP_SUMMARY"
+
+  chain-probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Setup Go (go.mod version)
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: apps/keyward/host/go.mod
+          cache: false
+      - name: Live chain probe (D2)
+        run: |
+          set -euo pipefail
+          bash apps/keyward/host/live-probe.sh
+
+  heartbeat:
+    needs: [watch, chain-probe]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Sentry check-in (final)
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/sentry-heartbeat
+        with:
+          monitor-slug: scheduled-keyward-host-watch
+          # Allowlist: ok only when BOTH jobs succeeded; skipped, cancelled or failed checks in `error`.
+          status: ${{ needs.watch.result == 'success' && needs.chain-probe.result == 'success' && 'ok' || 'error' }}
+          sentry-ingest-domain: ${{ secrets.SENTRY_INGEST_DOMAIN }}
+          sentry-project-id: ${{ secrets.SENTRY_PROJECT_ID }}
+          sentry-public-key: ${{ secrets.SENTRY_PUBLIC_KEY }}
