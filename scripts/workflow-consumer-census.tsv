@@ -36,7 +36,7 @@ census	plugins/soleur/test/required-checks-merge-group-coverage.test.sh	live-tre
 census	plugins/soleur/test/reusable-release-caller-permissions.test.sh	live-tree: WF_DIR=$REPO_ROOT/.github/workflows, grep -rlE over it
 exclude	plugins/soleur/test/schedule-task-design.test.sh	string-literal: '.github/workflows/*.yml' is assert_contains needle text
 census	plugins/soleur/test/scripts-shard-runtime-coverage.test.sh	live-tree: grep -rlE over "$REPO_ROOT/.github/workflows"
-census	plugins/soleur/test/ship-battery-owed.test.sh	live-tree: CALLERS19 runs grep -rlE 'gate-or-skip|--token-only' over the live .github/workflows; its other workflow paths are in_fixture repos
+exclude	plugins/soleur/test/ship-battery-owed.test.sh	cost: 32076 ms, CI runs it (summed suite-durations; reads the live tree: CALLERS19 runs grep -rlE 'gate-or-skip|--token-only' over the live .github/workflows; its other workflow paths are in_fixture repos)
 exclude	plugins/soleur/test/ship-battery-refusal-wait.test.sh	fixture-only: workflows written only in infra_fixture repos (IW_WF, IW_CIYML); M29 mutates SUT text
 exclude	plugins/soleur/test/stock-preflight-coverage.test.ts	named-file: WORKFLOW is the one fixed .github/workflows/apply-web-platform-infra.yml; the uses: regex matches strings in it
 exclude	plugins/soleur/test/terraform-drift-tunnel-zone-authority.test.sh	named-file: WF=scheduled-terraform-drift.yml copied alone into lintroot

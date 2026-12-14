@@ -245,23 +245,24 @@ wcs_reap() {
 nfiles() { local d="$1" n=0 x; for x in "$d"/$2; do [[ -e "$x" ]] && n=$((n + 1)); done; printf '%s' "$n"; }
 # await_files <dir> <glob> <count> <ticks>: poll (0.1 s ticks) until at least <count> entries match.
 await_files() { local i=0; while (( $(nfiles "$1" "$2") < $3 && i < $4 )); do sleep 0.1; i=$((i + 1)); done; (( $(nfiles "$1" "$2") >= $3 )); }
-# s32_fixture <name>: 6 census rows (c1, c2 token; c3-c6 free) and 3 ci.yml readers (n1 token; n2, n3 free), all
-# unmeasured. Under the pool: chain=c1,c2,n1; c3-c6 and n2, n3 least-loaded over the 3 free workers; n3 is the last
+# s32_fixture <name>: 6 census rows (c1, c2 token; c3-c6 free) and 3 ci.yml readers (n1 token; n2, n3 free). The
+# token rows are priced 1000 ms each (three unmeasured 60000 ms chain rows exceed CENSUS_WALL_MS=142000, so n1 would
+# be cost-dropped); the free rows stay unmeasured (two per free worker, 120000). Under the pool: chain=c1,c2,n1; c3-c6 and n2, n3 least-loaded over the 3 free workers; n3 is the last
 # token-free row (PM1's target).
 s32_fixture() {
   pool_repo "$1"
-  pstub c1 census token -; pstub c2 census token -
+  pstub c1 census token 1000; pstub c2 census token 1000
   pstub c3 census free -; pstub c4 census free -; pstub c5 census free -; pstub c6 census free -
-  pstub n1 ci.yml token -; pstub n2 ci.yml free -; pstub n3 ci.yml free -
+  pstub n1 ci.yml token 1000; pstub n2 ci.yml free -; pstub n3 ci.yml free -
   pool_commit
 }
 S32_ALL="c1 c2 c3 c4 c5 c6 n1 n2 n3"
-# s42_fixture <name>: census chain c1 = 200000 ms; three ci.yml token readers in enumerate order N1 100000, N2 50000,
-# N3 60000. R1: N1 does not fit (300000 > 270000), N2 does (250000), N3 does not (310000).
+# s42_fixture <name>: census chain c1 = 100000 ms; three ci.yml token readers in enumerate order N1 50000, N2 30000,
+# N3 20000. R1 under CENSUS_WALL_MS=142000: N1 does not fit (150000), N2 does (130000), N3 does not (150000).
 s42_fixture() {
   pool_repo "$1"
-  pstub c1 census token 200000
-  pstub N1 ci.yml token 100000; pstub N2 ci.yml token 50000; pstub N3 ci.yml token 60000
+  pstub c1 census token 100000
+  pstub N1 ci.yml token 50000; pstub N2 ci.yml token 30000; pstub N3 ci.yml token 20000
   pool_commit
 }
 # The serial goldens: the origin/main selector's output (`--run`, no --jobs; it predates the flag) on s32_fixture,
@@ -511,7 +512,10 @@ if want S30; then mk_repo s30; assert_fixture_dir "$R"; mkdir -p "$R/tests/scrip
     printf 'SUITE_COMMAND\ttests/ut-a\tpython3\t-m\tunittest\t-v\ttests.scripts.test_a\n'
     printf 'SUITE_COMMAND\ttests/ut-b\tpython3\t-m\tunittest\ttests.scripts.test_b.C.test_x\n'
     printf 'SUITE_COMMAND\ttests/pt-c\tpython3\t-m\tpytest\ttests.scripts.test_c::t\n'
-  } >> "$R/enum.scripts"; commit_on_main s30
+  } >> "$R/enum.scripts"
+  # priced (1000 ms each) so R1 admission under CENSUS_WALL_MS=142000 cannot cost-drop a spelling this row asserts
+  printf 'tests/ut-a\t1000\tmeasured\ntests/ut-b\t1000\tmeasured\ntests/pt-c\t1000\tmeasured\n' >> "$R/scripts/suite-durations.tsv"
+  commit_on_main s30
   echo x >> "$R/.github/workflows/ci.yml"; commit_all s30b
   sel --base main; [[ "$RC" == 0 ]] \
     && grep -q '^WORKFLOW_CONSUMERS suite=tests/scripts/test_a.py workflow=ci.yml run=python3 -m unittest -v tests.scripts.test_a$' <<<"$OUT" \
@@ -719,18 +723,18 @@ if want S36; then pool_repo s36
   row "S36 a * row (first in selection order) starts only after every other suite has ended (the drain)" $v; fi
 # S38 (D4): --census-check adds census-wall beside the unchanged census-budget line (frozen from the origin/main
 # selector on the same fixtures).
-if want S38a; then pool_repo s38a; pstub c1 census token 270001; pool_commit
+if want S38a; then pool_repo s38a; pstub c1 census token 142001; pool_commit
   psel s38a --census-check
-  [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-budget total_ms=270001 limit_ms=450000 rows=1 unmeasured=0' \
-    && has 'WORKFLOW_CONSUMERS census-wall ms=270001 jobs=4 limit_ms=270000' \
-    && grep -q '^WORKFLOW_CONSUMERS census-wall-over-budget ms=270001 limit_ms=270000 (' <<<"$OUT" && ! grep -q 'census-check ok' <<<"$OUT"
-  row "S38a a 270001 ms census token chain -> census-wall ms=270001 jobs=4 limit_ms=270000, census-wall-over-budget, exit 2; census-budget line unchanged" $?; fi
+  [[ "$RC" == 2 ]] && has 'WORKFLOW_CONSUMERS census-budget total_ms=142001 limit_ms=450000 rows=1 unmeasured=0' \
+    && has 'WORKFLOW_CONSUMERS census-wall ms=142001 jobs=4 limit_ms=142000' \
+    && grep -q '^WORKFLOW_CONSUMERS census-wall-over-budget ms=142001 limit_ms=142000 (' <<<"$OUT" && ! grep -q 'census-check ok' <<<"$OUT"
+  row "S38a a 142001 ms census token chain -> census-wall ms=142001 jobs=4 limit_ms=142000, census-wall-over-budget, exit 2; census-budget line unchanged" $?; fi
 if want S38b; then pool_repo s38b; pstub c1 census token 1000; pool_commit
   psel s38b --census-check
   [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS census-budget total_ms=1000 limit_ms=450000 rows=1 unmeasured=0' \
-    && has 'WORKFLOW_CONSUMERS census-wall ms=1000 jobs=4 limit_ms=270000' && has 'WORKFLOW_CONSUMERS census-check ok rows=1' \
+    && has 'WORKFLOW_CONSUMERS census-wall ms=1000 jobs=4 limit_ms=142000' && has 'WORKFLOW_CONSUMERS census-check ok rows=1' \
     && ! grep -q 'census-wall-over-budget' <<<"$OUT"
-  row "S38b a 1000 ms census chain -> census-wall ms=1000 jobs=4 limit_ms=270000 and census-check ok (must-pass)" $?; fi
+  row "S38b a 1000 ms census chain -> census-wall ms=1000 jobs=4 limit_ms=142000 and census-check ok (must-pass)" $?; fi
 # S40 (Guard 4): 3 token-free stubs and 1 token stub record `<pid> <token>` and sleep. The kill fires on an EVENT (all
 # pid files present), as the lane's own group kill: GNU timeout reads SIGALRM as its own expiry.
 s40_fixture() {
@@ -803,13 +807,13 @@ if want S42; then s42_fixture s42
     && ! grep -q 'suite=tests/N[13]\.test\.sh workflow=ci\.yml run=' <<<"$OUT" \
     && grep -qx c1 "$R/ran.log" && grep -qx N2 "$R/ran.log" && ! grep -qx 'N[13]' "$R/ran.log"
   row "S42 R1 admission (pool): N1 and N3 print dropped ... reason=cost and never run, N2 still admitted, truncated remaining=2, selected=2, the census row runs" $?; fi
-# S42b (DP3): ci.yml (2 readers) has two 100000 ms token readers enumerated first; main-health-monitor.yml (1 reader,
-# so taken first) has one 30000 ms token reader enumerated last; census chain 150000. Take order admits the cheap
-# reader (180000) and drops both expensive ones; an enumerate-order walk admits e1 (250000) and drops the cheap one
-# (280000). The plan's 5000 ms cheap reader fits under both walks (255000), so it is 30000 here.
+# S42b (DP3): ci.yml (2 readers) has two 70000 ms token readers enumerated first; main-health-monitor.yml (1 reader,
+# so taken first) has one 15000 ms token reader enumerated last; census chain 60000; CENSUS_WALL_MS=142000. Take order
+# admits the cheap reader (75000) and drops both expensive ones (145000); an enumerate-order walk admits e1 (130000)
+# and drops the cheap one (145000). A 5000 ms cheap reader fits under both walks (135000), so PM19 would survive.
 if want S42b; then pool_repo s42b
-  pstub c1 census token 150000
-  pstub e1 ci.yml token 100000; pstub e2 ci.yml token 100000; pstub cheap main-health-monitor.yml token 30000
+  pstub c1 census token 60000
+  pstub e1 ci.yml token 70000; pstub e2 ci.yml token 70000; pstub cheap main-health-monitor.yml token 15000
   pool_commit ci.yml main-health-monitor.yml
   psel s42b --base main
   [[ "$RC" == 0 ]] && has 'WORKFLOW_CONSUMERS suite=tests/cheap.test.sh workflow=main-health-monitor.yml run=bash tests/cheap.test.sh' \

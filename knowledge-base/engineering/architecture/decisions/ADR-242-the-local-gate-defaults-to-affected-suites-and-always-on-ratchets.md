@@ -1288,6 +1288,10 @@ restated here.
   models `census-wall ms=157107` against a work sum of 448456 ms.
 - **`CENSUS_WALL_MS`.** It starts at 270000 = (900 s - 90 s of probes) / 3x. R10 lowers it to
   floor((900 - 90) / chain slowdown) x 1000 when a valid acceptance run measures a chain slowdown above 3x.
+  R12 (CTO ruling (C), 2026-12-14) replaces the numerator with the 720 s D5 bar: CENSUS_WALL_MS =
+  floor((720 - 90) / 4.42) x 1000 = 142000 (slowdown from acceptance run A2), and
+  `plugins/soleur/test/ship-battery-owed.test.sh` (32076 ms) moves to `exclude ... cost:`, leaving
+  `census-wall ms=125031`.
   TBD (Phase 4): the A1-A3 measurement table, the measured chain slowdown, and the final `CENSUS_WALL_MS` with its
   derivation and run ids.
 - **The selector suite's own price.** `scripts/suite-durations.tsv` prices `scripts/workflow-consumer-suites` with an

@@ -78,9 +78,9 @@ REGISTRY="scripts/workflow-consumer-census.tsv"
 IDIOM='WORKFLOWS_DIR|\.github/workflows($|[^/A-Za-z0-9_.-]|/($|[^A-Za-z0-9_]))'
 PROBE_TIMEOUT="${WORKFLOW_CONSUMERS_PROBE_TIMEOUT:-90}"
 CENSUS_BUDGET_MS=450000
-# The pooled-wall limit (D4, R10): (900 s bound - 90 s of probes) / a 3x local slowdown. R10 lowers it to the measured
-# chain slowdown recorded in ADR-242's #14136 amendment; it is never raised (a slower host gets a cost-exclude instead).
-CENSUS_WALL_MS=270000
+# The pooled-wall limit (D4, R10, R12): (720 s D5 bar - 90 s of probes) / the measured chain slowdown 4.42 (acceptance
+# run A2) = floor(630 / 4.42) s = 142000 ms. It is only ever lowered, never raised (a slower host gets a cost-exclude).
+CENSUS_WALL_MS=142000
 UNMEASURED_MS=60000
 GROUPS_ALL=(scripts bun webplat infra scripts-heavy)
 
