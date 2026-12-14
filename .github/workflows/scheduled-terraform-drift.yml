@@ -1257,7 +1257,7 @@ jobs:
             # Tier-B ssh-bridge) independently (one corrupt file must not hide the other)
             # and qualify Tier-B rows with `soleur-ssh-bridge/`. Kept to ONE physical line
             # inside the YAML block scalar.
-            python3 -c 'import json,os,sys; rows=[]; exec("for pfx,p in ((\"\",sys.argv[1]),(\"soleur-ssh-bridge/\",sys.argv[2])):\n if not os.path.isfile(p): continue\n try: d=json.load(open(p))\n except Exception: continue\n rows.extend((r.get(\"key\",\"?\"), pfx+r.get(\"config\",\"?\")) for r in d.get(\"stale\",[]))"); [print("  {}  in  {}".format(k,c)) for k,c in rows] if rows else sys.exit(1)' \
+            python3 -c 'import json,os,sys; rows=[]; exec("for pfx,p in ((\"\",sys.argv[1]),(\"soleur-ssh-bridge/\",sys.argv[2])):\n if not os.path.isfile(p): continue\n try:\n  d=json.load(open(p))\n  rows.extend((r.get(\"key\",\"?\"), pfx+r.get(\"config\",\"?\")) for r in d.get(\"stale\",[]))\n except Exception: continue"); [print("  {}  in  {}".format(k,c)) for k,c in rows] if rows else sys.exit(1)' \
               "${RUNNER_TEMP}/token-drift.json" "${RUNNER_TEMP}/ssh-token-drift.json" 2>/dev/null \
               || echo "  (verdict file unreadable — open the run for the key/config pairs)"
             echo "\`\`\`"

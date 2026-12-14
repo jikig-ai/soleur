@@ -3477,6 +3477,7 @@ fi
 
 # S-SSH-5f: DEAD issue body renders Tier-B soleur-ssh-bridge/prd stale rows even if Tier-A token-drift.json is corrupt.
 _dead_py=$(grep -m1 "soleur-ssh-bridge/" <<<"$(strip_comments "$DEAD_ISSUE_RUN")")
+_dead_py="${_dead_py%\\}"
 _dd="$TMP/ssh_dead_issue_$$"; mkdir -p "$_dd"
 printf '{truncated' > "$_dd/token-drift.json"
 printf '{"stale":[{"key":"CI_SSH_ACCESS_TOKEN_ID","config":"prd"}]}' > "$_dd/ssh-token-drift.json"
