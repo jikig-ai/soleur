@@ -32,6 +32,7 @@ import {
   adminRequest,
   baseUrl,
   exitCodeFor,
+  gitEnv,
   keywardHome,
   loadPrivateKey,
   run,
@@ -43,6 +44,9 @@ import {
 import { sha256Hex } from "../worker/src/crypto.js";
 import { LABELS } from "../worker/src/config.js";
 import { LABEL_RE } from "../worker/src/policy.js";
+
+// The CLI's exit-code mapping (re-exported so the suite pins the table this entry point exits with).
+export { exitCodeFor };
 
 export const PIN_PATH = "apps/keyward/host/keyward-host.sha256";
 export const IDENTITY_ENTRY = "keyward/age-identity";
@@ -89,10 +93,12 @@ export function parseWindowLineArgs(argv: string[]): Opts {
   return { label, pin: noPin ? null : (pinRaw as string), commit };
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
 /** The flags keyward's own status record calls for. Throws on an error entry or a shape it cannot read. */
-export function decideFlags(status: any, label: string): { expectKek: boolean; discard: boolean } {
-  if (status === null || typeof status !== "object" || !Array.isArray(status.labels)) throw new AdminError("status has no labels list: cannot decide the window flags; nothing printed");
-  const entries = status.labels.filter((l: any) => l?.label === label);
+export function decideFlags(status: unknown, label: string): { expectKek: boolean; discard: boolean } {
+  if (!isRecord(status) || !Array.isArray(status.labels)) throw new AdminError("status has no labels list: cannot decide the window flags; nothing printed");
+  const entries = (status.labels as unknown[]).filter((l) => isRecord(l) && l.label === label) as Record<string, unknown>[];
   if (entries.length > 1) throw new AdminError(`status lists ${label} more than once: stop; nothing printed`);
   const entry = entries[0];
   if (entry === undefined) return { expectKek: false, discard: false }; // never enrolled: no KEK, no recovery
@@ -102,7 +108,7 @@ export function decideFlags(status: any, label: string): { expectKek: boolean; d
   const rec = entry.recovery;
   let discard = false;
   if (rec !== null && rec !== undefined) {
-    if (typeof rec !== "object" || typeof rec.acked !== "boolean") throw new AdminError(`status for ${label} has an unreadable recovery record: stop; nothing printed`);
+    if (!isRecord(rec) || typeof rec.acked !== "boolean") throw new AdminError(`status for ${label} has an unreadable recovery record: stop; nothing printed`);
     discard = rec.acked === false;
   }
   return { expectKek: entry.has_kek, discard };
@@ -120,7 +126,8 @@ export function windowLine(o: Opts, flags: { expectKek: boolean; discard: boolea
 }
 
 export type Deps = {
-  request: (op: string, fields: Record<string, unknown>) => Promise<any>; // a signed admin request
+  // The one remote call: a signed `status` with no operation argument, so no other verb (window above all) is reachable.
+  status: () => Promise<unknown>;
   run: Runner; // git and the identity pipe
   passCmd: string;
   ageKeygenCmd: string;
@@ -128,14 +135,18 @@ export type Deps = {
   err: (s: string) => void;
 };
 
+// git reads the checkout this runs in: inherited GIT_* variables are dropped (keyward-admin's gitEnv) and a
+// repo-local fsmonitor hook is never consulted (the keyward-admin deploy checks do the same).
+const git = (d: Pick<Deps, "run">, args: string[]) => d.run("git", ["-c", "core.fsmonitor=false", ...args], { capture: true, env: gitEnv() });
+
 /** D4: the commit is on origin/main and its pinned recipient_sha256 is the operator's own identity's. */
 export async function checkCommitRecipient(commit: string, d: Pick<Deps, "run" | "passCmd" | "ageKeygenCmd" | "err">): Promise<void> {
-  const anc = d.run("git", ["merge-base", "--is-ancestor", commit, "origin/main"], { capture: true });
+  const anc = git(d, ["merge-base", "--is-ancestor", commit, "origin/main"]);
   if (anc.status !== 0)
     throw new AdminError(
       `commit ${commit} is not on origin/main (git merge-base rc=${anc.status}): run \`git fetch origin main\` and retry with the sha the replace job printed; nothing printed`,
     );
-  const show = d.run("git", ["show", `${commit}:${PIN_PATH}`], { capture: true });
+  const show = git(d, ["show", `${commit}:${PIN_PATH}`]);
   if (show.status !== 0) throw new AdminError(`could not read ${PIN_PATH} at ${commit}; nothing printed`);
   const pinned = show.stdout
     .split("\n")
@@ -159,9 +170,10 @@ export async function checkCommitRecipient(commit: string, d: Pick<Deps, "run" |
 /** Decide and print the window line. Sends exactly one request, `status`. */
 export async function windowLineCore(o: Opts, d: Deps): Promise<string> {
   if (o.commit !== null) await checkCommitRecipient(o.commit, d);
-  const status = await d.request("status", {});
-  const flags = decideFlags(status, o.label);
-  if (status.global_lock !== null && status.global_lock !== undefined) d.err("keyward-window-line: warning: keyward is globally locked; keyward-admin arm must run before the window line will be accepted\n");
+  const status = await d.status();
+  const flags = decideFlags(status, o.label); // throws unless status is a record with a labels list
+  const lock = (status as Record<string, unknown>).global_lock;
+  if (lock !== null && lock !== undefined) d.err("keyward-window-line: warning: keyward is globally locked; keyward-admin arm must run before the window line will be accepted\n");
   if (flags.discard) d.err(`keyward-window-line: ${o.label} holds an unacknowledged recovery record; the line carries --discard-unacked-recovery, which lets the next enroll replace it\n`);
   const line = windowLine(o, flags);
   d.out(`${line}\n`);
@@ -170,9 +182,9 @@ export async function windowLineCore(o: Opts, d: Deps): Promise<string> {
 
 export function realDeps(): Deps {
   return {
-    request: async (op, fields) => {
+    status: async () => {
       const key = await loadPrivateKey(join(keywardHome(), ADMIN_KEY_FILES.full));
-      return withRotationHint(send(await adminRequest(op, fields, key)));
+      return withRotationHint(send(await adminRequest("status", {}, key)));
     },
     run,
     passCmd: "pass",

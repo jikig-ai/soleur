@@ -186,9 +186,10 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 562 -> 563 (#13917 slice 7, +1): NB-1, the walk's null-body arm (a bridge target whose block the walk cannot find). Exact: grep -cE '^\s*test\(' = 563.
 // 563 -> 567 (#13917 slice 8, +4): Guard 6 rows M6-1..M6-4 (memoText bounded by key characters held). Exact: grep -cE '^\s*test\(' = 567.
 // 567 -> 569 (#13917 Phase 9 item 2, +2): P5s (bare heredoc text after a `word.` is still a reach) and HT-1 (hclLexText passes hclText = true). Exact: grep -cE '^\s*test\(' = 569.
-// 569 -> 572 (keyward B-2 #13890, +3): Guard 7 rows GD7-1..GD7-3 (the git-data primary IPv4 is per-merge only). Exact: grep -cE '^\s*test\(' = 572.
-// 572 -> 573 (keyward B-2 #13890, +1 declared): the release-publish pin for the two pinned-release publishers (one looped test( line, two runtime tests). Exact: grep -cE '^\s*test\(' = 573.
-const TEST_FLOOR = 573;
+// 569 -> 571 (keyward B-2 #13890, +2): Guard 7 rows GD7-1 and GD7-2 (the git-data primary IPv4 is per-merge only). Exact: grep -cE '^\s*test\(' = 571.
+// 571 -> 572 (keyward B-2 #13890, +1 declared): the release-publish pin for the two pinned-release publishers (one looped test( line, two runtime tests). Exact: grep -cE '^\s*test\(' = 572.
+// (A GD7-3 plan-shape row was removed in review: its helper had no caller outside the row, so it checked only itself.)
+const TEST_FLOOR = 572;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -14870,18 +14871,6 @@ function gitDataPrimaryIpViolations(t: GitDataIpTree): string[] {
   if (!/\bterraform\b[^\n]*\boutput -raw git_data_primary_ipv4\b/.test(summary)) v.push("the per-merge summary does not print git_data_primary_ipv4");
   return v;
 }
-/** Guard 7 plan shape over a `terraform show -json` plan: the IP is created (or already a no-op) and the server is absent or no-op. */
-function gitDataMergePlanShape(plan: { resource_changes?: Array<{ address?: string; change?: { actions?: string[] } }> }): string[] {
-  const v: string[] = [];
-  const rc = Array.isArray(plan.resource_changes) ? plan.resource_changes : null;
-  if (!rc) return ["plan has no resource_changes array"];
-  const acts = (addr: string) => rc.filter((r) => r.address === addr).map((r) => (r.change?.actions ?? []).join(","));
-  const ip = acts(GIT_DATA_IP);
-  if (ip.length !== 1 || !["create", "no-op"].includes(ip[0])) v.push(`${GIT_DATA_IP} actions ${JSON.stringify(ip)} (want one create or no-op)`);
-  for (const a of acts("hcloud_server.git_data")) if (a !== "no-op") v.push(`hcloud_server.git_data planned ${a}`);
-  return v;
-}
-
 describe("git-data primary IPv4: created per merge, never the server (keyward B-2 Guard 7, #13890)", () => {
   const tree: GitDataIpTree = {
     wf: readFileSync(WEB_PLATFORM_WORKFLOW, "utf8"),
@@ -14925,22 +14914,5 @@ describe("git-data primary IPv4: created per merge, never the server (keyward B-
       const got = gitDataPrimaryIpViolations({ ...tree, ...patch });
       expect([name, got.some((m) => want.test(m))], `${name}: ${JSON.stringify(got)}`).toEqual([name, true]);
     }
-  });
-
-  test("GD7-3: plan shape — the server under no-op passes; any server action is RED; the IP must be created or a no-op", () => {
-    const plan = (server: string[] | null, ip: string[] | null = ["create"]) => ({
-      resource_changes: [
-        ...(ip ? [{ address: GIT_DATA_IP, change: { actions: ip } }] : []),
-        ...(server ? [{ address: "hcloud_server.git_data", change: { actions: server } }] : []),
-      ],
-    });
-    expect(gitDataMergePlanShape(plan(["no-op"]))).toEqual([]);
-    expect(gitDataMergePlanShape(plan(null))).toEqual([]);
-    expect(gitDataMergePlanShape(plan(["no-op"], ["no-op"]))).toEqual([]);
-    expect(gitDataMergePlanShape(plan(["update"]))).toEqual(["hcloud_server.git_data planned update"]);
-    expect(gitDataMergePlanShape(plan(["delete", "create"]))).toEqual(["hcloud_server.git_data planned delete,create"]);
-    expect(gitDataMergePlanShape(plan(["no-op"], null))[0]).toMatch(/want one create or no-op/);
-    expect(gitDataMergePlanShape(plan(["no-op"], ["delete"]))[0]).toMatch(/want one create or no-op/);
-    expect(gitDataMergePlanShape({})).toEqual(["plan has no resource_changes array"]);
   });
 });

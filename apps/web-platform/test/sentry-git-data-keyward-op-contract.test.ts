@@ -145,6 +145,35 @@ export function emitCalls(code: string): EmitCall[] {
   }));
 }
 
+/** A jq object key set to a string literal: `key: "value"` as its own member (after `{` or `,`, before `,` or `}`). */
+const jqMember = (key: string, value: string) => new RegExp(String.raw`(?:^|[{,])\s*${key}:\s*"${value}"\s*(?=[,}])`);
+const STAGE_MEMBER = jqMember("stage", UNPAIRED_STAGE);
+const LABEL_MEMBER = jqMember("label", "prd");
+
+/**
+ * The unpaired-replace event bodies (T4(ii), R1): the single-quoted jq object filters that set
+ * `stage: "keyward_unpaired_replace"`. The Sentry body carries stage and label inside `tags: {…}` (the
+ * rule's tagged_event filters read tags); the Better Stack body carries them at top level. Both are
+ * required, and every body that names the stage also names `label: "prd"` in the same object.
+ * Throws (via expect) on any deviation, so it runs on mutated copies too.
+ */
+export function assertUnpairedEmit(code: string): void {
+  const objects = [...code.matchAll(/'(\{[^']*\})'/g)].map((m) => {
+    const tags = /\btags:\s*\{([^{}]*)\}/.exec(m[1])?.[1] ?? null;
+    return { tags, top: m[1].replace(/\btags:\s*\{[^{}]*\}/, "") };
+  });
+  const bodies = objects.filter((o) => STAGE_MEMBER.test(o.top) || (o.tags !== null && STAGE_MEMBER.test(o.tags)));
+  expect(bodies.length, `no jq event body sets stage "${UNPAIRED_STAGE}"`).toBeGreaterThan(0);
+  const sentry = bodies.filter((o) => o.tags !== null && STAGE_MEMBER.test(o.tags) && LABEL_MEMBER.test(o.tags));
+  expect(sentry.length, `no Sentry body with tags {stage: "${UNPAIRED_STAGE}", label: "prd"}`).toBe(1);
+  const betterStack = bodies.filter((o) => o.tags === null && STAGE_MEMBER.test(o.top) && LABEL_MEMBER.test(o.top));
+  expect(betterStack.length, `no Better Stack body with top-level stage "${UNPAIRED_STAGE}" and label "prd"`).toBe(1);
+  for (const o of bodies) {
+    const where = o.tags !== null && STAGE_MEMBER.test(o.tags) ? o.tags : o.top;
+    expect(LABEL_MEMBER.test(where), `a body sets stage "${UNPAIRED_STAGE}" without label "prd" beside it`).toBe(true);
+  }
+}
+
 function ruleBlock(src: string, label: string): string {
   return src.match(new RegExp(`resource\\s+"sentry_alert"\\s+"${label}"\\s*\\{[\\s\\S]*?\\n\\}(?:\\n|$)`))?.[0] ?? "";
 }
@@ -297,9 +326,7 @@ describe("git-data keyward rules: emitter reconciliation (T10, D5)", () => {
   });
 
   it("the preconditions lib emits keyward_unpaired_replace with label=prd (T4(ii), R1)", () => {
-    const code = emitter(EMITTERS.preconditions);
-    expect(code).toMatch(new RegExp(String.raw`\bstage\b[^\n]{0,40}\b${UNPAIRED_STAGE}\b`));
-    expect(code).toMatch(/\blabel\b[^\n]{0,40}\bprd\b/);
+    assertUnpairedEmit(emitter(EMITTERS.preconditions));
   });
 });
 
@@ -368,13 +395,41 @@ describe("negative controls", () => {
     expect(() => assertKeywardRule(nopage, "git_data_keyward")).toThrow();
   });
 
+  it("assertUnpairedEmit passes the live lib and throws when stage or label leaves either event body", () => {
+    const raw = read(EMITTERS.preconditions);
+    expect(() => assertUnpairedEmit(shellCode(raw))).not.toThrow();
+    const SENTRY = `{stage: "${UNPAIRED_STAGE}", label: "prd", `;
+    const BS = `, stage: "${UNPAIRED_STAGE}", label: "prd", `;
+    const once = (from: string, to: string) => {
+      expect([from, raw.split(from).length - 1]).toEqual([from, 1]);
+      return raw.replace(from, () => to);
+    };
+    const rows: Array<[string, string]> = [
+      ["label dropped from the Sentry tags", once(SENTRY, `{stage: "${UNPAIRED_STAGE}", `)],
+      ["label dropped from the Better Stack body", once(BS, `, stage: "${UNPAIRED_STAGE}", `)],
+      ["label prd -> rehearsal in the Sentry tags", once(SENTRY, `{stage: "${UNPAIRED_STAGE}", label: "rehearsal", `)],
+      ["stage dropped from the Sentry tags", once(SENTRY, `{label: "prd", `)],
+      ["stage dropped from the Better Stack body", once(BS, `, label: "prd", `)],
+      ["both keys dropped everywhere", raw.replaceAll(`stage: "${UNPAIRED_STAGE}", label: "prd", `, "")],
+      ["the bodies only in comments", raw.replace(/^(\s*)('\{message:[^\n]*)$/gm, "$1# $2")],
+    ];
+    for (const [name, mutated] of rows) {
+      expect(mutated, `${name}: the mutation changed nothing`).not.toBe(raw);
+      expect(() => assertUnpairedEmit(shellCode(mutated)), name).toThrow();
+    }
+  });
+
   it("emitCalls resolves a variable stage token and refuses an unassigned one", () => {
     const code = shellCode('_s=luks_reopen_ok\n[ x ] && _s="luks_reopen_fallback"\ngit-data-emit "m" "$_s" info "" \\\n  "label=$KEYWARD_LABEL"\n');
     const [c] = emitCalls(code);
     expect(c.stages.sort()).toEqual(["luks_reopen_fallback", "luks_reopen_ok"]);
     expect(c.args).toMatch(/label=/);
     expect(emitCalls('git-data-emit "m" "$NOPE" info ""')[0].stages).toEqual([]);
-    expect(emitCalls('# git-data-emit "m" keyward_enroll error ""'.replace(/^#.*$/, ""))).toEqual([]);
+    // An indented comment line that WOULD read as a call (the `;` puts git-data-emit at command position):
+    // raw, the extractor sees it; through shellCode, it is gone.
+    const commented = '    # was: true; git-data-emit "m" keyward_enroll error ""\n';
+    expect(emitCalls(commented).map((c) => c.stageToken)).toEqual(["keyward_enroll"]);
+    expect(emitCalls(shellCode(commented))).toEqual([]);
     // A mention inside a diagnostic string is not a call; an unquoted message is not the documented shape.
     expect(emitCalls(`  *) printf '%s\\n' "git-data-emit rc=$1 after a successful reopen" >&2 ;;`)).toEqual([]);
     expect(emitCalls("git-data-emit msg keyward_enroll error")).toEqual([]);

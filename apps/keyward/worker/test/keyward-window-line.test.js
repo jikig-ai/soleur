@@ -2,12 +2,22 @@
 // Every key and identity here is minted per run in a temp dir; nothing reads $KEYWARD_HOME,
 // ~/.config/keyward or a real password-manager entry.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AdminError, UsageError, adminRequest, run as realRun } from "../../bin/keyward-admin.ts";
-import { WINDOW_MINUTES, checkCommitRecipient, decideFlags, main, parseWindowLineArgs, windowLine, windowLineCore } from "../../bin/keyward-window-line.ts";
+import { AdminError, AdminRefusal, UsageError, adminRequest, run as realRun } from "../../bin/keyward-admin.ts";
+import {
+  WINDOW_MINUTES,
+  checkCommitRecipient,
+  decideFlags,
+  exitCodeFor,
+  main,
+  parseWindowLineArgs,
+  realDeps,
+  windowLine,
+  windowLineCore,
+} from "../../bin/keyward-window-line.ts";
 import { ADMIN_KEYS, ORIGIN } from "../src/config.js";
 import { sha256Hex } from "../src/crypto.js";
 import { call, captureFetch, enroll, genKey, installAdminKeys, makeEnv, openWindow } from "./helpers.js";
@@ -30,8 +40,9 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-// The Worker round-trip: every op the helper asks for is signed with a per-run admin key and
-// served by the in-memory Worker; `ops` records what was requested.
+// The Worker round-trip: every op is signed with a per-run admin key and served by the in-memory
+// Worker; `ops` records what was requested. The helper is handed only `status` (Deps has no other
+// remote call); `request` is the test's own reach into keyward for fixtures and before/after reads.
 function viaWorker(env, admin) {
   const ops = [];
   const request = async (op, fields) => {
@@ -40,19 +51,22 @@ function viaWorker(env, admin) {
     if (r.status !== 200) throw new AdminError(`${op} ${r.status} ${r.text}`);
     return r.json;
   };
-  return { ops, request };
+  return { ops, request, status: () => request("status", {}) };
 }
 
 function stubRunner({ ancestor = 0, show = { status: 0, stdout: "" }, pipe = { status: 0, stdout: "" } } = {}) {
   const calls = [];
-  const runner = (cmd, args) => {
+  const opts = [];
+  const runner = (cmd, args, o) => {
     calls.push([cmd, ...args]);
-    if (cmd === "git" && args[0] === "merge-base") return { status: ancestor, stdout: "" };
-    if (cmd === "git" && args[0] === "show") return show;
+    opts.push(o);
+    const sub = cmd === "git" ? args[args.indexOf("core.fsmonitor=false") + 1] : undefined;
+    if (cmd === "git" && sub === "merge-base") return { status: ancestor, stdout: "" };
+    if (cmd === "git" && sub === "show") return show;
     if (cmd === "bash") return pipe;
     return { status: 127, stdout: "" };
   };
-  return { calls, runner };
+  return { calls, opts, runner };
 }
 
 function deps(over = {}) {
@@ -62,7 +76,7 @@ function deps(over = {}) {
     outBuf,
     errBuf,
     d: {
-      request: async () => {
+      status: async () => {
         throw new Error("no request expected");
       },
       run: stubRunner().runner,
@@ -141,7 +155,7 @@ describe("through the in-memory Worker: only status is ever requested", () => {
     const env = makeEnv();
     const admin = await installAdminKeys();
     const w = viaWorker(env, admin);
-    const { d, outBuf } = deps({ request: w.request });
+    const { d, outBuf } = deps({ status: w.status });
     const line = await windowLineCore({ label: "rehearsal", pin: null, commit: null }, d);
     expect(line).toBe("bun apps/keyward/bin/keyward-admin.ts window --label rehearsal --minutes 30 --no-pin");
     expect(outBuf).toEqual([`${line}\n`]);
@@ -156,7 +170,7 @@ describe("through the in-memory Worker: only status is ever requested", () => {
     const w = viaWorker(env, admin);
     const before = (await w.request("status", {})).labels.find((l) => l.label === "prd");
     w.ops.length = 0;
-    const { d, outBuf, errBuf } = deps({ request: w.request });
+    const { d, outBuf, errBuf } = deps({ status: w.status });
     const line = await windowLineCore({ label: "prd", pin: IP, commit: null }, d);
     expect(line).toBe(`bun apps/keyward/bin/keyward-admin.ts window --label prd --minutes 30 --expect-kek --discard-unacked-recovery --pin-ipv4 ${IP}`);
     expect(outBuf).toEqual([`${line}\n`]);
@@ -168,18 +182,11 @@ describe("through the in-memory Worker: only status is ever requested", () => {
   });
 
   test("an error entry: refused, nothing on stdout", async () => {
-    const { d, outBuf } = deps({ request: async () => ({ global_lock: null, labels: [{ label: "prd", error: "unreachable" }] }) });
+    const { d, outBuf } = deps({ status: async () => ({ global_lock: null, labels: [{ label: "prd", error: "unreachable" }] }) });
     await expect(windowLineCore({ label: "prd", pin: IP, commit: null }, d)).rejects.toThrow(/error entry/);
     expect(outBuf).toEqual([]);
   });
 
-  test("main: a usage error sends nothing", async () => {
-    const ops = [];
-    const { d, outBuf } = deps({ request: async (op) => (ops.push(op), { labels: [] }) });
-    await expect(main(["--label", "prd", "--pin-ipv4", IP], d)).rejects.toThrow(UsageError);
-    expect(ops).toEqual([]);
-    expect(outBuf).toEqual([]);
-  });
 });
 
 describe("D4: --commit checks the pinned recipient against the operator's identity", () => {
@@ -187,13 +194,14 @@ describe("D4: --commit checks the pinned recipient against the operator's identi
     const r = fakeRecipient(1);
     const st = stubRunner({ show: { status: 0, stdout: pinText(await sha256Hex(r)) }, pipe: { status: 0, stdout: `${r}\n` } });
     const ops = [];
-    const { d, outBuf } = deps({ run: st.runner, request: async (op) => (ops.push(op), { global_lock: null, labels: [] }) });
+    const { d, outBuf } = deps({ run: st.runner, status: async () => (ops.push("status"), { global_lock: null, labels: [] }) });
     const line = await windowLineCore({ label: "prd", pin: IP, commit: SHA }, d);
     expect(line).toBe(`bun apps/keyward/bin/keyward-admin.ts window --label prd --minutes 30 --pin-ipv4 ${IP}`);
     expect(outBuf).toEqual([`${line}\n`]);
     expect(ops).toEqual(["status"]);
-    expect(st.calls[0]).toEqual(["git", "merge-base", "--is-ancestor", SHA, "origin/main"]);
-    expect(st.calls[1]).toEqual(["git", "show", `${SHA}:apps/keyward/host/keyward-host.sha256`]);
+    // git runs with no fsmonitor hook and no inherited GIT_* variable (keyward-admin's gitEnv).
+    expect(st.calls[0]).toEqual(["git", "-c", "core.fsmonitor=false", "merge-base", "--is-ancestor", SHA, "origin/main"]);
+    expect(st.calls[1]).toEqual(["git", "-c", "core.fsmonitor=false", "show", `${SHA}:apps/keyward/host/keyward-host.sha256`]);
     // The identity never appears on an argument list: only the entry name and the two command names.
     expect(st.calls[2].slice(0, 2)).toEqual(["bash", "-c"]);
     expect(st.calls[2].slice(3)).toEqual(["bash", "pass", "age-keygen", "keyward/age-identity"]);
@@ -204,7 +212,7 @@ describe("D4: --commit checks the pinned recipient against the operator's identi
     const mine = await sha256Hex(fakeRecipient(2));
     const st = stubRunner({ show: { status: 0, stdout: pinText(pinned) }, pipe: { status: 0, stdout: fakeRecipient(2) } });
     const ops = [];
-    const { d, outBuf, errBuf } = deps({ run: st.runner, request: async (op) => (ops.push(op), { labels: [] }) });
+    const { d, outBuf, errBuf } = deps({ run: st.runner, status: async () => (ops.push("status"), { labels: [] }) });
     await expect(windowLineCore({ label: "prd", pin: IP, commit: SHA }, d)).rejects.toThrow(/not your identity/);
     expect(errBuf.join("")).toContain(pinned);
     expect(errBuf.join("")).toContain(mine);
@@ -223,7 +231,7 @@ describe("D4: --commit checks the pinned recipient against the operator's identi
   ])("refused: %s", async (_name, stub, re) => {
     const st = stubRunner(stub);
     const ops = [];
-    const { d, outBuf } = deps({ run: st.runner, request: async (op) => (ops.push(op), { labels: [] }) });
+    const { d, outBuf } = deps({ run: st.runner, status: async () => (ops.push("status"), { labels: [] }) });
     await expect(windowLineCore({ label: "prd", pin: IP, commit: SHA }, d)).rejects.toThrow(re);
     expect(outBuf).toEqual([]);
     expect(ops).toEqual([]);
@@ -246,5 +254,124 @@ describe("D4: --commit checks the pinned recipient against the operator's identi
     const wrong = stubRunner({ show: { status: 0, stdout: pinText(await sha256Hex(fakeRecipient(3))) } });
     const runner2 = (cmd, args, opts) => (cmd === "bash" ? realRun(cmd, args, opts) : wrong.runner(cmd, args, opts));
     await expect(checkCommitRecipient(SHA, { run: runner2, passCmd: fakePass, ageKeygenCmd: "age-keygen", err: () => {} })).rejects.toThrow(/not your identity/);
+  });
+});
+
+// process.env scoped to one call: each var set (or deleted, for undefined) while fn runs, then restored.
+async function withProcessEnv(vars, fn) {
+  const before = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  const put = (k, v) => (v === undefined ? delete process.env[k] : (process.env[k] = v));
+  for (const [k, v] of Object.entries(vars)) put(k, v);
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of Object.entries(before)) put(k, v);
+  }
+}
+const caught = (p) => p.then(
+  () => null,
+  (e) => e,
+);
+
+describe("git runs with keyward-admin's sanitized environment (K5.6)", () => {
+  test("no inherited GIT_* variable reaches git; the identity pipe is not a git call", async () => {
+    const r = fakeRecipient(1);
+    const st = stubRunner({ show: { status: 0, stdout: pinText(await sha256Hex(r)) }, pipe: { status: 0, stdout: `${r}\n` } });
+    await withProcessEnv({ GIT_INDEX_FILE: join(dir, "elsewhere.index"), GIT_DIR: join(dir, "elsewhere.git") }, () =>
+      checkCommitRecipient(SHA, { run: st.runner, passCmd: "pass", ageKeygenCmd: "age-keygen", err: () => {} }),
+    );
+    const gitOpts = st.opts.filter((_, i) => st.calls[i][0] === "git");
+    expect(gitOpts).toHaveLength(2);
+    for (const o of gitOpts) {
+      expect(o.capture).toBe(true);
+      expect(Object.keys(o.env).filter((k) => k.startsWith("GIT_"))).toEqual([]);
+      expect(o.env.PATH).toBe(process.env.PATH); // the rest of the environment is kept
+    }
+  });
+});
+
+describe("main", () => {
+  // K5.1: the real wiring. realDeps() signs status with admin-full.key from a per-run KEYWARD_HOME (the key
+  // is installAdminKeys' per-run pair), and fetch is routed to the in-memory Worker. The only path is status.
+  test("realDeps: one signed status from a per-run KEYWARD_HOME, served by the in-memory Worker; no other request path", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    const home = join(dir, "home");
+    mkdirSync(home, { mode: 0o700 });
+    const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", admin.full.privateKey));
+    writeFileSync(join(home, "admin-full.key"), `${Buffer.from(pkcs8).toString("base64")}\n`, { mode: 0o600 });
+    const paths = [];
+    const prev = globalThis.fetch; // captureFetch's stub: the Worker's own telemetry lands there, never the network
+    globalThis.fetch = async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      if (!req.url.startsWith(`${ORIGIN}/`)) return prev(input, init);
+      paths.push(`${req.method} ${new URL(req.url).pathname}`);
+      const r = await call(env, req);
+      return new Response(r.text, { status: r.status, headers: { "content-type": "application/json" } });
+    };
+    const out = [];
+    let rc;
+    try {
+      rc = await withProcessEnv({ KEYWARD_HOME: home, KEYWARD_URL: undefined }, () =>
+        main(["--label", "rehearsal", "--no-pin"], { ...realDeps(), out: (s) => out.push(s), err: () => {} }),
+      );
+    } finally {
+      globalThis.fetch = prev;
+    }
+    expect(rc).toBe(0);
+    expect(paths).toEqual(["POST /v1/admin/status"]);
+    expect(out).toEqual(["bun apps/keyward/bin/keyward-admin.ts window --label rehearsal --minutes 30 --no-pin\n"]);
+    // Deps carries no generic request: status is the one remote call it can make.
+    expect(Object.keys(realDeps()).sort()).toEqual(["ageKeygenCmd", "err", "out", "passCmd", "run", "status"]);
+  });
+
+  test("main: a usage error sends nothing", async () => {
+    const ops = [];
+    const { d, outBuf } = deps({ status: async () => (ops.push("status"), { labels: [] }) });
+    await expect(main(["--label", "prd", "--pin-ipv4", IP], d)).rejects.toThrow(UsageError);
+    expect(ops).toEqual([]);
+    expect(outBuf).toEqual([]);
+  });
+
+  // K5.2: a KEYWARD_URL other than the committed ORIGIN is refused before any key, git call or request.
+  test("a non-allowlisted KEYWARD_URL throws and sends no request (realDeps and stubbed deps)", async () => {
+    const bad = { KEYWARD_URL: "https://keyward.example.invalid", KEYWARD_HOME: join(dir, "no-home") };
+    const e1 = await withProcessEnv(bad, () => caught(main(["--label", "rehearsal", "--no-pin"], { ...realDeps(), out: () => {}, err: () => {} })));
+    expect(e1).toBeInstanceOf(AdminError);
+    expect(e1.message).toMatch(/differs from the committed ORIGIN/);
+    expect(exitCodeFor(e1)).toBe(1);
+    expect(cap.sent).toEqual([]); // nothing reached fetch at all
+    const ops = [];
+    const st = stubRunner();
+    const { d, outBuf } = deps({ run: st.runner, status: async () => (ops.push("status"), { labels: [] }) });
+    const e2 = await withProcessEnv(bad, () => caught(main(["--label", "prd", "--pin-ipv4", IP, "--commit", SHA], d)));
+    expect(e2.message).toMatch(/differs from the committed ORIGIN/);
+    expect(ops).toEqual([]);
+    expect(st.calls).toEqual([]); // not even the --commit git checks
+    expect(outBuf).toEqual([]);
+  });
+
+  // K5.2: the exit-code table, on errors main itself throws.
+  test.each([
+    ["AdminRefusal (keyward refused status)", () => deps({ status: async () => Promise.reject(new AdminRefusal(403, "locked")) }).d, ["--label", "rehearsal", "--no-pin"], 3],
+    ["UsageError (bad command line)", () => deps().d, ["--label", "prd", "--pin-ipv4", IP], 64],
+    ["AdminError (an error entry in status)", () => deps({ status: async () => ({ labels: [{ label: "rehearsal", error: "unreachable" }] }) }).d, ["--label", "rehearsal", "--no-pin"], 1],
+    ["any other error", () => deps({ status: async () => Promise.reject(new TypeError("boom")) }).d, ["--label", "rehearsal", "--no-pin"], 1],
+  ])("exit code: %s -> %d", async (_name, mk, argv, rc) => {
+    const e = await withProcessEnv({ KEYWARD_URL: undefined }, () => caught(main(argv, mk())));
+    expect(e).not.toBeNull();
+    expect(exitCodeFor(e)).toBe(rc);
+  });
+
+  test("the CLI process exits 64 on a usage error, before any key read or request", () => {
+    const cli = join(import.meta.dir, "../../bin/keyward-window-line.ts");
+    const r = spawnSync(process.execPath, [cli, "--label", "prd", "--pin-ipv4", IP], {
+      cwd: dir,
+      env: { PATH: process.env.PATH, HOME: dir, KEYWARD_HOME: join(dir, "no-home") },
+      encoding: "utf8",
+    });
+    expect(r.status).toBe(64);
+    expect(r.stderr).toContain("--commit <sha> is required for prd");
+    expect(r.stdout).toBe("");
   });
 });
