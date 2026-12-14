@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # watch-shard-balance-11564.sh — weekly ADVISORY drift probe for the shard
-# manifests (#11564, epic #11556). Samples suite-timings artifacts from the last
-# SAMPLE green merge_group ci.yml runs, asks
+# manifests (#11564, epic #11556). Scans up to SAMPLE*4 green merge_group
+# ci.yml runs until SAMPLE artifact-bearing runs are collected (skipping
+# docs-only runs, #14042), asks
 # scripts/regenerate-shard-manifest.py --drift-report (the measurement
 # authority — it alone implements the verdict exclusions and per-group artifact
-# filters) for fresh floor-row medians, stale measured prices and leg-balance rows, then thresholds the
+# filters) for fresh floor-row medians, stale measured prices, group shapes and leg-balance rows, then thresholds the
 # findings and manages ONE watch-owned tracker issue:
 #   `ci-shard-balance-watch: manifest drift findings`
 # carrying the sentinel `<!-- shard-balance-watch:v1 drift=<sha1-of-ids> -->`.
@@ -54,6 +55,7 @@ ARTIFACT_NAME_RE='^suite-timings-(scripts|scripts-heavy)-[0-9]+$'
 FLOOR_DRIFT_BOUND_MS=300000
 LEG_DRIFT_RATIO=1.30
 SAMPLE=5
+SCAN_LIMIT=$((SAMPLE * 4))
 GEN="${WATCH_GEN:-scripts/regenerate-shard-manifest.py}"
 GH_REPO="${GH_REPO:-jikig-ai/soleur}"
 DRY_RUN=0; PRINT_REPORT=0
@@ -72,15 +74,16 @@ done
 WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/watch-shard-balance.XXXXXXXX")" || { echo "::error::cannot create scratch dir" >&2; exit 3; }
 trap 'rm -rf "$WORK"' EXIT
 
-# ---- (1) sample: last SAMPLE green merge_group runs --------------------------
-runs="$(gh run list --workflow ci.yml --event merge_group --status success -L "$SAMPLE" --json databaseId --jq '.[].databaseId' 2>"$WORK/err")" || {
+# ---- (1) sample: scan up to SCAN_LIMIT green merge_group runs for SAMPLE bearing
+runs="$(gh run list --workflow ci.yml --event merge_group --status success -L "$SCAN_LIMIT" --json databaseId --jq '.[].databaseId' 2>"$WORK/err")" || {
   echo "::error::gh run list failed: $(tail -1 "$WORK/err")" >&2; exit 3; }
 [[ -n "$runs" ]] || { echo "::error::no green merge_group ci.yml runs returned" >&2; exit 3; }
-echo "sampled runs: $(printf '%s' "$runs" | tr '\n' ' ')"
+echo "candidate runs: $(printf '%s' "$runs" | tr '\n' ' ')"
 
-# ---- (2) download each run's suite-timings artifacts --------------------------
-run_dirs=()
+# ---- (2) download each run's suite-timings artifacts until SAMPLE bearing -----
+run_dirs=(); scanned=0
 for rid in $runs; do
+  scanned=$((scanned + 1))
   d="$WORK/runs/$rid"; mkdir -p "$d"
   if gh run download "$rid" -R "$GH_REPO" -p 'suite-timings-scripts-*' -D "$d" 2>"$WORK/err"; then
     # A run counts as artifact-bearing only when an ARTIFACT_NAME_RE-named
@@ -97,6 +100,7 @@ for rid in $runs; do
     done
     if [[ "$bearing" -eq 1 ]]; then
       run_dirs+=("$d")
+      (( ${#run_dirs[@]} >= SAMPLE )) && break
     else
       echo "::warning::run $rid downloaded no suite-timings-(scripts|scripts-heavy)-N/suite-timings.tsv — skipped" >&2
     fi
@@ -150,7 +154,14 @@ while IFS= read -r line; do
       read -r _ g label committed fresh ts <<<"$line"
       [[ "$committed" =~ ^[0-9]+$ && "$fresh" =~ ^[0-9]+$ && "$ts" =~ ^[0-9]+/[0-9]+$ ]] || continue
       findings+=("price-drift $g $(sanitize_label "$label") committed=${committed}ms median=${fresh}ms timed=${ts}") ;;
-    LEG_PREDICTED\ *|LEG_OBSERVED\ *) printf '%s\n' "$line" >> "$WORK/legs.txt" ;;
+    GROUP_SHAPE\ *|LEG_PREDICTED\ *|LEG_OBSERVED\ *)
+      if [[ "$line" == GROUP_SHAPE\ * ]]; then
+        g="" ns="" nl="" rest=""
+        read -r _ g ns nl rest <<<"$line"
+        [[ -z "$rest" && "$g" =~ ^[A-Za-z0-9_-]+$ && "$ns" =~ ^[0-9]+$ && "$nl" =~ ^[0-9]+$ ]] || continue
+        line="GROUP_SHAPE $g $ns $nl"
+      fi
+      printf '%s\n' "$line" >> "$WORK/legs.txt" ;;
     BOUND_PERFECT\ *) bound_light="${line##* }"
       [[ "$bound_light" =~ ^[0-9]+$ ]] || bound_light="" ;;
     FLOOR_UNMEASURED\ *) unmeasured_lines+=("$line") ;;
@@ -162,10 +173,13 @@ while IFS= read -r flag; do
   [[ -n "$flag" ]] || continue
   findings+=("$flag")
 done < <(awk -v ratio="$LEG_DRIFT_RATIO" '
-  /^LEG_PREDICTED/ { g=$2; s[$2"\t"$3]=$4 }
+  $1 == "GROUP_SHAPE" && NF == 4 { sh_s[$2]=$3+0; sh_l[$2]=$4+0; has_sh[$2]=1; next }
+  $1 == "LEG_PREDICTED" { s[$2"\t"$3]=$4+0 }
   END {
     for (k in s) { split(k,a,"\t"); tot[a[1]]+=s[k]; if (s[k]>mx[a[1]]) mx[a[1]]=s[k] }
-    for (g in mx) { n=0; for (k in s) { split(k,a,"\t"); if (a[1]==g) n++ }
+    for (g in mx) {
+      if (has_sh[g] && sh_s[g] <= sh_l[g]) continue
+      n=0; for (k in s) { split(k,a,"\t"); if (a[1]==g) n++ }
       mean=tot[g]/n; if (mean>0 && mx[g]/mean > ratio)
         printf "leg-predicted %s max=%dms mean=%dms\n", g, mx[g], mean }
   }' "$WORK/legs.txt" 2>/dev/null)
@@ -202,7 +216,7 @@ fi
 sentinel="${SENTINEL_PREFIX}drift=${set_sha} -->"
 {
   printf '### shard-balance-watch: manifest drift findings\n\n'
-  printf 'Sample: last %s green `merge_group` `ci.yml` runs (%s artifact-bearing).\n' "$SAMPLE" "${#run_dirs[@]}"
+  printf 'Sample: last %s scanned green `merge_group` `ci.yml` runs (%s artifact-bearing; target %s).\n' "$scanned" "${#run_dirs[@]}" "$SAMPLE"
   printf 'Bounds: floor rows >= %sms (5 min); leg ratio > %s; measured prices >=4x committed in either direction AND |delta| >= 120000ms (timed >= 3, applied generator-side).\n\n' "$FLOOR_DRIFT_BOUND_MS" "$LEG_DRIFT_RATIO"
   if [[ "${#findings[@]}" -gt 0 ]]; then
     printf '%s\n' "${findings[@]}" | sed 's/^/- /'

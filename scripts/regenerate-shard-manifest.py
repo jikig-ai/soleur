@@ -291,6 +291,10 @@ def fetch_timings_from_run(run_id, artifact_re, expected_legs=None, allow_empty=
                 with tf:
                     merge_tsv(io.TextIOWrapper(tf, encoding="utf-8"), merged,
                               source=a["name"])
+    if not merged:
+        print(f"WARN: run {run_id} artifacts ({len(names)}) yielded zero "
+              f"usable timings — it contributes nothing to the aggregation",
+              file=sys.stderr)
     return merged
 
 
@@ -670,6 +674,11 @@ def drift_report_group(group, manifest_path, durations_path, dirs,
         PRICE_DRIFT_ABS_MS, timed in >= PRICE_DRIFT_MIN_TIMED sampled runs
         (#12016 — a wrong-but-present measured price looks authoritative where
         a floor row is honest about being an estimate).
+      GROUP_SHAPE <group> <n_suites> <n_legs>
+        — suite count (len(incumbent)) and distinct leg count (len(legs_sorted))
+        for the group, letting watch-shard-balance-11564.sh gate leg-predicted
+        on packability (n_suites > n_legs) so atomic 1-suite-per-leg groups
+        never emit unactionable balance noise (#14042).
       LEG_PREDICTED <group> <leg> <sum_ms>
         — committed durations summed through the incumbent manifest.
       LEG_OBSERVED light <leg> <sum_ms>
@@ -721,6 +730,7 @@ def drift_report_group(group, manifest_path, durations_path, dirs,
     # Predicted: every committed row prices its incumbent leg (floor rows
     # included — the manifest's own accounting).
     legs_sorted = sorted(set(incumbent.values()))
+    print(f"GROUP_SHAPE {group} {len(incumbent)} {len(legs_sorted)}")
     for leg in legs_sorted:
         s = sum(rows.get(l, (0, ""))[0]
                 for l, l_leg in incumbent.items() if l_leg == leg)
@@ -933,9 +943,11 @@ def main():
                     help="CI run id to read timings from (explicit single-run "
                          "override; equivalent to --runs 1 over that run)")
     ap.add_argument("--runs", type=int, default=None,
-                    help="aggregate timings over the N most recent green runs "
-                         "of the group's --event-resolved population "
-                         "(merge_group for the ci.yml matrices, main pushes "
+                    help="aggregate timings over up to N most recent "
+                         "artifact-bearing green runs of the group's "
+                         "--event-resolved population (scanning up to "
+                         "max(4*N, 20) candidates to skip docs-only runs; "
+                         "merge_group for the ci.yml matrices, main pushes "
                          "for infra) by per-label median (default: 5)")
     ap.add_argument("--timings-dir", action="append", default=None,
                     help="read suite-timings.tsv files from a local dir instead "
@@ -971,11 +983,11 @@ def main():
                     help="read-only drift probe (#11564): compare fresh "
                          "cross-run medians from repeated --timings-dir dirs "
                          "against the committed durations/manifest pricing and "
-                         "emit DRIFT_ROW / FLOOR_UNMEASURED / LEG_PREDICTED / "
-                         "LEG_OBSERVED / BOUND_PERFECT rows; writes nothing, "
-                         "exits 0 on findings; refuses --write/--incremental/"
-                         "--legs/--run/--runs/--durations-out/"
-                         "--registered-file/--event")
+                         "emit DRIFT_ROW / FLOOR_UNMEASURED / GROUP_SHAPE / "
+                         "LEG_PREDICTED / LEG_OBSERVED / BOUND_PERFECT rows; "
+                         "writes nothing, exits 0 on findings; refuses "
+                         "--write/--incremental/--legs/--run/--runs/"
+                         "--durations-out/--registered-file/--event")
     ap.add_argument("--manifest", default=None,
                     help="manifest path (default: the group's committed manifest)")
     ap.add_argument("--registered-file", default=None,
@@ -1011,6 +1023,8 @@ def main():
 
     if args.legs is not None and args.legs < 1:
         die("--legs must be >= 1")
+    if args.runs is not None and args.runs < 1:
+        die("--runs must be >= 1")
 
     # --drift-report refusals fire BEFORE the incremental-combination refusal
     # so every contradiction names this mode. Emission runs after the group
@@ -1305,14 +1319,29 @@ def main():
     else:
         if args.run:
             run_ids = [args.run]
-        else:
-            run_ids = green_main_runs(os.path.basename(workflow),
-                                      args.runs or 5, event)
-        for r in run_ids:
-            per_run.append((f"run:{r}",
+            per_run.append((f"run:{args.run}",
                             fetch_timings_from_run(
-                                r, artifact_re, expected_legs=n_wf,
-                                allow_empty=len(run_ids) > 1)))
+                                args.run, artifact_re, expected_legs=n_wf,
+                                allow_empty=False)))
+        else:
+            target_n = args.runs if args.runs is not None else 5
+            scan_n = max(target_n * 4, 20)
+            cand_ids = green_main_runs(os.path.basename(workflow),
+                                       scan_n, event)
+            bearing_ids = []
+            for r in cand_ids:
+                t = fetch_timings_from_run(
+                    r, artifact_re, expected_legs=n_wf, allow_empty=True)
+                if t:
+                    bearing_ids.append(r)
+                    per_run.append((f"run:{r}", t))
+                    if len(bearing_ids) >= target_n:
+                        break
+            if 0 < len(bearing_ids) < target_n:
+                print(f"WARN: only {len(bearing_ids)}/{target_n} candidate "
+                      f"run(s) carried {artifact_re.pattern} artifacts "
+                      f"(scanned {len(cand_ids)})", file=sys.stderr)
+            run_ids = bearing_ids if bearing_ids else cand_ids[:target_n]
         src = "run:" + ",".join(str(r) for r in run_ids)
 
     if args.durations:

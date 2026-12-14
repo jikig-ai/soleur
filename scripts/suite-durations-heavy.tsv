@@ -1,9 +1,10 @@
 # suite-durations-heavy.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=heavy
-# generated-from-runs=local:48516153316,48463435357,48450637398,48444516876,48436820413
-# default-weight-ms=512902
-# generated-at=2026-12-10T13:26:17Z
+# generated-from-runs=local:49216741884,49206999248,49201971520,49195417995,49188793201
+# default-weight-ms=701940
+# generated-at=2026-12-14T09:50:42Z
 # generator=regenerate-shard-manifest.py v3
-.github/scripts/test/run-all.sh	264110	measured
-scripts/battery-tag-authorship-mutations	512902	measured
-tests/scripts/registry-gate-mutation-battery	838762	measured
+# growth-acked=b543819296a42c1359ecd790efc3a9079220ebc95bedad06e0aa25be97ec6b58
+.github/scripts/test/run-all.sh	337082	measured
+scripts/battery-tag-authorship-mutations	701940	measured
+tests/scripts/registry-gate-mutation-battery	745997	measured

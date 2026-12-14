@@ -68,7 +68,17 @@ case " $* " in *" --body-file - "*) piped="$(timeout 2 cat)" ;; esac
 case "$1 $2" in
   "run list")
     [[ -f "$MOCKD/runlist_fail" ]] && { echo "gh: boom" >&2; exit 1; }
-    cat "$MOCKD/run_ids"; exit 0 ;;
+    lim="" prev=""
+    for a in "$@"; do
+      [[ "$prev" == "-L" ]] && lim="$a"
+      prev="$a"
+    done
+    if [[ "$lim" =~ ^[0-9]+$ ]]; then
+      head -n "$lim" "$MOCKD/run_ids"
+    else
+      cat "$MOCKD/run_ids"
+    fi
+    exit 0 ;;
   "run download")
     rid="$3"; dest=""
     prev=""; for a in "$@"; do [[ "$prev" == "-D" ]] && dest="$a"; prev="$a"; done
@@ -97,6 +107,7 @@ run() {
   OUT=""; ERR=""; RC=0
   local o="$MOCKD/stdout" e="$MOCKD/stderr"
   ( cd "$REPO_ROOT" && env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" GH_REPO=jikig-ai/soleur \
+      WATCH_GEN="${WATCH_GEN:-}" \
       WATCH_DRIFT_GROUP=light WATCH_DURATIONS="${SCENE_DUR:-$BASE/durations.tsv}" WATCH_MANIFEST="${SCENE_MAN:-$BASE/manifest.tsv}" \
       bash "$SUT" "$@" ) > "$o" 2> "$e"
   RC=$?; OUT="$(cat "$o")"; ERR="$(cat "$e")"
@@ -485,6 +496,139 @@ body="$(cat "$MOCKD/created")"
   && pass "S24 free-text tail in the timed= channel: row skipped, payload never posted" \
   || fail "S24 (rc=$RC)"
 
+# ---- S25: interleaved over-fetch skips empty/non-matching runs, breaks at 5 --
+mkscene
+assert_fixture_dir "$MOCKD"
+printf '201\n202\n203\n204\n205\n206\n207\n208\n' > "$MOCKD/run_ids"
+# 201 unseeded (gh run download fails); 203 has non-matching artifact dir name;
+# 202 and 204..207 are 5 bearing runs; 208 is a 6th bearing run that must NOT be fetched.
+seed 202 suite-timings-scripts-0 <<'EOF'
+f-meas-x	5000
+f-meas-y	5000
+EOF
+seed 203 suite-timings-scripts-x <<'EOF'
+f-meas-x	5000
+f-meas-y	5000
+EOF
+for rid in 204 205 206 207 208; do
+  seed "$rid" suite-timings-scripts-0 <<'EOF'
+f-meas-x	5000
+f-meas-y	5000
+EOF
+done
+run --dry-run
+if [[ "$RC" -eq 0 ]] && grep -q -- '-L 20' < <(grep '^run list ' "$MOCKD/calls") \
+   && [[ "$OUT" == *'artifact-bearing runs: 5'* ]] \
+   && [[ "$OUT" == *'Sample: last 7 scanned green `merge_group` `ci.yml` runs (5 artifact-bearing; target 5).'* ]] \
+   && ! grep -q '^run download 208 ' "$MOCKD/calls"; then
+  pass "S25 interleaved over-fetch queries -L 20, skips 201+203, breaks at 5 (208 skipped), reports 7 scanned"
+else
+  fail "S25 (rc=$RC calls=$(grep '^run ' "$MOCKD/calls" | tr '\n' ';') out=$(printf '%s' "$OUT" | grep -E 'artifact-bearing|Sample:' | tr '\n' ';'))"
+fi
+
+# ---- S26: atomic n_suites <= n_legs (2-on-2) suppresses leg-predicted --------
+mkscene
+assert_fixture_dir "$MOCKD"
+SCENE_DUR="$MOCKD/durations.tsv"; SCENE_MAN="$MOCKD/manifest.tsv"
+assert_fixture_dir "$SCENE_DUR"; assert_fixture_dir "$SCENE_MAN"
+printf 'a-big\t1000000\tmeasured\na-small\t100000\tmeasured\n' > "$SCENE_DUR"
+{ printf '# fixture atomic\n# n=2\n'; printf 'a-big\t1\na-small\t2\n'; } > "$SCENE_MAN"
+# Balanced observed timings so leg-observed stays silent while predicted ratio=1.82>1.30.
+seed 101 suite-timings-scripts-0 <<'EOF'
+a-big	5000
+a-small	5000
+EOF
+run --dry-run
+unset SCENE_DUR SCENE_MAN
+if [[ "$RC" -eq 0 && "$OUT" == *'flagged findings: 0'* && "$OUT" != *'leg-predicted'* ]]; then
+  pass "S26 atomic 2-on-2 (GROUP_SHAPE 2 2) suppresses unactionable leg-predicted"
+else
+  fail "S26 (rc=$RC out=$(printf '%s' "$OUT" | grep -E 'flagged|leg-predicted' | tr '\n' ';'))"
+fi
+
+# ---- S27: packable n_suites > n_legs (3-on-2) still fires leg-predicted ------
+mkscene
+assert_fixture_dir "$MOCKD"
+SCENE_DUR="$MOCKD/durations.tsv"; SCENE_MAN="$MOCKD/manifest.tsv"
+assert_fixture_dir "$SCENE_DUR"; assert_fixture_dir "$SCENE_MAN"
+printf 'p-1\t500000\tmeasured\np-2\t500000\tmeasured\np-3\t100000\tmeasured\n' > "$SCENE_DUR"
+{ printf '# fixture packable\n# n=2\n'; printf 'p-1\t1\np-2\t1\np-3\t2\n'; } > "$SCENE_MAN"
+seed 101 suite-timings-scripts-0 <<'EOF'
+p-1	2500
+p-2	2500
+p-3	5000
+EOF
+run --dry-run
+unset SCENE_DUR SCENE_MAN
+if [[ "$RC" -eq 0 && "$OUT" == *'flagged findings: 1'* && "$OUT" == *'leg-predicted light max=1000000ms mean=550000ms'* ]]; then
+  pass "S27 packable 3-on-2 (GROUP_SHAPE 3 2) still fires leg-predicted"
+else
+  fail "S27 (rc=$RC out=$(printf '%s' "$OUT" | grep -E 'flagged|leg-predicted' | tr '\n' ';'))"
+fi
+
+# ---- S28: WATCH_GEN multi-group independence, hostile GROUP_SHAPE, must-PASS -
+mkscene
+assert_fixture_dir "$MOCKD"
+seed 101 suite-timings-scripts-0 <<'EOF'
+f-meas-x	5000
+f-meas-y	5000
+EOF
+# S28a: heavy 3-on-3 skewed suppressed while light 4-on-2 skewed fires independently
+WATCH_GEN="$MOCKD/fake-gen-a.py"
+assert_fixture_dir "$WATCH_GEN"
+cat > "$WATCH_GEN" <<'PYEOF'
+print("GROUP_SHAPE heavy 3 3")
+print("LEG_PREDICTED heavy 1 900000")
+print("LEG_PREDICTED heavy 2 100000")
+print("LEG_PREDICTED heavy 3 100000")
+print("GROUP_SHAPE light 4 2")
+print("LEG_PREDICTED light 1 900000")
+print("LEG_PREDICTED light 2 100000")
+PYEOF
+run --dry-run
+unset WATCH_GEN
+if [[ "$RC" -eq 0 && "$OUT" == *'leg-predicted light max=900000ms mean=500000ms'* \
+   && "$OUT" != *'leg-predicted heavy'* ]]; then
+  pass "S28a multi-group GROUP_SHAPE: heavy 3-on-3 suppressed while light 4-on-2 fires"
+else
+  fail "S28a (rc=$RC out=$(printf '%s' "$OUT" | grep -E 'flagged|leg-predicted' | tr '\n' ';'))"
+fi
+
+# S28b: hostile GROUP_SHAPE rejected before awk; no command eval; falls back to packable
+WATCH_GEN="$MOCKD/fake-gen-b.py"
+assert_fixture_dir "$WATCH_GEN"
+cat > "$WATCH_GEN" <<'PYEOF'
+import os
+m = os.environ["MOCKD"]
+print(f"GROUP_SHAPE light a[$(touch${{IFS}}{m}/pwned)] 2")
+print("LEG_PREDICTED light 1 900000")
+print("LEG_PREDICTED light 2 100000")
+PYEOF
+run --dry-run
+unset WATCH_GEN
+if [[ "$RC" -eq 0 && ! -e "$MOCKD/pwned" \
+   && "$OUT" == *'leg-predicted light max=900000ms mean=500000ms'* ]]; then
+  pass "S28b hostile GROUP_SHAPE dropped safely (no eval) and falls back to packable"
+else
+  fail "S28b (rc=$RC pwned=$(test -e "$MOCKD/pwned" && echo yes || echo no))"
+fi
+
+# S28c: non-canonical must-PASS — packable 4-on-2 with ratio 1.25 <= 1.30 stays silent
+WATCH_GEN="$MOCKD/fake-gen-c.py"
+assert_fixture_dir "$WATCH_GEN"
+cat > "$WATCH_GEN" <<'PYEOF'
+print("GROUP_SHAPE light 4 2")
+print("LEG_PREDICTED light 1 625000")
+print("LEG_PREDICTED light 2 375000")
+PYEOF
+run --dry-run
+unset WATCH_GEN
+if [[ "$RC" -eq 0 && "$OUT" == *'flagged findings: 0'* ]]; then
+  pass "S28c packable 4-on-2 with compliant ratio 1.25 <= 1.30 produces 0 findings"
+else
+  fail "S28c (rc=$RC out=$(printf '%s' "$OUT" | grep -E 'flagged|leg-predicted' | tr '\n' ';'))"
+fi
+
 # ---- S10: workflow contract --------------------------------------------------
 [[ -s "$WF" ]] || fatal "workflow missing: $WF"
 wf="$(grep -vE '^[[:space:]]*#' "$WF")"
@@ -523,7 +667,7 @@ else
 fi
 
 echo; echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
-MIN_ASSERTIONS=31
+MIN_ASSERTIONS=37
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: assertion floor breached (TOTAL=%s < %s)\n' "$TOTAL" "$MIN_ASSERTIONS" >&2; exit 2
 fi

@@ -101,16 +101,16 @@ python3 scripts/regenerate-shard-manifest.py --group heavy --runs 5 --write
 # timing, and the leg it shares then looks lighter than it is (#9449).
 # INFRA (#8736): the infra table lives at apps/web-platform/infra/suite-shard-legs.tsv.
 # Its runs are green infra-validation.yml runs on main (the suite-timings-infra-N
-# artifacts — paths-filtered, so many green runs contribute nothing; --runs
-# skips them). --runs counts SCANNED runs, not contributing ones — for an
-# effective 5-sample median on a sparse group, raise N (e.g. --runs 10).
+# artifacts — paths-filtered, so many green runs contribute nothing). --runs N
+# scans up to max(4*N, 20) candidate green runs newest-first, skips artifact-less
+# runs with a WARN, and stops as soon as N artifact-bearing runs are collected (#14042).
 python3 scripts/regenerate-shard-manifest.py --group infra --runs 5 --write
 ```
 
 Without `--write` it prints predicted per-leg totals and the incumbent diff.
-`--runs N` (default 5) aggregates the N most recent green runs in the
+`--runs N` (default 5, must be >= 1) scans up to `max(4*N, 20)` recent green runs in the
 resolved `--event` population (merge_group for the ci.yml groups, main-branch
-runs for infra) by
+runs for infra) to aggregate up to N artifact-bearing runs by
 **median** per label — a sustained drift moves a weight, a one-run contention
 spike does not; `--timings-dir` (repeatable — one run per dir) reads local
 `suite-timings.tsv` files instead. Sticky-LPT keeps incumbent legs within 5%
@@ -290,19 +290,26 @@ heavy table.
 
 ## The drift watch (`shard-balance-watch`, #11564)
 
-A weekly advisory probe (`Tue 09:41 UTC` + `workflow_dispatch`) samples the
-last 5 green `merge_group` `ci.yml` runs' `suite-timings-scripts-*` artifacts
-and runs `python3 scripts/regenerate-shard-manifest.py --drift-report
+A weekly advisory probe (`Tue 09:41 UTC` + `workflow_dispatch`) scans up to
+`SAMPLE * 4` (20) recent green `merge_group` `ci.yml` runs newest-first until
+`SAMPLE` (5) artifact-bearing runs (`suite-timings-scripts-*`) are collected —
+skipping docs-only runs that emit zero timings artifacts (#14042) — and runs
+`python3 scripts/regenerate-shard-manifest.py --drift-report
 --timings-dir <run-dir> ...` — a read-only mode that emits `DRIFT_ROW` (a
 `src=floor` or `src=estimate` durations row that finally measured —
 `FLOOR_UNMEASURED` counts both src classes; the token stays literal because
 the watcher greps it), `PRICE_DRIFT_ROW` (a `src=measured` row whose fresh
 median diverges >=4x committed in either direction AND |delta| >= 120000 ms,
-timed >=3 sampled runs — the bound lives generator-side, #12016), `LEG_PREDICTED`,
+timed >=3 sampled runs — the bound lives generator-side, #12016),
+`GROUP_SHAPE <group> <n_suites> <n_legs>` (suite count vs distinct leg count
+from the incumbent manifest), `LEG_PREDICTED`,
 `LEG_OBSERVED` (light only — heavy legs are atomic one-suite floors),
 `BOUND_PERFECT` (light only), and `FLOOR_UNMEASURED` rows against the committed tables.
 `scripts/watch-shard-balance-11564.sh` thresholds them (floor rows >= 300 s,
-leg ratio > 1.30; `PRICE_DRIFT_ROW` arrives pre-gated) and manages ONE watch-owned tracker issue
+leg ratio > 1.30 — gating `leg-predicted` on packability `n_suites > n_legs`
+from `GROUP_SHAPE` so 3-on-3 atomic heavy floors never emit unactionable alerts
+while auto-rearming if a 4th suite joins heavy; `PRICE_DRIFT_ROW` arrives pre-gated)
+and manages ONE watch-owned tracker issue
 (`ci-shard-balance-watch: manifest drift findings`, sentinel
 `<!-- shard-balance-watch:v1 drift=<set-sha1> -->`): comment only when the
 flagged-set hash changes, resolution comment + close on all-clear.
@@ -802,6 +809,71 @@ span to the NEXT registered mark.
   `5/12`, `<= 180 s` median / `< 300 s` max) and #13882
   (`plugins/soleur/test/debug-probe-residue.test.sh`, eliminate `54.5 s`
   slow-VM spikes via P2/P1 prefilter to keep every run `<= 10 s`).
+- **2026-12-14 K=12 full rebalance, queue-vs-execution attribution, and
+  drift-watch hardening (#14042, epic #11556 Lever A):**
+  - **Queue vs. execution attribution (Ref #14041 dependency):** measured via
+    the GitHub Actions jobs API across the 10 newest full green `merge_group`
+    runs (`49216741884`..`49165238455`) and 10 newest full green `pull_request`
+    runs (`49211761809`..`49161241441`):
+    - `merge_group`: queue wait (`started_at - created_at`) median max `~81 s`
+      (`34..975 s`, 6/10 runs `<= 82 s`) vs `test-scripts` max execution
+      (`completed_at - started_at`) median `~2,264 s` (`2,148..3,343 s`, leg
+      spread `902..2,300 s`, median `1,119 s`); `test-scripts` bound the `test`
+      aggregate on **10/10** runs (`heavy` max `803..1,524 s`).
+    - `pull_request`: queue wait median max `~128 s` (`41..2,809 s`, 7/10 runs
+      `<= 254 s`, 3 burst spikes `667..2,809 s`) vs `test-scripts` max
+      execution median `~2,087 s` (`1,708..3,531 s`, leg spread `984..2,475 s`,
+      median `1,359 s`); execution dominated **9/10** runs.
+  - **Dual-group K=12 / K=3 rebalance (constant runner count, CTO ruling T2/T4):**
+    re-priced `scripts/suite-durations.tsv` (`848/848` measured, `0` at floor
+    `1,746 ms`, total `18,024,946 ms`) and `scripts/suite-durations-heavy.tsv`
+    (`3/3` measured, `0` at floor `701,940 ms`, total `1,785,019 ms`, `0 moved`)
+    from the five newest full artifact-bearing green `merge_group` `ci.yml`
+    runs — `49216741884`, `49206999248`, `49201971520`, `49195417995`,
+    `49188793201` (skipping leading docs-only run `49241946744`). Baseline
+    incumbent `LEG_OBSERVED` ranged `1,010.7 s` (leg `11/12`) to `2,163.5 s`
+    (leg `10/12`, `1.440x` `BOUND_PERFECT = 1,502.1 s`, spread `1,152.8 s`).
+    Sticky-LPT moved 39 light suites, packing all 12 legs to `1,470.8–1,540.8 s`
+    (predicted spread `70.1 s`, `1.026x` `BOUND_PERFECT`); 5-run actual replay
+    cuts median slowest-leg suite time `2,474.6 s -> 1,892.9 s` (`-581.7 s` /
+    `-23.5%`), worst slowest-leg `3,285.6 s -> 2,458.3 s` (`-827.3 s` /
+    `-25.2%`), and median spread `1,473.9 s -> 862.9 s` (`-41.5%`). Heavy
+    medians: `registry-gate-mutation-battery` `745,997 ms` (within
+    `[739,242..961,014] ms`), `battery-tag-authorship-mutations` `701,940 ms`,
+    `.github/scripts/test/run-all.sh` `337,082 ms`.
+  - **G1 `--allow-growth` violations acknowledged (`# growth-acked=`):** 14
+    light (`total 16,204,602 -> 18,024,946 ms`, `+11.2%`, plus 13 per-suite
+    drifts: `.claude/hooks/hook-suite-dep-unresolved.test.sh` `10,837 ->
+    255,494 ms`, `plugins/soleur/test/destructive-command-guard-mutation.test.sh`
+    `160,362 -> 258,567 ms`, `plugins/soleur/test/fixture-relative-assert.test.sh`
+    `24,802 -> 38,593 ms`, `plugins/soleur/test/go-hold-routing.test.sh`
+    `22,829 -> 37,074 ms`, `scripts/ci-oracle-lane` `27,942 -> 46,836 ms`,
+    `scripts/followthrough-varq-ban` `58,320 -> 99,151 ms`,
+    `scripts/pre-push-ratchet-lane` `22,168 -> 107,995 ms`,
+    `scripts/test-all-affected-c` `503,936 -> 1,049,311 ms`,
+    `scripts/test-all-affected-d` `551,692 -> 866,420 ms`,
+    `scripts/test-all-parallel-contention` `4,239 ->
+    15,377 ms`, `scripts/watch-wallclock-p90-11774` `5,834 -> 35,462 ms`,
+    `tests/scripts/git-data-root-token-census` `19,415 -> 34,932 ms`,
+    `tests/scripts/infra-privileged-tier-census` `43,205 -> 81,789 ms`) plus 1
+    heavy (`total 1,615,774 -> 1,785,019 ms`, `+10.5%`), plus 14 floor->measured
+    promotions led by `scripts/jump-flip-preflight` (`509,421 ms`) and
+    `scripts/workflow-consumer-suites` (`63,290 ms`); `scripts/test-all-group-affected`
+    also crossed the 600 s cap (`559,517 -> 633,622 ms`).
+  - **Downstream reconciliations & hardening:** added 4 bounded temporary
+    exemptions (`~1.14x` cap, CTO ruling T1) in `scripts/suite-weight-exemptions.tsv`
+    for `scripts/test-all-affected-c` (`1,196,214 ms`), `scripts/test-all-affected-d`
+    (`987,719 ms`), `scripts/test-all-group-affected` (`722,329 ms`), and
+    `scripts/battery-tag-authorship-mutations` (`800,212 ms`), all tracked in
+    #14159; moved non-pinned `plugins/soleur/test/ship-battery-owed.test.sh`
+    (`43,137 ms`) to `exclude` in `scripts/workflow-consumer-census.tsv`
+    (`477,520 -> 434,383 ms <= 450,000 ms`) and refreshed row 61
+    (`scripts/jump-flip-preflight.test.sh` -> `509,421 ms`); updated
+    `scripts/followthroughs/pr-battery-gate-saving-9323.test.sh`
+    `realized_saving_min=` literals (`71.4 -> 85.5`, `27.2 -> 41.5`); hardened
+    `scripts/regenerate-shard-manifest.py` and `scripts/watch-shard-balance-11564.sh`
+    with artifact-bearing over-fetch (`max(4*N, 20)` / `SAMPLE * 4`) and
+    `GROUP_SHAPE`-gated `leg-predicted` packability (CTO ruling T3).
 
 ## Runner-availability data (why extra legs are not free)
 
