@@ -34,6 +34,9 @@ function seed(root: string, id = ID): string {
 }
 
 beforeEach(() => {
+  // The static import above caches ../server/workspace; a doMock test that runs first (alone, or shuffled) would
+  // otherwise get that cached real module and its mock would never apply.
+  vi.resetModules();
   sandbox = mkdtempSync(join(tmpdir(), "soleur-reap-"));
   wsRoot = join(sandbox, "workspaces");
   wtRoot = join(sandbox, "worktrees");
