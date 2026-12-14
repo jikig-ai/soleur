@@ -16,7 +16,7 @@
 // its line from LIVE only. P1_BASELINE and CAPS do not change, so a rollback that restores the
 // file and its LIVE line stays green. A rename, or a split that leaves one matching file, replaces
 // its path in place in both lists, same count, and the PR says so: that is not growth. A split
-// into two matching files is growth. LIVE is empty since #13199 P4 (2026-12-14): a new member is
+// into two matching files is growth. LIVE is empty from the #13199 P4 PR (#14137), which empties it: a new member is
 // growth and needs a CTO ruling; a ruled one is added to both lists, CAPS is raised and the ruling is
 // cited on the added line. P7 deletes this file. The rows use their own fixture lists, so none of these edits
 // touches them.
@@ -87,8 +87,8 @@ const P1_BASELINE: Lists = Object.freeze({
   ]),
 });
 
-// The current list. Empty since #13199 P4 moved the last roots and generators to the new account's
-// literal host (2026-12-14). A rollback that restores a file restores its line here (P1_BASELINE keeps it).
+// The current list. Emptied by the #13199 P4 PR (#14137), which moves the last roots and generators to
+// the new account's literal host. A rollback that restores a file restores its line here (P1_BASELINE keeps it).
 const LIVE: Lists = {
   roots: [],
   generators: [],
@@ -844,7 +844,7 @@ describe("legacy R2 endpoint shrink list (#13199)", () => {
     expect(realpathSync(top)).toBe(realpathSync(REPO_ROOT));
     const c = census(REPO_ROOT);
     // Floors that hold through P7: the block scan reads files, and it reads every baseline root (LIVE is
-    // empty since #13199 P4, so a LIVE-based coverage check would be vacuous).
+    // empty from the #13199 P4 PR on, so a LIVE-based coverage check would be vacuous).
     expect(c.scanned.length).toBeGreaterThan(0);
     expect(P1_BASELINE.roots.filter((p) => !c.scanned.includes(p))).toEqual([]);
     expect(problems(c, LIVE, P1_BASELINE)).toEqual([]);

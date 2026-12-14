@@ -1718,8 +1718,9 @@ Appended; no status or earlier entry is edited. Takes effect at the merge of #14
 
 ### 2026-12-14 (#13199 P4): the `TF_STATE_AWS_*` and Tier-A `AWS_*` pairs become Soleur-account tokens
 
-Appended; no status or earlier entry is edited. Takes effect from the merge of PR #14137, conditioned on the
-merge and the receipt on #13199.
+Appended; no status or earlier entry is edited. Takes effect at the merge of PR #14137, which follows the
+pre-merge per-object proof (fence steps 2 to 6); the two pairs below are the Soleur-account tokens from that
+merge on. The move is complete only once the receipt on #13199 is posted.
 
 - Tier B: `TF_STATE_AWS_ACCESS_KEY_ID` / `TF_STATE_AWS_SECRET_ACCESS_KEY` in `soleur-infra-privileged/prd`
   hold a bucket-scoped token on the Soleur account (Object Read & Write on `soleur-terraform-state` only).

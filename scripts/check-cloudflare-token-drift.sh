@@ -131,7 +131,8 @@
 #   endpoint of the account its KEY belongs to:
 #     *R2_SOLEUR* keys -> the Soleur account (#13199 P2: the Soleur-account R2 token);
 #                       first-match, so this arm must precede *R2*
-#     *R2* keys      -> the legacy account, where the live R2 buckets stay (4d5ba6f096b2686fbdd404167dd4e125)
+#     *R2* keys      -> the legacy account, where CF_API_TOKEN_R2 is minted and the CLA-evidence
+#                       bucket stays until #13199 P6 (4d5ba6f096b2686fbdd404167dd4e125)
 #     every other    -> the Soleur account (66d4f93f7397f196544e9fe84c3557c2)
 #   Both are readonly literals, never env-settable: a credentialed request's destination
 #   is pinned (#7873), so the account arm is compared against them before it is sent.

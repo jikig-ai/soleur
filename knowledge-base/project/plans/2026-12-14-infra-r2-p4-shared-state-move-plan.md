@@ -140,7 +140,8 @@ Checked 2026-12-14, read-only:
 6. The Soleur bucket `soleur-terraform-state` exists before the copy, created outside Terraform, private
    (no r2.dev, no custom domain), with no lifecycle or lock rule that deletes, transitions or freezes
    objects.
-7. The legacy copies stay read-only for 30 days and are then deleted by a dated issue whose date is filled
+7. The legacy copies are no longer written by any backend or by either state pair (the residual write
+   paths of property 3 survive and are caught by `listing unchanged`) for 30 days, and are then deleted by a dated issue whose date is filled
    from the receipt and read back.
 8. The comments the P3 checklist named stop lying about where state lives.
 9. Nothing in the merge fires an apply against a half-moved state.
@@ -277,10 +278,10 @@ A `tenants/` key is never printed, as a name or a hash; it ends the run with
 `refused reason=unknown-key`.
 
 `copy-and-prove --group shared` checks the group preconditions first: the legacy listing equals copy set
-plus excluded set exactly and is not truncated, and the Soleur listing shows `KeyCount=0`. Then, per index
+plus excluded set exactly and is not truncated, and the Soleur listing is untruncated and native-only (CTO P4-27). Then, per index
 in order, it runs P3's GET #1, validate, GET #2 piped into a PUT with `If-None-Match: *` and Content-MD5,
 then a re-read. It stops at the first failure and sends no further PUT. A partial copy is never resumed: `delete-destination --group shared` applies
-the P3 R4/D1/Q-D/Q-E rules per index down to `KeyCount=0`, then a full fresh copy runs. Output: one
+the P3 R4/D1/Q-D/Q-E rules per index down to a native-only listing, then a full fresh copy runs. Output: one
 `copied index=<n> sha256=<64> serial=<n> lineage=<uuid> etag=<etag> instances=<n>` per object, then
 `copied count=<N> manifest=<64>`. The manifest is the SHA-256 over the `LC_ALL=C`-sorted lines
 `<key> <sha256> <serial> <lineage>`; it binds the key names and the exact set. CTO P4-20 keeps it: the
@@ -367,21 +368,27 @@ failed or is missing, the fence does not start that day.
   - the inventory re-run, which must print the same key set, no `refused reason=tenant-present` line and the same per-index class as P2 (its
     `instances` values feed the step 9 init proofs);
   - the owner's typed quote of the legacy R2 token list;
-  - the control probes `PRD_RUN WRAP probe-legacy --group shared --expect open` and `TIA_RUN WRAP probe-legacy
-    --group shared --pair tier-a --expect open`. They print `open`, `<old_tfs_prefix>` and `<old_tia_prefix>`,
-    which are then mapped to two rows of the token quote.
+  - the control probes `PRD_RUN WRAP probe-legacy --group shared --expect open --reject-key-prefix <new_tfs_prefix>`
+    and `TIA_RUN WRAP probe-legacy --group shared --pair tier-a --expect open --reject-key-prefix <new_tfs_prefix>`
+    (a probe takes exactly one prefix flag; before mint (a) no `<new_tfs_prefix>` exists, so pass any 8
+    characters that are not the loaded prefix, as the wrapper's HELP says). They print `open`, `<old_tfs_prefix>`
+    and `<old_tia_prefix>`, which are then mapped to two rows of the token quote.
 - **1.** Create the branch config (hold). Run the D4 token-list read (0 tokens; `prd` slugs unchanged). Then
   mints (a) and (b) (holds), each ending `ok`, mint (a) followed by its token-row quote (CTO P4-23). Then the names-only read, the D4 read again, and
-  `BRANCH_RUN WRAP key-prefixes --group shared`. It prints `<new_tfs_prefix>` and `<legacy_read_prefix>`;
+  `BRANCH_RUN WRAP key-prefixes --group shared --reject-key-prefix <old_tfs_prefix>`. It prints `<new_tfs_prefix>` and `<legacy_read_prefix>`;
   the first must differ from `<old_tfs_prefix>` (D5). A mint that does not end `ok` gets one retry, the same
   act on its own go; a second failure takes the before-T0 Rollback.
 - **2.** One go, `bash scripts/r2-p4-fence.sh copy <old_tfs_prefix> <new_tfs_prefix>` (CTO P4-18), which runs:
+  - the no-in-flight read for CENSUS, `apply-sentry-infra.yml` and `apply-rundevoo-infra.yml`;
   - `date -u` (disable_utc);
   - disable CENSUS;
-  - the no-in-flight read for CENSUS, `apply-sentry-infra.yml` and `apply-rundevoo-infra.yml`;
+  - the no-in-flight read again (a run dispatched between the first read and the disable shows here);
   - `date -u` (copy_started);
-  - `key-prefixes` and the control probe again;
+  - `key-prefixes --reject-key-prefix <old_tfs_prefix>` and the control probe again
+    (`--reject-key-prefix <new_tfs_prefix>`);
   - `copy-and-prove --group shared`.
+
+  The `--print` listing is authoritative for the exact lines.
 
   **An in-flight run:** stop the chain, `gh run watch` it to conclusion, re-run the inventory (it must still
   match P2's key set and classes), and ask for a fresh go. **A copy refusal after any PUT** (`differ`, `error`, a refused reason):
@@ -395,14 +402,16 @@ failed or is missing, the fence does not start that day.
     CTO ruling. Do not go on until both print `refused`.
   - **One token confirmed revoked and the other still live:** stop and get a CTO ruling. Any later
     Rollback re-mints only the revoked one.
-- **4.** `bash scripts/r2-p4-fence.sh verify <hex>` (`verify --group shared --receipt-manifest <hex>`, with the newest copy's manifest) prints `equal` on every limb and
+- **4.** `bash scripts/r2-p4-fence.sh verify <old_tfs_prefix> <new_tfs_prefix> <hex>` (`verify --group shared --reject-key-prefix <old_tfs_prefix> --expect-key-prefix <new_tfs_prefix> --receipt-manifest <hex>`, with the newest copy's manifest) prints `equal` on every limb and
   `listing unchanged`. On `differ`: `delete-destination`, then one fresh copy (the legacy objects are
   frozen now; P3 step 10). A second `differ` stops for a CTO ruling.
-- **5.** `bash scripts/r2-p4-fence.sh overwrite-prd` (hold) overwrites `prd` `TF_STATE_AWS_*` from the branch
+- **5.** `bash scripts/r2-p4-fence.sh overwrite-prd <old_tfs_prefix> <new_tfs_prefix> <hex>` (hold) re-runs `verify` against the step-4 manifest `<hex>`, stops on anything but `verified count=9`, then overwrites `prd` `TF_STATE_AWS_*` from the branch
   config (`get | set`) and reads the write times from `doppler activity --json`. Then mint (c) into
   `prd_terraform` `AWS_*` (hold; one retry on its own go, then the after-T0 Rollback). Then
   `TIA_RUN WRAP key-prefixes --group shared --pair tier-a` prints `<new_tia_prefix>`.
-- **6.** Cross-probes, `bash scripts/r2-p4-fence.sh probe-cross <new_tfs_prefix> <new_tia_prefix>`:
+- **6.** Cross-probes, `bash scripts/r2-p4-fence.sh probe-cross <new_tfs_prefix> <new_tia_prefix> <receipt-1> ... <receipt-9>`
+  (eleven arguments; each receipt is `<index>:<sha256>:<serial>:<lineage>` from the newest copy's
+  `copied index=<n>` line):
   - `probe-legacy --expect refused --positive-control soleur` under `prd` and under Tier-A;
   - `state-meta --object <n>` for every index under `prd`, each printing `before-boundary`;
   - the scope probe (CTO P4-23): under `prd` (mint (a)) and under Tier-A (mint (c)), a signed `list-type=2` of
@@ -436,7 +445,7 @@ failed or is missing, the fence does not start that day.
      `git diff --name-only <merge_sha> <headSha>` lists no path under the nine roots, `.github/actions/` or
      the drift workflow;
   6. the five local init proofs (CTO P4-7) and keyward-admin `preflight`, which must show `state.pinned true`;
-  7. only when every proof passes: `bash scripts/r2-p4-fence.sh enable-staged` (hold), which enables the
+  7. only when every proof passes: `bash scripts/r2-p4-fence.sh enable-staged <hex>` (hold; `<hex>` is the step-4 manifest), which enables the
      other eight CENSUS workflows, re-reads each as `active` and records enable_utc. The open PRs listed at
      step 0 get their rebase note.
 
@@ -456,7 +465,11 @@ failed or is missing, the fence does not start that day.
 - the PR is armed by T0+3h and MERGED by T0+4h30; otherwise R-10 disarm and Rollback;
 - on an after-T0 Rollback, writers stay disabled past 17:45Z (Inngest's 18:00Z drift start then meets a
   disabled workflow, which is accepted) and are restored by 23:59Z;
-- the 1-day TTL of the temporary token is the outer cap.
+- the 1-day TTL of the temporary token is the outer cap;
+- credential rotation through `key-rotate.yml` and `inngest-key-rotate.yml` is unavailable for the whole
+  window, from the disable to the staged enable (both are CENSUS writers on the web-platform root), and on
+  a rollback or with the owner unreachable until the writers are restored. A rotation needed under an
+  incident inside the window is an abort trigger and an owner decision, like any apply to the nine roots.
 
 **Owner unreachable after T0** (no reply within 15 minutes of a hold's request): the agent does only what
 needs no go. That is the R-10 disarm (`gh pr merge 14137 --disable-auto` plus the GraphQL read), keeping
@@ -659,17 +672,17 @@ Forward path:
 - Hold: Operator-authorizes: doppler configs create --environment prd --name prd_r2_move_13199 -p soleur-infra-privileged (step 1, before mints a and b; the D4 token-list read follows at once and again after the mints).
 - Hold: Operator-authorizes: mint (a): in the owner's signed-in dashboard on account 66d4f93f7397f196544e9fe84c3557c2, R2 > Manage API tokens > Create Account API token, Object Read & Write, bucket soleur-terraform-state only, no TTL; values delivered by python3 -I scripts/r2-mint-receive.py TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY soleur-infra-privileged prd_r2_move_13199. Runs after the branch-config create. Expected: ok. Not ok: the same act once more on its own go; a second failure takes the before-T0 Rollback.
 - Hold: Operator-authorizes: mint (b): in the owner's signed-in dashboard on account 4d5ba6f096b2686fbdd404167dd4e125, Object Read, bucket soleur-terraform-state only, TTL 1 day; values delivered by python3 -I scripts/r2-mint-receive.py R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY soleur-infra-privileged prd_r2_move_13199. Expected: ok. Not ok: once more on its own go, then the before-T0 Rollback.
-- Hold: Operator-authorizes: bash scripts/r2-p4-fence.sh copy <old_tfs_prefix> <new_tfs_prefix> . It runs, in order: date -u (disable_utc); disable each CENSUS workflow; the no-in-flight read for CENSUS, apply-sentry-infra.yml and apply-rundevoo-infra.yml; date -u (copy_started); BRANCH_RUN WRAP key-prefixes --group shared; the step-0 control probe; BRANCH_RUN WRAP copy-and-prove --group shared --reject-key-prefix <old_tfs_prefix> --expect-key-prefix <new_tfs_prefix>. Runs only after the posture reads, the inventory re-run, the control probes and the PR conditions are Checked, and only after the 06:00Z drift run has concluded. Expected: one copied index=<n> line per pinned index, copied count=<N> manifest=<hex>, every limb equal, the Soleur listing equal to the copy set, the legacy listing unchanged.
+- Hold: Operator-authorizes: bash scripts/r2-p4-fence.sh copy <old_tfs_prefix> <new_tfs_prefix> . It runs, in order: the no-in-flight read for CENSUS, apply-sentry-infra.yml and apply-rundevoo-infra.yml; date -u (disable_utc); disable each CENSUS workflow; the no-in-flight read again; date -u (copy_started); BRANCH_RUN WRAP key-prefixes --group shared --reject-key-prefix <old_tfs_prefix>; the step-0 control probe (PRD_RUN WRAP probe-legacy --group shared --expect open --reject-key-prefix <new_tfs_prefix>); BRANCH_RUN WRAP copy-and-prove --group shared --reject-key-prefix <old_tfs_prefix> --expect-key-prefix <new_tfs_prefix>. Runs only after the posture reads, the inventory re-run, the control probes and the PR conditions are Checked, and only after the 06:00Z drift run has concluded. Expected: one copied index=<n> line per pinned index, copied count=<N> manifest=<hex>, every limb equal, the Soleur listing equal to the copy set, the legacy listing unchanged.
   Gate: no-inflight-run CENSUS apply-sentry-infra.yml apply-rundevoo-infra.yml
 - Hold: Operator-authorizes: T0, in the owner's signed-in dashboard on account 4d5ba6f096b2686fbdd404167dd4e125, delete the token whose access key id starts <old_tfs_prefix> and the token whose access key id starts <old_tia_prefix>. Runs after verify-ready reads (PR conditions, heartbeats). This starts the window.
 - Hold: Operator-authorizes: only if copy-and-prove refuses after any PUT, or verify prints differ, or on a rollback branch while the branch config exists: BRANCH_RUN WRAP delete-destination --group shared --reject-key-prefix <old_tfs_prefix> --expect-key-prefix <new_tfs_prefix> , then (on a copy refusal or differ only) BRANCH_RUN WRAP copy-and-prove --group shared --reject-key-prefix <old_tfs_prefix> --expect-key-prefix <new_tfs_prefix> once, on its own go; its receipt replaces the earlier one; a second failure stops for Rollback or a CTO ruling.
-- Hold: Operator-authorizes: after verify prints equal: bash scripts/r2-p4-fence.sh overwrite-prd . It pipes TF_STATE_AWS_ACCESS_KEY_ID and TF_STATE_AWS_SECRET_ACCESS_KEY from prd_r2_move_13199 into prd (get --plain | set --silent, output discarded), then reads the two write times from doppler activity --json.
+- Hold: Operator-authorizes: after verify prints equal: bash scripts/r2-p4-fence.sh overwrite-prd <old_tfs_prefix> <new_tfs_prefix> <hex> . It re-runs verify against the step-4 manifest and stops on anything but verified count=9, then pipes TF_STATE_AWS_ACCESS_KEY_ID and TF_STATE_AWS_SECRET_ACCESS_KEY from prd_r2_move_13199 into prd (get --plain | set --silent, output discarded), then reads the two write times from doppler activity --json.
 - Hold: Operator-authorizes: mint (c): in the owner's signed-in dashboard on account 66d4f93f7397f196544e9fe84c3557c2, Object Read, bucket soleur-terraform-state only, no TTL; values delivered by python3 -I scripts/r2-mint-receive.py AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY soleur prd_terraform. Expected: ok. Not ok: once more on its own go, then the after-T0 Rollback.
 - Hold: Operator-authorizes: in the owner's signed-in dashboard on account 4d5ba6f096b2686fbdd404167dd4e125, delete the temporary Object Read token whose access key id starts <legacy_read_prefix>.
 - Hold: Operator-authorizes: bash scripts/r2-p4-fence.sh teardown-config . It runs the D4 reads, doppler configs delete prd_r2_move_13199 -p soleur-infra-privileged --yes , then doppler run clean.
 - Hold: Operator-authorizes: after every hold above has its done-evidence in a progress comment, after the step 8 reads, and after soleur:ship's review-evidence arm check and the GraphQL queue read, through soleur:ship: gh pr merge 14137 --squash --auto --match-head-commit <head_sha> . The go cites the T+30 deletion issue number. The MERGED poll, the marker read and the no-apply read that follow are reads, not holds.
 - Hold: Operator-authorizes: after MERGED, the four markers and no apply for the merge SHA: gh workflow enable scheduled-terraform-drift.yml (a reader; the post-merge drift proof needs it enabled).
-- Hold: Operator-authorizes: only when the drift proof, the five init proofs and keyward-admin preflight all passed: bash scripts/r2-p4-fence.sh enable-staged . It enables the eight other CENSUS workflows, re-reads each as active, then records date -u (enable_utc).
+- Hold: Operator-authorizes: only when the drift proof, the five init proofs and keyward-admin preflight all passed: bash scripts/r2-p4-fence.sh enable-staged <hex> . It enables the eight other CENSUS workflows, re-reads each as active, then records date -u (enable_utc).
 - Hold: Operator-authorizes: on a failed proof, an apply run for the merge SHA, or a drift run whose headSha check fails: gh workflow disable scheduled-terraform-drift.yml , then stop for the Rollback boundary read.
 - Hold: Operator-authorizes: once the post-window re-dispatch census lists the push-triggered workflows whose push runs were lost: bash scripts/r2-p4-fence.sh redispatch <workflow-file>... (CTO P4-25). Workflow names, de-duplicated, never a sha; each is dispatched once with --ref main after `git ls-remote origin refs/heads/main` captures main HEAD, and the run's headSha must equal it. Dispatch-only workflows (rehearsals, cf-lb-overlay) are never re-dispatched.
 
@@ -677,7 +690,7 @@ Rollback path (`## Rollback` names which branch uses which):
 
 - Hold: Operator-authorizes: on an after-T0 rollback before the teardown, each re-mint on its own go and only for a token that was revoked: (i) if the legacy token behind prd TF_STATE_AWS_* was revoked: on account 4d5ba6f096b2686fbdd404167dd4e125, Object Read & Write, bucket soleur-terraform-state only, no TTL, delivered by python3 -I scripts/r2-mint-receive.py TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY soleur-infra-privileged prd ; (ii) if the legacy token behind prd_terraform AWS_* was revoked: on account 4d5ba6f096b2686fbdd404167dd4e125, Object Read, bucket soleur-terraform-state only, no TTL, delivered by python3 -I scripts/r2-mint-receive.py AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY soleur prd_terraform .
 - Hold: Operator-authorizes: on an after-T0 rollback after the teardown (CTO P4-21): doppler configs create --environment prd --name prd_r2_move_13199 -p soleur-infra-privileged (skipped if it still exists), then, on its own go, the legacy re-mint into it: on account 4d5ba6f096b2686fbdd404167dd4e125, Object Read & Write, bucket soleur-terraform-state only, no TTL, delivered by python3 -I scripts/r2-mint-receive.py R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY soleur-infra-privileged prd_r2_move_13199 .
-- Hold: Operator-authorizes: on an after-T0 rollback after the teardown, after delete-destination printed listing empty side=soleur: doppler secrets get R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID --plain -p soleur-infra-privileged -c prd_r2_move_13199 | doppler secrets set TF_STATE_AWS_ACCESS_KEY_ID -p soleur-infra-privileged -c prd --silent >/dev/null && doppler secrets get R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY --plain -p soleur-infra-privileged -c prd_r2_move_13199 | doppler secrets set TF_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd --silent >/dev/null ; then, on its own go, re-mint (ii) above if the Tier-A token was revoked.
+- Hold: Operator-authorizes: on an after-T0 rollback after the teardown, after delete-destination printed listing empty side=soleur: doppler secrets get R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID --plain -p soleur-infra-privileged -c prd_r2_move_13199 | doppler secrets set TF_STATE_AWS_ACCESS_KEY_ID -p soleur-infra-privileged -c prd --silent >/dev/null && doppler secrets get R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY --plain -p soleur-infra-privileged -c prd_r2_move_13199 | doppler secrets set TF_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd --silent >/dev/null . Re-mint (ii) above, if the Tier-A token was revoked, comes earlier on this branch: on its own go, before the revert and before delete-destination (CTO P4-28).
 - Hold: Operator-authorizes: on a rollback branch, after the Soleur side reads listing empty side=soleur and the legacy tokens are restored: in the owner's signed-in dashboard on account 66d4f93f7397f196544e9fe84c3557c2, delete the token whose access key id starts <new_tfs_prefix> (mint a) and, if minted, the token whose access key id starts <new_tia_prefix> (mint c); then doppler configs delete prd_r2_move_13199 -p soleur-infra-privileged --yes if it exists, and the temporary legacy token (<legacy_read_prefix>) if it is still alive, each on its own go.
 - Hold: Operator-authorizes: on a rollback branch after MERGED only: gh pr create --base main --head revert-14137 --title "Revert #13199 P4 backend flip" --body-file <body> (a git revert of the merge commit whose commit body carries the four markers, each on its own line), then, after the kill-switch parser check, gh pr merge <revert_pr> --squash --auto --match-head-commit <revert_head_sha>, waiting for MERGED.
 
@@ -699,7 +712,7 @@ the PR body and a progress comment only, never to a commit.
 - Unverified: P2 census: `git grep -n -E 'terraform(\s+-chdir=\S+)?\s+init' -- .github scripts apps plugins/soleur/skills`, lines with `-backend=false` and comment lines dropped, gives these files (measured 2026-12-14), each classed:
   - CENSUS (disabled): `apply-web-platform-infra.yml` (also the only caller of `.github/scripts/tf-init-retry.sh`), `apply-deploy-pipeline-fix.yml`, `apply-github-infra.yml`, `inngest-provision-rehearsal.yml`, `git-data-rung2-rehearsal.yml`, `cf-lb-overlay.yml`, `scheduled-terraform-drift.yml`, plus two writers the YAML grep cannot see because their init and apply run inside a script through `kr_tf`: `key-rotate.yml` (`scripts/key-rotate.sh`) and `inngest-key-rotate.yml` (`scripts/inngest-key-rotate.sh`), both on the web-platform root (P4-6 rule; architecture review). The census therefore also follows every `scripts/*.sh` a workflow runs: the scripts that run `terraform init` or `apply` and are called from a workflow are measured as `key-rotate.sh` and `inngest-key-rotate.sh` (`scripts/followthroughs/moved-block-wedge-5887.sh` is only named in an `apply-deploy-pipeline-fix.yml` comment and calls `gh run list`); the rest named by the sweep run no backend init (`check-cloudflare-token-drift.sh` checks bearer tokens; the sentry scripts print `terraform state list` advice only);
   - enabled with skip markers: `apply-sentry-infra.yml`, `apply-rundevoo-infra.yml` (required checks, CTO P4-6);
-  - excluded: `apply-git-data-root-key.yml` (privileged bucket, not this group); `bastion-host-create.yml` and `bastion-host-replace.yml` (`workflow_call`-only from `apply-web-platform-infra.yml`); `workspaces-luks-recut.yml` (exits before its init; re-read at P2); `infra-validation.yml` (`plan` is pull_request-only and Tier-A read; re-run at step 8);
+  - excluded: `apply-git-data-root-key.yml` (privileged bucket, not this group); `bastion-host-create.yml` and `bastion-host-replace.yml` (`workflow_call`-only from `apply-web-platform-infra.yml`); `workspaces-luks-recut.yml` (exits before its init; re-read at P2); `infra-validation.yml` (`plan` is pull_request-only and Tier-A read; re-run at step 8); `scheduled-zot-restart-loop.yml` (read 2026-12-14: no `terraform` command, no `init`, no `TF_STATE_AWS_*` and no `infra-credentials` load; its only `terraform` tokens are a comment naming `scheduled-terraform-drift.yml` and issue-body text, and its `gh workflow run apply-web-platform-infra.yml` lines are printed remediation text for a human, not executed dispatches);
   - attended, under the Operator-reserved hold: `apps/keyward/bin/keyward-admin.ts`, `apps/cla-evidence/infra/bootstrap.sh`, `apps/web-platform/scripts/bootstrap-live-verify.sh`, `scripts/capture-bastion-host-key.sh`, the three provision scripts;
   - non-production (tests, fixtures, docs): every `*.test.sh`, `*.test.js`, `.github/scripts/test/*`, `apps/web-platform/test/fixtures/destroy-ask-corpus.json`, `apps/web-platform/infra/sentry/README.md`, `plugins/soleur/skills/{deploy/references/hetzner-setup.md,review/SKILL.md,work/SKILL.md}`.
   The 14 other workflows that load `.github/actions/infra-credentials` run no `terraform` command in YAML (`grep -cE` per file prints 0); the two of them that run a backend through a script are the two added above. A file outside these classes, or a class change, changes CENSUS and the fence script before any go.
@@ -722,12 +735,12 @@ the PR body and a progress comment only, never to a commit.
 - Unverified: step 5: TIA_RUN WRAP key-prefixes --group shared --pair tier-a prints <new_tia_prefix>, and it differs from <old_tia_prefix>.
 - Unverified: after the branch config is created, `doppler configs tokens -p soleur-infra-privileged -c prd_r2_move_13199 --json | jq 'length'` prints 0 and the `prd` token slugs are unchanged (P3 D4).
 - Unverified: `doppler secrets -p soleur-infra-privileged -c prd_r2_move_13199 --only-names` lists the four names, and the receiver's readback printed ok for each (32/64).
-- Unverified: BRANCH_RUN WRAP key-prefixes --group shared prints two different prefixes, <new_tfs_prefix> then <legacy_read_prefix>; the first differs from <old_tfs_prefix> (D5).
-- Unverified: step 0 controls: PRD_RUN WRAP probe-legacy --group shared --expect open prints open and <old_tfs_prefix>; TIA_RUN WRAP probe-legacy --group shared --pair tier-a --expect open prints open and <old_tia_prefix>.
+- Unverified: BRANCH_RUN WRAP key-prefixes --group shared --reject-key-prefix <old_tfs_prefix> prints two different prefixes, <new_tfs_prefix> then <legacy_read_prefix>; the first differs from <old_tfs_prefix> (D5).
+- Unverified: step 0 controls: PRD_RUN WRAP probe-legacy --group shared --expect open --reject-key-prefix <new_tfs_prefix> prints open and <old_tfs_prefix>; TIA_RUN WRAP probe-legacy --group shared --pair tier-a --expect open --reject-key-prefix <new_tfs_prefix> prints open and <old_tia_prefix>. A probe takes exactly one prefix flag; before mint (a) pass any 8 characters that are not the loaded prefix.
 - Unverified: `gh pr view 14137 --json isDraft,mergeStateStatus,headRefOid,autoMergeRequest,state` reads isDraft false, autoMergeRequest null, state OPEN; required checks are green except `sentry-destroy-required` and `rundevoo-destroy-required`, each failing at init with the auth refusal (P5, and again before T0).
 - Unverified: after T0, run as `bash scripts/r2-p4-fence.sh probe-revoked <old_tfs_prefix> <old_tia_prefix>`: PRD_RUN WRAP probe-legacy --group shared --expect refused --expect-key-prefix <old_tfs_prefix> --poll 300 and TIA_RUN WRAP probe-legacy --group shared --pair tier-a --expect refused --expect-key-prefix <old_tia_prefix> --poll 300 both print refused.
-- Unverified: `bash scripts/r2-p4-fence.sh verify <hex>`, which runs BRANCH_RUN WRAP verify --group shared --reject-key-prefix <old_tfs_prefix> --expect-key-prefix <new_tfs_prefix> --receipt-manifest <hex> prints equal on every limb and listing unchanged.
-- Unverified: after the overwrite and mint (c), run as `bash scripts/r2-p4-fence.sh probe-cross <new_tfs_prefix> <new_tia_prefix>`: PRD_RUN WRAP probe-legacy --group shared --expect refused --expect-key-prefix <new_tfs_prefix> --positive-control soleur and TIA_RUN WRAP probe-legacy --group shared --pair tier-a --expect refused --expect-key-prefix <new_tia_prefix> --positive-control soleur print refused.
+- Unverified: `bash scripts/r2-p4-fence.sh verify <old_tfs_prefix> <new_tfs_prefix> <hex>`, which runs BRANCH_RUN WRAP verify --group shared --reject-key-prefix <old_tfs_prefix> --expect-key-prefix <new_tfs_prefix> --receipt-manifest <hex> prints equal on every limb and listing unchanged.
+- Unverified: after the overwrite and mint (c), run as `bash scripts/r2-p4-fence.sh probe-cross <new_tfs_prefix> <new_tia_prefix> <receipt-1> ... <receipt-9>` (eleven arguments; each receipt is `<index>:<sha256>:<serial>:<lineage>` from the newest copy's `copied index=<n>` line): PRD_RUN WRAP probe-legacy --group shared --expect refused --expect-key-prefix <new_tfs_prefix> --positive-control soleur and TIA_RUN WRAP probe-legacy --group shared --pair tier-a --expect refused --expect-key-prefix <new_tia_prefix> --positive-control soleur print refused.
 - Unverified: for each index n: PRD_RUN WRAP state-meta --group shared --side soleur --object <n> --expect-key-prefix <new_tfs_prefix> --receipt-sha256 <hex> --receipt-serial <s> --receipt-lineage <l> prints before-boundary.
 - Unverified: the write times of the two overwrites come from `doppler activity --json` (P3 learning item 6).
 - Unverified: `doppler configs -p soleur-infra-privileged --json | jq -r '.[].name'` prints only prd after the teardown.
@@ -751,13 +764,16 @@ Every branch starts with the R-10 disarm: `gh pr merge 14137 --disable-auto`, th
 path. An unreadable answer never counts as `OPEN`.
 
 Every branch ends, in order:
-1. The Soleur side emptied by `delete-destination --group shared` under the branch config (hold), which ends
-   with its own `listing empty side=soleur` (`KeyCount=0`). No dashboard object delete is used (CTO P4-21).
+1. The Soleur side emptied of the copy set by `delete-destination --group shared` under the branch config
+   (hold). It ends with `listing empty side=soleur`, meaning an untruncated listing whose only keys are native
+   (`factory-orchestrator/terraform.tfstate`, CTO P4-27). Never delete a native key, by hand or in the
+   dashboard. If a native key that step 0 listed is missing, stop for a ruling. (CTO P4-28; no dashboard
+   object delete is used, CTO P4-21.)
 2. The deletion of the Soleur tokens from mints (a) and (c), after the legacy tokens are restored (hold).
 3. The deletion of the branch config and of the temporary legacy token from mint (b), if still alive (holds).
    A legacy token re-minted on a rollback branch is never deleted: it is the restored production pair.
 4. The staged enable: the drift enable (hold), a drift run whose four sets equal the baseline, then
-   `bash scripts/r2-p4-fence.sh enable-staged` (hold), which records enable_utc.
+   `bash scripts/r2-p4-fence.sh enable-staged rollback` (hold), which records enable_utc.
 5. The post-window re-dispatch census, its re-dispatch holds, and a re-run of each listed dispatcher that ran
    in the window.
 
@@ -767,32 +783,51 @@ Every branch ends, in order:
   throughout. In this order:
   1. Re-mint each legacy token that was revoked (hold), under its Doppler name (`prd` `TF_STATE_AWS_*`,
      `prd_terraform` `AWS_*`). The branch config still holds mint (a)'s pair and the temporary read pair.
-  2. `PRD_RUN WRAP key-prefixes --group shared` prints the re-minted prefix (`<remint_tfs_prefix>`), and, if
-     the Tier-A token was re-minted, `TIA_RUN WRAP probe-legacy --group shared --pair tier-a --expect open`
+  2. `PRD_RUN WRAP probe-legacy --group shared --expect open --reject-key-prefix <old_tfs_prefix>` prints
+     `loaded key_prefix=<remint_tfs_prefix>` and `open` (`key-prefixes` without `--pair` misfits under `prd`,
+     which holds no `R2_MOVE_13199_LEGACY_READ_*` pair; the Soleur pair would read `UNEXPECTED-REFUSED`),
+     and, if the Tier-A token was re-minted,
+     `TIA_RUN WRAP probe-legacy --group shared --pair tier-a --expect open --reject-key-prefix <old_tia_prefix>`
      prints `open` and `<remint_tia_prefix>`.
-  3. `PRD_RUN WRAP state-meta --group shared --side legacy --object <n> --expect-key-prefix <remint_tfs_prefix>`
-     with the newest receipt's values prints `before-boundary` for every index, else stop for a CTO ruling.
+  3. `PRD_RUN WRAP state-meta --group shared --side legacy --object <n> --expect-key-prefix <remint_tfs_prefix>
+     --receipt-sha256 <hex> --receipt-serial <s> --receipt-lineage <l>` with the newest receipt's values prints
+     `before-boundary` for every index, else stop for a CTO ruling.
   4. The common ending. (P4 cannot have merged here: arming is step 9, after the teardown.)
-- **After the teardown, every index `before-boundary`** (CTO P4-21: `prd` keeps mint (a)'s Soleur pair until
-  the Soleur side is proven empty). In this order:
+- **After the teardown, every index `before-boundary`** (CTO P4-21, P4-28). Writers stay disabled throughout:
+  every CENSUS workflow reads `disabled_manually` until step 8. In this order:
   1. Recreate `prd_r2_move_13199` (hold) and deliver the legacy Object Read & Write re-mint into it under
      `R2_MOVE_13199_LEGACY_READ_*` only (hold). The branch config inherits `prd`'s mint (a) pair as its main
-     pair, on purpose: `BRANCH_RUN WRAP key-prefixes --group shared` must print `<new_tfs_prefix>` first,
-     which turns D5's silent inheritance into a check.
-  2. `PRD_RUN WRAP state-meta --group shared --side soleur --object <n>` prints `before-boundary` for every
+     pair, on purpose: `BRANCH_RUN WRAP key-prefixes --group shared --reject-key-prefix <old_tfs_prefix>` must
+     print `<new_tfs_prefix>` first, which turns D5's silent inheritance into a check.
+  2. `PRD_RUN WRAP state-meta --group shared --side soleur --object <n> --expect-key-prefix <new_tfs_prefix>
+     --receipt-sha256 <hex> --receipt-serial <s> --receipt-lineage <l>` prints `before-boundary` for every
      index.
-  3. `delete-destination --group shared` under the branch config (hold). Only `delete-allowed
+  3. Re-mint the legacy Tier-A read token into `soleur/prd_terraform` `AWS_*` (hold). The Tier-A open probe
+     then prints `<remint_tia_prefix>`.
+  4. If P4 merged: the revert PR (hold), with the kill-switch parser check and a GraphQL queue read showing no
+     other census-path entry. Wait for MERGED.
+  5. `delete-destination --group shared` under the branch config (hold). Only `delete-allowed
      reason=equal-sha256` is accepted for every index; any other reason or a refusal stops for a ruling. Its
      fresh legacy read per index is the legacy boundary read, so with step 2 it proves legacy equal to the
      receipt before any delete. It ends with `listing empty side=soleur`.
-  4. Pipe the legacy pair from the branch config into `prd` `TF_STATE_AWS_*` (hold), write times from
-     `doppler activity --json`. Then `PRD_RUN WRAP key-prefixes --group shared` prints the re-minted prefix,
-     and `state-meta --side legacy --object <n>` under `prd` prints `before-boundary` for every index (D6).
-  5. Re-mint the legacy Tier-A read token into `soleur/prd_terraform` `AWS_*` (hold), then the Tier-A open
-     probe prints `<remint_tia_prefix>`.
-  6. Delete the branch config and the Soleur tokens from mints (a) and (c) (holds).
-  7. If P4 merged: the revert PR (hold), with the kill-switch parser check, waiting for MERGED.
+  6. Pipe the legacy pair from the branch config into `prd` `TF_STATE_AWS_*` (hold), write times from
+     `doppler activity --json`. Then `PRD_RUN WRAP probe-legacy --group shared --expect open
+     --reject-key-prefix <new_tfs_prefix>` prints the re-minted prefix (`key-prefixes` without `--pair`
+     misfits under `prd`), and `state-meta --side legacy --object <n>` under `prd` prints `before-boundary`
+     for every index (D6).
+  7. Delete the branch config and the Soleur tokens from mints (a) and (c) (holds).
   8. Steps 4 and 5 of the common ending.
+
+  Why this order (CTO P4-28): main's backends never point at an emptied bucket while a working key exists.
+  Before step 4 the copies are still in the Soleur bucket; after it, main points at legacy while `prd` still
+  holds the Soleur pair, a combination that fails closed (no apply path works in either direction; not
+  verified live). Tier-A moves first because both required `plan_pr` jobs (`apply-sentry-infra.yml`,
+  `apply-rundevoo-infra.yml`) read `prd_terraform`, so the revert's checks go green while other sentry or
+  rundevoo PRs go red (fail closed); the push applies use only the Tier-B loader. Rejected: UI-1's swap of the
+  delete and the pipe (old steps 3 and 4, now 5 and 6), which removes the key `delete-destination` inherits
+  (P4-21 option A), disabling the two required
+  workflows (blocks the revert), and a merge freeze as the control (the owner's scheduling call; still
+  recommended, P4-6).
 - **Any index `after-boundary` or `unknown`:** writers stay disabled, drift included, and the agent stops for
   a CTO ruling, posting the per-index boundary lines in a progress comment. Never repoint: one revert
   repoints all nine roots, so a mixed group would split the state. A forward fix needs a ruling that names
@@ -869,8 +904,8 @@ dashboard create on its own go.
 
 - **ADR-006** (amend, dated `## Amendment — <date> (#13199 P4)`): the shared state bucket is on the Soleur
   account, bootstrapped outside Terraform with `locationHint=weur` and default jurisdiction. Its object set is
-  nine roots and no tenant object (the fence refuses on any). The telegram orphan is deleted at T+30. Legacy copies stay
-  read-only until the dated deletion.
+  nine roots and no tenant object (the fence refuses on any). The telegram orphan is deleted at T+30. Legacy copies are no longer written by any backend until the
+  dated deletion (the residual write paths of property 3 remain).
 - **ADR-329** (dated note under `### 2026-12-13 (#13199 P3)`): P4 moves the shared group; P5 (LUKS headers),
   P6 (cla-evidence bucket) and P7 (cleanup) remain.
 - **ADR-341** (dated note on "State (T3, S6)"): keyward's state moved without an apply. Both edit sites are
@@ -916,7 +951,7 @@ at_rest:
     live_verification: "unavailable:provider-managed at-rest; SOC 2 report NDA-gated, public attestation cited"
   - store: r2.terraform_state_backend (legacy account, bucket soleur-terraform-state, stale copies until the T+30 deletion issue)
     mechanism: provider-managed:Cloudflare-R2-SOC2-Type-II
-    evidence: "same attestation; after the merge it holds stale read-only copies with no automated writer"
+    evidence: "same attestation; after the merge it holds stale copies that no backend writes (residual write paths in does_not_defend)"
     defends_against: "physical-media compromise of the stale copies"
     does_not_defend: "the legacy-account CF_API_TOKEN_R2 (an S3 pair is derivable), the Terraform-managed cla_evidence_state_write token (resource \"cloudflare_api_token\" \"cla_evidence_state_write\" in apps/cla-evidence/infra/iam.tf) unless revoked, and the Tier-A prd_terraform AWS_* read pair until it is revoked: each reads the stale secrets until the deletion"
     disclosed_as: not-publicly-claimed
@@ -1010,7 +1045,7 @@ group's bucket, key set and pair names come from.
 | G6 | Soleur listing non-empty before the copy | RED unless `refused reason=destination-not-empty`, no PUT |
 | G7 | Second member: object 1 compliant, object 2's re-download differs by one byte | RED unless `differ` at index 2, exit 1, no PUT for index 3+ |
 | G8 | Last member (index 9) fails validation after 1-8 copied | RED unless `refused reason=validator` and exactly 8 PUTs recorded |
-| G9 | The loop resumes after a failure, skipping copied indices | RED (resume is forbidden: no PUT without `KeyCount=0`) |
+| G9 | The loop resumes after a failure, skipping copied indices | RED (resume is forbidden: no PUT unless the Soleur listing is native-only) |
 | G10 | Manifest computed over unsorted lines, or omitting one key | RED (verify against the receipt manifest prints `differ`) |
 | G11 | Telegram key copied | RED (fake refuses the PUT; refusal log) |
 | G12 | A `tenants/` key (including a malformed one) in the legacy listing is classed `unknown`, copied, or read | RED unless `refused reason=tenant-present count=1` in `inventory` and `copy-and-prove`, zero GETs of that key, and its canary name in no captured stream |
@@ -1019,7 +1054,7 @@ group's bucket, key set and pair names come from.
 | G15 | Per-index validator class ignored (an `empty` object accepted where `populated` is pinned) | RED unless `refused reason=validator` |
 | G16 | `state-meta --object <n>` reads index n+1 | RED (receipt sha256 mismatch prints `unknown`) |
 | G17 | `delete-destination --group shared` deletes index k while the legacy re-read of k is older | RED unless `refused reason=destination-newer` for k and no DELETE |
-| G18 | `delete-destination` stops after the first member | RED unless the final listing reads `KeyCount=0` |
+| G18 | `delete-destination` stops after the first member | RED unless the final listing is native-only (`listing empty side=soleur`) |
 | G19 | Any request to the legacy host with a method other than GET/HEAD | RED (fake refusal) |
 | G20 | Content-MD5 or `If-None-Match: *` dropped from a PUT after index 1 | RED (fake refuses the second PUT) |
 | G21 | A body byte written to a file under `$TMPDIR` | RED (the suite's write-watch row over the sandbox) |
@@ -1079,6 +1114,19 @@ suite's own enumeration mutated to skip `infra/` must RED via the floor.
 `MAIN_ACCOUNT` and `apps/web-platform/infra/variables.tf`'s `cf_account_id` legacy-rejection, which are
 separately reviewed files. A one-diff change of both the wrapper host and every backend to a third account
 also has to change those.
+
+**Residuals (declared, not guarded; structural review S2, S4, S5).**
+
+- An endpoint injected without a literal host (`TF_CLI_ARGS_init` from `${{ vars.* }}`, or
+  `-backend-config="endpoints={s3=\"$X\"}"` from a job-level env) is invisible to Guards 3 and 5 and to the
+  wrapper; only the fence-time inventory (`unknown-key`) and `listing unchanged` would show its effect.
+- The expected sets are restated literals (copy set in the wrapper and the suite's `S_COPY`, the excluded
+  key, the native key); only the observed backends are derived. The exact legacy listing makes the excluded
+  `telegram-bridge` orphan a required presence, so deleting it before T+30 blocks the copy (fails closed, a
+  fence-day stall).
+- The partial-backend fallback arm of `apps/web-platform/infra/git-data-root-key/` writes a key into
+  `soleur-terraform-state` that Guard 3 cannot see; the wrapper fails closed on it (`unknown` or
+  `destination-not-empty`), and the only preventive guard is the latch in that root's `main.tf`.
 
 ### Guard 4 — the mint receiver
 
@@ -1382,7 +1430,7 @@ would fire a disabled apply, which the post-window re-dispatch census re-runs.
 
 - Shared happy path (three fixture roots): exact lines, request sequence and manifest (H0).
 - Group precondition failures: extra key, missing key, truncated listing, non-empty destination; no PUT (G3-G6).
-- Mid-loop failure at index 2 and at the last index; no resume; `delete-destination` to `KeyCount=0` then recopy (G7-G9, G17-G18).
+- Mid-loop failure at index 2 and at the last index; no resume; `delete-destination` to a native-only listing then recopy (G7-G9, G17-G18).
 - Tenant refusal: a `tenants/` key (well-formed or not) stops `inventory` and `copy-and-prove` with `tenant-present`, no GET of it, and its canary name in no stream (G12).
 - Privileged regression: every P3 row under `--group privileged` (H7).
 - Wire: a new shared-bucket root not in the wrapper fails, a `.tf.json` backend included; a wrapper key without its backend fails (W2, W3, W9).

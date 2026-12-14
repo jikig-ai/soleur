@@ -299,8 +299,9 @@ No status change.
 
 ### 2026-12-14 (#13199 P4): the shared state group is cut over
 
-This takes effect from the merge of PR #14137, conditioned on the merge and the per-object proof in the
-receipt on #13199. From then on, the nine roots whose state is in `soleur-terraform-state` read and write
+This takes effect at the merge of PR #14137, which follows the pre-merge per-object proof (fence steps 2
+to 6). The move is complete only once the receipt on #13199 is posted, after the post-merge proofs. From the
+merge on, the nine roots whose state is in `soleur-terraform-state` read and write
 it on the Soleur account: web-platform, sentry, lb-staging, rung2-rehearsal, inngest-provision-rehearsal,
 infra/github, rundevoo-run, cla-evidence and keyward (see the 2026-12-09 scope note). Their backend endpoints, the
 sentry `terraform_remote_state` read, keyward-admin's `STATE_ENDPOINT` and the three provision generators
