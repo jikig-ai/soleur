@@ -1,6 +1,6 @@
 # git-data host reboot: the no-SSH verification reboot and the enroll readback (keyward slice B-2, ADR-341).
 #
-# Plan: knowledge-base/project/plans/2026-12-14-feat-keyward-b2-wire-keyward-host-into-git-data-plan.md §5b.
+# Plan: knowledge-base/project/plans/archive/20261214-152500-2026-12-14-feat-keyward-b2-wire-keyward-host-into-git-data-plan.md §5b.
 # Rulings (decision-challenges.md): C2 (modes verify and readback only; repair is a window plus a replace),
 # PR-D3 (readback re-runs the enroll readback without a reboot), PR-D5 (no force override; the refusal
 # prints a retry-after time), S10 as amended by C3 and D-5 (refuse while the birth enroll may still run).
