@@ -816,6 +816,14 @@ t_value_swap_is_drift() {
 # added condition does not (no value ledger — that is what the live probe is
 # for). `common >= 20` is the floor that keeps this row from passing on a near-
 # empty intersection.
+#
+# #13559 MIGRATION: the capture predates Sentry's refusal of `event_frequency_count`
+# as a trigger, so a rule migrated to the empty trigger group (committed
+# `triggerConditions == []`, README "Trigger conditions Sentry accepts") still
+# carries its old frequency trigger in the capture. For exactly that pair (tf `[]`
+# AND a capture trigger list holding an `event_frequency_count` element) the
+# capture's trigger leaves are dropped; every other leaf of the rule is still
+# compared. git-data-boot-fatal is the first captured rule migrated (#13890).
 t_tf_live_shape_parity() {
   local live_proj="$TMPD/live-proj.json"
   jq --arg side live -f "$PROJ" "$CAPTURE" > "$live_proj"
@@ -824,11 +832,14 @@ t_tf_live_shape_parity() {
     def shapes: [ paths(type != "array" and type != "object") as $p
                   | [ ($p | map(if type == "number" then "[]" else . end) | join(".")), (getpath($p) | type) ] ]
                 | unique;
+    def premigration($tf): if ($tf.triggerConditions == [])
+                              and any((.triggerConditions // [])[]; .type == "event_frequency_count")
+                           then .triggerConditions = [] else . end;
     $t[0] as $T | $l[0] as $L
     | (($T | keys) - (($T | keys) - ($L | keys))) as $common
     | "common=\($common | length)",
       ( $common[] as $n
-        | ($T[$n] | shapes) as $a | ($L[$n] | shapes) as $b
+        | ($T[$n] | shapes) as $a | ($L[$n] | premigration($T[$n]) | shapes) as $b
         | select($a != $b)
         | "MISMATCH \($n): tf-only=\(($a - $b) | tojson) live-only=\(($b - $a) | tojson)" )
   ')

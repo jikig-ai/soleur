@@ -1349,15 +1349,7 @@
     "enabled": true,
     "frequency": 24,
     "name": "git-data-boot-fatal",
-    "triggerConditions": [
-      {
-        "comparison": {
-          "interval": "1h",
-          "value": 0
-        },
-        "type": "event_frequency_count"
-      }
-    ],
+    "triggerConditions": [],
     "triggerLogicType": "single"
   },
   "git-data-boot-warning": {
@@ -1614,15 +1606,7 @@
     "enabled": true,
     "frequency": 50,
     "name": "git-data-keyward",
-    "triggerConditions": [
-      {
-        "comparison": {
-          "interval": "1h",
-          "value": 0
-        },
-        "type": "event_frequency_count"
-      }
-    ],
+    "triggerConditions": [],
     "triggerLogicType": "single"
   },
   "git-data-keyward-hygiene": {
@@ -1663,15 +1647,7 @@
     "enabled": true,
     "frequency": 9,
     "name": "git-data-keyward-hygiene",
-    "triggerConditions": [
-      {
-        "comparison": {
-          "interval": "1h",
-          "value": 0
-        },
-        "type": "event_frequency_count"
-      }
-    ],
+    "triggerConditions": [],
     "triggerLogicType": "single"
   },
   "git-data-keyward-unpaired": {
@@ -1712,15 +1688,7 @@
     "enabled": true,
     "frequency": 8,
     "name": "git-data-keyward-unpaired",
-    "triggerConditions": [
-      {
-        "comparison": {
-          "interval": "1h",
-          "value": 0
-        },
-        "type": "event_frequency_count"
-      }
-    ],
+    "triggerConditions": [],
     "triggerLogicType": "single"
   },
   "git-data-unavailable": {

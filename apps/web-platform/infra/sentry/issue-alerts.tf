@@ -253,7 +253,8 @@ resource "sentry_alert" "auth_per_user_loop" {
 # from the provider docs: `frequency` -> `frequency_minutes`; `project` -> `monitor_ids`;
 # `conditions_v2.event_frequency{comparison_type="count"}` -> `trigger_conditions.
 # event_frequency_count` (proven at `git_data_boot_fatal` with the identical
-# `interval = "1h", value = 0`); `filter_match = "any"` -> `logic_type = "any-short"`, which is
+# `interval = "1h", value = 0`, until #13890 moved that block to an empty trigger group,
+# #13559); `filter_match = "any"` -> `logic_type = "any-short"`, which is
 # what LIVE carries — see below; `IS_IN` -> `match = "in"` with the SAME comma-joined string;
 # `IssueOwners`/`NoOne` -> `issue_owners`/`NoOne` (proven together at `byok_cap_exceeded`).
 #
@@ -1212,14 +1213,19 @@ resource "sentry_alert" "gh_pages_cert_reissue_failed" {
 # human SSH path (git-shell + three command=/no-pty forced commands), no console, and no log
 # shipper — so an unrouted Sentry event is the ONLY trace of a failed boot, read by nobody.
 #
-# `value = 0`. That comparison is a STRICT `>`, so `value = 1` means ">1 event in the interval".
-# git-data emits into a FRESH group: the host has never existed, so its first-ever boot fatal is
-# BY DEFINITION the first event in that group and `value = 1` would NOT page for it — the
-# failure class the ci_deploy_ghcr_fallback comment above warns about. When this rule was written,
+# EMPTY trigger group (#13559; migrated in #13890, which edited this block's stage rows; the
+# git_data_unavailable shape). It always fires, so every event the stage filters match pages, the
+# first one at once, throttled per issue by `frequency_minutes`. That is the property the old
+# `event_frequency_count {1h, value = 0}` trigger gave a perpetually-active shared-message issue,
+# and Sentry now refuses that trigger on any write (HTTP 400, Guard 5). The first-event property
+# is load-bearing: git-data emits into a FRESH group (the host has never existed, so its
+# first-ever boot fatal is BY DEFINITION the first event in that group). A threshold trigger
+# (`value = 1`, a STRICT `>`) would NOT page for it — the failure class the
+# ci_deploy_ghcr_fallback comment above warns about. When this rule was written,
 # web_terminal_boot_fatal (below) used `value = 1` on the argument that its shared
 # `soleur-boot-emit` group is always already hot. That argument did not cover its `pull` stage,
 # which rides its own group, and the one seed fatal in 30 days could not page (#8036 1d); it has
-# used `value = 0` since, following THIS rule's precedent. Do not copy a `value = 1` onto a rule
+# used `value = 0` since, following THIS rule's precedent. Do not put a threshold on a rule
 # whose first event can land in a group of its own.
 #
 # `logic_type = "any"`: these stages are alternatives, not conjuncts — one boot dies at one
@@ -1232,8 +1238,8 @@ resource "sentry_alert" "gh_pages_cert_reissue_failed" {
 # would page on every healthy boot.
 #
 # (#8210) `luks_reopen_ok` is deliberately ABSENT for the same reason, and the reason is
-# load-bearing: this rule has NO `level` condition — its filters are `stage` rows under
-# `event_frequency_count value = 0` — so an `info` row on a routed stage would page the host's
+# load-bearing: this rule has NO `level` condition — its filters are `stage` rows under an
+# empty trigger group that always fires — so an `info` row on a routed stage would page the host's
 # only fatal channel on every healthy reboot. The reopen's SUCCESS row therefore lives on its
 # own unrouted stage, and its FAILURE row (`luks_reopen`, emitted once by the OnFailure
 # reporter with action=<phase>) plus the runcmd arm item's fatal (`gitdata_luks_reopen_arm`)
@@ -1250,9 +1256,7 @@ resource "sentry_alert" "git_data_boot_fatal" {
   frequency_minutes = 24
   monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
 
-  trigger_conditions = [
-    { event_frequency_count = { interval = "1h", value = 0 } },
-  ]
+  trigger_conditions = []
 
   action_filters = [
     {
@@ -2084,7 +2088,8 @@ resource "sentry_alert" "web_private_nic_boot_gate" {
 # #8651 dark boot, WEB-PLATFORM-4T, 2026-09-23T20:10:21Z, stage=pull, fatal) was one event in its
 # own group, so `> 1` could never page it. `value = 0` fires on the first event of ANY group,
 # which is safe here only because every condition above is failure-only — the same precedent
-# git_data_boot_warning (and git_data_boot_fatal) already follow. Do not raise it back to 1.
+# git_data_boot_warning follows (git_data_boot_fatal, too, now as an empty trigger group with the
+# same first-event property, #13559). Do not raise it back to 1.
 #
 # Distinct `frequency_minutes = 24` avoids Sentry POST-time exact-duplicate dedup (taken: 5,10-23,30,60-62).
 # Events carry stage/host_id/region tags. FROM THE FIRST HOST BORN on an image containing #6969
@@ -2482,8 +2487,9 @@ resource "sentry_alert" "workspaces_luks_drift" {
 # so for a NEW or edited rule the fleet-independent setting is `trigger_conditions = []`;
 # README.md "Trigger conditions Sentry accepts".)
 #
-# web_terminal_boot_fatal (above) and git_data_boot_fatal use value = 0 for the same reason. Do
-# not raise any of them: a strict `>` over a threshold of 1 cannot page a single event in a group
+# web_terminal_boot_fatal (above) uses value = 0 for the same reason, and git_data_boot_fatal an
+# empty trigger group (#13559), which fires on the first event too. Do not raise any of them:
+# a strict `>` over a threshold of 1 cannot page a single event in a group
 # of its own, which is exactly what a first-ever terminal boot is.
 #
 # CHANGE-TRIGGER. Do not raise above 0 without re-deriving against the surviving emitters'
@@ -3549,9 +3555,11 @@ resource "sentry_alert" "keyward_refusal_or_watch" {
 # the rehearsal runbook names both channels. The success rows (luks_reopen_ok, keyward_enroll_ok) are on NO
 # stage rule: git_data_boot_fatal has no level condition, and the kw_warn rule is how an info row pages.
 #
-# TRIGGER: `event_frequency_count {1h, 0}`, as git_data_boot_fatal: git-data-emit sends one shared message for
-# every stage, so all rows land in one perpetually-active issue group and a lifecycle trigger would fire once
-# and go inert. Resolve, never archive (an archived issue fires no trigger).
+# TRIGGER: an empty trigger group (`trigger_conditions = []`, #13559), as git_data_boot_fatal: it always fires,
+# so every matching row pages, throttled per issue by `frequency_minutes`. git-data-emit sends one shared message
+# for every stage, so all rows land in one perpetually-active issue group: a lifecycle trigger would fire once
+# and go inert, and Sentry refuses the old `event_frequency_count {1h, 0}` trigger on any write (Guard 5). Resolve,
+# never archive (an archived issue fires no trigger).
 # FREQUENCIES 50, 9 and 8 are free in this root (taken: 5-7, 10-49, 60-63, 120, 240, 360, 720, 1440-1442) and
 # distinct, so Sentry's POST-time duplicate dedup (action shape + frequency) never merges two of them.
 # Contract: test/sentry-git-data-keyward-op-contract.test.ts (stage sets derived from the three emitters).
@@ -3562,9 +3570,7 @@ resource "sentry_alert" "git_data_keyward" {
   frequency_minutes = 50
   monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
 
-  trigger_conditions = [
-    { event_frequency_count = { interval = "1h", value = 0 } },
-  ]
+  trigger_conditions = []
 
   action_filters = [
     {
@@ -3594,9 +3600,7 @@ resource "sentry_alert" "git_data_keyward_hygiene" {
   frequency_minutes = 9
   monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
 
-  trigger_conditions = [
-    { event_frequency_count = { interval = "1h", value = 0 } },
-  ]
+  trigger_conditions = []
 
   action_filters = [
     {
@@ -3629,9 +3633,7 @@ resource "sentry_alert" "git_data_keyward_unpaired" {
   frequency_minutes = 8
   monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
 
-  trigger_conditions = [
-    { event_frequency_count = { interval = "1h", value = 0 } },
-  ]
+  trigger_conditions = []
 
   action_filters = [
     {

@@ -196,6 +196,26 @@ export function routedStages(block: string): string[] {
     .flatMap((c) => (c.match === "in" ? c.value.split(",").map((s) => s.trim()) : [c.value]));
 }
 
+/**
+ * The empty trigger group (#13559, README "Trigger conditions Sentry accepts"): `trigger_conditions = []` always fires,
+ * so every matching row pages, throttled per issue by `frequency_minutes`. That is the property a perpetually-active
+ * shared-message issue needs (git-data-emit sends one message for every stage, so a lifecycle trigger would fire once
+ * and go inert). Sentry refuses `event_frequency_count` as a trigger on every write (Guard 5). Read on one
+ * comment-stripped rule block; throws on any deviation.
+ */
+export function assertEmptyTriggerGroup(block: string, label: string): void {
+  const assigns = [...block.matchAll(/^\s*trigger_conditions\s*=/gm)];
+  expect(assigns, `${label}: exactly one trigger_conditions assignment`).toHaveLength(1);
+  expect(block, `${label}: trigger_conditions = []`).toMatch(/^\s*trigger_conditions\s*=\s*\[\s*\]\s*$/m);
+  // The trigger value is everything from the assignment to the next top-level attribute (`action_filters`).
+  const start = assigns[0].index!;
+  const end = block.indexOf("action_filters", start);
+  const triggers = block.slice(start, end === -1 ? undefined : end);
+  expect(triggers, `${label}: event_frequency_count in trigger_conditions (Guard 5 refuses it)`).not.toMatch(
+    /event_frequency_count/,
+  );
+}
+
 /** Structural assertions on one comment-stripped rule block. Throws on any deviation (used on mutated copies too). */
 export function assertKeywardRule(src: string, label: keyof typeof RULES): void {
   const { name, freq } = RULES[label];
@@ -205,9 +225,8 @@ export function assertKeywardRule(src: string, label: keyof typeof RULES): void 
   expect(b).toMatch(/^\s*enabled\s*=\s*true\s*$/m);
   expect(b).toMatch(new RegExp(`^\\s*frequency_minutes\\s*=\\s*${freq}\\s*$`, "m"));
   expect(b).toMatch(/monitor_ids\s*=\s*\[data\.sentry_project_issue_stream_monitor\.web_platform\.id\]/);
-  // event_frequency_count {1h, 0}: git-data-emit sends one shared message, so all rows share a perpetually-active
-  // issue group; a lifecycle trigger would fire once and go inert (the git_data_boot_fatal rationale).
-  expect(b.replace(/\s+/g, " ")).toContain('trigger_conditions = [ { event_frequency_count = { interval = "1h", value = 0 } }, ]');
+  // Empty trigger group, as git_data_boot_fatal (assertEmptyTriggerGroup says why).
+  assertEmptyTriggerGroup(b, label);
   // R2: a `label eq prd` filter needs `all`; `any`/`any-short` would page on any rehearsal row.
   const logic = [...b.matchAll(/logic_type\s*=\s*"([^"]+)"/g)].map((m) => m[1]);
   expect(logic, `${label} logic_type`).toEqual(["all"]);
@@ -230,7 +249,7 @@ const reference = JSON.parse(read(join(root, "infra/sentry/alert-reference.json"
 const allRuleLabels = [...tf.matchAll(/^resource\s+"sentry_alert"\s+"([a-z0-9_]+)"/gm)].map((m) => m[1]);
 
 describe("git-data keyward rules: structure (R1, R2)", () => {
-  it("each of the three rules is ActiveMembers, all(label eq prd, …), event_frequency_count, its own frequency", () => {
+  it("each of the three rules is ActiveMembers, all(label eq prd, …), an empty trigger group, its own frequency", () => {
     for (const label of Object.keys(RULES) as (keyof typeof RULES)[]) assertKeywardRule(tf, label);
   });
 
@@ -354,6 +373,12 @@ describe("git-data-boot-fatal gains the two new birth stages (T1, §3)", () => {
     }
   });
 
+  it("the fatal rule, whose stage rows B-2 edited, is migrated to the empty trigger group (#13559, Guard 5)", () => {
+    const fatal = ruleBlock(tf, "git_data_boot_fatal");
+    expect(fatal).not.toBe("");
+    assertEmptyTriggerGroup(fatal, "git_data_boot_fatal");
+  });
+
   it("the template carries each new fatal stage as a runcmd STAGE= or a literal fatal emit", () => {
     const code = shellCode(read(TEMPLATE));
     for (const s of NEW_FATAL_STAGES) {
@@ -379,7 +404,7 @@ describe("alert-reference.json mirrors the rules", () => {
       expect(ref.frequency).toBe(freq);
       expect(ref.detectorIds).toEqual(["1213799"]);
       expect(ref.triggerLogicType).toBe("single");
-      expect(ref.triggerConditions).toEqual([{ type: "event_frequency_count", comparison: { interval: "1h", value: 0 } }]);
+      expect(ref.triggerConditions).toEqual([]);
       expect(ref.actionFilters).toHaveLength(1);
       expect(ref.actionFilters[0].logicType).toBe("all");
       expect(ref.actionFilters[0].actions).toEqual([
@@ -394,6 +419,8 @@ describe("alert-reference.json mirrors the rules", () => {
     const tfConds = conditions(ruleBlock(tf, "git_data_boot_fatal")).map((c) => `${c.key}:${c.match}:${c.value}`).sort();
     expect(refConds("git-data-boot-fatal")).toEqual(tfConds);
     for (const s of NEW_FATAL_STAGES) expect(refConds("git-data-boot-fatal")).toContain(`stage:eq:${s}`);
+    expect(reference["git-data-boot-fatal"].triggerLogicType).toBe("single");
+    expect(reference["git-data-boot-fatal"].triggerConditions).toEqual([]);
   });
 });
 
@@ -408,6 +435,27 @@ describe("negative controls", () => {
     expect(() => assertKeywardRule(anyShort, "git_data_keyward")).toThrow();
     const nopage = tf.replace(b, b.replace('"ActiveMembers"', '"NoOne"'));
     expect(() => assertKeywardRule(nopage, "git_data_keyward")).toThrow();
+  });
+
+  it("assertEmptyTriggerGroup throws when event_frequency_count comes back, in or beside the empty group", () => {
+    for (const label of ["git_data_keyward", "git_data_boot_fatal"]) {
+      const b = ruleBlock(tf, label);
+      expect(() => assertEmptyTriggerGroup(b, label)).not.toThrow();
+      const restored = b.replace(
+        /trigger_conditions\s*=\s*\[\s*\]/,
+        'trigger_conditions = [\n    { event_frequency_count = { interval = "1h", value = 0 } },\n  ]',
+      );
+      expect(restored, `${label}: the mutation changed nothing`).not.toBe(b);
+      expect(() => assertEmptyTriggerGroup(restored, label), `${label} restored`).toThrow();
+      const lifecycle = b.replace(/trigger_conditions\s*=\s*\[\s*\]/, "trigger_conditions = [\n    { first_seen_event = {} },\n  ]");
+      expect(() => assertEmptyTriggerGroup(lifecycle, label), `${label} lifecycle`).toThrow();
+    }
+    const kw = ruleBlock(tf, "git_data_keyward");
+    const restoredTf = tf.replace(
+      kw,
+      kw.replace(/trigger_conditions\s*=\s*\[\s*\]/, 'trigger_conditions = [\n    { event_frequency_count = { interval = "1h", value = 0 } },\n  ]'),
+    );
+    expect(() => assertKeywardRule(restoredTf, "git_data_keyward")).toThrow();
   });
 
   it("assertUnpairedEmit passes the live lib and throws when stage or label leaves either event body", () => {
