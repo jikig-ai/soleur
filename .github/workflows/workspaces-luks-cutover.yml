@@ -114,6 +114,7 @@ jobs:
   # It receives strictly LESS credential than the cutover job: no WORKSPACES_LUKS_BOOT_TOKEN, so it
   # cannot read the passphrase or the escrow creds. It issues no rm.
   preflight:
+    environment: ssh-bridge
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -170,15 +171,29 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         if: ${{ inputs.clean_stray }}
 
-      - name: Install Doppler CLI
+      - name: Install Doppler CLI (pinned)
         if: ${{ inputs.clean_stray }}
-        uses: DopplerHQ/cli-action@5351693ec144fc7f7a2d30025061acfc3c53c47c # v4
+        env:
+          DOPPLER_CLI_VERSION: "3.75.3"
+          DOPPLER_CLI_SHA256: "9c840cdd32cffff06d048329549ba2fa908146b385f21cd1d54bf34a0082d0db"
+        run: |
+          set -euo pipefail
+          d="${RUNNER_TEMP:?}/doppler-cli"
+          mkdir -p "$d"
+          curl -q --proto =https --proto-redir =https -sSL --fail --retry 5 --retry-all-errors --connect-timeout 10 --max-time 60 \
+            --retry-max-time 180 -o "$d/doppler.tar.gz" \
+            "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
+          echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
+          unset TAR_OPTIONS
+          tar xzf "$d/doppler.tar.gz" -C "$d" doppler
+          rm -f "$d/doppler.tar.gz"
+          echo "$d" >> "$GITHUB_PATH"
 
       - name: CF Tunnel SSH bridge (read-only probe)
         if: ${{ inputs.clean_stray }}
         uses: ./.github/actions/cf-tunnel-ssh-bridge
         with:
-          doppler-token: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-ssh-bridge: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}
           infra-dir: ${{ env.INFRA_DIR }}
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
           cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}
@@ -261,10 +276,167 @@ jobs:
         # /tmp/cloudflared.log. It reads only what the bridge recorded and always exits 0.
         run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
 
-  cutover:
+  # ── LITERAL TIER-B SPLIT (#10582 / ADR-241 D11 / CTO Item 2) ────────────────────────────────────
+  # Replaced the former expression `environment:` on a single `cutover` job with two mutually-exclusive
+  # jobs carrying LITERAL Tier-B environments (enforced by G1l / G1j-ssh):
+  #   - `cutover_dry_run`: reversible rehearsal (`dry_run=true && !clean_stray && !rollback`) on
+  #     zero-reviewer main-only `ssh-bridge`, with hardcoded DRY_RUN=1 / ROLLBACK=0 / CLEAN_STRAY=0
+  #     plus a runtime input assertion so it can never reach a destructive arm.
+  #   - `cutover_apply`: irreversible modes (`!dry_run || clean_stray || rollback`) on reviewer-gated
+  #     main-only `workspaces-luks-cutover`.
+  # Neither job uses `always()`, so a failed `preflight` blocks both through GitHub's implicit success().
+  cutover_dry_run:
     needs: preflight
-    # No job-level `if:` (the #6604 step-7 real-wipe skip is retired): GitHub's implicit success()
-    # blocks this job on a failed preflight, and any status function here would bypass that.
+    if: ${{ inputs.dry_run && !inputs.clean_stray && !inputs.rollback }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: ssh-bridge
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Install Doppler CLI (pinned)
+        env:
+          DOPPLER_CLI_VERSION: "3.75.3"
+          DOPPLER_CLI_SHA256: "9c840cdd32cffff06d048329549ba2fa908146b385f21cd1d54bf34a0082d0db"
+        run: |
+          set -euo pipefail
+          d="${RUNNER_TEMP:?}/doppler-cli"
+          mkdir -p "$d"
+          curl -q --proto =https --proto-redir =https -sSL --fail --retry 5 --retry-all-errors --connect-timeout 10 --max-time 60 \
+            --retry-max-time 180 -o "$d/doppler.tar.gz" \
+            "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
+          echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
+          unset TAR_OPTIONS
+          tar xzf "$d/doppler.tar.gz" -C "$d" doppler
+          rm -f "$d/doppler.tar.gz"
+          echo "$d" >> "$GITHUB_PATH"
+
+      - name: Verify required secrets present
+        env:
+          DOPPLER_TOKEN_CHECK: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ -n "$DOPPLER_TOKEN_CHECK" ]] || { echo "::error::DOPPLER_TOKEN not configured."; exit 1; }
+
+      - name: CF Tunnel SSH bridge
+        uses: ./.github/actions/cf-tunnel-ssh-bridge
+        with:
+          doppler-token-ssh-bridge: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}
+          infra-dir: ${{ env.INFRA_DIR }}
+          cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
+          cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}
+          server-ip: ${{ env.WEB_HOST_PRIVATE_IP }}
+          allowed-hosts: web-1
+
+      - name: Run workspaces-luks cutover (dry-run)
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          WORKSPACES_LUKS_BOOT_TOKEN: ${{ secrets.WORKSPACES_LUKS_BOOT_TOKEN }}
+          IN_DRY_RUN: ${{ inputs.dry_run }}
+          IN_ROLLBACK: ${{ inputs.rollback }}
+          IN_CLEAN_STRAY: ${{ inputs.clean_stray }}
+          DRY_RUN: "1"
+          ROLLBACK: "0"
+          ROLLBACK_ACK_LUKS_WRITES: "0"
+          CLEAN_STRAY: "0"
+          WEB_HOST: ${{ env.WEB_HOST_PRIVATE_IP }}
+        run: |
+          set +e
+          set -uo pipefail
+          if [[ "$IN_DRY_RUN" != "true" || "$IN_ROLLBACK" == "true" || "$IN_CLEAN_STRAY" == "true" || "$DRY_RUN" != "1" || "$ROLLBACK" != "0" || "$CLEAN_STRAY" != "0" ]]; then
+            echo "::error::cutover_dry_run_mode_refused — cutover_dry_run requires dry_run=true, rollback=false, clean_stray=false and DRY_RUN=1/ROLLBACK=0/CLEAN_STRAY=0; refusing to proceed."
+            exit 1
+          fi
+          [[ -n "${WEB_HOST_SSH:-}" ]] || { echo "::error::CF Tunnel SSH bridge did not export WEB_HOST_SSH — cannot reach web-1. Check the bridge step logs."; exit 1; }
+          [[ -n "${WORKSPACES_LUKS_BOOT_TOKEN:-}" ]] || { echo "::error::WORKSPACES_LUKS_BOOT_TOKEN not configured — run the DEFAULT apply of apply-web-platform-infra.yml to publish it (#6649)."; exit 1; }
+          HCLOUD_TOKEN="$(doppler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c prd_terraform 2>/dev/null)" || HCLOUD_TOKEN=""
+          _bearer_ok() { local LC_ALL=C; case "${1:-}" in ''|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
+          if ! _bearer_ok "$HCLOUD_TOKEN"; then
+            refuse_reason=token_shape
+            refuse_why="the Hetzner token failed the shape check"
+            if [[ -z "$HCLOUD_TOKEN" ]]; then
+              refuse_reason=readonly_absent
+              refuse_why="HCLOUD_TOKEN_READONLY could not be read from prd_terraform (absent, OR the Tier-A DOPPLER_TOKEN was rejected, OR Doppler was unreachable: this read cannot tell them apart) and there is no read/write fallback (FIRST re-run once and check the DOPPLER_TOKEN repo secret and Doppler status; ONLY THEN re-mint by the O5 procedure in infra-credential-tiers-8209.md, the new one BEFORE deleting the old)"
+            fi
+            echo "workspaces-luks-cutover: HCLOUD_TOKEN unusable" >&2
+            echo "SOLEUR_CREDENTIAL_REFUSED script=workspaces-luks-cutover reason=${refuse_reason}" >&2
+            echo "::error::${refuse_why} — the LUKS volume lookup could NOT run, no request was made and nothing was delivered to web-1."
+            exit 1
+          fi
+          VOL_JSON="$(curl --disable --noproxy '*' -fsS --max-time 15 --config - \
+            'https://api.hetzner.cloud/v1/volumes?name=soleur-web-platform-data-luks' \
+            < <(printf 'header = "Authorization: Bearer %s"\n' "$HCLOUD_TOKEN"))"
+          VCOUNT="$(jq -r '.volumes | length' <<<"$VOL_JSON")"
+          [[ "$VCOUNT" == "1" ]] || { echo "::error::expected exactly 1 soleur-web-platform-data-luks volume from the Hetzner API, got ${VCOUNT:-<none>} — refusing to guess the fresh device"; exit 1; }
+          VID="$(jq -r '.volumes[0].id' <<<"$VOL_JSON")"
+          [[ "$VID" =~ ^[0-9]+$ ]] || { echo "::error::could not resolve the soleur-web-platform-data-luks volume id from the Hetzner API (got: '${VID:-<empty>}')"; exit 1; }
+          LUKS_DEV="/dev/disk/by-id/scsi-0HC_Volume_${VID}"
+          # shellcheck disable=SC2086
+          REMOTE_DIR="$(${WEB_HOST_SSH} "$WEB_HOST" 'mkdir -p /var/lib/workspaces-luks && chmod 700 /var/lib/workspaces-luks && mktemp -d /var/lib/workspaces-luks/wl-cutover.XXXXXX')"
+          [[ "$REMOTE_DIR" =~ ^/var/lib/workspaces-luks/wl-cutover\.[A-Za-z0-9]{6,}$ ]] || { echo "::error::web-1 did not return a /var/lib/workspaces-luks/wl-cutover.XXXXXX bundle dir — refusing to write it into GITHUB_ENV"; exit 1; }
+          echo "REMOTE_DIR=$REMOTE_DIR" >> "$GITHUB_ENV"
+          # shellcheck disable=SC2086
+          tar czf - -C "$INFRA_DIR" workspaces-cutover.sh workspaces-luks-emit.sh luks-monitor.sh luks-monitor.service luks-monitor.timer \
+            | ${WEB_HOST_SSH} "$WEB_HOST" "tar xzf - -C '$REMOTE_DIR'" >/dev/null 2>&1
+          [[ "${PIPESTATUS[*]}" == "0 0" ]] || { echo "::error::bundle upload to web-1 failed — nothing ran"; exit 1; }
+          [[ "$WORKSPACES_LUKS_BOOT_TOKEN" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::WORKSPACES_LUKS_BOOT_TOKEN carries characters a Doppler token never has — refusing to write it into a sourced .env"; exit 1; }
+          [[ "$LUKS_DEV" =~ ^/dev/disk/by-id/scsi-0HC_Volume_[0-9]+$ ]] || { echo "::error::WORKSPACES_LUKS_DEV is not a by-id path"; exit 1; }
+          ENV_BODY="$(
+            printf 'DOPPLER_TOKEN=%s\n' "$WORKSPACES_LUKS_BOOT_TOKEN"
+            printf 'WORKSPACES_LUKS_DEV=%s\n' "$LUKS_DEV"
+            printf 'ROLLBACK=0\n'
+            printf 'ROLLBACK_ACK_LUKS_WRITES=0\n'
+            printf 'CLEAN_STRAY=0\n'
+            printf 'DRY_RUN=1\n'
+          )"
+          [[ -z "$(cut -d= -f1 <<<"$ENV_BODY" | sort | uniq -d)" ]] || { echo "::error::duplicate key in the host .env — refusing to deliver it"; exit 1; }
+          # shellcheck disable=SC2086
+          ${WEB_HOST_SSH} "$WEB_HOST" "bash -c 'install -m600 /dev/stdin \"$REMOTE_DIR/.env\"; trap \"shred -u \\\"$REMOTE_DIR/.env\\\" 2>/dev/null || rm -f \\\"$REMOTE_DIR/.env\\\"\" EXIT; set -a; . \"$REMOTE_DIR/.env\"; set +a; bash \"$REMOTE_DIR/workspaces-cutover.sh\"'" <<<"$ENV_BODY"
+          rc=$?
+          if [[ $rc -ne 0 ]]; then
+            echo "::error::workspaces-luks cutover dry-run exited $rc — inspect the output above."
+            exit "$rc"
+          fi
+
+      - name: Remove remote cutover bundle
+        if: always()
+        env:
+          WEB_HOST: ${{ env.WEB_HOST_PRIVATE_IP }}
+        run: |
+          set +e
+          if [[ -n "${WEB_HOST_SSH:-}" && -n "${REMOTE_DIR:-}" ]]; then
+            # shellcheck disable=SC2086
+            ${WEB_HOST_SSH} "$WEB_HOST" "rm -rf '$REMOTE_DIR'" 2>/dev/null || true
+          fi
+
+      - name: Tear down cloudflared SSH bridge
+        if: always()
+        shell: bash
+        run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
+
+      - name: Cutover summary
+        if: always()
+        env:
+          ACTOR: ${{ github.actor }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## workspaces-luks cutover freeze (#6604 / ADR-119)"
+            echo ""
+            echo "**Actor:** ${ACTOR}"
+            echo "**Mode:** REHEARSAL (dry_run) — no irreversible operation"
+            echo "**Inputs:** dry_run=true rollback=false rollback_ack_luks_writes=false clean_stray=false"
+            echo "**Status:** ${JOB_STATUS}"
+            echo "**Run:** ${RUN_URL}"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  cutover_apply:
+    needs: preflight
+    if: ${{ !inputs.dry_run || inputs.clean_stray || inputs.rollback }}
+    # No always()/failure()/cancelled(): GitHub's implicit success() blocks this job on a failed preflight.
     runs-on: ubuntu-24.04
     # 30 → 45 (#6588): the loopback-validation gate below runs a real losetup/cryptsetup/mkfs suite
     # on the freeze arm before the bridge is raised. Left at 30 it would eat the freeze's own
@@ -272,25 +444,8 @@ jobs:
     # The budget is raised so the gate is additive; the ≤20 min freeze window (ADR-119 §(c)) and the
     # ≤2h hard abort are unchanged.
     timeout-minutes: 45
-    # The sole human authorization on a sole-copy-data freeze (C19). Applied to the REAL freeze arm
-    # ONLY (`dry_run=false`) — a reversible dry-run rehearsal runs ungated for autonomy (#6649). The
-    # expression is FAIL-CLOSED: `!inputs.dry_run && 'workspaces-luks-cutover'` yields the gated env
-    # whenever dry_run is false (the freeze-reachable case), and the empty-string branch (ungated)
-    # ONLY when dry_run is exactly true. The environment MUST carry a non-empty required-reviewer set
-    # in repo settings (DP-11 F8 — a zero-reviewer environment auto-approves). Never invert the
-    # operands: `inputs.dry_run && '' || 'X'` gates ALWAYS ('' is falsy), the opposite of intent.
-    #
-    # #6588 — `dry_run` was serving as a PROXY for "which mode", and that synonymy is now false.
-    # Keyed on dry_run alone this expression left a LIVE HOLE on `main`: dry_run DEFAULTS TO TRUE and
-    # the script's ROLLBACK block force-sets `DRY_RUN=0`, so `rollback=true` with dry_run left at its
-    # default resolved to the UNGATED branch and performed a REAL umount/close/restart of web-1's live
-    # volume behind nothing but a typo-guard token. Every destructive mode must contribute its own
-    # operand. The ungated branch is now reachable ONLY for
-    # `dry_run=true ∧ clean_stray=false ∧ rollback=false` — a genuinely reversible rehearsal.
-    # (Inputs are `type: boolean` and read via `inputs.*`, so these are real booleans; the
-    # `github.event.inputs.*` form yields the STRINGS "true"/"false" and would make `!inputs.dry_run`
-    # always false. A non-workflow_dispatch context yields null → `!null` is true → gated.)
-    environment: ${{ (!inputs.dry_run || inputs.clean_stray || inputs.rollback) && 'workspaces-luks-cutover' || '' }}
+    # Literal reviewer-gated Tier-B environment for all irreversible modes (!dry_run || clean_stray || rollback).
+    environment: workspaces-luks-cutover
     steps:
       # NOTE: the confirm-token + mode validation deliberately does NOT live here. It runs in the
       # ungated `preflight` job, because an `environment:` gate blocks a job BEFORE its first step —
@@ -363,8 +518,22 @@ jobs:
           sudo -E bash "$LOOPBACK_SUITE"
           echo "loopback validation PASSED on ${GITHUB_SHA} — freeze arm may proceed to the environment reviewer gate."
 
-      - name: Install Doppler CLI
-        uses: DopplerHQ/cli-action@5351693ec144fc7f7a2d30025061acfc3c53c47c # v4
+      - name: Install Doppler CLI (pinned)
+        env:
+          DOPPLER_CLI_VERSION: "3.75.3"
+          DOPPLER_CLI_SHA256: "9c840cdd32cffff06d048329549ba2fa908146b385f21cd1d54bf34a0082d0db"
+        run: |
+          set -euo pipefail
+          d="${RUNNER_TEMP:?}/doppler-cli"
+          mkdir -p "$d"
+          curl -q --proto =https --proto-redir =https -sSL --fail --retry 5 --retry-all-errors --connect-timeout 10 --max-time 60 \
+            --retry-max-time 180 -o "$d/doppler.tar.gz" \
+            "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
+          echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
+          unset TAR_OPTIONS
+          tar xzf "$d/doppler.tar.gz" -C "$d" doppler
+          rm -f "$d/doppler.tar.gz"
+          echo "$d" >> "$GITHUB_PATH"
 
       - name: Verify required secrets present
         env:
@@ -381,7 +550,7 @@ jobs:
         # rehearsal path, so the SSH timed out before the probe could run (ref run 29644526137).
         uses: ./.github/actions/cf-tunnel-ssh-bridge
         with:
-          doppler-token: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-ssh-bridge: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}
           infra-dir: ${{ env.INFRA_DIR }}
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
           cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}

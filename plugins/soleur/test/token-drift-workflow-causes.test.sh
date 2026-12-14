@@ -3381,6 +3381,84 @@ cmp -s "$R9_DIR/mut-nolabel.sh" "$R9_DIR/inngest-rehearsal-orphan-sweep.filer.sh
 _v=$(r12_case "$R9_DIR/mut-nolabel.sh" "infra-drift action-required priority/p2-medium")
 if [[ "$_v" == BAD:* ]]; then pass "R12/mutation: a filer without action-required fails the label case"; else fail "R12/mutation: the label case passed over a filer with action-required removed"; fi
 
+# ---------------------------------------------------------------------------
+# S-SSH (#10582 G1b PR-B) — Tier-B ssh-bridge token-drift step & consumer wiring
+# ---------------------------------------------------------------------------
+echo "S-SSH: Tier-B ssh_token_drift probes soleur-ssh-bridge/prd, fails closed on live=0, and wires every reporter"
+SSH_DRIFT_ENV_TOK=$(step_get "id:ssh_token_drift" env.DOPPLER_TOKEN) || SSH_DRIFT_ENV_TOK=""
+SSH_DRIFT_ENV_PROJ=$(step_get "id:ssh_token_drift" env.DOPPLER_PROJECT) || SSH_DRIFT_ENV_PROJ=""
+SSH_DRIFT_ENV_CFG=$(step_get "id:ssh_token_drift" env.DOPPLER_CONFIG) || SSH_DRIFT_ENV_CFG=""
+SSH_DRIFT_RUN=$(step_get "id:ssh_token_drift" run) || SSH_DRIFT_RUN=""
+if [[ "$SSH_DRIFT_ENV_TOK" == *DOPPLER_TOKEN_SSH_BRIDGE* && "$SSH_DRIFT_ENV_PROJ" == "soleur-ssh-bridge" && "$SSH_DRIFT_ENV_CFG" == "prd" ]] \
+   && grep -qF "unset DOPPLER_TOKEN_MAP" <<<"$SSH_DRIFT_RUN" \
+   && grep -qF -- "--only CI_SSH_ACCESS_TOKEN" <<<"$SSH_DRIFT_RUN"; then
+  pass "S-SSH-1: ssh_token_drift pins soleur-ssh-bridge/prd with DOPPLER_TOKEN_SSH_BRIDGE, unsets DOPPLER_TOKEN_MAP, and filters --only CI_SSH_ACCESS_TOKEN"
+else
+  fail "S-SSH-1: ssh_token_drift env/run mismatch (proj='${SSH_DRIFT_ENV_PROJ}' cfg='${SSH_DRIFT_ENV_CFG}')"
+fi
+
+python3 - "$WF" "$TMP/ssh_stub.body" <<'PYS'
+import sys, yaml
+wf, out = sys.argv[1], sys.argv[2]
+body = None
+for job in yaml.safe_load(open(wf))["jobs"].values():
+    for st in job.get("steps", []) or []:
+        if st.get("id") == "ssh_token_drift":
+            body = st.get("run")
+assert body is not None, "ssh_token_drift missing"
+lines = body.split("\n")
+hits = [i for i, l in enumerate(lines) if "bash scripts/check-cloudflare-token-drift.sh" in l and not l.lstrip().startswith("#")]
+assert len(hits) == 1, f"expected 1 call, got {len(hits)}"
+indent = lines[hits[0]][:len(lines[hits[0]]) - len(lines[hits[0]].lstrip())]
+lines[hits[0]] = indent + 'bash -c "exit ${DET_RC}" || rc=$?'
+open(out, "w").write("\n".join(lines))
+PYS
+run_ssh_step() {
+  local fix_json="$1" det_rc="$2"
+  local d="$TMP/ssh_run_$$_${RANDOM}" out
+  mkdir -p "$d"; out="$d/gh_out"; : > "$out"
+  [[ -n "$fix_json" ]] && printf '%s' "$fix_json" > "$d/ssh-token-drift.json"
+  local rc=0
+  DET_RC="$det_rc" RUNNER_TEMP="$d" GITHUB_OUTPUT="$out" bash -eo pipefail "$TMP/ssh_stub.body" >/dev/null 2>&1 || rc=$?
+  printf '%s|%s' "$rc" "$(tr '\n' ';' < "$out")"
+  rm -rf "$d"
+}
+_r=$(run_ssh_step '{"live":1,"dead":0,"unverifiable":0,"unverifiable_keys":[]}' 0)
+[[ "$(step_rc_of "$_r")" == "0" && "$(out_val "$_r" verdict)" == "clean" ]] \
+  && pass "S-SSH-2: ssh_token_drift emits verdict=clean and rc=0 when live=1" \
+  || fail "S-SSH-2: expected rc=0 clean, got '$_r'"
+_r=$(run_ssh_step '{"live":0,"dead":0,"unverifiable":0,"unverifiable_keys":[]}' 0)
+[[ "$(step_rc_of "$_r")" == "2" && "$(out_val "$_r" verdict)" == "unavailable" ]] \
+  && pass "S-SSH-3: ssh_token_drift fails closed (rc=2, verdict=unavailable) when detector exits 0 with live=0" \
+  || fail "S-SSH-3: expected rc=2 unavailable on live=0, got '$_r'"
+_r=$(run_ssh_step '{"live":0,"dead":1,"unverifiable":0,"unverifiable_keys":[]}' 1)
+[[ "$(step_rc_of "$_r")" == "1" && "$(out_val "$_r" verdict)" == "dead" ]] \
+  && pass "S-SSH-4: ssh_token_drift emits verdict=dead and rc=1 when dead=1" \
+  || fail "S-SSH-4: expected rc=1 dead, got '$_r'"
+_r=$(run_ssh_step '{"live":0,"dead":0,"unverifiable":1,"unverifiable_keys":[{"cause":"gate-absent"}]}' 1)
+[[ "$(step_rc_of "$_r")" == "1" && "$(out_val "$_r" verdict)" == "unverifiable" && "$(out_val "$_r" causes)" == "gate-absent" ]] \
+  && pass "S-SSH-5: ssh_token_drift surfaces gate-absent cause and verdict=unverifiable" \
+  || fail "S-SSH-5: expected rc=1 unverifiable gate-absent, got '$_r'"
+
+_ssh_wire_ok=1
+for _sname in \
+  "Email notification (token drift — DEAD credential)" \
+  "Email notification (token drift — ACCESS GATE MISSING)" \
+  "Open or update an action-required issue (token drift — DEAD credential)" \
+  "Email notification (token drift — UNVERIFIABLE only)" \
+  "Email notification (token drift — detector could not run)" \
+  "Enforce token-drift result"; do
+  _sif=$(step_get "name:${_sname}" if) || _sif=""
+  grep -qF "steps.ssh_token_drift." <<<"$_sif" || { _ssh_wire_ok=0; echo "    missing ssh_token_drift wiring in: ${_sname}"; }
+done
+_sentry_st=$(step_get "name:Sentry check-in (final)" with.status) || _sentry_st=""
+grep -qF "steps.ssh_token_drift.outputs.verdict" <<<"$_sentry_st" || { _ssh_wire_ok=0; echo "    missing ssh_token_drift wiring in Sentry check-in"; }
+if [[ "$_ssh_wire_ok" == "1" ]]; then
+  pass "S-SSH-6: all 6 token-drift reporters + Sentry check-in wire steps.ssh_token_drift"
+else
+  fail "S-SSH-6: at least one downstream reporter is missing steps.ssh_token_drift wiring"
+fi
+
 echo ""
 echo "=== Results: $PASS/$((PASS + FAIL)) passed, $FAIL failed ==="
 # ANTI-VACUITY FLOOR. Deleting every assertion call yields "0/0 passed" and exit 0,
@@ -3416,6 +3494,8 @@ echo "=== Results: $PASS/$((PASS + FAIL)) passed, $FAIL failed ==="
 # Then 406 -> 402 with #6590 PR-B: the 4 tf-mutation rows probed fields of the now-destroyed
 # scheduled_orphan_sweeps block — deletion is the deliberate pruned state (PRUNED_MONITOR_SLUGS),
 # not a red verdict, so the rows are retired, not repointed. 402 is the REALIZED `PASS + FAIL`.
+# Then 402 -> 408 with #10582 G1b PR-B: S-SSH-1..6 (Tier-B ssh_token_drift env/command, behavioral
+# verdicts incl. fail-closed live=0, and all 7 downstream consumer wirings). 408 is the REALIZED `PASS + FAIL`.
 #
 # LATE dispatch re-validation (the launder defence). Re-drive both helpers HERE, after every row, and require both counters to move: a
 # `fail() { PASS=$((PASS + 1)); ... }` inserted anywhere routes every failure into the PASS counter, the floor below still reconciles
@@ -3431,8 +3511,8 @@ if [[ "$PASS" -ne "$((_LATE_P + 1))" || "$FAIL" -ne "$((_LATE_F + 1))" ]]; then
 fi
 PASS=$((PASS - 1))
 FAIL=$((FAIL - 1))
-if [[ "$((PASS + FAIL))" -lt 402 ]]; then
-  echo "FATAL: only $((PASS + FAIL)) assertions ran; expected >= 402." >&2
+if [[ "$((PASS + FAIL))" -lt 408 ]]; then
+  echo "FATAL: only $((PASS + FAIL)) assertions ran; expected >= 408." >&2
   exit 1
 fi
 if [[ "$FAIL" -gt 0 ]]; then exit 1; fi

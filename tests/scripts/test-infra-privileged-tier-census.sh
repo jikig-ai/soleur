@@ -219,11 +219,15 @@ ENV_SECRETS = ["DOPPLER_TOKEN_INFRA_PRIVILEGED", "DOPPLER_TOKEN_WRITE", "DOPPLER
 # contiguous literal trio stem would key census rows here. Name-keyed rather than
 # positional: appending another Tier-B name must never change which names G1l owns.
 DEPLOY_CHANNEL_TRIO_NAMES = ["WEBHOOK_" + "DEPLOY_SECRET", "CF_ACCESS_" + "CLIENT_ID", "CF_ACCESS_" + "CLIENT_SECRET"]
+# #10582 G1b PR-B — the SSH bridge trio family. Tier-B membership enforces G1g (both workflow steps
+# and composite actions) and G1l (literal Tier-B environment on every naming job). Split literals so
+# this census file never holds contiguous literal trio stems.
+SSH_BRIDGE_TRIO_NAMES = ["CI_SSH_ACCESS_" + "TOKEN_ID", "CI_SSH_ACCESS_" + "TOKEN_SECRET", "DEPLOY_SSH_" + "PRIVATE_KEY"]
 TIER_B_NAMES = ["DOPPLER_TOKEN_TF", "HCLOUD_TOKEN", "CF_API_TOKEN_R2", "CF_API_TOKEN_R2_SOLEUR",
                 "GITHUB_INFRA_APP_ID", "GITHUB_INFRA_APP_INSTALLATION_ID", "GITHUB_INFRA_APP_PRIVATE_KEY",
                 "TF_STATE_AWS_ACCESS_KEY_ID", "TF_STATE_AWS_SECRET_ACCESS_KEY",
                 "GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID", "GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY",
-                *DEPLOY_CHANNEL_TRIO_NAMES]
+                *DEPLOY_CHANNEL_TRIO_NAMES, *SSH_BRIDGE_TRIO_NAMES]
 TIER_B_ENVIRONMENTS = {"infra-privileged", "web-platform-infra-apply", "inngest-cutover", "workspaces-luks-cutover", "deploy-channel", "ssh-bridge"}
 PRIV_STATE_BUCKET = "soleur-terraform-state"
 LOADER_REL = os.path.join("actions", "infra-credentials", "action.yml")
@@ -893,6 +897,7 @@ check("G1f: no `pull_request_target` Tier-B job checks out the pull request's ow
 
 # AC3 — a tier_b_names read from prd_terraform outside the loader's legacy arm
 PRD_TF = re.compile(r"(?:-c|--config)[= ]+prd_terraform\b")
+PRD_TF_INLINE = re.compile(r"\bDOPPLER_CONFIG=['\"]?prd_terraform\b")
 DOPPLER_SECRETS_GET = re.compile(r"doppler\s+secrets\s+get\s+([A-Za-z_][A-Za-z0-9_]*)")
 ac3 = []
 # (#9927 item 8b) THERE IS NO SANCTIONED READ ANY MORE. This row used to carry a read-only-first
@@ -910,6 +915,9 @@ ac3 = []
 # command line, or a step (or job, or workflow) `env:` that sets `DOPPLER_CONFIG: prd_terraform`
 # and lets `doppler` pick it up. The second form is how the infra-validation PR-plan step reads
 # its Hetzner value, and the command-line-only form never saw it.
+# (#10582 G1b PR-B) Walk composite actions under `.github/actions/**/action.y*ml` (excluding
+# LOADER_REL) alongside workflow jobs so a `-c prd_terraform` or `DOPPLER_CONFIG: prd_terraform`
+# read inside a composite action (such as cf-tunnel-ssh-bridge) is caught identically.
 def _cfg_env_is_prd_terraform(j, st):
     for env in (st.get("env"), j.body.get("env"), (docs[j.rel][0].get("env") if isinstance(docs[j.rel][0], dict) else None)):
         if isinstance(env, dict) and str(env.get("DOPPLER_CONFIG", "")).strip() == "prd_terraform":
@@ -927,11 +935,26 @@ for rel, (doc, text) in sorted(docs.items()):
                 name = m.group(1)
                 if name not in TIER_B_NAMES:
                     continue
-                if not (PRD_TF.search(line[m.end():]) or cfg_env):
+                if not (PRD_TF.search(line[m.end():]) or PRD_TF_INLINE.search(line) or cfg_env):
                     continue
                 ac3.append("%s [%s]" % (j.id, name))
-check("G1g: no workflow step reads a tier_b_names entry from `prd_terraform` (`-c prd_terraform` or a "
-      "DOPPLER_CONFIG env) outside the loader (%s), and there is no read-only-first allowance [AC3, #9927 8b]"
+    if rel.startswith("actions" + os.sep) and isinstance(doc, dict):
+        csteps = (doc.get("runs") or {}).get("steps") if isinstance(doc.get("runs"), dict) else []
+        for si, st in enumerate(csteps or []):
+            if not isinstance(st, dict):
+                continue
+            body = str(st.get("run") or "")
+            senv = st.get("env")
+            cfg_env = isinstance(senv, dict) and str(senv.get("DOPPLER_CONFIG", "")).strip() == "prd_terraform"
+            for line, m in cmd_sites(body, DOPPLER_SECRETS_GET):
+                name = m.group(1)
+                if name not in TIER_B_NAMES:
+                    continue
+                if not (PRD_TF.search(line[m.end():]) or PRD_TF_INLINE.search(line) or cfg_env):
+                    continue
+                ac3.append("%s::step[%d] [%s]" % (rel, si, name))
+check("G1g: no workflow or composite action step reads a tier_b_names entry from `prd_terraform` (`-c prd_terraform` or a "
+      "DOPPLER_CONFIG env) outside the loader (%s), and there is no read-only-first allowance [AC3, #9927 8b, #10582]"
       % os.path.join(".github", LOADER_REL), not ac3, sorted(set(ac3))[:8])
 
 # (#9927 item 8b) G1j -- the CALLER INVARIANT that replaces the committed caller-audit file. Every
@@ -1002,6 +1025,37 @@ check("G1j: every job that calls the infra-credentials loader declares a Tier-B 
       len(g1j_jobs) > 0 and g1j_steps == g1j_raw and not g1j_bad,
       "bad=%s jobs=%d steps=%d raw=%d" % (g1j_bad[:8], len(g1j_jobs), g1j_steps, g1j_raw))
 
+# (#10582 G1b PR-B) G1j-ssh — every job that calls `./.github/actions/cf-tunnel-ssh-bridge`
+# MUST declare a LITERAL Tier-B `environment:` (`"${{" not in str(j.env_raw)`, no `''` arm)
+# and pass a non-empty `doppler-token-ssh-bridge:` input. Cross-checked against an independent
+# raw `uses:` regex so a dropped workflow cannot shrink the population silently.
+G1J_SSH_USES = re.compile(r"^[ \t]*-?[ \t]*uses:[ \t]*\./\.github/actions/cf-tunnel-ssh-bridge/?[ \t]*(?:#.*)?$", re.M)
+def _is_literal_tier_b(j):
+    return (j.has_env_key and j.arms and len(j.arms) == 1 and j.arms[0] in TIER_B_ENVIRONMENTS
+            and "${{" not in str(j.env_raw))
+g1j_ssh_jobs, g1j_ssh_bad = [], []
+for j in jobs:
+    bsteps = [st for st in j.steps
+              if isinstance(st.get("uses"), str) and re.match(r"^\./\.github/actions/cf-tunnel-ssh-bridge/?$", st["uses"].strip())]
+    if not bsteps:
+        continue
+    g1j_ssh_jobs.append(j.id)
+    if not _is_literal_tier_b(j):
+        g1j_ssh_bad.append("%s -> non-literal or non-Tier-B environment (raw=%r arms=%r)" % (j.id, j.env_raw, j.arms))
+    for st in bsteps:
+        tok_in = str((st.get("with") or {}).get("doppler-token-ssh-bridge") or "").strip()
+        if not tok_in:
+            g1j_ssh_bad.append("%s -> missing doppler-token-ssh-bridge input on cf-tunnel-ssh-bridge step" % j.id)
+g1j_ssh_raw = sum(len(G1J_SSH_USES.findall(text)) for rel, (doc, text) in docs.items()
+                  if rel.startswith("workflows" + os.sep))
+g1j_ssh_steps = sum(1 for j in jobs for st in j.steps
+                    if isinstance(st.get("uses"), str) and re.match(r"^\./\.github/actions/cf-tunnel-ssh-bridge/?$", st["uses"].strip()))
+check("G1j-ssh: every job calling cf-tunnel-ssh-bridge declares a LITERAL Tier-B `environment:` and passes "
+      "doppler-token-ssh-bridge [%d bridge jobs; %d bridge steps; %d raw `uses:` lines; floor > 0 and steps == raw]"
+      % (len(g1j_ssh_jobs), g1j_ssh_steps, g1j_ssh_raw),
+      len(g1j_ssh_jobs) > 0 and g1j_ssh_steps == g1j_ssh_raw and not g1j_ssh_bad,
+      "bad=%s jobs=%d steps=%d raw=%d" % (g1j_ssh_bad[:8], len(g1j_ssh_jobs), g1j_ssh_steps, g1j_ssh_raw))
+
 # (#9927 D2-2 / #12158, CTO D1b/D1c build pins) — the environment-scoped-name clause. The new
 # write token reaches CI ONLY as the `inngest-cutover` environment secret
 # DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE: its name may appear ONLY in cutover-inngest.yml, ONLY on
@@ -1038,7 +1092,7 @@ check("G1k: DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE appears only in cutover-inngest.
 # so expression-env jobs must not name the family at all (cutover-inngest drops it entirely).
 # The lookarounds keep `WEBHOOK_DEPLOY_SECRET_NEXT` (the rotation machinery, excluded) and the
 # `_NOT_SET` placeholder names from matching.
-TRIO_NAMES = DEPLOY_CHANNEL_TRIO_NAMES
+TRIO_NAMES = DEPLOY_CHANNEL_TRIO_NAMES + SSH_BRIDGE_TRIO_NAMES
 # Case-insensitive: the secrets context resolves case-insensitively, so a lowercase
 # `secrets.webhook_deploy_secret` bind is the same acquisition (structural-enumeration seat,
 # #13006 review). Overcounting lowercase inert text is the safe direction for a boundary guard.
@@ -1058,13 +1112,12 @@ for rel, (doc, _t) in sorted(docs.items()):
         # environment at runtime (test-design reviewer P1, structural-enumeration row 17). A job
         # whose environment is an expression of any shape may not name the family, full stop; the
         # D-6 cutover expression arms are unaffected because those jobs carry no trio reference.
-        if not (j.has_env_key and j.arms and len(j.arms) == 1 and j.arms[0] in TIER_B_ENVIRONMENTS
-                and "${{" not in str(j.env_raw)):
+        if not _is_literal_tier_b(j):
             g1l_bad.append(j.id)
-check("G1l: no workflow job names the deploy-channel trio unless it declares a LITERAL Tier-B "
+check("G1l: no workflow job names the deploy-channel or ssh-bridge trio unless it declares a LITERAL Tier-B "
       "environment — a `secrets.<trio>` bind, a `doppler` read of a trio name, or a workflow-level "
       "`env:`/`secrets:`/`on:` block all count as naming; an `${{ }}` arm expression is not literal "
-      "(its arms could resolve a non-member), and the trio names are TIER_B_NAMES members so a "
+      "(its arms could resolve a non-member), and all 6 trio names are TIER_B_NAMES members so a "
       "prd_terraform `doppler secrets get` outside the loader is separately banned by G1g",
       not g1l_bad, sorted(set(g1l_bad))[:8])
 
@@ -3387,6 +3440,62 @@ check("G8h: named secrets.%s references are bound only as a loader step's dopple
       % (INFRA_PRIV, ", ".join("%s=%d" % kv for kv in sorted(g8h_sites.items())) or "no sites"),
       g8h_sites.get("loader", 0) >= 1 and not g8h_bad, g8h_bad[:4])
 
+# (#10582 G1b PR-B) G8h-ssh — WHERE named `secrets.DOPPLER_TOKEN_SSH_BRIDGE` references may be
+# bound. That token reads `soleur-ssh-bridge/prd`, which holds the root-SSH bridge trio, so every
+# reference site must sit in a job with a LITERAL Tier-B `environment:` and take one of exactly
+# three reviewed shapes:
+#   bridge           a `./.github/actions/cf-tunnel-ssh-bridge` step's `with.doppler-token-ssh-bridge`;
+#   ssh_token_gate   `workflows/apply-web-platform-infra.yml::apply` step `id: ssh_token_gate` `env.DOPPLER_TOKEN`;
+#   ssh_token_drift  `workflows/scheduled-terraform-drift.yml::drift-check` step `id: ssh_token_drift` `env.DOPPLER_TOKEN`.
+SSH_BRIDGE_SECRET = "DOPPLER_TOKEN_SSH_BRIDGE"
+G8H_SSH_REF = re.compile(r"secrets\s*(?:\.\s*%s(?![A-Za-z0-9_])|\[\s*['\"]%s['\"]\s*\])" % (SSH_BRIDGE_SECRET, SSH_BRIDGE_SECRET), re.I)
+G8H_SSH_PLAIN = re.compile(r"^\$\{\{\s*secrets\s*\.\s*%s\s*\}\}$" % SSH_BRIDGE_SECRET, re.I)
+_jobs_by_key = {(j.rel, j.name): j for j in jobs}
+def g8h_ssh_shape(rel, raw, path, val):
+    if path and str(path[-1]).startswith("<key:"):
+        return None
+    if len(path) < 2 or path[0] != "jobs":
+        return None
+    jobj = _jobs_by_key.get((rel, path[1]))
+    if jobj is None or not _is_literal_tier_b(jobj):
+        return None
+    jb = (raw.get("jobs") or {}).get(path[1]) if isinstance(raw.get("jobs"), dict) else None
+    if not isinstance(jb, dict):
+        return None
+    if len(path) == 6 and path[2] == "steps" and path[4] == "with" and path[5] == "doppler-token-ssh-bridge":
+        st = (jb.get("steps") or [])[path[3]]
+        if (isinstance(st, dict) and isinstance(st.get("uses"), str)
+                and re.match(r"^\./\.github/actions/cf-tunnel-ssh-bridge/?$", st["uses"].strip())
+                and G8H_SSH_PLAIN.match(val)):
+            return "bridge"
+    if len(path) == 6 and path[2] == "steps" and path[4] == "env" and path[5] == "DOPPLER_TOKEN" and G8H_SSH_PLAIN.match(val):
+        st = (jb.get("steps") or [])[path[3]]
+        sid = st.get("id") if isinstance(st, dict) else None
+        if rel == os.path.join("workflows", "apply-web-platform-infra.yml") and path[1] == "apply" and sid == "ssh_token_gate":
+            return "ssh_token_gate"
+        if rel == os.path.join("workflows", "scheduled-terraform-drift.yml") and path[1] == "drift-check" and sid == "ssh_token_drift":
+            return "ssh_token_drift"
+    return None
+g8h_ssh_sites, g8h_ssh_bad = {}, []
+for rel, (doc, text) in sorted(docs.items()):
+    sink = []
+    raw = raw_doc(rel, text)
+    r2t_walk(raw, [], sink, G8H_SSH_REF)
+    for path, val in sink:
+        if g8h_is_schema_text(rel, path):
+            continue
+        shape = g8h_ssh_shape(rel, raw, path, val.strip())
+        who = "%s::%s" % (rel, path[1]) if len(path) > 1 and path[0] == "jobs" else rel
+        if shape is None:
+            g8h_ssh_bad.append("%s binds secrets.%s at %s (%r): not a literal-Tier-B bridge input, apply::ssh_token_gate, or drift-check::ssh_token_drift"
+                               % (who, SSH_BRIDGE_SECRET, ".".join(str(x) for x in path), val.strip()[:80]))
+        else:
+            g8h_ssh_sites[shape] = g8h_ssh_sites.get(shape, 0) + 1
+check("G8h-ssh: named secrets.%s references sit only in literal-Tier-B jobs and only as cf-tunnel-ssh-bridge "
+      "with.doppler-token-ssh-bridge, apply::ssh_token_gate, or drift-check::ssh_token_drift [%s]"
+      % (SSH_BRIDGE_SECRET, ", ".join("%s=%d" % kv for kv in sorted(g8h_ssh_sites.items())) or "no sites"),
+      g8h_ssh_sites.get("bridge", 0) >= 1 and not g8h_ssh_bad, g8h_ssh_bad[:4])
+
 # MAINTAINING G8i (#13696 / ADR-241 S5; ref #10431):
 #   Every step preceding any `./.github/actions/infra-credentials` call (or broad
 #   `./.github/actions/mint-infra-app-token` call with doppler-project: soleur-infra-privileged)
@@ -3767,7 +3876,7 @@ check("G8i: S5 pre-loader trust boundary — every step before a loader (or broa
 # G8j (#13696 comment item 3) -- Repo-wide Doppler CLI tar `unset TAR_OPTIONS` guard across all CI YAML
 # files enumerated by G1a (.github/workflows/*.y*ml and .github/actions/**/action.y*ml). Single owner
 # of `unset TAR_OPTIONS` adjacency; excludes apps/web-platform/infra/cloud-init*.yml (pinned separately).
-TAR_SITES_FLOOR = 8 if CHECK_GIT else 1
+TAR_SITES_FLOOR = 13 if CHECK_GIT else 1
 _G8J_TAR_RE = re.compile(r"(?:^|[;&|(\s])(?:/[\w./-]*/)?tar(?:\s|$)")
 g8j_sites = 0
 g8j_bad = []
@@ -3941,7 +4050,7 @@ check("G6u: every unit or drop-in that loads /etc/default/soleur-doppler-token a
 
 print("\n".join(out))
 PY
-CENSUS_ROWS=63  # 61 -> 63 (#13696): +2 rows, G8i (S5 3-layer pre-loader step allow-list + env steering ban across all loader jobs through broad mint) and G8j (repo-wide CI Doppler CLI tar `unset TAR_OPTIONS` guard). 60 -> 61 (#13626 review): +1 row, G8h (secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED is bound only at the four shapes present today: loader input, mint broad shape, named workflow_call pass-through, presence boolean). 56 -> 60 (#13626, #13623-B): +4 rows, G8c (the exact doppler-token-tf map), G8d (the needs set derived from the tree equals it; G8f is its unseen-instance mutant, not a row), G8e (exactly the R2 jobs name the R2 read token, only as the loader input) and G8g (every token reader refuses the stand-in). 55 -> 56 (#13623-A): +1 row, G7k (every G7 project resolves a doppler_project and a doppler_environment, each with lifecycle { prevent_destroy = true }); soleur-r2-account-tokens joins G7_PROJECTS. 54 -> 55 (#13199 P3 review): no new row; the floor sat one below the 55 rows H0 measures green, and slack in a floor is attack budget. 52 -> 54 (#13199 P3): +2 rows, G8a (the exact r2-account-tokens opt-in map, values included) and G8b (one loader step per opted-in job, no composite wraps the loader); G6q now counts any value but the literal false (S2). Previously: 51 -> 52 (#9294 PR-B): +1 row, G1l (no job names the deploy-channel trio outside a literal Tier-B environment; trio names added to TIER_B_NAMES so G1g applies). Previously: 49 -> 51 (#9294 review round 1): +2 rows, G7c2 (no github_actions_* resource in a narrow-D11-project file) and G1d-bis (every covered env carries deployment_branch_policy { custom_branch_policies = true }); G7i also gained argv-totality and arm-totality clauses inside its existing row. Previously: # 48 -> 49 (#9294): +1 row, G7i (the infra-credentials loader's narrow deploy-channel arm — allow-list, empty-token refusal, no prd_terraform read). Previously: # 47 -> 48 (#10990): +1 row, G1k (AC7b limb 3 — local .sh state-writers source their ambient AWS_* pair from a Tier-B name). Previously: # 46 -> 47 (#9927 8b): +1 row, G1j (every loader job declares a Tier-B environment). Previously: # 43 -> 45 (#9879): +2 rows, G4h (no removed/moved over a sole-copy address) and G4h2 (the exact sole-copy set); main carries 43 live rows against a floor of 42 (the floor sat one below the live count), and the floor is now exactly the live count. 45 -> 46 (#9879 round 2): +1 row, G4h4 (the live removed/moved counts equal the unscrubbed count). 22 -> 23 (#9215): G1i-rk, the root-key extract-precedence row. 23 -> 34 (#8609): Guard 6, G6a..G6l.
+CENSUS_ROWS=65  # 63 -> 65 (#10582 G1b PR-B): +2 rows, G1j-ssh (every cf-tunnel-ssh-bridge caller declares a literal Tier-B environment + passes doppler-token-ssh-bridge) and G8h-ssh (secrets.DOPPLER_TOKEN_SSH_BRIDGE restricted to literal-Tier-B bridge inputs, apply::ssh_token_gate, and drift-check::ssh_token_drift); G1g widened to composite actions + SSH_BRIDGE_TRIO_NAMES; G1l widened to all 6 trio names; G8j TAR_SITES_FLOOR 8 -> 13. 61 -> 63 (#13696): +2 rows, G8i (S5 3-layer pre-loader step allow-list + env steering ban across all loader jobs through broad mint) and G8j (repo-wide CI Doppler CLI tar `unset TAR_OPTIONS` guard). 60 -> 61 (#13626 review): +1 row, G8h (secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED is bound only at the four shapes present today: loader input, mint broad shape, named workflow_call pass-through, presence boolean). 56 -> 60 (#13626, #13623-B): +4 rows, G8c (the exact doppler-token-tf map), G8d (the needs set derived from the tree equals it; G8f is its unseen-instance mutant, not a row), G8e (exactly the R2 jobs name the R2 read token, only as the loader input) and G8g (every token reader refuses the stand-in). 55 -> 56 (#13623-A): +1 row, G7k (every G7 project resolves a doppler_project and a doppler_environment, each with lifecycle { prevent_destroy = true }); soleur-r2-account-tokens joins G7_PROJECTS. 54 -> 55 (#13199 P3 review): no new row; the floor sat one below the 55 rows H0 measures green, and slack in a floor is attack budget. 52 -> 54 (#13199 P3): +2 rows, G8a (the exact r2-account-tokens opt-in map, values included) and G8b (one loader step per opted-in job, no composite wraps the loader); G6q now counts any value but the literal false (S2). Previously: 51 -> 52 (#9294 PR-B): +1 row, G1l (no job names the deploy-channel trio outside a literal Tier-B environment; trio names added to TIER_B_NAMES so G1g applies). Previously: 49 -> 51 (#9294 review round 1): +2 rows, G7c2 (no github_actions_* resource in a narrow-D11-project file) and G1d-bis (every covered env carries deployment_branch_policy { custom_branch_policies = true }); G7i also gained argv-totality and arm-totality clauses inside its existing row. Previously: # 48 -> 49 (#9294): +1 row, G7i (the infra-credentials loader's narrow deploy-channel arm — allow-list, empty-token refusal, no prd_terraform read). Previously: # 47 -> 48 (#10990): +1 row, G1k (AC7b limb 3 — local .sh state-writers source their ambient AWS_* pair from a Tier-B name). Previously: # 46 -> 47 (#9927 8b): +1 row, G1j (every loader job declares a Tier-B environment). Previously: # 43 -> 45 (#9879): +2 rows, G4h (no removed/moved over a sole-copy address) and G4h2 (the exact sole-copy set); main carries 43 live rows against a floor of 42 (the floor sat one below the live count), and the floor is now exactly the live count. 45 -> 46 (#9879 round 2): +1 row, G4h4 (the live removed/moved counts equal the unscrubbed count). 22 -> 23 (#9215): G1i-rk, the root-key extract-precedence row. 23 -> 34 (#8609): Guard 6, G6a..G6l.
 # 41 -> 42 (#9321 PR-2, 2026-10-03): G7f, the App-token composite and callers source-shape row.
 # 34 -> 38 (#8609 review): G6o (plan-context invariance), G6q (exact opt-in set), G6s (cosign
 # caller-ref pin), G6u (UnsetEnvironment sweep).
@@ -4331,6 +4440,23 @@ jobs:
         run: |
           set -euo pipefail
           doppler run -p soleur -c prd_terraform -- terraform plan -refresh=false
+EOF
+
+# #10582 G1b PR-B: compliant non-loader SSH-bridge caller for G1j-ssh & G8h-ssh non-vacuity on H0
+# (without adding actions/cf-tunnel-ssh-bridge/action.yml, which g8i-bridge-missing expects absent).
+cat > "$FIX/tree/.github/workflows/ssh-bridge.yml" <<'EOF'
+name: fixture ssh bridge caller
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    environment: ssh-bridge
+    steps:
+      - name: CF Tunnel SSH bridge
+        uses: ./.github/actions/cf-tunnel-ssh-bridge
+        with:
+          doppler-token-ssh-bridge: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}
+          server-ip: "10.0.1.99"
 EOF
 
 # G7f (#9321): the compliant App-token composite and its two call shapes. The composite's default is
@@ -8547,6 +8673,79 @@ if fixture_written g7c2-ssh-prefix-exclusion "$MUTDIR/tree/apps/web-platform/inf
   fi
 fi
 
+# ── #10582 G1b PR-B: G1g composite walk, widened G1l (SSH trio), G1j-ssh, and G8h-ssh mutants ──
+MUTDIR="$(fixcopy g1g-ssh-comp)"; assert_fixture_dir "$MUTDIR"
+mkdir -p "$MUTDIR/tree/.github/actions/zz-ssh-bad"
+printf 'name: bad\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: doppler secrets get DEPLOY_SSH_PRIVATE_KEY -p soleur -c prd_terraform --plain\n' > "$MUTDIR/tree/.github/actions/zz-ssh-bad/action.yml"
+if fixture_written g1g-ssh-composite-prd-tf "$MUTDIR/tree/.github/actions/zz-ssh-bad/action.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g1g-ssh-comp.tsv" ""
+  mutant_red g1g-ssh-composite-prd-tf wf_row "$T/mut/g1g-ssh-comp.tsv" "G1g:"
+fi
+
+MUTDIR="$(fixcopy g1g-ssh-envcfg)"; assert_fixture_dir "$MUTDIR"
+mkdir -p "$MUTDIR/tree/.github/actions/zz-ssh-envcfg"
+printf 'name: bad-env\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      env:\n        DOPPLER_CONFIG: prd_terraform\n      run: doppler secrets get CI_SSH_ACCESS_TOKEN_ID --plain\n' > "$MUTDIR/tree/.github/actions/zz-ssh-envcfg/action.yml"
+if fixture_written g1g-ssh-composite-env-cfg "$MUTDIR/tree/.github/actions/zz-ssh-envcfg/action.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g1g-ssh-envcfg.tsv" ""
+  mutant_red g1g-ssh-composite-env-cfg wf_row "$T/mut/g1g-ssh-envcfg.tsv" "G1g:"
+fi
+
+MUTDIR="$(fixcopy g1l-ssh-noenv)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  bad:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo "$CI_SSH_ACCESS_TOKEN_SECRET"\n' > "$MUTDIR/tree/.github/workflows/zz-ssh-noenv.yml"
+if fixture_written g1l-ssh-trio-noenv "$MUTDIR/tree/.github/workflows/zz-ssh-noenv.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g1l-ssh-noenv.tsv" ""
+  mutant_red g1l-ssh-trio-noenv wf_row "$T/mut/g1l-ssh-noenv.tsv" "G1l:"
+fi
+
+MUTDIR="$(fixcopy g1l-ssh-expr)"; assert_fixture_dir "$MUTDIR"
+printf "name: zz\non: workflow_dispatch\njobs:\n  bad:\n    runs-on: ubuntu-24.04\n    environment: \${{ inputs.e || 'ssh-bridge' }}\n    steps:\n      - run: echo \"\$DEPLOY_SSH_PRIVATE_KEY\"\n" > "$MUTDIR/tree/.github/workflows/zz-ssh-expr.yml"
+if fixture_written g1l-ssh-trio-exprenv "$MUTDIR/tree/.github/workflows/zz-ssh-expr.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g1l-ssh-expr.tsv" ""
+  mutant_red g1l-ssh-trio-exprenv wf_row "$T/mut/g1l-ssh-expr.tsv" "G1l:"
+fi
+
+MUTDIR="$(fixcopy g1j-ssh-noenv)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  bad:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./.github/actions/cf-tunnel-ssh-bridge\n        with:\n          doppler-token-ssh-bridge: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}\n' > "$MUTDIR/tree/.github/workflows/zz-bridge-noenv.yml"
+if fixture_written g1j-ssh-noenv "$MUTDIR/tree/.github/workflows/zz-bridge-noenv.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g1j-ssh-noenv.tsv" ""
+  mutant_red g1j-ssh-noenv wf_row "$T/mut/g1j-ssh-noenv.tsv" "G1j-ssh:"
+fi
+
+MUTDIR="$(fixcopy g1j-ssh-expr)"; assert_fixture_dir "$MUTDIR"
+printf "name: zz\non: workflow_dispatch\njobs:\n  bad:\n    runs-on: ubuntu-24.04\n    environment: \${{ inputs.x && 'ssh-bridge' || '' }}\n    steps:\n      - uses: ./.github/actions/cf-tunnel-ssh-bridge\n        with:\n          doppler-token-ssh-bridge: \${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}\n" > "$MUTDIR/tree/.github/workflows/zz-bridge-expr.yml"
+if fixture_written g1j-ssh-exprenv "$MUTDIR/tree/.github/workflows/zz-bridge-expr.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g1j-ssh-expr.tsv" ""
+  mutant_red g1j-ssh-exprenv wf_row "$T/mut/g1j-ssh-expr.tsv" "G1j-ssh:"
+fi
+
+MUTDIR="$(fixcopy g1j-ssh-noin)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  bad:\n    runs-on: ubuntu-24.04\n    environment: ssh-bridge\n    steps:\n      - uses: ./.github/actions/cf-tunnel-ssh-bridge\n        with:\n          server-ip: "10.0.1.99"\n' > "$MUTDIR/tree/.github/workflows/zz-bridge-noin.yml"
+if fixture_written g1j-ssh-missing-input "$MUTDIR/tree/.github/workflows/zz-bridge-noin.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g1j-ssh-noin.tsv" ""
+  mutant_red g1j-ssh-missing-input wf_row "$T/mut/g1j-ssh-noin.tsv" "G1j-ssh:"
+fi
+
+MUTDIR="$(fixcopy g8h-ssh-env)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  bad:\n    runs-on: ubuntu-24.04\n    environment: ssh-bridge\n    steps:\n      - name: rogue\n        env:\n          T: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}\n        run: echo ok\n' > "$MUTDIR/tree/.github/workflows/zz-ssh-rogue.yml"
+if fixture_written g8h-ssh-unlisted-env "$MUTDIR/tree/.github/workflows/zz-ssh-rogue.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8h-ssh-env.tsv" ""
+  mutant_red g8h-ssh-unlisted-env wf_row "$T/mut/g8h-ssh-env.tsv" "G8h-ssh:"
+fi
+
+MUTDIR="$(fixcopy g8h-ssh-gate)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  apply:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - id: ssh_token_gate\n        env:\n          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}\n        run: echo ok\n' > "$MUTDIR/tree/.github/workflows/zz-fake-gate.yml"
+if fixture_written g8h-ssh-wrong-gate-wf "$MUTDIR/tree/.github/workflows/zz-fake-gate.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8h-ssh-gate.tsv" ""
+  mutant_red g8h-ssh-wrong-gate-wf wf_row "$T/mut/g8h-ssh-gate.tsv" "G8h-ssh:"
+fi
+
+MUTDIR="$(fixcopy g8h-ssh-brkt)"; assert_fixture_dir "$MUTDIR"
+printf "name: zz\non: workflow_dispatch\njobs:\n  bad:\n    runs-on: ubuntu-24.04\n    environment: ssh-bridge\n    steps:\n      - name: rogue\n        env:\n          DOPPLER_TOKEN: \${{ secrets['DOPPLER_TOKEN_SSH_BRIDGE'] }}\n        run: echo ok\n" > "$MUTDIR/tree/.github/workflows/zz-ssh-brkt.yml"
+if fixture_written g8h-ssh-bracket-bypass "$MUTDIR/tree/.github/workflows/zz-ssh-brkt.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g8h-ssh-brkt.tsv" ""
+  mutant_red g8h-ssh-bracket-bypass wf_row "$T/mut/g8h-ssh-brkt.tsv" "G8h-ssh:"
+fi
+
 # G6h2 — PRESENCE of every named G6 row (a count floor cannot tell a renamed or dropped row from
 # a duplicated one). Positive on the live and control TSVs, negative on a control with one removed.
 G6_ROW_IDS="G6a G6a2 G6a3 G6b G6c G6c2 G6d G6e G6m G6n G6l G6o G6q G6s G6u"
@@ -8708,7 +8907,7 @@ fi
 #   env -u, a quoted `$(timeout -k ...)`) and the g2-2h quoted-prose control; 1 landing each. Measured: 171 ran.
 # 181 + 7 -> 188 (main merge into #12876): main's #9294 rows and this PR's g2-2b..g2-2h rows are disjoint. Measured: 188 ran.
 # 319 -> 328 (#10582 G1b PR-A + review): +9 ssh-bridge G7/G1d mutants (g7c-ssh, g7d-ssh, g7e-ssh, g7c2-ssh-sib, g7c2-ssh-js, g7k-ssh-env, g1d-ssh-pol, g7d-ssh-bootstrap-repo-level, g7c2-ssh-prefix-exclusion).
-MUTANT_FLOOR=328
+MUTANT_FLOOR=338
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -8819,7 +9018,8 @@ _ran=$((passes + fails))
 # 706 -> 818 (#13696 + review fix rounds 1-6): live G8i + G8j (2), 36 landings (G8i x29 + G8j x7), 38 verdicts (36 RED incl. empty-gh
 #   reuses + 2 must-PASS), and 36 g8_cause checks (G8i x29 + G8j x7).
 # 818 -> 836 (#10582 G1b PR-A + review): 9 new ssh-bridge mutants (9 landings + 9 verdicts = 18).
-FLOOR=836
+# 836 -> 858 (#10582 G1b PR-B): +2 live census rows (G1j-ssh, G8h-ssh) + 10 mutants (10 landings + 10 verdicts = 20).
+FLOOR=858
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1

@@ -541,7 +541,7 @@ jobs:
         if: steps.confirm.outputs.mode != 'redeploy' && steps.flag_precheck.outputs.nothing_to_rollback != '1'
         uses: ./.github/actions/cf-tunnel-ssh-bridge
         with:
-          doppler-token: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-ssh-bridge: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}
           infra-dir: ${{ env.INFRA_DIR }}
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
           cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}
@@ -1267,7 +1267,7 @@ jobs:
         if: steps.wipe_confirm.outputs.mode != 'wipe_finish' || steps.wipe_identity.outputs.volume_state == 'detached'
         uses: ./.github/actions/cf-tunnel-ssh-bridge
         with:
-          doppler-token: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-ssh-bridge: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}
           infra-dir: ${{ env.INFRA_DIR }}
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
           cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}

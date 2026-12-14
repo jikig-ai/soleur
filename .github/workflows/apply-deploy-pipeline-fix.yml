@@ -330,6 +330,7 @@ jobs:
       - name: CF Tunnel SSH bridge
         uses: ./.github/actions/cf-tunnel-ssh-bridge
         with:
+          doppler-token-ssh-bridge: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}
           doppler-token: ${{ secrets.DOPPLER_TOKEN }}
           infra-dir: ${{ env.INFRA_DIR }}
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}

@@ -186,7 +186,8 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 562 -> 563 (#13917 slice 7, +1): NB-1, the walk's null-body arm (a bridge target whose block the walk cannot find). Exact: grep -cE '^\s*test\(' = 563.
 // 563 -> 567 (#13917 slice 8, +4): Guard 6 rows M6-1..M6-4 (memoText bounded by key characters held). Exact: grep -cE '^\s*test\(' = 567.
 // 567 -> 569 (#13917 Phase 9 item 2, +2): P5s (bare heredoc text after a `word.` is still a reach) and HT-1 (hclLexText passes hclText = true). Exact: grep -cE '^\s*test\(' = 569.
-const TEST_FLOOR = 569;
+// 569 -> 570 (#10582 G1b PR-B, +1): apply::ssh_token_gate reads soleur-ssh-bridge/prd and retired Tier-A sync steps are absent. Exact: grep -cE '^\s*test\(' = 570.
+const TEST_FLOOR = 570;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -8908,7 +8909,8 @@ describe("ci_ssh_token_replace blast-radius gate refuses a widened ci_ssh policy
     expect(r.rc).toBe(1);
   });
   // The publish lines drop BOTH streams (#7133: Doppler prints the config table) yet a refusal still fails loudly (#4195).
-  test.each(["Sync CF Access CI-SSH service token to Doppler", "Sync the new CI-SSH service token to Doppler"])("%s: a refused write prints ::error:: and no Doppler output", (name) => {
+  // #10582 G1b PR-B deleted apply::"Sync CF Access CI-SSH service token to Doppler" (ci_ssh_token_replace retains its step until PR-C retires that job).
+  test.each(["Sync the new CI-SSH service token to Doppler"])("%s: a refused write prints ::error:: and no Doppler output", (name) => {
     const doc = parseYaml(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8")) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> };
     const body = Object.values(doc.jobs).flatMap((j) => j.steps ?? []).filter((s) => s.name === name).map((s) => String(s.run ?? ""));
     expect(body).toHaveLength(1);
@@ -8928,6 +8930,17 @@ describe("ci_ssh_token_replace blast-radius gate refuses a widened ci_ssh policy
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+  test("apply::ssh_token_gate reads soleur-ssh-bridge/prd via DOPPLER_TOKEN_SSH_BRIDGE and drops retired Tier-A sync steps (#10582 G1b PR-B)", () => {
+    const doc = parseYaml(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8")) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> };
+    const applySteps = doc.jobs.apply.steps ?? [];
+    expect(applySteps.some((s) => s.name === "Sync CF Access CI-SSH service token to Doppler")).toBe(false);
+    expect(applySteps.some((s) => s.id === "doppler_write_check")).toBe(false);
+    const gate = applySteps.find((s) => s.id === "ssh_token_gate");
+    expect(gate).toBeDefined();
+    expect(String((gate!.env as Record<string, string>)?.DOPPLER_TOKEN ?? "")).toContain("DOPPLER_TOKEN_SSH_BRIDGE");
+    expect(String(gate!.run ?? "")).toContain("-p soleur-ssh-bridge -c prd");
+    expect(String(gate!.run ?? "")).not.toContain("prd_terraform");
   });
 });
 
@@ -9104,9 +9117,8 @@ describe("apply-web-platform-infra has a failure channel", () => {
   test("the apply job's own log lines send the reader to the runbook, not to a re-run (#13166)", () => {
     const jobs = (parseYaml(wf) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> }).jobs;
     const echoes = (jobs.apply.steps ?? []).flatMap((s) => String(s.run ?? "").split("\n")).map((l) => l.trim()).filter((l) => l.startsWith("echo "));
+    // #10582 G1b PR-B retired apply::doppler_write_check and apply::"Sync CF Access CI-SSH service token to Doppler".
     for (const line of [
-      "echo \"::error::ci_ssh outputs are empty but this plan mints a ci_ssh Access token (minted=${minted}); the new pair would never reach Doppler. Do not re-run; follow Re-running in apply-web-platform-infra-red-run.md.\"",
-      "echo \"::warning::DOPPLER_TOKEN_WRITE not yet present — expected on the first apply that creates it; if seen again, follow Re-running in apply-web-platform-infra-red-run.md.\"",
       "echo \"::error::DOPPLER_TOKEN_WEB_ARM is not configured — cannot arm the measured-beat heartbeats. It is minted by doppler_service_token.web_arm_write on the FIRST apply that lands web-arm-write-token.tf. Do not re-run; follow Re-running in apply-web-platform-infra-red-run.md.\"",
     ]) {
       expect(echoes.filter((l) => l === line).length).toBe(1);

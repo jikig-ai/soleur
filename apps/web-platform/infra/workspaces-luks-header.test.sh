@@ -558,15 +558,19 @@ p_luks_dev_passed() {
 # out-guess the prose). Duplicating the literal in two files would be a replicated constant with
 # no parity test — the failure class this suite exists to catch.
 p_env_gate_failclosed() {
-  local body gate; body="$(strip_comments "$1")"   # herestrings below — avoid the pipefail+grep -q SIGPIPE flake
-  gate="$(grep -m1 -E '^[[:space:]]*environment:' <<<"$body")" || { echo 0; return; }
-  # the ungated branch must be the '' arm, never the environment name
-  grep -qF "|| ''" <<<"$gate" || { echo 0; return; }
-  grep -qF "&& 'workspaces-luks-cutover'" <<<"$gate" || { echo 0; return; }
-  # every destructive mode contributes an operand
-  grep -qF '!inputs.dry_run' <<<"$gate" || { echo 0; return; }
-  grep -qF 'inputs.clean_stray' <<<"$gate" || { echo 0; return; }
-  grep -qF 'inputs.rollback' <<<"$gate" || { echo 0; return; }
+  local body; body="$(strip_comments "$1")"   # herestrings below — avoid the pipefail+grep -q SIGPIPE flake
+  # #10582 G1b PR-B: literal Tier-B job split — cutover_apply carries the reviewer-gated
+  # `workspaces-luks-cutover` environment and routes every destructive mode (!dry_run, clean_stray,
+  # rollback); cutover_dry_run carries literal `ssh-bridge` with hardcoded DRY_RUN: '1'.
+  grep -qE '^[[:space:]]*environment:[[:space:]]*workspaces-luks-cutover[[:space:]]*$' <<<"$body" || { echo 0; return; }
+  grep -qE '^[[:space:]]*environment:[[:space:]]*ssh-bridge[[:space:]]*$' <<<"$body" || { echo 0; return; }
+  # No expression-based environment: (G1j-ssh / G1l literal Tier-B rule)
+  grep -qE '^[[:space:]]*environment:.*\$\{\{' <<<"$body" && { echo 0; return; }
+  # Every destructive mode contributes an operand to cutover_apply's if:
+  local apply_if; apply_if="$(awk '/^  cutover_apply:/,/^    steps:/' <<<"$body" | grep -m1 -E '^[[:space:]]*if:')" || { echo 0; return; }
+  grep -qF '!inputs.dry_run' <<<"$apply_if" || { echo 0; return; }
+  grep -qF 'inputs.clean_stray' <<<"$apply_if" || { echo 0; return; }
+  grep -qF 'inputs.rollback' <<<"$apply_if" || { echo 0; return; }
   echo 1
 }
 
