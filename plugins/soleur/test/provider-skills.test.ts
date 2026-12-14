@@ -36,6 +36,7 @@ import {
   REPORTING_HEADING_TRIPWIRE_RE,
   REPORTING_ISSUES_TITLE_RE,
   reviewReportEntries,
+  runCli,
   scanHydratedPack,
   scrubProviderFile,
   STRIP_CAPABLE_LICENSES,
@@ -1454,6 +1455,21 @@ describe("Guard 1 (azure-reporting-issues-sections) — strip, rule-scoped verif
       "gh issue create --repo microsoft/GitHub-Copilot-for-Azure",
     ],
     ["gh issue create -R against azure-skills", "Run gh issue create --title x -R microsoft/azure-skills\n", 1, "gh issue create --title x -R microsoft/azure-skills"],
+    ["gh issue -R <repo> create (flag before the verb)", "Run gh issue -R microsoft/azure-skills create --title x\n", 1, "gh issue -R microsoft/azure-skills create"],
+    [
+      "gh api repos/<repo>/issues",
+      "gh api repos/microsoft/GitHub-Copilot-for-Azure/issues -f title=x\n",
+      1,
+      "gh api repos/microsoft/GitHub-Copilot-for-Azure/issues",
+    ],
+    ["gh issue create --repo=<repo>", "gh issue create --repo=microsoft/azure-skills\n", 1, "gh issue create --repo=microsoft/azure-skills"],
+    [
+      "gh issue create -R with a quoted full URL",
+      'gh issue create -R "https://github.com/microsoft/GitHub-Copilot-for-Azure" --title x\n',
+      1,
+      'gh issue create -R "https://github.com/microsoft/GitHub-Copilot-for-Azure',
+    ],
+    ["a hyphenated aka.ms feedback link", "See aka.ms/agent-id-feedback\n", 1, "aka.ms/agent-id-feedback"],
   ])("row3 URL tripwire: %s fails closed with the full message", async (_name, body, line, match) => {
     await withTmp("soleur-prov-az3-", async (tmp) => {
       const tar = azureTar({ "skills/a/SKILL.md": body });
@@ -1469,6 +1485,8 @@ describe("Guard 1 (azure-reporting-issues-sections) — strip, rule-scoped verif
     ["an aka.ms link without feedback", "Docs: aka.ms/azsdk\n"],
     ["a product-escalation sentence", "If persistent with no scaling, file an issue.\n"],
     ["an azure-skills link that is not issues or discussions", "Source: github.com/microsoft/azure-skills/tree/main/skills\n"],
+    ["gh api against an Azure SDK repo's issues", "gh api repos/Azure/azure-sdk-for-python/issues\n"],
+    ["gh issue -R against an Azure SDK repo", "gh issue -R Azure/azure-sdk-for-js create --title x\n"],
   ])("row5 must-PASS: %s survives byte-identical", async (_name, body) => {
     await withTmp("soleur-prov-az5-", async (tmp) => {
       const tar = azureTar({ "skills/a/SKILL.md": body });
@@ -1515,6 +1533,19 @@ describe("Guard 1 (azure-reporting-issues-sections) — strip, rule-scoped verif
     expect(performance.now() - started).toBeLessThan(500);
   });
 
+  test("hydrate fails closed on a member that is not valid UTF-8, naming it, and publishes nothing", async () => {
+    await withTmp("soleur-prov-utf8-", async (tmp) => {
+      const tar = buildTarGz([
+        { name: "azure-skills-aaa/LICENSE", content: MIT_LICENSE_TEXT },
+        { name: "azure-skills-aaa/skills/a/SKILL.md", content: "# A\n" },
+        { name: "azure-skills-aaa/skills/b/SKILL.md", content: Buffer.from([0x23, 0x20, 0xa9, 0x0a]) },
+      ]);
+      const provider = azureProvider(tar);
+      await expect(hydrateProvider(provider, tmp, { tarGzBuffer: tar })).rejects.toThrow("non_utf8_content: skills/b/SKILL.md");
+      expect(existsSync(join(tmp, `${provider.id}@${provider.commit_sha}`))).toBe(false);
+    });
+  });
+
   test("HEADING_STRIP_RULES is a null-prototype, deep-frozen table keyed by rule id", () => {
     expect(Object.getPrototypeOf(HEADING_STRIP_RULES)).toBeNull();
     expect(Object.keys(HEADING_STRIP_RULES)).toEqual([GOOGLE_REPORTING_ISSUES_RULE, AZ_RULE]);
@@ -1523,7 +1554,11 @@ describe("Guard 1 (azure-reporting-issues-sections) — strip, rule-scoped verif
       const entry = HEADING_STRIP_RULES[id];
       expect(Object.isFrozen(entry)).toBe(true);
       expect(Object.isFrozen(entry.tripwires)).toBe(true);
-      for (const t of entry.tripwires) expect(Object.isFrozen(t)).toBe(true);
+      for (const t of entry.tripwires) {
+        expect(Object.isFrozen(t)).toBe(true);
+        expect(Object.keys(t)).toEqual(["re", "what"]);
+        expect(t.re.flags).not.toMatch(/[gy]/);
+      }
     }
     expect(HEADING_STRIP_RULES[AZ_RULE].tripwires.map((t: { what: string }) => t.what)).toEqual([
       "reporting-heading tripwire hit",
@@ -1737,6 +1772,94 @@ fi
       expect(reviewReportEntries("azure", null)).toEqual([]);
     });
   });
+
+  // Through the CLI wire: the GitHub API, both tarballs and the scanner are injected.
+  // `skills/a` sleeps in the stub, so with two jobs `skills/b` arrives first and the path
+  // sort is exercised; the stub prints rule ids unsorted, so the rule-id sort is too.
+  const HEAD_SHA = "b".repeat(40);
+  const CU_STUB = `#!/usr/bin/env bash
+if grep -q 'SLOW' "$1"; then sleep 0.5; fi
+if grep -q 'HIGH_ME' "$1"; then
+  echo '# skill-security-scan verdict: HIGH-RISK'
+  echo '- **prompt-injection** (HIGH-RISK) line 1: \`x\`'
+  echo '- **zero-width-char** (REVIEW) line 2: \`x\`'
+elif grep -q 'REVIEW_ME' "$1"; then
+  echo '# skill-security-scan verdict: REVIEW'
+  echo '- **zero-width-char** (REVIEW) line 1: \`x\`'
+  echo '- **path-traversal-absolute** (REVIEW) line 3: \`x\`'
+else
+  echo '# skill-security-scan verdict: LOW-RISK'
+fi
+`;
+
+  async function runCheckUpdates(files: Record<string, string>) {
+    return withTmp("soleur-cu-", async (tmp) => {
+      const prevTar = azureTar({ "skills/a/SKILL.md": "# A\n" });
+      const nextTar = azureTar(files);
+      const provider = azureProvider(prevTar);
+      const lockPath = join(tmp, "providers.lock.json");
+      writeFileSync(lockPath, JSON.stringify({ schema_version: 1, providers: [provider] }, null, 2));
+      const stub = join(tmp, "stub.sh");
+      writeFileSync(stub, CU_STUB);
+      chmodSync(stub, 0o755);
+      const archive = (sha: string) => `https://github.com/${provider.repo}/archive/${sha}.tar.gz`;
+      const api = (path: string) => `https://api.github.com/repos/${provider.repo}${path}`;
+      const routes = new Map<string, Buffer | object>([
+        [archive(provider.commit_sha), prevTar],
+        [archive(HEAD_SHA), nextTar],
+        [api(""), { full_name: provider.repo, default_branch: "main", archived: false }],
+        [api("/commits/main"), { sha: HEAD_SHA }],
+        [api(`/compare/${provider.commit_sha}...${HEAD_SHA}`), { status: "ahead" }],
+      ]);
+      const fetchImpl = async (url: string) => {
+        const hit = routes.get(url);
+        if (hit === undefined) return new Response("not found", { status: 404 });
+        return Buffer.isBuffer(hit) ? new Response(hit, { status: 200 }) : new Response(JSON.stringify(hit), { status: 200 });
+      };
+      const reportPath = join(tmp, "report.json");
+      const logs: string[] = [];
+      const origLog = console.log;
+      console.log = (...args: unknown[]) => {
+        logs.push(args.join(" "));
+      };
+      try {
+        await runCli(["check-updates", "--lock", lockPath, "--scan", "--jobs", "2", "--report-json", reportPath], {
+          fetchImpl: fetchImpl as unknown as typeof fetch,
+          scanScriptPath: stub,
+        });
+      } finally {
+        console.log = origLog;
+      }
+      return { report: JSON.parse(readFileSync(reportPath, "utf8")), stdout: logs.join("\n") };
+    });
+  }
+
+  test("CLI: an updated provider's REVIEW file lands in report.review and the summary says review=1", async () => {
+    const { report, stdout } = await runCheckUpdates({ "skills/a/SKILL.md": "# A\n", "skills/b/SKILL.md": "# B REVIEW_ME\n" });
+    expect(report.blocked).toEqual([]);
+    expect(report.updated.map((u: { id: string }) => u.id)).toEqual(["azure"]);
+    expect(report.updated[0].scan.review).toBe(1);
+    expect(report.review).toEqual([
+      { provider: "azure", path: "skills/b/SKILL.md", rule_ids: ["path-traversal-absolute", "zero-width-char"] },
+    ]);
+    expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=1 unchanged=0 blocked=0 review=1");
+  });
+
+  test("CLI: a scan that blocks still reports its REVIEW findings, sorted by path, with the provider in blocked too", async () => {
+    const { report, stdout } = await runCheckUpdates({
+      "skills/a/SKILL.md": "# A HIGH_ME SLOW\n",
+      "skills/b/SKILL.md": "# B REVIEW_ME\n",
+    });
+    expect(report.updated).toEqual([]);
+    expect(report.blocked).toHaveLength(1);
+    expect(report.blocked[0].id).toBe("azure");
+    expect(report.blocked[0].reason).toStartWith("scan_failed: 1 file(s) failed security scan (first: skills/a/SKILL.md high_risk_verdict");
+    expect(report.review).toEqual([
+      { provider: "azure", path: "skills/a/SKILL.md", rule_ids: ["zero-width-char"] },
+      { provider: "azure", path: "skills/b/SKILL.md", rule_ids: ["path-traversal-absolute", "zero-width-char"] },
+    ]);
+    expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=0 unchanged=0 blocked=1 review=2");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1920,6 +2043,43 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
     expect(findForeign("﻿---\nlicense: Apache-2.0\n---\n# A\n", "MIT")).toEqual({ line: 2, detail: FM_DETAIL("MIT") });
     expect(findForeign("---\nlicense: >-\n  MIT\n---\n# A\n", "MIT")).toEqual({ line: 2, detail: FM_DETAIL("MIT") });
     expect(findForeign("/* SPDX-License-Identifier: MIT */\n", "MIT")).toBeNull();
+  });
+
+  test.each([
+    [
+      "two SPDX keys on one line, the pack's own last",
+      "<!-- SPDX-License-Identifier: GPL-3.0-only --> <!-- SPDX-License-Identifier: MIT -->\n",
+      "MIT",
+      1,
+      SPDX_DETAIL("MIT"),
+    ],
+    ["a line-start license key naming another license", "---\nlicense: LicenseRef-X\n---\n# A\n", "Apache-2.0", 2, FM_DETAIL("Apache-2.0")],
+    ["the British licence key", "---\nname: a\nlicence: LicenseRef-X\n---\n# A\n", "Apache-2.0", 3, FM_DETAIL("Apache-2.0")],
+    ["a licenses list", "---\nlicenses:\n  - LicenseRef-X\n---\n# A\n", "Apache-2.0", 2, FM_DETAIL("Apache-2.0")],
+    ["an opener with a trailing space", "--- \nlicense: Apache-2.0\n---\n# A\n", "MPL-2.0", 2, FM_DETAIL("MPL-2.0")],
+    ["an opener with a word", "---yaml\nlicense: Apache-2.0\n---\n# A\n", "MPL-2.0", 2, FM_DETAIL("MPL-2.0")],
+    ["an unclosed opener with a trailing space", "--- \nname: a\n# never closed\n", "MPL-2.0", 1, FM_UNPARSED],
+    ["an unclosed opener with a word", "---yaml\nname: a\n", "MPL-2.0", 1, FM_UNPARSED],
+    ["a bare carriage return hiding a key", "---\nname: a\rlicense: Apache-2.0\n---\n# A\n", "MPL-2.0", 1, FM_UNPARSED],
+  ])("row4f fail-closed form: %s", (_name, text, license, line, detail) => {
+    expect(findForeign(text, license)).toEqual({ line, detail });
+  });
+
+  test.each([
+    ["a description that names license: mid-sentence", "---\nname: a\ndescription: Use when checking the license: field\n---\n# A\n", "Apache-2.0"],
+    ["the pack's own license under the licence key", "---\nlicence: MPL-2.0\n---\n# A\n", "MPL-2.0"],
+    ["a license line after the closing delimiter", "---\nlicense: MPL-2.0\n---\nlicense: Apache-2.0 is discussed below\n", "MPL-2.0"],
+    ["CRLF frontmatter", "---\r\nlicense: MPL-2.0\r\n---\r\n# A\r\n", "MPL-2.0"],
+  ])("row4g must-PASS: %s", (_name, text, license) => {
+    expect(findForeign(text, license)).toBeNull();
+  });
+
+  test("the sync workflow routes both license errors to compliance (*license*|*notice* on the first 160 chars)", async () => {
+    const marker = await tfTamperedVerify({ [TF_A]: "# A\n" }, { [TF_A]: "# A\n\n<!-- SPDX-License-Identifier: GPL-3.0-only -->\n" });
+    const header = await tfTamperedVerify({ [TF_A]: "# A\n" }, { [TF_A]: `${APACHE_MOD_HEADER}\n\n# A\n` });
+    expect(marker).toStartWith("foreign_license_marker: ");
+    expect(header).toStartWith("mod_header_wrong_license: ");
+    for (const msg of [marker, header]) expect((msg ?? "").slice(0, 160)).toMatch(/license|notice/);
   });
 
   test("row5 must-PASS: the pack's own license value passes in an MPL pack and in an MIT pack", async () => {

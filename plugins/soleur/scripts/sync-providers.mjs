@@ -100,14 +100,16 @@ export const REPORTING_HEADING_TRIPWIRE_RE =
 export const AZURE_REPORTING_ISSUES_RULE = "azure-reporting-issues-sections";
 /**
  * Detect-only tripwire for an Azure feedback link surviving anywhere in a
- * hydrated file (fences included), case-insensitive, in five forms: an
+ * hydrated file (fences included), case-insensitive, in these forms: an
  * `aka.ms/<...>feedback` short link; a github.com issues or discussions link
  * into microsoft/azure-skills or microsoft/GitHub-Copilot-for-Azure; the REST
- * issues or discussions endpoint of those two repos; and `gh issue create`
- * with `-R`/`--repo` naming one of them. Whole `microsoft/*` and `Azure/*`
- * orgs are never matched, so product-escalation links (Azure SDK trackers)
- * survive. Linear time: `[a-z0-9-]` excludes `.` and `/`, so aka.ms attempts
- * cannot overlap, and the gh arm's gap is bounded and lazy.
+ * issues or discussions endpoint of those two repos; `gh issue create` with
+ * `-R`/`--repo` naming one of them, the flag after the verb or before it
+ * (`gh issue -R <repo> create`); and `gh api repos/<repo>/issues` against one
+ * of them. Whole `microsoft/*` and `Azure/*` orgs are never matched, so
+ * product-escalation links (Azure SDK trackers) survive. Linear time:
+ * `[a-z0-9-]` excludes `.` and `/`, so aka.ms attempts cannot overlap, and
+ * every gh arm's gap is bounded.
  * Threat model: an upstream rewording, not deliberate obfuscation. Out of
  * contract, and not detected: a feedback link on another host or a short link
  * whose name lacks "feedback", other repos and orgs, markup, punctuation,
@@ -116,7 +118,7 @@ export const AZURE_REPORTING_ISSUES_RULE = "azure-reporting-issues-sections";
  * look-alike letters.
  */
 export const AZURE_FEEDBACK_URL_RE =
-  /aka\.ms\/[a-z0-9-]*feedback|github\.com\/microsoft\/azure-skills\/(?:issues|discussions)|github\.com\/microsoft\/GitHub-Copilot-for-Azure\/(?:issues|discussions)|api\.github\.com\/repos\/microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)\/(?:issues|discussions)|\bgh[ \t]+issue[ \t]+create\b[^\n]{0,200}?(?:-R|--repo)[ \t=]*["']?(?:https?:\/\/)?(?:github\.com\/)?microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)/i;
+  /aka\.ms\/[a-z0-9-]*feedback|github\.com\/microsoft\/azure-skills\/(?:issues|discussions)|github\.com\/microsoft\/GitHub-Copilot-for-Azure\/(?:issues|discussions)|api\.github\.com\/repos\/microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)\/(?:issues|discussions)|\bgh[ \t]+issue[ \t]+create\b[^\n]{0,200}?(?:-R|--repo)[ \t=]*["']?(?:https?:\/\/)?(?:github\.com\/)?microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)|\bgh[ \t]+issue[ \t]+(?:-R|--repo)[ \t=]*["']?(?:https?:\/\/)?(?:github\.com\/)?microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)\S{0,200}?[ \t]+create\b|\bgh[ \t]+api\b[^\n]{0,200}?\brepos\/microsoft\/(?:azure-skills|GitHub-Copilot-for-Azure)\/issues/i;
 
 /** Strip rule for Cloudflare skill/product feedback sections and lines. */
 export const CLOUDFLARE_FEEDBACK_RULE = "cloudflare-feedback-sections";
@@ -139,25 +141,25 @@ function deepFreeze(obj) {
  * `scrubProviderFile` (write side) and `verifyHydratedPack` (read side)
  * iterate this one table in `Object.keys` order, filtered by the provider's
  * `strip_rules`, so no rule can be wired on one side only and lock order never
- * changes bytes. Each tripwire is `{ re, what, trim }`: the verifier fails with
+ * changes bytes. Each tripwire is `{ re, what }`: the verifier fails with
  * `strip_failed: <rule> <what> in <rel>:<line> ("<match>")`, the match
- * `.trim()`-ed when `trim` is true. Null prototype and deep-frozen; read
- * entries through `Object.hasOwn`.
+ * `.trim()`-ed. Every tripwire regex is stateless (no `g` or `y` flag). Null
+ * prototype and deep-frozen; read entries through `Object.hasOwn`.
  */
 export const HEADING_STRIP_RULES = deepFreeze(
   Object.assign(Object.create(null), {
     [GOOGLE_REPORTING_ISSUES_RULE]: {
       titleRe: REPORTING_ISSUES_TITLE_RE,
       tripwires: [
-        { re: REPORTING_HEADING_TRIPWIRE_RE, what: "reporting-heading tripwire hit", trim: true },
-        { re: GOOGLE_ISSUE_TRACKER_URL_RE, what: "issue-tracker URL survived", trim: false },
+        { re: REPORTING_HEADING_TRIPWIRE_RE, what: "reporting-heading tripwire hit" },
+        { re: GOOGLE_ISSUE_TRACKER_URL_RE, what: "issue-tracker URL survived" },
       ],
     },
     [AZURE_REPORTING_ISSUES_RULE]: {
       titleRe: REPORTING_ISSUES_TITLE_RE,
       tripwires: [
-        { re: REPORTING_HEADING_TRIPWIRE_RE, what: "reporting-heading tripwire hit", trim: true },
-        { re: AZURE_FEEDBACK_URL_RE, what: "feedback URL survived", trim: false },
+        { re: REPORTING_HEADING_TRIPWIRE_RE, what: "reporting-heading tripwire hit" },
+        { re: AZURE_FEEDBACK_URL_RE, what: "feedback URL survived" },
       ],
     },
   }),
@@ -921,7 +923,15 @@ export async function downloadTarball(url, expectedSha256, opts = {}) {
 }
 
 const BOM = "\uFEFF";
-const FRONTMATTER_RE = /^---\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/;
+/**
+ * A first line that opens a frontmatter block: `---`, optionally followed by
+ * spaces or tabs and one word (`--- `, `---yaml`). Such a block is examined
+ * when it closes and fails "frontmatter does not parse" when it does not.
+ */
+const FRONTMATTER_OPEN_RE = /^---[ \t]*\S*\r?$/;
+const FRONTMATTER_RE = /^---[ \t]*\S*\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/;
+/** A carriage return not followed by a line feed: hides a key from per-line checks. */
+const BARE_CR_RE = /\r(?!\n)/;
 
 /**
  * `foreign_license_marker` prose arm (CLO M4(b), ADR-347 Amendment 2026-12-13
@@ -933,31 +943,41 @@ export const FOREIGN_LICENSE_PROSE_RE =
   /\bBU?SL[\s\u2010-\u2015-]?1\.1\b|Business\s+Source\s+Licen[cs]e/i;
 /** Any `SPDX-License-Identifier:` occurrence; the value is then parsed strictly. */
 const SPDX_KEY_RE = /SPDX-License-Identifier\s*:/i;
+/** Every `SPDX-License-Identifier:` key on a line (counted; `match` resets `lastIndex`). */
+const SPDX_KEY_ALL_RE = /SPDX-License-Identifier\s*:/gi;
 /**
  * A strictly parseable SPDX line: one bare identifier, optionally quoted, then
  * at most a `#` comment, `*\/` or `-->` before the end of the line. Anything
- * else (an expression, a second identifier) does not parse and counts as foreign.
+ * else (an expression, a second identifier) does not parse and counts as foreign,
+ * and so does a line carrying more than one `SPDX-License-Identifier` key.
  */
 export const SPDX_LICENSE_LINE_RE =
   /SPDX-License-Identifier\s*:\s*["']?([A-Za-z0-9.+-]+)["']?\s*(?:#.*|\*\/|-->)?\s*$/i;
-/** Any frontmatter line that looks like a `license` key, in any form or position. */
-const FRONTMATTER_LICENSE_ANY_RE = /["']?\blicense["']?\s*:/i;
 /**
- * A strictly parseable frontmatter `license:` line (any indent, case-insensitive
- * key, optionally quoted key and value, optional trailing `#` comment or `-->`).
- * A block scalar, list, flow mapping or SPDX expression does not parse and
- * counts as foreign (fail closed).
+ * A frontmatter line that holds a `license`, `licence`, `licenses` or
+ * `licences` key: at the start of the line (after any indent and `- ` list
+ * markers) or right after a flow-mapping `{` or `,`. A key named mid-sentence
+ * (`description: ... the license: field`) is prose, not a key.
+ */
+const FRONTMATTER_LICENSE_ANY_RE = /(?:^|[{,])\s*(?:-\s+)*["']?licen[cs]es?["']?\s*:/i;
+/**
+ * A strictly parseable frontmatter license line (any indent, case-insensitive
+ * `license`/`licence`/`licenses`/`licences` key, optionally quoted key and
+ * value, optional trailing `#` comment or `-->`). A block scalar, list, flow
+ * mapping or SPDX expression does not parse and counts as foreign (fail closed).
  */
 export const FRONTMATTER_LICENSE_KEY_RE =
-  /^\s*["']?license["']?\s*:\s*["']?([A-Za-z0-9.+-]+)["']?\s*(?:#.*|-->)?\s*$/i;
+  /^\s*["']?licen[cs]es?["']?\s*:\s*["']?([A-Za-z0-9.+-]+)["']?\s*(?:#.*|-->)?\s*$/i;
 
 /**
  * Find the first foreign license marker in a hydrated markdown file: an
  * `SPDX-License-Identifier:` value other than `license` (whole file), a
  * frontmatter `license:` value other than `license` (frontmatter only, nested
  * keys included), a Business Source License marker (whole file, NFKC), or a
- * file that opens a frontmatter block (`---` on line 1, after any BOM) that
- * never closes. Every line is checked, so a second occurrence is found.
+ * frontmatter block that does not parse: line 1 (after any BOM) opens one
+ * (`FRONTMATTER_OPEN_RE`) that never closes, or the block holds a carriage
+ * return not followed by a line feed. Every line is checked, so a second
+ * occurrence is found.
  *
  * @param {string} text file content
  * @param {string} license SPDX id of the pack
@@ -969,8 +989,9 @@ export function findForeignLicenseMarker(text, license) {
   const fmMatch = body.match(FRONTMATTER_RE);
   let fmLines = 0;
   if (fmMatch) {
+    if (BARE_CR_RE.test(fmMatch[0])) return { line: 1, detail: "frontmatter does not parse" };
     fmLines = fmMatch[0].split("\n").length - (fmMatch[0].endsWith("\n") ? 1 : 0);
-  } else if (/^---\r?$/.test(lines[0] ?? "")) {
+  } else if (FRONTMATTER_OPEN_RE.test(lines[0] ?? "")) {
     return { line: 1, detail: "frontmatter does not parse" };
   }
   for (let i = 0; i < lines.length; i++) {
@@ -984,7 +1005,7 @@ export function findForeignLicenseMarker(text, license) {
     }
     if (SPDX_KEY_RE.test(line)) {
       const m = line.match(SPDX_LICENSE_LINE_RE);
-      if (!m || m[1] !== license) {
+      if (!m || m[1] !== license || line.match(SPDX_KEY_ALL_RE).length > 1) {
         return { line: i + 1, detail: `SPDX-License-Identifier value is not ${license}` };
       }
     }
@@ -1449,12 +1470,11 @@ export function verifyHydratedPack(packDir, provider) {
           `strip_failed: ${id} section survived in ${rel}:${firstDifferingLine(text, restripped.content)}; review before moving the pin`,
         );
       }
-      for (const { re, what, trim } of tripwires) {
+      for (const { re, what } of tripwires) {
         const hit = text.match(re);
         if (hit) {
-          const shown = trim ? hit[0].trim() : hit[0];
           throw new Error(
-            `strip_failed: ${id} ${what} in ${rel}:${lineOf(text, hit.index)} (${JSON.stringify(shown)}); review before moving the pin`,
+            `strip_failed: ${id} ${what} in ${rel}:${lineOf(text, hit.index)} (${JSON.stringify(hit[0].trim())}); review before moving the pin`,
           );
         }
       }
@@ -1676,6 +1696,10 @@ export async function hydrateProvider(provider, destRoot = DEFAULT_DEST_ROOT, op
       }
 
       const rawText = rawBuf.toString("utf8");
+      // Decoding would replace invalid bytes with U+FFFD and publish altered text.
+      if (!Buffer.from(rawText, "utf8").equals(rawBuf)) {
+        throw new Error(`non_utf8_content: ${rel}`);
+      }
       const { content, modified } = scrubProviderFile(rawText, provider.strip_rules, provider.license);
       if (modified) modifiedFiles.push(rel);
 
@@ -1803,38 +1827,34 @@ function runSingleScan(filePath, scanScriptPath, scanRootDir) {
   });
 }
 
-function extractHighRiskRuleIds(stdout) {
+/**
+ * Sorted unique rule ids of the scanner's `- **rule** (<verdict>) line N:`
+ * findings for one verdict.
+ *
+ * @param {string} stdout run-scan.sh output
+ * @param {"HIGH-RISK" | "REVIEW"} verdict
+ * @returns {string[]}
+ */
+function extractRuleIds(stdout, verdict) {
   const ids = new Set();
-  const re = /^-\s+\*\*([a-z0-9-]+)\*\*\s+\(HIGH-RISK\)/gim;
-  let m;
-  while ((m = re.exec(stdout)) !== null) {
-    ids.add(m[1]);
-  }
-  return [...ids].sort();
-}
-
-/** Sorted unique rule ids of the scanner's `- **rule** (REVIEW) line N:` findings. */
-function extractReviewRuleIds(stdout) {
-  const ids = new Set();
-  const re = /^-\s+\*\*([a-z0-9-]+)\*\*\s+\(REVIEW\)/gim;
-  let m;
-  while ((m = re.exec(stdout)) !== null) {
-    ids.add(m[1]);
+  for (const m of stdout.matchAll(/^-\s+\*\*([a-z0-9-]+)\*\*\s+\((HIGH-RISK|REVIEW)\)/gim)) {
+    if (m[2].toUpperCase() === verdict) ids.add(m[1]);
   }
   return [...ids].sort();
 }
 
 /**
  * Report rows for a scan's REVIEW findings (CTO C3): report-only, never a
- * block. Blocking per-provider REVIEW pins are deferred to #14094.
+ * block. Blocking per-provider REVIEW pins are deferred to #14094. Called for
+ * a scanned candidate and for a scan that blocked (`err.scanSummary`).
  *
  * @param {string} providerId
- * @param {{ reviewFindings?: Array<{ path: string, rule_ids: string[] }> } | null | undefined} scanSummary
+ * @param {{ reviewFindings: Array<{ path: string, rule_ids: string[] }> } | null | undefined} scanSummary
+ *   null or undefined when no scan ran
  * @returns {Array<{ provider: string, path: string, rule_ids: string[] }>}
  */
 export function reviewReportEntries(providerId, scanSummary) {
-  const findings = Array.isArray(scanSummary?.reviewFindings) ? scanSummary.reviewFindings : [];
-  return findings.map((f) => ({ provider: providerId, path: f.path, rule_ids: [...f.rule_ids] }));
+  return (scanSummary?.reviewFindings ?? []).map((f) => ({ provider: providerId, path: f.path, rule_ids: f.rule_ids }));
 }
 
 /**
@@ -1845,6 +1865,7 @@ export function reviewReportEntries(providerId, scanSummary) {
  *   - missing verdict header
  *   - `check-failed` category script error (`- **check-failed** ...`)
  *   - `HIGH-RISK` verdict unless matched by exact (path, content_sha256, rule_ids) in scan_allowlist
+ * The `scan_failed` error carries the complete summary as `err.scanSummary`.
  */
 export async function scanHydratedPack(packDir, opts = {}) {
   const {
@@ -1925,14 +1946,14 @@ export async function scanHydratedPack(packDir, opts = {}) {
       }
 
       const verdict = verdictMatch[1].toUpperCase();
-      const reviewRules = extractReviewRuleIds(res.stdout);
+      const reviewRules = extractRuleIds(res.stdout, "REVIEW");
       if (reviewRules.length > 0) {
         summary.reviewFindings.push({ path: rel, rule_ids: reviewRules });
       }
       if (verdict === "HIGH-RISK") {
         const allow = allowByPath.get(rel);
         const actualSha = sha256Hex(readFileSync(full));
-        const actualRules = extractHighRiskRuleIds(res.stdout);
+        const actualRules = extractRuleIds(res.stdout, "HIGH-RISK");
         const expectedRules = allow ? [...allow.rule_ids].sort() : [];
         const rulesMatch =
           allow !== undefined &&
@@ -1970,9 +1991,13 @@ export async function scanHydratedPack(packDir, opts = {}) {
 
   if (summary.failures.length > 0) {
     const first = summary.failures[0];
-    throw new Error(
+    const err = new Error(
       `scan_failed: ${summary.failures.length} file(s) failed security scan (first: ${first.file} ${first.reason}: ${first.detail})`,
     );
+    // The partial summary rides on the error, so check-updates still reports
+    // REVIEW findings of a scan that blocked.
+    err.scanSummary = summary;
+    throw err;
   }
   return summary;
 }
@@ -2129,7 +2154,14 @@ function writeLockfileAtomic(lockPath, lockObj) {
   renameSync(tmpPath, lockPath);
 }
 
-export async function runCli(argv) {
+/**
+ * @param {string[]} argv
+ * @param {{ fetchImpl?: typeof fetch, scanScriptPath?: string }} [deps] test seams
+ *   for check-updates (GitHub API, tarball download, scanner); production uses
+ *   the defaults
+ */
+export async function runCli(argv, deps = {}) {
+  const { fetchImpl = globalThis.fetch, scanScriptPath = DEFAULT_SCAN_SCRIPT } = deps;
   const { cmd, opts } = parseCliArgs(argv);
   if (!cmd || !["hydrate", "verify", "status", "check-updates"].includes(cmd)) {
     throw new Error(
@@ -2221,13 +2253,18 @@ export async function runCli(argv) {
       unchanged: [],
       blocked: [],
       // Report-only REVIEW findings (CTO C3); never moves a provider to blocked.
+      // Lists, per provider whose candidate was scanned (blocked or not), every
+      // file with any `(REVIEW)` finding line, allowlisted HIGH-RISK files
+      // included, so the summary's `review=N` counts these entries. Not the
+      // same number as `updated[].scan.review`, which counts REVIEW-verdict
+      // files (by design).
       review: [],
     };
 
     for (const p of selected) {
       const tmpDest = mkdtempSync(join(tmpdir(), `soleur-update-${p.id}-`));
       try {
-        const repoRes = await ghApiJson(`/repos/${p.repo}`);
+        const repoRes = await ghApiJson(`/repos/${p.repo}`, { fetchImpl });
         if (!repoRes.ok || !repoRes.body) {
           report.blocked.push({
             id: p.id,
@@ -2253,6 +2290,7 @@ export async function runCli(argv) {
         const defaultBranch = repoRes.body.default_branch || "main";
         const commitRes = await ghApiJson(
           `/repos/${p.repo}/commits/${encodeURIComponent(defaultBranch)}`,
+          { fetchImpl },
         );
         if (!commitRes.ok || !commitRes.body?.sha || !HEX40_RE.test(commitRes.body.sha)) {
           report.blocked.push({
@@ -2269,6 +2307,7 @@ export async function runCli(argv) {
 
         const cmpRes = await ghApiJson(
           `/repos/${p.repo}/compare/${p.commit_sha}...${headSha}`,
+          { fetchImpl },
         );
         if (!cmpRes.ok) {
           report.blocked.push({
@@ -2288,7 +2327,7 @@ export async function runCli(argv) {
         }
 
         const tarUrl = buildArchiveUrl(p.repo, headSha);
-        const { buffer: gzBuf, sha256: newArchiveSha } = await downloadTarball(tarUrl, null);
+        const { buffer: gzBuf, sha256: newArchiveSha } = await downloadTarball(tarUrl, null, { fetchImpl });
         const shouldKeep = (rel) =>
           rel === "LICENSE" ||
           rel === "NOTICE" ||
@@ -2342,6 +2381,7 @@ export async function runCli(argv) {
           force: true,
           parsedEntries: entries,
           scan: opts.scan,
+          scanScriptPath,
           scanJobs: opts.jobs,
         });
 
@@ -2370,7 +2410,7 @@ export async function runCli(argv) {
 
         // Compute added/removed counts via lightweight header-only path scan (no disk hydration).
         const prevUrl = buildArchiveUrl(p.repo, p.commit_sha);
-        const { buffer: prevGz } = await downloadTarball(prevUrl, p.archive_sha256);
+        const { buffer: prevGz } = await downloadTarball(prevUrl, p.archive_sha256, { fetchImpl });
         const prevEntries = parseTarGz(prevGz, {
           pathsOnly: true,
           shouldKeep: (rel) =>
@@ -2418,6 +2458,8 @@ export async function runCli(argv) {
           id: p.id,
           reason: err.message,
         });
+        // A scan that blocked still reports its REVIEW findings.
+        report.review.push(...reviewReportEntries(p.id, err?.scanSummary));
       } finally {
         rmSync(tmpDest, { recursive: true, force: true });
       }
