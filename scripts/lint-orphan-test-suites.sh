@@ -807,6 +807,7 @@ else
     # #9340 entries — the operand names a directory the battery sweeps as a corpus; the
     # members that can change the verdict are what the array declares.
     "LINT_ORPHAN_BATTERY_PATHS|.github/workflows|the battery copies every workflow into its pristine sandbox (surfaces 5/6 read them all); only consumed members can change the verdict, so the consumed subset is enumerated individually in scripts/lint-orphan-consumed-workflows.txt and the directory itself is the allowlisted corpus read"
+    "GIT_DATA_BIRTH_READINESS_GATE_PATHS|apps/keyward/host/keyward-host.sha256|named only in a comment and as the relative path the B-2 Guard 6 rows synthesize inside their own fixture module (kw/keyward-host.sha256); the suite never reads the live pin, whose changes are gated by the D-6 test and keyward-host repro-compare (keyward B-2, #13890)"
     "GIT_DATA_BIRTH_READINESS_GATE_PATHS|.github/workflows|W1 sweeps the workflow dir as a corpus for the SOLEUR_TEST_MODE/SOLEUR_RUNG2_ seam — a whole-tree operand by design (a workflow introducing the seam must be seen), declared by dependency like cf-tunnel's .github entry; ADR-262 residual R3, caught on the push run"
     "PLAYWRIGHT_MCP_REDACT_PROXY_PATHS|.github/workflows|the operand is an interpolated for-loop over .github/workflows/{\$wf}.yml; the two members it reads are declared individually (ci.yml rides PR_GATE_MACHINERY_PATHS, reusable-release.yml is an element) — the directory is the operand's surface, not the dependency"
   )
