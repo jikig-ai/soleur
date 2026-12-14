@@ -897,7 +897,7 @@ common dir, which Check 10's read-only sandbox may not expose, so it is not the 
 
 ### Pre-merge (PR)
 
-- [ ] `bash scripts/workflow-consumer-suites.test.sh` is green, including every new row, the rewritten L4, and PM1-PM17 plus PM19.
+- [x] `bash scripts/workflow-consumer-suites.test.sh` is green, including every new row, the rewritten L4, and PM1-PM17 plus PM19.
   Each new row was observed RED against the pre-change selector, quoted in the PR body.
 - [x] `bash scripts/pre-push-ratchet-lane.test.sh` is green, including arm 28 with `pool jobs=` asserted
   and the new retain-on-PASS row.
@@ -907,17 +907,17 @@ common dir, which Check 10's read-only sandbox may not expose, so it is not the 
 - [x] `grep -cF '(( run )) || exit 0' scripts/workflow-consumer-suites.sh` prints `1`.
 - [x] `grep -nE '^[[:space:]]*[^#[:space:]][^#]*\b(setsid|setpgid)\b' scripts/workflow-consumer-suites.sh`
   prints nothing. The behaviour itself is pinned by PM15.
-- [ ] `scripts/lib/test-suite-lanes.test.sh` is green, if the contingent overrides were added.
-- [ ] ADR-242 carries the `#14136 (2026-12-14)` `amended_by` row and the amendment section, with the
+- [x] `scripts/lib/test-suite-lanes.test.sh` is green, if the contingent overrides were added.
+- [x] ADR-242 carries the `#14136 (2026-12-14)` `amended_by` row and the amendment section, with the
   final `CENSUS_WALL_MS`, its derivation and the run ids.
-- [ ] `acceptance.md` holds A1-A3, and each satisfies bar (a)-(c) with member-window load at or below
+- [x] `acceptance.md` holds A1-A3, and each satisfies bar (a)-(c) with member-window load at or below
   1.25 x cores. Void runs are listed with their reason. A3 shows `dropped ... reason=cost` lines and
   every census row run.
-- [ ] `git worktree list | grep -c wcm-accept` and `git branch --list 'wcm-accept-*' | grep -c .` both
+- [x] `git worktree list | grep -c wcm-accept` and `git branch --list 'wcm-accept-*' | grep -c .` both
   print `0`. Nothing was pushed from the scratch branches.
-- [ ] The token-audit follow-up issue is filed, and its number is in decision-challenges.md
+- [x] The token-audit follow-up issue is filed, and its number is in decision-challenges.md
   `## Deferrals`.
-- [ ] A comment on #14072 names the folded finding.
+- [x] A comment on #14072 names the folded finding.
 - [ ] The PR body says `Closes #14136`, `Ref #14072` and `Ref #<follow-up>`.
 - [ ] CI's required `test` check is green on the pushed head.
 

@@ -1284,20 +1284,25 @@ restated here.
 - **`census-wall`.** `--census-check` keeps the `census-budget` line byte-identical and adds
   `census-wall ms=<largest worker + star sum> jobs=4 limit_ms=<CENSUS_WALL_MS>`, which exits 2 as
   `census-wall-over-budget` above the limit. The remedy is a reasoned `lane_declare` for a false `lock:test-all`, or
-  an `exclude ... cost:` row for the heaviest chain census row; never a higher limit. At this amendment the census
-  models `census-wall ms=157107` against a work sum of 448456 ms.
-- **`CENSUS_WALL_MS`.** It starts at 270000 = (900 s - 90 s of probes) / 3x. R10 lowers it to
-  floor((900 - 90) / chain slowdown) x 1000 when a valid acceptance run measures a chain slowdown above 3x.
-  R12 (CTO ruling (C), 2026-12-14) replaces the numerator with the 720 s D5 bar: CENSUS_WALL_MS =
-  floor((720 - 90) / 4.42) x 1000 = 142000 (slowdown from acceptance run A2), and
-  `plugins/soleur/test/ship-battery-owed.test.sh` (32076 ms) moves to `exclude ... cost:`, leaving
-  `census-wall ms=125031`.
-  TBD (Phase 4): the A1-A3 measurement table, the measured chain slowdown, and the final `CENSUS_WALL_MS` with its
-  derivation and run ids.
+  an `exclude ... cost:` row for the heaviest chain census row; never a higher limit. After `#14157` repriced
+  `scripts/suite-durations.tsv` and excluded `ship-battery-owed.test.sh` (pushing `census-wall` to `143755 ms > 142000`),
+  the R10/R11 contingent remedy cleared the comment-only `lock:test-all` false positive on
+  `tests/scripts/git-data-root-token-census` (`34932 ms`) in `scripts/lib/test-suite-lanes.sh`, bringing the census to
+  `census-wall ms=121808 jobs=4 limit_ms=142000` against `census-budget total_ms=434383 limit_ms=450000 rows=50`.
+- **`CENSUS_WALL_MS`.** It started at 270000 = (900 s - 90 s of probes) / 3x. R10 lowers it when a valid acceptance
+  run measures a chain slowdown above 3x. R12 (CTO ruling (C), 2026-12-14) replaces the numerator with the 720 s D5
+  bar: `CENSUS_WALL_MS = floor((720 - 90) / 4.42) * 1000 = 142000` (slowdown `4.42x` from acceptance run `A2` at
+  `1.23x` cores). Final Phase 4 validation across three valid runs on this 16-core host (`acceptance.md` records all
+  valid and void runs; serial control `20261214-002214-workflow-consumers.log` timed out at 900 s):
+  - `A1w` (`reusable-release.yml`, `ed76a5c9ed`): member `PASS 515 s`, load `19.34` (`1.21x` cores), chain slowdown `4.31x`, overall `3.98x`, full lane `PASS` (`RC=0`).
+  - `A2r` (`reusable-release.yml`, `4fb5d97ce1`): member `PASS 481 s`, load `15.99` (`1.00x` cores), chain slowdown `3.97x`, overall `3.72x`.
+  - `A3r` (`ci.yml`, `4fb5d97ce1`): member `PASS 608 s`, load `18.59` (`1.16x` cores), chain slowdown `4.17x`, overall `3.83x`, all 45 runnable census rows ran, 6 named rows cost-dropped.
+  Max valid chain slowdown (`4.31x`) stays below R12's `4.42x`, so `CENSUS_WALL_MS=142000` stands as the final constant.
 - **The selector suite's own price.** `scripts/suite-durations.tsv` prices `scripts/workflow-consumer-suites` with an
-  `estimate` row (DP1), not the 60000 ms floor price. A `keyward-host.yml` or `main-health-monitor.yml` edit
-  name-selects that suite, but a workflow edit cannot turn it red, so admission may cost-drop it locally (CI runs it
-  on every PR). The floor price would have let the grown suite overrun the member's bound.
+  `estimate` row of `221562 ms` (DP1 — local wall measured at the shipped head, larger than CI's `63290 ms`), not the
+  floor price. A `keyward-host.yml` or `main-health-monitor.yml` edit name-selects that suite, but a workflow edit
+  cannot turn it red, so admission cost-drops it locally (CI runs it on every PR). The floor price would have let the
+  grown suite overrun the member's bound.
 - **The lane keeps the member's log on PASS** (`tally_member`), so every later run carries measured per-suite times
   (`done: <f> rc=<n> seconds=<s>`), and so do the `pool`, `assign` and `drain` lines with their load samples.
 - **Unchanged.** The lane argv, `COND_TIMEOUT` (900 s), `CENSUS_BUDGET_MS` (450000), every census row's

@@ -1,0 +1,23 @@
+RATCHET_LANE merge=ok base=1544eb3e9202cdbbcaf67e4c88857dde5af6d201
+RATCHET_LANE member=lint-trap-tempfile-ownership tier=fast verdict=PASS seconds=13
+RATCHET_LANE member=lint-supabase-deprecated-endpoints tier=fast verdict=PASS seconds=5
+RATCHET_LANE member=lint-diagnosis-claims tier=fast verdict=PASS seconds=6
+RATCHET_LANE member=lint-cve-safe-status-live tier=fast verdict=PASS seconds=13
+RATCHET_LANE member=alarm-issue-filing-guard tier=fast verdict=PASS seconds=7
+RATCHET_LANE member=lint-workflow-step-env-refs tier=fast verdict=PASS seconds=7
+RATCHET_LANE member=plugin-root-anchor-debt tier=fast verdict=PASS seconds=1
+RATCHET_LANE member=fixture-relative-assert tier=fast verdict=RED seconds=106
+RATCHET_LANE member=fixture-relative-assert retained-log=/data/git-repositories/jikig-ai/soleur/.git/ratchet-lane/20261214-133555-fixture-relative-assert.log
+RATCHET_LANE member=fixture-dir-operand-assert tier=fast verdict=PASS seconds=35
+RATCHET_LANE member=fixture-cd-containment tier=fast verdict=PASS seconds=6
+RATCHET_LANE member=skill-body-budget tier=fast verdict=PASS seconds=1
+RATCHET_LANE member=rule-bodies tier=fast verdict=PASS seconds=0
+RATCHET_LANE member=test-all-corpus-weight-budget tier=fast verdict=PASS seconds=2
+RATCHET_LANE member=context-sanitize tier=fast verdict=PASS seconds=1
+RATCHET_LANE member=test-affected-kb-consumers tier=conditional verdict=SKIP seconds=0 reason=no-trigger
+RATCHET_LANE member=grep-q-pipe-guard tier=conditional verdict=SKIP seconds=0 reason=no-trigger
+RATCHET_LANE member=workflow-consumers tier=conditional verdict=PASS seconds=731 trigger=workflow-moved:.github/workflows/reusable-release.yml
+RATCHET_LANE member=workflow-consumers retained-log=/data/git-repositories/jikig-ai/soleur/.git/ratchet-lane/20261214-134851-workflow-consumers.log
+RATCHET_LANE member=pre-push-ratchet-lane.test tier=branch verdict=PASS seconds=169
+RATCHET_LANE member=workflow-consumer-suites.test tier=branch verdict=PASS seconds=268
+RATCHET_LANE verdict=RED members=17 red=1 seconds=1391 merge=ok hint='logs: retained under .git/ratchet-lane/ · members: bash scripts/pre-push-ratchet-lane.sh --print-members · bypass: git push --no-verify'

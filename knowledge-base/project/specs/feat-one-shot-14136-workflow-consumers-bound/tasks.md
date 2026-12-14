@@ -26,18 +26,18 @@ Rulings: `decision-challenges.md` (D1-D8, R1-R11, R1a, R1b, DP1-DP4). Issue #141
 - [x] 3.5 `scripts/pre-push-ratchet-lane.sh`: R8 retain-on-PASS line in `tally_member`.
 - [x] 3.6 `plugins/soleur/skills/ship/references/ready-run-wait.md`: `census-wall-over-budget` remedy, `reason=cost`, log retained on PASS.
 - [x] 3.7 DP1: measure `bash scripts/workflow-consumer-suites.test.sh` wall at the final head (detached, about 5-8 min); set `scripts/suite-durations.tsv` row `scripts/workflow-consumer-suites<TAB><ms><TAB>estimate`; correct the census exclude reason text; run `plugins/soleur/test/regenerate-shard-manifest.test.sh`, `plugins/soleur/test/scripts-shard-manifest.test.sh`, `scripts/test-all-corpus-weight-budget.test.sh` (stop and re-rule if any rejects the estimate row).
-- [ ] 3.8 Run the affected gates: `bash scripts/workflow-consumer-suites.test.sh` (about 5-8 min after the new rows), `bash scripts/pre-push-ratchet-lane.test.sh` (long; detached with an RC file), `bash plugins/soleur/test/c4-count-parity.test.sh`, `--census-check`; then CI's required `test` check on the pushed head.
+- [x] 3.8 Run the affected gates: `bash scripts/workflow-consumer-suites.test.sh` (about 5-8 min after the new rows), `bash scripts/pre-push-ratchet-lane.test.sh` (long; detached with an RC file), `bash plugins/soleur/test/c4-count-parity.test.sh`, `--census-check`; then CI's required `test` check on the pushed head.
 
 ## 4. Acceptance (Phase 4)
 
-- [ ] 4.1 Write `drive.sh` and `acceptance-run.sh` to the scratchpad (plan Phase 4); launch once with `nohup`, wait with one Monitor until-loop on `drive.done`. A1, A2 `reusable-release.yml`; A3 `ci.yml`; sequential. Each about 15-25 min.
-- [ ] 4.2 Per run, compute member-window load (between the `pool` and `drain` epochs), chain slowdown (worker-0 `done:` lines vs CI ms) and overall slowdown; fill `acceptance.md`. Void runs above 1.25 x cores are re-run.
-- [ ] 4.3 If chain slowdown is above 3 on any valid run: lower `CENSUS_WALL_MS` to floor((900-90)/s) x 1000, re-run `--census-check`, apply the F4f'/R11 remedy if needed (never raise a bound), re-run A1-A3.
-- [ ] 4.4 After the final `CENSUS_WALL_MS`: record the L4 replay (selection only, cap 12, default width, about 140 s, detached) in `acceptance.md` and the PR body.
-- [ ] 4.5 Confirm no `wcm-accept` worktree or branch remains.
+- [x] 4.1 Write `drive.sh` and `acceptance-run.sh` to the scratchpad (plan Phase 4); launch once with `nohup`, wait with one Monitor until-loop on `drive.done`. A1, A2 `reusable-release.yml`; A3 `ci.yml`; sequential. Each about 15-25 min.
+- [x] 4.2 Per run, compute member-window load (between the `pool` and `drain` epochs), chain slowdown (worker-0 `done:` lines vs CI ms) and overall slowdown; fill `acceptance.md`. Void runs above 1.25 x cores are re-run.
+- [x] 4.3 If chain slowdown is above 3 on any valid run: lower `CENSUS_WALL_MS` to floor((900-90)/s) x 1000, re-run `--census-check`, apply the F4f'/R11 remedy if needed (never raise a bound), re-run A1-A3.
+- [x] 4.4 After the final `CENSUS_WALL_MS`: record the L4 replay (selection only, cap 12, default width, about 140 s, detached) in `acceptance.md` and the PR body.
+- [x] 4.5 Confirm no `wcm-accept` worktree or branch remains.
 
 ## 5. Docs and receipts
 
-- [ ] 5.1 ADR-242 `amended_by` row and `## Amendment — 2026-12-14 (#14136)` section (link decision-challenges.md; record the final `CENSUS_WALL_MS`, derivation, run ids, and the estimate duration row with its reason).
-- [ ] 5.2 File the token-audit follow-up issue before ship, naming `scripts/ci-push-dedupe.test.sh`, `plugins/soleur/test/main-health-monitor-workflow.test.sh` (lines 47, 1074) and `scripts/workflow-consumer-suites.test.sh`; post the L4 replay on it if it cost-drops main-health-monitor-workflow; write its number into `## Deferrals`.
-- [ ] 5.3 Comment on #14072 naming SIMP-E2/ARCH-E5/CQ-E1 as folded; PR body: `Closes #14136`, `Ref #14072`, `Ref #<follow-up>`.
+- [x] 5.1 ADR-242 `amended_by` row and `## Amendment — 2026-12-14 (#14136)` section (link decision-challenges.md; record the final `CENSUS_WALL_MS`, derivation, run ids, and the estimate duration row with its reason).
+- [x] 5.2 File the token-audit follow-up issue before ship, naming `scripts/ci-push-dedupe.test.sh`, `plugins/soleur/test/main-health-monitor-workflow.test.sh` (lines 47, 1074) and `scripts/workflow-consumer-suites.test.sh`; post the L4 replay on it if it cost-drops main-health-monitor-workflow; write its number into `## Deferrals`.
+- [x] 5.3 Comment on #14072 naming SIMP-E2/ARCH-E5/CQ-E1 as folded; PR body: `Closes #14136`, `Ref #14072`, `Ref #<follow-up>`.
