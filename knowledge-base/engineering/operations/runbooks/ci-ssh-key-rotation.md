@@ -16,11 +16,13 @@ Because `ci_key_rotation_gate` (`tests/scripts/lib/jump-holder-gate.sh`, C2) ref
 
 1. **Drain jump holder off `bastion`:** If `local.jump_holder == "bastion"`, merge the standby J-c drain PR (`local.jump_holder = "web-1"`) so `jump_holder_verdict` prints `clear`.
 2. **Mint fresh ED25519 keypair locally (ADR-264 `tty-ack`):**
+
    ```bash
    bash apps/web-platform/infra/scripts/g1b-ssh-trio-bootstrap.sh --stage mint-ssh-key
    # Review plan digest, then run --apply in your own terminal:
    bash apps/web-platform/infra/scripts/g1b-ssh-trio-bootstrap.sh --stage mint-ssh-key --apply --plan-digest <digest>
    ```
+
    This writes `0600 ~/.local/state/soleur-rotation-10582/new_priv` (outside `/tmp`) and prints only the non-secret `new_pub` line.
 
 ## Stage A — Dual-Key Overlap PR
@@ -36,15 +38,19 @@ Because `ci_key_rotation_gate` (`tests/scripts/lib/jump-holder-gate.sh`, C2) ref
 ## Stage B — Promote `new_priv` & Live Overlap Canary
 
 1. Run `--stage promote-ssh-key` (dry-run preview first, then `--apply` in your terminal; pass `G1B_SSH_CONFIG=<path>` if `~/.ssh/config` does not define `Host web-1` / `Host web-2`):
+
    ```bash
    G1B_SSH_CONFIG=<ssh-config-path> bash apps/web-platform/infra/scripts/g1b-ssh-trio-bootstrap.sh --stage promote-ssh-key
    G1B_SSH_CONFIG=<ssh-config-path> bash apps/web-platform/infra/scripts/g1b-ssh-trio-bootstrap.sh --stage promote-ssh-key --apply --plan-digest <digest>
    ```
+
    This retains `0600` `old_priv` + SHA-256 fingerprint, probes `new_priv` against **both** `web-1` and `web-2`, writes `new_priv` to `soleur-ssh-bridge/prd:DEPLOY_SSH_PRIVATE_KEY` with SHA-256 readback, and shreds local `new_priv`.
 2. **Rollback if live canaries fail:** restore `soleur-ssh-bridge/prd:DEPLOY_SSH_PRIVATE_KEY` via stdin redirect from retained `old_priv` (never `$(cat ...)` — argv leaks and strips the trailing PEM newline; `old_pub` stays authorized on `web-1`, `web-2`, and `soleur-bastion` throughout Stage A):
+
    ```bash
    ( set +x; doppler secrets set DEPLOY_SSH_PRIVATE_KEY --silent --no-interactive -p soleur-ssh-bridge -c prd < ~/.local/state/soleur-rotation-10582/old_priv >/dev/null 2>&1 )
    ```
+
 3. Dispatch live overlap canaries on `main` (explicit operator go-ahead per prod write) and verify all three pass:
    - `gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='CI SSH key rotation Stage B overlap canary (#10582)'` (`target_login_ok` on both `web-1` and `web-2`)
    - `gh workflow run jump-dial-probe.yml --ref main`
@@ -56,9 +62,11 @@ Because `ci_key_rotation_gate` (`tests/scripts/lib/jump-holder-gate.sh`, C2) ref
 2. Merge the PR and verify Stage 2 reconciles `/root/.ssh/authorized_keys` on both `web-1` and `web-2` (removing `old_pub`).
 3. Rebake `soleur-bastion` via two-run `bastion-host-replace` (`plan_only=true` -> `plan_only=false` with `REPLACE-bastion@<exact-sha>`, approved on `web-platform-infra-apply`, C2 `clear`; see [bastion-host.md](bastion-host.md)).
 4. Run `--stage verify-old-rejected` (dry-run preview first, then `--apply` in your terminal; pass `G1B_SSH_CONFIG=<path>` if needed) to prove fingerprint-verified retained `old_priv` receives `Permission denied (publickey)` on both `web-1` and `web-2`, then automatically `shred -u` retained `old_priv`:
+
    ```bash
    G1B_SSH_CONFIG=<ssh-config-path> bash apps/web-platform/infra/scripts/g1b-ssh-trio-bootstrap.sh --stage verify-old-rejected
    G1B_SSH_CONFIG=<ssh-config-path> bash apps/web-platform/infra/scripts/g1b-ssh-trio-bootstrap.sh --stage verify-old-rejected --apply --plan-digest <digest>
    ```
+
 5. Verify `jump-dial-probe.yml --ref main -f arm=via-web-2` and `workspaces-luks-verify.yml --ref main` pass green.
 6. Flip `local.jump_holder` back to `"bastion"` if it was drained in Precondition 1 (after confirming `R11_CISSH_SHA256` in `apps/web-platform/infra/bastion.test.sh` matches the `[new_pub]` slice).

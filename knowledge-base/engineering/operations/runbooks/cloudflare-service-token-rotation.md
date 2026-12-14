@@ -703,15 +703,19 @@ Three limits to state with the result. (1) `deploy.soleur.ai` is pinned to web-1
 - **Routine rotation (detached `setsid nohup`, same steps 1–5 as `deploy` above):**
   1. Derive IPv4 + IPv6 `/64` egress via `api.cloudflare.com/cdn-cgi/trace`, mint a short-lived `Access: Service Tokens Edit` token, and stage it into `soleur-infra-privileged/prd` as `CF_API_TOKEN_ACCESS_ROTATE` via `read -rs` (no concurrent Tier-B dispatches).
   2. Dry run (**agent-runnable, read-only**):
+
      ```bash
      bash apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret --expires-at <RFC3339Z>
      ```
+
   3. Apply (`Operator-authorizes:`, detached):
+
      ```bash
      d="$(mktemp -d)"
      setsid nohup bash apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret --expires-at <RFC3339Z> --apply >"$d/apply.log" 2>&1 &
      echo "log=$d/apply.log"
      ```
+
   4. Refresh expiry if `token_expires_at` is `unknown` or within 60 days: `POST /accounts/{account_id}/access/service_tokens/72661962-376e-4f77-8b9a-5205d6bab3f4/refresh`.
   5. Revoke `CF_API_TOKEN_ACCESS_ROTATE` in Cloudflare and delete it from `soleur-infra-privileged/prd`.
   6. Canary on `main`: dispatch `jump-dial-probe.yml` and `workspaces-luks-verify.yml` and confirm both pass green reading from `soleur-ssh-bridge/prd`.
