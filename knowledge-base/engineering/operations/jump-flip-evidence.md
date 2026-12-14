@@ -14,4 +14,4 @@ do not pass, since `--act jb2-merge` re-derives every run-bound field from the r
 at J-b2's PR head. The breach runbook (`runbooks/breach-access-log-investigation.md`, "Rehearsal windows") matches
 bastion jump lines to the `[started_at, completed_at]` windows recorded here.
 
-No arm run has been dispatched yet.
+JB_ARM_RUN v=1 run_id=48910818094 started_at=2026-12-12T01:08:51Z completed_at=2026-12-12T01:09:57Z verdict=PASS server_id=179612616 boot_id=1a26506b388c459e9209f01360596e27 lock_sha256=20506d46e55a7a55e8b8cfe8d6ab154f07f8845022f3ed4c526e32b938ae532a bastion_pin_sha256=cd278b729d2605d555e0035a3c059ca0da298a9a4a71037f1b35d3a9b393068f web2_pin_sha256=8e647e394c34a629a5c12d53c35c92d37078f57f689dfce44a05a4c05c51f5fd git_data_fp=SHA256:l0VDidKnlit7JrEJgc0IQMC3ha84UfF8x0gd5cfzbbU ci_ssh_fp=SHA256:ehM+F+NvUTNvhP4NWeJ3GVkR+hmTTzOITuazgkeeOyQ
