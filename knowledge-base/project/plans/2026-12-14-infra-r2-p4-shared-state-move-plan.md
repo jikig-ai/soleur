@@ -272,7 +272,7 @@ The shared group:
 New read-only mode `inventory --group shared --side legacy|soleur [--pair tier-a]`: one `list-type=2`
 listing (refuses `IsTruncated=true`); each object body streams through the generic validator in process;
 it prints, per object, `pii index=<n> count=<c>` (CTO P4-24) and `inventory index=<n> key_class=root|excluded|unknown bytes=<b> etag=<e> serial=<s>
-lineage=<l> instances=<i>`. Root and excluded keys are printed by index only (their names are in the repo).
+lineage=<l> instances=<i> outputs=<o>` (`outputs` is printed, never validated: CTO DIG-1). Root and excluded keys are printed by index only (their names are in the repo).
 A `tenants/` key is never printed, as a name or a hash; it ends the run with
 `refused reason=tenant-present count=<n>` and exit 1. Any `unknown` key ends with exit 1 and
 `refused reason=unknown-key`.
@@ -370,7 +370,8 @@ failed or is missing, the fence does not start that day.
   - the heartbeats `soleur-git-data-prd` plus the web-platform and inngest monitors (names read here), and
     no open web-platform or git-data Sentry alert;
   - the inventory re-run, which must print the same key set, no `refused reason=tenant-present` line and the same per-index class as P2 (its
-    `instances` values feed the step 9 init proofs);
+    `instances` values feed the step 9 init proofs), and `outputs=0` on indices 3, 4 and 5: a non-zero count
+    stops the cutover for a re-check of that index's mapping before copy-and-prove (CTO DIG-1);
   - the owner's typed quote of the legacy R2 token list;
   - the control probes `PRD_RUN WRAP probe-legacy --group shared --expect open --reject-key-prefix <new_tfs_prefix>`
     and `TIA_RUN WRAP probe-legacy --group shared --pair tier-a --expect open --reject-key-prefix <new_tfs_prefix>`
@@ -600,8 +601,8 @@ on which the owner is reachable for the whole window.
 ### Phase C — cutover (the work and ship phases, holds only)
 
 The steps in `### Cutover sequence`, each with its hold or Class R read. Phase C starts only after Phase A and
-B are pushed, reviewed and green except the two expected checks. Before Phase C the plan is archived in the PR
-(wg-kb-artifacts-archived-in-pr) and the branch is frozen: from P5 on, `Checked:` results go only to #13199
+B are pushed, reviewed and green except the two expected checks. P0-P3 record their `Checked:` lines in this
+plan; before P5 the plan is archived in the PR (wg-kb-artifacts-archived-in-pr) and the branch is frozen: from P5 on, `Checked:` results go only to #13199
 progress comments and the PR body, never into a commit, because a push resets the queue entry and the cut. The archive is one pure-move commit pushed before P5; at the step 9.1 arm soleur:ship reads the archived plan and rulings file, its Phase 6.45 adds no commit, and `<head_sha>` is the P5 head that every step 8 check ran against (CTO ruling 2026-12-14).
 
 
@@ -730,8 +731,8 @@ the PR body and a progress comment only, never to a commit.
 - Unverified: after each Soleur mint and before its value is used, the owner's typed quote (or an agent read of the token row in the owner's signed-in session, navigation only) of the token row: mint (a) Object Read & Write, mint (c) Object Read only, bucket `soleur-terraform-state` only, no TTL. Any other permission or scope stops the fence and the owner re-mints (CTO P4-23, mirroring P3 Q-B).
 - Unverified: step 6 scope probe: the mint (a) and mint (c) pairs are each refused a listing of `soleur-terraform-state-privileged` and answer on `soleur-terraform-state` (CTO P4-23).
 - Unverified: the owner's typed quote of the legacy R2 token list (name, permission, bucket, TTL only), showing the Tier-A token as Object Read, `cla_evidence_state_write` as a known residual, and no other token with write on the bucket beyond `CF_API_TOKEN_R2` and account-admin tokens. Each Doppler pair's 8-character prefix is mapped to a row.
-- Checked 2026-12-14T10:17:20Z (P2, after the P2 re-pin commit): `loaded key_prefix=0d9d3106`, rc 0; indices 1-9 `key_class=root`, index 10 `key_class=excluded`, no unknown-key, tenant-present, absent or validator refusal; serials 2973, 188, 4, 151, 28, 43, 1, 3, 1, 2, equal to the 09:47:15Z read. Step 0 re-runs it. TIA_RUN WRAP inventory --group shared --side legacy --pair tier-a prints the nine root indices, 1 excluded, zero unknown, and no `refused reason=tenant-present` line. Run at P2 and at step 0 with an equal result. A `tenant-present` refusal stops the fence for the CLO (CLO L4, CTO P4-20).
-- Checked 2026-12-14T10:17:20Z (P2): `pii index=<n> count=0` for all ten indices. The 09:47:15Z read printed `pii index=1 count=1`; the CLO-authorised session-only diagnostic classified it as a vendor system address (a DMARC report mailbox), disposition (a): exactly `dmarc.postmarkapp.com` was added to `PII_ALLOW_DOMAINS` with a lookalike canary case (G25-dmarc-lookalike) in the suite. The same inventory prints `pii index=<n> count=0` for every index (CTO P4-24: email-shaped strings whose domain is not on the wrapper-pinned operator-domain allowlist, counted in process; no match, offset or context byte is printed and no body touches disk). A non-zero count stops the fence for `soleur:legal:clo` (CLO L2). Residual: names, IPs and other non-email personal data are not detected.
+- Checked 2026-12-14T10:17:20Z (P2, after the P2 re-pin commit): `loaded key_prefix=0d9d3106`, rc 0; indices 1-9 `key_class=root`, index 10 `key_class=excluded`, no unknown-key, tenant-present, absent or validator refusal; serials 2973, 188, 4, 151, 28, 43, 1, 3, 1, 2, equal to the 09:47:15Z read. Step 0 re-runs it; "the same" there means the same key set, index-to-`key_class` map and pin result with no refusal, while serials may move (a legitimate apply between P2 and step 0 is not a mismatch). TIA_RUN WRAP inventory --group shared --side legacy --pair tier-a prints the nine root indices, 1 excluded, zero unknown, and no `refused reason=tenant-present` line. Run at P2 and at step 0 with an equal result. A `tenant-present` refusal stops the fence for the CLO (CLO L4, CTO P4-20).
+- Checked 2026-12-14T10:17:20Z (P2): `pii index=<n> count=0` for all ten indices. The 09:47:15Z read printed `pii index=1 count=1`; the CLO-authorised session-only diagnostic classified it as a vendor system address (a DMARC report mailbox), disposition (a): exactly `dmarc.postmarkapp.com` was added to `PII_ALLOW_DOMAINS`; suite rows G25-dmarc (count 0) and G25-dmarc-lookalike, -parent and -nodot (`…com.example`, the parent domain and a no-dot suffix, each count 1) pin the boundary. The same inventory prints `pii index=<n> count=0` for every index (CTO P4-24: email-shaped strings whose domain is not on the wrapper-pinned allowlist (operator domains plus the CLO-allowed vendor mailbox domain), counted in process; no match, offset or context byte is printed and no body touches disk). A non-zero count stops the fence for `soleur:legal:clo` (CLO L2). Residual: names, IPs and other non-email personal data are not detected, nor an address hidden in an allowlisted address's local part (`a=b.example@dmarc.postmarkapp.com`); the real Postmark local part is an opaque token.
 - Checked (Class R, 2026-12-14T10:18Z, metadata only, CTO P4-22): latest config-log entry per LUKS secret: soleur/prd_git_data S5gKwQsThn2CdcRMAtJ3bdj8 2026-12-12T23:15:32.897Z; prd_workspaces_luks XAWZ3DlClOAmJgG4wp1z1fS1 2026-12-12T23:15:32.915Z; prd_workspaces_luks_web jFabsX6C28zKAM6NaZEAUUwL 2026-12-12T23:15:32.919Z; soleur-inngest/prd Y7FfpMSzyrnqhIVXE6n0WxfF 2026-12-08T17:56:48.567Z (log holds >=88 days); soleur-registry/prd REGISTRY_LUKS_KEY: no log entries visible, latest entry id = none (config created 2026-07-07T13:39:08Z, before the ~88-day window; the window is unverified, inferred), so Doppler keeps no earlier version of it, and its fallback is random_password.registry_luks in state index 1 (the Soleur copy, plus the legacy copy kept to T+30, CTO P4-14); the guard that matters is still the never-apply rule on random_password.*luks* / doppler_secret.*luks*, checked on every plan output. Step 0 repeats the read. P2 and step 0: for each LUKS-backed Doppler secret (`GIT_DATA_LUKS_KEY` in `soleur/prd_git_data`, `WORKSPACES_LUKS_KEY` in `prd_workspaces_luks`, and the workspaces_web, inngest_redis and registry analogues; names confirmed against the `doppler_secret` resources at P2), the config log's latest entry id and time are recorded (metadata only, never a value), and Doppler's retention of prior versions is confirmed (CTO P4-22).
 - Checked 2026-12-14 (P2): indices 3, 4 and 5 read `resources == []` (serials 4, 151, 28) and are re-pinned `empty` in `SHARED_VALIDATORS`; index 8 holds `cloudflare_api_token.cla_evidence_object_write`, `cloudflare_api_token.cla_evidence_state_write` and a data source but no `cloudflare_r2_bucket.cla_evidence` (the bucket resource in `bucket.tf` is not in state), so it is re-pinned `populated cloudflare_api_token.cla_evidence_object_write`. P2: each rehearsal or staging root (indices 3, 4, 5) inventories as `empty`, or a ruling pins it `populated` (CTO P4-4).
 - Unverified: the baseline: the fence day's `scheduled-terraform-drift.yml` run created at or after 06:00Z has `conclusion` success before the disable go. Its `headSha` is recorded as the fence-start SHA, and its four (address, action) sets are recorded.
@@ -1124,8 +1125,11 @@ also has to change those.
 - An endpoint injected without a literal host (`TF_CLI_ARGS_init` from `${{ vars.* }}`, or
   `-backend-config="endpoints={s3=\"$X\"}"` from a job-level env) is invisible to Guards 3 and 5 and to the
   wrapper; only the fence-time inventory (`unknown-key`) and `listing unchanged` would show its effect.
-- The expected sets are restated literals (copy set in the wrapper and the suite's `S_COPY`, the excluded
-  key, the native key); only the observed backends are derived. The exact legacy listing makes the excluded
+- An `empty` pin checks resources only, so two empty roots whose states differ only in outputs are
+  interchangeable to the validator (CTO DIG-1, option B1); the step-0 `outputs=0` read on indices 3-5 is the
+  check, not the validator.
+- The expected sets are restated literals (copy set in the wrapper and the suite's `S_COPY`, the validator
+  pins and the suite's `S_VALID`, the excluded key, the native key); only the observed backends are derived. The exact legacy listing makes the excluded
   `telegram-bridge` orphan a required presence, so deleting it before T+30 blocks the copy (fails closed, a
   fence-day stall).
 - The partial-backend fallback arm of `apps/web-platform/infra/git-data-root-key/` writes a key into

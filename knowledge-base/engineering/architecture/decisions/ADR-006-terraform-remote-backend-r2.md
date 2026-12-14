@@ -86,4 +86,4 @@ Appended; no earlier paragraph is edited. Takes effect at the merge of PR #14137
 - **Legacy side.** The legacy-account copies are no longer written by any backend or by either state pair (both legacy pairs revoked at T0) until the dated T+30 deletion issue runs. They are not read-only: the residual write paths `CF_API_TOKEN_R2`, `cla_evidence_state_write` and account-admin tokens survive and are caught by `listing unchanged` (plan Property 3); the telegram-bridge orphan is not copied and is deleted with them (CTO P4-3, P4-14).
 - **Unchanged.** R2 still keeps no versions; #7992 stays open.
 
-Procedure and rollback: `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`. Plan: `knowledge-base/project/plans/2026-12-14-infra-r2-p4-shared-state-move-plan.md`. No status change.
+Procedure and rollback: `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`. Plan: `2026-12-14-infra-r2-p4-shared-state-move-plan.md` (archived in PR #14137 under `knowledge-base/project/plans/archive/`). No status change.

@@ -313,6 +313,6 @@ name the Soleur account (CTO P4-11, CLO L6a).
   L6d) and P7 (cleanup, including the `cf_r2_account_id` pin) remain; until each is recorded, those
   surfaces stay on the legacy account.
 - Procedure and rollback: `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`;
-  plan: `knowledge-base/project/plans/2026-12-14-infra-r2-p4-shared-state-move-plan.md`.
+  plan: `2026-12-14-infra-r2-p4-shared-state-move-plan.md` (archived in PR #14137 under `knowledge-base/project/plans/archive/`).
 
 No status change.

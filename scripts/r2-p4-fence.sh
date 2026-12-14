@@ -6,8 +6,8 @@
 #   bash scripts/r2-p4-fence.sh <sub> <args> --print   prints the exact commands and runs none
 #   bash scripts/r2-p4-fence.sh <sub> <args>           runs them, in order
 #
-# Plan: knowledge-base/project/plans/2026-12-14-infra-r2-p4-shared-state-move-plan.md (Guard 6,
-# ## Operator Holds, ## Class R Checks). Suite: plugins/soleur/test/r2-p4-fence.test.sh.
+# Plan: the #13199 P4 shared-state move plan, dated 2026-12-14 (Guard 6,
+# ## Operator Holds, ## Class R Checks); named without a path so its archive moves no code reference. Suite: plugins/soleur/test/r2-p4-fence.test.sh.
 # Runbook: knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md
 # (## P4: the shared state group).
 #

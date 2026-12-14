@@ -124,6 +124,19 @@ S_COPY=(
 )
 S_EXCL=("telegram-bridge/terraform.tfstate")
 S_NATIVE=("factory-orchestrator/terraform.tfstate")
+# The validator pins in index order 1-9, the suite's own literal (the oracle the wrapper's
+# SHARED_VALIDATORS is compared to), from the 10:17Z P2 inventory: indices 3-5 hold no resources.
+S_VALID=(
+  "populated hcloud_network.private"
+  "populated sentry_cron_monitor.scheduled_terraform_drift"
+  "empty"
+  "empty"
+  "empty"
+  "populated github_repository_ruleset.ci_required"
+  "populated cloudflare_zone.rundevoo_run"
+  "populated cloudflare_api_token.cla_evidence_object_write"
+  "populated cloudflare_account_token.keyward_watch"
+)
 TENANT_CANARY="tncanary$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 PII_CANARY="piicanary$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')@example.invalid"
 
@@ -1478,6 +1491,7 @@ assert_eq "$(printf '%s\n' "${S_COPY[@]}")" "$(printf '%s\n' "${W_COPY[@]}")" "P
 assert_eq "$(printf '%s\n' "${S_EXCL[@]}")" "$(printf '%s\n' "${W_EXCL[@]}")" "P4: SHARED_EXCLUDED_KEYS is exactly telegram-bridge"
 assert_eq "$(printf '%s\n' "${S_NATIVE[@]}")" "$(printf '%s\n' "${W_NATIVE[@]}")" "P4-27: SHARED_NATIVE_KEYS is exactly the factory-orchestrator key"
 assert_eq 9 "${#W_VALID[@]}" "P4: one validator pin per index (got ${#W_VALID[@]})"
+assert_eq "$(printf '%s\n' "${S_VALID[@]}")" "$(printf '%s\n' "${W_VALID[@]}")" "P2 re-pin: SHARED_VALIDATORS is the suite's pin list in index order 1-9 (3-5 empty, 8 the cla-evidence token)"
 bad_pins=""
 for v in "${W_VALID[@]}"; do [[ "$v" =~ ^(populated\ [a-z0-9_]+\.[a-z0-9_]+|empty)$ ]] || bad_pins+=" [$v]"; done
 assert_eq "" "$bad_pins" "P4: every pin is 'populated <type>.<name>' or 'empty'"
@@ -1538,9 +1552,13 @@ make_sstate "$SFIX/2-flipped.json" "${S_SER[2]}" "${S_LINS[2]}" "${S_PIN[2]}" '.
 make_sstate "$SFIX/4-newer.json" "$((S_SER[4] + 1))" "${S_LINS[4]}" "${S_PIN[4]}"
 make_sstate "$SFIX/9-nopin.json" "${S_SER[9]}" "${S_LINS[9]}" "${S_PIN[9]}" 'del(.resources[0])'
 make_sstate "$SFIX/6-empty.json" "${S_SER[6]}" "${S_LINS[6]}" "empty"
+make_sstate "$SFIX/3-outputs.json" "${S_SER[3]}" "${S_LINS[3]}" "empty" '.outputs = {"stale": {"value": "x", "type": "string"}}'
 make_sstate "$SFIX/3-populated.json" "${S_SER[3]}" "${S_LINS[3]}" "populated terraform_data.stray"
 make_sstate "$SFIX/6-dmarc.json" "${S_SER[6]}" "${S_LINS[6]}" "${S_PIN[6]}" '.resources[0].instances[0].attributes.owner = "v=DMARC1; p=quarantine; rua=mailto:re+fx@dmarc.postmarkapp.com"'
 make_sstate "$SFIX/6-dmarc-lookalike.json" "${S_SER[6]}" "${S_LINS[6]}" "${S_PIN[6]}" '.resources[0].instances[0].attributes.owner = "rua=mailto:x@dmarc.postmarkapp.com.example"'
+make_sstate "$SFIX/6-dmarc-parent.json" "${S_SER[6]}" "${S_LINS[6]}" "${S_PIN[6]}" '.resources[0].instances[0].attributes.owner = "rua=mailto:x@postmarkapp.com"'
+make_sstate "$SFIX/6-dmarc-nodot.json" "${S_SER[6]}" "${S_LINS[6]}" "${S_PIN[6]}" '.resources[0].instances[0].attributes.owner = "rua=mailto:x@evildmarc.postmarkapp.com"'
+make_sstate "$SFIX/1-data-pin.json" "${S_SER[1]}" "${S_LINS[1]}" "${S_PIN[1]}" '.resources[0].mode = "data"'
 make_sstate "$SFIX/6-pii.json" "${S_SER[6]}" "${S_LINS[6]}" "${S_PIN[6]}" ".resources[0].instances[0].attributes.owner = \"$PII_CANARY\""
 
 # The expected manifest: SHA-256 over the LC_ALL=C-sorted lines `<key> <sha256> <serial> <lineage>`,
@@ -2009,12 +2027,12 @@ assert_eq "$exp" "$W_OUT" "D3 delete: exact output, the tenant key reported by c
 assert_eq 0 "$(req_count '.key != null and (.key | startswith("tenants/"))')" "D3 delete: no request names a tenant key"
 
 # ---- inventory (G3, G4, G5, G12, G15, G22, G25, P4-27) --------------------------------------------
-s_inv_line() { printf 'inventory index=%s key_class=root bytes=%s etag=%s serial=%s lineage=%s instances=%s' "$1" "${S_BYTES[$1]}" "${S_MD5[$1]}" "${S_SER[$1]}" "${S_LINS[$1]}" "${S_INST[$1]}"; }
+s_inv_line() { printf 'inventory index=%s key_class=root bytes=%s etag=%s serial=%s lineage=%s instances=%s outputs=0' "$1" "${S_BYTES[$1]}" "${S_MD5[$1]}" "${S_SER[$1]}" "${S_LINS[$1]}" "${S_INST[$1]}"; }
 s_inv_expected() {
   local i
   printf '%s\n' "loaded key_prefix=${ID_OLD:0:8} group=shared"
   for i in $(seq 1 9); do printf '%s\n' "pii index=$i count=0" "$(s_inv_line "$i")"; done
-  printf '%s\n' "pii index=10 count=0" "inventory index=10 key_class=excluded bytes=$S_EXCL_BYTES etag=$S_EXCL_MD5 serial=3 lineage=$(s_lin 10) instances=4"
+  printf '%s\n' "pii index=10 count=0" "inventory index=10 key_class=excluded bytes=$S_EXCL_BYTES etag=$S_EXCL_MD5 serial=3 lineage=$(s_lin 10) instances=4 outputs=0"
 }
 inv_case() {
   new_run_s "$1" inventory "{$TIA_EXPECT, \"side\": \"legacy\"${2:+, $2}}"
@@ -2043,12 +2061,16 @@ assert_eq 0 "$(req_count '.kind == "GET"')" "G12-inv: zero GETs (no tenant body 
 inv_case "G12-inv-malformed" "\"overrides\": {\"LIST:legacy\": [{\"extra_keys\": [\"tenants//${TENANT_CANARY}..odd\"]}]}" 1 "refused reason=tenant-present count=1"
 assert_eq 0 "$(req_count '.kind == "GET"')" "G12-inv-malformed: zero GETs"
 inv_case "G15-inv" '' 1 "refused reason=validator index=6" 'seed_s legacy "$(s_key 6)" "$SFIX/6-empty.json"'
-assert_out "inventory index=6 key_class=root bytes=$(file_size "$SFIX/6-empty.json") etag=$(file_md5 "$SFIX/6-empty.json") serial=${S_SER[6]} lineage=${S_LINS[6]} instances=0" "G15-inv: the empty object is still inventoried (instances=0) before the refusal"
+assert_out "inventory index=6 key_class=root bytes=$(file_size "$SFIX/6-empty.json") etag=$(file_md5 "$SFIX/6-empty.json") serial=${S_SER[6]} lineage=${S_LINS[6]} instances=0 outputs=0" "G15-inv: the empty object is still inventoried (instances=0) before the refusal"
 inv_case "G15b-inv" '' 1 "refused reason=validator index=3" 'seed_s legacy "$(s_key 3)" "$SFIX/3-populated.json"'
 inv_case "G25" '' 1 "pii index=6 count=1" 'seed_s legacy "$(s_key 6)" "$SFIX/6-pii.json"'
 assert_eq 9 "$(grep -cE ' pii index=([0-9]|10) count=0$' "$RUN/out" || true)" "G25: every other object counts 0 (operator, DSN and git@ strings are allowlisted)"
 inv_case "G25-dmarc" '' 0 "pii index=6 count=0" 'seed_s legacy "$(s_key 6)" "$SFIX/6-dmarc.json"'
 inv_case "G25-dmarc-lookalike" '' 1 "pii index=6 count=1" 'seed_s legacy "$(s_key 6)" "$SFIX/6-dmarc-lookalike.json"'
+inv_case "G25-dmarc-parent" '' 1 "pii index=6 count=1" 'seed_s legacy "$(s_key 6)" "$SFIX/6-dmarc-parent.json"'
+inv_case "G25-dmarc-nodot" '' 1 "pii index=6 count=1" 'seed_s legacy "$(s_key 6)" "$SFIX/6-dmarc-nodot.json"'
+inv_case "G15d-inv" '' 0 "inventory index=3 key_class=root bytes=$(file_size "$SFIX/3-outputs.json") etag=$(file_md5 "$SFIX/3-outputs.json") serial=${S_SER[3]} lineage=${S_LINS[3]} instances=0 outputs=1" 'seed_s legacy "$(s_key 3)" "$SFIX/3-outputs.json"'
+inv_case "G15c-inv" '' 1 "refused reason=validator index=1" 'seed_s legacy "$(s_key 1)" "$SFIX/1-data-pin.json"'
 inv_case "inv-native-on-legacy" "\"overrides\": {\"LIST:legacy\": [{\"extra_keys\": [\"${S_NATIVE[0]}\"]}]}" 1 "refused reason=unknown-key count=1"
 inv_case "inv-not-a-state" '' 1 "refused reason=state index=8" 'seed_s legacy "$(s_key 8)" "$FIX/not-json.txt"'
 echo "--- inventory --side soleur: native keys by index, never read ---"

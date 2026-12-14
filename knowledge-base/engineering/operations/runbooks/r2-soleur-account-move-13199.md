@@ -314,6 +314,7 @@ Each field must match its extended regular expression, quoted in full:
 - `count`: `^[0-9]{1,6}$`
 - `manifest`: `^[0-9a-f]{64}$`
 - `instances`: `^[0-9]{1,9}$`
+- `outputs`: `^[0-9]{1,9}$` (P4 inventory only; step 0 requires 0 at indices 3, 4 and 5, CTO DIG-1)
 - `group`: `^(privileged|shared)$`
 - `key_class`: `^(root|excluded|native)$`
 - `author`: `^[A-Za-z0-9-]{1,39}$` (the GitHub login the session posts from; step 1's comment carries it)
@@ -1009,7 +1010,7 @@ the merge landed early. It is its own go, and `gh workflow enable` waits until t
 
 ## P4: the shared state group
 
-The nine shared roots move in one PR (#14137) and one fence (plan `2026-12-14-infra-r2-p4-shared-state-move-plan.md`, `### Cutover sequence`, `## Rollback`; rulings in the feature's `decision-challenges.md`). It follows [The shared model](#the-shared-model-p3-to-p7): fence by revocation, copy and prove, the rollback boundary read by `state-meta`, never repoint. The P3 steps it reuses are cited by number. What is new here: two credential pairs (the Tier-B `TF_STATE_AWS_*` and the Tier-A `AWS_*` read pair), the Soleur-native key `factory-orchestrator/terraform.tfstate` that the copy never touches (CTO P4-27), and two required checks that stay enabled (`apply-sentry-infra.yml` and `apply-rundevoo-infra.yml`, guarded by their skip markers, CTO P4-6).
+The nine shared roots move in one PR (#14137) and one fence (plan `2026-12-14-infra-r2-p4-shared-state-move-plan.md`, archived under `knowledge-base/project/plans/archive/` at the P5 freeze, `### Cutover sequence`, `## Rollback`; rulings in the feature's `decision-challenges.md`). It follows [The shared model](#the-shared-model-p3-to-p7): fence by revocation, copy and prove, the rollback boundary read by `state-meta`, never repoint. The P3 steps it reuses are cited by number. What is new here: two credential pairs (the Tier-B `TF_STATE_AWS_*` and the Tier-A `AWS_*` read pair), the Soleur-native key `factory-orchestrator/terraform.tfstate` that the copy never touches (CTO P4-27), and two required checks that stay enabled (`apply-sentry-infra.yml` and `apply-rundevoo-infra.yml`, guarded by their skip markers, CTO P4-6).
 
 **The script is the single copy of every expanded command** (CTO P4-18). Each hold below names one command line. For the commands it runs, print them with `--print` (for example `bash scripts/r2-p4-fence.sh copy <old_tfs_prefix> <new_tfs_prefix> --print`); they are not repeated here. Every `Expected:` line below is **Unmeasured until** the step that first prints it. Rewrite it as `Measured: <date>` in the receipt, never in a commit after the branch is frozen.
 
@@ -1066,7 +1067,7 @@ Single-command holds and reads in their full form, because they are not fence su
 
 ### P4 progress comments and receipt
 
-Use the fields of [Progress comments](#progress-comments). The P4 fields are `group`, `index`, `count`, `manifest` and `instances`, plus the reasons `unknown-key` and `tenant-present`. Never post a tenant key name, a token id or raw wrapper output.
+Use the fields of [Progress comments](#progress-comments). The P4 fields are `group`, `index`, `count`, `manifest`, `instances` and `outputs`, plus the reasons `unknown-key` and `tenant-present`. Never post a tenant key name, a token id or raw wrapper output.
 
 The receipt on #13199 (after step 10) records:
 

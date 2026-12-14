@@ -83,8 +83,8 @@ readonly -a SHARED_COPY_KEYS=(
 # One validator pin per index, same order: populated TYPE.NAME, a resource with no count or for_each in
 # that root's .tf files, which the state must hold as exactly one instance; or empty, resources == [].
 # No two indices share a populated pin, so a body swap between two populated indices is refused; the
-# empty indices are interchangeable by construction (CTO P4-4 accepts the empty class for them).
-# Pinned before P2 measures them; the P2 re-pin is a reviewed branch commit. The comment names the file.
+# empty indices are interchangeable to the validator, which reads resources only (CTO P4-4 accepts the
+# empty class; CTO DIG-1: outputs are printed, not validated, and step 0 reads them). The comment names the file.
 # Re-pinned at P2 (2026-12-14T09:47Z Tier-A inventory, resource addresses read from main): indices 3, 4
 # and 5 hold resources == [] (empty); index 8 holds the two cloudflare_api_token resources, not the bucket.
 readonly -a SHARED_VALIDATORS=(
@@ -182,7 +182,7 @@ say() {
       reason) [[ "$SAY_REASONS" == *" $v "* ]] || say_refuse ;;
       index) [[ "$v" =~ ^[0-9]{1,3}$ ]] || say_refuse ;;
       count) [[ "$v" =~ ^[0-9]{1,6}$ ]] || say_refuse ;;
-      instances) [[ "$v" =~ ^[0-9]{1,9}$ ]] || say_refuse ;;
+      instances | outputs) [[ "$v" =~ ^[0-9]{1,9}$ ]] || say_refuse ;;
       group) [[ "$v" == privileged || "$v" == shared ]] || say_refuse ;;
       key_class) [[ "$v" == root || "$v" == excluded || "$v" == native ]] || say_refuse ;;
       *) say_refuse ;;
@@ -266,7 +266,7 @@ key-prefixes starts with loaded key_prefix=<8> group=shared.
 inventory (P2 and step 0) | TIER-A, read-only: one listing, then one GET per root and excluded object
   doppler run --no-fallback -p soleur -c prd_terraform --only-secrets AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh inventory --group shared --pair tier-a --side legacy
   -> per object: pii index=<n> count=<c>, then inventory index=<n> key_class=root|excluded bytes=<b>
-     etag=<e> serial=<s> lineage=<l> instances=<i>. Exit 0 only when the listing is exactly the copy
+     etag=<e> serial=<s> lineage=<l> instances=<i> outputs=<o>. Exit 0 only when the listing is exactly the copy
      set plus the excluded key, every body is a state matching its index pin and every pii count is 0.
      Exit 1 on refused reason=tenant-present count=<n> or reason=unknown-key count=<n> (both before any
      GET), refused reason=legacy-listing (truncated), absent index=<n>, refused reason=state|validator
@@ -648,7 +648,9 @@ readonly JQ_VALIDATOR='try (
 # The shared group's generic validator (CTO P4-4): version 4, a string terraform_version, an array
 # resources and an object outputs (any miss is "invalid", refused reason=state); the same lineage and
 # serial checks; the index pin ($vc any, empty or populated $vt.$vn with exactly one instance and no
-# index_key); the instance count terraform state list would print; and the personal-data count
+# index_key); the instance count terraform state list would print; the output count (printed only, never
+# validated: an empty pin checks resources alone, CTO DIG-1, so step 0 reads outputs=0 on indices 3-5);
+# and the personal-data count
 # (email-shaped strings in any value or object key whose lowercased domain is not on the allowlist;
 # only the count leaves jq).
 # shellcheck disable=SC2016  # $uuid, $vc, $vt, $vn, $email, $allow and the rest are jq variables
@@ -668,12 +670,13 @@ readonly JQ_SHARED_VALIDATOR='try (
            then "present" else "absent" end)
        end) as $v
     | ([$d.resources[] | (.instances // []) | length] | add // 0) as $i
+    | ($d.outputs | length) as $o
     | ($allow | split(" ")) as $al
     | ([$d | (.. | strings), (.. | objects | keys[])]
        | map(scan($email) | ascii_downcase | split("@") | .[-1])
        | map(. as $dom | select(($al | any(. as $a | $dom == $a or ($dom | endswith("." + $a)))) | not))
        | length) as $p
-    | "ok \($l) \($s) \($v) \($i) \($p)"
+    | "ok \($l) \($s) \($v) \($i) \($p) \($o)"
   end
 ) catch "invalid"'
 
@@ -730,7 +733,7 @@ strip_etag() {
 }
 
 # read_object <side> <id> <secret> [allow-404]: reads OBJ_KEY; sets O_MD5 O_SHA O_BYTES O_STATE
-# O_LINEAGE O_SERIAL O_VALIDATOR O_ETAG (and, in the shared group, O_INSTANCES O_PII). Anything but a
+# O_LINEAGE O_SERIAL O_VALIDATOR O_ETAG (and, in the shared group, O_INSTANCES O_PII O_OUTPUTS). Anything but a
 # complete 200 with well-shaped hashes exits 2, except that a caller passing allow-404 gets
 # O_STATE=absent back for a clean 404 (delete-destination, ruling R-4; and shared verify's Soleur
 # read, where a clean 404 is a measured miss, review finding D4).
@@ -742,7 +745,7 @@ read_object() {
   local -a lines
   res="$(stream_read "$2" "$3" "$(object_url "$side")")" || rc=$?
   O_MD5="" O_SHA="" O_BYTES="" O_STATE="unreadable" O_LINEAGE="" O_SERIAL="" O_VALIDATOR="" O_ETAG=""
-  O_INSTANCES="" O_PII=""
+  O_INSTANCES="" O_PII="" O_OUTPUTS=""
   mapfile -t lines < <(printf '%s\n' "$res")
   for line in "${lines[@]}"; do
     read -r f1 f2 f3 _ <<<"$line"
@@ -758,12 +761,13 @@ read_object() {
       state)
         if [[ "$f2" == 0 ]]; then
           O_STATE="invalid"
-          if [[ "$line" =~ ^state\ 0\ ok\ ([0-9a-f-]{36})\ ([0-9]{1,15})\ (present|absent)(\ ([0-9]{1,9})\ ([0-9]{1,9}))?$ ]]; then
+          if [[ "$line" =~ ^state\ 0\ ok\ ([0-9a-f-]{36})\ ([0-9]{1,15})\ (present|absent)(\ ([0-9]{1,9})\ ([0-9]{1,9})\ ([0-9]{1,9}))?$ ]]; then
             O_LINEAGE="${BASH_REMATCH[1]}"
             O_SERIAL="${BASH_REMATCH[2]}"
             O_VALIDATOR="${BASH_REMATCH[3]}"
             O_INSTANCES="${BASH_REMATCH[5]}"
             O_PII="${BASH_REMATCH[6]}"
+            O_OUTPUTS="${BASH_REMATCH[7]}"
             if [[ "$O_LINEAGE" =~ $UUID_RE ]] && [[ "$A_GROUP" == privileged || -n "$O_INSTANCES" ]]; then O_STATE=ok; fi
           fi
         elif [[ "$f2" == 5 && -z "${f3:-}" ]]; then
@@ -1338,7 +1342,7 @@ inventory_read() {
   if [[ "$O_STATE" != ok ]]; then say "refused reason=state$IDX"; INV_RC=1; return 0; fi
   etag_ok "$O_ETAG" || die "error reason=etag side=$A_SIDE$IDX"
   say "pii$IDX count=$O_PII"
-  say "inventory$IDX key_class=$1 bytes=$O_BYTES etag=$O_ETAG serial=$O_SERIAL lineage=$O_LINEAGE instances=$O_INSTANCES"
+  say "inventory$IDX key_class=$1 bytes=$O_BYTES etag=$O_ETAG serial=$O_SERIAL lineage=$O_LINEAGE instances=$O_INSTANCES outputs=$O_OUTPUTS"
   ((10#$O_PII == 0)) || INV_RC=1
   if [[ "$O_VALIDATOR" != present ]]; then say "refused reason=validator$IDX"; INV_RC=1; fi
 }
