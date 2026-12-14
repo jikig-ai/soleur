@@ -42,6 +42,9 @@ locals {
   # `user_data` drift until PR-D shrinks `ci_ssh_public_keys` to `[new_pub]`.
   ci_ssh_pubkey = trimspace(local.ci_ssh_public_keys[0])
 
+  # YAML list projection for cloud-init.yml `ssh_authorized_keys:` via server.tf `templatefile()`.
+  ci_ssh_public_keys_yaml = join("\n  - ", [for k in local.ci_ssh_public_keys : trimspace(k)])
+
   # Managed marker-block reconciler shared by `root_authorized_keys` (web-1) and
   # `root_authorized_keys_web2` (web-2). Fail-closed:
   #   - refuses symlinks on `/root/.ssh` and `/root/.ssh/authorized_keys`

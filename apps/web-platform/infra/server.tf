@@ -549,7 +549,7 @@ resource "hcloud_server" "web" {
     # Fresh-host parity for the CI SSH public key list in ci-ssh-key.tf
     # (#10582 G1b PR-C: supports 1-key steady state and 2-key Stage A overlap
     # without editing cloud-init.yml's `ssh_authorized_keys:` YAML block).
-    ci_ssh_public_key_openssh = join("\n  - ", [for k in local.ci_ssh_public_keys : trimspace(k)])
+    ci_ssh_public_key_openssh = local.ci_ssh_public_keys_yaml
     # #6178 — gates the "Bootstrap Inngest server on first boot" runcmd item via a
     # templatefile `%{ if web_colocate_inngest }` directive. Default false (dedicated
     # scheduler, ADR-100). Bool is load-bearing (see variables.tf).
