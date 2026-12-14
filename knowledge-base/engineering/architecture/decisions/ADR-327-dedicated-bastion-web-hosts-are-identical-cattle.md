@@ -581,8 +581,7 @@ comments 7338248949, 7360545736 and 7360579857; F1-F4 in its decision-challenges
 
 ## Addendum — 2026-12-07 (#12867 jump PR, J-a)
 
-**Status: adopting until J-b merges.** At J-a's merge the holder is still web-1 and every gate below is armed. The
-bastion path goes live only with J-b's flip of the holder. Plan:
+**Status: accepted (2026-12-12, #12867 J-b2).** At J-a's merge the holder stayed web-1 with every gate below armed; J-b2 flips `local.jump_holder` to `"bastion"` with stacked drain PR J-c returning it to `"web-1"`. Plan:
 `knowledge-base/project/plans/archive/20261209-175649-2026-12-07-feat-jump-holder-role-map-and-generator-j-a-plan.md` (rulings T1-T9 and R1-R12,
 Ruled by CTO agent, 2026-12-07, in its decision-challenges file). Acts are in `bastion-host.md`, "The jump holder".
 
@@ -600,8 +599,10 @@ Ruled by CTO agent, 2026-12-07, in its decision-challenges file). Acts are in `b
   ssh_config writer. One holder table maps a holder to its jump login, alias, algorithm and pin. It emits `Host jump` and
   one `ProxyJump jump` block per other target, each with its own login and pin. The holder's own name and address are
   aliases of `Host jump`, so the holder is never a hop to itself. Bash callers get `ssh -F <config>`, with no NAT. In
-  Terraform mode the bridge NATs the holder's public IP to the jump listener and each other web host's public IP to a
-  `-L` forward through `jump`. git-data's key and pin are bridge inputs, so one file serves `WEB_HOST_SSH` and
+  Terraform mode, when the holder is a web host, the bridge NATs that holder's public IP to the jump listener and each
+  non-holder web host's public IP to a `-L` forward through `jump`; when the holder is `bastion`, Terraform dials no
+  bastion public IP and every web host's public IP (both web-1 and web-2) is NATted to a `-L` forward through `jump`
+  (corrected 2026-12-12, #12867 J-b2 / CTO triage on #13764). git-data's key and pin are bridge inputs, so one file serves `WEB_HOST_SSH` and
   `GIT_DATA_SSH`. A dropped forward fails loud and is not respawned (R5). `teardown.sh` undoes the bridge on every exit.
 - **The pin (F5, T2, R10, R11).** `apps/web-platform/infra/bastion-ssh-host-key.pub` pins the Terraform host key, written
   by `scripts/capture-bastion-host-key.sh` after a three-way fingerprint match. A precondition on `hcloud_server.bastion`
@@ -764,3 +765,35 @@ J-b1 adds one owner-dispatched dial and changes no status above: `jump-dial-prob
 config with `write-ssh-config.sh --rehearsal-via web-2` and logs in to the bastion as `soleur-jump` through web-1 and
 web-2 (its one admitted source), refusing unless `local.jump_holder` is web-1, so the bastion hop is proven before J-b2
 makes it CI's jump; the reasons it reports and their next acts are in `bastion-host.md`.
+
+### Addendum: 2026-12-12, J-b2 (#12867)
+
+J-b2 flips `local.jump_holder` in `apps/web-platform/infra/tunnel.tf` from `"web-1"` to `"bastion"` (repointing the
+`ssh.` tunnel ingress to `ssh://10.0.1.70:22`), discharging both the "Jump PR" move and the "CI dial change" move
+(#14009) and moving the J-a addendum above to `accepted`. All architecture records (ADR-220, ADR-114, C4, encryption
+posture ledger, breach runbook) are worded against `local.jump_holder` (`web-1` or `bastion`) so the stacked drain PR
+J-c stays minimal (R3).
+
+- **Rehearsal evidence (R6).** `knowledge-base/engineering/operations/jump-flip-evidence.md` carries the verbatim
+  `JB_ARM_RUN` record for `jump-dial-probe.yml` `arm=via-web-2` run `48910818094` (`verdict=PASS`, `hops=3 targets=3 ok=3`).
+- **Drain-PR keeper (R13).** Under the 2026-12-07 amendment ("At every later merge or dispatch while `jump_holder` is the
+  bastion, the drain PR is rebased on `main` with green checks"), `.github/workflows/jump-drain-keeper.yml` runs on
+  every push to `main` (and `workflow_dispatch` on `main`): inert unless `local.jump_holder == "bastion"`, cleanly
+  defers on the initial flip push (`HEAD~1 != bastion`, awaiting the R3 `rebase --onto` rebuild), and otherwise checks
+  that the single same-repo J-c/J-e drain PR is open and non-draft on `main`, its diff sets `web-1`, and its checks
+  have no failures, then runs `gh pr update-branch` with a scoped `soleur-infra` App token (`contents:write`,
+  `pull_requests:write`, revoked on exit) so PR checks trigger, and opens or updates one deduplicated `action-required`
+  issue on conflict, empty diff, or red checks. **Crons and dispatches do not move `main`, so the last keeper run covers
+  them** (any post-update check regression surfaces on the next push to `main`, via manual `workflow_dispatch`, and
+  before any `#12867` merge or F7 dispatch via `--act later-act` `it_jc_green`).
+- **Guard 2, R11, R12.** `terraform-target-parity.test.ts` pins that `cloudflare_zero_trust_tunnel_cloudflared_config.web`'s
+  dependency closure reaches no bastion resource and that the non-SSH plan/apply steps precede and are ungated by the
+  SSH bridge (R5). `bastion.test.sh` enforces the R11/U7 birth-input freeze (`jump_holder_committed`) while
+  `local.jump_holder == "bastion"`, pinning both `bastion-jump-inputs.lock`'s sha256 and `tls_private_key.ci_ssh`'s
+  block sha256 in `ci-ssh-key.tf` (inert while web-1 holds the jump). The narrow J-c dispatch route (R12) is tracked
+  in #14046.
+- **Bastion `PerSourcePenalties` at OpenSSH ≥ 9.8 (not set now).** Because every CI SSH session reaches the bastion's
+  `sshd` from the connector holder (`10.0.1.11`, web-2), OpenSSH ≥ 9.8 `PerSourcePenalties` would penalize `10.0.1.11`
+  on repeated unauthenticated banner probes (`jump_up`). Ubuntu 24.04 ships OpenSSH 9.6, so `PerSourcePenaltyExemptList
+  10.0.1.11` is **not set now**; setting it is a `user_data` edit and requires a bastion replace when the base image
+  moves to OpenSSH ≥ 9.8.

@@ -95,14 +95,12 @@ which holds the detail (reconciling the freeze and reloads with ADR-119 among th
 
 ### D1a — Transport: a jump through web-1's existing `ssh.` ingress
 
-The runner reaches web-1 over the existing tunnel and NAT rule (`server-ip` = 10.0.1.10). All uses
-share this one route. The runner then opens a `direct-tcpip` channel through web-1's sshd to
-`10.0.1.20:22`.
+The runner reaches the jump holder (`local.jump_holder` in `apps/web-platform/infra/tunnel.tf`: web-1 `10.0.1.10`, or bastion `10.0.1.70`) over the existing tunnel (`ssh.` ingress; updated 2026-12-12 by #12867 J-b2, ADR-327). All uses share this one route. The runner then opens a `direct-tcpip` channel through the jump holder's sshd to `10.0.1.20:22`.
 
-- **Proof in this PR:** `$WEB_HOST_SSH -W 10.0.1.20:22 10.0.1.10 </dev/null` passes only if the
+- **Proof in this PR (historical 2026-09 measurement against web-1 `10.0.1.10`):** `$WEB_HOST_SSH -W 10.0.1.20:22 10.0.1.10 </dev/null` passes only if the
   first output line begins `SSH-2.0-`, whatever the exit code. It needs no git-data credential. It
   proves that web-1 permits `direct-tcpip` and that something answered with an `SSH-2.0-` line:
-  liveness, not authenticity (#7226).
+  liveness, not authenticity (#7226). *(Note 2026-12-12, #12867 J-a/J-b2: the bridge generator `write-ssh-config.sh` now emits `Host jump` for `local.jump_holder` — `10.0.1.10` or `10.0.1.70` — and `ProxyJump jump` for git-data.)*
 - **If web-1's sshd refuses forwarding** (`reason=forward_refused`): the fallback (a ProxyCommand
   that runs a TCP relay on web-1) needs its own amendment to this ADR.
 
@@ -115,6 +113,8 @@ replay the root login.
 
 > **Superseded 2026-09-15 (#8189), as to `%h:%p` only:** the ProxyCommand names a literal
 > `-W 10.0.1.20:22` target, never `%h`. See the Amendment log, "D1b".
+>
+> **Updated 2026-12-12 (#12867 J-a/J-b2):** the literal `10.0.1.10` jump hop is replaced by `Host jump` in the generated config (`write-ssh-config.sh`), which tracks `local.jump_holder` (`web-1` `10.0.1.10` or `bastion` `10.0.1.70`) with `ProxyJump jump` on the git-data block.
 
 ### D2 — Credential: a dedicated Terraform-minted root key for git-data
 
@@ -193,9 +193,9 @@ replay the root login.
   pins. Hardening web-1's sshd could silently break the jump; it would surface at the next dispatch
   as `role=git-data-jump verdict=failed reason=forward_refused`.
 - **Probe penalties on git-data.** OpenSSH ≥ 9.8 `PerSourcePenalties noauth` could penalize
-  10.0.1.10 after each unauthenticated banner probe. That is the same source as production
-  `GIT_TRANSPORT`/`GIT_PROVISION`. When git-data's OpenSSH is upgraded, set
-  `PerSourcePenaltyExemptList 10.0.1.10`.
+  the jump holder (`10.0.1.10` when `local.jump_holder = "web-1"`, or `10.0.1.70` when `local.jump_holder = "bastion"`) after each unauthenticated banner probe (for `10.0.1.10`, that is also the same source as production
+  `GIT_TRANSPORT`/`GIT_PROVISION`). When git-data's OpenSSH is upgraded, set
+  `PerSourcePenaltyExemptList 10.0.1.10,10.0.1.70` (not set now; updated 2026-12-12, #12867 J-b2).
 
 ### D5 — Statuses
 
@@ -333,7 +333,7 @@ repo-secret-reachable credentials from `prd_terraform`), #8211 (rebuild the cuto
 The authenticated hop is written by a workflow step into a fixed-path `ssh_config`. It has exact
 `Host 10.0.1.10` and `Host 10.0.1.20` blocks, each with its own `IdentityFile`, and
 `ProxyCommand ssh -F <cfg> -W 10.0.1.20:22 10.0.1.10` with a literal target. Both blocks set
-`IdentitiesOnly`, `BatchMode` and no forwarding. The decision is otherwise unchanged.
+`IdentitiesOnly`, `BatchMode` and no forwarding. The decision is otherwise unchanged. *(Note 2026-12-12, #12867 J-a/J-b2: superseded as to the jump host address by `write-ssh-config.sh`'s `Host jump` / `ProxyJump jump` keyed on `local.jump_holder`: `web-1` `10.0.1.10` or `bastion` `10.0.1.70`.)*
 
 #### D2 — the credential as delivered
 
@@ -746,5 +746,4 @@ Dated text above is not rewritten.
 ## Addendum — 2026-11-10 (#9421) — the jump moves to a dedicated bastion
 
 [ADR-327](ADR-327-dedicated-bastion-web-hosts-are-identical-cattle.md) moves the `ssh.` jump off web-1 to a
-dedicated bastion (PR 3 of the #9421 sequence). Until then the jump host is the keyed `jump` field of
-`var.web_hosts` (exactly one host, still web-1), so this record's access path is unchanged.
+dedicated bastion (PR 3 of the #9421 sequence). *(Updated 2026-12-12, #12867 J-a/J-b2: the jump host is selected by `local.jump_holder` in `apps/web-platform/infra/tunnel.tf`, whose two admissible values are `web-1` (`10.0.1.10`) and `bastion` (`10.0.1.70`). J-b2 flips `local.jump_holder` to `"bastion"`, with stacked drain PR J-c returning it to `"web-1"` if needed; the end-to-end authentication and host-key pinning properties of D1b/ADR-237 are unchanged.)*
