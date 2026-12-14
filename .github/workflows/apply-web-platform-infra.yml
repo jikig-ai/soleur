@@ -3692,8 +3692,8 @@ jobs:
     # runs before `Terraform plan`, and overrunning it cancels the job MID-POLL with no
     # VERDICT line — the "could not tell" state this PR removes. Pinned by the `need` floor
     # in tests/scripts/test-git-data-boot-signal-poll.sh (S19); raise both or neither.
-    # 50 -> 80 (keyward B-2): +20 pre-apply window poll, +10 enroll readback.
-    timeout-minutes: 85
+    # 105 (keyward B-2; S19 need 104): pre-plan 5 + plan/apply 10 + boot poll 27 + window step 30 + readback 12 + pin-load 20.
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -4172,7 +4172,7 @@ jobs:
         env:
           WEB_HOST_PRIVATE_IPS: "10.0.1.10,10.0.1.11"
           # The webhook swap is minutes; 1200 s bounds the poll well inside the
-          # 50-min job budget — a wedged status read becomes verdict=redeploy_timeout,
+          # 105-min job budget (an S19 term) — a wedged status read becomes verdict=redeploy_timeout,
           # never a mid-read runner kill.
           REDEPLOY_TIMEOUT_S: "1200"
         run: |
@@ -5404,8 +5404,8 @@ jobs:
     # reads as "the poll did not run", i.e. NOT YET forever. The margin is pinned by the
     # `need` floor in tests/scripts/test-git-data-boot-signal-poll.sh (S19); raise both or
     # neither.
-    # 50 -> 80 (keyward B-2, S19): +20 window poll, +10 enroll readback.
-    timeout-minutes: 85
+    # 105 (keyward B-2; S19 need 104): pre-plan 5 + plan/apply 10 + boot poll 27 + window step 30 + readback 12 + pin-load 20.
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -5797,7 +5797,7 @@ jobs:
         env:
           WEB_HOST_PRIVATE_IPS: "10.0.1.10,10.0.1.11"
           # The webhook swap is minutes; 1200 s bounds the poll well inside the
-          # 50-min job budget — a wedged status read becomes verdict=redeploy_timeout,
+          # 105-min job budget (an S19 term) — a wedged status read becomes verdict=redeploy_timeout,
           # never a mid-read runner kill.
           REDEPLOY_TIMEOUT_S: "1200"
         run: |

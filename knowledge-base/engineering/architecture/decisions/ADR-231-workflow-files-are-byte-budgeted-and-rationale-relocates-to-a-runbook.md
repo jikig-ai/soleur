@@ -174,10 +174,11 @@ committed file, so there is no render step to strip at.
   - one `Keyward preconditions` step in each of `git_data_host_replace` and `git_data_host_create`, as a thin call into
     `scripts/lib/git-data-keyward-preconditions.sh`;
   - one `Keyward enroll readback` step in each of those jobs, calling `scripts/lib/keyward-enroll-readback.sh`;
-  - +30 `timeout-minutes` on both jobs.
+  - +55 `timeout-minutes` on both jobs (50 to 105; the S19 floor in `tests/scripts/test-git-data-boot-signal-poll.sh`
+    prices each term, the pin-load step included).
 
   The decisions live in the two sourced scripts, not in the workflow.
-- **Measured with `wc -c`.** On `main` before B-2 the file was **474,615 bytes**. After B-2 (review fixes included) it is **478,785 bytes** (+4,170).
-  That is 6,215 bytes under the 485,000 re-arm point and 9,215 under the 488,000 ceiling, so B-2 takes no split slice.
+- **Measured with `wc -c`.** On `main` before B-2 the file was **474,615 bytes**. After B-2 (review fixes included) it is **478,920 bytes** (+4,305).
+  That is 6,080 bytes under the 485,000 re-arm point and 9,080 under the 488,000 ceiling, so B-2 takes no split slice.
   `plugins/soleur/test/workflow-file-size.test.ts` asserts the file stays under 485,000 bytes, so the re-arm point is a
   red test, not a number to remember.

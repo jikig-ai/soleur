@@ -3490,8 +3490,9 @@ resource "sentry_alert" "keyward_refusal_or_watch" {
 #                              correct R cannot open inside OpenGrace), or a prd reopen that found the host
 #                              unenrolled (exit 19, D5: after B-2 that means a failed birth enroll or an
 #                              unpaired replace, and the single birth page can be lost).
-#   git-data-keyward-unpaired  keyward_unpaired_replace, the once-only audit event of a replace dispatched
-#                              without a keyward window (scripts/lib/git-data-keyward-preconditions.sh).
+#   git-data-keyward-unpaired  keyward_unpaired_replace, the once-only audit event of an override replace:
+#                              no keyward window, or a paired replace past an unreadable Sentry B-3 rule
+#                              (b3_rule=unreadable, D-2) (scripts/lib/git-data-keyward-preconditions.sh).
 #
 # EVERY RULE IS `all(label eq prd, …)`. The rung-2 rehearsal host renders with KEYWARD_LABEL=rehearsal and
 # emits the same stages; a rehearsal failure is read from the rehearsal workflow's own evidence step. Rehearsal

@@ -3,7 +3,8 @@
 # user_data for prd (keyward slice B-2, #13890, ADR-341; plan §5, Guard 3; rulings T4 as amended by C1,
 # T5, C8, S9, D3). Sourced by ONE step in git_data_host_replace (targets replace and rotate) and ONE in
 # git_data_host_create, after the plan + destroy-guard and before the boot-trail anchor, so the anchor
-# is never stale. The workflow grows by a thin call; every decision lives here, where
+# is never stale; git-data-host-reboot.yml's interlock calls kw_pre_b3_check alone, with
+# KW_PRE_NO_OVERRIDE=1. The workflow grows by a thin call; every decision lives here, where
 # tests/scripts/test-git-data-keyward-preconditions.sh drives it.
 #
 # CHECK ORDER IS CHEAPEST FIRST, WINDOW LAST: a refusal must never spend a single-use window the
@@ -14,7 +15,8 @@
 #              apps/web-platform/server/git-data-availability.ts, and the Sentry rule named
 #              git-data-unavailable is live and enabled                 refuse verdict=b3_absent
 #              (an unreachable /health, a missing/odd build_sha, an unfetchable or non-main commit, a
-#              rule listed twice)                                       refuse verdict=b3_unverifiable
+#              rule listed twice, an empty/malformed SENTRY_ACTIONS_RO_TOKEN or a local bc_curl refusal:
+#              a wiring fault, not an outage)                           refuse verdict=b3_unverifiable
 #              (the Sentry rule read failed: HTTP != 200 or a non-array body)
 #                                                                       refuse verdict=b3_rule_unreadable
 #   3. pin     the live hcloud_primary_ip.git_data_v4 address, read from Hetzner, printed with the exact
@@ -28,14 +30,16 @@
 # both failing refuses verdict=audit_unsent. Every other B-3 arm has no bypass (C8).
 #
 # plan_only (KW_PRE_PLAN_ONLY=true): every static check runs, window-open is read ONCE, the decision is
-# printed (`plan_only: would refuse verdict=<v>` / `plan_only: would proceed`) and the call returns 0.
-# No audit is ever sent from plan_only.
+# printed (`plan_only: would refuse verdict=<v>` / `plan_only: would proceed` / with the override,
+# `plan_only: would proceed past <verdicts> if Sentry or Better Stack takes the audit`) and the call
+# returns 0. No audit is ever sent from plan_only.
 #
 # ENVIRONMENT (the step's env:, never ${{ }} in the run body):
 #   APPLY_TARGET-equivalent first argument; KW_PRE_PLAN_ONLY; UNPAIRED_REPLACE; UNPAIRED_REASON;
 #   HCLOUD_TOKEN (loader-exported); SENTRY_ACTIONS_RO_TOKEN + SENTRY_API_HOST (read-only rule read);
 #   DOPPLER_TOKEN (prd_terraform: SENTRY_DSN + GIT_DATA_BETTERSTACK_LOGS_TOKEN for the audit only);
-#   GITHUB_* (runner). Test-only knobs: KW_PRE_POLL_MAX, KW_PRE_POLL_INTERVAL_S.
+#   GITHUB_* (runner); KW_PRE_NO_OVERRIDE=1 (reboot: remedies name no override and no replace).
+#   Test-only knobs: KW_PRE_POLL_MAX, KW_PRE_POLL_INTERVAL_S.
 # Credentials reach curl on its stdin config (bearer-curl.sh, ADR-280), never on argv.
 
 _kwpre_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -60,6 +64,11 @@ _kwpre_refuse() {
   printf 'verdict=%s\n' "$1"; [[ -n "${2:-}" ]] && printf 'remedy: %s\n' "$2"; return 1
 }
 _kwpre_tmp() { mktemp "${TMPDIR:-/tmp}/kwpre.XXXXXXXX"; }
+# _kwpre_next <clause> — the clause, or under KW_PRE_NO_OVERRIDE=1 (the reboot interlock) the C2 text.
+_kwpre_next() {
+  if [[ "${KW_PRE_NO_OVERRIDE:-}" == 1 ]]; then printf '; a reboot has no override: wait for B-3 / the Sentry outage, then re-dispatch'
+  else printf '%s' "$1"; fi
+}
 
 # kw_pre_sanitize_reason <raw> — strip C0 controls, DEL, U+2028 and U+2029; cap at 200 characters.
 kw_pre_sanitize_reason() {
@@ -131,13 +140,13 @@ kw_pre_assets_check() {
 
 # kw_pre_b3_check — T5. rc 0, or refuse b3_absent / b3_unverifiable / b3_rule_unreadable (D-2).
 kw_pre_b3_check() {
-  local root="${GITHUB_WORKSPACE:-.}" tmp code sha host rules n enabled
+  local root="${GITHUB_WORKSPACE:-.}" tmp code sha host rules n enabled rc
   tmp="$(_kwpre_tmp)" || return 1
   code="$(curl -sS --proto =https --max-redirs 0 --max-time 15 -o "$tmp" -w '%{http_code}' "$KW_PRE_HEALTH_URL" 2>/dev/null)" || code=000
   sha="$(jq -r 'if type == "object" and (.build_sha | type) == "string" then .build_sha else empty end' "$tmp" 2>/dev/null)" || sha=""
   rm -f "$tmp"
-  [[ "$code" == "200" ]] || { _kwpre_refuse b3_unverifiable "prod /health answered http=${code}: recover web first, then replace (runbook, T5 exits)"; return 1; }
-  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { _kwpre_refuse b3_unverifiable "prod /health carries no 40-hex build_sha: recover web first, then replace"; return 1; }
+  [[ "$code" == "200" ]] || { _kwpre_refuse b3_unverifiable "prod /health answered http=${code}: recover web first$(_kwpre_next ', then replace (runbook, T5 exits)')"; return 1; }
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { _kwpre_refuse b3_unverifiable "prod /health carries no 40-hex build_sha: recover web first$(_kwpre_next ', then replace')"; return 1; }
   if ! git -C "$root" cat-file -e "${sha}^{commit}" 2>/dev/null; then
     git -C "$root" fetch --depth=1 --no-tags origin --end-of-options "$sha" >/dev/null 2>&1 \
       || { _kwpre_refuse b3_unverifiable "the running build ${sha} could not be fetched from origin: re-dispatch (a transient fetch); if it repeats, roll web forward to a build on main"; return 1; }
@@ -145,25 +154,34 @@ kw_pre_b3_check() {
   git -C "$root" merge-base --is-ancestor "$sha" origin/main 2>/dev/null \
     || { _kwpre_refuse b3_unverifiable "the running build ${sha} is not an ancestor of origin/main (a lying or non-main /health cannot pass T5): deploy a build from main (web-platform-release.yml), then re-dispatch"; return 1; }
   git -C "$root" cat-file -e "${sha}:${KW_PRE_B3_FILE}" 2>/dev/null \
-    || { _kwpre_refuse b3_absent "the running build ${sha} does not contain ${KW_PRE_B3_FILE} (B-3 is not live: B-3 is PR #13975: merge and deploy it; after a web rollback, roll web forward to a build that has it, then replace)"; return 1; }
+    || { _kwpre_refuse b3_absent "the running build ${sha} does not contain ${KW_PRE_B3_FILE} (B-3 is not live: B-3 is PR #13975: merge and deploy it; after a web rollback, roll web forward to a build that has it$(_kwpre_next ', then replace'))"; return 1; }
   # Live rule read, cutover pattern (git-data-cutover.yml flip preconditions): pinned host, read-only token
   # on the stdin config, identity AND state. Read by NAME (B-3 owns the id); exactly one match.
   host="${SENTRY_API_HOST:-$KW_PRE_SENTRY_HOST}"; host="${host#https://}"
   [[ "$host" == "$KW_PRE_SENTRY_HOST" ]] || { _kwpre_refuse b3_unverifiable "SENTRY_API_HOST is not the pinned org host ${KW_PRE_SENTRY_HOST}; the rule was not read"; return 1; }
+  # An empty/malformed token or a bc_curl local refusal (rc 2/64/78) is a wiring fault, never the
+  # bypassable b3_rule_unreadable.
+  bc_ok_var SENTRY_ACTIONS_RO_TOKEN || { _kwpre_refuse b3_unverifiable "SENTRY_ACTIONS_RO_TOKEN is empty or malformed: a secret/wiring fault, not an outage; set the repo secret (read-only Sentry token), then re-dispatch"; return 1; }
   tmp="$(_kwpre_tmp)" || return 1
+  rc=0
   code="$(bc_curl git-data-keyward-preconditions 'Authorization:Bearer :SENTRY_ACTIONS_RO_TOKEN' -- -sS --proto =https --max-redirs 0 --max-time 20 \
-            -o "$tmp" -w '%{http_code}' "https://${host}/api/0/organizations/jikigai-eu/workflows/?per_page=100&query=${KW_PRE_RULE_NAME}" 2>/dev/null)" || code=000
+            -o "$tmp" -w '%{http_code}' "https://${host}/api/0/organizations/jikigai-eu/workflows/?per_page=100&query=${KW_PRE_RULE_NAME}" 2>/dev/null)" || rc=$?
   rules="$(cat "$tmp" 2>/dev/null)"; rm -f "$tmp"
-  [[ "$code" == "200" ]] || { _kwpre_refuse b3_rule_unreadable "the Sentry workflow list answered http=${code}: on 401/403 rotate SENTRY_ACTIONS_RO_TOKEN; else wait out the Sentry outage, or bypass with unpaired_replace=true (audited)"; return 1; }
+  case "$rc" in
+    0) : ;;
+    2|64|78) _kwpre_refuse b3_unverifiable "the Sentry rule read was refused locally (bc_curl rc=${rc}): a secret/wiring fault, not an outage; check SENTRY_ACTIONS_RO_TOKEN and that the step runs without xtrace, then re-dispatch"; return 1 ;;
+    *) code=000 ;;
+  esac
+  [[ "$code" == "200" ]] || { _kwpre_refuse b3_rule_unreadable "the Sentry workflow list answered http=${code}: on 401/403 rotate SENTRY_ACTIONS_RO_TOKEN$(_kwpre_next '; else wait out the Sentry outage, or bypass with unpaired_replace=true (audited)')"; return 1; }
   n="$(jq -r --arg n "$KW_PRE_RULE_NAME" 'if type == "array" then ([.[] | select(.name == $n)] | length) else "x" end' <<<"$rules" 2>/dev/null)" || n=x
   case "$n" in
     0) _kwpre_refuse b3_absent "no Sentry rule named ${KW_PRE_RULE_NAME} exists: B-3 is PR #13975: merge and deploy it"; return 1 ;;
     1) : ;;
-    [1-9]*) _kwpre_refuse b3_unverifiable "the Sentry rule list names ${KW_PRE_RULE_NAME} more than once: delete the stray rule in Sentry, then gh workflow run apply-sentry-infra.yml --ref main"; return 1 ;;
-    *) _kwpre_refuse b3_rule_unreadable "the Sentry rule list is not a JSON array: wait out the Sentry outage, or bypass with unpaired_replace=true (audited)"; return 1 ;;
+    [1-9]*) _kwpre_refuse b3_unverifiable "the Sentry rule list names ${KW_PRE_RULE_NAME} more than once: delete the stray rule in Sentry, then gh workflow run apply-sentry-infra.yml --ref main -f reason=\"restore git-data-unavailable\""; return 1 ;;
+    *) _kwpre_refuse b3_rule_unreadable "the Sentry rule list is not a JSON array$(_kwpre_next ': wait out the Sentry outage, or bypass with unpaired_replace=true (audited)')"; return 1 ;;
   esac
   enabled="$(jq -r --arg n "$KW_PRE_RULE_NAME" '[.[] | select(.name == $n)][0].enabled == true' <<<"$rules" 2>/dev/null)" || enabled=false
-  [[ "$enabled" == "true" ]] || { _kwpre_refuse b3_absent "the Sentry rule ${KW_PRE_RULE_NAME} is disabled: gh workflow run apply-sentry-infra.yml --ref main (restores enabled = true), then re-dispatch"; return 1; }
+  [[ "$enabled" == "true" ]] || { _kwpre_refuse b3_absent "the Sentry rule ${KW_PRE_RULE_NAME} is disabled: gh workflow run apply-sentry-infra.yml --ref main -f reason=\"restore git-data-unavailable\" (restores enabled = true), then re-dispatch"; return 1; }
   printf 'B-3 live: build %s contains %s; rule %s enabled\n' "$sha" "$KW_PRE_B3_FILE" "$KW_PRE_RULE_NAME"
 }
 
@@ -237,7 +255,7 @@ kw_pre_unpaired_audit() {
   _kwpre_sentry_audit "$sev" && s_ok=1
   _kwpre_bs_audit "$bs" && b_ok=1
   if (( s_ok == 0 || b_ok == 0 )); then
-    printf '::error title=keyward unpaired replace UNAUDITED::sentry=%s betterstack=%s for run %s (actor %s, target %s).\n' \
+    printf '::error title=keyward replace audit UNAUDITED::sentry=%s betterstack=%s for run %s (actor %s, target %s).\n' \
       "$([[ $s_ok == 1 ]] && echo sent || echo FAILED)" "$([[ $b_ok == 1 ]] && echo sent || echo FAILED)" "$run_url" "$actor" "$target"
   fi
   printf 'unpaired audit: sentry=%s betterstack=%s\n' "$s_ok" "$b_ok"
@@ -296,9 +314,13 @@ kw_preconditions() {
   fi
 
   if [[ "$plan_only" == true ]]; then
-    kw_pre_window_open_once || first="${first:-no_window}"
+    local past=""
+    [[ "$b3" == unreadable ]] && past=b3_rule_unreadable
+    if ! kw_pre_window_open_once; then
+      if [[ "$override" == true ]]; then past="${past:+$past and }no_window"; else first="${first:-no_window}"; fi
+    fi
     if [[ -n "$first" ]]; then printf 'plan_only: would refuse verdict=%s\n' "$first"
-    elif [[ "$b3" == unreadable ]]; then printf 'plan_only: would proceed past b3_rule_unreadable (audited)\n'
+    elif [[ -n "$past" ]]; then printf 'plan_only: would proceed past %s if Sentry or Better Stack takes the audit\n' "$past"
     else printf 'plan_only: would proceed\n'; fi
     return 0
   fi
