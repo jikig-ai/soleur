@@ -2353,23 +2353,23 @@ assert_eq "$wrap_pre" "$fence_pre" "PAT-6: the fence's PREFIX_RE is byte-equal t
 # ---- the runbook's progress-comment vocabulary is the wrapper's say vocabulary ---------------------
 echo "--- runbook reason/verdict lists match the wrapper's say vocabulary ---"
 if [[ -f "$RUNBOOK" ]]; then
-words_of() { tr ' ' '\n' | sed '/^$/d' | sort -u; }
+words_of() { tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort -u; }
 w_reasons="$(sed -nE 's/^SAY_REASONS\+?="([^"]*)"$/\1/p' "$WRAPPER" | tr '\n' ' ' | words_of)"
 w_words="$(sed -nE 's/^SAY_WORDS\+?="([^"]*)"$/\1/p' "$WRAPPER" | tr '\n' ' ' | words_of)"
 rb_reasons="$(sed -nE 's/^- `reason`: `\^\(([^)]*)\)\$`$/\1/p' "$RUNBOOK" | tr '|' ' ' | words_of)"
 rb_verdicts="$(sed -nE 's/^- `verdict`: `\^\(([^)]*)\)\$`$/\1/p' "$RUNBOOK" | tr '|' ' ' | words_of)"
 assert_eq 0 "$(tv -n "$w_reasons" -a -n "$rb_reasons")" "vocab: both reason lists were read"
 assert_eq "$w_reasons" "$rb_reasons" "vocab: the runbook reason list is exactly SAY_REASONS"
-labels="$(printf '%s\n' loaded listing put sha256 lineage serial inventory pii manifest | sort -u)"
-missing="$(comm -23 <(comm -23 <(printf '%s\n' "$w_words") <(printf '%s\n' "$labels")) <(printf '%s\n' "$rb_verdicts"))"
+labels="$(printf '%s\n' loaded listing put sha256 lineage serial inventory pii manifest | LC_ALL=C sort -u)"
+missing="$(LC_ALL=C comm -23 <(LC_ALL=C comm -23 <(printf '%s\n' "$w_words") <(printf '%s\n' "$labels")) <(printf '%s\n' "$rb_verdicts"))"
 assert_eq 0 "$(tv -n "$rb_verdicts")" "vocab: the runbook verdict list was read"
 assert_eq "" "$missing" "vocab: every SAY_WORDS verdict word (labels excepted) is in the runbook verdict list"
-rb_only="$(printf '%s\n' fingerprint=DIFFER fingerprint=equal fingerprint=unreadable heartbeat-unreadable log-unreadable resumed | sort -u)"
-want_verdicts="$( { comm -23 <(printf '%s\n' "$w_words") <(printf '%s\n' "$labels"); printf '%s\n' "$rb_only"; } | sort -u)"
+rb_only="$(printf '%s\n' fingerprint=DIFFER fingerprint=equal fingerprint=unreadable heartbeat-unreadable log-unreadable resumed | LC_ALL=C sort -u)"
+want_verdicts="$( { LC_ALL=C comm -23 <(printf '%s\n' "$w_words") <(printf '%s\n' "$labels"); printf '%s\n' "$rb_only"; } | LC_ALL=C sort -u)"
 assert_eq "$want_verdicts" "$rb_verdicts" "vocab: the runbook verdict list is exactly SAY_WORDS minus labels plus the runbook's own reads"
-help_reasons="$(grep -oE 'reason=[a-z0-9-]+' <<<"$HELP" | sed 's/^reason=//' | sort -u || true)"
+help_reasons="$(grep -oE 'reason=[a-z0-9-]+' <<<"$HELP" | sed 's/^reason=//' | LC_ALL=C sort -u || true)"
 assert_eq 0 "$(tv -n "$help_reasons")" "vocab: --help names reasons"
-assert_eq "" "$(comm -23 <(printf '%s\n' "$help_reasons") <(printf '%s\n' "$w_reasons"))" "vocab: every reason --help names is in SAY_REASONS"
+assert_eq "" "$(LC_ALL=C comm -23 <(printf '%s\n' "$help_reasons") <(printf '%s\n' "$w_reasons"))" "vocab: every reason --help names is in SAY_REASONS"
 for fld in index count manifest instances outputs group key_class; do
   n="$(grep -cE "^- \`$fld\`: \`\^" "$RUNBOOK" || true)"
   assert_eq 1 "$n" "vocab: the runbook lists the P4 say field \`$fld\` with its regex"
