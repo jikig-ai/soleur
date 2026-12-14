@@ -303,6 +303,7 @@ Not edited, with the reason recorded:
 
 - `plugins/soleur/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`: they describe the self-hosted CLI plugin, which still ships every department. Accurate as written.
 - Blog posts that name competitor prices or the historical BYOK layer (`blog/2026-03-26-soleur-vs-polsia.md`, `blog/2026-04-23-agents-that-use-apis-not-browsers.md`): dated records, not Soleur offers.
+- Every pre-cutoff blog post keeps its old positioning (27 of 48 describe Company-as-a-Service, 10 say "8 departments", 16 link "join the waitlist" to `/pricing/#waitlist`). They are dated records: Guard 1 exempts their article body but scans their layout chrome. Repointing the old waitlist CTAs is tracked in #14090.
 - Secondary pages still using old positioning (`ai-cmo.njk`, `ai-agents-for-solo-founders.njk`, `solo-founder-ai-stack.njk`, `agentic-engineering.njk`, `compare-soleur-vs-*.njk`, `community.njk`, `glossary.njk`): none states a Soleur price; they get the new `page-freshness` footer now and a full pass in #14001, ordered by traffic.
 
 ## Open Code-Review Overlap
@@ -408,7 +409,7 @@ failure_modes:
     alert_route: "Wave 2a post-merge verification blocks Wave 2b"
   - mode: "Generator picks an old-positioning topic"
     detection: "Layer 6 workflow run log — the generator's PR diff adds a blog file; segment-b-positioning-guard (Wave 2b) fails CI on it, so the auto-merge stops"
-    alert_route: "Layer 6 failed required check on the generator PR"
+    alert_route: "Layer 6 failed required check on the generator PR; a red bot PR pages nobody, so the real route is the `[ci/bot-pr-reaper]` GitHub issue (~2h, `cron-bot-pr-reaper`) then the `sentry_alert.stale_bot_pr` email (48h). While it is blocked, the one-open-PR gate logs `SOLEUR_CRON_OPEN_PR_SKIP` (WARN, Better Stack) on each skipped run."
   - mode: "Competitive-analysis cascade subagent writes to withheld seo-refresh-queue.md during Wave 1→2b hold"
     detection: "Layer 2 pino → Sentry mirror event op=safe-commit-paths-dropped emitted by _cron-safe-commit.ts (plus PR body warning) when COMPETITIVE_ANALYSIS_ALLOWED_PATHS drops the withheld path"
     alert_route: "Sentry (Layer 1 sentry-correlation) + PR review visibility; mitigated by forwarding the hold override verbatim into Task cascade prompts"
@@ -668,7 +669,7 @@ Copy changes to the approved wireframes, raised by the copywriter and the CPO, d
 
 #### Wave 2b post-merge
 
-- [ ] Playwright on the live site fills the form on `https://soleur.ai/pricing/`, sets the honeypot field, submits, and lands on `/apply/received/` (proves the Origin header, CSP `form-action` across the redirect, and the deployed form contract) without storing a row.
+- [ ] Playwright on the live site fills the form on `https://soleur.ai/pricing/`, sets the honeypot field, submits, and lands on `/apply/received/` (proves the Origin header, CSP `form-action` across the redirect and the 303 itself; the honeypot branch returns before field validation, so the deployed form contract is proven by the CI contract test, not by this probe) without storing a row.
 - [ ] The CLO confirmed the waitlist email fits the subscribers' consent; the email exists as a Buttondown draft in a named founder's name, releases the founder-pricing promise and offers both paths; sending it waited for the operator's go-ahead.
 - [ ] The next content-generator run after the merge opens an article PR whose topic is a Segment B queue row, and Guard 1 passes on it.
 

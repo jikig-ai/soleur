@@ -147,25 +147,30 @@ describe("#5111 — handler-side persistence (safeCommitAndPr migration)", () =>
       "knowledge-base/marketing/content-strategy.md",
       "knowledge-base/product/pricing-strategy.md",
       "knowledge-base/sales/battlecards/",
-      "knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md",
+      "knowledge-base/marketing/seo-refresh-queue.md",
     ]);
   });
 
-  it("Wave 1→2b queue hold (#13980): routes queue rows to deferred file, forwards to cascade tasks, and withholds seo-refresh-queue.md from PERSISTENCE", () => {
-    expect(COMPETITIVE_ANALYSIS_PROMPT).toContain(
-      "WAVE 1→2B QUEUE HOLD (#13980",
-    );
-    expect(COMPETITIVE_ANALYSIS_PROMPT).toContain(
+  it("Wave 2b (#13980): the Wave 1→2b queue hold is lifted and seo-refresh-queue.md is persisted again", () => {
+    expect(COMPETITIVE_ANALYSIS_PROMPT.length).toBeGreaterThan(0);
+    expect(COMPETITIVE_ANALYSIS_PROMPT).not.toContain("QUEUE HOLD");
+    expect(COMPETITIVE_ANALYSIS_PROMPT).not.toMatch(/queue[- ]hold/i);
+    expect(COMPETITIVE_ANALYSIS_PROMPT).not.toContain(
       "Do NOT edit or append rows to knowledge-base/marketing/seo-refresh-queue.md",
     );
-    expect(COMPETITIVE_ANALYSIS_PROMPT).toContain(
-      "Route every new or stale comparison queue row exclusively to knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md",
+    expect(COMPETITIVE_ANALYSIS_PROMPT).not.toContain("marketing/archive/");
+    expect(COMPETITIVE_ANALYSIS_PROMPT).not.toContain(
+      "caas-content-queue-deferred",
     );
-    expect(COMPETITIVE_ANALYSIS_PROMPT).toContain(
-      "Pass this queue-hold override and the Segment B guardrails below verbatim into the Task prompts for soleur:product:competitive-intelligence and its Phase 2 cascade specialists",
+    expect(COMPETITIVE_ANALYSIS_PROMPT).toMatch(
+      /^Only changes under[^\n]*knowledge-base\/sales\/battlecards\/, and knowledge-base\/marketing\/seo-refresh-queue\.md are persisted/m,
     );
-    expect(COMPETITIVE_ANALYSIS_PROMPT).not.toMatch(
-      /Only changes under[^\n]*seo-refresh-queue\.md/,
+    expect(SUT_SOURCE).not.toContain("DEFERRED_SEO_QUEUE_PATH");
+  });
+
+  it("Wave 2b (#13980): the Segment B guardrails are still forwarded into the cascade Task prompts", () => {
+    expect(COMPETITIVE_ANALYSIS_PROMPT).toContain(
+      "Cascade forwarding: Pass the Segment B guardrails above verbatim into the Task prompts for soleur:product:competitive-intelligence and its Phase 2 cascade specialists.",
     );
   });
 
@@ -182,6 +187,16 @@ describe("#5111 — handler-side persistence (safeCommitAndPr migration)", () =>
     expect(COMPETITIVE_ANALYSIS_PROMPT).toContain(
       "Tier 3 CaaS battlecards marked as Phase 2+",
     );
+    // The whole block is standing policy: pin it verbatim so lifting the
+    // Wave 1→2b hold cannot erode it.
+    expect(COMPETITIVE_ANALYSIS_PROMPT).toContain(
+      [
+        "SEGMENT B GUARDRAILS (#13980 — standing policy; retain after Wave 2b):",
+        '- Pricing guard: NEVER add a public Soleur price, dollar tier table, or "$49/$149/$499" figure to knowledge-base/product/pricing-strategy.md — commercial terms during beta are principles-only and agreed per partner.',
+        "- Battlecards: follow the Segment B Tier 0 primary deal alternatives (Dev Agencies & Freelancers, Fractional CTOs, DIY AI Builders, Devin/Cofounder, Cursor) and keep Tier 3 CaaS battlecards marked as Phase 2+ vision competitors. Category-benchmark Tier 0 rows (Dev Agencies & Freelancers, Fractional CTOs) do not require per-vendor WebFetch sweeps.",
+        "- Queue rows: rows appended to knowledge-base/marketing/seo-refresh-queue.md may only be Segment B topics or Segment B Tier 0 primary deal alternatives (Dev Agencies & Freelancers, Fractional CTOs, DIY AI Builders, Devin/Cofounder, Cursor). NEVER add a Tier 3 CaaS (Company-as-a-Service) comparison row, and never a row whose topic states a Soleur price — the content generator publishes these rows and Guard 1 blocks them.",
+      ].join("\n"),
+    );
   });
 });
 
@@ -196,8 +211,8 @@ describe("sharded index layout (#11032)", () => {
     ["knowledge-base/product/competitive-intelligence/audits/x.md", true],
     ["knowledge-base/product/competitive-intelligence-evil/x.md", false],
     ["knowledge-base/productx/competitive-intelligence.md", false],
-    ["knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md", true],
-    ["knowledge-base/marketing/seo-refresh-queue.md", false],
+    ["knowledge-base/marketing/seo-refresh-queue.md", true],
+    ["knowledge-base/marketing/archive/2026-12-11-caas-content-queue-deferred.md", false],
     ["knowledge-base/marketing/archive/other.md", false],
   ])("allowlist on %s -> %s", (path, expected) => {
     expect(allows(path)).toBe(expected);

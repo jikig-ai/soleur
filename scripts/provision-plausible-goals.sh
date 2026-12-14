@@ -182,6 +182,16 @@ provision_goal "event" "kb.chat.opened"
 provision_goal "event" "kb.chat.selection_sent"
 provision_goal "event" "kb.chat.thread_resumed"
 
+# Segment B Beta Tester application (#13980) — soleur.ai/pricing/#apply funnel.
+# Events: plugins/soleur/docs/js/apply-form.js and the index.njk hero CTA class.
+# Pages: the three 303 targets of POST /api/apply (apply-form-contract.json).
+provision_goal "event" "Hero Apply Click"
+provision_goal "event" "Apply Form Start"
+provision_goal "event" "Apply Form Submit"
+provision_goal "page"  "/apply/received/"
+provision_goal "page"  "/apply/not-a-fit/"
+provision_goal "page"  "/apply/error/"
+
 # --- Verify Goals ---
 
 echo ""

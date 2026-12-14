@@ -96,6 +96,7 @@ ROOT_DIR = "apps/web-platform/infra"
 # root). Row R4-roots-drift recomputes the list from the tree on every run and fails when it drifts.
 OTHER_ROOTS = frozenset([
     "apps/cla-evidence/infra",
+    "apps/factory-orchestrator/infra",
     "apps/keyward/infra",
     "apps/web-platform/infra/git-data-root-key",
     "apps/web-platform/infra/inngest-provision-rehearsal",

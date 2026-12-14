@@ -90,6 +90,8 @@ describe("quiet-window gate ordering and coverage (review P2)", () => {
       ["server/agent-runner.ts", /await newAgentSessionsRefused\(\{ userId \}\)/g, 2],
       ["server/ws-handler.ts", /await newAgentSessionsRefused\(\{ userId \}\)/g, 1],
       ["server/ws-handler.ts", /await newAgentSessionsRefused\(\{ observe: true, userId \}\)/g, 1],
+      // (#13891) the warm re-clone cold start: an observe read before closing an idle warm Query; it refuses nothing.
+      ["server/cc-dispatcher.ts", /await newAgentSessionsRefused\(\{ observe: true, userId \}\)/g, 1],
       ["server/quiet-window-http.ts", /await newAgentSessionsRefused\(\{ userId \}\)/g, 1],
     ];
     for (const [f, re, n] of gates) {
@@ -119,7 +121,7 @@ describe("quiet-window gate ordering and coverage (review P2)", () => {
     const expected: Record<string, number> = {
       "server/agent-runner.ts": 2,
       "server/auto-sync-trigger.ts": 1,
-      "server/cc-dispatcher.ts": 1,
+      "server/cc-dispatcher.ts": 2, // the start gate and the warm re-clone observe read (#13891)
       "server/quiet-window-http.ts": 1,
       "server/quiet-window.ts": 2, // the definition and the reporter's own observe read
       "server/ws-handler.ts": 2,

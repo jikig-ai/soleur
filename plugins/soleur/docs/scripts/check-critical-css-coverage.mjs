@@ -3,8 +3,9 @@
 // _includes/base.njk.
 //
 // The Playwright screenshot gate (`screenshot-gate.mjs`) catches FOUC for the
-// specific assertions it knows about (`.page-hero`, `.honeypot-trap`,
-// `.landing-cta h2`, body font, h1 size). It cannot catch a regression for a
+// specific assertions it knows about (`.page-hero`/`.landing-hero` h1 offset and
+// size, `.honeypot-trap`, body font, and on the homepage the hero's
+// `.control-tiles`, Apply CTA and beta-updates privacy line). It cannot catch a regression for a
 // NEW above-fold component class added to a future template (e.g.,
 // `.feature-grid`, `.testimonial-row`, `.product-spec-card`).
 //
@@ -49,11 +50,9 @@ const SAMPLE_BUILT_PAGE = resolve(SITE_ROOT, "pricing/index.html");
 const ABOVE_FOLD_PREFIXES = [
   "page-hero",
   "landing-hero",
-  "landing-cta",
   "landing-section",
   "section-label",
   "section-title",
-  "section-desc",
   "honeypot-trap",
   "site-header",
   "header-mark",
@@ -64,7 +63,6 @@ const ABOVE_FOLD_PREFIXES = [
   "nav-toggle",
   "skip-link",
   "newsletter-form",
-  "hero-waitlist-form",
   "blog-post-meta",
   // Hero controls the homepage renders before the stylesheet swaps (#9579).
   "btn-secondary",
@@ -72,6 +70,11 @@ const ABOVE_FOLD_PREFIXES = [
   "newsletter-privacy",
   "newsletter-status",
   "hero-cta",
+  // Segment B hero and above-fold blocks (Wave 2b, Ref #13980).
+  "hero-microcopy",
+  "control-tile",
+  "vision-banner",
+  "apply-result",
 ];
 
 // Allowlist: classes used only inside a <noscript> or print-media context, or

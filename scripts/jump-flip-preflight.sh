@@ -97,7 +97,7 @@
 # MAIN'S TIP (review D5): the F7 workflows, the lock and pins, C2's files and the keeper file are read from main's tip
 # as GitHub reports it (gh api repos/<repo>/commits/main), extracted with git archive from the local clone; a tip not
 # in the clone is unverified (git fetch origin main). Executed readers still run from this checkout.
-# TEST SEAM (JFP_TEST=1 only): JFP_ROOT (repo root), JFP_NOW (epoch seconds).
+# TEST SEAM (JFP_TEST=1 only): JFP_ROOT (repo root), JFP_NOW (epoch seconds), zero-sleep retry backoff.
 set -uo pipefail
 case "$-" in
   *x*)
@@ -112,9 +112,12 @@ export LC_ALL=C
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 PINNED_NOW=""
+unset JFP_RETRY_SLEEP
+JFP_RETRY_SLEEP=1
 if [[ "${JFP_TEST:-}" == 1 ]]; then
   [[ -n "${JFP_ROOT:-}" ]] && ROOT="$JFP_ROOT"
   [[ "${JFP_NOW:-}" =~ ^[0-9]{1,12}$ ]] && PINNED_NOW="$JFP_NOW"
+  JFP_RETRY_SLEEP=0
 fi
 _now() { if [[ -n "$PINNED_NOW" ]]; then printf '%s\n' "$PINNED_NOW"; else date -u +%s; fi; }
 NOW="$(_now)"
@@ -278,13 +281,13 @@ _epoch() { [[ "${1:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}
 _api() { # <path> <jq over the slurped pages>: non-zero on a gh error, an empty body or a jq error (use error() for shape)
   local raw
   raw="$(gh api --paginate "$1" 2> /dev/null)" || return 1
-  [[ -n "${raw//[[:space:]]/}" ]] || return 1
+  [[ "$raw" =~ [^[:space:]] ]] || return 1
   jq -rs "$2" <<< "$raw" 2> /dev/null
 }
 _api1() { # as _api, first page only: for a newest-run (per_page=1) or a total_count read, which --paginate would walk to the end
   local raw
   raw="$(gh api "$1" 2> /dev/null)" || return 1
-  [[ -n "${raw//[[:space:]]/}" ]] || return 1
+  [[ "$raw" =~ [^[:space:]] ]] || return 1
   jq -rs "$2" <<< "$raw" 2> /dev/null
 }
 RUNS_Q='if length > 0 and all(.[]; (.workflow_runs | type) == "array") then [.[].workflow_runs[]] else error("shape") end'
@@ -303,20 +306,54 @@ _runs_asc() { # <workflow file> <query>: runs oldest first, "id status conclusio
   _api "repos/$REPO/actions/workflows/$1/runs?$2" "$RUNS_Q | sort_by(.created_at) | .[] | [.id, .status, (.conclusion // \"none\"), .head_sha, .created_at, (.updated_at // \"\")] | @tsv"
 }
 _jobs() { # <run id> -> $TMPD/jobs.<id>.json (an array of jobs); non-zero when unreadable
-  local out
-  out="$(_api "repos/$REPO/actions/runs/$1/jobs?filter=latest&per_page=100" 'if all(.[]; (.jobs | type) == "array") then [.[].jobs[]] else error("shape") end')" || return 1
-  printf '%s\n' "$out" > "$TMPD/jobs.$1.json"
+  [[ "${1:-}" =~ ^[0-9]+$ ]] || return 1
+  local pp out
+  for pp in 100 30; do
+    if out="$(_api "repos/$REPO/actions/runs/$1/jobs?filter=latest&per_page=$pp" 'if length > 0 and all(.[]; (.jobs | type) == "array" and all(.jobs[]; type == "object" and (.id | type) == "number" and (.name | type) == "string" and (.name | length) > 0)) then [.[].jobs[]] | unique_by(.id) else error("shape") end')" \
+      && printf '%s\n' "$out" > "$TMPD/jobs.$1.json"; then
+      return 0
+    fi
+  done
+  rm -f "$TMPD/jobs.$1.json"
+  return 1
 }
 _step() { # <run id> <step name>: that step's conclusions across the run's jobs, one per line
   jq -r --arg n "$2" '.[] | .steps[]? | select(.name == $n) | (.conclusion // "none")' "$TMPD/jobs.$1.json"
 }
+_job_log_fetch() { # <repo> <job id> <dest file> [<cb dir>]: bounded retry (3 attempts, 1s/2s backoff); non-zero if unreadable or empty
+  [[ -n "${1:-}" && "${2:-}" =~ ^[0-9]+$ && -n "${3:-}" ]] || return 1
+  local d f="$3" cb="${4:-}" errs
+  for d in 1 2 0; do
+    if [[ -n "$cb" ]]; then
+      errs=("$cb/"*.err)
+      if [[ -e "${errs[0]}" && "${#errs[@]}" -ge "${PAR:-8}" ]]; then return 1; fi
+    fi
+    if gh api --allow-escape-sequences "repos/$1/actions/jobs/$2/logs" > "$f" 2> /dev/null && [[ -s "$f" ]]; then
+      return 0
+    fi
+    rm -f "$f"
+    if [[ -n "$cb" ]]; then
+      errs=("$cb/"*.err)
+      if [[ -e "${errs[0]}" && "${#errs[@]}" -ge "${PAR:-8}" ]]; then return 1; fi
+    fi
+    if [[ "$d" != 0 && "${JFP_RETRY_SLEEP:-1}" != 0 ]]; then sleep "$d"; fi
+  done
+  return 1
+}
 _run_logs() { # <run id>: the logs of its concluded jobs, concatenated, in $TMPD/log.<id>; non-zero when any is unreadable
-  local id="$1" jid
+  [[ "${1:-}" =~ ^[0-9]+$ ]] || return 1
+  local id="$1" jid part
   [[ -s "$TMPD/jobs.$id.json" ]] || _jobs "$id" || return 1
   : > "$TMPD/log.$id"
   while read -r jid; do
-    [[ "$jid" =~ ^[0-9]+$ ]] || return 1
-    gh api --allow-escape-sequences "repos/$REPO/actions/jobs/$jid/logs" >> "$TMPD/log.$id" 2> /dev/null || return 1
+    [[ "$jid" =~ ^[0-9]+$ ]] || { rm -f "$TMPD/log.$id"; return 1; }
+    part="$TMPD/log.$id.$jid.tmp"
+    if ! _job_log_fetch "$REPO" "$jid" "$part"; then
+      rm -f "$part" "$TMPD/log.$id"
+      return 1
+    fi
+    cat "$part" >> "$TMPD/log.$id" || { rm -f "$part" "$TMPD/log.$id"; return 1; }
+    rm -f "$part"
   done < <(jq -r '.[] | select(.conclusion == "success" or .conclusion == "failure") | .id' "$TMPD/jobs.$id.json")
   return 0
 }
@@ -444,9 +481,10 @@ _emit3() { # "<ok|bad|unv> <evidence>"
 }
 
 # ── the rehearsal window ──────────────────────────────────────────────────────────────────────────────────────
-_reh_job() { # <repo> <job id> <tmp>: one log read -> <tmp>/rv/<id>.v "id<TAB>verdict<TAB>archive" or <id>.err
+_reh_job() { # <repo> <job id> <tmp>: one log read (bounded retry via _job_log_fetch) -> <tmp>/rv/<id>.v "id<TAB>verdict<TAB>archive" or <id>.err
+  [[ "${2:-}" =~ ^[0-9]+$ ]] || return 1
   local f="$3/rv/$2.log" v a
-  if ! gh api --allow-escape-sequences "repos/$1/actions/jobs/$2/logs" > "$f" 2> /dev/null || [[ ! -s "$f" ]]; then
+  if ! _job_log_fetch "$1" "$2" "$f" "$3/rv"; then
     : > "$3/rv/$2.err"; rm -f "$f"; return 0
   fi
   v="$(grep -aoE 'SKIP \(loud\): bastion-runcmd-rehearsal:|bastion-runcmd-rehearsal: (PASS|FAIL|SKIP|PARTIAL)' "$f" | tail -n 1)"
@@ -454,17 +492,28 @@ _reh_job() { # <repo> <job id> <tmp>: one log read -> <tmp>/rv/<id>.v "id<TAB>ve
   a="$(grep -ac 'with the archive probe failing' "$f")"
   printf '%s\t%s\t%s\n' "$2" "$v" "${a:-0}" > "$3/rv/$2.v"; rm -f "$f"
 }
-_reh_runs() { # <repo> <run id> <tmp>: the run's concluded rehearsal jobs -> <tmp>/rj/<id>, or <id>.err
-  local raw
-  if raw="$(gh api --paginate "repos/$1/actions/runs/$2/jobs?filter=all&per_page=100" 2> /dev/null)" && [[ -n "${raw//[[:space:]]/}" ]] \
-    && jq -rs 'if all(.[]; (.jobs | type) == "array") then .[].jobs[] | select(.name | test("bastion-boot-rehearsal"))
-        | select(.conclusion == "success" or .conclusion == "failure") | [.run_id, .id, .started_at, .completed_at, .conclusion] | @tsv
-      else error("shape") end' <<< "$raw" > "$3/rj/$2" 2> /dev/null; then
-    return 0
-  fi
+_reh_runs() { # <repo> <run id> <tmp>: the run's concluded rehearsal jobs (3 rounds 1s/2s, per_page 100->30) -> <tmp>/rj/<id>, or <id>.err
+  [[ "${2:-}" =~ ^[0-9]+$ ]] || return 1
+  local d pp raw errs
+  for d in 1 2 0; do
+    errs=("$3/rj/"*.err)
+    if [[ -e "${errs[0]}" && "${#errs[@]}" -ge "${PAR:-8}" ]]; then break; fi
+    for pp in 100 30; do
+      if raw="$(gh api --paginate "repos/$1/actions/runs/$2/jobs?filter=all&per_page=$pp" 2> /dev/null)" && [[ "$raw" =~ [^[:space:]] ]] \
+        && jq -rs 'if length > 0 and all(.[]; (.jobs | type) == "array" and all(.jobs[]; type == "object" and (.id | type) == "number" and (.run_id | type) == "number")) then .[].jobs[] | select(.name | test("bastion-boot-rehearsal"))
+            | select(.conclusion == "success" or .conclusion == "failure") | [.run_id, .id, .started_at, .completed_at, .conclusion] | @tsv
+          else error("shape") end' <<< "$raw" > "$3/rj/$2.tmp" 2> /dev/null; then
+        mv "$3/rj/$2.tmp" "$3/rj/$2" && return 0
+      fi
+    done
+    rm -f "$3/rj/$2.tmp"
+    errs=("$3/rj/"*.err)
+    if [[ -e "${errs[0]}" && "${#errs[@]}" -ge "${PAR:-8}" ]]; then break; fi
+    if [[ "$d" != 0 && "${JFP_RETRY_SLEEP:-1}" != 0 ]]; then sleep "$d"; fi
+  done
+  rm -f "$3/rj/$2" "$3/rj/$2.tmp"
   : > "$3/rj/$2.err"
 }
-export -f _reh_job _reh_runs
 REH=""; REH_OUT=""
 _reh_load() { # sets REH (ok or err:<why>) and REH_OUT (the metrics line); once per run
   [[ -n "$REH" ]] && return 0
@@ -487,11 +536,14 @@ _reh_load() { # sets REH (ok or err:<why>) and REH_OUT (the metrics line); once 
   sort -u -o "$ids" "$ids"
   grep -q . "$ids" || { REH="err:no runs in the window"; return 0; }
   awk -F'\t' '!(NF == 3 && $1 ~ /^[0-9]+$/ && $2 ~ /^[a-z_]+$/ && $3 != "") { b = 1 } END { exit !b }' "$ids" && { REH="err:a run row is malformed"; return 0; }
-  cut -f1 "$ids" | sort -u | xargs -P "$PAR" -I{} bash -c '_reh_runs "$1" "$2" "$3"' _ "$REPO" {} "$TMPD"
+  ( export PAR JFP_RETRY_SLEEP && export -f _reh_runs && cut -f1 "$ids" | sort -u | xargs -P "$PAR" -I{} bash -c '_reh_runs "$1" "$2" "$3"' _ "$REPO" {} "$TMPD" ) \
+    || { REH="err:the rehearsal run-jobs worker pool failed"; return 0; }
   if compgen -G "$TMPD/rj/*.err" > /dev/null; then REH="err:the jobs of $(find "$TMPD/rj" -name '*.err' | wc -l | tr -d ' ') run(s) are unreadable"; return 0; fi
-  find "$TMPD/rj" -type f -exec cat {} + 2> /dev/null | awk -F'\t' 'NF == 5 && !seen[$1 FS $3]++' > "$TMPD/reh.jobs"
+  find "$TMPD/rj" -maxdepth 1 -type f ! -name '*.tmp' ! -name '*.err' -exec cat {} + 2> /dev/null | awk -F'\t' 'NF == 5 && !seen[$1 FS $3]++' > "$TMPD/reh.jobs"
   [[ -s "$TMPD/reh.jobs" ]] || { REH="err:no bastion-boot-rehearsal executions in the window"; return 0; }
-  cut -f2 "$TMPD/reh.jobs" | xargs -P "$PAR" -I{} bash -c '_reh_job "$1" "$2" "$3"' _ "$REPO" {} "$TMPD"
+  awk -F'\t' '!(NF == 5 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/) { b = 1 } END { exit !b }' "$TMPD/reh.jobs" && { REH="err:a rehearsal job row is malformed"; return 0; }
+  ( export PAR JFP_RETRY_SLEEP && export -f _job_log_fetch _reh_job && cut -f2 "$TMPD/reh.jobs" | xargs -P "$PAR" -I{} bash -c '_reh_job "$1" "$2" "$3"' _ "$REPO" {} "$TMPD" ) \
+    || { REH="err:the rehearsal job-logs worker pool failed"; return 0; }
   if compgen -G "$TMPD/rv/*.err" > /dev/null; then REH="err:$(find "$TMPD/rv" -name '*.err' | wc -l | tr -d ' ') job log(s) are unreadable"; return 0; fi
   REH_OUT="$(python3 -I - "$TMPD/reh.jobs" "$TMPD/rv" "$WINDOW_START" "$EPISODE_MAX_S" "$ids" 2> /dev/null <<'PY'
 import datetime, os, sys
@@ -1340,34 +1392,73 @@ it_guard2_green() {
   _green "$JB2" J-b2 || return
   ok "J-b2 pr=$JB2 head $(_prf "$JB2" .headRefOid | cut -c1-10) $GREEN_S"
 }
-# P2 zero-pending-drift (Ruled by CTO agent, 2026-12-13, T1-amended): prove zero pending drift on the
-# per-merge push-apply surface (both allow-list plan steps in apply-web-platform-infra.yml), bounded by 24 h
-# freshness and infra-path commit parity against main's tip.
+# P2 zero-pending-drift (Ruled by CTO agent, 2026-12-13, T1-amended + Fork-2): prove zero pending drift on the
+# per-merge/manual-rerun allow-list apply surface (apply-web-platform-infra.yml `apply` job), bounded by 24 h
+# freshness and infra-path commit parity against main's tip. Accepts push or manual-rerun workflow_dispatch;
+# skips read-only entrypoint_audit dispatches and fails closed (bad) on any intervening mutating non-apply dispatch.
 it_zero_drift() {
-  local a aid acon asha aup s c plan_n nc_n ep_up now age rc=0
-  a="$(_latest_concluded apply-web-platform-infra.yml 'branch=main&event=push&status=completed')" || { unv "push-apply runs unreadable"; return; }
-  [[ -n "$a" ]] || { unv "no concluded (non-cancelled) push-apply run on main"; return; }
-  IFS=$'\t' read -r aid _ acon asha aup <<< "$a"
-  [[ "$aid" =~ ^[0-9]+$ ]] || { unv "push-apply run id unreadable"; return; }
-  [[ "$acon" == success ]] || { bad "push-apply run=$aid sha=${asha:0:10} conclusion=$acon"; return; }
-  _jobs "$aid" || { unv "push-apply run=$aid jobs unreadable"; return; }
+  local runs rid rev rcon rsha rup aid="" aev="" acon="" asha="" aup=""
+  local skip_ok apply_ok bad_jobs s c plan_n nc_n ep_up now age rc=0
+  runs="$(_api1 "repos/$REPO/actions/workflows/apply-web-platform-infra.yml/runs?branch=main&status=completed&per_page=20" \
+    "$RUNS_Q | map(select((.head_repository.full_name // \"\") == \"$REPO\" and (.head_branch // \"\") == \"main\" and ((.event == \"push\" and .conclusion != \"cancelled\" and .conclusion != \"skipped\") or (.event == \"workflow_dispatch\" and .conclusion != \"skipped\")))) | sort_by(.updated_at // .created_at // \"\") | reverse | .[] | [.id, .event, (if (.conclusion // \"\") == \"\" then \"none\" else .conclusion end), (if (.head_sha // \"\") == \"\" then \"none\" else .head_sha end), (.updated_at // \"\")] | @tsv")" \
+    || { unv "apply-web-platform-infra runs unreadable"; return; }
+  [[ -n "$runs" ]] || { unv "no concluded (non-cancelled) push or dispatch apply run on main"; return; }
+  while IFS=$'\t' read -r rid rev rcon rsha rup; do
+    [[ -n "$rid" ]] || continue
+    [[ "$rid" =~ ^[0-9]+$ ]] || { unv "apply-web-platform-infra run id unreadable"; return; }
+    _epoch "$rup" > /dev/null || { unv "apply-web-platform-infra run=$rid updated_at=$rup unreadable"; return; }
+    if [[ "$rev" == push ]]; then
+      aid="$rid"; aev="$rev"; acon="$rcon"; asha="$rsha"; aup="$rup"
+      break
+    fi
+    _jobs "$rid" || { unv "apply-web-platform-infra dispatch run=$rid jobs unreadable"; return; }
+    # Skip ONLY a strictly read-only entrypoint_audit dispatch: run succeeded, entrypoint_audit actually ran and
+    # succeeded, preflight (if present) succeeded, and EVERY other job (including apply) was strictly skipped.
+    skip_ok="$(jq -r '
+      if any(.[]; .name == "entrypoint_audit" and .conclusion == "success")
+        and all(.[]; (.name == "entrypoint_audit" and .conclusion == "success")
+          or (.name == "preflight" and .conclusion == "success")
+          or (.name != "preflight" and .name != "entrypoint_audit" and .conclusion == "skipped"))
+      then "yes" else "no" end' "$TMPD/jobs.$rid.json" 2> /dev/null)" \
+      || { unv "apply-web-platform-infra dispatch run=$rid jobs undecodable"; return; }
+    if [[ "$rcon" == success && "$skip_ok" == yes ]]; then
+      continue
+    fi
+    # Select a manual-rerun dispatch when the apply job ran (not skipped) and no other mutating target ran.
+    apply_ok="$(jq -r '
+      if any(.[]; .name == "apply" and .conclusion != "skipped")
+        and all(.[]; .name == "apply" or .name == "preflight" or .name == "notify-apply-failure" or .conclusion == "skipped")
+      then "yes" else "no" end' "$TMPD/jobs.$rid.json" 2> /dev/null)" \
+      || { unv "apply-web-platform-infra dispatch run=$rid jobs undecodable"; return; }
+    if [[ "$apply_ok" == yes ]]; then
+      aid="$rid"; aev="$rev"; acon="$rcon"; asha="$rsha"; aup="$rup"
+      break
+    fi
+    bad_jobs="$(jq -r '[.[] | select(.conclusion != "skipped") | "\(.name)=\(.conclusion // "none")"] | join(",")' "$TMPD/jobs.$rid.json" 2> /dev/null)" \
+      || { unv "apply-web-platform-infra dispatch run=$rid jobs undecodable"; return; }
+    bad "apply-web-platform-infra dispatch run=$rid conclusion=$rcon non-apply jobs (${bad_jobs:-none}), rerun manual-rerun to verify zero drift"
+    return
+  done <<< "$runs"
+  [[ -n "$aid" ]] || { unv "no concluded push or manual-rerun apply run in newest 20 main runs (only read-only dispatches)"; return; }
+  [[ "$acon" == success ]] || { bad "apply run=$aid event=$aev sha=${asha:0:10} conclusion=$acon"; return; }
+  [[ -s "$TMPD/jobs.$aid.json" ]] || _jobs "$aid" || { unv "apply run=$aid event=$aev jobs unreadable"; return; }
   for s in "$PLAN_NON_SSH" "$TUNNEL_WRITE" "$SSH_STAGE"; do
     c="$(_step "$aid" "$s" | tr '\n' ' ')"; c="${c% }"
-    [[ "$c" == success ]] || { bad "push-apply run=$aid sha=${asha:0:10} step ($s)=${c:-absent}"; return; }
+    [[ "$c" == success ]] || { bad "apply run=$aid event=$aev sha=${asha:0:10} step ($s)=${c:-absent}"; return; }
   done
-  _run_logs "$aid" || { unv "push-apply run=$aid logs unreadable"; return; }
+  _run_logs "$aid" || { unv "apply run=$aid event=$aev logs unreadable"; return; }
   plan_n="$(sed -E $'s/\x1b\\[[0-9;?]*[A-Za-z]//g' "$TMPD/log.$aid" | tr -d '\r' | grep -acE "${LOG_TS}Plan: [0-9]+ to add, [0-9]+ to change, [0-9]+ to destroy\\.\$" || true)"
   nc_n="$(sed -E $'s/\x1b\\[[0-9;?]*[A-Za-z]//g' "$TMPD/log.$aid" | tr -d '\r' | grep -acE "${LOG_TS}No changes\\. Your infrastructure matches the configuration\\.\$" || true)"
-  [[ "$plan_n" == 0 ]] || { bad "push-apply run=$aid sha=${asha:0:10} planned changes (plan_lines=$plan_n no_changes=$nc_n)"; return; }
-  [[ "$nc_n" == 2 ]] || { bad "push-apply run=$aid sha=${asha:0:10} expected 2 No changes lines, got $nc_n"; return; }
-  ep_up="$(_epoch "$aup")" || { unv "push-apply run=$aid updated_at=$aup unreadable"; return; }
+  [[ "$plan_n" == 0 ]] || { bad "apply run=$aid event=$aev sha=${asha:0:10} planned changes (plan_lines=$plan_n no_changes=$nc_n)"; return; }
+  [[ "$nc_n" == 2 ]] || { bad "apply run=$aid event=$aev sha=${asha:0:10} expected 2 No changes lines, got $nc_n"; return; }
+  ep_up="$(_epoch "$aup")" || { unv "apply run=$aid event=$aev updated_at=$aup unreadable"; return; }
   now="$(_now)"
   age=$(( now - ep_up ))
-  [[ "$age" -ge -60 ]] || { unv "push-apply run=$aid updated_at=$aup is in the future (age_s=$age)"; return; }
-  [[ "$age" -le 86400 ]] || { bad "push-apply run=$aid sha=${asha:0:10} is stale (age_s=$age exceeds 86400, updated=$aup)"; return; }
+  [[ "$age" -ge -60 ]] || { unv "apply run=$aid event=$aev updated_at=$aup is in the future (age_s=$age)"; return; }
+  [[ "$age" -le 86400 ]] || { bad "apply run=$aid event=$aev sha=${asha:0:10} is stale (age_s=$age exceeds 86400, updated=$aup)"; return; }
   _main_load; [[ "${MAIN_ST%% *}" == ok ]] || { _emit3 "$MAIN_ST"; return; }
-  [[ "$asha" =~ ^[0-9a-f]{40}$ ]] || { unv "push-apply run=$aid sha=${asha:-none} is not a 40-hex commit sha"; return; }
-  _have "$asha" || { unv "push-apply run=$aid sha=${asha:0:10} is not in the local clone (git fetch origin main)"; return; }
+  [[ "$asha" =~ ^[0-9a-f]{40}$ ]] || { unv "apply run=$aid event=$aev sha=${asha:-none} is not a 40-hex commit sha"; return; }
+  _have "$asha" || { unv "apply run=$aid event=$aev sha=${asha:0:10} is not in the local clone (git fetch origin main)"; return; }
   git -C "$ROOT" diff --quiet "$asha" "$MAIN_SHA" -- \
     apps/web-platform/infra \
     .github/workflows/apply-web-platform-infra.yml \
@@ -1378,11 +1469,11 @@ it_zero_drift() {
     ':(exclude)apps/web-platform/infra/git-data-root-key' \
     ':(exclude)apps/web-platform/infra/lb-staging' 2> /dev/null || rc=$?
   if [[ "$rc" == 0 ]]; then
-    ok "push-apply run=$aid sha=${asha:0:10} age_s=$age no_changes=2 plan_lines=0 infra-parity main=${MAIN_SHA:0:10}"
+    ok "apply run=$aid event=$aev sha=${asha:0:10} age_s=$age no_changes=2 plan_lines=0 infra-parity main=${MAIN_SHA:0:10}"
   elif [[ "$rc" == 1 ]]; then
-    bad "push-apply run=$aid sha=${asha:0:10} predates infra diff to main=${MAIN_SHA:0:10}"
+    bad "apply run=$aid event=$aev sha=${asha:0:10} predates infra diff to main=${MAIN_SHA:0:10}"
   else
-    unv "git diff failed (rc=$rc) comparing push-apply sha=${asha:0:10} to main=${MAIN_SHA:0:10}"
+    unv "git diff failed (rc=$rc) comparing apply run=$aid sha=${asha:0:10} to main=${MAIN_SHA:0:10}"
   fi
 }
 it_c2_refusal_cited() {

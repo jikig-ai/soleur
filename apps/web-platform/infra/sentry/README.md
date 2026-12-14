@@ -2,8 +2,8 @@
 
 Manages Sentry-hosted infrastructure for `app.soleur.ai`:
 
-- **60 `sentry_alert` rules** (60 alert rules total) — #7650 Phase 2, #7985 Phase 3.4, #8451, #8505, #8630, #8719, #8572, #6428, #9176, #8609, #6129, #9299, #6931, #9823, #8211, #10455, #10548, #9545, #4672, #10914, #12011, #10479, #13366, #13620. 58 are
-  fully Terraform-owned (57 of the 59 `sentry_alert` blocks in `issue-alerts.tf`, the other two being the frozen pair below, plus `cron-monitor-failure` in
+- **62 `sentry_alert` rules** (62 alert rules total) — #7650 Phase 2, #7985 Phase 3.4, #8451, #8505, #8630, #8719, #8572, #6428, #9176, #8609, #6129, #9299, #6931, #9823, #8211, #10455, #10548, #9545, #4672, #10914, #12011, #10479, #13366, #13620, #13891, #13980. 60 are
+  fully Terraform-owned (59 of the 61 `sentry_alert` blocks in `issue-alerts.tf`, the other two being the frozen pair below, plus `cron-monitor-failure` in
   `cron-monitor-alerts.tf`): `ignore_changes = [environment]` only, real
   `trigger_conditions` and `action_filters`, read through the non-deprecated
   `organizations/{org}/workflows/` endpoint. A new rule takes an UNUSED `frequency_minutes`
@@ -436,6 +436,33 @@ the issue closes on `scripts/sentry-alert-live-fidelity.sh` PASS against the liv
 `sentry-alert-live-fidelity.sh` compares rule config only and fires nothing; the owner-gated no-SSH procedure that proves
 delivery (one synthetic event, the rule's `lastTriggered`, a named human confirming the email) is in the git-data runbook
 (`knowledge-base/engineering/operations/runbooks/git-data-luks-cutover-5274.md`, "Proving delivery with a forced event").
+
+### Git-data store unavailable paging (#13891)
+
+`git-data-unavailable` in `issue-alerts.tf` emails on `op` in `git-data-unavailable,git-data-store-tip-rescued`
+with an empty trigger group (`trigger_conditions = []`; Sentry refuses `event_frequency_count` as a trigger, #13559)
+and `frequency_minutes = 180`. Every matching event is eligible and the first one pages at once, but the rule sends
+at most one email per op issue per 3 h. Events from other users inside that window do not page, so on every page read
+the tag values (`scripts/sentry-issue.sh --tag-values <issue> user_id_hash`) to find everyone hit. The emitter is
+`server/git-data-availability.ts`. It pages on a classified unavailability: one message-path event when a
+host-only marker stays after a failure (the overlay fetch failed, so the user's session started without their latest
+saved project history, or the session-end save did not complete), pin faults excepted. The `overlay-pending` marker
+written before each overlay fetch is not paged by itself. Three `git-data-unavailable` triggers (all `reason=other`)
+fire while the store is up, because the tree is still stale for that user: a fresh clone found more than 256 rescue
+heads in the store and fetched none (companion warn `git-data rescue heads over cap`, op
+`git-data-rescue-heads-over-cap`, with the page's `user_id_hash`); the fresh clone's rescue-heads fetch failed
+(`feature:git-data-client op:git-data-rescue-heads-fetch`); a session-end save found more than 256 store-only heads
+and fetched none (`feature:worktree_lease op:git_data_store_heads_over_cap`). Two more fire with the store up: a
+push backlog (a save with more than 1024 differing refs sent the first 1024; `feature:worktree_lease
+op:git_data_push_backlog`) and a session-end membership check that could not answer (`feature:git-data-authz
+op:write-deny`, `extra.reason=indeterminate`). Do not send those testers the outage message. It also pages on store-tip rescues (`git-data-store-tip-rescued`, at most once per 3 h like every op): at the session-end pre-push check
+(`phase=session_end`), and when a fresh clone kept a non-descendant store tip on a rescue branch
+(`phase=session_start`). The message is static per op; `phase`, `user_id_hash` and (on `git-data-unavailable`
+only) `reason` are tags, so each op is one Sentry issue; the rescue carries its `count` in `extra`. Find the testers
+with `scripts/sentry-issue.sh --tag-values <issue> user_id_hash` and
+`apps/web-platform/scripts/hash-user-id.ts --sentry-tag <uuid>`, message them with
+`knowledge-base/support/templates/git-data-unavailable-tester-message.md`, and hold redeploys per the git-data runbook.
+`test/sentry-git-data-unavailable-alert-op-contract.test.ts` holds the rule to the emitter's exported ops.
 
 ## Audit
 

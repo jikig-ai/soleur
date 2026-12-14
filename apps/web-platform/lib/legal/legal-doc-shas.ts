@@ -1,31 +1,31 @@
 /**
- * SHA-256 hashes of each legal document's canonical source file. These
- * are compared at build/CI time by `apps/web-platform/scripts/check-tc-document-sha.sh` to
- * detect content changes that require a TC_VERSION bump assessment.
+ * SHA-256 hashes of the non-T&C legal documents in `docs/legal/` (T&C itself
+ * is pinned in `tc-version.ts`).
  *
- * When you edit a legal document (docs/legal/*.md), regenerate the hash:
- *   sha256sum docs/legal/<doc>.md
- * and update the corresponding entry here in the same commit.
+ * CI (`apps/web-platform/scripts/check-tc-document-sha.sh`) checks every entry
+ * against the corresponding file in `docs/legal/`. Whenever a legal document
+ * changes, update its SHA here in the same PR and note the `TC_VERSION` bump
+ * assessment (`knowledge-base/legal/tc-version-bump-policy.md`) in the PR body.
  *
- * The hash is computed on the file's raw bytes (UTF-8) including
- * frontmatter, whitespace, and trailing newlines.
+ * Mirrors `apps/web-platform/lib/legal/tc-version.ts` (`TC_DOCUMENT_SHA`),
+ * addressing #2421 (same drift class that #2306 closed for T&C).
  */
 export const LEGAL_DOC_SHAS: Readonly<Record<string, string>> = {
   "acceptable-use-policy":
-    "b38d30f8b6c4be3e57ebc7396ee5a07f2abb4d953afc2cdb506f2e879f6dd4d8",
+    "c7991f4fa1af3d0fb0f7a587e4936a92abbd5e48090a2c27c6c38f353453c22e",
 
   "cookie-policy":
-    "ff889cbc7937d207374781dca15894292d1f6eaf63c66e6b6f1575f653c4e3c5",
+    "9dcd4aab3687129716f09a4881648b4423e4e865dc509ee41d3df1ad641da051",
   "corporate-cla":
     "03cbf51b1543cdb3699ec71fbfa2946ff28d264ef574ae7252eac17b89ab6bad",
   "data-protection-disclosure":
-    "4439adda3513b0a3d84aaffaa01c7a7c90be4309285cd823af8198d640e27a5c",
+    "1e58f2639ff6504a419d4880f4bc6be61cb6b56c73cc180479e8b11e97dac7d0",
   "disclaimer":
-    "19c9069f166d17c179e91e9747d816d25de81156e74752cf1d67ee210f3935d6",
+    "a316915e0527cdbf99055a221767fca609b3bc63266687f8a9c95a494b072924",
   "gdpr-policy":
-    "bfde443ff19cbdd9e06b42e39f81feb86942c8f8045994ca6a4d23e878fb11de",
+    "6548a438b009c518a8654e866d4a841160469a695f01b84e7529f012dd6935c2",
   "individual-cla":
     "5694ade1ea93d53b1aef2ad5867308750f8725eda016634db9e4312352f7008b",
   "privacy-policy":
-    "fcc68add56c28bc0ded04604075691116c63fcdd4c5085aa2be599427d3be7bb",
+    "24408b22be7bdf0611e06c4fdd59ec16a45b966b399e40bb43e7b332149c822a",
 };

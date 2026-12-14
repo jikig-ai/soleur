@@ -14,7 +14,7 @@ export default function (eleventyConfig) {
     metadata: {
       language: "en",
       title: "Soleur Blog",
-      subtitle: "Insights on agentic engineering and company-as-a-service",
+      subtitle: "Insights on AI engineering for non-technical SaaS founders",
       base: "https://soleur.ai/",
       author: {
         name: "Soleur",
@@ -62,6 +62,8 @@ export default function (eleventyConfig) {
 
   // Passthrough static assets -- paths relative to project root, mapped to output
   eleventyConfig.addPassthroughCopy({ [`${INPUT}/css`]: "css" });
+  // Progressive-enhancement scripts (apply-form.js). script-src 'self' already allows them; no CSP hash needed.
+  eleventyConfig.addPassthroughCopy({ [`${INPUT}/js`]: "js" });
   eleventyConfig.addPassthroughCopy({ [`${INPUT}/fonts`]: "fonts" });
   eleventyConfig.addPassthroughCopy({ [`${INPUT}/images`]: "images" });
   eleventyConfig.addPassthroughCopy({ [`${INPUT}/screenshots`]: "screenshots" });

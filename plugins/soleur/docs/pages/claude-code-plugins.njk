@@ -20,6 +20,10 @@ ogImage: "blog/og-best-claude-code-plugins-2026.png"
 
   <div class="content-page-body">
 
+  <div class="callout">
+    <strong>Running a SaaS without a developer?</strong> This guide is for developers. The self-hosted Soleur plugin it mentions is the developer path. Founders who want Soleur to handle their engineering can apply to the Beta Tester program for the AI Engineering Department, where an AI CTO ships, fixes and maintains your SaaS and you approve every production release through a pull request in your own GitHub repository. <a href="/pricing/#apply">Apply as a Beta Tester &rarr;</a>
+  </div>
+
   <p><strong>A Claude Code plugin is a distributable bundle that can contain commands, agents, skills, hooks, and MCP server configuration, installed as a single versioned unit and shared across a team through a marketplace.</strong> Plugins are how a capability set moves from one developer's machine to an entire team in one command. The ecosystem has grown fast: the <a href="https://github.com/anthropics/claude-plugins-official" rel="noopener noreferrer">official Anthropic marketplace</a> hosts 100-plus reviewed plugins, and the community directory <a href="https://claudemarketplaces.com/" rel="noopener noreferrer">claudemarketplaces.com</a> tracks 6,700-plus skills, 840-plus MCP servers, and 2,500-plus marketplaces as of mid-2026.</p>
 
   <p>The problem is no longer finding plugins. It is knowing which ones earn the context-window space they consume at every session start, and understanding how the three primitives -- plugins, skills, and MCP servers -- actually relate. This guide covers all of it: the definition, the ecosystem in 2026, the anatomy of a plugin, why one well-built plugin can beat a dozen, how to evaluate before you install, a short-list of extensions worth keeping, and the FAQ.</p>
@@ -102,7 +106,7 @@ ogImage: "blog/og-best-claude-code-plugins-2026.png"
 
   <p>The instinct with a thousand plugins available is to install many. The better instinct is to install few that compound. Each plugin costs context budget at every session start, and that cost is not theoretical -- it compresses the project context the model can actually hold. A dozen single-purpose plugins that do not share state will collectively consume more context than they return in capability.</p>
 
-  <p>The alternative is a plugin built as an organization rather than a feature. Soleur is the reference example: it ships {{ stats.agents }} agents and {{ stats.skills }} skills across {{ stats.departments }} departments, plus the MCP configuration its agents rely on, as one install. The agents share a compounding <a href="{{ site.url }}/glossary/#knowledge-base">knowledge base</a>, so the capability is not the sum of the parts -- it is the parts plus the memory between them. This is the discipline of <a href="{{ site.url }}/agentic-engineering/">agentic engineering</a> applied to plugin design, and the broader category it enables is <a href="{{ site.url }}/company-as-a-service/">Company-as-a-Service</a>.</p>
+  <p>The alternative is a plugin built as an organization rather than a feature. The self-hosted Soleur plugin is the reference example: it ships {{ stats.agents }} agents and {{ stats.skills }} skills, plus the MCP configuration its agents rely on, as one install. The agents share a compounding <a href="{{ site.url }}/glossary/#knowledge-base">knowledge base</a>, so the capability is not the sum of the parts -- it is the parts plus the memory between them. This is the discipline of <a href="{{ site.url }}/agentic-engineering/">agentic engineering</a> applied to plugin design.</p>
 
   <h2>How to Evaluate a Plugin Before Installing</h2>
 
@@ -132,11 +136,13 @@ ogImage: "blog/og-best-claude-code-plugins-2026.png"
 
   <h2>Where Soleur Fits</h2>
 
-  <p>Soleur is a Claude Code plugin -- installed the same one-command way as any other, and it also ships for Grok Build, Codex, Devin CLI, and OpenCode. What makes it different is scope: most plugins add a workflow, while Soleur adds an organization. It is the right choice when the goal is not "make my coding faster" but "run the other 70% of my company -- marketing, legal, finance, operations -- with the same leverage AI already brought to code." For founders whose problem is engineering velocity alone, a lighter plugin is the better fit, and this guide is written to help you tell the difference.</p>
+  <p>The self-hosted Soleur plugin is a Claude Code plugin -- installed the same one-command way as any other, and it also ships for Grok Build, Codex, Devin CLI, and OpenCode. It is free and source-available under BSL 1.1 (each release converts to Apache-2.0 four years after it ships), and you pay your own model usage. What makes it different is scope: most plugins add a workflow, while Soleur adds a set of specialist agents that share one knowledge base, from code review and architecture to marketing, legal and finance. For developers whose problem is engineering velocity alone, a lighter plugin may be the better fit, and this guide is written to help you tell the difference.</p>
+
+  <p>The plugin is the developer path. If you run a SaaS and do not have a developer, Soleur is also your AI Engineering Department: the technical co-founder you never had to hire, in a hand-picked beta with human review by the Soleur team. <a href="/pricing/#apply">Apply as a Beta Tester</a>.</p>
 
   <h2>Install and Try It</h2>
 
-  <p>Plugins install from a marketplace in one command. To see what a full organization-layer plugin feels like, install Soleur and run a real task through its <a href="{{ site.url }}/agents/">agents</a> and <a href="{{ site.url }}/skills/">skills</a>.</p>
+  <p>Plugins install from a marketplace in one command. To see what an organization-layer plugin feels like, install the self-hosted Soleur plugin and run a real task through its <a href="{{ site.url }}/agents/">agents</a> and <a href="{{ site.url }}/skills/">skills</a>.</p>
 
   <pre><code>claude plugin marketplace add jikig-ai/soleur-marketplace
 claude plugin install soleur@soleur-marketplace</code></pre>
@@ -154,7 +160,7 @@ claude plugin install soleur@soleur-marketplace</code></pre>
     </details>
     <details class="faq-item">
       <summary class="faq-question">Are Claude Code plugins free?</summary>
-      <p class="faq-answer">Plugins themselves are typically free and open source, installed from marketplaces at no cost. What can carry a cost is the underlying service an MCP server connects to, or a commercial platform distributed as a plugin. Soleur ships as a plugin and is source-available; the official Anthropic marketplace and community directories list free plugins.</p>
+      <p class="faq-answer">Plugins themselves are typically free and open source, installed from marketplaces at no cost. What can carry a cost is the underlying service an MCP server connects to, or a commercial platform distributed as a plugin. The self-hosted Soleur plugin is free and source-available under BSL 1.1, and you pay your own model usage; the official Anthropic marketplace and community directories list free plugins.</p>
     </details>
     <details class="faq-item">
       <summary class="faq-question">How do I install a Claude Code plugin?</summary>
@@ -234,7 +240,7 @@ claude plugin install soleur@soleur-marketplace</code></pre>
       "name": "Are Claude Code plugins free?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Plugins themselves are typically free and open source, installed from marketplaces at no cost. What can carry a cost is the underlying service an MCP server connects to, or a commercial platform distributed as a plugin. Soleur ships as a plugin and is source-available; the official Anthropic marketplace and community directories list free plugins."
+        "text": "Plugins themselves are typically free and open source, installed from marketplaces at no cost. What can carry a cost is the underlying service an MCP server connects to, or a commercial platform distributed as a plugin. The self-hosted Soleur plugin is free and source-available under BSL 1.1, and you pay your own model usage; the official Anthropic marketplace and community directories list free plugins."
       }
     },
     {

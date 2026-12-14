@@ -4634,6 +4634,10 @@ describe("github_repository_environment declares a non-empty reviewers.users (DP
     // deploy-trigger consumers it will admit run with no human in the loop);
     // a reviewers block would deadlock them, exactly like release_publish.
     "deploy_channel",
+    // #10582 — the ssh-bridge carrier (G1b). Unattended from birth by design for
+    // read-only/probe SSH bridge callers (jump-dial-probe, workspaces-luks-verify,
+    // preflight, dry-run); a reviewers block would deadlock them.
+    "ssh_bridge",
   ]);
 
   test("every cutover-gate environment in the infra root gates on ≥1 reviewer", () => {
@@ -4691,6 +4695,9 @@ describe("github_repository_environment declares a non-empty reviewers.users (DP
     // the same reason as release_publish: deleting deploy-channel-environment.tf
     // would silently drop the ratchet member with the suite still green.
     expect(names).toContain("deploy_channel");
+    // (#10582) The reviewer-less ssh-bridge carrier must be IN the population —
+    // deleting ssh-bridge-environment.tf would silently drop the ratchet member.
+    expect(names).toContain("ssh_bridge");
     // (#11923) The rotation-approval environment must be IN the population — its
     // ratchet membership is only load-bearing if the extractor actually sees it.
     expect(names).toContain("key_rotate_approval");

@@ -4298,9 +4298,60 @@ worktrees_luks_canary_check() {
 # WORKTREE_HOST_ROOT via one-shot single-line root helper container. No mktemp (see WHY NO mktemp).
 #   single <gen>: deletes ONLY <gen> (canary rollback / production_start_failed).
 #   except <prod_gen>: deletes every generation-shaped child (first-boot|canary-*|prod-*) except
-#     <prod_gen> (post-swap cleanup after prod confirmed running).
+#     <prod_gen> (post-swap cleanup after prod confirmed running). The app container mounts
+#     <gen>/worktrees as its WORKTREE_ROOT, so markers live at
+#     <gen>/worktrees/.soleur-markers/<ws lowercased>/backup-pending-<hash> (server/git-data-markers.ts;
+#     test/ci-deploy-marker-literal-parity.test.ts pins these literals to the TS constants).
+#     A generation holding a backup-pending marker is RETAINED, narrowed to a KEEP list (#13975 D1,
+#     CTO R4 + CLO M1): only <gen>/worktrees/<ws> and <gen>/worktrees/.soleur-markers/<ws> of each
+#     marked ws stay. Everything else in it goes (all of <gen>/claude, every other working copy and
+#     marker dir, every .dsar-export-*, the .erased tombstones) and is counted as pruned_count. A ws
+#     whose marker dir is a symlink, not a directory, unreadable or unstatable (per-ws probe error)
+#     is kept (fail closed), and so is a working copy that is a symlink. A generation whose
+#     worktrees / .soleur-markers path is a symlink, not a directory, unreadable, or whose absence
+#     cannot be confirmed by listing its parent, is probe_failed (CLO G1): every working copy and
+#     .soleur-markers stay whole except tombstoned workspaces (see Erasure below; fail closed: never
+#     delete a working copy on a probe that could not read), but every other top-level entry of the generation (all of <gen>/claude) is deleted, and
+#     so is every .dsar-export-* in <gen>/worktrees when that is a non-symlink directory the reap can
+#     list. Each deletion counts in pruned_count.
+#     Every delete, in every arm and in single mode, goes through the del helper: a failed rm
+#     (EIO, EBUSY, EROFS) never aborts the set -eu script. It stops further deletion in THAT
+#     generation, keeps it retained with reason delete_failed (whatever the delete left), and the
+#     pass over the others continues. The marked/ws_probe_failed arm lists the generation first
+#     (CLO H2 C2): if it cannot, nothing is removed from it. delete_failed_count (container summary,
+#     WORKTREES_REAP line and the generation_retained_backup_pending detail) counts: each failed
+#     delete (any mode); each generation that cannot be listed (probe_failed or
+#     marked/ws_probe_failed); in a probe_failed generation, a real (non-symlink) worktrees or
+#     .soleur-markers directory that cannot be listed, or one its parent lists but stat cannot see
+#     (its tombstone stage was skipped; a symlink or non-directory is not counted); each .erased that
+#     cannot be listed; a refused or failed tombstone write-ahead; a failed drop of a carried hash.
+#     Erasure (CLO M2): writeWorkspaceErasureTombstone (server/git-data-markers.ts) leaves
+#     <WORKTREE_ROOT>/.soleur-markers/.erased/<sha256 hex of the lowercased ws id> when a workspace
+#     is erased. Tombstones are collected from EVERY generation (the active one included) first; any
+#     retained <ws> (and its marker dir) whose sha256(lowercased name) matches is deleted, marker or
+#     not, in probe_failed generations too. A generation whose .erased cannot be listed is kept as
+#     probe_failed (its tombstones are unknown, so no working copy of it is touched; its claude goes).
+#     Tombstone write-ahead (CLO ruling H2 C1, CTO esc2 J1-J3): the pass consumes the tombstones it
+#     collects (they go with their generation), so BEFORE the deletion loop it writes every collected
+#     hash missing from the ACTIVE generation's <gen>/worktrees/.soleur-markers/.erased/ there (dirs
+#     0700 and files 0600 from umask 077 at creation, no chmod; noclobber create, so an existing
+#     entry is never truncated and a dangling link is refused; chown -h 1001:1001, as
+#     writeWorkspaceErasureTombstone does). Any symlinked path component, or a missing active
+#     worktrees dir, refuses the write. A refused or failed write counts, and every generation that
+#     holds a tombstone is then kept as probe_failed. A pass that ends with delete_failed_count = 0
+#     drops the hashes it wrote (every tombstoned copy is gone); otherwise they stay, so a later reap
+#     still reaches a tombstoned copy whose delete failed or could not be attempted. A pass that dies
+#     mid-loop (reap_rc= below) leaves them in place too.
+#     Retained generations emit generation_retained_backup_pending: warning, or error when >= 3 are
+#     retained, any is probe_failed / ws_probe_failed / delete_failed, delete_failed_count > 0, or
+#     any is older than 30 days by its name's timestamp (CLO M3; first-boot has none, so its age is
+#     unknown and counts as stale). An except-mode container that exits non-zero (the pass did not
+#     finish) emits it at error too, with reap_rc= and retained=unknown. Deleting a retained
+#     generation is Operator-reserved.
 reap_worktrees_generations() {
   local mode="$1" target_gen="$2" out="" rc=0 reaped_count="0" freed_bytes="0" src=""
+  local retained_count="0" retained="" retained_level="warning" pruned_count="0" stale_count=0 delete_failed_count="0"
+  local now_epoch="" gen_epoch="" entry="" entry_gen="" retained_entries=()
   if [[ "$mode" != "single" && "$mode" != "except" ]]; then
     logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: invalid mode=${mode}" || true
     return 1
@@ -4345,17 +4396,52 @@ reap_worktrees_generations() {
       -v "$WORKTREE_HOST_ROOT":/worktrees-root \
       -e "REAP_MODE=$mode" \
       -e "TARGET_GEN=$target_gen" \
-      "$VERIFIED_REF" -c 'set -eu; case "$TARGET_GEN" in ""|*/*|*..*) exit 2;; esac; before=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$before" in ""|*[!0-9]*) before=0;; esac; c=0; if [ "$REAP_MODE" = single ]; then p="/worktrees-root/$TARGET_GEN"; if [ -e "$p" ] || [ -L "$p" ]; then rm -rf -- "$p"; c=1; fi; elif [ "$REAP_MODE" = except ]; then for d in /worktrees-root/*; do [ -e "$d" ] || [ -L "$d" ] || continue; base=$(basename "$d"); [ "$base" = "$TARGET_GEN" ] && continue; case "$base" in first-boot|canary-*|prod-*) ;; *) continue;; esac; rm -rf -- "$d"; c=$((c + 1)); done; else exit 3; fi; if [ "$c" -gt 0 ]; then after=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$after" in ""|*[!0-9]*) after=0;; esac; if [ "$before" -gt "$after" ]; then b=$((before - after)); else b=0; fi; else b=0; fi; printf "reaped_count=%s freed_bytes=%s\n" "$c" "$b"' 200>&-
+      "$VERIFIED_REF" -c 'set -eu; case "$TARGET_GEN" in ""|*/*|*..*) exit 2;; esac; nl=$(printf "\nx"); nl=${nl%x}; isin() { case "$nl$1$nl" in *"$nl$2$nl"*) return 0;; esac; return 1; }; low() { printf "%s" "$1" | tr "[:upper:]" "[:lower:]"; }; ers=""; tomb() { if [ -z "$ers" ]; then return 1; fi; h=$(printf "%s" "$(low "$1")" | sha256sum | cut -c1-64); case "$h" in *[!0-9a-f]*|"") return 1;; esac; isin "$ers" "$h"; }; fl=0; del() { if rm -rf -- "$1"; then return 0; fi; fl=$((fl + 1)); why=delete_failed; return 1; }; keep() { k=$((k + 1)); kept="$kept${kept:+,}$base:$why"; }; before=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$before" in ""|*[!0-9]*) before=0;; esac; c=0; k=0; pr=0; kept=""; if [ "$REAP_MODE" = single ]; then p="/worktrees-root/$TARGET_GEN"; if [ -e "$p" ] || [ -L "$p" ]; then base=$TARGET_GEN; if del "$p"; then c=1; else keep; fi; fi; elif [ "$REAP_MODE" = except ]; then bt=""; tg=""; nw=""; ae=""; for g in /worktrees-root/*; do gb=$(basename "$g"); case "$gb" in first-boot|canary-*|prod-*) ;; *) continue;; esac; te="$g/worktrees/.soleur-markers/.erased"; if [ -L "$g" ] || [ -L "$g/worktrees" ] || [ -L "$g/worktrees/.soleur-markers" ] || [ -L "$te" ] || [ ! -d "$te" ]; then continue; fi; if ! ls -A -- "$te" >/dev/null 2>&1; then fl=$((fl + 1)); bt="$bt$nl$gb"; continue; fi; for t in "$te"/*; do n=$(basename "$t"); case "$n" in *[!0-9a-f]*) continue;; esac; if [ "${#n}" -eq 64 ]; then ers="$ers$nl$n"; isin "$tg" "$gb" || tg="$tg$nl$gb"; fi; done; done; if [ -n "$ers" ]; then a="/worktrees-root/$TARGET_GEN/worktrees"; ae="$a/.soleur-markers/.erased"; wf=0; if [ -L "/worktrees-root/$TARGET_GEN" ] || [ -L "$a" ] || [ ! -d "$a" ]; then wf=1; else for x in "$a/.soleur-markers" "$ae"; do if [ -L "$x" ]; then wf=1; break; fi; [ -d "$x" ] || { ( umask 077; mkdir -- "$x" ) && chown -h 1001:1001 "$x"; } || { wf=1; break; }; done; fi; if [ "$wf" = 0 ]; then if [ -L "$ae" ] || [ ! -d "$ae" ]; then wf=1; else for h in $ers; do [ -e "$ae/$h" ] || [ -L "$ae/$h" ] || { ( umask 077; set -C; : > "$ae/$h" ) && chown -h 1001:1001 "$ae/$h" && nw="$nw$nl$h"; } || wf=1; done; fi; fi; if [ "$wf" = 1 ]; then fl=$((fl + 1)); bt="$bt$tg"; fi; fi; for d in /worktrees-root/*; do [ -e "$d" ] || [ -L "$d" ] || continue; base=$(basename "$d"); [ "$base" = "$TARGET_GEN" ] && continue; case "$base" in first-boot|canary-*|prod-*) ;; *) continue;; esac; if [ -L "$d" ]; then if del "$d"; then c=$((c + 1)); else keep; fi; continue; fi; wt="$d/worktrees"; pm="$wt/.soleur-markers"; why=""; wl=""; dl=""; km=""; err=0; if [ -L "$wt" ]; then why=probe_failed; elif [ -e "$wt" ]; then if [ ! -d "$wt" ]; then why=probe_failed; elif ! wl=$(ls -A -- "$wt" 2>/dev/null); then why=probe_failed; elif [ -L "$pm" ]; then why=probe_failed; elif [ -e "$pm" ]; then if [ ! -d "$pm" ] || ! ls -A -- "$pm" >/dev/null 2>&1; then why=probe_failed; else why=scan; fi; elif isin "$wl" .soleur-markers; then why=probe_failed; fi; elif ! dl=$(ls -A -- "$d" 2>/dev/null) || isin "$dl" worktrees; then why=probe_failed; fi; if isin "$bt" "$base"; then why=probe_failed; fi; if [ "$why" = scan ]; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do n=$(basename "$e"); if [ ! -e "$e" ] && [ ! -L "$e" ]; then case "$e" in "$pm/*"|"$pm/.[!.]*"|"$pm/..?*") continue;; esac; km="$km$nl$n"; err=1; continue; fi; if [ "$n" = .erased ] || tomb "$n"; then continue; fi; if [ -L "$e" ] || [ ! -d "$e" ]; then km="$km$nl$n"; err=1; elif hits=$(find "$e" -mindepth 1 -maxdepth 1 -name "backup-pending-*" 2>/dev/null); then if [ -n "$hits" ]; then km="$km$nl$n"; fi; else km="$km$nl$n"; err=1; fi; done; if [ -z "$km" ]; then why=""; elif [ "$err" = 1 ]; then why=ws_probe_failed; else why=marked; fi; fi; if [ -z "$why" ]; then if del "$d"; then c=$((c + 1)); else keep; fi; continue; fi; if [ "$why" = probe_failed ]; then st=0; if [ ! -L "$wt" ] && [ -d "$wt" ] && ls -A -- "$wt" >/dev/null 2>&1; then for e in "$wt"/* "$wt"/.[!.]* "$wt"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; n=$(basename "$e"); if [ "$n" = .soleur-markers ]; then continue; fi; case "$n" in .dsar-export-*) ;; *) tomb "$n" || continue;; esac; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; if [ "$st" = 0 ] && [ ! -L "$pm" ] && [ -d "$pm" ]; then if ls -A -- "$pm" >/dev/null 2>&1; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; tomb "$(basename "$e")" || continue; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; else fl=$((fl + 1)); fi; elif [ "$st" = 0 ] && [ ! -e "$pm" ] && [ ! -L "$pm" ] && isin "$wl" .soleur-markers; then fl=$((fl + 1)); fi; elif [ ! -L "$wt" ] && { [ -d "$wt" ] || isin "$dl" worktrees; }; then fl=$((fl + 1)); fi; if [ "$st" = 0 ]; then if ls -A -- "$d" >/dev/null 2>&1; then for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if [ "$e" = "$wt" ]; then continue; fi; if del "$e"; then pr=$((pr + 1)); else break; fi; done; else fl=$((fl + 1)); fi; fi; else st=0; if ! ls -A -- "$d" >/dev/null 2>&1; then fl=$((fl + 1)); st=1; fi; if [ "$st" = 0 ]; then for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if [ "$e" = "$wt" ]; then continue; fi; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; fi; if [ "$st" = 0 ]; then for e in "$wt"/* "$wt"/.[!.]* "$wt"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; n=$(basename "$e"); if [ "$n" = .soleur-markers ]; then continue; fi; case "$n" in .dsar-export-*) ;; *) if ! tomb "$n" && { [ -L "$e" ] || isin "$km" "$(low "$n")"; }; then continue; fi;; esac; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; fi; if [ "$st" = 0 ]; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if isin "$km" "$(basename "$e")"; then continue; fi; if del "$e"; then pr=$((pr + 1)); else break; fi; done; fi; fi; keep; done; if [ "$fl" -eq 0 ]; then for h in $nw; do rm -f -- "$ae/$h" || fl=$((fl + 1)); done; fi; else exit 3; fi; if [ "$c" -gt 0 ] || [ "$pr" -gt 0 ]; then after=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$after" in ""|*[!0-9]*) after=0;; esac; if [ "$before" -gt "$after" ]; then b=$((before - after)); else b=0; fi; else b=0; fi; printf "reaped_count=%s freed_bytes=%s retained_count=%s pruned_count=%s delete_failed_count=%s retained=%s\n" "$c" "$b" "$k" "$pr" "$fl" "$kept"' 200>&-
   )" || rc=$?
   if (( rc != 0 )); then
     logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: reap exited non-zero mode=${mode} target=${target_gen} rc=${rc}" || true
+    # The pass did not finish: which generations were kept, and what they still hold, is unknown. Page.
+    if [[ "$mode" == "except" ]]; then
+      worktrees_luks_emit "generation_retained_backup_pending" "error" "mode=${mode} target=${target_gen} reap_rc=${rc} retained=unknown"
+    fi
     return 1
   fi
   if [[ "$out" =~ reaped_count=([0-9]+)[[:space:]]+freed_bytes=([0-9]+) ]]; then
     reaped_count="${BASH_REMATCH[1]}"
     freed_bytes="${BASH_REMATCH[2]}"
   fi
-  logger -t "$LOG_TAG" "WORKTREES_REAP: mode=${mode} target=${target_gen} reaped_count=${reaped_count} freed_bytes=${freed_bytes}" || true
+  if [[ "$out" =~ retained_count=([0-9]+) ]]; then
+    retained_count="${BASH_REMATCH[1]}"
+  fi
+  if [[ "$out" =~ pruned_count=([0-9]+) ]]; then
+    pruned_count="${BASH_REMATCH[1]}"
+  fi
+  if [[ "$out" =~ delete_failed_count=([0-9]+) ]]; then
+    delete_failed_count="${BASH_REMATCH[1]}"
+  fi
+  if [[ "$out" =~ retained=([^[:space:]]*) ]]; then
+    retained="${BASH_REMATCH[1]//[^A-Za-z0-9._,:-]/_}"
+  fi
+  logger -t "$LOG_TAG" "WORKTREES_REAP: mode=${mode} target=${target_gen} reaped_count=${reaped_count} freed_bytes=${freed_bytes} retained_count=${retained_count} pruned_count=${pruned_count}${retained:+ retained=${retained}} delete_failed_count=${delete_failed_count}" || true
+  if (( retained_count > 0 || delete_failed_count > 0 )); then
+    if (( retained_count >= 3 || delete_failed_count > 0 )); then retained_level="error"; fi
+    # CLO M3: age from the generation name's timestamp; an unparseable name or clock is stale (fail closed).
+    now_epoch="$(date -u +%s 2>/dev/null || true)"
+    IFS=',' read -r -a retained_entries <<< "$retained"
+    for entry in "${retained_entries[@]}"; do
+      entry_gen="${entry%%:*}"
+      [[ "${entry##*:}" == "marked" ]] || retained_level="error"
+      gen_epoch=""
+      if [[ "$entry_gen" =~ ^(canary|prod)-([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z- ]]; then
+        gen_epoch="$(date -u -d "${BASH_REMATCH[2]}-${BASH_REMATCH[3]}-${BASH_REMATCH[4]} ${BASH_REMATCH[5]}:${BASH_REMATCH[6]}:${BASH_REMATCH[7]}" +%s 2>/dev/null || true)"
+      fi
+      if [[ ! "$now_epoch" =~ ^[0-9]+$ || ! "$gen_epoch" =~ ^[0-9]+$ ]] || (( now_epoch - gen_epoch > 30 * 86400 )); then
+        stale_count=$((stale_count + 1))
+      fi
+    done
+    if (( stale_count > 0 )); then retained_level="error"; fi
+    worktrees_luks_emit "generation_retained_backup_pending" "$retained_level" "mode=${mode} target=${target_gen} retained_count=${retained_count} pruned_count=${pruned_count} stale_count=${stale_count} delete_failed_count=${delete_failed_count} retained=${retained}"
+  fi
   return 0
 }
 

@@ -1,0 +1,10 @@
+This root is excluded from the infra-validation `plan` matrix.
+
+`apps/factory-orchestrator/infra` targets the Soleur account (`66d4f93f7397f196544e9fe84c3557c2`)
+R2 state endpoint and Cloudflare Workers / Durable Objects / Workflows / Queues / R2 / Zero Trust
+Access scopes, which are outside the Tier-A `prd_terraform` PR-plan credential set (whose AWS_*
+keys still point at the legacy R2 state account until #13199 P4). Live staging applies run
+attended with explicit per-command operator go-ahead (`hr-menu-option-ack-not-prod-write-auth`,
+Ref #14038, #14053).
+
+`validate` (fmt, `terraform validate`, `main.test.sh`) still runs on every change.

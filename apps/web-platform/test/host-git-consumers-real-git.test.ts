@@ -101,7 +101,7 @@ import { assertNoUrlRewrite, GitDataUrlRewriteError } from "@/server/git-data-ur
 import { ensureGitDataRemote } from "@/server/git-data-replication";
 import { checkpointInflightWork, checkpointRefName } from "@/server/inflight-checkpoint";
 import { gitDataFetchRefspecs } from "@/server/git-data-client";
-import { gitDataPushRefspecs } from "@/server/git-data-replication";
+import { fixtureStorePushRefspecs } from "./helpers/git-data-real-git-fixture";
 
 useSharedFixtureEnv(gitFixtureEnv);
 
@@ -224,7 +224,7 @@ const overlayDriver: Driver = {
     w.git(user, "add", "--", "b.txt");
     w.git(user, "commit", "-q", "-m", "user");
     const storeTip = w.git(user, "rev-parse", "HEAD");
-    w.git(user, "push", "-q", "--force", `file://${store}`, gitDataPushRefspecs(H.WT).heads);
+    w.git(user, "push", "-q", "--force", `file://${store}`, fixtureStorePushRefspecs(H.WT).heads);
     const ws = join(w.root, "workspaces", WS_ID);
     mkdirSync(join(w.root, "workspaces"));
     H.fetchImpl = async ({ workspacePath }) => {

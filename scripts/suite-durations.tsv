@@ -262,6 +262,7 @@ plugins/soleur/test/flip-update-existing-override.test.sh	744	measured
 plugins/soleur/test/gdpr-gate-glob-liveness.test.sh	8	measured
 plugins/soleur/test/gdpr-gate-self-test.test.sh	351	measured
 plugins/soleur/test/generate-kb-index.test.sh	665	measured
+plugins/soleur/test/git-data-root-key-state-account.test.sh	1658	floor
 plugins/soleur/test/git-env-list-parity.test.sh	54	measured
 plugins/soleur/test/git-fixture-containment.test.sh	804	measured
 plugins/soleur/test/git-fixture-env-shell.test.sh	262	measured
@@ -329,6 +330,7 @@ plugins/soleur/test/pr-fanout-ledger.test.sh	40244	measured
 plugins/soleur/test/pr-overlap-preflight.test.sh	86149	measured
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	29750	measured
 plugins/soleur/test/proc.test.sh	2174	measured
+plugins/soleur/test/r2-state-move.test.sh	1658	floor
 plugins/soleur/test/ralph-loop.test.sh	7357	measured
 plugins/soleur/test/ready-ratchet-lane-fence.test.sh	76879	measured
 plugins/soleur/test/real-sdk-ask-probe-workflow.test.sh	274590	measured
@@ -484,6 +486,7 @@ scripts/followthrough-varq-ban	58320	measured
 scripts/followthrough-varq-ban-live	2657	measured
 scripts/followthroughs/archive-kb-staged-rename-9136	1237	measured
 scripts/followthroughs/ci-push-dedupe-soak-9512	63315	measured
+scripts/followthroughs/debug-probe-residue-budget-13882	1658	floor
 scripts/followthroughs/discord-blog-webhook-fallback	352	measured
 scripts/followthroughs/dispatch-recovery-sweeper-11211	61860	measured
 scripts/followthroughs/inngest-bs-token-restage-7596	11817	measured

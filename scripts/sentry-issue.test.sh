@@ -140,6 +140,22 @@ check "no set -x directive in source" "$(grep -qE '^[[:space:]]*set[[:space:]]+-
 MOCK_BODY='{"id":"12345","culprit":"alice@example.com failed"}' run_sut --redact 12345
 check "--redact masks email" "$([[ "$LAST_OUT" == *'[redacted-email]'* && "$LAST_OUT" != *'alice@example.com'* ]] && echo 0 || echo 1)"
 
+# 11. (#13891, CTO V10) --tag-values <issue> <key>: one GET to the issue's tag-values endpoint on the pinned
+#     host/org; the key is charset-validated before it reaches the URL; the off-pin refusals still hold.
+run_sut --tag-values 12345 user_id_hash
+check "--tag-values GETs /issues/<id>/tags/<key>/values/ on the pinned host" "$([[ "$LAST_RC" == "0" && "$LAST_CURL" == *'-X GET'* && "$LAST_CURL" == *'https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/issues/12345/tags/user_id_hash/values/'* && "$(printf '%s\n' "$LAST_CURL" | grep -c -- '-X GET')" == "1" ]] && echo 0 || echo 1)"
+check "--tag-values keeps the bearer off argv" "$([[ "$LAST_CURL" != *"$RO_TOKEN"* && "$LAST_STDIN" == *"$RO_TOKEN"* ]] && echo 0 || echo 1)"
+for bad_key in "user_id_hash/../../x" "a b" "k?x=1" ""; do
+  run_sut --tag-values 12345 "$bad_key"
+  check "--tag-values refuses key '${bad_key}' with no curl" "$([[ "$LAST_RC" == "64" && -z "$LAST_CURL" ]] && echo 0 || echo 1)"
+done
+run_sut --tag-values "12/../x" user_id_hash
+check "--tag-values refuses a hostile issue id with no curl" "$([[ "$LAST_RC" == "64" && -z "$LAST_CURL" ]] && echo 0 || echo 1)"
+run_sut --tag-values
+check "--tag-values with no operands is a usage error, no curl (and no hang)" "$([[ "$LAST_RC" == "64" && -z "$LAST_CURL" ]] && echo 0 || echo 1)"
+HOSTILE_HOST=1 run_sut --tag-values 12345 user_id_hash
+check "--tag-values: off-pin SENTRY_API_HOST refused, no curl" "$([[ "$LAST_RC" == "64" && -z "$LAST_CURL" ]] && echo 0 || echo 1)"
+
 echo "----"
 echo "sentry-issue.sh: $PASS/$TOTAL passed, $FAIL failed"
 [[ "$FAIL" == "0" ]]
