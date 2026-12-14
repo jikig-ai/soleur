@@ -119,15 +119,16 @@ WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filte
 
        `nested_deletes` must equal the number of trigger elements your migrated rules drop. Any excess is another
        removal (an action, a filter condition, a whole filter, or a legacy trigger, on any rule), and the ack would
-       release it too: find it in the plan before you ack. `apply-web-platform-infra.yml` also runs on every Sentry PR
-       (`sentry/` is under its paths), so from `apps/web-platform/infra`, after `terraform show -json tfplan > tfplan.json`:
+       release it too: find it in the plan before you ack. `apply-web-platform-infra.yml` also runs on the merge of
+       every Sentry PR (`sentry/` is under its push paths), so from `apps/web-platform/infra`, after `terraform show -json tfplan > tfplan.json`:
 
        ```bash
        jq -c -f "$(git rev-parse --show-toplevel)/tests/scripts/lib/destroy-guard-filter-web-platform.jq" tfplan.json
        ```
 
-       The ack releases its `resource_deletes`, `nested_deletes` and `reboot_updates` (a reboot-forcing update of a
-       production host); each must be 0 or a change you intend.
+       `reboot_updates` must be 0: never ack a reboot-forcing update (the workflow's own error says so, because the
+       ack would reboot a production host unattended; use the operator maintenance-window apply). `resource_deletes`
+       and `nested_deletes` must each be 0 or a change you intend, since the ack releases them too.
      - **The exact form.** A line holding only `[ack-destroy]`, in a commit BODY on the branch (not the subject), for
        example `git commit --allow-empty -m "<subject>" -m "[ack-destroy]"`.
 
