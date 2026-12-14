@@ -1028,6 +1028,7 @@ jobs:
       # Checks Tier-B `soleur-ssh-bridge/prd` via `DOPPLER_TOKEN_SSH_BRIDGE` (zero `prd_terraform`
       # fallback). If absent/empty/unreadable, `::warning::`-skips and alerts ops so the operator
       # can seed or repair `soleur-ssh-bridge/prd`.
+      # Bootstrap-cycle guard (#4195): re-fire `apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun`.
       - name: Check CI-SSH token presence (gates the SSH apply)
         id: ssh_token_gate
         env:

@@ -73,9 +73,14 @@ if isinstance(d.get("runs"), dict):
 else:
     for j in (d.get("jobs") or {}).values():
         steps += (j.get("steps") or []) if isinstance(j, dict) else []
-for s in steps:
-    if isinstance(s, dict) and isinstance(s.get("run"), str) and (s.get("id") == sel or str(s.get("name", "")).startswith(sel)):
-        sys.stdout.write(s["run"]); sys.exit(0)
+for exact in (True, False):
+    for s in steps:
+        if not (isinstance(s, dict) and isinstance(s.get("run"), str)):
+            continue
+        name = str(s.get("name", ""))
+        matched = (s.get("id") == sel or name == sel) if exact else name.startswith(sel)
+        if matched:
+            sys.stdout.write(s["run"]); sys.exit(0)
 sys.exit(3)
 '
 s3_body() { python3 -I -c "$s3_step_py" "$1" "$2"; } # <file> <step id|name prefix> -> the step's run: text

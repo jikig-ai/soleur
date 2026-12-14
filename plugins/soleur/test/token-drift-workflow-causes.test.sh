@@ -3418,12 +3418,12 @@ open(out, "w").write("\n".join(lines))
 PYS
 run_ssh_step() {
   local fix_json="$1" det_rc="$2"
-  local d="$TMP/ssh_run_$$_${RANDOM}" out
-  mkdir -p "$d"; out="$d/gh_out"; : > "$out"
+  local d="$TMP/ssh_run_$$_${RANDOM}"
+  mkdir -p "$d"; : > "$d/gh_out"
   [[ -n "$fix_json" ]] && printf '%s' "$fix_json" > "$d/ssh-token-drift.json"
   local rc=0
-  DET_RC="$det_rc" RUNNER_TEMP="$d" GITHUB_OUTPUT="$out" bash -eo pipefail "$TMP/ssh_stub.body" >/dev/null 2>&1 || rc=$?
-  printf '%s|%s' "$rc" "$(tr '\n' ';' < "$out")"
+  DET_RC="$det_rc" RUNNER_TEMP="$d" GITHUB_OUTPUT="$d/gh_out" bash -eo pipefail "$TMP/ssh_stub.body" >/dev/null 2>&1 || rc=$?
+  printf '%s|%s' "$rc" "$(tr '\n' ';' < "$d/gh_out")"
   rm -rf "$d"
 }
 _r=$(run_ssh_step '{"live":1,"dead":0,"unverifiable":0,"unverifiable_keys":[]}' 0)

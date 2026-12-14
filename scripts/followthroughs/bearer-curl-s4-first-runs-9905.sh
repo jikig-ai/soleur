@@ -129,7 +129,7 @@ REQUIRED=(
   'restart-inngest-server.yml@@^restart$@@^Verify restart completion$'
   'deploy-inngest-image.yml@@^deploy$@@^Trigger deploy via webhook$'
   'deploy-inngest-image.yml@@^deploy$@@^Verify deploy completion$'
-  'workspaces-luks-cutover.yml@@^cutover$@@^Run workspaces-luks cutover$'
+  'workspaces-luks-cutover.yml@@^cutover_apply$@@^Run workspaces-luks cutover$'
   'git-data-cutover.yml@@^cutover$@@^Same-version redeploy of the web fleet'
 )
 
