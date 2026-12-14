@@ -47,7 +47,7 @@ are operator-minted (ADR-130).
 ## 3. Testing and readiness
 
 - [x] 3.1 The affected gates: `r2-state-move.test.sh`, `r2-mint-receive.test.sh`, `r2-p4-fence.test.sh`, `r2-legacy-endpoint-shrink.test.ts`, `git-data-root-key-state-account.test.sh`, `r2-soleur-account.test.sh`, keyward `main.test.sh`, `infra-parity.test.js`, `account-census.test.js`; `terraform fmt -check` and `terraform init -backend=false -input=false && terraform validate` per edited root; CI's required `test` check on the pushed head.
-- [ ] 3.2 Review (soleur:review), with `soleur:engineering:review:user-impact-reviewer` (single-user incident).
+- [x] 3.2 Review (soleur:review), with `soleur:engineering:review:user-impact-reviewer` (single-user incident). Done 2026-12-14: full 12/12, 0 P1, P2s fixed (trailer at 7f66346, evidence comment 7693613777); QA skipped (prose scenarios, suites green).
 
 ## 4. Cutover (plan Phase C; holds and Class R only)
 
