@@ -132,7 +132,8 @@ artifact as sensitive.
 Since B-2 the rehearsal host boots the pinned `keyward-host` binary under the label `rehearsal`
 (ADR-341 amendment 2026-12-14). A real run adds four keyward facts to the evidence, and two
 keyward custody acts by you. Of the git-data Sentry rules only `git-data-boot-fatal` pages for the
-label `rehearsal` (its birth stages, any label); every keyward rule filters on `label=prd`. See
+label `rehearsal`: it has no label filter, and its stages include the post-boot `luks_reopen` fatal
+as well as the birth stages. Every keyward rule filters on `label=prd`. See
 "Paging during the rehearsal" below.
 
 **Before dispatch.**
@@ -184,8 +185,9 @@ on that. Take the values only from that printout (never from boot #1, never from
 
 **Paging during the rehearsal.** A rehearsal keyward failure reaches you through two channels only:
 the failing workflow run itself (the run's own failure notification), and `git-data-boot-fatal`
-for a boot-stage fatal on the rehearsal host (`keyward_host_dl`, `liveness_fetch`), which pages
-regardless of label. keyward's own Worker-side Sentry events (vendor-default issue alerts on
+for any of its stages on the rehearsal host, which pages regardless of label: the birth stages
+(including `keyward_host_dl` and `liveness_fetch`) and the post-boot `luks_reopen` fatal, which the
+failure reporter sends when a reopen fails, for example on the reset. keyward's own Worker-side Sentry events (vendor-default issue alerts on
 `component=keyward`) still fire for a refusal on the `rehearsal` label.
 
 ## After a PASS

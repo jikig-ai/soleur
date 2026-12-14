@@ -2185,7 +2185,7 @@ this host ships no journal and has no SSH fallback.
 | `target` | `/etc/fstab` names the mapper zero times or more than once — a bad #8211 cutover | The rendered payload's fstab line, as for `config` | A payload defect. Fix, then replace. |
 | `mount` | The mount unit failed. `detail` carries the mount unit's journal tail | Read `detail` | `wrong fs type … bad superblock` is **filesystem damage**: the lever is the GitHub rehydration route named in the `header` row, NOT a replace. If `detail` reads `result=timeout` with the mount journal EMPTY, read the `luks_reopen_ok` rows first: a forced full e2fsck (`pass=2`) on a large error-flagged volume can exceed `TimeoutStartSec` (430 since B-2) while PID 1's mount completes, and the next attempt then reads `noop` — silently, so the fatal is never contradicted. A unit/payload defect is a payload fix plus a replace. |
 | `identity-mount` | The target is mounted from something that is not the mapper | Read `detail` — it names the actual source | Same split as `mount`: damage → the GitHub rehydration route (not yet automated); payload defect → fix and replace. |
-| `emit-fallback` | The script was killed while sending the `luks_reopen_fallback` row (unit start timeout); keyward failed and Doppler opened the store, so it is open | Read the `luks_reopen_fallback` row's `fallback_class` / `fallback_reason` (`gh workflow run git-data-host-reboot.yml -f mode=readback -f kind=reopen ...`) | Treat as the keyward fallback class it names; the restart takes the preopened branch and mounts (D-1) |
+| `emit-fallback` | The script was killed while sending the `luks_reopen_fallback` row (unit start timeout); keyward failed and Doppler opened the store, so it is open | Read the `luks_reopen_fallback` row's `fallback_class` / `fallback_reason` (`gh workflow run git-data-host-reboot.yml --ref main -f mode=readback -f kind=reopen -f label=prd`; that run goes red on a newest `luks_reopen_fallback` and prints it). If the kill came mid-send, no fallback row exists and the class cannot be recovered from rows | Treat as the keyward fallback class the row names; with no row the class is lost, and the next reboot's reopen row names it if the fault persists. The restart takes the preopened branch and mounts (D-1) |
 | `emit` | The store is OPEN AND MOUNTED — this row is not a store fault. The emitter returned a STRUCTURAL rc (2, or 126/127 = absent/not executable) after a real reopen, for the `luks_reopen_ok` row or (checked here, after the mount, since B-2's D-1) for the `luks_reopen_fallback` row sent at the decision point; a transient rc=1 is tolerated and never reaches here. **This row is DARK by construction**: the reporter ships through the same emitter, so no `action=emit` event can arrive. The unit exits 3 and `RestartPreventExitStatus=3` keeps it `failed` (a retry would take the silent noop branch and erase the fault). | What an agent sees: at birth, `luks_reopen_unit=no` in `boot_complete` (the boolean requires `ActiveState=active`); after a reboot, the ABSENCE of a `luks_reopen_ok` or `luks_reopen_fallback` row where one is due, with no `luks_reopen` fatal either | A payload defect in the emitter, and an urgent one: every LATER failure on this host would be silent too. Fix the payload, then replace. Do NOT touch the volume — the data path is healthy. |
 | `unit` | The script never ran: `doppler run` failed, exec failed, or the unit hit its start timeout. Key on `result=` (`exit-code` / `timeout` / `signal` / `start-limit-hit`) and `rc=`; `detail` carries the doppler CLI's own error line | `doppler configs --project soleur` (the config exists) and `doppler configs logs --project soleur --config prd_git_data` (the config audit log: when a secret last changed; `doppler activity` takes no `--project`) (when the token was last used) — both read-only CLI reads needing no host access | A token/config fault is corrected in Doppler; no replace. A `timeout` against a healthy Doppler is a slow boot, which the bounded restarts cover — `restarts=` on the next success row records that it recovered. **An ABSENT `/etc/default/git-data-doppler` lands here, not on `config`:** the unit's `EnvironmentFile=-` makes a missing file a no-op rather than an error, so `DOPPLER_TOKEN` is unset and `doppler run` dies before the script reaches a phase. The off-host check is the same rendered-payload read as the `config` row — a `write_files` entry that failed to render leaves no file at all. |
 | `reopened` | Not a failure. The mapper was closed and is now open and mounted — the ordinary post-reboot success | — | None. Emitted at `info` on `luks_reopen_ok` after the mount when keyward opened it or the host is unenrolled (exit 19); a Doppler open after any other keyward outcome is `luks_reopen_fallback` (error, sent at the decision point, B-2). `restarts=` says whether a transient blip was absorbed |
@@ -2715,14 +2715,16 @@ by the step named, and the values in `<…>` come only from that CI output. `win
   Sentry outage, or, if users are locked out now, dispatch with the typed `unpaired_replace` override,
   which bypasses this verdict too (D-2) and sends the audit before apply, tagged `b3_rule=unreadable`. The run then ends
   `verdict=b3_rule_bypassed` (window open, paired enroll) or `verdict=unpaired_override` (no window); the
-  audit also carries `window=open|none`, and both page `git-data-keyward-unpaired`.
+  audit also carries `window=open|none`. Either verdict pages `git-data-keyward-unpaired` only when Sentry
+  takes the audit: in a Sentry outage (the usual cause of this verdict) the audit lands in Better Stack
+  only, with `::error UNAUDITED`, and pages no one.
 - **`verdict=b3_absent` or `verdict=b3_unverifiable` (the T5 deadlock exits).** The running web image
   lacks B-3's `git-data-availability.ts`, the `git-data-unavailable` rule is missing, disabled or
   listed twice, or the running build could not be verified from `/health` (unreachable, no 40-hex
   `build_sha`, or not on `main`). Nothing bypasses these, by design (PR-C8, kept by D-2): a git-data
   replace without B-3 shows users a broken state instead of the unavailable notice. The exits are on the web side:
   if web was rolled back past B-3, roll web forward (a release that contains B-3) and re-dispatch;
-  if the rule is missing or disabled, restore it with `gh workflow run apply-sentry-infra.yml --ref main`
+  if the rule is missing or disabled, restore it with `gh workflow run apply-sentry-infra.yml --ref main -f reason="restore git-data-unavailable"`
   (or merge the fix under `apps/web-platform/infra/sentry/`) and re-dispatch; if web itself is down, recover web first. A bypass would be
   an operator risk acceptance recorded in a new ruling, not a flag in this workflow.
 
@@ -2730,8 +2732,11 @@ by the step named, and the values in `<…>` come only from that CI output. `win
 
 Every keyward failure on the host opens the volume from Doppler in the same boot (phase 1) and pages
 `git-data-keyward`; users see no outage. Read the row's `fallback_class` and `fallback_reason` and
-look them up in the README's exit-code table. An enroll failure row (`keyward_enroll`, `op=` names
-the step) leaves the host unenrolled; the repair is a new window plus a replace, never SSH.
+look them up in the README's exit-code table. A birth enroll failure row (`keyward_enroll`
+`mode=birth`, `op=` names the step) leaves the host unenrolled; the repair is a new window plus a
+replace, never SSH. A `keyward_enroll` row tagged `mode=reprint` (a reprint fault on a later boot,
+or `reason=reprint_enable_failed op=launch` at birth) is not a birth verdict and is no reason to
+replace: the readback keeps polling for the birth outcome and prints a `reprint fault` warning.
 
 The info rows (`luks_reopen_ok`, `keyward_enroll_ok`) page only on `label=prd` and only when tagged
 `kw_warn=1`, through `git-data-keyward-hygiene`: swap present, `keyslots` at 16 or more (enroll row),
