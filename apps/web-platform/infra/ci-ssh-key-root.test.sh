@@ -1621,8 +1621,8 @@ PY
   if mutate endpoint-label "$CSK_DIR/main.tf" "1/1" 's|^\(    endpoints  *= { s3 = "https://\)[0-9a-f]\{32\}\.|\100000000000000000000000000000000.|' root; then
     expect_red endpoint-label ROOT.endpoint CSK_ROOT_DIR="$MUTANT"
   fi
-  # M31 a commented-out backend carrying the real endpoint above a real backend pointing at all-zeros (comment-strip pin)
-  if mutate endpoint-comment-decoy "$CSK_DIR/main.tf" "1/2" "s|^  backend \"s3\" {|  /* backend \"s3\" { endpoints = { s3 = \"${_ep_csk}\" } } */\n&|; s|^\\(    endpoints  *= { s3 = \"https://\\)[0-9a-f]\\{32\\}\\.|\\100000000000000000000000000000000.|" root; then
+  # M31 a multi-line commented-out backend carrying the real endpoint above a real backend pointing at all-zeros (comment-strip pin: fools an unstripped ^backend/^endpoints scan)
+  if mutate endpoint-comment-decoy "$CSK_DIR/main.tf" "1/6" "s|^  backend \"s3\" {|  /*\n  backend \"s3\" {\n    endpoints = { s3 = \"${_ep_csk}\" }\n  }\n  */\n&|; s|^\\(    endpoints  *= { s3 = \"https://\\)[0-9a-f]\\{32\\}\\.|\\100000000000000000000000000000000.|" root; then
     expect_red endpoint-comment-decoy ROOT.endpoint CSK_ROOT_DIR="$MUTANT"
   fi
   # M32 a decoy endpoints token in a locals block (root must carry exactly one endpoints token)
@@ -1672,7 +1672,7 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
   exit 1
 fi
 # ZERO SLACK (measured 2026-12-13, +1/+2 for M30 and +5/+8 for WF.endpoint-pin, endpoint _bp rows and M31-M34 on 2026-12-14): BASE is the case count of a child run; MUTANTS the parent-only cases (control,
-# P1, 34 code rows x (landing + expect_red), M10's expect_red, H1's two; H2's three are rolled back). Raised in the same
+# P1, 33 code rows x (landing + expect_red), M10's expect_red, H1's two; H2's three are rolled back). Raised in the same
 # edit that adds a row.
 ASSERT_FLOOR_BASE=112
 ASSERT_FLOOR_MUTANTS=71
