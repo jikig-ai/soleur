@@ -482,11 +482,13 @@ async function reapWorkspace(id: string, opts: { tenantArtifacts: boolean }): Pr
   // the cwd: a relative root is a fault, not a path.
   let roots: { label: ReapRootLabel; root: string }[] = [];
   let resolverFaults = 0;
+  let worktreeRootFault = false;
   try {
     const resolved = workspaceReapRoots();
     roots = resolved.roots;
     for (const f of resolved.faults) {
       resolverFaults += 1;
+      if (f.label === "worktree") worktreeRootFault = true;
       fail("resolver", "error", f.err, f.label);
     }
   } catch (err) {
@@ -586,11 +588,15 @@ async function reapWorkspace(id: string, opts: { tenantArtifacts: boolean }): Pr
 
   // (#13891, CTO V1, CLO L1) The workspace's host-only git-data markers (`<raw WORKTREE_ROOT>/.soleur-markers/<id>`):
   // per-user, pseudonymous file names, erased with the workspace. Not a reap unit (it is not a tree and has no
-  // move-aside); a failure is still recorded, path-free, under the worktree label.
-  try {
-    removeWorkspaceGitDataMarkers(id);
-  } catch (err) {
-    fail("worktree", "error", err, "worktree");
+  // move-aside); a failure is still recorded, path-free, under the worktree label. The markers live under the same raw
+  // WORKTREE_ROOT, so when that root already failed to resolve the fault is on record once (resolver/worktree) and a
+  // second, same-cause failure would only inflate the count.
+  if (!worktreeRootFault) {
+    try {
+      removeWorkspaceGitDataMarkers(id);
+    } catch (err) {
+      fail("worktree", "error", err, "worktree");
+    }
   }
 
   // (#13975, CLO M2) An erased id never comes back, so leave a tombstone: the redeploy reap deletes any copy of this
