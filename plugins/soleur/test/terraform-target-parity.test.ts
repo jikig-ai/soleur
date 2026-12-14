@@ -190,8 +190,9 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 571 -> 572 (keyward B-2 #13890, +1 declared): the release-publish pin for the two pinned-release publishers (one looped test( line, two runtime tests). Exact: grep -cE '^\s*test\(' = 572.
 // (A GD7-3 plan-shape row was removed in review: its helper had no caller outside the row, so it checked only itself.)
 // 569 -> 574 (#12867 J-b2 Guard 2, +5): tunnel config refClosure/tlsDependencyClosure bastion-free, tunnel write step order and ungated if:, mutations M1-M5, anti-vacuity empty closure/step list, must-PASS unrelated target control. Exact: grep -cE '^\s*test\(' = 574.
-// 574 -> 577 (keyward B-2 #13890 rebased onto #12867 J-b2, +3): the two rows and the looped pin above. Exact: grep -cE '^\s*test\(' = 577.
-const TEST_FLOOR = 577;
+// 574 -> 575 (#10582 G1b PR-B, +1): apply::ssh_token_gate reads soleur-ssh-bridge/prd and retired Tier-A sync steps are absent. Exact: grep -cE '^\s*test\(' = 575.
+// 575 -> 578 (keyward B-2 #13890 merged with #10582 G1b PR-B, +3): the two rows and the looped pin above. Exact: grep -cE '^\s*test\(' = 578.
+const TEST_FLOOR = 578;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -8924,7 +8925,8 @@ describe("ci_ssh_token_replace blast-radius gate refuses a widened ci_ssh policy
     expect(r.rc).toBe(1);
   });
   // The publish lines drop BOTH streams (#7133: Doppler prints the config table) yet a refusal still fails loudly (#4195).
-  test.each(["Sync CF Access CI-SSH service token to Doppler", "Sync the new CI-SSH service token to Doppler"])("%s: a refused write prints ::error:: and no Doppler output", (name) => {
+  // #10582 G1b PR-B deleted apply::"Sync CF Access CI-SSH service token to Doppler" (ci_ssh_token_replace retains its step until PR-C retires that job).
+  test.each(["Sync the new CI-SSH service token to Doppler"])("%s: a refused write prints ::error:: and no Doppler output", (name) => {
     const doc = parseYaml(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8")) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> };
     const body = Object.values(doc.jobs).flatMap((j) => j.steps ?? []).filter((s) => s.name === name).map((s) => String(s.run ?? ""));
     expect(body).toHaveLength(1);
@@ -8944,6 +8946,26 @@ describe("ci_ssh_token_replace blast-radius gate refuses a widened ci_ssh policy
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+  test("apply::ssh_token_gate reads soleur-ssh-bridge/prd via DOPPLER_TOKEN_SSH_BRIDGE and drops retired Tier-A sync steps (#10582 G1b PR-B)", () => {
+    const doc = parseYaml(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8")) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> };
+    const applySteps = doc.jobs.apply.steps ?? [];
+    expect(applySteps.some((s) => s.name === "Sync CF Access CI-SSH service token to Doppler")).toBe(false);
+    expect(applySteps.some((s) => s.id === "doppler_write_check")).toBe(false);
+    const gate = applySteps.find((s) => s.id === "ssh_token_gate");
+    expect(gate).toBeDefined();
+    expect(gate!.env).toEqual({
+      DOPPLER_TOKEN: "${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}",
+      DOPPLER_PROJECT: "soleur-ssh-bridge",
+      DOPPLER_CONFIG: "prd",
+    });
+    const gateCode = String(gate!.run ?? "")
+      .split("\n")
+      .filter((l) => !/^\s*#/.test(l))
+      .join("\n");
+    expect(gateCode).toContain("doppler secrets get CI_SSH_ACCESS_TOKEN_ID -p soleur-ssh-bridge -c prd --plain");
+    expect(gateCode).toContain("doppler secrets --only-names -p soleur-ssh-bridge -c prd");
+    expect(gateCode).not.toContain("prd_terraform");
   });
 });
 
@@ -9120,9 +9142,8 @@ describe("apply-web-platform-infra has a failure channel", () => {
   test("the apply job's own log lines send the reader to the runbook, not to a re-run (#13166)", () => {
     const jobs = (parseYaml(wf) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> }).jobs;
     const echoes = (jobs.apply.steps ?? []).flatMap((s) => String(s.run ?? "").split("\n")).map((l) => l.trim()).filter((l) => l.startsWith("echo "));
+    // #10582 G1b PR-B retired apply::doppler_write_check and apply::"Sync CF Access CI-SSH service token to Doppler".
     for (const line of [
-      "echo \"::error::ci_ssh outputs are empty but this plan mints a ci_ssh Access token (minted=${minted}); the new pair would never reach Doppler. Do not re-run; follow Re-running in apply-web-platform-infra-red-run.md.\"",
-      "echo \"::warning::DOPPLER_TOKEN_WRITE not yet present — expected on the first apply that creates it; if seen again, follow Re-running in apply-web-platform-infra-red-run.md.\"",
       "echo \"::error::DOPPLER_TOKEN_WEB_ARM is not configured — cannot arm the measured-beat heartbeats. It is minted by doppler_service_token.web_arm_write on the FIRST apply that lands web-arm-write-token.tf. Do not re-run; follow Re-running in apply-web-platform-infra-red-run.md.\"",
     ]) {
       expect(echoes.filter((l) => l === line).length).toBe(1);
