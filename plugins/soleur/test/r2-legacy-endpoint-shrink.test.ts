@@ -16,9 +16,9 @@
 // its line from LIVE only. P1_BASELINE and CAPS do not change, so a rollback that restores the
 // file and its LIVE line stays green. A rename, or a split that leaves one matching file, replaces
 // its path in place in both lists, same count, and the PR says so: that is not growth. A split
-// into two matching files is growth. A new member waits for P4 or needs a CTO ruling; a ruled one
-// is added to both lists, CAPS is raised and the ruling is cited on the added line. P7 empties
-// LIVE and deletes this file. The rows use their own fixture lists, so none of these edits
+// into two matching files is growth. LIVE is empty since #13199 P4 (2026-12-14): a new member is
+// growth and needs a CTO ruling; a ruled one is added to both lists, CAPS is raised and the ruling is
+// cited on the added line. P7 deletes this file. The rows use their own fixture lists, so none of these edits
 // touches them.
 //
 // DECLARED RESIDUALS. Not seen: a file whose opener and endpoint sit in two files (a sourced
@@ -87,25 +87,11 @@ const P1_BASELINE: Lists = Object.freeze({
   ]),
 });
 
-// The current list. Phases P3 and later delete lines from it, and only from it.
+// The current list. Empty since #13199 P4 moved the last roots and generators to the new account's
+// literal host (2026-12-14). A rollback that restores a file restores its line here (P1_BASELINE keeps it).
 const LIVE: Lists = {
-  roots: [
-    "apps/cla-evidence/infra/main.tf",
-    // CTO ruling 2026-12-07 (#13199 issue comment 7484920717): attended keyward root, no KEK in state; moves with #13199 P4
-    "apps/keyward/infra/main.tf",
-    "apps/web-platform/infra/inngest-provision-rehearsal/main.tf",
-    "apps/web-platform/infra/lb-staging/main.tf",
-    "apps/web-platform/infra/main.tf",
-    "apps/web-platform/infra/rung2-rehearsal/main.tf",
-    "apps/web-platform/infra/sentry/main.tf",
-    "infra/github/main.tf",
-    "infra/rundevoo-run/main.tf",
-  ],
-  generators: [
-    "plugins/soleur/skills/provision-cloudflare/scripts/provision-cloudflare.sh",
-    "plugins/soleur/skills/provision-doppler/scripts/provision-doppler.sh",
-    "plugins/soleur/skills/provision-github/scripts/provision-github.sh",
-  ],
+  roots: [],
+  generators: [],
 };
 
 // The distinct size of each baseline list. Raised only with a CTO-ruled addition.
@@ -857,9 +843,10 @@ describe("legacy R2 endpoint shrink list (#13199)", () => {
     }).trim();
     expect(realpathSync(top)).toBe(realpathSync(REPO_ROOT));
     const c = census(REPO_ROOT);
-    // Floors that hold through P7: the block scan reads files, and it reads every LIVE root.
+    // Floors that hold through P7: the block scan reads files, and it reads every baseline root (LIVE is
+    // empty since #13199 P4, so a LIVE-based coverage check would be vacuous).
     expect(c.scanned.length).toBeGreaterThan(0);
-    expect(LIVE.roots.filter((p) => !c.scanned.includes(p))).toEqual([]);
+    expect(P1_BASELINE.roots.filter((p) => !c.scanned.includes(p))).toEqual([]);
     expect(problems(c, LIVE, P1_BASELINE)).toEqual([]);
   });
 

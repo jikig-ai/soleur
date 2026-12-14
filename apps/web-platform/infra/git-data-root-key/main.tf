@@ -36,8 +36,9 @@ terraform {
     # it exported the GIT_DATA_ROOT_STATE_* key pair, and the shared `soleur-terraform-state`
     # bucket otherwise. That fallback was #8209's merge-safety arm and is valid only on the
     # legacy endpoint: from the #14068 merge it pairs that bucket name with the Soleur host
-    # below, which (in IaC, until P4 moves that bucket) declares no such bucket, so init is
-    # expected to fail at the backend. The prd pair flips at runbook step 11 and this endpoint
+    # below. Since #13199 P4 the Soleur host DOES hold a bootstrapped `soleur-terraform-state`,
+    # so a fallback-arm init would now succeed, find no state key and plan a NEW root key: the
+    # latch below is the only guard on that arm. The prd pair flips at runbook step 11 and this endpoint
     # at step 15, with the writer workflow disabled between them. Once
     # GIT_DATA_ROOT_STATE_MIGRATED=1 is set (operator step O8), the loader refuses the shared
     # bucket before init on either arm; see .github/actions/infra-credentials for what the

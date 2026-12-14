@@ -1,9 +1,10 @@
 terraform {
+  # #13199 P4: Soleur account (ADR-329 amendment)
   backend "s3" {
     bucket                      = "soleur-terraform-state"
     key                         = "web-platform/terraform.tfstate"
     region                      = "auto"
-    endpoints                   = { s3 = "https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com" }
+    endpoints                   = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }
     skip_credentials_validation = true
     skip_requesting_account_id  = true
     skip_metadata_api_check     = true
@@ -85,15 +86,16 @@ terraform {
 
 # (#12867 C-a, F8, #13894 review ruling A) The Sentry root's state, read for the bastion connector-identity DSN;
 # bastion-identity.tf holds the why and the count rule. Same bucket and credentials as the backend above; a
-# different key. Kept in this file because it names the same legacy R2 endpoint (#13199 shrink list).
+# different key, on the same Soleur-account R2 endpoint as the backend above (#13199 P4).
 data "terraform_remote_state" "sentry" {
   count   = contains(var.tunnel_connector_holders, "bastion") ? 1 : 0
   backend = "s3"
+  # #13199 P4: Soleur account (ADR-329 amendment)
   config = {
     bucket                      = "soleur-terraform-state"
     key                         = "web-platform/sentry/terraform.tfstate"
     region                      = "auto"
-    endpoints                   = { s3 = "https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com" }
+    endpoints                   = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }
     skip_credentials_validation = true
     skip_requesting_account_id  = true
     skip_metadata_api_check     = true
@@ -274,7 +276,9 @@ provider "cloudflare" {
 # 2026-12-01). The token var.cf_api_token_r2_soleur carries one policy, Workers R2 Storage
 # Write on the Soleur account only (a request for the legacy account is refused, measured
 # at mint); the legacy cloudflare.r2 alias above stays on the legacy account for every live
-# consumer until its cutover. Scope ledger on var.cf_api_token_r2_soleur. Current consumer:
+# consumer until its cutover. The state backends are NOT consumers of either alias: each backend
+# host is a literal endpoint (Soleur host since #13199 P3/P4). Scope ledger on
+# var.cf_api_token_r2_soleur. Current consumer:
 #   - r2-soleur-account.tf (the three empty *_soleur target buckets) — #13199 P2
 provider "cloudflare" {
   alias     = "r2_soleur"
