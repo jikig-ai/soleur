@@ -113,14 +113,6 @@ const VISION_PAGES = new Set([
   "skills/index.html",
 ]);
 const VISION_MARKER = "data-phase2-vision";
-/**
- * Legal documents are contractual records: their product description changes only through
- * the CLO-gated legal-doc process (docs/legal/** cross-document gate), not a marketing
- * rewrite. They stay in scope for the price, JSON-LD and CSP rules; only the CaaS and
- * banned-claim rules skip them. Follow-up to realign their product description and drop
- * this exemption: #14087.
- */
-const LEGAL_PREFIX = "legal/";
 
 /** Built files that carry no copy this guard can read (binary, styling, crawler plumbing). */
 const ASSET_EXT = new Set(["png", "gif", "jpg", "svg", "woff2", "css", "js"]);
@@ -501,7 +493,7 @@ export function scanHtmlPage(html: string, rel: string, datedRecord: Set<string>
   const out: Violation[] = [];
   const isVision = VISION_PAGES.has(rel);
   const marked = isVision && visionBannerIssue(html) === null;
-  const claims = !marked && !rel.startsWith(LEGAL_PREFIX);
+  const claims = !marked;
   // A vision page that lost its marker may not mention CaaS at all (mutation row 5), and
   // neither may the pages that sell today's offer.
   const caasFree = CAAS_FREE_PAGES.has(rel);
@@ -750,10 +742,7 @@ export function classify(rel: string, symlink = false): Classified {
   const name = rel.split("/").pop() ?? rel;
   if (symlink) return { rel, kind: "red", reason: "symlink in the build (not followed; its target is unscanned)" };
   if (MUST_SCAN_NAMES.has(name)) return { rel, kind: "red", reason: `${name} configures what Cloudflare serves; it must be scanned by Guard 1 before it may ship` };
-  if (rel.endsWith(".html")) {
-    if (rel.startsWith(LEGAL_PREFIX)) return { rel, kind: "scanned", reason: "html (legal/: CaaS and banned-claim rules exempt, #14087)" };
-    return { rel, kind: "scanned", reason: "html" };
-  }
+  if (rel.endsWith(".html")) return { rel, kind: "scanned", reason: "html" };
   if (rel === "llms.txt" || rel === "blog/feed.xml") return { rel, kind: "scanned", reason: rel };
   const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
   if (ASSET_NAMES.has(rel) || ASSET_EXT.has(ext)) return { rel, kind: "asset", reason: `asset allowlist (${ASSET_NAMES.has(rel) ? rel : "." + ext})` };
@@ -859,6 +848,20 @@ describe("Guard 1: Segment B positioning over the built site", () => {
     expect(scanned.length, "the guard scanned 0 files").toBeGreaterThan(0);
     for (const p of REQUIRED_PAGES) expect(scanned, `required page ${p} not scanned`).toContain(p);
     expect(scanned, "the Atom feed is not scanned").toContain("blog/feed.xml");
+    for (const legalPage of [
+      "legal/index.html",
+      "legal/acceptable-use-policy/index.html",
+      "legal/cookie-policy/index.html",
+      "legal/corporate-cla/index.html",
+      "legal/data-protection-disclosure/index.html",
+      "legal/disclaimer/index.html",
+      "legal/gdpr-policy/index.html",
+      "legal/individual-cla/index.html",
+      "legal/privacy-policy/index.html",
+      "legal/terms-and-conditions/index.html",
+    ]) {
+      expect(scanned, `legal page ${legalPage} not scanned`).toContain(legalPage);
+    }
   });
 
   test("no published page states a Soleur price, carries a priced Offer, presents CaaS as the offer, or makes a banned claim; every build file is classified; CSP form-action keeps app.soleur.ai", () => {
@@ -1094,7 +1097,7 @@ describe("Guard 1 harness", () => {
       expect(violations.find((v) => v.where === "_headers")?.text).toContain("must be scanned");
       expect(classified.find((c) => c.rel === "logo.png")?.kind).toBe("asset");
       expect(classified.find((c) => c.rel === "index.html")?.kind).toBe("scanned");
-      expect(classify("legal/terms/index.html").reason).toContain("#14087");
+      expect(classify("legal/terms/index.html")).toEqual({ rel: "legal/terms/index.html", kind: "scanned", reason: "html" });
       expect(classify("robots.txt").kind).toBe("asset");
       expect(classify("blog/feed.xml").kind).toBe("scanned");
       expect(classify("_redirects").kind).toBe("red");
@@ -1251,12 +1254,42 @@ describe("Guard 1 harness", () => {
     expect(cspViolations("<html><head></head></html>", "x.html").map((v) => v.rule)).toEqual(["csp-missing"]);
   });
 
-  test("legal pages skip the claim rules but keep the price and JSON-LD rules", () => {
-    const body = "<p>Soleur -- Company-as-a-Service Platform. The cookie secures this exchange.</p>";
-    expect(scanHtmlPage(page(body), "legal/cookie-policy/index.html")).toEqual([]);
-    expect(scanHtmlPage(page(body), "about/index.html").length).toBeGreaterThan(0);
-    const priced = page("<p>Plans are $49/month.</p>");
-    expect(rulesOf(priced, "legal/terms-and-conditions/index.html")).toContain("retired-tier-price");
+  test("legal pages enforce the CaaS, banned-claim, price, and JSON-LD rules like every other non-vision page", () => {
+    expect(rulesOf(page("<p>Soleur -- Company-as-a-Service Platform.</p>"), "legal/terms-and-conditions/index.html")).toContain(
+      "caas-as-current-offer",
+    );
+    expect(
+      rulesOf(
+        page("<p><strong>Last Updated:</strong> December 13, 2026 (replaced 'Soleur -- Company-as-a-Service Platform' wording).</p>"),
+        "legal/terms-and-conditions/index.html",
+      ),
+    ).toContain("caas-as-current-offer");
+    expect(rulesOf(page("<p>The cookie secures this exchange.</p>"), "legal/cookie-policy/index.html")).toContain("secures");
+    expect(rulesOf(page("<p>Article 28 GDPR-compliant data processing terms.</p>"), "legal/data-protection-disclosure/index.html")).toContain(
+      "compliance-claim",
+    );
+    expect(rulesOf(page("<p>Plans are $49/month.</p>"), "legal/terms-and-conditions/index.html")).toContain("retired-tier-price");
+    expect(
+      rulesOf(
+        page("", `<script type="application/ld+json">{"@type":"Offer","price":"49","priceCurrency":"USD"}</script>`),
+        "legal/terms-and-conditions/index.html",
+      ),
+    ).toContain("jsonld-priced-offer");
+    const cleanLegal = page(
+      `<p>Soleur -- AI Engineering Department.</p><footer><a href="/company-as-a-service/">Company-as-a-Service (vision)</a></footer>`,
+    );
+    expect(scanHtmlPage(cleanLegal, "legal/terms-and-conditions/index.html")).toEqual([]);
+    withTempDir("segment-b-legal-second-", (dir) => {
+      mkdirSync(join(dir, "legal", "privacy-policy"), { recursive: true });
+      mkdirSync(join(dir, "legal", "disclaimer"), { recursive: true });
+      writeFileSync(join(dir, "legal", "privacy-policy", "index.html"), cleanLegal);
+      writeFileSync(
+        join(dir, "legal", "disclaimer", "index.html"),
+        page("<p>Soleur is a Company-as-a-Service platform operated by Jikigai.</p>"),
+      );
+      const { violations } = scanSite(dir);
+      expect(violations.map((v) => `${v.where}:${v.rule}`)).toEqual(["legal/disclaimer/index.html:caas-as-current-offer"]);
+    });
   });
 
   test("a pre-cutoff post's own title quoted on the blog index is the dated record; new copy is not", () => {
