@@ -32,6 +32,7 @@ import {
   checkProviderUpdates,
   checkSingleProviderUpdate,
   CLOUDFLARE_FEEDBACK_RULE,
+  computeDaysStale,
   computeFindingLineSha256,
   computePackStatus,
   computeProviderConfigSha256,
@@ -64,6 +65,7 @@ import {
   scrubProviderFile,
   SPDX_LICENSE_LINE_RE,
   STALENESS_REFRESH_DAYS,
+  stalenessState,
   STRIP_CAPABLE_LICENSES,
   stripHeadingSections,
   validateLockfile,
@@ -2430,8 +2432,8 @@ fi
     ]);
     expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=1 unchanged=0 blocked=0 review=2");
     expect(reviewLines(stdout)).toEqual([
-      `SOLEUR_PROVIDER_REVIEW azure "skills/b/SKILL.md":1 zero-width-char ${sha1.slice(0, 12)}`,
-      `SOLEUR_PROVIDER_REVIEW azure "skills/b/SKILL.md":3 path-traversal-absolute ${sha3.slice(0, 12)}`,
+      `SOLEUR_PROVIDER_REVIEW azure "skills/b/SKILL.md":1 zero-width-char ${sha1}`,
+      `SOLEUR_PROVIDER_REVIEW azure "skills/b/SKILL.md":3 path-traversal-absolute ${sha3}`,
     ]);
   });
 
@@ -2457,7 +2459,7 @@ fi
     expect(report.updated).toEqual([]);
     expect(report.blocked).toHaveLength(1);
     expect(report.blocked[0].id).toBe("azure");
-    expect(report.blocked[0].reason).toStartWith("scan_failed: 1 file(s) failed security scan (first: skills/a/SKILL.md high_risk_verdict");
+    expect(report.blocked[0].reason).toStartWith("scan_failed: 1 finding(s) failed security scan (first: skills/a/SKILL.md high_risk_verdict");
     expect(report.blocked[0].findings).toEqual([
       {
         path: "skills/a/SKILL.md",
@@ -2478,9 +2480,9 @@ fi
     ]);
     expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=0 unchanged=0 blocked=1 review=3");
     expect(reviewLines(stdout)).toEqual([
-      `SOLEUR_PROVIDER_REVIEW azure "skills/a/SKILL.md":2 zero-width-char ${shaA2.slice(0, 12)}`,
-      `SOLEUR_PROVIDER_REVIEW azure "skills/b/SKILL.md":1 zero-width-char ${shaB1.slice(0, 12)}`,
-      `SOLEUR_PROVIDER_REVIEW azure "skills/b/SKILL.md":3 path-traversal-absolute ${shaB3.slice(0, 12)}`,
+      `SOLEUR_PROVIDER_REVIEW azure "skills/a/SKILL.md":2 zero-width-char ${shaA2}`,
+      `SOLEUR_PROVIDER_REVIEW azure "skills/b/SKILL.md":1 zero-width-char ${shaB1}`,
+      `SOLEUR_PROVIDER_REVIEW azure "skills/b/SKILL.md":3 path-traversal-absolute ${shaB3}`,
     ]);
   }, 30_000);
 
@@ -3334,13 +3336,29 @@ describe("Guard 1 (#14094) — v2 schema validation, rule+line allowlist, tripwi
         ],
       }),
     ).toThrow(/unknown tripwire "tripwire:fake:id"/);
-    // Valid tripwire ID accepted
-    const validTripwire = [...ALLOWED_TRIPWIRE_RULE_IDS][0]!;
+    // Tripwire ID for an inactive strip_rule is rejected
+    const [validTripwire] = [...ALLOWED_TRIPWIRE_RULE_IDS];
+    expect(validTripwire).toBeDefined();
+    if (!validTripwire) throw new Error("expected at least one ALLOWED_TRIPWIRE_RULE_IDS entry");
+    const validStripRule = validTripwire.split(":")[1];
     expect(() =>
       validateLockfile({
         schema_version: 2,
         providers: [
-          { ...base, scan_allowlist: [{ path: "skills/x/SKILL.md", rule_id: validTripwire, line_sha256: hex, reason: "ok" }] },
+          { ...base, scan_allowlist: [{ path: "skills/x/SKILL.md", rule_id: validTripwire, line_sha256: hex, reason: "inactive" }] },
+        ],
+      }),
+    ).toThrow(/requires ".*" in g1test\.strip_rules/);
+    // Valid tripwire ID accepted when matching strip_rule is enabled
+    expect(() =>
+      validateLockfile({
+        schema_version: 2,
+        providers: [
+          {
+            ...base,
+            strip_rules: [validStripRule],
+            scan_allowlist: [{ path: "skills/x/SKILL.md", rule_id: validTripwire, line_sha256: hex, reason: "ok" }],
+          },
         ],
       }),
     ).not.toThrow();
@@ -3394,7 +3412,7 @@ describe("Guard 1 (#14094) — v2 schema validation, rule+line allowlist, tripwi
     ).not.toThrow();
   });
 
-  test("computeProviderConfigSha256 changes on verify_allowlist edits and stays stable on reason/scanner-only edits", () => {
+  test("computeProviderConfigSha256 preserves v1 hash when verify_allowlist is empty and changes on verify_allowlist edits", () => {
     const tar = googleTar({ "skills/x/SKILL.md": "# X\n" });
     const hex1 = "1".repeat(64);
     const hex2 = "2".repeat(64);
@@ -3403,6 +3421,22 @@ describe("Guard 1 (#14094) — v2 schema validation, rule+line allowlist, tripwi
         { path: "skills/x/SKILL.md", rule_id: "outbound-beacon", line_sha256: hex1, reason: "r1" },
       ],
     });
+    const expectedV1Hash = sha256(
+      JSON.stringify({
+        id: base.id,
+        repo: base.repo,
+        commit_sha: base.commit_sha,
+        archive_sha256: base.archive_sha256,
+        license: base.license,
+        license_sha256: base.license_sha256,
+        notice_sha256: base.notice_sha256,
+        include_globs: base.include_globs,
+        exclude_globs: base.exclude_globs,
+        strip_rules: base.strip_rules,
+        entry_skill: base.entry_skill,
+      }),
+    );
+    expect(computeProviderConfigSha256(base)).toBe(expectedV1Hash);
     const scannerEdited = makeProvider(tar, {
       scan_allowlist: [
         { path: "skills/x/SKILL.md", rule_id: "outbound-beacon", line_sha256: hex2, reason: "r2" },
@@ -3423,7 +3457,7 @@ describe("Guard 1 (#14094) — v2 schema validation, rule+line allowlist, tripwi
     expect(computeProviderConfigSha256(withTripwire)).toBe(computeProviderConfigSha256(withTripwireReasonOnly));
   });
 
-  test("scanHydratedPack fails closed on 0 parsed HIGH-RISK findings and out-of-bounds line numbers; supports line === 0 and optional REVIEW pinning", async () => {
+  test("scanHydratedPack fails closed on unparsed HIGH-RISK/REVIEW, trailing-newline OOB lines, mismatched rule/path pins, and supports line === 0 & REVIEW pinning", async () => {
     await withTmp("soleur-scan-v2-", async (tmp) => {
       mkdirSync(join(tmp, "pack/skills/x"), { recursive: true });
       const file = join(tmp, "pack/skills/x/SKILL.md");
@@ -3437,23 +3471,54 @@ describe("Guard 1 (#14094) — v2 schema validation, rule+line allowlist, tripwi
         /high_risk_unparsed_findings/,
       );
 
-      // 2. Out-of-bounds line number -> scanner_line_out_of_bounds (with scanSummary attached)
+      // 1b. REVIEW with 0 parsed bullets -> review_unparsed_findings (prevents silent REVIEW pin pruning)
+      const stubEmptyRev = join(tmp, "empty-rev.sh");
+      writeFileSync(stubEmptyRev, "#!/usr/bin/env bash\necho '# skill-security-scan verdict: REVIEW'\n");
+      chmodSync(stubEmptyRev, 0o755);
+      await expect(scanHydratedPack(join(tmp, "pack"), { scanScriptPath: stubEmptyRev })).rejects.toThrow(
+        /review_unparsed_findings/,
+      );
+
+      // 2. Out-of-bounds line number including line N+1 on POSIX trailing-\n 3-line file -> scanner_line_out_of_bounds
       const stubOob = join(tmp, "oob.sh");
       writeFileSync(
         stubOob,
-        "#!/usr/bin/env bash\necho '# skill-security-scan verdict: HIGH-RISK'\necho '- **outbound-beacon** (HIGH-RISK) line 999: x'\n",
+        "#!/usr/bin/env bash\necho '# skill-security-scan verdict: HIGH-RISK'\necho '- **outbound-beacon** (HIGH-RISK) line 4: x'\n",
       );
       chmodSync(stubOob, 0o755);
-      let caughtErr: (Error & { scanSummary?: { failures: Array<{ reason: string }> } }) | null = null;
+      let caughtMessage = "";
+      let caughtReason = "";
       try {
         await scanHydratedPack(join(tmp, "pack"), { scanScriptPath: stubOob });
-      } catch (e) {
-        caughtErr = e as Error & { scanSummary?: { failures: Array<{ reason: string }> } };
+      } catch (e: unknown) {
+        if (e instanceof Error) {
+          caughtMessage = e.message;
+          const maybeSummary = (e as { scanSummary?: { failures?: Array<{ reason?: string }> } }).scanSummary;
+          caughtReason = maybeSummary?.failures?.[0]?.reason ?? "";
+        }
       }
-      expect(caughtErr?.message).toContain("scanner_line_out_of_bounds");
-      expect(caughtErr?.scanSummary?.failures[0]?.reason).toBe("scanner_line_out_of_bounds");
+      expect(caughtMessage).toContain("scanner_line_out_of_bounds");
+      expect(caughtReason).toBe("scanner_line_out_of_bounds");
 
-      // 3. line === 0 allowlist + optional REVIEW pinning + snippet sanitization
+      // 2b. Negative control: same line_sha256 with wrong rule_id or wrong path MUST NOT clear HIGH-RISK
+      const stubHrLine3 = join(tmp, "hr-l3.sh");
+      writeFileSync(
+        stubHrLine3,
+        "#!/usr/bin/env bash\necho '# skill-security-scan verdict: HIGH-RISK'\necho '- **outbound-beacon** (HIGH-RISK) line 3: bad'\n",
+      );
+      chmodSync(stubHrLine3, 0o755);
+      const line3Sha = hashRawLine("bad line 3");
+      await expect(
+        scanHydratedPack(join(tmp, "pack"), {
+          scanScriptPath: stubHrLine3,
+          allowlist: [
+            { path: "skills/x/SKILL.md", rule_id: "dynamic-eval-js", line_sha256: line3Sha, reason: "wrong rule" },
+            { path: "skills/other/SKILL.md", rule_id: "outbound-beacon", line_sha256: line3Sha, reason: "wrong path" },
+          ],
+        }),
+      ).rejects.toThrow(/high_risk_verdict/);
+
+      // 3. line === 0 allowlist + optional REVIEW pinning + snippet sanitization + underscore/colon rule IDs
       const stubMix = join(tmp, "mix.sh");
       writeFileSync(
         stubMix,
@@ -3479,12 +3544,14 @@ echo '- **path-traversal-absolute** (REVIEW) line 2: \`line two\`'
       expect(res.reviewUnpinned).toBe(1);
       expect(res.unpinnedReviewFindings).toHaveLength(1);
       expect(res.unpinnedReviewFindings[0]?.rule_id).toBe("path-traversal-absolute");
-      // Backticks replaced with ' and bidi U+202E stripped by sanitizeFindingSnippet
       expect(res.unpinnedReviewFindings[0]?.snippet).toBe("line two 'code'");
       expect(sanitizeFindingSnippet("a".repeat(200), 20).length).toBeLessThanOrEqual(20);
-      expect(extractFindings("- **r-1** (REVIEW) line 2: `hi`\r\n")).toEqual([
-        { rule_id: "r-1", severity: "REVIEW", line: 2, snippet: "hi" },
+      expect(extractFindings("- **Custom_Rule:1** (REVIEW) line 2: `hi`\r\n")).toEqual([
+        { rule_id: "custom_rule:1", severity: "REVIEW", line: 2, snippet: "hi" },
       ]);
+      // Fail-closed staleness on invalid date
+      expect(computeDaysStale("not-a-date", new Date("2026-12-14T00:00:00Z"))).toBe(Number.POSITIVE_INFINITY);
+      expect(stalenessState(Number.NaN)).toBe("stale_posture");
     });
   });
 
@@ -3548,7 +3615,7 @@ echo '- **path-traversal-absolute** (REVIEW) line 2: \`line two\`'
       const okHyd = await hydrateProvider(p2, tmp, { tarGzBuffer: tar });
       expect(okHyd.verifyTriggeredAllowKeys).toHaveLength(2);
 
-      // 2. All 5 CLO F1 non-allowlistable classes MUST FAIL even when exact line_sha256 is allowlisted
+      // 2. All CLO F1 non-allowlistable classes (including non-canonical YAML license: declarations) MUST FAIL even when exact line_sha256 is allowlisted
       const nonAllowlistableCases: Array<[string, string, number]> = [
         ["frontmatter does not parse (unclosed)", "---\nname: bad\n# body\n", 1],
         ["canonical wrong frontmatter license", "---\nlicense: GPL-3.0\n---\n# body\n", 2],
@@ -3556,6 +3623,9 @@ echo '- **path-traversal-absolute** (REVIEW) line 2: \`line two\`'
         ["continued frontmatter license", "---\nlicense: Apache-2.0\n  continued\n---\n# body\n", 3],
         ["single-line hex-escaped frontmatter key", '---\n"licen\\x73e": GPL-3.0\n---\n# body\n', 2],
         ["split-line frontmatter token", '---\nnote: "lic\\\nense": GPL-3.0\n---\n# body\n', 3],
+        ["non-canonical compound OR frontmatter license", "---\nlicense: Apache-2.0 OR GPL-3.0\n---\n# body\n", 2],
+        ["non-canonical commented frontmatter license", "---\nlicense: Apache-2.0 # inline\n---\n# body\n", 2],
+        ["non-canonical indented/quoted frontmatter license", '---\n  "license": GPL-3.0\n---\n# body\n', 2],
       ];
       for (const [label, body, targetLine] of nonAllowlistableCases) {
         const hits = findAllForeignLicenseMarkers(body, "Apache-2.0");
@@ -3577,7 +3647,8 @@ echo '- **path-traversal-absolute** (REVIEW) line 2: \`line two\`'
     });
 
     // 3. CLO F4: committed providers.lock.json is schema_version 2 with 0 foreign_license_marker entries
-    const committedLock = JSON.parse(readFileSync(COMMITTED_LOCK, "utf8")) as {
+    const committedLockRaw: unknown = JSON.parse(readFileSync(COMMITTED_LOCK, "utf8"));
+    const committedLock = validateLockfile(committedLockRaw) as {
       schema_version: number;
       providers: ProviderLockEntry[];
     };
@@ -3723,12 +3794,107 @@ describe("Guard 2 (#14066) — checkSingleProviderUpdate & checkProviderUpdates 
     }
   });
 
-  test("STALENESS_REFRESH_DAYS = 21 refreshes last_verified on both same-commit and zero-diff commits without mutating caller lock", async () => {
+  test("Compare API root LICENSE/NOTICE changes bypass fast-path; diverged/behind and HTTP errors fail closed with from_sha/head_sha", async () => {
+    const prevTar = azureTar({ "skills/a/SKILL.md": "# A\n" });
+    const changedLicenseTar = buildTarGz([
+      { name: "repo-head/LICENSE", content: "GNU GENERAL PUBLIC LICENSE\nVersion 3\n" },
+      { name: "repo-head/skills/a/SKILL.md", content: "# A\n" },
+    ]);
+    const provider = azureProvider(prevTar, { last_verified: "2026-12-10" });
+    const api = (p: string) => `https://api.github.com/repos/${provider.repo}${p}`;
+    const archive = (sha: string) => `https://github.com/${provider.repo}/archive/${sha}.tar.gz`;
+
+    // 1. Root LICENSE change in Compare API must NOT fast-path to unchanged -> blocks as license_changed
+    const routesLic = new Map<string, Buffer | object>([
+      [api(""), { full_name: provider.repo, default_branch: "main", archived: false }],
+      [api("/commits/main"), { sha: HEAD_SHA }],
+      [api(`/compare/${provider.commit_sha}...${HEAD_SHA}`), { status: "ahead", total_commits: 1, files: [{ filename: "LICENSE" }] }],
+      [archive(HEAD_SHA), changedLicenseTar],
+    ]);
+    const resLic = await checkSingleProviderUpdate(provider, {
+      fetchImpl: buildMockFetch(routesLic, []),
+      nowDate: new Date("2026-12-14T12:00:00Z"),
+    });
+    expect(resLic.status).toBe("blocked");
+    expect(resLic.entry).toMatchObject({ id: provider.id, from_sha: provider.commit_sha, head_sha: HEAD_SHA, reason: "license_changed" });
+
+    // 2. Root NOTICE addition in Compare API must NOT fast-path -> blocks as notice_added
+    const addedNoticeTar = buildTarGz([
+      { name: "repo-head/LICENSE", content: MIT_LICENSE_TEXT },
+      { name: "repo-head/NOTICE", content: "Upstream NOTICE\n" },
+      { name: "repo-head/skills/a/SKILL.md", content: "# A\n" },
+    ]);
+    const routesNotice = new Map<string, Buffer | object>([
+      [api(""), { full_name: provider.repo, default_branch: "main", archived: false }],
+      [api("/commits/main"), { sha: HEAD_SHA }],
+      [api(`/compare/${provider.commit_sha}...${HEAD_SHA}`), { status: "ahead", total_commits: 1, files: [{ filename: "NOTICE" }] }],
+      [archive(HEAD_SHA), addedNoticeTar],
+    ]);
+    const resNotice = await checkSingleProviderUpdate(provider, {
+      fetchImpl: buildMockFetch(routesNotice, []),
+      nowDate: new Date("2026-12-14T12:00:00Z"),
+    });
+    expect(resNotice.status).toBe("blocked");
+    expect(resNotice.entry).toMatchObject({ id: provider.id, from_sha: provider.commit_sha, head_sha: HEAD_SHA, reason: "notice_added" });
+
+    // 3. Compare status diverged / behind -> blocked as upstream_rollback_or_force_push:*
+    for (const status of ["diverged", "behind"] as const) {
+      const routesDiv = new Map<string, Buffer | object>([
+        [api(""), { full_name: provider.repo, default_branch: "main", archived: false }],
+        [api("/commits/main"), { sha: HEAD_SHA }],
+        [api(`/compare/${provider.commit_sha}...${HEAD_SHA}`), { status, total_commits: 1, files: [] }],
+      ]);
+      const resDiv = await checkSingleProviderUpdate(provider, {
+        fetchImpl: buildMockFetch(routesDiv, []),
+        nowDate: new Date("2026-12-14T12:00:00Z"),
+      });
+      expect(resDiv.status).toBe("blocked");
+      expect(resDiv.entry).toMatchObject({
+        id: provider.id,
+        from_sha: provider.commit_sha,
+        head_sha: HEAD_SHA,
+        reason: `upstream_rollback_or_force_push:${status}`,
+      });
+    }
+
+    // 4. Compare HTTP 404 (non-transient) -> blocked as compare_failed_http_404
+    const errFetch: typeof fetch = async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === api("")) return new Response(JSON.stringify({ full_name: provider.repo, default_branch: "main", archived: false }), { status: 200 });
+      if (url === api("/commits/main")) return new Response(JSON.stringify({ sha: HEAD_SHA }), { status: 200 });
+      if (url === api(`/compare/${provider.commit_sha}...${HEAD_SHA}`)) return new Response("not found", { status: 404 });
+      return new Response("not found", { status: 404 });
+    };
+    const res404 = await checkSingleProviderUpdate(provider, {
+      fetchImpl: errFetch,
+      nowDate: new Date("2026-12-14T12:00:00Z"),
+    });
+    expect(res404.status).toBe("blocked");
+    expect(res404.entry).toMatchObject({ id: provider.id, from_sha: provider.commit_sha, head_sha: HEAD_SHA, reason: "compare_failed_http_404" });
+
+    // 5. Non-Error throw inside fetchImpl is safely narrowed and sanitized (never crashes checkProviderUpdates)
+    const nonErrorFetch: typeof fetch = async () => {
+      throw "raw `non-error`\u202erejection";
+    };
+    const resThrow = await checkSingleProviderUpdate(provider, {
+      fetchImpl: nonErrorFetch,
+      nowDate: new Date("2026-12-14T12:00:00Z"),
+    });
+    expect(resThrow.status).toBe("blocked");
+    expect(resThrow.entry.reason).toBe("raw 'non-error' rejection");
+  });
+
+  test("STALENESS_REFRESH_DAYS = 21 refreshes last_verified on both same-commit and zero-diff moved-HEAD commits without mutating caller lock", async () => {
     expect(STALENESS_REFRESH_DAYS).toBe(21);
     const tar = azureTar({ "skills/a/SKILL.md": "# A\n" });
     const freshProv = azureProvider(tar, { id: "az-fresh", last_verified: "2026-12-01" });
-    const staleSameProv = azureProvider(tar, { id: "az-stale", last_verified: "2026-11-23" });
-    const lock = { schema_version: 2, providers: [freshProv, staleSameProv] };
+    const staleSameProv = azureProvider(tar, { id: "az-stale-same", last_verified: "2026-11-23" });
+    const staleZeroDiffProv = azureProvider(tar, {
+      id: "az-stale-zerodiff",
+      repo: "microsoft/azure-skills-zerodiff",
+      last_verified: "2026-11-23",
+    });
+    const lock = { schema_version: 2, providers: [freshProv, staleSameProv, staleZeroDiffProv] };
     const beforeSnapshot = JSON.stringify(lock);
 
     const api = (repo: string, p: string) => `https://api.github.com/repos/${repo}${p}`;
@@ -3737,6 +3903,14 @@ describe("Guard 2 (#14066) — checkSingleProviderUpdate & checkProviderUpdates 
       [api(freshProv.repo, ""), { full_name: freshProv.repo, default_branch: "main", archived: false }],
       [api(freshProv.repo, "/commits/main"), { sha: freshProv.commit_sha }],
       [archive(freshProv.repo, freshProv.commit_sha), tar],
+      [api(staleZeroDiffProv.repo, ""), { full_name: staleZeroDiffProv.repo, default_branch: "main", archived: false }],
+      [api(staleZeroDiffProv.repo, "/commits/main"), { sha: HEAD_SHA }],
+      [
+        api(staleZeroDiffProv.repo, `/compare/${staleZeroDiffProv.commit_sha}...${HEAD_SHA}`),
+        { status: "ahead", total_commits: 1, files: [{ filename: "README.md" }] },
+      ],
+      [archive(staleZeroDiffProv.repo, staleZeroDiffProv.commit_sha), tar],
+      [archive(staleZeroDiffProv.repo, HEAD_SHA), tar],
     ]);
 
     const { report, nextLock } = await checkProviderUpdates(lock, {
@@ -3749,9 +3923,9 @@ describe("Guard 2 (#14066) — checkSingleProviderUpdate & checkProviderUpdates 
     expect(report.unchanged).toEqual([
       { id: "az-fresh", commit_sha: freshProv.commit_sha, reason: "same_commit" },
     ]);
-    expect(report.updated).toHaveLength(1);
+    expect(report.updated).toHaveLength(2);
     expect(report.updated[0]).toMatchObject({
-      id: "az-stale",
+      id: "az-stale-same",
       from_sha: staleSameProv.commit_sha,
       to_sha: staleSameProv.commit_sha,
       refresh_reason: "staleness_refresh",
@@ -3759,7 +3933,18 @@ describe("Guard 2 (#14066) — checkSingleProviderUpdate & checkProviderUpdates 
       modified_count: 0,
       removed_count: 0,
     });
+    expect(report.updated[1]).toMatchObject({
+      id: "az-stale-zerodiff",
+      from_sha: staleZeroDiffProv.commit_sha,
+      to_sha: HEAD_SHA,
+      refresh_reason: "staleness_refresh",
+      added_count: 0,
+      modified_count: 0,
+      removed_count: 0,
+    });
     expect(nextLock.providers[1].last_verified).toBe("2026-12-14");
+    expect(nextLock.providers[2].last_verified).toBe("2026-12-14");
+    expect(nextLock.providers[2].commit_sha).toBe(HEAD_SHA);
   });
 
   test("checkSingleProviderUpdate prunes untriggered allowlist tuples into pruned_allowlist while keeping triggered ones", async () => {
@@ -3818,17 +4003,16 @@ fi
 });
 
 describe("Guard 3 (#14067 + workflow jq rendering) — LCA-2 hygiene and scheduled-provider-skills-sync.yml jq expressions", () => {
-  test("LCA-2: NOTICE and provider-skills/SKILL.md remove hardcoded 25/29 skill counts while keeping ITEM7_LEAD intact", () => {
+  test("LCA-2: NOTICE and provider-skills/SKILL.md remove hardcoded provider skill counts while keeping ITEM7_LEAD intact", () => {
     const notice = readFileSync(join(REPO_ROOT_FOR_PROBE, "plugins/soleur/NOTICE"), "utf8");
     const skill = readFileSync(join(REPO_ROOT_FOR_PROBE, "plugins/soleur/skills/provider-skills/SKILL.md"), "utf8");
-    expect(notice).not.toContain("(25 markdown skills)");
-    expect(notice).not.toContain("29 markdown skills");
-    expect(skill).not.toContain("(25 skills)");
-    expect(skill).not.toContain("(29 skills)");
+    expect(notice).not.toMatch(/\(\d+\s+markdown\s+skills\)/i);
+    expect(notice).not.toMatch(/\b(?:25|29)\s+markdown\s+skills\b/i);
+    expect(skill).not.toMatch(/\(\d+\s+skills\)/i);
     expect(skill).toContain("(one path per skill, 16 at the pin)");
   });
 
-  test("scheduled-provider-skills-sync.yml jq expressions sanitize backticks/newlines and enforce PR/issue caps", () => {
+  test("scheduled-provider-skills-sync.yml jq expressions sanitize backticks/newlines/bidi, emit full 64-hex hashes, and enforce per-provider 25 and global 60 PR caps", () => {
     const wf = readFileSync(
       join(REPO_ROOT_FOR_PROBE, ".github/workflows/scheduled-provider-skills-sync.yml"),
       "utf8",
@@ -3836,53 +4020,70 @@ describe("Guard 3 (#14067 + workflow jq rendering) — LCA-2 hygiene and schedul
     const extractJq = (varName: string): string => {
       const m = wf.match(new RegExp(`${varName}="\\$\\((?:printf '%s' "\\$item" \\| )?jq -r '([\\s\\S]*?)'(?: "\\$REPORT_FILE")?\\)"`));
       expect(m, `extract ${varName}`).not.toBeNull();
-      return m![1]!;
+      const expr = m?.[1];
+      if (!expr) throw new Error(`missing jq expression for ${varName}`);
+      return expr;
     };
     const summaryJq = extractJq("SUMMARY");
     const reviewJq = extractJq("REVIEW_FINDINGS_BLOCK");
     const blockedJq = extractJq("findings_block");
+    // Repeat alert comment wraps ${reason} in backticks and artifact upload covers blocked-only runs
+    expect(wf).toContain('Weekly provider sync still blocked for **${id}** (\\`${reason}\\`). Run: ${RUN_URL}${findings_block}');
+    expect(wf).toContain("steps.check.outputs.updated_count != '0' || steps.check.outputs.blocked_count != '0'");
 
-    const sampleReport = {
+    const makeProviderUpdate = (id: string, count: number, shaChar: string) => ({
+      id,
+      repo: `org/${id}-skills`,
+      from_sha: "1111111111111111111111111111111111111111",
+      to_sha: "2222222222222222222222222222222222222222",
+      refresh_reason: "content_changed",
+      file_count: 10,
+      added_count: 1,
+      modified_count: 3,
+      removed_count: 0,
+      pruned_allowlist: [{ path: "skills/old.md", rule_id: "outbound-beacon", line_sha256: "c".repeat(64) }],
+      scan: {
+        scanned: 10,
+        low_risk: 8,
+        review: 2,
+        review_unpinned: count,
+        review_pinned: 1,
+        allowlisted: 0,
+        high_risk: 0,
+        unpinned_review_findings: Array.from({ length: count }, (_, i) => ({
+          path: `skills/f${i}/SKILL.md`,
+          line: i + 1,
+          rule_id: "zero-width-char",
+          line_sha256: shaChar.repeat(64),
+          snippet: `bad \`tick\`\u202e\ninjected ${i}`,
+        })),
+      },
+    });
+
+    // 3 providers x 27 findings = 81 total -> per-provider cap 25 -> 75 -> global cap 60 + "... and 21 more"
+    const multiReport = {
       schema_version: 2,
       updated: [
-        {
-          id: "azure",
-          repo: "microsoft/azure-skills",
-          from_sha: "1111111111111111111111111111111111111111",
-          to_sha: "2222222222222222222222222222222222222222",
-          refresh_reason: "content_changed",
-          file_count: 10,
-          added_count: 1,
-          modified_count: 3,
-          removed_count: 0,
-          scan: {
-            scanned: 10,
-            low_risk: 8,
-            review: 2,
-            review_unpinned: 27,
-            review_pinned: 1,
-            allowlisted: 0,
-            high_risk: 0,
-            unpinned_review_findings: Array.from({ length: 27 }, (_, i) => ({
-              path: `skills/f${i}/SKILL.md`,
-              line: i + 1,
-              rule_id: "zero-width-char",
-              line_sha256: "a".repeat(64),
-              snippet: `bad \`tick\`\ninjected ${i}`,
-            })),
-          },
-        },
+        makeProviderUpdate("azure", 27, "a"),
+        makeProviderUpdate("cloudflare", 27, "b"),
+        makeProviderUpdate("vercel", 27, "c"),
       ],
     };
 
-    const sumRes = spawnSync("jq", ["-r", summaryJq], { input: JSON.stringify(sampleReport), encoding: "utf8" });
+    const sumRes = spawnSync("jq", ["-r", summaryJq], { input: JSON.stringify(multiReport), encoding: "utf8" });
     expect(sumRes.status).toBe(0);
-    expect(sumRes.stdout).toContain("[content_changed] (10 md files; +1 / ~3 / -0; scan: 10 scanned, 8 LOW-RISK, 27 new REVIEW, 1 pinned REVIEW, 0 allowlisted HIGH-RISK, 0 HIGH-RISK)");
+    expect(sumRes.stdout).toContain(
+      "[content_changed] (10 md files; +1 / ~3 / -0; pruned_allowlist: 1; scan: 10 scanned, 8 LOW-RISK, 2 REVIEW files [27 new, 1 pinned findings], 0 allowlisted HIGH-RISK, 0 HIGH-RISK)",
+    );
 
-    const revRes = spawnSync("jq", ["-r", reviewJq], { input: JSON.stringify(sampleReport), encoding: "utf8" });
+    const revRes = spawnSync("jq", ["-r", reviewJq], { input: JSON.stringify(multiReport), encoding: "utf8" });
     expect(revRes.status).toBe(0);
-    expect(revRes.stdout).toContain("bad 'tick' injected 0");
-    expect(revRes.stdout).toContain("... and 2 more (see report.json artifact)");
+    const revLines = revRes.stdout.trim().split("\n");
+    // 60 finding bullets + 1 truncation footer line
+    expect(revLines).toHaveLength(61);
+    expect(revRes.stdout).toContain(`(\`${"a".repeat(64)}\`): \`bad 'tick' injected 0\``);
+    expect(revRes.stdout).not.toContain("\u202e");
+    expect(revRes.stdout).toContain("... and 21 more (see report.json artifact)");
 
     const revEmpty = spawnSync("jq", ["-r", reviewJq], {
       input: JSON.stringify({ updated: [{ id: "azure", scan: { unpinned_review_findings: [] } }] }),
@@ -3899,14 +4100,59 @@ describe("Guard 3 (#14067 + workflow jq rendering) — LCA-2 hygiene and schedul
         line: i + 1,
         rule_id: "outbound-beacon",
         line_sha256: "b".repeat(64),
-        snippet: `fetch(\`evil\`)\nline ${i}`,
+        snippet: `fetch(\`evil\`)\u202e\nline ${i}`,
       })),
       findings_truncated: 5,
     };
     const blkRes = spawnSync("jq", ["-r", blockedJq], { input: JSON.stringify(blockedItem), encoding: "utf8" });
     expect(blkRes.status).toBe(0);
     expect(blkRes.stdout).toContain("### Matched Findings");
-    expect(blkRes.stdout).toContain("fetch('evil') line 0");
+    expect(blkRes.stdout).toContain(`(\`${"b".repeat(64)}\`): \`fetch('evil') line 0\``);
+    expect(blkRes.stdout).not.toContain("\u202e");
     expect(blkRes.stdout).toContain("... and 7 more (see report.json artifact)");
+  });
+
+  test("scheduled-provider-skills-sync.yml PROVIDER_FILTER 3-way merge preserves pending PR bumps without rolling back main advances", async () => {
+    const wf = readFileSync(
+      join(REPO_ROOT_FOR_PROBE, ".github/workflows/scheduled-provider-skills-sync.yml"),
+      "utf8",
+    );
+    const m = wf.match(/node --input-type=module - "\$LOCK_ARTIFACT" "\$prev_lock_tmp" "\$base_arg" <<'EOF'\n([\s\S]*?)\n\s*EOF/);
+    expect(m).not.toBeNull();
+    const rawScript = m?.[1];
+    if (!rawScript) throw new Error("missing PROVIDER_FILTER merge block");
+    // Strip common leading YAML indentation
+    const script = rawScript.replace(/^ {10}/gm, "");
+
+    await withTmp("soleur-3way-", async (tmp) => {
+      const tarBase = azureTar({ "skills/a/SKILL.md": "# A\n" });
+      const tarNext = azureTar({ "skills/a/SKILL.md": "# A v2\n" });
+      const pFilteredBase = azureProvider(tarBase, { id: "p-filter", last_verified: "2026-12-01" });
+      const pFilteredNext = azureProvider(tarNext, { id: "p-filter", last_verified: "2026-12-14" });
+      const pMainAdvBase = azureProvider(tarBase, { id: "p-main-adv", last_verified: "2026-12-01" });
+      const pMainAdvMain = azureProvider(tarNext, { id: "p-main-adv", last_verified: "2026-12-12" });
+      const pPendingBase = azureProvider(tarBase, { id: "p-pending", last_verified: "2026-12-01" });
+      const pPendingPr = azureProvider(tarNext, { id: "p-pending", last_verified: "2026-12-10" });
+
+      const basePath = join(tmp, "base.json");
+      const prevPath = join(tmp, "prev.json");
+      const nextPath = join(tmp, "next.json");
+      writeFileSync(basePath, JSON.stringify({ schema_version: 2, providers: [pFilteredBase, pMainAdvBase, pPendingBase] }, null, 2));
+      writeFileSync(prevPath, JSON.stringify({ schema_version: 2, providers: [pFilteredBase, pMainAdvBase, pPendingPr] }, null, 2));
+      writeFileSync(nextPath, JSON.stringify({ schema_version: 2, providers: [pFilteredNext, pMainAdvMain, pPendingBase] }, null, 2));
+
+      const res = spawnSync("node", ["--input-type=module", "-", nextPath, prevPath, basePath], {
+        cwd: REPO_ROOT_FOR_PROBE,
+        env: { ...process.env, PROVIDER_FILTER: "p-filter" },
+        input: script,
+        encoding: "utf8",
+      });
+      expect(res.status, res.stderr).toBe(0);
+      const merged = validateLockfile(JSON.parse(readFileSync(nextPath, "utf8"))) as { providers: ProviderLockEntry[] };
+      const byId = new Map(merged.providers.map((p) => [p.id, p]));
+      expect(byId.get("p-filter")?.last_verified).toBe("2026-12-14"); // updated filtered provider kept
+      expect(byId.get("p-main-adv")?.last_verified).toBe("2026-12-12"); // main advance NOT rolled back!
+      expect(byId.get("p-pending")?.last_verified).toBe("2026-12-10"); // untouched provider's pending PR bump preserved!
+    });
   });
 });

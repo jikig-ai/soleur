@@ -13,15 +13,25 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 tmp="$(stdin_to_tempfile)"
 trap 'rm -f "$tmp" "$tmp.fm" "$tmp.body"' EXIT
 
-# Split frontmatter (between leading --- and second ---) from body while
-# preserving exact 1-based source line numbers in both outputs.
-awk '
+# Split frontmatter (anchored at line 1 --- through closing --- or ...) from body
+# while stripping any leading UTF-8 BOM on line 1 and preserving exact 1-based
+# source line numbers in both outputs.
+UTF8_BOM="$(printf '\xef\xbb\xbf')"
+awk -v bom="$UTF8_BOM" '
   BEGIN { phase = "pre" }
-  phase == "pre" && /^---[[:space:]]*$/ { phase = "fm"; print "" > FM; print "" > BODY; next }
-  phase == "fm"  && /^---[[:space:]]*$/ { phase = "body"; print "" > FM; print "" > BODY; next }
-  phase == "fm"  { print > FM; print "" > BODY; next }
-  phase == "body" { print "" > FM; print > BODY; next }
-  phase == "pre" { print "" > FM; print > BODY }   # no frontmatter case → all is body
+  {
+    raw = $0
+    if (NR == 1 && index(raw, bom) == 1) {
+      raw = substr(raw, length(bom) + 1)
+    }
+    s = raw
+    sub(/\r$/, "", s)
+  }
+  NR == 1 && phase == "pre" && s ~ /^---[[:space:]]*$/ { phase = "fm"; print "" > FM; print "" > BODY; next }
+  phase == "fm"  && s ~ /^(---|\.\.\.)[[:space:]]*$/   { phase = "body"; print "" > FM; print "" > BODY; next }
+  phase == "fm"  { print raw > FM; print "" > BODY; next }
+  phase == "body" { print "" > FM; print raw > BODY; next }
+  phase == "pre" { print "" > FM; print raw > BODY }   # no frontmatter case → all is body
 ' FM="$tmp.fm" BODY="$tmp.body" "$tmp" || true
 
 touch "$tmp.fm" "$tmp.body"

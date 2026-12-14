@@ -174,6 +174,14 @@ export const ALLOWED_TRIPWIRE_RULE_IDS = new Set(
     cfg.tripwires.map((tw) => `tripwire:${stripRuleId}:${tw.id}`),
   ),
 );
+const TRIPWIRE_GLOBAL_RE_MAP = new Map(
+  Object.entries(HEADING_STRIP_RULES).flatMap(([stripRuleId, cfg]) =>
+    cfg.tripwires.map((tw) => [
+      `tripwire:${stripRuleId}:${tw.id}`,
+      new RegExp(tw.re.source, tw.re.flags.includes("g") ? tw.re.flags : `${tw.re.flags}g`),
+    ]),
+  ),
+);
 
 // Every member needs a scrubProviderFile branch and must be rejected by
 // verifyHydratedPack when its content survives, rule-scoped (each
@@ -277,6 +285,9 @@ const STALE_STAGE_MS = 60 * 60 * 1000;
 const LOCK_STALE_MS = 5 * 60 * 1000;
 const SCAN_FILE_TIMEOUT_MS = 30_000;
 export const STALENESS_REFRESH_DAYS = 21;
+const GITHUB_COMPARE_MAX_FILES = 300;
+const GITHUB_COMPARE_MAX_COMMITS = 250;
+const MAX_BLOCKED_REPORT_FINDINGS = 50;
 
 const ALLOWLIST_RULE_ID_RE = /^[a-z0-9][a-z0-9_:-]{0,127}$/;
 const FOREIGN_LICENSE_CLO_RE = /\bCLO\b/i;
@@ -359,12 +370,53 @@ function isVerifyAllowlistRule(ruleId) {
   );
 }
 
-/** Hash one raw file line (stripping at most one trailing CR) as UTF-8 SHA-256 hex. */
+/**
+ * Lexicographic tuple comparator (strings by UTF-16 code unit, numbers numerically).
+ *
+ * @param {Array<string | number>} a
+ * @param {Array<string | number>} b
+ * @returns {number}
+ */
+function compareTuple(a, b) {
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    if (a[i] < b[i]) return -1;
+    if (a[i] > b[i]) return 1;
+  }
+  return a.length - b.length;
+}
+
+/**
+ * Split file text into 1-based addressable lines, stripping the single trailing
+ * empty element produced by a POSIX trailing `\n` (and returning `[]` for `""`).
+ *
+ * @param {string} raw
+ * @returns {string[]}
+ */
+function splitFileLines(raw) {
+  if (raw === "") return [];
+  const trimmed = raw.endsWith("\n") ? raw.slice(0, -1) : raw;
+  return trimmed.split("\n");
+}
+
+/**
+ * Hash one raw file line (stripping at most one trailing CR) as UTF-8 SHA-256 hex.
+ *
+ * @param {string} line
+ * @returns {string}
+ */
 export function hashRawLine(line) {
   return sha256Hex(Buffer.from(String(line).replace(/\r$/, ""), "utf8"));
 }
 
-/** Hash an inclusive 1-based line span `[startLine, endLine]` (CR-stripped per line, joined with `\n`). */
+/**
+ * Hash an inclusive 1-based line span `[startLine, endLine]` (CR-stripped per line, joined with `\n`).
+ *
+ * @param {string[]} fileLines
+ * @param {number} startLine
+ * @param {number} [endLine=startLine]
+ * @returns {string}
+ */
 export function hashLineSpan(fileLines, startLine, endLine = startLine) {
   if (
     !Number.isInteger(startLine) ||
@@ -388,6 +440,11 @@ export function hashLineSpan(fileLines, startLine, endLine = startLine) {
  * Compute canonical `line_sha256` for a scanner finding.
  * - `line >= 1`: hashes exact raw file line `fileLines[line - 1]` (throws `scanner_line_out_of_bounds` if out of range).
  * - `line === 0`: hashes `line0:<snippet>` for non-line-addressed rules (e.g. `osv-advisory`).
+ *
+ * @param {string[]} fileLines
+ * @param {number} line
+ * @param {string} [snippet=""]
+ * @returns {string}
  */
 export function computeFindingLineSha256(fileLines, line, snippet = "") {
   if (line === 0) {
@@ -398,10 +455,16 @@ export function computeFindingLineSha256(fileLines, line, snippet = "") {
       `scanner_line_out_of_bounds: line ${line} exceeds file length ${fileLines.length}`,
     );
   }
-  return hashLineSpan(fileLines, line, line);
+  return hashRawLine(fileLines[line - 1]);
 }
 
-/** Sanitize an untrusted finding snippet for JSON/PR-body/issue rendering (computed AFTER hashing). */
+/**
+ * Sanitize an untrusted finding snippet for JSON/PR-body/issue rendering (computed AFTER hashing).
+ *
+ * @param {unknown} raw
+ * @param {number} [maxLen=120]
+ * @returns {string}
+ */
 export function sanitizeFindingSnippet(raw, maxLen = 120) {
   const cleaned = String(raw ?? "")
     .replace(/[\u0000-\u001f]/g, " ")
@@ -419,22 +482,8 @@ export function computeProviderConfigSha256(provider) {
   )
     .filter((e) => e && isVerifyAllowlistRule(e.rule_id))
     .map((e) => [e.path, e.rule_id, e.line_sha256])
-    .sort((a, b) =>
-      a[0] < b[0]
-        ? -1
-        : a[0] > b[0]
-          ? 1
-          : a[1] < b[1]
-            ? -1
-            : a[1] > b[1]
-              ? 1
-              : a[2] < b[2]
-                ? -1
-                : a[2] > b[2]
-                  ? 1
-                  : 0,
-    );
-  const payload = JSON.stringify({
+    .sort(compareTuple);
+  const configObj = {
     id: provider.id,
     repo: provider.repo,
     commit_sha: provider.commit_sha,
@@ -446,9 +495,13 @@ export function computeProviderConfigSha256(provider) {
     exclude_globs: provider.exclude_globs,
     strip_rules: provider.strip_rules,
     entry_skill: provider.entry_skill,
-    verify_allowlist: verifyAllowlist,
-  });
-  return sha256Hex(Buffer.from(payload, "utf8"));
+  };
+  // Omit verify_allowlist when empty so existing v1 .hydrated.json caches stay
+  // valid for unchanged-SHA providers while any verify-time pin invalidates them.
+  if (verifyAllowlist.length > 0) {
+    configObj.verify_allowlist = verifyAllowlist;
+  }
+  return sha256Hex(Buffer.from(JSON.stringify(configObj), "utf8"));
 }
 
 /**
@@ -604,13 +657,18 @@ export function validateLockfile(lock) {
             `lockfile_invalid: ${aLabel}.rule_id "check-failed" cannot be allowlisted`,
           );
         }
-        if (
-          entry.rule_id.startsWith("tripwire:") &&
-          !ALLOWED_TRIPWIRE_RULE_IDS.has(entry.rule_id)
-        ) {
-          throw new Error(
-            `lockfile_invalid: ${aLabel}.rule_id unknown tripwire "${entry.rule_id}"`,
-          );
+        if (entry.rule_id.startsWith("tripwire:")) {
+          if (!ALLOWED_TRIPWIRE_RULE_IDS.has(entry.rule_id)) {
+            throw new Error(
+              `lockfile_invalid: ${aLabel}.rule_id unknown tripwire "${entry.rule_id}"`,
+            );
+          }
+          const stripRuleId = entry.rule_id.split(":")[1];
+          if (!p.strip_rules.includes(stripRuleId)) {
+            throw new Error(
+              `lockfile_invalid: ${aLabel}.rule_id tripwire "${entry.rule_id}" requires "${stripRuleId}" in ${p.id}.strip_rules`,
+            );
+          }
         }
         if (
           typeof entry.line_sha256 !== "string" ||
@@ -720,7 +778,13 @@ export function matchesGlobs(relPath, includeGlobs, excludeGlobs) {
   return true;
 }
 
-/** True when `rel` is in a provider's tracked scope (`LICENSE`, `NOTICE`, or in-scope `.md`). */
+/**
+ * True when `rel` is in a provider's tracked scope (`LICENSE`, `NOTICE`, or in-scope `.md`).
+ *
+ * @param {string} rel
+ * @param {{ include_globs: string[], exclude_globs: string[] }} provider
+ * @returns {boolean}
+ */
 export function isProviderKeptPath(rel, provider) {
   return (
     rel === "LICENSE" ||
@@ -729,7 +793,13 @@ export function isProviderKeptPath(rel, provider) {
   );
 }
 
-/** Verify `LICENSE` and `NOTICE` presence/absence and SHA-256 against a provider lock entry. */
+/**
+ * Verify `LICENSE` and `NOTICE` presence/absence and SHA-256 against a provider lock entry.
+ *
+ * @param {Map<string, Buffer>} entries
+ * @param {{ id: string, license_sha256: string, notice_sha256: string | null }} provider
+ * @returns {{ ok: true, licenseSha: string, noticeSha: string | null } | { ok: false, hydrateError: string, updateReason: string, oldSha?: string | null, newSha?: string | null }}
+ */
 export function verifyArchiveLicenseAndNotice(entries, provider) {
   const licenseBuf = entries.get("LICENSE");
   if (!licenseBuf) {
@@ -1208,7 +1278,9 @@ const SPDX_KEY_ALL_RE = /SPDX-License-Identifier\s*:/gi;
  * and so does a line carrying more than one `SPDX-License-Identifier` key.
  */
 export const SPDX_LICENSE_LINE_RE =
-  /SPDX-License-Identifier\s*:\s*["']?([A-Za-z0-9.+-]+)["']?\s*(?:#.*|\*\/|-->)?\s*$/i;
+  /SPDX-License-Identifier[ \t]*:[ \t]*["']?([A-Za-z0-9.+-]+)["']?[ \t]*(?:(?:#[^\r\n]*|\*\/|-->)[ \t]*)?\r?$/i;
+/** Any YAML frontmatter line whose key is `license` (even indented/quoted/compound/block-scalar). */
+const FRONTMATTER_LICENSE_KEY_RE = /^[ \t]*(?:-[ \t]+)?["']?licen[cs]e["']?[ \t]*:/i;
 /** A license token anywhere in a frontmatter line (`license`, `licence`, `licensing`, ...). */
 const LICENSE_TOKEN_RE = /licen[cs]/i;
 /**
@@ -1319,10 +1391,14 @@ function findAllForeignFrontmatterLicenses(lines, from, to, license) {
     if (!m) {
       const rawTokens = (line.match(/licen[cs]/gi) ?? []).length;
       const hasEscapedToken = normTokens > rawTokens || !LICENSE_TOKEN_RE.test(line);
+      // CLO Condition F1: any non-canonical YAML `license:` declaration key
+      // (compound expressions, inline comments, indented/quoted/block-scalar forms)
+      // is strictly non-allowlistable; only non-`license:` prose keys may be cleared.
+      const isLicenseKeyLine = FRONTMATTER_LICENSE_KEY_RE.test(line);
       hits.push({
         line: i + 1,
         detail: LICENSE_TOKEN_DETAIL,
-        allowlistable: !hasEscapedToken,
+        allowlistable: !hasEscapedToken && !isLicenseKeyLine,
       });
       accounted += normTokens;
       accountedTokens.push(accounted);
@@ -1361,15 +1437,26 @@ function findAllForeignFrontmatterLicenses(lines, from, to, license) {
     accounted += normTokens;
     accountedTokens.push(accounted);
   }
-  if (normalisedTokenCount(lines.slice(from, to).join("\n")) > accounted) {
+  const totalNorm = normalisedTokenCount(lines.slice(from, to).join("\n"));
+  if (totalNorm > accounted) {
+    // Binary-search each line where the monotonic cross-line extra token count
+    // steps up (O(K * log(M) * L) even on adversarial multi-line escape chains).
+    const totalExtra = totalNorm - accounted;
+    const extraAt = (idx) =>
+      normalisedTokenCount(lines.slice(from, idx + 1).join("\n")) - accountedTokens[idx - from];
+    let searchLo = from;
     let extraSeen = 0;
-    for (let i = from; i < to; i++) {
-      const delta =
-        normalisedTokenCount(lines.slice(from, i + 1).join("\n")) - accountedTokens[i - from];
-      if (delta > extraSeen) {
-        hits.push({ line: i + 1, detail: LICENSE_TOKEN_DETAIL, allowlistable: false });
-        extraSeen = delta;
+    while (extraSeen < totalExtra && searchLo < to) {
+      let lo = searchLo;
+      let hi = to - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (extraAt(mid) > extraSeen) hi = mid;
+        else lo = mid + 1;
       }
+      hits.push({ line: lo + 1, detail: LICENSE_TOKEN_DETAIL, allowlistable: false });
+      extraSeen = extraAt(lo);
+      searchLo = lo + 1;
     }
   }
   return hits;
@@ -1658,11 +1745,6 @@ export function stripHeadingSections(content, titleRe) {
   return { content: fm + out.join("\n"), modified: true };
 }
 
-/** 1-based line number of a character index. */
-function lineOf(text, index = 0) {
-  return text.slice(0, index).split("\n").length;
-}
-
 /** 1-based line of the first line where `stripped` departs from `text`. */
 function firstDifferingLine(text, stripped) {
   const a = text.split("\n");
@@ -1883,7 +1965,7 @@ export function verifyHydratedPack(packDir, provider) {
       );
     }
     const text = buf.toString("utf8");
-    const fileLines = text.split("\n");
+    const fileLines = splitFileLines(text);
     for (const pat of GENERIC_FORBIDDEN_FEEDBACK_PATTERNS) {
       if (pat.test(text)) {
         throw new Error(
@@ -1902,15 +1984,21 @@ export function verifyHydratedPack(packDir, provider) {
           `strip_failed: ${id} section survived in ${rel}:${firstDifferingLine(text, restripped.content)}; review before moving the pin`,
         );
       }
-      for (const { id: twId, re, what } of tripwires) {
+      for (const { id: twId, what } of tripwires) {
         const ruleId = `tripwire:${id}:${twId}`;
-        const globalRe = new RegExp(
-          re.source,
-          re.flags.includes("g") ? re.flags : `${re.flags}g`,
-        );
+        const globalRe = TRIPWIRE_GLOBAL_RE_MAP.get(ruleId);
+        let cursorOffset = 0;
+        let cursorLine = 1;
+        const advanceLine = (targetOffset) => {
+          for (let pos = cursorOffset; pos < targetOffset; pos++) {
+            if (text.charCodeAt(pos) === 10) cursorLine += 1;
+          }
+          cursorOffset = targetOffset;
+          return cursorLine;
+        };
         for (const hit of text.matchAll(globalRe)) {
-          const startLine = lineOf(text, hit.index);
-          const endLine = lineOf(text, hit.index + Math.max(0, hit[0].length - 1));
+          const startLine = advanceLine(hit.index);
+          const endLine = advanceLine(hit.index + Math.max(0, hit[0].length - 1));
           const lineSha = hashLineSpan(fileLines, startLine, endLine);
           const key = allowKey(rel, ruleId, lineSha);
           if (allowSet.has(key)) {
@@ -1952,6 +2040,7 @@ export function verifyHydratedPack(packDir, provider) {
         rule_id: "foreign_license_marker",
         severity: "HIGH-RISK",
         line_sha256: lineSha,
+        allowlistable: foreign.allowlistable,
         snippet: sanitizeFindingSnippet(fileLines[foreign.line - 1] ?? ""),
       };
       throw err;
@@ -2287,7 +2376,7 @@ export function extractFindings(stdout) {
   for (const raw of String(stdout ?? "").split("\n")) {
     const lineStr = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
     const m = lineStr.match(
-      /^-\s+\*\*([a-z0-9-]+)\*\*\s+\((HIGH-RISK|REVIEW)\)\s+line\s+(\d+)(?::\s*([\s\S]*))?$/i,
+      /^-\s+\*\*([a-z0-9_:-]+)\*\*\s+\((HIGH-RISK|REVIEW)\)\s+line\s+(\d+)(?::\s*([\s\S]*))?$/i,
     );
     if (!m) continue;
     let snippet = (m[4] ?? "").trim();
@@ -2295,7 +2384,7 @@ export function extractFindings(stdout) {
       snippet = snippet.slice(1, -1);
     }
     out.push({
-      rule_id: m[1],
+      rule_id: m[1].toLowerCase(),
       severity: m[2].toUpperCase(),
       line: Number.parseInt(m[3], 10),
       snippet,
@@ -2417,31 +2506,44 @@ export async function scanHydratedPack(packDir, opts = {}) {
 
       const verdict = verdictMatch[1].toUpperCase();
       const findings = extractFindings(res.stdout);
-      const fileLines = readFileSync(full, "utf8").split("\n");
-      const highFindings = findings.filter((f) => f.severity === "HIGH-RISK");
-      const reviewFindings = findings.filter((f) => f.severity === "REVIEW");
-
+      const fileLines = findings.length > 0 ? splitFileLines(readFileSync(full, "utf8")) : [];
       let lineBoundsErr = null;
-      const resolvedReview = [];
-      for (const f of reviewFindings) {
+      const resolvedFindings = [];
+      for (const f of findings) {
         try {
           const lineSha = computeFindingLineSha256(fileLines, f.line, f.snippet);
-          resolvedReview.push({ ...f, lineSha });
+          resolvedFindings.push({ ...f, lineSha });
         } catch (err) {
           lineBoundsErr = err;
           break;
         }
       }
       if (lineBoundsErr) {
-        if (verdict === "HIGH-RISK") summary.highRisk += 1;
+        if (verdict === "HIGH-RISK" || findings.some((f) => f.severity === "HIGH-RISK")) {
+          summary.highRisk += 1;
+        }
+        const detail =
+          lineBoundsErr instanceof Error ? lineBoundsErr.message : String(lineBoundsErr);
         summary.failures.push({
           file: rel,
-          path: rel,
           reason: "scanner_line_out_of_bounds",
-          detail: lineBoundsErr.message,
+          detail,
         });
         continue;
       }
+
+      const resolvedHigh = resolvedFindings.filter((f) => f.severity === "HIGH-RISK");
+      const resolvedReview = resolvedFindings.filter((f) => f.severity === "REVIEW");
+
+      if (verdict === "REVIEW" && resolvedReview.length === 0 && resolvedHigh.length === 0) {
+        summary.failures.push({
+          file: rel,
+          reason: "review_unparsed_findings",
+          detail: "REVIEW verdict without parsed line-level findings",
+        });
+        continue;
+      }
+
       for (const f of resolvedReview) {
         const key = allowKey(rel, f.rule_id, f.lineSha);
         if (allowSet.has(key)) {
@@ -2467,34 +2569,13 @@ export async function scanHydratedPack(packDir, opts = {}) {
         }
       }
 
-      if (verdict === "HIGH-RISK") {
-        if (highFindings.length === 0) {
+      if (verdict === "HIGH-RISK" || resolvedHigh.length > 0) {
+        if (resolvedHigh.length === 0) {
           summary.highRisk += 1;
           summary.failures.push({
             file: rel,
-            path: rel,
             reason: "high_risk_unparsed_findings",
             detail: "HIGH-RISK verdict without parsed line-level findings",
-          });
-          continue;
-        }
-        const resolvedHigh = [];
-        for (const f of highFindings) {
-          try {
-            const lineSha = computeFindingLineSha256(fileLines, f.line, f.snippet);
-            resolvedHigh.push({ ...f, lineSha });
-          } catch (err) {
-            lineBoundsErr = err;
-            break;
-          }
-        }
-        if (lineBoundsErr) {
-          summary.highRisk += 1;
-          summary.failures.push({
-            file: rel,
-            path: rel,
-            reason: "scanner_line_out_of_bounds",
-            detail: lineBoundsErr.message,
           });
           continue;
         }
@@ -2520,7 +2601,6 @@ export async function scanHydratedPack(packDir, opts = {}) {
             const rawLine = f.line >= 1 ? (fileLines[f.line - 1] ?? f.snippet) : f.snippet;
             summary.failures.push({
               file: rel,
-              path: rel,
               reason: "high_risk_verdict",
               severity: "HIGH-RISK",
               line: f.line,
@@ -2547,65 +2627,25 @@ export async function scanHydratedPack(packDir, opts = {}) {
 
   summary.triggeredAllowKeys = [...triggeredAllowKeys].sort();
   summary.unpinnedReviewFindings.sort((a, b) =>
-    a.path < b.path
-      ? -1
-      : a.path > b.path
-        ? 1
-        : a.line !== b.line
-          ? a.line - b.line
-          : a.rule_id < b.rule_id
-            ? -1
-            : a.rule_id > b.rule_id
-              ? 1
-              : a.line_sha256 < b.line_sha256
-                ? -1
-                : a.line_sha256 > b.line_sha256
-                  ? 1
-                  : 0,
+    compareTuple([a.path, a.line, a.rule_id, a.line_sha256], [b.path, b.line, b.rule_id, b.line_sha256]),
   );
   summary.allowlistedFindings.sort((a, b) =>
-    a.path < b.path
-      ? -1
-      : a.path > b.path
-        ? 1
-        : a.line !== b.line
-          ? a.line - b.line
-          : a.rule_id < b.rule_id
-            ? -1
-            : a.rule_id > b.rule_id
-              ? 1
-              : a.severity < b.severity
-                ? -1
-                : a.severity > b.severity
-                  ? 1
-                  : a.line_sha256 < b.line_sha256
-                    ? -1
-                    : a.line_sha256 > b.line_sha256
-                      ? 1
-                      : 0,
+    compareTuple(
+      [a.path, a.line, a.rule_id, a.severity, a.line_sha256],
+      [b.path, b.line, b.rule_id, b.severity, b.line_sha256],
+    ),
   );
   summary.failures.sort((a, b) =>
-    a.file < b.file
-      ? -1
-      : a.file > b.file
-        ? 1
-        : (a.line ?? 0) !== (b.line ?? 0)
-          ? (a.line ?? 0) - (b.line ?? 0)
-          : (a.rule_id ?? "") < (b.rule_id ?? "")
-            ? -1
-            : (a.rule_id ?? "") > (b.rule_id ?? "")
-              ? 1
-              : a.reason < b.reason
-                ? -1
-                : a.reason > b.reason
-                  ? 1
-                  : 0,
+    compareTuple(
+      [a.file, a.line ?? 0, a.rule_id ?? "", a.reason],
+      [b.file, b.line ?? 0, b.rule_id ?? "", b.reason],
+    ),
   );
 
   if (summary.failures.length > 0) {
     const first = summary.failures[0];
     const err = new Error(
-      `scan_failed: ${summary.failures.length} file(s) failed security scan (first: ${first.file} ${first.reason}: ${first.detail})`,
+      `scan_failed: ${summary.failures.length} finding(s) failed security scan (first: ${first.file} ${first.reason}: ${first.detail})`,
     );
     // The complete summary rides on the error, so check-updates still reports
     // REVIEW findings of a scan that blocked.
@@ -2617,11 +2657,15 @@ export async function scanHydratedPack(packDir, opts = {}) {
 
 export function computeDaysStale(lastVerified, nowDate = new Date()) {
   const verifiedMs = Date.parse(`${lastVerified}T00:00:00Z`);
-  return Math.max(0, Math.floor((nowDate.getTime() - verifiedMs) / 86_400_000));
+  const nowMs = nowDate instanceof Date ? nowDate.getTime() : Number.NaN;
+  if (!Number.isFinite(verifiedMs) || !Number.isFinite(nowMs)) {
+    return Number.POSITIVE_INFINITY;
+  }
+  return Math.max(0, Math.floor((nowMs - verifiedMs) / 86_400_000));
 }
 
 export function stalenessState(daysStale) {
-  if (daysStale > 90) return "stale_posture";
+  if (!Number.isFinite(daysStale) || daysStale > 90) return "stale_posture";
   if (daysStale > 30) return "stale_warn";
   return "ok";
 }
@@ -2768,25 +2812,38 @@ function writeLockfileAtomic(lockPath, lockObj) {
 }
 
 function extractBlockedFindings(err) {
+  if (!err || typeof err !== "object") return {};
   let list = [];
-  if (Array.isArray(err?.scanSummary?.failures)) {
+  if (Array.isArray(err.scanSummary?.failures)) {
     list = err.scanSummary.failures
       .filter((f) => typeof f.rule_id === "string" && typeof f.line_sha256 === "string")
       .map((f) => ({
-        path: f.path ?? f.file,
+        path: f.file,
         line: f.line,
         rule_id: f.rule_id,
         severity: f.severity ?? "HIGH-RISK",
         line_sha256: f.line_sha256,
         snippet: f.snippet ?? "",
       }));
-  } else if (err?.finding && typeof err.finding.rule_id === "string") {
-    list = [err.finding];
+  } else if (err.finding && typeof err.finding.rule_id === "string") {
+    const f = err.finding;
+    const item = {
+      path: f.path,
+      line: f.line,
+      rule_id: f.rule_id,
+      severity: f.severity ?? "HIGH-RISK",
+      line_sha256: f.line_sha256,
+      snippet: f.snippet ?? "",
+    };
+    if (typeof f.allowlistable === "boolean") item.allowlistable = f.allowlistable;
+    list = [item];
   }
   if (list.length === 0) return {};
-  const capped = list.slice(0, 50);
+  const capped = list.slice(0, MAX_BLOCKED_REPORT_FINDINGS);
   const out = { findings: capped };
-  if (list.length > 50) out.findings_truncated = list.length - 50;
+  if (list.length > MAX_BLOCKED_REPORT_FINDINGS) {
+    out.findings_truncated = list.length - MAX_BLOCKED_REPORT_FINDINGS;
+  }
   return out;
 }
 
@@ -2818,10 +2875,18 @@ function pruneProviderAllowlist(candidate, hydRes, scanEnabled) {
       });
     }
   }
+  kept.sort((a, b) =>
+    compareTuple([a.path, a.rule_id, a.line_sha256], [b.path, b.rule_id, b.line_sha256]),
+  );
   candidate.scan_allowlist = kept;
   return prunedAllowlist;
 }
 
+/**
+ * Format scan summary for `report.json` v2.
+ * Units: `scanned`, `low_risk`, `review`, `allowlisted`, `high_risk` are file counts;
+ * `review_unpinned` and `review_pinned` are finding counts.
+ */
 function formatScanReport(scanSummary) {
   if (!scanSummary) return null;
   return {
@@ -2838,12 +2903,49 @@ function formatScanReport(scanSummary) {
 }
 
 /**
+ * Download and hash scoped `.md` entries of `prevSha` in an isolated scope so
+ * `prevGz` and `prevEntries` become eligible for GC before hydration/scanning.
+ */
+async function computeRawTarballDiffCounts(provider, nextEntries, fetchImpl) {
+  const prevMdShas = new Map();
+  {
+    const prevUrl = buildArchiveUrl(provider.repo, provider.commit_sha);
+    const { buffer: prevGz } = await downloadTarball(prevUrl, provider.archive_sha256, {
+      fetchImpl,
+    });
+    const prevEntries = parseTarGz(prevGz, {
+      shouldKeep: (rel) =>
+        rel.endsWith(".md") && matchesGlobs(rel, provider.include_globs, provider.exclude_globs),
+    });
+    for (const [rel, buf] of prevEntries.entries()) {
+      prevMdShas.set(rel, sha256Hex(buf));
+    }
+  }
+  const nextMdShas = new Map();
+  for (const [rel, buf] of nextEntries.entries()) {
+    if (rel === "LICENSE" || rel === "NOTICE") continue;
+    nextMdShas.set(rel, sha256Hex(buf));
+  }
+  let addedCount = 0;
+  let modifiedCount = 0;
+  let removedCount = 0;
+  for (const [rel, sha] of nextMdShas.entries()) {
+    if (!prevMdShas.has(rel)) addedCount += 1;
+    else if (prevMdShas.get(rel) !== sha) modifiedCount += 1;
+  }
+  for (const rel of prevMdShas.keys()) {
+    if (!nextMdShas.has(rel)) removedCount += 1;
+  }
+  return { addedCount, modifiedCount, removedCount };
+}
+
+/**
  * Non-mutating check of a single provider entry for upstream updates or
  * pre-30d staleness refresh (`STALENESS_REFRESH_DAYS = 21`).
  *
  * @param {object} p validated provider lock entry (never mutated)
  * @param {{ scan?: boolean, scanScriptPath?: string, jobs?: number, fetchImpl?: typeof fetch, nowDate?: Date }} [opts]
- * @returns {Promise<{ status: "updated", provider: object, entry: object, reviewFindings: object[] } | { status: "unchanged", entry: object, reviewFindings: object[] } | { status: "blocked", entry: object, reviewFindings: object[] }>}
+ * @returns {Promise<{ status: "updated", provider: object, entry: { id: string, repo: string, from_sha: string, to_sha: string, refresh_reason: "content_changed" | "staleness_refresh", file_count: number, added_count: number, modified_count: number, removed_count: number, pruned_allowlist: Array<{ path: string, rule_id: string, line_sha256: string }>, scan: ReturnType<typeof formatScanReport> }, reviewFindings: Array<{ provider: string, path: string, line: number, rule_id: string, line_sha256: string, snippet: string }> } | { status: "unchanged", entry: { id: string, commit_sha: string, head_sha?: string, reason: "same_commit" | "no_scoped_diff" }, reviewFindings: [] } | { status: "blocked", entry: { id: string, from_sha: string, head_sha?: string, reason: string, from?: string, to?: string, old_sha?: string | null, new_sha?: string | null, findings?: Array<Record<string, unknown>>, findings_truncated?: number }, reviewFindings: Array<{ provider: string, path: string, line: number, rule_id: string, line_sha256: string, snippet: string }> }>}
  */
 export async function checkSingleProviderUpdate(p, opts = {}) {
   const {
@@ -2854,22 +2956,27 @@ export async function checkSingleProviderUpdate(p, opts = {}) {
     nowDate = new Date(),
   } = opts;
   const today = nowDate.toISOString().slice(0, 10);
-  const tmpDest = mkdtempSync(join(tmpdir(), `soleur-update-${p.id}-`));
+  let tmpDest = null;
   let scanned = null;
+  let headSha = null;
 
   try {
     const repoRes = await ghApiJson(`/repos/${p.repo}`, { fetchImpl });
     if (!repoRes.ok || !repoRes.body) {
       return {
         status: "blocked",
-        entry: { id: p.id, reason: `repo_fetch_failed_http_${repoRes.status}` },
+        entry: {
+          id: p.id,
+          from_sha: p.commit_sha,
+          reason: `repo_fetch_failed_http_${repoRes.status}`,
+        },
         reviewFindings: [],
       };
     }
     if (repoRes.body.archived) {
       return {
         status: "blocked",
-        entry: { id: p.id, reason: "upstream_archived" },
+        entry: { id: p.id, from_sha: p.commit_sha, reason: "upstream_archived" },
         reviewFindings: [],
       };
     }
@@ -2878,7 +2985,14 @@ export async function checkSingleProviderUpdate(p, opts = {}) {
     if (!canonicalFullName || canonicalFullName !== p.repo.toLowerCase()) {
       return {
         status: "blocked",
-        entry: { id: p.id, reason: `upstream_renamed:${repoRes.body.full_name || "unknown"}` },
+        entry: {
+          id: p.id,
+          from_sha: p.commit_sha,
+          reason: sanitizeFindingSnippet(
+            `upstream_renamed:${repoRes.body.full_name || "unknown"}`,
+            240,
+          ),
+        },
         reviewFindings: [],
       };
     }
@@ -2890,16 +3004,27 @@ export async function checkSingleProviderUpdate(p, opts = {}) {
     if (!commitRes.ok || !commitRes.body?.sha || !HEX40_RE.test(commitRes.body.sha)) {
       return {
         status: "blocked",
-        entry: { id: p.id, reason: `commit_fetch_failed_http_${commitRes.status}` },
+        entry: {
+          id: p.id,
+          from_sha: p.commit_sha,
+          reason: `commit_fetch_failed_http_${commitRes.status}`,
+        },
         reviewFindings: [],
       };
     }
-    const headSha = commitRes.body.sha;
+    headSha = commitRes.body.sha;
     const needsStalenessRefresh = computeDaysStale(p.last_verified, nowDate) >= STALENESS_REFRESH_DAYS;
     const shouldKeep = (rel) => isProviderKeptPath(rel, p);
 
-    // Branch 1: upstream HEAD unchanged.
+    let entries;
+    let newArchiveSha;
+    let addedCount = 0;
+    let modifiedCount = 0;
+    let removedCount = 0;
+    let refreshReason;
+
     if (headSha === p.commit_sha) {
+      // Branch 1: upstream HEAD unchanged.
       if (!needsStalenessRefresh) {
         return {
           status: "unchanged",
@@ -2907,162 +3032,131 @@ export async function checkSingleProviderUpdate(p, opts = {}) {
           reviewFindings: [],
         };
       }
-      const tarUrl = buildArchiveUrl(p.repo, p.commit_sha);
-      const { buffer: gzBuf } = await downloadTarball(tarUrl, p.archive_sha256, { fetchImpl });
-      const entries = parseTarGz(gzBuf, { shouldKeep });
-      const licCheck = verifyArchiveLicenseAndNotice(entries, p);
-      if (!licCheck.ok) {
-        const entry = { id: p.id, reason: licCheck.updateReason };
-        if (licCheck.oldSha !== undefined) entry.old_sha = licCheck.oldSha;
-        if (licCheck.newSha !== undefined) entry.new_sha = licCheck.newSha;
+      {
+        const tarUrl = buildArchiveUrl(p.repo, p.commit_sha);
+        const { buffer: gzBuf } = await downloadTarball(tarUrl, p.archive_sha256, { fetchImpl });
+        entries = parseTarGz(gzBuf, { shouldKeep });
+      }
+      newArchiveSha = p.archive_sha256;
+      refreshReason = "staleness_refresh";
+    } else {
+      // Branch 2: upstream HEAD moved.
+      const cmpRes = await ghApiJson(`/repos/${p.repo}/compare/${p.commit_sha}...${headSha}`, {
+        fetchImpl,
+      });
+      if (!cmpRes.ok) {
+        return {
+          status: "blocked",
+          entry: {
+            id: p.id,
+            from_sha: p.commit_sha,
+            head_sha: headSha,
+            reason: `compare_failed_http_${cmpRes.status}`,
+          },
+          reviewFindings: [],
+        };
+      }
+      if (cmpRes.body?.status === "behind" || cmpRes.body?.status === "diverged") {
+        return {
+          status: "blocked",
+          entry: {
+            id: p.id,
+            from_sha: p.commit_sha,
+            head_sha: headSha,
+            reason: `upstream_rollback_or_force_push:${cmpRes.body.status}`,
+            from: p.commit_sha,
+            to: headSha,
+          },
+          reviewFindings: [],
+        };
+      }
+
+      // Compare API fast-path: only when not due for staleness refresh and compare is non-truncated.
+      const cmpFiles = cmpRes.body?.files;
+      const cmpStatus = cmpRes.body?.status;
+      const totalCommits = cmpRes.body?.total_commits;
+      const canFastPath =
+        !needsStalenessRefresh &&
+        (cmpStatus === "ahead" || cmpStatus === "identical") &&
+        Array.isArray(cmpFiles) &&
+        cmpFiles.length < GITHUB_COMPARE_MAX_FILES &&
+        typeof totalCommits === "number" &&
+        totalCommits < GITHUB_COMPARE_MAX_COMMITS &&
+        cmpFiles.every(
+          (f) =>
+            f &&
+            typeof f.filename === "string" &&
+            !isProviderKeptPath(f.filename, p) &&
+            (f.previous_filename == null ||
+              (typeof f.previous_filename === "string" &&
+                !isProviderKeptPath(f.previous_filename, p))),
+        );
+      if (canFastPath) {
+        return {
+          status: "unchanged",
+          entry: {
+            id: p.id,
+            commit_sha: p.commit_sha,
+            head_sha: headSha,
+            reason: "no_scoped_diff",
+          },
+          reviewFindings: [],
+        };
+      }
+
+      // Authoritative raw tarball SHA-256 diff BEFORE hydrateProvider / scanHydratedPack.
+      {
+        const tarUrl = buildArchiveUrl(p.repo, headSha);
+        const { buffer: gzBuf, sha256 } = await downloadTarball(tarUrl, null, { fetchImpl });
+        newArchiveSha = sha256;
+        entries = parseTarGz(gzBuf, { shouldKeep });
+      }
+      const licCheckPreDiff = verifyArchiveLicenseAndNotice(entries, p);
+      if (!licCheckPreDiff.ok) {
+        const entry = {
+          id: p.id,
+          from_sha: p.commit_sha,
+          head_sha: headSha,
+          reason: licCheckPreDiff.updateReason,
+        };
+        if (licCheckPreDiff.oldSha !== undefined) entry.old_sha = licCheckPreDiff.oldSha;
+        if (licCheckPreDiff.newSha !== undefined) entry.new_sha = licCheckPreDiff.newSha;
         return { status: "blocked", entry, reviewFindings: [] };
       }
-      const candidate = structuredClone(p);
-      candidate.last_verified = today;
-      const hydRes = await hydrateProvider(candidate, tmpDest, {
-        force: true,
-        parsedEntries: entries,
-        scan,
-        scanScriptPath,
-        scanJobs: jobs,
-      });
-      scanned = hydRes.scanSummary;
-      const prunedAllowlist = pruneProviderAllowlist(candidate, hydRes, scan);
-      const reviewFindings = reviewReportEntries(p.id, hydRes.scanSummary);
-      scanned = null;
-      return {
-        status: "updated",
-        provider: candidate,
-        entry: {
-          id: p.id,
-          repo: p.repo,
-          from_sha: p.commit_sha,
-          to_sha: p.commit_sha,
-          refresh_reason: "staleness_refresh",
-          file_count: hydRes.fileCount,
-          added_count: 0,
-          modified_count: 0,
-          removed_count: 0,
-          pruned_allowlist: prunedAllowlist,
-          scan: formatScanReport(hydRes.scanSummary),
-        },
-        reviewFindings,
-      };
+
+      ({ addedCount, modifiedCount, removedCount } = await computeRawTarballDiffCounts(
+        p,
+        entries,
+        fetchImpl,
+      ));
+      const scopedChanged = addedCount > 0 || modifiedCount > 0 || removedCount > 0;
+      if (!scopedChanged && !needsStalenessRefresh) {
+        return {
+          status: "unchanged",
+          entry: {
+            id: p.id,
+            commit_sha: p.commit_sha,
+            head_sha: headSha,
+            reason: "no_scoped_diff",
+          },
+          reviewFindings: [],
+        };
+      }
+      refreshReason = scopedChanged ? "content_changed" : "staleness_refresh";
     }
 
-    // Branch 2: upstream HEAD moved.
-    const cmpRes = await ghApiJson(`/repos/${p.repo}/compare/${p.commit_sha}...${headSha}`, {
-      fetchImpl,
-    });
-    if (!cmpRes.ok) {
-      return {
-        status: "blocked",
-        entry: { id: p.id, reason: `compare_failed_http_${cmpRes.status}` },
-        reviewFindings: [],
-      };
-    }
-    if (cmpRes.body?.status === "behind" || cmpRes.body?.status === "diverged") {
-      return {
-        status: "blocked",
-        entry: {
-          id: p.id,
-          reason: `upstream_rollback_or_force_push:${cmpRes.body.status}`,
-          from: p.commit_sha,
-          to: headSha,
-        },
-        reviewFindings: [],
-      };
-    }
-
-    // Compare API fast-path: only when not due for staleness refresh and compare is non-truncated.
-    const cmpFiles = cmpRes.body?.files;
-    const cmpStatus = cmpRes.body?.status;
-    const totalCommits = cmpRes.body?.total_commits;
-    const canFastPath =
-      !needsStalenessRefresh &&
-      (cmpStatus === "ahead" || cmpStatus === "identical") &&
-      Array.isArray(cmpFiles) &&
-      cmpFiles.length < 300 &&
-      typeof totalCommits === "number" &&
-      totalCommits < 250 &&
-      cmpFiles.every(
-        (f) =>
-          f &&
-          typeof f.filename === "string" &&
-          !isProviderKeptPath(f.filename, p) &&
-          (f.previous_filename == null ||
-            (typeof f.previous_filename === "string" && !isProviderKeptPath(f.previous_filename, p))),
-      );
-    if (canFastPath) {
-      return {
-        status: "unchanged",
-        entry: {
-          id: p.id,
-          commit_sha: p.commit_sha,
-          head_sha: headSha,
-          reason: "no_scoped_diff",
-        },
-        reviewFindings: [],
-      };
-    }
-
-    // Authoritative raw tarball SHA-256 diff BEFORE hydrateProvider / scanHydratedPack.
-    const tarUrl = buildArchiveUrl(p.repo, headSha);
-    const { buffer: gzBuf, sha256: newArchiveSha } = await downloadTarball(tarUrl, null, {
-      fetchImpl,
-    });
-    const entries = parseTarGz(gzBuf, { shouldKeep });
-
+    // Shared license check (covers Branch 1; Branch 2 already verified above) + hydrate + prune + report.
     const licCheck = verifyArchiveLicenseAndNotice(entries, p);
     if (!licCheck.ok) {
-      const entry = { id: p.id, reason: licCheck.updateReason };
+      const entry = {
+        id: p.id,
+        from_sha: p.commit_sha,
+        head_sha: headSha,
+        reason: licCheck.updateReason,
+      };
       if (licCheck.oldSha !== undefined) entry.old_sha = licCheck.oldSha;
       if (licCheck.newSha !== undefined) entry.new_sha = licCheck.newSha;
       return { status: "blocked", entry, reviewFindings: [] };
-    }
-
-    const prevUrl = buildArchiveUrl(p.repo, p.commit_sha);
-    const { buffer: prevGz } = await downloadTarball(prevUrl, p.archive_sha256, { fetchImpl });
-    const prevEntries = parseTarGz(prevGz, {
-      shouldKeep: (rel) =>
-        rel.endsWith(".md") && matchesGlobs(rel, p.include_globs, p.exclude_globs),
-    });
-
-    const prevMdShas = new Map();
-    for (const [rel, buf] of prevEntries.entries()) {
-      prevMdShas.set(rel, sha256Hex(buf));
-    }
-    const nextMdShas = new Map();
-    for (const [rel, buf] of entries.entries()) {
-      if (rel === "LICENSE" || rel === "NOTICE") continue;
-      if (!rel.endsWith(".md")) continue;
-      if (!matchesGlobs(rel, p.include_globs, p.exclude_globs)) continue;
-      nextMdShas.set(rel, sha256Hex(buf));
-    }
-
-    let addedCount = 0;
-    let modifiedCount = 0;
-    let removedCount = 0;
-    for (const [rel, sha] of nextMdShas.entries()) {
-      if (!prevMdShas.has(rel)) addedCount += 1;
-      else if (prevMdShas.get(rel) !== sha) modifiedCount += 1;
-    }
-    for (const rel of prevMdShas.keys()) {
-      if (!nextMdShas.has(rel)) removedCount += 1;
-    }
-
-    const scopedChanged = addedCount > 0 || modifiedCount > 0 || removedCount > 0;
-    if (!scopedChanged && !needsStalenessRefresh) {
-      return {
-        status: "unchanged",
-        entry: {
-          id: p.id,
-          commit_sha: p.commit_sha,
-          head_sha: headSha,
-          reason: "no_scoped_diff",
-        },
-        reviewFindings: [],
-      };
     }
 
     const candidate = structuredClone(p);
@@ -3072,6 +3166,7 @@ export async function checkSingleProviderUpdate(p, opts = {}) {
     candidate.notice_sha256 = licCheck.noticeSha;
     candidate.last_verified = today;
 
+    tmpDest = mkdtempSync(join(tmpdir(), `soleur-update-${p.id}-`));
     const hydRes = await hydrateProvider(candidate, tmpDest, {
       force: true,
       parsedEntries: entries,
@@ -3079,6 +3174,7 @@ export async function checkSingleProviderUpdate(p, opts = {}) {
       scanScriptPath,
       scanJobs: jobs,
     });
+    entries = null;
     scanned = hydRes.scanSummary;
 
     const prunedAllowlist = pruneProviderAllowlist(candidate, hydRes, scan);
@@ -3093,7 +3189,7 @@ export async function checkSingleProviderUpdate(p, opts = {}) {
         repo: p.repo,
         from_sha: p.commit_sha,
         to_sha: headSha,
-        refresh_reason: scopedChanged ? "content_changed" : "staleness_refresh",
+        refresh_reason: refreshReason,
         file_count: hydRes.fileCount,
         added_count: addedCount,
         modified_count: modifiedCount,
@@ -3104,17 +3200,25 @@ export async function checkSingleProviderUpdate(p, opts = {}) {
       reviewFindings,
     };
   } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    const errScanSummary =
+      err && typeof err === "object" && "scanSummary" in err ? err.scanSummary : undefined;
+    const entry = {
+      id: p.id,
+      from_sha: p.commit_sha,
+      ...(headSha ? { head_sha: headSha } : {}),
+      reason: sanitizeFindingSnippet(errMsg, 240),
+      ...extractBlockedFindings(err),
+    };
     return {
       status: "blocked",
-      entry: {
-        id: p.id,
-        reason: err.message,
-        ...extractBlockedFindings(err),
-      },
-      reviewFindings: reviewReportEntries(p.id, err.scanSummary ?? scanned),
+      entry,
+      reviewFindings: reviewReportEntries(p.id, errScanSummary ?? scanned),
     };
   } finally {
-    rmSync(tmpDest, { recursive: true, force: true });
+    if (tmpDest) {
+      rmSync(tmpDest, { recursive: true, force: true });
+    }
   }
 }
 
@@ -3123,7 +3227,7 @@ export async function checkSingleProviderUpdate(p, opts = {}) {
  *
  * @param {object} lock parsed providers.lock.json object (never mutated)
  * @param {{ providerId?: string | null, scan?: boolean, scanScriptPath?: string, jobs?: number, fetchImpl?: typeof fetch, nowDate?: Date }} [opts]
- * @returns {Promise<{ report: object, nextLock: object }>}
+ * @returns {Promise<{ report: { schema_version: 2, checked_at: string, updated: Array<Record<string, unknown>>, unchanged: Array<Record<string, unknown>>, blocked: Array<Record<string, unknown>>, review: Array<{ provider: string, path: string, line: number, rule_id: string, line_sha256: string, snippet: string }> }, nextLock: object }>}
  */
 export async function checkProviderUpdates(lock, opts = {}) {
   const {
@@ -3225,13 +3329,13 @@ export async function runCli(argv, deps = {}) {
         });
         const state = stalenessState(daysStale);
         const scanSuffix = res.scanSummary
-          ? ` scanned=${res.scanSummary.scanned} allowlisted=${res.scanSummary.allowlisted} high_risk=${res.scanSummary.highRisk}`
+          ? ` scanned=${res.scanSummary.scanned} review_unpinned=${res.scanSummary.reviewUnpinned} review_pinned=${res.scanSummary.reviewPinned} allowlisted=${res.scanSummary.allowlisted} high_risk=${res.scanSummary.highRisk}`
           : "";
         console.log(
           `SOLEUR_PROVIDER_PACK_STATUS id=${p.id} commit=${p.commit_sha.slice(0, 12)} days_stale=${daysStale} state=${state} cached=${res.cached} files=${res.fileCount} path=${res.packDir}${scanSuffix}`,
         );
       } catch (err) {
-        const msg = err?.message || String(err);
+        const msg = err instanceof Error ? err.message : String(err);
         const state = msg.startsWith("offline_missing:")
           ? "missing"
           : msg.startsWith("offline_corrupt:") || msg.startsWith("sha_mismatch:")
@@ -3259,7 +3363,7 @@ export async function runCli(argv, deps = {}) {
         });
         let scanInfo = "";
         if (res.scanSummary) {
-          scanInfo = ` scanned=${res.scanSummary.scanned} low_risk=${res.scanSummary.lowRisk} review=${res.scanSummary.review} allowlisted=${res.scanSummary.allowlisted} high_risk=${res.scanSummary.highRisk}`;
+          scanInfo = ` scanned=${res.scanSummary.scanned} low_risk=${res.scanSummary.lowRisk} review=${res.scanSummary.review} review_unpinned=${res.scanSummary.reviewUnpinned} review_pinned=${res.scanSummary.reviewPinned} allowlisted=${res.scanSummary.allowlisted} high_risk=${res.scanSummary.highRisk}`;
         }
         console.log(
           `SOLEUR_PROVIDER_VERIFY_OK id=${p.id} commit=${p.commit_sha.slice(0, 12)} files=${res.fileCount} modified=${res.modifiedCount}${scanInfo}`,
@@ -3287,10 +3391,10 @@ export async function runCli(argv, deps = {}) {
     if (opts.reportJson) {
       writeFileSync(opts.reportJson, JSON.stringify(report, null, 2) + "\n", "utf8");
     }
-    // One line per unpinned REVIEW finding, beside the summary line (path JSON-quoted).
+    // One line per unpinned REVIEW finding, beside the summary line (path JSON-quoted, full 64-hex line_sha256).
     for (const r of report.review) {
       console.log(
-        `SOLEUR_PROVIDER_REVIEW ${r.provider} ${JSON.stringify(r.path)}:${r.line} ${r.rule_id} ${r.line_sha256.slice(0, 12)}`,
+        `SOLEUR_PROVIDER_REVIEW ${r.provider} ${JSON.stringify(r.path)}:${r.line} ${r.rule_id} ${r.line_sha256}`,
       );
     }
     console.log(
@@ -3310,7 +3414,21 @@ if (process.argv[1]) {
 
 if (isMain) {
   runCli(process.argv.slice(2)).catch((err) => {
-    console.error(`sync-providers error: ${err.message}`);
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`sync-providers error: ${msg}`);
+    const diag = extractBlockedFindings(err);
+    if (Array.isArray(diag.findings)) {
+      for (const f of diag.findings) {
+        const allowNote =
+          typeof f.allowlistable === "boolean" ? ` allowlistable=${f.allowlistable}` : "";
+        console.error(
+          `SOLEUR_PROVIDER_FINDING path=${JSON.stringify(f.path)} line=${f.line} rule_id=${f.rule_id} line_sha256=${f.line_sha256}${allowNote} snippet=${JSON.stringify(f.snippet)}`,
+        );
+      }
+      if (diag.findings_truncated) {
+        console.error(`SOLEUR_PROVIDER_FINDINGS_TRUNCATED remaining=${diag.findings_truncated}`);
+      }
+    }
     process.exit(1);
   });
 }

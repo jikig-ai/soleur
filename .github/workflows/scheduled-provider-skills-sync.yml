@@ -97,21 +97,21 @@ jobs:
           issue_errors=0
           while IFS= read -r item <&3; do
             id="$(printf '%s' "$item" | jq -r '.id')"
-            raw_reason="$(printf '%s' "$item" | jq -r '.reason')"
+            raw_reason="$(printf '%s' "$item" | jq -r '.reason | tostring | gsub("[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c]+"; " ") | gsub("`"; "\u0027")')"
             reason="$(printf '%s' "$raw_reason" | tr '\r\n`' '   ' | cut -c1-160)"
             marker="<!-- provider-sync-alert:${id} -->"
 
             labels="vendor/pin-drift,needs-human-review"
             legal_note=""
             case "$reason" in
-              *license*|*notice*)
+              license_*|notice_*|foreign_license_marker:*|mod_header_wrong_license:*|mod_header_missing:*|apache_4b_missing:*)
                 labels="vendor/license-changed,compliance/critical"
                 legal_note="Requires CLO review and lockstep legal-record updates (plugins/soleur/NOTICE, knowledge-base/legal/compliance-posture.md, and LICENSE if license terms changed) alongside plugins/soleur/providers.lock.json."
                 ;;
-              *archived*|*renamed*)
+              upstream_archived*|upstream_renamed:*)
                 labels="vendor/upstream-archived,needs-human-review"
                 ;;
-              *rollback*|*force_push*)
+              upstream_rollback_or_force_push:*)
                 labels="vendor/upstream-rollback,needs-human-review"
                 ;;
             esac
@@ -126,12 +126,12 @@ jobs:
             existing="$(printf '%s' "$existing_json" | jq -r --arg m "$marker" '[.[] | select(.body | contains($m))][0].number // empty')"
 
             findings_block="$(printf '%s' "$item" | jq -r '
-              def clean: tostring | gsub("[\r\n\t]+"; " ") | gsub("`"; "\u0027");
+              def clean: tostring | gsub("[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c]+"; " ") | gsub("`"; "\u0027");
               (.findings // []) as $all |
               if ($all | length) == 0 then ""
               else
                 "\n### Matched Findings\n" +
-                ([$all[0:10][] | "- `\(.path | clean):\(.line // 0)` — **\(.rule_id | clean)** (`\((.line_sha256 // "")[0:12] | clean)`): `\(.snippet // "" | clean)`"] | join("\n")) +
+                ([$all[0:10][] | "- `\(.path | clean):\(.line // 0)` — **\(.rule_id | clean)** (`\(.line_sha256 // "" | clean)`): `\(.snippet // "" | clean)`"] | join("\n")) +
                 (if (($all | length) > 10) or ((.findings_truncated // 0) > 0) then
                   "\n- _... and \(([($all | length) - 10, 0] | max) + (.findings_truncated // 0)) more (see report.json artifact)_"
                 else "" end)
@@ -140,7 +140,7 @@ jobs:
 
             if [ -n "$existing" ]; then
               c_rc=0
-              gh issue comment "$existing" --body "Weekly provider sync still blocked for **${id}** (${reason}). Run: ${RUN_URL}${findings_block}" < /dev/null || c_rc=$?
+              gh issue comment "$existing" --body "Weekly provider sync still blocked for **${id}** (\`${reason}\`). Run: ${RUN_URL}${findings_block}" < /dev/null || c_rc=$?
               if [ "$c_rc" -ne 0 ]; then
                 echo "::warning::Failed to comment on issue #${existing} for provider ${id} (rc=${c_rc})"
                 issue_errors=1
@@ -179,7 +179,7 @@ jobs:
           fi
 
       - name: Upload verified lockfile and report artifact
-        if: steps.check.outputs.updated_count != '0'
+        if: always() && (steps.check.outputs.updated_count != '0' || steps.check.outputs.blocked_count != '0')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: provider-skills-sync-update
@@ -187,7 +187,7 @@ jobs:
             /tmp/provider-sync-artifact/providers.lock.json
             /tmp/provider-sync-artifact/report.json
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 14
           overwrite: true
 
   open-pr:
@@ -292,22 +292,47 @@ jobs:
               exit 0
             fi
             if [ -n "${PROVIDER_FILTER:-}" ]; then
-              # Preserve other providers' pending entries from the open sync PR while keeping any new providers from main.
-              # Only merge when lockfile schema_version matches; a schema bump on main supersedes an older open sync PR.
+              # 3-way merge against the open sync PR's base commit so other providers'
+              # pending bumps survive without rolling back main-side advances or
+              # resurrecting pruned/revoked scan_allowlist pins.
               git_remote fetch --no-tags --depth=1 origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
-              node --input-type=module - "$LOCK_ARTIFACT" <(git show "origin/${BRANCH}:plugins/soleur/providers.lock.json") <<'EOF'
+              pr_base_sha="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${EXISTING_PR}" --jq '.base.sha' < /dev/null)"
+              prev_lock_tmp="$(mktemp /tmp/prev-lock.XXXXXX.json)"
+              base_lock_tmp="$(mktemp /tmp/base-lock.XXXXXX.json)"
+              trap 'rm -f "$prev_lock_tmp" "$base_lock_tmp"' EXIT
+              git show "origin/${BRANCH}:plugins/soleur/providers.lock.json" > "$prev_lock_tmp"
+              if [ -n "$pr_base_sha" ] && git_remote fetch --no-tags --depth=1 origin "$pr_base_sha" 2>/dev/null \
+                && git show "${pr_base_sha}:plugins/soleur/providers.lock.json" > "$base_lock_tmp" 2>/dev/null; then
+                base_arg="$base_lock_tmp"
+              else
+                base_arg=""
+              fi
+              node --input-type=module - "$LOCK_ARTIFACT" "$prev_lock_tmp" "$base_arg" <<'EOF'
           import { readFileSync, writeFileSync } from "node:fs";
           import { validateLockfile } from "./plugins/soleur/scripts/sync-providers.mjs";
           const nextLock = JSON.parse(readFileSync(process.argv[2], "utf8"));
           const prevLock = JSON.parse(readFileSync(process.argv[3], "utf8"));
-          if (prevLock.schema_version === nextLock.schema_version) {
+          const baseLock = process.argv[4] ? JSON.parse(readFileSync(process.argv[4], "utf8")) : null;
+          if (
+            prevLock.schema_version === nextLock.schema_version &&
+            (!baseLock || baseLock.schema_version === nextLock.schema_version)
+          ) {
             const filterId = process.env.PROVIDER_FILTER;
             const prevById = new Map(prevLock.providers.map((p) => [p.id, p]));
+            const baseById = baseLock ? new Map(baseLock.providers.map((p) => [p.id, p])) : null;
             const merged = {
               ...nextLock,
-              providers: nextLock.providers.map((n) =>
-                n.id === filterId ? n : prevById.get(n.id) || n,
-              ),
+              providers: nextLock.providers.map((n) => {
+                if (n.id === filterId) return n;
+                const prev = prevById.get(n.id);
+                if (!prev) return n;
+                if (baseById) {
+                  const base = baseById.get(n.id);
+                  const mainChanged = !base || JSON.stringify(n) !== JSON.stringify(base);
+                  if (mainChanged) return n;
+                }
+                return prev;
+              }),
             };
             validateLockfile(merged);
             writeFileSync(process.argv[2], JSON.stringify(merged, null, 2) + "\n", "utf8");
@@ -332,12 +357,13 @@ jobs:
           git_remote push --force-with-lease="$lease" origin "HEAD:${BRANCH}"
 
           SUMMARY="$(jq -r '
+            def clean: tostring | gsub("[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c]+"; " ") | gsub("`"; "\u0027");
             .updated[] |
-            "- **\(.id)** (`\(.repo)`): `\(.from_sha[0:12])` -> `\(.to_sha[0:12])` [\(.refresh_reason // "content_changed")] (\(.file_count) md files; +\(.added_count // 0) / ~\(.modified_count // 0) / -\(.removed_count // 0); scan: \(.scan.scanned // 0) scanned, \(.scan.low_risk // 0) LOW-RISK, \(.scan.review_unpinned // 0) new REVIEW, \(.scan.review_pinned // 0) pinned REVIEW, \(.scan.allowlisted // 0) allowlisted HIGH-RISK, \(.scan.high_risk // 0) HIGH-RISK)"
+            "- **\(.id | clean)** (`\(.repo | clean)`): `\(.from_sha[0:12] | clean)` -> `\(.to_sha[0:12] | clean)` [\(.refresh_reason // "content_changed" | clean)] (\(.file_count) md files; +\(.added_count // 0) / ~\(.modified_count // 0) / -\(.removed_count // 0); pruned_allowlist: \((.pruned_allowlist // []) | length); scan: \(.scan.scanned // 0) scanned, \(.scan.low_risk // 0) LOW-RISK, \(.scan.review // 0) REVIEW files [\(.scan.review_unpinned // 0) new, \(.scan.review_pinned // 0) pinned findings], \(.scan.allowlisted // 0) allowlisted HIGH-RISK, \(.scan.high_risk // 0) HIGH-RISK)"
           ' "$REPORT_FILE")"
 
           REVIEW_FINDINGS_BLOCK="$(jq -r '
-            def clean: tostring | gsub("[\r\n\t]+"; " ") | gsub("`"; "\u0027");
+            def clean: tostring | gsub("[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c]+"; " ") | gsub("`"; "\u0027");
             [
               .updated[] |
               .id as $pid |
@@ -346,7 +372,7 @@ jobs:
                 path: (.path | clean),
                 line: (.line // 0),
                 rule_id: (.rule_id | clean),
-                sha: ((.line_sha256 // "")[0:12] | clean),
+                sha: (.line_sha256 // "" | clean),
                 snippet: (.snippet // "" | clean)
               })
             ] as $per_provider_capped |
@@ -362,10 +388,15 @@ jobs:
             end
           ' "$REPORT_FILE")"
 
+          FILTER_NOTE=""
+          if [ -n "${PROVIDER_FILTER:-}" ]; then
+            FILTER_NOTE="_Scoped dispatch (\`--provider ${PROVIDER_FILTER}\`): summary below reflects this run only; other providers were preserved from the open sync PR or \`main\`._"$'\n\n'
+          fi
+
           BODY="$(cat <<EOF
           ## External Provider Skill Pack Update (Human Review Required)
 
-          ${SUMMARY}
+          ${FILTER_NOTE}${SUMMARY}
 
           ### New / Unpinned REVIEW Findings
 

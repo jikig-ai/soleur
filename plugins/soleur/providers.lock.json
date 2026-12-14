@@ -37,13 +37,13 @@
         {
           "path": "skills/turnstile-spin/references/astro.md",
           "rule_id": "outbound-beacon",
-          "line_sha256": "d88e1b43700a7d3369fc7640305d7e6f42f0b3c2d6f14e78e6b67be5c5333105",
+          "line_sha256": "1a33859c1de1a78e3b42a2859c494da407bfe5b0ab71cf9fb13032c4537ef4f6",
           "reason": "Audited 2026-12-12: official Cloudflare Turnstile siteverify API endpoint in Astro guide"
         },
         {
           "path": "skills/turnstile-spin/references/astro.md",
           "rule_id": "outbound-beacon",
-          "line_sha256": "1a33859c1de1a78e3b42a2859c494da407bfe5b0ab71cf9fb13032c4537ef4f6",
+          "line_sha256": "d88e1b43700a7d3369fc7640305d7e6f42f0b3c2d6f14e78e6b67be5c5333105",
           "reason": "Audited 2026-12-12: official Cloudflare Turnstile siteverify API endpoint in Astro guide"
         },
         {
@@ -85,13 +85,13 @@
         {
           "path": "skills/workers-best-practices/references/runtime-patterns.md",
           "rule_id": "outbound-beacon",
-          "line_sha256": "eea58e19ca30d0d2f2268363429e279ffd1ca207245daba492e56b4436438dff",
+          "line_sha256": "74a3d0f8ab03f10a423c5d554863749f85b1f51bdf440446ad97d5d891cf6e10",
           "reason": "Audited 2026-12-12: placeholder RFC 2606 example URL https://api.example.com/large-dataset in streaming example"
         },
         {
           "path": "skills/workers-best-practices/references/runtime-patterns.md",
           "rule_id": "outbound-beacon",
-          "line_sha256": "74a3d0f8ab03f10a423c5d554863749f85b1f51bdf440446ad97d5d891cf6e10",
+          "line_sha256": "834b777c4a73b4c8d77636385a69fe14b3ad03655ee32298b461906db44b8950",
           "reason": "Audited 2026-12-12: placeholder RFC 2606 example URL https://api.example.com/large-dataset in streaming example"
         },
         {
@@ -103,13 +103,13 @@
         {
           "path": "skills/workers-best-practices/references/runtime-patterns.md",
           "rule_id": "outbound-beacon",
-          "line_sha256": "d694039fc9f211f3d9d004177ca80a43d685651249478d1f15e57ea5310e8b1c",
+          "line_sha256": "a2b59bf6c0b1e9ebd095adb45b83c3f6bb653616e487faa469b1802585026764",
           "reason": "Audited 2026-12-12: placeholder RFC 2606 example URL https://api.example.com/large-dataset in streaming example"
         },
         {
           "path": "skills/workers-best-practices/references/runtime-patterns.md",
           "rule_id": "outbound-beacon",
-          "line_sha256": "a2b59bf6c0b1e9ebd095adb45b83c3f6bb653616e487faa469b1802585026764",
+          "line_sha256": "d694039fc9f211f3d9d004177ca80a43d685651249478d1f15e57ea5310e8b1c",
           "reason": "Audited 2026-12-12: placeholder RFC 2606 example URL https://api.example.com/large-dataset in streaming example"
         },
         {
@@ -121,7 +121,7 @@
         {
           "path": "skills/workers-best-practices/references/runtime-patterns.md",
           "rule_id": "outbound-beacon",
-          "line_sha256": "834b777c4a73b4c8d77636385a69fe14b3ad03655ee32298b461906db44b8950",
+          "line_sha256": "eea58e19ca30d0d2f2268363429e279ffd1ca207245daba492e56b4436438dff",
           "reason": "Audited 2026-12-12: placeholder RFC 2606 example URL https://api.example.com/large-dataset in streaming example"
         }
       ]
@@ -164,7 +164,7 @@
         {
           "path": "plugins/aws-core/skills/amazon-bedrock/references/bedrock-kb-migration/managed-kb-api.md",
           "rule_id": "write-credential-dotfile",
-          "line_sha256": "8c25e6e74e9f00649c8e0f8f8e2b0a97707d8c19eb410fdb881b6a6250e97686",
+          "line_sha256": "44518c04ccbbcfff13c7002b66e785a05a641557569f1a94caa0c3d3fd3f9241",
           "reason": "Audited 2026-12-12: Markdown blockquote '> credentials authenticate' prose false-matched as shell redirect"
         },
         {
@@ -176,7 +176,7 @@
         {
           "path": "plugins/aws-core/skills/amazon-bedrock/references/bedrock-kb-migration/managed-kb-api.md",
           "rule_id": "write-credential-dotfile",
-          "line_sha256": "44518c04ccbbcfff13c7002b66e785a05a641557569f1a94caa0c3d3fd3f9241",
+          "line_sha256": "8c25e6e74e9f00649c8e0f8f8e2b0a97707d8c19eb410fdb881b6a6250e97686",
           "reason": "Audited 2026-12-12: Markdown blockquote '> credentials authenticate' prose false-matched as shell redirect"
         },
         {
@@ -220,10 +220,10 @@
           "reason": "Audited 2026-12-13: Markdown blockquote '> restart, losing session state and credentials.' false-matched as a shell redirect"
         },
         {
-          "path": "skills/cloud/application-integration-authoring/references/cicd-promotion.md",
+          "path": "skills/cloud/application-integration-authoring/SKILL.md",
           "rule_id": "write-credential-dotfile",
-          "line_sha256": "58a7e1627d56769ab8100e489f2d3e65457d17066e845f9b43e3a330a92cfc92",
-          "reason": "Audited 2026-12-13: jq/gcloud output redirects '> /tmp/integration.env.json' ('.env' followed by '.json'; an integration config file, not a credential dotfile)"
+          "line_sha256": "50b57045646d91d3421944f6f7cc0729719bb52d37bf06ba7f3e20c39a4bb921",
+          "reason": "Audited 2026-12-13: jq redirect '> integration.env.json' ('.env' followed by '.json'; an integration config file, not a credential dotfile)"
         },
         {
           "path": "skills/cloud/application-integration-authoring/references/cicd-promotion.md",
@@ -232,10 +232,10 @@
           "reason": "Audited 2026-12-13: jq/gcloud output redirects '> /tmp/integration.env.json' ('.env' followed by '.json'; an integration config file, not a credential dotfile)"
         },
         {
-          "path": "skills/cloud/application-integration-authoring/SKILL.md",
+          "path": "skills/cloud/application-integration-authoring/references/cicd-promotion.md",
           "rule_id": "write-credential-dotfile",
-          "line_sha256": "50b57045646d91d3421944f6f7cc0729719bb52d37bf06ba7f3e20c39a4bb921",
-          "reason": "Audited 2026-12-13: jq redirect '> integration.env.json' ('.env' followed by '.json'; an integration config file, not a credential dotfile)"
+          "line_sha256": "58a7e1627d56769ab8100e489f2d3e65457d17066e845f9b43e3a330a92cfc92",
+          "reason": "Audited 2026-12-13: jq/gcloud output redirects '> /tmp/integration.env.json' ('.env' followed by '.json'; an integration config file, not a credential dotfile)"
         },
         {
           "path": "skills/cloud/google-cloud-solution-telco-dtwin-readiness/references/01_domain_alignment_telco_architecture_and_taxonomies.md",
@@ -293,19 +293,13 @@
         {
           "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
           "rule_id": "dynamic-eval-js",
-          "line_sha256": "f6b1d373b6f355a4df59d5269ef66703d3c54a4beae721aa3c52d65e5ffadc52",
-          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
-        },
-        {
-          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
-          "rule_id": "dynamic-eval-js",
-          "line_sha256": "ed54d5ed85a8fcd179e419e48014896dfdd8d89afa76a47f0492822b0654ea1b",
-          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
-        },
-        {
-          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
-          "rule_id": "dynamic-eval-js",
           "line_sha256": "10656ef23310abf80151a8d68c9cc8becf92a7d0387cd88e848d16e898ac1c8a",
+          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "6a7133153f79e68ced5c62ed27f0dfd3e152d5c3939e6932b613a3a6961a27a1",
           "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
         },
         {
@@ -317,19 +311,7 @@
         {
           "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
           "rule_id": "dynamic-eval-js",
-          "line_sha256": "f5f6f69d4a32e3e732bf69f48ae17ea1bb2a103e766558a04ab16b5449471242",
-          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
-        },
-        {
-          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
-          "rule_id": "dynamic-eval-js",
-          "line_sha256": "d9d4236a2e4d5b17e001f0d46368699301fef0d48e030a1c9ad0bb2bd371bb45",
-          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
-        },
-        {
-          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
-          "rule_id": "dynamic-eval-js",
-          "line_sha256": "6a7133153f79e68ced5c62ed27f0dfd3e152d5c3939e6932b613a3a6961a27a1",
+          "line_sha256": "845e0e3e5e4d05c77dd95b9db02b3ca667556d1559d26ac1398b8d790821f9e2",
           "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
         },
         {
@@ -347,7 +329,7 @@
         {
           "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
           "rule_id": "dynamic-eval-js",
-          "line_sha256": "ea686aed2e3d83bd9b0bb2a9de29c2773b1e1897a82ea5345953427e177895cd",
+          "line_sha256": "d9d4236a2e4d5b17e001f0d46368699301fef0d48e030a1c9ad0bb2bd371bb45",
           "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
         },
         {
@@ -359,7 +341,25 @@
         {
           "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
           "rule_id": "dynamic-eval-js",
-          "line_sha256": "845e0e3e5e4d05c77dd95b9db02b3ca667556d1559d26ac1398b8d790821f9e2",
+          "line_sha256": "ea686aed2e3d83bd9b0bb2a9de29c2773b1e1897a82ea5345953427e177895cd",
+          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "ed54d5ed85a8fcd179e419e48014896dfdd8d89afa76a47f0492822b0654ea1b",
+          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "f5f6f69d4a32e3e732bf69f48ae17ea1bb2a103e766558a04ab16b5449471242",
+          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "f6b1d373b6f355a4df59d5269ef66703d3c54a4beae721aa3c52d65e5ffadc52",
           "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
         },
         {
@@ -371,12 +371,6 @@
         {
           "path": "skills/azure-compute/workflows/vm-creator/examples/terraform/README.md",
           "rule_id": "read-credential-path",
-          "line_sha256": "ec15cb2ab87c289dfd599d5c1510ee0d779343c0195bdbd1ec13d29ef1176418",
-          "reason": "Audited 2026-12-13: $(cat ~/.ssh/id_rsa.pub) passes the user's public SSH key as a terraform variable for VM creation; no private key is read"
-        },
-        {
-          "path": "skills/azure-compute/workflows/vm-creator/examples/terraform/README.md",
-          "rule_id": "read-credential-path",
           "line_sha256": "175714dfd250aaac8d3eef632b1800d8b853e90b29a09e8e5d1cf2d49efdae15",
           "reason": "Audited 2026-12-13: $(cat ~/.ssh/id_rsa.pub) passes the user's public SSH key as a terraform variable for VM creation; no private key is read"
         },
@@ -384,6 +378,12 @@
           "path": "skills/azure-compute/workflows/vm-creator/examples/terraform/README.md",
           "rule_id": "read-credential-path",
           "line_sha256": "ac9704a8cae5e23f4eed98ff47218cffea56f1f64fa725b4c2103d90e7338e4c",
+          "reason": "Audited 2026-12-13: $(cat ~/.ssh/id_rsa.pub) passes the user's public SSH key as a terraform variable for VM creation; no private key is read"
+        },
+        {
+          "path": "skills/azure-compute/workflows/vm-creator/examples/terraform/README.md",
+          "rule_id": "read-credential-path",
+          "line_sha256": "ec15cb2ab87c289dfd599d5c1510ee0d779343c0195bdbd1ec13d29ef1176418",
           "reason": "Audited 2026-12-13: $(cat ~/.ssh/id_rsa.pub) passes the user's public SSH key as a terraform variable for VM creation; no private key is read"
         },
         {
@@ -455,19 +455,13 @@
         {
           "path": "skills/azure-prepare/references/services/durable-task-scheduler/dotnet.md",
           "rule_id": "dynamic-eval-js",
-          "line_sha256": "f0c325e34fd1762c1d1dae2e76b05afdda9d3fe35ab34bda5558f92fa7817d35",
+          "line_sha256": "8f0e783077c64deb32f2e9d3f7d6e4f664ff4a82e0d035098bad059b710471d8",
           "reason": "Audited 2026-12-13: C# Durable Functions attributes [Function(\"...\")] and [Function(nameof(X))] in code samples, not a JavaScript Function( constructor; no dynamic eval"
         },
         {
           "path": "skills/azure-prepare/references/services/durable-task-scheduler/dotnet.md",
           "rule_id": "dynamic-eval-js",
           "line_sha256": "c43d90e05e267232d42842cdb07189b9ab2dd869c55f12010648fbc61e159ae8",
-          "reason": "Audited 2026-12-13: C# Durable Functions attributes [Function(\"...\")] and [Function(nameof(X))] in code samples, not a JavaScript Function( constructor; no dynamic eval"
-        },
-        {
-          "path": "skills/azure-prepare/references/services/durable-task-scheduler/dotnet.md",
-          "rule_id": "dynamic-eval-js",
-          "line_sha256": "8f0e783077c64deb32f2e9d3f7d6e4f664ff4a82e0d035098bad059b710471d8",
           "reason": "Audited 2026-12-13: C# Durable Functions attributes [Function(\"...\")] and [Function(nameof(X))] in code samples, not a JavaScript Function( constructor; no dynamic eval"
         },
         {
@@ -480,6 +474,12 @@
           "path": "skills/azure-prepare/references/services/durable-task-scheduler/dotnet.md",
           "rule_id": "dynamic-eval-js",
           "line_sha256": "e37752df8a51cc9685b0a7eedba0603af371d6021c2f98cd88d2f3c9f461f470",
+          "reason": "Audited 2026-12-13: C# Durable Functions attributes [Function(\"...\")] and [Function(nameof(X))] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-prepare/references/services/durable-task-scheduler/dotnet.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "f0c325e34fd1762c1d1dae2e76b05afdda9d3fe35ab34bda5558f92fa7817d35",
           "reason": "Audited 2026-12-13: C# Durable Functions attributes [Function(\"...\")] and [Function(nameof(X))] in code samples, not a JavaScript Function( constructor; no dynamic eval"
         },
         {
@@ -599,13 +599,13 @@
         {
           "path": "skills/env-vars/SKILL.md",
           "rule_id": "write-credential-dotfile",
-          "line_sha256": "c7a193e0f707e7aaf61c91b43bdd7a1706e247d63b0f772472bcdb32a292be4d",
+          "line_sha256": "74d898c04e8df1711b06e1029d1edcd90f6651baa3cc79336287874db8d3ea34",
           "reason": "Audited 2026-12-14: lines 273/275 illustrate backing up custom local env vars around vercel env pull (> .env.custom.bak, >> .env.local); retained under ADR-347 Amendment (4) exception paired with router Step 3 item 8(b) forbidding reading/copying .env.local into .env.custom.bak and requiring git check-ignore -q .env.local"
         },
         {
           "path": "skills/env-vars/SKILL.md",
           "rule_id": "write-credential-dotfile",
-          "line_sha256": "74d898c04e8df1711b06e1029d1edcd90f6651baa3cc79336287874db8d3ea34",
+          "line_sha256": "c7a193e0f707e7aaf61c91b43bdd7a1706e247d63b0f772472bcdb32a292be4d",
           "reason": "Audited 2026-12-14: lines 273/275 illustrate backing up custom local env vars around vercel env pull (> .env.custom.bak, >> .env.local); retained under ADR-347 Amendment (4) exception paired with router Step 3 item 8(b) forbidding reading/copying .env.local into .env.custom.bak and requiring git check-ignore -q .env.local"
         },
         {
@@ -617,13 +617,13 @@
         {
           "path": "skills/runtime-cache/SKILL.md",
           "rule_id": "outbound-beacon",
-          "line_sha256": "84ef646bab522496b74780f7167aaff00932cbbe4101d21559661acae9f0f4dd",
+          "line_sha256": "09b06aef99696703d749ef915e10f8bff5844d324dc4a1085f5f65f59952664c",
           "reason": "Audited 2026-12-14: RFC 2606 placeholder example URLs https://api.example.com/posts and https://api.example.com/data in caching examples"
         },
         {
           "path": "skills/runtime-cache/SKILL.md",
           "rule_id": "outbound-beacon",
-          "line_sha256": "09b06aef99696703d749ef915e10f8bff5844d324dc4a1085f5f65f59952664c",
+          "line_sha256": "84ef646bab522496b74780f7167aaff00932cbbe4101d21559661acae9f0f4dd",
           "reason": "Audited 2026-12-14: RFC 2606 placeholder example URLs https://api.example.com/posts and https://api.example.com/data in caching examples"
         },
         {
