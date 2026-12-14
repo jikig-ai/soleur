@@ -86,8 +86,8 @@ A routing layer selects the harness/model per task (e.g. cheap/fast tier for mec
 ## Open Questions
 
 - **Approach selection A/B/C/D** — parked per operator; multi-harness routing (D) to be explored with pros/cons before committing. (open)
-- Written confirmations: xAI Model 1 (Bundled Service vs competing-service bar); OpenAI BYOK API-key transfer reading (§3.3(g)); Anthropic §D.4 competing-product reading for an AI-CTO product. (open)
-- DeepSeek EU posture: no DPA/ZDR text found in fetched English terms — unverified for EU B2B customer repos. (open)
+- Written confirmations: xAI Model 1 (Bundled Service vs competing-service bar); OpenAI BYOK API-key transfer reading (§3.3(g)); Anthropic §D.4 competing-product reading for an AI-CTO product. Draft pack (register + 3 letters + DeepSeek docs check) prepared 2026-12-14 at `knowledge-base/project/specs/feat-cloud-harness-sandbox-eligibility/vendor-confirmations/` — not sent; operator + counsel approval required first. (open)
+- DeepSeek EU posture: no DPA/ZDR text found in fetched English terms — unverified for EU B2B customer repos. Docs check only, no letter: the harness is MIT/self-hostable and Open Platform §1.1 already permits API integration for end users; the check decides only whether the DeepSeek *API* route may carry EU tenant data. (open)
 - Routing policy, if D is chosen: which task classes route where, on what signals (cost/quality/latency/residency), and who owns the route table's legal currency as terms drift. (open, out of scope until D is selected)
 
 ## Domain Assessments
