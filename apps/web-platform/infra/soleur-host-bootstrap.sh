@@ -878,8 +878,11 @@ test -f /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf
 # FAIL-CLOSED on every branch since the #13782 cutover (D3): an absent secret, a failed fetch or a
 # malformed PEM exits 1 (the EXIT trap sends the fatal stage event), because the tunnel's deploy.
 # rule verifies against this file and a connector without it cannot serve deploy. The fail-closed
-# property: under `set -e` every failure path in this stage reaches `exit 1`, and the cert is
+# property: every failure path in this stage reaches `exit 1`, either directly or through a bare
+# gate line that `set -e` stops on (the EXIT trap then exits 1). Each gate is its own line: in
+# `a && b` a failing `a` does not trip `set -e`, so the byte-count bounds are two lines. The cert is
 # checked once (the `-checkend 86400` on the temp file) before it is normalised and installed.
+# webhook-tls.test.sh T3n runs this block under `sh -e` on synthesized certs (behavioural rows).
 STAGE=webhook_tls_ca; FAILED_FILE=webhook-tls-ca.pem
 [ ! -L /etc/soleur ]
 install -d -o root -g root -m 0755 /etc/soleur
@@ -901,7 +904,8 @@ if [ -n "$WTLS_B64" ]; then
   WTLS_CA_TMP=$(mktemp /etc/soleur/.webhook-tls-ca.XXXXXX)
   printf '%s' "$WTLS_B64" | base64 -d | tr -d '\r' > "$WTLS_CA_TMP"
   WTLS_CA_BYTES=$(wc -c < "$WTLS_CA_TMP")
-  [ "$WTLS_CA_BYTES" -gt 0 ] && [ "$WTLS_CA_BYTES" -le 16384 ]
+  [ "$WTLS_CA_BYTES" -gt 0 ]
+  [ "$WTLS_CA_BYTES" -le 16384 ]
   if grep -q 'PRIVATE KEY' "$WTLS_CA_TMP"; then
     rm -f "$WTLS_CA_TMP"
     exit 1

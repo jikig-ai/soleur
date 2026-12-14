@@ -804,14 +804,23 @@ else fail "T3m: bash -x expected exit 78 without doppler invocation (rc=$_xt_rc)
 # T3n (Guard 3, #13782 PR 2 D3): soleur-host-bootstrap.sh STAGE=webhook_tls_ca is FAIL-CLOSED on every branch and keeps the
 # hardened PEM gates, the -checkend among them. (Review round Q2 deleted the post-install [ -s ] + -checkend post-condition:
 # under set -e and the if/else exit 1, the only path to it ran through the same -checkend, then openssl -out and install -D.)
-# The checker runs on the real file (must pass) and on synthesized mutants of it (each must red), so a weakened checker
-# cannot stay green. Each PEM gate is pinned as a WHOLE line, exactly once, in the comment-stripped stage block, and no
-# gate-shaped line ([, test, openssl, grep) may carry || or continue onto the next line: under set -e a bare gate is
-# what stops the stage, so `gate || true` (or `|| :`) is a fail-open the substring pin it replaced (#14073 fix round 2,
-# test-design N0) let through. One `|| true` mutant per gate below must red on the gate's own message.
+# WHAT CARRIES THE PROPERTY: the BEHAVIOURAL rows further down (T3n-B). They run the real stage block under `sh -e` on
+# synthesized certs and assert the outcome: a good leaf installs byte-equal to its canonical form, and every bad input
+# (expiring, CA:TRUE, two PEMs, empty, a PRIVATE KEY block) stops non-zero with no anchor file. Their mutants keep every
+# gate line a bare whole line and still disarm it (if/then :, a : heredoc, ! { }, a function called from an if, the
+# -checkend moved below install -D): the text pins below cannot see those, the behavioural rows must red on each.
+# SUPPLEMENTARY: the static g3 rows below. Each review round found new set -e disarm spellings, so this text denylist
+# is not a proof of fail-closed; it still catches what the six fixtures cannot reach (an elif or case arm that swallows a
+# failure, the WTLS_ABSENT latch, a dropped -k 5 or CR strip, WTLS_B64 not cleared, the symlink order). It runs on the
+# real file (must pass) and on synthesized mutants (each must red). Each PEM gate is pinned as a WHOLE line, exactly
+# once, in the comment-stripped stage block, and no gate-shaped line ([, test, openssl, grep) may carry ||, a && or
+# continue onto the next line: in `a && b` or `a || b` a failing `a` does not trip set -e (#14073 fix round 2,
+# test-design N0; the byte-count bounds are two lines since the escalated review). One `|| true` mutant per gate below
+# must red on the gate's own message.
 cat >"$TMP/g3gates.py" <<'PY'
 GATES = [
-    '[ "$WTLS_CA_BYTES" -gt 0 ] && [ "$WTLS_CA_BYTES" -le 16384 ]',
+    '[ "$WTLS_CA_BYTES" -gt 0 ]',
+    '[ "$WTLS_CA_BYTES" -le 16384 ]',
     '[ "$(grep -c -- \'-----BEGIN \' "$WTLS_CA_TMP")" -eq 1 ]',
     '[ "$(grep -c -- \'-----END \' "$WTLS_CA_TMP")" -eq 1 ]',
     '[ "$(grep -c \'BEGIN CERTIFICATE\' "$WTLS_CA_TMP")" -eq 1 ]',
@@ -845,7 +854,7 @@ for g in GATES + [PKEY]:
 for l in blk.splitlines():
     t = l.strip()
     if re.match(r'(\[ |test |openssl |grep )', t):
-        assert not re.search(r'\|\||\\$|&&$|\|$', t), f"gate softened: a gate line in the stage block carries || or continues onto the next line: {t}"
+        assert not re.search(r'\|\||&&|\\$|\|$', t), f"gate softened: a gate line in the stage block carries ||, && or continues onto the next line: {t}"
 # A group, subshell or compound closed by || or && disarms set -e for every gate inside it, and so does set +e: the
 # whole-line pins above see each gate line unchanged, so these are checked over the block, not per gate line.
 ors = [l.strip() for l in blk.splitlines() if "||" in l]
@@ -890,7 +899,7 @@ _g3red() { # <mutant file> <expected message substring>
   local _o; _o=$(python3 "$TMP/g3.py" "$1" 2>&1) && return 1
   [[ "$_o" == *"$2"* ]]
 }
-for _gi in 0 1 2 3 4 5; do
+for _gi in 0 1 2 3 4 5 6; do
   cases=$((cases + 1))
   if _g3mut "or$_gi" "exec(open('$TMP/g3gates.py').read()); g = GATES[$_gi]; s = s.replace(chr(10) + '  ' + g + chr(10), chr(10) + '  ' + g + ' || true' + chr(10), 1)" 2>/dev/null \
      && _g3red "$TMP/g3-or$_gi.sh" "PEM gate is not a bare whole line"; then pass
@@ -904,6 +913,10 @@ cases=$((cases + 1))
 if _g3mut ortok 's = s.replace("\n[ -n \"$WTLS_TOK\" ]\n", "\n[ -n \"$WTLS_TOK\" ] || :\n", 1)' 2>/dev/null \
    && _g3red "$TMP/g3-ortok.sh" "gate softened"; then pass
 else fail "T3n gate mutation ortok ([ -n \"\$WTLS_TOK\" ] || :) did not land or did not red on the no-|| gate-line row"; fi
+cases=$((cases + 1))
+if _g3mut andtok 's = s.replace("\n[ -n \"$WTLS_TOK\" ]\n", "\n[ -n \"$WTLS_TOK\" ] && :\n", 1)' 2>/dev/null \
+   && _g3red "$TMP/g3-andtok.sh" "gate softened"; then pass
+else fail "T3n gate mutation andtok ([ -n \"\$WTLS_TOK\" ] && :, a failing first half does not trip set -e) did not land or did not red on the no-&& gate-line row"; fi
 # Group-level disarms: every gate line stays a bare whole line, so only the block-level rows can red these.
 cases=$((cases + 1))
 if _g3mut grp 's = s.replace("\n  openssl x509 -in \"$WTLS_CA_TMP\" -noout -checkend 86400 >/dev/null\n", "\n  {\n  openssl x509 -in \"$WTLS_CA_TMP\" -noout -checkend 86400 >/dev/null\n  } || true\n", 1)' 2>/dev/null \
@@ -922,6 +935,115 @@ cases=$((cases + 1))
 if _g3mut h1 's = s.replace("while [ \"$_wtls_try\" -lt 3 ]; do", "# a reviewer note\n\nwhile [ \"$_wtls_try\" -lt 4 ]; do", 1)' 2>/dev/null && _g3 "$TMP/g3-h1.sh"; then pass
 else fail "T3n H1: a comment, a blank line and retry count 4 must still pass the Guard 3 checker"; fi
 
+# T3n-B (behavioural, #14073 escalated review): the fail-closed property itself. wca_stage.py cuts the REAL stage block
+# (from `STAGE=webhook_tls_ca;` to before `# Bounded private-NIC wait`) out of a bootstrap file and rewrites only its two
+# fixed absolute paths (/etc/soleur, /etc/default/webhook-deploy) into a per-row dir; any other absolute path left in the
+# block makes it refuse, so a new path cannot escape the sandbox. The block runs under `sh -e` (production runs the
+# bootstrap with sh) with three PATH stubs: doppler (prints the base64 of the row's fixture), install (drops -o/-g so a
+# non-root run can copy) and sleep (no-op). openssl, grep, base64, timeout, mktemp and sed are the real ones.
+# Fixtures are synthesized here with openssl (never committed): a good P-256 leaf (CA:FALSE, 30 days), an expiring leaf
+# (1 day, so -checkend 86400 fails), a CA:TRUE + keyCertSign cert, two PEMs, an empty secret, a cert plus its PRIVATE KEY.
+WCA="$TMP/wca"
+mkdir -p "$WCA/bin" "$WCA/fx"
+_wca_cert() { # <out> <days> <basicConstraints> [keyUsage]
+  local _ext=(-addext "basicConstraints=critical,$3")
+  [[ -n "${4:-}" ]] && _ext+=(-addext "keyUsage=critical,$4")
+  openssl req -x509 -config /dev/null -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=t3nb.invalid \
+    -keyout "$1.key" -out "$1" -days "$2" "${_ext[@]}" >/dev/null 2>&1
+}
+_wca_cert "$WCA/fx/exp.pem" 1 CA:FALSE
+_wca_cert "$WCA/fx/good.pem" 30 CA:FALSE
+_wca_cert "$WCA/fx/ca.pem" 30 CA:TRUE keyCertSign
+cat "$WCA/fx/good.pem" "$WCA/fx/exp.pem" >"$WCA/fx/multi.pem"
+: >"$WCA/fx/empty.pem"
+cat "$WCA/fx/good.pem" "$WCA/fx/good.pem.key" >"$WCA/fx/pkey.pem"
+# openssl reads a notAfter equal to now+86400 as "will not expire": wait (at most ~3 s) until the 1-day leaf is past it.
+for _i in $(seq 30); do
+  openssl x509 -in "$WCA/fx/exp.pem" -noout -checkend 86400 >/dev/null 2>&1 || break
+  sleep 0.1
+done
+if ! openssl x509 -in "$WCA/fx/good.pem" -noout -checkend 86400 >/dev/null 2>&1 \
+   || openssl x509 -in "$WCA/fx/exp.pem" -noout -checkend 86400 >/dev/null 2>&1 \
+   || grep -q 'CA:TRUE' <<<"$(openssl x509 -in "$WCA/fx/good.pem" -noout -text)" \
+   || ! grep -q 'CA:TRUE' <<<"$(openssl x509 -in "$WCA/fx/ca.pem" -noout -text)" \
+   || [[ "$(grep -c -- '-----BEGIN ' "$WCA/fx/multi.pem")" != 2 ]] \
+   || ! grep -q 'PRIVATE KEY' "$WCA/fx/pkey.pem"; then
+  printf '[FATAL] webhook-tls.test.sh T3n-B: the synthesized fixtures are not what the rows need (openssl changed?)\n' >&2
+  exit 1
+fi
+REAL_INSTALL="$(command -v install)"
+cat >"$WCA/bin/doppler" <<'SH'
+#!/usr/bin/env bash
+printf 'x' >>"$WCA_ROW/doppler.calls"
+[[ "$*" == "secrets get WEBHOOK_TLS_CA --plain --raw --project soleur --config prd" && "${DOPPLER_TOKEN:-}" == "dp.st.t3nb" ]] || exit 64
+base64 -w0 <"$WCA_FIX"
+SH
+cat >"$WCA/bin/install" <<SH
+#!/usr/bin/env bash
+a=()
+while [ \$# -gt 0 ]; do case "\$1" in -o|-g) shift 2 ;; *) a+=("\$1"); shift ;; esac; done
+exec "$REAL_INSTALL" "\${a[@]}"
+SH
+printf '#!/bin/sh\nexit 0\n' >"$WCA/bin/sleep"
+chmod +x "$WCA/bin/"*
+cat >"$TMP/wca_stage.py" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read(); d = sys.argv[2]
+m = re.search(r'(STAGE=webhook_tls_ca;.*?)(?=\n# Bounded private-NIC wait)', s, re.S)
+assert m, "STAGE=webhook_tls_ca block not found"
+b = m.group(1)
+assert '/etc/soleur/webhook-tls-ca.pem' in b and '/etc/default/webhook-deploy' in b, "the block lost its anchor path or token file (precondition)"
+b = b.replace('/etc/default/webhook-deploy', '@D@/etc/default/webhook-deploy').replace('/etc/soleur', '@D@/etc/soleur')
+left = re.findall(r'(?<![\w@.-])/(?:etc|var|usr|opt|run|srv|home|tmp)/[^\s"\')]*', b)
+assert not left, f"the block writes or reads an absolute path this harness does not sandbox: {left!r}"
+open(d + '/stage.sh', 'w').write(b.replace('@D@', d) + '\n')
+PY
+# _wca <bootstrap file> <fixture> -> the stage's rc; the row dir is $WCA/row-<fixture>. 90 = the block could not be cut.
+_wca() {
+  local _d="$WCA/row-$2"
+  rm -rf "$_d"; mkdir -p "$_d/etc/default" "$_d/home"
+  printf 'DOPPLER_TOKEN=dp.st.t3nb\n' >"$_d/etc/default/webhook-deploy"
+  python3 "$TMP/wca_stage.py" "$1" "$_d" >/dev/null 2>&1 || return 90
+  WCA_ROW="$_d" WCA_FIX="$WCA/fx/$2.pem" HOME="$_d/home" PATH="$WCA/bin:$PATH" sh -e "$_d/stage.sh" >/dev/null 2>&1
+}
+# _wca_good <bootstrap>: rc 0, doppler asked, and the anchor is byte-equal to `openssl x509 -in good.pem`.
+_wca_good() {
+  local _rc=0; _wca "$1" good || _rc=$?
+  [[ "$_rc" -eq 0 && -s "$WCA/row-good/doppler.calls" ]] \
+    && cmp -s "$WCA/row-good/etc/soleur/webhook-tls-ca.pem" <(openssl x509 -in "$WCA/fx/good.pem")
+}
+# _wca_bad <bootstrap> <fixture>: the stage ran (doppler asked), stopped non-zero, and left no anchor file.
+_wca_bad() {
+  local _rc=0; _wca "$1" "$2" || _rc=$?
+  [[ "$_rc" -ne 0 && "$_rc" -ne 90 && -s "$WCA/row-$2/doppler.calls" && ! -e "$WCA/row-$2/etc/soleur/webhook-tls-ca.pem" ]]
+}
+cases=$((cases + 1))
+if _wca_good "$BOOT"; then pass
+else fail "T3n-B good: a valid P-256 leaf must install, byte-equal to its canonical PEM (rc=$(_wca "$BOOT" good; echo $?))"; fi
+for _fx in exp ca multi empty pkey; do
+  cases=$((cases + 1))
+  if _wca_bad "$BOOT" "$_fx"; then pass
+  else fail "T3n-B $_fx: the stage must stop non-zero with no anchor file (rc=$(_wca "$BOOT" "$_fx"; echo $?), anchor $( [[ -e "$WCA/row-$_fx/etc/soleur/webhook-tls-ca.pem" ]] && echo present || echo absent))"; fi
+done
+# Mutants that keep every gate line a bare whole line yet disarm the -checkend. Each must land, still install the good
+# leaf (the mutant runs), and install (or leave) an anchor for the expiring leaf: the behavioural rows go red.
+_CK='  openssl x509 -in "$WTLS_CA_TMP" -noout -checkend 86400 >/dev/null\n'
+declare -a _WCAM=(
+  'mbif|the -checkend inside if ...; then :; fi|s = s.replace(CK, "  if\n" + CK + "  then :; fi\n", 1)'
+  'mbhd|the -checkend inside a : heredoc|s = s.replace(CK, "  : <<'"'"'X'"'"'\n" + CK + "X\n", 1)'
+  'mbneg|the -checkend inside ! { }|s = s.replace(CK, "  ! {\n" + CK + "  }\n", 1)'
+  'mbfn|the -checkend in a function called as if f; then :; fi|s = s.replace(CK, "  _wck() {\n" + CK + "  }\n  if _wck; then :; fi\n", 1)'
+  'mbmv|the -checkend moved below install -D|i = s.index("\"$WTLS_CA_NORM\" /etc/soleur/webhook-tls-ca.pem"); j = s.index("\n", i) + 1; s = s[:j] + CK + s[j:]; s = s.replace(CK, "", 1)'
+)
+for _m in "${_WCAM[@]}"; do
+  IFS='|' read -r _mn _md _me <<<"$_m"
+  cases=$((cases + 1))
+  if _g3mut "$_mn" "CK = '$_CK'; $_me" 2>/dev/null \
+     && [[ "$(grep -c -- '-checkend 86400' "$TMP/g3-$_mn.sh")" -eq "$(grep -c -- '-checkend 86400' "$BOOT")" ]] \
+     && _wca_good "$TMP/g3-$_mn.sh" && ! _wca_bad "$TMP/g3-$_mn.sh" exp; then pass
+  else fail "T3n-B mutation $_mn ($_md) did not land, broke the good row, or left the expiring-leaf row green"; fi
+done
+
 # Guard 2 (#13782 PR 2 D5): webhook_tls_probe_silent, the ADR-218 inverted missing-host scalar over web-1's anchored
 # SOLEUR_WEBHOOK_TLS_HEALTH rows. g2.py parses betterstack-logs-alerts.tf comment-stripped, quantifies EVERY logtail
 # block whose name starts with webhook_tls_probe_silent, resolves the SQL through its local, evaluates its WHERE conjuncts
@@ -934,8 +1056,12 @@ cat >"$TMP/wtls_markers.py" <<'PY'
 import re
 def markers(path):
     sh = open(path).read()
-    tags = re.findall(r'^LOG_TAG="([^"$`\\]+)"[ \t]*$', sh, re.M)
-    assert len(tags) == 1, f"soleur-webhook-tls.sh: expected exactly one literal LOG_TAG assignment, got {tags!r}"
+    # Every LOG_TAG= line counts, whatever its shape (unquoted, export, readonly, indented), so a second assignment
+    # reds here; then that one line must be the plain quoted literal the tag is read from.
+    lines = re.findall(r'^[ \t]*(?:export[ \t]+|readonly[ \t]+|local[ \t]+|declare[ \t]+(?:-\w+[ \t]+)*)?LOG_TAG=.*$', sh, re.M)
+    assert len(lines) == 1, f"soleur-webhook-tls.sh: expected exactly one LOG_TAG= line (any shape), got {lines!r}"
+    tags = re.findall(r'^LOG_TAG="([^"$`\\]+)"[ \t]*$', lines[0])
+    assert len(tags) == 1, f"soleur-webhook-tls.sh: the LOG_TAG= line must be one literal LOG_TAG=\"<tag>\" assignment, got {lines[0]!r}"
     marks = re.findall(r'^logger -t "\$LOG_TAG" "([A-Z][A-Z0-9_]+) ', sh, re.M)
     assert len(marks) == 1, f"soleur-webhook-tls.sh: expected exactly one health line (logger -t $LOG_TAG <MARKER> ...), got {marks!r}"
     return tags[0], marks[0] + ' ', sh
@@ -1084,13 +1210,19 @@ cases=$((cases + 1))
 if _shmut mark 'import re; s = re.sub(r"(?m)^(logger -t \"\$LOG_TAG\" \")([A-Z][A-Z0-9_]+) ", r"\1\2_V2 ", s, count=1)' 2>/dev/null \
    && ! _g2 "$ALERTS" "$APPLYWF" "$TMP/sh-mark.sh"; then pass
 else fail "T4 Guard 2 F4: the health marker renamed in soleur-webhook-tls.sh must red the probe_silent checker (its startsWith anchor no longer matches)"; fi
+# A second LOG_TAG= line of another shape (unquoted, after the literal) changes the emitted identifier while the literal
+# stays: markers() must refuse it on the line count (#14073 escalated review, test-design F2).
+cases=$((cases + 1))
+if _shmut tag2 's = s.replace("\nLOG_TAG=\"webhook-tls-health\"\n", "\nLOG_TAG=\"webhook-tls-health\"\nLOG_TAG=webhook-tls-health-v2\n", 1)' 2>/dev/null \
+   && _g2red "$TMP/sh-tag2.sh" "expected exactly one LOG_TAG= line"; then pass
+else fail "T4 Guard 2 F4: a second LOG_TAG= assignment in soleur-webhook-tls.sh must red markers() on the line count"; fi
 
 # Guard 2b (#14073 review round Q1, CTO ruling R3): webhook_tls_peer_absent, the standing check that pages when NO tunnel
 # connector holder other than the terminator host reaches the :9443 terminator (value toInt64((t1 + ... + tN) = N)).
 # CONTRACT: g6.py is a hand model of Terraform's render, NOT Terraform. This suite never compares it to `terraform
-# console` or a plan. What it models: the terminator IP (split/trimprefix of local.tunnel_origin_deploy, on a
-# synthesized origin https://10.0.1.21:9443); the holder IP list (bastion -> local.bastion_private_ip, else
-# var.web_hosts[k].private_ip; set semantics, sorted) and its `if ip != <terminator>` filter; the per-IP regex list
+# console` or a plan. What it models: the terminator IP (a regex() capture over local.tunnel_origin_deploy, on the
+# synthesized origins https://10.0.1.21:9443 and, the partial revert's shape, http://10.0.1.21:9000); the holder IP list
+# (bastion -> local.bastion_private_ip, else var.web_hosts[k].private_ip; set semantics, sorted) and its `if ip != <terminator>` filter; the per-IP regex list
 # (<v> or replace(<v>, "a", "b") with a literal pattern); the per-holder term template (its ${<v>} interpolations,
 # same two forms); the sum local (join, whose separator must be exactly " + "); N (length of the holder list); and
 # the value template, where only ${local.webhook_tls_peer_absent_sum} and ${local.webhook_tls_peer_holder_count} may
@@ -1128,11 +1260,15 @@ def attr(body, k):
     m = re.search(r'^\s*%s\s*=\s*(.+?)\s*$' % k, body, re.M); return m.group(1) if m else None
 # 1. the terminator IP and the holder list, evaluated (synthesized origin: the terminator host is 10.0.1.21).
 ORIGIN = 'https://10.0.1.21:9443'
-om = re.fullmatch(r'split\("([^"]*)", trimprefix\(local\.tunnel_origin_deploy, "([^"]*)"\)\)\[(\d+)\]', local('webhook_tls_terminator_ip'))
-assert om, "webhook_tls_terminator_ip must be split(sep, trimprefix(local.tunnel_origin_deploy, prefix))[i]"
-_o = ORIGIN[len(om.group(2)):] if ORIGIN.startswith(om.group(2)) else ORIGIN
-_parts = _o.split(om.group(1))
-TERMIP = _parts[int(om.group(3))] if int(om.group(3)) < len(_parts) else None
+om = re.fullmatch(r'regex\("([^"\\]*)", local\.tunnel_origin_deploy\)\[(\d+)\]', local('webhook_tls_terminator_ip'))
+assert om, "webhook_tls_terminator_ip must be regex(\"<pattern, no escapes>\", local.tunnel_origin_deploy)[i]"
+def termip(origin):
+    # Terraform regex() with capture groups returns the list of captures (an error when nothing matches).
+    mm = re.search(om.group(1), origin)
+    assert mm and mm.groups(), f"webhook_tls_terminator_ip: the pattern must match {origin!r} and capture the host"
+    i = int(om.group(2)); return mm.groups()[i] if i < len(mm.groups()) else None
+TERMIP = termip(ORIGIN)
+assert termip('http://10.0.1.21:9000') == '10.0.1.21', "webhook_tls_terminator_ip must read the host of an http:// origin too (the partial revert's)"
 am = re.fullmatch(r'\[for (\w+) in var\.tunnel_connector_holders : (.+?)(?: if (.+))?\]', local('webhook_tls_holder_all_ips'))
 assert am, "webhook_tls_holder_all_ips must be [for k in var.tunnel_connector_holders : <ip> (if <filter>)]"
 kv, val, kcond = am.groups()
@@ -1286,14 +1422,30 @@ for k, v in want.items():
     assert attr(al, k) == v, f"alert {k} must be {v}, got {attr(al, k)}"
 assert re.search(r'escalation_target\s*\{[^}]*betterstack_paid_tier', al, re.S), "paid-tier escalation_target shape"
 _ic = attr(al, 'incident_cause') or ''
-for frag in ('Value 1 = NONE of the watched tunnel connector holders', 'First check that scheduled-inngest-health ran in the last hour',
+for frag in ('Value 1 = NONE of the watched tunnel connector holders',
+             'First check that scheduled-inngest-health ran in the last hour AND its log shows a request reached a connector',
              'a connector that rejected the config push', 'trust anchor does not verify', 'pages only when every holder is absent',
-             'one connector still serving :9000 does not page', 'about 55-70 min after the last session'):
+             'one connector still serving :9000 does not page', 'about 55-70 min after the last session',
+             'about 26-36 min if Better Stack does not honour confirmation_period', 'never revert on err',
+             'A holder swap can page until the new holder', "no process on any watched holder's IP completed a TLS session"):
     assert frag in _ic, f"incident_cause must say {frag!r}"
 assert re.search(r'metadata\s*=\s*\{\s*runbook\s*=\s*local\.webhook_tls_peer_runbook_url\s*\}', al, re.S), "metadata.runbook = local.webhook_tls_peer_runbook_url"
 um = re.fullmatch(r'"https://github\.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/betterstack-log-query\.md#([^"]+)"', local('webhook_tls_peer_runbook_url'))
 assert um, "the runbook URL must point at betterstack-log-query.md#<anchor>"
-slugs = {re.sub(r'[^\w\- ]', '', h.strip().lower()).replace(' ', '-') for h in re.findall(r'^#{1,6} (.+)$', rb, re.M)}
+# Headings only outside fenced code: a shell comment inside a ``` or ~~~ block is not a heading on GitHub.
+heads, fence = [], None
+for l in rb.split('\n'):
+    fm = re.match(r'^[ \t]*(`{3,}|~{3,})', l)
+    if fence:
+        if fm and fm.group(1)[0] == fence[0] and len(fm.group(1)) >= len(fence) and not l.strip()[len(fm.group(1)):].strip():
+            fence = None
+    elif fm:
+        fence = fm.group(1)
+    else:
+        hm = re.match(r'^#{1,6} (.+)$', l)
+        if hm: heads.append(hm.group(1))
+assert fence is None, f"betterstack-log-query.md: an unclosed {fence} fence (every heading after it would be skipped)"
+slugs = {re.sub(r'[^\w\- ]', '', h.strip().lower()).replace(' ', '-') for h in heads}
 assert um.group(1) in slugs, f"runbook anchor #{um.group(1)} resolves to no heading in betterstack-log-query.md"
 for kind in ('logtail_exploration', 'logtail_exploration_alert'):
     assert re.search(r'^\s*-target=%s\.%s(\s|\\|$)' % (kind, N), wf, re.M), f"missing Leg-1 -target={kind}.{N}"
@@ -1305,7 +1457,7 @@ else fail "T4b (Guard 2b): webhook_tls_peer_absent check failed: $(python3 "$TMP
 # Mutants, one python edit each (name|file: tf, wf, sh or rb|what|edit). Every one must land and red the checker.
 cat >"$TMP/g6mut.txt" <<'MUT'
 pa1|tf|(a) a holder dropped from the holder list|s = s.replace(': var.web_hosts[k].private_ip]', ': var.web_hosts[k].private_ip if k != "bastion"]', 1)
-pa2|tf|(c) the terminator host no longer excluded (the origin's port read as its IP)|s = s.replace('"https://"))[0]', '"https://"))[1]', 1)
+pa2|tf|(c) the terminator host no longer excluded (the origin's port read as its IP)|s = s.replace('regex("^[a-z]+://([^:/]+)", local.tunnel_origin_deploy)[0]', 'regex("^[a-z]+://[^:/]+:([0-9]+)", local.tunnel_origin_deploy)[0]', 1)
 pa3|tf|(b) the :<n> boundary dropped (10.0.1.1 then matches 10.0.1.12:3)|s = s.replace('${re}:[1-9][0-9]*(,| |$)', '${re}', 1)
 pa4|tf|(b) the dot escape dropped|s = s.replace(': replace(ip, ".", "[.]")]', ': ip]', 1)
 pa5|tf|(b) the = or , anchor loosened|s = s.replace(' peer_sessions=([^ ]*,)?${', ' peer_sessions=[^ ]*${', 1)
@@ -1319,7 +1471,9 @@ pa12|tf|the terms joined by AND|s = s.replace('join(" + ", local.webhook_tls_pee
 pa13|tf|the no-holder constant toInt64(0) -> toInt64(1)|s = s.replace(': "toInt64(0)"', ': "toInt64(1)"', 1)
 pa14|tf|the = N dropped (the bare sum pages on one absent holder)|s = s.replace('}) = ${local.webhook_tls_peer_holder_count})"', '}))"', 1)
 pa15|tf|= N replaced by >= 1 (pages on any absent holder)|s = s.replace(') = ${local.webhook_tls_peer_holder_count})"', ') >= 1)"', 1)
-pah|tf|the term local renamed (suite precondition)|s = s.replace('webhook_tls_peer_absent_terms = [for', 'webhook_tls_peer_absent_termz = [for', 1)
+pa16|rb|the runbook heading the anchor points at renamed|s = s.replace('### `peer_sessions` and `self_sessions` (the TLS-path proof, D12)', '### `peer_sessions` and `self_sessions` (the TLS-path proof)', 1)
+pa17|tf|the anchor pointed at a shell comment inside a fenced code block (not a heading)|s = s.replace('#peer_sessions-and-self_sessions-the-tls-path-proof-d12"', '#last-1h-of-app-logs-mentioning-a-cron-excluding-host-metric-noise"', 1)
+mh1|tf|the term local renamed (suite precondition)|s = s.replace('webhook_tls_peer_absent_terms = [for', 'webhook_tls_peer_absent_termz = [for', 1)
 MUT
 _g6mut() { # <name> <kind> <python edit>
   local srcf
@@ -1344,6 +1498,16 @@ while IFS='|' read -r _mn _mf _md _me; do
   if _g6mut "$_mn" "$_mf" "$_me" 2>/dev/null && ! _g6 "${_margs[@]}"; then pass
   else fail "T4b Guard 2b mutation $_mn ($_md) did not land or was not caught"; fi
 done <"$TMP/g6mut.txt"
+# mh2: the SQL heredoc emptied must red on g6's own suite precondition, not on a later shape check. (The pattern spells
+# the opener <{2}-SQL, as Guard 2's mh2 does, so guard-vacuity-floor's heredoc scanner does not read a heredoc start.)
+_g6red() { # <expected message substring> <tf> <wf> <sh> <rb>: g6 must fail, with that message
+  local _o; _o=$(python3 "$TMP/g6.py" "${@:2}" 2>&1) && return 1
+  [[ "$_o" == *"$1"* ]]
+}
+cases=$((cases + 1))
+if _g6mut mh2 tf 'import re; s = re.sub(r"(webhook_tls_peer_absent_sql = <{2}-SQL\n).*?(\n[ \t]*SQL\n)", r"\1\2", s, count=1, flags=re.S)' 2>/dev/null \
+   && _g6red "heredoc missing or empty (suite precondition)" "$TMP/g6-mh2.tf" "$APPLYWF" "$SCRIPT" "$RUNBOOK"; then pass
+else fail "T4b Guard 2b mutation mh2 (the webhook_tls_peer_absent_sql heredoc emptied) did not land or did not red on the suite precondition"; fi
 # H1 must-PASS: the bastion ternary inverted and the filter spelled with extra spaces render the same SQL.
 cases=$((cases + 1))
 if _g6mut h1 tf 's = s.replace('"'"'k == "bastion" ? local.bastion_private_ip : var.web_hosts[k].private_ip]'"'"', '"'"'k != "bastion" ? var.web_hosts[k].private_ip : local.bastion_private_ip]'"'"', 1).replace('"'"'ip if ip != local.webhook_tls_terminator_ip'"'"', '"'"'ip if  ip  !=  local.webhook_tls_terminator_ip'"'"', 1)' 2>/dev/null \
@@ -1734,8 +1898,12 @@ else fail "T3o: shim refusals recorded: $(cat "$SBX/shim-refusals.log")"; fi
 # + row 6 + H1, T5 + 2 mutants, minus PR 1's T3n). 98 after the #14073 review round: minus T3n's m2a/m2b (Q2, 83), plus
 # Guard 2's two F4 emitter mutants (85), plus Guard 2b's T4b + 11 mutants + H1 (Q1, 98). 112 after fix round 2: T3n's
 # 6 per-gate `|| true` mutants + the -checkend `|| :` + the gate-line `|| :` (106), Guard 2b's pa11-pa15 (111) and H2
-# (112). 115 after fix round 3: T3n's block-level grp, amp and sete mutants. Keep the FLOOR line free of a semicolon (guard-vacuity-floor).
-FLOOR=115
+# (112). 115 after fix round 3: T3n's block-level grp, amp and sete mutants. 132 after the escalated review's fix
+# round: the byte-count gate split in two (or6, 116) and the gate-line `&& :` mutant (117), T3n-B's 6 behavioural rows
+# (123) and its 5 disarm mutants (128), the second-LOG_TAG= markers mutant (129), Guard 2b's pa16 (heading renamed),
+# pa17 (anchor on a fenced comment) and mh2 (heredoc emptied) (132), pah renamed mh1.
+# Keep the FLOOR line free of a semicolon (guard-vacuity-floor).
+FLOOR=132
 if [[ "$cases" -lt "$FLOOR" ]]; then
   printf '[FATAL] webhook-tls.test.sh anti-vacuity floor: only %d cases ran (floor %d)\n' "$cases" "$FLOOR" >&2
   exit 1

@@ -231,7 +231,8 @@ fi
 # trust pool, not an exclusive pin): caPool exact on the rule, no verification switch-off and NO TLS-name override (a name
 # of deploy.<base> fails verification against that cert), no bastion mode or proxy type, at either level. Timeouts are
 # availability, pinned in tunnel.tf by tunnel-origin-request-types.test.sh, not here. A rule-scope check that sees no
-# deploy. rule, or a line count other than the rule count, is red.
+# deploy. rule, or a line count other than the rule count, is red. (The line-count branch has no test row: the rule
+# count and the per-rule readers select rules with the same jq, so it is a backstop that no fixture can reach.)
 DEPLOY_CA_POOL="/etc/soleur/webhook-tls-ca.pem"
 N_DEPLOY_RULES="$(tunnel_config_route_count "$CFG_JSON" deploy 2>/dev/null)" || N_DEPLOY_RULES=0
 [[ "$N_DEPLOY_RULES" =~ ^[0-9]+$ ]] || N_DEPLOY_RULES=0
@@ -295,7 +296,10 @@ tls_check config caPool absent '""'
 tls_check config originServerName absent '""'
 tls_check config httpHostHeader absent '""'
 tls_check config proxyType absent '""'
-[[ "$rc" -eq 0 ]] || exit 1
+if [[ "$rc" -ne 0 ]]; then
+  echo "::error::the live tunnel config does not match tunnel.tf (the lines above name each key). If tunnel.tf is right, a manual edit or a failed push drifted the live config: re-push it with gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='re-push tunnel config'. If tunnel.tf is wrong, fix the rule there; if deploy. is down, use the ADR-346 partial-revert rollback (branch revert-13782-cutover-partial)."
+  exit 1
+fi
 
 # --- (b) Data plane: the pinned origin actually serves -------------------------------
 # A clean config read-back does NOT prove the origin answers — this is the check that
@@ -411,7 +415,7 @@ SUMMARY
 CF's edge-generated 502 does not name the origin it failed to reach, so check, in order:
   1. web-1's private NIC is up and holds ${WEB1_IP} (a fresh boot can serve ingress before the NIC converges — ADR-114:210-213; #6557 documents attaches that land while the guest never configures the address).
   2. The terminator is healthy: the latest SOLEUR_WEBHOOK_TLS_HEALTH row in Better Stack (tls13_ok=1, listener=1), and no SOLEUR_WEBHOOK_TLS_REFUSED row.
-  3. The connector can verify it. A WRONG anchor (/etc/soleur/webhook-tls-ca.pem on the connector host, not matching the certificate web-1 serves) 502s every deploy. request after pickup. A MISSING anchor does not 502: the connector rejects the push and keeps its old http :9000 rule, so deploy. still answers 200, visible only in the post-merge peer_sessions readback or the webhook_tls_peer_absent alert. Per connector: web-2, WEBHOOK_TLS_WEB2_VERIFY_OK legA=403 in the apply log that last replaced terraform_data.webhook_tls_ca_web2; the bastion, Sentry stage tunnel_connector_probe (scripts/sentry-issue.sh --host-events soleur-bastion --stage tunnel_connector_probe), detail why=...; a fresh web host, the fresh_boot_not_ready_webhook_tls_ca fatal stage event.
+  3. The connector can verify it. A WRONG anchor (/etc/soleur/webhook-tls-ca.pem on the connector host, not matching the certificate web-1 serves) 502s every deploy. request after pickup. A MISSING anchor does not 502: the connector rejects the push and keeps its old http :9000 rule, so deploy. still answers 200, visible only in the post-merge peer_sessions readback or the webhook_tls_peer_absent alert. Per connector: web-2, a WEBHOOK_TLS_WEB2_VERIFY_OK line with legA=403 (grep -E 'WEBHOOK_TLS_WEB2_VERIFY_OK .*legA=403') in the apply log that last replaced terraform_data.webhook_tls_ca_web2; the bastion, Sentry stage tunnel_connector_probe (scripts/sentry-issue.sh --host-events soleur-bastion --stage tunnel_connector_probe), detail why=...; a fresh web host, the Sentry event "soleur-host-bootstrap failed" tagged stage=webhook_tls_ca (scripts/sentry-issue.sh --host-events <host> --stage webhook_tls_ca).
   4. webhook.service is running and bound to 0.0.0.0:9000 behind the terminator.
 Recovery: the ADR-346 "PR 2 Cutover" partial-revert rollback, from the ready branch revert-13782-cutover-partial rebased on main. It reverts tunnel.tf together with this script's https/caPool assertions (and the scripts/lib/tunnel-config-read.sh and fixture hunks): reverting tunnel.tf alone leaves this script asserting https://<web-1>:9443 and reds every later apply. tunnel.tf applies via the Cloudflare API, NOT through the deploy. tunnel, so the revert lands even with deploy. and ssh. both dead.
 EOF

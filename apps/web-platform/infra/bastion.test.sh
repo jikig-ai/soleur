@@ -434,6 +434,24 @@ if mutate "$TPL" "$WORK/sb/wexpr.yml" '${indent(6, bastion_egress_sh)}' '${inden
   EXPECT="template expressions: extra" check "script bytes mutant: the egress slot re-wrapped in base64encode" RED tpl_exprs_ok "$WORK/sb/wexpr.yml"
 else cases=$((cases + 1)); fail "script bytes mutant: the egress slot re-wrapped in base64encode (did not land)" "$(cat "$WORK/sb/wexpr.out")"; fi
 
+# (#13782 review F5) bastion-runcmd-rehearsal.test.sh's render() map must name exactly tpl_inputs's keys: that suite
+# is docker-only and not required, and it went red when a template key was added here and not there.
+brh_keys_ok() { python3 - "$1" "$(tpl_inputs x y z)" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+m = re.search(r"inputs=\"\$\(printf '\{ (.*?) \}'", s)
+if not m: sys.exit("rehearsal render() inputs map not found")
+k = lambda t: sorted(x for x in re.findall(r"([a-z0-9_]+)=", t) if not x.startswith(("HEARTBEAT_URL", "LOGS_")))
+want, got = k(sys.argv[2].split("{", 1)[1]), k(m.group(1))
+if not want: sys.exit("tpl_inputs has no keys (precondition)")
+if got != want: sys.exit("rehearsal map keys differ: missing %r, extra %r" % (sorted(set(want) - set(got)), sorted(set(got) - set(want))))
+PY
+}
+check "rehearsal parity: bastion-runcmd-rehearsal.test.sh render() names exactly tpl_inputs's keys" PASS brh_keys_ok "$DIR/bastion-runcmd-rehearsal.test.sh"
+if mutate "$DIR/bastion-runcmd-rehearsal.test.sh" "$WORK/sb/brh.sh" ' bastion_webhook_tls_ca_b64=%s,' '' > "$WORK/sb/brh.out"; then
+  EXPECT="missing ['bastion_webhook_tls_ca_b64']" check "rehearsal parity mutant: the CA key dropped from the rehearsal map" RED brh_keys_ok "$WORK/sb/brh.sh"
+else cases=$((cases + 1)); fail "rehearsal parity mutant: the CA key dropped from the rehearsal map (did not land)" "$(cat "$WORK/sb/brh.out")"; fi
+
 # ── Render (terraform templatefile) ─────────────────────────────────────────────────────────
 if ! command -v terraform >/dev/null 2>&1; then
   if [[ -n "${CI:-}" ]]; then printf 'bastion: FAIL (terraform is absent under CI; the render-based half cannot run)\n' >&2; exit 1; fi
@@ -2596,7 +2614,7 @@ echo
 # prose-block mutants (P1-P4). +2 (#13782 D4): the connector-on webhook TLS trust-anchor row and its deferred mutant.
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((463 + 3 * NFT_RAN))
+MIN_CASES=$((465 + 3 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

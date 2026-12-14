@@ -1272,7 +1272,7 @@ jobs:
         if: always() && steps.ssh_token_gate.outputs.ssh_apply_skip != 'true'
         # STEP-LEVEL CEILING (#7587), the lower rung of the ladder documented on the job's own
         # `timeout-minutes` above: 2790 (the script's worst-case wall clock) < 2820 (this step)
-        # < 3540 (the job). It is what makes an over-running ARM gate fail INSIDE the job — where
+        # < 3660 (the job, 61 min since #13782 D13). It is what makes an over-running ARM gate fail INSIDE the job — where
         # the `if: always()` re-pause sweep below and the post-apply summary still run — instead
         # of being cancelled WITH the job, which is #7587's shape: the in-script rollback never
         # runs and a heartbeat is left unpaused-and-unfed until its grace window expires and it

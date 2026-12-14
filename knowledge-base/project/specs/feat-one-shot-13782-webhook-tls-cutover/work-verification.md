@@ -25,8 +25,8 @@ was then reverted to `trimprefix(local.tunnel_origin_deploy, "http://")`, and `r
 
 ## 5.5 Rollback rehearsal
 
-The partial revert per the plan's Rollback recipe (as amended by review round 2, R2) was re-cut on the final review
-head f36a1b44db on 2026-12-15 and pushed as `revert-13782-cutover-partial` = **54a1568b1f** (one commit on
+The partial revert per the plan's Rollback recipe (as amended by review round 2, R2) was re-cut on the review head
+f36a1b44db on 2026-12-14 and pushed as `revert-13782-cutover-partial` = **54a1568b1f** (one commit on
 f36a1b44db, replacing the first rehearsal's 0a1ce621c7, which branched before review round 1). What it does:
 
 - Restores whole from 1c60db1657: `tunnel.tf`, the verify script, `scripts/lib/tunnel-config-read.sh` and their suites
@@ -51,14 +51,15 @@ f36a1b44db, replacing the first rehearsal's 0a1ce621c7, which branched before re
 | `test-argv-bearer-sweep` / bun parity + workflow-file-size | 831 / 627 passed |
 | `terraform fmt -check` / `validate` / `test` | 0 / valid / 41 passed |
 
-Known residual on the revert: `webhook_tls_terminator_ip` parses `local.tunnel_origin_deploy` as `https://<ip>:<port>`,
-so on the restored `http://` origin it evaluates to `"http"`. It changes nothing while the alert is paused (the only
-holder is web-2, so nothing is excluded); unpausing the alert on `:9000` would need that local fixed first.
+Residual closed in review round 4: `webhook_tls_terminator_ip` now takes the host with
+`regex("^[a-z]+://([^:/]+)", local.tunnel_origin_deploy)[0]`, so it reads the IP on both the `https://` origin and the
+restored `http://` one (Guard 2b checks both shapes). The branch is re-cut on the final review head after round 4.
 
-Because CI runs only on PRs, rebase the branch onto `main` after PR 2b merges and open its PR only if an incident calls
-for it.
+The D14 verify gate stays on the revert. Because CI runs only on PRs, move the one revert commit onto `main` after PR 2b
+merges with `git rebase --onto origin/main revert-13782-cutover-partial~1 revert-13782-cutover-partial` (main
+squash-merges, so a plain rebase replays every PR commit), and open its PR only if an incident calls for it.
 
-The rehearsal turned up a flake in this branch's own Guard 4 test. G4.2's 1-day "expiring" anchor passed
+The first rehearsal (0a1ce621c7, before review round 1) turned up a flake in this branch's own Guard 4 test. G4.2's 1-day "expiring" anchor passed
 `-checkend 86400` when it was checked within its mint second (OpenSSL 4.1.1), and the suite exited 1. Fixed in
 25526e35f7, with 39/39 on three consecutive runs.
 

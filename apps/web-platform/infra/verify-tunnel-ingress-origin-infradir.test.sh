@@ -335,7 +335,7 @@ conns 1; G3_DEPLOY_CODE=502 g3run
 g3row "T2: a live connector but a dead origin -> cause=origin-not-serving connections=1, non-zero exit" \
   '[[ "$G3RC" -ne 0 ]] && grep -qxF "SOLEUR_TUNNEL_VERIFY cause=origin-not-serving tunnel=${NEW_TUN} connections=1" "$G3/out" && ! grep -q . "$G3/gh_summary"'
 g3row "T2b: ... and only origin-not-serving prints the origin-down annotation, the partial-revert recovery and the wrong-vs-missing anchor split" \
-  'grep -qF "management plane is down" "$G3/out" && grep -qF "ADR-346 \"PR 2 Cutover\" partial-revert rollback, from the ready branch revert-13782-cutover-partial" "$G3/out" && grep -qF "reverting tunnel.tf alone leaves this script asserting" "$G3/out" && grep -qF "A WRONG anchor" "$G3/out" && grep -qF "A MISSING anchor does not 502" "$G3/out" && grep -qF "WEBHOOK_TLS_WEB2_VERIFY_OK legA=403" "$G3/out" && grep -qF "fresh_boot_not_ready_webhook_tls_ca" "$G3/out"'
+  'grep -qF "management plane is down" "$G3/out" && grep -qF "ADR-346 \"PR 2 Cutover\" partial-revert rollback, from the ready branch revert-13782-cutover-partial" "$G3/out" && grep -qF "reverting tunnel.tf alone leaves this script asserting" "$G3/out" && grep -qF "A WRONG anchor" "$G3/out" && grep -qF "A MISSING anchor does not 502" "$G3/out" && grep -qF "WEBHOOK_TLS_WEB2_VERIFY_OK .*legA=403" "$G3/out" && grep -qF "soleur-host-bootstrap failed\" tagged stage=webhook_tls_ca" "$G3/out" && ! grep -qF "fresh_boot_not_ready_webhook_tls_ca" "$G3/out"'
 g3row "T2c: ... exactly one SOLEUR_TUNNEL_VERIFY line (origin-not-serving)" one_marker
 # Access's own 403 carries its stamp; the webhook's 403 (hooks.json HMAC rule) does not.
 G3_DEPLOY_CODE=403 G3_DEPLOY_HDR='cf-access-aud: synthaud\r\ncf-access-domain: deploy.soleur.ai' g3run

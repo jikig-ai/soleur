@@ -1697,8 +1697,9 @@ resource "logtail_exploration_alert" "webhook_tls_probe_silent" {
 }
 
 # (#13782 review round Q1, CTO ruling R3) The standing check that the deploy. TLS path is live, beyond the one
-# post-merge peer_sessions readback (AC10): it pages when NO watched tunnel connector holder reaches web-1's :9443
-# terminator. Same rows as webhook_tls_probe_silent (same source, SYSLOG_IDENTIFIER, host_name and startsWith anchor).
+# post-merge peer_sessions readback (AC10): it pages when no process on any watched holder's IP completed a TLS
+# session with data to web-1:9443 (normally that holder's connector). Same rows as webhook_tls_probe_silent (same
+# source, SYSLOG_IDENTIFIER, host_name and startsWith anchor).
 # Per holder IP, a term reads 1 when NO health row in the window carries an exact <ip>:<n> token (n >= 1) in
 # peer_sessions (soleur-webhook-tls.sh logs peer_sessions=<ip>:<n>[,<ip>:<n>...]|none|err, sorted, comma-joined). The
 # token must follow "peer_sessions=" or a comma and end at a comma, a space or the end of the line, with every dot
@@ -1712,8 +1713,13 @@ resource "logtail_exploration_alert" "webhook_tls_probe_silent" {
 # A holder reads absent when its connector rejected the config push (it keeps the old :9000 rule and never dials
 # :9443; a MISSING trust anchor is this case, since the push is refused without one) or when its trust anchor does not
 # verify web-1's certificate (a wrong or stale CA: the handshake fails and the timer counts no session).
-# The holder list comes from var.tunnel_connector_holders, the set the connector render reads, so a holder swap moves
-# the alert with it. The terminator host (the address in local.tunnel_origin_deploy, today web-1) is EXCLUDED, by IP:
+# The holder list comes from var.tunnel_connector_holders, the set the connector render reads. The alert follows the
+# variable at merge, but a connector moves only when its host is reborn (web-host-replace), so a holder swap can page
+# (the new holder reads absent) until the new holder's connector serves: within about 70 min of a holder-set change
+# with no rebirth yet, finish the replace, never revert. Presence is by source IP, so any process on a holder's IP
+# that completes a session holds its term quiet, not only the connector.
+# The terminator host (the host part of local.tunnel_origin_deploy, today web-1; the regex reads it for an http:// or an
+# https:// origin alike, so the partial revert's http://<ip>:9000 still yields the IP) is EXCLUDED, by IP:
 # its own connector (if it ever held one) would dial from that private IP, the same source as the health timer's
 # self-probe, and the timer counts that address as self_sessions, never as a peer, so the two cannot be told apart.
 # An aggregate without GROUP BY always returns one row, so a dark window reads every holder absent and the value 1
@@ -1722,13 +1728,14 @@ resource "logtail_exploration_alert" "webhook_tls_probe_silent" {
 # (apps/web-platform/server/watchdog-dispatch-clock.ts), which dispatches scheduled-inngest-health.yml every 15-min
 # slot from both web hosts; GitHub's own schedule: cron is only a fallback, delivered every 2-7 h (that workflow's
 # TRIGGERS header). So no deploy. traffic in the window (the watchdog clock not running, the app down on both hosts,
-# or the dispatch failing) also reads absent: first check that scheduled-inngest-health ran in the last hour. Latency:
-# a health row every 5 minutes covers the trailing 16, so the last row with the session lands 11-16 min after it; the
-# query reads 15 minutes of rows (900 s), checked every 300 s, so the first all-absent check comes 26-36 min after the
-# session, and the alert confirms for 1800 s more: 56-66 min, so it pages about 55-70 minutes after the last session
-# (one 5-minute row period of slack, plus ingest lag).
+# or the dispatch failing) also reads absent: first check that scheduled-inngest-health ran in the last hour AND its
+# log shows a request reached a connector. peer_sessions=err (a failed journal read) also reads as every holder absent:
+# re-read later, never revert on err. Latency: a health row every 5 minutes covers the trailing 16, so the last row
+# with the session lands 11-16 min after it; the query reads 15 minutes of rows (900 s), checked every 300 s, so the
+# first all-absent check comes 26-36 min after the session, and the alert confirms for 1800 s more, so it pages about 55-70 minutes after the last session (56-66 min
+# derived, plus ingest lag; about 26-36 min if Better Stack does not honour confirmation_period).
 locals {
-  webhook_tls_terminator_ip   = split(":", trimprefix(local.tunnel_origin_deploy, "https://"))[0]
+  webhook_tls_terminator_ip   = regex("^[a-z]+://([^:/]+)", local.tunnel_origin_deploy)[0]
   webhook_tls_holder_all_ips  = [for k in var.tunnel_connector_holders : k == "bastion" ? local.bastion_private_ip : var.web_hosts[k].private_ip]
   webhook_tls_peer_holder_ips = sort([for ip in local.webhook_tls_holder_all_ips : ip if ip != local.webhook_tls_terminator_ip])
   # Each IP as a regex with its dots escaped. A separate local keeps the term's interpolation a bare name (the
@@ -1778,11 +1785,11 @@ resource "logtail_exploration_alert" "webhook_tls_peer_absent" {
   exploration_id = logtail_exploration.webhook_tls_peer_absent.id
   name           = "soleur-webhook-tls-peer-absent-prd"
 
-  # A holder missing from peer_sessions for 15 min, held for 30 min (confirmation_period 1800) before it pages: the
-  # first health rows after a merge's config push may still show the old :9000 path, and one quiet window must not
-  # page. Unverified: that Better Stack honours confirmation_period on exploration alerts (the worst case is one false
-  # page at merge, which clears in about 20 minutes). Residual, as in webhook_tls_probe_silent: an evaluator error or
-  # timeout reads 0 under treat_as_zero and is quiet.
+  # Every watched holder missing from peer_sessions for 15 min, held for 30 min (confirmation_period 1800) before it
+  # pages (one present holder keeps it quiet): the first health rows after a merge's config push may still show the
+  # old :9000 path, and one quiet window must not page. Unverified: that Better Stack honours confirmation_period on
+  # exploration alerts (the worst case is one false page at merge, which clears in about 20 minutes). Residual, as in
+  # webhook_tls_probe_silent: an evaluator error or timeout reads 0 under treat_as_zero and is quiet.
   alert_type          = "threshold"
   operator            = "higher_than"
   value               = 0
@@ -1800,7 +1807,7 @@ resource "logtail_exploration_alert" "webhook_tls_peer_absent" {
   sms            = false
   critical_alert = false
 
-  incident_cause = "Value 1 = NONE of the watched tunnel connector holders (the terminator host excluded) has an <ip>:<n> token in web-1's SOLEUR_WEBHOOK_TLS_HEALTH peer_sessions for 15+ min: no connector is reaching web-1:9443. First check that scheduled-inngest-health ran in the last hour: its watchdog dispatch clock is the routine deploy. traffic, and with no traffic every holder reads absent. Then the causes: a connector that rejected the config push (it keeps the old :9000 rule; a missing trust anchor is this case), or a holder whose trust anchor does not verify web-1's certificate (wrong or stale CA). With two holders this pages only when every holder is absent: per-holder proof stays with the AC10 readback, a per-holder page needs per-holder test traffic or a new ruling, and one connector still serving :9000 does not page. Pages about 55-70 min after the last session. If webhook_tls_probe_silent fires too, the health rows are missing, not the peers. First read: peer_sessions in the latest health rows. Runbook: ${local.webhook_tls_peer_runbook_url}"
+  incident_cause = "Value 1 = NONE of the watched tunnel connector holders (the terminator host excluded) has an <ip>:<n> token in web-1's SOLEUR_WEBHOOK_TLS_HEALTH peer_sessions for 15+ min: no process on any watched holder's IP completed a TLS session with data to web-1:9443 (normally its connector). First check that scheduled-inngest-health ran in the last hour AND its log shows a request reached a connector: its watchdog dispatch clock is the routine deploy. traffic, and with no traffic every holder reads absent. peer_sessions=err also reads as every holder absent: re-read later, never revert on err. A holder swap can page until the new holder's connector serves (the alert follows var.tunnel_connector_holders at merge, a connector moves only when its host is reborn): finish the replace, never revert. Then the causes: a connector that rejected the config push (it keeps the old :9000 rule; a missing trust anchor is this case), or a holder whose trust anchor does not verify web-1's certificate (wrong or stale CA). With two holders this pages only when every holder is absent: per-holder proof stays with the AC10 readback, a per-holder page needs per-holder test traffic or a new ruling, and one connector still serving :9000 does not page. Pages about 55-70 min after the last session (56-66 min derived, plus ingest lag; about 26-36 min if Better Stack does not honour confirmation_period). If webhook_tls_probe_silent fires too, the health rows are missing, not the peers. First read: peer_sessions in the latest health rows. Runbook: ${local.webhook_tls_peer_runbook_url}"
   metadata = {
     runbook = local.webhook_tls_peer_runbook_url
   }

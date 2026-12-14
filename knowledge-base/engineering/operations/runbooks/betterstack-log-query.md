@@ -71,21 +71,28 @@ Live standing alarms over this source:
 - **`logtail_exploration_alert.webhook_tls_peer_absent`** (#13782 / ADR-346, evaluated every 300 s over a 900 s window,
   1800 s confirmation) — `soleur-webhook-tls-peer-absent-prd`. **What it means:** no watched connector holder (the holders
   in `var.tunnel_connector_holders`, the terminator host excluded) had a `peer_sessions` token with n>=1 in `web-1`'s
-  health rows: no connector is reaching `web-1:9443`. It pages about 55-70 min after the last session. Causes: a
-  connector rejected the config push and kept the old `:9000` rule (a missing anchor file lands here), a holder's
-  anchor does not verify `web-1`'s certificate (wrong or stale CA), or no `deploy.` traffic reached a connector in the
+  health rows: no process on any watched holder's IP completed a TLS session with data to `web-1:9443` (normally its
+  connector). It pages about 55-70 min after the last session (56-66 min derived, plus ingest lag; about 26-36 min if
+  Better Stack does not honour `confirmation_period`). Causes: a connector rejected the config push and kept the old
+  `:9000` rule (a missing anchor file lands here), a holder's anchor does not verify `web-1`'s certificate (wrong or
+  stale CA), or no `deploy.` traffic reached a connector in the
   window. The routine traffic is the in-app watchdog dispatch clock (`watchdog-dispatch-clock.ts`, every 15 min, on both
   web hosts) driving `scheduled-inngest-health.yml`; GitHub's own cron for it is a fallback delivered every 2-7 h, so an
   app outage on both hosts also reads as absent. With two holders, one can be absent from routine traffic alone, so the
   alert reads 1 only when every holder is absent; the per-holder proof is the AC10 holder verdict, which needs a single
   holder. A second holder needs per-holder test traffic or a fresh ruling before a per-holder page is trusted.
+  `peer_sessions=err` (a failed journal read) also reads as every holder absent: re-read later, never revert on `err`.
+  A holder swap can page too: the alert follows `var.tunnel_connector_holders` at merge, but a connector moves only when
+  its host is reborn, so the new holder reads absent until its connector serves. Within about 70 min of a holder-set
+  change with no rebirth yet, finish the replace (web-host-replace); never revert.
   **First read:** that `scheduled-inngest-health.yml` ran in the last hour and its log shows a request reached a
   connector (the grep in §"`peer_sessions` and `self_sessions`"); then the trailing 45 minutes of
   `SOLEUR_WEBHOOK_TLS_HEALTH` rows with the pinned SQL there, read with the holder verdict's PASS/REVERT rules.
   **Remediation:** if the watchdog did not run, start it (`gh workflow run scheduled-inngest-health.yml`) and re-read
-  after it does; never revert on a window with no traffic. If a valid read shows every holder missing, run the partial
-  revert in ADR-346 "Rollback" and reopen #13782. The revert pauses this alert (`paused = true`), so a page after a
-  revert means the revert's apply did not land.
+  after it does; never revert on a window with no traffic. 530 only, or zero connectors (the watchdog log shows only
+  Cloudflare 530s, so no connector took a request): re-bake the connector (web-host-replace web-2), never revert. If a
+  valid read shows every holder missing, run the partial revert in ADR-346 "Rollback" and reopen #13782. The revert
+  pauses this alert (`paused = true`), so a page after a revert means the revert's apply did not land.
 - **`logtail_exploration_alert.inngest_luks_wrong_volume`** (#6894 / ADR-142, evaluated every 300 s
   over a 5400 s window) — `soleur-inngest-luks-wrong-volume-prd`. Pages when the dedicated Inngest
   host's hourly `SOLEUR_INNGEST_SERVER_PROBE` row reports `/mnt/data` backed by a by-id alias that
@@ -2058,6 +2065,10 @@ Read fields as `key=` tokens. New fields are only ever added at the end of the l
 
 ### `peer_sessions` and `self_sessions` (the TLS-path proof, D12)
 
+A standing `webhook_tls_peer_absent` page is handled in its own entry under
+[Standing alarms over this source](#standing-alarms-over-this-source-log-content-recurrence-alarms); this section is the
+field reference and the one-off post-merge holder verdict.
+
 These two fields exist only once PR 2a's apply (#14086) has run Leg 2. A row without them means the older script is still
 installed (the pinned query below shows the two columns as empty strings). That is a different state from `none`:
 confirm `WEBHOOK_TLS_INSTALL_OK` in that apply's log.
@@ -2131,7 +2142,7 @@ confirm `WEBHOOK_TLS_INSTALL_OK` in that apply's log.
     `deploy.` traffic in the window, followed by at least two health rows dated at least 9 minutes after that traffic
     ended (cloudflared holds the connection open for about 90 s, so stunnel logs the close late). Real traffic is the
     verify step's post-pickup requests; a `scheduled-inngest-health.yml` run whose log shows a request reached a connector
-    (`gh run view <id> --log | grep -m1 -E 'Inngest healthy on attempt|liveness hook HTTP [0-9]{3} inngest unreachable|\(HTTP 50[0-9]'`;
+    (`gh run view <id> --log | grep -m1 -E 'Inngest healthy on attempt|liveness hook HTTP [0-9]{3} inngest unreachable|\(HTTP 50[0-9]|liveness 200 but|/health=200|web scheduler QUIESCED since'`;
     a 000, a 403 or a Cloudflare 530 alone does not count: a 530 means no connector took the request); or a release whose deploy POST to last poll took 9 minutes or less.
   - *PASS.* Every holder IP in `var.tunnel_connector_holders` appears with n > 0 in at least one row. Take the union
     across rows; never add counts.
