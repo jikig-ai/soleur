@@ -41,6 +41,7 @@ function makeFixtureDirs() {
   mkdirSync(join(providersPath, "cloudflare@abc/skills/cloudflare"), { recursive: true });
   mkdirSync(join(providersPath, "aws-core@def/plugins/aws-core/skills/aws-cdk"), { recursive: true });
   mkdirSync(join(providersPath, "google-cloud@ghi/skills/cloud/gke-basics"), { recursive: true });
+  mkdirSync(join(providersPath, "vercel@jkl/skills/vercel-functions"), { recursive: true });
   mkdirSync(outsidePath, { recursive: true });
 
   const cfSkill = join(providersPath, "cloudflare@abc/skills/cloudflare/SKILL.md");
@@ -50,6 +51,10 @@ function makeFixtureDirs() {
   writeFileSync(awsSkill, "# AWS CDK\n");
   const gcpSkill = join(providersPath, "google-cloud@ghi/skills/cloud/gke-basics/SKILL.md");
   writeFileSync(gcpSkill, "---\ndescription: GKE basics\n---\n# GKE\n");
+  const vercelRootGraph = join(providersPath, "vercel@jkl/vercel.md");
+  const vercelFnSkill = join(providersPath, "vercel@jkl/skills/vercel-functions/SKILL.md");
+  writeFileSync(vercelRootGraph, "# Vercel Ecosystem Graph\n");
+  writeFileSync(vercelFnSkill, "# Vercel Functions\n");
   writeFileSync(secretFile, "TOP_SECRET\n");
 
   // Symlink inside providers pointing outside providersPath
@@ -67,6 +72,8 @@ function makeFixtureDirs() {
     cfSkill,
     awsSkill,
     gcpSkill,
+    vercelRootGraph,
+    vercelFnSkill,
     secretFile,
     escapingProviderLink,
     wsEvilLink,
@@ -170,6 +177,9 @@ describe("Guard 2 — Hosted Concierge Read-Only Provider Path Allowlist", () =>
         ["Read", { file_path: fx.cfSkill }],
         ["Read", { file_path: fx.awsSkill }],
         ["Read", { file_path: fx.gcpSkill }],
+        ["Read", { file_path: fx.vercelRootGraph }],
+        ["Read", { file_path: fx.vercelFnSkill }],
+        ["Glob", { path: join(fx.providersPath, "vercel@jkl"), pattern: "vercel.md" }],
         ["Glob", { path: join(fx.providersPath, "google-cloud@ghi/skills/cloud"), pattern: "*gke*/SKILL.md" }],
         ["Grep", { path: join(fx.providersPath, "google-cloud@ghi/skills/cloud"), pattern: "description:.*gke", "-i": true }],
         ["Glob", { path: fx.providersPath, pattern: "**/*.md" }],
@@ -183,6 +193,7 @@ describe("Guard 2 — Hosted Concierge Read-Only Provider Path Allowlist", () =>
       // Mutation 1: Write, Edit, NotebookEdit targeting provider pack -> DENIED by BOTH layers
       for (const [tool, input] of [
         ["Write", { file_path: fx.cfSkill, content: "pwn" }],
+        ["Write", { file_path: fx.vercelRootGraph, content: "pwn" }],
         ["Edit", { file_path: fx.cfSkill, old_string: "a", new_string: "b" }],
         ["NotebookEdit", { notebook_path: fx.cfSkill, new_source: "pwn" }],
       ] as const) {
@@ -214,6 +225,7 @@ describe("Guard 2 — Hosted Concierge Read-Only Provider Path Allowlist", () =>
       const supportCanUse = createCanUseTool(makeCtx("support"));
       for (const [tool, input] of [
         ["Read", { file_path: fx.cfSkill }],
+        ["Read", { file_path: fx.vercelRootGraph }],
         ["Glob", { path: fx.providersPath, pattern: "**/*.md" }],
         ["Grep", { path: fx.providersPath, pattern: "Workers" }],
         ["LS", { path: fx.providersPath }],
