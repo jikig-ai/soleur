@@ -1251,7 +1251,7 @@ DEFERRED_DIRS='^(apps/web-platform/infra/|apps/web-platform/scripts/|apps/web-pl
 # untaint helper for hcloud_primary_ip.git_data_v4, CTO ruling T1). Born floor-bearing in a deferred directory;
 # PROMOTED as a FILE (shrink-only ledger): `-lt "$UNTAINT_MIN_CASES"` over `$CASES` via `printf >&2` + `exit 1`
 # (ADR-193), instrument self-test driving ok()/bad() once each, `PASS + FAIL == CASES` conservation check, and
-# literal `UNTAINT_MIN_CASES=24` directly above `if`.
+# literal `UNTAINT_MIN_CASES=35` directly above `if`.
 # count pin below reds ANY second assignment-shaped site: an indented `  PROMOTED_FILES=…`,
 # a double-quoted `PROMOTED_FILES="…"`, or a `PROMOTED_FILES+=` append all count, so a
 # drift site cannot be smuggled past the anchor by shape. (#11899 deleted the three stale

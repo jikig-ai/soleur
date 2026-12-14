@@ -14848,17 +14848,81 @@ const GIT_DATA_IP = "hcloud_primary_ip.git_data_v4";
 const GIT_DATA_IP_HEADER = 'resource "hcloud_primary_ip" "git_data_v4" {';
 const GIT_DATA_IP_FILE = "git-data-primary-ip.tf";
 type GitDataIpTree = { wf: string; ipTf: string; serverTf: string; exclusions: Set<string> };
-/** The IP block's body on comment-stripped text, or null when the block is absent. */
-function gitDataIpBody(ipTf: string): string | null {
-  const t = stripHclComments(ipTf);
-  const at = t.indexOf(GIT_DATA_IP_HEADER);
-  if (at < 0) return null;
-  let depth = 0;
-  for (let i = at + GIT_DATA_IP_HEADER.length - 1; i < t.length; i++) {
-    if (t[i] === "{") depth++;
-    else if (t[i] === "}" && --depth === 0) return t.slice(at + GIT_DATA_IP_HEADER.length, i);
-  }
-  return null;
+/** The IP block's comment-stripped (line + block) body and structure-blanked copy, or null when absent/unclosed. */
+function gitDataIpBody(ipTf: string): { code: string; blank: string } | null {
+  const blankAll = hclBlankText(ipTf);
+  const m = /\bresource\s+"hcloud_primary_ip"\s+"git_data_v4"\s*\{/.exec(ipTf);
+  if (!m) return null;
+  const open = m.index + m[0].length - 1;
+  // Verify the header itself is not inside a comment/string by checking blankAll has `{` at `open` and `resource` at `m.index`.
+  if (blankAll.slice(m.index, m.index + 8) !== "resource" || blankAll[open] !== "{") return null;
+  const end = hclBlockEnd(blankAll, open);
+  if (end === -1) return null;
+  const rawBody = ipTf.slice(open + 1, end);
+  const blankBody = blankAll.slice(open + 1, end);
+  // Mask comment bytes (positions where blankBody is space and rawBody is part of `#`, `//`, or `/* ... */`) while keeping quoted string literals intact.
+  const strippedLines = stripHclComments(rawBody);
+  const code = strippedLines.replace(/\/\*[\s\S]*?\*\//g, (cm) => cm.replace(/[^\n]/g, " "));
+  return { code, blank: blankBody };
+}
+function isPlainRecord(x: unknown): x is Record<string, unknown> {
+  return typeof x === "object" && x !== null && !Array.isArray(x);
+}
+const UNTAINT_STEP_CACHE = new Map<string, string[]>();
+/** Temporary #14198 pre-plan untaint step order pin (removed with the untaint script in #14200). */
+function untaintStepViolations(applyJob: string): string[] {
+  return memoText(UNTAINT_STEP_CACHE, applyJob, (jobText) => {
+    const v: string[] = [];
+    let parsed: unknown;
+    try {
+      parsed = parseYaml(jobText);
+    } catch (err) {
+      v.push(`apply job YAML parse error: ${err instanceof Error ? err.message : String(err)}`);
+      return v;
+    }
+    const applyObj = isPlainRecord(parsed) ? parsed.apply : undefined;
+    const rawSteps = isPlainRecord(applyObj) ? applyObj.steps : undefined;
+    if (!Array.isArray(rawSteps) || !rawSteps.every(isPlainRecord)) {
+      v.push("apply job steps must be an array of step objects");
+      return v;
+    }
+    const UNTAINT_STEP_NAME = "Untaint git-data primary IP if tainted (#14198)";
+    const initIdx = rawSteps.findIndex((s) => s.name === "Terraform init");
+    const planIdx = rawSteps.findIndex((s) => s.name === "Terraform plan (allow-list, non-SSH resources only)");
+    const untaintIdxs = rawSteps.map((s, i) => (s.name === UNTAINT_STEP_NAME ? i : -1)).filter((i) => i >= 0);
+    if (initIdx < 0) v.push("apply job missing Terraform init step");
+    if (planIdx < 0) v.push("apply job missing Terraform plan step");
+    if (untaintIdxs.length !== 1) {
+      v.push(`apply job has ${untaintIdxs.length} '${UNTAINT_STEP_NAME}' step(s) (want 1)`);
+      return v;
+    }
+    const uIdx = untaintIdxs[0];
+    const uStep = rawSteps[uIdx];
+    if (initIdx >= 0 && planIdx >= 0 && !(initIdx < uIdx && uIdx < planIdx)) {
+      v.push(`untaint step index ${uIdx} must sit strictly between Terraform init (${initIdx}) and Terraform plan (${planIdx})`);
+    }
+    if (uStep.if !== undefined) v.push("untaint step must not declare if:");
+    if (uStep["continue-on-error"] !== undefined) v.push("untaint step must not declare continue-on-error:");
+    if (uStep.env !== undefined) v.push("untaint step must not declare env:");
+    if (uStep.shell !== undefined) v.push("untaint step must not declare shell:");
+    if (uStep.uses !== undefined) v.push("untaint step must not declare uses:");
+    if (uStep["working-directory"] !== "${{ env.INFRA_DIR }}") {
+      v.push(`untaint step working-directory is ${JSON.stringify(uStep["working-directory"])} (want "\${{ env.INFRA_DIR }}")`);
+    }
+    if (uStep["timeout-minutes"] !== 1) {
+      v.push(`untaint step timeout-minutes is ${JSON.stringify(uStep["timeout-minutes"])} (want 1)`);
+    }
+    const cmds = (typeof uStep.run === "string" ? uStep.run : "")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l !== "" && !l.startsWith("#"));
+    const EXACT_QUOTED = 'bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh"';
+    const EXACT_UNQUOTED = "bash ${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh";
+    if (cmds.length !== 1 || (cmds[0] !== EXACT_QUOTED && cmds[0] !== EXACT_UNQUOTED)) {
+      v.push(`untaint step run must be the single untaint-git-data-primary-ip.sh invocation (got ${JSON.stringify(cmds)})`);
+    }
+    return v;
+  });
 }
 function gitDataPrimaryIpViolations(t: GitDataIpTree): string[] {
   const v: string[] = [];
@@ -14870,10 +14934,11 @@ function gitDataPrimaryIpViolations(t: GitDataIpTree): string[] {
   if (t.exclusions.has(GIT_DATA_IP)) v.push(`${GIT_DATA_IP} is an operator-applied exclusion`);
   if (!t.exclusions.has("hcloud_server.git_data")) v.push("hcloud_server.git_data left OPERATOR_APPLIED_EXCLUSIONS");
   if (extractAllTargets(stripJob(t.wf, "apply")).has(GIT_DATA_IP)) v.push(`a dispatch job targets ${GIT_DATA_IP}`);
-  const body = gitDataIpBody(t.ipTf);
-  if (body === null) {
+  const parsedBody = gitDataIpBody(t.ipTf);
+  if (parsedBody === null) {
     v.push("primary IP block missing");
   } else {
+    const body = parsedBody.code;
     if (/\bhcloud_server\.[A-Za-z0-9_]+/.test(body)) v.push("closure: the primary IP references an hcloud_server");
     if (/^\s*assignee_id\s*=/m.test(body)) v.push("the primary IP sets assignee_id");
     if (/^\s*assignee_type\s*=/m.test(body)) v.push("the primary IP sets assignee_type");
@@ -14881,59 +14946,34 @@ function gitDataPrimaryIpViolations(t: GitDataIpTree): string[] {
       const got = [...body.matchAll(new RegExp(`^\\s*${k}\\s*=\\s*(\\S+)\\s*$`, "gm"))].map((m) => m[1]);
       if (got.length !== 1 || got[0] !== want) v.push(`${k} reads ${JSON.stringify(got)} (want ${want})`);
     }
-    if (!/^\s*prevent_destroy\s*=\s*true\s*$/m.test(body)) v.push("prevent_destroy is not true");
-    const icDecls = [...body.matchAll(/^[ \t]*ignore_changes[ \t]*=/gm)];
-    const icLists = [...body.matchAll(/^[ \t]*ignore_changes[ \t]*=[ \t]*\[([^\]]*)\][ \t]*$/gm)];
-    if (icDecls.length !== 1 || icLists.length !== 1) {
-      v.push(`ignore_changes must be a single list assignment (found ${icDecls.length} decl(s), ${icLists.length} list(s))`);
+    const lcBlocks: string[] = [];
+    const blank = parsedBody.blank;
+    for (const lm of blank.matchAll(/\blifecycle\s*\{/g)) {
+      const open = (lm.index ?? 0) + lm[0].length - 1;
+      const end = hclBlockEnd(blank, open);
+      if (end !== -1) lcBlocks.push(body.slice(open + 1, end));
+    }
+    if (lcBlocks.length !== 1) {
+      v.push(`lifecycle block count is ${lcBlocks.length} (want 1)`);
     } else {
-      const inner = icLists[0][1].trim();
-      const tokens = inner === "" ? [] : inner.replace(/,\s*$/, "").split(",").map((s) => s.trim());
-      const want = new Set(["assignee_id", "assignee_type"]);
-      const got = new Set(tokens);
-      if (tokens.length !== want.size || got.size !== want.size || [...want].some((k) => !got.has(k))) {
-        v.push(`ignore_changes reads ${JSON.stringify(tokens)} (want exact set ["assignee_id","assignee_type"])`);
+      const lc = lcBlocks[0];
+      if (!/^\s*prevent_destroy\s*=\s*true\s*$/m.test(lc)) v.push("prevent_destroy is not true");
+      const icDecls = [...lc.matchAll(/^[ \t]*ignore_changes[ \t]*=/gm)];
+      const icLists = [...lc.matchAll(/^[ \t]*ignore_changes[ \t]*=[ \t]*\[([^\]]*)\][ \t]*$/gm)];
+      if (icDecls.length !== 1 || icLists.length !== 1) {
+        v.push(`ignore_changes must be a single list assignment (found ${icDecls.length} decl(s), ${icLists.length} list(s))`);
+      } else {
+        const inner = icLists[0][1].trim();
+        const tokens = inner === "" ? [] : inner.replace(/,\s*$/, "").split(",").map((s) => s.trim());
+        const want = new Set(["assignee_id", "assignee_type"]);
+        const got = new Set(tokens);
+        if (tokens.length !== want.size || got.size !== want.size || [...want].some((k) => !got.has(k))) {
+          v.push(`ignore_changes reads ${JSON.stringify(tokens)} (want exact set ["assignee_id","assignee_type"])`);
+        }
       }
     }
   }
-  // Temporary #14198 pre-plan untaint step order pin (removed with the untaint script in #14200).
-  let parsedApply: Array<Record<string, unknown>> = [];
-  let yamlOk = true;
-  try {
-    parsedApply = (parseYaml(t.wf) as { jobs?: { apply?: { steps?: Array<Record<string, unknown>> } } })?.jobs?.apply?.steps ?? [];
-  } catch (err) {
-    yamlOk = false;
-    v.push(`apply workflow YAML parse error: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  const UNTAINT_STEP_NAME = "Untaint git-data primary IP if tainted (#14198)";
-  if (yamlOk) {
-    const initIdx = parsedApply.findIndex((s) => s.name === "Terraform init");
-    const planIdx = parsedApply.findIndex((s) => s.name === "Terraform plan (allow-list, non-SSH resources only)");
-    const untaintIdxs = parsedApply.map((s, i) => (s.name === UNTAINT_STEP_NAME ? i : -1)).filter((i) => i >= 0);
-    if (initIdx < 0) v.push("apply job missing Terraform init step");
-    if (planIdx < 0) v.push("apply job missing Terraform plan step");
-    if (untaintIdxs.length !== 1) {
-      v.push(`apply job has ${untaintIdxs.length} '${UNTAINT_STEP_NAME}' step(s) (want 1)`);
-    } else {
-      const uIdx = untaintIdxs[0];
-      const uStep = parsedApply[uIdx];
-      if (initIdx >= 0 && planIdx >= 0 && !(initIdx < uIdx && uIdx < planIdx)) {
-        v.push(`untaint step index ${uIdx} must sit strictly between Terraform init (${initIdx}) and Terraform plan (${planIdx})`);
-      }
-      if (uStep.if !== undefined) v.push("untaint step must not declare if:");
-      if (uStep["continue-on-error"] !== undefined) v.push("untaint step must not declare continue-on-error:");
-      if (uStep["working-directory"] !== "${{ env.INFRA_DIR }}") {
-        v.push(`untaint step working-directory is ${JSON.stringify(uStep["working-directory"])} (want "\${{ env.INFRA_DIR }}")`);
-      }
-      if (uStep["timeout-minutes"] !== 1) {
-        v.push(`untaint step timeout-minutes is ${JSON.stringify(uStep["timeout-minutes"])} (want 1)`);
-      }
-      const runLines = String(uStep.run ?? "").split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
-      if (!/^\s*bash\s+"?\$\{GITHUB_WORKSPACE\}\/apps\/web-platform\/infra\/scripts\/untaint-git-data-primary-ip\.sh"?\s*$/m.test(runLines)) {
-        v.push("untaint step run does not invoke bash \"${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh\"");
-      }
-    }
-  }
+  v.push(...untaintStepViolations(applyJob));
   const server = stripHclComments(t.serverTf);
   const pn = /resource\s+"hcloud_server"\s+"git_data"\s*\{[\s\S]*?\n {2}public_net\s*\{([^}]*)\}/.exec(server);
   if (!pn) v.push("hcloud_server.git_data has no public_net block");
@@ -14967,11 +15007,16 @@ describe("git-data primary IPv4: created per merge, never the server (keyward B-
 
   test("GD7-2: every mutation is RED for its own reason", () => {
     const ipBody = (from: string, to: string) => ({ ipTf: sub(tree.ipTf, from, to) });
-    const untaintStepRaw = extractStep(extractJobBlock(tree.wf, "apply"), /- name: Untaint git-data primary IP if tainted \(#14198\)$/) ?? "";
-    const planStepRaw = extractStep(extractJobBlock(tree.wf, "apply"), /- name: Terraform plan \(allow-list, non-SSH resources only\)$/) ?? "";
+    const applyJobRaw = extractJobBlock(tree.wf, "apply");
+    const initStepRaw = extractStep(applyJobRaw, /- name: Terraform init$/) ?? "";
+    const untaintStepRaw = extractStep(applyJobRaw, /- name: Untaint git-data primary IP if tainted \(#14198\)$/) ?? "";
+    const planStepRaw = extractStep(applyJobRaw, /- name: Terraform plan \(allow-list, non-SSH resources only\)$/) ?? "";
+    expect(initStepRaw.length).toBeGreaterThan(0);
     expect(untaintStepRaw.length).toBeGreaterThan(0);
     expect(planStepRaw.length).toBeGreaterThan(0);
+    const movedBeforeInitWf = sub(sub(tree.wf, `${untaintStepRaw}\n`, ""), initStepRaw, `${untaintStepRaw}\n${initStepRaw}`);
     const movedAfterPlanWf = sub(sub(tree.wf, `${untaintStepRaw}\n`, ""), planStepRaw, `${planStepRaw}\n${untaintStepRaw}`);
+    const untaintPatch = (from: string, to: string) => ({ wf: sub(tree.wf, untaintStepRaw, sub(untaintStepRaw, from, to)) });
     const rows: Array<[string, Partial<GitDataIpTree>, RegExp]> = [
       ["drop the per-merge -target", { wf: sub(tree.wf, TARGET, "") }, /targets hcloud_primary_ip\.git_data_v4 0 times/],
       ["comment the per-merge -target out", { wf: sub(tree.wf, TARGET, TARGET.replace("-target=", "# -target=")) }, /targets hcloud_primary_ip\.git_data_v4 0 times/],
@@ -14980,11 +15025,13 @@ describe("git-data primary IPv4: created per merge, never the server (keyward B-
       ["the server leaves the exclusions", { exclusions: new Set([...OPERATOR_APPLIED_EXCLUSIONS].filter((a) => a !== "hcloud_server.git_data")) }, /left OPERATOR_APPLIED_EXCLUSIONS/],
       ["assignee_id = hcloud_server.git_data.id", ipBody('  location          = var.location\n', '  location          = var.location\n  assignee_id       = hcloud_server.git_data.id\n'), /closure: the primary IP references an hcloud_server/],
       ["re-introduce deprecated assignee_type = server", ipBody('  type              = "ipv4"\n', '  type              = "ipv4"\n  assignee_type     = "server"\n'), /the primary IP sets assignee_type/],
+      ["block-commented prefix before assignee_type = server", ipBody('  type              = "ipv4"\n', '  type              = "ipv4"\n  /* note */ assignee_type = "server"\n'), /the primary IP sets assignee_type/],
       ["auto_delete = true", ipBody("auto_delete       = false", "auto_delete       = true"), /auto_delete reads \["true"\]/],
       ["delete_protection dropped", ipBody("  delete_protection = true\n", ""), /delete_protection reads \[\]/],
       ["datacenter instead of location", ipBody("location          = var.location", 'datacenter        = "fsn1-dc14"'), /location reads \[\]/],
       ["prevent_destroy = false", ipBody("prevent_destroy = true", "prevent_destroy = false"), /prevent_destroy is not true/],
       ["ignore_changes dropped", ipBody("    ignore_changes  = [assignee_id, assignee_type]\n", ""), /ignore_changes must be a single list assignment/],
+      ["ignore_changes block-commented out", ipBody("    ignore_changes  = [assignee_id, assignee_type]\n", "    /* ignore_changes = [assignee_id, assignee_type] */\n"), /ignore_changes must be a single list assignment/],
       ["ignore_changes drops assignee_type", ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = [assignee_id]"), /ignore_changes reads \["assignee_id"\]/],
       ["ignore_changes drops assignee_id", ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = [assignee_type]"), /ignore_changes reads \["assignee_type"\]/],
       ["ignore_changes adds third attribute", ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = [assignee_id, assignee_type, location]"), /ignore_changes reads \["assignee_id","assignee_type","location"\]/],
@@ -14993,7 +15040,15 @@ describe("git-data primary IPv4: created per merge, never the server (keyward B-
       ["ignore_changes empty slot", ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = [assignee_id, , assignee_type]"), /ignore_changes reads \["assignee_id","","assignee_type"\]/],
       ["duplicate ignore_changes = all after compliant line", ipBody("    ignore_changes  = [assignee_id, assignee_type]\n", "    ignore_changes  = [assignee_id, assignee_type]\n    ignore_changes  = all\n"), /ignore_changes must be a single list assignment/],
       ["untaint step deleted", { wf: sub(tree.wf, untaintStepRaw, "") }, /apply job has 0 'Untaint git-data primary IP if tainted \(#14198\)' step\(s\)/],
+      ["untaint step duplicated", { wf: sub(tree.wf, untaintStepRaw, `${untaintStepRaw}\n${untaintStepRaw}`) }, /apply job has 2 'Untaint git-data primary IP if tainted \(#14198\)' step\(s\)/],
+      ["untaint step moved before Terraform init", { wf: movedBeforeInitWf }, /untaint step index \d+ must sit strictly between Terraform init/],
       ["untaint step moved after Terraform plan", { wf: movedAfterPlanWf }, /untaint step index \d+ must sit strictly between Terraform init/],
+      ["untaint step declares if:", untaintPatch("timeout-minutes: 1", "if: always()\n        timeout-minutes: 1"), /untaint step must not declare if:/],
+      ["untaint step declares continue-on-error:", untaintPatch("timeout-minutes: 1", "continue-on-error: true\n        timeout-minutes: 1"), /untaint step must not declare continue-on-error:/],
+      ["untaint step declares env:", untaintPatch("timeout-minutes: 1", "env:\n          FOO: bar\n        timeout-minutes: 1"), /untaint step must not declare env:/],
+      ["untaint step changes working-directory", untaintPatch("working-directory: ${{ env.INFRA_DIR }}", "working-directory: ."), /untaint step working-directory is/],
+      ["untaint step changes timeout-minutes", untaintPatch("timeout-minutes: 1", "timeout-minutes: 2"), /untaint step timeout-minutes is 2/],
+      ["untaint step run adds extra command line", untaintPatch('run: bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh"', 'run: |\n          set -x\n          bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh"'), /untaint step run must be the single/],
       ["the IP block renamed", ipBody(GIT_DATA_IP_HEADER, GIT_DATA_IP_HEADER.replace('"git_data_v4"', '"git_data_v6"')), /primary IP block missing/],
       ["public_net.ipv4 dropped", { serverTf: sub(tree.serverTf, "    ipv4         = hcloud_primary_ip.git_data_v4.id\n", "") }, /public_net\.ipv4 is not/],
       ["public_net.ipv6_enabled dropped", { serverTf: sub(tree.serverTf, "    ipv6_enabled = true\n  }", "  }") }, /public_net\.ipv6_enabled is not true/],

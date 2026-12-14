@@ -19,9 +19,13 @@ fi
 export TMPDIR
 
 state_file=""
+untaint_attempted=0
 cleanup() {
   if [[ -n "${state_file:-}" && "${state_file}" == /* ]]; then
     rm -f -- "$state_file"
+  fi
+  if [[ "$untaint_attempted" -eq 1 && "${CI:-}" == "true" && -f errored.tfstate && ! -L errored.tfstate ]]; then
+    rm -f -- errored.tfstate
   fi
 }
 trap cleanup EXIT
@@ -35,8 +39,13 @@ if [[ ! "$tf_timeout" =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 
-if ! timeout "$tf_timeout" terraform state pull > "$state_file"; then
-  printf '::error::untaint-git-data-primary-ip: terraform state pull failed\n' >&2
+if timeout -k 5 "$tf_timeout" terraform state pull > "$state_file"; then
+  pull_rc=0
+else
+  pull_rc=$?
+fi
+if [[ "$pull_rc" -ne 0 ]]; then
+  printf '::error::untaint-git-data-primary-ip: terraform state pull failed (exit %d)\n' "$pull_rc" >&2
   exit 1
 fi
 if [[ ! -s "$state_file" ]]; then
@@ -44,48 +53,64 @@ if [[ ! -s "$state_file" ]]; then
   exit 1
 fi
 
-if ! verdict="$(jq -r '
-  if (type != "object") or (.version != 4) or (has("resources") | not) or ((.resources | type) != "array") then
+if ! verdict="$(jq -rs '
+  def is_root_ip:
+    .mode == "managed"
+    and ((has("module") | not) or (.module == null) or (.module == ""))
+    and .type == "hcloud_primary_ip"
+    and .name == "git_data_v4";
+
+  def valid_unassigned_v4_attrs:
+    (type == "object")
+    and (.name == "soleur-git-data-ipv4")
+    and (.type == "ipv4")
+    and (((.id | type) == "string") or ((.id | type) == "number"))
+    and ((.id | tostring) | test("\\A[1-9][0-9]*\\z"))
+    and ((.ip_address | type) == "string")
+    and (.ip_address | test("\\A(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}\\z"))
+    and (.auto_delete == false)
+    and (.delete_protection == true)
+    and ((.assignee_id == null) or (.assignee_id == 0))
+    and ((.assignee_type == null) or (.assignee_type == "unassigned"))
+    and ((.labels | type) == "object")
+    and (.labels["soleur-role"] == "git-data");
+
+  if (type != "array") or (length != 1) then
     "invalid_state"
   else
-    [ .resources[] | select((type == "object") and .mode == "managed" and ((.module // "") == "") and .type == "hcloud_primary_ip" and .name == "git_data_v4") ] as $res
-    | if ($res | any((.instances | type) != "array")) then
-        "bad_instances_type"
+    .[0] as $doc
+    | if ($doc | type) != "object"
+        or ($doc.version != 4)
+        or ($doc | has("resources") | not)
+        or (($doc.resources | type) != "array")
+        or ($doc.resources | any(type != "object"))
+      then
+        "invalid_state"
       else
-        [ $res[] | .instances[] ] as $insts
-        | if ($insts | length) == 0 then
-            "absent"
-          elif ($insts | length) > 1 then
-            "multi_instance"
+        [ $doc.resources[] | select(is_root_ip) ] as $res
+        | if ($res | length) > 1 then
+            "multi_resource"
+          elif ($res | any((.instances | type) != "array")) then
+            "bad_instances_type"
           else
-            $insts[0] as $i
-            | if ($i | type) != "object" then
-                "bad_instance_type"
-              elif ($i | has("deposed")) and (($i.deposed // "") != "") then
-                "deposed"
-              elif ($i | has("index_key")) then
-                "indexed"
+            [ $res[] | .instances[] ] as $insts
+            | if ($insts | length) == 0 then
+                "absent"
+              elif ($insts | length) > 1 then
+                "multi_instance"
               else
-                (if ($i | has("status")) and ($i.status != null) then
-                  (if ($i.status | type) == "string" then $i.status else "__invalid__" end)
-                 else "" end) as $st
-                | if $st == "" then
+                $insts[0] as $i
+                | if ($i | type) != "object" then
+                    "bad_instance_type"
+                  elif ($i | has("deposed")) and ($i.deposed != null) and ($i.deposed != "") then
+                    "deposed"
+                  elif ($i | has("index_key")) then
+                    "indexed"
+                  elif ($i | has("status") | not) or ($i.status == null) then
                     "clean"
-                  elif $st == "tainted" then
+                  elif $i.status == "tainted" then
                     ($i.attributes) as $a
-                    | if ($a | type) != "object" then
-                        "tainted_invalid_attrs"
-                      elif ($a.name == "soleur-git-data-ipv4")
-                        and ($a.type == "ipv4")
-                        and ((($a.id | type) == "string") or (($a.id | type) == "number"))
-                        and (($a.id | tostring) | test("\\A[1-9][0-9]*\\z"))
-                        and (($a.ip_address | type) == "string")
-                        and ($a.ip_address | test("\\A(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}\\z"))
-                        and ($a.auto_delete == false)
-                        and ($a.delete_protection == true)
-                        and (($a.labels | type) == "object")
-                        and ($a.labels["soleur-role"] == "git-data")
-                      then
+                    | if ($a | valid_unassigned_v4_attrs) then
                         "tainted_valid\t\($a.id | tostring)\t\($a.ip_address)"
                       else
                         "tainted_invalid_attrs"
@@ -102,6 +127,11 @@ if ! verdict="$(jq -r '
   exit 1
 fi
 
+if [[ "$verdict" == *$'\n'* ]]; then
+  printf '::error::untaint-git-data-primary-ip: refusing untaint (verdict=multiline)\n' >&2
+  exit 1
+fi
+
 case "$verdict" in
   absent|clean)
     printf 'untaint-git-data-primary-ip: state=%s action=noop\n' "$verdict"
@@ -109,15 +139,13 @@ case "$verdict" in
   tainted_valid$'\t'*)
     IFS=$'\t' read -r _ ip_id ip_addr <<< "$verdict"
     printf 'untaint-git-data-primary-ip: state=tainted_valid id=%s ip=%s action=untaint\n' "$ip_id" "$ip_addr"
-    if timeout "$tf_timeout" terraform untaint -no-color hcloud_primary_ip.git_data_v4; then
+    untaint_attempted=1
+    if timeout -k 5 "$tf_timeout" terraform untaint -no-color hcloud_primary_ip.git_data_v4; then
       rc=0
     else
       rc=$?
     fi
     if [[ "$rc" -ne 0 ]]; then
-      if [[ "${CI:-}" == "true" && -f errored.tfstate && ! -L errored.tfstate ]]; then
-        rm -f -- errored.tfstate
-      fi
       printf '::error::untaint-git-data-primary-ip: terraform untaint failed (exit %d)\n' "$rc" >&2
       exit 1
     fi
