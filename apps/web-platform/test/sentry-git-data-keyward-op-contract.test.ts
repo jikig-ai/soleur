@@ -6,7 +6,8 @@ import { describe, it, expect } from "vitest";
 // Cross-artifact contract for keyward slice B-2's git-data paging (#13890, ADR-341, CTO rulings T10, R1, R2, D5).
 //
 // Three emitters and one routing file must agree:
-//   apps/web-platform/infra/git-data-luks-reopen.sh   one row per reopen: luks_reopen_ok (info) or luks_reopen_fallback (error)
+//   apps/web-platform/infra/git-data-luks-reopen.sh   at most one row per reopen run (a noop run sends none): luks_reopen_ok (info)
+//                                                     or luks_reopen_fallback (error)
 //   apps/web-platform/infra/keyward-enroll.sh         keyward_enroll_ok (info) or keyward_enroll (error)
 //   scripts/lib/git-data-keyward-preconditions.sh     keyward_unpaired_replace (error, CI side, label=prd)
 //   apps/web-platform/infra/sentry/issue-alerts.tf    git-data-keyward (50), git-data-keyward-hygiene (9),
@@ -199,13 +200,16 @@ export function routedStages(block: string): string[] {
 /**
  * The empty trigger group (#13559, README "Trigger conditions Sentry accepts"): `trigger_conditions = []` always fires,
  * so a matching row pages unless the same (rule, issue group) paged within `frequency_minutes`. git-data-emit sends the
- * caller's message with no fingerprint, and the callers put the stage, class and reason in it, so each distinct message
- * is its own issue group; a recurring message lands in its already-open group, where a lifecycle trigger would not fire
- * again. Sentry refuses `event_frequency_count` as a trigger on every write (Guard 5). Read on one comment-stripped rule
- * block. A second assignment beside the empty group is not checked here: Terraform refuses a redefined attribute.
+ * caller's message with no fingerprint, so each distinct message is its own issue group. Only the error stages vary
+ * their message (class and reason in it); the info and boot-fatal stages send one fixed message per stage. A recurring
+ * message lands in its already-open group, where a lifecycle trigger would not fire again. Sentry refuses
+ * `event_frequency_count` as a trigger on every write (Guard 5), and no `legacy_trigger_conditions` line may sit beside
+ * the empty group. Read on one comment-stripped rule block. A second assignment beside the empty group is not checked
+ * here: Terraform refuses a redefined attribute.
  */
 export function assertEmptyTriggerGroup(block: string, label: string): void {
   expect(block, `${label}: trigger_conditions = []`).toMatch(/^\s*trigger_conditions\s*=\s*\[\s*\]\s*$/m);
+  expect(block, `${label}: no legacy_trigger_conditions line`).not.toMatch(/^\s*legacy_trigger_conditions\b/m);
 }
 
 /** Structural assertions on one comment-stripped rule block. Throws on any deviation (used on mutated copies too). */
@@ -441,6 +445,9 @@ describe("negative controls", () => {
       expect(() => assertEmptyTriggerGroup(restored, label), `${label} restored`).toThrow();
       const lifecycle = b.replace(/trigger_conditions\s*=\s*\[\s*\]/, "trigger_conditions = [\n    { first_seen_event = {} },\n  ]");
       expect(() => assertEmptyTriggerGroup(lifecycle, label), `${label} lifecycle`).toThrow();
+      const legacy = b.replace(/^(\s*)trigger_conditions\s*=\s*\[\s*\]/m, '$&\n$1legacy_trigger_conditions = ["event_frequency_count"]');
+      expect(legacy, `${label}: the legacy mutation changed nothing`).not.toBe(b);
+      expect(() => assertEmptyTriggerGroup(legacy, label), `${label} legacy_trigger_conditions`).toThrow();
     }
     const kw = ruleBlock(tf, "git_data_keyward");
     const restoredTf = tf.replace(

@@ -823,9 +823,12 @@ t_value_swap_is_drift() {
 # carries its old frequency trigger in the capture. Only when tf is `[]`, the
 # capture's `event_frequency_count` elements whose `comparison.value` is 0 (the
 # always-true `{i, 0}` form, which `[]` pages the same as) are removed; every other
-# element and leaf is still compared. So a thresholded `{i, v>0}` trigger, a
-# lifecycle trigger, or a lifecycle trigger mixed with `{i, 0}` emptied to `[]`
-# still MISMATCH (rows F28b-d). git-data-boot-fatal is the first captured rule
+# element and leaf is still compared. So a trigger thresholded IN THE CAPTURE
+# (`{i, v>0}`), a lifecycle trigger, or a lifecycle trigger mixed with `{i, 0}`
+# emptied to `[]` still MISMATCH (rows F28b-d). The exemption reads the capture's
+# value, not today's tf: web-host-terminal-boot-fatal is `{1h, 0}` in tf but
+# `{1h, 1}` in the 2026-09-09 capture, so F28 would refuse its migration to `[]`
+# until the capture is refreshed. git-data-boot-fatal is the first captured rule
 # migrated (#13890).
 _F28_JQ='
   def shapes: [ paths(type != "array" and type != "object") as $p
@@ -891,8 +894,9 @@ _f28_control() {
   fi
 }
 t_f28_controls() {
-  # F28a (positive): a second captured frequency-only {1h, 0} rule migrated to [] passes, as git-data-boot-fatal does.
-  _f28_control "F28a a captured {1h, 0} frequency-only rule (git-data-boot-warning) migrated to [] passes F28" \
+  # F28a: the harness's expect-match control (the want=match branch can report ok). Its shape is the base F28
+  # row's own ({1h, 0} frequency-only emptied to []), so it adds no exemption coverage of its own.
+  _f28_control "F28a expect-match control: a captured {1h, 0} frequency-only rule (git-data-boot-warning) migrated to [] passes F28" \
     git-data-boot-warning '.[$n].triggerConditions = []' '.' match \
     '.[$n].triggerConditions == [{"comparison":{"interval":"1h","value":0},"type":"event_frequency_count"}]'
   # F28b: a capture list mixing {1h, 0} with a lifecycle trigger, emptied to [] in tf: the lifecycle leaf still counts.

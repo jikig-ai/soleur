@@ -1216,13 +1216,14 @@ resource "sentry_alert" "gh_pages_cert_reissue_failed" {
 # EMPTY trigger group (#13559; migrated in #13890, which edited this block's stage rows; the
 # git_data_unavailable shape). It always fires, so a matching event pages unless the same (rule,
 # issue group) paged within `frequency_minutes`; the first event of a group pages at once.
-# git-data-emit sends the caller's message (`git-data $STAGE FAILED`) with no fingerprint, so each
-# stage is its own issue group. The old `event_frequency_count {1h, value = 0}` trigger (count > 0,
-# true on every event) paged the same way, and Sentry now refuses that trigger on any write (HTTP
-# 400, Guard 5). The first-event property
-# is load-bearing: git-data emits into a FRESH group (the host has never existed, so its
-# first-ever boot fatal is BY DEFINITION the first event in that group). A threshold trigger
-# (`value = 1`, a STRICT `>`) would NOT page for it — the failure class the
+# git-data-emit sends the caller's message with no fingerprint, so issue groups follow the
+# message, not the stage: most stages send `git-data $STAGE FAILED`, and some emit several
+# distinct messages. The rule has no label filter, so rehearsal hosts share these groups with prd:
+# a rehearsal fatal can absorb a prd page of the same message within `frequency_minutes`. The old
+# `event_frequency_count {1h, value = 0}` trigger (count > 0, true on every event) paged the same
+# way, and Sentry now refuses that trigger on any write (HTTP 400, Guard 5). The first-event
+# property is load-bearing: a new message, or a new failure class, lands in a group of its own,
+# and a threshold trigger (`value = 1`, a STRICT `>`) would NOT page its first event — the failure class the
 # ci_deploy_ghcr_fallback comment above warns about. When this rule was written,
 # web_terminal_boot_fatal (below) used `value = 1` on the argument that its shared
 # `soleur-boot-emit` group is always already hot. That argument did not cover its `pull` stage,

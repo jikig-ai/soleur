@@ -455,7 +455,7 @@ error_reporting:
 failure_modes:
   - mode: "keyward unlock fails and Doppler opens the volume (any class)"
     detection: "luks_reopen_fallback row with fallback_class/fallback_reason tags"
-    alert_route: "git-data-emit (git-data-emit direct envelope, the git-data analogue of layers 1-3) -> Sentry rule git-data-keyward (one issue per class) and Better Stack"
+    alert_route: "git-data-emit (git-data-emit direct envelope, the git-data analogue of layers 1-3) -> Sentry rule git-data-keyward (one issue per (class, reason) message) and Better Stack"
   - mode: "keyward-host or a liveness asset missing or failing its sha256 at birth"
     detection: "stages keyward_host_dl / liveness_fetch at fatal"
     alert_route: "git-data-emit (git-data-emit direct envelope, the git-data analogue of layers 1-3) -> Sentry git-data-boot-fatal; liveness absence also caught by the soleur-git-data-host-prd heartbeat once armed"

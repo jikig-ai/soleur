@@ -64,8 +64,8 @@ WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filte
   plan time, on every create, update and replace in both `plan_pr` and `apply`.
 - **Page on every event:** `trigger_conditions = []`. An empty trigger group always fires, so every event the action
   filters match can page, throttled by `frequency_minutes` per (rule, issue group). Observed live: the workflows
-  `keyward-refusal-or-watch` and `keyward-release` have zero trigger conditions and last fired 2026-12-10 (read from the
-  Sentry workflows API). In the engine, `Workflow.evaluate_trigger_conditions` returns triggered for a group with no
+  `keyward-refusal-or-watch` and `keyward-release` have zero trigger conditions and last fired 2026-12-10 (read 2026-12-14
+  from the Sentry workflows API). In the engine, `Workflow.evaluate_trigger_conditions` returns triggered for a group with no
   conditions, and Sentry's own `test_create__validate_triggers_empty` accepts the empty group. It meets the first-event property in
   `knowledge-base/project/learnings/2026-09-24-the-alarm-my-plan-relied-on-could-not-page-and-my-census-read-one-spelling.md`.
   With no trigger narrowing it, the action filters are the rule's only scope, so a rule with empty filters pages on
@@ -102,10 +102,28 @@ WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filte
      edit `triggerConditions`/`triggerLogicType` and let the PR-time gate prove them).
   3. Update any op-contract test pinning the shape
      (`grep -l event_frequency_count apps/web-platform/test/sentry-*op-contract*.test.ts`).
-  4. Put an `[ack-destroy]` line in a commit body on the branch. Migrating an existing rule shrinks its
+  4. Acknowledge the shrink with `[ack-destroy]`, after checking what it covers. Migrating an existing rule shrinks its
      `trigger_conditions` list, and `tests/scripts/lib/destroy-guard-filter-sentry.jq` counts every removed element as a
      nested delete, so `plan_pr` fails and `sentry-destroy-required` stays red without the ack. Creating a rule with `[]`
-     removes nothing and needs no ack. The ack reaches only the destroy gate, never Guard 5.
+     removes nothing and needs no ack. The ack reaches only the destroy gates, never Guard 5.
+     - **It is one repo-wide token.** Every apply-* destroy gate the merge triggers reads the same line: the Sentry
+       destroy gate and, when the PR also touches its paths, `apply-web-platform-infra.yml`'s. It acknowledges ALL
+       destructive changes in each of those plans, not just your trigger list. The gate output lists only
+       resource-level deletes and forgets, never nested removals, so a dropped action or filter hides inside the count.
+     - **Before you add it, check both plans.** For the Sentry plan (built per "Drift detection" below), every row this
+       prints must be a rule you migrated, with a positive first number (triggers removed) and zeros after it (filter
+       conditions, then actions):
+
+       ```bash
+       terraform show -json tfplan | jq -r '.resource_changes[] | select(.type=="sentry_alert" and (.change.actions|index("delete")|not)) | [.address, ([.change.before.trigger_conditions[]?]|length)-([.change.after.trigger_conditions[]?]|length), ([.change.before.action_filters[]?.conditions[]?]|length)-([.change.after.action_filters[]?.conditions[]?]|length), ([.change.before.action_filters[]?.actions[]?]|length)-([.change.after.action_filters[]?.actions[]?]|length)] | select(.[1]>0 or .[2]>0 or .[3]>0) | @tsv'
+       ```
+
+       If the PR also triggers `apply-web-platform-infra.yml`, run its counter on that plan too:
+       `jq -c -f tests/scripts/lib/destroy-guard-filter-web-platform.jq < tfplan.json` (from `apps/web-platform/infra`,
+       after `terraform show -json tfplan > tfplan.json`). Every delete it counts (`resource_deletes`, `nested_deletes`)
+       is covered by the same ack, so each one must be a change you intend.
+     - **The exact form.** A line holding only `[ack-destroy]`, in a commit BODY on the branch (not the subject), for
+       example `git commit --allow-empty -m "<subject>" -m "[ack-destroy]"`.
 
   Guard 5 is never bypassed.
 - **Manual workflow writes.** The drift issue's PUT/POST remedies (`scheduled-sentry-alert-drift.yml`) and the

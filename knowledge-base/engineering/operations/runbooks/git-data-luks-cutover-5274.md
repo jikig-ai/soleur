@@ -2896,8 +2896,12 @@ by the step named, and the values in `<…>` come only from that CI output. `win
 
 ### When the host falls back to Doppler
 
-Every keyward failure on the host opens the volume from Doppler in the same boot (phase 1) and pages
-`git-data-keyward`; users see no outage. Read the row's `fallback_class` and `fallback_reason` and
+Every keyward failure on the host opens the volume from Doppler in the same boot (phase 1); users see
+no outage. On `label=prd`, a failure row (`luks_reopen_fallback`, `keyward_enroll`) pages `git-data-keyward`, throttled
+per (rule, issue group): each distinct message is its own Sentry issue, so a repeat of the same class and reason within
+`frequency_minutes` (50) does not page again; resolve each open issue once it is handled. A `label=rehearsal` row pages
+no keyward rule, and exit 19 (`local_not_enrolled`) is an info row that pages only `git-data-keyward-hygiene` (it is
+tagged `kw_warn=1`). Read the row's `fallback_class` and `fallback_reason` and
 look them up in the README's exit-code table. A birth enroll failure row (`keyward_enroll`
 `mode=birth`, `op=` names the step) leaves the host unenrolled; the repair is a new window plus a
 replace, never SSH. A `keyward_enroll` row tagged `mode=reprint` (a reprint fault on a later boot,

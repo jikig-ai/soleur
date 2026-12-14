@@ -3,7 +3,7 @@
 # `--birth` (the only path that reads the LUKS key: started --no-block by the cloud-init runcmd
 # after luks_open) or `--reprint` (every later boot: the no-secret D3 reprint).
 #
-# WHAT IT EMITS. Exactly one row per run through git-data-emit: keyward_enroll_ok (info, the
+# WHAT IT EMITS. At most one row per run through git-data-emit: keyward_enroll_ok (info, the
 # enroll fields + keyslots, the values the replace job's readback prints for ack-recovery) or
 # keyward_enroll (error, class reason status op rc). Never a fatal: an enroll failure leaves the
 # host on the Doppler path, which still opens the volume, so it must not reach
