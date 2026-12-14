@@ -90,7 +90,8 @@ Live standing alarms over this source:
   `SOLEUR_WEBHOOK_TLS_HEALTH` rows with the pinned SQL there, read with the holder verdict's PASS/REVERT rules.
   **Remediation:** if the watchdog did not run, start it (`gh workflow run scheduled-inngest-health.yml`) and re-read
   after it does; never revert on a window with no traffic. 530 only, or zero connectors (the watchdog log's
-  only results are `attempt [0-9]/3: liveness hook HTTP 530`, so no connector took a request): re-bake the connector
+  only results are 530s, `gh run view <id> --log | grep -E 'liveness probe path unavailable \(HTTP 530'`, so no connector
+  took a request): re-bake the connector
   with `gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=web-host-replace -f web_host_key=web-2
   -f confirm=REPLACE-web-2 -f reason='re-bake dead connector'` (reviewer-gated: the owner approves the run), never
   revert. Its F8 guard refuses only while a live connector would be lost, so it runs when none is live. If a
@@ -2145,10 +2146,10 @@ confirm `WEBHOOK_TLS_INSTALL_OK` in that apply's log.
     `deploy.` traffic in the window, followed by at least two health rows dated at least 9 minutes after that traffic
     ended (cloudflared holds the connection open for about 90 s, so stunnel logs the close late). Real traffic is the
     verify step's post-pickup requests; a `scheduled-inngest-health.yml` run whose log shows a request reached a connector
-    (`gh run view <id> --log | grep -m1 -E 'Inngest healthy on attempt [0-9]/3: functions=[0-9]|attempt [0-9]/3: liveness hook HTTP (50[0-9]|[1-4][0-9]{2}) inngest unreachable|attempt [0-9]/3: liveness 200 but|attempt [0-9]/3: /v0/gql functions transiently unreachable but /health=200|web scheduler QUIESCED since ([0-9]|unknown)'`.
+    (`gh run view <id> --log | grep -m1 -E 'Inngest healthy on attempt [0-9]/3: functions=[0-9]|attempt [0-9]/3: liveness hook HTTP (50[0-9]|[1-4][0-9]{2}) inngest unreachable|\(HTTP 50[0-9]|attempt [0-9]/3: liveness 200 but|attempt [0-9]/3: /v0/gql functions transiently unreachable but /health=200|web scheduler QUIESCED since ([0-9]|unknown)'`.
     Every alternative needs an expanded value: GitHub prints each step's `run:` script into the log, so a bare phrase from
-    that script matches every run, even one that sent no request. A 000, a 403 or a Cloudflare 530 alone does not count:
-    a 530 means no connector took the request); or a release whose deploy POST to last poll took 9 minutes or less.
+    that script matches every run, even one that sent no request. A 502-509 counts (a connector took the request and the origin failed); a 000, a 403
+    or a Cloudflare 530 alone does not: a 530 means no connector took the request); or a release whose deploy POST to last poll took 9 minutes or less.
   - *PASS.* Every holder IP in `var.tunnel_connector_holders` appears with n > 0 in at least one row. Take the union
     across rows; never add counts.
   - *REVERT.* After a valid read, a holder IP that is missing from every row, or never above 0: run the partial revert in

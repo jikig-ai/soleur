@@ -1603,11 +1603,35 @@ _tg_ok=1
 [[ "$_tg_ok" == 1 && "$(grep -cE -- "$_tg_pat" "$INNGEST_WF")" == 0 ]] || _tg_ok=0
 for _tg_line in 'Inngest healthy on attempt 1/3: functions=12' \
   'attempt 2/3: liveness 200 but functions registry EMPTY (cold start) — grace/retry' \
-  'expected after cutover: web scheduler QUIESCED since 1765700000 (op=quiesce-web'; do
+  'expected after cutover: web scheduler QUIESCED since 1765700000 (op=quiesce-web' \
+  'attempt 1/3: liveness hook HTTP 503 inngest unreachable: upstream connect error' \
+  'attempt 2/3: /v0/gql functions transiently unreachable but /health=200 (inngest-server serving)' \
+  'attempt 3/3: liveness probe path unavailable (HTTP 502, not a well-formed down)'; do
   [[ "$_tg_ok" == 1 ]] && grep -qE -- "$_tg_pat" <<<"$_tg_line" || _tg_ok=0
 done
+# Lines a run that reached no connector prints: a Cloudflare 530, a 000 and a 403 must never count as traffic.
+for _tg_line in 'attempt 3/3: liveness probe path unavailable (HTTP 530, not a well-formed down)' \
+  'attempt 1/3: liveness probe path unavailable (HTTP 000, not a well-formed down)' \
+  'attempt 2/3: liveness probe path unavailable (HTTP 403, not a well-formed down)'; do
+  [[ "$_tg_ok" == 1 ]] && ! grep -qE -- "$_tg_pat" <<<"$_tg_line" || _tg_ok=0
+done
 if [[ "$_tg_ok" == 1 ]]; then pass
-else fail "T4b traffic grep: the runbook's holder-verdict pattern must match scheduled-inngest-health.yml 0 times and each synthesized run-log line (pattern: ${_tg_pat:-<not extracted>})"; fi
+else fail "T4b traffic grep: the runbook's holder-verdict pattern must match scheduled-inngest-health.yml 0 times, each synthesized traffic line, and none of the 530/000/403 lines (pattern: ${_tg_pat:-<not extracted>})"; fi
+
+# The 530-only remedy's grep (in the webhook_tls_peer_absent entry) is READ from the runbook: exactly one grep -E
+# naming 530, matching the line the workflow's probe_unavailable arm prints for a 530 and 0 lines of its source.
+cases=$((cases + 1))
+_t5_pat="$(python3 - "$RUNBOOK" <<'PY' 2>/dev/null
+import re, sys
+pats = [p for p in re.findall(r"grep -E '([^'\n]+)'", open(sys.argv[1]).read()) if '530' in p]
+assert len(pats) == 1, f"expected exactly one grep -E naming 530, got {len(pats)}"
+print(pats[0])
+PY
+)"
+if [[ -n "$_t5_pat" && -s "$INNGEST_WF" && "$(grep -cE -- "$_t5_pat" "$INNGEST_WF")" == 0 ]] \
+  && grep -qE -- "$_t5_pat" <<<'attempt 3/3: liveness probe path unavailable (HTTP 530, not a well-formed down) — deploy-race window' \
+  && ! grep -qE -- "$_t5_pat" <<<'attempt 3/3: liveness probe path unavailable (HTTP 502, not a well-formed down)'; then pass
+else fail "T4b 530 grep: the runbook's 530-only remedy grep must match the workflow's 530 result line, not a 502, and 0 source lines (pattern: ${_t5_pat:-<not extracted>})"; fi
 
 # T5 (#13782 PR 2 D4): the bastion connector render carries the trust anchor, b64, root:root 0644, never deferred, and
 # ONLY inside the connector block (the off-render stays byte-identical); bastion.tf feeds it "" while off.
@@ -1993,9 +2017,9 @@ else fail "T3o: shim refusals recorded: $(cat "$SBX/shim-refusals.log")"; fi
 # (123) and its 5 disarm mutants (128), the second-LOG_TAG= markers mutant (129), Guard 2b's pa16 (heading renamed),
 # pa17 (anchor on a fenced comment) and mh2 (heredoc emptied) (132), pah renamed mh1. 139 after escalated review 2:
 # T3n-B's ksign, pk1 and big fixtures (135) and its mbse mutant (top-level set -e deleted, 136), Guard 2's run-time
-# tag/marker binding row (137), Guard 2b's pa18 (heading inside an HTML comment, 138) and the traffic grep row (139).
+# tag/marker binding row (137), Guard 2b's pa18 (heading inside an HTML comment, 138) and the traffic grep row (139). #14073 review round 6: +1, the 530-only remedy grep row (140).
 # Keep the FLOOR line free of a semicolon (guard-vacuity-floor).
-FLOOR=139
+FLOOR=140
 if [[ "$cases" -lt "$FLOOR" ]]; then
   printf '[FATAL] webhook-tls.test.sh anti-vacuity floor: only %d cases ran (floor %d)\n' "$cases" "$FLOOR" >&2
   exit 1

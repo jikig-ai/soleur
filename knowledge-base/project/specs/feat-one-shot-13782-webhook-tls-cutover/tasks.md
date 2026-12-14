@@ -80,7 +80,10 @@ The rulings live in `decision-challenges.md` (D1-D16, CPO, user-challenges). Run
   - `#N`;
   - a first line naming both production mutations;
   - no tweet, no highlight labels;
-  - no `[skip-web-platform-apply]`.
+  - no `[skip-web-platform-apply]`;
+  - BLOCKING before ready: re-cut `revert-13782-cutover-partial` as one commit on the final head (re-run the §5.5
+    battery), push with `--force-with-lease`, and record its SHA, parent and results in the PR body (ADR-346 Rollback
+    says the body carries them).
 - [ ] 6.2 Post-merge, automatic:
   - the verify-step `ok:` lines (AC10);
   - release witness AC10a;
