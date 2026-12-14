@@ -1171,12 +1171,8 @@ const linePinCount = (raw: string, line: string) => {
   const stripped = lineCountIn(step3Of(stripComments(raw)), line);
   return stripped === lineCountIn(step3Of(raw), line) ? stripped : -1;
 };
-// A substring anywhere in the file (a clause inside a long line outside Step 3).
+// Occurrences of a substring in a text.
 const substrCountIn = (text: string, sub: string) => text.split(sub).length - 1;
-const substrPinCount = (raw: string, sub: string) => {
-  const stripped = substrCountIn(stripComments(raw), sub);
-  return stripped === substrCountIn(raw, sub) ? stripped : -1;
-};
 // The labels of an item's clause bullets, in order, from its lead line to the next item or heading.
 // Any other line (a blank, a paragraph) shows up as `<line>`, so a reversal paragraph after the last
 // clause is visible; only the trailing blank lines at the end of the file are dropped.
