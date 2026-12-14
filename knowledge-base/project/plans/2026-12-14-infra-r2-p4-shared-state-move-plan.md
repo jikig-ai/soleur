@@ -602,7 +602,7 @@ on which the owner is reachable for the whole window.
 The steps in `### Cutover sequence`, each with its hold or Class R read. Phase C starts only after Phase A and
 B are pushed, reviewed and green except the two expected checks. Before Phase C the plan is archived in the PR
 (wg-kb-artifacts-archived-in-pr) and the branch is frozen: from P5 on, `Checked:` results go only to #13199
-progress comments and the PR body, never into a commit, because a push resets the queue entry and the cut.
+progress comments and the PR body, never into a commit, because a push resets the queue entry and the cut. The archive is one pure-move commit pushed before P5; at the step 9.1 arm soleur:ship reads the archived plan and rulings file, its Phase 6.45 adds no commit, and `<head_sha>` is the P5 head that every step 8 check ran against (CTO ruling 2026-12-14).
 
 
 ## Files to Edit

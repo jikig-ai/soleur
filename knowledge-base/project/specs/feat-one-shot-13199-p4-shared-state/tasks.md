@@ -52,7 +52,7 @@ are operator-minted (ADR-130).
 ## 4. Cutover (plan Phase C; holds and Class R only)
 
 - [x] 4.1 P0-P3: precondition and latch, pre-create GET, bootstrap (hold), readback and posture reads, P2 reads and pins, T+30 issue.
-- [ ] 4.2 Archive the plan in the PR and freeze the branch; from here `Checked:` results go to progress comments and the PR body only. P5: ready (no arming), required checks green except the two named Tier-A checks.
+- [ ] 4.2 Archive the plan in the PR and freeze the branch; at the step 9.1 arm soleur:ship reads the archived plan (`hold-gate-eval.sh --plan <archived path>`) and the archived decision-challenges.md, and Phase 6.45 must find nothing to move; from here `Checked:` results go to progress comments and the PR body only. P5: ready (no arming), required checks green except the two named Tier-A checks.
 - [ ] 4.3 Fence day steps 0-10 per `### Cutover sequence`, with a progress comment after each step (regex fields only).
 - [ ] 4.3a Before the arm hold: the release-rollback read (CTO P4-26); the Soleur token-row quotes and the step 6 scope probe (CTO P4-23); the LUKS Doppler metadata reads at P2 and step 0 and the never-apply LUKS rule on every plan output (CTO P4-22).
 - [ ] 4.4 Receipt on #13199; fill the T+30 issue date and read it back (the date literal once, `grep -c '<receipt'` prints 0); re-dispatch census (workflow names at main HEAD); re-run listed dispatchers. (Rebase notes on the step-0 PR list go out at step 9.7, after `enable-staged`.)
