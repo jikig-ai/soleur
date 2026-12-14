@@ -149,7 +149,19 @@ Terraform group commits (in order), all after the last azure commit `81fcf7b6a2`
   - the Glob dry-run counts;
   - the byte-identity proof;
   - a note that `licenses/MPL-2.0.txt` is verbatim (sha-tested).
-- [ ] 8.2 Comment on #14084: microsoft/azure-skills onboarded as `azure`; MicrosoftDocs/agent-skills stays deferred. Confirm it is still OPEN.
-- [ ] 8.3 File a dated tracking issue, due about 2027-01-10, for the blocked rate and azure diff size over four weekly syncs.
-- [ ] 8.4 Comment on #14094 that blocking per-provider REVIEW pins and the HIGH-RISK line-set re-audit are deferred to it (CTO C3, C8). Say whether the sync workflow renders the report's `review` array into the PR body.
-- [ ] 8.5 Render the `decision-challenges.md` taste and user-challenge rows into the PR body and an `action-required` issue.
+- [x] 8.2 Comment on #14084: microsoft/azure-skills onboarded as `azure`; MicrosoftDocs/agent-skills stays deferred. Confirm it is still OPEN.
+- [x] 8.3 Folded into #14151 (the four-sync measurement, due about 2027-01-10) instead of a separate issue.
+- [x] 8.4 Comment on #14094 that blocking per-provider REVIEW pins and the HIGH-RISK line-set re-audit are deferred to it (CTO C3, C8). Say whether the sync workflow renders the report's `review` array into the PR body.
+- [x] 8.5 Render the `decision-challenges.md` taste and user-challenge rows into the PR body and an `action-required` issue.
+
+## 9. Post-cap residuals (documented in place)
+
+The escalation cap (2) was reached; the capped verification seat over `397ee1958d..96b16ec541` found six P3s. ADR-267's post-cap rule says file them, never fix them in this PR; the filing gate refused the issue as inside the inline threshold, and no `hr`/`wg` rule id mandates the filing, so they are recorded here (`wg-when-deferring-a-capability-create-a`) and in the PR body:
+
+1. Item 5's allowed-reads list does not include the tracked-file read it allows separately; `git ls-files -s` checks the index, so uncommitted local values pass. Fix: list it, conditioned on `git diff --quiet -- <file>`.
+2. `tar_duplicate_entry`, `resolved path escapes stageDir` and `non_utf8_content` messages in `sync-providers.mjs` print names without `quoteTarName` (they can hold U+061C, U+200B-200F, U+2060-2064, U+FEFF).
+3. A missing `main.tfvars.json` makes the 6(h) rewrite exit 0 (perl warns, exits 0). Fix: start with `[ -f INFRA_DIR/main.tfvars.json ]`.
+4. The remote-script carve-out routes package-manager installs to install rules that do not cover a new unlocked dependency added on an upstream instruction.
+5. Every new router shell command should get a run test under `gitFixtureEnv`, including a non-repo row.
+6. The content-strategy P3 row says playbook commands or templates are shown before they run; the router shows code only for templates fetched on an upstream instruction plus a few named commands.
+
