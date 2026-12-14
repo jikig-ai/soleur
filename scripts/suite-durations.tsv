@@ -727,7 +727,7 @@ scripts/web-fresh-boot-zot-8651	606	measured
 scripts/web-host-escrow-preflight	960	measured
 scripts/web2-luks-live-6931	27180	measured
 scripts/web2-plugin-seed-8743	225	measured
-scripts/workflow-consumer-suites	446647	estimate
+scripts/workflow-consumer-suites	221562	estimate
 scripts/workspaces-plaintext-hold-9348	2084	measured
 scripts/zot-fill-rate-probe	3568	measured
 scripts/zot-fill-rate-standing-wiring	122774	measured
