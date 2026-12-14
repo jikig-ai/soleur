@@ -600,25 +600,29 @@ else
   fail "S28a (rc=$RC out=$(printf '%s' "$OUT" | grep -E 'flagged|leg-predicted' | tr '\n' ';'))"
 fi
 
-# S28b: hostile GROUP_SHAPE ($ns, $g, $nl) rejected before awk; no eval; falls back to packable
+# S28b: hostile GROUP_SHAPE/LEG_PREDICTED ($ns, $g, $nl) rejected before awk;
+# 2bad tests numeric $a4 (awk coerces "2bad"+0 == 2, suppressing light if unvalidated);
+# LEG_PREDICTED light;evil tests $g charset (would emit into findings if unvalidated).
 WATCH_GEN="$MOCKD/fake-gen-b.py"
 assert_fixture_dir "$WATCH_GEN"
 cat > "$WATCH_GEN" <<'PYEOF'
 import os
 m = os.environ["MOCKD"]
 print(f"GROUP_SHAPE light a[$(touch${{IFS}}{m}/pwned)] 2")
-print("GROUP_SHAPE light;evil 1 2")
-print("GROUP_SHAPE light 1 badnl")
+print("GROUP_SHAPE light 1 2bad")
+print("LEG_PREDICTED light;evil 1 900000")
+print("LEG_PREDICTED light;evil 2 100000")
 print("LEG_PREDICTED light 1 900000")
 print("LEG_PREDICTED light 2 100000")
 PYEOF
 run --dry-run
 unset WATCH_GEN
 if [[ "$RC" -eq 0 && ! -e "$MOCKD/pwned" \
-   && "$OUT" == *'leg-predicted light max=900000ms mean=500000ms'* ]]; then
-  pass "S28b hostile GROUP_SHAPE (\$ns/\$g/\$nl) dropped safely (no eval) and falls back to packable"
+   && "$OUT" == *'leg-predicted light max=900000ms mean=500000ms'* \
+   && "$OUT" != *'evil'* ]]; then
+  pass "S28b hostile GROUP_SHAPE/LEG_PREDICTED (\$ns/\$g/\$nl) dropped safely (no eval) and falls back to packable"
 else
-  fail "S28b (rc=$RC pwned=$(test -e "$MOCKD/pwned" && echo yes || echo no))"
+  fail "S28b (rc=$RC pwned=$(test -e "$MOCKD/pwned" && echo yes || echo no) out=$(printf '%s' "$OUT" | grep -E 'flagged|leg-predicted' | tr '\n' ';'))"
 fi
 
 # S28c: non-canonical must-PASS — packable multi-digit 10-on-2 with ratio 1.25 <= 1.30 stays silent

@@ -221,7 +221,7 @@ def median(xs):
 
 
 def list_run_artifacts(run_id):
-    """Every artifact of RUN_ID as [{id, name}], across ALL pages.
+    """Every artifact of RUN_ID as [{id, name, expired}], across ALL pages.
 
     `per_page=100` alone truncates at the first page — a >100-artifact run
     silently drops entries, and a truncated page reads identically to a leg

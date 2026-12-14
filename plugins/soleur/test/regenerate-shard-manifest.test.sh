@@ -2130,21 +2130,27 @@ if FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --runs 2 \
 else
   check fail "Z10f: all-excluded/expired skip failed: $(cat "$FZ10/ex-err.txt")"
 fi
+: > "$FZ10/calls.log"
 if ! FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --run 4241 \
      --registered-file "$FZ10/registered.txt" \
      --manifest "$FZ10/sr-m.tsv" --durations-out "$FZ10/sr-d.tsv" \
      > /dev/null 2> "$FZ10/sr1-err.txt" \
+   && grep -q 'has no .* artifacts' "$FZ10/sr1-err.txt" \
    && ! FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --run 4246 \
      --registered-file "$FZ10/registered.txt" \
      --manifest "$FZ10/sr-m.tsv" --durations-out "$FZ10/sr-d.tsv" \
      > /dev/null 2> "$FZ10/sr2-err.txt" \
+   && grep -q 'yielded zero usable timings' "$FZ10/sr2-err.txt" \
+   && : > "$FZ10/calls.log" \
    && ! FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --run 4247 \
      --registered-file "$FZ10/registered.txt" \
      --manifest "$FZ10/sr-m.tsv" --durations-out "$FZ10/sr-d.tsv" \
-     > /dev/null 2> "$FZ10/sr3-err.txt"; then
-  check pass "Z10f: explicit --run <id> fails closed on artifact-less (4241), all-excluded (4246), and expired (4247)"
+     > /dev/null 2> "$FZ10/sr3-err.txt" \
+   && grep -q 'expired' "$FZ10/sr3-err.txt" \
+   && ! grep -q 'artifacts/9107/zip' "$FZ10/calls.log"; then
+  check pass "Z10f: explicit --run <id> fails closed with exact reason on artifact-less (4241), all-excluded (4246), and expired (4247)"
 else
-  check fail "Z10f: explicit --run <id> did not fail closed on empty/excluded/expired"
+  check fail "Z10f: explicit --run <id> did not fail closed with exact reasons: $(cat "$FZ10/sr1-err.txt" "$FZ10/sr2-err.txt" "$FZ10/sr3-err.txt")"
 fi
 
 # Z10g: committed --runs 2 --write over an all-empty pool refuses (Guard 1 Mutation #3)
