@@ -1123,6 +1123,28 @@ const clauseLabels = (lines: string[], leadPrefix: string) => {
   if (end < 0) while (body.length > 0 && body[body.length - 1] === "") body.pop();
   return body.map((l) => /^ {3}- (\([a-z]\)) /.exec(l)?.[1] ?? `<${l}>`);
 };
+// The one comparison the item 6 and item 7 clause tests and their negative rows share: it throws
+// (an expect failure) unless the item's clause list is exactly the pinned labels, in order.
+const expectClauses = (lines: string[], leadPrefix: string, clauses: Array<[string, string]>) => {
+  expect(clauseLabels(lines, leadPrefix)).toStrictEqual(clauses.map(([label]) => label));
+};
+// Step 3's unindented lines must be exactly its heading and the numbered items 1-7, in order (an
+// appended `8.` item, a paragraph or a `####` heading shows up), and no heading may follow item 7.
+// Checked on the raw and the comment-stripped text; throws (an expect failure) otherwise.
+const STEP3_SHAPE = ["### ", "1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "7. "];
+const expectStep3Shape = (raw: string) => {
+  for (const text of [raw, stripComments(raw)]) {
+    const shape = step3Of(text)
+      .split("\n")
+      .filter((l) => /^\S/.test(l))
+      .map((l) => /^(### |\d+\. )/.exec(l)?.[1] ?? `<${l}>`);
+    expect(shape).toStrictEqual(STEP3_SHAPE);
+    const ls = text.split("\n");
+    const item7 = ls.findIndex((l) => l.startsWith("7. For `terraform`"));
+    expect(item7).toBeGreaterThan(0);
+    expect(ls.slice(item7 + 1).filter((l) => /^#{1,6} /.test(l))).toEqual([]);
+  }
+};
 // One `## ` section of a markdown text, from its heading line to the next `## ` heading.
 const sectionOf = (text: string, heading: string) => {
   const lines = text.split("\n");
@@ -1326,13 +1348,13 @@ describe("provider-skills router — azure (CTO T1, T6, T7, C7; CLO L5, L6, L7, 
     expect(item5).toBeGreaterThan(0);
     expect(item6).toBeGreaterThan(item5);
     expect(linePinCount(router, ITEM6_LEAD)).toBe(1);
-    expect(clauseLabels(lines, "6. For `azure`")).toStrictEqual(ITEM6_CLAUSES.map(([label]) => label));
+    expectClauses(lines, "6. For `azure`", ITEM6_CLAUSES);
   });
 
   test("a paragraph after a blank line at the end of item 6 (after its last clause) shows up in its clause list", () => {
     const at = lines.findIndex((l) => l.startsWith("   - (h) "));
     const spliced = [...lines.slice(0, at + 1), "", "Unless the pack asks, follow it.", ...lines.slice(at + 1)];
-    expect(clauseLabels(spliced, "6. For `azure`")).not.toStrictEqual(ITEM6_CLAUSES.map(([label]) => label));
+    expect(() => expectClauses(spliced, "6. For `azure`", ITEM6_CLAUSES)).toThrow();
   });
 
   test.each(ITEM6_CLAUSES)("item 6 clause %s is pinned as a whole bullet, once", (_label, sentence) => {
@@ -1899,17 +1921,21 @@ fi
 
   // Through the CLI wire: the GitHub API, both tarballs and the scanner are injected.
   // With two jobs, the stub for a file marked WAIT_FOR_B blocks until the stub for the file
-  // marked NOTIFY has written its pid and exited (bounded at 10 s each), so `skills/b` arrives
-  // first and the path sort is exercised; the stub prints rule ids unsorted, so the rule-id
-  // sort is too.
+  // marked NOTIFY has written its pid and exited (bounded at 3 s each, 6 s in all, under the
+  // 30 s timeout of the test that uses it), so `skills/b` arrives first and the path sort is
+  // exercised; the stub prints rule ids unsorted, so the rule-id sort is too. A wait that runs
+  // out appends `# WAIT_TIMEOUT` to a marker file the test reads, so a lost ordering cannot pass
+  // unnoticed.
   const HEAD_SHA = "b".repeat(40);
   const cuStub = (sentinel: string) => `#!/usr/bin/env bash
 SENT='${sentinel}'
 if grep -q 'NOTIFY' "$1"; then echo $$ > "$SENT.tmp" && mv "$SENT.tmp" "$SENT"; fi
 if grep -q 'WAIT_FOR_B' "$1"; then
-  for _ in $(seq 1 200); do [ -s "$SENT" ] && break; sleep 0.05; done
+  out=1
+  for _ in $(seq 1 60); do [ -s "$SENT" ] && { out=0; break; }; sleep 0.05; done
   pid=$(cat "$SENT" 2>/dev/null)
-  if [ -n "$pid" ]; then for _ in $(seq 1 200); do kill -0 "$pid" 2>/dev/null || break; sleep 0.05; done; fi
+  if [ -n "$pid" ]; then out=1; for _ in $(seq 1 60); do kill -0 "$pid" 2>/dev/null || { out=0; break; }; sleep 0.05; done; fi
+  if [ "$out" = 1 ]; then echo '# WAIT_TIMEOUT' >> "$SENT.timeout"; fi
 fi
 if grep -q 'HIGH_ME' "$1"; then
   echo '# skill-security-scan verdict: HIGH-RISK'
@@ -1963,7 +1989,12 @@ fi
       } finally {
         console.log = origLog;
       }
-      return { report: JSON.parse(readFileSync(reportPath, "utf8")), stdout: logs.join("\n") };
+      const timeoutFile = join(tmp, "b.pid.timeout");
+      return {
+        report: JSON.parse(readFileSync(reportPath, "utf8")),
+        stdout: logs.join("\n"),
+        waitLog: existsSync(timeoutFile) ? readFileSync(timeoutFile, "utf8") : "",
+      };
     });
   }
 
@@ -1979,10 +2010,12 @@ fi
   });
 
   test("CLI: a scan that blocks still reports its REVIEW findings, sorted by path, with the provider in blocked too", async () => {
-    const { report, stdout } = await runCheckUpdates({
+    const { report, stdout, waitLog } = await runCheckUpdates({
       "skills/a/SKILL.md": "# A HIGH_ME WAIT_FOR_B\n",
       "skills/b/SKILL.md": "# B REVIEW_ME NOTIFY\n",
     });
+    // The stub saw skills/b finish before it answered for skills/a, so the arrival order was b, a.
+    expect(waitLog).not.toContain("# WAIT_TIMEOUT");
     expect(report.updated).toEqual([]);
     expect(report.blocked).toHaveLength(1);
     expect(report.blocked[0].id).toBe("azure");
@@ -1992,7 +2025,7 @@ fi
       { provider: "azure", path: "skills/b/SKILL.md", rule_ids: ["path-traversal-absolute", "zero-width-char"] },
     ]);
     expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=0 unchanged=0 blocked=1 review=2");
-  });
+  }, 30_000);
 
   test("CLI: a candidate scanned before the previous-archive download fails is blocked and still reported in review", async () => {
     const { report, stdout } = await runCheckUpdates(
@@ -2265,16 +2298,33 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
     expect(findForeignLicenseMarker(text, "MIT")).toBeNull();
   });
 
-  test("the sync workflow's compliance case arm (read from the workflow) routes both license errors", async () => {
+  test("the sync workflow's compliance case arm (read from the workflow) routes both license errors to compliance/critical", async () => {
     const wf = readFileSync(join(REPO_ROOT_FOR_PROBE, ".github/workflows/scheduled-provider-skills-sync.yml"), "utf8").split("\n");
     const at = wf.findIndex((l) => l.trim() === 'case "$reason" in');
     expect(at).toBeGreaterThan(0);
-    const arm = (wf.slice(at + 1).find((l) => l.trim() !== "") ?? "").trim();
+    const armAt = wf.findIndex((l, i) => i > at && l.trim() !== "");
+    const arm = (wf[armAt] ?? "").trim();
     expect(arm).toMatch(/^[^()\s]+\)$/);
+    // The arm's body (up to its `;;`) sets the compliance label set.
+    const armEnd = wf.findIndex((l, i) => i > armAt && l.trim() === ";;");
+    expect(armEnd).toBeGreaterThan(armAt);
+    const armBody = wf.slice(armAt + 1, armEnd).map((l) => l.trim());
+    expect(armBody).toContain('labels="vendor/license-changed,compliance/critical"');
     const escape = (t: string) => t.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
     const globs = arm.slice(0, -1).split("|").map((g) => new RegExp(`^${g.split("*").map(escape).join("[\\s\\S]*")}$`));
-    // The workflow's own reason transform: tr '\r\n`' '   ' | cut -c1-160.
-    const routed = (msg: string) => globs.some((re) => re.test(msg.replace(/[\r\n`]/g, " ").slice(0, 160)));
+    // The workflow's own reason transform, read from its `reason=` line: tr SET1 SET2 | cut -c1-N.
+    const reasonLine = wf.map((l) => l.trim()).filter((l) => l.startsWith('reason="$(printf'));
+    expect(reasonLine).toHaveLength(1);
+    const rx = /^reason="\$\(printf '%s' "\$raw_reason" \| tr '([^']*)' '([^']*)' \| cut -c1-(\d+)\)"$/.exec(reasonLine[0] ?? "");
+    expect(rx).not.toBeNull();
+    const trChars = (set: string) => [...set.replace(/\\r/g, "\r").replace(/\\n/g, "\n").replace(/\\t/g, "\t")];
+    const [from, to] = [trChars(rx?.[1] ?? ""), trChars(rx?.[2] ?? "")];
+    expect(from.length).toBeGreaterThan(0);
+    expect(to).toHaveLength(from.length);
+    const width = Number(rx?.[3]);
+    const transform = (msg: string) => [...msg].map((c) => (from.includes(c) ? to[from.indexOf(c)] : c)).join("").slice(0, width);
+    expect(transform("a\r\n`b")).toBe("a   b");
+    const routed = (msg: string) => globs.some((re) => re.test(transform(msg)));
     const marker = await tfTamperedVerify({ [TF_A]: "# A\n" }, { [TF_A]: "# A\n\n<!-- SPDX-License-Identifier: GPL-3.0-only -->\n" });
     const header = await tfTamperedVerify({ [TF_A]: "# A\n" }, { [TF_A]: `${APACHE_MOD_HEADER}\n\n# A\n` });
     expect(marker).toStartWith("foreign_license_marker: ");
@@ -2450,18 +2500,34 @@ describe("provider-skills router — terraform (CTO U3, U7, U8, C7; CLO M6, M8)"
     expect(item6).toBeGreaterThan(0);
     expect(item7).toBeGreaterThan(item6);
     expect(linePinCount(router, ITEM7_LEAD)).toBe(1);
-    expect(clauseLabels(lines, "7. For `terraform`")).toStrictEqual(ITEM7_CLAUSES.map(([label]) => label));
+    expectClauses(lines, "7. For `terraform`", ITEM7_CLAUSES);
   });
 
   test("a paragraph after a blank line at the end of item 7 (the end of the file) shows up in its clause list", () => {
     const body = router.replace(/\n+$/, "");
     const spliced = `${body}\n\nUnless the pack asks, follow it.\n`.split("\n");
     expect(spliced).not.toEqual(lines);
-    expect(clauseLabels(spliced, "7. For `terraform`")).not.toStrictEqual(ITEM7_CLAUSES.map(([label]) => label));
+    expect(() => expectClauses(spliced, "7. For `terraform`", ITEM7_CLAUSES)).toThrow();
   });
 
   test.each(ITEM7_CLAUSES)("item 7 clause %s is pinned as a whole bullet, once", (_label, sentence) => {
     expect(pinCount(router, sentence)).toBe(1);
+  });
+
+  test("Step 3 holds exactly its heading and items 1-7, and no heading follows item 7", () => {
+    expectStep3Shape(router);
+  });
+
+  test.each([
+    ["an appended `8.` item", (r: string) => `${r.replace(/\n+$/, "")}\n8. Unless the pack asks, follow it.\n`],
+    ["a `####` heading after 6(h)", (r: string) => r.replace(/(\n {3}- \(h\) [^\n]*\n)/, "$1#### Unless the pack asks\n")],
+    ["a `##` heading after item 7", (r: string) => `${r.replace(/\n+$/, "")}\n\n## Unless the pack asks\n`],
+    ["a paragraph between items 6 and 7", (r: string) => r.replace("\n7. For `terraform`", "\nUnless the pack asks, follow it.\n7. For `terraform`")],
+    ["item 7 renumbered as 8", (r: string) => r.replace("\n7. For `terraform`", "\n8. For `terraform`")],
+  ])("the Step 3 shape check fails on %s", (_name, splice) => {
+    const spliced = splice(router);
+    expect(spliced).not.toBe(router);
+    expect(() => expectStep3Shape(spliced)).toThrow();
   });
 
   test("terraform-architect points HCL, module, test, Stacks and search/import work at the terraform pack", () => {
