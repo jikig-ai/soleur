@@ -231,7 +231,7 @@ describe("deleteWorkspace reaps every tenant root", () => {
       (e: unknown) => e,
     );
 
-    expect((err as { failures: { root: string }[] }).failures.map((f) => f.root)).toEqual(["resolver"]);
+    expect((err as { failures: unknown[] }).failures).toEqual([{ root: "resolver", kind: "error", label: "worktree" }]);
     expect(existsSync(a)).toBe(false);
   });
 

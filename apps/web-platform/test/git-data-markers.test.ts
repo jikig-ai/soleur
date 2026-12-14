@@ -118,6 +118,19 @@ describe("erasure of the markers (CLO L1)", () => {
     expect(hasGitDataMarker("backup-pending", WS2, ALICE)).toBe(true);
   });
 
+  it("a faulted WORKSPACES_ROOT does not stop the marker removal under a valid WORKTREE_ROOT; only that fault is on record", async () => {
+    writeGitDataMarker("backup-pending", WS, ALICE);
+    vi.stubEnv("WORKSPACES_ROOT", "rel");
+    const err = await deleteWorkspace(WS).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect((err as { failures: unknown[] }).failures).toEqual([
+      { root: "resolver", kind: "error", label: "workspaces" },
+    ]);
+    expect(existsSync(join(gitDataMarkerRoot(), WS))).toBe(false);
+  });
+
   it("removeUserGitDataMarkers(user) removes that user's markers in EVERY workspace on this host, and only theirs", () => {
     writeGitDataMarker("overlay-pending", WS, ALICE);
     writeGitDataMarker("backup-pending", WS2, ALICE);

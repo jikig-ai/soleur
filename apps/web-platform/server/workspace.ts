@@ -588,14 +588,18 @@ async function reapWorkspace(id: string, opts: { tenantArtifacts: boolean }): Pr
 
   // (#13891, CTO V1, CLO L1) The workspace's host-only git-data markers (`<raw WORKTREE_ROOT>/.soleur-markers/<id>`):
   // per-user, pseudonymous file names, erased with the workspace. Not a reap unit (it is not a tree and has no
-  // move-aside); a failure is still recorded, path-free, under the worktree label. The markers live under the same raw
-  // WORKTREE_ROOT, so when that root already failed to resolve the fault is on record once (resolver/worktree) and a
-  // second, same-cause failure would only inflate the count.
-  if (!worktreeRootFault) {
-    try {
-      removeWorkspaceGitDataMarkers(id);
-    } catch (err) {
+  // move-aside); a failure is still recorded, path-free, under the worktree label. The removal is ALWAYS attempted (a
+  // worktree root that fails canonicalization, or resolves to `/` through a symlink, can still hold removable markers
+  // under the raw path); only the failure RECORD is dropped when the worktree root already faulted, since that fault is
+  // on record once (resolver/worktree) and a second, same-cause entry would only inflate the count. A recorded marker
+  // failure counts as its own reap target, so the message never reads "N of M" with N > M.
+  let markerFailureRecorded = 0;
+  try {
+    removeWorkspaceGitDataMarkers(id);
+  } catch (err) {
+    if (!worktreeRootFault) {
       fail("worktree", "error", err, "worktree");
+      markerFailureRecorded = 1;
     }
   }
 
@@ -616,7 +620,7 @@ async function reapWorkspace(id: string, opts: { tenantArtifacts: boolean }): Pr
   }
 
   if (failures.length > 0) {
-    throw new WorkspaceReapError(failures, errors, units.length + resolverFaults);
+    throw new WorkspaceReapError(failures, errors, units.length + resolverFaults + markerFailureRecorded);
   }
 }
 
