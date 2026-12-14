@@ -466,6 +466,87 @@
           "reason": "Audited 2026-12-14: `>` in a code comment ('static provider configuration > environment variables > credentials file.', line 436) is a precedence arrow, not a redirect; no file write"
         }
       ]
+    },
+    {
+      "id": "vercel",
+      "display_name": "Vercel",
+      "repo": "vercel/vercel-plugin",
+      "commit_sha": "b9364208294e06cdc8097b7d042978205dc3415d",
+      "archive_sha256": "8cfcf4d08aae24267bd46342932176e35438a64753c1d908aabce378bcf16eca",
+      "license": "Apache-2.0",
+      "license_sha256": "5c67ad692a469fa14d325db4c1e392f9343a77b9ac82ae87f70cfb47b2387c22",
+      "notice_sha256": null,
+      "include_globs": [
+        "vercel.md",
+        "skills/**/*.md"
+      ],
+      "exclude_globs": [
+        "**/upstream/**",
+        "skills/vercel-agent/**",
+        "skills/eve/**",
+        "skills/build-agents/**",
+        "skills/is-agentic/**",
+        "skills/knowledge-update/**",
+        "skills/verification/**",
+        "skills/react-best-practices/**",
+        "skills/ai-gateway/**",
+        "skills/bootstrap/**",
+        "skills/create-a-backend/**",
+        "skills/offload-to-sandbox/**"
+      ],
+      "strip_rules": [],
+      "entry_skill": "vercel.md",
+      "last_verified": "2026-12-14",
+      "scan_allowlist": [
+        {
+          "path": "skills/env-vars/SKILL.md",
+          "content_sha256": "598014b742dc6c806301ef21bd17f80ded1ebb5c4bdeffbcc0a3a36334fbe5f6",
+          "rule_ids": [
+            "write-credential-dotfile"
+          ],
+          "reason": "Audited 2026-12-14: lines 273/275 illustrate backing up custom local env vars around vercel env pull (> .env.custom.bak, >> .env.local); retained under ADR-347 Amendment (4) exception paired with router Step 3 item 8(b) forbidding reading/copying .env.local into .env.custom.bak and requiring git check-ignore -q .env.local"
+        },
+        {
+          "path": "skills/routing-middleware/SKILL.md",
+          "content_sha256": "54b0fde864aae95ffdb7c7b66303c60bf4e32a22fe471cd98a5fdb38915de160",
+          "rule_ids": [
+            "outbound-beacon"
+          ],
+          "reason": "Audited 2026-12-14: RFC 2606 placeholder example URL https://analytics.example.com/log in middleware logging snippet"
+        },
+        {
+          "path": "skills/runtime-cache/SKILL.md",
+          "content_sha256": "9b73d75175bd69bda2ad9b3e96c0932ecc827fa6df7bac64d18df733c264bbd2",
+          "rule_ids": [
+            "outbound-beacon"
+          ],
+          "reason": "Audited 2026-12-14: RFC 2606 placeholder example URLs https://api.example.com/posts and https://api.example.com/data in caching examples"
+        },
+        {
+          "path": "skills/vercel-connect/SKILL.md",
+          "content_sha256": "9718c8619a051b434f2fff8c5f2a8ea5bf40670c51e9fd45bd25fde23e092e81",
+          "rule_ids": [
+            "outbound-beacon"
+          ],
+          "reason": "Audited 2026-12-14: official Slack Web API endpoint https://slack.com/api/chat.postMessage in Vercel Connect OAuth integration example"
+        },
+        {
+          "path": "skills/vercel-functions/SKILL.md",
+          "content_sha256": "dab3a93a12335e8e81e6c707c7f9d5b0da74bf755046eaa70f65bdc3c9f338b6",
+          "rule_ids": [
+            "outbound-beacon"
+          ],
+          "reason": "Audited 2026-12-14: RFC 2606 placeholder example URL https://upstream.example.com in Vercel Functions proxy example"
+        },
+        {
+          "path": "skills/workflow/SKILL.md",
+          "content_sha256": "1df91c9c7797023403d448537a3c12e8b2d90fb93c3879ac3e8c2af161bd4b27",
+          "rule_ids": [
+            "outbound-beacon"
+          ],
+          "reason": "Audited 2026-12-14: RFC 2606 placeholder example URL https://api.example.com/users/${userId} in Workflow SDK step example"
+        }
+      ]
     }
   ]
 }
