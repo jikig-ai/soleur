@@ -31,8 +31,8 @@ const [lockPath, hydratorPath] = process.argv.slice(2);
 const { validateLockfile } = await import(pathToFileURL(hydratorPath).href);
 const lock = validateLockfile(JSON.parse(readFileSync(lockPath, "utf8")));
 const ids = lock.providers.map((p) => p.id);
-if (!ids.includes("cloudflare") || !ids.includes("aws-core") || !ids.includes("google-cloud")) {
-  throw new Error(`expected cloudflare, aws-core and google-cloud in providers.lock.json, got: ${ids.join(",")}`);
+if (!ids.includes("cloudflare") || !ids.includes("aws-core") || !ids.includes("google-cloud") || !ids.includes("azure") || !ids.includes("terraform")) {
+  throw new Error(`expected cloudflare, aws-core, google-cloud, azure and terraform in providers.lock.json, got: ${ids.join(",")}`);
 }
 EOF
 

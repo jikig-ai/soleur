@@ -27,9 +27,11 @@ Third-party provider skill documentation packs referenced in
 `plugins/soleur/providers.lock.json` and hydrated outside this repository at
 runtime or image-build time (such as upstream Apache-2.0 documentation from
 Cloudflare and Amazon Web Services) are NOT relicensed under Business Source
-License 1.1; each hydrated pack remains governed exclusively by its own
-upstream permissive license (`LICENSE` — and `NOTICE`, where provided upstream —
-preserved verbatim inside each hydrated pack). See `plugins/soleur/NOTICE`.
+License 1.1. Each hydrated pack remains governed exclusively by its own
+upstream open-source license, whether permissive or, for an MPL-2.0 pack, the
+Mozilla Public License 2.0, which continues to apply file by file; its
+`LICENSE` (and `NOTICE`, where provided upstream) is preserved verbatim inside
+each hydrated pack. See `plugins/soleur/NOTICE`.
 
 Notice
 
