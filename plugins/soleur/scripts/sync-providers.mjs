@@ -113,8 +113,10 @@ export const AZURE_REPORTING_ISSUES_RULE = "azure-reporting-issues-sections";
  * Threat model: an upstream rewording, not deliberate obfuscation. Out of
  * contract, and not detected: a feedback link on another host or a short link
  * whose name lacks "feedback", other repos and orgs, markup, punctuation,
- * percent-encoding or a line break inside the link, a `gh issue create` whose
- * repo flag sits more than 200 characters later or on a continuation line, and
+ * percent-encoding or a line break inside the link; for every gh arm, a
+ * continuation line (`\` newline) anywhere in the command and a gap over 200
+ * characters; in the flag-first form, an option between the repo and `create`;
+ * a `{owner}/{repo}` placeholder or a repo set through `GH_REPO=`; and
  * look-alike letters.
  */
 export const AZURE_FEEDBACK_URL_RE =
@@ -924,14 +926,18 @@ export async function downloadTarball(url, expectedSha256, opts = {}) {
 
 const BOM = "\uFEFF";
 /**
- * A first line that opens a frontmatter block: `---`, optionally followed by
- * spaces or tabs and one word (`--- `, `---yaml`). Such a block is examined
- * when it closes and fails "frontmatter does not parse" when it does not.
+ * A first line that opens a frontmatter block: `---`, then optional
+ * non-newline whitespace and at most one word that starts with a letter
+ * (`--- `, `---yaml`, `---\v`). A dash run (`----`, a markdown rule) is not an
+ * opener. Such a block is examined when it closes and fails "frontmatter does
+ * not parse" when it does not.
  */
-const FRONTMATTER_OPEN_RE = /^---[ \t]*\S*\r?$/;
-const FRONTMATTER_RE = /^---[ \t]*\S*\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/;
+const FRONTMATTER_OPEN_RE = /^---[^\S\n]*(?:[A-Za-z][\w-]*[^\S\n]*)?$/;
+const FRONTMATTER_RE = /^---[^\S\n]*(?:[A-Za-z][\w-]*[^\S\n]*)?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/;
 /** A carriage return not followed by a line feed: hides a key from per-line checks. */
 const BARE_CR_RE = /\r(?!\n)/;
+/** Line 1 starts `---` and carries a bare carriage return, which would hide the block. */
+const OPENER_BARE_CR_RE = /^---[^\n]*\r(?!\n)/;
 
 /**
  * `foreign_license_marker` prose arm (CLO M4(b), ADR-347 Amendment 2026-12-13
@@ -954,12 +960,23 @@ const SPDX_KEY_ALL_RE = /SPDX-License-Identifier\s*:/gi;
 export const SPDX_LICENSE_LINE_RE =
   /SPDX-License-Identifier\s*:\s*["']?([A-Za-z0-9.+-]+)["']?\s*(?:#.*|\*\/|-->)?\s*$/i;
 /**
- * A frontmatter line that holds a `license`, `licence`, `licenses` or
- * `licences` key: at the start of the line (after any indent and `- ` list
- * markers) or right after a flow-mapping `{` or `,`. A key named mid-sentence
- * (`description: ... the license: field`) is prose, not a key.
+ * A frontmatter line whose key is `license`, `licence`, `licenses` or
+ * `licences`, at the start of the line (after any indent and `- ` list
+ * markers). A key named mid-sentence (`description: ... the license: field`,
+ * `..., license: and notice files`) is prose, not a key. YAML explicit keys
+ * (`? license`) are out of contract.
  */
-const FRONTMATTER_LICENSE_ANY_RE = /(?:^|[{,])\s*(?:-\s+)*["']?licen[cs]es?["']?\s*:/i;
+const FRONTMATTER_LICENSE_LINE_START_RE = /^\s*(?:-\s+)*["']?licen[cs]es?["']?\s*:/i;
+/**
+ * Where a flow collection opens a value: a `{` or `[` at the start of the line
+ * (after indent and `- ` markers) or right after `: `. Only from there on are
+ * `{`, `[` and `,` key separators; a `{` inside a plain or quoted scalar is not.
+ */
+const FLOW_OPEN_RE = /^\s*(?:-\s+)*[{[]|:[^\S\n]+[{[]/;
+/** A license key inside a flow collection, after `{`, `[` or `,`. */
+const FLOW_LICENSE_KEY_RE = /[{[,]\s*["']?licen[cs]es?["']?\s*:/gi;
+/** A strictly parseable flow `license: <id>` pair, ending at `,`, `}` or `]`. */
+const FLOW_LICENSE_PAIR_RE = /^[{[,]\s*["']?licen[cs]es?["']?\s*:\s*["']?([A-Za-z0-9.+-]+)["']?\s*(?=[,}\]])/i;
 /**
  * A strictly parseable frontmatter license line (any indent, case-insensitive
  * `license`/`licence`/`licenses`/`licences` key, optionally quoted key and
@@ -968,6 +985,31 @@ const FRONTMATTER_LICENSE_ANY_RE = /(?:^|[{,])\s*(?:-\s+)*["']?licen[cs]es?["']?
  */
 export const FRONTMATTER_LICENSE_KEY_RE =
   /^\s*["']?licen[cs]es?["']?\s*:\s*["']?([A-Za-z0-9.+-]+)["']?\s*(?:#.*|-->)?\s*$/i;
+
+/**
+ * True when a frontmatter line holds a license key whose value is not
+ * `license`: a line-start key that does not parse strictly
+ * (`FRONTMATTER_LICENSE_KEY_RE`), or a key inside a flow collection whose pair
+ * does not parse strictly (`FLOW_LICENSE_PAIR_RE`).
+ *
+ * @param {string} line
+ * @param {string} license SPDX id of the pack
+ * @returns {boolean}
+ */
+function frontmatterLicenseIsForeign(line, license) {
+  if (FRONTMATTER_LICENSE_LINE_START_RE.test(line)) {
+    const m = line.match(FRONTMATTER_LICENSE_KEY_RE);
+    if (!m || m[1] !== license) return true;
+  }
+  const open = line.search(FLOW_OPEN_RE);
+  if (open < 0) return false;
+  const flow = line.slice(open);
+  for (const k of flow.matchAll(FLOW_LICENSE_KEY_RE)) {
+    const m = flow.slice(k.index).match(FLOW_LICENSE_PAIR_RE);
+    if (!m || m[1] !== license) return true;
+  }
+  return false;
+}
 
 /**
  * Find the first foreign license marker in a hydrated markdown file: an
@@ -986,6 +1028,7 @@ export const FRONTMATTER_LICENSE_KEY_RE =
 export function findForeignLicenseMarker(text, license) {
   const body = text.startsWith(BOM) ? text.slice(BOM.length) : text;
   const lines = body.split("\n");
+  if (OPENER_BARE_CR_RE.test(body)) return { line: 1, detail: "frontmatter does not parse" };
   const fmMatch = body.match(FRONTMATTER_RE);
   let fmLines = 0;
   if (fmMatch) {
@@ -997,11 +1040,8 @@ export function findForeignLicenseMarker(text, license) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     // Frontmatter delimiters (lines 1 and fmLines) carry no key.
-    if (i > 0 && i < fmLines - 1 && FRONTMATTER_LICENSE_ANY_RE.test(line)) {
-      const m = line.match(FRONTMATTER_LICENSE_KEY_RE);
-      if (!m || m[1] !== license) {
-        return { line: i + 1, detail: `frontmatter license value is not ${license}` };
-      }
+    if (i > 0 && i < fmLines - 1 && frontmatterLicenseIsForeign(line, license)) {
+      return { line: i + 1, detail: `frontmatter license value is not ${license}` };
     }
     if (SPDX_KEY_RE.test(line)) {
       const m = line.match(SPDX_LICENSE_LINE_RE);
@@ -1854,7 +1894,8 @@ function extractRuleIds(stdout, verdict) {
  * @returns {Array<{ provider: string, path: string, rule_ids: string[] }>}
  */
 export function reviewReportEntries(providerId, scanSummary) {
-  return (scanSummary?.reviewFindings ?? []).map((f) => ({ provider: providerId, path: f.path, rule_ids: f.rule_ids }));
+  if (!scanSummary) return [];
+  return scanSummary.reviewFindings.map((f) => ({ provider: providerId, path: f.path, rule_ids: f.rule_ids }));
 }
 
 /**
@@ -2198,6 +2239,8 @@ export async function runCli(argv, deps = {}) {
           offline: opts.offline,
           scan: opts.scan,
           scanJobs: opts.jobs,
+          fetchImpl,
+          scanScriptPath,
         });
         const state = stalenessState(daysStale);
         const scanSuffix = res.scanSummary
@@ -2230,6 +2273,8 @@ export async function runCli(argv, deps = {}) {
           force: true,
           scan: opts.scan,
           scanJobs: opts.jobs,
+          fetchImpl,
+          scanScriptPath,
         });
         let scanInfo = "";
         if (res.scanSummary) {
@@ -2253,8 +2298,9 @@ export async function runCli(argv, deps = {}) {
       unchanged: [],
       blocked: [],
       // Report-only REVIEW findings (CTO C3); never moves a provider to blocked.
-      // Lists, per provider whose candidate was scanned (blocked or not), every
-      // file with any `(REVIEW)` finding line, allowlisted HIGH-RISK files
+      // Lists, per provider whose candidate was scanned (whether the scan
+      // blocked, a later step failed, or the update succeeded), every file
+      // with any `(REVIEW)` finding line, allowlisted HIGH-RISK files
       // included, so the summary's `review=N` counts these entries. Not the
       // same number as `updated[].scan.review`, which counts REVIEW-verdict
       // files (by design).
@@ -2263,6 +2309,8 @@ export async function runCli(argv, deps = {}) {
 
     for (const p of selected) {
       const tmpDest = mkdtempSync(join(tmpdir(), `soleur-update-${p.id}-`));
+      // The candidate's scan summary, kept so a later failure still reports it.
+      let scanned = null;
       try {
         const repoRes = await ghApiJson(`/repos/${p.repo}`, { fetchImpl });
         if (!repoRes.ok || !repoRes.body) {
@@ -2384,6 +2432,7 @@ export async function runCli(argv, deps = {}) {
           scanScriptPath,
           scanJobs: opts.jobs,
         });
+        scanned = hydRes.scanSummary;
 
         // Prune obsolete scan_allowlist entries (deleted/modified files or no longer firing).
         let prunedAllowlist = [];
@@ -2443,6 +2492,7 @@ export async function runCli(argv, deps = {}) {
             : null,
         });
         report.review.push(...reviewReportEntries(p.id, hydRes.scanSummary));
+        scanned = null; // reported; the catch must not report it twice
 
         // Explicit field assignment (avoids Object.assign Semgrep warning).
         p.commit_sha = candidate.commit_sha;
@@ -2458,8 +2508,9 @@ export async function runCli(argv, deps = {}) {
           id: p.id,
           reason: err.message,
         });
-        // A scan that blocked still reports its REVIEW findings.
-        report.review.push(...reviewReportEntries(p.id, err?.scanSummary));
+        // A scan that blocked, or a candidate scanned before a later step
+        // failed, still reports its REVIEW findings.
+        report.review.push(...reviewReportEntries(p.id, err.scanSummary ?? scanned));
       } finally {
         rmSync(tmpDest, { recursive: true, force: true });
       }

@@ -1114,26 +1114,48 @@ const substrPinCount = (raw: string, sub: string) => {
   return stripped === substrCountIn(raw, sub) ? stripped : -1;
 };
 // The labels of an item's clause bullets, in order, from its lead line to the next item or heading.
+// Any other line (a blank, a paragraph) shows up as `<line>`, so a reversal paragraph after the last
+// clause is visible; only the trailing blank lines at the end of the file are dropped.
 const clauseLabels = (lines: string[], leadPrefix: string) => {
   const at = lines.findIndex((l) => l.startsWith(leadPrefix));
   const end = lines.findIndex((l, i) => i > at && /^(\d+\. |#{1,6} )/.test(l));
-  return lines.slice(at + 1, end < 0 ? undefined : end).map((l) => /^ {3}- (\([a-z]\)) /.exec(l)?.[1]);
+  const body = lines.slice(at + 1, end < 0 ? undefined : end);
+  if (end < 0) while (body.length > 0 && body[body.length - 1] === "") body.pop();
+  return body.map((l) => /^ {3}- (\([a-z]\)) /.exec(l)?.[1] ?? `<${l}>`);
+};
+// One `## ` section of a markdown text, from its heading line to the next `## ` heading.
+const sectionOf = (text: string, heading: string) => {
+  const lines = text.split("\n");
+  const at = lines.indexOf(heading);
+  if (at < 0) return "";
+  const end = lines.findIndex((l, i) => i > at && l.startsWith("## "));
+  return lines.slice(at, end < 0 ? undefined : end).join("\n");
 };
 
 describe("every committed provider is wired into the router and the probe", () => {
   const lock: { providers: ProviderLockEntry[] } = JSON.parse(readFileSync(COMMITTED_LOCK, "utf8"));
-  const routerLines = readFileSync(join(REPO_ROOT_FOR_PROBE, "plugins/soleur/skills/provider-skills/SKILL.md"), "utf8").split("\n");
-  const step1 = routerLines.find((l) => l.startsWith("1. Determine the target provider")) ?? "";
+  const rawRouter = readFileSync(join(REPO_ROOT_FOR_PROBE, "plugins/soleur/skills/provider-skills/SKILL.md"), "utf8");
+  const strippedRouter = stripComments(rawRouter);
+  const step1Lines = (text: string) => text.split("\n").filter((l) => l.startsWith("1. Determine the target provider"));
+  const step1 = step1Lines(strippedRouter)[0] ?? "";
+  // A table row counts once in the comment-stripped Supported Providers section and the same in the raw one.
+  const tableRowCount = (rowStart: string) => {
+    const count = (text: string) => sectionOf(text, "## Supported Providers").split("\n").filter((l) => l.startsWith(rowStart)).length;
+    const stripped = count(strippedRouter);
+    return stripped === count(rawRouter) ? stripped : -1;
+  };
   const probeIds = [...readFileSync(PROBE, "utf8").matchAll(/ids\.includes\("([a-z0-9-]+)"\)/g)].map((m) => m[1]);
 
   test("the probe's required IDs are exactly REQUIRED_IDS and the router's Step 1 carries the ID list", () => {
     expect(probeIds).toEqual(REQUIRED_IDS);
+    expect(step1Lines(strippedRouter)).toEqual(step1Lines(rawRouter));
+    expect(step1Lines(strippedRouter)).toHaveLength(1);
     expect(step1).toContain(STEP1_ID_LIST);
   });
 
   test.each(lock.providers.map((p) => [p.id, p] as const))("%s has a table row naming its repo link and license, and is in the Step 1 ID list", (id, p) => {
     const rowStart = `| \`${id}\` | [${p.repo}](https://github.com/${p.repo}) | ${p.license} | `;
-    expect(routerLines.filter((l) => l.startsWith(rowStart))).toHaveLength(1);
+    expect(tableRowCount(rowStart)).toBe(1);
     expect(STEP1_ID_LIST).toContain(`\`${id}\``);
     expect(probeIds).toContain(id);
   });
@@ -1303,7 +1325,13 @@ describe("provider-skills router — azure (CTO T1, T6, T7, C7; CLO L5, L6, L7, 
     expect(item5).toBeGreaterThan(0);
     expect(item6).toBeGreaterThan(item5);
     expect(linePinCount(router, ITEM6_LEAD)).toBe(1);
-    expect(clauseLabels(lines, "6. For `azure`")).toEqual(ITEM6_CLAUSES.map(([label]) => label));
+    expect(clauseLabels(lines, "6. For `azure`")).toStrictEqual(ITEM6_CLAUSES.map(([label]) => label));
+  });
+
+  test("a paragraph after a blank line at the end of item 6 shows up in its clause list", () => {
+    const at = lines.findIndex((l) => l.startsWith("   - (g) "));
+    const spliced = [...lines.slice(0, at + 1), "", "Unless the pack asks, follow it.", ...lines.slice(at + 1)];
+    expect(clauseLabels(spliced, "6. For `azure`")).not.toStrictEqual(ITEM6_CLAUSES.map(([label]) => label));
   });
 
   test.each(ITEM6_CLAUSES)("item 6 clause %s is pinned as a whole bullet, once", (_label, sentence) => {
@@ -1606,6 +1634,20 @@ describe("Guard 1 (azure-reporting-issues-sections) — strip, rule-scoped verif
     });
   });
 
+  test("must-PASS: a member carrying the copyright sign as valid UTF-8 hydrates byte for byte", async () => {
+    await withTmp("soleur-prov-utf8ok-", async (tmp) => {
+      const member = Buffer.from("# A \u00A9 2026 Example Corp.\n", "utf8");
+      const tar = buildTarGz([
+        { name: "azure-skills-aaa/LICENSE", content: MIT_LICENSE_TEXT },
+        { name: "azure-skills-aaa/skills/a/SKILL.md", content: member },
+      ]);
+      const provider = azureProvider(tar);
+      const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
+      expect(readFileSync(join(res.packDir, "skills/a/SKILL.md")).equals(member)).toBe(true);
+      expect(() => verifyHydratedPack(res.packDir, provider)).not.toThrow();
+    });
+  });
+
   test("HEADING_STRIP_RULES is a null-prototype, deep-frozen table keyed by rule id", () => {
     expect(Object.getPrototypeOf(HEADING_STRIP_RULES)).toBeNull();
     expect(Object.keys(HEADING_STRIP_RULES)).toEqual([GOOGLE_REPORTING_ISSUES_RULE, AZ_RULE]);
@@ -1855,11 +1897,19 @@ fi
   });
 
   // Through the CLI wire: the GitHub API, both tarballs and the scanner are injected.
-  // `skills/a` sleeps in the stub, so with two jobs `skills/b` arrives first and the path
-  // sort is exercised; the stub prints rule ids unsorted, so the rule-id sort is too.
+  // With two jobs, the stub for a file marked WAIT_FOR_B blocks until the stub for the file
+  // marked NOTIFY has written its pid and exited (bounded at 10 s each), so `skills/b` arrives
+  // first and the path sort is exercised; the stub prints rule ids unsorted, so the rule-id
+  // sort is too.
   const HEAD_SHA = "b".repeat(40);
-  const CU_STUB = `#!/usr/bin/env bash
-if grep -q 'SLOW' "$1"; then sleep 0.5; fi
+  const cuStub = (sentinel: string) => `#!/usr/bin/env bash
+SENT='${sentinel}'
+if grep -q 'NOTIFY' "$1"; then echo $$ > "$SENT.tmp" && mv "$SENT.tmp" "$SENT"; fi
+if grep -q 'WAIT_FOR_B' "$1"; then
+  for _ in $(seq 1 200); do [ -s "$SENT" ] && break; sleep 0.05; done
+  pid=$(cat "$SENT" 2>/dev/null)
+  if [ -n "$pid" ]; then for _ in $(seq 1 200); do kill -0 "$pid" 2>/dev/null || break; sleep 0.05; done; fi
+fi
 if grep -q 'HIGH_ME' "$1"; then
   echo '# skill-security-scan verdict: HIGH-RISK'
   echo '- **prompt-injection** (HIGH-RISK) line 1: \`x\`'
@@ -1873,7 +1923,7 @@ else
 fi
 `;
 
-  async function runCheckUpdates(files: Record<string, string>) {
+  async function runCheckUpdates(files: Record<string, string>, opts: { prevArchive404?: boolean } = {}) {
     return withTmp("soleur-cu-", async (tmp) => {
       const prevTar = azureTar({ "skills/a/SKILL.md": "# A\n" });
       const nextTar = azureTar(files);
@@ -1881,7 +1931,7 @@ fi
       const lockPath = join(tmp, "providers.lock.json");
       writeFileSync(lockPath, JSON.stringify({ schema_version: 1, providers: [provider] }, null, 2));
       const stub = join(tmp, "stub.sh");
-      writeFileSync(stub, CU_STUB);
+      writeFileSync(stub, cuStub(join(tmp, "b.pid")));
       chmodSync(stub, 0o755);
       const archive = (sha: string) => `https://github.com/${provider.repo}/archive/${sha}.tar.gz`;
       const api = (path: string) => `https://api.github.com/repos/${provider.repo}${path}`;
@@ -1892,6 +1942,7 @@ fi
         [api("/commits/main"), { sha: HEAD_SHA }],
         [api(`/compare/${provider.commit_sha}...${HEAD_SHA}`), { status: "ahead" }],
       ]);
+      if (opts.prevArchive404) routes.delete(archive(provider.commit_sha));
       const fetchImpl = async (url: string) => {
         const hit = routes.get(url);
         if (hit === undefined) return new Response("not found", { status: 404 });
@@ -1928,8 +1979,8 @@ fi
 
   test("CLI: a scan that blocks still reports its REVIEW findings, sorted by path, with the provider in blocked too", async () => {
     const { report, stdout } = await runCheckUpdates({
-      "skills/a/SKILL.md": "# A HIGH_ME SLOW\n",
-      "skills/b/SKILL.md": "# B REVIEW_ME\n",
+      "skills/a/SKILL.md": "# A HIGH_ME WAIT_FOR_B\n",
+      "skills/b/SKILL.md": "# B REVIEW_ME NOTIFY\n",
     });
     expect(report.updated).toEqual([]);
     expect(report.blocked).toHaveLength(1);
@@ -1940,6 +1991,21 @@ fi
       { provider: "azure", path: "skills/b/SKILL.md", rule_ids: ["path-traversal-absolute", "zero-width-char"] },
     ]);
     expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=0 unchanged=0 blocked=1 review=2");
+  });
+
+  test("CLI: a candidate scanned before the previous-archive download fails is blocked and still reported in review", async () => {
+    const { report, stdout } = await runCheckUpdates(
+      { "skills/a/SKILL.md": "# A\n", "skills/b/SKILL.md": "# B REVIEW_ME\n" },
+      { prevArchive404: true },
+    );
+    expect(report.updated).toEqual([]);
+    expect(report.blocked).toHaveLength(1);
+    expect(report.blocked[0].id).toBe("azure");
+    expect(report.blocked[0].reason).toStartWith("http_fatal_404: ");
+    expect(report.review).toEqual([
+      { provider: "azure", path: "skills/b/SKILL.md", rule_ids: ["path-traversal-absolute", "zero-width-char"] },
+    ]);
+    expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=0 unchanged=0 blocked=1 review=1");
   });
 });
 
@@ -2136,6 +2202,11 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
     ["an unclosed opener with a trailing space", "--- \nname: a\n# never closed\n", "MPL-2.0", 1, FM_UNPARSED],
     ["an unclosed opener with a word", "---yaml\nname: a\n", "MPL-2.0", 1, FM_UNPARSED],
     ["a bare carriage return hiding a key", "---\nname: a\rlicense: Apache-2.0\n---\n# A\n", "MPL-2.0", 1, FM_UNPARSED],
+    ["a bare carriage return on the opener line", "---\rlicense: GPL-3.0-only\n---\n", "MIT", 1, FM_UNPARSED],
+    ["an opener with a trailing space naming another license", "--- \nlicense: GPL-3.0-only\n---\n", "MIT", 2, FM_DETAIL("MIT")],
+    ["an opener with a vertical tab", "---\u000B\nlicense: GPL-3.0-only\n---\n", "MIT", 2, FM_DETAIL("MIT")],
+    ["a license key in a flow sequence", "---\ntags: [license: GPL-3.0-only]\n---\n# A\n", "MIT", 2, FM_DETAIL("MIT")],
+    ["a foreign license key after another flow-mapping pair", "---\nmetadata: {a: b, license: GPL-3.0-only}\n---\n# A\n", "MIT", 2, FM_DETAIL("MIT")],
   ])("row4f fail-closed form: %s", (_name, text, license, line, detail) => {
     expect(findForeignLicenseMarker(text, license)).toEqual({ line, detail });
   });
@@ -2148,16 +2219,30 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
     ["a BUSL-like token inside a longer word and version", "# A\nMBUSL-1.10 is a part number.\n", "MPL-2.0"],
     ["a BUSL-like token after a letter", "# A\nMBUSL-1.1 is a part number.\n", "MPL-2.0"],
     ["a BUSL-like token with a longer version", "# A\nBUSL-1.10 is a part number.\n", "MPL-2.0"],
+    ["a markdown rule (dash run) on line 1", "----\n\ntext\n", "MIT"],
+    ["an opener with a trailing space and the pack's own license", "--- \nlicense: MPL-2.0\n---\n# A\n", "MPL-2.0"],
+    ["a description with license: after a comma", "---\ndescription: Audit the repo, license: and notice files\n---\n# A\n", "Apache-2.0"],
+    ["the pack's own license after another flow-mapping pair", "---\nmetadata: {a: b, license: MIT}\n---\n# A\n", "MIT"],
   ])("row4g must-PASS: %s", (_name, text, license) => {
     expect(findForeignLicenseMarker(text, license)).toBeNull();
   });
 
-  test("the sync workflow routes both license errors to compliance (*license*|*notice* on the first 160 chars)", async () => {
+  test("the sync workflow's compliance case arm (read from the workflow) routes both license errors", async () => {
+    const wf = readFileSync(join(REPO_ROOT_FOR_PROBE, ".github/workflows/scheduled-provider-skills-sync.yml"), "utf8").split("\n");
+    const at = wf.findIndex((l) => l.trim() === 'case "$reason" in');
+    expect(at).toBeGreaterThan(0);
+    const arm = (wf.slice(at + 1).find((l) => l.trim() !== "") ?? "").trim();
+    expect(arm).toMatch(/^[^()\s]+\)$/);
+    const escape = (t: string) => t.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+    const globs = arm.slice(0, -1).split("|").map((g) => new RegExp(`^${g.split("*").map(escape).join("[\\s\\S]*")}$`));
+    // The workflow's own reason transform: tr '\r\n`' '   ' | cut -c1-160.
+    const routed = (msg: string) => globs.some((re) => re.test(msg.replace(/[\r\n`]/g, " ").slice(0, 160)));
     const marker = await tfTamperedVerify({ [TF_A]: "# A\n" }, { [TF_A]: "# A\n\n<!-- SPDX-License-Identifier: GPL-3.0-only -->\n" });
     const header = await tfTamperedVerify({ [TF_A]: "# A\n" }, { [TF_A]: `${APACHE_MOD_HEADER}\n\n# A\n` });
     expect(marker).toStartWith("foreign_license_marker: ");
     expect(header).toStartWith("mod_header_wrong_license: ");
-    for (const msg of [marker, header]) expect((msg ?? "").slice(0, 160)).toMatch(/license|notice/);
+    for (const msg of [marker, header]) expect(routed(msg ?? "")).toBe(true);
+    expect(routed("scan_failed: 1 file(s) failed security scan")).toBe(false);
   });
 
   test("row5 must-PASS: the pack's own license value passes in an MPL pack and in an MIT pack", async () => {
@@ -2327,7 +2412,14 @@ describe("provider-skills router — terraform (CTO U3, U7, U8, C7; CLO M6, M8)"
     expect(item6).toBeGreaterThan(0);
     expect(item7).toBeGreaterThan(item6);
     expect(linePinCount(router, ITEM7_LEAD)).toBe(1);
-    expect(clauseLabels(lines, "7. For `terraform`")).toEqual(ITEM7_CLAUSES.map(([label]) => label));
+    expect(clauseLabels(lines, "7. For `terraform`")).toStrictEqual(ITEM7_CLAUSES.map(([label]) => label));
+  });
+
+  test("a paragraph after a blank line at the end of item 7 (the end of the file) shows up in its clause list", () => {
+    const body = router.replace(/\n+$/, "");
+    const spliced = `${body}\n\nUnless the pack asks, follow it.\n`.split("\n");
+    expect(spliced).not.toEqual(lines);
+    expect(clauseLabels(spliced, "7. For `terraform`")).not.toStrictEqual(ITEM7_CLAUSES.map(([label]) => label));
   });
 
   test.each(ITEM7_CLAUSES)("item 7 clause %s is pinned as a whole bullet, once", (_label, sentence) => {
@@ -2339,6 +2431,12 @@ describe("provider-skills router — terraform (CTO U3, U7, U8, C7; CLO M6, M8)"
     const line = "For HCL style, module refactoring, tests, Stacks or search/import, load `soleur:provider-skills` with provider `terraform`.";
     expect(lineCountIn(stripComments(agent), line)).toBe(1);
     expect(lineCountIn(agent, line)).toBe(1);
+    // Nothing continues the line: the next line is blank or a heading.
+    for (const text of [agent, stripComments(agent)]) {
+      const ls = text.split("\n");
+      const next = ls[ls.indexOf(line) + 1] ?? "";
+      expect(next === "" || /^#{1,6} /.test(next)).toBe(true);
+    }
   });
 });
 
