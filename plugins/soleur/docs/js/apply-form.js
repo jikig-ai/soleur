@@ -53,8 +53,11 @@
 
   function syncOtherValidity() {
     if (!otherField) return;
+    var isDisabled =
+      otherField.disabled ||
+      (typeof otherField.matches === "function" && otherField.matches(":disabled"));
     var blank =
-      !otherField.disabled &&
+      !isDisabled &&
       otherField.required &&
       otherField.value !== "" &&
       otherField.value.trim() === "";
@@ -132,6 +135,8 @@
     markStarted();
     var name = e.target && e.target.name;
     if (name === "regulated_data" || name === "beta_updates_opt_in") {
+      syncRegulated();
+    } else if (name === "email" && checkedValue("regulated_data") === "yes") {
       syncRegulated();
     } else if (name === "trigger") {
       syncTriggerOther();

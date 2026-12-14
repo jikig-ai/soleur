@@ -194,12 +194,14 @@ describe("apply form on /pricing/ equals the server contract", () => {
 
   test("no built HTML form control anywhere on soleur.ai carries name=\"url\" (#14090)", () => {
     const offenders: string[] = [];
+    let scanned = 0;
     const walk = (dir: string, prefix = ""): void => {
       for (const ent of readdirSync(dir, { withFileTypes: true })) {
         const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
         const full = join(dir, ent.name);
         if (ent.isDirectory()) walk(full, rel);
         else if (ent.isFile() && ent.name.endsWith(".html")) {
+          scanned++;
           const html = readFileSync(full, "utf8");
           for (const t of tagsOf(html)) {
             if (t.raw.startsWith("</")) continue;
@@ -211,6 +213,7 @@ describe("apply form on /pricing/ equals the server contract", () => {
       }
     };
     walk(SITE);
+    expect(scanned, "built HTML pages scanned").toBeGreaterThan(20);
     expect(offenders, offenders.join("\n")).toEqual([]);
   });
 
