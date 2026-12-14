@@ -543,7 +543,7 @@ def ancestors_ok(rel_path):
 # literally named `-` is never interpreted by ripgrep as `<stdin>` even after `--`.
 try:
     arg_max = os.sysconf("SC_ARG_MAX")
-    byte_budget = min(1024 * 1024, max(262144, arg_max // 2))
+    byte_budget = min(1024 * 1024, max(32768, arg_max // 2)) if arg_max > 0 else 524288
 except (ValueError, OSError, AttributeError):
     byte_budget = 524288
 
@@ -606,7 +606,8 @@ PY
     shopt -s nullglob
     for _bf in "$_SCAN_TMP"/rg_batch_*.z; do
       [[ -s "$_bf" ]] || continue
-      mapfile -d '' -t _batch <"$_bf"
+      _batch=()
+      mapfile -d '' -t _batch <"$_bf" || exit 2
       (( ${#_batch[@]} > 0 )) || continue
       _rc=0
       env -u RIPGREP_CONFIG_PATH rg --no-config -a --encoding none -j "$RG_THREADS" -l -0 "${RG_PATTERNS[@]}" -- "${_batch[@]}" </dev/null >>"$_SCAN_TMP/rg_cand.z" || _rc=$?

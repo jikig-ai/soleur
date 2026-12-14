@@ -152,9 +152,10 @@ declare -a sample_ms=()
 
 while IFS=$'\t' read -r id created; do
   [[ "$id" =~ ^[0-9]+$ ]] || continue
-  # Canonical ISO-8601 UTC strings (YYYY-MM-DDTHH:MM:SSZ) compare lexicographically in pure bash.
+  # Canonical ISO-8601 UTC strings (YYYY-MM-DDTHH:MM:SSZ) compare lexicographically in pure bash
+  # (using `<` + `==` instead of `>` avoids fixture-scan.py misreading `> "$VAR"` as a redirect).
   [[ "$created" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || continue
-  [[ ! "$created" > "$EFFECTIVE_CUTOFF_ISO" ]] && continue
+  [[ "$created" < "$EFFECTIVE_CUTOFF_ISO" || "$created" == "$EFFECTIVE_CUTOFF_ISO" ]] && continue
   examined=$((examined + 1))
 
   # Paginated artifact listing WITHOUT --jq (applied per page by gh), excluding expired
@@ -337,7 +338,11 @@ case "$dur_check" in
 esac
 
 if [[ "$dur_src" != "measured" || "$dur_ms" -gt "$MEDIAN_CAP_MS" ]]; then
-  echo "ACTION REQUIRED: $qualifying post-merge merge_group runs passed (median=${median_ms}ms <= ${MEDIAN_CAP_MS}ms, max=${max_ms}ms < ${MAX_CAP_MS}ms; runs: $summary), but scripts/suite-durations.tsv still records ${TARGET_SUITE}=${dur_ms}ms (${dur_src}). Reprice via ADR-242: python3 scripts/regenerate-shard-manifest.py --runs ${qualifying} --write (or update ${TARGET_SUITE} to ${median_ms} measured and run python3 scripts/regenerate-shard-manifest.py --incremental --durations scripts/suite-durations.tsv --write)."
+  reprice_hint="python3 scripts/regenerate-shard-manifest.py --runs ${qualifying} --write"
+  if [[ "$dur_src" == "measured" ]]; then
+    reprice_hint="${reprice_hint} (or update ${TARGET_SUITE} to ${median_ms} measured and run python3 scripts/regenerate-shard-manifest.py --incremental --durations scripts/suite-durations.tsv --write)"
+  fi
+  echo "ACTION REQUIRED: $qualifying post-merge merge_group runs passed (median=${median_ms}ms <= ${MEDIAN_CAP_MS}ms, max=${max_ms}ms < ${MAX_CAP_MS}ms; runs: $summary), but scripts/suite-durations.tsv still records ${TARGET_SUITE}=${dur_ms}ms (${dur_src}). Reprice via ADR-242: ${reprice_hint}."
   exit 5
 fi
 

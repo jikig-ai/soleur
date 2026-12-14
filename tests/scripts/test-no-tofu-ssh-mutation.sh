@@ -779,7 +779,7 @@ PY
   ln -s ../../tests/scripts/test-no-tofu-ssh.sh "$COPY/apps/web-platform/package.json"
   mkdir -p "$WORK/evil-ancestor-dir"
   printf 'ssh -o %s=no host true\n' "$SHKC" > "$WORK/evil-ancestor-dir/sample-stream.ndjson"
-  _track_edit scripts/dogfood/fixtures/sample-stream.ndjson
+  _track_edit scripts/dogfood/fixtures
   rm -rf "$COPY/scripts/dogfood/fixtures"
   ln -s "$WORK/evil-ancestor-dir" "$COPY/scripts/dogfood/fixtures"
   _sym_rc=0; NO_TOFU_SCANNER=rg bash "$GUARD" >"$WORK/out" 2>&1 || _sym_rc=$?

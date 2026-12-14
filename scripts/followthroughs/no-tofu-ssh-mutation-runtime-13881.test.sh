@@ -344,8 +344,10 @@ rc_es=0; SOLEUR_FT_EARLIEST="2099-06-01T00:00:00Z" run_probe || rc_es=$?
 out_es="$(cat "$FIXTURE_DIR/out.log")"
 cases=$((cases + 1))
 if [[ "$rc_fl" -eq 5 && "$out_fl" == *"ACTION REQUIRED:"* && "$out_fl" == *"(floor)"* \
-   && "$rc_es" -eq 5 && "$out_es" == *"ACTION REQUIRED:"* && "$out_es" == *"(estimate)"* ]]; then
-  ok "ACTION REQUIRED (rc=5) when suite-durations.tsv src is floor or estimate"
+   && "$out_fl" != *"--incremental --durations"* \
+   && "$rc_es" -eq 5 && "$out_es" == *"ACTION REQUIRED:"* && "$out_es" == *"(estimate)"* \
+   && "$out_es" != *"--incremental --durations"* ]]; then
+  ok "ACTION REQUIRED (rc=5) when suite-durations.tsv src is floor or estimate (no hand-edit hint)"
 else
   bad "ACTION REQUIRED floor/estimate failed: rc_fl=$rc_fl out_fl=[$out_fl] rc_es=$rc_es out_es=[$out_es]"
 fi
@@ -512,7 +514,7 @@ if [[ "$rc_abs" -eq 3 && "$out_abs" == *"not readable"* \
    && "$rc_src" -eq 3 && "$out_src" == *"ERR unknown-src"* ]]; then
   ok "suite-durations.tsv absent/missing/duplicate/2-col/0ms/unknown-src -> CANNOT ESTABLISH (rc=3, exact reasons)"
 else
-  bad "suite-durations.tsv validation failed: abs=$rc_abs mis=$rc_mis dup=$rc_dup col=$rc_col zero=$rc_zero src=$rc_src"
+  bad "suite-durations.tsv validation failed: abs=$rc_abs([$out_abs]) mis=$rc_mis([$out_mis]) dup=$rc_dup([$out_dup]) col=$rc_col([$out_col]) zero=$rc_zero([$out_zero]) src=$rc_src([$out_src])"
 fi
 
 # --- Case 15: Missing GH_TOKEN & unset/non-canonical/invalid-calendar SOLEUR_FT_EARLIEST -> rc=2 -
@@ -528,7 +530,7 @@ if [[ "$rc_tok" -eq 2 && "$out_tok" == *"GH_TOKEN not set"* \
    && "$rc_cal" -eq 2 && "$out_cal" == *"not a valid calendar UTC timestamp"* ]]; then
   ok "missing GH_TOKEN and unset/non-canonical/invalid-calendar SOLEUR_FT_EARLIEST -> NOT YET (rc=2, exact reasons)"
 else
-  bad "prereq validation failed: tok=$rc_tok uns=$rc_uns bad=$rc_bad cal=$rc_cal"
+  bad "prereq validation failed: tok=$rc_tok([$out_tok]) uns=$rc_uns([$out_uns]) bad=$rc_bad([$out_bad]) cal=$rc_cal([$out_cal])"
 fi
 
 # --- Case 16: Zip download cap (60) reached before MIN_RUNS -> NOT YET (rc=2) ------------------
