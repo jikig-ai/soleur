@@ -74,17 +74,56 @@ else
   echo "REFUSED $*" >> "$FX/refused"; echo "stub: verb refused" >&2; exit 9
 fi
 f="$FX/api/$key"
+for _ff in "$f".fail.[0-9][0-9]; do
+  [[ -f "$_ff" ]] || continue
+  _used="$f.used.$$.${_ff##*.}"
+  mv "$_ff" "$_used" 2> /dev/null || continue
+  _tok="$(cat "$_used")"; rm -f "$_used"
+  case "$_tok" in
+    empty) exit 0 ;;
+    partial:*) printf '%s\n' "${_tok#partial:}"; exit 1 ;;
+    *) echo "stub: injected transient rc=${_tok:-1}" >&2; exit "${_tok:-1}" ;;
+  esac
+done
 if [[ -f "$f.rc" ]]; then echo "stub: injected rc" >&2; exit "$(cat "$f.rc")"; fi
 [[ -f "$f" ]] || { echo "stub: no fixture $key" >&2; exit 1; }
 if [[ -n "$jqf" ]]; then jq -r "$jqf" "$f"; else cat "$f"; fi
 STUB
 chmod +x "$STUB/gh"
+STUB_SLEEP="$WORK/bin-sleep"; mkdir -p "$STUB_SLEEP"
+cat > "$STUB_SLEEP/sleep" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "${1:-}" >> "${JFP_SLEEP_LOG:?}"
+STUB
+chmod +x "$STUB_SLEEP/sleep"
 
 R=jikig-ai/soleur; A="repos/$R/actions"
 key() { "$STUB/gh" __key "$1"; }
 fx() { printf '%s\n' "$2" > "$FX/api/$(key "$1")"; }          # <request path> <body>
 fxrc() { printf '%s\n' "${2:-1}" > "$FX/api/$(key "$1").rc"; }  # <request path> [rc]: the read fails
 fxrm() { rm -f "$FX/api/$(key "$1")"; }                        # the read returns nothing
+fxfail_seq() { # <request path> <tok1> [tok2 ...]: append per-attempt transient failure tokens (FIFO, 01..99)
+  assert_fixture_dir "$FX"
+  local k tok n=1 nn
+  k="$(key "$1")"; shift
+  printf -v nn '%02d' "$n"
+  while [[ -f "$FX/api/$k.fail.$nn" ]]; do
+    n=$((n + 1))
+    [[ "$n" -gt 99 ]] && { printf '[FATAL] fxfail_seq: >99 tokens for %s\n' "$k" >&2; exit 2; }
+    printf -v nn '%02d' "$n"
+  done
+  for tok in "$@"; do
+    [[ "$n" -gt 99 ]] && { printf '[FATAL] fxfail_seq: >99 tokens for %s\n' "$k" >&2; exit 2; }
+    printf -v nn '%02d' "$n"
+    printf '%s\n' "$tok" > "$FX/api/$k.fail.$nn"
+    n=$((n + 1))
+  done
+}
+fxfail() { # <request path> <count> [token=1]: queue <count> transient failures for <request path>
+  local p="$1" count="$2" tok="${3:-1}" i args=()
+  for ((i = 0; i < count; i++)); do args+=("$tok"); done
+  (( ${#args[@]} == 0 )) || fxfail_seq "$p" "${args[@]}"
+}
 iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 ep() { date -u -d "$1" +%s; }
 NOW_ISO=2026-12-10T12:00:00Z; NOW="$(ep "$NOW_ISO")"
@@ -1777,6 +1816,202 @@ fresh jb2-merge; sync_root; sync_root() { :; }; m_cf_holder_web3; m_cf_lock 'tun
 eq "D5 connector_census reads tunnel-connector-holders.lock and variables.tf at main's tip, not the working tree" "$(res connector_census)" "ok"
 unset -f sync_root; eval "$SYNC_DEF"
 
+echo "=== Bounded retry in _reh_job, _reh_runs, _run_logs and fast whitespace check ==="
+# Scenario 1: _reh_job transient HTTP 500 recovery (1 fail -> 200 OK)
+fresh jb1-merge
+fxfail "$A/jobs/50003/logs" 1
+act_run jb1-merge
+eq "retry _reh_job: 1 transient failure recovers (base_check/weekdays/outage_episode/verdict/rc)" \
+  "$(res base_check)/$(res weekdays)/$(res outage_episode)/$(verdict)/$RC" "ok/ok/ok/GO/0"
+eq "retry _reh_job: job 50003 fetched exactly twice" "$(grep -cF "jobs/50003/logs" "$FX/calls")" "2"
+
+# Scenario 2: _reh_job 2 mixed transient failures (rc=1, empty -> attempt 3 succeeds)
+fresh jb1-merge
+fxfail_seq "$A/jobs/50003/logs" 1 empty
+act_run jb1-merge
+eq "retry _reh_job: 2 mixed transient failures (rc=1, empty) recover on attempt 3" "$(res base_check)/$(verdict)/$RC" "ok/GO/0"
+eq "retry _reh_job: job 50003 fetched exactly 3 times" "$(grep -cF "jobs/50003/logs" "$FX/calls")" "3"
+
+# Scenario 3: _reh_job exhaustion (3 failures) fails closed to unverified
+fresh jb1-merge
+fxfail "$A/jobs/50003/logs" 3
+act_run jb1-merge
+eq "retry _reh_job: 3 failures exhaust and fail closed (unverified/STOP)" \
+  "$(res base_check)/$(res weekdays)/$(res outage_episode)/$(verdict)/$RC" "unverified/unverified/unverified/STOP/1"
+ok "retry _reh_job: exhaustion evidence names 1 job log unreadable" "$(grep -q '1 job log(s) are unreadable' <<< "$(evid base_check)"; echo $?)"
+eq "retry _reh_job: exhausted job 50003 fetched exactly 3 times" "$(grep -cF "jobs/50003/logs" "$FX/calls")" "3"
+
+# Scenario 4: _reh_runs transient failure recovery across rounds (preserving per_page 100 -> 30 -> 100)
+fresh jb1-merge
+fxfail "$A/runs/1001/jobs?filter=all&per_page=100" 1
+act_run jb1-merge
+eq "retry _reh_runs: round-1 100+30 fail recovers on round-2 per_page=100" \
+  "$(res base_check)/$(res weekdays)/$(res outage_episode)/$(verdict)/$RC" "ok/ok/ok/GO/0"
+eq "retry _reh_runs: run 1001 query sequence is exact 100 -> 30 -> 100" \
+  "$(grep -F "runs/1001/jobs?" "$FX/calls" | sed -nE 's/.*per_page=([0-9]+).*/\1/p' | tr '\n' ',')" "100,30,100,"
+
+# Scenario 5: _reh_runs recovery on round 3 per_page=30 on a non-first run (1004)
+fresh jb1-merge
+fx "$A/runs/1004/jobs?filter=all&per_page=30" "$(cat "$FX/api/$(key "$A/runs/1004/jobs?filter=all&per_page=100")")"
+fxrc "$A/runs/1004/jobs?filter=all&per_page=100"
+fxfail "$A/runs/1004/jobs?filter=all&per_page=30" 2
+act_run jb1-merge
+eq "retry _reh_runs: non-first run 1004 recovers on round-3 per_page=30" "$(res base_check)/$(verdict)/$RC" "ok/GO/0"
+eq "retry _reh_runs: run 1004 queried per_page=100 3 times and per_page=30 3 times" \
+  "$(grep -cF "runs/1004/jobs?filter=all&per_page=100" "$FX/calls")/$(grep -cF "runs/1004/jobs?filter=all&per_page=30" "$FX/calls")" "3/3"
+
+# Scenario 6: _reh_runs exhaustion fails closed to unverified
+fresh jb1-merge
+fxrc "$A/runs/1001/jobs?filter=all&per_page=100"
+fxrc "$A/runs/1001/jobs?filter=all&per_page=30"
+act_run jb1-merge
+eq "retry _reh_runs: 3-round exhaustion fails closed (unverified/STOP)" "$(res base_check)/$(verdict)/$RC" "unverified/STOP/1"
+ok "retry _reh_runs: exhaustion evidence names 1 run unreadable" "$(grep -q 'the jobs of 1 run(s) are unreadable' <<< "$(evid base_check)"; echo $?)"
+eq "retry _reh_runs: exhausted run 1001 queried 3 times each for per_page=100 and per_page=30" \
+  "$(grep -cF "runs/1001/jobs?filter=all&per_page=100" "$FX/calls")/$(grep -cF "runs/1001/jobs?filter=all&per_page=30" "$FX/calls")" "3/3"
+
+# Scenario 7: _run_logs transient recovery + partial & empty staging isolation on multi-job zero_drift (jb2-merge)
+fresh jb2-merge
+m_zd_setup_manual_rerun
+fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&status=completed&per_page=20" \
+  "{\"workflow_runs\":[$(run_obj 9010 completed success 5a5a 2026-12-10T10:00:00Z 2026-12-10T10:15:00Z workflow_dispatch)]}"
+fxfail_seq "$A/jobs/7010/logs" \
+  "partial:2026-12-10T09:10:00.0000000Z No changes. Your infrastructure matches the configuration." \
+  empty
+act_run jb2-merge
+eq "retry _run_logs: partial+empty failed attempts isolated by staging (zero_drift ok)" "$(res zero_drift)" "ok"
+eq "retry _run_logs: job 7099 fetched once and job 7010 fetched 3 times" \
+  "$(grep -cF "jobs/7099/logs" "$FX/calls")/$(grep -cF "jobs/7010/logs" "$FX/calls")" "1/3"
+
+# Scenario 8: _run_logs exhaustion and 0-byte log fail closed to unverified (single-job & multi-job, jb1-dispatch)
+fresh jb1-dispatch
+fxfail "$A/jobs/7101/logs" 3
+act_run jb1-dispatch
+eq "retry _run_logs: 3 failures exhaust and fail closed (post_merge_push_apply unverified)" \
+  "$(res post_merge_push_apply)/$(verdict)/$RC" "unverified/STOP/1"
+eq "retry _run_logs: exhausted job 7101 fetched 3 times" "$(grep -cF "jobs/7101/logs" "$FX/calls")" "3"
+
+fresh jb1-dispatch
+fxfail "$A/jobs/7101/logs" 3 empty
+act_run jb1-dispatch
+eq "retry _run_logs: 3 empty 0-byte responses fail closed (post_merge_push_apply unverified)" \
+  "$(res post_merge_push_apply)/$(verdict)/$RC" "unverified/STOP/1"
+eq "retry _run_logs: empty job 7101 fetched 3 times" "$(grep -cF "jobs/7101/logs" "$FX/calls")" "3"
+
+fresh jb1-dispatch
+fx "$A/runs/9101/jobs?filter=latest&per_page=100" \
+  '{"jobs":[{"id":7100,"name":"preflight","conclusion":"success","steps":[]},{"id":7101,"name":"apply","conclusion":"success","steps":[{"name":"Terraform apply","conclusion":"success"},{"name":"Terraform apply (SSH-provisioned resources, over the bridge)","conclusion":"success"},{"name":"Terraform plan (allow-list, non-SSH resources only)","conclusion":"success"}]}]}'
+fx "$A/jobs/7100/logs" '2026-12-10T08:01:00.0000000Z preflight ok'
+fxfail "$A/jobs/7101/logs" 3
+act_run jb1-dispatch
+eq "retry _run_logs: multi-job exhaustion on second job fails closed (unverified)" \
+  "$(res post_merge_push_apply)/$(verdict)/$RC" "unverified/STOP/1"
+eq "retry _run_logs: multi-job fetched job 7100 once and exhausted job 7101 3 times" \
+  "$(grep -cF "jobs/7100/logs" "$FX/calls")/$(grep -cF "jobs/7101/logs" "$FX/calls")" "1/3"
+
+# Scenario 9: Discriminating whitespace-only response rejection in _api, _api1, and _reh_runs
+fresh post-flip
+fx "repos/$R/pulls/601/files?per_page=100" $' \t\n\r '
+act_run post-flip
+eq "whitespace _api: whitespace-only PR files response fails closed as unverified (not bad)" "$(res jc_green)" "unverified"
+
+fresh later-act
+fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&status=completed&per_page=20" $' \t\n\r '
+act_run later-act
+eq "whitespace _api1: whitespace-only runs response fails closed as unverified (r12_tunnel_write)" "$(res r12_tunnel_write)" "unverified"
+
+fresh jb2-merge
+fx "$A/runs/9311" $' \t\n\r '
+run_sut --record-arm 9311
+eq "whitespace _api1: --record-arm 9311 rejects whitespace-only run JSON (rc=1)" "$RC" "1"
+ok "whitespace _api1: --record-arm 9311 reports unreadable (not wrong-workflow)" "$(grep -q 'arm run=9311 unreadable' "$FX/err"; echo $?)"
+
+fresh jb1-merge
+fx "$A/runs/1003/jobs?filter=all&per_page=100" $' \t\n\r '
+fx "$A/runs/1003/jobs?filter=all&per_page=30" $' \t\n\r '
+act_run jb1-merge
+eq "whitespace _reh_runs: whitespace-only jobs response fails closed (unverified)" "$(res base_check)" "unverified"
+ok "whitespace _reh_runs: exhaustion evidence names 1 run unreadable" "$(grep -q 'the jobs of 1 run(s) are unreadable' <<< "$(evid base_check)"; echo $?)"
+eq "whitespace _reh_runs: run 1003 queried 3 times each for per_page=100 and per_page=30" \
+  "$(grep -cF "runs/1003/jobs?filter=all&per_page=100" "$FX/calls")/$(grep -cF "runs/1003/jobs?filter=all&per_page=30" "$FX/calls")" "3/3"
+
+eq "whitespace static: zero O(N^2) //[:space:]/ substitutions remain in SUT" \
+  "$(grep -c '//\[\[:space:\]\]/' "$SUT" || true)" "0"
+eq "whitespace static: _api and _api1 gate with [[ \"\$raw\" =~ [^[:space:]] ]] || return 1" \
+  "$(grep -vE '^[[:space:]]*#' "$SUT" | grep -cF '[[ "$raw" =~ [^[:space:]] ]] || return 1')" "2"
+eq "whitespace static: _reh_runs gates with && [[ \"\$raw\" =~ [^[:space:]] ]]" \
+  "$(grep -vE '^[[:space:]]*#' "$SUT" | grep -cF '&& [[ "$raw" =~ [^[:space:]] ]]')" "1"
+
+# Scenario 10: Second-member transient recovery and exhaustion in _reh_job
+fresh jb1-merge
+fxfail "$A/jobs/50004/logs" 1
+act_run jb1-merge
+eq "retry _reh_job: second member 50004 transient failure recovers (base_check ok)" "$(res base_check)/$(verdict)/$RC" "ok/GO/0"
+eq "retry _reh_job: first member 50001 fetched once and second member 50004 twice" \
+  "$(grep -cF "jobs/50001/logs" "$FX/calls")/$(grep -cF "jobs/50004/logs" "$FX/calls")" "1/2"
+
+fresh jb1-merge
+fxfail "$A/jobs/50004/logs" 3
+act_run jb1-merge
+eq "retry _reh_job: second member 50004 exhaustion fails closed (unverified)" "$(res base_check)/$(verdict)/$RC" "unverified/STOP/1"
+eq "retry _reh_job: first member 50001 fetched once and exhausted second member 50004 3 times" \
+  "$(grep -cF "jobs/50001/logs" "$FX/calls")/$(grep -cF "jobs/50004/logs" "$FX/calls")" "1/3"
+
+# Scenario 11 (review P3): _reh_runs transient empty recovery across rounds
+fresh jb1-merge
+fxfail "$A/runs/1001/jobs?filter=all&per_page=100" 1 empty
+act_run jb1-merge
+eq "retry _reh_runs: transient empty on round-1 recovers on round-2 per_page=100" "$(res base_check)/$(verdict)/$RC" "ok/GO/0"
+eq "retry _reh_runs: transient empty query sequence is exact 100 -> 30 -> 100" \
+  "$(grep -F "runs/1001/jobs?" "$FX/calls" | sed -nE 's/.*per_page=([0-9]+).*/\1/p' | tr '\n' ',')" "100,30,100,"
+
+# Scenario 12 (review P2-2): _reh_runs rejects non-numeric job id before _reh_job path interpolation
+fresh jb1-merge
+fx "$A/runs/1001/jobs?filter=all&per_page=100" '{"jobs":[{"run_id":1001,"id":"../escape","name":"bastion-boot-rehearsal","conclusion":"success","started_at":"2026-12-02T03:00:00Z","completed_at":"2026-12-02T03:10:00Z"}]}'
+fx "$A/runs/1001/jobs?filter=all&per_page=30" '{"jobs":[{"run_id":1001,"id":"../escape","name":"bastion-boot-rehearsal","conclusion":"success","started_at":"2026-12-02T03:00:00Z","completed_at":"2026-12-02T03:10:00Z"}]}'
+act_run jb1-merge
+eq "security _reh_runs: non-numeric job id fails closed as unverified" "$(res base_check)/$(verdict)/$RC" "unverified/STOP/1"
+
+# Scenario 13 (review P2-3): cross-worker circuit breaker bounds systemic outage calls in _reh_runs and _reh_job
+fresh jb1-merge
+for _rid in $(seq 1001 1051); do fxrc "$A/runs/$_rid/jobs?filter=all&per_page=100"; fxrc "$A/runs/$_rid/jobs?filter=all&per_page=30"; done
+act_run jb1-merge
+_cb_runs_calls="$(grep -cF 'runs/' "$FX/calls" || true)"
+eq "circuit-breaker _reh_runs: systemic outage fails closed (unverified/STOP)" "$(res base_check)/$(verdict)/$RC" "unverified/STOP/1"
+ok "circuit-breaker _reh_runs: systemic outage bounds calls below 306 unbreakered retries (got $_cb_runs_calls < 200)" "$([[ "$_cb_runs_calls" -lt 200 ]]; echo $?)"
+
+fresh jb1-merge
+for _jid in $(seq 50001 50051); do fxrc "$A/jobs/$_jid/logs"; done
+act_run jb1-merge
+_cb_jobs_calls="$(grep -cF 'jobs/500' "$FX/calls" || true)"
+eq "circuit-breaker _reh_job: systemic outage fails closed (unverified/STOP)" "$(res base_check)/$(verdict)/$RC" "unverified/STOP/1"
+ok "circuit-breaker _reh_job: systemic outage bounds calls below 153 unbreakered retries (got $_cb_jobs_calls < 110)" "$([[ "$_cb_jobs_calls" -lt 110 ]]; echo $?)"
+
+# Scenario 14 (review P2-4): sleep backoff and JFP_RETRY_SLEEP export/seam mutation coverage
+fresh jb1-merge
+fxfail "$A/jobs/50003/logs" 3
+: > "$FX/sleeps"
+env -i PATH="$STUB_SLEEP:$STUB:/usr/bin:/bin" HOME="$WORK" JFP_TEST=1 JFP_ROOT="$FX/root" JFP_NOW="$NOW" JFP_FX="$FX" JFP_SLEEP_LOG="$FX/sleeps" \
+  "$BASH" "$SUT" --act jb1-merge --jb1-pr 500 --revert-pr 501 > /dev/null 2>&1 || true
+eq "backoff seam _reh_job: JFP_TEST=1 exports JFP_RETRY_SLEEP=0 to workers (0 sleeps)" "$(tr '\n' ',' < "$FX/sleeps")" ""
+
+fresh jb1-merge
+fxrc "$A/runs/1001/jobs?filter=all&per_page=100"
+fxrc "$A/runs/1001/jobs?filter=all&per_page=30"
+: > "$FX/sleeps"
+env -i PATH="$STUB_SLEEP:$STUB:/usr/bin:/bin" HOME="$WORK" JFP_TEST=1 JFP_ROOT="$FX/root" JFP_NOW="$NOW" JFP_FX="$FX" JFP_SLEEP_LOG="$FX/sleeps" \
+  "$BASH" "$SUT" --act jb1-merge --jb1-pr 500 --revert-pr 501 > /dev/null 2>&1 || true
+eq "backoff seam _reh_runs: JFP_TEST=1 exports JFP_RETRY_SLEEP=0 to workers (0 sleeps)" "$(tr '\n' ',' < "$FX/sleeps")" ""
+
+fresh jb2-merge
+fxfail "$A/jobs/89311/logs" 3
+: > "$FX/sleeps"
+_prod_rc=0
+env -i PATH="$STUB_SLEEP:$STUB:/usr/bin:/bin" HOME="$WORK" JFP_RETRY_SLEEP=0 JFP_FX="$FX" JFP_SLEEP_LOG="$FX/sleeps" \
+  "$BASH" "$SUT" --record-arm 9311 > /dev/null 2> "$FX/err" || _prod_rc=$?
+eq "backoff prod _run_logs: without JFP_TEST=1, ambient JFP_RETRY_SLEEP=0 is ignored and sleeps 1,2 (no trailing sleep)" \
+  "$_prod_rc/$(tr '\n' ',' < "$FX/sleeps")" "1/1,2,"
+
 # #7797: under xtrace, a live Better Stack or Cloudflare credential in the environment is refused before anything runs (exit 78)
 XT_ERR="$WORK/xtrace.err"
 for xt_var in BETTERSTACK_QUERY_PASSWORD BS_TOKEN BETTERSTACK_API_TOKEN_READONLY CF_API_TOKEN_TUNNEL_READ CF_API_TOKEN; do
@@ -1789,7 +2024,7 @@ env -u BETTERSTACK_QUERY_PASSWORD -u BS_TOKEN -u BETTERSTACK_API_TOKEN_READONLY 
 eq "#7797 xtrace with no credential set is not refused (usage error, exit 2)" "$xt_rc" "2"
 
 echo
-MIN_CASES=556
+MIN_CASES=602
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

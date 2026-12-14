@@ -21,8 +21,8 @@
 //     noun and no excuse word (MRR, salary, fractional, ...) sits in that amount's own
 //     clause. On OFFER_PAGES any non-zero amount is red; on /pricing/ only the
 //     `mrr_band` fieldset (the applicant's revenue chips) may carry money.
-//   - CaaS rule: on OFFER_PAGES + /pricing/ any mention of the term is red except the
-//     footer's "Company-as-a-Service (vision)" link; elsewhere only the offer phrasings.
+//   - CaaS rule: on OFFER_PAGES, /pricing/, and /legal/* any mention of the term is red
+//     except the footer's "Company-as-a-Service (vision)" link; elsewhere only the offer phrasings.
 //   - Vision pages (/vision/, /company-as-a-service/, /agents/, /skills/) are exempt
 //     from the CaaS and banned-claim rules ONLY while they carry a live
 //     `data-phase2-vision` banner (outside comments/templates, closed, no hidden
@@ -59,8 +59,10 @@
 //
 // Blind spots: text inside raster images; the GitHub release bodies on /changelog/ (the
 // build sets SOLEUR_DOCS_OFFLINE=1, so they are not in the scanned output); copy outside
-// the docs build (the web app, emails, social posts not in distribution-content); and a CSP
-// header added later at Cloudflare (this guard reads the built <meta> only).
+// the docs build (the web app, emails, social posts not in distribution-content; canonical
+// docs/legal/*.md parity with the scanned Eleventy mirrors is enforced separately by
+// check-tc-document-sha.sh and lint-legal-mirror-drift-baseline.sh); and a CSP header
+// added later at Cloudflare (this guard reads the built <meta> only).
 
 import { describe, test, expect, beforeAll } from "bun:test";
 import { resolve, join, relative } from "path";
@@ -113,14 +115,6 @@ const VISION_PAGES = new Set([
   "skills/index.html",
 ]);
 const VISION_MARKER = "data-phase2-vision";
-/**
- * Legal documents are contractual records: their product description changes only through
- * the CLO-gated legal-doc process (docs/legal/** cross-document gate), not a marketing
- * rewrite. They stay in scope for the price, JSON-LD and CSP rules; only the CaaS and
- * banned-claim rules skip them. Follow-up to realign their product description and drop
- * this exemption: #14087.
- */
-const LEGAL_PREFIX = "legal/";
 
 /** Built files that carry no copy this guard can read (binary, styling, crawler plumbing). */
 const ASSET_EXT = new Set(["png", "gif", "jpg", "svg", "woff2", "css", "js"]);
@@ -187,7 +181,7 @@ const RECURRING_PRICE = new RegExp(MONEY + RECURRING, "i");
 const ANY_MONEY = new RegExp(MONEY, "gi");
 /** Nouns that make a nearby amount Soleur's own price. Bare "SaaS" is deliberately absent (the reader's product). */
 const SOLEUR_OFFER_NOUN =
-  /\b(?:Soleur|hosted|plans?|tiers?|subscriptions?|Beta Testers?|our price|we charge|AI CTO|(?:AI\s+)?Engineering Department|design partners?|prices?|pricing|fees?|seats?|retainers?|onboarding|costs?|(?:Solo|Startup|Scale)\s+(?:tier|plan)s?)\b/i;
+  /\b(?:Soleur|Jikigai|hosted|plans?|tiers?|subscriptions?|Beta Testers?|our price|we charge|AI CTO|(?:AI\s+)?Engineering Department|design partners?|prices?|pricing|fees?|seats?|retainers?|onboarding|costs?|(?:Solo|Startup|Scale)\s+(?:tier|plan)s?)\b/i;
 /**
  * Excuse words: an amount in the same clause as one is the founder's number (MRR, salary),
  * a human alternative's cost (agency, fractional CTO), a spending cap, or a named vendor's
@@ -197,8 +191,8 @@ const NOT_OUR_PRICE =
   /\b(?:MRR|revenue|salary|total comp|hire|hiring cost|agency|agencies|freelancers?|contractors?|fractional|full-time|caps?|limits?|budgets?|Devin|Cognition|Cursor|Copilot|GitHub|Claude|Anthropic|OpenAI|Codex|ChatGPT|Gemini|Polsia|Lovable|Bolt|Replit|Windsurf|Notion|Upwork|Toptal)\b/i;
 /** Third-party plan names (Soleur's own tiers are Solo/Startup/Scale). Case-sensitive: "Pro", not "pro". */
 const THIRD_PARTY_TIER = /\b(?:Pro|Max|Plus|Ultra|Teams?|Enterprise|Business)\b/;
-/** A clause that names Soleur or "we/our/us" is about our price: no excuse word can excuse it. */
-const SELF_REFERENCE = /\bSoleur\b|\b(?:[Oo]ur|[Ww]e|us)\b/;
+/** A clause that names Soleur, Jikigai, or "we/our/us" is about our price: no excuse word can excuse it. */
+const SELF_REFERENCE = /\b(?:Soleur|Jikigai)\b|\b(?:[Oo]ur|[Ww]e|us)\b/;
 /**
  * Where an amount's own clause ends: punctuation (not inside 18,000), a dash, a title
  * separator (`|`, `·`, `•`), or a comparison word. An opening paren ends the clause only to the RIGHT of an amount: a
@@ -483,14 +477,24 @@ function withoutDatedQuotes(html: string, datedRecord: Set<string>): string {
   return cutRanges(html, ranges);
 }
 
-/** Microdata `itemprop="price"` with a non-zero `content` is a priced offer. */
+const MICRODATA_PRICE_PROPS = new Set(["price", "lowprice", "highprice", "minprice", "maxprice"]);
+
+/** Microdata price itemprop (`price`, `lowPrice`, `highPrice`, `minPrice`, `maxPrice`) with a non-zero `content` or `value` is a priced offer. */
 function microdataPrices(html: string): string[] {
   const out: string[] = [];
   for (const { raw } of tagsOf(html)) {
     if (raw.startsWith("</")) continue;
     const a = tagAttrs(raw);
-    if ((a.get("itemprop") ?? "").split(/\s+/).includes("price") && hasDigit1to9(a.get("content"))) {
-      out.push(`itemprop=price content=${a.get("content")}`);
+    const props = (a.get("itemprop") ?? "")
+      .split(/\s+/)
+      .map((p) => p.toLowerCase())
+      .filter((p) => MICRODATA_PRICE_PROPS.has(p));
+    if (props.length === 0) continue;
+    for (const attrName of ["content", "value"] as const) {
+      const rawVal = a.get(attrName);
+      if (hasDigit1to9(rawVal)) {
+        out.push(`itemprop=${props[0]} ${attrName}=${rawVal}`);
+      }
     }
   }
   return out;
@@ -501,10 +505,10 @@ export function scanHtmlPage(html: string, rel: string, datedRecord: Set<string>
   const out: Violation[] = [];
   const isVision = VISION_PAGES.has(rel);
   const marked = isVision && visionBannerIssue(html) === null;
-  const claims = !marked && !rel.startsWith(LEGAL_PREFIX);
+  const claims = !marked;
   // A vision page that lost its marker may not mention CaaS at all (mutation row 5), and
-  // neither may the pages that sell today's offer.
-  const caasFree = CAAS_FREE_PAGES.has(rel);
+  // neither may the pages that sell today's offer or published legal pages.
+  const caasFree = CAAS_FREE_PAGES.has(rel) || rel.startsWith("legal/");
   const caasAny = (isVision && !marked) || caasFree;
   const strictMoney = OFFER_PAGES.has(rel) || rel === PRICING_PAGE;
   let src = rel === PRICING_PAGE ? withoutMrrBand(html) : html;
@@ -750,10 +754,7 @@ export function classify(rel: string, symlink = false): Classified {
   const name = rel.split("/").pop() ?? rel;
   if (symlink) return { rel, kind: "red", reason: "symlink in the build (not followed; its target is unscanned)" };
   if (MUST_SCAN_NAMES.has(name)) return { rel, kind: "red", reason: `${name} configures what Cloudflare serves; it must be scanned by Guard 1 before it may ship` };
-  if (rel.endsWith(".html")) {
-    if (rel.startsWith(LEGAL_PREFIX)) return { rel, kind: "scanned", reason: "html (legal/: CaaS and banned-claim rules exempt, #14087)" };
-    return { rel, kind: "scanned", reason: "html" };
-  }
+  if (rel.endsWith(".html")) return { rel, kind: "scanned", reason: "html" };
   if (rel === "llms.txt" || rel === "blog/feed.xml") return { rel, kind: "scanned", reason: rel };
   const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
   if (ASSET_NAMES.has(rel) || ASSET_EXT.has(ext)) return { rel, kind: "asset", reason: `asset allowlist (${ASSET_NAMES.has(rel) ? rel : "." + ext})` };
@@ -810,7 +811,10 @@ export function scanSite(site: string): SiteScan {
     scanned.push(f.rel);
     if (f.rel === "llms.txt") {
       const txt = readFileSync(f.abs, "utf8");
-      const units = sentencesOf(splitListItems("\n" + txt).replace(/\n/g, "\u0001")).filter((u) => u !== CAAS_FOOTER_LINK && !u.startsWith(LLMS_CAAS_VISION_ENTRY));
+      const units = sentencesOf(splitListItems("\n" + txt).replace(/\n/g, "\u0001"))
+        .filter((u) => u !== CAAS_FOOTER_LINK)
+        .map((u) => (u.startsWith(LLMS_CAAS_VISION_ENTRY) ? u.slice(LLMS_CAAS_VISION_ENTRY.length).trim() : u))
+        .filter(Boolean);
       violations.push(...scanSentences(units, f.rel, { claims: true, caasAny: true, strictMoney: true }));
       continue;
     }
@@ -835,10 +839,13 @@ export function scanSite(site: string): SiteScan {
 }
 
 function report(v: Violation[]): string {
-  return v
-    .slice(0, 60)
-    .map((x) => `  [${x.rule}] ${x.where}: ${x.text.slice(0, 160)}`)
-    .join("\n");
+  const lines = v.slice(0, 60).map((x) => `  [${x.rule}] ${x.where}: ${x.text.slice(0, 160)}`);
+  if (v.some((x) => x.where.startsWith("legal/"))) {
+    lines.push(
+      "  [legal-hint] Legal pages scan built Eleventy mirrors (plugins/soleur/docs/pages/legal/<slug>.md). Edit both canonical docs/legal/<slug>.md and its mirror in lockstep, paraphrase **Last Updated:** without quoting retired CaaS/banned terms, repin LEGAL_DOC_SHAS/TC_DOCUMENT_SHA, and run bash apps/web-platform/scripts/check-tc-document-sha.sh.",
+    );
+  }
+  return lines.join("\n");
 }
 
 // -- build -----------------------------------------------------------------
@@ -859,6 +866,17 @@ describe("Guard 1: Segment B positioning over the built site", () => {
     expect(scanned.length, "the guard scanned 0 files").toBeGreaterThan(0);
     for (const p of REQUIRED_PAGES) expect(scanned, `required page ${p} not scanned`).toContain(p);
     expect(scanned, "the Atom feed is not scanned").toContain("blog/feed.xml");
+    const derivedLegalPages = [
+      "legal/index.html",
+      ...readdirSync(resolve(REPO_ROOT, "docs/legal"))
+        .filter((f) => f.endsWith(".md"))
+        .sort()
+        .map((f) => `legal/${f.slice(0, -3)}/index.html`),
+    ];
+    expect(derivedLegalPages.length, "expected legal/index.html + at least 9 docs/legal/*.md pages").toBeGreaterThanOrEqual(10);
+    for (const legalPage of derivedLegalPages) {
+      expect(scanned, `legal page ${legalPage} not scanned`).toContain(legalPage);
+    }
   });
 
   test("no published page states a Soleur price, carries a priced Offer, presents CaaS as the offer, or makes a banned claim; every build file is classified; CSP form-action keeps app.soleur.ai", () => {
@@ -1094,7 +1112,7 @@ describe("Guard 1 harness", () => {
       expect(violations.find((v) => v.where === "_headers")?.text).toContain("must be scanned");
       expect(classified.find((c) => c.rel === "logo.png")?.kind).toBe("asset");
       expect(classified.find((c) => c.rel === "index.html")?.kind).toBe("scanned");
-      expect(classify("legal/terms/index.html").reason).toContain("#14087");
+      expect(classify("legal/terms/index.html")).toEqual({ rel: "legal/terms/index.html", kind: "scanned", reason: "html" });
       expect(classify("robots.txt").kind).toBe("asset");
       expect(classify("blog/feed.xml").kind).toBe("scanned");
       expect(classify("_redirects").kind).toBe("red");
@@ -1251,12 +1269,95 @@ describe("Guard 1 harness", () => {
     expect(cspViolations("<html><head></head></html>", "x.html").map((v) => v.rule)).toEqual(["csp-missing"]);
   });
 
-  test("legal pages skip the claim rules but keep the price and JSON-LD rules", () => {
-    const body = "<p>Soleur -- Company-as-a-Service Platform. The cookie secures this exchange.</p>";
-    expect(scanHtmlPage(page(body), "legal/cookie-policy/index.html")).toEqual([]);
-    expect(scanHtmlPage(page(body), "about/index.html").length).toBeGreaterThan(0);
-    const priced = page("<p>Plans are $49/month.</p>");
-    expect(rulesOf(priced, "legal/terms-and-conditions/index.html")).toContain("retired-tier-price");
+  test("legal pages enforce the CaaS, banned-claim, price, and JSON-LD rules like every other non-vision page", () => {
+    expect(
+      rulesOf(page("<p>Soleur -- Company-as-a-Service Platform.</p>"), "legal/terms-and-conditions/index.html"),
+      "body CaaS offer",
+    ).toContain("caas-as-current-offer");
+    expect(
+      rulesOf(page("<p>The Service is a Company-as-a-Service platform operated by Jikigai.</p>"), "legal/terms-and-conditions/index.html"),
+      "legal-entity defined-term CaaS mention",
+    ).toContain("caas-as-current-offer");
+    expect(
+      rulesOf(
+        page("<p><strong>Last Updated:</strong> December 13, 2026 (replaced 'Soleur -- Company-as-a-Service Platform' wording).</p>"),
+        "legal/terms-and-conditions/index.html",
+      ),
+      "Last Updated CaaS self-match",
+    ).toContain("caas-as-current-offer");
+    expect(
+      rulesOf(page("<p>The cookie secures this exchange.</p>"), "legal/cookie-policy/index.html"),
+      "banned secures claim",
+    ).toContain("secures");
+    expect(
+      rulesOf(page("<p>Article 28 GDPR-compliant data processing terms.</p>"), "legal/data-protection-disclosure/index.html"),
+      "banned compliance claim",
+    ).toContain("compliance-claim");
+    expect(
+      rulesOf(page("<p>Plans are $49/month.</p>"), "legal/terms-and-conditions/index.html"),
+      "retired tier price",
+    ).toContain("retired-tier-price");
+    expect(
+      rulesOf(page("<p>Jikigai bills $299/month for the Service.</p>"), "legal/terms-and-conditions/index.html"),
+      "Jikigai recurring price",
+    ).toContain("soleur-recurring-price");
+    expect(
+      rulesOf(page("<p>Jikigai charges a $299/month Pro subscription.</p>"), "legal/terms-and-conditions/index.html"),
+      "Jikigai self-reference beats third-party tier excuse",
+    ).toContain("soleur-recurring-price");
+    expect(
+      rulesOf(page("<p>Jikigai charges a $299 onboarding fee.</p>"), "legal/terms-and-conditions/index.html"),
+      "Jikigai non-recurring price",
+    ).toContain("soleur-price");
+    expect(
+      rulesOf(
+        page("", `<script type="application/ld+json">{"@type":"Offer","price":"49","priceCurrency":"USD"}</script>`),
+        "legal/terms-and-conditions/index.html",
+      ),
+      "JSON-LD priced Offer",
+    ).toContain("jsonld-priced-offer");
+    expect(
+      rulesOf(page(`<data itemprop="price" content="0" value="49">$49</data>`), "legal/terms-and-conditions/index.html"),
+      "microdata data[value] price not shadowed by content=0",
+    ).toContain("microdata-priced-offer");
+    expect(
+      rulesOf(page(`<meta itemprop="lowPrice" content="49">`), "legal/terms-and-conditions/index.html"),
+      "microdata lowPrice content",
+    ).toContain("microdata-priced-offer");
+    const cleanLegal = page(
+      `<p>Soleur -- AI Engineering Department.</p><footer><a href="/company-as-a-service/">Company-as-a-Service (vision)</a></footer>`,
+    );
+    expect(scanHtmlPage(cleanLegal, "legal/terms-and-conditions/index.html"), "clean Segment B legal page with footer vision link").toEqual([]);
+  });
+
+  test("legal pages: scanSite enforces claim rules on the second legal page in lexicographical order and llms.txt scans vision-entry tails", () => {
+    const cleanLegal = page(
+      `<p>Soleur -- AI Engineering Department.</p><footer><a href="/company-as-a-service/">Company-as-a-Service (vision)</a></footer>`,
+    );
+    withTempDir("segment-b-legal-second-", (dir) => {
+      mkdirSync(join(dir, "legal", "acceptable-use-policy"), { recursive: true });
+      mkdirSync(join(dir, "legal", "privacy-policy"), { recursive: true });
+      writeFileSync(join(dir, "legal", "acceptable-use-policy", "index.html"), cleanLegal);
+      writeFileSync(
+        join(dir, "legal", "privacy-policy", "index.html"),
+        page("<p>The Service is a Company-as-a-Service platform operated by Jikigai.</p>"),
+      );
+      writeFileSync(
+        join(dir, "llms.txt"),
+        `- ${LLMS_CAAS_VISION_ENTRY} The long-term vision, starting at $49/month.\n`,
+      );
+      const { scanned, violations } = scanSite(dir);
+      expect(scanned).toEqual([
+        "legal/acceptable-use-policy/index.html",
+        "legal/privacy-policy/index.html",
+        "llms.txt",
+      ]);
+      expect(violations.map((v) => `${v.where}:${v.rule}`)).toEqual([
+        "legal/privacy-policy/index.html:caas-as-current-offer",
+        "llms.txt:retired-tier-price",
+        "llms.txt:price-on-offer-page",
+      ]);
+    });
   });
 
   test("a pre-cutoff post's own title quoted on the blog index is the dated record; new copy is not", () => {

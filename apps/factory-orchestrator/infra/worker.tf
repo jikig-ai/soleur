@@ -1,0 +1,126 @@
+# Staging Factory Orchestrator Worker, SQLite Durable Objects (`MainGuardDOEntrypoint`,
+# `CallbackInboxDOEntrypoint`), and EU-pinned Cloudflare Workflow (`FactoryRunWorkflowEntrypoint`).
+#
+# Modeled on apps/keyward/infra/worker.tf:
+# - Compiled ESM bundle (`worker/dist/index.js`) pinned by content_sha256 and checked by main.test.sh
+# - invocation_logs = false so request bodies/headers are never logged
+# - previews_enabled = false so undeployed preview URLs cannot bind MainGuardDO
+# - lifecycle { prevent_destroy = true } protects DO namespaces from accidental destruction
+
+resource "cloudflare_workers_script" "factory_orchestrator" {
+  account_id     = local.cf_account_id
+  script_name    = local.script_name
+  main_module    = "index.js"
+  content_file   = local.worker_dist_file
+  content_sha256 = filesha256(local.worker_dist_file)
+  content_type   = "application/javascript+module"
+
+  compatibility_date = "2026-11-01"
+
+  bindings = [
+    {
+      type       = "durable_object_namespace"
+      name       = "MAIN_GUARD_DO"
+      class_name = "MainGuardDOEntrypoint"
+    },
+    {
+      type       = "durable_object_namespace"
+      name       = "CALLBACK_INBOX_DO"
+      class_name = "CallbackInboxDOEntrypoint"
+    },
+    {
+      type          = "workflow"
+      name          = "FACTORY_WORKFLOW"
+      workflow_name = local.workflow_name
+      class_name    = "FactoryRunWorkflowEntrypoint"
+    },
+    {
+      type         = "r2_bucket"
+      name         = "ARTIFACT_BUCKET"
+      bucket_name  = cloudflare_r2_bucket.factory_artifact_store_eu.name
+      jurisdiction = "eu"
+    },
+    {
+      type       = "queue"
+      name       = "COMPOUNDING_QUEUE"
+      queue_name = cloudflare_queue.factory_compounding_eu.queue_name
+    },
+    {
+      type = "plain_text"
+      name = "WORKER_ORIGIN"
+      text = var.worker_origin
+    },
+    {
+      type = "plain_text"
+      name = "FACTORY_STAGING_DISPATCH_URL"
+      text = local.dispatch_url
+    },
+    {
+      type = "secret_text"
+      name = "CALLBACK_HMAC_SECRET"
+      text = random_password.callback_hmac_secret.result
+    },
+    {
+      type = "secret_text"
+      name = "FACTORY_DISPATCH_HMAC_SECRET"
+      text = random_password.dispatch_hmac_secret.result
+    },
+    {
+      type = "secret_text"
+      name = "MAIN_GUARD_INTERNAL_SECRET"
+      text = random_password.main_guard_internal_secret.result
+    },
+    {
+      type = "secret_text"
+      name = "REPAIR_ATTESTATION_SECRET"
+      text = random_password.repair_attestation_secret.result
+    },
+    {
+      type = "secret_text"
+      name = "FACTORY_STAGING_ACCESS_CLIENT_ID"
+      text = cloudflare_zero_trust_access_service_token.factory_staging_dispatch.client_id
+    },
+    {
+      type = "secret_text"
+      name = "FACTORY_STAGING_ACCESS_CLIENT_SECRET"
+      text = cloudflare_zero_trust_access_service_token.factory_staging_dispatch.client_secret
+    },
+  ]
+
+  migrations = {
+    new_tag = "v1"
+    new_sqlite_classes = [
+      "MainGuardDOEntrypoint",
+      "CallbackInboxDOEntrypoint",
+    ]
+  }
+
+  # Workers Logs enabled for structured allowlisted telemetry; invocation_logs
+  # stays false so request bodies and headers are never captured.
+  observability = {
+    enabled = true
+    logs = {
+      enabled         = true
+      invocation_logs = false
+    }
+  }
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "cloudflare_workflow" "factory_run" {
+  account_id    = local.cf_account_id
+  workflow_name = local.workflow_name
+  script_name   = cloudflare_workers_script.factory_orchestrator.script_name
+  class_name    = "FactoryRunWorkflowEntrypoint"
+  jurisdiction  = "eu"
+}
+
+resource "cloudflare_workers_script_subdomain" "factory_orchestrator" {
+  account_id       = local.cf_account_id
+  script_name      = cloudflare_workers_script.factory_orchestrator.script_name
+  enabled          = true
+  previews_enabled = false
+}
