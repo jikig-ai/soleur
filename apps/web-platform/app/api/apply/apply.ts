@@ -54,11 +54,12 @@ const ALLOWED_ENUM_SETS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ),
 );
 
-const ACTIVE_HONEYPOT_FIELDS: readonly string[] =
-  Array.isArray(APPLY_CONTRACT.acceptedHoneypotFields) &&
-  APPLY_CONTRACT.acceptedHoneypotFields.length > 0
-    ? APPLY_CONTRACT.acceptedHoneypotFields
-    : [APPLY_CONTRACT.honeypotField];
+const ACTIVE_HONEYPOT_FIELDS: readonly string[] = Array.from(
+  new Set([
+    APPLY_CONTRACT.honeypotField,
+    ...(APPLY_CONTRACT.acceptedHoneypotFields ?? []),
+  ]),
+);
 
 const KNOWN_FIELD_NAMES: ReadonlySet<string> = new Set([
   ...Object.keys(APPLY_CONTRACT.fields),
@@ -307,7 +308,7 @@ interface ValidatedApplication {
   hasDeveloper: string | null;
   githubOwnership: string;
   hosting: string;
-  regulatedData: "yes" | "no";
+  regulatedData: "no";
   trigger: string;
   triggerOther: string | null;
   launchDate: string | null;
@@ -315,24 +316,27 @@ interface ValidatedApplication {
   optIn: boolean;
 }
 
+const DEFAULT_EMAIL_MAX_LENGTH = 254;
+
 function validateEmail(
   raw: string | undefined,
+  field = "email",
+  maxLength = APPLY_CONTRACT.fields[field]?.maxLength ?? DEFAULT_EMAIL_MAX_LENGTH,
 ): { ok: true; value: string } | ({ ok: false } & RejectDetail) {
-  const def = APPLY_CONTRACT.fields.email;
   const val = raw === undefined ? "" : raw.replace(/\r\n?/g, "\n").trim();
-  if (val.includes("\u0000")) return { ok: false, reason: "nul_byte", field: "email" };
-  if (val === "") return { ok: false, reason: "required", field: "email" };
+  if (val.includes("\u0000")) return { ok: false, reason: "nul_byte", field };
+  if (val === "") return { ok: false, reason: "required", field };
   if (SINGLE_LINE_FORBIDDEN_RE.test(val)) {
-    return { ok: false, reason: "control_char", field: "email" };
+    return { ok: false, reason: "control_char", field };
   }
   // Lowercase before length/regex checks so Unicode case-folding expansion
   // cannot pass validation and fail PostgreSQL CHECK(char_length(email) <= 254).
   const lowered = val.toLowerCase();
-  if (def?.maxLength !== undefined && lowered.length > def.maxLength) {
-    return { ok: false, reason: "too_long", field: "email" };
+  if (lowered.length > maxLength) {
+    return { ok: false, reason: "too_long", field };
   }
   if (!EMAIL_RE.test(lowered)) {
-    return { ok: false, reason: "invalid_email", field: "email" };
+    return { ok: false, reason: "invalid_email", field };
   }
   return { ok: true, value: lowered };
 }
@@ -355,11 +359,11 @@ function checkStructuralPreconditions(
   return { ok: true };
 }
 
+// Caller (`handleApplyPost`) runs `checkStructuralPreconditions` (unknown keys + NUL bytes)
+// and short-circuits `regulated_data === "yes"` before calling `validateFields`.
 function validateFields(
   fields: Map<string, string>,
 ): { ok: true; data: ValidatedApplication } | ({ ok: false } & RejectDetail) {
-  const pre = checkStructuralPreconditions(fields);
-  if (!pre.ok) return pre;
   const reject = (reason: string, field: string) =>
     ({ ok: false, reason, field }) as const;
 
@@ -370,9 +374,6 @@ function validateFields(
     // Normalize CRLF -> LF before trimming/length check so HTML <textarea maxlength="500">
     // answers (which browsers encode with \r\n) do not exceed the server/DB cap.
     const val = raw === undefined ? "" : raw.replace(/\r\n?/g, "\n").trim();
-
-    // Reject NUL bytes on every field (PostgreSQL text columns reject \u0000 with 22P05).
-    if (val.includes("\u0000")) return reject("nul_byte", name);
 
     if (def.type === "checkbox") {
       if (val === "") {
@@ -390,7 +391,11 @@ function validateFields(
         cleaned.set(name, "");
         continue;
       }
-      const emailRes = validateEmail(raw);
+      const emailRes = validateEmail(
+        raw,
+        name,
+        def.maxLength ?? DEFAULT_EMAIL_MAX_LENGTH,
+      );
       if (!emailRes.ok) return emailRes;
       cleaned.set(name, emailRes.value);
       continue;
@@ -449,7 +454,7 @@ function validateFields(
     !teamSizeBand ||
     !githubOwnership ||
     !hosting ||
-    (regulatedData !== "yes" && regulatedData !== "no") ||
+    regulatedData !== "no" ||
     !trigger ||
     !email
   ) {

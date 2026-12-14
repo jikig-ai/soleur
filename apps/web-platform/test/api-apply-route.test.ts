@@ -892,19 +892,21 @@ describe("POST /api/apply", () => {
   });
 
   test.each([
+    ["omitted email key", undefined, "required"],
     ["missing email", "", "required"],
     ["malformed email", "not-an-email", "invalid_email"],
   ])(
     "#14090 T3: regulated_data='yes' + opt-in + %s → 303 error with PII-free op='validate' field='email' warn",
     async (_label, badEmail, expectedReason) => {
       const { POST } = await importRoute();
+      const fields: Record<string, string> = {
+        regulated_data: "yes",
+        beta_updates_opt_in: "yes",
+      };
+      if (badEmail !== undefined) fields.email = badEmail;
       const res = await POST(
         makeFormRequest({
-          fields: {
-            regulated_data: "yes",
-            beta_updates_opt_in: "yes",
-            email: badEmail,
-          },
+          fields,
           cfConnectingIp: "203.0.113.203",
         }),
       );
@@ -954,6 +956,9 @@ describe("POST /api/apply", () => {
       op: "validate",
       extra: { reason: "not_allowed", field: "beta_updates_opt_in" },
     });
+    expect(JSON.stringify(mockWarnSilentFallback.mock.calls)).not.toContain(
+      "reg@health.example",
+    );
   });
 
   test("#14090 T4: regulated_data='yes' + opt-in + filled new honeypot sol_b7k2 → 303 received, zero Buttondown, op='honeypot' (honeypot precedes regulated branch)", async () => {
@@ -982,6 +987,9 @@ describe("POST /api/apply", () => {
       feature: "beta-apply",
       op: "honeypot",
     });
+    const serialized = JSON.stringify(mockWarnSilentFallback.mock.calls);
+    expect(serialized).not.toContain("bot@spam.example");
+    expect(serialized).not.toContain("https://bot.example");
   });
 
   test("#14090 PR1 dual-accept: empty sol_b7k2 accepted without unknown_field on valid application", async () => {
@@ -1009,6 +1017,8 @@ describe("POST /api/apply", () => {
       }),
     );
     await assertRedirect(resUnknown, ERROR_URL);
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(mockSubscribeToWaitlist).not.toHaveBeenCalled();
     expect(mockWarnSilentFallback).toHaveBeenCalledWith(
       null,
       expect.objectContaining({
@@ -1029,6 +1039,8 @@ describe("POST /api/apply", () => {
       }),
     );
     await assertRedirect(resNul, ERROR_URL);
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(mockSubscribeToWaitlist).not.toHaveBeenCalled();
     expect(mockWarnSilentFallback).toHaveBeenCalledWith(
       null,
       expect.objectContaining({
