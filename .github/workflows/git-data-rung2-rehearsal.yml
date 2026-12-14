@@ -677,11 +677,12 @@ jobs:
           # 52 x 30 s = 26 min. Boot #1's ack line is superseded, so it stays out of the step summary.
           rb_rc=0
           out="$(GITHUB_STEP_SUMMARY=/dev/null keyward_enroll_readback rehearsal "$sid" "$RUNG2_APPLY_SINCE_EPOCH" 52 30 2>&1)" || rb_rc=$?
-          grep -v 'ack-recovery' <<<"$out" || :
+          nr='::warning title=keyward enroll readback::no keyward enroll row'
+          grep -vF -e 'keyward-admin.ts ack-recovery --label' -e "$nr" <<<"$out" || :
           if [[ "$rb_rc" -ne 0 ]] || ! grep -qF 'ack-recovery --label rehearsal ' <<<"$out"; then
-            if grep -qF 'no keyward enroll row from server_id' <<<"$out"; then
+            if grep -qF "$nr" <<<"$out"; then
               cls="$(grep -oE 'last class=[a-z0-9_]+' <<<"$out" | sed -n '1p')" || cls=""
-              echo "::error title=rung-2 keyward::no keyward_enroll row from boot #1 (server ${sid}) within 26 min (${cls:-last class=none}). A class other than none means the reads were unreadable: the query path is the suspect, not the host. Otherwise no rehearsal window was open: run bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin and its window line, then re-dispatch. The teardown job destroys this host."
+              echo "::error title=rung-2 keyward::no keyward_enroll row was emitted by boot #1 (server ${sid}) within 26 min (${cls:-last class=none}). A class other than none means the reads were unreadable: the query path is the suspect, not the host. Otherwise no rehearsal window was open: run bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin and its window line, then re-dispatch. The teardown job destroys this host."
             else
               echo "::error title=rung-2 keyward::boot #1 (server ${sid}) has no valid keyward_enroll_ok row (an enroll failure row, or a row failing validation; readback rc=${rb_rc}). The rehearsal does not prove keyward enrollment, so it releases nothing."
             fi
@@ -1028,11 +1029,12 @@ jobs:
           # 60 x 30 s = 30 min (S11).
           rb_rc=0
           out="$(keyward_enroll_readback rehearsal "$sid" "$RUNG2_REPLACE_SINCE_EPOCH" 60 30 2>&1)" || rb_rc=$?
-          printf '%s\n' "$out"
+          nr='::warning title=keyward enroll readback::no keyward enroll row'
+          grep -vF "$nr" <<<"$out" || :
           if [[ "$rb_rc" -ne 0 ]] || ! grep -qF 'ack-recovery --label rehearsal ' <<<"$out"; then
-            if grep -qF 'no keyward enroll row from server_id' <<<"$out"; then
+            if grep -qF "$nr" <<<"$out"; then
               cls="$(grep -oE 'last class=[a-z0-9_]+' <<<"$out" | sed -n '1p')" || cls=""
-              echo "::error title=rung-2 keyward::verdict=no_window: no keyward_enroll row from boot #2 (server ${sid}) within 30 min (${cls:-last class=none}). The second window was not opened in time, or (a class other than none) the read path failed. The teardown job destroys this host; re-dispatch and open the second window when the replace arm prints it."
+              echo "::error title=rung-2 keyward::verdict=no_window: no keyward_enroll row was emitted by boot #2 (server ${sid}) within 30 min (${cls:-last class=none}). The second window was not opened in time, or (a class other than none) the read path failed. The teardown job destroys this host; re-dispatch and open the second window when the replace arm prints it."
             else
               echo "::error title=rung-2 keyward::boot #2 (server ${sid}) has no valid keyward_enroll_ok row (an enroll failure row such as no_window, or a row failing validation; readback rc=${rb_rc}). The rehearsal releases nothing; the teardown job destroys this host."
             fi

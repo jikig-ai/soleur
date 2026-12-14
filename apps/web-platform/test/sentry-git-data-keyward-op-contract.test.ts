@@ -290,7 +290,14 @@ describe("git-data keyward rules: emitter reconciliation (T10, D5)", () => {
     const code = shellCode(read(TEMPLATE)).replaceAll("/usr/local/bin/git-data-emit", "git-data-emit");
     const calls = emitCalls(code).filter((c) => c.stages.some((s) => (ENROLL_STAGES as readonly string[]).includes(s)));
     expect(calls.length, "the birth launch and reprint enable rows").toBe(2);
-    for (const c of calls) expect(argsCarryLabel(code, c.args), `template emit has no label= tag (args: ${c.args})`).toBe(true);
+    for (const c of calls) {
+      expect(argsCarryLabel(code, c.args), `template emit has no label= tag (args: ${c.args})`).toBe(true);
+      // FR-DI4/FR-T3: a launch row is keyward_enroll/error and names the server like the emitters do.
+      expect([c.stages, c.levels], `template emit stage/level (args: ${c.args})`).toEqual([["keyward_enroll"], ["error"]]);
+      expect(c.args, "template emit has no server_id= tag").toMatch(/(^|[\s"])server_id=\$_kw_sid"?(\s|$)/);
+      expect(c.args, "template emit has no op=launch tag").toMatch(/(^|[\s"])op=launch"?(\s|$)/);
+    }
+    expect(assignedLiterals(code, "_kw_sid"), "_kw_sid falls back to unknown, never unset").toEqual(["unknown"]);
   });
 
   it("literal levels match the severity split: success rows info, failure rows error or fatal", () => {

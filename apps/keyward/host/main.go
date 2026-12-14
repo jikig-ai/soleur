@@ -279,7 +279,7 @@ func cmdEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// (`</dev/null`, no secret), so existing == nil gets here. e.Run reads
 	// enrolled.json under the state lock: an enrollment under this label
 	// reprints, another label refuses label_mismatch, and no enrollment
-	// refuses reason=stdin before anything is created or sent.
+	// refuses reason=stdin before a host key, a pending R or a request exists.
 	defer clear(existing)
 	client := newClient(c.deadline)
 	client.Warn, client.WarnOp = stderr, wire.OpEnroll

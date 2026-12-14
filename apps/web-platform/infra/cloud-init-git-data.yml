@@ -1311,7 +1311,8 @@ runcmd:
   # started: from the next boot it emits the no-secret keyward_enroll_ok. A failure to launch
   # either is a keyward_enroll error row — enroll failures stay off git-data-boot-fatal.
   - |
-    _kw_sid=$(cat /var/lib/cloud/data/instance-id 2>/dev/null) || _kw_sid=unset
+    _kw_sid=$(cat /var/lib/cloud/data/instance-id 2>/dev/null) || _kw_sid=unknown
+    [ -n "$_kw_sid" ] || _kw_sid=unknown
     systemctl start --no-block keyward-enroll@birth.service || /usr/local/bin/git-data-emit "git-data keyward enroll launch FAILED" keyward_enroll error "" "reason=launch_failed" "op=launch" "mode=birth" "label=${keyward_label}" "server_id=$_kw_sid" || true
     _kwe_rc=0
     _kwe_err="$(systemctl enable keyward-enroll@reprint.service 2>&1)" || _kwe_rc=$?

@@ -133,10 +133,20 @@ done
 _rc_body="$(awk '/^runcmd:/{f=1} f' "$CLOUD_INIT" | grep -vE '^[[:space:]]*#')"
 n=$(grep -cE "$_CENSUS" <<<"$_rc_body" || true)
 ok "$((n != 0))" "U-census no systemd-run/--setenv/-E/Environment=DOPPLER in the cloud-init runcmd (got $n)"
-ok "$(grep -qxF '    _kw_sid=$(cat /var/lib/cloud/data/instance-id 2>/dev/null) || _kw_sid=unset' <<<"$_rc_body"; echo $?)" "U-sid the launch item reads server_id from the cloud-init instance id, falling back to unset"
+_sid_l1='    _kw_sid=$(cat /var/lib/cloud/data/instance-id 2>/dev/null) || _kw_sid=unknown'
+_sid_l2='    [ -n "$_kw_sid" ] || _kw_sid=unknown'
+ok "$(grep -qxF "$_sid_l1" <<<"$_rc_body" && grep -qxF "$_sid_l2" <<<"$_rc_body"; echo $?)" "U-sid the launch item reads server_id from the cloud-init instance id, falling back to unknown"
+# U-sid-exec (FR-DI4): the two lines run under sh -e: absent or empty instance-id -> unknown, never server_id=.
+_sid_run() {  # $1 = fixture path; prints the resolved _kw_sid
+  sh -ec "$(printf '%s\n%s\n' "$_sid_l1" "$_sid_l2" | sed "s#/var/lib/cloud/data/instance-id#$1#")"$'\n''printf %s "$_kw_sid"' 2>/dev/null
+}
+: > "$SCRATCH/sid-empty"; printf '424242\n' > "$SCRATCH/sid-ok"
+ok "$([ "$(_sid_run "$SCRATCH/sid-absent")" = unknown ] && [ "$(_sid_run "$SCRATCH/sid-empty")" = unknown ] && [ "$(_sid_run "$SCRATCH/sid-ok")" = 424242 ]; echo $?)" \
+  "U-sid-exec absent -> unknown, empty -> unknown, 424242 -> 424242 (got $(_sid_run "$SCRATCH/sid-absent")/$(_sid_run "$SCRATCH/sid-empty")/$(_sid_run "$SCRATCH/sid-ok"))"
 ok "$(grep -qxF '    systemctl start --no-block keyward-enroll@birth.service || /usr/local/bin/git-data-emit "git-data keyward enroll launch FAILED" keyward_enroll error "" "reason=launch_failed" "op=launch" "mode=birth" "label=${keyward_label}" "server_id=$_kw_sid" || true' <<<"$_rc_body"; echo $?)" \
   "U-birth the runcmd starts keyward-enroll@birth.service --no-block and emits keyward_enroll (label=, server_id=) on a launch failure"
 ok "$(grep -qxF '        "$_kwe_err" "reason=reprint_enable_failed" "op=launch" "mode=reprint" "label=${keyward_label}" "server_id=$_kw_sid" || true' <<<"$_rc_body"; echo $?)" "U-reprint-row the reprint enable failure row carries label= and server_id= (K1.1)"
+ok "$(grep -qxF '      /usr/local/bin/git-data-emit "git-data keyward reprint unit failed to enable" keyward_enroll error \' <<<"$_rc_body"; echo $?)" "U-reprint-stage the reprint enable failure row is stage keyward_enroll, level error (FR-T3)"
 ok "$(grep -E '^      env -i .* curl -fsSL ' <<<"$_rc_body" | grep -qF -- ' --proto =https --proto-redir =https '; echo $?)" "U-proto gd_fetch's curl refuses non-https, redirects included (K1.5)"
 # K1.8: the birth enroll is launched only after the luks_open stage formatted and opened the volume.
 _l_open=$(grep -nxF '    STAGE=luks_open' <<<"$_rc_body" | cut -d: -f1)
@@ -181,6 +191,11 @@ esac
 EOF
 mkstub swapon <<'EOF'
 [ -f "$FX/swap" ] && cat "$FX/swap"; exit 0
+EOF
+# Pass-through, except R11b parks it so a TERM lands inside the wrapper's own checks.
+mkstub sha256sum <<'EOF'
+[ -f "$FX/sha_sleep" ] && { : > "$FX/sha.started"; sleep 30; }
+exec /usr/bin/sha256sum "$@"
 EOF
 # The doppler stub: the key exists ONLY inside its child, exactly as `doppler run` injects it.
 cat > "$SCRATCH/doppler" <<'EOF'
@@ -351,6 +366,12 @@ ok "$([ "$(row_has class=unparsed)" -eq 0 ] && [ "$(row_has reason=no_class_line
 new_fixture r9-unknown; echo 14 > "$FX/kw_rc"; printf 'keyward-host: class=bogus reason=x status=0 op=enroll\n' > "$FX/kw_stderr"
 run_wrapper --birth
 ok "$(awk -F'|' '{print $NF}' "$FX/emit.log" | grep -qE '(^| )class=bogus( |$)'; echo $?)" "R9 a well-formed class line passes through verbatim as the class tag (K1.6)" "$(cat "$FX/emit.log")"
+# R9c (FR-X5): the class line is anchored whole (wire.FormatLine): a line with trailing text is
+# not the outcome and never reaches the row.
+new_fixture r9c; echo 14 > "$FX/kw_rc"
+printf 'keyward-host: class=recipient reason=absent status=0 op=enroll\nkeyward-host: class=terminal reason=boom status=0 op=enroll trailing-%s\n' "$$" > "$FX/kw_stderr"
+run_wrapper --birth
+ok "$([ "$(row_has class=recipient)" -eq 0 ] && ! grep -qF "trailing-$$" "$FX/emit.log"; echo $?)" "R9c a class line with trailing text is skipped; the last whole line decides" "$(cat "$FX/emit.log")"
 n=$(grep -cE 'pq_refused|tls_cert|no_window' "$BODY" || true)
 ok "$((n != 0))" "R9 the wrapper carries no copy of the producer's class allowlist (got $n)"
 
@@ -360,7 +381,7 @@ run_wrapper --birth; rc=$?
 ok "$((rc == 0))" "R10 a killed binary fails the wrapper (rc=$rc)"
 ok "$([ "$(row_has class=signal)" -eq 0 ] && [ "$(row_has rc=137)" -eq 0 ]; echo $?)" "R10 rc >= 128 → class=signal rc=137" "$(cat "$FX/emit.log")"
 
-# --- R11: RuntimeMaxSec expiry (SIGTERM to the cgroup) → one runtime_max row ---------------
+# --- R11: RuntimeMaxSec expiry (SIGTERM to the cgroup) → one sigterm row -------------------
 new_fixture r11; echo 30 > "$FX/kw_sleep"
 ( env -i PATH="$SCRATCH/bin:/usr/bin:/bin" HOME=/root FX="$FX" GIT_DATA_LUKS_DEV="$DEVP" GIT_DATA_DOPPLER_CONFIG=prd_git_data \
     KEYWARD_LABEL=prd KEYWARD_HOST_SHA256="$KW_SHA" KEYWARD_ENROLL_BIN="$SCRATCH/kw/keyward-host" \
@@ -374,6 +395,21 @@ _pg=$(cat "$FX/pid" 2>/dev/null)
 wait "$_bg" 2>/dev/null
 ok "$([ "$(rows)" -eq 1 ]; echo $?)" "R11 a TERM to the unit's process group emits exactly one row" "$(cat "$FX/emit.log")"
 ok "$([ "$(row_has class=signal)" -eq 0 ] && [ "$(row_has reason=sigterm)" -eq 0 ] && grep -q '|keyward_enroll|error|' "$FX/emit.log"; echo $?)" "R11 …keyward_enroll error class=signal reason=sigterm (any TERM, not only RuntimeMaxSec, K1.3)" "$(cat "$FX/emit.log")"
+ok "$([ "$(row_has op=enroll)" -eq 0 ] && [ "$(row_has rc=143)" -eq 0 ]; echo $?)" "R11 a TERM while keyward-host runs carries op=enroll rc=143" "$(cat "$FX/emit.log")"
+# R11b (FR-Q6): a TERM in the wrapper's own checks (the pin's sha256sum) carries op=wrapper rc=none.
+new_fixture r11b; touch "$FX/sha_sleep"
+( env -i PATH="$SCRATCH/bin:/usr/bin:/bin" HOME=/root FX="$FX" GIT_DATA_LUKS_DEV="$DEVP" GIT_DATA_DOPPLER_CONFIG=prd_git_data \
+    KEYWARD_LABEL=prd KEYWARD_HOST_SHA256="$KW_SHA" KEYWARD_ENROLL_BIN="$SCRATCH/kw/keyward-host" \
+    KEYWARD_ENROLL_DOPPLER="$SCRATCH/doppler" KEYWARD_ENROLL_STATE="$FX/enrolled.json" \
+    KEYWARD_ENROLL_INSTANCE_ID="$FX/instance-id" KEYWARD_ENROLL_RUNDIR="$FX/run" \
+    setsid bash "$SCRIPT" --birth > "$FX/stdout" 2> "$FX/stderr" & echo $! > "$FX/pid"; wait ) 2>/dev/null &
+_bg=$!
+for _i in $(seq 1 50); do [ -e "$FX/sha.started" ] && break; sleep 0.1; done
+_pg=$(cat "$FX/pid" 2>/dev/null)
+[ -n "$_pg" ] && kill -TERM -- "-$_pg" 2>/dev/null
+wait "$_bg" 2>/dev/null
+ok "$([ "$(rows)" -eq 1 ] && [ "$(row_has reason=sigterm)" -eq 0 ] && [ "$(row_has op=wrapper)" -eq 0 ] && [ "$(row_has rc=none)" -eq 0 ] && [ ! -e "$FX/kw.argv" ]; echo $?)" \
+  "R11b a TERM before keyward-host runs emits one sigterm row with op=wrapper rc=none" "$(cat "$FX/emit.log")"
 
 # --- R12/R13: hygiene → kw_warn=1 --------------------------------------------------------
 new_fixture r12; good_event prd > "$FX/kw_stdout"; echo 16 > "$FX/keyslots"

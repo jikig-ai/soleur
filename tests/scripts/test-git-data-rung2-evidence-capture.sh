@@ -1963,6 +1963,12 @@ OUT_RB5="$TMP/ev-rb-fallback.env"; : > "$OUT_RB5"
 out="$(run_reboot "$_EMPTY_BODY" --out "$OUT_RB5")"; rc=$?
 if [[ "$rc" -eq 0 ]] && grep -q '^RUNG2_REBOOT_REOPEN=PASS$' "$OUT_RB5"; then pass "ARM 40: a post-reset luks_reopen_fallback reopen passes the reopen arm (D-1)"; else
   fail "ARM 40: a post-reset luks_reopen_fallback reopen passes the reopen arm (D-1)" "$rc" "$out"; fi
+# ARM 40b (FR-DI3) — that pass says the fallback row is sent before the mount; an ok-row pass does not.
+out_ok="$(make_stub "$STUB" "$ANCHOR_LIVE" "$HOSTROWS_RB_PROD"; run_reboot "$_EMPTY_BODY" --out "$TMP/ev-rb-okn.env")"
+if [[ "$out" == *"NOTE: the reopen row is luks_reopen_fallback, sent before the mount; a later luks_reopen fatal means it did not mount."* ]] \
+   && [[ "$out_ok" == *"PASS (reboot arm): "* && "$out_ok" != *"NOTE: the reopen row is luks_reopen_fallback"* ]]; then
+  pass "ARM 40b: a fallback-row pass notes the row is sent before the mount (an ok-row pass does not)"; else
+  fail "ARM 40b: a fallback-row pass notes the row is sent before the mount (an ok-row pass does not)" "$rc" "$out"; fi
 
 # ARM 38 — --reboot-since is shape-validated: it reaches the SQL and Sentry's --start.
 out="$(run_sut --reboot-since 'not-a-timestamp' --out "$TMP/ev-rb-bad.env")"; rc=$?
@@ -2298,7 +2304,7 @@ _ran=$((passes + fails))
 #     1  ARM 38b (#5274-C7): the reboot branch writes only RUNG2_REBOOT_REOPEN* keys
 #   ----
 #    16   (the producer/consumer row was rewritten, not added: it now binds the replace append too)
-_FLOOR=175  # measured 80 on origin/main (the 76 it carried was 4 of slack — a deleted arm was invisible) + the #8010 `# TABLE:` value pin + its 2 override arms + the default-arm shape guard + the non-identifier refusal (rc + no file) + ARMS C1-C6 above + ARM 40 (D-1 fallback reopen)
+_FLOOR=176  # measured 80 on origin/main (the 76 it carried was 4 of slack — a deleted arm was invisible) + the #8010 `# TABLE:` value pin + its 2 override arms + the default-arm shape guard + the non-identifier refusal (rc + no file) + ARMS C1-C6 above + ARM 40 (D-1 fallback reopen) + ARM 40b (FR-DI3 pre-mount note)
 if [[ "$_ran" -lt "$_FLOOR" ]]; then
   # REPORTS DIRECTLY, never through fail(): a floor that increments the counter a disarmed fail()
   # owns cannot witness that fail() being disarmed (ADR-193, AP-023).

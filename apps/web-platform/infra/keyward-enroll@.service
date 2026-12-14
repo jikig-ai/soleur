@@ -20,7 +20,7 @@ After=network-online.target git-data-luks-reopen.service
 Type=exec
 # The hard bound (A4). 1700 >= 1500 (enroll --deadline) + 55 (doppler) + 5 (luksDump) + 53
 # (one emission) + margin; keyward-enroll.test.sh pins the arithmetic. On expiry systemd sends
-# SIGTERM and the wrapper's TERM trap emits keyward_enroll class=signal reason=runtime_max
+# SIGTERM and the wrapper's TERM trap emits keyward_enroll class=signal reason=sigterm
 # inside the default 90 s TimeoutStopSec.
 RuntimeMaxSec=1700
 Restart=no

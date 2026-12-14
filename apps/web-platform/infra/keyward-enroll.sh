@@ -59,15 +59,16 @@ OP=wrapper
 DETAIL=""
 
 # One failure row per run, whatever path reaches it (the TERM trap included).
-fail_row() {  # class reason status op rc
+# fail_row class reason status op rc; a TERM before keyward-host runs (rc unset) is rc=none.
+fail_row() {
   [ "$EMITTED" -eq 0 ] || return 0
   EMITTED=1
   git-data-emit "git-data keyward enroll FAILED class=$1 reason=$2" keyward_enroll error "$DETAIL" \
     "label=${LABEL:-unset}" "server_id=$SERVER_ID" "mode=${MODE_NAME:-none}" "class=$1" "reason=$2" \
-    "status=$3" "op=$4" "rc=$5" "swap=$SWAP" || true
+    "status=$3" "op=$4" "rc=${5:-none}" "swap=$SWAP" || true
 }
 # shellcheck disable=SC2329  # invoked from the TERM trap
-on_term() { fail_row signal sigterm 0 "$OP" 143; exit 143; }
+on_term() { fail_row signal sigterm 0 "$OP" "${rc+143}"; exit 143; }
 trap on_term TERM
 
 case "$MODE" in
@@ -109,7 +110,8 @@ if [ "$rc" -ne 0 ]; then
   if [ "$rc" -eq 1 ] && [ "$MODE" = --birth ]; then fail_row doppler doppler_failed 0 doppler 1; exit 1; fi
   if [ "$rc" -ge 128 ]; then fail_row signal "signal_$((rc - 128))" 0 enroll "$rc"; exit 1; fi
   # The outcome is the LAST non-warn class line (warn lines may precede and follow it).
-  _line="$(grep -E '^keyward-host: class=[a-z_]+ reason=[a-z0-9_]+' "$ERR" 2>/dev/null | grep -v '^keyward-host: class=warn ' | tail -n 1)"
+  # Whole line, wire.FormatLine's shape; under env -i no ` var=` env-refusal line can occur.
+  _line="$(grep -E '^keyward-host: class=[a-z_]+ reason=[a-z0-9_]+ status=[0-9]{1,3} op=[a-z_]+$' "$ERR" 2>/dev/null | grep -v '^keyward-host: class=warn ' | tail -n 1)"
   _class="$(printf '%s' "$_line" | sed -nE 's/^keyward-host: class=([a-z_]+) .*/\1/p')"
   _reason="$(printf '%s' "$_line" | sed -nE 's/^keyward-host: class=[a-z_]+ reason=([a-z0-9_]+).*/\1/p')"
   _status="$(printf '%s' "$_line" | sed -nE 's/.* status=([0-9]{1,3})( .*|$)/\1/p')"

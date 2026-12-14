@@ -2884,9 +2884,11 @@ keyward_enroll_readback() {
     ok) printf 'host_key_fp=SHA256:fixture kek_version=1 keyslots=3\n'
         printf 'pass show keyward/age-identity | bun apps/keyward/bin/keyward-admin.ts ack-recovery --label %s --expect-r-sha256 %s --expect-age-r-sha256 %s\n' "$1" "$(printf 'a%.0s' $(seq 64))" "$(printf 'b%.0s' $(seq 64))" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
         printf 'ack deadline: 2026-12-15T12:00:00Z\n' ;;
-    err) printf '::error title=keyward enroll failed::class=terminal reason=no_window op=enroll rc=19\n' ;;
-    none) printf '::warning title=keyward enroll readback::no keyward enroll row from server_id=%s (label=%s) within %s reads (last class=none).\n' "$2" "$1" "$4" ;;
-    unread) printf '::warning title=keyward enroll readback::no keyward enroll row from server_id=%s (label=%s) within %s reads (last class=timeout).\n' "$2" "$1" "$4" ;;
+    err) printf 'readback 1/%s: answered, no keyward enroll row from server_id=%s yet\n' "$4" "$2"
+         printf '::error title=keyward enroll failed::class=terminal reason=no_window op=enroll rc=19 (server_id=%s). No ack-recovery line is printed from a failure row.\n' "$2" ;;
+    none) printf 'readback 1/%s: answered, no keyward enroll row from server_id=%s yet\n' "$4" "$2"
+          printf '::warning title=keyward enroll readback::no keyward enroll row from server_id=%s (label=%s) within %s reads (last class=none). The replace stands. Re-run the readback alone\n' "$2" "$1" "$4" ;;
+    unread) printf '::warning title=keyward enroll readback::no keyward enroll row from server_id=%s (label=%s) within %s reads (last class=timeout). The replace stands. Re-run the readback alone\n' "$2" "$1" "$4" ;;
   esac
   return 0
 }
@@ -3075,8 +3077,29 @@ if [[ -z "$_kw_w2_bad" ]]; then
 else
   fail "boot #2: refusal arms wrong:${_kw_w2_bad}"
 fi
+# K17b (FR-AN1/FR-S1) — a failure row after early "no row yet" poll lines keeps its class= line on
+# stdout and takes the failure-row verdict, not no_window; a no-row verdict never tells the
+# operator to re-run the readback against a host the teardown job destroys (FR-AN6).
+_kw_fr_bad=""
+for _s in kw_enroll1 kw_window2; do
+  _r="$(_kw_run "$_s" STUB_SID=5151 STUB_RB=err)"; _o="$(_kw_od "$_r")"
+  { [[ "$(_kw_rc "$_r")" == 1 ]] && grep -qF '::error title=keyward enroll failed::class=terminal reason=no_window op=enroll rc=19' "$_o/stdout" \
+      && grep -qF 'has no valid keyward_enroll_ok row' "$_o/stdout" && ! grep -qF 'within 26 min' "$_o/stdout" && ! grep -qF 'verdict=no_window' "$_o/stdout"; } \
+    || _kw_fr_bad+=" [$_s err](rc=$(_kw_rc "$_r"))"
+  _r="$(_kw_run "$_s" STUB_SID=5151 STUB_RB=none)"; _o="$(_kw_od "$_r")"
+  { [[ "$(_kw_rc "$_r")" == 1 ]] && grep -qF 'no keyward_enroll row was emitted by boot #' "$_o/stdout" \
+      && ! grep -qiF 're-run the readback' "$_o/stdout"; } || _kw_fr_bad+=" [$_s none](rc=$(_kw_rc "$_r"))"
+done
+cases=$((cases + 1))
+if [[ -z "$_kw_fr_bad" ]]; then
+  pass "boot #1/#2: a failure row's class= line survives to stdout and decides after early poll lines; no-row says no row was emitted, never re-run the readback"
+else
+  fail "boot #1/#2: failure-row/no-row arms wrong:${_kw_fr_bad}"
+fi
 rm -rf "$_KW_ROOT" /tmp/rung2
 
+# RAISED 165 -> 166 (fix round 1), ITEMISED: K17b failure-row class survives + anchored no-row
+# verdict (FR-AN1/FR-S1/FR-AN6, 1). Measured: 166 ran.
 # RAISED 162 -> 165 (B-2 review K2/K4), ITEMISED: K10b watcher remedy (K4.8, 1); K12b boot #1 summary
 # (K2.5, 1); K15b missing unlock_ms (K2.12, 1). D-3 and K4.3 changed rows in place (0). Measured: 165 ran.
 # RAISED 143 -> 162 (keyward B-2, §6), ITEMISED: the PERMS row changed in place (0); K1-K6 layout
@@ -3115,13 +3138,13 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
     "$passes" "$fails" "$((passes + fails))" "$cases" >&2
   exit 1
 fi
-if [[ "$cases" -lt 165 ]]; then
-  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, floor is 165.\n' "$cases" >&2
+if [[ "$cases" -lt 166 ]]; then
+  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, floor is 166.\n' "$cases" >&2
   printf '  Arms were deleted, skipped, or the suite exited early.\n' >&2
   printf '\n=== git-data-rung2-rehearsal: %d passed, %d failed (%d cases) ===\n\n' "$passes" "$fails" "$cases"
   exit 1
 fi
-printf '  ok   anti-vacuity floor: %d assertions ran (floor 165)\n' "$cases"
+printf '  ok   anti-vacuity floor: %d assertions ran (floor 166)\n' "$cases"
 
 printf '\n=== git-data-rung2-rehearsal: %d passed, %d failed ===\n\n' "$passes" "$fails"
 # `exit $(( fails > 0 ))`, NOT a trailing `[[ "$fails" -eq 0 ]]`. A bare final test expression
