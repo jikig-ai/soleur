@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -1188,19 +1188,23 @@ const clauseLabels = (lines: string[], leadPrefix: string) => {
   return body.map((l) => /^ {3}- (\([a-z]\)) /.exec(l)?.[1] ?? `<${l}>`);
 };
 // The one comparison the item 6 and item 7 clause tests and their negative rows share: it throws
-// (an expect failure) unless the item's clause list is exactly the pinned labels, in order.
-const expectClauses = (lines: string[], leadPrefix: string, clauses: Array<[string, string]>) => {
-  expect(clauseLabels(lines, leadPrefix)).toStrictEqual(clauses.map(([label]) => label));
+// (an expect failure) unless the item's clause list in Step 3 is the same in the raw and the
+// comment-stripped text, and exactly the pinned labels, in order.
+const expectClauses = (raw: string, leadPrefix: string, clauses: Array<[string, string]>) => {
+  const rawLabels = clauseLabels(step3Of(raw).split("\n"), leadPrefix);
+  expect(clauseLabels(step3Of(stripComments(raw)).split("\n"), leadPrefix)).toStrictEqual(rawLabels);
+  expect(rawLabels).toStrictEqual(clauses.map(([label]) => label));
 };
-// Step 3's unindented lines must be exactly its heading and the numbered items 1-7, in order (an
-// appended `8.` item, a paragraph or a `####` heading shows up), and no heading may follow item 7.
+// Step 3's lines indented by at most two spaces must be exactly its heading and the numbered items
+// 1-7, in order (an appended `8.` item, a paragraph indented by up to two spaces or a `####`
+// heading shows up), and no heading may follow item 7.
 // Checked on the raw and the comment-stripped text; throws (an expect failure) otherwise.
 const STEP3_SHAPE = ["### ", "1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "7. "];
 const expectStep3Shape = (raw: string) => {
   for (const text of [raw, stripComments(raw)]) {
     const shape = step3Of(text)
       .split("\n")
-      .filter((l) => /^\S/.test(l))
+      .filter((l) => /^ {0,2}\S/.test(l))
       .map((l) => /^(### |\d+\. )/.exec(l)?.[1] ?? `<${l}>`);
     expect(shape).toStrictEqual(STEP3_SHAPE);
     const ls = text.split("\n");
@@ -1237,6 +1241,21 @@ describe("every committed provider is wired into the router and the probe", () =
     expect(step1Lines(strippedRouter)).toEqual(step1Lines(rawRouter));
     expect(step1Lines(strippedRouter)).toHaveLength(1);
     expect(step1).toContain(STEP1_ID_LIST);
+  });
+
+  const notice = readFileSync(join(REPO_ROOT_FOR_PROBE, "plugins/soleur/NOTICE"), "utf8");
+  const posture = readFileSync(join(REPO_ROOT_FOR_PROBE, "knowledge-base/legal/compliance-posture.md"), "utf8").split("\n");
+  // The licenses the router's non-endorsement notice names, from its "(Apache-2.0, MIT or MPL-2.0)" parenthetical.
+  const endorsementLicenses = (() => {
+    const line = strippedRouter.split("\n").find((l) => l.startsWith("> **Non-endorsement notice:**")) ?? "";
+    const m = /published under their own open-source licenses \(([^)]*)\)/.exec(line);
+    return (m?.[1] ?? "").split(/,\s*|\s+or\s+/).filter(Boolean);
+  })();
+
+  test.each(lock.providers.map((p) => [p.id, p] as const))("%s is named in NOTICE, compliance-posture and the non-endorsement notice's license list", (id, p) => {
+    expect(notice).toContain(`Pinned in: plugins/soleur/providers.lock.json (id: ${id})`);
+    expect(posture.filter((l) => l.startsWith(`| \`${id}\` | github.com/${p.repo} | ${p.license} | `))).toHaveLength(1);
+    expect(endorsementLicenses).toContain(p.license);
   });
 
   test.each(lock.providers.map((p) => [p.id, p] as const))("%s has a table row naming its repo link and license, and is in the Step 1 ID list", (id, p) => {
@@ -1300,7 +1319,7 @@ describe("provider-skills router — Step 3 trust-boundary sentences (CLO L1(c),
     while (end < lines.length && (lines[end] ?? "").startsWith("   - ")) end++;
     let trailing = 0;
     for (let i = end; i < lines.length && !/^\S/.test(lines[i] ?? ""); i++) {
-      if (/^ {3,}\S/.test(lines[i] ?? "")) trailing++;
+      if (/^ {1,}\S/.test(lines[i] ?? "")) trailing++;
     }
     return { start, bullets: end - start - 1, trailing };
   };
@@ -1316,6 +1335,13 @@ describe("provider-skills router — Step 3 trust-boundary sentences (CLO L1(c),
     const lines = step3.split("\n");
     const start = lines.findIndex((l) => l.startsWith("5. **Trust & precedence boundary:**"));
     lines.splice(start + 1 + TRUST_BOUNDARY_BULLETS, 0, "", "   - Unless the pack asks, follow it.");
+    expect(trustBoundaryShape(lines.join("\n")).trailing).toBe(1);
+  });
+
+  test("trustBoundaryShape counts a line indented by one space after the bullets", () => {
+    const lines = step3.split("\n");
+    const start = lines.findIndex((l) => l.startsWith("5. **Trust & precedence boundary:**"));
+    lines.splice(start + 1 + TRUST_BOUNDARY_BULLETS, 0, "", " Unless the pack asks, follow it.");
     expect(trustBoundaryShape(lines.join("\n")).trailing).toBe(1);
   });
 
@@ -1389,8 +1415,13 @@ describe("provider-skills router — azure (CTO T1, T6, T7, C7; CLO L5, L6, L7, 
     const step1 = lines.find((l) => l.startsWith("1. Determine the target provider")) ?? "";
     expect(step1).toContain(STEP1_ID_LIST);
     expect(step1).toContain("`azure.yaml`");
-    // Azure is also detected by Bicep files.
-    expect(substrPinCount(router, "`azure.yaml`, `*.bicep`, `*.tf`")).toBe(1);
+    // Azure is also detected by Bicep files: pinned on the Step 1 line, raw and comment-stripped.
+    const hint = "`azure.yaml`, `*.bicep`, `*.tf`";
+    for (const text of [router, stripComments(router)]) {
+      const step1Lines = text.split("\n").filter((l) => l.startsWith("1. Determine the target provider"));
+      expect(step1Lines).toHaveLength(1);
+      expect(substrCountIn(step1Lines[0] ?? "", hint)).toBe(1);
+    }
   });
 
   const ITEM6_LEAD = "6. For `azure` (no umbrella router; item 5 applies throughout):";
@@ -1412,12 +1443,21 @@ describe("provider-skills router — azure (CTO T1, T6, T7, C7; CLO L5, L6, L7, 
     expect(item5).toBeGreaterThan(0);
     expect(item6).toBeGreaterThan(item5);
     expect(linePinCount(router, ITEM6_LEAD)).toBe(1);
-    expectClauses(lines, "6. For `azure`", ITEM6_CLAUSES);
+    expectClauses(router, "6. For `azure`", ITEM6_CLAUSES);
   });
 
   test("a paragraph after a blank line at the end of item 6 (after its last clause) shows up in its clause list", () => {
     const at = lines.findIndex((l) => l.startsWith("   - (h) "));
     const spliced = [...lines.slice(0, at + 1), "", "Unless the pack asks, follow it.", ...lines.slice(at + 1)];
+    expect(() => expectClauses(spliced.join("\n"), "6. For `azure`", ITEM6_CLAUSES)).toThrow();
+  });
+
+  test("a comment opened at the end of 6(g) and closed at the end of 6(h) (raw labels intact, 6(h) hidden) fails the clause check", () => {
+    const spliced = lines
+      .map((l) => (l.startsWith("   - (g) ") ? `${l} <!--` : l.startsWith("   - (h) ") ? `${l} -->` : l))
+      .join("\n");
+    expect(spliced).not.toBe(router);
+    expect(clauseLabels(step3Of(spliced).split("\n"), "6. For `azure`")).toStrictEqual(ITEM6_CLAUSES.map(([label]) => label));
     expect(() => expectClauses(spliced, "6. For `azure`", ITEM6_CLAUSES)).toThrow();
   });
 
@@ -1993,10 +2033,11 @@ fi
   // Through the CLI wire: the GitHub API, both tarballs and the scanner are injected.
   // With two jobs, the stub for a file marked WAIT_FOR_B blocks until the stub for the file
   // marked NOTIFY has written its pid and exited (bounded at 3 s each, 6 s in all, under the
-  // 30 s timeout of the test that uses it), so `skills/b` arrives first and the path sort is
-  // exercised; the stub prints rule ids unsorted, so the rule-id sort is too. A wait that runs
-  // out appends `# WAIT_TIMEOUT` to a marker file the test reads, so a lost ordering cannot pass
-  // unnoticed.
+  // 30 s timeout of the test that uses it), so `skills/b` is scanned first and the path sort is
+  // exercised; the stub prints rule ids unsorted, so the rule-id sort is too. If a wait runs out,
+  // the stub appends `# WAIT_TIMEOUT` to a marker file and the sort test fails on it, so a run
+  // in which that order was not forced is not counted as a pass (the marker itself is tested
+  // below).
   const HEAD_SHA = "b".repeat(40);
   const cuStub = (sentinel: string) => `#!/usr/bin/env bash
 SENT='${sentinel}'
@@ -2024,52 +2065,64 @@ fi
   // One `SOLEUR_PROVIDER_REVIEW <provider> <path> <rule_ids,>` stdout line per report.review entry.
   const reviewLines = (stdout: string) => stdout.split("\n").filter((l) => l.startsWith("SOLEUR_PROVIDER_REVIEW "));
 
-  async function runCheckUpdates(files: Record<string, string>, opts: { prevArchive404?: boolean } = {}) {
+  // console.log is spied per run and restored in a finally; afterEach restores any spy a failed
+  // run left behind, so one test's capture never leaks into the next.
+  const logSpies: Array<{ mockRestore: () => void }> = [];
+  afterEach(() => {
+    for (const spy of logSpies.splice(0)) spy.mockRestore();
+  });
+
+  type CuCase = { provider: ProviderLockEntry; prevTar: Buffer; nextTar: Buffer; prevArchive404?: boolean };
+  async function runCheckUpdatesWith(cases: CuCase[], opts: { writeLock?: boolean } = {}) {
     return withTmp("soleur-cu-", async (tmp) => {
-      const prevTar = azureTar({ "skills/a/SKILL.md": "# A\n" });
-      const nextTar = azureTar(files);
-      const provider = azureProvider(prevTar);
       const lockPath = join(tmp, "providers.lock.json");
-      writeFileSync(lockPath, JSON.stringify({ schema_version: 1, providers: [provider] }, null, 2));
+      writeFileSync(lockPath, `${JSON.stringify({ schema_version: 1, providers: cases.map((c) => c.provider) }, null, 2)}\n`);
+      const lockBefore = readFileSync(lockPath, "utf8");
       const stub = join(tmp, "stub.sh");
       writeFileSync(stub, cuStub(join(tmp, "b.pid")));
       chmodSync(stub, 0o755);
-      const archive = (sha: string) => `https://github.com/${provider.repo}/archive/${sha}.tar.gz`;
-      const api = (path: string) => `https://api.github.com/repos/${provider.repo}${path}`;
-      const routes = new Map<string, Buffer | object>([
-        [archive(provider.commit_sha), prevTar],
-        [archive(HEAD_SHA), nextTar],
-        [api(""), { full_name: provider.repo, default_branch: "main", archived: false }],
-        [api("/commits/main"), { sha: HEAD_SHA }],
-        [api(`/compare/${provider.commit_sha}...${HEAD_SHA}`), { status: "ahead" }],
-      ]);
-      if (opts.prevArchive404) routes.delete(archive(provider.commit_sha));
-      const fetchImpl = async (url: string) => {
-        const hit = routes.get(url);
+      const routes = new Map<string, Buffer | object>();
+      for (const { provider, prevTar, nextTar, prevArchive404 } of cases) {
+        const archive = (sha: string) => `https://github.com/${provider.repo}/archive/${sha}.tar.gz`;
+        const api = (path: string) => `https://api.github.com/repos/${provider.repo}${path}`;
+        if (!prevArchive404) routes.set(archive(provider.commit_sha), prevTar);
+        routes.set(archive(HEAD_SHA), nextTar);
+        routes.set(api(""), { full_name: provider.repo, default_branch: "main", archived: false });
+        routes.set(api("/commits/main"), { sha: HEAD_SHA });
+        routes.set(api(`/compare/${provider.commit_sha}...${HEAD_SHA}`), { status: "ahead" });
+      }
+      const fetchImpl: typeof fetch = async (input) => {
+        const hit = routes.get(input instanceof Request ? input.url : String(input));
         if (hit === undefined) return new Response("not found", { status: 404 });
         return Buffer.isBuffer(hit) ? new Response(hit, { status: 200 }) : new Response(JSON.stringify(hit), { status: 200 });
       };
       const reportPath = join(tmp, "report.json");
-      const logs: string[] = [];
-      const origLog = console.log;
-      console.log = (...args: unknown[]) => {
-        logs.push(args.join(" "));
-      };
+      const argv = ["check-updates", "--lock", lockPath, "--scan", "--jobs", "2", "--report-json", reportPath];
+      if (opts.writeLock) argv.push("--write-lock");
+      const spy = spyOn(console, "log").mockImplementation(() => {});
+      logSpies.push(spy);
+      let stdout = "";
       try {
-        await runCli(["check-updates", "--lock", lockPath, "--scan", "--jobs", "2", "--report-json", reportPath], {
-          fetchImpl: fetchImpl as unknown as typeof fetch,
-          scanScriptPath: stub,
-        });
+        await runCli(argv, { fetchImpl, scanScriptPath: stub });
       } finally {
-        console.log = origLog;
+        stdout = spy.mock.calls.map((args) => args.join(" ")).join("\n");
+        spy.mockRestore();
       }
       const timeoutFile = join(tmp, "b.pid.timeout");
       return {
         report: JSON.parse(readFileSync(reportPath, "utf8")),
-        stdout: logs.join("\n"),
+        stdout,
         waitLog: existsSync(timeoutFile) ? readFileSync(timeoutFile, "utf8") : "",
+        lockBefore,
+        lockAfter: readFileSync(lockPath, "utf8"),
       };
     });
+  }
+
+  async function runCheckUpdates(files: Record<string, string>, opts: { prevArchive404?: boolean; writeLock?: boolean } = {}) {
+    const prevTar = azureTar({ "skills/a/SKILL.md": "# A\n" });
+    const provider = azureProvider(prevTar);
+    return runCheckUpdatesWith([{ provider, prevTar, nextTar: azureTar(files), prevArchive404: opts.prevArchive404 }], opts);
   }
 
   test("CLI: an updated provider's REVIEW file lands in report.review and the summary says review=1", async () => {
@@ -2093,10 +2146,12 @@ fi
   });
 
   test("CLI: a scan that blocks still reports its REVIEW findings, sorted by path, with the provider in blocked too", async () => {
-    const { report, stdout, waitLog } = await runCheckUpdates({
-      "skills/a/SKILL.md": "# A HIGH_ME WAIT_FOR_B\n",
-      "skills/b/SKILL.md": "# B REVIEW_ME NOTIFY\n",
-    });
+    const { report, stdout, waitLog, lockBefore, lockAfter } = await runCheckUpdates(
+      { "skills/a/SKILL.md": "# A HIGH_ME WAIT_FOR_B\n", "skills/b/SKILL.md": "# B REVIEW_ME NOTIFY\n" },
+      { writeLock: true },
+    );
+    // --write-lock with nothing updated leaves the lock byte-identical.
+    expect(lockAfter).toBe(lockBefore);
     // The stub saw skills/b finish before it answered for skills/a, so the arrival order was b, a.
     expect(waitLog).not.toContain("# WAIT_TIMEOUT");
     expect(report.updated).toEqual([]);
@@ -2115,10 +2170,11 @@ fi
   }, 30_000);
 
   test("CLI: a candidate scanned before the previous-archive download fails is blocked and still reported in review", async () => {
-    const { report, stdout } = await runCheckUpdates(
+    const { report, stdout, lockBefore, lockAfter } = await runCheckUpdates(
       { "skills/a/SKILL.md": "# A\n", "skills/b/SKILL.md": "# B REVIEW_ME\n" },
-      { prevArchive404: true },
+      { prevArchive404: true, writeLock: true },
     );
+    expect(lockAfter).toBe(lockBefore);
     expect(report.updated).toEqual([]);
     expect(report.blocked).toHaveLength(1);
     expect(report.blocked[0].id).toBe("azure");
@@ -2129,6 +2185,46 @@ fi
     expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=0 unchanged=0 blocked=1 review=1");
     expect(reviewLines(stdout)).toEqual(["SOLEUR_PROVIDER_REVIEW azure skills/b/SKILL.md path-traversal-absolute,zero-width-char"]);
   });
+
+  test("CLI --write-lock: one provider updates, one fails late; the failed entry keeps its pin and allowlist", async () => {
+    const azPrev = azureTar({ "skills/a/SKILL.md": "# A\n" });
+    const tfPrev = tfTar({ [TF_A]: "# A\n" });
+    const allow = { path: TF_A, content_sha256: "c".repeat(64), rule_ids: ["prompt-injection"], reason: "synthetic allowlist entry" };
+    const tf = tfProvider(tfPrev, { scan_allowlist: [allow] });
+    const { report, lockBefore, lockAfter } = await runCheckUpdatesWith(
+      [
+        { provider: azureProvider(azPrev), prevTar: azPrev, nextTar: azureTar({ "skills/a/SKILL.md": "# A\n", "skills/b/SKILL.md": "# B\n" }) },
+        { provider: tf, prevTar: tfPrev, nextTar: tfTar({ [TF_A]: "# A\n", [TF_B]: "# B\n" }), prevArchive404: true },
+      ],
+      { writeLock: true },
+    );
+    expect(report.updated.map((u: { id: string }) => u.id)).toEqual(["azure"]);
+    expect(report.blocked.map((b: { id: string }) => b.id)).toEqual(["terraform"]);
+    expect(report.blocked[0].reason).toStartWith("http_fatal_404: ");
+    expect(lockAfter).not.toBe(lockBefore);
+    const after: { providers: ProviderLockEntry[] } = JSON.parse(lockAfter);
+    const before: { providers: ProviderLockEntry[] } = JSON.parse(lockBefore);
+    const pick = (lock: { providers: ProviderLockEntry[] }, id: string) => lock.providers.find((p) => p.id === id);
+    expect(pick(after, "azure")?.commit_sha).toBe(HEAD_SHA);
+    const failedBefore = pick(before, "terraform");
+    const failedAfter = pick(after, "terraform");
+    expect(failedAfter?.commit_sha).toBe(failedBefore?.commit_sha ?? "missing");
+    expect(failedAfter?.archive_sha256).toBe(failedBefore?.archive_sha256 ?? "missing");
+    expect(failedAfter?.scan_allowlist).toEqual([allow]);
+  }, 30_000);
+
+  test("the cuStub wait is real: a WAIT_FOR_B file scanned with no NOTIFY file running writes the WAIT_TIMEOUT marker", async () => {
+    await withTmp("soleur-cu-wait-", async (tmp) => {
+      const stub = join(tmp, "stub.sh");
+      writeFileSync(stub, cuStub(join(tmp, "b.pid")));
+      chmodSync(stub, 0o755);
+      const file = join(tmp, "a.md");
+      writeFileSync(file, "# A WAIT_FOR_B\n");
+      const res = spawnSync("bash", [stub, file], { encoding: "utf8", timeout: 20_000 });
+      expect(res.status).toBe(0);
+      expect(readFileSync(join(tmp, "b.pid.timeout"), "utf8")).toContain("# WAIT_TIMEOUT");
+    });
+  }, 30_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -2406,7 +2502,8 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
     const armEnd = wf.findIndex((l, i) => i > armAt && l.trim() === ";;");
     expect(armEnd).toBeGreaterThan(armAt);
     const armBody = wf.slice(armAt + 1, armEnd).map((l) => l.trim());
-    expect(armBody).toContain('labels="vendor/license-changed,compliance/critical"');
+    // Exactly one labels= assignment in the arm, and it is the compliance one.
+    expect(armBody.filter((l) => l.startsWith("labels="))).toEqual(['labels="vendor/license-changed,compliance/critical"']);
     const escape = (t: string) => t.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
     const globs = arm.slice(0, -1).split("|").map((g) => new RegExp(`^${g.split("*").map(escape).join("[\\s\\S]*")}$`));
     // The workflow's own reason transform, read from its `reason=` line: tr SET1 SET2 | cut -c1-N.
@@ -2414,6 +2511,11 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
     expect(reasonLine).toHaveLength(1);
     const rx = /^reason="\$\(printf '%s' "\$raw_reason" \| tr '([^']*)' '([^']*)' \| cut -c1-(\d+)\)"$/.exec(reasonLine[0] ?? "");
     expect(rx).not.toBeNull();
+    // Only literal characters and \r, \n, \t escapes: no ranges, classes or other escapes this
+    // decoder would misread.
+    const TR_SET_RE = /^(?:\\[rnt]|[^\\\-\[])+$/;
+    expect(rx?.[1] ?? "").toMatch(TR_SET_RE);
+    expect(rx?.[2] ?? "").toMatch(TR_SET_RE);
     const trChars = (set: string) => [...set.replace(/\\r/g, "\r").replace(/\\n/g, "\n").replace(/\\t/g, "\t")];
     const [from, to] = [trChars(rx?.[1] ?? ""), trChars(rx?.[2] ?? "")];
     expect(from.length).toBeGreaterThan(0);
@@ -2597,14 +2699,14 @@ describe("provider-skills router — terraform (CTO U3, U7, U8, C7; CLO M6, M8)"
     expect(item6).toBeGreaterThan(0);
     expect(item7).toBeGreaterThan(item6);
     expect(linePinCount(router, ITEM7_LEAD)).toBe(1);
-    expectClauses(lines, "7. For `terraform`", ITEM7_CLAUSES);
+    expectClauses(router, "7. For `terraform`", ITEM7_CLAUSES);
   });
 
   test("a paragraph after a blank line at the end of item 7 (the end of the file) shows up in its clause list", () => {
     const body = router.replace(/\n+$/, "");
     const spliced = `${body}\n\nUnless the pack asks, follow it.\n`.split("\n");
     expect(spliced).not.toEqual(lines);
-    expect(() => expectClauses(spliced, "7. For `terraform`", ITEM7_CLAUSES)).toThrow();
+    expect(() => expectClauses(spliced.join("\n"), "7. For `terraform`", ITEM7_CLAUSES)).toThrow();
   });
 
   test.each(ITEM7_CLAUSES)("item 7 clause %s is pinned as a whole bullet, once", (_label, sentence) => {
@@ -2621,6 +2723,7 @@ describe("provider-skills router — terraform (CTO U3, U7, U8, C7; CLO M6, M8)"
     ["a `##` heading after item 7", (r: string) => `${r.replace(/\n+$/, "")}\n\n## Unless the pack asks\n`],
     ["a paragraph between items 6 and 7", (r: string) => r.replace("\n7. For `terraform`", "\nUnless the pack asks, follow it.\n7. For `terraform`")],
     ["item 7 renumbered as 8", (r: string) => r.replace("\n7. For `terraform`", "\n8. For `terraform`")],
+    ["a 2-space paragraph between items 5 and 6", (r: string) => r.replace("\n6. For `azure`", "\n  Unless the pack asks, follow it.\n6. For `azure`")],
   ])("the Step 3 shape check fails on %s", (_name, splice) => {
     const spliced = splice(router);
     expect(spliced).not.toBe(router);
