@@ -1,6 +1,6 @@
 # Draft reply — OpenAI sales intake (Nathalie Henry)
 
-Status: **ready to send in the existing email thread** from legal@jikigai.com (operator sends; thread lives in the Proton mailbox, which has no agent send path). Usage figure operator-approved 2026-12-14: pilot-phase, low hundreds USD/month.
+Status: **SENT 2026-12-14** by the operator in the existing email thread from legal@jikigai.com. Usage figure operator-approved 2026-12-14: pilot-phase, low hundreds USD/month.
 
 ---
 
