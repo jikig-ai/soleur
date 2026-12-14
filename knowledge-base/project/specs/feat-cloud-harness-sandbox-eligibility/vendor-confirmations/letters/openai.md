@@ -4,11 +4,11 @@
 
 ---
 
-[Date]
+14 December 2026
 
-[Soleur legal entity name]
-[Registered address]
-[Sender name, title, email]
+Jikigai SARL (RCS Paris 927 585 729)
+25 rue de Ponthieu, 75008 Paris, France
+Jean Deruelle, Gérant, Jikigai SARL <legal@jikigai.com>
 
 OpenAI — Enterprise / Services Agreement team
 
@@ -39,4 +39,4 @@ We are building Soleur, a SaaS product marketed as an AI engineering department 
 We would appreciate a written reply referencing the governing clauses. We are happy to provide further architectural detail.
 
 Yours faithfully,
-[Sender name]
+Jean Deruelle
