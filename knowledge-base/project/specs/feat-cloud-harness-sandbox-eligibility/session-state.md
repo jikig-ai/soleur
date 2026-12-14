@@ -27,3 +27,11 @@
 - constraint: as part of 14165, allow opencode to run as one of the harnesses in our Cloud Sandboxes
 
 cto_spawns=1 (one batched engineering/cto spawn ruled DC-2..DC-8, all assumed defaults confirmed)
+
+## QA Phase
+- Result: PASS (scenario suites at HEAD 444feeb846: 10 files / 110 tests, rc=0, lead-run)
+- Automated browser QA: skipped per qa Step 1 — plan Test Scenarios are Given/When/Then prose with no Browser:/API verify: steps; covered by unit suites + manual cross-check here.
+- Step 2.6 structural-UI gate: not triggered (no app/(dashboard)/**, components/dashboard/**, or layout.tsx in diff).
+- Scenario 5 (real-sandbox decoy gauntlet): NOT RUN — recorded residual (#9773-blocked, synthetic-only qualification); CI-form gauntlet green with positive controls.
+- Lead affected-gate: budget-deferred (rc=6, runner OOM-killed after completed suites all rc=0); CI is the authoritative gate at ship.
+- Verification pass: 0 P1 / 2 P2 / 6 P3; P2s dispositioned (census next-shapes → #14187 filed; ADR/C4 honesty → lead docs fix 444feeb846).
