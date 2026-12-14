@@ -421,7 +421,7 @@ cloudflare/skills (external hydrated provider pack — not committed in git)
   License: Apache-2.0
   URL: https://github.com/cloudflare/skills
   Pinned in: plugins/soleur/providers.lock.json (id: cloudflare)
-  Description: Upstream Apache-2.0 Cloudflare platform skills (25 markdown skills)
+  Description: Upstream Apache-2.0 Cloudflare platform skills (`skills/**/*.md`)
     hydrated on demand on CLI harnesses and baked read-only at image-build time
     for hosted Concierge via plugins/soleur/scripts/sync-providers.mjs.
   Modifications: Executable scripts excluded; upstream feedback-filing sections
@@ -439,10 +439,9 @@ aws/agent-toolkit-for-aws (external hydrated provider pack — not committed in 
   Copyright: Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
   URL: https://github.com/aws/agent-toolkit-for-aws
   Pinned in: plugins/soleur/providers.lock.json (id: aws-core)
-  Description: Upstream Apache-2.0 AWS Core skills (`plugins/aws-core/skills/**`,
-    29 markdown skills) hydrated on demand on CLI harnesses and baked read-only
-    at image-build time for hosted Concierge via
-    plugins/soleur/scripts/sync-providers.mjs.
+  Description: Upstream Apache-2.0 AWS Core skills (`plugins/aws-core/skills/**/*.md`)
+    hydrated on demand on CLI harnesses and baked read-only at image-build time
+    for hosted Concierge via plugins/soleur/scripts/sync-providers.mjs.
   Modifications: Markdown-only allowlist (excludes non-`.md` hooks, scripts,
     `aws-startup-advisor`, and non-core plugins); upstream `LICENSE` and
     `NOTICE` preserved verbatim inside each hydrated pack. Soleur is independent
