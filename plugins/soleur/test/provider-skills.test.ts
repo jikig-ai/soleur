@@ -4079,13 +4079,13 @@ describe("Guard 3 (#14067 + workflow jq rendering) — LCA-2 hygiene and schedul
       ],
     };
 
-    const sumRes = spawnSync("jq", ["-r", summaryJq], { input: JSON.stringify(multiReport), encoding: "utf8" });
+    const sumRes = spawnSync("jq", ["-r", summaryJq], { input: JSON.stringify(multiReport), encoding: "utf8", env: gitCleanEnv() });
     expect(sumRes.status).toBe(0);
     expect(sumRes.stdout).toContain(
       "[content_changed] (10 md files; +1 / ~3 / -0; pruned_allowlist: 1; scan: 10 scanned, 8 LOW-RISK, 2 REVIEW files [27 new, 1 pinned findings], 0 allowlisted HIGH-RISK, 0 HIGH-RISK)",
     );
 
-    const revRes = spawnSync("jq", ["-r", reviewJq], { input: JSON.stringify(multiReport), encoding: "utf8" });
+    const revRes = spawnSync("jq", ["-r", reviewJq], { input: JSON.stringify(multiReport), encoding: "utf8", env: gitCleanEnv() });
     expect(revRes.status).toBe(0);
     const revLines = revRes.stdout.trim().split("\n");
     // 60 finding bullets (25 azure + 25 cloudflare + 10 vercel) + 1 truncation footer line
@@ -4101,6 +4101,7 @@ describe("Guard 3 (#14067 + workflow jq rendering) — LCA-2 hygiene and schedul
     const revEmpty = spawnSync("jq", ["-r", reviewJq], {
       input: JSON.stringify({ updated: [{ id: "azure", scan: { unpinned_review_findings: [] } }] }),
       encoding: "utf8",
+      env: gitCleanEnv(),
     });
     expect(revEmpty.status).toBe(0);
     expect(revEmpty.stdout.trim()).toBe("_None._");
@@ -4120,7 +4121,7 @@ describe("Guard 3 (#14067 + workflow jq rendering) — LCA-2 hygiene and schedul
       })),
       findings_truncated: 5,
     };
-    const blkRes = spawnSync("jq", ["-r", blockedJq], { input: JSON.stringify(blockedItem), encoding: "utf8" });
+    const blkRes = spawnSync("jq", ["-r", blockedJq], { input: JSON.stringify(blockedItem), encoding: "utf8", env: gitCleanEnv() });
     expect(blkRes.status).toBe(0);
     expect(blkRes.stdout).toContain("**Commit range:** `111111111111` -> `222222222222`");
     expect(blkRes.stdout).toContain("### Matched Findings");
@@ -4138,6 +4139,7 @@ describe("Guard 3 (#14067 + workflow jq rendering) — LCA-2 hygiene and schedul
         findings: [],
       }),
       encoding: "utf8",
+      env: gitCleanEnv(),
     });
     expect(blkNoFindings.status).toBe(0);
     expect(blkNoFindings.stdout.trim()).toBe("- **Commit range:** `111111111111` -> `222222222222`");
@@ -4180,7 +4182,7 @@ describe("Guard 3 (#14067 + workflow jq rendering) — LCA-2 hygiene and schedul
 
       const res = spawnSync("node", ["--input-type=module", "-", nextPath, prevPath, basePath], {
         cwd: REPO_ROOT_FOR_PROBE,
-        env: { ...process.env, PROVIDER_FILTER: "p-filter" },
+        env: { ...gitCleanEnv(), PROVIDER_FILTER: "p-filter" },
         input: script,
         encoding: "utf8",
       });
