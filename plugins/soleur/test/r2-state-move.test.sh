@@ -1532,11 +1532,15 @@ assert_fixture_dir "$SFIX"
 printf 'native-object-%s\n' "$CANARY_DS" >"$SFIX/native.bin"
 printf 'tenant-object\n' >"$SFIX/tenant.bin"
 # Variants: index 2 flipped (one byte), index 4 one serial newer, index 9 without its pinned
-# resource, index 3 empty, index 6 carrying the pii canary.
+# resource, index 6 empty (a populated pin), index 3 populated (an empty pin), index 6 carrying the pii
+# canary, the allowlisted DMARC rua mailbox, or a lookalike of it.
 make_sstate "$SFIX/2-flipped.json" "${S_SER[2]}" "${S_LINS[2]}" "${S_PIN[2]}" '.resources[0].instances[0].attributes.note = "FLIPMF"'
 make_sstate "$SFIX/4-newer.json" "$((S_SER[4] + 1))" "${S_LINS[4]}" "${S_PIN[4]}"
 make_sstate "$SFIX/9-nopin.json" "${S_SER[9]}" "${S_LINS[9]}" "${S_PIN[9]}" 'del(.resources[0])'
-make_sstate "$SFIX/3-empty.json" "${S_SER[3]}" "${S_LINS[3]}" "empty"
+make_sstate "$SFIX/6-empty.json" "${S_SER[6]}" "${S_LINS[6]}" "empty"
+make_sstate "$SFIX/3-populated.json" "${S_SER[3]}" "${S_LINS[3]}" "populated terraform_data.stray"
+make_sstate "$SFIX/6-dmarc.json" "${S_SER[6]}" "${S_LINS[6]}" "${S_PIN[6]}" '.resources[0].instances[0].attributes.owner = "v=DMARC1; p=quarantine; rua=mailto:re+fx@dmarc.postmarkapp.com"'
+make_sstate "$SFIX/6-dmarc-lookalike.json" "${S_SER[6]}" "${S_LINS[6]}" "${S_PIN[6]}" '.resources[0].instances[0].attributes.owner = "rua=mailto:x@dmarc.postmarkapp.com.example"'
 make_sstate "$SFIX/6-pii.json" "${S_SER[6]}" "${S_LINS[6]}" "${S_PIN[6]}" ".resources[0].instances[0].attributes.owner = \"$PII_CANARY\""
 
 # The expected manifest: SHA-256 over the LC_ALL=C-sorted lines `<key> <sha256> <serial> <lineage>`,
@@ -1768,11 +1772,11 @@ assert_out "refused reason=validator index=9" "G8: prints refused reason=validat
 assert_eq 8 "$(req_count '.kind == "PUT"')" "G8: exactly 8 PUTs recorded"
 new_run_s "G15" copy-and-prove
 seed_legacy_full
-seed_s legacy "$(s_key 3)" "$SFIX/3-empty.json"
+seed_s legacy "$(s_key 6)" "$SFIX/6-empty.json"
 run_s branch "${s_copy_args[@]}"
 assert_eq 2 "$W_RC" "G15: an empty state where populated is pinned exits 2"
-assert_out "refused reason=validator index=3" "G15: prints refused reason=validator index=3"
-assert_eq 2 "$(req_count '.kind == "PUT"')" "G15: exactly 2 PUTs (index 1 and 2)"
+assert_out "refused reason=validator index=6" "G15: prints refused reason=validator index=6"
+assert_eq 5 "$(req_count '.kind == "PUT"')" "G15: exactly 5 PUTs (index 1 to 5)"
 
 # ---- P4-4: each conjunct of the generic check and of the pin has a far-side fixture ----------------
 # s_val_case <label> <jq filter on index 1's state> <expected line>: index 1 carries the variant; the
@@ -1806,14 +1810,15 @@ s_val_case "vtype" '.resources[0].type = "hcloud_server"' "refused reason=valida
 s_val_case "vdupres" '.resources += [.resources[0]]' "refused reason=validator index=1"
 s_val_case "vinst-obj" '.resources[0].instances = {"x": .resources[0].instances[0]}' "refused reason=validator index=1"
 s_val_case "vinst-num" '.resources[0].instances = [1]' "refused reason=validator index=1"
-# TD4: a body swap between indices 4 and 5 is refused at index 4, after indices 1-3 copied.
-new_run_s "TD4-swap45" copy-and-prove
+# TD4: a body swap between two populated indices (6 and 7) is refused at index 6, after indices 1-5
+# copied. The empty indices (3, 4, 5 since the P2 re-pin) carry no resource that tells them apart.
+new_run_s "TD4-swap67" copy-and-prove
 seed_legacy_full
-seed_s legacy "$(s_key 4)" "$SFIX/5.json"; seed_s legacy "$(s_key 5)" "$SFIX/4.json"
+seed_s legacy "$(s_key 6)" "$SFIX/7.json"; seed_s legacy "$(s_key 7)" "$SFIX/6.json"
 run_s branch "${s_copy_args[@]}"
-assert_eq 2 "$W_RC" "TD4: indices 4 and 5 swapped exits 2"
-assert_out "refused reason=validator index=4" "TD4: prints refused reason=validator index=4"
-assert_eq 3 "$(req_count '.kind == "PUT"')" "TD4: exactly 3 PUTs (index 1-3); the swapped bodies are never copied"
+assert_eq 2 "$W_RC" "TD4: indices 6 and 7 swapped exits 2"
+assert_out "refused reason=validator index=6" "TD4: prints refused reason=validator index=6"
+assert_eq 5 "$(req_count '.kind == "PUT"')" "TD4: exactly 5 PUTs (index 1-5); the swapped bodies are never copied"
 
 # ---- G10, G24: verify --receipt-manifest ----------------------------------------------------------
 s_verify_expected() {
@@ -2037,10 +2042,13 @@ inv_case "G12-inv" "\"overrides\": {\"LIST:legacy\": [{\"extra_keys\": [\"tenant
 assert_eq 0 "$(req_count '.kind == "GET"')" "G12-inv: zero GETs (no tenant body is read)"
 inv_case "G12-inv-malformed" "\"overrides\": {\"LIST:legacy\": [{\"extra_keys\": [\"tenants//${TENANT_CANARY}..odd\"]}]}" 1 "refused reason=tenant-present count=1"
 assert_eq 0 "$(req_count '.kind == "GET"')" "G12-inv-malformed: zero GETs"
-inv_case "G15-inv" '' 1 "refused reason=validator index=3" 'seed_s legacy "$(s_key 3)" "$SFIX/3-empty.json"'
-assert_out "inventory index=3 key_class=root bytes=$(file_size "$SFIX/3-empty.json") etag=$(file_md5 "$SFIX/3-empty.json") serial=${S_SER[3]} lineage=${S_LINS[3]} instances=0" "G15-inv: the empty object is still inventoried (instances=0) before the refusal"
+inv_case "G15-inv" '' 1 "refused reason=validator index=6" 'seed_s legacy "$(s_key 6)" "$SFIX/6-empty.json"'
+assert_out "inventory index=6 key_class=root bytes=$(file_size "$SFIX/6-empty.json") etag=$(file_md5 "$SFIX/6-empty.json") serial=${S_SER[6]} lineage=${S_LINS[6]} instances=0" "G15-inv: the empty object is still inventoried (instances=0) before the refusal"
+inv_case "G15b-inv" '' 1 "refused reason=validator index=3" 'seed_s legacy "$(s_key 3)" "$SFIX/3-populated.json"'
 inv_case "G25" '' 1 "pii index=6 count=1" 'seed_s legacy "$(s_key 6)" "$SFIX/6-pii.json"'
 assert_eq 9 "$(grep -cE ' pii index=([0-9]|10) count=0$' "$RUN/out" || true)" "G25: every other object counts 0 (operator, DSN and git@ strings are allowlisted)"
+inv_case "G25-dmarc" '' 0 "pii index=6 count=0" 'seed_s legacy "$(s_key 6)" "$SFIX/6-dmarc.json"'
+inv_case "G25-dmarc-lookalike" '' 1 "pii index=6 count=1" 'seed_s legacy "$(s_key 6)" "$SFIX/6-dmarc-lookalike.json"'
 inv_case "inv-native-on-legacy" "\"overrides\": {\"LIST:legacy\": [{\"extra_keys\": [\"${S_NATIVE[0]}\"]}]}" 1 "refused reason=unknown-key count=1"
 inv_case "inv-not-a-state" '' 1 "refused reason=state index=8" 'seed_s legacy "$(s_key 8)" "$FIX/not-json.txt"'
 echo "--- inventory --side soleur: native keys by index, never read ---"

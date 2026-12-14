@@ -82,17 +82,20 @@ readonly -a SHARED_COPY_KEYS=(
 )
 # One validator pin per index, same order: populated TYPE.NAME, a resource with no count or for_each in
 # that root's .tf files, which the state must hold as exactly one instance; or empty, resources == [].
-# No two indices share a populated pin, so a body swap between any two indices is refused.
+# No two indices share a populated pin, so a body swap between two populated indices is refused; the
+# empty indices are interchangeable by construction (CTO P4-4 accepts the empty class for them).
 # Pinned before P2 measures them; the P2 re-pin is a reviewed branch commit. The comment names the file.
+# Re-pinned at P2 (2026-12-14T09:47Z Tier-A inventory, resource addresses read from main): indices 3, 4
+# and 5 hold resources == [] (empty); index 8 holds the two cloudflare_api_token resources, not the bucket.
 readonly -a SHARED_VALIDATORS=(
   "populated hcloud_network.private"                            # 1 apps/web-platform/infra/network.tf
   "populated sentry_cron_monitor.scheduled_terraform_drift"     # 2 apps/web-platform/infra/sentry/cron-monitors.tf
-  "populated cloudflare_load_balancer_monitor.lb_staging"       # 3 apps/web-platform/infra/lb-staging/lb-staging.tf
-  "populated hcloud_volume.rehearsal_luks"                      # 4 apps/web-platform/infra/rung2-rehearsal/rehearsal.tf
-  "populated hcloud_volume.rehearsal_inngest_luks"              # 5 apps/web-platform/infra/inngest-provision-rehearsal/rehearsal.tf
+  "empty"                                                       # 3 apps/web-platform/infra/lb-staging/, P2: resources == []
+  "empty"                                                       # 4 apps/web-platform/infra/rung2-rehearsal/, P2: resources == []
+  "empty"                                                       # 5 apps/web-platform/infra/inngest-provision-rehearsal/, P2: resources == []
   "populated github_repository_ruleset.ci_required"             # 6 infra/github/ruleset-ci-required.tf
   "populated cloudflare_zone.rundevoo_run"                      # 7 infra/rundevoo-run/zone.tf
-  "populated cloudflare_r2_bucket.cla_evidence"                 # 8 apps/cla-evidence/infra/bucket.tf
+  "populated cloudflare_api_token.cla_evidence_object_write"    # 8 apps/cla-evidence/infra/iam.tf
   "populated cloudflare_account_token.keyward_watch"            # 9 apps/keyward/infra/tokens.tf
 )
 # Listed on the legacy side, never copied; index 10.
@@ -109,7 +112,9 @@ readonly SHARED_TENANT_PREFIX="tenants/"
 # The personal-data scan (CTO P4-24): email-shaped strings whose domain is not one of these, or a
 # subdomain of one, are counted in process; no match is ever printed. The operator domains, plus
 # github.com (git@github.com clone URLs) and sentry.io (the key@host part of a Sentry DSN).
-readonly PII_ALLOW_DOMAINS="soleur.ai jikigai.com jikig.ai github.com sentry.io"
+# dmarc.postmarkapp.com: the DMARC aggregate-report (rua) mailbox in cloudflare_record.dmarc, a vendor
+# system address; added by the CLO ruling of 2026-12-14 (P2 pii index=1 count=1, disposition (a)).
+readonly PII_ALLOW_DOMAINS="soleur.ai jikigai.com jikig.ai github.com sentry.io dmarc.postmarkapp.com"
 readonly PII_EMAIL_RE='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
 # Every credential name either group reads; all are removed from the environment after the read.
 readonly -a CRED_NAMES=(
