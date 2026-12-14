@@ -1,4 +1,4 @@
-38  # class-b accept (ADR-129): tracked *.sh calling mktemp with ZERO trap...EXIT.
+40  # class-b accept (ADR-129): tracked *.sh calling mktemp with ZERO trap...EXIT.
 # 35 -> 36 (2026-11-03, #11910 / PR #11949): plugins/soleur/skills/launch-check/scripts/lib/issues.sh joins the
 # population. `issues --preview` saves the plan directory with `mktemp -d` and that directory IS the
 # deliverable: `issues --create --plan <dir>` reads it later, and a resumed run reads created.tsv from it, so an
@@ -94,3 +94,12 @@
 # replace the caller's own trap. Every return path rm -f's the file, each site is
 # annotated `lint-trap-ownership: ok`, and RUNNER_TEMP is wiped at job end; the
 # residual leak is a hard kill.
+#
+# +2 (38 -> 40) at #13890 (keyward B-2, PR #14129): two sourced libraries join the population.
+# scripts/lib/git-data-keyward-preconditions.sh reads each pinned release asset, prod /health,
+# the Sentry rule list, the Hetzner primary IP and the keyward window into one mktemp file per
+# read; scripts/lib/keyward-enroll-readback.sh reads the Better Stack enroll rows into one
+# mktemp -d scratch dir. Both are SOURCED by the git-data replace, reboot and rehearsal
+# workflow steps (and by their suites), so a `trap ... EXIT` would replace the caller's own
+# trap. Every return path rm's the file or dir, each site is annotated
+# `lint-trap-ownership: ok`, and the Actions runner is ephemeral; the residual leak is a hard kill.

@@ -63,6 +63,7 @@ _kwpre_refuse() {
   printf '::error title=git-data keyward preconditions::verdict=%s%s\n' "$1" "${m:+ remedy: $m}"
   printf 'verdict=%s\n' "$1"; [[ -n "${2:-}" ]] && printf 'remedy: %s\n' "$2"; return 1
 }
+# lint-trap-ownership: ok sourced library — an EXIT trap here would REPLACE the caller's; every caller rm -f's its file right after the one curl/jq read, so the residual is one small file per kill inside that window on an ephemeral runner (ADR-129; same reasoning as scripts/lib/trusted-verdict.sh)
 _kwpre_tmp() { mktemp "${TMPDIR:-/tmp}/kwpre.XXXXXXXX"; }
 # _kwpre_next <clause> — the clause, or under KW_PRE_NO_OVERRIDE=1 (the reboot interlock) the C2 text.
 _kwpre_next() {
@@ -217,7 +218,7 @@ _kwpre_sentry_audit() {
   key="${BASH_REMATCH[1]}"; shost="${BASH_REMATCH[2]}"; proj="${BASH_REMATCH[3]}"
   printf '::add-mask::%s\n' "$key"
   code="$(printf 'header = "X-Sentry-Auth: Sentry sentry_version=7, sentry_key=%s"\n' "$key" \
-    | curl -sS --proto =https --max-redirs 0 --max-time 15 -K - -o /dev/null -w '%{http_code}' \
+    | curl --disable --noproxy '*' -sS --proto =https --max-redirs 0 --max-time 15 -K - -o /dev/null -w '%{http_code}' \
         -H 'Content-Type: application/json' --data-raw "$1" "https://${shost}/api/${proj}/store/" 2>/dev/null)" || code=000
   [[ "$code" =~ ^2[0-9][0-9]$ ]]
 }
@@ -229,7 +230,7 @@ _kwpre_bs_audit() {
   bc_ok "$tok" || return 1
   printf '::add-mask::%s\n' "$tok"
   code="$(printf 'header = "Authorization: Bearer %s"\n' "$tok" \
-    | curl -sS --proto =https --max-redirs 0 --max-time 15 -K - -o /dev/null -w '%{http_code}' \
+    | curl --disable --noproxy '*' -sS --proto =https --max-redirs 0 --max-time 15 -K - -o /dev/null -w '%{http_code}' \
         -H 'Content-Type: application/json' --data-raw "$1" "$BS_GIT_DATA_INGEST_URL" 2>/dev/null)" || code=000
   [[ "$code" =~ ^2[0-9][0-9]$ ]]
 }
