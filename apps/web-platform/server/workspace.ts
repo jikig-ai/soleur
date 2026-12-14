@@ -590,14 +590,15 @@ async function reapWorkspace(id: string, opts: { tenantArtifacts: boolean }): Pr
   // per-user, pseudonymous file names, erased with the workspace. Not a reap unit (it is not a tree and has no
   // move-aside); a failure is still recorded, path-free, under the worktree label. The removal is ALWAYS attempted (a
   // worktree root that fails canonicalization, or resolves to `/` through a symlink, can still hold removable markers
-  // under the raw path); only the failure RECORD is dropped when the worktree root already faulted, since that fault is
-  // on record once (resolver/worktree) and a second, same-cause entry would only inflate the count. A recorded marker
-  // failure counts as its own reap target, so the message never reads "N of M" with N > M.
+  // under the raw path). The one record dropped is the same-cause duplicate: the worktree root already faulted AND the
+  // marker root refused the same raw text (`gitDataMarkerRoot()` throws a plain Error, no errno). An I/O failure (an
+  // errno `code`) is a different cause and is recorded. A recorded marker failure counts as its own reap target.
   let markerFailureRecorded = 0;
   try {
     removeWorkspaceGitDataMarkers(id);
   } catch (err) {
-    if (!worktreeRootFault) {
+    const sameCause = worktreeRootFault && typeof (err as NodeJS.ErrnoException | null)?.code !== "string";
+    if (!sameCause) {
       fail("worktree", "error", err, "worktree");
       markerFailureRecorded = 1;
     }
