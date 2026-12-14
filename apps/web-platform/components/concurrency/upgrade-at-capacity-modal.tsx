@@ -227,7 +227,16 @@ export function UpgradeAtCapacityModal() {
                 <NavLink href={copy.secondaryLink.href} className="text-sm text-soleur-text-secondary hover:text-soleur-text-primary">
                   {copy.secondaryLink.label}
                 </NavLink>
-              ) : null}
+              ) : (
+                <Button
+                  variant="ghost"
+                  type="button"
+                  onClick={close}
+                  className="hover:text-soleur-text-primary"
+                >
+                  Dismiss
+                </Button>
+              )}
             </div>
           </div>
         )}

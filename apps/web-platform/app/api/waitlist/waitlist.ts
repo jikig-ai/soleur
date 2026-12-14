@@ -199,6 +199,6 @@ export async function subscribeToWaitlist(
 
   // Unexpected upstream status — throw so the route mirrors to Sentry and
   // returns 502. Status only (never the raw body, never the key) reaches logs.
-  log.warn({ status: res.status }, "Buttondown subscribe returned non-ok status");
+  log.warn({ status: res.status, tag }, "Buttondown subscribe returned non-ok status");
   throw new Error(`Buttondown subscribe failed: ${res.status}`);
 }

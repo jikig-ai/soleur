@@ -68,21 +68,21 @@ export function BillingSection({
   }, [isActive, isPastDue, isUnpaid]);
 
   // feat-ui-action-feedback: usePendingAction supplies the pending contract
-  // the hand-rolled version lacked — a hung /api/checkout POST previously
+  // the hand-rolled version lacked — a hung /api/billing/portal POST previously
   // left every billing control disabled forever (no watchdog). latch() marks
   // ONLY the hard-nav path terminal; every error path releases so the user
   // can retry (cq-silent-fallback: hangs still report via the watchdog).
-  const { run: redirectTo, pending: loading, latch } = usePendingAction(
-    async (endpoint: string, fallbackError: string) => {
+  const { run: handlePortalRedirect, pending: loading, latch } = usePendingAction(
+    async () => {
       setError("");
       try {
-        const res = await fetch(endpoint, { method: "POST" });
+        const res = await fetch("/api/billing/portal", { method: "POST" });
         // res.json() inside the try: a non-JSON error body (CDN/proxy HTML
         // page, truncated response) throws — it must land in the catch, not
         // in the hook's error slot nobody renders.
         const data = await res.json();
         if (!res.ok) {
-          setError(data.error || fallbackError);
+          setError(data.error || "Failed to open billing portal");
           return;
         }
         if (data.url) {
@@ -94,11 +94,9 @@ export function BillingSection({
           window.location.href = data.url;
           return;
         }
-        // res.ok with no url: /api/checkout returns {clientSecret, url:null}
-        // for embedded sessions — a host-page caller gets a silent dead
-        // click without this branch (pending must terminate into success OR
-        // a visible error; neither happened).
-        setError("Checkout is temporarily unavailable — please try again.");
+        // res.ok with no url: pending must terminate into success OR a visible
+        // error rather than leaving the user on a silent dead click.
+        setError("Billing portal is temporarily unavailable — please try again.");
       } catch {
         setError("Something went wrong. Please try again.");
       }
@@ -115,9 +113,6 @@ export function BillingSection({
     const timer = setTimeout(() => setStillWorking(true), ESCALATION_DELAY_MS);
     return () => clearTimeout(timer);
   }, [loading]);
-
-  const handlePortalRedirect = () =>
-    redirectTo("/api/billing/portal", "Failed to open billing portal");
 
   function statusBadge() {
     if (isUnpaid) {

@@ -142,7 +142,7 @@ function SignupForm() {
             <span>
               I agree to the{" "}
               <a
-                href="https://soleur.ai/pages/legal/terms-and-conditions.html"
+                href="https://soleur.ai/legal/terms-and-conditions/"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-soleur-text-primary underline hover:text-soleur-text-secondary"
@@ -151,7 +151,7 @@ function SignupForm() {
               </a>{" "}
               and{" "}
               <a
-                href="https://soleur.ai/pages/legal/privacy-policy.html"
+                href="https://soleur.ai/legal/privacy-policy/"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-soleur-text-primary underline hover:text-soleur-text-secondary"

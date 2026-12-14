@@ -20,6 +20,9 @@ describe("upgrade-copy", () => {
     (tier, cap, expectedTitle) => {
       const copy = defaultStateCopyFor(tier, cap);
       expect(copy.title).toBe(expectedTitle);
+      expect(copy.subhead).toContain(
+        `up to ${cap} ${cap === 1 ? "conversation" : "conversations"} in parallel`,
+      );
       expect(copy.primaryCtaLabel).toBe("Email us for more capacity");
       expect(copy.targetTier).toBeNull();
       expect(copy.secondaryLink).toBeNull();
@@ -37,12 +40,14 @@ describe("upgrade-copy", () => {
   });
 
   test("at-capacity banner links to in-app billing settings (no /pricing 404)", () => {
+    expect(AT_CAPACITY_BANNER.message).toContain("parallel capacity");
     expect(AT_CAPACITY_BANNER.message).not.toMatch(/pricing/i);
     expect(AT_CAPACITY_BANNER.cta?.href).toBe("/dashboard/settings/billing");
   });
 
   test("downgrade banner uses neutral copy without retired tier names and links billing settings", () => {
     const banner = downgradeBannerCopy("solo");
+    expect(banner.message).toContain("parallel conversation capacity has been updated");
     expect(banner.message).not.toMatch(/\bSolo\b|\bStartup\b|\bScale\b/i);
     expect(banner.cta?.href).toBe("/dashboard/settings/billing");
   });

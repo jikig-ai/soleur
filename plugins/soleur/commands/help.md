@@ -70,7 +70,7 @@ Present one harness-appropriate overview. Replace placeholder counts with actual
 ### Claude Code
 
 ```text
-Soleur - The Company-as-a-Service Platform
+Soleur - Your AI Engineering Department
 
 [Version line: `Soleur <version>` when source=manifest, `Soleur commit <commit>` when source=commit, `Soleur commit <commit> (local checkout)` when source=checkout.
  When source is unknown, none or any other value, print no version line; print only the hint
@@ -128,7 +128,7 @@ Full docs:   See plugins/soleur/README.md
 ### Devin CLI
 
 ```text
-Soleur - The Company-as-a-Service Platform
+Soleur - Your AI Engineering Department
 
 COMMANDS:
   /soleur:go <what you want>  The recommended way to use Soleur
@@ -182,7 +182,7 @@ Full docs:   See plugins/soleur/README.md
 ### Grok Build
 
 ```text
-Soleur - The Company-as-a-Service Platform
+Soleur - Your AI Engineering Department
 
 COMMANDS:
   /go <what you want>   The recommended way to use Soleur
@@ -230,7 +230,7 @@ Full docs:   See plugins/soleur/README.md and knowledge-base/engineering/grok-on
 ### Cursor CLI
 
 ```text
-Soleur - The Company-as-a-Service Platform
+Soleur - Your AI Engineering Department
 
 COMMANDS:
   /go <what you want>         The recommended way to use Soleur

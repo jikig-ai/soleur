@@ -39,7 +39,7 @@ describe("BillingSection", () => {
 
       expect(screen.getByText("Current Plan")).toBeInTheDocument();
       expect(screen.queryByText(/Solo/)).not.toBeInTheDocument();
-      expect(screen.queryByText(/\$49\/mo/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/\$\d+/)).not.toBeInTheDocument();
       expect(screen.getByText("Active")).toBeInTheDocument();
       expect(screen.getByText(/May 13, 2026/)).toBeInTheDocument();
       expect(

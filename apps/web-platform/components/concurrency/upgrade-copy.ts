@@ -16,23 +16,6 @@ export interface DefaultStateCopy {
   secondaryLink: { label: string; href: string } | null;
 }
 
-function betaCapacityCopy(cap: number): DefaultStateCopy {
-  return {
-    title:
-      cap === 1
-        ? "Your conversation is working."
-        : cap === 2
-          ? "Both conversations are working."
-          : `All ${cap} of your conversations are working.`,
-    subhead: `Your beta workspace currently runs up to ${cap} ${
-      cap === 1 ? "conversation" : "conversations"
-    } in parallel. Existing work will finish normally — if you need more parallel capacity, email our team and we'll adjust your quota.`,
-    primaryCtaLabel: "Email us for more capacity",
-    targetTier: null,
-    secondaryLink: null,
-  };
-}
-
 export function defaultStateCopyFor(tier: PlanTier, cap: number): DefaultStateCopy {
   switch (tier) {
     case "free":
@@ -40,7 +23,20 @@ export function defaultStateCopyFor(tier: PlanTier, cap: number): DefaultStateCo
     case "startup":
     case "scale":
     case "enterprise":
-      return betaCapacityCopy(cap);
+      return {
+        title:
+          cap === 1
+            ? "Your conversation is working."
+            : cap === 2
+              ? "Both conversations are working."
+              : `All ${cap} of your conversations are working.`,
+        subhead: `Your beta workspace currently runs up to ${cap} ${
+          cap === 1 ? "conversation" : "conversations"
+        } in parallel. Existing work will finish normally — if you need more parallel capacity, email our team and we'll adjust your quota.`,
+        primaryCtaLabel: "Email us for more capacity",
+        targetTier: null,
+        secondaryLink: null,
+      };
     default: {
       // Exhaustive check: if PlanTier widens with a new variant, the
       // assignment to `never` fails at build time and forces this switch to

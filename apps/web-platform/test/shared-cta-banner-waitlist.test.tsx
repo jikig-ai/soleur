@@ -44,12 +44,17 @@ describe("CtaBanner waitlist form", () => {
     expect(live!.textContent).toBe("");
   });
 
-  it("shows Segment B header, beta updates notice, and canonical Privacy Policy link in idle", () => {
+  it("shows Segment B header, beta updates notice, Apply CTA, aria-describedby, and canonical Privacy Policy link in idle", () => {
     render(<CtaBanner />);
     expect(screen.getByText(/your ai engineering department/i)).toBeTruthy();
     expect(
       screen.getByText(/occasional soleur beta updates by email\. unsubscribe any time\. sent through buttondown\./i),
     ).toBeTruthy();
+    const applyLink = screen.getByRole("link", {
+      name: /apply as a beta tester/i,
+    }) as HTMLAnchorElement;
+    expect(applyLink.href).toBe("https://soleur.ai/pricing/#apply");
+    expect(emailInput().getAttribute("aria-describedby")).toBe("waitlist-privacy");
     const link = screen.getByRole("link", {
       name: /privacy policy/i,
     }) as HTMLAnchorElement;
