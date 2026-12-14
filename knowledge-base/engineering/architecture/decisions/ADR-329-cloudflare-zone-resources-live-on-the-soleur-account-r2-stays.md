@@ -279,3 +279,20 @@ and that exclusion goes stale once R2 moves to the Soleur account (#13199).
 ## Scope note — 2026-12-09 (#13799)
 
 keyward, the git-data LUKS key-release Worker, is outside this decision by design: it lives on its own dedicated Cloudflare account (`ef4cdddb9aae42cb52055c99a4e8b912`), at a workers.dev hostname with no zone, so that the Soleur account's members and tokens are not keyward custodians. See ADR-341's 2026-12-09 amendment. Its Terraform state stays in `soleur-terraform-state` on the legacy R2 endpoint and moves with #13199 P4, like the other roots here.
+
+### 2026-12-13 (#13199 P3): the privileged state group is cut over
+
+This takes effect at the merge of #14068. From then on, the git-data root-key state object
+(`web-platform/git-data-root-key/terraform.tfstate`) is read and written on the Soleur account, in
+`cloudflare_r2_bucket.terraform_state_privileged_soleur`. The root's backend endpoint names the Soleur
+account. The bucket name is the same on both accounts, so the endpoint picks the account.
+
+- The legacy copy stays in the legacy-account bucket, read-only (its read/write token is revoked
+  during the cutover), until its dated deletion issue runs.
+- This ADR's AP-003 alignment line ("The backend and its endpoint are unchanged") is no longer true for
+  this root. Its
+  backend is still R2, so ADR-006 stands; the endpoint changed.
+- The other R2 buckets stay on the legacy account until their own #13199 phases.
+- Procedure and rollback: `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`.
+
+No status change.

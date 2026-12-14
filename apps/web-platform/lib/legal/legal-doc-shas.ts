@@ -1,14 +1,14 @@
 /**
- * SHA-256 hashes of each legal document's canonical source file. These
- * are compared at build/CI time by `apps/web-platform/scripts/check-tc-document-sha.sh` to
- * detect content changes that require a TC_VERSION bump assessment.
+ * SHA-256 hashes of the non-T&C legal documents in `docs/legal/` (T&C itself
+ * is pinned in `tc-version.ts`).
  *
- * When you edit a legal document (docs/legal/*.md), regenerate the hash:
- *   sha256sum docs/legal/<doc>.md
- * and update the corresponding entry here in the same commit.
+ * CI (`apps/web-platform/scripts/check-tc-document-sha.sh`) checks every entry
+ * against the corresponding file in `docs/legal/`. Whenever a legal document
+ * changes, update its SHA here in the same PR and note the `TC_VERSION` bump
+ * assessment (`knowledge-base/legal/tc-version-bump-policy.md`) in the PR body.
  *
- * The hash is computed on the file's raw bytes (UTF-8) including
- * frontmatter, whitespace, and trailing newlines.
+ * Mirrors `apps/web-platform/lib/legal/tc-version.ts` (`TC_DOCUMENT_SHA`),
+ * addressing #2421 (same drift class that #2306 closed for T&C).
  */
 export const LEGAL_DOC_SHAS: Readonly<Record<string, string>> = {
   "acceptable-use-policy":
@@ -19,13 +19,13 @@ export const LEGAL_DOC_SHAS: Readonly<Record<string, string>> = {
   "corporate-cla":
     "03cbf51b1543cdb3699ec71fbfa2946ff28d264ef574ae7252eac17b89ab6bad",
   "data-protection-disclosure":
-    "fe1db7e755867336eb4645d7a679711400a9c30ab9dac080c76fadc80fd9c5f6",
+    "46b33d472968a86c0e5bb8ef08f0268688bf13516ba5ec5014d8a39e27d7588e",
   "disclaimer":
     "a316915e0527cdbf99055a221767fca609b3bc63266687f8a9c95a494b072924",
   "gdpr-policy":
-    "954bb0d0da1d6332201f487a59c116f42e5c217fd07ce08f6a2213ced973ba0a",
+    "2c83ffdc5bcf55ce22614b86b550edb99e46e3595f14b1dca113af5a2a6d5a5b",
   "individual-cla":
     "5694ade1ea93d53b1aef2ad5867308750f8725eda016634db9e4312352f7008b",
   "privacy-policy":
-    "c4e02bd80e795c8e3b550beb9318b9015ac746e640278f74ce53e5d31432fefe",
+    "8f8f998067a431798b42adae4b043b6b406866887ba42736803108b832795341",
 };

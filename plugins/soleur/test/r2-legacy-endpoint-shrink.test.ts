@@ -93,7 +93,6 @@ const LIVE: Lists = {
     "apps/cla-evidence/infra/main.tf",
     // CTO ruling 2026-12-07 (#13199 issue comment 7484920717): attended keyward root, no KEK in state; moves with #13199 P4
     "apps/keyward/infra/main.tf",
-    "apps/web-platform/infra/git-data-root-key/main.tf",
     "apps/web-platform/infra/inngest-provision-rehearsal/main.tf",
     "apps/web-platform/infra/lb-staging/main.tf",
     "apps/web-platform/infra/main.tf",
