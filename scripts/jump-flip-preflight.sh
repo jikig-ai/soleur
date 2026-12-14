@@ -112,6 +112,7 @@ export LC_ALL=C
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 PINNED_NOW=""
+unset JFP_RETRY_SLEEP
 JFP_RETRY_SLEEP=1
 if [[ "${JFP_TEST:-}" == 1 ]]; then
   [[ -n "${JFP_ROOT:-}" ]] && ROOT="$JFP_ROOT"
@@ -319,14 +320,22 @@ _jobs() { # <run id> -> $TMPD/jobs.<id>.json (an array of jobs); non-zero when u
 _step() { # <run id> <step name>: that step's conclusions across the run's jobs, one per line
   jq -r --arg n "$2" '.[] | .steps[]? | select(.name == $n) | (.conclusion // "none")' "$TMPD/jobs.$1.json"
 }
-_job_log_fetch() { # <repo> <job id> <dest file>: bounded retry (3 attempts, 1s/2s backoff); non-zero if unreadable or empty
-  [[ "${2:-}" =~ ^[0-9]+$ ]] || return 1
-  local d f="$3"
+_job_log_fetch() { # <repo> <job id> <dest file> [<cb dir>]: bounded retry (3 attempts, 1s/2s backoff); non-zero if unreadable or empty
+  [[ -n "${1:-}" && "${2:-}" =~ ^[0-9]+$ && -n "${3:-}" ]] || return 1
+  local d f="$3" cb="${4:-}" errs
   for d in 1 2 0; do
+    if [[ -n "$cb" ]]; then
+      errs=("$cb/"*.err)
+      if [[ -e "${errs[0]}" && "${#errs[@]}" -ge "${PAR:-8}" ]]; then return 1; fi
+    fi
     if gh api --allow-escape-sequences "repos/$1/actions/jobs/$2/logs" > "$f" 2> /dev/null && [[ -s "$f" ]]; then
       return 0
     fi
     rm -f "$f"
+    if [[ -n "$cb" ]]; then
+      errs=("$cb/"*.err)
+      if [[ -e "${errs[0]}" && "${#errs[@]}" -ge "${PAR:-8}" ]]; then return 1; fi
+    fi
     if [[ "$d" != 0 && "${JFP_RETRY_SLEEP:-1}" != 0 ]]; then sleep "$d"; fi
   done
   return 1
@@ -473,8 +482,9 @@ _emit3() { # "<ok|bad|unv> <evidence>"
 
 # ── the rehearsal window ──────────────────────────────────────────────────────────────────────────────────────
 _reh_job() { # <repo> <job id> <tmp>: one log read (bounded retry via _job_log_fetch) -> <tmp>/rv/<id>.v "id<TAB>verdict<TAB>archive" or <id>.err
+  [[ "${2:-}" =~ ^[0-9]+$ ]] || return 1
   local f="$3/rv/$2.log" v a
-  if ! _job_log_fetch "$1" "$2" "$f"; then
+  if ! _job_log_fetch "$1" "$2" "$f" "$3/rv"; then
     : > "$3/rv/$2.err"; rm -f "$f"; return 0
   fi
   v="$(grep -aoE 'SKIP \(loud\): bastion-runcmd-rehearsal:|bastion-runcmd-rehearsal: (PASS|FAIL|SKIP|PARTIAL)' "$f" | tail -n 1)"
@@ -483,17 +493,22 @@ _reh_job() { # <repo> <job id> <tmp>: one log read (bounded retry via _job_log_f
   printf '%s\t%s\t%s\n' "$2" "$v" "${a:-0}" > "$3/rv/$2.v"; rm -f "$f"
 }
 _reh_runs() { # <repo> <run id> <tmp>: the run's concluded rehearsal jobs (3 rounds 1s/2s, per_page 100->30) -> <tmp>/rj/<id>, or <id>.err
-  local d pp raw
+  [[ "${2:-}" =~ ^[0-9]+$ ]] || return 1
+  local d pp raw errs
   for d in 1 2 0; do
+    errs=("$3/rj/"*.err)
+    if [[ -e "${errs[0]}" && "${#errs[@]}" -ge "${PAR:-8}" ]]; then break; fi
     for pp in 100 30; do
       if raw="$(gh api --paginate "repos/$1/actions/runs/$2/jobs?filter=all&per_page=$pp" 2> /dev/null)" && [[ "$raw" =~ [^[:space:]] ]] \
-        && jq -rs 'if length > 0 and all(.[]; (.jobs | type) == "array") then .[].jobs[] | select(.name | test("bastion-boot-rehearsal"))
+        && jq -rs 'if length > 0 and all(.[]; (.jobs | type) == "array" and all(.jobs[]; type == "object" and (.id | type) == "number" and (.run_id | type) == "number")) then .[].jobs[] | select(.name | test("bastion-boot-rehearsal"))
             | select(.conclusion == "success" or .conclusion == "failure") | [.run_id, .id, .started_at, .completed_at, .conclusion] | @tsv
           else error("shape") end' <<< "$raw" > "$3/rj/$2.tmp" 2> /dev/null; then
         mv "$3/rj/$2.tmp" "$3/rj/$2" && return 0
       fi
     done
     rm -f "$3/rj/$2.tmp"
+    errs=("$3/rj/"*.err)
+    if [[ -e "${errs[0]}" && "${#errs[@]}" -ge "${PAR:-8}" ]]; then break; fi
     if [[ "$d" != 0 && "${JFP_RETRY_SLEEP:-1}" != 0 ]]; then sleep "$d"; fi
   done
   rm -f "$3/rj/$2" "$3/rj/$2.tmp"
@@ -521,11 +536,14 @@ _reh_load() { # sets REH (ok or err:<why>) and REH_OUT (the metrics line); once 
   sort -u -o "$ids" "$ids"
   grep -q . "$ids" || { REH="err:no runs in the window"; return 0; }
   awk -F'\t' '!(NF == 3 && $1 ~ /^[0-9]+$/ && $2 ~ /^[a-z_]+$/ && $3 != "") { b = 1 } END { exit !b }' "$ids" && { REH="err:a run row is malformed"; return 0; }
-  ( export JFP_RETRY_SLEEP; export -f _reh_runs; cut -f1 "$ids" | sort -u | xargs -P "$PAR" -I{} bash -c '_reh_runs "$1" "$2" "$3"' _ "$REPO" {} "$TMPD" )
+  ( export PAR JFP_RETRY_SLEEP && export -f _reh_runs && cut -f1 "$ids" | sort -u | xargs -P "$PAR" -I{} bash -c '_reh_runs "$1" "$2" "$3"' _ "$REPO" {} "$TMPD" ) \
+    || { REH="err:the rehearsal run-jobs worker pool failed"; return 0; }
   if compgen -G "$TMPD/rj/*.err" > /dev/null; then REH="err:the jobs of $(find "$TMPD/rj" -name '*.err' | wc -l | tr -d ' ') run(s) are unreadable"; return 0; fi
-  find "$TMPD/rj" -type f -exec cat {} + 2> /dev/null | awk -F'\t' 'NF == 5 && !seen[$1 FS $3]++' > "$TMPD/reh.jobs"
+  find "$TMPD/rj" -maxdepth 1 -type f ! -name '*.tmp' ! -name '*.err' -exec cat {} + 2> /dev/null | awk -F'\t' 'NF == 5 && !seen[$1 FS $3]++' > "$TMPD/reh.jobs"
   [[ -s "$TMPD/reh.jobs" ]] || { REH="err:no bastion-boot-rehearsal executions in the window"; return 0; }
-  ( export JFP_RETRY_SLEEP; export -f _job_log_fetch _reh_job; cut -f2 "$TMPD/reh.jobs" | xargs -P "$PAR" -I{} bash -c '_reh_job "$1" "$2" "$3"' _ "$REPO" {} "$TMPD" )
+  awk -F'\t' '!(NF == 5 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/) { b = 1 } END { exit !b }' "$TMPD/reh.jobs" && { REH="err:a rehearsal job row is malformed"; return 0; }
+  ( export PAR JFP_RETRY_SLEEP && export -f _job_log_fetch _reh_job && cut -f2 "$TMPD/reh.jobs" | xargs -P "$PAR" -I{} bash -c '_reh_job "$1" "$2" "$3"' _ "$REPO" {} "$TMPD" ) \
+    || { REH="err:the rehearsal job-logs worker pool failed"; return 0; }
   if compgen -G "$TMPD/rv/*.err" > /dev/null; then REH="err:$(find "$TMPD/rv" -name '*.err' | wc -l | tr -d ' ') job log(s) are unreadable"; return 0; fi
   REH_OUT="$(python3 -I - "$TMPD/reh.jobs" "$TMPD/rv" "$WINDOW_START" "$EPISODE_MAX_S" "$ids" 2> /dev/null <<'PY'
 import datetime, os, sys

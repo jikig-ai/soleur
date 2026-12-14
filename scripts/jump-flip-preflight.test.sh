@@ -90,6 +90,12 @@ if [[ -f "$f.rc" ]]; then echo "stub: injected rc" >&2; exit "$(cat "$f.rc")"; f
 if [[ -n "$jqf" ]]; then jq -r "$jqf" "$f"; else cat "$f"; fi
 STUB
 chmod +x "$STUB/gh"
+STUB_SLEEP="$WORK/bin-sleep"; mkdir -p "$STUB_SLEEP"
+cat > "$STUB_SLEEP/sleep" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "${1:-}" >> "${JFP_SLEEP_LOG:?}"
+STUB
+chmod +x "$STUB_SLEEP/sleep"
 
 R=jikig-ai/soleur; A="repos/$R/actions"
 key() { "$STUB/gh" __key "$1"; }
@@ -1925,11 +1931,16 @@ fx "$A/runs/1003/jobs?filter=all&per_page=100" $' \t\n\r '
 fx "$A/runs/1003/jobs?filter=all&per_page=30" $' \t\n\r '
 act_run jb1-merge
 eq "whitespace _reh_runs: whitespace-only jobs response fails closed (unverified)" "$(res base_check)" "unverified"
+ok "whitespace _reh_runs: exhaustion evidence names 1 run unreadable" "$(grep -q 'the jobs of 1 run(s) are unreadable' <<< "$(evid base_check)"; echo $?)"
+eq "whitespace _reh_runs: run 1003 queried 3 times each for per_page=100 and per_page=30" \
+  "$(grep -cF "runs/1003/jobs?filter=all&per_page=100" "$FX/calls")/$(grep -cF "runs/1003/jobs?filter=all&per_page=30" "$FX/calls")" "3/3"
 
 eq "whitespace static: zero O(N^2) //[:space:]/ substitutions remain in SUT" \
   "$(grep -c '//\[\[:space:\]\]/' "$SUT" || true)" "0"
-eq "whitespace static: all 3 non-empty checks use =~ [^[:space:]]" \
-  "$(grep -vE '^[[:space:]]*#' "$SUT" | grep -cF '[[ "$raw" =~ [^[:space:]] ]]')" "3"
+eq "whitespace static: _api and _api1 gate with [[ \"\$raw\" =~ [^[:space:]] ]] || return 1" \
+  "$(grep -vE '^[[:space:]]*#' "$SUT" | grep -cF '[[ "$raw" =~ [^[:space:]] ]] || return 1')" "2"
+eq "whitespace static: _reh_runs gates with && [[ \"\$raw\" =~ [^[:space:]] ]]" \
+  "$(grep -vE '^[[:space:]]*#' "$SUT" | grep -cF '&& [[ "$raw" =~ [^[:space:]] ]]')" "1"
 
 # Scenario 10: Second-member transient recovery and exhaustion in _reh_job
 fresh jb1-merge
@@ -1946,6 +1957,61 @@ eq "retry _reh_job: second member 50004 exhaustion fails closed (unverified)" "$
 eq "retry _reh_job: first member 50001 fetched once and exhausted second member 50004 3 times" \
   "$(grep -cF "jobs/50001/logs" "$FX/calls")/$(grep -cF "jobs/50004/logs" "$FX/calls")" "1/3"
 
+# Scenario 11 (review P3): _reh_runs transient empty recovery across rounds
+fresh jb1-merge
+fxfail "$A/runs/1001/jobs?filter=all&per_page=100" 1 empty
+act_run jb1-merge
+eq "retry _reh_runs: transient empty on round-1 recovers on round-2 per_page=100" "$(res base_check)/$(verdict)/$RC" "ok/GO/0"
+eq "retry _reh_runs: transient empty query sequence is exact 100 -> 30 -> 100" \
+  "$(grep -F "runs/1001/jobs?" "$FX/calls" | sed -nE 's/.*per_page=([0-9]+).*/\1/p' | tr '\n' ',')" "100,30,100,"
+
+# Scenario 12 (review P2-2): _reh_runs rejects non-numeric job id before _reh_job path interpolation
+fresh jb1-merge
+fx "$A/runs/1001/jobs?filter=all&per_page=100" '{"jobs":[{"run_id":1001,"id":"../escape","name":"bastion-boot-rehearsal","conclusion":"success","started_at":"2026-12-02T03:00:00Z","completed_at":"2026-12-02T03:10:00Z"}]}'
+fx "$A/runs/1001/jobs?filter=all&per_page=30" '{"jobs":[{"run_id":1001,"id":"../escape","name":"bastion-boot-rehearsal","conclusion":"success","started_at":"2026-12-02T03:00:00Z","completed_at":"2026-12-02T03:10:00Z"}]}'
+act_run jb1-merge
+eq "security _reh_runs: non-numeric job id fails closed as unverified" "$(res base_check)/$(verdict)/$RC" "unverified/STOP/1"
+
+# Scenario 13 (review P2-3): cross-worker circuit breaker bounds systemic outage calls in _reh_runs and _reh_job
+fresh jb1-merge
+for _rid in $(seq 1001 1051); do fxrc "$A/runs/$_rid/jobs?filter=all&per_page=100"; fxrc "$A/runs/$_rid/jobs?filter=all&per_page=30"; done
+act_run jb1-merge
+_cb_runs_calls="$(grep -cF 'runs/' "$FX/calls" || true)"
+eq "circuit-breaker _reh_runs: systemic outage fails closed (unverified/STOP)" "$(res base_check)/$(verdict)/$RC" "unverified/STOP/1"
+ok "circuit-breaker _reh_runs: systemic outage bounds calls below 306 unbreakered retries (got $_cb_runs_calls < 200)" "$([[ "$_cb_runs_calls" -lt 200 ]]; echo $?)"
+
+fresh jb1-merge
+for _jid in $(seq 50001 50051); do fxrc "$A/jobs/$_jid/logs"; done
+act_run jb1-merge
+_cb_jobs_calls="$(grep -cF 'jobs/500' "$FX/calls" || true)"
+eq "circuit-breaker _reh_job: systemic outage fails closed (unverified/STOP)" "$(res base_check)/$(verdict)/$RC" "unverified/STOP/1"
+ok "circuit-breaker _reh_job: systemic outage bounds calls below 153 unbreakered retries (got $_cb_jobs_calls < 110)" "$([[ "$_cb_jobs_calls" -lt 110 ]]; echo $?)"
+
+# Scenario 14 (review P2-4): sleep backoff and JFP_RETRY_SLEEP export/seam mutation coverage
+fresh jb1-merge
+fxfail "$A/jobs/50003/logs" 3
+: > "$FX/sleeps"
+env -i PATH="$STUB_SLEEP:$STUB:/usr/bin:/bin" HOME="$WORK" JFP_TEST=1 JFP_ROOT="$FX/root" JFP_NOW="$NOW" JFP_FX="$FX" JFP_SLEEP_LOG="$FX/sleeps" \
+  "$BASH" "$SUT" --act jb1-merge --jb1-pr 500 --revert-pr 501 > /dev/null 2>&1 || true
+eq "backoff seam _reh_job: JFP_TEST=1 exports JFP_RETRY_SLEEP=0 to workers (0 sleeps)" "$(tr '\n' ',' < "$FX/sleeps")" ""
+
+fresh jb1-merge
+fxrc "$A/runs/1001/jobs?filter=all&per_page=100"
+fxrc "$A/runs/1001/jobs?filter=all&per_page=30"
+: > "$FX/sleeps"
+env -i PATH="$STUB_SLEEP:$STUB:/usr/bin:/bin" HOME="$WORK" JFP_TEST=1 JFP_ROOT="$FX/root" JFP_NOW="$NOW" JFP_FX="$FX" JFP_SLEEP_LOG="$FX/sleeps" \
+  "$BASH" "$SUT" --act jb1-merge --jb1-pr 500 --revert-pr 501 > /dev/null 2>&1 || true
+eq "backoff seam _reh_runs: JFP_TEST=1 exports JFP_RETRY_SLEEP=0 to workers (0 sleeps)" "$(tr '\n' ',' < "$FX/sleeps")" ""
+
+fresh jb2-merge
+fxfail "$A/jobs/89311/logs" 3
+: > "$FX/sleeps"
+_prod_rc=0
+env -i PATH="$STUB_SLEEP:$STUB:/usr/bin:/bin" HOME="$WORK" JFP_RETRY_SLEEP=0 JFP_FX="$FX" JFP_SLEEP_LOG="$FX/sleeps" \
+  "$BASH" "$SUT" --record-arm 9311 > /dev/null 2> "$FX/err" || _prod_rc=$?
+eq "backoff prod _run_logs: without JFP_TEST=1, ambient JFP_RETRY_SLEEP=0 is ignored and sleeps 1,2 (no trailing sleep)" \
+  "$_prod_rc/$(tr '\n' ',' < "$FX/sleeps")" "1/1,2,"
+
 # #7797: under xtrace, a live Better Stack or Cloudflare credential in the environment is refused before anything runs (exit 78)
 XT_ERR="$WORK/xtrace.err"
 for xt_var in BETTERSTACK_QUERY_PASSWORD BS_TOKEN BETTERSTACK_API_TOKEN_READONLY CF_API_TOKEN_TUNNEL_READ CF_API_TOKEN; do
@@ -1958,7 +2024,7 @@ env -u BETTERSTACK_QUERY_PASSWORD -u BS_TOKEN -u BETTERSTACK_API_TOKEN_READONLY 
 eq "#7797 xtrace with no credential set is not refused (usage error, exit 2)" "$xt_rc" "2"
 
 echo
-MIN_CASES=589
+MIN_CASES=602
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1
