@@ -159,7 +159,7 @@ for r in "${rows[@]}"; do
   argv_of[${fields[1]}]="$r"
 done
 for (( i = 0; i < ${#LANE_OVERRIDE_LABELS[@]}; i++ )); do
-  [[ -z "${LANE_OVERRIDE_TOKENS[i]}" ]] || continue
+  [[ -z "${LANE_OVERRIDE_TOKENS[i]//[[:space:]]/}" ]] || continue
   lbl="${LANE_OVERRIDE_LABELS[i]}"
   rec="${argv_of[$lbl]:-}"
   if [[ -z "$rec" ]]; then empty_mask_bad+=("$lbl:not-enumerated"); continue; fi

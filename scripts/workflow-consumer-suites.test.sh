@@ -214,7 +214,7 @@ S40_BODY="# S40 stub body
 $(cat <<'EOS'
 ( exec -a "$1-kid" sleep 60 ) & c=$!; echo "$c $1" >> "$M/kids"
 trap 'kill "$c" 2>/dev/null; if [ -f "$M/slowterm" ]; then : > "$M/term.$$"; i=0; while [ ! -f "$M/release" ] && [ "$i" -lt 150 ]; do sleep 0.1; i=$((i + 1)); done; fi; exit 143' TERM
-printf '%s %s\n' "$$" "$1" > "$M/pid.$n.tmp" && mv -f "$M/pid.$n.tmp" "$M/pid.$n"
+printf '%s %s\n' "$$" "$1" > "$M/.pid.$n.tmp" && mv -f "$M/.pid.$n.tmp" "$M/pid.$n"
 wait "$c"
 EOS
 )"
@@ -762,7 +762,7 @@ s40_fixture() {
 # kill -ALRM on the timeout once <expect-pids> pid files exist; sets S40_RC, S40_NP (pids recorded at the kill), S40_SV.
 s40_group() {
   local t="$WORK/tmp.$1" n="$2" targs="$3" tp; shift 3
-  assert_fixture_dir "$WORK"; assert_fixture_dir "$MARK"; assert_fixture_dir "$t"; mkdir -p "$t"; rm -f "$MARK"/pid.* "$MARK/kids"
+  assert_fixture_dir "$WORK"; assert_fixture_dir "$MARK"; assert_fixture_dir "$t"; mkdir -p "$t"; rm -f "$MARK"/pid.* "$MARK"/.pid.*.tmp "$MARK/kids"
   # shellcheck disable=SC2086  # $targs is two words on purpose (-k 10 / -s KILL)
   ( cd "$R" && TMPDIR="$t" exec timeout $targs 120 bash scripts/workflow-consumer-suites.sh "$@" ) > "$WORK/$1.out" 2>&1 & tp=$!
   await_files "$MARK" 'pid.*' "$n" 600
@@ -970,7 +970,7 @@ PY
   smrow M34b S15m "print the ms=0 SKIP line but still charge the row" '[[ -z "$ROW_SKIP" ]] || return 0' 'true'
   smrow M35 S15n "drop the named-file literal check" '(( ok == 1 )) && [[ "$kind:$why" == exclude:named-file:*' '(( ok == 2 )) && [[ "$kind:$why" == exclude:named-file:*'
   smrow M36 S15o "check only the first workflow the reason names" '<<<"$why" | sort -u)' '<<<"$why" | sort -u | head -1)'
-  smrow M37 S15p "price a floor row as a timing" 'awk -F'"'"'\t'"'"' '"'"'$2 ~ /^[0-9]+$/ && $3 != "floor" {' 'awk -F'"'"'\t'"'"' '"'"'$2 ~ /^[0-9]+$/ {'
+  smrow M37 S15p "price a floor row as a timing" 'awk -F'"'"'\t'"'"' '"'"'$2 ~ /^[0-9]+$/ && $3 != "floor" && $1 != "" {' 'awk -F'"'"'\t'"'"' '"'"'$2 ~ /^[0-9]+$/ && $1 != "" {'
   smrow M22 S24 "the --base branch drops the last diff path" "\"\$WORK/diff.nul\" $_GT \"\$CHANGED\"" "\"\$WORK/diff.nul\" | sed '\$d' $_GT \"\$CHANGED\""
   # PM rows (#14136, plan Phase 1 mutation table; ids PM<n> because M3-M37 are taken). PM18 is arm 28's K-mut in
   # the ratchet lane's own test suite, not here (it lands on the literal `(( run )) || exit 0`).

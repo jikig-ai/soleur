@@ -326,8 +326,8 @@ skip_reason() {
 # lookups with zero forks. A `floor` duration is the generator's default weight, not a timing (PAT-C2-1).
 declare -A DUR_MS=()
 while IFS=$'\t' read -r _dk _dm; do
-  [[ -n "$_dk" && -z "${DUR_MS[$_dk]+x}" ]] && DUR_MS[$_dk]="$_dm"
-done < <(awk -F'\t' '$2 ~ /^[0-9]+$/ && $3 != "floor" {print $1 "\t" $2}' scripts/suite-durations*.tsv 2>/dev/null)
+  [[ -n "$_dk" && -n "$_dm" && -z "${DUR_MS[$_dk]+x}" ]] && DUR_MS[$_dk]="$_dm"
+done < <(awk -F'\t' '$2 ~ /^[0-9]+$/ && $3 != "floor" && $1 != "" {print $1 "\t" $2}' scripts/suite-durations*.tsv 2>/dev/null)
 # row_cost_ms <f>: sets ROW_MS (CI ms), ROW_UNMEASURED (0|1) and ROW_SKIP. A row the lane SKIPs (registered outside
 # `scripts`, or a --rows split) never runs here, so it costs nothing; it still prints its SKIP line on every workflow
 # change, which puts it in the Test plan's owed-to-CI list (V-1). Otherwise a file-keyed row wins, else the sum of its
@@ -556,7 +556,7 @@ if [[ -n "$STARIDX" ]]; then
 fi
 # is_child_pid <pid>: true only for a numeric pid > 1 (covers valid single-digit pids 2..9 in PID namespaces while
 # refusing empty, 0, 1 or non-numeric operands that would send a process-group or init signal).
-is_child_pid() { [[ "${1:-}" =~ ^[0-9]+$ ]] && (( $1 > 1 )); }
+is_child_pid() { [[ "${1:-}" =~ ^[1-9][0-9]*$ ]] && (( $1 > 1 )); }
 # run_one <i>: run ORDERED[i] and record its verdict, the ONE writer of rc.<i> (Guard 1), for the workers and the
 # star pass. The suite is a background child the caller's TERM trap forwards to (R7); its rc goes to a temp file that
 # is moved into place, so a killed writer leaves no file, never a torn one (R9). A killed suite prints no done: (D8).
