@@ -497,6 +497,7 @@ scripts/followthroughs/inngest-provision-rehearsal-capture	2823	measured
 scripts/followthroughs/kb-semantic-oom-soak-13311	913	measured
 scripts/followthroughs/main-health-monitor-mutations-12626	835	measured
 scripts/followthroughs/mq-lever-e-verdict-12269	765	measured
+scripts/followthroughs/no-tofu-ssh-mutation-runtime-13881	1746	floor
 scripts/followthroughs/parked-green-synthesis-11362	139	measured
 scripts/followthroughs/placement-decision-forward-9137	397	measured
 scripts/followthroughs/post-deploy-incident-soak	1170	measured

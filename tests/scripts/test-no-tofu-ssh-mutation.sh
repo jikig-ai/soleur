@@ -115,6 +115,8 @@ pass=0; fail=0; FAILURES=()
 
 WORK="$(mktemp -d "$TMPDIR/no-tofu-mut.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 COPY="$WORK/tree"; EMPTY="$WORK/empty"
 mkdir -p "$COPY" "$EMPTY"
 
@@ -128,13 +130,80 @@ source "${SRC}/plugins/soleur/test/lib/git-fixture-env.sh" \
   || { echo "FATAL: could not source the fixture git environment" >&2; exit 2; }
 git_fixture_env "$WORK" || { echo "FATAL: git_fixture_env refused the fixture root $WORK" >&2; exit 2; }
 git -C "$COPY" init -q
-git -C "$COPY" add -A >/dev/null 2>&1
+git -C "$COPY" -c core.compression=0 -c core.looseCompression=0 add -A >/dev/null 2>&1
 git -C "$EMPTY" init -q
 
 GUARD="$COPY/$GUARD_REL"
 [[ -r "$GUARD" ]] || { echo "FAIL: guard not found in copy at $GUARD_REL" >&2; exit 1; }
 
-_restore() { git -C "$COPY" checkout -q -- . && git -C "$COPY" clean -fdq; }
+_PLANTED_FILES=()
+_PLANTED_DIRS=()
+_MODIFIED_FILES=()
+declare -A _MODIFIED_SET=()
+
+_record_new_dirs() {
+  local _d
+  _d="$(dirname "$1")"
+  while [[ "$_d" != "." && "$_d" != "/" && ! -d "$COPY/$_d" ]]; do
+    _PLANTED_DIRS+=("$_d")
+    _d="$(dirname "$_d")"
+  done
+}
+
+# _plant_prepare <relpath>: reserve a brand-new path inside $COPY for writing without overwriting tracked files.
+_plant_prepare() {
+  local _rel="$1"
+  if [[ -e "$COPY/$_rel" || -L "$COPY/$_rel" ]]; then
+    echo "FATAL: _plant_prepare refuses to overwrite existing path '$_rel'" >&2
+    exit 2
+  fi
+  _record_new_dirs "$_rel"
+  mkdir -p "$(dirname "$COPY/$_rel")"
+  _PLANTED_FILES+=("$_rel")
+}
+
+# _plant <relpath> <content>: write content into a NEW file of the copy.
+_plant() {
+  _plant_prepare "$1"
+  printf '%s\n' "$2" > "$COPY/$1"
+}
+
+# _plant_symlink <relpath> <target>: create a NEW symlink inside the copy.
+_plant_symlink() {
+  _plant_prepare "$1"
+  ln -s "$2" "$COPY/$1"
+}
+
+# _track_edit <path>: record a tracked file inside $COPY before mutating or unlinking it.
+_track_edit() {
+  local _rel="${1#"$COPY"/}"
+  if [[ -z "$_rel" || "$_rel" == /* ]]; then
+    echo "FATAL: _track_edit expects a path inside \$COPY, got '$1'" >&2
+    exit 2
+  fi
+  if [[ -z "${_MODIFIED_SET[$_rel]:-}" ]]; then
+    _MODIFIED_SET["$_rel"]=1
+    _MODIFIED_FILES+=("$_rel")
+  fi
+}
+
+_restore() {
+  local _f _d
+  if (( ${#_PLANTED_FILES[@]} > 0 )); then
+    for _f in "${_PLANTED_FILES[@]}"; do rm -f "$COPY/$_f"; done
+  fi
+  if (( ${#_PLANTED_DIRS[@]} > 0 )); then
+    for _d in "${_PLANTED_DIRS[@]}"; do rmdir "$COPY/$_d" 2>/dev/null || true; done
+  fi
+  if (( ${#_MODIFIED_FILES[@]} > 0 )); then
+    GIT_LITERAL_PATHSPECS=1 git -C "$COPY" checkout -q -- "${_MODIFIED_FILES[@]}"
+  fi
+  _PLANTED_FILES=()
+  _PLANTED_DIRS=()
+  _MODIFIED_FILES=()
+  _MODIFIED_SET=()
+}
+
 _run_guard() { bash "$GUARD" >"$WORK/out" 2>&1; }   # rc of the guard
 
 # expect_red LABEL: the guard must exit non-zero. Returns 0 when that held.
@@ -157,8 +226,18 @@ _row_pass() {
   _restore
 }
 
-# _plant <relpath> <line>: write one line into a NEW file of the copy.
-_plant() { mkdir -p "$(dirname "$COPY/$1")"; printf '%s\n' "$2" > "$COPY/$1"; }
+_HAS_RG=0
+if command -v rg >/dev/null 2>&1 \
+   && env -u RIPGREP_CONFIG_PATH rg --no-config --version 2>/dev/null | awk 'NR==1 && /^ripgrep / {ok=1} END{exit !ok}'; then
+  _HAS_RG=1
+fi
+if [[ "${CI:-}" == "true" ]]; then
+  if (( _HAS_RG )); then
+    _report "CI ripgrep available" ok
+  else
+    _report "CI ripgrep available" bad "(CI=true requires ripgrep so mutation harness does not silently degrade to git mode)"
+  fi
+fi
 
 # Baseline: the unmutated copy must be green.
 if ! _check_pass; then
@@ -166,12 +245,14 @@ if ! _check_pass; then
   sed 's/^/    /' "$WORK/out" >&2
   exit 1
 fi
+cp "$WORK/out" "$WORK/baseline-rg.out"
 _report "baseline (unmutated copy) -> PASS" ok
 
 # Since J-a (#12867) the bridge's ONLY ssh_config writer is the generator; its final `Host *` block
 # prints the pin as the quoted directive `'SHKC yes'` (one printf argument per directive).
 BRIDGE="$COPY/.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh"
 _mutate_bridge() {
+  _track_edit "$BRIDGE"
   cp "$BRIDGE" "$WORK/bridge.orig"
   sed -i "s/'${SHKC} yes'/'${SHKC} ${AN}'/" "$BRIDGE"
   ! cmp -s "$BRIDGE" "$WORK/bridge.orig"
@@ -199,23 +280,25 @@ if grep -q 'TEARDOWN floor: 0 bridge job(s) found' "$WORK/out"; then
 else _report "G7-5 guard 7 over 0 bridge jobs -> RED" bad; sed 's/^/    /' "$WORK/out" >&2; fi
 
 # Row 3
-mkdir -p "$COPY/scripts"
 # lower-case key, space-separated value, in a brand-new ssh_config-shaped file
-printf 'Host x\n  %s no\n' "${SHKC,,}" > "$COPY/scripts/zz-new-mutation.conf"
+_plant scripts/zz-new-mutation.conf "$(printf 'Host x\n  %s no' "${SHKC,,}")"
 _row_red "row 3 lower-case ${SHKC,,} no in a new file" "zz-new-mutation.conf"
 
 # Row 4
+_track_edit ".github/workflows/git-data-cutover.yml"
 printf '            %s /dev/null\n' "$UKHF" >> "$COPY/.github/workflows/git-data-cutover.yml"
 _row_red "row 4 ssh_config ${UKHF} /dev/null in cutover.yml" "git-data-cutover.yml:"
 
 # Row 5: #5914 deleted git-auth.ts's fallback arm and its allow-list entry, so ONE literal
 # re-added there is a non-allow-listed hit.
+_track_edit "apps/web-platform/server/git-auth.ts"
 printf 'const MUTATION_OPTS = ["-o", "%s=%s"];\n' "$SHKC" "$AN" >> "$COPY/apps/web-platform/server/git-auth.ts"
 _row_red "row 5 TOFU literal re-added to git-auth.ts" "apps/web-platform/server/git-auth.ts: 1 unpinned SSH host-key hit(s)"
 
 # Row 5b: a third literal lands on git-data-ownership.test.sh's allow-listed line itself (it
 # carries 2). A per-LINE count stays at 1; only the per-MATCH count sees 3.
 GO="$COPY/apps/web-platform/infra/git-data-ownership.test.sh"
+_track_edit "$GO"
 cp "$GO" "$WORK/go.orig"
 sed -i "s|${UKHF}=/dev/null -o BatchMode|${UKHF}=/dev/null -o ${SHKC}=no -o BatchMode|" "$GO"
 # Positional precondition, not just "the file changed": same line count, still exactly ONE
@@ -229,6 +312,7 @@ if cmp -s "$GO" "$WORK/go.orig" || [[ "$go_lines_before" != "$go_lines_after" ]]
 else _row_red "row 5b third literal on the SAME allow-listed line" "expects 2 hit(s) and has 3"; fi
 
 # Row 6
+_track_edit "$GUARD"
 sed -i "/^ALLOWLIST=/a apps/web-platform/package.json|1|mutation row 6 (zero hits)" "$GUARD"
 _row_red "row 6 zero-hit allow-list entry" "'apps/web-platform/package.json' (mutation row 6 (zero hits)) expects 1 hit(s) and has 0"
 
@@ -237,11 +321,11 @@ _plant .github/workflows/zz-mutation.yml "      - run: $KS 10.0.1.10 ${GT}${GT} 
 _row_red "row 7 keyscan appended into \$KH in a workflow" "zz-mutation.yml"
 
 # Row 8
-printf 'ssh -o "%s %s" host true\n' "$SHKC" "$AN" > "$COPY/scripts/zz-mutation-8.sh"
+_plant scripts/zz-mutation-8.sh "ssh -o \"${SHKC} ${AN}\" host true"
 _row_red "row 8 quoted space form" "zz-mutation-8.sh"
 
 # Row 9
-printf 'GIT_SSH_COMMAND="ssh -o %s=no" git fetch\n' "$SHKC" > "$COPY/scripts/zz-mutation-9.sh"
+_plant scripts/zz-mutation-9.sh "GIT_SSH_COMMAND=\"ssh -o ${SHKC}=no\" git fetch"
 _row_red "row 9 GIT_SSH_COMMAND with =no" "zz-mutation-9.sh"
 
 # A*: one NEW file per arm the header promises. Each line matches only its own arm, so a
@@ -266,7 +350,7 @@ _arm 13 "ssh_config ${KHC} <command>"      "  ${KHC} /usr/local/bin/print-keys %
 # The guard-1 PASS rows (A-pass, row 10, H-b) use ssh_config directive syntax (CTO Ruling T4): guard 1
 # scans ssh_config spellings identically to `-o`, while guard 2's override arm only targets command-line
 # `-o` overrides, so these PASS rows need no blanket test-file exclusion.
-printf 'Host x\n  %s none\n' "$KHC" > "$COPY/scripts/zz-arm-pass.conf"
+_plant scripts/zz-arm-pass.conf "$(printf 'Host x\n  %s none' "$KHC")"
 _row_pass "A-pass ${KHC} none (ssh_config)"
 
 # D-<dir>: the enumeration reaches every top-level code directory.
@@ -276,18 +360,17 @@ for d in plugins apps scripts .github tests; do
 done
 
 # Row 10
-printf 'Host x\n  %s /dev/null\n' "$GKHF" > "$COPY/scripts/zz-mutation-10.conf"
+_plant scripts/zz-mutation-10.conf "$(printf 'Host x\n  %s /dev/null' "$GKHF")"
 _row_pass "row 10 ${GKHF} /dev/null alone (ssh_config)"
 
 # H-b
-printf 'Host x\n  %s yes\n  %s /tmp/kh\n' "$SHKC" "$UKHF" > "$COPY/scripts/zz-mutation-hb.conf"
+_plant scripts/zz-mutation-hb.conf "$(printf 'Host x\n  %s yes\n  %s /tmp/kh' "$SHKC" "$UKHF")"
 _row_pass "H-b ${SHKC} yes + ${UKHF} /tmp/kh (ssh_config)"
 
 # K-pass: a keyscan captured by command substitution (the capture-script shape) and a
 # keyscan piped into ssh-keygen for a fingerprint write no known-hosts file.
 # shellcheck disable=SC2016  # the $(...) is literal text written into the planted file
-printf 'pin="$(%s -T 10 -t ecdsa 192.0.2.1 2>/dev/null)"\n%s -t ecdsa 192.0.2.1 2>/dev/null | ssh-keygen -lf -\n' "$KS" "$KS" \
-  > "$COPY/scripts/zz-mutation-kpass.sh"
+_plant scripts/zz-mutation-kpass.sh "$(printf 'pin="$(%s -T 10 -t ecdsa 192.0.2.1 2>/dev/null)"\n%s -t ecdsa 192.0.2.1 2>/dev/null | ssh-keygen -lf -' "$KS" "$KS")"
 _row_pass "K-pass keyscan into a variable / into ssh-keygen -lf"
 
 # ── Guard 2 (J-a) ─────────────────────────────────────────────────────────────────────────────────
@@ -296,6 +379,7 @@ LV="$COPY/.github/workflows/workspaces-luks-verify.yml"
 LV_LINE='            ${WEB_HOST_SSH} -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \'
 # _mutate_line <file> <exact-line> <replacement>: replace ONE whole line; fails when the line is absent.
 _mutate_line() {
+  _track_edit "$1"
   python3 -I - "$1" "$2" "$3" <<'PY'
 import sys
 p, old, new = sys.argv[1:4]
@@ -317,9 +401,11 @@ _plant scripts/zz-g2-dial.sh "ssh -F cfg -""W 10.0.1.11:22 jump"
 _row_red "G2-2 a -W to a private host in a second, NEW script" "scripts/zz-g2-dial.sh: 1 raw SSH dial hit(s)"
 ST="$COPY/apps/web-platform/infra/server.tf"
 if grep -q "${PC}" "$ST"; then
+  _track_edit "$ST"
   sed -i "s/${PC}/proxy settings/" "$ST"
   _row_red "G2-3 an allow-listed file loses its hit (zero-hit entry)" "guard 2 dial allow-list entry 'apps/web-platform/infra/server.tf'"
 else _report "G2-3 precondition" bad "(server.tf carries no ${PC} comment)"; _restore; fi
+_track_edit "apps/web-platform/infra/tests/bastion-jump-locals.tftest.hcl"
 printf '\n# mutation G2-4\n# web_hosts = { w = { jump = true } }\n%s\n' "ju""mp = true" >> "$COPY/apps/web-platform/infra/tests/bastion-jump-locals.tftest.hcl"
 _row_red "G2-4 jump = true added back to a tftest fixture" "guard 2 role-field census: a web host carries a jump role field"
 _g2p() { # <n> <label> <line>
@@ -342,6 +428,7 @@ _g2p 11 "-l root (#20)"               "ssh -""l root host true"
 _g2p 14 "-p 22NN (#20)"               "ssh -""p 2223 host true"
 _g2p 12 "a second ssh. listener (#20)" "cloudflared access tcp --host""name ssh.example.test --url 127.0.0.1:2223"
 _g2p 13 "-W to a variable host (#20)" "ssh -""W \"\${HOST}:22\" web"
+_track_edit "$BRIDGE"
 printf '# %s jump: a comment inside the generator\n' "$PJ" >> "$BRIDGE"
 _plant scripts/zz-g2-iptables.sh "sudo iptables -t nat -D OUTPUT -d 1.2.3.4 -p tcp --dport 22 -j REDIRECT"
 _row_pass "G2-ok a proxy directive inside the generator, and iptables -j alone"
@@ -365,27 +452,37 @@ _plant apps/web-platform/infra/zz-g2-d7-5.tf 'resource "null_resource" "x" { con
 _row_red "G2-D7-5 Terraform connection bastion_host" "apps/web-platform/infra/zz-g2-d7-5.tf"
 _plant scripts/zz-helper.test.sh "ssh -""W 10.0.1.11:22 jump"
 _row_red "G2-D7-6 raw dial in un-allowlisted *.test.sh" "scripts/zz-helper.test.sh: 1 raw SSH dial hit(s)"
+_track_edit "tests/scripts/test-no-tofu-ssh-allowlist.tsv"
 printf 'dial\tapps/web-platform/package.json\tmutation G2-D7-6b (zero hits)\n' >> "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
 _row_red "G2-D7-6b stale zero-hit entry in G2_DIAL_TESTS" "guard 2 dial test allow-list entry 'apps/web-platform/package.json' has 0 dial hit(s)"
 # TD-3 (T4 DIAL/OVR independence + G2_OVR_TESTS stale-hole) & PAT-8 (OVERRIDE_EXEMPT stale-hole)
+_track_edit "scripts/jump-flip-preflight.test.sh"
 printf '\n# mutation G2-D7-6c\nssh -%so Port=2222 web-2 true\n' "" >> "$COPY/scripts/jump-flip-preflight.test.sh"
 _row_red "G2-D7-6c -o override in a G2_DIAL_TESTS-only file" "guard 2 override arm:"
+_track_edit "tests/scripts/test-no-tofu-ssh-allowlist.tsv"
 printf 'ovr\tapps/web-platform/package.json\tmutation G2-D7-6d (zero hits)\n' >> "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
 _row_red "G2-D7-6d stale zero-hit entry in G2_OVR_TESTS" "guard 2 override test allow-list entry 'apps/web-platform/package.json' has 0 override hit(s)"
+_track_edit "$GUARD"
 sed -i '/^OVERRIDE_EXEMPT=(/a \  "apps/web-platform/package.json|mutation G2-D7-6e (zero hits)"' "$GUARD"
 _row_red "G2-D7-6e stale zero-hit entry in OVERRIDE_EXEMPT" "guard 2 override exemption 'apps/web-platform/package.json' has 0 override hit(s)"
 
 # TD-TSV-2 & SEC-ESC-01: TSV allow-list loader fail-closed mutation rows
+_track_edit "tests/scripts/test-no-tofu-ssh-allowlist.tsv"
 rm -f "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
 _row_red "G2-TSV-1 missing allowlist TSV" "guard 2 test allow-list file 'tests/scripts/test-no-tofu-ssh-allowlist.tsv' is missing or unreadable."
+_track_edit "tests/scripts/test-no-tofu-ssh-allowlist.tsv"
 printf 'dial\t\tapps/web-platform/package.json\tconsecutive tabs\n' >> "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
 _row_red "G2-TSV-2a consecutive-tab row in allowlist TSV" "expected exactly 3 tab-separated fields"
+_track_edit "tests/scripts/test-no-tofu-ssh-allowlist.tsv"
 printf 'dial\tapps/web-platform/package.json\ttrailing tab\t\n' >> "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
 _row_red "G2-TSV-2b trailing-tab row in allowlist TSV" "expected exactly 3 tab-separated fields"
+_track_edit "tests/scripts/test-no-tofu-ssh-allowlist.tsv"
 printf 'bogus\tapps/web-platform/package.json\tunknown arm\n' >> "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
 _row_red "G2-TSV-3 unknown arm in allowlist TSV" "unknown arm 'bogus'"
+_track_edit "tests/scripts/test-no-tofu-ssh-allowlist.tsv"
 printf 'dial\tscripts/*.sh\twildcard path\n' >> "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
 _row_red "G2-TSV-4 wildcard pathspec in allowlist TSV" "unsafe path 'scripts/*.sh'"
+_track_edit "tests/scripts/test-no-tofu-ssh-allowlist.tsv"
 sed -i '/^ovr\t/d' "$COPY/tests/scripts/test-no-tofu-ssh-allowlist.tsv"
 _row_red "G2-TSV-5 empty ovr arm in allowlist TSV" "has 0 ovr entries."
 
@@ -437,13 +534,16 @@ if _mutate_line "$PR" "        if: always()" "        if: success()"; then
 else _report "G7-1 precondition" bad "(jump-dial-probe.yml carries no single if: always() line)"; _restore; fi
 GD="$COPY/.github/workflows/git-data-cutover.yml"
 if grep -qF ' BRIDGE_NAT_RULES="${BRIDGE_NAT_RULES:-}"' "$GD"; then
+  _track_edit "$GD"
   sed -i 's/ BRIDGE_NAT_RULES="${BRIDGE_NAT_RULES:-}"//' "$GD"
   _row_red "G7-2 the W13 env -i teardown omits BRIDGE_NAT_RULES" "does not pass BRIDGE_NAT_RULES"
 else _report "G7-2 precondition" bad "(git-data-cutover.yml passes no BRIDGE_NAT_RULES)"; _restore; fi
 if [[ "$(grep -c 'run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh' "$LV")" == 1 ]]; then
+  _track_edit "$LV"
   sed -i 's|run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh|run: echo "teardown skipped"|' "$LV"
   _row_red "G7-3 a bridge job's teardown no longer runs teardown.sh" "workspaces-luks-verify.yml job=verify: no step after the bridge runs"
 else _report "G7-3 precondition" bad "(luks-verify has no single teardown.sh step)"; _restore; fi
+_track_edit "$PR"
 # shellcheck disable=SC2016  # the ${WEB_HOST_SSH} is literal workflow text
 printf '\n      - name: late dial\n        run: ${WEB_HOST_SSH} "$WEB_HOST" true\n' >> "$PR"
 _row_red "G7-4 a step after the teardown dials through the bridge" "step 'late dial' dials through the bridge AFTER its teardown"
@@ -457,17 +557,20 @@ else _report "G7-7 precondition" bad "(apply-deploy-pipeline-fix has no single c
 
 # Guard 8. The flag text is built by concatenation, like the banned literals above.
 RHF="--rehearsal""-via"
+_track_edit ".github/workflows/workspaces-luks-verify.yml"
 printf '\n      - run: bash .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh %s web-2\n' "$RHF" >> "$COPY/.github/workflows/workspaces-luks-verify.yml"
 _row_red "G8-1 a third caller passes the rehearsal flag" "guard 8 rehearsal census"
 if grep -qF -- "$RHF" "$PR"; then
+  _track_edit "$PR"
   sed -i "s/$RHF/--rehearsal-off/g" "$PR"
   _row_red "G8-2 the probe workflow no longer passes the rehearsal flag" "guard 8 rehearsal census"
 else _report "G8-2 precondition" bad "(jump-dial-probe.yml carries no rehearsal flag)"; _restore; fi
-mkdir -p "$COPY/tests/scripts/lib"; printf 'bash write-ssh-config.sh --holder bastion %s web-2\n' "$RHF" > "$COPY/tests/scripts/lib/x.sh"
+_plant tests/scripts/lib/x.sh "bash write-ssh-config.sh --holder bastion ${RHF} web-2"
 _row_red "G8-3 the flag planted in a helper under tests/" "tests/scripts/lib/x.sh"
 
 # H-a: neuter the guard's verdict, then apply row 1. The must-RED check must now FAIL
 # (return non-zero), proving the harness cannot be satisfied by a guard that always passes.
+_track_edit "$GUARD"
 sed -i '0,/^set -euo pipefail$/s//set -euo pipefail\nexit 0/' "$GUARD"
 if _mutate_bridge; then
   if _check_red; then _report "H-a stubbed guard is caught" bad "(must-RED check still succeeded)"
@@ -476,6 +579,147 @@ else
   _report "H-a precondition" bad "(generator carries no '${SHKC} yes' to flip)"
 fi
 _restore
+
+# ── Differential rg-vs-git parity, fail-closed scanner, symlink & long-line rows (#13881) ────────
+# SCAN-invalid: unknown NO_TOFU_SCANNER value must fail closed (rc >= 2).
+_sc_rc=0
+NO_TOFU_SCANNER=bogus NO_TOFU_ROOT="$EMPTY" bash "$GUARD" >"$WORK/out" 2>&1 || _sc_rc=$?
+if (( _sc_rc >= 2 )) && grep -qF "unsupported NO_TOFU_SCANNER" "$WORK/out"; then
+  _report "SCAN-invalid bogus NO_TOFU_SCANNER -> fail-closed (rc=$_sc_rc)" ok
+else
+  _report "SCAN-invalid bogus NO_TOFU_SCANNER" bad "(rc=$_sc_rc)"; sed 's/^/    /' "$WORK/out" >&2
+fi
+
+# Fake ugrep shim & rg-excluded bin dir for SCAN-rg-missing and SCAN-auto-fallback.
+mkdir -p "$WORK/ugrep-bin" "$WORK/no-rg-bin"
+printf '#!/usr/bin/env bash\nprintf "ugrep 6.0.0\\n"\n' > "$WORK/ugrep-bin/rg"
+chmod +x "$WORK/ugrep-bin/rg"
+for _tool in bash git python3 awk sed grep sort cat wc tr mktemp rm dirname head cut env nproc; do
+  _tpath="$(command -v "$_tool" 2>/dev/null || true)"
+  [[ -n "$_tpath" ]] && ln -sf "$_tpath" "$WORK/no-rg-bin/$_tool"
+done
+
+_sc_rc=0
+PATH="$WORK/ugrep-bin:$PATH" NO_TOFU_SCANNER=rg NO_TOFU_ROOT="$EMPTY" bash "$GUARD" >"$WORK/out" 2>&1 || _sc_rc=$?
+if (( _sc_rc >= 2 )) && grep -qF "not available" "$WORK/out"; then
+  _report "SCAN-rg-ugrep fake ugrep shim rejected under NO_TOFU_SCANNER=rg (rc=$_sc_rc)" ok
+else
+  _report "SCAN-rg-ugrep fake ugrep shim rejected" bad "(rc=$_sc_rc)"; sed 's/^/    /' "$WORK/out" >&2
+fi
+
+_sc_rc=0
+PATH="$WORK/no-rg-bin" NO_TOFU_SCANNER=rg NO_TOFU_ROOT="$EMPTY" bash "$GUARD" >"$WORK/out" 2>&1 || _sc_rc=$?
+if (( _sc_rc >= 2 )) && grep -qF "not available" "$WORK/out"; then
+  _report "SCAN-rg-missing absent rg rejected under NO_TOFU_SCANNER=rg (rc=$_sc_rc)" ok
+else
+  _report "SCAN-rg-missing absent rg rejected" bad "(rc=$_sc_rc)"; sed 's/^/    /' "$WORK/out" >&2
+fi
+
+_sc_rc=0
+PATH="$WORK/ugrep-bin:$PATH" NO_TOFU_SCANNER=auto NO_TOFU_ROOT="$EMPTY" bash "$GUARD" >"$WORK/out" 2>&1 || _sc_rc=$?
+if (( _sc_rc == 1 )) && grep -qF "scanned files: 0" "$WORK/out"; then
+  _report "SCAN-auto-fallback ugrep shim degrades cleanly to git on empty repo (rc=1)" ok
+else
+  _report "SCAN-auto-fallback ugrep shim degrades cleanly to git" bad "(rc=$_sc_rc)"; sed 's/^/    /' "$WORK/out" >&2
+fi
+
+if (( _HAS_RG )); then
+  # PARITY-baseline (1x git, reusing baseline rg stdout): exact byte-for-byte stdout equality.
+  _pg_rc=0
+  NO_TOFU_SCANNER=git bash "$GUARD" >"$WORK/baseline-git.out" 2>&1 || _pg_rc=$?
+  if (( _pg_rc == 0 )) && cmp -s "$WORK/baseline-rg.out" "$WORK/baseline-git.out"; then
+    _report "PARITY-baseline rg vs git byte-identical stdout -> PASS" ok
+  else
+    _report "PARITY-baseline rg vs git" bad "(rc_git=$_pg_rc)"
+    diff -u "$WORK/baseline-git.out" "$WORK/baseline-rg.out" | head -n 40 | sed 's/^/    /' >&2 || true
+  fi
+
+  # PARITY-multi-red (1x rg vs 1x git across 7 simultaneous violation classes).
+  _plant scripts/zz-par-g1.sh "ssh -o ${SHKC}=no host true"
+  _plant scripts/zz-par-g2.sh "ssh -""W 10.0.1.11:22 -""o Port=2222 jump"
+  _plant scripts/zz-par-g8.sh "bash write-ssh-config.sh ${RHF} web-2"
+  _plant 'scripts/zz-glob-[id]/evil.sh' "ssh -o ${SHKC}=no host true"
+  _plant_prepare scripts/zz-par-bom.sh
+  _plant_prepare scripts/zz-par-nul8k.sh
+  python3 -I - "$COPY/scripts/zz-par-bom.sh" "$COPY/scripts/zz-par-nul8k.sh" "$SHKC" <<'PY'
+import sys
+bom_p, nul_p, shkc = sys.argv[1:4]
+line = f"ssh -o {shkc}=no host true\n".encode("ascii")
+with open(bom_p, "wb") as fh:
+    fh.write(b"\xff\xfe\n" + line)
+with open(nul_p, "wb") as fh:
+    fh.write(b"a" * 8100 + b"\x00\n" + line)
+PY
+  _plant knowledge-base/zz-par-kb.tf "$(printf 'resource "null_resource" "p" { connection { %s = "10.0.1.70" } }\nlocals { %s = true }' "bastion_""host" "ju""mp")"
+
+  _rg_rc=0; NO_TOFU_SCANNER=rg bash "$GUARD" >"$WORK/par-rg.out" 2>&1 || _rg_rc=$?
+  _gt_rc=0; NO_TOFU_SCANNER=git bash "$GUARD" >"$WORK/par-git.out" 2>&1 || _gt_rc=$?
+  LC_ALL=C sort "$WORK/par-rg.out" >"$WORK/par-rg.sorted"
+  LC_ALL=C sort "$WORK/par-git.out" >"$WORK/par-git.sorted"
+  _par_missing=""
+  for _needle in \
+    "scripts/zz-par-g1.sh" \
+    "scripts/zz-par-g2.sh" \
+    "scripts/zz-par-g8.sh" \
+    "scripts/zz-glob-[id]/evil.sh" \
+    "scripts/zz-par-bom.sh" \
+    "scripts/zz-par-nul8k.sh" \
+    "knowledge-base/zz-par-kb.tf"; do
+    if ! grep -qF -- "$_needle" "$WORK/par-rg.out" || ! grep -qF -- "$_needle" "$WORK/par-git.out"; then
+      _par_missing="${_par_missing:+${_par_missing}, }$_needle"
+    fi
+  done
+  if (( _rg_rc == 1 && _gt_rc == 1 )) && [[ -z "$_par_missing" ]] && cmp -s "$WORK/par-rg.sorted" "$WORK/par-git.sorted"; then
+    _report "PARITY-multi-red rg vs git exact sorted diagnostics across 7 classes -> RED" ok
+  else
+    _report "PARITY-multi-red rg vs git" bad "(rg_rc=$_rg_rc git_rc=$_gt_rc missing=[$_par_missing])"
+    diff -u "$WORK/par-git.sorted" "$WORK/par-rg.sorted" | head -n 40 | sed 's/^/    /' >&2 || true
+  fi
+  _restore
+
+  # SYM-parity (non-vacuous): symlinks to dirs, hitting files, dangling targets, and tracked->symlink swap.
+  _plant_symlink scripts/zz-sym-dir ../apps/web-platform/infra
+  _plant_symlink scripts/zz-sym-hit ../tests/scripts/test-no-tofu-ssh.sh
+  _plant_symlink scripts/zz-sym-dangling /nonexistent-no-tofu-target
+  _track_edit apps/web-platform/package.json
+  rm -f "$COPY/apps/web-platform/package.json"
+  ln -s ../../tests/scripts/test-no-tofu-ssh.sh "$COPY/apps/web-platform/package.json"
+  _sym_rc=0; NO_TOFU_SCANNER=rg bash "$GUARD" >"$WORK/out" 2>&1 || _sym_rc=$?
+  if (( _sym_rc == 0 )) && grep -qF "[ok] allow-list tests/scripts/test-no-tofu-ssh.sh = 5" "$WORK/out"; then
+    _report "SYM-parity non-vacuous symlinks (dir/file-hit/dangling/tracked-swap) -> PASS" ok
+  else
+    _report "SYM-parity non-vacuous symlinks" bad "(rc=$_sym_rc)"; sed 's/^/    /' "$WORK/out" >&2
+  fi
+  _restore
+
+  # PERF-longline: ~160 KB single line of benign flags ending in a Guard 1 hit must still RED fast.
+  _ll="-o ConnectTimeout=5 -p 8080 -j ACCEPT "
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do _ll="${_ll}${_ll}"; done
+  _plant scripts/zz-perf-longline.sh "${_ll}ssh -o ${SHKC}=no host"
+  _ll_t0="$(date +%s)"
+  _ll_rc=0; NO_TOFU_SCANNER=rg bash "$GUARD" >"$WORK/out" 2>&1 || _ll_rc=$?
+  _ll_dt=$(( $(date +%s) - _ll_t0 ))
+  if (( _ll_rc == 1 && _ll_dt < 10 )) && grep -qF "zz-perf-longline.sh" "$WORK/out"; then
+    _report "PERF-longline (~160KB single line -> RED in ${_ll_dt}s)" ok
+  else
+    _report "PERF-longline" bad "(rc=$_ll_rc elapsed=${_ll_dt}s)"; sed 's/^/    /' "$WORK/out" >&2
+  fi
+  _restore
+fi
+
+# End-of-suite cleanliness invariant: proves targeted _restore left zero drift or stray files/dirs.
+# $COPY uses `git init && git add -A` with no HEAD commit, so pristine files show `A  ` in porcelain;
+# any unstaged edit/delete (`git diff --name-only`) or leftover untracked file (`ls-files --others`) is dirty.
+_dirty_diff="$(git -C "$COPY" diff --name-only)"
+_dirty_untracked="$(git -C "$COPY" ls-files --others --exclude-standard)"
+if [[ -z "$_dirty_diff" && -z "$_dirty_untracked" \
+   && ! -e "$COPY/tests/scripts/lib/x.sh" \
+   && ! -d "$COPY/scripts/zz-glob-[id]" \
+   && ! -d "$COPY/knowledge-base" ]]; then
+  _report "targeted _restore cleanliness (0 unstaged diffs, 0 untracked files, 0 stray dirs)" ok
+else
+  _report "targeted _restore cleanliness" bad "(diff=[$_dirty_diff] untracked=[$_dirty_untracked])"
+fi
 
 echo "test-no-tofu-ssh-mutation: $pass passed, $fail failed"
 if (( fail )); then printf '  - %s\n' "${FAILURES[@]}" >&2; exit 1; fi
