@@ -20,6 +20,19 @@ import { fetchFromGitData } from "@/server/git-data-client";
 import { resolveWorktreeId } from "@/server/worktree-write-lease";
 import { seedWorktreeConfig } from "@/server/worktree-config-seed";
 import { runWorkspaceLocalGit } from "@/server/workspace-local-git";
+import {
+  FULL_SHA_RE,
+  isFirstSessionStoreMiss,
+  preserveStoreTip as preserveStoreTipWith,
+} from "@/server/git-data-rescue";
+import { clearGitDataMarker, writeGitDataMarker } from "@/server/git-data-markers";
+import {
+  classifyGitDataUnavailable,
+  reportGitDataStoreTipRescued,
+  reportGitDataUnavailable,
+} from "@/server/git-data-availability";
+import { gitErrorFacts, gitErrorName } from "@/server/git-error-facts";
+import { classifyGitDataPinFault } from "@/server/git-data-pin-fault";
 
 const log = createChildLogger("ensure-workspace-repo");
 
@@ -51,70 +64,56 @@ export function __setLocalGitForTests(fn: LocalGitFn): void {
   localGitFn = fn;
 }
 
-// #11704 (CTO F5) — the EXPECTED first-session store miss. The bound transport wrapper
-// refuses a fetch of a never-provisioned store repository with
-// `reject "repo does not exist (provision it first): '<path>'"`, relayed through ssh as
-// `remote: git-data transport: ...`, after which git exits 128. The store repository is
-// created by the session-end provision that precedes the replication push, so this miss
-// self-heals at the first session end and is not a fault. Info ONLY when BOTH the numeric
-// exit code is 128 AND the phrase is on `err.stderr` (falling back to `err.message` only
-// when stderr is absent or empty); anything else stays a level-50 silent fallback.
-// The phrase is owned by git-data-transport-wrapper.sh; a test greps that source for it.
-// Only a string `err.stderr` is read. The phrase comes from the store fetch, not from the local
-// overlay verbs; those run through the shared runner, which reads git as a Buffer (#12600 D21),
-// and a Buffer stderr falls back to `err.message` (which embeds the same stderr text).
-const FIRST_SESSION_MISS_RE = /does not exist \(provision it first\)/;
+// #11704 / #13891 (CTO V2 (9)) — the rescue helpers and the first-session-miss classifier live in the
+// leaf module git-data-rescue.ts, shared with the session-end pre-push check.
 
-export function isFirstSessionStoreMiss(err: unknown): boolean {
-  if (typeof err !== "object" || err === null) return false;
-  const e = err as { code?: unknown; stderr?: unknown; message?: unknown };
-  if (e.code !== 128) return false;
-  const stderr = typeof e.stderr === "string" ? e.stderr : "";
-  const text = stderr.length > 0 ? stderr : typeof e.message === "string" ? e.message : "";
-  return FIRST_SESSION_MISS_RE.test(text);
+const preserveStoreTip = (workspacePath: string, dataRef: string): Promise<void> =>
+  preserveStoreTipWith(localGitFn, workspacePath, dataRef);
+
+// (#13891, CTO R7) A `--depth 1` clone cannot tell "store behind the clone" (the user's GitHub branch moved on, e.g. a
+// PR merged on GitHub) from "diverged": both answer exit 1. On that branch only, the clone is deepened once by a bounded
+// number of commits over the authed origin, then asked whether the store tip is an ancestor of HEAD. The deeper history
+// also lets the session-end pre-push check see the same ancestry. Past N commits behind it stays "set aside"
+// (deferred: a --shallow-since/unshallow fallback).
+export const GIT_DATA_OVERLAY_DEEPEN_COMMITS = 200;
+type DeepenFn = (workspacePath: string, installationId: number, commits: number) => Promise<void>;
+const realDeepen: DeepenFn = async (workspacePath, installationId, commits) => {
+  await gitWithInstallationAuth(["fetch", `--deepen=${commits}`, "--no-tags", "origin"], installationId, {
+    cwd: workspacePath,
+    timeout: 30_000,
+  });
+};
+let deepenFn: DeepenFn = realDeepen;
+let deepenCommits = GIT_DATA_OVERLAY_DEEPEN_COMMITS;
+
+/** @internal test seam: the overlay's bounded deepen and its commit count; `null` restores production's. */
+export function __setOverlayDeepenForTests(fn: DeepenFn | null, commits: number = GIT_DATA_OVERLAY_DEEPEN_COMMITS): void {
+  deepenFn = fn ?? realDeepen;
+  deepenCommits = commits;
 }
 
-// #11704 (CTO F7/F11/F12) — `git branch` on a name that already exists exits 128. An existing
-// rescue branch at the SAME full sha is the idempotent retry of an earlier skip: success.
-// The branch is created FROM the full sha that names it (not from the ref name), so the name
-// and the commit cannot disagree if the remote-tracking ref moves in between.
-async function createRescueBranch(
-  workspacePath: string,
-  fullSha: string,
-  branch: string,
-): Promise<void> {
+/**
+ * True only when, after the bounded deepen, the store tip is an ancestor of HEAD (the store is behind the clone). A
+ * deepen failure or timeout, or any ancestry answer but exit 0, is false: the caller sets the store tip aside as before.
+ * Never throws.
+ */
+async function storeTipBehindClone(workspacePath: string, dataRef: string, installationId: number): Promise<boolean> {
   try {
-    await localGitFn(["branch", branch, fullSha], workspacePath);
+    await deepenFn(workspacePath, installationId, deepenCommits);
   } catch (err) {
-    let existing = "";
-    try {
-      const { stdout } = await localGitFn(
-        ["rev-parse", "--verify", `refs/heads/${branch}`],
-        workspacePath,
-      );
-      existing = stdout.trim();
-    } catch {
-      // not resolvable → the original failure stands
-    }
-    if (existing !== fullSha) throw err;
+    // Path-free: the error embeds the clone's argv and paths. The store tip is set aside, as before R7.
+    log.warn(
+      { op: "git-data-overlay-deepen-failed", errName: gitErrorName(err), ...gitErrorFacts(err) },
+      "git-data overlay: could not deepen the fresh clone to compare it with the store tip; the store tip is set aside",
+    );
+    return false;
   }
-}
-
-const FULL_SHA_RE = /^[0-9a-f]{40,64}$/;
-
-// #11704 (CTO F12/F14) — keep the store tip reachable from a LOCAL branch. The session-end push
-// force-overwrites the user's own store namespace from refs/heads/*, so a store tip that exists
-// only in the store would become unreferenced at the next push. The branch is FLAT
-// (`soleur-store-tip-<12 hex>`): a `soleur/` prefix would let a store head named `soleur` make
-// every later atomic push for that user fail on a refname conflict. Plain `git branch`, never -f.
-// Throws when the tip does not resolve to a full commit id or the branch cannot be created.
-async function preserveStoreTip(workspacePath: string, dataRef: string): Promise<void> {
-  const { stdout } = await localGitFn(["rev-parse", dataRef], workspacePath);
-  const fullSha = stdout.trim();
-  if (!FULL_SHA_RE.test(fullSha)) {
-    throw new Error("git-data overlay: store tip did not resolve to a commit id");
+  try {
+    await localGitFn(["merge-base", "--is-ancestor", dataRef, "HEAD"], workspacePath);
+    return true;
+  } catch {
+    return false;
   }
-  await createRescueBranch(workspacePath, fullSha, `soleur-store-tip-${fullSha.slice(0, 12)}`);
 }
 
 // Strict github.com HTTPS allowlist. The clone arg is also `--`-guarded against
@@ -378,12 +377,13 @@ export async function ensureWorkspaceRepoCloned(
       // OVERLAY. Rehydration = clone(GitHub) → overlay(git-data). git-data ⊇ the
       // GitHub origin in committed-ref completeness (syncPush only auto-commits
       // knowledge-base/** + reroutes protected-branch pushes to a PR branch, while
-      // replicateToGitData force-pushes ALL refs), so a fresh GitHub clone can be
+      // replicateToGitData pushes every differing local head and tag under a per-ref
+      // `--force-with-lease`), so a fresh GitHub clone can be
       // strictly BEHIND the user's latest committed tip on git-data. After a fresh
       // graft we fetch the user's worktree namespace into refs/remotes/git-data/*
       // and, if the primary branch has a git-data tip that DESCENDS from the clone tip
       // (ancestry gate, #11704) and the clone is not already at it, reset --hard onto it.
-      // A tip that does not descend is preserved on a local `soleur-store-tip-<sha12>`
+      // A tip that does not descend is preserved on a local `soleur-store-tip-<hex>`
       // branch and the clone stands; an indeterminate ancestry result is preserved the
       // same way (best-effort) and then reported at level 50 with no reset.
       //
@@ -400,10 +400,17 @@ export async function ensureWorkspaceRepoCloned(
       // to Sentry (cq-silent-fallback-must-mirror-to-sentry) while we still
       // `return "ok"`.
       if (isGitDataStoreEnabled()) {
+        const workspaceId = basename(workspacePath);
+        // (#13891, CTO V1) The overlay-pending marker is written BEFORE the fetch, so a process killed
+        // mid-fetch still leaves it; it is cleared on every clean overlay outcome below. It drives only the
+        // user's `stale_workspace` card and the agent directive; data safety is the session-end pre-push
+        // check, which runs whether or not the marker exists.
+        let worktreeId: string | null = null;
         try {
-          const workspaceId = basename(workspacePath);
-          const worktreeId = resolveWorktreeId(userId); // validates + returns per-user id
-          await fetchFromGitData({ userId, workspaceId, worktreeId, workspacePath });
+          worktreeId = resolveWorktreeId(userId); // validates + returns per-user id
+          writeGitDataMarker("overlay-pending", workspaceId, worktreeId);
+          const rescueHeadsLocal = await fetchFromGitData({ userId, workspaceId, worktreeId, workspacePath });
+          let storeTipSetAside = false;
 
           // Resolve the freshly-cloned primary branch (LOCAL, network-free).
           const { stdout } = await localGitFn(
@@ -426,14 +433,16 @@ export async function ensureWorkspaceRepoCloned(
           if (refPresent && isValidGitWorkTree(workspacePath)) {
             // #11704 (CTO F4/F7/F11/F14) — ANCESTRY GATE. Adopt the store tip only when it
             // descends from the fresh clone tip. Exit 0 = descends (reset); exit 1 = it
-            // does not (skip, store tip preserved on a rescue branch). Any other exit (e.g.
+            // does not (skip; the store tip is preserved on a rescue branch unless the
+            // deepened clone shows it is merely behind). Any other exit (e.g.
             // 128 on a missing object) is INDETERMINATE: not an answer. Behaviour (F14,
             // amends F4/F7): the store tip is still preserved best-effort (a failure of that
             // secondary step is swallowed), then the ORIGINAL error is rethrown into the
-            // level-50 catch below, and the reset never runs. Without the rescue, the next
-            // session-end push would force-overwrite the store tip with the clone line.
-            // The clone is `--depth 1` and the store is shallow, so exit 1 cannot tell
-            // "store behind the clone" from "diverged": one reason, rescued either way.
+            // level-50 catch below, and the reset never runs. Without the rescue, no local branch
+            // would hold the store tip, and only the next session-end push's pre-push check would
+            // keep its per-ref lease push from replacing that tip with the clone line.
+            // The clone is `--depth 1` and the store is shallow, so exit 1 alone cannot tell
+            // "store behind the clone" from "diverged": the bounded deepen below decides (CTO R7).
             let descends = false;
             try {
               await localGitFn(
@@ -453,20 +462,30 @@ export async function ensureWorkspaceRepoCloned(
             }
 
             if (!descends) {
-              // Preserve the store tip on a local branch FIRST (the next push carries it into
-              // the store as a head); any failure here (unresolvable tip, branch cannot be
-              // created) rethrows into the level-50 catch before anything is skipped, and
-              // the reset path is never reached.
-              await preserveStoreTip(workspacePath, dataRef);
-              // Counts-only: no user id, workspace id, path or commit id in the line.
-              // Key naming: this WARN carries `op:` (the same key the level-50 fallback below
-              // uses for `git-data-overlay`), while the info breadcrumbs in this file
-              // (`git-data-overlay-first-session-miss`, `cloned`) carry `action:`. The two keys are
-              // pinned by tests (ensure-workspace-repo*.test.ts), so renaming one is a breaking change.
-              log.warn(
-                { op: "git-data-overlay-not-descendant" },
-                "git-data overlay skipped: store tip is not a descendant of the fresh clone tip; preserved on a local rescue branch",
-              );
+              // (CTO R7) The store is only behind the clone: nothing newer is saved there, so nothing is set aside,
+              // nothing is reset, no page; the marker clears below. Counts only.
+              if (await storeTipBehindClone(workspacePath, dataRef, installationId)) {
+                log.info(
+                  { action: "git-data-overlay-store-behind", deepen: deepenCommits },
+                  "git-data overlay: the store tip is an ancestor of the fresh clone tip; keeping the clone",
+                );
+              } else {
+                // Preserve the store tip on a local branch FIRST (the next push carries it into
+                // the store as a head); any failure here (unresolvable tip, branch cannot be
+                // created) rethrows into the level-50 catch before anything is skipped, and
+                // the reset path is never reached.
+                await preserveStoreTip(workspacePath, dataRef);
+                storeTipSetAside = true;
+                // Counts-only: no user id, workspace id, path or commit id in the line.
+                // Key naming: this WARN carries `op:` (the same key the level-50 fallback below
+                // uses for `git-data-overlay`), while the info breadcrumbs in this file
+                // (`git-data-overlay-first-session-miss`, `cloned`) carry `action:`. The two keys are
+                // pinned by tests (ensure-workspace-repo*.test.ts), so renaming one is a breaking change.
+                log.warn(
+                  { op: "git-data-overlay-not-descendant" },
+                  "git-data overlay skipped: store tip is not a descendant of the fresh clone tip; preserved on a local rescue branch",
+                );
+              }
             } else {
               // N27: when the workspace already sits at the store tip there is
               // nothing to overlay, and `reset --hard` would be redundant/unsafe.
@@ -485,7 +504,33 @@ export async function ensureWorkspaceRepoCloned(
               }
             }
           }
+          // Clean outcome (adopted, already at the tip, or no store ref) with every store rescue head local: the latest
+          // saved work is here. A store tip set aside on a rescue branch keeps the card (review B3): paged here, and
+          // cleared by the next clean session-end save. Rescue heads that did not land keep it too (already paged).
+          if (storeTipSetAside) {
+            reportGitDataStoreTipRescued({ phase: "session_start", userId, count: 1 });
+          } else if (rescueHeadsLocal) {
+            clearGitDataMarker("overlay-pending", workspaceId, worktreeId);
+          }
         } catch (err) {
+          // A first-session miss is clean (nothing saved yet). An authorization refusal KEEPS the marker (review D4):
+          // authorizeGitDataAccess also refuses on an indeterminate membership check, so the user's saved history may
+          // exist and this tree is stale; it is not paged (the refusal is already reported by git-data-authz).
+          // By name, like classifyGitDataPinFault: a module loaded twice defeats `instanceof`.
+          const authzRefusal = (err as { name?: unknown } | null)?.name === "GitDataAuthorizationError";
+          if (worktreeId !== null && isFirstSessionStoreMiss(err)) {
+            clearGitDataMarker("overlay-pending", workspaceId, worktreeId);
+          } else if (worktreeId !== null && !authzRefusal && classifyGitDataPinFault(err, "git") === null) {
+            // (#13891, CTO V4) The marker stays: this user's session runs on a stale workspace. Page now, so the
+            // card's "We've been alerted" is true. A pin fault keeps the marker but sends nothing here
+            // (`git_data_host_key_pin_fault` already pages). Paged at the retained marker, not at the pre-fetch
+            // write, which every session makes.
+            reportGitDataUnavailable({
+              reason: classifyGitDataUnavailable(err, "git") ?? "other",
+              phase: "session_start",
+              userId,
+            });
+          }
           if (isFirstSessionStoreMiss(err)) {
             // Expected, self-healing (see isFirstSessionStoreMiss): info, no identifiers.
             log.info(
@@ -493,10 +538,12 @@ export async function ensureWorkspaceRepoCloned(
               "git-data overlay: store repository not provisioned yet (first session); keeping the GitHub clone",
             );
           } else {
-            reportSilentFallback(err, {
+            // MESSAGE PATH (#8629), path-free: the fetch error embeds its argv (the store URL names the workspace id,
+            // === auth.users.id, and the refspec the user's namespace). The default message stays the runbook's phrase.
+            reportSilentFallback(null, {
               feature: "ensure-workspace-repo",
               op: "git-data-overlay",
-              extra: { userId },
+              extra: { userId, errName: gitErrorName(err), ...gitErrorFacts(err) },
             });
           }
           // fall through — the GitHub clone stands; overlay is best-effort.

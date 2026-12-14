@@ -60,7 +60,10 @@ export interface GitDataLocalOptions {
 export function runGitDataLocal(args: string[], opts: GitDataLocalOptions): Buffer {
   const { gitFixtureEnv } = opts;
   const verb = args[0] ?? "";
-  if (verb !== "push" && verb !== "fetch") throw new Error(`runGitDataLocal: unsupported verb ${JSON.stringify(verb)}`);
+  // `ls-remote` is the pre-push store check's listing (#13891, CTO V2); like a fetch it talks to upload-pack.
+  if (verb !== "push" && verb !== "fetch" && verb !== "ls-remote") {
+    throw new Error(`runGitDataLocal: unsupported verb ${JSON.stringify(verb)}`);
+  }
   // A later --receive-pack / --exec / --upload-pack would supersede or bypass the wrapper; production never passes one.
   // git accepts unambiguous abbreviations of long options (`--receiv=`), so any prefix of those names is refused.
   const remoteProgram = (a: string) => {
@@ -70,7 +73,7 @@ export function runGitDataLocal(args: string[], opts: GitDataLocalOptions): Buff
   if (args.some(remoteProgram)) {
     throw new Error("runGitDataLocal: the argv already names a remote program");
   }
-  // Only a push talks to receive-pack. A fetch through the receive-pack wrapper would fail, so never splice it there.
+  // Only a push talks to receive-pack. A fetch or ls-remote through the receive-pack wrapper would fail, so never splice it there.
   const argv = verb === "push" ? ["push", `--receive-pack=${DRAINING_RECEIVE_PACK}`, ...args.slice(1)] : args;
   try {
     // `opts.exec("git", [` stays on ONE line: fixture-env-adoption reads spawn sites line by line.

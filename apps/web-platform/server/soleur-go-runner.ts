@@ -1304,10 +1304,11 @@ export interface QueryFactoryArgs {
 export type QueryFactory = (args: QueryFactoryArgs) => Promise<Query> | Query;
 
 /** Why a query closed — threaded to `deps.onCloseQuery` so the cc hook can
- *  distinguish a dead-resume recovery close and an auth-failure teardown (both keep the
- *  lease held; the cold re-dispatch that follows re-acquires it) from a disconnect
- *  grace-abort (checkpoint in-flight work). */
-export type CloseQueryReason = "disconnected" | "stale-resume" | "auth-failed";
+ *  distinguish a dead-resume recovery close, an auth-failure teardown and a warm query
+ *  closed because its workspace was just re-cloned (all three keep the lease held; the
+ *  cold dispatch that follows re-acquires it) from a disconnect grace-abort (checkpoint
+ *  in-flight work). */
+export type CloseQueryReason = "disconnected" | "stale-resume" | "auth-failed" | "workspace-recloned";
 
 export interface SoleurGoRunnerDeps {
   queryFactory: QueryFactory;
@@ -1356,6 +1357,8 @@ export interface SoleurGoRunnerDeps {
     // #9538 — "stale-resume" marks the dead-resume recovery close; the hook
     // replicates but keeps the lease HELD for the synchronous re-dispatch.
     // #11086 — "auth-failed" (the next dispatch after a terminal sign-in failure) does the same.
+    // #13891 (CTO D7) — "workspace-recloned" (a warm turn whose workspace was just re-cloned with a storage
+    // marker, closed so the turn starts cold with the notice and directive) does the same.
     reason?: CloseQueryReason;
   }) => void;
 }
@@ -1369,6 +1372,12 @@ export interface SoleurGoRunner {
    * mock `hasActiveQuery` stay compatible.
    */
   hasWarmQuery?(conversationId: string): boolean;
+  /**
+   * #13891 (CTO R3b) — true when the warm Query holds no state a close would throw away: not awaiting the user, no
+   * parked cost-cap message, no pending cost-cap prompt, no armed turn ceiling. Also true when no warm Query exists
+   * (closing is then a no-op). Optional for the same stub-compatibility reason as `hasWarmQuery`.
+   */
+  isWarmQueryIdle?(conversationId: string): boolean;
   activeQueriesSize(): number;
   reapIdle(): number;
   closeConversation(conversationId: string, reason?: CloseQueryReason): void;
@@ -1838,6 +1847,22 @@ function createPushQueue<T>(): PushQueue<T> {
 }
 
 // --- Active Query state -----------------------------------------------
+
+/**
+ * A warm Query is idle when no user prompt, parked message, cost-cap prompt or turn hard cap holds it (isWarmQueryIdle).
+ * @internal exported for the per-clause unit rows: through the real runner a cap prompt also sets awaitingUser and a
+ * parked message always comes with a cap prompt, so a single clause cannot be isolated there.
+ */
+export function warmQueryStateIsIdle(
+  state: Pick<ActiveQuery, "awaitingUser" | "parkedUserMessage" | "capPromptId" | "turnHardCap">,
+): boolean {
+  return (
+    !state.awaitingUser &&
+    state.parkedUserMessage === null &&
+    state.capPromptId === null &&
+    state.turnHardCap === null
+  );
+}
 
 interface ActiveQuery {
   conversationId: string;
@@ -4091,6 +4116,11 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     return activeQueries.has(conversationId);
   }
 
+  function isWarmQueryIdle(conversationId: string): boolean {
+    const state = activeQueries.get(conversationId);
+    return !state || warmQueryStateIsIdle(state);
+  }
+
   function activeQueriesSize(): number {
     return activeQueries.size;
   }
@@ -4371,6 +4401,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     dispatch,
     hasActiveQuery,
     hasWarmQuery,
+    isWarmQueryIdle,
     activeQueriesSize,
     reapIdle,
     closeConversation,

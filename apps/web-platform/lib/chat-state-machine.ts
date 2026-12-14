@@ -11,6 +11,7 @@ import type {
   ApprovalCardView,
   ApprovalDecideOutcomeWire,
   ApprovalWireStatus,
+  WorkspaceStorageNoticeVariant,
 } from "./types";
 import type { DomainLeaderId } from "@/server/domain-leaders";
 import { APPROVAL_COPY } from "@/lib/approval-copy";
@@ -2423,4 +2424,65 @@ export function deriveReconnectView(input: {
       return { kind: "none" };
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// #13891 (keyward B-3, CTO V7) — the workspace storage card slot.
+//
+// The card is NOT a `ChatMessage`: it is one slot per conversation, replaced (never appended), removed by `null`, never
+// persisted and never in history. These pure helpers own its placement rule (implementation brief section 5): the card
+// sits after the last SETTLED message and above any in-flight leader reply, and stays put across identical re-sends.
+// ---------------------------------------------------------------------------
+
+/** The single card slot `chatReducer` keeps. `anchorId` is the message the card renders after; `null` = first. */
+export interface WorkspaceStorageNoticeSlot {
+  conversationId: string;
+  variant: WorkspaceStorageNoticeVariant;
+  anchorId: string | null;
+}
+
+const IN_FLIGHT_STATES: ReadonlySet<MessageState | undefined> = new Set(["thinking", "tool_use", "streaming"]);
+
+/**
+ * Index of the message the card renders after: the last message that is not part of a trailing run of in-flight
+ * assistant `text` messages. `-1` means "render first".
+ */
+export function storageNoticeAnchorIndex(messages: readonly ChatMessage[]): number {
+  let i = messages.length - 1;
+  while (i >= 0) {
+    const m = messages[i];
+    if (m && m.type === "text" && m.role === "assistant" && IN_FLIGHT_STATES.has(m.state)) {
+      i -= 1;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+/**
+ * Applies one `workspace_storage_notice` frame to the slot. Returns the SAME slot object for an identical re-send so
+ * callers can keep state identity (the card does not jump on reattach). `null` removes the slot: the ws arm has already
+ * dropped a frame bound to another conversation, so no id compare is needed here.
+ */
+export function applyWorkspaceStorageNotice(
+  slot: WorkspaceStorageNoticeSlot | null,
+  messages: readonly ChatMessage[],
+  conversationId: string,
+  variant: WorkspaceStorageNoticeVariant | null,
+): WorkspaceStorageNoticeSlot | null {
+  if (variant === null) return null;
+  if (slot && slot.conversationId === conversationId && slot.variant === variant) return slot;
+  const idx = storageNoticeAnchorIndex(messages);
+  return { conversationId, variant, anchorId: idx >= 0 ? (messages[idx]?.id ?? null) : null };
+}
+
+/**
+ * Render-time index the card follows (`-1` = first). A recorded anchor that is gone (a history reload replaced the
+ * list) re-anchors by the same rule at render time.
+ */
+export function resolveStorageNoticeIndex(slot: WorkspaceStorageNoticeSlot, messages: readonly ChatMessage[]): number {
+  if (slot.anchorId === null) return -1;
+  const at = messages.findIndex((m) => m.id === slot.anchorId);
+  return at >= 0 ? at : storageNoticeAnchorIndex(messages);
 }

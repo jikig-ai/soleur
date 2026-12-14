@@ -200,7 +200,7 @@
 1	apps/web-platform/infra/bastion-kernel-marker.test.sh
 1	apps/web-platform/infra/bastion.test.sh
 4	apps/web-platform/infra/canary-bundle-claim-check.test.sh
-21	apps/web-platform/infra/ci-deploy.sh
+22	apps/web-platform/infra/ci-deploy.sh
 5	apps/web-platform/infra/ci-deploy-test-01-bootstrap-and-mocks.sh
 6	apps/web-platform/infra/ci-deploy-test-02-core-deploy-canary.sh
 1	apps/web-platform/infra/ci-deploy-test-03-sdk-bash-smoke-state.sh
@@ -302,6 +302,7 @@
 3	apps/web-platform/infra/workspaces-luks.test.sh
 1	apps/web-platform/infra/workspaces-luks-verify-root-mtime.test.sh
 9	apps/web-platform/infra/workspaces-luks-verify-workflow.test.sh
+3	apps/web-platform/infra/worktrees-luks-deploy.test.sh
 1	apps/web-platform/infra/www-apex-canonicalizer-mutation.test.sh
 1	apps/web-platform/infra/zot-disk-heartbeat-redaction.test.sh
 3	apps/web-platform/infra/zot-log-shipper.test.sh

@@ -95,6 +95,11 @@ vi.mock("@/server/worktree-write-lease", () => ({
 // #4826 — the host-side worktree-config re-seed. Spied so the boot path's calls are
 // assertable without touching real git (the seeder's behavior is unit-tested in
 // worktree-config-seed.test.ts).
+// Host-only markers (#13891): real file I/O is covered by the real-git ancestry suite (node:fs is mocked here).
+vi.mock("@/server/git-data-markers", () => ({
+  writeGitDataMarker: vi.fn(() => true),
+  clearGitDataMarker: vi.fn(() => false),
+}));
 vi.mock("@/server/worktree-config-seed", () => ({
   seedWorktreeConfig: mockSeedWorktreeConfig,
 }));
@@ -103,8 +108,10 @@ import {
   ensureWorkspaceRepoCloned,
   __setGraftForTests,
   __setLocalGitForTests,
-  isFirstSessionStoreMiss,
+  __setOverlayDeepenForTests,
 } from "@/server/ensure-workspace-repo";
+import { gitWithInstallationAuth } from "@/server/git-auth";
+import { isFirstSessionStoreMiss } from "@/server/git-data-rescue";
 
 const REPO = "https://github.com/acme/widget";
 const WS = "/workspaces/ws-uuid";
@@ -128,7 +135,7 @@ beforeEach(() => {
   // per-test overrides drive the overlay behavior under test.
   __setLocalGitForTests(mockLocalGit);
   mockIsGitDataStoreEnabled.mockReturnValue(false);
-  mockFetchFromGitData.mockResolvedValue(undefined);
+  mockFetchFromGitData.mockResolvedValue(true);
   mockResolveWorktreeId.mockImplementation((userId: string) => `wt-${userId}`);
   mockLocalGit.mockResolvedValue({ stdout: "" });
 });
@@ -523,16 +530,37 @@ describe("ensureWorkspaceRepoCloned", () => {
 
       expect(out).toBe("ok"); // fail-soft: the GitHub clone stands
       expect(mockReportSilentFallback).toHaveBeenCalledWith(
-        expect.anything(),
+        null,
         expect.objectContaining({
           feature: "ensure-workspace-repo",
           op: "git-data-overlay",
-          extra: { userId: "u1" },
+          extra: { userId: "u1", errName: "Error" },
         }),
       );
       // The error was swallowed BEFORE any reset.
       const resetCalls = mockLocalGit.mock.calls.filter((c) => c[0][0] === "reset");
       expect(resetCalls).toHaveLength(0);
+    });
+
+    // (review, #8629) The overlay error is the transport's: its message and stderr embed the argv (the store URL names
+    // the workspace id, === auth.users.id, and the refspec the user's namespace). MESSAGE PATH, path-free facts only.
+    it("the overlay failure is reported on the message path with path-free facts, never the error's text", async () => {
+      mockIsGitDataStoreEnabled.mockReturnValue(true);
+      mockExistsSync.mockReturnValue(false);
+      mockIsValid.mockReturnValueOnce(false).mockReturnValue(true);
+      mockFetchFromGitData.mockRejectedValue(
+        Object.assign(
+          new Error("Command failed: git fetch ssh://git@h/mnt/git-data/repositories/ws-uuid.git +refs/soleur/worktrees/wt-u1/heads/*"),
+          { code: 128, stderr: "fatal: '/mnt/git-data/repositories/ws-uuid.git' unreachable" },
+        ),
+      );
+      await ensureWorkspaceRepoCloned({ userId: "u1", workspacePath: WS, installationId: 123, repoUrl: REPO });
+      const calls = mockReportSilentFallback.mock.calls.filter((c) => (c[1] as { op?: string }).op === "git-data-overlay");
+      expect(calls).toHaveLength(1);
+      expect(calls[0][0]).toBeNull();
+      expect((calls[0][1] as { extra: Record<string, unknown> }).extra).toEqual({ userId: "u1", errName: "Error", exitStatus: 128 });
+      expect(JSON.stringify(calls)).not.toContain("ws-uuid");
+      expect(JSON.stringify(calls)).not.toContain("wt-u1");
     });
 
     // -----------------------------------------------------------------------
@@ -596,7 +624,7 @@ describe("ensureWorkspaceRepoCloned", () => {
         const out = await run();
         expect(out).toBe("ok");
         expect(mockReportSilentFallback).not.toHaveBeenCalledWith(
-          expect.anything(),
+          null,
           expect.objectContaining({ op: "git-data-overlay" }),
         );
         expect(mockLogInfo).toHaveBeenCalledWith(
@@ -615,7 +643,7 @@ describe("ensureWorkspaceRepoCloned", () => {
         mockFetchFromGitData.mockRejectedValue(execErr("git-data unreachable", 128, "ssh: connect to host: Connection timed out"));
         await run();
         expect(mockReportSilentFallback).toHaveBeenCalledWith(
-          expect.anything(),
+          null,
           expect.objectContaining({ op: "git-data-overlay" }),
         );
         expect(mockLogInfo).not.toHaveBeenCalledWith(
@@ -629,7 +657,7 @@ describe("ensureWorkspaceRepoCloned", () => {
         mockFetchFromGitData.mockRejectedValue(execErr("Command failed", 1, WRAPPER_STDERR));
         await run();
         expect(mockReportSilentFallback).toHaveBeenCalledWith(
-          expect.anything(),
+          null,
           expect.objectContaining({ op: "git-data-overlay" }),
         );
       });
@@ -655,6 +683,33 @@ describe("ensureWorkspaceRepoCloned", () => {
     });
 
     describe("ancestry gate + rescue branch", () => {
+      // CTO F11: the PRODUCTION deepen (realDeepen) runs on the ancestry exit-1 branch only, ONCE, with a bounded argv
+      // and a 30 s timeout. gitWithInstallationAuth has no default timeout and this deepen runs under the workspace
+      // lock (F7), so the bound is load-bearing: deleting `timeout`, `--no-tags` or `cwd` from realDeepen fails here.
+      it.each([
+        ["exit 1 (not an ancestor at depth 1)", 1, 1],
+        ["exit 0 (an ancestor)", 0, 0],
+        ["exit 128 (indeterminate)", 128, 0],
+      ])("the production deepen on ancestry %s: gitWithInstallationAuth called %i time(s), argv and options pinned", async (_n, exit, times) => {
+        __setOverlayDeepenForTests(null);
+        armOverlay({
+          mergeBase: async () => {
+            if (exit === 0) return { stdout: "" };
+            throw execErr("Command failed", exit, "");
+          },
+        });
+        await run();
+        const deepen = vi.mocked(gitWithInstallationAuth);
+        expect(deepen).toHaveBeenCalledTimes(times);
+        if (times === 1) {
+          expect(deepen).toHaveBeenCalledWith(
+            ["fetch", "--deepen=200", "--no-tags", "origin"],
+            123,
+            expect.objectContaining({ cwd: WS, timeout: 30000 }),
+          );
+        }
+      });
+
       it("store tip descends from the clone tip → merge-base then reset --hard, no rescue branch", async () => {
         armOverlay();
         const out = await run();
@@ -699,7 +754,7 @@ describe("ensureWorkspaceRepoCloned", () => {
         const out = await run();
         expect(out).toBe("ok");
         expect(mockReportSilentFallback).toHaveBeenCalledWith(
-          expect.anything(),
+          null,
           expect.objectContaining({ op: "git-data-overlay" }),
         );
         expect(gitCalls("reset")).toHaveLength(0);
@@ -729,11 +784,29 @@ describe("ensureWorkspaceRepoCloned", () => {
         });
         await run();
         expect(mockReportSilentFallback).toHaveBeenCalledWith(
-          expect.anything(),
+          null,
           expect.objectContaining({ op: "git-data-overlay" }),
         );
         expect(gitCalls("reset")).toHaveLength(0);
         expect(mockLogWarn).not.toHaveBeenCalled();
+      });
+
+      // Review A6, as at session end: the 12-hex name held by another commit does not wedge the overlay; the store tip
+      // takes the next, longer name (createFreshRescueBranch).
+      it("rescue name held at a DIFFERENT sha but a longer name free → the tip is kept on the longer name, no fallback", async () => {
+        armOverlay({
+          mergeBase: async () => { throw execErr("Command failed", 1, ""); },
+          branch: async () => {
+            const last = mockLocalGit.mock.calls.at(-1)?.[0] as string[];
+            if (last[1] === RESCUE) throw execErr("Command failed", 128, "already exists");
+            return { stdout: "" };
+          },
+          branchRevParse: async () => ({ stdout: "ffffffffffffffffffffffffffffffffffffffff\n" }),
+        });
+        await run();
+        expect(mockLocalGit).toHaveBeenCalledWith(["branch", `${RESCUE}cdef`, STORE_SHA], WS);
+        expect(mockReportSilentFallback).not.toHaveBeenCalled();
+        expect(gitCalls("reset")).toHaveLength(0);
       });
 
       // CTO F14 (amends F4/F7): an INDETERMINATE ancestry result (exit neither 0 nor 1) is not an
@@ -747,7 +820,7 @@ describe("ensureWorkspaceRepoCloned", () => {
         expect(mockLocalGit).toHaveBeenCalledWith(["branch", RESCUE, STORE_SHA], WS);
         expect(mockReportSilentFallback).toHaveBeenCalledTimes(1);
         expect(mockReportSilentFallback).toHaveBeenCalledWith(
-          mbErr, // the ORIGINAL error object, not the rescue's
+          null, // message path (#8629): the original error rides as path-free facts in extra
           expect.objectContaining({ op: "git-data-overlay" }),
         );
         expect(gitCalls("reset")).toHaveLength(0);
@@ -769,7 +842,7 @@ describe("ensureWorkspaceRepoCloned", () => {
         expect(gitCalls("branch")).toHaveLength(1);
         expect(mockReportSilentFallback).toHaveBeenCalledTimes(1);
         expect(mockReportSilentFallback).toHaveBeenCalledWith(
-          mbErr,
+          null,
           expect.objectContaining({ op: "git-data-overlay" }),
         );
         expect(gitCalls("reset")).toHaveLength(0);
@@ -781,7 +854,7 @@ describe("ensureWorkspaceRepoCloned", () => {
         await run();
         expect(gitCalls("branch")).toHaveLength(0);
         expect(mockReportSilentFallback).toHaveBeenCalledTimes(1);
-        expect(mockReportSilentFallback).toHaveBeenCalledWith(mbErr, expect.objectContaining({ op: "git-data-overlay" }));
+        expect(mockReportSilentFallback).toHaveBeenCalledWith(null, expect.objectContaining({ op: "git-data-overlay" }));
         expect(gitCalls("reset")).toHaveLength(0);
       });
 
@@ -802,7 +875,7 @@ describe("ensureWorkspaceRepoCloned", () => {
         expect(gitCalls("branch")).toHaveLength(0);
         expect(gitCalls("reset")).toHaveLength(0);
         expect(mockReportSilentFallback).toHaveBeenCalledWith(
-          expect.anything(),
+          null,
           expect.objectContaining({ op: "git-data-overlay" }),
         );
         expect(mockLogWarn).not.toHaveBeenCalled();

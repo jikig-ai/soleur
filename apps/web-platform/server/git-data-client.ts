@@ -31,6 +31,7 @@ import { join } from "node:path";
 import { getFreshTenantClient, RuntimeAuthError } from "@/lib/supabase/tenant";
 import {
   hashUserId,
+  hashUserIdForSentryTag,
   reportSilentFallback,
   warnSilentFallback,
 } from "@/server/observability";
@@ -41,7 +42,7 @@ import { readGitDataKeyEnv } from "@/server/git-data-key";
 // Pure transport helpers (call-time only) from the WRITE-side module. The two
 // modules reference each other exclusively inside async function bodies (this
 // file → gitDataRemoteUrl/assertSafeWorkspaceId; the write module →
-// authorizeGitDataAccess), so the ESM cycle resolves via live bindings and never
+// checkGitDataMembership), so the ESM cycle resolves via live bindings and never
 // touches a partially-initialized export at module-eval time (intentional; keeps
 // a SINGLE URL builder + a SINGLE authz authority, no drift).
 import {
@@ -50,6 +51,11 @@ import {
   resolveGitDataHostKeyPin,
 } from "@/server/git-data-replication";
 import { assertSafeWorktreeId, resolveWorktreeId } from "@/server/worktree-write-lease";
+import { GIT_DATA_MAX_DIFFERING_REFS, RESCUE_BRANCH_PREFIX } from "@/server/git-data-rescue";
+import { classifyGitDataUnavailable, reportGitDataUnavailable } from "@/server/git-data-availability";
+import { classifyGitDataPinFault } from "@/server/git-data-pin-fault";
+import { gitErrorFacts, gitErrorName } from "@/server/git-error-facts";
+import logger from "@/server/logger";
 
 /**
  * Thrown when a git-data access (fetch or push) is refused because the acting
@@ -89,6 +95,24 @@ export async function authorizeGitDataAccess(params: {
   workspaceId: string;
   op: "fetch" | "write";
 }): Promise<boolean> {
+  return (await checkGitDataMembership(params)) === "member";
+}
+
+/** A membership answer: see {@link checkGitDataMembership}. */
+export type GitDataMembership = "member" | "non-member" | "indeterminate";
+
+/**
+ * The membership answer behind {@link authorizeGitDataAccess}, in three states (review A8, CLO F2): `member` (the RPC
+ * said true), `non-member` (the RPC said false: a DEFINITE answer) and `indeterminate` (no userId, an RPC error, an
+ * answer that is neither true nor false, or a throw). Every non-member and indeterminate answer is reported exactly as
+ * the authorization reports it. A caller that must not lose data on a Supabase blip (the backup-pending marker, which
+ * decides whether a redeploy keeps the only copy of unsaved work) acts on `non-member` only.
+ */
+export async function checkGitDataMembership(params: {
+  userId: string | undefined;
+  workspaceId: string;
+  op: "fetch" | "write";
+}): Promise<GitDataMembership> {
   const { userId, workspaceId, op } = params;
   const workspaceIdHash = hashUserId(workspaceId);
 
@@ -107,7 +131,7 @@ export async function authorizeGitDataAccess(params: {
           `${op}; refusing to reach the shared store without a member check`,
       },
     );
-    return false;
+    return "indeterminate";
   }
 
   try {
@@ -127,10 +151,21 @@ export async function authorizeGitDataAccess(params: {
           "git-data membership RPC failed — authorization indeterminate; " +
           "denying (fail-closed)",
       });
-      return false;
+      return "indeterminate";
     }
 
-    if (data === true) return true;
+    if (data === true) return "member";
+    if (data !== false) {
+      // Neither true nor false: the RPC did not answer the question. Indeterminate, never a non-member.
+      reportSilentFallback(null, {
+        feature: "git-data-authz",
+        op: `${op}-deny`,
+        extra: { userId, workspaceIdHash, reason: "indeterminate" },
+        tags: { sec: "true" },
+        message: "git-data membership RPC returned no boolean — authorization indeterminate; denying (fail-closed)",
+      });
+      return "indeterminate";
+    }
 
     // Genuine cross-tenant attempt: a confirmed non-member. Loud security event
     // (Observability failure_mode: git-data denial {workspace_id_hash, member:false}).
@@ -146,7 +181,7 @@ export async function authorizeGitDataAccess(params: {
           "workspace (cross-tenant boundary, fail-closed)",
       },
     );
-    return false;
+    return "non-member";
   } catch (err) {
     // RuntimeAuthError (JWT mint failed) or any other throw → indeterminate → deny.
     if (!(err instanceof RuntimeAuthError)) {
@@ -158,7 +193,7 @@ export async function authorizeGitDataAccess(params: {
         tags: { sec: "true" },
         message: "git-data authorization threw — denying (fail-closed)",
       });
-      return false;
+      return "indeterminate";
     }
     reportSilentFallback(err, {
       feature: "git-data-authz",
@@ -169,7 +204,7 @@ export async function authorizeGitDataAccess(params: {
         "git-data authorization could not mint a tenant client — denying " +
         "(fail-closed)",
     });
-    return false;
+    return "indeterminate";
   }
 }
 
@@ -177,23 +212,102 @@ export async function authorizeGitDataAccess(params: {
  * The refspecs of the overlay fetch, in ONE place so the real-git tests import the production
  * strings instead of keeping private copies.
  *
- * `negativeRescue` (#11704, CTO F13) is a NEGATIVE refspec: the overlay's rescue heads
- * (`soleur-store-tip-<sha12>`, one more per distinct skipped store tip) are never overlaid, and
- * fetching all of them at every graft would grow this 60 s fetch without bound. Excluding them is
- * NOT a prune: nothing in the store is deleted (a prune here would delete store-only branches). The
- * heads themselves still accumulate in the store (one per distinct skipped store tip); a host-side
+ * `negativeRescue` (#11704, CTO F13) is a NEGATIVE refspec: the store's rescue heads
+ * (`soleur-store-tip-<hex>`, one more per distinct rescued store tip) are never overlaid into
+ * `refs/remotes/git-data/*`; they come back as local branches through the separate, capped
+ * {@link gitDataRescueFetchRefspec} fetch instead. Excluding them is NOT a prune: nothing in the
+ * store is deleted (a prune here would delete store-only branches). The heads themselves still
+ * accumulate in the store (one per distinct rescued store tip); a host-side
  * reaper is deferred and tracked (#11725), so "bounded by the existing gc" does not hold.
  * `soleur-store-tip-` is a RESERVED branch prefix: a user branch with that name is excluded from the
- * overlay too (and is pushed as a rescue head).
+ * overlay too, and at session end it is treated as a rescue head: pushed (non-force) only while its
+ * hex names the commit it holds, otherwise kept local.
  * REQUIRES git >= 2.29 (negative refspecs). The node:22-slim Debian git is 2.39, which has them, but
  * the container's git version was NOT measured.
  */
 export function gitDataFetchRefspecs(worktreeId: string): { heads: string; negativeRescue: string; tags: string } {
   return {
     heads: `+refs/soleur/worktrees/${worktreeId}/heads/*:refs/remotes/git-data/*`,
-    negativeRescue: `^refs/soleur/worktrees/${worktreeId}/heads/soleur-store-tip-*`,
+    negativeRescue: `^refs/soleur/worktrees/${worktreeId}/heads/${RESCUE_BRANCH_PREFIX}*`,
     tags: `+refs/soleur/worktrees/${worktreeId}/tags/*:refs/tags/*`,
   };
+}
+
+/**
+ * (#13891 review, CTO D3(b)) The store's rescue heads land as LOCAL `soleur-store-tip-*` branches at a fresh clone, so
+ * work the pre-push check or an earlier overlay set aside stays visible to the user and the agent in every later session.
+ * Non-force (`+` absent): on a fresh clone no such local branch exists, and an existing one is never overwritten. A
+ * SEPARATE fetch from the overlay's, because a negative refspec applies to a whole fetch command.
+ */
+export function gitDataRescueFetchRefspec(worktreeId: string): string {
+  return `refs/soleur/worktrees/${worktreeId}/heads/${RESCUE_BRANCH_PREFIX}*:refs/heads/${RESCUE_BRANCH_PREFIX}*`;
+}
+
+/**
+ * The second, best-effort fetch of {@link gitDataRescueFetchRefspec}. Never throws: a failure is reported and the clone
+ * stands (the heads stay in the store; the pre-push check never deletes a store head).
+ */
+async function fetchRescueHeads(args: {
+  userId: string;
+  worktreeId: string;
+  workspacePath: string;
+  remoteUrl: string;
+  transportKey: string;
+  hostKeyPin: string;
+}): Promise<boolean> {
+  // true = every rescue head is local (fetched, or the store holds none); false = the caller keeps overlay-pending,
+  // and this function has already paged, so the card's "We've been alerted" holds (review B3/F2).
+  const { userId, worktreeId, workspacePath, remoteUrl, transportKey, hostKeyPin } = args;
+  const storePattern = `refs/soleur/worktrees/${worktreeId}/heads/${RESCUE_BRANCH_PREFIX}*`;
+  try {
+    const listing = String(
+      await gitWithPrivateKeyAuth(["ls-remote", remoteUrl, storePattern], transportKey, hostKeyPin, {
+        cwd: workspacePath,
+        timeout: 60_000,
+      }),
+    );
+    const count = listing.split("\n").filter((l) => l.includes(`\trefs/soleur/worktrees/${worktreeId}/heads/`)).length;
+    if (count === 0) return true;
+    if (count > GIT_DATA_MAX_DIFFERING_REFS) {
+      // Counts and the page's own `user_id_hash` tag only. The page's reason is `other`; this line names the cause
+      // and the tester for the runbook's companion query (this tester's storage is up: no outage message).
+      logger.warn(
+        {
+          op: "git-data-rescue-heads-over-cap",
+          count,
+          max: GIT_DATA_MAX_DIFFERING_REFS,
+          user_id_hash: hashUserIdForSentryTag(userId),
+        },
+        "git-data rescue heads over cap: none fetched at the fresh clone",
+      );
+      reportGitDataUnavailable({ reason: "other", phase: "session_start", userId });
+      return false;
+    }
+    await gitWithPrivateKeyAuth(
+      ["fetch", "--update-shallow", "--no-tags", remoteUrl, gitDataRescueFetchRefspec(worktreeId)],
+      transportKey,
+      hostKeyPin,
+      { cwd: workspacePath, timeout: 60_000 },
+    );
+    return true;
+  } catch (err) {
+    // MESSAGE PATH (#8629), path-free: the transport's error embeds its argv (the store URL names the workspace id,
+    // === auth.users.id, and the refspec the user's namespace), which no scrubber removes.
+    reportSilentFallback(null, {
+      feature: "git-data-client",
+      op: "git-data-rescue-heads-fetch",
+      message: "git-data rescue heads fetch failed at the fresh clone; the clone stands",
+      extra: { userIdHash: hashUserId(userId), errName: gitErrorName(err), ...gitErrorFacts(err) },
+    });
+    if (classifyGitDataPinFault(err, "git") === null) {
+      reportGitDataUnavailable({
+        reason: classifyGitDataUnavailable(err, "git") ?? "other",
+        phase: "session_start",
+        userId,
+      });
+    }
+    return false;
+  }
 }
 
 /**
@@ -209,6 +323,10 @@ export function gitDataFetchRefspecs(worktreeId: string): { heads: string; negat
  * (see `ensureGitDataRemote`). Retains `origin`→GitHub untouched — GitHub stays
  * the canonical rehydration source (ADR-068 §1; never orphan).
  *
+ * Then a SEPARATE best-effort fetch brings the store's `soleur-store-tip-*` rescue heads back as LOCAL branches
+ * (review D3(b), {@link gitDataRescueFetchRefspec}); above {@link GIT_DATA_MAX_DIFFERING_REFS} none is fetched and the
+ * operator is paged. It never throws.
+ *
  * PRECONDITION (3.D, CTO ruling): FRESH-GRAFT-ONLY — do NOT call on a live worktree.
  * The fetch lands worktree heads in remote-tracking `refs/remotes/git-data/*` (never
  * a local branch), but the `+…tags/*:refs/tags/*` force-fetch would clobber a
@@ -216,16 +334,17 @@ export function gitDataFetchRefspecs(worktreeId: string): { heads: string; negat
  * (ensure-workspace-repo, past the `isValidGitWorkTree` early-return), where by
  * construction no local-only refs exist. git-data ⊇ GitHub origin in committed-ref
  * completeness (syncPush only auto-commits `knowledge-base/**` + reroutes protected
- * pushes to a PR branch; replicateToGitData force-pushes ALL refs), so rehydration =
- * clone(GitHub) → overlay(git-data).
+ * pushes to a PR branch; replicateToGitData pushes every local head and tag that differs
+ * from the store, each under its own `--force-with-lease`, and keeps a store tip it would
+ * replace on a rescue branch first), so rehydration = clone(GitHub) → overlay(git-data).
  */
 export async function fetchFromGitData(params: {
   userId: string;
   workspaceId: string;
   worktreeId: string;
   workspacePath: string;
-}): Promise<void> {
-  if (!isGitDataStoreEnabled()) return;
+}): Promise<boolean> {
+  if (!isGitDataStoreEnabled()) return true;
   const { userId, workspaceId, worktreeId, workspacePath } = params;
   assertSafeWorkspaceId(workspaceId);
   assertSafeWorktreeId(worktreeId);
@@ -268,9 +387,11 @@ export async function fetchFromGitData(params: {
   // `reset --hard refs/remotes/git-data/<primary>` to overlay the latest tip. Tags
   // keep `refs/tags/*` — safe ONLY because this is a fresh-graft-only call (see the
   // precondition in the doc comment above; a live worktree could hold local-only tags).
-  // The fence, not ref ancestry, is the ordering authority — symmetric to the write's
-  // `--force`. Cross-user visibility is a separate explicit fetch of the peer namespace
-  // (ADR-068 D0-ref), not this call.
+  // Store tips are not ancestry-checked here: the fence's lease generation orders writers, the
+  // write side is a per-ref `--force-with-lease` push whose pre-push check rescues any store tip it
+  // would replace, and the fresh-graft caller's ancestry gate decides whether to adopt the tip.
+  // Cross-user visibility is a separate explicit fetch of the peer namespace (ADR-068 D0-ref), not
+  // this call.
   const fetchRefspecs = gitDataFetchRefspecs(worktreeId);
   // A `url.<base>.insteadOf` in the workspace config could rewrite the explicit URL to another tenant's repository on the
   // same host and pull its objects here: refuse before the transport (preflight, not a structural control).
@@ -295,6 +416,8 @@ export async function fetchFromGitData(params: {
     hostKeyPin,
     { cwd: workspacePath, timeout: 60_000 },
   );
+  // true when every store rescue head is local; false keeps the caller's overlay-pending marker (already paged)
+  return fetchRescueHeads({ userId, worktreeId, workspacePath, remoteUrl, transportKey, hostKeyPin });
 }
 
 /**

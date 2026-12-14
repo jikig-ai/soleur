@@ -8,6 +8,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 const env = vi.hoisted(() => {
   // Read at module load by observability.ts; without it every hash is "pepper_unset" and
@@ -53,6 +56,7 @@ vi.mock("@sentry/nextjs", async (importOriginal) => ({
   withIsolationScope: sentry.withIsolationScope,
 }));
 
+let markerRoot = "";
 const gitTransport = vi.fn();
 const sshTransport = vi.fn();
 vi.mock("../server/git-auth", () => ({
@@ -96,10 +100,15 @@ beforeEach(() => {
   vi.stubEnv("GIT_DATA_SSH_HOST_KEY", "");
   vi.stubEnv("GIT_PROVISION_SSH_PRIVATE_KEY", "synthetic-provision-key");
   vi.stubEnv("GIT_TRANSPORT_SSH_PRIVATE_KEY", "synthetic-transport-key");
+  // (#13891) a pin fault writes the backup-pending marker (and sends nothing more): a writable marker root
+  // keeps the marker I/O off the Sentry stream this suite counts.
+  markerRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pin-fault-markers-"));
+  vi.stubEnv("WORKTREE_ROOT", markerRoot);
 });
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  fs.rmSync(markerRoot, { recursive: true, force: true });
 });
 
 function assertOnePinFaultEvent(reason: string, via: "ssh" | "git") {
