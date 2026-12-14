@@ -1958,6 +1958,242 @@ else
   check fail "Z9h: refused but not by the zero-measured guard: $(tail -1 "$FZ9/h-err.txt")"
 fi
 
+# === Fixture Z10: artifact-bearing over-fetch, --runs validation, GROUP_SHAPE ===
+# Docs-only merge_group runs (#13970) emit zero suite-timings artifacts. Under
+# --runs N, the generator must over-fetch max(N*4, 20) candidate runs, skip
+# leading and interleaved artifact-less runs with WARNs, stop as soon as N
+# bearing runs are collected, and stamp only bearing run IDs. Under --drift-report,
+# GROUP_SHAPE <group> <n_suites> <n_legs> exposes packability alongside LEG_PREDICTED.
+FZ10="$WORK/Z10"; mkdir -p "$FZ10/bin" "$FZ10/dr1/suite-timings-scripts-0" \
+  "$FZ10/drh/suite-timings-scripts-heavy-0"; assert_fixture_dir "$FZ10"
+printf 'ov-a\nov-b\n' > "$FZ10/registered.txt"
+python3 - "$FZ10" <<'PYEOF'
+import sys, zipfile
+root = sys.argv[1]
+zipfile.ZipFile(f"{root}/art-9102.zip", "w").writestr(
+    "suite-timings.tsv", "ov-a\t100\nov-b\t200\n")
+zipfile.ZipFile(f"{root}/art-9104.zip", "w").writestr(
+    "suite-timings.tsv", "ov-a\t300\nov-b\t400\n")
+zipfile.ZipFile(f"{root}/art-9105.zip", "w").writestr(
+    "suite-timings.tsv", "ov-a\t99999\nov-b\t99999\n")
+zipfile.ZipFile(f"{root}/art-9106.zip", "w").writestr(
+    "suite-timings.tsv", "__run_boundary\t0\nov-a\t0\tskip=relevance\nov-b\t12\tFAIL\n")
+PYEOF
+cat > "$FZ10/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$*" >> "$FIXTURE_DIR/calls.log"
+if [[ "$*" == 'run list'* ]]; then
+  lim="" prev=""
+  for a in "$@"; do
+    [[ "$prev" == "-L" ]] && lim="$a"
+    prev="$a"
+  done
+  if [[ "$lim" =~ ^[0-9]+$ ]]; then
+    head -n "$lim" "$FIXTURE_DIR/run_ids"
+  else
+    cat "$FIXTURE_DIR/run_ids"
+  fi
+  exit 0
+fi
+url="${2:-}"
+case "$url" in
+  *'/runs/4241/artifacts?'*|*'/runs/4243/artifacts?'*)
+    printf '{"total_count":0,"artifacts":[]}' ;;
+  *'/runs/4242/artifacts?'*)
+    printf '{"total_count":1,"artifacts":[{"id":9102,"name":"suite-timings-scripts-0"}]}' ;;
+  *'/runs/4244/artifacts?'*)
+    printf '{"total_count":1,"artifacts":[{"id":9104,"name":"suite-timings-scripts-0"}]}' ;;
+  *'/runs/4245/artifacts?'*)
+    printf '{"total_count":1,"artifacts":[{"id":9105,"name":"suite-timings-scripts-0"}]}' ;;
+  *'/runs/4246/artifacts?'*)
+    printf '{"total_count":1,"artifacts":[{"id":9106,"name":"suite-timings-scripts-0"}]}' ;;
+  *'/runs/4247/artifacts?'*)
+    printf '{"total_count":1,"artifacts":[{"id":9107,"name":"suite-timings-scripts-0","expired":true}]}' ;;
+  *'/artifacts/9102/zip') cat "$FIXTURE_DIR/art-9102.zip" ;;
+  *'/artifacts/9104/zip') cat "$FIXTURE_DIR/art-9104.zip" ;;
+  *'/artifacts/9105/zip') cat "$FIXTURE_DIR/art-9105.zip" ;;
+  *'/artifacts/9106/zip') cat "$FIXTURE_DIR/art-9106.zip" ;;
+  *'/artifacts/9107/zip') echo "410 Gone" >&2; exit 1 ;;
+  *) echo "STUB-UNEXPECTED: $*" >> "$FIXTURE_DIR/calls.log"; exit 64 ;;
+esac
+STUB
+chmod +x "$FZ10/bin/gh"
+
+# Z10a: interleaved [empty, bearing, empty, bearing, bearing] with --runs 2
+printf '4241\n4242\n4243\n4244\n4245\n' > "$FZ10/run_ids"
+: > "$FZ10/calls.log"
+if FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --runs 2 \
+     --registered-file "$FZ10/registered.txt" \
+     --manifest "$FZ10/ov-m.tsv" --durations-out "$FZ10/ov-d.tsv" \
+     --write > "$FZ10/ov-out.txt" 2> "$FZ10/ov-err.txt"; then
+  check pass "Z10a: --runs 2 over-fetches past leading and interleaved empty runs"
+else
+  check fail "Z10a: --runs 2 refused: $(tail -2 "$FZ10/ov-err.txt")"
+fi
+if grep -q -- '-L 20' < <(grep 'run list' "$FZ10/calls.log"); then
+  check pass "Z10a: --runs 2 queries -L 20 (max(4*N, 20) candidate pool)"
+else
+  check fail "Z10a: run list did not query -L 20: $(grep 'run list' "$FZ10/calls.log")"
+fi
+if grep -q '4241' "$FZ10/ov-err.txt" && grep -q '4243' "$FZ10/ov-err.txt"; then
+  check pass "Z10a: both leading (4241) and interleaved (4243) empty runs warned"
+else
+  check fail "Z10a: empty-run warnings missing: $(cat "$FZ10/ov-err.txt")"
+fi
+if grep -qxF '# generated-from-runs=4242,4244' "$FZ10/ov-m.tsv" \
+   && grep -qxF '# generated-from-runs=4242,4244' "$FZ10/ov-d.tsv"; then
+  check pass "Z10a: provenance stamps bearing run IDs only (4242,4244)"
+else
+  check fail "Z10a: provenance wrong: $(grep generated-from-runs "$FZ10/ov-m.tsv" "$FZ10/ov-d.tsv")"
+fi
+if grep -qF $'ov-a\t200\tmeasured' "$FZ10/ov-d.tsv" \
+   && grep -qF $'ov-b\t300\tmeasured' "$FZ10/ov-d.tsv"; then
+  check pass "Z10a: medians aggregate bearing runs 4242+4244 only (200/300)"
+else
+  check fail "Z10a: medians wrong: $(cat "$FZ10/ov-d.tsv")"
+fi
+if ! grep -q 'runs/4245' "$FZ10/calls.log"; then
+  check pass "Z10a: early-break stops once 2 bearing runs collected (4245 never fetched)"
+else
+  check fail "Z10a: trailing run 4245 was fetched after target reached"
+fi
+
+# Z10b: all-empty candidate pool on redirected --manifest degrades cleanly (no IndexError)
+printf '4241\n4243\n' > "$FZ10/run_ids"
+: > "$FZ10/calls.log"
+if FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --runs 2 \
+     --registered-file "$FZ10/registered.txt" \
+     --manifest "$FZ10/empty-m.tsv" --durations-out "$FZ10/empty-d.tsv" \
+     --write > "$FZ10/empty-out.txt" 2> "$FZ10/empty-err.txt"; then
+  check pass "Z10b: all-empty redirected --runs 2 degrades cleanly (no IndexError)"
+else
+  check fail "Z10b: all-empty redirected --runs 2 crashed: $(tail -2 "$FZ10/empty-err.txt")"
+fi
+if grep -qF $'ov-a\t60000\tfloor' "$FZ10/empty-d.tsv"; then
+  check pass "Z10b: all-empty degrade writes src=floor rows"
+else
+  check fail "Z10b: all-empty rows wrong: $(cat "$FZ10/empty-d.tsv")"
+fi
+
+# Z10c: --runs 0 and --run 0 are refused BEFORE any gh fetch (pinned to stub PATH)
+: > "$FZ10/calls.log"
+if FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --runs 0 \
+     --registered-file "$FZ10/registered.txt" \
+     --manifest "$FZ10/zero-m.tsv" --durations-out "$FZ10/zero-d.tsv" \
+     > /dev/null 2> "$FZ10/zero-err.txt"; then
+  check fail "Z10c: --runs 0 was accepted"
+elif grep -qi -- '--runs must be >= 1' "$FZ10/zero-err.txt" && [[ ! -s "$FZ10/calls.log" ]]; then
+  check pass "Z10c: --runs 0 refuses with clear message and zero gh calls"
+else
+  check fail "Z10c: --runs 0 wrong msg or called gh: $(tail -1 "$FZ10/zero-err.txt") calls=$(wc -l < "$FZ10/calls.log")"
+fi
+: > "$FZ10/calls.log"
+if FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --run 0 \
+     --registered-file "$FZ10/registered.txt" \
+     --manifest "$FZ10/zero-m.tsv" --durations-out "$FZ10/zero-d.tsv" \
+     > /dev/null 2> "$FZ10/zero-run-err.txt"; then
+  check fail "Z10c: --run 0 was accepted"
+elif grep -qi -- '--run must be >= 1' "$FZ10/zero-run-err.txt" && [[ ! -s "$FZ10/calls.log" ]]; then
+  check pass "Z10c: --run 0 refuses with clear message and zero gh calls"
+else
+  check fail "Z10c: --run 0 wrong msg or called gh: $(tail -1 "$FZ10/zero-run-err.txt")"
+fi
+
+# Z10e: --runs 6 scales -L to 24 (4*N > 20) and warns on partial shortfall (2/6)
+printf '4241\n4242\n4243\n4244\n' > "$FZ10/run_ids"
+: > "$FZ10/calls.log"
+if FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --runs 6 \
+     --registered-file "$FZ10/registered.txt" \
+     --manifest "$FZ10/sf-m.tsv" --durations-out "$FZ10/sf-d.tsv" \
+     --write > "$FZ10/sf-out.txt" 2> "$FZ10/sf-err.txt" \
+   && grep -q -- '-L 24' < <(grep 'run list' "$FZ10/calls.log") \
+   && grep -q 'only 2/6 requested artifact-bearing run(s)' "$FZ10/sf-err.txt"; then
+  check pass "Z10e: --runs 6 queries -L 24 and warns on 2/6 partial shortfall"
+else
+  check fail "Z10e: --runs 6 scaling/shortfall failed: $(cat "$FZ10/sf-err.txt") calls=$(grep 'run list' "$FZ10/calls.log")"
+fi
+
+# Z10f: all-excluded zip (4246) + expired artifact (4247) skipped under --runs 2;
+# explicit --run 4241 / --run 4246 / --run 4247 all fail closed (allow_empty=False).
+printf '4246\n4247\n4242\n4244\n' > "$FZ10/run_ids"
+: > "$FZ10/calls.log"
+if FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --runs 2 \
+     --registered-file "$FZ10/registered.txt" \
+     --manifest "$FZ10/ex-m.tsv" --durations-out "$FZ10/ex-d.tsv" \
+     --write > "$FZ10/ex-out.txt" 2> "$FZ10/ex-err.txt" \
+   && grep -q 'yielded zero usable timings' "$FZ10/ex-err.txt" \
+   && grep -q 'are expired' "$FZ10/ex-err.txt" \
+   && ! grep -q 'artifacts/9107/zip' "$FZ10/calls.log" \
+   && grep -qxF '# generated-from-runs=4242,4244' "$FZ10/ex-d.tsv"; then
+  check pass "Z10f: --runs 2 warns & skips all-excluded (4246) and expired (4247) runs without 410 download"
+else
+  check fail "Z10f: all-excluded/expired skip failed: $(cat "$FZ10/ex-err.txt")"
+fi
+: > "$FZ10/calls.log"
+if ! FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --run 4241 \
+     --registered-file "$FZ10/registered.txt" \
+     --manifest "$FZ10/sr-m.tsv" --durations-out "$FZ10/sr-d.tsv" \
+     > /dev/null 2> "$FZ10/sr1-err.txt" \
+   && grep -q 'has no .* artifacts' "$FZ10/sr1-err.txt" \
+   && ! FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --run 4246 \
+     --registered-file "$FZ10/registered.txt" \
+     --manifest "$FZ10/sr-m.tsv" --durations-out "$FZ10/sr-d.tsv" \
+     > /dev/null 2> "$FZ10/sr2-err.txt" \
+   && grep -q 'yielded zero usable timings' "$FZ10/sr2-err.txt" \
+   && : > "$FZ10/calls.log" \
+   && ! FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$GEN" --run 4247 \
+     --registered-file "$FZ10/registered.txt" \
+     --manifest "$FZ10/sr-m.tsv" --durations-out "$FZ10/sr-d.tsv" \
+     > /dev/null 2> "$FZ10/sr3-err.txt" \
+   && grep -q 'expired' "$FZ10/sr3-err.txt" \
+   && ! grep -q 'artifacts/9107/zip' "$FZ10/calls.log"; then
+  check pass "Z10f: explicit --run <id> fails closed with exact reason on artifact-less (4241), all-excluded (4246), and expired (4247)"
+else
+  check fail "Z10f: explicit --run <id> did not fail closed with exact reasons: $(cat "$FZ10/sr1-err.txt" "$FZ10/sr2-err.txt" "$FZ10/sr3-err.txt")"
+fi
+
+# Z10g: committed --runs 2 --write over an all-empty pool refuses (Guard 1 Mutation #3)
+printf '4241\n4243\n' > "$FZ10/run_ids"
+if FIXTURE_DIR="$FZ10" PATH="$FZ10/bin:$PATH" python3 "$FZ9/repo/scripts/regenerate-shard-manifest.py" \
+     --runs 2 --registered-file "$FZ9/registered.txt" \
+     --write > "$FZ10/cm-out.txt" 2> "$FZ10/cm-err.txt"; then
+  check fail "Z10g: committed --runs 2 --write accepted zero-bearing pool"
+elif grep -qiE 'refus.{0,80}zero measured|zero measured.{0,80}refus' "$FZ10/cm-err.txt"; then
+  check pass "Z10g: committed --runs 2 --write refuses zero-bearing pool (exit 2)"
+else
+  check fail "Z10g: committed --runs 2 --write refused for wrong reason: $(tail -1 "$FZ10/cm-err.txt")"
+fi
+
+# Z10d: GROUP_SHAPE emitted in --drift-report for both n_suites==n_legs and n_suites>n_legs
+printf 'gs-h1\t900000\tmeasured\ngs-h2\t100000\tmeasured\n' > "$FZ10/h-dur.tsv"
+{ printf '# fixture\n# n=2\n'; printf 'gs-h1\t1\ngs-h2\t2\n'; } > "$FZ10/h-man.tsv"
+printf 'gs-h1\t900000\ngs-h2\t100000\n' > "$FZ10/drh/suite-timings-scripts-heavy-0/suite-timings.tsv"
+if python3 "$GEN" --drift-report --group heavy --manifest "$FZ10/h-man.tsv" \
+     --durations "$FZ10/h-dur.tsv" --timings-dir "$FZ10/drh" \
+     > "$FZ10/h-dr-out.txt" 2> "$FZ10/h-dr-err.txt" \
+   && grep -qxF 'GROUP_SHAPE heavy 2 2' "$FZ10/h-dr-out.txt" \
+   && grep -qxF 'LEG_PREDICTED heavy 1 900000' "$FZ10/h-dr-out.txt" \
+   && grep -qxF 'LEG_PREDICTED heavy 2 100000' "$FZ10/h-dr-out.txt"; then
+  check pass "Z10d: GROUP_SHAPE heavy 2 2 emitted alongside LEG_PREDICTED"
+else
+  check fail "Z10d: heavy GROUP_SHAPE missing or wrong: $(cat "$FZ10/h-dr-out.txt" "$FZ10/h-dr-err.txt")"
+fi
+
+printf 'gs-l1\t500000\tmeasured\ngs-l2\t500000\tmeasured\ngs-l3\t100000\tmeasured\n' > "$FZ10/l-dur.tsv"
+{ printf '# fixture\n# n=2\n'; printf 'gs-l1\t1\ngs-l2\t1\ngs-l3\t2\n'; } > "$FZ10/l-man.tsv"
+printf 'gs-l1\t500000\ngs-l2\t500000\ngs-l3\t100000\n' > "$FZ10/dr1/suite-timings-scripts-0/suite-timings.tsv"
+if python3 "$GEN" --drift-report --group light --manifest "$FZ10/l-man.tsv" \
+     --durations "$FZ10/l-dur.tsv" --timings-dir "$FZ10/dr1" \
+     > "$FZ10/l-dr-out.txt" 2> "$FZ10/l-dr-err.txt" \
+   && grep -qxF 'GROUP_SHAPE light 3 2' "$FZ10/l-dr-out.txt" \
+   && grep -qxF 'LEG_PREDICTED light 1 1000000' "$FZ10/l-dr-out.txt" \
+   && grep -qxF 'LEG_PREDICTED light 2 100000' "$FZ10/l-dr-out.txt"; then
+  check pass "Z10d: GROUP_SHAPE light 3 2 emitted alongside LEG_PREDICTED"
+else
+  check fail "Z10d: light GROUP_SHAPE missing or wrong: $(cat "$FZ10/l-dr-out.txt" "$FZ10/l-dr-err.txt")"
+fi
+
 # --- Accounting conservation (ADR-193) -----------------------------------------------------
 # Ordered BEFORE the floor — a neutered helper deflates the verdict counters, and this
 # reports "a verdict was discarded" rather than the misleading "rows were deleted".
@@ -1971,7 +2207,7 @@ fi
 # --- ASSERTION FLOOR (ADR-193) -------------------------------------------------------------
 # printf + exit, NEVER through fail(). MIN_CASES sits on the line directly above its
 # `if` so guard-vacuity-floor's backward slice-widening binds it.
-MIN_CASES=184
+MIN_CASES=200
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] anti-vacuity floor: only %d check(s) ran, expected >= %d. The suite did not run to completion.\n' "$cases" "$MIN_CASES" >&2
   exit 1
