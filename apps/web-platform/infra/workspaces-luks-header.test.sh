@@ -545,32 +545,38 @@ p_luks_dev_passed() {
   echo 1
 }
 
-# H17 — the environment gate is FAIL-CLOSED: EVERY destructive mode contributes its own operand,
-# and the ungated branch is the empty-string arm. RED on the inverted
-# `inputs.dry_run && '' || 'X'` form (which gates ALWAYS / ungates the freeze), and RED on a gate
-# keyed on dry_run ALONE — which was a live hole, since `dry_run` defaults to TRUE while the
-# script force-sets DRY_RUN=0 in the ROLLBACK block, so `rollback=true` took the UNGATED branch
-# and performed a real umount/close/restart (#6588).
-#
-# Asserted by PROPERTY, not by byte-exact literal: the exact-string pin lives in
-# workspaces-luks-cutover-workflow.test.sh, which parses the YAML rather than grepping (the header
-# comments in that file discuss this expression at length, so a byte-grep here would also have to
-# out-guess the prose). Duplicating the literal in two files would be a replicated constant with
-# no parity test — the failure class this suite exists to catch.
+# H17 — the literal Tier-B job split (#10582 G1b PR-B) is FAIL-CLOSED:
+#   - `cutover_apply` declares literal `environment: workspaces-luks-cutover` (reviewer-gated) and
+#     routes EVERY destructive mode (!inputs.dry_run, inputs.clean_stray, inputs.rollback) via `||`.
+#   - `cutover_dry_run` declares literal `environment: ssh-bridge` (0 reviewers, main-only) and
+#     runs ONLY when `inputs.dry_run && !inputs.clean_stray && !inputs.rollback` (zero `||`).
+#   - Zero `${{ }}` expression `environment:` lines anywhere in the file (G1j-ssh / G1l).
+# Each job's `environment:` and `if:` are scoped to its own job block so swapping environments
+# between jobs, inverting an operand, or flipping `||`/`&&` all fail RED.
 p_env_gate_failclosed() {
   local body; body="$(strip_comments "$1")"   # herestrings below — avoid the pipefail+grep -q SIGPIPE flake
-  # #10582 G1b PR-B: literal Tier-B job split — cutover_apply carries the reviewer-gated
-  # `workspaces-luks-cutover` environment and routes every destructive mode (!dry_run, clean_stray,
-  # rollback); cutover_dry_run carries literal `ssh-bridge` with hardcoded DRY_RUN: '1'.
-  grep -qE '^[[:space:]]*environment:[[:space:]]*workspaces-luks-cutover[[:space:]]*$' <<<"$body" || { echo 0; return; }
-  grep -qE '^[[:space:]]*environment:[[:space:]]*ssh-bridge[[:space:]]*$' <<<"$body" || { echo 0; return; }
-  # No expression-based environment: (G1j-ssh / G1l literal Tier-B rule)
+  # No expression-based environment: anywhere in the file
   grep -qE '^[[:space:]]*environment:.*\$\{\{' <<<"$body" && { echo 0; return; }
-  # Every destructive mode contributes an operand to cutover_apply's if:
-  local apply_if; apply_if="$(awk '/^  cutover_apply:/,/^    steps:/' <<<"$body" | grep -m1 -E '^[[:space:]]*if:')" || { echo 0; return; }
+  local apply_blk dry_blk apply_if dry_if
+  apply_blk="$(awk '/^  cutover_apply:/,/^    steps:/' <<<"$body")"
+  dry_blk="$(awk '/^  cutover_dry_run:/,/^    steps:/' <<<"$body")"
+  # Scoped per-job literal environment checks
+  grep -qE '^[[:space:]]*environment:[[:space:]]*workspaces-luks-cutover[[:space:]]*$' <<<"$apply_blk" || { echo 0; return; }
+  grep -qE '^[[:space:]]*environment:[[:space:]]*ssh-bridge[[:space:]]*$' <<<"$dry_blk" || { echo 0; return; }
+  # Scoped cutover_apply if: every destructive mode contributes via || (never &&), with exact polarity
+  apply_if="$(grep -m1 -E '^[[:space:]]*if:' <<<"$apply_blk")" || { echo 0; return; }
   grep -qF '!inputs.dry_run' <<<"$apply_if" || { echo 0; return; }
-  grep -qF 'inputs.clean_stray' <<<"$apply_if" || { echo 0; return; }
-  grep -qF 'inputs.rollback' <<<"$apply_if" || { echo 0; return; }
+  grep -qE '(^|[[:space:]|(])inputs\.clean_stray\b' <<<"$apply_if" || { echo 0; return; }
+  grep -qE '(^|[[:space:]|(])inputs\.rollback\b' <<<"$apply_if" || { echo 0; return; }
+  grep -qF '||' <<<"$apply_if" || { echo 0; return; }
+  grep -qF '&&' <<<"$apply_if" && { echo 0; return; }
+  # Scoped cutover_dry_run if: pure dry-run only via && (never ||), with exact polarity
+  dry_if="$(grep -m1 -E '^[[:space:]]*if:' <<<"$dry_blk")" || { echo 0; return; }
+  grep -qE '(^|[[:space:]&(])inputs\.dry_run\b' <<<"$dry_if" || { echo 0; return; }
+  grep -qF '!inputs.clean_stray' <<<"$dry_if" || { echo 0; return; }
+  grep -qF '!inputs.rollback' <<<"$dry_if" || { echo 0; return; }
+  grep -qF '&&' <<<"$dry_if" || { echo 0; return; }
+  grep -qF '||' <<<"$dry_if" && { echo 0; return; }
   echo 1
 }
 
@@ -640,9 +646,15 @@ assert_holds "H16 WORKSPACES_LUKS_DEV (by-id device) derived + passed" p_luks_de
 assert_mutation "H16 (WORKSPACES_LUKS_DEV no longer passed)" p_luks_dev_passed "$YML" \
   's~WORKSPACES_LUKS_DEV=%s~WORKSPACES_LUKS_UNPASSED=%s~'
 
-assert_holds "H17 environment gate is fail-closed (real freeze arm only)" p_env_gate_failclosed "$YML"
-assert_mutation "H17 (gate expression inverted to always-gated/ungated-freeze)" p_env_gate_failclosed "$YML" \
+assert_holds "H17 environment gate is fail-closed (literal Tier-B job split)" p_env_gate_failclosed "$YML"
+assert_mutation "H17 (cutover_apply if: inverted !inputs.dry_run -> inputs.dry_run)" p_env_gate_failclosed "$YML" \
   's~!inputs\.dry_run~inputs.dry_run~'
+assert_mutation "H17 (cutover_dry_run if: inverted !inputs.rollback -> inputs.rollback)" p_env_gate_failclosed "$YML" \
+  's~!inputs\.rollback~inputs.rollback~'
+assert_mutation "H17 (cutover_apply if: || flipped to &&)" p_env_gate_failclosed "$YML" \
+  's~(!inputs\.dry_run) \|\| (inputs\.clean_stray) \|\| (inputs\.rollback)~\1 \&\& \2 \&\& \3~'
+assert_mutation "H17 (cutover_apply / cutover_dry_run environments swapped)" p_env_gate_failclosed "$YML" \
+  's~environment: workspaces-luks-cutover~environment: __SWAP__~; s~environment: ssh-bridge~environment: workspaces-luks-cutover~; s~environment: __SWAP__~environment: ssh-bridge~'
 
 assert_holds "H18 luks-monitor.service has HOME=/root + EnvironmentFile" p_service_env "$SVC"
 assert_mutation "H18 (HOME=/root removed)" p_service_env "$SVC" 's~^Environment=HOME=/root~Environment=FOO=bar~'

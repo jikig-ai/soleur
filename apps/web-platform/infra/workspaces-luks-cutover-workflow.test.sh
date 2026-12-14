@@ -309,12 +309,14 @@ if run_step:
 if dry_run_step:
     denv = dry_run_step[0].get("env") or {}
     dbody = str(dry_run_step[0].get("run", ""))
+    dbody_code = "\n".join(l for l in dbody.splitlines() if not l.lstrip().startswith("#"))
     check("cutover_dry_run hardcodes DRY_RUN='1', ROLLBACK='0', ROLLBACK_ACK_LUKS_WRITES='0', CLEAN_STRAY='0'",
           str(denv.get("DRY_RUN")) == "1" and str(denv.get("ROLLBACK")) == "0"
           and str(denv.get("ROLLBACK_ACK_LUKS_WRITES")) == "0" and str(denv.get("CLEAN_STRAY")) == "0",
           {k: denv.get(k) for k in ("DRY_RUN", "ROLLBACK", "ROLLBACK_ACK_LUKS_WRITES", "CLEAN_STRAY")})
-    check("cutover_dry_run carries runtime refusal if DRY_RUN!=1 or ROLLBACK!=0 or CLEAN_STRAY!=0",
-          'DRY_RUN" != "1"' in dbody and 'ROLLBACK" != "0"' in dbody and 'CLEAN_STRAY" != "0"' in dbody)
+    check("cutover_dry_run carries runtime refusal if DRY_RUN!=1 or ROLLBACK!=0 or CLEAN_STRAY!=0 (comment-stripped)",
+          'DRY_RUN" != "1"' in dbody_code and 'ROLLBACK" != "0"' in dbody_code and 'CLEAN_STRAY" != "0"' in dbody_code
+          and 'IN_DRY_RUN" != "true"' in dbody_code and 'IN_ROLLBACK" == "true"' in dbody_code and 'IN_CLEAN_STRAY" == "true"' in dbody_code)
     open(f"{scratch}/cutover-dry-run.sh", "w").write(dbody)
 
 # Extract every run: body so bash can syntax-check them, and the pre-gate step so bash can EXECUTE
@@ -697,11 +699,19 @@ if [[ -f "$SCRATCH/cutover-run.sh" && -f "$SCRATCH/cutover-dry-run.sh" && -f "$S
   [[ "$(writes)" == 0 && "$(grep -c '^GET /volumes?name=soleur-web-platform-data-luks$' "$SCRATCH/curl.log")" == 1 ]] \
     && ok "B3 H1 (executed): the cutover body's only Hetzner call is ONE read-only GET of the LUKS volume by name" \
     || no "B3 H1 (executed): the cutover body made a Hetzner write or an unexpected call: $(tr '\n' '|' < "$SCRATCH/curl.log")"
-  fx_reset; fx_luks
-  run_body "$SCRATCH/cutover-dry-run.sh" "${CENV[@]/#DRY_RUN=*/DRY_RUN=0}" "${RUN_ARGS[@]}"
-  [[ "$BODY_RC" != 0 && ! -s "$SCRATCH/curl.log" && ! -s "$SCRATCH/ssh.log" && ! -s "$SCRATCH/env.capture" ]] \
-    && ok "T5-dry-guard cutover_dry_run refuses tampered DRY_RUN=0 before any API or SSH call" \
-    || no "T5-dry-guard cutover_dry_run accepted DRY_RUN=0 (rc=$BODY_RC)"
+  for _ov in "DRY_RUN=0" "ROLLBACK=1" "CLEAN_STRAY=1" "IN_DRY_RUN=false" "IN_ROLLBACK=true" "IN_CLEAN_STRAY=true"; do
+    _k="${_ov%%=*}"
+    fx_reset; fx_luks
+    run_body "$SCRATCH/cutover-dry-run.sh" "${CENV[@]/#${_k}=*/${_ov}}" "${RUN_ARGS[@]}"
+    [[ "$BODY_RC" != 0 && "$BODY_OUT" == *cutover_dry_run_mode_refused* && ! -s "$SCRATCH/curl.log" && ! -s "$SCRATCH/ssh.log" && ! -s "$SCRATCH/env.capture" ]] \
+      && ok "T5-dry-guard cutover_dry_run refuses tampered ${_ov} with cutover_dry_run_mode_refused before any API or SSH call" \
+      || no "T5-dry-guard cutover_dry_run accepted ${_ov} or missed refusal slug (rc=$BODY_RC)"
+  done
+  fx_reset; fx_luks; : > "$SCRATCH/doppler.log"
+  run_body "$SCRATCH/cutover-dry-run.sh" "${CENV[@]}" "${RUN_ARGS[@]}" RO_TOKEN= DOPPLER_LOG="$SCRATCH/doppler.log"
+  [[ "$BODY_RC" != 0 && "$BODY_OUT" == *readonly_absent* && ! -s "$SCRATCH/curl.log" && ! -s "$SCRATCH/ssh.log" && ! -s "$SCRATCH/env.capture" ]] \
+    && ok "T5-dry-RO-absent cutover_dry_run STOPS on an empty read-only Hetzner token (readonly_absent) before any request or delivery" \
+    || no "T5-dry-RO-absent cutover_dry_run did not stop cleanly on empty read-only token (rc=$BODY_RC)"
   fx_reset; fx_luks
   run_body "$SCRATCH/cutover-run.sh" "${FENV[@]}" "${RUN_ARGS[@]}"
   [[ "$BODY_RC" == 0 && "$(tail -n 1 "$SCRATCH/env.capture")" == "DRY_RUN=0" && "$(writes)" == 0 ]] \
@@ -791,11 +801,11 @@ printf '\n%s passed, %s failed\n' "$pass" "$fail"
 
 # NON-DEGENERACY FLOOR — see the sibling rationale in workspaces-luks-staging.test.sh. A python
 # leg that dies before emitting verdicts, or a `check()` block deleted wholesale, would otherwise
-# leave this suite reporting "0 passed, 0 failed" and exiting 0. The floor (WF_MIN_ASSERTIONS, 111) is
+# leave this suite reporting "0 passed, 0 failed" and exiting 0. The floor (WF_MIN_ASSERTIONS, 126) is
 # a literal on the `if` itself and is reported by printf + exit 1, never through ok()/no(), so a
 # neutered helper cannot silence the check that exists to notice it.
-if [[ "$pass" -lt 120 ]]; then
-  printf 'FAIL - WF_MIN_ASSERTIONS: only %s assertions passed (floor 120) — the structural leg produced fewer verdicts than expected; a green run here would be vacuous\n' "$pass"
+if [[ "$pass" -lt 126 ]]; then
+  printf 'FAIL - WF_MIN_ASSERTIONS: only %s assertions passed (floor 126) — the structural leg produced fewer verdicts than expected; a green run here would be vacuous\n' "$pass"
   exit 1
 fi
 [[ "$fail" -eq 0 ]] || exit 1

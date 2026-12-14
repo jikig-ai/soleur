@@ -103,7 +103,8 @@ jobs:
   # of its steps run. So validation and operator-legibility placed inside the gated job cannot, by
   # construction, happen "before the reviewer is paged" — the reviewer is paged first and always.
   #
-  # This job therefore carries NO `environment:` key and performs NO mutation. It:
+  # This job declares literal `environment: ssh-bridge` (main-only, 0 reviewers — never pages an
+  # approver) and performs NO mutation. It:
   #   (1) rejects impossible mode combinations before a human is woken for a run that cannot proceed;
   #   (2) validates the mode-appropriate confirm token (a typo-guard, never the authorization);
   #   (3) on a clean_stray dispatch ONLY, reaches web-1 READ-ONLY and writes the AP-009 deviation

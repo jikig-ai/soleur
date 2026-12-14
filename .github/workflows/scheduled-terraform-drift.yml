@@ -673,8 +673,8 @@ jobs:
           unset DOPPLER_TOKEN_MAP
           rc=0
           timeout 120 bash scripts/check-cloudflare-token-drift.sh --only CI_SSH_ACCESS_TOKEN --json-file "$RUNNER_TEMP/ssh-token-drift.json" || rc=$?
-          read -r live dead unver causes < <(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("live",-1), d.get("dead",-1), d.get("unverifiable",-1), ",".join(sorted({r.get("cause","unknown") for r in d.get("unverifiable_keys",[])})) or "-")' "$RUNNER_TEMP/ssh-token-drift.json" 2>/dev/null || echo "-1 -1 -1 -")
-          if [[ "$rc" == "2" || "$dead" == "-1" || "$live" == "-1" ]]; then
+          read -r live dead unver causes < <(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(int(d["live"]), int(d["dead"]), int(d["unverifiable"]), ",".join(sorted({r.get("cause","unknown") for r in d.get("unverifiable_keys",[])})) or "-")' "$RUNNER_TEMP/ssh-token-drift.json" 2>/dev/null || echo "-1 -1 -1 -")
+          if [[ "$rc" == "2" || ! "$live" =~ ^[0-9]+$ || ! "$dead" =~ ^[0-9]+$ || ! "$unver" =~ ^[0-9]+$ ]]; then
             verdict=unavailable
           elif [[ "$dead" -gt 0 ]]; then
             verdict=dead
@@ -1254,9 +1254,10 @@ jobs:
             echo ""
             echo "\`\`\`"
             # Read the key/config pairs from BOTH verdict files (Tier-A fan-out AND
-            # Tier-B ssh-bridge) so the issue body cannot disagree with the verdict that
-            # filed it. Kept to ONE physical line inside the YAML block scalar.
-            python3 -c 'import json,os,sys; rows=[]; [rows.extend((r.get("key","?"), r.get("config","?")) for r in json.load(open(p)).get("stale",[])) for p in sys.argv[1:] if os.path.isfile(p)]; [print("  {}  in  {}".format(k,c)) for k,c in rows] if rows else sys.exit(1)' \
+            # Tier-B ssh-bridge) independently (one corrupt file must not hide the other)
+            # and qualify Tier-B rows with `soleur-ssh-bridge/`. Kept to ONE physical line
+            # inside the YAML block scalar.
+            python3 -c 'import json,os,sys; rows=[]; exec("for pfx,p in ((\"\",sys.argv[1]),(\"soleur-ssh-bridge/\",sys.argv[2])):\n if not os.path.isfile(p): continue\n try: d=json.load(open(p))\n except Exception: continue\n rows.extend((r.get(\"key\",\"?\"), pfx+r.get(\"config\",\"?\")) for r in d.get(\"stale\",[]))"); [print("  {}  in  {}".format(k,c)) for k,c in rows] if rows else sys.exit(1)' \
               "${RUNNER_TEMP}/token-drift.json" "${RUNNER_TEMP}/ssh-token-drift.json" 2>/dev/null \
               || echo "  (verdict file unreadable — open the run for the key/config pairs)"
             echo "\`\`\`"
@@ -2047,15 +2048,18 @@ jobs:
       # its own email, and reporting it as a monitor `error` would conflate "this job could
       # not run" with "this job ran and found something", which is the distinction the
       # drift/error split above already exists to preserve. The deliberate exceptions are
-      # dns_equality and (#13457) the CLA run-outcome check (cla_startup_failure): ANY
-      # non-success of that check on the infra/github leg (drift, no-evidence, unverifiable, or
-      # a cancelled/skipped check) is `error`, because a refused CLA start leaves contributor
-      # PRs waiting on an absent required check (merges stop), and a check that could not read
-      # the evidence is never health. On the other legs that check does not run and the clause
-      # is true. Known limit: three legs share this slug, so a sibling leg's `ok` can resolve
-      # this leg's `error` — the CLA issue and email are the durable channels — and a leg that
-      # never reaches this check-in is masked by its siblings' `ok` (#13538; read path:
-      # `gh run list --workflow scheduled-terraform-drift.yml` and the per-job conclusion).
+      # dns_equality, (#13457) the CLA run-outcome check (cla_startup_failure), and (#10582 G1b)
+      # an unavailable/empty verdict from Tier-B ssh_token_drift on the apps/web-platform/infra
+      # leg (actionable dead/unverifiable findings still check in ok and route through their own
+      # channels): ANY non-success of cla_startup_failure on the infra/github leg (drift,
+      # no-evidence, unverifiable, or a cancelled/skipped check) is `error`, because a refused
+      # CLA start leaves contributor PRs waiting on an absent required check (merges stop), and a
+      # check that could not read the evidence is never health. On the other legs those checks do
+      # not run and their clauses are true. Known limit: three legs share this slug, so a sibling
+      # leg's `ok` can resolve this leg's `error` — the CLA issue and email are the durable
+      # channels — and a leg that never reaches this check-in is masked by its siblings' `ok`
+      # (#13538; read path: `gh run list --workflow scheduled-terraform-drift.yml` and the per-job
+      # conclusion).
       # The sentry leg does NOT check in: its failure would page on the shared slug and then
       # auto-resolve on a sibling leg's ok. Its failures reach the per-leg email above
       # (ADR-031, #8630 amendment — the #6612 exit criterion (b)).

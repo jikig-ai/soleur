@@ -8938,9 +8938,18 @@ describe("ci_ssh_token_replace blast-radius gate refuses a widened ci_ssh policy
     expect(applySteps.some((s) => s.id === "doppler_write_check")).toBe(false);
     const gate = applySteps.find((s) => s.id === "ssh_token_gate");
     expect(gate).toBeDefined();
-    expect(String((gate!.env as Record<string, string>)?.DOPPLER_TOKEN ?? "")).toContain("DOPPLER_TOKEN_SSH_BRIDGE");
-    expect(String(gate!.run ?? "")).toContain("-p soleur-ssh-bridge -c prd");
-    expect(String(gate!.run ?? "")).not.toContain("prd_terraform");
+    expect(gate!.env).toEqual({
+      DOPPLER_TOKEN: "${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}",
+      DOPPLER_PROJECT: "soleur-ssh-bridge",
+      DOPPLER_CONFIG: "prd",
+    });
+    const gateCode = String(gate!.run ?? "")
+      .split("\n")
+      .filter((l) => !/^\s*#/.test(l))
+      .join("\n");
+    expect(gateCode).toContain("doppler secrets get CI_SSH_ACCESS_TOKEN_ID -p soleur-ssh-bridge -c prd --plain");
+    expect(gateCode).toContain("doppler secrets --only-names -p soleur-ssh-bridge -c prd");
+    expect(gateCode).not.toContain("prd_terraform");
   });
 });
 

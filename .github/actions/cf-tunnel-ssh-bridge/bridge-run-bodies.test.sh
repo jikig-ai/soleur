@@ -864,6 +864,32 @@ if [[ "$BRC" != 0 && "$(failed_step)" == "Decode CI SSH private key (keyfile + T
   _report "R9 (#10582): corrupt DEPLOY_SSH_PRIVATE_KEY fails closed with ::error::deploy_ssh_private_key_invalid" ok
 else _report "R9 (#10582): corrupt SSH key refusal" bad "rc=$BRC step=[$(failed_step)]"; fi
 run_teardown "$ST"
+# R10 (#10582 review P1): exact-case DOPPLER_TOKEN_TF (exported by earlier infra-credentials step) stays GREEN.
+: > "$Q"
+BRIDGE_TEST_EXTRA_ENV='{"DOPPLER_TOKEN_TF":"dp.pt.tierAplaceholderNotARealToken0000000000"}' run_bridge r10 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K\"}"
+cases=$((cases + 1))
+if [[ "$BRC" == 0 ]]; then
+  _report "R10 (#10582): exact-case DOPPLER_TOKEN_TF from prior infra-credentials step is allowed through /proc/self/environ" ok
+else _report "R10 (#10582): DOPPLER_TOKEN_TF compatibility" bad "rc=$BRC step=[$(failed_step)] $(grep '::error::' <<<"$OUT" | head -2)"; fi
+run_teardown "$ST"
+# R11 (#10582 review P1): lowercase doppler_token_tf is still refused (exact-case allow-list).
+BRIDGE_TEST_EXTRA_ENV='{"doppler_token_tf":"evil"}' run_bridge r11 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K\"}"
+cases=$((cases + 1))
+if [[ "$BRC" != 0 && "$(failed_step)" == "Pull CF Access service-token credentials from Doppler" ]] \
+   && grep -q '::error::verdict=doppler_cli_env_refused set=doppler_token_tf' <<<"$OUT" && ! grep -q '^doppler ' "$LOG"; then
+  _report "R11 (#10582): lowercase doppler_token_tf is refused by exact-case /proc/self/environ allow-list" ok
+else _report "R11 (#10582): lowercase doppler_token_tf refusal" bad "rc=$BRC step=[$(failed_step)]"; fi
+run_teardown "$ST"
+# R12 (#10582 review P3): corrupt DEPLOY_SSH_PRIVATE_KEY in Terraform mode fails before writing TF_VAR_ci_ssh_private_key.
+: > "$SB/key.bad"
+run_bridge r12 web-1 "{$BASE_IN}"
+rm -f "$SB/key.bad"
+cases=$((cases + 1))
+if [[ "$BRC" != 0 && "$(failed_step)" == "Decode CI SSH private key (keyfile + Terraform-mode TF_VAR)" ]] \
+   && grep -q '::error::deploy_ssh_private_key_invalid' <<<"$OUT" && [[ -z "$(envget TF_VAR_ci_ssh_private_key)" ]]; then
+  _report "R12 (#10582): corrupt DEPLOY_SSH_PRIVATE_KEY in Terraform mode fails closed without writing TF_VAR_ci_ssh_private_key" ok
+else _report "R12 (#10582): corrupt SSH key TF mode refusal" bad "rc=$BRC step=[$(failed_step)]"; fi
+run_teardown "$ST"
 
 # ── W1: Guard 7 row 3 -- the NAT rule recorded AFTER `-A`, iptables failing in between ─────────
 printf '198.51.100.11:2232\n' > "$SB/ipt.fail-after-add"
@@ -998,7 +1024,7 @@ else _report "Z1: no stub outlived teardown" bad "leaked:$leaked"; fi
 if [[ $((pass + fail)) -ne "$cases" ]]; then
   printf '[FATAL] accounting: pass+fail (%d) != cases (%d)\n' "$((pass + fail))" "$cases" >&2; exit 1
 fi
-FLOOR=78  # prior 73 + R5..R9 (+5, #10582 Tier-B ssh-bridge cutover)
+FLOOR=81  # prior 73 + R5..R9 (+5, #10582 Tier-B ssh-bridge cutover)
 if (( cases < FLOOR )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$FLOOR" >&2; exit 1
 fi

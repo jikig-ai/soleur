@@ -188,12 +188,15 @@ runs:
       # `soleur-ssh-bridge/prd` with zero `prd_terraform` fallback (#10582).
       run: |
         set -euo pipefail
+        unset TMOUT LANGUAGE
+        export LC_ALL=C
         if [[ -z "${DOPPLER_TOKEN:-}" ]]; then
           echo "::error::ssh_bridge_token_missing — inputs.doppler-token-ssh-bridge is empty; refusing to pull CI_SSH_ACCESS_TOKEN_* from soleur-ssh-bridge/prd."
           exit 1
         fi
         # Deny-by-default /proc/self/environ steering-var refusal (mirrors infra-credentials/action.yml).
-        # Exact-case allow-list permits only this step's three pinned Doppler bindings.
+        # Exact-case allow-list permits this step's three pinned Doppler bindings plus DOPPLER_TOKEN_TF
+        # (unconditionally exported to $GITHUB_ENV by earlier infra-credentials steps; never read by Doppler CLI).
         if [[ ! -r /proc/self/environ ]]; then
           echo "::error::verdict=doppler_cli_env_refused reason=environ_unreadable — /proc/self/environ is not readable; refusing to invoke doppler."
           exit 1
@@ -207,7 +210,7 @@ runs:
           _v="${_entry#*=}"
           [[ -n "$_v" ]] || continue
           case "$_k" in
-            DOPPLER_TOKEN|DOPPLER_PROJECT|DOPPLER_CONFIG) continue ;;
+            DOPPLER_TOKEN|DOPPLER_PROJECT|DOPPLER_CONFIG|DOPPLER_TOKEN_TF) continue ;;
           esac
           _ku="${_k^^}"
           case "$_ku" in
@@ -273,6 +276,8 @@ runs:
       # it is set here explicitly.
       run: |
         set -euo pipefail
+        unset TMOUT LANGUAGE
+        export LC_ALL=C
         if [[ -z "${DOPPLER_TOKEN:-}" ]]; then
           echo "::error::ssh_bridge_token_missing — inputs.doppler-token-ssh-bridge is empty; refusing to pull DEPLOY_SSH_PRIVATE_KEY from soleur-ssh-bridge/prd."
           exit 1
@@ -290,7 +295,7 @@ runs:
           _v="${_entry#*=}"
           [[ -n "$_v" ]] || continue
           case "$_k" in
-            DOPPLER_TOKEN|DOPPLER_PROJECT|DOPPLER_CONFIG) continue ;;
+            DOPPLER_TOKEN|DOPPLER_PROJECT|DOPPLER_CONFIG|DOPPLER_TOKEN_TF) continue ;;
           esac
           _ku="${_k^^}"
           case "$_ku" in
@@ -337,9 +342,9 @@ runs:
             exit 1
           fi
         fi
-        KEY=$(doppler secrets get DEPLOY_SSH_PRIVATE_KEY -p soleur-ssh-bridge -c prd --plain)
+        KEY=$(doppler secrets get DEPLOY_SSH_PRIVATE_KEY -p soleur-ssh-bridge -c prd --plain 2>/dev/null || true)
         if [[ -z "$KEY" ]]; then
-          echo "::error::DEPLOY_SSH_PRIVATE_KEY missing or empty in Doppler soleur-ssh-bridge/prd."
+          echo "::error::DEPLOY_SSH_PRIVATE_KEY missing or empty in Doppler soleur-ssh-bridge/prd. Seed via g1b-ssh-trio-bootstrap.sh --stage seed."
           exit 1
         fi
         while IFS= read -r line; do
@@ -354,15 +359,16 @@ runs:
         chmod 600 "$KEYFILE"
         printf 'CI_SSH_KEYFILE=%s\n' "$KEYFILE" >> "$GITHUB_ENV"
         printf '%s\n' "$KEY" > "$KEYFILE"
-        if ! ssh-keygen -y -f "$KEYFILE" >/dev/null 2>&1; then
+        if ! ssh-keygen -y -P "" -f "$KEYFILE" </dev/null >/dev/null 2>&1; then
           echo "::error::deploy_ssh_private_key_invalid — DEPLOY_SSH_PRIVATE_KEY in soleur-ssh-bridge/prd failed ssh-keygen -y validation; refusing before building the bridge."
           exit 1
         fi
         if [[ -z "${SERVER_IP_INPUT:-}" ]]; then
+          delim="SOLEUR_CI_SSH_KEY_$(openssl rand -hex 12)"
           {
-            echo "TF_VAR_ci_ssh_private_key<<__SOLEUR_CI_SSH_KEY_EOF__"
+            echo "TF_VAR_ci_ssh_private_key<<${delim}"
             printf '%s\n' "$KEY"
-            echo "__SOLEUR_CI_SSH_KEY_EOF__"
+            echo "${delim}"
           } >> "$GITHUB_ENV"
         fi
 
@@ -553,7 +559,10 @@ runs:
         cause=unavailable
         crc=0
         unset DOPPLER_TOKEN_MAP
-        bash scripts/check-cloudflare-token-drift.sh --only CI_SSH_ACCESS_TOKEN --json-file "$RUNNER_TEMP/jump-cause.json" >/dev/null 2>&1 || crc=$?
+        _drift_home="$(mktemp -d "${RUNNER_TEMP:?}/ssh-bridge-drift-home.XXXXXX")"
+        trap 'rm -rf -- "$_drift_home"' EXIT
+        HOME="$_drift_home" DOPPLER_CONFIG_DIR="$_drift_home/.doppler" DOPPLER_ENABLE_VERSION_CHECK=false \
+          bash scripts/check-cloudflare-token-drift.sh --only CI_SSH_ACCESS_TOKEN --json-file "$RUNNER_TEMP/jump-cause.json" >/dev/null 2>&1 || crc=$?
         read -r live dead unver < <(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(int(d["live"]), int(d["dead"]), int(d["unverifiable"]))' \
           "$RUNNER_TEMP/jump-cause.json" 2>/dev/null || echo "-1 -1 -1")
         if [[ "$dead" -gt 0 ]]; then cause=dead
@@ -758,6 +767,12 @@ runs:
         # fail with no named reason, which is the defect this gate exists to remove.
         rc=0
         unset DOPPLER_TOKEN_MAP
+        _drift_home="$(mktemp -d "${RUNNER_TEMP:?}/ssh-bridge-gate-home.XXXXXX")"
+        trap 'rm -rf -- "$_drift_home"' EXIT
+        HOME="$_drift_home"
+        DOPPLER_CONFIG_DIR="$_drift_home/.doppler"
+        DOPPLER_ENABLE_VERSION_CHECK=false
+        export HOME DOPPLER_CONFIG_DIR DOPPLER_ENABLE_VERSION_CHECK
         # Kept on ONE physical line: `check-cloudflare-token-drift.test.sh` counts this
         # invocation to prove the gate is defined once and shared, and a wrapped command
         # is invisible to a line-oriented grep — the guard would pass while pointing at

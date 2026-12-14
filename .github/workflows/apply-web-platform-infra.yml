@@ -317,21 +317,21 @@ jobs:
       # TWO-TOKEN MODEL (post-#4195). This workflow consumes two distinct
       # Doppler service tokens via separate GH Actions secrets:
       #
-      #   - `secrets.DOPPLER_TOKEN`        — `prd_terraform` READ-only.
-      #                                       Used by every step that only
-      #                                       READS Doppler secrets (init,
-      #                                       plan, apply).
-      #   - `secrets.DOPPLER_TOKEN_WRITE`  — `prd_terraform` READ/WRITE.
-      #                                       Used by the post-apply sync
-      #                                       step that WRITES the
-      #                                       CI_SSH_ACCESS_TOKEN_*
-      #                                       outputs back into Doppler.
+      #   - `secrets.DOPPLER_TOKEN`            — `prd_terraform` READ-only.
+      #                                          Used by steps that only READ
+      #                                          Tier-A Doppler secrets (init,
+      #                                          plan, apply).
+      #   - `secrets.DOPPLER_TOKEN_SSH_BRIDGE` — `soleur-ssh-bridge/prd` READ-only.
+      #                                          Used by `ssh_token_gate` and the
+      #                                          CF Tunnel SSH bridge (#10582).
+      #   - `secrets.DOPPLER_TOKEN_WRITE`      — `prd_terraform` READ/WRITE.
+      #                                          Reserved for explicit write jobs
+      #                                          (`inngest_link_flag`, legacy
+      #                                          `ci_ssh_token_replace` until PR-C).
       #
       # New steps that need write access MUST use `DOPPLER_TOKEN_WRITE`;
       # do NOT copy the `secrets.DOPPLER_TOKEN` line below without
-      # confirming the step only reads. The `--silent` + `add-mask`
-      # discipline in the sync step (~line 367-368) is the leak-defense
-      # for the write-scoped token.
+      # confirming the step only reads.
       - name: Verify required secrets present
         env:
           DOPPLER_TOKEN_CHECK: ${{ secrets.DOPPLER_TOKEN }}
@@ -1045,21 +1045,31 @@ jobs:
           # ambiguous (rc=1 for absent, rc=0+empty for present-but-empty), so the
           # discriminator is a separate reachability probe, not the rc alone.
           rc=0
-          TOKEN_ID=$(doppler secrets get CI_SSH_ACCESS_TOKEN_ID -p soleur-ssh-bridge -c prd --plain 2>/dev/null) || rc=$?
           SKIP_CAUSE=none
-          if [[ "$rc" -ne 0 ]]; then
-            if doppler secrets --only-names -p soleur-ssh-bridge -c prd >/dev/null 2>&1; then
-              SKIP_CAUSE=absent
-            else
-              SKIP_CAUSE=unreadable
+          if [[ -z "${DOPPLER_TOKEN:-}" ]]; then
+            SKIP_CAUSE=unreadable
+          else
+            _gate_home="$(mktemp -d "${RUNNER_TEMP:?}/ssh-gate-home.XXXXXX")"
+            trap 'rm -rf -- "$_gate_home"' EXIT
+            HOME="$_gate_home"
+            DOPPLER_CONFIG_DIR="$_gate_home/.doppler"
+            DOPPLER_ENABLE_VERSION_CHECK=false
+            export HOME DOPPLER_CONFIG_DIR DOPPLER_ENABLE_VERSION_CHECK
+            TOKEN_ID=$(doppler secrets get CI_SSH_ACCESS_TOKEN_ID -p soleur-ssh-bridge -c prd --plain 2>/dev/null) || rc=$?
+            if [[ "$rc" -ne 0 ]]; then
+              if doppler secrets --only-names -p soleur-ssh-bridge -c prd >/dev/null 2>&1; then
+                SKIP_CAUSE=absent
+              else
+                SKIP_CAUSE=unreadable
+              fi
+            elif [[ -z "$TOKEN_ID" ]]; then
+              SKIP_CAUSE=empty
             fi
-          elif [[ -z "$TOKEN_ID" ]]; then
-            SKIP_CAUSE=empty
           fi
           echo "ssh_skip_cause=${SKIP_CAUSE}" >> "$GITHUB_OUTPUT"
           if [[ "$SKIP_CAUSE" != "none" ]]; then
             echo "ssh_apply_skip=true" >> "$GITHUB_OUTPUT"
-            echo "::warning::first-bootstrap: CI_SSH_ACCESS_TOKEN_ID absent in Doppler soleur-ssh-bridge/prd — every SSH-provisioned resource is deferred until soleur-ssh-bridge/prd is seeded via g1b-ssh-trio-bootstrap.sh --stage seed. The non-SSH apply above still succeeded."
+            echo "::warning::ssh_token_gate (${SKIP_CAUSE}): CI_SSH_ACCESS_TOKEN_ID unavailable in Doppler soleur-ssh-bridge/prd — every SSH-provisioned resource is deferred until soleur-ssh-bridge/prd is seeded via g1b-ssh-trio-bootstrap.sh --stage seed (or DOPPLER_TOKEN_SSH_BRIDGE is repaired). The non-SSH apply above still succeeded."
           else
             echo "ssh_apply_skip=false" >> "$GITHUB_OUTPUT"
           fi
@@ -1328,10 +1338,11 @@ jobs:
           # #7539: a green run that SKIPPED the SSH stage delivered nothing. Surface
           # it here -- `job.status` alone reads `success` in exactly that case.
           SSH_SKIP: ${{ steps.ssh_token_gate.outputs.ssh_apply_skip }}
+          SSH_SKIP_CAUSE: ${{ steps.ssh_token_gate.outputs.ssh_skip_cause }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ "${SSH_SKIP}" = "true" ]; then
-            SSH_STAGE="SKIPPED — CI_SSH_ACCESS_TOKEN_ID absent in Doppler soleur-ssh-bridge/prd; no SSH-provisioned resource was applied"
+            SSH_STAGE="SKIPPED (${SSH_SKIP_CAUSE:-unknown}) — CI_SSH_ACCESS_TOKEN_ID unavailable in Doppler soleur-ssh-bridge/prd; no SSH-provisioned resource was applied"
           elif [ -z "${SSH_SKIP}" ]; then
             SSH_STAGE="not reached (the job ended before the token gate)"
           else
