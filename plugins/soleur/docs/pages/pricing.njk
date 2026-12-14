@@ -6,8 +6,8 @@ layout: base.njk
 permalink: pricing/
 applyForm: true
 hideNewsletter: true
-date: 2026-12-13
-last_updated: 2026-12-13
+date: 2026-12-14
+last_updated: 2026-12-14
 ---
 {#- Beta Tester application (design-partner-application.pen, approved 2026-12-13).
     The form is a plain HTML POST to the Wave 2a route; every outcome is a 303 to a
@@ -29,6 +29,9 @@ last_updated: 2026-12-13
 
     <section class="landing-section apply-section" id="apply">
       <span id="waitlist" class="anchor-alias" aria-hidden="true"></span>
+      <div class="apply-mobile-skip">
+        <a href="#apply-form-card" class="apply-mobile-skip-link">Skip to the application form <span aria-hidden="true">&darr;</span></a>
+      </div>
       <div class="apply-layout">
 
         <div class="apply-info">
@@ -82,12 +85,34 @@ last_updated: 2026-12-13
           </div>
         </div>
 
-        <div class="apply-form-card">
+        <div class="apply-form-card" id="apply-form-card" tabindex="-1">
           <h2 class="apply-form-title">Apply in about 5 minutes</h2>
           <form class="apply-form" id="apply-form" action="https://app.soleur.ai/api/apply" method="post">
 
-            <fieldset class="apply-group">
-              <legend class="apply-group-title"><span class="apply-group-num" aria-hidden="true">1</span> Your product</legend>
+            <div class="apply-gate">
+              <p class="apply-gate-label">Before you start</p>
+              <fieldset class="apply-choice" id="apply-regulated" aria-describedby="apply-regulated-hint">
+                <legend>Does your product handle government, health, fintech or crypto data?</legend>
+                <p class="apply-hint" id="apply-regulated-hint">During beta we can&rsquo;t take on regulated workloads. Pick No to continue, or Yes if your product handles any of these.</p>
+                <div class="apply-chips">
+                  <label class="apply-chip"><input type="radio" name="regulated_data" value="yes" required aria-controls="apply-not-a-fit-notice apply-eligible-fields" /><span>Yes</span></label>
+                  <label class="apply-chip"><input type="radio" name="regulated_data" value="no" /><span>No</span></label>
+                </div>
+                <div class="apply-notice" id="apply-not-a-fit-notice" hidden>
+                  <p class="apply-notice-title">Not a fit during beta</p>
+                  <p>During the beta we can&rsquo;t take on products that handle government, health, fintech or crypto data. You don&rsquo;t need to fill out the rest of the form. Want to hear when regulated support opens? Enter your email, tick the beta-updates box below, and submit &mdash; nothing else is stored.</p>
+                  <p><a href="/getting-started/">Have a developer? Try the free self-hosted BSL 1.1 plugin <span aria-hidden="true">&rarr;</span></a></p>
+                </div>
+                {#- Persistent live region: apply-form.js sets its text when the notice appears,
+                    so screen readers announce it (a region toggled out of `hidden` is not
+                    reliably announced). Empty until then. -#}
+                <p class="sr-only" id="apply-not-a-fit-live" role="status" aria-live="polite"></p>
+              </fieldset>
+            </div>
+
+            <div class="apply-eligible-fields" id="apply-eligible-fields">
+              <fieldset class="apply-group">
+                <legend class="apply-group-title"><span class="apply-group-num" aria-hidden="true">1</span> Your product</legend>
 
               <div class="apply-field">
                 <label for="apply-product-name">Product name</label>
@@ -166,23 +191,6 @@ last_updated: 2026-12-13
                   <option value="dont_know">I don&rsquo;t know</option>
                 </select>
               </div>
-
-              <fieldset class="apply-choice" id="apply-regulated">
-                <legend>Does your product handle government, health, fintech or crypto data?</legend>
-                <div class="apply-chips">
-                  <label class="apply-chip"><input type="radio" name="regulated_data" value="yes" required aria-controls="apply-not-a-fit-notice" /><span>Yes</span></label>
-                  <label class="apply-chip"><input type="radio" name="regulated_data" value="no" /><span>No</span></label>
-                </div>
-                <div class="apply-notice" id="apply-not-a-fit-notice" hidden>
-                  <p class="apply-notice-title">Not a fit during beta</p>
-                  <p>During the beta we can&rsquo;t take on products that handle government, health, fintech or crypto data. Submitting with Yes stores none of your answers &mdash; if you want to hear when regulated support opens, tick the beta-updates box below before submitting.</p>
-                  <p><a href="/getting-started/">Have a developer? Try the free self-hosted BSL 1.1 plugin <span aria-hidden="true">&rarr;</span></a></p>
-                </div>
-                {#- Persistent live region: apply-form.js sets its text when the notice appears,
-                    so screen readers announce it (a region toggled out of `hidden` is not
-                    reliably announced). Empty until then. -#}
-                <p class="sr-only" id="apply-not-a-fit-live" role="status" aria-live="polite"></p>
-              </fieldset>
             </fieldset>
 
             <fieldset class="apply-group">
@@ -209,7 +217,10 @@ last_updated: 2026-12-13
                 <label for="apply-launch-date">Launch date, if you have one <span class="apply-optional">(optional)</span></label>
                 <input type="text" id="apply-launch-date" name="launch_date" maxlength="40" placeholder="dd / mm / yyyy" />
               </div>
+            </fieldset>
+            </div>
 
+            <div class="apply-contact-block" id="apply-contact-block">
               <div class="apply-field">
                 <label for="apply-email">Your email</label>
                 <p class="apply-hint" id="apply-email-hint">We reply to every application by email.</p>
@@ -219,17 +230,17 @@ last_updated: 2026-12-13
               <div class="apply-field apply-optin">
                 <label class="apply-checkbox"><input type="checkbox" name="beta_updates_opt_in" value="yes" /><span>Send me occasional Soleur beta updates by email, sent through Buttondown (optional &mdash; separate double opt-in; never required to apply).</span></label>
               </div>
-            </fieldset>
+            </div>
 
             <div class="honeypot-trap" aria-hidden="true">
-              <label for="apply-url-trap">Leave this field empty</label>
-              <input type="text" id="apply-url-trap" name="url" tabindex="-1" autocomplete="off" />
+              <label for="apply-sol-b7k2">Leave this field empty</label>
+              <input type="text" id="apply-sol-b7k2" name="sol_b7k2" tabindex="-1" autocomplete="off" />
             </div>
 
             <p class="apply-privacy" id="apply-privacy">Jikigai SARL (Soleur) uses your answers only to assess beta fit (retained 12 months). Access or erase your data anytime at <a href="mailto:legal@jikigai.com?subject=GDPR">legal@jikigai.com</a> (subject &ldquo;GDPR&rdquo;). Read our <a href="/legal/privacy-policy/">Privacy Policy</a>.</p>
 
             <button type="submit" class="btn btn-primary apply-submit" aria-describedby="apply-privacy">Send application</button>
-            <p class="apply-footnote">No payment now. We reply within 2 business days (Mon&ndash;Fri, CET).</p>
+            <p class="apply-footnote" id="apply-footnote">No payment now. We reply within 2 business days (Mon&ndash;Fri, CET).</p>
           </form>
         </div>
 
