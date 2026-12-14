@@ -44,7 +44,7 @@ trap 'kill "${SRV_PID:-}" 2>/dev/null; rm -rf "$TMP"' EXIT
 # Extract the emitter from a REAL terraform render of the template.
 # ---------------------------------------------------------------------------------
 RENDERED="$TMP/rendered.yml"
-bash "$DIR/git-data-userdata-budget.sh" "$RENDERED" >/dev/null 2>&1 || {
+bash "$DIR/git-data-userdata-budget.sh" --min-headroom 512 "$RENDERED" >/dev/null 2>&1 || {
   echo "FAIL: could not render cloud-init-git-data.yml" >&2; exit 1;
 }
 python3 - "$RENDERED" "$TMP/git-data-emit" <<'PY'
@@ -766,6 +766,40 @@ for _consumer in "$_poll" "$_cap"; do
   fi
 done
 
+# ---------------------------------------------------------------------------------
+# (B-2) THE PRODUCER SIDE OF THE NEW ROWS. Each shape the B-2 emitters send — the two new
+# boot-fatal stages, the reopen decision rows and the enroll rows — goes through THIS emitter
+# and must reach the wire with its stage, level and every tag the Sentry rules key on intact.
+# The hex tags matter most: r_sha256/age_r_sha256 (64 hex) and host_key_fp (16 hex) are the
+# enroll record the readback compares, and a sanitiser that mistook them for a secret or an
+# identifier would blank the one field a later check reads.
+# ---------------------------------------------------------------------------------
+_B2_R="$(printf 'r-%s' "$$" | sha256sum | cut -d' ' -f1)"
+_B2_A="$(printf 'a-%s' "$$" | sha256sum | cut -d' ' -f1)"
+_B2_FP="$(printf 'f-%s' "$$" | sha256sum | cut -c1-16)"
+_b2_row() {  # <msg> <stage> <level> <tag>...
+  local msg="$1" stage="$2" level="$3" kv k v; shift 3
+  : > "$CAPTURE"
+  emit "$msg" "$stage" "$level" "" "$@" >/dev/null 2>&1
+  BODY="$(last_body)"
+  if grep -qF "\"stage\":\"$stage\"" <<<"$BODY" && grep -qF "\"level\":\"$level\"" <<<"$BODY"; then pass
+  else fail "B2 $stage reaches the wire at stage=$stage level=$level" "$BODY"; fi
+  for kv in "$@"; do
+    k="${kv%%=*}"; v="${kv#*=}"
+    if grep -qF "\"$k\":\"$v\"" <<<"$BODY"; then pass; else fail "B2 $stage tag $k=$v survives to the wire" "$BODY"; fi
+  done
+}
+_b2_row "git-data keyward-host fetch FAILED" keyward_host_dl fatal "keyward_host=absent" "rc=pin_absent"
+_b2_row "git-data liveness asset fetch FAILED" liveness_fetch fatal "liveness_timer=unarmed" "rc=22"
+_b2_row "git-data LUKS mapper reopened at boot" luks_reopen_ok info \
+  "action=reopened" "unlock_path=keyward" "reason=opened" "label=prd" "server_id=123456789" "unlock_ms=840" "swap=absent"
+_b2_row "git-data LUKS opened via Doppler after keyward class=network reason=dial" luks_reopen_fallback error \
+  "unlock_path=doppler" "fallback_class=network" "fallback_reason=dial" "kw_rc=12" "label=prd" "kw_warn=1"
+_b2_row "git-data keyward enroll FAILED class=recipient reason=age_r_mismatch" keyward_enroll error \
+  "label=prd" "mode=birth" "class=recipient" "reason=age_r_mismatch" "status=0" "op=enroll" "rc=17"
+_b2_row "git-data keyward enroll recorded" keyward_enroll_ok info \
+  "label=prd" "mode=reprint" "host_key_fp=$_B2_FP" "r_sha256=$_B2_R" "age_r_sha256=$_B2_A" "kek_version=1" "keyslots=3" "kw_warn=1"
+
 # --- Minimum-cardinality guard: a silently-empty harness must fail loud ---
 # The floor literal and the message drifted apart: the message said `<47` while the test read
 # 59, so an operator diagnosing a short run was told the wrong threshold. Both now read from
@@ -775,7 +809,9 @@ done
 # floor moves with them — a floor left at the old number is satisfied by a run that dropped
 # every one of the rows this edit added. Measured: 72 ran, 72 passed.
 # 72 -> 73 (#5274): the AC30 fixture loop gains plaintext_journal=dirty.
-MIN_ASSERTIONS=73
+# 73 -> 111 (B-2): the producer rows for keyward_host_dl, liveness_fetch, luks_reopen_ok,
+# luks_reopen_fallback, keyward_enroll and keyward_enroll_ok (6 stage rows + 32 tag rows).
+MIN_ASSERTIONS=111
 total=$((passes + fails))
 if [ "$total" -lt "$MIN_ASSERTIONS" ]; then
   echo "FAIL: ran only ${total} assertions (floor ${MIN_ASSERTIONS}) — suite did not execute fully" >&2

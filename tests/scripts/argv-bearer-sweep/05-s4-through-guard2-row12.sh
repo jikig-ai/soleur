@@ -215,9 +215,15 @@ if isinstance(d.get("runs"), dict): groups.append((None, d["runs"].get("steps") 
 else:
     for j in (d.get("jobs") or {}).values():
         if isinstance(j, dict): groups.append((j, j.get("steps") or []))
-for job, steps in groups:
-    for s in steps:
-        if isinstance(s, dict) and isinstance(s.get("run"), str) and (s.get("id") == sel or str(s.get("name", "")).startswith(sel)):
+for exact in (True, False):
+    for job, steps in groups:
+        for s in steps:
+            if not (isinstance(s, dict) and isinstance(s.get("run"), str)):
+                continue
+            name = str(s.get("name", ""))
+            matched = (s.get("id") == sel or name == sel) if exact else name.startswith(sel)
+            if not matched:
+                continue
             if job: add(job.get("env"))
             add(s.get("env"))
             for o in steps:

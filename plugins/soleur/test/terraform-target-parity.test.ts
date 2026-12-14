@@ -186,8 +186,13 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 562 -> 563 (#13917 slice 7, +1): NB-1, the walk's null-body arm (a bridge target whose block the walk cannot find). Exact: grep -cE '^\s*test\(' = 563.
 // 563 -> 567 (#13917 slice 8, +4): Guard 6 rows M6-1..M6-4 (memoText bounded by key characters held). Exact: grep -cE '^\s*test\(' = 567.
 // 567 -> 569 (#13917 Phase 9 item 2, +2): P5s (bare heredoc text after a `word.` is still a reach) and HT-1 (hclLexText passes hclText = true). Exact: grep -cE '^\s*test\(' = 569.
+// 569 -> 571 (keyward B-2 #13890, +2): Guard 7 rows GD7-1 and GD7-2 (the git-data primary IPv4 is per-merge only). Exact: grep -cE '^\s*test\(' = 571.
+// 571 -> 572 (keyward B-2 #13890, +1 declared): the release-publish pin for the two pinned-release publishers (one looped test( line, two runtime tests). Exact: grep -cE '^\s*test\(' = 572.
+// (A GD7-3 plan-shape row was removed in review: its helper had no caller outside the row, so it checked only itself.)
 // 569 -> 574 (#12867 J-b2 Guard 2, +5): tunnel config refClosure/tlsDependencyClosure bastion-free, tunnel write step order and ungated if:, mutations M1-M5, anti-vacuity empty closure/step list, must-PASS unrelated target control. Exact: grep -cE '^\s*test\(' = 574.
-const TEST_FLOOR = 574;
+// 574 -> 575 (#10582 G1b PR-B, +1): apply::ssh_token_gate reads soleur-ssh-bridge/prd and retired Tier-A sync steps are absent. Exact: grep -cE '^\s*test\(' = 575.
+// 575 -> 578 (keyward B-2 #13890 merged with #10582 G1b PR-B, +3): the two rows and the looped pin above. Exact: grep -cE '^\s*test\(' = 578.
+const TEST_FLOOR = 578;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -4961,6 +4966,17 @@ describe("publish-path jobs declare a main-only admission environment (#8780)", 
     expect(jobBlock).toMatch(/^\s{4}environment:\s*release-publish\s*$/m);
   });
 
+  // (keyward B-2, #13890, DP-D2) The two pinned-release publishers: `contents: write` rides only these jobs, and
+  // release-publish (main-only, secrets-free, ADR-241 D2) is what keeps a non-main dispatch from exercising it.
+  for (const file of ["keyward-host.yml", "publish-git-data-assets.yml"]) {
+    test(`${file}'s \`publish\` job declares environment: release-publish`, () => {
+      const wf = readFileSync(resolve(REPO_ROOT, `.github/workflows/${file}`), "utf8");
+      const jobBlock = extractJobBlock(wf, "publish");
+      expect(jobBlock, `publish job not found in ${file}`).not.toEqual("");
+      expect(jobBlock).toMatch(/^\s{4}environment:\s*release-publish\s*$/m);
+    });
+  }
+
   test("the three new environment resources are in the -target= allow-list", () => {
     // The targeted apply prunes any *.tf resource not in this list, so without
     // these lines the environment and its policy are declared and never applied —
@@ -8909,7 +8925,8 @@ describe("ci_ssh_token_replace blast-radius gate refuses a widened ci_ssh policy
     expect(r.rc).toBe(1);
   });
   // The publish lines drop BOTH streams (#7133: Doppler prints the config table) yet a refusal still fails loudly (#4195).
-  test.each(["Sync CF Access CI-SSH service token to Doppler", "Sync the new CI-SSH service token to Doppler"])("%s: a refused write prints ::error:: and no Doppler output", (name) => {
+  // #10582 G1b PR-B deleted apply::"Sync CF Access CI-SSH service token to Doppler" (ci_ssh_token_replace retains its step until PR-C retires that job).
+  test.each(["Sync the new CI-SSH service token to Doppler"])("%s: a refused write prints ::error:: and no Doppler output", (name) => {
     const doc = parseYaml(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8")) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> };
     const body = Object.values(doc.jobs).flatMap((j) => j.steps ?? []).filter((s) => s.name === name).map((s) => String(s.run ?? ""));
     expect(body).toHaveLength(1);
@@ -8929,6 +8946,26 @@ describe("ci_ssh_token_replace blast-radius gate refuses a widened ci_ssh policy
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+  test("apply::ssh_token_gate reads soleur-ssh-bridge/prd via DOPPLER_TOKEN_SSH_BRIDGE and drops retired Tier-A sync steps (#10582 G1b PR-B)", () => {
+    const doc = parseYaml(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8")) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> };
+    const applySteps = doc.jobs.apply.steps ?? [];
+    expect(applySteps.some((s) => s.name === "Sync CF Access CI-SSH service token to Doppler")).toBe(false);
+    expect(applySteps.some((s) => s.id === "doppler_write_check")).toBe(false);
+    const gate = applySteps.find((s) => s.id === "ssh_token_gate");
+    expect(gate).toBeDefined();
+    expect(gate!.env).toEqual({
+      DOPPLER_TOKEN: "${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}",
+      DOPPLER_PROJECT: "soleur-ssh-bridge",
+      DOPPLER_CONFIG: "prd",
+    });
+    const gateCode = String(gate!.run ?? "")
+      .split("\n")
+      .filter((l) => !/^\s*#/.test(l))
+      .join("\n");
+    expect(gateCode).toContain("doppler secrets get CI_SSH_ACCESS_TOKEN_ID -p soleur-ssh-bridge -c prd --plain");
+    expect(gateCode).toContain("doppler secrets --only-names -p soleur-ssh-bridge -c prd");
+    expect(gateCode).not.toContain("prd_terraform");
   });
 });
 
@@ -9105,9 +9142,8 @@ describe("apply-web-platform-infra has a failure channel", () => {
   test("the apply job's own log lines send the reader to the runbook, not to a re-run (#13166)", () => {
     const jobs = (parseYaml(wf) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> }).jobs;
     const echoes = (jobs.apply.steps ?? []).flatMap((s) => String(s.run ?? "").split("\n")).map((l) => l.trim()).filter((l) => l.startsWith("echo "));
+    // #10582 G1b PR-B retired apply::doppler_write_check and apply::"Sync CF Access CI-SSH service token to Doppler".
     for (const line of [
-      "echo \"::error::ci_ssh outputs are empty but this plan mints a ci_ssh Access token (minted=${minted}); the new pair would never reach Doppler. Do not re-run; follow Re-running in apply-web-platform-infra-red-run.md.\"",
-      "echo \"::warning::DOPPLER_TOKEN_WRITE not yet present — expected on the first apply that creates it; if seen again, follow Re-running in apply-web-platform-infra-red-run.md.\"",
       "echo \"::error::DOPPLER_TOKEN_WEB_ARM is not configured — cannot arm the measured-beat heartbeats. It is minted by doppler_service_token.web_arm_write on the FIRST apply that lands web-arm-write-token.tf. Do not re-run; follow Re-running in apply-web-platform-infra-red-run.md.\"",
     ]) {
       expect(echoes.filter((l) => l === line).length).toBe(1);
@@ -11363,7 +11399,9 @@ echo "gh stub refused: $*" >&2; exit 64`;
     for (const st of doc.jobs["git_data_host_replace"].steps ?? []) {
       for (const val of [...Object.values(st.env ?? {}), ...Object.values(st.with ?? {})]) for (const m of String(val).matchAll(/secrets\.([A-Z0-9_]+)/g)) secrets.add(m[1]);
     }
-    expect([...secrets].sort()).toEqual(["DOPPLER_TOKEN", "DOPPLER_TOKEN_INFRA_PRIVILEGED", "GITHUB_TOKEN"]);
+    // (keyward B-2, #13890, T5) + SENTRY_ACTIONS_RO_TOKEN: the keyward preconditions step reads the live
+    // git-data-unavailable rule (read-only token, host pinned in the lib). No write-capable secret is added.
+    expect([...secrets].sort()).toEqual(["DOPPLER_TOKEN", "DOPPLER_TOKEN_INFRA_PRIVILEGED", "GITHUB_TOKEN", "SENTRY_ACTIONS_RO_TOKEN"]);
   });
 });
 
@@ -14800,6 +14838,105 @@ describe("hclLexText lexes as HCL text (#13917)", () => {
     expect(lex.open).toBe(false);
     // Same length as the input, line for line (offsets into the text index these).
     expect(lex.blank.length).toBe(text.length);
+  });
+});
+
+// (keyward slice B-2, #13890, Guard 7) The per-merge apply creates hcloud_primary_ip.git_data_v4 and never touches
+// hcloud_server.git_data. The IP is a per-merge target and nothing else's; the server stays an operator-applied
+// exclusion; the IP's body references no server (no assignee_id), so a -target refresh of it cannot pull the host in.
+const GIT_DATA_IP = "hcloud_primary_ip.git_data_v4";
+const GIT_DATA_IP_HEADER = 'resource "hcloud_primary_ip" "git_data_v4" {';
+const GIT_DATA_IP_FILE = "git-data-primary-ip.tf";
+type GitDataIpTree = { wf: string; ipTf: string; serverTf: string; exclusions: Set<string> };
+/** The IP block's body on comment-stripped text, or null when the block is absent. */
+function gitDataIpBody(ipTf: string): string | null {
+  const t = stripHclComments(ipTf);
+  const at = t.indexOf(GIT_DATA_IP_HEADER);
+  if (at < 0) return null;
+  let depth = 0;
+  for (let i = at + GIT_DATA_IP_HEADER.length - 1; i < t.length; i++) {
+    if (t[i] === "{") depth++;
+    else if (t[i] === "}" && --depth === 0) return t.slice(at + GIT_DATA_IP_HEADER.length, i);
+  }
+  return null;
+}
+function gitDataPrimaryIpViolations(t: GitDataIpTree): string[] {
+  const v: string[] = [];
+  const applyJob = extractJobBlock(t.wf, "apply");
+  const perMerge = extractTargetsWithKeys(applyJob);
+  const ipCount = perMerge.filter((a) => a === GIT_DATA_IP).length;
+  if (ipCount !== 1) v.push(`per-merge apply targets ${GIT_DATA_IP} ${ipCount} times (want 1)`);
+  if (perMerge.some((a) => a.startsWith("hcloud_server.git_data"))) v.push("per-merge apply targets hcloud_server.git_data");
+  if (t.exclusions.has(GIT_DATA_IP)) v.push(`${GIT_DATA_IP} is an operator-applied exclusion`);
+  if (!t.exclusions.has("hcloud_server.git_data")) v.push("hcloud_server.git_data left OPERATOR_APPLIED_EXCLUSIONS");
+  if (extractAllTargets(stripJob(t.wf, "apply")).has(GIT_DATA_IP)) v.push(`a dispatch job targets ${GIT_DATA_IP}`);
+  const body = gitDataIpBody(t.ipTf);
+  if (body === null) {
+    v.push("primary IP block missing");
+  } else {
+    if (/\bhcloud_server\.[A-Za-z0-9_]+/.test(body)) v.push("closure: the primary IP references an hcloud_server");
+    if (/^\s*assignee_id\s*=/m.test(body)) v.push("the primary IP sets assignee_id");
+    for (const [k, want] of [["type", '"ipv4"'], ["assignee_type", '"server"'], ["auto_delete", "false"], ["delete_protection", "true"], ["location", "var.location"]] as const) {
+      const got = [...body.matchAll(new RegExp(`^\\s*${k}\\s*=\\s*(\\S+)\\s*$`, "gm"))].map((m) => m[1]);
+      if (got.length !== 1 || got[0] !== want) v.push(`${k} reads ${JSON.stringify(got)} (want ${want})`);
+    }
+    if (!/^\s*prevent_destroy\s*=\s*true\s*$/m.test(body)) v.push("prevent_destroy is not true");
+    if (!/^\s*ignore_changes\s*=\s*\[\s*assignee_id\s*\]\s*$/m.test(body)) v.push("ignore_changes is not [assignee_id]");
+  }
+  const server = stripHclComments(t.serverTf);
+  const pn = /resource\s+"hcloud_server"\s+"git_data"\s*\{[\s\S]*?\n {2}public_net\s*\{([^}]*)\}/.exec(server);
+  if (!pn) v.push("hcloud_server.git_data has no public_net block");
+  else {
+    if (!/^\s*ipv4\s*=\s*hcloud_primary_ip\.git_data_v4\.id\s*$/m.test(pn[1])) v.push("public_net.ipv4 is not hcloud_primary_ip.git_data_v4.id");
+    for (const k of ["ipv4_enabled", "ipv6_enabled"]) if (!new RegExp(`^\\s*${k}\\s*=\\s*true\\s*$`, "m").test(pn[1])) v.push(`public_net.${k} is not true`);
+  }
+  const summary = extractStep(applyJob, /- name: Post-apply summary$/) ?? "";
+  if (!/\bterraform\b[^\n]*\boutput -raw git_data_primary_ipv4\b/.test(summary)) v.push("the per-merge summary does not print git_data_primary_ipv4");
+  return v;
+}
+describe("git-data primary IPv4: created per merge, never the server (keyward B-2 Guard 7, #13890)", () => {
+  const tree: GitDataIpTree = {
+    wf: readFileSync(WEB_PLATFORM_WORKFLOW, "utf8"),
+    ipTf: readFileSync(resolve(INFRA_DIR, GIT_DATA_IP_FILE), "utf8"),
+    serverTf: readFileSync(resolve(INFRA_DIR, "git-data.tf"), "utf8"),
+    exclusions: OPERATOR_APPLIED_EXCLUSIONS,
+  };
+  const sub = (text: string, from: string, to: string): string => {
+    expect([from, text.split(from).length - 1]).toEqual([from, 1]);
+    return text.replace(from, () => to);
+  };
+  const TARGET = `              -target=${GIT_DATA_IP} \\\n`;
+
+  test("GD7-1: the live tree holds every property, and the live reference closure of the IP reaches no host", () => {
+    expect(gitDataPrimaryIpViolations(tree)).toEqual([]);
+    const c = refClosure([GIT_DATA_IP]);
+    expect(c.has(GIT_DATA_IP)).toBe(true); // non-vacuity: the block was found
+    expect([...c].filter((a) => a.startsWith("hcloud_server."))).toEqual([]);
+  });
+
+  test("GD7-2: every mutation is RED for its own reason", () => {
+    const ipBody = (from: string, to: string) => ({ ipTf: sub(tree.ipTf, from, to) });
+    const rows: Array<[string, Partial<GitDataIpTree>, RegExp]> = [
+      ["drop the per-merge -target", { wf: sub(tree.wf, TARGET, "") }, /targets hcloud_primary_ip\.git_data_v4 0 times/],
+      ["comment the per-merge -target out", { wf: sub(tree.wf, TARGET, `# ${TARGET}`) }, /targets hcloud_primary_ip\.git_data_v4 0 times/],
+      ["add a per-merge -target=hcloud_server.git_data", { wf: sub(tree.wf, TARGET, `${TARGET}              -target=hcloud_server.git_data \\\n`) }, /per-merge apply targets hcloud_server\.git_data/],
+      ["the IP made an exclusion", { exclusions: new Set([...OPERATOR_APPLIED_EXCLUSIONS, GIT_DATA_IP]) }, /is an operator-applied exclusion/],
+      ["the server leaves the exclusions", { exclusions: new Set([...OPERATOR_APPLIED_EXCLUSIONS].filter((a) => a !== "hcloud_server.git_data")) }, /left OPERATOR_APPLIED_EXCLUSIONS/],
+      ["assignee_id = hcloud_server.git_data.id", ipBody('  location          = var.location\n', '  location          = var.location\n  assignee_id       = hcloud_server.git_data.id\n'), /closure: the primary IP references an hcloud_server/],
+      ["auto_delete = true", ipBody("auto_delete       = false", "auto_delete       = true"), /auto_delete reads \["true"\]/],
+      ["delete_protection dropped", ipBody("  delete_protection = true\n", ""), /delete_protection reads \[\]/],
+      ["datacenter instead of location", ipBody("location          = var.location", 'datacenter        = "fsn1-dc14"'), /location reads \[\]/],
+      ["prevent_destroy = false", ipBody("prevent_destroy = true", "prevent_destroy = false"), /prevent_destroy is not true/],
+      ["ignore_changes dropped", ipBody("    ignore_changes  = [assignee_id]\n", ""), /ignore_changes is not \[assignee_id\]/],
+      ["the IP block renamed", ipBody(GIT_DATA_IP_HEADER, GIT_DATA_IP_HEADER.replace('"git_data_v4"', '"git_data_v6"')), /primary IP block missing/],
+      ["public_net.ipv4 dropped", { serverTf: sub(tree.serverTf, "    ipv4         = hcloud_primary_ip.git_data_v4.id\n", "") }, /public_net\.ipv4 is not/],
+      ["public_net.ipv6_enabled dropped", { serverTf: sub(tree.serverTf, "    ipv6_enabled = true\n  }", "  }") }, /public_net\.ipv6_enabled is not true/],
+      ["the summary line dropped", { wf: tree.wf.replace(/output -raw git_data_primary_ipv4/g, "output -raw nothing") }, /does not print git_data_primary_ipv4/],
+    ];
+    for (const [name, patch, want] of rows) {
+      const got = gitDataPrimaryIpViolations({ ...tree, ...patch });
+      expect([name, got.some((m) => want.test(m))], `${name}: ${JSON.stringify(got)}`).toEqual([name, true]);
+    }
   });
 });
 

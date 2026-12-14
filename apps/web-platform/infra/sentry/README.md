@@ -2,8 +2,8 @@
 
 Manages Sentry-hosted infrastructure for `app.soleur.ai`:
 
-- **62 `sentry_alert` rules** (62 alert rules total) — #7650 Phase 2, #7985 Phase 3.4, #8451, #8505, #8630, #8719, #8572, #6428, #9176, #8609, #6129, #9299, #6931, #9823, #8211, #10455, #10548, #9545, #4672, #10914, #12011, #10479, #13366, #13620, #13891, #13980. 60 are
-  fully Terraform-owned (59 of the 61 `sentry_alert` blocks in `issue-alerts.tf`, the other two being the frozen pair below, plus `cron-monitor-failure` in
+- **65 `sentry_alert` rules** (65 alert rules total) — #7650 Phase 2, #7985 Phase 3.4, #8451, #8505, #8630, #8719, #8572, #6428, #9176, #8609, #6129, #9299, #6931, #9823, #8211, #10455, #10548, #9545, #4672, #10914, #12011, #10479, #13366, #13620, #13891, #13980, #13890. 63 are
+  fully Terraform-owned (62 of the 64 `sentry_alert` blocks in `issue-alerts.tf`, the other two being the frozen pair below, plus `cron-monitor-failure` in
   `cron-monitor-alerts.tf`): `ignore_changes = [environment]` only, real
   `trigger_conditions` and `action_filters`, read through the non-deprecated
   `organizations/{org}/workflows/` endpoint. A new rule takes an UNUSED `frequency_minutes`
@@ -36,7 +36,7 @@ Manages Sentry-hosted infrastructure for `app.soleur.ai`:
   (#4656 item 1 — the only rule here using `"any"`). After every apply,
   `apply-sentry-infra.yml` runs a read-only `assert-byok-rules-exist.sh` liveness
   check asserting both BYOK rules still exist by name (#4656 item 5).
-- **29 cron monitors** — vendor-hosted heartbeat for the scheduled GitHub
+- **30 cron monitors** — vendor-hosted heartbeat for the scheduled GitHub
   Actions workflows that touch secrets (closes #3236). Auto-applied on
   push-to-main via `.github/workflows/apply-sentry-infra.yml`. A monitor for
   `scheduled-cf-token-expiry-check` is deferred until that workflow's
@@ -63,9 +63,10 @@ WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filte
   in `scripts/sentry-issue-alert-create-tripwire.sh` refuses any other key, a typeless element, and a value unknown at
   plan time, on every create, update and replace in both `plan_pr` and `apply`.
 - **Page on every event:** `trigger_conditions = []`. An empty trigger group always fires, so every event the action
-  filters match pages, throttled by `frequency_minutes` per issue. This is Sentry engine behaviour, not public docs:
-  `Workflow.evaluate_trigger_conditions` returns triggered for a group with no conditions, and Sentry's own
-  `test_create__validate_triggers_empty` accepts the empty group. It meets the first-event property in
+  filters match can page, throttled by `frequency_minutes` per (rule, issue group). Observed live: the workflows
+  `keyward-refusal-or-watch` and `keyward-release` have zero trigger conditions and last fired 2026-12-10 (read 2026-12-14
+  from the Sentry workflows API). In the engine, `Workflow.evaluate_trigger_conditions` returns triggered for a group with no
+  conditions, and Sentry's own `test_create__validate_triggers_empty` accepts the empty group. It meets the first-event property in
   `knowledge-base/project/learnings/2026-09-24-the-alarm-my-plan-relied-on-could-not-page-and-my-census-read-one-spelling.md`.
   With no trigger narrowing it, the action filters are the rule's only scope, so a rule with empty filters pages on
   everything (`knowledge-base/project/learnings/bug-fixes/2026-06-02-sentry-auth-alert-rules-drifted-to-empty-filters-not-a-red-herring.md`):
@@ -77,7 +78,7 @@ WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filte
   and a shape-parity row map it (#13563).
 - **Lifecycle triggers plus an action-filter frequency does NOT re-page.** Action filters run only after a trigger
   fires, so an open issue swallows every later event.
-- **The 37 legacy rules (as of 2026-12-04).** They still carry `event_frequency_count` in `trigger_conditions` and still
+- **The 36 legacy rules (37 as of 2026-12-04; #13890 migrated `git-data-boot-fatal`).** They still carry `event_frequency_count` in `trigger_conditions` and still
   fire: Sentry validates on write, not on evaluation. Read back 2026-12-05 (read-only GET of `/workflows/`):
   `git-data-boot-warning` and `web-host-github-app-key-boot`, both frequency-only, last fired 2026-11-29, after #129225.
   The 13 art17-shape rules also carry the three lifecycle triggers under `any-short`, so they page on those regardless.
@@ -89,7 +90,7 @@ WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filte
     block (below).
 
   Migration, by shape:
-  1. art17 (three lifecycle triggers + `event_frequency_count {1h, 0}`, 13 rules) and frequency-only `{i, 0}` (18 rules) ->
+  1. art17 (three lifecycle triggers + `event_frequency_count {1h, 0}`, 13 rules) and frequency-only `{i, 0}` (17 rules) ->
      `trigger_conditions = []`: same paging.
      Frequency-only `{i, v>0}` (6 rules: the `auth_*_burst` trio, `haiku_no_text_block_rate`,
      `legal_acceptance_failure_burst`, `web_private_nic_boot_gate`) -> the native threshold shape is blocked on the
@@ -101,6 +102,35 @@ WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filte
      edit `triggerConditions`/`triggerLogicType` and let the PR-time gate prove them).
   3. Update any op-contract test pinning the shape
      (`grep -l event_frequency_count apps/web-platform/test/sentry-*op-contract*.test.ts`).
+  4. Acknowledge the shrink with `[ack-destroy]`, after checking what it covers. Migrating an existing rule shrinks its
+     `trigger_conditions` list, and `tests/scripts/lib/destroy-guard-filter-sentry.jq` counts every removed element as a
+     nested delete, so `plan_pr` fails and `sentry-destroy-required` stays red without the ack. Creating a rule with `[]`
+     removes nothing and needs no ack. The ack reaches only the destroy gates, never Guard 5.
+     - **It is one repo-wide token.** Every apply-* destroy gate the merge triggers reads the same line: the Sentry
+       destroy gate and `apply-web-platform-infra.yml`'s. It acknowledges ALL
+       destructive changes in each of those plans, not just your trigger list. The gate output lists only
+       resource-level deletes and forgets, never nested removals, so a dropped action or filter hides inside the count.
+     - **Before you add it, check both plans** with the gates' own counters. Build the Sentry plan JSON per "Drift
+       detection" below (`/var/tmp/sentry-plan.json`), then:
+
+       ```bash
+       jq -c -f "$(git rev-parse --show-toplevel)/tests/scripts/lib/destroy-guard-filter-sentry.jq" /var/tmp/sentry-plan.json
+       ```
+
+       `nested_deletes` must equal the number of trigger elements your migrated rules drop. Any excess is another
+       removal (an action, a filter condition, a whole filter, or a legacy trigger, on any rule), and the ack would
+       release it too: find it in the plan before you ack. `apply-web-platform-infra.yml` also runs on the merge of
+       every Sentry PR (`sentry/` is under its push paths), so from `apps/web-platform/infra`, after `terraform show -json tfplan > tfplan.json`:
+
+       ```bash
+       jq -c -f "$(git rev-parse --show-toplevel)/tests/scripts/lib/destroy-guard-filter-web-platform.jq" tfplan.json
+       ```
+
+       `reboot_updates` must be 0: never ack a reboot-forcing update (the workflow's own error says so, because the
+       ack would reboot a production host unattended; use the operator maintenance-window apply). `resource_deletes`
+       and `nested_deletes` must each be 0 or a change you intend, since the ack releases them too.
+     - **The exact form.** A line holding only `[ack-destroy]`, in a commit BODY on the branch (not the subject), for
+       example `git commit --allow-empty -m "<subject>" -m "[ack-destroy]"`.
 
   Guard 5 is never bypassed.
 - **Manual workflow writes.** The drift issue's PUT/POST remedies (`scheduled-sentry-alert-drift.yml`) and the
@@ -330,7 +360,7 @@ named after the latter.
 
 This section previously read "the 8 `sentry_cron_monitor` resources do not
 exist in Sentry yet" and described the first apply creating them. True at
-authoring, actively misleading now: the root declares **29** of them (67 → 24 after the #6590 silence-doctrine prune — feat-observability-vendor-eval PR-B destroyed the 43 low-catch-value monitors; their emitters still void-post by design, registered in `apps/web-platform/test/server/inngest/pruned-monitor-slugs.ts`), all live
+authoring, actively misleading now: the root declares **30** of them (67 → 24 after the #6590 silence-doctrine prune — feat-observability-vendor-eval PR-B destroyed the 43 low-catch-value monitors; their emitters still void-post by design, registered in `apps/web-platform/test/server/inngest/pruned-monitor-slugs.ts`), all live
 once `apply-sentry-infra.yml` runs,
 and the audit's Class D machinery exists precisely *because* live monitors can
 outrun the `.tf` that declares them — a monitor Terraform never declared is

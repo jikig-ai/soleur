@@ -350,7 +350,7 @@ fi
 # which asserts the strip actually took effect end-to-end. No predicate arm runs against it —
 # an earlier version of this comment claimed it preserved "discriminating power" for the arms,
 # and that was never true: the arms all read the stripped render.
-bash "$DIR/git-data-userdata-budget.sh" "$TMP/rendered.yml" "$TMP/rendered-raw.yml" >/dev/null 2>&1 \
+bash "$DIR/git-data-userdata-budget.sh" --min-headroom 512 "$TMP/rendered.yml" "$TMP/rendered-raw.yml" >/dev/null 2>&1 \
   || { echo "FAIL: render failed" >&2; exit 1; }
 
 # The strip is load-bearing end-to-end, not just in the budget script's own accounting: the
@@ -461,8 +461,16 @@ open(f"{out}/hostkey", "w").write(_hk["ed25519_private"])
 os.umask(_hk_old)
 open(f"{out}/hostkey.pub", "w").write(_hk["ed25519_public"] + "\n")
 # The runcmd entry carrying the checksum block — the supply-chain fix (issue item 3).
-blocks = [c for c in d["runcmd"] if isinstance(c, str) and "sha256sum -c -" in c]
-assert len(blocks) == 1, f"expected exactly 1 checksum runcmd block, found {len(blocks)}"
+# (B-2) Keyed on the Doppler tarball as well as `sha256sum -c -`: the keyward_host_dl item's
+# shared gd_fetch (which liveness_fetch reuses) is a second checksum block by design. Still
+# exactly one: a Doppler download split in two must fail loudly, not extract half.
+blocks = [c for c in d["runcmd"] if isinstance(c, str) and "sha256sum -c -" in c and "/tmp/doppler.tar.gz" in c]
+assert len(blocks) == 1, f"expected exactly 1 Doppler checksum runcmd block, found {len(blocks)}"
+_rc_items = [c for c in d["runcmd"] if isinstance(c, str)]
+_gdi = [k for k, c in enumerate(_rc_items) if "sha256sum -c -" in c and "gd_fetch()" in c]
+assert len(_gdi) == 1, f"expected exactly 1 gd_fetch definition item, found {len(_gdi)}"
+assert _gdi[0] + 1 < len(_rc_items) and "STAGE=keyward_host_dl" in _rc_items[_gdi[0] + 1], \
+    "the gd_fetch definition must be the item immediately before the keyward_host_dl stage"
 open(f"{out}/doppler-dl.sh", "w").write(blocks[0])
 # The trap-arming preamble (STAGE/on_err/trap + the delivery assertion).
 pre = [c for c in d["runcmd"] if isinstance(c, str) and "trap on_err EXIT" in c]
@@ -652,9 +660,10 @@ EXPECTED_PATHS = {
     "git_data_luks_reopen_service":     "/etc/systemd/system/git-data-luks-reopen.service",
     "git_data_luks_reopen_failure_service": "/etc/systemd/system/git-data-luks-reopen-failure.service",
     "git_data_luks_reopen_timer":       "/etc/systemd/system/git-data-luks-reopen.timer",
-    "git_data_liveness":                "/usr/local/bin/git-data-liveness.sh",
-    "git_data_liveness_service":        "/etc/systemd/system/git-data-liveness.service",
-    "git_data_liveness_timer":          "/etc/systemd/system/git-data-liveness.timer",
+    # (B-2) The liveness trio is FETCHED at birth (runcmd stage liveness_fetch), no longer a
+    # delivered payload; keyward-enroll.sh and its template unit took their place.
+    "keyward_enroll":                   "/usr/local/bin/keyward-enroll.sh",
+    "keyward_enroll_service":           "/etc/systemd/system/keyward-enroll@.service",
     "git_data_pre_receive_placeholder": "/tmp/git-data-pre-receive.sh",
 }
 
@@ -2721,9 +2730,14 @@ _R3_R2D_PAT='^[[:space:]]*GIT_DATA_RUNCMD_DETAIL='
 # that caught this change, which is the guard working).
 # (#8210) FIVE WINDOWS -> SIX: the LUKS-reopen arm item adds one reporting emit (its warning on
 # failure to arm), under its own window and its own detail variable (_reopen_arm_detail).
+# (B-2) SIX -> EIGHT: keyward_host_dl and liveness_fetch, one reporting (fatal) emit each, each
+# under its own STAGE window and its own guarded detail variable (_kh_detail, _lf_detail). The
+# surplus is unchanged: neither new window carries a second reporting emit.
 _R3B_EXPECTED_SITES='gc_timer
 gitdata_luks_reopen_arm
 gitdata_nftables_metadata
+keyward_host_dl
+liveness_fetch
 luks_err
 on_err
 sshd_config'
@@ -3518,7 +3532,8 @@ if [ -s "$_R3B_SRC" ]; then
   _r3b_msgs="$(printf '%s\n' "$_r3b_fatal" | awk -F'|' '{print $6}' | sed 's/^"//; s/"$//' | sort || true)"
   # (#7226) + the host-key boot proof's fatal (Guard 6), on the same routed stage sshd_config.
   # (#8211) + the client-environment proof's fatal, same stage for the same reason.
-  _r3b_want="$(printf '%s\n' 'git-data $STAGE FAILED' 'git-data LUKS stage FAILED' 'git-data sshd -t REJECTED the config' 'git-data sshd host-key proof FAILED' 'git-data sshd client-environment path open' | sort)"
+  # (B-2) + the two must-tolerate fetch fatals, keyward_host_dl and liveness_fetch.
+  _r3b_want="$(printf '%s\n' 'git-data $STAGE FAILED' 'git-data LUKS stage FAILED' 'git-data sshd -t REJECTED the config' 'git-data sshd host-key proof FAILED' 'git-data sshd client-environment path open' 'git-data keyward-host fetch FAILED' 'git-data liveness asset fetch FAILED' | sort)"
   if [ "$_r3b_msgs" = "$_r3b_want" ]; then pass; else
     fail "R3(3b)(iv): the fatal-site message set does not match" \
          "got=[$(printf '%s' "$_r3b_msgs" | tr '\n' '/')] want=[$(printf '%s' "$_r3b_want" | tr '\n' '/')]"
