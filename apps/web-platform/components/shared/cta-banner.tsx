@@ -3,9 +3,10 @@
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 
-// web-platform has no public privacy page; the established convention links the
-// marketing-site absolute URL (see app/(auth)/signup/page.tsx).
-const PRIVACY_POLICY_URL = "https://soleur.ai/pages/legal/privacy-policy.html";
+// web-platform has no public privacy page; link the canonical marketing-site
+// URLs (see lib/legal/account-deletion-copy.ts).
+const PRIVACY_POLICY_URL = "https://soleur.ai/legal/privacy-policy/";
+const BETA_APPLY_URL = "https://soleur.ai/pricing/#apply";
 
 // Per-browser durable marker that THIS browser already joined the waitlist. Set
 // only after a confirmed Join (see handleSubmit's res.ok branch); read once at
@@ -104,7 +105,7 @@ export function CtaBanner() {
           <p className="text-sm text-soleur-text-secondary">
             Built with{" "}
             <span className="font-medium text-soleur-accent-gold-fg">Soleur</span>{" "}
-            — AI agents for every department of your startup.
+            — Your AI Engineering Department.
           </p>
           <Button
             variant="ghost"
@@ -162,12 +163,20 @@ export function CtaBanner() {
                 onSubmit={handleSubmit}
                 className="flex flex-col gap-1.5 pt-0.5"
               >
-                <label
-                  htmlFor="waitlist-email"
-                  className="text-sm font-medium text-soleur-text-primary"
-                >
-                  Join the waitlist for early access.
-                </label>
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <label
+                    htmlFor="waitlist-email"
+                    className="text-sm font-medium text-soleur-text-primary"
+                  >
+                    Not ready to apply yet? Get occasional Soleur beta updates.
+                  </label>
+                  <a
+                    href={BETA_APPLY_URL}
+                    className="text-xs font-medium text-soleur-accent-gold-fg underline"
+                  >
+                    Apply as a Beta Tester &rarr;
+                  </a>
+                </div>
                 <div className="flex flex-col gap-2 sm:flex-row">
                   <input
                     id="waitlist-email"
@@ -179,6 +188,7 @@ export function CtaBanner() {
                     placeholder="you@company.com"
                     autoComplete="email"
                     inputMode="email"
+                    aria-describedby="waitlist-privacy"
                     disabled={status === "submitting"}
                     className="w-full rounded-lg border border-soleur-border-default bg-transparent px-3 py-2 text-sm text-soleur-text-primary placeholder:text-soleur-text-muted sm:flex-1"
                   />
@@ -196,20 +206,21 @@ export function CtaBanner() {
                     variant="gold"
                     type="submit"
                     loading={status === "submitting"}
-                    loadingLabel="Joining"
+                    loadingLabel="Sending"
                     className="shrink-0 rounded-lg bg-soleur-accent-gold-fill px-4 py-2 text-sm font-medium text-soleur-text-on-accent transition-colors hover:bg-amber-400 disabled:opacity-60 sm:w-auto"
                   >
-                    Join
+                    Get beta updates
                   </Button>
                 </div>
-                <p className="text-xs text-soleur-text-muted">
-                  No spam. We email you once when early access opens.{" "}
+                <p id="waitlist-privacy" className="text-xs text-soleur-text-muted">
+                  Occasional Soleur beta updates by email. Unsubscribe any time. Sent through Buttondown.{" "}
                   <a
                     href={PRIVACY_POLICY_URL}
                     className="text-soleur-accent-gold-fg underline"
                   >
                     Privacy Policy
                   </a>
+                  .
                 </p>
                 {/* Persistent aria-live region (empty in idle) so assistive tech
                     announces the error text when it is swapped in. */}

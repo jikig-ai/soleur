@@ -1,7 +1,7 @@
 {
   "name": "@soleur/opencode",
   "version": "1.0.0",
-  "description": "Soleur AI organization plugin for OpenCode",
+  "description": "Soleur AI Engineering Department plugin for OpenCode",
   "type": "module",
   "bin": {
     "soleur-opencode": "bin/soleur-opencode.js"
@@ -26,6 +26,8 @@
     "opencode",
     "plugin",
     "ai-agents",
+    "ai-cto",
+    "ai-engineering",
     "soleur"
   ],
   "author": "Jean Deruelle <jean.deruelle@jikigai.com>",

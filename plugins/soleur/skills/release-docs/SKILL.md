@@ -34,7 +34,7 @@ Run the automated sync script to update counts in both `README.md` and `plugins/
 bash scripts/sync-readme-counts.sh
 ```
 
-This updates: root README intro line, root README "What is Soleur?" counts, plugin README component count table, and plugin README domain section headers.
+This updates: root README "What is Soleur?" counts, plugin README component count table, and plugin README domain section headers.
 
 ## Step 2: Update plugin.json
 

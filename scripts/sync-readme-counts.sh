@@ -59,54 +59,6 @@ done
 
 echo "Component counts: ${AGENTS} agents, ${COMMANDS} commands, ${SKILLS} skills"
 
-# --- Build dynamic domain list for intro line ---
-# Enumerates non-empty domain directories under agents/, matching stats.js logic
-
-build_domain_list() {
-  local domains=()
-  for domain_dir in "$PLUGIN_DIR/agents"/*/; do
-    [[ -d "$domain_dir" ]] || continue
-    local name
-    name=$(basename "$domain_dir")
-    local count
-    count=$(count_md_recursive "$domain_dir")
-    if [[ "$count" -gt 0 ]]; then
-      # Capitalize each hyphen-separated word: customer-success → Customer Success
-      local capitalized=""
-      IFS='-' read -ra parts <<< "$name"
-      for i in "${!parts[@]}"; do
-        local part="${parts[$i]}"
-        part="$(echo "${part:0:1}" | tr '[:lower:]' '[:upper:]')${part:1}"
-        if [[ $i -gt 0 ]]; then
-          capitalized+=" "
-        fi
-        capitalized+="$part"
-      done
-      domains+=("$capitalized")
-    fi
-  done
-
-  # Format as "a, b, c, and d"
-  local len=${#domains[@]}
-  if [[ $len -eq 0 ]]; then
-    echo ""
-  elif [[ $len -eq 1 ]]; then
-    echo "${domains[0]}"
-  elif [[ $len -eq 2 ]]; then
-    echo "${domains[0]} and ${domains[1]}"
-  else
-    local result=""
-    for ((i = 0; i < len - 1; i++)); do
-      result+="${domains[$i]}, "
-    done
-    result+="and ${domains[$((len - 1))]}"
-    echo "$result"
-  fi
-}
-
-# Convert domain list to lowercase for the README intro line
-DOMAIN_LIST=$(build_domain_list | tr '[:upper:]' '[:lower:]')
-
 # --- Helper: check or update a single pattern ---
 
 check_or_update() {
@@ -126,12 +78,6 @@ check_or_update() {
 # --- Update root README.md ---
 
 ROOT_README="$REPO_ROOT/README.md"
-
-# Intro line: "NN agents across engineering..."
-CURRENT=$(grep -E '^[0-9]+ agents across' "$ROOT_README" || true)
-EXPECTED="${AGENTS} agents across ${DOMAIN_LIST} -- compounding your company knowledge with every session."
-check_or_update "root README intro line" "$ROOT_README" "$CURRENT" "$EXPECTED" \
-  '^[0-9]\+ agents across.*' "$EXPECTED"
 
 # "What is Soleur?" line: "**NN agents**, **N commands**, and **NN skills**"
 CURRENT=$(grep -oE '\*\*[0-9]+ agents\*\*, \*\*[0-9]+ commands\*\*, and \*\*[0-9]+ skills\*\*' "$ROOT_README" || true)

@@ -36,7 +36,7 @@ census	plugins/soleur/test/required-checks-merge-group-coverage.test.sh	live-tre
 census	plugins/soleur/test/reusable-release-caller-permissions.test.sh	live-tree: WF_DIR=$REPO_ROOT/.github/workflows, grep -rlE over it
 exclude	plugins/soleur/test/schedule-task-design.test.sh	string-literal: '.github/workflows/*.yml' is assert_contains needle text
 census	plugins/soleur/test/scripts-shard-runtime-coverage.test.sh	live-tree: grep -rlE over "$REPO_ROOT/.github/workflows"
-census	plugins/soleur/test/ship-battery-owed.test.sh	live-tree: CALLERS19 runs grep -rlE 'gate-or-skip|--token-only' over the live .github/workflows; its other workflow paths are in_fixture repos
+exclude	plugins/soleur/test/ship-battery-owed.test.sh	cost: 43137 ms, CI runs it (summed suite-durations; reads the live tree: CALLERS19 runs grep -rlE 'gate-or-skip|--token-only' over the live .github/workflows; its other workflow paths are in_fixture repos; moved to exclude after 2026-12-14 #14042 reprice pushed census total to 477520 ms > 450000 ms)
 exclude	plugins/soleur/test/ship-battery-refusal-wait.test.sh	fixture-only: workflows written only in infra_fixture repos (IW_WF, IW_CIYML); M29 mutates SUT text
 exclude	plugins/soleur/test/stock-preflight-coverage.test.ts	named-file: WORKFLOW is the one fixed .github/workflows/apply-web-platform-infra.yml; the uses: regex matches strings in it
 exclude	plugins/soleur/test/terraform-drift-tunnel-zone-authority.test.sh	named-file: WF=scheduled-terraform-drift.yml copied alone into lintroot
@@ -58,7 +58,7 @@ exclude	scripts/followthroughs/ssh-pq-kex-13771.test.sh	named-file: Case 21 read
 census	scripts/image-cve-db-pin.test.sh	live-tree: composed path, `for wf in image-cve-scan.yml image-cve-verdict.yml` joined to $SCRIPT_DIR/../.github/workflows; no literal path, so the name match cannot select it (SE-E1)
 census	scripts/image-cve-verdict-consumers.test.sh	live-tree: git ls-files of live repo; sweep reads every .github/workflows/*.y*ml
 exclude	scripts/image-cve-verdict.test.sh	cost: 47454 ms, CI runs it (summed suite-durations; reads the live tree: WF_DIR=$SCRIPT_DIR/../.github/workflows, wf_rows "$WF_DIR" globs *.yml)
-exclude	scripts/jump-flip-preflight.test.sh	cost: unmeasured (its only suite-durations row is the 1658 ms floor default, priced 60000 ms), the heaviest census row once priced, so CI runs it (reads the live tree: cp -a "$REPO_ROOT/.github/workflows/." into the sandbox, and the no-JFP_TEST row reads the real workflows; PAT-C2-1)
+exclude	scripts/jump-flip-preflight.test.sh	cost: 509421 ms, CI runs it (summed suite-durations; reads the live tree: cp -a "$REPO_ROOT/.github/workflows/." into the sandbox, and the no-JFP_TEST row reads the real workflows; PAT-C2-1)
 census	scripts/lib/inngest-probe-row.test.sh	live-tree: repo-wide sweep; git ls-files of live repo, discover/census grep every file incl workflows
 exclude	scripts/lint-betterstack-emitter-read.test.sh	fixture-only: guard only ever run on fixture $T (run_guard "$T", mkdir under $T)
 exclude	scripts/lint-diagnosis-claims.test.sh	lane-member: LANE_MEMBERS row lint-diagnosis-claims in pre-push-ratchet-lane.sh; $FIX fixture
