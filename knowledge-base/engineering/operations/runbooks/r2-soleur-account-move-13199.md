@@ -295,19 +295,26 @@ Each field must match its extended regular expression, quoted in full:
 
 - `step`: `^(([0-9]|1[0-6])[ab]?|R0|RB[1-7][ab]?|RE[1-5])$` (`R0` is the Rollback disarm preamble, `RB<n>`
   item n of the `before-boundary` branch, `RE<n>` item n of the common ending)
-- `verdict`: `^(open|refused|equal|differ|unchanged|empty|absent|validated|copied|verified|delete-allowed|deleted|before-boundary|after-boundary|unknown|STILL-OPEN|UNEXPECTED-REFUSED|ok|resumed|error|fingerprint=equal|fingerprint=DIFFER|fingerprint=unreadable|heartbeat-unreadable|log-unreadable)$`
+- `verdict`: `^(open|refused|equal|differ|unchanged|empty|absent|validated|copied|verified|delete-allowed|deleted|before-boundary|after-boundary|unknown|STILL-OPEN|UNEXPECTED-REFUSED|UNEXPECTED-OPEN|ok|resumed|error|fingerprint=equal|fingerprint=DIFFER|fingerprint=unreadable|heartbeat-unreadable|log-unreadable)$`
   (the wrapper's verdict words from `say`, plus the runbook's own reads). The verdict of a wrapper line is
   its first word that matches this pattern: `sha256 differ` and `listing differ side=soleur` are `differ`;
-  the label words `loaded`, `listing`, `put`, `sha256`, `lineage` and `serial` are never verdicts. A
+  the label words `loaded`, `listing`, `put`, `sha256`, `lineage`, `serial`, `inventory`, `pii` and `manifest` are never verdicts.
+  A `pii` line's verdict is its `count`; an `inventory` line is reported by its fields. A
   `SOLEUR_CREDENTIAL_REFUSED` line is `verdict=error` with `cred_reason`; a `SOLEUR_OUTPUT_REFUSED` line
   (exit 2) or a `[FATAL]` line (exit 78) is `verdict=error` with no other field.
 - `code`: `^[0-9]{3}$`
-- `reason`: `^(usage|misfit|credential-missing|key-prefix|test-seam|legacy-listing|destination-not-empty|malformed-listing|hash-shape|transfer|size|etag|state|validator|clock|control|destination-changed|not-newer|equal-sha256|lineage-differs|destination-newer|state-unreadable|delete-incomplete|date-unreadable|destination-invalid)$`
+- `reason`: `^(usage|misfit|credential-missing|key-prefix|test-seam|legacy-listing|destination-not-empty|malformed-listing|hash-shape|transfer|size|etag|state|validator|clock|control|destination-changed|not-newer|equal-sha256|lineage-differs|destination-newer|state-unreadable|delete-incomplete|date-unreadable|destination-invalid|unknown-key|tenant-present)$`
   (exactly the wrapper's `SAY_REASONS`)
 - `side`: `^(soleur|legacy)$`
 - `cred_reason`: `^(control_char|token_shape)$`
 - `r2code`: `^[A-Za-z]{1,64}$`
 - `bytes`: `^[0-9]{1,15}$`
+- `index`: `^[0-9]{1,3}$` (P4 shared group: 1-9 the copy set, 10 the excluded key, 11 the native key; a key name is never posted)
+- `count`: `^[0-9]{1,6}$`
+- `manifest`: `^[0-9a-f]{64}$`
+- `instances`: `^[0-9]{1,9}$`
+- `group`: `^(privileged|shared)$`
+- `key_class`: `^(root|excluded|native)$`
 - `author`: `^[A-Za-z0-9-]{1,39}$` (the GitHub login the session posts from; step 1's comment carries it)
 - `utc`: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`
 - `heartbeat`: `^(up|down|pending|paused|maintenance|validating|unreadable)$`, and `^paused=(true|false)$`
@@ -998,6 +1005,89 @@ the merge landed early. It is its own go, and `gh workflow enable` waits until t
 - **Revert simulation result (2026-12-13):** in a scratch detached worktree, `git revert` of the flip
   commit (6da3fc0016) restored the legacy endpoint and its `LIVE.roots` line, and
   `bun test plugins/soleur/test/r2-legacy-endpoint-shrink.test.ts` stayed green (46 pass, 0 fail).
+
+## P4: the shared state group
+
+The nine shared roots move in one PR (#14137) and one fence (plan `2026-12-14-infra-r2-p4-shared-state-move-plan.md`, `### Cutover sequence`, `## Rollback`; rulings in the feature's `decision-challenges.md`). It follows [The shared model](#the-shared-model-p3-to-p7): fence by revocation, copy and prove, the rollback boundary read by `state-meta`, never repoint. The P3 steps it reuses are cited by number. What is new here: two credential pairs (the Tier-B `TF_STATE_AWS_*` and the Tier-A `AWS_*` read pair), the Soleur-native key `factory-orchestrator/terraform.tfstate` that the copy never touches (CTO P4-27), and two required checks that stay enabled (`apply-sentry-infra.yml` and `apply-rundevoo-infra.yml`, guarded by their skip markers, CTO P4-6).
+
+**The script is the single copy of every expanded command** (CTO P4-18). Each hold below names one command line. For the commands it runs, print them with `--print` (for example `bash scripts/r2-p4-fence.sh copy <old_tfs_prefix> <new_tfs_prefix> --print`); they are not repeated here. Every `Expected:` line below is **Unmeasured until** the step that first prints it. Rewrite it as `Measured: <date>` in the receipt, never in a commit after the branch is frozen.
+
+### P4 bounds, abort triggers and the owner-unreachable rule
+
+These are as the plan states them (`**Bounds:**`, `**Abort triggers:**`, `**Owner unreachable after T0**`). In short: T0 no later than 11:00Z; the PR armed by T0+3h and MERGED by T0+4h30, or the R-10 disarm and Rollback; writers re-enabled by 17:45Z on the forward path. Any `unknown`, `differ`, `STILL-OPEN`, `UNEXPECTED-REFUSED`, `refused reason=tenant-present`, a non-zero `pii` count, or any plan that creates or replaces a `random_password.*luks*` or touches a `doppler_secret.*luks*` (never applied, CTO P4-22) stops the fence.
+
+### P4 before the fence day
+
+- **P0.** Re-read the #12931 Phase 5 precondition (`git ls-tree -r origin/main --name-only | grep -c cf-account-migration-complete` prints 0) and the latch (`gh api repos/jikig-ai/soleur/actions/variables/GIT_DATA_ROOT_STATE_MIGRATED --jq .value` prints 1).
+- **P1.** Run the pre-create read: GET `/accounts/66d4f93f7397f196544e9fe84c3557c2/r2/buckets` through `bc_curl` with `CF_API_TOKEN_R2_SOLEUR`. Stop if `soleur-terraform-state` is listed. Measured: 2026-12-14, three buckets and none of that name. Then the bootstrap hold:
+
+  ```text
+  doppler run --no-fallback -p soleur-r2-account-tokens -c prd --only-secrets CF_API_TOKEN_R2_SOLEUR -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p -c 'source scripts/lib/bearer-curl.sh && bc_curl r2-bootstrap "Authorization:Bearer :CF_API_TOKEN_R2_SOLEUR" -- -sS --max-time 30 -X POST -H "Content-Type: application/json" --data-raw "{\"name\":\"soleur-terraform-state\",\"locationHint\":\"weur\"}" https://api.cloudflare.com/client/v4/accounts/66d4f93f7397f196544e9fe84c3557c2/r2/buckets | jq -c "{success, errors: [.errors[]?.code], name: .result.name, location: .result.location, jurisdiction: .result.jurisdiction}"'
+  ```
+
+  Expected: success true, name `soleur-terraform-state`, jurisdiction `default`, location WEUR in the API's casing (Unmeasured until P1). On a 409: stop for a CTO ruling. On a 403-class error: stop; the fallback is the owner's dashboard create with the same name and hint, on its own go. Do not send a `cf-r2-jurisdiction` header: the default jurisdiction is load-bearing, because an `eu` bucket is served on a different S3 host. Then run the readback GET of `.../r2/buckets/soleur-terraform-state` and `GET .../tokens/verify` (`.result.status` prints `active`). Together they are the account receipt (CLO L1). Then the posture reads, all GET-only: managed domain `enabled: false`, zero custom domains, lifecycle empty or exactly the default multipart-abort rule, zero lock rules, no CORS.
+- **P2.** Run the workflow census, the legacy lifecycle read, `TIA_RUN WRAP inventory --group shared --side legacy --pair tier-a`, the rehearsal-root class read, and the LUKS Doppler config-log metadata reads (CTO P4-22). Expected from the inventory: nine root indices, `key_class=excluded` once, zero `unknown`, `pii index=<n> count=0` for every index, and no `tenant-present` line (Unmeasured until P2). Pin only each index's validator class and address, in a reviewed branch commit.
+- **P3.** The T+30 deletion issue is #14140.
+- **P5.** Mark the PR ready. Do not arm it. Every required check is green except `sentry-destroy-required` and `rundevoo-destroy-required`, each failing at init with the auth refusal.
+
+### P4 fence-day holds
+
+Each line is one owner go containing only that command. The agent posts a progress comment after each step (fields below).
+
+| Step | Hold (the go names exactly this) | Expected (Unmeasured until that step) | On anything else |
+|---|---|---|---|
+| 1 | `doppler configs create --environment prd --name prd_r2_move_13199 -p soleur-infra-privileged` | the config is listed; `doppler configs tokens ... \| jq length` prints 0 | stop; before-T0 Rollback |
+| 1 | `python3 -I scripts/r2-mint-receive.py TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY soleur-infra-privileged prd_r2_move_13199` (mint (a), then the token-row quote) | `listen http://127.0.0.1:<port>/<nonce>`, `readback <NAME> len=32`, `readback <NAME> len=64`, last line `ok` | one retry on its own go, then the before-T0 Rollback |
+| 1 | `python3 -I scripts/r2-mint-receive.py R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY soleur-infra-privileged prd_r2_move_13199` (mint (b), TTL 1 day) | as above, last line `ok`; then `BRANCH_RUN WRAP key-prefixes --group shared` prints two different prefixes, the first not `<old_tfs_prefix>` | as above |
+| 2 | `bash scripts/r2-p4-fence.sh copy <old_tfs_prefix> <new_tfs_prefix>` | `copied index=<n> ...` for n=1..9, then `copied count=9 manifest=<64 hex>` | in-flight run: watch it, re-run the inventory, fresh go. A refusal after any PUT: the `delete-destination` hold, then one fresh copy |
+| 3 (T0) | owner revokes the two legacy tokens (dashboard act), then `bash scripts/r2-p4-fence.sh probe-revoked <old_tfs_prefix> <old_tia_prefix>` | `refused` twice | `STILL-OPEN`: once more, then a dashboard check, then a CTO ruling |
+| 4 | `bash scripts/r2-p4-fence.sh verify <old_tfs_prefix> <new_tfs_prefix> <hex>` | `equal` on every limb, `listing unchanged` | `differ`: `delete-destination`, one fresh copy; a second `differ` needs a CTO ruling |
+| 5 | `bash scripts/r2-p4-fence.sh overwrite-prd` | write times read from `doppler activity --json` | after-T0 Rollback |
+| 5 | `python3 -I scripts/r2-mint-receive.py AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY soleur prd_terraform` (mint (c), then the token-row quote) | last line `ok`; `TIA_RUN WRAP key-prefixes --group shared --pair tier-a` prints `<new_tia_prefix>` | one retry, then the after-T0 Rollback |
+| 6 | `bash scripts/r2-p4-fence.sh probe-cross <new_tfs_prefix> <new_tia_prefix> <receipt-1> ... <receipt-9>` | `refused` twice, `before-boundary` for each index, scope probe refused on `soleur-terraform-state-privileged` | stop |
+| 7 | owner deletes the temporary legacy token (dashboard act), then `bash scripts/r2-p4-fence.sh teardown-config` | the names-only config listing prints only `prd` | stop |
+| 9.1 | through soleur:ship: `gh pr merge 14137 --squash --auto --match-head-commit <head_sha>` | MERGED by T0+4h30 | R-10 disarm, Rollback |
+| 9.4 | `gh workflow enable scheduled-terraform-drift.yml` | the drift proof run concludes success, sets equal to the baseline | `gh workflow disable scheduled-terraform-drift.yml` (hold), Rollback by boundary |
+| 9.7 | `bash scripts/r2-p4-fence.sh enable-staged` | every CENSUS workflow reads `active` | stop |
+| 10 | `bash scripts/r2-p4-fence.sh redispatch <workflow-file>...` | one `--ref main` run per name, `headSha` equal to main HEAD | stop |
+
+Single-command holds and reads in their full form, because they are not fence subcommands:
+
+- the step 0 control probe: `PRD_RUN WRAP probe-legacy --group shared --expect open --reject-key-prefix <new_tfs_prefix>`;
+- the step 1 read: `BRANCH_RUN WRAP key-prefixes --group shared --reject-key-prefix <old_tfs_prefix>`;
+- the `delete-destination` hold: `BRANCH_RUN WRAP delete-destination --group shared --reject-key-prefix <old_tfs_prefix> --expect-key-prefix <new_tfs_prefix>`;
+- the one recopy, on its own go after it: `BRANCH_RUN WRAP copy-and-prove --group shared --reject-key-prefix <old_tfs_prefix> --expect-key-prefix <new_tfs_prefix>`.
+
+`BRANCH_RUN`, `PRD_RUN`, `TIA_RUN` and `WRAP` are the plan's shorthands (`## Operator Holds`): the Doppler launch for the branch config, `prd` or `prd_terraform`, and the `env -u ... bash --noprofile --norc -p scripts/r2-state-move.sh` launch.
+
+### P4 progress comments and receipt
+
+Use the fields of [Progress comments](#progress-comments). The P4 fields are `group`, `index`, `count`, `manifest` and `instances`, plus the reasons `unknown-key` and `tenant-present`. Never post a tenant key name, a token id or raw wrapper output.
+
+The receipt on #13199 (after step 10) records:
+
+- the merge SHA and the drift-proof run id;
+- per index: `index`, `serial`, `lineage`, `instances` and the copy `sha256`;
+- the manifest;
+- the keyward ETag outcome (ADR-341);
+- the four Measured lines that replace the Unmeasured ones above.
+
+Then fill the T+30 date in #14140: replace `<receipt: merge-proof run createdAt + 30 days>` with the date, then read the body back. `grep -cF '<date>'` prints 1 and `grep -c '<receipt'` prints 0.
+
+### P4 rollback
+
+The plan's `## Rollback` (CTO P4-10, P4-21) is the procedure; its branches are named by boundary:
+
+- before T0;
+- after T0 and before the teardown;
+- after the teardown;
+- any index `after-boundary` or `unknown`: stop for a CTO ruling, never repoint.
+
+Every branch starts with the R-10 disarm: `gh pr merge 14137 --disable-auto`, then a GraphQL read. Every branch ends with `delete-destination --group shared` down to `listing empty side=soleur`. That step deletes copy-set keys only; the native key stays (CTO P4-27). The legacy re-mints and pipes follow, each on its own go.
+
+### P4 local checkouts
+
+From disable to enable, run no local terraform against the nine roots. That includes `scripts/doppler-read.sh tfapply`, `apps/web-platform/scripts/bootstrap-live-verify.sh`, `apps/keyward/bin/keyward-admin.ts`, `apps/cla-evidence/infra/bootstrap.sh`, `scripts/capture-bastion-host-key.sh` and the three provision scripts. After the enable, run `rm -rf <root>/.terraform` before the first `terraform init` in any existing checkout, because a cached backend still names the legacy host.
 
 ## Related
 
