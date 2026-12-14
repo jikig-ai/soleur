@@ -259,6 +259,7 @@ The shared group:
   the generators' slug shape, so a malformed tenant key cannot fall into `unknown`. With a count of 0 nothing
   is left behind; a count above 0 stops the fence before any mint (CLO L4);
 - an **excluded set**: `{telegram-bridge/terraform.tfstate}`;
+- a **native set** on the Soleur side: `{factory-orchestrator/terraform.tfstate}` (CTO P4-27, added 2026-12-14 after PR #14119 put that root's backend on the Soleur host). It is never copied, verified or deleted; the Soleur-side precondition is "untruncated and native-only" in place of `KeyCount=0`, and Guard 3 compares backend keys with the copy set plus this set;
 - a per-index validator class pinned from the inventory: `populated` with one pinned address (a resource
   with no `count`/`for_each`, chosen from the root's `.tf`), or `empty` (`resources == []`);
 - main pair `TF_STATE_AWS_ACCESS_KEY_ID`/`TF_STATE_AWS_SECRET_ACCESS_KEY`; legacy-read pair
