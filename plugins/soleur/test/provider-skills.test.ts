@@ -2453,6 +2453,8 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
     ["an explicit key split across three lines by escaped line breaks", '---\n? "li\\\n  ce\\\n  nse"\n: GPL-3.0-only\n---\n# A\n', 4, LICENSE_TOKEN_DETAIL],
     ["a flow key split across three lines by escaped line breaks", '---\nm: {"li\\\n  ce\\\n  nse": GPL-3.0-only}\n---\n# A\n', 4, LICENSE_TOKEN_DETAIL],
     ["a split key beside the canonical line", '---\nlicense: MIT\nx: "li\\\n  cense"\n---\n# A\n', 4, LICENSE_TOKEN_DETAIL],
+    ["a key split by an escaped line break and a hex escape", '---\n? "li\\\n  cen\\x73e"\n: GPL-3.0-only\n---\n# A\n', 3, LICENSE_TOKEN_DETAIL],
+    ["an escaped line break formed by removing another", '---\nx: "lic\\\\\n\nense"\nlicense: MIT\n---\n# A\n', 4, LICENSE_TOKEN_DETAIL],
     ["a key split by an escaped NEL", '---\n? "lic\\\u0085ense"\n: GPL-3.0-only\n---\n# A\n', 2, FM_UNPARSED],
     ["a U+2028 line separator in a frontmatter value", "---\nname: a\u2028b\nlicense: MIT\n---\n# A\n", 2, FM_UNPARSED],
     ["a U+2029 paragraph separator in a frontmatter value", "---\nname: a\u2029b\n---\n# A\n", 2, FM_UNPARSED],
