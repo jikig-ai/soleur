@@ -531,13 +531,17 @@ done
 # star pass. The suite is a background child the caller's TERM trap forwards to (R7); its rc goes to a temp file that
 # is moved into place, so a killed writer leaves no file, never a torn one (R9). A killed suite prints no done: (D8).
 run_one() {
-  local i="$1" f="${ORDERED[$1]}" s0 rc argv=()
+  local i="$1" f="${ORDERED[$1]}" s0 rc argv=() log rct rcf
   IFS=$'\t' read -r -a argv <<<"${RUN[$f]}"
   say "running: $f"
+  log="$WORK/log.$i"; rct="$WORK/rc.$i.tmp"; rcf="$WORK/rc.$i"
+  assert_fixture_dir "$log"
+  assert_fixture_dir "$rct"
+  assert_fixture_dir "$rcf"
   s0=$SECONDS
-  "${argv[@]}" < /dev/null > "$WORK/log.$i" 2>&1 & sp=$!
+  "${argv[@]}" < /dev/null > "$log" 2>&1 & sp=$!
   wait "$sp"; rc=$?; sp=""
-  printf '%s' "$rc" > "$WORK/rc.$i.tmp" && mv -f "$WORK/rc.$i.tmp" "$WORK/rc.$i"
+  printf '%s' "$rc" > "$rct" && mv -f "$rct" "$rcf"
   say "done: $f rc=$rc seconds=$((SECONDS - s0))"
 }
 # pool_term: the parent's TERM/INT trap (pool path only; R5, R7). It prints what the kill cut, TERMs each worker (and

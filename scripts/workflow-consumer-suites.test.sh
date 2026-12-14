@@ -936,8 +936,8 @@ PY
   # PM rows (#14136, plan Phase 1 mutation table; ids PM<n> because M3-M37 are taken). PM18 is arm 28's K-mut in
   # scripts/pre-push-ratchet-lane.test.sh (it lands on the literal `(( run )) || exit 0`).
   smrow PM1 S32p "the assignment skips the last token-free suite" 'AP_WORKER[$f]=$k; i=$((i + 1))' '[[ "$f" == "${!#}" && "$ROW_CLASS" == free ]] || AP_WORKER[$f]=$k; i=$((i + 1))'
-  smrow PM2 S34c "remove the rc-file write" "printf '%s' \"\$rc\" $_GT \"\$WORK/rc.\$i.tmp\" && mv -f \"\$WORK/rc.\$i.tmp\" \"\$WORK/rc.\$i\"" ':'
-  smrow PM3 S34c "write the rc file empty" "printf '%s' \"\$rc\" $_GT \"\$WORK/rc.\$i.tmp\"" "printf '' $_GT \"\$WORK/rc.\$i.tmp\""
+  smrow PM2 S34c "remove the rc-file write" "printf '%s' \"\$rc\" $_GT \"\$rct\" && mv -f \"\$rct\" \"\$rcf\"" ':'
+  smrow PM3 S34c "write the rc file empty" "printf '%s' \"\$rc\" $_GT \"\$rct\"" "printf '' $_GT \"\$rct\""
   smrow PM4 S34i "an arithmetic pass test (an absent or empty rc file reads as 0)" 'if [[ "$rcv" == 0 ]]; then continue; fi' 'if (( rcv == 0 )); then continue; fi'
   smrow PM5 S33 "suppress a free worker's red" 'if [[ "$rcv" == 0 ]]; then continue; fi' 'if [[ "$rcv" == 0 || "${AP_WORKER[$f]:-}" != 0 ]]; then continue; fi'
   smrow PM6 S32p "compound: PM1 plus a verdict walk over the queues instead of ORDERED" \
