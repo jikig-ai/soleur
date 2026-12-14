@@ -1,6 +1,6 @@
 # Tasks: Reduce `tests/scripts/no-tofu-ssh-mutation` Runtime (#13881)
 
-Plan: [2026-12-14-perf-reduce-no-tofu-ssh-mutation-runtime-plan.md](../../plans/2026-12-14-perf-reduce-no-tofu-ssh-mutation-runtime-plan.md)
+Plan: [2026-12-14-perf-reduce-no-tofu-ssh-mutation-runtime-plan.md](../../../plans/2026-12-14-perf-reduce-no-tofu-ssh-mutation-runtime-plan.md)
 Decision ledger: [decision-challenges.md](./decision-challenges.md)
 
 ## Phase 1: Single-Pass Two-Stage Scanner (`tests/scripts/test-no-tofu-ssh.sh`)
