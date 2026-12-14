@@ -5,7 +5,7 @@ import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 //   - Rejects missing / disallowed Origin with 403 (browser-only form)
 //   - Honeypot filled → silent 200, no forward
 //   - Per-IP rate limit → 429 after threshold (MAX_PER_WINDOW = 5)
-//   - Valid email → POSTs JSON {email_address, tags:["pricing-waitlist"]} (no `type`,
+//   - Valid email → POSTs JSON {email_address, tags:["beta-updates"]} (no `type`,
 //     so Buttondown's default double opt-in is preserved), returns 200 {ok:true}
 //   - Plausible public visitor IP (cf-connecting-ip) → forwarded as `ip_address`
 //     so Buttondown firewall-scores the visitor, not the server (survives a
@@ -115,7 +115,7 @@ describe("POST /api/waitlist", () => {
 
     const sent = JSON.parse(String((init as RequestInit).body)) as Record<string, unknown>;
     expect(sent.email_address).toBe("user@company.com");
-    expect(sent.tags).toEqual(["pricing-waitlist"]);
+    expect(sent.tags).toEqual(["beta-updates"]);
     // Double-opt-in preservation guard: never send `type` (would skip the
     // confirmation email + the GDPR Art. 6(1)(a) consent step).
     expect(sent).not.toHaveProperty("type");
@@ -144,7 +144,7 @@ describe("POST /api/waitlist", () => {
     ) as Record<string, unknown>;
     expect(sent.ip_address).toBe("203.0.113.7");
     expect(sent.email_address).toBe("user@company.com");
-    expect(sent.tags).toEqual(["pricing-waitlist"]);
+    expect(sent.tags).toEqual(["beta-updates"]);
     expect(sent).not.toHaveProperty("type");
     expect(Object.keys(sent).sort()).toEqual(["email_address", "ip_address", "tags"]);
   });
@@ -477,7 +477,7 @@ describe("subscribeToWaitlist — custom tag & omitIp options (ADR-345)", () => 
     delete process.env.BUTTONDOWN_API_KEY;
   });
 
-  test.each(["pricing-waitlist", "beta-updates", "beta-applicant", "regulated-waitlist"] as const)(
+  test.each(["beta-updates", "beta-applicant", "regulated-waitlist"] as const)(
     "forwards explicit tag %s and omits type for double opt-in",
     async (tag) => {
       mockFetch.mockResolvedValue(new Response("", { status: 201 }));

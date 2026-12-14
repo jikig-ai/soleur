@@ -118,8 +118,6 @@ export function BillingSection({
 
   const handlePortalRedirect = () =>
     redirectTo("/api/billing/portal", "Failed to open billing portal");
-  const handleSubscribe = () =>
-    redirectTo("/api/checkout", "Failed to create checkout session");
 
   function statusBadge() {
     if (isUnpaid) {
@@ -212,42 +210,43 @@ export function BillingSection({
           </div>
         )}
 
-        {/* No subscription */}
+        {/* No subscription (beta partner enrollment) */}
         {!isActive && !isCancelled && !isPastDue && !isUnpaid && (
-          <div className="flex flex-col items-center gap-4 py-4">
-            <div className="h-12 w-12 rounded-full bg-soleur-bg-surface-2" />
-            <p className="text-sm text-soleur-text-secondary">No active subscription</p>
-            <p className="text-sm text-soleur-text-muted">
-              Subscribe to access the full Soleur platform.
+          <div className="flex flex-col items-center gap-3 py-4 text-center">
+            <span className="rounded-full border border-soleur-border-default bg-soleur-bg-surface-2 px-3 py-1 text-xs font-medium text-soleur-text-primary">
+              Beta Program
+            </span>
+            <p className="max-w-md text-sm text-soleur-text-secondary">
+              Your account is enrolled in the Soleur beta. Commercial terms are
+              agreed directly with each beta partner &mdash; email{" "}
+              <a
+                href="mailto:hello@soleur.ai"
+                className="text-soleur-accent-gold-fg underline"
+              >
+                hello@soleur.ai
+              </a>{" "}
+              if you have billing or plan questions.
             </p>
-            <Button
-              variant="gold"
-              type="button"
-              onClick={handleSubscribe}
-              loading={loading}
-              loadingLabel="Redirecting"
-            >
-              Subscribe
-            </Button>
           </div>
         )}
 
         {/* Cancelled / expired */}
         {isCancelled && (
-          <div className="flex flex-col items-center gap-4 py-4">
+          <div className="flex flex-col items-center gap-3 py-4 text-center">
             <p className="text-sm text-soleur-text-secondary">
               Your subscription ended
               {formattedPeriodEnd ? ` on ${formattedPeriodEnd}` : ""}.
             </p>
-            <Button
-              variant="gold"
-              type="button"
-              onClick={handleSubscribe}
-              loading={loading}
-              loadingLabel="Redirecting"
-            >
-              Resubscribe
-            </Button>
+            <p className="max-w-md text-sm text-soleur-text-muted">
+              Commercial terms are agreed directly during the Soleur beta. Email{" "}
+              <a
+                href="mailto:hello@soleur.ai"
+                className="text-soleur-accent-gold-fg underline"
+              >
+                hello@soleur.ai
+              </a>{" "}
+              to discuss reopening your workspace.
+            </p>
           </div>
         )}
 
@@ -279,7 +278,7 @@ export function BillingSection({
               <div>
                 <p className="text-xs text-soleur-text-muted">Plan</p>
                 <p className="text-sm font-medium text-soleur-text-primary">
-                  Solo — $49/mo
+                  Current Plan
                 </p>
               </div>
               {statusBadge()}

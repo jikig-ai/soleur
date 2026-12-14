@@ -28,18 +28,18 @@ describe("BillingSection", () => {
   });
 
   describe("active subscriber", () => {
-    it("renders plan name, Active badge, period end date, and Manage/Cancel buttons", () => {
+    it("renders neutral Current Plan label without retired price, Active badge, period end date, and Manage/Cancel buttons", () => {
       render(
         <BillingSection
           {...BASE_PROPS}
           subscriptionStatus="active"
-
           currentPeriodEnd="2026-05-13T00:00:00.000Z"
         />,
       );
 
-      expect(screen.getByText(/Solo/)).toBeInTheDocument();
-      expect(screen.getByText(/\$49\/mo/)).toBeInTheDocument();
+      expect(screen.getByText("Current Plan")).toBeInTheDocument();
+      expect(screen.queryByText(/Solo/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/\$49\/mo/)).not.toBeInTheDocument();
       expect(screen.getByText("Active")).toBeInTheDocument();
       expect(screen.getByText(/May 13, 2026/)).toBeInTheDocument();
       expect(
@@ -57,7 +57,6 @@ describe("BillingSection", () => {
         <BillingSection
           {...BASE_PROPS}
           subscriptionStatus="active"
-
           currentPeriodEnd="2026-05-13T00:00:00.000Z"
           cancelAtPeriodEnd={true}
         />,
@@ -79,7 +78,7 @@ describe("BillingSection", () => {
   });
 
   describe("cancelled / expired", () => {
-    it("renders ended message with Resubscribe button", () => {
+    it("renders ended message with neutral beta contact copy and no Resubscribe checkout button", () => {
       render(
         <BillingSection
           {...BASE_PROPS}
@@ -92,21 +91,27 @@ describe("BillingSection", () => {
         screen.getByText(/your subscription ended/i),
       ).toBeInTheDocument();
       expect(
-        screen.getByRole("button", { name: /resubscribe/i }),
-      ).toBeInTheDocument();
+        screen.getByRole("link", { name: /hello@soleur\.ai/i }),
+      ).toHaveAttribute("href", "mailto:hello@soleur.ai");
+      expect(
+        screen.queryByRole("button", { name: /resubscribe/i }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText(/\$\d+/)).not.toBeInTheDocument();
     });
   });
 
   describe("no subscription", () => {
-    it("renders empty state with Subscribe button", () => {
+    it("renders neutral Beta Program copy with zero dollar amounts and no Subscribe button", () => {
       render(<BillingSection {...BASE_PROPS} />);
 
+      expect(screen.getByText(/beta program/i)).toBeInTheDocument();
       expect(
-        screen.getByText(/no active subscription/i),
-      ).toBeInTheDocument();
+        screen.getByRole("link", { name: /hello@soleur\.ai/i }),
+      ).toHaveAttribute("href", "mailto:hello@soleur.ai");
       expect(
-        screen.getByRole("button", { name: /subscribe/i }),
-      ).toBeInTheDocument();
+        screen.queryByRole("button", { name: /subscribe/i }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText(/\$\d+/)).not.toBeInTheDocument();
       // No manage or cancel buttons
       expect(
         screen.queryByRole("button", { name: /manage/i }),

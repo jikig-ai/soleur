@@ -1,6 +1,6 @@
 # Soleur
 
-A full AI organization across engineering, finance, marketing, legal, operations, product, sales, and support. Every decision you make teaches the system. Every project gets better and faster than the last.
+Your AI Engineering Department — self-hosted multi-agent plugin with compounding project memory and optional cross-functional specialists. Every decision you make teaches the system. Every project gets better and faster than the last.
 
 ## Quick Start
 

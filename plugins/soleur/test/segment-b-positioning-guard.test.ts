@@ -58,11 +58,12 @@
 // the scan at an arbitrary directory (mutation row 3 proves an empty build is red).
 //
 // Blind spots: text inside raster images; the GitHub release bodies on /changelog/ (the
-// build sets SOLEUR_DOCS_OFFLINE=1, so they are not in the scanned output); copy outside
-// the docs build (the web app, emails, social posts not in distribution-content; canonical
-// docs/legal/*.md parity with the scanned Eleventy mirrors is enforced separately by
-// check-tc-document-sha.sh and lint-legal-mirror-drift-baseline.sh); and a CSP header
-// added later at Cloudflare (this guard reads the built <meta> only).
+// build sets SOLEUR_DOCS_OFFLINE=1, so they are not in the scanned output); social posts
+// not in distribution-content (canonical docs/legal/*.md parity with the scanned Eleventy
+// mirrors is enforced separately by check-tc-document-sha.sh and
+// lint-legal-mirror-drift-baseline.sh); and a CSP header added later at Cloudflare (this
+// guard reads the built <meta> only). Off-site source surfaces (apps/web-platform/{app,components},
+// supabase/templates, plugin/marketplace manifests, and READMEs) are scanned by scanOffSiteSources.
 
 import { describe, test, expect, beforeAll } from "bun:test";
 import { resolve, join, relative } from "path";
@@ -848,6 +849,160 @@ function report(v: Violation[]): string {
   return lines.join("\n");
 }
 
+// -- off-site source scanner (#14089, #14002, CLO Ruling R1) ----------------
+
+const OFFSITE_CAAS = new RegExp(String.raw`\b${CAAS_TERM}\b`, "i");
+const OFFSITE_AI_ORG = /\bAI\s+organization\b/i;
+const OFFSITE_PRICING_WAITLIST = /\bpricing-waitlist\b/i;
+const OFFSITE_BROKEN_PRICING_LINK = /href\s*[:=]\s*["']\/pricing(?:#[^"']*)?["']/i;
+const OFFSITE_RETIRED_README_LEAD = /\b\d+\s+agents\s+across\s+engineering,\s+finance\b/i;
+
+const OFFSITE_IDENTITY_FILES = [
+  "apps/web-platform/components/settings/billing-section.tsx",
+  "apps/web-platform/components/concurrency/upgrade-copy.ts",
+  "apps/web-platform/components/shared/cta-banner.tsx",
+  "apps/web-platform/app/api/waitlist/waitlist.ts",
+  "apps/web-platform/app/layout.tsx",
+  "apps/web-platform/app/manifest.ts",
+  "apps/web-platform/supabase/templates/confirmation.html",
+  "apps/web-platform/supabase/templates/magic-link.html",
+  "plugins/soleur/.claude-plugin/plugin.json",
+  "plugins/soleur/.antigravity-plugin/plugin.json",
+  "plugins/soleur/.codex-plugin/plugin.json",
+  "plugins/soleur/.devin-plugin/plugin.json",
+  ".claude-plugin/marketplace.json",
+  "infra/github/soleur-marketplace-manifest.json",
+  "README.md",
+  "plugins/soleur/README.md",
+];
+
+function walkFilesByExt(dir: string, exts: Set<string>, root: string, out: string[]): void {
+  for (const name of readdirSync(dir).sort()) {
+    const abs = join(dir, name);
+    const st = lstatSync(abs);
+    if (st.isSymbolicLink()) continue;
+    if (st.isDirectory()) walkFilesByExt(abs, exts, root, out);
+    else if (st.isFile()) {
+      const dot = name.lastIndexOf(".");
+      const ext = dot === -1 ? "" : name.slice(dot).toLowerCase();
+      if (exts.has(ext)) out.push(relative(root, abs).split("\\").join("/"));
+    }
+  }
+}
+
+function scanOffSiteFile(content: string, rel: string, kind: "web" | "template" | "manifest" | "readme"): Violation[] {
+  const out: Violation[] = [];
+  const lines = content.replace(/\r\n?/g, "\n").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const where = `${rel}:${i + 1}`;
+    for (const r of PRICE_RULES) {
+      if (r.re.test(line)) out.push({ where, rule: r.id, text: trimmed });
+    }
+    if (OFFSITE_CAAS.test(line)) out.push({ where, rule: "offsite-caas", text: trimmed });
+    if (OFFSITE_AI_ORG.test(line)) out.push({ where, rule: "offsite-ai-organization", text: trimmed });
+    if (kind === "web" || kind === "template") {
+      if (OFFSITE_PRICING_WAITLIST.test(line)) out.push({ where, rule: "offsite-pricing-waitlist", text: trimmed });
+    }
+    if (kind === "web") {
+      if (OFFSITE_BROKEN_PRICING_LINK.test(line)) out.push({ where, rule: "offsite-broken-pricing-link", text: trimmed });
+    }
+    if (kind === "manifest" || kind === "readme") {
+      if (OFFSITE_RETIRED_README_LEAD.test(line)) out.push({ where, rule: "offsite-retired-readme-lead", text: trimmed });
+    }
+  }
+  return out;
+}
+
+/**
+ * Scan off-site positioning surfaces outside the Eleventy docs build (#14089, #14002):
+ *   1. Recursive lstat-safe walk of apps/web-platform/{app,components} (*.ts, *.tsx)
+ *   2. Recursive lstat-safe walk of apps/web-platform/supabase/templates (*.html)
+ *   3. Dynamic plugin manifest discovery (plugins/soleur/.*-plugin/plugin.json) +
+ *      .claude-plugin/marketplace.json + infra/github/soleur-marketplace-manifest.json +
+ *      README.md + plugins/soleur/README.md
+ */
+export function scanOffSiteSources(root: string = REPO_ROOT): { scanned: string[]; violations: Violation[] } {
+  const scanned: string[] = [];
+  const violations: Violation[] = [];
+
+  const webExts = new Set([".ts", ".tsx"]);
+  const webDirs = ["apps/web-platform/app", "apps/web-platform/components"];
+  const webFiles: string[] = [];
+  for (const relDir of webDirs) {
+    const absDir = join(root, relDir);
+    if (!existsSync(absDir) || !lstatSync(absDir).isDirectory()) {
+      violations.push({ where: relDir, rule: "offsite-missing-root", text: `required off-site directory missing: ${relDir}` });
+      continue;
+    }
+    walkFilesByExt(absDir, webExts, root, webFiles);
+  }
+  for (const rel of webFiles.sort()) {
+    scanned.push(rel);
+    violations.push(...scanOffSiteFile(readFileSync(join(root, rel), "utf8"), rel, "web"));
+  }
+
+  const tplDirRel = "apps/web-platform/supabase/templates";
+  const tplDirAbs = join(root, tplDirRel);
+  if (!existsSync(tplDirAbs) || !lstatSync(tplDirAbs).isDirectory()) {
+    violations.push({ where: tplDirRel, rule: "offsite-missing-root", text: `required template directory missing: ${tplDirRel}` });
+  } else {
+    const tplFiles: string[] = [];
+    walkFilesByExt(tplDirAbs, new Set([".html"]), root, tplFiles);
+    for (const rel of tplFiles.sort()) {
+      scanned.push(rel);
+      violations.push(...scanOffSiteFile(readFileSync(join(root, rel), "utf8"), rel, "template"));
+    }
+  }
+
+  const pluginRootRel = "plugins/soleur";
+  const pluginRootAbs = join(root, pluginRootRel);
+  const discoveredManifests: string[] = [];
+  if (!existsSync(pluginRootAbs) || !lstatSync(pluginRootAbs).isDirectory()) {
+    violations.push({ where: pluginRootRel, rule: "offsite-missing-root", text: `required plugin root missing: ${pluginRootRel}` });
+  } else {
+    for (const entry of readdirSync(pluginRootAbs).sort()) {
+      if (!/^\..+-plugin$/.test(entry)) continue;
+      const manifestAbs = join(pluginRootAbs, entry, "plugin.json");
+      if (existsSync(manifestAbs) && !lstatSync(manifestAbs).isSymbolicLink() && lstatSync(manifestAbs).isFile()) {
+        discoveredManifests.push(`${pluginRootRel}/${entry}/plugin.json`);
+      }
+    }
+  }
+  if (discoveredManifests.length === 0) {
+    violations.push({ where: "plugins/soleur/.*-plugin/plugin.json", rule: "offsite-missing-file", text: "no plugin.json manifests discovered" });
+  }
+
+  const requiredManifests = [
+    ...discoveredManifests,
+    ".claude-plugin/marketplace.json",
+    "infra/github/soleur-marketplace-manifest.json",
+  ];
+  for (const rel of requiredManifests) {
+    const abs = join(root, rel);
+    if (!existsSync(abs) || lstatSync(abs).isSymbolicLink() || !lstatSync(abs).isFile()) {
+      violations.push({ where: rel, rule: "offsite-missing-file", text: `required manifest missing: ${rel}` });
+      continue;
+    }
+    scanned.push(rel);
+    violations.push(...scanOffSiteFile(readFileSync(abs, "utf8"), rel, "manifest"));
+  }
+
+  for (const rel of ["README.md", "plugins/soleur/README.md"]) {
+    const abs = join(root, rel);
+    if (!existsSync(abs) || lstatSync(abs).isSymbolicLink() || !lstatSync(abs).isFile()) {
+      violations.push({ where: rel, rule: "offsite-missing-file", text: `required README missing: ${rel}` });
+      continue;
+    }
+    scanned.push(rel);
+    violations.push(...scanOffSiteFile(readFileSync(abs, "utf8"), rel, "readme"));
+  }
+
+  return { scanned, violations };
+}
+
 // -- build -----------------------------------------------------------------
 
 let SITE: string;
@@ -908,6 +1063,15 @@ describe("Guard 1: Segment B positioning over the built site", () => {
     expect(tier3.length, "no Tier 3 competitor derived from competitive-intelligence.md").toBeGreaterThan(0);
     const { rows, violations } = scanQueue(readFileSync(QUEUE, "utf8"), tier3);
     expect(rows, "no open Segment B / Auto-Discovered queue rows found (the parser lost the tables)").toBeGreaterThan(0);
+    expect(violations, `\n${report(violations)}\n`).toEqual([]);
+  });
+
+  test("off-site source surfaces exist by identity and carry no retired tier prices, CaaS copy, pricing-waitlist tag, broken /pricing links, or AI organization copy (#14089, #14002)", () => {
+    const { scanned, violations } = scanOffSiteSources(REPO_ROOT);
+    expect(scanned.length, "off-site scanner floor").toBeGreaterThanOrEqual(60);
+    for (const id of OFFSITE_IDENTITY_FILES) {
+      expect(scanned, `required off-site file ${id} not scanned`).toContain(id);
+    }
     expect(violations, `\n${report(violations)}\n`).toEqual([]);
   });
 });
@@ -1459,5 +1623,100 @@ describe("Guard 1 harness", () => {
         "Next thing",
       ]);
     }
+  });
+
+  test("off-site scanner mutation harness: rows 1-4 (retired price, /pricing link, missing root/file, second-member component/manifest, template & README)", () => {
+    const seedCleanRoot = (dir: string) => {
+      mkdirSync(join(dir, "apps/web-platform/app"), { recursive: true });
+      mkdirSync(join(dir, "apps/web-platform/components"), { recursive: true });
+      mkdirSync(join(dir, "apps/web-platform/supabase/templates"), { recursive: true });
+      mkdirSync(join(dir, "plugins/soleur/.a-plugin"), { recursive: true });
+      mkdirSync(join(dir, ".claude-plugin"), { recursive: true });
+      mkdirSync(join(dir, "infra/github"), { recursive: true });
+      writeFileSync(join(dir, "apps/web-platform/app/layout.tsx"), 'export const desc = "AI Engineering Department";\n');
+      writeFileSync(join(dir, "apps/web-platform/components/a-clean.tsx"), 'export const ok = "Beta Program";\n');
+      writeFileSync(join(dir, "apps/web-platform/supabase/templates/confirmation.html"), "<p>Soleur — your AI Engineering Department</p>\n");
+      writeFileSync(join(dir, "plugins/soleur/.a-plugin/plugin.json"), '{"name":"soleur","description":"AI Engineering Department"}\n');
+      writeFileSync(join(dir, ".claude-plugin/marketplace.json"), '{"name":"soleur","description":"AI Engineering Department"}\n');
+      writeFileSync(join(dir, "infra/github/soleur-marketplace-manifest.json"), '{"name":"soleur-marketplace","description":"AI Engineering Department"}\n');
+      writeFileSync(join(dir, "README.md"), "# soleur\n\nYour AI Engineering Department.\n");
+      writeFileSync(join(dir, "plugins/soleur/README.md"), "# Soleur\n\nYour AI Engineering Department.\n");
+    };
+
+    // Row 2: empty root is RED (dispatch / non-vacuity floor)
+    withTempDir("segment-b-offsite-empty-", (dir) => {
+      const { scanned, violations } = scanOffSiteSources(dir);
+      expect(scanned).toEqual([]);
+      expect(violations.map((v) => v.rule)).toEqual(
+        expect.arrayContaining(["offsite-missing-root", "offsite-missing-file"]),
+      );
+    });
+
+    // Clean synthetic root is GREEN
+    withTempDir("segment-b-offsite-clean-", (dir) => {
+      seedCleanRoot(dir);
+      const { scanned, violations } = scanOffSiteSources(dir);
+      expect(scanned.length).toBe(8);
+      expect(violations).toEqual([]);
+    });
+
+    // Row 1: reintroduced $49/mo and href="/pricing" in components -> RED
+    withTempDir("segment-b-offsite-row1-", (dir) => {
+      seedCleanRoot(dir);
+      writeFileSync(
+        join(dir, "apps/web-platform/components/billing.tsx"),
+        'export const x = "Solo — $49/mo";\nexport const link = { href: "/pricing" };\n',
+      );
+      const rules = scanOffSiteSources(dir).violations.map((v) => v.rule);
+      expect(rules).toEqual(expect.arrayContaining(["retired-tier-price", "offsite-broken-pricing-link"]));
+    });
+
+    // Row 3: compliant first member + offending second component and second dot-plugin manifest -> RED
+    withTempDir("segment-b-offsite-row3-", (dir) => {
+      seedCleanRoot(dir);
+      writeFileSync(
+        join(dir, "apps/web-platform/components/z-bad.tsx"),
+        'export const tag = "pricing-waitlist";\nexport const desc = "company-as-a-service for your AI organization";\n',
+      );
+      mkdirSync(join(dir, "plugins/soleur/.z-plugin"), { recursive: true });
+      writeFileSync(
+        join(dir, "plugins/soleur/.z-plugin/plugin.json"),
+        '{"name":"soleur","keywords":["company-as-a-service"]}\n',
+      );
+      const byWhere = scanOffSiteSources(dir).violations.map((v) => `${v.where.split(":")[0]}:${v.rule}`);
+      expect(byWhere).toEqual(
+        expect.arrayContaining([
+          "apps/web-platform/components/z-bad.tsx:offsite-pricing-waitlist",
+          "apps/web-platform/components/z-bad.tsx:offsite-caas",
+          "apps/web-platform/components/z-bad.tsx:offsite-ai-organization",
+          "plugins/soleur/.z-plugin/plugin.json:offsite-caas",
+        ]),
+      );
+    });
+
+    // Row 4: manifest CaaS, template AI organization, README retired intro -> RED
+    withTempDir("segment-b-offsite-row4-", (dir) => {
+      seedCleanRoot(dir);
+      writeFileSync(
+        join(dir, "infra/github/soleur-marketplace-manifest.json"),
+        '{"name":"soleur-marketplace","description":"Company-as-a-Service platform"}\n',
+      );
+      writeFileSync(
+        join(dir, "apps/web-platform/supabase/templates/magic-link.html"),
+        "<p>Soleur — your AI organization</p>\n",
+      );
+      writeFileSync(
+        join(dir, "README.md"),
+        "70 agents across engineering, finance, legal, marketing -- compounding.\n",
+      );
+      const byWhere = scanOffSiteSources(dir).violations.map((v) => `${v.where.split(":")[0]}:${v.rule}`);
+      expect(byWhere).toEqual(
+        expect.arrayContaining([
+          "infra/github/soleur-marketplace-manifest.json:offsite-caas",
+          "apps/web-platform/supabase/templates/magic-link.html:offsite-ai-organization",
+          "README.md:offsite-retired-readme-lead",
+        ]),
+      );
+    });
   });
 });

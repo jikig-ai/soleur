@@ -42,7 +42,7 @@
           "fill": "#FFFFFF",
           "textGrowth": "fixed-width",
           "width": 1354,
-          "content": "Build a Billion-Dollar Company. Alone.",
+          "content": "Your AI Engineering Department.",
           "textAlign": "center",
           "fontFamily": "Cormorant Garamond",
           "fontSize": 72,
@@ -65,13 +65,14 @@
           "x": 451,
           "y": 241,
           "name": "Metrics",
-          "fill": "#848484",
+          "fill": "#A3A3A3",
           "textGrowth": "fixed-width",
           "width": 1354,
-          "content": "60+ Agents · 8 Departments · 1 Founder",
+          "content": "AI CTO for SaaS Founders · You Approve Every Change",
           "textAlign": "center",
           "fontFamily": "Inter",
-          "fontSize": 30
+          "fontSize": 30,
+          "fontWeight": "500"
         }
       ]
     }
