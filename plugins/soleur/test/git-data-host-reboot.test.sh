@@ -6,7 +6,7 @@
 # (tests/scripts/test-keyward-enroll-readback.sh). THIS suite pins that the workflow calls it the way its
 # contract assumes, and that the reboot route keeps the shape the rulings fixed:
 #   S  STRUCTURE, from the PARSED workflow (python3 -I + yaml.safe_load, the way GitHub reads it):
-#      workflow_dispatch only; inputs exactly {mode, label, confirm, server_id, since_epoch}; mode a choice of
+#      workflow_dispatch only; inputs exactly {mode, kind, label, confirm, server_id, since_epoch}; mode a choice of
 #      exactly {verify, readback} (C2: no remedy); no force input (PR-D5); environment infra-privileged;
 #      job-level concurrency git-data-state, cancel-in-progress false; permissions contents: read only;
 #      the step list and order; the exact if: of the mode-gated steps (the reboot POST can only run in
@@ -35,7 +35,7 @@ S_RESOLVE="Resolve the git-data server (read-only Hetzner)"
 S_INTERLOCK="Birth-enroll interlock (refuses while the birth enroll may still run)"
 S_REBOOT="Reboot request (the one Hetzner write)"
 S_VERIFY="Verify the reopen row after the reboot"
-S_READBACK="Read back the enroll row (no reboot)"
+S_READBACK="Read back the enroll or reopen row (no reboot)"
 S_SUMMARY="Dispatch summary"
 
 if [[ ! -f "$WF" ]]; then
@@ -65,8 +65,11 @@ on = wf.get("on", wf.get(True)) or {}
 check("S1: triggered by workflow_dispatch ONLY (no push, schedule or call)",
       isinstance(on, dict) and list(on.keys()) == ["workflow_dispatch"], list(on) if isinstance(on, dict) else on)
 inputs = ((on or {}).get("workflow_dispatch") or {}).get("inputs") or {}
-check("S2: inputs are exactly {mode, label, confirm, server_id, since_epoch} (no force: PR-D5)",
-      sorted(inputs) == sorted(["mode", "label", "confirm", "server_id", "since_epoch"]), sorted(inputs))
+check("S2: inputs are exactly {mode, kind, label, confirm, server_id, since_epoch} (no force: PR-D5)",
+      sorted(inputs) == sorted(["mode", "kind", "label", "confirm", "server_id", "since_epoch"]), sorted(inputs))
+kind = inputs.get("kind") or {}
+check("S2b: kind is a choice of exactly [enroll, reopen], default enroll (K2.9)",
+      kind.get("type") == "choice" and kind.get("options") == ["enroll", "reopen"] and kind.get("default") == "enroll", kind)
 mode = inputs.get("mode") or {}
 check("S3: mode is a required choice of exactly [verify, readback] (C2: no remedy)",
       mode.get("type") == "choice" and mode.get("options") == ["verify", "readback"] and mode.get("required") is True, mode)
@@ -134,12 +137,17 @@ check("S24: the verify step anchors the reopen poll on the reboot action's finis
 check("S25: keyward_reopen_verify is called as <prd> <server_id> <finished_epoch> verify 20 30",
       re.search(r'keyward_reopen_verify prd "\$SERVER_ID" "\$FINISHED_EPOCH" verify 20 30', str(vf.get("run"))) is not None, "")
 il = by.get(S_INTERLOCK) or {}
-check("S26: the interlock calls keyward_enroll_row_present prd <server_id> and prints `retry after`",
-      re.search(r'keyward_enroll_row_present prd "\$SERVER_ID"', str(il.get("run"))) is not None
-      and "retry after" in str(il.get("run")) and "1700" in str(il.get("run")), "")
+ilr = str(il.get("run"))
+check("S26: the interlock calls keyward_enroll_row_present prd <server_id> <created-300>, bounds at 4850 s and prints `retry after` (D-5)",
+      re.search(r'keyward_enroll_row_present prd "\$SERVER_ID" "\$\(\(CREATED_EPOCH - 300\)\)"', ilr) is not None
+      and "retry after" in ilr and len(re.findall(r"\b4850\b", ilr)) >= 2 and "1700" not in ilr, "")
+b3 = ilr.find("kw_pre_b3_check"); bnd = ilr.find("(( age >= 4850 ))")
+check("S26b: the interlock sources the preconditions lib and runs kw_pre_b3_check before the age pass (K2.10)",
+      'source "${GITHUB_WORKSPACE:?}/scripts/lib/git-data-keyward-preconditions.sh"' in ilr and 0 <= b3 < bnd, (b3, bnd))
 rd = by.get(S_READBACK) or {}
 check("S27: keyward_enroll_readback is called as <label> <server_id> <since_epoch>",
       re.search(r'keyward_enroll_readback "\$READBACK_LABEL" "\$SERVER_ID" "\$SINCE_EPOCH"', str(rd.get("run"))) is not None, "")
+check("S27b: the readback step binds KIND from inputs.kind", (rd.get("env") or {}).get("KIND") == "${{ inputs.kind }}", rd.get("env"))
 for n in (S_INTERLOCK, S_VERIFY, S_READBACK):
     e = (by.get(n) or {}).get("env") or {}
     check("S28: %s binds DOPPLER_TOKEN (the lib reads Better Stack through doppler run)" % n,
@@ -156,11 +164,12 @@ check("S30: every Hetzner call goes through bc_curl with --proto =https --max-re
 check("S31: no curl call outside bc_curl (a header on argv is readable in /proc)",
       not any(re.search(r"(^|[;&|(\s])curl\s", r, re.M) for _, r in runs), "")
 va = by.get(S_VALIDATE) or {}
-check("S32: the validation step reads only env (MODE, LABEL, CONFIRM_RAW, SERVER_ID_IN, SINCE_IN) and checks GITHUB_REF",
-      sorted((va.get("env") or {})) == sorted(["MODE", "LABEL", "CONFIRM_RAW", "SERVER_ID_IN", "SINCE_IN"])
+check("S32: the validation step reads only env (MODE, KIND, LABEL, CONFIRM_RAW, SERVER_ID_IN, SINCE_IN) and checks GITHUB_REF",
+      sorted((va.get("env") or {})) == sorted(["MODE", "KIND", "LABEL", "CONFIRM_RAW", "SERVER_ID_IN", "SINCE_IN"])
       and "refs/heads/main" in str(va.get("run")) and "REBOOT-GIT-DATA" in str(va.get("run")), sorted(va.get("env") or {}))
-check("S33: checkout does not persist credentials",
-      ((steps[0] if steps else {}).get("with") or {}).get("persist-credentials") is False, "")
+check("S33: checkout does not persist credentials and fetches full history (kw_pre_b3_check ancestry)",
+      ((steps[0] if steps else {}).get("with") or {}).get("persist-credentials") is False
+      and ((steps[0] if steps else {}).get("with") or {}).get("fetch-depth") == 0, "")
 for r in rows: print(r)
 PY
 while IFS=$'\t' read -r st name detail; do
@@ -198,7 +207,7 @@ bc_curl() {
   case "$method $url" in
     "GET https://api.hetzner.cloud/v1/servers?name=soleur-git-data") body="$STUB_SERVERS"; code="${STUB_SERVERS_CODE:-200}" ;;
     "GET https://api.hetzner.cloud/v1/servers/"[0-9]*"/actions/"[0-9]*) body="$STUB_ACTION"; code=200 ;;
-    "GET https://api.hetzner.cloud/v1/servers/"[0-9]*) body="$STUB_SERVER"; code=200 ;;
+    "GET https://api.hetzner.cloud/v1/servers/"[0-9]*) body="$STUB_SERVER"; code="${STUB_SERVER_CODE:-200}" ;;
     "POST https://api.hetzner.cloud/v1/servers/"[0-9]*"/actions/reboot") body="$STUB_POST"; code="${STUB_POST_CODE:-201}" ;;
   esac
   [[ -n "$out" ]] && printf '%s' "$body" > "$out"
@@ -208,7 +217,18 @@ SH
 cat > "$WS/scripts/lib/keyward-enroll-readback.sh" <<'SH'
 keyward_enroll_row_present() { printf 'row_present %s\n' "$*" >> "$STUB_LOG"; return "${STUB_ROW_RC:-0}"; }
 keyward_reopen_verify() { printf 'reopen_verify %s\n' "$*" >> "$STUB_LOG"; echo "unlock_path=keyward reason=opened unlock_ms=2100"; return "${STUB_VERIFY_RC:-0}"; }
-keyward_enroll_readback() { printf 'readback %s\n' "$*" >> "$STUB_LOG"; return "${STUB_READBACK_RC:-0}"; }
+keyward_enroll_readback() {
+  printf 'readback %s\n' "$*" >> "$STUB_LOG"
+  case "${STUB_READBACK_OUT:-ack}" in
+    ack) echo "  pass show keyward/age-identity | bun apps/keyward/bin/keyward-admin.ts ack-recovery --label $1 --expect-r-sha256 x" ;;
+    fail) echo "::error title=keyward enroll failed::class=transport reason=window_closed op=enroll rc=12" ;;
+    none) echo "::warning title=keyward enroll readback::no keyward enroll row from server_id=$2" ;;
+  esac
+  return "${STUB_READBACK_RC:-0}"
+}
+SH
+cat > "$WS/scripts/lib/git-data-keyward-preconditions.sh" <<'SH'
+kw_pre_b3_check() { printf 'b3_check\n' >> "$STUB_LOG"; [[ "${STUB_B3_RC:-0}" == 0 ]] || echo "verdict=b3_absent"; return "${STUB_B3_RC:-0}"; }
 SH
 
 for s in VALIDATE RESOLVE INTERLOCK REBOOT VERIFY READBACK; do
@@ -226,19 +246,22 @@ run_body() {
 expect_rc() { if [[ "$RC" == "$2" ]]; then ok "$1"; else bad "$1" "rc=$RC out=$(printf '%s' "$OUT" | tail -c 300)"; fi; }
 expect_out() { if grep -qF -- "$2" <<<"$OUT"; then ok "$1"; else bad "$1" "missing '$2' in: $(printf '%s' "$OUT" | tail -c 300)"; fi; }
 
-V=(MODE=verify LABEL=prd CONFIRM_RAW=REBOOT-GIT-DATA SERVER_ID_IN= SINCE_IN=)
+V=(MODE=verify KIND=enroll LABEL=prd CONFIRM_RAW=REBOOT-GIT-DATA SERVER_ID_IN= SINCE_IN=)
 run_body VALIDATE "${V[@]}";                                   expect_rc "R1: verify + prd + REBOOT-GIT-DATA on main passes validation" 0
 run_body VALIDATE "${V[@]}" GITHUB_REF=refs/heads/feature;    expect_rc "R2: a non-main ref is a RED refusal" 1
 expect_out "R2b: the refusal names refs/heads/main" "refs/heads/main"
-run_body VALIDATE MODE=verify LABEL=prd CONFIRM_RAW=reboot-git-data SERVER_ID_IN= SINCE_IN=; expect_rc "R3: verify with a wrong confirm word refuses" 1
-run_body VALIDATE MODE=readback LABEL=prd CONFIRM_RAW= SERVER_ID_IN= SINCE_IN=; expect_rc "R4: readback needs no confirm word" 0
-run_body VALIDATE MODE=verify LABEL=rehearsal CONFIRM_RAW=REBOOT-GIT-DATA SERVER_ID_IN=123 SINCE_IN=; expect_rc "R5: verify refuses label rehearsal (verify reboots prd only)" 1
-run_body VALIDATE MODE=remedy LABEL=prd CONFIRM_RAW=REBOOT-GIT-DATA SERVER_ID_IN= SINCE_IN=; expect_rc "R6: an unknown mode (remedy) refuses" 1
-run_body VALIDATE MODE=readback LABEL=rehearsal CONFIRM_RAW= SERVER_ID_IN= SINCE_IN=; expect_rc "R7: readback for rehearsal without server_id refuses" 1
-run_body VALIDATE MODE=readback LABEL=rehearsal CONFIRM_RAW= SERVER_ID_IN='12;id' SINCE_IN=; expect_rc "R8: a non-numeric server_id refuses" 1
-run_body VALIDATE MODE=readback LABEL=prd CONFIRM_RAW= SERVER_ID_IN= SINCE_IN=17000; expect_rc "R9: a malformed since_epoch refuses" 1
-run_body VALIDATE MODE=readback LABEL=rehearsal CONFIRM_RAW= SERVER_ID_IN=4242 SINCE_IN=1765000000; expect_rc "R10: readback rehearsal with id and since passes" 0
-run_body VALIDATE MODE=verify LABEL=prd CONFIRM_RAW=REBOOT-GIT-DATA SERVER_ID_IN= SINCE_IN=1765000000; expect_rc "R11: since_epoch with verify refuses (the verify anchor is the action's finished time)" 1
+run_body VALIDATE MODE=verify KIND=enroll LABEL=prd CONFIRM_RAW=reboot-git-data SERVER_ID_IN= SINCE_IN=; expect_rc "R3: verify with a wrong confirm word refuses" 1
+run_body VALIDATE MODE=readback KIND=enroll LABEL=prd CONFIRM_RAW= SERVER_ID_IN= SINCE_IN=; expect_rc "R4: readback needs no confirm word" 0
+run_body VALIDATE MODE=verify KIND=enroll LABEL=rehearsal CONFIRM_RAW=REBOOT-GIT-DATA SERVER_ID_IN=123 SINCE_IN=; expect_rc "R5: verify refuses label rehearsal (verify reboots prd only)" 1
+run_body VALIDATE MODE=remedy KIND=enroll LABEL=prd CONFIRM_RAW=REBOOT-GIT-DATA SERVER_ID_IN= SINCE_IN=; expect_rc "R6: an unknown mode (remedy) refuses" 1
+run_body VALIDATE MODE=readback KIND=enroll LABEL=rehearsal CONFIRM_RAW= SERVER_ID_IN= SINCE_IN=; expect_rc "R7: readback for rehearsal without server_id refuses" 1
+run_body VALIDATE MODE=readback KIND=enroll LABEL=rehearsal CONFIRM_RAW= SERVER_ID_IN='12;id' SINCE_IN=; expect_rc "R8: a non-numeric server_id refuses" 1
+run_body VALIDATE MODE=readback KIND=enroll LABEL=prd CONFIRM_RAW= SERVER_ID_IN= SINCE_IN=17000; expect_rc "R9: a malformed since_epoch refuses" 1
+run_body VALIDATE MODE=readback KIND=enroll LABEL=rehearsal CONFIRM_RAW= SERVER_ID_IN=4242 SINCE_IN=1765000000; expect_rc "R10: readback rehearsal with id and since passes" 0
+run_body VALIDATE MODE=verify KIND=enroll LABEL=prd CONFIRM_RAW=REBOOT-GIT-DATA SERVER_ID_IN= SINCE_IN=1765000000; expect_rc "R11: since_epoch with verify refuses (the verify anchor is the action's finished time)" 1
+run_body VALIDATE MODE=verify KIND=reopen LABEL=prd CONFIRM_RAW=REBOOT-GIT-DATA SERVER_ID_IN= SINCE_IN=; expect_rc "R11b: kind=reopen with verify refuses (kind is readback-only)" 1
+run_body VALIDATE MODE=readback KIND=reopen LABEL=prd CONFIRM_RAW= SERVER_ID_IN= SINCE_IN=; expect_rc "R11c: readback kind=reopen passes" 0
+run_body VALIDATE MODE=readback KIND=remedy LABEL=prd CONFIRM_RAW= SERVER_ID_IN= SINCE_IN=; expect_rc "R11d: an unknown kind refuses" 1
 
 # Resolve
 ONE='{"servers":[{"id":4242,"name":"soleur-git-data","created":"2026-12-01T10:00:00+00:00"}]}'
@@ -262,19 +285,27 @@ if grep -qx "id=777" "$T/out" && grep -qx "since=1765000000" "$T/out"; then ok "
 run_body RESOLVE HCLOUD_TOKEN=tok-abc MODE=readback LABEL=rehearsal SERVER_ID_IN=777 SINCE_IN= \
   STUB_SERVER='{"server":{"id":777,"name":"soleur-git-data","created":"2026-12-01T10:00:00+00:00"}}'
 expect_rc "R23: a rehearsal readback whose id names the PRODUCTION host refuses" 1
+run_body RESOLVE HCLOUD_TOKEN=tok-abc MODE=readback LABEL=rehearsal SERVER_ID_IN=777 SINCE_IN=1765000000 STUB_SERVER='{}' STUB_SERVER_CODE=404
+expect_rc "R23b: a torn-down rehearsal host (404) with since_epoch still resolves (K2.4)" 0
+if grep -qx "id=777" "$T/out" && grep -qx "since=1765000000" "$T/out"; then ok "R23c: the 404 path publishes the given id and since"; else bad "R23c" "$(cat "$T/out")"; fi
+run_body RESOLVE HCLOUD_TOKEN=tok-abc MODE=readback LABEL=rehearsal SERVER_ID_IN=777 SINCE_IN= STUB_SERVER='{}' STUB_SERVER_CODE=404
+expect_rc "R23d: a 404 without since_epoch refuses" 1
 
-# Interlock (S10 as amended by C3; PR-D5: no force, a retry-after time)
+# Interlock (S10 as amended by C3 and D-5; PR-D5: no force, a retry-after time)
 NOW=$(date -u +%s)
-YOUNG=$((NOW - 300)); OLD=$((NOW - 1800))
+YOUNG=$((NOW - 300)); MID=$((NOW - 1800)); OLD=$((NOW - 4900))
 I=(SERVER_ID=4242 DOPPLER_TOKEN=dp)
-run_body INTERLOCK "${I[@]}" CREATED_EPOCH="$YOUNG" STUB_ROW_RC=1; expect_rc "R24: birth < 1700 s and no enroll row refuses" 1
-expect_out "R24b: the refusal prints retry after <UTC>" "retry after $(date -u -d "@$((YOUNG + 1700))" +'%Y-%m-%d %H:%M:%S UTC')"
-run_body INTERLOCK "${I[@]}" CREATED_EPOCH="$YOUNG" STUB_ROW_RC=2; expect_rc "R25: birth < 1700 s and an UNREADABLE enroll read refuses (fail closed)" 1
+run_body INTERLOCK "${I[@]}" CREATED_EPOCH="$YOUNG" STUB_ROW_RC=1; expect_rc "R24: birth < 4850 s and no enroll row refuses" 1
+expect_out "R24b: the refusal prints retry after <UTC> (created + 4850)" "retry after $(date -u -d "@$((YOUNG + 4850))" +'%Y-%m-%d %H:%M:%S UTC')"
+run_body INTERLOCK "${I[@]}" CREATED_EPOCH="$MID" STUB_ROW_RC=1; expect_rc "R24c: a 1800-s-old birth with no enroll row still refuses (D-5: the enroll clock starts late)" 1
+run_body INTERLOCK "${I[@]}" CREATED_EPOCH="$YOUNG" STUB_ROW_RC=2; expect_rc "R25: birth < 4850 s and an UNREADABLE enroll read refuses (fail closed)" 1
 expect_out "R25b: the unreadable refusal also prints retry after" "retry after"
-run_body INTERLOCK "${I[@]}" CREATED_EPOCH="$YOUNG" STUB_ROW_RC=0; expect_rc "R26: birth < 1700 s with an enroll row passes" 0
-if grep -qx 'row_present prd 4242' "$T/log"; then ok "R27: the row read is keyward_enroll_row_present prd <id>"; else bad "R27" "$(cat "$T/log")"; fi
-run_body INTERLOCK "${I[@]}" CREATED_EPOCH="$OLD" STUB_ROW_RC=1; expect_rc "R28: birth >= 1700 s passes without reading" 0
+run_body INTERLOCK "${I[@]}" CREATED_EPOCH="$YOUNG" STUB_ROW_RC=0; expect_rc "R26: birth < 4850 s with an enroll row passes" 0
+if grep -qx "row_present prd 4242 $((YOUNG - 300))" "$T/log"; then ok "R27: the row read is keyward_enroll_row_present prd <id> <created-300>"; else bad "R27" "$(cat "$T/log")"; fi
+run_body INTERLOCK "${I[@]}" CREATED_EPOCH="$OLD" STUB_ROW_RC=1; expect_rc "R28: birth >= 4850 s passes without reading" 0
 if ! grep -q row_present "$T/log"; then ok "R29: an old birth reads nothing"; else bad "R29" "$(cat "$T/log")"; fi
+run_body INTERLOCK "${I[@]}" CREATED_EPOCH="$OLD" STUB_B3_RC=1; expect_rc "R29b: B-3 not live refuses before any reboot (K2.10)" 1
+if grep -qx b3_check "$T/log" && ! grep -q row_present "$T/log"; then ok "R29c: the B-3 refusal reads no enroll row"; else bad "R29c" "$(cat "$T/log")"; fi
 run_body INTERLOCK "${I[@]}" CREATED_EPOCH=garbage STUB_ROW_RC=0; expect_rc "R30: a malformed created_epoch refuses" 1
 
 # Reboot (the one write)
@@ -303,9 +334,17 @@ expect_out "R41: the reopen fields are printed" "unlock_path=keyward"
 run_body VERIFY SERVER_ID=4242 FINISHED_EPOCH="$FIN_E" DOPPLER_TOKEN=dp STUB_VERIFY_RC=1; expect_rc "R42: verify red when the lib returns 1" 1
 run_body VERIFY SERVER_ID=4242 FINISHED_EPOCH="$FIN_E" DOPPLER_TOKEN=dp STUB_VERIFY_RC=2; expect_rc "R43: verify red (rc 2) when the lib could not read" 2
 run_body VERIFY SERVER_ID=4242 FINISHED_EPOCH= DOPPLER_TOKEN=dp; expect_rc "R44: verify refuses without a finished time" 1
-run_body READBACK READBACK_LABEL=rehearsal SERVER_ID=777 SINCE_EPOCH=1765000000 DOPPLER_TOKEN=dp; expect_rc "R45: readback exits 0" 0
+RB=(KIND=enroll SINCE_EPOCH=1765000000 DOPPLER_TOKEN=dp)
+run_body READBACK "${RB[@]}" READBACK_LABEL=rehearsal SERVER_ID=777; expect_rc "R45: readback exits 0 when the ack line printed" 0
 if grep -qx 'readback rehearsal 777 1765000000' "$T/log"; then ok "R46: keyward_enroll_readback <label> <id> <since>"; else bad "R46" "$(cat "$T/log")"; fi
-run_body READBACK READBACK_LABEL=prd SERVER_ID=4242 SINCE_EPOCH=1765000000 DOPPLER_TOKEN=dp STUB_READBACK_RC=2; expect_rc "R47: readback red only on the lib's bad-args rc 2" 2
+expect_out "R46b: the ack line reaches the step log" "ack-recovery --label rehearsal"
+run_body READBACK "${RB[@]}" READBACK_LABEL=prd SERVER_ID=4242 STUB_READBACK_RC=2; expect_rc "R47: readback red on the lib's bad-args rc 2" 1
+for o in fail none; do
+  run_body READBACK "${RB[@]}" READBACK_LABEL=prd SERVER_ID=4242 STUB_READBACK_OUT=$o; expect_rc "R47b: readback is red without an ack line ($o) (K2.3)" 1
+done
+run_body READBACK KIND=reopen SINCE_EPOCH=1765000000 DOPPLER_TOKEN=dp READBACK_LABEL=prd SERVER_ID=4242; expect_rc "R48: kind=reopen exits the verify rc" 0
+if grep -qx 'reopen_verify prd 4242 1765000000 any 20 30' "$T/log" && ! grep -q '^readback ' "$T/log"; then ok "R48b: kind=reopen calls keyward_reopen_verify <label> <id> <since> any 20 30 (K2.9)"; else bad "R48b" "$(cat "$T/log")"; fi
+run_body READBACK KIND=reopen SINCE_EPOCH=1765000000 DOPPLER_TOKEN=dp READBACK_LABEL=prd SERVER_ID=4242 STUB_VERIFY_RC=1; expect_rc "R48c: kind=reopen is red when the read is" 1
 
 printf '\n=== git-data-host-reboot: %d passed, %d failed ===\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]

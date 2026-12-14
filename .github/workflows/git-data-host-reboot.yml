@@ -3,18 +3,18 @@
 # Plan: knowledge-base/project/plans/2026-12-14-feat-keyward-b2-wire-keyward-host-into-git-data-plan.md §5b.
 # Rulings (decision-challenges.md): C2 (modes verify and readback only; repair is a window plus a replace),
 # PR-D3 (readback re-runs the enroll readback without a reboot), PR-D5 (no force override; the refusal
-# prints a retry-after time), S10 as amended by C3 (refuse while the birth enroll may still run).
+# prints a retry-after time), S10 as amended by C3 and D-5 (refuse while the birth enroll may still run).
 #
 # mode=verify  (operator act O6, inside the O5 maintenance slot; confirm word REBOOT-GIT-DATA; prd only)
-#   Resolves soleur-git-data read-only, refuses while the server's birth is under 1,700 s old (the birth
-#   enroll's RuntimeMaxSec) and no keyward_enroll_ok/keyward_enroll row for that server exists (an
-#   unreadable read refuses too), then makes ONE Hetzner soft-reboot POST, waits for the action, and polls
+#   Resolves soleur-git-data read-only, refuses unless B-3 is live (kw_pre_b3_check), refuses while the
+#   server's birth is under 4,850 s old (D-5) and no keyward_enroll_ok/keyward_enroll row for that server
+#   exists (an unreadable read refuses too), then makes ONE Hetzner soft-reboot POST, waits for the action, and polls
 #   Better Stack for the reopen row (luks_reopen_ok / luks_reopen_fallback) from that server after the
 #   action's finished time. Green only with unlock_path=keyward. Reopen-after-reboot is the property under
 #   test (the reopen unit runs only on a non-birth boot), so a replace cannot prove it.
 # mode=readback  (no confirm word; reboots nothing)
-#   Re-runs scripts/lib/keyward-enroll-readback.sh for a label and server, printing the exact ack-recovery
-#   line and the ack deadline. Use it when the replace job's readback timed out.
+#   kind=enroll: re-runs the enroll readback, printing the exact ack-recovery line and the ack deadline; red
+#   unless that line printed. kind=reopen: prints the newest reopen row (any unlock path) without a reboot.
 #
 # Every Better Stack read is scripts/lib/keyward-enroll-readback.sh (field-scoped SQL; its suite is
 # tests/scripts/test-keyward-enroll-readback.sh). This workflow is pinned by
@@ -32,6 +32,14 @@ on:
         options:
           - verify
           - readback
+      kind:
+        description: "mode=readback only: enroll (the ack-recovery line) or reopen (the newest reopen row)."
+        required: false
+        default: enroll
+        type: choice
+        options:
+          - enroll
+          - reopen
       label:
         description: "keyward label. verify is prd only; readback takes prd or rehearsal."
         required: false
@@ -45,7 +53,7 @@ on:
         required: false
         type: string
       server_id:
-        description: "Hetzner server id. Optional for prd (must match the live soleur-git-data); required for readback with label rehearsal."
+        description: "Hetzner server id. Optional for prd (must match the live soleur-git-data); required for readback with label rehearsal (a torn-down one needs since_epoch)."
         required: false
         type: string
       since_epoch:
@@ -68,7 +76,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
-    # Worst case, verify: loader ~3 min + server read 1 + interlock read 1 (45 s cap) + action wait 5
+    # Worst case, verify: loader ~3 min + server read 1 + B-3 and interlock reads 1 + action wait 5
     # (60 x 5 s) + reopen poll 25 (20 reads x 30 s, each read capped at 45 s: 20 x (30 + 45) = 1,500 s,
     # which covers the reboot, the reopen unit's TimeoutStartSec=430 (A2) and one emission) = 35, + 5 slack.
     timeout-minutes: 40
@@ -76,6 +84,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # kw_pre_b3_check proves /health's build_sha is an ancestor of origin/main
 
       # No terraform runs here, so no doppler-token-tf opt-in (census G8c/G8d). The loader exports HCLOUD_TOKEN.
       - name: Load infra credentials (tiered)
@@ -91,6 +100,7 @@ jobs:
       - name: Validate dispatch inputs (main-only, mode, label, confirm word, ids)
         env:
           MODE: ${{ inputs.mode }}
+          KIND: ${{ inputs.kind }}
           LABEL: ${{ inputs.label }}
           CONFIRM_RAW: ${{ inputs.confirm }}
           SERVER_ID_IN: ${{ inputs.server_id }}
@@ -101,17 +111,19 @@ jobs:
           [[ "${GITHUB_REF:-}" == refs/heads/main ]] || fail "this workflow runs only from refs/heads/main (this run is on another ref). Nothing was read or rebooted."
           case "$MODE" in verify|readback) ;; *) fail "mode must be verify or readback." ;; esac
           case "$LABEL" in prd|rehearsal) ;; *) fail "label must be prd or rehearsal." ;; esac
+          case "$KIND" in enroll|reopen) ;; *) fail "kind must be enroll or reopen." ;; esac
           if [[ "$MODE" == verify ]]; then
             [[ "$LABEL" == prd ]] || fail "mode=verify reboots the production git-data host only: label must be prd (use mode=readback for a rehearsal label)."
             [[ "$CONFIRM_RAW" == REBOOT-GIT-DATA ]] || fail "mode=verify needs confirm exactly REBOOT-GIT-DATA. It is a typo-guard, not the authorization."
             [[ -z "$SINCE_IN" ]] || fail "since_epoch applies to mode=readback only: verify reads rows after the reboot action's finished time."
+            [[ "$KIND" == enroll ]] || fail "kind applies to mode=readback only (kind=reopen reads the last reopen without a reboot)."
           fi
           if [[ -n "$SERVER_ID_IN" && ! "$SERVER_ID_IN" =~ ^[0-9]{1,12}$ ]]; then fail "server_id must be digits only."; fi
           if [[ "$MODE" == readback && "$LABEL" == rehearsal && -z "$SERVER_ID_IN" ]]; then
             fail "readback for label rehearsal needs server_id (the rehearsal host's Hetzner id, printed by the rehearsal run)."
           fi
           if [[ -n "$SINCE_IN" && ! "$SINCE_IN" =~ ^[1-9][0-9]{9}$ ]]; then fail "since_epoch must be a 10-digit epoch."; fi
-          echo "dispatch validated: mode=${MODE} label=${LABEL}"
+          echo "dispatch validated: mode=${MODE} kind=${KIND} label=${LABEL}"
 
       - name: Resolve the git-data server (read-only Hetzner)
         id: server
@@ -138,6 +150,11 @@ jobs:
           else
             code="$(bc_curl git-data-host-reboot 'Authorization:Bearer :HCLOUD_TOKEN' -- -sS --proto =https --max-redirs 0 --connect-timeout 5 --max-time 20 \
                       -o "$f" -w '%{http_code}' "https://api.hetzner.cloud/v1/servers/${SERVER_ID_IN}")" || code=000
+            # A torn-down rehearsal host (teardown always destroys it): its rows stay readable by id after since_epoch.
+            if [[ "$code" == 404 && -n "$SINCE_IN" ]]; then
+              printf 'id=%s\ncreated_epoch=\nsince=%s\n' "$SERVER_ID_IN" "$SINCE_IN" >> "$GITHUB_OUTPUT"
+              echo "server ${SERVER_ID_IN} no longer exists; reading its label ${LABEL} rows after ${SINCE_IN}."; exit 0
+            fi
             [[ "$code" == 200 ]] || fail "the Hetzner lookup of server ${SERVER_ID_IN} answered HTTP ${code}."
             jq -e '(.server.name | type) == "string" and (.server.name | startswith("soleur-git-data-rehearsal-"))' "$f" >/dev/null 2>&1 \
               || fail "server ${SERVER_ID_IN} is not a rehearsal host (its name does not start soleur-git-data-rehearsal-)."
@@ -152,27 +169,31 @@ jobs:
           printf 'id=%s\ncreated_epoch=%s\nsince=%s\n' "$id" "$created_epoch" "$since" >> "$GITHUB_OUTPUT"
           echo "server ${id} (label ${LABEL}), created ${created} (epoch ${created_epoch}), mode ${MODE}"
 
-      # S10 as amended by C3, PR-D5: no override. A wedged host goes to the replace route instead.
+      # S10 as amended by C3 and D-5, PR-D5: no override. A wedged host goes to the replace route instead.
+      # B-3 must be live first (kw_pre_b3_check). 4850 = birth poll 610 + reopen ladder 2450 + RuntimeMaxSec 1700 + 90 (D-5).
       - name: Birth-enroll interlock (refuses while the birth enroll may still run)
         if: inputs.mode == 'verify'
         env:
           SERVER_ID: ${{ steps.server.outputs.id }}
           CREATED_EPOCH: ${{ steps.server.outputs.created_epoch }}
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}
         run: |
           set -euo pipefail
           fail() { echo "::error title=git-data-host-reboot::$1"; exit 1; }
           [[ "$SERVER_ID" =~ ^[0-9]{1,12}$ && "$CREATED_EPOCH" =~ ^[1-9][0-9]{9}$ ]] || fail "the server id or created epoch from the resolve step is malformed. Nothing was rebooted."
+          source "${GITHUB_WORKSPACE:?}/scripts/lib/git-data-keyward-preconditions.sh" || fail "scripts/lib/git-data-keyward-preconditions.sh could not be loaded. Nothing was rebooted."
+          kw_pre_b3_check || fail "B-3 is not proven live (verdict above), so a reboot would take git-data down with no web degrade. Nothing was rebooted."
           now="$(date -u +%s)"; age=$((now - CREATED_EPOCH))
-          retry_at="$(date -u -d "@$((CREATED_EPOCH + 1700))" +'%Y-%m-%d %H:%M:%S UTC')"
-          if (( age >= 1700 )); then echo "birth is ${age} s old (>= 1700 s, the birth enroll's RuntimeMaxSec): no enroll can still be running."; exit 0; fi
+          retry_at="$(date -u -d "@$((CREATED_EPOCH + 4850))" +'%Y-%m-%d %H:%M:%S UTC')"
+          if (( age >= 4850 )); then echo "birth is ${age} s old (>= 4850 s): no birth enroll can still be running."; exit 0; fi
           source "${GITHUB_WORKSPACE:?}/scripts/lib/keyward-enroll-readback.sh" || fail "scripts/lib/keyward-enroll-readback.sh could not be loaded. Nothing was rebooted. retry after ${retry_at}"
           rc=0
-          keyward_enroll_row_present prd "$SERVER_ID" || rc=$?
+          keyward_enroll_row_present prd "$SERVER_ID" "$((CREATED_EPOCH - 300))" || rc=$?
           case "$rc" in
             0) echo "an enroll row for server ${SERVER_ID} exists: the birth enroll has finished." ;;
-            1) fail "server ${SERVER_ID} was born ${age} s ago (< 1700 s) and no keyward_enroll_ok/keyward_enroll row for it exists yet: the birth enroll may still be running, and a reboot now can strand an untracked keyslot (S10). Nothing was rebooted. retry after ${retry_at}" ;;
-            *) fail "server ${SERVER_ID} was born ${age} s ago (< 1700 s) and the enroll-row read failed (rc=${rc}), so whether the birth enroll finished is unknown: refusing (fail closed). Nothing was rebooted. retry after ${retry_at}" ;;
+            1) fail "server ${SERVER_ID} was born ${age} s ago (< 4850 s) and no keyward_enroll_ok/keyward_enroll row for it exists yet: the birth enroll may still be running, and a reboot now can strand an untracked keyslot (S10). Nothing was rebooted. retry after ${retry_at}" ;;
+            *) fail "server ${SERVER_ID} was born ${age} s ago (< 4850 s) and the enroll-row read failed (rc=${rc}), so whether the birth enroll finished is unknown: refusing (fail closed). Nothing was rebooted. retry after ${retry_at}" ;;
           esac
 
       # The ONLY Hetzner write in this workflow: ONE soft-reboot POST, no retry.
@@ -232,16 +253,17 @@ jobs:
           keyward_reopen_verify prd "$SERVER_ID" "$FINISHED_EPOCH" verify 20 30 || rc=$?
           case "$rc" in
             0) echo "verified: server ${SERVER_ID} reopened its LUKS volume through keyward after the reboot." ;;
-            1) echo "::error title=git-data-host-reboot::no luks_reopen_ok unlock_path=keyward row from server ${SERVER_ID} after the reboot (a Doppler fallback, no row, or an invalid row). The host may still be serving through Doppler; read Sentry stage luks_reopen_fallback for the class." ;;
+            1) echo "::error title=git-data-host-reboot::no luks_reopen_ok unlock_path=keyward row from server ${SERVER_ID} after the reboot (a Doppler fallback, no row, or an invalid row). The host may still be serving through Doppler; the row's fallback_class and fallback_reason are printed above." ;;
             *) echo "::error title=git-data-host-reboot::the reopen-row read failed (rc=${rc}): the reboot is UNVERIFIED, not failed. Re-run with mode=readback after fixing the read path; do not reboot again to get a reading." ;;
           esac
           exit "$rc"
 
-      - name: Read back the enroll row (no reboot)
+      - name: Read back the enroll or reopen row (no reboot)
         if: inputs.mode == 'readback'
         timeout-minutes: 27
         env:
           READBACK_LABEL: ${{ inputs.label }}
+          KIND: ${{ inputs.kind }}
           SERVER_ID: ${{ steps.server.outputs.id }}
           SINCE_EPOCH: ${{ steps.server.outputs.since }}
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
@@ -249,8 +271,16 @@ jobs:
           set -euo pipefail
           source "${GITHUB_WORKSPACE:?}/scripts/lib/keyward-enroll-readback.sh" || { echo "::error title=git-data-host-reboot::scripts/lib/keyward-enroll-readback.sh could not be loaded."; exit 1; }
           rc=0
-          keyward_enroll_readback "$READBACK_LABEL" "$SERVER_ID" "$SINCE_EPOCH" || rc=$?
-          exit "$rc"
+          if [[ "$KIND" == reopen ]]; then
+            keyward_reopen_verify "$READBACK_LABEL" "$SERVER_ID" "$SINCE_EPOCH" any 20 30 || rc=$?
+            exit "$rc"
+          fi
+          out="$(keyward_enroll_readback "$READBACK_LABEL" "$SERVER_ID" "$SINCE_EPOCH" 2>&1)" || rc=$?
+          printf '%s\n' "$out"
+          # Green only when the ack-recovery line printed: a failure row, a refusal or no row is red.
+          if [[ "$rc" -ne 0 ]] || ! grep -qF 'ack-recovery --label' <<<"$out"; then
+            echo "::error title=git-data-host-reboot::no ack-recovery line was printed (rc=${rc}); the reason is above."; exit 1
+          fi
 
       - name: Dispatch summary
         if: always()

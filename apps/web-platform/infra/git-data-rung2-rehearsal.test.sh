@@ -2774,8 +2774,8 @@ rp = next((s for s in steps if s.get("id") == "reboot_probe"), {})
 m = re.search(r'deadline=\$\(\( SECONDS \+ ([0-9]+) \* 60 \)\)', str(rp.get("run", "")))
 print("REBOOT_DEADLINE_MIN=%s" % (m.group(1) if m else ""))
 w2 = next((s for s in steps if s.get("id") == "kw_window2"), {})
-m = re.search(r'deadline=\$\(\( SECONDS \+ ([0-9]+) \* 60 \)\)', str(w2.get("run", "")))
-print("W2_DEADLINE_MIN=%s" % (m.group(1) if m else ""))
+m = re.search(r'keyward_enroll_readback rehearsal "\$sid" "\$RUNG2_REPLACE_SINCE_EPOCH" ([0-9]+) ([0-9]+) ', str(w2.get("run", "")))
+print("W2_DEADLINE_MIN=%s" % (int(m.group(1)) * int(m.group(2)) / 60 if m else ""))
 KWPY
 )" || _kw_meta=""
 _kwm() { printf '%s\n' "$_kw_meta" | sed -n "s/^$1=//p" | sed -n '1p'; }
@@ -2845,14 +2845,16 @@ else
   fail "keyward: kw_assets does not call kw_pre_assets_check from the preconditions lib" "$_kw_ab"
 fi
 cases=$((cases + 1))
-if grep -qF "bun apps/keyward/bin/keyward-admin.ts window --label rehearsal --minutes 30 --no-pin --expect-kek --discard-unacked-recovery" <<<"$(_kw_body kw_window2_cmd)"; then
-  pass "keyward: the replace arm prints the exact second-window command (--minutes 30, --expect-kek, --discard-unacked-recovery)"
+_kw_w2c="$(_kw_body kw_window2_cmd)"
+if grep -qxF "cmd='bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin'" <<<"$_kw_w2c" && grep -qF 'then run the window line it prints' <<<"$_kw_w2c" \
+   && ! grep -qE -- '--expect-kek|--discard-unacked-recovery|keyward-admin\.ts window' <<<"$_kw_w2c"; then
+  pass "keyward: the replace arm prints the window-line helper and 'then run the window line it prints', never fixed window flags (D-3)"
 else
-  fail "keyward: kw_window2_cmd does not print the exact second-window command"
+  fail "keyward: kw_window2_cmd does not print the keyward-window-line.ts helper (D-3)" "$_kw_w2c"
 fi
 cases=$((cases + 1))
-if [[ "$(_kwm W2_DEADLINE_MIN)" == 30 ]]; then
-  pass "keyward: the second-window wait is bounded at exactly 30 min (S11)"
+if [[ "$(_kwm W2_DEADLINE_MIN)" == 30.0 ]]; then
+  pass "keyward: the second-window wait is bounded at exactly 30 min of polls x interval (S11)"
 else
   fail "keyward: the second-window wait deadline is '$(_kwm W2_DEADLINE_MIN)' min, expected 30"
 fi
@@ -2880,9 +2882,11 @@ keyward_enroll_readback() {
   printf 'readback %s\n' "$*" >> "$STUB_DIR/calls"
   case "${STUB_RB:-ok}" in
     ok) printf 'host_key_fp=SHA256:fixture kek_version=1 keyslots=3\n'
-        printf 'pass show keyward/age-identity | bun apps/keyward/bin/keyward-admin.ts ack-recovery --label %s --expect-r-sha256 %s --expect-age-r-sha256 %s\n' "$1" "$(printf 'a%.0s' $(seq 64))" "$(printf 'b%.0s' $(seq 64))"
+        printf 'pass show keyward/age-identity | bun apps/keyward/bin/keyward-admin.ts ack-recovery --label %s --expect-r-sha256 %s --expect-age-r-sha256 %s\n' "$1" "$(printf 'a%.0s' $(seq 64))" "$(printf 'b%.0s' $(seq 64))" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
         printf 'ack deadline: 2026-12-15T12:00:00Z\n' ;;
     err) printf '::error title=keyward enroll failed::class=terminal reason=no_window op=enroll rc=19\n' ;;
+    none) printf '::warning title=keyward enroll readback::no keyward enroll row from server_id=%s (label=%s) within %s reads (last class=none).\n' "$2" "$1" "$4" ;;
+    unread) printf '::warning title=keyward enroll readback::no keyward enroll row from server_id=%s (label=%s) within %s reads (last class=timeout).\n' "$2" "$1" "$4" ;;
   esac
   return 0
 }
@@ -2890,6 +2894,7 @@ keyward_reopen_verify() {
   printf 'reopen %s\n' "$*" >> "$STUB_DIR/calls"
   case "${STUB_RV:-ok}" in
     ok) printf 'unlock_path=keyward reason=opened unlock_ms=1234\n'; return 0 ;;
+    noms) printf 'unlock_path=keyward reason=opened\n'; return 0 ;;
     *) printf 'unlock_path=doppler reason=local_not_enrolled unlock_ms=0\n'; return 1 ;;
   esac
 }
@@ -2968,6 +2973,19 @@ if [[ -z "$_kw_b10_bad" ]]; then
 else
   fail "B10: did not fail closed:${_kw_b10_bad}"
 fi
+# K10b (K4.8) — the absent and stale remedies say a dispatched run does not count and name the enable.
+_kw_b10r=""
+for _m in "success@${_kw_now49}" "empty"; do
+  _r="$(_kw_run kw_watch TEARDOWN_ONLY=false "STUB_GH=${_m}")"; _o="$(_kw_od "$_r")"
+  { grep -qF 'remedy: ' "$_o/stdout" && grep -qF 'a workflow_dispatch run does not count' "$_o/stdout" \
+      && grep -qF 'gh workflow enable scheduled-keyward-host-watch.yml' "$_o/stdout" && grep -qF 'scheduled run to succeed' "$_o/stdout"; } || _kw_b10r+=" ${_m%%@*}"
+done
+cases=$((cases + 1))
+if [[ -z "$_kw_b10r" ]]; then
+  pass "B10: watcher_absent/watcher_stale remedies say a dispatched run does not count and name gh workflow enable + the schedule (K4.8)"
+else
+  fail "B10: remedy lacks the dispatch/enable/schedule guidance:${_kw_b10r}"
+fi
 # K11 — the teardown_only recovery arm is never blocked by B10 and reads nothing.
 _r="$(_kw_run kw_watch TEARDOWN_ONLY=true STUB_GH=fail)"; _o="$(_kw_od "$_r")"
 cases=$((cases + 1))
@@ -2979,19 +2997,25 @@ fi
 
 # K12 — boot #1: an ok enroll row passes, records RUNG2_KEYWARD_ENROLL=PASS, reads THIS server
 # after THIS apply, and does NOT print boot #1's ack-recovery line (boot #2's enroll supersedes R).
-_r="$(_kw_run kw_enroll1 STUB_ROW=present STUB_RB=ok)"; _o="$(_kw_od "$_r")"
+_r="$(_kw_run kw_enroll1 STUB_RB=ok)"; _o="$(_kw_od "$_r")"
 cases=$((cases + 1))
 if [[ "$(_kw_rc "$_r")" == 0 ]] && grep -qx 'RUNG2_KEYWARD_ENROLL=PASS' "$_o/evidence" \
-   && grep -qx 'row_present rehearsal 4242' "$_o/calls" && grep -qE '^readback rehearsal 4242 1765000000( |$)' "$_o/calls" \
+   && [[ "$(cat "$_o/calls")" == 'readback rehearsal 4242 1765000000 52 30' ]] \
    && grep -qx 'server_id=4242' "$_o/gh_output" && ! grep -q 'ack-recovery' "$_o/stdout"; then
-  pass "boot #1: an ok enroll row passes (server 4242 after the apply epoch), records RUNG2_KEYWARD_ENROLL=PASS, prints no superseded ack line"
+  pass "boot #1: ONE readback call (52 x 30 s, server 4242 after the apply epoch) passes, records RUNG2_KEYWARD_ENROLL=PASS, prints no superseded ack line (K4.3)"
 else
   fail "boot #1: the ok path is wrong (rc=$(_kw_rc "$_r"))" "$(cat "$_o/calls" "$_o/stdout" 2>/dev/null | head -8)"
+fi
+cases=$((cases + 1))
+if [[ "$(_kw_rc "$_r")" == 0 ]] && ! grep -q 'ack-recovery' "$_o/gh_summary" 2>/dev/null; then
+  pass "boot #1: the superseded ack line never reaches the step summary (K2.5)"
+else
+  fail "boot #1: the step summary carries boot #1's superseded ack line (K2.5)" "$(grep -c ack-recovery "$_o/gh_summary" 2>/dev/null)"
 fi
 # K13 — boot #1 refusals: an enroll-failure row, no row within the deadline, an unreadable read,
 # and an ambiguous server resolution each fail and record nothing.
 _kw_e1_bad=""
-for _m in "STUB_ROW=present STUB_RB=err:keyward enroll failed" "STUB_ROW=absent:keyward-window-line.ts --label rehearsal --no-pin" "STUB_ROW=unreadable:unreadable" "STUB_SERVERS=two:exactly one server"; do
+for _m in "STUB_RB=err:keyward enroll failed" "STUB_RB=none:keyward-window-line.ts --label rehearsal --no-pin" "STUB_RB=unread:last class=timeout). A class other than none means the reads were unreadable" "STUB_SERVERS=two:exactly one server"; do
   # shellcheck disable=SC2086
   _r="$(_kw_run kw_enroll1 ${_m%%:*})"; _o="$(_kw_od "$_r")"
   { [[ "$(_kw_rc "$_r")" == 1 ]] && grep -qF "${_m#*:}" "$_o/stdout" && ! grep -q 'RUNG2_KEYWARD_ENROLL' "$_o/evidence"; } || _kw_e1_bad+=" [${_m%%:*}](rc=$(_kw_rc "$_r"))"
@@ -3019,12 +3043,20 @@ if [[ "$(_kw_rc "$_r")" == 1 ]] && ! grep -q 'RUNG2_KEYWARD_' "$_o/evidence"; th
 else
   fail "reboot: a Doppler-path reopen did not fail closed (rc=$(_kw_rc "$_r"))"
 fi
+# K15b (K2.12) — a keyward row without unlock_ms reaches its own diagnostic (pipefail does not kill the step first).
+_r="$(_kw_run kw_reboot SERVER_ID=4242 STUB_RV=noms)"; _o="$(_kw_od "$_r")"
+cases=$((cases + 1))
+if [[ "$(_kw_rc "$_r")" == 1 ]] && grep -qF 'carries no numeric unlock_ms' "$_o/stdout" && ! grep -q 'RUNG2_KEYWARD_' "$_o/evidence"; then
+  pass "reboot: a keyward row with no unlock_ms fails with its own diagnostic and records nothing (K2.12)"
+else
+  fail "reboot: a missing unlock_ms did not reach its diagnostic (rc=$(_kw_rc "$_r"))" "$(tail -3 "$_o/stdout")"
+fi
 # K16 — boot #2: an ok row inside the second window passes, prints the binding ack-recovery line
 # and the ack deadline (PR-D3), reads the NEW server after the replace epoch.
-_r="$(_kw_run kw_window2 STUB_SID=5151 STUB_ROW=present STUB_RB=ok)"; _o="$(_kw_od "$_r")"
+_r="$(_kw_run kw_window2 STUB_SID=5151 STUB_RB=ok)"; _o="$(_kw_od "$_r")"
 cases=$((cases + 1))
 if [[ "$(_kw_rc "$_r")" == 0 ]] && grep -qx 'RUNG2_KEYWARD_REPLACE_ENROLL=PASS' "$_o/evidence" \
-   && grep -qE '^readback rehearsal 5151 1765001200( |$)' "$_o/calls" \
+   && [[ "$(cat "$_o/calls")" == 'readback rehearsal 5151 1765001200 60 30' ]] \
    && grep -qF 'ack-recovery --label rehearsal' "$_o/stdout" && grep -qF 'ack deadline' "$_o/stdout"; then
   pass "boot #2: an ok enroll row passes, prints the exact ack-recovery line and its deadline for server 5151 after the replace epoch"
 else
@@ -3032,7 +3064,7 @@ else
 fi
 # K17 — boot #2 refusals: no row in 30 min (no second window) and a no_window failure row.
 _kw_w2_bad=""
-for _m in "STUB_ROW=absent:no_window" "STUB_ROW=present STUB_RB=err:keyward enroll failed"; do
+for _m in "STUB_RB=none:verdict=no_window" "STUB_RB=err:keyward enroll failed"; do
   # shellcheck disable=SC2086
   _r="$(_kw_run kw_window2 STUB_SID=5151 ${_m%%:*})"; _o="$(_kw_od "$_r")"
   { [[ "$(_kw_rc "$_r")" == 1 ]] && grep -qF "${_m#*:}" "$_o/stdout" && ! grep -q 'RUNG2_KEYWARD_REPLACE_ENROLL' "$_o/evidence"; } || _kw_w2_bad+=" [${_m%%:*}](rc=$(_kw_rc "$_r"))"
@@ -3045,6 +3077,8 @@ else
 fi
 rm -rf "$_KW_ROOT" /tmp/rung2
 
+# RAISED 162 -> 165 (B-2 review K2/K4), ITEMISED: K10b watcher remedy (K4.8, 1); K12b boot #1 summary
+# (K2.5, 1); K15b missing unlock_ms (K2.12, 1). D-3 and K4.3 changed rows in place (0). Measured: 165 ran.
 # RAISED 143 -> 162 (keyward B-2, §6), ITEMISED: the PERMS row changed in place (0); K1-K6 layout
 # and hygiene (6); K7 three static anchors (3); K8 the A2 reboot-window re-derivation (1); K9-K11
 # B10 executed (3); K12-K13 boot #1 enroll executed (2); K14-K15 reboot keyward executed (2);
@@ -3081,13 +3115,13 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
     "$passes" "$fails" "$((passes + fails))" "$cases" >&2
   exit 1
 fi
-if [[ "$cases" -lt 162 ]]; then
-  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, floor is 162.\n' "$cases" >&2
+if [[ "$cases" -lt 165 ]]; then
+  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, floor is 165.\n' "$cases" >&2
   printf '  Arms were deleted, skipped, or the suite exited early.\n' >&2
   printf '\n=== git-data-rung2-rehearsal: %d passed, %d failed (%d cases) ===\n\n' "$passes" "$fails" "$cases"
   exit 1
 fi
-printf '  ok   anti-vacuity floor: %d assertions ran (floor 162)\n' "$cases"
+printf '  ok   anti-vacuity floor: %d assertions ran (floor 165)\n' "$cases"
 
 printf '\n=== git-data-rung2-rehearsal: %d passed, %d failed ===\n\n' "$passes" "$fails"
 # `exit $(( fails > 0 ))`, NOT a trailing `[[ "$fails" -eq 0 ]]`. A bare final test expression

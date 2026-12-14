@@ -464,10 +464,10 @@ for job in git_data_host_create git_data_host_replace; do
   # file read - keygen, the secrets check, the R2 credential extraction, terraform init), so a floor priced on plan+apply alone certifies a margin
   # that does not exist. Overrunning it cancels the job MID-POLL with no VERDICT line —
   # the "could not tell" state this suite's subject exists to remove.
-  # (keyward B-2, #13890) + 20 min for the pre-apply keyward window poll (scripts/lib/git-data-keyward-preconditions.sh,
-  # 80 reads x 15 s, before the delete, so it costs no downtime) + 10 min for the post-pin-load enroll readback
-  # (scripts/lib/keyward-enroll-readback.sh). Raised with both jobs' timeout-minutes (50 -> 80), in the same change.
-  need=$(( (20 * (30 + 45 + 5) + 59) / 60 + 10 + 5 + 20 + 10 ))
+  # (keyward B-2, #13890) + 30 min, the keyward preconditions step's own timeout-minutes (its window poll
+  # runs before the delete, so it costs no downtime) + 11 min for the enroll readback (scripts/lib/keyward-enroll-readback.sh:
+  # a 20 x 30 s = 600 s wall clock plus one 45 + 5 s read). Re-priced in B-2 review (K2.6).
+  need=$(( (20 * (30 + 45 + 5) + 59) / 60 + 10 + 5 + 30 + (600 + 45 + 5 + 59) / 60 ))
   if [[ "$tmo" =~ ^[0-9]+$ ]] && (( tmo >= need )); then _report "S19 $job: timeout-minutes ($tmo) covers the poll ($need)" ok
   else _report "S19 $job: timeout-minutes covers the poll" bad "timeout-minutes='$tmo' need>=$need"; fi
   sum_step="$(extract_step "$job" "Dispatch summary")"

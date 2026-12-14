@@ -170,7 +170,7 @@ jobs:
           jq -e 'type == "array"' <<<"$runs" >/dev/null 2>&1 \
             || refuse watcher_unreadable "the run list is not a JSON array; nothing about the watcher is known."
           [[ "$(jq 'length' <<<"$runs")" -ge 1 ]] \
-            || refuse watcher_absent "no completed scheduled run of scheduled-keyward-host-watch.yml exists on main; wait for its first daily run to succeed (handover O3)."
+            || refuse watcher_absent "no completed scheduled run of scheduled-keyward-host-watch.yml exists on main (a workflow_dispatch run does not count). If it is disabled: gh workflow enable scheduled-keyward-host-watch.yml, then wait for its daily 05:23 UTC scheduled run to succeed (handover O3)."
           concl="$(jq -r '.[0].conclusion // ""' <<<"$runs")"; concl="${concl//[^a-z_]/}"
           created="$(jq -r '.[0].createdAt // ""' <<<"$runs")"
           rid="$(jq -r '.[0].databaseId // ""' <<<"$runs")"; [[ "$rid" =~ ^[0-9]+$ ]] || rid=n/a
@@ -181,7 +181,7 @@ jobs:
           epoch="$(date -u -d "$created" +%s)" || refuse watcher_unreadable "createdAt of run ${rid} did not parse."
           age=$(( $(date -u +%s) - epoch ))
           (( age >= 0 && age <= 48 * 3600 )) \
-            || refuse watcher_stale "the newest green scheduled watcher run (${rid}) is $(( age / 3600 )) h old (> 48 h): the daily run has stopped; restore it before spending a host."
+            || refuse watcher_stale "the newest green scheduled watcher run (${rid}) is $(( age / 3600 )) h old (> 48 h): the daily run has stopped (a workflow_dispatch run does not count). Run gh workflow enable scheduled-keyward-host-watch.yml, then wait for its daily 05:23 UTC scheduled run to succeed."
           echo "keyward watcher interlock: scheduled run ${rid} concluded success $(( age / 3600 )) h ago (<= 48 h)"
 
       # THE INVARIANT THIS WORKFLOW MUST NEVER VIOLATE, asserted before anything is planned.
@@ -674,31 +674,19 @@ jobs:
           source "${GITHUB_WORKSPACE}/scripts/lib/keyward-enroll-readback.sh" \
             || { echo "::error::scripts/lib/keyward-enroll-readback.sh could not be loaded; boot #1's enroll is unverified."; exit 1; }
           echo "::notice title=keyward rehearsal window::boot #1 enrolls only inside an open rehearsal window. If none is open, run: bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin  and then the window line it prints; the host waits up to 25 min."
-          seen=no; last=none
-          deadline=$(( SECONDS + 26 * 60 ))
-          for attempt in $(seq 1 60); do
-            (( SECONDS < deadline )) || break
-            rc=0; keyward_enroll_row_present rehearsal "$sid" || rc=$?
-            case "$rc" in
-              0) seen=yes; break ;;
-              1) last=absent ;;
-              *) last=unreadable ;;
-            esac
-            echo "boot #1 enroll poll ${attempt}: ${last}"
-            sleep 30
-          done
-          if [[ "$seen" != yes ]]; then
-            echo "::error title=rung-2 keyward::no keyward_enroll row from boot #1 (server ${sid}) within 26 min (last read: ${last}). If the read was unreadable, the query path is the suspect, not the host. Otherwise no rehearsal window was open: run bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin and its window line, then re-dispatch. The teardown job destroys this host."
-            exit 1
-          fi
+          # 52 x 30 s = 26 min. Boot #1's ack line is superseded, so it stays out of the step summary.
           rb_rc=0
-          out="$(keyward_enroll_readback rehearsal "$sid" "$RUNG2_APPLY_SINCE_EPOCH" 2 15 2>&1)" || rb_rc=$?
+          out="$(GITHUB_STEP_SUMMARY=/dev/null keyward_enroll_readback rehearsal "$sid" "$RUNG2_APPLY_SINCE_EPOCH" 52 30 2>&1)" || rb_rc=$?
+          grep -v 'ack-recovery' <<<"$out" || :
           if [[ "$rb_rc" -ne 0 ]] || ! grep -qF 'ack-recovery --label rehearsal ' <<<"$out"; then
-            printf '%s\n' "$out"
-            echo "::error title=rung-2 keyward::boot #1 (server ${sid}) has no valid keyward_enroll_ok row (an enroll failure row, or a row failing validation; readback rc=${rb_rc}). The rehearsal does not prove keyward enrollment, so it releases nothing."
+            if grep -qF 'no keyward enroll row from server_id' <<<"$out"; then
+              cls="$(grep -oE 'last class=[a-z0-9_]+' <<<"$out" | sed -n '1p')" || cls=""
+              echo "::error title=rung-2 keyward::no keyward_enroll row from boot #1 (server ${sid}) within 26 min (${cls:-last class=none}). A class other than none means the reads were unreadable: the query path is the suspect, not the host. Otherwise no rehearsal window was open: run bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin and its window line, then re-dispatch. The teardown job destroys this host."
+            else
+              echo "::error title=rung-2 keyward::boot #1 (server ${sid}) has no valid keyward_enroll_ok row (an enroll failure row, or a row failing validation; readback rc=${rb_rc}). The rehearsal does not prove keyward enrollment, so it releases nothing."
+            fi
             exit 1
           fi
-          grep -v 'ack-recovery' <<<"$out" || :
           echo "RUNG2_KEYWARD_ENROLL=PASS" >> "$ev"
           echo "### Rung-2 keyward: boot #1 enrolled (keyward_enroll_ok, server ${sid}); its R is superseded by boot #2's enroll" >> "$GITHUB_STEP_SUMMARY"
 
@@ -850,24 +838,22 @@ jobs:
             echo "::error title=rung-2 keyward::the reopen after the reset did not take unlock_path=keyward (rc=${rc}); the volume opened another way or the row is missing. The rehearsal releases nothing."
             exit 1
           fi
-          ms="$(grep -oE '(^| )unlock_ms=[0-9]+' <<<"$out" | sed -n '1p' | sed 's/.*=//')"
+          ms="$(grep -oE '(^| )unlock_ms=[0-9]+' <<<"$out" | sed -n '1p' | sed 's/.*=//')" || ms=""
           [[ "$ms" =~ ^[0-9]{1,7}$ ]] || { echo "::error::the keyward reopen row carries no numeric unlock_ms; the evidence must record it."; exit 1; }
           printf 'RUNG2_KEYWARD_REBOOT=PASS\nRUNG2_KEYWARD_UNLOCK_MS=%s\n' "$ms" >> "$ev"
           echo "### Rung-2 keyward: the reboot opened through keyward in ${ms} ms" >> "$GITHUB_STEP_SUMMARY"
 
-      # (keyward B-2, T4(iv), S11) THE SECOND WINDOW, printed BEFORE the replace arm spends its host.
-      # Boot #1's window was single-use; boot #2 enrolls only inside a second rehearsal window, which
-      # the operator opens with this exact command (keyward custody act, operator-typed, ADR-341). The
-      # label already holds a KEK and an unacked R from boot #1, hence --expect-kek and
-      # --discard-unacked-recovery; --minutes 30 always (CPO N4).
+      # (keyward B-2, T4(iv), S11, D-3) THE SECOND WINDOW, printed BEFORE the replace arm spends its host.
+      # Boot #2 enrolls only inside a second rehearsal window (operator-typed custody act, ADR-341); the
+      # helper derives the window's flags from keyward's own status, so a stale fixed flag cannot refuse it.
       - name: Print the second keyward window command (replace arm)
         id: kw_window2_cmd
         if: ${{ !inputs.teardown_only && !inputs.dry_run && steps.capture.outputs.capture_rc == '0' && steps.reboot_probe.outputs.reboot_rc == '0' }}
         timeout-minutes: 1
         run: |
           set -euo pipefail
-          cmd='bun apps/keyward/bin/keyward-admin.ts window --label rehearsal --minutes 30 --no-pin --expect-kek --discard-unacked-recovery'
-          echo "::notice title=keyward second window (open it now)::${cmd}"
+          cmd='bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin'
+          echo "::notice title=keyward second window (open it now)::${cmd}  then run the window line it prints"
           {
             echo "### Rung-2 replace arm: open the second keyward window now"
             echo ""
@@ -876,6 +862,8 @@ jobs:
             echo '```bash'
             echo "$cmd"
             echo '```'
+            echo ""
+            echo "Then run the window line it prints."
           } >> "$GITHUB_STEP_SUMMARY"
 
       # ══ (#5274) THE REPLACE ARM (P8) ═══════════════════════════════════════════════════
@@ -1037,28 +1025,17 @@ jobs:
           # shellcheck source=scripts/lib/keyward-enroll-readback.sh
           source "${GITHUB_WORKSPACE}/scripts/lib/keyward-enroll-readback.sh" \
             || { echo "::error::scripts/lib/keyward-enroll-readback.sh could not be loaded; boot #2's enroll is unverified."; exit 1; }
-          seen=no; last=none
-          deadline=$(( SECONDS + 30 * 60 ))
-          for attempt in $(seq 1 60); do
-            (( SECONDS < deadline )) || break
-            rc=0; keyward_enroll_row_present rehearsal "$sid" || rc=$?
-            case "$rc" in
-              0) seen=yes; break ;;
-              1) last=absent ;;
-              *) last=unreadable ;;
-            esac
-            echo "boot #2 enroll poll ${attempt}: ${last}"
-            sleep 30
-          done
-          if [[ "$seen" != yes ]]; then
-            echo "::error title=rung-2 keyward::verdict=no_window: no keyward_enroll row from boot #2 (server ${sid}) within 30 min (last read: ${last}). The second window was not opened in time, or the read path failed. The teardown job destroys this host; re-dispatch and open the second window when the replace arm prints it."
-            exit 1
-          fi
+          # 60 x 30 s = 30 min (S11).
           rb_rc=0
-          out="$(keyward_enroll_readback rehearsal "$sid" "$RUNG2_REPLACE_SINCE_EPOCH" 2 15 2>&1)" || rb_rc=$?
+          out="$(keyward_enroll_readback rehearsal "$sid" "$RUNG2_REPLACE_SINCE_EPOCH" 60 30 2>&1)" || rb_rc=$?
           printf '%s\n' "$out"
           if [[ "$rb_rc" -ne 0 ]] || ! grep -qF 'ack-recovery --label rehearsal ' <<<"$out"; then
-            echo "::error title=rung-2 keyward::boot #2 (server ${sid}) has no valid keyward_enroll_ok row (an enroll failure row such as no_window, or a row failing validation; readback rc=${rb_rc}). The rehearsal releases nothing; the teardown job destroys this host."
+            if grep -qF 'no keyward enroll row from server_id' <<<"$out"; then
+              cls="$(grep -oE 'last class=[a-z0-9_]+' <<<"$out" | sed -n '1p')" || cls=""
+              echo "::error title=rung-2 keyward::verdict=no_window: no keyward_enroll row from boot #2 (server ${sid}) within 30 min (${cls:-last class=none}). The second window was not opened in time, or (a class other than none) the read path failed. The teardown job destroys this host; re-dispatch and open the second window when the replace arm prints it."
+            else
+              echo "::error title=rung-2 keyward::boot #2 (server ${sid}) has no valid keyward_enroll_ok row (an enroll failure row such as no_window, or a row failing validation; readback rc=${rb_rc}). The rehearsal releases nothing; the teardown job destroys this host."
+            fi
             exit 1
           fi
           echo "RUNG2_KEYWARD_REPLACE_ENROLL=PASS" >> "$ev"

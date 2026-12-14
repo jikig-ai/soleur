@@ -12,6 +12,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LIB="$REPO_ROOT/scripts/lib/keyward-enroll-readback.sh"
 WF="$REPO_ROOT/.github/workflows/apply-web-platform-infra.yml"
 LINT="$REPO_ROOT/scripts/lint-betterstack-emitter-read.sh"
+REOPEN="$REPO_ROOT/apps/web-platform/infra/git-data-luks-reopen.sh"
 pass=0; fail=0
 
 _report() {
@@ -47,6 +48,7 @@ mkshim() {
 d="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 n=$(( $(wc -l < "$d/count") + 1 )); echo x >> "$d/count"
 total=$(wc -l < "$d/spec"); (( n > total )) && n=$total
+[[ -f "$d/delay" ]] && sleep "$(cat "$d/delay")"
 line="$(sed -n "${n}p" "$d/spec")"
 printf '%s\n' "BS_TABLE=${BS_TABLE:-<unset>}" >> "$d/tables"
 printf '%s\n----\n' "$1" >> "$d/sql"
@@ -81,11 +83,14 @@ done
 SINCE=1765000000
 R1=$(printf 'a%.0s' {1..64}); A1=$(printf 'b%.0s' {1..64}); R2=$(printf 'c%.0s' {1..64}); FP=0123456789abcdef
 okrow() { # okrow <epoch> <server> <label> [r] [a] [fp] [keyslots]
-  printf '{"dt":"x","epoch":%s,"stage":"keyward_enroll_ok","label":"%s","server_id":"%s","host_key_fp":"%s","r_sha256":"%s","age_r_sha256":"%s","kek_version":"3","keyslots":"%s","class":"","reason":"","op":"","rc":"","unlock_path":"","unlock_ms":""}' \
+  printf '{"dt":"x","epoch":%s,"stage":"keyward_enroll_ok","label":"%s","server_id":"%s","host_key_fp":"%s","r_sha256":"%s","age_r_sha256":"%s","kek_version":"3","keyslots":"%s","class":"","reason":"","mode":"birth","op":"","rc":"","unlock_path":"","unlock_ms":""}' \
     "$1" "$3" "$2" "${6:-$FP}" "${4:-$R1}" "${5:-$A1}" "${7:-2}"
 }
-errrow() { printf '{"dt":"x","epoch":%s,"stage":"keyward_enroll","label":"prd","server_id":"%s","host_key_fp":"","r_sha256":"%s","age_r_sha256":"%s","kek_version":"","keyslots":"","class":"transport","reason":"window_closed","op":"enroll","rc":"12","unlock_path":"","unlock_ms":""}' "$1" "$2" "$R1" "$A1"; }
+errrow() { printf '{"dt":"x","epoch":%s,"stage":"keyward_enroll","label":"prd","server_id":"%s","host_key_fp":"","r_sha256":"%s","age_r_sha256":"%s","kek_version":"","keyslots":"","class":"transport","reason":"window_closed","mode":"%s","op":"enroll","rc":"12","unlock_path":"","unlock_ms":""}' "$1" "$2" "$R1" "$A1" "${3:-birth}"; }
 reoprow() { printf '{"dt":"x","epoch":%s,"stage":"%s","label":"prd","server_id":"4242","host_key_fp":"","r_sha256":"","age_r_sha256":"","kek_version":"","keyslots":"","class":"","reason":"%s","op":"","rc":"","unlock_path":"%s","unlock_ms":"%s"}' "$1" "$2" "$3" "$4" "$5"; }
+# fbrow <fallback_class> [kw_rc]: the projection of a luks_reopen_fallback row carrying the producer's
+# tags (git-data-luks-reopen.sh); it writes no `reason`, so that column reads "".
+fbrow() { printf '{"dt":"x","epoch":1765000100,"stage":"luks_reopen_fallback","label":"prd","server_id":"4242","host_key_fp":"","r_sha256":"","age_r_sha256":"","kek_version":"","keyslots":"","class":"","reason":"","mode":"","fallback_class":"%s","fallback_reason":"deadline_exceeded","kw_rc":"%s","op":"","rc":"","unlock_path":"doppler","unlock_ms":"60123"}' "$1" "${2:-12}"; }
 ACK="pass show keyward/age-identity | bun apps/keyward/bin/keyward-admin.ts ack-recovery --label prd --expect-r-sha256 $R1 --expect-age-r-sha256 $A1"
 
 # ── R1 argument gate ─────────────────────────────────────────────────────────
@@ -108,6 +113,15 @@ for needle in "dt > fromUnixTimestamp($SINCE)" "JSONExtractString(raw,'stage') I
   if grep -qF -- "$needle" <<<"$sql"; then _report "R2f SQL carries: $needle" ok; else _report "R2f SQL carries: $needle" bad; fi
 done
 if grep -qF "keyward_escrow" <<<"$sql"; then _report "R2g SQL never selects keyward_escrow" bad; else _report "R2g SQL never selects keyward_escrow" ok; fi
+# K2.2: every projected field is JSONExtractString(raw,'X') AS X, each exactly once, no alias swap.
+proj_bad=""
+for f in stage label server_id host_key_fp r_sha256 age_r_sha256 kek_version keyslots class reason mode op rc unlock_path unlock_ms fallback_class fallback_reason kw_rc; do
+  n="$(grep -cE "JSONExtractString\(raw,'$f'\)[[:space:]]+AS $f,?\$" <<<"$sql" || true)"
+  [[ "$n" == 1 ]] || proj_bad+=" $f($n)"
+done
+swap="$(grep -oE "JSONExtractString\(raw,'[a-z_0-9]+'\)[[:space:]]+AS [a-z_0-9]+" <<<"$sql" | sed -E "s/^JSONExtractString\(raw,'([a-z_0-9]+)'\)[[:space:]]+AS ([a-z_0-9]+)$/\1 \2/" | awk '$1 != $2 {printf "%s->%s ", $1, $2}')"
+if [[ -z "$proj_bad" && -z "$swap" ]]; then _report "R2j each projection is JSONExtractString(raw,'X') AS X exactly once" ok
+else _report "R2j each projection is JSONExtractString(raw,'X') AS X exactly once" bad "count:${proj_bad:-ok} swap:${swap:-none}"; fi
 if grep -qx 'BS_TABLE=t520508_soleur_git_data_prd_logs' "$d/tables"; then _report "R2h the library pins the git-data table" ok; else _report "R2h the library pins the git-data table" bad "$(cat "$d/tables")"; fi
 if grep -qF -- "-c prd_terraform --only-secrets BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD" "$d/doppler_argv"; then
   _report "R2i credentials come from prd_terraform, query trio only" ok; else _report "R2i credentials come from prd_terraform, query trio only" bad "$(cat "$d/doppler_argv")"; fi
@@ -125,6 +139,10 @@ d=$(mkshim "0|")
 rc_is "R3e no row at all -> rc 0 (never fails the replace)" 0 "$(in_step "$d" "keyward_enroll_readback prd 4242 $SINCE 2 0")"
 have "R3e no row -> ::warning" "::warning title=keyward enroll readback::"
 if [[ "$(wc -l < "$d/count")" == 2 ]]; then _report "R3f polls exactly max_polls times" ok; else _report "R3f polls exactly max_polls times" bad "$(wc -l < "$d/count")"; fi
+# K2.6: 4 polls x 1 s is a 4 s wall clock; 2 s reads leave room for 2 reads, never 4.
+d=$(mkshim "0|"); echo 2 > "$d/delay"
+rc_is "R3g a slow read path still ends rc 0" 0 "$(in_step "$d" "keyward_enroll_readback prd 4242 $SINCE 4 1")"
+if [[ "$(wc -l < "$d/count")" == 2 ]]; then _report "R3g no read starts past max_polls x interval_s" ok; else _report "R3g no read starts past max_polls x interval_s" bad "reads=$(wc -l < "$d/count")"; fi
 
 # ── R4 failure row stops early and prints no ack line ───────────────────────────────────────────
 d=$(mkshim "0|$(errrow 1765000200 4242)\n$(okrow 1765000100 4242 prd)")
@@ -132,6 +150,14 @@ rc_is "R4a enroll failure row -> rc 0" 0 "$(in_step "$d" "keyward_enroll_readbac
 have "R4b ::error title=keyward enroll failed:: with class/reason/op/rc" "::error title=keyward enroll failed::class=transport reason=window_closed op=enroll rc=12"
 havent "R4c no ack-recovery line from a failure row" "ack-recovery --label"
 if [[ "$(wc -l < "$d/count")" == 1 ]]; then _report "R4d stops at the first read" ok; else _report "R4d stops at the first read" bad; fi
+d=$(mkshim "0|$(errrow 1765000200 4242 reprint)\n$(okrow 1765000100 4242 prd)")
+rc_is "R4e a newer reprint failure row -> rc 0" 0 "$(in_step "$d" "keyward_enroll_readback prd 4242 $SINCE 1 0")"
+have "R4f a reprint failure is warned as a reprint fault" "::warning title=keyward reprint failed::class=transport reason=window_closed op=enroll rc=12"
+have "R4g the consistent ok rows still print the ack line" "$ACK"
+d=$(mkshim "0|$(errrow 1765000200 4242 reprint)")
+in_step "$d" "keyward_enroll_readback prd 4242 $SINCE 1 0" >/dev/null
+have "R4h a reprint failure with no ok row is still an enroll failure" "::error title=keyward enroll failed::"
+havent "R4i ...and prints no ack line" "ack-recovery --label"
 
 # ── R5 refusals: disagreeing rows, malformed values ─────────────────────────────────────────────
 d=$(mkshim "0|$(okrow 1765000300 4242 prd "$R2")\n$(okrow 1765000100 4242 prd)")
@@ -170,15 +196,33 @@ rc_is "R7c answered, no row -> 1" 1 "$(in_step "$d" "keyward_enroll_row_present 
 d=$(mkshim "28|")
 rc_is "R7d unreadable -> 2" 2 "$(in_step "$d" "keyward_enroll_row_present prd 4242")"
 rc_is "R7e bad server id -> 2" 2 "$(in_step "$d" "keyward_enroll_row_present prd x")"
+d=$(mkshim "0|$(okrow 1765000100 4242 prd)")
+in_step "$d" "keyward_enroll_row_present prd 4242 1764999700" >/dev/null
+grep -qF "dt > fromUnixTimestamp(1764999700)" "$d/sql" && _report "R7f an explicit since anchors the read (D-5)" ok || _report "R7f an explicit since anchors the read (D-5)" bad
+d=$(mkshim "0|")
+in_step "$d" "keyward_enroll_row_present prd 4242" >/dev/null
+grep -qF "dt > fromUnixTimestamp(1000000000)" "$d/sql" && _report "R7g no since reads the whole archive" ok || _report "R7g no since reads the whole archive" bad
+rc_is "R7h a malformed since -> 2" 2 "$(in_step "$d" "keyward_enroll_row_present prd 4242 123")"
 
 # ── R8 keyward_reopen_verify ────────────────────────────────────────────────────────────────────
 d=$(mkshim "0|$(reoprow 1765000100 luks_reopen_ok opened keyward 2140)")
 rc_is "R8a keyward reopen, verify -> 0" 0 "$(in_step "$d" "keyward_reopen_verify prd 4242 $SINCE verify 2 0")"
 have "R8b prints unlock_path reason unlock_ms" "unlock_path=keyward reason=opened unlock_ms=2140"
 grep -qF "IN ('luks_reopen_ok','luks_reopen_fallback')" "$d/sql" && _report "R8c reopen SQL selects the two reopen stages" ok || _report "R8c reopen SQL selects the two reopen stages" bad
-d=$(mkshim "0|$(reoprow 1765000100 luks_reopen_fallback fallback doppler 0)")
+d=$(mkshim "0|$(fbrow network)")
 rc_is "R8d doppler fallback, verify -> 1" 1 "$(in_step "$d" "keyward_reopen_verify prd 4242 $SINCE verify 2 0")"
+have "R8d2 the verify refusal names the fallback class" "not keyward"
+have "R8d3 the fallback row prints fallback_class, fallback_reason, kw_rc" "unlock_path=doppler reason=none unlock_ms=60123 fallback_class=network fallback_reason=deadline_exceeded kw_rc=12"
 rc_is "R8e doppler fallback, any -> 0" 0 "$(in_step "$d" "keyward_reopen_verify prd 4242 $SINCE any 2 0")"
+rc_is "R8e2 a malformed fallback_class -> 1" 1 "$(in_step "$(mkshim "0|$(fbrow 'x;rm')")" "keyward_reopen_verify prd 4242 $SINCE any 1 0")"
+# The reader's fallback fields are the producer's own tag names on its luks_reopen_fallback emit.
+fb_emit="$(grep -E '^TAGS=\(' "$REOPEN"; awk '/luks_reopen_fallback error/{p=1} p{print; if ($0 !~ /\\$/) exit}' "$REOPEN")"
+fb_bad=""
+for t in unlock_path unlock_ms fallback_class fallback_reason kw_rc; do
+  grep -qF "\"$t=" <<<"$fb_emit" || fb_bad+=" producer:$t"
+  grep -qF "JSONExtractString(raw,'$t')" "$d/sql" || fb_bad+=" sql:$t"
+done
+[[ -z "$fb_bad" ]] && _report "R8k the fallback fields match the producer's emit tags" ok || _report "R8k the fallback fields match the producer's emit tags" bad "$fb_bad"
 d=$(mkshim "0|")
 rc_is "R8f no row (answered) -> 1" 1 "$(in_step "$d" "keyward_reopen_verify prd 4242 $SINCE verify 2 0")"
 d=$(mkshim "28|")
@@ -210,10 +254,10 @@ for job in ("git_data_host_replace", "git_data_host_create"):
         run = s.get("run", "")
         print(f"{job} setpipefail {'ok' if run.lstrip().startswith('set -euo pipefail') else 'bad'}")
         print(f"{job} noinputs {'ok' if '${{' not in run else 'bad'}")
-        want_call = 'keyward_enroll_readback_step prd "${SINCE:-}"'
-        want_if = "steps.apply.outcome == 'success'"
-        print(job, "call", "ok" if want_call in run else "bad")
-        print(job, "gated", "ok" if want_if in str(s.get("if", "")) else "bad")
+        want_run = 'set -euo pipefail\nsource "${GITHUB_WORKSPACE}/scripts/lib/keyward-enroll-readback.sh"\nkeyward_enroll_readback_step prd "${SINCE:-}"\n'
+        want_if = "${{ !cancelled() && steps.apply.outcome == 'success' }}"
+        print(job, "call", "ok" if run == want_run else "bad")
+        print(job, "gated", "ok" if s.get("if") == want_if else "bad")
         print(f"{job} since {'ok' if s.get('env', {}).get('SINCE') == '${{ steps.boot_anchor.outputs.epoch }}' else 'bad'}")
         print(f"{job} nofail {'ok' if 'continue-on-error' not in s else 'bad'}")
 PY
