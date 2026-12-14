@@ -3482,6 +3482,9 @@ a28_infra() {
   g "$F" checkout -q main
   mkdir -p "$F/scripts" "$F/.github/workflows" "$F/tests"
   cp "$REPO_ROOT/scripts/workflow-consumer-suites.sh" "$F/scripts/workflow-consumer-suites.sh"
+  # the selector's pool needs the lanes library (#14136, R3): without it the member would exercise the
+  # `blocked reason=lanes-lib-missing` path, not the pool
+  mkdir -p "$F/scripts/lib"; cp "$REPO_ROOT/scripts/lib/test-suite-lanes.sh" "$F/scripts/lib/test-suite-lanes.sh"
   if [[ -n "$mut" ]]; then
     python3 -I - "$F/scripts/workflow-consumer-suites.sh" <<'PY' || fail "arm 28 mutant selector: the edit did not land"
 import sys
@@ -3552,6 +3555,16 @@ if [[ $LANE_RC -eq 0 ]] && a28_line PASS 'trigger=workflow-moved:\.github/workfl
   pass "arm 28 W1: a branch adding .github/workflows/x.yml fires workflow-consumers trigger=workflow-moved:<path>"
 else fail "arm 28 W1: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"; fi
 ASSERTED=$((ASSERTED + 1))
+# R8 (#14136): the workflow-consumers member's log survives a PASS (its `done:` lines carry the measured per-suite
+# times), retained under the fixture's git common dir; a PASS member under any other name (stub-pass) keeps none
+_r8="$(sed -n 's/^RATCHET_LANE member=workflow-consumers retained-log=//p' "$LANE_OUT" | head -n 1)"
+_r8d="$(git -C "$F" rev-parse --path-format=absolute --git-common-dir)/ratchet-lane"
+if [[ $LANE_RC -eq 0 && -n "$_r8" && -f "$_r8" && "$_r8" == "$_r8d"/*-workflow-consumers.log ]] && a28_line PASS '' \
+   && ! grep -q '^RATCHET_LANE member=stub-pass retained-log=' "$LANE_OUT" \
+   && [[ -z "$(find "$_r8d" -maxdepth 1 -name '*-stub-pass.log' -print -quit 2>/dev/null)" ]]; then
+  pass "arm 28 R8: a PASS workflow-consumers member's log is retained under ratchet-lane/; a PASS member of another name is not"
+else fail "arm 28 R8: rc=$LANE_RC retained=[$_r8] dir=[$_r8d]; out: $(tail -8 "$LANE_OUT")"; fi
+ASSERTED=$((ASSERTED + 1))
 # W2 a scripts-only diff SKIPs no-trigger
 a28_plain a28w2; assert_fixture_dir "$F"; assert_fixture_dir "$FD"
 printf 'echo x\n' > "$F/scripts/helper.sh"; g "$F" add -A && g "$F" commit -qm "branch: scripts only"
@@ -3606,10 +3619,17 @@ for _k in a b; do
   : > "$FD/started.$_k"
   run_lane "$F" "$FD/members.txt" PREPUSH_LANE_CONDITIONAL_TIMEOUT=5
   _ns="$(grep -c . "$FD/started.$_k" || true)"; _sv="$(a28_survivors "$FD/started.$_k")"
-  if (( _ns >= 1 && _sv == 0 )) && a28_line TIMEOUT 'trigger=workflow-moved:\.github/workflows/A\.yml load=' \
+  # K-a also proves the composed kill path ran the POOL (#14136): its retained member log carries the `pool jobs=`
+  # line. K-b's enum.hang kills the selector in its enumerate probe, before selection, so it never prints one.
+  _pool=1
+  if [[ "$_k" == a ]]; then
+    _klog="$(sed -n 's/^RATCHET_LANE member=workflow-consumers retained-log=//p' "$LANE_OUT" | head -n 1)"
+    [[ -n "$_klog" && -f "$_klog" ]] && grep -q '^WORKFLOW_CONSUMERS pool jobs=' "$_klog" || _pool=0
+  fi
+  if (( _ns >= 1 && _sv == 0 && _pool == 1 )) && a28_line TIMEOUT 'trigger=workflow-moved:\.github/workflows/A\.yml load=' \
      && has '(killed at its 5s timeout'; then
     pass "arm 28 K-$_k: the member killed at its 5 s bound scores TIMEOUT and leaves no survivor ($_ns recorded)"
-  else fail "arm 28 K-$_k: started=$_ns survivors=$_sv rc=$LANE_RC (started=0 is vacuous: the bound expired before dispatch); out: $(tail -8 "$LANE_OUT")"; fi
+  else fail "arm 28 K-$_k: started=$_ns survivors=$_sv pool-line=$_pool rc=$LANE_RC (started=0 is vacuous: the bound expired before dispatch); out: $(tail -8 "$LANE_OUT")"; fi
   ASSERTED=$((ASSERTED + 1))
   a28_reap "$FD/started.$_k"
 done
@@ -3721,7 +3741,7 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # read-error-arm pin) + 35 (Arm 26 table rows: the 34 before L18d plus l18d) + 5 (L28a-L28e: the PATH-shadowed grep/git read-error rows)
 # + 16 (Arm 27, Guard 3: U1 x4, the 3-load loop, U5 x2, U6, U7, U8, the 2-case budget loop, U9b, U11)
 # + 3 (the workflow-consumers member row, once per parity loop) + 12 (Arm 28, Guard 2: W1-W5, W5m, the 2-case K loop,
-# K-control, K-mut, S21, S21m) + 3 (Arm 29: the 2-case probe-bound loop, P2) + 1 (measured, not itemized: the merged
+# K-control, K-mut, S21, S21m; + 1 R8 for #14136's retain-on-PASS row) + 3 (Arm 29: the 2-case probe-bound loop, P2) + 1 (measured, not itemized: the merged
 # tree counts 303, one above these #13966 terms; #13966's own comment summed to 221 against its floor of 224)
 # + 24 (#14096 ci-step-only rows: 10 in a13j, 10 in a13l, 1 in a13m, 3 in a13k) + 19 (#14096 review rows:
 # the a13n loops over 3 + 7 shapes and the a13o loops over 3 + 6 triggers) + 17 (#14096 fix round: the a13p
@@ -3729,7 +3749,7 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # a13q, 1 SKIP row + a loop over 8 held shapes) + 9 (#14096 escalated round 2: qfirst leaves a13n (-1); a13p
 # loops over 1 + 10 shapes (-3); a13q 1 + 9 (+1); a13r 1 + 11 (+12)). Recount when a row, loop or
 # the shipped member count changes.
-MIN_ASSERTED=303
+MIN_ASSERTED=304
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2
