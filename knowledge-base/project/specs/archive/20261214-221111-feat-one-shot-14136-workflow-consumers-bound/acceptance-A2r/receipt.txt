@@ -1,0 +1,24 @@
+RATCHET_LANE merge=ok base=6e23cef493614c0cfff1f6a140f8ae7025c8d705
+RATCHET_LANE member=lint-trap-tempfile-ownership tier=fast verdict=PASS seconds=9
+RATCHET_LANE member=lint-supabase-deprecated-endpoints tier=fast verdict=PASS seconds=4
+RATCHET_LANE member=lint-diagnosis-claims tier=fast verdict=PASS seconds=5
+RATCHET_LANE member=lint-cve-safe-status-live tier=fast verdict=PASS seconds=9
+RATCHET_LANE member=alarm-issue-filing-guard tier=fast verdict=PASS seconds=6
+RATCHET_LANE member=lint-workflow-step-env-refs tier=fast verdict=PASS seconds=9
+RATCHET_LANE member=plugin-root-anchor-debt tier=fast verdict=PASS seconds=0
+RATCHET_LANE member=fixture-relative-assert tier=fast verdict=PASS seconds=72
+RATCHET_LANE member=fixture-dir-operand-assert tier=fast verdict=PASS seconds=33
+RATCHET_LANE member=fixture-cd-containment tier=fast verdict=PASS seconds=4
+RATCHET_LANE member=skill-body-budget tier=fast verdict=PASS seconds=0
+RATCHET_LANE member=rule-bodies tier=fast verdict=PASS seconds=0
+RATCHET_LANE member=test-all-corpus-weight-budget tier=fast verdict=PASS seconds=2
+RATCHET_LANE member=context-sanitize tier=fast verdict=PASS seconds=0
+RATCHET_LANE member=test-affected-kb-consumers tier=conditional verdict=SKIP seconds=0 reason=no-trigger
+RATCHET_LANE member=grep-q-pipe-guard tier=conditional verdict=SKIP seconds=0 reason=no-trigger
+RATCHET_LANE member=workflow-consumers tier=conditional verdict=PASS seconds=481 trigger=workflow-moved:.github/workflows/reusable-release.yml
+RATCHET_LANE member=workflow-consumers retained-log=/data/git-repositories/jikig-ai/soleur/.git/ratchet-lane/20261214-185412-workflow-consumers.log
+RATCHET_LANE member=test-suite-lanes tier=branch verdict=SKIP seconds=0 reason=lib-not-registered
+RATCHET_LANE member=pre-push-ratchet-lane.test tier=branch verdict=PASS seconds=180
+RATCHET_LANE member=workflow-consumer-suites.test tier=branch verdict=TIMEOUT seconds=302 load=35.82/16 overloaded=yes
+RATCHET_LANE member=workflow-consumer-suites.test retained-log=/data/git-repositories/jikig-ai/soleur/.git/ratchet-lane/20261214-190218-workflow-consumer-suites.test.log
+RATCHET_LANE verdict=UNMEASURED members=17 timeout=1 seconds=1131 merge=ok hint='host overloaded at the timeout: re-launch once with PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800 PREPUSH_LANE_BUDGET=3600'
