@@ -539,3 +539,39 @@ hashicorp/agent-skills (external hydrated provider pack — not committed in git
     HashiCorp, Inc., an IBM company. Soleur is independent of and not
     endorsed by HashiCorp, Inc. or IBM Corp.
   Full licence text: licenses/MPL-2.0.txt
+
+--------------------------------------------------------------------------------
+
+vercel/vercel-plugin (external hydrated provider pack — not committed in git)
+  License: Apache-2.0
+  Copyright: Copyright 2026 Vercel, Inc.
+  URL: https://github.com/vercel/vercel-plugin
+  Pinned in: plugins/soleur/providers.lock.json (id: vercel)
+  Description: Upstream Apache-2.0 Vercel platform skills (`vercel.md` and
+    curated `skills/**/*.md`) hydrated on demand on CLI harnesses and baked
+    read-only at image-build time for hosted Concierge via
+    plugins/soleur/scripts/sync-providers.mjs.
+  Modifications: None. Markdown-only allowlist (`**/upstream/**` mirror
+    copies, meta/competing/overlapping skills, hooks, scripts, agents,
+    commands, and `.mcp.json` excluded); zero modified files at the pin;
+    upstream `LICENSE` preserved verbatim inside each hydrated pack (no
+    upstream NOTICE).
+  Trademarks: Vercel and related marks are trademarks of Vercel, Inc. Soleur
+    is independent of and not endorsed by Vercel, Inc.
+  Full licence text: licenses/Apache-2.0.txt
+
+  Upstream LICENSE (verbatim)
+
+  Copyright 2026 Vercel, Inc.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
