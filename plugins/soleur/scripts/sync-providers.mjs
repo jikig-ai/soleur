@@ -1127,7 +1127,7 @@ function findForeignFrontmatterLicense(lines, from, to, license) {
  * NFKC), or a frontmatter block that does not parse: line 1 (after any BOM)
  * opens one (`FRONTMATTER_RE`) that never closes, starts `---` but is neither
  * an opener nor a dash run (`DASH_RUN_RE`), or the block holds a carriage
- * return not followed by a line feed. Every line is checked, so a second
+ * return not followed by a line feed, a NEL, a U+2028 or a U+2029. Every line is checked, so a second
  * occurrence is found.
  *
  * @param {string} text file content
