@@ -61,27 +61,32 @@
         {
           "type": "text",
           "id": "U1DVC",
-          "x": 116,
+          "x": 150,
           "y": 214,
           "name": "Thesis",
           "fill": "#FFFFFF",
-          "content": "Build a Billion-Dollar Company. Alone.",
+          "textGrowth": "fixed-width",
+          "width": 1200,
+          "content": "Your AI Engineering Department.",
           "textAlign": "center",
           "fontFamily": "Cormorant Garamond",
-          "fontSize": 82,
+          "fontSize": 76,
           "fontWeight": "500"
         },
         {
           "type": "text",
           "id": "w4tz7",
-          "x": 505,
-          "y": 338,
+          "x": 150,
+          "y": 342,
           "name": "Metrics",
-          "fill": "#848484",
-          "content": "60+ Agents · 8 Departments · 1 Founder",
+          "fill": "#A3A3A3",
+          "textGrowth": "fixed-width",
+          "width": 1200,
+          "content": "AI CTO for SaaS Founders · You Approve Every Change",
           "textAlign": "center",
           "fontFamily": "Inter",
-          "fontSize": 26
+          "fontSize": 26,
+          "fontWeight": "500"
         }
       ]
     }
