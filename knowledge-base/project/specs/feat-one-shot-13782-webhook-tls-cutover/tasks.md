@@ -84,6 +84,12 @@ The rulings live in `decision-challenges.md` (D1-D16, CPO, user-challenges). Run
   - BLOCKING before ready: re-cut `revert-13782-cutover-partial` as one commit on the final head (re-run the §5.5
     battery), push with `--force-with-lease`, and record its SHA, parent and results in the PR body (ADR-346 Rollback
     says the body carries them).
+- [ ] 6.1b Wording P3s from the round-7 verification seat (deferred per the capped-round contract; fold into the
+  next PR that touches ADR-346):
+  - ADR-346 Rollback tree check fails safe on a retry after main moves past the squash; note "if
+    `git merge-base --is-ancestor <squash-sha> revert-13782-cutover-partial~1` holds, the branch is already moved:
+    skip to the push".
+  - ADR-346 Rollback: merge the two back-to-back brackets after the fetch command.
 - [ ] 6.2 Post-merge, automatic:
   - the verify-step `ok:` lines (AC10);
   - release witness AC10a;
