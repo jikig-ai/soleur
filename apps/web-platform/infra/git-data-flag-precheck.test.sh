@@ -323,10 +323,13 @@ run_case() {
   # CASE_DEFAULT_GIT_AUTH=1 leaves GIT_AUTH_TS_PATH genuinely UNSET (not empty).
   local gat=(GIT_AUTH_TS_PATH="$T/git-auth-tofu.ts")
   [ "${CASE_DEFAULT_GIT_AUTH:-0}" = 1 ] && gat=()
+  # CASE_DEFAULT_WORKTREE_RESOLVER=1 leaves WORKTREE_RESOLVER genuinely UNSET, so the script's own default path is read.
+  local wtr=(WORKTREE_RESOLVER="$DIR/../server/worktree-root-default.ts")
+  [ "${CASE_DEFAULT_WORKTREE_RESOLVER:-0}" = 1 ] && wtr=()
   timeout -k 3 30 env -i PATH="$BIN:/usr/bin:/bin" HOME="$T" TMPDIR="$CTMP" DOPPLER_STORE="$store" DOPPLER_LOG="$DLOG" \
     RUNNER_TEMP="$RT" "${gat[@]}" \
     SANDBOX_SRC_DIR="$(dirname "$PRECHECK")/../server" \
-    WORKTREE_DOCKERFILE="$DIR/../Dockerfile" WORKTREE_RESOLVER="$DIR/../server/workspace-resolver.ts" \
+    WORKTREE_DOCKERFILE="$DIR/../Dockerfile" "${wtr[@]}" \
     DOPPLER_TOKEN=fixture-prd-read "$@" bash "${CASE_SCRIPT:-$PRECHECK}" > "$OUT" 2>&1
   RC=$?
 }
@@ -1268,6 +1271,12 @@ case_wt_info() { # <label> <dockerfile> <state> — under proof the line is info
 if run_case wt-real false FLAG_MODE=flip && [ "$RC" = 0 ] && grep -qxF 'WORKTREE_ROOT_WRITABLE present' "$OUT" && grep -qF 'flag=off' "$OUT"; then
   pass "WT1: the REAL Dockerfile and resolver under flip -> WORKTREE_ROOT_WRITABLE present, proceeds to the pin (the committed image owns the worktree root)"
 else fail "WT1: the committed Dockerfile does not own the worktree root, or the line is missing" "$(detail)"; fi
+# WT1b — WORKTREE_RESOLVER UNSET: the script's default path (server/worktree-root-default.ts beside it) is read, not
+# a missing file. A stale default path reads `unknown` and refuses the flip.
+if CASE_DEFAULT_WORKTREE_RESOLVER=1 run_case wt-real-default false FLAG_MODE=flip && [ "$RC" = 0 ] \
+  && grep -qxF 'WORKTREE_ROOT_WRITABLE present' "$OUT" && grep -qF 'flag=off' "$OUT"; then
+  pass "WT1b: WORKTREE_RESOLVER unset -> the default path server/worktree-root-default.ts is read: WORKTREE_ROOT_WRITABLE present, proceeds to the pin"
+else fail "WT1b: the precheck's default resolver path did not read the committed worktree default" "$(detail)"; fi
 if case_wt_info ok "$WT/ok.Dockerfile" present && case_wt_info ok-split "$WT/ok-split.Dockerfile" present && case_wt_info ok-comment "$WT/ok-comment-in-continuation.Dockerfile" present; then
   pass "WT2: mkdir -p + chown to 1001 in one RUN, across two RUNs, and with a whole-line comment inside a continued RUN -> present"
 else fail "WT2: a correct Dockerfile shape was not present" "$(detail)"; fi

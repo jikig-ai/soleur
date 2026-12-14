@@ -100,3 +100,47 @@ describe("scripts/hash-user-id — operator CLI", () => {
     expect(stdout.trim()).toHaveLength(64);
   });
 });
+
+// #13891 (CTO V10): `--sentry-tag <uuid>` prints `hashUserIdForSentryTag(<uuid>)`, the `user_id_hash` tag value a
+// git-data-unavailable page carries, so the operator can match a tester to the page's tag values
+// (`scripts/sentry-issue.sh --tag-values <issue> user_id_hash`). It reads SENTRY_TAG_PEPPER, not the user-id pepper.
+describe("scripts/hash-user-id --sentry-tag", () => {
+  const TAG_PEPPER = "test-tag-pepper";
+
+  test("prints the 16-hex tag hash (HMAC-SHA256 under SENTRY_TAG_PEPPER, first 16 hex)", () => {
+    // nosemgrep: javascript.lang.security.audit.hardcoded-hmac-key.hardcoded-hmac-key -- synthesized test fixture
+    const expected = createHmac("sha256", TAG_PEPPER).update(FIXTURE_UUID).digest("hex").slice(0, 16);
+    // Both peppers set, as under `doppler run -c prd` (observability.ts warns at import when the user-id one is absent).
+    const { stdout, stderr, status } = runScript(["--sentry-tag", FIXTURE_UUID], {
+      SENTRY_TAG_PEPPER: TAG_PEPPER,
+      SENTRY_USERID_PEPPER: FIXTURE_PEPPER,
+    });
+    expect(stderr).toBe("");
+    expect(status).toBe(0);
+    expect(stdout).toBe(`${expected}\n`);
+  });
+
+  test("never the user-id hash: a different pepper, a different value", () => {
+    const tag = runScript(["--sentry-tag", FIXTURE_UUID], { SENTRY_TAG_PEPPER: TAG_PEPPER, SENTRY_USERID_PEPPER: FIXTURE_PEPPER });
+    const plain = runScript([FIXTURE_UUID], { SENTRY_TAG_PEPPER: TAG_PEPPER, SENTRY_USERID_PEPPER: FIXTURE_PEPPER });
+    expect(tag.stdout.trim()).toMatch(/^[0-9a-f]{16}$/);
+    expect(plain.stdout.trim().startsWith(tag.stdout.trim())).toBe(false);
+  });
+
+  test("no SENTRY_TAG_PEPPER: exits non-zero naming it, prints nothing", () => {
+    const { stdout, stderr, status } = runScript(["--sentry-tag", FIXTURE_UUID], {
+      SENTRY_TAG_PEPPER: undefined,
+      SENTRY_USERID_PEPPER: FIXTURE_PEPPER,
+    });
+    expect(status).not.toBe(0);
+    expect(stdout).toBe("");
+    expect(stderr).toMatch(/SENTRY_TAG_PEPPER/);
+  });
+
+  test("--sentry-tag with no uuid: usage error", () => {
+    const { stdout, stderr, status } = runScript(["--sentry-tag"], { SENTRY_TAG_PEPPER: TAG_PEPPER });
+    expect(status).not.toBe(0);
+    expect(stdout).toBe("");
+    expect(stderr).toMatch(/usage:/i);
+  });
+});

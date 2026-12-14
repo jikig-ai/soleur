@@ -44,6 +44,7 @@ import {
 import { claudeProjectSlug } from "./agent-outer-wrap";
 import { sessionTranscriptDirs } from "./agent-runner-sandbox-config";
 import { DSAR_EXPORT_TEMP_PREFIX } from "./dsar-workspace-source";
+import { removeWorkspaceGitDataMarkers, writeWorkspaceErasureTombstone } from "./git-data-markers";
 
 // Minimal structural type for the Storage remove path — avoids dragging the
 // full SupabaseClient generic into this FS/git-focused module.
@@ -582,6 +583,20 @@ async function reapWorkspace(id: string, opts: { tenantArtifacts: boolean }): Pr
       fail(t.label, err instanceof RemoveTimeoutError ? "timeout" : "error", err);
     }
   }
+
+  // (#13891, CTO V1, CLO L1) The workspace's host-only git-data markers (`<raw WORKTREE_ROOT>/.soleur-markers/<id>`):
+  // per-user, pseudonymous file names, erased with the workspace. Not a reap unit (it is not a tree and has no
+  // move-aside); a failure is still recorded, path-free, under the worktree label.
+  try {
+    removeWorkspaceGitDataMarkers(id);
+  } catch (err) {
+    fail("worktree", "error", err, "worktree");
+  }
+
+  // (#13975, CLO M2) An erased id never comes back, so leave a tombstone: the redeploy reap deletes any copy of this
+  // workspace that an earlier generation retained (backup-pending). Never throws, never fails the reap (it reports).
+  // Not on a tree-only delete (repo disconnect): that id lives on, and its later retained copy must stay.
+  if (opts.tenantArtifacts) writeWorkspaceErasureTombstone(id);
 
   if (removed.length > 0) {
     await new Promise<void>((r) => setTimeout(r, REAP_RECHECK_DELAY_MS));

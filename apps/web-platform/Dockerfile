@@ -501,7 +501,7 @@ RUN set -e; \
 
 # Non-root user (UID 1001 avoids collision with node:24-trixie-slim's built-in node user at UID 1000)
 # With GIT_DATA_STORE_ENABLED=true a workspace's working tree lives at <WORKTREE_ROOT>/<id>, and WORKTREE_ROOT
-# defaults to /var/lib/soleur/worktrees (server/workspace-resolver.ts). On prod/first-boot hosts (#13365,
+# defaults to /var/lib/soleur/worktrees (server/worktree-root-default.ts). On prod/first-boot hosts (#13365,
 # R-PR3-CLAUDE-MOUNT), /var/lib/soleur/worktrees and /home/soleur/.claude are bind-mounted from disjoint
 # sibling directories on the host LUKS volume (/mnt/data/worktrees/<gen>/worktrees and
 # /mnt/data/worktrees/<gen>/claude). Pre-creating, chowning to 1001:1001, and chmod 0700 on

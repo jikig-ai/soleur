@@ -8,10 +8,11 @@
 //      `null`; such a value is `legacy-suspect`, which no table row may hold (D19(1); git-auth.ts also throws on a present
 //      undefined key at runtime); else `legacy`) and the multiset must equal GIT_AUTH_SITES below.
 //   2. Every string / no-substitution template literal (and template head) equal to `push`, `send-pack` or `receive-pack`
-//      is recorded with its syntactic context (an argv array and the call or variable it feeds, a call argument, a
-//      property, a variable, a comparison) and the multiset must equal PUSH_TOKEN_SITES. A token in a git argv position
-//      (`argv@...` or `var:...`) may sit only in kb-sync-publish.ts (the ONE KB sync push) and push-branch.ts (the
-//      approved cc push), plus the named non-workspace pushes and classifier word lists below.
+//      is recorded with its syntactic context (an argv array and the call or variable it feeds or the named function
+//      that returns it, a call argument, a property, a variable, a comparison) and the multiset must equal
+//      PUSH_TOKEN_SITES. A token in a git argv position (`argv@...` or `var:...`) may sit only in kb-sync-publish.ts
+//      (the ONE KB sync push) and push-branch.ts (the approved cc push), plus the named non-workspace pushes and
+//      classifier word lists below.
 //   3. No non-test file OUTSIDE server/ can reach `gitWithInstallationAuth`: none names it, and every edge into server/git-auth
 //      is a plain named import of another export (no namespace import, re-export, dynamic import or require), pinned in
 //      OUTSIDE_SERVER_GIT_AUTH_EDGES (D19(2)).
@@ -45,6 +46,8 @@ const VERBS = new Set(["push", "send-pack", "receive-pack"]);
 /** (file verb arm) for every call. Update ONLY with a reviewed reason: each row is a token-bearing git child. */
 const GIT_AUTH_SITES = [
   "server/ensure-workspace-repo.ts clone legacy",
+  // CTO R7: the overlay's bounded `fetch --deepen` over origin, from the fresh clone's cwd (same arm as the clone)
+  "server/ensure-workspace-repo.ts fetch legacy",
   "server/kb-sync-publish.ts push hardened",
   // #12718 (D25(1), D25(5)): the session-start pull's reads, both from the isolated directory against the literal URL
   "server/kb-sync-remote.ts fetch hardened",
@@ -127,6 +130,8 @@ const TOKEN_FREE_IMPORTS: Record<string, string[]> = {
     "./approval/workspace-head HEX40",
     "./approval/workspace-head SmallFileError",
     "./approval/workspace-head readSmallRegularFile",
+    "./git-data-rescue RESCUE_BRANCH_PREFIX",
+    "./git-data-rescue isRescueBranchName",
     "./git-isolated-local runIsolatedGitLocal",
     "./kb-root KB_EXCLUDE_PATHSPEC",
     "./logger createChildLogger",
@@ -198,8 +203,8 @@ const PUSH_TOKEN_SITES = [
   "server/destroy-ask-classifier.ts push arg:indexOf",
   "server/destroy-ask-classifier.ts receive-pack argv@var:GIT_PUSH_LONG",
   "server/destroy-ask-classifier.ts receive-pack argv@var:GIT_PUSH_VALUE_LONG",
-  "server/git-data-replication.ts push argv@var:pushArgs",
-  "server/git-data-replication.ts push argv@var:rescuePushArgs",
+  "server/git-data-replication.ts push argv@return:gitDataLeasedPushArgv", // step 2: per-ref --force-with-lease
+  "server/git-data-replication.ts push argv@return:gitDataRescuePushArgv", // step 1: rescue heads, --atomic, non-force
   "server/inngest/cron-bash-allowlist-hook.mjs push cmp", // a Bash allowlist hook comparing the agent's git subcommand
   "server/inngest/functions/_cron-safe-commit.ts push arg:failure",
   "server/inngest/functions/_cron-safe-commit.ts push argv@call:git",
@@ -262,6 +267,12 @@ function contextOf(node: ts.Node): string | null {
     if (holder && ts.isNewExpression(holder) && holder.parent && ts.isVariableDeclaration(holder.parent)) return `argv@var:${holder.parent.name.getText()}`;
     if (holder && ts.isVariableDeclaration(holder)) return `argv@var:${holder.name.getText()}`;
     if (holder && ts.isPropertyAssignment(holder)) return `argv@prop:${holder.name.getText()}`;
+    // a named argv builder (`function gitDataLeasedPushArgv(...) { return ["push", ...]; }`): anchored on its name
+    if (holder && ts.isReturnStatement(holder)) {
+      let fn: ts.Node | undefined = holder.parent;
+      while (fn && !ts.isFunctionLike(fn)) fn = fn.parent;
+      if (fn && ts.isFunctionDeclaration(fn) && fn.name) return `argv@return:${fn.name.text}`;
+    }
     return `argv@${holder ? ts.SyntaxKind[holder.kind] : "?"}`;
   }
   if (ts.isCallExpression(p)) return `arg:${calleeName(p.expression)}`;
