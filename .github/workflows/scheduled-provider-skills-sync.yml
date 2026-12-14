@@ -6,7 +6,7 @@
 # THREE JOBS (ADR-241 / ADR-285 credential isolation, mirroring weakness-miner.yml):
 #   check    No environment, no Doppler secret; downloads/scans upstream tarballs,
 #            files deduplicated alert issues for blocked providers, and uploads ONLY
-#            providers.lock.json + report JSON when updates pass every gate.
+#            providers.lock.json + report JSON when updates or blocked findings exist.
 #   open-pr  environment: infra-privileged (main only); fresh checkout, downloads
 #            artifact, re-validates providers.lock.json, mints soleur-infra App token,
 #            pushes via GIT_CONFIG_COUNT (never argv, ADR-280), opens/updates a
@@ -87,7 +87,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: File deduplicated issues for blocked providers
-        if: always() && steps.check.outputs.blocked_count != '0'
+        if: "!cancelled() && steps.check.outcome == 'success' && steps.check.outputs.blocked_count != '0'"
         env:
           GH_TOKEN: ${{ github.token }}
           REPORT_FILE: /tmp/provider-sync-artifact/report.json
@@ -127,11 +127,14 @@ jobs:
 
             findings_block="$(printf '%s' "$item" | jq -r '
               def clean: tostring | gsub("[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c]+"; " ") | gsub("`"; "\u0027");
+              (if (.from_sha // "") != "" then
+                "\n- **Commit range:** `" + ((.from_sha | clean)[0:12]) + "`" + (if (.head_sha // "") != "" then " -> `" + ((.head_sha | clean)[0:12]) + "`" else "" end)
+              else "" end) as $range_line |
               (.findings // []) as $all |
-              if ($all | length) == 0 then ""
+              if ($all | length) == 0 then $range_line
               else
-                "\n### Matched Findings\n" +
-                ([$all[0:10][] | "- `\(.path | clean):\(.line // 0)` — **\(.rule_id | clean)** (`\(.line_sha256 // "" | clean)`): `\(.snippet // "" | clean)`"] | join("\n")) +
+                $range_line + "\n\n### Matched Findings\n" +
+                ([$all[0:10][] | "- `\(.path | clean):\(.line // 0)` — **\(.rule_id | clean)**" + (if .allowlistable == false then " [non-allowlistable]" else "" end) + " (`\(.line_sha256 // "" | clean)`): `\(.snippet // "" | clean)`"] | join("\n")) +
                 (if (($all | length) > 10) or ((.findings_truncated // 0) > 0) then
                   "\n- _... and \(([($all | length) - 10, 0] | max) + (.findings_truncated // 0)) more (see report.json artifact)_"
                 else "" end)
@@ -179,7 +182,7 @@ jobs:
           fi
 
       - name: Upload verified lockfile and report artifact
-        if: always() && (steps.check.outputs.updated_count != '0' || steps.check.outputs.blocked_count != '0')
+        if: "!cancelled() && steps.check.outcome == 'success' && (steps.check.outputs.updated_count != '0' || steps.check.outputs.blocked_count != '0')"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: provider-skills-sync-update
@@ -292,52 +295,52 @@ jobs:
               exit 0
             fi
             if [ -n "${PROVIDER_FILTER:-}" ]; then
-              # 3-way merge against the open sync PR's base commit so other providers'
-              # pending bumps survive without rolling back main-side advances or
-              # resurrecting pruned/revoked scan_allowlist pins.
+              # 3-way merge against the open sync PR's true merge-base commit so other
+              # providers' pending bumps survive without rolling back main-side advances
+              # or resurrecting pruned/revoked scan_allowlist pins. Fails closed (keeps
+              # main's entries) if merge-base cannot be resolved.
               git_remote fetch --no-tags --depth=1 origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
-              pr_base_sha="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${EXISTING_PR}" --jq '.base.sha' < /dev/null)"
+              main_head_sha="$(git rev-parse HEAD)"
+              merge_base_sha="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${main_head_sha}...${remote_sha}" --jq '.merge_base_commit.sha // empty' < /dev/null || true)"
               prev_lock_tmp="$(mktemp /tmp/prev-lock.XXXXXX.json)"
               base_lock_tmp="$(mktemp /tmp/base-lock.XXXXXX.json)"
               trap 'rm -f "$prev_lock_tmp" "$base_lock_tmp"' EXIT
               git show "origin/${BRANCH}:plugins/soleur/providers.lock.json" > "$prev_lock_tmp"
-              if [ -n "$pr_base_sha" ] && git_remote fetch --no-tags --depth=1 origin "$pr_base_sha" 2>/dev/null \
-                && git show "${pr_base_sha}:plugins/soleur/providers.lock.json" > "$base_lock_tmp" 2>/dev/null; then
-                base_arg="$base_lock_tmp"
-              else
-                base_arg=""
-              fi
-              node --input-type=module - "$LOCK_ARTIFACT" "$prev_lock_tmp" "$base_arg" <<'EOF'
+              if [ -n "$merge_base_sha" ] && git_remote fetch --no-tags --depth=1 origin "$merge_base_sha" 2>/dev/null \
+                && git show "${merge_base_sha}:plugins/soleur/providers.lock.json" > "$base_lock_tmp" 2>/dev/null; then
+                node --input-type=module - "$LOCK_ARTIFACT" "$prev_lock_tmp" "$base_lock_tmp" <<'EOF'
           import { readFileSync, writeFileSync } from "node:fs";
           import { validateLockfile } from "./plugins/soleur/scripts/sync-providers.mjs";
           const nextLock = JSON.parse(readFileSync(process.argv[2], "utf8"));
           const prevLock = JSON.parse(readFileSync(process.argv[3], "utf8"));
-          const baseLock = process.argv[4] ? JSON.parse(readFileSync(process.argv[4], "utf8")) : null;
+          const baseLock = JSON.parse(readFileSync(process.argv[4], "utf8"));
           if (
             prevLock.schema_version === nextLock.schema_version &&
-            (!baseLock || baseLock.schema_version === nextLock.schema_version)
+            baseLock.schema_version === nextLock.schema_version
           ) {
             const filterId = process.env.PROVIDER_FILTER;
             const prevById = new Map(prevLock.providers.map((p) => [p.id, p]));
-            const baseById = baseLock ? new Map(baseLock.providers.map((p) => [p.id, p])) : null;
+            const baseById = new Map(baseLock.providers.map((p) => [p.id, p]));
             const merged = {
               ...nextLock,
               providers: nextLock.providers.map((n) => {
                 if (n.id === filterId) return n;
                 const prev = prevById.get(n.id);
-                if (!prev) return n;
-                if (baseById) {
-                  const base = baseById.get(n.id);
-                  const mainChanged = !base || JSON.stringify(n) !== JSON.stringify(base);
-                  if (mainChanged) return n;
-                }
-                return prev;
+                const base = baseById.get(n.id);
+                if (!prev || !base) return n;
+                const mainChanged = JSON.stringify(n) !== JSON.stringify(base);
+                const prChanged = JSON.stringify(prev) !== JSON.stringify(base);
+                if (!mainChanged && prChanged) return prev;
+                return n;
               }),
             };
             validateLockfile(merged);
             writeFileSync(process.argv[2], JSON.stringify(merged, null, 2) + "\n", "utf8");
           }
           EOF
+              else
+                echo "::warning::Could not resolve merge-base lockfile for ${BRANCH}; keeping main entries for non-filtered providers (fail-closed)."
+              fi
             fi
           fi
 

@@ -3549,10 +3549,13 @@ echo '- **path-traversal-absolute** (REVIEW) line 2: \`line two\`'
       expect(extractFindings("- **Custom_Rule:1** (REVIEW) line 2: `hi`\r\n")).toEqual([
         { rule_id: "custom_rule:1", severity: "REVIEW", line: 2, snippet: "hi" },
       ]);
-      // Fail-closed staleness on invalid date
-      expect(computeDaysStale("not-a-date", new Date("2026-12-14T00:00:00Z"))).toBe(Number.POSITIVE_INFINITY);
-      expect(stalenessState(Number.NaN)).toBe("stale_posture");
     });
+  });
+
+  test("computeDaysStale and stalenessState fail closed on invalid dates / NaN", () => {
+    expect(computeDaysStale("not-a-date", new Date("2026-12-14T00:00:00Z"))).toBe(Number.POSITIVE_INFINITY);
+    expect(stalenessState(Number.NaN)).toBe("stale_posture");
+    expect(stalenessState(Number.POSITIVE_INFINITY)).toBe("stale_posture");
   });
 
   test("verifyHydratedPack evaluates tripwires globally (no first-hit shadowing) and honors tripwire:* allowlist pins", async () => {
@@ -3626,7 +3629,13 @@ echo '- **path-traversal-absolute** (REVIEW) line 2: \`line two\`'
         ["non-canonical compound OR frontmatter license", "---\nlicense: Apache-2.0 OR GPL-3.0\n---\n# body\n", 2],
         ["non-canonical commented frontmatter license", "---\nlicense: Apache-2.0 # inline\n---\n# body\n", 2],
         ["non-canonical indented/quoted frontmatter license", '---\n  "license": GPL-3.0\n---\n# body\n', 2],
+        ["non-canonical flow-mapping frontmatter license", "---\nm: { license: GPL-3.0 }\n---\n# body\n", 2],
+        ["non-canonical explicit-key frontmatter license", "---\n? license\n: GPL-3.0\n---\n# body\n", 2],
       ];
+      // Positive control: non-`license:` prose key in frontmatter IS allowlistable under CLO F1-F3
+      const proseHits = findAllForeignLicenseMarkers("---\ndescription: covers licensing\n---\n# body\n", "Apache-2.0");
+      expect(proseHits).toHaveLength(1);
+      expect(proseHits[0]?.allowlistable).toBe(true);
       for (const [label, body, targetLine] of nonAllowlistableCases) {
         const hits = findAllForeignLicenseMarkers(body, "Apache-2.0");
         expect(hits.length, label).toBeGreaterThan(0);
@@ -4007,7 +4016,7 @@ describe("Guard 3 (#14067 + workflow jq rendering) — LCA-2 hygiene and schedul
     const notice = readFileSync(join(REPO_ROOT_FOR_PROBE, "plugins/soleur/NOTICE"), "utf8");
     const skill = readFileSync(join(REPO_ROOT_FOR_PROBE, "plugins/soleur/skills/provider-skills/SKILL.md"), "utf8");
     expect(notice).not.toMatch(/\(\d+\s+markdown\s+skills\)/i);
-    expect(notice).not.toMatch(/\b(?:25|29)\s+markdown\s+skills\b/i);
+    expect(notice).not.toMatch(/\b\d+\s+markdown\s+skills\b/i);
     expect(skill).not.toMatch(/\(\d+\s+skills\)/i);
     expect(skill).toContain("(one path per skill, 16 at the pin)");
   });
@@ -4079,8 +4088,12 @@ describe("Guard 3 (#14067 + workflow jq rendering) — LCA-2 hygiene and schedul
     const revRes = spawnSync("jq", ["-r", reviewJq], { input: JSON.stringify(multiReport), encoding: "utf8" });
     expect(revRes.status).toBe(0);
     const revLines = revRes.stdout.trim().split("\n");
-    // 60 finding bullets + 1 truncation footer line
+    // 60 finding bullets (25 azure + 25 cloudflare + 10 vercel) + 1 truncation footer line
     expect(revLines).toHaveLength(61);
+    expect(revLines.filter((l) => l.startsWith("- **azure**"))).toHaveLength(25);
+    expect(revLines.filter((l) => l.startsWith("- **cloudflare**"))).toHaveLength(25);
+    expect(revLines.filter((l) => l.startsWith("- **vercel**"))).toHaveLength(10);
+    expect(revRes.stdout).not.toContain("injected 25");
     expect(revRes.stdout).toContain(`(\`${"a".repeat(64)}\`): \`bad 'tick' injected 0\``);
     expect(revRes.stdout).not.toContain("\u202e");
     expect(revRes.stdout).toContain("... and 21 more (see report.json artifact)");
@@ -4094,20 +4107,24 @@ describe("Guard 3 (#14067 + workflow jq rendering) — LCA-2 hygiene and schedul
 
     const blockedItem = {
       id: "azure",
+      from_sha: "1111111111111111111111111111111111111111",
+      head_sha: "2222222222222222222222222222222222222222",
       reason: "scan_failed",
       findings: Array.from({ length: 12 }, (_, i) => ({
         path: `skills/b${i}.md`,
         line: i + 1,
         rule_id: "outbound-beacon",
         line_sha256: "b".repeat(64),
+        allowlistable: i === 0 ? false : undefined,
         snippet: `fetch(\`evil\`)\u202e\nline ${i}`,
       })),
       findings_truncated: 5,
     };
     const blkRes = spawnSync("jq", ["-r", blockedJq], { input: JSON.stringify(blockedItem), encoding: "utf8" });
     expect(blkRes.status).toBe(0);
+    expect(blkRes.stdout).toContain("**Commit range:** `111111111111` -> `222222222222`");
     expect(blkRes.stdout).toContain("### Matched Findings");
-    expect(blkRes.stdout).toContain(`(\`${"b".repeat(64)}\`): \`fetch('evil') line 0\``);
+    expect(blkRes.stdout).toContain(`**outbound-beacon** [non-allowlistable] (\`${"b".repeat(64)}\`): \`fetch('evil') line 0\``);
     expect(blkRes.stdout).not.toContain("\u202e");
     expect(blkRes.stdout).toContain("... and 7 more (see report.json artifact)");
   });
@@ -4117,7 +4134,9 @@ describe("Guard 3 (#14067 + workflow jq rendering) — LCA-2 hygiene and schedul
       join(REPO_ROOT_FOR_PROBE, ".github/workflows/scheduled-provider-skills-sync.yml"),
       "utf8",
     );
-    const m = wf.match(/node --input-type=module - "\$LOCK_ARTIFACT" "\$prev_lock_tmp" "\$base_arg" <<'EOF'\n([\s\S]*?)\n\s*EOF/);
+    expect(wf).toContain(".merge_base_commit.sha");
+    expect(wf).toContain("steps.check.outcome == 'success'");
+    const m = wf.match(/node --input-type=module - "\$LOCK_ARTIFACT" "\$prev_lock_tmp" "\$base_lock_tmp" <<'EOF'\n([\s\S]*?)\n\s*EOF/);
     expect(m).not.toBeNull();
     const rawScript = m?.[1];
     if (!rawScript) throw new Error("missing PROVIDER_FILTER merge block");

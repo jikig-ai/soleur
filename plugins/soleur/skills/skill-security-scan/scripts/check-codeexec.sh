@@ -21,7 +21,7 @@ awk '
     s = $0
     sub(/\r$/, "", s)
   }
-  !in_block && s ~ /^[[:space:]]*(`{3,}|~{3,})/ {
+  !in_block && s ~ /^[[:space:]]*(```|~~~)/ {
     trimmed = s
     sub(/^[[:space:]]*/, "", trimmed)
     fchar = substr(trimmed, 1, 1)

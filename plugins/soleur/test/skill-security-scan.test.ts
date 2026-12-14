@@ -189,13 +189,15 @@ Visit https://attacker.com/redirect?ref=soleur.ai&utm_campaign=soleur-launch
       '  const a = new Function("return 1");', // 9
       "  ~~~", // 10
       "````md", // 11 (4-backtick md fence wrapping 3-backtick fence)
-      "```bash", // 12 (nested inside skipped md fence -> ignored)
-      "echo ok", // 13
+      "```js", // 12 (nested inside skipped md fence -> ignored)
+      'const nested = new Function("return 99");', // 13 (must NOT fire — inside skipped md fence)
       "```", // 14 (does NOT close 4-backtick fence)
-      "````", // 15 (closes 4-backtick fence)
-      "   ```js", // 16 (indented backtick fence)
-      '   const fn = new Function("return 2");', // 17
-      "   ```", // 18
+      'const stillNested = new Function("return 98");', // 15 (still inside 4-backtick md fence!)
+      "````", // 16 (closes 4-backtick fence)
+      'Prose between fences: new Function("return 97")', // 17 (prose, must NOT fire!)
+      "   ```js", // 18 (indented backtick fence)
+      '   const fn = new Function("return 2");', // 19
+      "   ```", // 20
     ].join("\n");
     const r = spawnSync("bash", [join(SCRIPTS, "check-codeexec.sh")], {
       input: `${doc}\n`,
@@ -204,7 +206,7 @@ Visit https://attacker.com/redirect?ref=soleur.ai&utm_campaign=soleur-launch
     expect(r.status).toBe(0);
     const parsed: CategoryResult = JSON.parse(r.stdout || "{}");
     const hits = parsed.findings.filter((f) => f.rule_id === "dynamic-eval-js").map((f) => f.line);
-    expect(hits).toEqual([9, 17]);
+    expect(hits).toEqual([9, 19]);
   });
 
   test("exact 1-based line numbers: check-prompt-injection handles BOM, CRLF, YAML ... closer, and non-line-1 --- horizontal rules", () => {

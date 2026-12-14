@@ -86,7 +86,7 @@ jobs:
             echo "worktrees=$(hit '^\.claude/worktrees/')"
             echo "webplat=$(hit '^apps/web-platform/')"
             echo "client_pii=$(hit '^apps/web-platform/(lib|components|app)/')"
-            echo "provider_skills=$(hit '^plugins/soleur/(providers\.lock\.json|scripts/sync-providers\.mjs|skills/skill-security-scan/(scripts|references/rules)/)')"
+            echo "provider_skills=$(hit '^plugins/soleur/(providers\.lock\.json|scripts/sync-providers\.mjs|skills/skill-security-scan/(scripts|references)/)')"
           } >> "$GITHUB_OUTPUT"
           # sweep-completeness fires iff enforcement-contracts.json itself or a
           # registered sibling_set trigger changed — fetch the registry at head.

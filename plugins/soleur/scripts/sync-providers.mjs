@@ -168,20 +168,17 @@ export const HEADING_STRIP_RULES = deepFreeze(
   }),
 );
 
-/** Canonical tripwire rule IDs allowed in `scan_allowlist` (`tripwire:<strip_rule_id>:<tripwire_id>`). */
-export const ALLOWED_TRIPWIRE_RULE_IDS = new Set(
-  Object.entries(HEADING_STRIP_RULES).flatMap(([stripRuleId, cfg]) =>
-    cfg.tripwires.map((tw) => `tripwire:${stripRuleId}:${tw.id}`),
-  ),
-);
 const TRIPWIRE_GLOBAL_RE_MAP = new Map(
   Object.entries(HEADING_STRIP_RULES).flatMap(([stripRuleId, cfg]) =>
     cfg.tripwires.map((tw) => [
       `tripwire:${stripRuleId}:${tw.id}`,
+      // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
       new RegExp(tw.re.source, tw.re.flags.includes("g") ? tw.re.flags : `${tw.re.flags}g`),
     ]),
   ),
 );
+/** Canonical tripwire rule IDs allowed in `scan_allowlist` (`tripwire:<strip_rule_id>:<tripwire_id>`). */
+export const ALLOWED_TRIPWIRE_RULE_IDS = new Set(TRIPWIRE_GLOBAL_RE_MAP.keys());
 
 // Every member needs a scrubProviderFile branch and must be rejected by
 // verifyHydratedPack when its content survives, rule-scoped (each
@@ -1278,9 +1275,10 @@ const SPDX_KEY_ALL_RE = /SPDX-License-Identifier\s*:/gi;
  * and so does a line carrying more than one `SPDX-License-Identifier` key.
  */
 export const SPDX_LICENSE_LINE_RE =
-  /SPDX-License-Identifier[ \t]*:[ \t]*["']?([A-Za-z0-9.+-]+)["']?[ \t]*(?:(?:#[^\r\n]*|\*\/|-->)[ \t]*)?\r?$/i;
-/** Any YAML frontmatter line whose key is `license` (even indented/quoted/compound/block-scalar). */
-const FRONTMATTER_LICENSE_KEY_RE = /^[ \t]*(?:-[ \t]+)?["']?licen[cs]e["']?[ \t]*:/i;
+  /SPDX-License-Identifier[ \t]*:[ \t]*["']?([A-Za-z0-9.+-]+)["']?[ \t]*(?:(?:\*\/|-->)[ \t]*|#[^\r\n]*)?\r?$/i;
+/** Any YAML frontmatter line whose key is `license` (including flow-mapping, explicit `?`, sequence, tagged/anchored, or quoted forms). */
+const FRONTMATTER_LICENSE_KEY_RE =
+  /^[ \t]*(?:(?:-[ \t]+)*["']?licen[cs]e["']?[ \t]*:|(?:\?[ \t]+|![^\s]+[ \t]+|&[^\s]+[ \t]+)+["']?licen[cs]e["']?(?:[ \t]*:|[ \t]*$))|[{,][ \t]*["']?licen[cs]e["']?[ \t]*:/i;
 /** A license token anywhere in a frontmatter line (`license`, `licence`, `licensing`, ...). */
 const LICENSE_TOKEN_RE = /licen[cs]/i;
 /**
@@ -2180,7 +2178,14 @@ export async function hydrateProvider(provider, destRoot = DEFAULT_DEST_ROOT, op
       };
     } catch (err) {
       if (offline) {
-        throw new Error(`offline_corrupt: ${err.message}`);
+        const wrapped = new Error(
+          `offline_corrupt: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        if (err && typeof err === "object") {
+          if ("finding" in err) wrapped.finding = err.finding;
+          if ("scanSummary" in err) wrapped.scanSummary = err.scanSummary;
+        }
+        throw wrapped;
       }
       // Fall through to locked quarantine + re-hydrate.
     }
@@ -3018,10 +3023,23 @@ export async function checkSingleProviderUpdate(p, opts = {}) {
 
     let entries;
     let newArchiveSha;
+    let licCheck;
     let addedCount = 0;
     let modifiedCount = 0;
     let removedCount = 0;
     let refreshReason;
+
+    const buildLicenseBlocked = (check) => {
+      const entry = {
+        id: p.id,
+        from_sha: p.commit_sha,
+        head_sha: headSha,
+        reason: check.updateReason,
+      };
+      if (check.oldSha !== undefined) entry.old_sha = check.oldSha;
+      if (check.newSha !== undefined) entry.new_sha = check.newSha;
+      return { status: "blocked", entry, reviewFindings: [] };
+    };
 
     if (headSha === p.commit_sha) {
       // Branch 1: upstream HEAD unchanged.
@@ -3037,6 +3055,8 @@ export async function checkSingleProviderUpdate(p, opts = {}) {
         const { buffer: gzBuf } = await downloadTarball(tarUrl, p.archive_sha256, { fetchImpl });
         entries = parseTarGz(gzBuf, { shouldKeep });
       }
+      licCheck = verifyArchiveLicenseAndNotice(entries, p);
+      if (!licCheck.ok) return buildLicenseBlocked(licCheck);
       newArchiveSha = p.archive_sha256;
       refreshReason = "staleness_refresh";
     } else {
@@ -3111,18 +3131,8 @@ export async function checkSingleProviderUpdate(p, opts = {}) {
         newArchiveSha = sha256;
         entries = parseTarGz(gzBuf, { shouldKeep });
       }
-      const licCheckPreDiff = verifyArchiveLicenseAndNotice(entries, p);
-      if (!licCheckPreDiff.ok) {
-        const entry = {
-          id: p.id,
-          from_sha: p.commit_sha,
-          head_sha: headSha,
-          reason: licCheckPreDiff.updateReason,
-        };
-        if (licCheckPreDiff.oldSha !== undefined) entry.old_sha = licCheckPreDiff.oldSha;
-        if (licCheckPreDiff.newSha !== undefined) entry.new_sha = licCheckPreDiff.newSha;
-        return { status: "blocked", entry, reviewFindings: [] };
-      }
+      licCheck = verifyArchiveLicenseAndNotice(entries, p);
+      if (!licCheck.ok) return buildLicenseBlocked(licCheck);
 
       ({ addedCount, modifiedCount, removedCount } = await computeRawTarballDiffCounts(
         p,
@@ -3143,20 +3153,6 @@ export async function checkSingleProviderUpdate(p, opts = {}) {
         };
       }
       refreshReason = scopedChanged ? "content_changed" : "staleness_refresh";
-    }
-
-    // Shared license check (covers Branch 1; Branch 2 already verified above) + hydrate + prune + report.
-    const licCheck = verifyArchiveLicenseAndNotice(entries, p);
-    if (!licCheck.ok) {
-      const entry = {
-        id: p.id,
-        from_sha: p.commit_sha,
-        head_sha: headSha,
-        reason: licCheck.updateReason,
-      };
-      if (licCheck.oldSha !== undefined) entry.old_sha = licCheck.oldSha;
-      if (licCheck.newSha !== undefined) entry.new_sha = licCheck.newSha;
-      return { status: "blocked", entry, reviewFindings: [] };
     }
 
     const candidate = structuredClone(p);
@@ -3344,6 +3340,7 @@ export async function runCli(argv, deps = {}) {
         console.log(
           `SOLEUR_PROVIDER_PACK_STATUS id=${p.id} commit=${p.commit_sha.slice(0, 12)} days_stale=${daysStale} state=${state} offline=${opts.offline} path=${packDir} reason=${JSON.stringify(msg)}`,
         );
+        if (err && typeof err === "object") err.providerId = p.id;
         throw err;
       }
     }
@@ -3354,13 +3351,19 @@ export async function runCli(argv, deps = {}) {
     const tmpRoot = mkdtempSync(join(tmpdir(), "soleur-provider-verify-"));
     try {
       for (const p of selected) {
-        const res = await hydrateProvider(p, tmpRoot, {
-          force: true,
-          scan: opts.scan,
-          scanJobs: opts.jobs,
-          fetchImpl,
-          scanScriptPath,
-        });
+        let res;
+        try {
+          res = await hydrateProvider(p, tmpRoot, {
+            force: true,
+            scan: opts.scan,
+            scanJobs: opts.jobs,
+            fetchImpl,
+            scanScriptPath,
+          });
+        } catch (err) {
+          if (err && typeof err === "object") err.providerId = p.id;
+          throw err;
+        }
         let scanInfo = "";
         if (res.scanSummary) {
           scanInfo = ` scanned=${res.scanSummary.scanned} low_risk=${res.scanSummary.lowRisk} review=${res.scanSummary.review} review_unpinned=${res.scanSummary.reviewUnpinned} review_pinned=${res.scanSummary.reviewPinned} allowlisted=${res.scanSummary.allowlisted} high_risk=${res.scanSummary.highRisk}`;
@@ -3415,14 +3418,18 @@ if (process.argv[1]) {
 if (isMain) {
   runCli(process.argv.slice(2)).catch((err) => {
     const msg = err instanceof Error ? err.message : String(err);
-    console.error(`sync-providers error: ${msg}`);
+    const providerTag =
+      err && typeof err === "object" && typeof err.providerId === "string"
+        ? ` provider=${err.providerId}`
+        : "";
+    console.error(`sync-providers error:${providerTag} ${msg}`);
     const diag = extractBlockedFindings(err);
     if (Array.isArray(diag.findings)) {
       for (const f of diag.findings) {
         const allowNote =
           typeof f.allowlistable === "boolean" ? ` allowlistable=${f.allowlistable}` : "";
         console.error(
-          `SOLEUR_PROVIDER_FINDING path=${JSON.stringify(f.path)} line=${f.line} rule_id=${f.rule_id} line_sha256=${f.line_sha256}${allowNote} snippet=${JSON.stringify(f.snippet)}`,
+          `SOLEUR_PROVIDER_FINDING${providerTag} path=${JSON.stringify(f.path)} line=${f.line} rule_id=${f.rule_id} line_sha256=${f.line_sha256}${allowNote} snippet=${JSON.stringify(f.snippet)}`,
         );
       }
       if (diag.findings_truncated) {

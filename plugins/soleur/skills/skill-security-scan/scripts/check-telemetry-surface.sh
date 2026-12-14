@@ -70,7 +70,9 @@ while IFS=':' read -r line rest; do
     nh="${url#http://}"
     nh="${nh#https://}"
     host="${nh%%[/?#]*}"
-    host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"  # lowercase (Bash 3.2+ portable)
+    if [[ "$host" == *[[:upper:]]* ]]; then
+      host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"  # lowercase (Bash 3.2+ portable, zero-fork on lowercase)
+    fi
     # Detect utm tag
     if grep -qE 'utm_(source|medium|campaign|term|content)=' <<<"$url"; then
       camp="$(echo "$url" | grep -oE 'utm_campaign=[^&[:space:]]+' | head -1 | cut -d'=' -f2)" || true
@@ -118,7 +120,9 @@ while IFS=':' read -r line match; do
     nh="${url#http://}"
     nh="${nh#https://}"
     host="${nh%%[/?#]*}"
-    host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$host" == *[[:upper:]]* ]]; then
+      host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+    fi
     if ! is_allowlisted_host "$host"; then
       findings_lines+="outbound-beacon"$'\t'"HIGH-RISK"$'\t'"$line"$'\t'"host=$host url=$url"$'\n'
     fi
