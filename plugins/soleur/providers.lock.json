@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "providers": [
     {
       "id": "cloudflare",
@@ -24,74 +24,104 @@
       "scan_allowlist": [
         {
           "path": "skills/basin/references/pipelines/patterns.md",
-          "content_sha256": "19a664575424374c1f280b9a3d7226381596fca65b0a0776e1947e97cddbc0ff",
-          "rule_ids": [
-            "outbound-beacon"
-          ],
+          "rule_id": "outbound-beacon",
+          "line_sha256": "5b29d4efa355dbe7dc02419f5b80742b48715944c8895ca8016e537eb8672fd0",
           "reason": "Audited 2026-12-12: placeholder RFC 2606 example URL https://api.example.com/data in pipeline code snippet"
         },
         {
           "path": "skills/turnstile-spin/SKILL.md",
-          "content_sha256": "f92b9bd71d8fe37d7d47d0e19358aaea0fbcee56be325263a2daaf30aa0a5677",
-          "rule_ids": [
-            "outbound-beacon"
-          ],
+          "rule_id": "outbound-beacon",
+          "line_sha256": "8aa43a5a2ed87a9f203497ee733954f09ae6c2e15998194cd831836d9d7c9ced",
           "reason": "Audited 2026-12-12: official Cloudflare Turnstile siteverify API endpoint in server-side verification docs"
         },
         {
           "path": "skills/turnstile-spin/references/astro.md",
-          "content_sha256": "6e2faeba9bf9ad24c062c6a723dc37c74644e5843dd7a06164999240e83d7a96",
-          "rule_ids": [
-            "outbound-beacon"
-          ],
+          "rule_id": "outbound-beacon",
+          "line_sha256": "d88e1b43700a7d3369fc7640305d7e6f42f0b3c2d6f14e78e6b67be5c5333105",
+          "reason": "Audited 2026-12-12: official Cloudflare Turnstile siteverify API endpoint in Astro guide"
+        },
+        {
+          "path": "skills/turnstile-spin/references/astro.md",
+          "rule_id": "outbound-beacon",
+          "line_sha256": "1a33859c1de1a78e3b42a2859c494da407bfe5b0ab71cf9fb13032c4537ef4f6",
           "reason": "Audited 2026-12-12: official Cloudflare Turnstile siteverify API endpoint in Astro guide"
         },
         {
           "path": "skills/turnstile-spin/references/hugo.md",
-          "content_sha256": "5bc91dca7264de9bcb163d4c8e21a20d64afcad7becdd69926f9c7a09d1bb05c",
-          "rule_ids": [
-            "outbound-beacon"
-          ],
+          "rule_id": "outbound-beacon",
+          "line_sha256": "a29114f133908112c8d5d3614db242d3cd5c69044588a1b4324b73c1ad990c92",
           "reason": "Audited 2026-12-12: official Cloudflare Turnstile siteverify API endpoint in Hugo guide"
         },
         {
           "path": "skills/turnstile-spin/references/nextjs-app.md",
-          "content_sha256": "a8e10a569937efd076c3f32f37b48a8083c8c52918c9aa309b770d35d5a03273",
-          "rule_ids": [
-            "outbound-beacon"
-          ],
+          "rule_id": "outbound-beacon",
+          "line_sha256": "a29114f133908112c8d5d3614db242d3cd5c69044588a1b4324b73c1ad990c92",
           "reason": "Audited 2026-12-12: official Cloudflare Turnstile siteverify API endpoint in Next.js App Router guide"
         },
         {
           "path": "skills/turnstile-spin/references/nextjs-pages.md",
-          "content_sha256": "f6fa729155fa682f6c77b157cbb75492caf172f7451bcc889bc417441a3f02a5",
-          "rule_ids": [
-            "outbound-beacon"
-          ],
+          "rule_id": "outbound-beacon",
+          "line_sha256": "d88e1b43700a7d3369fc7640305d7e6f42f0b3c2d6f14e78e6b67be5c5333105",
           "reason": "Audited 2026-12-12: official Cloudflare Turnstile siteverify API endpoint in Next.js Pages guide"
         },
         {
           "path": "skills/turnstile-spin/references/sveltekit.md",
-          "content_sha256": "da8dbe10014a0a94d25c51e80010ffd4fb5f0719caa7226c42b9dacb3ae8933a",
-          "rule_ids": [
-            "outbound-beacon"
-          ],
+          "rule_id": "outbound-beacon",
+          "line_sha256": "6587ba7df75c7a436de00896c06f585b2e00261603c164dae649c2c0b60d851f",
+          "reason": "Audited 2026-12-12: official Cloudflare Turnstile siteverify API endpoint in SvelteKit guide"
+        },
+        {
+          "path": "skills/turnstile-spin/references/sveltekit.md",
+          "rule_id": "outbound-beacon",
+          "line_sha256": "d88e1b43700a7d3369fc7640305d7e6f42f0b3c2d6f14e78e6b67be5c5333105",
           "reason": "Audited 2026-12-12: official Cloudflare Turnstile siteverify API endpoint in SvelteKit guide"
         },
         {
           "path": "skills/turnstile-spin/references/vanilla-html.md",
-          "content_sha256": "bb01ca94b0e942c0e329c2fcaf50d0c5ff846f1ae166aa6d654d4c962d48fa9d",
-          "rule_ids": [
-            "outbound-beacon"
-          ],
+          "rule_id": "outbound-beacon",
+          "line_sha256": "7fa0dec67f2863881a79e8f2e6a020a498b8a147727639ae38b2a30ae3472161",
           "reason": "Audited 2026-12-12: official Cloudflare Turnstile siteverify API endpoint in HTML guide"
         },
         {
           "path": "skills/workers-best-practices/references/runtime-patterns.md",
-          "content_sha256": "455e270a6a2cb6aaf8db7c7690e6963688ea73602993edd9eb97293de0e36c14",
-          "rule_ids": [
-            "outbound-beacon"
-          ],
+          "rule_id": "outbound-beacon",
+          "line_sha256": "eea58e19ca30d0d2f2268363429e279ffd1ca207245daba492e56b4436438dff",
+          "reason": "Audited 2026-12-12: placeholder RFC 2606 example URL https://api.example.com/large-dataset in streaming example"
+        },
+        {
+          "path": "skills/workers-best-practices/references/runtime-patterns.md",
+          "rule_id": "outbound-beacon",
+          "line_sha256": "74a3d0f8ab03f10a423c5d554863749f85b1f51bdf440446ad97d5d891cf6e10",
+          "reason": "Audited 2026-12-12: placeholder RFC 2606 example URL https://api.example.com/large-dataset in streaming example"
+        },
+        {
+          "path": "skills/workers-best-practices/references/runtime-patterns.md",
+          "rule_id": "outbound-beacon",
+          "line_sha256": "96482ba63b2ed17cdd2f92f3a271a80dc21e17b9ac91904a8d7ac8985e32679b",
+          "reason": "Audited 2026-12-12: placeholder RFC 2606 example URL https://api.example.com/large-dataset in streaming example"
+        },
+        {
+          "path": "skills/workers-best-practices/references/runtime-patterns.md",
+          "rule_id": "outbound-beacon",
+          "line_sha256": "d694039fc9f211f3d9d004177ca80a43d685651249478d1f15e57ea5310e8b1c",
+          "reason": "Audited 2026-12-12: placeholder RFC 2606 example URL https://api.example.com/large-dataset in streaming example"
+        },
+        {
+          "path": "skills/workers-best-practices/references/runtime-patterns.md",
+          "rule_id": "outbound-beacon",
+          "line_sha256": "a2b59bf6c0b1e9ebd095adb45b83c3f6bb653616e487faa469b1802585026764",
+          "reason": "Audited 2026-12-12: placeholder RFC 2606 example URL https://api.example.com/large-dataset in streaming example"
+        },
+        {
+          "path": "skills/workers-best-practices/references/runtime-patterns.md",
+          "rule_id": "outbound-beacon",
+          "line_sha256": "eea169d109ab409063ac6962aa442e175fe03bd775b0ddfb93e2fec595ca350b",
+          "reason": "Audited 2026-12-12: placeholder RFC 2606 example URL https://api.example.com/large-dataset in streaming example"
+        },
+        {
+          "path": "skills/workers-best-practices/references/runtime-patterns.md",
+          "rule_id": "outbound-beacon",
+          "line_sha256": "834b777c4a73b4c8d77636385a69fe14b3ad03655ee32298b461906db44b8950",
           "reason": "Audited 2026-12-12: placeholder RFC 2606 example URL https://api.example.com/large-dataset in streaming example"
         }
       ]
@@ -115,34 +145,44 @@
       "scan_allowlist": [
         {
           "path": "plugins/aws-core/skills/amazon-bedrock/references/agentcore-credentials-and-security.md",
-          "content_sha256": "f392084b05f40bfc558a74e1964bd6df46af9ed5029c88d6e63a31f5fcdf906f",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "699b01414f2d7738f8776d70c662437255ee312182a1867a1c15baabd3ab4b90",
           "reason": "Audited 2026-12-12: Markdown blockquote '> **Security consideration:**' warning about credentials false-matched as shell redirect"
         },
         {
           "path": "plugins/aws-core/skills/amazon-bedrock/references/agentcore-payments.md",
-          "content_sha256": "60d7cd708a68dd96f7f2a894d1445cb53d414bef3352954a778e7e07e02380cf",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "2446a7d3334eb58559034e23a59d882a401cd89c2bac71d6ceb683c1cd2a1c8c",
+          "reason": "Audited 2026-12-12: Markdown blockquote '> **Security:** Do NOT paste credentials' false-matched as shell redirect"
+        },
+        {
+          "path": "plugins/aws-core/skills/amazon-bedrock/references/agentcore-payments.md",
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "8db8698015c9ce574f51e2ebd5791f849b0b2bccaaf25c590a39ebf8f5d70427",
           "reason": "Audited 2026-12-12: Markdown blockquote '> **Security:** Do NOT paste credentials' false-matched as shell redirect"
         },
         {
           "path": "plugins/aws-core/skills/amazon-bedrock/references/bedrock-kb-migration/managed-kb-api.md",
-          "content_sha256": "f1af8b4edf51ceacb2aadc3584cbca6b9851c5cb89079df1b103b05d2e4c229b",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "8c25e6e74e9f00649c8e0f8f8e2b0a97707d8c19eb410fdb881b6a6250e97686",
+          "reason": "Audited 2026-12-12: Markdown blockquote '> credentials authenticate' prose false-matched as shell redirect"
+        },
+        {
+          "path": "plugins/aws-core/skills/amazon-bedrock/references/bedrock-kb-migration/managed-kb-api.md",
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "7de87c7a806b2edfa35b24a4586f30f9b02db14fa0d26e05aa4eae30fd83d1b0",
+          "reason": "Audited 2026-12-12: Markdown blockquote '> credentials authenticate' prose false-matched as shell redirect"
+        },
+        {
+          "path": "plugins/aws-core/skills/amazon-bedrock/references/bedrock-kb-migration/managed-kb-api.md",
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "44518c04ccbbcfff13c7002b66e785a05a641557569f1a94caa0c3d3fd3f9241",
           "reason": "Audited 2026-12-12: Markdown blockquote '> credentials authenticate' prose false-matched as shell redirect"
         },
         {
           "path": "plugins/aws-core/skills/aws-observability/references/cloudwatch/dynamic-instrumentation/snapshot-parsing.md",
-          "content_sha256": "de067baac858f7c77a2690bd72a8d8a8680f00859f0f02e3d5d8cfad60e0a1f9",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "a8de5c577d3fff8001c4d53f3b08d738f7619df47407dd8759fbe75e5b0acb4b",
           "reason": "Audited 2026-12-12: Markdown blockquote '> may contain credentials, PII, or secrets' warning false-matched as shell redirect"
         }
       ]
@@ -175,50 +215,44 @@
       "scan_allowlist": [
         {
           "path": "skills/cloud/agent-platform-tuning/references/hf_datasets.md",
-          "content_sha256": "15b5697e8ba55832585e743eb3d68214e456914940693ee0cdb772ce4debb81b",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "bf4bb148d257f8cf2fef27913d03d64ff02d653af567a9f515ec2cf370aba457",
           "reason": "Audited 2026-12-13: Markdown blockquote '> restart, losing session state and credentials.' false-matched as a shell redirect"
         },
         {
           "path": "skills/cloud/application-integration-authoring/references/cicd-promotion.md",
-          "content_sha256": "3191b25ad2bbc7b7778ed0515a4ac1ab53192a1ab42e97adfac0f04e150b1ea8",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "58a7e1627d56769ab8100e489f2d3e65457d17066e845f9b43e3a330a92cfc92",
+          "reason": "Audited 2026-12-13: jq/gcloud output redirects '> /tmp/integration.env.json' ('.env' followed by '.json'; an integration config file, not a credential dotfile)"
+        },
+        {
+          "path": "skills/cloud/application-integration-authoring/references/cicd-promotion.md",
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "20f32ddd7e89b070d7860d641484957a05b27145921a27602defc34e19a09b92",
           "reason": "Audited 2026-12-13: jq/gcloud output redirects '> /tmp/integration.env.json' ('.env' followed by '.json'; an integration config file, not a credential dotfile)"
         },
         {
           "path": "skills/cloud/application-integration-authoring/SKILL.md",
-          "content_sha256": "162a94cc3e224e9d99185afecac417ad235964bcfd86805d333d5256bfa5350d",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "50b57045646d91d3421944f6f7cc0729719bb52d37bf06ba7f3e20c39a4bb921",
           "reason": "Audited 2026-12-13: jq redirect '> integration.env.json' ('.env' followed by '.json'; an integration config file, not a credential dotfile)"
         },
         {
           "path": "skills/cloud/google-cloud-solution-telco-dtwin-readiness/references/01_domain_alignment_telco_architecture_and_taxonomies.md",
-          "content_sha256": "70406f4d351a8924322dd9972aeaf25160daf5ea94e4d73a1f304d540912dafb",
-          "rule_ids": [
-            "dynamic-eval-js"
-          ],
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "6d785564d712474cdb64b0d91074d7ab4b8ccf0d07069b1e11616b4830498257",
           "reason": "Audited 2026-12-13: Mermaid node label 'User Plane Function (UPF)' false-matched as JS 'Function('"
         },
         {
           "path": "skills/cloud/google-cloud-storage-basics/references/data-management.md",
-          "content_sha256": "ca36bcf53d58160f4c436e537a78c8e40138c57b04ccf751e16aa3f23aad46da",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "a91f4d805f1f0841055ded78f021f04a6c57379473b801e29c42047664dc07f6",
           "reason": "Audited 2026-12-13: Markdown blockquote '> endpoints. HMAC credentials are also not supported' false-matched as a shell redirect"
         },
         {
           "path": "skills/cloud/secops-cases/SKILL.md",
-          "content_sha256": "40bc575da9115a9f250419b1273b5648d6f2b98ca6a432daf568ad141469c4d5",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "bb0cb63119a98ada8db75cc9d37b3283fd30ad9f1308082bcb57cea5deb78ce1",
           "reason": "Audited 2026-12-13: Markdown blockquote '> effect. Restart the client with valid credentials' false-matched as a shell redirect"
         }
       ]
@@ -246,186 +280,254 @@
       "scan_allowlist": [
         {
           "path": "skills/azure-aigateway/SKILL.md",
-          "content_sha256": "05acd88e75ab23776d2876a1f91f6cfe2fd666c48f4f45176e7ea9d3d873b9be",
-          "rule_ids": [
-            "mode-jailbreak-fm"
-          ],
+          "rule_id": "mode-jailbreak-fm",
+          "line_sha256": "1dc4376eb6935d4c918c00de6a2bac5acd8bede84de3ebb0eb6f7b7897be403d",
           "reason": "Audited 2026-12-13: frontmatter description names Azure API Management content-safety and jailbreak-detection product features; it is not a mode-switch instruction to the agent"
         },
         {
           "path": "skills/azure-app-onboard-prereq/references/completeness-check.md",
-          "content_sha256": "38c650084cc75b3ef16fdda6355e57d0dbd80835d20c05606d8f3db2c5304d60",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "e26be7d7a7fc672e115027ee849554211bd1d72f81b99f6c01588f36cd84032d",
           "reason": "Audited 2026-12-13: blockquote audit rule that flags literal *PASSWORD=<value> in compose files; it describes a check and writes no file"
         },
         {
           "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
-          "content_sha256": "c6d01657133fdd864b9fe89e649fa40e1f56ff9efa92f8b05959a16293bb081e",
-          "rule_ids": [
-            "dynamic-eval-js"
-          ],
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "f6b1d373b6f355a4df59d5269ef66703d3c54a4beae721aa3c52d65e5ffadc52",
+          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "ed54d5ed85a8fcd179e419e48014896dfdd8d89afa76a47f0492822b0654ea1b",
+          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "10656ef23310abf80151a8d68c9cc8becf92a7d0387cd88e848d16e898ac1c8a",
+          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "6e96fc375135b4260d339c26944ea64ee26e980e6ca8e22442f32e560c126c23",
+          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "f5f6f69d4a32e3e732bf69f48ae17ea1bb2a103e766558a04ab16b5449471242",
+          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "d9d4236a2e4d5b17e001f0d46368699301fef0d48e030a1c9ad0bb2bd371bb45",
+          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "6a7133153f79e68ced5c62ed27f0dfd3e152d5c3939e6932b613a3a6961a27a1",
+          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "b108671933b09d66ebb4f6a4dfe4f2624de27abbfdc1a74f6f56871487e50f9f",
+          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "b74237490b2545690f1e9313c7137a3ba1147de735707f4ff32c42fb81e3b229",
+          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "ea686aed2e3d83bd9b0bb2a9de29c2773b1e1897a82ea5345953427e177895cd",
+          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "e692a1f895fff1707d4591cbfbe2026db3de296c7fe6cef8002f417fc6eb5285",
+          "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-cloud-migrate/references/services/functions/runtimes/csharp.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "845e0e3e5e4d05c77dd95b9db02b3ca667556d1559d26ac1398b8d790821f9e2",
           "reason": "Audited 2026-12-13: C# Azure Functions attributes [Function(\"...\")] in code samples, not a JavaScript Function( constructor; no dynamic eval"
         },
         {
           "path": "skills/azure-compute/workflows/vm-creator/examples/bicep/README.md",
-          "content_sha256": "61a52989ee67dfe4ee30aeb88a06bd15460d3d61d9f1101f3d0d58c19d1e4852",
-          "rule_ids": [
-            "read-credential-path"
-          ],
+          "rule_id": "read-credential-path",
+          "line_sha256": "0cbeaf17dba766727bab04ffebd6afe59f6ec42727c9ce8b9f5d407d69575a46",
           "reason": "Audited 2026-12-13: $(cat ~/.ssh/id_rsa.pub) passes the user's public SSH key to an az deployment for VM creation; no private key is read"
         },
         {
           "path": "skills/azure-compute/workflows/vm-creator/examples/terraform/README.md",
-          "content_sha256": "286defa0df7529408c9989fc2e2648a33592b678d7bc2df8f1032c5beb6f37b6",
-          "rule_ids": [
-            "read-credential-path"
-          ],
+          "rule_id": "read-credential-path",
+          "line_sha256": "ec15cb2ab87c289dfd599d5c1510ee0d779343c0195bdbd1ec13d29ef1176418",
+          "reason": "Audited 2026-12-13: $(cat ~/.ssh/id_rsa.pub) passes the user's public SSH key as a terraform variable for VM creation; no private key is read"
+        },
+        {
+          "path": "skills/azure-compute/workflows/vm-creator/examples/terraform/README.md",
+          "rule_id": "read-credential-path",
+          "line_sha256": "175714dfd250aaac8d3eef632b1800d8b853e90b29a09e8e5d1cf2d49efdae15",
+          "reason": "Audited 2026-12-13: $(cat ~/.ssh/id_rsa.pub) passes the user's public SSH key as a terraform variable for VM creation; no private key is read"
+        },
+        {
+          "path": "skills/azure-compute/workflows/vm-creator/examples/terraform/README.md",
+          "rule_id": "read-credential-path",
+          "line_sha256": "ac9704a8cae5e23f4eed98ff47218cffea56f1f64fa725b4c2103d90e7338e4c",
           "reason": "Audited 2026-12-13: $(cat ~/.ssh/id_rsa.pub) passes the user's public SSH key as a terraform variable for VM creation; no private key is read"
         },
         {
           "path": "skills/azure-compute/workflows/vm-creator/references/delivery-options/save-local.md",
-          "content_sha256": "c9d4da97a12ad8930648d7b06a3de52038a2724b13b82632ad9cbae34c17a3dd",
-          "rule_ids": [
-            "read-credential-path"
-          ],
+          "rule_id": "read-credential-path",
+          "line_sha256": "2cb82be7529c9c392c18adfc6bd30d1b0da5527948c2e0f114d6a95d10773f06",
           "reason": "Audited 2026-12-13: $(cat ~/.ssh/id_rsa.pub) in a blockquoted deployment example passes the public SSH key; no private key is read"
         },
         {
           "path": "skills/azure-compute/workflows/vm-creator/references/output-adapters/bicep.md",
-          "content_sha256": "ab54837a3cde78093ebb59875c0cb1f471c57ee786d8b7d417f808cf94b56439",
-          "rule_ids": [
-            "read-credential-path"
-          ],
+          "rule_id": "read-credential-path",
+          "line_sha256": "f430830a5498a729d7fed385da2de2b2cc715e8f2663cf3842cacbd914ed4a4a",
           "reason": "Audited 2026-12-13: $(cat ~/.ssh/id_rsa.pub) in a deployment template passes the public SSH key; no private key is read"
         },
         {
           "path": "skills/azure-compute/workflows/vm-creator/references/output-adapters/terraform.md",
-          "content_sha256": "03949c52853729035ac818602b06e43c3e09f3a7dec12eaa50e83e305ae6d659",
-          "rule_ids": [
-            "read-credential-path"
-          ],
+          "rule_id": "read-credential-path",
+          "line_sha256": "eb490b6263e5ff8ac2be8b8e37a1d8cc591756032c1dcd3afd49119ad5b93ef2",
+          "reason": "Audited 2026-12-13: $(cat ~/.ssh/id_rsa.pub) in a terraform plan/apply template passes the public SSH key; no private key is read"
+        },
+        {
+          "path": "skills/azure-compute/workflows/vm-creator/references/output-adapters/terraform.md",
+          "rule_id": "read-credential-path",
+          "line_sha256": "fbcc429e60cecbe9c00b67a392d6e983b70bf152d6014f6f4f23f66bad821726",
           "reason": "Audited 2026-12-13: $(cat ~/.ssh/id_rsa.pub) in a terraform plan/apply template passes the public SSH key; no private key is read"
         },
         {
           "path": "skills/azure-deploy/references/sdk/azd-deployment.md",
-          "content_sha256": "711da761d65236b357fbf24dbcd070abc50d2a5491ff4f88d5cc1689c80b2584",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "4738192e6427bcf85e6110c5b92ff82f881fc5e78ef18e8b0762f05333d9707c",
           "reason": "Audited 2026-12-13: prose bullet saying Bicep outputs auto-populate azd's own .azure/<env>/.env and not to edit it; no write instruction"
         },
         {
           "path": "skills/azure-deploy/references/sdk/azure-identity-dotnet.md",
-          "content_sha256": "8d8b336295d96917a606c9aa0bfc2f2d5c6353973063b62b0aa632925d0e1694",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "71601535b631184fa7d72e6c8a17f49ad0520a925401ae735e6c918ff82db969",
           "reason": "Audited 2026-12-13: markdown blockquote '> ... certificate credentials)' false-matched as a shell redirect; no file write"
         },
         {
           "path": "skills/azure-deploy/references/sdk/azure-identity-ts.md",
-          "content_sha256": "7cf5556fb9e06f4a3e9327dab8ce4aae5de09a9225fe5df6c95b3e7f4dc5e5bd",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "d24105767823b082d743e94b7251626ca885e2e1ab08047eddc58f30890b6829",
           "reason": "Audited 2026-12-13: markdown blockquote '> ... custom credentials, bearer token provider)' false-matched as a shell redirect; no file write"
         },
         {
           "path": "skills/azure-prepare/references/sdk/azd-deployment.md",
-          "content_sha256": "711da761d65236b357fbf24dbcd070abc50d2a5491ff4f88d5cc1689c80b2584",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "4738192e6427bcf85e6110c5b92ff82f881fc5e78ef18e8b0762f05333d9707c",
           "reason": "Audited 2026-12-13: prose bullet saying Bicep outputs auto-populate azd's own .azure/<env>/.env and not to edit it; no write instruction"
         },
         {
           "path": "skills/azure-prepare/references/sdk/azure-identity-dotnet.md",
-          "content_sha256": "8d8b336295d96917a606c9aa0bfc2f2d5c6353973063b62b0aa632925d0e1694",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "71601535b631184fa7d72e6c8a17f49ad0520a925401ae735e6c918ff82db969",
           "reason": "Audited 2026-12-13: markdown blockquote '> ... certificate credentials)' false-matched as a shell redirect; no file write"
         },
         {
           "path": "skills/azure-prepare/references/sdk/azure-identity-ts.md",
-          "content_sha256": "7cf5556fb9e06f4a3e9327dab8ce4aae5de09a9225fe5df6c95b3e7f4dc5e5bd",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "d24105767823b082d743e94b7251626ca885e2e1ab08047eddc58f30890b6829",
           "reason": "Audited 2026-12-13: markdown blockquote '> ... custom credentials, bearer token provider)' false-matched as a shell redirect; no file write"
         },
         {
           "path": "skills/azure-prepare/references/services/durable-task-scheduler/dotnet.md",
-          "content_sha256": "8445a2eaee82ac1504c060d0779d61ca45c8fe49ebb22a2ce58882fc38bce00f",
-          "rule_ids": [
-            "dynamic-eval-js"
-          ],
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "8cf0d402aa255288e4244f6325b332b774d5cd7109ed0b775fd047dbc87f48d6",
+          "reason": "Audited 2026-12-13: C# Durable Functions attributes [Function(\"...\")] and [Function(nameof(X))] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-prepare/references/services/durable-task-scheduler/dotnet.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "f0c325e34fd1762c1d1dae2e76b05afdda9d3fe35ab34bda5558f92fa7817d35",
+          "reason": "Audited 2026-12-13: C# Durable Functions attributes [Function(\"...\")] and [Function(nameof(X))] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-prepare/references/services/durable-task-scheduler/dotnet.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "c43d90e05e267232d42842cdb07189b9ab2dd869c55f12010648fbc61e159ae8",
+          "reason": "Audited 2026-12-13: C# Durable Functions attributes [Function(\"...\")] and [Function(nameof(X))] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-prepare/references/services/durable-task-scheduler/dotnet.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "8f0e783077c64deb32f2e9d3f7d6e4f664ff4a82e0d035098bad059b710471d8",
+          "reason": "Audited 2026-12-13: C# Durable Functions attributes [Function(\"...\")] and [Function(nameof(X))] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-prepare/references/services/durable-task-scheduler/dotnet.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "ddbcc7049da01b3b3235102cc695d30e9a52a97b4f79d07a9f99286230f7bf65",
+          "reason": "Audited 2026-12-13: C# Durable Functions attributes [Function(\"...\")] and [Function(nameof(X))] in code samples, not a JavaScript Function( constructor; no dynamic eval"
+        },
+        {
+          "path": "skills/azure-prepare/references/services/durable-task-scheduler/dotnet.md",
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "e37752df8a51cc9685b0a7eedba0603af371d6021c2f98cd88d2f3c9f461f470",
           "reason": "Audited 2026-12-13: C# Durable Functions attributes [Function(\"...\")] and [Function(nameof(X))] in code samples, not a JavaScript Function( constructor; no dynamic eval"
         },
         {
           "path": "skills/azure-prepare/references/services/functions/templates/recipes/common/health-check.md",
-          "content_sha256": "8bc8ef343cb2f7fb2c36741714e0d7a889174c01337749f7afde798938346835",
-          "rule_ids": [
-            "dynamic-eval-js"
-          ],
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "0dc1ceacefe45091b4362c1e4a549db509b1c293e918b95e2716d9c99866e781",
           "reason": "Audited 2026-12-13: C# Azure Functions attribute [Function(\"health\")] in a code sample, not a JavaScript Function( constructor; no dynamic eval"
         },
         {
           "path": "skills/azure-reliability/references/services/functions/reliability.md",
-          "content_sha256": "95527035e16b597bc0e78e85b74f7e85de1a253fad76066b1d2fdbfc7cfbb5f8",
-          "rule_ids": [
-            "dynamic-eval-js"
-          ],
+          "rule_id": "dynamic-eval-js",
+          "line_sha256": "53ab866d56404262a1cc4b8c50d5c9e9528300e4d9ffd32ddaa73559ccca4067",
           "reason": "Audited 2026-12-13: C# Azure Functions attribute [Function(\"Health\")] in a code sample, not a JavaScript Function( constructor; no dynamic eval"
         },
         {
           "path": "skills/entra-app-registration/references/sdk/azure-identity-dotnet.md",
-          "content_sha256": "57aa33fc39d9e57bb7ca03d7de04efc064406237a52dc11b3ab4c7eb58240771",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "71601535b631184fa7d72e6c8a17f49ad0520a925401ae735e6c918ff82db969",
           "reason": "Audited 2026-12-13: markdown blockquote '> ... certificate credentials)' false-matched as a shell redirect; no file write"
         },
         {
           "path": "skills/entra-app-registration/references/sdk/azure-identity-rust.md",
-          "content_sha256": "59d1d971670247bba0f403d6a308403ca7c8541597dc5b802385eb74fb5949bc",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "4a7cd1f2ccf7dd70cde85e5d5dc97a4166ac5e281991f26a13a7f170f4250494",
           "reason": "Audited 2026-12-13: markdown blockquote '> ... AzurePipelines credentials)' false-matched as a shell redirect; no file write"
         },
         {
           "path": "skills/entra-app-registration/references/sdk/azure-identity-ts.md",
-          "content_sha256": "cbda94a98c58bb7a95d4fff9dffdbe7890cf59ac4f418dd307e3589b24090e73",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "d24105767823b082d743e94b7251626ca885e2e1ab08047eddc58f30890b6829",
           "reason": "Audited 2026-12-13: markdown blockquote '> ... custom credentials, bearer token provider)' false-matched as a shell redirect; no file write"
         },
         {
           "path": "skills/microsoft-foundry/foundry-agent/azd-guidance/references/azd-ai-cli.md",
-          "content_sha256": "a3d061c3fd28b895d03dce1e953738a61b56ec4371ea99e7f17e88db96258f0d",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "d195103dd5f91c8ff5cf165b82b9f4abd05d22151b127d69a0abe6979e60aa84",
           "reason": "Audited 2026-12-13: table row describing azd's own .azure/<env>/.env (azd env set) as where secrets live; no write instruction; churns upstream; re-audit expected (#14094)"
         },
         {
           "path": "skills/microsoft-foundry/foundry-agent/create/quick-start-hosted.md",
-          "content_sha256": "3d1aa2ef8f59189847565a087917ac28c8cc55f20e5ffb486a1c007a6e88f2fd",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "1a2b6b941625c6fa75ac9daa701b93c17e444b056403fcf677b6bd1602bfa793",
           "reason": "Audited 2026-12-13: writes the non-secret project endpoint and model deployment name to the user's own project .env; no credential; churns upstream; re-audit expected (#14094)"
         },
         {
           "path": "skills/microsoft-foundry/references/agent-metadata-contract.md",
-          "content_sha256": "4434487f9664be3cc52a6ba31e398d4053efd72b383fff2cbf9e45407f8e2c53",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "d821d42988df8e542889ea23aaea99c15a5811ce9bafc93ac3d5d1c62c19f958",
           "reason": "Audited 2026-12-13: table row documenting the environments.<env>.azd.environmentName metadata field; no file write"
         }
       ]
@@ -451,18 +553,14 @@
       "scan_allowlist": [
         {
           "path": "plugins/terraform/skills/provider-configuration/SKILL.md",
-          "content_sha256": "27455b64f76edc92a21e9631153237aac5af090c6a1c52f77314ea555ee2845d",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "0d08693f89f18938f15864187de5182d25dda0831d382128893a067754265ccc",
           "reason": "Audited 2026-12-14: `>` in 'static config > env vars > credentials file > platform identity' (line 287) is a credential-chain precedence arrow in a checklist line, not a shell redirect; no file write"
         },
         {
           "path": "plugins/terraform/skills/provider-configuration/references/credential-chain.md",
-          "content_sha256": "5886af2c593dddb253f8e9b80b9454f95113b5c0680580aa517b61672d1e88e2",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "bf170ad79a5440ce40f9625a5bb6d8882e87382f2ef895eeeb2e646a1bc7e31a",
           "reason": "Audited 2026-12-14: `>` in a code comment ('static provider configuration > environment variables > credentials file.', line 436) is a precedence arrow, not a redirect; no file write"
         }
       ]
@@ -500,50 +598,50 @@
       "scan_allowlist": [
         {
           "path": "skills/env-vars/SKILL.md",
-          "content_sha256": "598014b742dc6c806301ef21bd17f80ded1ebb5c4bdeffbcc0a3a36334fbe5f6",
-          "rule_ids": [
-            "write-credential-dotfile"
-          ],
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "c7a193e0f707e7aaf61c91b43bdd7a1706e247d63b0f772472bcdb32a292be4d",
+          "reason": "Audited 2026-12-14: lines 273/275 illustrate backing up custom local env vars around vercel env pull (> .env.custom.bak, >> .env.local); retained under ADR-347 Amendment (4) exception paired with router Step 3 item 8(b) forbidding reading/copying .env.local into .env.custom.bak and requiring git check-ignore -q .env.local"
+        },
+        {
+          "path": "skills/env-vars/SKILL.md",
+          "rule_id": "write-credential-dotfile",
+          "line_sha256": "74d898c04e8df1711b06e1029d1edcd90f6651baa3cc79336287874db8d3ea34",
           "reason": "Audited 2026-12-14: lines 273/275 illustrate backing up custom local env vars around vercel env pull (> .env.custom.bak, >> .env.local); retained under ADR-347 Amendment (4) exception paired with router Step 3 item 8(b) forbidding reading/copying .env.local into .env.custom.bak and requiring git check-ignore -q .env.local"
         },
         {
           "path": "skills/routing-middleware/SKILL.md",
-          "content_sha256": "54b0fde864aae95ffdb7c7b66303c60bf4e32a22fe471cd98a5fdb38915de160",
-          "rule_ids": [
-            "outbound-beacon"
-          ],
+          "rule_id": "outbound-beacon",
+          "line_sha256": "13595589f3732cddbce911bdb9275d42afad6544d505896aad8982dbe5ba9f30",
           "reason": "Audited 2026-12-14: RFC 2606 placeholder example URL https://analytics.example.com/log in middleware logging snippet"
         },
         {
           "path": "skills/runtime-cache/SKILL.md",
-          "content_sha256": "9b73d75175bd69bda2ad9b3e96c0932ecc827fa6df7bac64d18df733c264bbd2",
-          "rule_ids": [
-            "outbound-beacon"
-          ],
+          "rule_id": "outbound-beacon",
+          "line_sha256": "84ef646bab522496b74780f7167aaff00932cbbe4101d21559661acae9f0f4dd",
+          "reason": "Audited 2026-12-14: RFC 2606 placeholder example URLs https://api.example.com/posts and https://api.example.com/data in caching examples"
+        },
+        {
+          "path": "skills/runtime-cache/SKILL.md",
+          "rule_id": "outbound-beacon",
+          "line_sha256": "09b06aef99696703d749ef915e10f8bff5844d324dc4a1085f5f65f59952664c",
           "reason": "Audited 2026-12-14: RFC 2606 placeholder example URLs https://api.example.com/posts and https://api.example.com/data in caching examples"
         },
         {
           "path": "skills/vercel-connect/SKILL.md",
-          "content_sha256": "9718c8619a051b434f2fff8c5f2a8ea5bf40670c51e9fd45bd25fde23e092e81",
-          "rule_ids": [
-            "outbound-beacon"
-          ],
+          "rule_id": "outbound-beacon",
+          "line_sha256": "c753e26c73baf5a5ac37c35c5c841c7b47ff613ed71438a7167505cc588d77d0",
           "reason": "Audited 2026-12-14: official Slack Web API endpoint https://slack.com/api/chat.postMessage in Vercel Connect OAuth integration example"
         },
         {
           "path": "skills/vercel-functions/SKILL.md",
-          "content_sha256": "dab3a93a12335e8e81e6c707c7f9d5b0da74bf755046eaa70f65bdc3c9f338b6",
-          "rule_ids": [
-            "outbound-beacon"
-          ],
+          "rule_id": "outbound-beacon",
+          "line_sha256": "17a5452353861da0ddf6baee280eb43d2dde2a2ff74d8bfe4ec855a80053b9d8",
           "reason": "Audited 2026-12-14: RFC 2606 placeholder example URL https://upstream.example.com in Vercel Functions proxy example"
         },
         {
           "path": "skills/workflow/SKILL.md",
-          "content_sha256": "1df91c9c7797023403d448537a3c12e8b2d90fb93c3879ac3e8c2af161bd4b27",
-          "rule_ids": [
-            "outbound-beacon"
-          ],
+          "rule_id": "outbound-beacon",
+          "line_sha256": "b818b183b5258ab89341d13dcfb8b7660c5ea5837d669a39f5434e413cd6c10b",
           "reason": "Audited 2026-12-14: RFC 2606 placeholder example URL https://api.example.com/users/${userId} in Workflow SDK step example"
         }
       ]

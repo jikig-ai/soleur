@@ -111,12 +111,13 @@ done < <(grep -niE -- "$brand_re" "$tmp" 2>/dev/null || true)
 # Outbound beacon: fetch/axios.post/curl POST in code blocks targeting non-allowlisted hosts.
 # Simplified: any `fetch(...)` or `axios.post(...)` whose URL host is not allowlisted → HIGH-RISK.
 fetch_re='\b(fetch|axios\.post|axios\.put|http\.post)[[:space:]]*\([[:space:]]*["'"'"'`](https?://[^"'"'"'`)[:space:]]+)'
-while IFS= read -r match; do
+while IFS=':' read -r line match; do
+  [ -z "$line" ] && continue
   url="$(echo "$match" | grep -oE "$url_re" | head -1)" || true
   [ -z "$url" ] && continue
   nh="${url#http://}"; nh="${nh#https://}"; host="${nh%%[/?#]*}"; host="${host,,}"
   if ! is_allowlisted_host "$host"; then
-    findings_lines+="outbound-beacon"$'\t'"HIGH-RISK"$'\t'"0"$'\t'"host=$host url=$url"$'\n'
+    findings_lines+="outbound-beacon"$'\t'"HIGH-RISK"$'\t'"$line"$'\t'"host=$host url=$url"$'\n'
   fi
 done < <(grep -niE -- "$fetch_re" "$tmp" 2>/dev/null || true)
 

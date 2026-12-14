@@ -125,9 +125,22 @@ jobs:
             fi
             existing="$(printf '%s' "$existing_json" | jq -r --arg m "$marker" '[.[] | select(.body | contains($m))][0].number // empty')"
 
+            findings_block="$(printf '%s' "$item" | jq -r '
+              def clean: tostring | gsub("[\r\n\t]+"; " ") | gsub("`"; "\u0027");
+              (.findings // []) as $all |
+              if ($all | length) == 0 then ""
+              else
+                "\n### Matched Findings\n" +
+                ([$all[0:10][] | "- `\(.path | clean):\(.line // 0)` — **\(.rule_id | clean)** (`\((.line_sha256 // "")[0:12] | clean)`): `\(.snippet // "" | clean)`"] | join("\n")) +
+                (if (($all | length) > 10) or ((.findings_truncated // 0) > 0) then
+                  "\n- _... and \(([($all | length) - 10, 0] | max) + (.findings_truncated // 0)) more (see report.json artifact)_"
+                else "" end)
+              end
+            ')"
+
             if [ -n "$existing" ]; then
               c_rc=0
-              gh issue comment "$existing" --body "Weekly provider sync still blocked for **${id}** (${reason}). Run: ${RUN_URL}" < /dev/null || c_rc=$?
+              gh issue comment "$existing" --body "Weekly provider sync still blocked for **${id}** (${reason}). Run: ${RUN_URL}${findings_block}" < /dev/null || c_rc=$?
               if [ "$c_rc" -ne 0 ]; then
                 echo "::warning::Failed to comment on issue #${existing} for provider ${id} (rc=${c_rc})"
                 issue_errors=1
@@ -144,6 +157,7 @@ jobs:
           - **Reason:** \`${reason}\`
           - **Workflow run:** ${RUN_URL}
           ${size_line}
+          ${findings_block}
 
           Automated weekly sync halted fail-closed for \`${id}\`. Other providers in \`plugins/soleur/providers.lock.json\` remain isolated.
           EOF
@@ -279,22 +293,25 @@ jobs:
             fi
             if [ -n "${PROVIDER_FILTER:-}" ]; then
               # Preserve other providers' pending entries from the open sync PR while keeping any new providers from main.
+              # Only merge when lockfile schema_version matches; a schema bump on main supersedes an older open sync PR.
               git_remote fetch --no-tags --depth=1 origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
               node --input-type=module - "$LOCK_ARTIFACT" <(git show "origin/${BRANCH}:plugins/soleur/providers.lock.json") <<'EOF'
           import { readFileSync, writeFileSync } from "node:fs";
           import { validateLockfile } from "./plugins/soleur/scripts/sync-providers.mjs";
           const nextLock = JSON.parse(readFileSync(process.argv[2], "utf8"));
           const prevLock = JSON.parse(readFileSync(process.argv[3], "utf8"));
-          const filterId = process.env.PROVIDER_FILTER;
-          const prevById = new Map(prevLock.providers.map((p) => [p.id, p]));
-          const merged = {
-            ...nextLock,
-            providers: nextLock.providers.map((n) =>
-              n.id === filterId ? n : prevById.get(n.id) || n,
-            ),
-          };
-          validateLockfile(merged);
-          writeFileSync(process.argv[2], JSON.stringify(merged, null, 2) + "\n", "utf8");
+          if (prevLock.schema_version === nextLock.schema_version) {
+            const filterId = process.env.PROVIDER_FILTER;
+            const prevById = new Map(prevLock.providers.map((p) => [p.id, p]));
+            const merged = {
+              ...nextLock,
+              providers: nextLock.providers.map((n) =>
+                n.id === filterId ? n : prevById.get(n.id) || n,
+              ),
+            };
+            validateLockfile(merged);
+            writeFileSync(process.argv[2], JSON.stringify(merged, null, 2) + "\n", "utf8");
+          }
           EOF
             fi
           fi
@@ -316,13 +333,43 @@ jobs:
 
           SUMMARY="$(jq -r '
             .updated[] |
-            "- **\(.id)** (`\(.repo)`): `\(.from_sha[0:12])` -> `\(.to_sha[0:12])` (\(.file_count) md files; +\(.added_count) / -\(.removed_count); scan: \(.scan.scanned) scanned, \(.scan.low_risk) LOW-RISK, \(.scan.review) REVIEW, \(.scan.allowlisted) allowlisted, \(.scan.high_risk) HIGH-RISK)"
+            "- **\(.id)** (`\(.repo)`): `\(.from_sha[0:12])` -> `\(.to_sha[0:12])` [\(.refresh_reason // "content_changed")] (\(.file_count) md files; +\(.added_count // 0) / ~\(.modified_count // 0) / -\(.removed_count // 0); scan: \(.scan.scanned // 0) scanned, \(.scan.low_risk // 0) LOW-RISK, \(.scan.review_unpinned // 0) new REVIEW, \(.scan.review_pinned // 0) pinned REVIEW, \(.scan.allowlisted // 0) allowlisted HIGH-RISK, \(.scan.high_risk // 0) HIGH-RISK)"
+          ' "$REPORT_FILE")"
+
+          REVIEW_FINDINGS_BLOCK="$(jq -r '
+            def clean: tostring | gsub("[\r\n\t]+"; " ") | gsub("`"; "\u0027");
+            [
+              .updated[] |
+              .id as $pid |
+              ((.scan.unpinned_review_findings // []) | .[0:25][] | {
+                provider: $pid,
+                path: (.path | clean),
+                line: (.line // 0),
+                rule_id: (.rule_id | clean),
+                sha: ((.line_sha256 // "")[0:12] | clean),
+                snippet: (.snippet // "" | clean)
+              })
+            ] as $per_provider_capped |
+            ([.updated[] | (.scan.unpinned_review_findings // []) | length] | add // 0) as $total_all |
+            ($per_provider_capped[0:60]) as $shown |
+            if ($shown | length) == 0 then
+              "_None._"
+            else
+              ([$shown[] | "- **\(.provider | clean)** `\(.path):\(.line)` — **\(.rule_id)** (`\(.sha)`): `\(.snippet)`"] | join("\n")) +
+              (if $total_all > ($shown | length) then
+                "\n- _... and \($total_all - ($shown | length)) more (see report.json artifact)_"
+              else "" end)
+            end
           ' "$REPORT_FILE")"
 
           BODY="$(cat <<EOF
           ## External Provider Skill Pack Update (Human Review Required)
 
           ${SUMMARY}
+
+          ### New / Unpinned REVIEW Findings
+
+          ${REVIEW_FINDINGS_BLOCK}
 
           ### Verification
           - Tarball SHA-256, verbatim \`LICENSE\` / \`NOTICE\` SHA-256, markdown-only extraction, and feedback-directive stripping verified.

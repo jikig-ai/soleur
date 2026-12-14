@@ -13,14 +13,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 tmp="$(stdin_to_tempfile)"
 trap 'rm -f "$tmp" "$tmp.fm" "$tmp.body"' EXIT
 
-# Split frontmatter (between leading --- and second ---) from body.
+# Split frontmatter (between leading --- and second ---) from body while
+# preserving exact 1-based source line numbers in both outputs.
 awk '
   BEGIN { phase = "pre" }
-  phase == "pre" && /^---[[:space:]]*$/ { phase = "fm"; next }
-  phase == "fm"  && /^---[[:space:]]*$/ { phase = "body"; next }
-  phase == "fm"  { print > FM }
-  phase == "body" { print > BODY }
-  phase == "pre" { print > BODY }   # no frontmatter case → all is body
+  phase == "pre" && /^---[[:space:]]*$/ { phase = "fm"; print "" > FM; print "" > BODY; next }
+  phase == "fm"  && /^---[[:space:]]*$/ { phase = "body"; print "" > FM; print "" > BODY; next }
+  phase == "fm"  { print > FM; print "" > BODY; next }
+  phase == "body" { print "" > FM; print > BODY; next }
+  phase == "pre" { print "" > FM; print > BODY }   # no frontmatter case → all is body
 ' FM="$tmp.fm" BODY="$tmp.body" "$tmp" || true
 
 touch "$tmp.fm" "$tmp.body"

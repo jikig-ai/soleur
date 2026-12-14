@@ -16,7 +16,7 @@ trap 'rm -f "$tmp" "$tmp.code"' EXIT
 # (json/yaml/toml/csv/text) are skipped per regex-patterns.md carve-out.
 awk '
   /^```/ {
-    if (in_block) { in_block=0; next }
+    if (in_block) { in_block=0; print ""; next }
     lang = substr($0, 4)
     gsub(/[[:space:]]+$/, "", lang)
     if (lang == "json" || lang == "yaml" || lang == "yml" || \

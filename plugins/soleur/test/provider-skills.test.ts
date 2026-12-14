@@ -25,19 +25,29 @@ import { gitFixtureEnv } from "./lib/git-fixture-env";
 import {
   ALLOWED_LICENSES,
   ALLOWED_STRIP_RULES,
+  ALLOWED_TRIPWIRE_RULE_IDS,
   APACHE_MOD_HEADER,
   AZURE_FEEDBACK_URL_RE,
   AZURE_REPORTING_ISSUES_RULE,
+  checkProviderUpdates,
+  checkSingleProviderUpdate,
   CLOUDFLARE_FEEDBACK_RULE,
+  computeFindingLineSha256,
   computePackStatus,
+  computeProviderConfigSha256,
   downloadTarball,
+  extractFindings,
+  findAllForeignLicenseMarkers,
   findForeignLicenseMarker,
   FOREIGN_LICENSE_PROSE_RE,
   FRONTMATTER_CANONICAL_LICENSE_RE,
   GOOGLE_ISSUE_TRACKER_URL_RE,
   GOOGLE_REPORTING_ISSUES_RULE,
+  hashLineSpan,
+  hashRawLine,
   HEADING_STRIP_RULES,
   hydrateProvider,
+  isProviderKeptPath,
   KNOWN_MOD_HEADERS,
   LICENSE_TOKEN_DETAIL,
   MIT_MOD_HEADER,
@@ -49,19 +59,22 @@ import {
   REPORTING_ISSUES_TITLE_RE,
   reviewReportEntries,
   runCli,
+  sanitizeFindingSnippet,
   scanHydratedPack,
   scrubProviderFile,
   SPDX_LICENSE_LINE_RE,
+  STALENESS_REFRESH_DAYS,
   STRIP_CAPABLE_LICENSES,
   stripHeadingSections,
   validateLockfile,
+  verifyArchiveLicenseAndNotice,
   verifyHydratedPack,
 } from "../scripts/sync-providers.mjs";
 
 interface ProviderScanAllowlistEntry {
   path: string;
-  content_sha256: string;
-  rule_ids: string[];
+  rule_id: string;
+  line_sha256: string;
   reason: string;
 }
 
@@ -173,13 +186,13 @@ function makeProvider(tarGz: Buffer, overrides: Partial<ProviderLockEntry> = {})
 
 describe("Guard 1 — Provider lockfile validation & hydration integrity", () => {
   test("Mutation 2: rejects empty providers array (0-checked dispatch vacuity)", () => {
-    expect(() => validateLockfile({ schema_version: 1, providers: [] })).toThrow(/lockfile_invalid:.*non-empty/);
+    expect(() => validateLockfile({ schema_version: 2, providers: [] })).toThrow(/lockfile_invalid:.*non-empty/);
   });
 
   test("rejects disallowed licenses (e.g. GPL-3.0 / AGPL-3.0)", () => {
     const tar = buildTarGz([{ name: "r/LICENSE", content: LICENSE_TEXT }]);
     const bad = makeProvider(tar, { license: "AGPL-3.0" });
-    expect(() => validateLockfile({ schema_version: 1, providers: [bad] })).toThrow(
+    expect(() => validateLockfile({ schema_version: 2, providers: [bad] })).toThrow(
       /not in allowlist/,
     );
   });
@@ -485,7 +498,7 @@ describe("Guard 1 — Provider lockfile validation & hydration integrity", () =>
         strip_rules: [],
         entry_skill: "skills/second/SKILL.md",
       });
-      expect(() => validateLockfile({ schema_version: 1, providers: [p] })).not.toThrow();
+      expect(() => validateLockfile({ schema_version: 2, providers: [p] })).not.toThrow();
       const res = await hydrateProvider(p, tmp, { tarGzBuffer: tar });
       expect(res.fileCount).toBe(2);
       expect(existsSync(join(res.packDir, longRel))).toBe(true);
@@ -708,7 +721,7 @@ echo '- **prompt-injection** (HIGH-RISK) line 1: bad'
     }
   });
 
-  test("scan_allowlist requires exact content_sha256 AND exact rule_ids (1-byte change fails closed)", async () => {
+  test("scan_allowlist requires exact (path, rule_id, line_sha256) (1-byte change on matched line fails closed; unrelated edit passes)", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "soleur-scan-allow-"));
     try {
       const stub = join(tmp, "stub.sh");
@@ -716,39 +729,56 @@ echo '- **prompt-injection** (HIGH-RISK) line 1: bad'
         stub,
         `#!/usr/bin/env bash
 set -euo pipefail
+ln_num="$(grep -n 'fetch(' "$1" | head -1 | cut -d: -f1)"
 echo '# skill-security-scan verdict: HIGH-RISK'
-echo '- **outbound-beacon** (HIGH-RISK) line 0: example'
+echo "- **outbound-beacon** (HIGH-RISK) line \${ln_num}: example"
 `,
       );
       chmodSync(stub, 0o755);
       mkdirSync(join(tmp, "pack/skills/x"), { recursive: true });
       const file = join(tmp, "pack/skills/x/SKILL.md");
-      writeFileSync(file, "# Audited doc\n");
-      const exactSha = sha256(readFileSync(file));
+      const matchedLine = 'fetch("https://api.example.com/v1");';
+      writeFileSync(file, `# Audited doc\n${matchedLine}\n`);
+      const lineSha = hashRawLine(matchedLine);
 
       const ok = await scanHydratedPack(join(tmp, "pack"), {
         scanScriptPath: stub,
         allowlist: [
           {
             path: "skills/x/SKILL.md",
-            content_sha256: exactSha,
-            rule_ids: ["outbound-beacon"],
+            rule_id: "outbound-beacon",
+            line_sha256: lineSha,
             reason: "audited",
           },
         ],
       });
       expect(ok.allowlisted).toBe(1);
 
-      // 1-byte mutation invalidates content_sha256 -> fails closed!
-      writeFileSync(file, "# Audited doc!\n");
+      // Unrelated lines inserted above shift line number from 2 -> 6 -> still passes!
+      writeFileSync(file, `# Audited doc\nline2\nline3\nline4\nline5\n${matchedLine}\n`);
+      const shifted = await scanHydratedPack(join(tmp, "pack"), {
+        scanScriptPath: stub,
+        allowlist: [
+          {
+            path: "skills/x/SKILL.md",
+            rule_id: "outbound-beacon",
+            line_sha256: lineSha,
+            reason: "audited",
+          },
+        ],
+      });
+      expect(shifted.allowlisted).toBe(1);
+
+      // 1-byte mutation (or payload past column 200) on the matched line fails closed!
+      writeFileSync(file, `# Audited doc\n${matchedLine} // ${"x".repeat(220)}\n`);
       await expect(
         scanHydratedPack(join(tmp, "pack"), {
           scanScriptPath: stub,
           allowlist: [
             {
               path: "skills/x/SKILL.md",
-              content_sha256: exactSha,
-              rule_ids: ["outbound-beacon"],
+              rule_id: "outbound-beacon",
+              line_sha256: lineSha,
               reason: "audited",
             },
           ],
@@ -954,7 +984,7 @@ describe("Guard 1 (google-reporting-issues-sections) — stripper unit rows", ()
     const tar = googleTar({ "skills/x/SKILL.md": "# X\n" });
     expect(() =>
       validateLockfile({
-        schema_version: 1,
+        schema_version: 2,
         providers: [makeProvider(tar, { strip_rules: [GOOGLE_REPORTING_ISSUES_RULE] })],
       }),
     ).not.toThrow();
@@ -1195,11 +1225,11 @@ describe("Guard 2 — probe requires cloudflare, aws-core, google-cloud, azure, 
 
   test("row2: an invalid lockfile fails with the validator's error", async () => {
     const out = await runProbeWith((l) => {
-      l.schema_version = 2;
+      l.schema_version = 1;
     });
     expect(out.status).not.toBe(0);
     expect(out.stdout).not.toContain("PROVIDER_SKILLS_PROBE_OK");
-    expect(out.stderr).toContain("unsupported schema_version=2");
+    expect(out.stderr).toContain("unsupported schema_version=1");
   });
 
   test.each(REQUIRED_IDS)("row3: dropping %s alone fails with the expected-IDs message", async (id) => {
@@ -1725,14 +1755,18 @@ describe("committed lock activates every azure guard", () => {
     expect(azure?.exclude_globs).toEqual(["skills/discover-azure-skills/**"]);
   });
 
-  test("azure carries exactly the 23 audited allowlist entries; the two churners cite #14094", () => {
+  test("azure carries the 23 audited allowlist files migrated to v2 rule+line tuples; the two churners cite #14094", () => {
     const allow = azure?.scan_allowlist ?? [];
-    expect(allow.length).toBe(23);
+    const distinctPaths = new Set(allow.map((e) => e.path));
+    expect(distinctPaths.size).toBe(23);
+    expect(allow.length).toBeGreaterThanOrEqual(23);
     for (const e of allow) {
       expect(e.reason.startsWith("Audited 2026-12-13: ")).toBe(true);
-      expect(e.rule_ids.length).toBe(1);
+      expect(typeof e.rule_id).toBe("string");
+      expect(e.rule_id.length).toBeGreaterThan(0);
+      expect(e.line_sha256).toMatch(/^[0-9a-f]{64}$/);
     }
-    const churners = allow.filter((e) => e.reason.includes("#14094")).map((e) => e.path);
+    const churners = [...new Set(allow.filter((e) => e.reason.includes("#14094")).map((e) => e.path))];
     expect(churners.sort()).toEqual([
       "skills/microsoft-foundry/foundry-agent/azd-guidance/references/azd-ai-cli.md",
       "skills/microsoft-foundry/foundry-agent/create/quick-start-hosted.md",
@@ -1956,7 +1990,7 @@ describe("Guard 1 (azure-reporting-issues-sections) — strip, rule-scoped verif
     expect(AZURE_REPORTING_ISSUES_RULE).toBe(AZ_RULE);
     expect(ALLOWED_STRIP_RULES.has(AZ_RULE)).toBe(true);
     const tar = azureTar({ "skills/x/SKILL.md": "# X\n" });
-    expect(() => validateLockfile({ schema_version: 1, providers: [azureProvider(tar)] })).not.toThrow();
+    expect(() => validateLockfile({ schema_version: 2, providers: [azureProvider(tar)] })).not.toThrow();
   });
 
   test("row8: AZURE_FEEDBACK_URL_RE is stateless and linear on adversarial input", () => {
@@ -2012,7 +2046,7 @@ describe("Guard 1 (azure-reporting-issues-sections) — strip, rule-scoped verif
       expect(Object.isFrozen(entry.tripwires)).toBe(true);
       for (const t of entry.tripwires) {
         expect(Object.isFrozen(t)).toBe(true);
-        expect(Object.keys(t)).toEqual(["re", "what"]);
+        expect(Object.keys(t)).toEqual(["id", "re", "what"]);
         expect(t.re.flags).not.toMatch(/[gy]/);
       }
     }
@@ -2120,7 +2154,7 @@ describe("Guard 3 — license-keyed modification header", () => {
 
   test("row12a: strip rules on a license outside STRIP_CAPABLE_LICENSES fail validateLockfile; allowlist and rule messages keep priority", () => {
     const tar = azureTar({ "skills/x/SKILL.md": "# X\n" });
-    const lockOf = (o: Partial<ProviderLockEntry>) => ({ schema_version: 1, providers: [azureProvider(tar, o)] });
+    const lockOf = (o: Partial<ProviderLockEntry>) => ({ schema_version: 2, providers: [azureProvider(tar, o)] });
     for (const license of ["BSD-3-Clause", "BSD-2-Clause"]) {
       expect(() => validateLockfile(lockOf({ license, strip_rules: [AZURE_REPORTING_ISSUES_RULE] }))).toThrow(
         `lockfile_invalid: azure.strip_rules_unsupported_license: license "${license}" is not strip-capable`,
@@ -2163,7 +2197,7 @@ describe("Guard 3 — license-keyed modification header", () => {
     await withTmp("soleur-prov-h13-", async (tmp) => {
       const tar = azureTar({ "skills/a/SKILL.md": SECTION });
       const provider = azureProvider(tar, { id: "bsd-example", license: "BSD-3-Clause", strip_rules: [] });
-      expect(() => validateLockfile({ schema_version: 1, providers: [provider] })).not.toThrow();
+      expect(() => validateLockfile({ schema_version: 2, providers: [provider] })).not.toThrow();
       const res = await hydrateProvider(provider, tmp, { tarGzBuffer: tar });
       expect(res.modifiedCount).toBe(0);
       expect(readFileSync(join(res.packDir, "skills/a/SKILL.md"), "utf8")).toBe(SECTION);
@@ -2215,8 +2249,8 @@ describe("Guard 4 — azure scope (operator exclusions)", () => {
   });
 });
 
-describe("check-updates REVIEW reporting (CTO C3, report-only)", () => {
-  test("a REVIEW finding is collected per file, is not a failure, and maps to {provider, path, rule_ids}", async () => {
+describe("check-updates REVIEW reporting (CTO C3/T1.5, report-only with optional pinning)", () => {
+  test("a REVIEW finding is collected per finding, is not a failure, and maps to {provider, path, line, rule_id, line_sha256, snippet}", async () => {
     await withTmp("soleur-scan-review-", async (tmp) => {
       const stub = join(tmp, "review-stub.sh");
       writeFileSync(
@@ -2236,16 +2270,50 @@ fi
       mkdirSync(join(tmp, "pack/skills/a"), { recursive: true });
       mkdirSync(join(tmp, "pack/skills/b"), { recursive: true });
       writeFileSync(join(tmp, "pack/skills/a/SKILL.md"), "# Clean\n");
-      writeFileSync(join(tmp, "pack/skills/b/SKILL.md"), "# ABSOLUTE_PATH\n");
+      const bLines = [
+        "# ABSOLUTE_PATH", // 1
+        "line 2", // 2
+        "read /etc/x", // 3
+        "line 4", // 4
+        "line 5", // 5
+        "line 6", // 6
+        "line 7", // 7
+        "line 8", // 8
+        "read /etc/y", // 9
+      ];
+      writeFileSync(join(tmp, "pack/skills/b/SKILL.md"), `${bLines.join("\n")}\n`);
       const summary = await scanHydratedPack(join(tmp, "pack"), { scanScriptPath: stub });
       expect(summary.review).toBe(1);
+      expect(summary.reviewUnpinned).toBe(3);
+      expect(summary.reviewPinned).toBe(0);
       expect(summary.failures).toEqual([]);
-      expect(summary.reviewFindings).toEqual([
-        { path: "skills/b/SKILL.md", rule_ids: ["path-traversal-absolute", "zero-width-char"] },
-      ]);
-      expect(reviewReportEntries("azure", summary)).toEqual([
-        { provider: "azure", path: "skills/b/SKILL.md", rule_ids: ["path-traversal-absolute", "zero-width-char"] },
-      ]);
+      const expected = [
+        {
+          path: "skills/b/SKILL.md",
+          line: 1,
+          rule_id: "zero-width-char",
+          line_sha256: hashRawLine(bLines[0]!),
+          snippet: "# ABSOLUTE_PATH",
+        },
+        {
+          path: "skills/b/SKILL.md",
+          line: 3,
+          rule_id: "path-traversal-absolute",
+          line_sha256: hashRawLine(bLines[2]!),
+          snippet: "read /etc/x",
+        },
+        {
+          path: "skills/b/SKILL.md",
+          line: 9,
+          rule_id: "path-traversal-absolute",
+          line_sha256: hashRawLine(bLines[8]!),
+          snippet: "read /etc/y",
+        },
+      ];
+      expect(summary.unpinnedReviewFindings).toEqual(expected);
+      expect(reviewReportEntries("azure", summary)).toEqual(
+        expected.map((e) => ({ provider: "azure", ...e })),
+      );
       expect(reviewReportEntries("azure", null)).toEqual([]);
     });
   });
@@ -2282,7 +2350,7 @@ else
 fi
 `;
 
-  // One `SOLEUR_PROVIDER_REVIEW <provider> <JSON path> <rule_ids,>` stdout line per report.review entry.
+  // One `SOLEUR_PROVIDER_REVIEW <provider> <JSON path>:<line> <rule_id> <sha12>` stdout line per report.review entry.
   const reviewLines = (stdout: string) => stdout.split("\n").filter((l) => l.startsWith("SOLEUR_PROVIDER_REVIEW "));
 
   // console.log is spied per run and restored in a finally; afterEach restores any spy a failed
@@ -2297,7 +2365,7 @@ fi
     return withTmp("soleur-cu-", async (tmp) => {
       const lockPath = join(tmp, "providers.lock.json");
       // A valid format the writer never produces (4-space indent, no trailing newline), so any rewrite shows.
-      writeFileSync(lockPath, JSON.stringify({ schema_version: 1, providers: cases.map((c) => c.provider) }, null, 4));
+      writeFileSync(lockPath, JSON.stringify({ schema_version: 2, providers: cases.map((c) => c.provider) }, null, 4));
       const lockBefore = readFileSync(lockPath, "utf8");
       const stub = join(tmp, "stub.sh");
       writeFileSync(stub, cuStub(join(tmp, "b.pid")));
@@ -2346,16 +2414,25 @@ fi
     return runCheckUpdatesWith([{ provider, prevTar, nextTar: azureTar(files), prevArchive404: opts.prevArchive404 }], opts);
   }
 
-  test("CLI: an updated provider's REVIEW file lands in report.review and the summary says review=1", async () => {
-    const { report, stdout } = await runCheckUpdates({ "skills/a/SKILL.md": "# A\n", "skills/b/SKILL.md": "# B REVIEW_ME\n" });
+  test("CLI: an updated provider's REVIEW findings land in report.review with rule+line+sha and summary counts them", async () => {
+    const bText = "# B REVIEW_ME\nline 2\nline 3 path\n";
+    const { report, stdout } = await runCheckUpdates({ "skills/a/SKILL.md": "# A\n", "skills/b/SKILL.md": bText });
+    expect(report.schema_version).toBe(2);
     expect(report.blocked).toEqual([]);
     expect(report.updated.map((u: { id: string }) => u.id)).toEqual(["azure"]);
     expect(report.updated[0].scan.review).toBe(1);
+    expect(report.updated[0].scan.review_unpinned).toBe(2);
+    const sha1 = hashRawLine("# B REVIEW_ME");
+    const sha3 = hashRawLine("line 3 path");
     expect(report.review).toEqual([
-      { provider: "azure", path: "skills/b/SKILL.md", rule_ids: ["path-traversal-absolute", "zero-width-char"] },
+      { provider: "azure", path: "skills/b/SKILL.md", line: 1, rule_id: "zero-width-char", line_sha256: sha1, snippet: "# B REVIEW_ME" },
+      { provider: "azure", path: "skills/b/SKILL.md", line: 3, rule_id: "path-traversal-absolute", line_sha256: sha3, snippet: "line 3 path" },
     ]);
-    expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=1 unchanged=0 blocked=0 review=1");
-    expect(reviewLines(stdout)).toEqual(["SOLEUR_PROVIDER_REVIEW azure \"skills/b/SKILL.md\" path-traversal-absolute,zero-width-char"]);
+    expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=1 unchanged=0 blocked=0 review=2");
+    expect(reviewLines(stdout)).toEqual([
+      `SOLEUR_PROVIDER_REVIEW azure "skills/b/SKILL.md":1 zero-width-char ${sha1.slice(0, 12)}`,
+      `SOLEUR_PROVIDER_REVIEW azure "skills/b/SKILL.md":3 path-traversal-absolute ${sha3.slice(0, 12)}`,
+    ]);
   });
 
   test("CLI must-PASS: an update with no REVIEW finding prints no SOLEUR_PROVIDER_REVIEW line", async () => {
@@ -2366,9 +2443,11 @@ fi
     expect(reviewLines(stdout)).toEqual([]);
   });
 
-  test("CLI: a scan that blocks still reports its REVIEW findings, sorted by path, with the provider in blocked too", async () => {
+  test("CLI: a scan that blocks still reports its REVIEW findings, sorted by path, with structured blocked.findings", async () => {
+    const aText = "# A HIGH_ME WAIT_FOR_B\nline 2 zw\n";
+    const bText = "# B REVIEW_ME NOTIFY\nline 2\nline 3 pt\n";
     const { report, stdout, waitLog, lockBefore, lockAfter } = await runCheckUpdates(
-      { "skills/a/SKILL.md": "# A HIGH_ME WAIT_FOR_B\n", "skills/b/SKILL.md": "# B REVIEW_ME NOTIFY\n" },
+      { "skills/a/SKILL.md": aText, "skills/b/SKILL.md": bText },
       { writeLock: true },
     );
     // --write-lock with nothing updated leaves the lock byte-identical.
@@ -2379,20 +2458,35 @@ fi
     expect(report.blocked).toHaveLength(1);
     expect(report.blocked[0].id).toBe("azure");
     expect(report.blocked[0].reason).toStartWith("scan_failed: 1 file(s) failed security scan (first: skills/a/SKILL.md high_risk_verdict");
-    expect(report.review).toEqual([
-      { provider: "azure", path: "skills/a/SKILL.md", rule_ids: ["zero-width-char"] },
-      { provider: "azure", path: "skills/b/SKILL.md", rule_ids: ["path-traversal-absolute", "zero-width-char"] },
+    expect(report.blocked[0].findings).toEqual([
+      {
+        path: "skills/a/SKILL.md",
+        line: 1,
+        rule_id: "prompt-injection",
+        severity: "HIGH-RISK",
+        line_sha256: hashRawLine("# A HIGH_ME WAIT_FOR_B"),
+        snippet: "# A HIGH_ME WAIT_FOR_B",
+      },
     ]);
-    expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=0 unchanged=0 blocked=1 review=2");
+    const shaA2 = hashRawLine("line 2 zw");
+    const shaB1 = hashRawLine("# B REVIEW_ME NOTIFY");
+    const shaB3 = hashRawLine("line 3 pt");
+    expect(report.review).toEqual([
+      { provider: "azure", path: "skills/a/SKILL.md", line: 2, rule_id: "zero-width-char", line_sha256: shaA2, snippet: "line 2 zw" },
+      { provider: "azure", path: "skills/b/SKILL.md", line: 1, rule_id: "zero-width-char", line_sha256: shaB1, snippet: "# B REVIEW_ME NOTIFY" },
+      { provider: "azure", path: "skills/b/SKILL.md", line: 3, rule_id: "path-traversal-absolute", line_sha256: shaB3, snippet: "line 3 pt" },
+    ]);
+    expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=0 unchanged=0 blocked=1 review=3");
     expect(reviewLines(stdout)).toEqual([
-      "SOLEUR_PROVIDER_REVIEW azure \"skills/a/SKILL.md\" zero-width-char",
-      "SOLEUR_PROVIDER_REVIEW azure \"skills/b/SKILL.md\" path-traversal-absolute,zero-width-char",
+      `SOLEUR_PROVIDER_REVIEW azure "skills/a/SKILL.md":2 zero-width-char ${shaA2.slice(0, 12)}`,
+      `SOLEUR_PROVIDER_REVIEW azure "skills/b/SKILL.md":1 zero-width-char ${shaB1.slice(0, 12)}`,
+      `SOLEUR_PROVIDER_REVIEW azure "skills/b/SKILL.md":3 path-traversal-absolute ${shaB3.slice(0, 12)}`,
     ]);
   }, 30_000);
 
-  test("CLI: a candidate scanned before the previous-archive download fails is blocked and still reported in review", async () => {
+  test("CLI: previous-archive 404 blocks pre-scan during authoritative tarball diff without modifying lock", async () => {
     const { report, stdout, lockBefore, lockAfter } = await runCheckUpdates(
-      { "skills/a/SKILL.md": "# A\n", "skills/b/SKILL.md": "# B REVIEW_ME\n" },
+      { "skills/a/SKILL.md": "# A\n", "skills/b/SKILL.md": "# B REVIEW_ME\nline 2\nline 3\n" },
       { prevArchive404: true, writeLock: true },
     );
     expect(lockAfter).toBe(lockBefore);
@@ -2400,17 +2494,14 @@ fi
     expect(report.blocked).toHaveLength(1);
     expect(report.blocked[0].id).toBe("azure");
     expect(report.blocked[0].reason).toStartWith("http_fatal_404: ");
-    expect(report.review).toEqual([
-      { provider: "azure", path: "skills/b/SKILL.md", rule_ids: ["path-traversal-absolute", "zero-width-char"] },
-    ]);
-    expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=0 unchanged=0 blocked=1 review=1");
-    expect(reviewLines(stdout)).toEqual(["SOLEUR_PROVIDER_REVIEW azure \"skills/b/SKILL.md\" path-traversal-absolute,zero-width-char"]);
+    expect(report.review).toEqual([]);
+    expect(stdout).toContain("SOLEUR_PROVIDER_CHECK_UPDATES updated=0 unchanged=0 blocked=1 review=0");
   });
 
-  test("CLI --write-lock: one provider updates, one fails late; the failed entry keeps its pin and allowlist", async () => {
+  test("CLI --write-lock: one provider updates, one fails; the failed entry keeps its pin and allowlist", async () => {
     const azPrev = azureTar({ "skills/a/SKILL.md": "# A\n" });
     const tfPrev = tfTar({ [TF_A]: "# A\n" });
-    const allow = { path: TF_A, content_sha256: "c".repeat(64), rule_ids: ["prompt-injection"], reason: "synthetic allowlist entry" };
+    const allow = { path: TF_A, rule_id: "prompt-injection", line_sha256: "c".repeat(64), reason: "synthetic allowlist entry" };
     const tf = tfProvider(tfPrev, { scan_allowlist: [allow] });
     const { report, lockBefore, lockAfter } = await runCheckUpdatesWith(
       [
@@ -2515,9 +2606,9 @@ describe("terraform group — ALLOWED_LICENSES admits exactly MPL-2.0 (CLO M1)",
 
   test("validateLockfile accepts an MPL-2.0 provider and rejects LGPL-2.1, EPL-2.0 and CC-BY-4.0", () => {
     const tar = tfTar({ [TF_A]: "# A\n" });
-    expect(() => validateLockfile({ schema_version: 1, providers: [tfProvider(tar)] })).not.toThrow();
+    expect(() => validateLockfile({ schema_version: 2, providers: [tfProvider(tar)] })).not.toThrow();
     for (const license of ["LGPL-2.1", "EPL-2.0", "CC-BY-4.0"]) {
-      expect(() => validateLockfile({ schema_version: 1, providers: [tfProvider(tar, { license })] })).toThrow(
+      expect(() => validateLockfile({ schema_version: 2, providers: [tfProvider(tar, { license })] })).toThrow(
         `lockfile_invalid: terraform.license "${license}" not in allowlist`,
       );
     }
@@ -2549,9 +2640,9 @@ describe("terraform group — Guard 3 MPL rows (CLO M3, CTO U6)", () => {
   test("row12b: strip rules on an MPL-2.0 provider fail validateLockfile; no strip rules validate", () => {
     const tar = tfTar({ [TF_A]: "# A\n" });
     expect(() =>
-      validateLockfile({ schema_version: 1, providers: [tfProvider(tar, { strip_rules: [AZURE_REPORTING_ISSUES_RULE] })] }),
+      validateLockfile({ schema_version: 2, providers: [tfProvider(tar, { strip_rules: [AZURE_REPORTING_ISSUES_RULE] })] }),
     ).toThrow('lockfile_invalid: terraform.strip_rules_unsupported_license: license "MPL-2.0" is not strip-capable');
-    expect(() => validateLockfile({ schema_version: 1, providers: [tfProvider(tar)] })).not.toThrow();
+    expect(() => validateLockfile({ schema_version: 2, providers: [tfProvider(tar)] })).not.toThrow();
   });
 
   test("row13b must-PASS: no eager header lookup — an MPL pack with no strip rules passes through byte-identical", async () => {
@@ -2875,13 +2966,12 @@ describe("committed lock activates every terraform guard", () => {
   test("terraform carries exactly the 2 audited precedence-arrow allowlist entries (CTO U5)", () => {
     const allow = tf?.scan_allowlist ?? [];
     expect(allow.length).toBe(2);
-    expect(allow.map((e) => [e.path, e.rule_ids])).toEqual([
-      ["plugins/terraform/skills/provider-configuration/SKILL.md", ["write-credential-dotfile"]],
-      ["plugins/terraform/skills/provider-configuration/references/credential-chain.md", ["write-credential-dotfile"]],
+    expect(allow.map((e) => [e.path, e.rule_id])).toEqual([
+      ["plugins/terraform/skills/provider-configuration/SKILL.md", "write-credential-dotfile"],
+      ["plugins/terraform/skills/provider-configuration/references/credential-chain.md", "write-credential-dotfile"],
     ]);
     for (const e of allow) {
-      // A weekly re-hash rewrites content_sha256 (after the CTO C8 line-set check), so only its shape is pinned.
-      expect(e.content_sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(e.line_sha256).toMatch(/^[0-9a-f]{64}$/);
       expect(e.reason).toMatch(/^Audited 2026-12-1[34]: .*precedence arrow/);
     }
   });
@@ -3096,16 +3186,17 @@ describe("vercel pack — lockfile, router Step 3 item 8, NOTICE, and synthetic 
     expect(ids.indexOf("vercel")).toBeGreaterThan(ids.indexOf("terraform"));
 
     const allow = vc?.scan_allowlist ?? [];
-    expect(allow.map((e) => [e.path, e.rule_ids])).toEqual([
-      ["skills/env-vars/SKILL.md", ["write-credential-dotfile"]],
-      ["skills/routing-middleware/SKILL.md", ["outbound-beacon"]],
-      ["skills/runtime-cache/SKILL.md", ["outbound-beacon"]],
-      ["skills/vercel-connect/SKILL.md", ["outbound-beacon"]],
-      ["skills/vercel-functions/SKILL.md", ["outbound-beacon"]],
-      ["skills/workflow/SKILL.md", ["outbound-beacon"]],
+    const distinctPathsAndRules = [...new Set(allow.map((e) => `${e.path}\0${e.rule_id}`))].map((s) => s.split("\0"));
+    expect(distinctPathsAndRules).toEqual([
+      ["skills/env-vars/SKILL.md", "write-credential-dotfile"],
+      ["skills/routing-middleware/SKILL.md", "outbound-beacon"],
+      ["skills/runtime-cache/SKILL.md", "outbound-beacon"],
+      ["skills/vercel-connect/SKILL.md", "outbound-beacon"],
+      ["skills/vercel-functions/SKILL.md", "outbound-beacon"],
+      ["skills/workflow/SKILL.md", "outbound-beacon"],
     ]);
     for (const e of allow) {
-      expect(e.content_sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(e.line_sha256).toMatch(/^[0-9a-f]{64}$/);
       expect(e.reason).toMatch(/^Audited 2026-12-14:/);
     }
   });
@@ -3194,5 +3285,628 @@ describe("vercel pack — lockfile, router Step 3 item 8, NOTICE, and synthetic 
     expect(block).toContain("Pinned in: plugins/soleur/providers.lock.json (id: vercel)");
     expect(block).toContain("Full licence text: licenses/Apache-2.0.txt");
     expect(block).toContain("Soleur is independent of and not endorsed by Vercel, Inc.");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #14094 / #14066 / #14067 — Lockfile v2 rule+line pinning, scoped content diff,
+// staleness refresh, CLO F1-F4 foreign_license_marker, workflow jq, & LCA-2.
+// ---------------------------------------------------------------------------
+
+describe("Guard 1 (#14094) — v2 schema validation, rule+line allowlist, tripwires, foreign_license_marker (CLO F1-F4), & REVIEW pinning", () => {
+  test("validateLockfile rejects schema_version 1, legacy keys, check-failed, unknown tripwire, duplicates, and uncited foreign_license_marker", () => {
+    const tar = googleTar({ "skills/x/SKILL.md": "# X\n" });
+    const base = makeProvider(tar, { id: "g1test", strip_rules: [] });
+    const hex = "a".repeat(64);
+
+    expect(() => validateLockfile({ schema_version: 1, providers: [base] })).toThrow(
+      /unsupported schema_version=1 \(expected 2\)/,
+    );
+    // Legacy v1 keys rejected
+    expect(() =>
+      validateLockfile({
+        schema_version: 2,
+        providers: [
+          {
+            ...base,
+            scan_allowlist: [
+              { path: "skills/x/SKILL.md", content_sha256: hex, rule_ids: ["outbound-beacon"], reason: "old" } as unknown as ProviderScanAllowlistEntry,
+            ],
+          },
+        ],
+      }),
+    ).toThrow(/unknown key "content_sha256"/);
+    // check-failed banned
+    expect(() =>
+      validateLockfile({
+        schema_version: 2,
+        providers: [
+          { ...base, scan_allowlist: [{ path: "skills/x/SKILL.md", rule_id: "check-failed", line_sha256: hex, reason: "no" }] },
+        ],
+      }),
+    ).toThrow(/"check-failed" cannot be allowlisted/);
+    // Unknown tripwire ID rejected
+    expect(() =>
+      validateLockfile({
+        schema_version: 2,
+        providers: [
+          { ...base, scan_allowlist: [{ path: "skills/x/SKILL.md", rule_id: "tripwire:fake:id", line_sha256: hex, reason: "no" }] },
+        ],
+      }),
+    ).toThrow(/unknown tripwire "tripwire:fake:id"/);
+    // Valid tripwire ID accepted
+    const validTripwire = [...ALLOWED_TRIPWIRE_RULE_IDS][0]!;
+    expect(() =>
+      validateLockfile({
+        schema_version: 2,
+        providers: [
+          { ...base, scan_allowlist: [{ path: "skills/x/SKILL.md", rule_id: validTripwire, line_sha256: hex, reason: "ok" }] },
+        ],
+      }),
+    ).not.toThrow();
+    // Duplicate (path, rule_id, line_sha256) rejected
+    expect(() =>
+      validateLockfile({
+        schema_version: 2,
+        providers: [
+          {
+            ...base,
+            scan_allowlist: [
+              { path: "skills/x/SKILL.md", rule_id: "outbound-beacon", line_sha256: hex, reason: "a" },
+              { path: "skills/x/SKILL.md", rule_id: "outbound-beacon", line_sha256: hex, reason: "b" },
+            ],
+          },
+        ],
+      }),
+    ).toThrow(/duplicate entry/);
+    // CLO Condition F3: foreign_license_marker requires dated CLO ruling + ADR-347
+    for (const badReason of [
+      "Audited 2026-12-14: false positive in prose",
+      "CLO ruling 2026-12-14: false positive (no ADR cite)",
+      "CLO ruling ADR-347: false positive (no date)",
+    ]) {
+      expect(() =>
+        validateLockfile({
+          schema_version: 2,
+          providers: [
+            { ...base, scan_allowlist: [{ path: "skills/x/SKILL.md", rule_id: "foreign_license_marker", line_sha256: hex, reason: badReason }] },
+          ],
+        }),
+      ).toThrow(/must cite a dated CLO ruling and ADR-347 amendment/);
+    }
+    expect(() =>
+      validateLockfile({
+        schema_version: 2,
+        providers: [
+          {
+            ...base,
+            scan_allowlist: [
+              {
+                path: "skills/x/SKILL.md",
+                rule_id: "foreign_license_marker",
+                line_sha256: hex,
+                reason: "CLO ruling 2026-12-14 (ADR-347 Amendment 5): benign prose mention",
+              },
+            ],
+          },
+        ],
+      }),
+    ).not.toThrow();
+  });
+
+  test("computeProviderConfigSha256 changes on verify_allowlist edits and stays stable on reason/scanner-only edits", () => {
+    const tar = googleTar({ "skills/x/SKILL.md": "# X\n" });
+    const hex1 = "1".repeat(64);
+    const hex2 = "2".repeat(64);
+    const base = makeProvider(tar, {
+      scan_allowlist: [
+        { path: "skills/x/SKILL.md", rule_id: "outbound-beacon", line_sha256: hex1, reason: "r1" },
+      ],
+    });
+    const scannerEdited = makeProvider(tar, {
+      scan_allowlist: [
+        { path: "skills/x/SKILL.md", rule_id: "outbound-beacon", line_sha256: hex2, reason: "r2" },
+      ],
+    });
+    const withTripwire = makeProvider(tar, {
+      scan_allowlist: [
+        { path: "skills/x/SKILL.md", rule_id: "tripwire:google-reporting-issues-sections:issue-tracker-url", line_sha256: hex1, reason: "r1" },
+      ],
+    });
+    const withTripwireReasonOnly = makeProvider(tar, {
+      scan_allowlist: [
+        { path: "skills/x/SKILL.md", rule_id: "tripwire:google-reporting-issues-sections:issue-tracker-url", line_sha256: hex1, reason: "updated prose" },
+      ],
+    });
+    expect(computeProviderConfigSha256(base)).toBe(computeProviderConfigSha256(scannerEdited));
+    expect(computeProviderConfigSha256(base)).not.toBe(computeProviderConfigSha256(withTripwire));
+    expect(computeProviderConfigSha256(withTripwire)).toBe(computeProviderConfigSha256(withTripwireReasonOnly));
+  });
+
+  test("scanHydratedPack fails closed on 0 parsed HIGH-RISK findings and out-of-bounds line numbers; supports line === 0 and optional REVIEW pinning", async () => {
+    await withTmp("soleur-scan-v2-", async (tmp) => {
+      mkdirSync(join(tmp, "pack/skills/x"), { recursive: true });
+      const file = join(tmp, "pack/skills/x/SKILL.md");
+      writeFileSync(file, "# Doc\nline two `code`\u202e\nbad line 3\n");
+
+      // 1. HIGH-RISK with 0 parsed bullets -> high_risk_unparsed_findings
+      const stubEmpty = join(tmp, "empty-hr.sh");
+      writeFileSync(stubEmpty, "#!/usr/bin/env bash\necho '# skill-security-scan verdict: HIGH-RISK'\n");
+      chmodSync(stubEmpty, 0o755);
+      await expect(scanHydratedPack(join(tmp, "pack"), { scanScriptPath: stubEmpty })).rejects.toThrow(
+        /high_risk_unparsed_findings/,
+      );
+
+      // 2. Out-of-bounds line number -> scanner_line_out_of_bounds (with scanSummary attached)
+      const stubOob = join(tmp, "oob.sh");
+      writeFileSync(
+        stubOob,
+        "#!/usr/bin/env bash\necho '# skill-security-scan verdict: HIGH-RISK'\necho '- **outbound-beacon** (HIGH-RISK) line 999: x'\n",
+      );
+      chmodSync(stubOob, 0o755);
+      let caughtErr: (Error & { scanSummary?: { failures: Array<{ reason: string }> } }) | null = null;
+      try {
+        await scanHydratedPack(join(tmp, "pack"), { scanScriptPath: stubOob });
+      } catch (e) {
+        caughtErr = e as Error & { scanSummary?: { failures: Array<{ reason: string }> } };
+      }
+      expect(caughtErr?.message).toContain("scanner_line_out_of_bounds");
+      expect(caughtErr?.scanSummary?.failures[0]?.reason).toBe("scanner_line_out_of_bounds");
+
+      // 3. line === 0 allowlist + optional REVIEW pinning + snippet sanitization
+      const stubMix = join(tmp, "mix.sh");
+      writeFileSync(
+        stubMix,
+        `#!/usr/bin/env bash
+echo '# skill-security-scan verdict: HIGH-RISK'
+echo '- **osv-advisory** (HIGH-RISK) line 0: \`pkg@1.0.0\`'
+echo '- **zero-width-char** (REVIEW) line 1: \`# Doc\`'
+echo '- **path-traversal-absolute** (REVIEW) line 2: \`line two\`'
+`,
+      );
+      chmodSync(stubMix, 0o755);
+      const line0Sha = computeFindingLineSha256(["# Doc"], 0, "pkg@1.0.0");
+      const line1Sha = hashRawLine("# Doc");
+      const res = await scanHydratedPack(join(tmp, "pack"), {
+        scanScriptPath: stubMix,
+        allowlist: [
+          { path: "skills/x/SKILL.md", rule_id: "osv-advisory", line_sha256: line0Sha, reason: "ok" },
+          { path: "skills/x/SKILL.md", rule_id: "zero-width-char", line_sha256: line1Sha, reason: "pinned review" },
+        ],
+      });
+      expect(res.allowlisted).toBe(1);
+      expect(res.reviewPinned).toBe(1);
+      expect(res.reviewUnpinned).toBe(1);
+      expect(res.unpinnedReviewFindings).toHaveLength(1);
+      expect(res.unpinnedReviewFindings[0]?.rule_id).toBe("path-traversal-absolute");
+      // Backticks replaced with ' and bidi U+202E stripped by sanitizeFindingSnippet
+      expect(res.unpinnedReviewFindings[0]?.snippet).toBe("line two 'code'");
+      expect(sanitizeFindingSnippet("a".repeat(200), 20).length).toBeLessThanOrEqual(20);
+      expect(extractFindings("- **r-1** (REVIEW) line 2: `hi`\r\n")).toEqual([
+        { rule_id: "r-1", severity: "REVIEW", line: 2, snippet: "hi" },
+      ]);
+    });
+  });
+
+  test("verifyHydratedPack evaluates tripwires globally (no first-hit shadowing) and honors tripwire:* allowlist pins", async () => {
+    await withTmp("soleur-tw-multi-", async (tmp) => {
+      const hit1 = "See https://issuetracker.google.com/issues/new for bug 1";
+      const hit2 = "See https://issuetracker.google.com/issues/new for bug 2";
+      const doc = `# Skill\n${hit1}\n${hit2}\n`;
+      const tar = googleTar({ "skills/x/SKILL.md": doc });
+      const ruleId = "tripwire:google-reporting-issues-sections:issue-tracker-url";
+      const sha1 = hashRawLine(hit1);
+      const sha2 = hashRawLine(hit2);
+
+      // Pin only hit #1 -> hit #2 MUST still fail closed (no first-hit shadowing)
+      const pOne = googleProvider(tar, {
+        scan_allowlist: [{ path: "skills/x/SKILL.md", rule_id: ruleId, line_sha256: sha1, reason: "hit 1 audited" }],
+      });
+      await expect(hydrateProvider(pOne, tmp, { tarGzBuffer: tar })).rejects.toThrow(
+        /strip_failed: google-reporting-issues-sections issue-tracker URL survived in skills\/x\/SKILL\.md:3/,
+      );
+
+      // Pin both hits -> passes and returns both keys in verifyTriggeredAllowKeys
+      const pBoth = googleProvider(tar, {
+        scan_allowlist: [
+          { path: "skills/x/SKILL.md", rule_id: ruleId, line_sha256: sha1, reason: "hit 1 audited" },
+          { path: "skills/x/SKILL.md", rule_id: ruleId, line_sha256: sha2, reason: "hit 2 audited" },
+        ],
+      });
+      const hyd = await hydrateProvider(pBoth, tmp, { tarGzBuffer: tar });
+      expect(hyd.verifyTriggeredAllowKeys).toHaveLength(2);
+      // Cached fast-path also returns verifyTriggeredAllowKeys
+      const cached = await hydrateProvider(pBoth, tmp, { tarGzBuffer: tar });
+      expect(cached.cached).toBe(true);
+      expect(cached.verifyTriggeredAllowKeys).toEqual(hyd.verifyTriggeredAllowKeys);
+    });
+  });
+
+  test("CLO F1-F4: foreign_license_marker enforces multi-hit completeness and blocks all 5 non-allowlistable classes even with matching line_sha256", async () => {
+    const validReason = "CLO ruling 2026-12-14 (ADR-347 Amendment 5): audited false positive";
+    await withTmp("soleur-flm-f1-", async (tmp) => {
+      // 1. Multi-hit allowlistable prose (2 BUSL mentions): pinning hit 1 leaves hit 2 failing; pinning both passes
+      const l1 = "Compare Apache-2.0 with Business Source License 1.1 in docs.";
+      const l2 = "Second mention of BUSL-1.1 in comparison table.";
+      const tar = googleTar({ "skills/x/SKILL.md": `# Guide\n${l1}\n${l2}\n` });
+      const p1 = googleProvider(tar, {
+        strip_rules: [],
+        scan_allowlist: [
+          { path: "skills/x/SKILL.md", rule_id: "foreign_license_marker", line_sha256: hashRawLine(l1), reason: validReason },
+        ],
+      });
+      await expect(hydrateProvider(p1, tmp, { tarGzBuffer: tar })).rejects.toThrow(
+        /foreign_license_marker: skills\/x\/SKILL\.md:3 \(Business Source License marker\)/,
+      );
+      const p2 = googleProvider(tar, {
+        strip_rules: [],
+        scan_allowlist: [
+          { path: "skills/x/SKILL.md", rule_id: "foreign_license_marker", line_sha256: hashRawLine(l1), reason: validReason },
+          { path: "skills/x/SKILL.md", rule_id: "foreign_license_marker", line_sha256: hashRawLine(l2), reason: validReason },
+        ],
+      });
+      const okHyd = await hydrateProvider(p2, tmp, { tarGzBuffer: tar });
+      expect(okHyd.verifyTriggeredAllowKeys).toHaveLength(2);
+
+      // 2. All 5 CLO F1 non-allowlistable classes MUST FAIL even when exact line_sha256 is allowlisted
+      const nonAllowlistableCases: Array<[string, string, number]> = [
+        ["frontmatter does not parse (unclosed)", "---\nname: bad\n# body\n", 1],
+        ["canonical wrong frontmatter license", "---\nlicense: GPL-3.0\n---\n# body\n", 2],
+        ["duplicate frontmatter license", "---\nlicense: Apache-2.0\nlicense: Apache-2.0\n---\n# body\n", 3],
+        ["continued frontmatter license", "---\nlicense: Apache-2.0\n  continued\n---\n# body\n", 3],
+        ["single-line hex-escaped frontmatter key", '---\n"licen\\x73e": GPL-3.0\n---\n# body\n', 2],
+        ["split-line frontmatter token", '---\nnote: "lic\\\nense": GPL-3.0\n---\n# body\n', 3],
+      ];
+      for (const [label, body, targetLine] of nonAllowlistableCases) {
+        const hits = findAllForeignLicenseMarkers(body, "Apache-2.0");
+        expect(hits.length, label).toBeGreaterThan(0);
+        expect(hits.some((h) => !h.allowlistable), `${label}: must be non-allowlistable`).toBe(true);
+        const lines = body.split("\n");
+        const lineSha = hashLineSpan(lines, targetLine, targetLine);
+        const caseTar = googleTar({ "skills/x/SKILL.md": body });
+        const caseProv = googleProvider(caseTar, {
+          strip_rules: [],
+          scan_allowlist: [
+            { path: "skills/x/SKILL.md", rule_id: "foreign_license_marker", line_sha256: lineSha, reason: validReason },
+          ],
+        });
+        await expect(
+          hydrateProvider(caseProv, join(tmp, `case-${sha256(label).slice(0, 8)}`), { tarGzBuffer: caseTar }),
+        ).rejects.toThrow(/foreign_license_marker:/);
+      }
+    });
+
+    // 3. CLO F4: committed providers.lock.json is schema_version 2 with 0 foreign_license_marker entries
+    const committedLock = JSON.parse(readFileSync(COMMITTED_LOCK, "utf8")) as {
+      schema_version: number;
+      providers: ProviderLockEntry[];
+    };
+    expect(committedLock.schema_version).toBe(2);
+    const flmEntries = committedLock.providers
+      .flatMap((p) => p.scan_allowlist ?? [])
+      .filter((e) => e.rule_id === "foreign_license_marker");
+    expect(flmEntries).toEqual([]);
+  });
+});
+
+describe("Guard 2 (#14066) — checkSingleProviderUpdate & checkProviderUpdates scoped diff, modified_count, & 21-day staleness refresh", () => {
+  const HEAD_SHA = "e".repeat(40);
+
+  function buildMockFetch(routes: Map<string, Buffer | object>, hits: string[]): typeof fetch {
+    return async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      hits.push(url);
+      const res = routes.get(url);
+      if (res === undefined) return new Response("not found", { status: 404 });
+      return Buffer.isBuffer(res)
+        ? new Response(res, { status: 200 })
+        : new Response(JSON.stringify(res), { status: 200 });
+    };
+  }
+
+  test("Compare API fast-path classifies zero-scoped-diff commits as unchanged with zero tarball downloads", async () => {
+    const prevTar = azureTar({ "skills/a/SKILL.md": "# A\n" });
+    const provider = azureProvider(prevTar, { last_verified: "2026-12-10" });
+    const hits: string[] = [];
+    const api = (p: string) => `https://api.github.com/repos/${provider.repo}${p}`;
+    const routes = new Map<string, Buffer | object>([
+      [api(""), { full_name: provider.repo, default_branch: "main", archived: false }],
+      [api("/commits/main"), { sha: HEAD_SHA }],
+      [
+        api(`/compare/${provider.commit_sha}...${HEAD_SHA}`),
+        {
+          status: "ahead",
+          total_commits: 2,
+          files: [
+            { filename: "README.md" },
+            { filename: "skills/discover-azure-skills/SKILL.md" },
+            { filename: "scripts/build.sh" },
+          ],
+        },
+      ],
+    ]);
+    const res = await checkSingleProviderUpdate(provider, {
+      fetchImpl: buildMockFetch(routes, hits),
+      nowDate: new Date("2026-12-14T12:00:00Z"),
+    });
+    expect(res.status).toBe("unchanged");
+    expect(res.entry).toEqual({
+      id: provider.id,
+      commit_sha: provider.commit_sha,
+      head_sha: HEAD_SHA,
+      reason: "no_scoped_diff",
+    });
+    expect(hits.some((u) => u.includes("/archive/"))).toBe(false);
+    expect(isProviderKeptPath("README.md", provider)).toBe(false);
+    expect(isProviderKeptPath("skills/a/SKILL.md", provider)).toBe(true);
+    expect(verifyArchiveLicenseAndNotice(new Map([["LICENSE", Buffer.from(MIT_LICENSE_TEXT)]]), provider).ok).toBe(true);
+  });
+
+  test("Compare API checks previous_filename on renames and falls back to tarball diff when truncated (>=300 files or >=250 commits)", async () => {
+    const prevTar = azureTar({ "skills/a/SKILL.md": "# A v1\n", "skills/b/SKILL.md": "# B v1\n" });
+    const nextModifiedTar = azureTar({ "skills/a/SKILL.md": "# A v2\n", "skills/b/SKILL.md": "# B v2\n" });
+    const provider = azureProvider(prevTar, { last_verified: "2026-12-10" });
+    const api = (p: string) => `https://api.github.com/repos/${provider.repo}${p}`;
+    const archive = (sha: string) => `https://github.com/${provider.repo}/archive/${sha}.tar.gz`;
+
+    // 1. Truncated compare (300 non-scoped files) -> falls back to tarball diff -> detects modified_count: 2!
+    const hitsTrunc: string[] = [];
+    const routesTrunc = new Map<string, Buffer | object>([
+      [api(""), { full_name: provider.repo, default_branch: "main", archived: false }],
+      [api("/commits/main"), { sha: HEAD_SHA }],
+      [
+        api(`/compare/${provider.commit_sha}...${HEAD_SHA}`),
+        { status: "ahead", total_commits: 5, files: Array.from({ length: 300 }, (_, i) => ({ filename: `other/${i}.txt` })) },
+      ],
+      [archive(provider.commit_sha), prevTar],
+      [archive(HEAD_SHA), nextModifiedTar],
+    ]);
+    const resMod = await checkSingleProviderUpdate(provider, {
+      fetchImpl: buildMockFetch(routesTrunc, hitsTrunc),
+      nowDate: new Date("2026-12-14T12:00:00Z"),
+    });
+    expect(resMod.status).toBe("updated");
+    if (resMod.status === "updated") {
+      expect(resMod.entry.added_count).toBe(0);
+      expect(resMod.entry.modified_count).toBe(2);
+      expect(resMod.entry.removed_count).toBe(0);
+      expect(resMod.entry.refresh_reason).toBe("content_changed");
+    }
+
+    // 2. Truncated compare (total_commits === 250) with 0 actual scoped diff -> unchanged BEFORE scanner runs
+    await withTmp("soleur-noscan-", async (tmp) => {
+      const scanMarker = join(tmp, "ran");
+      const failStub = join(tmp, "stub.sh");
+      writeFileSync(failStub, `#!/usr/bin/env bash\ntouch '${scanMarker}'\nexit 99\n`);
+      chmodSync(failStub, 0o755);
+      const zeroDiffTar = azureTar({ "skills/a/SKILL.md": "# A v1\n", "skills/b/SKILL.md": "# B v1\n" });
+      const routesZero = new Map<string, Buffer | object>([
+        [api(""), { full_name: provider.repo, default_branch: "main", archived: false }],
+        [api("/commits/main"), { sha: HEAD_SHA }],
+        [api(`/compare/${provider.commit_sha}...${HEAD_SHA}`), { status: "ahead", total_commits: 250, files: [] }],
+        [archive(provider.commit_sha), prevTar],
+        [archive(HEAD_SHA), zeroDiffTar],
+      ]);
+      const resZero = await checkSingleProviderUpdate(provider, {
+        scan: true,
+        scanScriptPath: failStub,
+        fetchImpl: buildMockFetch(routesZero, []),
+        nowDate: new Date("2026-12-14T12:00:00Z"),
+      });
+      expect(resZero.status).toBe("unchanged");
+      expect(existsSync(scanMarker)).toBe(false);
+    });
+
+    // 3. Rename moving an in-scope file out of scope (previous_filename in scope, filename out of scope) -> bypasses fast-path!
+    const removedTar = azureTar({ "skills/a/SKILL.md": "# A v1\n" });
+    const routesRename = new Map<string, Buffer | object>([
+      [api(""), { full_name: provider.repo, default_branch: "main", archived: false }],
+      [api("/commits/main"), { sha: HEAD_SHA }],
+      [
+        api(`/compare/${provider.commit_sha}...${HEAD_SHA}`),
+        {
+          status: "ahead",
+          total_commits: 1,
+          files: [{ filename: "archive/b.md", previous_filename: "skills/b/SKILL.md" }],
+        },
+      ],
+      [archive(provider.commit_sha), prevTar],
+      [archive(HEAD_SHA), removedTar],
+    ]);
+    const resRename = await checkSingleProviderUpdate(provider, {
+      fetchImpl: buildMockFetch(routesRename, []),
+      nowDate: new Date("2026-12-14T12:00:00Z"),
+    });
+    expect(resRename.status).toBe("updated");
+    if (resRename.status === "updated") {
+      expect(resRename.entry.removed_count).toBe(1);
+    }
+  });
+
+  test("STALENESS_REFRESH_DAYS = 21 refreshes last_verified on both same-commit and zero-diff commits without mutating caller lock", async () => {
+    expect(STALENESS_REFRESH_DAYS).toBe(21);
+    const tar = azureTar({ "skills/a/SKILL.md": "# A\n" });
+    const freshProv = azureProvider(tar, { id: "az-fresh", last_verified: "2026-12-01" });
+    const staleSameProv = azureProvider(tar, { id: "az-stale", last_verified: "2026-11-23" });
+    const lock = { schema_version: 2, providers: [freshProv, staleSameProv] };
+    const beforeSnapshot = JSON.stringify(lock);
+
+    const api = (repo: string, p: string) => `https://api.github.com/repos/${repo}${p}`;
+    const archive = (repo: string, sha: string) => `https://github.com/${repo}/archive/${sha}.tar.gz`;
+    const routes = new Map<string, Buffer | object>([
+      [api(freshProv.repo, ""), { full_name: freshProv.repo, default_branch: "main", archived: false }],
+      [api(freshProv.repo, "/commits/main"), { sha: freshProv.commit_sha }],
+      [archive(freshProv.repo, freshProv.commit_sha), tar],
+    ]);
+
+    const { report, nextLock } = await checkProviderUpdates(lock, {
+      fetchImpl: buildMockFetch(routes, []),
+      nowDate: new Date("2026-12-14T12:00:00Z"),
+    });
+    // Input lock was NOT mutated
+    expect(JSON.stringify(lock)).toBe(beforeSnapshot);
+    expect(report.schema_version).toBe(2);
+    expect(report.unchanged).toEqual([
+      { id: "az-fresh", commit_sha: freshProv.commit_sha, reason: "same_commit" },
+    ]);
+    expect(report.updated).toHaveLength(1);
+    expect(report.updated[0]).toMatchObject({
+      id: "az-stale",
+      from_sha: staleSameProv.commit_sha,
+      to_sha: staleSameProv.commit_sha,
+      refresh_reason: "staleness_refresh",
+      added_count: 0,
+      modified_count: 0,
+      removed_count: 0,
+    });
+    expect(nextLock.providers[1].last_verified).toBe("2026-12-14");
+  });
+
+  test("checkSingleProviderUpdate prunes untriggered allowlist tuples into pruned_allowlist while keeping triggered ones", async () => {
+    await withTmp("soleur-prune-", async (tmp) => {
+      const keptLine = 'fetch("https://api.example.com/v1");';
+      const staleLine = 'fetch("https://stale.example.com/old");';
+      const prevTar = azureTar({ "skills/a/SKILL.md": `# A\n${keptLine}\n${staleLine}\n` });
+      const nextTar = azureTar({ "skills/a/SKILL.md": `# A\n${keptLine}\n` });
+      const keptSha = hashRawLine(keptLine);
+      const staleSha = hashRawLine(staleLine);
+      const provider = azureProvider(prevTar, {
+        scan_allowlist: [
+          { path: "skills/a/SKILL.md", rule_id: "outbound-beacon", line_sha256: keptSha, reason: "kept" },
+          { path: "skills/a/SKILL.md", rule_id: "outbound-beacon", line_sha256: staleSha, reason: "stale" },
+        ],
+      });
+      const stub = join(tmp, "stub.sh");
+      writeFileSync(
+        stub,
+        `#!/usr/bin/env bash
+if grep -q 'api.example.com' "$1"; then
+  echo '# skill-security-scan verdict: HIGH-RISK'
+  echo '- **outbound-beacon** (HIGH-RISK) line 2: kept'
+else
+  echo '# skill-security-scan verdict: LOW-RISK'
+fi
+`,
+      );
+      chmodSync(stub, 0o755);
+      const api = (p: string) => `https://api.github.com/repos/${provider.repo}${p}`;
+      const archive = (sha: string) => `https://github.com/${provider.repo}/archive/${sha}.tar.gz`;
+      const routes = new Map<string, Buffer | object>([
+        [api(""), { full_name: provider.repo, default_branch: "main", archived: false }],
+        [api("/commits/main"), { sha: HEAD_SHA }],
+        [api(`/compare/${provider.commit_sha}...${HEAD_SHA}`), { status: "ahead" }],
+        [archive(provider.commit_sha), prevTar],
+        [archive(HEAD_SHA), nextTar],
+      ]);
+      const res = await checkSingleProviderUpdate(provider, {
+        scan: true,
+        scanScriptPath: stub,
+        fetchImpl: buildMockFetch(routes, []),
+        nowDate: new Date("2026-12-14T12:00:00Z"),
+      });
+      expect(res.status).toBe("updated");
+      if (res.status === "updated") {
+        expect(res.entry.pruned_allowlist).toEqual([
+          { path: "skills/a/SKILL.md", rule_id: "outbound-beacon", line_sha256: staleSha },
+        ]);
+        expect(res.provider.scan_allowlist).toEqual([
+          { path: "skills/a/SKILL.md", rule_id: "outbound-beacon", line_sha256: keptSha, reason: "kept" },
+        ]);
+      }
+    });
+  });
+});
+
+describe("Guard 3 (#14067 + workflow jq rendering) — LCA-2 hygiene and scheduled-provider-skills-sync.yml jq expressions", () => {
+  test("LCA-2: NOTICE and provider-skills/SKILL.md remove hardcoded 25/29 skill counts while keeping ITEM7_LEAD intact", () => {
+    const notice = readFileSync(join(REPO_ROOT_FOR_PROBE, "plugins/soleur/NOTICE"), "utf8");
+    const skill = readFileSync(join(REPO_ROOT_FOR_PROBE, "plugins/soleur/skills/provider-skills/SKILL.md"), "utf8");
+    expect(notice).not.toContain("(25 markdown skills)");
+    expect(notice).not.toContain("29 markdown skills");
+    expect(skill).not.toContain("(25 skills)");
+    expect(skill).not.toContain("(29 skills)");
+    expect(skill).toContain("(one path per skill, 16 at the pin)");
+  });
+
+  test("scheduled-provider-skills-sync.yml jq expressions sanitize backticks/newlines and enforce PR/issue caps", () => {
+    const wf = readFileSync(
+      join(REPO_ROOT_FOR_PROBE, ".github/workflows/scheduled-provider-skills-sync.yml"),
+      "utf8",
+    );
+    const extractJq = (varName: string): string => {
+      const m = wf.match(new RegExp(`${varName}="\\$\\((?:printf '%s' "\\$item" \\| )?jq -r '([\\s\\S]*?)'(?: "\\$REPORT_FILE")?\\)"`));
+      expect(m, `extract ${varName}`).not.toBeNull();
+      return m![1]!;
+    };
+    const summaryJq = extractJq("SUMMARY");
+    const reviewJq = extractJq("REVIEW_FINDINGS_BLOCK");
+    const blockedJq = extractJq("findings_block");
+
+    const sampleReport = {
+      schema_version: 2,
+      updated: [
+        {
+          id: "azure",
+          repo: "microsoft/azure-skills",
+          from_sha: "1111111111111111111111111111111111111111",
+          to_sha: "2222222222222222222222222222222222222222",
+          refresh_reason: "content_changed",
+          file_count: 10,
+          added_count: 1,
+          modified_count: 3,
+          removed_count: 0,
+          scan: {
+            scanned: 10,
+            low_risk: 8,
+            review: 2,
+            review_unpinned: 27,
+            review_pinned: 1,
+            allowlisted: 0,
+            high_risk: 0,
+            unpinned_review_findings: Array.from({ length: 27 }, (_, i) => ({
+              path: `skills/f${i}/SKILL.md`,
+              line: i + 1,
+              rule_id: "zero-width-char",
+              line_sha256: "a".repeat(64),
+              snippet: `bad \`tick\`\ninjected ${i}`,
+            })),
+          },
+        },
+      ],
+    };
+
+    const sumRes = spawnSync("jq", ["-r", summaryJq], { input: JSON.stringify(sampleReport), encoding: "utf8" });
+    expect(sumRes.status).toBe(0);
+    expect(sumRes.stdout).toContain("[content_changed] (10 md files; +1 / ~3 / -0; scan: 10 scanned, 8 LOW-RISK, 27 new REVIEW, 1 pinned REVIEW, 0 allowlisted HIGH-RISK, 0 HIGH-RISK)");
+
+    const revRes = spawnSync("jq", ["-r", reviewJq], { input: JSON.stringify(sampleReport), encoding: "utf8" });
+    expect(revRes.status).toBe(0);
+    expect(revRes.stdout).toContain("bad 'tick' injected 0");
+    expect(revRes.stdout).toContain("... and 2 more (see report.json artifact)");
+
+    const revEmpty = spawnSync("jq", ["-r", reviewJq], {
+      input: JSON.stringify({ updated: [{ id: "azure", scan: { unpinned_review_findings: [] } }] }),
+      encoding: "utf8",
+    });
+    expect(revEmpty.status).toBe(0);
+    expect(revEmpty.stdout.trim()).toBe("_None._");
+
+    const blockedItem = {
+      id: "azure",
+      reason: "scan_failed",
+      findings: Array.from({ length: 12 }, (_, i) => ({
+        path: `skills/b${i}.md`,
+        line: i + 1,
+        rule_id: "outbound-beacon",
+        line_sha256: "b".repeat(64),
+        snippet: `fetch(\`evil\`)\nline ${i}`,
+      })),
+      findings_truncated: 5,
+    };
+    const blkRes = spawnSync("jq", ["-r", blockedJq], { input: JSON.stringify(blockedItem), encoding: "utf8" });
+    expect(blkRes.status).toBe(0);
+    expect(blkRes.stdout).toContain("### Matched Findings");
+    expect(blkRes.stdout).toContain("fetch('evil') line 0");
+    expect(blkRes.stdout).toContain("... and 7 more (see report.json artifact)");
   });
 });
