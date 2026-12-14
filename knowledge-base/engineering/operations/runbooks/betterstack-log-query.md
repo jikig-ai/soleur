@@ -2148,7 +2148,7 @@ confirm `WEBHOOK_TLS_INSTALL_OK` in that apply's log.
     verify step's post-pickup requests; a `scheduled-inngest-health.yml` run whose log shows a request reached a connector
     (`gh run view <id> --log | grep -m1 -E 'Inngest healthy on attempt [0-9]/3: functions=[0-9]|attempt [0-9]/3: liveness hook HTTP (50[0-9]|[1-4][0-9]{2}) inngest unreachable|\(HTTP 50[0-9]|attempt [0-9]/3: liveness 200 but|attempt [0-9]/3: /v0/gql functions transiently unreachable but /health=200|web scheduler QUIESCED since ([0-9]|unknown)'`.
     Every alternative needs an expanded value: GitHub prints each step's `run:` script into the log, so a bare phrase from
-    that script matches every run, even one that sent no request. A 502-509 counts (a connector took the request and the origin failed); a 000, a 403
+    that script matches every run, even one that sent no request. A 500-509 counts (a connector took the request and the origin failed); a 000, a 403
     or a Cloudflare 530 alone does not: a 530 means no connector took the request); or a release whose deploy POST to last poll took 9 minutes or less.
   - *PASS.* Every holder IP in `var.tunnel_connector_holders` appears with n > 0 in at least one row. Take the union
     across rows; never add counts.
