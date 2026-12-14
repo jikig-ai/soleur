@@ -19,8 +19,10 @@
 #     in its own working-directory, publishes exactly two marker lines, shreds the plan and mails ops on any non-success.
 #   Properties pinned elsewhere are not repeated here: the gate/bound adjacency, the connector-guard line and BLOCK_A
 #   shape (tests/scripts/test-jump-holder-gate.sh, Guard 2) and the Tier-B backend pair precedence (census G1i-ck). The
-#   endpoint host is pinned here (ROOT.endpoint below: equal to git-data-root-key's; the shrink test keeps the legacy
-#   host out).
+#   endpoint host is chained, not written in this suite: ROOT.endpoint pins main.tf's endpoint equal to
+#   git-data-root-key's, plugins/soleur/test/r2-state-move.test.sh pins that one to the Soleur account host, and
+#   WF.endpoint-pin pins the bucket-post step's want_endpoint literal equal to main.tf's. The static rows are a
+#   pre-filter; the bucket-post step judges, refusing at run time any endpoint init really used but that literal.
 #
 # THE STEP BODIES ARE EXECUTED, NOT RE-DECLARED. The validate, extract, bucket-pre, bucket-post, tfvars, allowlist and
 # publish step bodies are extracted by step id (the extract step by its name, PyYAML) and run with PATH-stubbed terraform/doppler that serve synthesized
@@ -71,6 +73,10 @@
 #   M28  G1     code     an extra (harmless) step in the apply job                           WF.step-set
 #   M29  G1     code     the gate call's `|| exit 1` turned into `|| true`                   WF.gate-body
 #   M30  G1     code     the backend endpoint's 32-hex account label changed                 ROOT.endpoint
+#   M31  G1     code     commented-out backend decoy above an all-zero real backend          ROOT.endpoint
+#   M32  G1     code     a second endpoints token inside a locals block (extra.tf)           ROOT.endpoint
+#   M33  G1     code     an extra -backend-config flag appended to terraform init            WF.env-refusal
+#   M34  G1     code     bucket-post's want_endpoint 32-hex label changed to all-zeros       WF.endpoint-pin
 #   H1   harn   code     fail() redefined as a no-op                                         [FATAL] instrument
 #   H2   harn   self     expect_red: pristine must NOT count, M8's mutant MUST, a wrong row id must NOT [FATAL] expect_red
 #   P1   must-PASS       the root's resources in one file, reversed, extra comments/whitespace (child green)
@@ -92,7 +98,7 @@ TUNNEL_TF="${CSK_TUNNEL_TF:-${DIR}/tunnel.tf}"
 INFRA_VALIDATION_WF="${ROOT}/.github/workflows/infra-validation.yml"
 CHILD="${CSK_CHILD:-0}"
 
-MUTANT_FLOOR=40
+MUTANT_FLOOR=44
 
 passes=0
 fails=0
@@ -162,11 +168,11 @@ WANT_ADDRS="cloudflare_zero_trust_access_policy.ci_ssh_service_token,cloudflare_
 WANT_ENV="web-platform-infra-apply"
 
 # ── 1. THE ROOT (every file Terraform loads; comments stripped) ────────────────────
-ROOT_FACTS="$(python3 -I - "$CSK_DIR" "$PARENT_LOCK" "$TUNNEL_TF" <<'PY' 2>&1
-import glob, json, os, re, sys
-
-d, parent_lock, tunnel_tf = sys.argv[1], sys.argv[2], sys.argv[3]
-
+# ONE comment stripper, exec'd by every reader of the root's HCL (ROOT_FACTS and _backend_endpoint): two copies would
+# drift on the next comment shape. It is a pre-filter, not a lexer: a `/*` or `#` inside a string literal is not
+# modelled. The endpoint read that judges is the bucket-post refusal over the state init wrote (WF.bucket-post).
+CSK_HCL_STRIP="$(cat <<'STRIP'
+import re
 def strip(text):
     # Full-line and trailing comments (#, //) outside strings; block comments /* */.
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
@@ -182,6 +188,15 @@ def strip(text):
             res += c; i += 1
         out.append(res)
     return "\n".join(out)
+STRIP
+)"
+export CSK_HCL_STRIP
+ROOT_FACTS="$(python3 -I - "$CSK_DIR" "$PARENT_LOCK" "$TUNNEL_TF" <<'PY' 2>&1
+import glob, json, os, re, sys
+
+d, parent_lock, tunnel_tf = sys.argv[1], sys.argv[2], sys.argv[3]
+
+exec(os.environ["CSK_HCL_STRIP"])
 
 tf = sorted(glob.glob(os.path.join(d, "*.tf")))
 loaded_other = sorted(set(
@@ -403,19 +418,28 @@ fi
 
 # (CTO ruling 2026-12-14, S1 amended) The endpoint host picks the Cloudflare account, and this root shares
 # git-data-root-key's privileged bucket and GIT_DATA_ROOT_STATE_AWS_* pair, so its host must be the same one. Both
-# values are read from the files at run time; neither host nor account id is written in this suite.
+# values are read from the files at run time, comment-stripped by the shared CSK_HCL_STRIP. The root may carry exactly
+# ONE `endpoints` token and ONE backend block, and the token must sit in it: a decoy in a locals block, a stray brace
+# in a comment or a commented-out backend all go red (M31, M32). A pre-filter: the bucket-post step refuses at run time
+# any endpoint init really used but the committed literal (WF.bucket-post), which WF.endpoint-pin ties to main.tf.
 _backend_endpoint() {  # <.tf file>... -> the one literal https endpoints.s3 value of their backend "s3" block, or nothing
   python3 -I - "$@" <<'PY' 2>/dev/null
-import re, sys
-t = "\n".join(open(f, encoding="utf-8").read() for f in sys.argv[1:])
+import os, re, sys
+exec(os.environ["CSK_HCL_STRIP"])
+t = "\n".join(strip(open(f, encoding="utf-8").read()) for f in sys.argv[1:])
+if len(re.findall(r"\bendpoints\b", t)) != 1 or len(re.findall(r"\bbackend\s", t)) != 1:
+    sys.exit(1)
 m = re.search(r'^\s*backend\s+"s3"\s*\{', t, re.M)
 if not m:
     sys.exit(1)
-depth, i = 0, m.end() - 1
-for j in range(i, len(t)):
-    depth += {"{": 1, "}": -1}.get(t[j], 0)
+depth, i, j = 0, m.end() - 1, None
+for k in range(i, len(t)):
+    depth += {"{": 1, "}": -1}.get(t[k], 0)
     if depth == 0:
+        j = k
         break
+if j is None:
+    sys.exit(1)
 vals = re.findall(r'^\s*endpoints\s*=\s*\{\s*s3\s*=\s*"(https://[^"\s]+)"\s*\}\s*$', t[i:j], re.M)
 if len(vals) != 1:
     sys.exit(1)
@@ -606,13 +630,21 @@ il = [l.strip() for l in initrun.splitlines() if not l.strip().startswith("#")]
 src = [i for i, l in enumerate(il) if l == 'source "${GITHUB_WORKSPACE}/tests/scripts/lib/apply-refusals.sh"']
 ti = [i for i, l in enumerate(il) if re.match(r"terraform init\b", l)]
 print("INIT=%d|%d|%d|%d" % (len(init), 1 if src and ti and src[0] < ti[0] else 0,
-      1 if re.search(r'terraform init -input=false -lockfile=readonly -backend-config="bucket=\$\{STATE_BUCKET\}"', initrun) else 0,
+      # Whole-line equality on the ONE init line: an extra -backend-config (a file or an inline endpoint) or a `\`
+      # continuation onto a second line no longer matches (M33).
+      1 if len(ti) == 1 and il[ti[0]] == 'terraform init -input=false -lockfile=readonly -backend-config="bucket=${STATE_BUCKET}"' else 0,
       1 if len(init) == 1 and (steps[init[0]].get("env") or {}).get("STATE_BUCKET") == "${{ steps.creds.outputs.git-data-root-state-bucket }}" else 0))
 ap = idx(lambda s: re.search(r"\bterraform apply\b", str(s.get("run", ""))))
 aprun = str(steps[ap[0]].get("run", "")) if len(ap) == 1 else ""
 print("APPLY_REFUSAL=%d" % (1 if 'source "${GITHUB_WORKSPACE}/tests/scripts/lib/apply-refusals.sh"' in aprun else 0))
 
 pre, post = sid("bucket-pre"), sid("bucket-post")
+# The run-time endpoint refusal's literal: exactly one `want_endpoint="<https literal>"` line in bucket-post, read from
+# the comment-free lines; compared in bash to main.tf's endpoint (WF.endpoint-pin).
+pr = str(steps[post[0]].get("run", "")) if len(post) == 1 else ""
+we = [m.group(1) for l in pr.splitlines() for m in [re.fullmatch(r'\s*want_endpoint="(https://[^"\s]+)"\s*', l)] if m]
+wa = [l for l in pr.splitlines() if re.search(r"\bwant_endpoint=", l) and not l.strip().startswith("#")]
+print("ENDPOINT_PIN=%d|%d|%s" % (len(we), len(wa), we[0] if len(we) == 1 else ""))
 print("BUCKET_ORDER=%d" % (1 if len(pre) == 1 and len(post) == 1 and len(init) == 1 and pre[0] < init[0] < post[0]
                            and (steps[pre[0]].get("env") or {}).get("STATE_BUCKET") == "${{ steps.creds.outputs.git-data-root-state-bucket }}"
                            and steps[post[0]].get("working-directory") == "${{ env.CI_SSH_KEY_DIR }}" else 0))
@@ -862,6 +894,17 @@ else
   fail "WF.bucket-refusal: the bucket-pre / bucket-post steps are missing or out of order"
 fi
 
+# The run-time refusal's literal is main.tf's endpoint (and so git-data-root-key's, ROOT.endpoint): exactly one
+# assignment, no second write of the name.
+cases=$((cases + 1))
+_pin="$(fact "$WF_FACTS" ENDPOINT_PIN)"
+if [[ -n "$_ep_csk" && "$_pin" == "1|1|${_ep_csk}" ]]; then
+  pass "WF.endpoint-pin: bucket-post's one want_endpoint literal equals main.tf's backend endpoint"
+else
+  fail "WF.endpoint-pin: bucket-post's want_endpoint is missing, written twice, or differs from main.tf's endpoint" \
+    "pin=${_pin} main.tf=${_ep_csk:-<none>}"
+fi
+
 cases=$((cases + 1))
 if [[ "$(fact "$WF_FACTS" PLAN_APPLY_SAVED)" == "1|1" ]]; then
   pass "WF.saved-plan: one plan -out \"\$RUNNER_TEMP/tfplan\" and one apply of exactly that file"
@@ -1076,25 +1119,40 @@ for _c in "soleur-terraform-state-privileged:0" "soleur-terraform-state:1" ":1" 
 done
 
 # bucket-post: the initialized backend's bucket, read from .terraform/terraform.tfstate.
-_bp() {  # <label> <tfstate-json or ''> <want 0|1> [expected text]
+# Then the endpoint init really used: anything but the committed literal refuses (ci_ssh_key_root_endpoint_refused).
+_bp() {  # <label> <tfstate-json or ''> <want 0|1> <verdict on refusal: bucket|endpoint> [expected text]
   local d="$WORK/bp-$1"
   mkdir -p "$d/.terraform"
   [[ -n "$2" ]] && printf '%s\n' "$2" > "$d/.terraform/terraform.tfstate"
   local out rc
   out="$(cd "$d" && bash -e "$WORK/bucket-post.sh" 2>&1)"; rc=$?
   cases=$((cases + 1))
-  if [[ ( "$3" == 0 && "$rc" -eq 0 ) || ( "$3" == 1 && "$rc" -ne 0 && "$out" == *"verdict=ci_ssh_key_root_bucket_refused"* && "$out" == *"${4:-}"* ) ]]; then
+  if [[ ( "$3" == 0 && "$rc" -eq 0 && "$out" == *"${5:-}"* && "$out" != *"_refused"* ) \
+        || ( "$3" == 1 && "$rc" -ne 0 && "$out" == *"verdict=ci_ssh_key_root_${4}_refused"* && "$out" == *"${5:-}"* ) ]]; then
     pass "WF.bucket-post: $1 -> $([[ "$3" == 0 ]] && echo accepted || echo refused)"
   else
     fail "WF.bucket-post: $1 rc=$rc" "$out"
   fi
 }
-_bp privileged '{"backend":{"type":"s3","config":{"bucket":"soleur-terraform-state-privileged"}}}' 0
-_bp legacy '{"backend":{"type":"s3","config":{"bucket":"soleur-terraform-state"}}}' 1 "bucket is 'soleur-terraform-state', not"
-_bp no-bucket '{"backend":{"type":"s3","config":{}}}' 1 "bucket is '', not"
+_bp_ok_ep="${_ep_csk:-https://no-endpoint.invalid}"
+_bp_zero_ep="https://00000000000000000000000000000000.r2.cloudflarestorage.com"
+_bp privileged "{\"backend\":{\"type\":\"s3\",\"config\":{\"bucket\":\"soleur-terraform-state-privileged\",\"endpoints\":{\"s3\":\"${_bp_ok_ep}\",\"iam\":null}}}}" \
+  0 - "::notice::ci_ssh_key_root_state_endpoint=${_bp_ok_ep#https://}"
+_bp legacy '{"backend":{"type":"s3","config":{"bucket":"soleur-terraform-state"}}}' 1 bucket "bucket is 'soleur-terraform-state', not"
+_bp no-bucket '{"backend":{"type":"s3","config":{}}}' 1 bucket "bucket is '', not"
 # A failed read is its own refusal, never an empty bucket.
-_bp missing '' 1 "could not be read"
-_bp unparseable 'not json' 1 "could not be read"
+_bp missing '' 1 bucket "could not be read"
+_bp unparseable 'not json' 1 bucket "could not be read"
+# The endpoint: another host (an init flag or a backend file, M33), none at all, and a path or user-info suffix on the
+# right host all refuse; the refusal names only a host-shaped value.
+_bp endpoint-other "{\"backend\":{\"type\":\"s3\",\"config\":{\"bucket\":\"soleur-terraform-state-privileged\",\"endpoints\":{\"s3\":\"${_bp_zero_ep}\"}}}}" \
+  1 endpoint "endpoint host is '00000000000000000000000000000000.r2.cloudflarestorage.com', not"
+_bp endpoint-absent '{"backend":{"type":"s3","config":{"bucket":"soleur-terraform-state-privileged"}}}' \
+  1 endpoint "endpoint host is '<none or unprintable>', not"
+_bp endpoint-suffix "{\"backend\":{\"type\":\"s3\",\"config\":{\"bucket\":\"soleur-terraform-state-privileged\",\"endpoints\":{\"s3\":\"${_bp_ok_ep}/x\"}}}}" \
+  1 endpoint "not the committed"
+_bp endpoint-userinfo "{\"backend\":{\"type\":\"s3\",\"config\":{\"bucket\":\"soleur-terraform-state-privileged\",\"endpoints\":{\"s3\":\"https://user:pass@${_bp_ok_ep#https://}\"}}}}" \
+  1 endpoint "endpoint host is '<none or unprintable>', not"
 
 # tfvars: exactly three TF_VAR entries, masked, heredoc form; an empty read refuses.
 _tv_env="$WORK/tv-env"; : > "$_tv_env"
@@ -1563,6 +1621,22 @@ PY
   if mutate endpoint-label "$CSK_DIR/main.tf" "1/1" 's|^\(    endpoints  *= { s3 = "https://\)[0-9a-f]\{32\}\.|\100000000000000000000000000000000.|' root; then
     expect_red endpoint-label ROOT.endpoint CSK_ROOT_DIR="$MUTANT"
   fi
+  # M31 a commented-out backend carrying the real endpoint above a real backend pointing at all-zeros (comment-strip pin)
+  if mutate endpoint-comment-decoy "$CSK_DIR/main.tf" "1/2" "s|^  backend \"s3\" {|  /* backend \"s3\" { endpoints = { s3 = \"${_ep_csk}\" } } */\n&|; s|^\\(    endpoints  *= { s3 = \"https://\\)[0-9a-f]\\{32\\}\\.|\\100000000000000000000000000000000.|" root; then
+    expect_red endpoint-comment-decoy ROOT.endpoint CSK_ROOT_DIR="$MUTANT"
+  fi
+  # M32 a decoy endpoints token in a locals block (root must carry exactly one endpoints token)
+  if mutate endpoint-locals-decoy "$CSK_DIR/extra.tf" "0/1" "locals { endpoints = { s3 = \"${_ep_csk}\" } }" rootnew; then
+    expect_red endpoint-locals-decoy ROOT.endpoint CSK_ROOT_DIR="$MUTANT"
+  fi
+  # M33 an extra -backend-config flag appended to terraform init (whole-line init pin)
+  if mutate init-extra-backend-config "$WF" "1/1" 's|^          terraform init -input=false -lockfile=readonly -backend-config="bucket=\${STATE_BUCKET}"$|& -backend-config="endpoints={s3=https://00000000000000000000000000000000.r2.cloudflarestorage.com}"|'; then
+    expect_red init-extra-backend-config WF.env-refusal CSK_WORKFLOW="$MUTANT"
+  fi
+  # M34 bucket-post's want_endpoint changed to an all-zero label (WF.endpoint-pin ties it to main.tf)
+  if mutate bucket-post-wrong-endpoint "$WF" "1/1" 's|^\(          want_endpoint="https://\)[0-9a-f]\{32\}\.|\100000000000000000000000000000000.|'; then
+    expect_red bucket-post-wrong-endpoint WF.endpoint-pin CSK_WORKFLOW="$MUTANT"
+  fi
   # H1 fail() redefined as a no-op: the instrument self-test must stop the suite.
   declared=$((declared + 1))
   _h1="$WORK/h1-self.sh"
@@ -1597,11 +1671,11 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
   printf '\n=== ci-ssh-key-root: %d passed, %d failed, %d skipped ===\n\n' "$passes" "$fails" "$skips"
   exit 1
 fi
-# ZERO SLACK (measured 2026-12-13, +1/+2 for M30 on 2026-12-14): BASE is the case count of a child run; MUTANTS the parent-only cases (control,
-# P1, 29 code rows x (landing + expect_red), M10's expect_red, H1's two; H2's three are rolled back). Raised in the same
+# ZERO SLACK (measured 2026-12-13, +1/+2 for M30 and +5/+8 for WF.endpoint-pin, endpoint _bp rows and M31-M34 on 2026-12-14): BASE is the case count of a child run; MUTANTS the parent-only cases (control,
+# P1, 34 code rows x (landing + expect_red), M10's expect_red, H1's two; H2's three are rolled back). Raised in the same
 # edit that adds a row.
-ASSERT_FLOOR_BASE=107
-ASSERT_FLOOR_MUTANTS=63
+ASSERT_FLOOR_BASE=112
+ASSERT_FLOOR_MUTANTS=71
 _floor=$((ASSERT_FLOOR_BASE + ASSERT_FLOOR_MUTANTS * (${CHILD:-0} != 1)))
 if [[ "$cases" -lt "$_floor" ]]; then
   printf '\n[FATAL] assertion floor: only %d assertion(s) ran, floor is %d. Arms were deleted, skipped, or the suite exited early.\n' \

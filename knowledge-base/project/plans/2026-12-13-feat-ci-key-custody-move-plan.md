@@ -309,7 +309,7 @@ Four open code-review issues touch planned files (queried 2026-12-13, 105 open).
   - `TF_VAR_cf_account_id`: `prd_terraform` `CF_ACCOUNT_ID`, same form, not sensitive.
   - `TF_VAR_cf_zone_id`: `prd_terraform` `CF_ZONE_ID`, same form, not sensitive (decision Z1).
 - **Resources (eight):** `tls_private_key.ci_ssh`, `doppler_project.ci_ssh`, `doppler_environment.ci_ssh_prd`, `doppler_secret.deploy_ssh_private_key`, `doppler_secret.ci_ssh_access_token_id`, `doppler_secret.ci_ssh_access_token_secret`, `cloudflare_zero_trust_access_service_token.ci_ssh`, `cloudflare_zero_trust_access_policy.ci_ssh_service_token`.
-- **Backend:** the R2 privileged bucket `soleur-terraform-state-privileged` (passed at init from the loader's output, checked before and after init), key `web-platform/ci-ssh-key-root/terraform.tfstate`, legacy-account endpoint (CTO S1).
+- **Backend:** the R2 privileged bucket `soleur-terraform-state-privileged` (passed at init from the loader's output, checked before and after init), key `web-platform/ci-ssh-key-root/terraform.tfstate`, Soleur-account endpoint equal to `git-data-root-key`'s (CTO S1 amended 2026-12-14).
 
 ### Apply path
 
@@ -439,7 +439,7 @@ The ADR-327 addendum describes the target state now, with "adopting" notes for M
 
 **Property.** The ci-ssh privileged root can only mint into privileged state and the narrow project, cannot silently rotate or delete a key holder, and its apply runs only from a reviewer-gated dispatch behind the rotation gate.
 
-**Assembly.** Every file Terraform loads in `apps/web-platform/infra/ci-ssh-key-root/` (`*.tf`, `*.tf.json`, `terraform.tfvars`, `*.auto.tfvars(.json)`, `*_override.tf(.json)`; globbed, not listed), lexed with comments and strings handled, and the single workflow `.github/workflows/apply-ci-ssh-key-root.yml` (every step of every job, parsed with `python3 -I` + `yaml.safe_load`, the `on`/`True` key handled). The suite derives the address set from the files and compares it to the declared set of eight by identity, not by count. Properties the sweep (`test-jump-holder-gate.sh`: gate and bound adjacency, the connector-guard line, `BLOCK_A` shape), the census (G1i-rk analogue: no Tier-A backend fallback) and the shrink test (endpoint form, no literal host in the workflow or suite) already pin are not repeated here.
+**Assembly.** Every file Terraform loads in `apps/web-platform/infra/ci-ssh-key-root/` (`*.tf`, `*.tf.json`, `terraform.tfvars`, `*.auto.tfvars(.json)`, `*_override.tf(.json)`; globbed, not listed), lexed with comments and strings handled, and the single workflow `.github/workflows/apply-ci-ssh-key-root.yml` (every step of every job, parsed with `python3 -I` + `yaml.safe_load`, the `on`/`True` key handled). The suite derives the address set from the files and compares it to the declared set of eight by identity, not by count. Properties the sweep (`test-jump-holder-gate.sh`: gate and bound adjacency, the connector-guard line, `BLOCK_A` shape), the census (G1i-rk analogue: no Tier-A backend fallback) and `r2-state-move.test.sh` (`git-data-root-key`'s Soleur-account endpoint host, chained here by `ROOT.endpoint` and `WF.endpoint-pin`) already pin are not repeated here.
 
 **Mutation matrix.**
 

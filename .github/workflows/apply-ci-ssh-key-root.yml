@@ -140,16 +140,22 @@ jobs:
             echo "::error::verdict=ci_ssh_key_root_bucket_refused stage=after-init the initialized backend's bucket is '${b}', not soleur-terraform-state-privileged."
             exit 1
           fi
-          # (#13199 P3, CTO ruling 2026-12-14) Endpoint notice: print the state host init configured as
-          # ci_ssh_key_root_state_endpoint, or a warning; it never fails the step.
-          state_endpoint="$(jq -r '.backend.config.endpoints.s3 // empty' .terraform/terraform.tfstate 2>/dev/null)" || state_endpoint=""
-          state_endpoint="${state_endpoint#*://}"
-          state_endpoint="${state_endpoint%%/*}"
-          if [[ "$state_endpoint" =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
-            echo "::notice::ci_ssh_key_root_state_endpoint=${state_endpoint}"
-          else
-            echo "::warning::ci_ssh_key_root_state_endpoint_unreadable no host at .backend.config.endpoints.s3 in .terraform/terraform.tfstate; the step goes on."
+          # (#13199 P3, CTO ruling 2026-12-14) The endpoint init really used, read back from the state init wrote: it must be
+          # this literal, which ci-ssh-key-root.test.sh pins equal to main.tf's endpoint (and so to git-data-root-key's, which
+          # r2-state-move.test.sh pins to the Soleur account host). An init flag, a backend file or a decoy the static rows
+          # miss all land here, so this is the endpoint check that judges; anything else refuses before a plan reads state.
+          want_endpoint="https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com"
+          e="$(jq -r '.backend.config.endpoints.s3 // ""' .terraform/terraform.tfstate 2>/dev/null)" || {
+            echo "::error::verdict=ci_ssh_key_root_endpoint_refused stage=after-init .terraform/terraform.tfstate could not be read, so the initialized endpoint is unknown."
+            exit 1
+          }
+          if [[ "$e" != "$want_endpoint" ]]; then
+            h="${e#*://}"; h="${h%%/*}"
+            [[ "$h" =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || h="<none or unprintable>"
+            echo "::error::verdict=ci_ssh_key_root_endpoint_refused stage=after-init the initialized backend's endpoint host is '${h}', not the committed ${want_endpoint#https://}."
+            exit 1
           fi
+          echo "::notice::ci_ssh_key_root_state_endpoint=${want_endpoint#https://}"
 
       # Exactly three named values, each masked before it is written. No `doppler run`: nothing else in prd_terraform
       # (the main root's DEPLOY_SSH_PRIVATE_KEY included) reaches this job's Terraform.
