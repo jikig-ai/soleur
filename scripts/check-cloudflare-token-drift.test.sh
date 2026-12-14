@@ -2052,7 +2052,8 @@ W7_N=$(grep -rEc '^\s+uses: \./\.github/actions/cf-tunnel-ssh-bridge\s*$' "$GH_D
 # #10138 took git-data-cutover.yml 1 -> 2 (the owner-gated `wipe` job bridges to the git-data host), total 7 -> 8; the
 # PR that retires that job (PR-C, #10298) takes it back to 1 and the total to 7.
 # #12867 J-a added jump-dial-probe.yml (1: the dispatch-only dial probe through the generated config), total 8 -> 9.
-W7_PERFILE_EXPECTED="apply-deploy-pipeline-fix.yml:1,apply-web-platform-infra.yml:2,git-data-cutover.yml:2,jump-dial-probe.yml:1,workspaces-luks-cutover.yml:2,workspaces-luks-verify.yml:1"
+# #10582 G1b PR-B split workspaces-luks-cutover.yml::cutover into literal Tier-B cutover_dry_run + cutover_apply (2 -> 3), total 9 -> 10.
+W7_PERFILE_EXPECTED="apply-deploy-pipeline-fix.yml:1,apply-web-platform-infra.yml:2,git-data-cutover.yml:2,jump-dial-probe.yml:1,workspaces-luks-cutover.yml:3,workspaces-luks-verify.yml:1"
 W7_PERFILE_ACTUAL=$(grep -rEc '^\s+uses: \./\.github/actions/cf-tunnel-ssh-bridge\s*$' "$GH_DIR/workflows" 2>/dev/null \
   | awk -F: '$NF > 0 {n=split($1,a,"/"); print a[n] ":" $NF}' | sort -u | paste -sd, -)
 if [[ "$W7_PERFILE_ACTUAL" == "$W7_PERFILE_EXPECTED" ]]; then
@@ -2061,10 +2062,10 @@ else
   fail "bridge call-site DISTRIBUTION drifted. Expected [$W7_PERFILE_EXPECTED]; got [$W7_PERFILE_ACTUAL]. A file keeping its membership while losing or gaining a call site lands here — that is a workflow silently losing (or double-arming) the liveness gate."
 fi
 
-if [[ "$W7_ACTUAL" == "$W7_EXPECTED" && "$W7_N" == "9" ]]; then
-  pass "6 workflows / 9 call sites (jump-dial-probe once since #12867 J-a; git-data-cutover uses it twice since #10138: the cutover job and the wipe job; workspaces-luks-cutover uses it twice — its #6604 step-7 wipe bridge was retired by PR B; apply-web-platform-infra.yml twice since #7542)"
+if [[ "$W7_ACTUAL" == "$W7_EXPECTED" && "$W7_N" == "10" ]]; then
+  pass "6 workflows / 10 call sites (jump-dial-probe once since #12867 J-a; git-data-cutover uses it twice since #10138: the cutover job and the wipe job; workspaces-luks-cutover uses it thrice since #10582 G1b PR-B: preflight, cutover_dry_run, cutover_apply; apply-web-platform-infra.yml twice since #7542)"
 else
-  fail "bridge callers drifted. Expected files [$W7_EXPECTED] with 9 call sites; got [$W7_ACTUAL] with $W7_N. If you ADDED a caller, add it to W7_EXPECTED and bump the count; if a file disappeared from the list, that workflow silently lost the liveness gate."
+  fail "bridge callers drifted. Expected files [$W7_EXPECTED] with 10 call sites; got [$W7_ACTUAL] with $W7_N. If you ADDED a caller, add it to W7_EXPECTED and bump the count; if a file disappeared from the list, that workflow silently lost the liveness gate."
 fi
 
 echo "W8: no -replace target names the .deploy service token"

@@ -72,9 +72,9 @@
 #  - Terraform mode only (`server-ip` empty): `terraform init` must have run in `infra-dir`, which must be
 #    apps/web-platform/infra (the root scripts/lib/doppler-read.sh's `tf` mode serves); the bridge reads
 #    the web hosts' public IPs with ONE `terraform console` expression (R3), never state JSON.
-#  - The CF Access ci_ssh service token + DEPLOY_SSH_PRIVATE_KEY must be present in Doppler prd_terraform
-#    (apply-web-platform-infra.yml auto-syncs both post-apply). The pull/decode steps fail loud if either
-#    is missing/empty.
+#  - The CF Access ci_ssh service token + DEPLOY_SSH_PRIVATE_KEY must be present in Tier-B Doppler
+#    soleur-ssh-bridge/prd (seeded via g1b-ssh-trio-bootstrap.sh / cf-access-deploy-token-mint.sh --target ci-ssh).
+#    The pull/decode steps fail loud if either is missing/empty or if the environment carries steering vars.
 #
 # ── OUTPUTS (to $GITHUB_ENV, job-scoped, visible to the caller's later steps) ─
 #  Always: TUNNEL_SERVICE_TOKEN_ID, TUNNEL_SERVICE_TOKEN_SECRET, CLOUDFLARED_PID, CI_SSH_KEYFILE (the 0600
@@ -109,9 +109,17 @@ name: 'CF Tunnel SSH bridge'
 description: 'Bring up a cloudflared jump listener, one pinned ssh_config for every hop, and (Terraform mode) the forwards + NAT redirects, so a GH runner can SSH to the prod hosts over the Cloudflare Tunnel. Setup only; the caller runs teardown.sh in an if:always() step.'
 
 inputs:
-  doppler-token:
-    description: 'Doppler service token (prd_terraform, read-only). Caller forwards the DOPPLER_TOKEN repo secret.'
+  doppler-token-ssh-bridge:
+    description: >-
+      Tier-B Doppler read service token (`secrets.DOPPLER_TOKEN_SSH_BRIDGE`, `ssh-bridge-read`) scoped
+      strictly to `soleur-ssh-bridge/prd`. Required; zero fallback to `soleur/prd_terraform` (#10582).
     required: true
+  doppler-token:
+    description: >-
+      Optional Tier-A Doppler read token (`secrets.DOPPLER_TOKEN`, `prd_terraform`). Used ONLY in
+      Terraform mode (`server-ip` empty) for `scripts/lib/doppler-read.sh tf console`; unused in bash mode.
+    required: false
+    default: ''
   infra-dir:
     description: 'The terraform root, apps/web-platform/infra (Terraform mode reads the web hosts'' public IPs from it with one terraform console expression; unused in bash mode).'
     required: true
@@ -172,27 +180,77 @@ runs:
     - name: Pull CF Access service-token credentials from Doppler
       shell: bash
       env:
-        DOPPLER_TOKEN: ${{ inputs.doppler-token }}
-        DOPPLER_PROJECT: soleur
-        DOPPLER_CONFIG: prd_terraform
-      # `doppler secrets get … --plain` returns rc=1 ONLY when the key is
-      # absent; for keys present with an empty value it returns rc=0 + empty
-      # stdout. The `-z` guard catches both. Prereq: apply-web-platform-infra.yml
-      # must have succeeded once to create the CF Access ci_ssh service token AND
-      # populate Doppler (it auto-syncs both post-apply).
+        DOPPLER_TOKEN: ${{ inputs.doppler-token-ssh-bridge }}
+        DOPPLER_PROJECT: soleur-ssh-bridge
+        DOPPLER_CONFIG: prd
+      # `doppler secrets get … --plain` returns rc=1 ONLY when the key is absent; for keys present
+      # with an empty value it returns rc=0 + empty stdout. Reads strictly from Tier-B
+      # `soleur-ssh-bridge/prd` with zero `prd_terraform` fallback (#10582).
       run: |
         set -euo pipefail
-        TOKEN_ID=$(doppler secrets get CI_SSH_ACCESS_TOKEN_ID --plain 2>/dev/null || true)
-        TOKEN_SECRET=$(doppler secrets get CI_SSH_ACCESS_TOKEN_SECRET --plain 2>/dev/null || true)
+        unset TMOUT LANGUAGE
+        export LC_ALL=C
+        if [[ -z "${DOPPLER_TOKEN:-}" ]]; then
+          echo "::error::ssh_bridge_token_missing — inputs.doppler-token-ssh-bridge is empty; refusing to pull CI_SSH_ACCESS_TOKEN_* from soleur-ssh-bridge/prd."
+          exit 1
+        fi
+        # Deny-by-default /proc/self/environ steering-var refusal (mirrors infra-credentials/action.yml).
+        # Exact-case allow-list permits this step's three pinned Doppler bindings plus DOPPLER_TOKEN_TF
+        # (unconditionally exported to $GITHUB_ENV by earlier infra-credentials steps; never read by Doppler CLI).
+        if [[ ! -r /proc/self/environ ]]; then
+          echo "::error::verdict=doppler_cli_env_refused reason=environ_unreadable — /proc/self/environ is not readable; refusing to invoke doppler."
+          exit 1
+        fi
+        set_names=""
+        _env_seen=0
+        while IFS= read -r -d '' _entry || [[ -n "$_entry" ]]; do
+          [[ "$_entry" == *=* ]] || continue
+          _env_seen=1
+          _k="${_entry%%=*}"
+          _v="${_entry#*=}"
+          [[ -n "$_v" ]] || continue
+          case "$_k" in
+            DOPPLER_TOKEN|DOPPLER_PROJECT|DOPPLER_CONFIG|DOPPLER_TOKEN_TF) continue ;;
+          esac
+          _ku="${_k^^}"
+          case "$_ku" in
+            DOPPLER_*|DOPPLER-*|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|LD_*|GODEBUG|SSLKEYLOGFILE|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS|CURL_CA_BUNDLE|CURL_HOME|OPENSSL_ENGINES)
+              _ks="${_k//[^A-Za-z0-9_-]/?}"
+              _ks="${_ks:0:64}"
+              if (( ${#set_names} < 256 )); then
+                set_names+="${set_names:+,}${_ks}"
+              elif [[ "$set_names" != *",+..." ]]; then
+                set_names+=",+..."
+              fi
+              ;;
+          esac
+        done < /proc/self/environ
+        if (( _env_seen == 0 )); then
+          echo "::error::verdict=doppler_cli_env_refused reason=environ_empty — /proc/self/environ yielded zero entries; refusing to invoke doppler."
+          exit 1
+        fi
+        if [[ -n "$set_names" ]]; then
+          echo "::error::verdict=doppler_cli_env_refused set=${set_names} — steering variables are refused before reading soleur-ssh-bridge/prd."
+          exit 1
+        fi
+        bridge_home="$(mktemp -d "${RUNNER_TEMP:?}/ssh-bridge-home.XXXXXX")" \
+          || { echo "::error::verdict=bridge_home_unavailable — could not create isolated HOME under RUNNER_TEMP."; exit 1; }
+        trap 'rm -rf -- "$bridge_home"' EXIT
+        HOME="$bridge_home"
+        DOPPLER_CONFIG_DIR="$bridge_home/.doppler"
+        DOPPLER_ENABLE_VERSION_CHECK=false
+        export HOME DOPPLER_CONFIG_DIR DOPPLER_ENABLE_VERSION_CHECK
+        TOKEN_ID=$(doppler secrets get CI_SSH_ACCESS_TOKEN_ID -p soleur-ssh-bridge -c prd --plain 2>/dev/null || true)
+        TOKEN_SECRET=$(doppler secrets get CI_SSH_ACCESS_TOKEN_SECRET -p soleur-ssh-bridge -c prd --plain 2>/dev/null || true)
         if [[ -z "$TOKEN_ID" || -z "$TOKEN_SECRET" ]]; then
-          echo "::error::CI_SSH_ACCESS_TOKEN_ID/_SECRET missing or empty in Doppler prd_terraform. Apply apply-web-platform-infra.yml first (it auto-syncs both secrets post-apply)."
+          echo "::error::CI_SSH_ACCESS_TOKEN_ID/_SECRET missing or empty in Doppler soleur-ssh-bridge/prd. Seed via g1b-ssh-trio-bootstrap.sh --stage seed or rotate via cf-access-deploy-token-mint.sh --target ci-ssh."
           exit 1
         fi
         # K=V lines into $GITHUB_ENV: a value holding a newline or carriage return would write a SECOND variable
         # (BASH_ENV, LD_PRELOAD, ...) that every later step honours, including a job's post-credential-loader steps.
         # Both values are single-line tokens; refuse anything else instead of writing it.
         if [[ "$TOKEN_ID$TOKEN_SECRET" == *$'\n'* || "$TOKEN_ID$TOKEN_SECRET" == *$'\r'* ]]; then
-          echo "::error::CI_SSH_ACCESS_TOKEN_ID/_SECRET in Doppler prd_terraform is not a single-line value; refusing to write it to the job environment."
+          echo "::error::CI_SSH_ACCESS_TOKEN_ID/_SECRET in Doppler soleur-ssh-bridge/prd is not a single-line value; refusing to write it to the job environment."
           exit 1
         fi
         printf '::add-mask::%s\n' "$TOKEN_ID"
@@ -203,9 +261,9 @@ runs:
     - name: Decode CI SSH private key (keyfile + Terraform-mode TF_VAR)
       shell: bash
       env:
-        DOPPLER_TOKEN: ${{ inputs.doppler-token }}
-        DOPPLER_PROJECT: soleur
-        DOPPLER_CONFIG: prd_terraform
+        DOPPLER_TOKEN: ${{ inputs.doppler-token-ssh-bridge }}
+        DOPPLER_PROJECT: soleur-ssh-bridge
+        DOPPLER_CONFIG: prd
         SERVER_IP_INPUT: ${{ inputs.server-ip }}
         # The generator ships with this action; passed through env so the run body carries no ${{ }}
         # expression and can be extracted and executed by bridge-run-bodies.test.sh.
@@ -218,6 +276,55 @@ runs:
       # it is set here explicitly.
       run: |
         set -euo pipefail
+        unset TMOUT LANGUAGE
+        export LC_ALL=C
+        if [[ -z "${DOPPLER_TOKEN:-}" ]]; then
+          echo "::error::ssh_bridge_token_missing — inputs.doppler-token-ssh-bridge is empty; refusing to pull DEPLOY_SSH_PRIVATE_KEY from soleur-ssh-bridge/prd."
+          exit 1
+        fi
+        if [[ ! -r /proc/self/environ ]]; then
+          echo "::error::verdict=doppler_cli_env_refused reason=environ_unreadable — /proc/self/environ is not readable; refusing to invoke doppler."
+          exit 1
+        fi
+        set_names=""
+        _env_seen=0
+        while IFS= read -r -d '' _entry || [[ -n "$_entry" ]]; do
+          [[ "$_entry" == *=* ]] || continue
+          _env_seen=1
+          _k="${_entry%%=*}"
+          _v="${_entry#*=}"
+          [[ -n "$_v" ]] || continue
+          case "$_k" in
+            DOPPLER_TOKEN|DOPPLER_PROJECT|DOPPLER_CONFIG|DOPPLER_TOKEN_TF) continue ;;
+          esac
+          _ku="${_k^^}"
+          case "$_ku" in
+            DOPPLER_*|DOPPLER-*|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|LD_*|GODEBUG|SSLKEYLOGFILE|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS|CURL_CA_BUNDLE|CURL_HOME|OPENSSL_ENGINES)
+              _ks="${_k//[^A-Za-z0-9_-]/?}"
+              _ks="${_ks:0:64}"
+              if (( ${#set_names} < 256 )); then
+                set_names+="${set_names:+,}${_ks}"
+              elif [[ "$set_names" != *",+..." ]]; then
+                set_names+=",+..."
+              fi
+              ;;
+          esac
+        done < /proc/self/environ
+        if (( _env_seen == 0 )); then
+          echo "::error::verdict=doppler_cli_env_refused reason=environ_empty — /proc/self/environ yielded zero entries; refusing to invoke doppler."
+          exit 1
+        fi
+        if [[ -n "$set_names" ]]; then
+          echo "::error::verdict=doppler_cli_env_refused set=${set_names} — steering variables are refused before reading soleur-ssh-bridge/prd."
+          exit 1
+        fi
+        bridge_home="$(mktemp -d "${RUNNER_TEMP:?}/ssh-bridge-home.XXXXXX")" \
+          || { echo "::error::verdict=bridge_home_unavailable — could not create isolated HOME under RUNNER_TEMP."; exit 1; }
+        trap 'rm -rf -- "$bridge_home"' EXIT
+        HOME="$bridge_home"
+        DOPPLER_CONFIG_DIR="$bridge_home/.doppler"
+        DOPPLER_ENABLE_VERSION_CHECK=false
+        export HOME DOPPLER_CONFIG_DIR DOPPLER_ENABLE_VERSION_CHECK
         path_re='^/[A-Za-z0-9/_.-]+$'
         # bash mode: server-ip names the callers' WEB_HOST and must be web-1's private address, read from
         # the generator's own target table (its one literal site); anything else is refused before any
@@ -235,9 +342,9 @@ runs:
             exit 1
           fi
         fi
-        KEY=$(doppler secrets get DEPLOY_SSH_PRIVATE_KEY --plain)
+        KEY=$(doppler secrets get DEPLOY_SSH_PRIVATE_KEY -p soleur-ssh-bridge -c prd --plain 2>/dev/null || true)
         if [[ -z "$KEY" ]]; then
-          echo "::error::DEPLOY_SSH_PRIVATE_KEY missing or empty in Doppler prd_terraform (produced by ci-ssh-key.tf on the operator-local full apply)."
+          echo "::error::DEPLOY_SSH_PRIVATE_KEY missing or empty in Doppler soleur-ssh-bridge/prd. Seed via g1b-ssh-trio-bootstrap.sh --stage seed."
           exit 1
         fi
         while IFS= read -r line; do
@@ -252,11 +359,16 @@ runs:
         chmod 600 "$KEYFILE"
         printf 'CI_SSH_KEYFILE=%s\n' "$KEYFILE" >> "$GITHUB_ENV"
         printf '%s\n' "$KEY" > "$KEYFILE"
+        if ! ssh-keygen -y -P "" -f "$KEYFILE" </dev/null >/dev/null 2>&1; then
+          echo "::error::deploy_ssh_private_key_invalid — DEPLOY_SSH_PRIVATE_KEY in soleur-ssh-bridge/prd failed ssh-keygen -y validation; refusing before building the bridge."
+          exit 1
+        fi
         if [[ -z "${SERVER_IP_INPUT:-}" ]]; then
+          delim="SOLEUR_CI_SSH_KEY_$(openssl rand -hex 12)"
           {
-            echo "TF_VAR_ci_ssh_private_key<<__SOLEUR_CI_SSH_KEY_EOF__"
+            echo "TF_VAR_ci_ssh_private_key<<${delim}"
             printf '%s\n' "$KEY"
-            echo "__SOLEUR_CI_SSH_KEY_EOF__"
+            echo "${delim}"
           } >> "$GITHUB_ENV"
         fi
 
@@ -302,6 +414,10 @@ runs:
           echo "::error::web_targets_unreadable — write-ssh-config.sh --print-web-targets failed (rc=${targets_rc}) or returned no web targets."
           exit 1
         fi
+        if [[ -z "${DOPPLER_TOKEN:-}" ]]; then
+          echo "::error::doppler_token_missing — Terraform mode (server-ip empty) requires inputs.doppler-token for scripts/lib/doppler-read.sh tf console."
+          exit 1
+        fi
         rc=0
         raw="$(bash "$GITHUB_WORKSPACE/scripts/lib/doppler-read.sh" tf console -input=false <<<'jsonencode({for k, s in hcloud_server.web : k => s.ipv4_address})' 2>/dev/null)" || rc=$?
         pairs="$(jq -r 'fromjson | to_entries[] | "\(.key)=\(.value)"' <<<"$raw" 2>/dev/null)" || pairs=""
@@ -329,16 +445,10 @@ runs:
     - name: Start cloudflared on the jump listener
       shell: bash
       env:
-        DOPPLER_TOKEN: ${{ inputs.doppler-token }}
-        DOPPLER_PROJECT: soleur
-        DOPPLER_CONFIG: prd_terraform
         ACTION_PATH: ${{ github.action_path }}
       run: |
         set -euo pipefail
-        # APP_DOMAIN_BASE is NOT in the prd_terraform config — fall back to the canonical default (do NOT
-        # use the bare form: it exits non-zero under `set -e` and kills the step before cloudflared starts;
-        # #4829 post-merge hotfix #4840).
-        APP_DOMAIN_BASE=$(doppler secrets get APP_DOMAIN_BASE --plain 2>/dev/null || echo "soleur.ai")
+        APP_DOMAIN_BASE="$(bash "$GITHUB_WORKSPACE/scripts/derive-app-domain-base.sh")"
         JUMP_PORT="$(bash "$ACTION_PATH/write-ssh-config.sh" --print-jump-port)"
         # cloudflared forwards 127.0.0.1:<jump port> over the tunnel to the jump holder's sshd via the
         # ssh.${app_domain_base} ingress. Service-token auth at the CF Access edge uses
@@ -413,9 +523,9 @@ runs:
       shell: bash
       working-directory: ${{ github.workspace }}
       env:
-        DOPPLER_TOKEN: ${{ inputs.doppler-token }}
-        DOPPLER_PROJECT: soleur
-        DOPPLER_CONFIG: prd_terraform
+        DOPPLER_TOKEN: ${{ inputs.doppler-token-ssh-bridge }}
+        DOPPLER_PROJECT: soleur-ssh-bridge
+        DOPPLER_CONFIG: prd
         HOLDER: ${{ steps.resolve.outputs.holder }}
       # A no-auth host-key check against `jump` (R, R1, R7): the jump must answer with the HOLDER'S PINNED
       # key and refuse a login offered no key. jump_dial_check is the same function the probe uses
@@ -448,7 +558,11 @@ runs:
         fi
         cause=unavailable
         crc=0
-        bash scripts/check-cloudflare-token-drift.sh --only CI_SSH_ACCESS_TOKEN --json-file "$RUNNER_TEMP/jump-cause.json" >/dev/null 2>&1 || crc=$?
+        unset DOPPLER_TOKEN_MAP
+        _drift_home="$(mktemp -d "${RUNNER_TEMP:?}/ssh-bridge-drift-home.XXXXXX")"
+        trap 'rm -rf -- "$_drift_home"' EXIT
+        HOME="$_drift_home" DOPPLER_CONFIG_DIR="$_drift_home/.doppler" DOPPLER_ENABLE_VERSION_CHECK=false \
+          bash scripts/check-cloudflare-token-drift.sh --only CI_SSH_ACCESS_TOKEN --json-file "$RUNNER_TEMP/jump-cause.json" >/dev/null 2>&1 || crc=$?
         read -r live dead unver < <(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(int(d["live"]), int(d["dead"]), int(d["unverifiable"]))' \
           "$RUNNER_TEMP/jump-cause.json" 2>/dev/null || echo "-1 -1 -1")
         if [[ "$dead" -gt 0 ]]; then cause=dead
@@ -463,7 +577,7 @@ runs:
         # A dead token stops the bridge HERE, before the liveness gate, so the gate's own annotation never
         # prints; emit it from here under the same name, because the runbooks key on it (review 2026-12-08, #11).
         if [[ "$cause" == dead ]]; then
-          echo "::error::ci_ssh_access_denied — Cloudflare Access REJECTED the CI_SSH_ACCESS_TOKEN pair (${dead} dead), found by the jump up-check. Remedy: gh workflow run apply-web-platform-infra.yml -f apply_target=ci-ssh-token-replace -f confirm=REPLACE-CI-SSH-TOKEN -f reason=\"ci_ssh dead, see this run\" — then re-run this workflow. Runbook: knowledge-base/engineering/operations/runbooks/ci-ssh-token-replace.md"
+          echo "::error::ci_ssh_access_denied — Cloudflare Access REJECTED the CI_SSH_ACCESS_TOKEN pair (${dead} dead), found by the jump up-check. Remedy: rotate via apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret — then re-run this workflow. Runbook: knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md"
         fi
         exit 1
 
@@ -632,9 +746,9 @@ runs:
       shell: bash
       working-directory: ${{ github.workspace }}
       env:
-        DOPPLER_TOKEN: ${{ inputs.doppler-token }}
-        DOPPLER_PROJECT: soleur
-        DOPPLER_CONFIG: prd_terraform
+        DOPPLER_TOKEN: ${{ inputs.doppler-token-ssh-bridge }}
+        DOPPLER_PROJECT: soleur-ssh-bridge
+        DOPPLER_CONFIG: prd
       # Probe hygiene (plan 4.4): credentials reach THIS STEP via `env:` only, never argv.
       # Scoped precisely, because the earlier wording claimed more than the mechanism
       # delivers: the detector itself then passes the pair to curl as `-H` arguments, so
@@ -652,6 +766,13 @@ runs:
         # step at this line and every branch below would be unreachable — the step would
         # fail with no named reason, which is the defect this gate exists to remove.
         rc=0
+        unset DOPPLER_TOKEN_MAP
+        _drift_home="$(mktemp -d "${RUNNER_TEMP:?}/ssh-bridge-gate-home.XXXXXX")"
+        trap 'rm -rf -- "$_drift_home"' EXIT
+        HOME="$_drift_home"
+        DOPPLER_CONFIG_DIR="$_drift_home/.doppler"
+        DOPPLER_ENABLE_VERSION_CHECK=false
+        export HOME DOPPLER_CONFIG_DIR DOPPLER_ENABLE_VERSION_CHECK
         # Kept on ONE physical line: `check-cloudflare-token-drift.test.sh` counts this
         # invocation to prove the gate is defined once and shared, and a wrapped command
         # is invisible to a line-oriented grep — the guard would pass while pointing at
@@ -679,7 +800,7 @@ runs:
           exit 1
         fi
         if [[ "$dead" -gt 0 ]]; then
-          echo "::error::ci_ssh_access_denied — Cloudflare Access REJECTED the CI_SSH_ACCESS_TOKEN pair (${dead} dead). The bridge is built but the channel is dead; SSH would fail as 'connection reset by peer' after terraform had already destroyed resources. Remedy: gh workflow run apply-web-platform-infra.yml -f apply_target=ci-ssh-token-replace -f confirm=REPLACE-CI-SSH-TOKEN -f reason=\"ci_ssh dead, see this run\" — then re-run this workflow. Runbook: knowledge-base/engineering/operations/runbooks/ci-ssh-token-replace.md"
+          echo "::error::ci_ssh_access_denied — Cloudflare Access REJECTED the CI_SSH_ACCESS_TOKEN pair (${dead} dead). The bridge is built but the channel is dead; SSH would fail as 'connection reset by peer' after terraform had already destroyed resources. Remedy: rotate via apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret — then re-run this workflow. Runbook: knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md"
           exit 1
         fi
         if [[ "$unver" -gt 0 ]]; then
