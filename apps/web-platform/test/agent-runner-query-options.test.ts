@@ -64,7 +64,8 @@ vi.mock("@sentry/nextjs", () => sentry);
 
 import { buildAgentQueryOptions } from "@/server/agent-runner-query-options";
 import { buildAgentEnv } from "@/server/agent-env";
-import { AGENT_AUTH_ENV_VARS } from "@/server/agent-auth-env-vars";
+import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "@/server/agent-auth-env-vars";
+import { OPENCODE_PRODUCTION_ROUTES } from "@/server/opencode-route-config";
 import { resolveWorkspaceMode } from "@/server/workspace-mode";
 
 const WORKSPACE = "/tmp/test-workspace";
@@ -141,7 +142,11 @@ describe("buildAgentQueryOptions — Anthropic credential deny reaches opts.sand
     const entries = (opts.sandbox as { credentials?: { envVars: { name: string; mode: string }[] } })
       .credentials?.envVars;
     expect(entries).toBeDefined();
-    expect((entries ?? []).map((e) => e.name).sort()).toEqual([...AGENT_AUTH_ENV_VARS].sort());
+    // Builder-derived census (#14177): sandbox deny = Anthropic names ∪ the
+    // opencode credential derivation over the production route table.
+    expect((entries ?? []).map((e) => e.name).sort()).toEqual(
+      [...new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)])].sort(),
+    );
     for (const e of entries ?? []) expect(e.mode).toBe("deny");
     // The factory hands the CLI exactly what buildAgentEnv built: it adds no
     // key (an auth variable set from the credential here would bypass the
