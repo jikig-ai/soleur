@@ -28,6 +28,7 @@ import {
   SUBAGENT_COMPLETE_STATUSES,
   INTERACTIVE_PROMPT_KINDS,
   CONTEXT_RESET_REASONS,
+  WORKSPACE_STORAGE_NOTICE_VARIANTS,
 } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -562,6 +563,13 @@ const contextResetSchema = z.strictObject({
   reason: z.enum(CONTEXT_RESET_REASONS),
   conversationId: z.string(),
 });
+// #13891 (keyward B-3, CTO V7) — workspace storage state frame. `variant` is nullable on purpose: `null` is the
+// explicit "no card" state the server re-sends on every session start. Not an ADR-025 notice (no `reason`).
+const workspaceStorageNoticeSchema = z.strictObject({
+  type: z.literal("workspace_storage_notice"),
+  variant: z.enum(WORKSPACE_STORAGE_NOTICE_VARIANTS).nullable(),
+  conversationId: conversationIdSchema,
+});
 const upgradePendingSchema = z.strictObject({ type: z.literal("upgrade_pending") });
 // #8739 — Concierge `edit_c4_diagram` save notice: the open C4 workspace
 // refetches and reconciles its stale banner when this lands. Live-only
@@ -767,6 +775,7 @@ const flatTypeSchema = z.discriminatedUnion("type", [
   usageUpdateSchema,
   fanoutTruncatedSchema,
   contextResetSchema,
+  workspaceStorageNoticeSchema,
   upgradePendingSchema,
   c4DiagramSavedSchema,
   errorSchema,

@@ -7548,6 +7548,8 @@ if want_scripts; then
   # #13762 retro: Guard 2 battery for the workflow-consumer selector (the ratchet lane's workflow-consumers
   # member). Explicit (no scripts/*.test.sh glob); seated just above the -live line, which must stay last.
   run_suite "scripts/workflow-consumer-suites" bash scripts/workflow-consumer-suites.test.sh
+  # #13882: post-merge 5-run merge_group fast-tier budget probe for debug-probe-residue.test.sh.
+  run_suite "scripts/followthroughs/debug-probe-residue-budget-13882" bash scripts/followthroughs/debug-probe-residue-budget-13882.test.sh
   run_suite "scripts/lint-cve-safe-status-live" python3 -I scripts/lint-cve-safe-status.py
   
 fi
