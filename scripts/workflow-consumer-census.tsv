@@ -84,7 +84,7 @@ exclude	scripts/pre-push-ratchet-lane.test.sh	fixture-only: every lane run is in
 exclude	scripts/prod-version-drift-check.test.sh	named-file: its WORKFLOW and RELEASE_WORKFLOW variables name scheduled-prod-version-drift.yml and web-platform-release.yml; the sandbox copies those named files only
 exclude	scripts/secret-scan-smoke-gate.test.sh	string-literal: '^(\.github/workflows' is a dot_mut sed pattern over the SUT text
 exclude	scripts/test-all-infra-coverage-notice.test.sh	string-literal: ".github/workflows/${wf}" is a grep -qxF needle against CF_TUNNEL_BATTERY_PATHS; no file read
-exclude	scripts/workflow-consumer-suites.test.sh	fixture-only: every selector run is in a synthesized repo $R under $WORK; L2/L3/L4 read only the registry and suite files
+exclude	scripts/workflow-consumer-suites.test.sh	fixture-only: S-rows run in synthesized $R; L1-L4 run the selector on the live checkout but read only the registry and suite files, never a workflow file's content
 exclude	scripts/zot-fill-rate-standing-wiring.test.sh	named-file: WF_REL=scheduled-zot-restart-loop.yml; its other workflows paths are fixture mkdirs
 exclude	tests/scripts/test-bastion-host-replace-gate.sh	cost: 46993 ms, CI runs it (summed suite-durations; reads the live tree: cg_sweep "$ROOT" globs root/.github/workflows/*.y*ml; arrived with #13894 after this census was cut, and the census budget headroom cannot hold it)
 exclude	tests/scripts/test-bastion-host-replace-workflow.sh	cost: 215489 ms, CI runs it (summed suite-durations; reads the live tree: structural() globs repo/.github/workflows/*.y*ml, called with live $REPO)
