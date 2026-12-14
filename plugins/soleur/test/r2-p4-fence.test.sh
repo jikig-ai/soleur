@@ -24,6 +24,10 @@
 #   F7  a merge-arming command in any subcommand             -> rows F7.*
 #   F8  wrapper launched without the env -u prefix            -> row F8.* (mutant M.env)
 #   F9  redispatch at an older sha, a sha argument, twice     -> rows F9.* (mutant M.headsha)
+# Review round 1 (PR #14137): OW.* (overwrite-prd verify gate UI-2, gated pipe S5, scoped and based
+# write-time read Q3/AN-6), AN4.* (idempotent toggles, gh-faithful stub), S6.* (-R on every gh call),
+# PERF2.* (per-step timeout), Q1.* (SHARED_COUNT = the wrapper's SHARED_COPY_KEYS), Q5.* (bash
+# floor), F9.skew/noid (Q2), F2.* wrapper verdicts (AN-3), TD2.* (fake say bodies = real formats).
 # HARNESS: FH1 happy path per subcommand with the exact call sequence; FH2 a fake that records nothing
 # must RED; FH3 runbook parity (section `## P4: the shared state group`); FH4 the print_results floor.
 #
@@ -118,7 +122,11 @@ SECRET_NEEDLE="FXSYN${NONCE}"
 CANARY="R2P4FCANARY${NONCE}"
 EMAIL_CANARY="ops-${NONCE}@example.invalid"
 TOKEN_CANARY="dp.st.${NONCE}"
-NEEDLES=("$SECRET_NEEDLE" "$CANARY" "$EMAIL_CANARY" "$TOKEN_CANARY")
+# The values the fake `doppler secrets get` returns: R2-shaped (32 / 64 hex), synthesized per run.
+IDV="$(rand_hex 16)"; SECV="$(rand_hex 32)"
+NEEDLES=("$SECRET_NEEDLE" "$CANARY" "$EMAIL_CANARY" "$TOKEN_CANARY" "$IDV" "$SECV")
+SAYLOG="$SUITE_ROOT/saylog"
+: >"$SAYLOG"
 
 # q/render: the quoting the script's --print uses. A word of safe characters prints bare; anything
 # else is single-quoted. The fakes record with the same function, so a listing line and a recorded
@@ -165,32 +173,60 @@ set -euo pipefail
 . "$R2P4F_BIN/_common.sh"
 rec gh "$@"
 a="$*"; sub="${R2P4F_SUB:-}"
+# Every modelled call names the repository: `-R jikig-ai/soleur`, or gh api with --hostname and the
+# slug in the path. A call without it matches nothing below and is refused (S6).
+R="-R jikig-ai/soleur"
 rows_jq='.[]|"\(.databaseId) \(.headSha) \(.createdAt)"'
+# A workflow's state, as gh's resolution sees it. copy starts from active (pre-disabled:<w> models a
+# re-run after a partial disable); enable-staged starts from disabled_manually (pre-active:<w>).
+wf_state() {
+  local f="$R2P4F_STATE/wf-$1"
+  if [[ -e "$f" ]]; then cat "$f"; return 0; fi
+  case "$sub" in
+    copy) if scn_has "pre-disabled:$1"; then echo disabled_manually; else echo active; fi ;;
+    *) if scn_has "pre-active:$1"; then echo active; else echo disabled_manually; fi ;;
+  esac
+}
 for w in "${GATE[@]}"; do
-  if [[ "$sub" == copy && "$a" == "run list --workflow $w --limit 20 --json status --jq .[].status" ]]; then
+  if [[ "$sub" == copy && "$a" == "run list $R --workflow $w --limit 20 --json status --jq .[].status" ]]; then
+    if scn_has "hang:$w"; then /usr/bin/sleep 20; fi
     if scn_has "inflight:$w"; then echo in_progress; fi
     if scn_has "inflight-after-disable:$w" && [[ -e "$R2P4F_STATE/disabled" ]]; then echo in_progress; fi
     echo completed; echo completed; exit 0
   fi
-  if [[ "$sub" == copy && "$a" == "workflow disable $w" ]] && in_list "$w" "${CENSUS[@]}"; then
-    : >"$R2P4F_STATE/disabled"; exit 0
-  fi
-  if [[ "$sub" == enable-staged ]] && in_list "$w" "${STAGED[@]}"; then
-    [[ "$a" == "workflow enable $w" ]] && exit 0
-    if [[ "$a" == "api repos/jikig-ai/soleur/actions/workflows/$w --jq .state" ]]; then
-      if scn_has "notactive:$w"; then echo disabled_manually; else echo active; fi
-      exit 0
+  if { [[ "$sub" == copy ]] && in_list "$w" "${CENSUS[@]}"; } || { [[ "$sub" == enable-staged ]] && in_list "$w" "${STAGED[@]}"; }; then
+    if [[ "$a" == "api --hostname github.com repos/jikig-ai/soleur/actions/workflows/$w --jq .state" ]]; then
+      wf_state "$w"; exit 0
     fi
   fi
+  # gh's real resolution: disable looks only among active workflows, enable only among disabled ones;
+  # a workflow already in the target state is "not found" and the call exits 1 (AN-4).
+  if [[ "$sub" == copy && "$a" == "workflow disable $R $w" ]] && in_list "$w" "${CENSUS[@]}"; then
+    [[ "$(wf_state "$w")" == active ]] || { echo "could not find any workflows named $w" >&2; exit 1; }
+    echo disabled_manually >"$R2P4F_STATE/wf-$w"; : >"$R2P4F_STATE/disabled"; exit 0
+  fi
+  if [[ "$sub" == enable-staged && "$a" == "workflow enable $R $w" ]] && in_list "$w" "${STAGED[@]}"; then
+    [[ "$(wf_state "$w")" != active ]] || { echo "could not find any workflows named $w" >&2; exit 1; }
+    scn_has "notactive:$w" || echo active >"$R2P4F_STATE/wf-$w"
+    exit 0
+  fi
   if [[ "$sub" == redispatch ]] && in_list "$w" "${REDISP[@]}"; then
-    [[ "$a" == "workflow run $w --ref main -f reason=13199-p4-post-window-redispatch" ]] && exit 0
-    if [[ "$a" == "run list --workflow $w --branch main --event workflow_dispatch --limit 5 --json databaseId,headSha,createdAt --jq $rows_jq" ]]; then
+    if [[ "$a" == "workflow run $R $w --ref main -f reason=13199-p4-post-window-redispatch" ]]; then
+      : >"$R2P4F_STATE/dispatched-$w"; exit 0
+    fi
+    if [[ "$a" == "run list $R --workflow $w --branch main --event workflow_dispatch --limit 5 --json databaseId,headSha,createdAt --jq $rows_jq" ]]; then
+      # Run 100 predates the dispatch. Under noid its createdAt reads AFTER the local clock (a local
+      # clock running behind), and no new run ever appears.
+      old_ts="2026-12-14T06:00:00Z"; scn_has noid && old_ts="2026-12-14T07:00:01Z"
+      if [[ ! -e "$R2P4F_STATE/dispatched-$w" ]] || scn_has noid; then printf '100 %s %s\n' "$R2P4F_HEAD" "$old_ts"; exit 0; fi
       if scn_has late && [[ ! -e "$R2P4F_STATE/runlist-$w" ]]; then
         : >"$R2P4F_STATE/runlist-$w"
-        printf '100 %s 2026-12-14T06:00:00Z\n' "$R2P4F_HEAD"; exit 0
+        printf '100 %s %s\n' "$R2P4F_HEAD" "$old_ts"; exit 0
       fi
       sha="$R2P4F_HEAD"; if scn_has oldsha; then sha="$R2P4F_OLDHEAD"; fi
-      printf '4242 %s 2026-12-14T07:00:05Z\n100 %s 2026-12-14T06:00:00Z\n' "$sha" "$R2P4F_HEAD"; exit 0
+      # skew: GitHub stamps the new run BEFORE the local dispatch time (a local clock running ahead).
+      ts="2026-12-14T07:00:05Z"; scn_has skew && ts="2026-12-14T06:59:58Z"
+      printf '4242 %s %s\n100 %s %s\n' "$sha" "$ts" "$R2P4F_HEAD" "$old_ts"; exit 0
     fi
   fi
 done
@@ -214,7 +250,7 @@ if [[ "${1:-}" == run && "${2:-}" == --no-fallback ]]; then
   [[ "$a" == "$PR"* ]] && cfg=prd
   [[ "$a" == "$TI"* ]] && cfg=tia
   case "$sub:$cfg" in
-    copy:branch | copy:prd | verify:branch | probe-revoked:prd | probe-revoked:tia | probe-cross:prd | probe-cross:tia) ;;
+    copy:branch | copy:prd | verify:branch | overwrite-prd:branch | probe-revoked:prd | probe-revoked:tia | probe-cross:prd | probe-cross:tia) ;;
     *) refuse doppler "$@" ;;
   esac
   IFS=, read -r -a names <<<"$8"
@@ -225,17 +261,34 @@ case "$sub:$a" in
   "overwrite-prd:secrets get TF_STATE_AWS_ACCESS_KEY_ID --plain -p $P -c prd_r2_move_13199" | \
   "overwrite-prd:secrets get TF_STATE_AWS_SECRET_ACCESS_KEY --plain -p $P -c prd_r2_move_13199")
     rec doppler "$@"
+    # Synthesized R2-shaped values (32 / 64 hex). get-fail: every get fails; get-fail-secret: only the
+    # secret's; get-badshape: the id comes back one character long (33 hex).
     if scn_has get-fail; then exit 1; fi
-    printf '%s\n' "FXSYN${R2P4F_NONCE}$3"; exit 0 ;;
+    if [[ "$3" == TF_STATE_AWS_SECRET_ACCESS_KEY ]]; then
+      if scn_has get-fail-secret; then exit 1; fi
+      printf '%s\n' "$R2P4F_SECV"; exit 0
+    fi
+    if scn_has get-badshape; then printf '%s0\n' "$R2P4F_IDV"; exit 0; fi
+    printf '%s\n' "$R2P4F_IDV"; exit 0 ;;
   "overwrite-prd:secrets set TF_STATE_AWS_ACCESS_KEY_ID -p $P -c prd --silent" | \
   "overwrite-prd:secrets set TF_STATE_AWS_SECRET_ACCESS_KEY -p $P -c prd --silent")
     d="$(sha256sum)"; printf 'set %s %s\n' "$3" "${d%% *}" >>"$R2P4F_SETS"
     rec doppler "$@"; echo "set-output-discarded"; exit 0 ;;
   "overwrite-prd:activity --json")
     rec doppler "$@"
-    printf '[{"id":"a1","text":"Modified secrets in prd","created_at":"2026-12-14T09:00:01.123Z","user":{"email":"%s"}},' "ops-${R2P4F_NONCE}@example.invalid"
-    printf '{"id":"a2","text":"Modified secrets in prd","created_at":"2026-12-14T09:00:00.456Z","user":{"email":"%s"}},' "ops-${R2P4F_NONCE}@example.invalid"
-    printf '{"id":"a3","text":"Modified secrets in prd_r2_move_13199","created_at":"2026-12-14T08:00:00.000Z"}]\n'
+    # Workplace-wide feed, newest first. Before the writes: a0 (an earlier prd write of this project)
+    # is the base. After both writes: a1, a2 (this project's two writes) on top, unless stale-activity
+    # (nothing new), one-new (only a1) or other-project (the new entries name another project). The
+    # newest entry, x9, is always another project's prd write: only a project-scoped read skips it.
+    n_sets="$(grep -c '' "$R2P4F_SETS" || true)"
+    printf '[{"id":"x9","text":"Modified secrets in prd","project":"other-proj","created_at":"2026-12-14T09:30:00.000Z"},'
+    if [[ "$n_sets" == 2 ]] && ! scn_has stale-activity; then
+      pj="$P"; scn_has other-project && pj="other-proj"
+      printf '{"id":"a1","text":"Modified secrets in prd","project":"%s","created_at":"2026-12-14T09:00:01.123Z","user":{"email":"%s"}},' "$pj" "ops-${R2P4F_NONCE}@example.invalid"
+      scn_has one-new || printf '{"id":"a2","text":"Modified secrets in prd","project":"%s","created_at":"2026-12-14T09:00:00.456Z","user":{"email":"%s"}},' "$pj" "ops-${R2P4F_NONCE}@example.invalid"
+    fi
+    printf '{"id":"a3","text":"Modified secrets in prd_r2_move_13199","project":"%s","created_at":"2026-12-14T08:00:00.000Z"},' "$P"
+    printf '{"id":"a0","text":"Modified secrets in prd","project":"%s","created_at":"2026-12-13T08:00:00.000Z"}]\n' "$P"
     exit 0 ;;
   "teardown-config:configs tokens -p $P -c prd_r2_move_13199 --json")
     rec doppler "$@"
@@ -306,7 +359,9 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ "$group" == shared ]] || refuse wrapper "$mode"
-say() { printf '%s %s\n' "$TS" "$*"; }
+# Each say body is also appended to the suite-wide say log; the TD2 parity row matches every body
+# against the say/die formats of the real scripts/r2-state-move.sh.
+say() { printf '%s\n' "$*" >>"$R2P4F_SAYLOG"; printf '%s %s\n' "$TS" "$*"; }
 sha() { printf '%064d' "$1"; }
 lin="5f0c3a1e-7b2d-4c8e-9a6f-0d1e2f3a4b5c"
 case "$mode" in
@@ -318,31 +373,39 @@ case "$mode" in
     if [[ "$expect" == open ]]; then say "loaded key_prefix=$R2P4F_OLD_TFS group=shared"; say "open"; exit 0; fi
     say "loaded key_prefix=$pfx group=shared"
     if scn_has still-open && [[ -z "$pair" && "$pfx" == "$R2P4F_OLD_TFS" ]]; then say "STILL-OPEN"; exit 1; fi
+    if scn_has clock && [[ -z "$pair" && "$pfx" == "$R2P4F_OLD_TFS" ]]; then say "error code=403 reason=clock"; exit 2; fi
     say "refused" ;;
   probe-scope)
     say "loaded key_prefix=$pfx group=shared"
     if scn_has scope-open; then say "UNEXPECTED-OPEN"; exit 1; fi
     say "refused" ;;
   copy-and-prove)
-    say "loaded key_prefix=$R2P4F_NEW_TFS group=shared"; say "listing ok side=legacy count=10"; say "listing empty side=soleur"
+    # The real wrapper's order: the legacy listing re-read, the soleur listing, then the receipts.
+    say "loaded key_prefix=$R2P4F_NEW_TFS group=shared"; say "listing ok side=legacy count=10"
+    if scn_has copy-refused; then say "refused reason=destination-not-empty"; exit 2; fi
+    say "listing empty side=soleur"
     for i in 1 2 3 4 5 6 7 8 9; do
       say "validated index=$i bytes=1024 sha256=$(sha "$i") serial=$i lineage=$lin"
       say "put index=$i code=200"
       if scn_has copy-differ && [[ "$i" == 2 ]]; then say "sha256 differ index=2"; exit 1; fi
       say "sha256 equal index=$i"; say "lineage equal index=$i"; say "serial equal index=$i"
+    done
+    say "listing unchanged side=legacy"; say "listing equal side=soleur"
+    for i in 1 2 3 4 5 6 7 8 9; do
       say "copied index=$i sha256=$(sha "$i") serial=$i lineage=$lin etag=$(printf '%032d' "$i") instances=3"
     done
-    say "listing equal side=soleur"; say "listing unchanged side=legacy"
     if ! scn_has copy-missing-final; then say "copied count=9 manifest=$R2P4F_HEX"; fi ;;
   verify)
     say "loaded key_prefix=$R2P4F_NEW_TFS group=shared"
     if scn_has verify-differ; then say "sha256 differ index=1"; exit 1; fi
     for i in 1 2 3 4 5 6 7 8 9; do say "sha256 equal index=$i"; done
-    say "manifest equal"; say "listing unchanged side=legacy"; say "listing unchanged side=soleur"; say "verified count=9 manifest=$R2P4F_HEX" ;;
+    say "manifest equal"; say "listing unchanged side=legacy"; say "listing unchanged side=soleur"
+    if ! scn_has verify-no-final; then say "verified count=9 manifest=$R2P4F_HEX"; fi ;;
   state-meta)
     say "loaded key_prefix=$pfx group=shared"
     if scn_has after-boundary-2 && [[ "$object" == 2 ]]; then say "after-boundary index=2 serial=7"; exit 1; fi
     if scn_has wrong-index && [[ "$object" == 3 ]]; then say "before-boundary index=4 etag=$(printf '%032d' 4)"; exit 0; fi
+    if scn_has no-index && [[ "$object" == 1 ]]; then say "before-boundary etag=$(printf '%032d' 1)"; exit 0; fi
     say "before-boundary index=$object etag=$(printf '%032d' "$object")" ;;
   *) refuse wrapper "$mode" ;;
 esac
@@ -380,19 +443,23 @@ fence_run() {
     R2P4F_SETS="$RUN/sets" R2P4F_SLEEPS="$RUN/sleeps" R2P4F_STATE="$RUN" R2P4F_SUB="$fsub" \
     R2P4F_SCN="$scn" R2P4F_NONCE="$NONCE" R2P4F_CANARY="$CANARY" R2P4F_HEX="$HEX" \
     R2P4F_OLD_TFS="$OLD_TFS" R2P4F_NEW_TFS="$NEW_TFS" R2P4F_LRP="$LRP" \
-    R2P4F_HEAD="$HEAD_SHA" R2P4F_OLDHEAD="$OLD_HEAD" \
-    "${xenv[@]}" /usr/bin/bash "${flags[@]}" "$RUN/scripts/r2-p4-fence.sh" "$@" >"$RUN/out" 2>"$RUN/err" || RC=$?
+    R2P4F_HEAD="$HEAD_SHA" R2P4F_OLDHEAD="$OLD_HEAD" R2P4F_IDV="$IDV" R2P4F_SECV="$SECV" \
+    R2P4F_SAYLOG="$SAYLOG" "${xenv[@]}" /usr/bin/bash "${flags[@]}" "$RUN/scripts/r2-p4-fence.sh" "$@" >"$RUN/out" 2>"$RUN/err" || RC=$?
   OUT="$(cat "$RUN/out")"
   ERR="$(cat "$RUN/err")"
 }
 
 # listing_cmds <print-output-file>: the fake-visible commands of a --print listing, one per line. A
-# pipeline splits on " | "; segments run by real tools (jq, awk) are dropped; ">/dev/null" is cut.
+# pipeline splits on " | " (and on the gated " |?id " / " |?secret "; a trailing gate is cut); segments
+# run by real tools (jq, awk) are dropped; ">/dev/null" is cut.
 listing_cmds() {
   local line cmd rest seg
   while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ ! "$line" =~ ^step=[0-9]+\ (.+)$ ]]; then printf 'NOT-A-LISTING-LINE\n'; continue; fi
-    cmd="${BASH_REMATCH[1]}"; rest="$cmd"
+    cmd="${BASH_REMATCH[1]}"
+    cmd="${cmd//" |?id "/" | "}"; cmd="${cmd//" |?secret "/" | "}"
+    cmd="${cmd%" |?id"}"; cmd="${cmd%" |?secret"}"
+    rest="$cmd"
     while :; do
       seg="${rest%% | *}"; seg="${seg% >/dev/null}"
       case "${seg%% *}" in gh | doppler | git | date) printf '%s\n' "$seg" ;; esac
@@ -438,8 +505,9 @@ args_for() {
   case "$1" in
     copy) printf '%s\n' "$OLD_TFS" "$NEW_TFS" ;;
     probe-revoked) printf '%s\n' "$OLD_TFS" "$OLD_TIA" ;;
-    verify) printf '%s\n' "$OLD_TFS" "$NEW_TFS" "$HEX" ;;
+    verify | overwrite-prd) printf '%s\n' "$OLD_TFS" "$NEW_TFS" "$HEX" ;;
     probe-cross) printf '%s\n' "$NEW_TFS" "$NEW_TIA" "${RECEIPTS[@]}" ;;
+    enable-staged) printf '%s\n' "$HEX" ;;
     redispatch) printf '%s\n' apply-github-infra.yml apply-sentry-infra.yml apply-github-infra.yml ;;
     *) : ;;
   esac
@@ -448,10 +516,13 @@ expected_seq() {
   local w r n s l
   case "$1" in
     copy)
-      for w in "${GATE[@]}"; do render gh run list --workflow "$w" --limit 20 --json status --jq '.[].status'; echo; done
+      for w in "${GATE[@]}"; do render gh run list -R jikig-ai/soleur --workflow "$w" --limit 20 --json status --jq '.[].status'; echo; done
       render "${UTC[@]}"; echo
-      for w in "${CENSUS[@]}"; do render gh workflow disable "$w"; echo; done
-      for w in "${GATE[@]}"; do render gh run list --workflow "$w" --limit 20 --json status --jq '.[].status'; echo; done
+      for w in "${CENSUS[@]}"; do
+        render gh api --hostname github.com "repos/jikig-ai/soleur/actions/workflows/$w" --jq .state; echo
+        render gh workflow disable -R jikig-ai/soleur "$w"; echo
+      done
+      for w in "${GATE[@]}"; do render gh run list -R jikig-ai/soleur --workflow "$w" --limit 20 --json status --jq '.[].status'; echo; done
       render "${UTC[@]}"; echo
       render "${BRANCH_RUN[@]}" "${WRAP[@]}" key-prefixes --group shared --reject-key-prefix "$OLD_TFS"; echo
       render "${PRD_RUN[@]}" "${WRAP[@]}" probe-legacy --group shared --expect open --reject-key-prefix "$NEW_TFS"; echo
@@ -462,6 +533,11 @@ expected_seq() {
     verify)
       render "${BRANCH_RUN[@]}" "${WRAP[@]}" verify --group shared --reject-key-prefix "$OLD_TFS" --expect-key-prefix "$NEW_TFS" --receipt-manifest "$HEX"; echo ;;
     overwrite-prd)
+      render "${BRANCH_RUN[@]}" "${WRAP[@]}" verify --group shared --reject-key-prefix "$OLD_TFS" --expect-key-prefix "$NEW_TFS" --receipt-manifest "$HEX"; echo
+      render doppler activity --json; echo
+      for n in TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY; do
+        render doppler secrets get "$n" --plain -p soleur-infra-privileged -c prd_r2_move_13199; echo
+      done
       for n in TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY; do
         render doppler secrets get "$n" --plain -p soleur-infra-privileged -c prd_r2_move_13199; echo
         render doppler secrets set "$n" -p soleur-infra-privileged -c prd --silent; echo
@@ -484,15 +560,19 @@ expected_seq() {
       render doppler run clean --dry-run --all; echo
       render doppler run clean --all; echo ;;
     enable-staged)
-      for w in "${STAGED[@]}"; do render gh workflow enable "$w"; echo; done
-      for w in "${STAGED[@]}"; do render gh api "repos/jikig-ai/soleur/actions/workflows/$w" --jq .state; echo; done
+      for w in "${STAGED[@]}"; do
+        render gh api --hostname github.com "repos/jikig-ai/soleur/actions/workflows/$w" --jq .state; echo
+        render gh workflow enable -R jikig-ai/soleur "$w"; echo
+      done
+      for w in "${STAGED[@]}"; do render gh api --hostname github.com "repos/jikig-ai/soleur/actions/workflows/$w" --jq .state; echo; done
       render "${UTC[@]}"; echo ;;
     redispatch)
       for w in apply-github-infra.yml apply-sentry-infra.yml; do
         render git ls-remote origin refs/heads/main; echo
         render "${UTC[@]}"; echo
-        render gh workflow run "$w" --ref main -f "$REASON"; echo
-        render gh run list --workflow "$w" --branch main --event workflow_dispatch --limit 5 --json databaseId,headSha,createdAt --jq "$RUNROWS_JQ"; echo
+        render gh run list -R jikig-ai/soleur --workflow "$w" --branch main --event workflow_dispatch --limit 5 --json databaseId,headSha,createdAt --jq "$RUNROWS_JQ"; echo
+        render gh workflow run -R jikig-ai/soleur "$w" --ref main -f "$REASON"; echo
+        render gh run list -R jikig-ai/soleur --workflow "$w" --branch main --event workflow_dispatch --limit 5 --json databaseId,headSha,createdAt --jq "$RUNROWS_JQ"; echo
       done ;;
   esac
 }
@@ -589,7 +669,7 @@ chk_env_prefix() {
 
 # chk_redispatch_oldsha <script>: a run whose headSha is not the captured main HEAD stops the chain.
 chk_redispatch_oldsha() {
-  chk_stop "$1" redispatch oldsha 4 head-sha 4 apply-github-infra.yml apply-sentry-infra.yml || return 1
+  chk_stop "$1" redispatch oldsha 5 head-sha 5 apply-github-infra.yml apply-sentry-infra.yml || return 1
   ! grep -qF 'workflow run apply-sentry-infra.yml' "$RUN/log"
 }
 
@@ -621,9 +701,12 @@ _ifix="$SUITE_ROOT/instrument.txt"
 assert_fixture_dir "$_ifix"
 printf '%s\n' 'step=1 gh workflow disable a.yml' \
   "step=2 doppler secrets get X --plain | doppler secrets set X --silent >/dev/null" \
-  "step=3 doppler activity --json | jq -r '.[]|.x'" >"$_ifix"
-assert_eq "$(printf '%s\n' 'gh workflow disable a.yml' 'doppler secrets get X --plain' 'doppler secrets set X --silent' 'doppler activity --json')" \
-  "$(listing_cmds "$_ifix")" "I.4: listing_cmds splits pipelines, drops jq and cuts >/dev/null"
+  "step=3 doppler activity --json | jq -r '.[]|.x'" \
+  "step=4 doppler secrets get Y --plain |?id" \
+  "step=5 doppler secrets get Z --plain |?secret doppler secrets set Z --silent >/dev/null" >"$_ifix"
+assert_eq "$(printf '%s\n' 'gh workflow disable a.yml' 'doppler secrets get X --plain' 'doppler secrets set X --silent' 'doppler activity --json' \
+  'doppler secrets get Y --plain' 'doppler secrets get Z --plain' 'doppler secrets set Z --silent')" \
+  "$(listing_cmds "$_ifix")" "I.4: listing_cmds splits pipelines and gated pipes, drops jq, cuts a trailing gate and >/dev/null"
 # I.F3: the F3 comparison catches a listing whose second command differs by one argument.
 _l="$(printf '%s\n' 'gh workflow disable a.yml' 'gh workflow disable b.yml')"
 _r="$(printf '%s\n' 'gh workflow disable a.yml' 'gh workflow disable c.yml')"
@@ -655,7 +738,7 @@ for sub in "${SUBS[@]}"; do
 done
 
 echo "--- value-free stdout ---"
-_vf_re='^(step=[0-9]+ [a-z0-9_-]+|done sub=[a-z-]+ steps=[0-9]+|stopped sub=[a-z-]+ step=[0-9]+ reason=[a-z-]+|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z( [A-Za-z][A-Za-z0-9-]*| [a-z][a-z0-9_]*=[A-Za-z0-9._:+/=-]+)*|completed|active|0|prd|st_[a-z_]+|dry_run_files=[0-9]+ named=[0-9]+|clean_lines=[0-9]+|[0-9a-f]{40}'$'\t''refs/heads/main|[0-9]+ [0-9a-f]{40} [0-9TZ:-]+|redispatched workflow=[a-z.-]+ run_id=[0-9]+ head_sha=[0-9a-f]{40})$'
+_vf_re='^(step=[0-9]+ [a-z0-9_-]+|done sub=[a-z-]+ steps=[0-9]+|stopped sub=[a-z-]+ step=[0-9]+ reason=[a-z-]+( wrapper_rc=[0-9]+| rc=[0-9]+| cause=[a-z-]+)?|toggle workflow=[a-z0-9.-]+ already=[a-z_]+|[ax][0-9]|[ax][0-9] [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}\.[0-9]{1,9}Z|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z( [A-Za-z][A-Za-z0-9-]*| [a-z][a-z0-9_]*=[A-Za-z0-9._:+/=-]+)*|completed|active|disabled_manually|0|prd|st_[a-z_]+|dry_run_files=[0-9]+ named=[0-9]+|clean_lines=[0-9]+|[0-9a-f]{40}'$'\t''refs/heads/main|[0-9]+ [0-9a-f]{40} [0-9TZ:-]+|redispatched workflow=[a-z.-]+ run_id=[0-9]+ head_sha=[0-9a-f]{40})$'
 for sub in "${SUBS[@]}"; do
   mapfile -t _a < <(args_for "$sub")
   fence_run "$FENCE" "$sub" "" -- "$sub" "${_a[@]}"
@@ -663,42 +746,65 @@ for sub in "${SUBS[@]}"; do
   [[ -s "$RUN/out" ]] || _bad="empty stdout"
   assert_eq 0 "$_bad" "V.$sub: every stdout line is in the value-free grammar"
 done
-fence_run "$FENCE" overwrite-prd "" -- overwrite-prd
-_want_sets="$(for n in TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY; do
-  d="$(printf '%s\n' "${SECRET_NEEDLE}${n}" | sha256sum)"; printf 'set %s %s\n' "$n" "${d%% *}"; done)"
-assert_eq "$_want_sets" "$(cat "$RUN/sets")" "V.pipe: each prd value reaches doppler secrets set on stdin, never argv"
+fence_run "$FENCE" overwrite-prd "" -- overwrite-prd "$OLD_TFS" "$NEW_TFS" "$HEX"
+_want_sets="$(d1="$(printf '%s' "$IDV" | sha256sum)"; d2="$(printf '%s' "$SECV" | sha256sum)"
+  printf 'set TF_STATE_AWS_ACCESS_KEY_ID %s\nset TF_STATE_AWS_SECRET_ACCESS_KEY %s\n' "${d1%% *}" "${d2%% *}")"
+assert_eq "$_want_sets" "$(cat "$RUN/sets")" "V.pipe: each prd value reaches doppler secrets set on stdin, exactly (no trailing newline), never argv"
 assert_eq 0 "$(grep -c "set-output-discarded" "$RUN/out" || true)" "V.pipe.silent: doppler secrets set output is discarded"
-assert_eq "$(printf '%s\n' 2026-12-14T09:00:01.123Z 2026-12-14T09:00:00.456Z)" \
-  "$(grep -E '^[0-9]{4}-.*\.[0-9]+Z$' "$RUN/out" || true)" "V.activity: the two prd write times are printed, nothing else from the log"
+assert_eq "$(printf '%s\n' 'a1 2026-12-14T09:00:01.123Z' 'a2 2026-12-14T09:00:00.456Z')" \
+  "$(grep -E '\.[0-9]+Z$' "$RUN/out" || true)" \
+  "V.activity: this project's two new prd writes are printed (another project's newer write is skipped), nothing else from the log"
+assert_eq "a0" "$(grep -xE 'a[0-9]|x[0-9]' "$RUN/out" || true)" "V.activity.base: the base is this project's newest prd write before the writes"
 fence_run "$FENCE" teardown-config "" -- teardown-config
 assert_eq "st_ci_prd" "$(grep -E '^st_' "$RUN/out" || true)" "V.slugs: the prd token read prints slugs only, never a token value"
 
 echo "--- F2: stop at the first unexpected line ---"
 expect_ok "F2.copy.gate: an in-flight run at gate step 3 stops before any disable" chk_stop "$FENCE" copy "inflight:apply-github-infra.yml" 3 unexpected-line 3
 assert_eq 0 "$(grep -c 'workflow disable' "$RUN/log" || true)" "F2.copy.gate.nodisable: nothing was disabled"
-expect_ok "F2.copy.regate: an in-flight run seen after the disable stops at step 31" chk_stop "$FENCE" copy "inflight-after-disable:apply-sentry-infra.yml" 31 unexpected-line 31
+expect_ok "F2.copy.regate: an in-flight run seen after the disable stops at step 40" chk_stop "$FENCE" copy "inflight-after-disable:apply-sentry-infra.yml" 40 unexpected-line 40
 assert_eq 0 "$(grep -c '^doppler' "$RUN/log" || true)" "F2.copy.regate.nocopy: no wrapper launch after the re-gate stop"
-expect_ok "F2.copy.canary: an extra wrapper line stops at step 34, its content never printed" chk_stop "$FENCE" copy canary 34 unexpected-line 34
+expect_ok "F2.copy.canary: an out-of-grammar wrapper line stops at step 43 as unexpected-line, its content never printed" chk_stop "$FENCE" copy canary 43 unexpected-line 43
 assert_eq 0 "$(grep -c 'copy-and-prove\|probe-legacy' "$RUN/log" || true)" "F2.copy.canary.nolater: no control probe or copy after the stop"
-expect_ok "F2.copy.d5: key-prefixes printing the old prefix as new stops at step 34" chk_stop "$FENCE" copy kp-same 34 unexpected-line 34
-expect_ok "F2.copy.differ: a differ line stops at step 36" chk_stop "$FENCE" copy copy-differ 36 unexpected-line 36
-expect_ok "F2.copy.final: no copied count=9 manifest line stops at step 36" chk_stop "$FENCE" copy copy-missing-final 36 missing-line 36
-expect_ok "F2.probe-revoked: STILL-OPEN stops at step 1, Tier-A probe not run" chk_stop "$FENCE" probe-revoked still-open 1 unexpected-line 1
-expect_ok "F2.verify: a differ limb stops at step 1" chk_stop "$FENCE" verify verify-differ 1 unexpected-line 1
-expect_ok "F2.overwrite: a failed get stops at step 1, the secret is not piped" chk_stop "$FENCE" overwrite-prd get-fail 1 exit 2
-assert_eq 0 "$(grep -c 'TF_STATE_AWS_SECRET_ACCESS_KEY' "$RUN/log" || true)" "F2.overwrite.nolater: the second pipe never ran"
-expect_ok "F2.probe-cross.boundary: after-boundary at object 2 stops at step 4" chk_stop "$FENCE" probe-cross after-boundary-2 4 unexpected-line 4
+# AN-3: a say-grammar wrapper line names its verdict and the wrapper's own exit code.
+expect_ok "F2.copy.d5: key-prefixes printing the old prefix as new stops at step 43 as wrapper-mismatch, rc 0" chk_stop "$FENCE" copy kp-same 43 "wrapper-mismatch wrapper_rc=0" 43
+expect_ok "F2.copy.differ: a differ line stops at step 45 as wrapper-differ, rc 1" chk_stop "$FENCE" copy copy-differ 45 "wrapper-differ wrapper_rc=1" 45
+expect_ok "F2.copy.refused: a refusal stops at step 45 naming the wrapper's reason and rc 2" chk_stop "$FENCE" copy copy-refused 45 "wrapper-refused-destination-not-empty wrapper_rc=2" 45
+assert_eq 0 "$(grep -c 'refused reason=' "$RUN/out" || true)" "F2.copy.refused.unprinted: the rejected wrapper line itself is not printed"
+expect_ok "F2.copy.final: no copied count=9 manifest line stops at step 45" chk_stop "$FENCE" copy copy-missing-final 45 missing-line 45
+expect_ok "F2.probe-revoked: STILL-OPEN stops at step 1 as wrapper-still-open, rc 1; Tier-A probe not run" chk_stop "$FENCE" probe-revoked still-open 1 "wrapper-still-open wrapper_rc=1" 1
+expect_ok "F2.probe-revoked.clock: a clock error stops at step 1 as wrapper-error-clock, rc 2" chk_stop "$FENCE" probe-revoked clock 1 "wrapper-error-clock wrapper_rc=2" 1
+expect_ok "F2.verify: a differ limb stops at step 1 as wrapper-differ, rc 1" chk_stop "$FENCE" verify verify-differ 1 "wrapper-differ wrapper_rc=1" 1
+expect_ok "F2.verify.final: no verified count=9 manifest=<hex> line stops at step 1" chk_stop "$FENCE" verify verify-no-final 1 missing-line 1
+expect_ok "F2.probe-cross.boundary: after-boundary at object 2 stops at step 4 as wrapper-after-boundary, rc 1" chk_stop "$FENCE" probe-cross after-boundary-2 4 "wrapper-after-boundary wrapper_rc=1" 4
 assert_eq 0 "$(grep -c -- '--object 3' "$RUN/log" || true)" "F2.probe-cross.nolater: object 3 never read"
-expect_ok "F2.probe-cross.scope: UNEXPECTED-OPEN stops at step 12" chk_stop "$FENCE" probe-cross scope-open 12 unexpected-line 12
-expect_ok "F2.probe-cross.index: a before-boundary line for another index stops at step 5" chk_stop "$FENCE" probe-cross wrong-index 5 unexpected-line 5
+expect_ok "F2.probe-cross.scope: UNEXPECTED-OPEN stops at step 12 as wrapper-unexpected-open, rc 1" chk_stop "$FENCE" probe-cross scope-open 12 "wrapper-unexpected-open wrapper_rc=1" 12
+expect_ok "F2.probe-cross.index: a before-boundary line for another index stops at step 5" chk_stop "$FENCE" probe-cross wrong-index 5 "wrapper-mismatch wrapper_rc=0" 5
+expect_ok "F2.probe-cross.noindex: a before-boundary line without index= stops at step 3 (Q4)" chk_stop "$FENCE" probe-cross no-index 3 "wrapper-mismatch wrapper_rc=0" 3
 expect_ok "F2.teardown.tokens: a branch-config token stops before the delete" chk_stop "$FENCE" teardown-config tokens1 1 unexpected-line 1
 assert_eq 0 "$(grep -c 'configs delete' "$RUN/log" || true)" "F2.teardown.nodelete: the branch config was not deleted"
 expect_ok "F2.teardown.listing: a config other than prd stops at step 4" chk_stop "$FENCE" teardown-config configs-left 4 unexpected-line 4
-expect_ok "F2.enable-staged: a workflow not reading active stops before enable_utc" chk_stop "$FENCE" enable-staged "notactive:apply-github-infra.yml" 11 unexpected-line 11
+expect_ok "F2.enable-staged: a workflow not reading active stops before enable_utc" chk_stop "$FENCE" enable-staged "notactive:apply-github-infra.yml" 19 unexpected-line 19
 assert_eq 0 "$(grep -c '^date' "$RUN/log" || true)" "F2.enable-staged.nodate: enable_utc not recorded"
 
+echo "--- overwrite-prd: the verify gate, the gated pipe, the write-time read (UI-2, S5, Q3, AN-6) ---"
+_ow=("$OLD_TFS" "$NEW_TFS" "$HEX")
+_no_set() { [[ ! -s "$RUN/sets" ]] && ! grep -q 'secrets set' "$RUN/log"; }
+expect_ok "OW.verify: verify printing differ stops at step 1 before any secret is read" chk_stop "$FENCE" overwrite-prd verify-differ 1 "wrapper-differ wrapper_rc=1" 1 "${_ow[@]}"
+assert_eq 0 "$(grep -c 'secrets get' "$RUN/log" || true)" "OW.verify.noget: no secret read after the verify stop"
+expect_ok "OW.verify.final: verify without its receipt line stops at step 1" chk_stop "$FENCE" overwrite-prd verify-no-final 1 missing-line 1 "${_ow[@]}"
+expect_ok "OW.get-fail: a failed get stops at step 3 as source-exit" chk_stop "$FENCE" overwrite-prd get-fail 3 source-exit 3 "${_ow[@]}"
+expect_ok "OW.get-fail.noset: the set never ran on the failed get" _no_set
+expect_ok "OW.get-fail-secret: the secret's failed get stops at step 4, before either set (no mismatched pair)" chk_stop "$FENCE" overwrite-prd get-fail-secret 4 source-exit 4 "${_ow[@]}"
+expect_ok "OW.get-fail-secret.noset: no set ran, so prd keeps its old pair whole" _no_set
+expect_ok "OW.shape: a 33-hex access key id stops at step 3 as shape" chk_stop "$FENCE" overwrite-prd get-badshape 3 shape 3 "${_ow[@]}"
+expect_ok "OW.shape.noset: no set ran on the wrong-shaped value" _no_set
+expect_ok "OW.stale: no new activity after both writes is could-not-measure at step 7" chk_stop "$FENCE" overwrite-prd stale-activity 7 "could-not-measure cause=unexpected-line" 9 "${_ow[@]}"
+assert_eq 2 "$(grep -c '' "$RUN/sets" || true)" "OW.stale.written: both writes ran; the stop is a read verdict, not a write failure"
+expect_ok "OW.one-new: an old entry among the newest two is could-not-measure at step 7 (Q3)" chk_stop "$FENCE" overwrite-prd one-new 7 "could-not-measure cause=unexpected-line" 9 "${_ow[@]}"
+expect_ok "OW.other-project: new prd writes of another project do not count (AN-6)" chk_stop "$FENCE" overwrite-prd other-project 7 "could-not-measure cause=unexpected-line" 9 "${_ow[@]}"
+
 echo "--- F4: one subcommand, one hold ---"
-_census_disable="$(for w in "${CENSUS[@]}"; do render gh workflow disable "$w"; echo; done)"
+_census_disable="$(for w in "${CENSUS[@]}"; do render gh workflow disable -R jikig-ai/soleur "$w"; echo; done)"
 chk_happy "$FENCE" copy >/dev/null || true
 assert_eq "$_census_disable" "$(grep '^gh workflow disable' "$RUN/log" || true)" "F4.copy: disables exactly the nine CENSUS workflows, drift included"
 chk_happy "$FENCE" enable-staged >/dev/null || true
@@ -732,12 +838,21 @@ expect_ok "F6.copy.shape: a 7-character prefix is refused" chk_usage "$FENCE" co
 expect_ok "F6.copy.d5: equal old and new prefixes are refused" chk_usage "$FENCE" copy "$OLD_TFS" "$OLD_TFS"
 expect_ok "F6.probe-revoked.equal: equal prefixes are refused" chk_usage "$FENCE" probe-revoked "$OLD_TFS" "$OLD_TFS"
 expect_ok "F6.verify.hex: a 63-character manifest is refused" chk_usage "$FENCE" verify "$OLD_TFS" "$NEW_TFS" "${HEX:0:63}"
-expect_ok "F6.overwrite.argc: overwrite-prd takes no argument" chk_usage "$FENCE" overwrite-prd extra
+expect_ok "F6.overwrite.receipt: overwrite-prd without the verify receipt is refused (UI-2)" chk_usage "$FENCE" overwrite-prd
+expect_ok "F6.overwrite.hex: overwrite-prd with a 63-character manifest is refused" chk_usage "$FENCE" overwrite-prd "$OLD_TFS" "$NEW_TFS" "${HEX:0:63}"
+expect_ok "F6.overwrite.argc: overwrite-prd with an extra argument is refused" chk_usage "$FENCE" overwrite-prd "$OLD_TFS" "$NEW_TFS" "$HEX" extra
+expect_ok "F6.overwrite.equal: overwrite-prd with equal prefixes is refused" chk_usage "$FENCE" overwrite-prd "$OLD_TFS" "$OLD_TFS" "$HEX"
 expect_ok "F6.probe-cross.argc: eight receipts are refused" chk_usage "$FENCE" probe-cross "$NEW_TFS" "$NEW_TIA" "${RECEIPTS[@]:0:8}"
 expect_ok "F6.probe-cross.dup: a repeated index is refused" chk_usage "$FENCE" probe-cross "$NEW_TFS" "$NEW_TIA" "${RECEIPTS[@]:0:8}" "${RECEIPTS[0]}"
 expect_ok "F6.probe-cross.shape: a malformed receipt is refused" chk_usage "$FENCE" probe-cross "$NEW_TFS" "$NEW_TIA" "${RECEIPTS[@]:0:8}" "9:nothex:1:x"
+expect_ok "F6.probe-cross.range: a receipt for index 10 (above SHARED_COUNT) is refused" chk_usage "$FENCE" probe-cross "$NEW_TFS" "$NEW_TIA" "${RECEIPTS[@]:0:8}" "1${RECEIPTS[0]}"
 expect_ok "F6.teardown.argc: teardown-config takes no argument" chk_usage "$FENCE" teardown-config extra
-expect_ok "F6.enable-staged.argc: enable-staged takes no argument" chk_usage "$FENCE" enable-staged extra
+expect_ok "F6.enable-staged.receipt: enable-staged without the verify receipt is refused (UI-2)" chk_usage "$FENCE" enable-staged
+expect_ok "F6.enable-staged.word: enable-staged with a word other than rollback is refused" chk_usage "$FENCE" enable-staged extra
+expect_ok "F6.enable-staged.argc: enable-staged with two arguments is refused" chk_usage "$FENCE" enable-staged "$HEX" rollback
+fence_run "$FENCE" enable-staged "" -- enable-staged rollback
+check "$( [[ "$RC" == 0 && "$(grep -c '^gh workflow enable' "$RUN/log")" == 8 && ! -s "$RUN/refusals" ]] && echo 0 || echo 1)" \
+  "F6.enable-staged.rollback: the Rollback common ending takes the word rollback and enables the eight"
 fence_run "$FENCE" none "" -- --help
 check "$( [[ "$RC" == 0 && ! -s "$RUN/log" ]] && echo 0 || echo 1)" "F6.help: --help exits 0 and runs nothing"
 
@@ -761,7 +876,7 @@ assert_eq " -- $(render "${WRAP[@]}") key-prefixes --group shared --reject-key-p
 echo "--- F9: redispatch at main HEAD only (CTO P4-25) ---"
 expect_ok "F9.oldsha: a run whose headSha is not the captured main HEAD stops; the next workflow is not dispatched" chk_redispatch_oldsha "$FENCE"
 chk_happy "$FENCE" redispatch >/dev/null || true
-assert_eq 1 "$(grep -c '^gh workflow run apply-github-infra.yml ' "$RUN/log" || true)" "F9.dedupe: a workflow named twice is dispatched once"
+assert_eq 1 "$(grep -c '^gh workflow run -R jikig-ai/soleur apply-github-infra.yml ' "$RUN/log" || true)" "F9.dedupe: a workflow named twice is dispatched once"
 _bad_disp="$(grep '^gh workflow run ' "$RUN/log" | grep -cvE ' --ref main ' || true)"
 assert_eq 0 "$_bad_disp" "F9.ref: every dispatch is --ref main"
 assert_eq 0 "$(grep '^gh workflow run ' "$RUN/log" | grep -cE '[0-9a-f]{40}' || true)" "F9.nosha: no dispatch names a sha"
@@ -776,9 +891,81 @@ for w in cf-lb-overlay.yml inngest-provision-rehearsal.yml git-data-rung2-rehear
   expect_ok "F9.dispatch-only.$w: never re-dispatched" chk_usage "$FENCE" redispatch "$w"
 done
 fence_run "$FENCE" redispatch late -- redispatch apply-github-infra.yml
-check "$( [[ "$RC" == 0 && -s "$RUN/sleeps" && "$(grep -c '^gh run list' "$RUN/log")" == 2 ]] && echo 0 || echo 1)" \
-  "F9.poll: a run not yet listed is polled for, then accepted at main HEAD"
+check "$( [[ "$RC" == 0 && -s "$RUN/sleeps" && "$(grep -c '^gh run list' "$RUN/log")" == 3 ]] && echo 0 || echo 1)" \
+  "F9.poll: a run not yet listed is polled for, then accepted at main HEAD (baseline read, then two polls)"
+# Q2: the run is chosen by id above the pre-dispatch baseline, never by GitHub's clock against ours.
+fence_run "$FENCE" redispatch skew -- redispatch apply-github-infra.yml
+check "$( [[ "$RC" == 0 && "$OUT" == *"redispatched workflow=apply-github-infra.yml run_id=4242 head_sha=$HEAD_SHA"* ]] && echo 0 || echo 1)" \
+  "F9.skew: a new run GitHub stamps before the local dispatch time is still accepted (local clock ahead)"
+expect_ok "F9.noid: a pre-existing run stamped after the local clock is never accepted (local clock behind); no-run" \
+  chk_stop "$FENCE" redispatch noid 5 no-run 28 apply-github-infra.yml
+assert_eq 0 "$(grep -c '^redispatched' "$RUN/out" || true)" "F9.noid.noreceipt: no redispatch receipt for the old run"
 
+
+echo "--- AN4: toggles are idempotent across a re-run ---"
+fence_run "$FENCE" copy "pre-disabled:apply-github-infra.yml" -- copy "$OLD_TFS" "$NEW_TFS"
+check "$( [[ "$RC" == 0 && ! -s "$RUN/refusals" && "$(grep -c '^gh workflow disable' "$RUN/log")" == 8 ]] && echo 0 || echo 1)" \
+  "AN4.copy.one: a workflow already disabled is skipped, the other eight are disabled, the copy runs on"
+assert_eq "toggle workflow=apply-github-infra.yml already=disabled_manually" "$(grep '^toggle ' "$RUN/out" || true)" \
+  "AN4.copy.one.line: the skip is logged as toggle workflow=<w> already=<state>"
+_all_pre=""; for w in "${CENSUS[@]}"; do _all_pre+="pre-disabled:$w "; done
+fence_run "$FENCE" copy "$_all_pre" -- copy "$OLD_TFS" "$NEW_TFS"
+check "$( [[ "$RC" == 0 && ! -s "$RUN/refusals" && "$(grep -c '^gh workflow disable' "$RUN/log" || true)" == 0 && "$(grep -c '^toggle .* already=disabled_manually$' "$RUN/out")" == 9 ]] && echo 0 || echo 1)" \
+  "AN4.copy.rerun: copy re-run after the re-gate stop (all nine disabled) skips every disable and completes"
+fence_run "$FENCE" enable-staged "pre-active:apply-web-platform-infra.yml" -- enable-staged "$HEX"
+check "$( [[ "$RC" == 0 && ! -s "$RUN/refusals" && "$(grep -c '^gh workflow enable' "$RUN/log")" == 7 && "$OUT" == *"toggle workflow=apply-web-platform-infra.yml already=active"* ]] && echo 0 || echo 1)" \
+  "AN4.enable.rerun: enable-staged re-run after a partial run skips the already-active workflow and completes"
+# Stub fidelity: without the skip, the stub (like gh) fails the disable of an already-disabled workflow.
+_mk_ok=0
+if make_mutant noskip 'if [[ "$PRINT" != 1 ]] && wf_at_target "$verb"; then' 'if false; then'; then _mk_ok=1; fi
+check "$( [[ "$_mk_ok" == 1 ]] && chk_stop "$MUT" copy "pre-disabled:apply-github-infra.yml" 18 "exit rc=1" 18 >/dev/null && echo 0 || echo 1)" \
+  "AN4.stub: without the skip, the re-run stops at the already-disabled workflow with exit rc=1 (the stub models gh)"
+
+echo "--- S6: every gh call names the repository ---"
+_gh_sites="$(sed -E 's/(^|[[:space:]])#.*$//' "$FENCE" | grep -oE '(^|[[:space:](])gh [a-z]+[^|;)]*' | sed -E 's/^[[:space:](]//' || true)"
+_gh_n=0; _gh_bad=0
+while IFS= read -r _s; do
+  [[ -n "$_s" ]] || continue
+  _gh_n=$((_gh_n + 1))
+  # shellcheck disable=SC2016  # the source text is matched literally, $REPO_SLUG unexpanded
+  if [[ "$_s" == *' -R "$REPO_SLUG" '* || "$_s" == 'gh api --hostname github.com "repos/$REPO_SLUG/'* ]]; then continue; fi
+  echo "    gh call without -R: $_s"; _gh_bad=$((_gh_bad + 1))
+done <<<"$_gh_sites"
+check "$( [[ "$_gh_n" -ge 7 && "$_gh_bad" == 0 ]] && echo 0 || echo 1)" \
+  "S6.source: every gh call site (comments stripped) passes -R \"\$REPO_SLUG\" or is gh api --hostname github.com repos/\$REPO_SLUG/ ($_gh_n sites, $_gh_bad bad)"
+_gh_rt_bad=0
+for sub in copy enable-staged redispatch; do
+  mapfile -t _a < <(args_for "$sub")
+  fence_run "$FENCE" "$sub" "" env:GH_REPO=evil-org/evil env:GH_HOST=evil.example.invalid -- "$sub" "${_a[@]}"
+  [[ "$RC" == 0 && ! -s "$RUN/refusals" ]] || _gh_rt_bad=$((_gh_rt_bad + 1))
+  _gh_rt_bad=$((_gh_rt_bad + $(grep '^gh ' "$RUN/log" | grep -cvE '^gh ([a-z]+ [a-z]+ -R jikig-ai/soleur |api --hostname github\.com repos/jikig-ai/soleur/)' || true)))
+done
+assert_eq 0 "$_gh_rt_bad" "S6.argv: with GH_REPO and GH_HOST set, every recorded gh argv names jikig-ai/soleur on github.com"
+
+echo "--- PERF2: a hung command stops with reason=timeout ---"
+_mk_ok=0
+if make_mutant shorttimeout 'readonly STEP_TIMEOUT=120' 'readonly STEP_TIMEOUT=2'; then _mk_ok=1; fi
+_t0=$SECONDS
+check "$( [[ "$_mk_ok" == 1 ]] && chk_stop "$MUT" copy "hang:apply-web-platform-infra.yml" 1 timeout 1 >/dev/null && echo 0 || echo 1)" \
+  "PERF2.hang: a gh that hangs (real /usr/bin/sleep 20) at step 1 stops with reason=timeout under a 2 s step deadline"
+check "$( (( SECONDS - _t0 < 15 )) && echo 0 || echo 1)" "PERF2.hang.bounded: the stop came within the deadline plus the kill grace, not after the hang"
+assert_eq 0 "$(grep -c 'workflow disable' "$RUN/log" || true)" "PERF2.hang.nolater: nothing ran after the timed-out step"
+
+echo "--- Q1: the shared-group size is one constant, equal to the wrapper's copy set ---"
+_sc_fence="$(sed -n 's/^readonly SHARED_COUNT=\([0-9][0-9]*\)$/\1/p' "$FENCE")"
+_sc_wrap="$(awk '/^readonly -a SHARED_COPY_KEYS=\(/{on=1; next} on && /^\)/{exit} on && /^[[:space:]]*"[^"]+"[[:space:]]*$/{n++} END{print n+0}' "$REPO_ROOT/scripts/r2-state-move.sh")"
+check "$( [[ "$_sc_wrap" -ge 1 && "$_sc_fence" == "$_sc_wrap" ]] && echo 0 || echo 1)" \
+  "Q1.count: SHARED_COUNT in the fence ($_sc_fence) equals the length of SHARED_COPY_KEYS in scripts/r2-state-move.sh ($_sc_wrap)"
+assert_eq 0 "$(sed -E 's/(^|[[:space:]])#.*$//' "$FENCE" | grep -cE '\$# == 11|\[1-9\]\)|for n in 1 2 3|count=9\\ ' || true)" \
+  "Q1.literal: no hard-coded nine left in the fence's code (arity, receipt index, loop, copied count)"
+
+echo "--- Q5: the bash floor ---"
+assert_eq 1 "$(grep -cxF 'if ((BASH_VERSINFO[0] < 5)); then' "$FENCE" || true)" "Q5.source: the fence carries the wrapper's bash >= 5.0 floor check"
+_mk_ok=0
+if make_mutant oldbash 'if ((BASH_VERSINFO[0] < 5)); then' 'if ((BASH_VERSINFO[0] < 99)); then'; then _mk_ok=1; fi
+fence_run "$MUT" copy "" -- copy "$OLD_TFS" "$NEW_TFS"
+check "$( [[ "$_mk_ok" == 1 && "$RC" == 78 && ! -s "$RUN/log" && "$ERR" == *"needs bash >= 5.0"* ]] && echo 0 || echo 1)" \
+  "Q5.refuse: under a bash below the floor the fence refuses by name, exit 78, zero calls"
 echo "--- FH2: a fake that records nothing must RED ---"
 _fh2() {
   local -a a=(); mapfile -t a < <(args_for copy)
@@ -842,8 +1029,15 @@ mut_caught() { # <name> <check-fn> <check args...>
 _mk() { MUT=""; make_mutant "$@" || MUT="$SUITE_ROOT/mut/absent"; }
 _mk print 'if [[ "$PRINT" == 1 ]]; then' 'if [[ "$PRINT" == 2 ]]; then'
 mut_caught print chk_print_none "$MUT" copy
-_mk unexpected 'accept_line "$chk" "$line" || stop_unexpected' 'accept_line "$chk" "$line" || true ||'
-mut_caught unexpected chk_stop "$MUT" copy canary 34 unexpected-line 34
+_mk unexpected 'if accept_line "$chk" "$line"; then' 'if accept_line "$chk" "$line" || true; then'
+mut_caught unexpected chk_stop "$MUT" copy canary 43 unexpected-line 43
+_mk repo 'step "$verb" toggle 0 -- gh workflow "$verb" -R "$REPO_SLUG" "$w"' 'step "$verb" toggle 0 -- gh workflow "$verb" "$w"'
+mut_caught repo chk_happy "$MUT" copy
+_mk verdict 'verdict="$(wrapper_verdict "$chk" "$line")" ||' 'false ||'
+mut_caught verdict chk_stop "$MUT" probe-revoked clock 1 "wrapper-error-clock wrapper_rc=2" 1
+_mk verifygate '  verify_step "$1" "$2" "$3"
+  step activity_base' '  step activity_base'
+mut_caught verifygate chk_stop "$MUT" overwrite-prd verify-differ 1 "wrapper-differ wrapper_rc=1" 1 "$OLD_TFS" "$NEW_TFS" "$HEX"
 _mk env 'WRAP=(/usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh)' \
   'WRAP=(/usr/bin/bash scripts/r2-state-move.sh)'
 mut_caught env chk_env_prefix "$MUT"
@@ -861,6 +1055,32 @@ _mk span 'sub_overwrite_prd() {' 'sub_overwrite_prd() {
   step enable toggle 0 -- gh workflow enable apply-github-infra.yml'
 mut_caught span chk_happy "$MUT" overwrite-prd
 
+echo "--- TD2: the fake wrapper speaks only the real wrapper's say formats ---"
+# Every say body the fake wrapper printed in this run (all scenarios above, the say log) must be
+# producible by a `say "..."` / `die "..."` format of the real scripts/r2-state-move.sh: a format's
+# $IDX is ` index=<n>` or nothing, any other expansion is one non-space token, the rest is literal.
+_real_wrapper="$REPO_ROOT/scripts/r2-state-move.sh"
+fmt_re() {
+  printf '%s' "$1" | sed -E -e 's/\$IDX/\x01/g' -e 's/\$\(\([^)]*\)\)/\x02/g' -e 's/\$\{[^}]*\}/\x02/g' \
+    -e 's/\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9]/\x02/g' -e 's/[.*^$+?(){}|]/\\&/g' -e 's/\[/\\[/g' -e 's/\]/\\]/g' \
+    -e 's/\x01/( index=[0-9]+)?/g' -e 's/\x02/[^ ]*/g'
+}
+_fmt_res=()
+while IFS= read -r _fmt; do
+  [[ -n "$_fmt" && "$_fmt" != '$@' ]] || continue
+  _fmt_res+=("^$(fmt_re "$_fmt")\$")
+done < <(grep -oE '(^|[^a-z_])(say|die) "[^"]*"' "$_real_wrapper" | sed -E 's/^.*(say|die) "(.*)"$/\2/' | sort -u)
+say_known() { local b="$1" r; for r in "${_fmt_res[@]}"; do [[ "$b" =~ $r ]] && return 0; done; return 1; }
+assert_eq "0 1" "$(tv say_known 'listing ok side=legacy count=10') $(tv say_known 'copied index=1 bogus=1')" \
+  "TD2.instrument: a real format matches and a made-up body does not"
+_bodies=0; _unknown=0
+while IFS= read -r _b; do
+  _bodies=$((_bodies + 1))
+  say_known "$_b" || { echo "    no real format produces: $_b"; _unknown=$((_unknown + 1)); }
+done < <(sort -u "$SAYLOG")
+check "$( [[ "${#_fmt_res[@]}" -ge 60 && "$_bodies" -ge 25 && "$_unknown" == 0 ]] && echo 0 || echo 1)" \
+  "TD2.parity: each of the fake's $_bodies distinct say bodies matches one of the real wrapper's ${#_fmt_res[@]} formats ($_unknown unmatched)"
+
 # --- FH4: floor --------------------------------------------------------------------------------
 # The assertion-count floor first: the literal bound and the counter sum sit on the simple-assignment
 # lines directly above the `if`, so the vacuity meta-guard (scripts/guard-vacuity-floor.test.sh) can
@@ -868,7 +1088,7 @@ mut_caught span chk_happy "$MUT" overwrite-prd
 # FH4 assertion below, so its bound is print_results' N minus that one row.
 # shellcheck disable=SC2031  # the real counters; only the I.6 probe ran in a subshell
 _fh4_ran=$((PASS + FAIL))
-R2P4F_FLOOR_MIN=152
+R2P4F_FLOOR_MIN=198
 if ((_fh4_ran < R2P4F_FLOOR_MIN)); then
   printf 'FH4: %d assertions ran, floor is %d\n' "$_fh4_ran" "$R2P4F_FLOOR_MIN"
   exit 1
@@ -884,4 +1104,4 @@ if [[ "$_floor_lines" == 1 && "$_bare_lines" == 0 && -n "$_floor_val" ]] && ((_f
 fi
 assert_eq 1 "$_floor_ok" "FH4: one print_results <N> with N > $R2P4F_FLOOR_MIN, no bare call (floored=$_floor_lines bare=$_bare_lines N=${_floor_val:-none})"
 
-print_results 153
+print_results 199

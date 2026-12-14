@@ -45,6 +45,15 @@ if [[ -n "${BASH_XTRACEFD+x}" ]]; then
   # shellcheck disable=SC2317  # the expansion after exit 78 runs only if an imported function shadows exit (R-8)
   : "${!:?refusal bypassed}"
 fi
+# The bash floor: date_check reads EPOCHSECONDS (5.0) and stream_read waits on process-substitution
+# pids (4.4). Below 5 the run would stop on an opaque "unbound variable", so it refuses by name here,
+# before any of those constructs runs. BASH_VERSINFO is readonly, so no environment entry can raise it.
+if ((BASH_VERSINFO[0] < 5)); then
+  printf '[FATAL] refusing to run under bash %s: this script needs bash >= 5.0 (EPOCHSECONDS, wait on a process-substitution pid)\n' "${BASH_VERSION:-unknown}" >&2
+  exit 78
+  # shellcheck disable=SC2317  # the expansion after exit 78 runs only if an imported function shadows exit (R-8)
+  : "${!:?refusal bypassed}"
+fi
 ulimit -c 0
 export TZ=UTC0
 
@@ -73,13 +82,14 @@ readonly -a SHARED_COPY_KEYS=(
 )
 # One validator pin per index, same order: populated TYPE.NAME, a resource with no count or for_each in
 # that root's .tf files, which the state must hold as exactly one instance; or empty, resources == [].
+# No two indices share a populated pin, so a body swap between any two indices is refused.
 # Pinned before P2 measures them; the P2 re-pin is a reviewed branch commit. The comment names the file.
 readonly -a SHARED_VALIDATORS=(
   "populated hcloud_network.private"                            # 1 apps/web-platform/infra/network.tf
   "populated sentry_cron_monitor.scheduled_terraform_drift"     # 2 apps/web-platform/infra/sentry/cron-monitors.tf
   "populated cloudflare_load_balancer_monitor.lb_staging"       # 3 apps/web-platform/infra/lb-staging/lb-staging.tf
-  "populated hcloud_firewall.rehearsal"                         # 4 apps/web-platform/infra/rung2-rehearsal/rehearsal.tf
-  "populated hcloud_firewall.rehearsal"                         # 5 apps/web-platform/infra/inngest-provision-rehearsal/rehearsal.tf
+  "populated hcloud_volume.rehearsal_luks"                      # 4 apps/web-platform/infra/rung2-rehearsal/rehearsal.tf
+  "populated hcloud_volume.rehearsal_inngest_luks"              # 5 apps/web-platform/infra/inngest-provision-rehearsal/rehearsal.tf
   "populated github_repository_ruleset.ci_required"             # 6 infra/github/ruleset-ci-required.tf
   "populated cloudflare_zone.rundevoo_run"                      # 7 infra/rundevoo-run/zone.tf
   "populated cloudflare_r2_bucket.cla_evidence"                 # 8 apps/cla-evidence/infra/bucket.tf
@@ -288,7 +298,9 @@ verify (step 4) | BRANCH
   doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh verify --group shared --reject-key-prefix <old_tfs_prefix> --expect-key-prefix <new_tfs_prefix> --receipt-manifest <hex>
   -> sha256|lineage|serial equal index=<n> for every index, manifest equal (both sides recompute the
      receipt), listing unchanged side=legacy, listing unchanged side=soleur (copy-set keys only; native
-     keys ignored), verified count=9 manifest=<hex>. No write request. Any differ exits 1.
+     keys ignored), verified count=9 manifest=<hex>. No write request. Any differ exits 1. A Soleur
+     object that reads 404 prints sha256 differ absent side=soleur index=<n> (a measured differ, CTO
+     P4-29; any other read failure still exits 2).
 
 delete-destination | BRANCH (only while it holds both pairs)
   doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh delete-destination --group shared --reject-key-prefix <old_tfs_prefix> --expect-key-prefix <new_tfs_prefix>
@@ -628,13 +640,17 @@ readonly JQ_VALIDATOR='try (
     | "ok \($l) \($s) \($v)"
   end
 ) catch "invalid"'
-# The shared group's generic validator: the same lineage and serial checks, the index pin ($vc any,
-# empty or populated $vt.$vn with exactly one instance and no index_key), the instance count terraform
-# state list would print, and the personal-data count (email-shaped strings in any value or object key
-# whose lowercased domain is not on the allowlist; only the count leaves jq).
+# The shared group's generic validator (CTO P4-4): version 4, a string terraform_version, an array
+# resources and an object outputs (any miss is "invalid", refused reason=state); the same lineage and
+# serial checks; the index pin ($vc any, empty or populated $vt.$vn with exactly one instance and no
+# index_key); the instance count terraform state list would print; and the personal-data count
+# (email-shaped strings in any value or object key whose lowercased domain is not on the allowlist;
+# only the count leaves jq).
 # shellcheck disable=SC2016  # $uuid, $vc, $vt, $vn, $email, $allow and the rest are jq variables
 readonly JQ_SHARED_VALIDATOR='try (
-  if length != 1 or (.[0] | type) != "object" or (.[0].resources | type) != "array" then "invalid"
+  if length != 1 or (.[0] | type) != "object" or (.[0].resources | type) != "array"
+     or .[0].version != 4 or (.[0].terraform_version | type) != "string" or (.[0].outputs | type) != "object"
+  then "invalid"
   else .[0] as $d
     | (if ($d.lineage | type) == "string" and ($d.lineage | test($uuid)) then $d.lineage else "bad" end) as $l
     | (if ($d.serial | type) == "number" and $d.serial >= 0 and $d.serial == ($d.serial | floor) and $d.serial < 1000000000000000
@@ -711,7 +727,8 @@ strip_etag() {
 # read_object <side> <id> <secret> [allow-404]: reads OBJ_KEY; sets O_MD5 O_SHA O_BYTES O_STATE
 # O_LINEAGE O_SERIAL O_VALIDATOR O_ETAG (and, in the shared group, O_INSTANCES O_PII). Anything but a
 # complete 200 with well-shaped hashes exits 2, except that a caller passing allow-404 gets
-# O_STATE=absent back for a clean 404 (delete-destination only; ruling R-4).
+# O_STATE=absent back for a clean 404 (delete-destination, ruling R-4; and shared verify's Soleur
+# read, where a clean 404 is a measured miss, review finding D4).
 # O_STATE is ok, invalid (the validator ran and said it is not a state: jq rc 0, or jq's input parse
 # error rc 5 with no output; jq >= 1.7) or unreadable (any other jq outcome, including rc 2, a usage
 # error, or no state line; rulings R-5, S-2).
@@ -806,14 +823,23 @@ is_key_set() {
 }
 etag_ok() { [[ "$1" =~ ^[0-9a-f]{32}(-[0-9]{1,5})?$ ]]; }
 
-# soleur_only_native: the last (Soleur) listing is untruncated and every key in it is native.
+# soleur_only_native: the last (Soleur) listing is untruncated and every key in it is native or, as
+# for the legacy side, a tenant key: tenant keys are outside this PR (CTO P4-20), so on the Soleur side,
+# where the flipped generators write them, they are never read, written or deleted and are reported by
+# count only (tenant_note), never as an unknown key.
 soleur_only_native() {
   local k
   [[ "$L_TRUNC" == false ]] || return 1
   for k in "${L_KEYS[@]}"; do
     classify_key "$k"
-    [[ "$K_CLASS" == native ]] || return 1
+    [[ "$K_CLASS" == native || "$K_CLASS" == tenant ]] || return 1
   done
+}
+# tenant_note <side>: one count-only line when the last listing holds tenant keys (names never printed).
+tenant_note() {
+  local t
+  t="$(tenant_count)"
+  ((t == 0)) || say "listing ok side=$1 reason=tenant-present count=$t"
 }
 # legacy_exact: the last (legacy) listing is untruncated and is exactly the copy set plus the
 # excluded set.
@@ -1019,7 +1045,10 @@ mode_copy_shared() {
   done
   say "listing ok side=legacy count=${#L_KEYS[@]}"
   # (2) The destination holds no key but native ones (P4-27; replaces KeyCount=0).
+  # A tenant key stops copy-and-prove on either side (CTO P4-20), counted before the other checks.
   list_bucket soleur "$MAIN_ID" "$MAIN_SECRET"
+  tenants="$(tenant_count)"
+  ((tenants == 0)) || die "refused reason=tenant-present side=soleur count=$tenants"
   soleur_only_native || die "refused reason=destination-not-empty"
   say "listing empty side=soleur"
   # (3)-(5) Per index.
@@ -1092,12 +1121,16 @@ mode_verify_shared() {
   local -a s_lines=() l_lines=()
   for ((i = 1; i <= n_copy; i++)); do
     set_index "$i"
-    read_object soleur "$MAIN_ID" "$MAIN_SECRET"
+    # A clean 404 on the Soleur side is a measured miss (a partial copy): it prints the absent index,
+    # every limb differs and the loop goes on, so the run counts every missing index and exits 1. A
+    # transport failure or any other status still stops the run with exit 2 (could not measure).
+    read_object soleur "$MAIN_ID" "$MAIN_SECRET" allow-404
     s_sha="$O_SHA" s_state="$O_STATE" s_lin="$O_LINEAGE" s_ser="$O_SERIAL"
     s_bytes[$OBJ_KEY]="$O_BYTES"
     read_object legacy "$READ_ID" "$READ_SECRET"
     l_bytes[$OBJ_KEY]="$O_BYTES"
-    if [[ "$s_sha" == "$O_SHA" ]]; then say "sha256 equal$IDX"; else say "sha256 differ$IDX"; fails=1; fi
+    if [[ "$s_state" == absent ]]; then say "sha256 differ absent side=soleur$IDX"; fails=1
+    elif [[ "$s_sha" == "$O_SHA" ]]; then say "sha256 equal$IDX"; else say "sha256 differ$IDX"; fails=1; fi
     if [[ "$s_state" == ok && "$O_STATE" == ok && "$s_lin" == "$O_LINEAGE" ]]; then say "lineage equal$IDX"; else say "lineage differ$IDX"; fails=1; fi
     if [[ "$s_state" == ok && "$O_STATE" == ok && "$s_ser" == "$O_SERIAL" ]]; then say "serial equal$IDX"; else say "serial differ$IDX"; fails=1; fi
     s_lines+=("$OBJ_KEY $s_sha $s_ser $s_lin")
@@ -1117,8 +1150,10 @@ mode_verify_shared() {
     if [[ -n "${l_bytes[$k]:-}" && "${l_bytes[$k]}" != "${L_SIZES[i]}" ]]; then ok=0; fi
   done
   if ((ok == 1)); then say "listing unchanged side=legacy"; else say "listing differ side=legacy"; fails=1; fi
-  # Soleur: every copy-set key present at the size read; any other key must be native.
+  # Soleur: every copy-set key present at the size read; any other key must be native or a tenant
+  # key (counted, never read; CTO P4-20).
   list_bucket soleur "$MAIN_ID" "$MAIN_SECRET"
+  tenant_note soleur
   ok=1
   local roots=0
   [[ "$L_TRUNC" == false ]] || ok=0
@@ -1126,7 +1161,7 @@ mode_verify_shared() {
     classify_key "${L_KEYS[i]}"
     case "$K_CLASS" in
       root) roots=$((roots + 1)); [[ "${s_bytes[${L_KEYS[i]}]}" == "${L_SIZES[i]}" ]] || ok=0 ;;
-      native) ;;
+      native | tenant) ;;
       *) ok=0 ;;
     esac
   done
@@ -1218,6 +1253,7 @@ mode_delete_shared() {
   done
   IDX=""
   list_bucket soleur "$MAIN_ID" "$MAIN_SECRET"
+  tenant_note soleur
   if ! soleur_only_native; then
     if ((n == 0)); then die "error reason=destination-not-empty side=soleur"; fi
     die "error reason=delete-incomplete side=soleur"

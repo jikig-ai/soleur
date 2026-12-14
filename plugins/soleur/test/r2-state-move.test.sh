@@ -1449,17 +1449,24 @@ assert_eq "GET:legacy" "$(req_seq)" "state-meta --side legacy: one legacy GET"
 # ==== P4: the shared group (plan §Guard 2 rows G1-G26, H0-H7; CTO P4-27 native rows) =================
 echo "=== P4: --group shared (Guard 2) ==="
 
-# wrapper_array <name> <file>: the quoted elements of a `readonly -a <name>=( ... )` literal, one per
-# line (nothing when the literal is absent). Guard 3 reads the same literals.
-read -r -d '' ARR_PY <<'PY' || true
-import re, sys
-text = open(sys.argv[2], encoding="utf-8").read()
-m = re.search(r"(?m)^[ \t]*(?:readonly[ \t]+-a[ \t]+)?" + re.escape(sys.argv[1]) + r"=\(([^)]*)\)", text)
-if m:
+# ARR_DEF: the one bash-array literal parser. warr_text(text, name) returns the quoted elements of a
+# `readonly -a <name>=( ... )` literal ([] when the literal is absent). wrapper_array (Guard 2) and
+# WIRE_PY (Guard 3) both prepend it, so the two guards cannot disagree about the copy set (PAT-5).
+read -r -d '' ARR_DEF <<'PY' || true
+import re
+def warr_text(text, name):
+    m = re.search(r"(?m)^[ \t]*(?:readonly[ \t]+-a[ \t]+)?" + re.escape(name) + r"=\(([^)]*)\)", text)
+    if not m:
+        return []
     body = "\n".join(line.split("#", 1)[0] for line in m.group(1).split("\n"))
-    sys.stdout.write("".join(v + "\n" for v in re.findall(r'"([^"]*)"', body)))
+    return re.findall(r'"([^"]*)"', body)
 PY
-wrapper_array() { /usr/bin/python3 -I -c "$ARR_PY" "$1" "$2"; }
+# wrapper_array <name> <file>: those elements, one per line (nothing when the literal is absent).
+read -r -d '' ARR_PY <<'PY' || true
+import sys
+sys.stdout.write("".join(v + "\n" for v in warr_text(open(sys.argv[2], encoding="utf-8").read(), sys.argv[1])))
+PY
+wrapper_array() { /usr/bin/python3 -I -c "$ARR_DEF"$'\n'"$ARR_PY" "$1" "$2"; }
 json_arr() { if (($#)); then printf '%s\n' "$@" | jq -R . | jq -sc .; else printf '[]'; fi; }
 
 mapfile -t W_COPY < <(wrapper_array SHARED_COPY_KEYS "$WRAPPER")
@@ -1474,6 +1481,11 @@ assert_eq 9 "${#W_VALID[@]}" "P4: one validator pin per index (got ${#W_VALID[@]
 bad_pins=""
 for v in "${W_VALID[@]}"; do [[ "$v" =~ ^(populated\ [a-z0-9_]+\.[a-z0-9_]+|empty)$ ]] || bad_pins+=" [$v]"; done
 assert_eq "" "$bad_pins" "P4: every pin is 'populated <type>.<name>' or 'empty'"
+dup_pins="$(printf '%s\n' "${W_VALID[@]}" | grep -v '^empty$' | LC_ALL=C sort | uniq -d | tr '\n' ' ')"
+assert_eq "" "$dup_pins" "TD4: no two indices share a populated pin, so a body swap between them cannot validate"
+arr_needle='(?:readonly[ \t]+-a[ \t]+)?" + re.esc''ape('  # split so this line is not a match
+n_arr_parsers="$(grep -cF "$arr_needle" "${BASH_SOURCE[0]}" || true)"
+assert_eq 1 "$n_arr_parsers" "PAT-5: the suite carries one bash-array literal parser (ARR_DEF), shared by Guard 2 and Guard 3"
 
 # --- shared fixtures: one synthesized state per index, built to that index's pin ------------------
 SFIX="$FIX/shared"
@@ -1722,6 +1734,20 @@ s_copy_case "G12-copy-two" "{\"overrides\": {\"LIST:legacy\": [{\"extra_keys\": 
 # A tenant key wins over a truncated listing: the count is reported before anything else.
 s_copy_case "G12-copy-truncated" "{\"overrides\": {\"LIST:legacy\": [{\"truncated\": true, \"extra_keys\": [\"tenants/$TENANT_CANARY/x\"]}]}}" "refused reason=tenant-present count=1"
 assert_eq 0 "$(req_count '.side == "soleur"')" "G12: a tenant refusal precedes even the Soleur listing"
+# P4-20 on the Soleur side: a tenant key there stops copy-and-prove by count, before the native check.
+s_copy_case "G12-copy-soleur-tenant" "{\"overrides\": {\"LIST:soleur\": [{\"extra_keys\": [\"tenants/$TENANT_CANARY/cloudflare.tfstate\"]}]}}" "refused reason=tenant-present side=soleur count=1"
+# TD6: a legacy listing that repeats a copy key (index 1 twice, index 9 missing) has the right count
+# and only root and excluded keys, so only legacy_exact's duplicate-key check refuses it.
+dup_listing_xml() {
+  local i x="" k
+  for i in 1 2 3 4 5 6 7 8 1; do
+    k="$(s_key "$i")"
+    x+="<Contents><Key>$k</Key><LastModified>2026-12-13T00:00:00.000Z</LastModified><ETag>&quot;${S_MD5[i]}&quot;</ETag><Size>${S_BYTES[i]}</Size></Contents>"
+  done
+  x+="<Contents><Key>${S_EXCL[0]}</Key><LastModified>2026-12-13T00:00:00.000Z</LastModified><ETag>&quot;$S_EXCL_MD5&quot;</ETag><Size>$S_EXCL_BYTES</Size></Contents>"
+  printf '%s' "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>soleur-terraform-state</Name><KeyCount>10</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>$x</ListBucketResult>"
+}
+s_copy_case "TD6-dup-key" "$(jq -cn --arg raw "$(dup_listing_xml)" '{overrides: {"LIST:legacy": [{raw: $raw}]}}')" "refused reason=legacy-listing"
 
 # ---- G7, G8, G15: mid-loop failures; the loop stops at the first and sends no further PUT ---------
 echo "--- G7, G8, G15: mid-loop failures ---"
@@ -1747,6 +1773,40 @@ run_s branch "${s_copy_args[@]}"
 assert_eq 2 "$W_RC" "G15: an empty state where populated is pinned exits 2"
 assert_out "refused reason=validator index=3" "G15: prints refused reason=validator index=3"
 assert_eq 2 "$(req_count '.kind == "PUT"')" "G15: exactly 2 PUTs (index 1 and 2)"
+
+# ---- P4-4: each conjunct of the generic check and of the pin has a far-side fixture ----------------
+# s_val_case <label> <jq filter on index 1's state> <expected line>: index 1 carries the variant; the
+# run refuses at index 1 before any PUT.
+s_val_case() {
+  make_sstate "$SFIX/1-$1.json" "${S_SER[1]}" "${S_LINS[1]}" "${S_PIN[1]}" "$2"
+  new_run_s "P4-4-$1" copy-and-prove
+  seed_legacy_full
+  seed_s legacy "$(s_key 1)" "$SFIX/1-$1.json"
+  run_s branch "${s_copy_args[@]}"
+  assert_eq 2 "$W_RC" "P4-4 $1: rc 2"
+  assert_out "$3" "P4-4 $1: prints '$3'"
+  assert_eq 0 "$(req_count '.kind == "PUT"')" "P4-4 $1: zero PUTs"
+}
+echo "--- P4-4: the generic check and the pin, one conjunct per row ---"
+s_val_case "version3" '.version = 3' "refused reason=state index=1"
+s_val_case "version-string" '.version = "4"' "refused reason=state index=1"
+s_val_case "no-tfversion" 'del(.terraform_version)' "refused reason=state index=1"
+s_val_case "tfversion-number" '.terraform_version = 1' "refused reason=state index=1"
+s_val_case "no-outputs" 'del(.outputs)' "refused reason=state index=1"
+s_val_case "outputs-array" '.outputs = []' "refused reason=state index=1"
+s_val_case "vname" '.resources[0].name = "other"' "refused reason=validator index=1"
+s_val_case "vmodule" '.resources[0].module = "module.x"' "refused reason=validator index=1"
+s_val_case "vmode" '.resources[0].mode = "data"' "refused reason=validator index=1"
+s_val_case "vindex" '.resources[0].instances[0].index_key = 0' "refused reason=validator index=1"
+s_val_case "vtwo" '.resources[0].instances += [.resources[0].instances[0]]' "refused reason=validator index=1"
+# TD4: a body swap between indices 4 and 5 is refused at index 4, after indices 1-3 copied.
+new_run_s "TD4-swap45" copy-and-prove
+seed_legacy_full
+seed_s legacy "$(s_key 4)" "$SFIX/5.json"; seed_s legacy "$(s_key 5)" "$SFIX/4.json"
+run_s branch "${s_copy_args[@]}"
+assert_eq 2 "$W_RC" "TD4: indices 4 and 5 swapped exits 2"
+assert_out "refused reason=validator index=4" "TD4: prints refused reason=validator index=4"
+assert_eq 3 "$(req_count '.kind == "PUT"')" "TD4: exactly 3 PUTs (index 1-3); the swapped bodies are never copied"
 
 # ---- G10, G24: verify --receipt-manifest ----------------------------------------------------------
 s_verify_expected() {
@@ -1792,6 +1852,43 @@ seed_legacy_full; seed_copy soleur
 run_s branch "${s_verify_args[@]}"
 assert_eq 1 "$W_RC" "verify-s: a tenant key appearing on the legacy side exits 1"
 assert_out "listing differ side=legacy" "verify-s: prints listing differ side=legacy"
+# D3: a tenant key on the Soleur side (written there by the flipped generators) is outside this PR
+# (P4-20): counted, never read, and not a listing difference.
+new_run_s "verify-s-soleur-tenant" verify "{\"overrides\": {\"LIST:soleur\": [{\"extra_keys\": [\"tenants/$TENANT_CANARY/cloudflare.tfstate\"]}]}}"
+seed_legacy_full; seed_copy soleur
+run_s branch "${s_verify_args[@]}"
+assert_eq 0 "$W_RC" "D3 verify: a tenant key on the Soleur side still verifies (rc 0)"
+assert_eq "$(s_verify_expected | sed 's/^listing unchanged side=soleur$/listing ok side=soleur reason=tenant-present count=1\n&/')" "$W_OUT" "D3 verify: exact output, the tenant key reported by count before listing unchanged side=soleur"
+assert_eq 0 "$(req_count '.key != null and (.key | startswith("tenants/"))')" "D3 verify: no request names a tenant key"
+# D4: a partial copy (index 1-4 on the Soleur side) is a measured difference: every missing index is
+# named, the loop reads all nine, and the run exits 1, not 2.
+new_run_s "D4-verify-partial" verify
+seed_legacy_full
+for i in 1 2 3 4; do seed_s soleur "$(s_key "$i")" "$SFIX/$i.json"; done
+run_s branch "${s_verify_args[@]}"
+assert_eq 1 "$W_RC" "D4: verify on a partial copy exits 1 (measured differ, not the could-not-measure class)"
+assert_out "sha256 equal index=4" "D4: index 4 is equal"
+for i in 5 6 7 8 9; do
+  assert_out "sha256 differ absent side=soleur index=$i" "D4: index $i is reported absent on the Soleur side"
+  assert_out "lineage differ index=$i" "D4: index $i lineage differs"
+done
+assert_out "listing differ side=soleur" "D4: the Soleur listing differs"
+assert_eq 9 "$(req_count '.kind == "GET" and .side == "soleur"')" "D4: all nine Soleur objects were read"
+assert_eq "" "$(grep -E '^error ' <<<"$W_OUT" || true)" "D4: no error line"
+assert_not_out "verified count=9 manifest=$S_MANIFEST" "D4: no verified line"
+# D4, far side: a transport failure or any other status on a Soleur read still could not measure.
+new_run_s "D4-verify-transport" verify "{\"overrides\": {\"GET:soleur:$(s_key 5)\": [{\"die_mid\": true}]}}"
+seed_legacy_full; seed_copy soleur
+run_s branch "${s_verify_args[@]}"
+assert_eq 2 "$W_RC" "D4: a mid-stream transport failure on a Soleur read exits 2"
+assert_out "error code=200 reason=transfer side=soleur index=5" "D4: prints the transfer error for index 5"
+assert_not_out "sha256 differ absent side=soleur index=5" "D4: a transport failure is never reported as absent"
+new_run_s "D4-verify-500" verify "{\"overrides\": {\"GET:soleur:$(s_key 5)\": [{\"status\": 500}]}}"
+seed_legacy_full; seed_copy soleur
+run_s branch "${s_verify_args[@]}"
+assert_eq 2 "$W_RC" "D4: a 500 on a Soleur read exits 2"
+assert_eq 1 "$(grep -cE '^error code=500( reason=transfer)? side=soleur index=5$' <<<"$W_OUT" || true)" "D4: prints one error code=500 line for index 5"
+assert_not_out "sha256 differ absent side=soleur index=5" "D4: a 500 is never reported as absent"
 
 # ---- G16: state-meta --object <n> -----------------------------------------------------------------
 echo "--- G16: state-meta --object ---"
@@ -1879,6 +1976,17 @@ run_s branch "${s_delete_args[@]}"
 assert_eq 2 "$W_RC" "delete-s: an unknown key left on the Soleur side exits 2 after the copy-set deletes"
 assert_out "error reason=delete-incomplete side=soleur" "delete-s: prints error reason=delete-incomplete side=soleur"
 assert_eq 0 "$(req_count '.kind == "DELETE" and .key == "web-platform/other/terraform.tfstate"')" "delete-s: no DELETE for a key outside the copy set"
+# D3: a tenant key on the Soleur side does not turn a finished rollback into delete-incomplete; it is
+# reported by count and never read or deleted (P4-20).
+new_run_s "D3-delete-tenant" delete-destination "{\"overrides\": {\"LIST:soleur\": [{\"extra_keys\": [\"tenants/$TENANT_CANARY/cloudflare.tfstate\"]}]}}"
+seed_legacy_full; seed_copy soleur
+run_s branch "${s_delete_args[@]}"
+assert_eq 0 "$W_RC" "D3 delete: all nine deleted with a tenant key left on the Soleur side exits 0"
+exp="$S_LOADED_NEW"
+for i in $(seq 1 9); do exp+=$'\n'"delete-allowed index=$i reason=equal-sha256"$'\n'"deleted index=$i"; done
+exp+=$'\n'"listing ok side=soleur reason=tenant-present count=1"$'\n'"listing empty side=soleur"$'\n'"deleted count=9"
+assert_eq "$exp" "$W_OUT" "D3 delete: exact output, the tenant key reported by count, no delete-incomplete"
+assert_eq 0 "$(req_count '.key != null and (.key | startswith("tenants/"))')" "D3 delete: no request names a tenant key"
 
 # ---- inventory (G3, G4, G5, G12, G15, G22, G25, P4-27) --------------------------------------------
 s_inv_line() { printf 'inventory index=%s key_class=root bytes=%s etag=%s serial=%s lineage=%s instances=%s' "$1" "${S_BYTES[$1]}" "${S_MD5[$1]}" "${S_SER[$1]}" "${S_LINS[$1]}" "${S_INST[$1]}"; }
@@ -2165,8 +2273,29 @@ n_exit_all="$(grep -vE '^[[:space:]]*#' "$WRAPPER" | grep -cE '(^|[;[:space:]])e
 n_guard="$(grep -cF ': "${!:?refusal bypassed}"' "$WRAPPER" || true)"
 assert_eq 0 "$(tv "$n_exit_all" -ge 5)" "R-8: the wrapper has its five exit 78 refusals (got $n_exit_all)"
 assert_eq "$n_exit_all" "$n_guard" "R-8: every exit 78 is followed by the \${!:?} guard"
-assert_eq 1 "$(grep -cE 'read_object .* allow-404$' "$WRAPPER" || true)" "R-4: exactly one read passes allow-404"
-assert_eq 1 "$(grep -cF 'read_object soleur "$MAIN_ID" "$MAIN_SECRET" allow-404' "$WRAPPER" || true)" "R-4: the one allow-404 read is delete-destination's Soleur read"
+assert_eq 2 "$(grep -cE 'read_object .* allow-404$' "$WRAPPER" || true)" "R-4: exactly two reads pass allow-404"
+assert_eq 2 "$(grep -cF 'read_object soleur "$MAIN_ID" "$MAIN_SECRET" allow-404' "$WRAPPER" || true)" "R-4: both allow-404 reads are Soleur-side reads"
+a404_fns="$(awk '/^[a-z_]+\(\) \{/ { fn = $1; sub(/\(\)/, "", fn) } /read_object .* allow-404$/ { print fn }' "$WRAPPER" | LC_ALL=C sort | tr '\n' ' ')"
+assert_eq "delete_decide mode_verify_shared " "$a404_fns" "R-4/D4: the allow-404 reads are delete-destination's decision read and shared verify's Soleur read"
+# Q5: the bash floor refuses by name before any bash-5 construct runs.
+floor_line="$(grep -nF 'if ((BASH_VERSINFO[0] < 5)); then' "$WRAPPER" | cut -d: -f1)"
+first_ps="$(grep -nE '(<|>)\(' "$WRAPPER" | grep -vE '^[0-9]+:[[:space:]]*#' | head -1 | cut -d: -f1)"
+assert_eq 0 "$(tv -n "$floor_line" -a "$(printf '%s\n' "$floor_line" | wc -l)" -eq 1)" "Q5: the wrapper carries one bash >= 5 floor check"
+assert_eq 0 "$(tv "${floor_line:-99999}" -lt "${first_ps:-0}")" "Q5: the floor check precedes the first process substitution (floor=$floor_line first=$first_ps)"
+new_run "Q5-floor" copy-and-prove
+sed 's/^if ((BASH_VERSINFO\[0\] < 5)); then$/if ((BASH_VERSINFO[0] < 99)); then/' "$WRAPPER" >"$RUN/floor99.sh"
+assert_eq 1 "$(grep -cF 'if ((BASH_VERSINFO[0] < 99)); then' "$RUN/floor99.sh" || true)" "Q5: the raised-floor copy was built"
+W_SAVED_WRAPPER="$WRAPPER"; WRAPPER="$RUN/floor99.sh"
+POST_RUN_MODE=raw run_w branch "${copy_args[@]}"
+WRAPPER="$W_SAVED_WRAPPER"
+assert_eq 78 "$W_RC" "Q5: a bash below the floor exits 78"
+assert_eq 1 "$(grep -cE '^\[FATAL\] refusing to run under bash [^ ]+: this script needs bash >= 5\.0 ' <<<"$W_ERR" || true)" "Q5: the refusal names the bash floor"
+assert_eq 0 "$(req_count 'true')" "Q5: a bash below the floor sends zero requests"
+# PAT-6: the fence and the wrapper validate --key-prefix with one PREFIX_RE.
+fence_pre="$(grep -E '^readonly PREFIX_RE=' "$REPO_ROOT/scripts/r2-p4-fence.sh" || true)"
+wrap_pre="$(grep -E '^readonly PREFIX_RE=' "$WRAPPER" || true)"
+assert_eq 0 "$(tv -n "$fence_pre" -a "$(printf '%s\n' "$fence_pre" | wc -l)" -eq 1 -a "$(printf '%s\n' "$wrap_pre" | wc -l)" -eq 1)" "PAT-6: each script defines PREFIX_RE once"
+assert_eq "$wrap_pre" "$fence_pre" "PAT-6: the fence's PREFIX_RE is byte-equal to the wrapper's"
 
 # ---- the runbook's progress-comment vocabulary is the wrapper's say vocabulary ---------------------
 echo "--- runbook reason/verdict lists match the wrapper's say vocabulary ---"
@@ -2228,11 +2357,7 @@ FLOOR = 10
 
 wtext = open(wrapper, encoding="utf-8").read()
 def warr(name):
-    m = re.search(r"(?m)^[ \t]*(?:readonly[ \t]+-a[ \t]+)?" + re.escape(name) + r"=\(([^)]*)\)", wtext)
-    if not m:
-        return []
-    body = "\n".join(line.split("#", 1)[0] for line in m.group(1).split("\n"))
-    return re.findall(r'"([^"]*)"', body)
+    return warr_text(wtext, name)  # ARR_DEF, prepended by wire_scan
 hm = re.search(r'(?m)^readonly SOLEUR_HOST="([^"]+)"$', wtext)
 host = hm.group(1) if hm else "<none>"
 copy, excluded, native = warr("SHARED_COPY_KEYS"), warr("SHARED_EXCLUDED_KEYS"), warr("SHARED_NATIVE_KEYS")
@@ -2390,7 +2515,7 @@ wire_enum_find() {
 }
 # wire_scan <root> <wrapper> <listfile>: prints the scanner output; WIRE_TAGS gets the sorted unique tags.
 wire_scan() {
-  WIRE_OUT="$(/usr/bin/python3 -I -c "$WIRE_PY" "$1" "$2" "$3" "$(printf '%s\n' "${S_COPY[@]}")" 2>&1)" || WIRE_OUT+=$'\n'"violation SCANNER-ERROR"
+  WIRE_OUT="$(/usr/bin/python3 -I -c "$ARR_DEF"$'\n'"$WIRE_PY" "$1" "$2" "$3" "$(printf '%s\n' "${S_COPY[@]}")" 2>&1)" || WIRE_OUT+=$'\n'"violation SCANNER-ERROR"
   WIRE_TAGS="$( { grep -E '^violation ' <<<"$WIRE_OUT" || true; } | awk '{print $2}' | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//')"
   WIRE_FOUND="$(sed -nE 's/^found ([0-9]+)$/\1/p' <<<"$WIRE_OUT")"
 }
@@ -2475,19 +2600,29 @@ assert_eq "FLOOR MISSING" "$WIRE_TAGS" "WH2: an enumeration that skips infra/ re
 
 echo "--- generators and the account anchor ---"
 w_host="$(sed -nE 's/^readonly SOLEUR_HOST="([^"]+)"$/\1/p' "$WRAPPER")"
+w_bucket="$(sed -nE 's/^readonly SHARED_BUCKET="([^"]+)"$/\1/p' "$WRAPPER")"
+w_tprefix="$(sed -nE 's/^readonly SHARED_TENANT_PREFIX="([^"]+)"$/\1/p' "$WRAPPER")"
+assert_eq 0 "$(tv -n "$w_bucket" -a -n "$w_tprefix")" "PAT-4: the wrapper's SHARED_BUCKET and SHARED_TENANT_PREFIX were read"
 for gen in cloudflare doppler github; do
   gfile="$REPO_ROOT/plugins/soleur/skills/provision-$gen/scripts/provision-$gen.sh"
   ghost="$(sed -nE 's/^[[:space:]]*endpoints[[:space:]]*=[[:space:]]*\{[[:space:]]*s3[[:space:]]*=[[:space:]]*"([^"]+)".*$/\1/p' "$gfile")"
   assert_eq "$w_host" "$ghost" "Guard 3: the provision-$gen generator heredoc's endpoints.s3 is the wrapper's SOLEUR_HOST"
+  # PAT-4: the bucket and the tenants/ key prefix the wrapper's tenant refusal matches.
+  gbucket="$(sed -nE 's/^[[:space:]]*bucket[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*$/\1/p' "$gfile")"
+  gkey="$(sed -nE 's/^[[:space:]]*key[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*$/\1/p' "$gfile")"
+  assert_eq "$w_bucket" "$gbucket" "PAT-4: the provision-$gen generator heredoc's bucket is the wrapper's SHARED_BUCKET"
+  assert_eq "${w_tprefix}\${SLUG}/$gen.tfstate" "$gkey" "PAT-4: the provision-$gen generator heredoc's key starts with the wrapper's SHARED_TENANT_PREFIX"
 done
 census_acct="$(sed -nE 's/^const MAIN_ACCOUNT = "([0-9a-f]{32})";$/\1/p' "$REPO_ROOT/apps/keyward/worker/test/account-census.test.js")"
 assert_eq "https://$census_acct.$R2_DOMAIN" "$w_host" "Guard 3 anchor: SOLEUR_HOST names account-census.test.js MAIN_ACCOUNT"
-assert_eq 1 "$(grep -cF "var.cf_account_id != \"$LEGACY_ACCT\"" "$REPO_ROOT/apps/web-platform/infra/variables.tf" || true)" "Guard 3 anchor: variables.tf still rejects the legacy account as cf_account_id"
+# PAT-3: the code form, in comment-stripped text, so a comment quoting the expression cannot satisfy it.
+assert_eq 1 "$(sed -E -e 's@(^|[[:space:]])(#|//).*$@@' "$REPO_ROOT/apps/web-platform/infra/variables.tf" | grep -cE "^[[:space:]]*condition[[:space:]]*=[[:space:]]*var\\.cf_account_id != \"$LEGACY_ACCT\"[[:space:]]*$" || true)" "Guard 3 anchor: variables.tf still rejects the legacy account as cf_account_id (code form)"
+assert_eq 0 "$(printf '  # condition = var.cf_account_id != "%s"\n' "$LEGACY_ACCT" | sed -E -e 's@(^|[[:space:]])(#|//).*$@@' | grep -cE "^[[:space:]]*condition[[:space:]]*=[[:space:]]*var\\.cf_account_id != \"$LEGACY_ACCT\"[[:space:]]*$" || true)" "PAT-3: a comment quoting the condition does not satisfy the anchor"
 
 # ---- S.floor: the suite's own floor call (AC9b survivors H3c/H3d/H3e, 2026-12-13) -----------------
 # Exactly one column-0 `print_results <N>` call, no bare one, and N at least R2SM_FLOOR_MIN. The
 # minimum is a separate literal so a mutant that lowers the floor alone is caught.
-R2SM_FLOOR_MIN=2573
+R2SM_FLOOR_MIN=2878
 _self="${BASH_SOURCE[0]}"
 _floor_lines="$(grep -cE '^print_results [0-9]+$' "$_self" || true)"
 _bare_lines="$(grep -cE '^[[:space:]]*print_results[[:space:]]*$' "$_self" || true)"
@@ -2503,4 +2638,4 @@ echo "--- row 23: suite-wide ---"
 assert_eq 0 "$LEGACY_WRITES" "23: zero PUT/DELETE/POST requests reached the legacy host across every run"
 assert_eq 0 "$(tv "$RUN_N" -ge 214)" "floor: at least 214 wrapper runs executed (got $RUN_N)"
 
-print_results 2573
+print_results 2878
