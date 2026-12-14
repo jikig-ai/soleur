@@ -2208,6 +2208,14 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
     ["an opener with a vertical tab", "---\u000B\nlicense: GPL-3.0-only\n---\n", "MIT", 2, FM_DETAIL("MIT")],
     ["a license key in a flow sequence", "---\ntags: [license: GPL-3.0-only]\n---\n# A\n", "MIT", 2, FM_DETAIL("MIT")],
     ["a foreign license key after another flow-mapping pair", "---\nmetadata: {a: b, license: GPL-3.0-only}\n---\n# A\n", "MIT", 2, FM_DETAIL("MIT")],
+    ["an anchor before a flow mapping", "---\nm: &a {license: GPL-3.0-only}\n---\n# A\n", "MIT", 2, FM_DETAIL("MIT")],
+    ["a tag before a flow mapping", "---\nm: !!map {license: GPL-3.0-only}\n---\n# A\n", "MIT", 2, FM_DETAIL("MIT")],
+    ["a verbatim tag before a flow mapping", "---\nm: !<tag:yaml.org,2002:map> {license: GPL-3.0-only}\n---\n# A\n", "MIT", 2, FM_DETAIL("MIT")],
+    ["an anchor before a flow mapping in a list item", "---\n- &a {license: GPL-3.0-only}\n---\n# A\n", "MIT", 2, FM_DETAIL("MIT")],
+    ["a foreign key on a flow mapping's continuation line", "---\nm: {a: b,\n  c: d, license: GPL-3.0-only}\n---\n# A\n", "MIT", 3, FM_DETAIL("MIT")],
+    ["a foreign key opening a flow mapping's continuation line", "---\nm: {a: b,\n  license: GPL-3.0-only}\n---\n# A\n", "MIT", 3, FM_DETAIL("MIT")],
+    ["a foreign key after a quoted closing brace in a multi-line flow mapping", '---\nm: {a: "}",\n  license: GPL-3.0-only}\n---\n# A\n', "MIT", 3, FM_DETAIL("MIT")],
+    ["a foreign key two lines into a flow sequence of mappings", "---\nm: [\n  {a: b},\n  {license: GPL-3.0-only}]\n---\n# A\n", "MIT", 4, FM_DETAIL("MIT")],
   ])("row4f fail-closed form: %s", (_name, text, license, line, detail) => {
     expect(findForeignLicenseMarker(text, license)).toEqual({ line, detail });
   });
@@ -2224,8 +2232,37 @@ describe("terraform group — Guard 5 foreign_license_marker (CLO M4(b); every p
     ["an opener with a trailing space and the pack's own license", "--- \nlicense: MPL-2.0\n---\n# A\n", "MPL-2.0"],
     ["a description with license: after a comma", "---\ndescription: Audit the repo, license: and notice files\n---\n# A\n", "Apache-2.0"],
     ["the pack's own license after another flow-mapping pair", "---\nmetadata: {a: b, license: MIT}\n---\n# A\n", "MIT"],
+    ["the pack's own license in a flow sequence", "---\ntags: [license: MIT]\n---\n# A\n", "MIT"],
+    ["a description with a braced word and license: after a comma", "---\ndescription: Audit {repo}, license: and notice files\n---\n# A\n", "Apache-2.0"],
+    ["the pack's own license after an anchor", "---\nm: &a {license: MIT}\n---\n# A\n", "MIT"],
+    ["the pack's own license after a tag", "---\nm: !!map {license: MIT}\n---\n# A\n", "MIT"],
+    ["the pack's own license after an anchor in a list item", "---\n- &a {license: MIT}\n---\n# A\n", "MIT"],
+    ["the pack's own license on a flow mapping's continuation line", "---\nm: {a: b,\n  c: d, license: MIT}\n---\n# A\n", "MIT"],
+    ["the pack's own license opening a flow mapping's continuation line", "---\nm: {a: b,\n  license: MIT}\n---\n# A\n", "MIT"],
+    ["a mid-sentence license: after a multi-line flow mapping closes", "---\nm: {a: b,\n  c: d}\ndescription: Audit the repo, license: and notice files\n---\n# A\n", "Apache-2.0"],
+    ["a mid-sentence license: after a flow mapping with a quoted opening brace", '---\nm: {a: "{", b: c}\ndescription: Audit the repo, license: and notice files\n---\n# A\n', "Apache-2.0"],
+    ["an apostrophe inside a flow scalar", "---\nm: {a: don't,\n  b: c}\ndescription: Audit the repo, license: and notice files\n---\n# A\n", "Apache-2.0"],
+    ["a first line that is plain text", "Intro\n---\nlicense: GPL-3.0-only\n---\n", "MIT"],
   ])("row4g must-PASS: %s", (_name, text, license) => {
     expect(findForeignLicenseMarker(text, license)).toBeNull();
+  });
+
+  test.each([
+    ["a digit after the dashes", "---1\nlicense: GPL-3.0-only\n---\n# A\n"],
+    ["a dot after the dashes", "---.\nlicense: GPL-3.0-only\n---\n# A\n"],
+    ["two words after the dashes", "--- yaml x\nlicense: GPL-3.0-only\n---\n# A\n"],
+    ["a word after a longer dash run", "----yaml\nlicense: GPL-3.0-only\n----\n# A\n"],
+  ])("row4h fail-closed: a first line that starts --- but is neither an opener nor a dash run (%s) does not parse", (_name, text) => {
+    expect(findForeignLicenseMarker(text, "MIT")).toEqual({ line: 1, detail: FM_UNPARSED });
+  });
+
+  test.each([
+    ["a dash run", "----\nlicense: GPL-3.0-only\n----\n# A\n"],
+    ["a dash run with trailing spaces and CRLF", "-----  \r\nlicense: GPL-3.0-only\r\n"],
+    ["an opener with one word", "---yaml\nlicense: MIT\n---\n# A\n"],
+    ["two dashes", "--\nlicense: GPL-3.0-only\n"],
+  ])("row4h must-PASS: %s on line 1", (_name, text) => {
+    expect(findForeignLicenseMarker(text, "MIT")).toBeNull();
   });
 
   test("the sync workflow's compliance case arm (read from the workflow) routes both license errors", async () => {
