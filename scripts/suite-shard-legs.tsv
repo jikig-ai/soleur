@@ -2,8 +2,8 @@
 # n=12
 # generated-from-run=incremental
 # generated-from-runs=incremental
-# default-weight-ms=1658
-# generated-at=2026-12-10T13:26:16Z
+# default-weight-ms=1746
+# generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -25,7 +25,7 @@
 .claude/hooks/grep-rewrite.test.sh	9
 .claude/hooks/guardrails.test.sh	7
 .claude/hooks/hook-input-contract.test.sh	10
-.claude/hooks/hook-suite-dep-unresolved.test.sh	8
+.claude/hooks/hook-suite-dep-unresolved.test.sh	11
 .claude/hooks/hook-tool-kind.test.sh	6
 .claude/hooks/hookeventname-coverage.test.sh	2
 .claude/hooks/iac-plan-write-guard.test.sh	10
@@ -51,7 +51,7 @@
 .claude/hooks/pre-merge-auto-close-scan.test.sh	4
 .claude/hooks/pre-merge-rebase-headless.test.sh	10
 .claude/hooks/pre-merge-rebase-parity.test.sh	11
-.claude/hooks/pre-merge-rebase.test.sh	8
+.claude/hooks/pre-merge-rebase.test.sh	11
 .claude/hooks/prod-write-defer-gate.test.sh	5
 .claude/hooks/rule-incident-marker-capture.test.sh	10
 .claude/hooks/security_reminder_hook.test.sh	8
@@ -59,12 +59,12 @@
 .claude/hooks/session-rules-loader.test.sh	11
 .claude/hooks/settings-hook-exec-bit.test.sh	1
 .claude/hooks/ship-cmo-content-gate.test.sh	4
-.claude/hooks/ship-kb-archive-gate.test.sh	7
+.claude/hooks/ship-kb-archive-gate.test.sh	5
 .claude/hooks/ship-net-issue-flow-gate.test.sh	2
 .claude/hooks/ship-operator-step-gate.test.sh	5
 .claude/hooks/ship-runbook-ssh-gate.test.sh	7
 .claude/hooks/ship-soak-followthrough-gate.test.sh	3
-.claude/hooks/ship-unpushed-commits-gate.test.sh	12
+.claude/hooks/ship-unpushed-commits-gate.test.sh	6
 .claude/hooks/skill-context-queries.test.sh	5
 .claude/hooks/skill-invocation-logger.test.sh	8
 .claude/hooks/skill-security-scan-write.test.sh	7
@@ -87,7 +87,7 @@ apps/keyward/infra/main-guard3	2
 apps/web-platform/infra/inngest-luks-sole-copy	12
 apps/web-platform/scripts/anthropic-key-distinctness.test.sh	10
 apps/web-platform/scripts/assert-byok-rules-exist.test.sh	2
-apps/web-platform/scripts/dev-ledger-parity.test.sh	8
+apps/web-platform/scripts/dev-ledger-parity.test.sh	2
 apps/web-platform/scripts/home-census-trigger.test.sh	3
 apps/web-platform/scripts/lib/in-image-copy-src.test.sh	5
 apps/web-platform/scripts/lib/no-cross-context-import.test.sh	11
@@ -111,13 +111,13 @@ plugins/soleur/scripts/admin-merge-ready.test.sh	12
 plugins/soleur/scripts/affected-tests.test.sh	9
 plugins/soleur/scripts/alpha-metrics.test.sh	5
 plugins/soleur/scripts/completion-floor.test.sh	9
-plugins/soleur/scripts/delegation-verify.test.sh	10
+plugins/soleur/scripts/delegation-verify.test.sh	7
 plugins/soleur/scripts/emit-decision.test.sh	8
 plugins/soleur/scripts/format-lint-gate.test.sh	8
 plugins/soleur/scripts/merge-effect-class.test.sh	12
 plugins/soleur/scripts/pipeline-tally.test.sh	4
 plugins/soleur/scripts/precommit-guard.test.sh	11
-plugins/soleur/scripts/required-set-report.test.sh	2
+plugins/soleur/scripts/required-set-report.test.sh	6
 plugins/soleur/scripts/resolve-regenerable-conflicts.test.sh	6
 plugins/soleur/scripts/retry-budget-ruling.test.sh	3
 plugins/soleur/scripts/run-health-emit.test.sh	2
@@ -125,8 +125,8 @@ plugins/soleur/scripts/run-in-pid-namespace.test.sh	3
 plugins/soleur/scripts/scan-ancestor-signal-helpers.test.sh	8
 plugins/soleur/scripts/sync-pr-behind.test.sh	12
 plugins/soleur/scripts/taste-profile-update.test.sh	9
-plugins/soleur/skills/agent-browser/test/playwright-mcp-lifetime.test.sh	11
-plugins/soleur/skills/agent-browser/test/playwright-mcp-redact-proxy.test.sh	11
+plugins/soleur/skills/agent-browser/test/playwright-mcp-lifetime.test.sh	1
+plugins/soleur/skills/agent-browser/test/playwright-mcp-redact-proxy.test.sh	2
 plugins/soleur/skills/agent-browser/test/redact-a11y-snapshot.test.sh	10
 plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh	1
 plugins/soleur/skills/code-to-prd/test/code-to-prd.test.sh	12
@@ -164,7 +164,7 @@ plugins/soleur/skills/launch-check/test/identity.test.sh	1
 plugins/soleur/skills/launch-check/test/issues-guards.test.sh	11
 plugins/soleur/skills/launch-check/test/issues-resume.test.sh	7
 plugins/soleur/skills/launch-check/test/redact-gate.test.sh	7
-plugins/soleur/skills/launch-check/test/render.test.sh	2
+plugins/soleur/skills/launch-check/test/render.test.sh	7
 plugins/soleur/skills/launch-check/test/safe-walk-parity.test.sh	1
 plugins/soleur/skills/launch-check/test/scan.test.sh	1
 plugins/soleur/skills/launch-check/test/wording.test.sh	9
@@ -221,7 +221,7 @@ plugins/soleur/test/check-red-on-main.test.sh	9
 plugins/soleur/test/ci-classify-step-exec.test.sh	9
 plugins/soleur/test/ci-concurrency-key.test.sh	11
 plugins/soleur/test/ci-e2e-skip-anchors.test.sh	2
-plugins/soleur/test/ci-head-verdict.test.sh	10
+plugins/soleur/test/ci-head-verdict.test.sh	5
 plugins/soleur/test/ci-path-gating.test.sh	5
 plugins/soleur/test/ci-shard-totality-skip.test.sh	1
 plugins/soleur/test/ci-test-aggregator-diagnosis.test.sh	5
@@ -241,8 +241,8 @@ plugins/soleur/test/debug-probe-residue.test.sh	6
 plugins/soleur/test/deploy-arm.test.sh	11
 plugins/soleur/test/deploy-channel-absent-check.test.sh	2
 plugins/soleur/test/deploy-script-tests-aggregator-diagnosis.test.sh	5
-plugins/soleur/test/destructive-command-guard-hook.test.sh	4
-plugins/soleur/test/destructive-command-guard-mutation.test.sh	3
+plugins/soleur/test/destructive-command-guard-hook.test.sh	1
+plugins/soleur/test/destructive-command-guard-mutation.test.sh	9
 plugins/soleur/test/diagnose-inngest-verify-workflow.test.sh	10
 plugins/soleur/test/digest-scrub.test.sh	11
 plugins/soleur/test/domain-model-headless-append.test.sh	1
@@ -254,7 +254,7 @@ plugins/soleur/test/fanout-suite-scope.test.sh	4
 plugins/soleur/test/feature-orchestrator-graph.test.sh	3
 plugins/soleur/test/fixture-cd-containment.test.sh	7
 plugins/soleur/test/fixture-dir-operand-assert.test.sh	8
-plugins/soleur/test/fixture-env-adoption.test.sh	4
+plugins/soleur/test/fixture-env-adoption.test.sh	12
 plugins/soleur/test/fixture-relative-assert.test.sh	3
 plugins/soleur/test/flag-detach-shared.test.sh	5
 plugins/soleur/test/flag-org-scoping-pr2.test.sh	7
@@ -278,7 +278,7 @@ plugins/soleur/test/go-session-gates.test.sh	5
 plugins/soleur/test/harvest-debt.test.sh	12
 plugins/soleur/test/health-colo-falsification.test.sh	3
 plugins/soleur/test/heartbeat-reconcile-issue-step.test.sh	6
-plugins/soleur/test/hold-gate-eval.test.sh	8
+plugins/soleur/test/hold-gate-eval.test.sh	10
 plugins/soleur/test/hook-git-env-coverage.test.sh	6
 plugins/soleur/test/hook-git-env-receipt.test.sh	8
 plugins/soleur/test/hook-input-classification-mutation.test.sh	11
@@ -361,9 +361,9 @@ plugins/soleur/test/scripts-shard-manifest.test.sh	11
 plugins/soleur/test/scripts-shard-runtime-coverage.test.sh	8
 plugins/soleur/test/scripts-shard-totality.test.sh	10
 plugins/soleur/test/seat-liveness.test.sh	12
-plugins/soleur/test/session-state.test.sh	6
+plugins/soleur/test/session-state.test.sh	10
 plugins/soleur/test/shell-argv-parity.test.sh	9
-plugins/soleur/test/shellcheck-polite.test.sh	2
+plugins/soleur/test/shellcheck-polite.test.sh	6
 plugins/soleur/test/ship-battery-owed.test.sh	3
 plugins/soleur/test/ship-battery-refusal-wait.test.sh	5
 plugins/soleur/test/ship-followthrough-directive.test.sh	11
@@ -373,7 +373,7 @@ plugins/soleur/test/ship-pir-action-items-gate.test.sh	8
 plugins/soleur/test/ship-prepush-secret-scan.test.sh	2
 plugins/soleur/test/sole-copy-drift-check.test.sh	10
 plugins/soleur/test/spec-kit-intake.test.sh	6
-plugins/soleur/test/sync-pr-behind.test.sh	12
+plugins/soleur/test/sync-pr-behind.test.sh	4
 plugins/soleur/test/technical-ruling-gate.test.sh	8
 plugins/soleur/test/technical-ruling-owner-list.test.sh	4
 plugins/soleur/test/terraform-drift-sentry-leg.test.sh	12
@@ -382,7 +382,7 @@ plugins/soleur/test/terraform-drift-tunnel-zone-authority.test.sh	11
 plugins/soleur/test/test-pyramid-fixtures.test.sh	12
 plugins/soleur/test/ticket-triage-clauses.test.sh	5
 plugins/soleur/test/token-drift-workflow-causes.test.sh	6
-plugins/soleur/test/token-sweep-registry.test.sh	10
+plugins/soleur/test/token-sweep-registry.test.sh	11
 plugins/soleur/test/unkept-promise-hook.test.sh	4
 plugins/soleur/test/ux-design-lead-open-document-snapshot-guard.test.sh	2
 plugins/soleur/test/ux-design-lead-output-path-guard.test.sh	6
@@ -436,7 +436,7 @@ scripts/capture-bastion-host-key	12
 scripts/capture-web-1-host-key	6
 scripts/capture-web-2-host-key	6
 scripts/cf-lb-predispatch-audit-check	3
-scripts/cf-tunnel-liveness-gate-mutations	9
+scripts/cf-tunnel-liveness-gate-mutations	5
 scripts/check-backstop-revision	10
 scripts/check-cloudflare-token-drift	8
 scripts/check-deploy-channel-absent-prd-terraform	2
@@ -445,7 +445,7 @@ scripts/check-pa-22-live	8
 scripts/check-pa-22-unit	3
 scripts/check-tom4-rls-posture	7
 scripts/check-tom4-rls-posture-live	12
-scripts/check-web-host-escrow-config	5
+scripts/check-web-host-escrow-config	6
 scripts/ci-demand-census	9
 scripts/ci-deploy-sentry-post-fail-6475	6
 scripts/ci-draft-light	6
@@ -455,10 +455,10 @@ scripts/ci-oracle-lane	4
 scripts/ci-oracle-review	5
 scripts/ci-parked-hold	10
 scripts/ci-push-dedupe	10
-scripts/cla-startup-failure-check	2
+scripts/cla-startup-failure-check	6
 scripts/classify-workflow-transitions	5
 scripts/compound-promote	6
-scripts/compound-promote-draft-edit-10552	10
+scripts/compound-promote-draft-edit-10552	6
 scripts/compound-promote-outcome-8281	3
 scripts/concierge-strand-754ee124-5733	4
 scripts/content-publisher	11
@@ -476,7 +476,7 @@ scripts/dogfood/grok-gpu-bootstrap	4
 scripts/dogfood/grok-measure	7
 scripts/domain-model-drift	4
 scripts/egress-audit-retention-check	6
-scripts/egress-gw-probe-silent-12180	5
+scripts/egress-gw-probe-silent-12180	7
 scripts/ensure-doppler	8
 scripts/ensure-kb-index	11
 scripts/expenses-verify-by-check	3
@@ -502,8 +502,8 @@ scripts/followthroughs/mq-lever-e-verdict-12269	10
 scripts/followthroughs/parked-green-synthesis-11362	9
 scripts/followthroughs/placement-decision-forward-9137	2
 scripts/followthroughs/post-deploy-incident-soak	9
-scripts/followthroughs/pr-battery-gate-saving-9323	6
-scripts/followthroughs/registry-clientip-alert-7530	3
+scripts/followthroughs/pr-battery-gate-saving-9323	2
+scripts/followthroughs/registry-clientip-alert-7530	2
 scripts/followthroughs/sdk-bash-smoke-verdict-10548	1
 scripts/followthroughs/soleur-repo-owner-13473	9
 scripts/followthroughs/ssh-pq-kex-13771	9
@@ -549,6 +549,7 @@ scripts/inngest-write-token-revisit-12738	9
 scripts/inngest-zot-boot-7462	12
 scripts/inngest-zot-client-authz-6500	3
 scripts/jobs1-stopgap-7432	7
+scripts/jump-drain-keeper	1
 scripts/jump-flip-preflight	10
 scripts/learning-retrieval-bench	11
 scripts/legacy-cf-final-charge-13198	12
@@ -623,7 +624,7 @@ scripts/lint-rule-bodies-live	7
 scripts/lint-rule-ids-live	6
 scripts/lint-shell-capture-exit	8
 scripts/lint-shell-capture-exit-live	7
-scripts/lint-shell-trace-credential-refusal	3
+scripts/lint-shell-trace-credential-refusal	6
 scripts/lint-shell-trace-credential-refusal-repo	2
 scripts/lint-skill-body-budget	4
 scripts/lint-supabase-deprecated-endpoints-unit	9
@@ -688,8 +689,8 @@ scripts/tenant-dpa-register-guard-live	2
 scripts/tenant-dpa-register-guard-unit	9
 scripts/test-affected-derive	4
 scripts/test-affected-derive-cache	2
-scripts/test-affected-kb-consumers	7
-scripts/test-all-affected-a	10
+scripts/test-affected-kb-consumers	12
+scripts/test-all-affected-a	9
 scripts/test-all-affected-b	2
 scripts/test-all-affected-c	8
 scripts/test-all-affected-d	3
@@ -700,10 +701,10 @@ scripts/test-all-fast-tier-budget	8
 scripts/test-all-group-affected	1
 scripts/test-all-infra-coverage-notice	6
 scripts/test-all-killed-classification	12
-scripts/test-all-orphan-log-retention	3
+scripts/test-all-orphan-log-retention	11
 scripts/test-all-parallel-benchmark	4
 scripts/test-all-parallel-contention	11
-scripts/test-all-parallel-scheduler	10
+scripts/test-all-parallel-scheduler	12
 scripts/test-all-pr-battery-gate	1
 scripts/test-all-runtime-ceiling	11
 scripts/test-all-webplat-gate	4
@@ -714,7 +715,7 @@ scripts/tunnel-connector-census	11
 scripts/verify-agent-security-slice1	5
 scripts/verify-lockfile-guards	11
 scripts/verify-marketplace-ruleset	3
-scripts/watch-brand-hex-triggers-11177	2
+scripts/watch-brand-hex-triggers-11177	11
 scripts/watch-code-quality-reeval-9730	6
 scripts/watch-lint-ratchet-reeval-10515	1
 scripts/watch-live-verify-pass	7
@@ -731,7 +732,7 @@ scripts/web2-plugin-seed-8743	9
 scripts/workflow-consumer-suites	9
 scripts/workspaces-plaintext-hold-9348	2
 scripts/zot-fill-rate-probe	6
-scripts/zot-fill-rate-standing-wiring	2
+scripts/zot-fill-rate-standing-wiring	9
 scripts/zot-last-err-redact-7500	7
 scripts/zot-mirror-diagnosis	2
 scripts/zot-restart-loop-alarm	7
@@ -751,9 +752,9 @@ tests/scripts/audit-bot-codeql-coverage	8
 tests/scripts/audit-ruleset-bypass	10
 tests/scripts/bastion-boot-verify	3
 tests/scripts/bastion-host-birth-gate	7
-tests/scripts/bastion-host-replace-gate	9
+tests/scripts/bastion-host-replace-gate	11
 tests/scripts/bastion-host-replace-workflow	4
-tests/scripts/bastion-logs-bootstrap	2
+tests/scripts/bastion-logs-bootstrap	9
 tests/scripts/betterstack-absence-classifier	8
 tests/scripts/betterstack-ingest-probe	12
 tests/scripts/betterstack-query-archive	2
@@ -762,7 +763,7 @@ tests/scripts/betterstack-roundtrip-latency	1
 tests/scripts/cf-account-migration-runbook	3
 tests/scripts/cf-account-migration-scope	8
 tests/scripts/cf-lb-overlay-gate	11
-tests/scripts/cf-old-login-token-remint-bootstrap	10
+tests/scripts/cf-old-login-token-remint-bootstrap	4
 tests/scripts/cf-old-login-token-remint-browser	10
 tests/scripts/cleanup-merged-space	10
 tests/scripts/deploy-access-token-forget	10
@@ -777,7 +778,7 @@ tests/scripts/dev-suite-mutex-wiring	5
 tests/scripts/dispatch-web-redeploy	3
 tests/scripts/eu-location-allowset-parity	8
 tests/scripts/git-data-birth-disclosure-wiring	2
-tests/scripts/git-data-birth-readiness-gate	1
+tests/scripts/git-data-birth-readiness-gate	10
 tests/scripts/git-data-boot-signal-poll	6
 tests/scripts/git-data-host-birth-gate	8
 tests/scripts/git-data-host-replace-gate	12
@@ -801,7 +802,7 @@ tests/scripts/lint-rule-bodies	8
 tests/scripts/lint-rule-ids	4
 tests/scripts/main-duplicate-skip	8
 tests/scripts/no-tofu-ssh	7
-tests/scripts/no-tofu-ssh-mutation	5
+tests/scripts/no-tofu-ssh-mutation	7
 tests/scripts/plan-gate-preamble	4
 tests/scripts/preapply-entrypoint-gate	11
 tests/scripts/registry-d10-workflow-wiring	7
@@ -840,7 +841,7 @@ tests/scripts/supabase-logs-query	3
 tests/scripts/tenant-integration-gate-verdict	5
 tests/scripts/tf-redact-random-ids	1
 tests/scripts/tmp-purge	7
-tests/scripts/trio-baseline-census	5
+tests/scripts/trio-baseline-census	1
 tests/scripts/vector-redeliver-gate	8
 tests/scripts/vector-redeliver-wiring	10
 tests/scripts/vendor-pin-gate-verdict	12
