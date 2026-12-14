@@ -20,3 +20,27 @@ export const AGENT_AUTH_ENV_VARS = Object.freeze([
   API_KEY_ENV_VAR,
   OAUTH_ENV_VAR,
 ] as const);
+
+/**
+ * feat-cloud-harness-sandbox-eligibility (ADR-349) — the ONE derivation point
+ * for the OpenCode credential deny census. A route in `env` credential shape
+ * puts its provider key in the OpenCode process env, so that env-var NAME
+ * enters the sandbox deny set; a `proxy`-shape route stamps the real key
+ * server-side at the loopback proxy and its process env carries only a
+ * non-secret placeholder, so it contributes NO name. Structural input (no
+ * import of the route-config module) keeps this file dependency-free; the
+ * census test derives the injected set from the launcher's env builder and
+ * requires equality with this derivation (Guard 2).
+ */
+export interface OpencodeCredentialRouteShape {
+  readonly credentialEnvVar: string;
+  readonly credentialShape: "env" | "proxy";
+}
+
+export function deriveOpencodeCredentialEnvVars(
+  routes: readonly OpencodeCredentialRouteShape[],
+): string[] {
+  return Array.from(
+    new Set(routes.filter((r) => r.credentialShape === "env").map((r) => r.credentialEnvVar)),
+  ).sort();
+}

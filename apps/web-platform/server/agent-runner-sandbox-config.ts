@@ -465,6 +465,14 @@ export function buildAgentSandboxConfig(
     /** #10455 (a) — the resolved runtime flag `agent-sandbox-unix-deny` (default OFF). Recorded with the
      *  session's egress so `checkSeccompAgreement` can check it against `buildAgentEnv`'s selector. */
     sandboxUnixDeny?: boolean;
+    /** ADR-349 Phase 3/4 — OpenCode provider credential env names derived by
+     *  `deriveOpencodeCredentialEnvVars` (agent-auth-env-vars.ts, the one
+     *  derivation point). Denied to sandboxed Bash exactly like the W1
+     *  baseline; absent ⇒ today's config byte-identical. */
+    opencodeCredentialEnvVars?: readonly string[];
+    /** ADR-349 Phase 4.3 — per-tenant opencode HOME/XDG roots (config/data/
+     *  cache/state) deny-read for opencode runs, via the same denyRead set. */
+    opencodeDenyReadRoots?: readonly string[];
   },
 ): AgentSandboxConfig {
   // ADR-113 — support-persona containment: additional absolute paths to obscure
@@ -627,6 +635,9 @@ export function buildAgentSandboxConfig(
       // `<root>/<id>/claude-<uid>` is re-bound writable by the builder (the CLI's own allowWrite), nothing else is.
       AGENT_SESSION_TMP_ROOT,
       ...(opts?.allowWebEgress ? webEgressDenyReadPaths() : []),
+      // ADR-349 Phase 4.3: per-tenant opencode roots (the session DB, logs,
+      // and config live there) are deny-read for opencode runs.
+      ...(opts?.opencodeDenyReadRoots ?? []),
     ]),
   );
   // Structured, no-SSH observability of the isolation decision per dispatch
@@ -766,6 +777,19 @@ export function buildAgentSandboxConfig(
         // second deny row for it would break the dedup invariant the tests pin.
         (opts?.allowWebEgress ? WEB_EGRESS_ENV_DENY_CENSUS : [])
           .filter((n) => !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(n))
+          .map((name) => ({
+            name,
+            mode: "deny" as const,
+          })),
+      ).concat(
+        // ADR-349 Guard 2: opencode provider credential names (derived set,
+        // never hand-copied here), deduped against both prior blocks.
+        (opts?.opencodeCredentialEnvVars ?? [])
+          .filter(
+            (n) =>
+              !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(n) &&
+              !(opts?.allowWebEgress ? WEB_EGRESS_ENV_DENY_CENSUS : []).includes(n),
+          )
           .map((name) => ({
             name,
             mode: "deny" as const,
