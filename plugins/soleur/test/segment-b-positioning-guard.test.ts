@@ -490,10 +490,11 @@ function microdataPrices(html: string): string[] {
       .map((p) => p.toLowerCase())
       .filter((p) => MICRODATA_PRICE_PROPS.has(p));
     if (props.length === 0) continue;
-    const rawVal = a.get("content") ?? a.get("value");
-    if (hasDigit1to9(rawVal)) {
-      const attrName = a.get("content") !== undefined ? "content" : "value";
-      out.push(`itemprop=${props[0]} ${attrName}=${rawVal}`);
+    for (const attrName of ["content", "value"] as const) {
+      const rawVal = a.get(attrName);
+      if (hasDigit1to9(rawVal)) {
+        out.push(`itemprop=${props[0]} ${attrName}=${rawVal}`);
+      }
     }
   }
   return out;
@@ -1299,10 +1300,14 @@ describe("Guard 1 harness", () => {
     expect(
       rulesOf(page("<p>Jikigai bills $299/month for the Service.</p>"), "legal/terms-and-conditions/index.html"),
       "Jikigai recurring price",
-    ).toContain("soleur-price");
+    ).toContain("soleur-recurring-price");
     expect(
       rulesOf(page("<p>Jikigai charges a $299/month Pro subscription.</p>"), "legal/terms-and-conditions/index.html"),
       "Jikigai self-reference beats third-party tier excuse",
+    ).toContain("soleur-recurring-price");
+    expect(
+      rulesOf(page("<p>Jikigai charges a $299 onboarding fee.</p>"), "legal/terms-and-conditions/index.html"),
+      "Jikigai non-recurring price",
     ).toContain("soleur-price");
     expect(
       rulesOf(
@@ -1312,8 +1317,8 @@ describe("Guard 1 harness", () => {
       "JSON-LD priced Offer",
     ).toContain("jsonld-priced-offer");
     expect(
-      rulesOf(page(`<data itemprop="price" value="49">$49</data>`), "legal/terms-and-conditions/index.html"),
-      "microdata data[value] price",
+      rulesOf(page(`<data itemprop="price" content="0" value="49">$49</data>`), "legal/terms-and-conditions/index.html"),
+      "microdata data[value] price not shadowed by content=0",
     ).toContain("microdata-priced-offer");
     expect(
       rulesOf(page(`<meta itemprop="lowPrice" content="49">`), "legal/terms-and-conditions/index.html"),
