@@ -75,6 +75,7 @@ const ABOVE_FOLD_PREFIXES = [
   "control-tile",
   "vision-banner",
   "apply-result",
+  "apply-mobile-skip",
 ];
 
 // Allowlist: classes used only inside a <noscript> or print-media context, or

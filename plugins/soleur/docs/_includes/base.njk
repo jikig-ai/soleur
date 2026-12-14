@@ -32,7 +32,7 @@
   <!-- CSP: Cloudflare Bot Fight Mode injects an inline script with per-request
        tokens. This script is intentionally blocked by script-src (its hash is
        unpredictable). The blocked script has no user-facing impact — see #1149. -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://plausible.io 'sha256-l56vLAULxECuIebP1+Hhz+75oNwhX8YnMpMJrN6HoPo=' 'sha256-8xeScd4zZbum82k25QMyXTEwJWaQwe3LKGZKv+y+x0U=' 'sha256-9o2LMPU0pCC0i/83pWDPlO90JiCMiJbUjQWPhLF+W0Y='; connect-src 'self' https://buttondown.com https://plausible.io; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'self'; form-action 'self' https://app.soleur.ai https://buttondown.com; object-src 'none'; upgrade-insecure-requests;">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://plausible.io 'sha256-l56vLAULxECuIebP1+Hhz+75oNwhX8YnMpMJrN6HoPo=' 'sha256-dDNpDWHyMbCIWEvuyT3T4wS34mkhHuz7m0eMNT/3IQs=' 'sha256-9o2LMPU0pCC0i/83pWDPlO90JiCMiJbUjQWPhLF+W0Y='; connect-src 'self' https://buttondown.com https://plausible.io; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'self'; form-action 'self' https://app.soleur.ai https://buttondown.com; object-src 'none'; upgrade-insecure-requests;">
   <script type="application/ld+json">
   {# All string interpolations in this JSON-LD block MUST use | jsonLdSafe | safe — see #2609 #}
   {
@@ -119,7 +119,7 @@
        .section-title, .landing-section, .landing-section-inner,
        .btn, .btn-primary, .btn--sm,
        .newsletter-form*, .newsletter-privacy, .newsletter-status, .btn-secondary (hero CTA), .sr-only, .hero (blog), .blog-post-meta,
-       .page-hero*, .honeypot-trap, .hero-microcopy, .control-tiles,
+       .page-hero*, .honeypot-trap, .apply-mobile-skip*, .hero-microcopy, .control-tiles,
        .control-tile*, .vision-banner. Any new selector rendered
        above the fold on any docs page MUST be added here AND covered by the
        deploy-docs screenshot gate (plugins/soleur/docs/scripts/screenshot-gate.mjs)
@@ -215,6 +215,9 @@
       .section-title{font-family:var(--font-display);font-size:2.625rem;font-weight:500;text-align:center;max-width:800px;margin-inline:auto;margin-bottom:var(--space-4);line-height:1.15}
       /* .honeypot-trap — site-wide via _includes/newsletter-form.njk; visible during FOUC if not inlined. Mirror of `.honeypot-trap` rule in css/style.css */
       .honeypot-trap{position:absolute;left:-9999px;height:0;overflow:hidden}
+      /* .apply-mobile-skip — above-fold mobile jump bar on /pricing/. Mirror of `.apply-mobile-skip*` rules in css/style.css */
+      .apply-mobile-skip{display:none;max-width:1200px;margin:0 auto var(--space-5)}
+      @media(max-width:960px){.apply-mobile-skip{display:block}.apply-mobile-skip-link{display:flex;align-items:center;justify-content:center;gap:var(--space-2);width:100%;min-height:44px;padding:var(--space-3) var(--space-4);border:1px solid var(--color-accent);border-radius:8px;background:var(--color-bg-secondary);color:var(--color-accent);font-size:var(--text-sm);font-weight:600;text-decoration:none}}
     }
   </style>
   <link id="soleur-css-preload" rel="preload" href="/css/style.css" as="style">
@@ -320,15 +323,17 @@
   function handleSignupForm(form, opts) {
     form.addEventListener('submit', function(e) {
       e.preventDefault();
-      var honeypot = form.querySelector('input[name="url"]');
+      var honeypot = form.querySelector('input[name="sol_b7k2"]');
       if (honeypot && honeypot.value) return;
       var btn = form.querySelector('button[type="submit"]');
       var status = form.querySelector('.newsletter-status');
       btn.disabled = true;
+      var body = new URLSearchParams(new FormData(form));
+      body.delete('sol_b7k2');
       fetch(form.action, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams(new FormData(form))
+        body: body
       }).then(function(res) {
         if (res.ok) {
           status.textContent = opts.successMessage;

@@ -7550,6 +7550,8 @@ if want_scripts; then
   run_suite "scripts/workflow-consumer-suites" bash scripts/workflow-consumer-suites.test.sh
   # #13882: post-merge 5-run merge_group fast-tier budget probe for debug-probe-residue.test.sh.
   run_suite "scripts/followthroughs/debug-probe-residue-budget-13882" bash scripts/followthroughs/debug-probe-residue-budget-13882.test.sh
+  # #13881: post-merge 5-run merge_group timing & ADR-242 repricing probe for no-tofu-ssh-mutation.
+  run_suite "scripts/followthroughs/no-tofu-ssh-mutation-runtime-13881" bash scripts/followthroughs/no-tofu-ssh-mutation-runtime-13881.test.sh
   run_suite "scripts/lint-cve-safe-status-live" python3 -I scripts/lint-cve-safe-status.py
   
 fi
