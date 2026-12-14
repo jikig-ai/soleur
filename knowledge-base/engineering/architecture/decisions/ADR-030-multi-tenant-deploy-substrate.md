@@ -139,7 +139,7 @@ Re-evaluation triggers (canonical list):
 
 ## Addendum 2026-12-14 — Soleur-owned provider API keys (customer sandbox execution)
 
-Adopted per CTO ruling DC-2 (`knowledge-base/project/specs/feat-cloud-harness-sandbox-eligibility/decision-challenges.md`): the drafted addendum text (`exploration/adr-030-amendment-draft.md`) is adopted for Model-1 per-tenant Soleur-owned keys via credential-injecting proxy. Adoption of this text does **not** enable any Model-1 route: a route additionally requires its register cell CONFIRMED, the harness credential gauntlet green, and the #9773 boundary (or CTO-recorded equivalent) — see ADR-349.
+Adopted per CTO ruling DC-2 (`knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/decision-challenges.md`): the drafted addendum text (`exploration/adr-030-amendment-draft.md`, same archive) is adopted for Model-1 per-tenant Soleur-owned keys via credential-injecting proxy. Adoption of this text does **not** enable any Model-1 route: a route additionally requires its register cell CONFIRMED, the harness credential gauntlet green, and the #9773 boundary (or CTO-recorded equivalent) — see ADR-349.
 
 > **Addendum — Soleur-owned provider API keys (customer sandbox execution).** The hard constraint above governs *tenant* cloud-account credentials and is unchanged: Soleur holds zero long-lived tenant cloud credentials in steady state. Soleur-owned *model-provider* API keys used to power customer sandbox execution are a distinct credential class, permitted only under all of the following:
 >

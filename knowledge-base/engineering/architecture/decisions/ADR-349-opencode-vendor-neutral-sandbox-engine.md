@@ -2,8 +2,8 @@
 title: "ADR-349 — OpenCode as a vendor-neutral sandbox engine: subprocess adapter, route-config eligibility chokepoint, proxy-first credentials, synthetic-only qualification"
 status: adopting
 date: 2026-12-14
-plan: knowledge-base/project/plans/2026-12-14-feat-opencode-cloud-sandbox-plan.md
-spec: knowledge-base/project/specs/feat-cloud-harness-sandbox-eligibility/spec.md
+plan: knowledge-base/project/plans/archive/20261214-182458-2026-12-14-feat-opencode-cloud-sandbox-plan.md
+spec: knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/spec.md
 issue: 14165
 supersedes: none
 related: [ADR-030-multi-tenant-deploy-substrate, ADR-272, ADR-278-opt-in-open-web-egress-via-dedicated-connect-gateway]
@@ -42,7 +42,7 @@ The adapter mirrors the Codex precedent file-for-file with exactly two recorded 
 
 ## References
 
-- Plan: `knowledge-base/project/plans/2026-12-14-feat-opencode-cloud-sandbox-plan.md`
-- Probe & gauntlet evidence: `knowledge-base/project/specs/feat-cloud-harness-sandbox-eligibility/exploration/opencode-adapter-design.md`
-- Register: `knowledge-base/project/specs/feat-cloud-harness-sandbox-eligibility/vendor-confirmations/register.md`
+- Plan: `knowledge-base/project/plans/archive/20261214-182458-2026-12-14-feat-opencode-cloud-sandbox-plan.md`
+- Probe & gauntlet evidence: `knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/exploration/opencode-adapter-design.md`
+- Register: `knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/vendor-confirmations/register.md`
 - ADR-030-multi-tenant-deploy-substrate addendum (2026-12-14, same PR lifecycle) — slug-disambiguated 2026-12-14 (#14181): there are two ADR-030s (…-inngest-as-durable-trigger-layer is unrelated); ADR-272 (credential deny measurement); ADR-278 (egress forwarder reuse point).

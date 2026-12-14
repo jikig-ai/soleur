@@ -235,7 +235,7 @@ describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
 describe("register.md ↔ route-config parity (#14180)", () => {
   const registerPath = join(
     __dirname, "..", "..", "..",
-    "knowledge-base/project/specs/feat-cloud-harness-sandbox-eligibility/vendor-confirmations/register.md",
+    "knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/vendor-confirmations/register.md",
   );
 
   /** Outcome-cell leading token per register row #, parsed by column —

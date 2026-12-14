@@ -53,7 +53,7 @@ export const reviewedEngineRegistry = createEngineRegistry([
         dataClass: "synthetic",
         expiresAt: OPENCODE_SYNTHETIC_QUALIFICATION_EXPIRES_AT,
         evidenceRef:
-          "knowledge-base/project/specs/feat-cloud-harness-sandbox-eligibility/exploration/opencode-adapter-design.md",
+          "knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/exploration/opencode-adapter-design.md",
         // Registry-required token (#14180): selections requiring these
         // capabilities resolve only against "verified".
         capabilities: { streaming: "verified", cancellation: "verified", continuation: "verified" },
