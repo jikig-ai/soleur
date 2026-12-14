@@ -1412,6 +1412,10 @@ shape, so a change to a J-a call line edits both suites.
 
 `-target=hcloud_primary_ip.git_data_v4` joins the per-merge allow-list. The resource has no `assignee_id`, so creating it cannot pull `hcloud_server.git_data` into a per-merge plan; the server takes it only in the next `git-data-host-replace` workflow run. The step summary prints `git_data_primary_ipv4` (or `unreadable`) so the address keyward's `prd` window pins is in the run record before the first replace. Cost: about EUR 0.50 a month from the merge apply (`knowledge-base/operations/expenses.md`).
 
+### Temporary pre-plan untaint for `hcloud_primary_ip.git_data_v4` (#14198, CTO ruling T1)
+
+Post-merge run `49387383838` created `soleur-git-data-ipv4` (`id=170018211`, `5.222.97.125`) in Hetzner Cloud and recorded `hcloud_primary_ip.git_data_v4` in R2 state (serial `2978`) with `"status": "tainted"` after `hetznercloud/hcloud` `1.63.0` returned `assignee_type = "unassigned"` against the deprecated `assignee_type = "server"` attribute. Because `prevent_destroy = true` rejects a tainted destroy-and-recreate plan, `Untaint git-data primary IP if tainted (#14198)` sits strictly between `Terraform init` and `Terraform plan (allow-list, non-SSH resources only)` (`timeout-minutes: 1`) and runs `apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh`. The helper pulls state into an atomic `0600` tempfile under `$RUNNER_TEMP`, verifies root-managed v4 JSON and all seven `soleur-git-data-ipv4` safety attributes before calling `terraform untaint -no-color hcloud_primary_ip.git_data_v4`, and fails closed without touching state on any mismatch. This step, the helper script, its unit suite, its Guard 7 step pin, and this subsection are temporary and scheduled for removal via #14200 once `Apply web-platform infra` converges green on `main`.
+
 ## registry-host scoped -replace
 
   Selected by `-f apply_target=registry-host-replace`. zot-registry.tf resources are
