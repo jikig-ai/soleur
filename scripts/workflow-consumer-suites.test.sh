@@ -185,13 +185,13 @@ pool_commit() {
 # psel <tmp-name> <args...>: sel with a private TMPDIR (a pool row's wcs.* work dir is then the only one there).
 psel() { local t="$WORK/tmp.$1"; shift; assert_fixture_dir "$t"; mkdir -p "$t"; OUT="$(cd "$R" && TMPDIR="$t" bash scripts/workflow-consumer-suites.sh "$@" 2>&1)"; RC=$?; }
 nodone() { grep -v '^WORKFLOW_CONSUMERS done: ' <<<"$OUT"; }
-# Hold snippets (stub body lines). The cap is $MARK/cap (ticks of 0.1 s) when present, else 150 (15 s): a correct pool
+# Hold snippets (stub body lines). The cap is $MARK/cap (ticks of 0.1 s) when present, else 80 (8 s): a correct pool
 # run pays a cap at most once, and only a failure reaches it.
 #   HOLD_PAIR (needs P=<partner>): hold until the partner starts; `met` when it has started and not ended at that
 #     moment, else `alone`; a `met` stub then holds until the partner has looked too, so neither can end first.
 #   HOLD_STAR: hold until the star stub starts.
 HOLD_CAP="$(cat <<'EOS'
-c=150; [ -f "$M/cap" ] && c="$(cat "$M/cap")"; i=0
+c=80; [ -f "$M/cap" ] && c="$(cat "$M/cap")"; i=0
 EOS
 )"
 HOLD_PAIR="$HOLD_CAP
@@ -780,13 +780,17 @@ if want S40b; then s40_fixture s40b; assert_fixture_dir "$MARK"; assert_fixture_
   if await_files "$MARK" 'pid.*' 4 600; then
     sleep 0.5; np="$(nfiles "$MARK" 'pid.*')"; [[ "$np" == 4 ]] || { v=1; why="pids=$np"; }
     kill -TERM "$selp"
-    await_files "$MARK" 'term.*' 4 150 || { v=1; why="$why term-markers=$(nfiles "$MARK" 'term.*')"; }
+    await_files "$MARK" 'term.*' 4 80 || { v=1; why="$why term-markers=$(nfiles "$MARK" 'term.*')"; }
     kill -0 "$selp" 2>/dev/null || { v=1; why="$why selector-gone-while-held"; }
     : > "$MARK/release"
-    i=0; while kill -0 "$selp" 2>/dev/null && (( i < 300 )); do sleep 0.1; i=$((i + 1)); done
-    kill -0 "$selp" 2>/dev/null && { v=1; why="$why selector-hung"; kill -9 "$selp" 2>/dev/null; }
-    wait "$selp"; rc=$?; sv="$(wcs_alive "$MARK"/pid.*)"
-    [[ "$rc" == 143 && "$sv" == 0 && "$(nfiles "$t" 'wcs.*')" == 0 ]] || { v=1; why="$why rc=$rc alive-at-exit=$sv wcs=$(nfiles "$t" 'wcs.*')"; }
+    if (( v == 0 )); then
+      i=0; while kill -0 "$selp" 2>/dev/null && (( i < 300 )); do sleep 0.1; i=$((i + 1)); done
+      kill -0 "$selp" 2>/dev/null && { v=1; why="$why selector-hung"; kill -9 "$selp" 2>/dev/null; }
+      wait "$selp"; rc=$?; sv="$(wcs_alive "$MARK"/pid.*)"
+      [[ "$rc" == 143 && "$sv" == 0 && "$(nfiles "$t" 'wcs.*')" == 0 ]] || { v=1; why="$why rc=$rc alive-at-exit=$sv wcs=$(nfiles "$t" 'wcs.*')"; }
+    else
+      kill -9 "$selp" 2>/dev/null; wait "$selp" 2>/dev/null
+    fi
   else v=1; why="only $(nfiles "$MARK" 'pid.*') pid files"; : > "$MARK/release"; kill -9 "$selp" 2>/dev/null; wait "$selp"; fi
   wcs_reap "$MARK"/pid.* "$MARK/kids"
   OUT="$(cat "$WORK/s40b.out")"
