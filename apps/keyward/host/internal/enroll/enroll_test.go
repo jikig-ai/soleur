@@ -369,6 +369,42 @@ func TestWrongExistingKeySpendsNothing(t *testing.T) {
 	}
 }
 
+// K6.1: an empty existing key (empty stdin) is refused reason=stdin under the
+// lock, past the D3 check, before a host key, a pending R, a cryptsetup verb or
+// a request exists. Once enrolled, the same empty key reprints (D3).
+func TestEmptyExistingRefusesUnlessEnrolled(t *testing.T) {
+	v := setup(t)
+	v.e.Existing = nil
+	err := v.e.Run()
+	if err == nil || err.Line() != "keyward-host: class=usage reason=stdin status=0 op=enroll" || err.Exit() != 2 {
+		t.Fatalf("got %v, want class=usage reason=stdin", err)
+	}
+	if len(v.worker.Requests()) != 0 || len(v.stub.Calls()) != 0 || v.out.Len() != 0 || v.pendingExists() {
+		t.Fatalf("empty key spent something: %d requests, %d calls, stdout %q", len(v.worker.Requests()), len(v.stub.Calls()), v.out.String())
+	}
+	if _, kerr := v.e.Store.HostKey(); !errors.Is(kerr, fs.ErrNotExist) {
+		t.Fatalf("host key created: %v", kerr)
+	}
+	v.e.Existing = existing
+	if err := v.e.Run(); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(v.out.String()), "\n")
+	reqs, calls := len(v.worker.Requests()), len(v.stub.Calls())
+	v.out.Reset()
+	v.e.Existing = nil
+	if err := v.e.Run(); err != nil {
+		t.Fatalf("D3 reprint with an empty key: %v", err)
+	}
+	if v.out.String() != lines[len(lines)-1]+"\n" || len(v.worker.Requests()) != reqs || len(v.stub.Calls()) != calls {
+		t.Fatalf("D3 reprint with an empty key: %q", v.out.String())
+	}
+	v.e.Label = "rehearsal"
+	if err := v.e.Run(); err == nil || err.Line() != "keyward-host: class=usage reason=label_mismatch status=0 op=enroll" || len(v.worker.Requests()) != reqs {
+		t.Fatalf("other label with an empty key: %v", err)
+	}
+}
+
 // Guard 4 M4: an add that "succeeds" without adding fails verification.
 func TestAddWithoutEffectFailsVerify(t *testing.T) {
 	v := setup(t)

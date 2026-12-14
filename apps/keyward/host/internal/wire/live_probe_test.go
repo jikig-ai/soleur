@@ -97,10 +97,10 @@ func TestLiveChain(t *testing.T) {
 		t.Fatalf("/cdn-cgi/trace: status %d, err %v", resp.StatusCode, err)
 	}
 	if !hasLine(body, "kex=X25519MLKEM768") {
-		t.Errorf("/cdn-cgi/trace does not report kex=X25519MLKEM768: %q", kexLine(body))
+		t.Errorf("/cdn-cgi/trace does not report kex=X25519MLKEM768: %q", traceLine(body, "kex="))
 	}
 	if !hasLine(body, "tls=TLSv1.3") {
-		t.Errorf("/cdn-cgi/trace does not report tls=TLSv1.3")
+		t.Errorf("/cdn-cgi/trace does not report tls=TLSv1.3: %q", traceLine(body, "tls="))
 	}
 }
 
@@ -134,10 +134,11 @@ func hasLine(body []byte, want string) bool {
 	return false
 }
 
-// kexLine returns only the kex= line of the trace (the rest names the runner's IP).
-func kexLine(body []byte) string {
+// traceLine returns only the trace line starting with prefix (kex= or tls=):
+// the rest of the trace names the runner's IP.
+func traceLine(body []byte, prefix string) string {
 	for _, l := range strings.Split(string(body), "\n") {
-		if strings.HasPrefix(l, "kex=") {
+		if strings.HasPrefix(l, prefix) {
 			return l
 		}
 	}

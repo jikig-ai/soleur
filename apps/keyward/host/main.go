@@ -41,11 +41,12 @@ import (
 
 const version = "0.1.0"
 
-// Defaults pinned by tests: unlock runs at most deadline + unlock.OpenGrace =
-// 240 s. That fits the reopen unit's TimeoutStartSec=300 with the Doppler
-// fallback only if B-2's pinned --deadline leaves room for DEVICE_WAIT, the
-// Doppler fetch, open and mount (see B-2's budget); this binary does not
-// check it. Enroll ends inside the 1,800 s window, and --deadline may not exceed it (R-10:
+// Defaults pinned by tests: unlock runs at most deadline + unlock.OpenGrace
+// (240 s at the 180 s default). The reopen unit does not use the default: its
+// script pins --deadline 60s, so 60 + 60 = 120 s, inside its `timeout -k 5 130`
+// bound, under the unit's TimeoutStartSec=430 with DEVICE_WAIT, the Doppler
+// fallback and the mount (git-data-luks-reopen.sh/.service); this binary does
+// not check it. Enroll ends inside the 1,800 s window, and --deadline may not exceed it (R-10:
 // every resend in one run then reaches keyward inside isEnrollRetry's bound).
 const (
 	defaultUnlockDeadline = 180 * time.Second
@@ -270,15 +271,15 @@ func cmdEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return wire.ExitUsage
 	}
 	existing, err := readKey(stdin)
-	if err != nil && !(errors.Is(err, errEmptyStdin) && enrolledAs(c.label)) {
+	if err != nil {
 		line(stderr, wire.ClassUsage, "stdin", wire.OpEnroll)
 		return wire.ExitUsage
 	}
 	// D3 reprint (#13890 B-2): a later boot runs enroll with an empty stdin
-	// (`</dev/null`, no secret). Only an empty stdin on a host already enrolled
-	// under this label gets here with existing == nil; e.Run re-reads
-	// enrolled.json under the state lock and reprints before it would use
-	// Existing.
+	// (`</dev/null`, no secret), so existing == nil gets here. e.Run reads
+	// enrolled.json under the state lock: an enrollment under this label
+	// reprints, another label refuses label_mismatch, and no enrollment
+	// refuses reason=stdin before anything is created or sent.
 	defer clear(existing)
 	client := newClient(c.deadline)
 	client.Warn, client.WarnOp = stderr, wire.OpEnroll
@@ -304,15 +305,12 @@ func cmdEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
-var (
-	errStdin      = errors.New("stdin")
-	errEmptyStdin = errors.New("stdin: empty")
-)
+var errStdin = errors.New("stdin")
 
 // readKey reads the existing LUKS key from stdin, byte for byte (no trimming:
 // a newline-suffixed key fails the presence check before anything is spent),
-// into one fixed buffer that never grows or copies. An empty stdin is
-// errEmptyStdin: only the D3 reprint accepts it; both refuse reason=stdin.
+// into one fixed buffer that never grows or copies. An empty stdin is nil, nil:
+// e.Run accepts it only for the D3 reprint and otherwise refuses reason=stdin.
 func readKey(stdin io.Reader) ([]byte, error) {
 	buf := make([]byte, maxKey+1)
 	n, err := io.ReadFull(stdin, buf)
@@ -321,17 +319,9 @@ func readKey(stdin io.Reader) ([]byte, error) {
 	}
 	clear(buf) // empty, over maxKey, or a read error
 	if n == 0 && errors.Is(err, io.EOF) {
-		return nil, errEmptyStdin
+		return nil, nil
 	}
 	return nil, errStdin
-}
-
-// enrolledAs reports whether enrolled.json loads and names label. Read-only
-// and lock-free: it only decides whether an empty stdin may reach e.Run, which
-// re-checks under the lock.
-func enrolledAs(label string) bool {
-	enr, err := state.Store{Dir: stateDir}.LoadEnrolled()
-	return err == nil && enr.Label == label
 }
 
 func warnSwap(stderr io.Writer, op string) {

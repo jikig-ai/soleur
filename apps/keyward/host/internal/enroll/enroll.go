@@ -513,6 +513,11 @@ func (e Enroll) Run() (err *wire.Error) {
 	case !errors.Is(serr, fs.ErrNotExist):
 		return state.WireError(serr, wire.OpEnroll)
 	}
+	// An empty stdin (no existing key) is accepted only by the D3 reprint above;
+	// past it, refuse before a host key, a pending R or a request exists.
+	if len(e.Existing) == 0 {
+		return fail(wire.ClassUsage, "stdin")
+	}
 
 	key, kerr := e.Store.HostKeyOrCreate()
 	if kerr != nil {
