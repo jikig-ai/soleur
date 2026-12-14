@@ -1278,7 +1278,7 @@ export const SPDX_LICENSE_LINE_RE =
   /SPDX-License-Identifier[ \t]*:[ \t]*["']?([A-Za-z0-9.+-]+)["']?[ \t]*(?:(?:\*\/|-->)[ \t]*|#[^\r\n]*)?\r?$/i;
 /** Any YAML frontmatter line whose key is `license` (including flow-mapping, explicit `?`, sequence, tagged/anchored, or quoted forms). */
 const FRONTMATTER_LICENSE_KEY_RE =
-  /^[ \t]*(?:(?:-[ \t]+)*["']?licen[cs]e["']?[ \t]*:|(?:\?[ \t]+|![^\s]+[ \t]+|&[^\s]+[ \t]+)+["']?licen[cs]e["']?(?:[ \t]*:|[ \t]*$))|[{,][ \t]*["']?licen[cs]e["']?[ \t]*:/i;
+  /^[ \t]*(?:-[ \t]+)*(?:["']?licen[cs]e["']?[ \t]*:|(?:\?[ \t]+|![^\s]+[ \t]+|&[^\s]+[ \t]+)+["']?licen[cs]e["']?(?:[ \t]*:|[ \t]*(?:#[^\r\n]*)?\r?$))|[{,][ \t]*["']?licen[cs]e["']?[ \t]*:/i;
 /** A license token anywhere in a frontmatter line (`license`, `licence`, `licensing`, ...). */
 const LICENSE_TOKEN_RE = /licen[cs]/i;
 /**

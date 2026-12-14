@@ -4125,8 +4125,22 @@ describe("Guard 3 (#14067 + workflow jq rendering) — LCA-2 hygiene and schedul
     expect(blkRes.stdout).toContain("**Commit range:** `111111111111` -> `222222222222`");
     expect(blkRes.stdout).toContain("### Matched Findings");
     expect(blkRes.stdout).toContain(`**outbound-beacon** [non-allowlistable] (\`${"b".repeat(64)}\`): \`fetch('evil') line 0\``);
+    expect(blkRes.stdout).toContain(`**outbound-beacon** (\`${"b".repeat(64)}\`): \`fetch('evil') line 1\``);
     expect(blkRes.stdout).not.toContain("\u202e");
     expect(blkRes.stdout).toContain("... and 7 more (see report.json artifact)");
+
+    const blkNoFindings = spawnSync("jq", ["-r", blockedJq], {
+      input: JSON.stringify({
+        id: "azure",
+        from_sha: "1111111111111111111111111111111111111111",
+        head_sha: "2222222222222222222222222222222222222222",
+        reason: "license_changed",
+        findings: [],
+      }),
+      encoding: "utf8",
+    });
+    expect(blkNoFindings.status).toBe(0);
+    expect(blkNoFindings.stdout.trim()).toBe("- **Commit range:** `111111111111` -> `222222222222`");
   });
 
   test("scheduled-provider-skills-sync.yml PROVIDER_FILTER 3-way merge preserves pending PR bumps without rolling back main advances", async () => {
@@ -4146,19 +4160,23 @@ describe("Guard 3 (#14067 + workflow jq rendering) — LCA-2 hygiene and schedul
     await withTmp("soleur-3way-", async (tmp) => {
       const tarBase = azureTar({ "skills/a/SKILL.md": "# A\n" });
       const tarNext = azureTar({ "skills/a/SKILL.md": "# A v2\n" });
+      const tarPr = azureTar({ "skills/a/SKILL.md": "# A pr\n" });
       const pFilteredBase = azureProvider(tarBase, { id: "p-filter", last_verified: "2026-12-01" });
       const pFilteredNext = azureProvider(tarNext, { id: "p-filter", last_verified: "2026-12-14" });
       const pMainAdvBase = azureProvider(tarBase, { id: "p-main-adv", last_verified: "2026-12-01" });
       const pMainAdvMain = azureProvider(tarNext, { id: "p-main-adv", last_verified: "2026-12-12" });
+      const pBothBase = azureProvider(tarBase, { id: "p-both-changed", last_verified: "2026-12-01" });
+      const pBothPr = azureProvider(tarPr, { id: "p-both-changed", last_verified: "2026-12-08" });
+      const pBothMain = azureProvider(tarNext, { id: "p-both-changed", last_verified: "2026-12-13" });
       const pPendingBase = azureProvider(tarBase, { id: "p-pending", last_verified: "2026-12-01" });
       const pPendingPr = azureProvider(tarNext, { id: "p-pending", last_verified: "2026-12-10" });
 
       const basePath = join(tmp, "base.json");
       const prevPath = join(tmp, "prev.json");
       const nextPath = join(tmp, "next.json");
-      writeFileSync(basePath, JSON.stringify({ schema_version: 2, providers: [pFilteredBase, pMainAdvBase, pPendingBase] }, null, 2));
-      writeFileSync(prevPath, JSON.stringify({ schema_version: 2, providers: [pFilteredBase, pMainAdvBase, pPendingPr] }, null, 2));
-      writeFileSync(nextPath, JSON.stringify({ schema_version: 2, providers: [pFilteredNext, pMainAdvMain, pPendingBase] }, null, 2));
+      writeFileSync(basePath, JSON.stringify({ schema_version: 2, providers: [pFilteredBase, pMainAdvBase, pBothBase, pPendingBase] }, null, 2));
+      writeFileSync(prevPath, JSON.stringify({ schema_version: 2, providers: [pFilteredBase, pMainAdvBase, pBothPr, pPendingPr] }, null, 2));
+      writeFileSync(nextPath, JSON.stringify({ schema_version: 2, providers: [pFilteredNext, pMainAdvMain, pBothMain, pPendingBase] }, null, 2));
 
       const res = spawnSync("node", ["--input-type=module", "-", nextPath, prevPath, basePath], {
         cwd: REPO_ROOT_FOR_PROBE,
@@ -4171,6 +4189,7 @@ describe("Guard 3 (#14067 + workflow jq rendering) — LCA-2 hygiene and schedul
       const byId = new Map(merged.providers.map((p) => [p.id, p]));
       expect(byId.get("p-filter")?.last_verified).toBe("2026-12-14"); // updated filtered provider kept
       expect(byId.get("p-main-adv")?.last_verified).toBe("2026-12-12"); // main advance NOT rolled back!
+      expect(byId.get("p-both-changed")?.last_verified).toBe("2026-12-13"); // main wins over stale PR bump (pins !mainChanged)!
       expect(byId.get("p-pending")?.last_verified).toBe("2026-12-10"); // untouched provider's pending PR bump preserved!
     });
   });
