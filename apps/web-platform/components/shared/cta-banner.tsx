@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 
 // web-platform has no public privacy page; link the canonical marketing-site
-// URLs (see lib/legal/account-deletion-copy.ts and app/(auth)/signup/page.tsx).
+// URLs (see lib/legal/account-deletion-copy.ts).
 const PRIVACY_POLICY_URL = "https://soleur.ai/legal/privacy-policy/";
 const BETA_APPLY_URL = "https://soleur.ai/pricing/#apply";
 
