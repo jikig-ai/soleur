@@ -30,6 +30,8 @@ interface ApplyFormContract {
   version: number;
   maxBodyBytes: number;
   honeypotField: string;
+  acceptedHoneypotFields?: readonly string[];
+  retiredHoneypotFields?: readonly string[];
   redirects: {
     received: string;
     notAFit: string;
@@ -52,9 +54,17 @@ const ALLOWED_ENUM_SETS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ),
 );
 
+const ACTIVE_HONEYPOT_FIELDS: readonly string[] = Array.from(
+  new Set([
+    APPLY_CONTRACT.honeypotField,
+    ...(APPLY_CONTRACT.acceptedHoneypotFields ?? []),
+  ]),
+);
+
 const KNOWN_FIELD_NAMES: ReadonlySet<string> = new Set([
   ...Object.keys(APPLY_CONTRACT.fields),
-  APPLY_CONTRACT.honeypotField,
+  ...ACTIVE_HONEYPOT_FIELDS,
+  ...(APPLY_CONTRACT.retiredHoneypotFields ?? []),
 ]);
 
 // Strictly linear email check (disjoint character classes around dots — zero quadratic backtracking).
@@ -298,7 +308,7 @@ interface ValidatedApplication {
   hasDeveloper: string | null;
   githubOwnership: string;
   hosting: string;
-  regulatedData: "yes" | "no";
+  regulatedData: "no";
   trigger: string;
   triggerOther: string | null;
   launchDate: string | null;
@@ -306,13 +316,54 @@ interface ValidatedApplication {
   optIn: boolean;
 }
 
-function validateFields(
+const DEFAULT_EMAIL_MAX_LENGTH = 254;
+
+function validateEmail(
+  raw: string | undefined,
+  field = "email",
+  maxLength = APPLY_CONTRACT.fields[field]?.maxLength ?? DEFAULT_EMAIL_MAX_LENGTH,
+): { ok: true; value: string } | ({ ok: false } & RejectDetail) {
+  const val = raw === undefined ? "" : raw.replace(/\r\n?/g, "\n").trim();
+  if (val.includes("\u0000")) return { ok: false, reason: "nul_byte", field };
+  if (val === "") return { ok: false, reason: "required", field };
+  if (SINGLE_LINE_FORBIDDEN_RE.test(val)) {
+    return { ok: false, reason: "control_char", field };
+  }
+  // Lowercase before length/regex checks so Unicode case-folding expansion
+  // cannot pass validation and fail PostgreSQL CHECK(char_length(email) <= 254).
+  const lowered = val.toLowerCase();
+  if (lowered.length > maxLength) {
+    return { ok: false, reason: "too_long", field };
+  }
+  if (!EMAIL_RE.test(lowered)) {
+    return { ok: false, reason: "invalid_email", field };
+  }
+  return { ok: true, value: lowered };
+}
+
+function checkStructuralPreconditions(
   fields: Map<string, string>,
-): { ok: true; data: ValidatedApplication } | ({ ok: false } & RejectDetail) {
+): { ok: true } | ({ ok: false } & RejectDetail) {
   // The unknown key is client-supplied text, so it is never echoed as `field`.
   for (const key of fields.keys()) {
     if (!KNOWN_FIELD_NAMES.has(key)) return { ok: false, reason: "unknown_field" };
   }
+  // Reject NUL bytes on every submitted field (PostgreSQL text columns reject \u0000 with 22P05).
+  for (const [key, raw] of fields.entries()) {
+    if (raw.includes("\u0000")) {
+      return Object.prototype.hasOwnProperty.call(APPLY_CONTRACT.fields, key)
+        ? { ok: false, reason: "nul_byte", field: key }
+        : { ok: false, reason: "nul_byte" };
+    }
+  }
+  return { ok: true };
+}
+
+// Caller (`handleApplyPost`) runs `checkStructuralPreconditions` (unknown keys + NUL bytes)
+// and short-circuits `regulated_data === "yes"` before calling `validateFields`.
+function validateFields(
+  fields: Map<string, string>,
+): { ok: true; data: ValidatedApplication } | ({ ok: false } & RejectDetail) {
   const reject = (reason: string, field: string) =>
     ({ ok: false, reason, field }) as const;
 
@@ -322,10 +373,7 @@ function validateFields(
     const raw = fields.get(name);
     // Normalize CRLF -> LF before trimming/length check so HTML <textarea maxlength="500">
     // answers (which browsers encode with \r\n) do not exceed the server/DB cap.
-    let val = raw === undefined ? "" : raw.replace(/\r\n?/g, "\n").trim();
-
-    // Reject NUL bytes on every field (PostgreSQL text columns reject \u0000 with 22P05).
-    if (val.includes("\u0000")) return reject("nul_byte", name);
+    const val = raw === undefined ? "" : raw.replace(/\r\n?/g, "\n").trim();
 
     if (def.type === "checkbox") {
       if (val === "") {
@@ -335,6 +383,21 @@ function validateFields(
         if (!allowed || !allowed.has(val)) return reject("not_allowed", name);
       }
       cleaned.set(name, val);
+      continue;
+    }
+
+    if (def.type === "email") {
+      if (val === "" && !def.required) {
+        cleaned.set(name, "");
+        continue;
+      }
+      const emailRes = validateEmail(
+        raw,
+        name,
+        def.maxLength ?? DEFAULT_EMAIL_MAX_LENGTH,
+      );
+      if (!emailRes.ok) return emailRes;
+      cleaned.set(name, emailRes.value);
       continue;
     }
 
@@ -350,18 +413,6 @@ function validateFields(
 
     if (name === "product_url" && DANGEROUS_URL_SCHEME_RE.test(val)) {
       return reject("dangerous_scheme", name);
-    }
-
-    if (def.type === "email") {
-      // Lowercase before length/regex checks so Unicode case-folding expansion
-      // cannot pass validation and fail PostgreSQL CHECK(char_length(email) <= 254).
-      val = val.toLowerCase();
-      if (def.maxLength !== undefined && val.length > def.maxLength) {
-        return reject("too_long", name);
-      }
-      if (!EMAIL_RE.test(val)) return reject("invalid_email", name);
-      cleaned.set(name, val);
-      continue;
     }
 
     if (def.maxLength !== undefined && val.length > def.maxLength) {
@@ -403,7 +454,7 @@ function validateFields(
     !teamSizeBand ||
     !githubOwnership ||
     !hosting ||
-    (regulatedData !== "yes" && regulatedData !== "no") ||
+    regulatedData !== "no" ||
     !trigger ||
     !email
   ) {
@@ -484,10 +535,56 @@ export async function handleApplyPost(req: Request): Promise<Response> {
   // password manager filling the honeypot would drop a real application the
   // same way, so each trip emits a throttled, PII-free warning: the
   // false-positive rate stays visible.
-  const honeypotVal = parsed.fields.get(APPLY_CONTRACT.honeypotField);
-  if (typeof honeypotVal === "string" && honeypotVal.trim() !== "") {
-    warnSubmitRejected(ip, "honeypot");
-    return redirect303(APPLY_CONTRACT.redirects.received);
+  for (const hpField of ACTIVE_HONEYPOT_FIELDS) {
+    const honeypotVal = parsed.fields.get(hpField);
+    if (typeof honeypotVal === "string" && honeypotVal.trim() !== "") {
+      warnSubmitRejected(ip, "honeypot");
+      return redirect303(APPLY_CONTRACT.redirects.received);
+    }
+  }
+
+  // Structural pre-checks (unknown keys, NUL bytes) run before any branch
+  // including the regulated-data short-circuit (ADR-345 Amendment #14090).
+  const pre = checkStructuralPreconditions(parsed.fields);
+  if (!pre.ok) {
+    warnSubmitRejected(ip, "validate", {
+      reason: pre.reason,
+      field: pre.field,
+    });
+    return redirect303(APPLY_CONTRACT.redirects.error);
+  }
+
+  // Early regulated-data short-circuit (BEFORE validateFields): regulated-data
+  // applicants do not need to fill out the other 11 application fields.
+  // Store NOTHING, log NOTHING with email; validate email ONLY when the
+  // unchecked opt-in box is ticked, then forward to Buttondown regulated-waitlist.
+  const regulatedVal = (parsed.fields.get("regulated_data") ?? "")
+    .replace(/\r\n?/g, "\n")
+    .trim();
+  if (regulatedVal === "yes") {
+    const optInVal = (parsed.fields.get("beta_updates_opt_in") ?? "")
+      .replace(/\r\n?/g, "\n")
+      .trim();
+    if (optInVal !== "") {
+      const allowedOptIn = ALLOWED_ENUM_SETS.get("beta_updates_opt_in");
+      if (!allowedOptIn || !allowedOptIn.has(optInVal)) {
+        warnSubmitRejected(ip, "validate", {
+          reason: "not_allowed",
+          field: "beta_updates_opt_in",
+        });
+        return redirect303(APPLY_CONTRACT.redirects.error);
+      }
+      const emailRes = validateEmail(parsed.fields.get("email"));
+      if (!emailRes.ok) {
+        warnSubmitRejected(ip, "validate", {
+          reason: emailRes.reason,
+          field: emailRes.field,
+        });
+        return redirect303(APPLY_CONTRACT.redirects.error);
+      }
+      await optInToButtondown(emailRes.value, "regulated-waitlist");
+    }
+    return redirect303(APPLY_CONTRACT.redirects.notAFit);
   }
 
   const validated = validateFields(parsed.fields);
@@ -500,16 +597,6 @@ export async function handleApplyPost(req: Request): Promise<Response> {
   }
 
   const app = validated.data;
-
-  // Regulated-data disqualifier: store NOTHING, log NOTHING with email.
-  // If the applicant explicitly ticked the unchecked opt-in box, forward only
-  // email + regulated-waitlist tag (no ip_address) to Buttondown.
-  if (app.regulatedData === "yes") {
-    if (app.optIn) {
-      await optInToButtondown(app.email, "regulated-waitlist");
-    }
-    return redirect303(APPLY_CONTRACT.redirects.notAFit);
-  }
 
   // Eligible non-regulated application: persist via memoized service-role client
   // with an explicit abort timeout so PostgREST stalls degrade cleanly to 303 error.

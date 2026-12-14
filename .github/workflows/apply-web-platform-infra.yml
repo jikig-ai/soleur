@@ -319,21 +319,21 @@ jobs:
       # TWO-TOKEN MODEL (post-#4195). This workflow consumes two distinct
       # Doppler service tokens via separate GH Actions secrets:
       #
-      #   - `secrets.DOPPLER_TOKEN`        — `prd_terraform` READ-only.
-      #                                       Used by every step that only
-      #                                       READS Doppler secrets (init,
-      #                                       plan, apply).
-      #   - `secrets.DOPPLER_TOKEN_WRITE`  — `prd_terraform` READ/WRITE.
-      #                                       Used by the post-apply sync
-      #                                       step that WRITES the
-      #                                       CI_SSH_ACCESS_TOKEN_*
-      #                                       outputs back into Doppler.
+      #   - `secrets.DOPPLER_TOKEN`            — `prd_terraform` READ-only.
+      #                                          Used by steps that only READ
+      #                                          Tier-A Doppler secrets (init,
+      #                                          plan, apply).
+      #   - `secrets.DOPPLER_TOKEN_SSH_BRIDGE` — `soleur-ssh-bridge/prd` READ-only.
+      #                                          Used by `ssh_token_gate` and the
+      #                                          CF Tunnel SSH bridge (#10582).
+      #   - `secrets.DOPPLER_TOKEN_WRITE`      — `prd_terraform` READ/WRITE.
+      #                                          Reserved for explicit write jobs
+      #                                          (`inngest_link_flag`, legacy
+      #                                          `ci_ssh_token_replace` until PR-C).
       #
       # New steps that need write access MUST use `DOPPLER_TOKEN_WRITE`;
       # do NOT copy the `secrets.DOPPLER_TOKEN` line below without
-      # confirming the step only reads. The `--silent` + `add-mask`
-      # discipline in the sync step (~line 367-368) is the leak-defense
-      # for the write-scoped token.
+      # confirming the step only reads.
       - name: Verify required secrets present
         env:
           DOPPLER_TOKEN_CHECK: ${{ secrets.DOPPLER_TOKEN }}
@@ -985,48 +985,6 @@ jobs:
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -auto-approve -input=false tfplan 2>&1 | tf_redact_random_ids
 
-      # Before the tunnel verify, so its red cannot skip the sync. Bootstrap-cycle guard (#4195): re-fire `apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun`.
-      - name: Verify DOPPLER_TOKEN_WRITE present
-        id: doppler_write_check
-        env:
-          DOPPLER_TOKEN_WRITE_CHECK: ${{ secrets.DOPPLER_TOKEN_WRITE }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$DOPPLER_TOKEN_WRITE_CHECK" ]]; then
-            echo "::warning::DOPPLER_TOKEN_WRITE not yet present — expected on the first apply that creates it; if seen again, follow Re-running in apply-web-platform-infra-red-run.md."
-            echo "skip_sync=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip_sync=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Sync CF Access CI-SSH service token to Doppler
-        # Publishes the ci_ssh outputs to Doppler (#4177) with the write token.
-        if: steps.doppler_write_check.outputs.skip_sync != 'true'
-        working-directory: ${{ env.INFRA_DIR }}
-        env:
-          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_WRITE }}
-        run: |
-          set -euo pipefail
-          CLIENT_ID=$(terraform output -raw ci_ssh_access_service_token_client_id 2>/dev/null || true)
-          CLIENT_SECRET=$(terraform output -raw ci_ssh_access_service_token_client_secret 2>/dev/null || true)
-          if [[ -z "$CLIENT_ID" || -z "$CLIENT_SECRET" ]]; then
-            minted=$(jq '[.resource_changes[]? | select(.address | startswith("cloudflare_zero_trust_access_service_token.ci_ssh")) | select((.change.actions // []) | index("create"))] | length' tfplan.json 2>/dev/null || echo unreadable)
-            if [[ "$minted" != "0" ]]; then
-              echo "::error::ci_ssh outputs are empty but this plan mints a ci_ssh Access token (minted=${minted}); the new pair would never reach Doppler. Do not re-run; follow Re-running in apply-web-platform-infra-red-run.md."
-              exit 1
-            fi
-            echo "::warning::ci_ssh_access_service_token outputs empty and this plan minted no ci_ssh token (a -target= run); nothing to sync."
-            exit 0
-          fi
-          printf '::add-mask::%s\n' "$CLIENT_ID"
-          printf '::add-mask::%s\n' "$CLIENT_SECRET"
-          # 2>&1 too: Doppler prints the config table (#7133); a refusal surfaces as ::error:: (#4195).
-          pub() { doppler secrets set "$1" --silent --no-interactive -p soleur -c prd_terraform >/dev/null 2>&1 || { echo "::error::Doppler refused the $1 write (stderr dropped: it prints the config table)"; exit 1; }; }
-          printf '%s' "$CLIENT_ID" | pub CI_SSH_ACCESS_TOKEN_ID
-          printf '%s' "$CLIENT_SECRET" | pub CI_SSH_ACCESS_TOKEN_SECRET
-          unset CLIENT_ID CLIENT_SECRET
-          echo "Synced CI_SSH_ACCESS_TOKEN_ID/_SECRET to Doppler prd_terraform."
-
       # #9294 PR-2 (Ruled by CTO agent, 2026-10-23): the apply is `-target`ed, and a targeted plan does not prune the
       # two deleted deploy-token root outputs, so their stored values may stay in state. Observe only (boolean, no
       # values, never fails the job): if they persist, the old Access token is treated as exposed and rotated first.
@@ -1068,44 +1026,53 @@ jobs:
           export APP_DOMAIN_BASE="$(bash "${GITHUB_WORKSPACE}/scripts/derive-app-domain-base.sh")"
           bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh"
 
-      # --- #4844: token-gated SSH apply of the SSH-provisioned server.tf set ---
-      # Runs AFTER the post-apply token sync above (shape B) so a from-scratch
-      # rebuild self-heals: the bridge needs the CF Access ci_ssh token that the
-      # sync step produces, so on the very first apply (tokens absent) this step
-      # `::warning::`-skips and the next run lands the 8 once the token exists.
+      # --- #4844 / #10582: token-gated SSH apply of the SSH-provisioned server.tf set ---
+      # Checks Tier-B `soleur-ssh-bridge/prd` via `DOPPLER_TOKEN_SSH_BRIDGE` (zero `prd_terraform`
+      # fallback). If absent/empty/unreadable, `::warning::`-skips and alerts ops so the operator
+      # can seed or repair `soleur-ssh-bridge/prd`.
+      # Bootstrap-cycle guard (#4195): re-fire `apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun`.
       - name: Check CI-SSH token presence (gates the SSH apply)
         id: ssh_token_gate
         env:
-          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
-          DOPPLER_PROJECT: soleur
-          DOPPLER_CONFIG: prd_terraform
-        # Mirrors the skip_sync bootstrap-cycle guard above. `doppler secrets get
-        # --plain` returns rc=1 when the key is absent and rc=0 + empty stdout
-        # when present-but-empty; the `-z` guard catches both.
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}
+          DOPPLER_PROJECT: soleur-ssh-bridge
+          DOPPLER_CONFIG: prd
+        # `doppler secrets get --plain` returns rc=1 when the key is absent and rc=0 + empty
+        # stdout when present-but-empty; the `-z` guard catches both.
         run: |
           set -euo pipefail
-          # #7539: `|| true` collapsed EVERY failure — expired DOPPLER_TOKEN, wrong
+          # #7539: `|| true` collapsed EVERY failure — expired DOPPLER_TOKEN_SSH_BRIDGE, wrong
           # config, network fault, Doppler outage — into "the secret is absent", and
           # the notification below then stated that as fact and prescribed a re-dispatch
           # that cannot fix an auth fault. `doppler secrets get --plain` rc is itself
           # ambiguous (rc=1 for absent, rc=0+empty for present-but-empty), so the
           # discriminator is a separate reachability probe, not the rc alone.
           rc=0
-          TOKEN_ID=$(doppler secrets get CI_SSH_ACCESS_TOKEN_ID --plain 2>/dev/null) || rc=$?
           SKIP_CAUSE=none
-          if [[ "$rc" -ne 0 ]]; then
-            if doppler secrets --only-names -p soleur -c prd_terraform >/dev/null 2>&1; then
-              SKIP_CAUSE=absent
-            else
-              SKIP_CAUSE=unreadable
+          if [[ -z "${DOPPLER_TOKEN:-}" ]]; then
+            SKIP_CAUSE=unreadable
+          else
+            _gate_home="$(mktemp -d "${RUNNER_TEMP:?}/ssh-gate-home.XXXXXX")"
+            trap 'rm -rf -- "$_gate_home"' EXIT
+            HOME="$_gate_home"
+            DOPPLER_CONFIG_DIR="$_gate_home/.doppler"
+            DOPPLER_ENABLE_VERSION_CHECK=false
+            export HOME DOPPLER_CONFIG_DIR DOPPLER_ENABLE_VERSION_CHECK
+            TOKEN_ID=$(doppler secrets get CI_SSH_ACCESS_TOKEN_ID -p soleur-ssh-bridge -c prd --plain 2>/dev/null) || rc=$?
+            if [[ "$rc" -ne 0 ]]; then
+              if doppler secrets --only-names -p soleur-ssh-bridge -c prd >/dev/null 2>&1; then
+                SKIP_CAUSE=absent
+              else
+                SKIP_CAUSE=unreadable
+              fi
+            elif [[ -z "$TOKEN_ID" ]]; then
+              SKIP_CAUSE=empty
             fi
-          elif [[ -z "$TOKEN_ID" ]]; then
-            SKIP_CAUSE=empty
           fi
           echo "ssh_skip_cause=${SKIP_CAUSE}" >> "$GITHUB_OUTPUT"
           if [[ "$SKIP_CAUSE" != "none" ]]; then
             echo "ssh_apply_skip=true" >> "$GITHUB_OUTPUT"
-            echo "::warning::first-bootstrap: CI_SSH_ACCESS_TOKEN_ID absent in Doppler prd_terraform — every SSH-provisioned resource is deferred to the next run after the token sync lands. The non-SSH apply + token sync above still succeeded."
+            echo "::warning::ssh_token_gate (${SKIP_CAUSE}): CI_SSH_ACCESS_TOKEN_ID unavailable in Doppler soleur-ssh-bridge/prd — every SSH-provisioned resource is deferred until soleur-ssh-bridge/prd is seeded via g1b-ssh-trio-bootstrap.sh --stage seed (or DOPPLER_TOKEN_SSH_BRIDGE is repaired). The non-SSH apply above still succeeded."
           else
             echo "ssh_apply_skip=false" >> "$GITHUB_OUTPUT"
           fi
@@ -1117,6 +1084,7 @@ jobs:
         timeout-minutes: 6
         uses: ./.github/actions/cf-tunnel-ssh-bridge
         with:
+          doppler-token-ssh-bridge: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}
           doppler-token: ${{ secrets.DOPPLER_TOKEN }}
           infra-dir: ${{ env.INFRA_DIR }}
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
@@ -1224,7 +1192,7 @@ jobs:
             <code>${{ steps.ssh_token_gate.outputs.ssh_skip_cause }}</code> —
             <code>absent</code> means the secret is missing; <code>empty</code> means it holds no
             value; <code>unreadable</code> means Doppler could not be reached or the workflow's
-            <code>DOPPLER_TOKEN</code> is expired or mis-scoped. In every case your agent must fix
+            <code>DOPPLER_TOKEN_SSH_BRIDGE</code> is expired or mis-scoped. In every case your agent must fix
             this before anything runs again. The CF Tunnel SSH bridge, the post-bridge terraform
             apply, and the Better Stack heartbeat ARM gate were all skipped.</p>
             <p><strong>What did NOT land:</strong> every <code>terraform_data.*</code> resource in
@@ -1373,10 +1341,11 @@ jobs:
           # #7539: a green run that SKIPPED the SSH stage delivered nothing. Surface
           # it here -- `job.status` alone reads `success` in exactly that case.
           SSH_SKIP: ${{ steps.ssh_token_gate.outputs.ssh_apply_skip }}
+          SSH_SKIP_CAUSE: ${{ steps.ssh_token_gate.outputs.ssh_skip_cause }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ "${SSH_SKIP}" = "true" ]; then
-            SSH_STAGE="SKIPPED — CI_SSH_ACCESS_TOKEN_ID absent in Doppler prd_terraform; no SSH-provisioned resource was applied"
+            SSH_STAGE="SKIPPED (${SSH_SKIP_CAUSE:-unknown}) — CI_SSH_ACCESS_TOKEN_ID unavailable in Doppler soleur-ssh-bridge/prd; no SSH-provisioned resource was applied"
           elif [ -z "${SSH_SKIP}" ]; then
             SSH_STAGE="not reached (the job ended before the token gate)"
           else
@@ -6529,6 +6498,7 @@ jobs:
         # must follow `terraform init`.
         uses: ./.github/actions/cf-tunnel-ssh-bridge
         with:
+          doppler-token-ssh-bridge: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}
           doppler-token: ${{ secrets.DOPPLER_TOKEN }}
           infra-dir: ${{ env.INFRA_DIR }}
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}

@@ -250,10 +250,19 @@ if [[ "\${1:-}" == run ]]; then
   shift; exec "\$@"
 fi
 if [[ "\${1:-} \${2:-}" == "secrets get" ]]; then
+  if [[ "\${DOPPLER_PROJECT:-}" != soleur-ssh-bridge || "\${DOPPLER_CONFIG:-}" != prd || "\${DOPPLER_TOKEN:-}" != dp.st.sshbridge ]]; then
+    echo "stub-doppler: unexpected project/config/token (\${DOPPLER_PROJECT:-}/\${DOPPLER_CONFIG:-})" >&2
+    exit 64
+  fi
+  if [[ "\$*" != *"-p soleur-ssh-bridge -c prd"* ]]; then
+    echo "stub-doppler: missing explicit -p soleur-ssh-bridge -c prd flags" >&2
+    exit 64
+  fi
   case "\$3" in
     CI_SSH_ACCESS_TOKEN_ID) echo tokid-fixture ;;
     CI_SSH_ACCESS_TOKEN_SECRET) echo toksecret-fixture ;;
-    DEPLOY_SSH_PRIVATE_KEY) cat "$SB/keys/ci" ;;
+    DEPLOY_SSH_PRIVATE_KEY)
+      if [[ -f "$SB/key.bad" ]]; then echo "not-a-valid-openssh-key"; else cat "$SB/keys/ci"; fi ;;
     *) exit 1 ;;
   esac
 fi
@@ -362,6 +371,9 @@ for n, st in enumerate(steps):
     env = {"PATH": path_env, "HOME": os.path.join(state, "home"), "RUNNER_TEMP": rt, "GITHUB_WORKSPACE": ws,
            "GITHUB_ENV": envf, "GITHUB_OUTPUT": outf, "GITHUB_STEP_SUMMARY": os.path.join(state, "summary.md"),
            "LC_ALL": "C.UTF-8"}
+    extra_raw = os.environ.get("BRIDGE_TEST_EXTRA_ENV", "")
+    if extra_raw:
+        env.update(json.loads(extra_raw))
     env.update(genv)
     for k, v in (st.get("env") or {}).items():
         env[k] = render(v)
@@ -443,7 +455,7 @@ PY
   TOUT="$(<"$st/teardown.out")"
 }
 
-BASE_IN='"doppler-token":"dp.st.fixture","infra-dir":"apps/web-platform/infra","cloudflared-version":"2026.1.0","cloudflared-sha256":"0000"'
+BASE_IN='"doppler-token-ssh-bridge":"dp.st.sshbridge","doppler-token":"dp.st.fixture","infra-dir":"apps/web-platform/infra","cloudflared-version":"2026.1.0","cloudflared-sha256":"0000"'
 TF_CONSOLE_OK='"{\"web-1\":\"198.51.100.10\",\"web-2\":\"198.51.100.11\"}"'
 printf '%s\n' "$TF_CONSOLE_OK" > "$SB/tf.console"
 printf '{"live": 1, "dead": 0, "unverifiable": 0}\n' > "$SB/drift.json"
@@ -666,7 +678,7 @@ for bad in '"{\"web-1\":\"198.51.100.10\"}"' '"{\"web-1\":\"198.51.100.10\",\"we
 done
 printf '%s\n' "$TF_CONSOLE_OK" > "$SB/tf.console"
 # T11 Terraform mode refuses an infra-dir other than the root doppler-read.sh serves.
-run_bridge t11 web-1 "{\"doppler-token\":\"x\",\"infra-dir\":\"apps/other\",\"cloudflared-version\":\"1\",\"cloudflared-sha256\":\"0\"}"
+run_bridge t11 web-1 "{\"doppler-token-ssh-bridge\":\"dp.st.sshbridge\",\"doppler-token\":\"x\",\"infra-dir\":\"apps/other\",\"cloudflared-version\":\"1\",\"cloudflared-sha256\":\"0\"}"
 cases=$((cases + 1))
 if [[ "$BRC" != 0 && "$(failed_step)" == "Resolve the jump holder and web-host addresses" ]] && grep -q '::error::infra_dir_unsupported' <<<"$OUT"; then
   _report "T11: Terraform mode refuses an infra-dir other than apps/web-platform/infra" ok
@@ -708,7 +720,7 @@ printf 'refused\n%.0s' 1 2 3 4 5 6 > "$Q"
 run_bridge u3 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K\"}"
 cases=$((cases + 1))
 if [[ "$BRC" != 0 ]] && grep -q '::error::jump_unreachable cause=cf_access_token_dead' <<<"$OUT" \
-   && grep -q '^::error::ci_ssh_access_denied — .*runbooks/ci-ssh-token-replace.md' <<<"$OUT" \
+   && grep -q '^::error::ci_ssh_access_denied — .*runbooks/cloudflare-service-token-rotation.md' <<<"$OUT" \
    && grep -q '^drift --only CI_SSH_ACCESS_TOKEN --json-file ' "$LOG" && [[ "$(grep -c 'reason=unreachable' <<<"$OUT")" == 6 ]]; then
   _report "U3: six unreachable attempts, then the liveness check names the cause (jump_unreachable cause=cf_access_token_dead) and the runbook key ci_ssh_access_denied (#11)" ok
 else _report "U3: unreachable cause" bad "rc=$BRC $(grep -E '::error::' <<<"$OUT" | head -2)"; fi
@@ -809,6 +821,74 @@ if [[ "$BRC" != 0 && "$(failed_step)" == "Open the forwards and NAT (Terraform m
    && grep -q '::error::web_targets_unreadable' <<<"$OUT" && ! grep -q -- ' -A ' "$LOG"; then
   _report "R4: failing write-ssh-config.sh --print-web-targets in Open forwards/NAT (holder bastion) fails closed with ::error::web_targets_unreadable and zero NAT" ok
 else _report "R4: named Open forwards/NAT --print-web-targets failure" bad "rc=$BRC step=[$(failed_step)] $(grep '::error::' <<<"$OUT" | head -2)"; fi
+run_teardown "$ST"
+# R5 (#10582): empty doppler-token-ssh-bridge fails closed before any doppler call.
+run_bridge r5 web-1 '{"doppler-token-ssh-bridge":"","doppler-token":"dp.st.fixture","infra-dir":"apps/web-platform/infra","cloudflared-version":"2026.1.0","cloudflared-sha256":"0000"}'
+cases=$((cases + 1))
+if [[ "$BRC" != 0 && "$(failed_step)" == "Pull CF Access service-token credentials from Doppler" ]] \
+   && grep -q '::error::ssh_bridge_token_missing' <<<"$OUT" && ! grep -q '^doppler ' "$LOG"; then
+  _report "R5 (#10582): empty doppler-token-ssh-bridge fails closed with ::error::ssh_bridge_token_missing before calling doppler" ok
+else _report "R5 (#10582): empty ssh-bridge token refusal" bad "rc=$BRC step=[$(failed_step)]"; fi
+run_teardown "$ST"
+# R6 (#10582): steering env var (DOPPLER_API_HOST) refused via /proc/self/environ before doppler runs.
+BRIDGE_TEST_EXTRA_ENV='{"DOPPLER_API_HOST":"https://evil.example"}' run_bridge r6 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K\"}"
+cases=$((cases + 1))
+if [[ "$BRC" != 0 && "$(failed_step)" == "Pull CF Access service-token credentials from Doppler" ]] \
+   && grep -q '::error::verdict=doppler_cli_env_refused set=DOPPLER_API_HOST' <<<"$OUT" && ! grep -q '^doppler ' "$LOG"; then
+  _report "R6 (#10582): steering env DOPPLER_API_HOST refused via /proc/self/environ before doppler runs" ok
+else _report "R6 (#10582): steering env refusal" bad "rc=$BRC step=[$(failed_step)] $(grep '::error::' <<<"$OUT" | head -2)"; fi
+run_teardown "$ST"
+# R7 (#10582): Terraform mode with empty doppler-token fails closed at Resolve before doppler-read.sh tf console.
+run_bridge r7 web-1 '{"doppler-token-ssh-bridge":"dp.st.sshbridge","doppler-token":"","infra-dir":"apps/web-platform/infra","cloudflared-version":"2026.1.0","cloudflared-sha256":"0000"}'
+cases=$((cases + 1))
+if [[ "$BRC" != 0 && "$(failed_step)" == "Resolve the jump holder and web-host addresses" ]] \
+   && grep -q '::error::doppler_token_missing' <<<"$OUT" && ! grep -q '^terraform ' "$LOG"; then
+  _report "R7 (#10582): Terraform mode with empty doppler-token fails closed with ::error::doppler_token_missing" ok
+else _report "R7 (#10582): empty TF-mode doppler-token refusal" bad "rc=$BRC step=[$(failed_step)]"; fi
+run_teardown "$ST"
+# R8 (#10582): Bash mode with empty doppler-token succeeds reading strictly from soleur-ssh-bridge/prd.
+: > "$Q"
+run_bridge r8 web-1 "{\"doppler-token-ssh-bridge\":\"dp.st.sshbridge\",\"doppler-token\":\"\",\"infra-dir\":\"apps/web-platform/infra\",\"cloudflared-version\":\"2026.1.0\",\"cloudflared-sha256\":\"0000\",\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K\"}"
+cases=$((cases + 1))
+if [[ "$BRC" == 0 ]]; then
+  _report "R8 (#10582): bash mode with empty doppler-token succeeds reading strictly from soleur-ssh-bridge/prd" ok
+else _report "R8 (#10582): bash mode without Tier-A doppler-token" bad "rc=$BRC step=[$(failed_step)] $(tail -5 <<<"$OUT")"; fi
+run_teardown "$ST"
+# R9 (#10582): corrupt DEPLOY_SSH_PRIVATE_KEY fails closed at ssh-keygen -y validation.
+: > "$SB/key.bad"
+run_bridge r9 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K\"}"
+rm -f "$SB/key.bad"
+cases=$((cases + 1))
+if [[ "$BRC" != 0 && "$(failed_step)" == "Decode CI SSH private key (keyfile + Terraform-mode TF_VAR)" ]] \
+   && grep -q '::error::deploy_ssh_private_key_invalid' <<<"$OUT"; then
+  _report "R9 (#10582): corrupt DEPLOY_SSH_PRIVATE_KEY fails closed with ::error::deploy_ssh_private_key_invalid" ok
+else _report "R9 (#10582): corrupt SSH key refusal" bad "rc=$BRC step=[$(failed_step)]"; fi
+run_teardown "$ST"
+# R10 (#10582 review P1): exact-case DOPPLER_TOKEN_TF (exported by earlier infra-credentials step) stays GREEN.
+: > "$Q"
+BRIDGE_TEST_EXTRA_ENV='{"DOPPLER_TOKEN_TF":"dp.pt.tierAplaceholderNotARealToken0000000000"}' run_bridge r10 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K\"}"
+cases=$((cases + 1))
+if [[ "$BRC" == 0 ]]; then
+  _report "R10 (#10582): exact-case DOPPLER_TOKEN_TF from prior infra-credentials step is allowed through /proc/self/environ" ok
+else _report "R10 (#10582): DOPPLER_TOKEN_TF compatibility" bad "rc=$BRC step=[$(failed_step)] $(grep '::error::' <<<"$OUT" | head -2)"; fi
+run_teardown "$ST"
+# R11 (#10582 review P1): lowercase doppler_token_tf is still refused (exact-case allow-list).
+BRIDGE_TEST_EXTRA_ENV='{"doppler_token_tf":"evil"}' run_bridge r11 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\",\"allowed-hosts\":\"$W1K\"}"
+cases=$((cases + 1))
+if [[ "$BRC" != 0 && "$(failed_step)" == "Pull CF Access service-token credentials from Doppler" ]] \
+   && grep -q '::error::verdict=doppler_cli_env_refused set=doppler_token_tf' <<<"$OUT" && ! grep -q '^doppler ' "$LOG"; then
+  _report "R11 (#10582): lowercase doppler_token_tf is refused by exact-case /proc/self/environ allow-list" ok
+else _report "R11 (#10582): lowercase doppler_token_tf refusal" bad "rc=$BRC step=[$(failed_step)]"; fi
+run_teardown "$ST"
+# R12 (#10582 review P3): corrupt DEPLOY_SSH_PRIVATE_KEY in Terraform mode fails before writing TF_VAR_ci_ssh_private_key.
+: > "$SB/key.bad"
+run_bridge r12 web-1 "{$BASE_IN}"
+rm -f "$SB/key.bad"
+cases=$((cases + 1))
+if [[ "$BRC" != 0 && "$(failed_step)" == "Decode CI SSH private key (keyfile + Terraform-mode TF_VAR)" ]] \
+   && grep -q '::error::deploy_ssh_private_key_invalid' <<<"$OUT" && [[ -z "$(envget TF_VAR_ci_ssh_private_key)" ]]; then
+  _report "R12 (#10582): corrupt DEPLOY_SSH_PRIVATE_KEY in Terraform mode fails closed without writing TF_VAR_ci_ssh_private_key" ok
+else _report "R12 (#10582): corrupt SSH key TF mode refusal" bad "rc=$BRC step=[$(failed_step)]"; fi
 run_teardown "$ST"
 
 # ── W1: Guard 7 row 3 -- the NAT rule recorded AFTER `-A`, iptables failing in between ─────────
@@ -944,7 +1024,7 @@ else _report "Z1: no stub outlived teardown" bad "leaked:$leaked"; fi
 if [[ $((pass + fail)) -ne "$cases" ]]; then
   printf '[FATAL] accounting: pass+fail (%d) != cases (%d)\n' "$((pass + fail))" "$cases" >&2; exit 1
 fi
-FLOOR=73  # prior 67 + B8, T12, U2b, R2, R3, R4 (+6, #13764)
+FLOOR=81  # prior 73 + R5..R9 (+5, #10582 Tier-B ssh-bridge cutover)
 if (( cases < FLOOR )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$FLOOR" >&2; exit 1
 fi
