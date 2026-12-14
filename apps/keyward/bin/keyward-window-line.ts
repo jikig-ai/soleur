@@ -80,7 +80,7 @@ export function parseWindowLineArgs(argv: string[]): Opts {
     i++;
   }
   const label = typeof f.label === "string" ? f.label : "";
-  if (!LABEL_RE.test(label) || !(LABELS as readonly string[]).includes(label)) throw new UsageError(`--label must be one of ${LABELS.join(", ")}`);
+  if (!LABEL_RE.test(label) || !LABELS.some((l) => l === label)) throw new UsageError(`--label must be one of ${LABELS.join(", ")}`);
   const noPin = f["no-pin"] === true;
   const pinRaw = typeof f["pin-ipv4"] === "string" ? f["pin-ipv4"] : undefined;
   if (noPin && pinRaw !== undefined) throw new UsageError("give --pin-ipv4 or --no-pin, not both");
@@ -90,15 +90,20 @@ export function parseWindowLineArgs(argv: string[]): Opts {
   const commit = typeof f.commit === "string" ? f.commit : null;
   if (commit !== null && !SHA40_RE.test(commit)) throw new UsageError("--commit must be a full 40-character lowercase hex commit sha");
   if (label === "prd" && commit === null) throw new UsageError("--commit <sha> is required for prd (D4: the pinned recipient is checked against your identity first)");
-  return { label, pin: noPin ? null : (pinRaw as string), commit };
+  return { label, pin: pinRaw ?? null, commit };
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
+type StatusRecord = Record<string, unknown> & { labels: unknown[] };
+function assertStatusRecord(status: unknown): asserts status is StatusRecord {
+  if (!isRecord(status) || !Array.isArray(status.labels)) throw new AdminError("status has no labels list: cannot decide the window flags; nothing printed");
+}
+
 /** The flags keyward's own status record calls for. Throws on an error entry or a shape it cannot read. */
 export function decideFlags(status: unknown, label: string): { expectKek: boolean; discard: boolean } {
-  if (!isRecord(status) || !Array.isArray(status.labels)) throw new AdminError("status has no labels list: cannot decide the window flags; nothing printed");
-  const entries = (status.labels as unknown[]).filter((l) => isRecord(l) && l.label === label) as Record<string, unknown>[];
+  assertStatusRecord(status);
+  const entries = status.labels.filter(isRecord).filter((l) => l.label === label);
   if (entries.length > 1) throw new AdminError(`status lists ${label} more than once: stop; nothing printed`);
   const entry = entries[0];
   if (entry === undefined) return { expectKek: false, discard: false }; // never enrolled: no KEK, no recovery
@@ -173,8 +178,9 @@ export async function checkCommitRecipient(commit: string, d: Pick<Deps, "run" |
 export async function windowLineCore(o: Opts, d: Deps): Promise<string> {
   if (o.commit !== null) await checkCommitRecipient(o.commit, d);
   const status = await d.status();
-  const flags = decideFlags(status, o.label); // throws unless status is a record with a labels list
-  const lock = (status as Record<string, unknown>).global_lock;
+  assertStatusRecord(status);
+  const flags = decideFlags(status, o.label);
+  const lock = status.global_lock;
   if (lock !== null && lock !== undefined) d.err("keyward-window-line: warning: keyward is globally locked; keyward-admin arm must run before the window line will be accepted\n");
   if (flags.discard) d.err(`keyward-window-line: ${o.label} holds an unacknowledged recovery record; the line carries --discard-unacked-recovery, which lets the next enroll replace it\n`);
   const line = windowLine(o, flags);

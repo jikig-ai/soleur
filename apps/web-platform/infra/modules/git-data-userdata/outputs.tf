@@ -42,11 +42,3 @@ output "arch" {
   description = "The Doppler CLI download arch token (amd64|arm64) derived from var.git_data_server_type. The caller's wrong-arch precondition reads THIS, so the arch it validates and the arch the render downloads cannot diverge."
   value       = local.git_data_arch
 }
-
-# (B-2) The keyward-host pin this render baked, for the replace preconditions and the readback:
-# the same value cloud-init checks before installing the binary. All zeros means the pin file was
-# absent at plan time (before O1); every consumer must refuse that value.
-output "keyward_host_sha256" {
-  description = "The keyward-host sha256 rendered into user_data for this arch (64 zeros while apps/keyward/host/keyward-host.sha256 is absent: the boot refuses it)."
-  value       = local.keyward_host_sha256
-}

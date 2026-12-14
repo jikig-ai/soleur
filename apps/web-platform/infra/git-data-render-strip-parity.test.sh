@@ -303,6 +303,52 @@ if grep -qxE '[[:space:]]*bash apps/web-platform/infra/git-data-userdata-budget\
 else
   fail "infra-validation.yml's budget step does not pass --min-headroom 512 (or the step is missing)" "$(tr '\n' '|' < "$_iv_body")"
 fi
+# (FR-T2) The step can neither skip nor go green on failure: no step if:/continue-on-error, no job
+# continue-on-error, job if: only the duplicate-run guard. The mutation arm proves each check bites.
+_iv_guard="$(python3 -I - "$IV" <<'PY3' 2>&1
+import sys, copy, yaml
+NAME = "Check git-data user_data stays under the Hetzner 32 KB cap"
+GUARD = "needs.detect-changes.outputs.pr_duplicate != 'true'"
+def find(jobs):
+    return [(j, s) for j in jobs.values() for s in j.get("steps", []) if s.get("name") == NAME]
+def problems(jobs):
+    hits = find(jobs)
+    if len(hits) != 1:
+        return ["steps=%d" % len(hits)]
+    j, s = hits[0]
+    p = [k for k, bad in (("step-if", "if" in s), ("step-coe", "continue-on-error" in s),
+                          ("job-coe", "continue-on-error" in j), ("job-if", j.get("if", GUARD) != GUARD)) if bad]
+    return p
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+print("real=" + (",".join(problems(jobs)) or "clean"))
+muts = {"step-if": lambda j, s: s.__setitem__("if", "always()"),
+        "step-coe": lambda j, s: s.__setitem__("continue-on-error", True),
+        "job-coe": lambda j, s: j.__setitem__("continue-on-error", True),
+        "job-if": lambda j, s: j.__setitem__("if", GUARD + " || always()")}
+missed = []
+for k, f in muts.items():
+    m = copy.deepcopy(jobs)
+    hits = find(m)
+    if len(hits) != 1:
+        missed.append(k); continue
+    f(*hits[0])
+    if k not in problems(m):
+        missed.append(k)
+print("missed=" + (",".join(missed) or "none"))
+PY3
+)"
+CASES=$((CASES + 1))
+if grep -qx 'real=clean' <<<"$_iv_guard"; then
+  pass "infra-validation.yml's budget step has no if:/continue-on-error, and its job only the duplicate-run if:"
+else
+  fail "infra-validation.yml's budget step (or its job) can skip or mask a failure" "$(tr '\n' '|' <<<"$_iv_guard")"
+fi
+CASES=$((CASES + 1))
+if grep -qx 'missed=none' <<<"$_iv_guard"; then
+  pass "each budget-step guard check rejects its mutant (step if:, step/job continue-on-error, widened job if:)"
+else
+  fail "a budget-step guard check accepted its mutant" "$(tr '\n' '|' <<<"$_iv_guard")"
+fi
 # Run the step body against a stub budget script: pin absent -> the seam names a synthetic pin in
 # build.sh's three-line shape with non-zero hashes; pin present -> the seam stays unset.
 _ivsb="$(mktemp -d -t gdivsb.XXXXXXXX)" || exit 2
@@ -659,16 +705,16 @@ fi
 # Zero headroom against the current count (10 unconditional arms + the render arm + arm 3b's
 # five layout arms + arm 3c's two-branch budget arm + arm 4's four probes = 21; B-2 adds the key-set
 # arm, 3d and the three 3e arms = 26; K4 adds the pin-regex parity, the two budget-step arms and the
-# synthetic-pin render; real count 31 (HEAD ran 27 against floor 26)), so any deletion
+# synthetic-pin render = 31; FR-T2 adds the budget-step guard and its mutation arm = 33), so any deletion
 # is loud — and so is a silently skipped conditional arm, because a skipped arm never
 # increments. Ratchet when adding arms.
-if [[ "$CASES" -lt 31 ]]; then
-  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= 31.\n' "$CASES" >&2
+if [[ "$CASES" -lt 33 ]]; then
+  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= 33.\n' "$CASES" >&2
   printf '  Arms were deleted or skipped; a green run here would be a coverage loss.\n' >&2
   printf '\n=== git-data-render-strip-parity: %d passed, %d failed ===\n\n' "$passes" "$fails"
   exit 1
 fi
-printf '  ok   anti-vacuity floor: %s assertions ran (floor 31)\n' "$CASES"
+printf '  ok   anti-vacuity floor: %s assertions ran (floor 33)\n' "$CASES"
 
 printf '\n=== git-data-render-strip-parity: %d passed, %d failed ===\n\n' "$passes" "$fails"
 [[ "$fails" -eq 0 ]]

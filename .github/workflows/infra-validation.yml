@@ -1427,7 +1427,7 @@ jobs:
       - name: Check git-data user_data stays under the Hetzner 32 KB cap
         run: |
           set -euo pipefail
-          if [[ ! -e apps/keyward/host/keyward-host.sha256 ]]; then
+          if [[ ! -e apps/keyward/host/keyward-host.sha256 ]]; then # remove after O1
             h() { printf 'budget-%s' "$1" | sha256sum | cut -d' ' -f1; }
             pin="$RUNNER_TEMP/keyward-host.sha256"
             printf '%s  keyward-host-linux-amd64\n%s  keyward-host-linux-arm64\nrecipient_sha256 %s\n' "$(h amd64)" "$(h arm64)" "$(h recipient)" > "$pin"

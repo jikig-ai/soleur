@@ -262,6 +262,9 @@ $h1  keyward-host-linux-amd64
 recipient_sha256 $h3
 "; pin_row "D-6 gate: reordered arches fail" 1 "line 1 is not"
 pin_fx full "${good/$h1/${h1^^}}"; pin_row "D-6 gate: uppercase hex fails" 1 "line 1 is not"
+pin_fx full "${good/linux-arm64/linux-arm}"; pin_row "D-6 gate: a wrong line-2 name fails" 1 "line 2 is not"
+pin_fx full "${good/recipient_sha256 /recipient_sha256: }"; pin_row "D-6 gate: a 'recipient_sha256:' line 3 fails" 1 "line 3 is not"
+pin_fx full "${good/$h1/$zh}"; pin_row "D-6 gate: an all-zero amd64 hash fails" 1 "carries an all-zero hash"
 pin_fx full "${good/$h2/$zh}"; pin_row "D-6 gate: an all-zero arm64 hash fails" 1 "carries an all-zero hash"
 pin_fx full "${good/$h3/$zh}"; pin_row "D-6 gate: an all-zero recipient hash fails" 1 "carries an all-zero hash"
 # The real slot and pin. Red until O1 (CTO ruling D-6): blocks merge until the operator acts.

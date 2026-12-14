@@ -432,8 +432,10 @@ else
   else fail "L2 $(lpwhy)"; fi
   if run_lp "$LP" "$LP_NEAR"; then fail "L3 live-probe accepted a near-miss PASS line (renamed test / subtest only): $(lpwhy)"
   else pass "L3 live-probe: a renamed test's or a subtest's PASS line does not count"; fi
-  if run_lp "$LP" '--- FAIL: TestLiveChain (0.10s)\nFAIL\n' LP_TEST_RC=1; then fail "L4 live-probe: a failing go test was green"
-  else pass "L4 live-probe: a failing go test -> non-zero"; fi
+  # PASS line present but rc 1: only the rc check can refuse this.
+  if run_lp "$LP" "$LP_PASS" LP_TEST_RC=1; then fail "L4 live-probe: go test rc 1 with a PASS line was green: $(lpwhy)"
+  elif grep -qxF 'live-probe: go test exited 1' "$TMP/lp.out"; then pass "L4 live-probe: go test rc 1 -> non-zero even with the PASS line"
+  else fail "L4 $(lpwhy)"; fi
   if run_lp "$LP" "$LP_PASS" LP_VERIFY_RC=1; then fail "L5 live-probe: a failing go mod verify was green"
   elif ! grep -q '^test ' "$TMP/lp.log"; then pass "L5 live-probe: go mod verify failure stops before go test"
   else fail "L5 go test ran after a failed go mod verify: $(lpwhy)"; fi
