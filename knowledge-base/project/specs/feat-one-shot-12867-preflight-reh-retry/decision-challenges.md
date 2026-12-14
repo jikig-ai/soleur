@@ -1,0 +1,16 @@
+# Decision Challenges & Technical Rulings — `feat-one-shot-12867-preflight-reh-retry`
+
+**Date:** 2026-12-14
+**Plan:** `knowledge-base/project/plans/2026-12-14-fix-preflight-reh-retry-and-whitespace-check-plan.md`
+**Issue:** Ref #12867
+
+## Decision Classes
+
+| # | Decision | Class | Resolution | Rationale |
+|---|---|---|---|---|
+| 1 | Retry schedule across `_job_log_fetch` (`_reh_job` + `_run_logs`) and `_reh_runs` | technical ruling | 4 attempts / 4 rounds with uniform exponential backoff `1s / 2s / 4s` (`for d in 1 2 4 0`; 0s between `per_page=100` and `per_page=30` within a round in `_reh_runs`) | Recovers single-glitch HTTP 500s in 1s, handles brief 3–7s GitHub API blips uniformly, preserves 0s latency on healthy calls and PR #14121 permanent `per_page=100 -> 30` fallback, and bounds per-item worst-case sleep to 7s. |
+| 2 | Zero-sleep test seam under `JFP_TEST=1` | technical ruling | Initialize `JFP_RETRY_SLEEP=1` unconditionally before line 115, override to `0` inside the single `if [[ "${JFP_TEST:-}" == 1 ]]` block, and `export JFP_RETRY_SLEEP` | Satisfies `scripts/jump-flip-preflight.test.sh:975` (`grep -c 'JFP_TEST:-' "$SUT" == 1`), propagates across `xargs -P "$PAR" -I{} bash -c ...`, and ignores ambient `JFP_RETRY_SLEEP=0` in production. |
+| 3 | Shared exported `_job_log_fetch` helper with `local d f="$3"` + per-job staging in `_run_logs` | technical ruling | Bind `local d f="$3"` and redirect `> "$f"` in `_job_log_fetch`, `export -f _job_log_fetch _reh_job _reh_runs`, delegate `_reh_job` to `_job_log_fetch`, and stage `_run_logs` via `$TMPD/log.$id.$jid.tmp` before `cat >> "$TMPD/log.$id"` | Eliminates duplicate retry loops, prevents partial-write line duplication on multi-job runs (`it_zero_drift` `nc_n == 2`, `_arm_derive` `pass == 1`), tightens `_run_logs` to reject 0-byte logs fail-closed, and preserves exact 8 sites in `plugins/soleur/test/fixture-relative-assert.baseline.txt:565` without touching the baseline file (Scope Constraint #6). |
+| 4 | Exclude `_live_load:789` and `it_r11_lock_row:1490` from retry expansion | technical ruling | Keep both untouched in this PR | Not requested in asks 1–4, low call volume (1–2 calls per act vs ~900 in `_reh_job` and 5 callers of `_run_logs`), avoids unrequested scope growth. |
+| 5 | `$STUB/gh` transient-failure injection under `PAR=8` | technical ruling | Zero-padded `"$f".fail.[0-9][0-9]` tokens claimed via atomic `mv "$_ff" "$f.used.$$.${_ff##*.}"` (outside `.fail.` glob); `fxfail`/`fxfail_seq` call `assert_fixture_dir "$FX"` and redirect directly to `"$FX/api/..."` | Race-free under `PAR=8`, avoids `.fail.*` self-rematching bug caught by both Plan Review and SpecFlow, preserves exact 29 sites in `fixture-relative-assert.baseline.txt:566`. |
+| 6 | `# TEST SEAM` header comment (`scripts/jump-flip-preflight.sh:100`) and Observability wording precision (`[[ -s ]]` vs `=~ [^[:space:]]`) | taste (resolved inline) | Update line 100 comment to mention `JFP_RETRY_SLEEP=0` under `JFP_TEST=1`; distinguish 0-byte log rejection (`[[ -s ]]`) from whitespace-only JSON rejection (`=~ [^[:space:]]`) in plan Observability section | Keeps doc comments and observability claims accurate without expanding scope or requiring operator input. |
