@@ -5830,9 +5830,10 @@ AFFECTED_SCRIPTS_CAPTURE_BASTION_HOST_KEY_PATHS=(
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
-# tests/scripts/jump-holder-gate (#12867 J-a) — reads the bastion runbook's J-a sections as text.
+# tests/scripts/jump-holder-gate (#12867 J-a, #10582 G1b PR-C) — reads bastion-host.md and ci-ssh-key-rotation.md as text.
 AFFECTED_TESTS_SCRIPTS_JUMP_HOLDER_GATE_PATHS=(
   "knowledge-base/engineering/operations/runbooks/bastion-host.md"
+  "knowledge-base/engineering/operations/runbooks/ci-ssh-key-rotation.md"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
