@@ -98,10 +98,10 @@ Commit order is load-bearing:
   - Last azure commit: `3fcf7f6b90` (docs(adr): ADR-347 amendment (2) admits azure; license-neutral C4 wording). The azure group is `9b7df53c8f..3fcf7f6b90` (5 commits).
   - Entry-check caveat: the line-granular `git diff -U0 ... | grep '^+[^+]'` form prints one `terraform` hit for `model.c4`. That hit is the existing `terraform destroy` on line 170, the same physical line U10 rewrites, so a line diff re-emits it. Use `git diff --word-diff=porcelain origin/main <last-azure-commit> -- knowledge-base/engineering/architecture/diagrams/model.c4` for `model.c4`: the added words are only `packs under the ADR-347 SPDX license allowlist;` (0 token hits). The `grep -ow terraform | wc -l` count is 22 at both `origin/main` and `3fcf7f6b90`. The other eight files add 0 token lines.
 
-## 6. Terraform group (contiguous; droppable)
+## 6. Terraform group (contiguous)
 
 Terraform group commits (in order), all after the last azure commit `81fcf7b6a2`:
-`7c1d97e8f9` (hydrator: MPL-2.0, `MPL_MOD_HEADER`, `foreign_license_marker`), `a541ee8c39` (lock entry, probe), `d6a5caeeae` (router), `a40845ac9d` (LICENSE carve-outs, `licenses/MPL-2.0.txt`, NOTICE, compliance-posture, README), `de8169b42a` (ADR-347 amendment (3)), then the `docs(tasks)` commit that adds this record. Drop the whole group with `git revert 7c1d97e8f9^..<that docs(tasks) commit>` (AC17), never a reset. Reverting it also reverts these section 6/7 ticks and the plan AC ticks made in that commit.
+`7c1d97e8f9` (hydrator: MPL-2.0, `MPL_MOD_HEADER`, `foreign_license_marker`), `a541ee8c39` (lock entry, probe), `d6a5caeeae` (router), `a40845ac9d` (LICENSE carve-outs, `licenses/MPL-2.0.txt`, NOTICE, compliance-posture, README), `de8169b42a` (ADR-347 amendment (3)), then the `docs(tasks)` commit that adds this record. The group was droppable by clean revert (`git revert 7c1d97e8f9^..<that docs(tasks) commit>`) until the review fix rounds (`8695d70eb2..HEAD`) edited the same hunks; that contingency is retired (AC17).
 
 - [x] 6.1 Re-verify the terraform pin. Check:
   - `compare 5e30fa5c867ba6777c37e4206babfd08049c396f...main`: `identical` (ahead 0, behind 0), 2026-12-14;
