@@ -11,7 +11,7 @@ pr: "#14166"
 
 ## What We're Building
 
-Onboard `vercel/vercel-plugin` as a 6th read-only external provider skill pack (`id: vercel`) under `soleur:provider-skills` ([ADR-347](../../engineering/architecture/decisions/ADR-347-multi-provider-external-skill-packs.md)), alongside `cloudflare`, `aws-core`, `google-cloud`, `azure`, and `terraform`.
+Onboard `vercel/vercel-plugin` as a 6th read-only external provider skill pack (`id: vercel`) under `soleur:provider-skills` ([ADR-347](../../../engineering/architecture/decisions/ADR-347-multi-provider-external-skill-packs.md)), alongside `cloudflare`, `aws-core`, `google-cloud`, `azure`, and `terraform`.
 
 The pack hydrates a curated platform subset of **31 Vercel hosting/platform and SDK skills** plus the root `vercel.md` relational ecosystem graph (as `entry_skill`) from `vercel/vercel-plugin`, strictly as SHA-pinned, read-only reference markdown (`include_globs: ["vercel.md", "skills/**/*.md"]`; `exclude_globs` dropping `**/upstream/**` duplicates and 10 excluded meta/competing/overlapping skills). Upstream hooks, scripts, agents, commands, and `.mcp.json` are excluded by ADR-347's markdown-only hydrator.
 

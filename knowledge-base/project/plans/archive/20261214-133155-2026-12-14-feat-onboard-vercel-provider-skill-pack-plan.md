@@ -17,7 +17,7 @@ lane: cross-domain
 
 ## Overview
 
-Onboard `vercel/vercel-plugin` as the 6th read-only external provider skill pack (`id: vercel`) under `soleur:provider-skills` ([ADR-347](../../engineering/architecture/decisions/ADR-347-multi-provider-external-skill-packs.md)), alongside `cloudflare`, `aws-core`, `google-cloud`, `azure`, and `terraform`.
+Onboard `vercel/vercel-plugin` as the 6th read-only external provider skill pack (`id: vercel`) under `soleur:provider-skills` ([ADR-347](../../../engineering/architecture/decisions/ADR-347-multi-provider-external-skill-packs.md)), alongside `cloudflare`, `aws-core`, `google-cloud`, `azure`, and `terraform`.
 
 The pack pins `vercel/vercel-plugin` at commit `b9364208294e06cdc8097b7d042978205dc3415d` under `Apache-2.0` (`display_name: "Vercel"`, `schema_version: 1`, zero `sync-providers.mjs` or Concierge `Dockerfile` changes), hydrating `vercel.md` (as `entry_skill`) plus a curated subset of **30 core Vercel hosting/platform and SDK skills** (91 `.md` files total) after excluding `**/upstream/**` duplicates (118 files) and 11 excluded skills (10 meta/competing/overlapping skills + `offload-to-sandbox`). Router guardrails, legal attribution (`plugins/soleur/NOTICE`), ADR-347 Amendment (4), `compliance-posture.md`, `probe-provider-skills.sh`, `provider-skills-sandbox.test.ts`, and `provider-skills.test.ts` ship in the same PR.
 
