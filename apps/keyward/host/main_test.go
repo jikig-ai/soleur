@@ -508,8 +508,9 @@ func TestHardenFailureBeforeSwapRefusal(t *testing.T) {
 	}
 }
 
-// D1 through run(): main passes the slot's sha256, so a pending escrowed under
-// another recipient is refused (exit 2, pending_recipient) and kept.
+// D1 through run(): main passes the parsed slot recipient and enroll hashes it
+// as info hashes the slot, so a pending escrowed under another recipient is
+// refused (exit 2, pending_recipient) and kept.
 func TestEnrollRefusesPendingForOtherRecipient(t *testing.T) {
 	h := newHarness(t, hybridRecipient(t))
 	h.worker.Window = false

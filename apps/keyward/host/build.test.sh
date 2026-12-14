@@ -147,7 +147,11 @@ else ko "--check changed apps/keyward"; fi
 # build command written out below (census_test.go's buildShExport and
 # buildShGoBuild), from the same tracked files and test slot, and require the
 # same bytes as build.sh's. A build.sh whose go build runs anything else (a shell
-# function or alias named go, another flag, another file) builds other bytes.
+# function or alias named go, another flag, another file) builds other bytes for
+# the host architecture. This compares the host architecture only (#13942): a
+# change confined to the other architecture's build passes here and is caught by
+# keyward-host.yml's two-runner repro-compare and, once the slot is filled, by its
+# byte equality with the committed pin (keyward-host.sha256, both arches).
 hostarch=$(go env GOHOSTARCH)
 gobin=$(type -P go)
 ref="$tmp/ref"

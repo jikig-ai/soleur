@@ -6912,6 +6912,10 @@ if want_scripts; then
   # infra-validation.yml dispatches only apps/web-platform/infra/*.test.sh (via the runner glob). Without this line
   # the gate that stands between a -replace and a stranded fleet ships with zero coverage.
   run_suite "tests/scripts/stock-preflight-gate" bash tests/scripts/test-stock-preflight-gate.sh
+  # (#13890, keyward B-2 C5) The shared immutable-release publisher both B-2 publish jobs call
+  # (keyward-host.yml `publish`, publish-git-data-assets.yml). Same reason: tests/scripts/ is
+  # outside both auto-globs, so this line is its only registration.
+  run_suite "tests/scripts/publish-pinned-release" bash tests/scripts/test-publish-pinned-release.sh
 
   # (#6977) The git-data birth route's gates. NOTHING else runs these:
   # lint-orphan-test-suites.sh's producer is `git ls-files '*.test.sh'`, which the
