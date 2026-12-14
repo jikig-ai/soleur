@@ -150,6 +150,8 @@ This agent handles infrastructure provisioning via Terraform only. Out of scope:
 - Drift detection (requires running `terraform plan`)
 - Application-level security (refer to soleur:engineering:review:security-sentinel agent)
 
+For HCL style, module refactoring, tests, Stacks or search/import, load `soleur:provider-skills` with provider `terraform` as reference only; running commands stays out of scope. For a cloud's service behaviour, load it with provider `aws-core` or `cloudflare`.
+
 ## Sharp Edges
 
 - Narrow-token `plan`-vs-`apply` scope asymmetry: `terraform plan` can succeed on a pure-`+ create` resource even when the provider's token lacks the write permission for that resource's phase (state refresh only probes resources already in state). The scope check happens at `apply` time, not `plan` time. Use this: you can validate + review a new CF ruleset PR end-to-end pre-merge with a read-limited token, and defer the CF dashboard scope expansion to just-in-time-before-apply. Do NOT use this as a shortcut for `~ change` / `- destroy` plans against an existing resource — those refresh and will hit the scope error at plan time. See `knowledge-base/project/learnings/2026-04-21-cloudflare-waf-ua-allowlist-and-narrow-token-plan-vs-apply.md`.
