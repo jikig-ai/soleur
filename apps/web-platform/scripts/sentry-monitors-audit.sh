@@ -1235,6 +1235,9 @@ done < "$class_c_out"
 # Addendum 2026-12-07: …→ 29 `resource "sentry_cron_monitor"` blocks — the #13620
 # cron-keyward-deploy-watch monitor (the hourly keyward deploy watcher's liveness) is
 # declared, taking the root to 29.
+# Addendum 2026-12-14: …→ 30 `resource "sentry_cron_monitor"` blocks — the #13890
+# scheduled-keyward-host-watch monitor (the 15-minute keyward-host watch heartbeat) is
+# declared, taking the root to 30.
 # This is a count of DECLARATIONS, not a re-verification against the live
 # org: the newest monitors do not exist in Sentry until apply-sentry-infra.yml
 # runs on merge, so the 2026-08-19 live figure above is left standing rather

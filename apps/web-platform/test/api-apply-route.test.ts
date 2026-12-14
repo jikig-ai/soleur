@@ -846,4 +846,208 @@ describe("POST /api/apply", () => {
     expect(serialized).not.toContain(freeText);
     expect(serialized).not.toContain(encodeURIComponent(freeText));
   });
+
+  // --- #14090 PR 1: early regulated_data === "yes" short-circuit & dual-accept honeypot ---
+
+  test("#14090 T1: regulated_data='yes' with ONLY regulated_data (other 11 fields omitted) → 303 not-a-fit, zero insert, zero Buttondown, zero notice, zero logs", async () => {
+    const { POST } = await importRoute();
+    const res = await POST(
+      makeFormRequest({
+        fields: { regulated_data: "yes" },
+        cfConnectingIp: "203.0.113.201",
+      }),
+    );
+    await assertRedirect(res, NOT_A_FIT_URL);
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(mockSubscribeToWaitlist).not.toHaveBeenCalled();
+    expect(mockSendBetaApplicationOpsNotice).not.toHaveBeenCalled();
+    expect(mockWarnSilentFallback).not.toHaveBeenCalled();
+    expect(mockReportSilentFallback).not.toHaveBeenCalled();
+    expect(mockLogInfo).not.toHaveBeenCalled();
+    expect(mockLogWarn).not.toHaveBeenCalled();
+    expect(mockLogError).not.toHaveBeenCalled();
+  });
+
+  test("#14090 T2: regulated_data='yes' + opt-in + valid email (other 11 fields omitted) → 303 not-a-fit, Buttondown regulated-waitlist with omitIp: true, zero insert", async () => {
+    const { POST } = await importRoute();
+    const res = await POST(
+      makeFormRequest({
+        fields: {
+          regulated_data: "yes",
+          beta_updates_opt_in: "yes",
+          email: "Reg@Health.Example",
+        },
+        cfConnectingIp: "203.0.113.202",
+      }),
+    );
+    await assertRedirect(res, NOT_A_FIT_URL);
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(mockSendBetaApplicationOpsNotice).not.toHaveBeenCalled();
+    expect(mockSubscribeToWaitlist).toHaveBeenCalledTimes(1);
+    expect(mockSubscribeToWaitlist).toHaveBeenCalledWith(
+      "reg@health.example",
+      undefined,
+      { tag: "regulated-waitlist", omitIp: true },
+    );
+  });
+
+  test.each([
+    ["omitted email key", undefined, "required"],
+    ["missing email", "", "required"],
+    ["malformed email", "not-an-email", "invalid_email"],
+  ])(
+    "#14090 T3: regulated_data='yes' + opt-in + %s → 303 error with PII-free op='validate' field='email' warn",
+    async (_label, badEmail, expectedReason) => {
+      const { POST } = await importRoute();
+      const fields: Record<string, string> = {
+        regulated_data: "yes",
+        beta_updates_opt_in: "yes",
+      };
+      if (badEmail !== undefined) fields.email = badEmail;
+      const res = await POST(
+        makeFormRequest({
+          fields,
+          cfConnectingIp: "203.0.113.203",
+        }),
+      );
+      await assertRedirect(res, ERROR_URL);
+      expect(mockInsert).not.toHaveBeenCalled();
+      expect(mockSubscribeToWaitlist).not.toHaveBeenCalled();
+      expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
+      const [errArg, meta] = mockWarnSilentFallback.mock.calls[0] as [
+        unknown,
+        Record<string, unknown>,
+      ];
+      expect(errArg).toBeNull();
+      expect(meta).toMatchObject({
+        feature: "beta-apply",
+        op: "validate",
+        extra: { reason: expectedReason, field: "email" },
+      });
+      expect(JSON.stringify(mockWarnSilentFallback.mock.calls)).not.toContain(
+        "not-an-email",
+      );
+    },
+  );
+
+  test("#14090 T3b: regulated_data='yes' + invalid beta_updates_opt_in → 303 error, op='validate', field='beta_updates_opt_in'", async () => {
+    const { POST } = await importRoute();
+    const res = await POST(
+      makeFormRequest({
+        fields: {
+          regulated_data: "yes",
+          beta_updates_opt_in: "bogus",
+          email: "reg@health.example",
+        },
+        cfConnectingIp: "203.0.113.204",
+      }),
+    );
+    await assertRedirect(res, ERROR_URL);
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(mockSubscribeToWaitlist).not.toHaveBeenCalled();
+    expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
+    const [errArg, meta] = mockWarnSilentFallback.mock.calls[0] as [
+      unknown,
+      Record<string, unknown>,
+    ];
+    expect(errArg).toBeNull();
+    expect(meta).toMatchObject({
+      feature: "beta-apply",
+      op: "validate",
+      extra: { reason: "not_allowed", field: "beta_updates_opt_in" },
+    });
+    expect(JSON.stringify(mockWarnSilentFallback.mock.calls)).not.toContain(
+      "reg@health.example",
+    );
+  });
+
+  test("#14090 T4: regulated_data='yes' + opt-in + filled new honeypot sol_b7k2 → 303 received, zero Buttondown, op='honeypot' (honeypot precedes regulated branch)", async () => {
+    const { POST } = await importRoute();
+    const res = await POST(
+      makeFormRequest({
+        fields: {
+          regulated_data: "yes",
+          beta_updates_opt_in: "yes",
+          email: "bot@spam.example",
+          sol_b7k2: "https://bot.example",
+        },
+        cfConnectingIp: "203.0.113.205",
+      }),
+    );
+    await assertRedirect(res, RECEIVED_URL);
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(mockSubscribeToWaitlist).not.toHaveBeenCalled();
+    expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
+    const [errArg, meta] = mockWarnSilentFallback.mock.calls[0] as [
+      unknown,
+      Record<string, unknown>,
+    ];
+    expect(errArg).toBeNull();
+    expect(meta).toMatchObject({
+      feature: "beta-apply",
+      op: "honeypot",
+    });
+    const serialized = JSON.stringify(mockWarnSilentFallback.mock.calls);
+    expect(serialized).not.toContain("bot@spam.example");
+    expect(serialized).not.toContain("https://bot.example");
+  });
+
+  test("#14090 PR1 dual-accept: empty sol_b7k2 accepted without unknown_field on valid application", async () => {
+    const { POST } = await importRoute();
+    const res = await POST(
+      makeFormRequest({
+        fields: validFields({ sol_b7k2: "" }),
+        cfConnectingIp: "203.0.113.206",
+      }),
+    );
+    await assertRedirect(res, RECEIVED_URL);
+    expect(mockInsert).toHaveBeenCalledTimes(1);
+    expect(mockWarnSilentFallback).not.toHaveBeenCalled();
+  });
+
+  test("#14090 R1: regulated_data='yes' + unknown field OR NUL byte → 303 error before regulated short-circuit", async () => {
+    const { POST } = await importRoute();
+    const resUnknown = await POST(
+      makeFormRequest({
+        fields: {
+          regulated_data: "yes",
+          unexpected_extra_field: "x",
+        },
+        cfConnectingIp: "203.0.113.207",
+      }),
+    );
+    await assertRedirect(resUnknown, ERROR_URL);
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(mockSubscribeToWaitlist).not.toHaveBeenCalled();
+    expect(mockWarnSilentFallback).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        feature: "beta-apply",
+        op: "validate",
+        extra: { reason: "unknown_field" },
+      }),
+    );
+
+    mockWarnSilentFallback.mockClear();
+    const resNul = await POST(
+      makeFormRequest({
+        fields: {
+          regulated_data: "yes",
+          email: "bad\u0000@health.example",
+        },
+        cfConnectingIp: "203.0.113.208",
+      }),
+    );
+    await assertRedirect(resNul, ERROR_URL);
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(mockSubscribeToWaitlist).not.toHaveBeenCalled();
+    expect(mockWarnSilentFallback).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        feature: "beta-apply",
+        op: "validate",
+        extra: { reason: "nul_byte", field: "email" },
+      }),
+    );
+  });
 });

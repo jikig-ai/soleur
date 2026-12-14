@@ -2,6 +2,7 @@
   "version": 1,
   "maxBodyBytes": 8192,
   "honeypotField": "url",
+  "acceptedHoneypotFields": ["url", "sol_b7k2"],
   "redirects": {
     "received": "https://soleur.ai/apply/received/",
     "notAFit": "https://soleur.ai/apply/not-a-fit/",

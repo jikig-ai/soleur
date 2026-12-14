@@ -172,9 +172,11 @@ var argvForms = []string{
 }
 
 // target is a build context for goos/goarch with that target's own tool tags
-// (GOAMD64=v1 and GOARM64=v8.0, the levels buildShExport holds build.sh to and
-// build.test.sh reads back from the built binary), not the host's: a file tagged
-// arm64.v8.0 must be in the arm64 set even when the census runs on amd64.
+// (GOAMD64=v1 and GOARM64=v8.0, the levels buildShExport holds build.sh to),
+// not the host's: a file tagged arm64.v8.0 must be in the arm64 set even when
+// the census runs on amd64. build.test.sh reads the level back from the
+// host-arch binary only (#13942); the other arch's level rests on this text pin
+// and keyward-host.yml's two-runner byte comparison.
 func target(goos, goarch string) build.Context {
 	c := build.Default
 	c.GOOS, c.GOARCH, c.CgoEnabled = goos, goarch, false
