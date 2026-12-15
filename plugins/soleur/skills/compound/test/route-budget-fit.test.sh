@@ -41,7 +41,10 @@ strip() { perl -0pe 's/<!--.*?(?:-->|\z)//gs' "$1"; }
 # sentence fragment per line. ENVIRON, not -v: awk -v processes backslash escapes
 # and would mangle the regexes.
 region() {
-  strip "$1" | S_RE="$2" E_RE="$3" awk '$0 ~ ENVIRON["E_RE"] {exit} $0 ~ ENVIRON["S_RE"] {f=1} f' |
+  # Drain stdin rather than calling `exit` on E_RE: under `set -o pipefail` + SIGPIPE=SIG_IGN
+  # (GitHub Actions runner) + parallel CPU load, an early awk exit races perl's 8 KiB writes
+  # and fails with `Unable to flush stdout: Broken pipe` (rc=1; #14131 r1 w4 run 49539970217).
+  strip "$1" | S_RE="$2" E_RE="$3" awk '!d && $0 ~ ENVIRON["E_RE"] {d=1} !d && $0 ~ ENVIRON["S_RE"] {f=1} f && !d' |
     tr '\n' ' ' | tr -s ' ' | perl -pe 's/([.;:]) +/$1\n/g'
 }
 
