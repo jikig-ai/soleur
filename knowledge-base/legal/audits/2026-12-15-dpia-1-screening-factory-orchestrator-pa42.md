@@ -23,6 +23,7 @@ related:
 **Question screened:** Does Article 35(1) GDPR require a full Data Protection Impact Assessment for Processing Activity 42 (`ADR-344` Factory Loop Orchestrator & Async Compounding Substrate on Cloudflare Workflows/DO/Queues/R2 + Hetzner EU stage runners, `Ref #14038`, `#14053`)?
 
 **Preliminary screening conclusion (subject to external counsel confirmation under `EC-3`):**
+
 1. **Current Gate 2 staging state (synthetic-only):** **Full DPIA is NOT required today** — `PA-42` processes zero live personal data (`tenant-staging-synthetic` only, enforced by `apps/factory-orchestrator/worker/src/dispatch-sink.ts` › `ALLOWED_SYNTHETIC_STAGING_TENANT_ID`).
 2. **Prospective Gate 3+ production scale (multi-tenant Segment B design partners):** **MANDATORY full Art. 35 DPIA trigger is ARMED.** Because multi-tenant Gate 3 production combines innovative autonomous AI orchestration, third-country transfers to US-headquartered sub-processors (Cloudflare, GitHub, Anthropic), and incidental processing of third-party contributor identifiers inside customer repositories, at least two WP248 rev.01 criteria are engaged once live customer workspaces onboard. External counsel must confirm under `EC-3` whether a full Art. 35 DPIA is required prior to **Partner #1** (first arms-length customer workspace) or upon crossing a lower pilot threshold, and whether CNIL's Art. 35(4) mandatory list is triggered if partner employees' commit histories are processed.
 

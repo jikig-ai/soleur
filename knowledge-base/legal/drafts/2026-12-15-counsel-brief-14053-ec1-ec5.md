@@ -32,11 +32,13 @@ audience: "External EU / French GDPR & commercial SaaS counsel"
 ## 2. Specific Decisions Requested from External Counsel (`EC-1` through `EC-5`)
 
 ### `EC-1` — Active-Account Cloudflare DPA, Service-Specific Terms & Art. 33 Breach-Notice Clauses
+
 1. Please review Cloudflare's current Self-Serve Subscription Agreement, Customer DPA (<https://www.cloudflare.com/cloudflare-customer-dpa/>), and Developer Platform Service-Specific Terms as applied to Jikigai SARL's active `Soleur` account (`66d4f93f7397f196544e9fe84c3557c2`) and confirm whether **Cloudflare Workflows**, **Durable Objects SQLite (`new_sqlite_classes`)**, **Cloudflare Queues (EU)**, **Cloudflare R2 (`jurisdiction = "eu"`)**, and **Cloudflare Zero Trust Access** are fully covered as GA services with **zero Beta/Preview DPA exclusions**.
 2. Confirm whether Cloudflare's contractual security-incident notification window under the Self-Serve Customer DPA is compatible with Jikigai's GDPR Art. 33 72-hour supervisory-authority notification obligation and proposed B2B customer DPA commitments.
 3. Confirm whether any supplemental written confirmation or Enterprise DPA upgrade is legally required before Partner #1 production runs.
 
 ### `EC-2` — Chapter V Transfer Impact Assessment (`Schrems II`) & Controller/Processor Allocation
+
 1. Given that Cloudflare, Inc. is a US corporate entity (subject to FISA §702 / CLOUD Act) and Worker HTTP ingress plus Workflow configuration metadata traverse Cloudflare's global plane even when Workflows, DO, Queues, and R2 pin `jurisdiction = "eu"`, do the EU-US DPF + EU SCCs (Modules 2 & 3) plus our implemented technical supplementary measures (`assertMinimalOrchestratorPayload()`, pre-LLM `redactAndAssertArtifactPayload()`, `invocation_logs = false`, 30d/90d lifecycle ceilings) satisfy EDPB 01/2020? Or is application-layer customer-managed envelope encryption of R2 artifacts required before Gate 3?
 2. For Segment B B2B design partners whose Git repositories are orchestrated by `PA-42`, please confirm the **Controller vs. Processor** split between:
    - **Plane A** (orchestration state, operational telemetry, budget/approval ledgers, internal reliability forensics — proposed Jikigai as Controller), and
@@ -44,6 +46,7 @@ audience: "External EU / French GDPR & commercial SaaS counsel"
 3. Confirm whether async `compound_event` learning synthesis from Plane B outputs requires explicit customer opt-in or strict per-tenant isolation to avoid converting Jikigai into an unauthorized controller over customer repository data.
 
 ### `EC-3` — Art. 35 DPIA-1 Screening & Mandatory Full-DPIA Trigger
+
 1. Please review `knowledge-base/legal/audits/2026-12-15-dpia-1-screening-factory-orchestrator-pa42.md` and confirm whether a **full Art. 35 DPIA** is legally required:
    - **(a)** prior to **Partner #1** (first arms-length B2B customer workspace), OR
    - **(b)** only upon scaling beyond a tightly bounded initial design-partner pilot cohort (and if so, what quantitative threshold governs).
@@ -51,6 +54,7 @@ audience: "External EU / French GDPR & commercial SaaS counsel"
 3. Confirm whether the three named residual risks (unpatterned free-text names in pre-redacted transcripts, US-importer provider-managed keys, and transient non-R2 windows + 30d tombstones) are acceptable at Gate 3 with the proposed disclosures.
 
 ### `EC-4` — Retention Ceilings, 30-Day Pseudonymous Tombstones, Non-R2 Windows & Art. 15/17/20 Scope
+
 1. **R2 lifecycle ceilings:** Confirm proportionality under Art. 5(1)(e) of **30 days** (`v1/forensic-transcripts/`) and **90 days** (`v1/stage-manifests/`, `v1/structured-evidence/`).
 2. **30-day erased-tenant tombstones (`v1/erased-tenants/<tenantIdHash>.tombstone`):**
    - Confirm that storing an **unsalted SHA-256 `tenantIdHash`** (classified transparently as **Art. 4(5) pseudonymous personal data**, never anonymised) for **30 days** (`erased-tenants-30d` + fail-closed `isTenantErased()`) to prevent 4-day Queue / 7-day Workflow resurrection is proportionate, or advise if keyed HMAC salting or a shorter TTL (e.g., 14 days) is required.
@@ -63,12 +67,14 @@ audience: "External EU / French GDPR & commercial SaaS counsel"
 4. **Art. 15(3) / Art. 20 DSAR export scope:** `POST /v1/privacy/tenants/:tenantId/export-manifest` returns a paginated **metadata-only manifest** (`key`, `retentionClass`, `projectId`, `runId`, `artifactId`, `sizeBytes`, `uploadedAtIso`) with zero raw artifact bodies. Please confirm whether returning the metadata manifest in the self-serve DSAR export ZIP (with raw pre-redacted JSON bodies supplied on verified follow-up request after Art. 15(4) third-party rights review) satisfies Art. 15(3) and Art. 20, or whether full pre-redacted R2 JSON bodies must be bundled directly in the automated Gate 3 DSAR archive.
 
 ### `EC-5` — Lockstep Public Notice Redlines & `TC_VERSION` Bump
+
 1. Please review the staged unpublished redlines in `knowledge-base/legal/drafts/2026-12-15-pa42-docs-legal-lockstep-draft.md` for `docs/legal/{privacy-policy,gdpr-policy,data-protection-disclosure}.md` and confirm edits needed before Gate 3 lockstep publication.
 2. Confirm whether activating `PA-42` requires a **Tier 1 `TC_VERSION` bump** (`2.6.2 -> 2.7.0`, forcing re-acceptance) on `docs/legal/terms-and-conditions.md` or whether Privacy Policy / GDPR Policy / DPD + B2B Customer DPA updates suffice without amending `terms-and-conditions.md`.
 
 ## 3. Sourcing External Counsel (If No Counsel Is Currently Retained)
 
 Per `knowledge-base/legal/recommended-tools.md`:
+
 - **Commercial / Vendor DPA & MSA lane (`#vendor-msa-review`):** LawTrades (<https://lawtrades.com>) or Priori Legal (<https://www.priorilegal.com>) — request a fixed-fee EU/French GDPR + SaaS vendor-terms specialist (24–48h match; no ongoing retainer required).
 - **Privacy / DSAR / DPIA lane (`#dsar-request`):** IAPP Member Directory (<https://iapp.org/connect/find-a-member/> — filter France / EU CIPP/E counsel) or Priori Privacy filter.
 - **Draft pre-review aid (non-legal-advice):** `anthropics/claude-for-legal` (`commercial-legal:review` / `privacy-legal:dsar-response`) only for internal preparation before attorney sign-off.

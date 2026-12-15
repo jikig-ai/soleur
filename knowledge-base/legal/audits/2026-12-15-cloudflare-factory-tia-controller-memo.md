@@ -30,11 +30,14 @@ clo_disposition: pending-external-counsel
 ## 2. EDPB 01/2020 Steps 2–4 — Chapter V Transfer Mechanism & US Surveillance Assessment
 
 ### Why `jurisdiction: "eu"` Does NOT Eliminate Chapter V
+
 Pinning `jurisdiction: "eu"` on Workflows, Durable Objects, Queues, and R2 provides meaningful technical data-locality minimization, **but does not extinguish a GDPR Chapter V transfer**:
+
 1. **Importer identity (`Cloudflare, Inc.`):** Cloudflare, Inc. is a US corporation subject to US statutory compulsion (including the CLOUD Act and FISA §702) regardless of physical EU storage location.
 2. **Global control plane & edge ingress:** Worker HTTP ingress terminates at Cloudflare's global edge PoP nearest the caller, and Cloudflare's control plane (Workflow configuration metadata, deployment artifacts, account billing/routing metadata) operates globally.
 
 ### Transfer Safeguards & Supplementary Measures (EDPB 01/2020 Step 4)
+
 - **Primary legal mechanism:** EU-US Data Privacy Framework (DPF, Commission Implementing Decision (EU) 2023/1795 — Cloudflare, Inc. active certification to be re-verified at `EC-1`), backed by **EU Standard Contractual Clauses (Decision (EU) 2021/914, Modules 2 & 3)** in Cloudflare's Customer DPA (`EC-1` active-account verification still open).
 - **Technical supplementary measures already implemented in code:**
   1. **Strict data minimization before Cloudflare boundary:** `assertMinimalOrchestratorPayload()` strips all free-text source code, prompts, diffs, emails, IPs, and credentials from Workflow, DO, and Queue envelopes (`<=64 KB`).
