@@ -7,7 +7,12 @@
  * importing each other's module graphs or top-level runtime state.
  */
 
-import type { TelemetryEvent, TelemetrySink } from "./contracts.ts";
+import {
+  CONTROL_OR_SEP_RE,
+  FORBIDDEN_PROTO_KEYS,
+  type TelemetryEvent,
+  type TelemetrySink,
+} from "./contracts.ts";
 
 /** Structured Sentry-compatible telemetry payload with allowlisted fields only. */
 export interface SentryCompatibleEvent {
@@ -20,10 +25,10 @@ export interface SentryCompatibleEvent {
   readonly extra: Readonly<Record<string, string | number | boolean>>;
 }
 
-const TELEMETRY_CONTROL_SEP_RE = /[\x00-\x1f\x7f\u2028\u2029]/g;
+const TELEMETRY_CONTROL_SEP_RE = new RegExp(CONTROL_OR_SEP_RE.source, "g");
 
 function sanitizeTelemetryString(value: string, maxLen: number): string {
-  return value.replace(TELEMETRY_CONTROL_SEP_RE, " ").slice(0, maxLen);
+  return value.slice(0, maxLen).replace(TELEMETRY_CONTROL_SEP_RE, " ");
 }
 
 /** Builds an allowlisted Sentry-compatible event payload without echoing secrets or PII. */
@@ -45,8 +50,12 @@ export function buildSentryCompatibleEvent(
   if (event.repoId !== undefined) extra["repoId"] = sanitizeTelemetryString(event.repoId, 64);
   if (event.tenantId !== undefined) extra["tenantId"] = sanitizeTelemetryString(event.tenantId, 64);
   if (event.extra !== undefined) {
-    for (const [k, v] of Object.entries(event.extra)) {
-      extra[k] = typeof v === "string" ? sanitizeTelemetryString(v, 128) : v;
+    for (const [rawKey, v] of Object.entries(event.extra)) {
+      const safeKey = sanitizeTelemetryString(rawKey, 64);
+      if (safeKey.length === 0 || FORBIDDEN_PROTO_KEYS.has(safeKey)) {
+        continue;
+      }
+      extra[safeKey] = typeof v === "string" ? sanitizeTelemetryString(v, 128) : v;
     }
   }
 

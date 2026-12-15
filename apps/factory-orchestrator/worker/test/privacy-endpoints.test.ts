@@ -1,30 +1,68 @@
 import "./no-network.ts";
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import {
   CallbackInboxDO,
   CloudflareDurableCallbackInboxClient,
+  DoStorageCallbackInbox,
+  adaptCfR2Bucket,
+  isDurableNonceScope,
   type CallbackInboxDONamespace,
+  type CfNativeR2BucketLike,
 } from "../src/cf-adapters.ts";
 import {
+  ALL_RETENTION_CLASSES,
   CloudflareR2ArtifactStore,
-  PRIVACY_HMAC_DOMAIN,
+  ERASED_TENANT_TOMBSTONE_TTL_MS,
+  TOMBSTONE_PREFIX,
   buildErasedTenantTombstoneKey,
   type R2BucketPort,
 } from "../src/compounding-pipeline.ts";
-import workerDefault, { createWorkerFetchHandler, type FactoryWorkerEnv } from "../src/index.ts";
+import {
+  GuardRefusalError,
+  UTF8_ENCODER,
+  type HmacDirection,
+} from "../src/contracts.ts";
+import workerDefault, {
+  PRIVACY_HMAC_DOMAIN,
+  createWorkerFetchHandler,
+  type FactoryWorkerEnv,
+} from "../src/index.ts";
 import { MAIN_GUARD_HMAC_DOMAIN } from "../src/main-guard-do.ts";
 import { buildSentryCompatibleEvent } from "../src/telemetry.ts";
-import { createCanonicalHmacHeader } from "../src/workflow.ts";
-import { FakeClock, FakeR2Bucket, InMemoryTelemetrySink, MemStorage } from "./helpers.ts";
+import {
+  BoundedNonceStore,
+  CloudflareOrchestratorAdapter,
+  FactoryRunWorkflow,
+  createCanonicalHmacHeader,
+  verifyCanonicalHmacHeader,
+  type WorkflowStepPort,
+} from "../src/workflow.ts";
+import {
+  FakeClock,
+  FakeR2Bucket,
+  FakeWorkflowRuntime,
+  InMemoryRunStateRepository,
+  InMemoryTelemetrySink,
+  MemStorage,
+} from "./helpers.ts";
 
 const WORKER_ORIGIN = "https://factory.internal";
-const PRIVACY_SECRET = "test-main-guard-internal-secret-privacy";
+const INTERNAL_SECRET = "test-main-guard-internal-secret";
+const PRIVACY_SECRET = "test-dedicated-privacy-hmac-secret";
 const CALLBACK_SECRET = "test-callback-hmac-secret";
 
-function createDurableInboxFixture(internalSecret: string): {
+function createDurableInboxFixture(
+  internalSecret: string,
+  telemetry?: InMemoryTelemetrySink,
+  clientSecretOverride?: string,
+): {
   readonly inbox: CloudflareDurableCallbackInboxClient;
+  readonly storage: MemStorage;
+  readonly doInstance: CallbackInboxDO;
 } {
   const storage = new MemStorage();
   const doInstance = new CallbackInboxDO({ storage, internalSecret });
@@ -52,8 +90,21 @@ function createDurableInboxFixture(internalSecret: string): {
     inbox: new CloudflareDurableCallbackInboxClient({
       namespace,
       shardKey: "privacy-global",
-      internalSecret,
+      internalSecret: clientSecretOverride ?? internalSecret,
+      ...(telemetry !== undefined ? { telemetry } : {}),
     }),
+    storage,
+    doInstance,
+  };
+}
+
+function createInlineWorkflowStep(): WorkflowStepPort {
+  return {
+    do: <T>(_name: string, fn: () => Promise<T>): Promise<T> => fn(),
+    sleep: async () => undefined,
+    waitForEvent: async () => {
+      throw new Error("unexpected waitForEvent on erased tenant");
+    },
   };
 }
 
@@ -102,13 +153,13 @@ async function buildSignedPrivacyRequest(opts: {
   readonly executionEpoch?: string;
   readonly secret?: string;
   readonly domain?: string;
-  readonly direction?: "control-plane-to-worker" | "worker-to-do" | "runner-to-worker";
+  readonly direction?: HmacDirection;
   readonly timestampOffsetSec?: number;
   readonly signatureOverride?: string;
 }): Promise<Request> {
   const method = opts.method ?? "POST";
   const bodyStr = typeof opts.body === "string" ? opts.body : "";
-  const bodyBytes = opts.bodyBytesForSig ?? new TextEncoder().encode(bodyStr);
+  const bodyBytes = opts.bodyBytesForSig ?? UTF8_ENCODER.encode(bodyStr);
   const tsSec = String(Math.floor(opts.clock.nowMs() / 1000) + (opts.timestampOffsetSec ?? 0));
   const opKey = opts.opKey ?? `privacy:${opts.nonce}`;
   const executionEpoch = opts.executionEpoch ?? "0";
@@ -149,7 +200,7 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     const env: FactoryWorkerEnv = {
       WORKER_ORIGIN,
       CALLBACK_HMAC_SECRET: CALLBACK_SECRET,
-      MAIN_GUARD_INTERNAL_SECRET: PRIVACY_SECRET,
+      MAIN_GUARD_INTERNAL_SECRET: INTERNAL_SECRET,
       nowMs: () => clock.nowMs(),
     };
     const res = await workerDefault.fetch(new Request(`${WORKER_ORIGIN}/health`, { method: "GET" }), env);
@@ -163,34 +214,75 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     });
   });
 
-  test("telemetry buildSentryCompatibleEvent strips control characters and Unicode line/paragraph separators", () => {
+  test("telemetry buildSentryCompatibleEvent strips C0/C1 controls + Unicode separators across tags, ids, and extra keys while preserving clean text", () => {
+    const rawExtra: Record<string, string | number | boolean> = JSON.parse(
+      '{"route":"privacy_erase\\u2028injected\\u2029line\\u0085c1\\u009b","bad\\nkey":"val","__proto__":"evil","count":3}',
+    );
     const evt = buildSentryCompatibleEvent(
       {
         event: "privacy_auth_refusal\nforged",
         level: "error",
         reason: "invalid_signature\r\u2028\u2029",
-        surface: "privacy_api\x00\x1f\x7f",
-        extra: {
-          route: "privacy_erase\u2028injected\u2029line",
-          count: 3,
-        },
+        surface: "privacy_api\x00\x1f\x7f\u0085",
+        runId: "run-1\nforged",
+        repoId: "repo-1\r\u2028forged",
+        tenantId: "tenant-1\u2029forged",
+        extra: rawExtra,
       },
       Date.parse("2026-12-15T12:00:00.000Z"),
+      "factory\ncomponent\u2028",
     );
-    expect(evt.tags["event"]).not.toMatch(/[\x00-\x1f\x7f\u2028\u2029]/);
-    expect(evt.tags["reason"]).not.toMatch(/[\x00-\x1f\x7f\u2028\u2029]/);
-    expect(evt.tags["surface"]).not.toMatch(/[\x00-\x1f\x7f\u2028\u2029]/);
-    expect(String(evt.extra["route"])).not.toMatch(/[\x00-\x1f\x7f\u2028\u2029]/);
+    expect(evt.logger).toBe("factory component ");
+    expect(evt.tags["component"]).toBe("factory component ");
+    expect(evt.tags["event"]).toBe("privacy_auth_refusal forged");
+    expect(evt.tags["reason"]).toBe("invalid_signature   ");
+    expect(evt.tags["surface"]).toBe("privacy_api    ");
+    expect(evt.extra["runId"]).toBe("run-1 forged");
+    expect(evt.extra["repoId"]).toBe("repo-1  forged");
+    expect(evt.extra["tenantId"]).toBe("tenant-1 forged");
+    expect(evt.extra["route"]).toBe("privacy_erase injected line c1 ");
+    expect(evt.extra["bad key"]).toBe("val");
+    expect(Object.prototype.hasOwnProperty.call(evt.extra, "__proto__")).toBe(false);
     expect(evt.extra["count"]).toBe(3);
   });
 
-  test("T5: cross-isolate durable 'privacy' nonce replay blocks isolate 2 (0 R2 calls) and repeat fresh /erase is idempotent 200", async () => {
+  test("verifyCanonicalHmacHeader rejects C0/C1 control characters and Unicode separators in opKey and executionEpoch", async () => {
+    const clock = new FakeClock("2026-12-15T12:00:00.000Z");
+    const tsSec = String(Math.floor(clock.nowMs() / 1000));
+    const nonceStore = new BoundedNonceStore(100);
+    for (const [opKey, executionEpoch] of [
+      ["op\ninjected", "0"],
+      ["op\u2028injected", "0"],
+      ["op\u0085injected", "0"],
+      ["op-ok", "1\ninjected"],
+      ["op-ok", "1\u2029injected"],
+    ] as const) {
+      const res = await verifyCanonicalHmacHeader({
+        domain: PRIVACY_HMAC_DOMAIN,
+        secret: PRIVACY_SECRET,
+        direction: "control-plane-to-worker",
+        method: "POST",
+        path: "/v1/privacy/tenants/tenant-1/erase",
+        timestampSec: tsSec,
+        nonce: "ctrl-test-nonce",
+        opKey,
+        executionEpoch,
+        bodyBytes: new Uint8Array(),
+        signatureHex: "aa".repeat(32),
+        nowMs: clock.nowMs(),
+        nonceStore,
+      });
+      expect(res).toEqual({ ok: false, reason: "invalid_signature" });
+    }
+  });
+
+  test("T5: cross-isolate durable 'privacy' nonce replay blocks isolate 2 (0 R2 calls) and repeat fresh /erase preserves original tombstone TTL", async () => {
     const clock = new FakeClock("2026-12-15T12:00:00.000Z");
     const rawBucket = new FakeR2Bucket(clock);
     const spy = createSpyBucket(rawBucket);
     const telemetry = new InMemoryTelemetrySink();
     const store = new CloudflareR2ArtifactStore(rawBucket, telemetry, () => clock.nowMs());
-    const { inbox } = createDurableInboxFixture(PRIVACY_SECRET);
+    const { inbox } = createDurableInboxFixture(INTERNAL_SECRET, telemetry);
 
     await store.writeArtifact({
       tenantId: "tenant-1",
@@ -212,7 +304,8 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     const env: FactoryWorkerEnv = {
       WORKER_ORIGIN,
       CALLBACK_HMAC_SECRET: CALLBACK_SECRET,
-      MAIN_GUARD_INTERNAL_SECRET: PRIVACY_SECRET,
+      MAIN_GUARD_INTERNAL_SECRET: INTERNAL_SECRET,
+      PRIVACY_HMAC_SECRET: PRIVACY_SECRET,
       artifactBucket: spy.bucket,
       durableInbox: inbox,
       telemetry,
@@ -221,6 +314,7 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     const isolate1 = createWorkerFetchHandler(env);
     const isolate2 = createWorkerFetchHandler(env);
 
+    const expectedExpiryIso = new Date(clock.nowMs() + ERASED_TENANT_TOMBSTONE_TTL_MS).toISOString();
     const path = "/v1/privacy/tenants/tenant-1/erase";
     const req1 = await buildSignedPrivacyRequest({ path, clock, nonce: "priv-nonce-1", body: "{}" });
     const res1 = await isolate1.fetch(req1);
@@ -233,16 +327,16 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
       pagesScanned: 3,
       verifiedEmpty: true,
       tombstoneInstalled: true,
+      tombstoneExpiresAtIso: expectedExpiryIso,
     });
+
+    // Audit telemetry emitted with tenantIdHash only (never raw tenant-1)
+    const auditEvt = telemetry.events.find((e) => e.event === "privacy_erase_completed");
+    expect(auditEvt).toBeDefined();
+    expect(JSON.stringify(auditEvt)).not.toContain("tenant-1");
 
     // Tenant-10 remains intact
     expect(rawBucket.keys().some((k) => k.includes("/tenant-10/"))).toBe(true);
-
-    // Capture original tombstone expiry
-    const tombKey = await buildErasedTenantTombstoneKey("tenant-1");
-    const firstTomb = JSON.parse(await (await rawBucket.get(tombKey))!.text()) as {
-      readonly expiresAtIso: string;
-    };
 
     // Replay identical nonce against isolate 2 -> 401 nonce_replay with 0 R2 calls
     spy.resetCallCount();
@@ -253,7 +347,7 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     expect(await replayRes.json()).toEqual({ reason: "nonce_replay" });
     expect(spy.getCallCount()).toBe(0);
 
-    // Advance 1 day and send a fresh signed repeat /erase -> idempotent 200 refreshing expiresAtIso
+    // Advance 1 day and send a fresh signed repeat /erase -> idempotent 200 PRESERVING original expiresAtIso (no 30d TTL reset)
     clock.advanceMs(24 * 60 * 60 * 1000);
     const repeatReq = await buildSignedPrivacyRequest({ path, clock, nonce: "priv-nonce-2" });
     const repeatRes = await isolate2.fetch(repeatReq);
@@ -266,39 +360,91 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
       pagesScanned: 3,
       verifiedEmpty: true,
       tombstoneInstalled: true,
+      tombstoneExpiresAtIso: expectedExpiryIso,
     });
+    const tombKey = await buildErasedTenantTombstoneKey("tenant-1");
     const secondTomb = JSON.parse(await (await rawBucket.get(tombKey))!.text()) as {
       readonly expiresAtIso: string;
     };
-    expect(Date.parse(secondTomb.expiresAtIso)).toBeGreaterThan(Date.parse(firstTomb.expiresAtIso));
+    expect(secondTomb.expiresAtIso).toBe(expectedExpiryIso);
   });
 
-  test("T6 & Guard 2: fails closed BEFORE any R2 lookup on auth, cross-domain HMAC, query, traversal, method, 16 KiB cap, empty secret, and closed JSON schema", async () => {
+  test("T5 CTO Ruling: dedicated PRIVACY_HMAC_SECRET required (MAIN_GUARD_INTERNAL_SECRET alone returns 503 with telemetry and cannot sign)", async () => {
     const clock = new FakeClock("2026-12-15T12:00:00.000Z");
-    const rawBucket = new FakeR2Bucket(clock);
-    const spy = createSpyBucket(rawBucket);
+    const spy = createSpyBucket(new FakeR2Bucket(clock));
     const telemetry = new InMemoryTelemetrySink();
-    const env: FactoryWorkerEnv = {
+    const erasePath = "/v1/privacy/tenants/tenant-1/erase";
+
+    // Missing PRIVACY_HMAC_SECRET -> 503 privacy_not_configured even when MAIN_GUARD_INTERNAL_SECRET is populated
+    const noPrivacySecretHandler = createWorkerFetchHandler({
       WORKER_ORIGIN,
       CALLBACK_HMAC_SECRET: CALLBACK_SECRET,
-      MAIN_GUARD_INTERNAL_SECRET: PRIVACY_SECRET,
+      MAIN_GUARD_INTERNAL_SECRET: INTERNAL_SECRET,
       artifactBucket: spy.bucket,
       telemetry,
       nowMs: () => clock.nowMs(),
-    };
+    });
+    const signedWithInternal = await buildSignedPrivacyRequest({
+      path: erasePath,
+      clock,
+      nonce: "internal-attempt-1",
+      secret: INTERNAL_SECRET,
+    });
+    const res503 = await noPrivacySecretHandler.fetch(signedWithInternal);
+    expect(res503.status).toBe(503);
+    expect(res503.headers.get("cache-control")).toBe("no-store");
+    expect(await res503.json()).toEqual({ reason: "privacy_not_configured" });
+    expect(telemetry.events.some((e) => e.event === "privacy_not_configured")).toBe(true);
+
+    // When PRIVACY_HMAC_SECRET IS configured, signing with MAIN_GUARD_INTERNAL_SECRET still fails 401 invalid_signature
+    const configuredHandler = createWorkerFetchHandler({
+      WORKER_ORIGIN,
+      CALLBACK_HMAC_SECRET: CALLBACK_SECRET,
+      MAIN_GUARD_INTERNAL_SECRET: INTERNAL_SECRET,
+      PRIVACY_HMAC_SECRET: PRIVACY_SECRET,
+      artifactBucket: spy.bucket,
+      telemetry,
+      nowMs: () => clock.nowMs(),
+    });
+    const wrongSecretReq = await buildSignedPrivacyRequest({
+      path: erasePath,
+      clock,
+      nonce: "internal-attempt-2",
+      secret: INTERNAL_SECRET,
+    });
+    const res401 = await configuredHandler.fetch(wrongSecretReq);
+    expect(res401.status).toBe(401);
+    expect(await res401.json()).toEqual({ reason: "invalid_signature" });
+    expect(spy.getCallCount()).toBe(0);
+  });
+
+  test("T6a: single-field HMAC perturbations (domain, direction, secret, timestamp skew, missing sig) all fail 401 with 0 R2 calls", async () => {
+    const clock = new FakeClock("2026-12-15T12:00:00.000Z");
+    const spy = createSpyBucket(new FakeR2Bucket(clock));
+    const telemetry = new InMemoryTelemetrySink();
+    const handler = createWorkerFetchHandler({
+      WORKER_ORIGIN,
+      CALLBACK_HMAC_SECRET: CALLBACK_SECRET,
+      MAIN_GUARD_INTERNAL_SECRET: INTERNAL_SECRET,
+      PRIVACY_HMAC_SECRET: PRIVACY_SECRET,
+      artifactBucket: spy.bucket,
+      telemetry,
+      nowMs: () => clock.nowMs(),
+    });
 
     const erasePath = "/v1/privacy/tenants/tenant-1/erase";
     const exportPath = "/v1/privacy/tenants/tenant-1/export-manifest";
 
-    // 1. Missing signature on both routes -> 401, 0 R2 calls, closed-vocabulary telemetry (never tenant-1 or url.pathname)
+    // Missing signature -> 401 invalid_signature + closed-vocabulary telemetry (never raw tenantId or pathname)
     for (const [p, expectedRoute] of [
       [erasePath, "privacy_erase"],
       [exportPath, "privacy_export_manifest"],
     ] as const) {
       const evBefore = telemetry.events.length;
-      const res = await workerDefault.fetch(new Request(`${WORKER_ORIGIN}${p}`, { method: "POST" }), env);
+      const res = await handler.fetch(new Request(`${WORKER_ORIGIN}${p}`, { method: "POST" }));
       expect(res.status).toBe(401);
       expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(await res.json()).toEqual({ reason: "invalid_signature" });
       const added = telemetry.events.slice(evBefore);
       expect(added.length).toBe(1);
       expect(added[0]?.event).toBe("privacy_auth_refusal");
@@ -308,87 +454,110 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
       expect(JSON.stringify(added[0])).not.toContain(p);
     }
 
-    // 2. Cross-domain MAIN_GUARD_HMAC_DOMAIN (worker-to-do) & callback domain (runner-to-worker) rejected 401
-    const crossMainGuard = await buildSignedPrivacyRequest({
+    // Single-field perturbation #1: ONLY domain changed (secret & direction remain valid)
+    const domainOnlyBad = await buildSignedPrivacyRequest({
       path: erasePath,
       clock,
-      nonce: "cross-mg-1",
+      nonce: "single-domain-1",
       domain: MAIN_GUARD_HMAC_DOMAIN,
+    });
+    const domainRes = await handler.fetch(domainOnlyBad);
+    expect(domainRes.status).toBe(401);
+    expect(await domainRes.json()).toEqual({ reason: "invalid_signature" });
+
+    // Single-field perturbation #2: ONLY direction changed (secret & domain remain valid)
+    const dirOnlyBad = await buildSignedPrivacyRequest({
+      path: erasePath,
+      clock,
+      nonce: "single-dir-1",
       direction: "worker-to-do",
     });
-    expect((await workerDefault.fetch(crossMainGuard, env)).status).toBe(401);
+    const dirRes = await handler.fetch(dirOnlyBad);
+    expect(dirRes.status).toBe(401);
+    expect(await dirRes.json()).toEqual({ reason: "invalid_signature" });
 
-    const crossCallback = await buildSignedPrivacyRequest({
+    // Single-field perturbation #3: ONLY secret changed (domain & direction remain valid)
+    const secretOnlyBad = await buildSignedPrivacyRequest({
       path: exportPath,
       clock,
-      nonce: "cross-cb-1",
+      nonce: "single-secret-1",
       secret: CALLBACK_SECRET,
-      domain: "soleur-factory/v1",
-      direction: "runner-to-worker",
     });
-    expect((await workerDefault.fetch(crossCallback, env)).status).toBe(401);
+    const secRes = await handler.fetch(secretOnlyBad);
+    expect(secRes.status).toBe(401);
+    expect(await secRes.json()).toEqual({ reason: "invalid_signature" });
 
-    // 3. Skewed timestamp (>300s) -> 401 timestamp_out_of_window
+    // Single-field perturbation #4: timestamp skew > 300s -> 401 timestamp_out_of_window
     const skewed = await buildSignedPrivacyRequest({
       path: erasePath,
       clock,
-      nonce: "skew-1",
+      nonce: "single-skew-1",
       timestampOffsetSec: -301,
     });
-    const skewedRes = await workerDefault.fetch(skewed, env);
+    const skewedRes = await handler.fetch(skewed);
     expect(skewedRes.status).toBe(401);
     expect(await skewedRes.json()).toEqual({ reason: "timestamp_out_of_window" });
 
-    // 4. Query string (?foo=1) and bare trailing ? -> 404 not_found
+    expect(spy.getCallCount()).toBe(0);
+  });
+
+  test("T6b: route/method/query/fragment/traversal/16 KiB cap/missing-bucket/closed-JSON refusals preserve closed-vocabulary reasons + field metadata with 0 R2 calls", async () => {
+    const clock = new FakeClock("2026-12-15T12:00:00.000Z");
+    const spy = createSpyBucket(new FakeR2Bucket(clock));
+    const telemetry = new InMemoryTelemetrySink();
+    const handler = createWorkerFetchHandler({
+      WORKER_ORIGIN,
+      CALLBACK_HMAC_SECRET: CALLBACK_SECRET,
+      MAIN_GUARD_INTERNAL_SECRET: INTERNAL_SECRET,
+      PRIVACY_HMAC_SECRET: PRIVACY_SECRET,
+      artifactBucket: spy.bucket,
+      telemetry,
+      nowMs: () => clock.nowMs(),
+    });
+    const erasePath = "/v1/privacy/tenants/tenant-1/erase";
+    const exportPath = "/v1/privacy/tenants/tenant-1/export-manifest";
+
+    // Query string, bare ?, fragment #, raw dot-segment (/../, /%2e%2e/, backslash) -> 404 not_found
     for (const badUrl of [
       `${WORKER_ORIGIN}${erasePath}?foo=1`,
       `${WORKER_ORIGIN}${erasePath}?`,
-      `${WORKER_ORIGIN}${exportPath}?tenant=tenant-2`,
+      `${WORKER_ORIGIN}${exportPath}#frag`,
     ]) {
-      const res = await workerDefault.fetch(new Request(badUrl, { method: "POST" }), env);
+      const res = await handler.fetch(new Request(badUrl, { method: "POST" }));
       expect(res.status).toBe(404);
       expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(await res.json()).toEqual({ reason: "not_found" });
+    }
+    for (const rawDotUrl of [
+      `${WORKER_ORIGIN}/v1/privacy/tenants/tenant-1/../tenant-2/erase`,
+      `${WORKER_ORIGIN}/v1/privacy/tenants/tenant-1/%2e%2e/tenant-2/erase`,
+      `${WORKER_ORIGIN}/v1/privacy/tenants/tenant-1\\..\\tenant-2/erase`,
+    ]) {
+      const rawDotReq = {
+        url: rawDotUrl,
+        method: "POST",
+        headers: new Headers(),
+        body: null,
+      } as unknown as Request;
+      const res = await handler.fetch(rawDotReq);
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ reason: "not_found" });
     }
 
-    // 5. Raw dot-segment (/../) -> 404 not_found; percent-encoded traversal (tenant-1%2F..%2Ftenant-2) -> 401 unauth / 400 auth
-    const dotSegReq = new Request(`${WORKER_ORIGIN}/v1/privacy/tenants/tenant-1/../tenant-2/erase`, {
-      method: "POST",
-    });
-    // NOTE: WHATWG Request normalizes `..` in some runtimes; also test direct unnormalized URL wrapper + percent-encoded segment
+    // Percent-encoded slash traversal inside tenantId segment: 401 unauth -> 400 invalid_segment_id when signed
     const encodedPath = "/v1/privacy/tenants/tenant-1%2F..%2Ftenant-2/erase";
-    const encodedUnauth = await workerDefault.fetch(
-      new Request(`${WORKER_ORIGIN}${encodedPath}`, { method: "POST" }),
-      env,
-    );
-    expect(encodedUnauth.status).toBe(401);
-    const encodedSigned = await buildSignedPrivacyRequest({
-      path: encodedPath,
-      clock,
-      nonce: "enc-trav-1",
-    });
-    const encodedAuthRes = await workerDefault.fetch(encodedSigned, env);
-    expect(encodedAuthRes.status).toBe(400);
-    expect(await encodedAuthRes.json()).toEqual({ reason: "invalid_segment_id" });
-    expect((await workerDefault.fetch(dotSegReq, env)).status).toBe(401);
-    const rawDotReq = {
-      url: `${WORKER_ORIGIN}/v1/privacy/tenants/tenant-1/../tenant-2/erase`,
-      method: "POST",
-      headers: new Headers(),
-      body: null,
-    } as unknown as Request;
-    const rawDotRes = await workerDefault.fetch(rawDotReq, env);
-    expect(rawDotRes.status).toBe(404);
-    expect(await rawDotRes.json()).toEqual({ reason: "not_found" });
+    expect((await handler.fetch(new Request(`${WORKER_ORIGIN}${encodedPath}`, { method: "POST" }))).status).toBe(401);
+    const encodedSigned = await buildSignedPrivacyRequest({ path: encodedPath, clock, nonce: "enc-1" });
+    const encodedRes = await handler.fetch(encodedSigned);
+    expect(encodedRes.status).toBe(400);
+    expect(await encodedRes.json()).toEqual({ reason: "invalid_segment_id", field: "tenantId" });
 
-    // 6. GET method -> 405 method_not_allowed
-    const getRes = await workerDefault.fetch(
-      new Request(`${WORKER_ORIGIN}${erasePath}`, { method: "GET" }),
-      env,
-    );
+    // GET -> 405 method_not_allowed
+    const getRes = await handler.fetch(new Request(`${WORKER_ORIGIN}${erasePath}`, { method: "GET" }));
     expect(getRes.status).toBe(405);
-    expect(getRes.headers.get("cache-control")).toBe("no-store");
+    expect(await getRes.json()).toEqual({ reason: "method_not_allowed" });
 
-    // 7. Chunked stream >16 KiB without Content-Length -> 413 payload_too_large
+    // Chunked stream > 16 KiB -> 413 envelope_too_large
     const oversizeStream = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(new Uint8Array(10 * 1024));
@@ -396,170 +565,186 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
         controller.close();
       },
     });
-    const bigRes = await workerDefault.fetch(
+    const bigRes = await handler.fetch(
       new Request(`${WORKER_ORIGIN}${erasePath}`, { method: "POST", body: oversizeStream }),
-      env,
     );
     expect(bigRes.status).toBe(413);
-    expect(bigRes.headers.get("cache-control")).toBe("no-store");
+    expect(await bigRes.json()).toEqual({ reason: "payload_too_large" });
 
-    // 8. Empty MAIN_GUARD_INTERNAL_SECRET -> 503 privacy_not_configured (before Web Crypto importKey)
-    const emptySecretEnv: FactoryWorkerEnv = {
-      ...env,
-      MAIN_GUARD_INTERNAL_SECRET: "",
-    };
-    const emptySecRes = await workerDefault.fetch(
-      new Request(`${WORKER_ORIGIN}${erasePath}`, { method: "POST" }),
-      emptySecretEnv,
-    );
-    expect(emptySecRes.status).toBe(503);
-    expect(await emptySecRes.json()).toEqual({ reason: "privacy_not_configured" });
-
-    // 9. Unauthenticated request with missing artifactBucket STILL returns 401 (auth-before-lookup),
-    //    whereas authenticated request with missing artifactBucket returns 503 artifact_bucket_not_configured.
-    const noBucketEnv: FactoryWorkerEnv = {
+    // Missing artifactBucket: 401 unauth (auth-before-lookup), 503 artifact_bucket_not_configured + telemetry when auth passes
+    const noBucketHandler = createWorkerFetchHandler({
       WORKER_ORIGIN,
       CALLBACK_HMAC_SECRET: CALLBACK_SECRET,
-      MAIN_GUARD_INTERNAL_SECRET: PRIVACY_SECRET,
+      MAIN_GUARD_INTERNAL_SECRET: INTERNAL_SECRET,
+      PRIVACY_HMAC_SECRET: PRIVACY_SECRET,
       telemetry,
       nowMs: () => clock.nowMs(),
-    };
-    const unauthNoBucket = await workerDefault.fetch(
-      new Request(`${WORKER_ORIGIN}${exportPath}`, { method: "POST" }),
-      noBucketEnv,
-    );
-    expect(unauthNoBucket.status).toBe(401);
-    const authNoBucket = await buildSignedPrivacyRequest({
-      path: exportPath,
-      clock,
-      nonce: "nobucket-1",
     });
-    const authNoBucketRes = await workerDefault.fetch(authNoBucket, noBucketEnv);
+    expect((await noBucketHandler.fetch(new Request(`${WORKER_ORIGIN}${exportPath}`, { method: "POST" }))).status).toBe(
+      401,
+    );
+    const authNoBucketRes = await noBucketHandler.fetch(
+      await buildSignedPrivacyRequest({ path: exportPath, clock, nonce: "nobucket-1" }),
+    );
     expect(authNoBucketRes.status).toBe(503);
     expect(await authNoBucketRes.json()).toEqual({ reason: "artifact_bucket_not_configured" });
+    expect(telemetry.events.some((e) => e.event === "artifact_bucket_not_configured")).toBe(true);
 
-    // 10. Closed-allowlist JSON body checks: unknown keys, __proto__, invalid maxItems, malformed cursor -> 400
-    const badBodies: ReadonlyArray<readonly [string, string, string]> = [
-      [erasePath, '{"dryRun":true}', "bad-body-1"],
-      [erasePath, '{"__proto__":{"polluted":true}}', "bad-body-2"],
-      [erasePath, "not-json", "bad-body-3"],
-      [exportPath, '{"unknownKey":1}', "bad-body-4"],
-      [exportPath, '{"__proto__":{"polluted":true}}', "bad-body-5"],
-      [exportPath, '{"maxItems":0}', "bad-body-6"],
-      [exportPath, '{"maxItems":5001}', "bad-body-7"],
-      [exportPath, '{"cursor":"v2:0"}', "bad-body-8"],
+    // Closed-allowlist JSON body checks preserve distinct GuardRefusalReason & field metadata
+    const bodyCases: ReadonlyArray<readonly [string, string, string, Record<string, unknown>]> = [
+      [erasePath, '{"dryRun":true}', "body-1", { reason: "unknown_envelope_field_refused" }],
+      [erasePath, '{"__proto__":{"polluted":true}}', "body-2", { reason: "prototype_pollution_refused" }],
+      [erasePath, "not-json", "body-3", { reason: "invalid_envelope_value" }],
+      [exportPath, '{"unknownKey":1}', "body-4", { reason: "unknown_envelope_field_refused" }],
+      [exportPath, '{"__proto__":{"polluted":true}}', "body-5", { reason: "prototype_pollution_refused" }],
+      [exportPath, '{"maxItems":0}', "body-6", { reason: "invalid_envelope_value", field: "maxItems" }],
+      [exportPath, '{"maxItems":5001}', "body-7", { reason: "invalid_envelope_value", field: "maxItems" }],
+      [exportPath, '{"cursor":"v2:0"}', "body-8", { reason: "invalid_envelope_value", field: "cursor" }],
     ];
-    for (const [p, bodyText, nonce] of badBodies) {
+    for (const [p, bodyText, nonce, expectedJson] of bodyCases) {
       const req = await buildSignedPrivacyRequest({ path: p, clock, nonce, body: bodyText });
-      const res = await workerDefault.fetch(req, env);
+      const res = await handler.fetch(req);
       expect(res.status).toBe(400);
       expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(await res.json()).toEqual(expectedJson);
     }
 
-    // Zero R2 operations occurred across ALL refusals above (strict auth-before-lookup)
     expect(spy.getCallCount()).toBe(0);
   });
 
-  test("POST /v1/privacy/tenants/:tenantId/export-manifest supports multi-page cursor pagination and erased 200 short-circuit", async () => {
+  test("uncaught R2 / DO I/O errors on /v1/privacy/* return structured 500 internal_error JSON with no-store and zero raw tenantId in telemetry", async () => {
     const clock = new FakeClock("2026-12-15T12:00:00.000Z");
-    const rawBucket = new FakeR2Bucket(clock, { pageSize: 2 });
     const telemetry = new InMemoryTelemetrySink();
-    const store = new CloudflareR2ArtifactStore(rawBucket, telemetry, () => clock.nowMs());
-
-    await store.writeArtifact({
-      tenantId: "tenant-alt-99",
-      projectId: "proj-1",
-      runId: "run-1",
-      artifactId: "art-1",
-      retentionClass: "forensic-transcripts",
-      rawContent: "f1",
-    });
-    await store.writeArtifact({
-      tenantId: "tenant-alt-99",
-      projectId: "proj-1",
-      runId: "run-1",
-      artifactId: "art-2",
-      retentionClass: "stage-manifests",
-      rawContent: "m1",
-    });
-    await store.writeArtifact({
-      tenantId: "tenant-alt-99",
-      projectId: "proj-1",
-      runId: "run-1",
-      artifactId: "art-3",
-      retentionClass: "structured-evidence",
-      rawContent: "s1",
-    });
-
-    const env: FactoryWorkerEnv = {
+    const brokenBucket: R2BucketPort = {
+      jurisdiction: "eu",
+      put: async () => {
+        throw new Error("simulated R2 outage for tenant-secret-xyz");
+      },
+      get: async () => {
+        throw new Error("simulated R2 outage for tenant-secret-xyz");
+      },
+      delete: async () => undefined,
+      list: async () => {
+        throw new Error("simulated R2 outage for tenant-secret-xyz");
+      },
+    };
+    const handler = createWorkerFetchHandler({
       WORKER_ORIGIN,
       CALLBACK_HMAC_SECRET: CALLBACK_SECRET,
-      MAIN_GUARD_INTERNAL_SECRET: PRIVACY_SECRET,
-      artifactBucket: rawBucket,
+      MAIN_GUARD_INTERNAL_SECRET: INTERNAL_SECRET,
+      PRIVACY_HMAC_SECRET: PRIVACY_SECRET,
+      artifactBucket: brokenBucket,
       telemetry,
       nowMs: () => clock.nowMs(),
+    });
+    const path = "/v1/privacy/tenants/tenant-secret-xyz/export-manifest";
+    const res = await handler.fetch(await buildSignedPrivacyRequest({ path, clock, nonce: "boom-1" }));
+    expect(res.status).toBe(500);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({ reason: "internal_error" });
+    const errEvt = telemetry.events.find((e) => e.event === "privacy_internal_error");
+    expect(errEvt).toBeDefined();
+    expect(JSON.stringify(errEvt)).not.toContain("tenant-secret-xyz");
+  });
+
+  test("POST /v1/privacy/tenants/:tenantId/export-manifest paginates via adaptCfR2Bucket seam and emits audit telemetry", async () => {
+    const clock = new FakeClock("2026-12-15T12:00:00.000Z");
+    const rawObjects = new Map<string, string>();
+    const nativeR2: CfNativeR2BucketLike = {
+      put: async (k, v) => {
+        rawObjects.set(k, typeof v === "string" ? v : new TextDecoder().decode(v));
+      },
+      get: async (k) => {
+        const val = rawObjects.get(k);
+        if (val === undefined) return null;
+        return { key: k, size: val.length, uploaded: new Date(clock.nowMs()), text: async () => val };
+      },
+      delete: async (keys) => {
+        for (const k of Array.isArray(keys) ? keys : [keys]) rawObjects.delete(k);
+      },
+      list: async (opts) => {
+        const prefix = opts?.prefix ?? "";
+        const limit = opts?.limit ?? 1000;
+        const offset = opts?.cursor !== undefined ? Number.parseInt(opts.cursor.replace(/^cf:/, ""), 10) : 0;
+        const matched = [...rawObjects.entries()]
+          .filter(([k]) => k.startsWith(prefix))
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        const slice = matched.slice(offset, offset + limit);
+        const hasMore = offset + limit < matched.length;
+        return {
+          objects: slice.map(([key, val]) => ({
+            key,
+            size: val.length,
+            uploaded: new Date(clock.nowMs()),
+          })),
+          truncated: hasMore,
+          ...(hasMore ? { cursor: `cf:${offset + limit}` } : {}),
+        };
+      },
     };
-    const handler = createWorkerFetchHandler(env);
+    const adaptedBucket = adaptCfR2Bucket(nativeR2, "eu");
+    const telemetry = new InMemoryTelemetrySink();
+    const store = new CloudflareR2ArtifactStore(adaptedBucket, telemetry, () => clock.nowMs());
+
+    for (const id of ["f1", "f2", "f3"]) {
+      await store.writeArtifact({
+        tenantId: "tenant-alt-99",
+        projectId: "proj-1",
+        runId: "run-1",
+        artifactId: id,
+        retentionClass: "forensic-transcripts",
+        rawContent: `content-${id}`,
+      });
+    }
+
+    const handler = createWorkerFetchHandler({
+      WORKER_ORIGIN,
+      CALLBACK_HMAC_SECRET: CALLBACK_SECRET,
+      MAIN_GUARD_INTERNAL_SECRET: INTERNAL_SECRET,
+      PRIVACY_HMAC_SECRET: PRIVACY_SECRET,
+      artifactBucket: adaptedBucket,
+      telemetry,
+      nowMs: () => clock.nowMs(),
+    });
     const path = "/v1/privacy/tenants/tenant-alt-99/export-manifest";
 
-    const req1 = await buildSignedPrivacyRequest({
-      path,
-      clock,
-      nonce: "exp-page-1",
-      body: JSON.stringify({ maxItems: 2 }),
-    });
-    const res1 = await handler.fetch(req1);
+    const res1 = await handler.fetch(
+      await buildSignedPrivacyRequest({ path, clock, nonce: "seam-1", body: JSON.stringify({ maxItems: 2 }) }),
+    );
     expect(res1.status).toBe(200);
-    expect(res1.headers.get("cache-control")).toBe("no-store");
     const p1 = (await res1.json()) as {
-      readonly erased: boolean;
-      readonly artifacts: ReadonlyArray<{ readonly key: string }>;
       readonly truncated: boolean;
       readonly nextCursor?: string;
+      readonly artifacts: ReadonlyArray<{ readonly artifactId: string }>;
     };
-    expect(p1.erased).toBe(false);
-    expect(p1.artifacts.length).toBe(2);
+    expect(p1.artifacts.map((a) => a.artifactId)).toEqual(["f1", "f2"]);
     expect(p1.truncated).toBe(true);
-    expect(typeof p1.nextCursor).toBe("string");
+    expect(p1.nextCursor).toBe("v1:0:cf:2");
 
-    const req2 = await buildSignedPrivacyRequest({
-      path,
-      clock,
-      nonce: "exp-page-2",
-      body: JSON.stringify({ maxItems: 2, cursor: p1.nextCursor }),
-    });
-    const res2 = await handler.fetch(req2);
+    const res2 = await handler.fetch(
+      await buildSignedPrivacyRequest({
+        path,
+        clock,
+        nonce: "seam-2",
+        body: JSON.stringify({ maxItems: 2, cursor: p1.nextCursor }),
+      }),
+    );
     expect(res2.status).toBe(200);
     const p2 = (await res2.json()) as {
-      readonly erased: boolean;
-      readonly artifacts: ReadonlyArray<{ readonly key: string }>;
       readonly truncated: boolean;
       readonly nextCursor?: string;
+      readonly artifacts: ReadonlyArray<{ readonly artifactId: string }>;
     };
-    expect(p2.artifacts.length).toBe(1);
+    expect(p2.artifacts.map((a) => a.artifactId)).toEqual(["f3"]);
     expect(p2.truncated).toBe(false);
     expect(p2.nextCursor).toBeUndefined();
 
-    // Erase then export-manifest -> 200 erased: true
-    await store.purgeTenantArtifacts("tenant-alt-99");
-    const req3 = await buildSignedPrivacyRequest({
-      path,
-      clock,
-      nonce: "exp-page-3",
-      body: "{}",
-    });
-    const res3 = await handler.fetch(req3);
-    expect(res3.status).toBe(200);
-    expect(await res3.json()).toEqual({
-      schemaVersion: "1.0",
-      tenantId: "tenant-alt-99",
-      erased: true,
-      artifacts: [],
-      truncated: false,
-    });
+    const auditEvt = telemetry.events.find((e) => e.event === "privacy_export_manifest_completed");
+    expect(auditEvt).toBeDefined();
+    expect(JSON.stringify(auditEvt)).not.toContain("tenant-alt-99");
   });
 
-  test("T7: /erase returns 503 art17_purge_incomplete and emits tenantIdHash-only telemetry when residual keys persist", async () => {
+  test("T7: /erase returns 503 art17_purge_incomplete when residual keys persist and /export-manifest truthfully surfaces them with erased: true", async () => {
     const clock = new FakeClock("2026-12-15T12:00:00.000Z");
     const rawBucket = new FakeR2Bucket(clock);
     const telemetry = new InMemoryTelemetrySink();
@@ -577,23 +762,21 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
       jurisdiction: "eu",
       put: (k, v) => rawBucket.put(k, v),
       get: (k) => rawBucket.get(k),
-      // Deliberately drop delete calls so post-purge verification observes residual object
       delete: async () => undefined,
       list: (opts) => rawBucket.list(opts),
     };
 
-    const env: FactoryWorkerEnv = {
+    const handler = createWorkerFetchHandler({
       WORKER_ORIGIN,
       CALLBACK_HMAC_SECRET: CALLBACK_SECRET,
-      MAIN_GUARD_INTERNAL_SECRET: PRIVACY_SECRET,
+      MAIN_GUARD_INTERNAL_SECRET: INTERNAL_SECRET,
+      PRIVACY_HMAC_SECRET: PRIVACY_SECRET,
       artifactBucket: stickyBucket,
       telemetry,
       nowMs: () => clock.nowMs(),
-    };
-    const handler = createWorkerFetchHandler(env);
-    const path = "/v1/privacy/tenants/tenant-stuck-7/erase";
-    const req = await buildSignedPrivacyRequest({ path, clock, nonce: "stuck-1" });
-    const res = await handler.fetch(req);
+    });
+    const erasePath = "/v1/privacy/tenants/tenant-stuck-7/erase";
+    const res = await handler.fetch(await buildSignedPrivacyRequest({ path: erasePath, clock, nonce: "stuck-1" }));
     expect(res.status).toBe(503);
     expect(res.headers.get("cache-control")).toBe("no-store");
     const body = (await res.json()) as Record<string, unknown>;
@@ -602,11 +785,253 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     expect(body["tenantId"]).toBe("tenant-stuck-7");
     expect(body["verifiedEmpty"]).toBe(false);
     expect(body["tombstoneInstalled"]).toBe(true);
+    expect(typeof body["tombstoneExpiresAtIso"]).toBe("string");
 
     const incompleteEvt = telemetry.events.find((e) => e.event === "art17_purge_incomplete");
     expect(incompleteEvt).toBeDefined();
     expect(incompleteEvt?.tenantId).toBeUndefined();
     expect(typeof incompleteEvt?.extra?.["tenantIdHash"]).toBe("string");
     expect(JSON.stringify(incompleteEvt)).not.toContain("tenant-stuck-7");
+
+    // DSAR /export-manifest MUST report erased: true AND list the surviving stuck object (never lie with artifacts: [])
+    const exportRes = await handler.fetch(
+      await buildSignedPrivacyRequest({
+        path: "/v1/privacy/tenants/tenant-stuck-7/export-manifest",
+        clock,
+        nonce: "stuck-export-1",
+      }),
+    );
+    expect(exportRes.status).toBe(200);
+    const manifest = (await exportRes.json()) as {
+      readonly erased: boolean;
+      readonly artifacts: ReadonlyArray<{ readonly artifactId: string }>;
+    };
+    expect(manifest.erased).toBe(true);
+    expect(manifest.artifacts.map((a) => a.artifactId)).toEqual(["art-1"]);
+  });
+
+  test("T6 CTO Ruling: erased tenant is blocked fail-closed at /v1/callbacks/stage (410, 0 inbox/workflow writes) and inside FactoryRunWorkflow (initial + redispatch)", async () => {
+    const clock = new FakeClock("2026-12-15T12:00:00.000Z");
+    const bucket = new FakeR2Bucket(clock);
+    const telemetry = new InMemoryTelemetrySink();
+    const store = new CloudflareR2ArtifactStore(bucket, telemetry, () => clock.nowMs());
+    await store.purgeTenantArtifacts("tenant-erased-live");
+
+    // 1. /v1/callbacks/stage returns 410 tenant_erased BEFORE touching CallbackInboxDO or orchestrator.deliverEvent
+    const runtime = new FakeWorkflowRuntime(clock);
+    const runRepo = new InMemoryRunStateRepository();
+    await runRepo.createRun({
+      runId: "run-erased-1",
+      tenantId: "tenant-erased-live",
+      projectId: "proj-1",
+      repoId: "repo-1",
+      stage: "implement",
+      status: "running",
+      shipSubstate: "none",
+      stageAttempt: 1,
+      retryCount: 0,
+      executionEpoch: 1,
+      version: 1,
+      updatedAtIso: clock.nowIso(),
+    });
+    const orchestrator = new CloudflareOrchestratorAdapter(runtime, "eu", telemetry, runRepo);
+    await orchestrator.startRun({
+      runId: "run-erased-1",
+      tenantId: "tenant-erased-live",
+      projectId: "proj-1",
+      repoId: "repo-1",
+      stage: "implement",
+      stageAttempt: 1,
+      executionEpoch: 1,
+      opKey: "op-erased-1",
+      timeoutMs: 60_000,
+    });
+
+    let claimCalls = 0;
+    let deliverCalls = 0;
+    const spiedOrchestrator = Object.assign(Object.create(orchestrator) as typeof orchestrator, {
+      deliverEvent: async (input: Parameters<typeof orchestrator.deliverEvent>[0]) => {
+        deliverCalls += 1;
+        return orchestrator.deliverEvent(input);
+      },
+    });
+    const handler = createWorkerFetchHandler({
+      WORKER_ORIGIN,
+      CALLBACK_HMAC_SECRET: CALLBACK_SECRET,
+      MAIN_GUARD_INTERNAL_SECRET: INTERNAL_SECRET,
+      orchestrator: spiedOrchestrator,
+      runRepo,
+      artifactBucket: bucket,
+      durableInbox: {
+        checkAndRecordNonce: async () => true,
+        claimCallback: async () => {
+          claimCalls += 1;
+          return "claimed";
+        },
+        completeCallback: async () => undefined,
+        releaseCallbackClaim: async () => undefined,
+      },
+      telemetry,
+      nowMs: () => clock.nowMs(),
+    });
+
+    const cbBody = JSON.stringify({
+      runId: "run-erased-1",
+      tenantId: "tenant-erased-live",
+      projectId: "proj-1",
+      repoId: "repo-1",
+      stage: "implement",
+      stageAttempt: 1,
+      executionEpoch: 1,
+      opKey: "op-erased-1",
+      outcome: "succeeded",
+    });
+    const tsSec = String(Math.floor(clock.nowMs() / 1000));
+    const cbSig = await createCanonicalHmacHeader({
+      secret: CALLBACK_SECRET,
+      direction: "runner-to-worker",
+      method: "POST",
+      path: "/v1/callbacks/stage",
+      timestampSec: tsSec,
+      nonce: "cb-erased-1",
+      opKey: "op-erased-1",
+      executionEpoch: "1",
+      bodyBytes: UTF8_ENCODER.encode(cbBody),
+    });
+    const cbRes = await handler.fetch(
+      new Request(`${WORKER_ORIGIN}/v1/callbacks/stage`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "soleur-op-key": "op-erased-1",
+          "x-soleur-timestamp": tsSec,
+          "x-soleur-nonce": "cb-erased-1",
+          "x-soleur-execution-epoch": "1",
+          "x-soleur-signature": cbSig,
+        },
+        body: cbBody,
+      }),
+    );
+    expect(cbRes.status).toBe(410);
+    expect(await cbRes.json()).toEqual({ reason: "tenant_erased" });
+    expect(claimCalls).toBe(0);
+    expect(deliverCalls).toBe(0);
+
+    // 2. FactoryRunWorkflow initial dispatch cancels cleanly with 0 tunnel fetches (even if Postgres run row is already deleted!)
+    let fetchCalls = 0;
+    const wfEmptyRepo = new InMemoryRunStateRepository();
+    const wf1 = new FactoryRunWorkflow({
+      dispatchUrl: "https://dispatch-staging.soleur.ai/dispatch",
+      accessClientId: "cid",
+      accessClientSecret: "csec",
+      hmacSecret: "hmac",
+      runRepo: wfEmptyRepo,
+      telemetry,
+      isTenantErased: (tid) => store.isTenantErased(tid),
+      tunnelFetcher: {
+        fetch: async () => {
+          fetchCalls += 1;
+          return new Response("{}", { status: 202 });
+        },
+      },
+      nowMs: () => clock.nowMs(),
+    });
+    const wfRes1 = await wf1.run(
+      {
+        runId: "run-erased-missing-row",
+        tenantId: "tenant-erased-live",
+        projectId: "proj-1",
+        repoId: "repo-1",
+        stage: "implement",
+        stageAttempt: 1,
+        executionEpoch: 1,
+        opKey: "op-erased-wf-1",
+        timeoutMs: 60_000,
+      },
+      createInlineWorkflowStep(),
+    );
+    expect(wfRes1.status).toBe("cancelled");
+    expect(wfRes1.dispatchOutcome).toEqual({ kind: "tenant_erased", status: 410 });
+    expect(fetchCalls).toBe(0);
+
+    // 3. FactoryRunWorkflow post-reconcile redispatch also checks isTenantErased and cancels cleanly
+    let eraseAfterFirstDispatch = false;
+    let wf2FetchCalls = 0;
+    const wf2 = new FactoryRunWorkflow({
+      dispatchUrl: "https://dispatch-staging.soleur.ai/dispatch",
+      accessClientId: "cid",
+      accessClientSecret: "csec",
+      hmacSecret: "hmac",
+      runRepo,
+      telemetry,
+      isTenantErased: async () => eraseAfterFirstDispatch,
+      reconciler: {
+        reconcileByOpKey: async () => {
+          eraseAfterFirstDispatch = true;
+          return { kind: "not_found", opKey: "op-erased-1" };
+        },
+      },
+      tunnelFetcher: {
+        fetch: async () => {
+          wf2FetchCalls += 1;
+          return new Response("timeout", { status: 524 });
+        },
+      },
+      nowMs: () => clock.nowMs(),
+    });
+    const wfRes2 = await wf2.run(
+      {
+        runId: "run-erased-1",
+        tenantId: "tenant-erased-live",
+        projectId: "proj-1",
+        repoId: "repo-1",
+        stage: "implement",
+        stageAttempt: 1,
+        executionEpoch: 1,
+        opKey: "op-erased-1",
+        timeoutMs: 60_000,
+      },
+      createInlineWorkflowStep(),
+    );
+    expect(wfRes2.status).toBe("cancelled");
+    expect(wfRes2.dispatchOutcome).toEqual({ kind: "tenant_erased", status: 410 });
+    expect(wf2FetchCalls).toBe(1);
+    expect((await runRepo.getRun("run-erased-1"))?.status).toBe("cancelled");
+  });
+
+  test("CallbackInboxDO rejects invalid nonce scope with 400 and attributes durable_inbox_rpc_error surface per scope", async () => {
+    expect(isDurableNonceScope("privacy")).toBe(true);
+    expect(isDurableNonceScope("bogus_scope")).toBe(false);
+
+    const telemetry = new InMemoryTelemetrySink();
+    const { inbox } = createDurableInboxFixture(INTERNAL_SECRET, telemetry, "wrong-client-secret");
+    await expect(inbox.checkAndRecordNonce("privacy", "n-err-1", 1_765_000_000_000, 60_000)).rejects.toThrow(
+      GuardRefusalError,
+    );
+    const rpcErr = telemetry.events.find((e) => e.event === "durable_inbox_rpc_error");
+    expect(rpcErr?.surface).toBe("privacy_api");
+
+    const directInbox = new DoStorageCallbackInbox(new MemStorage());
+    await expect(
+      directInbox.checkAndRecordNonce(
+        "invalid_scope" as unknown as "privacy",
+        "n-bad",
+        1_765_000_000_000,
+        60_000,
+      ),
+    ).rejects.toThrow(GuardRefusalError);
+  });
+
+  test("TS <-> Terraform parity: tombstone prefix, 30-day TTL, and retention classes match apps/factory-orchestrator/infra/storage.tf", () => {
+    const storageTfPath = resolve(import.meta.dir, "../../infra/storage.tf");
+    const tfText = readFileSync(storageTfPath, "utf8");
+    const expectedSeconds = ERASED_TENANT_TOMBSTONE_TTL_MS / 1000;
+    expect(expectedSeconds).toBe(2_592_000);
+    expect(tfText).toContain('id      = "erased-tenants-30d"');
+    expect(tfText).toContain(`prefix = "${TOMBSTONE_PREFIX}"`);
+    expect(tfText).toContain(`max_age = ${expectedSeconds}`);
+    for (const cls of ALL_RETENTION_CLASSES) {
+      expect(tfText).toContain(`prefix = "v1/${cls}/"`);
+    }
   });
 });

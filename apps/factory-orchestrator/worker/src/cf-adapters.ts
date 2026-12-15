@@ -25,16 +25,34 @@ import type { NonceReplayStore, WorkflowStepPort } from "./workflow.ts";
 
 export const CALLBACK_INBOX_HMAC_DOMAIN = "soleur-factory/v1/callback-inbox";
 
+/** Allowed nonce replay isolation scopes for `DurableCallbackInboxPort`. */
 export type DurableNonceScope = "callback" | "main_guard_edge" | "privacy";
 
+/** Closed set of permitted `DurableNonceScope` values. */
 export const ALLOWED_NONCE_SCOPES: ReadonlySet<DurableNonceScope> = new Set<DurableNonceScope>([
   "callback",
   "main_guard_edge",
   "privacy",
 ]);
 
+/** Type guard verifying that an unknown value is a closed-set `DurableNonceScope`. */
 export function isDurableNonceScope(value: unknown): value is DurableNonceScope {
-  return typeof value === "string" && ALLOWED_NONCE_SCOPES.has(value as DurableNonceScope);
+  return value === "callback" || value === "main_guard_edge" || value === "privacy";
+}
+
+function nonceScopeToSurface(scope: DurableNonceScope): string {
+  switch (scope) {
+    case "callback":
+      return "worker_callback";
+    case "main_guard_edge":
+      return "main_guard_edge";
+    case "privacy":
+      return "privacy_api";
+    default: {
+      const _exhaustive: never = scope;
+      return String(_exhaustive);
+    }
+  }
 }
 
 /**
@@ -56,18 +74,34 @@ export interface DurableCallbackInboxPort {
   releaseCallbackClaim(dedupKey: string): Promise<void>;
 }
 
-interface InboxPersistedRecord {
-  readonly nonces: Record<string, number>;
-  readonly processed: Record<string, number>;
-  readonly inFlight: Record<string, number>;
-}
-
-const INBOX_STORAGE_KEY = "durable_callback_inbox_v1";
+const INBOX_STORAGE_PREFIX = "durable_callback_inbox_v2";
+const INBOX_BUCKET_COUNT = 64;
 const INBOX_MAX_ENTRIES = 10_000;
 const INBOX_MAX_BODY_BYTES = 16 * 1024;
 const MAX_KEY_LEN = 256;
 const MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_LEASE_MS = 10 * 60 * 1000;
+
+function fnv1aBucket(value: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0) % INBOX_BUCKET_COUNT;
+}
+
+function nonceBucketKey(scope: DurableNonceScope, nonce: string): string {
+  return `${INBOX_STORAGE_PREFIX}:nonces:${scope}:${fnv1aBucket(nonce)}`;
+}
+
+function processedBucketKey(dedupKey: string): string {
+  return `${INBOX_STORAGE_PREFIX}:processed:${fnv1aBucket(dedupKey)}`;
+}
+
+function inFlightBucketKey(dedupKey: string): string {
+  return `${INBOX_STORAGE_PREFIX}:inflight:${fnv1aBucket(dedupKey)}`;
+}
 
 const INBOX_KEY_CACHE = new Map<string, Promise<CryptoKey>>();
 
@@ -158,40 +192,48 @@ function pruneExpired(
   return { next: out, changed };
 }
 
-function emptyInboxRecord(): InboxPersistedRecord {
-  return {
-    nonces: Object.create(null) as Record<string, number>,
-    processed: Object.create(null) as Record<string, number>,
-    inFlight: Object.create(null) as Record<string, number>,
-  };
-}
-
 /**
  * Durable-Object-storage-backed cross-isolate nonce & callback dedup inbox.
  *
- * Uses lazy on-write TTL pruning (zero alarms, hibernation-safe), skips writes
- * on unchanged duplicate/replay rejections, and serializes mutations inside
- * `storage.transaction(...)`.
+ * Partitions entries across 64 deterministic FNV-1a hash-sharded keys per map
+ * and per `DurableNonceScope` (`durable_callback_inbox_v2:nonces:<scope>:<0..63>`,
+ * `:processed:<0..63>`, `:inflight:<0..63>`), keeping every SQLite DO storage
+ * value strictly bounded well below 2 MB and preventing cross-scope replay-cache
+ * eviction. Uses lazy on-write TTL pruning (zero alarms, hibernation-safe),
+ * skips writes on unchanged duplicate/replay rejections, and serializes mutations
+ * inside `storage.transaction(...)`.
  */
 export class DoStorageCallbackInbox implements DurableCallbackInboxPort {
   private readonly storage: MainGuardStorage;
-  private readonly maxEntries: number;
+  private readonly bucketMaxEntries: number;
 
   constructor(storage: MainGuardStorage, maxEntries = INBOX_MAX_ENTRIES) {
     this.storage = storage;
-    this.maxEntries = maxEntries;
+    this.bucketMaxEntries = Math.max(1, Math.ceil(maxEntries / INBOX_BUCKET_COUNT));
   }
 
-  private async load(txn: MainGuardStorageTxn): Promise<InboxPersistedRecord> {
-    const raw = await txn.get<InboxPersistedRecord>(INBOX_STORAGE_KEY);
-    if (raw === undefined) {
-      return emptyInboxRecord();
+  private async loadBucket(
+    txn: MainGuardStorageTxn,
+    bucketKey: string,
+  ): Promise<Record<string, number>> {
+    const raw = await txn.get<Record<string, number>>(bucketKey);
+    const out: Record<string, number> = Object.create(null) as Record<string, number>;
+    if (raw !== undefined) {
+      Object.assign(out, raw);
     }
-    return {
-      nonces: Object.assign(Object.create(null) as Record<string, number>, raw.nonces),
-      processed: Object.assign(Object.create(null) as Record<string, number>, raw.processed),
-      inFlight: Object.assign(Object.create(null) as Record<string, number>, raw.inFlight),
-    };
+    return out;
+  }
+
+  private async persistBucket(
+    txn: MainGuardStorageTxn,
+    bucketKey: string,
+    map: Record<string, number>,
+  ): Promise<void> {
+    if (Object.keys(map).length === 0) {
+      await txn.delete(bucketKey);
+      return;
+    }
+    await txn.put(bucketKey, map);
   }
 
   async checkAndRecordNonce(
@@ -208,18 +250,18 @@ export class DoStorageCallbackInbox implements DurableCallbackInboxPort {
     ) {
       throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid inbox nonce parameters");
     }
-    const scopedKey = `${scope}:${nonce}`;
+    const bucketKey = nonceBucketKey(scope, nonce);
     return this.storage.transaction(async (txn) => {
-      const state = await this.load(txn);
-      const { next: nonces, changed } = pruneExpired(state.nonces, nowMs, this.maxEntries);
-      if (nonces[scopedKey] !== undefined) {
+      const bucket = await this.loadBucket(txn, bucketKey);
+      const { next: nonces, changed } = pruneExpired(bucket, nowMs, this.bucketMaxEntries);
+      if (nonces[nonce] !== undefined) {
         if (changed) {
-          await txn.put(INBOX_STORAGE_KEY, { ...state, nonces });
+          await this.persistBucket(txn, bucketKey, nonces);
         }
         return false;
       }
-      nonces[scopedKey] = nowMs + ttlMs;
-      await txn.put(INBOX_STORAGE_KEY, { ...state, nonces });
+      nonces[nonce] = nowMs + ttlMs;
+      await this.persistBucket(txn, bucketKey, nonces);
       return true;
     });
   }
@@ -232,18 +274,29 @@ export class DoStorageCallbackInbox implements DurableCallbackInboxPort {
     if (!isValidInboxKey(dedupKey) || !Number.isFinite(nowMs) || !isPositiveFiniteInt(leaseMs, MAX_LEASE_MS)) {
       throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid inbox claim parameters");
     }
+    const pKey = processedBucketKey(dedupKey);
+    const fKey = inFlightBucketKey(dedupKey);
     return this.storage.transaction(async (txn) => {
-      const state = await this.load(txn);
-      const pRes = pruneExpired(state.processed, nowMs, this.maxEntries);
-      const fRes = pruneExpired(state.inFlight, nowMs, this.maxEntries);
+      const [rawP, rawF] = await Promise.all([
+        this.loadBucket(txn, pKey),
+        this.loadBucket(txn, fKey),
+      ]);
+      const pRes = pruneExpired(rawP, nowMs, this.bucketMaxEntries);
+      const fRes = pruneExpired(rawF, nowMs, this.bucketMaxEntries);
       if (pRes.next[dedupKey] !== undefined || fRes.next[dedupKey] !== undefined) {
-        if (pRes.changed || fRes.changed) {
-          await txn.put(INBOX_STORAGE_KEY, { ...state, processed: pRes.next, inFlight: fRes.next });
+        if (pRes.changed) {
+          await this.persistBucket(txn, pKey, pRes.next);
+        }
+        if (fRes.changed) {
+          await this.persistBucket(txn, fKey, fRes.next);
         }
         return "duplicate";
       }
       fRes.next[dedupKey] = nowMs + leaseMs;
-      await txn.put(INBOX_STORAGE_KEY, { ...state, processed: pRes.next, inFlight: fRes.next });
+      if (pRes.changed) {
+        await this.persistBucket(txn, pKey, pRes.next);
+      }
+      await this.persistBucket(txn, fKey, fRes.next);
       return "claimed";
     });
   }
@@ -252,13 +305,22 @@ export class DoStorageCallbackInbox implements DurableCallbackInboxPort {
     if (!isValidInboxKey(dedupKey) || !Number.isFinite(nowMs) || !isPositiveFiniteInt(ttlMs, MAX_TTL_MS)) {
       throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid inbox complete parameters");
     }
+    const pKey = processedBucketKey(dedupKey);
+    const fKey = inFlightBucketKey(dedupKey);
     await this.storage.transaction(async (txn) => {
-      const state = await this.load(txn);
-      const pRes = pruneExpired(state.processed, nowMs, this.maxEntries);
-      const fRes = pruneExpired(state.inFlight, nowMs, this.maxEntries);
+      const [rawP, rawF] = await Promise.all([
+        this.loadBucket(txn, pKey),
+        this.loadBucket(txn, fKey),
+      ]);
+      const pRes = pruneExpired(rawP, nowMs, this.bucketMaxEntries);
+      const fRes = pruneExpired(rawF, nowMs, this.bucketMaxEntries);
+      const hadInFlight = fRes.next[dedupKey] !== undefined;
       delete fRes.next[dedupKey];
       pRes.next[dedupKey] = nowMs + ttlMs;
-      await txn.put(INBOX_STORAGE_KEY, { ...state, processed: pRes.next, inFlight: fRes.next });
+      await this.persistBucket(txn, pKey, pRes.next);
+      if (hadInFlight || fRes.changed) {
+        await this.persistBucket(txn, fKey, fRes.next);
+      }
     });
   }
 
@@ -266,17 +328,14 @@ export class DoStorageCallbackInbox implements DurableCallbackInboxPort {
     if (!isValidInboxKey(dedupKey)) {
       return;
     }
+    const fKey = inFlightBucketKey(dedupKey);
     await this.storage.transaction(async (txn) => {
-      const state = await this.load(txn);
-      if (state.inFlight[dedupKey] === undefined) {
+      const inFlight = await this.loadBucket(txn, fKey);
+      if (inFlight[dedupKey] === undefined) {
         return;
       }
-      const inFlight = Object.assign(
-        Object.create(null) as Record<string, number>,
-        state.inFlight,
-      );
       delete inFlight[dedupKey];
-      await txn.put(INBOX_STORAGE_KEY, { ...state, inFlight });
+      await this.persistBucket(txn, fKey, inFlight);
     });
   }
 }
@@ -475,7 +534,7 @@ export class CloudflareDurableCallbackInboxClient implements DurableCallbackInbo
     this.telemetry = deps.telemetry;
   }
 
-  private async rpc<T>(payload: Record<string, unknown>): Promise<T> {
+  private async rpc<T>(payload: Record<string, unknown>, surface: string): Promise<T> {
     const euNs = this.namespace.jurisdiction("eu");
     const stub = euNs.get(euNs.idFromName(this.shardKey));
     const bodyText = JSON.stringify(payload);
@@ -496,7 +555,7 @@ export class CloudflareDurableCallbackInboxClient implements DurableCallbackInbo
         event: "durable_inbox_rpc_error",
         level: "error",
         reason: `http_${response.status}`,
-        surface: "worker_callback",
+        surface,
       });
       if (response.status === 401 || response.status === 403) {
         throw new GuardRefusalError(
@@ -516,13 +575,16 @@ export class CloudflareDurableCallbackInboxClient implements DurableCallbackInbo
     nowMs: number,
     ttlMs: number,
   ): Promise<boolean> {
-    const res = await this.rpc<{ readonly fresh: boolean }>({
-      op: "check_nonce",
-      scope,
-      nonce,
-      nowMs,
-      ttlMs,
-    });
+    const res = await this.rpc<{ readonly fresh: boolean }>(
+      {
+        op: "check_nonce",
+        scope,
+        nonce,
+        nowMs,
+        ttlMs,
+      },
+      nonceScopeToSurface(scope),
+    );
     return res.fresh === true;
   }
 
@@ -531,29 +593,38 @@ export class CloudflareDurableCallbackInboxClient implements DurableCallbackInbo
     nowMs: number,
     leaseMs: number,
   ): Promise<"claimed" | "duplicate"> {
-    const res = await this.rpc<{ readonly result: "claimed" | "duplicate" }>({
-      op: "claim_callback",
-      dedupKey,
-      nowMs,
-      leaseMs,
-    });
+    const res = await this.rpc<{ readonly result: "claimed" | "duplicate" }>(
+      {
+        op: "claim_callback",
+        dedupKey,
+        nowMs,
+        leaseMs,
+      },
+      "worker_callback",
+    );
     return res.result === "claimed" ? "claimed" : "duplicate";
   }
 
   async completeCallback(dedupKey: string, nowMs: number, ttlMs: number): Promise<void> {
-    await this.rpc<{ readonly ok: boolean }>({
-      op: "complete_callback",
-      dedupKey,
-      nowMs,
-      ttlMs,
-    });
+    await this.rpc<{ readonly ok: boolean }>(
+      {
+        op: "complete_callback",
+        dedupKey,
+        nowMs,
+        ttlMs,
+      },
+      "worker_callback",
+    );
   }
 
   async releaseCallbackClaim(dedupKey: string): Promise<void> {
-    await this.rpc<{ readonly ok: boolean }>({
-      op: "release_callback",
-      dedupKey,
-    });
+    await this.rpc<{ readonly ok: boolean }>(
+      {
+        op: "release_callback",
+        dedupKey,
+      },
+      "worker_callback",
+    );
   }
 }
 

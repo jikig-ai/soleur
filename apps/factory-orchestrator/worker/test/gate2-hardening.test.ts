@@ -293,6 +293,28 @@ describe("Gate 2 Hardening #1: Durable Cross-Isolate Nonce & Callback-Dedup Inbo
     const putsAfterFirst = putCount;
     expect(await directInbox.checkAndRecordNonce("callback", "n-once", nowMs + 1000, 60_000)).toBe(false);
     expect(putCount).toBe(putsAfterFirst);
+
+    // T7 + cross-surface replay-cache isolation: 64-way hash-sharded buckets keep each DO value
+    // strictly under 2 MB and prevent callback nonce bursts from evicting privacy nonces.
+    const shardStorage = new MemStorage();
+    const shardedInbox = new DoStorageCallbackInbox(shardStorage, 64);
+    expect(await shardedInbox.checkAndRecordNonce("privacy", "priv-protected-1", nowMs, 600_000)).toBe(true);
+    for (let i = 0; i < 200; i += 1) {
+      await shardedInbox.checkAndRecordNonce("callback", `cb-burst-${i}`, nowMs, 600_000);
+    }
+    // Privacy nonce MUST still be rejected as a replay despite 200 callback nonces (> maxEntries)
+    expect(await shardedInbox.checkAndRecordNonce("privacy", "priv-protected-1", nowMs + 1000, 600_000)).toBe(false);
+
+    // Worst-case 256-byte keys per bucket stay well under Cloudflare SQLite DO's 2 MB per-value ceiling
+    const bigStorage = new MemStorage();
+    const bigInbox = new DoStorageCallbackInbox(bigStorage, 10_000);
+    for (let i = 0; i < 400; i += 1) {
+      const k = `${String(i).padStart(4, "0")}-${"x".repeat(250)}`;
+      await bigInbox.checkAndRecordNonce("callback", k, nowMs, 600_000);
+    }
+    for (const [, val] of bigStorage.data.entries()) {
+      expect(JSON.stringify(val).length).toBeLessThan(200_000);
+    }
   });
 
   test("does NOT release callback claim if deliverEvent succeeded and completeCallback throws", async () => {

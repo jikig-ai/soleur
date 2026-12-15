@@ -3,7 +3,7 @@ title: "Staged Unpublished Lockstep Legal Notice Redlines — PA-42 Factory Loop
 type: legal-lockstep-draft
 date: 2026-12-15
 issue: 14053
-related_issues: [14038, 14053, 13980]
+related: [14038, 14053, 13980]
 status: draft-unpublished-do-not-publish-until-gate3
 tc_version_baseline: "2.6.2"
 clo_disposition: pending-external-counsel
@@ -24,35 +24,47 @@ This file stages the exact proposed disclosure amendments for `PA-42` so externa
 
 ## 2. Proposed Redline A — `docs/legal/privacy-policy.md` (and Eleventy Mirror `plugins/soleur/docs/pages/legal/privacy-policy.md`)
 
-### Proposed addition under Section 4 (How We Use Your Data — new subsection `§4.17 Autonomous Engineering Orchestration & Async Compounding (PA-42)`):
->
-> **4.17 Autonomous Engineering Orchestration & Async Compounding (`PA-42`, Gate 3+):** When enabled for your workspace, Soleur orchestrates multi-stage autonomous engineering workflows (planning, implementation, CI verification, read-only review, founder approval gates, and deployment) using Cloudflare Workflows, Durable Objects, Queues, and R2 configured in EU jurisdiction (`jurisdiction: "eu"`), paired with EU-hosted stage execution runners on Hetzner (`hel1`). Orchestrator control messages carry minimized opaque identifiers, commit SHAs, and pointers only (never raw credentials, source code blobs, or email addresses). Execution artifacts stored in R2 are pre-redacted before storage to strip credentials, email addresses, and IP addresses, though unpatterned free-text names or handles in commit messages may remain. **Lawful basis:** Art. 6(1)(b) (contract performance) for customer-requested runs; [COUNSEL TO CONFIRM: Art. 6(1)(c) or Art. 6(1)(f) for 30-day pseudonymous erasure tombstones and operational reliability].
+### Proposed addition under `## 4. Data We Collect` (new subsection `### 4.19 Autonomous Engineering Orchestration & Async Compounding (PA-42)`)
 
-### Proposed addition under Section 5 (Third-Party Sub-Processors — Cloudflare row update):
->
-> **Cloudflare, Inc. (US — EU-US DPF + EU SCCs Modules 2 & 3):** In addition to global CDN/edge proxy and TLS termination, Cloudflare hosts the EU-pinned (`jurisdiction: "eu"`) Factory Loop Orchestrator runtime (Workers, Workflows, Durable Objects, Queues, and R2 ArtifactStore) for enabled workspaces. While persistent storage is pinned to EU data centers, Cloudflare, Inc. is a US corporate entity and Worker HTTP edge ingress and workflow configuration metadata traverse Cloudflare's global network under Chapter V transfer safeguards (DPF + EU SCCs).
+> **4.19 Autonomous Engineering Orchestration & Async Compounding (`PA-42`, Gate 3+):** When enabled for your workspace, Soleur orchestrates multi-stage autonomous engineering workflows (planning, implementation, CI verification, read-only review, founder approval gates, and deployment) using Cloudflare Workflows, Durable Objects, Queues, and R2 configured in EU jurisdiction (`jurisdiction: "eu"`), paired with EU-hosted stage execution runners on Hetzner (`hel1`). Orchestrator control messages carry minimized opaque identifiers, commit SHAs, and pointers only (never raw credentials, source code blobs, or email addresses). Execution artifacts stored in R2 are pre-redacted before storage to strip 12 credential/secret classes plus email and IPv4/IPv6 addresses (15 total redacted classes), though unpatterned free-text names or handles in commit messages may remain. **Lawful basis:** Art. 6(1)(b) (contract performance) for customer-requested runs; [COUNSEL TO CONFIRM: Art. 6(1)(c) or Art. 6(1)(f) for 30-day pseudonymous erasure tombstones and operational reliability].
 
-### Proposed addition under Section 7 (Data Retention):
->
+### Proposed addition under `## 5. Third-Party Services` (new subsection `### 5.16 Cloudflare Developer Platform (Factory Orchestrator, PA-42)` or amendment to `### 5.8 Cloudflare`)
+
+> **5.16 Cloudflare, Inc. — Developer Platform (`PA-42` Factory Loop Orchestrator; US — EU-US DPF + EU SCCs Modules 2 & 3 + Global CBPR):** Distinct from Cloudflare CDN/edge proxy (`§5.8`) and the Cloudflare R2 CLA Evidence Archive (`§5.11`), Cloudflare hosts the EU-pinned (`jurisdiction: "eu"`) Factory Loop Orchestrator runtime (Workers, Workflows, Durable Objects SQLite, Queues, and R2 ArtifactStore) for enabled workspaces. While persistent storage is pinned to EU data centers, Cloudflare, Inc. is a US corporate entity and Worker HTTP edge ingress and workflow configuration metadata traverse Cloudflare's global network under Chapter V transfer safeguards (EU-US DPF + EU SCCs + Global CBPR).
+
+### Proposed additions under `## 6. Legal Basis for Processing (GDPR -- EU Users)` and `## 10. International Data Transfers`
+
+> - **`§6` (Legal Basis):** Add `PA-42` Factory Loop Orchestrator (`Art. 6(1)(b)` contract necessity for customer-requested runs; `[COUNSEL TO CONFIRM: Art. 6(1)(c) or Art. 6(1)(f)]` for 30-day pseudonymous erasure tombstones and reliability forensics).
+> - **`§10` (International Data Transfers):** Add the `PA-42` Cloudflare Developer Platform US-importer transfer disclosure (EU-US DPF + EU SCCs Modules 2 & 3 + Global CBPR; explicitly noting that `jurisdiction: "eu"` does not eliminate Chapter V transfer because Cloudflare, Inc. is a US corporate entity and Worker edge ingress / control-plane metadata are global).
+
+### Proposed addition under `## 7. Data Retention`
+
 > - **Factory Orchestrator R2 Artifacts (`PA-42`):** Forensic transcripts (`v1/forensic-transcripts/`) are automatically deleted after **30 days**; stage manifests (`v1/stage-manifests/`) and structured evidence (`v1/structured-evidence/`) are automatically deleted after **90 days**.
-> - **Factory Orchestrator Erased-Tenant Tombstones:** Following an Art. 17 erasure request, a pseudonymous SHA-256 digest of the workspace/tenant identifier (containing no raw identifier) is retained for **30 days** (`v1/erased-tenants/`) solely to prevent delayed background queue messages from recreating deleted records, after which it is automatically deleted.
-> - **Transient Orchestrator Runtime State:** Cloudflare Queues messages expire within **4 days**; Cloudflare Workflows instance metadata expires within **7 days** (Workers Paid default); internal anti-replay nonce records expire within **24 hours**.
+> - **Factory Orchestrator Erased-Tenant Tombstones:** Following an Art. 17 erasure request, a pseudonymous SHA-256 digest of the workspace/tenant identifier (containing no raw identifier) is retained for **30 days** (`v1/erased-tenants/`) solely to prevent delayed background queue messages or in-flight workflows from recreating deleted records, after which it is automatically deleted.
+> - **Transient Orchestrator Runtime State:** Cloudflare Queues messages expire within **4 days**; Cloudflare Workflows completed/terminated instance metadata expires within **7 days** (Workers Paid default); `CallbackInboxDO` anti-replay nonces expire after **10 minutes** and callback deduplication keys expire after **24 hours**, enforced via lazy on-write TTL pruning in EU SQLite Durable Object storage (zero background alarms; idle expired entries remain until the next write touching that hash bucket).
 
 ## 3. Proposed Redline B — `docs/legal/gdpr-policy.md` (and Eleventy Mirror `plugins/soleur/docs/pages/legal/gdpr-policy.md`)
 
-### Proposed additions under Lawful Bases (`§3`), Data-Subject Rights (`§5` / `§8`), and Retention Table (`§10`):
->
-> - **Lawful bases (`§3`):** Add `PA-42` Factory Loop Orchestrator (Art. 6(1)(b) contract necessity; Art. 6(1)(c) / Art. 6(1)(f) subject to `EC-4` counsel confirmation for 30-day pseudonymous erasure tombstones).
-> - **Right of Access / Portability (`§5` / Art. 15):** For enabled `PA-42` workspaces, DSAR exports include a metadata manifest of stored R2 orchestration artifacts (`exportTenantManifest`, paginated across retention classes, excluding raw third-party credentials) [COUNSEL TO CONFIRM under `EC-4` whether Art. 15(3)/20 requires full pre-redacted JSON artifact bodies in the export ZIP or metadata manifest + on-request body retrieval].
-> - **Right to Erasure (`§8` / Art. 17):** Account/workspace deletion invokes `POST /v1/privacy/tenants/:tenantId/erase`, immediately installing a 30-day pseudonymous SHA-256 tombstone and sweeping all three R2 retention prefixes (`v1/<class>/<tenantId>/`) with post-purge empty verification (failing closed to retry redrive on `503 art17_purge_incomplete`). Transient Workflow instance metadata (~7 days) and anti-replay nonces (~24 hours) expire automatically on their platform ceilings without recreating R2 artifacts.
+### Proposed additions across `§2.2`, `§3.21`, `§5.3`, `§6`, `§8.4`/`§8.5`, `§9`, and `§10`
+
+> - **Third-Party Services (`§2.2`):** Add Cloudflare Developer Platform (`PA-42` Workers/Workflows/DO/Queues/R2 EU) alongside existing Cloudflare CDN and R2 CLA archive entries.
+> - **Lawful Basis (`### 3.21 Factory Loop Orchestration & Async Compounding (PA-42)`):** Add `PA-42` Factory Loop Orchestrator (`Art. 6(1)(b)` contract necessity; `Art. 6(1)(c)` or `Art. 6(1)(f)` subject to `EC-4` counsel confirmation for 30-day pseudonymous erasure tombstones).
+> - **Rights Exercisable Against Jikigai (`§5.3` — Art. 15 Access / Art. 20 Portability & Art. 17 Erasure):**
+>   - *Access / Portability (`Art. 15` / `Art. 20`):* For enabled `PA-42` workspaces, DSAR exports include a paginated metadata manifest of stored R2 orchestration artifacts (`exportTenantManifest`, excluding raw third-party credentials) [COUNSEL TO CONFIRM under `EC-4` whether Art. 15(3)/20 requires full pre-redacted JSON artifact bodies in the export ZIP or metadata manifest + on-request body retrieval].
+>   - *Erasure (`Art. 17`):* Account/workspace deletion invokes `POST /v1/privacy/tenants/:tenantId/erase`, immediately installing a 30-day pseudonymous SHA-256 tombstone (blocking in-flight `/v1/callbacks/stage` deliveries with `410 tenant_erased`, cancelling in-flight `FactoryRunWorkflow` stage dispatches, and dropping compounding queue messages) and sweeping all three R2 retention prefixes (`v1/<class>/<tenantId>/`) with post-purge empty verification (`503 art17_purge_incomplete` resumable redrive if residual objects remain). At Gate 3, control-plane deletion also calls `orchestrator.cancelRun(runId)` (`terminate()`) for any active tenant runs. Completed/terminated Workflow instance metadata (~7 days) ages out on Workers Paid retention; `CallbackInboxDO` anti-replay nonces (10m) and callback dedup keys (24h) prune lazily on write.
+> - **International Data Transfers (`§6`):** Add `PA-42` Cloudflare Developer Platform US-importer transfer safeguards (EU-US DPF + EU SCCs Modules 2 & 3 + Global CBPR).
+> - **Data Retention (`§8.4` Web Platform Data & `§8.5` Third-Party Retention):** Add 30d/90d R2 lifecycle ceilings, 30d pseudonymous erasure tombstones, 4d Queues, ~7d Workflows, and 10m/24h lazy-pruned `CallbackInboxDO` windows.
+> - **Data Protection Impact Assessments (`§9`):** Reconcile the current statement that a Web Platform DPIA is "not required" with `knowledge-base/legal/audits/2026-12-15-dpia-1-screening-factory-orchestrator-pa42.md` (recording either completed Gate 3 full Art. 35 DPIA or counsel-confirmed pilot threshold).
+> - **Record of Processing Activities (`§10`, new item 16):** Summarize `PA-42` Factory Loop Orchestrator.
 
 ## 4. Proposed Redline C — `docs/legal/data-protection-disclosure.md` (and Eleventy Mirror `plugins/soleur/docs/pages/legal/data-protection-disclosure.md`)
 
-### Proposed additions under `§2.3` (Processing Surface Inventory), `§4.2` (Sub-Processor Table — Cloudflare row), `§5.3(a)` (DSAR Export Completeness), and `§10.3` (Erasure Cascade):
->
-> - **`§2.3` (new item for `PA-42`):** Document the Cloudflare EU-pinned Workflows/DO/Queues/R2 substrate, closed-allowlist `MinimalOrchestratorEnvelope` (`<=64 KB`), pre-LLM redaction (`<=256 KB`), `invocation_logs = false`, and non-EU control-plane/ingress transparency note.
-> - **`§4.2` (Cloudflare row):** Add `PA-42` Developer Platform roles (Workers, Workflows EU, Durable Objects EU, Queues EU, R2 EU) and link the verified `cloudflare.md` DPA snapshot.
-> - **`§5.3(a)` & `§10.3`:** Document the Gate 3 `apps/web-platform` DSAR export and `account-delete.ts` cascade calls to `/v1/privacy/tenants/:tenantId/export-manifest` and `/v1/privacy/tenants/:tenantId/erase`, plus the 30-day pseudonymous tombstone and 7d/24h non-R2 expiry windows.
+### Proposed additions across `§2.1b(b)`, `§2.3(am)`, `§4.2`, `§5.3(a)`, `§6.4`, `§10.3`, and mandatory amendment to `§10.3(e)`
+
+> - **`§2.1b(b)` & `§2.3(am)` (Processing Surface Inventory):** Add `PA-42` documenting the Cloudflare EU-pinned Workflows/DO/Queues/R2 substrate, closed-allowlist `MinimalOrchestratorEnvelope` (`<=64 KB`), pre-LLM redaction (`<=256 KB`), `invocation_logs = false`, and non-EU control-plane/ingress transparency note.
+> - **`§4.2` (Sub-Processor Table — new Cloudflare Developer Platform row distinct from existing CDN and R2 CLA Archive rows):** Add `PA-42` Developer Platform roles (Workers, Workflows EU, Durable Objects SQLite EU, Queues EU, R2 EU; EU-US DPF + EU SCCs Modules 2 & 3 + Global CBPR) and link the verified `cloudflare.md` DPA snapshot.
+> - **`§5.3(a)` (DSAR Export) & `§6.4` (International Data Transfers — Web Platform):** Document Gate 3 `apps/web-platform` DSAR calls to `/v1/privacy/tenants/:tenantId/export-manifest` and add the `PA-42` Cloudflare Developer Platform Chapter V transfer bullet (EU-US DPF + EU SCCs + Global CBPR).
+> - **`§10.3` (Web Platform Account Deletion) & MANDATORY AMENDMENT TO `§10.3(e)`:** Replace the current `§10.3(e)` statement (*"Cloudflare cache entries expire per standard TTL; no persistent user data is stored by Cloudflare"*) — which would directly contradict `PA-42` R2 storage once live — with a disclosure covering (i) CDN cache expiry, (ii) the `PA-42` `POST /v1/privacy/tenants/:tenantId/erase` R2 purge + `cancelRun()` active-workflow termination + 30-day pseudonymous SHA-256 tombstone, and (iii) the 7-day Workflows completed-instance ceiling and 10m/24h lazy-pruned `CallbackInboxDO` windows.
 
 ## 5. Mandatory Gate 3 Lockstep Publication Checklist (Execute ONLY at Gate 3 Activation)
 

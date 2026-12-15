@@ -691,12 +691,19 @@ def scan_files(tf_map, extra_filenames=()):
             seen_lifecycles += 1
             if not pinned(at.get("jurisdiction", []), '"eu"'):
                 out.append(f'{where}: jurisdiction must be "eu"')
+            if not pinned(at.get("bucket_name", []), "cloudflare_r2_bucket.factory_artifact_store_eu.name"):
+                out.append(f"{where}: bucket_name must reference cloudflare_r2_bucket.factory_artifact_store_eu.name")
+            if blocks(body, "lifecycle"):
+                out.append(f"{where}: lifecycle meta-block (e.g. ignore_changes) disallowed on R2 lifecycle resource")
             try:
                 rules = literal(at.get("rules", []))
             except NonLiteral:
                 rules = None
                 out.append(f"{where}: rules must be literal")
-            if isinstance(rules, list):
+            if not isinstance(rules, list):
+                if rules is not None or "rules" in at:
+                    out.append(f"{where}: rules must be a literal list")
+            else:
                 found = {}
                 rule_ids = []
                 for r in rules:
@@ -1019,87 +1026,30 @@ SWAPPED_RULE_BLOCK = """    {
       }
     },"""
 
-ERASED_RULE_BLOCK = """    {
-      id      = "erased-tenants-30d"
-      enabled = true
-      conditions = {
-        prefix = "v1/erased-tenants/"
-      }
-      delete_objects_transition = {
-        condition = {
-          max_age = 2592000
-          type    = "Age"
-        }
-      }
-    },"""
+def lifecycle_rule_hcl(rid, prefix, max_age, enabled="true"):
+    return (
+        "    {\n"
+        f'      id      = "{rid}"\n'
+        f"      enabled = {enabled}\n"
+        "      conditions = {\n"
+        f'        prefix = "{prefix}"\n'
+        "      }\n"
+        "      delete_objects_transition = {\n"
+        "        condition = {\n"
+        f"          max_age = {max_age}\n"
+        '          type    = "Age"\n'
+        "        }\n"
+        "      }\n"
+        "    },"
+    )
 
-ERASED_WIDENED_RULE_BLOCK = """    {
-      id      = "erased-tenants-30d"
-      enabled = true
-      conditions = {
-        prefix = "v1/erased-tenants/"
-      }
-      delete_objects_transition = {
-        condition = {
-          max_age = 7776000
-          type    = "Age"
-        }
-      }
-    },"""
-
-ERASED_FORENSIC_BLOCK = """    {
-      id      = "erased-tenants-30d"
-      enabled = true
-      conditions = {
-        prefix = "v1/erased-tenants/"
-      }
-      delete_objects_transition = {
-        condition = {
-          max_age = 2592000
-          type    = "Age"
-        }
-      }
-    },
-    {
-      id      = "forensic-transcripts-30d"
-      enabled = true
-      conditions = {
-        prefix = "v1/forensic-transcripts/"
-      }
-      delete_objects_transition = {
-        condition = {
-          max_age = 2592000
-          type    = "Age"
-        }
-      }
-    },"""
-
-SWAPPED_ERASED_FORENSIC_BLOCK = """    {
-      id      = "forensic-transcripts-30d"
-      enabled = true
-      conditions = {
-        prefix = "v1/forensic-transcripts/"
-      }
-      delete_objects_transition = {
-        condition = {
-          max_age = 2592000
-          type    = "Age"
-        }
-      }
-    },
-    {
-      id      = "erased-tenants-30d"
-      enabled = true
-      conditions = {
-        prefix = "v1/erased-tenants/"
-      }
-      delete_objects_transition = {
-        condition = {
-          max_age = 2592000
-          type    = "Age"
-        }
-      }
-    },"""
+ERASED_RULE_BLOCK = lifecycle_rule_hcl("erased-tenants-30d", "v1/erased-tenants/", 2592000)
+FORENSIC_RULE_BLOCK = lifecycle_rule_hcl("forensic-transcripts-30d", "v1/forensic-transcripts/", 2592000)
+ERASED_WIDENED_RULE_BLOCK = lifecycle_rule_hcl("erased-tenants-30d", "v1/erased-tenants/", 7776000)
+ERASED_DISABLED_RULE_BLOCK = lifecycle_rule_hcl("erased-tenants-30d", "v1/erased-tenants/", 2592000, enabled="false")
+EXTRA_FIFTH_RULE_BLOCK = ERASED_RULE_BLOCK + "\n" + lifecycle_rule_hcl("extra-rogue-365d", "v1/rogue/", 31536000)
+ERASED_FORENSIC_BLOCK = ERASED_RULE_BLOCK + "\n" + FORENSIC_RULE_BLOCK
+SWAPPED_ERASED_FORENSIC_BLOCK = FORENSIC_RULE_BLOCK + "\n" + ERASED_RULE_BLOCK
 
 MUTATIONS = [
     ("M1_keyward_account", "variables.tf",
@@ -1214,6 +1164,30 @@ MUTATIONS = [
      ERASED_FORENSIC_BLOCK,
      SWAPPED_ERASED_FORENSIC_BLOCK,
      "must be sorted alphabetically by id"),
+    ("M30_erased_tenants_rule_deleted", "storage.tf",
+     ERASED_RULE_BLOCK,
+     "",
+     "lifecycle rule mismatch"),
+    ("M31_erased_tenants_rule_disabled", "storage.tf",
+     ERASED_RULE_BLOCK,
+     ERASED_DISABLED_RULE_BLOCK,
+     "must be enabled = true"),
+    ("M32_extra_fifth_lifecycle_rule", "storage.tf",
+     ERASED_RULE_BLOCK,
+     EXTRA_FIFTH_RULE_BLOCK,
+     "lifecycle rule mismatch"),
+    ("M33_lifecycle_rules_null", "storage.tf",
+     "  rules = [\n" + ERASED_FORENSIC_BLOCK + "\n" + STAGE_RULE_BLOCK + "\n  ]",
+     "  rules = null",
+     "rules must be a literal list"),
+    ("M34_lifecycle_wrong_bucket_name", "storage.tf",
+     "  bucket_name  = cloudflare_r2_bucket.factory_artifact_store_eu.name",
+     '  bucket_name  = "rogue-bucket"',
+     "bucket_name must reference cloudflare_r2_bucket.factory_artifact_store_eu.name"),
+    ("M35_lifecycle_ignore_changes", "storage.tf",
+     "  rules = [",
+     "  lifecycle {\n    ignore_changes = [rules]\n  }\n  rules = [",
+     "lifecycle meta-block (e.g. ignore_changes) disallowed"),
 ]
 
 for label, fname, old, new, expect in MUTATIONS:

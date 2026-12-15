@@ -230,6 +230,9 @@ Segment B design partners (non-technical founders and small teams delegating pro
 - `apps/factory-orchestrator/infra/.pr-plan-skip` keeps CI `infra-validation.yml` running offline `validate` (`terraform fmt -check`, `terraform validate`, `bash main.test.sh`) without requiring live Cloudflare credentials on PRs.
 - `apps/factory-orchestrator/infra/main.test.sh` enforces closed-set `EXPECTED_LIFECYCLE_RULES` exact match, alphabetical `id` sorting (`erased-tenants-30d` -> `forensic-transcripts-30d` -> `stage-manifests-90d` -> `structured-evidence-90d`) to prevent Cloudflare R2 API response-order drift, and `build-worker.ts --check` bundle parity.
 - State stays in `soleur-terraform-state` on `Soleur` account `66d4f93f7397f196544e9fe84c3557c2` (never `Soleur Keyward` `ef4cdddb9aae42cb52055c99a4e8b912`, never retiring legacy account `4d5ba6f0`).
+- **Staged convergence commands (execute ONLY after explicit per-command operator authorization `G3-op1`):**
+  - Plan: `doppler run -p soleur -c prd_terraform -- terraform -chdir=apps/factory-orchestrator/infra plan -input=false`
+  - Apply (when authorized): `doppler run -p soleur -c prd_terraform -- terraform -chdir=apps/factory-orchestrator/infra apply -input=false`
 
 ### Vendor-tier reality check
 - Cloudflare R2 Paid and Workers Paid are already active on `Soleur` account `66d4f93f7397f196544e9fe84c3557c2` (`#14053` `T1a` verified `2026-12-13`). R2 supports up to 1,000 lifecycle rules per bucket; this change moves from 3 to 4 rules (`$0` incremental cost).
@@ -244,25 +247,25 @@ liveness_signal:
   configured_in: "apps/factory-orchestrator/worker/src/index.ts (GET /health), apps/factory-orchestrator/worker/scripts/probe-health.ts, scripts/encryption-posture-ledger.json (soleur_endpoints[dispatch-staging.soleur.ai])"
 
 error_reporting:
-  destination: "Sentry-compatible structured telemetry sink (apps/factory-orchestrator/worker/src/telemetry.ts -> buildSentryCompatibleEvent / createDefaultSentrySink) with control/line-separator sanitization; privacy & erasure emitters emit closed-vocabulary route/reason codes and tenantIdHash only (zero raw tenantId, URL path, or secret echo)"
-  fail_loud: "HTTP 400 (invalid_segment_id / invalid_envelope_value), HTTP 401 (invalid_signature / timestamp_out_of_window / nonce_replay), HTTP 403 (cross_tenant_read_refused), HTTP 404 (origin_not_found / not_found), HTTP 405 (method_not_allowed), HTTP 413 (payload_too_large), HTTP 503 (privacy_not_configured / artifact_bucket_not_configured / art17_purge_incomplete) with JSON { reason } and cache-control: no-store"
+  destination: "Cloudflare Workers Logs (`observability.logs.enabled = true`, `invocation_logs = false` in `apps/factory-orchestrator/infra/worker.tf`) receiving structured Sentry-compatible JSON emitted by `apps/factory-orchestrator/worker/src/telemetry.ts` (`createDefaultSentrySink` -> `console.error/warn/info`); privacy & erasure emitters emit closed-vocabulary route/reason codes and `tenantIdHash` only (zero raw `tenantId`, URL path, or secret echo). Direct Sentry SDK / Better Stack Logpush shipping lands at Gate 3 cutover."
+  fail_loud: "HTTP 400 (invalid_segment_id / unknown_envelope_field_refused / prototype_pollution_refused / invalid_envelope_value), HTTP 401 (invalid_signature / timestamp_out_of_window / nonce_replay), HTTP 403 (cross_tenant_read_refused), HTTP 404 (origin_not_found / not_found), HTTP 405 (method_not_allowed), HTTP 410 (tenant_erased on /v1/callbacks/stage), HTTP 413 (payload_too_large), HTTP 500 (internal_error), HTTP 503 (privacy_not_configured / artifact_bucket_not_configured / art17_purge_incomplete) with JSON { reason } and cache-control: no-store"
 
 failure_modes:
   - mode: "Unauthorized or replayed call to /v1/privacy/tenants/:tenantId/{erase,export-manifest} or cross-domain HMAC reuse"
     detection: "In-surface Worker auth-before-lookup gate emits privacy_auth_refusal structured telemetry event (reason, surface=privacy_api, extra.route in {privacy_erase, privacy_export_manifest} — never url.pathname or raw tenantId) before any R2 read/write"
-    alert_route: "Sentry via TelemetrySink (Gate 2/3 Worker observability)"
-  - mode: "Art. 17 purgeTenantArtifacts leaves residual R2 objects after bounded re-sweep"
+    alert_route: "Cloudflare Workers Logs (observability.logs); direct Sentry/Better Stack forwarding (Layer 1 / Layer 2) wires at Gate 3 cutover"
+  - mode: "Art. 17 purgeTenantArtifacts leaves residual R2 objects or hits per-call maxPages budget"
     detection: "In-surface CloudflareR2ArtifactStore.purgeTenantArtifacts emits art17_purge_incomplete (level=error, surface=r2_artifact_store, extra: { tenantIdHash, deletedCount, pagesScanned } — no raw tenantId) and HTTP endpoint returns 503 { status: incomplete, reason: art17_purge_incomplete, verifiedEmpty: false }"
-    alert_route: "Sentry via TelemetrySink + caller pending-erasure redrive (Gate 3 PA-39 pattern)"
-  - mode: "Corrupt, hash-mismatched, or unparseable erased-tenant tombstone JSON in R2"
-    detection: "In-surface CloudflareR2ArtifactStore.isTenantErased fails closed (returns true, blocking writes/reads until 30d R2 lifecycle reap) and emits tombstone_parse_fail_closed (level=error, surface=r2_artifact_store, extra: { tenantIdHash } — no raw tenantId)"
-    alert_route: "Sentry via TelemetrySink"
+    alert_route: "Cloudflare Workers Logs (observability.logs) + caller pending-erasure redrive (Gate 3 PA-39 pattern)"
+  - mode: "Corrupt, hash-mismatched, or unparseable erased-tenant tombstone JSON in R2, or cross-tenant R2 key read"
+    detection: "In-surface CloudflareR2ArtifactStore.isTenantErased fails closed (returns true) emitting tombstone_parse_fail_closed (tenantIdHash only); assertCanonicalTenantKey emits cross_tenant_read_refused before returning 403"
+    alert_route: "Cloudflare Workers Logs (observability.logs)"
   - mode: "R2 lifecycle rule order or TTL drift in apps/factory-orchestrator/infra/storage.tf"
-    detection: "CI infra-validation.yml offline validate job runs apps/factory-orchestrator/infra/main.test.sh closed-set HCL guard + M1..M29 mutation matrix"
-    alert_route: "PR blocking CI failure"
+    detection: "CI infra-validation.yml offline validate job runs apps/factory-orchestrator/infra/main.test.sh closed-set HCL guard + M1..M35 mutation matrix"
+    alert_route: "GitHub Actions CI (Layer 6 — PR blocking check failure)"
   - mode: "TLS 1.3 X25519MLKEM768 regression on live dispatch-staging.soleur.ai"
     detection: "scripts/probe-pqc-compliance.sh --ledger scripts/encryption-posture-ledger.json active endpoint probe"
-    alert_route: "Scheduled PQC compliance workflow failure / GitHub issue"
+    alert_route: "GitHub Actions scheduled PQC workflow (Layer 6) -> GitHub action-required issue"
 
 logs:
   where: "Cloudflare Workers observability logs (observability.logs.enabled = true, invocation_logs = false in apps/factory-orchestrator/infra/worker.tf so request bodies/headers are never logged) + sanitized structured JSON telemetry events emitted by createDefaultSentrySink"
@@ -273,7 +276,7 @@ discoverability_test:
   expected_output: '"status":"ok"'
 ```
 
-*Observability layer citation (`hr-observability-layer-citation`):* Offline liveness & contract verification runs at Layer 1 (in-process `probe-health.ts` + `bun test` + `main.test.sh`); live edge PQC verification runs at Layer 2 (`scripts/probe-pqc-compliance.sh` against `dispatch-staging.soleur.ai`); runtime Worker error events emit in-surface via `telemetry.ts` (`createDefaultSentrySink`). Zero SSH commands required.
+*Observability layer citation (`hr-observability-layer-citation`):* Canonical Soleur 7-layer stack — Layer 1 (Sentry) and Layer 2 (Better Stack) are NOT yet directly wired to `apps/factory-orchestrator` in Gate 2 synthetic staging (runtime Worker events emit JSON to Cloudflare Workers Logs via `observability.logs` with `invocation_logs = false`, and Gate 3 cutover wires direct Layer 1/Layer 2 shipping); Layer 6 (GitHub Actions CI) executes offline `probe-health.ts`, `bun test`, `main.test.sh`, and the scheduled `scripts/probe-pqc-compliance.sh` live TLS 1.3 `X25519MLKEM768` check against `dispatch-staging.soleur.ai`. Zero SSH commands required.
 
 ## Architecture Decision (ADR/C4)
 
@@ -419,7 +422,7 @@ in_transit:
 
 ### Non-Functional Requirements & Quality Gates
 - [ ] `bun test apps/factory-orchestrator/worker/` exits `0` (all existing 120 tests + new privacy/tombstone tests passing under `./no-network.ts`).
-- [ ] `bun apps/factory-orchestrator/worker/scripts/build-worker.ts --check` exits `0` and `git diff -- apps/factory-orchestrator/worker/dist/dispatch-sink.js` is empty.
+- [ ] `bun apps/factory-orchestrator/worker/scripts/build-worker.ts --check` exits `0` (rebuilding both `dist/index.js` and `dist/dispatch-sink.js` cleanly because `dispatch-sink.ts` transitively imports shared `telemetry.ts` & `workflow.ts` control-char hardening; zero privacy/R2/DO leakage into `dispatch-sink.js`).
 - [ ] `apps/web-platform/node_modules/.bin/tsc --noEmit -p apps/factory-orchestrator/worker/tsconfig.json` exits `0`.
 - [ ] `node apps/factory-orchestrator/worker/scripts/probe-health.ts` prints JSON containing `"status":"ok"` and `"surface":"factory-orchestrator-gate2"` and exits `0`.
 - [ ] `bash apps/factory-orchestrator/infra/main.test.sh` exits `0` (`0 failed`, including `M1..M29`).
