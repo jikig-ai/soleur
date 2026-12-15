@@ -64,7 +64,7 @@ mutation.
 | `GHCR_TOKEN` | **operator-supplied at invocation** — a `read:packages` PAT the operator types or pastes | the Doppler `GHCR_READ_TOKEN` copy is **revoked BY DESIGN** (ADR-096 §5.5/B3 — no host reads GHCR); never reach for it |
 | `GHCR_USER` | fixed | basic-auth username for the token exchange; default `operator`, charset-checked by the script |
 
-Two `doppler secrets get` calls for `ZOT_PUSH_*` — one per secret, mirroring the
+Pull `ZOT_PUSH_USER` and `ZOT_PUSH_TOKEN` in two separate calls — one per secret, mirroring the
 `scheduled-inngest-health.yml` credential pattern.
 
 Host prerequisites on the mirror host: `curl`, `jq`, `sha256sum`, `timeout`
