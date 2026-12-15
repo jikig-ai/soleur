@@ -29,6 +29,7 @@ exclude	plugins/soleur/test/npm-publish-oidc.test.sh	string-literal: GITHUB_WORK
 census	plugins/soleur/test/operator-digest-workflow.test.sh	live-tree: compgen -G over the live .github/workflows for operator-digest* (an absence check a new workflow turns red); no literal path (SE-E1)
 census	plugins/soleur/test/playwright-host-runner-pin.test.sh	live-tree: ARCHIVE_PATHS has .github/workflows, extracted by git -C "$REPO_ROOT" archive HEAD; census filters ls-files to every .github/workflows/*.y(a)ml
 census	plugins/soleur/test/pr-fanout-ledger.test.sh	live-tree: WF_DIR=${PR_FANOUT_WORKFLOWS_DIR:-$REPO_ROOT/.github/workflows}, read by enumerate "$WF_DIR"
+exclude	plugins/soleur/test/preflight-pqc-posture.test.ts	fixture-only: .github/workflows/tls.yml is written only inside synthesized makeUserRepo() temp dirs; no live workflow file read
 exclude	plugins/soleur/test/r2-p4-fence.test.sh	cost: 60000 ms floor / 138575 ms measured locally, CI runs it (reads the live tree: CZ census runs git grep over live .github/workflows; exceeds the 15617 ms census budget headroom)
 exclude	plugins/soleur/test/real-sdk-ask-probe-workflow.test.sh	string-literal: startswith('.github/workflows/') strips a prefix from on.push.paths entries in the PARITY-ENTRY check
 census	plugins/soleur/test/regenerate-shard-manifest.test.sh	live-tree: the generator it runs reads ci.yml and infra-validation.yml; the suite spells only ci.yml, so an infra-validation.yml edit is never name-matched (ARCH-E2-1)
