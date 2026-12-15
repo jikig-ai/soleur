@@ -244,6 +244,12 @@ const LIKEC4_RUN = new RegExp(`^RUN ${LIKEC4_CMD}$`);
 // vitest rides the same install convention for the report-only canary isolation probe (#2640);
 // the pin-vs-lockfile parity is pinned separately by `dockerfile-vitest-version-pin.test.ts`.
 const VITEST_RUN = /^RUN npm install -g vitest@\d+\.\d+\.\d+ --before=\d{4}-\d{2}-\d{2} --ignore-scripts$/;
+// opencode rides a SHA256-verified GitHub release asset instead of an npm global install (no
+// exact-pinned npm tarball exists for its 2.x line); the version/sha pins are ARG lines whose
+// agreement with server/opencode-route-config.ts is pinned by opencode-binary-pin.test.ts.
+const OPENCODE_VERSION_ARG = /^ARG OPENCODE_VERSION=\d+\.\d+\.\d+$/;
+const OPENCODE_SHA256_ARG = /^ARG OPENCODE_SHA256=[0-9a-f]{64}$/;
+const OPENCODE_RUN = /^RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && curl -fsSL "https:\/\/github\.com\/anomalyco\/opencode\/releases\/download\/v\$\{OPENCODE_VERSION\}\/opencode-linux-x64\.tar\.gz" -o \/tmp\/opencode\.tar\.gz && echo "\$\{OPENCODE_SHA256\} {2}\/tmp\/opencode\.tar\.gz" \| sha256sum -c - && mkdir -p \/tmp\/opencode-extract && tar -xzf \/tmp\/opencode\.tar\.gz -C \/tmp\/opencode-extract && install -m 0755 \/tmp\/opencode-extract\/opencode \/usr\/local\/bin\/opencode && rm -rf \/tmp\/opencode\.tar\.gz \/tmp\/opencode-extract \/var\/lib\/apt\/lists\/\* && opencode --version \| grep -F "v\$\{OPENCODE_VERSION\}"$/;
 // `runner` inherits all three installs. The only other registry resolutions it may run are these exact lines; a line
 // naming a package manager (or NPM_CONFIG_*) that is not one of them is refused, because the spellings of a
 // global install are unbounded and an allowlist over logical lines is not.
@@ -300,12 +306,14 @@ function checkImageStructure(dockerfile: string, ci: string): string[] {
   const claude = bodyLines.filter((l) => CLAUDE_RUN.test(l));
   const likec4 = bodyLines.filter((l) => LIKEC4_RUN.test(l));
   const vitest = bodyLines.filter((l) => VITEST_RUN.test(l));
+  const opencode = bodyLines.filter((l) => OPENCODE_RUN.test(l));
   for (const l of bodyLines) {
-    if (!CLAUDE_RUN.test(l) && !LIKEC4_RUN.test(l) && !VITEST_RUN.test(l)) violations.push(`Dockerfile: \`cli-tools\` may hold only the three pinned global installs, found: ${l}`);
+    if (!CLAUDE_RUN.test(l) && !LIKEC4_RUN.test(l) && !VITEST_RUN.test(l) && !OPENCODE_RUN.test(l) && !OPENCODE_VERSION_ARG.test(l) && !OPENCODE_SHA256_ARG.test(l)) violations.push(`Dockerfile: \`cli-tools\` may hold only the pinned global installs, found: ${l}`);
   }
   if (likec4.length !== 1) violations.push(`Dockerfile: \`cli-tools\` must hold exactly one likec4 install, found ${likec4.length}`);
   if (claude.length !== 1) violations.push(`Dockerfile: \`cli-tools\` must hold exactly one claude-code install, found ${claude.length}`);
   if (vitest.length !== 1) violations.push(`Dockerfile: \`cli-tools\` must hold exactly one vitest install, found ${vitest.length}`);
+  if (opencode.length !== 1) violations.push(`Dockerfile: \`cli-tools\` must hold exactly one opencode install, found ${opencode.length}`);
   for (const l of runner.body.split("\n").map((x) => x.trim()).filter(Boolean)) {
     if (PACKAGE_MANAGER.test(l) && !RUNNER_PM_ALLOWED.some((re) => re.test(l))) {
       violations.push(`Dockerfile: \`runner\` may use a package manager only in its two known lines (npm ci --omit=dev, the pinned playwright install), found: ${l}`);
@@ -863,6 +871,7 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
   const ACTION = `docker/build-push-action@${"a".repeat(40)}`;
   const LIKEC4_LINE = "RUN npm install -g likec4@1.50.0 --before=2026-09-28 --ignore-scripts";
   const VITEST_LINE = "RUN npm install -g vitest@4.1.11 --before=2026-08-19 --ignore-scripts";
+  const OPENCODE_LINES = `ARG OPENCODE_VERSION=2.5.1\nARG OPENCODE_SHA256=${"a".repeat(64)}\nRUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && curl -fsSL "https://github.com/anomalyco/opencode/releases/download/v\${OPENCODE_VERSION}/opencode-linux-x64.tar.gz" -o /tmp/opencode.tar.gz && echo "\${OPENCODE_SHA256}  /tmp/opencode.tar.gz" | sha256sum -c - && mkdir -p /tmp/opencode-extract && tar -xzf /tmp/opencode.tar.gz -C /tmp/opencode-extract && install -m 0755 /tmp/opencode-extract/opencode /usr/local/bin/opencode && rm -rf /tmp/opencode.tar.gz /tmp/opencode-extract /var/lib/apt/lists/* && opencode --version | grep -F "v\${OPENCODE_VERSION}"`;
   const LIKEC4_AND_CLAUDE = `RUN npm install -g @anthropic-ai/claude-code@2.1.284\n${LIKEC4_LINE}`;
   const dockerfile = (o: { cliFrom?: string; runnerFrom?: string; cliBody?: string; runnerBody?: string; tail?: string } = {}): string =>
     [
@@ -872,7 +881,7 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
       "ARG SENTRY_AUTH_TOKEN",
       "RUN npm run build",
       `FROM ${o.cliFrom ?? DIGEST} AS cli-tools`,
-      o.cliBody ?? `${LIKEC4_AND_CLAUDE}\n${VITEST_LINE}`,
+      o.cliBody ?? `${LIKEC4_AND_CLAUDE}\n${VITEST_LINE}\n${OPENCODE_LINES}`,
       `FROM ${o.runnerFrom ?? "cli-tools"} AS runner`,
       "RUN apt-get update",
       o.runnerBody ?? "",
@@ -953,7 +962,7 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
       "RUN npm i -g @anthropic-ai/claude-code@2.1.284 --foo",
     ];
     for (const e of extras) {
-      expect(run(dockerfile({ cliBody: `${LIKEC4_AND_CLAUDE}\n${e}` })), e).toMatch(/may hold only the three pinned global installs/);
+      expect(run(dockerfile({ cliBody: `${LIKEC4_AND_CLAUDE}\n${e}` })), e).toMatch(/may hold only the pinned global installs/);
     }
     // The likec4 line without its flags is not "the pinned install".
     expect(run(dockerfile({ cliBody: "RUN npm install -g @anthropic-ai/claude-code@2.1.284\nRUN npm install -g likec4@1.50.0 --before=2026-09-28" }))).toMatch(/exactly one likec4 install, found 0/);
@@ -1001,7 +1010,7 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
 
   it("a backslash-continued install is read as the one logical line the builder runs", () => {
     const split = "RUN npm install -g @anthropic-ai/claude-code@2.1.284\nRUN npm install -g likec4@1.50.0 \\\n  --before=2026-09-28 --ignore-scripts";
-    expect(run(dockerfile({ cliBody: `${split}\n${VITEST_LINE}` }))).toBe("");
+    expect(run(dockerfile({ cliBody: `${split}\n${VITEST_LINE}\n${OPENCODE_LINES}` }))).toBe("");
   });
 
   it("ci row 1: no-cache dropped, push/load not false, or the step absent is refused", () => {

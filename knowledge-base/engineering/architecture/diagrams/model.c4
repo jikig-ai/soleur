@@ -220,6 +220,33 @@ model {
         // production caller. No Codex component is drawn until the registry enables it.
         // (Description text left unchanged on purpose: it feeds the layouted model.likec4.json.)
       }
+      // ADR-349: the server-side OpenCode sandbox engine. Distinct from the
+      // ADR-291 operator-side `opencode` external system (the dev-machine
+      // plugin harness); this container is the pinned binary + adapter inside
+      // the runner boundary, synthetic-only and flag-off until Phase 5 gates.
+      opencodeEngine = container "OpenCode Engine (sandbox)" {
+        technology "Pinned opencode binary v2.5.1 (SHA256-verified, Dockerfile Stage 3)"
+        description "Vendor-neutral sandbox harness: opencode-code-adapter.ts drives `opencode run --standalone --format json` per turn; opencode-route-config.ts is the eligibility chokepoint (CONFIRMED cell + residency + non-subscription provider, default-deny); credentials lease per run (BYOK or per-tenant Model-1); a loopback credential-injecting proxy that stamps real keys server-side is PLANNED, not built (#14182) — until it lands, env-shape delivery fails closed at the resolver and proxy-shape carries only a non-secret placeholder. Synthetic-only qualification; `opencode-engine` flag default OFF."
+        opencodeAdapter = component "OpenCode Adapter" {
+          technology "EngineAdapter over run --format json"
+          description "Translates the opencode JSON event stream to neutral EngineEvents; continue via --session; approvals typed-unsupported (never --auto); emits the FR7 route-decision audit event pre-spawn"
+        }
+        opencodeLauncher = component "OpenCode Launcher" {
+          technology "Subprocess spawn, minimal lease env"
+          description "Pins argv (--standalone, -m provider/model#variant, never --auto), builds the minimal per-tenant HOME/XDG environment, drains stderr, escalates SIGTERM to SIGKILL on abort"
+        }
+        opencodeRouteConfig = component "OpenCode Route Config" {
+          technology "Default-deny route resolution"
+          description "Mirrors the vendor-confirmation register; denies subscription-billed providers (opencode, opencode-go) by construction; residency and founder-cap pre-checks run pre-spawn in code"
+        }
+        // #14182: no Credential Proxy component is drawn — the loopback
+        // credential-injecting proxy is PLANNED, not built (proxy-shape env
+        // carries only the placeholder; no proxy process stamps real keys yet).
+        opencodeTenantRoots = component "Per-Tenant OpenCode Roots" {
+          technology "HOME + XDG config/data/cache/state (0700)"
+          description "Per-tenant opencode HOME/XDG roots holding opencode.db, logs and config; erased via erase() (kill+await all live runs on the root, realpath-contained). Deny-read from the tenant's own sandboxed Bash is a recorded residual at the future production-caller seam — the deny-read opt was deleted as callerless (#14182), no production caller passes tenant roots today. No materialized auth.json with a real key ever lands here"
+        }
+      }
       skillloader = container "Skill Loader" {
         technology "Plugin Discovery"
         description "Discovers and loads skills, agents, commands from plugin directory"
@@ -495,6 +522,10 @@ model {
   platform.engine.claude.registry -> platform.engine.claude.factory "Gates adapter creation"
   platform.engine.claude.factory -> platform.engine.claude.composition "Resolves provider composition"
   platform.engine.claude.composition -> platform.engine.claude.adapter "Builds neutral lifecycle adapters"
+  // ADR-349 edges (both endpoints listed in the views that render them, #7332).
+  platform.engine.opencodeEngine.opencodeAdapter -> platform.engine.opencodeEngine.opencodeRouteConfig "Web-runtime factory resolves provider/model/billing ids against the production route table (single Guard-1 resolver); transport spawn re-checks the branded verdict before spawn"
+  platform.engine.opencodeEngine.opencodeAdapter -> platform.engine.opencodeEngine.opencodeLauncher "Spawns the pinned binary per turn (run --standalone --format json)"
+  platform.engine.opencodeEngine.opencodeLauncher -> platform.engine.opencodeEngine.opencodeTenantRoots "Per-tenant HOME/XDG roots: session DB, logs, config" { technology "File I/O" }
 
   // ---- External systems (third-party, outside the platform boundary) ------
   anthropic = system "Anthropic API" {

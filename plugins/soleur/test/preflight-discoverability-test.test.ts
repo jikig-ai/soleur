@@ -3266,7 +3266,16 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // terminator that serves deploy. after the tunnel cutover, with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from
   // Doppler soleur/prd_terraform. NO SUBSTITUTE: deploy.soleur.ai is CF-Access-gated and the terminator lives on
   // private-network web-1, so no unauthenticated surface reports its health. Genuine.
-  const BASELINE_DECLARED_PROBES = 119;
+  // 119 -> 120 on 2026-12-15 (#14165; renumbered at rebase onto main after #13782 PR2
+  // took 118 -> 119): the new entry is
+  // `plans/archive/20261214-182458-2026-12-14-feat-opencode-cloud-sandbox-plan.md`.
+  // PLACEMENT: a correctly-indented child of its `discoverability_test:` sub-block, value
+  // on one line. TRUTH: the probe is a Better Stack log search for per-dispatch
+  // `opencode-harness` route-decision events (BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}
+  // from Doppler soleur/prd_terraform); the credential-free grep proves only the emission
+  // site exists. NO SUBSTITUTE: no unauthenticated live signal proves per-run routing
+  // fired. Genuine.
+  const BASELINE_DECLARED_PROBES = 120;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

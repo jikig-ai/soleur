@@ -77,7 +77,7 @@ views {
       founder, emailSender, betaContact, contributor, publicReader,
       platform.webapp, platform.engine, platform.grokBuild, platform.plugin, platform.infra,
       platform.webapp.dashboard, platform.webapp.api, platform.webapp.auth,
-      platform.engine.claude, platform.engine.skillloader, platform.engine.hooks,
+      platform.engine.claude, platform.engine.opencodeEngine, platform.engine.skillloader, platform.engine.hooks,
       platform.plugin.skills, platform.plugin.agents, platform.plugin.kb,
       platform.infra.supabase, platform.infra.operationalInbox, platform.infra.approvalStore, platform.infra.legalAcceptanceStore, platform.infra.crmStore, platform.infra.betaApplicationsStore, platform.infra.tunnel, platform.infra.hetzner,
       platform.infra.inngest, platform.infra.inngestPostgres, platform.infra.inngestRedis,
@@ -158,6 +158,23 @@ views {
       // PR-D (ADR-319 amendment 2026-11-05): both endpoints of ship -> webapp (the check endpoint) and
       // ship -> doppler (the one token) are listed so the edges render (#7332).
       platform.webapp, doppler
+
+    autoLayout LeftRight
+  }
+
+  // ---- C4 L3: OpenCode Engine components (ADR-349) -----------------------
+  // Both endpoints of every opencodeEngine edge are listed so they render
+  // (#7332), including platform.webapp.egressForwarder (proxy egress leg).
+  view opencodeEngineComponents of platform.engine.opencodeEngine {
+    title "OpenCode Engine — Components (C4 L3, ADR-349)"
+
+    include
+      platform.engine.opencodeEngine,
+      platform.engine.opencodeEngine.opencodeAdapter,
+      platform.engine.opencodeEngine.opencodeLauncher,
+      platform.engine.opencodeEngine.opencodeRouteConfig,
+      platform.engine.opencodeEngine.opencodeTenantRoots,
+      platform.webapp.egressForwarder
 
     autoLayout LeftRight
   }

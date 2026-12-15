@@ -1,0 +1,455 @@
+/**
+ * OpenCode route eligibility chokepoint (ADR-349, Guard 1). Dependency-free
+ * on purpose: the launcher, adapter, gauntlet census, and reviewed-engine
+ * definitions all read route shape from here without pulling the agent graph.
+ *
+ * A route exists only when its register cell reads CONFIRMED, its provider
+ * is not a subscription-billed (hosted Zen/Go) provider, residency allows
+ * the tenant's data class, billing matches exactly (BYOK never falls back
+ * to a Soleur key), and the founder-cap pre-check passes. Default deny:
+ * every production route below is config-off — no cell is asserted
+ * CONFIRMED by this module (register.md is the outside-the-commit anchor).
+ */
+export const OPENCODE_ENGINE_ID = "opencode" as const;
+
+/** Pinned runner-image binary (Dockerfile Stage 3; pin-agreement test). */
+export const OPENCODE_BINARY_VERSION = "2.5.1" as const;
+export const OPENCODE_BINARY_SHA256 =
+  "44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def" as const;
+export const OPENCODE_BINARY_PATH = "/usr/local/bin/opencode" as const;
+
+/**
+ * Subscription-billed / hosted provider ids, derived empirically by the
+ * Phase 1 clean-HOME probe (exploration/opencode-adapter-design.md):
+ * a clean HOME lists ONLY the hosted `opencode` provider, and the operator
+ * profile carries the subscription provider `opencode-go`. These ids are
+ * denied regardless of register state — no route may resolve to them.
+ * DC-6: allowlist-by-route is the enforcement; this set is the probe-pinned
+ * denial list the enumeration test holds.
+ */
+export const OPENCODE_SUBSCRIPTION_PROVIDER_IDS = Object.freeze([
+  "opencode",
+  "opencode-go",
+] as const);
+
+/** The ONE auth-mode union (#14181): billing model and credential source are
+ *  the same "byok" | "model1" vocabulary, spelled once here. */
+export type OpencodeAuthMode = "byok" | "model1";
+export type OpencodeCredentialShape = "env" | "proxy";
+export type OpencodeBillingModel = OpencodeAuthMode;
+export type OpencodeCredentialSource = OpencodeAuthMode;
+export type OpencodeRegisterCellState =
+  | "CONFIRMED" | "UNVERIFIED" | "SENT" | "EXCLUDED" | "UNKNOWN";
+/** Typed coded error (#14181) — replaces `Object.assign(Error,{code})` casts. */
+export interface OpencodeCodedError extends Error {
+  readonly code: string;
+}
+
+export function opencodeError(
+  message: string,
+  code: string,
+  extra?: Record<string, unknown>,
+): OpencodeCodedError {
+  return Object.assign(new Error(message), { code }, extra) as OpencodeCodedError;
+}
+
+/** True only for errors minted by {@link opencodeError} (`opencode_*` code) —
+ *  foreign coded errors (crypto, Node) are NOT rethrown verbatim by callers. */
+export function isOpencodeCodedError(error: unknown): error is OpencodeCodedError {
+  return (
+    error instanceof Error &&
+    typeof (error as unknown as { code?: unknown }).code === "string" &&
+    ((error as unknown as { code: string }).code).startsWith("opencode_")
+  );
+}
+
+/** Provider ids compare case/whitespace-insensitively (#14180). */
+export function normalizeOpencodeProviderId(providerId: string): string {
+  return providerId.trim().toLowerCase();
+}
+
+/**
+ * Providers whose REAL-sandbox gauntlet has proven env-shape credential
+ * delivery safe (DC-5). Empty until a per-provider gauntlet record exists —
+ * the real-sandbox arm is NOT RUN (design doc), so env shape fails closed
+ * at the resolver and only proxy-shape routes can construct (#14177).
+ */
+export const OPENCODE_ENV_SHAPE_GAUNTLET_APPROVED_PROVIDERS: ReadonlySet<string> = new Set<string>();
+
+export interface OpencodeRoute {
+  readonly routeId: string;
+  readonly engineId: typeof OPENCODE_ENGINE_ID;
+  readonly providerId: string;
+  /** Full `provider/model#variant` string passed verbatim to `-m`. */
+  readonly modelId: string;
+  readonly billingModel: OpencodeBillingModel;
+  readonly registerCellState: OpencodeRegisterCellState;
+  readonly registerCellRef: string;
+  readonly euEligible: boolean;
+  readonly credentialEnvVar: string;
+  readonly credentialShape: OpencodeCredentialShape;
+  /** Exact egress hosts (no wildcards) for the provider/proxy leg. */
+  readonly egressHosts: readonly string[];
+  /** Loopback credential-injecting proxy base URL (proxy shape only). */
+  readonly proxyBaseUrl?: string;
+}
+
+/**
+ * Production route table mirroring exploration/routes-v0.md. Every row
+ * starts config-off: register cells #1–#6 are SENT/UNVERIFIED (gate
+ * 2026-12-28), #7 (DeepSeek API) is EXCLUDED for EU data, and the
+ * Gemini/Vertex backstop is a documented surface with no register cell.
+ * A cell flip changes exactly the flipped route's state, in the flipping PR.
+ */
+export const OPENCODE_PRODUCTION_ROUTES: readonly OpencodeRoute[] = Object.freeze([
+  {
+    routeId: "opencode-anthropic-model1",
+    engineId: "opencode",
+    providerId: "anthropic",
+    modelId: "anthropic/claude-opus-fixture",
+    billingModel: "model1",
+    registerCellState: "UNVERIFIED",
+    registerCellRef: "register#1",
+    euEligible: true,
+    credentialEnvVar: "ANTHROPIC_API_KEY",
+    credentialShape: "proxy",
+    egressHosts: ["api.anthropic.com"],
+  },
+  {
+    routeId: "opencode-anthropic-byok",
+    engineId: "opencode",
+    providerId: "anthropic",
+    modelId: "anthropic/claude-opus-fixture",
+    billingModel: "byok",
+    registerCellState: "UNVERIFIED",
+    registerCellRef: "register#2",
+    euEligible: true,
+    credentialEnvVar: "ANTHROPIC_API_KEY",
+    credentialShape: "env",
+    egressHosts: ["api.anthropic.com"],
+  },
+  {
+    routeId: "opencode-openai-model1",
+    engineId: "opencode",
+    providerId: "openai",
+    modelId: "openai/gpt-fixture",
+    billingModel: "model1",
+    registerCellState: "UNVERIFIED",
+    registerCellRef: "register#4",
+    euEligible: true,
+    credentialEnvVar: "OPENAI_API_KEY",
+    credentialShape: "proxy",
+    egressHosts: ["api.openai.com"],
+  },
+  {
+    routeId: "opencode-openai-byok",
+    engineId: "opencode",
+    providerId: "openai",
+    modelId: "openai/gpt-fixture",
+    billingModel: "byok",
+    registerCellState: "UNVERIFIED",
+    registerCellRef: "register#3",
+    euEligible: true,
+    credentialEnvVar: "OPENAI_API_KEY",
+    credentialShape: "env",
+    egressHosts: ["api.openai.com"],
+  },
+  {
+    routeId: "opencode-gemini-vertex-backstop",
+    engineId: "opencode",
+    providerId: "gemini-vertex",
+    modelId: "gemini-vertex/gemini-fixture",
+    billingModel: "model1",
+    registerCellState: "UNKNOWN",
+    registerCellRef: "documented-surface",
+    euEligible: true,
+    credentialEnvVar: "GOOGLE_APPLICATION_CREDENTIALS",
+    credentialShape: "proxy",
+    egressHosts: ["aiplatform.googleapis.com"],
+  },
+  {
+    routeId: "opencode-xai-model1",
+    engineId: "opencode",
+    providerId: "xai",
+    modelId: "xai/grok-fixture",
+    billingModel: "model1",
+    registerCellState: "UNVERIFIED",
+    registerCellRef: "register#5",
+    euEligible: false,
+    credentialEnvVar: "XAI_API_KEY",
+    credentialShape: "proxy",
+    egressHosts: ["api.x.ai"],
+  },
+  // `opencode-xai-byok` (register#6) intentionally ABSENT (#14181): the
+  // keys API (`POST /api/keys`) accepts only anthropic/openai providers, so
+  // an xAI BYOK row has no write path when #6 confirms. Re-add the row in
+  // the PR that teaches the keys API `provider=xai` (recorded in the
+  // adapter design doc).
+  {
+    routeId: "opencode-deepseek-model1",
+    engineId: "opencode",
+    providerId: "deepseek",
+    modelId: "deepseek/deepseek-fixture",
+    billingModel: "model1",
+    registerCellState: "EXCLUDED",
+    registerCellRef: "register#7",
+    euEligible: false,
+    credentialEnvVar: "DEEPSEEK_API_KEY",
+    credentialShape: "env",
+    egressHosts: ["api.deepseek.com"],
+  },
+]);
+
+export type OpencodeRouteDenyReason =
+  | "route_missing"
+  | "route_shape_invalid"
+  | "subscription_provider"
+  | "register_unverified"
+  | "residency"
+  | "cap_exceeded"
+  | "fixture_model"
+  | "credential_shape_env"
+  | "qualification_unavailable"
+  | "lease_mismatch"
+  | "flag_off"
+  | "verdict_invalid";
+
+/**
+ * Branded allow-verdict (#14182): only an object minted by
+ * `resolveOpencodeRoute` is a member of the brand set — a caller-fabricated
+ * `{ok:true, route}` look-alike (spread, literal, JSON) is not, so the
+ * transport/composition cannot be handed a forged enablement.
+ */
+declare const opencodeVerdictBrand: unique symbol;
+export type OpencodeRouteVerdict = { ok: true; route: OpencodeRoute } & {
+  readonly [opencodeVerdictBrand]: "opencode-route-verdict";
+};
+const brandedVerdicts = new WeakSet<object>();
+const OPENCODE_VERDICT_BRAND_VALUE = Symbol("opencode-route-verdict") as typeof opencodeVerdictBrand;
+
+export function isOpencodeRouteVerdict(value: unknown): value is OpencodeRouteVerdict {
+  return typeof value === "object" && value !== null && brandedVerdicts.has(value);
+}
+
+export function assertOpencodeRouteVerdict(value: unknown): asserts value is OpencodeRouteVerdict {
+  if (!isOpencodeRouteVerdict(value)) {
+    throw opencodeError("OpenCode route verdict is not a resolver-minted verdict", "opencode_route_verdict_invalid");
+  }
+}
+
+export type OpencodeRouteResolution =
+  | OpencodeRouteVerdict
+  | { ok: false; code: "opencode_route_unavailable"; reason: OpencodeRouteDenyReason };
+
+export interface OpencodeRouteRequest {
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly billingModel: OpencodeBillingModel;
+  /**
+   * REQUIRED (#14182): EU tenant payloads may only dispatch to `euEligible`
+   * routes. Only explicit `false` means non-EU; omission (`undefined` at
+   * runtime) denies with the residency reason — fail-closed.
+   */
+  readonly euTenant: boolean;
+  /** Founder-cap pre-check result; absent means "not yet checked" = deny
+   *  for ALL billing models (#14180) — an absent hook never passes uncapped. */
+  readonly capWithinLimit?: boolean;
+  /** Absent means synthetic (the only qualified class today). */
+  readonly dataClass?: "synthetic" | "customer";
+}
+
+export function isSubscriptionProvider(providerId: string): boolean {
+  const normalized = normalizeOpencodeProviderId(providerId);
+  return OPENCODE_SUBSCRIPTION_PROVIDER_IDS.some(
+    (id) => normalizeOpencodeProviderId(id) === normalized,
+  );
+}
+
+/** Fixture modelIds are inert placeholders: refused on any enabled route so
+ *  a CONFIRMED flip can never strand sessions on a `-fixture` string (#14180). */
+export function isFixtureOpencodeModelId(modelId: string): boolean {
+  return !modelId.trim() || /-fixture(?:$|#)/.test(modelId);
+}
+
+/** Process variables a credential lease must never overwrite in the launcher env. */
+export const OPENCODE_RESERVED_ENV_VARS: ReadonlySet<string> = new Set([
+  "PATH", "HOME", "NODE_OPTIONS", "NODE_PATH", "OPENCODE_BIN", "OPENCODE_CONFIG",
+  "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR",
+]);
+
+/**
+ * THE Guard 1 mechanism (#14176): residency + cap + billing + subscription
+ * + register + qualification + credential shape in one resolver. The web
+ * factory, the enumerator, and composition enablement all derive from it.
+ */
+export function resolveOpencodeRoute(
+  routes: readonly OpencodeRoute[],
+  request: OpencodeRouteRequest,
+): OpencodeRouteResolution {
+  const deny = (reason: OpencodeRouteDenyReason): OpencodeRouteResolution => ({
+    ok: false, code: "opencode_route_unavailable", reason,
+  });
+  // DC-6 / FR2: a subscription-billed provider is denied by construction,
+  // before any register reading — no such route exists to select.
+  if (isSubscriptionProvider(request.providerId)) return deny("subscription_provider");
+  if (!request.modelId.trim()) return deny("fixture_model");
+  const providerId = normalizeOpencodeProviderId(request.providerId);
+  const route = routes.find(
+    (r) =>
+      normalizeOpencodeProviderId(r.providerId) === providerId &&
+      r.modelId === request.modelId &&
+      r.billingModel === request.billingModel &&
+      r.engineId === OPENCODE_ENGINE_ID,
+  );
+  if (!route) return deny("route_missing");
+  // Route-shape validity (#14182 fix2, security P3): the model string must be
+  // `providerId/model[#variant]` for the route's own provider (a cross-provider
+  // model string would silently bill/route under the wrong provider), and the
+  // credential env var must be a plain provider-key name — never a reserved
+  // process variable (PATH/HOME/LD_*/NODE_OPTIONS clobber the launcher env).
+  const modelProvider = request.modelId.split("/")[0];
+  if (!request.modelId.includes("/") || normalizeOpencodeProviderId(modelProvider) !== providerId) {
+    return deny("route_shape_invalid");
+  }
+  if (
+    !/^[A-Z][A-Z0-9_]*$/.test(route.credentialEnvVar) ||
+    OPENCODE_RESERVED_ENV_VARS.has(route.credentialEnvVar) ||
+    route.credentialEnvVar.startsWith("LD_") ||
+    route.credentialEnvVar.startsWith("DYLD_")
+  ) {
+    return deny("route_shape_invalid");
+  }
+  if (route.registerCellState !== "CONFIRMED") return deny("register_unverified");
+  if (request.dataClass === "customer") return deny("qualification_unavailable");
+  if (isFixtureOpencodeModelId(route.modelId) || isFixtureOpencodeModelId(request.modelId)) {
+    return deny("fixture_model");
+  }
+  // Fail-closed residency (#14182): only an explicit boolean is a residency
+  // statement. `undefined` (omitted) denies; `true` denies EU-ineligible
+  // routes; only explicit `false` means non-EU and may use them.
+  if (request.euTenant !== true && request.euTenant !== false) return deny("residency");
+  if (request.euTenant && !route.euEligible) return deny("residency");
+  if (request.capWithinLimit !== true) return deny("cap_exceeded");
+  if (
+    route.credentialShape === "env" &&
+    !OPENCODE_ENV_SHAPE_GAUNTLET_APPROVED_PROVIDERS.has(providerId)
+  ) {
+    return deny("credential_shape_env");
+  }
+  const verdict = { ok: true, route, [OPENCODE_VERDICT_BRAND_VALUE]: "opencode-route-verdict" } as OpencodeRouteVerdict;
+  brandedVerdicts.add(verdict);
+  return verdict;
+}
+
+/** Every route that would currently resolve — the FR2 enumeration surface,
+ *  re-expressed on the resolver itself (#14176) so it can never drift from
+ *  the factory gate (residency/cap/billing/shape included). */
+export function enumerateResolvableOpencodeRoutes(
+  routes: readonly OpencodeRoute[],
+  ctx: { euTenant: boolean; capWithinLimit?: boolean; dataClass?: "synthetic" | "customer" },
+): OpencodeRoute[] {
+  return routes.filter(
+    (r) =>
+      resolveOpencodeRoute(routes, {
+        providerId: r.providerId,
+        modelId: r.modelId,
+        billingModel: r.billingModel,
+        euTenant: ctx.euTenant,
+        capWithinLimit: ctx.capWithinLimit,
+        dataClass: ctx.dataClass,
+      }).ok,
+  );
+}
+
+/** Read-only eligibility summary for the settings surface (#14181): why no
+ *  production route can resolve today, mirroring the rollout fields. */
+export function describeOpencodeEligibility(
+  routes: readonly OpencodeRoute[] = OPENCODE_PRODUCTION_ROUTES,
+): { eligible: boolean; reason?: OpencodeRouteDenyReason } {
+  // Single pass (#14182): one resolution per candidate route; the first
+  // route's deny reason is the summary when none resolves (typed union,
+  // never a bare string cast). `euTenant:false` — the settings surface
+  // asks whether ANY route could resolve for a non-EU tenant.
+  let firstReason: OpencodeRouteDenyReason | undefined;
+  for (const route of routes) {
+    const resolution = resolveOpencodeRoute(routes, {
+      providerId: route.providerId,
+      modelId: route.modelId,
+      billingModel: route.billingModel,
+      euTenant: false,
+      capWithinLimit: true,
+      dataClass: "synthetic",
+    });
+    if (resolution.ok) return { eligible: true };
+    firstReason ??= resolution.reason;
+  }
+  return { eligible: false, reason: firstReason ?? "route_missing" };
+}
+
+/** FR7 audit event, emitted pre-spawn on ALLOW and on DENY (#14180).
+ *  Carries ids and states, never secrets. `enabled` records the decision
+ *  (no longer voided); `reason` is present on denials only. */
+export interface OpencodeRouteDecisionEvent {
+  readonly feature: "opencode-harness";
+  readonly op: "route-decision";
+  readonly routeId: string;
+  readonly engineId: typeof OPENCODE_ENGINE_ID;
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly billingModel: OpencodeBillingModel;
+  readonly registerCellState: OpencodeRegisterCellState;
+  readonly credentialSource: OpencodeCredentialSource;
+  readonly dataClass: "synthetic" | "customer";
+  readonly enabled: boolean;
+  readonly reason?: OpencodeRouteDenyReason;
+  readonly tenantId?: string;
+  readonly runId?: string;
+}
+
+export function buildOpencodeRouteDecisionEvent(input: {
+  route: OpencodeRoute;
+  dataClass: "synthetic" | "customer";
+  credentialSource: OpencodeCredentialSource;
+  enabled: boolean;
+  reason?: OpencodeRouteDenyReason;
+  tenantId?: string;
+  runId?: string;
+}): OpencodeRouteDecisionEvent {
+  return {
+    feature: "opencode-harness",
+    op: "route-decision",
+    routeId: input.route.routeId,
+    engineId: OPENCODE_ENGINE_ID,
+    providerId: input.route.providerId,
+    modelId: input.route.modelId,
+    billingModel: input.route.billingModel,
+    registerCellState: input.route.registerCellState,
+    credentialSource: input.credentialSource,
+    dataClass: input.dataClass,
+    enabled: input.enabled,
+    ...(input.reason !== undefined ? { reason: input.reason } : {}),
+    ...(input.tenantId ? { tenantId: input.tenantId } : {}),
+    ...(input.runId ? { runId: input.runId } : {}),
+  };
+}
+
+/**
+ * Exact-host egress assertion for a route's provider/proxy endpoint
+ * (plan Phase 4.1, codex `assertCodexEndpoint` mirror). HTTPS on an
+ * allowlisted host, or plain HTTP to a loopback host that is allowlisted
+ * (the credential-injecting proxy leg is loopback by construction).
+ */
+export function assertOpencodeEndpoint(endpoint: string, allowedHosts: readonly string[]): string {
+  try {
+    const url = new URL(endpoint);
+    const host = url.hostname.toLowerCase();
+    const loopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
+    const schemeOk = url.protocol === "https:" || (loopback && url.protocol === "http:");
+    if (!schemeOk || url.username || url.password || !allowedHosts.some((h) => h.toLowerCase() === host)) {
+      throw new Error("opencode egress denied");
+    }
+    return url.toString();
+  } catch {
+    throw opencodeError("opencode egress denied", "opencode_egress_denied");
+  }
+}
