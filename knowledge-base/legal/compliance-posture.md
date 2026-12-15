@@ -150,13 +150,13 @@ Living status document for vendor DPAs, legal documents, and compliance action i
 | Document | Location | Version | Last Updated | Status |
 |----------|----------|---------|--------------|--------|
 | Terms & Conditions | `docs/legal/terms-and-conditions.md` | 2.6.2 | 2026-12-13 | Active |
-| Privacy Policy | `docs/legal/privacy-policy.md` | — | 2026-12-14 | Active |
-| Article 30 Register (RoPA) | `knowledge-base/legal/article-30-register.md` | 0.1.0-draft | 2026-12-14 | Draft (counsel review pending) |
+| Privacy Policy | `docs/legal/privacy-policy.md` | — | 2026-12-15 | Active |
+| Article 30 Register (RoPA) | `knowledge-base/legal/article-30-register.md` | 0.1.0-draft | 2026-12-15 | Draft (counsel review pending) |
 | Article 33(5) Breach Register | `knowledge-base/legal/breach-register.md` | — | 2026-09-03 | Draft (counsel review pending) |
 | Cookie Policy | `docs/legal/cookie-policy.md` | — | 2026-12-13 | Active |
-| GDPR Policy | `docs/legal/gdpr-policy.md` | — | 2026-12-14 | Active |
+| GDPR Policy | `docs/legal/gdpr-policy.md` | — | 2026-12-15 | Active |
 | Acceptable Use Policy | `docs/legal/acceptable-use-policy.md` | — | 2026-12-13 | Active |
-| Data Protection Disclosure | `docs/legal/data-protection-disclosure.md` | — | 2026-12-14 | Active |
+| Data Protection Disclosure | `docs/legal/data-protection-disclosure.md` | — | 2026-12-15 | Active |
 | LinkedIn Page LIA | `knowledge-base/legal/legitimate-interest-assessments/2026-05-19-linkedin-org-page-lia.md` | — | 2026-05-19 | Draft (counsel review pending) |
 | Operator Inbox Triage LIA | `knowledge-base/legal/legitimate-interest-assessments/2026-06-11-operator-inbox-triage-lia.md` | — | 2026-06-11 | Draft (counsel review pending) |
 | Statutory Response Catalog | `knowledge-base/legal/statutory-response-catalog.md` | — | 2026-06-11 | Draft (counsel review pending) |

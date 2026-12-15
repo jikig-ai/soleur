@@ -99,6 +99,7 @@ describe("migration 202_credential_broker_b1_b11_stores", () => {
       const validator = fnBlock("credential_broker_repos_valid");
       expect(validator).toMatch(/\bIMMUTABLE\b/i);
       expect(validator).toMatch(/SET\s+search_path\s*=\s*public\s*,\s*pg_temp/i);
+      expect(validator).toMatch(/array_ndims\(\s*p_repos\s*\)\s+IS\s+DISTINCT\s+FROM\s+1/i);
       expect(validator).toContain("^[a-z0-9]([a-z0-9-]{0,38})/[a-z0-9._-]{1,100}$");
       expect(validator).toMatch(/\.git/);
     });
@@ -186,6 +187,8 @@ describe("migration 202_credential_broker_b1_b11_stores", () => {
 
     it("check_credential_broker_b1_admission enforces all 5 refusal conditions atomically", () => {
       const b = squash(fnBlock("check_credential_broker_b1_admission"));
+      expect(b).toMatch(/\bSTABLE\b/i);
+      expect(b).toMatch(/\bWITH\s+ws\s+AS\b[\s\S]*?\bmembers\s+AS\b/i);
       for (const cond of [
         "workspace-not-listed",
         "no-members",
@@ -226,7 +229,10 @@ describe("migration 202_credential_broker_b1_b11_stores", () => {
       for (const t of TABLES) {
         expect(down).toMatch(new RegExp(`DROP\\s+TABLE\\s+IF\\s+EXISTS\\s+public\\.${t}\\s*;`, "i"));
       }
-      expect(down.indexOf("RAISE EXCEPTION")).toBeLessThan(down.search(/DROP\s+FUNCTION/i));
+      expect(down.indexOf("RAISE EXCEPTION")).toBeLessThan(down.search(/DROP\s+TRIGGER/i));
+      expect(down.search(/DROP\s+TRIGGER\b/i)).toBeLessThan(down.search(/LOCK\s+TABLE\b/i));
+      expect(down.lastIndexOf("RAISE EXCEPTION")).toBeGreaterThan(down.search(/LOCK\s+TABLE\b/i));
+      expect(down.lastIndexOf("RAISE EXCEPTION")).toBeLessThan(down.search(/DROP\s+FUNCTION/i));
     });
 
     it("verify sentinel checks all 3 tables, RLS/grants, trigger, all 8 RPCs, and pg_cron", () => {
@@ -240,6 +246,9 @@ describe("migration 202_credential_broker_b1_b11_stores", () => {
       expect(verify).toContain("credential_broker_b11_sync_membership");
       expect(verify).toContain("credential_broker_b11_retention_purge");
       expect(verify).toContain("search_path=public, pg_temp");
+      expect(verify).not.toMatch(/to_regnamespace\(\s*'cron'\s*\)\s+IS\s+NULL/i);
+      expect(verify).toMatch(/\bactive\s*=\s*true\b/i);
+      expect(verify).toMatch(/command\s+LIKE\s+'%purge_credential_broker_b11_notices%'/i);
     });
   });
 });

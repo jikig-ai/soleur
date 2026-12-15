@@ -88,6 +88,10 @@ export async function readB1Admission(
     return STORE_UNREADABLE;
   }
 
+  if (!isPlainObject(res)) {
+    return STORE_UNREADABLE;
+  }
+
   if (res.error) {
     const code = typeof res.error.code === "string" ? res.error.code : "";
     return STORE_ABSENT_CODES.has(code) ? STORE_ABSENT : STORE_UNREADABLE;

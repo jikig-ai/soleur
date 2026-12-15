@@ -13,9 +13,10 @@ import { VEND_BODY_CAP_BYTES, VEND_CREATE_DEADLINE_MS } from "./vend-limits";
 import { VendDeadlineError, within, withCode } from "./vend-rpc";
 
 /**
- * Creates the credential vend approval row (#11637 PR-3a task 5.2, CTO F11): the one TypeScript caller of mig 198's
- * `create_vend_approval_request`, which is the only creator of vend rows. Dark: no production module calls it yet; PR-3b's
- * dispatcher does, after `decideVend` refused `no-approval` (test/credential-broker/dark-boundary.test.ts).
+ * Creates the credential vend approval row (#11637 PR-3a task 5.2, CTO F11; wired in PR-3c via `channel-deps.ts`): the one
+ * TypeScript caller of mig 198's `create_vend_approval_request`, which is the only creator of vend rows. Reached in
+ * production only through the dark-boundary seam (`b1-seam.ts` -> `channel-deps.ts`) when `FLAG_CREDENTIAL_BROKER=1` and
+ * the B-1/B-11 stores admit the session (test/credential-broker/dark-boundary.test.ts).
  *
  * The action is built by the same `canonicalizeVendAction` and hashed by the same canonical text and HMAC
  * (`computeActionHashWithKey`) that `decideVend` uses to look the row up, under the key the caller injects (review of #13848,

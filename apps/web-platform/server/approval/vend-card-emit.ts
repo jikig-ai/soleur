@@ -3,7 +3,7 @@
  *
  * Lives under `server/approval/` so every production `renderApprovalView` / `approvalRequestFrame` sink stays inside
  * the scanned approval boundary (`test/approval/render-sink-scan.test.ts`), while importing neither `ws-handler.ts`,
- * `decide.ts`, nor `createServiceClient` (`test/approval/decide-boundary.test.ts`).
+ * `decide.ts`, nor the service-role Supabase client (`test/approval/decide-boundary.test.ts`).
  *
  * Enforces all five CPO P-3c-2 WS invariants:
  *   1. `agentWaiting: false` (the hook refused synchronously; the agent retries after approval);
@@ -24,6 +24,8 @@ import { logApprovalMarker, reportApprovalOp, type ApprovalOpContext } from "./o
 import { renderApprovalView } from "./render";
 import { CREDENTIAL_VEND_TOOL } from "./tools";
 
+export const VIEWER_ROLE_DEADLINE_MS = 5_000;
+
 export interface EmitVendApprovalCardArgs {
   approvalId: string;
   conversationId: string;
@@ -40,6 +42,7 @@ export interface EmitVendApprovalCardArgs {
   sendToClient: (userId: string, payload: WSMessage) => boolean;
   notifyRequested?: (approvalId: string, workspaceId: string, expiresAt: string | null) => Promise<boolean>;
   onRequestedDeadlineMs?: number;
+  viewerRoleDeadlineMs?: number;
 }
 
 export interface EmitVendApprovalConsumedArgs {
@@ -51,6 +54,29 @@ export interface EmitVendApprovalConsumedArgs {
 }
 
 type NotifyOutcome = { kind: "ok" } | { kind: "undelivered" } | { kind: "timeout" } | { kind: "error"; err: unknown };
+type ViewerRoleOutcome = { kind: "ok"; role: "owner" | "member" } | { kind: "timeout" } | { kind: "error"; err: unknown };
+
+async function boundedViewerRole(
+  fn: () => Promise<"owner" | "member">,
+  deadlineMs: number,
+): Promise<ViewerRoleOutcome> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const callPromise: Promise<ViewerRoleOutcome> = Promise.resolve()
+    .then(fn)
+    .then(
+      (resolved): ViewerRoleOutcome => ({ kind: "ok", role: resolved === "owner" ? "owner" : "member" }),
+      (err): ViewerRoleOutcome => ({ kind: "error", err }),
+    );
+  callPromise.catch(() => {});
+  const timeoutPromise = new Promise<ViewerRoleOutcome>((resolve) => {
+    timer = setTimeout(() => resolve({ kind: "timeout" }), deadlineMs);
+  });
+  try {
+    return await Promise.race([callPromise, timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 async function boundedNotify(
   fn: () => Promise<boolean>,
@@ -63,6 +89,7 @@ async function boundedNotify(
       (delivered): NotifyOutcome => (delivered ? { kind: "ok" } : { kind: "undelivered" }),
       (err): NotifyOutcome => ({ kind: "error", err }),
     );
+  callPromise.catch(() => {});
   const timeoutPromise = new Promise<NotifyOutcome>((resolve) => {
     timer = setTimeout(() => resolve({ kind: "timeout" }), deadlineMs);
   });
@@ -86,20 +113,27 @@ export async function emitVendApprovalCardAndNotify(a: EmitVendApprovalCardArgs)
     userId: a.userId,
   };
 
-  logApprovalMarker("SOLEUR_APPROVAL_REQUESTED", {
-    approval_id: a.approvalId,
-    tool: CREDENTIAL_VEND_TOOL,
-    conversation_id: a.conversationId,
-    created: a.created,
-    request_count: a.requestCount,
-  });
+  try {
+    logApprovalMarker("SOLEUR_APPROVAL_REQUESTED", {
+      approval_id: a.approvalId,
+      tool: CREDENTIAL_VEND_TOOL,
+      conversation_id: a.conversationId,
+      created: a.created,
+      request_count: a.requestCount,
+    });
+  } catch {
+    // Logging must never prevent WS card emission or push notification.
+  }
 
   let viewerRole: "owner" | "member";
-  try {
-    const resolved = await a.viewerRole();
-    viewerRole = resolved === "owner" ? "owner" : "member";
-  } catch (err) {
-    reportApprovalOp("viewerRoleFailed", err, ctx);
+  const roleOutcome = await boundedViewerRole(a.viewerRole, a.viewerRoleDeadlineMs ?? VIEWER_ROLE_DEADLINE_MS);
+  if (roleOutcome.kind === "ok") {
+    viewerRole = roleOutcome.role;
+  } else if (roleOutcome.kind === "timeout") {
+    reportApprovalOp("viewerRoleFailed", null, { ...ctx, extra: { cause: "timeout" } });
+    viewerRole = "member";
+  } else {
+    reportApprovalOp("viewerRoleFailed", roleOutcome.err, ctx);
     viewerRole = "member";
   }
 

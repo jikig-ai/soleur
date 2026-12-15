@@ -155,9 +155,10 @@ SELECT 'b1_b11_rpcs_definer_search_path_and_service_only',
             THEN 0 ELSE 1 END::int
 UNION ALL
 SELECT 'b11_retention_cron_scheduled',
-       CASE WHEN to_regnamespace('cron') IS NULL OR to_regclass('cron.job') IS NULL THEN 0
-            WHEN EXISTS (
+       CASE WHEN EXISTS (
               SELECT 1 FROM cron.job
                WHERE jobname = 'credential_broker_b11_retention_purge'
                  AND schedule = '0 4 * * *'
+                 AND active = true
+                 AND command LIKE '%purge_credential_broker_b11_notices%'
             ) THEN 0 ELSE 1 END::int;

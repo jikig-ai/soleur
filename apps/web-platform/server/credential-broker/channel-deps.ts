@@ -5,8 +5,8 @@
  *   - `readFlag`: `resolveCredentialBrokerFlag({ workspaceId })` bounded by `VEND_FLAG_READ_DEADLINE_MS`.
  *   - `readWebAccess`: `resolveWebEgressStrict(requesterUserId, workspaceId)` (NEVER `resolveWebEgress`) bounded by
  *     `VEND_WEB_READ_DEADLINE_MS`; transient DB faults reject cleanly without latching `web-off`.
- *   - `listLive` (CLO L28(b)): `listLiveApprovals` bound to `binding.conversationId`, filtered strictly to
- *     `tool_name === CREDENTIAL_VEND_TOOL && conversation_id === binding.conversationId && workspace_id === binding.workspaceId`,
+ *   - `listLive` (CLO B-7/L28(b)): `listLiveApprovals` bound to `binding.conversationId`, filtered strictly to
+ *     `tool_name === CREDENTIAL_VEND_TOOL && conversation_id === binding.conversationId && workspace_id === binding.workspaceId && requested_by_user_id === binding.requesterUserId`,
  *     projected via `projectLiveApproval`.
  *   - `consume`: validates UUID + 64-hex hash, runs `consumeApproval` bounded by `VEND_CONSUME_DEADLINE_MS`, and on
  *     `consumed === true` emits non-blocking `emitVendApprovalConsumed` (CPO P-3c-2 invariant 5).
@@ -15,8 +15,10 @@
  *     `(canonicalAction, actionSha256)` persisted (never on CTO R4 `status === "approved"` hash-divergence).
  *   - `audit.vended` / `audit.refused` (CLO L31(a)): unconditionally overwrites `session` from `binding.conversationId`
  *     before `emitCredentialVendLine` / `reportVendRefusal` (which run `safeVendFields`).
- *   - Non-timeout dep failures report closed-set debounced `op: "channel-dep-failed"` (CTO fix-round R6); timeouts
- *     (`VendDeadlineError` / `create-timeout`) are skipped because `egress-chain.ts` logs `channel-dep-timeout`.
+ *   - Non-timeout dep failures (plus `createVend` timeouts, which settle at 3 s inside `egress-chain.ts`'s 5 s hook
+ *     deadline and report via `channel-dep-failed` with `code: "create-timeout"`) report closed-set debounced
+ *     `op: "channel-dep-failed"` (CTO fix-round R6); `VendDeadlineError` timeouts on the other deps are skipped
+ *     because `egress-chain.ts` logs `channel-dep-timeout`.
  */
 import { APPROVAL_SHA256_HEX_RE } from "@/lib/approval-wire";
 import { isUuid } from "@/lib/is-uuid";
@@ -56,6 +58,7 @@ export const CHANNEL_DEP_FAILURE_CODES = Object.freeze([
   ...VEND_RPC_CODES,
   "key-unavailable",
   "create-mismatch",
+  "create-timeout",
   "rpc_error",
   "auth_error",
   "unexpected",
@@ -186,7 +189,8 @@ export function createBrokerChannelDepsFactory(
               (r) =>
                 r.approval.tool_name === CREDENTIAL_VEND_TOOL &&
                 r.approval.conversation_id === binding.conversationId &&
-                r.approval.workspace_id === binding.workspaceId,
+                r.approval.workspace_id === binding.workspaceId &&
+                r.approval.requested_by_user_id === binding.requesterUserId,
             )
             .map(projectLiveApproval);
         } catch (err) {
@@ -200,10 +204,17 @@ export function createBrokerChannelDepsFactory(
         if (!isUuid(approvalId) || !APPROVAL_SHA256_HEX_RE.test(hash)) {
           return { consumed: false, reason: "bad_request" };
         }
-        const res = await within(
-          consumeApproval(rpc(), { id: approvalId, hash, conversationId: binding.conversationId }),
-          VEND_CONSUME_DEADLINE_MS,
-        );
+        let res: Awaited<ReturnType<typeof consumeApproval>>;
+        try {
+          res = await within(
+            consumeApproval(rpc(), { id: approvalId, hash, conversationId: binding.conversationId }),
+            VEND_CONSUME_DEADLINE_MS,
+          );
+        } catch (err) {
+          if (err instanceof VendDeadlineError) throw err;
+          reportChannelDepFailed(binding.conversationId, "consume", failureCodeFromError(err));
+          return { consumed: false, reason: "rpc_error" };
+        }
         if (!res.consumed && res.reason === "rpc_error") {
           reportChannelDepFailed(binding.conversationId, "consume", closedFailureCode(res.code, "rpc_error"));
         }
@@ -220,11 +231,17 @@ export function createBrokerChannelDepsFactory(
       },
 
       async createVend(request) {
-        const res = await createVendApprovalRequestForDispatch(rpc(), binding, request, actionHashKeyFn, {
-          allowedRepositories,
-        });
+        let res: Awaited<ReturnType<typeof createVendApprovalRequestForDispatch>>;
+        try {
+          res = await createVendApprovalRequestForDispatch(rpc(), binding, request, actionHashKeyFn, {
+            allowedRepositories,
+          });
+        } catch (err) {
+          reportChannelDepFailed(binding.conversationId, "createVend", failureCodeFromError(err));
+          return { ok: false, reason: "approval-unavailable", subreason: "rpc_error" };
+        }
         const { outcome } = res;
-        if (!outcome.ok && outcome.reason === "approval-unavailable" && outcome.subreason !== "create-timeout") {
+        if (!outcome.ok && outcome.reason === "approval-unavailable") {
           reportChannelDepFailed(binding.conversationId, "createVend", failureCodeFromCreateSubreason(outcome.subreason));
         }
         if (outcome.ok && outcome.status === "pending" && res.canonicalAction && res.actionSha256) {

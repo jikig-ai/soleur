@@ -7,7 +7,8 @@
  *
  * Every step fails closed with nothing left behind (the group killed, the token revoked, the directory removed), and the
  * outcome is known before the caller builds the session's env and options (R19). The caller is the B-1 seam's admitted path
- * (Phase 6); with the seam refusing every session until PR-3c, nothing in production reaches `spawnEgressChain`.
+ * (Phase 6), wired via PR-3c's B-1/B-11 seam (`b1-seam.ts` -> `b1-store.ts`), dark at merge via `FLAG_CREDENTIAL_BROKER=0`
+ * and empty B-1/B-11 stores.
  *
  * Import direction (R5, Guard 11): `egress-forwarder.ts` imports this module (its teardown calls `disposeEgressChain` first and
  * its exit handler calls `markChainDead`); this module never imports the forwarder. The forwarder's `armEgressForwarder` is
@@ -1015,10 +1016,11 @@ async function answer(rec: ChainRecord, rt: ChainRuntime, m: HookRequest): Promi
   let reply: DispatcherMessage;
   // CTO fr2 R1: the hook gives up at its own per-type deadline, well before the 25 s backstop; log the pass there.
   const hookDeadline = HOOK_SIDE_DEADLINE_MS[m.type];
-  const slowTimer = rt.io.setTimeout(() => {
-    if (rec.rt === rt) noteDepTimeout(rec, rt, m.type, hookDeadline);
-  }, hookDeadline);
+  let slowTimer: unknown;
   try {
+    slowTimer = rt.io.setTimeout(() => {
+      if (rec.rt === rt) noteDepTimeout(rec, rt, m.type, hookDeadline);
+    }, hookDeadline);
     switch (m.type) {
       case "readFlag":
         reply = { v: CHANNEL_PROTOCOL_VERSION, type: "readFlag.res", id, flag: await withinDepDeadline(rt, rt.deps.readFlag()) };
@@ -1045,7 +1047,7 @@ async function answer(rec: ChainRecord, rt: ChainRuntime, m: HookRequest): Promi
     const code = (err as { code?: unknown } | null)?.code;
     reply = { v: CHANNEL_PROTOCOL_VERSION, type: "error.res", id, ...(typeof code === "string" && ERROR_CODE.test(code) ? { code } : {}) };
   } finally {
-    rt.io.clearTimeout(slowTimer);
+    if (slowTimer !== undefined) rt.io.clearTimeout(slowTimer);
     rt.inFlightRequests = Math.max(0, rt.inFlightRequests - 1);
   }
   if (rec.rt !== rt) return; // disposed while the dispatcher-side call ran

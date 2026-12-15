@@ -209,8 +209,9 @@ function startUpstream(gitRoot: string, fixture: string): Promise<http2.Http2Sec
           return;
         }
         if (req.url.includes("/b3-force-reset/")) {
-          if (res.stream) res.stream.close(http2.constants.NGHTTP2_INTERNAL_ERROR);
-          else req.socket.destroy();
+          if (res.stream) {
+            if (!res.stream.closed && !res.stream.destroyed) res.stream.close(http2.constants.NGHTTP2_INTERNAL_ERROR);
+          } else req.socket.destroy();
           return;
         }
         if (host === "github.com" && /^\/o\/r(\.git)?\//.test(req.url)) return gitBackend(req, res, body, gitRoot, fixture);
@@ -682,8 +683,11 @@ ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
   const badHosts = childLines
     .map((o) => o.host)
     .filter((h) => h !== undefined && h !== "other" && !(GITHUB_INJECT_HOSTS as readonly string[]).includes(String(h)));
-  const needles = [pathSentinel, querySentinel, c.decoy, c.standIn];
-  const leakedCount = rawLines.filter((l) => needles.some((n) => l.includes(n))).length;
+  const needles = [pathSentinel, querySentinel, c.decoy, c.standIn].map((n) => n.toLowerCase());
+  const leakedCount = rawLines.filter((l) => {
+    const lower = l.toLowerCase();
+    return needles.some((n) => lower.includes(n));
+  }).length;
 
   const observed = {
     allowlistedStatus,
@@ -700,13 +704,14 @@ ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
     allowlistedStatus === 200 &&
     refusedStatus !== 200 &&
     err502Status === 502 &&
+    errResetStatus !== 200 &&
     childLines.length >= 1 &&
     badKeys.length === 0 &&
     badHosts.length === 0 &&
     leakedCount === 0;
   return {
     verdict: verdict(ok),
-    expected: { allowlistedStatus: 200, refusedStatus: "not 200", err502Status: 502, childLineCount: ">= 1", badKeys: [], badHosts: [], leakedCount: 0 },
+    expected: { allowlistedStatus: 200, refusedStatus: "not 200", err502Status: 502, errResetStatus: "not 200", childLineCount: ">= 1", badKeys: [], badHosts: [], leakedCount: 0 },
     observed,
   };
 };

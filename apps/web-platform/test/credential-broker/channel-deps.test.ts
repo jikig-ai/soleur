@@ -48,6 +48,7 @@ const CONV = id(3);
 const USER = id(4);
 const FOREIGN_CONV = id(99);
 const FOREIGN_WS = id(98);
+const FOREIGN_USER = id(97);
 const APPROVAL_ID = id(10);
 const OTHER_APPROVAL_ID = id(11);
 const HASH = "a".repeat(64);
@@ -88,6 +89,7 @@ const OFF_ALLOWLIST_REQ = {
 
 function makeHarness(overrides: {
   allowedRepositories?: readonly string[];
+  serviceClient?: () => ApprovalRpcClient;
   rpc?: (fn: string, args?: Record<string, unknown>) => Promise<RpcResult>;
   readFlag?: (workspaceId: string) => Promise<{ on: true } | { on: false; subreason: "off" | "read-failed" | "fell-back" | "no-workspace" }>;
   readWebAccess?: (userId: string, workspaceId: string) => Promise<boolean>;
@@ -113,7 +115,7 @@ function makeHarness(overrides: {
     },
     readFlag: overrides.readFlag ?? (async () => ({ on: true as const })),
     readWebAccess: overrides.readWebAccess ?? (async () => true),
-    serviceClient: () => rpcClient,
+    serviceClient: overrides.serviceClient ?? (() => rpcClient),
     actionHashKey: () => KEY,
     viewerRole: overrides.viewerRole ?? (async () => "owner" as const),
     notifyRequested,
@@ -138,8 +140,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("CLO L28(b): listLive binds to conversationId, workspaceId, and CREDENTIAL_VEND_TOOL only", () => {
-  it("filters out non-vend tools, foreign conversations, and foreign workspaces, and projects via projectLiveApproval", async () => {
+describe("CLO B-7/L28(b): listLive binds to conversationId, workspaceId, requesterUserId, and CREDENTIAL_VEND_TOOL only", () => {
+  it("filters out non-vend tools, foreign conversations, foreign workspaces, and foreign requested_by_user_id, and projects via projectLiveApproval", async () => {
     const makeRow = (over: Record<string, unknown>) => ({
       approval: {
         id: APPROVAL_ID,
@@ -171,6 +173,7 @@ describe("CLO L28(b): listLive binds to conversationId, workspaceId, and CREDENT
           makeRow({ id: OTHER_APPROVAL_ID, tool_name: "mcp__soleur_platform__github_push_branch" }),
           makeRow({ id: id(12), conversation_id: FOREIGN_CONV }),
           makeRow({ id: id(13), workspace_id: FOREIGN_WS }),
+          makeRow({ id: id(14), requested_by_user_id: FOREIGN_USER }),
         ],
         error: null,
       }),
@@ -330,7 +333,7 @@ describe("S-F4 / CLO L31(b) / CPO P-3c-2: createVend allowlist, single-object ca
     expect(notifyRequested).not.toHaveBeenCalled();
   });
 
-  it("reports channel-dep-failed on non-timeout createVend approval-unavailable, and skips timeout", async () => {
+  it("reports channel-dep-failed on createVend approval-unavailable including create-timeout", async () => {
     const { deps } = makeHarness({
       rpc: async () => ({ data: null, error: { message: "pg dead", code: "57P03" } }),
     });
@@ -349,7 +352,55 @@ describe("S-F4 / CLO L31(b) / CPO P-3c-2: createVend allowlist, single-object ca
     const p = h2.deps.createVend(REST_REQ);
     await vi.advanceTimersByTimeAsync(VEND_CREATE_DEADLINE_MS);
     await expect(p).resolves.toEqual({ ok: false, reason: "approval-unavailable", subreason: "create-timeout" });
-    expect(obs.mirrored).toEqual([]);
+    expect(CHANNEL_DEP_FAILURE_CODES).toContain("create-timeout");
+    expect(obs.mirrored).toHaveLength(1);
+    expect(obs.mirrored[0][1]).toMatchObject({
+      op: "channel-dep-failed",
+      tags: { request: "createVend", code: "create-timeout" },
+    });
+  });
+
+  it("catches rpc() client-factory throw in consume and createVend, reporting channel-dep-failed and returning fail-closed shapes", async () => {
+    const hConsume = makeHarness({
+      serviceClient: () => {
+        throw new Error("missing service client env secret");
+      },
+    });
+    await expect(hConsume.deps.consume(APPROVAL_ID, HASH)).resolves.toEqual({
+      consumed: false,
+      reason: "rpc_error",
+    });
+    expect(hConsume.sent).toEqual([]);
+    expect(obs.mirrored).toHaveLength(1);
+    expect(obs.mirrored[0][1]).toMatchObject({
+      feature: "egress-chain",
+      op: "channel-dep-failed",
+      tags: { request: "consume", code: "unexpected" },
+      extra: { conversationId: CONV },
+    });
+    expect(JSON.stringify(obs.mirrored)).not.toContain("missing service client env secret");
+
+    obs.mirrored.length = 0;
+    __resetMirrorDebounceForTests();
+    const hCreate = makeHarness({
+      serviceClient: () => {
+        throw new Error("missing service client env secret");
+      },
+    });
+    await expect(hCreate.deps.createVend(REST_REQ)).resolves.toEqual({
+      ok: false,
+      reason: "approval-unavailable",
+      subreason: "rpc_error",
+    });
+    expect(hCreate.sent).toEqual([]);
+    expect(obs.mirrored).toHaveLength(1);
+    expect(obs.mirrored[0][1]).toMatchObject({
+      feature: "egress-chain",
+      op: "channel-dep-failed",
+      tags: { request: "createVend", code: "unexpected" },
+      extra: { conversationId: CONV },
+    });
+    expect(JSON.stringify(obs.mirrored)).not.toContain("missing service client env secret");
   });
 
   it("consume validates UUID + 64-hex hash, emits approval_status consumed on success, and reports rpc_error", async () => {

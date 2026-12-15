@@ -15,6 +15,35 @@ BEGIN;
 
 SET LOCAL lock_timeout = '5s';
 
+-- 1. Fast unlocked pre-check across all 3 tables: fail immediately on non-empty stores without touching workspace_members.
+DO $$
+DECLARE
+  v_workspaces bigint := 0;
+  v_personnel bigint := 0;
+  v_notices bigint := 0;
+BEGIN
+  IF to_regclass('public.credential_broker_b1_workspaces') IS NOT NULL THEN
+    SELECT count(*) INTO v_workspaces FROM public.credential_broker_b1_workspaces;
+  END IF;
+  IF to_regclass('public.credential_broker_b1_personnel') IS NOT NULL THEN
+    SELECT count(*) INTO v_personnel FROM public.credential_broker_b1_personnel;
+  END IF;
+  IF to_regclass('public.credential_broker_b11_notices') IS NOT NULL THEN
+    SELECT count(*) INTO v_notices FROM public.credential_broker_b11_notices;
+  END IF;
+
+  IF v_workspaces > 0 OR v_personnel > 0 OR v_notices > 0 THEN
+    RAISE EXCEPTION '202 down refused: non-empty B-1/B-11 store(s) (workspaces=%, personnel=%, notices=%); broker rollback is FLAG_CREDENTIAL_BROKER=0, not this down',
+      v_workspaces, v_personnel, v_notices;
+  END IF;
+END $$;
+
+-- 2. Drop workspace_members trigger BEFORE locking B-1/B-11 tables to avoid AB-BA deadlock with concurrent
+--    workspace_members DML (which locks workspace_members then B-11 notices). Inside BEGIN ... COMMIT so any
+--    refusal in step 3 rolls this trigger drop back atomically.
+DROP TRIGGER IF EXISTS credential_broker_b11_sync_membership ON public.workspace_members;
+
+-- 3. Lock all 3 tables in ACCESS EXCLUSIVE MODE and re-count in case a row arrived in the window before step 2.
 DO $$
 DECLARE
   v_workspaces bigint := 0;
@@ -48,8 +77,6 @@ BEGIN
     END IF;
   END IF;
 END $$;
-
-DROP TRIGGER IF EXISTS credential_broker_b11_sync_membership ON public.workspace_members;
 
 DROP FUNCTION IF EXISTS public.purge_credential_broker_b11_notices();
 DROP FUNCTION IF EXISTS public.erase_credential_broker_b1_b11_user(uuid);

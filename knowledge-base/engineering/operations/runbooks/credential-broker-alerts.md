@@ -213,11 +213,12 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   (CTO fix-round R2, fix-round-2 R2). Only `mirror:1` is an outage. `flagsmith_configured: false` means the process has no
   Flagsmith client, so every read falls back.
 - **`channel-dep-failed`** (tags `request` and `code` from closed sets; fingerprint
-  `["egress-chain-channel-dep-failed", <request>, <code>]`; `extra.conversationId`). A non-timeout failure inside one of
-  the dispatcher-side socketpair channel dependencies (`readFlag`, `readWebAccess`, `listLive`, `consume`, `createVend`),
-  debounced per `(conversationId, request)` (`MIRROR_DEBOUNCE_MS`). Timeouts are not reported here: `egress-chain.ts`
-  logs `op:channel-dep-timeout` at warn level (visible in Better Stack) and counts repeats in `dep_timeouts` on the chain
-  end line. Concurrent hook requests beyond `MAX_CHANNEL_IN_FLIGHT_REQUESTS` (64) are rejected immediately with
+  `["egress-chain-channel-dep-failed", <request>, <code>]`; `extra.conversationId`). A failure inside one of the
+  dispatcher-side socketpair channel dependencies (`readFlag`, `readWebAccess`, `listLive`, `consume`, `createVend`),
+  debounced per `(conversationId, request)` (`MIRROR_DEBOUNCE_MS`). `createVend` RPC timeouts (`create-timeout`) also
+  report here (`code: "create-timeout"`); other dep timeouts are not reported here because `egress-chain.ts` logs
+  `op:channel-dep-timeout` at warn level (visible in Better Stack) and counts repeats in `dep_timeouts` on the chain end
+  line. Concurrent hook requests beyond `MAX_CHANNEL_IN_FLIGHT_REQUESTS` (64) are rejected immediately with
   `too_many_requests`, logged once per chain at warn level as `op:channel-in-flight-cap` in Better Stack, and counted in
   `in_flight_cap_hits` on the chain end line.
 - **`hook-fault`** (tag `fault_op`, one of `handler-catch`, `uncaught`, `reply-guard`, `header-strip-empty`,
@@ -225,7 +226,7 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   It carries no message and no stack by design. Each chain reports a fault op at most once per 5 minutes; the rest are
   counted in `hook_faults_suppressed` on the chain's end line (`SOLEUR_EGRESS_CHAIN_DEAD`, `token-expiry` or
   `chain-ended`). Those end lines are warn level, so they reach Better Stack, whenever `hook_faults_suppressed` or
-  `dep_timeouts` is non-empty; a flood is visible there. Read the session's child lines in Better Stack around the event. The hook's `injector-spawn` and
+  `dep_timeouts` is non-empty, or `in_flight_cap_hits` is non-zero; a flood is visible there. Read the session's child lines in Better Stack around the event. The hook's `injector-spawn` and
   `injector-exit` faults are not `hook-fault` events: they end the chain as the `injector-exit` stage above.
 - **`revoke-installation-token`** (`feature:github-app`). The token could not be revoked at dispose or reap. It expires
   within one hour. (`token-revoke-failed` under `feature:egress-chain` fires only for a revoke that throws, which the
@@ -237,7 +238,8 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
 
 **Token expiry is not a fault.** A chain's installation token lasts one hour. The chain is disposed quietly 60 s before
 expiry (cause `token-expiry`), and that sends the agent its own notice, with no Sentry event and no alert. The line
-recording it is info level and does not reach Better Stack, unless it carries suppressed fault or dep-timeout counts.
+recording it is info level and does not reach Better Stack, unless it carries suppressed fault, dep-timeout, or
+`in_flight_cap_hits` counts.
 
 **Forwarder route events.** The forwarder's `sni-*` and `arm-refused` lines are logged at warn once per op per
 forwarder; later ones are counted, and teardown writes one warn `route-events-suppressed` line with the counts

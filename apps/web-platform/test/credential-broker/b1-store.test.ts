@@ -145,6 +145,14 @@ describe("readB1Admission (b1-store.ts)", () => {
     await expect(readB1Admission(query(), client)).resolves.toEqual({ admit: false, condition: "store-unreadable" });
   });
 
+  it.each([null, undefined, "oops", 42, []])(
+    "maps malformed non-object RPC response %j to store-unreadable without throwing",
+    async (rawRes) => {
+      const { client } = makeClient(async () => rawRes as unknown as RpcResult);
+      await expect(readB1Admission(query(), client)).resolves.toEqual({ admit: false, condition: "store-unreadable" });
+    },
+  );
+
   it("fails closed without RPC when workspaceId or requesterUserId is not a UUID", async () => {
     const { client, calls } = makeClient(async () => ({ data: { admit: true }, error: null }));
     await expect(readB1Admission(query({ workspaceId: "" }), client)).resolves.toEqual({ admit: false, condition: "workspace-not-listed" });

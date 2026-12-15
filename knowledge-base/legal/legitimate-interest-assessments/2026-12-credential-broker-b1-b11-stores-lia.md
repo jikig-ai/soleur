@@ -62,6 +62,7 @@ We evaluated less intrusive alternatives and rejected each where it failed to ac
 5. **Alternative E — Retaining B-11 notice records indefinitely or blocking Art. 17 erasure.** **Rejected:** indefinite retention violates Art. 5(1)(e), and `Code du travail` art. L.1471-1 is a 2-year civil prescription period rather than a statutory retention mandate under Art. 17(3)(b). Pairing an automated daily `pg_cron` 2-year post-membership purge (`purge_credential_broker_b11_notices`, handling member departure, workspace de-listing, and rejoin cleanly) with immediate erasure on account deletion (`account-delete.ts` step `5.17` + `ON DELETE CASCADE`) satisfies both Art. 5(1)(e) and AC-L10.
 
 **Data minimisation achieved:**
+
 - `credential_broker_b1_personnel`: `user_id` + `added_at` only (zero name, email, IP, or job title).
 - `credential_broker_b11_notices`: `user_id` + `workspace_id` + `notice_version` token + `recorded_at` + `member_left_at` only (zero notice prose, zero IP, zero user agent).
 - Zero DB reads occur when `credential-broker` flag or workspace web access is off (Gate A-1).
@@ -75,24 +76,29 @@ We evaluated less intrusive alternatives and rejected each where it failed to ac
 Assessed per WP29 Opinion 06/2014 §III.3 and EDPB Guidelines 1/2024:
 
 ### (i) Nature of the Interests
+
 - **Controller interest:** Preventing accidental TLS interception of non-Jikigai customer traffic (a severe regulatory and trust incident) and proving compliance with GDPR Art. 13 and `Code du travail` art. L.1222-4. This interest also directly protects external customers and third parties.
 - **Data subject interest:** Jikigai personnel have an interest in privacy at work, freedom from covert monitoring or employer surveillance, transparency about internal tooling, and control over personal data upon leaving or deleting an account.
 
 ### (ii) Nature of the Data and Data Subjects
+
 - **Data subjects:** Strictly Jikigai personnel authorised for State-B internal testing (small, closed internal group; zero external customers, zero minors).
 - **Imbalance (WP248 criterion 7):** Because the data subjects are Jikigai personnel, an employer–staff power imbalance exists. This LIA explicitly accounts for that imbalance rather than minimising it: it is mitigated by prior written notice (`b11-v1`), an explicit non-monitoring/non-evaluation covenant, zero disciplinary use, and a consequence-free Art. 21 objection route (refusing the broker does not affect employment or normal workspace use).
 - **Data sensitivity:** Low. Pseudonymous UUIDs, timestamps, and a static version string (`b11-v1`). Zero Art. 9 special-category data, zero Art. 10 data, zero free-text fields, zero credentials, zero content.
 
 ### (iii) Reasonable Expectations
+
 - Jikigai personnel participating in internal dogfooding of an egress credential broker reasonably expect Jikigai to maintain an internal allowlist restricting who is enrolled and a record confirming they received the required written notice before testing begins.
 - Any expectation gap is closed before the first session by delivering `knowledge-base/legal/notices/credential-broker-b11-internal-notice.md` (`b11-v1`), which sets out full Art. 13 information for both stores, and by surfacing both tables in the member's self-serve Art. 15 export.
 
 ### (iv) Impact on Data Subjects
+
 - **Minimal.** Neither store records behaviour, traffic content, productivity, or choices. The only effect of the records is a binary technical gate determining whether an agent session in a Jikigai-owned workspace starts the credential broker or falls back to refusing the injector.
 - No automated decision-making or profiling under Art. 22 occurs.
 - No adverse employment or disciplinary consequence attaches to being unlisted, declining notice, or exercising Art. 21 objection / Art. 17 erasure.
 
 ### (v) Safeguards (Art. 25 & Art. 32)
+
 - **Strict access isolation:** RLS enabled (never `FORCE`), zero policies, `REVOKE ALL` from `PUBLIC`, `anon`, `authenticated`, and `service_role`; `SELECT`-only granted to `service_role` on `credential_broker_b1_personnel` and `credential_broker_b11_notices` exclusively for self-serve Art. 15 DSAR export; zero table grants even for `service_role` on `credential_broker_b1_workspaces`.
 - **RPC-only mutations and admission:** All writes and admission reads execute through `SECURITY DEFINER SET search_path = public, pg_temp` functions granted to `service_role` only, each rejecting any JWT caller (`IF auth.uid() IS NOT NULL THEN RAISE EXCEPTION ... USING ERRCODE = '42501'`).
 - **Fail-closed atomic admission & anti-stub guard:** `check_credential_broker_b1_admission` requires `>= 1` workspace member, requester membership, every member in `b1_personnel`, every member holding current `B11_NOTICE_VERSION` with `member_left_at IS NULL`, and every session repo in `allowed_repositories`. Guard 12 (`b1-seam.test.ts` AST + full-tree scan) proves no CI pass-stub is reachable from production.
@@ -102,6 +108,7 @@ Assessed per WP29 Opinion 06/2014 §III.3 and EDPB Guidelines 1/2024:
 - **Dark at merge:** `FLAG_CREDENTIAL_BROKER=0` in dev and prd, zero Flagsmith overrides, zero seed rows, and 0 DB reads while flag or web access is off.
 
 ### Conclusion
+
 **Balancing outcome (draft, provisional — CLO agent v1 position, pending external counsel review):** Jikigai's legitimate interest in confining internal-test TLS interception to authorised Jikigai personnel and proving prior written notice clearly outweighs the minimal impact on Jikigai personnel data subjects, given the strict minimisation, non-monitoring covenant, technical access isolation, automated 2-year retention ceiling, self-serve Art. 15 visibility, immediate Art. 17 erasure, and consequence-free Art. 21 objection right. **This outcome applies exclusively to State-B Jikigai personnel and does not cover any external customer or non-Jikigai user.**
 
 ---

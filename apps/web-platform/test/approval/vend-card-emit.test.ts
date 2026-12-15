@@ -15,10 +15,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const ops = vi.hoisted(() => ({
   reports: [] as Array<[string, unknown, unknown]>,
   markers: [] as Array<[string, Record<string, unknown>]>,
+  throwOnMarker: false,
 }));
 vi.mock("@/server/approval/ops", () => ({
   reportApprovalOp: (key: string, err: unknown, ctx: unknown) => ops.reports.push([key, err, ctx]),
-  logApprovalMarker: (marker: string, fields: Record<string, unknown>) => ops.markers.push([marker, fields]),
+  logApprovalMarker: (marker: string, fields: Record<string, unknown>) => {
+    if (ops.throwOnMarker) throw new Error("logger broken");
+    ops.markers.push([marker, fields]);
+  },
 }));
 
 import { REQUESTER_SELF } from "@/lib/approval-copy";
@@ -81,6 +85,7 @@ function makeArgs(over: Partial<EmitVendApprovalCardArgs> = {}) {
 beforeEach(() => {
   ops.reports.length = 0;
   ops.markers.length = 0;
+  ops.throwOnMarker = false;
 });
 
 afterEach(() => {
@@ -193,6 +198,47 @@ describe("emitVendApprovalCardAndNotify (CPO P-3c-2)", () => {
     expect(ops.reports).toHaveLength(1);
     expect(ops.reports[0][0]).toBe("notifyFailed");
     expect(ops.reports[0][2]).toMatchObject({ extra: { channel: "onRequested", cause: "timeout" } });
+  });
+
+  it("bounds viewerRole() by viewerRoleDeadlineMs, falls back to 'member', and still delivers WS card and push", async () => {
+    vi.useFakeTimers();
+    let rejectLate!: (err: Error) => void;
+    const { args, sent, notifyRequested } = makeArgs({
+      viewerRole: vi.fn(
+        () =>
+          new Promise<"owner" | "member">((_resolve, reject) => {
+            rejectLate = reject;
+          }),
+      ),
+      viewerRoleDeadlineMs: 250,
+    });
+
+    const p = emitVendApprovalCardAndNotify(args);
+    await vi.advanceTimersByTimeAsync(250);
+    await p;
+
+    // Late rejection after race settlement must be absorbed without unhandledRejection.
+    rejectLate(new Error("late db failure"));
+    await Promise.resolve();
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].payload).toMatchObject({
+      type: "approval_request",
+      viewerRole: "member",
+      agentWaiting: false,
+    });
+    expect(notifyRequested).toHaveBeenCalledTimes(1);
+    expect(ops.reports).toHaveLength(1);
+    expect(ops.reports[0][0]).toBe("viewerRoleFailed");
+    expect(ops.reports[0][2]).toMatchObject({ extra: { cause: "timeout" } });
+  });
+
+  it("never throws when logApprovalMarker throws, and still delivers WS card and push", async () => {
+    ops.throwOnMarker = true;
+    const { args, sent, notifyRequested } = makeArgs();
+    await expect(emitVendApprovalCardAndNotify(args)).resolves.toBeUndefined();
+    expect(sent).toHaveLength(1);
+    expect(notifyRequested).toHaveBeenCalledTimes(1);
   });
 
   it("catches sendToClient throws and reports notifyFailed without throwing", async () => {

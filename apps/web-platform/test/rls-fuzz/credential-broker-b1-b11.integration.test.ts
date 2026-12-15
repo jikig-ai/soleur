@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type postgres from "postgres";
 import { attackAsAnon, connect, rolledBackRaw } from "./harness-fixture";
+import { rethrowIfTransient } from "./verdict";
 
 // Live-database integration & RLS-fuzz cases for migration 202_credential_broker_b1_b11_stores.sql
 // (#11637 PR-3c, PA-43, AC-C1, AC-L10). Covers deny-all RLS, service_role SELECT-only DSAR surface,
@@ -110,7 +111,7 @@ const DOWN_202 = readFileSync(
   resolve(__dirname, "../../supabase/migrations/202_credential_broker_b1_b11_stores.down.sql"),
   "utf8",
 );
-const DOWN_202_GUARD = DOWN_202.match(/^DO \$\$[\s\S]*?^END \$\$;/m)?.[0] ?? "";
+const DOWN_202_GUARD = DOWN_202.match(/^DO \$\$[\s\S]*?LOCK TABLE[\s\S]*?^END \$\$;/m)?.[0] ?? "";
 
 describe.skipIf(!ENABLED)("credential_broker B-1 & B-11 stores (local, live database)", () => {
   beforeAll(async () => {
@@ -590,9 +591,10 @@ describe.skipIf(!ENABLED)("credential_broker B-1 & B-11 stores (local, live data
       await t`select public.record_credential_broker_b11_notice(${u.userId}::uuid, ${u.workspaceId}::uuid, 'b11-v1')`;
       await t`reset role`;
 
-      // Remove RESTRICT children that block auth.users deletion in test fixture (workspace_members/organizations).
-      await t`delete from public.workspace_members where user_id = ${u.userId}`;
-      await t`delete from public.organizations where owner_user_id = ${u.userId}`;
+      // Run the saga cleanup RPCs (without erase_credential_broker_b1_b11_user) so FK ON DELETE CASCADE is genuinely tested.
+      await t`select public.anonymise_workspace_members(${u.userId}::uuid)`;
+      await t`select public.anonymise_organization_membership(${u.userId}::uuid)`;
+      await t`select public.anonymise_workspace_member_actions(${u.userId}::uuid)`;
       await t`delete from public.users where id = ${u.userId}`;
 
       const [left] = await t<{ p: number; n: number }[]>`select
@@ -609,7 +611,10 @@ describe.skipIf(!ENABLED)("credential_broker B-1 & B-11 stores (local, live data
       await t`savepoint g202`;
       const err = await t.unsafe(DOWN_202_GUARD).then(
         () => null,
-        (e: { message?: string }) => String(e.message),
+        (e: { message?: string }) => {
+          rethrowIfTransient(e);
+          return String(e.message);
+        },
       );
       await t`rollback to savepoint g202`;
       return err;
