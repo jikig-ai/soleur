@@ -4,7 +4,7 @@ Linked from [review/SKILL.md](../SKILL.md). Used by `soleur:engineering:review:s
 
 ## 1. At-Rest & In-Transit Evidence Verification (ADR-140)
 
-For every new or modified persistent store (block volume, object bucket, database table, queue, cache, backup target) or cross-component connection in the diff, require `security-sentinel` to verify:
+For every new or modified persistent store (block volume, object bucket, database table, queue, cache, backup target) or cross-component connection in the diff, require `soleur:engineering:review:security-sentinel` to verify:
 
 1. **Concrete at-rest mechanism & evidence chain:** For disk encryption (e.g., LUKS), trace the actual device-binding chain (volume + attachment + mapper) — never infer encryption from resource name similarity. For app-layer envelopes, verify the concrete cipher + key size resolves in application code.
 2. **Certificate verification provably ON:** Check the connecting code's verify flag explicitly; flag `sslmode=require` (encrypts without verifying), `rejectUnauthorized: false`, `InsecureSkipVerify: true`, `verify=False`, and `curl -k` unless backed by an unexpired exception with a `tracking_issue`.
