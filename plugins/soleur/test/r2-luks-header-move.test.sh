@@ -29,7 +29,7 @@ assert_fixture_dir() {
     "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
     */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
     /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
-    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
     /*) : ;;
     *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
   esac
@@ -72,6 +72,7 @@ assert_lack() {
 }
 
 # --- Instrument self-test (AP-023) ---------------------------------------------------------------
+# shellcheck disable=SC2030,SC2031
 (
   PASS=0; FAIL=0
   assert_eq "a" "a" "self-test pass"
@@ -92,8 +93,6 @@ readonly SEC_OLD_W1="f1703333bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 
 readonly KID_SOL_WEB="f1704444aaaaaaaaaaaaaaaaaaaaaaaa"
 readonly SEC_SOL_WEB="f1704444bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-readonly KID_LEG_WEB="f1705555aaaaaaaaaaaaaaaaaaaaaaaa"
-readonly SEC_LEG_WEB="f1705555bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 readonly KID_OLD_WEB="f1706666aaaaaaaaaaaaaaaaaaaaaaaa"
 readonly SEC_OLD_WEB="f1706666bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
@@ -838,7 +837,7 @@ for cmd in $p5_cmds; do
 done
 assert_eq "" "$missing_cmds" "LH29: every P5 runbook subcommand exists in scripts/r2-luks-header-move.sh"
 for cmd in key-prefixes inventory copy verify boundary-check probe-legacy probe-scope restore-proof overwrite-doppler delete-destination; do
-  if printf '%s\n' "$p5_cmds" | grep -Fxq "$cmd" && grep -Eq "(^|[[:space:]|])${cmd}([[:space:]|)])" "$SUT"; then
+  if grep -Fxq "$cmd" <<<"$p5_cmds" && grep -Eq "(^|[[:space:]|])${cmd}([[:space:]|)])" "$SUT"; then
     pass
   else
     fail "LH29: mode $cmd missing from ## P5: runbook or SUT"
@@ -846,6 +845,7 @@ for cmd in key-prefixes inventory copy verify boundary-check probe-legacy probe-
 done
 
 # --- Anti-vacuity floor (AP-023: column-0 if, printf >&2, exit 1) --------------------------------
+# shellcheck disable=SC2031
 lh_ran=$((PASS + FAIL))
 LH_FLOOR=88
 if ((lh_ran < LH_FLOOR)); then
@@ -853,7 +853,9 @@ if ((lh_ran < LH_FLOOR)); then
   exit 1
 fi
 
+# shellcheck disable=SC2031
 printf 'Results: %d passed, %d failed (total %d)\n' "$PASS" "$FAIL" "$lh_ran"
+# shellcheck disable=SC2031
 if ((FAIL > 0)); then
   exit 1
 fi

@@ -142,7 +142,9 @@ while (($#)); do
         --side) [[ "$val" == legacy || "$val" == soleur ]] || usage_error; A_SIDE="$val" ;;
         --expect) [[ "$val" == open || "$val" == refused ]] || usage_error; A_EXPECT="$val" ;;
         --poll)
-          [[ "$val" =~ ^[1-9][0-9]{0,2}$ ]] && ((10#$val <= POLL_CAP_MAX)) || usage_error
+          if ! [[ "$val" =~ ^[1-9][0-9]{0,2}$ ]] || ! ((10#$val <= POLL_CAP_MAX)); then
+            usage_error
+          fi
           A_POLL="$val" ;;
         --expect-key-prefix) [[ "$val" =~ $PREFIX_RE ]] || usage_error; A_EXPECT_PREFIX="$val" ;;
         --reject-key-prefix) [[ "$val" =~ $PREFIX_RE ]] || usage_error; A_REJECT_PREFIX="$val" ;;
@@ -153,12 +155,10 @@ while (($#)); do
   esac
 done
 
-# --- Bucket resolution ----------------------------------------------------------------------------
-BUCKET="" SIBLING_BUCKET=""
+# --- Bucket class validation ----------------------------------------------------------------------
 resolve_bucket() {
   case "$A_CLASS" in
-    web1) BUCKET="$WEB1_BUCKET"; SIBLING_BUCKET="$WEB_BUCKET" ;;
-    web)  BUCKET="$WEB_BUCKET";  SIBLING_BUCKET="$WEB1_BUCKET" ;;
+    web1|web) : ;;
     *) usage_error ;;
   esac
 }
@@ -170,7 +170,6 @@ T_SHA256SUM="/usr/bin/sha256sum"
 T_MD5SUM="/usr/bin/md5sum"
 T_JQ="/usr/bin/jq"
 T_DOPPLER=""
-T_BASE64="/usr/bin/base64"
 T_STAT="/usr/bin/stat"
 T_TRUNCATE="/usr/bin/truncate"
 T_FINDMNT="/usr/bin/findmnt"
@@ -822,6 +821,7 @@ overwrite_one_config() {
   # Activity log check using #14209-safe project+config-delimited regex (prevents _web prefix collision)
   local act_json act_ts
   act_json="$("$T_DOPPLER" activity -p soleur --json 2>/dev/null || true)"
+  # shellcheck disable=SC2016
   act_ts="$(printf '%s' "$act_json" | "$T_JQ" -r --arg cfg "$cfg" '
     [.[] | select(((.project // .enclave_project // "") == "soleur")
       and ((.text // "") | test("secrets in " + $cfg + " of soleur project ")))]
