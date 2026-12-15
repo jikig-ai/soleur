@@ -5634,6 +5634,9 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   ".github/workflows/reusable-release.yml"
   "apps/cla-evidence/freetsa/cacert.pem"
   "apps/cla-evidence/freetsa/tsa.crt"
+  "apps/factory-orchestrator/worker/scripts/live-staging-smoke.ts"
+  "apps/factory-orchestrator/worker/src/dispatch-sink.ts"
+  "apps/factory-orchestrator/worker/src/workflow.ts"
   "apps/keyward/bin/keyward-admin.ts"
   "apps/keyward/host/internal/wire/roots.go"  # cited by the ledger row git-data host -> keyward (#13890)
   "apps/keyward/host/internal/wire/transport.go"  # same row

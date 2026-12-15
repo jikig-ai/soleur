@@ -131,7 +131,7 @@
     "defends_against": "Cloudflare-managed at-rest encryption of stored pre-redacted factory artifacts against physical-media compromise in Cloudflare EU infrastructure",
     "does_not_defend": "a leaked R2/Workers API token, an application-layer read via the bound Worker, or Cloudflare US corporate importer Chapter V posture (pre-Gate-3 L1a verification tracked on #14053); provider-managed keys are not customer-held keys",
     "disclosed_as": "not-publicly-claimed",
-    "live_verification": "unavailable:provider-managed at-rest; staging root not yet live-applied (gated on operator per-command go-ahead, Ref #14038/#14053); SOC 2 Type II report is NDA-gated",
+    "live_verification": "unavailable:provider-managed at-rest encryption; SOC 2 Type II report is NDA-gated",
     "symmetric_key_bits": 256,
     "pqc_status": "symmetric-256-grover-safe"
    }
@@ -147,7 +147,7 @@
     "defends_against": "physical-media compromise of retired or seized Cloudflare disks holding Durable Object SQLite storage",
     "does_not_defend": "a compromised Worker deployment or Cloudflare API token with Workers Scripts Write, or Cloudflare itself as operator of the edge runtime",
     "disclosed_as": "not-publicly-claimed",
-    "live_verification": "unavailable:Cloudflare exposes no at-rest attestation API for Durable Object storage; staging root not yet live-applied (Ref #14038/#14053)",
+    "live_verification": "unavailable:Cloudflare exposes no at-rest attestation API for Durable Object storage",
     "symmetric_key_bits": 256,
     "pqc_status": "symmetric-256-grover-safe"
    }
@@ -1101,6 +1101,25 @@
      "expires_on": "2027-03-06"
     }
    }
+  },
+  {
+   "connection": "factory-orchestrator / staging-smoke -> dispatch-staging.soleur.ai",
+   "enforced_at": "apps/factory-orchestrator/infra/dispatch-sink.tf (cloudflare_workers_custom_domain + workers.dev disabled); apps/factory-orchestrator/infra/access.tf (non_identity service-token Access policy); apps/web-platform/infra/cloudflare-settings.tf (soleur.ai min_tls_version=1.2, tls_1_3=on, zero_rtt=off); apps/factory-orchestrator/worker/src/workflow.ts (dispatchStageOverTunnel); apps/factory-orchestrator/worker/src/dispatch-sink.ts (verifyAccessJwtAssertion + verifyCanonicalHmacHeader); apps/factory-orchestrator/worker/scripts/live-staging-smoke.ts (assertStagingSmokeSafe)",
+   "in_transit": {
+    "tls": "HTTPS / TLS 1.2+ at Cloudflare edge on soleur.ai (tls_1_3=on, zero_rtt=off) with Cloudflare Access service token and 9-field directional HMAC-SHA256",
+    "cert_verification": "on",
+    "does_not_defend": "Cloudflare edge TLS termination, a leaked FACTORY_STAGING_ACCESS_CLIENT_SECRET + FACTORY_DISPATCH_HMAC_SECRET pair, classical TLS 1.2 fallback on soleur.ai, or cross-isolate nonce replay within the 300s skew window on the stateless Gate 2 staging sink",
+    "disclosed_as": "not-publicly-claimed",
+    "min_tls_version": "1.2",
+    "pqc_kex": "classical-exception",
+    "pqc_evidence": "soleur.ai zone pins min_tls_version=1.2 with tls_1_3=on (apps/web-platform/infra/cloudflare-settings.tf); Bun/workerd clients negotiate TLS 1.3 X25519MLKEM768 by default, awaiting live staging probe after custom domain apply (#14038)",
+    "pqc_exception": {
+     "justification": "Staging dispatch-staging.soleur.ai inherits soleur.ai zone min_tls_version=1.2 for Gate 2 synthetic smoke (zero customer data) and is retired when the Gate 3 Hetzner runner tunnel lands (#14038).",
+     "tracking_issue": "#14038",
+     "reevaluate_when": "Gate 2 staging dispatch sink is retired at Gate 3 or soleur.ai zone min_tls_version is raised to 1.3 and live X25519MLKEM768 is measured",
+     "expires_on": "2027-03-06"
+    }
+   }
   }
  ],
  "asymmetric_primitives": [
@@ -1725,6 +1744,15 @@
    "expected_kex_group": "X25519MLKEM768",
    "probe_status": "active",
    "notes": "Cloudflare Access Zot registry tunnel bridge edge (cf-tunnel-registry-bridge); live-measured X25519MLKEM768 on 2026-12-10 (#13770)."
+  },
+  {
+   "host": "dispatch-staging.soleur.ai",
+   "port": 443,
+   "protocol": "tls",
+   "expected_kex_group": "X25519MLKEM768",
+   "probe_status": "not-yet-deployed",
+   "tracking_issue": "#14038",
+   "notes": "ADR-344 Gate 2 isolated Cloudflare Access + Workers Custom Domain staging dispatch sink (apps/factory-orchestrator/infra/dispatch-sink.tf); flip to active or remove at Gate 3."
   }
  ]
 }
