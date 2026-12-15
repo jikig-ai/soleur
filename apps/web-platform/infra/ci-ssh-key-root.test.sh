@@ -29,10 +29,11 @@
 #   WF.endpoint-pin pins the bucket-post step's want_endpoint literal equal to main.tf's. The static rows are a
 #   pre-filter; the bucket-post step judges, refusing at run time any endpoint init really used but that literal.
 #
-# THE STEP BODIES ARE EXECUTED, NOT RE-DECLARED. The validate, extract, bucket-pre, bucket-post, tfvars, allowlist and
-# publish step bodies are extracted by step id (the extract step by its name, PyYAML) and run with PATH-stubbed terraform/doppler that serve synthesized
-# fixtures (cq-test-fixtures-synthesized-only: every value is a fabricated placeholder or an ED25519 key generated into
-# the scratch dir at test time). A stub exits 64 on any invocation it was not written for.
+# THE STEP BODIES ARE EXECUTED, NOT RE-DECLARED. The validate, extract, bucket-pre, bucket-post, teardown-preconditions,
+# tfvars, plan, allowlist, publish and verify-teardown step bodies are extracted by step id (the extract and plan steps
+# by name, PyYAML) and run with PATH-stubbed terraform/doppler/curl that serve synthesized fixtures
+# (cq-test-fixtures-synthesized-only: every value is a fabricated placeholder or an ED25519 key generated into the
+# scratch dir at test time). A stub exits 64 on any invocation it was not written for.
 #
 # MUTATION BATTERY (harness of git-data-root-key.test.sh). Every code row copies the file under test, applies one sed
 # edit, asserts it landed on exactly the expected deleted/added line counts, points an override (CSK_ROOT_DIR,
@@ -48,8 +49,10 @@
 #   G3.6 G3     fixture  ["no-op"] with change.importing                                    G3.fixture-importing
 #   G3.7 G3     fixture  ["no-op"] with a previous_address outside the set (moved)          G3.fixture-moved
 #   G3.8 G3     fixture  ["no-op"] with a previous_address INSIDE the set (moved)           G3.fixture-moved-within
+#   G3.9 G3     fixture  teardown all-no-op plan (0 deletes)                                G3.fixture-teardown-all-noop
+#   G3.10 G3    fixture  teardown create of doppler_secret.deploy_ssh_private_key           G3.fixture-teardown-create
 #   M1   G1     code     output in a NEW file extra.tf                                       ROOT.census
-#   M2   G1     code     prevent_destroy dropped from doppler_secret.ci_ssh_access_token_secret ROOT.prevent-destroy.<it>
+#   M2   G1     code     prevent_destroy = true added to doppler_secret.ci_ssh_access_token_secret ROOT.prevent-destroy.<it>
 #   M3   G1     code     bucket literal in the backend                                       ROOT.backend
 #   M4   G1     code     project = "soleur" on one doppler_secret                            ROOT.narrow-project
 #   M5   G1     code     tls_private_key.ci_ssh renamed ci_ssh_v2                            ROOT.address-set
@@ -82,6 +85,14 @@
 #   M32  G1     code     a second endpoints token inside a locals block (extra.tf)           ROOT.endpoint
 #   M33  G1     code     an extra -backend-config flag appended to terraform init            WF.env-refusal
 #   M34  G1     code     bucket-post's want_endpoint 32-hex label changed to all-zeros       WF.endpoint-pin
+#   M35  G1     code     TEARDOWN_PRECONDITIONS_OK check weakened in Terraform plan          WF.plan-teardown-no-precond
+#   M36  G1     code     MODE env wiring dropped from Terraform plan                         WF.plan-env
+#   M37  G1     code     TEARDOWN_PRECONDITIONS_OK env wiring dropped from allowlist         WF.allowlist-env
+#   M38  G1     code     if: gate dropped from teardown-preconditions                        WF.teardown-preconditions
+#   M39  G1     code     if: gate dropped from verify-teardown                               WF.verify-teardown-gate
+#   M40  G1     code     csk-tokens.* dropped from Shred sweep                               WF.shred
+#   M41  G1     code     -destroy flag added outside Terraform plan (inside publish)         WF.bans
+#   M42  G1     code     planned_values check dropped from verify-teardown                   WF.verify-teardown-plan-json
 #   H1   harn   code     fail() redefined as a no-op                                         [FATAL] instrument
 #   H2   harn   self     expect_red: pristine must NOT count, M8's mutant MUST, a wrong row id must NOT [FATAL] expect_red
 #   P1   must-PASS       the root's resources in one file, reversed, extra comments/whitespace (child green)
@@ -94,6 +105,9 @@ export TMPDIR="${TMPDIR:-/var/tmp}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${DIR}/../../.." && pwd)"
 SELF="${DIR}/$(basename "${BASH_SOURCE[0]}")"
+# Guard 5 (#7849): arm the git-location tripwire and import git_fixture_env before creating fixtures.
+# shellcheck source=plugins/soleur/test/lib/git-fixture-env.sh
+source "${ROOT}/plugins/soleur/test/lib/git-fixture-env.sh"
 
 CSK_DIR="${CSK_ROOT_DIR:-${DIR}/ci-ssh-key-root}"
 PARENT_LOCK="${DIR}/.terraform.lock.hcl"
@@ -145,6 +159,8 @@ assert_fixture_dir() {
 
 WORK="$(mktemp -d -t csk.XXXXXXXX)" || { printf '[FATAL] mktemp failed\n' >&2; exit 2; }
 trap 'rm -rf "$WORK"' EXIT
+assert_fixture_dir "$WORK"
+git_fixture_env "$WORK" || { printf '[FATAL] git_fixture_env refused %s\n' "$WORK" >&2; exit 2; }
 
 for f in "$WF" "$APPLY_WF" "$INFRA_VALIDATION_WF" "$PARENT_LOCK" "$TUNNEL_TF"; do
   cases=$((cases + 1))
@@ -813,10 +829,10 @@ print("PUB_STEP=%d" % (1 if len(pb) == 1 and str(steps[pb[0]].get("if", "")).str
                        and "continue-on-error" not in steps[pb[0]]
                        and steps[pb[0]].get("shell", "bash") == "bash" else 0))
 
-shred = [s for s in steps if str(s.get("if", "")).strip() == "always()" and "shred" in str(s.get("run", ""))
-         and "$RUNNER_TEMP/tfplan" in str(s.get("run", "")) and "$RUNNER_TEMP/jump-gate-bind" in str(s.get("run", ""))
-         and '"$RUNNER_TEMP"/csk-tokens.*' in str(s.get("run", ""))
-         and '"$RUNNER_TEMP"/csk-callers.*' in str(s.get("run", ""))]
+shred = [s for s in steps if str(s.get("if", "")).strip() == "always()" and "shred" in code_of(s.get("run", ""))
+         and "$RUNNER_TEMP/tfplan" in code_of(s.get("run", "")) and "$RUNNER_TEMP/jump-gate-bind" in code_of(s.get("run", ""))
+         and '"$RUNNER_TEMP"/csk-tokens.*' in code_of(s.get("run", ""))
+         and '"$RUNNER_TEMP"/csk-callers.*' in code_of(s.get("run", ""))]
 always_steps = [s for s in steps if "always()" in str(s.get("if", ""))]
 print("SHRED=%d|%d" % (len(shred), len(always_steps)))
 
@@ -902,7 +918,7 @@ fi
 cases=$((cases + 1))
 _want_bans="JUMP_GATE_CHDIR:0,TF_LOG:0,chdir:0,defaults:0,destroy_flag:0,replace_flag:0,run_inputs_interp:0,terraform_output:0,tf_state_cmds:0,upload-artifact:0"
 if [[ "$(fact "$WF_FACTS" BANS)" == "$_want_bans" ]]; then
-  pass "WF.bans: no upload-artifact, terraform output, TF_LOG, \${{ inputs. }} in a run, -replace, -destroy, -chdir, JUMP_GATE_CHDIR, defaults, or terraform state/import/destroy/taint/untaint/force-unlock"
+  pass "WF.bans: no upload-artifact, terraform output, TF_LOG, \${{ inputs. }} in a run, -replace, -destroy (outside Terraform plan), -chdir, JUMP_GATE_CHDIR, defaults, or terraform state/import/destroy/taint/untaint/force-unlock"
 else
   fail "WF.bans: a banned construct appears" "$(fact "$WF_FACTS" BANS)"
 fi
@@ -1344,10 +1360,8 @@ _make_tp_repo() {  # <dir> [extra-relpath extra-content]
     cp -a "$TP_REPO_CLEAN" "$repo"
     mkdir -p "$repo/$(dirname "$extra_path")"
     printf '%s\n' "$extra_content" > "$repo/$extra_path"
-    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
-      git -C "$repo" add -A
-    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
-      git -C "$repo" commit -q --no-verify -m "caller"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q --no-verify -m "caller"
     return 0
   fi
   mkdir -p "$repo/scripts/lib" \
@@ -1364,20 +1378,9 @@ _make_tp_repo() {  # <dir> [extra-relpath extra-content]
   printf 'soleur-ci-ssh doc\n' > "$repo/knowledge-base/docs/note.md"
   # Non-caller control using synthesized path (never literal g1b-ssh-trio-bootstrap.sh -> avoids PJ_TRIPLES churn).
   printf 'exec -C "soleur-ci-ssh-10582"\n' > "$repo/apps/web-platform/infra/scripts/synth-ssh-trio-bootstrap.sh"
-  if [[ -n "$extra_path" ]]; then
-    mkdir -p "$repo/$(dirname "$extra_path")"
-    printf '%s\n' "$extra_content" > "$repo/$extra_path"
-  fi
-  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-    git -C "$repo" init -q -b main
-  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
-    git -C "$repo" config user.email "synth@example.com"
-  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
-    git -C "$repo" config user.name "Synth"
-  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
-    git -C "$repo" add -A
-  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
-    git -C "$repo" commit -q --no-verify -m "fixture"
+  git -C "$repo" init -q -b main
+  git -C "$repo" add -A
+  git -C "$repo" commit -q --no-verify -m "fixture"
 }
 TP_REPO_CLEAN="$WORK/tp-repo-clean"
 _make_tp_repo "$TP_REPO_CLEAN"
@@ -1390,12 +1393,11 @@ assert_fixture_dir "$TP_REPO_NOGIT"
 mkdir -p "$TP_REPO_NOGIT/scripts/lib"
 cp "$ROOT/scripts/lib/bearer-curl.sh" "$TP_REPO_NOGIT/scripts/lib/bearer-curl.sh"
 
-_run_tp() {  # <label> <repo> <token> <http> <body> <curl-rc> [bash-flag] -> TP_RC TP_OUT TP_GHO TP_CALLS TP_ARGV TP_LEFTOVER
+_run_tp() {  # <label> <repo> <token> <http> <body> <curl-rc> [bash-flag] -> TP_RC TP_OUT TP_GHO TP_CALLS TP_ARGV TP_STDIN TP_LEFTOVER
   local lbl="$1" repo="$2" tok="$3" http="$4" body="$5" crc="$6" bflag="${7:--e}"
   local rt="$WORK/tprt-$lbl" gho="$WORK/tpgho-$lbl" cnt="$WORK/tpcnt-$lbl" argv="$WORK/tpargv-$lbl" stin="$WORK/tpstin-$lbl"
   mkdir -p "$rt"; : > "$gho"; printf '0\n' > "$cnt"; : > "$argv"; : > "$stin"
-  TP_OUT="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
-              PATH="$STUB:$PATH" GITHUB_WORKSPACE="$repo" RUNNER_TEMP="$rt" GITHUB_OUTPUT="$gho" \
+  TP_OUT="$(env PATH="$STUB:$PATH" GITHUB_WORKSPACE="$repo" RUNNER_TEMP="$rt" GITHUB_OUTPUT="$gho" \
               DOPPLER_TOKEN_TF="$tok" TF_VAR_doppler_token_tf="$tok" \
               STUB_CURL_HTTP="$http" STUB_CURL_BODY="$body" STUB_CURL_RC="$crc" \
               STUB_CURL_COUNT="$cnt" STUB_CURL_ARGV="$argv" STUB_CURL_STDIN="$stin" \
@@ -1404,6 +1406,7 @@ _run_tp() {  # <label> <repo> <token> <http> <body> <curl-rc> [bash-flag] -> TP_
   TP_GHO="$(cat "$gho")"
   TP_CALLS="$(cat "$cnt")"
   TP_ARGV="$(tr '\0' ' ' < "$argv")"
+  TP_STDIN="$(cat "$stin")"
   TP_LEFTOVER="$(find "$rt" -maxdepth 1 -name 'csk-*' | wc -l | tr -d ' ')"
 }
 
@@ -1411,8 +1414,8 @@ _DTF_OK="SYNTH_DTF_VALID_0123456789abcdef"
 _DTF_STANDIN='dp.pt.tierAplaceholderNotARealToken0000000000'
 _run_tp pass "$TP_REPO_CLEAN" "$_DTF_OK" 200 '{"tokens":[]}' 0
 cases=$((cases + 1))
-if [[ "$TP_RC" -eq 0 && "$TP_GHO" == "ok=true" && "$TP_CALLS" -eq 1 && "$TP_ARGV" != *"$_DTF_OK"* && "$TP_OUT" != *"$_DTF_OK"* && "$TP_LEFTOVER" -eq 0 ]]; then
-  pass "WF.teardown-preconditions.pass: HTTP 200 empty tokens + 0 callers (with 5 exclusions & soleur-ci-ssh-10582 control) -> ok=true, token absent from argv, temps shredded"
+if [[ "$TP_RC" -eq 0 && "$TP_GHO" == "ok=true" && "$TP_CALLS" -eq 1 && "$TP_ARGV" != *"$_DTF_OK"* && "$TP_STDIN" == "header = \"Authorization: Bearer ${_DTF_OK}\"" && "$TP_OUT" != *"$_DTF_OK"* && "$TP_LEFTOVER" -eq 0 ]]; then
+  pass "WF.teardown-preconditions.pass: HTTP 200 empty tokens + 0 callers (with 5 exclusions & soleur-ci-ssh-10582 control) -> ok=true, token on stdin only, temps shredded"
 else
   fail "WF.teardown-preconditions.pass: rc=$TP_RC gho='$TP_GHO' calls=$TP_CALLS leftover=$TP_LEFTOVER" "$(head -3 <<<"$TP_OUT")"
 fi
@@ -1452,7 +1455,7 @@ fi
 _HOSTILE='SYNTH_CANARY"x'
 _run_tp hostile "$TP_REPO_CLEAN" "$_HOSTILE" 200 '{"tokens":[]}' 0
 cases=$((cases + 1))
-if [[ "$TP_RC" -ne 0 && "$TP_OUT" == *"SOLEUR_CREDENTIAL_REFUSED script=apply-ci-ssh-key-root"* && "$TP_OUT" != *"$_HOSTILE"* && "$TP_GHO" != *"$_HOSTILE"* && -z "$TP_GHO" && "$TP_CALLS" -eq 0 ]]; then
+if [[ "$TP_RC" -ne 0 && "$TP_OUT" == *"SOLEUR_CREDENTIAL_REFUSED script=apply-ci-ssh-key-root"* && "$TP_OUT" != *"$_HOSTILE"* && "$TP_OUT" != *"SYNTH_CANARY"* && "$TP_GHO" != *"$_HOSTILE"* && "$TP_GHO" != *"SYNTH_CANARY"* && -z "$TP_GHO" && "$TP_CALLS" -eq 0 ]]; then
   pass "WF.teardown-preconditions.hostile-canary: hostile token triggers SOLEUR_CREDENTIAL_REFUSED, 0 curl calls, canary absent from output"
 else
   fail "WF.teardown-preconditions.hostile-canary: rc=$TP_RC calls=$TP_CALLS" "$(head -3 <<<"$TP_OUT")"
@@ -1508,16 +1511,16 @@ done
 
 _run_tp caller-wf "$TP_REPO_WF" "$_DTF_OK" 200 '{"tokens":[]}' 0
 cases=$((cases + 1))
-if [[ "$TP_RC" -ne 0 && "$TP_OUT" == *"verdict=ci_ssh_key_root_teardown_callers_present"* && "$TP_OUT" == *".github/workflows/caller.yml"* && -z "$TP_GHO" ]]; then
-  pass "WF.teardown-preconditions.caller-wf: workflow caller refuses naming .github/workflows/caller.yml"
+if [[ "$TP_RC" -ne 0 && "$TP_OUT" == *"verdict=ci_ssh_key_root_teardown_callers_present"* && "$TP_OUT" == *".github/workflows/caller.yml"* && "$TP_OUT" != *"HEAD?"* && -z "$TP_GHO" ]]; then
+  pass "WF.teardown-preconditions.caller-wf: workflow caller refuses naming .github/workflows/caller.yml (HEAD: stripped)"
 else
   fail "WF.teardown-preconditions.caller-wf: rc=$TP_RC" "$(head -3 <<<"$TP_OUT")"
 fi
 
 _run_tp caller-script "$TP_REPO_SCRIPT" "$_DTF_OK" 200 '{"tokens":[]}' 0
 cases=$((cases + 1))
-if [[ "$TP_RC" -ne 0 && "$TP_OUT" == *"verdict=ci_ssh_key_root_teardown_callers_present"* && "$TP_OUT" == *"apps/web-platform/infra/scripts/synth-ssh-trio-bootstrap.sh"* && -z "$TP_GHO" ]]; then
-  pass "WF.teardown-preconditions.caller-script: script caller refuses naming synth-ssh-trio-bootstrap.sh"
+if [[ "$TP_RC" -ne 0 && "$TP_OUT" == *"verdict=ci_ssh_key_root_teardown_callers_present"* && "$TP_OUT" == *"apps/web-platform/infra/scripts/synth-ssh-trio-bootstrap.sh"* && "$TP_OUT" != *"HEAD?"* && -z "$TP_GHO" ]]; then
+  pass "WF.teardown-preconditions.caller-script: script caller refuses naming synth-ssh-trio-bootstrap.sh (HEAD: stripped)"
 else
   fail "WF.teardown-preconditions.caller-script: rc=$TP_RC" "$(head -3 <<<"$TP_OUT")"
 fi

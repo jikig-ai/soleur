@@ -226,7 +226,7 @@ jobs:
           fi
           parse_rc=0
           parse_out="$(python3 -I - "$tokens_body" <<'PY'
-          import json, os, sys
+          import json, os, stat, sys
           path = sys.argv[1]
           MAX_BYTES = 1048576
           def reject_const(_val):
@@ -240,6 +240,9 @@ jobs:
               return d
           try:
               st = os.lstat(path)
+              if not stat.S_ISREG(st.st_mode):
+                  print("reason=body_not_regular_file")
+                  sys.exit(1)
               if st.st_size > MAX_BYTES:
                   print("reason=body_too_large")
                   sys.exit(1)
@@ -293,11 +296,20 @@ jobs:
             ':(exclude)knowledge-base/**' > "$callers_out" || grep_rc=$?
           if [[ "$grep_rc" -eq 0 ]]; then
             safe_callers="$(python3 -I - "$callers_out" <<'PY'
-          import re, sys
-          raw = open(sys.argv[1], "rb").read()
+          import os, re, stat, sys
+          path = sys.argv[1]
+          MAX_BYTES = 1048576
+          st = os.lstat(path)
+          if not stat.S_ISREG(st.st_mode):
+              print("<non-regular>")
+              sys.exit(0)
+          with open(path, "rb") as fh:
+              raw = fh.read(MAX_BYTES)
           items = [p for p in raw.split(b"\x00") if p]
           out = []
           for p in items[:20]:
+              if p.startswith(b"HEAD:"):
+                  p = p[5:]
               s = re.sub(r"[^A-Za-z0-9._/@-]", "?", p.decode("utf-8", errors="replace"))[:160]
               out.append(s)
           msg = ", ".join(out)
@@ -480,11 +492,11 @@ jobs:
               ;;
           esac
 
-      # C2 (ADR-327): the plan creates tls_private_key.ci_ssh and doppler_secret.deploy_ssh_private_key on the first
-      # apply, so the gate reads the live jump holder and passes only on `clear` (the holder on a web host). The tunnel
-      # ids are read as scripts/jump-flip-preflight.sh reads them (CF_TUNNEL_ID, and CF_ACCOUNT_ID, already read
-      # above); the library reads CF_API_TOKEN itself and fails closed on any failed read. Its cause and remedy lines
-      # are the only verdict text.
+      # C2 (ADR-327): the plan creates (apply mode) or deletes (teardown mode) tls_private_key.ci_ssh and
+      # doppler_secret.deploy_ssh_private_key, so the gate reads the live jump holder and passes only on `clear` (the
+      # holder on a web host: run inside the web-1 window). The tunnel ids are read as scripts/jump-flip-preflight.sh
+      # reads them (CF_TUNNEL_ID, and CF_ACCOUNT_ID, already read above); the library reads CF_API_TOKEN itself and
+      # fails closed on any failed read. Its cause and remedy lines are the only verdict text.
       - name: CI key rotation gate (C2)
         id: gate
         working-directory: ${{ env.CI_SSH_KEY_DIR }}
@@ -518,7 +530,7 @@ jobs:
           ci_key_rotation_bound "$RUNNER_TEMP/tfplan" || exit 1
           terraform apply -input=false "$RUNNER_TEMP/tfplan"
 
-      # The handoff to M2: the public key and its fingerprint, from STATE (no plan file), and nothing else.
+      # Apply-mode only (historical M2 handoff; superseded by Track A): the public key and its fingerprint, from STATE (no plan file), and nothing else.
       - name: Publish the CI public key (two marker lines)
         id: publish
         if: steps.validate.outputs.mode == 'apply'
@@ -551,10 +563,6 @@ jobs:
           refuse() { echo "::error::verdict=ci_ssh_key_root_teardown_verify_failed reason=$1"; exit 1; }
           case "${CHANGES:-}" in ''|0*|*[!0-9]*) refuse changes_invalid ;; esac
           program="$(cat <<'JQ'
-          def bad_root($r):
-            ($r | type) != "object"
-            or (($r | has("resources")) and ((($r.resources | type) != "array") or (($r.resources | length) != 0)))
-            or (($r | has("child_modules")) and ((($r.child_modules | type) != "array") or (($r.child_modules | length) != 0)));
           if length != 1 or (.[0] | type) != "object"
              or (.[0] | has("format_version") | not)
              or (.[0].format_version | type) != "string"
@@ -569,19 +577,22 @@ jobs:
             "verdict=empty"
           elif (.[0].values | type) != "object" then
             "verdict=state_invalid"
-          elif ((.[0].values | has("outputs")) and (((.[0].values.outputs | type) != "object") or ((.[0].values.outputs | length) != 0))) then
+          elif (.[0].values | has("outputs")) and (.[0].values.outputs | type) != "object" then
+            "verdict=state_invalid"
+          elif (.[0].values | has("outputs")) and (.[0].values.outputs | length) != 0 then
             "verdict=remaining_outputs"
           elif (.[0].values | has("root_module") | not) then
             "verdict=empty"
-          elif bad_root(.[0].values.root_module) then
-            if (.[0].values.root_module | type) == "object"
-               and (.[0].values.root_module | has("resources")) and (.[0].values.root_module.resources | type) == "array" and (.[0].values.root_module.resources | length) > 0
-            then "verdict=remaining_resources count=\(.[0].values.root_module.resources | length)"
-            elif (.[0].values.root_module | type) == "object"
-                 and (.[0].values.root_module | has("child_modules")) and (.[0].values.root_module.child_modules | type) == "array" and (.[0].values.root_module.child_modules | length) > 0
-            then "verdict=remaining_child_modules count=\(.[0].values.root_module.child_modules | length)"
-            else "verdict=state_invalid"
-            end
+          elif (.[0].values.root_module | type) != "object" then
+            "verdict=state_invalid"
+          elif (.[0].values.root_module | has("resources")) and (.[0].values.root_module.resources | type) != "array" then
+            "verdict=state_invalid"
+          elif (.[0].values.root_module | has("child_modules")) and (.[0].values.root_module.child_modules | type) != "array" then
+            "verdict=state_invalid"
+          elif (.[0].values.root_module | has("resources")) and (.[0].values.root_module.resources | length) > 0 then
+            "verdict=remaining_resources count=\(.[0].values.root_module.resources | length)"
+          elif (.[0].values.root_module | has("child_modules")) and (.[0].values.root_module.child_modules | length) > 0 then
+            "verdict=remaining_child_modules count=\(.[0].values.root_module.child_modules | length)"
           else
             "verdict=empty"
           end

@@ -11,12 +11,9 @@ resource "doppler_environment" "ci_ssh_prd" {
   name    = "Production"
 }
 
-# A NEW token, distinct by name from the main root's github-actions-ci-ssh, so both are admitted side by side until M4
-# destroys the old one. duration is set at creation. Whether changing it forces replacement in provider 4.52.7 is
-# unverified: `terraform providers schema -json` carries no ForceNew field. M3 settles it before remint, citing the
-# provider's v4.52.7 schema source or a recorded plan; until then prevent_destroy makes a replacing change fail at plan.
-# No min_days_for_renewal: renewal is M3's reviewed remint, and the account-wide
-# cloudflare_notification_policy.service_token_expiry (tunnel.tf) alerts 7 days before expiry.
+# A NEW token, distinct by name from the main root's github-actions-ci-ssh. Superseded by Track A (#10582) and scheduled
+# for teardown in PR A (2026-12-15); replacement remains blocked by the workflow allowlist while this root exists.
+# No min_days_for_renewal: the account-wide cloudflare_notification_policy.service_token_expiry (tunnel.tf) alerts 7 days before expiry.
 resource "cloudflare_zero_trust_access_service_token" "ci_ssh" {
   account_id = var.cf_account_id
   name       = "github-actions-ci-ssh-key-root"
