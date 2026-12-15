@@ -575,7 +575,7 @@ variable "app_domain" {
 }
 
 variable "cf_account_id" {
-  description = "Cloudflare account that homes every zone-bound resource (DNS, rulesets, lists, Pages, tunnel, Access, notifications) - the Soleur account since #12931 - and, since #13199 P2, the three target R2 buckets in r2-soleur-account.tf (provider cloudflare.r2_soleur). The live R2 consumers stay on the legacy account until their cutover: the LUKS header escrow and the legacy privileged-state bucket through cf_r2_account_id, the state backends through literal legacy endpoints, and the apps/cla-evidence root (its own backend and variables)."
+  description = "Cloudflare account that homes every zone-bound resource (DNS, rulesets, lists, Pages, tunnel, Access, notifications) - the Soleur account since #12931 - and, since #13199 P2, the three target R2 buckets in r2-soleur-account.tf (provider cloudflare.r2_soleur). Every Terraform state backend reads the Soleur host since #13199 P4 (literal endpoints). The remaining live R2 consumers stay on the legacy account until their cutover: the LUKS header escrow and the legacy privileged-state bucket through cf_r2_account_id (until P5/P7), and the apps/cla-evidence root's evidence bucket (its own variables, until P6)."
   type        = string
 
   validation {
@@ -589,10 +589,10 @@ variable "cf_account_id" {
   }
 }
 
-# The LIVE R2 data stays on the legacy account until each group's cutover (ADR-329 as amended
-# 2026-12-01, #13199): the Terraform state buckets, the LUKS header escrow buckets and the
-# privileged state bucket live there today. The empty target buckets of #13199 P2 are on the
-# Soleur account (r2-soleur-account.tf, var.cf_account_id), not on this variable.
+# Since #13199 P4 (2026-12-14) this variable pins only the LUKS header escrow (until P5), the legacy
+# privileged-state bucket resource (forgotten at P7) and cla-evidence (until P6): both Terraform state
+# groups moved to the Soleur host (literal backend endpoints, not this variable). The #13199 P2 target
+# buckets are on the Soleur account (r2-soleur-account.tf, var.cf_account_id), not on this variable.
 # No default (ADR-065 sequencing): Doppler prd_terraform CF_R2_ACCOUNT_ID must exist before
 # this lands, or every plan of this root fails at variable resolution.
 # PINNED to the legacy account (CTO ruling D8): this id also builds the LUKS header escrow

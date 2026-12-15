@@ -162,7 +162,7 @@ BACKEND_PINNED = {
     "bucket": '"soleur-terraform-state"',
     "key": '"keyward/terraform.tfstate"',
     "region": '"auto"',
-    "endpoints": '{ s3 = "https://4d5ba6f096b2686f' 'bdd404167dd4e125.r2.' 'cloudflarestorage.com" }',
+    "endpoints": '{ s3 = "https://66d4f93f7397f196' '544e9fe84c3557c2.r2.' 'cloudflarestorage.com" }',
     "skip_credentials_validation": "true",
     "skip_requesting_account_id": "true",
     "skip_metadata_api_check": "true",
@@ -979,7 +979,7 @@ mutate 76 'provider "cloudflare": base_url is not allowed' "$H"'sub("infra/main.
 mutate 77 'backend "s3": attribute workspace_key_prefix is not allowed' "$H"'sub("infra/main.tf", "    key                         = \"keyward/terraform.tfstate\"\n", "    key                         = \"keyward/terraform.tfstate\"\n    workspace_key_prefix        = \"ws:\"\n")'
 mutate 78 'backend "s3": key must be exactly' "$H"'sub("infra/main.tf", "    key                         = \"keyward/terraform.tfstate\"\n", "    # /*\n    key = \"keyward/other.tfstate\"\n    # */\n")'
 mutate 79 'backend "s3": region must be exactly' "$H"'sub("infra/main.tf", "    region                      = \"auto\"\n", "    region = " + "<" * 2 + "EOT\nauto\n    key = \"keyward/terraform.tfstate\"\nEOT\n")'
-mutate 80 'backend "s3": endpoints must be exactly' "$H"'sub("infra/main.tf", "endpoints                   = { s3 = \"https://4d5ba6f096b2686f" "bdd404167dd4e125", "endpoints                   = { s3 = \"https://0123456789abcdef0123456789abcdef")'
+mutate 80 'backend "s3": endpoints must be exactly' "$H"'sub("infra/main.tf", "endpoints                   = { s3 = \"https://66d4f93f7397f196" "544e9fe84c3557c2", "endpoints                   = { s3 = \"https://0123456789abcdef0123456789abcdef")'
 mutate 81 "terraform: cloud is not allowed" "$H"'sub("infra/main.tf", "  required_version = \">= 1.7\"\n", "  required_version = \">= 1.7\"\n  cloud {\n    organization = \"x\"\n  }\n")'
 mutate 82 "cloudflare_account_token.keyward_watch: policies must be exactly" "$H"'sub("infra/tokens.tf", "resources = jsonencode({ \"com.cloudflare.api.account.${local.cf_account_id}\" = \"*\" })", "resources = jsonencode({ (join(\".\", [\"com.cloudflare.api\", \"account\", local.cf_account_id])) = \"*\" })")'
 mutate 83 "cloudflare_account_token.keyward_watch: policies must be exactly" "$H"'sub("infra/tokens.tf", "resources = jsonencode({ \"com.cloudflare.api.account.${local.cf_account_id}\" = \"*\" })", "resources = jsonencode({ \"com.cloudflare.api.account.${local.cf_account_id}\" = \"*\", \"com.cloudflare.api.user.x\" = \"*\" })")'

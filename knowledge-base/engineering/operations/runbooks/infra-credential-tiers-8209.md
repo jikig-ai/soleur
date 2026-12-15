@@ -56,6 +56,13 @@ deletes them; from that merge the loader never exports them. From the same merge
 is withheld too: only jobs that opt in get the real value. See §DOPPLER_TOKEN_TF: withheld by default (#13626). The reasoning and the exact reach are in
 ADR-241's 2026-12-08 amendment.
 
+**Dated note, 2026-12-14 (#13199 P4), effective at the merge of PR #14137, which follows the pre-merge
+per-object proof; the move is complete only once the receipt on #13199 is posted.** Tier-B `TF_STATE_AWS_*` (`soleur-infra-privileged/prd`) and Tier-A `AWS_*`
+(`soleur/prd_terraform`) become Soleur-account tokens scoped to `soleur-terraform-state` only (Object Read
+& Write and Object Read respectively); the legacy-account tokens they replace are revoked at T0. The
+legacy-account endpoint in §State migration is historical (its 2026-12-13 note). Record: ADR-241's 2026-12-14
+amendment; procedure: [r2-soleur-account-move-13199.md](r2-soleur-account-move-13199.md).
+
 **Residual R1, stated up front because it bounds every claim below.** The `soleur-ai` App's
 *runtime* private key stays in Doppler `prd`, readable by `DOPPLER_TOKEN_PRD` and by every `prd_*`
 branch-config repository secret, and that App holds `administration:write` on `jikig-ai/soleur` — so
@@ -492,6 +499,12 @@ plan and here together, not in one copy.
 <!-- markdownlint-enable MD034 -->
 
 ## State migration
+
+*Dated note, 2026-12-14 (#13199 P4):* this whole section is historical, a one-shot #8209 procedure (O8 and
+O12; see the 2026-12-13 note at its end). Its snippets set `ACCOUNT` to the legacy account and read
+`SRC=soleur-terraform-state` there. From the merge of PR #14137 the shared state bucket is read and written on
+the Soleur account and the legacy copy is stale until its T+30 deletion, so do not re-run these snippets; the
+current procedure is [r2-soleur-account-move-13199.md](r2-soleur-account-move-13199.md).
 
 The one state object `web-platform/git-data-root-key/terraform.tfstate` moves from
 `soleur-terraform-state` to `soleur-terraform-state-privileged`. This section is what O8 and O12

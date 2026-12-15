@@ -4,6 +4,9 @@
 //     reviewed per-file allowlist, and a comment may name only an id that file is allowed;
 //   - the main Soleur account id appears in no surface, in any case, code or comment, except once in the code
 //     of keyward-revoke.js's pinned LEGACY mode (deletes the two keyward tokens left on it; CTO ruling D3);
+//     2026-12-14, #13199 P4 (CTO P4-19, D3): the Terraform state backend URL on that account is exempt
+//     exactly once, exact case, in keyward-admin.ts and infra/main.tf only, and stripped before every
+//     check here runs. The state backend host is a storage location, not a deploy target;
 //   - every Doppler read whose secret name is a string literal (a three-literal getter call, a literal
 //     `["secrets", "get", NAME]` argv, or a shell `doppler secrets get NAME`) is on a reviewed list;
 //   - every environment read whose name contains ACCOUNT or ZONE (`env.X`, `env["X"]`, a destructuring
@@ -31,12 +34,20 @@ import { CF_ACCOUNT_ID } from "../src/config.js";
 
 const ROOT = join(import.meta.dir, "..", "..", "..", "..");
 const MAIN_ACCOUNT = "66d4f93f7397f196544e9fe84c3557c2";
-const LEGACY_R2_ACCOUNT = "4d5ba6f096b2686fbdd404167dd4e125";
 const SENTRY_KEY = "f473d6708fcc759122278b9e48222dd9";
 const WATCHER = "apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts";
 const ADMIN = "apps/keyward/bin/keyward-admin.ts";
 const AUDIT = "apps/keyward/bin/keyward-custody-audit.sh";
 const REVOKE = "apps/keyward/bin/keyward-revoke.js";
+// #13199 P4: the state backend URL, exempt once per file in STATE_URL_FILES (stripped before the scan).
+const STATE_URL = `https://${MAIN_ACCOUNT}.r2.cloudflarestorage.com`;
+const STATE_URL_FILES = new Set([ADMIN, "apps/keyward/infra/main.tf"]);
+export function stripStateUrlOnce(f, raw) {
+  const exempt = STATE_URL_FILES.has(f);
+  if (!exempt) return { exempt, count: null, rest: raw };
+  const count = raw.split(STATE_URL).length - 1;
+  return { exempt, count, rest: count === 1 ? raw.replace(STATE_URL, "") : raw };
+}
 
 const list = (dir, re) => readdirSync(join(ROOT, dir)).filter((f) => re.test(f)).map((f) => `${dir}/${f}`);
 const SURFACES = [
@@ -48,11 +59,9 @@ const SURFACES = [
 
 // file -> exact sorted list of the 32-hex literals its CODE may hold (one entry per occurrence).
 const ALLOWED_HEX = {
-  [ADMIN]: [LEGACY_R2_ACCOUNT],
   "apps/keyward/bin/keyward-mint.js": [CF_ACCOUNT_ID],
   // LEGACY_ACCT: the pinned legacy delete mode (plan Step 0.5, CTO ruling D3); its exactly-once count is the pin.
   [REVOKE]: [CF_ACCOUNT_ID, MAIN_ACCOUNT].sort(),
-  "apps/keyward/infra/main.tf": [LEGACY_R2_ACCOUNT],
   "apps/keyward/infra/variables.tf": [CF_ACCOUNT_ID],
   "apps/keyward/worker/src/config.js": [CF_ACCOUNT_ID, SENTRY_KEY].sort(),
   [WATCHER]: [CF_ACCOUNT_ID],
@@ -122,13 +131,14 @@ const uniq = (a) => [...new Set(a)].sort();
 
 describe("Guard 1 census: account ids in keyward surfaces", () => {
   test("the scan covers every expected surface (anti-vacuity)", () => {
-    for (const f of [...Object.keys(ALLOWED_HEX), ...Object.keys(ALLOWED_DOPPLER), ...Object.keys(ALLOWED_ENV)]) expect(SURFACES).toContain(f);
+    for (const f of [...Object.keys(ALLOWED_HEX), ...Object.keys(ALLOWED_DOPPLER), ...Object.keys(ALLOWED_ENV), ...STATE_URL_FILES]) expect(SURFACES).toContain(f);
     expect(SURFACES.length).toBeGreaterThanOrEqual(10);
   });
 
   test("every 32-hex literal in code is on the reviewed allowlist; comments name only allowed ids; no main id anywhere", () => {
     for (const f of SURFACES) {
-      const raw = read(f);
+      const { exempt, count, rest: raw } = stripStateUrlOnce(f, read(f));
+      if (exempt) expect({ f, stateUrlCount: count }).toEqual({ f, stateUrlCount: 1 });
       const allowed = ALLOWED_HEX[f] ?? [];
       expect({ f, hex: hexLiterals(code(f, raw)) }).toEqual({ f, hex: allowed });
       const okIds = new Set([CF_ACCOUNT_ID, ...allowed]);
@@ -179,6 +189,24 @@ describe("census extractors (harness rows)", () => {
     const src = `const r = /"/, s = "// "; const a = process.env.CF_ACCOUNT_ID; dopplerGet("p", "c", "CF_ZONE_ID");\n`;
     expect([envAccountReads(code(f, src)), dopplerNames(code(f, src))]).toEqual([[], []]);
     expect([envAccountReads(src), dopplerNames(src)]).toEqual([["CF_ACCOUNT_ID"], ["CF_ZONE_ID"]]);
+  });
+  // #13199 P4 (CTO P4-19, D3): the state backend host is a storage location, not a deploy target.
+  test("S1: a second copy of the state URL is refused", () => {
+    expect(stripStateUrlOnce(ADMIN, `a = "${STATE_URL}"; b = "${STATE_URL}"`).count).toBe(2);
+  });
+  test("S2: the main id outside the URL survives the strip", () => {
+    const r = stripStateUrlOnce(ADMIN, `a = "${STATE_URL}"; // ${MAIN_ACCOUNT}`);
+    expect([r.count, r.rest.toLowerCase().includes(MAIN_ACCOUNT)]).toEqual([1, true]);
+  });
+  test("S3: an uppercased URL is not the exempt literal", () => {
+    expect(stripStateUrlOnce(ADMIN, `a = "${STATE_URL.toUpperCase()}"`).count).toBe(0);
+  });
+  test("S4: the URL in a third surface is not stripped", () => {
+    const r = stripStateUrlOnce(REVOKE, `a = "${STATE_URL}"`);
+    expect([r.exempt, r.rest.includes(MAIN_ACCOUNT)]).toEqual([false, true]);
+  });
+  test("S5: the URL missing from an exempt file is reported", () => {
+    expect(stripStateUrlOnce("apps/keyward/infra/main.tf", `bucket = "soleur-terraform-state"`).count).toBe(0);
   });
   test("H1: a longer hex run is not mistaken for an id", () => {
     expect(hexLiterals("a".repeat(64))).toEqual([]);

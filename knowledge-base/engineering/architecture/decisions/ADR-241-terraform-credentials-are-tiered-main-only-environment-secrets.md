@@ -1715,3 +1715,18 @@ Appended; no status or earlier entry is edited. Takes effect at the merge of #14
   Tier-B job. The temporary pairs used for the copy live only in a short-lived branch config,
   `prd_r2_move_13199`, which no CI job reads and which is deleted before the merge.
 - Procedure: `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`.
+
+### 2026-12-14 (#13199 P4): the `TF_STATE_AWS_*` and Tier-A `AWS_*` pairs become Soleur-account tokens
+
+Appended; no status or earlier entry is edited. Takes effect at the merge of PR #14137, which follows the
+pre-merge per-object proof (fence steps 2 to 6); the two pairs below are the Soleur-account tokens from that
+merge on. The move is complete only once the receipt on #13199 is posted.
+
+- Tier B: `TF_STATE_AWS_ACCESS_KEY_ID` / `TF_STATE_AWS_SECRET_ACCESS_KEY` in `soleur-infra-privileged/prd`
+  hold a bucket-scoped token on the Soleur account (Object Read & Write on `soleur-terraform-state` only).
+- Tier A: `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` in `soleur/prd_terraform` hold a bucket-scoped
+  Soleur-account token (Object Read on `soleur-terraform-state` only). Tier A stays read-only (D4).
+- The two legacy-account tokens they replace are revoked together at T0. `CF_API_TOKEN_R2_SOLEUR` is not
+  revoked and still reaches the bucket account-wide (CTO P4-5, P4-16f). As in P3, the temporary legacy-read
+  pair lives only in the branch config `prd_r2_move_13199`, deleted before the merge.
+- Procedure: `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`.
