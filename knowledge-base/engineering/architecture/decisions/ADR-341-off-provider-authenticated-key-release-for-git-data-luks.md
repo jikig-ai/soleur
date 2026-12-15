@@ -206,7 +206,7 @@ Plan: `knowledge-base/project/plans/archive/20261214-152500-2026-12-14-feat-keyw
 
 ## Amendment 2026-12-15: label KEK reset (`reset-label`, #13895)
 
-Plan: `knowledge-base/project/plans/archive/` (feat-keyward-kek-reset, #13895). Rulings: `decision-challenges.md` (CTO T1–T5, CPO C1–C2, CLO/COO reviews). This closes the slice C break-glass gate named in the 2026-12-10 amendment's Break-glass split (R3). Worker code merges on `main` immediately and is live on the dedicated Cloudflare account once the operator completes the attended deploy (Operator Hold O1); slice C (`never-downgrade`) remains unactivated.
+Plan: `knowledge-base/project/plans/archive/` (feat-keyward-kek-reset, #13895; `## Domain Review` carries CPO C1–C2 and CLO/COO reviews). Rulings: `knowledge-base/project/specs/archive/` (`feat-one-shot-13895-keyward-kek-reset/decision-challenges.md`, CTO T1–T5 and Operator Hold O1). This closes the slice C break-glass gate named in the 2026-12-10 amendment's Break-glass split (R3). Worker code merges on `main` immediately and is live on the dedicated Cloudflare account once the operator completes the attended deploy (Operator Hold O1); slice C (`never-downgrade`) remains unactivated.
 
 **Verb and Guard 3 (T1).** The admin verb is `"reset-label"` in `LABEL_SCOPED_ADMIN_OPS` (`POST /v1/admin/reset-label`, `keyward-admin reset-label`), keeping Guard 3's closed-set `kek` scanner and `LABEL_DO_EXPORTS = {"handleLabel"}` in `apps/keyward/infra/main.test.sh` untouched.
 

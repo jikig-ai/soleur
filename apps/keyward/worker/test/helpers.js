@@ -114,14 +114,22 @@ export function makeEnv({ controlDown = false } = {}) {
     return storages.get(name);
   };
   const env = {};
+  const makeId = (name, jurisdiction) => ({
+    name,
+    jurisdiction,
+    equals(other) {
+      return Boolean(other) && other.name === name && other.jurisdiction === jurisdiction;
+    },
+  });
   const get = (id) => ({
+    id,
     fetch: async (req) => {
       if (env.__controlDown && id.name === "_control") throw new Error("control unreachable (injected)");
       if (env.__down.has(id.name)) throw new Error(`${id.name} unreachable (injected)`);
       // Lets a test hold a _control call to force an interleaving.
       if (id.name === "_control" && env.__beforeControl) await env.__beforeControl(new URL(req.url).pathname);
       if (!instances.has(id.name))
-        instances.set(id.name, new KeywardDO({ storage: storageFor(id.name), waitUntil: (p) => env.__pending.push(p) }, env));
+        instances.set(id.name, new KeywardDO({ id, storage: storageFor(id.name), waitUntil: (p) => env.__pending.push(p) }, env));
       return instances.get(id.name).fetch(req);
     },
   });
@@ -129,13 +137,13 @@ export function makeEnv({ controlDown = false } = {}) {
     jurisdiction(j) {
       calls.jurisdiction.push(j);
       return {
-        idFromName: (name) => ({ name, jurisdiction: j }),
+        idFromName: (name) => makeId(name, j),
         get,
       };
     },
     idFromName(name) {
       calls.bareIdFromName.push(name);
-      return { name, jurisdiction: null };
+      return makeId(name, null);
     },
     get,
   };

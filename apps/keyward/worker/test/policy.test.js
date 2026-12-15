@@ -162,11 +162,11 @@ describe("validateResetLabel & decideResetLabel (#13895)", () => {
     expect(LABEL_SCOPED_ADMIN_OPS).toContain("reset-label");
   });
 
-  test("validateResetLabel accepts >= 1 safe integers or null and optional 1..200 non-blank safe reason", () => {
+  test("validateResetLabel accepts >= 1 safe integers below MAX_SAFE_INTEGER or null and optional 1..200 non-blank safe reason", () => {
     expect(validateResetLabel({ expect_kek_version: 1 })).toBeNull();
     expect(validateResetLabel({ expect_kek_version: 42, reason: "kek_missing recovery" })).toBeNull();
     expect(validateResetLabel({ expect_kek_version: null, reason: "a".repeat(200) })).toBeNull();
-    expect(validateResetLabel({ expect_kek_version: Number.MAX_SAFE_INTEGER })).toBeNull();
+    expect(validateResetLabel({ expect_kek_version: Number.MAX_SAFE_INTEGER - 1 })).toBeNull();
   });
 
   const badInputs = [
@@ -176,9 +176,10 @@ describe("validateResetLabel & decideResetLabel (#13895)", () => {
     ["expect_kek_version string", { expect_kek_version: "1" }, "expect_kek_version"],
     ["expect_kek_version undefined", { expect_kek_version: undefined }, "expect_kek_version"],
     ["expect_kek_version NaN", { expect_kek_version: Number.NaN }, "expect_kek_version"],
+    ["expect_kek_version MAX_SAFE_INTEGER (would overflow next_kek_version)", { expect_kek_version: Number.MAX_SAFE_INTEGER }, "expect_kek_version"],
     ["expect_kek_version above MAX_SAFE_INTEGER", { expect_kek_version: Number.MAX_SAFE_INTEGER + 1 }, "expect_kek_version"],
     ["reason empty", { expect_kek_version: 1, reason: "" }, "reason"],
-    ["reason whitespace-only", { expect_kek_version: 1, reason: "   \t  " }, "reason"],
+    ["reason spaces-only (pure whitespace, no Cc)", { expect_kek_version: 1, reason: "   " }, "reason"],
     ["reason 201 chars", { expect_kek_version: 1, reason: "a".repeat(201) }, "reason"],
     ["reason non-string", { expect_kek_version: 1, reason: 42 }, "reason"],
     ["reason null", { expect_kek_version: 1, reason: null }, "reason"],
@@ -186,10 +187,11 @@ describe("validateResetLabel & decideResetLabel (#13895)", () => {
     ["reason ESC (Cc)", { expect_kek_version: 1, reason: "bad\x1b[31m" }, "reason"],
     ["reason DEL (Cc)", { expect_kek_version: 1, reason: "bad\x7f" }, "reason"],
     ["reason line separator U+2028 (Zl)", { expect_kek_version: 1, reason: "bad\u2028text" }, "reason"],
+    ["reason paragraph separator U+2029 (Zp)", { expect_kek_version: 1, reason: "bad\u2029text" }, "reason"],
     ["reason bidi override U+202E (Cf)", { expect_kek_version: 1, reason: "bad\u202etext" }, "reason"],
     ["reason lone surrogate (Cs)", { expect_kek_version: 1, reason: "bad\ud800text" }, "reason"],
   ];
-  test("validateResetLabel bad-input table is non-empty (anti-vacuity)", () => expect(badInputs.length).toBe(18));
+  test("validateResetLabel bad-input table is non-empty (anti-vacuity)", () => expect(badInputs.length).toBe(20));
   for (const [name, input, want] of badInputs) {
     test(`validateResetLabel rejects ${name}`, () => {
       expect(validateResetLabel(input)).toBe(want);

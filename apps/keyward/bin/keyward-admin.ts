@@ -35,7 +35,7 @@ import { constants as osConstants, homedir, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { b64, canonical, sha256Hex, unb64, verifySignature } from "../worker/src/crypto.js";
 import { ADMIN_KEYS, CF_ACCOUNT_ID, LABELS, ORIGIN } from "../worker/src/config.js";
-import { LABEL_RE, LABEL_SCOPED_ADMIN_OPS, validateResetLabel } from "../worker/src/policy.js";
+import { LABEL_SCOPED_ADMIN_OPS, REASON_UNSAFE_RE, validateResetLabel } from "../worker/src/policy.js";
 
 const enc = new TextEncoder();
 const HERE = import.meta.dir;
@@ -313,7 +313,7 @@ export async function adminRequest(
 // OSC 52 clipboard write, forged line or reordered text. Lone surrogate halves (Cs) too:
 // stripping a character between two halves must never join them into one astral character
 // (a tag, U+E0000-U+E007F, is Cf). One class for both sinks below.
-const REMOTE_UNSAFE_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu;
+const REMOTE_UNSAFE_RE = new RegExp(REASON_UNSAFE_RE.source, "gu");
 // A run of at most 200 code points outside that class (sanitizeRemote's search).
 const REMOTE_SAFE_RUN_RE = new RegExp(`[^${REMOTE_UNSAFE_RE.source.slice(1, -1)}]{1,200}`, "gu");
 
@@ -474,7 +474,7 @@ function expectHex(v: unknown, flag: string, E: new (m: string) => AdminError = 
 const ackRefusedNext = (label: string) =>
   `Next, in this order: (1) re-check that the value came from the newest keyward_enroll line for ${label}: the stdout of the newest replace run for this label, never keyward_escrow, never by matching status and never an older line (a replayed older record would match an older line); if it did not, re-run ack-recovery with that line's values. (2) If it did, keyward's record may be substituted: run keyward-admin lock --lock-key, then keyward-admin status, and treat it as a security incident (README, ack-recovery refused). (3) Once the incident is understood (arm only when the cause is understood), re-enroll: keyward-admin arm first if keyward is locked (a global lock) or the label is locked, then keyward-admin window --label ${label} --expect-kek --discard-unacked-recovery (with --pin-ipv4), then a host replace, then ack-recovery with that run's keyward_enroll line`;
 
-const flagStr = (f: Record<string, string | true>, k: string) => (typeof f[k] === "string" ? (f[k] as string) : undefined);
+const flagStr = (f: Readonly<Record<string, string | true>>, k: string) => (typeof f[k] === "string" ? f[k] : undefined);
 
 // Read one line from the controlling terminal (stdin may carry the age
 // identity). Asynchronous on purpose: a blocking read would hold off the
@@ -1045,7 +1045,8 @@ export async function windowCore({ body, attend, send, status, out, err }: Windo
   return res;
 }
 
-function isRecord(v: unknown): v is Record<string, unknown> {
+/** Runtime type guard for non-null, non-array plain object records. */
+export function isRecord(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
@@ -1054,6 +1055,10 @@ export type ResetLabelBody = { label: string; expect_kek_version: number | null;
 
 /** Verified response returned by `/v1/admin/reset-label`. */
 export type ResetLabelResponse = Record<string, unknown> & { reset: true };
+
+function isResetLabelResponse(v: unknown): v is ResetLabelResponse {
+  return isRecord(v) && v.reset === true;
+}
 
 /** Injectable seams for {@link resetLabelCore} so it is testable without a terminal or network. */
 export type ResetLabelDeps = {
@@ -1074,11 +1079,11 @@ const HEX16_RE = /^[0-9a-f]{16}$/;
 
 /** Parse and validate `reset-label` CLI flags into the signed Worker request body (exit 64 on error). */
 export function resetLabelBody(f: Readonly<Record<string, string | true>>): ResetLabelBody {
-  const label = typeof f.label === "string" ? f.label : undefined;
-  if (!label || !LABEL_RE.test(label) || !(LABELS as readonly string[]).includes(label)) {
+  const label = flagStr(f, "label");
+  if (!label || !(LABELS as readonly string[]).includes(label)) {
     throw new UsageError(`reset-label: --label is required and must be one of ${LABELS.join(", ")}`);
   }
-  const rawVer = typeof f["expect-kek-version"] === "string" ? f["expect-kek-version"] : undefined;
+  const rawVer = flagStr(f, "expect-kek-version");
   if (rawVer === undefined) {
     throw new UsageError("reset-label: --expect-kek-version is required (positive integer from status, or 'none' for an orphan/corrupt KEK)");
   }
@@ -1087,31 +1092,28 @@ export function resetLabelBody(f: Readonly<Record<string, string | true>>): Rese
     expect_kek_version = null;
   } else if (POS_INT_RE.test(rawVer)) {
     const n = Number(rawVer);
-    if (!Number.isSafeInteger(n)) throw new UsageError("reset-label: --expect-kek-version exceeds safe integer range");
+    if (!Number.isSafeInteger(n) || n >= Number.MAX_SAFE_INTEGER) {
+      throw new UsageError("reset-label: --expect-kek-version exceeds safe integer range");
+    }
     expect_kek_version = n;
   } else {
     throw new UsageError("reset-label: --expect-kek-version must be a positive integer (1, 2, ...) or 'none'");
   }
   const reason = Object.hasOwn(f, "reason") && f.reason !== undefined ? f.reason : undefined;
-  if (reason !== undefined && typeof reason !== "string") throw new UsageError("reset-label: --reason must be a string");
-  const bad = validateResetLabel({ expect_kek_version, reason });
-  if (bad === "reason") {
+  if (validateResetLabel({ expect_kek_version, reason }) !== null) {
     throw new UsageError("reset-label: --reason must be 1..200 non-blank characters with no control, format, or line-separator characters");
   }
-  if (bad !== null) throw new UsageError(`reset-label: invalid --${bad.replace(/_/g, "-")}`);
-  return { label, expect_kek_version, ...(reason !== undefined ? { reason } : {}) };
+  return { label, expect_kek_version, ...(typeof reason === "string" ? { reason } : {}) };
 }
 
-type ResetField = "has_kek" | "kek_version" | "host_key_fp" | "window" | "last_counter" | "pinned_ipv4";
-
-const RESET_FIELD_FMT: Record<ResetField, (v: unknown) => string> = {
-  has_kek: (v) => (typeof v === "boolean" ? String(v) : "<invalid>"),
-  kek_version: (v) => (v === null ? "null" : Number.isSafeInteger(v) && (v as number) >= 1 ? String(v) : "<invalid>"),
-  host_key_fp: (v) => (v === null ? "null" : typeof v === "string" && HEX16_RE.test(v) ? v : "<invalid>"),
-  last_counter: (v) => (v === null ? "null" : Number.isSafeInteger(v) && (v as number) >= 0 ? String(v) : "<invalid>"),
-  pinned_ipv4: (v) => (v === null ? "null" : typeof v === "string" && IPV4_RE.test(v) ? v : "<invalid>"),
-  window: (v) => (v === null ? "null" : isRecord(v) && typeof v.open === "boolean" ? (v.open ? "<open>" : "<closed>") : "<invalid>"),
-};
+const RESET_EXPECT: readonly [string, unknown, (v: unknown) => string][] = [
+  ["has_kek", false, (v) => (typeof v === "boolean" ? String(v) : "<invalid>")],
+  ["kek_version", null, (v) => (typeof v === "number" && Number.isSafeInteger(v) && v >= 1 ? String(v) : "<invalid>")],
+  ["host_key_fp", null, (v) => (typeof v === "string" && HEX16_RE.test(v) ? v : "<invalid>")],
+  ["window", null, (v) => (isRecord(v) && typeof v.open === "boolean" ? (v.open ? "<open>" : "<closed>") : "<invalid>")],
+  ["last_counter", null, (v) => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? String(v) : "<invalid>")],
+  ["pinned_ipv4", null, (v) => (typeof v === "string" && IPV4_RE.test(v) ? v : "<invalid>")],
+];
 
 /**
  * Reset a label's KEK, host authorization, and open enrollment window, then verify the
@@ -1125,7 +1127,7 @@ export async function resetLabelCore({ body, env, execArgv, signals, exit, atten
       `Any enrolled host will fail boot key release until re-enrolled. Recovery R and release_log are preserved.\n` +
       (body.reason !== undefined ? "NOTE: --reason is sent verbatim to Sentry (90-day retention); never include customer PII or secrets.\n" : ""),
   );
-  const sigOpts = { ...(signals ? { signals } : {}), ...(exit ? { exit } : {}) };
+  const sigOpts = { signals, exit };
   // Phase A: "nothing sent" holds only while awaiting confirmation and until POST starts;
   // a signal during POST is held until POST settles and reports the post-sent warning.
   const res = await withSignalCleanup(
@@ -1140,12 +1142,11 @@ export async function resetLabelCore({ body, env, execArgv, signals, exit, atten
     },
     sigOpts,
   );
-  if (!isRecord(res) || res.reset !== true) {
+  if (!isResetLabelResponse(res)) {
     throw new AdminError(
       `reset-label for ${body.label} returned an unexpected 200 body (${cappedRemoteJson(res)}): do not run reset-label again; run keyward-admin status to check the label state`,
     );
   }
-  const verifiedRes = res as ResetLabelResponse;
   // Phase B: POST already returned 200 (KEK deleted). A Ctrl-C here must never claim "nothing sent".
   await withSignalCleanup(
     () => {},
@@ -1163,22 +1164,14 @@ export async function resetLabelCore({ body, env, execArgv, signals, exit, atten
       }
       if (!isRecord(st) || !Array.isArray(st.labels)) throw unread("status response has no labels array");
       const matches = st.labels.filter((l): l is Record<string, unknown> => isRecord(l) && l.label === body.label);
-      if (matches.length === 0) throw unread(`status has no entry for ${body.label}`);
+      const [entry] = matches;
+      if (entry === undefined) throw unread(`status has no entry for ${body.label}`);
       if (matches.length > 1) throw unread(`status has ${matches.length} entries for ${body.label}`);
-      const entry = matches[0];
       if (entry.error !== undefined) throw unread(`status returned error entry: ${sanitizeRemote(entry.error)}`);
-      const want: readonly [ResetField, unknown][] = [
-        ["has_kek", false],
-        ["kek_version", null],
-        ["host_key_fp", null],
-        ["window", null],
-        ["last_counter", null],
-        ["pinned_ipv4", null],
-      ];
-      for (const [field, expected] of want) {
+      for (const [field, expected, fmt] of RESET_EXPECT) {
         if (entry[field] !== expected) {
           throw new AdminError(
-            `reset-label for ${body.label} returned 200, but status reports ${field} = ${RESET_FIELD_FMT[field](entry[field])} (expected ${String(expected)}): do not run reset-label again; run keyward-admin status and keyward-admin lock --lock-key if unexpected`,
+            `reset-label for ${body.label} returned 200, but status reports ${field} = ${fmt(entry[field])} (expected ${String(expected)}): do not run reset-label again; run keyward-admin status and keyward-admin lock --lock-key if unexpected`,
           );
         }
       }
@@ -1190,8 +1183,8 @@ export async function resetLabelCore({ body, env, execArgv, signals, exit, atten
     },
     sigOpts,
   );
-  out(remoteJson(verifiedRes));
-  return verifiedRes;
+  out(remoteJson(res));
+  return res;
 }
 
 // A 401 signature while a rotation waits for its promote: the Worker most likely runs
@@ -1236,6 +1229,8 @@ async function windowCmd(f: Record<string, string | true>, tty: TtyLine) {
 
 async function resetLabelCmd(f: Record<string, string | true>, tty: TtyLine) {
   const body = resetLabelBody(f);
+  // Refuse proxy/debugger/preload interception BEFORE reading admin-full.key into memory.
+  refuseInterceptionEnv(process.env, process.execArgv);
   const key = await loadPrivateKey(fullKeyPath());
   await resetLabelCore({
     body,
@@ -2492,7 +2487,7 @@ exit codes:
       a "keyward-admin: <hint>" line may follow
   64  bad command line`;
 
-// tty: the typed-answer reader for window, arm and ack-recovery's paste-back (a seam:
+// tty: the typed-answer reader for window, arm, ack-recovery's paste-back and reset-label (a seam:
 // tests answer without a terminal).
 export async function main(argv: string[], { tty = ttyLine }: { tty?: TtyLine } = {}): Promise<number> {
   const { cmd, flags } = parseArgs(argv);

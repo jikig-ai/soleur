@@ -978,4 +978,134 @@ describe("reset-label (#13895)", () => {
     expect(evs.some((e) => e.tags.event === "admin")).toBe(false);
     expect(evs.some((e) => e.tags.event === "refusal" && e.tags.reason === "internal")).toBe(true);
   });
+
+  test("direct-DO cross-label replay: valid rehearsal-signed reset-label sent to prd DO is refused 400 label", async () => {
+    const { env, admin } = await enrolledEnv();
+    const s = env.__storage("prd");
+    const snap = s.snapshot();
+    const body = JSON.stringify({ label: "rehearsal", expect_kek_version: 1, nonce: "cross-label-replay-0001", not_after: now() + 300 });
+    const signed = await signedPost({ path: "/v1/admin/reset-label", label: "rehearsal", counterOrNonce: "cross-label-replay-0001", body, key: admin.full });
+    const res = await env.KEYWARD.get(env.KEYWARD.jurisdiction("eu").idFromName("prd")).fetch(
+      new Request("https://keyward.internal/label/reset-label", {
+        method: "POST",
+        headers: { sig: signed.headers.get("sig"), "x-kw-label": "rehearsal" },
+        body,
+      }),
+    );
+    expect([res.status, (await res.json()).reason]).toEqual([400, "label"]);
+    expect(s.snapshot()).toBe(snap);
+  });
+
+  test("concurrent enroll (second) + reset-label (first): in-flight enroll aborts 503 conflict and cannot resurrect KEK", async () => {
+    const { env, admin } = await enrolledEnv();
+    expect((await openWindow(env, admin, { expect_kek: true, discard_unacked_recovery: true })).status).toBe(200);
+    const s = env.__storage("prd");
+    const h = s.holdTransactions(2);
+    const p1 = reset(env, admin, { expect_kek_version: 1 });
+    await h.at(1);
+    const p2 = enroll(env, await genKey(), { r_sha256: "b".repeat(64) });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect([r1.status, r2.status, r2.json.reason]).toEqual([200, 503, "conflict"]);
+    expect(await s.get("kek")).toBeUndefined();
+    expect((await s.get("meta")).has_kek).toBe(false);
+  });
+
+  test("concurrent ack-recovery + reset-label in BOTH commit orders preserves both nonces, deletes KEK, and acks recovery", async () => {
+    for (const order of ["ack-first", "reset-first"]) {
+      const { env, admin } = await enrolledEnv();
+      const s = env.__storage("prd");
+      const h = s.holdTransactions(2);
+      const an = `ack-nonce-${order}-001`;
+      const rn = `rst-nonce-${order}-001`;
+      const p1 = order === "ack-first"
+        ? adminPost(env, "ack-recovery", { label: "prd", r_sha256: "a".repeat(64), nonce: an }, admin.full, { label: "prd" })
+        : reset(env, admin, { expect_kek_version: 1, nonce: rn });
+      await h.at(1);
+      const p2 = order === "ack-first"
+        ? reset(env, admin, { expect_kek_version: 1, nonce: rn })
+        : adminPost(env, "ack-recovery", { label: "prd", r_sha256: "a".repeat(64), nonce: an }, admin.full, { label: "prd" });
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect([r1.status, r2.status], order).toEqual([200, 200]);
+      const nonces = await s.get("nonces");
+      expect(Object.hasOwn(nonces, an), order).toBe(true);
+      expect(Object.hasOwn(nonces, rn), order).toBe(true);
+      expect(await s.get("kek"), order).toBeUndefined();
+      expect((await s.get("recovery")).acked_at, order).toBeGreaterThan(0);
+      expect((await adminPost(env, "ack-recovery", { label: "prd", r_sha256: "a".repeat(64), nonce: an }, admin.full, { label: "prd" })).json.reason, order).toBe("nonce_replay");
+      expect((await reset(env, admin, { expect_kek_version: null, nonce: rn })).json.reason, order).toBe("nonce_replay");
+    }
+  });
+
+  test("concurrent same-nonce window and concurrent same-nonce ack-recovery return 409 nonce_replay (not 500)", async () => {
+    // window same-nonce race
+    {
+      const env = makeEnv();
+      const admin = await installAdminKeys();
+      const s = env.__storage("prd");
+      const h = s.holdTransactions(2);
+      const wn = "same-win-nonce-0001";
+      const p1 = openWindow(env, admin, { nonce: wn });
+      await h.at(1);
+      const p2 = openWindow(env, admin, { nonce: wn });
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect([r1.status, r2.status, r2.json.reason]).toEqual([200, 409, "nonce_replay"]);
+      expect(cap.events().some((e) => e.tags.event === "refusal" && e.tags.reason === "nonce_replay" && e.extra.op === "window")).toBe(true);
+    }
+    // ack-recovery same-nonce race
+    {
+      const { env, admin } = await enrolledEnv();
+      const s = env.__storage("prd");
+      const h = s.holdTransactions(2);
+      const an = "same-ack-nonce-0001";
+      const p1 = adminPost(env, "ack-recovery", { label: "prd", r_sha256: "a".repeat(64), nonce: an }, admin.full, { label: "prd" });
+      await h.at(1);
+      const p2 = adminPost(env, "ack-recovery", { label: "prd", r_sha256: "a".repeat(64), nonce: an }, admin.full, { label: "prd" });
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect([r1.status, r2.status, r2.json.reason]).toEqual([200, 409, "nonce_replay"]);
+      expect(cap.events().some((e) => e.tags.event === "refusal" && e.tags.reason === "nonce_replay" && e.extra.op === "ack-recovery")).toBe(true);
+    }
+  });
+
+  test("handleAckRecovery TOCTOU: concurrent enroll (first) + ack-recovery refuses 409 hash_mismatch, preserves new age_r, leaves ack nonce unconsumed", async () => {
+    const { env, admin } = await enrolledEnv();
+    expect((await openWindow(env, admin, { expect_kek: true, discard_unacked_recovery: true })).status).toBe(200);
+    const s = env.__storage("prd");
+    const h = s.holdTransactions(2);
+    const p1 = enroll(env, await genKey(), { age_r: "age-ciphertext-NEW", r_sha256: "b".repeat(64) });
+    await h.at(1);
+    const an = "ack-race-enroll-nonce-01";
+    const p2 = adminPost(env, "ack-recovery", { label: "prd", r_sha256: "a".repeat(64), nonce: an }, admin.full, { label: "prd" });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect([r1.status, r2.status, r2.json.reason]).toEqual([200, 409, "hash_mismatch"]);
+    const rec = await s.get("recovery");
+    expect(rec.age_ciphertext).toBe("age-ciphertext-NEW");
+    expect(rec.r_sha256).toBe("b".repeat(64));
+    expect(rec.acked_at).toBeNull();
+    expect(Object.hasOwn((await s.get("nonces")) ?? {}, an)).toBe(false);
+  });
+
+  test("handleAckRecovery TOCTOU: two concurrent distinct-nonce ack-recovery calls -> 200 + 409 already_acked with loser nonce unconsumed", async () => {
+    const { env, admin } = await enrolledEnv();
+    const s = env.__storage("prd");
+    const h = s.holdTransactions(2);
+    const p1 = adminPost(env, "ack-recovery", { label: "prd", r_sha256: "a".repeat(64), nonce: "ack-distinct-nonce-01" }, admin.full, { label: "prd" });
+    await h.at(1);
+    const p2 = adminPost(env, "ack-recovery", { label: "prd", r_sha256: "a".repeat(64), nonce: "ack-distinct-nonce-02" }, admin.full, { label: "prd" });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect([r1.status, r2.status, r2.json.reason]).toEqual([200, 409, "already_acked"]);
+    const nonces = await s.get("nonces");
+    expect(Object.hasOwn(nonces, "ack-distinct-nonce-01")).toBe(true);
+    expect(Object.hasOwn(nonces, "ack-distinct-nonce-02")).toBe(false);
+  });
+
+  test("prepareNonce prunes expired nonces while keeping unexpired ones on commit", async () => {
+    const { env, admin } = await enrolledEnv();
+    const s = env.__storage("prd");
+    await s.put("nonces", { "expired-nonce-0001": now() - 10, "live-nonce-0000001": now() + 300 });
+    expect((await reset(env, admin, { expect_kek_version: 1, nonce: "fresh-prune-nonce-01" })).status).toBe(200);
+    const nonces = await s.get("nonces");
+    expect(Object.hasOwn(nonces, "expired-nonce-0001")).toBe(false);
+    expect(Object.hasOwn(nonces, "live-nonce-0000001")).toBe(true);
+    expect(Object.hasOwn(nonces, "fresh-prune-nonce-01")).toBe(true);
+  });
 });

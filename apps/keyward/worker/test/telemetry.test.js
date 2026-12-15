@@ -142,7 +142,7 @@ describe("no secret leaves through telemetry, end to end", () => {
     }
   });
 
-  test("reset-label telemetry: admin_reason allowlisted/capped in extra only, unthrottled, absent on refusals, no source_ip, no secret leak", async () => {
+  test("buildEvent allowlists admin_reason in extra (capped at 200), never tags or fingerprint", () => {
     const ev = buildEvent({
       event: "admin",
       op: "reset-label",
@@ -156,13 +156,22 @@ describe("no secret leaves through telemetry, end to end", () => {
     expect(ev.extra.admin_reason).toBe("x".repeat(200));
     expect(ev.tags.reason).toBeUndefined();
     expect(ev.extra.source_ip).toBeUndefined();
-    // Unthrottled paging event
+    expect(ev.fingerprint).toEqual(["keyward", "admin", "-", "prd"]);
+  });
+
+  test("throttle never suppresses reset-label admin events or post-auth refusals (no_kek, kek_version_mismatch)", () => {
     resetThrottle();
     const T = 1_000_000_000;
-    const adminEv = { event: "admin", op: "reset-label", label: "prd", key_role: "full" };
-    for (let i = 0; i < 3; i++) expect(throttle(adminEv, T)).toEqual(adminEv);
+    for (const ev of [
+      { event: "admin", op: "reset-label", label: "prd", key_role: "full" },
+      { event: "refusal", reason: "no_kek", label: "prd", op: "reset-label", key_role: "full" },
+      { event: "refusal", reason: "kek_version_mismatch", label: "prd", op: "reset-label", key_role: "full" },
+    ]) {
+      for (let i = 0; i < 3; i++) expect(throttle(ev, T)).toEqual(ev);
+    }
+  });
 
-    // End-to-end enroll -> release -> refused reset-label -> reset-label -> re-enroll
+  test("reset-label end-to-end telemetry: refusal redacts reason, commit emits admin_reason without source_ip, zero secrets leak across re-enroll", async () => {
     const { env, admin, host } = await enrolledEnv();
     const r1 = await release(env, host, { counter: 1 });
     const kek1Hex = [...(await env.__storage("prd").get("kek"))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -187,6 +196,7 @@ describe("no secret leaves through telemetry, end to end", () => {
     expect(resetEv).toBeDefined();
     expect(resetEv.level).toBe("warning");
     expect(resetEv.tags.reason).toBeUndefined();
+    expect(resetEv.fingerprint).toEqual(["keyward", "admin", "-", "prd"]);
     expect(resetEv.extra.admin_reason).toBe("planned drill");
     expect(resetEv.extra.kek_version).toBe(1);
     expect(resetEv.extra.host_key_fp).toMatch(/^[0-9a-f]{16}$/);

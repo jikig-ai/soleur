@@ -17,8 +17,8 @@ export const SHA_RE = /^[0-9a-f]{64}$/;
 export const LABEL_SCOPED_ADMIN_OPS = ["window", "ack-recovery", "reset-label"];
 
 // Control, format, line/paragraph separator, and lone surrogate characters
-// refused in operator-supplied reason strings (matches keyward-admin REMOTE_UNSAFE_RE).
-const REASON_UNSAFE_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u;
+// refused in operator-supplied reason strings (also imported by keyward-admin).
+export const REASON_UNSAFE_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u;
 
 const refuse = (status, reason, event = "refusal") => ({ decision: "refuse", status, reason, event });
 const ALLOW = Object.freeze({ decision: "allow" });
@@ -110,7 +110,9 @@ export function validateWindow({ label, expect_kek, pinned_ipv4, discard_unacked
 
 // Returns null when valid, else a closed refusal reason token.
 export function validateResetLabel({ expect_kek_version, reason }) {
-  if (expect_kek_version !== null && (!Number.isSafeInteger(expect_kek_version) || expect_kek_version < 1)) return "expect_kek_version";
+  if (expect_kek_version !== null && (!Number.isSafeInteger(expect_kek_version) || expect_kek_version < 1 || expect_kek_version >= Number.MAX_SAFE_INTEGER)) {
+    return "expect_kek_version";
+  }
   if (reason !== undefined && (typeof reason !== "string" || reason.length > 200 || reason.trim().length === 0 || REASON_UNSAFE_RE.test(reason))) return "reason";
   return null;
 }
@@ -120,7 +122,8 @@ export function validateResetLabel({ expect_kek_version, reason }) {
 // label always returns no_kek rather than kek_version_mismatch.
 export function decideResetLabel({ meta, hasKekKey, expectKekVersion }) {
   if (!Boolean(meta?.has_kek) && !hasKekKey) return refuse(409, "no_kek");
-  const currentVersion = Number.isSafeInteger(meta?.kek_version) && meta.kek_version >= 1 ? meta.kek_version : null;
+  const currentVersion =
+    Number.isSafeInteger(meta?.kek_version) && meta.kek_version >= 1 && meta.kek_version < Number.MAX_SAFE_INTEGER ? meta.kek_version : null;
   if (expectKekVersion !== currentVersion) return refuse(409, "kek_version_mismatch");
   const priorNext = Number.isSafeInteger(meta?.next_kek_version) && meta.next_kek_version >= 2 ? meta.next_kek_version : 2;
   const next_kek_version = Math.max(priorNext, currentVersion !== null ? currentVersion + 1 : 2);
