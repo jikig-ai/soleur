@@ -22,7 +22,8 @@ import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { buildAgentEnv, type AgentCredential } from "@/server/agent-env";
-import { API_KEY_ENV_VAR, AGENT_AUTH_ENV_VARS } from "@/server/agent-auth-env-vars";
+import { API_KEY_ENV_VAR, AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "@/server/agent-auth-env-vars";
+import { OPENCODE_PRODUCTION_ROUTES } from "@/server/opencode-route-config";
 import { buildAgentSandboxConfig } from "@/server/agent-runner-sandbox-config";
 import { PROVIDER_CONFIG } from "@/server/providers";
 import { stripComments } from "./helpers/strip-comments";
@@ -83,6 +84,13 @@ describe("buildAgentSandboxConfig — Anthropic credential deny (W1)", () => {
   const injectedAuthVars = (): string[] =>
     [...new Set(SCHEMES.flatMap((scheme) => SHAPES.flatMap((shape) => authVarsFor(scheme, shape))))].sort();
 
+  // #14177: the deny census now ALSO carries the opencode credential names
+  // derived inside buildAgentSandboxConfig from the production route table.
+  // Assertions below that encoded "exactly the Claude auth vars" are updated
+  // to the widened, still-derived expected set.
+  const expectedDeniedVars = (): string[] =>
+    [...new Set([...injectedAuthVars(), ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)])].sort();
+
   it("injects exactly ONE auth variable per scheme and option shape (the silent-billing trap)", () => {
     for (const scheme of SCHEMES) {
       for (const shape of SHAPES) {
@@ -91,9 +99,9 @@ describe("buildAgentSandboxConfig — Anthropic credential deny (W1)", () => {
     }
   });
 
-  it("denies exactly the auth variables buildAgentEnv can inject, in deny mode", () => {
+  it("denies exactly the auth variables buildAgentEnv can inject plus the builder-derived opencode census, in deny mode (#14177)", () => {
     const entries = denied();
-    expect(entries.map((e) => e.name).sort()).toEqual(injectedAuthVars());
+    expect(entries.map((e) => e.name).sort()).toEqual(expectedDeniedVars());
     for (const e of entries) expect(e.mode).toBe("deny");
   });
 
@@ -121,6 +129,7 @@ describe("buildAgentSandboxConfig — Anthropic credential deny (W1)", () => {
   });
 
   it("is anchored to the shared constant, and the instrument is not empty", () => {
+    // (unchanged: injected set still equals the shared constant)
     expect(SCHEMES.length).toBeGreaterThanOrEqual(2);
     expect(injectedAuthVars()).toEqual([...AGENT_AUTH_ENV_VARS].sort());
     expect(new Set(denied().map((e) => e.name)).size).toBe(denied().length);
@@ -134,9 +143,13 @@ describe("buildAgentSandboxConfig — Anthropic credential deny (W1)", () => {
 
   it("does NOT deny connected-service tokens, GH_TOKEN, or the git installation token", () => {
     const names = new Set(denied().map((e) => e.name));
+    // #14177: OPENAI_API_KEY is now denied as part of the opencode census
+    // (an env-shape opencode route can inject it) — excluded here by the
+    // same derivation, not by hand-listing.
+    const opencodeVars = deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES);
     const serviceVars = Object.values(PROVIDER_CONFIG)
       .map((c) => c.envVar)
-      .filter((v) => !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(v));
+      .filter((v) => !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(v) && !opencodeVars.includes(v));
     expect(serviceVars.length).toBeGreaterThan(5);
     for (const v of serviceVars) expect(names.has(v)).toBe(false);
     expect(names.has("GH_TOKEN")).toBe(false);
@@ -146,7 +159,8 @@ describe("buildAgentSandboxConfig — Anthropic credential deny (W1)", () => {
   it("keeps the credentials block on the read-only (support persona) and egress configs too", () => {
     for (const opts of [{ readOnly: true }, { allowGithubEgress: true }]) {
       const entries = buildAgentSandboxConfig(own, opts).credentials.envVars;
-      expect(entries.map((e) => e.name).sort(), JSON.stringify(opts)).toEqual(injectedAuthVars());
+      // #14177: widened expected set (see expectedDeniedVars).
+      expect(entries.map((e) => e.name).sort(), JSON.stringify(opts)).toEqual(expectedDeniedVars());
     }
   });
 

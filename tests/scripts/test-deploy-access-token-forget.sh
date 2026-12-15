@@ -53,7 +53,7 @@ source "$ROOT/tests/scripts/lib/hcl-effective-text.sh"
 # shellcheck source=lib/deploy-policy-gate.sh
 source "$GATE"
 
-MIN_ASSERTIONS=236  # #10582 G1b PR-C (+21: F6b, F7b, H7c, R5b, C1b..h, C2c, C2d, C9b, MG1c, MG3b, S1b, S2b, S6c, Q7b, MQ7b; was 215)
+MIN_ASSERTIONS=239  # #10582 G1b PR-C (+21: F6b, F7b, H7c, R5b, C1b..h, C2c, C2d, C9b, MG1c, MG3b, S1b, S2b, S6c, Q7b, MQ7b; merged onto main=218 after #13786 +3)
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; }
@@ -657,7 +657,18 @@ tf_access_family() { # <infra-dir>
   while IFS= read -r f; do
     eff "$f" | sed -nE 's/^[[:space:]]*resource[[:space:]]+"?(cloudflare_(zero_trust_)?access_(policy|application))"?[[:space:]]+"?([A-Za-z0-9_-]+)"?.*/\1.\4/p'
     eff "$f" | tr -d '\n' | grep -oE 'removed[[:space:]]*\{[[:space:]]*from[[:space:]]*=[[:space:]]*cloudflare_(zero_trust_)?access_(policy|application)\.[A-Za-z0-9_-]+' | sed -E 's/.*=[[:space:]]*//' || true
-  done < <(find -H "$1" -name .terraform -prune -o -type f -name '*.tf' -print | LC_ALL=C sort)
+  done < <(find -H "$1" -name .terraform -prune -o -path "$1/ci-ssh-key-root" -prune -o -type f -name '*.tf' -print | LC_ALL=C sort)
+}
+# ci-ssh-key-root (#13786) is a separate root with its own state and its own create-or-no-op allowlist; the main root's
+# filter never grades it, so the walk skips it. Q12k pins that its only Access-family block is its own ssh policy, so the
+# skip cannot hide anything else (a deploy policy there fails Q12k).
+p_ci_ssh_root_access_only() { # <infra-dir>
+  local d="$1/ci-ssh-key-root" got
+  [[ -d "$d" ]] || return 1
+  got="$(find -H "$d" -name .terraform -prune -o -type f -name '*.tf' -print | LC_ALL=C sort | while IFS= read -r f; do
+    eff "$f" | sed -nE 's/^[[:space:]]*resource[[:space:]]+"?(cloudflare_(zero_trust_)?access_(policy|application))"?[[:space:]]+"?([A-Za-z0-9_-]+)"?.*/\1.\4/p'
+  done)"
+  [[ "$got" == "cloudflare_zero_trust_access_policy.ci_ssh_service_token" ]]
 }
 p_table_eq() { # <infra-dir> <filter>
   local t d; t="$(table_keys "$2")" || return 1; d="$(tf_access_family "$1" | LC_ALL=C sort)"
@@ -671,6 +682,7 @@ p_table_roles() { # the table's gated_policy rows are exactly the per-address po
 check     "Q12: the filter's access_family_table equals the Access app/policy blocks in apps/web-platform/infra/**/*.tf" p_table_eq "$INFRA" "$FILTER"
 check     "Q12b: no *.tf.json under the root declares an Access app or policy (the static read is HCL only)" p_no_tfjson "$INFRA"
 check     "Q12c: the table's gated_policy rows are exactly access_policy_refs (one list, two roles)" p_table_roles "$FILTER"
+check     "Q12k: the skipped ci-ssh-key-root declares exactly one Access-family block, its own ssh policy" p_ci_ssh_root_access_only "$INFRA"
 # q12tree <name> -> a copy of every .tf under the root, same layout, in $SBX/<name>
 q12tree() { rm -rf "${SBX:?}/$1"; (cd "$INFRA" && find . -name .terraform -prune -o -type f -name '*.tf' -print | while IFS= read -r f; do mkdir -p "$SBX/$1/$(dirname "$f")"; cp "$f" "$SBX/$1/$f"; done); }
 POL_BYPASS='  zone_id        = var.cf_zone_id\n  name           = "x"\n  decision       = "bypass"\n  precedence     = 2\n\n  include {\n    everyone = true\n  }\n'
@@ -687,6 +699,9 @@ q12row "MQ12d (SP4): a NEW app on deploy.<base>/hooks fails Q12" zz-extra.tf "re
 q12row "MQ12e (SP5): a reusable policy (no application_id) fails Q12" zz-extra.tf "resource \"cloudflare_zero_trust_access_policy\" \"reusable\" {\n$POL_BYPASS}\n"
 q12row "MQ12f: a policy in a module directory fails Q12 (the read recurses)" modules/git-data-userdata/zz-extra.tf "resource \"cloudflare_zero_trust_access_policy\" \"deploy_service_token\" {\n$POL_BYPASS}\n"
 q12row "MQ12g: a bare-label resource block fails Q12" zz-extra.tf "resource cloudflare_zero_trust_access_policy bare {\n$POL_BYPASS}\n"
+q12tree q12k; printf '%b' "resource \"cloudflare_zero_trust_access_policy\" \"deploy_open\" {\n  application_id = cloudflare_zero_trust_access_application.deploy.id\n$POL_BYPASS}\n" > "$SBX/q12k/ci-ssh-key-root/zz-extra.tf"
+check_not "MQ12k: a deploy policy hidden in the skipped ci-ssh-key-root fails Q12k" p_ci_ssh_root_access_only "$SBX/q12k"
+check     "MQ12k-ctl: the copied tree satisfies Q12k" p_ci_ssh_root_access_only "$SBX/q12ctl"
 q12tree q12rm; python3 -c 'import sys; p = sys.argv[1]; s = open(p).read(); a = s.index("resource \"cloudflare_zero_trust_access_policy\" \"registry_push_service_token\" {"); b = s.index("\n}\n", a) + 3; open(p, "w").write(s[:a] + "removed {\n  from = cloudflare_zero_trust_access_policy.registry_push_service_token\n\n  lifecycle {\n    destroy = false\n  }\n}\n" + s[b:])' "$SBX/q12rm/tunnel.tf"
 check     "MQ12h GREEN: a gated block turned into removed { from } keeps Q12 green (the teardown path)" p_table_eq "$SBX/q12rm" "$FILTER"
 mfilter f_tabrow 's = s.replace("  \"cloudflare_zero_trust_access_application.registry\": \"gated_app\",\n", "", 1)' || bad "M-landing: f_tabrow"

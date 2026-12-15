@@ -66,7 +66,7 @@ That is also the honest way to read any green light your tools show you. The val
 
 You do not need to write a test to use this. Wherever a list of remembered cases is what stands between you and a mistake — an audit checklist, a review routine, the prompts you hand your AI — ask whether a rule could stand there instead, and let a machine attack it. Ask of any green light two questions: what input would make this fail, and how much of what it claims to watch is it actually watching? And when the same logic lives in two places — the app and the database, the spreadsheet and the invoicing tool — treat a fix on one side as a promise you now owe the other.
 
-For the technical write-up — the defect, the twin, the three harness fixes, and the minimized inputs we pinned as permanent examples — see [the learning record on GitHub](https://github.com/jikig-ai/soleur/blob/main/knowledge-base/project/learnings/logic-errors/2026-10-20-repo-url-retrim-shielded-whitespace-sql-twin.md). And if this is the discipline you want wrapped around the AI work in your own company, [join the waitlist](https://soleur.ai/pricing/#waitlist).
+For the technical write-up — the defect, the twin, the three harness fixes, and the minimized inputs we pinned as permanent examples — see [the learning record on GitHub](https://github.com/jikig-ai/soleur/blob/main/knowledge-base/project/learnings/logic-errors/2026-10-20-repo-url-retrim-shielded-whitespace-sql-twin.md). And if this is the discipline you want wrapped around the AI work in your own company, [get beta updates](https://soleur.ai/#beta-updates).
 
 ## Frequently Asked Questions
 

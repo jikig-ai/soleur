@@ -699,7 +699,7 @@ job, and `registry_store_restore`.
 side of the file. The per-merge `apply` job went 15 → 41 and gained a `notify-apply-failure`
 sibling at 5, so the routine-merge arm of this group now has a run-level worst case of
 preflight 1 + apply 41 + notify 5 = 47 min rather than 15 (as of 2026-10-22 apply is 53 and the sum 59 min:
-see the addendum under `## apply`) (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum). (`preflight` is chained by `needs:`
+see the addendum under `## apply`) (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67). (`preflight` is chained by `needs:`
 and was uncounted in the first version of this paragraph, which said 40 for what was then 41.)
 This job is dispatch-only and runs by deliberate action — but "deliberate" governs when a
 dispatch is ISSUED, not whether a merge apply is already in flight, and the measurement below
@@ -707,7 +707,7 @@ says it queues: over 80 completed runs of the shared group across 35 days the ov
 was {0 concurrent: 69, 1 concurrent: 11}, i.e. 11 of 80 runs DID queue. Observed queue depth
 never exceeded 1 and the longest run took 23.7 min. Priced consequence, because it lands on the
 dispatches issued during an outage: worst-case wait for an emergency dispatch stuck behind a
-routine merge apply moves from 16 min to 47 min (59 min since 2026-10-22) (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum), and this group covers `ci_ssh_token_replace`
+routine merge apply moves from 16 min to 47 min (59 min since 2026-10-22) (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67), and this group covers `ci_ssh_token_replace`
 — described in this same file as "the ONE arm that can run while the SSH bridge is dead".
 
 ### Retired job: `inngest_backstop_retire` (formerly `inngest_volume_recut`)
@@ -1231,7 +1231,7 @@ workflow-injection guidance. All action references are SHA-pinned.
     HISTORICAL FIGURES BELOW (2026-08-20): the derivation that follows is kept as the record of how the terms were
     chosen. The numbers it ends on (six arms, 2020 < 2100 < 2460, a 47-minute mutex) are superseded by the
     `### Addendum — 2026-10-22 (#10455)` at the end of this section (eight arms, 2790 < 2820 < 3180, a 59-minute mutex)
-    (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum).
+    (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67).
 
     The replacement is a two-part inequality, every term measured or derived from the shipped
     script, and both asserted by the `the ARM gate's deadlines fit its job` describe in
@@ -1332,7 +1332,7 @@ that stays paused is NOT watched by a post-merge check (none exists). The nets a
 Decision record: ADR-079 addendum 2026-10-22.
 
 The `soleur:postmerge` bound for watching this workflow moved with it: it must stay above the 53-minute job ceiling (about 65 minutes
-with queueing), because a bound below the ceiling reads a healthy slow run as "not delivered". (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; the watch bound
+with queueing), because a bound below the ceiling reads a healthy slow run as "not delivered". (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67; the watch bound
 and its reasoning now live only in `soleur:postmerge` Phase 5.7 step 2).
 
 Bridge-apply refusals (#13737, ruling E1, 2026-12-09; reshaped by #12867 J-a): the `Terraform apply (SSH-provisioned resources,
@@ -1368,9 +1368,34 @@ key set, env and runner, and the workflow's keys, env names and INFRA_DIR value.
 `tests/scripts/test-jump-holder-gate.sh`; the parity test's BRIDGE_GATE and MAIN_GATE_TAIL deliberately freeze J-a's in-step
 shape, so a change to a J-a call line edits both suites.
 
+### Addendum — 2026-12-13 (#14073)
+
+#13782 D13 (review round Q7) added a pre-ARM term. After its first deploy-status 200, the `Verify tunnel ingress origins`
+step waits 60 s for the connector to pick up the config push, then makes 3 more deploy-status reads 10 s apart, each
+bounded by the probe's `curl --max-time 15`: 60 + 2 × 10 + 3 × 15 = 125 s. The 111 s pre-gate maximum was measured before
+D13 existed, so the 125 s is a separate term of (2), as the bridge cap is:
+
+      (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + D13 pickup wait + bridge step cap + post-gate budget
+          → 3660 − 2820 = 840 ≥ 111 + 125 + 360 + 210 = 806                          ✓ slack 34 s
+
+At the old 59 minutes, (2) read 720 < 806, so the job goes from 59 to 61 minutes. Term (1) and the ARM step's 47 minutes
+do not change. The mutex sum is now preflight 1 + apply 61 + notify-apply-failure 5 = 67 min, so the worst-case apply-lock
+hold, and the wait for an emergency dispatch issued behind a merge apply, goes from 65 to 67 minutes.
+`terraform-target-parity.test.ts` parses the three numbers out of `verify-tunnel-ingress-origin.sh` (`d13PickupWaitS`:
+the `sleep` before the post-pickup loop, the loop's interval and read count, and the one `--max-time` in
+`deploy_status_probe`), so changing any of them moves the ladder. A conditional wait was rejected (it needs a new pre-apply
+read that fails open exactly when it matters). The paragraphs above are left as written.
+
+The `soleur:postmerge` watch bound for this workflow moves with the job: Phase 5.7 step 2, the one statement of that
+bound, now reads "about 72 min from its start (job `timeout-minutes` 61 + notify 5 + margin)".
+
 ### keyward B-2: the git-data primary IPv4 (#13890, T4, PR-D2)
 
 `-target=hcloud_primary_ip.git_data_v4` joins the per-merge allow-list. The resource has no `assignee_id`, so creating it cannot pull `hcloud_server.git_data` into a per-merge plan; the server takes it only in the next `git-data-host-replace` workflow run. The step summary prints `git_data_primary_ipv4` (or `unreadable`) so the address keyward's `prd` window pins is in the run record before the first replace. Cost: about EUR 0.50 a month from the merge apply (`knowledge-base/operations/expenses.md`).
+
+### Temporary pre-plan untaint for `hcloud_primary_ip.git_data_v4` (#14198, CTO ruling T1)
+
+Post-merge run `49387383838` created `soleur-git-data-ipv4` (`id=170018211`, `5.222.97.125`) in Hetzner Cloud and recorded `hcloud_primary_ip.git_data_v4` in R2 state (serial `2978`) with `"status": "tainted"` after `hetznercloud/hcloud` `1.63.0` returned `assignee_type = "unassigned"` against the deprecated `assignee_type = "server"` attribute. Because `prevent_destroy = true` rejects a tainted destroy-and-recreate plan, `Untaint git-data primary IP if tainted (#14198)` sits strictly between `Terraform init` and `Terraform plan (allow-list, non-SSH resources only)` (`timeout-minutes: 1`) and runs `apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh`. The helper pulls state into an atomic `0600` tempfile under `$RUNNER_TEMP`, verifies root-managed v4 JSON and all nine `soleur-git-data-ipv4` safety attributes (including unassigned `assignee_id` and `assignee_type`) before calling `terraform untaint -no-color hcloud_primary_ip.git_data_v4`, and fails closed without touching state on any mismatch. This step, the helper script, its unit suite, its Guard 7 step pin, its test-registry entries (`scripts/guard-vacuity-floor.test.sh` `PROMOTED_FILES`, `apps/web-platform/infra/suite-durations.tsv`, `apps/web-platform/infra/suite-shard-legs.tsv`), and this subsection are temporary and scheduled for removal via #14200 once `Apply web-platform infra` converges green on `main`.
 
 ## registry-host scoped -replace
 

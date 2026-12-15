@@ -500,6 +500,7 @@ scripts/followthroughs/inngest-provision-rehearsal-capture	2823	measured
 scripts/followthroughs/kb-semantic-oom-soak-13311	913	measured
 scripts/followthroughs/main-health-monitor-mutations-12626	835	measured
 scripts/followthroughs/mq-lever-e-verdict-12269	765	measured
+scripts/followthroughs/no-tofu-ssh-mutation-runtime-13881	1746	floor
 scripts/followthroughs/parked-green-synthesis-11362	139	measured
 scripts/followthroughs/placement-decision-forward-9137	397	measured
 scripts/followthroughs/post-deploy-incident-soak	1170	measured
@@ -730,7 +731,7 @@ scripts/web-fresh-boot-zot-8651	606	measured
 scripts/web-host-escrow-preflight	960	measured
 scripts/web2-luks-live-6931	27180	measured
 scripts/web2-plugin-seed-8743	225	measured
-scripts/workflow-consumer-suites	63290	measured
+scripts/workflow-consumer-suites	167939	estimate
 scripts/workspaces-plaintext-hold-9348	2084	measured
 scripts/zot-fill-rate-probe	3568	measured
 scripts/zot-fill-rate-standing-wiring	122774	measured

@@ -108,6 +108,26 @@ RUN npm install -g likec4@1.60.0 --before=2026-10-16 --ignore-scripts
 # `--ignore-scripts` matches the likec4 install mode.
 RUN npm install -g vitest@4.1.12 --before=2026-10-16 --ignore-scripts
 
+# OpenCode CLI (ADR-349, feat-cloud-harness-sandbox-eligibility): the pinned
+# self-hosted binary the sandbox opencode adapter spawns (server/opencode-launcher.ts).
+# The npm `opencode-ai` package tops out at the 1.x line, so the pin follows the
+# GitHub release asset for the exact probed version instead, SHA256-verified
+# against OPENCODE_SHA256 below (the release's SHA256SUMS digest for
+# opencode-linux-x64.tar.gz). KEEP IN SYNC with OPENCODE_BINARY_VERSION /
+# OPENCODE_BINARY_SHA256 in server/opencode-route-config.ts — asserted by
+# test/opencode-binary-pin.test.ts.
+ARG OPENCODE_VERSION=2.5.1
+ARG OPENCODE_SHA256=44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && curl -fsSL "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.tar.gz" \
+       -o /tmp/opencode.tar.gz \
+    && echo "${OPENCODE_SHA256}  /tmp/opencode.tar.gz" | sha256sum -c - \
+    && mkdir -p /tmp/opencode-extract \
+    && tar -xzf /tmp/opencode.tar.gz -C /tmp/opencode-extract \
+    && install -m 0755 /tmp/opencode-extract/opencode /usr/local/bin/opencode \
+    && rm -rf /tmp/opencode.tar.gz /tmp/opencode-extract /var/lib/apt/lists/* \
+    && opencode --version | grep -F "v${OPENCODE_VERSION}"
+
 # Stage 4: Production image with only runtime artifacts
 FROM cli-tools AS runner
 

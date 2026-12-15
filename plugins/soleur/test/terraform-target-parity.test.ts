@@ -186,13 +186,15 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 562 -> 563 (#13917 slice 7, +1): NB-1, the walk's null-body arm (a bridge target whose block the walk cannot find). Exact: grep -cE '^\s*test\(' = 563.
 // 563 -> 567 (#13917 slice 8, +4): Guard 6 rows M6-1..M6-4 (memoText bounded by key characters held). Exact: grep -cE '^\s*test\(' = 567.
 // 567 -> 569 (#13917 Phase 9 item 2, +2): P5s (bare heredoc text after a `word.` is still a reach) and HT-1 (hclLexText passes hclText = true). Exact: grep -cE '^\s*test\(' = 569.
-// 569 -> 571 (keyward B-2 #13890, +2): Guard 7 rows GD7-1 and GD7-2 (the git-data primary IPv4 is per-merge only). Exact: grep -cE '^\s*test\(' = 571.
-// 571 -> 572 (keyward B-2 #13890, +1 declared): the release-publish pin for the two pinned-release publishers (one looped test( line, two runtime tests). Exact: grep -cE '^\s*test\(' = 572.
-// (A GD7-3 plan-shape row was removed in review: its helper had no caller outside the row, so it checked only itself.)
-// 569 -> 574 (#12867 J-b2 Guard 2, +5): tunnel config refClosure/tlsDependencyClosure bastion-free, tunnel write step order and ungated if:, mutations M1-M5, anti-vacuity empty closure/step list, must-PASS unrelated target control. Exact: grep -cE '^\s*test\(' = 574.
-// 574 -> 575 (#10582 G1b PR-B, +1): apply::ssh_token_gate reads soleur-ssh-bridge/prd and retired Tier-A sync steps are absent. Exact: grep -cE '^\s*test\(' = 575.
-// 575 -> 578 (keyward B-2 #13890 merged with #10582 G1b PR-B, +3): the two rows and the looped pin above. Exact: grep -cE '^\s*test\(' = 578.
-const TEST_FLOOR = 578;
+// 569 -> 570 (#13782 D14, +1): D14 (tunnel_verify runs after a failed, not skipped/cancelled, Leg 1 apply). Exact: 570.
+// 570 -> 573 (#14073 review round Q7, +3): D13 RED, D13 parse RED, D13 parse PASS (the tunnel verify's post-pickup wait priced in the ARM ladder). Exact: 573.
+// 573 -> 578 (#14073 fix round 2, +5): D13 parse FAIL rows (--retry on the probe curl; sleep "$EXTRA"; sleep 10.9; guard text in a comment; timeout 300 x). Exact: grep -cE '^\s*test\(' = 578.
+// 578 -> 582 (#14073 escalated panel fix, +4): D13 parse FAIL rows (a statement chained on the closing done; a second deploy_status_probe definition; a second curl, sleep or loop in the probe body; a --max-time outside the curl line or fractional). Exact: grep -cE '^\s*test\(' = 582.
+// 582 -> 586 (#14073 escalated panel 2, CTO ruling 2026-12-14, +4): D13 parse FAIL rows (a second --max-time on the probe curl's continuation line; --max-time 15 --max-time 300.5; --max-time only inside a quoted -w string; the -m short form). Exact: grep -cE '^\s*test\(' = 586.
+// 586 -> 591 (merge of #12867 J-b2 Guard 2 from main, +5): tunnel config refClosure/tlsDependencyClosure bastion-free, tunnel write step order and ungated if:, mutations M1-M5, anti-vacuity, must-PASS control. Exact: grep -cE '^\s*test\(' = 591.
+// 591 -> 592 (merge of #10582 G1b PR-B from main, +1): apply::ssh_token_gate reads soleur-ssh-bridge/prd and retired Tier-A sync steps are absent. Exact: grep -cE '^\s*test\(' = 592.
+// 592 -> 595 (merge of keyward B-2 #13890 from main, +3): Guard 7 rows GD7-1 and GD7-2 (the git-data primary IPv4 is per-merge only) plus the release-publish pin for the two pinned-release publishers (one looped test( line, two runtime tests). Exact: grep -cE '^\s*test\(' = 595.
+const TEST_FLOOR = 595;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -2077,6 +2079,7 @@ describe("terraform stream key-material redaction (#11294, every workflow)", () 
     for (const f of [
       "apply-web-platform-infra.yml", "apply-deploy-pipeline-fix.yml", "scheduled-terraform-drift.yml", "infra-validation.yml",
       "inngest-provision-rehearsal.yml", "git-data-rung2-rehearsal.yml", "apply-sentry-infra.yml", "apply-github-infra.yml", "apply-git-data-root-key.yml",
+      "apply-ci-ssh-key-root.yml", // #13786
     ]) expect(filesSeen.has(f), `${f} contributes terraform steps`).toBe(true);
     const redacting = steps.filter(hasRedactor);
     expect(redacting.length, "redacting steps").toBeGreaterThanOrEqual(44);
@@ -2089,6 +2092,8 @@ describe("terraform stream key-material redaction (#11294, every workflow)", () 
     for (const clean of ["apps/web-platform/infra/sentry", "apps/web-platform/infra/git-data-root-key", "apps/web-platform/infra/rung2-rehearsal"]) {
       if (existsSync(resolve(REPO_ROOT, clean))) expect(rootLeaks(clean), `${clean} is a resolved root with no key-bearing random_*`).toEqual([]);
     }
+    // #13786: ci-ssh-key-root is a committed root (tls_private_key, no random_*). Asserted unconditionally so a removed or renamed dir reds (rootLeaks -> null) instead of being skipped.
+    expect(rootLeaks("apps/web-platform/infra/ci-ssh-key-root"), "apps/web-platform/infra/ci-ssh-key-root is a resolved root with no key-bearing random_*").toEqual([]);
     // Every non-redacting step is on a root classified clean (not unresolved), and the web root has none at all.
     for (const s of steps.filter((x) => !hasRedactor(x))) expect(rootLeaks(s.dir), `${id(s)} root`).toEqual([]);
     expect(steps.filter((s) => s.dir === WEB_ROOT && !hasRedactor(s)).map(id)).toEqual([]);
@@ -9021,6 +9026,20 @@ describe("apply-web-platform-infra has a failure channel", () => {
     expect(arms).toEqual(produced);
   });
 
+  // (#13782 D14) The verify step also runs after a FAILED Leg 1 apply (a partial apply can push the tunnel config),
+  // never after a skipped or cancelled one; the Leg 1 apply step carries the id the condition reads, and only it.
+  test("D14: tunnel_verify runs after a failed (not skipped/cancelled) Leg 1 apply, keyed on steps.leg1_apply", () => {
+    const steps = ((doc.jobs as Record<string, { steps?: Array<Record<string, unknown>> }>)?.apply?.steps ?? []);
+    const iApply = steps.findIndex((s) => s.id === "leg1_apply");
+    const iVerify = steps.findIndex((s) => s.id === "tunnel_verify");
+    expect(iApply).toBeGreaterThanOrEqual(0);
+    expect(steps[iApply].name).toBe("Terraform apply");
+    expect(iVerify).toBeGreaterThan(iApply);
+    expect(String(steps[iVerify].if)).toBe("always() && steps.leg1_apply.outcome != 'skipped' && steps.leg1_apply.outcome != 'cancelled'");
+    const allIds = Object.values(doc.jobs as Record<string, { steps?: Array<Record<string, unknown>> }>).flatMap((j) => (j.steps ?? []).map((s) => s.id));
+    expect(allIds.filter((id) => id === "leg1_apply")).toHaveLength(1);
+  });
+
   /** The `case "$swept"` table that resolves the sweep prose, as {value: sentence}. */
   function sweepArms(causeBody: string): Record<string, string> {
     const out: Record<string, string> = {};
@@ -9510,6 +9529,106 @@ interface LadderTerms {
   /** The bridge step's own timeout-minutes (#12867 J-a): a term of (2) on top of the measured pre-gate maximum. */
   bridgeCapS: number;
   mintTimeoutS: number;
+  /** #13782 D13: the tunnel verify's post-pickup wait, parsed from verify-tunnel-ingress-origin.sh (d13PickupWaitS). */
+  d13S: number;
+}
+
+const VERIFY_TUNNEL_SCRIPT = resolve(INFRA_DIR, "scripts/verify-tunnel-ingress-origin.sh");
+
+/**
+ * #13782 D13 (review round Q7): the tunnel verify step runs BEFORE the ARM step and, after its first 200, waits for the
+ * connector to pick up the config push and then re-reads deploy-status N times. Its worst case is
+ * `pickup sleep + (N − 1) × interval + N × probe --max-time` (60 + 2 × 10 + 3 × 15 = 125 s as shipped), a term of (2)
+ * on top of the pre-gate maximum (measured before D13 existed).
+ *
+ * Every number is READ from the script, the way bridgeStepCapS reads its cap, so changing one moves the ladder. The
+ * parse keys on shape, not on line numbers or messages. Full-line comments are dropped first. What it checks, and
+ * throws on otherwise:
+ * - the probe: `deploy_status_probe` is defined exactly ONCE in the script, in either form (`name()` or `function name`),
+ *   because bash calls the last definition and this parse reads the column-0 `deploy_status_probe() {…}`. Its body runs
+ *   exactly ONE `curl`, no `sleep`, no `for`/`while`/`until` (a loop multiplies the ceiling), and no `retry` token
+ *   (`--retry`, `--retry-max-time`, `--retry-all-errors`, a config-file `retry =`). Backslash-newline continuations are
+ *   joined first, so a `\`-continued curl is read as the one command curl sees. The ceiling is read from the body's
+ *   shell words after quoted text (`'…'`, `"…"`) is blanked and trailing comments are dropped: there must be exactly
+ *   ONE ceiling token (`--max-time N`, `--max-time=N` or `-m N`). Zero or two (curl uses the LAST, so a second
+ *   `--max-time 300` on a continuation line would otherwise go unpriced) throw; so does a value that is not a whole
+ *   integer (`15.9`, `"300"`, `$VAR`) and any `-m` short form (spell it `--max-time N`). Text carrying `--max-time` in a
+ *   comment, an echo or a `-w '…'` format string therefore does not count;
+ * - the block: exactly ONE `sleep N` line directly followed (same indent) by `for <v> in <n…>; do … done`, with the
+ *   closing `done` alone on its line (`done; sleep 300`, `done && …`, `done | …` throw);
+ * - the loop body, line by line: only `deploy_status_probe` (exactly once), `echo "…"`, `if [[ … ]]; then`, `then`,
+ *   `else`, `fi`, `break`, blank lines, and exactly ONE integer `sleep N`, either plain (priced N times) or on its own
+ *   line as `[[ "$v" -eq <last item> ]] || sleep N` (priced N − 1 times). Any other `sleep` (a variable, a fraction, a
+ *   different guard), any `$(…)` or backtick, and any other statement (a `timeout`, a nested loop, a trailing comment)
+ *   throws, because an unparseable term would otherwise be dropped from the sum, which is how a budget guard certifies
+ *   less than the code spends.
+ * Threat model: ACCIDENTAL regression (an honest edit that lengthens the wait without moving the budget), not an
+ * adversarial author; a deliberate bypass is a review matter. Residual, NOT covered by this parse:
+ * - waits outside the D13 block: the pre-existing `for attempt in 1 2 3 4 5` retry loop before it, a statement on its
+ *   own line between the loop's `done` and the `fi`, and the census curl after it;
+ * - a redefinition of `deploy_status_probe` through `eval` or an `alias` (the definition count sees neither);
+ * - a column-0 `}` inside the probe body (in a multi-line string or a heredoc): the body capture stops at the first one,
+ *   so the checks never see the text after it;
+ * - more than one transfer per probe curl (a URL glob such as `[1-20]`, or several URLs): `--max-time` bounds each
+ *   transfer, so the ceiling multiplies;
+ * - recursion (the probe calling itself), a loop with no loop keyword;
+ * - a `max-time` line in the `--config -` stream, which overrides the command-line ceiling;
+ * - anything the probe body calls by another name (a helper function or a command that waits).
+ * The pre-D13 waits are inside the measured pre-gate maximum (the 111 s measurement), not this term.
+ */
+function d13PickupWaitS(scriptText: string): number {
+  const code = scriptText.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+  // bash calls the LAST definition, the exec below reads the FIRST: a second one (either form) would go unpriced.
+  const defs = (code.match(/(?:^|[\s;&|(){}])(?:function[ \t]+deploy_status_probe\b|deploy_status_probe[ \t]*\([ \t]*\))/gm) ?? []).length;
+  if (defs !== 1) throw new Error(`deploy_status_probe is defined ${defs} times, expected exactly 1`);
+  const fn = /^deploy_status_probe\(\)\s*\{\n([\s\S]*?)\n\}/m.exec(code);
+  if (!fn) throw new Error("verify-tunnel-ingress-origin.sh defines no deploy_status_probe() { … } at column 0");
+  // One logical line per command: curl reads every physical line of a `\`-continued command, and uses the LAST ceiling.
+  const probe = fn[1].replace(/\\\n/g, " ");
+  if ((probe.match(/\bcurl\b/g) ?? []).length !== 1) throw new Error("deploy_status_probe must run exactly one curl");
+  if (/\bsleep\b/.test(probe)) throw new Error("deploy_status_probe must not sleep");
+  if (/\b(?:for|while|until)\b/.test(probe)) throw new Error("deploy_status_probe must not loop (a loop multiplies its --max-time ceiling)");
+  // Shell words only: quoted text is blanked and trailing comments dropped, so neither can carry or hide a ceiling.
+  const words = probe.replace(/'[^']*'|"[^"]*"/g, "''").replace(/(^|[ \t;&|(])#[^\n]*/gm, "$1");
+  const maxTimes = [...words.matchAll(/(?<![^\s;&|(])--max-time(?:=|[ \t]+)?([^\s;&|()<>]*)/g)];
+  const shortForms = [...words.matchAll(/(?<![^\s;&|(])-[A-Za-z]*m/g)];
+  const ceilings = maxTimes.length + shortForms.length;
+  if (ceilings !== 1) throw new Error(`deploy_status_probe carries ${ceilings} --max-time ceilings (counting -m), expected exactly 1`);
+  if (shortForms.length) throw new Error(`deploy_status_probe sets its ceiling with the short form ${shortForms[0][0]}: spell it --max-time N`);
+  if (!/^\d+$/.test(maxTimes[0][1])) throw new Error(`deploy_status_probe's --max-time value "${maxTimes[0][1]}" is not a whole integer`);
+  if (/\bretry/.test(probe)) throw new Error("deploy_status_probe's curl retries (a retry option multiplies its --max-time ceiling)");
+  const probeS = Number(maxTimes[0][1]);
+  const blocks = [
+    ...code.matchAll(/^([ \t]*)sleep[ \t]+(\d+)[ \t]*\n\1for[ \t]+(\w+)[ \t]+in[ \t]+(\d+(?:[ \t]+\d+)*)[ \t]*;[ \t]*do[ \t]*\n([\s\S]*?)\n\1done[ \t]*$/gm),
+  ];
+  if (blocks.length !== 1) throw new Error(`expected exactly 1 post-pickup "sleep N" + "for … do … done" block, found ${blocks.length}`);
+  const [, , pickup, loopVar, list, body] = blocks[0];
+  const items = list.trim().split(/\s+/);
+  const n = items.length;
+  const known = [/^deploy_status_probe$/, /^echo[ \t]+"[^"]*"$/, /^if[ \t]+\[\[[^\]]*\]\];[ \t]*then$/, /^(?:then|else|fi|break)$/];
+  let probes = 0;
+  const sleeps: string[] = [];
+  for (const raw of body.split("\n")) {
+    const line = raw.trim();
+    if (line === "") continue;
+    if (/\$\(|`/.test(line)) throw new Error(`the post-pickup loop runs a command substitution: ${line}`);
+    const sleep = /^(?:\[\[[ \t]*"\$\w+"[ \t]+-eq[ \t]+\d+[ \t]*\]\][ \t]*\|\|[ \t]*)?sleep[ \t]+(\d+)(?![.\w])[ \t]*$/.exec(line);
+    if (sleep) sleeps.push(sleep[1]);
+    else if (/\bsleep\b/.test(line)) throw new Error(`the post-pickup loop has a sleep this parse cannot price: ${line}`);
+    else if (line === "deploy_status_probe") probes++;
+    else if (!known.some((re) => re.test(line))) throw new Error(`the post-pickup loop has a statement this parse cannot price: ${line}`);
+  }
+  if (probes !== 1) throw new Error(`the post-pickup loop calls deploy_status_probe ${probes} times, expected 1`);
+  if (sleeps.length !== 1) throw new Error(`the post-pickup loop has ${sleeps.length} sleeps, expected exactly 1`);
+  const intervalS = Number(sleeps[0]);
+  const guarded = new RegExp(
+    `^[ \\t]*\\[\\[[ \\t]*"\\$${loopVar}"[ \\t]+-eq[ \\t]+${items[n - 1]}[ \\t]*\\]\\][ \\t]*\\|\\|[ \\t]*sleep[ \\t]+${intervalS}[ \\t]*$`,
+    "m",
+  ).test(body);
+  if (!guarded && !/^[ \t]*sleep[ \t]+\d+[ \t]*$/m.test(body)) {
+    throw new Error(`the post-pickup loop's sleep is guarded by something other than [[ "$${loopVar}" -eq ${items[n - 1]} ]] ||`);
+  }
+  return Number(pickup) + (guarded ? n - 1 : n) * intervalS + n * probeS;
 }
 
 /**
@@ -9543,8 +9662,8 @@ function ladderViolations(jobS: number, stepS: number, deadlines: number[], t: L
   // (2) the job must have room for what runs BEFORE the gate AND for what runs after it. The
   // sweep is the last-chance rollback and it runs precisely when the ARM step was cut.
   const post = postGateBudgetS(deadlines.length, t);
-  if (jobS - stepS < t.maxPreGateS + t.bridgeCapS + post) {
-    out.push(`job_timeout - arm_step_timeout = ${jobS - stepS}s < pre-gate ${t.maxPreGateS}s + bridge cap ${t.bridgeCapS}s + post-gate ${post}s`);
+  if (jobS - stepS < t.maxPreGateS + t.d13S + t.bridgeCapS + post) {
+    out.push(`job_timeout - arm_step_timeout = ${jobS - stepS}s < pre-gate ${t.maxPreGateS}s + D13 pickup wait ${t.d13S}s + bridge cap ${t.bridgeCapS}s + post-gate ${post}s`);
   }
   // …and the step ceiling must be STRICTLY below the job's, or the gate is cancelled WITH the job
   // rather than failing inside it, which is #7587's shape.
@@ -9591,6 +9710,7 @@ describe("the ARM gate's deadlines fit its job", () => {
       maxPreGateS: pinnedFromMeasurements("MAX_PRE_GATE_S"),
       bridgeCapS: bridgeStepCapS(applyJob.steps ?? []),
       mintTimeoutS: mintTimeoutSeconds(String(sweepStep?.run ?? "")),
+      d13S: d13PickupWaitS(readFileSync(VERIFY_TUNNEL_SCRIPT, "utf8")),
     };
   }
 
@@ -9705,7 +9825,7 @@ describe("the ARM gate's deadlines fit its job", () => {
     const work = sum + deadlines.length * perSiteOverheadS(t);
     const header = armStepWithHeader(wf);
     const budget = extractJobBlock(wf, "apply").split("\n").slice(0, 80).join("\n");
-    for (const n of [String(sum), String(work), String(stepS), String(jobS), String(perSiteOverheadS(t))]) {
+    for (const n of [String(sum), String(work), String(stepS), String(jobS), String(perSiteOverheadS(t)), String(t.d13S)]) {
       expect(`${budget}\n${header}`).toContain(n);
     }
     // …and the mutex sum the file states in three places is the sum of the three jobs that can
@@ -9719,7 +9839,7 @@ describe("the ARM gate's deadlines fit its job", () => {
       "the notify job",
     );
     const mutexMin = (preflightS + jobS + notifyS) / 60;
-    expect(mutexMin).toBe(65);
+    expect(mutexMin).toBe(67);
     // Every comment line in the file that states an ADDITIVE minute sum. There are three copies —
     // the apply header, the notify-apply-failure header, and the registry_luks_recut accounting
     // paragraph 1,300 lines away — and they used to be able to drift apart silently.
@@ -9857,12 +9977,164 @@ describe("Guard 2 mutation battery (#7587)", () => {
     maxPreGateS: pinnedFromMeasurements("MAX_PRE_GATE_S"),
     bridgeCapS: bridgeStepCapS(applyJob.steps ?? []),
     mintTimeoutS: mintTimeoutSeconds(String(sweepStep?.run ?? "")),
+    d13S: d13PickupWaitS(readFileSync(VERIFY_TUNNEL_SCRIPT, "utf8")),
   };
+  const VERIFY_SRC = readFileSync(VERIFY_TUNNEL_SCRIPT, "utf8");
 
   test("control: the SHIPPED ladder is clean, read live from the workflow", () => {
-    expect(JOB_S).toBe(59 * 60);
+    expect(JOB_S).toBe(61 * 60);
     expect(STEP_S).toBe(47 * 60);
+    // 60 s pickup + 2 × 10 s between the 3 reads + 3 × the probe's --max-time 15, parsed from the verify script.
+    expect(T.d13S).toBe(125);
     expect(ladderViolations(JOB_S, STEP_S, REAL_DEADLINES, T)).toEqual([]);
+  });
+
+  test("D13 RED: the pre-#14073 59-minute job reds once D13 is priced, and only because of D13", () => {
+    // Review round Q7: D13 took 125 s out of (2)'s 39 s of slack. Dropping the term is what kept 59 min green.
+    const v = ladderViolations(59 * 60, STEP_S, REAL_DEADLINES, T);
+    expect(v.some((x) => x.includes(`D13 pickup wait ${T.d13S}s`))).toBe(true);
+    expect(ladderViolations(59 * 60, STEP_S, REAL_DEADLINES, { ...T, d13S: 0 })).toEqual([]);
+  });
+
+  test("D13 parse RED: a longer pickup wait or a fourth read in the SCRIPT reds the shipped job, and a missing term fails closed", () => {
+    const longer = VERIFY_SRC.replace(/^(\s*)sleep 60$/m, "$1sleep 100");
+    expect(longer).not.toBe(VERIFY_SRC);
+    expect(d13PickupWaitS(longer)).toBe(T.d13S + 40);
+    expect(ladderViolations(JOB_S, STEP_S, REAL_DEADLINES, { ...T, d13S: d13PickupWaitS(longer) }).length).toBeGreaterThan(0);
+    const more = VERIFY_SRC.replace(/for check in 1 2 3; do/, "for check in 1 2 3 4; do").replace(/-eq 3 \]\] \|\| sleep/, "-eq 4 ]] || sleep");
+    expect(more).not.toBe(VERIFY_SRC);
+    expect(d13PickupWaitS(more)).toBe(T.d13S + 25);
+    // An unguarded interval is priced at N sleeps, not N − 1.
+    expect(d13PickupWaitS(VERIFY_SRC.replace(/\[\[ "\$check" -eq 3 \]\] \|\| sleep 10/, "sleep 10"))).toBe(T.d13S + 10);
+    expect(() => d13PickupWaitS(VERIFY_SRC.replace(/ --max-time 15 --config - \\\n\s+"https:\/\/deploy\./, ' --config - \\\n    "https://deploy.'))).toThrow(/--max-time/);
+    expect(() => d13PickupWaitS(VERIFY_SRC.replace(/^(\s*)sleep 60\n/m, ""))).toThrow(/post-pickup/);
+  });
+
+  // The post-pickup probe call (4-space indent, followed by its `if [[`), NOT the first retry loop's 2-space call.
+  const POST_PICKUP_PROBE = /^    deploy_status_probe\n    if \[\[/m;
+  /** Apply one edit to the shipped script and assert it landed, so a stale anchor cannot pass a row vacuously. */
+  const mutate = (src: string, re: RegExp, to: string): string => {
+    const out = src.replace(re, to);
+    expect(out).not.toBe(src);
+    return out;
+  };
+
+  test("D13 parse PASS: an echo and a comment around the pickup block and in the loop body do not move the term", () => {
+    const outer = mutate(VERIFY_SRC, /^(\s*)sleep 60$/m, '$1echo "waiting for the connector"\n$1sleep 60\n$1# a reviewer note');
+    const edited = mutate(outer, POST_PICKUP_PROBE, '    # re-read after pickup\n    echo "re-reading"\n    deploy_status_probe\n    if [[');
+    // The edit landed in the D13 loop body, not in the first retry loop.
+    expect(edited).toMatch(/for check in 1 2 3; do\n    # re-read after pickup\n    echo "re-reading"\n    deploy_status_probe\n/);
+    expect(d13PickupWaitS(edited)).toBe(T.d13S);
+  });
+
+  test("D13 parse FAIL: a --retry on the probe's curl throws (it multiplies the --max-time ceiling)", () => {
+    const edited = mutate(VERIFY_SRC, / --max-time 15 --config - \\\n/, " --max-time 15 --retry 3 --config - \\\n");
+    expect(() => d13PickupWaitS(edited)).toThrow(/retr/);
+  });
+
+  test("D13 parse FAIL: a sleep with a variable argument in the loop body throws", () => {
+    const edited = mutate(VERIFY_SRC, POST_PICKUP_PROBE, '    sleep "$EXTRA"\n    deploy_status_probe\n    if [[');
+    expect(edited).toMatch(/for check in 1 2 3; do\n    sleep "\$EXTRA"\n/);
+    expect(() => d13PickupWaitS(edited)).toThrow(/sleep this parse cannot price/);
+  });
+
+  test("D13 parse FAIL: a fractional interval sleep throws instead of pricing its integer part", () => {
+    const edited = mutate(VERIFY_SRC, /\[\[ "\$check" -eq 3 \]\] \|\| sleep 10$/m, '[[ "$check" -eq 3 ]] || sleep 10.9');
+    expect(() => d13PickupWaitS(edited)).toThrow(/sleep this parse cannot price/);
+  });
+
+  test("D13 parse FAIL: guard text in a comment does not credit an unguarded sleep", () => {
+    // A trailing comment carrying the guard text after an unguarded sleep: an unknown line, so it throws.
+    const trailing = mutate(VERIFY_SRC, /^    \[\[ "\$check" -eq 3 \]\] \|\| sleep 10$/m, '    sleep 10 # [[ "$check" -eq 3 ]] || sleep 10');
+    expect(() => d13PickupWaitS(trailing)).toThrow(/sleep this parse cannot price/);
+    // The same text on its own comment line is dropped, and the unguarded sleep is priced N times, not N − 1.
+    const ownLine = mutate(VERIFY_SRC, /^    \[\[ "\$check" -eq 3 \]\] \|\| sleep 10$/m, '    # [[ "$check" -eq 3 ]] || sleep 10\n    sleep 10');
+    expect(d13PickupWaitS(ownLine)).toBe(T.d13S + 10);
+  });
+
+  test("D13 parse FAIL: an extra statement in the loop body (timeout 300 x) throws", () => {
+    const edited = mutate(VERIFY_SRC, POST_PICKUP_PROBE, "    timeout 300 x\n    deploy_status_probe\n    if [[");
+    expect(edited).toMatch(/for check in 1 2 3; do\n    timeout 300 x\n/);
+    expect(() => d13PickupWaitS(edited)).toThrow(/statement this parse cannot price: timeout 300 x/);
+  });
+
+  test("D13 parse FAIL: a statement chained on the loop's closing done throws (done must be alone on its line)", () => {
+    for (const tail of ["; sleep 300", " && timeout 300 x", " | tee /dev/null"]) {
+      const edited = mutate(VERIFY_SRC, /(\|\| sleep 10\n)  done\nfi$/m, `$1  done${tail}\nfi`);
+      // The edit landed on the D13 loop's own done, not on the first retry loop's.
+      expect(edited).toContain(`[[ "$check" -eq 3 ]] || sleep 10\n  done${tail}\nfi\n`);
+      expect(() => d13PickupWaitS(edited)).toThrow(/post-pickup "sleep N" \+ "for … do … done" block, found 0/);
+    }
+  });
+
+  test("D13 parse FAIL: a second deploy_status_probe definition throws (bash calls the last one)", () => {
+    const ANCHOR = /^for attempt in 1 2 3 4 5; do$/m;
+    for (const def of [
+      "deploy_status_probe() { HTTP_CODE=$(curl -s --max-time 120 https://x || echo 000); }",
+      "function deploy_status_probe { HTTP_CODE=$(curl -s --max-time 120 https://x || echo 000); }",
+    ]) {
+      const edited = mutate(VERIFY_SRC, ANCHOR, `${def}\nfor attempt in 1 2 3 4 5; do`);
+      expect(edited).toContain(`${def}\nfor attempt in 1 2 3 4 5; do\n  deploy_status_probe\n`);
+      expect(() => d13PickupWaitS(edited)).toThrow(/defined 2 times/);
+    }
+  });
+
+  test("D13 parse FAIL: a second curl, a sleep, or a loop in the probe body throws", () => {
+    const PROBE_OPEN = /^deploy_status_probe\(\) \{\n/m;
+    const cases: Array<[string, RegExp]> = [
+      ["  curl -s https://x\n", /exactly one curl/],
+      ["  sleep 30\n", /must not sleep/],
+      ["  for _t in 1 2 3; do HTTP_CODE=000; done\n", /must not loop/],
+      ["  while false; do :; done\n", /must not loop/],
+      ["  until true; do :; done\n", /must not loop/],
+    ];
+    for (const [line, err] of cases) {
+      const edited = mutate(VERIFY_SRC, PROBE_OPEN, `deploy_status_probe() {\n${line}`);
+      expect(edited).toContain(`deploy_status_probe() {\n${line}`);
+      expect(() => d13PickupWaitS(edited)).toThrow(err);
+    }
+  });
+
+  test("D13 parse FAIL: a --max-time outside the curl command line, or a fractional one, throws", () => {
+    const CURL_CEILING = / --max-time 15 --config - \\\n/;
+    for (const extra of ["  : # --max-time 15\n", '  echo "probe (--max-time 15)" >&2\n']) {
+      const moved = mutate(VERIFY_SRC, CURL_CEILING, " --config - \\\n");
+      const edited = mutate(moved, /^deploy_status_probe\(\) \{\n/m, `deploy_status_probe() {\n${extra}`);
+      expect(edited).toContain(`deploy_status_probe() {\n${extra}`);
+      expect(() => d13PickupWaitS(edited)).toThrow(/carries 0 --max-time ceilings/);
+    }
+    const fractional = mutate(VERIFY_SRC, CURL_CEILING, " --max-time 15.9 --config - \\\n");
+    expect(fractional).toContain("-w '%{http_code}' --max-time 15.9 --config -");
+    expect(() => d13PickupWaitS(fractional)).toThrow(/--max-time value "15\.9" is not a whole integer/);
+  });
+
+  // The probe curl's own ceiling and its continuation line, both unique in the shipped script.
+  const PROBE_CEILING = /-w '%\{http_code\}' --max-time 15 --config - \\\n/;
+  const PROBE_URL_LINE = /(\/hooks\/deploy-status") 2>\/dev\/null \\\n/;
+
+  test("D13 parse FAIL: a second --max-time on the probe curl's continuation line throws (curl uses the last one)", () => {
+    const edited = mutate(VERIFY_SRC, PROBE_URL_LINE, "$1 --max-time 300 2>/dev/null \\\n");
+    expect(edited).toContain('/hooks/deploy-status" --max-time 300 2>/dev/null \\\n');
+    expect(edited).toContain("-w '%{http_code}' --max-time 15 --config - \\\n");
+    expect(() => d13PickupWaitS(edited)).toThrow(/carries 2 --max-time ceilings/);
+  });
+
+  test("D13 parse FAIL: --max-time 15 --max-time 300.5 throws (no backtracking to the earlier integer)", () => {
+    const edited = mutate(VERIFY_SRC, PROBE_CEILING, "-w '%{http_code}' --max-time 15 --max-time 300.5 --config - \\\n");
+    expect(edited).toContain("-w '%{http_code}' --max-time 15 --max-time 300.5 --config - \\\n");
+    expect(() => d13PickupWaitS(edited)).toThrow(/carries 2 --max-time ceilings/);
+  });
+
+  test("D13 parse FAIL: --max-time inside a quoted -w format string does not count as the ceiling", () => {
+    const edited = mutate(VERIFY_SRC, PROBE_CEILING, "-w '%{http_code} --max-time 15' --config - \\\n");
+    expect(edited).toContain("-w '%{http_code} --max-time 15' --config - \\\n");
+    expect(() => d13PickupWaitS(edited)).toThrow(/carries 0 --max-time ceilings/);
+  });
+
+  test("D13 parse FAIL: the -m short form in place of --max-time 15 throws", () => {
+    const edited = mutate(VERIFY_SRC, PROBE_CEILING, "-w '%{http_code}' -m 15 --config - \\\n");
+    expect(edited).toContain("-w '%{http_code}' -m 15 --config - \\\n");
+    expect(() => d13PickupWaitS(edited)).toThrow(/short form -m: spell it --max-time N/);
   });
 
   test("M1 RED: lowering the job back to 15 min while leaving the deadlines alone — #7587 restored", () => {
@@ -9949,10 +10221,10 @@ describe("Guard 2 mutation battery (#7587)", () => {
   test("M7 RED: a post-gate budget of zero — the shape the old inequality shipped — is caught", () => {
     // Term (2) used to read `jobS - stepS >= p95(pre-gate)` and nothing else, so 129 s were left
     // for the sweep, the bridge teardown and the post-apply summary combined (#7657 D3).
-    const noPost = JOB_S - STEP_S - T.maxPreGateS - T.bridgeCapS;
+    const noPost = JOB_S - STEP_S - T.maxPreGateS - T.d13S - T.bridgeCapS;
     expect(noPost).toBeGreaterThanOrEqual(postGateBudgetS(REAL_DEADLINES.length, T));
     // A job sized on the OLD inequality: room for the pre-gate window and nothing else.
-    const tight = STEP_S + T.maxPreGateS + T.bridgeCapS + 10;
+    const tight = STEP_S + T.maxPreGateS + T.d13S + T.bridgeCapS + 10;
     const v = ladderViolations(tight, STEP_S, REAL_DEADLINES, T);
     expect(v.some((x) => x.includes("post-gate"))).toBe(true);
   });
@@ -12125,8 +12397,8 @@ describe("bastion: one resource list, pinned to the birth job and the exclusions
 // arriving through `${{ vars.* }}` or TF_CLI_ARGS, one in any other workflow (in MAIN_ROOT_TF_WORKFLOWS or not), one pulled in by another target's
 // closure, or a second bake outside bastion.tf. The host_creates HALT is the runtime backstop for the host.
 const BASTION_HB = "betteruptime_heartbeat.bastion";
-// (#13414) bastion.tf's templatefile map keys, exactly (bastion.test.sh tpl_inputs renders the same 18; the proof script
-// and the jump inputs are #12867 PR B's, bastion_jump_log_sh is J-log's).
+// (#13414) bastion.tf's templatefile map keys, exactly (bastion.test.sh tpl_inputs renders the same 24; the proof script
+// and the jump inputs are #12867 PR B's, bastion_jump_log_sh is J-log's, bastion_webhook_tls_ca_b64 is #13782's).
 const BASTION_TPL_KEYS = [
   "host_name", "sentry_dsn", "sentry_ingest_host", "private_ip", "host_ssh_ed25519_private_key", "host_ssh_ed25519_public_key",
   "bastion_egress_sh", "bastion_heartbeat_env_b64", "bastion_heartbeat_sh", "bastion_kernel_marker_sh", "bastion_kernel_marker_env_b64",
@@ -12134,6 +12406,8 @@ const BASTION_TPL_KEYS = [
   "jump_authorized_key",
   // (#12867 C-a) The connector's four inputs: the flag, the gated token line, the raw script and the origin elements.
   "bastion_tunnel_connector", "bastion_tunnel_token_env_b64", "bastion_connector_sh", "bastion_connector_origin_elems",
+  // (#13782 D4) The deploy. origin's trust anchor, base64 ("" while off).
+  "bastion_webhook_tls_ca_b64",
   // (#13894 ruling A) The id sender's identity-project DSN ("" while off).
   "bastion_identity_dsn",
 ];
@@ -14768,17 +15042,127 @@ const GIT_DATA_IP = "hcloud_primary_ip.git_data_v4";
 const GIT_DATA_IP_HEADER = 'resource "hcloud_primary_ip" "git_data_v4" {';
 const GIT_DATA_IP_FILE = "git-data-primary-ip.tf";
 type GitDataIpTree = { wf: string; ipTf: string; serverTf: string; exclusions: Set<string> };
-/** The IP block's body on comment-stripped text, or null when the block is absent. */
-function gitDataIpBody(ipTf: string): string | null {
-  const t = stripHclComments(ipTf);
-  const at = t.indexOf(GIT_DATA_IP_HEADER);
-  if (at < 0) return null;
-  let depth = 0;
-  for (let i = at + GIT_DATA_IP_HEADER.length - 1; i < t.length; i++) {
-    if (t[i] === "{") depth++;
-    else if (t[i] === "}" && --depth === 0) return t.slice(at + GIT_DATA_IP_HEADER.length, i);
+/** Single-pass HCL2 comment stripper (line `#`/`//` + block `/* ... *\/`, string-aware): replaces every comment byte
+ *  other than `\n` with a space so output length and line/column offsets stay 1:1 with `src`. */
+function stripHclAllComments(src: string): string {
+  const out: string[] = [];
+  let i = 0;
+  let inStr = false;
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (inStr) {
+      out.push(ch);
+      if (ch === "\\" && i + 1 < src.length) {
+        out.push(next);
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inStr = false;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out.push(ch);
+      i++;
+    } else if (ch === "#" || (ch === "/" && next === "/")) {
+      while (i < src.length && src[i] !== "\n") {
+        out.push(" ");
+        i++;
+      }
+    } else if (ch === "/" && next === "*") {
+      out.push(" ", " ");
+      i += 2;
+      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) {
+        out.push(src[i] === "\n" ? "\n" : " ");
+        i++;
+      }
+      if (i + 1 < src.length) {
+        out.push(" ", " ");
+        i += 2;
+      }
+    } else {
+      out.push(ch);
+      i++;
+    }
   }
-  return null;
+  return out.join("");
+}
+/** The IP block's comment-stripped (line + block) body and structure-blanked copy (equal length, 1:1 offsets), or null when absent/duplicate/unclosed. */
+function gitDataIpBody(ipTf: string): { code: string; blank: string } | null {
+  const cleanAll = stripHclAllComments(ipTf);
+  const blankAll = hclBlankText(cleanAll);
+  const matches = [...cleanAll.matchAll(/\bresource\s+"hcloud_primary_ip"\s+"git_data_v4"\s*\{/g)].filter((m) => {
+    const idx = m.index ?? -1;
+    const open = idx + m[0].length - 1;
+    return idx >= 0 && blankAll.slice(idx, idx + 8) === "resource" && blankAll[open] === "{";
+  });
+  if (matches.length !== 1) return null;
+  const m = matches[0];
+  const open = (m.index ?? 0) + m[0].length - 1;
+  const end = hclBlockEnd(blankAll, open);
+  if (end === -1) return null;
+  return { code: cleanAll.slice(open + 1, end), blank: blankAll.slice(open + 1, end) };
+}
+function isPlainRecord(x: unknown): x is Record<string, unknown> {
+  return typeof x === "object" && x !== null && !Array.isArray(x);
+}
+const UNTAINT_STEP_CACHE = new Map<string, string[]>();
+/** Temporary #14198 pre-plan untaint step order pin (removed with the untaint script in #14200). */
+function untaintStepViolations(applyJob: string): string[] {
+  return memoText(UNTAINT_STEP_CACHE, applyJob, (jobText) => {
+    const v: string[] = [];
+    let parsed: unknown;
+    try {
+      parsed = parseYaml(jobText);
+    } catch (err) {
+      v.push(`apply job YAML parse error: ${err instanceof Error ? err.message : String(err)}`);
+      return v;
+    }
+    const applyObj = isPlainRecord(parsed) ? parsed.apply : undefined;
+    const rawSteps = isPlainRecord(applyObj) ? applyObj.steps : undefined;
+    if (!Array.isArray(rawSteps) || !rawSteps.every(isPlainRecord)) {
+      v.push("apply job steps must be an array of step objects");
+      return v;
+    }
+    const UNTAINT_STEP_NAME = "Untaint git-data primary IP if tainted (#14198)";
+    const initIdx = rawSteps.findIndex((s) => s.name === "Terraform init");
+    const planIdx = rawSteps.findIndex((s) => s.name === "Terraform plan (allow-list, non-SSH resources only)");
+    const untaintIdxs = rawSteps.map((s, i) => (s.name === UNTAINT_STEP_NAME ? i : -1)).filter((i) => i >= 0);
+    if (initIdx < 0) v.push("apply job missing Terraform init step");
+    if (planIdx < 0) v.push("apply job missing Terraform plan step");
+    if (untaintIdxs.length !== 1) {
+      v.push(`apply job has ${untaintIdxs.length} '${UNTAINT_STEP_NAME}' step(s) (want 1)`);
+      return v;
+    }
+    const uIdx = untaintIdxs[0];
+    const uStep = rawSteps[uIdx];
+    if (initIdx >= 0 && planIdx >= 0 && !(initIdx < uIdx && uIdx < planIdx)) {
+      v.push(`untaint step index ${uIdx} must sit strictly between Terraform init (${initIdx}) and Terraform plan (${planIdx})`);
+    }
+    if (uStep.if !== undefined) v.push("untaint step must not declare if:");
+    if (uStep["continue-on-error"] !== undefined) v.push("untaint step must not declare continue-on-error:");
+    if (uStep.env !== undefined) v.push("untaint step must not declare env:");
+    if (uStep.shell !== undefined) v.push("untaint step must not declare shell:");
+    if (uStep.uses !== undefined) v.push("untaint step must not declare uses:");
+    if (uStep["working-directory"] !== "${{ env.INFRA_DIR }}") {
+      v.push(`untaint step working-directory is ${JSON.stringify(uStep["working-directory"])} (want "\${{ env.INFRA_DIR }}")`);
+    }
+    if (uStep["timeout-minutes"] !== 1) {
+      v.push(`untaint step timeout-minutes is ${JSON.stringify(uStep["timeout-minutes"])} (want 1)`);
+    }
+    const cmds = (typeof uStep.run === "string" ? uStep.run : "")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l !== "" && !l.startsWith("#"));
+    const EXACT_QUOTED = 'bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh"';
+    const EXACT_UNQUOTED = "bash ${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh";
+    if (cmds.length !== 1 || (cmds[0] !== EXACT_QUOTED && cmds[0] !== EXACT_UNQUOTED)) {
+      v.push(`untaint step run must be the single untaint-git-data-primary-ip.sh invocation (got ${JSON.stringify(cmds)})`);
+    }
+    return v;
+  });
 }
 function gitDataPrimaryIpViolations(t: GitDataIpTree): string[] {
   const v: string[] = [];
@@ -14790,19 +15174,46 @@ function gitDataPrimaryIpViolations(t: GitDataIpTree): string[] {
   if (t.exclusions.has(GIT_DATA_IP)) v.push(`${GIT_DATA_IP} is an operator-applied exclusion`);
   if (!t.exclusions.has("hcloud_server.git_data")) v.push("hcloud_server.git_data left OPERATOR_APPLIED_EXCLUSIONS");
   if (extractAllTargets(stripJob(t.wf, "apply")).has(GIT_DATA_IP)) v.push(`a dispatch job targets ${GIT_DATA_IP}`);
-  const body = gitDataIpBody(t.ipTf);
-  if (body === null) {
+  const parsedBody = gitDataIpBody(t.ipTf);
+  if (parsedBody === null) {
     v.push("primary IP block missing");
   } else {
+    const body = parsedBody.code;
     if (/\bhcloud_server\.[A-Za-z0-9_]+/.test(body)) v.push("closure: the primary IP references an hcloud_server");
     if (/^\s*assignee_id\s*=/m.test(body)) v.push("the primary IP sets assignee_id");
-    for (const [k, want] of [["type", '"ipv4"'], ["assignee_type", '"server"'], ["auto_delete", "false"], ["delete_protection", "true"], ["location", "var.location"]] as const) {
+    if (/^\s*assignee_type\s*=/m.test(body)) v.push("the primary IP sets assignee_type");
+    for (const [k, want] of [["type", '"ipv4"'], ["auto_delete", "false"], ["delete_protection", "true"], ["location", "var.location"]] as const) {
       const got = [...body.matchAll(new RegExp(`^\\s*${k}\\s*=\\s*(\\S+)\\s*$`, "gm"))].map((m) => m[1]);
       if (got.length !== 1 || got[0] !== want) v.push(`${k} reads ${JSON.stringify(got)} (want ${want})`);
     }
-    if (!/^\s*prevent_destroy\s*=\s*true\s*$/m.test(body)) v.push("prevent_destroy is not true");
-    if (!/^\s*ignore_changes\s*=\s*\[\s*assignee_id\s*\]\s*$/m.test(body)) v.push("ignore_changes is not [assignee_id]");
+    const lcBlocks: string[] = [];
+    const blank = parsedBody.blank;
+    for (const lm of blank.matchAll(/\blifecycle\s*\{/g)) {
+      const open = (lm.index ?? 0) + lm[0].length - 1;
+      const end = hclBlockEnd(blank, open);
+      if (end !== -1) lcBlocks.push(body.slice(open + 1, end));
+    }
+    if (lcBlocks.length !== 1) {
+      v.push(`lifecycle block count is ${lcBlocks.length} (want 1)`);
+    } else {
+      const lc = lcBlocks[0];
+      if (!/^\s*prevent_destroy\s*=\s*true\s*$/m.test(lc)) v.push("prevent_destroy is not true");
+      const icDecls = [...lc.matchAll(/^[ \t]*ignore_changes[ \t]*=/gm)];
+      const icLists = [...lc.matchAll(/^[ \t]*ignore_changes[ \t]*=[ \t]*\[([^\]]*)\][ \t]*$/gm)];
+      if (icDecls.length !== 1 || icLists.length !== 1) {
+        v.push(`ignore_changes must be a single list assignment (found ${icDecls.length} decl(s), ${icLists.length} list(s))`);
+      } else {
+        const inner = icLists[0][1].trim();
+        const tokens = inner === "" ? [] : inner.replace(/,\s*$/, "").split(",").map((s) => s.trim());
+        const want = new Set(["assignee_id", "assignee_type"]);
+        const got = new Set(tokens);
+        if (tokens.length !== want.size || got.size !== want.size || [...want].some((k) => !got.has(k))) {
+          v.push(`ignore_changes reads ${JSON.stringify(tokens)} (want exact set ["assignee_id","assignee_type"])`);
+        }
+      }
+    }
   }
+  v.push(...untaintStepViolations(applyJob));
   const server = stripHclComments(t.serverTf);
   const pn = /resource\s+"hcloud_server"\s+"git_data"\s*\{[\s\S]*?\n {2}public_net\s*\{([^}]*)\}/.exec(server);
   if (!pn) v.push("hcloud_server.git_data has no public_net block");
@@ -14836,18 +15247,50 @@ describe("git-data primary IPv4: created per merge, never the server (keyward B-
 
   test("GD7-2: every mutation is RED for its own reason", () => {
     const ipBody = (from: string, to: string) => ({ ipTf: sub(tree.ipTf, from, to) });
+    const applyJobRaw = extractJobBlock(tree.wf, "apply");
+    const initStepRaw = extractStep(applyJobRaw, /- name: Terraform init$/) ?? "";
+    const untaintStepRaw = extractStep(applyJobRaw, /- name: Untaint git-data primary IP if tainted \(#14198\)$/) ?? "";
+    const planStepRaw = extractStep(applyJobRaw, /- name: Terraform plan \(allow-list, non-SSH resources only\)$/) ?? "";
+    expect(initStepRaw.length).toBeGreaterThan(0);
+    expect(untaintStepRaw.length).toBeGreaterThan(0);
+    expect(planStepRaw.length).toBeGreaterThan(0);
+    const movedBeforeInitWf = sub(sub(tree.wf, `${untaintStepRaw}\n`, ""), initStepRaw, `${untaintStepRaw}\n${initStepRaw}`);
+    const movedAfterPlanWf = sub(sub(tree.wf, `${untaintStepRaw}\n`, ""), planStepRaw, `${planStepRaw}\n${untaintStepRaw}`);
+    const untaintPatch = (from: string, to: string) => ({ wf: sub(tree.wf, untaintStepRaw, sub(untaintStepRaw, from, to)) });
     const rows: Array<[string, Partial<GitDataIpTree>, RegExp]> = [
       ["drop the per-merge -target", { wf: sub(tree.wf, TARGET, "") }, /targets hcloud_primary_ip\.git_data_v4 0 times/],
-      ["comment the per-merge -target out", { wf: sub(tree.wf, TARGET, `# ${TARGET}`) }, /targets hcloud_primary_ip\.git_data_v4 0 times/],
+      ["comment the per-merge -target out", { wf: sub(tree.wf, TARGET, TARGET.replace("-target=", "# -target=")) }, /targets hcloud_primary_ip\.git_data_v4 0 times/],
       ["add a per-merge -target=hcloud_server.git_data", { wf: sub(tree.wf, TARGET, `${TARGET}              -target=hcloud_server.git_data \\\n`) }, /per-merge apply targets hcloud_server\.git_data/],
       ["the IP made an exclusion", { exclusions: new Set([...OPERATOR_APPLIED_EXCLUSIONS, GIT_DATA_IP]) }, /is an operator-applied exclusion/],
       ["the server leaves the exclusions", { exclusions: new Set([...OPERATOR_APPLIED_EXCLUSIONS].filter((a) => a !== "hcloud_server.git_data")) }, /left OPERATOR_APPLIED_EXCLUSIONS/],
       ["assignee_id = hcloud_server.git_data.id", ipBody('  location          = var.location\n', '  location          = var.location\n  assignee_id       = hcloud_server.git_data.id\n'), /closure: the primary IP references an hcloud_server/],
+      ["re-introduce deprecated assignee_type = server", ipBody('  type              = "ipv4"\n', '  type              = "ipv4"\n  assignee_type     = "server"\n'), /the primary IP sets assignee_type/],
+      ["block-commented prefix before assignee_type = server", ipBody('  type              = "ipv4"\n', '  type              = "ipv4"\n  /* note */ assignee_type = "server"\n'), /the primary IP sets assignee_type/],
       ["auto_delete = true", ipBody("auto_delete       = false", "auto_delete       = true"), /auto_delete reads \["true"\]/],
       ["delete_protection dropped", ipBody("  delete_protection = true\n", ""), /delete_protection reads \[\]/],
       ["datacenter instead of location", ipBody("location          = var.location", 'datacenter        = "fsn1-dc14"'), /location reads \[\]/],
       ["prevent_destroy = false", ipBody("prevent_destroy = true", "prevent_destroy = false"), /prevent_destroy is not true/],
-      ["ignore_changes dropped", ipBody("    ignore_changes  = [assignee_id]\n", ""), /ignore_changes is not \[assignee_id\]/],
+      ["ignore_changes dropped", ipBody("    ignore_changes  = [assignee_id, assignee_type]\n", ""), /ignore_changes must be a single list assignment/],
+      ["ignore_changes block-commented out", ipBody("    ignore_changes  = [assignee_id, assignee_type]\n", "    /* ignore_changes = [assignee_id, assignee_type] */\n"), /ignore_changes must be a single list assignment/],
+      ["ignore_changes drops assignee_type", ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = [assignee_id]"), /ignore_changes reads \["assignee_id"\]/],
+      ["ignore_changes drops assignee_id", ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = [assignee_type]"), /ignore_changes reads \["assignee_type"\]/],
+      ["ignore_changes adds third attribute", ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = [assignee_id, assignee_type, location]"), /ignore_changes reads \["assignee_id","assignee_type","location"\]/],
+      ["ignore_changes duplicates assignee_id", ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = [assignee_id, assignee_id]"), /ignore_changes reads \["assignee_id","assignee_id"\]/],
+      ["ignore_changes empty list", ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = []"), /ignore_changes reads \[\]/],
+      ["ignore_changes empty slot", ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = [assignee_id, , assignee_type]"), /ignore_changes reads \["assignee_id","","assignee_type"\]/],
+      ["duplicate ignore_changes = all after compliant line", ipBody("    ignore_changes  = [assignee_id, assignee_type]\n", "    ignore_changes  = [assignee_id, assignee_type]\n    ignore_changes  = all\n"), /ignore_changes must be a single list assignment/],
+      ["untaint step deleted", { wf: sub(tree.wf, untaintStepRaw, "") }, /apply job has 0 'Untaint git-data primary IP if tainted \(#14198\)' step\(s\)/],
+      ["untaint step duplicated", { wf: sub(tree.wf, untaintStepRaw, `${untaintStepRaw}\n${untaintStepRaw}`) }, /apply job has 2 'Untaint git-data primary IP if tainted \(#14198\)' step\(s\)/],
+      ["untaint step moved before Terraform init", { wf: movedBeforeInitWf }, /untaint step index \d+ must sit strictly between Terraform init/],
+      ["untaint step moved after Terraform plan", { wf: movedAfterPlanWf }, /untaint step index \d+ must sit strictly between Terraform init/],
+      ["untaint step declares if:", untaintPatch("timeout-minutes: 1", "if: always()\n        timeout-minutes: 1"), /untaint step must not declare if:/],
+      ["untaint step declares continue-on-error:", untaintPatch("timeout-minutes: 1", "continue-on-error: true\n        timeout-minutes: 1"), /untaint step must not declare continue-on-error:/],
+      ["untaint step declares env:", untaintPatch("timeout-minutes: 1", "env:\n          FOO: bar\n        timeout-minutes: 1"), /untaint step must not declare env:/],
+      ["untaint step declares shell:", untaintPatch("timeout-minutes: 1", "shell: sh\n        timeout-minutes: 1"), /untaint step must not declare shell:/],
+      ["untaint step declares uses:", untaintPatch("timeout-minutes: 1", "uses: actions/checkout@v4\n        timeout-minutes: 1"), /untaint step must not declare uses:/],
+      ["untaint step changes working-directory", untaintPatch("working-directory: ${{ env.INFRA_DIR }}", "working-directory: ."), /untaint step working-directory is/],
+      ["untaint step changes timeout-minutes", untaintPatch("timeout-minutes: 1", "timeout-minutes: 2"), /untaint step timeout-minutes is 2/],
+      ["untaint step run adds extra command line", untaintPatch('run: bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh"', 'run: |\n          set -x\n          bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh"'), /untaint step run must be the single/],
       ["the IP block renamed", ipBody(GIT_DATA_IP_HEADER, GIT_DATA_IP_HEADER.replace('"git_data_v4"', '"git_data_v6"')), /primary IP block missing/],
       ["public_net.ipv4 dropped", { serverTf: sub(tree.serverTf, "    ipv4         = hcloud_primary_ip.git_data_v4.id\n", "") }, /public_net\.ipv4 is not/],
       ["public_net.ipv6_enabled dropped", { serverTf: sub(tree.serverTf, "    ipv6_enabled = true\n  }", "  }") }, /public_net\.ipv6_enabled is not true/],
@@ -14857,6 +15300,10 @@ describe("git-data primary IPv4: created per merge, never the server (keyward B-
       const got = gitDataPrimaryIpViolations({ ...tree, ...patch });
       expect([name, got.some((m) => want.test(m))], `${name}: ${JSON.stringify(got)}`).toEqual([name, true]);
     }
+    // Must-PASS non-canonical ignore_changes forms (order-insensitive, multi-line trailing comma, and in-body/header comments).
+    expect(gitDataPrimaryIpViolations({ ...tree, ...ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = [assignee_type, assignee_id]") })).toEqual([]);
+    expect(gitDataPrimaryIpViolations({ ...tree, ...ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = [\n      assignee_id,\n      assignee_type,\n    ]") })).toEqual([]);
+    expect(gitDataPrimaryIpViolations({ ...tree, ipTf: `/* ${GIT_DATA_IP_HEADER} } */\n` + sub(tree.ipTf, "  lifecycle {", "  # inline comment before lifecycle\n  lifecycle {") })).toEqual([]);
   });
 });
 

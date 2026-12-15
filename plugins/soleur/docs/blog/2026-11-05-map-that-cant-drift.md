@@ -72,7 +72,7 @@ You do not need our machinery to use the lesson. Whatever keeps your company's d
 
 And if you hand your product to an AI to test, audit, or drive, give it the same thing we gave ours: a map it can read, and a guard that keeps the map honest. An agent working from a maintained map navigates. An agent rebuilding its own private map from scratch on every run is guessing — confidently, fluently, and without ever telling you it guessed.
 
-For the full technical post-mortem — the exact file-listing trap, the three parser defects, and the test battery that now mutates the tree underneath the guard to prove it still sees red — see [the write-up on GitHub](https://github.com/jikig-ai/soleur/blob/main/knowledge-base/project/learnings/2026-10-20-a-census-guard-under-counts-on-both-enumerators.md). And if this is the kind of verification machinery you want wrapped around the AI work in your own company, [join the waitlist](https://soleur.ai/pricing/#waitlist).
+For the full technical post-mortem — the exact file-listing trap, the three parser defects, and the test battery that now mutates the tree underneath the guard to prove it still sees red — see [the write-up on GitHub](https://github.com/jikig-ai/soleur/blob/main/knowledge-base/project/learnings/2026-10-20-a-census-guard-under-counts-on-both-enumerators.md). And if this is the kind of verification machinery you want wrapped around the AI work in your own company, [get beta updates](https://soleur.ai/#beta-updates).
 
 ## Frequently Asked Questions
 

@@ -96,6 +96,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/legal-doc-shas-guard.test.ts",
   "test/masked-dir-alert-discoverability.test.ts",
   "test/no-network-fonts.test.ts",
+  "test/opencode-route-config.test.ts",
   "test/phase-surface-hint-shell-parity.test.ts",
   "test/phase-surface-map-parity.test.ts",
   "test/plugin-root-anchoring.test.ts",

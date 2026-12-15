@@ -9,7 +9,7 @@ b143af2cc16aaee9d41f7021767431186736297be1878a4d8d0ca17e7324f3e8  hr-autonomous-
 95c858983479e2ecbe39c5c86f87bbfd6a7414b35889b63e5fe0956de50caaa3  hr-bulk-delete-per-item-live-infra-role-check
 e43cb51eda7fc3abf1bd044403148da4263f24be7bf821268174c404b866b3a5  hr-dev-prd-distinct-supabase-projects
 35c3a36ccf61c9125290a6f6e30a9413e554aa8ed3cdb81430997107ea8934b5  hr-dispatch-async-must-arm-watch
-aa44e52436fbbfe85cc0908b0d6a85baf0826a3498824cc42c56483ab1b9ccdf  hr-every-new-terraform-root-must-include-an
+9eafc38ac3b7381e0e68152ac2ca7482a708bb0c6e4720f3995a6952e2c2832a  hr-every-new-terraform-root-must-include-an
 f986fe104836beadb13264dfdf5223c2a13cac35b29e54a9d5226d1cf8144a7b  hr-exhaust-all-automated-options-before
 9649997fd4baf1e8a00cfa20942565948f3135c45ceec27b0c450f1b462d53de  hr-fresh-host-provisioning-reachable-from-terraform-apply
 1ee5c7414a38ff6a0e61a86635887f25930fb5120e965570d0b07d4dc3982614  hr-gdpr-gate-on-regulated-data-surfaces

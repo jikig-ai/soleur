@@ -67,7 +67,7 @@ This post is a spoke of [the four days we spent shipping a trust checklist]({{ s
 
 You never have to run a check to use this. The next time a tool hands you a green light — a verified badge, a fixed ticket, an all-clear — ask the question this whole story hangs on: did it pass, or did it pass eventually? A pass on retry is not a pass. It is a flake asking to be quarantined, tracked, and fixed properly — and a system that reports it as fixed is teaching itself that red was negotiable all along.
 
-For the full technical checklist — the six axes, the quarantine protocol, and what each signature means — see [the determinism reference on GitHub](https://github.com/jikig-ai/soleur/blob/main/plugins/soleur/skills/test-fix-loop/references/determinism-checklist.md). And if this is the discipline you want wrapped around the AI work in your own company, [join the waitlist](https://soleur.ai/pricing/#waitlist).
+For the full technical checklist — the six axes, the quarantine protocol, and what each signature means — see [the determinism reference on GitHub](https://github.com/jikig-ai/soleur/blob/main/plugins/soleur/skills/test-fix-loop/references/determinism-checklist.md). And if this is the discipline you want wrapped around the AI work in your own company, [get beta updates](https://soleur.ai/#beta-updates).
 
 ## Frequently Asked Questions
 

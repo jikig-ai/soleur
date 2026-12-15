@@ -2042,8 +2042,40 @@ eq "uf_c_during control read passes bounded --since 10m --limit 60" \
 _fault_during="$(grep -F -v 'agent_sessions_live=' "$FX/bsq_argv" | grep -cE '^--since 2026-12-10T10:00:00Z --grep .+ --limit 400$' || true)"
 eq "uf_c_during fault reads keep merge-time --since and --limit 400 across all 5 phrases" "$_fault_during" "5"
 
+# zero_drift's :(exclude) set must equal the main push apply's `!apps/web-platform/infra/<root>/**` negations, both read
+# from the real files: a sub-root the push apply does not route (a dispatch-only root) cannot reach the main root's
+# No-changes plan, so a diff there is not drift; the next such root added to one list and not the other reds here.
+zd_wf="$(python3 -I -c '
+import re, sys, yaml
+w = yaml.safe_load(open(sys.argv[1]))
+on = w.get(True) or w.get("on") or {}
+for p in ((on.get("push") or {}).get("paths") or []):
+    m = re.fullmatch(r"!(apps/web-platform/infra/[A-Za-z0-9_.-]+)/\*\*", str(p))
+    if m:
+        print(m.group(1))
+' "$REPO_ROOT/.github/workflows/apply-web-platform-infra.yml" | LC_ALL=C sort | paste -sd, -)"
+# The extraction reads ONLY the it_zero_drift() body (its opening line to the first column-0 `}`), so exclude text
+# elsewhere in the file (a dead heredoc, a comment block, another function) cannot answer for the live diff.
+zd_excl() { # <preflight file> -> the sorted, comma-joined :(exclude) paths inside it_zero_drift()
+  awk '/^it_zero_drift\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$1" | grep -oE "^[[:space:]]+':\(exclude\)[^']+' " \
+    | sed -E "s/^[[:space:]]+':\(exclude\)([^']+)' $/\1/" | LC_ALL=C sort | paste -sd, -
+}
+zd_sut="$(zd_excl "$SUT")"
+ok "zero_drift parity: the push apply's sub-root negations were read (non-empty)" "$([[ -n "$zd_wf" ]]; echo $?)"
+eq "zero_drift parity: the preflight's :(exclude) set equals apply-web-platform-infra.yml's push.paths !apps/web-platform/infra/<root>/** negations" "$zd_sut" "$zd_wf"
+# Mutant: the ci-ssh-key-root exclude moved out of it_zero_drift into a dead heredoc after it. A whole-file read would
+# still see five; the scoped read sees four and reds.
+ZD_MUT="$WORK/zd-mut-preflight.sh"
+grep -vxF "    ':(exclude)apps/web-platform/infra/ci-ssh-key-root' \\" "$SUT" > "$ZD_MUT"
+printf '%s\n' ": <<'DEAD'" "    ':(exclude)apps/web-platform/infra/ci-ssh-key-root' \\" "DEAD" >> "$ZD_MUT"
+zd_whole="$(grep -oE "^[[:space:]]+':\(exclude\)[^']+' " "$ZD_MUT" | sed -E "s/^[[:space:]]+':\(exclude\)([^']+)' $/\1/" | LC_ALL=C sort | paste -sd, -)"
+ok "zero_drift parity mutant landed: the exclude line left it_zero_drift, a 3-line dead heredoc holds it (net +2 lines), and a whole-file read still sees the full set" \
+  "$([[ "$(($(wc -l < "$SUT") - $(wc -l < "$ZD_MUT")))" == -2 && "$zd_whole" == "$zd_wf" ]]; echo $?)"
+ok "zero_drift parity mutant: with that exclude only in a dead heredoc, the scoped read differs from the push negations (RED)" \
+  "$([[ "$(zd_excl "$ZD_MUT")" != "$zd_wf" ]]; echo $?)"
+
 echo
-MIN_CASES=606
+MIN_CASES=610
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

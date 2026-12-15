@@ -31,6 +31,7 @@ apps/web-platform/infra/cf-access-deploy-token-rotate.test.sh	1
 apps/web-platform/infra/ci-deploy-pqc-probes.test.sh	1
 apps/web-platform/infra/ci-deploy-wrapper.test.sh	4
 apps/web-platform/infra/ci-deploy.test.sh	2
+apps/web-platform/infra/ci-ssh-key-root.test.sh	1
 apps/web-platform/infra/cloud-init-ghcr-seed-login.test.sh	3
 apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh	4
 apps/web-platform/infra/cloud-init-inngest-provision-unit.test.sh	3
@@ -177,6 +178,7 @@ apps/web-platform/infra/scripts/g1b-ssh-trio-bootstrap.test.sh	1
 apps/web-platform/infra/scripts/gen-github-egress-cidr.test.sh	3
 apps/web-platform/infra/scripts/jump-dial-probe.test.sh	1
 apps/web-platform/infra/scripts/sigpipe-triage-feasibility.test.sh	1
+apps/web-platform/infra/scripts/untaint-git-data-primary-ip.test.sh	1
 apps/web-platform/infra/seo-redirect-monitors.test.sh	3
 apps/web-platform/infra/server-tf-set-e.test.sh	3
 apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh	3
