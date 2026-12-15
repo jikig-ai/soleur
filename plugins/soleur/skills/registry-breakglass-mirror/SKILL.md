@@ -58,9 +58,9 @@ mutation.
 
 | Credential | Source | Notes |
 |------------|--------|-------|
-| `DEPLOY_SSH_PRIVATE_KEY` | `doppler secrets get DEPLOY_SSH_PRIVATE_KEY -p soleur -c prd_terraform --plain` | write to a `0600` keyfile for the SSH legs |
-| `ZOT_PUSH_USER` | `doppler secrets get ZOT_PUSH_USER -p soleur -c prd --plain` | root `prd` config, not `prd_terraform`; never "rotate ZOT_PUSH_* first" — `/etc/zot/htpasswd` is baked at registry boot |
-| `ZOT_PUSH_TOKEN` | `doppler secrets get ZOT_PUSH_TOKEN -p soleur -c prd --plain` | second call — the multi-name form is an unverified CLI shape |
+| `DEPLOY_SSH_PRIVATE_KEY` | Doppler project `soleur-ssh-bridge`, config `prd` (Tier B — moved out of `soleur/prd_terraform` in `#10582`; pull with `--plain --raw` to a `0600` keyfile) | write to a `0600` keyfile for the SSH legs |
+| `ZOT_PUSH_USER` | `doppler secrets get ZOT_PUSH_USER -p soleur -c prd --plain --raw` | root `prd` config, not `prd_terraform`; never "rotate ZOT_PUSH_* first" — `/etc/zot/htpasswd` is baked at registry boot |
+| `ZOT_PUSH_TOKEN` | `doppler secrets get ZOT_PUSH_TOKEN -p soleur -c prd --plain --raw` | second call — the multi-name form is an unverified CLI shape |
 | `GHCR_TOKEN` | **operator-supplied at invocation** — a `read:packages` PAT the operator types or pastes | the Doppler `GHCR_READ_TOKEN` copy is **revoked BY DESIGN** (ADR-096 §5.5/B3 — no host reads GHCR); never reach for it |
 | `GHCR_USER` | fixed | basic-auth username for the token exchange; default `operator`, charset-checked by the script |
 

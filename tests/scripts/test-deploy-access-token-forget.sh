@@ -91,7 +91,7 @@ p_locals_once()   { [[ "$(eff "$1" | grep -cE '^[[:space:]]*deploy_service_token
 # no `variable "deploy_service_token_ids"` in ANY .tf of the root dir (arg 1), and no override/JSON config that could re-add one
 p_no_variable()   { local f; for f in "$1"/*.tf; do if grep -qE '^variable[[:space:]]+"deploy_service_token_ids"' <<<"$(eff "$f")"; then return 1; fi; done; [[ "$(p_b4_no_override_files "$1")" == "1" ]]; }
 p_ci_no_resource() { ! grep -qE '^resource[[:space:]]+"cloudflare_zero_trust_access_service_token"[[:space:]]+"ci_ssh"' <<<"$(eff "$1")"; }
-p_ci_removed()     { grep -qE 'removed[[:space:]]*\{[[:space:]]*from[[:space:]]*=[[:space:]]*cloudflare_zero_trust_access_service_token\.ci_ssh[[:space:]]*lifecycle[[:space:]]*\{[[:space:]]*destroy[[:space:]]*=[[:space:]]*false[[:space:]]*\}' <<<"$(eff "$1" | tr -d '\n')"; }
+p_ci_no_removed()  { ! grep -qE 'removed[[:space:]]*\{[[:space:]]*from[[:space:]]*=[[:space:]]*cloudflare_zero_trust_access_service_token\.ci_ssh' <<<"$(eff "$1" | tr -d '\n')"; }
 p_ci_no_variable() { local f; for f in "$1"/*.tf; do if grep -qE '^variable[[:space:]]+"ci_ssh_service_token_ids"' <<<"$(eff "$f")"; then return 1; fi; done; [[ "$(p_b4_no_override_files "$1")" == "1" ]]; }
 
 echo "=== deploy Access token forget (G1, PR-2; #9294) ==="
@@ -99,7 +99,7 @@ echo "=== deploy Access token forget (G1, PR-2; #9294) ==="
 check     "S1: the deploy token is not a declared resource any more (re-declaring it would mint a token no Doppler project holds)" p_no_resource "$TF"
 check     "S1b (#10582): the ci_ssh token is not a declared resource any more (evicted via removed {})" p_ci_no_resource "$TF"
 check     "S2: a removed block forgets the deploy token with destroy = false (effective text, all three comment forms stripped)" p_removed "$TF"
-check     "S2b (#10582): a removed block forgets the ci_ssh token with destroy = false (effective text)" p_ci_removed "$TF"
+check     "S2b (#10582 PR-D): the converged ci_ssh removed block is cleaned up after PR-C state eviction" p_ci_no_removed "$TF"
 check     "S3: the deploy policy admits local.deploy_service_token_ids inside its own resource block" p_policy_local "$TF"
 check     "S4: the policy carries a precondition refusing an empty or non-UUID list" p_precondition "$TF"
 check     "S5: no output block reads the deploy token (its client_id/client_secret sat in Tier-A-readable state)" p_no_outputs "$TF"

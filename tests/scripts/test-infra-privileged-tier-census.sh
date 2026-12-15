@@ -1682,7 +1682,6 @@ INTENDED_DESTROYS = {
         "doppler_secret.ghcr_read_token": "#8714 ADR-096 5.4",
         "doppler_service_token.ghcr_minter": "#8714 ADR-096 5.4",
         "doppler_secret.ghcr_minter_doppler_token": "#8714 ADR-096 5.4",
-        "doppler_secret.deploy_ssh_private_key": "#10582 G1b PR-C (evict Tier-A DEPLOY_SSH_PRIVATE_KEY after Tier-B cutover)",
     },
 }
 # RETIRED, STATE-ABSENT. A resource block deleted because its resource was already gone: a count-gated throwaway

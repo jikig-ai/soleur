@@ -458,7 +458,6 @@ jobs:
               -target=cloudflare_zero_trust_access_service_token.deploy \
               -target=cloudflare_zero_trust_access_policy.deploy_service_token \
               -target=cloudflare_zero_trust_access_application.ssh \
-              -target=cloudflare_zero_trust_access_service_token.ci_ssh \
               -target=cloudflare_zero_trust_access_policy.ci_ssh_service_token \
               -target=cloudflare_notification_policy.service_token_expiry \
               -target=cloudflare_zero_trust_access_application.registry \
@@ -574,8 +573,6 @@ jobs:
               -target=github_actions_secret.doppler_token_workspaces_luks_marker \
               -target=github_actions_secret.doppler_token_inngest_arm \
               -target=github_actions_secret.doppler_token_inngest_flip_read \
-              -target=tls_private_key.ci_ssh \
-              -target=doppler_secret.deploy_ssh_private_key \
               -target=doppler_secret.ghcr_read_user \
               -target=doppler_secret.ghcr_read_token \
               -target=doppler_service_token.ghcr_minter \
