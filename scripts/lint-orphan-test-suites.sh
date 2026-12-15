@@ -670,13 +670,15 @@ REQUIRED_RUNNERS=(
   # un-gates the corpus with no signal anywhere -- a one-line disarm on a guard whose
   # subject is a silently-false published statement.
   "scripts/probe-legal-corpus-truth.sh"
+  # Added #4350 (Wave 3A-1): live public sub-processors parity gate against compliance-posture.md.
+  "scripts/lint-subprocessors-parity.py"
 )
 # FLOOR. `RELEVANCE_ARRAYS` got a derived floor and this list, the same shape, got none --
 # `REQUIRED_RUNNERS=()` exited 0 printing `orphan test suites: none` over zero checks. Absolute and
 # hand-ratcheted: unlike the gate count there is nothing in the runner to derive it from, and the
 # set only ever grows.
-if (( ${#REQUIRED_RUNNERS[@]} < 7 )); then
-  echo "ERROR: REQUIRED_RUNNERS has ${#REQUIRED_RUNNERS[@]} entries, expected >= 7 -- an emptied or trimmed list makes every runner-registration check below pass over nothing." >&2
+if (( ${#REQUIRED_RUNNERS[@]} < 8 )); then
+  echo "ERROR: REQUIRED_RUNNERS has ${#REQUIRED_RUNNERS[@]} entries, expected >= 8 -- an emptied or trimmed list makes every runner-registration check below pass over nothing." >&2
   fails=$((fails + 1))
 fi
 for r in ${REQUIRED_RUNNERS[@]+"${REQUIRED_RUNNERS[@]}"}; do
@@ -689,7 +691,7 @@ for r in ${REQUIRED_RUNNERS[@]+"${REQUIRED_RUNNERS[@]}"}; do
   # the label — `run_suite "apps/web-platform/infra/run-registered-suites.sh" bash -c true` —
   # left this linter reporting `orphan test suites: none`. That is the same class the tombstone
   # exists to catch, one level up: a runner that is NAMED but not RUN.
-  if ! grep -qE "^[[:space:]]*run_suite .*[[:space:]]bash[[:space:]]+[\"']?${r_re}[\"']?([[:space:]]|\$)" "$RUNNER"; then
+  if ! grep -qE "^[[:space:]]*run_suite .*[[:space:]](bash|python3)[[:space:]]+[\"']?${r_re}[\"']?([[:space:]]|\$)" "$RUNNER"; then
     echo "ERROR: required runner ${r} has no run_suite call in test-all.sh -- it is registered nowhere in the local gate, so its whole suite set is silently uncovered. Restore the run_suite line." >&2
     fails=$((fails + 1))
   fi

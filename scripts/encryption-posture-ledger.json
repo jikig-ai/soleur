@@ -1455,8 +1455,8 @@
    "provider": "Sentry",
    "tier": "tier-1",
    "procurement_status": "active",
-   "compliance_posture_key": "not-in-dpa-table",
-   "dpa_status": "not-in-dpa-table",
+   "compliance_posture_key": "Sentry (Functional Software GmbH)",
+   "dpa_status": "auto",
    "tls_endpoints": [
     { "host": "sentry.io", "port": 443, "expected_kex_group": "X25519MLKEM768" },
     { "host": "eu.sentry.io", "port": 443, "expected_kex_group": "X25519MLKEM768" },
@@ -1467,10 +1467,10 @@
    "signing_pqc_status": "n/a-no-signing",
    "roadmap_url": "none-published",
    "target_date": "unannounced",
-   "retrieved_on": "2026-12-09",
-   "verify_by": "2027-06-07",
+   "retrieved_on": "2026-12-15",
+   "verify_by": "2027-06-13",
    "tracking_issue": "#13768",
-   "notes": "EU error tracking and cron monitors (eu.sentry.io); disclosed GDPR Art. 28 processor (docs/legal/privacy-policy.md §5.10, docs/legal/gdpr-policy.md §3.7/§10 item 14); pre-existing omission from compliance-posture.md Vendor DPA Status table; at-rest encryption unverified pending stores[] attestation."
+   "notes": "EU error tracking and cron monitors (eu.sentry.io, org jikigai-eu); disclosed GDPR Art. 28 processor (docs/legal/privacy-policy.md §5.10, docs/legal/gdpr-policy.md §3.7/§10 item 14, docs/legal/sub-processors.md); linked to compliance-posture.md Vendor DPA Status table (AUTO, DE Frankfurt); at-rest encryption unverified pending stores[] attestation."
   },
   {
    "provider": "Plausible",
@@ -1509,7 +1509,7 @@
    "retrieved_on": "2026-12-09",
    "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
-   "notes": "OSV.dev advisory API queried by skill-security-scan (package metadata only); completes 13/13 Vendor DPA Status table parity."
+   "notes": "OSV.dev advisory API queried by skill-security-scan (package metadata only); completes Vendor DPA Status table parity."
   },
   {
    "provider": "xAI",

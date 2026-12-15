@@ -1,7 +1,7 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=local:49216741884,49206999248,49201971520,49195417995,49188793201
-# default-weight-ms=1746
+# default-weight-ms=1740
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=7f7af42fe44528dc6feeb4a4733b0760e0e10062e3143e3a8af8609982870bbf
@@ -631,6 +631,8 @@ scripts/lint-shell-capture-exit-live	14734	measured
 scripts/lint-shell-trace-credential-refusal	157214	measured
 scripts/lint-shell-trace-credential-refusal-repo	6946	measured
 scripts/lint-skill-body-budget	1278	measured
+scripts/lint-subprocessors-parity-live	1740	floor
+scripts/lint-subprocessors-parity-unit	1740	floor
 scripts/lint-supabase-deprecated-endpoints-unit	5308	measured
 scripts/lint-trap-tempfile-ownership	21440	measured
 scripts/lint-umbrella-aggregate	84	measured

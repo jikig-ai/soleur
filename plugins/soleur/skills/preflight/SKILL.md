@@ -28,7 +28,7 @@ If `$ARGUMENTS` contains `--headless`, set `HEADLESS_MODE=true`. Strip `--headle
 When `HEADLESS_MODE=true`:
 
 - On any FAIL: abort with error details, no prompt
-- On all PASS/SKIP: continue silently. **Two exceptions, both Check 10 only, both always emitted:** **SKIP-DECLARED** — continue, but emit one line naming the declared credential scope (a verification waiver exists to be reviewable, so silencing it defeats it); and **SKIP-NOSANDBOX** — continue, but emit one line stating that Check 10 did not run at all on this host. The second is the more important of the two: it means a security-relevant gate is dark, and folded into the silent set it is indistinguishable from the gate having nothing to do.
+- On all PASS/ADVISORY/SKIP: continue silently (ADVISORY on Check 12 is non-blocking and always relayed verbatim so PQC guidance is visible). **Two additional Check 10 exceptions, always emitted:** **SKIP-DECLARED** — continue, but emit one line naming the declared credential scope (a verification waiver exists to be reviewable, so silencing it defeats it); and **SKIP-NOSANDBOX** — continue, but emit one line stating that Check 10 did not run at all on this host. The second is the more important of the two: it means a security-relevant gate is dark, and folded into the silent set it is indistinguishable from the gate having nothing to do.
 
 **Check 13 headless contract.** Check 13 never prompts in headless mode, and headless is the default: treat the run as interactive only when the founder is present in this session (started without `--headless`, `CI` unset); when unsure, headless. A founder-stated check that FAILED, is INVALID, CHANGED-SINCE-APPROVAL, UNTRUSTED, BLOCK-REJECTED or `needs-your-eyes`, or that cannot run for want of a sandbox, is a FAIL recorded as `STOPPED-AWAITING-FOUNDER`; an agent never accepts, overrides or confirms on the founder's behalf. Always emitted, like Check 10's: the no-block banner and the no-sandbox line (`founder-check.py text no-block` / `text no-sandbox`).
 
@@ -70,7 +70,7 @@ All downstream `cat .git/<filename>` references in the predicates below must use
 | 9 (Node-only encodings) | Always runs (uses `git ls-files`, full-universe scan — does NOT use the cached path-set; see Sharp Edges). |
 | 10 (Discoverability test) | Zero matches for the canonical sensitive-path regex (re-use Check 6 SSOT). |
 | 11 (Register drift) | Zero matches for `(^\|/)apps/web-platform/supabase/migrations/.*\.sql$`, `(^\|/)apps/web-platform/server/workspace-resolver\.ts$`, or `(^\|/)knowledge-base/engineering/architecture/domain-model\.md$` (empty/missing cache → run, never SKIP). |
-| 12 (Encryption posture) | Zero matches for `\.tf$`, `supabase/migrations/.*\.sql$`, `cloud-init.*\.ya?ml$`, `docker-compose.*\.ya?ml$` (empty/missing cache → run, never SKIP). |
+| 12 (Encryption posture) | Soleur monorepo: zero matches for `\.tf$`, `supabase/migrations/.*\.sql$`, `cloud-init.*\.ya?ml$`, `docker-compose.*\.ya?ml$`, `(^\|/)[^/]*(tls\|ssl\|crypto\|cipher\|byok\|ssh\|kex\|keyward\|stunnel)[^/]*\.(ts\|tsx\|js\|mjs\|cjs\|py\|rb\|go\|sh\|conf\|cfg\|ya?ml\|json)$`, `(^\|/)sshd?_config$`, or `encryption-posture-ledger\.json$` (empty/missing cache → run). External user repos: runs portable `pqc-posture-check.py` directly on `$DIFF` (fast-path SKIP only when 0 scannable diff files). |
 | 13 (Founder check) | Never SKIPs on an empty cache: runs whenever a plan for this branch carries a `founder_check` block or freeze evidence (the resolver, not the diff cache, decides), else prints the no-block banner. |
 | Not-Bare-Repo | Always runs. |
 
@@ -78,7 +78,7 @@ For PR #3488-class diffs (lockfile bumps + orphan-cleanup deletions), Checks 1, 
 
 ## Phase 1: Run All Checks in Parallel
 
-Run all checks below (plus the Not-Bare-Repo assertion) as parallel Bash tool calls. Each returns PASS, FAIL, or SKIP.
+Run all checks below (plus the Not-Bare-Repo assertion) as parallel Bash tool calls. Each returns PASS, ADVISORY (Check 12 portable mode, non-blocking), FAIL, or SKIP.
 
 ### Assertion: Not-Bare-Repo
 
@@ -1436,44 +1436,42 @@ breaks the numeric test).
 
 ### Check 12: Encryption Posture
 
-Enforces the encryption-posture ledger's maintenance contract (ADR-140): every persistent
-store and cross-component connection Soleur operates must carry a ledger row whose cited
-evidence resolves to real code, and any accepted plaintext/unverified-TLS exception must carry
-an open, unexpired tracking issue. Consumes the deterministic analyzer
-`lint-encryption-posture.py` (repo-root `scripts/`) — this check does NOT reimplement its PASS/FAIL logic in
-prose; it shells out and relays the exit code.
+Enforces encryption and hybrid-PQC posture (ADR-140 & ADR-343). In Soleur's monorepo (verified by the ADR-179 Soleur manifest sentinel + repo-local ledger/linter), delegates to the blocking repo-local `lint-encryption-posture.py` (repo-root `scripts/`). In external Soleur user repositories, delegates to the portable advisory-first validator [pqc-posture-check.py](${CLAUDE_PLUGIN_ROOT}/skills/preflight/scripts/pqc-posture-check.py) — never re-deriving PASS/ADVISORY/FAIL logic in prose.
 
-**Step 12.1 — diff-scope (fast-path SKIP).** SKIP unless the cached path-set
-(`"$PREFLIGHT_TMP/preflight-diff-files.txt"`) matches a store-class or connection-class surface:
+**Step 12.1 — self-contained diff-scope & dispatch (one Bash call; never assumes shell state across fences):**
 
 ```bash
+PREFLIGHT_TMP="$(git rev-parse --git-dir)"
 DIFF="$PREFLIGHT_TMP/preflight-diff-files.txt"
 # Fail-safe: never SKIP on a missing/empty cache — recompute inline, then run if still empty.
 if [[ ! -s "$DIFF" ]]; then if bash "${CLAUDE_PLUGIN_ROOT}/scripts/changed-paths.sh" origin/main...HEAD > "$DIFF.new" 2>/dev/null; then mv -f "$DIFF.new" "$DIFF"; else rm -f "$DIFF.new" "$DIFF"; fi; fi
-if [[ -s "$DIFF" ]]; then
-  grep -qE '\.tf$|supabase/migrations/.*\.sql$|cloud-init.*\.ya?ml$|docker-compose.*\.ya?ml$' "$DIFF"; rc=$?
-  if [[ $rc -eq 1 ]]; then echo "SKIP — no store-class or connection-class surface (*.tf / migration / cloud-init / docker-compose) in diff"; exit 0; fi   # rc 1 = no match => SKIP; rc 2 (grep error) => run
+if [[ -f plugins/soleur/.claude-plugin/plugin.json ]] \
+   && grep -q '"name"[[:space:]]*:[[:space:]]*"soleur"' plugins/soleur/.claude-plugin/plugin.json \
+   && [[ -f scripts/lint-encryption-posture.py && -f scripts/encryption-posture-ledger.json ]]; then
+  if [[ -s "$DIFF" ]]; then
+    grep -qEi '\.tf$|supabase/migrations/.*\.sql$|cloud-init.*\.ya?ml$|docker-compose.*\.ya?ml$|(^|/)[^/]*(tls|ssl|crypto|cipher|byok|ssh|kex|keyward|stunnel)[^/]*\.(ts|tsx|js|mjs|cjs|py|rb|go|sh|conf|cfg|ya?ml|json)$|(^|/)sshd?_config$|scripts/encryption-posture-ledger\.json$' "$DIFF"; rc=$?
+    if [[ $rc -eq 1 ]]; then echo "SKIP — no store-class, connection-class, or crypto/TLS/SSH surface in diff"; exit 0; fi   # rc 1 = no match => SKIP; rc 2 (grep error) => run
+  fi
+  python3 scripts/lint-encryption-posture.py --repo-sweep > "$PREFLIGHT_TMP/encryption-posture.txt" 2>&1; rc=$?
+else
+  if [[ -s "$DIFF" ]]; then
+    python3 "${CLAUDE_PLUGIN_ROOT}/skills/preflight/scripts/pqc-posture-check.py" --repo-root . --files-from "$DIFF" > "$PREFLIGHT_TMP/encryption-posture.txt" 2>&1; rc=$?
+  else
+    python3 "${CLAUDE_PLUGIN_ROOT}/skills/preflight/scripts/pqc-posture-check.py" --repo-root . > "$PREFLIGHT_TMP/encryption-posture.txt" 2>&1; rc=$?
+  fi
 fi
+printf 'rc=%d\n' "$rc"
+cat "$PREFLIGHT_TMP/encryption-posture.txt"
 ```
 
-This mirrors "I do not apply", never "I cannot prove it" (`2026-04-27-preflight-security-gates-skip-vs-fail-defaults.md`) — an empty/missing diff cache falls through to run, it never SKIPs by default.
-
-**Step 12.2 — run the Layer A sweep:**
-
-```bash
-python3 scripts/lint-encryption-posture.py --repo-sweep > "$PREFLIGHT_TMP/encryption-posture.txt" 2>&1; rc=$?
-```
+This mirrors "I do not apply", never "I cannot prove it" (`2026-04-27-preflight-security-gates-skip-vs-fail-defaults.md`) — an empty/missing diff cache falls through to run, and external user repos scan every scannable diff file directly (avoiding filename-only misses on `src/db.ts`, `src/server.ts`, `Dockerfile`, or `.github/workflows/*.yml`).
 
 **Result:**
 
-- **PASS** — `rc == 0`. Every store/connection in the repo has a ledger row whose cited evidence
-  resolves to real code, and every accepted exception carries an open, unexpired tracking issue.
-- **FAIL** — `rc != 0`: relay the script's own output (`cat "$PREFLIGHT_TMP/encryption-posture.txt"`)
-  verbatim — the classes it can report include an unledgered store, an unresolvable citation, an
-  expired or untracked exception, or a store/connection disclosed as encrypted while its ledger row
-  says otherwise. Do not re-derive the verdict from this SKILL.md — the script is the single source
-  of truth for the pass/fail decision.
-- **SKIP** — the cached path-set contains zero `.tf` / store-class / connection-class paths.
+- **PASS** — `rc == 0` (and in portable mode, output reports `verdict=PASS`). Every checked store, connection, and crypto/TLS/SSH surface passes.
+- **ADVISORY** — portable user-repo mode `rc == 0` with `verdict=ADVISORY` (`high > 0` or `medium > 0`). Non-blocking by default (ADR-343 §4 — rolls up to `Overall: PASS` so user repos are never blocked by vendor-blocked PQC dependencies); relay `"$PREFLIGHT_TMP/encryption-posture.txt"` verbatim with recommended hybrid PQC remediations.
+- **FAIL** — `rc != 0`: relay `"$PREFLIGHT_TMP/encryption-posture.txt"` verbatim (Soleur Layer A sweep violation, portable `--strict` `verdict=FAIL`, or exit `2` operational error). Do not re-derive the verdict from this SKILL.md — the executed script is the single source of truth.
+- **SKIP** — Soleur monorepo cached path-set contains zero store-class, connection-class, or crypto/TLS/SSH paths (or portable mode reports `files=0`).
 
 ### Check 13: Founder-Stated Check
 
@@ -1506,6 +1504,7 @@ After all checks complete, aggregate results into a structured report:
 | SW Cache Bump on Client-Bundle Fix | PASS/FAIL/SKIP | <details> |
 | Node-Only Encodings Banned in Client-Bundle | PASS/FAIL | <details> |
 | Discoverability Test Execution | PASS/FAIL/SKIP/SKIP-DECLARED/SKIP-NOSANDBOX | <details> — on SKIP-DECLARED, quote the declared `credentials_required` scope verbatim so the waiver is visible in the aggregate; on SKIP-NOSANDBOX, state plainly that Check 10 did not execute on this host and why |
+| Encryption Posture | PASS/ADVISORY/FAIL/SKIP | <details> — on ADVISORY (portable mode), relay findings verbatim; ADVISORY rolls up to Overall: PASS |
 | Founder-Stated Check | ran-returned-success/FOUNDER-CONFIRMED/FAIL/SKIP/OVERRIDDEN | `founder-check.py text aggregate-pass` (never a bare PASS) or `text aggregate-judgement`, the exact command and expected string beside it; roll-up per reference section 4 |
 
 **Overall: PASS / FAIL**
@@ -1526,7 +1525,7 @@ On OVERRIDDEN add the matching `founder-check.py text overridden-failed` / `over
 
 **Founder check (Check 13) prompts run here**, after the parallel checks finish: retry, restore or change the check, or continue anyway (recorded as `OVERRIDDEN`, with a reason and the cause it overrides) — reference section 5.
 
-### If all PASS or SKIP
+### If all PASS, ADVISORY, or SKIP
 
 Print the summary table and continue.
 

@@ -382,8 +382,7 @@ const SECRET_LENGTHS: Record<string, number> = {
   doppler_token: 48,
   doppler_flip_token: 58,
   resend_api_key: 40,
-  // #10582 G1b PR-C Stage A dual-key overlap (2 ED25519 pubkeys joined by "\n  - "; reset to 120 in PR-D).
-  ci_ssh_public_key_openssh: 240,
+  ci_ssh_public_key_openssh: 120,
   git_transport_pubkey: 120,
   git_provision_pubkey: 120,
   git_remove_pubkey: 120,

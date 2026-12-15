@@ -186,6 +186,27 @@ else
   fail "collapse: canonical link form not rewritten"
 fi
 
+# Sub-processors link forms (Wave 3A-1, #4350): all three forms must collapse
+# identically to (LINK_SUBPROCESSORS) without altering FIXTURE_NORMALISED_SHA.
+subproc_c1=$(printf 'See [Sub-processors](sub-processors.md).\n' | collapse)
+subproc_c2=$(printf 'See [Sub-processors](./sub-processors.md).\n' | collapse)
+subproc_m1=$(printf 'See [Sub-processors](/legal/sub-processors/).\n' | collapse)
+if [[ "$subproc_c1" == "See [Sub-processors](LINK_SUBPROCESSORS)." ]]; then
+  pass "collapse: (sub-processors.md) rewritten to (LINK_SUBPROCESSORS)"
+else
+  fail "collapse: (sub-processors.md) not rewritten (got: $subproc_c1)"
+fi
+if [[ "$subproc_c2" == "See [Sub-processors](LINK_SUBPROCESSORS)." ]]; then
+  pass "collapse: (./sub-processors.md) rewritten to (LINK_SUBPROCESSORS)"
+else
+  fail "collapse: (./sub-processors.md) not rewritten (got: $subproc_c2)"
+fi
+if [[ "$subproc_m1" == "See [Sub-processors](LINK_SUBPROCESSORS)." ]]; then
+  pass "collapse: (/legal/sub-processors/) rewritten to (LINK_SUBPROCESSORS)"
+else
+  fail "collapse: (/legal/sub-processors/) not rewritten (got: $subproc_m1)"
+fi
+
 # Blank-run collapse: no two consecutive empty lines survive, and the body does
 # not start with one.
 blank_runs=$(awk 'BEGIN{prev=1;n=0} {if (NF==0 && prev==1) n++; prev=(NF==0)} END{print n}' <<<"$canon_out")
@@ -287,10 +308,10 @@ for cpath in "$CANONICAL_DIR"/*.md; do
 done
 shopt -u nullglob
 
-if (( checked >= 9 )); then
+if (( checked >= 10 )); then
   pass "live smoke: $checked corpus pair(s) normalise to a non-empty body on both surfaces"
 else
-  fail "live smoke covered only $checked pairs -- expected at least 9"
+  fail "live smoke covered only $checked pairs -- expected at least 10"
 fi
 
 # ---------------------------------------------------------------------------
@@ -310,7 +331,7 @@ fi
 echo "passed: $passes  failed: $fails"
 
 # Floor, not equality: neutering pass()/fail() used to yield `passed: 0 failed: 0`, exit 0.
-MIN_ASSERTIONS=20
+MIN_ASSERTIONS=23
 total=$((passes + fails))
 if (( total < MIN_ASSERTIONS )); then
   echo "suite ran only ${total} assertions, expected at least ${MIN_ASSERTIONS} -- assertions are not running" >&2

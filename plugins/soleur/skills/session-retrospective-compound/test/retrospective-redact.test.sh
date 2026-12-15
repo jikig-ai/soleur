@@ -371,6 +371,35 @@ else
   fail "missing redact engine names the resolved path and SOLEUR_REDACT_ENGINE_PATH" "rc=$rc err=$(cat "$TMP/c21.err")"
 fi
 
+# Case 22: Post-quantum PEM private keys (ML-KEM-768 / ML-DSA-87) are scrubbed while cross-header PUBLIC KEY text passes
+PQ_IN="$TMP/pq-in.md"
+PQ_OUT="$TMP/pq-out.md"
+PQ_KEM_HDR="-----BEGIN ""ML-KEM-768 PRIVATE KEY-----"
+PQ_KEM_FTR="-----END ""ML-KEM-768 PRIVATE KEY-----"
+PQ_DSA_HDR="-----BEGIN ""ML-DSA-87 PRIVATE KEY-----"
+PQ_DSA_FTR="-----END ""ML-DSA-87 PRIVATE KEY-----"
+PQ_CROSS="-----BEGIN ""PUBLIC KEY----- --- NOT A PRIVATE KEY-----"
+cat > "$PQ_IN" <<EOF
+# PQ Key Hygiene Proposal
+$PQ_KEM_HDR
+non-der-placeholder-line
+$PQ_KEM_FTR
+$PQ_DSA_HDR
+non-der-placeholder-line
+$PQ_DSA_FTR
+Note: $PQ_CROSS
+EOF
+bash "$SUT" --input "$PQ_IN" --output "$PQ_OUT" --mode file 2>"$TMP/c22.err"; rc=$?
+python3 "$REDACT_ENGINE" "$PQ_OUT" >"$TMP/c22.engine.out" 2>"$TMP/c22.engine.err"; eng_rc=$?
+if [[ "$rc" -eq 0 && "$eng_rc" -eq 0 && -f "$PQ_OUT" ]] \
+  && ! grep -qF "ML-KEM-768 PRIVATE KEY" "$PQ_OUT" \
+  && ! grep -qF "ML-DSA-87 PRIVATE KEY" "$PQ_OUT" \
+  && grep -qF -- "$PQ_CROSS" "$PQ_OUT"; then
+  pass "scrubs ML-KEM-768 and ML-DSA-87 PEM private keys while preserving cross-header PUBLIC KEY text"
+else
+  fail "scrubs ML-KEM-768 and ML-DSA-87 PEM private keys while preserving cross-header PUBLIC KEY text" "rc=$rc eng_rc=$eng_rc body=$(cat "$PQ_OUT" 2>/dev/null)"
+fi
+
 echo "passes=$passes fails=$fails"
-[[ "$passes" -eq 21 ]]
+[[ "$passes" -eq 22 ]]
 [[ "$fails" -eq 0 ]]

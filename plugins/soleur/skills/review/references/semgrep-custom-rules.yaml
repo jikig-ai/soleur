@@ -247,3 +247,136 @@ rules:
       cwe: "CWE-295: Improper Certificate Validation"
       mirrors: "encryption-posture ledger R6 (in-transit)"
       soleur-origin: "feat-one-shot-encryption-at-rest-in-transit-design-default"
+
+  # Hybrid PQC transport hygiene (Epic #13780 / #13773 / ADR-343):
+  # Flags legacy TLS 1.0/1.1 AND explicit TLS 1.2 maximum-version caps that prevent
+  # TLS 1.3 + X25519MLKEM768 negotiation. Intentionally does NOT flag minVersion: "TLSv1.2"
+  # so classical fallback remains intact for compatibility.
+  - id: soleur.pqc-legacy-tls-or-tls13-cap
+    patterns:
+      - pattern-either:
+          - pattern-regex: '(?:minVersion|maxVersion|secureProtocol|ssl_protocols|TLSVersion)[^\n]{0,60}(?:TLSv1(?:\.0|\.1)?(?![.\\0-9_])|TLSv1_0\b|TLSv1_1\b|TLSv1_1_method\b|TLSv1_method\b)'
+          - pattern-regex: '\bPROTOCOL_TLSv1(?:_0|_1)?\b'
+          - pattern-regex: '\btls\.VersionTLS1[01]\b'
+          - pattern-regex: 'maxVersion\s*[:=]\s*[''"]TLSv1\.2[''"]'
+          - pattern-regex: 'MaxVersion\s*[:=]\s*tls\.VersionTLS12\b'
+          - pattern-regex: 'maximum_version\s*=\s*(?:ssl\.)?TLSVersion\.TLSv1_2\b'
+    message: |
+      Legacy TLS (1.0/1.1) or explicit TLS 1.2 maximum-version cap blocks TLS 1.3
+      and hybrid post-quantum key exchange (X25519MLKEM768). Drop TLS 1.0/1.1 and
+      remove maxVersion TLS 1.2 caps; preserve minVersion TLS 1.2 fallback only where
+      legacy peer compatibility requires it (ADR-343).
+    severity: WARNING
+    languages: [typescript, javascript, python, go, bash]
+    metadata:
+      category: security
+      cwe: "CWE-327: Use of a Broken or Risky Cryptographic Algorithm"
+      soleur-origin: "#13773"
+
+  # Class A symmetric floor (ADR-343): reject broken DES/3DES/RC4 and 128-bit symmetric
+  # ciphers (64-bit Grover PQ floor). Do NOT churn already-compliant AES-256 / ChaCha20-Poly1305.
+  - id: soleur.pqc-weak-symmetric-cipher
+    patterns:
+      - pattern-either:
+          - pattern-regex: '(?i:create(?:Cipher|Decipher)iv\s*\(\s*[''"](?:aes-128-[a-z0-9-]+|des(?:-[a-z0-9-]+)?|rc4(?:-[a-z0-9-]+)?)[''"])'
+          - pattern-regex: '\b(?:des|rc4)\.NewCipher\s*\('
+          - pattern-regex: '\b(?:DES|DES3|ARC4)\.new\s*\('
+          - pattern-regex: '\bopenssl\s+enc\b[^\n]{0,200}\s-(?:aes-128-[a-z0-9-]+|des(?:-ede3)?|rc4)\b'
+    message: |
+      Weak or broken symmetric cipher (AES-128, DES, 3DES, or RC4). AES-128 leaves
+      only a 64-bit Grover post-quantum margin and DES/3DES/RC4 are classically broken.
+      Use AES-256-GCM or ChaCha20-Poly1305 (ADR-343 Class A); preserve legacy decrypt
+      paths until existing ciphertexts are re-encrypted.
+    severity: WARNING
+    languages: [typescript, javascript, python, go, bash]
+    metadata:
+      category: security
+      cwe: "CWE-327: Use of a Broken or Risky Cryptographic Algorithm"
+      soleur-origin: "#13773"
+
+  # Weak cryptographic hashes (ADR-343 / #13773): unconditional MD5 across hash/HMAC/KDF/signing
+  # APIs, plus context-anchored SHA-1 in HMAC/PBKDF2/signing so protocol-mandated SHA-1
+  # (Git blob/tree OIDs, RFC 4122 UUIDv5) produces zero false positives.
+  - id: soleur.pqc-weak-crypto-hash
+    patterns:
+      - pattern-either:
+          - pattern-regex: '(?i:create(?:Hash|Hmac)\s*\(\s*[''"]md5[''"])'
+          - pattern-regex: '(?i:createHmac\s*\(\s*[''"]sha1[''"])'
+          - pattern-regex: '(?i:pbkdf2(?:Sync|_hmac)?\s*\((?:[^()\n]|\([^()\n]{0,120}\)){0,200}[''"](?:md5|sha1)[''"])'
+          - pattern-regex: '(?i:createSign\s*\(\s*[''"](?:RSA-)?(?:md5|sha1)[''"])'
+          - pattern-regex: 'hashlib\.md5\s*\((?:[^()\n]|\([^()\n]{0,120}\)){0,200}'
+          - pattern-regex: '(?i:hmac\.new\s*\((?:[^()\n]|\([^()\n]{0,120}\)){0,200}(?:hashlib\.)?(?:md5|sha1)\b)'
+          - pattern-regex: '[''"]crypto/md5[''"]'
+          - pattern-regex: '\bDigest::MD5\b'
+      - pattern-not-regex: 'usedforsecurity\s*=\s*False'
+    message: |
+      Weak cryptographic hash (MD5, or SHA-1 in HMAC/PBKDF2/signing). Use SHA-256
+      (or SHA-384/SHA-512) for cryptographic hashing, MACs, key derivation, and
+      signatures (ADR-343 Class A), except where an external protocol mandates SHA-1
+      (e.g., Twilio webhooks or RFC 6238 TOTP).
+    severity: WARNING
+    languages: [typescript, javascript, python, go, bash, ruby]
+    metadata:
+      category: security
+      cwe: "CWE-328: Use of Weak Hash"
+      soleur-origin: "#13773"
+
+  # Class B asymmetric KEX (ADR-343): flag hardcoded classical-only ecdhCurve or SSH
+  # KexAlgorithms lists that omit hybrid PQ algorithms (X25519MLKEM768 / mlkem768 / sntrup)
+  # while ignoring dynamic interpolation and Node's safe ecdhCurve: "auto" default.
+  - id: soleur.pqc-classical-only-kex
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern-regex: 'ecdhCurve\s*[:=]\s*[''"][^''"\n]{1,256}[''"]'
+                  - pattern-regex: 'KexAlgorithms[\s=]+[''"]?(?:curve25519-sha256[a-zA-Z0-9@.,_${}-]*|(?:ecdh-sha2-|diffie-hellman-)[a-zA-Z0-9@.,_${}-]+)'
+              - pattern-not-regex: '(?i)(?:mlkem|kyber|sntrup|\$\{|[''"](?:auto|default)[''"])'
+          - pattern-regex: '(?i)KexAlgorithms[\s=]+[''"]?-[a-zA-Z0-9@.,_*-]{0,120}(?:mlkem|kyber|sntrup)'
+    message: |
+      Hardcoded classical-only key exchange (ecdhCurve or SSH KexAlgorithms) without
+      a hybrid post-quantum algorithm. Omit ecdhCurve or set ecdhCurve: "auto" so
+      OpenSSL 3.5+/Node 24+ negotiates X25519MLKEM768 automatically without crashing
+      Node 20/22 LTS (OpenSSL 3.0); hardcoding X25519MLKEM768 requires OpenSSL 3.5+
+      runtime gating. For OpenSSH prefer mlkem768x25519-sha256 / sntrup761x25519-sha512@openssh.com
+      while preserving classical curve25519-sha256 fallback (ADR-343 Class B).
+    severity: WARNING
+    languages: [typescript, javascript, python, go, bash]
+    metadata:
+      category: security
+      cwe: "CWE-327: Use of a Broken or Risky Cryptographic Algorithm"
+      soleur-origin: "#13773"
+
+  # Crypto-agility advisory for asymmetric RSA-OAEP / X25519 key-wrapping (ADR-343 / #13773).
+  # JS/TS AST-only per #13241 policy. Excludes calls already wrapped in a versioned envelope
+  # object (envelopeVersion / algId).
+  - id: soleur.pqc-unversioned-key-wrapping
+    patterns:
+      - pattern-either:
+          - pattern: crypto.publicEncrypt(...)
+          - pattern: publicEncrypt(...)
+          - pattern: '$S.wrapKey($FMT, $KEY, $WKEY, { name: "RSA-OAEP", ... })'
+          - pattern: '$S.wrapKey($FMT, $KEY, $WKEY, "RSA-OAEP")'
+          - pattern: '$S.encrypt({ name: "RSA-OAEP", ... }, ...)'
+          - pattern: '$S.encrypt("RSA-OAEP", ...)'
+          - pattern: crypto.diffieHellman(...)
+          - pattern: diffieHellman(...)
+          - pattern: '$S.deriveBits({ name: "X25519", ... }, ...)'
+          - pattern: '$S.deriveKey({ name: "X25519", ... }, ...)'
+      - pattern-not-inside: |
+          { ..., envelopeVersion: ..., ... }
+      - pattern-not-inside: |
+          { ..., algId: ..., ... }
+    message: |
+      Asymmetric key-wrapping / key-agreement (RSA-OAEP or X25519) should emit a
+      versioned envelope (magic + version + algorithm ID header) so migrating to
+      hybrid ML-KEM encapsulation does not break decryption of stored ciphertexts
+      (ADR-343 Class B/C crypto-agility). Callers already returning an explicit
+      versioned envelope or ephemeral handshake may annotate with
+      `// nosemgrep: soleur.pqc-unversioned-key-wrapping`.
+    severity: WARNING
+    languages: [typescript, javascript]
+    metadata:
+      category: security
+      cwe: "CWE-327: Use of a Broken or Risky Cryptographic Algorithm"
+      soleur-origin: "#13773"

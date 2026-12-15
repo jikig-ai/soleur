@@ -49,7 +49,8 @@
 #
 # NAMES (F-A3). Token family, case-insensitive, with a left AND right token boundary:
 #   (?<![A-Za-z0-9_])(?:TF_VAR_)?(STEM)(?:_[A-Za-z0-9]+)*(?![A-Za-z0-9_])
-# over STEMS = WEBHOOK_DEPLOY_SECRET, CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET. The row name is the
+# over STEMS = WEBHOOK_DEPLOY_SECRET, CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET, CI_SSH_ACCESS_TOKEN_ID,
+# CI_SSH_ACCESS_TOKEN_SECRET, DEPLOY_SSH_PRIVATE_KEY (widened in #10582 PR-D). The row name is the
 # upper-cased token with TF_VAR_ stripped. ALIAS:ACCESS_SERVICE_TOKEN_CLIENT_ID|SECRET rows cover the
 # Terraform spellings of the DEPLOY Access token only (`access_service_token_client_(id|secret)` with a
 # left boundary, `cloudflare_zero_trust_access_service_token.deploy.client_*`; the ci_ssh and registry_push
@@ -62,11 +63,15 @@
 #           exemption documented below (only option flags may sit between `doppler` and the subcommand; prose such as
 #           "injected by doppler at plan time, the apply run reads it" is not one) in a file that names the trio, `${{ secrets.<NAME> }}`, `${!var}` indirection of a
 #           family name, `terraform output -raw access_service_token_client_*`; or a workflow naming the trio in
-#           a job without a literal Tier-B environment; or any composite action; FALLBACK:*, ALIAS:*.
+#           a job without a literal Tier-B environment; or any composite action (except the narrow verified
+#           .github/actions/cf-tunnel-ssh-bridge/action.yml arm below); FALLBACK:*, ALIAS:*.
 #           Expiry required; TERMINAL: the end state is zero tier-a rows.
 #   tier-b  a workflow with no read shape where EVERY job naming the trio (every job, when a workflow-level key
-#           names it) declares a LITERAL `environment:` that is a member of the Tier-B set. Anything the proof
-#           cannot measure (an expression, a matrix, unparseable YAML, no jobs, no naming job) is tier-a. Expiry `-`.
+#           names it) declares a LITERAL `environment:` that is a member of the Tier-B set; OR
+#           .github/actions/cf-tunnel-ssh-bridge/action.yml when NUL-free, restricted to SSH-bridge stems,
+#           every counted doppler read pins `-p soleur-ssh-bridge -c prd` with safe flags and
+#           `env.DOPPLER_TOKEN: ${{ inputs.doppler-token-ssh-bridge }}`, every caller declares a literal Tier-B
+#           environment, and zero composite wrappers exist. Anything the proof cannot measure is tier-a. Expiry `-`.
 #   sink    a non-workflow file with no read shape (variables.tf, server.tf, hooks.json.tmpl, ...). Expiry `-`.
 #
 # RATCHET (F-B, T4). Against the base copy of the baseline: tag fixed (and equal to the group computed from the
@@ -199,7 +204,7 @@ py3() { (cd "$T" && python3 "$@"); }
 py3 -c 'import re, os, sys, datetime, subprocess, ast, json, yaml' 2>/dev/null || { printf 'FAIL SETUP: python3 (with the yaml module) unavailable\n' >&2; exit 1; }
 
 cat > "$T/trio.py" <<'PY'
-import sys, os, re, datetime, argparse, subprocess, json, ast
+import sys, os, re, datetime, argparse, subprocess, json, ast, posixpath
 try:
     import yaml
 except Exception:
@@ -223,10 +228,12 @@ a = ap.parse_args()
 REPO = a.repo
 
 # ── constants ────────────────────────────────────────────────────────────────────────────
-STEMS = ["WEBHOOK_DEPLOY_SECRET", "CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"]
+STEMS = ["WEBHOOK_DEPLOY_SECRET", "CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET", "CI_SSH_ACCESS_TOKEN_ID", "CI_SSH_ACCESS_TOKEN_SECRET", "DEPLOY_SSH_PRIVATE_KEY"]
+SSH_BRIDGE_STEMS = {"CI_SSH_ACCESS_TOKEN_ID", "CI_SSH_ACCESS_TOKEN_SECRET", "DEPLOY_SSH_PRIVATE_KEY"}
+SSH_BRIDGE_ACTION_REL = ".github/actions/cf-tunnel-ssh-bridge/action.yml"
 PENDING_ENVS = {"inngest-cutover"}
 MAX_EXPIRY = datetime.date(2027, 3, 31)
-ROW_EXPIRY = "2026-11-30"
+ROW_EXPIRY = "2027-01-31"
 WARN_DAYS = 21
 SUITE_REL = "tests/scripts/test-trio-baseline-census.sh"
 BASELINE_REL = "tests/scripts/trio-baseline.tsv"
@@ -834,13 +841,322 @@ def tierb_ok(rel, text):
             return False
     return True
 
-def file_class(rel, text, an, exempt):
+_SSH_BRIDGE_VALFLAGS = {"-p", "--project", "-c", "--config"}
+_SSH_BRIDGE_BOOLFLAGS = {"--plain", "--raw"}
+
+
+class _StrictYamlLoader(yaml.SafeLoader):
+    pass
+
+
+def _strict_construct_mapping(loader, node, deep=False):
+    seen = set()
+    for key_node, _ in node.value:
+        k = loader.construct_object(key_node, deep=deep)
+        if k in seen:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping", node.start_mark,
+                "found duplicate key %r" % (k,), key_node.start_mark)
+        seen.add(k)
+    return loader.construct_mapping(node, deep=deep)
+
+
+_StrictYamlLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _strict_construct_mapping)
+_StrictYamlLoader.yaml_implicit_resolvers = {
+    ch: [(tag, rx) for tag, rx in rs if tag != "tag:yaml.org,2002:bool"]
+    for ch, rs in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+
+
+def _strict_yaml_load(text):
+    return yaml.load(text, Loader=_StrictYamlLoader)
+
+
+_RAW_SSH_BRIDGE_USES = re.compile(r"^[ \t]*-?[ \t]*uses:[ \t]*['\"]?[^\n#]*cf-tunnel-ssh-bridge\b", re.M | re.I)
+
+
+def _ssh_bridge_uses_target(uses):
+    u = str(uses or "").strip().split("@", 1)[0]
+    if u.startswith("./"):
+        pth = u[2:]
+    else:
+        rm = re.match(r"^[^/\s]+/[^/\s]+/(\.github/.*)$", u)
+        if not rm:
+            return None
+        pth = rm.group(1)
+    pth = posixpath.normpath(pth)
+    return pth[len(".github/"):] if pth.startswith(".github/") else None
+
+
+def _is_ssh_bridge_uses(uses):
+    return _ssh_bridge_uses_target(uses) in (
+        "actions/cf-tunnel-ssh-bridge",
+        "actions/cf-tunnel-ssh-bridge/action.yml",
+        "actions/cf-tunnel-ssh-bridge/action.yaml",
+    )
+
+
+def _dop_is_pinned_ssh_bridge_get(token_iter):
+    """True iff the doppler invocation is strictly `doppler secrets get <SSH_STEM>...` with explicit
+    `-p soleur-ssh-bridge` and `-c prd`, only {_SSH_BRIDGE_VALFLAGS, _SSH_BRIDGE_BOOLFLAGS}, zero
+    token/steering flags (-t/--token/--api-host/--config-dir/--scope/--mount), and every positional in SSH_BRIDGE_STEMS."""
+    toks = _LazyTokens(token_iter)
+    if toks.get(0) is None:
+        return False
+    proj_vals, cfg_vals = [], []
+    i = 0
+    while True:
+        t = toks.get(i)
+        if t is None or _DOP_BADTOK.search(t) or t == "--":
+            return False
+        if t == "secrets":
+            if toks.get(i + 1) != "get":
+                return False
+            i += 2
+            break
+        if t.startswith("-") and t != "-":
+            flag = t.split("=", 1)[0]
+            if "=" in t:
+                if flag not in _SSH_BRIDGE_VALFLAGS:
+                    return False
+                val = t.split("=", 1)[1]
+                if not val or _DOP_BADTOK.search(val):
+                    return False
+                if flag in ("-p", "--project"):
+                    proj_vals.append(val)
+                else:
+                    cfg_vals.append(val)
+                i += 1
+                continue
+            if t in _SSH_BRIDGE_VALFLAGS:
+                val = toks.get(i + 1)
+                if val is None or _DOP_BADTOK.search(val):
+                    return False
+                if t in ("-p", "--project"):
+                    proj_vals.append(val)
+                else:
+                    cfg_vals.append(val)
+                i += 2
+                continue
+            return False
+        return False
+    endopts = False
+    names = []
+    while True:
+        t = toks.get(i)
+        if t is None:
+            break
+        if _DOP_BADTOK.search(t):
+            return False
+        if not endopts and t == "--":
+            endopts = True
+            i += 1
+            continue
+        if not endopts and t.startswith("-") and t != "-":
+            if t in _SSH_BRIDGE_BOOLFLAGS:
+                i += 1
+                continue
+            flag = t.split("=", 1)[0]
+            if "=" in t:
+                if flag not in _SSH_BRIDGE_VALFLAGS:
+                    return False
+                val = t.split("=", 1)[1]
+                if not val or _DOP_BADTOK.search(val):
+                    return False
+                if flag in ("-p", "--project"):
+                    proj_vals.append(val)
+                else:
+                    cfg_vals.append(val)
+                i += 1
+                continue
+            if t in _SSH_BRIDGE_VALFLAGS:
+                val = toks.get(i + 1)
+                if val is None or _DOP_BADTOK.search(val):
+                    return False
+                if t in ("-p", "--project"):
+                    proj_vals.append(val)
+                else:
+                    cfg_vals.append(val)
+                i += 2
+                continue
+            return False
+        names.append(t)
+        i += 1
+    if not proj_vals or any(v != "soleur-ssh-bridge" for v in proj_vals):
+        return False
+    if not cfg_vals or any(v != "prd" for v in cfg_vals):
+        return False
+    if not names or any((not _DOP_IDENT.fullmatch(n)) or n not in SSH_BRIDGE_STEMS for n in names):
+        return False
+    return True
+
+
+def _ssh_bridge_callers_tierb_ok():
+    """True iff every workflow job under .github/workflows/ invoking cf-tunnel-ssh-bridge declares a literal
+    Tier-B environment in ENVS (non-vacuous: >= 1 calling job), zero composite wrappers exist under
+    .github/actions/, and every scanned YAML file parses fail-closed with no symlinks or duplicate keys."""
+    wf_dir = os.path.join(REPO, ".github", "workflows")
+    if not os.path.isdir(wf_dir) or os.path.islink(wf_dir):
+        return False
+    callers = 0
+    for fn in sorted(os.listdir(wf_dir)):
+        if not fn.lower().endswith((".yml", ".yaml")):
+            continue
+        fp = os.path.join(wf_dir, fn)
+        if os.path.islink(fp) or not os.path.isfile(fp):
+            return False
+        try:
+            raw_txt = open(fp, encoding="utf-8", errors="replace").read()
+            doc = _strict_yaml_load(raw_txt)
+        except Exception:
+            return False
+        if not isinstance(doc, dict) or not isinstance(doc.get("jobs"), dict):
+            return False
+        parsed_uses = 0
+        for jb in doc["jobs"].values():
+            if not isinstance(jb, dict):
+                return False
+            steps = jb.get("steps")
+            if steps is None:
+                continue
+            if not isinstance(steps, list):
+                return False
+            jb_hits = [
+                st for st in steps
+                if isinstance(st, dict) and isinstance(st.get("uses"), str) and _is_ssh_bridge_uses(st["uses"])
+            ]
+            if not jb_hits:
+                continue
+            parsed_uses += len(jb_hits)
+            callers += 1
+            env_name = env_literal(jb.get("environment")) if "environment" in jb else None
+            if not env_name or env_name not in ENVS:
+                return False
+        if len(_RAW_SSH_BRIDGE_USES.findall(raw_txt)) != parsed_uses:
+            return False
+    act_dir = os.path.join(REPO, ".github", "actions")
+    if os.path.isdir(act_dir):
+        if os.path.islink(act_dir):
+            return False
+        for root_d, dirs, files in os.walk(act_dir):
+            for dn in list(dirs):
+                if os.path.islink(os.path.join(root_d, dn)):
+                    return False
+            for fn in sorted(files):
+                if fn.lower() not in ("action.yml", "action.yaml"):
+                    continue
+                fp = os.path.join(root_d, fn)
+                if os.path.islink(fp) or not os.path.isfile(fp):
+                    return False
+                rel_a = os.path.relpath(fp, REPO).replace(os.sep, "/")
+                if rel_a == SSH_BRIDGE_ACTION_REL:
+                    continue
+                try:
+                    raw_a = open(fp, encoding="utf-8", errors="replace").read()
+                    doc_a = _strict_yaml_load(raw_a)
+                except Exception:
+                    return False
+                if _RAW_SSH_BRIDGE_USES.search(raw_a):
+                    return False
+                if not isinstance(doc_a, dict):
+                    return False
+                runs = doc_a.get("runs")
+                if isinstance(runs, dict) and isinstance(runs.get("steps"), list):
+                    for st in runs["steps"]:
+                        if isinstance(st, dict) and isinstance(st.get("uses"), str) and _is_ssh_bridge_uses(st["uses"]):
+                            return False
+    return callers >= 1
+
+
+def _ssh_bridge_action_tierb_ok(rel, texts, an):
+    """Narrow verified tier-b classification for .github/actions/cf-tunnel-ssh-bridge/action.yml (#10582 PR-D):
+    no NUL bytes, names stay inside SSH_BRIDGE_STEMS, no other read shapes exist, every counted doppler read
+    pins -p soleur-ssh-bridge -c prd with safe flags only, every doppler-reading step binds
+    env.DOPPLER_TOKEN to ${{ inputs.doppler-token-ssh-bridge }}, and every caller declares a literal Tier-B env."""
+    if rel != SSH_BRIDGE_ACTION_REL:
+        return False
+    if len(texts) != 1:
+        return False
+    text = texts[0]
+    if an["reads"] or an["alias_reads"] or an["indirect"] or an["fallbacks"] or an["aliases"]:
+        return False
+    if not an["names"] or any(not any(n == s or n.startswith(s + "_") for s in SSH_BRIDGE_STEMS) for n in an["names"]):
+        return False
+    try:
+        doc = _strict_yaml_load(text)
+    except Exception:
+        return False
+    if not isinstance(doc, dict) or not isinstance(doc.get("runs"), dict) or not isinstance(doc["runs"].get("steps"), list):
+        return False
+    dop_steps = 0
+    for st in doc["runs"]["steps"]:
+        if not isinstance(st, dict):
+            return False
+        run_s = st.get("run")
+        if not isinstance(run_s, str):
+            continue
+        st_code = "\n".join(code_lines(rel, run_s))
+        st_joined = ORJOIN.sub("|| ", CONT.sub(" ", st_code))
+        if not _dop_read_counted(st_joined):
+            continue
+        dop_steps += 1
+        st_env = st.get("env")
+        if not isinstance(st_env, dict):
+            return False
+        if str(st_env.get("DOPPLER_TOKEN") or "").strip() != "${{ inputs.doppler-token-ssh-bridge }}":
+            return False
+        for ek, ev in st_env.items():
+            eku = str(ek).upper()
+            if ek == "DOPPLER_TOKEN":
+                continue
+            if ek == "DOPPLER_PROJECT":
+                if str(ev).strip() != "soleur-ssh-bridge":
+                    return False
+                continue
+            if ek == "DOPPLER_CONFIG":
+                if str(ev).strip() != "prd":
+                    return False
+                continue
+            if eku.startswith(("DOPPLER_", "DOPPLER-")):
+                return False
+    if dop_steps < 1:
+        return False
+    bridge_code = "\n".join(code_lines(rel, text))
+    bridge_joined = ORJOIN.sub("|| ", CONT.sub(" ", bridge_code))
+    pinned_reads = 0
+    for ln in bridge_joined.split("\n"):
+        if _HCL_MOCK_PROVIDER.match(ln):
+            continue
+        tokens, stops = _dop_line_tokens(ln)
+        ends = [tok[1] for tok in tokens]
+        for m in _DOP_WORD.finditer(ln):
+            nxt = ln[m.end()] if m.end() < len(ln) else ""
+            prv = ln[m.start() - 1] if m.start() > 0 else ""
+            if nxt in "-." or (prv in "/.-" and nxt and not nxt.isspace()):
+                continue
+            pos = m.end()
+            if pos < len(ln) and ln[pos] in _DOP_STOP_CHARS:
+                continue
+            seg = _bisect_left(stops, pos)
+            first = _bisect_right(ends, pos)
+            if _dop_classify_tokens(_dop_tail_tokens(tokens, ends, seg, pos, first)):
+                if not _dop_is_pinned_ssh_bridge_get(_dop_tail_tokens(tokens, ends, seg, pos, first)):
+                    return False
+                pinned_reads += 1
+    if pinned_reads < 1:
+        return False
+    return _ssh_bridge_callers_tierb_ok()
+
+
+def file_class(rel, texts, an, exempt):
+    if not exempt and _ssh_bridge_action_tierb_ok(rel, texts, an):
+        return "tier-b"
     if exempt or has_read(an):
         return "tier-a"
     if ACTION.fullmatch(rel):
         return "tier-a"
     if WF.fullmatch(rel):
-        return "tier-b" if tierb_ok(rel, text) else "tier-a"
+        return "tier-b" if tierb_ok(rel, texts[0]) else "tier-a"
     return "sink"
 
 # ── 1. the population (F-A1) ─────────────────────────────────────────────────────────────
@@ -904,7 +1220,7 @@ for rel in paths:
     ks = keys_of(rel, an, ex)
     if ks:
         key_names[rel] = {n for (_f, n) in ks}
-        fcls = file_class(rel, texts[0], an, ex)
+        fcls = file_class(rel, texts, an, ex)
         key_files.add(rel)
         for (f, n) in ks:
             need[(f, n)] = "tier-a" if n.startswith(("FALLBACK:", "ALIAS:")) else fcls
@@ -1067,7 +1383,27 @@ mism = sorted("%s %s (baseline %s, computed %s)" % (f, n, bcls[(f, n)][0], need[
 check("T5c: every row's class agrees with the class the scanner computes (tier-b needs every naming job on a literal Tier-B environment; a read shape is tier-a)",
       not mism, "; ".join(mism[:6]))
 
+def adr_lines(kind):
+    """(file, NAME) pairs / dates / widened stems for `Allow:`, `Reclass:`, `Re-date:` or `Widen-stems:` lines added to ADR-241"""
+    res = set()
+    for ln in slurp_s("adr.diff").split("\n"):
+        if kind in ("allow", "reclass"):
+            m = re.match(r"\+(?!\+).*?" + ("Allow" if kind == "allow" else "Reclass") + r":\s+(\S+)\s+(\S+)\b.*\bRuled by\s+\S", ln)
+            if m:
+                res.add((m.group(1), m.group(2)))
+        elif kind == "widen_stems":
+            m = re.match(r"\+(?!\+).*?Widen-stems:\s+([A-Z][A-Z0-9_]*(?:,[A-Z][A-Z0-9_]*)*)\b.*\bRuled by\s+\S", ln)
+            if m:
+                res.update(m.group(1).split(","))
+        else:
+            m = re.match(r"\+(?!\+).*?Re-date:\s+([0-9]{4}-[0-9]{2}-[0-9]{2})\b.*\bRuled by\s+\S", ln)
+            if m:
+                res.add(m.group(1))
+    return res
+
 pin_bad = []
+approved_added_stems = set()
+base_stems_pinned = set()
 for _pn in PINS:
     _hv = rec["pins"][_pn][0] if len(rec["pins"][_pn]) == 1 else None
     if _hv != PINS[_pn]:
@@ -1077,8 +1413,27 @@ for _pn in PINS:
         if _bv is None:
             pin_bad.append("pin @%s: the base copy has no single record" % _pn)
         elif _bv != _hv:
-            pin_bad.append("pin @%s: the baseline record %r differs from the base copy's %r" % (_pn, _hv, _bv))
-check("T6: the guard constants are pinned: the baseline records (stems, exempt class, binary extensions, code extensions under the doc prefixes) equal the scanner constants and the base copy's records (narrowing the population together with its records is RED)",
+            if _pn == "stems" and _hv is not None:
+                _bs = _bv.split(",")
+                _hs = _hv.split(",")
+                base_stems_pinned = set(_bs)
+                if len(set(_hs)) == len(_hs) and _hs[:len(_bs)] == _bs and len(_hs) > len(_bs):
+                    _added_stems = set(_hs) - set(_bs)
+                    _colliding = sorted(
+                        _ns for _ns in _added_stems
+                        if any(_b.startswith(_ns + "_") or _ns.startswith(_b + "_") for _b in _bs)
+                    )
+                    if _colliding:
+                        pin_bad.append("pin @%s: added stems %s collide with base stems [colliding-widen-stems]" % (_pn, _colliding))
+                    elif _added_stems <= adr_lines("widen_stems"):
+                        approved_added_stems = _added_stems
+                    else:
+                        pin_bad.append("pin @%s: the baseline record %r differs from the base copy's %r [unapproved-widen-stems]" % (_pn, _hv, _bv))
+                else:
+                    pin_bad.append("pin @%s: the baseline record %r differs from the base copy's %r" % (_pn, _hv, _bv))
+            else:
+                pin_bad.append("pin @%s: the baseline record %r differs from the base copy's %r" % (_pn, _hv, _bv))
+check("T6: the guard constants are pinned: the baseline records (stems, exempt class, binary extensions, code extensions under the doc prefixes) equal the scanner constants and the base copy's records (narrowing the population together with its records is RED; additive-only @stems widening requires ADR-241 'Widen-stems: <STEMS> ... Ruled by <owner>')",
       not pin_bad, "; ".join(pin_bad))
 
 if a.sibling:
@@ -1132,19 +1487,6 @@ else:
 
 # T4: the ratchet (F-B)
 v = []
-def adr_lines(kind):
-    """(file, NAME) pairs / dates for the `Allow:`, `Reclass:` or `Re-date:` lines the diff adds to ADR-241"""
-    res = set()
-    for ln in slurp_s("adr.diff").split("\n"):
-        if kind in ("allow", "reclass"):
-            m = re.match(r"\+(?!\+).*?" + ("Allow" if kind == "allow" else "Reclass") + r":\s+(\S+)\s+(\S+)\b.*\bRuled by\s+\S", ln)
-            if m:
-                res.add((m.group(1), m.group(2)))
-        else:
-            m = re.match(r"\+(?!\+).*?Re-date:\s+([0-9]{4}-[0-9]{2}-[0-9]{2})\b.*\bRuled by\s+\S", ln)
-            if m:
-                res.add(m.group(1))
-    return res
 if b_status == "unresolved":
     v.append("T4 RED: base unresolved (ref %s, arm %s)%s%s" % (b_ref, b_arm,
              " [shallow clone: fetch the base ref, e.g. actions/checkout fetch-depth: 0]" if b_shallow else "",
@@ -1198,6 +1540,8 @@ elif b_status == "ok" and base_rec is not None:
                 v.append("T4: row %s %s expiry %s exceeds its @allow max-expiry %s" % (f, n, e, mx))
         elif k in added_allow:
             v.append("T4: @allow %s %s was added in the same diff that spends it" % k)
+        elif approved_added_stems and any(n == _s or n.startswith(_s + "_") for _s in approved_added_stems) and not any(n == _b or n.startswith(_b + "_") for _b in base_stems_pinned):
+            pass  # initial onboarding row for a non-colliding stem admitted by T6 Widen-stems
         else:
             v.append("T4: new (file,name) %s %s has no @allow at the merge-base; land a reviewed @allow-only PR first" % k)
     new_allows = sorted(head_allow - set(base_allow))
@@ -1701,7 +2045,7 @@ cat > "$FX/scripts/probe.sh" <<'EOF'
 #!/usr/bin/env bash
 # a comment that names CF_ACCESS_CLIENT_SECRET must not create a row
 id="$(doppler secrets get CF_ACCESS_CLIENT_ID --plain \
-  || doppler secrets get CI_SSH_ACCESS_TOKEN_ID --plain)"
+  || doppler secrets get REGISTRY_PUSH_ACCESS_TOKEN_ID --plain)"
 EOF
 printf '#!/usr/bin/env bash\ndoppler secrets get WEBHOOK_DEPLOY_SECRET --plain\n' > "$FX/scripts/followthroughs/soak.sh"
 printf '#!/usr/bin/env bash\nexport H="$HCLOUD_TOKEN"\necho "using ${WEBHOOK_DEPLOY_SECRET}"\n' > "$FX/scripts/host-user.sh"
@@ -1798,7 +2142,7 @@ plugins/soleur/skills/ship/SKILL.md${TAB}WEBHOOK_DEPLOY_SECRET${TAB}tier-a${TAB}
 scripts/followthroughs/soak.sh${TAB}WEBHOOK_DEPLOY_SECRET${TAB}tier-a${TAB}2026-12-15${TAB}#9294:PR-4
 scripts/host-user.sh${TAB}WEBHOOK_DEPLOY_SECRET${TAB}sink${TAB}-${TAB}#9294:PR-2
 scripts/probe.sh${TAB}CF_ACCESS_CLIENT_ID${TAB}tier-a${TAB}2026-11-30${TAB}#9294:PR-2
-scripts/probe.sh${TAB}FALLBACK:CI_SSH_ACCESS_TOKEN_ID${TAB}tier-a${TAB}2026-11-30${TAB}#9294:PR-2
+scripts/probe.sh${TAB}FALLBACK:REGISTRY_PUSH_ACCESS_TOKEN_ID${TAB}tier-a${TAB}2026-11-30${TAB}#9294:PR-2
 scripts/ren.sh${TAB}WEBHOOK_DEPLOY_SECRET${TAB}sink${TAB}-${TAB}#9294:PR-2
 EOF
 } > "$T/fx-baseline.tsv"
@@ -2084,10 +2428,10 @@ cmut() {
 }
 
 NEWYML=$'name: new\njobs:\n  j:\n    runs-on: x\n    steps:\n      - run: echo "$WEBHOOK_DEPLOY_SECRET"\n'
-ST_PIN_STEMS='STEMS = ["WEBHOOK_DEPLOY_SECRET", "CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"]'
-ST_PIN_STEMS_DROP='STEMS = ["WEBHOOK_DEPLOY_SECRET", "CF_ACCESS_CLIENT_ID"]'
-HDR_STEMS='@stems WEBHOOK_DEPLOY_SECRET,CF_ACCESS_CLIENT_ID,CF_ACCESS_CLIENT_SECRET'
-HDR_STEMS_DROP='@stems WEBHOOK_DEPLOY_SECRET,CF_ACCESS_CLIENT_ID'
+ST_PIN_STEMS='STEMS = ["WEBHOOK_DEPLOY_SECRET", "CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET", "CI_SSH_ACCESS_TOKEN_ID", "CI_SSH_ACCESS_TOKEN_SECRET", "DEPLOY_SSH_PRIVATE_KEY"]'
+ST_PIN_STEMS_DROP='STEMS = ["WEBHOOK_DEPLOY_SECRET", "CF_ACCESS_CLIENT_ID", "CI_SSH_ACCESS_TOKEN_ID", "CI_SSH_ACCESS_TOKEN_SECRET", "DEPLOY_SSH_PRIVATE_KEY"]'
+HDR_STEMS='@stems WEBHOOK_DEPLOY_SECRET,CF_ACCESS_CLIENT_ID,CF_ACCESS_CLIENT_SECRET,CI_SSH_ACCESS_TOKEN_ID,CI_SSH_ACCESS_TOKEN_SECRET,DEPLOY_SSH_PRIVATE_KEY'
+HDR_STEMS_DROP='@stems WEBHOOK_DEPLOY_SECRET,CF_ACCESS_CLIENT_ID,CI_SSH_ACCESS_TOKEN_ID,CI_SSH_ACCESS_TOKEN_SECRET,DEPLOY_SSH_PRIVATE_KEY'
 
 # ── M. the original matrix (M1-M13), now on a git fixture ───────────────────────────────────
 prep m1
@@ -2138,8 +2482,8 @@ landed_dir; mutant m7 T1 "a second trio name added to a baselined file (keyed by
 
 # M8 — a silent fallback to another credential on a logical line that reads a trio name
 prep m8
-printf 'x="$(doppler secrets get CF_ACCESS_CLIENT_ID --plain || doppler secrets get CI_SSH_ACCESS_TOKEN_SECRET --plain)"\n' >> "$D/fx/scripts/probe.sh"
-landed_dir; mutant m8 T1 "a fallback pair with no baseline row" "FALLBACK:CI_SSH_ACCESS_TOKEN_SECRET"
+printf 'x="$(doppler secrets get CF_ACCESS_CLIENT_ID --plain || doppler secrets get REGISTRY_PUSH_ACCESS_TOKEN_SECRET --plain)"\n' >> "$D/fx/scripts/probe.sh"
+landed_dir; mutant m8 T1 "a fallback pair with no baseline row" "FALLBACK:REGISTRY_PUSH_ACCESS_TOKEN_SECRET"
 
 # M9 — a triggers_replace that carries the rendered hooks.json unhashed
 prep m9
@@ -2793,6 +3137,180 @@ edit "$BL" "$HDR_STEMS" "$HDR_STEMS_DROP"
 bl_del .github/workflows/cutover-inngest.yml CF_ACCESS_CLIENT_SECRET
 knobs RF_PY="$D/trio.py"
 commit_all; landed_dir; mutant m52 T6 "R16: constant, header AND the dropped stem's rows removed together still differ from the base copy" "differs from the base copy's"
+
+# ── Guard 5 (#10582 G1b PR-D): additive-only @stems widening + narrow tier-b cf-tunnel-ssh-bridge arm ──────
+ST_PIN_STEMS_WIDEN='STEMS = ["WEBHOOK_DEPLOY_SECRET", "CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET", "CI_SSH_ACCESS_TOKEN_ID", "CI_SSH_ACCESS_TOKEN_SECRET", "DEPLOY_SSH_PRIVATE_KEY", "NEW_WIDEN_STEM"]'
+HDR_STEMS_WIDEN='@stems WEBHOOK_DEPLOY_SECRET,CF_ACCESS_CLIENT_ID,CF_ACCESS_CLIENT_SECRET,CI_SSH_ACCESS_TOKEN_ID,CI_SSH_ACCESS_TOKEN_SECRET,DEPLOY_SSH_PRIVATE_KEY,NEW_WIDEN_STEM'
+prep m52b
+cp "$T/trio.py" "$D/trio.py"
+edit "$D/trio.py" "$ST_PIN_STEMS" "$ST_PIN_STEMS_WIDEN"
+edit "$BL" "$HDR_STEMS" "$HDR_STEMS_WIDEN"
+printf '#!/usr/bin/env bash\necho "$NEW_WIDEN_STEM"\n' > "$D/fx/scripts/widen-new.sh"
+bl_add scripts/widen-new.sh NEW_WIDEN_STEM sink - '#9294:PR-2'
+knobs RF_PY="$D/trio.py"
+commit_all; landed_dir; mutant m52b T6 "Guard 5: widening @stems without ADR-241 Widen-stems line fails T6" "unapproved-widen-stems"
+
+prep c52b
+cp "$T/trio.py" "$D/trio.py"
+edit "$D/trio.py" "$ST_PIN_STEMS" "$ST_PIN_STEMS_WIDEN"
+edit "$BL" "$HDR_STEMS" "$HDR_STEMS_WIDEN"
+printf '#!/usr/bin/env bash\necho "$NEW_WIDEN_STEM"\n' > "$D/fx/scripts/widen-new.sh"
+bl_add scripts/widen-new.sh NEW_WIDEN_STEM sink - '#9294:PR-2'
+printf '\n- Widen-stems: NEW_WIDEN_STEM (#10582 test) — Ruled by CTO agent\n' >> "$D/fx/$ADR_REL"
+knobs RF_PY="$D/trio.py"
+commit_all; landed_dir; green c52b "Guard 5: reviewed additive @stems widening with ADR-241 Widen-stems line onboards new-stem rows without @allow" "" merge-base
+
+prep m52b2
+cp "$T/trio.py" "$D/trio.py"
+edit "$D/trio.py" "$ST_PIN_STEMS" "$ST_PIN_STEMS_WIDEN"
+edit "$BL" "$HDR_STEMS" "$HDR_STEMS_WIDEN"
+printf '#!/usr/bin/env bash\necho "$NEW_WIDEN_STEM"\n' > "$D/fx/scripts/widen-new.sh"
+bl_add scripts/widen-new.sh NEW_WIDEN_STEM sink - '#9294:PR-2'
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\n' > "$D/fx/scripts/sneak-old.sh"
+bl_add scripts/sneak-old.sh WEBHOOK_DEPLOY_SECRET sink - '#9294:PR-2'
+printf '\n- Widen-stems: NEW_WIDEN_STEM (#10582 test) — Ruled by CTO agent\n' >> "$D/fx/$ADR_REL"
+knobs RF_PY="$D/trio.py"
+commit_all; landed_dir; mutant m52b2 T4 "Guard 5: Widen-stems does NOT admit an un-@allowed row for an existing stem" "scripts/sneak-old.sh WEBHOOK_DEPLOY_SECRET" merge-base
+
+_setup_ssh_bridge_fx() {
+  mkdir -p "$D/fx/.github/actions/cf-tunnel-ssh-bridge"
+  cat > "$D/fx/.github/actions/cf-tunnel-ssh-bridge/action.yml" <<'EOF'
+name: CF Tunnel SSH bridge
+runs:
+  using: composite
+  steps:
+    - name: Pull token
+      shell: bash
+      env:
+        DOPPLER_TOKEN: ${{ inputs.doppler-token-ssh-bridge }}
+        DOPPLER_PROJECT: soleur-ssh-bridge
+        DOPPLER_CONFIG: prd
+      run: |
+        TOKEN_ID=$(doppler secrets get CI_SSH_ACCESS_TOKEN_ID -p soleur-ssh-bridge -c prd --plain)
+EOF
+  cat > "$D/fx/.github/workflows/call-bridge.yml" <<'EOF'
+name: Call bridge
+on: workflow_dispatch
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    environment: infra-privileged
+    steps:
+      - uses: ./.github/actions/cf-tunnel-ssh-bridge
+EOF
+  bl_add .github/actions/cf-tunnel-ssh-bridge/action.yml CI_SSH_ACCESS_TOKEN_ID tier-b - '#9294:PR-2'
+  gc -C "$D/fx" add -A && gc -C "$D/fx" commit -q -m ssh-bridge-base && gc -C "$D/fx" update-ref refs/remotes/origin/main HEAD
+  gc -C "$D/fx" commit -q --allow-empty -m ssh-bridge-head
+}
+
+prep m52b3
+cp "$T/trio.py" "$D/trio.py"
+ST_PIN_STEMS_COLLIDE='STEMS = ["WEBHOOK_DEPLOY_SECRET", "CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET", "CI_SSH_ACCESS_TOKEN_ID", "CI_SSH_ACCESS_TOKEN_SECRET", "DEPLOY_SSH_PRIVATE_KEY", "WEBHOOK"]'
+HDR_STEMS_COLLIDE='@stems WEBHOOK_DEPLOY_SECRET,CF_ACCESS_CLIENT_ID,CF_ACCESS_CLIENT_SECRET,CI_SSH_ACCESS_TOKEN_ID,CI_SSH_ACCESS_TOKEN_SECRET,DEPLOY_SSH_PRIVATE_KEY,WEBHOOK'
+edit "$D/trio.py" "$ST_PIN_STEMS" "$ST_PIN_STEMS_COLLIDE"
+edit "$BL" "$HDR_STEMS" "$HDR_STEMS_COLLIDE"
+printf '\n- Widen-stems: WEBHOOK (#10582 test) — Ruled by CTO agent\n' >> "$D/fx/$ADR_REL"
+knobs RF_PY="$D/trio.py"
+commit_all; landed_dir; mutant m52b3 T6 "Guard 5: Widen-stems prefix colliding with an existing base stem fails T6" "colliding-widen-stems"
+
+prep c52c
+_setup_ssh_bridge_fx
+landed_dir
+green c52c "Guard 5: compliant cf-tunnel-ssh-bridge/action.yml with pinned soleur-ssh-bridge/prd reads and Tier-B callers classifies tier-b"
+
+prep m52c
+_setup_ssh_bridge_fx
+edit "$D/fx/.github/actions/cf-tunnel-ssh-bridge/action.yml" \
+  "doppler secrets get CI_SSH_ACCESS_TOKEN_ID -p soleur-ssh-bridge -c prd --plain" \
+  "doppler secrets get CI_SSH_ACCESS_TOKEN_ID --plain"
+commit_all; landed_dir; mutant m52c T5c "Guard 5: omitting -p soleur-ssh-bridge -c prd in cf-tunnel-ssh-bridge/action.yml reverts to tier-a" "baseline tier-b, computed tier-a"
+
+prep m52c2
+_setup_ssh_bridge_fx
+edit "$D/fx/.github/actions/cf-tunnel-ssh-bridge/action.yml" \
+  "doppler secrets get CI_SSH_ACCESS_TOKEN_ID -p soleur-ssh-bridge -c prd --plain" \
+  "doppler secrets get CI_SSH_ACCESS_TOKEN_ID -p soleur -c prd_terraform --plain"
+commit_all; landed_dir; mutant m52c2 T5c "Guard 5: wrong -p/-c pair (-p soleur -c prd_terraform) in cf-tunnel-ssh-bridge/action.yml reverts to tier-a" "baseline tier-b, computed tier-a"
+
+prep m52d
+_setup_ssh_bridge_fx
+cat > "$D/fx/.github/workflows/unpinned-bridge.yml" <<'EOF'
+name: Unpinned bridge caller
+on: pull_request
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./.github/actions/cf-tunnel-ssh-bridge
+EOF
+commit_all; landed_dir; mutant m52d T5c "Guard 5: a workflow calling cf-tunnel-ssh-bridge without a literal Tier-B environment reverts action.yml to tier-a" "baseline tier-b, computed tier-a"
+
+prep m52d2
+_setup_ssh_bridge_fx
+edit "$D/fx/.github/workflows/call-bridge.yml" \
+  "environment: infra-privileged" \
+  'environment: ${{ inputs.env }}'
+commit_all; landed_dir; mutant m52d2 T5c "Guard 5: expression environment on cf-tunnel-ssh-bridge caller reverts action.yml to tier-a" "baseline tier-b, computed tier-a"
+
+prep m52d3
+_setup_ssh_bridge_fx
+rm -f "$D/fx/.github/workflows/call-bridge.yml"
+commit_all; landed_dir; mutant m52d3 T5c "Guard 5: zero workflow callers of cf-tunnel-ssh-bridge fails closed and reverts action.yml to tier-a" "baseline tier-b, computed tier-a"
+
+prep m52e
+_setup_ssh_bridge_fx
+printf '#!/usr/bin/env bash\ndoppler secrets get CI_SSH_ACCESS_TOKEN_ID --plain\n' > "$D/fx/scripts/stray-ssh-read.sh"
+commit_all; landed_dir; mutant m52e T1 "Guard 5: a second unbaselined doppler secrets get CI_SSH_ACCESS_TOKEN_ID in a script fails T1" "scripts/stray-ssh-read.sh CI_SSH_ACCESS_TOKEN_ID"
+
+prep m52f
+_setup_ssh_bridge_fx
+printf '        doppler \0run -p soleur -c prd_terraform -- env\n' >> "$D/fx/.github/actions/cf-tunnel-ssh-bridge/action.yml"
+commit_all; landed_dir; mutant m52f T5c "Guard 5: NUL-split doppler invocation in cf-tunnel-ssh-bridge/action.yml reverts to tier-a" "baseline tier-b, computed tier-a"
+
+prep m52g
+_setup_ssh_bridge_fx
+edit "$D/fx/.github/actions/cf-tunnel-ssh-bridge/action.yml" \
+  "doppler secrets get CI_SSH_ACCESS_TOKEN_ID -p soleur-ssh-bridge -c prd --plain" \
+  "doppler secrets get CI_SSH_ACCESS_TOKEN_ID -p soleur-ssh-bridge -c prd -t dp.st.fake --plain"
+commit_all; landed_dir; mutant m52g T5c "Guard 5: service-token steering flag -t in cf-tunnel-ssh-bridge/action.yml reverts to tier-a" "baseline tier-b, computed tier-a"
+
+prep m52h
+_setup_ssh_bridge_fx
+edit "$D/fx/.github/actions/cf-tunnel-ssh-bridge/action.yml" \
+  'DOPPLER_TOKEN: ${{ inputs.doppler-token-ssh-bridge }}' \
+  'DOPPLER_TOKEN: ${{ inputs.doppler-token }}'
+commit_all; landed_dir; mutant m52h T5c "Guard 5: binding Tier-A inputs.doppler-token on doppler step in cf-tunnel-ssh-bridge/action.yml reverts to tier-a" "baseline tier-b, computed tier-a"
+
+prep m52i
+_setup_ssh_bridge_fx
+printf '        echo "$WEBHOOK_DEPLOY_SECRET"\n' >> "$D/fx/.github/actions/cf-tunnel-ssh-bridge/action.yml"
+bl_add .github/actions/cf-tunnel-ssh-bridge/action.yml WEBHOOK_DEPLOY_SECRET tier-b - '#9294:PR-2'
+commit_all; landed_dir; mutant m52i T5c "Guard 5: naming a non-SSH stem inside cf-tunnel-ssh-bridge/action.yml reverts to tier-a" "baseline tier-b, computed tier-a"
+
+prep m52j
+_setup_ssh_bridge_fx
+mkdir -p "$D/fx/.github/actions/wrap-bridge"
+cat > "$D/fx/.github/actions/wrap-bridge/action.yml" <<'EOF'
+name: Wrap bridge
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/cf-tunnel-ssh-bridge
+EOF
+commit_all; landed_dir; mutant m52j T5c "Guard 5: composite wrapper invoking cf-tunnel-ssh-bridge reverts action.yml to tier-a" "baseline tier-b, computed tier-a"
+
+prep m52k
+_setup_ssh_bridge_fx
+cat > "$D/fx/.github/workflows/remote-bridge.yml" <<'EOF'
+name: Remote bridge caller
+on: pull_request
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: jikig-ai/soleur/.github/actions/cf-tunnel-ssh-bridge@main
+EOF
+commit_all; landed_dir; mutant m52k T5c "Guard 5: remote owner/repo uses: caller without literal Tier-B env reverts action.yml to tier-a" "baseline tier-b, computed tier-a"
 prep m69
 mkdir -p "$D/fx/bin"; printf '#!/usr/bin/env bash\ndoppler secrets download --no-file --format json | jq -r .WEBHOOK_DEPLOY_SECRET\n' > "$D/fx/bin/new.sh"
 cp "$T/trio.py" "$D/trio.py"
@@ -3014,8 +3532,8 @@ prep m78c
 bl_set .github/workflows/deploy-chan.yml WEBHOOK_DEPLOY_SECRET 3 tier-c
 landed_dir; mutant m78c T5 "T5: a class outside the vocabulary" "is not tier-a|tier-b|sink"
 prep m78d
-bl_set scripts/probe.sh FALLBACK:CI_SSH_ACCESS_TOKEN_ID 3 sink
-bl_set scripts/probe.sh FALLBACK:CI_SSH_ACCESS_TOKEN_ID 4 -
+bl_set scripts/probe.sh FALLBACK:REGISTRY_PUSH_ACCESS_TOKEN_ID 3 sink
+bl_set scripts/probe.sh FALLBACK:REGISTRY_PUSH_ACCESS_TOKEN_ID 4 -
 landed_dir; mutant m78d T5 "T5: a FALLBACK row that is not tier-a" "must be tier-a"
 prep m78e
 printf '%s\n' "$HDR_STEMS" >> "$BL"
@@ -3589,9 +4107,9 @@ nc_expect "nc15: a scanner copy that exits 0 with an EMPTY row set loses its anc
 # E8: the live-scan handshake. A SLOW scanner is awaited to completion with no `wait` on a non-child and no stderr noise; a scan that was already reaped by a
 # bare `wait` is still read; a scanner crash is surfaced; a child that vanished without publishing an rc is 99.
 cp "$T/trio.py" "$T/slow.py"
-edit "$T/slow.py" 'import sys, os, re, datetime, argparse, subprocess, json, ast' 'import time
+edit "$T/slow.py" 'import sys, os, re, datetime, argparse, subprocess, json, ast, posixpath' 'import time
 time.sleep(3)
-import sys, os, re, datetime, argparse, subprocess, json, ast'
+import sys, os, re, datetime, argparse, subprocess, json, ast, posixpath'
 _s0=$SECONDS
 GITQ_ISO=1 RF_PY="$T/slow.py" bg_scan "$FX" "$FX/$BASELINE_REL" "$T/slow.tsv" "$T/slow.rc"
 _e8_rc="$(await_rc "$BG_PID" "$T/slow.rc" 2> "$T/slow.noise")"; _e8_dt=$((SECONDS - _s0))
@@ -3653,7 +4171,7 @@ if [ ! -e "$T/PWNED" ] && [ ! -e "$T/sp ace;touch PWNED/PWNED" ] && [ ! -e "$T/s
 if ! awk '/[\001-\010\013-\037\177]/ {bad = 1} END {exit bad ? 0 : 1}' "$T/mut/m82/out" 2>/dev/null; then pass "E6c: the T1 line for a file name with ESC and CR carries no control character"; else fail "E6c: the T1 line for a file name with ESC and CR carries no control character" "a control character reached the row output"; fi
 
 # Floors. MUTANT_FLOOR is exact.
-MUTANT_FLOOR=209
+MUTANT_FLOOR=224
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s -- a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -3664,7 +4182,7 @@ if [ "$MUTANTS_RUN" -gt "$MUTANT_FLOOR" ]; then
 fi
 # Assertion FLOOR (exact), equal to the number of assertions this suite makes.
 _ran=$((passes + fails))
-FLOOR=653
+FLOOR=685
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s -- cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1
