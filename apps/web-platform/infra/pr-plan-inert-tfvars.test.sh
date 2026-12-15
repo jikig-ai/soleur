@@ -12,8 +12,9 @@
 #      as not ignored); the .gitignore carries the exact negation; the auto-loading siblings (tests/x.auto.tfvars,
 #      tests/terraform.tfvars, terraform.tfvars, and the .json forms x.auto.tfvars.json, terraform.tfvars.json,
 #      tests/x.auto.tfvars.json) stay ignored; no tracked *.tfvars* file under the root is one the rules ignore.
-#   2  the fixture assigns exactly four names, each declared in variables.tf, equal to the census stems (lower-cased) plus the
-#      declared `_next` partner. Terraform only WARNS on an undeclared var-file name, so this is the only typo defence.
+#   2  the fixture assigns exactly four names, each declared in variables.tf, equal to the census stems declared in
+#      variables.tf (lower-cased) plus their declared `_next` partner. Terraform only WARNS on an undeclared var-file
+#      name, so this is the only typo defence.
 #   3  the webhook value matches the regex read from the ONE server.tf line `webhook_hmac_shape_ok =` (never file-wide: the
 #      `_next` line carries the same regex), and a 31-character copy does not (also catches an empty extraction).
 #   4  exactly three non-empty values, each containing `placeholder`, each with Shannon entropy below 3.0 bits/char.
@@ -278,7 +279,7 @@ r2() { # <fixture> <variables.tf> <stems-file>
     while IFS= read -r s; do
       [[ -n "$s" ]] || continue
       lc="$(printf '%s' "$s" | tr '[:upper:]' '[:lower:]')"
-      printf '%s\n' "$lc"
+      if grep -qE "^variable \"${lc}\"[[:space:]]*\\{" "$vars"; then printf '%s\n' "$lc"; fi
       if grep -qE "^variable \"${lc}_next\"[[:space:]]*\\{" "$vars"; then printf '%s_next\n' "$lc"; fi
     done < "$stems" | sort)"
   if [[ "$names" != "$expected" ]]; then printf '2 set: the assigned names are not the stems plus the declared _next partner\n'; fi

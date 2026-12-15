@@ -56,12 +56,28 @@ Verify passwordless access:
 ssh -o BatchMode=yes -i ~/.ssh/deploy_key root@<server-ip> "echo OK"
 ```
 
+#### Hybrid Post-Quantum SSH Key Exchange
+
+Prefer hybrid PQ key exchange while preserving classical fallback for legacy or Terraform Go SSH clients:
+
+- **OpenSSH 9.9+/10.0+ (default):** `mlkem768x25519-sha256` (ML-KEM-768 + X25519 hybrid)
+- **OpenSSH 9.0–9.8 (e.g., Ubuntu 24.04):** `sntrup761x25519-sha512@openssh.com`
+- **Classical compatibility fallback (keep enabled):** `curve25519-sha256`
+
+Inspect the effective client KEX preference before deploying:
+
+```bash
+ssh -G <server-ip> | grep -i '^kexalgorithms '
+```
+
 ### Health Endpoint
 
 Add a `/health` endpoint to the application that returns HTTP 200 when the service is ready. The deploy skill checks this endpoint after deployment.
 
-Set the `DEPLOY_HEALTH_URL` environment variable to enable automated health verification:
+Set the `DEPLOY_HEALTH_URL` environment variable to enable automated health verification. Prefer HTTPS over a TLS 1.3-capable domain (with hybrid PQC KEX where supported), or loopback HTTP only when probing locally or through an SSH tunnel — avoid unencrypted `http://` over a public IP:
 
 ```bash
-export DEPLOY_HEALTH_URL="http://<server-ip>:<app-port>/health"
+export DEPLOY_HEALTH_URL="https://<app-domain>/health"
+# Local / SSH-tunneled loopback alternative:
+# export DEPLOY_HEALTH_URL="http://127.0.0.1:<app-port>/health"
 ```

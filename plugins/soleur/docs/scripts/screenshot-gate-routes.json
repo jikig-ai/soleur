@@ -21,6 +21,7 @@
     { "path": "/legal/gdpr-policy/" },
     { "path": "/legal/individual-cla/" },
     { "path": "/legal/privacy-policy/" },
+    { "path": "/legal/sub-processors/" },
     { "path": "/legal/terms-and-conditions/" },
     { "path": "/apply/received/" },
     { "path": "/apply/not-a-fit/" },
