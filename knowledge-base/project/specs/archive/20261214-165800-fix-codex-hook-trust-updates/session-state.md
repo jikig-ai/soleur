@@ -35,6 +35,9 @@ fixes are in the review commit for PR #14164.
 | PERF-01 | A wrapper's child can hold discovery open | performance-oracle | Close the read stream at the deadline and signal the launcher |
 | TS2, TD3 | Generated files can supply their own expectations | typescript-reviewer, test-design-reviewer | Assert the catalog, declarations and complete skill inventory against source |
 | PAT-05 | Changes to the builder or publisher can skip their tests | pattern-recognition-specialist | Register both script dependencies |
+| DIG-1 follow-up | A saved command can verify the wrong Codex home | data-integrity-guardian | Match the loaded skill paths with the active installation |
+| TS3 | An unchecked fixture write can leave the test home | typescript-reviewer | Use the known real checkout path within the disposable home |
+| TD4 | Local draft skills can invalidate a published release check | test-design-reviewer | Compare tracked skills and check the installed digest |
 
 The publication workflow passes a Git tree ID between jobs. The publisher
 compares it with a fresh build. The helper treats that argument as supplied

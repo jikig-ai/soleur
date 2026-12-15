@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gitCleanEnv } from "./lib/git-clean-env";
@@ -39,10 +39,16 @@ test("the Codex release isolates every hook and ships the canonical skills witho
   const skills = join(channel, "plugins/soleur");
   const guards = join(channel, "plugins/soleur-hooks");
   expect(json(join(skills, ".codex-plugin/plugin.json"))).toEqual(metadata);
-  const inventory = (root: string) => metadata.skills.flatMap(dir =>
-    readdirSync(join(root, dir)).map(name => join(dir, name, "SKILL.md"))
-      .filter(path => existsSync(join(root, path)))).sort();
-  expect(inventory(skills)).toEqual(inventory(source));
+  const index = execFileSync("git", ["ls-files", "--stage", "-z", "--", ...metadata.skills], {
+    cwd: source, env: gitCleanEnv(), encoding: "utf8",
+  });
+  const tracked = index.split("\0").filter(line => /^100(644|755) /.test(line))
+    .map(line => line.slice(line.indexOf("\t") + 1))
+    .filter(path => path.endsWith("/SKILL.md") && metadata.skills.some(dir => join(dir) === join(path, "../..")));
+  const actualSkills = metadata.skills.flatMap(dir =>
+    readdirSync(join(skills, dir)).map(name => join(dir, name, "SKILL.md"))
+      .filter(path => existsSync(join(skills, path))));
+  expect(actualSkills.sort()).toEqual(tracked.sort());
   expect(existsSync(join(skills, "hooks/hooks.json"))).toBe(false);
   expect(existsSync(join(guards, "skills/review/SKILL.md"))).toBe(false);
   expect(existsSync(join(guards, ".mcp.json"))).toBe(false);
@@ -123,9 +129,23 @@ test("a trusted but stale hooks package cannot pass a partial upgrade or migrati
   };
   expect(checkInstall(report, expected).trusted).toBe(true);
   expect(checkDeveloperInstall(report, source).trusted).toBe(true);
+  const draft = join(scratch, "checkout");
+  for (const dir of [".codex-plugin", "hooks", "skills/local-draft", "codex/skills"]) {
+    mkdirSync(join(draft, dir), { recursive: true });
+  }
+  for (const file of [".codex-plugin/plugin.json", "hooks/hooks.json"]) {
+    copyFileSync(join(source, file), join(draft, file));
+  }
+  writeFileSync(join(draft, "skills/local-draft/SKILL.md"), "# Local draft\n");
+  expect(checkDeveloperInstall(report, draft).trusted).toBe(true);
+  const mixed = report.skills.map((skill: { name: string; path: string }) => skill.name === "soleur:review"
+    ? { ...skill, path: join(scratch, "other/skills/review/SKILL.md") } : skill);
+  expect(() => checkDeveloperInstall({ ...report, skills: mixed }, source)).toThrow(/different installations/);
   writeFileSync(join(guards, "hooks/lib/hook-tool-kind.sh"), "# older runtime");
   expect(() => checkDeveloperInstall(report, source)).toThrow(/different releases/);
   for (const mode of ["split", "migration"]) {
     expect(() => checkInstall(report, expected, mode)).toThrow(/different releases/);
   }
+  writeFileSync(join(skills, "skills/review/SKILL.md"), "# Interrupted refresh\n");
+  expect(() => checkDeveloperInstall(report, draft)).toThrow(/differ from the installed release/);
 });

@@ -2,7 +2,7 @@
 // Run with bun scripts/test-codex-marketplace.ts from the repository root.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gitFixtureEnv } from "../plugins/soleur/test/lib/git-fixture-env";
@@ -157,9 +157,11 @@ exec git "$@"
   const migrationSkill = join(migrated, "plugins/cache/soleur-codex/soleur/local/skills/go/SKILL.md");
   appendFileSync(migrationSkill, "\nIncomplete upgrade.\n");
   assert.throws(() => health("--check-migration"), /out of date/);
-  const { marketplaces } = JSON.parse(codex("marketplace", "list", "--json"));
-  const checkout = marketplaces.find((m: { name: string }) => m.name === "soleur-codex").root;
-  const checkedOutSkill = join(checkout, "plugins/soleur/skills/go/SKILL.md");
+  // A saved command can still point at an earlier, clean CODEX_HOME.
+  const otherClient = join(skills, "scripts/codex-health.mjs");
+  assert.throws(() => run(project, "node", otherClient, "--check-migration"), /active Codex home/);
+  const checkedOutSkill = join(realpathSync(migrated), ".tmp/marketplaces/soleur-codex/plugins/soleur/skills/go/SKILL.md");
+  assert.equal(realpathSync(checkedOutSkill), checkedOutSkill);
   copyFileSync(migrationSkill, checkedOutSkill);
   assert.throws(() => health("--check-migration"), /out of date/);
   copyFileSync(join(channel, "plugins/soleur/skills/go/SKILL.md"), checkedOutSkill);
@@ -167,6 +169,7 @@ exec git "$@"
   assert.equal(JSON.parse(health("--check-migration")).revision, git("rev-parse", "codex-marketplace"));
   codex("remove", "soleur@soleur");
   assert.equal(health(), first);
+  assert.throws(() => run(project, "node", otherClient, "--latest"), /active Codex home/);
   assert.throws(() => health("--check-rollback"), /soleur@soleur/);
   codex("add", "soleur@soleur");
   assert.throws(() => health(), /legacy Soleur plugin/);

@@ -92,7 +92,7 @@ export function expectedInstall(root) {
   const hooks = Object.entries(declarations.hooks).flatMap(([event, groups]) =>
     groups.flatMap(group => group.hooks.map(hook =>
       [event[0].toLowerCase() + event.slice(1), group.matcher ?? "", hook.command.split("/").pop().replace(/"$/, "")])));
-  return { skills, hooks, digest: declarations.digest };
+  return { skills, hooks, digest: declarations.digest, skillsDigest: declarations.skillsDigest };
 }
 
 export function checkInstall(report, expected, mode = "split") {
@@ -136,22 +136,28 @@ export function checkInstall(report, expected, mode = "split") {
 }
 
 function installedRoot(report, pluginId) {
-  const entry = report.skills.find(skill => skill.enabled && skill.pluginId === pluginId &&
-    skill.path?.endsWith("/codex/skills/go/SKILL.md"));
+  const active = report.skills.filter(skill => skill.enabled && skill.pluginId === pluginId);
+  const entry = active.find(skill => skill.path?.endsWith("/codex/skills/go/SKILL.md"));
   if (!entry) throw new Error("Missing enabled go skill for " + pluginId);
-  return resolve(dirname(entry.path), "../../..");
+  const root = resolve(dirname(entry.path), "../../..");
+  if (active.some(skill => !skill.path || !resolve(skill.path).startsWith(root + "/"))) {
+    throw new Error("Codex loaded Soleur skills from different installations.");
+  }
+  return root;
 }
 
 export function checkDeveloperInstall(report, source) {
-  const expected = expectedInstall(source);
   if (!report.skills.some(skill => skill.pluginId === skillsId && skill.enabled)) {
-    return checkInstall(report, expected, "legacy");
+    return checkInstall(report, expectedInstall(source), "legacy");
   }
-  // Keep the checkout's expected skill names and registrations. Only the
-  // installed split release knows the checksum of its matching companion.
-  const { digest } = expectedInstall(installedRoot(report, skillsId));
-  if (!digest) throw new Error("Missing Soleur hooks checksum");
-  return checkInstall(report, { ...expected, digest });
+  // A published release can differ from a developer's working tree. Verify
+  // the complete installed skills package, including files discovery omits.
+  const root = installedRoot(report, skillsId);
+  const expected = expectedInstall(root);
+  if (!expected.digest || expected.skillsDigest !== runtimeDigest(root, manifest)) {
+    throw new Error("Soleur skills differ from the installed release. Check codex-health.mjs --latest.");
+  }
+  return checkInstall(report, expected);
 }
 
 // An enabled, trusted installation can still be stale. Check both the Git
@@ -196,6 +202,9 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     if (single && flag) throw new Error("Run this check from the published skills package soleur@soleur-codex.");
     const report = await inspectCodex(process.cwd());
     const rollback = flag === "--check-rollback";
+    if (!single && !rollback && realpathSync(installedRoot(report, skillsId)) !== realpathSync(root)) {
+      throw new Error("Run the health check from the Soleur installation in the active Codex home.");
+    }
     const target = rollback ? installedRoot(report, legacy) : root;
     const mode = rollback ? "rollback" : flag === "--check-migration" ? "migration" : single ? "legacy" : "split";
     const result = checkInstall(report, expectedInstall(target), mode);
