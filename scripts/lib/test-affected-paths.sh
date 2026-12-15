@@ -6073,3 +6073,25 @@ AFFECTED_APPS_FACTORY_ORCHESTRATOR_WORKER_PATHS=(
   "apps/factory-orchestrator/"
   "scripts/lib/test-affected-paths.sh"
 )
+
+# scripts/lint-subprocessors-parity-{unit,live} (Wave 3A-1, #4350): bounded 6-file closure
+# (compliance-posture.md, canonical + mirror sub-processors.md, linter + unit suite, and
+# shared encryption_posture provider-table helpers). Edge-selected per ADR-262 / #12348 E5.
+AFFECTED_SCRIPTS_LINT_SUBPROCESSORS_PARITY_UNIT_PATHS=(
+  "scripts/lint-subprocessors-parity.py"
+  "scripts/lint-subprocessors-parity.test.sh"
+  "scripts/lib/encryption_posture/"
+  "knowledge-base/legal/compliance-posture.md"
+  "docs/legal/sub-processors.md"
+  "plugins/soleur/docs/pages/legal/sub-processors.md"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+AFFECTED_SCRIPTS_LINT_SUBPROCESSORS_PARITY_LIVE_PATHS=(
+  "scripts/lint-subprocessors-parity.py"
+  "scripts/lib/encryption_posture/"
+  "knowledge-base/legal/compliance-posture.md"
+  "docs/legal/sub-processors.md"
+  "plugins/soleur/docs/pages/legal/sub-processors.md"
+  "scripts/lib/test-affected-paths.sh"
+)

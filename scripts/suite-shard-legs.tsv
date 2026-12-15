@@ -2,7 +2,7 @@
 # n=12
 # generated-from-run=incremental
 # generated-from-runs=incremental
-# default-weight-ms=1746
+# default-weight-ms=1740
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
@@ -633,6 +633,8 @@ scripts/lint-shell-capture-exit-live	7
 scripts/lint-shell-trace-credential-refusal	6
 scripts/lint-shell-trace-credential-refusal-repo	2
 scripts/lint-skill-body-budget	4
+scripts/lint-subprocessors-parity-live	1
+scripts/lint-subprocessors-parity-unit	1
 scripts/lint-supabase-deprecated-endpoints-unit	9
 scripts/lint-trap-tempfile-ownership	1
 scripts/lint-umbrella-aggregate	5

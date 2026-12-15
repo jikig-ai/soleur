@@ -6352,6 +6352,8 @@ if want_scripts; then
   # audits/ tree -- never the diff. After promotion, drift on
   # main reds every open PR and the merge queue, not only PRs touching the registers.
   run_suite "scripts/lint-legal-registers-live" bash scripts/lint-legal-registers.sh
+  run_suite "scripts/lint-subprocessors-parity-unit" bash scripts/lint-subprocessors-parity.test.sh
+  run_suite "scripts/lint-subprocessors-parity-live" python3 scripts/lint-subprocessors-parity.py
   # WIRED HERE, NOT IN .github/ (#7717). check-pa-22.sh was written to guard the PA-22 register
   # entry and then ran in ZERO runners -- one of the five documented instances in
   # 2026-07-16-a-gate-that-proves-it-cannot-fail-open-shipped-its-own-proof-unwired.md. Wiring it
