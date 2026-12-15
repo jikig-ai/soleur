@@ -87,7 +87,7 @@ describe("legal-doc consistency: source ↔ Eleventy mirror", () => {
     // Sentinel guard against a glob miss or accidental doc deletion. If a
     // new doc lands the count grows naturally; if a doc is removed by
     // mistake (or the glob silently fails to pick one up), this fails.
-    expect(DOCS.length).toBeGreaterThanOrEqual(9);
+    expect(DOCS.length).toBeGreaterThanOrEqual(10);
     expect(DOCS).toEqual(
       expect.arrayContaining([
         "acceptable-use-policy",
@@ -98,6 +98,7 @@ describe("legal-doc consistency: source ↔ Eleventy mirror", () => {
         "gdpr-policy",
         "individual-cla",
         "privacy-policy",
+        "sub-processors",
         "terms-and-conditions",
       ]),
     );
@@ -418,5 +419,24 @@ describe("legal-doc consistency: source ↔ Eleventy mirror", () => {
       expect(normalise(loadMirror(doc)), `mirror ${doc} lost: ${lit}`).toContain(needle);
     },
   );
+
+  test("Better Stack DPA URL points to live https://betterstack.com/dpa (never 404 /legal/dpa)", () => {
+    for (const doc of ["privacy-policy", "data-protection-disclosure"] as const) {
+      const source = loadSource(doc);
+      const mirror = loadMirror(doc);
+      expect(source, `source ${doc} still links 404 betterstack.com/legal/dpa`).not.toContain(
+        "https://betterstack.com/legal/dpa",
+      );
+      expect(mirror, `mirror ${doc} still links 404 betterstack.com/legal/dpa`).not.toContain(
+        "https://betterstack.com/legal/dpa",
+      );
+      expect(source, `source ${doc} missing live https://betterstack.com/dpa`).toContain(
+        "https://betterstack.com/dpa",
+      );
+      expect(mirror, `mirror ${doc} missing live https://betterstack.com/dpa`).toContain(
+        "https://betterstack.com/dpa",
+      );
+    }
+  });
 
 });

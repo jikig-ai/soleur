@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# All-9-legal-docs SHA-pin guard + T&C mirror-drift guard.
+# All-10-legal-docs SHA-pin guard + body-equivalence mirror-drift guard.
 #
 # File name is preserved (was T&C-only originally) because the CI job
 # context `tc-document-sha-guard` is pinned as a Terraform-managed
@@ -19,7 +19,7 @@
 #      - terms-and-conditions: TC_DOCUMENT_SHA in
 #        apps/web-platform/lib/legal/tc-version.ts (load-bearing — written
 #        to the WORM consent ledger at app/api/accept-terms/route.ts).
-#      - other 8 docs: LEGAL_DOC_SHAS["<key>"] in
+#      - other 9 docs: LEGAL_DOC_SHAS["<key>"] in
 #        apps/web-platform/lib/legal/legal-doc-shas.ts (drift-only).
 #   3. The literal equals sha256(canonical doc). For T&C only, the same PR
 #      may bump TC_VERSION as a bypass (existing bump-policy contract).
@@ -44,7 +44,7 @@ MIRROR_DIR=plugins/soleur/docs/pages/legal
 # A vitest harness (apps/web-platform/test/legal-doc-shas-guard.test.ts)
 # asserts EXPECTED_COUNT == |LEGAL_DOC_SHAS| + 1 so this constant cannot
 # silently drift from the TS map.
-EXPECTED_COUNT=9
+EXPECTED_COUNT=10
 
 # ----------------------------------------------------------------------
 # Enumerate canonical docs via filesystem glob.
@@ -127,7 +127,7 @@ extract_legal_doc_sha() {
 # Per-doc loop.
 # ----------------------------------------------------------------------
 
-BODY_EQUIVALENCE_DOCS=("terms-and-conditions" "acceptable-use-policy" "disclaimer")
+BODY_EQUIVALENCE_DOCS=("terms-and-conditions" "acceptable-use-policy" "disclaimer" "sub-processors")
 # Enrolled #7349 (6.3) AFTER each reported ZERO normalised drift, never before -- enrolling a
 # drifted document turns a required check red. data-protection-disclosure stays OUT at 4 drift
 # lines (the Last-Updated line and a PR-H comment); it enrols when the successor closes those.

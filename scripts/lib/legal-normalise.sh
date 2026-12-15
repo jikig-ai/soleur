@@ -101,6 +101,9 @@ collapse() {
     s|\(terms-and-conditions\.md\)|(LINK_TC)|g
     s|\(\./terms-and-conditions\.md\)|(LINK_TC)|g
     s|\(/legal/terms-and-conditions/\)|(LINK_TC)|g
+    s|\(sub-processors\.md\)|(LINK_SUBPROCESSORS)|g
+    s|\(\./sub-processors\.md\)|(LINK_SUBPROCESSORS)|g
+    s|\(/legal/sub-processors/\)|(LINK_SUBPROCESSORS)|g
     s|\(https://soleur\.ai\)|(LINK_HOME)|g
     s|\(https://www\.soleur\.ai\)|(LINK_HOME)|g
     s|\[https://soleur\.ai\]|[LINK_HOME_TEXT]|g
