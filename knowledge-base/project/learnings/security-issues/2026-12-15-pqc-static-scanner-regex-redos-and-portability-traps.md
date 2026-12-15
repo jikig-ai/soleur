@@ -34,7 +34,7 @@ Two review rounds (12-seat main panel + 8-seat targeted fix rounds + fresh-eyes 
 - **Fix:** Disjoint single-level balanced-paren matcher `(?:[^()\n]|\([^()\n]{0,120}\)){0,200}` (zero ambiguity between `[^()\n]` and `\(`; linear runtime), paired with `for match in rule.pattern.finditer(line):` and per-line `emitted_rule_ids` deduplication so an excluded first call on a line cannot mask a vulnerable second call.
 
 ### 4. Multi-Algorithm OpenSSH `KexAlgorithms -alg1,alg2` Exclusion Masking
-- In OpenSSH config, a single leading `-` removes the entire comma-separated list (`KexAlgorithms -mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com`). Using `(?<![-])(?:mlkem|sntrup)` as a negative exclusion lets `,sntrup` match the exclusion and silently suppress the finding.
+- In OpenSSH config, a single leading `-` removes the entire comma-separated list (`KexAlgorithms -mlkem768x25519-sha256,sntrup761x25519-sha512`). Using `(?<![-])(?:mlkem|sntrup)` as a negative exclusion lets `,sntrup` match the exclusion and silently suppress the finding.
 - **Fix:** Split negative `-` removal into its own `Rule` / `pattern-either` arm with no hybrid-KEX exclusion.
 
 ### 5. `.lstrip("./")` Strips Leading Dots from Dotfiles & Traversals
