@@ -289,16 +289,16 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Premise probe (every row against the pinned binary)
+        env:
+          IRON_PROXY_BIN: ${{ runner.temp }}/egress-injector/iron-proxy
         run: |
           set -euo pipefail
-          rc=0
-          bash apps/web-platform/test/infra/egress-chain/measure.test.sh --binary "$RUNNER_TEMP/egress-injector/iron-proxy" --out "$RUNNER_TEMP/premise-probe.json" || rc=$?
-          # The observations are secret-free (the decoy and the upstream-only credential are random and scrubbed).
-          cat "$RUNNER_TEMP/premise-probe.json" || true
-          if [[ $rc -ne 0 ]]; then
-            echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=premise-probe rc=${rc}: a row differs from premise-probe-measurements.md; re-measure before building on it"
-          fi
-          exit "$rc"
+          bash apps/web-platform/test/infra/egress-chain/measure.test.sh
+
+      - name: Annotate premise probe failure
+        if: failure()
+        run: |
+          echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=premise-probe: a row differs from premise-probe-measurements.md; re-measure before building on it"
 
   session-rows:
     needs: injector-key

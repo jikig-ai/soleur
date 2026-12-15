@@ -2636,7 +2636,7 @@ describe("R17 / AC-R17-preflight — the measure workflow's first slice", () => 
     expect(fetch[0].run).toMatch(/fetch-iron-proxy-binary\.sh --mode test --out "\$RUNNER_TEMP\/egress-injector"/);
     const probe = job.steps.filter((s) => /apps\/web-platform\/test\/infra\/egress-chain\/measure\.test\.sh/.test(s.run ?? ""));
     expect(probe.length).toBe(1);
-    expect(probe[0].run).toMatch(/measure\.test\.sh --binary "\$RUNNER_TEMP\/egress-injector\/iron-proxy"/);
+    expect(probe[0].env?.IRON_PROXY_BIN).toBe("${{ runner.temp }}/egress-injector/iron-proxy");
     const paths = ((w.on.pull_request as { paths?: string[] } | null)?.paths ?? []);
     expect(paths).toContain("apps/web-platform/test/infra/egress-chain/**");
     expect(paths).toContain("plugins/soleur/test/lib/git-fixture-env.sh");
