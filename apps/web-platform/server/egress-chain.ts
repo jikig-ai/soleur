@@ -153,6 +153,8 @@ export const TOKEN_EXPIRY_MARGIN_MS = 60_000;
 export const READY_TIMEOUT_MS = 10_000;
 const READY_POLL_MS = 50;
 export const FIRST_PROBE_TIMEOUT_MS = 5_000;
+/** Maximum concurrent in-flight hook channel requests per chain (CTO T4, S-F4 / CLO L31(c)). */
+export const MAX_CHANNEL_IN_FLIGHT_REQUESTS = 64;
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Injected I/O (CTO devex review: an injected spawn and clock; real processes run only in the measure workflow)
@@ -342,6 +344,10 @@ interface ChainRuntime {
   /** Per request type: whether this chain logged a dep timeout, and how many later ones it counted (CTO fix-round R6). */
   depTimeoutLogged: Set<HookRequestType>;
   depTimeouts: Map<HookRequestType, number>;
+  /** Concurrent in-flight hook requests, first-hit warn latch, and subsequent cap-hit counter (CTO T4, S-F4 / L31(c)). */
+  inFlightRequests: number;
+  inFlightCapLogged: boolean;
+  inFlightCapHits: number;
 }
 
 export interface ChainRecord {
@@ -646,6 +652,7 @@ export function reportEgressChainRefused(conversationId: string, stage: ChainRef
     op: "chain-refused",
     message: "egress chain refused",
     tags: { stage },
+    fingerprint: ["egress-chain-refused", stage],
     extra: { conversationId, ...extra },
   });
 }
@@ -767,10 +774,19 @@ function countedDepTimeouts(rt: ChainRuntime | null): Partial<Record<HookRequest
 }
 
 /** The end-line counts, each key present only when non-empty. */
-function endCounts(rt: ChainRuntime | null): { hook_faults_suppressed?: Partial<Record<HookFaultOp, number>>; dep_timeouts?: Partial<Record<HookRequestType, number>> } {
+function endCounts(rt: ChainRuntime | null): {
+  hook_faults_suppressed?: Partial<Record<HookFaultOp, number>>;
+  dep_timeouts?: Partial<Record<HookRequestType, number>>;
+  in_flight_cap_hits?: number;
+} {
   const suppressed = suppressedFaults(rt);
   const deps = countedDepTimeouts(rt);
-  return { ...(suppressed ? { hook_faults_suppressed: suppressed } : {}), ...(deps ? { dep_timeouts: deps } : {}) };
+  const capHits = rt && rt.inFlightCapHits > 0 ? rt.inFlightCapHits : undefined;
+  return {
+    ...(suppressed ? { hook_faults_suppressed: suppressed } : {}),
+    ...(deps ? { dep_timeouts: deps } : {}),
+    ...(capHits !== undefined ? { in_flight_cap_hits: capHits } : {}),
+  };
 }
 
 function releaseRuntime(rec: ChainRecord, rt: ChainRuntime): void {
@@ -978,6 +994,22 @@ function noteDepTimeout(rec: ChainRecord, rt: ChainRuntime, request: HookRequest
   );
 }
 
+/**
+ * First hit of the socketpair in-flight request cap per chain logs warn `channel-in-flight-cap`; subsequent hits are
+ * counted into `in_flight_cap_hits` on the chain's end line (CTO T4, S-F4 / CLO L31(c)).
+ */
+function noteInFlightCap(rec: ChainRecord, rt: ChainRuntime): void {
+  if (rt.inFlightCapLogged) {
+    rt.inFlightCapHits += 1;
+    return;
+  }
+  rt.inFlightCapLogged = true;
+  log.warn(
+    { feature: "egress-chain", op: "channel-in-flight-cap", session: rec.conversationId, generation: rec.generation, cap: MAX_CHANNEL_IN_FLIGHT_REQUESTS },
+    "egress chain channel in-flight request cap reached",
+  );
+}
+
 async function answer(rec: ChainRecord, rt: ChainRuntime, m: HookRequest): Promise<void> {
   const id = m.id;
   let reply: DispatcherMessage;
@@ -1014,6 +1046,7 @@ async function answer(rec: ChainRecord, rt: ChainRuntime, m: HookRequest): Promi
     reply = { v: CHANNEL_PROTOCOL_VERSION, type: "error.res", id, ...(typeof code === "string" && ERROR_CODE.test(code) ? { code } : {}) };
   } finally {
     rt.io.clearTimeout(slowTimer);
+    rt.inFlightRequests = Math.max(0, rt.inFlightRequests - 1);
   }
   if (rec.rt !== rt) return; // disposed while the dispatcher-side call ran
   // A reply the schema refuses (a dep returned a shape outside the closed set) is answered as an error, never sent raw.
@@ -1063,6 +1096,12 @@ function onHookMessage(rec: ChainRecord, rt: ChainRuntime, m: HookMessage): void
     case "listLive":
     case "consume":
     case "createVend":
+      if (rt.inFlightRequests >= MAX_CHANNEL_IN_FLIGHT_REQUESTS) {
+        noteInFlightCap(rec, rt);
+        send(rt, { v: CHANNEL_PROTOCOL_VERSION, type: "error.res", id: m.id, code: "too_many_requests" });
+        return;
+      }
+      rt.inFlightRequests += 1;
       void answer(rec, rt, m);
       return;
     default: {
@@ -1244,6 +1283,9 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
     hookFaultsSuppressed: new Map(),
     depTimeoutLogged: new Set(),
     depTimeouts: new Map(),
+    inFlightRequests: 0,
+    inFlightCapLogged: false,
+    inFlightCapHits: 0,
   };
   /** Disposed (or superseded) while starting: the teardown already released whatever was registered. */
   const gone = () => registry.chains.get(conversationId) !== rec || rec.state !== "starting";

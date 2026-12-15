@@ -16,6 +16,10 @@ import {
   CrossTenantViolation,
   dsarStringify,
 } from "../server/dsar-export";
+import {
+  DSAR_TABLE_ALLOWLIST,
+  DSAR_TABLE_EXCLUSIONS,
+} from "../server/dsar-export-allowlist";
 
 describe("CrossTenantViolation", () => {
   it("is an Error subclass with name and tag", () => {
@@ -170,5 +174,24 @@ describe("dsarStringify (AC23 serialization conventions)", () => {
     const a = dsarStringify(fixture);
     const b = dsarStringify(fixture);
     expect(a).toBe(b);
+  });
+});
+
+describe("Credential broker PR-3c DSAR allowlist classification (AC-C1, AC-L10)", () => {
+  it("allowlists credential_broker_b1_personnel and credential_broker_b11_notices under Art. 15 only", () => {
+    expect(DSAR_TABLE_ALLOWLIST.credential_broker_b1_personnel).toEqual({
+      ownerField: "user_id",
+      article: "15",
+    });
+    expect(DSAR_TABLE_ALLOWLIST.credential_broker_b11_notices).toEqual({
+      ownerField: "user_id",
+      article: "15",
+    });
+  });
+
+  it("excludes credential_broker_b1_workspaces with a documented rationale", () => {
+    expect(DSAR_TABLE_ALLOWLIST.credential_broker_b1_workspaces).toBeUndefined();
+    expect(typeof DSAR_TABLE_EXCLUSIONS.credential_broker_b1_workspaces).toBe("string");
+    expect(DSAR_TABLE_EXCLUSIONS.credential_broker_b1_workspaces.trim().length).toBeGreaterThan(20);
   });
 });

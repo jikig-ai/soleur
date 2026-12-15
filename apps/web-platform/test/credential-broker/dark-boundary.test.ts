@@ -180,7 +180,11 @@ describe("dark boundary", () => {
       "server/approval/reattach.ts",
       "server/approval/render.ts",
       "server/approval/tools.ts",
+      // PR-3c (CTO T3, CPO P-3c-2): vend approval card emission and live status updates inside server/approval/.
+      "server/approval/vend-card-emit.ts",
       "server/approval/view-model.ts",
+      // PR-3c (CTO T3, CLO L28(b)): production channelDepsFactory filters listLive strictly to CREDENTIAL_VEND_TOOL.
+      "server/credential-broker/channel-deps.ts",
       "server/credential-broker/vend-create.ts",
       "server/credential-broker/vend-decision.ts",
       "server/tool-tiers.ts",

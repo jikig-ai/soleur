@@ -56,6 +56,8 @@ import {
 import { mirrorWarnWithDebounce, mirrorWithDebounce } from "@/server/observability";
 import { noProxyMatches, WEB_EGRESS_NO_PROXY } from "@/server/sandbox-network-access";
 
+import { B11_NOTICE_VERSION } from "./b1-notice-version";
+import { readB1Admission, type B1Decision, type B1RefusalCondition } from "./b1-store";
 import { credentialBrokerMirrorOn, resolveCredentialBrokerFlag, type BrokerFlag } from "./flag";
 import { GITHUB_INJECT_HOSTS } from "./inject-hosts";
 import { BROKER_TOKEN_PERMISSIONS, sessionRepoScope, type SessionRepoScope } from "./session-scope";
@@ -63,23 +65,30 @@ import { BROKER_TOKEN_PERMISSIONS, sessionRepoScope, type SessionRepoScope } fro
 // Review R-B: the live chain's prompt section is agent-facing broker copy and lives with the rest of it; re-exported here
 // because the dispatcher's one broker specifier is this module (dark-boundary).
 export { BROKER_LIVE_PROMPT_ADDENDUM } from "./vend-agent-text";
+export { B1_REFUSAL_CONDITIONS, type B1Decision, type B1RefusalCondition } from "./b1-store";
+export { createBrokerChannelDepsFactory, type CreateBrokerChannelDepsFactoryOptions } from "./channel-deps";
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // The seam
 // ---------------------------------------------------------------------------------------------------------------------------
 
-/** Why the seam refused: a closed set, the only B-1 detail that reaches Sentry (never a list member; CLO L8). */
-export const B1_REFUSAL_CONDITIONS = Object.freeze(["store-absent"] as const);
-export type B1RefusalCondition = (typeof B1_REFUSAL_CONDITIONS)[number];
+export interface B1AdmitSession {
+  workspaceId: string;
+  requesterUserId: string;
+  repositories: readonly string[];
+}
 
-export type B1Decision = { readonly admit: true } | { readonly admit: false; readonly condition: B1RefusalCondition };
-
-const STORE_ABSENT: B1Decision = Object.freeze({ admit: false, condition: "store-absent" });
-
-/** The production B-1 seam: refuses every session until PR-3c (P14, R14). */
-export function b1Admit(session: { workspaceId: string }): B1Decision {
-  void session;
-  return STORE_ABSENT;
+/**
+ * The production B-1 seam (#11637 PR-3c, AC-C1, AC-L10, CTO T2): 1-parameter async wrapper delegating unconditionally
+ * to `readB1Admission` with `B11_NOTICE_VERSION`. Zero env/global/store bypasses and zero admitting literal here.
+ */
+export async function b1Admit(session: B1AdmitSession): Promise<B1Decision> {
+  return readB1Admission({
+    workspaceId: session.workspaceId,
+    requesterUserId: session.requesterUserId,
+    repositories: session.repositories,
+    expectedNoticeVersion: B11_NOTICE_VERSION,
+  });
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -203,7 +212,7 @@ export interface BrokerPostureReads {
  *   - a fell-back or failed read while the mirror `FLAG_CREDENTIAL_BROKER` is 1: `flag-unreadable`;
  *   - flag on: the seam, then the scope. An unexpected failure is a `spawn-failed` refusal.
  */
-export function resolveBrokerPosture(s: BrokerSessionInput, reads: BrokerPostureReads): BrokerPosture {
+export async function resolveBrokerPosture(s: BrokerSessionInput, reads: BrokerPostureReads): Promise<BrokerPosture> {
   const flag = reads.flag;
   if (flag.on !== true) {
     const unreadable = flag.subreason === "read-failed" || flag.subreason === "fell-back";
@@ -218,7 +227,12 @@ export function resolveBrokerPosture(s: BrokerSessionInput, reads: BrokerPosture
   }
   try {
     if (reads.webEntitled !== true) return refused(s.conversationId, "web-off");
-    const decision = b1Admit({ workspaceId: s.workspaceId });
+    const scope = sessionRepoScope(s.repoUrl);
+    const decision = await b1Admit({
+      workspaceId: s.workspaceId,
+      requesterUserId: s.requesterUserId,
+      repositories: scope?.repositories ?? [],
+    });
     if (!decision.admit) return refused(s.conversationId, "b1-refused", { workspaceId: s.workspaceId, condition: decision.condition });
     const r = sessionScopeOrRefuse(s);
     if ("kind" in r) return r;

@@ -218,6 +218,9 @@ NOT_CUSTOMER_DATA = {
     "workspace_tree_erasure_hosts",  # web-host roster key -> last tick heartbeat time, no person identifier (migration 197, PR #13387 R2-2/R4-1)
     "email_inbox_routes",  # inbound address -> (workspace, owner) routing config (migration 155, ADR-269); no Customer Data
     "beta_applications",  # prospective Beta Tester applications (migration 200, Ref #13980, ADR-345, PA-41); Jikigai sole controller under Art. 6(1)(b), non-account-holders, not Customer Data
+    "credential_broker_b1_workspaces",  # internal-test B-1 Jikigai workspace & repo allowlist (migration 202, #11637 PR-3c, PA-43); Jikigai sole controller under Art. 6(1)(f), internal-only, not Customer Data
+    "credential_broker_b1_personnel",  # internal-test B-1 Jikigai personnel user_id list (migration 202, #11637 PR-3c, PA-43); Jikigai sole controller under Art. 6(1)(f), internal Jikigai personnel only, not Customer Data
+    "credential_broker_b11_notices",  # internal-test B-11 prior-information notice records (migration 202, #11637 PR-3c, PA-43); Jikigai sole controller under Art. 6(1)(f) / L.1222-4, internal Jikigai personnel only, not Customer Data
 }
 WORKSPACE_KEYED = {
     "scope_grants":           "scope_grants_workspace_member_select",

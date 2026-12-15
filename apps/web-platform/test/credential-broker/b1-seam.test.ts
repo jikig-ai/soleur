@@ -22,6 +22,17 @@ const h = vi.hoisted(() => ({
   notices: [] as Array<[string, string, unknown]>,
   errorReports: [] as unknown[][],
   warnReports: [] as unknown[][],
+  b1Decision: { admit: false, condition: "store-absent" } as { admit: true } | { admit: false; condition: string },
+  b1Reads: [] as Array<Record<string, unknown>>,
+  b1Throws: false,
+}));
+vi.mock("@/server/credential-broker/b1-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/credential-broker/b1-store")>()),
+  readB1Admission: vi.fn(async (q: Record<string, unknown>) => {
+    h.b1Reads.push(q);
+    if (h.b1Throws) throw new Error("synthetic b1-store fault");
+    return h.b1Decision;
+  }),
 }));
 vi.mock("@/server/credential-broker/flag", () => ({
   resolveCredentialBrokerFlag: vi.fn(async () => {
@@ -108,18 +119,38 @@ beforeEach(() => {
   h.errorReports.length = 0;
   h.warnReports.length = 0;
   h.spawns = 0;
+  h.b1Decision = { admit: false, condition: "store-absent" };
+  h.b1Reads.length = 0;
+  h.b1Throws = false;
   __resetMirrorDebounceForTests();
 });
 
-describe("the production seam refuses every session (Guard 12 row 1)", () => {
-  it("refuses with the one condition for every workspace, including random ones", () => {
-    expect(B1_REFUSAL_CONDITIONS).toEqual(["store-absent"]);
-    for (const workspaceId of [WS, "", "00000000-0000-4000-8000-000000000000", ...Array.from({ length: 64 }, () => randomUUID())]) {
-      expect(b1Admit({ workspaceId })).toEqual({ admit: false, condition: "store-absent" });
+describe("the production seam delegates to b1-store with closed refusal conditions (Guard 12 / AC-L10)", () => {
+  it("exports the exact 7-member closed B1_REFUSAL_CONDITIONS and delegates to readB1Admission with B11_NOTICE_VERSION", async () => {
+    expect(B1_REFUSAL_CONDITIONS).toEqual([
+      "store-absent",
+      "store-unreadable",
+      "workspace-not-listed",
+      "no-members",
+      "non-personnel-member",
+      "notice-missing",
+      "repo-not-allowlisted",
+    ]);
+    for (const workspaceId of [WS, "", "00000000-0000-4000-8000-000000000000", ...Array.from({ length: 16 }, () => randomUUID())]) {
+      await expect(b1Admit({ workspaceId, requesterUserId: USER, repositories: ["acme/widgets"] })).resolves.toEqual({
+        admit: false,
+        condition: "store-absent",
+      });
     }
+    expect(h.b1Reads[0]).toEqual({
+      workspaceId: WS,
+      requesterUserId: USER,
+      repositories: ["acme/widgets"],
+      expectedNoticeVersion: "b11-v1",
+    });
   });
 
-  it("the seam has no admitting literal, takes one parameter, and reads no environment, global or store (rows 1 and 3)", () => {
+  it("the seam has no admitting literal, takes one parameter, and reads no environment, global or Supabase directly (Guard 1)", () => {
     const src = readFileSync(join(APP, SEAM), "utf8");
     const sf = ts.createSourceFile(SEAM, src, ts.ScriptTarget.Latest, true);
     const fn = sf.statements.find((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === "b1Admit");
@@ -130,57 +161,96 @@ describe("the production seam refuses every session (Guard 12 row 1)", () => {
     expect(src).not.toMatch(/(?<!readonly )admit\s*:\s*true/);
     expect(src).not.toMatch(/process\.env|globalThis|process\.argv|readFileSync|createServiceClient|supabase/);
   });
+
+  it("Guard 1 mutation row 1: a process.env or globalThis bypass returning { admit: true } in b1-seam.ts or b1-store.ts is caught", () => {
+    const hasStub = (text: string) => /process\.env|globalThis|process\.argv/.test(text);
+    const seamSrc = readFileSync(join(APP, SEAM), "utf8");
+    const storeSrc = readFileSync(join(APP, "server/credential-broker/b1-store.ts"), "utf8");
+    expect(hasStub(seamSrc)).toBe(false);
+    expect(hasStub(storeSrc)).toBe(false);
+    expect(hasStub(`${seamSrc}\nif (process.env.ALLOW_B1_STUB) return { admit: true };`)).toBe(true);
+    expect(hasStub(`${storeSrc}\nif ((globalThis as any).__b1Stub) return { admit: true };`)).toBe(true);
+  });
 });
 
-// CTO R1 (review D1): the dispatcher reads the flag once, in its cold-dispatch Promise.all, for every repo-lifecycle session; the
-// posture takes that read and the web-access grant and makes no read of its own.
+// CTO R1 (review D1) & Gate A-1: the dispatcher reads the flag once, in its cold-dispatch Promise.all, for every repo-lifecycle
+// session; zero DB reads occur when flag or web access is off.
 describe("the cold-dispatch posture", () => {
   const ON = { on: true } as const;
   const reads = (flag: { on: boolean; subreason?: string }, webEntitled = true) => ({ flag: flag as never, webEntitled });
 
-  it("flag off: off, no read of its own, nothing recorded", () => {
-    expect(resolveBrokerPosture(session(), reads({ on: false, subreason: "off" }))).toEqual({ kind: "off" });
+  it("flag off: off, zero DB reads, nothing recorded (Gate A-1)", async () => {
+    await expect(resolveBrokerPosture(session(), reads({ on: false, subreason: "off" }))).resolves.toEqual({ kind: "off" });
     expect(h.flagReads).toBe(0);
+    expect(h.b1Reads).toHaveLength(0);
     expect(h.refusals).toEqual([]);
   });
 
-  it.each(["read-failed", "fell-back", "no-workspace"])("flag unresolvable (%s), mirror 0: off, as today", (subreason) => {
-    expect(resolveBrokerPosture(session(), reads({ on: false, subreason }))).toEqual({ kind: "off" });
+  it.each(["read-failed", "fell-back", "no-workspace"])("flag unresolvable (%s), mirror 0: off, zero DB reads", async (subreason) => {
+    await expect(resolveBrokerPosture(session(), reads({ on: false, subreason }))).resolves.toEqual({ kind: "off" });
+    expect(h.b1Reads).toHaveLength(0);
     expect(h.refusals).toEqual([]);
   });
 
-  it.each(["read-failed", "fell-back"])("flag unreadable (%s), mirror 1: refused flag-unreadable, never off (no unscoped mint)", (subreason) => {
+  it.each(["read-failed", "fell-back"])("flag unreadable (%s), mirror 1: refused flag-unreadable, zero DB reads", async (subreason) => {
     h.mirror = true;
-    const p = resolveBrokerPosture(session(), reads({ on: false, subreason }));
+    const p = await resolveBrokerPosture(session(), reads({ on: false, subreason }));
     expect(p).toEqual({ kind: "refused", stage: "flag-unreadable", generation: h.generation });
     expect(h.refusals).toEqual([[CONV, "flag-unreadable", undefined]]);
     expect(h.flagReads).toBe(0);
+    expect(h.b1Reads).toHaveLength(0);
   });
 
-  it("flag off, mirror 1: off (the mirror alone never refuses a definite off, and never turns anything on)", () => {
+  it("flag off, mirror 1: off (the mirror alone never refuses a definite off, and never turns anything on)", async () => {
     h.mirror = true;
-    expect(resolveBrokerPosture(session(), reads({ on: false, subreason: "off" }))).toEqual({ kind: "off" });
-    expect(resolveBrokerPosture(session(), reads({ on: false, subreason: "no-workspace" }))).toEqual({ kind: "off" });
+    await expect(resolveBrokerPosture(session(), reads({ on: false, subreason: "off" }))).resolves.toEqual({ kind: "off" });
+    await expect(resolveBrokerPosture(session(), reads({ on: false, subreason: "no-workspace" }))).resolves.toEqual({ kind: "off" });
+    expect(h.b1Reads).toHaveLength(0);
   });
 
-  it("flag on, web access off (or its read blipped false): refused web-off before the seam, no admission", () => {
-    const p = resolveBrokerPosture(session(), reads(ON, false));
+  it("flag on, web access off (or its read blipped false): refused web-off before the seam, zero DB reads", async () => {
+    const p = await resolveBrokerPosture(session(), reads(ON, false));
     expect(p).toEqual({ kind: "refused", stage: "web-off", generation: h.generation });
     expect(h.refusals).toEqual([[CONV, "web-off", undefined]]);
+    expect(h.b1Reads).toHaveLength(0);
     expect(h.spawns).toBe(0);
   });
 
-  it("flag on: B-1 refused, mirrored with only the workspace id and the condition name, with the tombstone's generation", () => {
-    const p = resolveBrokerPosture(session(), reads(ON));
+  it("flag on: B-1 refused, mirrored with only the workspace id and the condition name, with the tombstone's generation", async () => {
+    const p = await resolveBrokerPosture(session(), reads(ON));
     expect(p).toEqual({ kind: "refused", stage: "b1-refused", generation: h.generation });
     expect(h.refusals).toEqual([[CONV, "b1-refused", { workspaceId: WS, condition: "store-absent" }]]);
     expect(h.flagReads).toBe(0);
+    expect(h.b1Reads).toHaveLength(1);
     expect(h.spawns).toBe(0);
   });
 
-  it("flag on: the seam is consulted before the scope (no repository still reads b1-refused)", () => {
-    const p = resolveBrokerPosture(session({ repoUrl: null, installationId: null }), reads(ON));
+  it("flag on: the seam is consulted before the scope (unlisted workspace with no repository still reads b1-refused)", async () => {
+    const p = await resolveBrokerPosture(session({ repoUrl: null, installationId: null, repoNotConnected: true }), reads(ON));
     expect(p).toMatchObject({ kind: "refused", stage: "b1-refused" });
+    expect(h.notices.at(-1)).toEqual([CONV, "b1-refused", undefined]);
+  });
+
+  it("flag on: listed eligible workspace with no repository connected preserves scope-empty and repoNotConnected marker", async () => {
+    h.b1Decision = { admit: true };
+    const p = await resolveBrokerPosture(session({ repoUrl: null, installationId: null, repoNotConnected: true }), reads(ON));
+    expect(p).toMatchObject({ kind: "refused", stage: "scope-empty" });
+    expect(h.notices.at(-1)).toEqual([CONV, "scope-empty", { repoNotConnected: true }]);
+  });
+
+  it("flag on: listed eligible workspace with valid scope issues single-use admission spendable once by startBrokerChain", async () => {
+    h.b1Decision = { admit: true };
+    const p = await resolveBrokerPosture(session(), reads(ON));
+    expect(p.kind).toBe("admitted");
+    if (p.kind !== "admitted") throw new Error("expected admitted");
+    expect(p.admission.scope.repositories).toEqual(["acme/widgets"]);
+    // First spend reaches no-channel-deps (passing admission check); second spend fails at admission check (single-use).
+    const first = await startBrokerChain(p.admission, { spawnForwarder: vi.fn(), armForwarder: vi.fn() });
+    expect(first).toMatchObject({ kind: "refused", stage: "spawn-failed" });
+    expect(h.refusals.at(-1)).toEqual([CONV, "spawn-failed", { step: "no-channel-deps" }]);
+    const second = await startBrokerChain(p.admission, { spawnForwarder: vi.fn(), armForwarder: vi.fn(), channelDepsFactory: vi.fn() });
+    expect(second).toMatchObject({ kind: "refused", stage: "spawn-failed" });
+    expect(h.refusals.at(-1)).toEqual([CONV, "spawn-failed", { step: "admission" }]);
   });
 });
 
@@ -302,11 +372,11 @@ describe("the scope check after the seam (CTO R8)", () => {
     expect(seam).toContain("export const __sessionScopeOrRefuseForTests = sessionScopeOrRefuse;");
   });
 
-  it("no other stage passes the marker", () => {
+  it("no other stage passes the marker", async () => {
     h.mirror = true;
-    resolveBrokerPosture(session({ repoNotConnected: true }), { flag: { on: false, subreason: "fell-back" } as never, webEntitled: true });
-    resolveBrokerPosture(session({ repoNotConnected: true }), { flag: { on: true }, webEntitled: false });
-    resolveBrokerPosture(session({ repoNotConnected: true }), { flag: { on: true }, webEntitled: true });
+    await resolveBrokerPosture(session({ repoNotConnected: true }), { flag: { on: false, subreason: "fell-back" } as never, webEntitled: true });
+    await resolveBrokerPosture(session({ repoNotConnected: true }), { flag: { on: true }, webEntitled: false });
+    await resolveBrokerPosture(session({ repoNotConnected: true }), { flag: { on: true }, webEntitled: true });
     expect(h.notices.map(([, st, n]) => [st, n])).toEqual([
       ["flag-unreadable", undefined],
       ["web-off", undefined],
@@ -326,7 +396,7 @@ describe("the cold-dispatch flag read (TD-N2)", () => {
     h.flagThrows = true;
     h.mirror = true;
     const flag = await readBrokerFlagForDispatch(WS);
-    expect(resolveBrokerPosture(session(), { flag, webEntitled: true })).toMatchObject({ kind: "refused", stage: "flag-unreadable" });
+    await expect(resolveBrokerPosture(session(), { flag, webEntitled: true })).resolves.toMatchObject({ kind: "refused", stage: "flag-unreadable" });
   });
 });
 
@@ -337,9 +407,9 @@ describe("the cold-dispatch flag read (TD-N2)", () => {
 describe("the unreadable-flag report (CTO R2)", () => {
   const unreadable = (subreason: string) => resolveBrokerPosture(session(), { flag: { on: false, subreason } as never, webEntitled: true });
 
-  it("mirror 1 with no Flagsmith client: one error-level report naming the subreason and flagsmith_configured false, no id", () => {
+  it("mirror 1 with no Flagsmith client: one error-level report naming the subreason and flagsmith_configured false, no id", async () => {
     h.mirror = true;
-    unreadable("fell-back");
+    await unreadable("fell-back");
     expect(h.warnReports).toEqual([]);
     expect(h.errorReports).toHaveLength(1);
     const [err, ctx, key, cls] = h.errorReports[0]!;
@@ -356,31 +426,31 @@ describe("the unreadable-flag report (CTO R2)", () => {
     for (const id of [CONV, WS, USER]) expect(JSON.stringify(h.errorReports[0])).not.toContain(id);
   });
 
-  it("mirror 1 with a Flagsmith client configured: flagsmith_configured true", () => {
+  it("mirror 1 with a Flagsmith client configured: flagsmith_configured true", async () => {
     h.mirror = true;
     h.configured = true;
-    unreadable("read-failed");
+    await unreadable("read-failed");
     expect((h.errorReports[0]![1] as { extra: object }).extra).toEqual({ flagsmith_configured: true });
     expect((h.errorReports[0]![1] as { tags: object }).tags).toEqual({ mirror: "1", subreason: "read-failed" });
   });
 
-  it("100 unreadable dispatches: one report", () => {
+  it("100 unreadable dispatches: one report", async () => {
     h.mirror = true;
-    for (let i = 0; i < 100; i += 1) unreadable("fell-back");
+    for (let i = 0; i < 100; i += 1) await unreadable("fell-back");
     expect(h.errorReports).toHaveLength(1);
     expect(h.refusals).toHaveLength(100);
   });
 
-  it("read-failed and fell-back report separately", () => {
+  it("read-failed and fell-back report separately", async () => {
     h.mirror = true;
-    unreadable("read-failed");
-    unreadable("fell-back");
-    unreadable("read-failed");
+    await unreadable("read-failed");
+    await unreadable("fell-back");
+    await unreadable("read-failed");
     expect(h.errorReports.map((r) => (r[1] as { tags: { subreason: string } }).tags.subreason)).toEqual(["read-failed", "fell-back"]);
   });
 
-  it("mirror 0, read-failed: one warn report and the posture stays off", () => {
-    expect(unreadable("read-failed")).toEqual({ kind: "off" });
+  it("mirror 0, read-failed: one warn report and the posture stays off", async () => {
+    await expect(unreadable("read-failed")).resolves.toEqual({ kind: "off" });
     expect(h.errorReports).toEqual([]);
     expect(h.warnReports).toHaveLength(1);
     expect(h.warnReports[0]![1]).toMatchObject({
@@ -395,10 +465,10 @@ describe("the unreadable-flag report (CTO R2)", () => {
 
   // Review fr2 OB2-4 (CTO fr2 R2): the mirror value is part of the fingerprint, the debounce class and the tags, so a mirror-0
   // warning neither joins nor holds back the mirror-1 outage report, and an alert can filter on the `mirror` tag.
-  it("mirror 0 read-failed, then mirror 1 read-failed in the same window: two reports, the second at error level, with different fingerprints", () => {
-    unreadable("read-failed");
+  it("mirror 0 read-failed, then mirror 1 read-failed in the same window: two reports, the second at error level, with different fingerprints", async () => {
+    await unreadable("read-failed");
     h.mirror = true;
-    unreadable("read-failed");
+    await unreadable("read-failed");
     expect(h.warnReports).toHaveLength(1);
     expect(h.errorReports).toHaveLength(1);
     const warnFp = (h.warnReports[0]![1] as { fingerprint: string[] }).fingerprint;
@@ -407,24 +477,24 @@ describe("the unreadable-flag report (CTO R2)", () => {
     expect(errorFp).toEqual(["egress-chain-flag-unreadable", "mirror-1", "read-failed"]);
   });
 
-  it("the tags are exactly { mirror, subreason } and carry no id", () => {
+  it("the tags are exactly { mirror, subreason } and carry no id", async () => {
     h.mirror = true;
-    unreadable("read-failed");
+    await unreadable("read-failed");
     const tags = (h.errorReports[0]![1] as { tags: Record<string, string> }).tags;
     expect(tags).toEqual({ mirror: "1", subreason: "read-failed" });
     for (const id of [CONV, WS, USER]) expect(JSON.stringify(tags)).not.toContain(id);
   });
 
-  it("mirror 0, fell-back: no report", () => {
-    expect(unreadable("fell-back")).toEqual({ kind: "off" });
+  it("mirror 0, fell-back: no report", async () => {
+    await expect(unreadable("fell-back")).resolves.toEqual({ kind: "off" });
     expect(h.errorReports).toEqual([]);
     expect(h.warnReports).toEqual([]);
   });
 
-  it("a definite off or a missing workspace reports nothing", () => {
+  it("a definite off or a missing workspace reports nothing", async () => {
     h.mirror = true;
-    unreadable("off");
-    unreadable("no-workspace");
+    await unreadable("off");
+    await unreadable("no-workspace");
     expect(h.errorReports).toEqual([]);
     expect(h.warnReports).toEqual([]);
   });
