@@ -551,6 +551,6 @@ discoverability_test:
 
 - Issue: #14207 (Ref #13980, Ref #9137)
 - Draft PR: #14208
-- Architecture: [ADR-243](../../engineering/architecture/decisions/ADR-243-inngest-steps-cross-the-cloudflare-proxy-and-must-stream.md), [ADR-033](../../engineering/architecture/decisions/ADR-033-inngest-cron-functions-invoke-claude-code-via-child-process-spawn.md)
+- Architecture: [ADR-243](../../../engineering/architecture/decisions/ADR-243-inngest-steps-cross-the-cloudflare-proxy-and-must-stream.md), [ADR-033](../../../engineering/architecture/decisions/ADR-033-inngest-cron-functions-invoke-claude-code-via-child-process-spawn.md)
 - Implementation targets: `apps/web-platform/server/inngest/exec-forward-client.ts`, `apps/web-platform/server/inngest-exec-receiver.ts`, `apps/web-platform/test/server/inngest/exec-forward-transport.test.ts`, `apps/web-platform/test/server/inngest/exec-placement-forward.test.ts`, `apps/web-platform/scripts/exec-placement-probe.sh`
 - Next.js 16.4.6 runtime source: `apps/web-platform/node_modules/next/dist/server/send-response.js` (`FORBIDDEN_HEADERS`), `apps/web-platform/node_modules/next/dist/server/lib/router-server.js` (`compression()`), `apps/web-platform/node_modules/next/dist/compiled/compression/index.js`
