@@ -11,6 +11,8 @@ import {
 } from "./agent-engine-data-egress-policy";
 import type { EngineSelection } from "./agent-engine-contract";
 import { createEngineObservability, type EngineObservability } from "./agent-engine-observability";
+import { CODEX_ENGINE_ID } from "./codex-code-adapter";
+import { OPENCODE_ENGINE_ID } from "./opencode-route-config";
 
 interface BindingRepository {
   getRun(runId: string): Promise<unknown>;
@@ -100,12 +102,24 @@ function assertPersistedRunId(persisted: object, runId: string): void {
   }
 }
 
+/** Typed coded egress refusal (#14224): message kept for existing
+ *  consumers; `code` matches the new modules' coded-error style. */
+export interface EngineEgressEvidenceError extends Error {
+  readonly code: "engine_egress_evidence_required";
+}
+export function engineEgressEvidenceError(): EngineEgressEvidenceError {
+  return Object.assign(new Error("engine_egress_evidence_required"), {
+    code: "engine_egress_evidence_required" as const,
+  });
+}
+
 function assertRemoteEngineEgress(engineId: string, egress: unknown): void {
-  // #14188 Phase 3: OpenCode joins Codex — selection+evidence required, so
-  // every OpenCode dispatch passes `registry.resolve` qualification. The
-  // selection-less fallback in the adapter factory stays for other engines.
-  if ((engineId === "codex" || engineId === "opencode") && !egress) {
-    throw new Error("engine_egress_evidence_required");
+  // #14188 Phase 3/#14224: OpenCode joins Codex — selection+evidence
+  // required, so every OpenCode dispatch passes `registry.resolve`
+  // qualification. Engine ids are the single-sourced constants, never
+  // literals. The selection-less fallback stays for other engines.
+  if ((engineId === CODEX_ENGINE_ID || engineId === OPENCODE_ENGINE_ID) && !egress) {
+    throw engineEgressEvidenceError();
   }
 }
 

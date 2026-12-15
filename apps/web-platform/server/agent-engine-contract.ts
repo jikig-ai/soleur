@@ -1,6 +1,7 @@
 /** Web execution contract. Plugin invocation harnesses have a separate registry.
  * Native protocol types and credentials stay inside adapters and their leases.
  */
+import type { OpencodeRouteDenyReason, OpencodeRouteEligibility } from "./opencode-route-config";
 export type AgentEngineId = string;
 export const DEFAULT_AGENT_ENGINE_ID = "claude-code" as const;
 export type EngineCapability =
@@ -29,22 +30,28 @@ export interface EngineDefinition {
   qualifications: EngineQualification[];
 }
 
+/** Evaluation context for `routeEligibility` rows (#14222): the derived
+ *  facts + data class the rows were computed under, sufficient to
+ *  reproduce them. Booleans/enum only. */
+export interface OpencodeEligibilityContext {
+  euTenant: boolean;
+  capWithinLimit: boolean;
+  dataClass: "synthetic" | "customer";
+}
+
 /** Safe settings projection; qualifications and provider internals stay server-side. */
 export type EngineSettingsMetadata = Pick<
   EngineDefinition,
-  "id" | "version" | "transport" | "authModes" | "enabledForNewRuns"
+  "id" | "version" | "transport" | "authModes" | "enabledForNewRuns" | "enabledForExistingRuns"
 > & {
   rolloutEnabled?: boolean;
-  eligibilityDenyReason?: string;
-  /** #14188 Phase 6: per-route OpenCode eligibility (ids/states/reason only). */
-  routeEligibility?: Array<{
-    routeId: string;
-    providerId: string;
-    modelId: string;
-    billingModel: string;
-    eligible: boolean;
-    reason?: string;
-  }>;
+  /** Engine-level deny summary (#14222): emitted ONLY when zero routes are
+   *  eligible (or derivation failed — scoped to the OpenCode row, #14224). */
+  eligibilityDenyReason?: OpencodeRouteDenyReason | "derivation_failed";
+  /** #14188 Phase 6/#14222: per-route OpenCode eligibility, reusing the
+   *  route-config row type (no widened bare strings at this boundary). */
+  routeEligibility?: readonly OpencodeRouteEligibility[];
+  routeEligibilityContext?: OpencodeEligibilityContext;
 };
 
 /** Constructed by shared policy from authenticated context and persisted state;

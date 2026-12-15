@@ -490,11 +490,14 @@ export function buildAgentSandboxConfig(
      *  values are the non-secret stand-in and the fixed askpass path; CLO fork 10 conditions). Never with
      *  `allowGithubEgress` (a flag-on session never holds the unscoped token). */
     brokerLiveHosts?: readonly string[];
-    // #14182/#14188: the ADR-349 `opencodeDenyReadRoots` opt stays deleted
-    // here — this generic builder has no opencode tenant BASE. OpenCode
-    // deny-read roots are derived at the base-owning seam
-    // (`buildOpencodeSandboxConfig` in opencode-conversation-dispatch.ts)
-    // and passed in as `denyReadExtra`; the generic Claude path is unchanged.
+    // #14182/#14188/#14220: the ADR-349 `opencodeDenyReadRoots` opt stays
+    // deleted here — this generic builder has no opencode tenant BASE.
+    // OpenCode deny-read IS wired at the base-owning dispatch seam:
+    // `buildOpencodeSandboxConfig` derives the roots, brands the config,
+    // and the OpenCode transport refuses spawn unless denyRead exactly
+    // covers every derived tenant root. OS-level bwrap enforcement on the
+    // second-order subprocess remains the recorded #9773 residual. The
+    // generic Claude path is unchanged.
   },
 ): AgentSandboxConfig {
   const brokerLiveHosts = opts?.brokerLiveHosts;

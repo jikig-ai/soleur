@@ -44,22 +44,40 @@ export async function GET(request: Request) {
       workspaceId: resolved.workspaceId,
       defaultEngineId: await repository.getDefaultEngine(resolved.workspaceId) ?? DEFAULT_AGENT_ENGINE_ID,
       defaultAuthMode: await repository.getDefaultAuthMode(resolved.workspaceId) ?? "managed",
-      engines: await Promise.all(listReviewedEngineDefinitions().map(async ({ id, version, transport, authModes, enabledForNewRuns }): Promise<EngineSettingsMetadata> => {
-        // #14188 Phase 6: per-route OpenCode eligibility from facts derived
-        // for the caller's workspace (production fail-closed loaders).
-        const routeEligibility = id === OPENCODE_ENGINE_ID
-          ? enumerateOpencodeEligibility(
-              OPENCODE_PRODUCTION_ROUTES,
-              await deriveOpencodeRequestFacts(resolved.workspaceId),
-            )
-          : null;
-        const firstDeny = routeEligibility?.find((r) => !r.eligible);
+      engines: await Promise.all(listReviewedEngineDefinitions().map(async ({ id, version, transport, authModes, enabledForNewRuns, enabledForExistingRuns }): Promise<EngineSettingsMetadata> => {
+        // #14188 Phase 6/#14224: per-route OpenCode eligibility from facts
+        // derived for the caller's workspace (production fail-closed
+        // loaders). A derivation failure scopes to THIS row only — the
+        // OpenCode row omits routeEligibility and carries
+        // eligibilityDenyReason "derivation_failed"; other engines still
+        // return 200.
+        let routeEligibility: ReturnType<typeof enumerateOpencodeEligibility> | null = null;
+        let routeEligibilityContext: EngineSettingsMetadata["routeEligibilityContext"];
+        let eligibilityDenyReason: EngineSettingsMetadata["eligibilityDenyReason"];
+        if (id === OPENCODE_ENGINE_ID) {
+          try {
+            const facts = await deriveOpencodeRequestFacts(resolved.workspaceId);
+            routeEligibility = enumerateOpencodeEligibility(OPENCODE_PRODUCTION_ROUTES, facts);
+            routeEligibilityContext = {
+              euTenant: facts.euTenant,
+              capWithinLimit: facts.capWithinLimit,
+              dataClass: "synthetic",
+            };
+          } catch (error) {
+            reportSilentFallback(error, { feature: "agent-engine-settings", op: "opencode-eligibility-derive" });
+            eligibilityDenyReason = "derivation_failed";
+          }
+          // #14222: engine-level reason ONLY when zero routes are eligible.
+          if (routeEligibility && !routeEligibility.some((r) => r.eligible)) {
+            eligibilityDenyReason = routeEligibility.find((r) => !r.eligible)?.reason;
+          }
+        }
         return {
-          id, version, transport, authModes, enabledForNewRuns,
+          id, version, transport, authModes, enabledForNewRuns, enabledForExistingRuns,
           rolloutEnabled: await isEngineRolloutEnabled(id, resolved.identity.orgId, resolved.identity),
-          // Read-only eligibility deny reason (#14181), mirroring rolloutEnabled.
-          ...(firstDeny?.reason ? { eligibilityDenyReason: firstDeny.reason } : {}),
+          ...(eligibilityDenyReason ? { eligibilityDenyReason } : {}),
           ...(routeEligibility ? { routeEligibility } : {}),
+          ...(routeEligibilityContext ? { routeEligibilityContext } : {}),
         };
       })),
     });
