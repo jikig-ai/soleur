@@ -129,6 +129,12 @@ lane_declare "scripts/md-to-mrkdwn" "*" \
 lane_declare "plugins/soleur/test/review-seat-guard-hook.test.sh" "*" \
   "#14131: asserts RS-PARSE:bound M40 parser wall-clock budget — fails under concurrent CPU load (smoke run 49515382807 Leg 2/12)"
 
+# #14131: R3g/R3h asserts exact poll count (2 reads) inside a 4s integer-second wall-clock
+# budget with 2s delays + 1s interval; CPU scheduling jitter under W=4 drops reads from 2 to 1
+# (observed in r1 w4 run 49583068436 Leg 6/12).
+lane_declare "tests/scripts/keyward-enroll-readback" "*" \
+  "#14131: asserts R3g/R3h exact read count inside 4s real-time budget — fails under concurrent CPU load (run 49583068436 Leg 6/12)"
+
 # The scheduler's own suites. They drive sandboxed copies of the runner through
 # fixture registrations; the fixtures' scheduling assertions are meaningless if
 # the suites themselves are scheduled beside arbitrary load (#14131: bf5's 50ms
