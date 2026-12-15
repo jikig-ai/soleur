@@ -17,16 +17,16 @@ While implementing Wave 2.2 of Epic `#13780` (`#13774`, PR `#14244`) — embeddi
 
 ### 1. CodeQL `js/incomplete-multi-character-sanitization` on Single-Pass HTML Comment Regexes
 - Using `.replace(/<!--[\s\S]*?-->/g, "")` in TypeScript test helpers triggers GitHub CodeQL High alert `js/incomplete-multi-character-sanitization` (alert #466 on PR `#14244`) AND mis-handles reconstituted comments (`<!<!-- inner -->-- hidden --> keep` collapses to `<!-- hidden --> keep` on pass 1).
-- **Fix:** Replace regex comment stripping with an iterative `indexOf("<!--")` / `indexOf("-->", openIdx + 4)` loop (after masking inline backtick code spans so literal `` `<!-- ... -->` `` tokens in docs stay intact). Every iteration shrinks the string by at least 7 characters or truncates an unterminated comment and breaks — zero CodeQL alerts, O(N) linear, and handles nested/reconstituted comments cleanly.
+- **Fix:** Replace regex comment stripping with an iterative `indexOf("<!--")` / `indexOf("-->", openIdx + 4)` loop (after masking inline backtick code spans so literal `` `<!-- ... -->` `` tokens in docs stay intact). Every iteration shrinks the string by at least 7 characters or truncates an unterminated comment and breaks — zero CodeQL alerts, guaranteed-terminating, and handles nested/reconstituted comments cleanly.
 
 ### 2. Accurate Cryptographic & Probe Citations (`FIPS 140-3 IG D.S` and `Go >= 1.25`)
 - **FIPS 140-3 IG D.S (not IG C.G):** Hybrid KEMs under NIST SP 800-56C Rev. 2 (e.g., `SecP256r1MLKEM768` executing at least one approved component inside a FIPS-validated boundary) are governed by **FIPS 140-3 IG D.S**; `IG C.G` was the withdrawn 3DES block-count limit.
-- **Pre-FIPS-203 OpenSSH KEX:** `sntrup761x25519-sha512@openssh.com` (OpenSSH 9.0–9.8) is a pre-standardization hybrid fallback, not a NIST FIPS 203 ML-KEM hybrid — state it separately from FIPS 203 `mlkem768x25519-sha256`.
+- **Pre-FIPS-203 OpenSSH KEX:** `sntrup761x25519-sha512` (the OpenSSH 9.0–9.8 Streamlined NTRU Prime hybrid) is a pre-standardization hybrid fallback, not a NIST FIPS 203 ML-KEM hybrid — state it separately from FIPS 203 `mlkem768x25519-sha256`.
 - **Go TLS KEX inspection floor:** `Go 1.24` added `tls.X25519MLKEM768` negotiation, but inspecting the negotiated group via `tls.ConnectionState.CurveID` requires **Go >= 1.25** (matching `scripts/lib/pqc_probe/tls_probe.go` and `scripts/probe-pqc-compliance.sh`).
 
 ### 3. Section-Scoped, Polarity-Anchored Contract Tests & Linear Curl Guards
 - Bare-token regexes (`/\bX25519MLKEM768\b/`) and ungrouped alternations (`/10[–-]15\s*yr|10[–-]15\s+years[\s\S]{0,220}rotat/i`) survive polarity inversion and clause deletion.
-- **Fix:** Scope every contract rule to its extracted target markdown heading (`extractSection`), require polarity-bearing clauses (plus a cross-section relocation mutation test), extract live bash-fence commands (`extractBashFenceCommands`) with `#`-comment stripping and `\`-continuation joining, and keep negative curl argv-bearer guards strictly linear and intra-line (`(?:[ \t]*=)?[ \t]*(?:\$?['"][ \t]*)?` with `-[A-Za-z0-9]*H` and `--oauth2-bearer`).
+- **Fix:** Scope every positive contract rule to its extracted target markdown heading (`extractSection`), require polarity-bearing clauses (plus a cross-section relocation mutation test), extract live bash-fence commands (`extractBashFenceCommands`) with `#`-comment stripping and `\`-continuation joining, and keep negative curl argv-bearer guards strictly linear and intra-line (`(?:[ \t]*=)?[ \t]*(?:\$?['"][ \t]*)?` with `-[A-Za-z0-9]*H` and `--oauth2-bearer`).
 
 ### 4. External User-Repo Plugin-Cache Parity
 - Repo-relative `../../../../../knowledge-base/engineering/architecture/decisions/ADR-343-...md` links do not exist in external Soleur user repositories or installed plugin caches.
