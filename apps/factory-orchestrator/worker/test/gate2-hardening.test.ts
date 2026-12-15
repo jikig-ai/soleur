@@ -305,15 +305,42 @@ describe("Gate 2 Hardening #1: Durable Cross-Isolate Nonce & Callback-Dedup Inbo
     // Privacy nonce MUST still be rejected as a replay despite 200 callback nonces (> maxEntries)
     expect(await shardedInbox.checkAndRecordNonce("privacy", "priv-protected-1", nowMs + 1000, 600_000)).toBe(false);
 
-    // Worst-case 256-byte keys per bucket stay well under Cloudflare SQLite DO's 2 MB per-value ceiling
-    const bigStorage = new MemStorage();
-    const bigInbox = new DoStorageCallbackInbox(bigStorage, 10_000);
+    // Worst-case 256-byte keys spread across >=10 sharded buckets, each strictly < 16 KB (far below 2 MB SQLite DO cap and far below ~108 KB unsharded)
+    const rawBigStorage = new MemStorage();
+    const observedBuckets = new Map<string, unknown>();
+    const observingStorage: MainGuardStorage = {
+      get: (k) => rawBigStorage.get(k),
+      put: async (k, v) => {
+        observedBuckets.set(k, v);
+        await rawBigStorage.put(k, v);
+      },
+      delete: async (k) => {
+        observedBuckets.delete(k);
+        return rawBigStorage.delete(k);
+      },
+      transaction: (fn) =>
+        rawBigStorage.transaction((txn) =>
+          fn({
+            get: (k) => txn.get(k),
+            put: async (k, v) => {
+              observedBuckets.set(k, v);
+              await txn.put(k, v);
+            },
+            delete: async (k) => {
+              observedBuckets.delete(k);
+              return txn.delete(k);
+            },
+          }),
+        ),
+    };
+    const bigInbox = new DoStorageCallbackInbox(observingStorage, 10_000);
     for (let i = 0; i < 400; i += 1) {
       const k = `${String(i).padStart(4, "0")}-${"x".repeat(250)}`;
       await bigInbox.checkAndRecordNonce("callback", k, nowMs, 600_000);
     }
-    for (const [, val] of bigStorage.data.entries()) {
-      expect(JSON.stringify(val).length).toBeLessThan(200_000);
+    expect(observedBuckets.size).toBeGreaterThanOrEqual(10);
+    for (const [, val] of observedBuckets.entries()) {
+      expect(JSON.stringify(val).length).toBeLessThan(16_000);
     }
   });
 

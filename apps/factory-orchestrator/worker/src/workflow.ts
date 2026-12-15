@@ -628,9 +628,21 @@ export class FactoryRunWorkflow {
   ): Promise<"succeeded" | "timed_out" | "failed" | "cancelled"> {
     const current = await this.runRepo.getRun(params.runId);
     if (current === null) {
-      if (targetStatus === "cancelled" && terminationReason === "tenant_erased") {
-        // Control-plane Art. 17 cascade may delete the Postgres run row concurrently;
-        // terminate gracefully as cancelled instead of retrying forever.
+      if (
+        (targetStatus === "cancelled" && terminationReason === "tenant_erased") ||
+        (this.isTenantErased !== undefined && (await this.isTenantErased(params.tenantId)))
+      ) {
+        // Control-plane Art. 17 cascade may delete the Postgres run row concurrently
+        // (including while parked in waitForEvent); terminate gracefully as cancelled.
+        if (targetStatus !== "cancelled") {
+          this.telemetry.emit({
+            event: "workflow_tenant_erased_cancelled",
+            level: "warning",
+            reason: "tenant_erased",
+            surface: "workflow",
+            runId: params.runId,
+          });
+        }
         return "cancelled";
       }
       this.telemetry.emit({

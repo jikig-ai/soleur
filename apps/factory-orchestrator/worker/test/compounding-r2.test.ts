@@ -616,9 +616,23 @@ describe("Ask #3: Queues (EU) + R2 (EU) Async Compounding, Retention-Class TTL, 
       },
     };
     const peekHostileStore = new CloudflareR2ArtifactStore(peekHostileBucket, telemetry, () => clock.nowMs());
-    await expect(peekHostileStore.exportTenantManifest("tenant-1", { maxItems: 1 })).rejects.toThrow(
-      GuardRefusalError,
-    );
+    const peekTelBefore = telemetry.events.length;
+    let peekCaught: unknown = null;
+    try {
+      await peekHostileStore.exportTenantManifest("tenant-1", { maxItems: 1 });
+    } catch (err) {
+      peekCaught = err;
+    }
+    expect(peekCaught).toBeInstanceOf(GuardRefusalError);
+    if (peekCaught instanceof GuardRefusalError) {
+      expect(peekCaught.reason).toBe("cross_tenant_read_refused");
+      expect(peekCaught.statusCode).toBe(403);
+    }
+    expect(
+      telemetry.events
+        .slice(peekTelBefore)
+        .some((e) => e.event === "cross_tenant_read_refused" && e.reason === "cross_tenant_read_refused"),
+    ).toBe(true);
   });
 
   test("T4: exportTenantManifest exercises intra-class R2 truncation, colon-bearing opaque cursors, and truthful erased listing over surviving objects", async () => {

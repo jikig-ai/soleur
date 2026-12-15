@@ -138,7 +138,11 @@ function hasRawDotSegment(rawUrl: string): boolean {
     qIdx === -1 ? hIdx : hIdx === -1 ? qIdx : Math.min(qIdx, hIdx);
   const pathPart = cut === -1 ? rawUrl : rawUrl.slice(0, cut);
   const schemeEnd = pathPart.indexOf("://");
-  const pathStart = schemeEnd === -1 ? 0 : pathPart.indexOf("/", schemeEnd + 3);
+  const afterScheme = schemeEnd === -1 ? 0 : schemeEnd + 3;
+  const slashIdx = pathPart.indexOf("/", afterScheme);
+  const backIdx = pathPart.indexOf("\\", afterScheme);
+  const pathStart =
+    slashIdx === -1 ? backIdx : backIdx === -1 ? slashIdx : Math.min(slashIdx, backIdx);
   if (pathStart === -1) return false;
   return RAW_DOT_SEGMENT_RE.test(pathPart.slice(pathStart));
 }

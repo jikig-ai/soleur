@@ -1064,16 +1064,26 @@ export async function processCompoundingBatch(
 
           // Pre-synthesis tombstone check prevents unnecessary LLM synthesis for erased tenants.
           if (await deps.artifactStore.isTenantErased(cleanEnvelope.tenantId)) {
-            if (msg.attempts > 1 && deps.artifactStore instanceof CloudflareR2ArtifactStore) {
-              await deps.artifactStore.deleteDeterministicArtifact({
-                tenantId: cleanEnvelope.tenantId,
-                projectId: cleanEnvelope.projectId,
-                runId: cleanEnvelope.runId,
-                artifactId: `compound-${msg.id}`,
-                retentionClass: "structured-evidence",
-              });
-            }
             const tenantIdHash = await sha256HexString(cleanEnvelope.tenantId);
+            if (msg.attempts > 1 && deps.artifactStore instanceof CloudflareR2ArtifactStore) {
+              try {
+                await deps.artifactStore.deleteDeterministicArtifact({
+                  tenantId: cleanEnvelope.tenantId,
+                  projectId: cleanEnvelope.projectId,
+                  runId: cleanEnvelope.runId,
+                  artifactId: `compound-${msg.id}`,
+                  retentionClass: "structured-evidence",
+                });
+              } catch {
+                deps.telemetry.emit({
+                  event: "art17_purge_incomplete",
+                  level: "error",
+                  reason: "art17_orphan_cleanup_failed",
+                  surface: "compounding_queue",
+                  extra: { tenantIdHash, kind: "compound_event", attempts: msg.attempts },
+                });
+              }
+            }
             deps.telemetry.emit({
               event: "compounding_suppressed_erased_tenant",
               level: "info",
@@ -1130,6 +1140,7 @@ export async function processCompoundingBatch(
           const rawRun = envObj["runId"];
           const rawKind = msg.body["kind"];
           if (typeof rawTenant === "string" && SEGMENT_ID_RE.test(rawTenant)) {
+            const tenantIdHash = await sha256HexString(rawTenant);
             if (
               msg.attempts > 1 &&
               deps.artifactStore instanceof CloudflareR2ArtifactStore &&
@@ -1146,10 +1157,15 @@ export async function processCompoundingBatch(
                   retentionClass: "structured-evidence",
                 });
               } catch {
-                // Best-effort orphan cleanup; never retry erased tenant into DLQ.
+                deps.telemetry.emit({
+                  event: "art17_purge_incomplete",
+                  level: "error",
+                  reason: "art17_orphan_cleanup_failed",
+                  surface: "compounding_queue",
+                  extra: { tenantIdHash, kind: rawKind, attempts: msg.attempts },
+                });
               }
             }
-            const tenantIdHash = await sha256HexString(rawTenant);
             deps.telemetry.emit({
               event: "compounding_suppressed_erased_tenant",
               level: "info",

@@ -1610,16 +1610,26 @@ async function processCompoundingBatch(batch, deps) {
             break;
           }
           if (await deps.artifactStore.isTenantErased(cleanEnvelope.tenantId)) {
-            if (msg.attempts > 1 && deps.artifactStore instanceof CloudflareR2ArtifactStore) {
-              await deps.artifactStore.deleteDeterministicArtifact({
-                tenantId: cleanEnvelope.tenantId,
-                projectId: cleanEnvelope.projectId,
-                runId: cleanEnvelope.runId,
-                artifactId: `compound-${msg.id}`,
-                retentionClass: "structured-evidence"
-              });
-            }
             const tenantIdHash = await sha256HexString(cleanEnvelope.tenantId);
+            if (msg.attempts > 1 && deps.artifactStore instanceof CloudflareR2ArtifactStore) {
+              try {
+                await deps.artifactStore.deleteDeterministicArtifact({
+                  tenantId: cleanEnvelope.tenantId,
+                  projectId: cleanEnvelope.projectId,
+                  runId: cleanEnvelope.runId,
+                  artifactId: `compound-${msg.id}`,
+                  retentionClass: "structured-evidence"
+                });
+              } catch {
+                deps.telemetry.emit({
+                  event: "art17_purge_incomplete",
+                  level: "error",
+                  reason: "art17_orphan_cleanup_failed",
+                  surface: "compounding_queue",
+                  extra: { tenantIdHash, kind: "compound_event", attempts: msg.attempts }
+                });
+              }
+            }
             deps.telemetry.emit({
               event: "compounding_suppressed_erased_tenant",
               level: "info",
@@ -1669,6 +1679,7 @@ async function processCompoundingBatch(batch, deps) {
           const rawRun = envObj["runId"];
           const rawKind = msg.body["kind"];
           if (typeof rawTenant === "string" && SEGMENT_ID_RE.test(rawTenant)) {
+            const tenantIdHash = await sha256HexString(rawTenant);
             if (msg.attempts > 1 && deps.artifactStore instanceof CloudflareR2ArtifactStore && typeof rawProject === "string" && typeof rawRun === "string" && (rawKind === "forensics_batch" || rawKind === "compound_event")) {
               try {
                 await deps.artifactStore.deleteDeterministicArtifact({
@@ -1678,9 +1689,16 @@ async function processCompoundingBatch(batch, deps) {
                   artifactId: rawKind === "forensics_batch" ? `forensics-${msg.id}` : `compound-${msg.id}`,
                   retentionClass: "structured-evidence"
                 });
-              } catch {}
+              } catch {
+                deps.telemetry.emit({
+                  event: "art17_purge_incomplete",
+                  level: "error",
+                  reason: "art17_orphan_cleanup_failed",
+                  surface: "compounding_queue",
+                  extra: { tenantIdHash, kind: rawKind, attempts: msg.attempts }
+                });
+              }
             }
-            const tenantIdHash = await sha256HexString(rawTenant);
             deps.telemetry.emit({
               event: "compounding_suppressed_erased_tenant",
               level: "info",
@@ -2014,7 +2032,16 @@ class FactoryRunWorkflow {
   async commitTerminalOutcome(params, targetStatus, terminationReason) {
     const current = await this.runRepo.getRun(params.runId);
     if (current === null) {
-      if (targetStatus === "cancelled" && terminationReason === "tenant_erased") {
+      if (targetStatus === "cancelled" && terminationReason === "tenant_erased" || this.isTenantErased !== undefined && await this.isTenantErased(params.tenantId)) {
+        if (targetStatus !== "cancelled") {
+          this.telemetry.emit({
+            event: "workflow_tenant_erased_cancelled",
+            level: "warning",
+            reason: "tenant_erased",
+            surface: "workflow",
+            runId: params.runId
+          });
+        }
         return "cancelled";
       }
       this.telemetry.emit({
@@ -3202,7 +3229,10 @@ function hasRawDotSegment(rawUrl) {
   const cut = qIdx === -1 ? hIdx : hIdx === -1 ? qIdx : Math.min(qIdx, hIdx);
   const pathPart = cut === -1 ? rawUrl : rawUrl.slice(0, cut);
   const schemeEnd = pathPart.indexOf("://");
-  const pathStart = schemeEnd === -1 ? 0 : pathPart.indexOf("/", schemeEnd + 3);
+  const afterScheme = schemeEnd === -1 ? 0 : schemeEnd + 3;
+  const slashIdx = pathPart.indexOf("/", afterScheme);
+  const backIdx = pathPart.indexOf("\\", afterScheme);
+  const pathStart = slashIdx === -1 ? backIdx : backIdx === -1 ? slashIdx : Math.min(slashIdx, backIdx);
   if (pathStart === -1)
     return false;
   return RAW_DOT_SEGMENT_RE.test(pathPart.slice(pathStart));

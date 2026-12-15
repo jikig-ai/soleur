@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import {
+  CALLBACK_INBOX_HMAC_DOMAIN,
   CallbackInboxDO,
   CloudflareDurableCallbackInboxClient,
   DoStorageCallbackInbox,
@@ -246,17 +247,33 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     expect(evt.extra["count"]).toBe(3);
   });
 
-  test("verifyCanonicalHmacHeader rejects C0/C1 control characters and Unicode separators in opKey and executionEpoch", async () => {
+  test("verifyCanonicalHmacHeader rejects C0/C1 control characters and Unicode separators in opKey and executionEpoch even with valid HMAC", async () => {
     const clock = new FakeClock("2026-12-15T12:00:00.000Z");
     const tsSec = String(Math.floor(clock.nowMs() / 1000));
     const nonceStore = new BoundedNonceStore(100);
-    for (const [opKey, executionEpoch] of [
-      ["op\ninjected", "0"],
-      ["op\u2028injected", "0"],
-      ["op\u0085injected", "0"],
-      ["op-ok", "1\ninjected"],
-      ["op-ok", "1\u2029injected"],
-    ] as const) {
+    const bodyBytes = new Uint8Array();
+    for (const [idx, [opKey, executionEpoch]] of (
+      [
+        ["op\ninjected", "0"],
+        ["op\u2028injected", "0"],
+        ["op\u0085injected", "0"],
+        ["op-ok", "1\ninjected"],
+        ["op-ok", "1\u2029injected"],
+      ] as const
+    ).entries()) {
+      const nonce = `ctrl-test-nonce-${idx}`;
+      const validSig = await createCanonicalHmacHeader({
+        domain: PRIVACY_HMAC_DOMAIN,
+        secret: PRIVACY_SECRET,
+        direction: "control-plane-to-worker",
+        method: "POST",
+        path: "/v1/privacy/tenants/tenant-1/erase",
+        timestampSec: tsSec,
+        nonce,
+        opKey,
+        executionEpoch,
+        bodyBytes,
+      });
       const res = await verifyCanonicalHmacHeader({
         domain: PRIVACY_HMAC_DOMAIN,
         secret: PRIVACY_SECRET,
@@ -264,11 +281,11 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
         method: "POST",
         path: "/v1/privacy/tenants/tenant-1/erase",
         timestampSec: tsSec,
-        nonce: "ctrl-test-nonce",
+        nonce,
         opKey,
         executionEpoch,
-        bodyBytes: new Uint8Array(),
-        signatureHex: "aa".repeat(32),
+        bodyBytes,
+        signatureHex: validSig,
         nowMs: clock.nowMs(),
         nonceStore,
       });
@@ -557,7 +574,7 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     expect(getRes.status).toBe(405);
     expect(await getRes.json()).toEqual({ reason: "method_not_allowed" });
 
-    // Chunked stream > 16 KiB -> 413 envelope_too_large
+    // Chunked stream > 16 KiB -> 413 payload_too_large
     const oversizeStream = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(new Uint8Array(10 * 1024));
@@ -999,27 +1016,72 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     expect((await runRepo.getRun("run-erased-1"))?.status).toBe("cancelled");
   });
 
-  test("CallbackInboxDO rejects invalid nonce scope with 400 and attributes durable_inbox_rpc_error surface per scope", async () => {
+  test("CallbackInboxDO rejects invalid nonce scope with HTTP 400 and attributes durable_inbox_rpc_error surface per scope", async () => {
     expect(isDurableNonceScope("privacy")).toBe(true);
     expect(isDurableNonceScope("bogus_scope")).toBe(false);
 
     const telemetry = new InMemoryTelemetrySink();
-    const { inbox } = createDurableInboxFixture(INTERNAL_SECRET, telemetry, "wrong-client-secret");
+    const { inbox, doInstance } = createDurableInboxFixture(INTERNAL_SECRET, telemetry, "wrong-client-secret");
     await expect(inbox.checkAndRecordNonce("privacy", "n-err-1", 1_765_000_000_000, 60_000)).rejects.toThrow(
       GuardRefusalError,
     );
     const rpcErr = telemetry.events.find((e) => e.event === "durable_inbox_rpc_error");
     expect(rpcErr?.surface).toBe("privacy_api");
 
+    // Exercise CallbackInboxDO.fetch() directly with valid HMAC + invalid scope -> HTTP 400 invalid_envelope_value
+    const badScopeBody = JSON.stringify({
+      op: "check_nonce",
+      scope: "invalid_scope",
+      nonce: "n-bad",
+      nowMs: 1_765_000_000_000,
+      ttlMs: 60_000,
+    });
+    const keyBytes = UTF8_ENCODER.encode(INTERNAL_SECRET);
+    const keyBuf = new Uint8Array(new ArrayBuffer(keyBytes.byteLength));
+    keyBuf.set(keyBytes);
+    const hmacKey = await crypto.subtle.importKey(
+      "raw",
+      keyBuf,
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const payload = UTF8_ENCODER.encode(`${CALLBACK_INBOX_HMAC_DOMAIN}\n${badScopeBody}`);
+    const payloadBuf = new Uint8Array(new ArrayBuffer(payload.byteLength));
+    payloadBuf.set(payload);
+    const sigBuf = new Uint8Array(await crypto.subtle.sign("HMAC", hmacKey, payloadBuf));
+    const sigHex = [...sigBuf].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const doRes = await doInstance.fetch(
+      new Request("https://do.internal/v1/inbox", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-soleur-inbox-signature": sigHex,
+        },
+        body: badScopeBody,
+      }),
+    );
+    expect(doRes.status).toBe(400);
+    expect(await doRes.json()).toEqual({ reason: "invalid_envelope_value" });
+
+    // Direct DoStorageCallbackInbox also fails closed with GuardRefusalError(invalid_envelope_value, 400)
     const directInbox = new DoStorageCallbackInbox(new MemStorage());
-    await expect(
-      directInbox.checkAndRecordNonce(
+    let caught: unknown = null;
+    try {
+      await directInbox.checkAndRecordNonce(
         "invalid_scope" as unknown as "privacy",
         "n-bad",
         1_765_000_000_000,
         60_000,
-      ),
-    ).rejects.toThrow(GuardRefusalError);
+      );
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(GuardRefusalError);
+    if (caught instanceof GuardRefusalError) {
+      expect(caught.reason).toBe("invalid_envelope_value");
+      expect(caught.statusCode).toBe(400);
+    }
   });
 
   test("TS <-> Terraform parity: tombstone prefix, 30-day TTL, and retention classes match apps/factory-orchestrator/infra/storage.tf", () => {
@@ -1027,11 +1089,14 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     const tfText = readFileSync(storageTfPath, "utf8");
     const expectedSeconds = ERASED_TENANT_TOMBSTONE_TTL_MS / 1000;
     expect(expectedSeconds).toBe(2_592_000);
-    expect(tfText).toContain('id      = "erased-tenants-30d"');
-    expect(tfText).toContain(`prefix = "${TOMBSTONE_PREFIX}"`);
-    expect(tfText).toContain(`max_age = ${expectedSeconds}`);
+    // Anchor prefix & max_age directly inside the erased-tenants-30d rule block so forensic-transcripts-30d cannot satisfy it
+    const escapedPrefix = TOMBSTONE_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const erasedRuleRe = new RegExp(
+      `\\{\\s*id\\s*=\\s*"erased-tenants-30d"[\\s\\S]*?prefix\\s*=\\s*"${escapedPrefix}"[\\s\\S]*?max_age\\s*=\\s*${expectedSeconds}\\b`,
+    );
+    expect(tfText).toMatch(erasedRuleRe);
     for (const cls of ALL_RETENTION_CLASSES) {
-      expect(tfText).toContain(`prefix = "v1/${cls}/"`);
+      expect(tfText).toMatch(new RegExp(`prefix\\s*=\\s*"v1/${cls}/"`));
     }
   });
 });
