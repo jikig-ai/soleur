@@ -424,12 +424,14 @@ describe("legal-doc consistency: source ↔ Eleventy mirror", () => {
     for (const doc of DOCS) {
       const source = loadSource(doc);
       const mirror = loadMirror(doc);
-      expect(source, `source ${doc} still links 404 betterstack.com/legal/dpa`).not.toMatch(
-        /betterstack\.com\/legal\/dpa/i,
-      );
-      expect(mirror, `mirror ${doc} still links 404 betterstack.com/legal/dpa`).not.toMatch(
-        /betterstack\.com\/legal\/dpa/i,
-      );
+      expect(
+        source.toLowerCase(),
+        `source ${doc} still links 404 betterstack.com/legal/dpa`,
+      ).not.toContain("betterstack.com/legal/dpa");
+      expect(
+        mirror.toLowerCase(),
+        `mirror ${doc} still links 404 betterstack.com/legal/dpa`,
+      ).not.toContain("betterstack.com/legal/dpa");
     }
     const LIVE_LINK = "[Better Stack DPA](https://betterstack.com/dpa)";
     for (const doc of ["privacy-policy", "data-protection-disclosure", "sub-processors"] as const) {

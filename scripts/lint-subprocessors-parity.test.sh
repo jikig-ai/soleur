@@ -55,7 +55,9 @@ mutate_file() {
 }
 
 write_clean_fixture() {
-  local dir="$1"
+  local base dir
+  base="$(basename "$1")"
+  dir="$TMP/$base"
   mkdir -p "$dir"
 
   cat > "$dir/compliance-posture.md" <<'EOF'
