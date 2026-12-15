@@ -1,16 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { dispatchOpencodeRoutineRun } from "@/server/opencode-routine-dispatch";
 import type { OpencodeDispatchRuntimeOptions } from "@/server/opencode-conversation-dispatch";
-import type { OpencodeAuthProvider } from "@/server/opencode-code-adapter";
 
 // #14188 Phase 4: routine twin of opencode-conversation-dispatch.test.ts.
-
-const byokProvider: OpencodeAuthProvider = {
-  mode: "byok",
-  acquire: vi.fn(async () => ({ accessToken: "synthetic-tok", expiresAt: Date.now() + 60_000, credentialSource: "byok" as const, providerId: "openai" })),
-  refresh: vi.fn(async () => ({ accessToken: "synthetic-tok", expiresAt: Date.now() + 60_000, credentialSource: "byok" as const, providerId: "openai" })),
-  logout: vi.fn(async () => undefined),
-};
 
 const baseRuntime = (over: Partial<OpencodeDispatchRuntimeOptions> = {}): OpencodeDispatchRuntimeOptions => ({
   userId: "user-1",
