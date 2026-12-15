@@ -16,11 +16,9 @@
  *   continuations, and `--oauth2-bearer`.
  */
 import { describe, expect, test } from "bun:test";
-import { existsSync } from "fs";
-import { dirname, resolve } from "path";
-import { parseComponent } from "./helpers";
-
-const PLUGIN_ROOT = resolve(import.meta.dir, "..");
+import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { PLUGIN_ROOT, parseComponent } from "./helpers";
 
 export interface AgentContractFailure {
   agent: string;
@@ -67,9 +65,17 @@ export function stripHtmlComments(markdown: string): string {
     const idx = placeholders.push(span) - 1;
     return `\u0000CODE${idx}\u0000`;
   });
-  const stripped = masked
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<!--[\s\S]*$/g, "");
+  let stripped = masked;
+  for (;;) {
+    const openIdx = stripped.indexOf("<!--");
+    if (openIdx === -1) break;
+    const closeIdx = stripped.indexOf("-->", openIdx + 4);
+    if (closeIdx === -1) {
+      stripped = stripped.slice(0, openIdx);
+      break;
+    }
+    stripped = stripped.slice(0, openIdx) + stripped.slice(closeIdx + 3);
+  }
   return stripped.replace(/\u0000CODE(\d+)\u0000/g, (_m, i) => placeholders[Number(i)] ?? "");
 }
 
@@ -80,7 +86,7 @@ export function stripHtmlComments(markdown: string): string {
 export function extractSection(markdown: string, headingPrefix: string): string {
   const lines = markdown.split("\n");
   const levelMatch = headingPrefix.match(/^(#{1,6})\s+/);
-  const targetLevel = levelMatch ? levelMatch[1].length : 2;
+  const targetLevel = levelMatch?.[1]?.length ?? 2;
   let inFence = false;
   let collecting = false;
   const collected: string[] = [];
@@ -93,13 +99,14 @@ export function extractSection(markdown: string, headingPrefix: string): string 
     }
     if (!inFence) {
       const heading = line.match(/^(#{1,6})\s+/);
-      if (heading) {
+      const headingLevel = heading?.[1]?.length;
+      if (headingLevel !== undefined) {
         if (!collecting && line.startsWith(headingPrefix)) {
           collecting = true;
           collected.push(line);
           continue;
         }
-        if (collecting && heading[1].length <= targetLevel) {
+        if (collecting && headingLevel <= targetLevel) {
           break;
         }
       }
@@ -152,7 +159,7 @@ function joinBackslashContinuations(text: string): string {
 }
 
 const ARGV_BEARER_CURL_RE =
-  /\bcurl\b[^\n]*(?:(?:-[A-Za-z]*H|--header)(?:\s*=\s*|\s*)\$?['"]?\s*Authorization\s*:\s*Bearer\b|--oauth2-bearer(?:\s*=\s*|\s+))/i;
+  /\bcurl\b[^\n]*(?:(?:-[A-Za-z0-9]*H|--header)(?:[ \t]*=)?[ \t]*(?:\$?['"][ \t]*)?Authorization[ \t]*:[ \t]*Bearer\b|--oauth2-bearer(?:[ \t]*=[ \t]*|[ \t]+))/i;
 
 const AGENT_RULES: Record<PqcTargetAgentPath, readonly AgentRule[]> = {
   "agents/engineering/infra/platform-strategist.md": [
@@ -539,12 +546,28 @@ describe("PQC engineering & infra agent contracts (#13774 / ADR-343)", () => {
     }
   });
 
-  test("stripHtmlComments strips closed and unterminated comments while preserving inline code spans", () => {
+  test("stripHtmlComments strips closed, nested/reconstituted, and unterminated comments while preserving inline code spans", () => {
     expect(stripHtmlComments("keep <!-- hidden --> end")).toBe("keep  end");
     expect(stripHtmlComments("keep <!-- unterminated tail")).toBe("keep ");
+    expect(stripHtmlComments("<!<!-- inner -->-- hidden --> keep")).toBe(" keep");
     expect(stripHtmlComments("marker `<!-- soleur-delegation v1 -->` stays")).toBe(
       "marker `<!-- soleur-delegation v1 -->` stays",
     );
+  });
+
+  test("mutation (section scoping): relocating a valid CTO Rule interface bullet into Sharp Edges fails rule-interface-pqc-rulings", () => {
+    const mutated = loadLiveAgentBodies();
+    const ctoBody = mutated.get("agents/engineering/cto.md") ?? "";
+    const ruleMatch = ctoBody.match(/- \*\*PQC compatibility rulings\.\*\*[^\n]*/);
+    expect(ruleMatch).not.toBeNull();
+    const relocated = ctoBody
+      .replace(ruleMatch?.[0] ?? "", "")
+      .replace("### 3. Sharp Edges\n", `### 3. Sharp Edges\n\n${ruleMatch?.[0] ?? ""}\n`);
+    mutated.set("agents/engineering/cto.md", relocated);
+    const { failures } = evaluatePqcAgentContracts(mutated);
+    expect(failures.map((f) => [f.agent, f.rule])).toEqual([
+      ["agents/engineering/cto.md", "rule-interface-pqc-rulings"],
+    ]);
   });
 
   test("mutation (population floor): shrinking agent map below 5 fails population-floor + missing agent", () => {
