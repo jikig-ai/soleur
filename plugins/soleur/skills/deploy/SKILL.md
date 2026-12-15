@@ -21,7 +21,7 @@ Deploy a containerized application to a remote server via Docker and SSH.
 |----------|----------|-------------|---------|
 | `DEPLOY_HOST` | Yes | SSH target (user@host) | `root@203.0.113.10` |
 | `DEPLOY_IMAGE` | Yes | GHCR image path | `ghcr.io/org/app` |
-| `DEPLOY_HEALTH_URL` | No | Health check endpoint | `http://203.0.113.10:3000/health` |
+| `DEPLOY_HEALTH_URL` | No | Health check endpoint | `https://app.example.com/health` |
 | `DEPLOY_CONTAINER` | No | Container name (default: image basename) | `myapp` |
 | `DEPLOY_DOCKERFILE` | No | Dockerfile path (default: `./Dockerfile`) | `./docker/Dockerfile.prod` |
 

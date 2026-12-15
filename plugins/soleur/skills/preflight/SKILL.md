@@ -1436,44 +1436,41 @@ breaks the numeric test).
 
 ### Check 12: Encryption Posture
 
-Enforces the encryption-posture ledger's maintenance contract (ADR-140): every persistent
-store and cross-component connection Soleur operates must carry a ledger row whose cited
-evidence resolves to real code, and any accepted plaintext/unverified-TLS exception must carry
-an open, unexpired tracking issue. Consumes the deterministic analyzer
-`lint-encryption-posture.py` (repo-root `scripts/`) — this check does NOT reimplement its PASS/FAIL logic in
-prose; it shells out and relays the exit code.
+Enforces encryption and hybrid-PQC posture (ADR-140 & ADR-343). In Soleur's monorepo, delegates to the blocking repo-local `lint-encryption-posture.py` (repo-root `scripts/`). In external Soleur user repositories (where that script does not exist), delegates to the portable advisory-first validator [pqc-posture-check.py](./scripts/pqc-posture-check.py) — never re-deriving PASS/FAIL/ADVISORY logic in prose.
 
 **Step 12.1 — diff-scope (fast-path SKIP).** SKIP unless the cached path-set
-(`"$PREFLIGHT_TMP/preflight-diff-files.txt"`) matches a store-class or connection-class surface:
+(`"$PREFLIGHT_TMP/preflight-diff-files.txt"`) matches a store-class, connection-class, or app-layer crypto/TLS/SSH surface:
 
 ```bash
 DIFF="$PREFLIGHT_TMP/preflight-diff-files.txt"
 # Fail-safe: never SKIP on a missing/empty cache — recompute inline, then run if still empty.
 if [[ ! -s "$DIFF" ]]; then if bash "${CLAUDE_PLUGIN_ROOT}/scripts/changed-paths.sh" origin/main...HEAD > "$DIFF.new" 2>/dev/null; then mv -f "$DIFF.new" "$DIFF"; else rm -f "$DIFF.new" "$DIFF"; fi; fi
 if [[ -s "$DIFF" ]]; then
-  grep -qE '\.tf$|supabase/migrations/.*\.sql$|cloud-init.*\.ya?ml$|docker-compose.*\.ya?ml$' "$DIFF"; rc=$?
-  if [[ $rc -eq 1 ]]; then echo "SKIP — no store-class or connection-class surface (*.tf / migration / cloud-init / docker-compose) in diff"; exit 0; fi   # rc 1 = no match => SKIP; rc 2 (grep error) => run
+  grep -qE '\.tf$|supabase/migrations/.*\.sql$|cloud-init.*\.ya?ml$|docker-compose.*\.ya?ml$|(^|/)[^/]*(tls|ssl|crypto|cipher|byok|ssh|kex|keyward|stunnel)[^/]*\.(ts|tsx|js|mjs|cjs|py|rb|go|sh|conf|cfg|ya?ml|json)$|(^|/)sshd?_config$|scripts/encryption-posture-ledger\.json$' "$DIFF"; rc=$?
+  if [[ $rc -eq 1 ]]; then echo "SKIP — no store-class, connection-class, or crypto/TLS/SSH surface in diff"; exit 0; fi   # rc 1 = no match => SKIP; rc 2 (grep error) => run
 fi
 ```
 
 This mirrors "I do not apply", never "I cannot prove it" (`2026-04-27-preflight-security-gates-skip-vs-fail-defaults.md`) — an empty/missing diff cache falls through to run, it never SKIPs by default.
 
-**Step 12.2 — run the Layer A sweep:**
+**Step 12.2 — run the appropriate posture check:**
 
 ```bash
-python3 scripts/lint-encryption-posture.py --repo-sweep > "$PREFLIGHT_TMP/encryption-posture.txt" 2>&1; rc=$?
+if [[ -f scripts/lint-encryption-posture.py ]]; then
+  python3 scripts/lint-encryption-posture.py --repo-sweep > "$PREFLIGHT_TMP/encryption-posture.txt" 2>&1; rc=$?
+else
+  FILES_ARG=()
+  [[ -s "$DIFF" ]] && FILES_ARG=(--files-from "$DIFF")
+  python3 "${CLAUDE_PLUGIN_ROOT}/skills/preflight/scripts/pqc-posture-check.py" --repo-root . "${FILES_ARG[@]}" > "$PREFLIGHT_TMP/encryption-posture.txt" 2>&1; rc=$?
+fi
 ```
 
 **Result:**
 
-- **PASS** — `rc == 0`. Every store/connection in the repo has a ledger row whose cited evidence
-  resolves to real code, and every accepted exception carries an open, unexpired tracking issue.
-- **FAIL** — `rc != 0`: relay the script's own output (`cat "$PREFLIGHT_TMP/encryption-posture.txt"`)
-  verbatim — the classes it can report include an unledgered store, an unresolvable citation, an
-  expired or untracked exception, or a store/connection disclosed as encrypted while its ledger row
-  says otherwise. Do not re-derive the verdict from this SKILL.md — the script is the single source
-  of truth for the pass/fail decision.
-- **SKIP** — the cached path-set contains zero `.tf` / store-class / connection-class paths.
+- **PASS** — `rc == 0` (and in portable mode, output reports `verdict=PASS`). Every checked store, connection, and crypto/TLS/SSH surface passes.
+- **ADVISORY** — portable user-repo mode `rc == 0` with `verdict=ADVISORY` (`high > 0` or `medium > 0`). Non-blocking by default (ADR-343 §4 — never blocks user repos on vendor-blocked PQC dependencies); relay `"$PREFLIGHT_TMP/encryption-posture.txt"` verbatim with recommended hybrid PQC remediations.
+- **FAIL** — `rc != 0`: relay `"$PREFLIGHT_TMP/encryption-posture.txt"` verbatim (Soleur Layer A sweep violation, portable `--strict` failure, or exit `2` operational error). Do not re-derive the verdict from this SKILL.md — the executed script is the single source of truth.
+- **SKIP** — the cached path-set contains zero store-class, connection-class, or crypto/TLS/SSH paths.
 
 ### Check 13: Founder-Stated Check
 

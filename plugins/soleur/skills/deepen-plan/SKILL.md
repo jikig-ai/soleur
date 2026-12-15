@@ -535,40 +535,23 @@ echo 'SOLEUR_RULE_APPLIED rule=wg-ui-feature-requires-pen-wireframe note=UI feat
 
 ### 4.10. Encryption Posture Halt (Conditional)
 
-Symmetric to Phase 4.7 above; this gate is what makes plan Phase 2.11 load-bearing. Fires only when the plan introduces a persistent data store or a new cross-component/network connection.
+Enforces plan Phase 2.11 (ADR-140 & ADR-343 hybrid PQC-by-default). Full rubric & reject list: [pqc-posture-defaults.md](../plan/references/pqc-posture-defaults.md).
 
-**Step 1 — Trigger.** Fires when the plan's `## Files to Edit` / `## Files to Create` match one of `\.tf$`, `supabase/migrations/.*\.sql$`, `cloud-init.*\.ya?ml$`, `docker-compose.*\.ya?ml$`, OR the plan prose names a store class (volume, database, bucket, queue, cache, backup target, log sink) or a new cross-component connection. No match → skip silently.
+**Step 1 — Trigger.** Fires when `## Files to Edit` / `## Files to Create` match `\.tf$|supabase/migrations/.*\.sql$|cloud-init.*\.ya?ml$|docker-compose.*\.ya?ml$|(^|/)[^/]*(tls|ssl|crypto|cipher|byok|ssh|kex|keyward|stunnel)[^/]*\.(ts|tsx|js|mjs|cjs|py|rb|go|sh|conf|cfg|ya?ml|json)$|(^|/)sshd?_config$|scripts/encryption-posture-ledger\.json$`, OR prose names a store class, cross-component connection, or crypto/TLS/SSH change. No match → skip silently.
 
-**Step 2 — Locate the section.** Grep the target plan file:
+**Step 2 — Locate the section.** Run `grep -q '^## Encryption Posture' <plan-file>`. If absent, HALT:
 
-```bash
-grep -q '^## Encryption Posture' <plan-file>
-```
+> Error: Plan introduces a persistent store, connection, or crypto/TLS/SSH surface but is missing `## Encryption Posture` (see `plan-issue-templates.md` and [pqc-posture-defaults.md](../plan/references/pqc-posture-defaults.md)).
 
-If absent, HALT with:
+**Step 3 — Validate fields & PQC defaults.** Extract `^## Encryption Posture` through the next `^## ` and reject per [pqc-posture-defaults.md](../plan/references/pqc-posture-defaults.md) §5: missing/empty/placeholder required fields, boilerplate ban-list (`provider handles`, `encrypted by default` without attestation, `supports TLS`), empty/`none`/`n/a` `does_not_defend`, malformed `exception`/`pqc_exception` or `pqc_exception` on `vendor-blocked`, classical-only KEX / TLS 1.2 cap without exception, dropped classical fallback without closed-loop ADR, unnecessary AES-256/SHA-256 churn, or unmeasured public PQC claims (must stay `disclosed_as: "not-publicly-claimed"`). On reject, HALT naming the field and failure mode (e.g., `"Phase 4.10 reject: at_rest[0].does_not_defend is empty"`).
 
-> Error: Plan introduces a persistent store or cross-component connection but is missing `## Encryption Posture` section.
-> See `plan-issue-templates.md` for the schema.
-> Every new store or connection must declare a design-time encryption posture before deepen-plan proceeds.
-
-**Step 3 — Validate field values.** Extract the section body (between `^## Encryption Posture` and the next `^## ` heading). For each `at_rest` entry (`mechanism`, `evidence`, `defends_against`, `does_not_defend`, `disclosed_as`, `live_verification`) and each `in_transit` entry (`tls`, `cert_verification`, `does_not_defend`, `disclosed_as`), reject if ANY of: <!-- markdownlint-disable-line MD038 -->
-
-- **Field key absent or empty** — the field is required by the schema (`encryption-posture-ledger.schema.json`, repo-root `scripts/`) and either has no key or matches `^\s*<field>:\s*(TODO|TBD|N/A|placeholder)\s*$`.
-- **`mechanism` (or `at_rest` prose) matches the boilerplate ban-list** — case-insensitive: `provider handles`, `handled by the provider`, `encrypted by default` with no named attestation, `supports TLS`. These describe the absence of a posture, not a posture.
-- **`does_not_defend` is empty, `none`, or `n/a`.** The field is mandatory — a reviewer judges the semantic content, not a regex; do NOT reject on wording similarity to `defends_against` (a verbatim-restatement check was considered and deleted — a vacuous grep for a semantic property).
-- **An `exception` block is present but missing `tracking_issue` or `expires_on`.** An `exception` is required whenever `mechanism` is `plaintext-exception` or `cert_verification` is `off`; its absence in that case is itself a reject (folds into the field-key-absent case above).
-
-On rejection, HALT with a message naming the specific field and its failure mode (e.g., `"Phase 4.10 reject: at_rest[0].does_not_defend is empty"`).
-
-**Step 4 — Emit telemetry.** When the halt fires (Step 2 OR Step 3), emit:
+**Step 4 — Emit telemetry.** When Step 2 OR Step 3 halts, emit:
 
 ```bash
 echo 'SOLEUR_RULE_APPLIED rule=encryption-posture-design-time-default note=Every new store/connection MUST declare a verified encryption posture at plan time'
 ```
 
-**Step 5 — Pass-through.** If the section is present, all required fields exist with non-boilerplate values, `does_not_defend` is non-empty, and every `exception` block carries both `tracking_issue` and `expires_on`, deepen-plan proceeds normally. No telemetry on pass.
-
-**Why:** ADR-140 and `knowledge-base/project/plans/archive/20261013-041741-2026-07-23-feat-encryption-posture-design-time-default-plan.md` (Plan Review Revisions R1-R11). A declaration-only gate without Layer A (`lint-encryption-posture.py`, repo-root `scripts/`, resolving every citation against real code) and Layer B (live provider/host reconciliation) reproduces #6588 exactly — legal docs declared LUKS while the volume was plaintext ext4. This deepen-plan halt is the design-time half; it stops an underspecified or boilerplate posture from ever reaching `soleur:work`.
+**Step 5 — Pass-through.** Valid section passing Step 3 → proceed silently. **Why:** ADR-140 & ADR-343 — stops boilerplate postures, dropped classical fallback, and unmeasured PQC claims before `soleur:work`.
 
 ### 4.11. Guard Contract Halt (Conditional)
 

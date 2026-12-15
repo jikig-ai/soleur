@@ -10,10 +10,11 @@ check "minimal: scan wrote facts" test -s "$SCRATCH/m.tsv"
 check "minimal: CI-01 is a gap" test "$(fact "$SCRATCH/m.tsv" CI-01)" = gap
 check "minimal: CI-02 (no tests) is a gap" test "$(fact "$SCRATCH/m.tsv" CI-02)" = gap
 check "minimal: SEC-03 (no lockfile) is a gap" test "$(fact "$SCRATCH/m.tsv" SEC-03)" = gap
+check "minimal: SEC-05 (no TLS 1.3 or crypto inventory) is a gap" test "$(fact "$SCRATCH/m.tsv" SEC-05)" = gap
 check "minimal: SEC-01 is ok" test "$(fact "$SCRATCH/m.tsv" SEC-01)" = ok
 
 H=$(fx_healthy healthy); scan_to "$H" "$SCRATCH/h.tsv"
-for id in CI-01 CI-02 CI-03 SEC-01 SEC-02 SEC-03 SEC-04 DEBT-02 DEBT-03 DEBT-04 DEBT-05 REL-01 REL-02 REL-03 REL-04; do
+for id in CI-01 CI-02 CI-03 SEC-01 SEC-02 SEC-03 SEC-04 SEC-05 DEBT-02 DEBT-03 DEBT-04 DEBT-05 REL-01 REL-02 REL-03 REL-04; do
   check "healthy: $id is ok" test "$(fact "$SCRATCH/h.tsv" "$id")" = ok
 done
 check "healthy: CI-04 (no deploy/rollback path) is a gap" test "$(fact "$SCRATCH/h.tsv" CI-04)" = gap
@@ -114,4 +115,6 @@ for ci in 'pnpm test' 'yarn test' 'pytest' 'bun test'; do
   X=$(fx_minimal "ci-${ci// /-}"); put "$X/.github/workflows/ci.yml" 'jobs:' '  t:' '    steps:' "      - run: $ci"; commit_all "$X"; scan_to "$X" "$SCRATCH/ci.tsv"
   check "CI-03: '$ci' counts as running the test command" test "$(fact "$SCRATCH/ci.tsv" CI-03)" = ok
 done
-finish 76
+PQC_FX=$(fx_minimal pqc-posture); put "$PQC_FX/src/tls.ts" 'export const kex = "X25519MLKEM768";'; commit_all "$PQC_FX"; scan_to "$PQC_FX" "$SCRATCH/pqc.tsv"
+check "SEC-05: X25519MLKEM768 in tracked config clears SEC-05" test "$(fact "$SCRATCH/pqc.tsv" SEC-05)" = ok
+finish 79
