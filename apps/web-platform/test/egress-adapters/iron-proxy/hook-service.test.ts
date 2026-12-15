@@ -1,0 +1,214 @@
+// #11637 PR-3b2 (CTO 2026-12-11 Q1, Q3, Q7): the hook's two gRPC methods. The reply guard lets only CONTINUE or REJECT be
+// encoded (iron-proxy's grpc.go reads any other action, an absent one included, as CONTINUE: measured, an empty reply forwards
+// with the credential); TransformResponse is a constant CONTINUE; a CONNECT goes to the CONNECT gate, never the core; before
+// the handshake and once dead, everything is refused. The encoder rows run through the vendored proto.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import * as protoLoader from "@grpc/proto-loader";
+import { describe, expect, it } from "vitest";
+
+import { internalReply, VEND_BODY_CAP_BYTES } from "@/server/credential-broker/intercept";
+import type { BrokerVerdict } from "@/server/credential-broker/intercept-contract";
+import { createHookService, guardRequestReply, guardResponseReply, TRANSFORM_RESPONSE_CONTINUE, type HookServiceState } from "@/server/egress-adapters/iron-proxy/hook-service";
+import { HOOK_GRPC_MAX_RECEIVE_BYTES, loadTransformService, TRANSFORM_PROTO_OPTIONS } from "@/server/egress-adapters/iron-proxy/proto";
+import { TransformAction, type TransformRequestRequest, type TransformRequestResponse } from "@/server/egress-adapters/iron-proxy/types";
+import { routerCredentialVerifier } from "@/server/egress-chain/protocol";
+
+const PROTO_PATH = join(__dirname, "../../../server/egress-adapters/iron-proxy/transform.proto");
+const SERVICE = loadTransformService(readFileSync(PROTO_PATH, "utf8"));
+const ROUTER = "Basic cm91dGVyOnN5bnRoZXNpemVk";
+
+const inner = (): TransformRequestRequest => ({
+  context: { sni: "api.github.com", tunnel: { target: "api.github.com:443" } },
+  request: { method: "POST", url: "/repos/acme/widgets/pulls", host: "api.github.com", headers: { "User-Agent": { values: ["gh"] } }, body: new Uint8Array([0x7b, 0x7d]) },
+});
+const connect = (auth = ROUTER): TransformRequestRequest => ({
+  context: { sni: "api.github.com", tunnel: null },
+  request: { method: "CONNECT", url: "//api.github.com:443", host: "api.github.com:443", headers: { "Proxy-Authorization": { values: [auth] } }, body: new Uint8Array(0) },
+});
+const INTERNAL_INNER = internalReply({ host: "api.github.com", method: "POST", requestTarget: "/repos/acme/widgets/pulls" });
+const isInternalReject = (res: TransformRequestResponse, reply = INTERNAL_INNER) =>
+  res.action === TransformAction.TRANSFORM_ACTION_REJECT && Buffer.from(res.response?.body ?? []).toString("utf8") === reply.body && res.response?.status_code === reply.status;
+
+function service(over: Partial<HookServiceState> = {}, decide: () => Promise<BrokerVerdict> = async () => ({ outcome: "inject", class: "read", approvalId: null, stripHeaders: [] })) {
+  const faults: string[] = [];
+  const calls = { decide: 0 };
+  const state: HookServiceState = {
+    interceptor: {
+      decide: () => {
+        calls.decide++;
+        return decide();
+      },
+    },
+    routerVerifier: Buffer.from(routerCredentialVerifier(ROUTER), "hex"),
+    dead: false,
+    ...over,
+  };
+  return { svc: createHookService(() => state, (op) => faults.push(op)), faults, calls, state };
+}
+
+/** What iron-proxy receives: the reply encoded by the hook's proto and decoded by the injector's. */
+const onWire = (res: TransformRequestResponse) => SERVICE.TransformRequest.responseDeserialize(SERVICE.TransformRequest.responseSerialize(res));
+
+describe("Q1: the reply guard (only CONTINUE or REJECT is ever encoded)", () => {
+  it.each([
+    ["UNSPECIFIED (0)", { action: 0 }],
+    ["an unknown action (7)", { action: 7 }],
+    ["an absent action (proto3 encodes it as 0)", {}],
+    ["null", null],
+  ])("%s -> REJECT internal and fault{op: reply-guard}, through the encoder", (_n, res) => {
+    const faults: string[] = [];
+    const guarded = guardRequestReply(res as TransformRequestResponse, inner(), (op) => faults.push(op));
+    const wire = onWire(guarded);
+    expect(wire.action).toBe(TransformAction.TRANSFORM_ACTION_REJECT);
+    expect(isInternalReject(wire)).toBe(true);
+    expect(faults).toEqual(["reply-guard"]);
+  });
+
+  it("the encoder really would carry 0 and 7 unguarded (the rows above are not vacuous)", () => {
+    expect(onWire({ action: 7 } as unknown as TransformRequestResponse).action).toBe(7);
+    expect(onWire({} as TransformRequestResponse).action).toBe(TransformAction.TRANSFORM_ACTION_UNSPECIFIED);
+  });
+
+  it("must-PASS: CONTINUE and REJECT pass unchanged, with no fault", () => {
+    const faults: string[] = [];
+    const cont = { action: TransformAction.TRANSFORM_ACTION_CONTINUE } as TransformRequestResponse;
+    const rej = { action: TransformAction.TRANSFORM_ACTION_REJECT, response: { status_code: 403 } } as TransformRequestResponse;
+    expect(guardRequestReply(cont, inner(), (op) => faults.push(op))).toBe(cont);
+    expect(guardRequestReply(rej, inner(), (op) => faults.push(op))).toBe(rej);
+    expect(faults).toEqual([]);
+  });
+
+  it("the response leg: anything but CONTINUE or REJECT becomes REJECT", () => {
+    const faults: string[] = [];
+    expect(guardResponseReply({ action: 0 } as never, (op) => faults.push(op)).action).toBe(TransformAction.TRANSFORM_ACTION_REJECT);
+    expect(guardResponseReply(null, (op) => faults.push(op)).action).toBe(TransformAction.TRANSFORM_ACTION_REJECT);
+    expect(faults).toEqual(["reply-guard", "reply-guard"]);
+  });
+
+  it("the service's request path goes through the guard: a decide() that yields a CONTINUE-less inject still encodes 1 or 2", async () => {
+    const { svc } = service({}, async () => ({ outcome: "nope" }) as unknown as BrokerVerdict);
+    const res = await svc.transformRequest(inner());
+    expect([TransformAction.TRANSFORM_ACTION_CONTINUE, TransformAction.TRANSFORM_ACTION_REJECT]).toContain(onWire(res).action);
+  });
+});
+
+describe("Q7: TransformResponse is a constant CONTINUE", () => {
+  it("CONTINUE, no modified_response, frozen, no channel request and no decide()", () => {
+    const { svc, faults, calls } = service();
+    const res = svc.transformResponse();
+    expect(res).toEqual({ action: TransformAction.TRANSFORM_ACTION_CONTINUE });
+    expect(res).not.toHaveProperty("modified_response");
+    expect(Object.isFrozen(TRANSFORM_RESPONSE_CONTINUE)).toBe(true);
+    expect(calls.decide).toBe(0);
+    expect(faults).toEqual([]);
+    const wire = SERVICE.TransformResponse.responseDeserialize(SERVICE.TransformResponse.responseSerialize(res));
+    expect(wire.action).toBe(TransformAction.TRANSFORM_ACTION_CONTINUE);
+    expect(wire.modified_response).toBeNull();
+  });
+});
+
+describe("Q3: a CONNECT goes to the gate, never the core", () => {
+  it("the router credential -> CONTINUE, with no decide() call", async () => {
+    const { svc, calls, faults } = service();
+    expect((await svc.transformRequest(connect())).action).toBe(TransformAction.TRANSFORM_ACTION_CONTINUE);
+    expect(calls.decide).toBe(0);
+    expect(faults).toEqual([]);
+  });
+  it("any other credential -> REJECT internal and fault{op: connect-refused}, with no decide() call", async () => {
+    const { svc, calls, faults } = service();
+    const res = await svc.transformRequest(connect("Basic dXBzdHJlYW06eA=="));
+    expect(res.action).toBe(TransformAction.TRANSFORM_ACTION_REJECT);
+    expect(res.response?.status_code).toBe(403);
+    expect(calls.decide).toBe(0);
+    expect(faults).toEqual(["connect-refused"]);
+  });
+  it("before the handshake (no verifier, no interceptor) every CONNECT and every request is refused", async () => {
+    const { svc } = service({ interceptor: null, routerVerifier: null });
+    expect((await svc.transformRequest(connect())).action).toBe(TransformAction.TRANSFORM_ACTION_REJECT);
+    expect(isInternalReject(await svc.transformRequest(inner()))).toBe(true);
+  });
+});
+
+describe("dead: once the injector is gone or the channel failed, everything is refused", () => {
+  it("a valid CONNECT and an inner request are both refused, with no decide()", async () => {
+    const { svc, calls } = service({ dead: true });
+    expect((await svc.transformRequest(connect())).action).toBe(TransformAction.TRANSFORM_ACTION_REJECT);
+    expect(isInternalReject(await svc.transformRequest(inner()))).toBe(true);
+    expect(calls.decide).toBe(0);
+  });
+  it("a state() that throws is a refusal with fault{op: handler-catch}", async () => {
+    const faults: string[] = [];
+    const svc = createHookService(() => {
+      throw new Error("x");
+    }, (op) => faults.push(op));
+    expect(isInternalReject(await svc.transformRequest(inner()))).toBe(true);
+    expect(faults).toEqual(["handler-catch"]);
+  });
+  it("the inner request reaches the handler with the fault sink (F103)", async () => {
+    const { svc, faults } = service({}, () => Promise.reject(new Error("boom")));
+    expect(isInternalReject(await svc.transformRequest(inner()))).toBe(true);
+    expect(faults).toEqual(["handler-catch"]);
+  });
+});
+
+describe("the embedded proto (proto.ts)", () => {
+  it("loads from text with the same decode as loadSync from the file (the harness's options)", () => {
+    const fromFile = (protoLoader.loadSync(PROTO_PATH, { ...TRANSFORM_PROTO_OPTIONS })["transform.v1.TransformService"] as protoLoader.ServiceDefinition).TransformRequest;
+    const msg = inner();
+    const a = SERVICE.TransformRequest.requestSerialize(msg);
+    const b = fromFile.requestSerialize(msg);
+    expect(Buffer.compare(a, b)).toBe(0);
+    expect(SERVICE.TransformRequest.requestDeserialize(a)).toEqual(fromFile.requestDeserialize(b));
+    expect(SERVICE.TransformRequest.path).toBe("/transform.v1.TransformService/TransformRequest");
+    expect(SERVICE.TransformResponse.path).toBe("/transform.v1.TransformService/TransformResponse");
+  });
+  it("F71: the hook's receive limit is set explicitly and holds a cap + 1 body with headroom, above grpc-js's 4 MiB default", () => {
+    expect(HOOK_GRPC_MAX_RECEIVE_BYTES).toBeGreaterThan(VEND_BODY_CAP_BYTES + 1 + 64 * 1024);
+    expect(HOOK_GRPC_MAX_RECEIVE_BYTES).toBeGreaterThan(4 * 1024 * 1024);
+    const main = readFileSync(join(__dirname, "../../../server/egress-adapters/iron-proxy/main.ts"), "utf8");
+    expect(main).toMatch(/"grpc\.max_receive_message_length":\s*HOOK_GRPC_MAX_RECEIVE_BYTES/);
+  });
+});
+
+describe("main.ts source guarantees (R10, R20, Q6, Guard 5 row 4b)", () => {
+  const main = readFileSync(join(__dirname, "../../../server/egress-adapters/iron-proxy/main.ts"), "utf8");
+  const code = main.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  it("spawns the injector by the absolute constant /app/bin/egress-injector only", () => {
+    expect(code).toMatch(/const EGRESS_INJECTOR_PATH = "\/app\/bin\/egress-injector";/);
+    const spawns = [...code.matchAll(/\bspawn\(([^,]+),/g)].map((m) => m[1].trim());
+    expect(spawns).toEqual(["EGRESS_INJECTOR_PATH"]);
+    expect(code).not.toMatch(/spawn\(\s*["'`]egress-injector|execFile|exec\(/);
+  });
+  it("gives the injector a fixed environment with no proxy variable (Q6) and reads no environment itself", () => {
+    expect(code).toMatch(/env:\s*\{\s*\.\.\.INJECTOR_ENV\s*\}/);
+    expect(code).not.toMatch(/process\s*\.\s*env|process\s*\[\s*["'`]env/);
+    expect(code).not.toMatch(/\b(?:HTTPS?|ALL|NO)_PROXY\b/i);
+  });
+  it("is a process-group leader killer with a ppid watchdog against the start value (R10, R21) and an uncaught fault (R16)", () => {
+    expect(code).toMatch(/const startPpid = process\.ppid;/);
+    expect(code).toMatch(/process\.ppid !== startPpid/);
+    expect(code).toMatch(/process\.kill\(-process\.pid, "SIGKILL"\)/);
+    expect(code).toMatch(/process\.on\("uncaughtException"[\s\S]*?faultSync\("uncaught"\)/);
+    expect(code).toMatch(/process\.on\("unhandledRejection"[\s\S]*?faultSync\("uncaught"\)/);
+  });
+  it("registers TransformResponse as the service's constant answer and routes TransformRequest through the service", () => {
+    expect(code).toMatch(/TransformResponse:[\s\S]*?service\.transformResponse\(\)/);
+    expect(code).toMatch(/TransformRequest:[\s\S]*?service\.transformRequest\(call\.request\)/);
+  });
+  // A3 / review O-N4: the injector's exit code and signal reach the fault frame. The constant injector path cannot be pointed
+  // at a test binary, so the relay is pinned in source; channel-client.test pins the closed-set filter `fault()` applies.
+  it("relays the injector's exit code and signal into the injector-exit fault (A3)", () => {
+    expect(code).toMatch(/child\.on\(\s*"exit",\s*\(\s*code\b[^,)]*,\s*signal\b[^)]*\)\s*=>\s*markInjectorGone\(\s*"injector-exit",\s*\{\s*code,\s*signal\s*\}\s*\)\s*\)/);
+    expect(code).toMatch(/const markInjectorGone = \(op: HookFaultOp, exit\?: InjectorExit\)[\s\S]*?channel\.fault\(op, exit\);/);
+  });
+  it("the injector is spawned only after the handshake and the server bind (refuse-all before the verifier)", () => {
+    const iHandshake = code.indexOf("await channel.handshake");
+    const iBind = code.indexOf("server.bindAsync(");
+    const iSpawn = code.indexOf("spawn(EGRESS_INJECTOR_PATH");
+    expect(iHandshake).toBeGreaterThan(-1);
+    expect(iHandshake).toBeLessThan(iBind);
+    expect(iBind).toBeLessThan(iSpawn);
+  });
+});

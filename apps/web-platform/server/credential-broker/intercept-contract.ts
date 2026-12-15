@@ -82,8 +82,11 @@ export type BrokerReply =
   | { status: number; contentType: "text/plain" | "application/json"; body: string }
   | { status: number; contentType: "application/x-git-receive-pack-result" | "application/x-git-upload-pack-result"; body: Uint8Array };
 
-/** A refusal's reason: any vend reason but the two that mean "an approval is (or will be) waiting" (F92). */
-export type BrokerDenyReason = Exclude<VendReason, "pending" | "no-approval">;
+/**
+ * A refusal's reason: any vend reason but the two that mean "an approval is (or will be) waiting" (F92), and `chain-dead`,
+ * which the core never decides (#11637 PR-3b2: the forwarder's latched route answers it, outside the core).
+ */
+export type BrokerDenyReason = Exclude<VendReason, "pending" | "no-approval" | "chain-dead">;
 
 export type BrokerVerdict =
   | { outcome: "passthrough" }

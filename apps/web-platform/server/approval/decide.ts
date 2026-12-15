@@ -14,6 +14,9 @@
 
 import { APPROVAL_SHA256_HEX_RE } from "@/lib/approval-wire";
 import { ApprovalServiceError, parseApprovalRow, type ApprovalRow, type ApprovalRpcClient } from "./service";
+import { CREDENTIAL_VEND_TOOL } from "./tools";
+// Types only (CTO Phase 8 fork B): the flag reader stays out of this module's runtime imports.
+import type { DecideTarget, VendGate } from "./vend-gate";
 
 export const APPROVAL_DECISIONS = ["approve", "deny"] as const;
 export type ApprovalDecision = (typeof APPROVAL_DECISIONS)[number];
@@ -48,6 +51,31 @@ export class ApprovalVendUnshownError extends ApprovalServiceError {
   }
 }
 
+/**
+ * #11637 PR-3b2 (AC-B16; CTO G10, R8): a credential vend approve was refused BEFORE the RPC because the credential broker
+ * is off for the row's workspace, or its flag could not be read (`readFailed`, reported by the caller as
+ * `vendFlagReadFailed`). Nothing was recorded and the row is still pending. The server's answer is the wire-only outcome
+ * `broker_off` (HTTP 403, or a pending `approval_status` frame); like `stale` it is never an RPC outcome, and unlike `stale`
+ * it is not in DECIDE_OUTCOMES (wire-parity test).
+ */
+export class ApprovalBrokerOffError extends ApprovalServiceError {
+  readonly readFailed: boolean;
+  constructor(readFailed: boolean) {
+    super("decide_approval", "broker_off");
+    this.name = "ApprovalBrokerOffError";
+    this.readFailed = readFailed;
+  }
+}
+
+/**
+ * The decide gate (REQUIRED, so a call site cannot skip it): the caller's user-context RLS pre-read of the row
+ * (`readDecideTarget` over the RAW user client, never the narrowed RPC client) and the broker flag (`resolveVendGate`).
+ */
+export interface DecideGate {
+  readTarget: (id: string) => Promise<DecideTarget | null>;
+  vendGate: VendGate;
+}
+
 export interface DecideResult {
   outcome: DecideOutcome;
   approval: ApprovalRow;
@@ -61,6 +89,7 @@ export async function decideApproval(
     /** The `action_sha256` of the credential vend row the approver was shown (echoed by the card, never recomputed). */
     shownActionSha256?: string | null;
   },
+  gate: DecideGate,
 ): Promise<DecideResult> {
   // Validate before the database: "Approve all", free text and case variants cannot be expressed.
   if (!(APPROVAL_DECISIONS as readonly string[]).includes(p.decision)) {
@@ -68,6 +97,29 @@ export async function decideApproval(
   }
   const shown = p.shownActionSha256 ?? null;
   if (shown !== null && !APPROVAL_SHA256_HEX_RE.test(shown)) throw new ApprovalServiceError("decide_approval", "bad_shown_hash");
+  // AC-B16 (CTO Phase 8 fork B): the broker gate runs on an approve that carries a shown hash, and only there. Mig 198 makes a
+  // shown hash necessary for any approve that can record a vend approval (AP409 otherwise), so a tool-call approve (no
+  // hash), a deny and a revoke make no pre-read and no flag read and stay byte-identical. If decide_approval ever stops
+  // raising AP409 for a hashless vend approve, widen this to every approve.
+  if (p.decision === "approve" && shown !== null) {
+    let target: DecideTarget | null;
+    try {
+      target = await gate.readTarget(p.id);
+    } catch {
+      throw new ApprovalServiceError("decide_approval", "pre_read_failed");
+    }
+    // No visible row: the RPC answers as it does today (42501 -> 404, no existence oracle).
+    if (target !== null && target.toolName === CREDENTIAL_VEND_TOOL) {
+      let flag: Awaited<ReturnType<VendGate>>;
+      try {
+        flag = await gate.vendGate(target.workspaceId);
+      } catch {
+        throw new ApprovalBrokerOffError(true);
+      }
+      // A failed read is `read-failed` or `fell-back` (the same set as vend-gate.ts `isVendFlagReadFailure`).
+      if (flag.on !== true) throw new ApprovalBrokerOffError(flag.subreason === "read-failed" || flag.subreason === "fell-back");
+    }
+  }
   // The hash is sent only when there is one, so a tool-call decision calls exactly (p_id, p_decision): an app rolled
   // back ahead of a 198 down keeps working against the two-argument function.
   const args: Record<string, unknown> = { p_id: p.id, p_decision: p.decision };

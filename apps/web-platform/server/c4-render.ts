@@ -87,6 +87,7 @@ import { c4ModelCounts } from "@/lib/c4-model-shape";
 import { c4RenderStagingRoot } from "@/server/c4-staging-root";
 import type { RefusalClass, StageResult } from "@/server/c4-stage-sources";
 import logger from "@/server/logger";
+import { PRLIMIT_BIN } from "@/server/prlimit-bin";
 import { reportSilentFallback, warnSilentFallback } from "@/server/observability";
 
 export type RenderReason =
@@ -193,7 +194,6 @@ const BASH_BIN = "/usr/bin/bash";
 const CHOOM_BIN = "/usr/bin/choom";
 const NICE_BIN = "/usr/bin/nice";
 export const BWRAP_BIN = "/usr/bin/bwrap";
-const PRLIMIT_BIN = "/usr/bin/prlimit";
 const SH_BIN = "/usr/bin/sh";
 const LAUNCHERS = [BASH_BIN, CHOOM_BIN, NICE_BIN, BWRAP_BIN, PRLIMIT_BIN, SH_BIN] as const;
 

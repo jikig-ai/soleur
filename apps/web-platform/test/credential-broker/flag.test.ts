@@ -10,8 +10,10 @@ vi.mock("flagsmith-nodejs", () => ({
 const mirrored = vi.hoisted(() => ({ reportSilentFallback: vi.fn(), mirrorWarnWithDebounce: vi.fn() }));
 vi.mock("@/server/observability", () => mirrored);
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import * as featureFlags from "@/lib/feature-flags/server";
-import { resolveCredentialBrokerFlag } from "@/server/credential-broker/flag";
+import { credentialBrokerMirrorOn, resolveCredentialBrokerFlag } from "@/server/credential-broker/flag";
 
 const WS = "22222222-2222-4222-8222-222222222222";
 const ORIGINAL_ENV = process.env;
@@ -72,5 +74,29 @@ describe("resolveCredentialBrokerFlag", () => {
     answers("credential-broker");
     await expect(resolveCredentialBrokerFlag({ workspaceId })).resolves.toEqual({ on: false, subreason: "no-workspace" });
     expect(mockGetIdentityFlags).not.toHaveBeenCalled();
+  });
+});
+
+// Review R-C: the refusing mirror read reuses the flag library's env name and parse; flag.ts holds no second copy of either.
+describe("credentialBrokerMirrorOn (CTO R1, review R-C)", () => {
+  it.each([
+    ["1", true],
+    ["0", false],
+    ["true", false],
+    [" 1", false],
+    [undefined, false],
+  ] as const)("FLAG_CREDENTIAL_BROKER=%j reads %s, exactly as the library reads it", (value, on) => {
+    if (value === undefined) delete process.env.FLAG_CREDENTIAL_BROKER;
+    else process.env.FLAG_CREDENTIAL_BROKER = value;
+    expect(credentialBrokerMirrorOn()).toBe(on);
+    expect(featureFlags.credentialBrokerEnvMirrorOn()).toBe(on);
+  });
+
+  it("flag.ts delegates to the library reader and names neither the env variable nor its parse in code", () => {
+    const code = readFileSync(join(__dirname, "..", "..", "server", "credential-broker", "flag.ts"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    expect(code).not.toMatch(/FLAG_CREDENTIAL_BROKER|process\.env|===\s*["'`]1["'`]/);
+    expect(code).toMatch(/return credentialBrokerEnvMirrorOn\(\);/);
   });
 });

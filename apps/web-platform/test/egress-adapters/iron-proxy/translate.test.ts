@@ -79,7 +79,9 @@ describe("fromTransformRequest", () => {
     const bare = fromTransformRequest({});
     expect(bare).toMatchObject({ method: "", host: "", connectTarget: null, sni: null, requestTarget: "", headers: [] });
     await expect(bare.body()).resolves.toEqual({ bytes: new Uint8Array(0), complete: true });
-    expect(fromTransformRequest(msg({ headers: undefined })).headers).toEqual([]);
+    // G8: no header map but a non-empty request.host -> only the synthesized Host.
+    expect(fromTransformRequest(msg({ headers: undefined })).headers).toEqual([["Host", "api.github.com"]]);
+    expect(fromTransformRequest(msg({ headers: undefined, host: "" })).headers).toEqual([]);
   });
 
   it("body() resolves the bytes with complete = true up to and including the cap", async () => {
@@ -112,6 +114,57 @@ describe("fromTransformRequest", () => {
     expect(reads).toBe(1);
     expect(b).toBe(a);
     expect(a.bytes).toBe(bytes);
+  });
+
+  // G8 (CTO 2026-12-10; Phase 1.5 Q5: iron-proxy never puts Host in the header map, HTTP/1.1 or HTTP/2).
+  describe("G8: Host synthesized from request.host only when the map has no host key", () => {
+    it("synthesized: no host key in any case and a non-empty request.host -> one [\"Host\", request.host] appended", () => {
+      const r = fromTransformRequest(msg({ headers: { Accept: { values: ["application/json"] }, "User-Agent": { values: ["git/2.47.0"] } } }));
+      expect(r.headers).toEqual([
+        ["Accept", "application/json"],
+        ["User-Agent", "git/2.47.0"],
+        ["Host", "api.github.com"],
+      ]);
+      expect(Object.isFrozen(r.headers)).toBe(true);
+      expect(Object.isFrozen(r.headers[2])).toBe(true);
+    });
+
+    it("synthesizes request.host as sent (the core normalizes and binds it, never this adapter)", () => {
+      expect(fromTransformRequest(msg({ host: "API.GitHub.com.", headers: {} })).headers).toEqual([["Host", "API.GitHub.com."]]);
+    });
+
+    it("present-unchanged: a host key in any case is kept as sent and never duplicated or replaced", () => {
+      for (const name of ["Host", "host", "HOST", "hOsT"]) {
+        const r = fromTransformRequest(msg({ headers: { [name]: { values: ["evil.example"] }, Accept: { values: ["*/*"] } } }));
+        expect(r.headers, name).toEqual([
+          [name, "evil.example"],
+          ["Accept", "*/*"],
+        ]);
+      }
+      // Two values stay two values (the core refuses a duplicate Host; duplicateHeaders stays true).
+      const two = fromTransformRequest(msg({ headers: { host: { values: ["api.github.com", "api.github.com"] } } }));
+      expect(two.headers).toEqual([
+        ["host", "api.github.com"],
+        ["host", "api.github.com"],
+      ]);
+    });
+
+    it("a host key with no values still counts as present: nothing is synthesized (refuses more)", () => {
+      expect(fromTransformRequest(msg({ headers: { Host: { values: [] }, Accept: { values: ["*/*"] } } })).headers).toEqual([["Accept", "*/*"]]);
+      expect(fromTransformRequest(msg({ headers: { host: {} } })).headers).toEqual([]);
+    });
+
+    it("empty-host: an empty or absent request.host synthesizes nothing", () => {
+      expect(fromTransformRequest(msg({ host: "", headers: { Accept: { values: ["*/*"] } } })).headers).toEqual([["Accept", "*/*"]]);
+      const request = { ...msg().request, headers: {} } as HttpRequest;
+      delete (request as Partial<HttpRequest>).host;
+      expect(fromTransformRequest({ context: msg().context, request }).headers).toEqual([]);
+    });
+
+    it("the carrier keeps duplicateHeaders: true (false would drop rows 18b, 39f, 40b, 44f and refuse less)", async () => {
+      const { IRON_PROXY_CAPABILITIES } = await import("@/server/egress-adapters/iron-proxy/handler");
+      expect(IRON_PROXY_CAPABILITIES.duplicateHeaders).toBe(true);
+    });
   });
 
   it("returns a frozen header list", () => {

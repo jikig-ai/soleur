@@ -255,7 +255,7 @@ export type Classification =
       outcome: "deny";
       class: AuditClass;
       reason: Extract<VendReason, "graphql-refused" | "not-allowlisted" | "unclassified" | "invalid-action" | "body-too-large">;
-      subreason?: Extract<InterceptSubreason, "outside-allowlist" | "content-type" | "encoding" | "request-target" | "too-many-updates" | "push-option" | "receive-pack">;
+      subreason?: Extract<InterceptSubreason, "outside-allowlist" | "no-repository" | "content-type" | "encoding" | "request-target" | "too-many-updates" | "push-option" | "receive-pack">;
       /** A receive-pack body that parsed and is refused anyway: its ref names go in the git reply's `ng` lines (CTO R1). */
       push?: ReceivePackRequest;
     };
@@ -306,8 +306,8 @@ const gzipFailure = (tooLarge: boolean, cls: AuditClass): Deny => (tooLarge ? de
 
 /**
  * Classifies one request on a bound inject host against the session allowlist (`InterceptSession.repositories`). Order:
- * request-target; GraphQL (`graphql-refused`, B-6); the repository (unresolvable or off the allowlist:
- * `not-allowlisted` / `outside-allowlist`, before any approval read, L-j); the route and its body and header checks.
+ * request-target; GraphQL (`graphql-refused`, B-6); the repository (`not-allowlisted` before any approval read, L-j:
+ * `no-repository` when the bytes name none, #13871; `outside-allowlist` when it is off the allowlist); the route and its body and header checks.
  * Encoding is checked per class (F97, F104): identity only for every GET/HEAD read, REST writes and push discovery; for the
  * upload-pack POST and a push, identity or one single-member `gzip` decoded within `VEND_BODY_CAP_BYTES`, once, here. The
  * decoded bytes are returned (`decoded`) and the interceptor's stand-in check reads them after the gate and before any
@@ -319,7 +319,8 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
   if (target === null) return deny("unknown", "invalid-action", "request-target");
   const match = matchPolicy(input.host, input.method, target);
   if (match.route === "graphql") return deny("graphql", "graphql-refused");
-  if (match.route === "unresolved") return deny("unknown", "not-allowlisted", "outside-allowlist");
+  // #13871 (CTO G1): no repository in the bytes is refused exactly as before; only the subreason (and so the text) says so.
+  if (match.route === "unresolved") return deny("unknown", "not-allowlisted", "no-repository");
   // A compare naming another repository of the fork network reads outside the allowlist (review of #13848, security S3).
   if (match.route === "cross-repository") return deny("read", "not-allowlisted", "outside-allowlist");
   const { repository } = match;

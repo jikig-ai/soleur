@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { canonicalizeVendAction, computeActionHashWithKey } from "@/server/approval/canonical";
 import type { LiveApproval } from "@/server/approval/service";
@@ -20,12 +20,26 @@ import {
   type InterceptedRequest,
 } from "@/server/credential-broker/intercept";
 import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
+import {
+  VEND_CONSUME_DEADLINE_MS,
+  VEND_CREATE_HOOK_DEADLINE_MS,
+  VEND_FLAG_READ_DEADLINE_MS,
+  VEND_LIST_DEADLINE_MS,
+  VEND_REVOCATION_BUDGET_MS,
+  VEND_WEB_READ_DEADLINE_MS,
+} from "@/server/credential-broker/vend-limits";
 import type { VendCreateOutcome, VendCreateRequest } from "@/server/credential-broker/vend-create";
 import { stripComments } from "../approval/source-scan";
 import { coreHarness } from "./conformance/harness-core";
 import { approvalId, STAND_IN, type RequestSpec } from "./conformance/world";
 import { GIT_RECEIVE_PACK_RESULT, GIT_UPLOAD_PACK_RESULT, gitShows } from "./git-client-decode";
 import { buildPack, chain, commit, DEFAULT_CAPS, receivePackBody } from "./git-pack-fixture";
+
+// #13871 (CTO G3): every reply's text context is observed. A pass-through spy: every text is the real one.
+vi.mock("@/server/credential-broker/vend-agent-text", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/credential-broker/vend-agent-text")>();
+  return { ...actual, vendAgentText: vi.fn(actual.vendAgentText) };
+});
 
 const OLD = "0123456789abcdef0123456789abcdef01234567";
 const PUSHED = commit([OLD], { message: "intercept.test: synthesized push" });
@@ -222,6 +236,77 @@ describe("decide() never rejects", () => {
       request(() => Promise.resolve({ bytes: new Uint8Array(VEND_BODY_CAP_BYTES + 1), complete: true })),
     );
     expect(v).toMatchObject({ outcome: "deny", reason: "body-too-large" });
+  });
+});
+
+// CTO 2026-12-11 (AC-B4, Phase 10): the gate's flag and web-access re-reads each have a 5 s core deadline. The injector sets no
+// deadline on the transform call and git none, so without it a hung dispatcher held the agent's git for the channel's 30 s.
+describe("gate read deadlines (AC-B4)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const hang = <T,>() => new Promise<T>(() => {});
+  const read = (): InterceptedRequest => ({
+    method: "GET",
+    host: "api.github.com",
+    connectTarget: null,
+    sni: null,
+    requestTarget: "/repos/acme/widgets/issues",
+    headers: [["Host", "api.github.com"]],
+    body: async () => ({ bytes: new Uint8Array(0), complete: true }),
+  });
+
+  it("a flag read that never answers refuses flag-off/read-failed at the deadline, not before, with no web-access read", async () => {
+    vi.useFakeTimers();
+    const { d, refused } = writeDeps();
+    const readWeb = vi.fn(async () => true);
+    const p = createInterceptor({ ...d, readFlag: () => hang(), readWebAccess: readWeb }, SESSION, CAPS).decide(read());
+    let settled = false;
+    void p.then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(VEND_FLAG_READ_DEADLINE_MS - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(p).resolves.toMatchObject({ outcome: "deny", reason: "flag-off", subreason: "read-failed" });
+    expect(readWeb).not.toHaveBeenCalled();
+    expect(refused.mock.calls.map((c) => c[0])).toMatchObject([{ reason: "flag-off", subreason: "read-failed" }]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  // Guard 7 (CTO 2026-12-11): the web-access read runs under min(its 5 s, the revocation budget's time left), so with an
+  // immediate flag read it ends at the budget's 4.5 s.
+  it("a web-access read that never answers (flag on) refuses approval-unavailable/web-read-failed at the budget's end", async () => {
+    vi.useFakeTimers();
+    const { d } = writeDeps();
+    const p = createInterceptor({ ...d, readWebAccess: () => hang() }, SESSION, CAPS).decide(read());
+    let settled = false;
+    void p.then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(Math.min(VEND_WEB_READ_DEADLINE_MS, VEND_REVOCATION_BUDGET_MS) - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(p).resolves.toMatchObject({ outcome: "deny", reason: "approval-unavailable", subreason: "web-read-failed" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("answers that arrive after the deadline (flag on, web on) inject nothing", async () => {
+    vi.useFakeTimers();
+    const { d } = writeDeps();
+    const late = <T,>(v: T) => () => new Promise<T>((r) => setTimeout(() => r(v), VEND_FLAG_READ_DEADLINE_MS + 10));
+    const p = createInterceptor({ ...d, readFlag: late({ on: true as const }) }, SESSION, CAPS).decide(read());
+    await vi.advanceTimersByTimeAsync(VEND_FLAG_READ_DEADLINE_MS + 20);
+    await expect(p).resolves.toMatchObject({ outcome: "deny", reason: "flag-off", subreason: "read-failed" });
+    const q = createInterceptor({ ...d, readWebAccess: late(true) }, SESSION, CAPS).decide(read());
+    await vi.advanceTimersByTimeAsync(VEND_WEB_READ_DEADLINE_MS + 20);
+    await expect(q).resolves.toMatchObject({ outcome: "deny", reason: "approval-unavailable", subreason: "web-read-failed" });
+  });
+
+  it("must-pass: reads that answer just inside their deadlines and the budget decide normally (a read injects)", async () => {
+    vi.useFakeTimers();
+    const { d } = writeDeps();
+    const soon = <T,>(v: T, ms: number) => () => new Promise<T>((r) => setTimeout(() => r(v), ms - 5));
+    // The flag read keeps its own 5 s; the web read must answer before the budget (4.5 s from the flag read's start) ends.
+    const p = createInterceptor({ ...d, readFlag: soon({ on: true as const }, 4_000), readWebAccess: soon(true, VEND_REVOCATION_BUDGET_MS - 4_000) }, SESSION, CAPS).decide(read());
+    await vi.advanceTimersByTimeAsync(VEND_FLAG_READ_DEADLINE_MS + VEND_WEB_READ_DEADLINE_MS);
+    await expect(p).resolves.toMatchObject({ outcome: "inject" });
   });
 });
 
@@ -428,5 +513,283 @@ describe("single-sourced predicates (review #13848 pattern F-p1, F-p7; design-si
       .filter((f) => f.endsWith(".ts"))
       .filter((f) => /\btype AuditClass\s*=/.test(code(f)));
     expect(declared).toEqual(["classify.ts"]);
+  });
+});
+
+// #13871 (CTO G3, CPO P-a, P-c): every refusal's text context carries `read`, true exactly when the method is `GET` or `HEAD`
+// (byte for byte), so the method-override and unclassified texts name the cause of a read. The verdict is unchanged.
+describe("textCtx.read follows the method on every refusal (#13871, CTO G3)", () => {
+  const spy = vi.mocked(vendAgentText);
+  // Braces: a function returned from beforeEach is run as its teardown, and mockClear returns the spy.
+  beforeEach(() => {
+    spy.mockClear();
+  });
+
+  const spec = (method: string, host: string, requestTarget: string, headers: Array<[string, string]> = []): RequestSpec => ({
+    method,
+    host,
+    connectTarget: null,
+    sni: null,
+    requestTarget,
+    headers: [["Host", host], ...headers],
+    body: new Uint8Array(0),
+    complete: true,
+  });
+  /** Each refusal site: steps 1-2 (host spelling), 3 (override query and header), 4 (the flag gate), 5 (classify). */
+  const SITES: ReadonlyArray<[string, string, string, Array<[string, string]>, "flag-off" | null, string, string | undefined]> = [
+    ["host-spelling", "api.github.com:8443", "/repos/acme/widgets/issues", [], null, "not-allowlisted", "host-spelling"],
+    ["a _method query", "api.github.com", "/search/code?q=payment_method", [], null, "invalid-action", "method-override"],
+    ["an override header", "api.github.com", "/repos/acme/widgets/issues", [["X-HTTP-Method-Override", "DELETE"]], null, "invalid-action", "method-override"],
+    ["the flag gate", "api.github.com", "/repos/acme/widgets/issues", [], "flag-off", "flag-off", "off"],
+    ["no repository", "api.github.com", "/user", [], null, "not-allowlisted", "no-repository"],
+    ["off the allowlist", "api.github.com", "/repos/other/repo/issues", [], null, "not-allowlisted", "outside-allowlist"],
+    ["no rule", "github.com", "/acme/widgets/archive/main.tar.gz", [], null, "unclassified", undefined],
+  ];
+  const METHODS: ReadonlyArray<[string, boolean]> = [["GET", true], ["HEAD", true], ["get", false], ["OPTIONS", false], ["PUT", false]];
+
+  it.each(SITES.flatMap(([n, ...rest]) => METHODS.map(([m, read]) => [`${n}, ${m}: read=${read}`, ...rest, m, read] as const)))(
+    "%s",
+    async (_n, host, target, headers, gate, reason, subreason, method, read) => {
+      const { d } = writeDeps();
+      const deps: InterceptDeps = gate === "flag-off" ? { ...d, readFlag: async () => ({ on: false as const, subreason: "off" as const }) } : d;
+      const v = await createInterceptor(deps, SESSION, CAPS).decide(asRequest(spec(method, host, target, headers)));
+      expect(v).toMatchObject({ outcome: "deny", reason, ...(subreason ? { subreason } : {}) });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0][1]).toMatchObject({ read });
+      // The reply carries exactly the text of the context the core built.
+      expect(JSON.stringify(v)).toContain(JSON.stringify(vendAgentText(reason as never, spy.mock.calls[0][1])).slice(1, -1));
+    },
+  );
+
+  it("a pending reply's context carries read too (a POST write: false)", async () => {
+    const { d } = writeDeps();
+    const body = new Uint8Array(Buffer.from('{"title":"Synthesized"}'));
+    const v = await createInterceptor(d, SESSION, CAPS).decide(
+      asRequest({ ...spec("POST", "api.github.com", "/repos/acme/widgets/pulls", [["Content-Type", "application/json"], ["Content-Length", String(body.length)]]), body }),
+    );
+    expect(v).toMatchObject({ outcome: "pending", reason: "no-approval" });
+    expect(spy.mock.calls.at(-1)?.[1]).toMatchObject({ read: false });
+  });
+
+  it("the read and write texts differ where the cause is named (control: the context reaches the text)", async () => {
+    const texts = async (method: string) => {
+      const { d } = writeDeps();
+      const v = await createInterceptor(d, SESSION, CAPS).decide(asRequest(spec(method, "api.github.com", "/search/code?q=payment_method")));
+      return (v as { reply: { body: string } }).reply.body;
+    };
+    const get = await texts("GET");
+    expect(get).toContain("This read has `_method` in its query");
+    expect(await texts("PUT")).not.toBe(get);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Guard 7, the revocation bound (CTO 2026-12-11, the Phase 10 dissent "list plus consume after decideVend's flag read can reach
+// 36 s"). One VEND_REVOCATION_BUDGET_MS per request, started when the gate's flag read starts: every read or RPC before an
+// inject runs under min(its own deadline, the time left), and one with no time left is not called. So no inject is decided
+// more than 4.5 s after the flag read that let it through began: 30 s flag cache + 0.2 s Flagsmith timeout + 4.5 s = 34.7 s
+// after the flag source answers off, under Guard 7's 35 s. The create path (never an inject) has its own 5 s hook deadline, so
+// no decision of any kind waits longer than 4.5 + 5 = 9.5 s (48 s before: the channel's 30 s was the create's only bound).
+// t below is measured from the start of the gate's flag read (the first await of decide()).
+// ---------------------------------------------------------------------------------------------------------------------------
+describe("Guard 7: one revocation budget per request, and the worst-case decision time", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const hang = <T,>() => new Promise<T>(() => {});
+  /** A dep that answers `v` `ms` after it is called. */
+  const after = <T,>(ms: number, v: T) => () => new Promise<T>((r) => setTimeout(() => r(v), ms));
+  const PR_BODY = new Uint8Array(Buffer.from('{"title":"Synthesized Guard 7"}'));
+  const restWrite: RequestSpec = {
+    method: "POST",
+    host: "api.github.com",
+    connectTarget: null,
+    sni: null,
+    requestTarget: "/repos/acme/widgets/pulls",
+    headers: [["Host", "api.github.com"], ["Content-Type", "application/json"], ["Content-Length", String(PR_BODY.length)]],
+    body: PR_BODY,
+    complete: true,
+  };
+  const ROW_ID = "aaaaaaaa-0000-4000-8000-0000000000a7";
+  const approvedRow = (): LiveApproval => {
+    const action = canonicalizeVendAction("rest", "api.github.com", {
+      method: "POST",
+      repository: "acme/widgets",
+      path: "/repos/acme/widgets/pulls",
+      query: "",
+      body_sha256: createHash("sha256").update(PR_BODY).digest("hex"),
+    });
+    const hash = computeActionHashWithKey({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: BINDING.workspaceId, conversationId: BINDING.conversationId, action }, KEY);
+    const row = {
+      id: ROW_ID,
+      workspace_id: BINDING.workspaceId,
+      conversation_id: BINDING.conversationId,
+      requested_by_user_id: BINDING.requesterUserId,
+      tool_name: CREDENTIAL_VEND_TOOL,
+      action_sha256: hash,
+      status: "approved",
+    };
+    return { approval: row as never, requestCount: 1 };
+  };
+  const readReq = (): InterceptedRequest => ({
+    method: "GET",
+    host: "api.github.com",
+    connectTarget: null,
+    sni: null,
+    requestTarget: "/repos/acme/widgets/issues",
+    headers: [["Host", "api.github.com"]],
+    body: async () => ({ bytes: new Uint8Array(0), complete: true }),
+  });
+  /** Starts decide() under fake timers; `done()` is the decision time in ms (null while pending). */
+  function start(deps: InterceptDeps, req: InterceptedRequest) {
+    const t0 = performance.now();
+    let settledAt: number | null = null;
+    const p = createInterceptor(deps, SESSION, CAPS).decide(req);
+    void p.then(() => (settledAt = performance.now() - t0));
+    return { p, done: () => settledAt };
+  }
+
+  it("the budget fits the flag cache under Guard 7's 35 s (raising the budget, the cache TTL or the Flagsmith timeout is RED)", () => {
+    // Read from the flag module's source: those constants are module-private, and exporting them for a test widens its surface.
+    const src = readFileSync(join(__dirname, "../../lib/feature-flags/server.ts"), "utf8");
+    const ttl = /^const CACHE_TTL_MS = ([0-9_]+);/m.exec(src);
+    const flagsmith = /^const REQUEST_TIMEOUT_SECONDS = ([0-9.]+);/m.exec(src);
+    expect(ttl, "CACHE_TTL_MS declaration").not.toBeNull();
+    expect(flagsmith, "REQUEST_TIMEOUT_SECONDS declaration").not.toBeNull();
+    const cacheMs = Number(ttl![1].replace(/_/g, ""));
+    const flagsmithMs = Number(flagsmith![1]) * 1000;
+    expect(cacheMs).toBe(30_000);
+    expect(VEND_REVOCATION_BUDGET_MS).toBe(4_500);
+    expect(cacheMs + flagsmithMs + VEND_REVOCATION_BUDGET_MS).toBeLessThanOrEqual(35_000);
+    expect(VEND_CREATE_HOOK_DEADLINE_MS).toBe(5_000);
+  });
+
+  it("row 1: a write whose deps answer at t = 0, 1000, 2000, 3000 and consume at 4499 injects; consume at 4501 is consume-timeout at 4500", async () => {
+    vi.useFakeTimers();
+    const ok = writeDeps({ rows: [approvedRow()] });
+    const consumeOk = vi.fn(after(1499, { consumed: true as const }));
+    const a = start({ ...ok.d, readWebAccess: after(1000, true), readFlag: vi.fn().mockResolvedValueOnce({ on: true }).mockImplementation(after(1000, { on: true as const })), listLive: after(1000, [approvedRow()]), consume: consumeOk }, asRequest(restWrite));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(a.p).resolves.toMatchObject({ outcome: "inject", class: "rest", approvalId: ROW_ID });
+    expect(a.done()).toBe(4_499);
+
+    const late = writeDeps({ rows: [approvedRow()] });
+    const consumeLate = vi.fn(after(1501, { consumed: true as const }));
+    const b = start({ ...late.d, readWebAccess: after(1000, true), readFlag: vi.fn().mockResolvedValueOnce({ on: true }).mockImplementation(after(1000, { on: true as const })), listLive: after(1000, [approvedRow()]), consume: consumeLate }, asRequest(restWrite));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(b.p).resolves.toMatchObject({ outcome: "deny", reason: "approval-unavailable", subreason: "consume-timeout" });
+    expect(b.done()).toBe(VEND_REVOCATION_BUDGET_MS);
+    expect(consumeLate).toHaveBeenCalledTimes(1);
+  });
+
+  it("row 2: a list that answers at t = 4500 leaves no time: consume is never called, refused consume-timeout", async () => {
+    vi.useFakeTimers();
+    const { d } = writeDeps({ rows: [approvedRow()] });
+    const consume = vi.fn(async () => ({ consumed: true as const }));
+    const r = start({ ...d, readWebAccess: after(1000, true), readFlag: vi.fn().mockResolvedValueOnce({ on: true }).mockImplementation(after(1000, { on: true as const })), listLive: after(2500, [approvedRow()]), consume }, asRequest(restWrite));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(r.p).resolves.toMatchObject({ outcome: "deny", reason: "approval-unavailable", subreason: "consume-timeout" });
+    expect(consume).not.toHaveBeenCalled();
+    expect(r.done()).toBe(VEND_REVOCATION_BUDGET_MS);
+  });
+
+  it("row 3: a read with the flag at t = 4000 and web access at 4400 injects; web access at 4600 is web-read-failed at 4500", async () => {
+    vi.useFakeTimers();
+    const { d } = writeDeps();
+    const a = start({ ...d, readFlag: after(4000, { on: true as const }), readWebAccess: after(400, true) }, readReq());
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(a.p).resolves.toMatchObject({ outcome: "inject" });
+    expect(a.done()).toBe(4_400);
+    const b = start({ ...d, readFlag: after(4000, { on: true as const }), readWebAccess: after(600, true) }, readReq());
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(b.p).resolves.toMatchObject({ outcome: "deny", reason: "approval-unavailable", subreason: "web-read-failed" });
+    expect(b.done()).toBe(VEND_REVOCATION_BUDGET_MS);
+  });
+
+  it("row 3b: a gate flag read that answers after the budget (t = 4600, inside its own 5 s) leaves no time: web access is never read", async () => {
+    vi.useFakeTimers();
+    const { d } = writeDeps();
+    const web = vi.fn(async () => true);
+    const r = start({ ...d, readFlag: after(4600, { on: true as const }), readWebAccess: web }, readReq());
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(r.p).resolves.toMatchObject({ outcome: "deny", reason: "approval-unavailable", subreason: "web-read-failed" });
+    expect(web).not.toHaveBeenCalled();
+    expect(r.done()).toBe(4_600);
+  });
+
+  it("row 4: every dependency hangs: refused flag-off/read-failed at the gate's own 5 s, as the CI row channel-timeout measures", async () => {
+    vi.useFakeTimers();
+    const { d } = writeDeps();
+    const r = start({ ...d, readFlag: () => hang(), readWebAccess: () => hang(), listLive: () => hang(), consume: () => hang(), createVend: () => hang() }, asRequest(restWrite));
+    await vi.advanceTimersByTimeAsync(VEND_FLAG_READ_DEADLINE_MS + 1_000);
+    await expect(r.p).resolves.toMatchObject({ outcome: "deny", reason: "flag-off", subreason: "read-failed" });
+    expect(r.done()).toBe(VEND_FLAG_READ_DEADLINE_MS);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("row 5: only the list hangs: list-timeout VEND_LIST_DEADLINE_MS after the list starts (the per-op cap still applies)", async () => {
+    vi.useFakeTimers();
+    const { d } = writeDeps({ rows: [approvedRow()] });
+    const r = start({ ...d, listLive: () => hang() }, asRequest(restWrite));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(r.p).resolves.toMatchObject({ outcome: "deny", reason: "approval-unavailable", subreason: "list-timeout" });
+    expect(r.done()).toBe(VEND_LIST_DEADLINE_MS);
+  });
+
+  it("row 6: a create that never answers is create-timeout VEND_CREATE_HOOK_DEADLINE_MS after it starts; one answering at 4999 is pending", async () => {
+    vi.useFakeTimers();
+    const { d } = writeDeps();
+    const hung = start({ ...d, createVend: () => hang() }, asRequest(restWrite));
+    await vi.advanceTimersByTimeAsync(VEND_CREATE_HOOK_DEADLINE_MS - 1);
+    expect(hung.done()).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(hung.p).resolves.toMatchObject({ outcome: "deny", reason: "approval-unavailable", subreason: "create-timeout" });
+    expect(hung.done()).toBe(VEND_CREATE_HOOK_DEADLINE_MS);
+    const created = { ok: true, approvalId: "aaaaaaaa-0000-4000-8000-000000000001", created: true, notify: true, expiresAt: "", requestCount: 1, afterUsedApproval: false } as VendCreateOutcome;
+    const ok = start({ ...d, createVend: after(VEND_CREATE_HOOK_DEADLINE_MS - 1, created) }, asRequest(restWrite));
+    await vi.advanceTimersByTimeAsync(VEND_CREATE_HOOK_DEADLINE_MS);
+    await expect(ok.p).resolves.toMatchObject({ outcome: "pending", reason: "no-approval" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  // The lead's check of the CTO dissent: with every dependency answering as late as it may, or hanging from any step on, no
+  // decision takes 35 s, and no inject is decided after the budget.
+  it("worst-case decision time: hanging from any step on decides within 9.5 s; the latest inject is at the budget", async () => {
+    vi.useFakeTimers();
+    const steps = ["readFlag", "readWebAccess", "decideFlag", "listLive", "consume", "createVend"] as const;
+    const times: Record<string, number | null> = {};
+    for (const from of steps) {
+      const { d } = writeDeps({ rows: from === "createVend" ? [] : [approvedRow()] });
+      const at = (s: (typeof steps)[number]) => steps.indexOf(s) >= steps.indexOf(from);
+      // Before the hanging step, each dependency answers 1 ms inside the time it may take, so the budget is spent first.
+      const flagReads = vi.fn().mockImplementationOnce(at("readFlag") ? () => hang() : after(1, { on: true as const })).mockImplementation(at("decideFlag") ? () => hang() : after(1, { on: true as const }));
+      const r = start(
+        {
+          ...d,
+          readFlag: flagReads,
+          readWebAccess: at("readWebAccess") ? () => hang() : after(1, true),
+          listLive: at("listLive") ? () => hang() : after(1, from === "createVend" ? [] : [approvedRow()]),
+          consume: at("consume") ? () => hang() : after(1, { consumed: true as const }),
+          createVend: () => hang(),
+        },
+        asRequest(restWrite),
+      );
+      await vi.advanceTimersByTimeAsync(40_000);
+      await r.p;
+      times[from] = r.done();
+    }
+    for (const [step, t] of Object.entries(times)) {
+      expect(t, step).not.toBeNull();
+      expect(t!, step).toBeLessThanOrEqual(VEND_REVOCATION_BUDGET_MS + VEND_CREATE_HOOK_DEADLINE_MS);
+      expect(t!, step).toBeLessThan(35_000);
+    }
+    expect(times.readFlag).toBe(VEND_FLAG_READ_DEADLINE_MS);
+    expect(times.readWebAccess).toBe(VEND_REVOCATION_BUDGET_MS);
+    expect(times.decideFlag).toBe(VEND_REVOCATION_BUDGET_MS);
+    expect(times.listLive).toBe(3 + VEND_LIST_DEADLINE_MS);
+    // Consume starts at t = 4 here, so its own 3 s cap ends it first; rows 1 and 2 show the budget ending a consume.
+    expect(times.consume).toBe(4 + VEND_CONSUME_DEADLINE_MS);
+    expect(times.createVend).toBe(4 + VEND_CREATE_HOOK_DEADLINE_MS);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

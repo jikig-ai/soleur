@@ -41,6 +41,8 @@ describe("scrubSentryEvent on a credential-vend refusal", () => {
       message: VEND_REFUSED_MESSAGE,
       tags: { reason: "flag-off", subreason: "off" },
       extra: { reason: "flag-off", outcome: "refused", host: "github.com", session: UUID },
+      // CTO G9: rebuilt from the validated tags, never carried over (the seeded fingerprint is a canary).
+      fingerprint: ["credential-vend-refused", "flag-off", "off"],
     });
     for (const k of Object.keys(out.extra as object)) expect(VEND_AUDIT_KEYS).toContain(k);
   });
@@ -54,6 +56,7 @@ describe("scrubSentryEvent on a credential-vend refusal", () => {
     }) as Record<string, unknown>;
     expect(JSON.stringify(out)).not.toMatch(/canary|ghs_/);
     expect(out.tags).toEqual({ reason: "internal", subreason: "unknown" });
+    expect(out.fingerprint).toEqual(["credential-vend-refused", "internal", "unknown"]);
     expect(out.extra).toEqual({ host: "other", method: "other", approval_id: UUID, action_sha256: "ab".repeat(6) });
   });
 
@@ -70,6 +73,11 @@ describe("scrubSentryEvent on a credential-vend refusal", () => {
 
   it("an event with no tags or extra is still rebuilt", () => {
     expect(scrubSentryEvent({ message: VEND_REFUSED_MESSAGE, user: { id: CANARY } })).toEqual({ message: VEND_REFUSED_MESSAGE, tags: {}, extra: {} });
+  });
+
+  it("a reason without a subreason fingerprints as `none`, as the emitter does (CTO G9)", () => {
+    const out = scrubSentryEvent({ ...seeded(), tags: { reason: "approval-unavailable" } }) as Record<string, unknown>;
+    expect(out.fingerprint).toEqual(["credential-vend-refused", "approval-unavailable", "none"]);
   });
 
   it("every other event is left to the ordinary scrub", () => {

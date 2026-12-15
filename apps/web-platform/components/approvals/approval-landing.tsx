@@ -43,6 +43,7 @@ export function ApprovalLanding({
   requestCount,
   requester,
   actionSha256,
+  canApprove = true,
 }: {
   approvalId: string;
   view: ApprovalCardView | null;
@@ -58,6 +59,11 @@ export function ApprovalLanding({
    * echoes it on Approve; a tool-call row never has one, so its decide body is exactly `{ decision }`.
    */
   actionSha256?: string;
+  /**
+   * #11637 PR-3b2 (AC-B16): false when the server component found the credential broker off, or its flag unreadable, for this
+   * vend row's workspace. Approve is then not drawn (frame 03D) and an approved row says it can't be used right now (03E).
+   */
+  canApprove?: boolean;
 }) {
   const [row, setRow] = useState(initial);
   const [outcome, setOutcome] = useState<ApprovalDecideOutcomeWire | undefined>(undefined);
@@ -80,6 +86,15 @@ export function ApprovalLanding({
         const body = (await res.json().catch(() => null)) as { outcome?: unknown } | null;
         if (body?.outcome !== "stale") return false;
         setOutcome("stale");
+        return true;
+      }
+      // 403 { outcome: "broker_off" } (AC-B16, frame 03C-L): the page was drawn with Approve, but the credential broker is
+      // off for this workspace. Nothing was recorded: the card shows the broker alert, drops Approve and keeps Deny. Any
+      // other 403 (the CSRF refusal) is the static error.
+      if (res.status === 403) {
+        const body = (await res.json().catch(() => null)) as { outcome?: unknown } | null;
+        if (body?.outcome !== "broker_off") return false;
+        setOutcome("broker_off");
         return true;
       }
       if (!res.ok) return false;
@@ -123,6 +138,7 @@ export function ApprovalLanding({
       revoked={row.revoked}
       decidedLabel={decidedLabel}
       actionSha256={actionSha256}
+      canApprove={canApprove}
       onDecide={onDecide}
     />
   );

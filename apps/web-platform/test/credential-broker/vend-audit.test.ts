@@ -68,9 +68,11 @@ describe("the allowlist", () => {
     expect(h.captureMessage).toHaveBeenCalledTimes(1);
     const [m, ctx] = h.captureMessage.mock.calls[0] as unknown as [string, Record<string, unknown>];
     expect(m).toBe(VEND_REFUSED_MESSAGE);
-    expect(Object.keys(ctx).sort()).toEqual(["extra", "level", "tags"]);
+    expect(Object.keys(ctx).sort()).toEqual(["extra", "fingerprint", "level", "tags"]);
     expect(ctx.level).toBe("warning");
     expect(ctx.tags).toEqual({ reason, subreason: "expired" });
+    // CTO G9: one Sentry issue per (reason, subreason), so the credential-vend-refused rule throttles each pair on its own.
+    expect(ctx.fingerprint).toEqual(["credential-vend-refused", reason, "expired"]);
     expect(Object.keys(ctx.tags as object).sort()).toEqual([...VEND_AUDIT_TAGS].sort());
     expect(Object.keys(ctx.extra as object).sort()).toEqual([...VEND_AUDIT_KEYS].sort());
     expect(emitted()).not.toContain("canary");
@@ -147,6 +149,8 @@ describe("the PR-3b1 widening of the closed sets", () => {
     "hash-divergence", "stand-in",
     // Review of #13848 fix round 2 (obs N2, CPO P6): the three `invalid-action` push refusals told apart.
     "too-many-updates", "push-option", "receive-pack",
+    // #11637 PR-3b2 (#13871, CTO G1): a request naming no repository, told apart from outside-allowlist.
+    "no-repository",
   ];
 
   it("exports exactly the interceptor's subreasons", () => {
@@ -246,6 +250,17 @@ describe("the Sentry capture", () => {
     expect(h.captureMessage).toHaveBeenCalledTimes(4);
     expect(h.warn).toHaveBeenCalledTimes(6);
   });
+
+  it("fingerprints per (reason, subreason) from the validated values; no subreason reads `none`, an unknown one `unknown` (CTO G9)", () => {
+    const fp = () => (h.captureMessage.mock.calls.at(-1)?.[1] as { fingerprint?: unknown }).fingerprint;
+    reportVendRefusal({ reason: "consume-failed", subreason: "rpc_error:57014" });
+    expect(fp()).toEqual(["credential-vend-refused", "consume-failed", "rpc_error:57014"]);
+    reportVendRefusal({ reason: "internal" });
+    expect(fp()).toEqual(["credential-vend-refused", "internal", "none"]);
+    reportVendRefusal({ reason: "consume-failed", subreason: "rpc_error:/repos/canary" });
+    expect(fp()).toEqual(["credential-vend-refused", "consume-failed", "unknown"]);
+    expect(emitted()).not.toContain("canary");
+  });
 });
 
 describe("a capture that fails is tried again, not counted as reported", () => {
@@ -264,6 +279,8 @@ describe("one emitter", () => {
     const files = readdirSync(DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts"));
     // PR-3b1 (#11637) adds the interceptor and its pure leaves; none of them logs or captures (the second assertion).
     expect(files.sort()).toEqual([
+      // PR-3b2 Phase 6 (#11637): the B-1 seam and the posture; its refusals report through egress-chain.ts.
+      "b1-seam.ts",
       "classify.ts",
       "egress-policy.ts",
       "fast-forward.ts",
@@ -283,7 +300,14 @@ describe("one emitter", () => {
       "vend-limits.ts",
       "vend-rpc.ts",
     ]);
-    expect(files.filter((f) => emits(readFileSync(join(DIR, f), "utf8")))).toEqual(["vend-audit.ts"]);
+    // CTO fix-round R2 (2026-12-11): the B-1 seam reports exactly one family, an unreadable broker flag read, through the two
+    // debounced observability mirrors, with no vend field and no id (pinned in b1-seam.test.ts). Nothing else in it emits.
+    expect(files.filter((f) => emits(readFileSync(join(DIR, f), "utf8")))).toEqual(["b1-seam.ts", "vend-audit.ts"]);
+    const seam = stripComments(readFileSync(join(DIR, "b1-seam.ts"), "utf8"));
+    expect(seam).not.toMatch(/\blogger\b|\bSentry\b|@sentry\/|console\./);
+    expect([...seam.matchAll(/\b(\w+)\(null, ctx,/g)].map((m) => m[1]).sort()).toEqual(["mirrorWarnWithDebounce", "mirrorWithDebounce"]);
+    expect(seam.match(/\bop: "[a-z-]+"/g)).toEqual(['op: "flag-unreadable"']);
+    expect(seam.match(/^import \{[^}]*\} from "@\/server\/observability";$/gm)).toEqual(['import { mirrorWarnWithDebounce, mirrorWithDebounce } from "@/server/observability";']);
     expect(emits('import logger from "@/server/logger";')).toBe(true);
     expect(emits("// logger is not used here")).toBe(false);
   });

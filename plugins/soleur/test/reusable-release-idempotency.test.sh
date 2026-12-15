@@ -562,17 +562,18 @@ for pair in \
   "RUN_URL=\${{ github.server_url }}/\${{ github.repository }}/actions/runs/\${{ github.run_id }}" \
   "RERUN_SCOPE=\${{ inputs.docker_image != '' && github.event_name == 'push' && 'this release run first, then, once it succeeds, on the deploy-arm (workflow_run) run for the same SHA' || 'this run' }}" \
   "IMAGE_CLASS=\${{ steps.docker_build.outcome == 'failure' && (steps.push_failed_marker.outputs.class || 'unmeasured') || '' }}" \
-  "IMAGE_ATTEMPT=\${{ steps.docker_build.outcome == 'failure' && (steps.push_failed_marker.outputs.attempt || 'unmeasured') || '' }}"; do
+  "IMAGE_ATTEMPT=\${{ steps.docker_build.outcome == 'failure' && (steps.push_failed_marker.outputs.attempt || 'unmeasured') || '' }}" \
+  "FETCH_STAGE=\${{ steps.iron_proxy_fetch.outcome == 'failure' && (steps.iron_proxy_fetch.outputs.fetch_failed_stage || 'unmeasured') || '' }}"; do
   key="${pair%%=*}"
   assert_eq "BLOCKED notifier env.$key wiring" \
     "$(wf_step_field "$STEP_BLOCKED" "env.$key" || echo "<rc=$?>")" "${pair#*=}"
 done
-assert_eq "BLOCKED notifier env key set is exactly the ten wired keys" \
+assert_eq "BLOCKED notifier env key set is exactly the eleven wired keys" \
   "$(wf_env_keys "$STEP_BLOCKED" || echo "<rc=$?>")" \
-  "COMPONENT_DISPLAY,IMAGE_ATTEMPT,IMAGE_CLASS,MIRROR_REASON,RERUN_SCOPE,RUN_URL,SLACK_RELEASES_WEBHOOK_URL,TAG,TOKEN_VERDICT,VERSION"
+  "COMPONENT_DISPLAY,FETCH_STAGE,IMAGE_ATTEMPT,IMAGE_CLASS,MIRROR_REASON,RERUN_SCOPE,RUN_URL,SLACK_RELEASES_WEBHOOK_URL,TAG,TOKEN_VERDICT,VERSION"
 assert_eq "BLOCKED notifier: every steps.<id> it reads is defined by a step" \
   "$(wf_ref_check "$STEP_BLOCKED" || echo "<rc=$?>")" \
-  "refs=check_changed,create_release,docker_build,idempotency,push_failed_marker,token_preflight,version,zot_mirror;unresolved="
+  "refs=check_changed,create_release,docker_build,idempotency,iron_proxy_fetch,push_failed_marker,token_preflight,version,zot_mirror;unresolved="
 # T7b runs the block under `bash`; a `shell:` override would change what Actions runs.
 assert_eq "BLOCKED notifier carries no shell: override" \
   "$(wf_step_field "$STEP_BLOCKED" shell || echo "<rc=$?>")" "<rc=4>"
@@ -628,7 +629,8 @@ STUB
 
   # run_blocked <webhook> <mirror_reason> <token_verdict> [curl_fail] [curl_code]
   # Env knobs (function-prefix assignments): BLK_SCOPE (RERUN_SCOPE, default the 'this run' arm),
-  # BLK_CLASS / BLK_ATTEMPT (IMAGE_CLASS / IMAGE_ATTEMPT, default empty: the image step did not fail).
+  # BLK_CLASS / BLK_ATTEMPT (IMAGE_CLASS / IMAGE_ATTEMPT, default empty: the image step did not fail),
+  # BLK_FETCH (FETCH_STAGE, default empty: the injector fetch did not fail; PR-3b2 of #11637).
   # (stdout of the block lands in $TMP/out-b; curl argv in $TMP/argv-b)
   run_blocked() {
     : > "$TMP/curl-trace-b"; : > "$TMP/argv-b"; : > "$TMP/out-b"
@@ -646,6 +648,7 @@ STUB
       RERUN_SCOPE="${BLK_SCOPE-this run}" \
       IMAGE_CLASS="${BLK_CLASS-}" \
       IMAGE_ATTEMPT="${BLK_ATTEMPT-}" \
+      FETCH_STAGE="${BLK_FETCH-}" \
       CURL_TRACE="$TMP/curl-trace-b" \
       PATH="$GH_STUB_DIR:$PATH" \
         bash -eo pipefail "$BLOCKED_BLOCK" > "$TMP/out-b" 2>&1 )
@@ -812,6 +815,36 @@ STUB
     *"Image step failed"*) fail "BLOCKED: no image-step line when the image step did not fail" ;;
     *) pass "BLOCKED: no image-step line when the image step did not fail" ;;
   esac
+  case "$text_l" in
+    *"Egress injector fetch failed"*) fail "BLOCKED: no injector-fetch line when the fetch did not fail" ;;
+    *) pass "BLOCKED: no injector-fetch line when the fetch did not fail" ;;
+  esac
+
+  # (j) PR-3b2 of #11637 (CTO R17): the injector-fetch line names the marker and stage; only a verify
+  # failure carries the possible-tamper sentence and the do-not-re-run instruction; the stage is escaped.
+  want_fetch='Egress injector fetch failed before the build: `SOLEUR_IRON_PROXY_FETCH_FAILED stage=pull`, so no image was built.'
+  BLK_FETCH="pull" run_blocked "https://hooks.example.invalid/stub" "" ""
+  text_m=$(jq -r '.text' <<<"$(cat "$TMP/curl-trace-b")" 2>/dev/null)
+  assert_eq "BLOCKED: fetch failed at pull -> exactly one fetch line, no tamper sentence" \
+    "$(grep -cxF "$want_fetch" <<<"$text_m")" "1"
+  BLK_FETCH="verify" run_blocked "https://hooks.example.invalid/stub" "" ""
+  text_n=$(jq -r '.text' <<<"$(cat "$TMP/curl-trace-b")" 2>/dev/null)
+  if [[ "$text_n" == *'`SOLEUR_IRON_PROXY_FETCH_FAILED stage=verify`'* && "$text_n" == *"possible tamper"* && "$text_n" == *"Do not re-run until iron-proxy-image-mirror.yml verify has re-checked it."* ]]; then
+    pass "BLOCKED: a verify failure says possible tamper and do not re-run"
+  else
+    fail "BLOCKED: a verify failure must say possible tamper and do not re-run (got: ${text_n:0:400})"
+  fi
+  case "$text_m" in
+    *"possible tamper"*) fail "BLOCKED: a non-verify fetch failure must not claim tamper" ;;
+    *) pass "BLOCKED: a non-verify fetch failure does not claim tamper" ;;
+  esac
+  BLK_FETCH="a<b>&" run_blocked "https://hooks.example.invalid/stub" "" ""
+  text_o=$(jq -r '.text' <<<"$(cat "$TMP/curl-trace-b")" 2>/dev/null)
+  if [[ "$text_o" == *'stage=a&lt;b&gt;&amp;`'* && "$text_o" != *"<b>"* ]]; then
+    pass "BLOCKED: the fetch stage is entity-escaped"
+  else
+    fail "BLOCKED: the fetch stage must be entity-escaped (got: ${text_o:0:300})"
+  fi
 fi
 
 # ---------------------------------------------------------------------------

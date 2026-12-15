@@ -284,6 +284,7 @@ describe("approval-key-unavailable: an unset SENTRY_USERID_PEPPER", () => {
       viewerRole: async () => "owner",
       requesterLabel: async () => undefined,
       isEnabled: async () => true,
+      vendGate: async () => ({ on: true }),
     });
     expect(sent).toBe(0);
     expect(send).not.toHaveBeenCalled();

@@ -28,9 +28,13 @@ describe("approval wire vocabularies equal the server's", () => {
     expect(sorted(APPROVAL_WIRE_STATUSES)).toEqual(sorted(APPROVAL_STATUSES));
   });
 
-  test("decide outcomes (8 values, including revoked, already_decided and stale)", () => {
-    expect(sorted(APPROVAL_WIRE_DECIDE_OUTCOMES)).toEqual(sorted(DECIDE_OUTCOMES));
-    expect(APPROVAL_WIRE_DECIDE_OUTCOMES).toHaveLength(8);
+  test("decide outcomes (9 values, including revoked, already_decided, stale and broker_off)", () => {
+    // #11637 PR-3b2 (CTO R8): `broker_off` is the server's answer to a vend approve refused before the RPC (thrown
+    // ApprovalBrokerOffError), so it is a wire outcome only: never in DECIDE_OUTCOMES, never an RPC outcome.
+    expect(sorted(APPROVAL_WIRE_DECIDE_OUTCOMES)).toEqual(sorted([...DECIDE_OUTCOMES, "broker_off"]));
+    expect(DECIDE_OUTCOMES as readonly string[]).not.toContain("broker_off");
+    expect(APPROVAL_WIRE_DECIDE_OUTCOMES).toHaveLength(9);
+    expect(APPROVAL_WIRE_DECIDE_OUTCOMES).toContain("broker_off");
     expect(APPROVAL_WIRE_DECIDE_OUTCOMES).toContain("stale");
     expect(APPROVAL_WIRE_DECIDE_OUTCOMES).toContain("revoked");
     expect(APPROVAL_WIRE_DECIDE_OUTCOMES).toContain("already_decided");
@@ -49,6 +53,7 @@ describe("approval wire vocabularies equal the server's", () => {
     const frame = (status: string, outcome?: string) => ({ type: "approval_status", approvalId: ID, conversationId: "c", status, ...(outcome ? { outcome } : {}) });
     for (const st of APPROVAL_STATUSES) expect(parseWSMessage(frame(st)).ok, st).toBe(true);
     for (const o of DECIDE_OUTCOMES) expect(parseWSMessage(frame("rejected", o)).ok, o).toBe(true);
+    expect(parseWSMessage(frame("pending", "broker_off")).ok).toBe(true);
     expect(parseWSMessage(frame("maybe")).ok).toBe(false);
     expect(parseWSMessage(frame("rejected", "deleted")).ok).toBe(false);
   });
