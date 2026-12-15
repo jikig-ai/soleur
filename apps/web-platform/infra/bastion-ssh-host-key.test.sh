@@ -157,10 +157,11 @@ ok "fixtures: no fixture key is the published bastion key" \
   "$(r=0; for f in "$FIX"/bastion-pin-*.pub; do [[ "$(pin_verdict "$f" "$FP_PUBLISHED")" == ok ]] && r=1; done; echo "$r")"
 OVR_KEY="$(grep -E '^[[:space:]]*public_key_openssh[[:space:]]*=' "$TFTEST" | sed -E 's/^[^"]*"//; s/\\n"[[:space:]]*$//')"
 eq "fixtures: the tftest's tls override key equals bastion-pin-match.pub's key line" "$OVR_KEY" "$FIX_KEY"
-# Guard 3 run order on 1.10.5: the first run that expects hcloud_server.bastion to fail is an apply on the other key.
-FIRST_PIN_RUN="$(awk '/^run "/{r=$0; body=""} {body=body"\n"$0} /^}/{ if (body ~ /expect_failures = \[hcloud_server\.bastion\]/) { print body; exit } }' "$TFTEST")"
-ok "tftest: the first pin run that expects a bastion failure applies (not plans) the other-key fixture" \
-  "$([[ "$FIRST_PIN_RUN" == *'command = apply'* && "$FIRST_PIN_RUN" == *'tests/fixtures/bastion-pin-other.pub'* ]]; echo $?)"
+# Guard 3 run order on 1.10.5 (CTO CI-1, #13782): a seed apply of tls_private_key.bastion_host_ssh precedes the first
+# run that expects hcloud_server.bastion to fail, which plans the other-key fixture against the seeded key.
+SEED_BEFORE_PIN="$(awk '/^run "/{r=$0; body=""} {body=body"\n"$0} /^}/{ if (body ~ /expect_failures = \[hcloud_server\.bastion\]/) { print seen_seed "|" body; exit } if (body ~ /command = apply/ && body ~ /tls_private_key\.bastion_host_ssh/ && body !~ /hcloud_server\.bastion/) seen_seed=1 }' "$TFTEST")"
+ok "tftest: a seed apply of tls_private_key.bastion_host_ssh precedes the first bastion-failure plan on the other-key fixture" \
+  "$([[ "$SEED_BEFORE_PIN" == 1'|'* && "$SEED_BEFORE_PIN" == *'command = plan'* && "$SEED_BEFORE_PIN" == *'tests/fixtures/bastion-pin-other.pub'* ]]; echo $?)"
 
 # ── Constants against their defining sources ──────────────────────────────────────────────────────────────────
 BIP="$(grep -E '^[[:space:]]*bastion_private_ip[[:space:]]*=[[:space:]]*"' "$BTF" | sed -E 's/.*"([^"]+)".*/\1/')"

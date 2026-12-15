@@ -3259,7 +3259,14 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // artifact zips via `gh api` (actions:read + pull-requests:read). NO SUBSTITUTE: GitHub Actions
   // artifact downloads require authentication even on public repositories, and no unauthenticated local
   // surface holds post-merge `merge_group` timing artifacts. Genuine.
-  const BASELINE_DECLARED_PROBES = 118;
+  // 118 -> 119 on 2026-12-14 (#13782 PR 2, merged after PR #14184 took 118): the new entry is
+  // `2026-12-13-feat-13782-webhook-tls-tunnel-cutover-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the same probe as the 115 -> 116 entry
+  // (`bash scripts/betterstack-query.sh --since 30m --grep SOLEUR_WEBHOOK_TLS_HEALTH --limit 3`), now proving the
+  // terminator that serves deploy. after the tunnel cutover, with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from
+  // Doppler soleur/prd_terraform. NO SUBSTITUTE: deploy.soleur.ai is CF-Access-gated and the terminator lives on
+  // private-network web-1, so no unauthenticated surface reports its health. Genuine.
+  const BASELINE_DECLARED_PROBES = 119;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
