@@ -7,7 +7,6 @@ import {
   OPENCODE_PRODUCTION_ROUTES,
   OPENCODE_SUBSCRIPTION_PROVIDER_IDS,
   buildOpencodeRouteDecisionEvent,
-  describeOpencodeEligibility,
   enumerateOpencodeEligibility,
   isOpencodeRouteVerdict,
   resolveOpencodeRoute,
@@ -71,7 +70,30 @@ describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
     expect(rows).toHaveLength(OPENCODE_PRODUCTION_ROUTES.length);
     expect(rows.every((r) => !r.eligible)).toBe(true);
     expect(rows.every((r) => typeof r.reason === "string" && r.reason.length > 0)).toBe(true);
-    expect(describeOpencodeEligibility()).toEqual({ eligible: false, reason: "register_unverified" });
+    // #14222: no summary helper — the enumeration rows ARE the summary.
+    expect(rows[0]).toEqual(expect.objectContaining({ eligible: false, reason: "register_unverified", registerCellState: "UNVERIFIED" }));
+  });
+
+  it("#14222 enumeration under settings facts (eu true / cap false) pins exact per-route reasons + blockers + registerCellState", () => {
+    const rows = enumerateOpencodeEligibility(OPENCODE_PRODUCTION_ROUTES, { euTenant: true, capWithinLimit: false });
+    expect(rows.map((r) => [r.routeId, r.reason, r.registerCellState, r.blockers])).toEqual([
+      ["opencode-anthropic-model1", "register_unverified", "UNVERIFIED", ["register_unverified", "fixture_model", "cap_exceeded"]],
+      ["opencode-anthropic-byok", "register_unverified", "UNVERIFIED", ["register_unverified", "fixture_model", "cap_exceeded", "credential_shape_env"]],
+      ["opencode-openai-model1", "register_unverified", "UNVERIFIED", ["register_unverified", "fixture_model", "cap_exceeded"]],
+      ["opencode-openai-byok", "register_unverified", "UNVERIFIED", ["register_unverified", "fixture_model", "cap_exceeded", "credential_shape_env"]],
+      ["opencode-gemini-vertex-backstop", "register_unverified", "UNKNOWN", ["register_unverified", "fixture_model", "cap_exceeded"]],
+      ["opencode-xai-model1", "register_unverified", "UNVERIFIED", ["register_unverified", "fixture_model", "residency", "cap_exceeded"]],
+      ["opencode-deepseek-model1", "register_unverified", "EXCLUDED", ["register_unverified", "fixture_model", "residency", "cap_exceeded", "credential_shape_env"]],
+    ]);
+  });
+
+  it("#14225 production route rows are deep-frozen (array, row, egressHosts)", () => {
+    expect(Object.isFrozen(OPENCODE_PRODUCTION_ROUTES)).toBe(true);
+    const row = OPENCODE_PRODUCTION_ROUTES[0]!;
+    expect(Object.isFrozen(row)).toBe(true);
+    expect(Object.isFrozen(row.egressHosts)).toBe(true);
+    expect(() => { (row as { registerCellState: string }).registerCellState = "CONFIRMED"; }).toThrow();
+    expect(OPENCODE_PRODUCTION_ROUTES[0]!.registerCellState).toBe("UNVERIFIED");
   });
 
   it("row 1: flipping a fixture cell to UNVERIFIED disables the route", () => {
@@ -311,16 +333,17 @@ describe("synthetic qualification binding (#14180)", () => {
   });
 });
 
-describe("dead-export census (#14188 Phase 6)", () => {
-  it("enumerateResolvableOpencodeRoutes has zero references in server/ and app/", async () => {
+describe("dead-export census (#14188 Phase 6, #14222)", () => {
+  it("retired enumeration helpers have zero references in server/ and app/", async () => {
     const { readdirSync, readFileSync } = await import("fs");
+    const retired = ["enumerateResolvableOpencodeRoutes", "describeOpencodeEligibility"];
     const hits: string[] = [];
     const walk = (dir: string): void => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {
         const p = join(dir, e.name);
         if (e.isDirectory()) walk(p);
         else if (e.isFile() && (e.name.endsWith(".ts") || e.name.endsWith(".tsx"))
-          && readFileSync(p, "utf8").includes("enumerateResolvableOpencodeRoutes")) hits.push(p);
+          && retired.some((n) => readFileSync(p, "utf8").includes(n))) hits.push(p);
       }
     };
     walk(join(__dirname, "..", "server"));

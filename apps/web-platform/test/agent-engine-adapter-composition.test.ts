@@ -58,6 +58,12 @@ describe("reviewed adapter composition", () => {
     expect(composeReviewedEngineFactories({ opencodeVerdict: mintedVerdict(), opencodeAuth: {} as never }).opencode).toBeUndefined();
   });
 
+  it("#14225 refuses an opencode key in additionalFactories (OpenCode runtime constructs opencode itself)", () => {
+    expect(() => composeReviewedEngineFactories({
+      additionalFactories: { opencode: () => ({} as never) },
+    })).toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
+  });
+
   it("registers a future engine through an additive factory map", () => {
     const grok = {} as never;
     const factories = composeReviewedEngineFactories({
