@@ -1107,13 +1107,13 @@ def _ssh_bridge_action_tierb_ok(rel, texts, an):
             return False
         for ek, ev in st_env.items():
             eku = str(ek).upper()
-            if eku == "DOPPLER_TOKEN":
+            if ek == "DOPPLER_TOKEN":
                 continue
-            if eku == "DOPPLER_PROJECT":
+            if ek == "DOPPLER_PROJECT":
                 if str(ev).strip() != "soleur-ssh-bridge":
                     return False
                 continue
-            if eku == "DOPPLER_CONFIG":
+            if ek == "DOPPLER_CONFIG":
                 if str(ev).strip() != "prd":
                     return False
                 continue
