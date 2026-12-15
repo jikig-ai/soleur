@@ -1,6 +1,6 @@
 ---
 title: "Privacy Policy"
-description: "Soleur's Privacy Policy: how the platform handles personal data with its local-first architecture, what is collected on the documentation site, and your rights."
+description: "Soleur's Privacy Policy: how Jikigai handles personal data across the Soleur Web Platform, documentation site, and local Plugin, and your GDPR rights."
 layout: base.njk
 permalink: legal/privacy-policy/
 ---

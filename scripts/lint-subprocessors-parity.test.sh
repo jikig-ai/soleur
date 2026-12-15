@@ -2,10 +2,11 @@
 # lint-subprocessors-parity.test.sh -- synthesized mutation & live-repo suite for
 # scripts/lint-subprocessors-parity.py (Wave 3A-1, Ref #13980 / #4350).
 #
-# Anti-vacuity: tracks independent call-site `cases` plus `passes`/`fails` and enforces
-# both the conservation identity (`passes + fails == cases`) and the literal `MIN_CASES`
-# floor via direct stderr output + `exit 1` (never routed through `fail()`), so
-# `scripts/guard-vacuity-floor.test.sh` scores FIRES under neutered assertion machinery.
+# Anti-vacuity: tracks independent call-site `cases` plus `passes`/`fails`, runs a
+# subshell instrument self-test proving pass()/fail() move their own counters, and
+# enforces both `[FATAL] accounting` conservation and the literal `MIN_CASES` floor via
+# direct stderr output + `exit 1` (never routed through `fail()`), compatible with
+# `scripts/guard-vacuity-floor.test.sh` ARMs 1–10d.
 
 set -euo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
@@ -20,12 +21,37 @@ cases=0
 pass() { passes=$((passes + 1)); printf '[ok] %s\n' "$1"; }
 fail() { fails=$((fails + 1)); printf '[FAIL] %s\n' "$1" >&2; }
 
+# Instrument self-test (proves verdict helpers actually increment their own counters).
+if ! (
+  passes=0; fails=0
+  pass "selftest-pass" >/dev/null
+  fail "selftest-fail" 2>/dev/null
+  [[ "$passes" -eq 1 && "$fails" -eq 1 ]]
+); then
+  printf '[FATAL] instrument self-test: pass()/fail() did not each move their counter by 1\n' >&2
+  exit 1
+fi
+
 TMP="$(mktemp -d "${TMPDIR}/subproc-parity-test.XXXXXXXX")" || {
   echo "FATAL: mktemp failed" >&2
   exit 2
 }
 cleanup() { [[ -n "${TMP:-}" && -d "$TMP" ]] && rm -rf "$TMP" || true; }
 trap cleanup EXIT
+
+# Mutation helper that fails loud (rc=2) if a sed edit failed to alter the target file.
+mutate_file() {
+  local file="$1" expr="$2"
+  local before="$TMP/mutate-before.$$"
+  cp "$file" "$before"
+  sed -i "$expr" "$file"
+  if cmp -s "$before" "$file"; then
+    rm -f "$before"
+    printf 'FATAL: mutation did not land on %s (expr: %s)\n' "$file" "$expr" >&2
+    exit 2
+  fi
+  rm -f "$before"
+}
 
 write_clean_fixture() {
   local dir="$1"
@@ -78,17 +104,17 @@ type: sub-processors
 | Sentry (Functional Software GmbH) | Error monitoring | Germany (EU) | Intra-EU + SCCs | Auto-incorporated | Web Platform |
 | Bullet Train Limited (Flagsmith) | Feature flags | UK / AWS | UK Adequacy + UK IDTA + EU SCCs | Auto-incorporated | Web Platform |
 | Doppler Inc | Secrets management | United States | EU-US DPF | Verification pending | Operations |
-| Better Stack s.r.o. | Log aggregation | EU region | Intra-EU | DPA execution open | Web Platform |
+| Better Stack s.r.o. | Log aggregation | EU region | Intra-EU under verification | Not executed (no Article 28 DPA in force) | Web Platform |
 
 ## 3. Operational, Documentation & Communications Providers
 
 | Sub-processor | Purpose / Role | Processing Region | Transfer Mechanism & Safeguard | DPA Status & Vendor Reference | Scope |
 |---|---|---|---|---|---|
-| Buttondown LLC | Newsletter & updates | United States | EU Standard Contractual Clauses (Module 2 only — not EU-US DPF) | Auto-incorporated | Docs & Comms |
-| Google LLC (osv.dev) | Advisory lookups | United States | SCC-equivalent | Auto-incorporated | Security Scanning |
+| Buttondown LLC | Newsletter & updates | United States | EU Standard Contractual Clauses (Module 2 only — not EU-US DPF) | Auto-incorporated | Docs & Communications |
+| Google LLC (osv.dev) | Advisory lookups | United States | No personal data transmitted | Non-personal-data public API | Security Scanning |
 | GitHub Inc | Source hosting & CI | United States | EU-US DPF + SCCs | Verification pending | Operations |
 | Plausible Analytics (Plausible Insights OÜ) | Privacy analytics | Estonia (EU) | Intra-EU | Verification pending | Operations |
-| Proton AG | Legal & ops email | Switzerland | Swiss Adequacy | DPA execution open | Legal & Ops |
+| Proton AG | Legal & ops email | Switzerland | Swiss Adequacy | Not executed (no Article 28 DPA in force) | Legal & Ops |
 EOF
 
   cp "$dir/sub-processors.md" "$dir/mirror-sub-processors.md"
@@ -111,25 +137,25 @@ run_case() {
   pass "$name"
 }
 
-# 1. Clean synthesized baseline
+# 1. Clean synthesized baseline (also positive control for honest "Not executed (no Article 28 DPA in force)")
 BASE="$TMP/c01-clean"
 write_clean_fixture "$BASE"
-run_case "clean synthesized baseline exits 0 with SUBPROCESSORS_PARITY_OK" 0 \
+run_case "clean synthesized baseline exits 0 with honest Not executed phrasing" 0 \
   "SUBPROCESSORS_PARITY_OK posture=15 public=15" \
   --posture "$BASE/compliance-posture.md" \
   --public "$BASE/sub-processors.md" \
   --mirror "$BASE/mirror-sub-processors.md"
 
-# 2. Live repo check
+# 2. Live repo check (unbounded >= 15 pattern so vendor #20+ does not break CI)
 run_case "live repository passes parity linter" 0 \
-  "SUBPROCESSORS_PARITY_OK posture=1[5-9] public=1[5-9]"
+  "SUBPROCESSORS_PARITY_OK posture=(1[5-9]|[2-9][0-9]+) public=(1[5-9]|[2-9][0-9]+)"
 
 # 3. Missing vendor in public sub-processors.md
 C03="$TMP/c03-missing"
 write_clean_fixture "$C03"
-sed -i '/Sentry (Functional Software GmbH)/d' "$C03/sub-processors.md"
+mutate_file "$C03/sub-processors.md" '/Sentry (Functional Software GmbH)/d'
 run_case "missing vendor in public table fails rc=1" 1 \
-  "Sentry" \
+  "vendor 'Sentry \(Functional Software GmbH\)' in compliance-posture\.md is missing" \
   --posture "$C03/compliance-posture.md" \
   --public "$C03/sub-processors.md" \
   --mirror "$C03/mirror-sub-processors.md"
@@ -139,129 +165,223 @@ C04="$TMP/c04-extra"
 write_clean_fixture "$C04"
 printf '| Unvetted Analytics Corp | Analytics | US | SCCs | Auto-incorporated | Ops |\n' >> "$C04/sub-processors.md"
 run_case "extra unvetted vendor in public table fails rc=1" 1 \
-  "Unvetted Analytics Corp" \
+  "unlisted vendor 'Unvetted Analytics Corp'" \
   --posture "$C04/compliance-posture.md" \
   --public "$C04/sub-processors.md" \
   --mirror "$C04/mirror-sub-processors.md"
 
-# 5. NOT EXECUTED vendor (Better Stack) overclaimed as Signed
-C05="$TMP/c05-overclaim-betterstack"
+# 5. Isolated _OVERCLAIM_RE test (satisfies _PENDING_CUE_RE with 'verification pending', only _OVERCLAIM_RE fires)
+C05="$TMP/c05-overclaim-only"
 write_clean_fixture "$C05"
-sed -i 's/| Better Stack s.r.o. | Log aggregation | EU region | Intra-EU | DPA execution open |/| Better Stack s.r.o. | Log aggregation | EU region | Intra-EU | Signed |/' "$C05/sub-processors.md"
-run_case "NOT EXECUTED vendor overclaimed as Signed fails rc=1" 1 \
-  "Better Stack" \
+mutate_file "$C05/sub-processors.md" 's/| GitHub Inc | Source hosting & CI | United States | EU-US DPF + SCCs | Verification pending |/| GitHub Inc | Source hosting \& CI | United States | EU-US DPF + SCCs | Signed (verification pending) |/'
+run_case "overclaim paired with pending cue still triggers _OVERCLAIM_RE" 1 \
+  "open DPA vendor 'GitHub Inc'.*overclaims 'Signed'" \
   --posture "$C05/compliance-posture.md" \
   --public "$C05/sub-processors.md" \
   --mirror "$C05/mirror-sub-processors.md"
 
-# 6. NOT EXECUTED vendor (Proton AG) overclaimed as Auto-incorporated
-C06="$TMP/c06-overclaim-proton"
+# 6. Isolated _PENDING_CUE_RE test (neutral text: no overclaim word, only missing open/pending cue fires)
+C06="$TMP/c06-open-cue-only"
 write_clean_fixture "$C06"
-sed -i 's/| Proton AG | Legal & ops email | Switzerland | Swiss Adequacy | DPA execution open |/| Proton AG | Legal \& ops email | Switzerland | Swiss Adequacy | Auto-incorporated |/' "$C06/sub-processors.md"
-run_case "NOT EXECUTED vendor overclaimed as Auto-incorporated fails rc=1" 1 \
-  "Proton" \
+mutate_file "$C06/sub-processors.md" 's/| Doppler Inc | Secrets management | United States | EU-US DPF | Verification pending |/| Doppler Inc | Secrets management | United States | EU-US DPF | Standard vendor terms |/'
+run_case "neutral status omitting open/pending cue triggers _PENDING_CUE_RE" 1 \
+  "open DPA vendor 'Doppler Inc'.*lacks an explicit open/pending cue" \
   --posture "$C06/compliance-posture.md" \
   --public "$C06/sub-processors.md" \
   --mirror "$C06/mirror-sub-processors.md"
 
-# 7. PENDING vendor (GitHub Inc) overclaimed as Executed
-C07="$TMP/c07-overclaim-github"
+# 7. NOT EXECUTED vendor softened to Verification pending (#7717 rule)
+C07="$TMP/c07-soften-not-executed"
 write_clean_fixture "$C07"
-sed -i 's/| GitHub Inc | Source hosting & CI | United States | EU-US DPF + SCCs | Verification pending |/| GitHub Inc | Source hosting \& CI | United States | EU-US DPF + SCCs | Executed |/' "$C07/sub-processors.md"
-run_case "PENDING vendor overclaimed as Executed fails rc=1" 1 \
-  "GitHub" \
+mutate_file "$C07/sub-processors.md" 's/| Better Stack s.r.o. | Log aggregation | EU region | Intra-EU under verification | Not executed (no Article 28 DPA in force) |/| Better Stack s.r.o. | Log aggregation | EU region | Intra-EU under verification | Verification pending |/'
+run_case "NOT EXECUTED vendor softened to Verification pending fails rc=1" 1 \
+  "unexecuted DPA vendor 'Better Stack s\.r\.o\.' \(posture=not-executed\) softens status" \
   --posture "$C07/compliance-posture.md" \
   --public "$C07/sub-processors.md" \
   --mirror "$C07/mirror-sub-processors.md"
 
-# 8. AUTO (verification pending) vendor (Doppler Inc) omitting open/pending cue
-C08="$TMP/c08-overclaim-doppler"
+# 8. AUTO vendor overclaimed as bilaterally Signed
+C08="$TMP/c08-auto-overclaim-signed"
 write_clean_fixture "$C08"
-sed -i 's/| Doppler Inc | Secrets management | United States | EU-US DPF | Verification pending |/| Doppler Inc | Secrets management | United States | EU-US DPF | Active DPA |/' "$C08/sub-processors.md"
-run_case "auto-verification-pending vendor claiming Active DPA fails rc=1" 1 \
-  "Doppler" \
+mutate_file "$C08/sub-processors.md" 's/| Stripe Inc | Billing | United States | EU-US DPF + SCCs | Auto-incorporated |/| Stripe Inc | Billing | United States | EU-US DPF + SCCs | Signed |/'
+run_case "AUTO vendor overclaimed as Signed fails rc=1" 1 \
+  "auto DPA vendor 'Stripe Inc' \(posture=auto\) overclaims 'Signed'" \
   --posture "$C08/compliance-posture.md" \
   --public "$C08/sub-processors.md" \
   --mirror "$C08/mirror-sub-processors.md"
 
-# 9. Internal artifact leakage on canonical sub-processors.md
+# 9. Canonical internal-artifact leakage (per-pattern: #7529, soleur-web-platform, GitHub issue URL)
 C09="$TMP/c09-leak-canonical"
 write_clean_fixture "$C09"
-printf '\nSee tracking issue #7529 and knowledge-base/legal/compliance-posture.md (soleur-web-2).\n' >> "$C09/sub-processors.md"
-run_case "internal artifact leakage on canonical fails rc=1" 1 \
-  "internal-artifact|leakage|#7529" \
+printf '\nSee https://github.com/jikig-ai/soleur/issues/7529 and soleur-web-platform (PR#14226).\n' >> "$C09/sub-processors.md"
+run_case "internal artifact leakage on canonical fails with canonical surface + URL + hostname" 1 \
+  "internal-artifact leakage \(GitHub issue/PR URL\) in canonical sub-processors\.md.*internal-artifact leakage \(internal hostname\) in canonical sub-processors\.md|internal-artifact leakage \(internal hostname\) in canonical sub-processors\.md" \
   --posture "$C09/compliance-posture.md" \
   --public "$C09/sub-processors.md" \
   --mirror "$C09/mirror-sub-processors.md"
 
-# 10. Internal artifact leakage on Eleventy mirror sub-processors.md
+# 10. Mirror internal-artifact leakage (Better Stack ingest host s2457081.eu-fsn-3.betterstackdata.com + RFC 1918 172.16.0.10 + soleur-bastion)
 C10="$TMP/c10-leak-mirror"
 write_clean_fixture "$C10"
-printf '\nInternal source 2457081 on 10.0.1.5 (ADR-343).\n' >> "$C10/mirror-sub-processors.md"
-run_case "internal artifact leakage on Eleventy mirror fails rc=1" 1 \
-  "internal-artifact|leakage|2457081" \
+printf '\nIngest https://s2457081.eu-fsn-3.betterstackdata.com/ from soleur-bastion (172.16.0.10).\n' >> "$C10/mirror-sub-processors.md"
+run_case "internal artifact leakage on mirror catches betterstackdata + bastion + RFC1918" 1 \
+  "internal-artifact leakage \(Better Stack ingest/source ID\) in mirror sub-processors\.md" \
   --posture "$C10/compliance-posture.md" \
   --public "$C10/sub-processors.md" \
   --mirror "$C10/mirror-sub-processors.md"
 
-# 11. Buttondown DPF overclaim
-C11="$TMP/c11-buttondown-dpf"
+# 11. HTML numeric entity negative control (&#8212; must NOT false-trigger issue/PR ref)
+C11="$TMP/c11-html-entity"
 write_clean_fixture "$C11"
-sed -i 's/EU Standard Contractual Clauses (Module 2 only — not EU-US DPF)/EU-US DPF + SCCs/' "$C11/sub-processors.md"
-run_case "Buttondown affirmative DPF claim fails rc=1" 1 \
-  "Buttondown" \
+printf '\nFooter note &#8212; Jikigai SARL.\n' >> "$C11/mirror-sub-processors.md"
+run_case "HTML numeric entity &#8212; does not false-trigger issue-ref leakage" 0 \
+  "SUBPROCESSORS_PARITY_OK posture=15 public=15" \
   --posture "$C11/compliance-posture.md" \
   --public "$C11/sub-processors.md" \
   --mirror "$C11/mirror-sub-processors.md"
 
-# 12. Non-vacuity floor breach (posture < 14 rows)
-C12="$TMP/c12-vacuity-floor"
+# 12. Buttondown affirmative abbreviated DPF claim -> rc=1
+C12="$TMP/c12-buttondown-dpf-abbr"
 write_clean_fixture "$C12"
-sed -i '/Proton AG/d; /Buttondown LLC/d' "$C12/compliance-posture.md"
-sed -i '/Proton AG/d; /Buttondown LLC/d' "$C12/sub-processors.md"
-run_case "posture table shrunk below non-vacuity floor fails rc=1" 1 \
-  "floor|fewer than 14" \
+mutate_file "$C12/sub-processors.md" 's/EU Standard Contractual Clauses (Module 2 only — not EU-US DPF)/EU-US DPF + SCCs/'
+run_case "Buttondown affirmative DPF claim fails rc=1" 1 \
+  "Buttondown row carries affirmative DPF claim" \
   --posture "$C12/compliance-posture.md" \
   --public "$C12/sub-processors.md" \
   --mirror "$C12/mirror-sub-processors.md"
 
-# 13. Duplicate vendor in public sub-processors.md
-C13="$TMP/c13-duplicate-vendor"
+# 13. Buttondown mixed negated + spelled-out affirmative Data Privacy Framework -> rc=1
+C13="$TMP/c13-buttondown-dpf-spelled"
 write_clean_fixture "$C13"
-printf '| Proton AG | Duplicate row | Switzerland | Swiss Adequacy | DPA execution open | Legal & Ops |\n' >> "$C13/sub-processors.md"
-run_case "duplicate vendor row in public table fails rc=1" 1 \
-  "duplicate|Duplicate" \
+mutate_file "$C13/sub-processors.md" 's/EU Standard Contractual Clauses (Module 2 only — not EU-US DPF)/not EU-US DPF; relies on Data Privacy Framework/'
+run_case "Buttondown mixed negated plus spelled-out Data Privacy Framework fails rc=1" 1 \
+  "Buttondown row carries affirmative DPF claim.*Data Privacy Framework" \
   --posture "$C13/compliance-posture.md" \
   --public "$C13/sub-processors.md" \
   --mirror "$C13/mirror-sub-processors.md"
 
-# 14. Missing file -> rc=2
-run_case "missing posture file exits rc=2" 2 \
-  "not found|missing|cannot read" \
-  --posture "$TMP/does-not-exist.md" \
-  --public "$BASE/sub-processors.md" \
-  --mirror "$BASE/mirror-sub-processors.md"
+# 14. Buttondown negated spelled-out positive control -> rc=0
+C14="$TMP/c14-buttondown-negated-spelled"
+write_clean_fixture "$C14"
+mutate_file "$C14/sub-processors.md" 's/not EU-US DPF/not certified under EU–US Data Privacy Framework/'
+run_case "Buttondown negated spelled-out en-dash Data Privacy Framework passes rc=0" 0 \
+  "SUBPROCESSORS_PARITY_OK posture=15 public=15" \
+  --posture "$C14/compliance-posture.md" \
+  --public "$C14/sub-processors.md" \
+  --mirror "$C14/mirror-sub-processors.md"
 
-# 15. Malformed posture table (missing heading) -> rc=2
-C15="$TMP/c15-malformed"
+# 15. Many-to-one vendor collision (second posture affiliate omitted from public table) -> rc=1
+C15="$TMP/c15-many-to-one"
 write_clean_fixture "$C15"
-printf '# Empty doc without section\n' > "$C15/compliance-posture.md"
-run_case "malformed posture table exits rc=2" 2 \
-  "Vendor DPA Status|parse" \
+printf '| Supabase Pte. Ltd. | AUTO | 2026-12-15 | SCCs | Singapore | Affiliate |\n' >> "$C15/compliance-posture.md"
+run_case "many-to-one posture-to-public vendor collision fails rc=1" 1 \
+  "many-to-one vendor collision on public row 'Supabase Inc'" \
   --posture "$C15/compliance-posture.md" \
   --public "$C15/sub-processors.md" \
   --mirror "$C15/mirror-sub-processors.md"
 
+# 16. Pipe-less GFM unlisted vendor row (no leading |) must still be caught -> rc=1
+C16="$TMP/c16-pipeless-gfm"
+write_clean_fixture "$C16"
+printf 'Shadow Trackers Ltd | Analytics | US | SCCs | Auto-incorporated | Ops\n' >> "$C16/sub-processors.md"
+run_case "pipe-less GFM unlisted vendor row fails rc=1 (no fail-open skip)" 1 \
+  "unlisted vendor 'Shadow Trackers Ltd'" \
+  --posture "$C16/compliance-posture.md" \
+  --public "$C16/sub-processors.md" \
+  --mirror "$C16/mirror-sub-processors.md"
+
+# 17. Alias-based duplicate vendor in public table -> rc=1
+C17="$TMP/c17-alias-duplicate"
+write_clean_fixture "$C17"
+printf '| Proton | Duplicate alias row | Switzerland | Swiss Adequacy | Not executed | Legal & Ops |\n' >> "$C17/sub-processors.md"
+run_case "alias-based duplicate vendor in public table fails rc=1" 1 \
+  "duplicate vendor in public sub-processors\.md: 'Proton'" \
+  --posture "$C17/compliance-posture.md" \
+  --public "$C17/sub-processors.md" \
+  --mirror "$C17/mirror-sub-processors.md"
+
+# 18. Non-vacuity floor breach (posture < 14 and public < 8) -> rc=1
+C18="$TMP/c18-vacuity-floor"
+write_clean_fixture "$C18"
+mutate_file "$C18/compliance-posture.md" '/Resend Inc/d; /Buttondown LLC/d'
+mutate_file "$C18/sub-processors.md" '/Resend Inc/d; /Buttondown LLC/d; /GitHub Inc/d; /Plausible/d; /Google LLC/d; /Doppler/d; /Better Stack/d; /Flagsmith/d'
+run_case "posture (<14) and public (<8) non-vacuity floor breach fails rc=1" 1 \
+  "public sub-processors table has 7 row\(s\), fewer than 8 floor" \
+  --posture "$C18/compliance-posture.md" \
+  --public "$C18/sub-processors.md" \
+  --mirror "$C18/mirror-sub-processors.md"
+
+# 19. Missing file -> rc=2
+run_case "missing posture file exits rc=2" 2 \
+  "cannot read posture file" \
+  --posture "$TMP/does-not-exist.md" \
+  --public "$BASE/sub-processors.md" \
+  --mirror "$BASE/mirror-sub-processors.md"
+
+# 20. Symlink input rejected via O_NOFOLLOW -> rc=2
+C20="$TMP/c20-symlink"
+write_clean_fixture "$C20"
+ln -s "$C20/sub-processors.md" "$C20/symlink-public.md"
+run_case "symlinked public file rejected rc=2" 2 \
+  "cannot read public sub-processors file" \
+  --posture "$C20/compliance-posture.md" \
+  --public "$C20/symlink-public.md" \
+  --mirror "$C20/mirror-sub-processors.md"
+
+# 21. Invalid UTF-8 bytes rejected rc=2 (no uncaught UnicodeDecodeError)
+C21="$TMP/c21-bad-utf8"
+write_clean_fixture "$C21"
+printf '\xff\xfe\x00' > "$C21/mirror-sub-processors.md"
+run_case "invalid UTF-8 mirror file exits rc=2" 2 \
+  "cannot read mirror sub-processors file" \
+  --posture "$C21/compliance-posture.md" \
+  --public "$C21/sub-processors.md" \
+  --mirror "$C21/mirror-sub-processors.md"
+
+# 22. Malformed posture table (missing heading) -> rc=2
+C22="$TMP/c22-malformed-posture"
+write_clean_fixture "$C22"
+printf '# Empty doc without section\n' > "$C22/compliance-posture.md"
+run_case "malformed posture table exits rc=2" 2 \
+  "Vendor DPA Status" \
+  --posture "$C22/compliance-posture.md" \
+  --public "$C22/sub-processors.md" \
+  --mirror "$C22/mirror-sub-processors.md"
+
+# 23. Malformed public table (< 5 columns) -> rc=2
+C23="$TMP/c23-malformed-public-cols"
+write_clean_fixture "$C23"
+cat > "$C23/sub-processors.md" <<'EOF'
+| Sub-processor | Transfer | DPA Status |
+|---|---|---|
+| Hetzner Online GmbH | EU | Signed |
+EOF
+run_case "malformed public table (<5 columns) exits rc=2" 2 \
+  "expected >= 5" \
+  --posture "$C23/compliance-posture.md" \
+  --public "$C23/sub-processors.md" \
+  --mirror "$C23/mirror-sub-processors.md"
+
+# 24. Malformed public table (cell count mismatch) -> rc=2
+C24="$TMP/c24-malformed-public-cells"
+write_clean_fixture "$C24"
+printf '| Broken Row | Missing cols |\n' >> "$C24/sub-processors.md"
+run_case "malformed public table row cell mismatch exits rc=2" 2 \
+  "expected 6" \
+  --posture "$C24/compliance-posture.md" \
+  --public "$C24/sub-processors.md" \
+  --mirror "$C24/mirror-sub-processors.md"
+
 printf 'passed: %d  failed: %d  cases: %d\n' "$passes" "$fails" "$cases"
 
-# Direct-exit anti-vacuity & conservation floor (ADR-193 / guard-vacuity-floor.test.sh)
-MIN_CASES=15
-if (( cases < MIN_CASES )); then
-  printf 'FATAL: anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$MIN_CASES" >&2
+# Direct-exit anti-vacuity & conservation floor (ADR-193 / guard-vacuity-floor.test.sh ARMs 1-10d)
+if [[ $((passes + fails)) -ne "$cases" ]]; then
+  printf '[FATAL] accounting: passes(%d) + fails(%d) != cases(%d)\n' "$passes" "$fails" "$cases" >&2
   exit 1
 fi
-if (( passes + fails != cases )); then
-  printf 'FATAL: accounting mismatch: passes(%d) + fails(%d) != cases(%d)\n' "$passes" "$fails" "$cases" >&2
+MIN_CASES=24
+if (( cases < MIN_CASES )); then
+  printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$MIN_CASES" >&2
   exit 1
 fi
 (( fails == 0 )) || exit 1

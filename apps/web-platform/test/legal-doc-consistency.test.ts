@@ -421,21 +421,20 @@ describe("legal-doc consistency: source ↔ Eleventy mirror", () => {
   );
 
   test("Better Stack DPA URL points to live https://betterstack.com/dpa (never 404 /legal/dpa)", () => {
-    for (const doc of ["privacy-policy", "data-protection-disclosure"] as const) {
+    for (const doc of DOCS) {
       const source = loadSource(doc);
       const mirror = loadMirror(doc);
-      expect(source, `source ${doc} still links 404 betterstack.com/legal/dpa`).not.toContain(
-        "https://betterstack.com/legal/dpa",
+      expect(source, `source ${doc} still links 404 betterstack.com/legal/dpa`).not.toMatch(
+        /betterstack\.com\/legal\/dpa/i,
       );
-      expect(mirror, `mirror ${doc} still links 404 betterstack.com/legal/dpa`).not.toContain(
-        "https://betterstack.com/legal/dpa",
+      expect(mirror, `mirror ${doc} still links 404 betterstack.com/legal/dpa`).not.toMatch(
+        /betterstack\.com\/legal\/dpa/i,
       );
-      expect(source, `source ${doc} missing live https://betterstack.com/dpa`).toContain(
-        "https://betterstack.com/dpa",
-      );
-      expect(mirror, `mirror ${doc} missing live https://betterstack.com/dpa`).toContain(
-        "https://betterstack.com/dpa",
-      );
+    }
+    const LIVE_LINK = "[Better Stack DPA](https://betterstack.com/dpa)";
+    for (const doc of ["privacy-policy", "data-protection-disclosure", "sub-processors"] as const) {
+      expect(loadSource(doc), `source ${doc} missing live ${LIVE_LINK}`).toContain(LIVE_LINK);
+      expect(loadMirror(doc), `mirror ${doc} missing live ${LIVE_LINK}`).toContain(LIVE_LINK);
     }
   });
 

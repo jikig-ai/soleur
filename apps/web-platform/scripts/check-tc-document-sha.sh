@@ -9,12 +9,11 @@
 # 2026-05-22-feat-legal-doc-sha-mirror-guard-plan.md).
 #
 # Per-doc invariants for every canonical at docs/legal/*.md:
-#   1. (terms-and-conditions only) Canonical and Eleventy mirror have
-#      identical normalised prose bodies after the doc-agnostic collapse
-#      pipeline. Body-equivalence enforcement for the 8 non-T&C docs is
-#      intentionally deferred — those docs have pre-existing benign drift
-#      (link autolink form, horizontal-rule layout, agent-count phrasing)
-#      that needs a one-off remediation PR before the gate can fire.
+#   1. (BODY_EQUIVALENCE_DOCS: terms-and-conditions, acceptable-use-policy,
+#      disclaimer, sub-processors) Canonical and Eleventy mirror have identical
+#      normalised prose bodies after the doc-agnostic collapse pipeline.
+#      Body-equivalence enforcement for the remaining 6 legacy docs is
+#      intentionally deferred until their pre-existing drift (#7465) is cleared.
 #   2. The corresponding SHA literal is present in the appropriate file:
 #      - terms-and-conditions: TC_DOCUMENT_SHA in
 #        apps/web-platform/lib/legal/tc-version.ts (load-bearing — written
@@ -69,14 +68,15 @@ for lit in "$LITERAL_FILE_TC" "$LITERAL_FILE_OTHERS"; do
 done
 
 # ----------------------------------------------------------------------
-# Normalisation helpers (T&C body-equivalence step only).
+# Normalisation helpers (BODY_EQUIVALENCE_DOCS body-equivalence step).
 #
 # These three functions used to live inline here. #7387 moved them to
 # scripts/lib/legal-normalise.sh so the mirror-drift ratchet
 # (scripts/lint-legal-mirror-drift-baseline.sh) measures the corpus with
 # the SAME implementation instead of a second one that could drift
 # silently in the opposite direction. Behaviour is unchanged: the library's
-# suite pins the pre-extraction output hash of all nine document pairs.
+# suite pins the pre-extraction output hash on synthesized fixtures and
+# smoke-checks all 10 live document pairs.
 #
 # Resolved relative to BASH_SOURCE, not the CWD -- CI invokes this script
 # from the repo root but a local operator may not, and a CWD-relative

@@ -15,7 +15,7 @@
 # same way the SHA guard does. A second implementation is a second thing to drift, and
 # the two would disagree silently -- each green, in different directions. One definition
 # site, two consumers; scripts/lib/legal-normalise.test.sh asserts the count is exactly 1
-# and pins the pre-extraction output hashes for all nine document pairs.
+# and pins the engine output on synthesized fixtures plus smoke-checks all 10 live pairs.
 #
 # CONSUMERS
 #   apps/web-platform/scripts/check-tc-document-sha.sh   (SHA pinning + T&C body equivalence)
