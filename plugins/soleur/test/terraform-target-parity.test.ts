@@ -5259,16 +5259,35 @@ const G2_DESTROY_CMD = new RegExp(
 );
 const G2_DESTROY_FLAG = /(?<![\w-])-destroy(?![\w-])/;
 
+/** Extract top-level `env:` key->value pairs (single-line scalar entries) from a workflow's header before `jobs:`. */
+function g2TopEnv(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const head = text.includes("\njobs:\n") ? text.slice(0, text.indexOf("\njobs:\n")) : text;
+  const m = /^env:\s*\n((?:[ \t]+[^\n]*\n?)*)/m.exec(head);
+  if (!m) return out;
+  for (const line of m[1].split("\n")) {
+    const kv = /^[ \t]+([A-Za-z_][A-Za-z0-9_]*):[ \t]*(.+?)[ \t]*$/.exec(line);
+    if (kv) out[kv[1]] = kv[2].replace(/^(["'])(.*)\1$/, "$2").trim();
+  }
+  return out;
+}
+
 /**
- * Is this step's `working-directory` a rehearsal SUB-ROOT (its own state)? The path is NORMALISED first: `apps/web-platform/infra/.`
- * and `.../infra/./` are the main root itself, and `.../infra/sub/..` is too, so none of them is an exemption. `[ \t]*` (never `\s*`)
- * keeps the scan linear: `\s*` with /m crosses newlines and goes quadratic on a whitespace-only input.
+ * Is this step's `working-directory` a rehearsal or isolated SUB-ROOT (its own state)? The path is NORMALISED first:
+ * `apps/web-platform/infra/.` and `.../infra/./` are the main root itself, and `.../infra/sub/..` is too, so none of
+ * them is an exemption. `[ \t]*` (never `\s*`) keeps the scan linear: `\s*` with /m crosses newlines and goes quadratic
+ * on a whitespace-only input.
  */
-function g2IsSubRoot(step: string): boolean {
+function g2IsSubRoot(step: string, wfEnv?: Record<string, string>): boolean {
   const m = /^[ \t]*(?:-[ \t]+)?working-directory:[ \t]*(.*)$/m.exec(step); // greedy then trim: a lazy `(.*?)[ \t]*$` is quadratic on a long whitespace run
   if (!m) return false;
-  const v = m[1].replace(/^(["'])(.*)\1$/, "$2").trim();
+  let v = m[1].replace(/^(["'])(.*)\1$/, "$2").trim();
   if (/^\$\{\{\s*env\.REHEARSAL_DIR\s*\}\}$/.test(v)) return true;
+  const envRef = /^\$\{\{\s*env\.(CI_SSH_KEY_DIR)\s*\}\}$/.exec(v);
+  if (envRef) {
+    if (!wfEnv) return false;
+    v = wfEnv[envRef[1]] ?? "";
+  }
   const root = "apps/web-platform/infra/";
   const i = v.indexOf(root);
   if (i < 0) return false;
@@ -5279,17 +5298,17 @@ function g2IsSubRoot(step: string): boolean {
 }
 
 /** Every (verb, address) a job's code reaches: -target/-replace in `=`/space/quoted/escaped-quote spellings, destroy, state writes. */
-function g2JobVerbs(code: string): Array<[string, string]> {
+function g2JobVerbs(code: string, wfEnv?: Record<string, string>): Array<[string, string]> {
   const out: Array<[string, string]> = [];
   const flag = new RegExp(`-(target|replace)(?:=|\\s+)[\\\\'"]*(?:module\\.[A-Za-z0-9_-]+\\.)*(${G2_ADDR_ALT})(?![A-Za-z0-9_])`, "g");
   for (const m of code.matchAll(flag)) out.push([m[1], m[2]]);
-  // Destroy, judged per STEP: a step whose `working-directory` is a rehearsal SUB-ROOT (its own state; the two rehearsal
-  // workflows and their teardown steps) is out of scope unless it also names a sole-copy address (the flag scan above and
-  // the state-write scan below already see that). Every other destroy is a hit. `[ack-destroy]` has a word char before the
-  // dash, and prose `terraform destroy` sits behind a backtick/quote, so neither is the command.
+  // Destroy, judged per STEP: a step whose `working-directory` is a rehearsal or isolated SUB-ROOT (its own state; the two
+  // rehearsal workflows and ci-ssh-key-root's teardown arm) is out of scope unless it also names a sole-copy address (the
+  // flag scan above and the state-write scan below already see that). Every other destroy is a hit. `[ack-destroy]` has a
+  // word char before the dash, and prose `terraform destroy` sits behind a backtick/quote, so neither is the command.
   for (const step of code.split(/\n(?= {6}- )/)) {
     const isDestroy = G2_DESTROY_FLAG.test(step) || G2_DESTROY_CMD.test(step);
-    if (isDestroy && !g2IsSubRoot(step)) out.push(["destroy", "*"]);
+    if (isDestroy && !g2IsSubRoot(step, wfEnv)) out.push(["destroy", "*"]);
   }
   out.push(...g2StateWriteHits(code));
   return out;
@@ -5299,8 +5318,9 @@ function g2JobVerbs(code: string): Array<[string, string]> {
 function g2Census(files: Record<string, string>): string[] {
   const set = new Set<string>();
   for (const [name, text] of Object.entries(files)) {
+    const wfEnv = g2TopEnv(text);
     for (const [job, block] of g2Jobs(text)) {
-      for (const [verb, addr] of g2JobVerbs(g2Code(block))) set.add(`${name}|${job}|${verb}|${addr}`);
+      for (const [verb, addr] of g2JobVerbs(g2Code(block), wfEnv)) set.add(`${name}|${job}|${verb}|${addr}`);
     }
   }
   return [...set].sort();

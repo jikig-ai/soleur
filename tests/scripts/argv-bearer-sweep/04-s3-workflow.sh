@@ -125,7 +125,8 @@ S3_MANIFEST="$(printf '%s\n' \
   .github/workflows/git-data-rung2-rehearsal.yml .github/workflows/kb-drift-walker.yml .github/workflows/rule-audit.yml \
   .github/workflows/scheduled-inngest-health.yml .github/workflows/scheduled-prod-version-drift.yml \
   .github/workflows/scheduled-terraform-drift.yml .github/workflows/sentry-audit-gate.yml \
-  .github/actions/mint-infra-app-token/action.yml .github/workflows/apply-deploy-pipeline-fix.yml \
+  .github/actions/mint-infra-app-token/action.yml .github/workflows/apply-ci-ssh-key-root.yml \
+  .github/workflows/apply-deploy-pipeline-fix.yml \
   .github/workflows/apply-github-infra.yml .github/workflows/apply-inngest-rls.yml \
   .github/workflows/jump-drain-keeper.yml \
   .github/workflows/restart-inngest-server.yml .github/workflows/apply-web-platform-infra.yml | sort)"

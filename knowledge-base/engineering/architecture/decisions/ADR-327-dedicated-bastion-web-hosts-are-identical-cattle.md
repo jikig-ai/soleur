@@ -823,3 +823,26 @@ no-ops, and it runs the rotation gate (`ci_key_rotation_gate`) before the apply.
   `CAPS.roots` stays 10. `ci-ssh-key-root.test.sh` pins the host equal to `git-data-root-key`'s.
 - **F3 residual.** The Tier-A `cf_api_token` can still create Access service tokens until #9294 moves it, so the move
   narrows who can read the CI key, not who can mint an Access credential.
+
+### Addendum: 2026-12-15, Track B decommission PR A (#12867 step 3, #13786, #10582)
+
+Binding CTO consolidation onto Track A (G1b `#10582`, PRs `#14163` and `#14194`, moving the CI SSH key and Access
+service token trio into `soleur-ssh-bridge/prd`) supersedes Track B (`apps/web-platform/infra/ci-ssh-key-root/` and
+`soleur-ci-ssh/prd`) and the 2026-12-13 addendum's create/no-op-only rule and M2–M4 sequence. Because run `49519295434`
+(2026-12-15T10:30:47Z) already provisioned all 8 resources live, Track B retires in two PRs inside the web-1 window:
+
+- **PR A (teardown enablement, CTO rulings T1–T7):** Removes `lifecycle { prevent_destroy = true }` on the 7 guarded
+  resources in `apps/web-platform/infra/ci-ssh-key-root/` while retaining `prevent_destroy = true` on
+  `cloudflare_zero_trust_access_application.ssh` in `apps/web-platform/infra/tunnel.tf` (CTO V1). Mode-switches the
+  existing `apply` job of `.github/workflows/apply-ci-ssh-key-root.yml` via the single `confirm` input
+  (`APPLY-CI-SSH-KEY-ROOT` -> `mode=apply`, `TEARDOWN-CI-SSH-KEY-ROOT` -> `mode=teardown` on `$GITHUB_OUTPUT`), adds
+  `teardown-preconditions` failing closed unless `soleur-ci-ssh/prd` has 0 Doppler service tokens (live `bc_curl`
+  HTTPS GET with `DOPPLER_TOKEN_TF`, rejecting stand-in, non-200 including 404, pagination, and malformed JSON) and
+  `HEAD` has 0 callers referencing `soleur-ci-ssh` outside the five allowed self/test/KB paths, gates `-destroy` on
+  `teardown-preconditions` `ok=true`, keeps the mode-aware allowlist (`["delete"]`/`["no-op"]` with at least one delete
+  across the exact 8 declared addresses), C2 gate (`ci_key_rotation_gate`), and `Terraform apply` strictly unconditional,
+  and adds `verify-teardown` emitting `SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN` only on a verified 0-resource state.
+- **PR B (code & guard removal, after live teardown verifies 0 resources):** Deletes `apps/web-platform/infra/ci-ssh-key-root/`,
+  `.github/workflows/apply-ci-ssh-key-root.yml`, `apps/web-platform/infra/ci-ssh-key-root.test.sh`, and remaining registry
+  rows, and closes `#14105`. `prevent_destroy = true` on `cloudflare_zero_trust_access_application.ssh` in `tunnel.tf`
+  stays.

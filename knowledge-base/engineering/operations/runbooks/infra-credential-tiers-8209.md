@@ -136,7 +136,7 @@ The row's "(none)" predates the job's `environment: infra-privileged` binding.
 | `apply-deploy-pipeline-fix.yml::apply` | push, workflow_dispatch | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **write** | **B** |
 | `apply-github-infra.yml::apply` | push, workflow_dispatch | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*`, inline App-key mint (`GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY`) | **write** | **B** — apply plus an App key |
 | `apply-git-data-root-key.yml::apply` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN`, tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** | **B** — apply of the root-key root |
-| `apply-ci-ssh-key-root.yml::apply` (#13786) | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN_TF` tf-var (loader `doppler-token-tf: true`), R2 state `GIT_DATA_ROOT_STATE_*` only, `DOPPLER_TOKEN` for four named `prd_terraform` reads: three Terraform inputs (`CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_ZONE_ID`) plus `CF_TUNNEL_ID` for the C2 gate, whose library also reads `CF_API_TOKEN` itself | **write** | **B** — apply of the ci-ssh key root |
+| `apply-ci-ssh-key-root.yml::apply` (#13786) | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN_TF` tf-var & `bc_curl` 0-token teardown check (loader `doppler-token-tf: true`), R2 state `GIT_DATA_ROOT_STATE_*` only, `DOPPLER_TOKEN` for four named `prd_terraform` reads: three Terraform inputs (`CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_ZONE_ID`) plus `CF_TUNNEL_ID` for the C2 gate, whose library also reads `CF_API_TOKEN` itself | **write** — apply or precondition-checked teardown | **B** — apply / teardown of the superseded ci-ssh key root |
 | `git-data-rung2-rehearsal.yml::rehearse` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** | **B** — applies the rehearsal root |
 | `git-data-rung2-rehearsal.yml::teardown` | workflow_dispatch (`needs: rehearse`, `if: always()`) | **`infra-privileged`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** — `terraform destroy` of the rehearsal root | **B** — destroys against the privileged state bucket; no reviewer, so teardown never waits on a second approval |
 | `apply-sentry-infra.yml::plan_pr` | **pull_request** | (none) | `DOPPLER_TOKEN` → `prd_terraform`, R2 state `AWS_*` | **read** — plan only | **A work on Tier-B credentials.** PR-reachable, so it must not hold a Tier-B secret: it takes the same split as `infra-validation::plan` — `-refresh=false`, placeholders, `github.token` |
@@ -170,6 +170,29 @@ operator authorizes the change in the App or installation settings
 guards **two** roots, `git-data-root-key` and `ci-ssh-key-root`, both in `soleur-terraform-state-privileged`. Rotating
 the pair touches both: dispatch both workflows from `main` after the new pair is set, before the old one is deleted.
 The extract step reads only that pair, never the loader's `AWS_*` alias and never `prd_terraform` (census row G1i-ck).
+
+*Dated note, 2026-12-15 (Track B decommission PR A, ADR-327 addendum 2026-12-15, CTO rulings T1–T7):* Track A (G1b
+`#10582`, `soleur-ssh-bridge/prd`) superseded `ci-ssh-key-root`. The `apply` job now accepts either
+`APPLY-CI-SSH-KEY-ROOT` (`mode=apply`) or `TEARDOWN-CI-SSH-KEY-ROOT` (`mode=teardown`). Teardown mode runs
+`teardown-preconditions` before planning — failing closed unless `soleur-ci-ssh/prd` has 0 Doppler service tokens
+(live `bc_curl` HTTPS GET on `api.doppler.com/v3/configs/config/tokens` with `DOPPLER_TOKEN_TF`, rejecting stand-in,
+non-200 including HTTP 404, pagination, or malformed JSON) and `HEAD` has 0 callers referencing `soleur-ci-ssh`
+outside the five allowed self/test/KB paths — then plans a destroy, enforces the unconditional mode-aware allowlist
+(deletes/no-ops with at least one delete across the 8 declared addresses) and C2 rotation gate, applies the saved
+plan, and verifies 0 remaining state resources (`SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN`).
+
+**Teardown pre-dispatch & post-teardown verification (`apply-ci-ssh-key-root.yml`, Track B PR A):**
+
+- **Pre-dispatch checks (read-only, before asking for typed go):**
+  1. Confirm `local.jump_holder == "web-1"` in `apps/web-platform/infra/tunnel.tf` (C2 gate `ci_key_rotation_gate` requires the web-1 window when deleting `tls_private_key.ci_ssh` and `doppler_secret.deploy_ssh_private_key`).
+  2. Confirm the post-merge no-op push run of `apply-web-platform-infra.yml` (triggered by editing `apps/web-platform/infra/ci-ssh-key-root.test.sh`, which is outside `!apps/web-platform/infra/ci-ssh-key-root/**`) completed green on `main`.
+  3. Confirm no concurrent `GIT_DATA_ROOT_STATE_*` rotation is in flight.
+  4. Take read-only pre-snapshots confirming 0 service tokens in `soleur-ci-ssh/prd` and recording the precedence-2 policy id on `ssh.soleur.ai` (`51557936-6eca-4062-94e3-2ba0f8aec58f`).
+- **Recovery after a partial teardown:**
+  - **Case A — HTTP 404 deadlock after Doppler project deletion (CTO T3b):** `teardown-preconditions` intentionally fails closed on HTTP `404` from `GET /v3/configs/config/tokens`. If an earlier teardown deleted `doppler_project.ci_ssh` but failed before destroying the Cloudflare Access policy or token (or writing empty state), re-dispatching `TEARDOWN-CI-SSH-KEY-ROOT` will refuse with `verdict=ci_ssh_key_root_teardown_tokens_http_404`. **Do NOT run `APPLY-CI-SSH-KEY-ROOT` to recreate `soleur-ci-ssh`.** Instead, inspect remaining live objects read-only and finish cleanup via a reviewed PR (or operator-authorized targeted API deletion followed by PR B cleanup).
+  - **Case B — Cloudflare provider `v4.52.7` 404-on-delete gotcha:** In `cloudflare/cloudflare` `v4.52.7`, `cloudflare_zero_trust_access_service_token` does not clear state (`d.SetId("")`) on a 404 Read and does not ignore `*cloudflare.NotFoundError` on Delete. If `github-actions-ci-ssh-key-root` was deleted out-of-band before teardown, a destroy run fails on token Read/Delete; recover via a reviewed PR removing the stale address (never via ad-hoc `terraform state rm` in this workflow, which remains banned).
+  - **Case C — Empty-state & R2 state object fate:** After a green teardown run prints `SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN result=destroyed deleted=<N> remaining=0`, `web-platform/ci-ssh-key-root/terraform.tfstate` in `soleur-terraform-state-privileged` holds 0 resources (`verify-teardown` enforces empty state; a second teardown dispatch fails closed on empty `resource_changes`). PR B then deletes `apps/web-platform/infra/ci-ssh-key-root/`, `.github/workflows/apply-ci-ssh-key-root.yml`, `apps/web-platform/infra/ci-ssh-key-root.test.sh`, and remaining registry rows, and closes `#14105`.
+- **Post-teardown verification (read-only):** Confirm `SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN result=destroyed ... remaining=0` in the run summary, confirm `soleur-ci-ssh/prd` is absent (0 secrets/tokens), and confirm Cloudflare `ssh.soleur.ai` (`51557936-6eca-4062-94e3-2ba0f8aec58f`) holds only the Track A precedence-1 policy (`Allow GitHub Actions CI SSH`) via read-only `curl -K -`.
 
 **Recovery after a partial apply (`apply-ci-ssh-key-root.yml`).** R2 has no lock, and the apply takes seconds, so a
 cancel, a timeout or a lost runner can leave objects that exist live but are not in state. Which recovery applies depends

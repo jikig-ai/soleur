@@ -3,20 +3,12 @@
 resource "doppler_project" "ci_ssh" {
   name        = "soleur-ci-ssh"
   description = "Narrow custody of the CI SSH key and its Cloudflare Access service token (#13786, epic #12867). Written only by apps/web-platform/infra/ci-ssh-key-root."
-
-  lifecycle {
-    prevent_destroy = true
-  }
 }
 
 resource "doppler_environment" "ci_ssh_prd" {
   project = doppler_project.ci_ssh.name
   slug    = "prd"
   name    = "Production"
-
-  lifecycle {
-    prevent_destroy = true
-  }
 }
 
 # A NEW token, distinct by name from the main root's github-actions-ci-ssh, so both are admitted side by side until M4
@@ -32,7 +24,6 @@ resource "cloudflare_zero_trust_access_service_token" "ci_ssh" {
 
   lifecycle {
     create_before_destroy = true
-    prevent_destroy       = true
   }
 }
 
@@ -84,10 +75,6 @@ resource "doppler_secret" "ci_ssh_access_token_id" {
   name       = "CI_SSH_ACCESS_TOKEN_ID"
   value      = cloudflare_zero_trust_access_service_token.ci_ssh.client_id
   visibility = "masked"
-
-  lifecycle {
-    prevent_destroy = true
-  }
 }
 
 resource "doppler_secret" "ci_ssh_access_token_secret" {
@@ -96,8 +83,4 @@ resource "doppler_secret" "ci_ssh_access_token_secret" {
   name       = "CI_SSH_ACCESS_TOKEN_SECRET"
   value      = cloudflare_zero_trust_access_service_token.ci_ssh.client_secret
   visibility = "masked"
-
-  lifecycle {
-    prevent_destroy = true
-  }
 }

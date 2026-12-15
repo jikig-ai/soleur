@@ -3,10 +3,6 @@
 # gate bypass and fails both suites. M2 adds the committed-public-key postcondition with ci-ssh-key.pub (CTO E7).
 resource "tls_private_key" "ci_ssh" {
   algorithm = "ED25519"
-
-  lifecycle {
-    prevent_destroy = true
-  }
 }
 
 # The private half, in the narrow project only (never prd_terraform). M2/M3 callers read it with a read token scoped to
@@ -17,8 +13,4 @@ resource "doppler_secret" "deploy_ssh_private_key" {
   name       = "DEPLOY_SSH_PRIVATE_KEY"
   value      = tls_private_key.ci_ssh.private_key_openssh
   visibility = "masked"
-
-  lifecycle {
-    prevent_destroy = true
-  }
 }
