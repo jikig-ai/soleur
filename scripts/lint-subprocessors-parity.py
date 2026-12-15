@@ -47,7 +47,7 @@ MIN_PUBLIC_ROWS = 8
 MIN_PUBLIC_COLS = 5
 
 _NEGATED_OVERCLAIM_RE = re.compile(
-    r"\b(?:not(?:\s+yet)?|no)\s+(?:[A-Za-z0-9()./-]+\s+){0,4}?"
+    r"\b(?:not(?:\s+yet)?|no)\s+(?:(?:Art\.|[A-Za-z0-9()/-]+)\s+){0,4}?"
     r"(?:signed|countersigned|executed|auto[\s-]?(?:incorporated|accepted)|active\s+dpa|in\s+force|in\s+place)\b",
     re.IGNORECASE,
 )
@@ -102,8 +102,9 @@ _AFFIRMATIVE_DPF_RE = re.compile(r"\bDPF\b|\bData\s+Privacy\s+Framework\b", re.I
 
 def _has_symlink_ancestor_under_repo(path: Path) -> bool:
     """Reject intermediate symlinks when reading files located inside the repo."""
+    abs_path = Path(os.path.abspath(str(path)))
     try:
-        rel = path.relative_to(_REPO_ROOT)
+        rel = abs_path.relative_to(_REPO_ROOT)
     except ValueError:
         return False
     cur = _REPO_ROOT
@@ -117,7 +118,7 @@ def _has_symlink_ancestor_under_repo(path: Path) -> bool:
 def _read_regular_file(path: Path, label: str) -> tuple[str | None, str | None]:
     if _has_symlink_ancestor_under_repo(path):
         return None, f"{label} traverses a symlink under repo root: {path}"
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     fd: int | None = None
     try:
         fd = os.open(str(path), flags)
@@ -132,11 +133,6 @@ def _read_regular_file(path: Path, label: str) -> tuple[str | None, str | None]:
     finally:
         if fd is not None:
             os.close(fd)
-
-
-def _is_sep_row(line: str) -> bool:
-    cells = _split_md_table_row(line)
-    return len(cells) >= 2 and all(_MD_SEP_CELL_RE.fullmatch(c.strip()) for c in cells)
 
 
 def _parse_public_tables(text: str) -> tuple[list[dict[str, str]] | None, str | None]:
@@ -265,6 +261,11 @@ def _check_status_cell(p_vendor: str, p_status: str, status_cell: str, fails: li
                     f"FAIL: auto DPA vendor '{p_vendor}' (posture=auto) overclaims "
                     f"'{signed_over.group(0)}' (bilateral execution) in public status cell: {status_cell!r}"
                 )
+    elif p_status == "signed":
+        if not status_cell.strip():
+            fails.append(
+                f"FAIL: signed DPA vendor '{p_vendor}' has an empty public status cell"
+            )
 
 
 def main(argv: list[str]) -> int:

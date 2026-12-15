@@ -22,6 +22,7 @@ pass() { passes=$((passes + 1)); printf '[ok] %s\n' "$1"; }
 fail() { fails=$((fails + 1)); printf '[FAIL] %s\n' "$1" >&2; }
 
 # Instrument self-test (proves verdict helpers actually increment their own counters).
+# shellcheck disable=SC2030,SC2031
 if ! (
   passes=0; fails=0
   pass "selftest-pass" >/dev/null
@@ -146,9 +147,9 @@ run_case "clean synthesized baseline exits 0 with honest Not executed phrasing" 
   --public "$BASE/sub-processors.md" \
   --mirror "$BASE/mirror-sub-processors.md"
 
-# 2. Live repo check (unbounded >= 15 pattern so vendor #20+ does not break CI)
+# 2. Live repo check (unbounded >= 15 pattern so vendor #20+ or #100+ does not break CI)
 run_case "live repository passes parity linter" 0 \
-  "SUBPROCESSORS_PARITY_OK posture=(1[5-9]|[2-9][0-9]+) public=(1[5-9]|[2-9][0-9]+)"
+  "SUBPROCESSORS_PARITY_OK posture=(1[5-9]|[2-9][0-9]|[1-9][0-9]{2,}) public=(1[5-9]|[2-9][0-9]|[1-9][0-9]{2,})"
 
 # 3. Missing vendor in public sub-processors.md
 C03="$TMP/c03-missing"
@@ -210,25 +211,65 @@ run_case "AUTO vendor overclaimed as Signed fails rc=1" 1 \
   --public "$C08/sub-processors.md" \
   --mirror "$C08/mirror-sub-processors.md"
 
-# 9. Canonical internal-artifact leakage (per-pattern: #7529, soleur-web-platform, GitHub issue URL)
-C09="$TMP/c09-leak-canonical"
-write_clean_fixture "$C09"
-printf '\nSee https://github.com/jikig-ai/soleur/issues/7529 and soleur-web-platform (PR#14226).\n' >> "$C09/sub-processors.md"
-run_case "internal artifact leakage on canonical fails with canonical surface + URL + hostname" 1 \
-  "internal-artifact leakage \(GitHub issue/PR URL\) in canonical sub-processors\.md.*internal-artifact leakage \(internal hostname\) in canonical sub-processors\.md|internal-artifact leakage \(internal hostname\) in canonical sub-processors\.md" \
-  --posture "$C09/compliance-posture.md" \
-  --public "$C09/sub-processors.md" \
-  --mirror "$C09/mirror-sub-processors.md"
+# 9a. Canonical internal-artifact leakage: bare issue ref (#7529 — positive control paired with C11 &#8212;)
+C09A="$TMP/c09a-leak-issue-ref"
+write_clean_fixture "$C09A"
+printf '\nTracked under #7529.\n' >> "$C09A/sub-processors.md"
+run_case "canonical bare issue ref #7529 triggers issue/PR ref leakage rc=1" 1 \
+  "internal-artifact leakage \(issue/PR ref\) in canonical sub-processors\.md" \
+  --posture "$C09A/compliance-posture.md" \
+  --public "$C09A/sub-processors.md" \
+  --mirror "$C09A/mirror-sub-processors.md"
 
-# 10. Mirror internal-artifact leakage (Better Stack ingest host s2457081.eu-fsn-3.betterstackdata.com + RFC 1918 172.16.0.10 + soleur-bastion)
-C10="$TMP/c10-leak-mirror"
-write_clean_fixture "$C10"
-printf '\nIngest https://s2457081.eu-fsn-3.betterstackdata.com/ from soleur-bastion (172.16.0.10).\n' >> "$C10/mirror-sub-processors.md"
-run_case "internal artifact leakage on mirror catches betterstackdata + bastion + RFC1918" 1 \
+# 9b. Canonical internal-artifact leakage: GitHub issue URL
+C09B="$TMP/c09b-leak-github-url"
+write_clean_fixture "$C09B"
+printf '\nSee https://github.com/jikig-ai/soleur/issues/7529.\n' >> "$C09B/sub-processors.md"
+run_case "canonical GitHub issue URL triggers URL leakage rc=1" 1 \
+  "internal-artifact leakage \(GitHub issue/PR URL\) in canonical sub-processors\.md" \
+  --posture "$C09B/compliance-posture.md" \
+  --public "$C09B/sub-processors.md" \
+  --mirror "$C09B/mirror-sub-processors.md"
+
+# 9c. Canonical internal-artifact leakage: PR#N ref
+C09C="$TMP/c09c-leak-pr-ref"
+write_clean_fixture "$C09C"
+printf '\nUpdated in PR#14226.\n' >> "$C09C/sub-processors.md"
+run_case "canonical PR#14226 triggers PR ref leakage rc=1" 1 \
+  "internal-artifact leakage \(PR ref\) in canonical sub-processors\.md" \
+  --posture "$C09C/compliance-posture.md" \
+  --public "$C09C/sub-processors.md" \
+  --mirror "$C09C/mirror-sub-processors.md"
+
+# 9d. Canonical internal-artifact leakage: internal hostname
+C09D="$TMP/c09d-leak-hostname"
+write_clean_fixture "$C09D"
+printf '\nHosted on soleur-web-platform.\n' >> "$C09D/sub-processors.md"
+run_case "canonical soleur-web-platform triggers internal hostname leakage rc=1" 1 \
+  "internal-artifact leakage \(internal hostname\) in canonical sub-processors\.md" \
+  --posture "$C09D/compliance-posture.md" \
+  --public "$C09D/sub-processors.md" \
+  --mirror "$C09D/mirror-sub-processors.md"
+
+# 10a. Mirror internal-artifact leakage: Better Stack ingest host/source ID
+C10A="$TMP/c10a-leak-betterstack"
+write_clean_fixture "$C10A"
+printf '\nIngest https://s2457081.eu-fsn-3.betterstackdata.com/.\n' >> "$C10A/mirror-sub-processors.md"
+run_case "mirror betterstackdata host triggers Better Stack ingest ID leakage rc=1" 1 \
   "internal-artifact leakage \(Better Stack ingest/source ID\) in mirror sub-processors\.md" \
-  --posture "$C10/compliance-posture.md" \
-  --public "$C10/sub-processors.md" \
-  --mirror "$C10/mirror-sub-processors.md"
+  --posture "$C10A/compliance-posture.md" \
+  --public "$C10A/sub-processors.md" \
+  --mirror "$C10A/mirror-sub-processors.md"
+
+# 10b. Mirror internal-artifact leakage: RFC 1918 private network IP
+C10B="$TMP/c10b-leak-rfc1918"
+write_clean_fixture "$C10B"
+printf '\nInternal proxy 172.16.0.10.\n' >> "$C10B/mirror-sub-processors.md"
+run_case "mirror RFC 1918 IP triggers private network IP leakage rc=1" 1 \
+  "internal-artifact leakage \(private network IP\) in mirror sub-processors\.md" \
+  --posture "$C10B/compliance-posture.md" \
+  --public "$C10B/sub-processors.md" \
+  --mirror "$C10B/mirror-sub-processors.md"
 
 # 11. HTML numeric entity negative control (&#8212; must NOT false-trigger issue/PR ref)
 C11="$TMP/c11-html-entity"
@@ -300,16 +341,26 @@ run_case "alias-based duplicate vendor in public table fails rc=1" 1 \
   --public "$C17/sub-processors.md" \
   --mirror "$C17/mirror-sub-processors.md"
 
-# 18. Non-vacuity floor breach (posture < 14 and public < 8) -> rc=1
-C18="$TMP/c18-vacuity-floor"
-write_clean_fixture "$C18"
-mutate_file "$C18/compliance-posture.md" '/Resend Inc/d; /Buttondown LLC/d'
-mutate_file "$C18/sub-processors.md" '/Resend Inc/d; /Buttondown LLC/d; /GitHub Inc/d; /Plausible/d; /Google LLC/d; /Doppler/d; /Better Stack/d; /Flagsmith/d'
-run_case "posture (<14) and public (<8) non-vacuity floor breach fails rc=1" 1 \
+# 18a. Non-vacuity floor breach: posture < 14 -> rc=1
+C18A="$TMP/c18a-vacuity-posture"
+write_clean_fixture "$C18A"
+mutate_file "$C18A/compliance-posture.md" '/Resend Inc/d; /Buttondown LLC/d'
+mutate_file "$C18A/sub-processors.md" '/Resend Inc/d; /Buttondown LLC/d'
+run_case "posture (<14) non-vacuity floor breach fails rc=1" 1 \
+  "posture table has 13 row\(s\), fewer than 14 floor" \
+  --posture "$C18A/compliance-posture.md" \
+  --public "$C18A/sub-processors.md" \
+  --mirror "$C18A/mirror-sub-processors.md"
+
+# 18b. Non-vacuity floor breach: public < 8 -> rc=1
+C18B="$TMP/c18b-vacuity-public"
+write_clean_fixture "$C18B"
+mutate_file "$C18B/sub-processors.md" '/Resend Inc/d; /Buttondown LLC/d; /GitHub Inc/d; /Plausible/d; /Google LLC/d; /Doppler/d; /Better Stack/d; /Flagsmith/d'
+run_case "public (<8) non-vacuity floor breach fails rc=1" 1 \
   "public sub-processors table has 7 row\(s\), fewer than 8 floor" \
-  --posture "$C18/compliance-posture.md" \
-  --public "$C18/sub-processors.md" \
-  --mirror "$C18/mirror-sub-processors.md"
+  --posture "$C18B/compliance-posture.md" \
+  --public "$C18B/sub-processors.md" \
+  --mirror "$C18B/mirror-sub-processors.md"
 
 # 19. Missing file -> rc=2
 run_case "missing posture file exits rc=2" 2 \
@@ -323,7 +374,7 @@ C20="$TMP/c20-symlink"
 write_clean_fixture "$C20"
 ln -s "$C20/sub-processors.md" "$C20/symlink-public.md"
 run_case "symlinked public file rejected rc=2" 2 \
-  "cannot read public sub-processors file" \
+  "cannot read public sub-processors file.*(symbolic links|ELOOP)" \
   --posture "$C20/compliance-posture.md" \
   --public "$C20/symlink-public.md" \
   --mirror "$C20/mirror-sub-processors.md"
@@ -372,16 +423,20 @@ run_case "malformed public table row cell mismatch exits rc=2" 2 \
   --public "$C24/sub-processors.md" \
   --mirror "$C24/mirror-sub-processors.md"
 
+# shellcheck disable=SC2031
 printf 'passed: %d  failed: %d  cases: %d\n' "$passes" "$fails" "$cases"
 
 # Direct-exit anti-vacuity & conservation floor (ADR-193 / guard-vacuity-floor.test.sh ARMs 1-10d)
+# shellcheck disable=SC2031
 if [[ $((passes + fails)) -ne "$cases" ]]; then
+  # shellcheck disable=SC2031
   printf '[FATAL] accounting: passes(%d) + fails(%d) != cases(%d)\n' "$passes" "$fails" "$cases" >&2
   exit 1
 fi
-MIN_CASES=24
+MIN_CASES=29
 if (( cases < MIN_CASES )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$MIN_CASES" >&2
   exit 1
 fi
+# shellcheck disable=SC2031
 (( fails == 0 )) || exit 1

@@ -18,7 +18,7 @@
 # and pins the engine output on synthesized fixtures plus smoke-checks all 10 live pairs.
 #
 # CONSUMERS
-#   apps/web-platform/scripts/check-tc-document-sha.sh   (SHA pinning + T&C body equivalence)
+#   apps/web-platform/scripts/check-tc-document-sha.sh   (SHA pinning + BODY_EQUIVALENCE_DOCS body equivalence)
 #   scripts/lint-legal-mirror-drift-baseline.sh          (drift ratchet)
 
 # --- Direct-execution guard -------------------------------------------------------------

@@ -335,8 +335,8 @@ discoverability_test:
 
 ## References
 
-- Brainstorm: [2026-12-15-wave-3a-legal-gate-a-french-counsel-packet-brainstorm.md](../brainstorms/2026-12-15-wave-3a-legal-gate-a-french-counsel-packet-brainstorm.md)
-- Spec: [spec.md](../specs/feat-wave-3a-legal-gate-a-french-counsel-packet/spec.md)
-- Decision challenges: [decision-challenges.md](../specs/feat-wave-3a-legal-gate-a-french-counsel-packet/decision-challenges.md)
+- Brainstorm: [2026-12-15-wave-3a-legal-gate-a-french-counsel-packet-brainstorm.md](../../brainstorms/2026-12-15-wave-3a-legal-gate-a-french-counsel-packet-brainstorm.md)
+- Spec: [spec.md](../../specs/feat-wave-3a-legal-gate-a-french-counsel-packet/spec.md)
+- Decision challenges: [decision-challenges.md](../../specs/feat-wave-3a-legal-gate-a-french-counsel-packet/decision-challenges.md)
 - Issues: Ref #13980, Closes #4350, Closes #14130, Ref #7529, Ref #7825, Ref #7465, Ref #13767
 - Draft PR: #14226
