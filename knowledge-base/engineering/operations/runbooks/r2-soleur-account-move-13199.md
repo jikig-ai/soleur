@@ -55,8 +55,9 @@ Every phase of #13199 moves state the same way. P3 proves it on one object.
 4. **Never repoint the endpoint back** once `state-meta` prints `after-boundary`. Fix forward. A reverse
    copy needs a new wrapper mode and a new CTO ruling.
 
-**P4 work, not in this runbook yet:** groups of several objects, and a `--group` selector in the wrapper.
-P3 handles exactly one object and one expected key set.
+**Groups.** Every wrapper mode takes `--group`, with no default. P3 (`--group privileged`) handles exactly
+one object and one expected key set; every P3 command below carries `--group privileged`. The shared group
+of several objects (`--group shared`) is in [P4: the shared state group](#p4-the-shared-state-group).
 
 ## Before you start
 
@@ -295,19 +296,27 @@ Each field must match its extended regular expression, quoted in full:
 
 - `step`: `^(([0-9]|1[0-6])[ab]?|R0|RB[1-7][ab]?|RE[1-5])$` (`R0` is the Rollback disarm preamble, `RB<n>`
   item n of the `before-boundary` branch, `RE<n>` item n of the common ending)
-- `verdict`: `^(open|refused|equal|differ|unchanged|empty|absent|validated|copied|verified|delete-allowed|deleted|before-boundary|after-boundary|unknown|STILL-OPEN|UNEXPECTED-REFUSED|ok|resumed|error|fingerprint=equal|fingerprint=DIFFER|fingerprint=unreadable|heartbeat-unreadable|log-unreadable)$`
+- `verdict`: `^(open|refused|equal|differ|unchanged|empty|absent|validated|copied|verified|delete-allowed|deleted|before-boundary|after-boundary|unknown|STILL-OPEN|UNEXPECTED-REFUSED|UNEXPECTED-OPEN|ok|resumed|error|fingerprint=equal|fingerprint=DIFFER|fingerprint=unreadable|heartbeat-unreadable|log-unreadable)$`
   (the wrapper's verdict words from `say`, plus the runbook's own reads). The verdict of a wrapper line is
   its first word that matches this pattern: `sha256 differ` and `listing differ side=soleur` are `differ`;
-  the label words `loaded`, `listing`, `put`, `sha256`, `lineage` and `serial` are never verdicts. A
+  the label words `loaded`, `listing`, `put`, `sha256`, `lineage`, `serial`, `inventory`, `pii` and `manifest` are never verdicts.
+  A `pii` line's verdict is its `count`; an `inventory` line is reported by its fields. A
   `SOLEUR_CREDENTIAL_REFUSED` line is `verdict=error` with `cred_reason`; a `SOLEUR_OUTPUT_REFUSED` line
   (exit 2) or a `[FATAL]` line (exit 78) is `verdict=error` with no other field.
 - `code`: `^[0-9]{3}$`
-- `reason`: `^(usage|misfit|credential-missing|key-prefix|test-seam|legacy-listing|destination-not-empty|malformed-listing|hash-shape|transfer|size|etag|state|validator|clock|control|destination-changed|not-newer|equal-sha256|lineage-differs|destination-newer|state-unreadable|delete-incomplete|date-unreadable|destination-invalid)$`
+- `reason`: `^(usage|misfit|credential-missing|key-prefix|test-seam|legacy-listing|destination-not-empty|malformed-listing|hash-shape|transfer|size|etag|state|validator|clock|control|destination-changed|not-newer|equal-sha256|lineage-differs|destination-newer|state-unreadable|delete-incomplete|date-unreadable|destination-invalid|unknown-key|tenant-present)$`
   (exactly the wrapper's `SAY_REASONS`)
 - `side`: `^(soleur|legacy)$`
 - `cred_reason`: `^(control_char|token_shape)$`
 - `r2code`: `^[A-Za-z]{1,64}$`
 - `bytes`: `^[0-9]{1,15}$`
+- `index`: `^[0-9]{1,3}$` (P4 shared group: 1-9 the copy set, 10 the excluded key, 11 the native key; a key name is never posted)
+- `count`: `^[0-9]{1,6}$`
+- `manifest`: `^[0-9a-f]{64}$`
+- `instances`: `^[0-9]{1,9}$`
+- `outputs`: `^[0-9]{1,9}$` (P4 inventory only; step 0 requires 0 at indices 3, 4 and 5, CTO DIG-1)
+- `group`: `^(privileged|shared)$`
+- `key_class`: `^(root|excluded|native)$`
 - `author`: `^[A-Za-z0-9-]{1,39}$` (the GitHub login the session posts from; step 1's comment carries it)
 - `utc`: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`
 - `heartbeat`: `^(up|down|pending|paused|maintenance|validating|unreadable)$`, and `^paused=(true|false)$`
@@ -480,7 +489,7 @@ Expected: the listing contains `GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID`,
 **5a. Key prefixes** (branch config, no request):
 
 ```bash
-doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh key-prefixes
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh key-prefixes --group privileged
 ```
 
 Expected: two different 8-character prefixes. The first is `<new_key_prefix>`; the second is the legacy
@@ -489,7 +498,7 @@ read prefix. Failure: equal prefixes or exit 2 means a key went into the wrong s
 **5b. Control** (`prd`, before the copy):
 
 ```bash
-doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh probe-legacy --expect open --reject-key-prefix <new_key_prefix>
+doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh probe-legacy --group privileged --expect open --reject-key-prefix <new_key_prefix>
 ```
 
 Expected: `open` and `<old_key_prefix>`. Record `<old_key_prefix>`. This `open` is the positive control for
@@ -510,7 +519,7 @@ Expected: `0`. Then, in order:
 gh workflow disable apply-git-data-root-key.yml
 gh run list --workflow apply-git-data-root-key.yml --limit 20 --json databaseId,status --jq '[.[] | select(.status != "completed")] | length'
 date -u +%Y-%m-%dT%H:%M:%SZ
-doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh copy-and-prove --reject-key-prefix <old_key_prefix> --expect-key-prefix <new_key_prefix>
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh copy-and-prove --group privileged --reject-key-prefix <old_key_prefix> --expect-key-prefix <new_key_prefix>
 ```
 
 The gate is read a second time after the disable, because a run dispatched between the first read and
@@ -546,7 +555,7 @@ reachable from now until a post-merge `verdict=ok` or a completed Rollback endin
 #### Step 9: prove the old pair is refused
 
 ```bash
-doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh probe-legacy --expect refused --expect-key-prefix <old_key_prefix> --poll 300
+doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh probe-legacy --group privileged --expect refused --expect-key-prefix <old_key_prefix> --poll 300
 ```
 
 It polls for up to 5 minutes: the agent runs it with a 10-minute tool timeout or in the background.
@@ -558,14 +567,14 @@ dashboard that the token id is gone (diagnostic only: only `refused` from the pr
 #### Step 10: re-verify the copy against the frozen legacy object
 
 ```bash
-doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh verify --reject-key-prefix <old_key_prefix> --expect-key-prefix <new_key_prefix> --receipt-sha256 <hex>
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh verify --group privileged --reject-key-prefix <old_key_prefix> --expect-key-prefix <new_key_prefix> --receipt-sha256 <hex>
 ```
 
 Expected: `equal` on every limb. Failure on `differ` (hold): delete the destination, then copy again. The
 legacy object is frozen now, so the second copy is final and its receipt replaces the first.
 
 ```bash
-doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh delete-destination --reject-key-prefix <old_key_prefix> --expect-key-prefix <new_key_prefix>
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh delete-destination --group privileged --reject-key-prefix <old_key_prefix> --expect-key-prefix <new_key_prefix>
 ```
 
 It prints `delete-allowed reason=equal-sha256|not-newer|destination-invalid`, then `listing empty
@@ -583,10 +592,15 @@ After `verify` prints `equal`, the owner overwrites `GIT_DATA_ROOT_STATE_AWS_ACC
 `GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY` together in `soleur-infra-privileged/prd` with the new Soleur
 pair, using the [`prd` paste lines](#owner-paste-lines).
 
+Record the overwrite time from the Doppler activity log (`doppler activity --json`), not from memory: it
+logs one `Modified secrets in prd` entry per key. The P3 receipt's `prd overwrite (UTC): 2026-12-13T23:01:30Z`
+is approximate (inside the window between step 10's `equal`, 23:00:53Z, and step 12's read, 23:01:58Z); the
+activity log shows the two keys written at 23:01:45.847Z and 23:01:46.750Z.
+
 #### Step 12: prove the new pair cannot reach the legacy account
 
 ```bash
-doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh probe-legacy --expect refused --expect-key-prefix <new_key_prefix> --positive-control soleur
+doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh probe-legacy --group privileged --expect refused --expect-key-prefix <new_key_prefix> --positive-control soleur
 ```
 
 Expected: `refused`. The values an old-SHA run would load cannot reach the legacy account, and the same
@@ -596,7 +610,7 @@ repeats step 11. A Soleur control that is not 200 means the new pair is wrong; t
 #### Step 13: prove the new `prd` pair reads the new object
 
 ```bash
-doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh state-meta --side soleur --expect-key-prefix <new_key_prefix> --receipt-sha256 <hex> --receipt-serial <n> --receipt-lineage <id>
+doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh state-meta --group privileged --side soleur --expect-key-prefix <new_key_prefix> --receipt-sha256 <hex> --receipt-serial <n> --receipt-lineage <id>
 ```
 
 Expected: `before-boundary etag=<etag>`, with `<etag>` equal to the Soleur ETag recorded at step 6 (or at
@@ -617,7 +631,10 @@ doppler run clean --all
 
 Expected: the listing prints only `prd`. `doppler run clean` cannot pick one project, so `--all` removes
 every fallback file on the workstation. That is safe: fallback files are a cache and the next online run
-rebuilds them. With `--no-fallback` on every line above, the dry run should list nothing.
+rebuilds them. The dry run does not list nothing: `--no-fallback` stops this runbook's own lines from
+writing fallback files, but `--all` covers every project on the workstation, so it lists the fallback files
+other projects left behind (about 200 in the P3 run, 2026-12-13). Read the dry run for any path naming
+`soleur-infra-privileged` or `prd_r2_move_13199`; a non-empty list of other projects' files is expected.
 
 #### Step 15: merge, enable, dispatch (one go)
 
@@ -698,7 +715,7 @@ file a follow-up for the read.
 #### Step 16: final state read and receipt
 
 ```bash
-doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh state-meta --side soleur --expect-key-prefix <new_key_prefix> --receipt-sha256 <hex> --receipt-serial <n> --receipt-lineage <id>
+doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh state-meta --group privileged --side soleur --expect-key-prefix <new_key_prefix> --receipt-sha256 <hex> --receipt-serial <n> --receipt-lineage <id>
 ```
 
 Expected: `before-boundary` or `after-boundary`. Then post the [Receipt](#receipt) on #13199.
@@ -846,7 +863,7 @@ Every branch ends, in order:
 1. `delete-destination` while the branch config holds both pairs (through step 14):
 
    ```bash
-   doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh delete-destination --reject-key-prefix <old_key_prefix> --expect-key-prefix <new_key_prefix>
+   doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY,R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID,R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh delete-destination --group privileged --reject-key-prefix <old_key_prefix> --expect-key-prefix <new_key_prefix>
    ```
 
    It prints `deleted` after a delete, or `absent` when the copy never landed. If it refuses, stop, post
@@ -901,7 +918,7 @@ skip the state write. The legacy object is still current. Keep the workflow disa
 1b. While `prd` still holds the Soleur pair, re-read the Soleur side (CTO ruling Q-A, 2026-12-13):
 
    ```bash
-   doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh state-meta --side soleur --expect-key-prefix <new_key_prefix> --receipt-sha256 <hex> --receipt-serial <n> --receipt-lineage <id>
+   doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh state-meta --group privileged --side soleur --expect-key-prefix <new_key_prefix> --receipt-sha256 <hex> --receipt-serial <n> --receipt-lineage <id>
    ```
 
    It must print `before-boundary etag=<etag>` with the recorded Soleur ETag. `after-boundary` takes the
@@ -916,7 +933,7 @@ skip the state write. The legacy object is still current. Keep the workflow disa
 4. Read the legacy side under `prd`:
 
    ```bash
-   doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh state-meta --side legacy --expect-key-prefix <restored_key_prefix> --receipt-sha256 <hex> --receipt-serial <n> --receipt-lineage <id>
+   doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID,GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh state-meta --group privileged --side legacy --expect-key-prefix <restored_key_prefix> --receipt-sha256 <hex> --receipt-serial <n> --receipt-lineage <id>
    ```
 
    It must print `before-boundary` (legacy SHA-256 equal to the copy receipt). The legacy-account
@@ -990,6 +1007,110 @@ the merge landed early. It is its own go, and `gh workflow enable` waits until t
 - **Revert simulation result (2026-12-13):** in a scratch detached worktree, `git revert` of the flip
   commit (6da3fc0016) restored the legacy endpoint and its `LIVE.roots` line, and
   `bun test plugins/soleur/test/r2-legacy-endpoint-shrink.test.ts` stayed green (46 pass, 0 fail).
+
+## P4: the shared state group
+
+The nine shared roots move in one PR (#14137) and one fence (plan: the file ending in `2026-12-14-infra-r2-p4-shared-state-move-plan.md`, archived timestamp-prefixed under `knowledge-base/project/plans/archive/` before P5, `### Cutover sequence`, `## Rollback`; rulings in the feature's `decision-challenges.md`). It follows [The shared model](#the-shared-model-p3-to-p7): fence by revocation, copy and prove, the rollback boundary read by `state-meta`, never repoint. The P3 steps it reuses are cited by number. What is new here: two credential pairs (the Tier-B `TF_STATE_AWS_*` and the Tier-A `AWS_*` read pair), the Soleur-native key `factory-orchestrator/terraform.tfstate` that the copy never touches (CTO P4-27), and two required checks that stay enabled (`apply-sentry-infra.yml` and `apply-rundevoo-infra.yml`, guarded by their skip markers, CTO P4-6).
+
+**The script is the single copy of every expanded command** (CTO P4-18). Each hold below names one command line. For the commands it runs, print them with `--print` (for example `bash scripts/r2-p4-fence.sh copy <old_tfs_prefix> <new_tfs_prefix> --print`); they are not repeated here. Every `Expected:` line below is **Unmeasured until** the step that first prints it. Rewrite it as `Measured: <date>` in the receipt, never in a commit after the branch is frozen.
+
+### P4 bounds, abort triggers and the owner-unreachable rule
+
+These are as the plan states them (`**Bounds:**`, `**Abort triggers:**`, `**Owner unreachable after T0**`). In short: T0 no later than 11:00Z; the PR armed by T0+3h and MERGED by T0+4h30, or the R-10 disarm and Rollback; writers re-enabled by 17:45Z on the forward path. For the whole window, from the disable to the staged enable (and on a rollback, or with the owner unreachable, until the writers are restored), credential rotation through `key-rotate.yml` and `inngest-key-rotate.yml` is unavailable: both are CENSUS writers on the web-platform root. A rotation needed under an incident inside the window is an abort trigger and an owner decision. Any `unknown`, `differ`, `STILL-OPEN`, `UNEXPECTED-REFUSED`, `refused reason=tenant-present`, a non-zero `pii` count, or any plan that creates or replaces a `random_password.*luks*` or touches a `doppler_secret.*luks*` (never applied, CTO P4-22) stops the fence.
+
+### P4 before the fence day
+
+- **P0.** Re-read the #12931 Phase 5 precondition (`git ls-tree -r origin/main --name-only | grep -c cf-account-migration-complete` prints 0) and the latch (`gh api repos/jikig-ai/soleur/actions/variables/GIT_DATA_ROOT_STATE_MIGRATED --jq .value` prints 1).
+- **P1.** Run the pre-create read: GET `/accounts/66d4f93f7397f196544e9fe84c3557c2/r2/buckets` through `bc_curl` with `CF_API_TOKEN_R2_SOLEUR`. Stop if `soleur-terraform-state` is listed. Measured: 2026-12-14, three buckets and none of that name. Then the bootstrap hold:
+
+  ```text
+  doppler run --no-fallback -p soleur-r2-account-tokens -c prd --only-secrets CF_API_TOKEN_R2_SOLEUR -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p -c 'source scripts/lib/bearer-curl.sh && bc_curl r2-bootstrap "Authorization:Bearer :CF_API_TOKEN_R2_SOLEUR" -- -sS --max-time 30 -X POST -H "Content-Type: application/json" --data-raw "{\"name\":\"soleur-terraform-state\",\"locationHint\":\"weur\"}" https://api.cloudflare.com/client/v4/accounts/66d4f93f7397f196544e9fe84c3557c2/r2/buckets | jq -c "{success, errors: [.errors[]?.code], name: .result.name, location: .result.location, jurisdiction: .result.jurisdiction}"'
+  ```
+
+  Expected: success true, name `soleur-terraform-state`, jurisdiction `default`, location WEUR in the API's casing (Unmeasured until P1). On a 409: stop for a CTO ruling. On a 403-class error: stop; the fallback is the owner's dashboard create with the same name and hint, on its own go. Do not send a `cf-r2-jurisdiction` header: the default jurisdiction is load-bearing, because an `eu` bucket is served on a different S3 host. Then run the readback GET of `/accounts/66d4f93f7397f196544e9fe84c3557c2/r2/buckets/soleur-terraform-state`, `GET /user/tokens/verify` (`.result.status` prints `active`; the token is user-owned, so the account-scoped `/accounts/66d4f93f7397f196544e9fe84c3557c2/tokens/verify` answers error 1000 and is not a failure), and `GET /accounts/66d4f93f7397f196544e9fe84c3557c2` (`.result.name` prints `Soleur`). Together they are the account receipt (CLO L1). Then the posture reads, all GET-only: managed domain `enabled: false`, zero custom domains, lifecycle empty or exactly the default multipart-abort rule, zero lock rules, no CORS.
+- **P2.** Run the workflow census, the legacy lifecycle read, `TIA_RUN WRAP inventory --group shared --side legacy --pair tier-a`, the rehearsal-root class read, and the LUKS Doppler config-log metadata reads (CTO P4-22). Expected from the inventory: nine root indices, `key_class=excluded` once, zero `unknown`, `pii index=<n> count=0` for every index, and no `tenant-present` line (Unmeasured until P2). Pin only each index's validator class and address, in a reviewed branch commit.
+- **P3.** The T+30 deletion issue is #14140.
+- **P5.** Mark the PR ready. Do not arm it. Every required check is green except `sentry-destroy-required` and `rundevoo-destroy-required`, each failing at init with the auth refusal.
+
+### P4 fence-day holds
+
+Each hold row is one owner go containing only that command or dashboard act. A row marked **read** needs no go: the agent runs it at once (the plan lists it under `## Class R Checks`). The agent posts a progress comment after each step (fields below).
+
+| Step | Hold (the go names exactly this) or **read** | Expected (Unmeasured until that step) | On anything else |
+|---|---|---|---|
+| 0 | **read:** the P2 census grep on main at the fence-start SHA: `git grep -n -E 'terraform(\s+-chdir=\S+)?\s+init' <fence-start-sha> -- .github scripts apps plugins/soleur/skills`, `-backend=false` and comment lines dropped | every file is in a plan census class (suite rows `CZ.*`) | stop before any go; update CENSUS and `scripts/r2-p4-fence.sh` first |
+| 0 | **read:** `doppler run --no-fallback -p soleur -c prd_terraform --only-secrets AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-state-move.sh inventory --group shared --side legacy --pair tier-a` | rc 0; the P2 key set and index-to-`key_class` map, every `pii` count 0, no refusal; `outputs=0` at indices 3, 4 and 5 (serials may move) | stop before any go; a non-zero `outputs` at 3-5 goes to a CTO ruling on that index's mapping and the fence does not start that day (CTO DIG-1) |
+| 1 | `doppler configs create --environment prd --name prd_r2_move_13199 -p soleur-infra-privileged` | the config is listed; `doppler configs tokens ... \| jq length` prints 0 | stop; before-T0 Rollback |
+| 1 | `python3 -I scripts/r2-mint-receive.py TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY soleur-infra-privileged prd_r2_move_13199` (mint (a), then the token-row quote) | `listen http://127.0.0.1:<port>/<nonce>`, `readback <NAME> len=32`, `readback <NAME> len=64`, last line `ok` | one retry on its own go, then the before-T0 Rollback |
+| 1 | `python3 -I scripts/r2-mint-receive.py R2_MOVE_13199_LEGACY_READ_ACCESS_KEY_ID R2_MOVE_13199_LEGACY_READ_SECRET_ACCESS_KEY soleur-infra-privileged prd_r2_move_13199` (mint (b), TTL 1 day) | as above, last line `ok`; then `BRANCH_RUN WRAP key-prefixes --group shared` prints two different prefixes, the first not `<old_tfs_prefix>` | as above |
+| 2 | `bash scripts/r2-p4-fence.sh copy <old_tfs_prefix> <new_tfs_prefix>` | `copied index=<n> ...` for n=1..9, then `copied count=9 manifest=<64 hex>` | in-flight run: watch it, re-run the inventory, fresh go. A refusal after any PUT: the `delete-destination` hold, then one fresh copy |
+| 3 (T0) | owner revokes the two legacy tokens (dashboard act) | the owner's typed confirmation | stop; a CTO ruling if only one is revoked |
+| 3 | **read:** `bash scripts/r2-p4-fence.sh probe-revoked <old_tfs_prefix> <old_tia_prefix>` | `refused` twice | `STILL-OPEN`: once more, then a dashboard check, then a CTO ruling |
+| 4 | **read:** `bash scripts/r2-p4-fence.sh verify <old_tfs_prefix> <new_tfs_prefix> <hex>` | `equal` on every limb, `listing unchanged` | `differ`: `delete-destination`, one fresh copy; a second `differ` needs a CTO ruling |
+| 5 | `bash scripts/r2-p4-fence.sh overwrite-prd <old_tfs_prefix> <new_tfs_prefix> <hex>` | verify re-run prints `verified count=9 manifest=<hex>`; write times read from `doppler activity --json` | after-T0 Rollback |
+| 5 | `python3 -I scripts/r2-mint-receive.py AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY soleur prd_terraform` (mint (c), then the token-row quote) | last line `ok`; `TIA_RUN WRAP key-prefixes --group shared --pair tier-a` prints `<new_tia_prefix>` | one retry, then the after-T0 Rollback |
+| 6 | **read:** `bash scripts/r2-p4-fence.sh probe-cross <new_tfs_prefix> <new_tia_prefix> <receipt-1> ... <receipt-9>` | `refused` twice, `before-boundary` for each index, scope probe refused on `soleur-terraform-state-privileged` | stop |
+| 7 | owner deletes the temporary legacy token (dashboard act) | the owner's typed confirmation | stop |
+| 7 | `bash scripts/r2-p4-fence.sh teardown-config` | the names-only config listing prints only `prd` | stop |
+| 9.1 | through soleur:ship: `gh pr merge 14137 --squash --auto --match-head-commit <head_sha>` | MERGED by T0+4h30 | R-10 disarm, Rollback |
+| 9.4 | `gh workflow enable scheduled-terraform-drift.yml` | the drift proof run concludes success, sets equal to the baseline | `gh workflow disable scheduled-terraform-drift.yml` (hold), Rollback by boundary |
+| 9.7 | `bash scripts/r2-p4-fence.sh enable-staged <hex>` | every CENSUS workflow reads `active` | stop |
+| 10 | `bash scripts/r2-p4-fence.sh redispatch <workflow-file>...` | one `--ref main` run per name, `headSha` equal to main HEAD | stop |
+
+Single-command holds and reads in their full form, because they are not fence subcommands:
+
+- the step 0 control probe: `PRD_RUN WRAP probe-legacy --group shared --expect open --reject-key-prefix <new_tfs_prefix>`;
+- the step 1 read: `BRANCH_RUN WRAP key-prefixes --group shared --reject-key-prefix <old_tfs_prefix>`;
+- the `delete-destination` hold: `BRANCH_RUN WRAP delete-destination --group shared --reject-key-prefix <old_tfs_prefix> --expect-key-prefix <new_tfs_prefix>`;
+- the one recopy, on its own go after it: `BRANCH_RUN WRAP copy-and-prove --group shared --reject-key-prefix <old_tfs_prefix> --expect-key-prefix <new_tfs_prefix>`.
+
+`BRANCH_RUN`, `PRD_RUN`, `TIA_RUN` and `WRAP` are the plan's shorthands (`## Operator Holds`): the Doppler launch for the branch config, `prd` or `prd_terraform`, and the `env -u ... bash --noprofile --norc -p scripts/r2-state-move.sh` launch.
+
+### P4 progress comments and receipt
+
+Use the fields of [Progress comments](#progress-comments). The P4 fields are `group`, `index`, `count`, `manifest`, `instances` and `outputs`, plus the reasons `unknown-key` and `tenant-present`. Never post a tenant key name, a token id or raw wrapper output.
+
+The receipt on #13199 (after step 10) records:
+
+- the merge SHA and the drift-proof run id;
+- per index: `index`, `serial`, `lineage`, `instances` and the copy `sha256`;
+- the manifest;
+- the keyward ETag outcome (ADR-341);
+- the four Measured lines that replace the Unmeasured ones above.
+
+Then fill the T+30 date in #14140: replace `<receipt: merge-proof run createdAt + 30 days>` with the date, then read the body back. `grep -cF '<date>'` prints 1 and `grep -c '<receipt'` prints 0.
+
+### P4 rollback
+
+The plan's `## Rollback` (CTO P4-10, P4-21) is the procedure; its branches are named by boundary:
+
+- before T0;
+- after T0 and before the teardown;
+- after the teardown;
+- any index `after-boundary` or `unknown`: stop for a CTO ruling, never repoint.
+
+Every branch starts with the R-10 disarm: `gh pr merge 14137 --disable-auto`, then a GraphQL read. The legacy re-mints come before the Soleur side is emptied, each on its own go, and every branch ends with the plan's common ending, whose item 1 is (CTO P4-28):
+
+1. The Soleur side emptied of the copy set by `delete-destination --group shared` under the branch config (hold). It ends with `listing empty side=soleur`, meaning an untruncated listing whose only keys are native (`factory-orchestrator/terraform.tfstate`, CTO P4-27). Never delete a native key, by hand or in the dashboard. If a native key that step 0 listed is missing, stop for a ruling.
+
+The common ending's staged enable (item 4) runs the fence with the word `rollback` in place of a manifest, because a rollback has no `verified count=9` receipt to cite. Usage form: `bash scripts/r2-p4-fence.sh enable-staged <hex>|rollback` (cutover: `<hex>`; rollback: `bash scripts/r2-p4-fence.sh enable-staged rollback`).
+
+**After the teardown, every index `before-boundary`** (CTO P4-21, P4-28). Writers stay disabled throughout: every CENSUS workflow reads `disabled_manually` until step 8. In this order:
+
+1. Recreate `prd_r2_move_13199` (hold) and deliver the legacy Object Read & Write re-mint into it under `R2_MOVE_13199_LEGACY_READ_*` only (hold). The branch config inherits `prd`'s mint (a) pair as its main pair, on purpose: `BRANCH_RUN WRAP key-prefixes --group shared --reject-key-prefix <old_tfs_prefix>` must print `<new_tfs_prefix>` first, which turns D5's silent inheritance into a check.
+2. `PRD_RUN WRAP state-meta --group shared --side soleur --object <n> --expect-key-prefix <new_tfs_prefix> --receipt-sha256 <hex> --receipt-serial <s> --receipt-lineage <l>` prints `before-boundary` for every index.
+3. Re-mint the legacy Tier-A read token into `soleur/prd_terraform` `AWS_*` (hold). The Tier-A open probe then prints `<remint_tia_prefix>`.
+4. If P4 merged: the revert PR (hold), with the kill-switch parser check and a GraphQL queue read showing no other census-path entry. Wait for MERGED.
+5. `delete-destination --group shared` under the branch config (hold). Only `delete-allowed reason=equal-sha256` is accepted for every index; any other reason or a refusal stops for a ruling. Its fresh legacy read per index is the legacy boundary read, so with step 2 it proves legacy equal to the receipt before any delete. It ends with `listing empty side=soleur`.
+6. Pipe the legacy pair from the branch config into `prd` `TF_STATE_AWS_*` (hold), write times from `doppler activity --json`. Then `PRD_RUN WRAP probe-legacy --group shared --expect open --reject-key-prefix <new_tfs_prefix>` prints the re-minted prefix, and `state-meta --side legacy --object <n>` under `prd` prints `before-boundary` for every index (D6).
+7. Delete the branch config and the Soleur tokens from mints (a) and (c) (holds).
+8. Steps 4 and 5 of the common ending.
+
+With this order, main's backends never point at an emptied bucket while a working key exists (the plan's `## Rollback` gives the rationale and the rejected alternatives).
+
+### P4 local checkouts
+
+From disable to enable, run no local terraform against the nine roots. That includes `scripts/doppler-read.sh tfapply`, `apps/web-platform/scripts/bootstrap-live-verify.sh`, `apps/keyward/bin/keyward-admin.ts`, `apps/cla-evidence/infra/bootstrap.sh`, `scripts/capture-bastion-host-key.sh` and the three provision scripts. After the enable, run `rm -rf <root>/.terraform` before the first `terraform init` in any existing checkout, because a cached backend still names the legacy host.
 
 ## Related
 

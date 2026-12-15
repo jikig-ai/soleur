@@ -296,3 +296,23 @@ account. The bucket name is the same on both accounts, so the endpoint picks the
 - Procedure and rollback: `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`.
 
 No status change.
+
+### 2026-12-14 (#13199 P4): the shared state group is cut over
+
+This takes effect at the merge of PR #14137, which follows the pre-merge per-object proof (fence steps 2
+to 6). The move is complete only once the receipt on #13199 is posted, after the post-merge proofs. From the
+merge on, the nine roots whose state is in `soleur-terraform-state` read and write
+it on the Soleur account: web-platform, sentry, lb-staging, rung2-rehearsal, inngest-provision-rehearsal,
+infra/github, rundevoo-run, cla-evidence and keyward (see the 2026-12-09 scope note). Their backend endpoints, the
+sentry `terraform_remote_state` read, keyward-admin's `STATE_ENDPOINT` and the three provision generators
+name the Soleur account (CTO P4-11, CLO L6a).
+
+- Both state groups are then on the Soleur account. The AP-003 alignment line no longer holds for any
+  state backend; ADR-006 stands (its 2026-12-14 amendment).
+- P5 (the LUKS header escrow buckets), P6 (the `soleur-cla-evidence` bucket, its own legal review, CLO
+  L6d) and P7 (cleanup, including the `cf_r2_account_id` pin) remain; until each is recorded, those
+  surfaces stay on the legacy account.
+- Procedure and rollback: `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`;
+  plan: the file ending in `2026-12-14-infra-r2-p4-shared-state-move-plan.md` (archived in PR #14137 under `knowledge-base/project/plans/archive/`, timestamp-prefixed).
+
+No status change.

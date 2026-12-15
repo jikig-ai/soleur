@@ -41,13 +41,14 @@
 # It also deletes the 10.0.1.20 hazard: that address is free only while git-data is unborn,
 # and it is baked into every web host as GIT_DATA_ENDPOINT.
 terraform {
+  # #13199 P4: Soleur account (ADR-329 amendment)
   backend "s3" {
     bucket = "soleur-terraform-state"
     # A DISTINCT KEY. This is the control; everything else in this file is defence in depth.
     # Directory-shaped, matching the `sentry/` precedent in this bucket.
     key                         = "web-platform/rung2-rehearsal/terraform.tfstate"
     region                      = "auto"
-    endpoints                   = { s3 = "https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com" }
+    endpoints                   = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }
     skip_credentials_validation = true
     skip_requesting_account_id  = true
     skip_metadata_api_check     = true

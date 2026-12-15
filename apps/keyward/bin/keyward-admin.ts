@@ -1369,7 +1369,7 @@ export async function pqPostApply(runFn: Runner, sleep: (ms: number) => Promise<
 // The backend block in infra/main.tf names the same three (infra-parity.test.js).
 export const STATE_KEY = "keyward/terraform.tfstate";
 export const STATE_BUCKET = "soleur-terraform-state";
-export const STATE_ENDPOINT = "https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com";
+export const STATE_ENDPOINT = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com";
 // The default workspace is STATE_KEY itself; a non-default one is env:/<ws>/STATE_KEY.
 // Other roots' workspaces under env:/ are not keyward's and are ignored.
 const WORKSPACE_PREFIX = "env:/";

@@ -10,11 +10,12 @@
 # State stays on the legacy R2 endpoint below, outside both the main and the
 # keyward Cloudflare accounts, until #13199 P4 moves it without an apply (T3).
 terraform {
+  # #13199 P4: Soleur account (ADR-329 amendment)
   backend "s3" {
     bucket                      = "soleur-terraform-state"
     key                         = "keyward/terraform.tfstate"
     region                      = "auto"
-    endpoints                   = { s3 = "https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com" }
+    endpoints                   = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }
     skip_credentials_validation = true
     skip_requesting_account_id  = true
     skip_metadata_api_check     = true

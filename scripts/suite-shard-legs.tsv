@@ -334,6 +334,8 @@ plugins/soleur/test/pr-fanout-ledger.test.sh	2
 plugins/soleur/test/pr-overlap-preflight.test.sh	5
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	7
 plugins/soleur/test/proc.test.sh	10
+plugins/soleur/test/r2-mint-receive.test.sh	5
+plugins/soleur/test/r2-p4-fence.test.sh	6
 plugins/soleur/test/r2-state-move.test.sh	3
 plugins/soleur/test/ralph-loop.test.sh	10
 plugins/soleur/test/ready-ratchet-lane-fence.test.sh	2

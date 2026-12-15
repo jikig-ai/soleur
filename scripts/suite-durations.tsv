@@ -332,6 +332,8 @@ plugins/soleur/test/pr-fanout-ledger.test.sh	40969	measured
 plugins/soleur/test/pr-overlap-preflight.test.sh	97805	measured
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	29355	measured
 plugins/soleur/test/proc.test.sh	2819	measured
+plugins/soleur/test/r2-mint-receive.test.sh	1746	floor
+plugins/soleur/test/r2-p4-fence.test.sh	1746	floor
 plugins/soleur/test/r2-state-move.test.sh	28236	measured
 plugins/soleur/test/ralph-loop.test.sh	9578	measured
 plugins/soleur/test/ready-ratchet-lane-fence.test.sh	88614	measured
