@@ -299,6 +299,22 @@ describe("CONTENT_GENERATOR_PROMPT — STEP 4 CI-deferred validation (#4987)", (
   });
 });
 
+describe("CONTENT_GENERATOR_PROMPT — blog slug & pillar parity guardrails (Ref #13980)", () => {
+  const step2 =
+    CONTENT_GENERATOR_PROMPT.match(/^STEP 2 —[\s\S]*?(?=\n\nSTEP 3 —)/m)?.[0] ?? "";
+
+  it("STEP 2 enforces slug-only blog filename with no YYYY-MM-DD- prefix", () => {
+    expect(step2).toContain("plugins/soleur/docs/blog/<slug>.md");
+    expect(step2).toMatch(/NO YYYY-MM-DD-/);
+    expect(step2).toContain("blog_redirect_pairs");
+  });
+
+  it("STEP 2 forbids unregistered pillar: frontmatter keys", () => {
+    expect(step2).toMatch(/Do NOT set a pillar: frontmatter key/);
+    expect(step2).toContain("plugins/soleur/docs/_data/pillars.js");
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Silence-hole fallback guard (#4960). The handler can terminate without the
 // prompt's STEP 6 audit issue (mid-eval crash / API 500 / max-turns kill); the

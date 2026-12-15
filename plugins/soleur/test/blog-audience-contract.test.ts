@@ -335,3 +335,17 @@ describe("Guard 2 — blog-jargon-scan.sh", () => {
     expect(r.stderr).toMatch(/^usage: blog-jargon-scan\.sh/);
   });
 });
+
+describe("Guard 3 — content-writer blog filename & pillar-key parity", () => {
+  test("default output path uses slug-only filename (no YYYY-MM-DD- prefix that breaks blog_redirect_pairs)", () => {
+    const skill = readFileSync(CONTENT_WRITER, "utf8");
+    expect(skill).toContain("plugins/soleur/docs/blog/<slug>.md");
+    expect(skill).not.toContain("plugins/soleur/docs/blog/YYYY-MM-DD-<slug>.md");
+  });
+
+  test("frontmatter instructions forbid unregistered pillar: keys", () => {
+    const skill = readFileSync(CONTENT_WRITER, "utf8");
+    expect(skill).toMatch(/pillar:/);
+    expect(skill).toContain("plugins/soleur/docs/_data/pillars.js");
+  });
+});
