@@ -535,15 +535,15 @@ echo 'SOLEUR_RULE_APPLIED rule=wg-ui-feature-requires-pen-wireframe note=UI feat
 
 ### 4.10. Encryption Posture Halt (Conditional)
 
-Enforces plan Phase 2.11 (ADR-140 & ADR-343 hybrid PQC-by-default). Full rubric & reject list: [pqc-posture-defaults.md](../plan/references/pqc-posture-defaults.md).
+Enforces plan Phase 2.11 (ADR-140 & ADR-343 hybrid PQC-by-default). Full rubric & reject list: [pqc-posture-defaults.md](${CLAUDE_PLUGIN_ROOT}/skills/plan/references/pqc-posture-defaults.md).
 
 **Step 1 — Trigger.** Fires when `## Files to Edit` / `## Files to Create` match `\.tf$|supabase/migrations/.*\.sql$|cloud-init.*\.ya?ml$|docker-compose.*\.ya?ml$|(^|/)[^/]*(tls|ssl|crypto|cipher|byok|ssh|kex|keyward|stunnel)[^/]*\.(ts|tsx|js|mjs|cjs|py|rb|go|sh|conf|cfg|ya?ml|json)$|(^|/)sshd?_config$|scripts/encryption-posture-ledger\.json$`, OR prose names a store class, cross-component connection, or crypto/TLS/SSH change. No match → skip silently.
 
 **Step 2 — Locate the section.** Run `grep -q '^## Encryption Posture' <plan-file>`. If absent, HALT:
 
-> Error: Plan introduces a persistent store, connection, or crypto/TLS/SSH surface but is missing `## Encryption Posture` (see `plan-issue-templates.md` and [pqc-posture-defaults.md](../plan/references/pqc-posture-defaults.md)).
+> Error: Plan introduces a persistent store, connection, or crypto/TLS/SSH surface but is missing `## Encryption Posture` (see [plan-issue-templates.md](${CLAUDE_PLUGIN_ROOT}/skills/plan/references/plan-issue-templates.md) and [pqc-posture-defaults.md](${CLAUDE_PLUGIN_ROOT}/skills/plan/references/pqc-posture-defaults.md)).
 
-**Step 3 — Validate fields & PQC defaults.** Extract `^## Encryption Posture` through the next `^## ` and reject per [pqc-posture-defaults.md](../plan/references/pqc-posture-defaults.md) §5: missing/empty/placeholder required fields, boilerplate ban-list (`provider handles`, `encrypted by default` without attestation, `supports TLS`), empty/`none`/`n/a` `does_not_defend`, malformed `exception`/`pqc_exception` or `pqc_exception` on `vendor-blocked`, classical-only KEX / TLS 1.2 cap without exception, dropped classical fallback without closed-loop ADR, unnecessary AES-256/SHA-256 churn, or unmeasured public PQC claims (must stay `disclosed_as: "not-publicly-claimed"`). On reject, HALT naming the field and failure mode (e.g., `"Phase 4.10 reject: at_rest[0].does_not_defend is empty"`).
+**Step 3 — Validate fields & PQC defaults.** Extract `^## Encryption Posture` through the next `^## ` and reject per [pqc-posture-defaults.md](${CLAUDE_PLUGIN_ROOT}/skills/plan/references/pqc-posture-defaults.md) §5: missing/empty/placeholder required fields, boilerplate ban-list (`provider handles`, `encrypted by default` without attestation, `supports TLS`), empty/`none`/`n/a` `does_not_defend`, malformed `exception`/`pqc_exception` or `pqc_exception` on `vendor-blocked`, classical-only KEX / TLS 1.2 cap without exception, dropped classical fallback without closed-loop ADR, unnecessary AES-256/SHA-256 churn, or unmeasured public PQC claims (must stay `disclosed_as: "not-publicly-claimed"`). On reject, HALT naming the field and failure mode (e.g., `"Phase 4.10 reject: at_rest[0].does_not_defend is empty"`).
 
 **Step 4 — Emit telemetry.** When Step 2 OR Step 3 halts, emit:
 

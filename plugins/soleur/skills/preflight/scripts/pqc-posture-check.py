@@ -6,7 +6,7 @@ that do not carry Soleur's internal scripts/lint-encryption-posture.py or ledger
 
 Exit codes (ADR-343 §4 — advisory-first):
   0  PASS (0 findings) or ADVISORY (>0 findings, default mode)
-  1  Strict failure (--strict with >=1 HIGH finding, or --strict-all with >=1 finding)
+  1  FAIL (--strict with >=1 HIGH finding, or --strict-all with >=1 finding)
   2  Operational/usage error (missing --repo-root, unreadable --files-from, invalid args)
 """
 
@@ -20,14 +20,27 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+DEFAULT_MAX_FILE_BYTES = 1024 * 1024  # 1 MiB per file
+DEFAULT_MAX_FILES = 10_000
+DEFAULT_MAX_TOTAL_BYTES = 100 * 1024 * 1024  # 100 MiB total walk cap
+
 SKIP_DIRS = frozenset(
     {
+        ".cache",
         ".git",
         ".next",
         ".nuxt",
+        ".pnpm-store",
         ".svelte-kit",
+        ".terraform",
+        ".tox",
+        ".turbo",
         ".venv",
+        ".worktrees",
+        ".yarn",
         "__pycache__",
+        "__tests__",
+        "_site",
         "build",
         "coverage",
         "dist",
@@ -36,9 +49,26 @@ SKIP_DIRS = frozenset(
         "out",
         "target",
         "test",
+        "testdata",
         "tests",
-        "__tests__",
         "vendor",
+        "venv",
+    }
+)
+
+SKIP_FILES = frozenset(
+    {
+        "Cargo.lock",
+        "Gemfile.lock",
+        "bun.lock",
+        "composer.lock",
+        "go.sum",
+        "npm-shrinkwrap.json",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "poetry.lock",
+        "uv.lock",
+        "yarn.lock",
     }
 )
 
@@ -66,15 +96,29 @@ SCANNABLE_EXTS = frozenset(
         ".conf",
         ".cfg",
         ".ini",
-        ".env",
     }
 )
 
-SCANNABLE_NAMES = frozenset({"sshd_config", "ssh_config", "Dockerfile"})
-TEST_FILE_RE = re.compile(r"(?:^|/)(?:[^/]+\.(?:test|spec)\.[^/]+|test_[^/]+\.py)$", re.IGNORECASE)
-COMMENT_LINE_RE = re.compile(r"^\s*(?://|#|/\*|\*|--)\s?")
-HYBRID_KEX_RE = re.compile(r"(?i)(?:mlkem|x25519mlkem768|kyber|sntrup|\$\{)")
-ENVELOPE_VERSION_RE = re.compile(r"(?i)(?:envelope|version|algid|alg_id|sbyk|header|v[12]\b)")
+SCANNABLE_NAMES = frozenset({"sshd_config", "ssh_config", "Dockerfile", ".env"})
+MINIFIED_JS_RE = re.compile(r"\.min\.(?:js|mjs|cjs)$", re.IGNORECASE)
+TEST_FILE_RE = re.compile(
+    r"(?:^|/)(?:[^/]+\.(?:test|spec)\.[^/]+|test_[^/]+\.py|[^/]+_test\.(?:go|rb|py)|[^/]+_spec\.rb)$",
+    re.IGNORECASE,
+)
+GENERAL_COMMENT_RE = re.compile(r"^\s*(?://|#|/\*|\*)\s?")
+SQL_COMMENT_RE = re.compile(r"^\s*--(?:\s|$)")
+HYBRID_KEX_RE = re.compile(r"(?i)(?:(?<![-])(?:mlkem|kyber|sntrup)|\$\{|['\"](?:auto|default)['\"])")
+ENVELOPE_VERSION_RE = re.compile(
+    r"(?i)\b(?:envelope|envelope_version|envelopeVersion|algid|alg_id|key_version|wrap_version|format_version)\b"
+)
+# Whole-file quick prefilter (case-insensitive) to skip >95% of clean files without line-splitting.
+PREFILTER_RE = re.compile(
+    r"(?i)(?:rejectUnauthorized|NODE_TLS_REJECT_UNAUTHORIZED|InsecureSkipVerify|verify\s*=\s*False"
+    r"|curl\s|--no-check-cert|sslmode=|TLSv1|VersionTLS1|PROTOCOL_TLS|create(?:Cipher|Decipher)iv"
+    r"|NewCipher|\.(?:new)\s*\(|openssl\s+enc|createHash|createHmac|pbkdf2|createSign|hashlib\.md5"
+    r"|hmac\.new|crypto/md5|Digest::" r"MD5|maxVersion|MaxVersion|maximum_version|ecdhCurve"
+    r"|KexAlgorithms|publicEncrypt|wrapKey|RSA-OAEP|diffieHellman|derive(?:Bits|Key))"
+)
 
 
 @dataclass(frozen=True)
@@ -83,7 +127,7 @@ class Rule:
     severity: str  # "HIGH" | "MEDIUM"
     pattern: re.Pattern[str]
     remedy: str
-    exclude_line: re.Pattern[str] | None = None
+    exclude_match: re.Pattern[str] | None = None
     require_absent_nearby: re.Pattern[str] | None = None
 
 
@@ -92,22 +136,23 @@ RULES: tuple[Rule, ...] = (
         rule_id="cert-verification-defeated",
         severity="HIGH",
         pattern=re.compile(
-            r"(?:rejectUnauthorized\s*:\s*false"
+            r"(?:rejectUnauthorized\s*[:=]\s*false\b"
             r"|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['\"]?0\b"
-            r"|InsecureSkipVerify\s*:\s*true"
+            r"|InsecureSkipVerify\s*:\s*true\b"
             r"|verify\s*=\s*False\b"
-            r"|\bcurl\s+[^\n]*(?:-k(?:\s|$)|--insecure\b)"
-            r"|--no-check-certificate\b"
+            r"|\bcurl(?:\s+[^\n]{0,200})?\s(?:-[a-zA-Z]*k[a-zA-Z]*(?:\s|$)|--insecure\b)"
+            r"|--no-check-" + r"certificate\b"
             r"|sslmode=(?:disable|allow|prefer|require)\b)"
         ),
-        remedy="Enable TLS certificate verification (avoid disabling verification or using sslmode=require; use sslmode=verify-full).",
+        remedy="Enable TLS certificate verification (use CA pinning or verify-full instead of disabling peer verification).",
     ),
     Rule(
         rule_id="legacy-tls",
         severity="HIGH",
         pattern=re.compile(
-            r"(?:(?:minVersion|maxVersion|secureProtocol|ssl_protocols|TLSVersion|PROTOCOL_TLS)"
-            r"[^\n]{0,60}(?:TLSv1(?:\.0|\.1)?(?![.0-9_])|TLSv1_0\b|TLSv1_1\b|TLSv1_method)"
+            r"(?:(?:minVersion|maxVersion|secureProtocol|ssl_protocols|TLSVersion)"
+            r"[^\n]{0,60}(?:TLSv1(?:\.0|\.1)?(?![.\\0-9_])|TLSv1_0\b|TLSv1_1\b|TLSv1_1_method\b|TLSv1_method\b)"
+            r"|\bPROTOCOL_TLSv1(?:_0|_1)?\b"
             r"|\btls\.VersionTLS1[01]\b)"
         ),
         remedy="Drop TLS 1.0/1.1; prefer TLS 1.3 with hybrid PQC KEX (X25519MLKEM768) and TLS 1.2+ fallback only when required.",
@@ -116,26 +161,26 @@ RULES: tuple[Rule, ...] = (
         rule_id="broken-symmetric-cipher",
         severity="HIGH",
         pattern=re.compile(
-            r"(?:create(?:Cipher|Decipher)iv\s*\(\s*['\"](?:des(?:-[a-z0-9-]+)?|rc4(?:-[a-z0-9-]+)?)['\"]"
-            r"|\b(?:des-ede3|des-cbc|des-ecb|arcfour)\b"
+            r"(?:(?i:create(?:Cipher|Decipher)iv\s*\(\s*['\"](?:des(?:-[a-z0-9-]+)?|rc4(?:-[a-z0-9-]+)?)['\"])"
             r"|\b(?:des|rc4)\.NewCipher\s*\("
-            r"|\b(?:DES|DES3|ARC4)\.new\s*\()"
+            r"|\b(?:DES|DES3|ARC4)\.new\s*\("
+            r"|\bopenssl\s+enc\b[^\n]{0,200}\s-(?:des(?:-ede3)?|rc4)\b)"
         ),
-        remedy="Replace broken DES/3DES/RC4 ciphers with AES-256-GCM or ChaCha20-Poly1305.",
+        remedy="Replace broken DES/3DES/RC4 ciphers with AES-256-GCM or ChaCha20-Poly1305 (preserve legacy decrypt paths until existing ciphertexts are re-encrypted).",
     ),
     Rule(
         rule_id="crypto-md5",
         severity="HIGH",
         pattern=re.compile(
-            r"(?:create(?:Hash|Hmac)\s*\(\s*['\"]md5['\"]"
-            r"|pbkdf2(?:Sync)?\s*\([^\n]*['\"]md5['\"]"
-            r"|createSign\s*\(\s*['\"](?:RSA-)?(?:MD5|md5)['\"]"
-            r"|hashlib\.md5\s*\("
-            r"|hmac\.new\s*\([^\n]*(?:hashlib\.)?md5\b"
+            r"(?:(?i:create(?:Hash|Hmac)\s*\(\s*['\"]md5['\"])"
+            r"|(?i:pbkdf2(?:Sync|_hmac)?\s*\([^)\n]{0,200}['\"]md5['\"])"
+            r"|(?i:createSign\s*\(\s*['\"](?:RSA-)?md5['\"])"
+            r"|hashlib\.md5\s*\([^)\n]{0,200}"
+            r"|(?i:hmac\.new\s*\([^)\n]{0,200}(?:hashlib\.)?md5\b)"
             r"|['\"]crypto/md5['\"]"
             r"|\bDigest::MD5\b)"
         ),
-        exclude_line=re.compile(r"usedforsecurity\s*=\s*False"),
+        exclude_match=re.compile(r"usedforsecurity\s*=\s*False"),
         remedy="Replace MD5 with SHA-256 (or SHA-384/SHA-512).",
     ),
     Rule(
@@ -143,8 +188,8 @@ RULES: tuple[Rule, ...] = (
         severity="MEDIUM",
         pattern=re.compile(
             r"(?:maxVersion\s*[:=]\s*['\"]TLSv1\.2['\"]"
-            r"|MaxVersion\s*:\s*tls\.VersionTLS12\b"
-            r"|maximum_version\s*=\s*ssl\.TLSVersion\.TLSv1_2\b)"
+            r"|MaxVersion\s*[:=]\s*tls\.VersionTLS12\b"
+            r"|maximum_version\s*=\s*(?:ssl\.)?TLSVersion\.TLSv1_2\b)"
         ),
         remedy="Remove the TLS 1.2 maximum-version cap so TLS 1.3 and hybrid X25519MLKEM768 can negotiate while preserving TLS 1.2 fallback.",
     ),
@@ -152,32 +197,32 @@ RULES: tuple[Rule, ...] = (
         rule_id="weak-symmetric-128",
         severity="MEDIUM",
         pattern=re.compile(
-            r"(?:create(?:Cipher|Decipher)iv\s*\(\s*['\"]aes-128-[a-z0-9-]+['\"]"
-            r"|openssl\s+enc\b[^\n]*-aes-128-[a-z0-9-]+\b"
-            r"|\bAES-128-(?:GCM|CBC|CTR|XTS)\b)"
+            r"(?:(?i:create(?:Cipher|Decipher)iv\s*\(\s*['\"]aes-128-[a-z0-9-]+['\"])"
+            r"|\bopenssl\s+enc\b[^\n]{0,200}\s-aes-128-[a-z0-9-]+\b)"
         ),
-        remedy="Upgrade 128-bit symmetric encryption (64-bit Grover PQ floor) to 256-bit (AES-256-GCM or ChaCha20-Poly1305).",
+        remedy="Upgrade 128-bit symmetric encryption (64-bit Grover PQ floor) to 256-bit (AES-256-GCM or ChaCha20-Poly1305); preserve legacy decrypt paths until existing ciphertexts are re-encrypted.",
     ),
     Rule(
         rule_id="classical-only-kex",
         severity="MEDIUM",
         pattern=re.compile(
-            r"(?:ecdhCurve\s*[:=]\s*['\"][^'\"]+['\"]"
-            r"|KexAlgorithms[\s=]+['\"]?(?:curve25519-sha256|ecdh-sha2-|diffie-hellman-)[a-z0-9@.,-]+)"
+            r"(?:ecdhCurve\s*[:=]\s*['\"][^'\"\n]{1,256}['\"]"
+            r"|KexAlgorithms[\s=]+['\"]?(?:curve25519-sha256[a-zA-Z0-9@.,_${}-]*|(?:ecdh-sha2-|diffie-hellman-)[a-zA-Z0-9@.,_${}-]+)"
+            r"|KexAlgorithms[\s=]+['\"]?-(?:mlkem|sntrup)[a-zA-Z0-9@.,_${}-]*)"
         ),
-        exclude_line=HYBRID_KEX_RE,
-        remedy="Prefer hybrid PQ KEX (X25519MLKEM768 for TLS 1.3; mlkem768x25519-sha256 / sntrup761x25519-sha512@openssh.com for SSH) while keeping classical fallback.",
+        exclude_match=HYBRID_KEX_RE,
+        remedy="Omit ecdhCurve or use ecdhCurve: 'auto' so OpenSSL 3.5+/Node 24+ negotiates X25519MLKEM768 without crashing Node 20/22 LTS (hardcoding X25519MLKEM768 requires OpenSSL 3.5+ gating); for OpenSSH prefer mlkem768x25519-sha256 / sntrup761x25519-sha512@openssh.com with classical curve25519-sha256 fallback.",
     ),
     Rule(
         rule_id="crypto-sha1-auth",
         severity="MEDIUM",
         pattern=re.compile(
-            r"(?:createHmac\s*\(\s*['\"]sha1['\"]"
-            r"|pbkdf2(?:Sync)?\s*\([^\n]*['\"]sha1['\"]"
-            r"|createSign\s*\(\s*['\"](?:RSA-)?(?:SHA1|sha1)['\"]"
-            r"|hmac\.new\s*\([^\n]*(?:hashlib\.)?sha1\b)"
+            r"(?:(?i:createHmac\s*\(\s*['\"]sha1['\"])"
+            r"|(?i:pbkdf2(?:Sync|_hmac)?\s*\([^)\n]{0,200}['\"]sha1['\"])"
+            r"|(?i:createSign\s*\(\s*['\"](?:RSA-)?sha1['\"])"
+            r"|(?i:hmac\.new\s*\([^)\n]{0,200}(?:hashlib\.)?sha1\b))"
         ),
-        remedy="Replace SHA-1 in HMAC/KDF/signing with SHA-256 (or SHA-384/SHA-512).",
+        remedy="Replace SHA-1 in HMAC/KDF/signing with SHA-256 (or SHA-384/SHA-512), except where an external protocol mandates SHA-1 (e.g., Twilio webhooks or RFC 6238 TOTP).",
     ),
     Rule(
         rule_id="unversioned-key-wrap",
@@ -186,24 +231,37 @@ RULES: tuple[Rule, ...] = (
             r"(?:\bpublicEncrypt\s*\("
             r"|\bwrapKey\s*\("
             r"|\bRSA-OAEP\b"
-            r"|\bdiffieHellman\s*\()"
+            r"|\bdiffieHellman\s*\("
+            r"|\bderive(?:Bits|Key)\s*\([^)\n]{0,200}X25519)"
         ),
         require_absent_nearby=ENVELOPE_VERSION_RE,
-        remedy="Wrap asymmetric key-encapsulation output in a versioned envelope (version + algorithm ID) so ML-KEM hybrid migration is non-breaking.",
+        remedy="Wrap asymmetric key-encapsulation output in a versioned envelope (magic + version + algorithm ID) so ML-KEM hybrid migration is non-breaking.",
     ),
 )
 
 
-def _is_within_root(root_real: Path, candidate: Path) -> bool:
+def _resolve_within_root(root_real: Path, candidate: Path) -> Path | None:
     try:
         resolved = candidate.resolve(strict=True)
     except OSError:
-        return False
+        return None
     try:
         resolved.relative_to(root_real)
-        return True
     except ValueError:
+        return None
+    if not resolved.is_file():
+        return None
+    return resolved
+
+
+def _is_scannable_name(name: str) -> bool:
+    if name in SKIP_FILES:
         return False
+    if MINIFIED_JS_RE.search(name):
+        return False
+    if name in SCANNABLE_NAMES or name.startswith(".env."):
+        return True
+    return Path(name).suffix.lower() in SCANNABLE_EXTS
 
 
 def _is_scannable_rel(rel_posix: str) -> bool:
@@ -214,80 +272,121 @@ def _is_scannable_rel(rel_posix: str) -> bool:
         return False
     if TEST_FILE_RE.search(rel_posix):
         return False
-    name = parts[-1]
-    if name in SCANNABLE_NAMES:
+    return _is_scannable_name(parts[-1])
+
+
+def _is_comment_line(line: str, is_sql: bool) -> bool:
+    if GENERAL_COMMENT_RE.match(line):
         return True
-    suffix = Path(name).suffix.lower()
-    return suffix in SCANNABLE_EXTS
+    if is_sql and SQL_COMMENT_RE.match(line):
+        return True
+    return False
 
 
-def _is_binary_bytes(sample: bytes) -> bool:
-    return b"\x00" in sample
+def _normalize_rel_entry(raw: str) -> str:
+    rel = raw.strip()
+    while rel.startswith("./"):
+        rel = rel[2:]
+    return rel
 
 
-def collect_files(repo_root: Path, files_from: Path | None) -> list[tuple[str, Path]]:
+def collect_files(
+    repo_root: Path,
+    files_from: Path | None,
+    max_files: int = DEFAULT_MAX_FILES,
+) -> tuple[list[tuple[str, Path]], bool]:
     root_real = repo_root.resolve(strict=True)
     results: list[tuple[str, Path]] = []
     seen: set[str] = set()
+    truncated = False
 
     if files_from is not None:
         raw_lines = files_from.read_text(encoding="utf-8").splitlines()
         for raw in raw_lines:
-            rel = raw.strip().lstrip("./")
+            rel = _normalize_rel_entry(raw)
             if not rel or rel in seen:
                 continue
             if not _is_scannable_rel(rel):
                 continue
-            candidate = root_real / rel
-            if not candidate.exists() or candidate.is_dir():
-                continue
-            if not _is_within_root(root_real, candidate):
+            resolved = _resolve_within_root(root_real, root_real / rel)
+            if resolved is None:
                 continue
             seen.add(rel)
-            results.append((rel, candidate.resolve(strict=True)))
-        return sorted(results, key=lambda item: item[0])
+            results.append((rel, resolved))
+        return sorted(results, key=lambda item: item[0]), False
 
     for dirpath, dirnames, filenames in os.walk(root_real, followlinks=False):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         cur_dir = Path(dirpath)
+        rel_dir = cur_dir.relative_to(root_real)
         for fname in sorted(filenames):
+            if not _is_scannable_name(fname):
+                continue
+            rel = (rel_dir / fname).as_posix() if rel_dir != Path(".") else fname
+            if TEST_FILE_RE.search(rel) or rel in seen:
+                continue
             candidate = cur_dir / fname
             if candidate.is_symlink():
-                if not _is_within_root(root_real, candidate):
+                resolved = _resolve_within_root(root_real, candidate)
+                if resolved is None:
                     continue
-            if not candidate.is_file():
-                continue
-            rel = candidate.relative_to(root_real).as_posix()
-            if not _is_scannable_rel(rel) or rel in seen:
-                continue
+            else:
+                if not candidate.is_file():
+                    continue
+                resolved = candidate
+            if len(results) >= max_files:
+                truncated = True
+                return results, truncated
             seen.add(rel)
-            results.append((rel, candidate.resolve(strict=True)))
-    return results
+            results.append((rel, resolved))
+    return results, truncated
 
 
-def scan_file(rel_path: str, abs_path: Path) -> list[dict[str, object]]:
+def scan_file(
+    rel_path: str,
+    abs_path: Path,
+    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+) -> tuple[list[dict[str, object]], str | None, int]:
+    """Scan one file. Returns (findings, skip_reason, bytes_read)."""
     try:
-        raw = abs_path.read_bytes()
+        st = abs_path.stat()
     except OSError:
-        return []
-    if not raw or _is_binary_bytes(raw[:4096]):
-        return []
+        return [], "unreadable", 0
+    if st.st_size == 0:
+        return [], None, 0
+    if st.st_size > max_file_bytes:
+        return [], "oversized", 0
+    try:
+        with abs_path.open("rb") as fh:
+            head = fh.read(4096)
+            if b"\x00" in head:
+                return [], "binary", len(head)
+            raw = head + fh.read()
+    except OSError:
+        return [], "unreadable", 0
+
     text = raw.decode("utf-8", errors="replace")
+    if not PREFILTER_RE.search(text):
+        return [], None, len(raw)
+
+    is_sql = rel_path.lower().endswith(".sql")
     lines = text.splitlines()
+    non_comment_flags = [not _is_comment_line(ln, is_sql) for ln in lines]
     findings: list[dict[str, object]] = []
 
     for idx, line in enumerate(lines):
-        if COMMENT_LINE_RE.match(line):
+        if not non_comment_flags[idx]:
             continue
         for rule in RULES:
-            if not rule.pattern.search(line):
+            match = rule.pattern.search(line)
+            if match is None:
                 continue
-            if rule.exclude_line is not None and rule.exclude_line.search(line):
+            if rule.exclude_match is not None and rule.exclude_match.search(match.group(0)):
                 continue
             if rule.require_absent_nearby is not None:
                 lo = max(0, idx - 3)
                 hi = min(len(lines), idx + 4)
-                window = "\n".join(lines[lo:hi])
+                window = "\n".join(lines[i] for i in range(lo, hi) if non_comment_flags[i])
                 if rule.require_absent_nearby.search(window):
                     continue
             findings.append(
@@ -299,7 +398,7 @@ def scan_file(rel_path: str, abs_path: Path) -> list[dict[str, object]]:
                     "remedy": rule.remedy,
                 }
             )
-    return findings
+    return findings, None, len(raw)
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -312,6 +411,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--files-from",
         default=None,
         help="Optional newline-delimited list of repo-relative file paths to scan",
+    )
+    parser.add_argument(
+        "--max-file-bytes",
+        type=int,
+        default=DEFAULT_MAX_FILE_BYTES,
+        help="Skip individual files larger than this byte cap (default: 1 MiB)",
     )
     parser.add_argument(
         "--strict",
@@ -337,6 +442,10 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 2
 
+    if args.max_file_bytes <= 0:
+        print("pqc-posture-check: --max-file-bytes must be positive", file=sys.stderr)
+        return 2
+
     repo_root = Path(args.repo_root)
     if not repo_root.exists() or not repo_root.is_dir():
         print(f"pqc-posture-check: --repo-root does not exist or is not a directory: {repo_root}", file=sys.stderr)
@@ -350,23 +459,39 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     try:
-        targets = collect_files(repo_root, files_from)
-    except OSError as exc:
+        targets, truncated = collect_files(repo_root, files_from)
+    except (OSError, UnicodeDecodeError) as exc:
         print(f"pqc-posture-check: failed to collect files: {exc}", file=sys.stderr)
         return 2
 
     all_findings: list[dict[str, object]] = []
+    files_scanned = 0
+    skipped_oversized = 0
+    total_bytes = 0
     for rel_path, abs_path in targets:
-        all_findings.extend(scan_file(rel_path, abs_path))
+        if files_from is None and total_bytes >= DEFAULT_MAX_TOTAL_BYTES:
+            truncated = True
+            break
+        file_findings, skip_reason, nbytes = scan_file(rel_path, abs_path, args.max_file_bytes)
+        total_bytes += nbytes
+        if skip_reason == "oversized":
+            skipped_oversized += 1
+        elif skip_reason is None:
+            files_scanned += 1
+        all_findings.extend(file_findings)
 
     high_count = sum(1 for f in all_findings if f["severity"] == "HIGH")
     medium_count = sum(1 for f in all_findings if f["severity"] == "MEDIUM")
-    verdict = "PASS" if (high_count + medium_count) == 0 else "ADVISORY"
+    total_findings = high_count + medium_count
+    failed = (args.strict_all and total_findings > 0) or (args.strict and high_count > 0)
+    verdict = "FAIL" if failed else ("PASS" if total_findings == 0 else "ADVISORY")
 
     if args.json:
         payload = {
             "verdict": verdict,
-            "files_scanned": len(targets),
+            "files_scanned": files_scanned,
+            "skipped_oversized": skipped_oversized,
+            "truncated": truncated,
             "high": high_count,
             "medium": medium_count,
             "findings": all_findings,
@@ -374,8 +499,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(payload, indent=2))
     else:
         print(
-            f"PQC_POSTURE_CHECK verdict={verdict} files={len(targets)} "
-            f"high={high_count} medium={medium_count}"
+            f"PQC_POSTURE_CHECK verdict={verdict} files={files_scanned} "
+            f"high={high_count} medium={medium_count} "
+            f"skipped_oversized={skipped_oversized} truncated={str(truncated).lower()}"
         )
         for finding in all_findings:
             print(
@@ -383,11 +509,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"[{finding['severity']}] {finding['rule_id']}: {finding['remedy']}"
             )
 
-    if args.strict_all and (high_count + medium_count) > 0:
-        return 1
-    if args.strict and high_count > 0:
-        return 1
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

@@ -747,7 +747,7 @@ If the plan makes or changes an **architectural decision**, the ADR write and th
 
 [skill-enforced: plan Phase 2.11 + deepen-plan Phase 4.10]
 
-Every plan introducing a persistent data store (volume, bucket, DB table, queue, cache, backup, log sink), a new cross-component/network connection, or app-layer crypto/TLS/SSH MUST emit `## Encryption Posture` using the hybrid PQC-by-default schema in `plan-issue-templates.md` and the ADR-343 3-class triage, HNDL horizon check, exception polarity, and claimability rubric in [pqc-posture-defaults.md](./references/pqc-posture-defaults.md). "The provider handles it" and "supports TLS" are rejected.
+Every plan introducing a persistent data store (volume, bucket, DB table, queue, cache, backup, log sink), a new cross-component/network connection, or app-layer crypto/TLS/SSH MUST emit `## Encryption Posture` using the hybrid PQC-by-default schema in [plan-issue-templates.md](${CLAUDE_PLUGIN_ROOT}/skills/plan/references/plan-issue-templates.md) and the ADR-343 3-class triage, HNDL horizon check, exception polarity, and claimability rubric in [pqc-posture-defaults.md](${CLAUDE_PLUGIN_ROOT}/skills/plan/references/pqc-posture-defaults.md). "The provider handles it" and "supports TLS" are rejected.
 
 **Detection** (Files-to-Create/Edit match, OR prose names a store class, network connection, or crypto/TLS/SSH change):
 
@@ -755,7 +755,7 @@ Every plan introducing a persistent data store (volume, bucket, DB table, queue,
 - `(^|/)[^/]*(tls|ssl|crypto|cipher|byok|ssh|kex|keyward|stunnel)[^/]*\.(ts|tsx|js|mjs|cjs|py|rb|go|sh|conf|cfg|ya?ml|json)$`
 - `(^|/)sshd?_config$|scripts/encryption-posture-ledger\.json$`
 
-**Defaults & reject conditions:** Default Class B KEX to hybrid PQC (`TLS 1.3 + X25519MLKEM768`, hybrid OpenSSH KEX, `age1pq1...`) while preserving classical fallback; verify/pin Class A >=256-bit symmetric/SHA-256 without churning it; keep `disclosed_as: "not-publicly-claimed"` until live measurement + CLO sign-off. Enforced at deepen-plan Phase 4.10 per [pqc-posture-defaults.md](./references/pqc-posture-defaults.md) §5.
+**Defaults & reject conditions:** Default Class B KEX to hybrid PQC (`TLS 1.3 + X25519MLKEM768`, hybrid OpenSSH KEX, `age1pq1...`) while preserving classical fallback; verify/pin Class A >=256-bit symmetric/SHA-256 without churning it; keep `disclosed_as: "not-publicly-claimed"` until live measurement + CLO sign-off. Enforced at deepen-plan Phase 4.10 per [pqc-posture-defaults.md](${CLAUDE_PLUGIN_ROOT}/skills/plan/references/pqc-posture-defaults.md) §5.
 
 **Skip silently** when the plan adds no store, connection, or crypto/TLS/SSH change (pure UI/docs/dep bumps). **Why:** ADR-140 & ADR-343 — catches unencrypted stores and classical-only HNDL exposure at design time rather than incident time.
 

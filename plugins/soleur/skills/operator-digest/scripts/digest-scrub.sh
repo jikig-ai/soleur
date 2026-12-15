@@ -52,7 +52,7 @@ declare -A SECRET=(
   [anthropic_key]='\bsk-ant-[A-Za-z0-9_-]{32,}\b'
   [openai_key]='\bsk-(proj-)?[A-Za-z0-9_-]{20,}\b'
   [supabase_pat]='\bsbp_[a-z0-9]{20,}\b|\b(sb_secret|sb_publishable)_[A-Za-z0-9]{20,}\b'
-  [pem_private_key]='-----BEGIN [A-Z0-9 -]*PRIVATE KEY-----'
+  [pem_private_key]='-----BEGIN ([A-Z0-9]+(-[A-Z0-9]+)* ){0,4}PRIVATE KEY-----'
   [doppler_token]='\bdp\.(st|pt|ct|sa|scim|audit)\.[A-Za-z0-9._-]{16,}'
   [slack_token]='\bxox[baprsce]-[A-Za-z0-9-]{10,}'
 )

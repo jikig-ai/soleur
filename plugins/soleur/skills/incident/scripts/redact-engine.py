@@ -100,8 +100,9 @@ PATTERNS = [
     ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{32,}\b", F)),
     ("openai_key", re.compile(r"\bsk-(proj-)?[A-Za-z0-9_-]{20,}\b", F)),
     ("supabase_pat", re.compile(r"\bsbp_[a-z0-9]{20,}\b|\b(sb_secret|sb_publishable)_[A-Za-z0-9]{20,}\b", F)),
-    # PEM header broadened to catch ENCRYPTED / SSH2 / hyphenated PQ (ML-KEM-768 / ML-DSA-87) qualifiers.
-    ("pem_private_key", re.compile(r"-----BEGIN [A-Z0-9 -]*PRIVATE KEY-----", F)),
+    # Bounded hyphenated-word qualifier prevents O(n^2) ReDoS and cross-header spanning while catching
+    # classical (RSA/EC/OPENSSH/ENCRYPTED) and PQ (ML-KEM-768/ML-DSA-87/SLH-DSA-SHA2-128S) PEM headers.
+    ("pem_private_key", re.compile(r"-----BEGIN (?:[A-Z0-9]+(?:-[A-Z0-9]+)* ){0,4}PRIVATE KEY-----", F)),
     # New Soleur crown-jewel classes (distinctive prefixes, low false-positive). Doppler token kinds:
     # service (st), personal (pt), CLI (ct), service-account (sa), scim, audit. Slack token kinds:
     # bot/user/app/refresh/legacy (baprs) + config (c) + config-refresh (e).
@@ -305,14 +306,6 @@ def _scan_encoded(norm, seen):
             if not block_lines:
                 block_off = pos
             block_lines.append(stripped)
-        elif block_lines and re.fullmatch(r"[A-Za-z0-9+/_-]{1,15}={0,2}", stripped):
-            # Final short wrapped line of a 64-char base64 PEM/DER body (e.g. ML-KEM / ML-DSA PKCS#8).
-            # Emit both with and without the trailing short line so a following single-word prose line
-            # cannot poison a complete block while genuine short final lines assemble losslessly.
-            if len(block_lines) >= 2:
-                candidates.append(("".join(block_lines), block_off))
-            candidates.append(("".join(block_lines) + stripped, block_off))
-            block_lines = []
         else:
             if len(block_lines) >= 2:
                 candidates.append(("".join(block_lines), block_off))

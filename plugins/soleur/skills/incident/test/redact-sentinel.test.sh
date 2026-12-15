@@ -1448,9 +1448,20 @@ for name, size in [("mlkem768", 2420), ("mlkem1024", 3190), ("mldsa65", 4050), (
     pem = f"{BEGIN_MARK} {KEY_MARK}\n{wrap64(synth_pkcs8(size))}\n{END_MARK} {KEY_MARK}\n"
     open(os.path.join(tmp, f"t27-{name}-pem.md"), "w", encoding="utf-8").write(pem)
 
-for name, hdr, size in [("mlkem768-hdr", "ML-KEM-768", 2420), ("mldsa87-hdr", "ML-DSA-87", 4910)]:
-    pem = f"{BEGIN_MARK} {hdr} {KEY_MARK}\n{wrap64(synth_pkcs8(size))}\n{END_MARK} {hdr} {KEY_MARK}\n"
+for name, hdr in [("mlkem768-hdr", "ML-KEM-768"), ("mldsa87-hdr", "ML-DSA-87")]:
+    # Non-DER placeholder body isolates pem_private_key header matching from pem_key_body DER detection.
+    pem = f"{BEGIN_MARK} {hdr} {KEY_MARK}\nnon-der-placeholder-body-line\n{END_MARK} {hdr} {KEY_MARK}\n"
     open(os.path.join(tmp, f"t27-{name}.md"), "w", encoding="utf-8").write(pem)
+
+# Cross-header negative control (bounded hyphenated-word regex must not span across '-----')
+open(os.path.join(tmp, "t27-cross-header-neg.md"), "w", encoding="utf-8").write(
+    f"{BEGIN_MARK} PUBLIC KEY-----  ---  NOT A {KEY_MARK}\n"
+)
+
+# ReDoS timing control: repeated BEGIN markers without closing PRIVATE KEY must finish linearly (<2s)
+open(os.path.join(tmp, "t27-redos-begin.md"), "w", encoding="utf-8").write(
+    (f"{BEGIN_MARK} " * 20000) + "\n"
+)
 
 # Headerless wrapped PKCS#8 DER: 4902 bytes -> 102 * 48 + 6 -> 8-char final base64 line
 open(os.path.join(tmp, "t27-mlkem768-der.md"), "w", encoding="utf-8").write(
@@ -1474,21 +1485,30 @@ for name in mlkem768 mlkem1024 mldsa65 mldsa87; do
   t27_out="${TMP_DIR}/t27-${name}-pem.out"
   bash "${SENTINEL}" "${TMP_DIR}/t27-${name}-pem.md" >"${t27_out}" 2>&1
   assert_exit "Test 27: ${name} PKCS#8 PEM exits 1" 1 "$?"
-  assert_grep "Test 27: ${name} PKCS#8 PEM reports pem_private_key" "pem_private_key" "${t27_out}"
+  assert_grep "Test 27: ${name} PKCS#8 PEM reports pem_private_key" "matched pattern pem_private_key" "${t27_out}"
 done
 
 for name in mlkem768-hdr mldsa87-hdr; do
   t27_out="${TMP_DIR}/t27-${name}.out"
   bash "${SENTINEL}" "${TMP_DIR}/t27-${name}.md" >"${t27_out}" 2>&1
   assert_exit "Test 27: ${name} hyphenated PQ PEM header exits 1" 1 "$?"
-  assert_grep "Test 27: ${name} hyphenated PQ PEM header reports pem_private_key" "pem_private_key" "${t27_out}"
+  assert_grep "Test 27: ${name} hyphenated PQ PEM header reports pem_private_key" "matched pattern pem_private_key" "${t27_out}"
 done
+
+t27_cross="${TMP_DIR}/t27-cross-header-neg.out"
+bash "${SENTINEL}" "${TMP_DIR}/t27-cross-header-neg.md" >"${t27_cross}" 2>&1
+assert_exit "Test 27: cross-header PUBLIC KEY prose does not false-positive" 0 "$?"
+
+t27_redos_out="${TMP_DIR}/t27-redos-begin.out"
+t27_redos_rc=0
+timeout 2 bash "${SENTINEL}" "${TMP_DIR}/t27-redos-begin.md" >"${t27_redos_out}" 2>&1 || t27_redos_rc=$?
+assert_exit "Test 27: repeated BEGIN ReDoS probe exits 0 within 2s" 0 "${t27_redos_rc}"
 
 for name in mlkem768-der mldsa87-der-short-tail spki-then-priv; do
   t27_out="${TMP_DIR}/t27-${name}.out"
   bash "${SENTINEL}" "${TMP_DIR}/t27-${name}.md" >"${t27_out}" 2>&1
   assert_exit "Test 27: ${name} headerless PQ PKCS#8 DER exits 1" 1 "$?"
-  assert_grep "Test 27: ${name} headerless PQ PKCS#8 DER reports pem_key_body" "pem_key_body" "${t27_out}"
+  assert_grep "Test 27: ${name} headerless PQ PKCS#8 DER reports pem_key_body" "matched pattern pem_key_body" "${t27_out}"
 done
 
 t27_pub="${TMP_DIR}/t27-spki-public-only.out"
@@ -1514,7 +1534,7 @@ echo "Total: ${PASS} pass, ${FAIL} fail"
 # value from a green run and ratchet it UP when assertions are added — never down to make a
 # failure go away, which is how a floor becomes the thing it was built to prevent.
 # ---------------------------------------------------------------------------
-EXPECTED_MIN=122
+EXPECTED_MIN=124
 TOTAL_DISPATCHED=$(( PASS + FAIL ))
 if [[ "${TOTAL_DISPATCHED}" -lt "${EXPECTED_MIN}" ]]; then
   echo "FAIL: harness dispatched only ${TOTAL_DISPATCHED} assertions (expected >= ${EXPECTED_MIN}) — a vacuous run. Assertions were removed or the dispatch was neutered; a suite that asserts nothing exits 0 and reads as PASS." >&2

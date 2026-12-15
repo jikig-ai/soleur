@@ -131,8 +131,8 @@ discoverability_test:
 at_rest:
   - store:              # resource address / logical name (hcloud_volume.x / cloudflare_r2_bucket.y / supabase.prd)
     mechanism:          # luks | provider-managed:<named attestation> | app-layer-envelope:<scheme> | plaintext-exception
-    symmetric_key_bits: # >=256 for symmetric stores (verify & pin AES-256 / LUKS2 aes-xts-plain64 --key-size 512; do NOT churn)
-    pqc_status:         # symmetric-256-grover-safe | hybrid-pqc | pqc-only | classical-exception | plaintext-exception
+    symmetric_key_bits: # >=256 for symmetric stores (verify & pin AES-256 / LUKS2 --key-size 512; omit on plaintext-exception / unverified / classical-only)
+    pqc_status:         # symmetric-256-grover-safe | hybrid-pqc | classical-only | unverified | plaintext-exception (pqc-only is for asymmetric_primitives[])
     evidence:           # mechanically-resolvable citation (file:anchor for envelope; attestation name+URL+retrieved_on for provider-managed; implied by device_binding for luks)
     defends_against:    # concretely what this stops (e.g. "a seized/RMA'd disk; a raw volume snapshot")
     does_not_defend:    # concretely what it does NOT stop (REQUIRED — a leaked credential / RLS bypass / SSRF / unlocked host)
@@ -142,10 +142,10 @@ in_transit:
   - connection:         # from -> to
     enforced_at:        # file:anchor of the CONNECTING code that sets the requirement
     tls:                # scheme + version (default TLS 1.3 + X25519MLKEM768; preserve classical TLS 1.2+ fallback for compatibility)
-    min_tls_version:    # "1.3" | "1.2" (never cap maxVersion at TLSv1.2; never drop classical fallback without a closed-loop ADR)
+    min_tls_version:    # "1.3" | "1.2" | "ssh-2" | "none" (ssh-2 required for hybrid-sntrup; none for cert_verification: off)
     cert_verification:  # on | off  (sslmode=require is OFF — encrypts without verifying)
-    pqc_kex:            # hybrid-mlkem | hybrid-sntrup | pqc-only | classical-exception | vendor-blocked | n/a-plaintext-exception
-    pqc_evidence:       # live/runtime KEX signal or vendor tracking note (>=8 chars; required for vendor-blocked)
+    pqc_kex:            # hybrid-mlkem | hybrid-sntrup | classical-exception | vendor-blocked | n/a-plaintext-exception
+    pqc_evidence:       # live/runtime KEX signal or vendor tracking note (>=8 chars; required for hybrid-mlkem | hybrid-sntrup | vendor-blocked)
     pqc_exception:      # ONLY for owned classical-exception (forbidden for vendor-blocked) — justification / tracking_issue / reevaluate_when / expires_on (<=90d)
     does_not_defend:    #
     disclosed_as:       # literal not-publicly-claimed by default
@@ -393,8 +393,8 @@ discoverability_test:
 at_rest:
   - store:              # resource address / logical name (hcloud_volume.x / cloudflare_r2_bucket.y / supabase.prd)
     mechanism:          # luks | provider-managed:<named attestation> | app-layer-envelope:<scheme> | plaintext-exception
-    symmetric_key_bits: # >=256 for symmetric stores (verify & pin AES-256 / LUKS2 aes-xts-plain64 --key-size 512; do NOT churn)
-    pqc_status:         # symmetric-256-grover-safe | hybrid-pqc | pqc-only | classical-exception | plaintext-exception
+    symmetric_key_bits: # >=256 for symmetric stores (verify & pin AES-256 / LUKS2 --key-size 512; omit on plaintext-exception / unverified / classical-only)
+    pqc_status:         # symmetric-256-grover-safe | hybrid-pqc | classical-only | unverified | plaintext-exception (pqc-only is for asymmetric_primitives[])
     evidence:           # mechanically-resolvable citation (file:anchor for envelope; attestation name+URL+retrieved_on for provider-managed; implied by device_binding for luks)
     defends_against:    # concretely what this stops (e.g. "a seized/RMA'd disk; a raw volume snapshot")
     does_not_defend:    # concretely what it does NOT stop (REQUIRED — a leaked credential / RLS bypass / SSRF / unlocked host)
@@ -404,10 +404,10 @@ in_transit:
   - connection:         # from -> to
     enforced_at:        # file:anchor of the CONNECTING code that sets the requirement
     tls:                # scheme + version (default TLS 1.3 + X25519MLKEM768; preserve classical TLS 1.2+ fallback for compatibility)
-    min_tls_version:    # "1.3" | "1.2" (never cap maxVersion at TLSv1.2; never drop classical fallback without a closed-loop ADR)
+    min_tls_version:    # "1.3" | "1.2" | "ssh-2" | "none" (ssh-2 required for hybrid-sntrup; none for cert_verification: off)
     cert_verification:  # on | off  (sslmode=require is OFF — encrypts without verifying)
-    pqc_kex:            # hybrid-mlkem | hybrid-sntrup | pqc-only | classical-exception | vendor-blocked | n/a-plaintext-exception
-    pqc_evidence:       # live/runtime KEX signal or vendor tracking note (>=8 chars; required for vendor-blocked)
+    pqc_kex:            # hybrid-mlkem | hybrid-sntrup | classical-exception | vendor-blocked | n/a-plaintext-exception
+    pqc_evidence:       # live/runtime KEX signal or vendor tracking note (>=8 chars; required for hybrid-mlkem | hybrid-sntrup | vendor-blocked)
     pqc_exception:      # ONLY for owned classical-exception (forbidden for vendor-blocked) — justification / tracking_issue / reevaluate_when / expires_on (<=90d)
     does_not_defend:    #
     disclosed_as:       # literal not-publicly-claimed by default
@@ -670,8 +670,8 @@ discoverability_test:
 at_rest:
   - store:              # resource address / logical name (hcloud_volume.x / cloudflare_r2_bucket.y / supabase.prd)
     mechanism:          # luks | provider-managed:<named attestation> | app-layer-envelope:<scheme> | plaintext-exception
-    symmetric_key_bits: # >=256 for symmetric stores (verify & pin AES-256 / LUKS2 aes-xts-plain64 --key-size 512; do NOT churn)
-    pqc_status:         # symmetric-256-grover-safe | hybrid-pqc | pqc-only | classical-exception | plaintext-exception
+    symmetric_key_bits: # >=256 for symmetric stores (verify & pin AES-256 / LUKS2 --key-size 512; omit on plaintext-exception / unverified / classical-only)
+    pqc_status:         # symmetric-256-grover-safe | hybrid-pqc | classical-only | unverified | plaintext-exception (pqc-only is for asymmetric_primitives[])
     evidence:           # mechanically-resolvable citation (file:anchor for envelope; attestation name+URL+retrieved_on for provider-managed; implied by device_binding for luks)
     defends_against:    # concretely what this stops (e.g. "a seized/RMA'd disk; a raw volume snapshot")
     does_not_defend:    # concretely what it does NOT stop (REQUIRED — a leaked credential / RLS bypass / SSRF / unlocked host)
@@ -681,10 +681,10 @@ in_transit:
   - connection:         # from -> to
     enforced_at:        # file:anchor of the CONNECTING code that sets the requirement
     tls:                # scheme + version (default TLS 1.3 + X25519MLKEM768; preserve classical TLS 1.2+ fallback for compatibility)
-    min_tls_version:    # "1.3" | "1.2" (never cap maxVersion at TLSv1.2; never drop classical fallback without a closed-loop ADR)
+    min_tls_version:    # "1.3" | "1.2" | "ssh-2" | "none" (ssh-2 required for hybrid-sntrup; none for cert_verification: off)
     cert_verification:  # on | off  (sslmode=require is OFF — encrypts without verifying)
-    pqc_kex:            # hybrid-mlkem | hybrid-sntrup | pqc-only | classical-exception | vendor-blocked | n/a-plaintext-exception
-    pqc_evidence:       # live/runtime KEX signal or vendor tracking note (>=8 chars; required for vendor-blocked)
+    pqc_kex:            # hybrid-mlkem | hybrid-sntrup | classical-exception | vendor-blocked | n/a-plaintext-exception
+    pqc_evidence:       # live/runtime KEX signal or vendor tracking note (>=8 chars; required for hybrid-mlkem | hybrid-sntrup | vendor-blocked)
     pqc_exception:      # ONLY for owned classical-exception (forbidden for vendor-blocked) — justification / tracking_issue / reevaluate_when / expires_on (<=90d)
     does_not_defend:    #
     disclosed_as:       # literal not-publicly-claimed by default

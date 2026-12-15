@@ -161,7 +161,7 @@ selftest control none "$R
   - id: t2
     message: m
     severity: ERROR
-    languages: [typescript, bash, python, go]
+    languages: [typescript, bash, python, go, ruby]
     pattern-regex: 'curl\s[^\n]*-k\b'"
 selftest issue-13241 ast-non-js "$R
     languages: [typescript, javascript, bash, python]
@@ -244,6 +244,28 @@ else
   no "rules file holds no rule (or the policy check could not count them)"
 fi
 
+# Guard 2 CI floor (runs even when semgrep binary is absent in CI): all 5 PQC rule IDs must exist.
+EXPECTED=$((EXPECTED + 1))
+missing_pqc="$(python3 -I - "$RULES" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}
+ids = {r.get("id") for r in (doc.get("rules") or []) if isinstance(r, dict)}
+req = [
+    "soleur.pqc-legacy-tls-or-tls13-cap",
+    "soleur.pqc-weak-symmetric-cipher",
+    "soleur.pqc-weak-crypto-hash",
+    "soleur.pqc-classical-only-kex",
+    "soleur.pqc-unversioned-key-wrapping",
+]
+print(",".join(r for r in req if r not in ids))
+PY
+)"
+if [ -z "$missing_pqc" ]; then
+  ok "all 5 PQC custom rule IDs are present in semgrep-custom-rules.yaml"
+else
+  no "missing required PQC rule ID(s): $missing_pqc"
+fi
+
 # --- Part 2: a real scan reports no rule error and exactly the expected hits ---
 # Fixture -> expected `id:count` hits. f.sh exercises three text arms (curl both ways), f.go the
 # InsecureSkipVerify arm, f.ts an object literal and a member assignment (AST rule) and
@@ -256,10 +278,10 @@ expect_for() {
     f.go) echo "tls-cert-verification-defeated-text:1" ;;
     f.ts) echo "tls-cert-verification-defeated:2,tls-cert-verification-defeated-text:1" ;;
     f.js) echo "tls-cert-verification-defeated:1,tls-cert-verification-defeated-text:1" ;;
-    pqc-pos.ts) echo "pqc-classical-only-kex:1,pqc-legacy-tls-or-tls13-cap:2,pqc-unversioned-key-wrapping:3,pqc-weak-crypto-hash:3,pqc-weak-symmetric-cipher:2" ;;
-    pqc-pos.py) echo "pqc-legacy-tls-or-tls13-cap:2,pqc-weak-crypto-hash:2,pqc-weak-symmetric-cipher:1" ;;
-    pqc-pos.go) echo "pqc-legacy-tls-or-tls13-cap:2,pqc-weak-crypto-hash:1,pqc-weak-symmetric-cipher:1" ;;
-    pqc-pos.sh) echo "pqc-classical-only-kex:1,pqc-weak-symmetric-cipher:1" ;;
+    pqc-pos.ts) echo "pqc-classical-only-kex:1,pqc-legacy-tls-or-tls13-cap:2,pqc-unversioned-key-wrapping:5,pqc-weak-crypto-hash:4,pqc-weak-symmetric-cipher:2" ;;
+    pqc-pos.py) echo "pqc-legacy-tls-or-tls13-cap:3,pqc-weak-crypto-hash:3,pqc-weak-symmetric-cipher:1" ;;
+    pqc-pos.go) echo "pqc-legacy-tls-or-tls13-cap:3,pqc-weak-crypto-hash:1,pqc-weak-symmetric-cipher:1" ;;
+    pqc-pos.sh) echo "pqc-classical-only-kex:2,pqc-weak-symmetric-cipher:1" ;;
     pqc-pos.rb) echo "pqc-weak-crypto-hash:1" ;;
     pqc-neg.ts) echo "-" ;;
     pqc-neg.py) echo "-" ;;
@@ -290,25 +312,31 @@ export const compliantFirst = { minVersion: "TLSv1.2", maxVersion: "TLSv1.3", ec
 export const legacyTls = { minVersion: "TLSv1.1" };
 export const cappedTls = { maxVersion: "TLSv1.2" };
 export const badCurve = { ecdhCurve: "prime256v1:secp384r1" };
-export const c1 = crypto.createCipheriv("aes-128-gcm", k, iv);
+export const c1 = crypto.createCipheriv("AES-128-GCM", k, iv);
 export const c2 = crypto.createCipheriv("des-ede3", k, iv);
-export const h1 = crypto.createHash("md5").update("x").digest("hex");
+export const h1 = crypto.createHash("MD5").update("x").digest("hex");
 export const h2 = crypto.createHmac("sha1", "k").update("x").digest("hex");
 export const h3 = crypto.pbkdf2Sync("pw", "salt", 100000, 32, "sha1");
+export const h4 = crypto.createSign("RSA-SHA1");
 export const w1 = crypto.publicEncrypt(pub, raw);
 export const w2 = crypto.diffieHellman({ privateKey: priv, publicKey: pub });
-export async function w3(sub: SubtleCrypto, key: CryptoKey, data: ArrayBuffer) {
+export async function w3(sub: SubtleCrypto, key: CryptoKey, data: ArrayBuffer, pubKey: CryptoKey) {
+  await sub.wrapKey("raw", key, pubKey, { name: "RSA-OAEP" });
+  await sub.deriveBits({ name: "X25519", public: pubKey }, key, 256);
   return sub.encrypt({ name: "RSA-OAEP" }, key, data);
 }
 EOF
   cat >"$TMP/pqc-pos.py" <<'EOF'
 import hashlib, hmac, ssl
+from ssl import TLSVersion
 from Crypto.Cipher import DES3
 ctx = ssl.create_default_context()
 ctx.minimum_version = ssl.TLSVersion.TLSv1_1
-ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+ctx.maximum_version = TLSVersion.TLSv1_2
+ctx2 = ssl.SSLContext(ssl.PROTOCOL_TLSv1)
 d = hashlib.md5(b"x").hexdigest()
 m = hmac.new(b"k", b"v", hashlib.sha1).hexdigest()
+p = hashlib.pbkdf2_hmac("sha1", b"pw", b"salt", 100000)
 c = DES3.new(b"0" * 24, 1)
 EOF
   cat >"$TMP/pqc-pos.go" <<'EOF'
@@ -326,10 +354,15 @@ var (
 	a = &tls.Config{MinVersion: tls.VersionTLS10}
 	b = &tls.Config{MaxVersion: tls.VersionTLS12}
 )
+
+func capTls(c *tls.Config) {
+	c.MaxVersion = tls.VersionTLS12
+}
 EOF
   cat >"$TMP/pqc-pos.sh" <<'EOF'
 #!/usr/bin/env bash
-ssh -o KexAlgorithms=curve25519-sha256,diffie-hellman-group14-sha256 user@example.invalid
+ssh -o KexAlgorithms=curve25519-sha256 user@example.invalid
+ssh -o KexAlgorithms=-mlkem768x25519-sha256 user@example.invalid
 openssl enc -aes-128-cbc -in in.bin -out out.bin
 EOF
   cat >"$TMP/pqc-pos.rb" <<'EOF'
@@ -338,12 +371,19 @@ sig = Digest::MD5.hexdigest("hello")
 EOF
   cat >"$TMP/pqc-neg.ts" <<'EOF'
 import crypto from "node:crypto";
+export const autoTls = { minVersion: "TLSv1.2", maxVersion: "TLSv1.3", ecdhCurve: "auto" };
 export const hybridTls = { minVersion: "TLSv1.2", maxVersion: "TLSv1.3", ecdhCurve: "X25519MLKEM768:X25519" };
 export const aes256 = crypto.createCipheriv("aes-256-gcm", k, iv);
 export const sha256 = crypto.createHash("sha256").update("x").digest("hex");
 export const gitBlobSha1 = crypto.createHash("sha1").update("blob 0\0").digest("hex");
 const resolveSshKexAlgorithms = () => "mlkem768x25519-sha256,curve25519-sha256";
 export const dynamicSsh = `-o KexAlgorithms=${resolveSshKexAlgorithms()}`;
+export function wrapVersioned(pub: string, dek: Buffer) {
+  return { envelopeVersion: "v1", ct: crypto.publicEncrypt(pub, dek) };
+}
+export async function encryptAesGcm(sub: SubtleCrypto, key: CryptoKey, iv: Uint8Array, data: ArrayBuffer) {
+  return sub.encrypt({ name: "AES-GCM", iv }, key, data);
+}
 EOF
   cat >"$TMP/pqc-neg.py" <<'EOF'
 import hashlib, hmac, ssl
@@ -369,7 +409,9 @@ EOF
   cat >"$TMP/pqc-neg.sh" <<'EOF'
 #!/usr/bin/env bash
 ssh -o KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256 user@example.invalid
-openssl enc -aes-256-cbc -in in.bin -out out.bin
+ssh -o KexAlgorithms=curve25519-sha256,mlkem768x25519-sha256 user@example.invalid
+ssh -o KexAlgorithms=curve25519-sha256,${EXTRA_KEX} user@example.invalid
+openssl enc -aes-256-cbc -in my-des-file.bin -out out.bin
 EOF
   cat >"$TMP/pqc-neg.rb" <<'EOF'
 require "digest"

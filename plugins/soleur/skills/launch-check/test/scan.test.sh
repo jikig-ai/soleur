@@ -117,4 +117,6 @@ for ci in 'pnpm test' 'yarn test' 'pytest' 'bun test'; do
 done
 PQC_FX=$(fx_minimal pqc-posture); put "$PQC_FX/src/tls.ts" 'export const kex = "X25519MLKEM768";'; commit_all "$PQC_FX"; scan_to "$PQC_FX" "$SCRATCH/pqc.tsv"
 check "SEC-05: X25519MLKEM768 in tracked config clears SEC-05" test "$(fact "$SCRATCH/pqc.tsv" SEC-05)" = ok
-finish 79
+TLS12_FX=$(fx_minimal tls12-only); put "$TLS12_FX/src/tls.ts" 'export const minVersion = "TLSv1.2";'; commit_all "$TLS12_FX"; scan_to "$TLS12_FX" "$SCRATCH/tls12.tsv"
+check "SEC-05: classical-only TLSv1.2 without TLS 1.3 or PQC remains a gap" test "$(fact "$SCRATCH/tls12.tsv" SEC-05)" = gap
+finish 80
