@@ -63,9 +63,6 @@ BEGIN
   IF p_repos IS NULL THEN
     RETURN false;
   END IF;
-  IF array_ndims(p_repos) IS DISTINCT FROM 1 THEN
-    RETURN false;
-  END IF;
   v_len := cardinality(p_repos);
   IF v_len < 1 OR v_len > 64 THEN
     RETURN false;
@@ -192,85 +189,71 @@ CREATE OR REPLACE FUNCTION public.check_credential_broker_b1_admission(
 )
   RETURNS jsonb
   LANGUAGE plpgsql
-  STABLE
   SECURITY DEFINER
   SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_allowed_repos text[];
-  v_ws_listed boolean := false;
-  v_member_count bigint := 0;
-  v_requester_is_member boolean := false;
-  v_all_personnel boolean := false;
-  v_all_noticed boolean := false;
+  v_member_count bigint;
+  v_requester_is_member boolean;
 BEGIN
   IF auth.uid() IS NOT NULL THEN
     RAISE EXCEPTION 'credential_broker: service role only' USING ERRCODE = '42501';
   END IF;
 
+  -- Step 1: Workspace must be on the B-1 allowlist.
   IF p_workspace_id IS NULL THEN
     RETURN jsonb_build_object('admit', false, 'condition', 'workspace-not-listed');
   END IF;
 
-  -- Steps 1-4 in one single-statement MVCC snapshot so concurrent membership, allowlist, or notice mutations
-  -- cannot split admission evaluation across separate snapshots.
-  WITH ws AS (
-    SELECT w.allowed_repositories
-      FROM public.credential_broker_b1_workspaces w
-     WHERE w.workspace_id = p_workspace_id
-  ),
-  members AS (
-    SELECT wm.user_id,
-           EXISTS (
-             SELECT 1
-               FROM public.credential_broker_b1_personnel p
-              WHERE p.user_id = wm.user_id
-           ) AS is_personnel,
-           (
-             p_expected_notice_version IS NOT NULL
-             AND EXISTS (
-               SELECT 1
-                 FROM public.credential_broker_b11_notices n
-                WHERE n.user_id = wm.user_id
-                  AND n.workspace_id = p_workspace_id
-                  AND n.notice_version = p_expected_notice_version
-                  AND n.member_left_at IS NULL
-             )
-           ) AS has_notice
-      FROM public.workspace_members wm
-     WHERE wm.workspace_id = p_workspace_id
-  )
-  SELECT (SELECT ws.allowed_repositories FROM ws),
-         EXISTS (SELECT 1 FROM ws),
-         count(*),
-         coalesce(bool_or(m.user_id = p_requester_user_id), false),
-         coalesce(bool_and(m.is_personnel), false),
-         coalesce(bool_and(m.has_notice), false)
-    INTO v_allowed_repos,
-         v_ws_listed,
-         v_member_count,
-         v_requester_is_member,
-         v_all_personnel,
-         v_all_noticed
-    FROM members m;
+  SELECT w.allowed_repositories
+    INTO v_allowed_repos
+    FROM public.credential_broker_b1_workspaces w
+   WHERE w.workspace_id = p_workspace_id;
 
-  -- Step 1: Workspace must be on the B-1 allowlist.
-  IF NOT v_ws_listed THEN
+  IF NOT FOUND THEN
     RETURN jsonb_build_object('admit', false, 'condition', 'workspace-not-listed');
   END IF;
 
   -- Step 2: Workspace must have >= 1 member AND p_requester_user_id must be a current member (prevents 0-member vacuous truth).
+  SELECT count(*),
+         coalesce(bool_or(wm.user_id = p_requester_user_id), false)
+    INTO v_member_count, v_requester_is_member
+    FROM public.workspace_members wm
+   WHERE wm.workspace_id = p_workspace_id;
+
   IF v_member_count < 1 OR p_requester_user_id IS NULL OR NOT v_requester_is_member THEN
     RETURN jsonb_build_object('admit', false, 'condition', 'no-members');
   END IF;
 
   -- Step 3: Every current member must exist in credential_broker_b1_personnel.
-  IF NOT v_all_personnel THEN
+  IF EXISTS (
+    SELECT 1
+      FROM public.workspace_members wm
+     WHERE wm.workspace_id = p_workspace_id
+       AND NOT EXISTS (
+         SELECT 1
+           FROM public.credential_broker_b1_personnel p
+          WHERE p.user_id = wm.user_id
+       )
+  ) THEN
     RETURN jsonb_build_object('admit', false, 'condition', 'non-personnel-member');
   END IF;
 
   -- Step 4: Every current member must hold a current-version active B-11 notice record for this workspace.
-  IF p_expected_notice_version IS NULL OR NOT v_all_noticed THEN
+  IF p_expected_notice_version IS NULL OR EXISTS (
+    SELECT 1
+      FROM public.workspace_members wm
+     WHERE wm.workspace_id = p_workspace_id
+       AND NOT EXISTS (
+         SELECT 1
+           FROM public.credential_broker_b11_notices n
+          WHERE n.user_id = wm.user_id
+            AND n.workspace_id = p_workspace_id
+            AND n.notice_version = p_expected_notice_version
+            AND n.member_left_at IS NULL
+       )
+  ) THEN
     RETURN jsonb_build_object('admit', false, 'condition', 'notice-missing');
   END IF;
 

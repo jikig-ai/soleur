@@ -11,6 +11,9 @@ const DIR = path.join(__dirname, "../../supabase/migrations");
 const UP = path.join(DIR, "202_credential_broker_b1_b11_stores.sql");
 const DOWN = path.join(DIR, "202_credential_broker_b1_b11_stores.down.sql");
 const VERIFY = path.join(__dirname, "../../supabase/verify/202_credential_broker_b1_b11_stores.sql");
+const UP_203 = path.join(DIR, "203_credential_broker_b1_admission_stable_cte.sql");
+const DOWN_203 = path.join(DIR, "203_credential_broker_b1_admission_stable_cte.down.sql");
+const VERIFY_203 = path.join(__dirname, "../../supabase/verify/203_credential_broker_b1_admission_stable_cte.sql");
 
 const read = (p: string): string => (existsSync(p) ? readFileSync(p, "utf8") : "");
 const stripComments = (s: string): string => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/--[^\n]*/g, "");
@@ -20,6 +23,9 @@ const raw = read(UP);
 const up = stripComments(raw);
 const down = stripComments(read(DOWN));
 const verify = stripComments(read(VERIFY));
+const up203 = stripComments(read(UP_203));
+const down203 = stripComments(read(DOWN_203));
+const verify203 = stripComments(read(VERIFY_203));
 
 const TABLES = [
   "credential_broker_b1_workspaces",
@@ -99,9 +105,9 @@ describe("migration 202_credential_broker_b1_b11_stores", () => {
       const validator = fnBlock("credential_broker_repos_valid");
       expect(validator).toMatch(/\bIMMUTABLE\b/i);
       expect(validator).toMatch(/SET\s+search_path\s*=\s*public\s*,\s*pg_temp/i);
-      expect(validator).toMatch(/array_ndims\(\s*p_repos\s*\)\s+IS\s+DISTINCT\s+FROM\s+1/i);
       expect(validator).toContain("^[a-z0-9]([a-z0-9-]{0,38})/[a-z0-9._-]{1,100}$");
       expect(validator).toMatch(/\.git/);
+      expect(up203).toMatch(/array_ndims\(\s*p_repos\s*\)\s+IS\s+DISTINCT\s+FROM\s+1/i);
     });
 
     it("credential_broker_b1_personnel: user_id PK references public.users(id) ON DELETE CASCADE", () => {
@@ -185,10 +191,8 @@ describe("migration 202_credential_broker_b1_b11_stores", () => {
       });
     }
 
-    it("check_credential_broker_b1_admission enforces all 5 refusal conditions atomically", () => {
+    it("check_credential_broker_b1_admission enforces all 5 refusal conditions atomically (STABLE single-CTE in 203)", () => {
       const b = squash(fnBlock("check_credential_broker_b1_admission"));
-      expect(b).toMatch(/\bSTABLE\b/i);
-      expect(b).toMatch(/\bWITH\s+ws\s+AS\b[\s\S]*?\bmembers\s+AS\b/i);
       for (const cond of [
         "workspace-not-listed",
         "no-members",
@@ -199,6 +203,27 @@ describe("migration 202_credential_broker_b1_b11_stores", () => {
         expect(b).toContain(`'${cond}'`);
       }
       expect(b).toMatch(/p_repositories\s*<@\s*v_allowed_repos/i);
+
+      // Migration 203 upgrades check_credential_broker_b1_admission to STABLE single-CTE MVCC snapshot
+      // without mutating immutable dev-ledgered 202 (#8583).
+      expect(existsSync(UP_203)).toBe(true);
+      expect(existsSync(DOWN_203)).toBe(true);
+      expect(existsSync(VERIFY_203)).toBe(true);
+      expect(up203).not.toMatch(/^\s*BEGIN\s*;/im);
+      expect(up203).not.toMatch(/^\s*COMMIT\s*;/im);
+      expect(up203).toMatch(/SET\s+LOCAL\s+lock_timeout\s*=\s*'5s'\s*;/i);
+      const b203 = squash(
+        up203.match(/CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.check_credential_broker_b1_admission\b[\s\S]*?\$\$;/i)?.[0] ?? "",
+      );
+      expect(b203).toMatch(/\bSTABLE\b/i);
+      expect(b203).toMatch(/SECURITY\s+DEFINER/i);
+      expect(b203).toMatch(/SET\s+search_path\s*=\s*public\s*,\s*pg_temp\b/i);
+      expect(b203).toMatch(/IF\s+auth\.uid\(\)\s+IS\s+NOT\s+NULL\s+THEN/i);
+      expect(b203).toMatch(/\bWITH\s+ws\s+AS\b[\s\S]*?\bmembers\s+AS\b/i);
+      expect(down203).toMatch(/CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.check_credential_broker_b1_admission/i);
+      expect(verify203).toMatch(/\bAS\s+bad\b/i);
+      expect(verify203).toContain("provolatile = 's'");
+      expect(verify203).toContain("array_ndims(p_repos)");
     });
 
     it("erase_credential_broker_b1_b11_user cleans personnel, notices, and memberless solo workspace", () => {
