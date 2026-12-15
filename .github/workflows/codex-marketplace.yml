@@ -57,9 +57,12 @@ jobs:
           if [[ "$latest" != "$BASELINE" ]]; then versions+=("$latest"); fi
           tested=""
           for version in "${versions[@]}"; do
-            prefix="$RUNNER_TEMP/codex-$version"
-            npm install --ignore-scripts --no-audit --no-fund --prefix "$prefix" "@openai/codex@$version"
-            export PATH="$prefix/node_modules/.bin:$PATH"
+            # Fetch just the exact Linux CLI artifact. The compatibility probe
+            # needs no unlocked npm dependency tree or package lifecycle scripts.
+            prefix=$(mktemp -d "$RUNNER_TEMP/codex-$version.XXXXXXXX")
+            archive=$(npm pack --silent --ignore-scripts --pack-destination "$prefix" "@openai/codex@${version}-linux-x64")
+            tar -xzf "$prefix/$archive" -C "$prefix" package/vendor/x86_64-unknown-linux-musl
+            export PATH="$prefix/package/vendor/x86_64-unknown-linux-musl/bin:$PATH"
             actual=$(codex --version)
             echo "Testing $actual"
             [[ "$actual" == "codex-cli $version" ]]
