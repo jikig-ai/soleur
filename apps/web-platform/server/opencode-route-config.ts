@@ -341,49 +341,55 @@ export function resolveOpencodeRoute(
   return verdict;
 }
 
-/** Every route that would currently resolve — the FR2 enumeration surface,
- *  re-expressed on the resolver itself (#14176) so it can never drift from
- *  the factory gate (residency/cap/billing/shape included). */
-export function enumerateResolvableOpencodeRoutes(
-  routes: readonly OpencodeRoute[],
-  ctx: { euTenant: boolean; capWithinLimit?: boolean; dataClass?: "synthetic" | "customer" },
-): OpencodeRoute[] {
-  return routes.filter(
-    (r) =>
-      resolveOpencodeRoute(routes, {
-        providerId: r.providerId,
-        modelId: r.modelId,
-        billingModel: r.billingModel,
-        euTenant: ctx.euTenant,
-        capWithinLimit: ctx.capWithinLimit,
-        dataClass: ctx.dataClass,
-      }).ok,
-  );
+/** Per-route eligibility row (#14188 Phase 6): ids/states/reason only. */
+export interface OpencodeRouteEligibility {
+  readonly routeId: string;
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly billingModel: OpencodeBillingModel;
+  readonly eligible: boolean;
+  readonly reason?: OpencodeRouteDenyReason;
 }
 
-/** Read-only eligibility summary for the settings surface (#14181): why no
- *  production route can resolve today, mirroring the rollout fields. */
+/**
+ * Per-route eligibility enumeration computed row-by-row through
+ * `resolveOpencodeRoute` — the single mechanism, so the enumeration can
+ * never drift from the factory gate (#14188 Phase 6).
+ */
+export function enumerateOpencodeEligibility(
+  routes: readonly OpencodeRoute[],
+  ctx: { euTenant: boolean; capWithinLimit?: boolean; dataClass?: "synthetic" | "customer" },
+): OpencodeRouteEligibility[] {
+  return routes.map((r) => {
+    const resolution = resolveOpencodeRoute(routes, {
+      providerId: r.providerId,
+      modelId: r.modelId,
+      billingModel: r.billingModel,
+      euTenant: ctx.euTenant,
+      capWithinLimit: ctx.capWithinLimit,
+      dataClass: ctx.dataClass,
+    });
+    return {
+      routeId: r.routeId,
+      providerId: r.providerId,
+      modelId: r.modelId,
+      billingModel: r.billingModel,
+      eligible: resolution.ok,
+      ...(resolution.ok ? {} : { reason: resolution.reason }),
+    };
+  });
+}
+
+/** Read-only eligibility summary (#14181), re-expressed on
+ *  `enumerateOpencodeEligibility` so only one enumeration path exists. */
 export function describeOpencodeEligibility(
   routes: readonly OpencodeRoute[] = OPENCODE_PRODUCTION_ROUTES,
+  ctx: { euTenant: boolean; capWithinLimit?: boolean; dataClass?: "synthetic" | "customer" } =
+    { euTenant: false, capWithinLimit: true, dataClass: "synthetic" },
 ): { eligible: boolean; reason?: OpencodeRouteDenyReason } {
-  // Single pass (#14182): one resolution per candidate route; the first
-  // route's deny reason is the summary when none resolves (typed union,
-  // never a bare string cast). `euTenant:false` — the settings surface
-  // asks whether ANY route could resolve for a non-EU tenant.
-  let firstReason: OpencodeRouteDenyReason | undefined;
-  for (const route of routes) {
-    const resolution = resolveOpencodeRoute(routes, {
-      providerId: route.providerId,
-      modelId: route.modelId,
-      billingModel: route.billingModel,
-      euTenant: false,
-      capWithinLimit: true,
-      dataClass: "synthetic",
-    });
-    if (resolution.ok) return { eligible: true };
-    firstReason ??= resolution.reason;
-  }
-  return { eligible: false, reason: firstReason ?? "route_missing" };
+  const rows = enumerateOpencodeEligibility(routes, ctx);
+  if (rows.some((r) => r.eligible)) return { eligible: true };
+  return { eligible: false, reason: rows[0]?.reason ?? "route_missing" };
 }
 
 /** FR7 audit event, emitted pre-spawn on ALLOW and on DENY (#14180).

@@ -8,7 +8,7 @@ import {
   OPENCODE_SUBSCRIPTION_PROVIDER_IDS,
   buildOpencodeRouteDecisionEvent,
   describeOpencodeEligibility,
-  enumerateResolvableOpencodeRoutes,
+  enumerateOpencodeEligibility,
   isOpencodeRouteVerdict,
   resolveOpencodeRoute,
   type OpencodeRoute,
@@ -67,7 +67,10 @@ describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
     for (const route of OPENCODE_PRODUCTION_ROUTES) {
       expect(route.registerCellState, route.routeId).not.toBe("CONFIRMED");
     }
-    expect(enumerateResolvableOpencodeRoutes(OPENCODE_PRODUCTION_ROUTES, { euTenant: false, capWithinLimit: true })).toEqual([]);
+    const rows = enumerateOpencodeEligibility(OPENCODE_PRODUCTION_ROUTES, { euTenant: false, capWithinLimit: true });
+    expect(rows).toHaveLength(OPENCODE_PRODUCTION_ROUTES.length);
+    expect(rows.every((r) => !r.eligible)).toBe(true);
+    expect(rows.every((r) => typeof r.reason === "string" && r.reason.length > 0)).toBe(true);
     expect(describeOpencodeEligibility()).toEqual({ eligible: false, reason: "register_unverified" });
   });
 
@@ -104,8 +107,8 @@ describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
         providerId,
       ).toMatchObject({ ok: false, reason: "subscription_provider" });
     }
-    const resolvable = enumerateResolvableOpencodeRoutes(routes, { euTenant: false, capWithinLimit: true });
-    expect(resolvable.map((r) => r.providerId)).toEqual(["openai"]);
+    const resolvable = enumerateOpencodeEligibility(routes, { euTenant: false, capWithinLimit: true });
+    expect(resolvable.filter((r) => r.eligible).map((r) => r.providerId)).toEqual(["openai"]);
   });
 
   it("row 4: EU tenant data to a residency-ineligible route is refused despite enablement", () => {
@@ -305,5 +308,23 @@ describe("synthetic qualification binding (#14180)", () => {
     expect(q.capabilities.streaming).toBe("verified");
     expect(q.capabilities.cancellation).toBe("verified");
     expect(q.capabilities.continuation).toBe("verified");
+  });
+});
+
+describe("dead-export census (#14188 Phase 6)", () => {
+  it("enumerateResolvableOpencodeRoutes has zero references in server/ and app/", async () => {
+    const { readdirSync, readFileSync } = await import("fs");
+    const hits: string[] = [];
+    const walk = (dir: string): void => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (e.isFile() && (e.name.endsWith(".ts") || e.name.endsWith(".tsx"))
+          && readFileSync(p, "utf8").includes("enumerateResolvableOpencodeRoutes")) hits.push(p);
+      }
+    };
+    walk(join(__dirname, "..", "server"));
+    walk(join(__dirname, "..", "app"));
+    expect(hits).toEqual([]);
   });
 });

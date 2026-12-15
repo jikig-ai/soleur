@@ -58,7 +58,8 @@ describe("agent engine settings route", () => {
   it("returns the workspace default and reviewed engines", async () => {
     const response = await GET(new Request("http://localhost/test"));
     expect(response!.status).toBe(200);
-    await expect(response!.json()).resolves.toEqual(expect.objectContaining({
+    const body = await response!.json();
+    expect(body).toEqual(expect.objectContaining({
       workspaceId: "ws-1", defaultEngineId: "claude-code",
       defaultAuthMode: "managed",
       engines: expect.arrayContaining([
@@ -68,6 +69,14 @@ describe("agent engine settings route", () => {
         expect.objectContaining({ id: "opencode", eligibilityDenyReason: "register_unverified" }),
       ]),
     }));
+    // #14188 Phase 6: per-route eligibility with deny reasons, no secrets.
+    const opencode = body.engines.find((e: { id: string }) => e.id === "opencode");
+    expect(opencode.routeEligibility.length).toBeGreaterThan(0);
+    expect(opencode.routeEligibility.every((r: { eligible: boolean }) => r.eligible === false)).toBe(true);
+    expect(opencode.routeEligibility[0]).toEqual(expect.objectContaining({
+      routeId: expect.any(String), eligible: false, reason: "register_unverified",
+    }));
+    expect(JSON.stringify(opencode.routeEligibility)).not.toContain("API_KEY");
   });
 
   it("writes a validated auth mode with the owner default", async () => {

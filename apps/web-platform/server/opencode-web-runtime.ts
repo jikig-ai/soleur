@@ -26,20 +26,22 @@ import { createOpencodeByokProviderForUser } from "./opencode-credential-provide
 import { warnSilentFallback } from "./observability";
 import type { OpencodeAuthMode } from "./opencode-route-config";
 
+/**
+ * Production options (#14188 Phase 1): no route table, no binary path.
+ * Production resolves only against `OPENCODE_PRODUCTION_ROUTES` and the
+ * pin-only binary; smuggled keys are runtime-rejected typed. Fixture
+ * injection lives on `createOpencodeWebEngineFactoriesForTest` only.
+ */
 export interface OpencodeWebRuntimeOptions {
   userId: string;
   authMode: OpencodeAuthMode;
   /**
    * Resolution REQUEST by ids (#14182): the factory resolves
    * provider/model/billing(=authMode) against the production route table
-   * (or the test-seam `routeTable`) through `resolveOpencodeRoute` before
-   * constructing anything. A caller-fabricated route OBJECT is not accepted.
+   * through `resolveOpencodeRoute` before constructing anything.
    */
   providerId: string;
   modelId: string;
-  /** Test seam ONLY: fixture route table. Production default is
-   *  `OPENCODE_PRODUCTION_ROUTES` — never caller-supplied rows. */
-  routeTable?: readonly OpencodeRoute[];
   /** Cohort flag gate: factory exists only when explicitly enabled.
    *  Absent/false ⇒ no opencode factory (flag-OFF posture, #14176). */
   enabled?: boolean;
@@ -47,8 +49,6 @@ export interface OpencodeWebRuntimeOptions {
   capWithinLimit?: boolean;
   /** REQUIRED (#14182): only explicit `false` means non-EU. */
   euTenant: boolean;
-  /** Test seam: explicit binary path (pin-only in production, #14182). */
-  binaryPath?: string;
   runId?: string;
   /** Synthetic-only until Phase 5 criteria are recorded (default synthetic). */
   dataClass?: "synthetic" | "customer";
@@ -75,6 +75,38 @@ function routeUnavailable(reason: OpencodeRouteDenyReason): Error {
   return opencodeError(`OpenCode route unavailable (${reason})`, "opencode_route_unavailable", { reason });
 }
 
+/** Internal construction options: test-seam keys exist ONLY here. */
+interface OpencodeWebRuntimeInternalOptions extends OpencodeWebRuntimeOptions {
+  routeTable?: readonly OpencodeRoute[];
+  binaryPath?: string;
+}
+
+/**
+ * Production seam guard (#14188 Phase 1): runs FIRST, before candidate
+ * lookup or transport construction. TypeScript removal alone is bypassable
+ * by JS callers, so smuggled `routeTable`/`binaryPath` keys and a smuggled
+ * `opencode` factory via `additionalFactories` fail typed here.
+ */
+function assertNoProductionTestSeams(options: OpencodeWebRuntimeInternalOptions): void {
+  if ("routeTable" in options || "binaryPath" in options) {
+    throw opencodeError(
+      "OpenCode production construction forbids routeTable/binaryPath seams",
+      "opencode_test_seam_forbidden",
+    );
+  }
+  assertNoSmuggledOpencodeFactory(options);
+}
+
+/** A caller-supplied `opencode` factory is refused on every construction path. */
+function assertNoSmuggledOpencodeFactory(options: OpencodeWebRuntimeInternalOptions): void {
+  if (options.additionalFactories && OPENCODE_ENGINE_ID in options.additionalFactories) {
+    throw opencodeError(
+      "OpenCode production construction forbids a caller-supplied opencode factory",
+      "opencode_test_seam_forbidden",
+    );
+  }
+}
+
 /**
  * Factory wiring (codex-web-runtime mirror). Fail-closed at construction
  * through the ONE resolver (#14176): residency, founder cap, billing,
@@ -84,9 +116,12 @@ function routeUnavailable(reason: OpencodeRouteDenyReason): Error {
  * never substituted. Every denial emits a route-decision event and a
  * Sentry warning before refusing (#14180).
  */
-export function createOpencodeWebEngineFactories(
-  options: OpencodeWebRuntimeOptions,
+function createOpencodeWebEngineFactoriesInternal(
+  options: OpencodeWebRuntimeInternalOptions,
+  allowTestSeams: boolean,
 ): Partial<Record<string, EngineAdapterFactory>> {
+  if (allowTestSeams) assertNoSmuggledOpencodeFactory(options);
+  else assertNoProductionTestSeams(options);
   const dataClass = options.dataClass ?? "synthetic";
   const routeTable = options.routeTable ?? OPENCODE_PRODUCTION_ROUTES;
   const candidate = routeTable.find(
@@ -206,17 +241,49 @@ export function createOpencodeWebEngineFactories(
   });
 }
 
+/** Production factory (#14188): production route table + pin-only binary only. */
+export function createOpencodeWebEngineFactories(
+  options: OpencodeWebRuntimeOptions,
+): Partial<Record<string, EngineAdapterFactory>> {
+  return createOpencodeWebEngineFactoriesInternal(options, false);
+}
+
+/**
+ * TEST-ONLY construction path (#14188 Phase 1): fixture route table and
+ * binary injection for existing unit fixtures. Production dispatch modules
+ * must never call this — the production-seams suite pins the public
+ * factory's runtime rejection of the same keys.
+ */
+export function createOpencodeWebEngineFactoriesForTest(
+  options: OpencodeWebRuntimeInternalOptions,
+): Partial<Record<string, EngineAdapterFactory>> {
+  return createOpencodeWebEngineFactoriesInternal(options, true);
+}
+
+function resolveBindingAuthMode(binding: OpencodeWebBinding): OpencodeAuthMode {
+  if (binding.engineId !== OPENCODE_ENGINE_ID) {
+    throw opencodeError("persisted binding is not OpenCode", "opencode_binding_mismatch");
+  }
+  if (binding.authMode !== "byok" && binding.authMode !== "model1") {
+    throw opencodeError("persisted OpenCode auth mode is invalid", "opencode_auth_mode_invalid");
+  }
+  return binding.authMode;
+}
+
 /** Build the OpenCode runtime from persisted binding metadata; never client-selected mode. */
 export function createOpencodeWebEngineFactoriesForBinding(
   options: Omit<OpencodeWebRuntimeOptions, "authMode"> & { binding: OpencodeWebBinding },
 ): Partial<Record<string, EngineAdapterFactory>> {
-  if (options.binding.engineId !== OPENCODE_ENGINE_ID) {
-    throw opencodeError("persisted binding is not OpenCode", "opencode_binding_mismatch");
-  }
-  if (options.binding.authMode !== "byok" && options.binding.authMode !== "model1") {
-    throw opencodeError("persisted OpenCode auth mode is invalid", "opencode_auth_mode_invalid");
-  }
-  const authMode = options.binding.authMode;
+  const authMode = resolveBindingAuthMode(options.binding);
   const { binding: _binding, ...runtime } = options;
-  return createOpencodeWebEngineFactories({ ...runtime, authMode });
+  return createOpencodeWebEngineFactoriesInternal({ ...runtime, authMode }, false);
+}
+
+/** TEST-ONLY binding variant of `createOpencodeWebEngineFactoriesForTest`. */
+export function createOpencodeWebEngineFactoriesForBindingForTest(
+  options: Omit<OpencodeWebRuntimeInternalOptions, "authMode"> & { binding: OpencodeWebBinding },
+): Partial<Record<string, EngineAdapterFactory>> {
+  const authMode = resolveBindingAuthMode(options.binding);
+  const { binding: _binding, ...runtime } = options;
+  return createOpencodeWebEngineFactoriesInternal({ ...runtime, authMode }, true);
 }

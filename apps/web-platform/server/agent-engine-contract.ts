@@ -33,7 +33,19 @@ export interface EngineDefinition {
 export type EngineSettingsMetadata = Pick<
   EngineDefinition,
   "id" | "version" | "transport" | "authModes" | "enabledForNewRuns"
-> & { rolloutEnabled?: boolean; eligibilityDenyReason?: string };
+> & {
+  rolloutEnabled?: boolean;
+  eligibilityDenyReason?: string;
+  /** #14188 Phase 6: per-route OpenCode eligibility (ids/states/reason only). */
+  routeEligibility?: Array<{
+    routeId: string;
+    providerId: string;
+    modelId: string;
+    billingModel: string;
+    eligible: boolean;
+    reason?: string;
+  }>;
+};
 
 /** Constructed by shared policy from authenticated context and persisted state;
  * never from a client-provided dispatch configuration.

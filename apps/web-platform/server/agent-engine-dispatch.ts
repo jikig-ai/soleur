@@ -101,7 +101,10 @@ function assertPersistedRunId(persisted: object, runId: string): void {
 }
 
 function assertRemoteEngineEgress(engineId: string, egress: unknown): void {
-  if (engineId === "codex" && !egress) {
+  // #14188 Phase 3: OpenCode joins Codex — selection+evidence required, so
+  // every OpenCode dispatch passes `registry.resolve` qualification. The
+  // selection-less fallback in the adapter factory stays for other engines.
+  if ((engineId === "codex" || engineId === "opencode") && !egress) {
     throw new Error("engine_egress_evidence_required");
   }
 }
