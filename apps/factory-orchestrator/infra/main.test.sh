@@ -171,6 +171,7 @@ BACKEND_PINNED = {
 }
 
 EXPECTED_LIFECYCLE_RULES = {
+    "erased-tenants-30d": ("v1/erased-tenants/", 2592000),
     "forensic-transcripts-30d": ("v1/forensic-transcripts/", 2592000),
     "stage-manifests-90d": ("v1/stage-manifests/", 7776000),
     "structured-evidence-90d": ("v1/structured-evidence/", 7776000),
@@ -1018,6 +1019,88 @@ SWAPPED_RULE_BLOCK = """    {
       }
     },"""
 
+ERASED_RULE_BLOCK = """    {
+      id      = "erased-tenants-30d"
+      enabled = true
+      conditions = {
+        prefix = "v1/erased-tenants/"
+      }
+      delete_objects_transition = {
+        condition = {
+          max_age = 2592000
+          type    = "Age"
+        }
+      }
+    },"""
+
+ERASED_WIDENED_RULE_BLOCK = """    {
+      id      = "erased-tenants-30d"
+      enabled = true
+      conditions = {
+        prefix = "v1/erased-tenants/"
+      }
+      delete_objects_transition = {
+        condition = {
+          max_age = 7776000
+          type    = "Age"
+        }
+      }
+    },"""
+
+ERASED_FORENSIC_BLOCK = """    {
+      id      = "erased-tenants-30d"
+      enabled = true
+      conditions = {
+        prefix = "v1/erased-tenants/"
+      }
+      delete_objects_transition = {
+        condition = {
+          max_age = 2592000
+          type    = "Age"
+        }
+      }
+    },
+    {
+      id      = "forensic-transcripts-30d"
+      enabled = true
+      conditions = {
+        prefix = "v1/forensic-transcripts/"
+      }
+      delete_objects_transition = {
+        condition = {
+          max_age = 2592000
+          type    = "Age"
+        }
+      }
+    },"""
+
+SWAPPED_ERASED_FORENSIC_BLOCK = """    {
+      id      = "forensic-transcripts-30d"
+      enabled = true
+      conditions = {
+        prefix = "v1/forensic-transcripts/"
+      }
+      delete_objects_transition = {
+        condition = {
+          max_age = 2592000
+          type    = "Age"
+        }
+      }
+    },
+    {
+      id      = "erased-tenants-30d"
+      enabled = true
+      conditions = {
+        prefix = "v1/erased-tenants/"
+      }
+      delete_objects_transition = {
+        condition = {
+          max_age = 2592000
+          type    = "Age"
+        }
+      }
+    },"""
+
 MUTATIONS = [
     ("M1_keyward_account", "variables.tf",
      'cf_account_id             = "66d4f93f7397f196544e9fe84c3557c2"',
@@ -1123,6 +1206,14 @@ MUTATIONS = [
      'resource "cloudflare_workers_custom_domain" "factory_dispatch_sink" {',
      'resource "cloudflare_workers_custom_domain" "extra" {\n  account_id       = local.cf_account_id\n  zone_id          = local.soleur_zone_id\n  hostname         = local.dispatch_hostname\n  service          = cloudflare_workers_script.factory_dispatch_sink.script_name\n  enabled          = true\n  previews_enabled = false\n  depends_on = [\n    cloudflare_zero_trust_access_application.factory_staging_dispatch,\n    cloudflare_zero_trust_access_policy.factory_staging_dispatch,\n  ]\n}\n\nresource "cloudflare_workers_custom_domain" "factory_dispatch_sink" {',
      "not in closed set"),
+    ("M28_erased_tenants_tombstone_ttl_widened", "storage.tf",
+     ERASED_RULE_BLOCK,
+     ERASED_WIDENED_RULE_BLOCK,
+     "lifecycle rule mismatch"),
+    ("M29_erased_tenants_lifecycle_order_drift", "storage.tf",
+     ERASED_FORENSIC_BLOCK,
+     SWAPPED_ERASED_FORENSIC_BLOCK,
+     "must be sorted alphabetically by id"),
 ]
 
 for label, fname, old, new, expect in MUTATIONS:

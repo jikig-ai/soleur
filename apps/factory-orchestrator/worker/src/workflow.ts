@@ -35,7 +35,11 @@ const TERMINAL_STATUSES: ReadonlySet<RunState["status"]> = new Set([
   "cancelled",
 ]);
 
-export type HmacDirection = "worker-to-runner" | "runner-to-worker" | "worker-to-do";
+export type HmacDirection =
+  | "worker-to-runner"
+  | "runner-to-worker"
+  | "worker-to-do"
+  | "control-plane-to-worker";
 
 /**
  * Bijectively encodes a dotted domain event name into Cloudflare Workflows'
@@ -292,7 +296,9 @@ export async function verifyCanonicalHmacHeader(input: {
     !/^\d{9,12}$/.test(input.timestampSec) ||
     input.nonce.length === 0 ||
     input.nonce.length > 128 ||
-    CONTROL_OR_SEP_RE.test(input.nonce)
+    CONTROL_OR_SEP_RE.test(input.nonce) ||
+    CONTROL_OR_SEP_RE.test(input.opKey) ||
+    CONTROL_OR_SEP_RE.test(input.executionEpoch)
   ) {
     return { ok: false, reason: "invalid_signature" };
   }

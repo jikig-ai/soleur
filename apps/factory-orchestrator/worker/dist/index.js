@@ -554,6 +554,14 @@ function assertMinimalOrchestratorPayload(raw, surface, telemetry) {
 
 // src/cf-adapters.ts
 var CALLBACK_INBOX_HMAC_DOMAIN = "soleur-factory/v1/callback-inbox";
+var ALLOWED_NONCE_SCOPES = new Set([
+  "callback",
+  "main_guard_edge",
+  "privacy"
+]);
+function isDurableNonceScope(value) {
+  return typeof value === "string" && ALLOWED_NONCE_SCOPES.has(value);
+}
 var INBOX_STORAGE_KEY = "durable_callback_inbox_v1";
 var INBOX_MAX_ENTRIES = 1e4;
 var INBOX_MAX_BODY_BYTES = 16 * 1024;
@@ -652,7 +660,7 @@ class DoStorageCallbackInbox {
     };
   }
   async checkAndRecordNonce(scope, nonce, nowMs, ttlMs) {
-    if (!isValidInboxKey(nonce) || !Number.isFinite(nowMs) || !isPositiveFiniteInt(ttlMs, MAX_TTL_MS)) {
+    if (!isDurableNonceScope(scope) || !isValidInboxKey(nonce) || !Number.isFinite(nowMs) || !isPositiveFiniteInt(ttlMs, MAX_TTL_MS)) {
       throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid inbox nonce parameters");
     }
     const scopedKey = `${scope}:${nonce}`;
@@ -775,7 +783,7 @@ class CallbackInboxDO {
     }
     const op = parsed["op"];
     if (op === "check_nonce") {
-      if (hasForbiddenKeys(parsed, CHECK_NONCE_KEYS) || parsed["scope"] !== "callback" && parsed["scope"] !== "main_guard_edge" || !isValidInboxKey(parsed["nonce"]) || typeof parsed["nowMs"] !== "number" || !Number.isFinite(parsed["nowMs"]) || !isPositiveFiniteInt(parsed["ttlMs"], MAX_TTL_MS)) {
+      if (hasForbiddenKeys(parsed, CHECK_NONCE_KEYS) || !isDurableNonceScope(parsed["scope"]) || !isValidInboxKey(parsed["nonce"]) || typeof parsed["nowMs"] !== "number" || !Number.isFinite(parsed["nowMs"]) || !isPositiveFiniteInt(parsed["ttlMs"], MAX_TTL_MS)) {
         return new Response(JSON.stringify({ reason: "invalid_envelope_value" }), {
           status: 400,
           headers: { "content-type": "application/json" }
@@ -947,13 +955,19 @@ function adaptCfQueueBinding(queue, jurisdiction) {
 }
 
 // src/compounding-pipeline.ts
+var PRIVACY_HMAC_DOMAIN = "soleur-factory/v1/privacy";
+var ERASED_TENANT_TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 var ALL_RETENTION_CLASSES = [
   "forensic-transcripts",
-  "structured-evidence",
-  "stage-manifests"
+  "stage-manifests",
+  "structured-evidence"
 ];
 var TOMBSTONE_PREFIX = "v1/erased-tenants/";
 var R2_MAX_BATCH_SIZE = 1000;
+var EXPORT_MANIFEST_DEFAULT_MAX_ITEMS = 1000;
+var EXPORT_MANIFEST_HARD_MAX_ITEMS = 5000;
+var EXPORT_CURSOR_MAX_LEN = 1024;
+var EXPORT_CURSOR_RE = /^v1:([0-2])(?::(.+))?$/;
 var MAX_PEM_BLOCK_LEN = 16384;
 var PEM_BEGIN_MARKER = "-----BEGIN ";
 var PEM_PRIVATE_SUFFIX = "PRIVATE KEY-----";
@@ -1122,13 +1136,64 @@ class CloudflareR2ArtifactStore {
     this.telemetry = telemetry;
     this.nowMs = nowMs ?? (() => Date.now());
   }
-  tombstoneKey(tenantId) {
-    const t = assertSegmentId(tenantId, "tenantId");
-    return `${TOMBSTONE_PREFIX}${t}.tombstone`;
+  async tombstoneIdentity(tenantId) {
+    const cleanTenant = assertSegmentId(tenantId, "tenantId");
+    const tenantIdHash = await sha256HexString(cleanTenant);
+    return { key: `${TOMBSTONE_PREFIX}${tenantIdHash}.tombstone`, tenantIdHash };
   }
   async isTenantErased(tenantId) {
-    const obj = await this.bucket.get(this.tombstoneKey(tenantId));
-    return obj !== null;
+    const { key, tenantIdHash } = await this.tombstoneIdentity(tenantId);
+    const obj = await this.bucket.get(key);
+    if (obj === null) {
+      return false;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(await obj.text());
+    } catch {
+      this.telemetry?.emit({
+        event: "tombstone_parse_fail_closed",
+        level: "error",
+        reason: "tombstone_parse_fail_closed",
+        surface: "r2_artifact_store",
+        extra: { tenantIdHash }
+      });
+      return true;
+    }
+    if (!isRecord(parsed)) {
+      this.telemetry?.emit({
+        event: "tombstone_parse_fail_closed",
+        level: "error",
+        reason: "tombstone_parse_fail_closed",
+        surface: "r2_artifact_store",
+        extra: { tenantIdHash }
+      });
+      return true;
+    }
+    const storedHash = parsed["tenantIdHash"];
+    const expiresAtIso = parsed["expiresAtIso"];
+    if (storedHash !== tenantIdHash || typeof expiresAtIso !== "string" || expiresAtIso.length === 0 || expiresAtIso.length > 64 || CONTROL_OR_SEP_RE.test(expiresAtIso)) {
+      this.telemetry?.emit({
+        event: "tombstone_parse_fail_closed",
+        level: "error",
+        reason: "tombstone_parse_fail_closed",
+        surface: "r2_artifact_store",
+        extra: { tenantIdHash }
+      });
+      return true;
+    }
+    const expiresAtMs = Date.parse(expiresAtIso);
+    if (!Number.isFinite(expiresAtMs)) {
+      this.telemetry?.emit({
+        event: "tombstone_parse_fail_closed",
+        level: "error",
+        reason: "tombstone_parse_fail_closed",
+        surface: "r2_artifact_store",
+        extra: { tenantIdHash }
+      });
+      return true;
+    }
+    return this.nowMs() < expiresAtMs;
   }
   async writeArtifact(input) {
     const tenantId = assertSegmentId(input.tenantId, "tenantId");
@@ -1227,7 +1292,11 @@ class CloudflareR2ArtifactStore {
   }
   async purgeTenantArtifacts(tenantId) {
     const cleanTenant = assertSegmentId(tenantId, "tenantId");
-    await this.bucket.put(this.tombstoneKey(cleanTenant), JSON.stringify({ tenantId: cleanTenant, erasedAtIso: new Date(this.nowMs()).toISOString() }));
+    const { key: tombstoneKey, tenantIdHash } = await this.tombstoneIdentity(cleanTenant);
+    const now = this.nowMs();
+    const erasedAtIso = new Date(now).toISOString();
+    const expiresAtIso = new Date(now + ERASED_TENANT_TOMBSTONE_TTL_MS).toISOString();
+    await this.bucket.put(tombstoneKey, JSON.stringify({ tenantIdHash, erasedAtIso, expiresAtIso }));
     let deletedCount = 0;
     let pagesScanned = 0;
     for (const cls of ALL_RETENTION_CLASSES) {
@@ -1255,11 +1324,142 @@ class CloudflareR2ArtifactStore {
         level: "error",
         reason: "art17_purge_incomplete",
         surface: "r2_artifact_store",
-        tenantId: cleanTenant,
-        extra: { deletedCount, pagesScanned }
+        extra: { tenantIdHash, deletedCount, pagesScanned }
       });
     }
     return { deletedCount, pagesScanned, verifiedEmpty };
+  }
+  async exportTenantManifest(tenantId, options = {}) {
+    const cleanTenant = assertSegmentId(tenantId, "tenantId");
+    let maxItems = EXPORT_MANIFEST_DEFAULT_MAX_ITEMS;
+    if (options.maxItems !== undefined) {
+      if (typeof options.maxItems !== "number" || !Number.isSafeInteger(options.maxItems) || options.maxItems < 1 || options.maxItems > EXPORT_MANIFEST_HARD_MAX_ITEMS) {
+        throw new GuardRefusalError("invalid_envelope_value", 400, `maxItems must be an integer between 1 and ${EXPORT_MANIFEST_HARD_MAX_ITEMS}`, { field: "maxItems" });
+      }
+      maxItems = options.maxItems;
+    }
+    let startClassIdx = 0;
+    let startR2Cursor;
+    if (options.cursor !== undefined) {
+      if (typeof options.cursor !== "string" || options.cursor.length === 0 || options.cursor.length > EXPORT_CURSOR_MAX_LEN || CONTROL_OR_SEP_RE.test(options.cursor)) {
+        throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid export manifest cursor", {
+          field: "cursor"
+        });
+      }
+      const match = EXPORT_CURSOR_RE.exec(options.cursor);
+      if (match === null) {
+        throw new GuardRefusalError("invalid_envelope_value", 400, "Malformed export manifest cursor", {
+          field: "cursor"
+        });
+      }
+      startClassIdx = Number.parseInt(match[1] ?? "0", 10);
+      if (match[2] !== undefined) {
+        startR2Cursor = match[2];
+      }
+    }
+    if (await this.isTenantErased(cleanTenant)) {
+      return {
+        schemaVersion: "1.0",
+        tenantId: cleanTenant,
+        erased: true,
+        artifacts: [],
+        truncated: false
+      };
+    }
+    const artifacts = [];
+    let truncated = false;
+    let nextCursor;
+    for (let classIdx = startClassIdx;classIdx < ALL_RETENTION_CLASSES.length; classIdx += 1) {
+      const cls = ALL_RETENTION_CLASSES[classIdx];
+      if (cls === undefined)
+        continue;
+      const prefix = `v1/${cls}/${cleanTenant}/`;
+      let r2Cursor = classIdx === startClassIdx ? startR2Cursor : undefined;
+      for (;; ) {
+        const remaining = maxItems - artifacts.length;
+        if (remaining <= 0)
+          break;
+        const page = await this.bucket.list({
+          prefix,
+          limit: Math.min(R2_MAX_BATCH_SIZE, remaining),
+          ...r2Cursor !== undefined ? { cursor: r2Cursor } : {}
+        });
+        for (const obj of page.objects) {
+          if (CONTROL_OR_SEP_RE.test(obj.key) || !R2_ARTIFACT_KEY_RE.test(obj.key)) {
+            throw new GuardRefusalError("cross_tenant_read_refused", 403, "Refusing non-canonical key during tenant manifest export");
+          }
+          const parts = obj.key.split("/");
+          const projectId = parts[3];
+          const runId = parts[4];
+          const fileName = parts[5];
+          if (parts.length !== 6 || parts[1] !== cls || parts[2] !== cleanTenant || projectId === undefined || runId === undefined || fileName === undefined || !fileName.endsWith(".json")) {
+            throw new GuardRefusalError("cross_tenant_read_refused", 403, "Artifact key does not belong to requested tenant/retention class");
+          }
+          artifacts.push({
+            key: obj.key,
+            retentionClass: cls,
+            projectId,
+            runId,
+            artifactId: fileName.slice(0, -".json".length),
+            sizeBytes: obj.size,
+            uploadedAtIso: obj.uploaded.toISOString()
+          });
+          if (artifacts.length >= maxItems) {
+            break;
+          }
+        }
+        if (artifacts.length >= maxItems) {
+          if (page.truncated) {
+            if (page.cursor === undefined) {
+              throw new Error(`R2 list() returned truncated=true without cursor for prefix ${prefix}`);
+            }
+            truncated = true;
+            nextCursor = `v1:${classIdx}:${page.cursor}`;
+            break;
+          }
+          for (let nextIdx = classIdx + 1;nextIdx < ALL_RETENTION_CLASSES.length; nextIdx += 1) {
+            const nextCls = ALL_RETENTION_CLASSES[nextIdx];
+            if (nextCls === undefined)
+              continue;
+            const peek = await this.bucket.list({
+              prefix: `v1/${nextCls}/${cleanTenant}/`,
+              limit: 1
+            });
+            if (peek.objects.length > 0) {
+              const peekObj = peek.objects[0];
+              if (peekObj !== undefined) {
+                const peekParts = peekObj.key.split("/");
+                if (CONTROL_OR_SEP_RE.test(peekObj.key) || !R2_ARTIFACT_KEY_RE.test(peekObj.key) || peekParts.length !== 6 || peekParts[1] !== nextCls || peekParts[2] !== cleanTenant) {
+                  throw new GuardRefusalError("cross_tenant_read_refused", 403, "Peeked artifact key does not belong to requested tenant/retention class");
+                }
+              }
+              truncated = true;
+              nextCursor = `v1:${nextIdx}`;
+              break;
+            }
+          }
+          break;
+        }
+        if (!page.truncated) {
+          break;
+        }
+        if (page.cursor === undefined) {
+          throw new Error(`R2 list() returned truncated=true without cursor for prefix ${prefix}`);
+        }
+        r2Cursor = page.cursor;
+      }
+      if (artifacts.length >= maxItems) {
+        break;
+      }
+    }
+    return {
+      schemaVersion: "1.0",
+      tenantId: cleanTenant,
+      erased: false,
+      artifacts,
+      truncated,
+      ...nextCursor !== undefined ? { nextCursor } : {}
+    };
   }
 }
 async function processCompoundingBatch(batch, deps) {
@@ -1492,7 +1692,7 @@ async function createCanonicalHmacHeader(input) {
   return bytesToHex(new Uint8Array(sigBuf));
 }
 async function verifyCanonicalHmacHeader(input) {
-  if (!/^\d{9,12}$/.test(input.timestampSec) || input.nonce.length === 0 || input.nonce.length > 128 || CONTROL_OR_SEP_RE.test(input.nonce)) {
+  if (!/^\d{9,12}$/.test(input.timestampSec) || input.nonce.length === 0 || input.nonce.length > 128 || CONTROL_OR_SEP_RE.test(input.nonce) || CONTROL_OR_SEP_RE.test(input.opKey) || CONTROL_OR_SEP_RE.test(input.executionEpoch)) {
     return { ok: false, reason: "invalid_signature" };
   }
   const tsMs = Number.parseInt(input.timestampSec, 10) * 1000;
@@ -2710,26 +2910,30 @@ var ALLOWED_GUARD_REFUSAL_REASONS = new Map([
 ]);
 
 // src/telemetry.ts
+var TELEMETRY_CONTROL_SEP_RE = /[\x00-\x1f\x7f\u2028\u2029]/g;
+function sanitizeTelemetryString(value, maxLen) {
+  return value.replace(TELEMETRY_CONTROL_SEP_RE, " ").slice(0, maxLen);
+}
 function buildSentryCompatibleEvent(event, nowMs, component = "factory-orchestrator") {
-  const safeComponent = component.slice(0, 64);
+  const safeComponent = sanitizeTelemetryString(component, 64);
   const tags = {
     component: safeComponent,
-    event: event.event.slice(0, 100)
+    event: sanitizeTelemetryString(event.event, 100)
   };
   if (event.reason !== undefined)
-    tags["reason"] = event.reason.slice(0, 100);
+    tags["reason"] = sanitizeTelemetryString(event.reason, 100);
   if (event.surface !== undefined)
-    tags["surface"] = event.surface.slice(0, 64);
+    tags["surface"] = sanitizeTelemetryString(event.surface, 64);
   const extra = {};
   if (event.runId !== undefined)
-    extra["runId"] = event.runId.slice(0, 64);
+    extra["runId"] = sanitizeTelemetryString(event.runId, 64);
   if (event.repoId !== undefined)
-    extra["repoId"] = event.repoId.slice(0, 64);
+    extra["repoId"] = sanitizeTelemetryString(event.repoId, 64);
   if (event.tenantId !== undefined)
-    extra["tenantId"] = event.tenantId.slice(0, 64);
+    extra["tenantId"] = sanitizeTelemetryString(event.tenantId, 64);
   if (event.extra !== undefined) {
     for (const [k, v] of Object.entries(event.extra)) {
-      extra[k] = typeof v === "string" ? v.slice(0, 128) : v;
+      extra[k] = typeof v === "string" ? sanitizeTelemetryString(v, 128) : v;
     }
   }
   return {
@@ -2760,7 +2964,9 @@ function createDefaultSentrySink(nowMs, component = "factory-orchestrator") {
 // src/index.ts
 var CALLBACK_MAX_BYTES = 64 * 1024;
 var MAIN_GUARD_MAX_BYTES = 16 * 1024;
+var PRIVACY_MAX_BYTES = 16 * 1024;
 var CALLBACK_DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
+var EXPORT_MANIFEST_ALLOWED_BODY_KEYS = new Set(["maxItems", "cursor"]);
 var TERMINAL_RUN_STATUSES = new Set([
   "succeeded",
   "failed",
@@ -2770,13 +2976,82 @@ var TERMINAL_RUN_STATUSES = new Set([
 function jsonResponse2(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json" }
+    headers: {
+      "content-type": "application/json",
+      "cache-control": "no-store"
+    }
   });
+}
+function parsePrivacyRoute(pathname) {
+  const segments = pathname.split("/");
+  if (segments.length !== 6 || segments[0] !== "" || segments[1] !== "v1" || segments[2] !== "privacy" || segments[3] !== "tenants") {
+    return null;
+  }
+  const rawTenantId = segments[4];
+  const action = segments[5];
+  if (rawTenantId === undefined || rawTenantId.length === 0 || action !== "erase" && action !== "export-manifest") {
+    return null;
+  }
+  return { rawTenantId, action };
+}
+function hasRawDotSegment(rawUrl) {
+  const qIdx = rawUrl.indexOf("?");
+  const beforeQuery = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
+  return beforeQuery.includes("/../") || beforeQuery.includes("/./") || beforeQuery.endsWith("/..") || beforeQuery.endsWith("/.");
+}
+function parseClosedPrivacyBody(bytes, action) {
+  if (bytes.byteLength === 0) {
+    return { ok: true, exportOptions: {} };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(UTF8_DECODER.decode(bytes));
+  } catch {
+    return { ok: false };
+  }
+  if (!isRecord(parsed)) {
+    return { ok: false };
+  }
+  const proto = Object.getPrototypeOf(parsed);
+  if (proto !== Object.prototype && proto !== null) {
+    return { ok: false };
+  }
+  const keys = Object.getOwnPropertyNames(parsed);
+  if (action === "erase") {
+    return keys.length === 0 ? { ok: true, exportOptions: {} } : { ok: false };
+  }
+  for (const key of keys) {
+    if (FORBIDDEN_PROTO_KEYS.has(key) || !EXPORT_MANIFEST_ALLOWED_BODY_KEYS.has(key)) {
+      return { ok: false };
+    }
+  }
+  let maxItems;
+  if (parsed["maxItems"] !== undefined) {
+    if (typeof parsed["maxItems"] !== "number") {
+      return { ok: false };
+    }
+    maxItems = parsed["maxItems"];
+  }
+  let cursor;
+  if (parsed["cursor"] !== undefined) {
+    if (typeof parsed["cursor"] !== "string") {
+      return { ok: false };
+    }
+    cursor = parsed["cursor"];
+  }
+  return {
+    ok: true,
+    exportOptions: {
+      ...maxItems !== undefined ? { maxItems } : {},
+      ...cursor !== undefined ? { cursor } : {}
+    }
+  };
 }
 function createWorkerRuntimeState() {
   return {
     callbackNonceStore: new BoundedNonceStore(1e4),
     mainGuardEdgeNonceStore: new BoundedNonceStore(1e4),
+    privacyNonceStore: new BoundedNonceStore(1e4),
     processedCallbacks: new BoundedNonceStore(1e4),
     inFlightCallbacks: new Set
   };
@@ -2797,8 +3072,8 @@ function buildWorkerHandler(env, state) {
           }
           return jsonResponse2({
             status: "ok",
-            surface: "factory-orchestrator-gate1",
-            mode: "contract-harness"
+            surface: "factory-orchestrator-gate2",
+            mode: "staging-qualified"
           });
         }
         case "/v1/callbacks/stage": {
@@ -2932,6 +3207,104 @@ function buildWorkerHandler(env, state) {
           }
         }
         default: {
+          if (url.pathname.startsWith("/v1/privacy/")) {
+            const privacyRoute = parsePrivacyRoute(url.pathname);
+            if (privacyRoute === null || url.search !== "" || request.url.includes("?") || hasRawDotSegment(request.url)) {
+              return jsonResponse2({ reason: "not_found" }, 404);
+            }
+            if (request.method !== "POST") {
+              return jsonResponse2({ reason: "method_not_allowed" }, 405);
+            }
+            if (env.MAIN_GUARD_INTERNAL_SECRET.length === 0) {
+              return jsonResponse2({ reason: "privacy_not_configured" }, 503);
+            }
+            const read = await readCapped(request, PRIVACY_MAX_BYTES);
+            const routeTag = privacyRoute.action === "erase" ? "privacy_erase" : "privacy_export_manifest";
+            if (!read.ok) {
+              sink.emit({
+                event: "privacy_payload_refusal",
+                level: "warning",
+                reason: read.reason,
+                surface: "privacy_api",
+                extra: { route: routeTag }
+              });
+              return jsonResponse2({ reason: read.reason }, 413);
+            }
+            const privacyNonceStore = env.durableInbox !== undefined ? createDurableNonceStoreAdapter(env.durableInbox, "privacy") : state.privacyNonceStore;
+            const privacyAuth = await verifyCanonicalHmacHeader({
+              domain: PRIVACY_HMAC_DOMAIN,
+              secret: env.MAIN_GUARD_INTERNAL_SECRET,
+              direction: "control-plane-to-worker",
+              method: "POST",
+              path: url.pathname,
+              timestampSec: request.headers.get("x-soleur-timestamp") ?? "",
+              nonce: request.headers.get("x-soleur-nonce") ?? "",
+              opKey: request.headers.get("soleur-op-key") ?? "",
+              executionEpoch: request.headers.get("x-soleur-execution-epoch") ?? "0",
+              bodyBytes: read.bytes,
+              signatureHex: request.headers.get("x-soleur-signature") ?? "",
+              nowMs: nowMs(),
+              nonceStore: privacyNonceStore
+            });
+            if (!privacyAuth.ok) {
+              sink.emit({
+                event: "privacy_auth_refusal",
+                level: "error",
+                reason: privacyAuth.reason,
+                surface: "privacy_api",
+                extra: { route: routeTag }
+              });
+              return jsonResponse2({ reason: privacyAuth.reason }, 401);
+            }
+            let tenantId;
+            try {
+              tenantId = assertSegmentId(privacyRoute.rawTenantId, "tenantId");
+            } catch (err) {
+              if (err instanceof GuardRefusalError) {
+                return jsonResponse2({ reason: err.reason }, err.statusCode);
+              }
+              return jsonResponse2({ reason: "invalid_segment_id" }, 400);
+            }
+            const parsedBody = parseClosedPrivacyBody(read.bytes, privacyRoute.action);
+            if (!parsedBody.ok) {
+              return jsonResponse2({ reason: "invalid_envelope_value" }, 400);
+            }
+            if (env.artifactBucket === undefined) {
+              return jsonResponse2({ reason: "artifact_bucket_not_configured" }, 503);
+            }
+            try {
+              const store = new CloudflareR2ArtifactStore(env.artifactBucket, sink, nowMs);
+              if (privacyRoute.action === "erase") {
+                const purge = await store.purgeTenantArtifacts(tenantId);
+                if (!purge.verifiedEmpty) {
+                  return jsonResponse2({
+                    status: "incomplete",
+                    reason: "art17_purge_incomplete",
+                    tenantId,
+                    deletedCount: purge.deletedCount,
+                    pagesScanned: purge.pagesScanned,
+                    verifiedEmpty: false,
+                    tombstoneInstalled: true
+                  }, 503);
+                }
+                return jsonResponse2({
+                  status: "erased",
+                  tenantId,
+                  deletedCount: purge.deletedCount,
+                  pagesScanned: purge.pagesScanned,
+                  verifiedEmpty: true,
+                  tombstoneInstalled: true
+                }, 200);
+              }
+              const manifest = await store.exportTenantManifest(tenantId, parsedBody.exportOptions);
+              return jsonResponse2(manifest, 200);
+            } catch (err) {
+              if (err instanceof GuardRefusalError) {
+                return jsonResponse2({ reason: err.reason }, err.statusCode);
+              }
+              throw err;
+            }
+          }
           if (url.pathname.startsWith("/v1/main-guard/")) {
             if (request.method !== "POST") {
               return jsonResponse2({ reason: "method_not_allowed" }, 405);

@@ -541,26 +541,30 @@ function assertMinimalOrchestratorPayload(raw, surface, telemetry) {
 }
 
 // src/telemetry.ts
+var TELEMETRY_CONTROL_SEP_RE = /[\x00-\x1f\x7f\u2028\u2029]/g;
+function sanitizeTelemetryString(value, maxLen) {
+  return value.replace(TELEMETRY_CONTROL_SEP_RE, " ").slice(0, maxLen);
+}
 function buildSentryCompatibleEvent(event, nowMs, component = "factory-orchestrator") {
-  const safeComponent = component.slice(0, 64);
+  const safeComponent = sanitizeTelemetryString(component, 64);
   const tags = {
     component: safeComponent,
-    event: event.event.slice(0, 100)
+    event: sanitizeTelemetryString(event.event, 100)
   };
   if (event.reason !== undefined)
-    tags["reason"] = event.reason.slice(0, 100);
+    tags["reason"] = sanitizeTelemetryString(event.reason, 100);
   if (event.surface !== undefined)
-    tags["surface"] = event.surface.slice(0, 64);
+    tags["surface"] = sanitizeTelemetryString(event.surface, 64);
   const extra = {};
   if (event.runId !== undefined)
-    extra["runId"] = event.runId.slice(0, 64);
+    extra["runId"] = sanitizeTelemetryString(event.runId, 64);
   if (event.repoId !== undefined)
-    extra["repoId"] = event.repoId.slice(0, 64);
+    extra["repoId"] = sanitizeTelemetryString(event.repoId, 64);
   if (event.tenantId !== undefined)
-    extra["tenantId"] = event.tenantId.slice(0, 64);
+    extra["tenantId"] = sanitizeTelemetryString(event.tenantId, 64);
   if (event.extra !== undefined) {
     for (const [k, v] of Object.entries(event.extra)) {
-      extra[k] = typeof v === "string" ? v.slice(0, 128) : v;
+      extra[k] = typeof v === "string" ? sanitizeTelemetryString(v, 128) : v;
     }
   }
   return {
@@ -679,7 +683,7 @@ function buildCanonicalHmacInput(fields) {
   return copy;
 }
 async function verifyCanonicalHmacHeader(input) {
-  if (!/^\d{9,12}$/.test(input.timestampSec) || input.nonce.length === 0 || input.nonce.length > 128 || CONTROL_OR_SEP_RE.test(input.nonce)) {
+  if (!/^\d{9,12}$/.test(input.timestampSec) || input.nonce.length === 0 || input.nonce.length > 128 || CONTROL_OR_SEP_RE.test(input.nonce) || CONTROL_OR_SEP_RE.test(input.opKey) || CONTROL_OR_SEP_RE.test(input.executionEpoch)) {
     return { ok: false, reason: "invalid_signature" };
   }
   const tsMs = Number.parseInt(input.timestampSec, 10) * 1000;

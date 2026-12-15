@@ -360,6 +360,30 @@ export interface RepositoryCoordinator {
   }): Promise<{ readonly cleared: boolean; readonly reason?: GuardRefusalReason; readonly state: RepoGuardState }>;
 }
 
+export interface TenantManifestExportOptions {
+  readonly maxItems?: number;
+  readonly cursor?: string;
+}
+
+export interface TenantManifestArtifactEntry {
+  readonly key: string;
+  readonly retentionClass: ArtifactRetentionClass;
+  readonly projectId: string;
+  readonly runId: string;
+  readonly artifactId: string;
+  readonly sizeBytes: number;
+  readonly uploadedAtIso: string;
+}
+
+export interface TenantManifestExport {
+  readonly schemaVersion: "1.0";
+  readonly tenantId: string;
+  readonly erased: boolean;
+  readonly artifacts: ReadonlyArray<TenantManifestArtifactEntry>;
+  readonly truncated: boolean;
+  readonly nextCursor?: string;
+}
+
 /** Provider-agnostic pre-redacted artifact storage port (ADR-344 §1.8). */
 export interface ArtifactStore {
   writeArtifact(input: {
@@ -378,6 +402,10 @@ export interface ArtifactStore {
     readonly verifiedEmpty: boolean;
   }>;
   isTenantErased(tenantId: string): Promise<boolean>;
+  exportTenantManifest(
+    tenantId: string,
+    options?: TenantManifestExportOptions,
+  ): Promise<TenantManifestExport>;
 }
 
 export interface CompoundingMessage {

@@ -9,7 +9,9 @@ import {
 import {
   CloudflareCompoundingQueue,
   CloudflareR2ArtifactStore,
+  ERASED_TENANT_TOMBSTONE_TTL_MS,
   buildArtifactKey,
+  buildErasedTenantTombstoneKey,
   processCompoundingBatch,
   redactAndAssertArtifactPayload,
 } from "../src/compounding-pipeline.ts";
@@ -332,10 +334,17 @@ describe("Ask #3: Queues (EU) + R2 (EU) Async Compounding, Retention-Class TTL, 
         const res = await baseBucket.put(key, value);
         if (triggerRace && key.startsWith("v1/structured-evidence/tenant-race/")) {
           triggerRace = false;
-          // Simulate concurrent Art. 17 erasure installing tombstone right after put()
+          // Simulate concurrent Art. 17 erasure installing v2 SHA-256 tombstone right after put()
+          const tombstoneKey = await buildErasedTenantTombstoneKey("tenant-race");
+          const hashMatch = /^v1\/erased-tenants\/([a-f0-9]{64})\.tombstone$/.exec(tombstoneKey);
+          const tenantIdHash = hashMatch?.[1] ?? "";
           await baseBucket.put(
-            "v1/erased-tenants/tenant-race.tombstone",
-            JSON.stringify({ tenantId: "tenant-race", erasedAtIso: clock.nowIso() }),
+            tombstoneKey,
+            JSON.stringify({
+              tenantIdHash,
+              erasedAtIso: clock.nowIso(),
+              expiresAtIso: new Date(clock.nowMs() + ERASED_TENANT_TOMBSTONE_TTL_MS).toISOString(),
+            }),
           );
         }
         return res;
@@ -357,6 +366,277 @@ describe("Ask #3: Queues (EU) + R2 (EU) Async Compounding, Retention-Class TTL, 
 
     // Object must have been deleted immediately by Dekker post-put cleanup
     expect(baseBucket.keys().filter((k) => k.startsWith("v1/structured-evidence/tenant-race/"))).toEqual([]);
+    expect(telemetry.events.filter((e) => e.event === "tombstone_parse_fail_closed")).toEqual([]);
+  });
+
+  test("T1: Art. 17 tombstone uses SHA-256 tenantIdHash minimization, 30d expiresAtIso, and 30d FakeR2 lifecycle reap", async () => {
+    const clock = new FakeClock("2026-12-15T00:00:00.000Z");
+    const bucket = new FakeR2Bucket(clock);
+    const telemetry = new InMemoryTelemetrySink();
+    const store = new CloudflareR2ArtifactStore(bucket, telemetry, () => clock.nowMs());
+
+    await store.writeArtifact({
+      tenantId: "tenant-secret-42",
+      projectId: "proj-1",
+      runId: "run-1",
+      artifactId: "art-1",
+      retentionClass: "structured-evidence",
+      rawContent: "Evidence before erasure",
+    });
+
+    const purge = await store.purgeTenantArtifacts("tenant-secret-42");
+    expect(purge.deletedCount).toBe(1);
+    expect(purge.verifiedEmpty).toBe(true);
+    expect(await store.isTenantErased("tenant-secret-42")).toBe(true);
+
+    const expectedKey = await buildErasedTenantTombstoneKey("tenant-secret-42");
+    expect(expectedKey).toMatch(/^v1\/erased-tenants\/[a-f0-9]{64}\.tombstone$/);
+    expect(expectedKey).not.toContain("tenant-secret-42");
+
+    const tombstoneKeys = bucket.keys().filter((k) => k.startsWith("v1/erased-tenants/"));
+    expect(tombstoneKeys).toEqual([expectedKey]);
+
+    const obj = await bucket.get(expectedKey);
+    expect(obj).not.toBeNull();
+    const rawBody = await obj!.text();
+    expect(rawBody).not.toContain("tenant-secret-42");
+
+    const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+    expect(Object.keys(parsed).sort()).toEqual(["erasedAtIso", "expiresAtIso", "tenantIdHash"]);
+    expect(typeof parsed["tenantIdHash"]).toBe("string");
+    expect(expectedKey).toBe(`v1/erased-tenants/${String(parsed["tenantIdHash"])}.tombstone`);
+    expect(Date.parse(String(parsed["expiresAtIso"])) - Date.parse(String(parsed["erasedAtIso"]))).toBe(
+      ERASED_TENANT_TOMBSTONE_TTL_MS,
+    );
+    expect(ERASED_TENANT_TOMBSTONE_TTL_MS).toBe(30 * 24 * 60 * 60 * 1000);
+
+    // 29 days later -> still active, not reaped by lifecycle
+    clock.advanceMs(29 * 24 * 60 * 60 * 1000);
+    expect(bucket.applyLifecycleRules()).toEqual([]);
+    expect(await store.isTenantErased("tenant-secret-42")).toBe(true);
+
+    // +1 day (30 days total) -> reaped by 30d lifecycle rule
+    clock.advanceMs(24 * 60 * 60 * 1000);
+    expect(bucket.applyLifecycleRules()).toEqual([expectedKey]);
+    expect(await store.isTenantErased("tenant-secret-42")).toBe(false);
+  });
+
+  test("T2: isTenantErased expires deterministically at expiresAtIso and fails closed on corrupt/mismatched tombstones", async () => {
+    const clock = new FakeClock("2026-12-15T00:00:00.000Z");
+    const bucket = new FakeR2Bucket(clock);
+    const telemetry = new InMemoryTelemetrySink();
+    const store = new CloudflareR2ArtifactStore(bucket, telemetry, () => clock.nowMs());
+
+    await store.purgeTenantArtifacts("tenant-exp-1");
+    expect(await store.isTenantErased("tenant-exp-1")).toBe(true);
+
+    // Advance clock to exact expiresAtMs WITHOUT running bucket.applyLifecycleRules()
+    clock.advanceMs(ERASED_TENANT_TOMBSTONE_TTL_MS);
+    expect(await store.isTenantErased("tenant-exp-1")).toBe(false);
+
+    // Corrupt / malformed / hash-mismatched tombstones MUST fail closed (true) and emit tenantIdHash-only telemetry
+    const badKey = await buildErasedTenantTombstoneKey("tenant-corrupt-9");
+    const expectedHash = badKey.slice("v1/erased-tenants/".length, -".tombstone".length);
+    const badPayloads = [
+      "{not-json",
+      JSON.stringify({ tenantIdHash: expectedHash, erasedAtIso: clock.nowIso() }),
+      JSON.stringify({ tenantIdHash: expectedHash, erasedAtIso: clock.nowIso(), expiresAtIso: "not-a-date" }),
+      JSON.stringify({
+        tenantIdHash: expectedHash,
+        erasedAtIso: clock.nowIso(),
+        expiresAtIso: `${clock.nowIso()}\ninjected`,
+      }),
+      JSON.stringify({
+        tenantIdHash: "0".repeat(64),
+        erasedAtIso: clock.nowIso(),
+        expiresAtIso: new Date(clock.nowMs() - 1000).toISOString(),
+      }),
+    ];
+
+    for (const payload of badPayloads) {
+      const before = telemetry.events.length;
+      await bucket.put(badKey, payload);
+      expect(await store.isTenantErased("tenant-corrupt-9")).toBe(true);
+      const added = telemetry.events.slice(before);
+      expect(added.length).toBe(1);
+      expect(added[0]?.event).toBe("tombstone_parse_fail_closed");
+      expect(added[0]?.surface).toBe("r2_artifact_store");
+      expect(added[0]?.tenantId).toBeUndefined();
+      expect(added[0]?.extra?.["tenantIdHash"]).toBe(expectedHash);
+      expect(JSON.stringify(added[0])).not.toContain("tenant-corrupt-9");
+    }
+  });
+
+  test("T3: exportTenantManifest enforces trailing-slash prefix isolation, metadata-only entries, and hostile cross-tenant refusal", async () => {
+    const clock = new FakeClock("2026-12-15T10:00:00.000Z");
+    const bucket = new FakeR2Bucket(clock);
+    const telemetry = new InMemoryTelemetrySink();
+    const store = new CloudflareR2ArtifactStore(bucket, telemetry, () => clock.nowMs());
+
+    await store.writeArtifact({
+      tenantId: "tenant-1",
+      projectId: "proj-a",
+      runId: "run-1",
+      artifactId: "art-f",
+      retentionClass: "forensic-transcripts",
+      rawContent: "SECRET_BODY_FORENSIC_SHOULD_NOT_EXPORT",
+    });
+    await store.writeArtifact({
+      tenantId: "tenant-1",
+      projectId: "proj-a",
+      runId: "run-1",
+      artifactId: "art-m",
+      retentionClass: "stage-manifests",
+      rawContent: "SECRET_BODY_MANIFEST_SHOULD_NOT_EXPORT",
+    });
+    await store.writeArtifact({
+      tenantId: "tenant-1",
+      projectId: "proj-a",
+      runId: "run-1",
+      artifactId: "art-s",
+      retentionClass: "structured-evidence",
+      rawContent: "SECRET_BODY_EVIDENCE_SHOULD_NOT_EXPORT",
+    });
+    await store.writeArtifact({
+      tenantId: "tenant-10",
+      projectId: "proj-b",
+      runId: "run-9",
+      artifactId: "art-other",
+      retentionClass: "structured-evidence",
+      rawContent: "Tenant 10 body",
+    });
+
+    const manifest = await store.exportTenantManifest("tenant-1");
+    expect(manifest.schemaVersion).toBe("1.0");
+    expect(manifest.tenantId).toBe("tenant-1");
+    expect(manifest.erased).toBe(false);
+    expect(manifest.truncated).toBe(false);
+    expect(manifest.nextCursor).toBeUndefined();
+    expect(manifest.artifacts.map((a) => a.retentionClass)).toEqual([
+      "forensic-transcripts",
+      "stage-manifests",
+      "structured-evidence",
+    ]);
+    expect(manifest.artifacts.every((a) => a.projectId === "proj-a" && a.runId === "run-1")).toBe(true);
+    const serialized = JSON.stringify(manifest);
+    expect(serialized).not.toContain("tenant-10");
+    expect(serialized).not.toContain("SECRET_BODY_");
+    expect(serialized).not.toContain("erased-tenants");
+
+    // Non-erased empty tenant returns clean empty manifest
+    const empty = await store.exportTenantManifest("tenant-clean-empty");
+    expect(empty).toEqual({
+      schemaVersion: "1.0",
+      tenantId: "tenant-clean-empty",
+      erased: false,
+      artifacts: [],
+      truncated: false,
+    });
+
+    // Hostile R2 fake injecting a tenant-2 key under tenant-1 prefix fails closed with 403 cross_tenant_read_refused
+    const hostileBucket = {
+      jurisdiction: "eu",
+      put: (k: string, v: string) => bucket.put(k, v),
+      get: (k: string) => bucket.get(k),
+      delete: (k: string | ReadonlyArray<string>) => bucket.delete(k),
+      list: async () => ({
+        objects: [
+          {
+            key: "v1/forensic-transcripts/tenant-2/proj-b/run-9/evil.json",
+            size: 12,
+            uploaded: new Date(clock.nowMs()),
+          },
+        ],
+        truncated: false,
+      }),
+    };
+    const hostileStore = new CloudflareR2ArtifactStore(hostileBucket, telemetry, () => clock.nowMs());
+    let caught: unknown = null;
+    try {
+      await hostileStore.exportTenantManifest("tenant-1", { maxItems: 1 });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(GuardRefusalError);
+    if (caught instanceof GuardRefusalError) {
+      expect(caught.reason).toBe("cross_tenant_read_refused");
+      expect(caught.statusCode).toBe(403);
+    }
+  });
+
+  test("T4: exportTenantManifest stateless cursor pagination handles exact boundaries without phantom pages and short-circuits erased tenants", async () => {
+    const clock = new FakeClock("2026-12-15T10:00:00.000Z");
+    const bucket = new FakeR2Bucket(clock, { pageSize: 2 });
+    const telemetry = new InMemoryTelemetrySink();
+    const store = new CloudflareR2ArtifactStore(bucket, telemetry, () => clock.nowMs());
+
+    await store.writeArtifact({
+      tenantId: "tenant-1",
+      projectId: "proj-a",
+      runId: "run-1",
+      artifactId: "a1",
+      retentionClass: "forensic-transcripts",
+      rawContent: "f1",
+    });
+    await store.writeArtifact({
+      tenantId: "tenant-1",
+      projectId: "proj-a",
+      runId: "run-1",
+      artifactId: "a2",
+      retentionClass: "forensic-transcripts",
+      rawContent: "f2",
+    });
+    await store.writeArtifact({
+      tenantId: "tenant-1",
+      projectId: "proj-a",
+      runId: "run-2",
+      artifactId: "b1",
+      retentionClass: "structured-evidence",
+      rawContent: "s1",
+    });
+
+    // Exact match: count === maxItems (3 === 3) -> truncated: false, nextCursor: undefined
+    const exact = await store.exportTenantManifest("tenant-1", { maxItems: 3 });
+    expect(exact.artifacts.length).toBe(3);
+    expect(exact.truncated).toBe(false);
+    expect(exact.nextCursor).toBeUndefined();
+
+    // Exact cross-class boundary: maxItems=2 hits end of forensic-transcripts while structured-evidence has 1 item
+    const page1 = await store.exportTenantManifest("tenant-1", { maxItems: 2 });
+    expect(page1.artifacts.length).toBe(2);
+    expect(page1.truncated).toBe(true);
+    expect(page1.nextCursor).toBeDefined();
+
+    const page2 = await store.exportTenantManifest("tenant-1", { maxItems: 2, cursor: page1.nextCursor! });
+    expect(page2.artifacts.length).toBe(1);
+    expect(page2.truncated).toBe(false);
+    expect(page2.nextCursor).toBeUndefined();
+    expect([...page1.artifacts.map((a) => a.key), ...page2.artifacts.map((a) => a.key)]).toEqual(
+      exact.artifacts.map((a) => a.key),
+    );
+
+    // Invalid maxItems and malformed cursors fail closed with 400 invalid_envelope_value
+    for (const badMax of [0, -1, 1.5, 5001, Number.NaN]) {
+      await expect(store.exportTenantManifest("tenant-1", { maxItems: badMax })).rejects.toThrow(
+        GuardRefusalError,
+      );
+    }
+    for (const badCursor of ["", "v2:0", "v1:3", "v1:0:\n", "v1:-1", `v1:0:${"a".repeat(1030)}`]) {
+      await expect(store.exportTenantManifest("tenant-1", { cursor: badCursor })).rejects.toThrow(
+        GuardRefusalError,
+      );
+    }
+
+    // Erased tenant short-circuits cleanly
+    await store.purgeTenantArtifacts("tenant-1");
+    const afterErase = await store.exportTenantManifest("tenant-1");
+    expect(afterErase).toEqual({
+      schemaVersion: "1.0",
+      tenantId: "tenant-1",
+      erased: true,
+      artifacts: [],
+      truncated: false,
+    });
   });
 });
 

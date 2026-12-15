@@ -25,6 +25,18 @@ import type { NonceReplayStore, WorkflowStepPort } from "./workflow.ts";
 
 export const CALLBACK_INBOX_HMAC_DOMAIN = "soleur-factory/v1/callback-inbox";
 
+export type DurableNonceScope = "callback" | "main_guard_edge" | "privacy";
+
+export const ALLOWED_NONCE_SCOPES: ReadonlySet<DurableNonceScope> = new Set<DurableNonceScope>([
+  "callback",
+  "main_guard_edge",
+  "privacy",
+]);
+
+export function isDurableNonceScope(value: unknown): value is DurableNonceScope {
+  return typeof value === "string" && ALLOWED_NONCE_SCOPES.has(value as DurableNonceScope);
+}
+
 /**
  * Durable cross-isolate callback deduplication and nonce replay inbox port.
  *
@@ -34,7 +46,7 @@ export const CALLBACK_INBOX_HMAC_DOMAIN = "soleur-factory/v1/callback-inbox";
  */
 export interface DurableCallbackInboxPort {
   checkAndRecordNonce(
-    scope: "callback" | "main_guard_edge",
+    scope: DurableNonceScope,
     nonce: string,
     nowMs: number,
     ttlMs: number,
@@ -183,12 +195,17 @@ export class DoStorageCallbackInbox implements DurableCallbackInboxPort {
   }
 
   async checkAndRecordNonce(
-    scope: "callback" | "main_guard_edge",
+    scope: DurableNonceScope,
     nonce: string,
     nowMs: number,
     ttlMs: number,
   ): Promise<boolean> {
-    if (!isValidInboxKey(nonce) || !Number.isFinite(nowMs) || !isPositiveFiniteInt(ttlMs, MAX_TTL_MS)) {
+    if (
+      !isDurableNonceScope(scope) ||
+      !isValidInboxKey(nonce) ||
+      !Number.isFinite(nowMs) ||
+      !isPositiveFiniteInt(ttlMs, MAX_TTL_MS)
+    ) {
       throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid inbox nonce parameters");
     }
     const scopedKey = `${scope}:${nonce}`;
@@ -266,7 +283,7 @@ export class DoStorageCallbackInbox implements DurableCallbackInboxPort {
 
 export function createDurableNonceStoreAdapter(
   inbox: DurableCallbackInboxPort,
-  scope: "callback" | "main_guard_edge",
+  scope: DurableNonceScope,
 ): NonceReplayStore {
   return {
     checkAndRecord(nonce: string, nowMs: number, ttlMs: number): Promise<boolean> {
@@ -338,7 +355,7 @@ export class CallbackInboxDO {
     if (op === "check_nonce") {
       if (
         hasForbiddenKeys(parsed, CHECK_NONCE_KEYS) ||
-        (parsed["scope"] !== "callback" && parsed["scope"] !== "main_guard_edge") ||
+        !isDurableNonceScope(parsed["scope"]) ||
         !isValidInboxKey(parsed["nonce"]) ||
         typeof parsed["nowMs"] !== "number" ||
         !Number.isFinite(parsed["nowMs"]) ||
@@ -494,7 +511,7 @@ export class CloudflareDurableCallbackInboxClient implements DurableCallbackInbo
   }
 
   async checkAndRecordNonce(
-    scope: "callback" | "main_guard_edge",
+    scope: DurableNonceScope,
     nonce: string,
     nowMs: number,
     ttlMs: number,

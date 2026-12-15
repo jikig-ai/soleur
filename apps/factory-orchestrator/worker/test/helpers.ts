@@ -661,9 +661,10 @@ export class FakeR2Bucket implements R2BucketLike {
     this.jurisdiction = opts.jurisdiction ?? "eu";
     this.pageSize = opts.pageSize ?? 1000;
     this.lifecycleRules = opts.lifecycleRules ?? [
+      { prefix: "v1/erased-tenants/", maxAgeDays: 30 },
       { prefix: "v1/forensic-transcripts/", maxAgeDays: 30 },
-      { prefix: "v1/structured-evidence/", maxAgeDays: 90 },
       { prefix: "v1/stage-manifests/", maxAgeDays: 90 },
+      { prefix: "v1/structured-evidence/", maxAgeDays: 90 },
     ];
   }
 
