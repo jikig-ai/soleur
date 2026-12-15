@@ -1089,12 +1089,15 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     const tfText = readFileSync(storageTfPath, "utf8");
     const expectedSeconds = ERASED_TENANT_TOMBSTONE_TTL_MS / 1000;
     expect(expectedSeconds).toBe(2_592_000);
-    // Anchor prefix & max_age directly inside the erased-tenants-30d rule block so forensic-transcripts-30d cannot satisfy it
+    // Anchor prefix & max_age strictly within the single erased-tenants-30d rule block (never crossing `\bid\s*=`)
     const escapedPrefix = TOMBSTONE_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const erasedRuleRe = new RegExp(
-      `\\{\\s*id\\s*=\\s*"erased-tenants-30d"[\\s\\S]*?prefix\\s*=\\s*"${escapedPrefix}"[\\s\\S]*?max_age\\s*=\\s*${expectedSeconds}\\b`,
+      `\\{\\s*id\\s*=\\s*"erased-tenants-30d"(?:(?!\\bid\\s*=)[\\s\\S])*?prefix\\s*=\\s*"${escapedPrefix}"(?:(?!\\bid\\s*=)[\\s\\S])*?max_age\\s*=\\s*${expectedSeconds}\\b`,
     );
     expect(tfText).toMatch(erasedRuleRe);
+    // Negative control: widening ONLY erased-tenants-30d max_age MUST fail the anchored regex (never cross into forensic-transcripts-30d)
+    const mutatedTf = tfText.replace("max_age = 2592000", "max_age = 7776000");
+    expect(mutatedTf).not.toMatch(erasedRuleRe);
     for (const cls of ALL_RETENTION_CLASSES) {
       expect(tfText).toMatch(new RegExp(`prefix\\s*=\\s*"v1/${cls}/"`));
     }
