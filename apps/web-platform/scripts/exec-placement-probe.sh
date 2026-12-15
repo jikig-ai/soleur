@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # exec-placement-probe.sh — discoverability probe for the #9137 placement-aware
-# Inngest step-call execution (plan Observability discoverability_test):
+# Inngest step-call execution and #14207 forward-hop identity negotiation
+# (plan Observability discoverability_test):
 #
-#   bash apps/web-platform/scripts/exec-placement-probe.sh   ->   "exec-placement: ok"
+#   bash apps/web-platform/scripts/exec-placement-probe.sh
+#     -> "exec-placement: ok" + "exec-forward-identity:ok"
 #
 # Exercises the REAL decision module end to end — module load plus one
 # decidePlacement call per decision-table row — through `bun -e` (the same
@@ -30,6 +32,7 @@ const {
   gatherPlacementFacts,
   refuseResponse,
 } = await import("./server/inngest/exec-placement.ts");
+const { buildForwardHeaders } = await import("./server/inngest/exec-forward-client.ts");
 
 const facts = (over) => ({
   method: "POST",
@@ -89,9 +92,21 @@ if (classifyFnId("soleur-runtime-agent-on-spawn-requested") !== "volume-bound") 
   fail("classify", classifyFnId("soleur-runtime-agent-on-spawn-requested"));
 }
 
+// #14207: forwarded step POSTs must rewrite inbound Accept-Encoding to identity.
+const fwdHeaders = buildForwardHeaders(
+  new Request("https://app.soleur.ai/api/inngest?fnId=soleur-runtime-cron-content-generator", {
+    method: "POST",
+    headers: { "accept-encoding": "gzip, br", "x-inngest-signature": "t=1&s=x" },
+  }),
+);
+if (fwdHeaders["accept-encoding"] !== "identity") {
+  fail("forward-identity", fwdHeaders["accept-encoding"]);
+}
+
 if (failed) {
   console.error(`exec-placement: FAIL (${failed} row(s))`);
   process.exit(1);
 }
 console.log("exec-placement: ok");
+console.log("exec-forward-identity:ok");
 '
