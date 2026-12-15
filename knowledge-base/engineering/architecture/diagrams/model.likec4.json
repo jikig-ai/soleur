@@ -2196,16 +2196,6 @@
 "id": "1tsufuwjc2ho7",
 "title": "Payment webhooks"
 },
-"1tz10eml2ewqr": {
-"source": {
-"model": "founder"
-},
-"target": {
-"model": "cloudflare"
-},
-"id": "1tz10eml2ewqr",
-"title": "Operates keyward on its dedicated account (ADR-341): the attended Terraform deploy with a one-day account-owned deploy token minted per deploy and revoked after it, and Ed25519-signed admin calls bound to the workers.dev ORIGIN (window, lock, arm, status, ack-recovery) from apps/keyward/bin/keyward-admin.ts"
-},
 "1ualcv3ykbih4": {
 "technology": "docker buildx push (GHCR) + crane copy (zot mirror, best-effort)",
 "source": {
@@ -2423,6 +2413,16 @@
 },
 "id": "22rgqnm6pwqma",
 "title": "Statutory triage notifications (outbound email), incl. the push-failure fallback (ADR-136)"
+},
+"22uqje6cn9fhn": {
+"source": {
+"model": "founder"
+},
+"target": {
+"model": "cloudflare"
+},
+"id": "22uqje6cn9fhn",
+"title": "Operates keyward on its dedicated account (ADR-341): the attended Terraform deploy with a one-day account-owned deploy token minted per deploy and revoked after it, and Ed25519-signed admin calls bound to the workers.dev ORIGIN (window, lock, arm, status, ack-recovery, reset-label) from apps/keyward/bin/keyward-admin.ts"
 },
 "22vonxt7ks16t": {
 "technology": "Redis (TLS)",
@@ -6743,7 +6743,7 @@
 },
 "parent": null,
 "relations": [
-"1tz10eml2ewqr"
+"22uqje6cn9fhn"
 ],
 "color": "gray",
 "line": "dashed",
@@ -15354,7 +15354,7 @@
 },
 "parent": null,
 "relations": [
-"1tz10eml2ewqr"
+"22uqje6cn9fhn"
 ],
 "color": "gray",
 "line": "dashed",
@@ -25713,7 +25713,7 @@
 },
 "parent": null,
 "relations": [
-"1tz10eml2ewqr"
+"22uqje6cn9fhn"
 ],
 "color": "gray",
 "line": "dashed",

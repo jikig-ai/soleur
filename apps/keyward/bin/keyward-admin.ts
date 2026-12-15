@@ -34,8 +34,8 @@ import {
 import { constants as osConstants, homedir, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { b64, canonical, sha256Hex, unb64, verifySignature } from "../worker/src/crypto.js";
-import { ADMIN_KEYS, CF_ACCOUNT_ID, ORIGIN } from "../worker/src/config.js";
-import { LABEL_SCOPED_ADMIN_OPS } from "../worker/src/policy.js";
+import { ADMIN_KEYS, CF_ACCOUNT_ID, LABELS, ORIGIN } from "../worker/src/config.js";
+import { LABEL_RE, LABEL_SCOPED_ADMIN_OPS, validateResetLabel } from "../worker/src/policy.js";
 
 const enc = new TextEncoder();
 const HERE = import.meta.dir;
@@ -419,6 +419,7 @@ const COMMAND_FLAGS: Record<string, Record<string, "value" | "bool">> = {
   arm: {},
   status: {},
   "ack-recovery": { label: "value", "expect-r-sha256": "value", "expect-age-r-sha256": "value" },
+  "reset-label": { label: "value", "expect-kek-version": "value", reason: "value" },
   deploy: { "minter-token-file": "value", "accept-state-etag": "value" },
   preflight: {},
   smoke: {},
@@ -450,6 +451,7 @@ export function parseArgs(argv: string[]) {
   // B6: both expected hashes are required and checked here, before stdin, any key or
   // the network. Lowercased, so the later comparisons are exact.
   if (cmd === "ack-recovery") for (const n of ACK_EXPECT_FLAGS) flags[n] = expectHex(flags[n], n, UsageError);
+  if (cmd === "reset-label") resetLabelBody(flags);
   return { cmd, flags };
 }
 
@@ -1043,6 +1045,155 @@ export async function windowCore({ body, attend, send, status, out, err }: Windo
   return res;
 }
 
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+/** Request body signed and posted to `/v1/admin/reset-label`. */
+export type ResetLabelBody = { label: string; expect_kek_version: number | null; reason?: string };
+
+/** Verified response returned by `/v1/admin/reset-label`. */
+export type ResetLabelResponse = Record<string, unknown> & { reset: true };
+
+/** Injectable seams for {@link resetLabelCore} so it is testable without a terminal or network. */
+export type ResetLabelDeps = {
+  body: ResetLabelBody;
+  env?: Env;
+  execArgv?: string[];
+  signals?: SignalSource;
+  exit?: (code: number) => void;
+  attend: (prompt: string, expected: string) => Promise<unknown>;
+  send: (body: ResetLabelBody) => Promise<unknown>;
+  status: () => Promise<unknown>;
+  out: (s: string) => void;
+  err: (s: string) => void;
+};
+
+const POS_INT_RE = /^[1-9][0-9]*$/;
+const HEX16_RE = /^[0-9a-f]{16}$/;
+
+/** Parse and validate `reset-label` CLI flags into the signed Worker request body (exit 64 on error). */
+export function resetLabelBody(f: Readonly<Record<string, string | true>>): ResetLabelBody {
+  const label = typeof f.label === "string" ? f.label : undefined;
+  if (!label || !LABEL_RE.test(label) || !(LABELS as readonly string[]).includes(label)) {
+    throw new UsageError(`reset-label: --label is required and must be one of ${LABELS.join(", ")}`);
+  }
+  const rawVer = typeof f["expect-kek-version"] === "string" ? f["expect-kek-version"] : undefined;
+  if (rawVer === undefined) {
+    throw new UsageError("reset-label: --expect-kek-version is required (positive integer from status, or 'none' for an orphan/corrupt KEK)");
+  }
+  let expect_kek_version: number | null;
+  if (rawVer === "none") {
+    expect_kek_version = null;
+  } else if (POS_INT_RE.test(rawVer)) {
+    const n = Number(rawVer);
+    if (!Number.isSafeInteger(n)) throw new UsageError("reset-label: --expect-kek-version exceeds safe integer range");
+    expect_kek_version = n;
+  } else {
+    throw new UsageError("reset-label: --expect-kek-version must be a positive integer (1, 2, ...) or 'none'");
+  }
+  const reason = Object.hasOwn(f, "reason") && f.reason !== undefined ? f.reason : undefined;
+  if (reason !== undefined && typeof reason !== "string") throw new UsageError("reset-label: --reason must be a string");
+  const bad = validateResetLabel({ expect_kek_version, reason });
+  if (bad === "reason") {
+    throw new UsageError("reset-label: --reason must be 1..200 non-blank characters with no control, format, or line-separator characters");
+  }
+  if (bad !== null) throw new UsageError(`reset-label: invalid --${bad.replace(/_/g, "-")}`);
+  return { label, expect_kek_version, ...(reason !== undefined ? { reason } : {}) };
+}
+
+type ResetField = "has_kek" | "kek_version" | "host_key_fp" | "window" | "last_counter" | "pinned_ipv4";
+
+const RESET_FIELD_FMT: Record<ResetField, (v: unknown) => string> = {
+  has_kek: (v) => (typeof v === "boolean" ? String(v) : "<invalid>"),
+  kek_version: (v) => (v === null ? "null" : Number.isSafeInteger(v) && (v as number) >= 1 ? String(v) : "<invalid>"),
+  host_key_fp: (v) => (v === null ? "null" : typeof v === "string" && HEX16_RE.test(v) ? v : "<invalid>"),
+  last_counter: (v) => (v === null ? "null" : Number.isSafeInteger(v) && (v as number) >= 0 ? String(v) : "<invalid>"),
+  pinned_ipv4: (v) => (v === null ? "null" : typeof v === "string" && IPV4_RE.test(v) ? v : "<invalid>"),
+  window: (v) => (v === null ? "null" : isRecord(v) && typeof v.open === "boolean" ? (v.open ? "<open>" : "<closed>") : "<invalid>"),
+};
+
+/**
+ * Reset a label's KEK, host authorization, and open enrollment window, then verify the
+ * post-reset state via signed `status` read-back (ADR-341 amendment 2026-12-15, CTO T4).
+ */
+export async function resetLabelCore({ body, env, execArgv, signals, exit, attend: attendFn, send: sendFn, status: statusFn, out, err }: ResetLabelDeps): Promise<ResetLabelResponse> {
+  refuseInterceptionEnv(env, execArgv);
+  err(
+    `Resetting label KEK: ${remoteJson(body)}\n` +
+      `WARNING: this deletes the KEK, revokes the enrolled host key and IP pin, and closes any open enrollment window for ${body.label}.\n` +
+      `Any enrolled host will fail boot key release until re-enrolled. Recovery R and release_log are preserved.\n` +
+      (body.reason !== undefined ? "NOTE: --reason is sent verbatim to Sentry (90-day retention); never include customer PII or secrets.\n" : ""),
+  );
+  const sigOpts = { ...(signals ? { signals } : {}), ...(exit ? { exit } : {}) };
+  // Phase A: "nothing sent" holds only while awaiting confirmation and until POST starts;
+  // a signal during POST is held until POST settles and reports the post-sent warning.
+  const res = await withSignalCleanup(
+    () => {},
+    "nothing sent",
+    async (defer) => {
+      await attendFn(`Type "reset ${body.label}" to delete the KEK for ${body.label}: `, `reset ${body.label}`);
+      return defer(
+        () => sendFn(body),
+        `reset-label for ${body.label} was sent and keyward may have deleted the KEK: do not run reset-label again; run keyward-admin status to verify has_kek: false`,
+      );
+    },
+    sigOpts,
+  );
+  if (!isRecord(res) || res.reset !== true) {
+    throw new AdminError(
+      `reset-label for ${body.label} returned an unexpected 200 body (${cappedRemoteJson(res)}): do not run reset-label again; run keyward-admin status to check the label state`,
+    );
+  }
+  const verifiedRes = res as ResetLabelResponse;
+  // Phase B: POST already returned 200 (KEK deleted). A Ctrl-C here must never claim "nothing sent".
+  await withSignalCleanup(
+    () => {},
+    "reset-label already returned 200 (KEK deleted; do not run reset-label again); status read-back interrupted — run keyward-admin status to verify has_kek: false",
+    async () => {
+      const unread = (why: string) =>
+        new AdminError(
+          `reset-label for ${body.label} returned 200 (KEK deleted; do not run reset-label again), but status read-back failed (${why}): run keyward-admin status once _control is reachable to verify has_kek: false`,
+        );
+      let st: unknown;
+      try {
+        st = await statusFn();
+      } catch (e: unknown) {
+        throw unread(e instanceof AdminRefusal ? `status refused: ${e.json()}` : sanitizeRemote(e instanceof Error ? e.message : e));
+      }
+      if (!isRecord(st) || !Array.isArray(st.labels)) throw unread("status response has no labels array");
+      const matches = st.labels.filter((l): l is Record<string, unknown> => isRecord(l) && l.label === body.label);
+      if (matches.length === 0) throw unread(`status has no entry for ${body.label}`);
+      if (matches.length > 1) throw unread(`status has ${matches.length} entries for ${body.label}`);
+      const entry = matches[0];
+      if (entry.error !== undefined) throw unread(`status returned error entry: ${sanitizeRemote(entry.error)}`);
+      const want: readonly [ResetField, unknown][] = [
+        ["has_kek", false],
+        ["kek_version", null],
+        ["host_key_fp", null],
+        ["window", null],
+        ["last_counter", null],
+        ["pinned_ipv4", null],
+      ];
+      for (const [field, expected] of want) {
+        if (entry[field] !== expected) {
+          throw new AdminError(
+            `reset-label for ${body.label} returned 200, but status reports ${field} = ${RESET_FIELD_FMT[field](entry[field])} (expected ${String(expected)}): do not run reset-label again; run keyward-admin status and keyward-admin lock --lock-key if unexpected`,
+          );
+        }
+      }
+      if (isRecord(entry.recovery) && entry.recovery.acked === false) {
+        err(
+          `NOTE: ${body.label} still has an unacknowledged recovery R (/health degrades after 24 h); run ack-recovery or let keyward-window-line.ts add --discard-unacked-recovery on the next window.\n`,
+        );
+      }
+    },
+    sigOpts,
+  );
+  out(remoteJson(verifiedRes));
+  return verifiedRes;
+}
+
 // A 401 signature while a rotation waits for its promote: the Worker most likely runs
 // the rotated keys already, and the current files are the old ones (CTO L2, RV11). The
 // home is read by classifyKey, as rotate, promote and deploy read it (each key's .new, or
@@ -1081,6 +1232,22 @@ async function windowCmd(f: Record<string, string | true>, tty: TtyLine) {
       err: (s) => process.stderr.write(s),
     }),
   );
+}
+
+async function resetLabelCmd(f: Record<string, string | true>, tty: TtyLine) {
+  const body = resetLabelBody(f);
+  const key = await loadPrivateKey(fullKeyPath());
+  await resetLabelCore({
+    body,
+    env: process.env,
+    execArgv: process.execArgv,
+    attend: (q, want) => attend(q, want, tty),
+    // Rotation hint applies to the reset POST only; a post-commit status refusal stays exit 1.
+    send: async (b) => withRotationHint(send(await adminRequest("reset-label", b, key))),
+    status: async () => send(await adminRequest("status", {}, key)),
+    out: (s) => console.log(s),
+    err: (s) => process.stderr.write(s),
+  });
 }
 
 // lock never asks, so _tty is unused. It is kept so that a prompt added here asks through it,
@@ -2253,6 +2420,14 @@ commands:
                                the sha256 of keyward's age_r and the decrypted R all match;
                                then shows R as base64 (${R_BYTES} raw bytes) once and asks
                                you to paste it back before acknowledging (attended)
+  reset-label --label L --expect-kek-version <N|none> [--reason TEXT]
+                               delete the label's KEK, revoke its enrolled host key and IP
+                               pin, and close any open window (attended: type "reset <L>").
+                               Preserves recovery R and release_log; allowed while globally
+                               locked. Pass N from status, or "none" for an orphan/corrupt
+                               KEK. --reason is sent verbatim to Sentry (90-day retention;
+                               no PII or secrets). Reads status back and exits 1 (stdout
+                               empty) unless has_kek is false and host state is cleared
   preflight                    deploy's own checks, with no terminal, deleting nothing,
                                and reading no keyward key or token file: the environment,
                                cwd and .env, tfvars, git (HEAD is origin/main, no changed
@@ -2303,7 +2478,7 @@ write-capable state-backend R2 keys from Doppler as the caller). Every other com
 admin-full.key, the deploy token or the age identity, so it is
 operator-only (ADR-341 D3): status too, though it is non-interactive, and
 rotate-admin-keys, which writes admin keys. Every other command that changes state
-(window, arm, ack-recovery, deploy, and rotate-admin-keys without --promote) needs a
+(window, arm, ack-recovery, reset-label, deploy, and rotate-admin-keys without --promote) needs a
 typed answer on the terminal and fails closed without one.
 
 exit codes:
@@ -2354,6 +2529,9 @@ export async function main(argv: string[], { tty = ttyLine }: { tty?: TtyLine } 
       break;
     case "ack-recovery":
       await ackRecovery(flags, tty);
+      break;
+    case "reset-label":
+      await resetLabelCmd(flags, tty);
       break;
     case "deploy":
       process.umask(0o077);

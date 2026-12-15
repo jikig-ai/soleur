@@ -31,18 +31,44 @@ export class MemStorage {
     return this.map.delete(k);
   }
   // Hold every transaction until `n` have been requested, so concurrent
-  // requests all take their decision before any of them commits.
+  // requests all take their decision before any of them commits. Returns
+  // `{ at(k) }` resolving once `k` transactions have entered the queue, so
+  // asymmetric races can deterministically control FIFO commit order.
   holdTransactions(n) {
     let open;
     const gate = new Promise((r) => (open = r));
-    this.txGate = { n, requested: 0, gate, open };
+    const waiters = new Map();
+    const notify = (count) => {
+      for (const [k, list] of waiters) {
+        if (count >= k) {
+          waiters.delete(k);
+          for (const r of list) r();
+        }
+      }
+    };
+    const g = { n, requested: 0, gate, open, notify };
+    this.txGate = g;
+    return {
+      at: (k) =>
+        g.requested >= k
+          ? Promise.resolve()
+          : new Promise((r) => {
+              const list = waiters.get(k) ?? [];
+              list.push(r);
+              waiters.set(k, list);
+            }),
+    };
   }
   // Transactions are serialized, as a Durable Object's are.
   transaction(fn) {
     const g = this.txGate;
-    if (g && ++g.requested >= g.n) {
-      this.txGate = null;
-      g.open();
+    if (g) {
+      const c = ++g.requested;
+      g.notify(c);
+      if (c >= g.n) {
+        this.txGate = null;
+        g.open();
+      }
     }
     const prev = this.txQueue;
     const run = Promise.all([g ? g.gate : null, prev]).then(() => this.runTransaction(fn));

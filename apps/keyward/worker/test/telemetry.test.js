@@ -142,6 +142,65 @@ describe("no secret leaves through telemetry, end to end", () => {
     }
   });
 
+  test("reset-label telemetry: admin_reason allowlisted/capped in extra only, unthrottled, absent on refusals, no source_ip, no secret leak", async () => {
+    const ev = buildEvent({
+      event: "admin",
+      op: "reset-label",
+      label: "prd",
+      key_role: "full",
+      kek_version: 1,
+      host_key_fp: "0123456789abcdef",
+      admin_reason: "x".repeat(250),
+    });
+    expect(ev.level).toBe("warning");
+    expect(ev.extra.admin_reason).toBe("x".repeat(200));
+    expect(ev.tags.reason).toBeUndefined();
+    expect(ev.extra.source_ip).toBeUndefined();
+    // Unthrottled paging event
+    resetThrottle();
+    const T = 1_000_000_000;
+    const adminEv = { event: "admin", op: "reset-label", label: "prd", key_role: "full" };
+    for (let i = 0; i < 3; i++) expect(throttle(adminEv, T)).toEqual(adminEv);
+
+    // End-to-end enroll -> release -> refused reset-label -> reset-label -> re-enroll
+    const { env, admin, host } = await enrolledEnv();
+    const r1 = await release(env, host, { counter: 1 });
+    const kek1Hex = [...(await env.__storage("prd").get("kek"))].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+    // Refused reset-label must never emit body.reason or source_ip
+    const sentBeforeRefusal = cap.sent.length;
+    const bad = await adminPost(env, "reset-label", { label: "prd", expect_kek_version: 99, reason: "do-not-leak-refusal-reason" }, admin.full, { label: "prd" });
+    expect([bad.status, bad.json.reason]).toEqual([409, "kek_version_mismatch"]);
+    const refusalEvents = cap.events().slice(sentBeforeRefusal);
+    expect(refusalEvents.length).toBeGreaterThanOrEqual(1);
+    for (const s of cap.sent.slice(sentBeforeRefusal)) expect(s.body).not.toContain("do-not-leak-refusal-reason");
+    for (const e of refusalEvents) {
+      expect(e.extra.admin_reason).toBeUndefined();
+      expect(e.extra.source_ip).toBeUndefined();
+    }
+
+    // Successful reset-label emits admin_reason in extra, no tags.reason, no source_ip, no secrets
+    const sentBeforeReset = cap.sent.length;
+    const okReset = await adminPost(env, "reset-label", { label: "prd", expect_kek_version: 1, reason: "planned drill" }, admin.full, { label: "prd" });
+    expect(okReset.status).toBe(200);
+    const resetEv = cap.events().slice(sentBeforeReset).find((e) => e.tags.event === "admin" && e.extra.op === "reset-label");
+    expect(resetEv).toBeDefined();
+    expect(resetEv.level).toBe("warning");
+    expect(resetEv.tags.reason).toBeUndefined();
+    expect(resetEv.extra.admin_reason).toBe("planned drill");
+    expect(resetEv.extra.kek_version).toBe(1);
+    expect(resetEv.extra.host_key_fp).toMatch(/^[0-9a-f]{16}$/);
+    expect(resetEv.extra.source_ip).toBeUndefined();
+
+    // Verify no secret leaked across entire trace
+    for (const s of cap.sent) {
+      expect(s.body).not.toContain(r1.json.passphrase);
+      expect(s.body).not.toContain(kek1Hex);
+      expect(s.body).not.toContain("age-ciphertext-AAAA");
+      expect(s.body).not.toContain(host.pub);
+    }
+  });
+
   test("a failed send increments telemetry_failures", async () => {
     cap.restore();
     cap = captureFetch({ fail: true });
