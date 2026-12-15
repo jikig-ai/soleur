@@ -43,6 +43,7 @@ assert_fixture_dir() {
   esac
 }
 
+# lint-trap-ownership: ok standalone suite — literal /var/tmp base required by fixture-relative-assert (mktemp-inherits) and cleaned on EXIT trap
 SUITE_ROOT="$(mktemp -d /var/tmp/r2lhm.XXXXXXXX)"
 assert_fixture_dir "$SUITE_ROOT"
 # Private per-run tmpfs dir under /dev/shm so LH18 residue check is atomic under parallel runs
