@@ -125,7 +125,7 @@ const MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
 const MAX_ENCODING_ERROR_LEN = 64;
 
 function sanitizeEncodingForError(raw: string): string {
-  const cleaned = raw.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, " ").trim();
+  const cleaned = raw.replace(/[\p{Cc}\u2028\u2029]+/gu, " ").trim();
   if (cleaned.length <= MAX_ENCODING_ERROR_LEN) return cleaned;
   return `${cleaned.slice(0, MAX_ENCODING_ERROR_LEN)}...`;
 }
