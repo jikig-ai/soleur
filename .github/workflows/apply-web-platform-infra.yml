@@ -391,13 +391,6 @@ jobs:
         # `apps/web-platform/infra/.terraform.lock.hcl`.
         run: terraform init -input=false -lockfile=readonly
 
-      # (#14198) One-time guarded recovery for hcloud_primary_ip.git_data_v4 tainted in run 49387383838;
-      # removed by #14200 once Apply web-platform infra converges on main.
-      - name: Untaint git-data primary IP if tainted (#14198)
-        working-directory: ${{ env.INFRA_DIR }}
-        timeout-minutes: 1
-        run: bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh"
-
       # The pages_apex record address in the list below is PRE-ADDED AT PR3
       # and is INERT until PR4 declares that resource — a -target for an address not in
       # configuration is a no-op. It costs nothing now and closes the worst failure this
