@@ -110,7 +110,8 @@ OTHER_ROOTS = frozenset([
 # (tls_private_key.ci_ssh or doppler_secret.deploy_ssh_private_key). They are NEVER exempt: an apply resolving to one is
 # a C2 site like ROOT_DIR's, because nothing below skips a directory that is not in OTHER_ROOTS. Disjoint from
 # OTHER_ROOTS; the tree's roots equal OTHER_ROOTS | KEY_ROOTS (row R4-roots-drift), and the declaring roots equal
-# KEY_ROOTS | {ROOT_DIR} (row K1-keyroots-declared).
+# KEY_ROOTS (row K1-keyroots-declared; #10582 G1b PR-C evicted tls_private_key.ci_ssh and deleted
+# doppler_secret.deploy_ssh_private_key from ROOT_DIR).
 KEY_ROOTS = frozenset([
     "apps/web-platform/infra/ci-ssh-key-root",
 ])
@@ -1392,10 +1393,12 @@ ks_entry() { printf '{"address":"%s","change":{"actions":%s}}' "$1" "$2"; }
 P_KSUPD="$(mkplan ksupd "[$(ks_entry doppler_secret.deploy_ssh_private_key '["update"]')]")"
 P_KSNOOP="$(mkplan ksnoop "[$(ks_entry doppler_secret.deploy_ssh_private_key '["no-op"]'),$(ks_entry terraform_data.root_authorized_keys '["no-op"]')]")"
 P_KAREPL="$(mkplan karepl "[$(ks_entry terraform_data.root_authorized_keys '["delete","create"]')]")"
+P_KAREPL_W2="$(mkplan karepl_w2 "[$(ks_entry terraform_data.root_authorized_keys_web2 '["delete","create"]')]")"
 # Fix round 5 (test-design round 4): the secret replaced, the secret only read, and a moved{} rename of each new member.
 P_KSREPL="$(mkplan ksrepl "[$(ks_entry doppler_secret.deploy_ssh_private_key '["delete","create"]')]")"
 P_KSREAD="$(mkplan ksread "[$(ks_entry doppler_secret.deploy_ssh_private_key '["read"]')]")"
 printf '{"format_version":"1.2","resource_changes":[{"address":"terraform_data.authorized_keys_moved","previous_address":"terraform_data.root_authorized_keys","change":{"actions":["delete","create"]}}]}\n' > "$WORK/plan-kamoved.json"; P_KAMOVED="$WORK/plan-kamoved.json"
+printf '{"format_version":"1.2","resource_changes":[{"address":"terraform_data.authorized_keys_web2_moved","previous_address":"terraform_data.root_authorized_keys_web2","change":{"actions":["delete","create"]}}]}\n' > "$WORK/plan-kamoved-w2.json"; P_KAMOVED_W2="$WORK/plan-kamoved-w2.json"
 printf '{"format_version":"1.2","resource_changes":[{"address":"doppler_secret.deploy_key_moved","previous_address":"doppler_secret.deploy_ssh_private_key","change":{"actions":["update"]}}]}\n' > "$WORK/plan-ksmoved.json"; P_KSMOVED="$WORK/plan-ksmoved.json"
 J_NOOP="$P_NOOP"; J_REPL="$P_REPL"
 # Every gate row grades a SAVED plan (fix round 4): a synthesized stand-in whose first line names the fixture JSON the
@@ -1403,7 +1406,7 @@ J_NOOP="$P_NOOP"; J_REPL="$P_REPL"
 saved() { local f; f="$WORK/saved-$(basename "$1" .json)"; printf 'SYNTHPLAN %s\n' "$1" > "$f"; printf '%s' "$f"; }
 for v in P_NOKEY P_NOOP P_REPL P_CBD P_DEL P_INST P_DEPOSED P_PREFIX P_READ P_EMPTY P_BREPL P_BBIRTH P_BUPD P_BNET P_BFWA \
          P_BVOL P_RCNULL P_RCFALSE P_BARE P_STATE P_KMOVED P_KFORGET P_BMOVED P_BHK P_BARENULL P_NORC P_OBJ P_RCOBJ P_GARBAGE \
-         P_KSUPD P_KSNOOP P_KAREPL P_KSREPL P_KSREAD P_KAMOVED P_KSMOVED; do
+         P_KSUPD P_KSNOOP P_KAREPL P_KAREPL_W2 P_KSREPL P_KSREAD P_KAMOVED P_KAMOVED_W2 P_KSMOVED; do
   printf -v "$v" '%s' "$(saved "${!v}")"
 done
 P_MISSING="$WORK/saved-missing"
@@ -1632,10 +1635,12 @@ echo "Guard 5: the key set, the run-time show and the binding (fix round 4)"
 with "$CFG_B" 0
 grow "K-secret: a doppler_secret.deploy_ssh_private_key update (the stored key changed) reads live and refuses" ci_key_rotation_gate RED "changes doppler_secret.deploy_ssh_private_key (" 1 "$P_KSUPD" "$REPO_W1"
 grow "K-authkeys: terraform_data.root_authorized_keys replaced (it is replaced exactly when the key is) reads live and refuses" ci_key_rotation_gate RED "changes terraform_data.root_authorized_keys (" 1 "$P_KAREPL" "$REPO_W1"
+grow "K-authkeys-web2 (#10582 G1b PR-C): terraform_data.root_authorized_keys_web2 replaced reads live and refuses" ci_key_rotation_gate RED "changes terraform_data.root_authorized_keys_web2 (" 1 "$P_KAREPL_W2" "$REPO_W1"
 grow "K-noop (must-PASS): a no-op doppler_secret and authorized_keys pass with no read" ci_key_rotation_gate PASS "" 0 "$P_KSNOOP" "$REPO_W1"
 grow "K-secret-repl (fix round 5): doppler_secret.deploy_ssh_private_key replaced reads live and refuses" ci_key_rotation_gate RED "changes doppler_secret.deploy_ssh_private_key (" 1 "$P_KSREPL" "$REPO_W1"
 grow "K-secret-read (fix round 5, must-PASS): doppler_secret.deploy_ssh_private_key only read passes with no read" ci_key_rotation_gate PASS "" 0 "$P_KSREAD" "$REPO_W1"
 grow "K-authkeys-moved (fix round 5): terraform_data.root_authorized_keys renamed (previous_address) and replaced reads live" ci_key_rotation_gate RED "changes terraform_data.authorized_keys_moved (" 1 "$P_KAMOVED" "$REPO_W1"
+grow "K-authkeys-web2-moved (#10582 G1b PR-C): terraform_data.root_authorized_keys_web2 renamed (previous_address) and replaced reads live" ci_key_rotation_gate RED "changes terraform_data.authorized_keys_web2_moved (" 1 "$P_KAMOVED_W2" "$REPO_W1"
 grow "K-secret-moved (fix round 5): doppler_secret.deploy_ssh_private_key renamed (previous_address) and updated reads live" ci_key_rotation_gate RED "changes doppler_secret.deploy_key_moved (" 1 "$P_KSMOVED" "$REPO_W1"
 with "$CFG_W1" 0
 grow "B-json: a .json argument is refused before any show (the gate grades only a saved plan)" ci_key_rotation_gate RED "json-argument: pass the saved plan" 0 "$J_NOOP" "$REPO_W1"
@@ -1701,15 +1706,15 @@ fi
 cases=$((cases + 1))
 if [[ "${JUMP_GATE_CI_KEY_ADDR:-}" == tls_private_key.ci_ssh \
       && "${JUMP_GATE_CI_SECRET_ADDR:-}" == doppler_secret.deploy_ssh_private_key \
-      && "${JUMP_GATE_CI_AUTHKEYS_ADDR:-}" == terraform_data.root_authorized_keys ]] \
-   && grep -qE '^resource "tls_private_key" "ci_ssh" \{$' "$ROOT/apps/web-platform/infra/ci-ssh-key.tf" \
-   && grep -qE '^resource "doppler_secret" "deploy_ssh_private_key" \{$' "$ROOT/apps/web-platform/infra/ci-ssh-key.tf" \
+      && "${JUMP_GATE_CI_AUTHKEYS_ADDR:-}" == terraform_data.root_authorized_keys \
+      && "${JUMP_GATE_CI_AUTHKEYS_WEB2_ADDR:-}" == terraform_data.root_authorized_keys_web2 ]] \
    && grep -qE '^resource "terraform_data" "root_authorized_keys" \{$' "$ROOT/apps/web-platform/infra/ci-ssh-key.tf" \
+   && grep -qE '^resource "terraform_data" "root_authorized_keys_web2" \{$' "$ROOT/apps/web-platform/infra/ci-ssh-key.tf" \
    && [[ -d "$ROOT/apps/web-platform/infra/modules" ]] \
-   && ! grep -rqE --include='*.tf' '^[[:space:]]*resource[[:space:]]+("tls_private_key"[[:space:]]+"ci_ssh"|"doppler_secret"[[:space:]]+"deploy_ssh_private_key"|"terraform_data"[[:space:]]+"root_authorized_keys")[[:space:]]*\{' "$ROOT/apps/web-platform/infra/modules"; then
-  pass "A3: the three C2 key-set addresses equal ci-ssh-key.tf's declarations and no module under apps/web-platform/infra/modules/ declares any of the three C2 key-set resources"
+   && ! grep -rqE --include='*.tf' '^[[:space:]]*resource[[:space:]]+("tls_private_key"[[:space:]]+"ci_ssh"|"doppler_secret"[[:space:]]+"deploy_ssh_private_key"|"terraform_data"[[:space:]]+"root_authorized_keys"|"terraform_data"[[:space:]]+"root_authorized_keys_web2")[[:space:]]*\{' "$ROOT/apps/web-platform/infra/modules"; then
+  pass "A3: the C2 key-set addresses equal ci-ssh-key.tf's declarations (root_authorized_keys + root_authorized_keys_web2 + legacy defense-in-depth) and zero module copies exist under apps/web-platform/infra/modules/"
 else
-  fail "A3: JUMP_GATE_CI_{KEY,SECRET,AUTHKEYS}_ADDR must match ci-ssh-key.tf declarations and zero module copies of the three C2 key-set resources may exist under apps/web-platform/infra/modules/"
+  fail "A3: JUMP_GATE_CI_{KEY,SECRET,AUTHKEYS,AUTHKEYS_WEB2}_ADDR must match ci-ssh-key.tf declarations and zero module copies of the C2 key-set resources may exist under apps/web-platform/infra/modules/"
 fi
 cases=$((cases + 1))
 if grep -qE '^resource "tls_private_key" "bastion_host_ssh" \{$' "$ROOT/apps/web-platform/infra/bastion.tf" \
@@ -1725,45 +1730,36 @@ else
   fail "A5: a variable \"jump_holder\" reopens the TF_VAR_ override channel (CTO 2026-12-08, D2)"
 fi
 
-echo "Runbook: ci-ssh-key.tf's rotation recipe gates and binds the saved plan it applies, and the gate half runs"
+echo "Runbook: ci-ssh-key.tf points to ci-ssh-key-rotation.md (#10582 G1b PR-C) and C2 gates root_authorized_keys_web2"
 TFC="$ROOT/apps/web-platform/infra/ci-ssh-key.tf"
-# The five recipe lines, each pinned whole (grep -xF, fix round 4): a `|| true` or any other edit of a line reds RB1.
-RB_L1='#   bash "$R" tfapply plan -replace=tls_private_key.ci_ssh -target=tls_private_key.ci_ssh -target=doppler_secret.deploy_ssh_private_key -target=terraform_data.root_authorized_keys -out="$d/tfplan" && \'
-RB_L2='#   bash "$R" tfapply show -json "$d/tfplan" > "$d/plan.json" && \'
-RB_L3='#   jq -e '"'"'[.resource_changes[] | select(.change.actions != ["no-op"]) | .address] - ["tls_private_key.ci_ssh", "doppler_secret.deploy_ssh_private_key", "terraform_data.root_authorized_keys"] == []'"'"' "$d/plan.json" && \'
-RB_L4='#   TUNNEL_ID="$(bash "$R" tfapply output -raw cf_tunnel_id)" TUNNEL_ACCOUNT_ID="$(bash "$R" tfapply output -raw cf_tunnel_account_id)" JUMP_GATE_CHDIR=apps/web-platform/infra bash -c '"'"'source tests/scripts/lib/jump-holder-gate.sh && ci_key_rotation_gate "$1" && ci_key_rotation_bound "$1"'"'"' _ "$d/tfplan" && \'
-RB_L5='#   bash "$R" tfapply apply "$d/tfplan"'
-# rb_line <exact line>: the line number of the ONE line of ci-ssh-key.tf equal to it, or empty (absent or repeated).
-rb_line() { local n; n="$(grep -nxF -- "$1" "$TFC" | cut -d: -f1)"; [[ "$n" =~ ^[0-9]+$ ]] && echo "$n"; }
+ROT_RBK="$ROOT/knowledge-base/engineering/operations/runbooks/ci-ssh-key-rotation.md"
 cases=$((cases + 1))
-l1="$(rb_line "$RB_L1")"; l2="$(rb_line "$RB_L2")"; l3="$(rb_line "$RB_L3")"; l4="$(rb_line "$RB_L4")"; l5="$(rb_line "$RB_L5")"
-# One && chain (verification pass 2026-12-09, #4): five consecutive lines, the first four ending `&& \` (inside the pin).
-if [[ -n "$l1" && -n "$l2" && -n "$l3" && -n "$l4" && -n "$l5" ]] && (( l2 == l1 + 1 && l3 == l2 + 1 && l4 == l3 + 1 && l5 == l4 + 1 )) \
+if grep -qF 'knowledge-base/engineering/operations/runbooks/ci-ssh-key-rotation.md' "$TFC" \
+   && [[ -f "$ROT_RBK" ]] \
+   && grep -qF 'ci_key_rotation_gate' "$ROT_RBK" \
+   && grep -qF 'local.jump_holder' "$ROT_RBK" \
    && ! grep -qE '[[:space:]]apply[^"]*-replace=tls_private_key\.ci_ssh' "$TFC" \
-   && ! grep -qE '> plan\.json|show -json tfplan' "$TFC" \
-   && ! grep -qE '^#[[:space:]]+terraform -chdir' "$TFC"; then
-  pass "RB1: ci-ssh-key.tf's rotation recipe is exactly the five pinned lines, consecutive and once each: a -target-scoped tfapply plan, show -json, the scope check, the gate and bound on the saved plan, and an apply of that file"
+   && ! grep -qE 'plan -replace=tls_private_key\.ci_ssh' "$TFC"; then
+  pass "RB1: ci-ssh-key.tf points to extant runbooks/ci-ssh-key-rotation.md (with C2 drain precondition) and carries no retired -replace=tls_private_key.ci_ssh command"
 else
-  fail "RB1: ci-ssh-key.tf's rotation recipe must be exactly the pinned tfapply plan -> show -json -> scope jq -> ci_key_rotation_gate + ci_key_rotation_bound -> tfapply apply lines, consecutive (lines: $l1 $l2 $l3 $l4 $l5)"
+  fail "RB1: ci-ssh-key.tf must point to extant runbooks/ci-ssh-key-rotation.md (with C2 drain precondition) and carry no retired -replace=tls_private_key.ci_ssh command"
 fi
 cases=$((cases + 1))
 RBK="$ROOT/knowledge-base/engineering/operations/runbooks/bastion-host.md"
-if ! grep -qE 'plan -replace=tls_private_key\.ci_ssh|tfapply apply' "$RBK" && grep -qF "\`ci-ssh-key.tf\`'s \"Rotation\" comment" "$RBK"; then
-  pass "RB2: the runbook holds no second copy of the rotation recipe and points at ci-ssh-key.tf's Rotation comment"
+if ! grep -qE 'plan -replace=tls_private_key\.ci_ssh|tfapply apply' "$RBK" && grep -qF "ci-ssh-key-rotation.md" "$RBK"; then
+  pass "RB2: runbooks/bastion-host.md holds no legacy -replace recipe and points at ci-ssh-key-rotation.md"
 else
-  fail "RB2: runbooks/bastion-host.md must point at ci-ssh-key.tf's Rotation comment and hold no copy of the recipe"
+  fail "RB2: runbooks/bastion-host.md must point at ci-ssh-key-rotation.md and hold no legacy -replace recipe"
 fi
 cases=$((cases + 1))
-# The gate half of the committed line 4, run as written from the repo root (its credential reads are left out).
-GATE_HALF="${RB_L4#*cf_tunnel_account_id)\" }"; GATE_HALF="${GATE_HALF% && \\}"
 d="$WORK/rb"; mkdir -p "$d"; cp "$P_NOOP" "$d/tfplan"
 : > "$READS"; : > "$EXT_LOG"
-out="$(cd "$ROOT" && d="$d" bash -c "$GATE_HALF" 2>&1)"; rc=$?
-if [[ "$rc" -eq 0 && "$GATE_HALF" == JUMP_GATE_CHDIR=* && "$out" == *"ci_key_rotation_gate: PASS"*"no live read"*"ci_key_rotation_bound: PASS"* ]] \
+out="$(cd "$ROOT" && JUMP_GATE_CHDIR=apps/web-platform/infra bash -c 'source tests/scripts/lib/jump-holder-gate.sh && ci_key_rotation_gate "$1" && ci_key_rotation_bound "$1"' _ "$d/tfplan" 2>&1)"; rc=$?
+if [[ "$rc" -eq 0 && "$out" == *"ci_key_rotation_gate: PASS"*"no live read"*"ci_key_rotation_bound: PASS"* ]] \
    && grep -qxF "terraform -chdir=apps/web-platform/infra show -json $d/tfplan" "$EXT_LOG"; then
-  pass "RB3: the recipe's gate-and-bound half runs from the repo root, shows the saved plan through -chdir and passes an untouched plan without a read"
+  pass "RB3: ci_key_rotation_gate + ci_key_rotation_bound runs from the repo root, shows the saved plan through -chdir and passes an untouched plan without a read"
 else
-  fail "RB3: the recipe's gate-and-bound half must run from the repo root (rc=$rc)" "$out $(cat "$EXT_LOG")"
+  fail "RB3: ci_key_rotation_gate + ci_key_rotation_bound must run from the repo root (rc=$rc)" "$out $(cat "$EXT_LOG")"
 fi
 
 # ── Lib mutants: one exact edit in a scratch copy of the gate must turn the named row RED ────────────────────────
@@ -1824,6 +1820,8 @@ lmrow "LM8 the holder-address comparison dropped (any non-bastion service read a
   vrow "V-other under LM8" "$REPO_W1" "$CFG_OTHER" 0 live-unexpected 1
 lmrow "LM9 an absent resource_changes refused again" 'else has("planned_values") end)' 'else false end)' \
   grow "C-norc under LM9" ci_key_rotation_gate PASS "" 0 "$P_NORC" "$REPO_W1"
+lmrow "LM13 (#10582 G1b PR-C) root_authorized_keys_web2 dropped from keysel" 'on($k) or on($a) or on($a2)' 'on($k) or on($a)' \
+  grow "K-authkeys-web2 under LM13" ci_key_rotation_gate RED "changes terraform_data.root_authorized_keys_web2 (" 1 "$P_KAREPL_W2" "$REPO_W1"
 
 # ── The sweeps (python3 -I) over every .github/workflows/*.yml ───────────────────────────────────────────────────
 # swrow <label> <dr1|c2> <workflows-dir> <0|1 want rc> <substring of the output, or ""> [forbidden substring]
@@ -2045,13 +2043,13 @@ swrow "R4-unlisted: an apply of a directory that is no listed root (a module dir
 #                               "overlap: ..." (a root in both lists). Equality, never a subset.
 #   decl  <sweep.py> <tree>  -> "ok N", or "decl: ..." when the directories whose *.tf or *.tf.json declare
 #                               tls_private_key.ci_ssh or doppler_secret.deploy_ssh_private_key are not exactly
-#                               KEY_ROOTS | {ROOT_DIR}, or "floor: ..." when fewer than KEY_FLOOR declare (own dispatch:
-#                               an empty scan is not a clean scan). KEY_FLOOR is 2 (the main root and ci-ssh-key-root);
-#                               M4 lowers it to 1 when the main root's copy goes.
+#                               KEY_ROOTS, or "floor: ..." when fewer than KEY_FLOOR declare (own dispatch:
+#                               an empty scan is not a clean scan). KEY_FLOOR is 1 (ci-ssh-key-root only;
+#                               #10582 G1b PR-C evicted the main root's copy via removed {} + destroy).
 KEYROOTS="$WORK/keyroots.py"
 cat > "$KEYROOTS" <<'PY'
 import json, os, re, subprocess, sys
-KEY_FLOOR = 2
+KEY_FLOOR = 1
 mode, sweep, tree = sys.argv[1], sys.argv[2], sys.argv[3]
 SKIP = (".git", "node_modules", ".terraform", ".worktrees")
 def lst(m):
@@ -2095,7 +2093,7 @@ for d, f in walk():
         try: doc = json.load(open(p))
         except ValueError: print("decl: unparseable %s" % os.path.relpath(p, tree)); sys.exit(0)
         if json_declares(doc): found.add(os.path.relpath(d, tree))
-want = key | {"apps/web-platform/infra"}
+want = key
 if len(found) < KEY_FLOOR: print("floor: %d declaring root(s), floor %d" % (len(found), KEY_FLOOR)); sys.exit(0)
 if found != want:
     print("decl: declaring=%s want=%s" % (",".join(sorted(found)), ",".join(sorted(want)))); sys.exit(0)
@@ -2108,7 +2106,7 @@ krow() { # <label> <mode> <sweep.py> <tree> <want-prefix> [keyroots.py]
   if [[ "$out" == "$5"* ]]; then pass "$1"; else fail "$1 (want '$5...')" "$out"; fi
 }
 krow "R4-roots-drift: the tree's terraform roots with a backend, minus this root, equal OTHER_ROOTS | KEY_ROOTS, and the two lists are disjoint" drift "$SWEEP" "$ROOT" "ok "
-krow "K1-keyroots-declared: the roots declaring tls_private_key.ci_ssh or doppler_secret.deploy_ssh_private_key (*.tf and *.tf.json) are exactly KEY_ROOTS plus this root (floor 2)" decl "$SWEEP" "$ROOT" "ok "
+krow "K1-keyroots-declared: the roots declaring tls_private_key.ci_ssh or doppler_secret.deploy_ssh_private_key (*.tf and *.tf.json) are exactly KEY_ROOTS (floor 1)" decl "$SWEEP" "$ROOT" "ok "
 cases=$((cases + 1))
 if grep -qE '^resource "tls_private_key" "ci_ssh" \{$' "$ROOT/apps/web-platform/infra/ci-ssh-key-root/key.tf" \
    && grep -qE '^resource "doppler_secret" "deploy_ssh_private_key" \{$' "$ROOT/apps/web-platform/infra/ci-ssh-key-root/key.tf" \
@@ -2143,15 +2141,15 @@ s = open(sys.argv[1]).read(); t = s.replace("    if roots != union:", "    if no
 if t == s: sys.exit(1)
 open(sys.argv[2], "w").write(t)
 PY
-krow "G2-2-harness: with the drift comparison weakened to issubset, KEY_ROOTS without ci-ssh-key-root still reds through the declaration row" decl "$SW_NOKEY" "$ROOT" "decl: declaring=apps/web-platform/infra,apps/web-platform/infra/ci-ssh-key-root" "$KR_SUBSET"
-# A synthesized tree (cq-test-fixtures-synthesized-only): the main root and ci-ssh-key-root declaring the key, each with
-# a backend, plus every OTHER_ROOTS directory with a backend so the drift row has a whole tree to compare.
+krow "G2-2-harness: with the drift comparison weakened to issubset, KEY_ROOTS without ci-ssh-key-root still reds through the declaration row" decl "$SW_NOKEY" "$ROOT" "decl: declaring=apps/web-platform/infra/ci-ssh-key-root" "$KR_SUBSET"
+# A synthesized tree (cq-test-fixtures-synthesized-only): ci-ssh-key-root declaring the key (the main root has
+# only its backend after #10582 G1b PR-C), plus every OTHER_ROOTS directory with a backend so the drift row has a whole tree to compare.
 KT="$WORK/ktree"
 mkdir -p "$KT/apps/web-platform/infra/ci-ssh-key-root"
-printf 'terraform {\n  backend "s3" {}\n}\nresource "tls_private_key" "ci_ssh" {\n  algorithm = "ED25519"\n}\n' > "$KT/apps/web-platform/infra/main.tf"
+printf 'terraform {\n  backend "s3" {}\n}\n' > "$KT/apps/web-platform/infra/main.tf"
 printf 'terraform {\n  backend "s3" {}\n}\nresource "doppler_secret" "deploy_ssh_private_key" {\n  name = "X"\n}\n' > "$KT/apps/web-platform/infra/ci-ssh-key-root/main.tf"
 while IFS= read -r r; do mkdir -p "$KT/$r"; printf 'terraform {\n  backend "s3" {}\n}\n' > "$KT/$r/main.tf"; done < <(python3 -I "$SWEEP" roots -)
-krow "G2-3-control (must-PASS): the synthesized tree with only the two key roots declaring passes" decl "$SWEEP" "$KT" "ok 2"
+krow "G2-3-control (must-PASS): the synthesized tree with only KEY_ROOTS declaring passes" decl "$SWEEP" "$KT" "ok 1"
 printf 'resource "tls_private_key" "ci_ssh" {\n  algorithm = "ED25519"\n}\n' > "$KT/apps/keyward/infra/extra.tf"
 krow "G2-3-tf: tls_private_key.ci_ssh declared in a second root listed in OTHER_ROOTS (extra.tf) reds the declaration row" decl "$SWEEP" "$KT" "decl: declaring=apps/keyward/infra,"
 rm -f "$KT/apps/keyward/infra/extra.tf"
@@ -2161,11 +2159,11 @@ rm -f "$KT/apps/keyward/infra/extra.tf.json"
 KR_EMPTY="$WORK/keyroots-empty.py"
 python3 -I - "$KEYROOTS" "$KR_EMPTY" <<'PY' || harness "keyroots empty edit did not land"
 import sys
-s = open(sys.argv[1]).read(); t = s.replace("want = key | {", "found = set()\nwant = key | {", 1)
+s = open(sys.argv[1]).read(); t = s.replace("want = key\n", "found = set()\nwant = key\n", 1)
 if t == s: sys.exit(1)
 open(sys.argv[2], "w").write(t)
 PY
-krow "G2-5: a declaration scan that returns the empty set reds on its floor (own dispatch)" decl "$SWEEP" "$ROOT" "floor: 0 declaring root(s), floor 2" "$KR_EMPTY"
+krow "G2-5: a declaration scan that returns the empty set reds on its floor (own dispatch)" decl "$SWEEP" "$ROOT" "floor: 0 declaring root(s), floor 1" "$KR_EMPTY"
 mkdir -p "$KT/apps/newthing/infra"; printf 'terraform {\n  backend "s3" {}\n}\n' > "$KT/apps/newthing/infra/main.tf"
 krow "G2-mustpass: an unrelated new root with a backend, added to OTHER_ROOTS, passes the drift row" drift \
   "$(sweepmut 's = s.replace("    \"infra/rundevoo-run\",\n])", "    \"infra/rundevoo-run\",\n    \"apps/newthing/infra\",\n])", 1)')" "$KT" "ok "
@@ -2337,7 +2335,7 @@ swrow "SW1 (DR-1): every workflow that replaces a bastion address calls bastion_
 cases=$((cases + 1))
 c2out="$(python3 -I "$SWEEP" c2 "$WFDIR" 2>&1)"; c2rc=$?
 c2sites="$(sed -nE 's/.* SITES=([0-9]+) .*/\1/p' <<<"$c2out")"
-MIN_SITES=24  # measured 2026-12-07 with --list-apply-sites (the R4 enumeration in ja-evidence-r4.md), and again in fix round 4 (ruling 4 added no site) and fix round 5 (the reversed ruling 4 added none: the 12 other applies in the tree resolve to listed roots); a sweep that stops finding sites fails here
+MIN_SITES=23  # 24 -> 23 at #10582 G1b PR-C (ci_ssh_token_replace retired). Earlier: measured 2026-12-07 with --list-apply-sites (the R4 enumeration in ja-evidence-r4.md), and again in fix round 4 (ruling 4 added no site) and fix round 5 (the reversed ruling 4 added none: the 12 other applies in the tree resolve to listed roots); a sweep that stops finding sites fails here
 if [[ "$c2rc" -eq 0 && "${c2sites:-0}" -ge "$MIN_SITES" ]]; then
   pass "SW2 (C2): every terraform apply of apps/web-platform/infra (${c2sites} sites, floor ${MIN_SITES}) is preceded in its job by a blocking ci_key_rotation_gate on the saved plan it applies and bound on the code line before it"
 else
@@ -2365,7 +2363,7 @@ h1_replay() { # <0|1 neuter>: every RED row re-run -> "passes fails"
     done
     printf '%s %s' "$passes" "$fails" )
 }
-MIN_RED=46  # the literal number of grow RED rows above (never derived; review 2026-12-08: 23 -> 19, six R10 rows gone with the function, C-norc now PASS, C-notplan/C-rcobj/C-remedy added; then +1 C-brepl for #21); fix round 1 of 2026-12-08: +4 (C-bnet, C-bfwa, C-rcnull, C-rcfalse), +1 C-barenull; fix round 2: +6 (C-bare now RED, C-state, C-kmoved, C-kforget, C-bmoved, C-bhk); fix round 4: +12 (K-secret, K-authkeys, B-json, B-dash, B-showfail, B-changed, B-cpswap, B-redir, B-unbound, B-refusal-clears, B-unrecorded, C-bvol); fix round 5: +3 (K-secret-repl, K-authkeys-moved, K-secret-moved) -> 46
+MIN_RED=48  # +2 (#10582 G1b PR-C: K-authkeys-web2, K-authkeys-web2-moved) -> 48. Earlier: the literal number of grow RED rows above (never derived; review 2026-12-08: 23 -> 19, six R10 rows gone with the function, C-norc now PASS, C-notplan/C-rcobj/C-remedy added; then +1 C-brepl for #21); fix round 1 of 2026-12-08: +4 (C-bnet, C-bfwa, C-rcnull, C-rcfalse), +1 C-barenull; fix round 2: +6 (C-bare now RED, C-state, C-kmoved, C-kforget, C-bmoved, C-bhk); fix round 4: +12 (K-secret, K-authkeys, B-json, B-dash, B-showfail, B-changed, B-cpswap, B-redir, B-unbound, B-refusal-clears, B-unrecorded, C-bvol); fix round 5: +3 (K-secret-repl, K-authkeys-moved, K-secret-moved) -> 46
 h1="$(h1_replay 1)"
 cases=$((cases + 1))
 if [[ "${#RED_ROWS[@]}" -eq "$MIN_RED" && "$h1" == "0 ${#RED_ROWS[@]}" ]]; then
@@ -2399,7 +2397,7 @@ if [[ "$(h1_replay 0)" == "0 ${#RED_ROWS[@]}" ]]; then
 fi
 
 echo
-MIN_CASES=377  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10; fix round 2026-12-08: +19 (C-bnet, C-bfwa, C-rcnull, C-rcfalse, LM11, LM12, and 13 C2 contract rows)); fix round 2 of 2026-12-08: 139 -> 158 (+8 gate rows: C-state, C-kmoved, C-kforget, C-bmoved, C-bhk, C-annot, V-cause-bcommitted, V-cause-reader; +11 sweep rows: C2-bang..C2-hdtimeout, DR-gateif, DR-always); then +1 RB2 (the runbook holds no second rotation recipe) -> 159; fix round 3: +5 (C2-ifbashc, C2-bracebashc, C2-timeeval, C2-execbashc, C2-planredir) -> 164; verification pass: +3 (C2-samelinecp, C2-stderrnull, C2-negdep) -> 167, +1 C2-backtick -> 168, +1 V-tmpdir -> 169, +1 V-errexit -> 170; fix round 4 (run-time binding, rulings 1-5): -5 retired with the JSON/write modelling (C2-cpswap, C2-jsonswap, C2-planredir, C2-samelinecp, C2-stderrnull; their run-time equivalents are B-cpswap, B-redir, B-changed), +68: 15 gate-library (K-secret, K-authkeys, K-noop, B-json, B-dash, B-showfail, B-changed, B-record, B-bound, B-cpswap, B-redir, B-unbound, B-refusal-clears, B-unrecorded, B-chdir), C-bvol, V-cause-sanitize, 9 binding sweep rows (C2-cp-runtime, C2-nobound, C2-boundgap, C2-boundother, C2-boundtrue, C2-boundstep, C2-boundchain, C2-boundcomment, C2-real-nobound), 8 ruling-1 (R1-eqfalse x5, R1-and, R1-wrapped, R1-or), 5 ruling-2 (R2 x3, R2-successand, R2-successand-status), 12 ruling-3 (R3-bracehd, R3-timehd, R3-echopipe, R3-qbash, R3-bsbash, R3-shellc, R3-echo-qbash, R3-echo-bsbash, R3-echo-shellc, R3-notify, R3-msg, R3-catassign), 11 ruling-4 (R4-subcd, R4-subcd-only, R4-parencd, R4-pushdpopd, R4-abschdir, R4-abschdir-root, R4-globchdir, R4-varchdir, R4-cdvar, R4-plaincd, R4-condcd), 2 ruling-5 (R5-python, R5-default), 3 DR-1 (DR-eqfalse, DR-dep, DR-notsuccess), G5-6c -> 233; then +9 from the mutation check (each row the only one telling a guard from its mutant): R1-andor, R3-echopipe-py, R3-bt-bash, R3-bt-qbash, R3-bt-bsbash, R3-bt-shellc, R4-pushd-only, R4-subcd-semi, R4-subcd-semi-stay -> 242; fix round 5 (rulings 6 and reversed 4, case-insensitive status functions, test-design gaps): +37 -> 279: 4 gate-library (K-secret-repl, K-secret-read, K-authkeys-moved, K-secret-moved; C-missing and C-unread now name their verdict, no count change), C2-boundexit0, 6 case-insensitive (R2-ci-always, R2-ci-failure, R2-ci-depalways, R2-ci-success, R2-ci-successand, DR-ci-always), 11 reversed ruling-4 (R4-cdpath, R4-cdpath-env, R4-ln-cd, R4-ln-chdir, R4-cpr, R4-cpa, R4-rsync, R4-cpfile, R4-listed, R4-unlisted, R4-roots-drift), 15 ruling-6 (R6-dq, R6-sq, R6-bs, R6-concat, R6-qword, R6-chdir, R6-tofu, R6-evalq, R6-subst, R6-heredoc, R6-dread, R6-computed, R6-ansic, R6-unsplit, R6-msg); J-a retro bundle (ja-te-04 part A): +1 H-resolve (the three PATH stubs resolve from $WORK/bin) -> 280; #13894 review (ruling E): +10, F8 plan-guard sweep rows C2-noguard..C2-guardcomment and C2-real-noguard -> 290; #13764 P3 sweep (R3 G1-G6 closed, CTO Ruling T3): +37 (R3-G1 x5, R3-G2 x4, R3-G3 x18, R3-G4 x3, R3-G5 x3, R3-G6 x4) -> 327; #13764 fix round 1 (GH-1, SEC-01/02, CQ-3/4/5/7, TD-1/7): +25 (R3-G1 x3, R3-G2 x2, R3-G3 x17, R3-G4 x1, R3-G5 x1, R3-G6 x1; R3-G2-even-bs made non-vacuous) -> 352; #13764 fix round 2 (SEC-F1-01/02, VER-2/3, CQ-F1-2): +14 (R3-G1 x2, R3-G3 x8, R3-G5 x2, R3-G6 x2) -> 366; #13786 (plan Guard 2, KEY_ROOTS): +11 (K1-keyroots-declared, K2-name-pin, G2-1, G2-2, G2-2-harness, G2-3-control, G2-3-tf, G2-3-json, G2-4, G2-5, G2-mustpass; R4-roots-drift rewritten in place) -> 377
+MIN_CASES=380  # #10582 G1b PR-C: +3 (K-authkeys-web2, K-authkeys-web2-moved, LM13) -> 380 (merged onto main=377). Earlier: the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10; fix round 2026-12-08: +19 (C-bnet, C-bfwa, C-rcnull, C-rcfalse, LM11, LM12, and 13 C2 contract rows)); fix round 2 of 2026-12-08: 139 -> 158 (+8 gate rows: C-state, C-kmoved, C-kforget, C-bmoved, C-bhk, C-annot, V-cause-bcommitted, V-cause-reader; +11 sweep rows: C2-bang..C2-hdtimeout, DR-gateif, DR-always); then +1 RB2 (the runbook holds no second rotation recipe) -> 159; fix round 3: +5 (C2-ifbashc, C2-bracebashc, C2-timeeval, C2-execbashc, C2-planredir) -> 164; verification pass: +3 (C2-samelinecp, C2-stderrnull, C2-negdep) -> 167, +1 C2-backtick -> 168, +1 V-tmpdir -> 169, +1 V-errexit -> 170; fix round 4 (run-time binding, rulings 1-5): -5 retired with the JSON/write modelling (C2-cpswap, C2-jsonswap, C2-planredir, C2-samelinecp, C2-stderrnull; their run-time equivalents are B-cpswap, B-redir, B-changed), +68: 15 gate-library (K-secret, K-authkeys, K-noop, B-json, B-dash, B-showfail, B-changed, B-record, B-bound, B-cpswap, B-redir, B-unbound, B-refusal-clears, B-unrecorded, B-chdir), C-bvol, V-cause-sanitize, 9 binding sweep rows (C2-cp-runtime, C2-nobound, C2-boundgap, C2-boundother, C2-boundtrue, C2-boundstep, C2-boundchain, C2-boundcomment, C2-real-nobound), 8 ruling-1 (R1-eqfalse x5, R1-and, R1-wrapped, R1-or), 5 ruling-2 (R2 x3, R2-successand, R2-successand-status), 12 ruling-3 (R3-bracehd, R3-timehd, R3-echopipe, R3-qbash, R3-bsbash, R3-shellc, R3-echo-qbash, R3-echo-bsbash, R3-echo-shellc, R3-notify, R3-msg, R3-catassign), 11 ruling-4 (R4-subcd, R4-subcd-only, R4-parencd, R4-pushdpopd, R4-abschdir, R4-abschdir-root, R4-globchdir, R4-varchdir, R4-cdvar, R4-plaincd, R4-condcd), 2 ruling-5 (R5-python, R5-default), 3 DR-1 (DR-eqfalse, DR-dep, DR-notsuccess), G5-6c -> 233; then +9 from the mutation check (each row the only one telling a guard from its mutant): R1-andor, R3-echopipe-py, R3-bt-bash, R3-bt-qbash, R3-bt-bsbash, R3-bt-shellc, R4-pushd-only, R4-subcd-semi, R4-subcd-semi-stay -> 242; fix round 5 (rulings 6 and reversed 4, case-insensitive status functions, test-design gaps): +37 -> 279: 4 gate-library (K-secret-repl, K-secret-read, K-authkeys-moved, K-secret-moved; C-missing and C-unread now name their verdict, no count change), C2-boundexit0, 6 case-insensitive (R2-ci-always, R2-ci-failure, R2-ci-depalways, R2-ci-success, R2-ci-successand, DR-ci-always), 11 reversed ruling-4 (R4-cdpath, R4-cdpath-env, R4-ln-cd, R4-ln-chdir, R4-cpr, R4-cpa, R4-rsync, R4-cpfile, R4-listed, R4-unlisted, R4-roots-drift), 15 ruling-6 (R6-dq, R6-sq, R6-bs, R6-concat, R6-qword, R6-chdir, R6-tofu, R6-evalq, R6-subst, R6-heredoc, R6-dread, R6-computed, R6-ansic, R6-unsplit, R6-msg); J-a retro bundle (ja-te-04 part A): +1 H-resolve (the three PATH stubs resolve from $WORK/bin) -> 280; #13894 review (ruling E): +10, F8 plan-guard sweep rows C2-noguard..C2-guardcomment and C2-real-noguard -> 290; #13764 P3 sweep (R3 G1-G6 closed, CTO Ruling T3): +37 (R3-G1 x5, R3-G2 x4, R3-G3 x18, R3-G4 x3, R3-G5 x3, R3-G6 x4) -> 327; #13764 fix round 1 (GH-1, SEC-01/02, CQ-3/4/5/7, TD-1/7): +25 (R3-G1 x3, R3-G2 x2, R3-G3 x17, R3-G4 x1, R3-G5 x1, R3-G6 x1; R3-G2-even-bs made non-vacuous) -> 352; #13764 fix round 2 (SEC-F1-01/02, VER-2/3, CQ-F1-2): +14 (R3-G1 x2, R3-G3 x8, R3-G5 x2, R3-G6 x2) -> 366; #13786 (plan Guard 2, KEY_ROOTS): +11 (K1-keyroots-declared, K2-name-pin, G2-1, G2-2, G2-2-harness, G2-3-control, G2-3-tf, G2-3-json, G2-4, G2-5, G2-mustpass; R4-roots-drift rewritten in place) -> 377
 if [[ "$cases" -ne "$MIN_CASES" ]]; then
   printf '%s: FAIL (%d assertions ran; want exactly %d)\n' "$NAME" "$cases" "$MIN_CASES" >&2
   exit 1

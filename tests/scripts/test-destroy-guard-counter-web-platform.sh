@@ -1295,11 +1295,15 @@ t_luks_passphrase_first_create_halts() {
 # is needed: the password create ALONE halts; the Doppler copy create ALONE stays legal (the documented recovery for a
 # lost Doppler copy, restoring the same state-held value); an UPDATE of either member still halts; and the pair as
 # no-op (the per-merge plan shape, Phase 0 evidence plan: no creates) reads 0.
-# #9294 PR-2: the web-platform apply's deploy-policy gate treats a plan WITHOUT the deploy Access policy entry as a changed policy
-# (the policy is always in the -target list, so a real plan always carries it as a no-op). A synthetic plan driven through the REAL
-# apply step must therefore carry it, or the step halts on the policy gate and never reaches the case under test.
-_with_deploy_policy() { # stdin plan JSON -> stdin plus the policy no-op entry
-  jq 'if any(.resource_changes[]?; .address == "cloudflare_zero_trust_access_policy.deploy_service_token") then . else .resource_changes += [{"address":"cloudflare_zero_trust_access_policy.deploy_service_token","mode":"managed","type":"cloudflare_zero_trust_access_policy","name":"deploy_service_token","change":{"actions":["no-op"],"before":{"include":[{"service_token":["00000000-0000-4000-8000-000000000001"]}]},"after":{"include":[{"service_token":["00000000-0000-4000-8000-000000000001"]}]}}}] end'
+# #9294 PR-2 / #10582 PR-C: the web-platform apply's deploy-policy gate treats a plan WITHOUT the deploy or ci_ssh Access
+# policy entry as a changed policy (both policies are always in the -target list, so a real plan always carries them as
+# no-ops). A synthetic plan driven through the REAL apply step must therefore carry both, or the step halts on the policy
+# gate and never reaches the case under test.
+_with_deploy_policy() { # stdin plan JSON -> stdin plus the deploy and ci_ssh policy no-op entries
+  jq '
+    (if any(.resource_changes[]?; .address == "cloudflare_zero_trust_access_policy.deploy_service_token") then . else .resource_changes += [{"address":"cloudflare_zero_trust_access_policy.deploy_service_token","mode":"managed","type":"cloudflare_zero_trust_access_policy","name":"deploy_service_token","change":{"actions":["no-op"],"before":{"include":[{"service_token":["00000000-0000-4000-8000-000000000001"]}]},"after":{"include":[{"service_token":["00000000-0000-4000-8000-000000000001"]}]}}}] end)
+    | (if any(.resource_changes[]?; .address == "cloudflare_zero_trust_access_policy.ci_ssh_service_token") then . else .resource_changes += [{"address":"cloudflare_zero_trust_access_policy.ci_ssh_service_token","mode":"managed","type":"cloudflare_zero_trust_access_policy","name":"ci_ssh_service_token","change":{"actions":["no-op"],"before":{"include":[{"service_token":["00000000-0000-4000-8000-000000000002"]}]},"after":{"include":[{"service_token":["00000000-0000-4000-8000-000000000002"]}]}}}] end)
+  '
 }
 _inngest_pair_plan() { # <password-actions-json|null> <key-actions-json|null> -> plan JSON on stdout (a `null` omits that entry)
   jq --argjson p "${1:-null}" --argjson k "${2:-null}" '

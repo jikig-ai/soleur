@@ -383,9 +383,7 @@ in every config. Do not rotate it through Cloudflare's `/rotate` endpoint: state
 Doppler. Do not adopt this token with `import {}`: an imported token reads its secret empty, so the apply would publish an empty
 value.
 
-**`ci_ssh` (Terraform-managed).** Rotation stays the `apply_target=ci-ssh-token-replace` dispatch of
-`apply-web-platform-infra.yml`. The pair reaches Doppler `soleur/prd_terraform` through
-the apply's CI-SSH sync step, which fails when this run creates the token but its outputs are empty.
+**`ci_ssh` (evicted from Terraform state, #10582).** Out-of-band `/rotate` into single-holder Tier-B Doppler `soleur-ssh-bridge/prd`; see [`ci_ssh` Service Token (`--target ci-ssh`, #10582)](#ci_ssh-service-token---target-ci-ssh-10582) below. The legacy `apply_target=ci-ssh-token-replace` workflow arm and `sync-ci-ssh-access-token.sh` are retired.
 
 ## Verification
 
@@ -696,6 +694,32 @@ Until Phase C lands the old value is still accepted (as `_NEXT`). The recipes ab
 ```
 
 Three limits to state with the result. (1) `deploy.soleur.ai` is pinned to web-1's private address (`tunnel.tf`), so the probe proves web-1 only; web-2's acceptance of the new key is evidenced by the Phase B release's peer verify, and its rejection of the old key rests on its generation-3 `deploy_pipeline_fix_web2` delivery line alone, **not independently probed**. (2) Cloudflare Access also answers 403 for a bad Access pair, so an old-key 403 counts only when the new-key control printed 200 both before and after it in the same run, and a random key's 403 shows the hook checks the signature at all. (3) 403 for a bad signature holds because every hook keeps the HMAC arm inside an `or` with `trigger-signature-soft-failures` (the comment on `local.hooks_json` in `server.tf`): webhook v2.8.2 turns a top-level mismatch into a 500, so a 500 means a render left the `or`.
+
+## `ci_ssh` Service Token (`--target ci-ssh`, #10582)
+
+`cloudflare_zero_trust_access_service_token.ci_ssh` was evicted from Tier-A-readable Terraform state in #10582 G1b PR-C (`removed { destroy = false }`; `ci_ssh_token_replace` and `sync-ci-ssh-access-token.sh` retired). Its committed UUID (`local.ci_ssh_service_token_ids` in `apps/web-platform/infra/tunnel.tf`, `CI_SSH_TOKEN_UUID` in `cf-access-deploy-token-mint.sh`) is `72661962-376e-4f77-8b9a-5205d6bab3f4`.
+
+- **Single holder:** `soleur-ssh-bridge/prd` (`CI_SSH_ACCESS_TOKEN_ID`, `CI_SSH_ACCESS_TOKEN_SECRET`). No copy exists in `soleur/prd_terraform` after O-SSH-2 (continuously verified by `scheduled-terraform-drift.yml::deploy-channel-absent-check` once PR-D widens `tests/scripts/trio-baseline.tsv`). Because `ci_ssh` has only one Doppler holder, the dual-holder `Partial writes` copy/restore/compare recipes above do not apply; if a `--apply` write fails after the Cloudflare POST, re-run `--target ci-ssh --rotate-secret --expires-at <RFC3339Z> --apply` once write access is fixed.
+- **Routine rotation (detached `setsid nohup`, same steps 1–5 as `deploy` above):**
+  1. Derive IPv4 + IPv6 `/64` egress via `api.cloudflare.com/cdn-cgi/trace`, mint a short-lived `Access: Service Tokens Edit` token, and stage it into `soleur-infra-privileged/prd` as `CF_API_TOKEN_ACCESS_ROTATE` via `read -rs` (no concurrent Tier-B dispatches).
+  2. Dry run (**agent-runnable, read-only**):
+
+     ```bash
+     bash apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret --expires-at <RFC3339Z>
+     ```
+
+  3. Apply (`Operator-authorizes:`, detached):
+
+     ```bash
+     d="$(mktemp -d)"
+     setsid nohup bash apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret --expires-at <RFC3339Z> --apply >"$d/apply.log" 2>&1 &
+     echo "log=$d/apply.log"
+     ```
+
+  4. Refresh expiry if `token_expires_at` is `unknown` or within 60 days: `POST /accounts/{account_id}/access/service_tokens/72661962-376e-4f77-8b9a-5205d6bab3f4/refresh`.
+  5. Revoke `CF_API_TOKEN_ACCESS_ROTATE` in Cloudflare and delete it from `soleur-infra-privileged/prd`.
+  6. Canary on `main`: dispatch `jump-dial-probe.yml` and `workspaces-luks-verify.yml` and confirm both pass green reading from `soleur-ssh-bridge/prd`.
+- **CI SSH ED25519 keypair rotation:** see [ci-ssh-key-rotation.md](ci-ssh-key-rotation.md).
 
 ## Related: CLA Evidence R2 token rotation
 
