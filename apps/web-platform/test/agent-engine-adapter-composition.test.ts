@@ -58,10 +58,16 @@ describe("reviewed adapter composition", () => {
     expect(composeReviewedEngineFactories({ opencodeVerdict: mintedVerdict(), opencodeAuth: {} as never }).opencode).toBeUndefined();
   });
 
-  it("#14225 refuses an opencode key in additionalFactories (OpenCode runtime constructs opencode itself)", () => {
-    expect(() => composeReviewedEngineFactories({
-      additionalFactories: { opencode: () => ({} as never) },
-    })).toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
+  // #14228 FIX-2: composition is engine-agnostic — an additionalFactories
+  // opencode key registers like any other; the smuggled-opencode refusal
+  // lives solely in the OpenCode runtime guard (pinned through the public
+  // factory in opencode-production-seams.test.ts).
+  it("#14228 composition registers an additionalFactories opencode key (runtime guard owns refusal)", () => {
+    const supplied = {} as never;
+    const factories = composeReviewedEngineFactories({
+      additionalFactories: { opencode: () => supplied },
+    });
+    expect(factories.opencode!()).toBe(supplied);
   });
 
   it("registers a future engine through an additive factory map", () => {

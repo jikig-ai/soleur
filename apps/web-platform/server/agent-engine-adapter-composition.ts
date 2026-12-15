@@ -3,9 +3,7 @@ import { createClaudeCodeAdapter, type ClaudeCodeAdapterTransport } from "./clau
 import { createCodexAuthBoundary, createCodexCodeAdapter, type CodexAuthProvider, type CodexCodeAdapterTransport } from "./codex-code-adapter";
 import { createOpencodeAuthBoundary, createOpencodeCodeAdapter, type OpencodeAuthProvider, type OpencodeCodeAdapterTransport } from "./opencode-code-adapter";
 import {
-  OPENCODE_ENGINE_ID,
   isOpencodeRouteVerdict,
-  opencodeError,
   type OpencodeRouteVerdict,
 } from "./opencode-route-config";
 import type { EngineAdapterFactory } from "./agent-engine-adapter-factory";
@@ -26,15 +24,11 @@ export function composeReviewedEngineFactories(options: {
   createCodex?: (transport: CodexCodeAdapterTransport, auth: ReturnType<typeof createCodexAuthBoundary>) => EngineAdapter;
   createOpencode?: (transport: OpencodeCodeAdapterTransport, auth: ReturnType<typeof createOpencodeAuthBoundary>) => EngineAdapter;
 }): Partial<Record<string, EngineAdapterFactory>> {
-  // #14225 chokepoint: the OpenCode runtime constructs `opencode` itself
-  // (verdict-gated below); an additionalFactories opencode key is refused
-  // for every caller, codex-web-runtime included.
-  if (options.additionalFactories && OPENCODE_ENGINE_ID in options.additionalFactories) {
-    throw opencodeError(
-      "composition forbids a caller-supplied opencode factory",
-      "opencode_test_seam_forbidden",
-    );
-  }
+  // #14228 FIX-2: composition is engine-agnostic — the smuggled-opencode
+  // refusal lives solely in the OpenCode runtime guard
+  // (`assertNoSmuggledOpencodeFactory`), which asserts before composing on
+  // every OpenCode path. PATH-12 composition ownership stays tracked in
+  // #14225; no OpenCode policy throws from this shared module.
   const factories: Partial<Record<string, EngineAdapterFactory>> = { ...options.additionalFactories };
   if (options.claudeTransport) {
     const create = options.createClaude ?? createClaudeCodeAdapter;
