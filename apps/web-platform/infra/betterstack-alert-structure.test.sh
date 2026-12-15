@@ -11,7 +11,7 @@
 #
 # WHAT IT ASSERTS, over every `resource "logtail_exploration"` and `resource "logtail_exploration_alert"`
 # in EVERY *.tf of the infra root (presence rows 1-24 below, each one verdict over the whole set):
-#   1-4   census: at least 23 alerts and 23 explorations (CENSUS_FLOOR_*; the #12180 canary pair was retired by PR 12268 (Ref #12189) and the #12726 one left the config with PR 13218; #10538 added inngest_registry_empty; #12585 added sandbox_network_degraded), every enumerated header yields a block (a header
+#   1-4   census: at least 25 alerts and 25 explorations (CENSUS_FLOOR_*; the #12180 canary pair was retired by PR 12268 (Ref #12189) and the #12726 one left the config with PR 13218; #10538 added inngest_registry_empty; #12585 added sandbox_network_degraded; #13782 added webhook_tls_probe_silent and #14073 webhook_tls_peer_absent), every enumerated header yields a block (a header
 #         `block_of` cannot extract would otherwise be invisible to every row after it; an UNQUOTED label
 #         is enumerated and then reds here, never skipped) AND no other code line of any root *.tf names a
 #         logtail_exploration except an enumerated header or a `logtail_exploration*.<n>.id` reference (a header
@@ -95,12 +95,12 @@ done
 # ── pins (same file, same diff as what they protect: tripwires, see the header) ────────────────────
 REQUIRED_ATTRS="alert_type call check_period confirmation_period critical_alert email exploration_id incident_cause metadata name on_missing_data operator paused push query_period recovery_period sms value"
 OPTIONAL_ATTRS=""
-# 23 = the 18 permanent alerts, the three session-relay probe alerts (#12167), inngest_registry_empty (#10538) and
-# sandbox_network_degraded (#12585). Two throwaway canary pairs raised these floors by one while they lived:
+# 25 = the 18 permanent alerts, the three session-relay probe alerts (#12167), inngest_registry_empty (#10538),
+# sandbox_network_degraded (#12585), webhook_tls_probe_silent (#13782) and webhook_tls_peer_absent (#14073). Two throwaway canary pairs raised these floors by one while they lived:
 # egress_gw_probe_silent_canary (#12180, deleted by PR 12268, Ref #12189) and inngest_cutover_flip_silent_canary (#12726, deleted by
 # PR 13218). The floors are -ge, so the exact pins elsewhere carry growth.
-CENSUS_FLOOR_ALERTS=23
-CENSUS_FLOOR_EXPLORATIONS=23
+CENSUS_FLOOR_ALERTS=25
+CENSUS_FLOOR_EXPLORATIONS=25
 GUARD_CENSUS_FLOOR=19
 PROVIDER_LOCK_VERSION="11.2.0"
 PROVIDER_SOURCE="BetterStackHQ/logtail"

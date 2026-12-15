@@ -56,6 +56,13 @@ deletes them; from that merge the loader never exports them. From the same merge
 is withheld too: only jobs that opt in get the real value. See §DOPPLER_TOKEN_TF: withheld by default (#13626). The reasoning and the exact reach are in
 ADR-241's 2026-12-08 amendment.
 
+**Dated note, 2026-12-14 (#13199 P4), effective at the merge of PR #14137, which follows the pre-merge
+per-object proof; the move is complete only once the receipt on #13199 is posted.** Tier-B `TF_STATE_AWS_*` (`soleur-infra-privileged/prd`) and Tier-A `AWS_*`
+(`soleur/prd_terraform`) become Soleur-account tokens scoped to `soleur-terraform-state` only (Object Read
+& Write and Object Read respectively); the legacy-account tokens they replace are revoked at T0. The
+legacy-account endpoint in §State migration is historical (its 2026-12-13 note). Record: ADR-241's 2026-12-14
+amendment; procedure: [r2-soleur-account-move-13199.md](r2-soleur-account-move-13199.md).
+
 **Residual R1, stated up front because it bounds every claim below.** The `soleur-ai` App's
 *runtime* private key stays in Doppler `prd`, readable by `DOPPLER_TOKEN_PRD` and by every `prd_*`
 branch-config repository secret, and that App holds `administration:write` on `jikig-ai/soleur` — so
@@ -118,6 +125,7 @@ The row's "(none)" predates the job's `environment: infra-privileged` binding.
 | `apply-deploy-pipeline-fix.yml::apply` | push, workflow_dispatch | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **write** | **B** |
 | `apply-github-infra.yml::apply` | push, workflow_dispatch | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*`, inline App-key mint (`GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY`) | **write** | **B** — apply plus an App key |
 | `apply-git-data-root-key.yml::apply` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN`, tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** | **B** — apply of the root-key root |
+| `apply-ci-ssh-key-root.yml::apply` (#13786) | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN_TF` tf-var (loader `doppler-token-tf: true`), R2 state `GIT_DATA_ROOT_STATE_*` only, `DOPPLER_TOKEN` for four named `prd_terraform` reads: three Terraform inputs (`CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_ZONE_ID`) plus `CF_TUNNEL_ID` for the C2 gate, whose library also reads `CF_API_TOKEN` itself | **write** | **B** — apply of the ci-ssh key root |
 | `git-data-rung2-rehearsal.yml::rehearse` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** | **B** — applies the rehearsal root |
 | `git-data-rung2-rehearsal.yml::teardown` | workflow_dispatch (`needs: rehearse`, `if: always()`) | **`infra-privileged`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** — `terraform destroy` of the rehearsal root | **B** — destroys against the privileged state bucket; no reviewer, so teardown never waits on a second approval |
 | `apply-sentry-infra.yml::plan_pr` | **pull_request** | (none) | `DOPPLER_TOKEN` → `prd_terraform`, R2 state `AWS_*` | **read** — plan only | **A work on Tier-B credentials.** PR-reachable, so it must not hold a Tier-B secret: it takes the same split as `infra-validation::plan` — `-refresh=false`, placeholders, `github.token` |
@@ -146,6 +154,67 @@ Diagnose (agent, read-only): `gh api --paginate /orgs/jikig-ai/installations --j
 operator authorizes the change in the App or installation settings
 (`hr-menu-option-ack-not-prod-write-auth`). Verify (agent): dispatch `apply-github-infra.yml` from
 `main` and find `app=soleur-infra` in the `app-token` notice.
+
+*Dated note, 2026-12-13 (#13786), on `apply-ci-ssh-key-root.yml::apply`:* the `GIT_DATA_ROOT_STATE_*` pair now
+guards **two** roots, `git-data-root-key` and `ci-ssh-key-root`, both in `soleur-terraform-state-privileged`. Rotating
+the pair touches both: dispatch both workflows from `main` after the new pair is set, before the old one is deleted.
+The extract step reads only that pair, never the loader's `AWS_*` alias and never `prd_terraform` (census row G1i-ck).
+
+**Recovery after a partial apply (`apply-ci-ssh-key-root.yml`).** R2 has no lock, and the apply takes seconds, so a
+cancel, a timeout or a lost runner can leave objects that exist live but are not in state. Which recovery applies depends
+on one question first.
+
+**Step 0: has any run ever succeeded?** `gh run list -w apply-ci-ssh-key-root.yml --status success --limit 1 --json
+databaseId` (a green run is the only kind that prints `SOLEUR_CI_SSH_KEY_ROOT_APPLY`).
+
+- **A run has succeeded.** The custody is live: the project's key and token are what the callers read from M3 on. An
+  `already exists` error now means the STATE was lost or overwritten, not that an orphan was left. **Stop. Delete
+  nothing.** Escalate to the owner; recovery is a reviewed PR (an `import` arm or a `removed {}` block), never a delete.
+- **No run has succeeded (first-apply recovery).** Nothing was published or read yet. Recovery is one reset, not a
+  per-object repair, because a single cancel can orphan several objects at once (project, environment, secrets,
+  token and the precedence-2 policy that admits it), and picking "the orphan token" by policy membership can point at
+  the wrong one. Under ONE owner's typed go naming each command:
+  1. Delete the Doppler project `soleur-ci-ssh` (this removes its environment and secrets):
+     `doppler projects delete soleur-ci-ssh --yes`.
+  2. Delete the policy named `Allow GitHub Actions CI SSH (ci-ssh-key-root)` on the ssh application
+     (`51557936-6eca-4062-94e3-2ba0f8aec58f`) first, so no policy still references a token being deleted. List
+     with `GET /zones/$CF_ZONE_ID/access/apps/<app id>/policies`, filtered by name and precedence; the main root's
+     precedence-1 policy is never touched.
+  3. Delete every Access service token named `github-actions-ci-ssh-key-root`. List them (read-only) with
+     `GET /accounts/$CF_ACCOUNT_ID/access/service_tokens`, filtered by `jq` on `.name` to `id`, `client_id` and
+     `created_at`; `CF_API_TOKEN`, `CF_ACCOUNT_ID` and `CF_ZONE_ID` come from `prd_terraform`.
+  4. Re-dispatch. Refresh drops every in-state object whose live copy is gone, the plan becomes creates (the
+     `tls_private_key` stays a no-op), and the allowlist admits it. No import is needed, and imports stay refused.
+
+  *`unverified`:* that the doppler and cloudflare providers drop a resource from state on a 404 during refresh. Check
+  it on the first recovery; if a resource is not dropped, stop and escalate as above.
+
+Other failure shapes:
+
+- **Precedence clash.** Terraform plans a create without asking Cloudflare, so a live policy already holding
+  precedence 2 on the ssh application fails the FIRST APPLY's policy create, after the key, project, environment,
+  secrets and token exist. Fix the precedence in a PR, then re-dispatch (the allowlist admits the remaining create).
+  Before the first dispatch, the read-only policies listing above shows whether precedence 2 is free.
+- **Doppler plan limit.** The workplace plan caps projects. On 2026-12-08 the cap was 10 and all 10 were used (R2-O0
+  below freed one; `soleur-r2-account-tokens` took it). A names-only read on 2026-12-13 counted 11, so that cap no
+  longer describes the workplace and the current one is `unverified`. A full plan fails the project create with a
+  plan-limit error while the key, token and policy are created. Before asking for the first dispatch's go, the agent
+  records the count and confirms `soleur-ci-ssh` is absent; if the create hits the limit, freeing a slot is an owner
+  step (R2-O0) with its own typed go, then the first-apply reset.
+- **Tainted resource.** A cancel during a create can save a resource as tainted, and every later plan then wants to
+  replace it: `prevent_destroy` stops the plan, or the allowlist refuses the replace. No workflow can `untaint`.
+  Before first success the reset above recovers it (subject to the same `unverified` refresh behaviour), except a
+  tainted `tls_private_key.ci_ssh`: it exists only in state, so no live delete drops it, and its taint is a reviewed
+  PR. After first success every taint is a reviewed PR.
+- **In-place drift.** An edit in the Doppler or Cloudflare UI makes the next plan carry an `update`, which the allowlist
+  refuses (`ci_ssh_key_root_non_additive`) until M3's remint path. Before M3, the recovery is to delete the drifted
+  object (and whatever the plan shows updating because of it) under a typed go, so refresh drops it and the plan
+  recreates it. After M3 it is the remint arm.
+
+**Reading the run log.** The step script is echoed into the log, so a bare grep for `verdict=` or for a marker prefix
+also matches the source text. Read refusals from the check-run annotations or anchor on `##[error]`; extract the M2
+public key only with the anchored recipe in the plan's M2 handoff (job-logs API, CR and BOM stripped, one
+`^<timestamp>Z SOLEUR_CI_SSH_KEY_ROOT_PUBKEY=ssh-ed25519 …$` line, cross-checked against the `fingerprint=` field).
 
 ### Group 3 — drift, validation and Hetzner-read jobs
 
@@ -431,6 +500,12 @@ plan and here together, not in one copy.
 
 ## State migration
 
+*Dated note, 2026-12-14 (#13199 P4):* this whole section is historical, a one-shot #8209 procedure (O8 and
+O12; see the 2026-12-13 note at its end). Its snippets set `ACCOUNT` to the legacy account and read
+`SRC=soleur-terraform-state` there. From the merge of PR #14137 the shared state bucket is read and written on
+the Soleur account and the legacy copy is stale until its T+30 deletion, so do not re-run these snippets; the
+current procedure is [r2-soleur-account-move-13199.md](r2-soleur-account-move-13199.md).
+
 The one state object `web-platform/git-data-root-key/terraform.tfstate` moves from
 `soleur-terraform-state` to `soleur-terraform-state-privileged`. This section is what O8 and O12
 refer to.
@@ -555,6 +630,8 @@ by re-running the copy command and reading `403`.
 R2 does not implement the S3 object-versioning API (measured under #7836 and recorded at Art. 30
 PA-12 §(f)), so this delete has no vendor-side undo. The destination copy is the only copy from
 that moment, which is why the equality proof is a gate and not a formality.
+
+*Dated note, 2026-12-13 (#13199 P3):* O8 and O12 are historical. The object now moves again: its endpoint moves from the legacy Cloudflare account to the Soleur account with PR #14068, same bucket name. The procedure for that move is [r2-soleur-account-move-13199.md](r2-soleur-account-move-13199.md), not this section.
 
 ## Rotation
 
@@ -1559,6 +1636,8 @@ before O5b, `TF_STATE_AWS_*` from Tier B after it, and `GIT_DATA_ROOT_STATE_AWS_
 privileged bucket. The PR plan job never initializes this nested root (detect-changes collapses it
 into its parent, ADR-220 D2.2), so no PR-side backend config exists or is needed.
 
+*Dated note, 2026-12-13 (#14068):* the `-backend-config=bucket=…` line above is unchanged (the endpoint move is noted under §State migration). A working directory initialised before #14068 still records the legacy endpoint: re-run init with `-reconfigure`, never `-migrate-state`, which would write the state object through a second, unproven path.
+
 ## R2 account-token project owner steps (#13623)
 
 The isolated `soleur-r2-account-tokens` project (`apps/web-platform/infra/r2-account-tokens-project.tf`, ADR-241
@@ -1743,7 +1822,9 @@ and plan a **destroy**: the `soleur-infra-privileged` project (with every secret
 `infra-privileged` environment (with the Tier-B secret O3 put in it), and the
 `soleur-terraform-state-privileged` bucket (which after O8 holds the **only** copy of the git-data
 root-key state). `prevent_destroy` cannot save any of them, because a revert deletes the pin in the
-same diff as the resource.
+same diff as the resource. *Dated note, 2026-12-13 (#14068):* after the #13199 P3 cutover that bucket
+holds the stale legacy copy until its T+30 deletion; the live copy is in the Soleur-account bucket of the
+same name.
 
 **The rollback only goes forward.** It is a follow-up PR that does two things.
 

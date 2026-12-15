@@ -101,7 +101,7 @@ function SignupForm() {
         <div className="space-y-2 text-center">
           <h1 className="text-2xl font-semibold">Create your account</h1>
           <p className="text-sm text-soleur-text-secondary">
-            Get started with Soleur — your AI organization
+            Get started with Soleur — your AI Engineering Department
           </p>
         </div>
 

@@ -124,7 +124,7 @@
 # uid 1001 with no mount there, so the IMAGE must create the directory and give it to 1001 or every session fails EACCES at mkdir
 # (the flag-on rehearsal, 2026-10-24). A source-level probe on the checkout, like SANDBOX_DENY_ROOTS: the Dockerfile's last stage must
 # carry, in RUN instructions before its USER, `mkdir -p <dir>` and `chown [-R] 1001[:1001] <dir>`, where <dir> is the literal default
-# workspace-resolver.ts declares (WORKTREE_ROOT_DEFAULT). Whole-line comments are stripped, continuations joined, and an inline
+# server/worktree-root-default.ts declares (WORKTREE_ROOT_DEFAULT). Whole-line comments are stripped, continuations joined, and an inline
 # comment cut, so a name in a comment is not a hit. The chown must come AFTER the mkdir; a `false`/`exit` segment disables the rest of its
 # RUN; an rm/rmdir/mv naming the directory undoes both (conservative: it reads absent, never present, on anything it cannot prove).
 #   WORKTREE_ROOT_WRITABLE present  -> both found, in the final stage, before USER
@@ -239,12 +239,13 @@ worktree_verdict() { # <absent|unknown>
 # WORKTREE_DOCKERFILE and WORKTREE_RESOLVER (a mutant copy lives outside the tree, so the defaults would read `unknown`).
 detect_worktree_root() {
   local df="${WORKTREE_DOCKERFILE:-$(dirname "$0")/../Dockerfile}"
-  local rs="${WORKTREE_RESOLVER:-$(dirname "$0")/../server/workspace-resolver.ts}"
+  # The default lives in its own leaf module since #13891 (one definition shared by the resolver and the marker root).
+  local rs="${WORKTREE_RESOLVER:-$(dirname "$0")/../server/worktree-root-default.ts}"
   local root
   if [ ! -r "$df" ] || [ ! -f "$df" ] || [ ! -r "$rs" ] || [ ! -f "$rs" ]; then
     echo unknown; return 0
   fi
-  root="$(sed -nE 's#^[[:space:]]*const WORKTREE_ROOT_DEFAULT = "(/[A-Za-z0-9/_.-]+)";.*#\1#p' "$rs" | head -n 1)"
+  root="$(sed -nE 's#^[[:space:]]*(export[[:space:]]+)?const WORKTREE_ROOT_DEFAULT = "(/[A-Za-z0-9/_.-]+)";.*#\2#p' "$rs" | head -n 1)"
   if [ -z "$root" ]; then
     echo unknown; return 0
   fi

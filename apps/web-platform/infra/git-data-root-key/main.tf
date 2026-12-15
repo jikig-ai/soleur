@@ -25,28 +25,43 @@ terraform {
     # readable from any branch workflow through the state object. ADR-220 D2's "never
     # enters the web-platform state" is true and was never the whole reach.
     #
-    # The object moves to `soleur-terraform-state-privileged`
-    # (cloudflare_r2_bucket.terraform_state_privileged in the parent root), whose
+    # (#8209, history) The object moved to `soleur-terraform-state-privileged`
+    # (then cloudflare_r2_bucket.terraform_state_privileged in the parent root, on the legacy
+    # account; see the #13199 P3 paragraph below for where it lives now), whose
     # bucket-scoped token is Tier-B only. The Tier-A keys are bucket-scoped (M7:
     # ListBuckets returns AccessDenied), so a bucket they are not scoped to is out of
     # reach rather than merely un-referenced.
     #
     # The loader (.github/actions/infra-credentials) passes the privileged bucket when
-    # it exported the GIT_DATA_ROOT_STATE_* key pair, and the legacy bucket otherwise —
-    # which is what keeps this merge-safe before the operator migrates the object. Once
-    # the repo variable GIT_DATA_ROOT_STATE_MIGRATED=1 is set (operator step O8), the
-    # loader REFUSES the legacy bucket, so a post-migration run cannot silently write
-    # back to the object the operator is about to delete.
+    # it exported the GIT_DATA_ROOT_STATE_* key pair, and the shared `soleur-terraform-state`
+    # bucket otherwise. That fallback was #8209's merge-safety arm and is valid only on the
+    # legacy endpoint: from the #14068 merge it pairs that bucket name with the Soleur host
+    # below. Since #13199 P4 the Soleur host DOES hold a bootstrapped `soleur-terraform-state`,
+    # so a fallback-arm init would now succeed, find no state key and plan a NEW root key: the
+    # latch below is the only guard on that arm. The prd pair flips at runbook step 11 and this endpoint
+    # at step 15, with the writer workflow disabled between them. Once
+    # GIT_DATA_ROOT_STATE_MIGRATED=1 is set (operator step O8), the loader refuses the shared
+    # bucket before init on either arm; see .github/actions/infra-credentials for what the
+    # latch compares.
     #
     # The PR plan job never initializes this nested root (detect-changes collapses it
-    # into its parent, ADR-220 D2.2/TS2b), so no PR-plan backend config is needed. A
-    # local operator init passes -backend-config=bucket=… ; the runbook gives the form.
+    # into its parent, ADR-220 D2.2/TS2b), so no PR-plan backend config is needed. Local
+    # operator init (including `-reconfigure` for a working directory initialised before
+    # #14068): knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md.
+    #
+    # (#13199 P3) THE ENDPOINT IS THE SOLEUR ACCOUNT. The bucket name is shared by both
+    # Cloudflare accounts, so the endpoint below, not the bucket, picks the account: since the
+    # merge of #14068 the object lives in cloudflare_r2_bucket.terraform_state_privileged_soleur.
+    # It is still read and written with the bucket-scoped GIT_DATA_ROOT_STATE_AWS_* pair, now a
+    # Soleur-account token; apply-git-data-root-key.yml prints the configured host as
+    # git_data_root_state_endpoint=. The cutover procedure is
+    # knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md.
     #
     # A DISTINCT KEY from the parent's web-platform/terraform.tfstate — the key never enters the
     # web-platform state that dozens of plan/apply jobs read (ADR-220 D2).
     key                         = "web-platform/git-data-root-key/terraform.tfstate"
     region                      = "auto"
-    endpoints                   = { s3 = "https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com" }
+    endpoints                   = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }
     skip_credentials_validation = true
     skip_requesting_account_id  = true
     skip_metadata_api_check     = true

@@ -11,12 +11,11 @@ import { createChildLogger } from "@/server/logger";
 
 const log = createChildLogger("waitlist-subscribe");
 
-// Same tag as the pricing-page waitlist form so shared-doc signups land in the
-// existing Buttondown bucket (Art. 30 PA6, single waitlist purpose).
-export const WAITLIST_TAG = "pricing-waitlist";
+// Shared-doc signups land in the active Segment B `beta-updates` Buttondown
+// bucket (Art. 30 PA-6; cut over from retired tag per #14089 / CLO Ruling R1).
+export const WAITLIST_TAG = "beta-updates";
 
 export type WaitlistTag =
-  | "pricing-waitlist"
   | "beta-updates"
   | "beta-applicant"
   | "regulated-waitlist";
@@ -131,7 +130,7 @@ function isAlreadySubscribed(body: string): boolean {
 /**
  * Subscribe an email to a Buttondown marketing/waitlist tag via Buttondown's
  * authenticated v1 REST API (`POST /v1/subscribers`, `Authorization: Token`).
- * Defaults to `WAITLIST_TAG` (`"pricing-waitlist"`); callers may override the
+ * Defaults to `WAITLIST_TAG` (`"beta-updates"`); callers may override the
  * tag via `options.tag` and force `ip_address` omission via `options.omitIp`
  * (ADR-345 `/api/apply`). Resolves on success (any 2xx) OR already-subscribed
  * (idempotent from the visitor's perspective). Throws on a missing API key, any
@@ -200,6 +199,6 @@ export async function subscribeToWaitlist(
 
   // Unexpected upstream status — throw so the route mirrors to Sentry and
   // returns 502. Status only (never the raw body, never the key) reaches logs.
-  log.warn({ status: res.status }, "Buttondown subscribe returned non-ok status");
+  log.warn({ status: res.status, tag }, "Buttondown subscribe returned non-ok status");
   throw new Error(`Buttondown subscribe failed: ${res.status}`);
 }

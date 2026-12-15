@@ -18,7 +18,7 @@ Three Sentry issue alerts cover the credential broker. This runbook has one sect
 | `egress-chain-dead` | a live credential chain stopped | Sentry (issue alert) + Better Stack (`SOLEUR_EGRESS_CHAIN_DEAD`) | `markChainDead`, `server/egress-chain.ts` |
 
 Each rule has an empty trigger group, so every matching event sends an email. The throttle is `frequency_minutes` per
-Sentry issue (52, 50 and 51). Every emitter sets a fingerprint, so each discriminator gets its own issue:
+Sentry issue (52, 53 and 51). Every emitter sets a fingerprint, so each discriminator gets its own issue:
 (reason, subreason), the approval row, or the chain stage. **Resolve an issue after triage. Never archive it:** an
 archived issue stops paging.
 

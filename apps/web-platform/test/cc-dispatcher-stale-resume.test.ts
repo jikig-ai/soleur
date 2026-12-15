@@ -614,6 +614,24 @@ describe("dispatchSoleurGo — onStaleResume recovery (#9538)", () => {
     expect(detach).toHaveBeenCalledTimes(1);
   });
 
+  it("handleCcCloseQuery detaches (not releases) the worktree lease on workspace-recloned (#13891 D7)", async () => {
+    const release = vi.fn().mockResolvedValue(undefined);
+    const detach = vi.fn();
+    __registerCcWorktreeLeaseForTests("u-reclone", "conv-reclone", {
+      leaseGeneration: 1,
+      release,
+      detach,
+    });
+
+    handleCcCloseQuery({ conversationId: "conv-reclone", userId: "u-reclone", reason: "workspace-recloned" });
+    await flushMicrotasks(20);
+
+    // The warm Query is closed so the SAME turn's runner.dispatch starts cold and re-acquires the lease: a deferred
+    // release would tombstone the row under the fresh handle, exactly as on the dead-resume re-dispatch.
+    expect(release).not.toHaveBeenCalled();
+    expect(detach).toHaveBeenCalledTimes(1);
+  });
+
   it("control: a non-stale close still releases the worktree lease", async () => {
     const release = vi.fn().mockResolvedValue(undefined);
     __registerCcWorktreeLeaseForTests("u-ctl", "conv-ctl", {

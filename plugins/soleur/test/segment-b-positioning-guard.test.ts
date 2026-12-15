@@ -21,8 +21,8 @@
 //     noun and no excuse word (MRR, salary, fractional, ...) sits in that amount's own
 //     clause. On OFFER_PAGES any non-zero amount is red; on /pricing/ only the
 //     `mrr_band` fieldset (the applicant's revenue chips) may carry money.
-//   - CaaS rule: on OFFER_PAGES + /pricing/ any mention of the term is red except the
-//     footer's "Company-as-a-Service (vision)" link; elsewhere only the offer phrasings.
+//   - CaaS rule: on OFFER_PAGES, /pricing/, and /legal/* any mention of the term is red
+//     except the footer's "Company-as-a-Service (vision)" link; elsewhere only the offer phrasings.
 //   - Vision pages (/vision/, /company-as-a-service/, /agents/, /skills/) are exempt
 //     from the CaaS and banned-claim rules ONLY while they carry a live
 //     `data-phase2-vision` banner (outside comments/templates, closed, no hidden
@@ -58,13 +58,30 @@
 // the scan at an arbitrary directory (mutation row 3 proves an empty build is red).
 //
 // Blind spots: text inside raster images; the GitHub release bodies on /changelog/ (the
-// build sets SOLEUR_DOCS_OFFLINE=1, so they are not in the scanned output); copy outside
-// the docs build (the web app, emails, social posts not in distribution-content); and a CSP
-// header added later at Cloudflare (this guard reads the built <meta> only).
+// build sets SOLEUR_DOCS_OFFLINE=1, so they are not in the scanned output); social posts
+// not in distribution-content (canonical docs/legal/*.md parity with the scanned Eleventy
+// mirrors is enforced separately by check-tc-document-sha.sh and
+// lint-legal-mirror-drift-baseline.sh); and a CSP header added later at Cloudflare (this
+// guard reads the built <meta> only). Off-site source surfaces (apps/web-platform/{app,components},
+// supabase/templates, plugin/marketplace manifests, and READMEs) are scanned by scanOffSiteSources.
 
 import { describe, test, expect, beforeAll } from "bun:test";
 import { resolve, join, relative } from "path";
-import { existsSync, lstatSync, readFileSync, readdirSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from "fs";
+import {
+  existsSync,
+  lstatSync,
+  fstatSync,
+  openSync,
+  closeSync,
+  constants as fsConstants,
+  readFileSync,
+  readdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  mkdirSync,
+  symlinkSync,
+} from "fs";
 import { tmpdir } from "os";
 import { attributeTexts, builtSite, ldBodies, REPO_ROOT, tagAttrs } from "./lib/built-site";
 import {
@@ -113,14 +130,6 @@ const VISION_PAGES = new Set([
   "skills/index.html",
 ]);
 const VISION_MARKER = "data-phase2-vision";
-/**
- * Legal documents are contractual records: their product description changes only through
- * the CLO-gated legal-doc process (docs/legal/** cross-document gate), not a marketing
- * rewrite. They stay in scope for the price, JSON-LD and CSP rules; only the CaaS and
- * banned-claim rules skip them. Follow-up to realign their product description and drop
- * this exemption: #14087.
- */
-const LEGAL_PREFIX = "legal/";
 
 /** Built files that carry no copy this guard can read (binary, styling, crawler plumbing). */
 const ASSET_EXT = new Set(["png", "gif", "jpg", "svg", "woff2", "css", "js"]);
@@ -179,7 +188,7 @@ export const PRICE_RULES: Rule[] = [
   // The retired public tiers, anywhere in scope, with the currency before or after.
   {
     id: "retired-tier-price",
-    re: /(?:[$€£\uFF04]\s?|\b(?:USD|EUR|GBP|CHF)\s?)(?:49|149|499)(?![\d,.]*\d)|(?<![\d,.])(?:49|149|499)\s*(?:€|£|USD|EUR|GBP|CHF|dollars|euros|pounds)(?![A-Za-z])/i,
+    re: /(?:[$€£\uFF04]\s?|\b(?:USD|EUR|GBP|CHF)\s?)(?:49|149|499)(?:\.00)?(?![\d,.]*\d)|(?<![\d,.])(?:49|149|499)(?:\.00)?\s*(?:€|£|USD|EUR|GBP|CHF|dollars|euros|pounds)(?![A-Za-z])/i,
   },
   { id: "founder-pricing", re: /\bfounder[\s-]+pric(?:e|es|ing)\b/i },
 ];
@@ -187,7 +196,7 @@ const RECURRING_PRICE = new RegExp(MONEY + RECURRING, "i");
 const ANY_MONEY = new RegExp(MONEY, "gi");
 /** Nouns that make a nearby amount Soleur's own price. Bare "SaaS" is deliberately absent (the reader's product). */
 const SOLEUR_OFFER_NOUN =
-  /\b(?:Soleur|hosted|plans?|tiers?|subscriptions?|Beta Testers?|our price|we charge|AI CTO|(?:AI\s+)?Engineering Department|design partners?|prices?|pricing|fees?|seats?|retainers?|onboarding|costs?|(?:Solo|Startup|Scale)\s+(?:tier|plan)s?)\b/i;
+  /\b(?:Soleur|Jikigai|hosted|plans?|tiers?|subscriptions?|Beta Testers?|our price|we charge|AI CTO|(?:AI\s+)?Engineering Department|design partners?|prices?|pricing|fees?|seats?|retainers?|onboarding|costs?|(?:Solo|Startup|Scale)\s+(?:tier|plan)s?)\b/i;
 /**
  * Excuse words: an amount in the same clause as one is the founder's number (MRR, salary),
  * a human alternative's cost (agency, fractional CTO), a spending cap, or a named vendor's
@@ -197,8 +206,8 @@ const NOT_OUR_PRICE =
   /\b(?:MRR|revenue|salary|total comp|hire|hiring cost|agency|agencies|freelancers?|contractors?|fractional|full-time|caps?|limits?|budgets?|Devin|Cognition|Cursor|Copilot|GitHub|Claude|Anthropic|OpenAI|Codex|ChatGPT|Gemini|Polsia|Lovable|Bolt|Replit|Windsurf|Notion|Upwork|Toptal)\b/i;
 /** Third-party plan names (Soleur's own tiers are Solo/Startup/Scale). Case-sensitive: "Pro", not "pro". */
 const THIRD_PARTY_TIER = /\b(?:Pro|Max|Plus|Ultra|Teams?|Enterprise|Business)\b/;
-/** A clause that names Soleur or "we/our/us" is about our price: no excuse word can excuse it. */
-const SELF_REFERENCE = /\bSoleur\b|\b(?:[Oo]ur|[Ww]e|us)\b/;
+/** A clause that names Soleur, Jikigai, or "we/our/us" is about our price: no excuse word can excuse it. */
+const SELF_REFERENCE = /\b(?:Soleur|Jikigai)\b|\b(?:[Oo]ur|[Ww]e|us)\b/;
 /**
  * Where an amount's own clause ends: punctuation (not inside 18,000), a dash, a title
  * separator (`|`, `·`, `•`), or a comparison word. An opening paren ends the clause only to the RIGHT of an amount: a
@@ -483,14 +492,24 @@ function withoutDatedQuotes(html: string, datedRecord: Set<string>): string {
   return cutRanges(html, ranges);
 }
 
-/** Microdata `itemprop="price"` with a non-zero `content` is a priced offer. */
+const MICRODATA_PRICE_PROPS = new Set(["price", "lowprice", "highprice", "minprice", "maxprice"]);
+
+/** Microdata price itemprop (`price`, `lowPrice`, `highPrice`, `minPrice`, `maxPrice`) with a non-zero `content` or `value` is a priced offer. */
 function microdataPrices(html: string): string[] {
   const out: string[] = [];
   for (const { raw } of tagsOf(html)) {
     if (raw.startsWith("</")) continue;
     const a = tagAttrs(raw);
-    if ((a.get("itemprop") ?? "").split(/\s+/).includes("price") && hasDigit1to9(a.get("content"))) {
-      out.push(`itemprop=price content=${a.get("content")}`);
+    const props = (a.get("itemprop") ?? "")
+      .split(/\s+/)
+      .map((p) => p.toLowerCase())
+      .filter((p) => MICRODATA_PRICE_PROPS.has(p));
+    if (props.length === 0) continue;
+    for (const attrName of ["content", "value"] as const) {
+      const rawVal = a.get(attrName);
+      if (hasDigit1to9(rawVal)) {
+        out.push(`itemprop=${props[0]} ${attrName}=${rawVal}`);
+      }
     }
   }
   return out;
@@ -501,10 +520,10 @@ export function scanHtmlPage(html: string, rel: string, datedRecord: Set<string>
   const out: Violation[] = [];
   const isVision = VISION_PAGES.has(rel);
   const marked = isVision && visionBannerIssue(html) === null;
-  const claims = !marked && !rel.startsWith(LEGAL_PREFIX);
+  const claims = !marked;
   // A vision page that lost its marker may not mention CaaS at all (mutation row 5), and
-  // neither may the pages that sell today's offer.
-  const caasFree = CAAS_FREE_PAGES.has(rel);
+  // neither may the pages that sell today's offer or published legal pages.
+  const caasFree = CAAS_FREE_PAGES.has(rel) || rel.startsWith("legal/");
   const caasAny = (isVision && !marked) || caasFree;
   const strictMoney = OFFER_PAGES.has(rel) || rel === PRICING_PAGE;
   let src = rel === PRICING_PAGE ? withoutMrrBand(html) : html;
@@ -750,10 +769,7 @@ export function classify(rel: string, symlink = false): Classified {
   const name = rel.split("/").pop() ?? rel;
   if (symlink) return { rel, kind: "red", reason: "symlink in the build (not followed; its target is unscanned)" };
   if (MUST_SCAN_NAMES.has(name)) return { rel, kind: "red", reason: `${name} configures what Cloudflare serves; it must be scanned by Guard 1 before it may ship` };
-  if (rel.endsWith(".html")) {
-    if (rel.startsWith(LEGAL_PREFIX)) return { rel, kind: "scanned", reason: "html (legal/: CaaS and banned-claim rules exempt, #14087)" };
-    return { rel, kind: "scanned", reason: "html" };
-  }
+  if (rel.endsWith(".html")) return { rel, kind: "scanned", reason: "html" };
   if (rel === "llms.txt" || rel === "blog/feed.xml") return { rel, kind: "scanned", reason: rel };
   const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
   if (ASSET_NAMES.has(rel) || ASSET_EXT.has(ext)) return { rel, kind: "asset", reason: `asset allowlist (${ASSET_NAMES.has(rel) ? rel : "." + ext})` };
@@ -810,7 +826,10 @@ export function scanSite(site: string): SiteScan {
     scanned.push(f.rel);
     if (f.rel === "llms.txt") {
       const txt = readFileSync(f.abs, "utf8");
-      const units = sentencesOf(splitListItems("\n" + txt).replace(/\n/g, "\u0001")).filter((u) => u !== CAAS_FOOTER_LINK && !u.startsWith(LLMS_CAAS_VISION_ENTRY));
+      const units = sentencesOf(splitListItems("\n" + txt).replace(/\n/g, "\u0001"))
+        .filter((u) => u !== CAAS_FOOTER_LINK)
+        .map((u) => (u.startsWith(LLMS_CAAS_VISION_ENTRY) ? u.slice(LLMS_CAAS_VISION_ENTRY.length).trim() : u))
+        .filter(Boolean);
       violations.push(...scanSentences(units, f.rel, { claims: true, caasAny: true, strictMoney: true }));
       continue;
     }
@@ -835,10 +854,248 @@ export function scanSite(site: string): SiteScan {
 }
 
 function report(v: Violation[]): string {
-  return v
-    .slice(0, 60)
-    .map((x) => `  [${x.rule}] ${x.where}: ${x.text.slice(0, 160)}`)
-    .join("\n");
+  const lines = v.slice(0, 60).map((x) => `  [${x.rule}] ${x.where}: ${x.text.slice(0, 160)}`);
+  if (v.some((x) => x.where.startsWith("legal/"))) {
+    lines.push(
+      "  [legal-hint] Legal pages scan built Eleventy mirrors (plugins/soleur/docs/pages/legal/<slug>.md). Edit both canonical docs/legal/<slug>.md and its mirror in lockstep, paraphrase **Last Updated:** without quoting retired CaaS/banned terms, repin LEGAL_DOC_SHAS/TC_DOCUMENT_SHA, and run bash apps/web-platform/scripts/check-tc-document-sha.sh.",
+    );
+  }
+  return lines.join("\n");
+}
+
+// -- off-site source scanner (#14089, #14002, CLO Ruling R1) ----------------
+// Intentionally scans full source bytes (including comments) so retired prices,
+// tags, or CaaS copy cannot survive in comments or string literals alike.
+
+const OFFSITE_AI_ORG = /\bAI\s+organization\b/i;
+const OFFSITE_PRICING_WAITLIST = /\bpricing-waitlist\b/i;
+const OFFSITE_BROKEN_PRICING_LINK = /href\s*[:=]\s*\{?\s*["'`]\/pricing(?:[/?#][^"'`]*)?["'`]\s*\}?/i;
+const OFFSITE_RETIRED_README_LEAD = /\b\d+\s+agents\s+across\s+engineering,\s+finance\b/i;
+
+const OFFSITE_STATIC_FILES = [
+  ".claude-plugin/marketplace.json",
+  ".agents/plugins/marketplace.json",
+  ".cursor-plugin/marketplace.json",
+  "infra/github/soleur-marketplace-manifest.json",
+  "packages/opencode-plugin/package.json",
+  "packages/opencode-plugin/README.md",
+  "plugins/soleur/commands/help.md",
+  "README.md",
+  "plugins/soleur/README.md",
+] as const;
+
+const OFFSITE_IDENTITY_FILES = [
+  "apps/web-platform/components/settings/billing-section.tsx",
+  "apps/web-platform/components/concurrency/upgrade-copy.ts",
+  "apps/web-platform/components/shared/cta-banner.tsx",
+  "apps/web-platform/app/api/waitlist/waitlist.ts",
+  "apps/web-platform/app/layout.tsx",
+  "apps/web-platform/app/manifest.ts",
+  "apps/web-platform/supabase/templates/confirmation.html",
+  "apps/web-platform/supabase/templates/magic-link.html",
+  "plugins/soleur/.claude-plugin/plugin.json",
+  "plugins/soleur/.antigravity-plugin/plugin.json",
+  "plugins/soleur/.codex-plugin/plugin.json",
+  "plugins/soleur/.devin-plugin/plugin.json",
+  ...OFFSITE_STATIC_FILES,
+];
+
+function readRegularFileNoFollow(abs: string): { kind: "ok"; text: string } | { kind: "symlink" } | { kind: "missing" } {
+  let fd: number;
+  try {
+    fd = openSync(abs, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === "ELOOP") return { kind: "symlink" };
+    return { kind: "missing" };
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return { kind: "missing" };
+    return { kind: "ok", text: readFileSync(fd, "utf8") };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function walkFilesByExt(
+  dir: string,
+  exts: Set<string>,
+  root: string,
+  out: string[],
+  violations: Violation[],
+): void {
+  for (const name of readdirSync(dir).sort()) {
+    const abs = join(dir, name);
+    const st = lstatSync(abs);
+    const rel = relative(root, abs).split("\\").join("/");
+    if (st.isSymbolicLink()) {
+      violations.push({ where: rel, rule: "offsite-symlink", text: `symlink in off-site scan scope: ${rel}` });
+      continue;
+    }
+    if (st.isDirectory()) walkFilesByExt(abs, exts, root, out, violations);
+    else if (st.isFile()) {
+      const dot = name.lastIndexOf(".");
+      const ext = dot === -1 ? "" : name.slice(dot).toLowerCase();
+      if (exts.has(ext)) out.push(rel);
+    }
+  }
+}
+
+function scanOffSiteFile(content: string, rel: string, kind: "web" | "template" | "manifest"): Violation[] {
+  const normalized = (kind === "template" ? decodeEntities(content) : content).replace(/\r\n?/g, "\n");
+  const out: Violation[] = [];
+  const seenRules = new Set<string>();
+  const record = (where: string, rule: string, text: string) => {
+    seenRules.add(rule);
+    out.push({ where, rule, text });
+  };
+
+  const lines = normalized.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const where = `${rel}:${i + 1}`;
+    for (const r of PRICE_RULES) {
+      if (r.re.test(line)) record(where, r.id, trimmed);
+    }
+    if (CAAS_ANY.test(line)) record(where, "offsite-caas", trimmed);
+    if (OFFSITE_AI_ORG.test(line)) record(where, "offsite-ai-organization", trimmed);
+    if (kind === "web" || kind === "template") {
+      if (OFFSITE_PRICING_WAITLIST.test(line)) record(where, "offsite-pricing-waitlist", trimmed);
+    }
+    if (kind === "web") {
+      if (OFFSITE_BROKEN_PRICING_LINK.test(line)) record(where, "offsite-broken-pricing-link", trimmed);
+    }
+    if (kind === "manifest") {
+      if (OFFSITE_RETIRED_README_LEAD.test(line)) record(where, "offsite-retired-readme-lead", trimmed);
+    }
+  }
+
+  // Multi-line wrap pass (catches Prettier-wrapped JSX/HTML/Markdown like `href={\n"/pricing"\n}`
+  // or `AI\norganization` that never appear on a single line).
+  const flat = normalized.replace(/\n\s*/g, " ");
+  const checkFlat = (rule: string, re: RegExp) => {
+    if (seenRules.has(rule)) return;
+    const m = flat.match(re);
+    if (m) record(rel, rule, m[0]);
+  };
+  for (const r of PRICE_RULES) checkFlat(r.id, r.re);
+  checkFlat("offsite-caas", CAAS_ANY);
+  checkFlat("offsite-ai-organization", OFFSITE_AI_ORG);
+  if (kind === "web" || kind === "template") checkFlat("offsite-pricing-waitlist", OFFSITE_PRICING_WAITLIST);
+  if (kind === "web") checkFlat("offsite-broken-pricing-link", OFFSITE_BROKEN_PRICING_LINK);
+  if (kind === "manifest") checkFlat("offsite-retired-readme-lead", OFFSITE_RETIRED_README_LEAD);
+
+  return out;
+}
+
+/**
+ * Scan off-site positioning surfaces outside the Eleventy docs build (#14089, #14002):
+ *   1. Recursive lstat/O_NOFOLLOW walk of apps/web-platform/{app,components} (*.ts, *.tsx)
+ *   2. Recursive lstat/O_NOFOLLOW walk of apps/web-platform/supabase/templates (*.html, entity-decoded)
+ *   3. Dynamic plugin manifest discovery (plugins/soleur/.*-plugin/plugin.json) +
+ *      marketplace manifests + OpenCode package/README + help command + READMEs
+ */
+export function scanOffSiteSources(root: string = REPO_ROOT): { scanned: string[]; violations: Violation[] } {
+  const scanned: string[] = [];
+  const violations: Violation[] = [];
+
+  const scanDirTree = (relDir: string, exts: Set<string>, kind: "web" | "template") => {
+    const absDir = join(root, relDir);
+    let isDir = false;
+    try {
+      const st = lstatSync(absDir);
+      if (st.isSymbolicLink()) {
+        violations.push({ where: relDir, rule: "offsite-symlink", text: `required directory is a symlink: ${relDir}` });
+        return;
+      }
+      isDir = st.isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) {
+      violations.push({ where: relDir, rule: "offsite-missing-root", text: `required off-site directory missing: ${relDir}` });
+      return;
+    }
+    const files: string[] = [];
+    walkFilesByExt(absDir, exts, root, files, violations);
+    for (const rel of files.sort()) {
+      const res = readRegularFileNoFollow(join(root, rel));
+      if (res.kind === "symlink") {
+        violations.push({ where: rel, rule: "offsite-symlink", text: `symlink in off-site scan scope: ${rel}` });
+        continue;
+      }
+      if (res.kind !== "ok") continue;
+      scanned.push(rel);
+      violations.push(...scanOffSiteFile(res.text, rel, kind));
+    }
+  };
+
+  scanDirTree("apps/web-platform/app", new Set([".ts", ".tsx"]), "web");
+  scanDirTree("apps/web-platform/components", new Set([".ts", ".tsx"]), "web");
+  scanDirTree("apps/web-platform/supabase/templates", new Set([".html"]), "template");
+
+  const pluginRootRel = "plugins/soleur";
+  const pluginRootAbs = join(root, pluginRootRel);
+  const discoveredManifests: string[] = [];
+  let pluginRootOk = false;
+  try {
+    const st = lstatSync(pluginRootAbs);
+    if (st.isSymbolicLink()) {
+      violations.push({ where: pluginRootRel, rule: "offsite-symlink", text: `required plugin root is a symlink: ${pluginRootRel}` });
+    } else {
+      pluginRootOk = st.isDirectory();
+    }
+  } catch {
+    pluginRootOk = false;
+  }
+  if (!pluginRootOk) {
+    violations.push({ where: pluginRootRel, rule: "offsite-missing-root", text: `required plugin root missing: ${pluginRootRel}` });
+  } else {
+    for (const entry of readdirSync(pluginRootAbs).sort()) {
+      if (!/^\..+-plugin$/.test(entry)) continue;
+      const entryAbs = join(pluginRootAbs, entry);
+      const entrySt = lstatSync(entryAbs);
+      if (entrySt.isSymbolicLink()) {
+        violations.push({
+          where: `${pluginRootRel}/${entry}`,
+          rule: "offsite-symlink",
+          text: `plugin manifest directory is a symlink: ${pluginRootRel}/${entry}`,
+        });
+        continue;
+      }
+      if (!entrySt.isDirectory()) continue;
+      const rel = `${pluginRootRel}/${entry}/plugin.json`;
+      const res = readRegularFileNoFollow(join(entryAbs, "plugin.json"));
+      if (res.kind === "symlink") {
+        violations.push({ where: rel, rule: "offsite-symlink", text: `plugin manifest is a symlink: ${rel}` });
+      } else if (res.kind === "ok") {
+        discoveredManifests.push(rel);
+        scanned.push(rel);
+        violations.push(...scanOffSiteFile(res.text, rel, "manifest"));
+      }
+    }
+  }
+  if (discoveredManifests.length === 0) {
+    violations.push({ where: "plugins/soleur/.*-plugin/plugin.json", rule: "offsite-missing-file", text: "no plugin.json manifests discovered" });
+  }
+
+  for (const rel of OFFSITE_STATIC_FILES) {
+    const res = readRegularFileNoFollow(join(root, rel));
+    if (res.kind === "symlink") {
+      violations.push({ where: rel, rule: "offsite-symlink", text: `required off-site file is a symlink: ${rel}` });
+      continue;
+    }
+    if (res.kind !== "ok") {
+      violations.push({ where: rel, rule: "offsite-missing-file", text: `required off-site file missing: ${rel}` });
+      continue;
+    }
+    scanned.push(rel);
+    violations.push(...scanOffSiteFile(res.text, rel, "manifest"));
+  }
+
+  return { scanned, violations };
 }
 
 // -- build -----------------------------------------------------------------
@@ -859,6 +1116,17 @@ describe("Guard 1: Segment B positioning over the built site", () => {
     expect(scanned.length, "the guard scanned 0 files").toBeGreaterThan(0);
     for (const p of REQUIRED_PAGES) expect(scanned, `required page ${p} not scanned`).toContain(p);
     expect(scanned, "the Atom feed is not scanned").toContain("blog/feed.xml");
+    const derivedLegalPages = [
+      "legal/index.html",
+      ...readdirSync(resolve(REPO_ROOT, "docs/legal"))
+        .filter((f) => f.endsWith(".md"))
+        .sort()
+        .map((f) => `legal/${f.slice(0, -3)}/index.html`),
+    ];
+    expect(derivedLegalPages.length, "expected legal/index.html + at least 9 docs/legal/*.md pages").toBeGreaterThanOrEqual(10);
+    for (const legalPage of derivedLegalPages) {
+      expect(scanned, `legal page ${legalPage} not scanned`).toContain(legalPage);
+    }
   });
 
   test("no published page states a Soleur price, carries a priced Offer, presents CaaS as the offer, or makes a banned claim; every build file is classified; CSP form-action keeps app.soleur.ai", () => {
@@ -890,6 +1158,15 @@ describe("Guard 1: Segment B positioning over the built site", () => {
     expect(tier3.length, "no Tier 3 competitor derived from competitive-intelligence.md").toBeGreaterThan(0);
     const { rows, violations } = scanQueue(readFileSync(QUEUE, "utf8"), tier3);
     expect(rows, "no open Segment B / Auto-Discovered queue rows found (the parser lost the tables)").toBeGreaterThan(0);
+    expect(violations, `\n${report(violations)}\n`).toEqual([]);
+  });
+
+  test("off-site source surfaces exist by identity and carry no retired tier prices, CaaS copy, pricing-waitlist tag, broken /pricing links, or AI organization copy (#14089, #14002)", () => {
+    const { scanned, violations } = scanOffSiteSources(REPO_ROOT);
+    expect(scanned.length, "off-site scanner floor").toBeGreaterThanOrEqual(60);
+    for (const id of OFFSITE_IDENTITY_FILES) {
+      expect(scanned, `required off-site file ${id} not scanned`).toContain(id);
+    }
     expect(violations, `\n${report(violations)}\n`).toEqual([]);
   });
 });
@@ -1094,7 +1371,7 @@ describe("Guard 1 harness", () => {
       expect(violations.find((v) => v.where === "_headers")?.text).toContain("must be scanned");
       expect(classified.find((c) => c.rel === "logo.png")?.kind).toBe("asset");
       expect(classified.find((c) => c.rel === "index.html")?.kind).toBe("scanned");
-      expect(classify("legal/terms/index.html").reason).toContain("#14087");
+      expect(classify("legal/terms/index.html")).toEqual({ rel: "legal/terms/index.html", kind: "scanned", reason: "html" });
       expect(classify("robots.txt").kind).toBe("asset");
       expect(classify("blog/feed.xml").kind).toBe("scanned");
       expect(classify("_redirects").kind).toBe("red");
@@ -1251,12 +1528,95 @@ describe("Guard 1 harness", () => {
     expect(cspViolations("<html><head></head></html>", "x.html").map((v) => v.rule)).toEqual(["csp-missing"]);
   });
 
-  test("legal pages skip the claim rules but keep the price and JSON-LD rules", () => {
-    const body = "<p>Soleur -- Company-as-a-Service Platform. The cookie secures this exchange.</p>";
-    expect(scanHtmlPage(page(body), "legal/cookie-policy/index.html")).toEqual([]);
-    expect(scanHtmlPage(page(body), "about/index.html").length).toBeGreaterThan(0);
-    const priced = page("<p>Plans are $49/month.</p>");
-    expect(rulesOf(priced, "legal/terms-and-conditions/index.html")).toContain("retired-tier-price");
+  test("legal pages enforce the CaaS, banned-claim, price, and JSON-LD rules like every other non-vision page", () => {
+    expect(
+      rulesOf(page("<p>Soleur -- Company-as-a-Service Platform.</p>"), "legal/terms-and-conditions/index.html"),
+      "body CaaS offer",
+    ).toContain("caas-as-current-offer");
+    expect(
+      rulesOf(page("<p>The Service is a Company-as-a-Service platform operated by Jikigai.</p>"), "legal/terms-and-conditions/index.html"),
+      "legal-entity defined-term CaaS mention",
+    ).toContain("caas-as-current-offer");
+    expect(
+      rulesOf(
+        page("<p><strong>Last Updated:</strong> December 13, 2026 (replaced 'Soleur -- Company-as-a-Service Platform' wording).</p>"),
+        "legal/terms-and-conditions/index.html",
+      ),
+      "Last Updated CaaS self-match",
+    ).toContain("caas-as-current-offer");
+    expect(
+      rulesOf(page("<p>The cookie secures this exchange.</p>"), "legal/cookie-policy/index.html"),
+      "banned secures claim",
+    ).toContain("secures");
+    expect(
+      rulesOf(page("<p>Article 28 GDPR-compliant data processing terms.</p>"), "legal/data-protection-disclosure/index.html"),
+      "banned compliance claim",
+    ).toContain("compliance-claim");
+    expect(
+      rulesOf(page("<p>Plans are $49/month.</p>"), "legal/terms-and-conditions/index.html"),
+      "retired tier price",
+    ).toContain("retired-tier-price");
+    expect(
+      rulesOf(page("<p>Jikigai bills $299/month for the Service.</p>"), "legal/terms-and-conditions/index.html"),
+      "Jikigai recurring price",
+    ).toContain("soleur-recurring-price");
+    expect(
+      rulesOf(page("<p>Jikigai charges a $299/month Pro subscription.</p>"), "legal/terms-and-conditions/index.html"),
+      "Jikigai self-reference beats third-party tier excuse",
+    ).toContain("soleur-recurring-price");
+    expect(
+      rulesOf(page("<p>Jikigai charges a $299 onboarding fee.</p>"), "legal/terms-and-conditions/index.html"),
+      "Jikigai non-recurring price",
+    ).toContain("soleur-price");
+    expect(
+      rulesOf(
+        page("", `<script type="application/ld+json">{"@type":"Offer","price":"49","priceCurrency":"USD"}</script>`),
+        "legal/terms-and-conditions/index.html",
+      ),
+      "JSON-LD priced Offer",
+    ).toContain("jsonld-priced-offer");
+    expect(
+      rulesOf(page(`<data itemprop="price" content="0" value="49">$49</data>`), "legal/terms-and-conditions/index.html"),
+      "microdata data[value] price not shadowed by content=0",
+    ).toContain("microdata-priced-offer");
+    expect(
+      rulesOf(page(`<meta itemprop="lowPrice" content="49">`), "legal/terms-and-conditions/index.html"),
+      "microdata lowPrice content",
+    ).toContain("microdata-priced-offer");
+    const cleanLegal = page(
+      `<p>Soleur -- AI Engineering Department.</p><footer><a href="/company-as-a-service/">Company-as-a-Service (vision)</a></footer>`,
+    );
+    expect(scanHtmlPage(cleanLegal, "legal/terms-and-conditions/index.html"), "clean Segment B legal page with footer vision link").toEqual([]);
+  });
+
+  test("legal pages: scanSite enforces claim rules on the second legal page in lexicographical order and llms.txt scans vision-entry tails", () => {
+    const cleanLegal = page(
+      `<p>Soleur -- AI Engineering Department.</p><footer><a href="/company-as-a-service/">Company-as-a-Service (vision)</a></footer>`,
+    );
+    withTempDir("segment-b-legal-second-", (dir) => {
+      mkdirSync(join(dir, "legal", "acceptable-use-policy"), { recursive: true });
+      mkdirSync(join(dir, "legal", "privacy-policy"), { recursive: true });
+      writeFileSync(join(dir, "legal", "acceptable-use-policy", "index.html"), cleanLegal);
+      writeFileSync(
+        join(dir, "legal", "privacy-policy", "index.html"),
+        page("<p>The Service is a Company-as-a-Service platform operated by Jikigai.</p>"),
+      );
+      writeFileSync(
+        join(dir, "llms.txt"),
+        `- ${LLMS_CAAS_VISION_ENTRY} The long-term vision, starting at $49/month.\n`,
+      );
+      const { scanned, violations } = scanSite(dir);
+      expect(scanned).toEqual([
+        "legal/acceptable-use-policy/index.html",
+        "legal/privacy-policy/index.html",
+        "llms.txt",
+      ]);
+      expect(violations.map((v) => `${v.where}:${v.rule}`)).toEqual([
+        "legal/privacy-policy/index.html:caas-as-current-offer",
+        "llms.txt:retired-tier-price",
+        "llms.txt:price-on-offer-page",
+      ]);
+    });
   });
 
   test("a pre-cutoff post's own title quoted on the blog index is the dated record; new copy is not", () => {
@@ -1358,5 +1718,134 @@ describe("Guard 1 harness", () => {
         "Next thing",
       ]);
     }
+  });
+
+  test("off-site scanner mutation harness: rows 1-4 (retired prices incl .00, JSX/query/multi-line /pricing & AI org, exact missing roots/files, second-member component/manifest, entity-decoded template, symlinks, README)", () => {
+    const seedCleanRoot = (dir: string) => {
+      mkdirSync(join(dir, "apps/web-platform/app"), { recursive: true });
+      mkdirSync(join(dir, "apps/web-platform/components"), { recursive: true });
+      mkdirSync(join(dir, "apps/web-platform/supabase/templates"), { recursive: true });
+      mkdirSync(join(dir, "plugins/soleur/.a-plugin"), { recursive: true });
+      mkdirSync(join(dir, "plugins/soleur/commands"), { recursive: true });
+      mkdirSync(join(dir, ".claude-plugin"), { recursive: true });
+      mkdirSync(join(dir, ".agents/plugins"), { recursive: true });
+      mkdirSync(join(dir, ".cursor-plugin"), { recursive: true });
+      mkdirSync(join(dir, "infra/github"), { recursive: true });
+      mkdirSync(join(dir, "packages/opencode-plugin"), { recursive: true });
+      writeFileSync(join(dir, "apps/web-platform/app/layout.tsx"), 'export const desc = "AI Engineering Department";\n');
+      writeFileSync(join(dir, "apps/web-platform/components/a-clean.tsx"), 'export const ok = "Beta Program";\n');
+      writeFileSync(join(dir, "apps/web-platform/supabase/templates/confirmation.html"), "<p>Soleur — your AI Engineering Department</p>\n");
+      writeFileSync(join(dir, "plugins/soleur/.a-plugin/plugin.json"), '{"name":"soleur","description":"AI Engineering Department"}\n');
+      writeFileSync(join(dir, ".claude-plugin/marketplace.json"), '{"name":"soleur","description":"AI Engineering Department"}\n');
+      writeFileSync(join(dir, ".agents/plugins/marketplace.json"), '{"name":"soleur"}\n');
+      writeFileSync(join(dir, ".cursor-plugin/marketplace.json"), '{"name":"soleur"}\n');
+      writeFileSync(join(dir, "infra/github/soleur-marketplace-manifest.json"), '{"name":"soleur-marketplace","description":"AI Engineering Department"}\n');
+      writeFileSync(join(dir, "packages/opencode-plugin/package.json"), '{"name":"@soleur/opencode","description":"AI Engineering Department"}\n');
+      writeFileSync(join(dir, "packages/opencode-plugin/README.md"), "# @soleur/opencode\n\nYour AI Engineering Department.\n");
+      writeFileSync(join(dir, "plugins/soleur/commands/help.md"), "Soleur - Your AI Engineering Department\n");
+      writeFileSync(join(dir, "README.md"), "# soleur\n\nYour AI Engineering Department.\n");
+      writeFileSync(join(dir, "plugins/soleur/README.md"), "# Soleur\n\nYour AI Engineering Department.\n");
+    };
+
+    // Row 2: empty root is RED on EVERY required root and file (exact set — zero partial vacuity)
+    withTempDir("segment-b-offsite-empty-", (dir) => {
+      const { scanned, violations } = scanOffSiteSources(dir);
+      expect(scanned).toEqual([]);
+      expect(violations.map((v) => `${v.rule}:${v.where}`).sort()).toEqual(
+        [
+          "offsite-missing-root:apps/web-platform/app",
+          "offsite-missing-root:apps/web-platform/components",
+          "offsite-missing-root:apps/web-platform/supabase/templates",
+          "offsite-missing-root:plugins/soleur",
+          "offsite-missing-file:plugins/soleur/.*-plugin/plugin.json",
+          ...OFFSITE_STATIC_FILES.map((f) => `offsite-missing-file:${f}`),
+        ].sort(),
+      );
+    });
+
+    // Clean synthetic root is GREEN
+    withTempDir("segment-b-offsite-clean-", (dir) => {
+      seedCleanRoot(dir);
+      const { scanned, violations } = scanOffSiteSources(dir);
+      expect(scanned.length).toBe(4 + OFFSITE_STATIC_FILES.length);
+      expect(violations).toEqual([]);
+    });
+
+    // Row 1: reintroduced $49.00, founder pricing, JSX href={'/pricing'}, query /pricing?x=1, and app/ mutation -> RED
+    withTempDir("segment-b-offsite-row1-", (dir) => {
+      seedCleanRoot(dir);
+      writeFileSync(
+        join(dir, "apps/web-platform/components/billing.tsx"),
+        'export const x = "Solo — $49.00";\nexport const a = <a href={\n  "/pricing?ref=banner"\n}>Pricing</a>;\n',
+      );
+      writeFileSync(
+        join(dir, "apps/web-platform/app/page.tsx"),
+        'export const p = "Lock in founder pricing";\nexport const h = <a href={"/pricing"}>Plans</a>;\n',
+      );
+      const byWhere = scanOffSiteSources(dir).violations.map((v) => `${v.where.split(":")[0]}:${v.rule}`);
+      expect(byWhere).toEqual(
+        expect.arrayContaining([
+          "apps/web-platform/components/billing.tsx:retired-tier-price",
+          "apps/web-platform/components/billing.tsx:offsite-broken-pricing-link",
+          "apps/web-platform/app/page.tsx:founder-pricing",
+          "apps/web-platform/app/page.tsx:offsite-broken-pricing-link",
+        ]),
+      );
+    });
+
+    // Row 3: compliant first member + offending second component (incl multi-line AI\norganization & CaaS abbrev) and second dot-plugin manifest + symlink -> RED
+    withTempDir("segment-b-offsite-row3-", (dir) => {
+      seedCleanRoot(dir);
+      writeFileSync(
+        join(dir, "apps/web-platform/components/z-bad.tsx"),
+        'export const tag = "pricing-waitlist";\nexport const desc = "CaaS for your AI\n  organization";\n',
+      );
+      mkdirSync(join(dir, "plugins/soleur/.z-plugin"), { recursive: true });
+      writeFileSync(
+        join(dir, "plugins/soleur/.z-plugin/plugin.json"),
+        '{"name":"soleur","keywords":["company-as-a-service"]}\n',
+      );
+      symlinkSync(join(dir, "apps/web-platform/components/a-clean.tsx"), join(dir, "apps/web-platform/components/link.tsx"));
+      const byWhere = scanOffSiteSources(dir).violations.map((v) => `${v.where.split(":")[0]}:${v.rule}`);
+      expect(byWhere).toEqual(
+        expect.arrayContaining([
+          "apps/web-platform/components/z-bad.tsx:offsite-pricing-waitlist",
+          "apps/web-platform/components/z-bad.tsx:offsite-caas",
+          "apps/web-platform/components/z-bad.tsx:offsite-ai-organization",
+          "apps/web-platform/components/link.tsx:offsite-symlink",
+          "plugins/soleur/.z-plugin/plugin.json:offsite-caas",
+        ]),
+      );
+    });
+
+    // Row 4: manifest CaaS, entity-encoded template price & AI organization, help.md CaaS, OpenCode & README retired intro -> RED
+    withTempDir("segment-b-offsite-row4-", (dir) => {
+      seedCleanRoot(dir);
+      writeFileSync(
+        join(dir, "infra/github/soleur-marketplace-manifest.json"),
+        '{"name":"soleur-marketplace","description":"Company-as-a-Service platform"}\n',
+      );
+      writeFileSync(
+        join(dir, "apps/web-platform/supabase/templates/magic-link.html"),
+        "<p>Soleur — your AI organization (&dollar;49/mo)</p>\n",
+      );
+      writeFileSync(join(dir, "plugins/soleur/commands/help.md"), "Soleur - The Company-as-a-Service Platform\n");
+      writeFileSync(join(dir, "packages/opencode-plugin/package.json"), '{"description":"Soleur AI organization plugin"}\n');
+      writeFileSync(
+        join(dir, "README.md"),
+        "70 agents across engineering, finance, legal, marketing -- compounding.\n",
+      );
+      const byWhere = scanOffSiteSources(dir).violations.map((v) => `${v.where.split(":")[0]}:${v.rule}`);
+      expect(byWhere).toEqual(
+        expect.arrayContaining([
+          "infra/github/soleur-marketplace-manifest.json:offsite-caas",
+          "apps/web-platform/supabase/templates/magic-link.html:offsite-ai-organization",
+          "apps/web-platform/supabase/templates/magic-link.html:retired-tier-price",
+          "plugins/soleur/commands/help.md:offsite-caas",
+          "packages/opencode-plugin/package.json:offsite-ai-organization",
+          "README.md:offsite-retired-readme-lead",
+        ]),
+      );
+    });
   });
 });

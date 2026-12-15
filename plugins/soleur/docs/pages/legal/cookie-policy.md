@@ -8,7 +8,7 @@ permalink: legal/cookie-policy/
 <section class="page-hero">
   <div class="container">
     <h1>Cookie Policy</h1>
-    <p>Effective February 20, 2026 | Last Updated March 29, 2026</p>
+    <p>Effective February 20, 2026 | Last Updated December 13, 2026</p>
   </div>
 </section>
 
@@ -16,15 +16,15 @@ permalink: legal/cookie-policy/
   <div class="container">
     <div class="prose">
 
-**Soleur -- Company-as-a-Service Platform**
+**Soleur -- AI Engineering Department**
 
-**Last updated:** March 29, 2026
+**Last updated:** December 13, 2026
 
 ## 1. Introduction
 
-This Cookie Policy explains how Jikigai ("we," "us," or "our"), operator of Soleur, uses cookies and similar tracking technologies on our documentation website at [soleur.ai](https://soleur.ai), our web platform at [app.soleur.ai](https://app.soleur.ai), and in connection with our Company-as-a-Service platform (the "Service"). This policy is designed to comply with the EU General Data Protection Regulation (GDPR), the ePrivacy Directive, and applicable US privacy laws.
+This Cookie Policy explains how Jikigai ("we," "us," or "our"), operator of Soleur, uses cookies and similar tracking technologies on our documentation website at [soleur.ai](https://soleur.ai), our web platform at [app.soleur.ai](https://app.soleur.ai), and in connection with our AI Engineering Department platform (the "Service"). This policy is designed to comply with the EU General Data Protection Regulation (GDPR), the ePrivacy Directive, and applicable US privacy laws.
 
-Soleur is a locally installed plugin for supported AI coding CLIs (including Claude Code, Grok Build, Codex, and Devin CLI) providing a full-stack AI organization — specialist agents, skills, and a compounding knowledge base — designed for solo founders and technical builders.
+Soleur provides an AI Engineering Department led by a persistent AI CTO for SaaS founders and small teams, and is also distributed as a locally installed plugin for supported AI coding CLIs (including Claude Code, Grok Build, Codex, and Devin CLI) providing specialist AI engineering agents, skills, and a compounding knowledge base for SaaS founders, small teams, and technical builders.
 
 ## 2. What Are Cookies?
 
@@ -54,7 +54,7 @@ The Soleur Web Platform at [app.soleur.ai](https://app.soleur.ai) uses a limited
 | `sb-*-auth-token-code-verifier` | Supabase (via app.soleur.ai) | PKCE code verifier for OAuth flow | Strictly necessary (first-party) | Session (consumed and cleared after OAuth exchange) |
 | `__stripe_mid` / `__stripe_sid` | Stripe (via Stripe Checkout redirect) | Fraud prevention during checkout | Strictly necessary (third-party) | Session / 1 year |
 
-**Note on OAuth sign-in:** When you sign in via an OAuth provider (Google, Apple, GitHub, or Microsoft), your browser is temporarily redirected to the provider's consent page and back. The Supabase PKCE code verifier cookie listed above secures this exchange. No additional cookies are set by the OAuth providers during this redirect flow.
+**Note on OAuth sign-in:** When you sign in via an OAuth provider (Google, Apple, GitHub, or Microsoft), your browser is temporarily redirected to the provider's consent page and back. The Supabase PKCE code verifier cookie listed above binds the OAuth exchange to your browser session to help protect against authorization-code interception. No additional cookies are set by the OAuth providers during this redirect flow.
 
 **Note on CSRF protection:** The Web Platform validates the Origin header on state-changing requests as CSRF protection. This is not a cookie but is documented here for transparency. No CSRF token cookie is set.
 

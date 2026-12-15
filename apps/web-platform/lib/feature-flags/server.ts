@@ -89,6 +89,11 @@ const RUNTIME_FLAGS = {
   // registry capability, authorization, and qualification checks. Keep the
   // env mirror default-off because it is role-blind during a Flagsmith outage.
   "codex-engine": "FLAG_CODEX_ENGINE",
+  // feat-cloud-harness-sandbox-eligibility (ADR-349) — gates OpenCode rollout
+  // independently of registry capability, authorization, and qualification
+  // checks. Keep the env mirror default-off because it is role-blind during
+  // a Flagsmith outage. Fail-closed: FLAG_OPENCODE_ENGINE=0 mirror.
+  "opencode-engine": "FLAG_OPENCODE_ENGINE",
   // #4671 / ADR-287 — heuristic injection scan + annotation of WebFetch results
   // (apps/web-platform/server/untrusted-content.ts). Annotate-only; prd default OFF
   // until the observe window. Read ONLY through `isUntrustedContentClassifyEnabled`.
@@ -327,6 +332,7 @@ export async function isByokDelegationsEnabled(orgId: string | null | undefined,
 const ENGINE_ROLLOUT_FLAGS: Readonly<Record<string, RuntimeFlagName | null>> = {
   "claude-code": null,
   codex: "codex-engine",
+  opencode: "opencode-engine",
 };
 
 export async function isEngineRolloutEnabled(
@@ -354,6 +360,10 @@ export async function isCodexEngineEnabled(
 ): Promise<boolean> {
   return isEngineRolloutEnabled("codex", orgId, identity);
 }
+
+// #14182: `isOpencodeEngineEnabled` deleted — zero callers (grep-proven);
+// the opencode cohort gate is the route resolver + factory `enabled` opt in
+// opencode-web-runtime.ts. Reintroduce with a real caller when dispatch wires.
 
 /**
  * feat-debug-mode-stream — availability of the harness instruction stream for

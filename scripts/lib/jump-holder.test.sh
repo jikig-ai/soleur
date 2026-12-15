@@ -153,7 +153,7 @@ declare -A WANT=(
   [outside_locals]=web-1
 )
 declare -A WHY=(
-  [real]="the committed tunnel.tf gives web-1 (J-a holds the value)"
+  [real]="the committed tunnel.tf gives web-1 (#12867 J-c drain)"
   [default_bastion]="jump_holder = \"bastion\" beside # and // holder lines and jump_holder_private_ip prints bastion"
   [two_lines]="two holder lines (two locals blocks) refuse"
   [commented_only]="comment-only holder lines refuse"

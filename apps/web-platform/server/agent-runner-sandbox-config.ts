@@ -6,7 +6,8 @@ import {
   workspaceEffectiveRoot,
   workspaceTenantDenyRoots,
 } from "./workspace-resolver";
-import { AGENT_AUTH_ENV_VARS } from "./agent-auth-env-vars";
+import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "./agent-auth-env-vars";
+import { OPENCODE_PRODUCTION_ROUTES } from "./opencode-route-config";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "path";
 import { homedir } from "os";
 import * as Sentry from "@sentry/nextjs";
@@ -27,6 +28,12 @@ import { reportSilentFallback, warnSilentFallback } from "./observability";
 // agent-runner.ts / agent-runner-query-options.ts) so the shared test mocks
 // that stub `createChildLogger` (not the default export) keep working.
 const log = createChildLogger("agent-sandbox");
+
+/** Memoized (#14182, perf F2): the production route table is frozen, so the
+ *  derived credential census is computed once at module load, not per config. */
+const OPENCODE_CREDENTIAL_ENV_VARS: readonly string[] = Object.freeze(
+  deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES),
+);
 
 // Sandbox config helper extracted from agent-runner.ts so two consumers
 // — `startAgentSession` (legacy domain-leader path) and the cc-soleur-go
@@ -483,6 +490,13 @@ export function buildAgentSandboxConfig(
      *  values are the non-secret stand-in and the fixed askpass path; CLO fork 10 conditions). Never with
      *  `allowGithubEgress` (a flag-on session never holds the unscoped token). */
     brokerLiveHosts?: readonly string[];
+    // #14182: the ADR-349 `opencodeDenyReadRoots` opt is DELETED — it had no
+    // production caller (test-only), and the prod sandbox-config caller in
+    // agent-runner-query-options.ts has no opencode tenant BASE available
+    // (the base is injected by the opencode web-runtime caller, which has no
+    // prod wiring yet), so roots derived there could never match the real
+    // spawn roots. Residual recorded in opencode-adapter-design.md: wire at
+    // the seam that owns the tenant base when that caller lands.
   },
 ): AgentSandboxConfig {
   const brokerLiveHosts = opts?.brokerLiveHosts;
@@ -795,6 +809,22 @@ export function buildAgentSandboxConfig(
           .filter((n) => !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(n))
           // #11637 PR-3b2 (CTO and CLO Phase 6 fork 10): a live chain's stand-in set reaches sandboxed git and gh.
           .filter((n) => brokerLiveHosts === undefined || !(BROKER_PLACEHOLDER_ENV_NAMES as readonly string[]).includes(n))
+          .map((name) => ({
+            name,
+            mode: "deny" as const,
+          })),
+      ).concat(
+        // ADR-349 Guard 2 (#14177): opencode provider credential names are
+        // DERIVED inside the builder from the production route table via
+        // the one derivation point — no caller/test-only opts seam. A new
+        // env-shape route lands its name in the deny census the moment it
+        // lands in the table. Deduped against both prior blocks.
+        OPENCODE_CREDENTIAL_ENV_VARS
+          .filter(
+            (n) =>
+              !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(n) &&
+              !(opts?.allowWebEgress ? WEB_EGRESS_ENV_DENY_CENSUS : []).includes(n),
+          )
           .map((name) => ({
             name,
             mode: "deny" as const,

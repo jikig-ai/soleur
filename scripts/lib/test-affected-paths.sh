@@ -744,6 +744,34 @@ AFFECTED_PLUGINS_SOLEUR_TEST_MERGE_QUEUE_STALL_CHECK_TEST_SH_PATHS=(
   "plugins/soleur/test/merge-queue-stall-check.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+AFFECTED_PLUGINS_SOLEUR_TEST_GIT_DATA_ROOT_KEY_STATE_ACCOUNT_TEST_SH_PATHS=(
+  ".github/workflows/apply-git-data-root-key.yml"  # SUT: the init step's endpoint notice (#13199 P3)
+  "plugins/soleur/test/git-data-root-key-state-account.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+AFFECTED_PLUGINS_SOLEUR_TEST_R2_MINT_RECEIVE_TEST_SH_PATHS=(
+  "plugins/soleur/test/r2-mint-receive.test.sh"
+  "scripts/r2-mint-receive.py"  # SUT: the one-shot R2 mint receiver (#13199 P4, Guard 4); the suite's only recursive grep walks its own fixture root, never the tree
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+AFFECTED_PLUGINS_SOLEUR_TEST_R2_P4_FENCE_TEST_SH_PATHS=(
+  "plugins/soleur/test/r2-p4-fence.test.sh"
+  "scripts/r2-p4-fence.sh"  # SUT: the P4 fence script (#13199 P4, Guard 6)
+  "scripts/r2-state-move.sh"  # real read: TD2 per-mode say() parity
+  "knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md"  # real read: FH3 runbook parity
+  ".github/"  # real read: CZ.* census grep over workflows/actions
+  "scripts/"  # real read: CZ.* census grep over scripts
+  "apps/"  # real read: CZ.* census grep over apps
+  "plugins/soleur/skills/"  # real read: CZ.* census grep over skills
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+AFFECTED_PLUGINS_SOLEUR_TEST_R2_STATE_MOVE_TEST_SH_PATHS=(
+  "plugins/soleur/test/r2-state-move.test.sh"
+  "scripts/r2-state-move.sh"  # SUT: the copy-and-proof wrapper (#13199 P3)
+  "knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md"  # real read: row 49 launch-line pin
+  "apps/web-platform/infra/git-data-root-key/main.tf"  # real read: the wire row (endpoints.s3 equals SOLEUR_HOST)
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_TEST_SHELL_ARGV_PARITY_TEST_SH_PATHS=(
   ".claude/hooks/lib/filing-shape.pl"  # plugins/soleur/test/shell-argv-parity.test.sh:8
   "plugins/soleur/test/shell-argv-parity.test.sh"
@@ -1746,6 +1774,10 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "tests/scripts/lib/web-host-birth-gate.sh"
   "tests/scripts/lib/web-host-replace-gate.sh"
   "eleventy.config.js"  # docs build config: the built-site suites (Guard 1, apply-form contract, seo-aeo) read its output
+  "apps/web-platform/app/"  # Guard 1 scanOffSiteSources walks apps/web-platform/app (*.ts, *.tsx) (#14089)
+  "apps/web-platform/components/"  # Guard 1 scanOffSiteSources walks apps/web-platform/components (*.ts, *.tsx) (#14089)
+  "apps/web-platform/supabase/templates/"  # Guard 1 scanOffSiteSources walks auth email templates (*.html) (#14089)
+  "infra/github/soleur-marketplace-manifest.json"  # Guard 1 scanOffSiteSources scans marketplace manifest (#14089)
 )
 
 # scripts/audit-suite-reads — the committed read recorder and its reader. Its verdict function
@@ -1943,6 +1975,51 @@ AFFECTED_TESTS_SCRIPTS_GIT_DATA_BOOT_SIGNAL_POLL_PATHS=(
   "scripts/lib/git-data-boot-signal-poll.sh"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-git-data-boot-signal-poll.sh"
+)
+
+# tests/scripts/keyward-enroll-readback (keyward B-2, #13890) — the readback lib, the boot-poll lib it sources,
+# the apply workflow whose readback steps it parses, and the emitter-read census it greps.
+AFFECTED_TESTS_SCRIPTS_KEYWARD_ENROLL_READBACK_PATHS=(
+  ".github/workflows/apply-web-platform-infra.yml"
+  "scripts/lib/git-data-boot-signal-poll.sh"
+  "scripts/lib/keyward-enroll-readback.sh"
+  "scripts/lint-betterstack-emitter-read.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-keyward-enroll-readback.sh"
+)
+
+# tests/scripts/git-data-keyward-preconditions (keyward B-2, #13890, Guard 3) — the preconditions lib, the
+# bearer-curl lib it sources, the apply workflow whose preconditions steps it parses (census), the module and
+# pin files the asset list is derived from (apps/keyward/host/ holds the pin, untracked until it lands).
+AFFECTED_TESTS_SCRIPTS_GIT_DATA_KEYWARD_PRECONDITIONS_PATHS=(
+  ".github/workflows/"
+  "apps/keyward/host/"
+  "apps/web-platform/infra/git-data-liveness.service"
+  "apps/web-platform/infra/git-data-liveness.sh"
+  "apps/web-platform/infra/git-data-liveness.timer"
+  "apps/web-platform/infra/modules/git-data-userdata/"
+  "apps/web-platform/infra/variables.tf"
+  "scripts/lib/bearer-curl.sh"
+  "scripts/lib/betterstack-sources.sh"
+  "scripts/lib/git-data-keyward-preconditions.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-git-data-keyward-preconditions.sh"
+)
+
+# plugins/soleur/test/git-data-host-reboot.test.sh (keyward B-2, #13890, §5b) — parses the reboot workflow and
+# runs its step bodies against stubs that source the readback lib and bearer-curl.
+AFFECTED_PLUGINS_SOLEUR_TEST_GIT_DATA_HOST_REBOOT_TEST_SH_PATHS=(
+  ".github/workflows/git-data-host-reboot.yml"
+  "apps/web-platform/infra/git-data-luks-reopen.service"
+  "apps/web-platform/infra/keyward-enroll@.service"
+  "plugins/soleur/test/git-data-host-reboot.test.sh"
+  "scripts/lib/bearer-curl.sh"
+  "scripts/lib/betterstack-absence.sh"
+  "scripts/lib/betterstack-read-classify.sh"
+  "scripts/lib/betterstack-sources.sh"
+  "scripts/lib/git-data-boot-signal-poll.sh"
+  "scripts/lib/keyward-enroll-readback.sh"
+  "scripts/lib/test-affected-paths.sh"
 )
 
 # tests/scripts/git-data-birth-disclosure-wiring (#8385 slice 2) — the suite parses both workflow files by
@@ -5558,6 +5635,8 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "apps/cla-evidence/freetsa/cacert.pem"
   "apps/cla-evidence/freetsa/tsa.crt"
   "apps/keyward/bin/keyward-admin.ts"
+  "apps/keyward/host/internal/wire/roots.go"  # cited by the ledger row git-data host -> keyward (#13890)
+  "apps/keyward/host/internal/wire/transport.go"  # same row
   "apps/keyward/worker/src/config.js"
   "apps/keyward/worker/src/crypto.js"
   "apps/keyward/worker/src/label-do.js"

@@ -116,6 +116,8 @@ on:
       # (#8189) Same defect for the two workflows git-data-root-key.test.sh and
       # git-data-cutover-access.test.sh parse: a PR editing only one of them must run its guard.
       - ".github/workflows/apply-git-data-root-key.yml"
+      # (#13786) Same for the ci-ssh key root's workflow, which ci-ssh-key-root.test.sh parses and executes.
+      - ".github/workflows/apply-ci-ssh-key-root.yml"
       # (#11181) Same defect class for the cf-lb-overlay route: a PR editing ONLY the
       # workflow, its plan grader, or its suite would skip the guards that watch them.
       - ".github/workflows/cf-lb-overlay.yml"
@@ -1315,6 +1317,15 @@ jobs:
           terraform init -backend=false -input=false -lockfile=readonly
           terraform validate
 
+      # (#13786) Same gap for the ci-ssh key root (nested, so the validate matrix never parses it).
+      - name: Terraform validate the ci-ssh key root
+        working-directory: apps/web-platform/infra/ci-ssh-key-root
+        env:
+          TF_DATA_DIR: ${{ runner.temp }}/ci-ssh-key-root-tf
+        run: |
+          terraform init -backend=false -lockfile=readonly -input=false
+          terraform validate
+
       # (#9175) Same gap again: the inngest rehearsal root nests under the infra dir, so the
       # validate matrix never parses it — without this step a syntax error surfaces only at
       # dispatch, after the environment approval. -backend=false, TF_DATA_DIR out of tree.
@@ -1421,8 +1432,19 @@ jobs:
       # already installs terraform with terraform_wrapper:false (for `terraform console`),
       # which is exactly what the measurement needs; the script would SKIP without it, so
       # registering it in a runner that lacks terraform would be a fake gate (#6454).
+      # (#13890 B-2, Guard 2 / P5) and keeps >= 512 B of stored headroom on the real render.
+      # Until the keyward-host pin is committed, a synthetic pin in build.sh's shape stands in
+      # (a real hash gzips worse than the all-zero sentinel). Pinned by git-data-render-strip-parity.test.sh.
       - name: Check git-data user_data stays under the Hetzner 32 KB cap
-        run: bash apps/web-platform/infra/git-data-userdata-budget.sh
+        run: |
+          set -euo pipefail
+          if [[ ! -e apps/keyward/host/keyward-host.sha256 ]]; then # remove after O1
+            h() { printf 'budget-%s' "$1" | sha256sum | cut -d' ' -f1; }
+            pin="$RUNNER_TEMP/keyward-host.sha256"
+            printf '%s  keyward-host-linux-amd64\n%s  keyward-host-linux-arm64\nrecipient_sha256 %s\n' "$(h amd64)" "$(h arm64)" "$(h recipient)" > "$pin"
+            export GIT_DATA_BUDGET_KEYWARD_PIN="$pin"
+          fi
+          bash apps/web-platform/infra/git-data-userdata-budget.sh --min-headroom 512
 
       # (#8043 NFR2 / Guard 4, ARM 2) THE EVIDENCE-PROVENANCE GUARD, PR-RANGE ARM.
       #

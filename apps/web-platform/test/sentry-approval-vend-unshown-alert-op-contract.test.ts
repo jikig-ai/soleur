@@ -31,11 +31,11 @@ import {
 // op carries `fingerprintBy: "approvalId"` (the only op that does), so the event's fingerprint is
 // ["approval-vend-unshown", approvalId]: one issue per row, counted per row. The approval id is a row UUID (CLO L6: an
 // existing B-4 field); anything that is not a UUID gets no fingerprint. The rule filters on feature + op with an empty
-// trigger group at frequency_minutes 50.
+// trigger group at frequency_minutes 53.
 
 const RULE_LABEL = "approval_vend_unshown";
 const RULE_NAME = "approval-vend-unshown";
-const FREQUENCY = 50;
+const FREQUENCY = 53;
 const ROW = "00000000-0000-4000-8000-00000000a409";
 
 const read = (rel: string): string => stripComments(readFileSync(join(APP_ROOT, rel), "utf8"), rel);
@@ -112,12 +112,12 @@ describe("approval-vend-unshown: the op and its emitter", () => {
 });
 
 describe("approval-vend-unshown: the rule", () => {
-  it("routes the registry's feature and op with an empty trigger group at frequency 50", () => {
+  it("routes the registry's feature and op with an empty trigger group at frequency 53", () => {
     expect(FEATURE).toBe("approval-queue");
     expect(unshownRuleViolations(tf)).toEqual([]);
   });
 
-  it("frequency_minutes 50 is declared once root-wide", () => {
+  it("frequency_minutes 53 is declared once root-wide", () => {
     expect(frequencies(allSentryTf()).filter((f) => f === FREQUENCY)).toHaveLength(1);
   });
 

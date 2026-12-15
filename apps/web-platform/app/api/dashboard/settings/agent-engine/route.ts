@@ -8,6 +8,7 @@ import { AgentEnginePersistenceRepository, type PersistenceClient } from "@/serv
 import { listReviewedEngineDefinitions, reviewedEngineRegistry } from "@/server/agent-engine-reviewed-definitions";
 import { DEFAULT_AGENT_ENGINE_ID, type EngineSettingsMetadata } from "@/server/agent-engine-contract";
 import { reportSilentFallback } from "@/server/observability";
+import { OPENCODE_ENGINE_ID, describeOpencodeEligibility } from "@/server/opencode-route-config";
 import { verifiedUserId } from "@/server/request-auth";
 
 export const dynamic = "force-dynamic";
@@ -38,8 +39,17 @@ export async function GET(request: Request) {
       workspaceId: resolved.workspaceId,
       defaultEngineId: await repository.getDefaultEngine(resolved.workspaceId) ?? DEFAULT_AGENT_ENGINE_ID,
       defaultAuthMode: await repository.getDefaultAuthMode(resolved.workspaceId) ?? "managed",
-      engines: await Promise.all(listReviewedEngineDefinitions().map(async ({ id, version, transport, authModes, enabledForNewRuns }): Promise<EngineSettingsMetadata> =>
-        ({ id, version, transport, authModes, enabledForNewRuns, rolloutEnabled: await isEngineRolloutEnabled(id, resolved.identity.orgId, resolved.identity) }))),
+      engines: await Promise.all(listReviewedEngineDefinitions().map(async ({ id, version, transport, authModes, enabledForNewRuns }): Promise<EngineSettingsMetadata> => {
+        const eligibility = id === OPENCODE_ENGINE_ID ? describeOpencodeEligibility() : null;
+        return {
+          id, version, transport, authModes, enabledForNewRuns,
+          rolloutEnabled: await isEngineRolloutEnabled(id, resolved.identity.orgId, resolved.identity),
+          // Read-only eligibility deny reason (#14181), mirroring rolloutEnabled.
+          ...(eligibility && !eligibility.eligible && eligibility.reason
+            ? { eligibilityDenyReason: eligibility.reason }
+            : {}),
+        };
+      })),
     });
   } catch (error) {
     reportSilentFallback(error, { feature: "agent-engine-settings", op: "read" });

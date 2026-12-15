@@ -132,6 +132,26 @@ RUN npm install -g likec4@1.60.0 --before=2026-10-16 --ignore-scripts
 # `--ignore-scripts` matches the likec4 install mode.
 RUN npm install -g vitest@4.1.12 --before=2026-10-16 --ignore-scripts
 
+# OpenCode CLI (ADR-349, feat-cloud-harness-sandbox-eligibility): the pinned
+# self-hosted binary the sandbox opencode adapter spawns (server/opencode-launcher.ts).
+# The npm `opencode-ai` package tops out at the 1.x line, so the pin follows the
+# GitHub release asset for the exact probed version instead, SHA256-verified
+# against OPENCODE_SHA256 below (the release's SHA256SUMS digest for
+# opencode-linux-x64.tar.gz). KEEP IN SYNC with OPENCODE_BINARY_VERSION /
+# OPENCODE_BINARY_SHA256 in server/opencode-route-config.ts — asserted by
+# test/opencode-binary-pin.test.ts.
+ARG OPENCODE_VERSION=2.5.1
+ARG OPENCODE_SHA256=44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && curl -fsSL "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.tar.gz" \
+       -o /tmp/opencode.tar.gz \
+    && echo "${OPENCODE_SHA256}  /tmp/opencode.tar.gz" | sha256sum -c - \
+    && mkdir -p /tmp/opencode-extract \
+    && tar -xzf /tmp/opencode.tar.gz -C /tmp/opencode-extract \
+    && install -m 0755 /tmp/opencode-extract/opencode /usr/local/bin/opencode \
+    && rm -rf /tmp/opencode.tar.gz /tmp/opencode-extract /var/lib/apt/lists/* \
+    && opencode --version | grep -F "v${OPENCODE_VERSION}"
+
 # Stage 4: Production image with only runtime artifacts
 FROM cli-tools AS runner
 
@@ -533,7 +553,7 @@ RUN set -e; \
 
 # Non-root user (UID 1001 avoids collision with node:24-trixie-slim's built-in node user at UID 1000)
 # With GIT_DATA_STORE_ENABLED=true a workspace's working tree lives at <WORKTREE_ROOT>/<id>, and WORKTREE_ROOT
-# defaults to /var/lib/soleur/worktrees (server/workspace-resolver.ts). On prod/first-boot hosts (#13365,
+# defaults to /var/lib/soleur/worktrees (server/worktree-root-default.ts). On prod/first-boot hosts (#13365,
 # R-PR3-CLAUDE-MOUNT), /var/lib/soleur/worktrees and /home/soleur/.claude are bind-mounted from disjoint
 # sibling directories on the host LUKS volume (/mnt/data/worktrees/<gen>/worktrees and
 # /mnt/data/worktrees/<gen>/claude). Pre-creating, chowning to 1001:1001, and chmod 0700 on

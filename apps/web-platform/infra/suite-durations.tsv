@@ -29,6 +29,7 @@ apps/web-platform/infra/cf-access-deploy-token-rotate.test.sh	100000	estimate
 apps/web-platform/infra/ci-deploy-pqc-probes.test.sh	4500	floor
 apps/web-platform/infra/ci-deploy-wrapper.test.sh	1000	measured
 apps/web-platform/infra/ci-deploy.test.sh	878000	measured
+apps/web-platform/infra/ci-ssh-key-root.test.sh	60000	estimate
 apps/web-platform/infra/cloud-init-ghcr-seed-login.test.sh	32000	measured
 apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh	5500	measured
 apps/web-platform/infra/cloud-init-inngest-provision-unit.test.sh	369500	measured
@@ -138,6 +139,7 @@ apps/web-platform/infra/inngest.test.sh	9500	measured
 apps/web-platform/infra/journald-config.test.sh	1000	measured
 apps/web-platform/infra/kernel-currency.test.sh	4000	floor
 apps/web-platform/infra/key-rotate-workflow.test.sh	420000	estimate
+apps/web-platform/infra/keyward-enroll.test.sh	4000	floor
 apps/web-platform/infra/lb-weight-gate-with-marker.test.sh	9000	measured
 apps/web-platform/infra/lb-weight-gate.test.sh	2000	measured
 apps/web-platform/infra/lib/mutation-scorer-consumers.test.sh	29500	measured
@@ -170,10 +172,12 @@ apps/web-platform/infra/restart-inngest-workflow-guard.test.sh	1000	measured
 apps/web-platform/infra/rule-audit-inngest-pin-workflow-guard.test.sh	6000	measured
 apps/web-platform/infra/run-registered-suites.test.sh	309000	measured
 apps/web-platform/infra/sandbox-canary-soak.test.sh	1000	measured
+apps/web-platform/infra/scripts/g1b-ssh-trio-bootstrap.test.sh	4000	floor
 apps/web-platform/infra/scripts/gen-github-egress-cidr.test.sh	7500	measured
 apps/web-platform/infra/scripts/jump-dial-probe.test.sh	4000	floor
 apps/web-platform/infra/scripts/sigpipe-triage-feasibility.test.sh	2500	measured
 apps/web-platform/infra/scripts/sync-ci-ssh-access-token.test.sh	4000	floor
+apps/web-platform/infra/scripts/untaint-git-data-primary-ip.test.sh	4000	floor
 apps/web-platform/infra/seo-redirect-monitors.test.sh	0	measured
 apps/web-platform/infra/server-tf-set-e.test.sh	0	measured
 apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh	1000	measured

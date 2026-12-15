@@ -69,7 +69,10 @@ inputs:
       The repo variable `vars.GIT_DATA_ROOT_STATE_MIGRATED`, passed explicitly rather
       than read from the `vars` context so the loader test can drive both states without
       a live repository. `"1"` means operator step O8 has moved the root-key state
-      object, after which the legacy bucket is refused.
+      object, after which the loader refuses the shared `soleur-terraform-state` bucket on
+      either arm (the legacy arm refuses outright; CTO ruling R-1). The latch
+      compares bucket names only; which account is read is the root's endpoint, which
+      apply-git-data-root-key.yml reports as `git_data_root_state_endpoint=`.
     required: false
     default: ""
   github-app-runtime-token:
@@ -142,11 +145,15 @@ outputs:
     value: ${{ steps.load.outputs.source }}
   git-data-root-state-bucket:
     description: >-
-      The R2 bucket the git-data-root-key root must `terraform init
+      The R2 bucket the git-data-root-key and ci-ssh-key-root roots must `terraform init
       -backend-config=bucket=…` against: `soleur-terraform-state-privileged` once the
       Tier-B state key pair is present, and the legacy `soleur-terraform-state` before
       that. Empty string when the loader REFUSED (see `git_data_root_state_legacy_after_migration`),
       and empty when the narrow `soleur-deploy-channel` arm ran — that arm owns no state bucket.
+      From the merge of #14068 the root's backend endpoint is on the Soleur account.
+      `soleur-terraform-state-privileged` exists on both accounts, so the name does not say which
+      account is read: the root's endpoint picks it, and apply-git-data-root-key.yml reports it as
+      `git_data_root_state_endpoint=`.
     value: ${{ steps.load.outputs.git_data_root_state_bucket }}
 
 runs:
@@ -239,8 +246,9 @@ runs:
 
         # `soleur-terraform-state-privileged` is declared in
         # apps/web-platform/infra/infra-privileged-environment.tf (legacy account; the same
-        # name on the Soleur account is r2-soleur-account.tf, empty until the #13199
-        # cutover, and the endpoint, not the name, picks the account). A bucket name is not
+        # name on the Soleur account is r2-soleur-account.tf, and the endpoint, not the name,
+        # picks the account; the workflow's git_data_root_state_endpoint= notice reports the
+        # host, not this loader). A bucket name is not
         # a secret, so it is a literal here rather than a ninth Doppler key to keep in
         # sync (terraform-architect; plan simplification pass).
         readonly PRIV_BUCKET="soleur-terraform-state-privileged"
@@ -659,6 +667,19 @@ runs:
             # first `doppler run` and fails with a vendor auth error that says nothing
             # about tiers. Fail here, where the cause is still legible.
             echo "::error title=infra-privileged::verdict=no_credential_source neither DOPPLER_TOKEN_INFRA_PRIVILEGED (Tier B) nor DOPPLER_TOKEN (Tier A) is set. If this job should be Tier B it needs an \`environment:\` from the tier_b_environments set; see knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md."
+            exit 1
+          fi
+          # The post-migration latch on this arm too (CTO ruling R-1, 2026-12-13), first among the
+          # legacy-arm refusals so its verdict is the one the only caller sees (that caller opts in to
+          # doppler-token-tf, whose legacy refusal would otherwise fire first; review FR2-SEC-4). Only
+          # apply-git-data-root-key.yml passes the input, so no other workflow sees it set. Once
+          # the root-key state has moved, a legacy-arm run of that root would init against the
+          # shared bucket; today that fails authentication on the Soleur host, but once a later
+          # phase moves the shared bucket it would read an empty key and plan a new root key.
+          if [[ "${GIT_DATA_ROOT_STATE_MIGRATED:-}" == "1" ]]; then
+            echo "::error title=infra-privileged::source=legacy verdict=git_data_root_state_legacy_after_migration — the repo variable GIT_DATA_ROOT_STATE_MIGRATED=1 says the root-key state has moved to the privileged bucket, but this run is on the legacy Tier-A arm (DOPPLER_TOKEN_INFRA_PRIVILEGED is empty in this job), which has no state pair for it. Refusing before any init. See infra-credential-tiers-8209.md."
+            emit source "legacy"
+            emit git_data_root_state_bucket ""
             exit 1
           fi
           # An opted-in job on the legacy arm would plan against the stand-in and fail late with a
@@ -1113,12 +1134,13 @@ runs:
         fi
 
         # The post-migration latch. Once the operator has copied the object and set the
-        # repo variable (O8), the legacy bucket is STALE — a run that still initialized
+        # repo variable (O8), the shared `soleur-terraform-state` bucket is STALE for this
+        # root (the legacy arm refuses it above too) — a run that still initialized
         # against it would read and write a state object the operator is about to
         # delete, and the divergence would not surface until the next apply planned
         # against the wrong state. Refuse rather than proceed.
         if [[ "${GIT_DATA_ROOT_STATE_MIGRATED:-}" == "1" && "$bucket" != "$PRIV_BUCKET" ]]; then
-          echo "::error title=infra-privileged::verdict=git_data_root_state_legacy_after_migration — the repo variable GIT_DATA_ROOT_STATE_MIGRATED=1 says the root-key state has moved to ${PRIV_BUCKET}, but the Tier-B key pair for it is absent, so this run would initialize against the stale legacy bucket."
+          echo "::error title=infra-privileged::verdict=git_data_root_state_legacy_after_migration — the repo variable GIT_DATA_ROOT_STATE_MIGRATED=1 says the root-key state has moved to ${PRIV_BUCKET}, but the Tier-B key pair for it is absent, so this run would initialize against the stale shared soleur-terraform-state bucket."
           emit source "tier_b"
           emit git_data_root_state_bucket ""
           exit 1

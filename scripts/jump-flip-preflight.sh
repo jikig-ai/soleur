@@ -97,7 +97,7 @@
 # MAIN'S TIP (review D5): the F7 workflows, the lock and pins, C2's files and the keeper file are read from main's tip
 # as GitHub reports it (gh api repos/<repo>/commits/main), extracted with git archive from the local clone; a tip not
 # in the clone is unverified (git fetch origin main). Executed readers still run from this checkout.
-# TEST SEAM (JFP_TEST=1 only): JFP_ROOT (repo root), JFP_NOW (epoch seconds).
+# TEST SEAM (JFP_TEST=1 only): JFP_ROOT (repo root), JFP_NOW (epoch seconds), zero-sleep retry backoff.
 set -uo pipefail
 case "$-" in
   *x*)
@@ -112,9 +112,12 @@ export LC_ALL=C
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 PINNED_NOW=""
+unset JFP_RETRY_SLEEP
+JFP_RETRY_SLEEP=1
 if [[ "${JFP_TEST:-}" == 1 ]]; then
   [[ -n "${JFP_ROOT:-}" ]] && ROOT="$JFP_ROOT"
   [[ "${JFP_NOW:-}" =~ ^[0-9]{1,12}$ ]] && PINNED_NOW="$JFP_NOW"
+  JFP_RETRY_SLEEP=0
 fi
 _now() { if [[ -n "$PINNED_NOW" ]]; then printf '%s\n' "$PINNED_NOW"; else date -u +%s; fi; }
 NOW="$(_now)"
@@ -278,13 +281,13 @@ _epoch() { [[ "${1:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}
 _api() { # <path> <jq over the slurped pages>: non-zero on a gh error, an empty body or a jq error (use error() for shape)
   local raw
   raw="$(gh api --paginate "$1" 2> /dev/null)" || return 1
-  [[ -n "${raw//[[:space:]]/}" ]] || return 1
+  [[ "$raw" =~ [^[:space:]] ]] || return 1
   jq -rs "$2" <<< "$raw" 2> /dev/null
 }
 _api1() { # as _api, first page only: for a newest-run (per_page=1) or a total_count read, which --paginate would walk to the end
   local raw
   raw="$(gh api "$1" 2> /dev/null)" || return 1
-  [[ -n "${raw//[[:space:]]/}" ]] || return 1
+  [[ "$raw" =~ [^[:space:]] ]] || return 1
   jq -rs "$2" <<< "$raw" 2> /dev/null
 }
 RUNS_Q='if length > 0 and all(.[]; (.workflow_runs | type) == "array") then [.[].workflow_runs[]] else error("shape") end'
@@ -317,13 +320,40 @@ _jobs() { # <run id> -> $TMPD/jobs.<id>.json (an array of jobs); non-zero when u
 _step() { # <run id> <step name>: that step's conclusions across the run's jobs, one per line
   jq -r --arg n "$2" '.[] | .steps[]? | select(.name == $n) | (.conclusion // "none")' "$TMPD/jobs.$1.json"
 }
+_job_log_fetch() { # <repo> <job id> <dest file> [<cb dir>]: bounded retry (3 attempts, 1s/2s backoff); non-zero if unreadable or empty
+  [[ -n "${1:-}" && "${2:-}" =~ ^[0-9]+$ && -n "${3:-}" ]] || return 1
+  local d f="$3" cb="${4:-}" errs
+  for d in 1 2 0; do
+    if [[ -n "$cb" ]]; then
+      errs=("$cb/"*.err)
+      if [[ -e "${errs[0]}" && "${#errs[@]}" -ge "${PAR:-8}" ]]; then return 1; fi
+    fi
+    if gh api --allow-escape-sequences "repos/$1/actions/jobs/$2/logs" > "$f" 2> /dev/null && [[ -s "$f" ]]; then
+      return 0
+    fi
+    rm -f "$f"
+    if [[ -n "$cb" ]]; then
+      errs=("$cb/"*.err)
+      if [[ -e "${errs[0]}" && "${#errs[@]}" -ge "${PAR:-8}" ]]; then return 1; fi
+    fi
+    if [[ "$d" != 0 && "${JFP_RETRY_SLEEP:-1}" != 0 ]]; then sleep "$d"; fi
+  done
+  return 1
+}
 _run_logs() { # <run id>: the logs of its concluded jobs, concatenated, in $TMPD/log.<id>; non-zero when any is unreadable
-  local id="$1" jid
+  [[ "${1:-}" =~ ^[0-9]+$ ]] || return 1
+  local id="$1" jid part
   [[ -s "$TMPD/jobs.$id.json" ]] || _jobs "$id" || return 1
   : > "$TMPD/log.$id"
   while read -r jid; do
-    [[ "$jid" =~ ^[0-9]+$ ]] || return 1
-    gh api --allow-escape-sequences "repos/$REPO/actions/jobs/$jid/logs" >> "$TMPD/log.$id" 2> /dev/null || return 1
+    [[ "$jid" =~ ^[0-9]+$ ]] || { rm -f "$TMPD/log.$id"; return 1; }
+    part="$TMPD/log.$id.$jid.tmp"
+    if ! _job_log_fetch "$REPO" "$jid" "$part"; then
+      rm -f "$part" "$TMPD/log.$id"
+      return 1
+    fi
+    cat "$part" >> "$TMPD/log.$id" || { rm -f "$part" "$TMPD/log.$id"; return 1; }
+    rm -f "$part"
   done < <(jq -r '.[] | select(.conclusion == "success" or .conclusion == "failure") | .id' "$TMPD/jobs.$id.json")
   return 0
 }
@@ -451,9 +481,10 @@ _emit3() { # "<ok|bad|unv> <evidence>"
 }
 
 # ── the rehearsal window ──────────────────────────────────────────────────────────────────────────────────────
-_reh_job() { # <repo> <job id> <tmp>: one log read -> <tmp>/rv/<id>.v "id<TAB>verdict<TAB>archive" or <id>.err
+_reh_job() { # <repo> <job id> <tmp>: one log read (bounded retry via _job_log_fetch) -> <tmp>/rv/<id>.v "id<TAB>verdict<TAB>archive" or <id>.err
+  [[ "${2:-}" =~ ^[0-9]+$ ]] || return 1
   local f="$3/rv/$2.log" v a
-  if ! gh api --allow-escape-sequences "repos/$1/actions/jobs/$2/logs" > "$f" 2> /dev/null || [[ ! -s "$f" ]]; then
+  if ! _job_log_fetch "$1" "$2" "$f" "$3/rv"; then
     : > "$3/rv/$2.err"; rm -f "$f"; return 0
   fi
   v="$(grep -aoE 'SKIP \(loud\): bastion-runcmd-rehearsal:|bastion-runcmd-rehearsal: (PASS|FAIL|SKIP|PARTIAL)' "$f" | tail -n 1)"
@@ -461,20 +492,28 @@ _reh_job() { # <repo> <job id> <tmp>: one log read -> <tmp>/rv/<id>.v "id<TAB>ve
   a="$(grep -ac 'with the archive probe failing' "$f")"
   printf '%s\t%s\t%s\n' "$2" "$v" "${a:-0}" > "$3/rv/$2.v"; rm -f "$f"
 }
-_reh_runs() { # <repo> <run id> <tmp>: the run's concluded rehearsal jobs -> <tmp>/rj/<id>, or <id>.err
-  local pp raw
-  for pp in 100 30; do
-    if raw="$(gh api --paginate "repos/$1/actions/runs/$2/jobs?filter=all&per_page=$pp" 2> /dev/null)" && [[ -n "${raw//[[:space:]]/}" ]] \
-      && jq -rs 'if length > 0 and all(.[]; (.jobs | type) == "array") then .[].jobs[] | select(.name | test("bastion-boot-rehearsal"))
-          | select(.conclusion == "success" or .conclusion == "failure") | [.run_id, .id, .started_at, .completed_at, .conclusion] | @tsv
-        else error("shape") end' <<< "$raw" > "$3/rj/$2.tmp" 2> /dev/null; then
-      mv "$3/rj/$2.tmp" "$3/rj/$2" && return 0
-    fi
+_reh_runs() { # <repo> <run id> <tmp>: the run's concluded rehearsal jobs (3 rounds 1s/2s, per_page 100->30) -> <tmp>/rj/<id>, or <id>.err
+  [[ "${2:-}" =~ ^[0-9]+$ ]] || return 1
+  local d pp raw errs
+  for d in 1 2 0; do
+    errs=("$3/rj/"*.err)
+    if [[ -e "${errs[0]}" && "${#errs[@]}" -ge "${PAR:-8}" ]]; then break; fi
+    for pp in 100 30; do
+      if raw="$(gh api --paginate "repos/$1/actions/runs/$2/jobs?filter=all&per_page=$pp" 2> /dev/null)" && [[ "$raw" =~ [^[:space:]] ]] \
+        && jq -rs 'if length > 0 and all(.[]; (.jobs | type) == "array" and all(.jobs[]; type == "object" and (.id | type) == "number" and (.run_id | type) == "number")) then .[].jobs[] | select(.name | test("bastion-boot-rehearsal"))
+            | select(.conclusion == "success" or .conclusion == "failure") | [.run_id, .id, .started_at, .completed_at, .conclusion] | @tsv
+          else error("shape") end' <<< "$raw" > "$3/rj/$2.tmp" 2> /dev/null; then
+        mv "$3/rj/$2.tmp" "$3/rj/$2" && return 0
+      fi
+    done
+    rm -f "$3/rj/$2.tmp"
+    errs=("$3/rj/"*.err)
+    if [[ -e "${errs[0]}" && "${#errs[@]}" -ge "${PAR:-8}" ]]; then break; fi
+    if [[ "$d" != 0 && "${JFP_RETRY_SLEEP:-1}" != 0 ]]; then sleep "$d"; fi
   done
   rm -f "$3/rj/$2" "$3/rj/$2.tmp"
   : > "$3/rj/$2.err"
 }
-export -f _reh_job _reh_runs
 REH=""; REH_OUT=""
 _reh_load() { # sets REH (ok or err:<why>) and REH_OUT (the metrics line); once per run
   [[ -n "$REH" ]] && return 0
@@ -497,11 +536,14 @@ _reh_load() { # sets REH (ok or err:<why>) and REH_OUT (the metrics line); once 
   sort -u -o "$ids" "$ids"
   grep -q . "$ids" || { REH="err:no runs in the window"; return 0; }
   awk -F'\t' '!(NF == 3 && $1 ~ /^[0-9]+$/ && $2 ~ /^[a-z_]+$/ && $3 != "") { b = 1 } END { exit !b }' "$ids" && { REH="err:a run row is malformed"; return 0; }
-  cut -f1 "$ids" | sort -u | xargs -P "$PAR" -I{} bash -c '_reh_runs "$1" "$2" "$3"' _ "$REPO" {} "$TMPD"
+  ( export PAR JFP_RETRY_SLEEP && export -f _reh_runs && cut -f1 "$ids" | sort -u | xargs -P "$PAR" -I{} bash -c '_reh_runs "$1" "$2" "$3"' _ "$REPO" {} "$TMPD" ) \
+    || { REH="err:the rehearsal run-jobs worker pool failed"; return 0; }
   if compgen -G "$TMPD/rj/*.err" > /dev/null; then REH="err:the jobs of $(find "$TMPD/rj" -name '*.err' | wc -l | tr -d ' ') run(s) are unreadable"; return 0; fi
-  find "$TMPD/rj" -type f -exec cat {} + 2> /dev/null | awk -F'\t' 'NF == 5 && !seen[$1 FS $3]++' > "$TMPD/reh.jobs"
+  find "$TMPD/rj" -maxdepth 1 -type f ! -name '*.tmp' ! -name '*.err' -exec cat {} + 2> /dev/null | awk -F'\t' 'NF == 5 && !seen[$1 FS $3]++' > "$TMPD/reh.jobs"
   [[ -s "$TMPD/reh.jobs" ]] || { REH="err:no bastion-boot-rehearsal executions in the window"; return 0; }
-  cut -f2 "$TMPD/reh.jobs" | xargs -P "$PAR" -I{} bash -c '_reh_job "$1" "$2" "$3"' _ "$REPO" {} "$TMPD"
+  awk -F'\t' '!(NF == 5 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/) { b = 1 } END { exit !b }' "$TMPD/reh.jobs" && { REH="err:a rehearsal job row is malformed"; return 0; }
+  ( export PAR JFP_RETRY_SLEEP && export -f _job_log_fetch _reh_job && cut -f2 "$TMPD/reh.jobs" | xargs -P "$PAR" -I{} bash -c '_reh_job "$1" "$2" "$3"' _ "$REPO" {} "$TMPD" ) \
+    || { REH="err:the rehearsal job-logs worker pool failed"; return 0; }
   if compgen -G "$TMPD/rv/*.err" > /dev/null; then REH="err:$(find "$TMPD/rv" -name '*.err' | wc -l | tr -d ' ') job log(s) are unreadable"; return 0; fi
   REH_OUT="$(python3 -I - "$TMPD/reh.jobs" "$TMPD/rv" "$WINDOW_START" "$EPISODE_MAX_S" "$ids" 2> /dev/null <<'PY'
 import datetime, os, sys
@@ -1291,7 +1333,11 @@ it_uf_c() { # <phase>
   since="$(_uf_since "$1" 24h)"
   [[ -n "$since" ]] || { unv "no J-b2 merge time (--jb2-pr)"; return; }
   _bsq_env || { unv "$NO_BSQ"; return; }
-  rows="$(bash "$ROOT/scripts/betterstack-query.sh" --since "$since" --grep 'agent_sessions_live=' --limit 400 2> /dev/null)" || { unv "the control read failed"; return; }
+  # Control read only asserts newest reporter row per host is < 120s old; querying --since "$since" (24h)
+  # with --limit 400 scans 24h of S3 archive (~2,880 rows / ~868 KB) and deterministically trips curl's 60s
+  # --max-time (rc=28). --since 10m --limit 60 keeps the archive arm intact, returns in ~1s, and still fails
+  # closed on any missing or stale (>=120s) host.
+  rows="$(bash "$ROOT/scripts/betterstack-query.sh" --since 10m --grep 'agent_sessions_live=' --limit 60 2> /dev/null)" || { unv "the control read failed"; return; }
   now="$(_now)"
   rows="$(_bs_web_rows <<< "$rows")" || { unv "the control read did not decode"; return; }
   ages="$(jq -rs --argjson now "$now" 'map({h: ((.raw | fromjson? | .host_name) // "" | if IN("soleur-web-platform", "soleur-inngest-prd") then "web-1"
@@ -1425,6 +1471,7 @@ it_zero_drift() {
     ':(exclude)apps/web-platform/infra/rung2-rehearsal' \
     ':(exclude)apps/web-platform/infra/inngest-provision-rehearsal' \
     ':(exclude)apps/web-platform/infra/git-data-root-key' \
+    ':(exclude)apps/web-platform/infra/ci-ssh-key-root' \
     ':(exclude)apps/web-platform/infra/lb-staging' 2> /dev/null || rc=$?
   if [[ "$rc" == 0 ]]; then
     ok "apply run=$aid event=$aev sha=${asha:0:10} age_s=$age no_changes=2 plan_lines=0 infra-parity main=${MAIN_SHA:0:10}"

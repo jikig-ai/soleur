@@ -23,7 +23,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { AGENT_AUTH_ENV_VARS } from "@/server/agent-auth-env-vars";
+import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "@/server/agent-auth-env-vars";
+import { OPENCODE_PRODUCTION_ROUTES } from "@/server/opencode-route-config";
 import { startAnthropicStub, type AnthropicStub } from "./helpers/anthropic-stub";
 import { pointCliAtStub, scrubAmbientCliEnv } from "./helpers/hermetic-cli-env";
 import { doCapture } from "../scripts/sandbox-canary.mjs";
@@ -96,11 +97,14 @@ describe.skipIf(process.platform !== "linux")(
       // opt-in after the masked-/proc bind
       // (hardening, ADR-075 addendum 2026-11-04). It is not a connected-service token, and any OTHER SDK-added unset still reds here.
       const SDK_INTERNAL_UNSETS = ["SRT_ALLOW_NESTED_USERNS"];
-      expect([...new Set(unset.filter((n) => !SDK_INTERNAL_UNSETS.includes(n)))].sort()).toEqual([...AGENT_AUTH_ENV_VARS].sort());
+      // Builder-derived census (#14177): the deny set is Anthropic names ∪ the
+      // opencode credential derivation over the production route table.
+      const EXPECTED_DENY = [...new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)])];
+      expect([...new Set(unset.filter((n) => !SDK_INTERNAL_UNSETS.includes(n)))].sort()).toEqual([...EXPECTED_DENY].sort());
 
       // A later `--setenv <NAME>` would undo the unset; none may follow.
       const reSet = argv.flatMap((tok, i) =>
-        tok === "--setenv" && (AGENT_AUTH_ENV_VARS as readonly string[]).includes(argv[i + 1])
+        tok === "--setenv" && EXPECTED_DENY.includes(argv[i + 1])
           ? [argv[i + 1]]
           : [],
       );

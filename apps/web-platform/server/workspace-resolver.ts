@@ -1,6 +1,7 @@
 import { basename, dirname, isAbsolute, join } from "path";
 import { realpathSync } from "fs";
 import { reportSilentFallback } from "@/server/observability";
+import { WORKTREE_ROOT_DEFAULT } from "./worktree-root-default";
 import {
   awaitChain,
   resolveCurrentWorkspaceId,
@@ -41,7 +42,7 @@ const WORKSPACES_ROOT_DEFAULT = "/workspaces";
 // Host-local NVMe root for a workspace's WORKING TREE once the epic #5274 Phase 2
 // git-data split is enabled (ADR-068 §1). Used only when GIT_DATA_STORE_ENABLED is
 // on; until the PR-C cutover flips that flag, every path resolves to the volume.
-const WORKTREE_ROOT_DEFAULT = "/var/lib/soleur/worktrees";
+// WORKTREE_ROOT_DEFAULT is defined once in ./worktree-root-default (the git-data marker root shares it).
 
 // Mirrors workspace.ts:67 / api-usage.ts:46 — id-shape gate before any value
 // flows into join() to build a bwrap mount path (ADR-038, CWE-22 #5344). The

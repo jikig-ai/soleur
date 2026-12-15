@@ -463,6 +463,11 @@ mkfixtures() {
   # key whose public half is the wrong pin (HK, RL, RB-G).
   ssh-keygen -q -t ed25519 -N '' -C fixture-jump -f "$WORK/k/jf" || return 1
   ssh-keygen -q -t ed25519 -N '' -C fixture-other -f "$WORK/k/other" || return 1
+  # (#13782 D4) The webhook TLS trust anchor stand-in for C1's connector-on render: a P-256 leaf (CA:FALSE, > 1 day),
+  # the shape bastion-connector.sh probe accepts; the fixture CA below is CA:TRUE and the probe refuses it (why=bad_ca).
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=brh-webhook-tls-fixture \
+    -addext "subjectAltName=IP:10.0.1.12" -addext "basicConstraints=critical,CA:FALSE" \
+    -keyout "$WORK/pki/wtls.key" -out "$WORK/pki/wtls.pem" >/dev/null 2>&1 || return 1
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
     -keyout "$WORK/pki/ca.key" -out "$WORK/pki/ca.crt" -subj '/CN=brh fixture CA' \
     -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
@@ -1409,10 +1414,11 @@ selftest_preds
 render() { # <template> <egress-sh> <out.yml> [sentry_ingest_host] [heartbeat path]
   assert_fixture_dir "$WORK"
   local inputs
-  inputs="$(printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="%s", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=https://%s%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s", bastion_jump_log_sh=file("%s"), bastion_hostkey_proof_sh=file("%s"), bastion_permitopen="%s", bastion_jump_set="%s", ssh_source_ip="%s", jump_authorized_key=trimspace(file("%s")), bastion_tunnel_connector=%s, bastion_tunnel_token_env_b64=%s, bastion_connector_sh=file("%s"), bastion_connector_origin_elems="%s", bastion_identity_dsn="%s" }' \
+  inputs="$(printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="%s", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=https://%s%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s", bastion_jump_log_sh=file("%s"), bastion_hostkey_proof_sh=file("%s"), bastion_permitopen="%s", bastion_jump_set="%s", ssh_source_ip="%s", jump_authorized_key=trimspace(file("%s")), bastion_tunnel_connector=%s, bastion_tunnel_token_env_b64=%s, bastion_connector_sh=file("%s"), bastion_connector_origin_elems="%s", bastion_webhook_tls_ca_b64=%s, bastion_identity_dsn="%s" }' \
     "$DSN" "${4:-$INGEST}" "$WORK/k/hk" "$WORK/k/hk.pub" "$2" "$HB_HOST" "${5:-$HB_PATH}" "$BEAT_SH" "$BKM_SH" "$LOGS_TOKEN" "$LOGS_HOST" "$LOGS_HOST" \
     "$BJL_SH" "$PROOF_SH" "$(printf '%s:22 ' "${JUMP_TARGETS[@]}" | sed 's/ $//')" "$(printf '%s, ' "${JUMP_TARGETS[@]}" | sed 's/, $//')" "$SSH_SOURCE_IP" "$WORK/k/jf.pub" \
     "${RENDER_CONN:-false}" "$([ "${RENDER_CONN:-false}" = true ] && printf 'base64encode("TUNNEL_TOKEN=%s\\n")' "$CONN_TOKEN" || printf '""')" "$CONN_SH" "$ORIGIN_ELEMS" \
+    "$([ "${RENDER_CONN:-false}" = true ] && printf 'filebase64("%s")' "$WORK/pki/wtls.pem" || printf '""')" \
     "$([ "${RENDER_CONN:-false}" = true ] && printf 'https://fixtureidkey0@%s/222' "${4:-$INGEST}")")"
   # RENDER_MAP_EDIT: a sed expression over the map, set only by the raw-script check's RED control.
   [ -z "${RENDER_MAP_EDIT:-}" ] || inputs="$(sed "$RENDER_MAP_EDIT" <<<"$inputs")"

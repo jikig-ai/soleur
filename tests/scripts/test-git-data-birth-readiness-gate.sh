@@ -3318,6 +3318,110 @@ MUTATE_G_NEEDLE="PASS" mutate_g "IM11: counting braces on the string-blanked cop
 mutate_suite "M0d: an _il_chk whose condition is 'if true' reds this suite (ILS is the probe)" \
   's|^  if \[\[ "\$rc" -eq "\$want" \&\& "\$out" == \*"\$needle"\* \]\] \&\& { \[\[ -z "\$forbid" \]\] .*; then$|  if true; then|' 1
 
+# ── (B-2) Guard 6: the fileexists-guarded absent payload, and the moved liveness/keyward files ──
+#
+# The keyward-host pin (apps/keyward/host/keyward-host.sha256) does not exist until operator act
+# O1; main.tf reads it only behind `fileexists("${path.module}/<same path>")`. The gate tolerates
+# exactly that absence (and omits the file from the roster, which is what renders) and nothing
+# wider: an unguarded absent payload, a guard on a DIFFERENT path, and a present-but-unreadable
+# guarded payload all still ABORT. Once the file lands it is bound, so an edit to it moves the
+# digest; and the filesha256()-bound liveness trio stays bound though it left user_data.
+_b2_repo() {  # $1 dir; $2 guard path (relative to path.module) or "none"
+  local d="$1" guard="$2" p
+  assert_fixture_dir "$d"
+  rm -rf "$d"; mkdir -p "$d" || _a_setup_fail "could not create $d"
+  cp "$TMP/mixed.yml" "$d/ci.yml" || _a_setup_fail "could not seed the template into $d"
+  _r2_write_module "$d" "${_r2_payloads[@]}"
+  for p in "${_r2_payloads[@]}"; do printf '#!/usr/bin/env bash\n# %s\ntrue\n' "$p" > "$d/$p"; done
+  printf '#!/usr/bin/env bash\ntrue\n' > "$d/git-data-liveness.sh"
+  {
+    printf 'locals {\n'
+    printf '  liveness_sha256 = filesha256("${path.module}/../../git-data-liveness.sh")\n'
+    if [[ "$guard" == none ]]; then
+      printf '  kw_sha256 = filesha256("${path.module}/../../kw/keyward-host.sha256")\n'
+    else
+      printf '  kw_sha256 = fileexists("${path.module}/%s") ? filesha256("${path.module}/../../kw/keyward-host.sha256") : "0"\n' "$guard"
+    fi
+    printf '}\n'
+  } >> "$d/modules/git-data-userdata/main.tf"
+}
+_B2_PIN_REL='../../kw/keyward-host.sha256'
+
+_b2a="$TMP/b2a"; _b2_repo "$_b2a" "$_B2_PIN_REL"
+_b2a_out="$(git_data_rung2_bound_files "$_b2a/ci.yml" 2>&1)"; _b2a_rc=$?
+if [[ "$_b2a_rc" -eq 0 && "$_b2a_out" != *keyward-host.sha256* && "$_b2a_out" == *git-data-liveness.sh* ]]; then
+  pass "B2a: a fileexists-guarded payload that does not exist is omitted from the roster (rc=0), and the filesha256-bound liveness script is in it"
+else
+  fail "B2a: a fileexists-guarded absent payload must be tolerated and omitted" "$_b2a_rc" "$_b2a_out"
+fi
+
+_b2b="$TMP/b2b"; _b2_repo "$_b2b" none
+_g "B2b: the same absent payload WITHOUT the fileexists guard still ABORTs" \
+  1 "keyward-host.sha256" git_data_rung2_bound_files "$_b2b/ci.yml"
+
+_b2c="$TMP/b2c"; _b2_repo "$_b2c" "../../kw/other.sha256"
+_g "B2c: a fileexists guard on a DIFFERENT path does not excuse the absent payload" \
+  1 "keyward-host.sha256" git_data_rung2_bound_files "$_b2c/ci.yml"
+
+_b2d="$TMP/b2d"; _b2_repo "$_b2d" "$_B2_PIN_REL"; mkdir -p "$_b2d/kw"
+printf '%064d  keyward-host-linux-amd64\n' 1 > "$_b2d/kw/keyward-host.sha256"
+_b2d_out="$(git_data_rung2_bound_files "$_b2d/ci.yml" 2>&1)"; _b2d_rc=$?
+if [[ "$_b2d_rc" -eq 0 && "$_b2d_out" == *kw/keyward-host.sha256* ]]; then
+  pass "B2d: once the guarded payload exists it is bound (in the roster)"
+else
+  fail "B2d: a present guarded payload must be bound" "$_b2d_rc" "$_b2d_out"
+fi
+_b2d_h1="$(git_data_rung2_user_data_sha256 "$_b2d/ci.yml" 2>&1)"
+printf '%064d  keyward-host-linux-amd64\n' 2 > "$_b2d/kw/keyward-host.sha256"
+_b2d_h2="$(git_data_rung2_user_data_sha256 "$_b2d/ci.yml" 2>&1)"
+if [[ "$_b2d_h1" =~ ^[0-9a-f]{64}$ && "$_b2d_h2" =~ ^[0-9a-f]{64}$ && "$_b2d_h1" != "$_b2d_h2" ]]; then
+  pass "B2e: an edit to the bound keyward pin moves the evidence digest"
+else
+  fail "B2e: a pin edit must move the digest" "n/a" "h1=$_b2d_h1 h2=$_b2d_h2"
+fi
+_b2d_h3_pre="$(git_data_rung2_user_data_sha256 "$_b2d/ci.yml" 2>&1)"
+printf '# edited\n' >> "$_b2d/git-data-liveness.sh"
+_b2d_h3="$(git_data_rung2_user_data_sha256 "$_b2d/ci.yml" 2>&1)"
+if [[ "$_b2d_h3" =~ ^[0-9a-f]{64}$ && "$_b2d_h3" != "$_b2d_h3_pre" ]]; then
+  pass "B2f: an edit to the fetched (filesha256-bound) liveness script moves the evidence digest — it re-holds the gate though it left user_data"
+else
+  fail "B2f: a liveness edit must move the digest" "n/a" "pre=$_b2d_h3_pre post=$_b2d_h3"
+fi
+rm -f "$_b2d/kw/keyward-host.sha256"
+_b2d_h4="$(git_data_rung2_user_data_sha256 "$_b2d/ci.yml" 2>&1)"
+if [[ "$_b2d_h4" =~ ^[0-9a-f]{64}$ && "$_b2d_h4" != "$_b2d_h3" ]]; then
+  pass "B2g: the pin's arrival or removal changes the roster, so it moves the digest"
+else
+  fail "B2g: pin removal must move the digest" "n/a" "with=$_b2d_h3 without=$_b2d_h4"
+fi
+
+if [[ "$(id -u)" -ne 0 ]]; then
+  _b2h="$TMP/b2h"; _b2_repo "$_b2h" "$_B2_PIN_REL"; mkdir -p "$_b2h/kw"
+  printf 'x\n' > "$_b2h/kw/keyward-host.sha256"; chmod 000 "$_b2h/kw/keyward-host.sha256"
+  _g "B2h: a guarded payload that EXISTS but is unreadable still ABORTs (only absence is tolerated)" \
+    1 "keyward-host.sha256" git_data_rung2_bound_files "$_b2h/ci.yml"
+  chmod 600 "$_b2h/kw/keyward-host.sha256"
+else
+  pass "B2h: skipped as root (an unreadable file is readable to root); the -e test is what gates it"
+fi
+
+# The LIVE roster: the moved liveness trio and the keyward payloads are bound.
+_b2_live="$(git_data_rung2_bound_files "$LIVE" 2>&1)"; _b2_live_rc=$?
+_b2_missing=""
+for _b2_f in git-data-liveness.sh git-data-liveness.service git-data-liveness.timer keyward-enroll.sh 'keyward-enroll@.service' asset-generation git-data-luks-reopen.sh git-data-luks-reopen.service; do
+  grep -q "/${_b2_f}\$" <<<"$_b2_live" || _b2_missing+=" $_b2_f"
+done
+if [[ "$_b2_live_rc" -eq 0 && -z "$_b2_missing" ]]; then
+  pass "B2i: the live roster binds the fetched liveness trio, asset-generation, keyward-enroll.sh/@.service and the reopen payloads"
+else
+  fail "B2i: the live roster is missing bound files" "$_b2_live_rc" "missing:${_b2_missing} :: $_b2_live"
+fi
+if [[ -e "${ROOT}/apps/keyward/host/keyward-host.sha256" ]]; then
+  grep -q '/keyward-host\.sha256$' <<<"$_b2_live" && pass "B2j: the committed keyward pin is bound" || fail "B2j: the committed keyward pin must be bound" "n/a" "$_b2_live"
+else
+  grep -q 'keyward-host\.sha256' <<<"$_b2_live" && fail "B2j: an absent pin must not be in the roster" "n/a" "$_b2_live" || pass "B2j: the absent keyward pin is omitted from the live roster (before O1)"
+fi
+
 # A floor, not equality: it is developer-incremented, so `-eq` would redden the suite on every
 # legitimately added assertion and train the next person to bump it unread. Counts
 # passes+fails, so a genuine failure still counts as HAVING RUN and reports as a failure
@@ -3526,7 +3630,7 @@ mutate_suite "M0d: an _il_chk whose condition is 'if true' reds this suite (ILS 
 #     1  IL8c      control: the real git-data.tf with only the id blanked (the PR-2 shape) => PASS
 #     1  IM12      mutation: deleting the interpolation check releases the fail-open shape
 #   (the redundant `module ""` opener conjunct was removed with no count change; it was an equivalent mutant)
-_FLOOR=306
+_FLOOR=316
 _ran=$((passes + fails))
 if [[ "$_ran" -lt "$_FLOOR" ]]; then
   fails=$((fails + 1))

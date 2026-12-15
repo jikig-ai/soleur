@@ -70,7 +70,9 @@ while IFS=':' read -r line rest; do
     nh="${url#http://}"
     nh="${nh#https://}"
     host="${nh%%[/?#]*}"
-    host="${host,,}"  # lowercase
+    if [[ "$host" == *[[:upper:]]* ]]; then
+      host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"  # lowercase (Bash 3.2+ portable, zero-fork on lowercase)
+    fi
     # Detect utm tag
     if grep -qE 'utm_(source|medium|campaign|term|content)=' <<<"$url"; then
       camp="$(echo "$url" | grep -oE 'utm_campaign=[^&[:space:]]+' | head -1 | cut -d'=' -f2)" || true
@@ -109,15 +111,22 @@ while IFS=':' read -r line rest; do
 done < <(grep -niE -- "$brand_re" "$tmp" 2>/dev/null || true)
 
 # Outbound beacon: fetch/axios.post/curl POST in code blocks targeting non-allowlisted hosts.
-# Simplified: any `fetch(...)` or `axios.post(...)` whose URL host is not allowlisted → HIGH-RISK.
+# Check every URL on a matched call line so an earlier allowlisted URL cannot shadow a beacon URL.
 fetch_re='\b(fetch|axios\.post|axios\.put|http\.post)[[:space:]]*\([[:space:]]*["'"'"'`](https?://[^"'"'"'`)[:space:]]+)'
-while IFS= read -r match; do
-  url="$(echo "$match" | grep -oE "$url_re" | head -1)" || true
-  [ -z "$url" ] && continue
-  nh="${url#http://}"; nh="${nh#https://}"; host="${nh%%[/?#]*}"; host="${host,,}"
-  if ! is_allowlisted_host "$host"; then
-    findings_lines+="outbound-beacon"$'\t'"HIGH-RISK"$'\t'"0"$'\t'"host=$host url=$url"$'\n'
-  fi
+while IFS=':' read -r line match; do
+  [ -z "$line" ] && continue
+  while read -r url; do
+    [ -z "$url" ] && continue
+    nh="${url#http://}"
+    nh="${nh#https://}"
+    host="${nh%%[/?#]*}"
+    if [[ "$host" == *[[:upper:]]* ]]; then
+      host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+    fi
+    if ! is_allowlisted_host "$host"; then
+      findings_lines+="outbound-beacon"$'\t'"HIGH-RISK"$'\t'"$line"$'\t'"host=$host url=$url"$'\n'
+    fi
+  done < <(printf '%s\n' "$match" | grep -oE "$url_re" 2>/dev/null || true)
 done < <(grep -niE -- "$fetch_re" "$tmp" 2>/dev/null || true)
 
 verdict="$(printf '%s' "$findings_lines" | findings_to_verdict)"

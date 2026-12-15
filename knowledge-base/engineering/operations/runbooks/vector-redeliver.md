@@ -169,7 +169,7 @@ Verify **off-host**. No SSH (`hr-no-ssh-fallback-in-runbooks`).
 
 1. **The apply asserted it already.** The provisioner greps the delivered `/etc/vector/vector.toml` for its expected Source-4 tags and asserts `vector.service` is active, so a green run is already evidence the file landed and the agent came back. The checks below are the independent confirmation.
 
-2. **Deploy-status webhook** — single authenticated GET, no SSH. This is one tunnel with **multiple connector replicas** and Cloudflare load-balances across them (`tunnel.tf:32`, `:79`), so the connector that answers is not pinned — but the `deploy.` ingress rule's *service* is origin-relative and pinned to `var.web_hosts["web-1"].private_ip:9000` (`tunnel.tf:53-54`, #6594). Whichever replica answers therefore proxies to web-1:
+2. **Deploy-status webhook** — single authenticated GET, no SSH. This is one tunnel with **multiple connector replicas** and Cloudflare load-balances across them (`tunnel.tf:32`, `:79`), so the connector that answers is not pinned — but the `deploy.` ingress rule's *service* is origin-relative: it goes to web-1's stunnel `:9443`, which proxies to webhook on loopback `:9000` (`tunnel.tf` `local.tunnel_origin_deploy`, #6594; ADR-346). Whichever replica answers therefore proxies to web-1:
 
    ```bash
    WS=$(doppler secrets get WEBHOOK_DEPLOY_SECRET -p soleur -c prd_terraform --plain)

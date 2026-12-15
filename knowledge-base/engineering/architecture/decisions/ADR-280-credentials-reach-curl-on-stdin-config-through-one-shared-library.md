@@ -498,3 +498,14 @@ The last four heartbeat sites leave curl's argv and the residual allowlist of st
 ## Addendum — 2026-11-11 (#12616, review of PR #12645)
 
 Appended; nothing above is changed. The 2026-10-13 rule that agent-run curl snippets in plugin markdown carry no `--noproxy '*'` has one carve-out: an agent- or operator-run, read-only Hetzner read-back whose text must equal a runbook pin byte for byte. Today that is the `soleur:postmerge` Phase 5.7 one-liner. It must equal runbook 6894's section-5c line and is built from the same `RB_HDR` as runbook 6604's read-only lines (`curl --disable --noproxy "*" -sS --config - --max-time 30`), pinned by row N3b of `plugins/soleur/test/sole-copy-drift-check.test.sh`. `--disable` first and `--noproxy "*"` keep a `.curlrc` or a proxy variable in the operator's environment from reading or redirecting the bearer. Two existing deviations are not covered by this carve-out, because neither equals a runbook pin: the five `--noproxy '*'` snippets in `plugins/soleur/skills/flag-bootstrap/SETUP.md` (2026-10-07, before the rule) and `plugins/soleur/skills/postmerge/references/alert-channel-sweep.md` (2026-10-25, after it). They are not precedent for it; #12675 tracks reconciling them. Unlike `bc_curl`, the inline form does not unset `SSLKEYLOGFILE`, `CURL_CA_BUNDLE` and the like; that is the residual PR #12645 declared in its ruling 8d. The cost is the one that rule named: on a host whose only egress is a mandatory proxy the read-back fails, and it fails visibly (`read-failed`, exit 2), never with a wrong word.
+
+## Addendum — 2026-12-13 (#13199 P3, PR #14068): an operator-run site with one `-K` channel per pair
+
+Appended; nothing above is changed. `scripts/r2-state-move.sh` is an operator-run site, not a GitHub
+Actions step, and it departs from the stdin-config shape on purpose: its PUT's stdin is the object body,
+so each credential pair reaches curl as one `user = "<id>:<secret>"` line on `-K /dev/fd/N` from a process
+substitution, under `env -i`, never on argv, a file or stdin. It prints this ADR's refusal marker
+(`SOLEUR_CREDENTIAL_REFUSED script=r2-state-move reason=<token_shape|control_char>`) on stderr. The
+rulings are D10 and Q-K of the #13199 P3 decision record, summarised in the runbook
+`knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`; the
+suite is `plugins/soleur/test/r2-state-move.test.sh` (rows 6, 29, 47).

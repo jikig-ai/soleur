@@ -1,10 +1,8 @@
 # soleur
 
-Your AI Engineering Department: the technical co-founder you never had to hire, an AI CTO that ships, fixes and maintains your SaaS, while you approve every production release through a pull request in your own GitHub repository. Hand-picked beta for SaaS founders: [apply as a Beta Tester](https://soleur.ai/pricing/#apply).
+Your AI Engineering Department: the technical co-founder you never had to hire, an AI CTO and AI engineering team that ships, operates and maintains your SaaS, while you approve every production release through a pull request in your own GitHub repository. Hand-picked beta for SaaS founders: [apply as a Beta Tester](https://soleur.ai/pricing/#apply).
 
 This repository holds the self-hosted Soleur plugin, the developer path: free and source-available under BSL 1.1, running in your own coding harness (Claude Code, Grok Build, Codex, Devin CLI, or OpenCode), with you paying your own model usage.
-
-70 agents across engineering, finance, legal, marketing, operations, product, sales, and support -- compounding your company knowledge with every session.
 
 [![Version](https://img.shields.io/github/v/release/jikig-ai/soleur)](https://github.com/jikig-ai/soleur/releases)
 [![License](https://img.shields.io/badge/License-BSL_1.1-blue.svg)](LICENSE)
@@ -13,7 +11,7 @@ This repository holds the self-hosted Soleur plugin, the developer path: free an
 
 ## What is Soleur?
 
-Soleur gives a single founder the leverage of a full organization. **70 agents**, **4 commands**, and **114 skills** that compound your company knowledge over time -- every problem you solve makes the next one easier.
+Soleur's self-hosted plugin bundles **70 agents**, **4 commands**, and **114 skills** — led by engineering workflows with optional specialists across other company functions — compounding your project knowledge with every session.
 
 ## Installation
 
@@ -249,7 +247,7 @@ Per-harness setup guides: [Claude Code](https://code.claude.com/docs/en/plugins)
 
 See **[full component reference](./plugins/soleur/README.md)** for all agents, commands, and skills.
 
-## Your AI Organization
+## Specialist Domains (Self-Hosted Plugin)
 
 | Department | What It Does | Entry Point |
 |-----------|-------------|-------------|

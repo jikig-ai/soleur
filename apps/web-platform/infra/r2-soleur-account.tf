@@ -1,10 +1,13 @@
 # apps/web-platform/infra/r2-soleur-account.tf
 #
 # #13199 P2 (Ref #12931, ADR-329 amendment 2026-12-01): the three TARGET R2 buckets on the Soleur
-# account. They are EMPTY until each group's cutover (#13199 P3 onward); nothing reads or writes them
-# yet. Every live R2 consumer (the state backends, the LUKS header escrow doppler_secrets,
-# local.r2_s3_endpoint, cf_r2_account_id, the apps/cla-evidence root) still points at the legacy
-# account until its own cutover PR.
+# account. Still exactly three buckets here. Both Terraform state groups have moved to the Soleur
+# host: the privileged git-data-root-key state at #13199 P3 (into terraform_state_privileged_soleur
+# below), and the shared state of the nine other roots at P4 into `soleur-terraform-state`, a bucket
+# the runbook bootstraps OUTSIDE Terraform (a backend bucket cannot live in the state it holds;
+# runbooks/r2-soleur-account-move-13199.md). The LUKS header escrow doppler_secrets,
+# local.r2_s3_endpoint, cf_r2_account_id and the apps/cla-evidence root still point at the legacy
+# account until P5 (LUKS headers) and P6 (cla-evidence).
 #
 # NO doppler_secret AND NO CONSUMER HERE, by design: a consumer lands in its group's own file at
 # cutover (r2-soleur-account.test.sh refuses anything but the three buckets in this file).

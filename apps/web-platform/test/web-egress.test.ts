@@ -31,6 +31,8 @@ import * as SentryMock from "@sentry/nextjs";
 
 import { buildAgentEnv, GIT_CARRIER_ENV_PIN } from "@/server/agent-env";
 import { buildAgentSandboxConfig } from "@/server/agent-runner-sandbox-config";
+import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "@/server/agent-auth-env-vars";
+import { OPENCODE_PRODUCTION_ROUTES } from "@/server/opencode-route-config";
 import {
   withoutTokenPath,
   egressGwTarget,
@@ -181,7 +183,7 @@ describe("buildAgentSandboxConfig — allowWebEgress (#9534)", () => {
   // the W1 baseline only, which is also what makes "turn Agent web access off" a real remedy for `gh`.
   const ENTITLED_DENY_LITERAL = [
     "ALL_PROXY", "ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "BLUESKY_APP_PASSWORD",
-    "BUTTONDOWN_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLOUDFLARE_API_TOKEN", "DOPPLER_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_TOKEN",
+    "BUTTONDOWN_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLOUDFLARE_API_TOKEN", "DEEPSEEK_API_KEY", "DOPPLER_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_TOKEN",
     "GITHUB_TOKEN", "GIT_ASKPASS", "GIT_INSTALLATION_TOKEN", "GIT_SSH_COMMAND", "GIT_TERMINAL_PROMPT", "GIT_USERNAME",
     "GOOGLE_APPLICATION_CREDENTIALS", "HETZNER_API_TOKEN", "LINKEDIN_ACCESS_TOKEN", "OPENAI_API_KEY", "PLAUSIBLE_API_KEY",
     "RESEND_API_KEY", "SSH_AGENT_PID", "SSH_AUTH_SOCK", "STRIPE_SECRET_KEY", "X_BEARER_TOKEN", "all_proxy",
@@ -202,8 +204,9 @@ describe("buildAgentSandboxConfig — allowWebEgress (#9534)", () => {
     }
   });
 
-  it("a non-entitled session gets the W1 baseline ONLY, so `gh` keeps its credentials (the toggle-off remedy)", () => {
-    expect(denyNames(false)).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]);
+  it("a non-entitled session gets the W1 baseline + builder-derived opencode census ONLY, so `gh` keeps its credentials (the toggle-off remedy) (#14177)", () => {
+    const baseline = [...new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)])].sort();
+    expect(denyNames(false)).toEqual(baseline);
     for (const n of ["GH_TOKEN", "GIT_ASKPASS", "GIT_INSTALLATION_TOKEN", "GITHUB_TOKEN"]) expect(denyNames(false)).not.toContain(n);
   });
 
@@ -230,8 +233,9 @@ describe("buildAgentSandboxConfig — allowWebEgress (#9534)", () => {
     const names = (
       cfg as { credentials: { envVars: { name: string }[] } }
     ).credentials.envVars.map((e) => e.name);
+    // #14177: baseline is W1 auth vars + the builder-derived opencode census.
     expect(new Set(names)).toEqual(
-      new Set(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]),
+      new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)]),
     );
     // The shared token dir is denied for EVERY session — it holds other
     // sessions' live bearer files (existence = the gateway credential).

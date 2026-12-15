@@ -2050,7 +2050,7 @@ jobs:
     # download cache (measured in #9300), so both carry the same --before date
     # (BUMPING LIKEC4 in render-c4-model.sh).
     #
-    # Two CLIs ARE installed for tests in this shard:
+    # Three CLIs ARE installed for tests in this shard:
     #  - gitleaks: code-to-prd.test.sh (#2726), gitleaks-rules.test.sh,
     #    gitleaks-merge-commit.test.sh and git-commit-secret-scan.test.sh probe
     #    RUNNABILITY (`gitleaks version` exits 0 — not `command -v`, which an
@@ -2060,6 +2060,11 @@ jobs:
     #    suites go red here rather than skipping green. Version + SHA pinned
     #    identically to .github/workflows/secret-scan.yml — to upgrade, bump
     #    both files together.
+    #  - ripgrep (`rg`): tests/scripts/test-no-tofu-ssh.sh Stage-1 prefilter
+    #    (#13881, PR #14184); tests/scripts/test-no-tofu-ssh-mutation.sh fails
+    #    loud under CI=true if ripgrep is absent so CI cannot silently degrade
+    #    to the unoptimized git fallback. Version + SHA pinned identically across
+    #    test-scripts, test-scripts-heavy, and main-health-monitor.yml.
     #  - likec4 (version + --before date): plugins/soleur/test/c4-model-freshness.test.sh
     #    renders the .c4 sources and byte-diffs the committed model.likec4.json. The
     #    version MUST match apps/web-platform/Dockerfile + package.json
@@ -2069,6 +2074,8 @@ jobs:
     env:
       GITLEAKS_VERSION: "8.24.2"
       GITLEAKS_SHA256: "fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e"
+      RIPGREP_VERSION: "16.0.0"
+      RIPGREP_SHA256: "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0"
       # The group is still passed POSITIONALLY to the runner (`bash scripts/test-all.sh
       # scripts`), while the shard arrives through the environment. Two mechanisms side by
       # side, deliberately: TEST_GROUP selects WHICH suites exist for this job, SCRIPTS_SHARD
@@ -2107,6 +2114,19 @@ jobs:
           chmod +x gitleaks
           sudo mv gitleaks /usr/local/bin/gitleaks
           gitleaks version
+
+      - name: Install ripgrep (pinned, sha-verified)
+        run: |
+          set -euo pipefail
+          curl --fail --retry 5 --retry-all-errors -sSLo "$RUNNER_TEMP/ripgrep.tgz" \
+            "https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_VERSION}/ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${RIPGREP_SHA256}  $RUNNER_TEMP/ripgrep.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/ripgrep.tgz" --strip-components=1 -C "$RUNNER_TEMP" \
+            "ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl/rg"
+          rm -f "$RUNNER_TEMP/ripgrep.tgz"
+          chmod +x "$RUNNER_TEMP/rg"
+          sudo mv "$RUNNER_TEMP/rg" /usr/local/bin/rg
+          rg --version
 
       # Kept on purpose: three suites here render through `npx`, and this install is their
       # download-cache warm-up. Enforced by scripts-shard-runtime-coverage.test.sh.
@@ -2216,6 +2236,8 @@ jobs:
     env:
       GITLEAKS_VERSION: "8.24.2"
       GITLEAKS_SHA256: "fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e"
+      RIPGREP_VERSION: "16.0.0"
+      RIPGREP_SHA256: "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0"
       # Same two-channel shape as test-scripts: the group arrives POSITIONALLY
       # (`bash scripts/test-all.sh scripts-heavy`), the shard through the env.
       SCRIPTS_SHARD: ${{ matrix.shard }}
@@ -2237,6 +2259,19 @@ jobs:
           chmod +x gitleaks
           sudo mv gitleaks /usr/local/bin/gitleaks
           gitleaks version
+
+      - name: Install ripgrep (pinned, sha-verified)
+        run: |
+          set -euo pipefail
+          curl --fail --retry 5 --retry-all-errors -sSLo "$RUNNER_TEMP/ripgrep.tgz" \
+            "https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_VERSION}/ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${RIPGREP_SHA256}  $RUNNER_TEMP/ripgrep.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/ripgrep.tgz" --strip-components=1 -C "$RUNNER_TEMP" \
+            "ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl/rg"
+          rm -f "$RUNNER_TEMP/ripgrep.tgz"
+          chmod +x "$RUNNER_TEMP/rg"
+          sudo mv "$RUNNER_TEMP/rg" /usr/local/bin/rg
+          rg --version
 
       # No likec4 install in this job: no registration it runs invokes likec4, and every
       # consumer falls back to `npx`. c4-likec4-version-pin.test.ts pins the install count.

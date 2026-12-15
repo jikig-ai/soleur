@@ -321,7 +321,7 @@
       "1213799"
     ],
     "enabled": true,
-    "frequency": 50,
+    "frequency": 53,
     "name": "approval-vend-unshown",
     "triggerConditions": [],
     "triggerLogicType": "single"
@@ -1497,6 +1497,22 @@
             "comparison": {
               "key": "stage",
               "match": "eq",
+              "value": "keyward_host_dl"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "stage",
+              "match": "eq",
+              "value": "liveness_fetch"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "stage",
+              "match": "eq",
               "value": "luks_open"
             },
             "type": "tagged_event"
@@ -1535,15 +1551,7 @@
     "enabled": true,
     "frequency": 24,
     "name": "git-data-boot-fatal",
-    "triggerConditions": [
-      {
-        "comparison": {
-          "interval": "1h",
-          "value": 0
-        },
-        "type": "event_frequency_count"
-      }
-    ],
+    "triggerConditions": [],
     "triggerLogicType": "single"
   },
   "git-data-boot-warning": {
@@ -1761,6 +1769,162 @@
       }
     ],
     "triggerLogicType": "any-short"
+  },
+  "git-data-keyward": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "label",
+              "match": "eq",
+              "value": "prd"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "stage",
+              "match": "in",
+              "value": "luks_reopen_fallback,keyward_enroll"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 50,
+    "name": "git-data-keyward",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
+  },
+  "git-data-keyward-hygiene": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "kw_warn",
+              "match": "eq",
+              "value": "1"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "label",
+              "match": "eq",
+              "value": "prd"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 9,
+    "name": "git-data-keyward-hygiene",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
+  },
+  "git-data-keyward-unpaired": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "label",
+              "match": "eq",
+              "value": "prd"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "stage",
+              "match": "eq",
+              "value": "keyward_unpaired_replace"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 8,
+    "name": "git-data-keyward-unpaired",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
+  },
+  "git-data-unavailable": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "op",
+              "match": "in",
+              "value": "git-data-unavailable,git-data-store-tip-rescued"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 180,
+    "name": "git-data-unavailable",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
   },
   "github-webhook-founder-ambiguous": {
     "actionFilters": [

@@ -258,15 +258,21 @@ JUMP_SET="$(printf '%s' "$JUMP_TARGETS" | sed 's/ /, /g')"
 ORIGIN_ELEMS="$(grep -vE '^[[:space:]]*(#|$)' "$ORIGINS_LOCK" | sed 's/:/ . /' | paste -sd, - | sed 's/,/, /g')"
 [[ "$ORIGIN_ELEMS" =~ ^[0-9.]+\ \.\ [0-9]+(,\ [0-9.]+\ \.\ [0-9]+)*$ ]] || harness "bastion-connector-origins.lock is unreadable"
 FIXTURE_TUNNEL_TOKEN="$(python3 -c 'import base64, hashlib, json; h = lambda s: hashlib.sha256(s.encode()).hexdigest(); print(base64.b64encode(json.dumps({"a": h("fixture-a")[:32], "t": "%s-%s-%s-%s-%s" % (lambda x: (x[:8], x[8:12], x[12:16], x[16:20], x[20:32]))(h("fixture-t")), "s": base64.b64encode(bytes.fromhex(h("fixture-s"))).decode()}, separators=(",", ":")).encode()).decode())')"
+# (#13782 D4) A synthesized stand-in for the webhook TLS trust anchor (a P-256 leaf, IP SAN, as webhook-tls.tf mints):
+# the connector-on render's CA input, and the size the BUDGET row measures.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=soleur-webhook-tls-fixture \
+  -addext "subjectAltName=IP:10.0.1.12" -addext "basicConstraints=critical,CA:FALSE" \
+  -keyout "$WORK/wtls-ca.key" -out "$WORK/wtls-ca.pem" >/dev/null 2>&1 || harness "could not synthesize the webhook TLS CA fixture"
 # The template inputs, in bastion.tf's order. render() and render_stored() share them, so the BUDGET row
 # measures the same render the other rows check. PROOF_SH may be overridden per row, as EGRESS_SH is; CONN=true
 # renders the connector on (bastion.tf's token input is "" when it is off).
 tpl_inputs() { # <egress-script> <private-key> <public-key>
-  local tok='""'
+  local tok='""' ca='""'
   [[ "${CONN:-false}" != true ]] || tok="base64encode(\"TUNNEL_TOKEN=$FIXTURE_TUNNEL_TOKEN\\n\")"
-  printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="o1.ingest.de.sentry.io", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s", bastion_jump_log_sh=file("%s"), bastion_hostkey_proof_sh=file("%s"), bastion_permitopen="%s", bastion_jump_set="%s", ssh_source_ip="%s", jump_authorized_key=trimspace(file("%s")), bastion_tunnel_connector=%s, bastion_tunnel_token_env_b64=%s, bastion_connector_sh=file("%s"), bastion_connector_origin_elems="%s", bastion_identity_dsn="%s" }' \
+  [[ "${CONN:-false}" != true ]] || ca="filebase64(\"$WORK/wtls-ca.pem\")"
+  printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="o1.ingest.de.sentry.io", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s", bastion_jump_log_sh=file("%s"), bastion_hostkey_proof_sh=file("%s"), bastion_permitopen="%s", bastion_jump_set="%s", ssh_source_ip="%s", jump_authorized_key=trimspace(file("%s")), bastion_tunnel_connector=%s, bastion_tunnel_token_env_b64=%s, bastion_connector_sh=file("%s"), bastion_connector_origin_elems="%s", bastion_webhook_tls_ca_b64=%s, bastion_identity_dsn="%s" }' \
     "$DSN" "$2" "$3" "$1" "$BEAT_URL" "$BEAT_SH" "$BKM_SH" "$LOGS_TOKEN" "$LOGS_HOST" "$LOGS_HOST" "$BJL_SH" "$PROOF_SH" "$JUMP_PERMITOPEN" "$JUMP_SET" "$SSH_SOURCE_IP" "$JUMP_PUB" \
-    "${CONN:-false}" "$tok" "$CONN_SH" "$ORIGIN_ELEMS" "$([[ "${CONN:-false}" != true ]] || printf 'https://fixtureidkey0@o1.ingest.de.sentry.io/222')"
+    "${CONN:-false}" "$tok" "$CONN_SH" "$ORIGIN_ELEMS" "$ca" "$([[ "${CONN:-false}" != true ]] || printf 'https://fixtureidkey0@o1.ingest.de.sentry.io/222')"
 }
 
 # ── SCRIPT BYTES (#13414, no terraform) ─────────────────────────────────────────────────────
@@ -409,6 +415,8 @@ WANT = sorted(["indent(4, host_ssh_ed25519_private_key)", "host_ssh_ed25519_publ
                # helper raw, the origin elements, and the loopback key line's source and key (F16).
                "bastion_tunnel_token_env_b64", "sentry_dsn", "indent(6, bastion_connector_sh)",
                "bastion_connector_origin_elems", "private_ip", "jump_authorized_key",
+               # (#13782 D4) the deploy. origin's trust anchor (base64), inside the connector block only.
+               "bastion_webhook_tls_ca_b64",
                # (#13894 ruling A) the id sender's identity-project DSN, inside the connector block only.
                "bastion_identity_dsn"])
 got = sorted(re.findall(r"(?<!\$)\$\{([^}]*)\}", t))
@@ -425,6 +433,24 @@ else cases=$((cases + 1)); fail "script bytes mutant: an expression on a comment
 if mutate "$TPL" "$WORK/sb/wexpr.yml" '${indent(6, bastion_egress_sh)}' '${indent(6, base64encode(bastion_egress_sh))}' > "$WORK/sb/wexpr.out"; then
   EXPECT="template expressions: extra" check "script bytes mutant: the egress slot re-wrapped in base64encode" RED tpl_exprs_ok "$WORK/sb/wexpr.yml"
 else cases=$((cases + 1)); fail "script bytes mutant: the egress slot re-wrapped in base64encode (did not land)" "$(cat "$WORK/sb/wexpr.out")"; fi
+
+# (#13782 review F5) bastion-runcmd-rehearsal.test.sh's render() map must name exactly tpl_inputs's keys: that suite
+# is docker-only and not required, and it went red when a template key was added here and not there.
+brh_keys_ok() { python3 - "$1" "$(tpl_inputs x y z)" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+m = re.search(r"inputs=\"\$\(printf '\{ (.*?) \}'", s)
+if not m: sys.exit("rehearsal render() inputs map not found")
+k = lambda t: sorted(x for x in re.findall(r"([a-z0-9_]+)=", t) if not x.startswith(("HEARTBEAT_URL", "LOGS_")))
+want, got = k(sys.argv[2].split("{", 1)[1]), k(m.group(1))
+if not want: sys.exit("tpl_inputs has no keys (precondition)")
+if got != want: sys.exit("rehearsal map keys differ: missing %r, extra %r" % (sorted(set(want) - set(got)), sorted(set(got) - set(want))))
+PY
+}
+check "rehearsal parity: bastion-runcmd-rehearsal.test.sh render() names exactly tpl_inputs's keys" PASS brh_keys_ok "$DIR/bastion-runcmd-rehearsal.test.sh"
+if mutate "$DIR/bastion-runcmd-rehearsal.test.sh" "$WORK/sb/brh.sh" ' bastion_webhook_tls_ca_b64=%s,' '' > "$WORK/sb/brh.out"; then
+  EXPECT="missing ['bastion_webhook_tls_ca_b64']" check "rehearsal parity mutant: the CA key dropped from the rehearsal map" RED brh_keys_ok "$WORK/sb/brh.sh"
+else cases=$((cases + 1)); fail "rehearsal parity mutant: the CA key dropped from the rehearsal map (did not land)" "$(cat "$WORK/sb/brh.out")"; fi
 
 # ── Render (terraform templatefile) ─────────────────────────────────────────────────────────
 if ! command -v terraform >/dev/null 2>&1; then
@@ -2181,6 +2207,67 @@ if jump_infra '  default     = ["web-2"]' '  default     = ["web-1", "bastion"]'
 else cases=$((cases + 1)); fail "jump: the web holder moved (did not land)" "$(cat "$WORK/ji.out")"; fi
 sed 's/^ssh_source_ip .*/ssh_source_ip 10.0.1.12/' "$JUMP_LOCK" > "$WORK/lock.bad"
 EXPECT="ssh_source_ip" check "jump: a lock naming another source" RED python3 "$LINT" jump "$DIR" "$WORK/lock.bad"
+# (#12867 J-b2, R11 / U7) Birth-input freeze while local.jump_holder == bastion: while the committed holder is
+# bastion, bastion-jump-inputs.lock must match both the derived jump values AND the J-b2 pinned sha256 (so a PR cannot
+# edit variables.tf + lock together without draining via J-c first), and resource "tls_private_key" "ci_ssh" in
+# ci-ssh-key.tf must match its J-b2 pinned sha256. Inert while the committed holder is not bastion, so J-c does not
+# touch this file. scripts/jump-flip-preflight.sh it_r11_lock_row pins this file's call to jump_holder_committed.
+# shellcheck source=../../../scripts/lib/jump-holder.sh
+source "$ROOT/scripts/lib/jump-holder.sh" || harness "jump-holder.sh did not load"
+R11_LOCK_SHA256="20506d46e55a7a55e8b8cfe8d6ab154f07f8845022f3ed4c526e32b938ae532a"
+R11_CISSH_SHA256="6b7f46dfc7fa6987523d82d8724081113c297df8394a115ecd5cabfcf9b8ef42"
+r11_lock_freeze() { # <repo-root> <infra-dir> <lock-file>
+  local h lock_sha ci_block ci_sha
+  h="$(jump_holder_committed "$1")" || { echo "r11: jump_holder_committed refused"; return 1; }
+  if [[ "$h" == bastion ]]; then
+    python3 "$LINT" jump "$2" "$3" || { echo "r11: bastion holds jump and bastion-jump-inputs.lock drifted from derived values (merge J-c first)"; return 1; }
+    lock_sha="$(sha256sum "$3" | awk '{print $1}')"
+    if [[ "$lock_sha" != "$R11_LOCK_SHA256" ]]; then
+      echo "r11: bastion holds jump and bastion-jump-inputs.lock hash drifted ($lock_sha != $R11_LOCK_SHA256; merge J-c first)"
+      return 1
+    fi
+    [[ -f "$2/ci-ssh-key.tf" ]] || { echo "r11: missing $2/ci-ssh-key.tf"; return 1; }
+    ci_block="$(awk '/^resource "tls_private_key" "ci_ssh" \{/{f=1} f{print} f && /^\}/{exit}' "$2/ci-ssh-key.tf")"
+    [[ -n "$ci_block" ]] || { echo "r11: resource tls_private_key.ci_ssh missing from ci-ssh-key.tf"; return 1; }
+    ci_sha="$(printf '%s\n' "$ci_block" | sha256sum | awk '{print $1}')"
+    if [[ "$ci_sha" != "$R11_CISSH_SHA256" ]]; then
+      echo "r11: bastion holds jump and tls_private_key.ci_ssh block hash drifted ($ci_sha != $R11_CISSH_SHA256; merge J-c first)"
+      return 1
+    fi
+  fi
+}
+check "jump R11: live tree satisfies birth-input freeze under committed holder" PASS r11_lock_freeze "$ROOT" "$DIR" "$JUMP_LOCK"
+R11_BASTION_ROOT="$WORK/r11-bastion"
+mkdir -p "$R11_BASTION_ROOT/apps/web-platform/infra"
+printf 'locals {\n  jump_holder = "bastion"\n}\n' > "$R11_BASTION_ROOT/apps/web-platform/infra/tunnel.tf"
+EXPECT="r11: bastion holds jump" check "jump R11: committed holder bastion + drifted lock fails RED" RED r11_lock_freeze "$R11_BASTION_ROOT" "$DIR" "$WORK/lock.bad"
+# Co-updated variables.tf + lock (passes bastion-lint jump, but lock sha256 differs from pinned J-b2 hash) must still RED under bastion.
+R11_COUP="$WORK/r11-coup"
+mkdir -p "$R11_COUP"
+cp "$DIR/git-data.tf" "$R11_COUP/git-data.tf"
+cp "$DIR/bastion-hostkey-proof.sh" "$R11_COUP/bastion-hostkey-proof.sh"
+cp "$DIR/ci-ssh-key.tf" "$R11_COUP/ci-ssh-key.tf"
+mutate "$DIR/variables.tf" "$R11_COUP/variables.tf" "$WEB2_LINE" "$WEB2_LINE
+    \"web-3\" = { location = \"hel1\", private_ip = \"10.0.1.12\", lb_weight = 1 }" > "$WORK/r11-coup.out" \
+  && sed 's/^jump_targets \(.*\) 10\.0\.1\.20$/jump_targets \1 10.0.1.12 10.0.1.20/' "$JUMP_LOCK" > "$WORK/lock.coup"
+EXPECT="bastion-jump-inputs.lock hash drifted" check "jump R11: co-updated variables+lock under bastion fails RED (pinned lock hash)" RED r11_lock_freeze "$R11_BASTION_ROOT" "$R11_COUP" "$WORK/lock.coup"
+# Mutated tls_private_key.ci_ssh block in ci-ssh-key.tf must RED under bastion.
+R11_CIKEY="$WORK/r11-cikey"
+mkdir -p "$R11_CIKEY"
+cp "$DIR/variables.tf" "$R11_CIKEY/variables.tf"
+cp "$DIR/git-data.tf" "$R11_CIKEY/git-data.tf"
+cp "$DIR/bastion-hostkey-proof.sh" "$R11_CIKEY/bastion-hostkey-proof.sh"
+sed 's/algorithm = "ED25519"/algorithm = "RSA"/' "$DIR/ci-ssh-key.tf" > "$R11_CIKEY/ci-ssh-key.tf"
+EXPECT="tls_private_key.ci_ssh block hash drifted" check "jump R11: mutated tls_private_key.ci_ssh block under bastion fails RED" RED r11_lock_freeze "$R11_BASTION_ROOT" "$R11_CIKEY" "$JUMP_LOCK"
+R11_WEB_ROOT="$WORK/r11-web"
+mkdir -p "$R11_WEB_ROOT/apps/web-platform/infra"
+printf 'locals {\n  jump_holder = "web-3"\n}\n' > "$R11_WEB_ROOT/apps/web-platform/infra/tunnel.tf"
+check "jump R11: non-bastion committed holder leaves lock freeze inert on drifted lock" PASS r11_lock_freeze "$R11_WEB_ROOT" "$DIR" "$WORK/lock.bad"
+check "jump R11: non-bastion committed holder leaves ci_ssh freeze inert on mutated ci-ssh-key.tf" PASS r11_lock_freeze "$R11_WEB_ROOT" "$R11_CIKEY" "$JUMP_LOCK"
+R11_BAD_ROOT="$WORK/r11-bad"
+mkdir -p "$R11_BAD_ROOT/apps/web-platform/infra"
+printf 'locals {\n}\n' > "$R11_BAD_ROOT/apps/web-platform/infra/tunnel.tf"
+EXPECT="r11: jump_holder_committed refused" check "jump R11: unreadable committed holder refuses RED" RED r11_lock_freeze "$R11_BAD_ROOT" "$DIR" "$JUMP_LOCK"
 
 # ── CONNECTOR (#12867 C-a, plan Guards 1 and 3) ─────────────────────────────────────────────
 echo "CONNECTOR"
@@ -2201,7 +2288,7 @@ PY
 }
 # The connector's artifacts: none may reach the off render (a connector line moved out of a block or put in a raw
 # script renders while off, though the stripped template carries it too).
-CONN_ART='cloudflared|bastion-connector|TUNNEL_TOKEN|dport 7844|connector_id|bastion_tunnel'
+CONN_ART='cloudflared|bastion-connector|TUNNEL_TOKEN|dport 7844|connector_id|bastion_tunnel|webhook-tls-ca'
 # off_ok <template> <egress-script>: the off render equals the stripped template's render (same inputs) and names
 # no connector artifact.
 off_ok() {
@@ -2278,6 +2365,29 @@ for k in ("User=cloudflared", "--no-autoupdate", "--grace-period 30s", "TimeoutS
 PY
 }
 check "connector on: the token rides only its b64 env file (root:cloudflared 0640, defer), never argv" PASS tok_ok "$WORK/on.raw"
+# (#13782 D4/D10) The deploy. origin's trust anchor: one b64 entry, root:root 0644, not deferred, decoding to the
+# input PEM, written before the token file so the probe (runcmd) and cloudflared find it on first start.
+ca_ok() { python3 - "$1" "$WORK/wtls-ca.pem" <<'PY'
+import base64, sys, yaml
+L = open(sys.argv[1]).read().splitlines()
+doc = yaml.safe_load("\n".join(L[1:-1] if L and L[0].startswith("<<") else L))
+paths = [w["path"] for w in doc["write_files"]]
+ca = [w for w in doc["write_files"] if w["path"] == "/etc/soleur/webhook-tls-ca.pem"]
+assert len(ca) == 1, "%d webhook-tls-ca.pem entries" % len(ca)
+w = ca[0]
+assert {k: w.get(k) for k in ("encoding", "owner", "permissions", "defer")} == {"encoding": "b64", "owner": "root:root", "permissions": "0644", "defer": None}, "the CA entry is not b64, root:root 0644, undeferred: %r" % {k: w[k] for k in w if k != "content"}
+assert base64.b64decode(w["content"]) == open(sys.argv[2], "rb").read(), "the CA entry does not decode to the input PEM"
+assert paths.index("/etc/soleur/webhook-tls-ca.pem") < paths.index("/etc/soleur/bastion-tunnel.env"), "the CA entry follows the token file"
+PY
+}
+check "connector on: the webhook TLS trust anchor is one b64 entry, root:root 0644, undeferred, the input PEM" PASS ca_ok "$WORK/on.raw"
+if mutate "$TPL" "$WORK/ca1.yml" '    content: ${bastion_webhook_tls_ca_b64}
+' '    content: ${bastion_webhook_tls_ca_b64}
+    defer: true
+' > "$WORK/ca1.out"; then
+  CONN=true render "$WORK/ca1.yml" "$EGRESS_SH" "$WORK/ca1.raw"
+  EXPECT="undeferred" check "connector on mutant: the CA entry deferred" RED ca_ok "$WORK/ca1.raw"
+else cases=$((cases + 1)); fail "connector on mutant: the CA entry deferred (did not land)" "$(cat "$WORK/ca1.out")"; fi
 CN_RED=()
 cn_row() { # <label> <want> <from> <to> <expected> [lock]: a template edit, rendered on, through the egress lint
   local n="$WORK/cn$((cases + 1))"
@@ -2562,10 +2672,11 @@ echo
 # round 1: egress 27, the heartbeat PATH/export rows, the value pins and the first-post journal reads), plus row 7's two where an nft checker could prove it discriminates (a leg
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead), plus the connector-on
 # baseline's nft -c row under the same condition. +5 (CTO Q1): the connector-on stored budget row and the four
-# prose-block mutants (P1-P4).
+# prose-block mutants (P1-P4). +2 (#13782 D4): the connector-on webhook TLS trust-anchor row and its deferred mutant. +2 (#13782 review F5): the rehearsal render-key parity row and its mutant.
+# +7 (#12867 J-b2 R11/U7): live freeze check, bastion+drifted lock RED, co-updated lock+vars RED, mutated ci_ssh RED, non-bastion lock/ci_ssh inert PASS, unreadable holder RED.
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((461 + 3 * NFT_RAN))
+MIN_CASES=$((472 + 3 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

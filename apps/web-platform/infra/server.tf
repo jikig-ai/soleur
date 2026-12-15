@@ -505,7 +505,8 @@ resource "hcloud_server" "web" {
     #
     # The old ingress-split objection to moving the connector does not apply: all three
     # tunnel ingress services are origin-RELATIVE to private IPs (tunnel.tf — deploy.→
-    # ${web_hosts["web-1"].private_ip}:9000, ssh.→…:22, registry.→10.0.1.30:5000), so a
+    # web-1's stunnel :9443, which proxies to webhook on loopback :9000 (ADR-346); ssh.→…:22,
+    # registry.→10.0.1.30:5000), so a
     # connector on web-2 proxies to web-1's services over the private net; ADR-114 I1's
     # single-connector invariant is unchanged (still exactly one). The ADR-068 A-record
     # coupling concern was about the connector following the A record — it does not have
@@ -3609,6 +3610,7 @@ resource "terraform_data" "webhook_tls_install" {
 # (#13782, ADR-346) Public CA delivery to web-2 (the active Cloudflare Tunnel connector) + live
 # 3-leg TLS 1.3 verification against web-1:9443. Carries ZERO credential material (public cert
 # PEM only; W2_CRED_RE clean and Guard 1 denylist-checked).
+# Changing this anchor: ADR-346 "Trust-anchor rotation".
 resource "terraform_data" "webhook_tls_ca_web2" {
   depends_on = [terraform_data.webhook_tls_install]
 

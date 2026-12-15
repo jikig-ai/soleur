@@ -75,3 +75,15 @@ The passing control is what makes this conclusive: it is not an auth, endpoint o
 ## Addendum — 2026-11-19 (#12931)
 
 Cross-reference only: the backend, its bucket and its endpoint stay on the legacy Cloudflare account after the 2026-11-18 zone move; the backend endpoint is a literal on the legacy account (a backend block reads no variable) and is unchanged, and ADR-329 routes every variable-driven R2 surface through `var.cf_r2_account_id`, which a validation pins to the legacy account, so the zone/account flip cannot re-home them.
+
+## Amendment — 2026-12-14 (#13199 P4)
+
+Appended; no earlier paragraph is edited. Takes effect at the merge of PR #14137, which follows the pre-merge per-object proof (fence steps 2 to 6): from that merge on, the backends below point at the Soleur bucket. The move is complete only once the receipt on #13199 is posted, after the post-merge proofs; until then those proofs are pending.
+
+- **Account.** The shared bucket `soleur-terraform-state` is read and written on the Soleur Cloudflare account (`66d4f93f…`). The nine backend blocks' `endpoints.s3` literal names that account; bucket name, keys and `use_lockfile = false` are unchanged (CTO P4-16g). The Decision and AP-003 stand: the backend is still R2.
+- **Bootstrapped outside Terraform.** A backend bucket cannot live in the state it holds, so the bucket is created by the runbook with `locationHint=weur` and the default jurisdiction, not declared (CTO P4-8; Q-G superseded).
+- **Object set.** The nine moved roots plus the factory-orchestrator root's own key (`factory-orchestrator/terraform.tfstate`: its backend names this bucket on the Soleur host since PR #14119, and the object exists only once that root is applied; the copy never touches it, CTO P4-27). No tenant object: any `tenants/` key stops the copy (CTO P4-20, CLO L4).
+- **Legacy side.** The legacy-account copies are no longer written by any backend or by either state pair (both legacy pairs revoked at T0) until the dated T+30 deletion issue runs. They are not read-only: the residual write paths `CF_API_TOKEN_R2`, `cla_evidence_state_write` and account-admin tokens survive and are caught by `listing unchanged` (plan Property 3); the telegram-bridge orphan is not copied and is deleted with them (CTO P4-3, P4-14).
+- **Unchanged.** R2 still keeps no versions; #7992 stays open.
+
+Procedure and rollback: `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`. Plan: the file ending in `2026-12-14-infra-r2-p4-shared-state-move-plan.md` (archived in PR #14137 under `knowledge-base/project/plans/archive/`, timestamp-prefixed). No status change.

@@ -1739,9 +1739,10 @@ CTO ruling Q3 and R-retry of 2026-12-02, narrowed by the CLO ruling of the same 
   bundle is removed, and no email is sent for it.
 
 This is a read edge from the web application to the git-data store, over the same pinned-host-key SSH
-transport as replication (ADR-237). Checkpoint refs (`refs/checkpoints/*`) are pushed by no refspec
-(`gitDataPushRefspecs` in `server/git-data-replication.ts`), so in-flight checkpoint state is not in a
-store-built export; that is what `uncommitted_changes_not_included` states.
+transport as replication (ADR-237). Checkpoint refs (`refs/checkpoints/*`) are never pushed: the session-end
+push sends only the differing `refs/heads/*` and `refs/tags/*` (`replicateToGitData` in
+`server/git-data-replication.ts`), so in-flight checkpoint state is not in a store-built export; that is what
+`uncommitted_changes_not_included` states.
 
 **Pending, not authored here:** the worktree-placement amendment (bind a per-generation directory on the
 LUKS volume onto the unchanged in-container `WORKTREE_ROOT`, with session transcripts moved alongside, CTO

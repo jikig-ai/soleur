@@ -1,6 +1,6 @@
 # Soleur
 
-A full AI organization across engineering, finance, marketing, legal, operations, product, sales, and support. Every decision you make teaches the system. Every project gets better and faster than the last.
+Your AI Engineering Department — self-hosted multi-agent plugin with compounding project memory and optional cross-functional specialists. Every decision you make teaches the system. Every project gets better and faster than the last.
 
 ## Quick Start
 
@@ -300,7 +300,7 @@ All commands use the `soleur:` prefix to avoid collisions with built-in commands
 | `mastra` | Build and test Mastra (TypeScript AI agent framework) projects, with no session content sent off-machine |
 | `model-launch-review` | Audit the per-model-release checklist (Anthropic; xAI/Cognition freshness rows) and auto-fix stale model-ID swaps via a CI-gated PR |
 | `nextjs-react` | Next.js and React guidance for plan, work and review, deferring to the project's own Next.js docs |
-| `provider-skills` | Load synced, read-only upstream third-party cloud provider skills (Cloudflare, AWS Core, Google Cloud; Soleur is independent of and not endorsed by those vendors) |
+| `provider-skills` | Load synced, read-only upstream third-party cloud provider and Terraform skills (Cloudflare, AWS Core, Google Cloud, Azure, Vercel, HashiCorp Terraform; Soleur is independent of and not endorsed by those vendors, including HashiCorp, IBM, and Vercel) |
 | `skill-creator` | Create, refine, audit, and package Claude Code skills |
 | `spec-templates` | Structured feature specifications and task tracking |
 | `typescript-node` | TypeScript/Node.js style, ESM package layout, strict tsconfig, TSDoc, and Biome formatter/linter defaults |

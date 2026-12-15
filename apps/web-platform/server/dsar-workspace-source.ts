@@ -48,6 +48,7 @@ import { fetchWorkspaceForExport, type ExportFetchResult } from "./git-data-clie
 import { isGitDataStoreEnabled, workspacePathForWorkspaceId } from "./workspace-resolver";
 import { LEASE_LIVENESS_WINDOW_MS, assertSafeWorktreeId } from "./worktree-write-lease";
 import { runWorkspaceLocalGit } from "./workspace-local-git";
+import { WORKTREE_ROOT_DEFAULT } from "./worktree-root-default";
 
 const log = createChildLogger("dsar-workspace-source");
 
@@ -155,9 +156,8 @@ export const MATERIALIZE_LIST_TIMEOUT_MS = 60_000;
 export const MATERIALIZE_READ_TREE_TIMEOUT_MS = 120_000;
 export const MATERIALIZE_CHECKOUT_TIMEOUT_MS = 600_000;
 const UNAVAILABLE_OP = "dsar-workspace-source-unavailable";
-// The default of workspace-resolver.ts's WORKTREE_ROOT_DEFAULT (not exported there). The test pins that this root is a
-// member of `workspaceTenantDenyRoots()`, so a drift between the two reddens.
-const WORKTREE_ROOT_DEFAULT = "/var/lib/soleur/worktrees";
+// WORKTREE_ROOT_DEFAULT comes from the one shared leaf (./worktree-root-default), as in workspace-resolver.ts. The test
+// pins that this root is a member of `workspaceTenantDenyRoots()`.
 
 /** The RAW worktree root (flag-independent), where export temp dirs live. */
 export function dsarExportTempRoot(): string {
