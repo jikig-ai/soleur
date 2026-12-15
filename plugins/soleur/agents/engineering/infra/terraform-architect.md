@@ -103,8 +103,9 @@ nothing.
   automatic hybrid `X25519MLKEM768` KEX from drifting off), and `zero_rtt = "off"` on
   POST/webhook zones to avoid 0-RTT replay. On `cloudflare/cloudflare` v5, emit equivalent
   per-setting `cloudflare_zone_setting` resources (`setting_id = "min_tls_version"`, `"tls_1_3"`,
-  `"0rtt"`). Keep `disclosed_as: "not-publicly-claimed"` on new ledger entries until live
-  measurement and `soleur:legal:clo` sign-off.
+  `"0rtt"`). Never publish public PQC claims from HCL config alone — keep
+  `disclosed_as: "not-publicly-claimed"` until live `production-image` measurement plus
+  `soleur:legal:clo` and human-principal sign-off.
 
 - **Long-lived (10–15yr) classical certificates:** flag `tls_self_signed_cert`,
   `tls_locally_signed_cert`, Cloudflare Origin CA certs, or private PKI resources configured with
@@ -112,9 +113,13 @@ nothing.
   cert-manager, or Terraform `time_rotating` + `create_before_destroy`) or tracked crypto-agile
   migration plan exists.
 
-- Cross-reference `scripts/encryption-posture-ledger.json` (the SSOT for every persistent
-  store's declared posture -- owned by the encryption-posture Layer A/B detector, do not edit
-  directly when merely generating HCL; file a row alongside the resource),
+- Inside `jikig-ai/soleur`, cross-reference `scripts/encryption-posture-ledger.json` (the SSOT
+  for every persistent store's declared posture -- owned by the encryption-posture Layer A/B
+  detector, do not edit directly when merely generating HCL; file a row alongside the resource);
+  external Soleur user repositories apply these HCL defaults generically without coupling to
+  Soleur's internal ledger. See
+  [pqc-posture-defaults.md](${CLAUDE_PLUGIN_ROOT}/skills/plan/references/pqc-posture-defaults.md)
+  (portable plugin reference),
   [ADR-140](../../../../../knowledge-base/engineering/architecture/decisions/ADR-140-encryption-posture-as-a-design-time-default.md),
   and
   [ADR-343](../../../../../knowledge-base/engineering/architecture/decisions/ADR-343-post-quantum-cryptography-triage-claimability-and-ledger-contract.md)
@@ -127,7 +132,7 @@ When reviewing existing .tf files, scan for issues and report findings grouped b
 
 **Critical (stop deployment):** Hardcoded credentials (`password =`, `AKIA*`, `ghp_*` patterns), unencrypted databases, wildcard IAM (`Action = "*"`), SSH/RDP open to `0.0.0.0/0`.
 
-**High (fix before production):** Public S3 buckets, missing Hetzner firewall attachments, unencrypted S3 storage, resources in default VPC, missing CloudTrail, HA/standby hosts pinned to the SAME DC as prod (no DC-failure resilience, and a `-replace` during a DC capacity shortage destroys-then-fails-to-recreate — see Sharp Edges), `cryptsetup luksFormat` omitting `--type luks2 --cipher aes-xts-plain64 --key-size 512` or using weak LUKS ciphers/key sizes, and Cloudflare/LB configs omitting `tls_1_3 = "on"`, setting `min_tls_version` below `"1.2"`, or capping listeners at TLS 1.2.
+**High (fix before production):** Public S3 buckets, missing Hetzner firewall attachments, unencrypted S3 storage, resources in default VPC, missing CloudTrail, HA/standby hosts pinned to the SAME DC as prod (no DC-failure resilience, and a `-replace` during a DC capacity shortage destroys-then-fails-to-recreate — see Sharp Edges), `cryptsetup luksFormat` omitting `--type luks2 --cipher aes-xts-plain64 --key-size 512` or using weak LUKS ciphers/key sizes, and Cloudflare/LB configs omitting `tls_1_3 = "on"`, setting `min_tls_version` below `"1.2"`, capping listeners at TLS 1.2, or prematurely dropping TLS 1.2 fallback (`min_tls_version = "1.3"` or TLS 1.3-only LB policies without telemetry proving zero legacy breakage).
 
 **Medium (technical debt):** Missing tags, no VPC flow logs, servers without private networks, sensitive variables without `sensitive = true`, unencrypted state backend, and long-lived (10–15yr) classical certificates (`tls_self_signed_cert`, Origin CA, or private PKI) lacking an automated rotation path or crypto-agile rotation plan.
 

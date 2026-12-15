@@ -62,7 +62,7 @@ cf() { curl --disable --proto '=https' -m 30 -sS --config - "$@" < <(printf 'hea
 # Zone Settings (SSL mode, security level, browser integrity, bot fight mode)
 cf "$BASE/zones/$ZONE_ID/settings" | jq '.result[] | {id, value}'
 
-# TLS / Hybrid PQC Zone Settings (expect min_tls_version >= "1.2", tls_1_3 == "on", 0rtt == "off" on webhook zones)
+# Standalone TLS / Hybrid PQC filter (subset of Zone Settings above; expect min_tls_version >= "1.2", tls_1_3 == "on", 0rtt == "off" on webhook zones)
 cf "$BASE/zones/$ZONE_ID/settings" | jq '.result[] | select(.id == "min_tls_version" or .id == "tls_1_3" or .id == "0rtt") | {id, value}'
 
 # DNS Records
@@ -108,8 +108,8 @@ Paid plan notes: `GET /zones/<id>/firewall/rules` and `GET /zones/<id>/rulesets`
 
 **Hybrid PQ probe caveats:**
 
-- **OpenSSL version check & graceful fallback:** `X25519MLKEM768` requires OpenSSL 3.5+ / 4.x (`openssl version`). On OpenSSL < 3.5 (for example OpenSSL 3.0 on Ubuntu 24.04) or macOS LibreSSL, `-groups X25519MLKEM768:X25519` fails locally with an unrecognized group error — never misreport that client error as a server missing PQC; retry with `openssl s_client -connect <domain>:443 -servername <domain> -tls1_3 </dev/null` to check TLS 1.3 + chain health and record PQC KEX as `unverified (local OpenSSL < 3.5)` (or probe using Go >= 1.24).
-- **Handshake parse boundary & claimability:** Parse `Protocol : TLSv1.3` and `Negotiated TLS1.3 group:` strictly before the first `Verify return code: 0 (ok)` line so post-handshake server output on OpenSSL 4.x cannot spoof a hybrid group match. Do not extrapolate public PQC claims from an ad-hoc CLI check — public claims require live `production-image` evidence plus `soleur:legal:clo` and human-principal sign-off (`disclosed_as: "not-publicly-claimed"` until then).
+- **OpenSSL version check & graceful fallback:** `X25519MLKEM768` requires OpenSSL 3.5+ / 4.x (`openssl version`). On OpenSSL < 3.5 (for example OpenSSL 3.0 on Ubuntu 24.04) or macOS LibreSSL, `-groups X25519MLKEM768:X25519` fails locally with an unrecognized group error — never misreport that client error as a server missing PQC; retry with `openssl s_client -connect <domain>:443 -servername <domain> -tls1_3 </dev/null` to check TLS 1.3 + chain health and record PQC KEX as `unverified (local OpenSSL < 3.5)` (or probe using Go >= 1.25 for `tls.ConnectionState.CurveID`).
+- **Handshake parse boundary & claimability:** Parse `Protocol : TLSv1.3`, `Negotiated TLS1.3 group:`, and `Server/Peer Temp Key:` strictly before the first `Verify return code: 0 (ok)` line so post-handshake server output on OpenSSL 4.x cannot spoof a hybrid group match. Do not extrapolate public PQC claims from an ad-hoc CLI check — public claims require live `production-image` evidence plus `soleur:legal:clo` and human-principal sign-off (`disclosed_as: "not-publicly-claimed"` until then).
 
 Output all findings inline in the conversation. Never write audit results, WAF rules, Zero Trust policies, or other sensitive configuration details to files -- aggregated security findings in an open-source repository would be an attacker roadmap.
 

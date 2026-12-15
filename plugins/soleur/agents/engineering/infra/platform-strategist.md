@@ -45,15 +45,17 @@ a provider-managed store does not).
 - **No exception without a tracking issue.** If a store or connection is deliberately left
   plaintext or unverified, that is a decision recorded here with a named justification and a
   tracking issue — not a decision deferred to implementation.
-- **HNDL horizon & three-class PQC triage (before HCL exists):** evaluate Mosca's inequality
-  (`data_sensitivity_lifetime + migration_time > CRQC_horizon`). Whenever true — or unknown for
-  regulated, customer, or credential payloads — classify every store, transport hop, and
-  asymmetric primitive into three buckets:
+- **HNDL (Harvest Now, Decrypt Later) horizon & three-class PQC triage (before HCL exists):**
+  evaluate Mosca's inequality (`data_sensitivity_lifetime + migration_time > CRQC_horizon`, where
+  CRQC = Cryptographically Relevant Quantum Computer). Whenever true — or unknown for regulated,
+  customer, or credential payloads — classify every store, transport hop, and asymmetric primitive
+  into three buckets:
   - **Class B (asymmetric key exchange & escrow — urgent HNDL):** default to NIST FIPS 203
-    hybrids (`TLS 1.3 + X25519MLKEM768`, OpenSSH `mlkem768x25519-sha256` on 9.9+/10.0+ or
-    `sntrup761x25519-sha512@openssh.com` on 9.0+, and `age1pq1...` ML-KEM-768+X25519 for offline
-    recovery escrow) while keeping classical TLS 1.2+ / SSH fallback enabled for external peers
-    unless an accepted closed-loop ADR mandates PQ-only.
+    hybrids (`TLS 1.3 + X25519MLKEM768`, OpenSSH `mlkem768x25519-sha256` on 9.9+/10.0+, and
+    `age1pq1...` ML-KEM-768+X25519 for offline recovery escrow; use pre-FIPS-203
+    `sntrup761x25519-sha512@openssh.com` as the OpenSSH 9.0–9.8 hybrid fallback) while keeping
+    classical TLS 1.2+ / SSH fallback enabled for external peers unless an accepted closed-loop
+    ADR mandates PQ-only.
   - **Class A (symmetric >=256-bit & SHA-256 — already Grover-safe):** verify and pin
     (`AES-256-GCM`, `ChaCha20-Poly1305`, LUKS2 `aes-xts-plain64 --key-size 512`, `SHA-256`,
     `HKDF-SHA256`, `HMAC-SHA256`, ~128-bit PQ security); do NOT churn already-compliant stores.
@@ -71,6 +73,8 @@ This axis is enforced downstream by the design-time gate (`soleur:plan` §2.11 /
 `soleur:deepen-plan` §4.10) and, inside `jikig-ai/soleur`, the encryption-posture ledger
 (`scripts/encryption-posture-ledger.json`); external Soleur user repositories apply these
 strategy axes generically without coupling to Soleur's internal ledger. See
+[pqc-posture-defaults.md](${CLAUDE_PLUGIN_ROOT}/skills/plan/references/pqc-posture-defaults.md)
+(portable plugin reference) alongside
 [ADR-140](../../../../../knowledge-base/engineering/architecture/decisions/ADR-140-encryption-posture-as-a-design-time-default.md)
 and
 [ADR-343](../../../../../knowledge-base/engineering/architecture/decisions/ADR-343-post-quantum-cryptography-triage-claimability-and-ledger-contract.md)
