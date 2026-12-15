@@ -43,8 +43,7 @@ assert_fixture_dir() {
   esac
 }
 
-# lint-trap-ownership: ok standalone suite — literal /var/tmp base required by fixture-relative-assert (mktemp-inherits) and cleaned on EXIT trap
-SUITE_ROOT="$(mktemp -d /var/tmp/r2lhm.XXXXXXXX)"
+SUITE_ROOT="$(mktemp -d "${TMPDIR:-/var/tmp}/r2lhm.XXXXXXXX")"
 assert_fixture_dir "$SUITE_ROOT"
 # Private per-run tmpfs dir under /dev/shm so LH18 residue check is atomic under parallel runs
 SHM_TEST="$(mktemp -d "/dev/shm/r2lhm-suite.XXXXXXXX")"
@@ -131,6 +130,9 @@ TOOLDIR="$SUITE_ROOT/bin"
 R2_STORE="$SUITE_ROOT/r2"
 DOP_STORE="$SUITE_ROOT/doppler"
 mkdir -p "$TOOLDIR" "$R2_STORE" "$DOP_STORE"
+assert_fixture_dir "$TOOLDIR"
+assert_fixture_dir "$R2_STORE"
+assert_fixture_dir "$DOP_STORE"
 
 cat > "$TOOLDIR/curl" <<'PYEOF'
 #!/usr/bin/env python3
@@ -375,6 +377,7 @@ PYEOF
 chmod +x "$TOOLDIR/doppler"
 
 reset_r2() {
+  assert_fixture_dir "$R2_STORE"
   rm -rf "$R2_STORE/legacy" "$R2_STORE/soleur"
   mkdir -p "$R2_STORE/legacy/soleur-workspaces-luks-header" \
            "$R2_STORE/legacy/soleur-workspaces-luks-header-web" \
@@ -399,6 +402,7 @@ JSON
 }
 
 reset_doppler() {
+  assert_fixture_dir "$DOP_STORE"
   cat > "$DOP_STORE/state.json" <<JSON
 {
   "secrets": {
@@ -449,6 +453,7 @@ make_synth_luks_header "$UUID_WEB_LIVE" "$FAKE_PASS_LIVE" "$HDR_BUILD/web-live.i
 SUT_ARGS=()
 OUT="" ERR="" RRC=0
 run_sut() {
+  assert_fixture_dir "$SUITE_ROOT"
   local out_f="$SUITE_ROOT/sut.out" err_f="$SUITE_ROOT/sut.err"
   RRC=0
   /usr/bin/env -i \

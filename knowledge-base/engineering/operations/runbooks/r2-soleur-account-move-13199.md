@@ -1294,6 +1294,7 @@ doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only
 ```
 
   Then prove live `probe-legacy --expect open` + live `boundary-check --side legacy` on both configs -> revoke Soleur tokens (and temporary 1-day legacy read tokens if Step 5 had not yet deleted them) -> delete `prd_r2_move_13199` + `doppler run clean --all`.
+
 - **Branch C (after Step 6 PR #14210 merge):** Run live `scripts/r2-luks-header-move.sh boundary-check --bucket-class <web1|web> --side soleur --receipt-manifest <hex>` on both buckets first (using live Soleur pairs). If both `before-boundary`: recreate `prd_r2_move_13199` and mint 2 fresh legacy R&W pairs into `prd_r2_move_13199` as `P5_WEB1_LEGACY_READ_*` and `P5_WEB_LEGACY_READ_*` (keeping live Soleur pairs intact) -> **revert PR #14210 FIRST** and wait for `MERGED` + `apply-web-platform-infra.yml::apply` restoring `WORKSPACES_HEADER_R2_ENDPOINT` to legacy (asserting `conclusion=success`, `resource_deletes=0`, `luks_passphrase_rotations=0`, CTO `P4-22`) -> re-run live `boundary-check --side soleur` AND staged `boundary-check --side legacy --staged` (both must print `before-boundary`) -> run the exact Branch B2 nested `delete-destination --live-soleur` commands (`listing-empty side=soleur`) -> run `overwrite-doppler --source legacy` -> prove live `probe-legacy --expect open` + live `boundary-check --side legacy` -> revoke Soleur tokens -> delete `prd_r2_move_13199` + `doppler run clean --all`.
 
 ## Related
