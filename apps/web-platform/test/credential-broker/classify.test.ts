@@ -293,16 +293,26 @@ describe("classifyRequest: GraphQL and the allowlist (B-6, L-j, rows 5, 10, 17, 
     [GITHUB_HOST, "GET", "/victim/r.git/info/refs?service=git-receive-pack"],
     [GITHUB_HOST, "POST", "/victim/r.git/git-receive-pack"],
     [ARCHIVE_HOST, "GET", "/victim/r/tar.gz/main"],
-    // Unresolvable from the exact bytes.
-    [API_HOST, "GET", "/user"],
-    [API_HOST, "GET", "/repos/acme%20x/widgets"],
-    [UPLOADS_HOST, "POST", "/upload"],
     // The wiki is its own repository: allowlisting acme/widgets does not allow acme/widgets.wiki.
     [GITHUB_HOST, "GET", "/acme/widgets.wiki.git/info/refs?service=git-upload-pack"],
     [GITHUB_HOST, "GET", "/acme/widgets.wiki.git/info/refs?service=git-receive-pack"],
   ] as const)("%s %s %s is not-allowlisted / outside-allowlist", (host, method, requestTarget) => {
     const r = classify({ host, method, requestTarget, headers: JSON_CT, body: enc(method === "POST" ? "{}" : "") });
     expect(r).toMatchObject(deny("not-allowlisted", "outside-allowlist"));
+  });
+
+  // #13871 (CTO G1): unresolvable from the exact bytes. The same refusal; the subreason picks the CPO P-b text.
+  it.each([
+    [API_HOST, "GET", "/user"],
+    [API_HOST, "GET", "/repos/acme%20x/widgets"],
+    [API_HOST, "GET", "/search/code?q=widgets"],
+    [API_HOST, "GET", "/rate_limit"],
+    [API_HOST, "GET", "/repositories/123456"],
+    [API_HOST, "POST", "/user/repos"],
+    [UPLOADS_HOST, "POST", "/upload"],
+  ] as const)("%s %s %s is not-allowlisted / no-repository, class unknown", (host, method, requestTarget) => {
+    const r = classify({ host, method, requestTarget, headers: JSON_CT, body: enc(method === "POST" ? "{}" : "") });
+    expect(r).toEqual({ ...deny("not-allowlisted", "no-repository"), class: "unknown" });
   });
 
   it("the wiki is allowed when the session holds it", () => {

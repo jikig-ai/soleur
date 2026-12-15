@@ -410,7 +410,7 @@ export async function runArm(arm: ArmCtx, { spec, query, shimDir, decoyPorts }: 
     thrown = thrown || String(e).slice(0, 400);
   } finally {
     await stub.close();
-    if (forwarder) fwd.teardownEgressForwarder(conversationId);
+    if (forwarder) fwd.teardownEgressForwarder(conversationId, "session-end");
   }
   // The credential the forwarder must have injected for this session.
   const expectedAuth = forwarder ? `Basic ${Buffer.from(`${WORKSPACE_ID}:${forwarder.token}`).toString("base64")}` : null;
@@ -532,7 +532,7 @@ function arms(decoyPorts: Record<string, number>): Record<string, ArmCtx> {
         const fwd = await import("@/server/egress-forwarder");
         const step1 = await waitFor(() => existsSync(join(own, ".f-step1")), 120_000, 200);
         if (!step1) return { fTornDown: false, fStep1: false };
-        fwd.teardownEgressForwarder(conversationId);
+        fwd.teardownEgressForwarder(conversationId, "session-end");
         const closed = await waitFor(async () => !(await canConnect("127.0.0.1", port)), 10_000, 100);
         writeFileSync(join(own, ".f-barrier"), "go\n");
         return { fStep1: true, fTornDown: !fwd.hasEgressForwarder(conversationId), fPortClosed: closed };
@@ -554,7 +554,7 @@ function arms(decoyPorts: Record<string, number>): Record<string, ArmCtx> {
         const fwd = await import("@/server/egress-forwarder");
         const step1 = await waitFor(() => existsSync(join(own, ".f2-step1")), 120_000, 200);
         if (!step1) return { fTornDown: false, fStep1: false };
-        fwd.teardownEgressForwarder(conversationId);
+        fwd.teardownEgressForwarder(conversationId, "session-end");
         const closed = await waitFor(async () => !(await canConnect("127.0.0.1", port)), 10_000, 100);
         writeFileSync(join(own, ".f2-barrier"), "go\n");
         return { fStep1: true, fTornDown: !fwd.hasEgressForwarder(conversationId), fPortClosed: closed };

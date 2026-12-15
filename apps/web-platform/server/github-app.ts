@@ -10,6 +10,7 @@
 // ---------------------------------------------------------------------------
 
 import { createHash, createSign, randomUUID } from "crypto";
+import { z } from "zod/v4";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
 import { readAppId } from "./github/app-private-key";
@@ -891,6 +892,189 @@ export async function generateInstallationToken(
   });
 
   return data.token;
+}
+
+// ---------------------------------------------------------------------------
+// Scoped broker mint (#11637 PR-3b2; CTO G7, F4; CLO L11; AC-L15; Guard 13)
+// ---------------------------------------------------------------------------
+
+/** A permission level the scoped mint can request or accept back. */
+export type ScopedPermissionLevel = "read" | "write";
+
+const SCOPED_LEVEL_RANK: Readonly<Record<ScopedPermissionLevel, number>> = Object.freeze({ read: 1, write: 2 });
+
+/** The scoped mint's readback: what GitHub says the token carries, checked against the request. */
+export interface ScopedInstallationToken<P extends string = string> {
+  token: string;
+  /** Epoch ms, from `Date.parse(expires_at)`; a NaN fails closed before this is returned. */
+  expiresAt: number;
+  repositorySelection: "selected";
+  /** Lowercase `owner/repo` in `fullName`, each in the caller's allowlist; never empty. */
+  repositories: { id: number; fullName: string }[];
+  /** A subset of the requested map, each at or below the requested level. */
+  permissions: Readonly<Partial<Record<P, ScopedPermissionLevel>>>;
+}
+
+/** Why a scoped mint refused (a closed set; no token, body or GitHub text in the message). */
+export type ScopedMintRefusal =
+  | "scope-empty"
+  | "scope-mismatch"
+  | "mint-failed"
+  | "malformed-reply"
+  | "selection-not-selected"
+  | "repositories-empty"
+  | "repository-outside-allowlist"
+  | "permission-excess";
+
+export class ScopedMintError extends Error {
+  constructor(
+    public readonly reason: ScopedMintRefusal,
+    public readonly status?: number,
+  ) {
+    super(`scoped installation token refused: ${reason}${status === undefined ? "" : ` (${status})`}`);
+    this.name = "ScopedMintError";
+  }
+}
+
+// GitHub's access-tokens reply. Non-strict objects: GitHub adds fields (each repository is a full repo object); only the
+// fields read back are checked. `permissions` values stay strings here so an unknown level is a readback refusal.
+const ScopedTokenReplySchema = z.object({
+  token: z.string().min(1),
+  expires_at: z.string(),
+  repository_selection: z.string(),
+  permissions: z.record(z.string(), z.string()),
+  repositories: z.array(z.object({ id: z.number().int(), full_name: z.string() })),
+});
+
+/**
+ * Mint the broker's per-chain installation token, scoped to the session's repositories and the broker permission map,
+ * and read the scope back (AC-L15). Uncached: it never reads or writes `tokenCache`, so `generateInstallationToken`
+ * stays byte-equal (A-1). Fails closed, minting nothing, on an empty scope or a repository name that is no allowlist
+ * entry's repo half; after the mint, on `repository_selection !== "selected"`, an empty or off-allowlist repository set,
+ * any permission key outside `permissions` or above its level, an unparseable `expires_at`, or a schema miss - and then
+ * revokes the token it got, best effort. There is no unscoped fallback (Guard 13 mutation 3). Only caller:
+ * `egress-chain.ts` (one mint per chain).
+ *
+ * The excess check reads the `permissions` ARGUMENT, so this file imports nothing from `credential-broker/`.
+ *
+ * @param opts.repositories Repository NAMES to post (`sessionRepoScope(...).tokenRepositoryNames`).
+ * @param opts.allowlist Lowercase `owner/repo` the readback must stay inside (`sessionRepoScope(...).repositories`).
+ * @param opts.permissions The requested map (`BROKER_TOKEN_PERMISSIONS`).
+ */
+export async function mintScopedInstallationToken<P extends string>(
+  installationId: number,
+  opts: {
+    repositories: readonly string[];
+    allowlist: readonly string[];
+    permissions: Readonly<Record<P, ScopedPermissionLevel>>;
+  },
+): Promise<ScopedInstallationToken<P>> {
+  const { repositories, allowlist, permissions } = opts;
+  const requested = Object.entries(permissions) as [string, ScopedPermissionLevel][];
+  if (repositories.length === 0 || allowlist.length === 0 || requested.length === 0) {
+    throw new ScopedMintError("scope-empty");
+  }
+  const allowed = new Set(allowlist.map((r) => r.toLowerCase()));
+  const allowedNames = new Set([...allowed].map((r) => r.slice(r.indexOf("/") + 1)));
+  if (repositories.some((name) => !allowedNames.has(name.toLowerCase()))) {
+    throw new ScopedMintError("scope-mismatch");
+  }
+
+  const body = JSON.stringify({ repositories: [...repositories], permissions: Object.fromEntries(requested) });
+  const post = () =>
+    githubFetch(`${GITHUB_API}/app/installations/${installationId}/access_tokens`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${createAppJwt()}`, "Content-Type": "application/json" },
+      body,
+    });
+
+  let response: Response;
+  try {
+    response = await post();
+    // The unscoped mint's 401-only retry budget (JWT replication / clock skew), with a fresh JWT each time.
+    for (let attempt = 0; response.status === 401 && attempt < INSTALL_TOKEN_MAX_RETRIES; attempt++) {
+      await response.text().catch(() => {});
+      await new Promise((r) => setTimeout(r, INSTALL_TOKEN_BASE_DELAY_MS * 2 ** attempt));
+      response = await post();
+    }
+  } catch {
+    log.warn({ installationId }, "Scoped installation token mint failed: network");
+    throw new ScopedMintError("mint-failed");
+  }
+  if (!response.ok) {
+    await response.text().catch(() => {});
+    log.warn({ installationId, status: response.status }, "Scoped installation token mint failed");
+    throw new ScopedMintError("mint-failed", response.status);
+  }
+
+  const raw: unknown = await response.json().catch(() => undefined);
+  const parsed = ScopedTokenReplySchema.safeParse(raw);
+  // A token string is revoked on any readback refusal, even when the rest of the reply is malformed.
+  const minted = typeof (raw as { token?: unknown } | null)?.token === "string" ? (raw as { token: string }).token : "";
+  const refuse = (reason: ScopedMintRefusal): never => {
+    if (minted !== "") void revokeInstallationToken(minted);
+    log.warn({ installationId, reason }, "Scoped installation token readback refused");
+    throw new ScopedMintError(reason);
+  };
+  if (!parsed.success) return refuse("malformed-reply");
+  const data = parsed.data;
+  const expiresAt = Date.parse(data.expires_at);
+  if (Number.isNaN(expiresAt)) return refuse("malformed-reply");
+  if (data.repository_selection !== "selected") return refuse("selection-not-selected");
+  if (data.repositories.length === 0) return refuse("repositories-empty");
+  const readRepos = data.repositories.map((r) => ({ id: r.id, fullName: r.full_name.toLowerCase() }));
+  if (readRepos.some((r) => !allowed.has(r.fullName))) return refuse("repository-outside-allowlist");
+  const requestedRank = new Map(requested.map(([k, v]) => [k, SCOPED_LEVEL_RANK[v]] as const));
+  for (const [key, level] of Object.entries(data.permissions)) {
+    const want = requestedRank.get(key);
+    const got = Object.hasOwn(SCOPED_LEVEL_RANK, level) ? SCOPED_LEVEL_RANK[level as ScopedPermissionLevel] : undefined;
+    if (want === undefined || got === undefined || got > want) return refuse("permission-excess");
+  }
+
+  log.info(
+    {
+      installationId,
+      repositorySelection: data.repository_selection,
+      repositoryCount: readRepos.length,
+      permissionKeys: Object.keys(data.permissions).sort(),
+    },
+    "Minted scoped installation token",
+  );
+  return {
+    token: data.token,
+    expiresAt,
+    repositorySelection: "selected",
+    repositories: readRepos,
+    permissions: Object.freeze({ ...data.permissions }) as Readonly<Partial<Record<P, ScopedPermissionLevel>>>,
+  };
+}
+
+/**
+ * Revoke an installation token (`DELETE /installation/token`, authenticated by the token itself), best effort: the
+ * chain's dispose and the reaper call it, and a scoped mint whose readback refused calls it. Never rejects. A 204 is
+ * success and a 401 means the token is already expired or revoked; anything else, or a network error, is mirrored to
+ * Sentry (cq-silent-fallback-must-mirror-to-sentry) with the status only, never the token.
+ */
+export async function revokeInstallationToken(token: string): Promise<void> {
+  try {
+    const response = await githubFetch(`${GITHUB_API}/installation/token`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    await response.text().catch(() => {});
+    if (response.status === 204 || response.status === 401) return;
+    reportSilentFallback(new Error(`installation token revoke failed: ${response.status}`), {
+      feature: "github-app",
+      op: "revoke-installation-token",
+      extra: { status: response.status },
+    });
+  } catch (err) {
+    reportSilentFallback(new Error(`installation token revoke failed: ${err instanceof Error ? err.name : "unknown"}`), {
+      feature: "github-app",
+      op: "revoke-installation-token",
+      extra: { status: null },
+    });
+  }
 }
 
 /**

@@ -1,0 +1,381 @@
+/**
+ * The B-1 seam and the broker posture of a cold dispatch (#11637 PR-3b2 Phase 6; CTO R6, R14, R19, R22, F2, F5 and the Phase 6
+ * forks 1-8 of 2026-12-11; CLO AC-B4, AC-L15, P14).
+ *
+ * The one module the dispatcher reaches the broker through (dark-boundary: `cc-dispatcher.ts` -> `./credential-broker/b1-seam`,
+ * one specifier). It holds:
+ *
+ *   - `b1Admit`, the production B-1 seam. Until PR-3c lands the B-1 lists it refuses EVERY session (`store-absent`): no admit
+ *     literal, no override, no environment, no store (R14: there is no B-1 stub anywhere; the CI harness calls the spawn
+ *     function directly from `test/**`). PR-3c replaces its body with the list reads, which still refuse when a list is absent
+ *     or unreadable.
+ *   - `resolveBrokerPosture`, resolved once before the session-env mint block (R6): from the broker flag the dispatcher
+ *     read in its cold-dispatch `Promise.all` (CTO R1, R3: every repo-lifecycle session, through `flag.ts`) and the
+ *     web-access grant, then the seam, then the session's repository scope. A posture that is not `off` means the flag read
+ *     on, or was unreadable while the env mirror is 1, so the dispatcher skips the unscoped session-env mint whatever
+ *     follows (F2, AC-L15).
+ *   - `startBrokerChain`, the ONE production call of `spawnEgressChain` (Guard 12), behind a single-use admission that only
+ *     `resolveBrokerPosture` issues after the seam admitted. Without a channel-deps factory (production until PR-3c, CTO fork 2)
+ *     it refuses `spawn-failed` before spawning anything.
+ *   - `brokerSessionNoProxy`, the one per-session `NO_PROXY` value the env and the SandboxNetworkAccess arm both read (Guard 6
+ *     row 4, R6), and `brokerFlagReadsOff`, the F5 warm re-read.
+ *
+ * It logs nothing itself, and reports one family only. Every refusal goes through `refuseEgressChain`, which records the
+ * tombstone the notice hook reads and mirrors `chain-refused`: Sentry for b1-refused, mint-failed and spawn-failed; a pino
+ * info line only (log-only) for scope-empty, web-off and flag-unreadable. Each event carries the conversation id in `extra`; a
+ * B-1 refusal adds the workspace id and the condition name, and a `spawn-failed` raised here, before any spawn, adds the
+ * `step` it failed at (`PRE_SPAWN_STEPS`, never error text). A scope-empty refusal passes the dispatcher's "repository not
+ * connected" read to the tombstone's notice marker only, never to the report (CTO R8).
+ *
+ * The one family it reports (CTO R2, fr2 R2): an unreadable flag read (`reportBrokerFlagUnreadable`), with no workspace or
+ * conversation id, once per process per mirror value per subreason per 5-minute window: error level while the mirror reads 1
+ * (every repo-lifecycle session is refused its GitHub credential), a warning for a failed read while it reads 0 (a swallowed
+ * exception), nothing for a fallen-back read at mirror 0 (the Flagsmith reader already warns, or no Flagsmith is configured,
+ * the normal deploy without it). Tags `mirror` and `subreason`; `extra.flagsmith_configured`.
+ *
+ * Exports beyond those above (review fr2 AR2-1): `reportBrokerFlagUnreadable` (its one caller is `resolveBrokerPosture`; its
+ * rows drive it through the posture), `readBrokerFlagForDispatch` (the dispatcher's cold-dispatch flag leg; a throw is a failed read),
+ * `brokerSpawnInput` (the pure spawn input `startBrokerChain` passes, exported for its identity pin), `B1_REFUSAL_CONDITIONS`
+ * and `PRE_SPAWN_STEPS` (closed sets), the re-exported `BROKER_LIVE_PROMPT_ADDENDUM`, and `__sessionScopeOrRefuseForTests`:
+ * a test seam only; it records the scope-empty tombstone and can dispose a live chain as `superseded`; its one production
+ * caller is `resolveBrokerPosture`.
+ */
+import { randomBytes, randomUUID } from "node:crypto";
+
+import { flagsmithClientConfigured } from "@/lib/feature-flags/server";
+import { deriveApprovalHashKey } from "@/server/approval/hash-key";
+import {
+  egressChainStatus,
+  refuseEgressChain,
+  spawnEgressChain,
+  type ChainRefusedStage,
+  type EgressChainArm,
+  type EgressChainChannelDeps,
+  type EgressChainSpawnInput,
+} from "@/server/egress-chain";
+import { mirrorWarnWithDebounce, mirrorWithDebounce } from "@/server/observability";
+import { noProxyMatches, WEB_EGRESS_NO_PROXY } from "@/server/sandbox-network-access";
+
+import { credentialBrokerMirrorOn, resolveCredentialBrokerFlag, type BrokerFlag } from "./flag";
+import { GITHUB_INJECT_HOSTS } from "./inject-hosts";
+import { BROKER_TOKEN_PERMISSIONS, sessionRepoScope, type SessionRepoScope } from "./session-scope";
+
+// Review R-B: the live chain's prompt section is agent-facing broker copy and lives with the rest of it; re-exported here
+// because the dispatcher's one broker specifier is this module (dark-boundary).
+export { BROKER_LIVE_PROMPT_ADDENDUM } from "./vend-agent-text";
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The seam
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/** Why the seam refused: a closed set, the only B-1 detail that reaches Sentry (never a list member; CLO L8). */
+export const B1_REFUSAL_CONDITIONS = Object.freeze(["store-absent"] as const);
+export type B1RefusalCondition = (typeof B1_REFUSAL_CONDITIONS)[number];
+
+export type B1Decision = { readonly admit: true } | { readonly admit: false; readonly condition: B1RefusalCondition };
+
+const STORE_ABSENT: B1Decision = Object.freeze({ admit: false, condition: "store-absent" });
+
+/** The production B-1 seam: refuses every session until PR-3c (P14, R14). */
+export function b1Admit(session: { workspaceId: string }): B1Decision {
+  void session;
+  return STORE_ABSENT;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The posture
+// ---------------------------------------------------------------------------------------------------------------------------
+
+export interface BrokerSessionInput {
+  conversationId: string;
+  workspaceId: string;
+  requesterUserId: string;
+  /** The server-resolved connected repository URL, or null. */
+  repoUrl: string | null;
+  /** The self-healed installation id, or null. */
+  installationId: number | null;
+  /**
+   * The dispatcher read the repository as not connected, on a read that was not degraded (`repoUrl === null &&
+   * !repoUrlResult.degraded`): the same test that picks the prompt's GH_NO_NETWORK section. Rides a scope-empty refusal's
+   * notice marker only (CTO R8).
+   */
+  repoNotConnected: boolean;
+}
+
+/** Issued only by `resolveBrokerPosture` after the seam admitted; spent once by `startBrokerChain`. */
+export interface BrokerAdmission extends Readonly<BrokerSessionInput> {
+  readonly installationId: number;
+  readonly scope: SessionRepoScope;
+}
+
+export type BrokerPosture =
+  /** The flag did not read on (off or unresolvable): today's path, byte for byte. */
+  | { kind: "off" }
+  /** The flag read on and no chain will start (F2): today's mint-failed posture; `generation` is the refusal tombstone's. */
+  | { kind: "refused"; stage: ChainRefusedStage; generation: number }
+  | { kind: "admitted"; admission: BrokerAdmission };
+
+const OFF: BrokerPosture = Object.freeze({ kind: "off" });
+
+/**
+ * Where a `spawn-failed` raised by this module (before `spawnEgressChain` ran) failed: a closed set, sent as `extra.step`
+ * (observability P3-1; the runbook's `spawn-step-failed` line exists only for a failure inside the spawn).
+ */
+export const PRE_SPAWN_STEPS = Object.freeze(["posture", "admission", "no-channel-deps", "channel-deps", "hash-key", "forwarder-spawn"] as const);
+export type PreSpawnStep = (typeof PRE_SPAWN_STEPS)[number];
+
+const admissions = new WeakSet<object>();
+
+/** Records the refusal (tombstone and mirror) and reads its generation back in the same synchronous turn (CTO fork 5). */
+function refused(
+  conversationId: string,
+  stage: ChainRefusedStage,
+  extra?: { workspaceId: string; condition: B1RefusalCondition } | { step: PreSpawnStep },
+  notice?: { repoNotConnected: boolean },
+) {
+  refuseEgressChain(conversationId, stage, extra, notice);
+  return { kind: "refused" as const, stage, generation: egressChainStatus(conversationId)?.generation ?? 0 };
+}
+
+/** The opaque in-process debounce key of the unreadable-flag report (never emitted). */
+const FLAG_UNREADABLE_DEBOUNCE_KEY = "broker-posture";
+
+/**
+ * CTO R2 (amended by CTO fr2 R2): an unreadable broker flag read, reported once per process per mirror value per subreason per
+ * `MIRROR_DEBOUNCE_MS` window, with no workspace or conversation id. Mirror 1: error level (either subreason). Mirror 0: a warn
+ * for `read-failed` only. The mirror value is in the fingerprint, the debounce class and the tags (`mirror`, `subreason`, both
+ * closed sets), so a mirror-0 warning never joins or holds back a mirror-1 outage, and an alert can filter on `mirror:1`.
+ * Never throws.
+ */
+export function reportBrokerFlagUnreadable(subreason: "read-failed" | "fell-back", mirror: boolean): void {
+  if (!mirror && subreason === "fell-back") return;
+  try {
+    let flagsmithConfigured = false;
+    try {
+      flagsmithConfigured = flagsmithClientConfigured();
+    } catch {
+      flagsmithConfigured = false;
+    }
+    const ctx = {
+      feature: "egress-chain",
+      op: "flag-unreadable",
+      tags: { mirror: mirror ? "1" : "0", subreason },
+      extra: { flagsmith_configured: flagsmithConfigured },
+      fingerprint: ["egress-chain-flag-unreadable", mirror ? "mirror-1" : "mirror-0", subreason],
+      message: mirror
+        ? "credential-broker: the broker flag could not be read with the mirror at 1; repo-lifecycle sessions get no GitHub credential"
+        : "credential-broker: the broker flag read failed with the mirror at 0; the session keeps today's credential",
+    };
+    const errorClass = `egress-chain-flag-unreadable:mirror-${mirror ? 1 : 0}:${subreason}`;
+    if (mirror) mirrorWithDebounce(null, ctx, FLAG_UNREADABLE_DEBOUNCE_KEY, errorClass);
+    else mirrorWarnWithDebounce(null, ctx, FLAG_UNREADABLE_DEBOUNCE_KEY, errorClass);
+  } catch {
+    // A reporter fault never changes the posture.
+  }
+}
+
+/**
+ * The cold dispatch's one broker flag read (CTO R1, R3): a leg of the dispatcher's cold-dispatch `Promise.all`, for every
+ * repo-lifecycle session, whatever the web-access grant says. Never throws: a throw is a failed read.
+ */
+export async function readBrokerFlagForDispatch(workspaceId: string): Promise<BrokerFlag> {
+  try {
+    return await resolveCredentialBrokerFlag({ workspaceId });
+  } catch {
+    return { on: false, subreason: "read-failed" };
+  }
+}
+
+/** What the dispatcher read for the posture in its cold-dispatch `Promise.all` (CTO R1, R3): the posture makes no read itself. */
+export interface BrokerPostureReads {
+  /** `resolveCredentialBrokerFlag` for the session's workspace, read once for every repo-lifecycle session. */
+  flag: BrokerFlag;
+  /** The workspace's web-access grant as the same dispatch read it (`resolveWebEgress`; false on a failed read). */
+  webEntitled: boolean;
+}
+
+/**
+ * The broker posture of a cold dispatch (R6; CTO R1 amending fork 4). The caller passes it the flag read and the web-access
+ * grant for every repo-lifecycle, writable session; it reads nothing itself and never throws. It is `off` only when the flag
+ * reads definitively off, or when an unreadable read meets the env mirror at 0 (today's posture). Otherwise no unscoped
+ * session-env token is minted (F2, AC-L15):
+ *   - flag on, web access off (or its read failed): `web-off`;
+ *   - a fell-back or failed read while the mirror `FLAG_CREDENTIAL_BROKER` is 1: `flag-unreadable`;
+ *   - flag on: the seam, then the scope. An unexpected failure is a `spawn-failed` refusal.
+ */
+export function resolveBrokerPosture(s: BrokerSessionInput, reads: BrokerPostureReads): BrokerPosture {
+  const flag = reads.flag;
+  if (flag.on !== true) {
+    const unreadable = flag.subreason === "read-failed" || flag.subreason === "fell-back";
+    let mirror = false;
+    try {
+      mirror = unreadable && credentialBrokerMirrorOn();
+    } catch {
+      mirror = false;
+    }
+    if (flag.subreason === "read-failed" || flag.subreason === "fell-back") reportBrokerFlagUnreadable(flag.subreason, mirror);
+    return mirror ? refused(s.conversationId, "flag-unreadable") : OFF;
+  }
+  try {
+    if (reads.webEntitled !== true) return refused(s.conversationId, "web-off");
+    const decision = b1Admit({ workspaceId: s.workspaceId });
+    if (!decision.admit) return refused(s.conversationId, "b1-refused", { workspaceId: s.workspaceId, condition: decision.condition });
+    const r = sessionScopeOrRefuse(s);
+    if ("kind" in r) return r;
+    const admission: BrokerAdmission = Object.freeze({ ...s, installationId: r.installationId, scope: r.scope });
+    admissions.add(admission);
+    return { kind: "admitted", admission };
+  } catch {
+    return refused(s.conversationId, "spawn-failed", { step: "posture" });
+  }
+}
+
+/**
+ * The scope check after the seam admitted: the session's repository scope with its installation id (narrowed to a number by
+ * the null check, review fr2 TS2-1), or the recorded `scope-empty` refusal. Only this refusal carries the "repository not
+ * connected" notice marker (CTO R8). It issues no admission (a scope is not spawnable: `startBrokerChain` accepts only an
+ * admission `resolveBrokerPosture` issued). Not exported (CTO fr2 R6): recording the refusal can dispose a live chain as
+ * `superseded`, so its one production caller is `resolveBrokerPosture`.
+ */
+function sessionScopeOrRefuse(
+  s: BrokerSessionInput,
+): { scope: SessionRepoScope; installationId: number } | Extract<BrokerPosture, { kind: "refused" }> {
+  const scope = sessionRepoScope(s.repoUrl);
+  if (s.installationId === null || scope === null) {
+    return refused(s.conversationId, "scope-empty", undefined, { repoNotConnected: s.repoNotConnected });
+  }
+  return { scope, installationId: s.installationId };
+}
+
+/** Test seam only (CTO fr2 R6): the scope check, which records the scope-empty tombstone. Never import it from production. */
+export const __sessionScopeOrRefuseForTests = sessionScopeOrRefuse;
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The chain
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/** What the chain's channel binds to (B-7): the session's own ids, never a request field. */
+export interface BrokerChannelBinding {
+  sessionId: string;
+  workspaceId: string;
+  conversationId: string;
+  requesterUserId: string;
+}
+
+export interface BrokerChainStartDeps {
+  /** Spawns this session's forwarder in chain mode (`spawnEgressForwarder(..., { chain: true })`; R19). */
+  spawnForwarder(): Promise<{ token: string; port: number; pid?: number }>;
+  /** `armEgressForwarder`, injected (the import runs forwarder -> chain only). */
+  armForwarder(conversationId: string, arm: EgressChainArm): Promise<void>;
+  /** The dispatcher-side channel answers. PR-3c supplies the production factory (CTO fork 2); absent, the start refuses. */
+  channelDepsFactory?: (binding: BrokerChannelBinding) => EgressChainChannelDeps;
+}
+
+export type BrokerChainOutcome =
+  | {
+      kind: "live";
+      generation: number;
+      /** The session CA certificate (public). The dispatcher copies it where sandboxed git can read it (CTO fork 9). */
+      caCertPem: string;
+      /** The per-session stand-in: `GH_TOKEN`, `GIT_INSTALLATION_TOKEN` and the handshake's `credentialStandIn` (F95, fork 8). */
+      brokerPlaceholder: string;
+      /** `brokerSessionNoProxy()`: the one value the env and the arm read. */
+      noProxy: string;
+      /** `GITHUB_INJECT_HOSTS`: the sandbox's `allowedDomains` and the SandboxNetworkAccess arm's exact allow set. */
+      injectHosts: readonly string[];
+      forwarder: { token: string; port: number; pid?: number };
+    }
+  /** No chain (F2). `disposed`: a teardown ended it while it started; its cause is on the tombstone. */
+  | { kind: "refused"; stage: ChainRefusedStage | "disposed"; generation: number };
+
+/** Never logged and never sent to Sentry; printable ASCII, no `gh*_` prefix (CTO fork 8). */
+const standIn = (): string => `soleur-stand-in-${randomBytes(16).toString("hex")}`;
+
+/** What `startBrokerChain` adds to the admission for the spawn. */
+export interface BrokerSpawnParts {
+  binding: BrokerChannelBinding;
+  subkey: Buffer;
+  brokerPlaceholder: string;
+  forwarderPort: number;
+  armForwarder: EgressChainSpawnInput["armForwarder"];
+  channel: EgressChainChannelDeps;
+}
+
+/**
+ * The scoped chain's spawn input (review TD P2-2): the mint posts `tokenRepositoryNames` with exactly
+ * `BROKER_TOKEN_PERMISSIONS` (by identity), and reads `repositories` back as its allowlist. Pure; spawns nothing.
+ */
+export function brokerSpawnInput(admission: BrokerAdmission, p: BrokerSpawnParts): EgressChainSpawnInput {
+  return {
+    conversationId: admission.conversationId,
+    installationId: admission.installationId,
+    repositories: admission.scope.repositories,
+    tokenRepositoryNames: admission.scope.tokenRepositoryNames,
+    permissions: BROKER_TOKEN_PERMISSIONS,
+    session: { binding: p.binding, repositories: [...admission.scope.repositories], credentialStandIn: p.brokerPlaceholder },
+    subkey: p.subkey,
+    forwarderPort: p.forwarderPort,
+    armForwarder: p.armForwarder,
+    channel: p.channel,
+  };
+}
+
+/**
+ * Starts the admitted session's chain: the chain-mode forwarder, then `spawnEgressChain` with the forwarder's arm injected.
+ * Live only after the forwarder acknowledged the arm line (R19). Never throws; a forged or spent admission spawns nothing.
+ */
+export async function startBrokerChain(admission: BrokerAdmission, deps: BrokerChainStartDeps): Promise<BrokerChainOutcome> {
+  const conversationId = typeof admission?.conversationId === "string" ? admission.conversationId : "";
+  if (!admissions.has(admission)) return refused(conversationId, "spawn-failed", { step: "admission" });
+  admissions.delete(admission);
+  if (!deps.channelDepsFactory) return refused(conversationId, "spawn-failed", { step: "no-channel-deps" });
+  let step: PreSpawnStep = "channel-deps";
+  try {
+    const binding: BrokerChannelBinding = {
+      sessionId: randomUUID(),
+      workspaceId: admission.workspaceId,
+      conversationId,
+      requesterUserId: admission.requesterUserId,
+    };
+    const channel = deps.channelDepsFactory(binding);
+    step = "hash-key";
+    const subkey = deriveApprovalHashKey();
+    const brokerPlaceholder = standIn();
+    step = "forwarder-spawn";
+    const forwarder = await deps.spawnForwarder();
+    const outcome = await spawnEgressChain(
+      brokerSpawnInput(admission, { binding, subkey, brokerPlaceholder, forwarderPort: forwarder.port, armForwarder: deps.armForwarder, channel }),
+    );
+    if (!outcome.ok) return { kind: "refused", stage: outcome.stage, generation: egressChainStatus(conversationId)?.generation ?? 0 };
+    return { kind: "live", generation: outcome.generation, caCertPem: outcome.caCertPem, brokerPlaceholder, noProxy: brokerSessionNoProxy(), injectHosts: GITHUB_INJECT_HOSTS, forwarder };
+  } catch {
+    // spawnEgressChain never throws, so a throw is before it: the factory, the key, or the forwarder spawn (`step` says which).
+    return refused(conversationId, "spawn-failed", { step });
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// NO_PROXY and the warm re-read
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/**
+ * The brokerLive session's `NO_PROXY`: `WEB_EGRESS_NO_PROXY` without every entry an inject host matches (today `github.com`
+ * and `*.github.com`), order kept. A wildcard cannot lose exactly four hosts, so the other `*.github.com` hosts go through
+ * the forwarder to the gateway too, where the arm still denies them (`gateway-unverified`): no refusal narrows (CTO fork 7).
+ */
+export function brokerSessionNoProxy(base: string = WEB_EGRESS_NO_PROXY): string {
+  return base
+    .split(",")
+    .filter((entry) => !GITHUB_INJECT_HOSTS.some((host) => noProxyMatches(host, entry) !== undefined))
+    .join(",");
+}
+
+/** F5 (CTO fork 6): true only when the flag reads definitively off; an unresolvable read never disposes a live chain. */
+export async function brokerFlagReadsOff(workspaceId: string): Promise<boolean> {
+  try {
+    const flag = await resolveCredentialBrokerFlag({ workspaceId });
+    return flag.on === false && flag.subreason === "off";
+  } catch {
+    return false;
+  }
+}

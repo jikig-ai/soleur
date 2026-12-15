@@ -12,6 +12,10 @@ const dockerfile = readFileSync(path.resolve(__dirname, "..", "Dockerfile"), "ut
 
 const PACKAGE_MANAGER_RE = /\b(npm|npx|pnpm|yarn|bun|bunx|corepack)\b/i;
 const TRIXIE_PIN_RE = /^node:24-trixie-slim@sha256:[0-9a-f]{64}$/;
+// PR-3b2 of #11637 (CTO R17): the one stage the release replaces with a BuildKit named context
+// (`--build-context egress-injector=<dir>`). `scratch` pulls no base image, so it is not an external
+// image to pin; it is admitted only under this exact alias, and nothing may descend from it.
+const NAMED_CONTEXT_PLACEHOLDER = { image: "scratch", alias: "egress-injector" } as const;
 
 function stripCommentsAndJoinContinuations(src: string): string {
   return src.replace(/^\s*#.*$/gm, "").replace(/\\\n\s*/g, " ");
@@ -55,6 +59,9 @@ function checkBaseImageCensus(src: string): BaseImageCheckResult {
   const externalRefs: string[] = [];
   for (const st of stages) {
     const parentKey = st.image.toLowerCase();
+    if (st.image === NAMED_CONTEXT_PLACEHOLDER.image && st.alias === NAMED_CONTEXT_PLACEHOLDER.alias) {
+      continue;
+    }
     if (!declared.has(parentKey)) {
       externalRefs.push(st.image);
       if (!TRIXIE_PIN_RE.test(st.image)) {
@@ -185,6 +192,21 @@ describe("Guard 1: Dockerfile base-image Trixie Node 24 digest pin census & fina
       ["ARG indirection FROM $BASE", `ARG BASE=node:22-slim\nFROM $BASE AS runner\n`],
       ["lowercase indented from", `  from node:22-slim@sha256:${h} as deps\n  from deps as runner\n`],
       ["appended non-runner final stage", `${dockerfile}\nFROM debian:bookworm-slim\n`],
+    ];
+    for (const [label, src] of cases) {
+      expect(checkBaseImageCensus(src).ok, `expected rejection for ${label}`).toBe(false);
+    }
+  });
+
+  it("admits `scratch` only as the egress-injector named-context placeholder, which nothing descends from (PR-3b2)", () => {
+    const h = "a".repeat(64);
+    const ok = `FROM node:24-trixie-slim@sha256:${h} AS deps\nFROM scratch AS egress-injector\nFROM deps AS runner\n`;
+    expect(checkBaseImageCensus(ok).ok, checkBaseImageCensus(ok).reason).toBe(true);
+    const cases: Array<[string, string]> = [
+      ["scratch under another alias", `FROM node:24-trixie-slim@sha256:${h} AS deps\nFROM scratch AS tools\nFROM deps AS runner\n`],
+      ["scratch with no alias", `FROM node:24-trixie-slim@sha256:${h} AS deps\nFROM scratch\nFROM deps AS runner\n`],
+      ["runner descending from the placeholder", `FROM node:24-trixie-slim@sha256:${h} AS deps\nFROM scratch AS egress-injector\nFROM egress-injector AS runner\n`],
+      ["the placeholder alone", `FROM scratch AS egress-injector\nFROM egress-injector AS runner\n`],
     ];
     for (const [label, src] of cases) {
       expect(checkBaseImageCensus(src).ok, `expected rejection for ${label}`).toBe(false);

@@ -74,7 +74,7 @@ const vendAction = () =>
 const pushAction = () =>
   canonicalizeAction(TOOLS.pushBranch, { branch: "feature-x", force: false }, { repo: "example-org/example-repo", headSha: SHA40 });
 
-async function reemit(rows: ReturnType<typeof row>[]) {
+async function reemit(rows: ReturnType<typeof row>[], vendGate: (workspaceId: string) => Promise<unknown> = async () => ({ on: true })) {
   const frames: WSMessage[] = [];
   const client: ApprovalRpcClient = {
     rpc: async () => ({ data: rows.map((approval) => ({ approval, request_count: 1 })), error: null }),
@@ -91,6 +91,7 @@ async function reemit(rows: ReturnType<typeof row>[]) {
     viewerRole: async () => "owner",
     requesterLabel: async () => "you",
     isEnabled: async () => true,
+    vendGate: vendGate as never,
   });
   return { sent, cards: frames.filter((f): f is ApprovalFrame => f.type === "approval_request") };
 }
@@ -136,6 +137,47 @@ describe("reemitLiveApprovals re-sends a live vend card (PR-3a) and never costs 
     const { cards } = await reemit([{ ...row(PUSH_ROW_ID, TOOLS.pushBranch, pushAction()), canonical_action: vendAction() }]);
     expect(cards).toHaveLength(0);
     expect(h.report.mock.calls.map((c) => c[0])).toEqual(["reattachFailed"]);
+  });
+});
+
+// #11637 PR-3b2 AC-B16 (CTO G10, Phase 8 fork D): no vend card while the broker is off for the row's workspace.
+describe("reemitLiveApprovals skips a vend row while the broker is off (AC-B16)", () => {
+  it.each([
+    [{ on: false, subreason: "off" }],
+    [{ on: false, subreason: "read-failed" }],
+    [{ on: false, subreason: "fell-back" }],
+  ])("flag %j: the vend card is skipped (pending or approved), the push card is still re-sent", async (flag) => {
+    const gate = vi.fn(async () => flag);
+    const { cards } = await reemit(
+      [
+        row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction()),
+        row("9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a", CREDENTIAL_VEND_TOOL, vendAction(), "approved"),
+        row(PUSH_ROW_ID, TOOLS.pushBranch, pushAction()),
+      ],
+      gate,
+    );
+    expect(cards.map((c) => c.approvalId)).toEqual([PUSH_ROW_ID]);
+    // Read once per workspace for the attach, not once per row.
+    expect(gate).toHaveBeenCalledTimes(1);
+    expect(gate).toHaveBeenCalledWith(WORKSPACE_ID);
+    const failed = flag.subreason !== "off";
+    expect(h.report.mock.calls.filter((c) => c[0] === "vendFlagReadFailed")).toHaveLength(failed ? 1 : 0);
+    expect(h.report.mock.calls.map((c) => c[0]).filter((o) => o !== "vendFlagReadFailed")).toEqual([]);
+  });
+
+  it("a gate that throws is a failed read: skipped and reported once", async () => {
+    const { cards } = await reemit([row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction()), row(PUSH_ROW_ID, TOOLS.pushBranch, pushAction())], async () => {
+      throw new Error("flagsmith down");
+    });
+    expect(cards.map((c) => c.approvalId)).toEqual([PUSH_ROW_ID]);
+    expect(h.report.mock.calls.map((c) => c[0])).toEqual(["vendFlagReadFailed"]);
+  });
+
+  it("no live vend row: zero flag reads", async () => {
+    const gate = vi.fn(async () => ({ on: true }));
+    const { cards } = await reemit([row(PUSH_ROW_ID, TOOLS.pushBranch, pushAction())], gate);
+    expect(cards).toHaveLength(1);
+    expect(gate).not.toHaveBeenCalled();
   });
 });
 
@@ -205,7 +247,15 @@ describe("founder-facing readers of a vend row (CPO, W2)", () => {
     "the reader pattern sees %j",
     (call) => expect(READER.test(call)).toBe(true),
   );
-  it("the readers of stored approval rows are exactly the three covered here", () => {
+  // #11637 PR-3b2 (CTO Phase 8 fork A): the decide gate's pre-read is the fourth reader. It reads two scalar columns and
+  // renders nothing, so it can never show a vend row; pinned here so a wider select is a visible change.
+  it("the decide gate's pre-read selects exactly the tool name and the workspace", () => {
+    const src = stripComments(readFileSync(join(__dirname, "..", "..", "server/approval/vend-gate.ts"), "utf8"), "vend-gate.ts");
+    expect([...src.matchAll(/\.select\(\s*(["'`])([^"'`]*)\1/g)].map((m) => m[2])).toEqual(["tool_name, workspace_id"]);
+    expect(src).not.toMatch(/canonical_action|requested_by_user_id|\.select\(\s*["'`]\*/);
+  });
+
+  it("the readers of stored approval rows are exactly the four covered here", () => {
     const root = join(__dirname, "..", "..");
     const walk = (d: string): string[] =>
       readdirSync(d, { withFileTypes: true }).flatMap((e) =>
@@ -222,6 +272,11 @@ describe("founder-facing readers of a vend row (CPO, W2)", () => {
       })
       .map((f) => relative(root, f))
       .sort();
-    expect(readers).toEqual(["app/(dashboard)/dashboard/approvals/[id]/page.tsx", "server/approval/inbox-enrich.ts", "server/approval/reattach.ts"]);
+    expect(readers).toEqual([
+      "app/(dashboard)/dashboard/approvals/[id]/page.tsx",
+      "server/approval/inbox-enrich.ts",
+      "server/approval/reattach.ts",
+      "server/approval/vend-gate.ts",
+    ]);
   });
 });

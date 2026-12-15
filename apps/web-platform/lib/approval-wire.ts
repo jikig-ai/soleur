@@ -2,8 +2,8 @@
  * Client-safe single source for the approval status and decide-outcome vocabularies (#4672). Pure leaf: no imports, so
  * `lib/types.ts`, the zod schemas, the landing page and the inbox types can all read it without crossing the
  * client/server import boundary. The server holds its own tuples (`APPROVAL_STATUSES` in server/approval/service.ts,
- * `DECIDE_OUTCOMES` in server/approval/decide.ts); test/approval/wire-parity.test.ts derives the expected sets from
- * those and fails when either side drifts.
+ * `DECIDE_OUTCOMES` in server/approval/decide.ts, plus the wire-only `broker_off`); test/approval/wire-parity.test.ts derives
+ * the expected sets from those and fails when either side drifts.
  */
 
 /**
@@ -31,6 +31,10 @@ export const APPROVAL_WIRE_DECIDE_OUTCOMES = [
   "closed",
   // #11637 PR-3a: a credential vend approve refused because the card did not show the current request (AP409).
   "stale",
+  // #11637 PR-3b2 (AC-B16, CTO R8): a credential vend approve refused before the RPC because the credential broker is off
+  // (or its flag could not be read) for the row's workspace. Nothing recorded; the row is still pending. A wire outcome
+  // only: never in the server's DECIDE_OUTCOMES, never an RPC outcome.
+  "broker_off",
 ] as const;
 export type ApprovalDecideOutcomeWire = (typeof APPROVAL_WIRE_DECIDE_OUTCOMES)[number];
 

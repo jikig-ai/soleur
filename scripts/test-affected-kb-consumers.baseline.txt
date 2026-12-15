@@ -199,6 +199,8 @@ plugins/soleur/test/ship-followthrough-directive.test.sh	knowledge-base/engineer
 plugins/soleur/test/ship-pir-action-items-gate.test.sh	knowledge-base/engineering/operations/post-mortems
 plugins/soleur/test/sole-copy-drift-check.test.sh	knowledge-base/engineering/architecture/decisions
 plugins/soleur/test/sync-pr-behind.test.sh	knowledge-base/engineering/architecture/decisions/ADR-207-repo-write-boundary-harm-partition.md
+plugins/soleur/test/token-sweep-registry.test.sh	knowledge-base
+plugins/soleur/test/token-sweep-registry.test.sh	knowledge-base/engineering/operations/runbooks
 plugins/soleur/test/ux-design-lead-open-document-snapshot-guard.test.sh	knowledge-base/product/design
 plugins/soleur/test/ux-design-lead-output-path-guard.test.sh	knowledge-base
 plugins/soleur/test/ux-design-lead-output-path-guard.test.sh	knowledge-base/product/design
