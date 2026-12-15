@@ -439,11 +439,11 @@ p_tls_ok() {
   done
 }
 # p_tls_red <key> <emitted value> [rule "i of n"]: red on that deploy. rule, before any deploy-status call.
-p_tls_red() { [[ "$G3RC" -ne 0 ]] && grep -qF "::error::live deploy. originRequest $1 is '$2' on deploy. rule ${3:-1 of 1}, expected" "$G3/out" && [[ "$(n_status)" -eq 0 ]]; }
+p_tls_red() { if [[ "$G3RC" -ne 0 ]] && grep -qF "::error::live deploy. originRequest $1 is '$2' on deploy. rule ${3:-1 of 1}, expected" "$G3/out" && [[ "$(n_status)" -eq 0 ]]; then return 0; else return 1; fi; }
 # p_cfg_red <key> <emitted value>: red on the config-level default, before any deploy-status call.
-p_cfg_red() { [[ "$G3RC" -ne 0 ]] && grep -qF "::error::live config-level originRequest $1 is '$2', expected" "$G3/out" && [[ "$(n_status)" -eq 0 ]]; }
+p_cfg_red() { if [[ "$G3RC" -ne 0 ]] && grep -qF "::error::live config-level originRequest $1 is '$2', expected" "$G3/out" && [[ "$(n_status)" -eq 0 ]]; then return 0; else return 1; fi; }
 # p_fm_red <index> <rule description>: an earlier rule serves deploy.<base>, red before any deploy-status call.
-p_fm_red() { [[ "$G3RC" -ne 0 ]] && grep -qF "::error::live ingress rule $1 ($2) matches deploy.soleur.ai before the deploy. rule" "$G3/out" && [[ "$(n_status)" -eq 0 ]]; }
+p_fm_red() { if [[ "$G3RC" -ne 0 ]] && grep -qF "::error::live ingress rule $1 ($2) matches deploy.soleur.ai before the deploy. rule" "$G3/out" && [[ "$(n_status)" -eq 0 ]]; then return 0; else return 1; fi; }
 cfg "tcp://10.0.1.30:5000"; g3run
 g3row "TLS0 must-PASS: the https://<web-1>:9443 rule with the pinned caPool (omitempty noTLSVerify) prints every TLS ok: line" p_tls_ok
 g3row "D13 must-PASS: after the reachability 200 the verify waits 60s, then takes 3 more 200s about 10s apart (4 deploy-status calls)" \
