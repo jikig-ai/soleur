@@ -217,13 +217,13 @@ assert_landed "$APPLY_REL"
 arm "M4 caller membership drifts while the total count is held constant" "W7 per-file distribution" \
     "call-site DISTRIBUTION drifted"
 
-# --- M5: re-introduce the retired ci_ssh -replace target (#10582 G1b PR-C) --------------------
+# --- M5: re-introduce the retired ci_ssh -replace target (#10582 G1b PR-C/PR-D) ---------------
 restore
 python3 - "$SB/repo/$APPLY_REL" <<'PY'
 import sys, io
 p = sys.argv[1]; s = io.open(p, encoding="utf-8").read()
-anchor = "              -target=cloudflare_zero_trust_access_service_token.ci_ssh \\"
-assert anchor in s, "ci_ssh target anchor missing"
+anchor = "              -target=cloudflare_zero_trust_access_policy.ci_ssh_service_token \\"
+assert s.count(anchor) == 1, f"ci_ssh_service_token target anchor count={s.count(anchor)} (expected 1)"
 s = s.replace(anchor, anchor + "\n              -replace=cloudflare_zero_trust_access_service_token.ci_ssh \\", 1)
 io.open(p, "w", encoding="utf-8").write(s)
 PY
