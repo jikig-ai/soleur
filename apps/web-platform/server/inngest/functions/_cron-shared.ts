@@ -1970,6 +1970,9 @@ export async function fetchAllPages<T>(
   let lastSize = 0;
   for (let page = 1; page <= maxPages; page++) {
     const { data } = await fetchPage(page);
+    if (!Array.isArray(data)) {
+      throw new Error("fetchAllPages: page payload was not an array");
+    }
     out.push(...data);
     lastSize = data.length;
     if (data.length < perPage) break;

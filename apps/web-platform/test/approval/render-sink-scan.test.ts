@@ -451,10 +451,12 @@ describe("the emit sites of an approval_request frame", () => {
   it("the string literal approval_request appears in exactly these server files (a frame built from a constant or a variable still shows up here)", () => {
     const where = serverFiles.map((f) => [f, stringLiteralSites(source(f), f, "approval_request").length] as const).filter(([, n]) => n > 0);
     // card-frame.ts: the one frame and its type (`Extract<WSMessage, { type: "approval_request" }>`). inbox-enrich.ts: the
-    // table name. ws-handler.ts: the message-type dispatch, a consumer.
+    // table name. vend-gate.ts: the table name of the decide gate's two-column pre-read (#11637 PR-3b2, AC-B16; CTO Phase 8
+    // fork A), never a frame. ws-handler.ts: the message-type dispatch, a consumer.
     expect(where).toEqual([
       ["server/approval/card-frame.ts", 2],
       ["server/approval/inbox-enrich.ts", 1],
+      ["server/approval/vend-gate.ts", 1],
       ["server/ws-handler.ts", 1],
     ]);
   });

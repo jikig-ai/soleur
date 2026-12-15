@@ -17,10 +17,11 @@
 # value its defining file holds.
 #
 # Guard 3 runs on Terraform 1.10.5 (the CI pin): an override_resource value is unknown at plan and override_during
-# arrives only in 1.11.0, so a plan cannot fire the pin precondition until the key is in state. The pin runs therefore
-# start with `command = apply` targeted at hcloud_server.bastion, the mismatch run FIRST (nothing is in state yet, so
-# its precondition defers to apply and fails there); after the matching apply has written the key, the remaining pin
-# runs are plans.
+# arrives only in 1.11.0, so a plan cannot fire the pin precondition until tls_private_key.bastion_host_ssh is in state.
+# Applying hcloud_server.bastion itself would also pull tls_self_signed_cert.webhook_tls / tls_private_key.webhook_tls
+# (referenced by bastion.tf's bastion_webhook_tls_ca_b64), both of which carry lifecycle.prevent_destroy = true and
+# fail Terraform 1.10.5 teardown (CTO CI-1, #13782). So `seed_bastion_host_key` applies ONLY tls_private_key.bastion_host_ssh
+# first, and every pin run (mismatch, match, and all mutations) runs as `command = plan` against hcloud_server.bastion.
 
 mock_provider "cloudflare" {}
 mock_provider "hcloud" {
@@ -153,18 +154,18 @@ run "default_holder_is_web_1" {
   plan_options {
     target = [cloudflare_zero_trust_tunnel_cloudflared_config.web]
   }
-  # The one web-1 literal of this file (web-hosts-generic.test.sh ratchets them); the rows below index by the holder.
+  # J-c (#12867): drains local.jump_holder back to web-1 (the one web-1 literal of this file).
   assert {
     condition     = local.jump_holder == "web-1"
-    error_message = "J-a holds the value: local.jump_holder is web-1."
+    error_message = "J-c drains the value back: local.jump_holder is web-1."
   }
   assert {
     condition     = local.jump_holder_private_ip == var.web_hosts[local.jump_holder].private_ip
-    error_message = "The default holder resolves to web-1's private address (today's ssh. target)."
+    error_message = "The web-1 holder resolves to web-1's private address."
   }
   assert {
     condition     = one([for r in cloudflare_zero_trust_tunnel_cloudflared_config.web.config[0].ingress_rule : r.service if startswith(coalesce(r.hostname, "-"), "ssh.")]) == "ssh://${var.web_hosts[local.jump_holder].private_ip}:22"
-    error_message = "The ssh. ingress renders ssh://<web-1 private ip>:22, byte-identical to before J-a."
+    error_message = "The ssh. ingress renders ssh://<web-1 private ip>:22."
   }
   assert {
     condition     = local.jump_role_private_ips["bastion"] == "10.0.1.70" && local.jump_role_private_ips["bastion"] == local.bastion_private_ip
@@ -189,10 +190,11 @@ run "reject_a_web_host_keyed_bastion" {
   }
   variables {
     web_hosts = {
-      "web-a"   = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary" }
-      "web-b"   = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22", tunnel_connector = true }
+      "web-3"   = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary" }
+      "web-4"   = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22" }
       "bastion" = { location = "hel1", private_ip = "10.0.1.15" }
     }
+    tunnel_connector_holders = ["web-4"]
   }
   expect_failures = [var.web_hosts]
 }
@@ -210,11 +212,24 @@ run "reject_a_pin_path_outside_the_module" {
   expect_failures = [var.bastion_pin_path]
 }
 
-# ── Guard 3: the bastion pin precondition (mismatch apply FIRST) ────────────────────────────────────────────────
+# ── Guard 3: the bastion pin precondition (seed key first, then plan-time pin checks) ───────────────────────────
+# Seed tls_private_key.bastion_host_ssh (for the pin runs) and tls_private_key.ci_ssh (for c2_ci_ssh_key_address_pin)
+# into test state without instantiating hcloud_server.bastion (or its prevent_destroy = true webhook_tls dependencies,
+# which fail Terraform 1.10.5 teardown).
+run "seed_bastion_host_key" {
+  command = apply
+  plan_options {
+    target = [
+      tls_private_key.bastion_host_ssh,
+      tls_private_key.ci_ssh,
+    ]
+  }
+}
+
 # Mutation 1: the pin holds a different valid ED25519 key. Mutation 4 (the condition replaced by true) turns this
 # run red, because nothing fails.
 run "pin_mismatch_fails_the_bastion" {
-  command = apply
+  command = plan
   plan_options {
     target = [hcloud_server.bastion]
   }
@@ -224,9 +239,9 @@ run "pin_mismatch_fails_the_bastion" {
   expect_failures = [hcloud_server.bastion]
 }
 
-# Must-PASS: the matching key, with an extra header line. This apply writes the key to state.
+# Must-PASS: the matching key, with an extra header line.
 run "pin_match_passes" {
-  command = apply
+  command = plan
   plan_options {
     target = [hcloud_server.bastion]
   }
@@ -282,5 +297,32 @@ run "pin_match_still_passes_as_a_plan" {
   }
   variables {
     bastion_pin_path = "tests/fixtures/bastion-pin-match.pub"
+  }
+}
+
+# ── C2: pin the root CI SSH key resource addresses (#13764, #10582 G1b PR-C) ──────────────────────────────────────
+# ci_key_rotation_gate (tests/scripts/lib/jump-holder-gate.sh) matches terraform_data.root_authorized_keys and
+# terraform_data.root_authorized_keys_web2 by root address (plus legacy tls_private_key.ci_ssh and
+# doppler_secret.deploy_ssh_private_key as defense-in-depth). Renaming or moving either reconciler into a module
+# fails this plan immediately.
+run "c2_ci_ssh_key_address_pin" {
+  command = plan
+  plan_options {
+    target = [
+      terraform_data.root_authorized_keys,
+      terraform_data.root_authorized_keys_web2,
+    ]
+  }
+  assert {
+    condition     = length(local.ci_ssh_public_keys) >= 1 && alltrue([for k in local.ci_ssh_public_keys : startswith(trimspace(k), "ssh-ed25519 ")])
+    error_message = "C2 address pin: local.ci_ssh_public_keys must carry at least one ssh-ed25519 public key."
+  }
+  assert {
+    condition     = terraform_data.root_authorized_keys.triggers_replace.keys_sha == sha256(join("\n", [for k in local.ci_ssh_public_keys : trimspace(k)]))
+    error_message = "C2 address pin: terraform_data.root_authorized_keys must remain at the root address keyed on local.ci_ssh_public_keys."
+  }
+  assert {
+    condition     = terraform_data.root_authorized_keys_web2.triggers_replace.keys_sha == sha256(join("\n", [for k in local.ci_ssh_public_keys : trimspace(k)]))
+    error_message = "C2 address pin: terraform_data.root_authorized_keys_web2 must remain at the root address keyed on local.ci_ssh_public_keys."
   }
 }

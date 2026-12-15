@@ -46,7 +46,7 @@ The line states what did not happen. It never says the tests passed, and it is n
 
 ## Where CI is not the gate
 
-The `apps/web-platform/infra/` tree has no required CI check (#6480), so a diff touching it (or `.github/workflows/apply-web-platform-infra.yml`, an empty or unresolvable diff, or any git failure resolving it) never gets 42: after the budget the script answers 12 and the local run is queued inside the lock. The same holds for an explicit `--full`, and for a log carrying `AFFECTED_FALLBACK reason=force-all` (the operator's whole-battery lever).
+The `apps/web-platform/infra/` tree has no required CI check (#6480), so a diff touching it (or `.github/workflows/apply-web-platform-infra.yml` or `tests/scripts/lib/apply-refusals.sh`, the other two infra triggers; an empty or unresolvable diff; or any git failure resolving it) never gets 42: after the budget the script answers 12 and the local run is queued inside the lock. The same holds for an explicit `--full`, and for a log carrying `AFFECTED_FALLBACK reason=force-all` (the operator's whole-battery lever).
 
 ## Known limits
 

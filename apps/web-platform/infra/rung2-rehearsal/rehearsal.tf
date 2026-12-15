@@ -178,6 +178,9 @@ module "git_data_userdata" {
   # (#7226) Identity, like the three above: which host key boots, never what boots.
   host_ssh_ed25519_private_key = tls_private_key.rehearsal_host_ssh.private_key_openssh
   host_ssh_ed25519_public_key  = trimspace(tls_private_key.rehearsal_host_ssh.public_key_openssh)
+  # (B-2, #13890) Identity: which keyward label the throwaway host enrolls under, never what
+  # boots. A rehearsal enrolled as "prd" would collide with the production host's record.
+  keyward_label = "rehearsal"
 
   # MUST MATCH PROD — these change WHAT the host does, not WHICH host it is.
   # The Doppler arch token and its checksum are NOT passed: the module derives both from the

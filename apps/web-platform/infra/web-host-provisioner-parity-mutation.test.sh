@@ -466,7 +466,7 @@ fi
 
 # ── §1: resource enumeration and host-pinning ────────────────────────────────────────
 expect_red "M1 (§1 floor: a provisioner deleted)" server.tf \
-  "1: swept only 28 SSH-connected" '
+  "1: swept only 30 SSH-connected" '
 import re
 m = re.search(r"resource \"terraform_data\" \"orphan_reaper_install\" \{", s)
 assert m, "anchor missing"
@@ -504,7 +504,7 @@ s = s.replace(old, "    host        = local.web1_ip\n    user        = \"root\"\
 # Repointing the sibling's dial to web-1 removes it from W2_DIALERS, so the presence check
 # (deploy_pipeline_fix_web2 present=) fires -- the class rule, not the pin check.
 expect_red "M4a (§1: web-2 sibling repointed to web-1)" server.tf \
-  "web-2 dialers=['deploy_pipeline_fix_web2', 'disk_monitor_install_web2', 'egress_gateway_web2', 'host_kernel_marker_install_web2', 'journald_persistent_web2', 'nonlocal_bind_sysctl_web2']" '
+  "web-2 dialers=['deploy_pipeline_fix_web2', 'disk_monitor_install_web2', 'egress_gateway_web2', 'host_kernel_marker_install_web2', 'journald_persistent_web2', 'nonlocal_bind_sysctl_web2', 'webhook_tls_ca_web2']" '
 old = "    host        = hcloud_server.web[\"web-2\"].ipv4_address"
 assert old in s
 s = s.replace(old, "    host        = hcloud_server.web[\"web-1\"].ipv4_address", 1)
@@ -1036,11 +1036,11 @@ s = s.replace(a, a + """
 # sweeps -- the anchor still attributes this case to FLOOR_DESTS, which is what the rule requires.
 # The expected count tracks FLOOR_DESTS - 1 and must be re-derived whenever the baseline
 # moves: 56 while the baseline was 57, 58 since #7539 took it to 59, 78 since #9534 took
-# it to 79, 83 since #10455 took it to 84, 84 since #12167 PR-G took it to 85, 87 since #12007 took it to 88, 88 since #12742 took it to 89. A stale literal here does
+# it to 79, 83 since #10455 took it to 84, 84 since #12167 PR-G took it to 85, 87 since #12007 took it to 88, 88 since #12742 took it to 89, 95 since #13782 took it to 96. A stale literal here does
 # not fail loudly -- the guard still goes red, just via a different message -- so the battery
 # reports "red but NOT via <expected>" and the mutation stops being attributed to this floor.
 expect_red "M30 (§2 floor: one delivered artifact removed)" server.tf \
-  "2: swept only 88 destinations" '
+  "2: swept only 95 destinations" '
 blk = """  provisioner "file" {
     source      = "${path.module}/cron-egress-alarm@.service"
     destination = "/etc/systemd/system/cron-egress-alarm@.service"
@@ -1138,7 +1138,7 @@ s = s.replace(old, ins + old, 1)
 # -- the exact "clean sweep of nothing" the new floor exists to name. §2 co-fires with fifteen
 # uncovered destinations, which is inherent: §3 quantifies over an intersection §2 also owns.
 expect_red "M35 (§3 floor: the seed-baked check quietly stops checking anything)" soleur-host-bootstrap.sh \
-  "3: the seed-baked check ran over only 34" '
+  "3: the seed-baked check ran over only 35" '
 old = "install -D -m 0644 -o root -g root \"$SEED/$f\" \"/etc/systemd/system/$f\""
 assert old in s
 s = s.replace(old, "install -D -m 0644 -o root -g root \"$SEED/$f\" \"/etc/systemd/units.d/$f\"", 1)
@@ -1398,9 +1398,9 @@ s = s[:j] + "\n      \"sudo useradd -l -d /usr/local/bin/phantom-useradd.sh svcu
 
 # ── GUARD 2 (#7226, ADR-237): every Terraform connection block pins host_key ─────────────
 # Rows 1-6 of the plan's Guard 2 matrix, each attributed to its own [FAIL] text. Row 3's floor is
-# reached by renaming server.tf's blocks away (ci-ssh-key.tf's block and workspaces-luks.tf's three
-# remain, so the walk reports 4 -- #8632 added the second, #8706 the third, #9123 the fourth
-# (workspaces_boot_unlock_install)). Row 4 edits a DIFFERENT .tf, which only Guard 2's directory walk can see.
+# reached by renaming server.tf's blocks away (ci-ssh-key.tf's two blocks and workspaces-luks.tf's three
+# remain, so the walk reports 5 -- #8632 added the second, #8706 the third, #9123 the fourth
+# (workspaces_boot_unlock_install), #10582 the fifth (root_authorized_keys_web2)). Row 4 edits a DIFFERENT .tf, which only Guard 2's directory walk can see.
 expect_red "G2-1 (host_key deleted from the FIRST block)" server.tf "(host_key x0)" '
 old = "    host_key    = local.web_1_ssh_host_key\n"
 assert old in s
@@ -1414,7 +1414,7 @@ s = s[:i] + s[i + len(old):]
 '
 
 expect_red "G2-3 (floor: the walk stops finding server.tf blocks)" server.tf \
-  "G2: swept only 4 SSH connection blocks" '
+  "G2: swept only 5 SSH connection blocks" '
 assert s.count("  connection {\n") >= 19
 s = s.replace("  connection {\n", "  connexion {\n")
 '
@@ -1506,11 +1506,14 @@ resource "terraform_data" "g2_phantom_wl2" {
 expect_red "G2-22 (residence allowance entry gone stale)" ci-ssh-key.tf \
   "stale EXT_RESIDENCE" '
 old = """  connection {
-    type     = "ssh"
-    host     = hcloud_server.web["web-1"].ipv4_address
-    user     = "root"
-    agent    = true
-    host_key = local.web_1_ssh_host_key
+    type        = "ssh"
+    host        = hcloud_server.web["web-1"].ipv4_address
+    user        = "root"
+    private_key = var.ci_ssh_private_key         # null in operator-local context
+    agent       = var.ci_ssh_private_key == null # agent locally, explicit key in CI
+    host_key    = local.web_1_ssh_host_key
+    script_path = "/root/tf-root-authorized-keys-%RAND%.sh"
+    timeout     = "5m"
   }
 """
 assert old in s
@@ -1826,8 +1829,9 @@ locals
 expect_green "G2-C5 (a second web-1 connection INSIDE a member stays exempt)" ci-ssh-key.tf '
 old = """  provisioner "remote-exec" {
     inline = [
-      "set -e",
-      "mkdir -p /root/.ssh","""
+      local.ci_ssh_authorized_keys_reconcile_script,
+    ]
+  }"""
 assert old in s
 s = s.replace(old, """  connection {
     type     = "ssh"

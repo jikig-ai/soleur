@@ -654,6 +654,52 @@ jobs:
           # walking to its reporting steps.
           exit "$rc"
 
+      # Tier-B ssh-bridge token-drift check (#10582 G1b). `CI_SSH_ACCESS_TOKEN_*`
+      # moved from Tier-A `soleur/prd_terraform` to Tier-B `soleur-ssh-bridge/prd`,
+      # so the `soleur`-project fan-out scan above no longer observes it. Probe it
+      # here with the read-only `DOPPLER_TOKEN_SSH_BRIDGE` secret (held by
+      # `infra-privileged`), unsetting `DOPPLER_TOKEN_MAP` to avoid exit-2
+      # credential-mode ambiguity, and fail closed if zero keys were proved live.
+      - name: Cloudflare token drift (Tier-B ssh-bridge)
+        id: ssh_token_drift
+        if: matrix.directory == 'apps/web-platform/infra'
+        continue-on-error: true
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}
+          DOPPLER_PROJECT: soleur-ssh-bridge
+          DOPPLER_CONFIG: prd
+        run: |
+          set -uo pipefail
+          unset DOPPLER_TOKEN_MAP
+          rc=0
+          timeout 120 bash scripts/check-cloudflare-token-drift.sh --only CI_SSH_ACCESS_TOKEN --json-file "$RUNNER_TEMP/ssh-token-drift.json" || rc=$?
+          read -r live dead unver causes < <(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(int(d["live"]), int(d["dead"]), int(d["unverifiable"]), ",".join(sorted({r.get("cause","unknown") for r in d.get("unverifiable_keys",[])})) or "-")' "$RUNNER_TEMP/ssh-token-drift.json" 2>/dev/null || echo "-1 -1 -1 -")
+          if [[ "$rc" == "2" || ! "$live" =~ ^[0-9]+$ || ! "$dead" =~ ^[0-9]+$ || ! "$unver" =~ ^[0-9]+$ ]]; then
+            verdict=unavailable
+          elif [[ "$dead" -gt 0 ]]; then
+            verdict=dead
+          elif [[ "$unver" -gt 0 ]]; then
+            verdict=unverifiable
+          elif [[ "$live" -le 0 ]]; then
+            verdict=unavailable
+          else
+            verdict=clean
+          fi
+          [[ -n "$verdict" ]] || verdict=unavailable
+          [[ -n "${causes:-}" ]] || causes="-"
+          {
+            echo "rc=${rc}"
+            echo "verdict=${verdict}"
+            echo "causes=${causes}"
+          } >> "$GITHUB_OUTPUT"
+          echo "ssh-token-drift verdict: ${verdict} (detector exit ${rc}, live: ${live}, dead: ${dead}, unverifiable: ${unver}, causes: ${causes})"
+          if [[ "$verdict" != "clean" ]]; then
+            if (( rc != 0 )); then
+              exit "$rc"
+            fi
+            [[ "$verdict" == "unavailable" ]] && exit 2 || exit 1
+          fi
+
       # Three bodies, because the detector reports three states and the operator action
       # differs for each. The single static body this replaced said "At least one
       # Cloudflare token value in Doppler is no longer accepted by Cloudflare" and told the
@@ -663,12 +709,12 @@ jobs:
       # credential"; sending an operator to rotate a healthy credential is the exact defect
       # it guards against, re-committed one layer up in the workflow.
       - name: Email notification (token drift — DEAD credential)
-        if: always() && steps.token_drift.outputs.verdict == 'dead'
+        if: always() && (steps.token_drift.outputs.verdict == 'dead' || steps.ssh_token_drift.outputs.verdict == 'dead')
         continue-on-error: true
         uses: ./.github/actions/notify-ops-email
         with:
           subject: '[TOKEN DRIFT] A Cloudflare token rotation did not propagate to Doppler'
-          body: '<p><strong>At least one Cloudflare token value in Doppler is no longer accepted by Cloudflare.</strong></p><p>For <code>REGISTRY_PUSH_ACCESS_TOKEN_*</code> in <code>prd</code>, Terraform writes the value: bump <code>client_secret_version</code> on <code>registry_push</code> in a PR and apply. For every other row Terraform will NOT fix this on its own: the <code>doppler_secret</code> resources carry <code>lifecycle.ignore_changes = [value]</code>, so <code>terraform apply</code> reports "No changes" while the stale value keeps being served. Set the live value in <strong>every config the run names</strong> — a Doppler config does NOT inherit a value from its environment root, so setting <code>prd</code> root alone repairs nothing but <code>prd</code> root. Measured 2026-08-02: <code>CF_API_TOKEN_DNS_EDIT</code> is carried independently by 7 configs, and <code>prd_terraform</code> does not carry the <code>REGISTRY_PUSH_ACCESS_TOKEN_*</code> pair that <code>prd</code> root does.</p><p>This matters for releases: the registry-push Access service token is what lets CI reach the zot registry, and zot is the only registry production can pull from. <a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open the run</a> to see which key in which config is stale.</p><p>Additional finding(s) from this same run that are NOT about a stale value: <code>${{ steps.token_drift.outputs.causes }}</code> (<code>-</code> means none). The verdict ladder reports one headline state; these are the others.</p><p><em>Scan coverage: <code>${{ steps.token_drift.outputs.coverage }}</code> at <code>${{ steps.token_drift.outputs.coverage_ratio }}</code> — ${{ steps.token_drift.outputs.configs }} of the ${{ steps.token_drift.outputs.configs_expected }} Doppler configs the committed inventory names were READ, against a declared floor of <code>${{ steps.token_drift.outputs.configs_floor }}</code>. Configs not read: <code>${{ steps.token_drift.outputs.configs_unread }}</code> (<code>-</code> means none). Denominator caveat: <code>${{ steps.token_drift.outputs.coverage_caveat }}</code> (<code>-</code> means none — otherwise the committed inventory is missing, unparseable, or over 90 days old, so the DENOMINATOR in this ratio may not describe the project any more; the gate is the count against the floor, which the inventory never touches). The count is of configs whose secret-NAME listing SUCCEEDED — a config whose <code>doppler secrets --only-names</code> read failed is excluded from it and named in the unread list above. It is NOT a count of value reads, so a role that can list names but cannot read values still counts here; that case is caught separately, by the non-vacuity gate in the detector — it exits 2 with <code>verdict: unavailable</code> when it enumerated keys and probed zero values — and the issue close arm is gated on <code>verdict != unavailable</code> so it cannot fire on such a run. The ratio REPORTS and gates nothing: the gate is the count against the floor, so <code>degraded</code> means the credential is absent, revoked or narrowed, and <code>at-floor</code> means it reached at least every config this scan demanded.</em></p>'
+          body: '<p><strong>At least one Cloudflare token value in Doppler is no longer accepted by Cloudflare.</strong></p><p>For <code>REGISTRY_PUSH_ACCESS_TOKEN_*</code> in <code>prd</code>, Terraform writes the value: bump <code>client_secret_version</code> on <code>registry_push</code> in a PR and apply. For <code>CI_SSH_ACCESS_TOKEN_*</code> in Tier-B <code>soleur-ssh-bridge/prd</code>, rotate via <code>apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret</code> (see <code>knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md</code>). For every other row Terraform will NOT fix this on its own: the <code>doppler_secret</code> resources carry <code>lifecycle.ignore_changes = [value]</code>, so <code>terraform apply</code> reports "No changes" while the stale value keeps being served. Set the live value in <strong>every config the run names</strong> — a Doppler config does NOT inherit a value from its environment root, so setting <code>prd</code> root alone repairs nothing but <code>prd</code> root. Measured 2026-08-02: <code>CF_API_TOKEN_DNS_EDIT</code> is carried independently by 7 configs, and <code>prd_terraform</code> does not carry the <code>REGISTRY_PUSH_ACCESS_TOKEN_*</code> pair that <code>prd</code> root does.</p><p>This matters for releases: the registry-push Access service token is what lets CI reach the zot registry, and zot is the only registry production can pull from. <a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open the run</a> to see which key in which config is stale.</p><p>Additional finding(s) from this same run that are NOT about a stale value: <code>${{ steps.token_drift.outputs.causes }}</code> (Tier-B ssh-bridge verdict: <code>${{ steps.ssh_token_drift.outputs.verdict }}</code>, causes: <code>${{ steps.ssh_token_drift.outputs.causes }}</code>; <code>-</code> means none). The verdict ladder reports one headline state; these are the others.</p><p><em>Scan coverage: <code>${{ steps.token_drift.outputs.coverage }}</code> at <code>${{ steps.token_drift.outputs.coverage_ratio }}</code> — ${{ steps.token_drift.outputs.configs }} of the ${{ steps.token_drift.outputs.configs_expected }} Doppler configs the committed inventory names were READ, against a declared floor of <code>${{ steps.token_drift.outputs.configs_floor }}</code>. Configs not read: <code>${{ steps.token_drift.outputs.configs_unread }}</code> (<code>-</code> means none). Denominator caveat: <code>${{ steps.token_drift.outputs.coverage_caveat }}</code> (<code>-</code> means none — otherwise the committed inventory is missing, unparseable, or over 90 days old, so the DENOMINATOR in this ratio may not describe the project any more; the gate is the count against the floor, which the inventory never touches). The count is of configs whose secret-NAME listing SUCCEEDED — a config whose <code>doppler secrets --only-names</code> read failed is excluded from it and named in the unread list above. It is NOT a count of value reads, so a role that can list names but cannot read values still counts here; that case is caught separately, by the non-vacuity gate in the detector — it exits 2 with <code>verdict: unavailable</code> when it enumerated keys and probed zero values — and the issue close arm is gated on <code>verdict != unavailable</code> so it cannot fire on such a run. The ratio REPORTS and gates nothing: the gate is the count against the floor, so <code>degraded</code> means the credential is absent, revoked or narrowed, and <code>at-floor</code> means it reached at least every config this scan demanded.</em></p>'
           resend-api-key: ${{ secrets.RESEND_API_KEY }}
 
       # Fires on `causes`, NOT on `verdict`, and therefore independently of the first-match
@@ -677,7 +723,7 @@ jobs:
       # a hostname fronting SSH was not refused. It does not self-clear, and it must not
       # inherit the unverifiable body's "Do not rotate anything / nothing is broken" copy.
       - name: Email notification (token drift — ACCESS GATE MISSING)
-        if: always() && contains(steps.token_drift.outputs.causes, 'gate-absent')
+        if: always() && (contains(steps.token_drift.outputs.causes, 'gate-absent') || contains(steps.ssh_token_drift.outputs.causes, 'gate-absent'))
         continue-on-error: true
         uses: ./.github/actions/notify-ops-email
         with:
@@ -1179,7 +1225,7 @@ jobs:
           resend-api-key: ${{ secrets.RESEND_API_KEY }}
 
       - name: Open or update an action-required issue (token drift — DEAD credential)
-        if: always() && steps.token_drift.outputs.verdict == 'dead'
+        if: always() && (steps.token_drift.outputs.verdict == 'dead' || steps.ssh_token_drift.outputs.verdict == 'dead')
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1207,15 +1253,12 @@ jobs:
             echo "Run: ${RUN_URL}"
             echo ""
             echo "\`\`\`"
-            # Read the key/config pairs from the SAME verdict file the `dead` branch was
-            # derived from, so the issue body cannot disagree with the verdict that filed
-            # it. The detector's human report goes to the step log, not to a file — using
-            # the JSON is what makes this quotable rather than a paraphrase.
-            # Kept to ONE physical line: this sits inside a YAML block scalar, so a
-            # continuation line at column 0 would terminate the scalar and break the
-            # workflow parse rather than the script.
-            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); [print("  {}  in  {}".format(r.get("key","?"), r.get("config","?"))) for r in d.get("stale", [])]' \
-              "${RUNNER_TEMP}/token-drift.json" 2>/dev/null \
+            # Read the key/config pairs from BOTH verdict files (Tier-A fan-out AND
+            # Tier-B ssh-bridge) independently (one corrupt file must not hide the other)
+            # and qualify Tier-B rows with `soleur-ssh-bridge/`. Kept to ONE physical line
+            # inside the YAML block scalar.
+            python3 -c 'import json,os,sys; rows=[]; exec("for pfx,p in ((\"\",sys.argv[1]),(\"soleur-ssh-bridge/\",sys.argv[2])):\n if not os.path.isfile(p): continue\n try:\n  d=json.load(open(p))\n  rows.extend((r.get(\"key\",\"?\"), pfx+r.get(\"config\",\"?\")) for r in d.get(\"stale\",[]))\n except Exception: continue"); [print("  {}  in  {}".format(k,c)) for k,c in rows] if rows else sys.exit(1)' \
+              "${RUNNER_TEMP}/token-drift.json" "${RUNNER_TEMP}/ssh-token-drift.json" 2>/dev/null \
               || echo "  (verdict file unreadable — open the run for the key/config pairs)"
             echo "\`\`\`"
             echo ""
@@ -1232,15 +1275,15 @@ jobs:
             echo "  \`prd_terraform\` does not carry the \`REGISTRY_PUSH_ACCESS_TOKEN_*\` pair that"
             echo "  \`prd\` root does — the two key sets are not in a superset relation in either"
             echo "  direction."
-            echo "- For \`CI_SSH_ACCESS_TOKEN_*\` specifically, re-mint in-band (copy-paste as-is):"
+            echo "- For \`CI_SSH_ACCESS_TOKEN_*\` specifically (Tier-B \`soleur-ssh-bridge/prd\`), rotate via the native Cloudflare Access \`/rotate\` script (zero-downtime overlap):"
             echo "  \`\`\`"
-            echo "  gh workflow run apply-web-platform-infra.yml \\"
-            echo "    -f apply_target=ci-ssh-token-replace \\"
-            echo "    -f confirm=REPLACE-CI-SSH-TOKEN \\"
-            echo "    -f reason=\"ci_ssh credential graded dead — see ${RUN_URL}\""
+            echo "  apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh \\"
+            echo "    --target ci-ssh \\"
+            echo "    --rotate-secret"
             echo "  \`\`\`"
-            echo "  Note this publishes to \`prd_terraform\` only. If the detector reports a stale"
-            echo "  copy in any OTHER config, re-minting will not clear it — fix that copy directly."
+            echo "  Follow \`knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md\`."
+            echo "  This updates \`soleur-ssh-bridge/prd\` only — if the detector reports a stale"
+            echo "  copy in any OTHER config, fix that copy directly."
             echo ""
             echo "_Auto-filed by [scheduled-terraform-drift](${SERVER_URL}/${REPOSITORY}/actions/workflows/scheduled-terraform-drift.yml). Close it when the detector reports \`verdict: clean\` **at \`coverage: at-floor\`** — a \`clean\` from a \`degraded\` scan is scoped to the configs it read, not to the fleet, and \`at-floor\` is the state that says the credential reached at least every config the scan demanded._"
           } > "${RUNNER_TEMP}/token-drift-issue.md"
@@ -1287,21 +1330,21 @@ jobs:
           fi
 
       - name: Email notification (token drift — UNVERIFIABLE only)
-        if: always() && steps.token_drift.outputs.verdict == 'unverifiable'
+        if: always() && (steps.token_drift.outputs.verdict == 'unverifiable' || steps.ssh_token_drift.outputs.verdict == 'unverifiable')
         continue-on-error: true
         uses: ./.github/actions/notify-ops-email
         with:
           subject: '[TOKEN DRIFT] No conclusion could be drawn about at least one token'
-          body: '<p><strong>No token was found stale, but at least one enumerated token could not be verified at all</strong>, so this run cannot claim the fleet is clean — and it is NOT claiming anything is broken.</p><p><strong>Do not rotate anything on the strength of this email.</strong></p><p>Reported cause(s): <code>${{ steps.token_drift.outputs.causes }}</code>. What each one means:</p><ul><li><code>no-probe-configured</code> — the detector has no hostname mapping for that key. Fix the DETECTOR: add one to <code>access_hostname_for()</code> in <code>scripts/check-cloudflare-token-drift.sh</code>.</li><li><code>gate-absent</code> — an UNCREDENTIALED request to the host was not refused by Cloudflare Access. Nothing is gating that hostname. This is a GATE finding, not a credential finding: check the Access application and policy. Rotating the token changes nothing.</li><li><code>host-unreachable</code> / <code>probe-failed</code> — the probe got no answer (timeout, DNS, TLS). Nothing was measured. Re-run.</li><li><code>unknown</code> — a row arrived with no <code>cause</code> field. That is a detector/consumer contract break, not a credential finding: report it rather than acting on it.</li><li><code>gate-indeterminate</code> — the host answered an anonymous request without an Access stamp, without succeeding, and without a Cloudflare error code to name. Neither a gate nor its absence was established. Re-run.</li><li><code>host-nxdomain</code> / <code>edge-error-1000</code> — the hostname did not resolve (NXDOMAIN, or the runner''s resolver failed), or Cloudflare answered with its own Error 1000 page before Access: check the tunnel hostname''s DNS record in the zone that is authoritative for the base domain (compare public NS with the Terraform zone, #12931). Other <code>edge-error-&lt;code&gt;</code> values name the Cloudflare 1xxx error page received.</li><li><code>tunnel-down</code> — Cloudflare answered 530 / error 1033: the tunnel has no healthy connector. Check the connector host.</li><li><code>control-blocked</code> — Cloudflare itself blocked or challenged the anonymous probe, so it never reached Access. Check the WAF / rate-limit / bot-fight rules for the host.</li><li><code>stamped-non-refusal</code> — the host returned an Access-stamped response that is not a refusal. Not evidence the credential was rejected; investigate the Access application.</li><li><code>unexpected-status</code> — no Access stamp and no success. LIVE requires positive proof of admission, so nothing was certified — and nothing is claimed stale either.</li><li><code>detector-env</code> — a LOCAL fault on the runner (could not allocate a temp file). No request was sent; nothing about the credential or the host is implied.</li><li><code>refused-unstamped</code> — something in FRONT of Access refused the probe (WAF rule, IP access rule, bot-fight). Check the rule set for the host, not the credential.</li></ul><p><a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open the run</a> for the exact keys and the reason each was skipped.</p><p><em>Scan coverage: <code>${{ steps.token_drift.outputs.coverage }}</code> at <code>${{ steps.token_drift.outputs.coverage_ratio }}</code> — ${{ steps.token_drift.outputs.configs }} of the ${{ steps.token_drift.outputs.configs_expected }} Doppler configs the committed inventory names were READ, against a declared floor of <code>${{ steps.token_drift.outputs.configs_floor }}</code>. Configs not read: <code>${{ steps.token_drift.outputs.configs_unread }}</code> (<code>-</code> means none). Denominator caveat: <code>${{ steps.token_drift.outputs.coverage_caveat }}</code> (<code>-</code> means none — otherwise the committed inventory is missing, unparseable, or over 90 days old, so the DENOMINATOR in this ratio may not describe the project any more; the gate is the count against the floor, which the inventory never touches). The count is of configs whose secret-NAME listing SUCCEEDED — a config whose <code>doppler secrets --only-names</code> read failed is excluded from it and named in the unread list above. It is NOT a count of value reads, so a role that can list names but cannot read values still counts here; that case is caught separately, by the non-vacuity gate in the detector — it exits 2 with <code>verdict: unavailable</code> when it enumerated keys and probed zero values — and the issue close arm is gated on <code>verdict != unavailable</code> so it cannot fire on such a run. The ratio REPORTS and gates nothing: the gate is the count against the floor, so <code>degraded</code> means the credential is absent, revoked or narrowed, and <code>at-floor</code> means it reached at least every config this scan demanded.</em></p>'
+          body: '<p><strong>No token was found stale, but at least one enumerated token could not be verified at all</strong>, so this run cannot claim the fleet is clean — and it is NOT claiming anything is broken.</p><p><strong>Do not rotate anything on the strength of this email.</strong></p><p>Reported cause(s): <code>${{ steps.token_drift.outputs.causes }}</code> (Tier-B ssh-bridge: <code>${{ steps.ssh_token_drift.outputs.causes }}</code>). What each one means:</p><ul><li><code>no-probe-configured</code> — the detector has no hostname mapping for that key. Fix the DETECTOR: add one to <code>access_hostname_for()</code> in <code>scripts/check-cloudflare-token-drift.sh</code>.</li><li><code>gate-absent</code> — an UNCREDENTIALED request to the host was not refused by Cloudflare Access. Nothing is gating that hostname. This is a GATE finding, not a credential finding: check the Access application and policy. Rotating the token changes nothing.</li><li><code>host-unreachable</code> / <code>probe-failed</code> — the probe got no answer (timeout, DNS, TLS). Nothing was measured. Re-run.</li><li><code>unknown</code> — a row arrived with no <code>cause</code> field. That is a detector/consumer contract break, not a credential finding: report it rather than acting on it.</li><li><code>gate-indeterminate</code> — the host answered an anonymous request without an Access stamp, without succeeding, and without a Cloudflare error code to name. Neither a gate nor its absence was established. Re-run.</li><li><code>host-nxdomain</code> / <code>edge-error-1000</code> — the hostname did not resolve (NXDOMAIN, or the runner''s resolver failed), or Cloudflare answered with its own Error 1000 page before Access: check the tunnel hostname''s DNS record in the zone that is authoritative for the base domain (compare public NS with the Terraform zone, #12931). Other <code>edge-error-&lt;code&gt;</code> values name the Cloudflare 1xxx error page received.</li><li><code>tunnel-down</code> — Cloudflare answered 530 / error 1033: the tunnel has no healthy connector. Check the connector host.</li><li><code>control-blocked</code> — Cloudflare itself blocked or challenged the anonymous probe, so it never reached Access. Check the WAF / rate-limit / bot-fight rules for the host.</li><li><code>stamped-non-refusal</code> — the host returned an Access-stamped response that is not a refusal. Not evidence the credential was rejected; investigate the Access application.</li><li><code>unexpected-status</code> — no Access stamp and no success. LIVE requires positive proof of admission, so nothing was certified — and nothing is claimed stale either.</li><li><code>detector-env</code> — a LOCAL fault on the runner (could not allocate a temp file). No request was sent; nothing about the credential or the host is implied.</li><li><code>refused-unstamped</code> — something in FRONT of Access refused the probe (WAF rule, IP access rule, bot-fight). Check the rule set for the host, not the credential.</li></ul><p><a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open the run</a> for the exact keys and the reason each was skipped.</p><p><em>Scan coverage: <code>${{ steps.token_drift.outputs.coverage }}</code> at <code>${{ steps.token_drift.outputs.coverage_ratio }}</code> — ${{ steps.token_drift.outputs.configs }} of the ${{ steps.token_drift.outputs.configs_expected }} Doppler configs the committed inventory names were READ, against a declared floor of <code>${{ steps.token_drift.outputs.configs_floor }}</code>. Configs not read: <code>${{ steps.token_drift.outputs.configs_unread }}</code> (<code>-</code> means none). Denominator caveat: <code>${{ steps.token_drift.outputs.coverage_caveat }}</code> (<code>-</code> means none — otherwise the committed inventory is missing, unparseable, or over 90 days old, so the DENOMINATOR in this ratio may not describe the project any more; the gate is the count against the floor, which the inventory never touches). The count is of configs whose secret-NAME listing SUCCEEDED — a config whose <code>doppler secrets --only-names</code> read failed is excluded from it and named in the unread list above. It is NOT a count of value reads, so a role that can list names but cannot read values still counts here; that case is caught separately, by the non-vacuity gate in the detector — it exits 2 with <code>verdict: unavailable</code> when it enumerated keys and probed zero values — and the issue close arm is gated on <code>verdict != unavailable</code> so it cannot fire on such a run. The ratio REPORTS and gates nothing: the gate is the count against the floor, so <code>degraded</code> means the credential is absent, revoked or narrowed, and <code>at-floor</code> means it reached at least every config this scan demanded.</em></p>'
           resend-api-key: ${{ secrets.RESEND_API_KEY }}
 
       - name: Email notification (token drift — detector could not run)
-        if: always() && steps.token_drift.outputs.verdict == 'unavailable'
+        if: always() && (steps.token_drift.outputs.verdict == 'unavailable' || steps.ssh_token_drift.outputs.verdict == 'unavailable')
         continue-on-error: true
         uses: ./.github/actions/notify-ops-email
         with:
           subject: '[TOKEN DRIFT] The Cloudflare token detector could not run'
-          body: '<p><strong>The token-drift detector did not complete, so no conclusion was drawn about any credential.</strong> This is not a claim that anything is stale.</p><p>Likely causes: a missing prerequisite on the runner (doppler CLI, curl, python3), a Doppler token that cannot enumerate the project, a filter that matched no keys, or a Doppler token that can read secret NAMES but not their VALUES — in which case the detector ran to completion and measured nothing. <a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open the run</a> — the detector prints the specific reason it could not conclude.</p>'
+          body: '<p><strong>The token-drift detector did not complete, so no conclusion was drawn about any credential.</strong> This is not a claim that anything is stale.</p><p>Verdicts: Tier-A fan-out <code>${{ steps.token_drift.outputs.verdict }}</code>, Tier-B ssh-bridge <code>${{ steps.ssh_token_drift.outputs.verdict }}</code>. Likely causes: a missing prerequisite on the runner (doppler CLI, curl, python3), a Doppler token that cannot enumerate the project, a filter that matched no keys, or a Doppler token that can read secret NAMES but not their VALUES — in which case the detector ran to completion and measured nothing. <a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open the run</a> — the detector prints the specific reason it could not conclude.</p>'
           resend-api-key: ${{ secrets.RESEND_API_KEY }}
 
       # GUARD 4 (#12937) — TUNNEL-ZONE AUTHORITY. The registry/deploy/ssh tunnel CNAMEs live in
@@ -2005,15 +2048,18 @@ jobs:
       # its own email, and reporting it as a monitor `error` would conflate "this job could
       # not run" with "this job ran and found something", which is the distinction the
       # drift/error split above already exists to preserve. The deliberate exceptions are
-      # dns_equality and (#13457) the CLA run-outcome check (cla_startup_failure): ANY
-      # non-success of that check on the infra/github leg (drift, no-evidence, unverifiable, or
-      # a cancelled/skipped check) is `error`, because a refused CLA start leaves contributor
-      # PRs waiting on an absent required check (merges stop), and a check that could not read
-      # the evidence is never health. On the other legs that check does not run and the clause
-      # is true. Known limit: three legs share this slug, so a sibling leg's `ok` can resolve
-      # this leg's `error` — the CLA issue and email are the durable channels — and a leg that
-      # never reaches this check-in is masked by its siblings' `ok` (#13538; read path:
-      # `gh run list --workflow scheduled-terraform-drift.yml` and the per-job conclusion).
+      # dns_equality, (#13457) the CLA run-outcome check (cla_startup_failure), and (#10582 G1b)
+      # an unavailable/empty verdict from Tier-B ssh_token_drift on the apps/web-platform/infra
+      # leg (actionable dead/unverifiable findings still check in ok and route through their own
+      # channels): ANY non-success of cla_startup_failure on the infra/github leg (drift,
+      # no-evidence, unverifiable, or a cancelled/skipped check) is `error`, because a refused
+      # CLA start leaves contributor PRs waiting on an absent required check (merges stop), and a
+      # check that could not read the evidence is never health. On the other legs those checks do
+      # not run and their clauses are true. Known limit: three legs share this slug, so a sibling
+      # leg's `ok` can resolve this leg's `error` — the CLA issue and email are the durable
+      # channels — and a leg that never reaches this check-in is masked by its siblings' `ok`
+      # (#13538; read path: `gh run list --workflow scheduled-terraform-drift.yml` and the per-job
+      # conclusion).
       # The sentry leg does NOT check in: its failure would page on the shared slug and then
       # auto-resolve on a sibling leg's ok. Its failures reach the per-leg email above
       # (ADR-031, #8630 amendment — the #6612 exit criterion (b)).
@@ -2023,7 +2069,7 @@ jobs:
         uses: ./.github/actions/sentry-heartbeat
         with:
           monitor-slug: scheduled-terraform-drift
-          status: ${{ (steps.plan.outputs.exit_code == '0' || steps.plan.outputs.exit_code == '2') && steps.dns_equality.outcome != 'failure' && (matrix.directory != 'infra/github' || steps.cla_startup_failure.outcome == 'success') && 'ok' || 'error' }}
+          status: ${{ (steps.plan.outputs.exit_code == '0' || steps.plan.outputs.exit_code == '2') && steps.dns_equality.outcome != 'failure' && (matrix.directory != 'infra/github' || steps.cla_startup_failure.outcome == 'success') && (matrix.directory != 'apps/web-platform/infra' || (steps.ssh_token_drift.outputs.verdict != 'unavailable' && steps.ssh_token_drift.outputs.verdict != '')) && 'ok' || 'error' }}
           sentry-ingest-domain: ${{ secrets.SENTRY_INGEST_DOMAIN }}
           sentry-project-id: ${{ secrets.SENTRY_PROJECT_ID }}
           sentry-public-key: ${{ secrets.SENTRY_PUBLIC_KEY }}
@@ -2039,11 +2085,16 @@ jobs:
       #
       # `always()` so it still fails the job when an earlier step already did.
       - name: Enforce token-drift result
-        if: always() && steps.token_drift.outcome == 'failure'
+        if: always() && (steps.token_drift.outcome == 'failure' || steps.ssh_token_drift.outcome == 'failure')
         env:
           VERDICT: ${{ steps.token_drift.outputs.verdict }}
           RC: ${{ steps.token_drift.outputs.rc }}
           CAUSES: ${{ steps.token_drift.outputs.causes }}
+          TOKEN_DRIFT_OUTCOME: ${{ steps.token_drift.outcome }}
+          SSH_VERDICT: ${{ steps.ssh_token_drift.outputs.verdict }}
+          SSH_RC: ${{ steps.ssh_token_drift.outputs.rc }}
+          SSH_CAUSES: ${{ steps.ssh_token_drift.outputs.causes }}
+          SSH_TOKEN_DRIFT_OUTCOME: ${{ steps.ssh_token_drift.outcome }}
         run: |
           # The annotation names THIS run's verdict, from the SAME string the email steps
           # branch on. It used to append "UNVERIFIABLE keys are a detector coverage gap,
@@ -2060,17 +2111,29 @@ jobs:
           # one, get a green result, and leave every other stale copy being served. This is the
           # annotation printed on the RED run, i.e. the one the operator actually sees first, so
           # of the six sites it was the most expensive one to leave wrong.
-          case "${VERDICT}" in
-            dead)
-              echo "::error::Cloudflare token drift: at least one DEAD credential. See the 'Cloudflare token drift' step above for the key/config pairs. Set the live value in EVERY config named there — a Doppler config does NOT inherit a value from its environment root, so setting 'prd' root alone repairs nothing but 'prd' root." ;;
-            unverifiable)
-              echo "::error::Cloudflare token detector drew NO conclusion about at least one token, so this run cannot claim the fleet is clean. Nothing is known to be stale — do NOT rotate. Cause(s): ${CAUSES}. See the step output for the per-key remedy." ;;
-            *)
-              # Also the fallback for an unexpected/empty verdict, deliberately: an
-              # unrecognised value means the derivation itself misbehaved, which is a
-              # could-not-determine, never a clean bill of health.
-              echo "::error::The Cloudflare token detector could not run or its verdict was unreadable (verdict='${VERDICT}', exit ${RC}). NO conclusion was drawn about any credential — this is not a claim that one is stale. See the 'Cloudflare token drift' step for the precondition it failed on." ;;
-          esac
+          if [[ "${TOKEN_DRIFT_OUTCOME}" == "failure" ]]; then
+            case "${VERDICT}" in
+              dead)
+                echo "::error::Cloudflare token drift: at least one DEAD credential. See the 'Cloudflare token drift' step above for the key/config pairs. Set the live value in EVERY config named there — a Doppler config does NOT inherit a value from its environment root, so setting 'prd' root alone repairs nothing but 'prd' root." ;;
+              unverifiable)
+                echo "::error::Cloudflare token detector drew NO conclusion about at least one token, so this run cannot claim the fleet is clean. Nothing is known to be stale — do NOT rotate. Cause(s): ${CAUSES}. See the step output for the per-key remedy." ;;
+              *)
+                # Also the fallback for an unexpected/empty verdict, deliberately: an
+                # unrecognised value means the derivation itself misbehaved, which is a
+                # could-not-determine, never a clean bill of health.
+                echo "::error::The Cloudflare token detector could not run or its verdict was unreadable (verdict='${VERDICT}', exit ${RC}). NO conclusion was drawn about any credential — this is not a claim that one is stale. See the 'Cloudflare token drift' step for the precondition it failed on." ;;
+            esac
+          fi
+          if [[ "${SSH_TOKEN_DRIFT_OUTCOME}" == "failure" ]]; then
+            case "${SSH_VERDICT}" in
+              dead)
+                echo "::error::Cloudflare token drift (Tier-B ssh-bridge): CI_SSH_ACCESS_TOKEN_* in soleur-ssh-bridge/prd is DEAD. Rotate via apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret (see knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md)." ;;
+              unverifiable)
+                echo "::error::Cloudflare token detector (Tier-B ssh-bridge) drew NO conclusion about CI_SSH_ACCESS_TOKEN_* in soleur-ssh-bridge/prd. Nothing is known to be stale — do NOT rotate. Cause(s): ${SSH_CAUSES}. See the 'Cloudflare token drift (Tier-B ssh-bridge)' step output." ;;
+              *)
+                echo "::error::The Cloudflare token detector (Tier-B ssh-bridge) could not run or its verdict was unreadable (verdict='${SSH_VERDICT}', exit ${SSH_RC}). Check DOPPLER_TOKEN_SSH_BRIDGE and the 'Cloudflare token drift (Tier-B ssh-bridge)' step." ;;
+            esac
+          fi
           exit 1
 
   # Source-vs-live Better Stack reconcile (#6549 item 2; monitors #7884; Logs alerts #8097). The
@@ -2642,9 +2705,10 @@ jobs:
           set -euo pipefail
           d="${RUNNER_TEMP}/doppler-cli"
           mkdir -p "$d"
-          curl -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
+          curl -q --proto =https --proto-redir =https -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
             "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
           echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
+          unset TAR_OPTIONS
           tar xzf "$d/doppler.tar.gz" -C "$d" doppler
           rm -f "$d/doppler.tar.gz"
           echo "$d" >> "$GITHUB_PATH"
@@ -3270,9 +3334,10 @@ jobs:
           set -euo pipefail
           d="${RUNNER_TEMP}/doppler-cli"
           mkdir -p "$d"
-          curl -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
+          curl -q --proto =https --proto-redir =https -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
             "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
           echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
+          unset TAR_OPTIONS
           tar xzf "$d/doppler.tar.gz" -C "$d" doppler
           rm -f "$d/doppler.tar.gz"
           echo "$d" >> "$GITHUB_PATH"
@@ -4056,9 +4121,10 @@ jobs:
           set -euo pipefail
           d="${RUNNER_TEMP}/doppler-cli"
           mkdir -p "$d"
-          curl -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
+          curl -q --proto =https --proto-redir =https -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
             "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
           echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
+          unset TAR_OPTIONS
           tar xzf "$d/doppler.tar.gz" -C "$d" doppler
           rm -f "$d/doppler.tar.gz"
           echo "$d" >> "$GITHUB_PATH"
@@ -4619,9 +4685,10 @@ jobs:
           set -euo pipefail
           d="${RUNNER_TEMP}/doppler-cli"
           mkdir -p "$d"
-          curl -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
+          curl -q --proto =https --proto-redir =https -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$d/doppler.tar.gz" \
             "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
           echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
+          unset TAR_OPTIONS
           tar xzf "$d/doppler.tar.gz" -C "$d" doppler
           rm -f "$d/doppler.tar.gz"
           echo "$d" >> "$GITHUB_PATH"

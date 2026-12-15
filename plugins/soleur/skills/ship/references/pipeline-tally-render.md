@@ -15,7 +15,11 @@ before `## Changelog` in BOTH body templates, per these rules (in order):
 - **Ledger present, counts > 0:** one `tally: seats=N ci_cycles=N fix_rounds=N agent_rounds=N ci_wall_s=W`
   line, copied verbatim from `show`'s output; a glossary line (`seats = reviewer agents spawned`); any `warned:<dim>=<at>` /
   `capped:<dim>` events from `show`'s annotation line; cap usage as `N of cap <dim>`
-  fractions for each `cap_<dim>` set. Then the machine line on its own line:
+  fractions for each `cap_<dim>` set. `cap:escalations=N` is a cap-only token with no count
+  on the `tally:` line, so it is never rendered as a fraction: run
+  `bash "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/fix-round-cap.sh"` and print
+  `review escalations: <n> of cap <c> (<source>); raise with --max-escalations N` from its
+  verdict line, or `review escalations: unknown (<reason>)` on rc 2 (#13922). Run it from the feature worktree: it counts from `HEAD` and reads the cwd's tally, so a detached close-out render omits this line. Then the machine line on its own line:
   `Pipeline-Tally: seats=N; ci_cycles=N; fix_rounds=N; agent_rounds=N; ci_wall_s=W` — it is the
   cross-PR aggregation surface (squash merge drops commit trailers, so counts live in
   the body, never a git trailer). `ci_wall_s` is the run's measured CI wall-clock

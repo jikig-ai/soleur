@@ -47,6 +47,12 @@ vi.mock("child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("child_process")>()),
   execFileSync: (...args: unknown[]) => execFileSyncMock(...args),
 }));
+// The pre-push check's local listing (#13891 review D6) runs through the shared async runner: one local branch, so the
+// replication reaches its push.
+vi.mock("../server/workspace-local-git", () => ({
+  runWorkspaceLocalGit: async (args: string[]) =>
+    Buffer.from(args.includes("refs/heads") ? `${"a".repeat(40)}  refs/heads/main\n` : ""),
+}));
 
 const WS = "ws-uuid-123";
 const WT = "55555555-5555-5555-5555-555555555555";
@@ -273,8 +279,9 @@ describe("provisionGitDataRepo / replicateToGitData / fetchFromGitData — pin t
     const { replicateToGitData } = await load();
     await replicateToGitData({ workspacePath: "/tmp/ws", workspaceId: WS, worktreeId: WT, leaseGeneration: 2, userId: USER });
     expect(sshTransport.mock.calls[0][3]).toBe(PIN);
-    expect(gitTransport).toHaveBeenCalledTimes(1);
-    expect(gitTransport.mock.calls[0][2]).toBe(PIN);
+    // the pre-push store check's ls-remote (#13891, CTO V2) and the push: both pinned
+    expect(gitTransport.mock.calls.map((c) => (c[0] as string[])[0])).toEqual(["ls-remote", "push"]);
+    for (const c of gitTransport.mock.calls) expect(c[2]).toBe(PIN);
   });
 
   it("replicateToGitData resolves the pin ONCE and hands it to provision (no second env read)", async () => {
@@ -325,8 +332,9 @@ describe("provisionGitDataRepo / replicateToGitData / fetchFromGitData — pin t
     vi.stubEnv("GIT_DATA_SSH_HOST_KEY", PIN);
     const { fetchFromGitData } = await load();
     await fetchFromGitData({ userId: USER, workspaceId: WS, worktreeId: WT, workspacePath: "/tmp/ws" });
-    expect(gitTransport).toHaveBeenCalledTimes(1);
-    expect(gitTransport.mock.calls[0][2]).toBe(PIN);
+    // the overlay fetch, then the rescue-heads listing (review D3(b)); both carry the pin
+    expect(gitTransport).toHaveBeenCalledTimes(2);
+    for (const c of gitTransport.mock.calls) expect(c[2]).toBe(PIN);
   });
 
   it("fetchFromGitData with store enabled + an invalid pin throws before any transport", async () => {

@@ -3381,6 +3381,145 @@ cmp -s "$R9_DIR/mut-nolabel.sh" "$R9_DIR/inngest-rehearsal-orphan-sweep.filer.sh
 _v=$(r12_case "$R9_DIR/mut-nolabel.sh" "infra-drift action-required priority/p2-medium")
 if [[ "$_v" == BAD:* ]]; then pass "R12/mutation: a filer without action-required fails the label case"; else fail "R12/mutation: the label case passed over a filer with action-required removed"; fi
 
+# ---------------------------------------------------------------------------
+# S-SSH (#10582 G1b PR-B) — Tier-B ssh-bridge token-drift step & consumer wiring
+# ---------------------------------------------------------------------------
+echo "S-SSH: Tier-B ssh_token_drift probes soleur-ssh-bridge/prd, fails closed on live=0/corrupt/rc=2, and wires every reporter"
+SSH_DRIFT_ENV_TOK=$(step_get "id:ssh_token_drift" env.DOPPLER_TOKEN) || SSH_DRIFT_ENV_TOK=""
+SSH_DRIFT_ENV_PROJ=$(step_get "id:ssh_token_drift" env.DOPPLER_PROJECT) || SSH_DRIFT_ENV_PROJ=""
+SSH_DRIFT_ENV_CFG=$(step_get "id:ssh_token_drift" env.DOPPLER_CONFIG) || SSH_DRIFT_ENV_CFG=""
+SSH_DRIFT_COE=$(step_get "id:ssh_token_drift" continue-on-error) || SSH_DRIFT_COE=""
+SSH_DRIFT_RUN_CODE=$(strip_comments "$(step_get "id:ssh_token_drift" run)") || SSH_DRIFT_RUN_CODE=""
+if [[ "$SSH_DRIFT_ENV_TOK" == '${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}' && "$SSH_DRIFT_ENV_PROJ" == "soleur-ssh-bridge" && "$SSH_DRIFT_ENV_CFG" == "prd" && "$SSH_DRIFT_COE" == "True" ]] \
+   && grep -qF "unset DOPPLER_TOKEN_MAP" <<<"$SSH_DRIFT_RUN_CODE" \
+   && grep -qF -- "--only CI_SSH_ACCESS_TOKEN" <<<"$SSH_DRIFT_RUN_CODE" \
+   && grep -qF -- '|| rc=$?' <<<"$SSH_DRIFT_RUN_CODE"; then
+  pass "S-SSH-1: ssh_token_drift pins exact soleur-ssh-bridge/prd + DOPPLER_TOKEN_SSH_BRIDGE + continue-on-error, unsets DOPPLER_TOKEN_MAP, and captures '|| rc=\$?' (comment-stripped)"
+else
+  fail "S-SSH-1: ssh_token_drift env/run mismatch (tok='${SSH_DRIFT_ENV_TOK}' proj='${SSH_DRIFT_ENV_PROJ}' cfg='${SSH_DRIFT_ENV_CFG}' coe='${SSH_DRIFT_COE}')"
+fi
+
+python3 - "$WF" "$TMP/ssh_stub.body" <<'PYS'
+import sys, yaml
+wf, out = sys.argv[1], sys.argv[2]
+body = None
+for job in yaml.safe_load(open(wf))["jobs"].values():
+    for st in job.get("steps", []) or []:
+        if st.get("id") == "ssh_token_drift":
+            body = st.get("run")
+assert body is not None, "ssh_token_drift missing"
+lines = body.split("\n")
+hits = [i for i, l in enumerate(lines) if "bash scripts/check-cloudflare-token-drift.sh" in l and not l.lstrip().startswith("#")]
+assert len(hits) == 1, f"expected 1 call, got {len(hits)}"
+assert "|| rc=$?" in lines[hits[0]], "real ssh_token_drift invocation must carry || rc=$?"
+indent = lines[hits[0]][:len(lines[hits[0]]) - len(lines[hits[0]].lstrip())]
+lines[hits[0]] = indent + 'bash -c "exit ${DET_RC}" || rc=$?'
+open(out, "w").write("\n".join(lines))
+PYS
+run_ssh_step() {
+  local fix_json="$1" det_rc="$2"
+  local d="$TMP/ssh_run_$$_${RANDOM}"
+  mkdir -p "$d"; : > "$d/gh_out"
+  [[ -n "$fix_json" ]] && printf '%s' "$fix_json" > "$d/ssh-token-drift.json"
+  local rc=0
+  DET_RC="$det_rc" RUNNER_TEMP="$d" GITHUB_OUTPUT="$d/gh_out" bash -eo pipefail "$TMP/ssh_stub.body" >/dev/null 2>&1 || rc=$?
+  printf '%s|%s' "$rc" "$(tr '\n' ';' < "$d/gh_out")"
+  rm -rf "$d"
+}
+_r=$(run_ssh_step '{"live":1,"dead":0,"unverifiable":0,"unverifiable_keys":[]}' 0)
+if [[ "$(step_rc_of "$_r")" == "0" && "$(out_val "$_r" verdict)" == "clean" ]]; then
+  pass "S-SSH-2: ssh_token_drift emits verdict=clean and rc=0 when live=1"
+else
+  fail "S-SSH-2: expected rc=0 clean, got '$_r'"
+fi
+_r=$(run_ssh_step '{"live":0,"dead":0,"unverifiable":0,"unverifiable_keys":[]}' 0)
+if [[ "$(step_rc_of "$_r")" == "2" && "$(out_val "$_r" verdict)" == "unavailable" ]]; then
+  pass "S-SSH-3: ssh_token_drift fails closed (rc=2, verdict=unavailable) when detector exits 0 with live=0"
+else
+  fail "S-SSH-3: expected rc=2 unavailable on live=0, got '$_r'"
+fi
+_r=$(run_ssh_step '{"live":0,"dead":1,"unverifiable":0,"unverifiable_keys":[]}' 1)
+if [[ "$(step_rc_of "$_r")" == "1" && "$(out_val "$_r" verdict)" == "dead" ]]; then
+  pass "S-SSH-4: ssh_token_drift emits verdict=dead and rc=1 when dead=1"
+else
+  fail "S-SSH-4: expected rc=1 dead, got '$_r'"
+fi
+_r=$(run_ssh_step '{"live":0,"dead":0,"unverifiable":1,"unverifiable_keys":[{"cause":"gate-absent"}]}' 1)
+if [[ "$(step_rc_of "$_r")" == "1" && "$(out_val "$_r" verdict)" == "unverifiable" && "$(out_val "$_r" causes)" == "gate-absent" ]]; then
+  pass "S-SSH-5: ssh_token_drift surfaces gate-absent cause and verdict=unverifiable"
+else
+  fail "S-SSH-5: expected rc=1 unverifiable gate-absent, got '$_r'"
+fi
+_r=$(run_ssh_step '{corrupt json' 0)
+if [[ "$(step_rc_of "$_r")" == "2" && "$(out_val "$_r" verdict)" == "unavailable" ]]; then
+  pass "S-SSH-5b: ssh_token_drift fails closed (rc=2, verdict=unavailable) on corrupt JSON"
+else
+  fail "S-SSH-5b: expected rc=2 unavailable on corrupt JSON, got '$_r'"
+fi
+_r=$(run_ssh_step '' 0)
+if [[ "$(step_rc_of "$_r")" == "2" && "$(out_val "$_r" verdict)" == "unavailable" ]]; then
+  pass "S-SSH-5c: ssh_token_drift fails closed (rc=2, verdict=unavailable) when verdict JSON is absent"
+else
+  fail "S-SSH-5c: expected rc=2 unavailable on absent JSON, got '$_r'"
+fi
+_r=$(run_ssh_step '{"live":1,"dead":0,"unverifiable":0,"unverifiable_keys":[]}' 2)
+if [[ "$(step_rc_of "$_r")" == "2" && "$(out_val "$_r" verdict)" == "unavailable" ]]; then
+  pass "S-SSH-5d: ssh_token_drift fails closed (rc=2, verdict=unavailable) when detector exits 2 even with live=1"
+else
+  fail "S-SSH-5d: expected rc=2 unavailable on det_rc=2, got '$_r'"
+fi
+_r=$(run_ssh_step '{"live":1,"dead":0,"unverifiable_keys":[]}' 0)
+if [[ "$(step_rc_of "$_r")" == "2" && "$(out_val "$_r" verdict)" == "unavailable" ]]; then
+  pass "S-SSH-5e: ssh_token_drift fails closed (rc=2, verdict=unavailable) when unverifiable field is missing"
+else
+  fail "S-SSH-5e: expected rc=2 unavailable on missing unverifiable field, got '$_r'"
+fi
+
+# S-SSH-5f: DEAD issue body renders Tier-B soleur-ssh-bridge/prd stale rows even if Tier-A token-drift.json is corrupt.
+_dead_py=$(grep -m1 "soleur-ssh-bridge/" <<<"$(strip_comments "$DEAD_ISSUE_RUN")")
+_dead_py="${_dead_py%\\}"
+_dd="$TMP/ssh_dead_issue_$$"; mkdir -p "$_dd"
+printf '{truncated' > "$_dd/token-drift.json"
+printf '{"stale":[{"key":"CI_SSH_ACCESS_TOKEN_ID","config":"prd"}]}' > "$_dd/ssh-token-drift.json"
+_dead_out=$(RUNNER_TEMP="$_dd" bash -c "$_dead_py \"\$RUNNER_TEMP/token-drift.json\" \"\$RUNNER_TEMP/ssh-token-drift.json\"" 2>/dev/null || true)
+rm -rf "$_dd"
+if grep -qF "CI_SSH_ACCESS_TOKEN_ID  in  soleur-ssh-bridge/prd" <<<"$_dead_out"; then
+  pass "S-SSH-5f: DEAD issue filer isolates per-file JSON faults and qualifies Tier-B stale rows with soleur-ssh-bridge/"
+else
+  fail "S-SSH-5f: DEAD issue filer failed to quote soleur-ssh-bridge/prd over corrupt token-drift.json (got: '${_dead_out}')"
+fi
+
+_ssh_wire_ok=1
+_check_if() {
+  local sname="$1" needle="$2" _sif
+  _sif=$(step_get "name:${sname}" if) || _sif=""
+  if ! grep -qF "$needle" <<<"$_sif"; then
+    _ssh_wire_ok=0
+    echo "    missing exact '${needle}' in: ${sname} (got: ${_sif})"
+  fi
+}
+_check_if "Email notification (token drift — DEAD credential)" "|| steps.ssh_token_drift.outputs.verdict == 'dead'"
+_check_if "Email notification (token drift — ACCESS GATE MISSING)" "|| contains(steps.ssh_token_drift.outputs.causes, 'gate-absent')"
+_check_if "Open or update an action-required issue (token drift — DEAD credential)" "|| steps.ssh_token_drift.outputs.verdict == 'dead'"
+_check_if "Email notification (token drift — UNVERIFIABLE only)" "|| steps.ssh_token_drift.outputs.verdict == 'unverifiable'"
+_check_if "Email notification (token drift — detector could not run)" "|| steps.ssh_token_drift.outputs.verdict == 'unavailable'"
+_check_if "Enforce token-drift result" "|| steps.ssh_token_drift.outcome == 'failure'"
+_sentry_st=$(step_get "name:Sentry check-in (final)" with.status) || _sentry_st=""
+if ! grep -qF "matrix.directory != 'apps/web-platform/infra' || (steps.ssh_token_drift.outputs.verdict != 'unavailable' && steps.ssh_token_drift.outputs.verdict != '')" <<<"$_sentry_st"; then
+  _ssh_wire_ok=0
+  echo "    missing matrix-scoped ssh_token_drift clause in Sentry check-in"
+fi
+if ! grep -qF 'SSH_TOKEN_DRIFT_OUTCOME' <<<"$(strip_comments "$ENFORCE_RUN")" \
+   || ! grep -qF 'SSH_VERDICT' <<<"$(strip_comments "$ENFORCE_RUN")"; then
+  _ssh_wire_ok=0
+  echo "    Enforce token-drift result run: body does not branch on SSH_TOKEN_DRIFT_OUTCOME / SSH_VERDICT"
+fi
+if [[ "$_ssh_wire_ok" == "1" ]]; then
+  pass "S-SSH-6: all 6 token-drift reporters + Enforce run body + matrix-scoped Sentry check-in wire steps.ssh_token_drift"
+else
+  fail "S-SSH-6: at least one downstream reporter is missing exact steps.ssh_token_drift wiring"
+fi
+
 echo ""
 echo "=== Results: $PASS/$((PASS + FAIL)) passed, $FAIL failed ==="
 # ANTI-VACUITY FLOOR. Deleting every assertion call yields "0/0 passed" and exit 0,
@@ -3416,6 +3555,10 @@ echo "=== Results: $PASS/$((PASS + FAIL)) passed, $FAIL failed ==="
 # Then 406 -> 402 with #6590 PR-B: the 4 tf-mutation rows probed fields of the now-destroyed
 # scheduled_orphan_sweeps block — deletion is the deliberate pruned state (PRUNED_MONITOR_SLUGS),
 # not a red verdict, so the rows are retired, not repointed. 402 is the REALIZED `PASS + FAIL`.
+# Then 402 -> 413 with #10582 G1b PR-B + review fix round: S-SSH-1..6 + 5b..5f (Tier-B
+# ssh_token_drift env/command, behavioral verdicts incl. fail-closed live=0/corrupt/absent/rc=2/missing-field,
+# DEAD issue per-file JSON fault isolation + soleur-ssh-bridge/ prefix, and exact downstream wiring).
+# 413 is the REALIZED `PASS + FAIL`.
 #
 # LATE dispatch re-validation (the launder defence). Re-drive both helpers HERE, after every row, and require both counters to move: a
 # `fail() { PASS=$((PASS + 1)); ... }` inserted anywhere routes every failure into the PASS counter, the floor below still reconciles
@@ -3431,8 +3574,8 @@ if [[ "$PASS" -ne "$((_LATE_P + 1))" || "$FAIL" -ne "$((_LATE_F + 1))" ]]; then
 fi
 PASS=$((PASS - 1))
 FAIL=$((FAIL - 1))
-if [[ "$((PASS + FAIL))" -lt 402 ]]; then
-  echo "FATAL: only $((PASS + FAIL)) assertions ran; expected >= 402." >&2
+if [[ "$((PASS + FAIL))" -lt 413 ]]; then
+  echo "FATAL: only $((PASS + FAIL)) assertions ran; expected >= 413." >&2
   exit 1
 fi
 if [[ "$FAIL" -gt 0 ]]; then exit 1; fi

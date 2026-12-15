@@ -158,7 +158,7 @@ s = open(path).read()
 old = '_diff_touches() {'
 assert s.count(old) == 1, f"expected exactly one '{old}', found {s.count(old)}"
 s = s.replace(old, (
-    '[[ -n "${SANDBOX_DIFF_NAMES+x}" ]] && _diff_names="$SANDBOX_DIFF_NAMES"\n'
+    '[[ -n "${SANDBOX_DIFF_NAMES+x}" ]] && { _diff_names="$SANDBOX_DIFF_NAMES"; _diff_detect_ok=1; _diff_head_ok=1; }\n'
     '[[ -n "${SANDBOX_LIVE_UNTRACKED:-}" && "${_AFF_SCOPE:-branch}" != "staged" ]] && _diff_names="${_diff_names}\n$(git -c core.quotePath=false ls-files --others --exclude-standard 2>/dev/null)"\n'
     '[[ -n "${SANDBOX_DETECT_OK:-}" ]] && _diff_detect_ok="$SANDBOX_DETECT_OK"\n'
     '[[ -n "${SANDBOX_HEAD_OK:-}" ]] && _diff_head_ok="$SANDBOX_HEAD_OK"\n'
@@ -274,16 +274,22 @@ run_arm() {
   # Mutation hook (#9307 Guard 3): SANDBOX_MUT_OLD/SANDBOX_MUT_NEW replace ONE
   # exact line of the sandbox copy, and a mutation that did not land is rc 98
   # — a mutant that does not land reports the BASELINE, which reads as a pass.
+  # SANDBOX_MUT2_* is the optional second exact replacement for arms whose
+  # isolation fixture must change two coupled sites in the same sandbox copy.
   if [[ -n "${SANDBOX_MUT_OLD:-}" ]]; then
     SB="$sb" python3 - <<'PY' || { ARM_RC=98; ARM_OUT="mutation did not land"; ARM_RECORD=""; return 1; }
 import os, sys
 p = os.environ["SB"]
 s = open(p).read()
-old = os.environ["SANDBOX_MUT_OLD"]
-new = os.environ["SANDBOX_MUT_NEW"]
-if s.count(old) != 1:
-    sys.exit(1)
-open(p, "w").write(s.replace(old, new, 1))
+for prefix in ("SANDBOX_MUT", "SANDBOX_MUT2"):
+    old = os.environ.get(prefix + "_OLD")
+    if old is None:
+        continue
+    new = os.environ[prefix + "_NEW"]
+    if s.count(old) != 1:
+        sys.exit(1)
+    s = s.replace(old, new, 1)
+open(p, "w").write(s)
 PY
   fi
   ( cd "$REPO_ROOT" && env $ENV_SCRUB \
@@ -344,7 +350,7 @@ ROWS_UNIT=blocks
 # 20 q, 21 r, 22 s, 23 t, 24 u, 25 x, 26 w, 27 v, 28 y/z, 29 z8, 30 sc, 31 sc9,
 # 32 t1-t10/m*, 33 p1-p6/m4, 34 q1-q4/m6, 35 q7-q9, 36 tg, 37 th, 38 th6*/th8.
 ROWS_COUNT_VAR=cases
-ROWS_BLOCK_CASES=( 1 1 1 1 1 1 1 1 1 1 1 4 1 19 2 3 1 1 1 1 1 2 1 2 1 2 2 11 1 8 1 18 7 9 3 5 4 4 )
+ROWS_BLOCK_CASES=( 1 1 1 1 1 1 1 1 1 1 1 4 1 19 2 3 1 1 1 1 1 2 1 2 1 2 2 11 1 8 1 18 7 15 3 5 4 4 )
 # shellcheck source=scripts/lib/rows-range.sh
 source "$REPO_ROOT/scripts/lib/rows-range.sh"
 rows_parse_args "$@"
@@ -2921,10 +2927,10 @@ cases=$((cases + 1))
 _f1_floor=$(sed -n 's/^_MIN_ALWAYS_ON_DECLARED=\([0-9][0-9]*\)$/\1/p' "$RUNNER")
 # shellcheck source=/dev/null
 _f1_count=$( ( source "$AFF_LIB" >/dev/null 2>&1; echo "${#ALWAYS_ON_SUITES[@]}" ) )
-if [[ "$_f1_floor" == "114" && "$_f1_count" =~ ^[0-9]+$ ]] && (( _f1_count >= _f1_floor && _f1_count - _f1_floor <= 5 )); then
-  pass "f1: _MIN_ALWAYS_ON_DECLARED is pinned at 114 (#10664 + #9763 + #9947 + #9814 + #8875 + #10331 + #7893 + #10399 feature-map pair registrations + #10861 grep-q-pipe-guard + #11662 anti-regrow pair - #11648 eight >10s drifted labels withdrawn to edge-selection + #9826 image-cve claim-guard and verdict-consumers pair + #10448 boundary-prefix wholesale dir-glob sweep + #9659 lint-gh-dedupe-shape + #12348 advisory-id/safe-status live scan (its unit suite is edge-selected, CTO ruling E5) + #12494 allowlist-diff - #11556 image-cve-public-claim-guard re-priced over the 10s cap: 119-count minus the slack of 5) and ALWAYS_ON_SUITES ($_f1_count) meets it"
+if [[ "$_f1_floor" == "113" && "$_f1_count" =~ ^[0-9]+$ ]] && (( _f1_count >= _f1_floor && _f1_count - _f1_floor <= 5 )); then
+  pass "f1: _MIN_ALWAYS_ON_DECLARED is pinned at 113 (#10664 + #9763 + #9947 + #9814 + #8875 + #10331 + #7893 + #10399 feature-map pair registrations + #10861 grep-q-pipe-guard + #11662 anti-regrow pair - #11648 eight >10s drifted labels withdrawn to edge-selection + #9826 image-cve claim-guard and verdict-consumers pair + #10448 boundary-prefix wholesale dir-glob sweep + #9659 lint-gh-dedupe-shape + #12348 advisory-id/safe-status live scan (its unit suite is edge-selected, CTO ruling E5) + #12494 allowlist-diff - #11556 image-cve-public-claim-guard - #13849 rename-guard withdrawn to edge-selection: 118-count minus the slack of 5) and ALWAYS_ON_SUITES ($_f1_count) meets it"
 else
-  fail "f1: floor='${_f1_floor}' (want 114) always-on count='${_f1_count}' (need floor <= count <= floor + 5; move the floor to count - 5 here and in the runner together)"
+  fail "f1: floor='${_f1_floor}' (want 113) always-on count='${_f1_count}' (need floor <= count <= floor + 5; move the floor to count - 5 here and in the runner together)"
 fi
 
 fi
@@ -3117,6 +3123,93 @@ if [[ "$_f2b_rows" == "1" ]]; then
   pass "f2b: scripts/test-affected-kb-consumers selects on a knowledge-base path with class edge:declared"
 else
   fail "f2b: expected kb-consumers selected=1 edge:declared on a kb path; got $_f2b_rows"
+fi
+
+# f2w: the wallclock-bounds TSV is a declared edge of the canonical-parity suite.
+#      This is the regression pin for #12885: a TSV-only diff must select the
+#      pre-merge parity guard even if the visible-operand derivation is refactored.
+cases=$((cases + 1))
+_f2w=""
+_f2w_rc=0
+_f2w=$(cd "$REPO_ROOT" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 TEST_GROUP=all \
+  bash "$RUNNER" --print-selection --paths=scripts/required-check-wallclock-bounds.tsv 2>/dev/null) || _f2w_rc=$?
+_f2w_rows=$(grep -cF "AFFECTED_SELECTED"$'\t'"plugins/soleur/test/required-checks-canonical-parity.test.sh"$'\t'"1"$'\t'"edge:declared"$'\t' <<<"$_f2w" || true)
+if [[ "$_f2w_rc" == "0" && "$_f2w_rows" == "1" ]]; then
+  pass "f2w: required-checks canonical parity selects on a wallclock-bounds TSV path"
+else
+  fail "f2w: rc=$_f2w_rc rows=$_f2w_rows — expected rc=0 and exactly one canonical-parity edge:declared row on the bounds TSV"
+fi
+
+# f2x: isolate the declared edge from visible-operand derivation. The first
+# mutation adds this normally untrimmed label to the sandbox corpus; the second
+# disables derivation only after a declared/consumed class exists. If the TSV
+# entry is deleted from the declared array the label still has other declared
+# edges but does not select this diff; if the array is deleted outright the
+# visible-operand fallback classifies edge:derived instead. Either mutation
+# therefore fails the exact edge:declared selection row.
+cases=$((cases + 1))
+SANDBOX_MUT_OLD='    scripts/lib/repo-write-boundary.test.sh) : ;;' \
+SANDBOX_MUT_NEW='    scripts/lib/repo-write-boundary.test.sh|\
+    plugins/soleur/test/required-checks-canonical-parity.test.sh) : ;;' \
+SANDBOX_MUT2_OLD='      _affected_derive "$_label" "$@"
+      # Declared/consumed edges re-enter through the -e-less twin (#9441): a' \
+SANDBOX_MUT2_NEW='      : # declared-edge isolation: derivation disabled by f2x
+      # Declared/consumed edges re-enter through the -e-less twin (#9441): a' \
+SANDBOX_LIB=with-lib run_arm \
+  -- --print-selection --paths=scripts/required-check-wallclock-bounds.tsv
+_f2x_rows=$(grep -cF "AFFECTED_SELECTED"$'	'"plugins/soleur/test/required-checks-canonical-parity.test.sh"$'	'"1"$'	'"edge:declared"$'	' <<<"$ARM_OUT" || true)
+if [[ "$ARM_RC" == "0" && "$_f2x_rows" == "1" ]]; then
+  pass "f2x: canonical-parity TSV selection survives with derivation isolated from the declared edge"
+else
+  fail "f2x: rc=$ARM_RC rows=$_f2x_rows — declared TSV edge is not independently load-bearing"
+fi
+
+# f2y: Test 13 mirrors the wallclock watch's bounds grammar and Test 6 censuses
+#      its parser copy, so a watch-only diff must select the parity suite even
+#      though the watch path is not a visible operand of the test source.
+cases=$((cases + 1))
+_f2y=""
+_f2y_rc=0
+_f2y=$(cd "$REPO_ROOT" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 TEST_GROUP=all \
+  bash "$RUNNER" --print-selection --paths=scripts/watch-wallclock-p90-11774.sh 2>/dev/null) || _f2y_rc=$?
+_f2y_rows=$(grep -cF "AFFECTED_SELECTED"$'\t'"plugins/soleur/test/required-checks-canonical-parity.test.sh"$'\t'"1"$'\t'"edge:declared"$'\t' <<<"$_f2y" || true)
+if [[ "$_f2y_rc" == "0" && "$_f2y_rows" == "1" ]]; then
+  pass "f2y: required-checks canonical parity selects on a wallclock-watch-only path"
+else
+  fail "f2y: rc=$_f2y_rc rows=$_f2y_rows — expected rc=0 and exactly one canonical-parity edge:declared row on the watch script"
+fi
+
+# f2z: the composite action's parser/posting copies are extracted and executed
+#      by Test 6, so action-only edits must select the parity suite explicitly.
+cases=$((cases + 1))
+_f2z=""
+_f2z_rc=0
+_f2z=$(cd "$REPO_ROOT" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 TEST_GROUP=all \
+  bash "$RUNNER" --print-selection --paths=.github/actions/bot-pr-with-synthetic-checks/action.yml 2>/dev/null) || _f2z_rc=$?
+_f2z_rows=$(grep -cF "AFFECTED_SELECTED"$'\t'"plugins/soleur/test/required-checks-canonical-parity.test.sh"$'\t'"1"$'\t'"edge:declared"$'\t' <<<"$_f2z" || true)
+if [[ "$_f2z_rc" == "0" && "$_f2z_rows" == "1" ]]; then
+  pass "f2z: required-checks canonical parity selects on a synthetic-action-only path"
+else
+  fail "f2z: rc=$_f2z_rc rows=$_f2z_rows — expected rc=0 and exactly one canonical-parity edge:declared row on the action YAML"
+fi
+
+# f2c/f2d: scripts/rename-guard was demoted to edge-selection by #13849 (13,568 ms > 10 s cap):
+#          declined on a docs-only diff (README.md, reusing $_q4) and selected when its SUT changes.
+cases=$((cases + 1))
+_f2c_rows=$(grep -cF "AFFECTED_SELECTED"$'\t'"scripts/rename-guard"$'\t'"0"$'\t'"edge:declared"$'\t' <<<"$_q4" || true)
+if [[ "$_f2c_rows" == "1" ]]; then
+  pass "f2c: scripts/rename-guard is declined on a docs-only diff with class edge:declared (exactly one row)"
+else
+  fail "f2c: expected scripts/rename-guard selected=0 edge:declared on README.md; got $_f2c_rows"
+fi
+cases=$((cases + 1))
+_f2d=$(cd "$REPO_ROOT" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 \
+  bash "$RUNNER" --print-selection --paths=apps/web-platform/scripts/rename-guard.sh 2>/dev/null) || true
+_f2d_rows=$(grep -cF "AFFECTED_SELECTED"$'\t'"scripts/rename-guard"$'\t'"1"$'\t'"edge:declared"$'\t' <<<"$_f2d" || true)
+if [[ "$_f2d_rows" == "1" ]]; then
+  pass "f2d: scripts/rename-guard selects on apps/web-platform/scripts/rename-guard.sh with class edge:declared"
+else
+  fail "f2d: expected scripts/rename-guard selected=1 edge:declared on rename-guard.sh; got $_f2d_rows"
 fi
 
 # m6: the paths override is dead — q2's selection must now be empty.
@@ -4250,7 +4343,7 @@ rows_gate_floor   # shared lib: _site_seq == declared total, EXECUTED == EXPECTE
 # dispatched block must produce >=1 case. Dispatch completeness is already
 # asserted by _site_seq==DECLARED_TOTAL + EXECUTED==EXPECTED_EXECUTED + the
 # PASS+FAIL conservation check above; a full (unranged) run keeps MIN_CASES.
-MIN_CASES=243
+MIN_CASES=253
 if (( ROWS_HI == 0 )); then MIN_ARM_CASES=$MIN_CASES; else MIN_ARM_CASES=$EXPECTED_EXECUTED; fi
 if (( cases < MIN_ARM_CASES )); then
   echo "[FATAL] only $cases cases ran — below the $MIN_ARM_CASES ranged floor (MIN_CASES=$MIN_CASES full / $EXPECTED_EXECUTED dispatched blocks); a row block went missing" >&2

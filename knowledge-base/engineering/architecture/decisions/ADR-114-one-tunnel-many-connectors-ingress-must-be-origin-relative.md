@@ -500,19 +500,19 @@ and those 12 are `-target`ed by the per-PR merge apply, so main wedges.
 > #6575 closed by deleting them.
 
 > **Amendment (2026-09-29, #9151 — the "one SSHable host" reading of I2 gets a second member,
-> reached THROUGH web-1, and the tunnel model is untouched).** The origin-relative `ssh.`
-> ingress still terminates on web-1 alone — no new ingress rule, no new Access app, no new
-> service token, no cloudflared on web-2. What changed is a *runner-side* forward inside
+> reached THROUGH the jump holder, and the tunnel model is untouched; updated 2026-12-12, #12867 J-b2).** The origin-relative `ssh.`
+> ingress terminates on the jump holder (`local.jump_holder` in `tunnel.tf`: `web-1` `10.0.1.10`, or `bastion` `10.0.1.70`) — no new ingress rule, no new Access app, no new
+> service token *(historical note: the original 2026-09-29 wording said "no cloudflared on web-2"; that is stale — web-2 has been the live connector since ADR-304 / the eMudhra move, and the bastion joins it after C-b's activation)*. What changed is a *runner-side* forward inside
 > `apply-deploy-pipeline-fix.yml`: after the shared bridge opens its `access tcp` listener to
-> web-1's sshd, the workflow opens `ssh -L 127.0.0.1:2223:<web-2-private>:22` THROUGH that
+> the jump holder's sshd, the workflow opens `ssh -L 127.0.0.1:2223:<web-2-private>:22` THROUGH that
 > pinned bastion session and adds a second `iptables -t nat OUTPUT` rule so Terraform's Go
 > SSH client reaches `hcloud_server.web["web-2"].ipv4_address` transparently — the ADR-220
 > second-private-host pattern one hop earlier. The new `terraform_data.deploy_pipeline_fix_web2`
 > is the only consumer; the provisioner-parity guard keeps every SSH resource pinned to a
 > committed host ({web-1, web-2}), permits no `for_each`, and requires the web-2 block to
 > carry `local.web_2_ssh_host_key` (ADR-237's second committed pin). I1 is unaffected
-> (web-2 still runs no connector); I2's constraint holds in exactly the same form it always
-> did — the *route* is origin-relative to web-1, and the bastion hop is a property of the
+> (connector membership is `var.tunnel_connector_holders`, see the 2026-12-07 amendment below); I2's constraint holds in exactly the same form it always
+> did — the *route* is origin-relative to `local.jump_holder` (`web-1` or `bastion`), and the jump hop is a property of the
 > caller's session, not of the tunnel.
 
 ### Candidate implementations for I2 — assessed in #6441 (SUPERSEDED — see the amendment above; (b) shipped in #6425)
@@ -563,3 +563,17 @@ an inline, bounded, fail-open wait (75 × 2 s) therefore run before it on **ever
 web host, not only the connector. On a fresh connector host the wait can emit before
 `soleur-wait-nic`'s own event. The design is in ADR-096's 2026-09-23 amendment; this
 item's registration-timing reasoning is unchanged.
+
+## Amendment 2026-12-07 (#12867 connector PR)
+
+The connector set becomes `var.tunnel_connector_holders`, one web host plus, after C-b, the bastion. The rationale is in
+ADR-327's addendum "2026-12-07 (#12867 connector PR)"; this records only what changes here.
+
++ **I1.** The connectors are the holders in `tunnel_connector_holders`, and every one reaches all three origins
+  (`deploy.`, `ssh.`, `registry.`). I2 is unchanged: every host-specific rule stays origin-relative, which is what makes
+  two connectors safe.
++ **The 2026-09-29 line "web-2 still runs no connector"** is stale: web-2 has been the connector since the eMudhra move,
+  and the bastion joins it after C-b's activation.
++ **Standing enforcement.** The census alarms whenever the live connector count leaves the committed holders count
+  (`apps/web-platform/infra/tunnel-connector-holders.lock`), not whenever it leaves 1. A count below the holders is
+  `under_expected` and pages, like `multi_connector` and `zero_connectors`.

@@ -138,7 +138,7 @@ else
   fail "tfapply lists the R2 project's names (names only) before any read, and the exact pair proceeds" "$(cat "$DOPPLER_LOG" 2>/dev/null)"
 fi
 
-# TFAPPLY R2 names gate (#13623-B review): a missing name would fall through to the broad soleur-infra-privileged copy and
+# TFAPPLY R2 names gate (#13623-B review): a missing name would fall through to soleur-infra-privileged (a re-added copy wins) and
 # an extra name would shadow the inner layers, both silently. Each refuses by name, before any value read or terraform run.
 r2_refusal_row() {  # <label> <names-json> <expected listed names>
   : > "$DOPPLER_LOG"; : > "$TERRAFORM_LOG"

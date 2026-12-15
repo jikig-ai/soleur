@@ -13,8 +13,11 @@
 # "$BRIDGE_SSH_CONFIG.dial.log" (mode 0600, overwritten per call, never echoed; the bridge's teardown.sh
 # shreds it).
 #
-# Sets two globals and returns 0 only for ok:
+# Sets three globals and returns 0 only for ok:
 #   JUMP_DIAL_VERDICT  ok | hostkey_mismatch | kex_closed | unreachable | jump_refused
+#   JUMP_DIAL_KEX      negotiated KEX algorithm before the first anchored host-key match
+#                      ([A-Za-z0-9][A-Za-z0-9._-]*(@[A-Za-z0-9][A-Za-z0-9._-]*)?, <=64 chars),
+#                      or `unknown` on failed/unverified dials (observational; never blocks a dial)
 #   JUMP_DIAL_STDERR   the last stderr line, reduced to [A-Za-z0-9 .:@'()=/_+-] (callers print it only
 #                      after a fixed prefix on the same line, so remote text -- a server version string,
 #                      a login banner -- can never start a `::` workflow command)
@@ -35,14 +38,14 @@
 #                     `Connection reset by` on a non-debug line.
 #   unreachable       anything else (refused, timed out, no listener, an unresolvable alias).
 
-# JUMP_DIAL_VERDICT / JUMP_DIAL_STDERR are this library's outputs, read by the sourcing script.
-# shellcheck disable=SC2034
+# JUMP_DIAL_VERDICT / JUMP_DIAL_KEX / JUMP_DIAL_STDERR are this library's outputs, read by the sourcing script.
 # _jump_dial_sanitize: stdin -> one line over the safe character set.
 _jump_dial_sanitize() { LC_ALL=C tr -cd "A-Za-z0-9 .:@'()=/_+-"; }
 
 jump_dial_check() {
-  local alias="${1:-}" cfg="${BRIDGE_SSH_CONFIG:-}" raw g user hostname hka alg label pj rc=0 nondebug
+  local alias="${1:-}" cfg="${BRIDGE_SSH_CONFIG:-}" raw g user hostname hka alg label pj rc=0 nondebug kex=""
   JUMP_DIAL_VERDICT=unreachable
+  JUMP_DIAL_KEX=unknown
   JUMP_DIAL_STDERR=""
   if ! [[ "$alias" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then JUMP_DIAL_STDERR="alias_invalid"; return 1; fi
   if ! [[ "$cfg" =~ ^/[A-Za-z0-9/_.-]+$ && -f "$cfg" ]]; then JUMP_DIAL_STDERR="config_absent"; return 1; fi
@@ -74,8 +77,8 @@ jump_dial_check() {
   timeout 30 ssh -F "$cfg" -v -o PreferredAuthentications=none "$alias" true </dev/null >/dev/null 2>"$raw" || rc=$?
   # CR bytes would let a remote line hide a suffix from an anchored match.
   local text; text="$(tr -d '\r' <"$raw")"
+  # shellcheck disable=SC2034
   JUMP_DIAL_STDERR="$(awk 'NF { l = $0 } END { print l }' <<<"$text" | _jump_dial_sanitize)"
-  nondebug="$(grep -v '^debug[0-9]*:' <<<"$text" || true)"
 
   if grep -qE 'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|No [A-Z0-9]+ host key is known for|no matching host key type found' <<<"$text"; then
     JUMP_DIAL_VERDICT=hostkey_mismatch; return 1
@@ -83,8 +86,48 @@ jump_dial_check() {
   if [[ "$rc" -eq 255 ]] \
      && grep -qxF "debug1: Host '$hka' is known and matches the $label host key." <<<"$text" \
      && awk -v p="$user@$hostname: Permission denied (" 'index($0, p) == 1 { f = 1 } END { exit !f }' <<<"$text"; then
+    # Extract target-hop KEX strictly before the FIRST exact host-key verification anchor after entering
+    # the target hop (defeats SSH_MSG_USERAUTH_BANNER replay on both jump and target hops; #13771).
+    kex="$(LC_ALL=C awk -v hka="$hka" -v label="$label" -v pj="$pj" -v q="'" '
+      BEGIN {
+        anchor = "debug1: Host " q hka q " is known and matches the " label " host key."
+        host_prefix = "debug1: Host " q
+        in_target = (pj == "" ? 1 : 0)
+        kex = ""
+        found = 0
+      }
+      {
+        if (pj != "" && $0 ~ /^Authenticated to /) {
+          in_target = 1
+          kex = ""
+          next
+        }
+        if (!in_target) {
+          next
+        }
+        if ($0 == anchor) {
+          found = 1
+          exit
+        }
+        if (pj != "" && index($0, host_prefix) == 1 && $0 != anchor) {
+          kex = ""
+          next
+        }
+        if (length($0) <= 88 && index($0, "debug1: kex: algorithm: ") == 1 && $0 ~ /^debug1: kex: algorithm: [A-Za-z0-9][A-Za-z0-9._-]*(@[A-Za-z0-9][A-Za-z0-9._-]*)?$/) {
+          kex = substr($0, 25)
+        }
+      }
+      END {
+        if (found == 1) print kex
+      }
+    ' <<<"$text")"
+    if [[ -n "$kex" ]]; then
+      # shellcheck disable=SC2034
+      JUMP_DIAL_KEX="$kex"
+    fi
     JUMP_DIAL_VERDICT=ok; return 0
   fi
+  nondebug="$(grep -v '^debug[0-9]*:' <<<"$text" || true)"
   if [[ -n "$pj" ]]; then
     # A FAILURE line of the jump hop. Not merely a line naming 127.0.0.1: under -v, ssh prints its
     # verbose() lines unprefixed (e.g. `Authenticated to 127.0.0.1 ([127.0.0.1]:2222) using "publickey".`),
@@ -95,11 +138,13 @@ jump_dial_check() {
        || grep -qE 'open failed|stdio forwarding failed' <<<"$nondebug"; then
       JUMP_DIAL_VERDICT=jump_refused; return 1
     fi
+    # shellcheck disable=SC2034
     JUMP_DIAL_VERDICT=unreachable; return 1
   fi
   if grep -qE 'kex_exchange_identification|Connection closed by|Connection reset by' <<<"$nondebug"; then
     JUMP_DIAL_VERDICT=kex_closed; return 1
   fi
+  # shellcheck disable=SC2034
   JUMP_DIAL_VERDICT=unreachable
   return 1
 }

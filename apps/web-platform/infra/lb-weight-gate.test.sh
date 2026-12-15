@@ -409,13 +409,15 @@ assert_no_grep "C.1c: dns.tf does NOT reference hcloud_server.web[\"web-2\"] (li
 #       private IPs (deploy./ssh. → web-1's 10.0.1.10, registry. → 10.0.1.30) — it puts no
 #       app.soleur.ai weight on web-2. The predicate's pin matters the other way now: exactly
 #       ONE host registers (ADR-114 I1), and it must be the replaceable one.
-# #9421 Part 2a: the predicate is the keyed field (validated exactly-one in variables.tf), and web-2 holds it.
-assert_grep    "C.2: server.tf tunnel connector predicate is the keyed tunnel_connector field" server.tf \
-  '^[[:space:]]*web_tunnel_connector[[:space:]]*=[[:space:]]*each\.value\.tunnel_connector[[:space:]]*$'
-assert_grep    "C.2b: var.web_hosts gives tunnel_connector = true to web-2" variables.tf \
-  '^[[:space:]]*"web-2"[[:space:]]*=[[:space:]]*\{.*tunnel_connector[[:space:]]*=[[:space:]]*true'
-assert_grep    "C.2c: variables.tf validates exactly one tunnel_connector host" variables.tf \
-  'length\(\[for h in values\(var\.web_hosts\) : h if h\.tunnel_connector\]\)[[:space:]]*==[[:space:]]*1'
+# #9421 Part 2a made the predicate a keyed field; #12867 C-a (F11) made it membership in
+# var.tunnel_connector_holders, whose validation admits exactly one web host (plus an optional
+# "bastion", which no web host renders). web-2 is that one web host.
+assert_grep    "C.2: server.tf tunnel connector predicate is membership in var.tunnel_connector_holders" server.tf \
+  '^[[:space:]]*web_tunnel_connector[[:space:]]*=[[:space:]]*contains\(var\.tunnel_connector_holders, each\.key\)[[:space:]]*$'
+assert_grep    "C.2b: var.tunnel_connector_holders defaults to web-2 alone" variables.tf \
+  '^[[:space:]]*default[[:space:]]*=[[:space:]]*\["web-2"\][[:space:]]*$'
+assert_grep    "C.2c: variables.tf validates exactly one tunnel connector web host" variables.tf \
+  'length\(\[for k in var\.tunnel_connector_holders : k if k != "bastion"\]\)[[:space:]]*==[[:space:]]*1'
 
 # C.3 — DRAINED-SHAPE invariant (2026-11-01 rewrite, replaces structural absence;
 #       pairing/anchoring hardened PR #11766). With web-2 pooled as a GATED member

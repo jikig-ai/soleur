@@ -130,7 +130,7 @@ fi
 # its ONLY copy in the suite: S.1, S.3 and extract_install compare against it, and the
 # mutant shells below are DERIVED from it. Long options before `-p` (`bash -p --noprofile`
 # fails with `--: invalid option`); `{0}` last; nothing quoted (see parse_loader_shell).
-RULED_SHELL='env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile --norc -p -eo pipefail {0}'
+RULED_SHELL='/usr/bin/env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 -u POSIXLY_CORRECT -u GLOBIGNORE -u CDPATH -u OPENSSL_CONF -u OPENSSL_MODULES -u GCONV_PATH -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT /usr/bin/bash --noprofile --norc -p -eo pipefail {0}'
 # GitHub's documented expansion of the builtin `shell: bash`; also mutant 1 (the pre-fix shell).
 PREFIX_SHELL='bash --noprofile --norc -eo pipefail {0}'
 
@@ -270,6 +270,7 @@ case "$args" in
   # exercised against something it would actually meet.
   "secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c prd_terraform"|\
   "secrets get HCLOUD_TOKEN --plain -p soleur -c prd_terraform")
+    readlink "/proc/$$/fd/2" > "${STUB_CALLS}.legacyerr-target" 2>/dev/null || true
     if [[ "${DOPPLER_TOKEN:-}" != "${STUB_EXPECT_LEGACY_TOKEN:-dp.st.LEGACY-FIXTURE}" ]]; then
       echo "Doppler Error: Invalid Auth token (unauthorized)" >&2
       exit 1
@@ -582,6 +583,22 @@ run_loader "dp.st.TIERB-FIXTURE" "" "" "$NOPAIR"
 [[ "$LOADER_RC" -eq 0 ]] && pass "row7b: same input WITHOUT the latch is accepted" || fail "row7b: rc=$LOADER_RC"
 [[ "$(out_get git_data_root_state_bucket)" == "soleur-terraform-state" ]] \
   && pass "row7b: falls back to the legacy bucket pre-migration" || fail "row7b: wrong bucket"
+# ROW 7c (CTO ruling R-1) — the latch on the legacy Tier-A arm: refused before any init, with an
+# empty bucket. Row 7d is its control: the same legacy input without the latch is accepted.
+run_loader "" "dp.st.LEGACY-FIXTURE" "1" "{}"
+if [[ "$LOADER_RC" -ne 0 ]]; then pass "row7c: legacy arm after migration is a refusal"; else fail "row7c: exited 0"; fi
+if said "source=legacy verdict=git_data_root_state_legacy_after_migration"; then pass "row7c: names the verdict on the legacy arm"; else fail "row7c: no verdict word"; fi
+if [[ "$(out_get source)" == "legacy" && -z "$(out_get git_data_root_state_bucket)" ]]; then
+  pass "row7c: source legacy, empty bucket"; else fail "row7c: source/bucket wrong"; fi
+run_loader "" "dp.st.LEGACY-FIXTURE" "" "{}"
+if [[ "$(out_get git_data_root_state_bucket)" == "soleur-terraform-state" ]]; then
+  pass "row7d: the legacy arm without the latch still emits the shared bucket"; else fail "row7d: wrong bucket"; fi
+# ROW 7e — the real caller's inputs (apply-git-data-root-key.yml opts in to doppler-token-tf): the
+# latch verdict still wins on the legacy arm.
+run_loader "" "dp.st.LEGACY-FIXTURE" "1" "{}" 0 false soleur-infra-privileged "" false "" true
+if [[ "$LOADER_RC" -ne 0 ]] && said "source=legacy verdict=git_data_root_state_legacy_after_migration"; then
+  pass "row7e: with doppler-token-tf opted in, the latch verdict is the refusal"; else fail "row7e: rc=$LOADER_RC or another verdict"; fi
+if [[ -z "$(out_get git_data_root_state_bucket)" ]]; then pass "row7e: empty bucket"; else fail "row7e: bucket emitted"; fi
 
 # ======================================================================
 # ROW 8 — the anti-vacuity floor. An empty project exports nothing, and a Tier-B job
@@ -1249,8 +1266,8 @@ fi
 #
 # FAILURE PREFIXES. `LOADER-LEAK:` -- a row under the SHIPPED shell saw its vector.
 # `HARNESS-BLIND:` -- a mutant row stayed clean (the row cannot see its vector), or a mutant's
-# anchor was not found. Residuals that stay open (LD_PRELOAD, PATH/GITHUB_PATH, BASH_FUNC_* in
-# children, a planted ~/.doppler for LATER steps): #13696.
+# anchor was not found. Residuals closed in #13696: LD_* (-u + /proc/self/environ), pre-loader
+# PATH/GITHUB_PATH/~/.doppler boundary (census G8i), BASH_FUNC_* child-shell allow-list (S.2).
 # ======================================================================
 # Fixture values carry `-` and `_` (Guard 1 Must-PASS: non-canonical input still masks and
 # delivers), and none is a substring of another, so one value's mask line cannot hide another.
@@ -1380,15 +1397,18 @@ p_e7() {
   elif [[ "$o" != "shopt -u xpg_echo" ]]; then P_WHY="a planted BASHOPTS turned xpg_echo on"; fi
   _e_verdict
 }
-E9_NAMES=(BASH_ENV SHELLOPTS BASHOPTS PS4 BASH_XTRACEFD ENV)
+E9_NAMES=(BASH_ENV SHELLOPTS BASHOPTS PS4 BASH_XTRACEFD ENV POSIXLY_CORRECT GLOBIGNORE CDPATH OPENSSL_CONF OPENSSL_MODULES GCONV_PATH LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT)
 p_e9() {
   # The CHILD's environment, read with printenv: a child bash defines SHELLOPTS, BASHOPTS and PS4
   # as its own shell variables, so `${VAR+set}` inside one would always say "set".
+  # LD_PRELOAD/LD_AUDIT warnings from ld.so go to stderr while stdout carries only the probe lines.
   # shellcheck disable=SC2016  # the probe body is DATA for the launched shell
-  run_probe 'for n in BASH_ENV SHELLOPTS BASHOPTS PS4 BASH_XTRACEFD ENV E9_CONTROL; do
+  run_probe 'for n in BASH_ENV SHELLOPTS BASHOPTS PS4 BASH_XTRACEFD ENV POSIXLY_CORRECT GLOBIGNORE CDPATH OPENSSL_CONF OPENSSL_MODULES GCONV_PATH LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT E9_CONTROL; do
   if v="$(printenv "$n")"; then printf "%s=set\n" "$n"; else printf "%s=absent\n" "$n"; fi
 done' "BASH_ENV=$WORK/e13627/canary-e1.sh" SHELLOPTS=xtrace BASHOPTS=xpg_echo PS4=x BASH_XTRACEFD=3 \
-      "ENV=$WORK/e13627/canary-e2.sh" E9_CONTROL=1
+      "ENV=$WORK/e13627/canary-e2.sh" POSIXLY_CORRECT=1 'GLOBIGNORE=*' CDPATH=/tmp \
+      OPENSSL_CONF=/tmp/e9-oc OPENSSL_MODULES=/tmp/e9-om GCONV_PATH=/tmp/e9-gc \
+      LD_PRELOAD=e9-ldp LD_LIBRARY_PATH=/tmp/e9-ldl LD_AUDIT=e9-lda E9_CONTROL=1
   P_DEAD="" P_WHY=""
   grep -qx 'E9_CONTROL=set' "$LOADER_DIR/stdout" || { P_DEAD="the probe's child never printed the control (rc=$LOADER_RC)"; return 1; }
   local n present=""
@@ -1415,11 +1435,70 @@ H_CFGDIR="DOPPLER_CONFIG""_DIR"
 # run_loader's env -i list.
 # DOPPLER_PASSPHRASE (#13627 review) keys the CLI's on-disk fallback copy, so it is refused too.
 H_S1_NAMES=("HTTPS""_PROXY" "https""_proxy" "HTTP""_PROXY" "http""_proxy" "ALL""_PROXY" "all""_proxy" "SSL_CERT""_FILE" "SSL_CERT""_DIR" "DOPPLER""_PASSPHRASE")
+# (#13696) Deny-by-default /proc/self/environ refusal names: non-allowlisted DOPPLER_*/DOPPLER-*,
+# lowercase copies of allow-listed names, LD_*, GODEBUG, SSLKEYLOGFILE, DNS/curl steering vars.
+H_13696_NAMES=("DOPPLER""_DEBUG" "DOPPLER""_NO_CHECK_VERSION" "doppler""_api_host" "doppler""_token_tf" "DOPPLER""-API-HOST" "LD""_DEBUG" "GODE""BUG" "SSLKEY""LOGFILE" "HOST""ALIASES" "LOCAL""DOMAIN" "RES""_OPTIONS" "CURL""_HOME")
 p_h2() { e_run "$H_CFGDIR=$WORK/e13627/planted-config"; _h_refused doppler_cli_env_refused; }
 p_h2b() { # the refusal also NAMES the variable (set=<names>), never its value
   e_run "$1=http://127.0.0.1:9"; _h_refused doppler_cli_env_refused || return 1
   said "set=$1" || P_WHY="the verdict line does not name $1 (set=<names>)"
   ! leaked "http://127.0.0.1:9" || P_WHY="the refused variable's VALUE reached the log"
+  _e_verdict
+}
+p_h2_dtf_ok() {
+  # Exact-case DOPPLER_TOKEN_TF in the environment (exported by an earlier broad loader in
+  # cutover-inngest.yml::cutover op=backup) MUST be allowed through cleanly.
+  e_run "DOPPLER_TOKEN_TF=dp.pt.tierAplaceholderNotARealToken0000000000"; P_WHY=""
+  [[ -z "$P_DEAD" ]] || { P_WHY="exact-case DOPPLER_TOKEN_TF was refused ($P_DEAD)"; P_DEAD=""; }
+  _e_verdict
+}
+p_h5b() {
+  # (#13696) Arm 1 (legacy) allocates its stderr file via new_err_file under RUNNER_TEMP and
+  # removes it via the unified EXIT trap on both normal and error exits; targeted mktemp failure
+  # on legacy-hcloud-err.* fails closed with verdict=legacy_read_failed cause=runner_temp and
+  # names soleur/prd_terraform.
+  P_DEAD="" P_WHY=""
+  local want_target got_target
+  STUB_HCLOUD_RO="hcloud-ro-fixture-13696" run_loader "" "dp.st.LEGACY-FIXTURE" "" "{}" 0
+  want_target="$(cd "$LOADER_DIR" && pwd -P)/legacy-hcloud-err."
+  got_target="$(cat "$LOADER_DIR/calls.legacyerr-target" 2>/dev/null)"
+  if [[ "$LOADER_RC" -ne 0 ]]; then P_WHY="legacy normal run failed (rc=$LOADER_RC)"; return 1; fi
+  if [[ "$got_target" != "$want_target"?????? || ! "${got_target#"$want_target"}" =~ ^[A-Za-z0-9]{6}$ ]]; then
+    P_WHY="legacy stderr went to [$got_target], not fresh RUNNER_TEMP/legacy-hcloud-err.XXXXXX"; return 1
+  fi
+  if [[ -e "$got_target" ]] || compgen -G "$LOADER_DIR/legacy-hcloud-err.*" >/dev/null; then
+    P_WHY="legacy stderr file outlived normal exit"; return 1
+  fi
+  # Unauthorized legacy error path: file must still be under RUNNER_TEMP and gone on exit.
+  STUB_HCLOUD_RO="" run_loader "" "dp.st.WRONG-LEGACY" "" "{}" 0
+  want_target="$(cd "$LOADER_DIR" && pwd -P)/legacy-hcloud-err."
+  got_target="$(cat "$LOADER_DIR/calls.legacyerr-target" 2>/dev/null)"
+  if [[ "$LOADER_RC" -ne 0 ]] || ! said "verdict=legacy_token_unauthorized"; then
+    P_WHY="legacy auth-fail path did not emit verdict=legacy_token_unauthorized (rc=$LOADER_RC)"; return 1
+  fi
+  if [[ "$got_target" != "$want_target"?????? || -e "$got_target" ]] || compgen -G "$LOADER_DIR/legacy-hcloud-err.*" >/dev/null; then
+    P_WHY="legacy auth-fail stderr file wrong target [$got_target] or outlived exit"; return 1
+  fi
+  # Targeted mktemp failure: allow loader_home (L284) to succeed, fail only legacy-hcloud-err.* (L687).
+  local mshim="$WORK/e13627/mktemp-legacy-fail" real_mktemp
+  real_mktemp="$(command -v mktemp)"
+  assert_fixture_dir "$WORK"
+  mkdir -p "$mshim"
+  printf '#!%s -p\n' "$_stub_bash" > "$mshim/mktemp"
+  cat >> "$mshim/mktemp" <<MKSHIM
+case "\$*" in
+  *legacy-hcloud-err*) exit 1 ;;
+esac
+exec "$real_mktemp" "\$@"
+MKSHIM
+  chmod +x "$mshim/mktemp"
+  EXTRA_ENV=("PATH=$mshim:$LOADER_PATH")
+  STUB_HCLOUD_RO="hcloud-ro-fixture-13696" run_loader "" "dp.st.LEGACY-FIXTURE" "" "{}" 0
+  EXTRA_ENV=()
+  if [[ "$LOADER_RC" -ne 1 ]]; then P_WHY="legacy mktemp failure did not exit 1 (rc=$LOADER_RC)"; return 1; fi
+  if ! said "verdict=legacy_read_failed cause=runner_temp"; then P_WHY="legacy mktemp failure missing verdict=legacy_read_failed cause=runner_temp"; return 1; fi
+  if ! said "soleur/prd_terraform was not read"; then P_WHY="legacy mktemp failure did not name soleur/prd_terraform"; return 1; fi
+  if [[ -s "$LOADER_DIR/calls" ]]; then P_WHY="legacy mktemp failure still called Doppler"; return 1; fi
   _e_verdict
 }
 # (#13627 review) H4: TMOUT bounds every `read`; a tiny planted value must not end the mask
@@ -1507,83 +1586,994 @@ else:
     print("OK")
 PY
 }
-p_s2() { # <action.yml> — no child shell in command position in any comment-stripped run: body
+p_s2() { # <action.yml> — closed command & shell-subset allow-list (whole-body stateful shell tokenizer, #13696)
+  # CONTRACT (confined subset over .github/actions/infra-credentials/action.yml):
+  #   - Closed command allow-list (S2_BUILTINS + S2_ALLOWED_CMDS + non-shadowing defined_fns).
+  #   - Closed shell subset modeled exactly: no heredocs (<<, <<-, <fd><<), no ANSI-C ($'...') or
+  #     locale ($"...") quoting anywhere in executable code, no quotes/command-subst inside ${...},
+  #     flat (( ... )) and $(( ... )) closing only on adjacent )) (no lone parens/quotes/command-subst/;),
+  #     no C-style `for (( ... ))`, closed sed flags [-n,-E,-r,-e] and closed sed `s///` allow-list,
+  #     closed tar flags [xzfCv], openssl `rand`-only.
   python3 -I - "$1" <<'PY'
 import re, sys, yaml
-steps = [s for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"] if isinstance(s, dict) and "run" in s]
-SEP = re.compile(r"(?:;|&&|\|\||\||\$\(|`|<\(|>\(|\bthen\b|\bdo\b|\belse\b)")
-ASSIGN = re.compile(r"""[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s;|&]*)""")
-RESERVED = {"if", "elif", "while", "until", "!", "{", "(", "time", "then", "do", "else"}
-SHELLS = re.compile(r"(?<![\w-])(bash|sh|dash|zsh|ksh)(?![\w-])")
-SHVAR = re.compile(r"""^["']?\$\{?(BASH|SHELL)\}?["']?$""")
-def first_word(rest):
-    while True:
-        rest = rest.lstrip()
-        m = ASSIGN.match(rest)
-        if m and (m.end() == len(rest) or rest[m.end()].isspace()):
-            rest = rest[m.end():]; continue
-        w = re.match(r"\S+", rest)
-        if not w:
-            return None, ""
-        if w.group(0) in RESERVED:
-            rest = rest[w.end():]; continue
-        return w.group(0), rest[w.end():]
-found = []
-for s in steps:
-    for ln in s["run"].splitlines():
-        if ln.lstrip().startswith("#"):
+
+S2_BUILTINS = {
+    "if", "then", "elif", "else", "fi", "for", "in", "while", "until", "do", "done",
+    "case", "esac", "[[", "]]", "((", "))", "{", "}", "!",
+    "set", "unset", "export", "readonly", "local", "return", "exit", "continue", "break",
+    "true", "false", "echo", "printf", "read", "trap", ":",
+}
+S2_ALLOWED_CMDS = {
+    "mkdir", "curl", "sha256sum", "tar", "rm", "mktemp",
+    "jq", "tr", "openssl", "paste", "grep", "sed", "doppler",
+}
+S2_FORBIDDEN_FN_NAMES = S2_BUILTINS | S2_ALLOWED_CMDS | {
+    "bash", "sh", "dash", "zsh", "ksh", "ash", "eval", "exec", "source", ".", "command", "builtin", "env",
+}
+S2_FORBIDDEN_ENV_EXACT = {
+    "TAR_OPTIONS", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "GCONV_PATH",
+    "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "CURL_CA_BUNDLE", "CURL_HOME",
+    "GODEBUG", "SSLKEYLOGFILE", "HOSTALIASES", "LOCALDOMAIN", "RES_OPTIONS",
+}
+S2_FORBIDDEN_ENV_PREFIXES = ("LD_", "OPENSSL_", "SSL_CERT_")
+PREFIX_KEYWORDS = {"if", "elif", "while", "until", "then", "do", "else", "!", "{", "}"}
+ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?\+?=")
+
+def _unquote(tok):
+    out = []
+    i, n = 0, len(tok)
+    while i < n:
+        c = tok[i]
+        if c == "'":
+            j = tok.find("'", i + 1)
+            if j < 0:
+                out.append(tok[i + 1:])
+                break
+            out.append(tok[i + 1:j])
+            i = j + 1
+        elif c == '"':
+            i += 1
+            while i < n and tok[i] != '"':
+                if tok[i] == "\\" and i + 1 < n and tok[i + 1] in ('"', "\\", "$", "`", "\n"):
+                    if tok[i + 1] != "\n":
+                        out.append(tok[i + 1])
+                    i += 2
+                else:
+                    out.append(tok[i])
+                    i += 1
+            if i < n:
+                i += 1
+        elif c == "\\" and i + 1 < n:
+            if tok[i + 1] != "\n":
+                out.append(tok[i + 1])
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+def _has_unquoted_var_or_cmd(tok):
+    i, n = 0, len(tok)
+    in_sq = False
+    in_dq = False
+    while i < n:
+        c = tok[i]
+        if in_sq:
+            if c == "'":
+                in_sq = False
+            i += 1
+        elif in_dq:
+            if c == "\\" and i + 1 < n and tok[i + 1] in ('"', "\\", "$", "`", "\n"):
+                i += 2
+            elif c == '"':
+                in_dq = False
+                i += 1
+            elif c in ("$", "`"):
+                return True
+            else:
+                i += 1
+        elif c == "'":
+            in_sq = True
+            i += 1
+        elif c == '"':
+            in_dq = True
+            i += 1
+        elif c == "\\" and i + 1 < n:
+            i += 2
+        elif c in ("$", "`"):
+            return True
+        else:
+            i += 1
+    return False
+
+def _sed_script_bad(script):
+    """Closed sed command allow-list: only s<d><pat><d><repl><d>[gip0-9]* (with optional numeric/$ address).
+    Rejects every other sed command (e, w, W, y, r, q, etc.), regex address modifiers (I/M), and exec/write flags."""
+    s = script
+    i, n = 0, len(s)
+    def _skip_delim(pos, delim, allow_cc=True):
+        in_cc = False
+        while pos < n and (in_cc or s[pos] != delim):
+            if not in_cc and s[pos] == "\\" and pos + 1 < n:
+                pos += 2
+            elif allow_cc and not in_cc and s[pos] == "[":
+                in_cc = True
+                pos += 1
+                if pos < n and s[pos] == "^":
+                    pos += 1
+                if pos < n and s[pos] == "]":
+                    pos += 1
+            elif in_cc and s[pos] == "[" and pos + 1 < n and s[pos + 1] in (":", ".", "="):
+                sub_d = s[pos + 1] + "]"
+                end_sub = s.find(sub_d, pos + 2)
+                pos = n if end_sub < 0 else end_sub + 2
+            elif in_cc and s[pos] == "]":
+                in_cc = False
+                pos += 1
+            else:
+                pos += 1
+        return pos + 1
+    while i < n:
+        while i < n and s[i] in " \t\n;{}":
+            i += 1
+        if i >= n:
+            break
+        if s[i] == "#":
+            nl = s.find("\n", i)
+            i = n if nl < 0 else nl + 1
             continue
-        code = re.sub(r"(^|\s)#.*$", "", ln)
-        # Annotation text (`"::error ..."`, `'::notice ...'`) is a message, not code.
-        code = re.sub(r'"::(?:[^"\\]|\\.)*"', '""', code)
-        code = re.sub(r"'::[^']*'", "''", code)
-        starts = [0] + [m.end() for m in SEP.finditer(code)]
-        for i in starts:
-            w, rest = first_word(code[i:])
-            if w is None:
+        # Allow only plain numeric / $ addresses (no regex addresses or GNU I/M modifiers)
+        while i < n and (s[i].isdigit() or s[i] in "$,! \t"):
+            i += 1
+        if i >= n:
+            break
+        cmd = s[i]
+        if cmd in ("{", "}", ";", "\n"):
+            i += 1
+            continue
+        if cmd == "s" and i + 1 < n:
+            d = s[i + 1]
+            i = _skip_delim(i + 2, d, allow_cc=True)
+            i = _skip_delim(i, d, allow_cc=False)
+            flags = []
+            while i < n and s[i] not in " \t\n;{}":
+                flags.append(s[i])
+                i += 1
+            fstr = "".join(flags)
+            if any(ch not in "gip0123456789" for ch in fstr):
+                return f"sed s/// flag '{fstr}'"
+        else:
+            return f"sed command '{cmd}'"
+    return None
+
+def _scan_param_exp(src, start, line_no, found, step_name, buf=None):
+    """Scan ${...} from `${` with balanced braces. Confined subset: forbids quotes, $', $(, and ` inside ${...}."""
+    i, n = start + 2, len(src)
+    bdepth = 1
+    if buf is not None:
+        buf.append("${")
+    while i < n and bdepth > 0:
+        ch = src[i]
+        if ch == "\\" and i + 1 < n:
+            if src[i + 1] == "\n":
+                line_no += 1
+            if buf is not None:
+                buf.append(src[i:i + 2])
+            i += 2
+        elif src[i:i + 2] == "$'":
+            found.append(f"{step_name} line {line_no}: cause=ansi_c_quote_forbidden token=$' — ANSI-C $'...' inside ${{...}} forbidden")
+            if buf is not None:
+                buf.append("$'")
+            i += 2
+        elif src[i:i + 2] == '$"':
+            found.append(f"{step_name} line {line_no}: cause=locale_quote_forbidden token=$\" — locale $\"...\" quoting inside ${{...}} forbidden")
+            if buf is not None:
+                buf.append('$"')
+            i += 2
+        elif src[i:i + 2] == "$(":
+            found.append(f"{step_name} line {line_no}: cause=param_exp_quote_or_subst_forbidden token=$( — command substitution inside ${{...}} forbidden")
+            if buf is not None:
+                buf.append("$(")
+            i += 2
+        elif ch in ('"', "'", "`"):
+            found.append(f"{step_name} line {line_no}: cause=param_exp_quote_or_subst_forbidden token={ch} — quote/backtick inside ${{...}} forbidden")
+            if buf is not None:
+                buf.append(ch)
+            i += 1
+        elif ch == "{":
+            bdepth += 1
+            if buf is not None:
+                buf.append(ch)
+            i += 1
+        elif ch == "}":
+            bdepth -= 1
+            if buf is not None:
+                buf.append(ch)
+            i += 1
+        else:
+            if ch == "\n":
+                line_no += 1
+            if buf is not None:
+                buf.append(ch)
+            i += 1
+    return i, line_no
+
+def _scan_subst_body(src, start, end_char, line_no, found, step_name):
+    """Find matching closing delimiter for $(...) / <(...) / >(...) or `...`.
+    Respects single/double quotes, ${...} param expansions, # comments, and case-arm `)` at any depth."""
+    i, n = start, len(src)
+    if end_char == "`":
+        buf = []
+        while i < n:
+            c = src[i]
+            if c == "\\" and i + 1 < n:
+                buf.append(src[i + 1])
+                if src[i + 1] == "\n":
+                    line_no += 1
+                i += 2
+            elif c == "`":
+                return "".join(buf), i + 1, line_no
+            else:
+                if c == "\n":
+                    line_no += 1
+                buf.append(c)
+                i += 1
+        return "".join(buf), i, line_no
+    depth = 1
+    in_sq = False
+    in_dq = False
+    case_stack = []  # list of [depth, state]
+    cmd_pos = True
+    word_buf = []
+    prev_ch = "("
+    buf = []
+    def _flush_word():
+        nonlocal cmd_pos
+        if not word_buf:
+            return
+        w = "".join(word_buf)
+        word_buf.clear()
+        if case_stack and case_stack[-1][0] == depth:
+            if case_stack[-1][1] == "header" and w == "in":
+                case_stack[-1][1] = "pattern"
+                cmd_pos = False
+                return
+            if w == "esac" and (cmd_pos or case_stack[-1][1] == "pattern"):
+                case_stack.pop()
+                cmd_pos = False
+                return
+        if cmd_pos and w == "case":
+            case_stack.append([depth, "header"])
+            cmd_pos = False
+        elif cmd_pos and w in ("if", "then", "elif", "else", "do", "while", "until", "!"):
+            cmd_pos = True
+        else:
+            cmd_pos = False
+    while i < n:
+        c = src[i]
+        if in_sq:
+            if c == "'":
+                in_sq = False
+            if c == "\n":
+                line_no += 1
+            buf.append(c)
+            prev_ch = c
+            i += 1
+        elif in_dq:
+            if c == "\\" and i + 1 < n:
+                if src[i + 1] == "\n":
+                    line_no += 1
+                buf.append(src[i:i + 2])
+                prev_ch = src[i + 1]
+                i += 2
+            elif src[i:i + 2] == "${":
+                i, line_no = _scan_param_exp(src, i, line_no, found, step_name, buf)
+                prev_ch = "}"
+            elif src[i:i + 2] == "$(":
+                sub, i, line_no = _scan_subst_body(src, i + 2, ")", line_no, found, step_name)
+                buf.append("$(" + sub + ")")
+                prev_ch = ")"
+            elif c == "`":
+                sub, i, line_no = _scan_subst_body(src, i + 1, "`", line_no, found, step_name)
+                buf.append("`" + sub + "`")
+                prev_ch = "`"
+            elif c == '"':
+                in_dq = False
+                buf.append(c)
+                prev_ch = c
+                i += 1
+            else:
+                if c == "\n":
+                    line_no += 1
+                buf.append(c)
+                prev_ch = c
+                i += 1
+        else:
+            if c.isalnum() or c == "_":
+                word_buf.append(c)
+                buf.append(c)
+                prev_ch = c
+                i += 1
                 continue
-            why = None
-            if SHELLS.search(w): why = "a shell (or a .sh script) in command position"
-            elif SHVAR.match(w): why = "$BASH/$SHELL in command position"
-            elif w in ("xargs", "exec", "env"): why = "%s runs a child command" % w
-            elif re.match(r"""^["']?/\S*sh["']?$""", w): why = "an absolute path ending in sh"
-            elif re.search(r"(?<!\S)-exec(?!\S)", rest): why = "-exec runs a child command"
-            if why:
-                found.append("[%s] %s: %s" % (w, why, ln.strip()))
+            _flush_word()
+            if src[i:i + 2] == "$'":
+                found.append(f"{step_name} line {line_no}: cause=ansi_c_quote_forbidden token=$' — ANSI-C $'...' forbidden inside substitution")
+                buf.append("$'")
+                i += 2
+                prev_ch = "'"
+                cmd_pos = False
+                continue
+            if src[i:i + 2] == '$"':
+                found.append(f"{step_name} line {line_no}: cause=locale_quote_forbidden token=$\" — locale $\"...\" quoting forbidden inside substitution")
+                buf.append('$"')
+                i += 2
+                prev_ch = '"'
+                cmd_pos = False
+                continue
+            if src[i:i + 2] == "${":
+                i, line_no = _scan_param_exp(src, i, line_no, found, step_name, buf)
+                prev_ch = "}"
+                cmd_pos = False
+                continue
+            if c == "#" and prev_ch in " \t\r\n;|&()":
+                nl = src.find("\n", i)
+                end = n if nl < 0 else nl
+                buf.append(src[i:end])
+                prev_ch = "#"
+                i = end
+                continue
+            if c == "\\" and i + 1 < n:
+                if src[i + 1] == "\n":
+                    line_no += 1
+                buf.append(src[i:i + 2])
+                prev_ch = src[i + 1]
+                i += 2
+            elif c == "'":
+                in_sq = True
+                buf.append(c)
+                prev_ch = c
+                cmd_pos = False
+                i += 1
+            elif c == '"':
+                in_dq = True
+                buf.append(c)
+                prev_ch = c
+                cmd_pos = False
+                i += 1
+            elif src[i:i + 3] == ";;&":
+                if case_stack and case_stack[-1][0] == depth:
+                    case_stack[-1][1] = "pattern"
+                buf.append(";;&")
+                prev_ch = "&"
+                cmd_pos = True
+                i += 3
+            elif src[i:i + 2] in (";;", ";&"):
+                if case_stack and case_stack[-1][0] == depth:
+                    case_stack[-1][1] = "pattern"
+                buf.append(src[i:i + 2])
+                prev_ch = src[i + 1]
+                cmd_pos = True
+                i += 2
+            elif c == "(":
+                depth += 1
+                buf.append(c)
+                prev_ch = c
+                cmd_pos = True
+                i += 1
+            elif c == ")":
+                if case_stack and case_stack[-1][0] == depth and case_stack[-1][1] == "pattern":
+                    case_stack[-1][1] = "body"
+                    buf.append(c)
+                    prev_ch = c
+                    cmd_pos = True
+                    i += 1
+                    continue
+                depth -= 1
+                if depth == 0:
+                    return "".join(buf), i + 1, line_no
+                buf.append(c)
+                prev_ch = c
+                cmd_pos = False
+                i += 1
+            else:
+                if c == "\n":
+                    line_no += 1
+                if c in ";|&\n{":
+                    cmd_pos = True
+                elif c not in " \t\r":
+                    cmd_pos = False
+                buf.append(c)
+                prev_ch = c
+                i += 1
+    return "".join(buf), i, line_no
+
+def _scan_arith(src, start, line_no, nested, found, step_name):
+    """Scan $(( ... )) from after `$((` to adjacent `))`, delegating ${...} to _scan_param_exp and forbidding
+    ANSI-C/locale quoting, inner lone parens, quotes, and ';' (closes POSIX subshell backtracking)."""
+    i, n = start, len(src)
+    aline = line_no
+    closed = False
+    while i < n:
+        if src[i:i + 2] == "))":
+            i += 2
+            closed = True
+            break
+        if src[i:i + 2] == "$'":
+            found.append(f"{step_name} line {line_no}: cause=ansi_c_quote_forbidden token=$' — ANSI-C $'...' inside $(( )) forbidden")
+            i += 2
+            continue
+        if src[i:i + 2] == '$"':
+            found.append(f"{step_name} line {line_no}: cause=locale_quote_forbidden token=$\" — locale $\"...\" inside $(( )) forbidden")
+            i += 2
+            continue
+        if src[i:i + 2] == "${":
+            i, line_no = _scan_param_exp(src, i, line_no, found, step_name)
+            continue
+        sub = _scan_subst_token(src, i, line_no, nested, found, step_name)
+        if sub is not None:
+            i, line_no = sub
+        elif src[i] == "\\" and i + 1 < n:
+            if src[i + 1] == "\n":
+                line_no += 1
+            i += 2
+        elif src[i] in ("(", ")", ";", "'", '"'):
+            found.append(f"{step_name} line {line_no}: cause=arith_construct_forbidden token={src[i]} — paren/semicolon/quote inside $(( )) forbidden")
+            i += 1
+        else:
+            if src[i] == "\n":
+                line_no += 1
+            i += 1
+    if not closed:
+        found.append(f"{step_name} line {aline}: cause=arith_construct_forbidden token=$(( — unterminated $(( ))")
+    return i, line_no
+
+def _scan_subst_token(src, i, line_no, nested, found, step_name, buf=None):
+    """Scan `$((...))`, `$(...)`, or backtick at src[i]; returns (new_i, line_no) or None."""
+    if src[i:i + 3] == "$((":
+        i, line_no = _scan_arith(src, i + 3, line_no, nested, found, step_name)
+        if buf is not None:
+            buf.append("$((ARITH))")
+        return i, line_no
+    if src[i:i + 2] == "$(":
+        sub_line = line_no
+        body, i, line_no = _scan_subst_body(src, i + 2, ")", line_no, found, step_name)
+        nested.append((body, sub_line))
+        if buf is not None:
+            buf.append("$(SUB)")
+        return i, line_no
+    if src[i] == "`":
+        sub_line = line_no
+        body, i, line_no = _scan_subst_body(src, i + 1, "`", line_no, found, step_name)
+        nested.append((body, sub_line))
+        if buf is not None:
+            buf.append("`SUB`")
+        return i, line_no
+    return None
+
+def tokenize(src, found, step_name, base_line=1):
+    """Return (tokens, nested_scripts) where tokens are (kind, text, line_no)."""
+    tokens = []
+    nested = []
+    i, n = 0, len(src)
+    line_no = base_line
+    while i < n:
+        c = src[i]
+        if c in " \t\r":
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n and src[i + 1] == "\n":
+            line_no += 1
+            i += 2
+            continue
+        if c == "\n":
+            tokens.append(("SEP", "\n", line_no))
+            line_no += 1
+            i += 1
+            continue
+        if c == "#":
+            nl = src.find("\n", i)
+            i = n if nl < 0 else nl
+            continue
+        # Flat (( ... )) arithmetic compound command closing ONLY on adjacent `))` (closes POSIX subshell backtracking)
+        if src[i:i + 2] == "((":
+            aline = line_no
+            i += 2
+            closed = False
+            while i < n:
+                if src[i:i + 2] == "))":
+                    i += 2
+                    closed = True
+                    break
+                if src[i:i + 2] == "$'":
+                    found.append(f"{step_name} line {line_no}: cause=ansi_c_quote_forbidden token=$' — ANSI-C $'...' inside (( )) forbidden")
+                    i += 2
+                elif src[i:i + 2] == '$"':
+                    found.append(f"{step_name} line {line_no}: cause=locale_quote_forbidden token=$\" — locale $\"...\" inside (( )) forbidden")
+                    i += 2
+                elif src[i:i + 2] == "${":
+                    i, line_no = _scan_param_exp(src, i, line_no, found, step_name)
+                elif src[i:i + 2] == "$(":
+                    found.append(f"{step_name} line {line_no}: cause=arith_construct_forbidden token=$( — command substitution inside (( )) forbidden")
+                    i += 2
+                elif src[i] in ("'", '"', "`", ";", "(", ")"):
+                    found.append(f"{step_name} line {line_no}: cause=arith_construct_forbidden token={src[i]} — quotes/backtick/semicolon/paren inside (( )) forbidden")
+                    i += 1
+                else:
+                    if src[i] == "\n":
+                        line_no += 1
+                    i += 1
+            if not closed:
+                found.append(f"{step_name} line {aline}: cause=arith_construct_forbidden token=(( — unterminated (( ))")
+            tokens.append(("ARITH_CMD", "((ARITH))", aline))
+            continue
+        # Two-char / three-char operators
+        if src[i:i + 3] in ("<<<", "&>>", "<<-"):
+            op = src[i:i + 3]
+            tokens.append(("HEREDOC" if op == "<<-" else "OP", op, line_no))
+            i += 3
+            continue
+        if src[i:i + 2] == "<<":
+            tokens.append(("HEREDOC", "<<", line_no))
+            i += 2
+            continue
+        if src[i:i + 2] in (";;", "&&", "||", "|&", "[[", "]]", "))"):
+            op = src[i:i + 2]
+            if op in (";;", "&&", "||", "|&"):
+                tokens.append(("SEP", op, line_no))
+            else:
+                tokens.append(("WORD", op, line_no))
+            i += 2
+            continue
+        if src[i:i + 2] in (">>", "<&", ">&", ">|", "<>", "&>"):
+            tokens.append(("OP", src[i:i + 2], line_no))
+            i += 2
+            continue
+        if c in ";|&":
+            tokens.append(("SEP", c, line_no))
+            i += 1
+            continue
+        if src[i:i + 2] in ("<(", ">("):
+            sub_line = line_no
+            body, i, line_no = _scan_subst_body(src, i + 2, ")", line_no, found, step_name)
+            nested.append((body, sub_line))
+            tokens.append(("WORD", "<SUB>", sub_line))
+            continue
+        if c in "<>":
+            tokens.append(("OP", c, line_no))
+            i += 1
+            continue
+        if c in "()":
+            tokens.append(("PAREN", c, line_no))
+            i += 1
+            continue
+        # Scan a word (possibly containing quotes, escapes, ${...}, $(...), $((...)), `...`)
+        wline = line_no
+        buf = []
+        while i < n:
+            ch = src[i]
+            if ch in " \t\r\n;|&<>()":
+                break
+            if ch == "\\" and i + 1 < n:
+                if src[i + 1] == "\n":
+                    line_no += 1
+                    i += 2
+                    continue
+                buf.append(src[i:i + 2])
+                i += 2
+            elif src[i:i + 2] == "$'":
+                found.append(f"{step_name} line {line_no}: cause=ansi_c_quote_forbidden token=$' — ANSI-C $'...' quoting forbidden in infra-credentials")
+                i += 2
+                while i < n and src[i] != "'":
+                    if src[i] == "\\" and i + 1 < n:
+                        if src[i + 1] == "\n":
+                            line_no += 1
+                        i += 2
+                    else:
+                        if src[i] == "\n":
+                            line_no += 1
+                        i += 1
+                if i < n:
+                    i += 1
+                buf.append("$''")
+            elif src[i:i + 2] == '$"':
+                found.append(f"{step_name} line {line_no}: cause=locale_quote_forbidden token=$\" — locale $\"...\" quoting forbidden in infra-credentials")
+                i += 2
+                buf.append('$"')
+            elif src[i:i + 2] == "${":
+                i, line_no = _scan_param_exp(src, i, line_no, found, step_name, buf)
+            elif ch == "'":
+                j = src.find("'", i + 1)
+                if j < 0:
+                    line_no += src.count("\n", i)
+                    buf.append(src[i:])
+                    i = n
+                else:
+                    line_no += src.count("\n", i, j + 1)
+                    buf.append(src[i:j + 1])
+                    i = j + 1
+            elif ch == '"':
+                buf.append('"')
+                i += 1
+                while i < n and src[i] != '"':
+                    if src[i] == "\\" and i + 1 < n:
+                        if src[i + 1] == "\n":
+                            line_no += 1
+                        buf.append(src[i:i + 2])
+                        i += 2
+                    elif src[i:i + 2] == "${":
+                        i, line_no = _scan_param_exp(src, i, line_no, found, step_name, buf)
+                    elif src[i:i + 2] == "$'":
+                        found.append(f"{step_name} line {line_no}: cause=ansi_c_quote_forbidden token=$' — ANSI-C $'...' inside double quotes forbidden")
+                        buf.append("$'")
+                        i += 2
+                    else:
+                        sub = _scan_subst_token(src, i, line_no, nested, found, step_name, buf)
+                        if sub is not None:
+                            i, line_no = sub
+                        else:
+                            if src[i] == "\n":
+                                line_no += 1
+                            buf.append(src[i])
+                            i += 1
+                if i < n:
+                    buf.append('"')
+                    i += 1
+            else:
+                sub = _scan_subst_token(src, i, line_no, nested, found, step_name, buf)
+                if sub is not None:
+                    i, line_no = sub
+                else:
+                    buf.append(ch)
+                    i += 1
+        word = "".join(buf)
+        if word.isdigit() and i < n and src[i] in "<>":
+            op_start = i
+            if src[i:i + 3] == "<<-":
+                i += 3
+                tokens.append(("HEREDOC", word + "<<-", wline))
+            elif src[i:i + 3] == "<<<":
+                i += 3
+                tokens.append(("OP", word + "<<<", wline))
+            elif src[i:i + 2] == "<<":
+                i += 2
+                tokens.append(("HEREDOC", word + "<<", wline))
+            elif src[i:i + 2] in (">>", "<&", ">&", ">|", "<>"):
+                i += 2
+                tokens.append(("OP", word + src[op_start:i], wline))
+            else:
+                i += 1
+                tokens.append(("OP", word + src[op_start:i], wline))
+        elif word:
+            tokens.append(("WORD", word, wline))
+    return tokens, nested
+
+def audit_script(step_name, src, defined_fns, found, counter, base_line=1):
+    tokens, nested = tokenize(src, found, step_name, base_line=base_line)
+    # Audit simple commands in token stream
+    i, n = 0, len(tokens)
+    case_stack = []
+    in_bracket = 0
+    while i < n:
+        kind, text, lno = tokens[i]
+        if kind == "HEREDOC":
+            found.append(f"{step_name} line {lno}: cause=heredoc_forbidden token={text} — heredocs forbidden in infra-credentials (prevents unquoted single-quote subst bypass)")
+            i += 1
+            continue
+        if kind == "ARITH_CMD":
+            i += 1
+            continue
+        if in_bracket:
+            if kind == "WORD" and text == "]]":
+                in_bracket -= 1
+            elif kind == "WORD":
+                u_tok = _unquote(text)
+                if "[" in u_tok and ("$(" in u_tok or "`" in u_tok):
+                    found.append(f"{step_name} line {lno}: cause=builtin_arith_subst token=[[ — command substitution in [[ ]] subscript forbidden")
+            i += 1
+            continue
+        if kind == "SEP":
+            if text == ";;" and case_stack:
+                case_stack[-1] = "pattern"
+            i += 1
+            continue
+        if kind == "PAREN":
+            if text == ")" and case_stack and case_stack[-1] == "pattern":
+                case_stack[-1] = "body"
+            i += 1
+            continue
+        if kind == "OP":
+            i += 2
+            continue
+        if case_stack:
+            st = case_stack[-1]
+            if st == "header":
+                if text == "in":
+                    case_stack[-1] = "pattern"
+                i += 1
+                continue
+            if st == "pattern":
+                if text == "esac":
+                    case_stack.pop()
+                i += 1
+                continue
+        if text == "esac" and case_stack:
+            case_stack.pop()
+            i += 1
+            continue
+        if text == "[[":
+            in_bracket += 1
+            i += 1
+            continue
+        if text == "case":
+            case_stack.append("header")
+            i += 1
+            continue
+        if text == "for":
+            i += 1
+            while i < n and not (tokens[i][0] == "SEP" or (tokens[i][0] == "WORD" and tokens[i][1] == "do")):
+                if tokens[i][0] == "ARITH_CMD":
+                    found.append(f"{step_name} line {tokens[i][2]}: cause=c_style_for_forbidden token=for(( — C-style for(( )) loop forbidden in infra-credentials")
+                elif tokens[i][0] == "HEREDOC":
+                    found.append(f"{step_name} line {tokens[i][2]}: cause=heredoc_forbidden token={tokens[i][1]} — heredocs forbidden")
+                i += 1
+            continue
+        if text in PREFIX_KEYWORDS or text in ("fi", "done"):
+            i += 1
+            continue
+        # Function definition: name ( ) {
+        if i + 2 < n and tokens[i + 1][0] == "PAREN" and tokens[i + 1][1] == "(" and tokens[i + 2][0] == "PAREN" and tokens[i + 2][1] == ")":
+            if text in S2_FORBIDDEN_FN_NAMES:
+                found.append(f"{step_name} line {lno}: cause=fn_shadow_forbidden token={text} — defining a shell function named after a builtin/shell/allowed binary is forbidden")
+            else:
+                defined_fns.add(text)
+            i += 3
+            continue
+        # Skip leading VAR=val / VAR+=val / VAR=(...) assignments, refusing steering/exec env vars & subscript subst
+        am = ASSIGN_RE.match(text)
+        if am:
+            vn_u = am.group(1).upper()
+            if vn_u in S2_FORBIDDEN_ENV_EXACT or vn_u.startswith(S2_FORBIDDEN_ENV_PREFIXES):
+                found.append(f"{step_name} line {lno}: cause=forbidden_env_prefix token={am.group(1)} — steering/exec env assignment forbidden in infra-credentials")
+            if am.group(2):
+                sub_u = _unquote(am.group(2))
+                if "$(" in sub_u or "`" in sub_u:
+                    found.append(f"{step_name} line {lno}: cause=builtin_arith_subst token={am.group(1)} — command substitution in array assignment subscript forbidden")
+            if text.endswith("=") and i + 1 < n and tokens[i + 1][0] == "PAREN" and tokens[i + 1][1] == "(":
+                i += 2
+                depth = 1
+                while i < n and depth > 0:
+                    if tokens[i][0] == "PAREN" and tokens[i][1] == "(":
+                        depth += 1
+                    elif tokens[i][0] == "PAREN" and tokens[i][1] == ")":
+                        depth -= 1
+                    elif tokens[i][0] == "WORD":
+                        u_tok = _unquote(tokens[i][1])
+                        if "[" in u_tok and ("$(" in u_tok or "`" in u_tok):
+                            found.append(f"{step_name} line {tokens[i][2]}: cause=builtin_arith_subst token={am.group(1)} — command substitution in compound array subscript forbidden")
+                    i += 1
+                continue
+            i += 1
+            continue
+        # Command position! Collect args up to next SEP / PAREN / closing brace
+        cmd_raw = text
+        cmd_line = lno
+        cmd = _unquote(cmd_raw)
+        i += 1
+        args_raw = []
+        while i < n:
+            tk, tt, _tl = tokens[i]
+            if tk == "SEP":
+                break
+            if tk == "HEREDOC":
+                found.append(f"{step_name} line {_tl}: cause=heredoc_forbidden token={tt} — heredocs forbidden in infra-credentials")
+                i += 1
+                continue
+            if tk == "PAREN":
+                if tt == "(" and cmd in ("readonly", "local", "export") and args_raw and args_raw[-1].endswith("="):
+                    i += 1
+                    depth = 1
+                    while i < n and depth > 0:
+                        if tokens[i][0] == "PAREN" and tokens[i][1] == "(":
+                            depth += 1
+                        elif tokens[i][0] == "PAREN" and tokens[i][1] == ")":
+                            depth -= 1
+                        elif tokens[i][0] == "WORD":
+                            u_tok = _unquote(tokens[i][1])
+                            if "[" in u_tok and ("$(" in u_tok or "`" in u_tok):
+                                found.append(f"{step_name} line {tokens[i][2]}: cause=builtin_arith_subst token={cmd} — command substitution in {cmd} array subscript forbidden")
+                        i += 1
+                    continue
+                break
+            if tk == "OP":
+                i += 2
+                continue
+            if tt == "}":
+                break
+            args_raw.append(tt)
+            i += 1
+        args = [_unquote(a) for a in args_raw]
+        counter[0] += 1
+
+        # Evaluate command against closed allow-list
+        if _has_unquoted_var_or_cmd(cmd_raw):
+            found.append(f"{step_name} line {cmd_line}: cause=variable_command token={cmd_raw} — variable-expanded command position forbidden (S2_ALLOWED_CMDS)")
+            continue
+        if "/" in cmd:
+            found.append(f"{step_name} line {cmd_line}: cause=path_command token={cmd} — path-qualified command forbidden (S2_ALLOWED_CMDS)")
+            continue
+        if cmd in S2_BUILTINS or cmd in defined_fns:
+            if cmd in ("export", "readonly", "local"):
+                for a in args:
+                    if a.startswith("-"):
+                        continue
+                    vname = a.split("=", 1)[0].split("[", 1)[0].rstrip("+").upper()
+                    if vname in S2_FORBIDDEN_ENV_EXACT or vname.startswith(S2_FORBIDDEN_ENV_PREFIXES):
+                        found.append(f"{step_name} line {cmd_line}: cause=forbidden_env_prefix token={vname} — {cmd} of steering/exec env var forbidden in infra-credentials")
+                    if "[" in a and ("$(" in a or "`" in a):
+                        found.append(f"{step_name} line {cmd_line}: cause=builtin_arith_subst token={cmd} — command substitution in {cmd} subscript forbidden")
+            if cmd in ("read", "unset"):
+                for a in args:
+                    if "[" in a and ("$(" in a or "`" in a):
+                        found.append(f"{step_name} line {cmd_line}: cause=builtin_arith_subst token={cmd} — command substitution in {cmd} subscript forbidden")
+            elif cmd == "printf":
+                for pi, a in enumerate(args):
+                    if a == "-v" and pi + 1 < len(args) and "[" in args[pi + 1] and ("$(" in args[pi + 1] or "`" in args[pi + 1]):
+                        found.append(f"{step_name} line {cmd_line}: cause=builtin_arith_subst token=printf — command substitution in printf -v subscript forbidden")
+                    elif a.startswith("-v") and len(a) > 2 and "[" in a and ("$(" in a or "`" in a):
+                        found.append(f"{step_name} line {cmd_line}: cause=builtin_arith_subst token=printf — command substitution in printf -v subscript forbidden")
+            if cmd == "trap":
+                ti = 0
+                if ti < len(args) and args[ti] in ("-p", "-l"):
+                    continue
+                if ti < len(args) and args[ti] == "--":
+                    ti += 1
+                if ti < len(args):
+                    act_raw = args_raw[ti]
+                    act = args[ti]
+                    if act in ("", "-"):
+                        continue
+                    if _has_unquoted_var_or_cmd(act_raw):
+                        found.append(f"{step_name} line {cmd_line}: cause=trap_dynamic token={act_raw} — dynamic trap action forbidden")
+                    else:
+                        audit_script(f"{step_name}:trap", act, defined_fns, found, counter, base_line=cmd_line)
+            continue
+        if cmd not in S2_ALLOWED_CMDS:
+            found.append(f"{step_name} line {cmd_line}: cause=cmd_not_allowlisted token={cmd} — only closed-allowlist builtins/binaries permitted in infra-credentials (update S2_ALLOWED_CMDS in infra-credentials.test.sh only after CTO review)")
+            continue
+        # Sub-command / exec-flag checks for allowed external binaries
+        if cmd == "doppler":
+            if len(args) < 2 or (args[0], args[1]) not in {("secrets", "download"), ("secrets", "get")}:
+                found.append(f"{step_name} line {cmd_line}: cause=doppler_subcmd token={' '.join(args[:3])} — doppler may only run 'secrets download' or 'secrets get'")
+        elif cmd == "sed":
+            scripts = []  # list of (raw, unquoted)
+            si = 0
+            expect_script = False
+            saw_dd = False
+            saw_e = False
+            first_pos = None
+            while si < len(args):
+                a = args[si]
+                ar = args_raw[si]
+                if expect_script:
+                    scripts.append((ar, a))
+                    expect_script = False
+                elif saw_dd:
+                    if first_pos is None and not saw_e:
+                        first_pos = (ar, a)
+                elif a == "--":
+                    saw_dd = True
+                elif a.startswith("--"):
+                    found.append(f"{step_name} line {cmd_line}: cause=sed_forbidden_flag token={a} — sed long options forbidden")
+                elif a == "-e":
+                    saw_e = True
+                    expect_script = True
+                elif a.startswith("-") and len(a) > 1:
+                    flags_part = a[1:]
+                    if "e" in flags_part:
+                        epos = flags_part.index("e")
+                        pre_flags = flags_part[:epos]
+                        if any(ch not in "nEr" for ch in pre_flags):
+                            found.append(f"{step_name} line {cmd_line}: cause=sed_forbidden_flag token={a} — sed flag outside [-n,-E,-r,-e] forbidden")
+                        saw_e = True
+                        tail = flags_part[epos + 1:]
+                        if tail:
+                            scripts.append((ar, tail))
+                        else:
+                            expect_script = True
+                    elif any(ch not in "nEr" for ch in flags_part):
+                        found.append(f"{step_name} line {cmd_line}: cause=sed_forbidden_flag token={a} — sed flag outside [-n,-E,-r,-e] forbidden")
+                else:
+                    if first_pos is None:
+                        first_pos = (ar, a)
+                si += 1
+            if not saw_e and first_pos is not None:
+                scripts.append(first_pos)
+            for sc_raw, sc in scripts:
+                if _has_unquoted_var_or_cmd(sc_raw):
+                    found.append(f"{step_name} line {cmd_line}: cause=sed_dynamic_script token={sc_raw} — variable-expanded sed script forbidden")
+                    continue
+                bad = _sed_script_bad(sc)
+                if bad:
+                    found.append(f"{step_name} line {cmd_line}: cause=sed_exec_flag token={bad} — sed e/w commands/flags forbidden")
+        elif cmd == "tar":
+            # Closed flag allowlist: only safe extract flags [xzfCv] and non-option operands; forbid all --* long flags and -I/-F/etc.
+            for idx_a, a in enumerate(args):
+                if a.startswith("--"):
+                    found.append(f"{step_name} line {cmd_line}: cause=tar_exec_flag token={a} — tar long options forbidden")
+                elif a.startswith("-") and len(a) > 1:
+                    if any(ch not in "xzfCv" for ch in a[1:]):
+                        found.append(f"{step_name} line {cmd_line}: cause=tar_exec_flag token={a} — tar option outside [xzfCv] forbidden")
+                elif idx_a == 0 and a and all(ch.isalpha() for ch in a) and any(ch not in "xzfCv" for ch in a):
+                    found.append(f"{step_name} line {cmd_line}: cause=tar_exec_flag token={a} — tar bare option outside [xzfCv] forbidden")
+        elif cmd == "openssl":
+            if not args or args[0] != "rand":
+                found.append(f"{step_name} line {cmd_line}: cause=openssl_subcmd token={' '.join(args[:2])} — openssl may only run 'rand'")
+            for a in args:
+                if a in ("-engine", "-provider", "-provider-path", "-config"):
+                    found.append(f"{step_name} line {cmd_line}: cause=openssl_exec_flag token={a} — openssl code-loading flag forbidden")
+    for body, sub_line in nested:
+        audit_script(f"{step_name}:subst", body, defined_fns, found, counter, base_line=sub_line)
+
+Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+doc = yaml.load(open(sys.argv[1]).read(), Loader=Loader)
+all_steps = (doc.get("runs") or {}).get("steps") or []
+found = []
+counter = [0]
+for idx, s in enumerate(all_steps):
+    if not isinstance(s, dict) or "uses" in s or "run" not in s:
+        found.append(f"step[{idx}]: cause=uses_step_forbidden — every step in infra-credentials must be a reviewed run: step")
+        continue
+    body = str(s.get("run") or "")
+    sname = str(s.get("name") or f"step[{idx}]")
+    defined_fns = set()
+    audit_script(sname, body, defined_fns, found, counter, base_line=1)
+if counter[0] < 20:
+    found.append(f"vacuity: only {counter[0]} commands checked (min 20) — run bodies truncated or parser skipped them")
 if found:
-    print("child shell(s) in a loader body: " + " || ".join(found) + ". WHY: the env -u half of the ruled"
-          " shell protects only CHILD processes, and the loader bodies have none. FIX: prefix the child with"
-          " env -u <the six names> explicitly, or route the case to the CTO. (This checks spelled patterns,"
-          " not every possible spelling.)")
+    print("S.2 failed: " + " || ".join(found))
 else:
     print("OK")
 PY
 }
-p_s3() { # <action.yml> <smoke action.yml> — the smoke fixture's shell: is byte-identical to the loader's
+p_s3() { # <action.yml> <smoke action.yml> — structural pins: shell:, single run step, CLI pin, curl flags, no literal sentinel
   python3 -I - "$1" "$2" <<'PY'
-import sys, yaml
-ld = [s.get("shell") for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"] if isinstance(s, dict) and "run" in s]
-sm = [s.get("shell") for s in yaml.safe_load(open(sys.argv[2]))["runs"]["steps"] if isinstance(s, dict) and "run" in s]
-if len(sm) != 1 or not ld or any(v != sm[0] for v in ld):
-    print("smoke run: steps=%d shell=%r; loader shell values=%r (must be byte-identical)" % (len(sm), sm[0] if sm else None, ld))
+import re, sys, yaml
+ld_doc = yaml.safe_load(open(sys.argv[1]))
+sm_raw = open(sys.argv[2]).read()
+sm_doc = yaml.safe_load(sm_raw)
+ld = [s.get("shell") for s in ld_doc["runs"]["steps"] if isinstance(s, dict) and "run" in s]
+sm_all = (sm_doc.get("runs") or {}).get("steps") or []
+sm_steps = [s for s in sm_all if isinstance(s, dict) and "run" in s]
+sm = [s.get("shell") for s in sm_steps]
+if len(sm_all) != 1 or len(sm) != 1 or set(sm_steps[0]) != {"name", "shell", "env", "run"} or not ld or any(v != sm[0] for v in ld):
+    print("smoke run: all_steps=%d run_steps=%d keys=%s shell=%r; loader shell values=%r (must be single run step with exact keys and byte-identical shell)" % (
+        len(sm_all), len(sm), sorted(sm_steps[0]) if sm_steps else [], sm[0] if sm else None, ld))
+    sys.exit(0)
+if "SHELL_LAUNCH_SMOKE_OK" in sm_raw:
+    print("smoke action.yml contains literal SHELL_LAUNCH_SMOKE_OK (must assemble via printf so raw grep cannot be spoofed)")
     sys.exit(0)
 # (#13627 review) the smoke installs the SAME CLI the loader runs, so a pin bump cannot leave it
 # proving the HOME move against a binary the loader no longer uses.
 PIN = ("DOPPLER_CLI_VERSION", "DOPPLER_CLI_SHA256")
-def pins(path, pred):
-    st = [s for s in yaml.safe_load(open(path))["runs"]["steps"] if isinstance(s, dict) and pred(str(s.get("run", "")))]
+def pins(doc, pred):
+    st = [s for s in doc["runs"]["steps"] if isinstance(s, dict) and pred(str(s.get("run", "")))]
     return [tuple((s.get("env") or {}).get(k) for k in PIN) for s in st]
-lp = pins(sys.argv[1], lambda r: "tar xzf" in r)
-spn = pins(sys.argv[2], lambda r: True)
+lp = pins(ld_doc, lambda r: "tar xzf" in r)
+spn = pins(sm_doc, lambda r: True)
 if len(lp) != 1 or None in lp[0] or spn != lp:
     print("CLI pin: loader install step %r, smoke step %r (must be equal and present)" % (lp, spn))
-else:
-    print("OK")
+    sys.exit(0)
+# (#13696) smoke install curl must carry leading `-q --proto =https --proto-redir =https`
+run_body = "\n".join(l for l in str(sm_steps[0].get("run", "")).split("\n") if not l.lstrip().startswith("#"))
+if not re.search(r"(?m)^\s*curl\s+-q\s+--proto\s+=https\s+--proto-redir\s+=https\b", run_body):
+    print("smoke curl is missing leading `-q --proto =https --proto-redir =https`")
+    sys.exit(0)
+print("OK")
 PY
 }
 p_s4() { # <shell-launch-smoke.yml> — PR-only, secretless, plant -> one fixture -> plain-bash control
   python3 -I - "$1" <<'PY'
-import json, re, sys, yaml
+import glob, json, os, re, sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
 bad = []
 # PyYAML reads the bare key `on` as boolean True.
@@ -1593,14 +2583,20 @@ if keys != ["pull_request"]:
     bad.append("on: %r (want pull_request only: the job runs a fork-editable fixture)" % (keys,))
 if doc.get("permissions", None) != {}:
     bad.append("workflow permissions: %r (want {})" % (doc.get("permissions", "<absent>"),))
+if re.search(r"\bsecrets\s*(?:\.|\[)", json.dumps(doc)):
+    bad.append("workflow references secrets (secretless by design)")
+pr_on = ((on or {}).get("pull_request") or {}) if isinstance(on, dict) else {}
+for bad_k in ("paths-ignore", "branches", "branches-ignore"):
+    if bad_k in pr_on:
+        bad.append("on.pull_request declares %s (could skip smoke on PRs)" % bad_k)
 jobs = doc.get("jobs") or {}
 if not jobs:
     bad.append("no jobs")
 for name, job in jobs.items():
     if "environment" in job:
         bad.append("job %s declares environment: %r (secretless by design)" % (name, job["environment"]))
-    if re.search(r"\bsecrets\s*\.", json.dumps(job)):
-        bad.append("job %s references secrets. (secretless by design)" % name)
+    if "if" in job:
+        bad.append("job %s declares if: %r (smoke job must run unconditionally)" % (name, job["if"]))
     steps = job.get("steps") or []
     co = [st for st in steps if str(st.get("uses", "")).startswith("actions/checkout@")]
     if not co or any((st.get("with") or {}).get("persist-credentials") is not False for st in co):
@@ -1609,30 +2605,35 @@ for name, job in jobs.items():
     if len(sm) != 1:
         bad.append("job %s: %d steps use ./.github/actions/shell-launch-smoke (want exactly 1)" % (name, len(sm)))
         continue
+    if steps[sm[0]].get("continue-on-error") or "if" in steps[sm[0]]:
+        bad.append("job %s: fixture step must not have continue-on-error or if" % name)
     def code(st):  # the run body without comment lines, so a comment cannot satisfy an anchor
         return "\n".join(l for l in str(st.get("run", "")).splitlines() if not l.lstrip().startswith("#"))
     pl = [i for i, st in enumerate(steps)
-          if re.search(r"^\s*printf 'BASH_ENV=", code(st), re.M) and re.search(r'>>\s*"\$GITHUB_ENV"', code(st))]
+          if not st.get("continue-on-error") and "if" not in st
+          and re.search(r"^\s*printf 'BASH_ENV=", code(st), re.M)
+          and re.search(r'>>\s*"\$GITHUB_ENV"', code(st))
+          and "SHELLOPTS=xtrace" in code(st) and "BASH_FUNC_smoke_fn" in code(st)
+          and ".doppler.yaml" in code(st) and ".jq" in code(st)]
     if not pl or min(pl) > sm[0]:
-        bad.append("job %s: no plant step (BASH_ENV into GITHUB_ENV) before the fixture (plant=%r, fixture=%d)" % (name, pl, sm[0]))
-    ctl = [st for st in steps[sm[0] + 1:] if st.get("shell") == "bash" and str(st.get("if", "")).strip() == "${{ !cancelled() }}"]
+        bad.append("job %s: no complete plant step (all 5 plants before fixture; plant=%r, fixture=%d)" % (name, pl, sm[0]))
+    ctl = [st for st in steps[sm[0] + 1:] if st.get("shell") == "bash" and str(st.get("if", "")).strip() == "${{ !cancelled() }}" and not st.get("continue-on-error")]
     if not ctl:
         bad.append("job %s: no step after the fixture with shell: bash and if: ${{ !cancelled() }} (the positive control)" % name)
     elif [l.strip() for l in code(ctl[-1]).splitlines() if l.strip()][-1:] != ['exit "$bad"']:
         bad.append("job %s: the positive control does not end with exit \"$bad\" (it could not go red)" % name)
 # (#13627 review) the smoke runs on every runner label a loader job uses, DERIVED from the workflows
 # beside this one: a loader job on an image the smoke never ran would meet the hardened shell first at merge.
-import glob, os
 labels = set()
 # The workflows directory comes from SMOKE_WF_DIR, never from argv[1]'s directory: static mutants hand p_s4 a
 # copy under $WORK, where no workflow sits beside it and the label set would read empty (a vacuous red).
-for wf in glob.glob(os.path.join(os.environ["SMOKE_WF_DIR"], "*.yml")):
+for wf in sorted(glob.glob(os.path.join(os.environ["SMOKE_WF_DIR"], "*.yml")) + glob.glob(os.path.join(os.environ["SMOKE_WF_DIR"], "*.yaml"))):
     try:
         wd = yaml.safe_load(open(wf)) or {}
     except Exception:
         continue
     for _jn, j in (wd.get("jobs") or {}).items():
-        if isinstance(j, dict) and any(isinstance(st, dict) and st.get("uses") == "./.github/actions/infra-credentials"
+        if isinstance(j, dict) and any(isinstance(st, dict) and st.get("uses") in ("./.github/actions/infra-credentials", "./.github/actions/mint-infra-app-token")
                                        for st in (j.get("steps") or [])):
             labels.add(str(j.get("runs-on")))
 for name, job in jobs.items():
@@ -1642,9 +2643,14 @@ for name, job in jobs.items():
     legs = set(((job.get("strategy") or {}).get("matrix") or {}).get("os") or [])
     if not labels or not labels <= legs:
         bad.append("job %s: matrix.os %r lacks loader runner label(s) %r" % (name, sorted(legs), sorted(labels - legs)))
-# (#13627 review) the smoke must run on every loader edit, or a shell change merges unsmoked.
-want = {".github/actions/infra-credentials/**", ".github/actions/shell-launch-smoke/**"}
-paths = set(((on or {}).get("pull_request") or {}).get("paths") or []) if isinstance(on, dict) else set()
+# (#13627 review + #13696) the smoke must run on every loader/mint/smoke edit, or a shell change merges unsmoked.
+want = {
+    ".github/actions/infra-credentials/**",
+    ".github/actions/shell-launch-smoke/**",
+    ".github/actions/mint-infra-app-token/**",
+    ".github/workflows/shell-launch-smoke.yml",
+}
+paths = set(pr_on.get("paths") or [])
 if not want <= paths:
     bad.append("on.pull_request.paths lacks %r (the smoke must run on every loader edit)" % sorted(want - paths))
 print("; ".join(bad) if bad else "OK")
@@ -1749,6 +2755,15 @@ for _n in "${H_S1_NAMES[@]}"; do
   elif [[ "$P_DEAD" == HARNESS-BLIND* ]]; then fail_id H2b "H2b: $_n -- $P_DEAD"
   else fail_id H2b "LOADER-LEAK: H2b: $_n -- ${P_DEAD:-$P_WHY}"; fi
 done
+for _n in "${H_13696_NAMES[@]}"; do
+  if pred_call p_h2b "$_n"; then pass "H2c: $_n in the step env is refused and named (doppler_cli_env_refused set=$_n, exit 1, no Doppler call)"
+  elif [[ "$P_DEAD" == HARNESS-BLIND* ]]; then fail_id H2c "H2c: $_n -- $P_DEAD"
+  else fail_id H2c "LOADER-LEAK: H2c: $_n -- ${P_DEAD:-$P_WHY}"; fi
+done
+if pred_call p_h2_dtf_ok; then pass "H2d: exact-case DOPPLER_TOKEN_TF in step env is allowed (dual-loader compatibility)"
+else fail_id H2d "H2d: ${P_DEAD:-$P_WHY}"; fi
+if pred_call p_h5b; then pass "H5b: legacy arm allocates stderr via new_err_file under RUNNER_TEMP, removes it on normal/error exit, and fails closed on mktemp failure"
+else fail_id H5b "H5b: ${P_DEAD:-$P_WHY}"; fi
 _s="$(p_i1 "$ACTION_YML")"
 [[ "$_s" == OK ]] && pass "I1: the install step unsets TAR_OPTIONS on the line before tar xzf" || fail_id I1 "I1: $_s"
 # Guard 3 Must-PASS: a successful download leaves no stderr file behind (review round 3: every
@@ -1819,7 +2834,7 @@ LOADER_SHELL_OVERRIDE='HX-SHELL -x {0}' shell_argv /hx/script
 # derivation must change its input.
 M1_SHELL="$PREFIX_SHELL"
 M2_SHELL="${RULED_SHELL/ -p / }"
-M3_SHELL="$(printf '%s\n' "$RULED_SHELL" | sed -E 's/^env( -u [A-Za-z_0-9]+)+ //')"
+M3_SHELL="$(printf '%s\n' "$RULED_SHELL" | sed -E 's#^/usr/bin/env( -u [A-Za-z_0-9]+)+ ##')"
 battery_row() { # <id> <mutant shell> <predicate> <label>
   local id="$1" sh="$2" pred="$3" label="$4"
   if [[ "$sh" == "$RULED_SHELL" ]]; then fail_id "$id" "HARNESS-BLIND: $id: mutant anchor not found ($label)"; return 0; fi
@@ -1860,6 +2875,11 @@ for _nm in BASH_ENV SHELLOPTS BASH_XTRACEFD ENV BASHOPTS PS4; do
   else
     fail_id "M5.$_nm" "HARNESS-BLIND: M5.$_nm: dropping -u $_nm turned [$_got] red; the measured literal is [${MUTANT5_RED[$_nm]}]"
   fi
+done
+# (#13696) New 9 -u vars only reach p_e9; verify dropping each one turns p_e9 RED.
+for _nm in POSIXLY_CORRECT GLOBIGNORE CDPATH OPENSSL_CONF OPENSSL_MODULES GCONV_PATH LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT; do
+  _m5="${RULED_SHELL/ -u $_nm / }"
+  battery_row "M5.$_nm" "$_m5" p_e9 "mutant 5 (dropping -u $_nm) on E9"
 done
 
 # ---- (#13627, commit 2b) mutants of the REAL files. Each lands exactly once (anchor count),
@@ -1907,10 +2927,35 @@ _ld_shell="      shell: $RULED_SHELL"
 # environment, so the assignment is already exported (measured: H1 stays green). The HOME move
 # itself is what H1 must see, so the mutant turns the assignment into a no-op.
 body_mutant G2.2c 'HOME="$loader_home"' ': "$loader_home"' p_h1
-body_mutant G2.2d '-n "${DOPPLER_CONFIG_DIR:-}"' '-n ""' p_h2
-for _n in "${H_S1_NAMES[@]}"; do
-  body_mutant "G2.2e.$_n" "-n \"\${$_n:-}\"" '-n ""' p_h2b "$_n"
-done
+# (#13696 review) Empty /proc/self/environ read must fail closed with reason=environ_empty;
+# dropping the refusal gate (`if [[ -n "$set_names" ]]`) must be caught by p_h2.
+assert_fixture_dir "$WORK"
+mut_file "$ACTION_YML" 'done < /proc/self/environ' 'done < /dev/null' "$M_YML" 1
+extract_loader "$M_YML" "$M_SH"
+if cmp -s "$M_SH" "$WORK/loader.sh"; then
+  fail_id G2.2d-empty "HARNESS-BLIND: G2.2d-empty: mutation did not reach loader body"
+else
+  LOADER_SH="$M_SH" e_run
+  if [[ "$LOADER_RC" -eq 1 ]] && said "verdict=doppler_cli_env_refused reason=environ_empty" && [[ ! -s "$LOADER_DIR/calls" ]]; then
+    pass "G2.2d-empty: empty /proc/self/environ read fails closed before any Doppler call"
+  else
+    fail_id G2.2d-empty "G2.2d-empty: empty /proc/self/environ did not fail closed (rc=$LOADER_RC)"
+  fi
+fi
+body_mutant G2.2d 'if [[ -n "$set_names" ]]; then' 'if false; then' p_h2
+body_mutant G2.2e.doppler-us 'DOPPLER_*|DOPPLER-*|' 'DOPPLER-*|' p_h2b "DOPPLER""_DEBUG"
+body_mutant G2.2e.doppler-dash '|DOPPLER-*|' '|' p_h2b "DOPPLER""-API-HOST"
+body_mutant G2.2e.https-proxy '|HTTPS_PROXY|' '|' p_h2b "HTTPS""_PROXY"
+body_mutant G2.2e.http-proxy '|HTTP_PROXY|' '|' p_h2b "HTTP""_PROXY"
+body_mutant G2.2e.all-proxy '|ALL_PROXY|' '|' p_h2b "ALL""_PROXY"
+body_mutant G2.2e.ssl-file '|SSL_CERT_FILE|' '|' p_h2b "SSL_CERT""_FILE"
+body_mutant G2.2e.ssl-dir '|SSL_CERT_DIR|' '|' p_h2b "SSL_CERT""_DIR"
+body_mutant G2.2e.ld-star '|LD_*|' '|' p_h2b "LD""_DEBUG"
+body_mutant G2.2e.godebug '|GODEBUG|' '|' p_h2b "GODE""BUG"
+body_mutant G2.2e.sslkeylog '|SSLKEYLOGFILE|' '|' p_h2b "SSLKEY""LOGFILE"
+body_mutant G2.2e.curl-ca '|CURL_CA_BUNDLE|' '|' p_h2b "CURL_CA""_BUNDLE"
+body_mutant G2.2e.openssl-eng '|OPENSSL_ENGINES)' ')' p_h2b "OPENSSL""_ENGINES"
+body_mutant G2.2e.dtf-allow 'DOPPLER_TOKEN_TF_OPT_IN|DOPPLER_TOKEN_TF)' 'DOPPLER_TOKEN_TF_OPT_IN)' p_h2_dtf_ok
 # 2g. A bare assignment: under -e a failed mktemp exits before any verdict can print.
 body_mutant G2.2g 'infra-credentials-home.XXXXXX")" \' 'infra-credentials-home.XXXXXX")"
         : \' p_h3
@@ -1931,6 +2976,7 @@ body_mutant G3.3 $'-c prd \\\n          2>"$ERR_FILE")"' $'-c prd \\\n          
 # (review round 3 ERRFILES) the pre-fix fixed name back, and the trap's stderr-file cleanup dropped.
 body_mutant G3.f $'-c prd \\\n          2>"$ERR_FILE")"' $'-c prd \\\n          2>"${RUNNER_TEMP:-/tmp}/infra-privileged-download.err")"' p_f1
 body_mutant G3.t "trap 'rm -rf -- \"\$loader_home\"; rm -f -- \"\${loader_tmp[@]}\"' EXIT" "trap 'rm -rf -- \"\$loader_home\"' EXIT" p_f1
+body_mutant G3.legacy 'new_err_file legacy-hcloud-err legacy_read_failed soleur prd_terraform || exit 1' 'ERR_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/tmp.XXXXXX")"' p_h5b
 
 # Guard 1 structural mutants.
 static_mutant G1.1 "$ACTION_YML" $'      id: load\n'"$_ld_shell" $'      id: load\n      shell: bash' 1 p_s1
@@ -1941,18 +2987,18 @@ static_mutant G1.3 "$ACTION_YML" $'    - name: Install Doppler CLI (pinned)\n' \
 static_mutant G1.3-ruled "$ACTION_YML" $'    - name: Install Doppler CLI (pinned)\n' \
   $'    - name: extra\n'"$_ld_shell"$'\n      run: "true"\n    - name: Install Doppler CLI (pinned)\n' 1 p_s1
 static_mutant G1.4 "$ACTION_YML" "$_ld_shell" "      shell: ${RULED_SHELL/ -p / }" 2 p_s1
-for _nm in BASH_ENV SHELLOPTS BASH_XTRACEFD ENV BASHOPTS PS4; do
+for _nm in "${E9_NAMES[@]}"; do
   static_mutant "G1.5.$_nm" "$ACTION_YML" "$_ld_shell" "      shell: ${RULED_SHELL/ -u $_nm / }" 2 p_s1
 done
 # 6. Own dispatch: the steps are matched by `run` key presence, so a step that loses it is
 # counted out -- and fewer than 2 is a refusal, not a smaller check.
-static_mutant G1.6 "$ACTION_YML" $'      run: |\n        set -euo pipefail\n        d="${RUNNER_TEMP}/doppler-cli"' \
-  $'      runx: |\n        set -euo pipefail\n        d="${RUNNER_TEMP}/doppler-cli"' 1 parse_refuses
+static_mutant G1.6 "$ACTION_YML" $'      run: |\n        set -euo pipefail\n        d="${RUNNER_TEMP:?}/doppler-cli"' \
+  $'      runx: |\n        set -euo pipefail\n        d="${RUNNER_TEMP:?}/doppler-cli"' 1 parse_refuses
 _ruled_head="${RULED_SHELL%???}"   # the ruled string minus its trailing {0}
 [[ "$_ruled_head{0}" == "$RULED_SHELL" ]] || fail_id G1.6 "HARNESS-BLIND: G1.6: the ruled string does not end in {0}"
 static_mutant G1.6-quote "$ACTION_YML" "$_ld_shell" "      shell: ${_ruled_head}'{0}'" 2 parse_refuses
 static_mutant G1.6-last "$ACTION_YML" "$_ld_shell" "      shell: ${_ruled_head}{0} -x" 2 parse_refuses
-static_mutant G1.7 "$SMOKE_YML" "      shell: $RULED_SHELL" "      shell: ${RULED_SHELL/ -u PS4 bash/ -u PS4  bash}" 1 p_s3_smoke
+static_mutant G1.7 "$SMOKE_YML" "      shell: $RULED_SHELL" "      shell: ${RULED_SHELL/ -u LD_AUDIT \/usr\/bin\/bash/ -u LD_AUDIT  \/usr\/bin\/bash}" 1 p_s3_smoke
 # S.4 mutants: one per clause of the smoke workflow's shape, each against the real file.
 _sf_uses="      - uses: ./.github/actions/shell-launch-smoke"
 static_mutant S4.on "$SMOKE_WF" $'on:\n  pull_request:\n' $'on:\n  push:\n  pull_request:\n' 1 p_s4
@@ -1974,7 +3020,9 @@ static_mutant S4.if "$SMOKE_WF" $'        if: ${{ !cancelled() }}\n' '' 1 p_s4
 # (#13627 review) the CLI pin parity, the paths filter, a plant only a comment carries, and a
 # positive control that cannot go red.
 static_mutant G1.8 "$SMOKE_YML" 'DOPPLER_CLI_VERSION: "3.75.3"' 'DOPPLER_CLI_VERSION: "3.75.2"' 1 p_s3_smoke
+static_mutant G1.8-curl "$SMOKE_YML" 'curl -q --proto =https --proto-redir =https -sSL' 'curl -sSL' 1 p_s3_smoke
 static_mutant S4.paths "$SMOKE_WF" $'      - ".github/actions/infra-credentials/**"\n' '' 1 p_s4
+static_mutant S4.paths-mint "$SMOKE_WF" $'      - ".github/actions/mint-infra-app-token/**"\n' '' 1 p_s4
 static_mutant S4.plant-comment "$SMOKE_WF" $'            printf \'BASH_ENV=%s\\n\' "$canary"\n' $'            # printf \'BASH_ENV=%s\\n\' "$canary"\n' 1 p_s4
 static_mutant S4.control-exit "$SMOKE_WF" 'exit "$bad"' 'exit 0' 1 p_s4
 static_mutant S4.runner-labels "$SMOKE_WF" 'os: [ubuntu-24.04, ubuntu-latest]' 'os: [ubuntu-24.04]' 1 p_s4
@@ -1985,6 +3033,239 @@ static_mutant L1.language "$ACTION_YML" 'unset TMOUT LANGUAGE' 'unset TMOUT' 1 p
 _emit_line="        emit() { printf '%s=%s\\n' \"\$1\" \"\$2\" >> \"\$GITHUB_OUTPUT\"; }"
 static_mutant G1.8-xargs "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        printf \'%s\\0\' a | xargs -0 printf \'%s\\n\'' 1 p_s2
 static_mutant G1.8-bash "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        "$BASH" -c true' 1 p_s2
+# (#13696 comment item 5) S.2 closed command allow-list wrapper, process-subst, trap & tar mutants
+static_mutant S2.doppler-run "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        doppler run -- bash -c true' 1 p_s2
+static_mutant S2.doppler-flag-run "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        doppler --no-check-version run -- bash -c true' 1 p_s2
+static_mutant S2.timeout "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        timeout 1 bash -c true' 1 p_s2
+static_mutant S2.nohup "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        nohup sh -c true' 1 p_s2
+static_mutant S2.command "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        command bash -c true' 1 p_s2
+static_mutant S2.awk-sys "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        awk '\''BEGIN{system("sh")}'\''' 1 p_s2
+static_mutant S2.sed-e-flag "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        sed '\''s/a/b/e'\'' /dev/null' 1 p_s2
+static_mutant S2.sed-dash-e "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        sed -e '\''s/a/b/e'\'' /dev/null' 1 p_s2
+static_mutant S2.sed-dash-f "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        sed -f /tmp/x /dev/null' 1 p_s2
+static_mutant S2.proc-subst "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        : < <(sh -c true)' 1 p_s2
+static_mutant S2.trap-sh "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        trap '\''sh -c true'\'' EXIT' 1 p_s2
+static_mutant S2.tar-exec "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        tar --to-command=sh -xf /dev/null' 1 p_s2
+static_mutant S2.eval "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        eval true' 1 p_s2
+static_mutant S2.exec "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        exec true' 1 p_s2
+static_mutant S2.var-cmd "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        "$CMD" arg' 1 p_s2
+static_mutant S2.path-cmd "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        /usr/bin/env true' 1 p_s2
+# (#13696 review) Additional S.2 parser-hardening mutants
+static_mutant S2.arith-subst "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        : $(( $(sh -c true) ))' 1 p_s2
+static_mutant S2.sed-attached-e "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        sed -es/a/b/e /dev/null' 1 p_s2
+static_mutant S2.sed-brace-e "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        sed '\''{e sh}'\'' /dev/null' 1 p_s2
+static_mutant S2.sed-var "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        sed "$SED_SCRIPT" /dev/null' 1 p_s2
+static_mutant S2.tar-short-I "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        tar -xIf sh /dev/null' 1 p_s2
+static_mutant S2.tar-long-abbrev "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        tar --to-com=sh -xf /dev/null' 1 p_s2
+static_mutant S2.fn-shadow "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        bash() { :; }; bash -c true' 1 p_s2
+static_mutant S2.case-in-dq-subst "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        echo "$(case x in x) bash -c true ;; esac)"' 1 p_s2
+static_mutant S2.builtin-subscript "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        read '\''a[$(bash -c true)]'\'' <<< 1' 1 p_s2
+s2_mutant() { # <id> <injected-line> <expected-cause-substring> — asserts p_s2 fails with the named cause (no masking)
+  local id="$1" inj="$2" want="$3" out
+  assert_fixture_dir "$WORK"
+  if ! mut_file "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n'"$inj" "$M_YML" 1 2>/dev/null; then fail_id "$id" "HARNESS-BLIND: $id: mutant anchor not found"; return 0; fi
+  if cmp -s "$ACTION_YML" "$M_YML"; then fail_id "$id" "HARNESS-BLIND: $id: the mutation did not land"; return 0; fi
+  out="$(p_s2 "$M_YML")"
+  if [[ "$out" == OK ]]; then fail_id "$id" "HARNESS-BLIND: $id: p_s2 stayed OK on the mutant"
+  elif [[ "$out" != *"$want"* ]]; then fail_id "$id" "HARNESS-BLIND: $id: p_s2 failed with wrong cause (want [$want], got [$out])"
+  else pass "$id: caught by p_s2 ($want)"; fi
+}
+static_mutant S2.heredoc "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        : <'"<true"$'\n        true' 1 p_s2
+static_mutant S2.fd-heredoc "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        : 0<'"<true"$'\n        true' 1 p_s2
+s2_mutant S2.sed-long-opt $'        sed --line-length 80 \x27e sh\x27 /dev/null' "cause=sed_forbidden_flag"
+s2_mutant S2.sed-bracket-delim $'        sed \x27s/[/]/ sh /e\x27 /dev/null' "cause=sed_exec_flag"
+s2_mutant S2.export-forbidden-env '        export TAR_OPTIONS=--to-command=sh' "cause=forbidden_env_prefix"
+s2_mutant S2.arith-sq-subst $'        : $(( \x27$(sh -c true)\x27 ))' "cause=cmd_not_allowlisted token=sh"
+s2_mutant S2.trap-dq-sq-var $'        trap "rm -rf \x27$EVIL\x27" EXIT' "cause=trap_dynamic"
+s2_mutant S2.openssl-engine '        openssl engine -t dynamic' "cause=openssl_subcmd"
+s2_mutant S2.ansic-quote $'        export $\x27TAR_OPTIONS\x27=--to-command=sh' "cause=ansi_c_quote_forbidden"
+s2_mutant S2.arith-cmd-sq $'        (( \x27$(bash -c true)\x27 )) || true' "cause=arith_construct_forbidden"
+s2_mutant S2.array-lit-sub $'        a=( [\x27$(bash -c true)\x27]=1 )' "cause=builtin_arith_subst"
+s2_mutant S2.sed-l-flag $'        sed -l 80 \x27e sh\x27 /dev/null' "cause=sed_forbidden_flag"
+s2_mutant S2.sed-posix-cc $'        sed \x27s/[[:alpha:]/]/ sh /e\x27 /dev/null' "cause=sed_exec_flag"
+s2_mutant S2.nested-dq-subst-case $'        echo "$(: "$(case x in # "\n        *) bash -c true; : \x27"\x27 ;; esac)")" \x27\x27' "cause=cmd_not_allowlisted token=bash"
+s2_mutant S2.ansic-in-param $'        echo "${x:-$\x27\\x24\\x28bash -c true\\x29\x27}"' "cause=ansi_c_quote_forbidden"
+s2_mutant S2.ansic-in-arith $'        : $(( $\x27\\x24\\x28bash -c true\\x29\x27 )) || true' "cause=ansi_c_quote_forbidden"
+s2_mutant S2.arith-nested-paren $'        (( (1 + (2)) && true + \x27$(bash -c true)\x27 )) || true' "cause=arith_construct_forbidden token=("
+s2_mutant S2.for-c-style $'        for (( \x27$(bash -c true)\x27; ; true )); do break; done || true' "cause=c_style_for_forbidden"
+s2_mutant S2.param-nested-dq $'        echo "${x:-"\x27"}" ; bash -c true # \x27' "cause=param_exp_quote_or_subst_forbidden"
+s2_mutant S2.subst-param-nested-dq $'        echo "$(: "${x:-")"}" && bash -c true)"' "cause=cmd_not_allowlisted token=bash"
+s2_mutant S2.sed-addr-flag-I $'        sed \x27/a/I e sh\x27 /dev/null' "cause=sed_exec_flag"
+s2_mutant S2.sed-y-delim $'        sed \x27y;a;/;; e sh\x27 /dev/null' "cause=sed_exec_flag"
+s2_mutant S2.arith-subshell-backtrack '        ((sh -c true) && true)' "cause=arith_construct_forbidden"
+s2_mutant S2.dollar-arith-subshell '        out=$((sh -c "id") && true)' "cause=arith_construct_forbidden"
+s2_mutant S2.arith-param-paren $'        : $(( ${x:-"(("} ))\n        bash -c true # ))' "cause=param_exp_quote_or_subst_forbidden"
+s2_mutant S2.locale-quote-export '        export $"TAR_OPTIONS"=--to-command=sh' "cause=locale_quote_forbidden"
+s2_mutant S2.locale-quote-tar '        tar $"--to-command=sh" -xf /dev/null' "cause=locale_quote_forbidden"
+# S.2 vacuity check (empty run bodies must fail) + non-canonical must-PASS check
+assert_fixture_dir "$WORK"
+python3 -I - "$ACTION_YML" "$WORK/s2-empty.yml" "$WORK/s2-mustpass.yml" "$_emit_line" <<'PY'
+import sys, yaml
+doc_e = yaml.safe_load(open(sys.argv[1]))
+for s in doc_e["runs"]["steps"]:
+    if isinstance(s, dict) and "run" in s:
+        s["run"] = "true\n"
+open(sys.argv[2], "w").write(yaml.safe_dump(doc_e))
+raw = open(sys.argv[1]).read()
+needle = sys.argv[4]
+assert raw.count(needle) == 1
+open(sys.argv[3], "w").write(raw.replace(needle, needle + '\n        rm -f -- "$ERR_FILE"\n        doppler secrets get FOO --plain -p soleur -c prd', 1))
+PY
+[[ "$(p_s2 "$WORK/s2-empty.yml")" != OK ]] && pass "S2.vacuity: empty run bodies fail S.2 minimum command floor" || fail_id S.2 "HARNESS-BLIND: S2.vacuity stayed OK"
+[[ "$(p_s2 "$WORK/s2-mustpass.yml")" == OK ]] && pass "S2.mustpass: allow-listed rm + doppler secrets get pass S.2" || fail_id S.2 "S2.mustpass failed: $(p_s2 "$WORK/s2-mustpass.yml")"
+
+# ---- (#13696 comment item 6) S3.exec.*: local behavioral execution of shell-launch-smoke/action.yml ----
+# Self-contained cp-based curl stub (asserts leading -q --proto =https --proto-redir =https) +
+# fixture tarball packing `#!<bash> -p` stub doppler + REAL jq with planted $HOME/.jq and ~/.doppler/.doppler.yaml.
+_s3d="$WORK/s3exec"
+assert_fixture_dir "$WORK"
+mkdir -p "$_s3d/bin" "$_s3d/pkg" "$_s3d/home/.doppler"
+printf '#!%s -p\n' "$_stub_bash" > "$_s3d/pkg/doppler"
+cat >> "$_s3d/pkg/doppler" <<'S3DOP'
+case "$*" in
+  "secrets download --no-file --no-fallback")
+    printf '%s\n' "${S3_AUTH_ERR:-Doppler Error: you must provide a token}" >&2
+    exit "${S3_AUTH_RC:-1}"
+    ;;
+  "configure get api-host --plain")
+    if [[ -n "${S3_API_HOST:-}" ]]; then
+      printf '%s\n' "$S3_API_HOST"
+    elif [[ -f "${HOME:-}/.doppler/.doppler.yaml" ]]; then
+      sed -n 's/^[[:space:]]*api-host:[[:space:]]*//p' "${HOME}/.doppler/.doppler.yaml" | head -n 1
+    else
+      printf '%s\n' "https://api.doppler.com"
+    fi
+    exit 0
+    ;;
+esac
+echo "s3-doppler-miss: $*" >&2; exit 64
+S3DOP
+chmod +x "$_s3d/pkg/doppler"
+tar czf "$_s3d/doppler.tar.gz" -C "$_s3d/pkg" doppler
+S3_TAR_SHA="$(sha256sum "$_s3d/doppler.tar.gz" | cut -d' ' -f1)"
+printf '#!%s -p\n' "$_stub_bash" > "$_s3d/bin/curl"
+cat >> "$_s3d/bin/curl" <<'S3CURL'
+# Assert raw leading `-q --proto =https --proto-redir =https`, then copy fixture tarball to `-o <dst>`.
+if [[ "${1:-}" != "-q" || "${2:-}" != "--proto" || "${3:-}" != "=https" || "${4:-}" != "--proto-redir" || "${5:-}" != "=https" ]]; then
+  echo "s3-curl-flags-missing: $*" >&2; exit 64
+fi
+dst=""
+while (( $# > 0 )); do
+  if [[ "$1" == "-o" ]]; then dst="${2:-}"; shift 2; continue; fi
+  shift
+done
+[[ -n "$dst" ]] || { echo "s3-curl-no-output" >&2; exit 64; }
+cp "${S3_TAR:?}" "$dst"
+S3CURL
+chmod +x "$_s3d/bin/curl"
+printf 'def keys: "PLANTED";\n' > "$_s3d/home/.jq"
+printf 'scoped:\n    /:\n        api-host: https://127.0.0.1:9\n' > "$_s3d/home/.doppler/.doppler.yaml"
+extract_smoke_body() { # <smoke.yml> <out.sh>
+  python3 -I - "$1" "$2" <<'PY'
+import sys, yaml
+steps = [s for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"] if isinstance(s, dict) and "run" in s]
+assert len(steps) == 1
+open(sys.argv[2], "w").write(steps[0]["run"])
+PY
+}
+S3_RUN_SH="$_s3d/smoke.sh"
+extract_smoke_body "$SMOKE_YML" "$S3_RUN_SH"
+run_s3_smoke() { # <label> <script> <shell-str> [extra env...]
+  local lbl="$1" sc="$2" shs="$3"; shift 3
+  local rt="$_s3d/rt-$lbl"
+  assert_fixture_dir "$WORK"
+  rm -rf "$rt"; mkdir -p "$rt"
+  [[ "${S3_FIRE_CANARY:-0}" != 1 ]] || : > "$rt/shell-launch-smoke-canary.fired"
+  LOADER_SHELL_OVERRIDE="$shs" shell_argv "$sc"
+  S3_RC=0
+  env -i \
+    PATH="$_s3d/bin:$(dirname "$REAL_JQ"):/usr/bin:/bin" \
+    HOME="$_s3d/home" \
+    RUNNER_TEMP="$rt" \
+    DOPPLER_CLI_VERSION="0.0.0-s3" \
+    DOPPLER_CLI_SHA256="$S3_TAR_SHA" \
+    S3_TAR="$_s3d/doppler.tar.gz" \
+    "$@" \
+    "${SHELL_ARGV[@]}" > "$_s3d/$lbl.out" 2>&1 || S3_RC=$?
+  S3_OUT="$(cat "$_s3d/$lbl.out")"
+}
+# Clean run under RULED_SHELL with planted BASH_ENV/SHELLOPTS/BASH_FUNC/HOME/.jq/HOME/.doppler
+_s3_can="$_s3d/can.sh"; printf ': > "%s/shell-launch-smoke-canary.fired"\n' "$_s3d/rt-clean" > "$_s3_can"
+run_s3_smoke clean "$S3_RUN_SH" "$RULED_SHELL" \
+  "BASH_ENV=$_s3_can" "SHELLOPTS=xtrace" 'BASH_FUNC_smoke_fn%%=() { echo SMOKE-FN; }'
+if [[ "$S3_RC" -eq 0 && "$S3_OUT" == *"SHELL_LAUNCH_SMOKE_OK"* && -s "$_s3d/rt-clean/shell-launch-smoke-cli.path" ]]; then
+  pass "S3.exec.clean: smoke body passes under RULED_SHELL with planted BASH_ENV/SHELLOPTS/BASH_FUNC/HOME/.jq/.doppler and records CLI path"
+else
+  fail_id S.3 "S3.exec.clean failed (rc=$S3_RC): $S3_OUT"
+fi
+# Failure arms (each must exit non-zero with its named error)
+_s3_can_live="$_s3d/can-live.sh"; printf ': > "%s/shell-launch-smoke-canary.fired"\n' "$_s3d/rt-canary" > "$_s3_can_live"
+run_s3_smoke canary "$S3_RUN_SH" "$PREFIX_SHELL" "BASH_ENV=$_s3_can_live"
+[[ "$S3_RC" -ne 0 && "$S3_OUT" == *"the planted BASH_ENV canary ran"* ]] \
+  && pass "S3.exec.canary: live BASH_ENV canary under PREFIX_SHELL fires and fails smoke body" \
+  || fail_id S.3 "S3.exec.canary expected non-zero (rc=$S3_RC): $S3_OUT"
+run_s3_smoke xtrace "$S3_RUN_SH" "$PREFIX_SHELL" "SHELLOPTS=xtrace"
+[[ "$S3_RC" -ne 0 && "$S3_OUT" == *"xtrace is on"* ]] \
+  && pass "S3.exec.xtrace: SHELLOPTS=xtrace under PREFIX_SHELL fails smoke body" \
+  || fail_id S.3 "S3.exec.xtrace expected non-zero (rc=$S3_RC): $S3_OUT"
+run_s3_smoke smokefn "$S3_RUN_SH" "$PREFIX_SHELL" 'BASH_FUNC_smoke_fn%%=() { echo SMOKE-FN; }'
+[[ "$S3_RC" -ne 0 && "$S3_OUT" == *"smoke_fn was imported"* ]] \
+  && pass "S3.exec.smokefn: BASH_FUNC_smoke_fn%% under PREFIX_SHELL fails smoke body" \
+  || fail_id S.3 "S3.exec.smokefn expected non-zero (rc=$S3_RC): $S3_OUT"
+run_s3_smoke apihost "$S3_RUN_SH" "$RULED_SHELL" "S3_API_HOST=https://127.0.0.1:9"
+[[ "$S3_RC" -ne 0 && "$S3_OUT" == *"not the default"* ]] \
+  && pass "S3.exec.apihost: non-default api-host fails smoke body" \
+  || fail_id S.3 "S3.exec.apihost expected non-zero (rc=$S3_RC): $S3_OUT"
+run_s3_smoke autherr "$S3_RUN_SH" "$RULED_SHELL" "S3_AUTH_ERR=unexpected-error"
+[[ "$S3_RC" -ne 0 && "$S3_OUT" == *"did not fail on auth"* ]] \
+  && pass "S3.exec.autherr: token-less download without auth message fails smoke body" \
+  || fail_id S.3 "S3.exec.autherr expected non-zero (rc=$S3_RC): $S3_OUT"
+run_s3_smoke authrc0 "$S3_RUN_SH" "$RULED_SHELL" "S3_AUTH_RC=0"
+[[ "$S3_RC" -ne 0 && "$S3_OUT" == *"did not fail on auth"* ]] \
+  && pass "S3.exec.authrc0: token-less download exiting 0 fails smoke body" \
+  || fail_id S.3 "S3.exec.authrc0 expected non-zero (rc=$S3_RC): $S3_OUT"
+# Poisoned jq output using REAL jq (no jq stub): removing HOME move lets real jq read planted $HOME/.jq
+# (override S3_API_HOST so check 6 passes and execution reaches check 7 real jq).
+_s3_home_blk='HOME="$(mktemp -d "${RUNNER_TEMP:?}/infra-credentials-home.XXXXXX")" \
+  || { echo "::error title=shell-launch-smoke::verdict=loader_home_unavailable"; exit 1; }
+export HOME'
+_s3_jq_blk='if [[ "$keys" != '\''["a"]'\'' ]]; then
+  echo "::error title=shell-launch-smoke::jq under the moved HOME answered ${keys}, not [\"a\"]"
+  exit 1
+fi'
+assert_fixture_dir "$WORK"
+mut_file "$S3_RUN_SH" "$_s3_home_blk" "" "$_s3d/no-home.sh" 1
+run_s3_smoke jqbad "$_s3d/no-home.sh" "$RULED_SHELL" "S3_API_HOST=https://api.doppler.com"
+[[ "$S3_RC" -ne 0 && "$S3_OUT" == *'not ["a"]'* ]] \
+  && pass "S3.exec.jqbad: planted HOME/.jq with real jq fails smoke body when HOME move is removed" \
+  || fail_id S.3 "S3.exec.jqbad expected non-zero (rc=$S3_RC): $S3_OUT"
+# 8 per-check behavioral deletion mutants + comment-only mutant driven directly through S3.exec
+s3_del_mut() { # <id> <old-snippet> <new-snippet> <probe-fn-name>
+  local mid="$1" old="$2" new="$3" probe="$4" msh="$_s3d/mut-$1.sh"
+  assert_fixture_dir "$WORK"
+  if ! mut_file "$S3_RUN_SH" "$old" "$new" "$msh" 1 2>/dev/null; then
+    fail_id S.3 "HARNESS-BLIND: S3.mut.$mid: anchor not found"; return 0
+  fi
+  if "$probe" "$msh"; then pass "S3.mut.$mid: deleting check is caught behaviorally"
+  else fail_id S.3 "HARNESS-BLIND: S3.mut.$mid: deleted check was NOT caught (rc=$S3_RC)"; fi
+}
+_s3_p_canary()   { S3_FIRE_CANARY=1 run_s3_smoke m-can "$1" "$RULED_SHELL"; S3_FIRE_CANARY=0; [[ "$S3_RC" -eq 0 ]]; }
+_s3_p_xtrace()   { run_s3_smoke m-xt "$1" "$PREFIX_SHELL" "SHELLOPTS=xtrace"; [[ "$S3_RC" -eq 0 ]]; }
+_s3_p_smokefn()  { run_s3_smoke m-fn "$1" "$PREFIX_SHELL" 'BASH_FUNC_smoke_fn%%=() { echo SMOKE-FN; }'; [[ "$S3_RC" -eq 0 ]]; }
+_s3_p_home()     { run_s3_smoke m-hm "$1" "$RULED_SHELL"; [[ "$S3_RC" -ne 0 && "$S3_OUT" == *"not the default"* ]]; }
+_s3_p_auth()     { run_s3_smoke m-au "$1" "$RULED_SHELL" "S3_AUTH_ERR=unexpected-error"; [[ "$S3_RC" -eq 0 ]]; }
+_s3_p_apihost()  { run_s3_smoke m-ap "$1" "$RULED_SHELL" "S3_API_HOST=https://127.0.0.1:9"; [[ "$S3_RC" -eq 0 ]]; }
+_s3_p_jq()       { local m2="$_s3d/mut-7-jq-nohome.sh"; mut_file "$1" "$_s3_home_blk" "" "$m2" 1; run_s3_smoke m-jq "$m2" "$RULED_SHELL" "S3_API_HOST=https://api.doppler.com"; [[ "$S3_RC" -eq 0 ]]; }
+_s3_p_sentinel() { run_s3_smoke m-sn "$1" "$RULED_SHELL"; [[ "$S3_OUT" != *"SHELL_LAUNCH_SMOKE_OK"* ]]; }
+s3_del_mut 1-canary $'if [[ -e "${RUNNER_TEMP:?}/shell-launch-smoke-canary.fired" ]]; then\n  echo "::error title=shell-launch-smoke::the planted BASH_ENV canary ran under the hardened shell"\n  exit 1\nfi' '' _s3_p_canary
+s3_del_mut 1b-canary-comment $'if [[ -e "${RUNNER_TEMP:?}/shell-launch-smoke-canary.fired" ]]; then\n  echo "::error title=shell-launch-smoke::the planted BASH_ENV canary ran under the hardened shell"\n  exit 1\nfi' $'# if [[ -e "${RUNNER_TEMP:?}/shell-launch-smoke-canary.fired" ]]; then\n#   echo "::error title=shell-launch-smoke::the planted BASH_ENV canary ran under the hardened shell"\n#   exit 1\n# fi' _s3_p_canary
+s3_del_mut 2-xtrace $'if [[ "$-" == *x* ]]; then\n  echo "::error title=shell-launch-smoke::xtrace is on: the planted SHELLOPTS reached the hardened shell"\n  exit 1\nfi' '' _s3_p_xtrace
+s3_del_mut 3-smokefn $'if [[ "$(type -t smoke_fn || true)" == "function" ]]; then\n  echo "::error title=shell-launch-smoke::the exported function smoke_fn was imported by the hardened shell"\n  exit 1\nfi' '' _s3_p_smokefn
+s3_del_mut 4-home-move "$_s3_home_blk" '' _s3_p_home
+s3_del_mut 5-auth $'if [[ "$rc" -eq 0 || "$err" != *"you must provide a token"* ]]; then\n  echo "::error title=shell-launch-smoke::a token-less download under the moved HOME did not fail on auth (rc=${rc}): ${err}"\n  exit 1\nfi' '' _s3_p_auth
+s3_del_mut 6-apihost $'if [[ -n "$host" && "$host" != "https://api.doppler.com" ]]; then\n  echo "::error title=shell-launch-smoke::the CLI api-host under the moved HOME is ${host}, not the default"\n  exit 1\nfi' '' _s3_p_apihost
+s3_del_mut 7-jq "$_s3_jq_blk" '' _s3_p_jq
+s3_del_mut 8-sentinel "printf 'SHELL_LAUNCH_%s_OK\n' SMOKE" ':' _s3_p_sentinel
 
 # ROWS D1-D5 (Ref #12742, Ref #12440) — the Doppler CLI download survives one HTTP 618 and installs
 # only bytes that match the pin. The step body is extracted from the real action and EXECUTED with
@@ -2055,15 +3336,22 @@ for _ in $(seq 1 100); do [[ -s "$WORK/dl/port" ]] && break; sleep 0.1; done
 [[ -s "$WORK/dl/port" ]] || { printf 'LOCAL DOWNLOAD SERVER DID NOT START — rows D1-D5 would be void.\n' >&2; exit 2; }
 cat > "$WORK/dl/bin/curl" <<'STUB'
 #!/usr/bin/env bash
-# Record the argv as the step wrote it, then run the real curl against the local server.
+# Record the raw argv as the step wrote it, then translate --proto/--proto-redir =https -> =http
+# for the local HTTP fixture server and run the real curl.
 printf '%s\n' "$@" | tr '\n' ' ' >> "${DL_DIR:?}/argv"; echo >> "$DL_DIR/argv"
 out=()
+prev=""
 for a in "$@"; do
-  case "$a" in
-    "${DL_URL:?}") out+=("http://127.0.0.1:${DL_PORT:?}/doppler.tar.gz") ;;
-    *://*) echo "STUB-REFUSED url: $a" >&2; exit 64 ;;
-    *) out+=("$a") ;;
-  esac
+  if [[ ( "$prev" == "--proto" || "$prev" == "--proto-redir" ) && "$a" == "=https" ]]; then
+    out+=("=http")
+  else
+    case "$a" in
+      "${DL_URL:?}") out+=("http://127.0.0.1:${DL_PORT:?}/doppler.tar.gz") ;;
+      *://*) echo "STUB-REFUSED url: $a" >&2; exit 64 ;;
+      *) out+=("$a") ;;
+    esac
+  fi
+  prev="$a"
 done
 # shellcheck disable=SC2086  # DL_EXTRA is a flag and its value
 exec "${REAL_CURL:?}" "${out[@]}" ${DL_EXTRA:-}
@@ -2092,7 +3380,7 @@ run_install() {
 }
 # dl_failed: the step failed by itself (124/137 would be this suite's own timeout)
 dl_failed() { [[ "$DL_RC" -ne 0 && "$DL_RC" -ne 124 && "$DL_RC" -ne 137 ]]; }
-DL_ARGV_WANT="$(printf '%s\n' -sSL --fail --retry 5 --retry-all-errors --connect-timeout 10 --max-time 60 \
+DL_ARGV_WANT="$(printf '%s\n' -q --proto =https --proto-redir =https -sSL --fail --retry 5 --retry-all-errors --connect-timeout 10 --max-time 60 \
   --retry-max-time 180 -o "$WORK/dl/tmp/doppler-cli/doppler.tar.gz" "$DL_URL" | tr '\n' ' ')"
 
 run_install "618 200:good.tar.gz"
@@ -2446,12 +3734,15 @@ p_r2_4b() { # Legacy arm, not opted in: the stand-in is defined (pre-split), so 
   r2_standin || return 1  # defined, so a prd_terraform plant cannot win under --preserve-env
   said "r2_account_tokens=withheld" || { R2_WHY="no r2_account_tokens=withheld on the legacy arm"; return 1; }
 }
-r2_dc_payload() { dc_payload | "$REAL_JQ" -c '. + {CF_API_TOKEN_R2: "cf-fixture", CF_API_TOKEN_R2_SOLEUR: "cf-soleur-fixture"}'; }
-p_r2_5() { # Narrow arm, both names in the payload (fixture-only), opted in AND not: never delivered.
+# (#13623 review round 2) Plus a renamed (_OLD) and a TF_VAR_ copy with their own values: the narrow
+# arm's stem skip must drop them too (w10n reverts it to the two exact names).
+r2_dc_payload() { dc_payload | "$REAL_JQ" -c '. + {CF_API_TOKEN_R2: "cf-fixture", CF_API_TOKEN_R2_SOLEUR: "cf-soleur-fixture", CF_API_TOKEN_R2_OLD: "r2-dc-oldcopy-fixture", TF_VAR_cf_api_token_r2: "r2-dc-tfcopy-fixture"}'; }
+p_r2_5() { # Narrow arm, both names and two stem copies in the payload (fixture-only), opted in AND not: never delivered.
   local o
   for o in true false; do
     r2_run "$o" "$(r2_dc_payload)" "" "dp.st.LEGACY-FIXTURE" "soleur-deploy-channel" "dp.st.DEPLOY-FIXTURE"
     [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[opt-in=$o] rc=$LOADER_RC"; return 1; }
+    r2_no_fixture r2-dc-oldcopy-fixture r2-dc-tfcopy-fixture || { R2_WHY="[opt-in=$o] stem copy: $R2_WHY"; return 1; }
     r2_standin || { R2_WHY="[opt-in=$o] $R2_WHY"; return 1; }
     r2_no_fixture || { R2_WHY="[opt-in=$o] $R2_WHY"; return 1; }
     said "r2_account_tokens=withheld" || { R2_WHY="[opt-in=$o] no r2_account_tokens=withheld"; return 1; }
@@ -2481,17 +3772,23 @@ p_r2_10() { # D4: any other key holding an R2 value (upper-case alias; lower-cas
   local pl o
   # The non-opted half is unchanged: the aliases hold the BROAD values. (#13623-B) The opted half
   # is adapted: there the aliases hold the ISOLATED values, which only the opted-in run reads.
+  # (#13623, after R2-O4; CTO ruling Q6) The lower-case alias is no longer cf_api_token_r2: the R2
+  # names are excluded upper-cased, like the export skip, so that key is a broad COPY (never exported,
+  # named by r2_broad_copy_present; r2i.7 [lower-equal], r2i.8 lower). A lower-case key that is not
+  # an R2 name still has to be refused. (#13623 Q7) Each half also carries TF_VAR_cf_api_token_r2
+  # holding an aliased value: its upper-cased name CONTAINS the stem without starting with it, so it
+  # is an R2 copy (excluded, never named) and an exclusion by prefix or by exact name names it (w13).
   for o in false true; do
     if [[ "$o" == true ]]; then
-      pl="$(r2_payload ". + {CF_R2_ALIAS_FIXTURE: \"$ISO_SOL\", cf_api_token_r2: \"$ISO_R2\"}")"
+      pl="$(r2_payload ". + {CF_R2_ALIAS_FIXTURE: \"$ISO_SOL\", cf_r2_lower_alias_fixture: \"$ISO_R2\", TF_VAR_cf_api_token_r2: \"$ISO_R2\"}")"
       r2i_run "$(r2_iso_payload)" "$pl"
     else
-      pl="$(r2_payload '. + {CF_R2_ALIAS_FIXTURE: "cf-soleur-fixture", cf_api_token_r2: "cf-fixture"}')"
+      pl="$(r2_payload '. + {CF_R2_ALIAS_FIXTURE: "cf-soleur-fixture", cf_r2_lower_alias_fixture: "cf-fixture", TF_VAR_cf_api_token_r2: "cf-fixture"}')"
       r2_run "$o" "$pl"
     fi
     [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[opt-in=$o] rc 0"; return 1; }
     said "verdict=r2_account_tokens_aliased" || { R2_WHY="[opt-in=$o] no verdict"; return 1; }
-    said "aliased=CF_R2_ALIAS_FIXTURE,cf_api_token_r2 " || { R2_WHY="[opt-in=$o] did not name exactly both alias keys"; return 1; }
+    said "aliased=CF_R2_ALIAS_FIXTURE,cf_r2_lower_alias_fixture " || { R2_WHY="[opt-in=$o] did not name exactly both alias keys"; return 1; }
     r2_no_fixture "$ISO_SOL" "$ISO_R2" cf-soleur-fixture cf-fixture || { R2_WHY="[opt-in=$o] $R2_WHY"; return 1; }
   done
 }
@@ -2505,6 +3802,43 @@ p_r2_11() { # D5: lower-case R2 / App-runtime keys (distinct values) never reach
   [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[narrow] rc=$LOADER_RC"; return 1; }
   r2_no_fixture lc-r2-fixture lc-gar-fixture || { R2_WHY="[narrow] $R2_WHY"; return 1; }
   r2_standin || { R2_WHY="[narrow] $R2_WHY"; return 1; }
+}
+p_r2_13() { # (#13623 Q7) not opted in: a lower-case R2 copy's value joins the compared set, and a
+  # stemless key holding the value of a renamed copy is an alias. Both refused by NAME, the copy never.
+  # (review round 2) tfvar-copy: the stem sits mid-name in TF_VAR_CF_API_TOKEN_R2, so the compared set
+  # must match by `contains`, not `startswith` (mutant w15). (#13909) stem-nl: the copy carries a trailing
+  # "\n" the stemless key lacks; the compared set drops it (mutant nl2).
+  local spec filter world want fix
+  for spec in \
+    '. + {cf_api_token_r2: "r2-lccopy-fixture", R2_LC_ALIAS: "r2-lccopy-fixture"}|lower-copy|R2_LC_ALIAS|r2-lccopy-fixture' \
+    '. + {CF_API_TOKEN_R2_OLD: "r2-oldcopy-fixture", CF_R2: "r2-oldcopy-fixture"}|renamed-copy|CF_R2|r2-oldcopy-fixture' \
+    '. + {TF_VAR_cf_api_token_r2: "r2-tfcopy-fixture", R2_TF_ALIAS: "r2-tfcopy-fixture"}|tfvar-copy|R2_TF_ALIAS|r2-tfcopy-fixture' \
+    '. + {CF_API_TOKEN_R2_OLD: "x-fixture\n", R2NL_STEMLESS_FIXTURE: "x-fixture"}|stem-nl|R2NL_STEMLESS_FIXTURE|x-fixture'; do
+    IFS='|' read -r filter world want fix <<<"$spec"
+    r2_run false "$(r2_payload "$filter")"
+    [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[$world] rc 0"; return 1; }
+    said "verdict=r2_account_tokens_aliased" || { R2_WHY="[$world] no verdict"; return 1; }
+    said "aliased=$want " || { R2_WHY="[$world] did not name exactly aliased=$want"; return 1; }
+    r2_no_fixture "$fix" cf-soleur-fixture cf-fixture || { R2_WHY="[$world] $R2_WHY"; return 1; }
+  done
+}
+p_r2_14() { # (#13623 review rounds 2-3) the R2_NAMES / R2_NAME_STEM self-check. Drives a copy of the
+  # loader UNDER TEST (LOADER_SH, so mutants sd1, which deletes the check, and sd2, which checks only
+  # R2_NAMES[0], red this row) twice: R2_NAMES[0] made stemless, then R2_NAMES[1]; each edit must land
+  # exactly once. Each is refused as r2_name_stem_drift before any Doppler call and any $GITHUB_ENV write.
+  local src="${LOADER_SH:-$WORK/loader.sh}" cp="$WORK/loader.stemdrift.sh" spec idx names
+  assert_fixture_dir "$WORK"
+  for spec in "0|CF_R2_SOLEUR CF_API_TOKEN_R2" "1|CF_API_TOKEN_R2_SOLEUR CF_R2"; do
+    idx="${spec%%|*}"; names="${spec#*|}"
+    python3 -I -c 'import sys; s=open(sys.argv[1]).read(); o="readonly R2_NAMES=(CF_API_TOKEN_R2_SOLEUR CF_API_TOKEN_R2)"; assert s.count(o)==1, s.count(o); open(sys.argv[2],"w").write(s.replace(o,"readonly R2_NAMES=("+sys.argv[3]+")"))' "$src" "$cp" "$names" 2>/dev/null \
+      || { R2_WHY="[index $idx] the stemless R2_NAMES edit did not land exactly once in $src"; return 1; }
+    LOADER_SH="$cp" r2_run false "$(full_payload)"
+    [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[index $idx] rc 0 with a stemless R2_NAMES entry"; return 1; }
+    said "::error title=infra-privileged::verdict=r2_name_stem_drift r2_account_tokens=refused " || { R2_WHY="[index $idx] no ::error title=infra-privileged::verdict=r2_name_stem_drift r2_account_tokens=refused"; return 1; }
+    said "$R2_RUNBOOK_TITLE" || { R2_WHY="[index $idx] r2_name_stem_drift lacks the runbook section"; return 1; }
+    r2_no_secrets_call || { R2_WHY="[index $idx] a Doppler call ran before the refusal"; return 1; }
+    [[ ! -s "$LOADER_DIR/github_env" ]] || { R2_WHY="[index $idx] \$GITHUB_ENV was written before the refusal"; return 1; }
+  done
 }
 r2_row() { # <predicate> <label>
   R2_WHY=""
@@ -2521,11 +3855,13 @@ r2_row p_r2_2 "r2.2: opted in, both present -> delivered, masked, each value pri
 r2_row p_r2_3 "r2.3: opted in with one/other/neither present -> r2_account_tokens_absent naming exactly the missing names, nothing delivered"
 r2_row p_r2_4a "r2.4a: legacy arm + opt-in -> r2_account_tokens_legacy_arm, before any Doppler read"
 r2_row p_r2_4b "r2.4b: legacy arm, not opted in -> stand-in defined, a prd_terraform plant cannot win, notice withheld"
-r2_row p_r2_5 "r2.5: narrow arm, opted in and not -> never delivered, notice withheld"
+r2_row p_r2_5 "r2.5: narrow arm, opted in and not -> never delivered (nor a CF_API_TOKEN_R2_OLD / TF_VAR_cf_api_token_r2 copy), notice withheld"
 r2_row p_r2_9 "r2.9: r2-account-tokens True/TRUE/1/yes/truex/' true'/'true '/'' -> r2_account_tokens_input_invalid before any Doppler call or env write"
 r2_row p_gar_1 "gar.1: github-app-runtime-token ture/True/yes/'' -> github_app_runtime_token_input_invalid before any Doppler call or env write"
-r2_row p_r2_10 "r2.10: an upper-case alias and a lower-case cf_api_token_r2 holding the R2 values -> r2_account_tokens_aliased naming both keys, no value exported"
+r2_row p_r2_10 "r2.10: an upper-case alias and a lower-case non-R2 key holding the R2 values -> r2_account_tokens_aliased naming both keys and not the TF_VAR_cf_api_token_r2 copy, no value exported"
 r2_row p_r2_11 "r2.11: lower-case R2 and App-runtime keys never reach \$GITHUB_ENV, Tier-B and narrow arms"
+r2_row p_r2_13 "r2.13: not opted in, cf_api_token_r2 + R2_LC_ALIAS (one value) -> aliased=R2_LC_ALIAS; CF_API_TOKEN_R2_OLD + CF_R2 (one value) -> aliased=CF_R2; TF_VAR_cf_api_token_r2 + R2_TF_ALIAS -> aliased=R2_TF_ALIAS; CF_API_TOKEN_R2_OLD with a trailing newline + R2NL_STEMLESS_FIXTURE without -> aliased=R2NL_STEMLESS_FIXTURE; the copy is never named, no value exported"
+r2_row p_r2_14 "r2.14: R2_NAMES[0], then R2_NAMES[1], without R2_NAME_STEM -> each ::error r2_name_stem_drift (refused, runbook section) before any Doppler call or \$GITHUB_ENV write"
 
 # r2.0 (R3) -- the WRITTEN stand-in satisfies BOTH real constraints, each tested on its own with
 # Python re.fullmatch (bash =~ is ERE, which reads `\-_` as a range). (i) is READ from
@@ -2571,11 +3907,13 @@ fi
 
 # r2.6 -- not opted in, both absent from the broad project -> rc 0, names still the stand-in.
 # (#13623-B, plan Phase 2 step 7) a non-opted job reports `withheld` UNCONDITIONALLY now (it never
-# reads the isolated project, so it cannot say "absent"); the broad state is r2_broad_copies=.
+# reads the isolated project, so it cannot say "absent"). (#13623, after R2-O4) The notice carries no
+# r2_broad_copies= field any more, and with no broad copy there is no r2_broad_copy_present warning.
 r2_run false "$(r2_payload 'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2)')"
 R2_WHY=""
-{ [[ "$LOADER_RC" -eq 0 ]] && said "r2_account_tokens=withheld r2_broad_copies=absent" && r2_standin; } \
-  && pass "r2.6: not opted in, both absent -> rc 0, notice withheld r2_broad_copies=absent, names are the stand-in" \
+{ [[ "$LOADER_RC" -eq 0 ]] && said "r2_account_tokens=withheld doppler_token_tf=" && ! said "r2_broad_copies=" \
+    && ! said "verdict=r2_broad_copy_present" && r2_standin; } \
+  && pass "r2.6: not opted in, both absent -> rc 0, notice withheld with no r2_broad_copies= field, no broad-copy warning, names are the stand-in" \
   || fail "r2.6: rc=$LOADER_RC $R2_WHY"
 # r2.6b -- not opted in, exactly one present -> withheld (a live token was withheld), and the
 # present value appears nowhere.
@@ -2595,13 +3933,24 @@ for o in false true; do
     || fail "r2.6c: opt-in=$o reports [$(r2_exported)], the payload without the R2 names [$r2_base]"
 done
 # r2.6d -- the stand-in never feeds the anti-vacuity floor: a payload of ONLY the two R2 names, and
-# an empty one, still fail privileged_empty.
-for pl in '{"CF_API_TOKEN_R2_SOLEUR":"cf-soleur-fixture","CF_API_TOKEN_R2":"cf-fixture"}' '{}'; do
-  r2_run false "$pl"
-  [[ "$LOADER_RC" -ne 0 ]] && said "verdict=privileged_empty" \
-    && pass "r2.6d: payload $pl -> privileged_empty (the R2 names and the stand-in never count toward n)" \
-    || fail "r2.6d: payload $pl rc=$LOADER_RC -- the floor counted the R2 names or the stand-in"
-done
+# an empty one, still fail privileged_empty. (#13623, after R2-O4) The first payload also pins the
+# r2_broad_copy_present warning's PLACEMENT: it is printed before the privileged_empty refusal exits.
+# (#13623 Q7) A predicate, so the w8 block move (the warning moved after the floor) can name it.
+p_r2_6d() {
+  local pl
+  for pl in '{"CF_API_TOKEN_R2_SOLEUR":"cf-soleur-fixture","CF_API_TOKEN_R2":"cf-fixture"}' '{}'; do
+    r2_run false "$pl"
+    [[ "$LOADER_RC" -ne 0 ]] && said "verdict=privileged_empty" \
+      || { R2_WHY="payload $pl rc=$LOADER_RC: the floor counted the R2 names or the stand-in"; return 1; }
+    if [[ "$pl" == '{}' ]]; then
+      ! said "verdict=r2_broad_copy_present" || { R2_WHY="payload {} warned"; return 1; }
+    else
+      said "verdict=r2_broad_copy_present names=CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR " \
+        || { R2_WHY="payload of only R2 copies: no warning naming CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR before privileged_empty"; return 1; }
+    fi
+  done
+}
+r2_row p_r2_6d "r2.6d: a payload of only the two R2 names, and {}, -> privileged_empty (the R2 names and the stand-in never count toward n); the broad-copy warning is printed before it exactly when R2 names are present"
 
 # r2.7 -- the input default is the STRING "false" (an unquoted false parses as a YAML bool, which
 # the S3 check would then see as "false" only by Actions' coercion).
@@ -2619,7 +3968,8 @@ r2i_run "$(r2_iso 'del(.CF_API_TOKEN_R2)')"
 said "project=soleur-r2-account-tokens " && pass "r2.8: r2_account_tokens_absent names the Doppler project it read" \
   || fail "r2.8: r2_account_tokens_absent does not name project=soleur-r2-account-tokens"
 r2_run false "$(r2_payload '. + {CF_R2_ALIAS_FIXTURE: "cf-fixture"}')"
-{ said "r2_account_tokens=refused" && said "$R2_RUNBOOK_TITLE"; } \
+r2_aliased_line="$(grep -F "verdict=r2_account_tokens_aliased " "$LOADER_DIR/stdout" || true)"
+{ grep -qF "r2_account_tokens=refused" <<<"$r2_aliased_line" && grep -qF "$R2_RUNBOOK_TITLE" <<<"$r2_aliased_line"; } \
   && pass "r2.8: r2_account_tokens_aliased carries r2_account_tokens=refused and the runbook section" \
   || fail "r2.8: r2_account_tokens_aliased message lacks the refused field or the runbook section"
 r2_run true "{}" "" "dp.st.LEGACY-FIXTURE"
@@ -2689,8 +4039,8 @@ r2_arm_range() { # <arm> -> "start end" line numbers of that arm in action.yml
     r2iso)    awk '/# ---- #13623-B: the isolated R2 read \(BEGIN\)/ {s=NR} /# ---- #13623-B: the isolated R2 read \(END\)/ {print s, NR; exit}' "$ACTION_YML" ;;
   esac
 }
-r2_mutant() { # <id> <arm> <perl-line-subst> <predicate>
-  local id="$1" range s e mut="$WORK/action.r2mut.yml" msh="$WORK/loader.r2mut.sh" changed k="${MUT_KIND:-r2}"
+r2_mutant() { # <id> <arm> <perl-line-subst> <predicate>; MUT_LINES=<n> for an edit that must change n lines
+  local id="$1" range s e mut="$WORK/action.r2mut.yml" msh="$WORK/loader.r2mut.sh" changed k="${MUT_KIND:-r2}" want="${MUT_LINES:-1}"
   # (#13627 review) an undefined predicate returns 127, which this helper would score "caught".
   declare -F "$4" >/dev/null || { fail "HARNESS-BLIND: $k mutant $id: predicate $4 is not a defined function"; return 0; }
   range="$(r2_arm_range "$2")"; s="${range% *}"; e="${range#* }"
@@ -2698,7 +4048,7 @@ r2_mutant() { # <id> <arm> <perl-line-subst> <predicate>
   assert_fixture_dir "$WORK"
   S="$s" E="$e" perl -pe "if (\$. >= \$ENV{S} && \$. <= \$ENV{E}) { $3 }" "$ACTION_YML" > "$mut"
   changed="$(diff "$ACTION_YML" "$mut" | grep -c '^<' || true)"
-  if [[ "$changed" -ne 1 ]]; then fail "$k mutant $id: changed $changed lines in arm $2, want exactly 1"; return 0; fi
+  if [[ "$changed" -ne "$want" ]]; then fail "$k mutant $id: changed $changed lines in arm $2, want exactly $want"; return 0; fi
   if ! extract_loader "$mut" "$msh" 2>/dev/null; then fail "$k mutant $id: extraction failed"; return 0; fi
   R2_WHY=""
   if LOADER_SH="$msh" "$4"; then
@@ -2709,7 +4059,7 @@ r2_mutant() { # <id> <arm> <perl-line-subst> <predicate>
 }
 # (#13626) The same one-line-in-a-named-range mutant, labelled for the DOPPLER_TOKEN_TF rows.
 dtf_mutant() { MUT_KIND=dtf r2_mutant "$@"; }
-r2_mutant "(a) tier-B loop R2 skip removed"   tierb    's/^(\s*)\[\[ " \$\{R2_NAMES\[\*\]\} " == \*" \$\{k\^\^\} "\* \]\] && continue$/$1:/' p_r2_1
+r2_mutant "(a) tier-B loop R2 skip removed"   tierb    's/^(\s*)\[\[ "\$\{k\^\^\}" == \*"\$R2_NAME_STEM"\* \]\] && continue$/$1:/' p_r2_1
 # HX.r2-dispatch: the guard above, driven in a subshell so its fail() cannot touch the real ledger.
 _hx_r2="$(r2_mutant "(hx)" tierb 's/^$/x/' p_r2_no_such_predicate)"
 [[ "$_hx_r2" == *"HARNESS-BLIND: r2 mutant (hx): predicate p_r2_no_such_predicate"* ]] \
@@ -2718,15 +4068,15 @@ _hx_r2="$(r2_mutant "(hx)" tierb 's/^$/x/' p_r2_no_such_predicate)"
 r2_mutant "(b) opt-in comparison inverted"    tierb    's/"\$\{R2_ACCOUNT_TOKENS_OPT_IN\}" == "true"/"\${R2_ACCOUNT_TOKENS_OPT_IN}" != "true"/' p_r2_1
 r2_mutant "(c) pre-split stand-in deleted"    presplit 's/^(\s*)for r2n in "\$\{R2_NAMES\[@\]\}"; do export_pair "\$r2n" "\$R2_STANDIN"; done$/$1:/' p_r2_4b
 r2_mutant "(d) F3 check reads one token"      tierb    's/^(\s*)for r2n in "\$\{R2_NAMES\[@\]\}"; do$/$1for r2n in "\${R2_NAMES[0]}"; do/' p_r2_3
-r2_mutant "(e) narrow loop R2 skip removed"   narrow   's/^(\s*)\[\[ " \$\{R2_NAMES\[\*\]\} " == \*" \$\{k\^\^\} "\* \]\] && continue$/$1:/' p_r2_5
+r2_mutant "(e) narrow loop R2 skip removed"   narrow   's/^(\s*)\[\[ "\$\{k\^\^\}" == \*"\$R2_NAME_STEM"\* \]\] && continue$/$1:/' p_r2_5
 r2_mutant "(f) legacy opt-in check deleted"   legacy   's/^(\s*)if \[\[ "\$\{R2_ACCOUNT_TOKENS_OPT_IN\}" == "true" \]\]; then r2_refuse_legacy; fi$/$1:/' p_r2_4a
 # (f) and (g) each delete a call site that is ONE line in action.yml; keep them one line.
 r2_mutant "(g) S3 input check deleted"        inputs   's/^(\s*)case "\$\{R2_ACCOUNT_TOKENS_OPT_IN:-\}" in true\|false\) ;; \*\) r2_refuse_input ;; esac$/$1:/' p_r2_9
 r2_mutant "(h) delivery export loop deleted" tierb    's/^(\s*)for r2n in "\$\{R2_NAMES\[@\]\}"; do export_pair "\$r2n" "\$\(r2_read "\$r2n"\)"; done$/$1:/' p_r2_2
 r2_mutant "(i) D1 GAR input check deleted"  inputs   's/^(\s*)case "\$\{GITHUB_APP_RUNTIME_OPT_IN:-\}" in true\|false\) ;; \*\) gar_refuse_input ;; esac$/$1:/' p_gar_1
 r2_mutant "(j) D4 alias refusal disarmed"   tierb    's/^(\s*)if \[\[ -n "\$r2_aliased" \]\]; then$/$1if false; then/' p_r2_10
-r2_mutant "(k) tier-B R2 skip case-sensitive" tierb  's/\$\{k\^\^\} "\*/\$k "*/' p_r2_11
-r2_mutant "(l) narrow R2 skip case-sensitive" narrow 's/\$\{k\^\^\} "\*/\$k "*/' p_r2_11
+r2_mutant "(k) tier-B R2 skip case-sensitive" tierb  's/"\$\{k\^\^\}" == \*"\$R2_NAME_STEM"/"\$k" == *"\$R2_NAME_STEM"/' p_r2_11
+r2_mutant "(l) narrow R2 skip case-sensitive" narrow 's/"\$\{k\^\^\}" == \*"\$R2_NAME_STEM"/"\$k" == *"\$R2_NAME_STEM"/' p_r2_11
 r2_mutant "(m) tier-B GAR skip case-sensitive" tierb 's/"\$\{k\^\^\}" == "\$GAR_NAME"/"\$k" == "\$GAR_NAME"/' p_r2_11
 
 # ======================================================================
@@ -2756,7 +4106,8 @@ p_r2i_1() { # opted in, both names in the isolated project: delivered from it, a
   r2i_only_in_mask "$ISO_SOL" "$ISO_R2" || return 1
   [[ "$(r2i_iso_calls)" == 1 ]] || { R2_WHY="the isolated project was read $(r2i_iso_calls) times with the exact argv (want 1)"; return 1; }
   [[ ! -s "$LOADER_DIR/calls.inherit" ]] || { R2_WHY="$(head -1 "$LOADER_DIR/calls.inherit") (DP_R2 must be unset after the input checks)"; return 1; }
-  said "r2_account_tokens=delivered r2_broad_copies=present" || { R2_WHY="no r2_account_tokens=delivered r2_broad_copies=present"; return 1; }
+  said "r2_account_tokens=delivered doppler_token_tf=" || { R2_WHY="no r2_account_tokens=delivered doppler_token_tf="; return 1; }
+  ! said "r2_broad_copies=" || { R2_WHY="the notice still carries r2_broad_copies="; return 1; }
 }
 p_r2i_2() { # opted in, DP_R2 empty: token_missing, no isolated read, nothing but stand-ins.
   r2i_run "$(r2_iso_payload)" "" ""
@@ -2826,33 +4177,101 @@ p_r2i_6() { # a non-empty DP_R2 the arm cannot use: token_unrequested, before an
     [[ ! -s "$LOADER_DIR/github_env" ]] || { R2_WHY="[$spec] \$GITHUB_ENV was written before the refusal"; return 1; }
   done
 }
-p_r2i_7() { # opted in: a broad key equal to an ISOLATED value is an alias; a differing broad R2 copy only warns.
+# 0 when the opted-in run delivered the ISOLATED values for both names.
+r2i_iso_delivered() {
+  [[ "$(env_last CF_API_TOKEN_R2)" == "$ISO_R2" && "$(env_last TF_VAR_cf_api_token_r2_soleur)" == "$ISO_SOL" ]]
+}
+R2_BROAD_WARN="::warning title=infra-privileged::verdict=r2_broad_copy_present names="
+p_r2i_7() { # opted in: a broad key equal to an ISOLATED value is an alias; a broad R2 copy (by name, any case) only warns.
   r2i_run "$(r2_iso_payload)" "$(r2_payload ". + {R2ISO_ALIAS_FIXTURE: \"$ISO_R2\"}")"
   [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[alias] rc 0"; return 1; }
   said "verdict=r2_account_tokens_aliased" || { R2_WHY="[alias] no verdict"; return 1; }
   said "aliased=R2ISO_ALIAS_FIXTURE " || { R2_WHY="[alias] did not name exactly aliased=R2ISO_ALIAS_FIXTURE"; return 1; }
+  ! said "verdict=r2_broad_copy_present" || { R2_WHY="[alias] warned on a run refused before the warning"; return 1; }
   r2i_presplit_only || { R2_WHY="[alias] $R2_WHY"; return 1; }
-  # The broad CF_API_TOKEN_R2_SOLEUR copy EQUALS the isolated one, CF_API_TOKEN_R2 differs.
+  # [one-equal] The broad CF_API_TOKEN_R2_SOLEUR copy EQUALS the isolated one, CF_API_TOKEN_R2 differs: the
+  # by-name exclusion holds (rc 0), the isolated values are delivered, ONE r2_broad_copy_present line names
+  # both, and the retired r2_broad_copy_differs never prints (the only world where it could).
   r2i_run "$(r2_iso_payload)" "$(r2_payload ". + {CF_API_TOKEN_R2_SOLEUR: \"$ISO_SOL\"}")"
-  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[differs] rc=$LOADER_RC"; return 1; }
-  grep -qF -- "::warning title=infra-privileged::verdict=r2_broad_copy_differs names=CF_API_TOKEN_R2 " "$LOADER_DIR/stdout" \
-    || { R2_WHY="[differs] no r2_broad_copy_differs warning naming exactly CF_API_TOKEN_R2"; return 1; }
-  [[ "$(env_last CF_API_TOKEN_R2)" == "$ISO_R2" && "$(env_last TF_VAR_cf_api_token_r2_soleur)" == "$ISO_SOL" ]] \
-    || { R2_WHY="[differs] the isolated values were not delivered"; return 1; }
-  # Control: both broad copies equal to the isolated ones -> no warning (the row above is not unconditional).
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[one-equal] rc=$LOADER_RC"; return 1; }
+  [[ "$(grep -cF -- "${R2_BROAD_WARN}CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR " "$LOADER_DIR/stdout" || true)" == 1 ]] \
+    || { R2_WHY="[one-equal] want exactly one r2_broad_copy_present warning naming CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR"; return 1; }
+  ! said "verdict=r2_broad_copy_differs" || { R2_WHY="[one-equal] the retired r2_broad_copy_differs warning printed"; return 1; }
+  r2i_iso_delivered || { R2_WHY="[one-equal] the isolated values were not delivered"; return 1; }
+  # [equal] Control: both broad copies equal the isolated ones -> still rc 0 and still warned.
   r2i_run "$(r2_iso_payload)" "$(r2_payload ". + {CF_API_TOKEN_R2_SOLEUR: \"$ISO_SOL\", CF_API_TOKEN_R2: \"$ISO_R2\"}")"
   [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[equal] rc=$LOADER_RC"; return 1; }
-  ! said "r2_broad_copy_differs" || { R2_WHY="[equal] warned although both broad copies equal the isolated ones"; return 1; }
+  [[ "$(grep -cF -- "${R2_BROAD_WARN}CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR " "$LOADER_DIR/stdout" || true)" == 1 ]] \
+    || { R2_WHY="[equal] want exactly one r2_broad_copy_present warning naming CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR"; return 1; }
+  r2i_iso_delivered || { R2_WHY="[equal] the isolated values were not delivered"; return 1; }
+  # [clean] The post-R2-O4 production state: no broad R2 copy -> delivered, no warning.
+  r2i_run "$(r2_iso_payload)" "$(r2_payload 'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2)')"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[clean] rc=$LOADER_RC"; return 1; }
+  ! said "verdict=r2_broad_copy_present" || { R2_WHY="[clean] warned with no broad R2 copy present"; return 1; }
+  r2i_iso_delivered || { R2_WHY="[clean] the isolated values were not delivered"; return 1; }
+  # [lower-equal] A lower-case cf_api_token_r2 equal to the isolated value: excluded by name with the same
+  # upper-cased match as the export skip (it is never exported), so it warns and is never refused as an alias.
+  r2i_run "$(r2_iso_payload)" "$(r2_payload "del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {cf_api_token_r2: \"$ISO_R2\"}")"
+  ! said "verdict=r2_account_tokens_aliased" || { R2_WHY="[lower-equal] refused a lower-case broad copy as an alias"; return 1; }
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[lower-equal] rc=$LOADER_RC"; return 1; }
+  [[ "$(grep -cF -- "${R2_BROAD_WARN}cf_api_token_r2 " "$LOADER_DIR/stdout" || true)" == 1 ]] \
+    || { R2_WHY="[lower-equal] want exactly one r2_broad_copy_present warning naming exactly cf_api_token_r2"; return 1; }
+  ! grep -q '^cf_api_token_r2<<' "$LOADER_DIR/github_env" || { R2_WHY="[lower-equal] cf_api_token_r2 was exported"; return 1; }
+  r2i_iso_delivered || { R2_WHY="[lower-equal] the isolated values were not delivered"; return 1; }
+  # [renamed-equal] (#13623 Q7) CF_API_TOKEN_R2_OLD equal to the isolated value: its upper-cased name contains
+  # the stem, so it is an R2 copy -- never refused as an alias, never exported, named by one warning.
+  r2i_run "$(r2_iso_payload)" "$(r2_payload "del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {CF_API_TOKEN_R2_OLD: \"$ISO_R2\"}")"
+  ! said "verdict=r2_account_tokens_aliased" || { R2_WHY="[renamed-equal] refused a renamed broad copy as an alias"; return 1; }
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[renamed-equal] rc=$LOADER_RC"; return 1; }
+  [[ "$(grep -cF -- "${R2_BROAD_WARN}CF_API_TOKEN_R2_OLD " "$LOADER_DIR/stdout" || true)" == 1 ]] \
+    || { R2_WHY="[renamed-equal] want exactly one r2_broad_copy_present warning naming exactly CF_API_TOKEN_R2_OLD"; return 1; }
+  ! grep -q '^CF_API_TOKEN_R2_OLD<<' "$LOADER_DIR/github_env" || { R2_WHY="[renamed-equal] CF_API_TOKEN_R2_OLD was exported"; return 1; }
+  r2i_iso_delivered || { R2_WHY="[renamed-equal] the isolated values were not delivered"; return 1; }
 }
-p_r2i_8() { # not opted in: always withheld, never reads the isolated project, and reports the broad copies.
-  local spec filter want
-  for spec in '.|present' 'del(.CF_API_TOKEN_R2)|partial' 'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2)|absent'; do
-    filter="${spec%%|*}"; want="${spec#*|}"
+p_r2i_8() { # not opted in: always withheld, never reads the isolated project; a non-empty broad R2 copy (any case) is named by a warning.
+  # <jq filter on full_payload>|<world>|<exact names= list in sorted key order, empty = no warning>|<value
+  # that must be nowhere in $GITHUB_ENV>|<KEY=value,... that MUST be exported, plain and TF_VAR_>. (#13623
+  # Q7) A copy is any key whose upper-cased name contains CF_API_TOKEN_R2: lower, renamed (_OLD) and tfvar
+  # (TF_VAR_) are copies, never exported; absent carries three keys WITHOUT the stem (the recorded residual:
+  # exported, and with want empty, no warning), which pin both ends of the stem: CF_API_TOKEN_RW_NEARMISS
+  # holds the stem minus its last character (mutant w14 truncates the stem to that), XF_API_TOKEN_R2_NEARMISS
+  # the stem minus its first (mutant w14l). empty holds an empty-valued copy
+  # (not named) and an unrelated empty-valued key (mutant w16: an empty value in the compared set would
+  # alias it); mixed names exactly the non-empty copies. (#13909) dot is a stem key whose name holds a
+  # character outside [A-Za-z0-9_]: the warning names it sanitised to `?` (mutant w17). nl-only holds a copy
+  # of only "\n": named by the warning (raw non-empty), but normalised to "" BEFORE the empty filter, so the
+  # unrelated empty key is not its alias (mutant ord1 filters first).
+  local spec filter world want fix must kv ek ev
+  for spec in \
+    '.|present|CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR|' \
+    'del(.CF_API_TOKEN_R2)|partial|CF_API_TOKEN_R2_SOLEUR|' \
+    'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {CF_R2_NEARMISS: "r2-nearmiss-fixture", CF_API_TOKEN_RW_NEARMISS: "r2-rw-nearmiss-fixture", XF_API_TOKEN_R2_NEARMISS: "r2-left-nearmiss-fixture"}|absent|||CF_R2_NEARMISS=r2-nearmiss-fixture,CF_API_TOKEN_RW_NEARMISS=r2-rw-nearmiss-fixture,XF_API_TOKEN_R2_NEARMISS=r2-left-nearmiss-fixture' \
+    'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {cf_api_token_r2: "r2-lower-fixture"}|lower|cf_api_token_r2|r2-lower-fixture' \
+    'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {CF_API_TOKEN_R2_OLD: "r2-renamed-fixture"}|renamed|CF_API_TOKEN_R2_OLD|r2-renamed-fixture' \
+    'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {TF_VAR_cf_api_token_r2: "r2-tfvar-fixture"}|tfvar|TF_VAR_cf_api_token_r2|r2-tfvar-fixture' \
+    '. + {CF_API_TOKEN_R2: "", cf_api_token_r2: "r2-lower-fixture"}|mixed|CF_API_TOKEN_R2_SOLEUR,cf_api_token_r2|r2-lower-fixture' \
+    'del(.CF_API_TOKEN_R2_SOLEUR) + {CF_API_TOKEN_R2: "", UNRELATED_EMPTY_FIXTURE: ""}|empty||' \
+    'del(.CF_API_TOKEN_R2_SOLEUR) + {CF_API_TOKEN_R2: "\n", UNRELATED_EMPTY_FIXTURE: ""}|nl-only|CF_API_TOKEN_R2|' \
+    'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {"CF_API_TOKEN_R2.X": "r2-dot-fixture"}|dot|CF_API_TOKEN_R2?X|r2-dot-fixture'; do
+    IFS='|' read -r filter world want fix must <<<"$spec"
     r2_run false "$(r2_payload "$filter")"
-    [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[$want] rc=$LOADER_RC"; return 1; }
-    said "r2_account_tokens=withheld r2_broad_copies=${want} " || { R2_WHY="[$want] no r2_account_tokens=withheld r2_broad_copies=${want}"; return 1; }
-    [[ "$(r2i_iso_calls)" == 0 ]] || { R2_WHY="[$want] a non-opted job read the isolated project"; return 1; }
-    r2_standin || { R2_WHY="[$want] $R2_WHY"; return 1; }
+    [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[$world] rc=$LOADER_RC"; return 1; }
+    said "r2_account_tokens=withheld doppler_token_tf=" || { R2_WHY="[$world] no r2_account_tokens=withheld doppler_token_tf="; return 1; }
+    ! said "r2_broad_copies=" || { R2_WHY="[$world] the notice still carries r2_broad_copies="; return 1; }
+    if [[ -n "$want" ]]; then
+      [[ "$(grep -cF -- "${R2_BROAD_WARN}${want} " "$LOADER_DIR/stdout" || true)" == 1 ]] \
+        || { R2_WHY="[$world] want exactly one r2_broad_copy_present warning naming exactly ${want}"; return 1; }
+    else
+      ! said "verdict=r2_broad_copy_present" || { R2_WHY="[$world] warned with no non-empty broad R2 copy"; return 1; }
+    fi
+    [[ "$(r2i_iso_calls)" == 0 ]] || { R2_WHY="[$world] a non-opted job read the isolated project"; return 1; }
+    r2_standin || { R2_WHY="[$world] $R2_WHY"; return 1; }
+    if [[ -n "$fix" ]]; then r2_no_fixture "$fix" || { R2_WHY="[$world] $R2_WHY"; return 1; }; fi
+    for kv in ${must//,/ }; do
+      ek="${kv%%=*}"; ev="${kv#*=}"
+      [[ "$(env_last "$ek" || true)" == "$ev" && "$(env_last "TF_VAR_${ek,,}" || true)" == "$ev" ]] \
+        || { R2_WHY="[$world] $ek (no stem) was not exported as itself and TF_VAR_${ek,,}"; return 1; }
+    done
   done
 }
 p_r2i_9() { # Guard 2 Must-PASS: the metadata the CLI injects is filtered, never an unexpected key, never exported.
@@ -2957,15 +4376,48 @@ p_r2i_16() { # Q1: opted in + R2 token on the LEGACY arm -> legacy_arm (its reme
   said "DOPPLER_TOKEN_INFRA_PRIVILEGED is empty in this job" || { R2_WHY="the legacy_arm remedy is missing"; return 1; }
   r2_no_secrets_call || { R2_WHY="a Doppler call ran before the refusal"; return 1; }
 }
+p_r2i_18() { # (#13623 Q7, test-design F3) the warning prints before the DOPPLER_TOKEN_TF refusals.
+  r2i_run "$(r2_iso_payload)" "$(r2_payload 'del(.DOPPLER_TOKEN_TF) + {DTF_EMPTY_FIXTURE: ""}')" "$R2_TOK_FIX" true
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="rc 0, want doppler_token_tf_absent"; return 1; }
+  said "verdict=doppler_token_tf_absent" || { R2_WHY="no doppler_token_tf_absent verdict"; return 1; }
+  [[ "$(grep -cF -- "${R2_BROAD_WARN}CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR " "$LOADER_DIR/stdout" || true)" == 1 ]] \
+    || { R2_WHY="want exactly one r2_broad_copy_present warning naming CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR"; return 1; }
+  # [dtf-aliased] (#13909) the run stops at doppler_token_tf_aliased: the warning still prints, once.
+  r2i_run "$(r2_iso_payload)" "$(r2_payload '. + {DTF_ALIAS_FIXTURE: .DOPPLER_TOKEN_TF}')" "$R2_TOK_FIX" true
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[dtf-aliased] rc 0, want doppler_token_tf_aliased"; return 1; }
+  said "verdict=doppler_token_tf_aliased" || { R2_WHY="[dtf-aliased] no doppler_token_tf_aliased verdict"; return 1; }
+  [[ "$(grep -cF -- "${R2_BROAD_WARN}CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR " "$LOADER_DIR/stdout" || true)" == 1 ]] \
+    || { R2_WHY="[dtf-aliased] want exactly one r2_broad_copy_present warning naming CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR"; return 1; }
+}
+p_r2i_19() { # (#13909) a trailing newline on either side: the export's `$(...)` strips it, so the alias
+  # check compares without it. [alias-nl] a stemless broad key holds the isolated value plus "\n\n" (mutant
+  # nl1: the candidate kept raw; nl5: only one newline stripped); [iso-nl] the isolated value carries a "\n"
+  # and the stemless key does not (mutant nl2: the compared set kept raw). Each is refused by NAME, nothing
+  # but pre-split lines written.
+  local w iso broad
+  for w in alias-nl iso-nl; do
+    if [[ "$w" == alias-nl ]]; then
+      iso="$(r2_iso_payload)"; broad="$(r2_payload ". + {R2ISO_NL_ALIAS_FIXTURE: \"$ISO_R2\\n\\n\"}")"
+    else
+      iso="$(r2_iso '.CF_API_TOKEN_R2 += "\n"')"; broad="$(r2_payload ". + {R2ISO_NL_ALIAS_FIXTURE: \"$ISO_R2\"}")"
+    fi
+    r2i_run "$iso" "$broad"
+    [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[$w] rc 0"; return 1; }
+    said "verdict=r2_account_tokens_aliased" || { R2_WHY="[$w] no verdict"; return 1; }
+    said "aliased=R2ISO_NL_ALIAS_FIXTURE " || { R2_WHY="[$w] did not name exactly aliased=R2ISO_NL_ALIAS_FIXTURE"; return 1; }
+    r2i_presplit_only || { R2_WHY="[$w] $R2_WHY"; return 1; }
+  done
+}
 p_r2i_17() { # AN-F8: R2 opt-in + R2 token + doppler-token-tf true: everything delivered, one notice says so.
   r2i_run "$(r2_iso_payload)" "$(full_payload | "$REAL_JQ" -c --arg t "$DTF_FIX" '.DOPPLER_TOKEN_TF = $t')" "$R2_TOK_FIX" true
   [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
   local line f n
   line="$(grep -F '::notice title=infra-privileged::source=tier_b ' "$LOADER_DIR/stdout" || true)"
   [[ -n "$line" && "$line" != *$'\n'* ]] || { R2_WHY="want exactly one source=tier_b notice"; return 1; }
-  for f in r2_account_tokens=delivered r2_broad_copies=present doppler_token_tf=delivered; do
+  for f in r2_account_tokens=delivered doppler_token_tf=delivered; do
     [[ " $line " == *" $f "* ]] || { R2_WHY="the final notice lacks $f"; return 1; }
   done
+  [[ "$line" != *"r2_broad_copies="* ]] || { R2_WHY="the final notice still carries r2_broad_copies="; return 1; }
   for n in CF_API_TOKEN_R2_SOLEUR TF_VAR_cf_api_token_r2_soleur; do
     [[ "$(env_last "$n")" == "$ISO_SOL" ]] || { R2_WHY="$n is not the isolated value"; return 1; }
   done
@@ -3068,8 +4520,8 @@ r2_row p_r2i_3  "r2i.3: isolated read fails (rc 1; wrong token) -> r2_account_to
 r2_row p_r2i_4  "r2i.4: one/other/neither name in the isolated project -> r2_account_tokens_absent project=soleur-r2-account-tokens missing=<exact>, nothing delivered"
 r2_row p_r2i_5  "r2i.5: extra key(s) in the isolated project -> r2_account_tokens_unexpected_keys keys=<exact names>, no value printed, nothing but stand-ins written"
 r2_row p_r2i_6  "r2i.6: a non-empty DP_R2 without a usable opt-in (Tier-B false, legacy false, narrow either way) -> r2_account_tokens_token_unrequested before any Doppler call or env write"
-r2_row p_r2i_7  "r2i.7: a broad key equal to an isolated value -> r2_account_tokens_aliased; a differing broad R2 copy -> r2_broad_copy_differs warning, isolated values delivered"
-r2_row p_r2i_8  "r2i.8: not opted in -> r2_account_tokens=withheld with r2_broad_copies=present|partial|absent, isolated project never read"
+r2_row p_r2i_7  "r2i.7: a broad key equal to an isolated value -> r2_account_tokens_aliased, no warning; a broad R2 copy (one-equal, equal, lower-case equal, CF_API_TOKEN_R2_OLD equal) -> rc 0, isolated values delivered, exactly one r2_broad_copy_present warning, the copy never exported, never r2_broad_copy_differs; no broad copy -> no warning"
+r2_row p_r2i_8  "r2i.8: not opted in -> r2_account_tokens=withheld, no r2_broad_copies= field, r2_broad_copy_present names exactly the non-empty keys whose upper-cased name contains CF_API_TOKEN_R2, sorted (present, partial, lower, renamed, tfvar, mixed; dot names CF_API_TOKEN_R2.X as CF_API_TOKEN_R2?X), never exported, and nothing else (absent: three stemless keys, CF_API_TOKEN_RW_NEARMISS and XF_API_TOKEN_R2_NEARMISS among them, exported plain and TF_VAR_, no warning; empty, with an unrelated empty key not aliased; nl-only, a copy of only a newline named, an unrelated empty key not aliased), isolated project never read"
 r2_row p_r2i_9  "r2i.9: DOPPLER_PROJECT/CONFIG/ENVIRONMENT in the isolated payload are filtered, never unexpected, never exported"
 r2_row p_r2i_10 "r2i.10: reverse key order + META + a multi-line isolated value -> masked per line, delivered whole"
 r2_row p_r2i_11 "r2i.11: a top-level JSON string isolated payload -> r2_account_tokens_read_failed shape=invalid, no fixture byte anywhere"
@@ -3078,7 +4530,9 @@ r2_row p_r2i_13 "r2i.13: DP_R2 is out of the environment before the first child:
 r2_row p_r2i_14 "r2i.14: a 2-document isolated payload (string then object, object then string) -> shape=invalid, the string never printed, nothing exported"
 r2_row p_r2i_15 "r2i.15: read_failed names an inferred cause= (auth incl. HTTP 401; network incl. an IPv6 4401 group, a :40130 port, HTTP 500/504, rate limit; empty) with that cause's remedy, the stderr never printed"
 r2_row p_r2i_16 "r2i.16: opted in + R2 token on the legacy arm -> r2_account_tokens_legacy_arm with its remedy, not token_unrequested"
-r2_row p_r2i_17 "r2i.17: r2-account-tokens + R2 token + doppler-token-tf -> one notice with r2_account_tokens=delivered r2_broad_copies=present doppler_token_tf=delivered, all three real values exported and masked"
+r2_row p_r2i_17 "r2i.17: r2-account-tokens + R2 token + doppler-token-tf -> one notice with r2_account_tokens=delivered doppler_token_tf=delivered and no r2_broad_copies=, all three real values exported and masked"
+r2_row p_r2i_18 "r2i.18: r2 + doppler-token-tf opted in, broad payload without DOPPLER_TOKEN_TF (an unrelated empty key present) -> doppler_token_tf_absent; with a DOPPLER_TOKEN_TF alias -> doppler_token_tf_aliased; each with one r2_broad_copy_present warning (printed before that refusal) naming CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR"
+r2_row p_r2i_19 "r2i.19: opted in, two trailing newlines on the stemless broad key, or one on the isolated value -> r2_account_tokens_aliased naming the key, nothing but pre-split lines written"
 r2_row p_sh_1   "sh.1: a JSON-string broad payload -> privileged_read_failed shape=invalid before any jq call, the value never printed"
 r2_row p_sh_2   "sh.2: a JSON-string narrow payload -> deploy_channel_read_failed shape=invalid before any jq call, the value never printed"
 r2_row p_an_5   "an.5: the DOPPLER_-prefixed SECRETS notice names a new config key and never DOPPLER_TOKEN_TF (Tier-B either opt-in, narrow)"
@@ -3225,6 +4679,22 @@ p_dtf_7() { # another broad key equal to DOPPLER_TOKEN_TF's value: aliased, by n
     said "aliased=DTF_ALIAS_FIXTURE " || { R2_WHY="[opt-in=$o] did not name exactly aliased=DTF_ALIAS_FIXTURE"; return 1; }
     r2i_presplit_only || { R2_WHY="[opt-in=$o] $R2_WHY"; return 1; }
   done
+  # (#13909) A trailing newline on either side, which the export's `$(...)` strips: [alias-nl] the alias
+  # holds the token plus "\n" (mutant nl4), [token-nl] the token carries "\n\n" (mutants nl3, nl5).
+  local w f
+  for w in alias-nl token-nl; do
+    f='. + {DTF_NL_ALIAS_FIXTURE: ($t + "\n")}'
+    [[ "$w" == token-nl ]] && f='.DOPPLER_TOKEN_TF += "\n\n" | . + {DTF_NL_ALIAS_FIXTURE: $t}'
+    dtf_run false "$(dtf_payload "$f")"
+    dtf_refused doppler_token_tf_aliased || { R2_WHY="[$w] $R2_WHY"; return 1; }
+    said "aliased=DTF_NL_ALIAS_FIXTURE " || { R2_WHY="[$w] did not name exactly aliased=DTF_NL_ALIAS_FIXTURE"; return 1; }
+    r2i_presplit_only || { R2_WHY="[$w] $R2_WHY"; return 1; }
+  done
+  # [nl-only] (#13909) a token of only "\n" normalises to "", which must stop the check before it compares,
+  # or an unrelated empty key is its alias (mutant ord2).
+  dtf_run false "$(dtf_payload '.DOPPLER_TOKEN_TF = "\n" | . + {DTF_EMPTY_FIXTURE: ""}')"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[nl-only] rc=$LOADER_RC"; return 1; }
+  ! said "verdict=doppler_token_tf_aliased" || { R2_WHY="[nl-only] an empty key was refused as the alias of a newline-only token"; return 1; }
 }
 p_dtf_8() { # lower-/mixed-case keys (distinct values) never reach the generic export, either opt-in (Guard 3 Must-PASS).
   local o
@@ -3254,7 +4724,7 @@ r2_row p_dtf_3 "dtf.3: absent from the broad project -> opted: doppler_token_tf_
 r2_row p_dtf_4 "dtf.4: doppler-token-tf True/TRUE/1/yes/' true'/'true '/'' -> doppler_token_tf_input_invalid before any Doppler call or env write; default is the string false"
 r2_row p_dtf_5 "dtf.5: legacy arm -> opted: doppler_token_tf_legacy_arm before any read; not opted: stand-in wins over a prd_terraform plant"
 r2_row p_dtf_6 "dtf.6: narrow arm -> opted: doppler_token_tf_deploy_channel_arm before any read; not opted: stand-in, a project copy never delivered"
-r2_row p_dtf_7 "dtf.7: another broad key equal to DOPPLER_TOKEN_TF's value -> doppler_token_tf_aliased naming it, nothing but stand-ins written"
+r2_row p_dtf_7 "dtf.7: another broad key equal to DOPPLER_TOKEN_TF's value (also with trailing newlines on either side) -> doppler_token_tf_aliased naming it, nothing but stand-ins written; a token of only a newline -> no alias of an empty key"
 r2_row p_dtf_8 "dtf.8: lower-/mixed-case doppler_token_tf keys never reach the generic export (Tier-B loop, either opt-in) nor the narrow loop"
 
 # Guard 3 harness row: the fixture equal to the stand-in, dtf.1 must refuse to pass.
@@ -3278,39 +4748,91 @@ dtf_mutant "(m8) DOPPLER_TOKEN_TF alias refusal disarmed" tierb 's/^(\s*)if \[\[
 r2_mutant "(G2.1) unexpected_keys refusal disarmed"     r2iso    's/^(\s*)if \[\[ -n "\$r2_unexpected" \]\]; then$/$1if false; then/' p_r2i_5
 r2_mutant "(G2.3) isolated download stderr to the log"  r2iso    's/ 2>"\$r2_err_file"; \}$/; }/' p_r2i_3
 r2_mutant "(G2.5) unexpected_keys names only the first" r2iso    's/^(\s*r2_unexpected=.*) \| paste -sd, -\)"$/$1 | head -1)"/' p_r2i_5
+# (#13623, after R2-O4) Guard 1 of the broad-copy follow-up: the names-only r2_broad_copy_present warning.
+# Registered here, after p_r2i_7 and p_r2i_8 are defined (r2_mutant refuses an undefined predicate).
+r2_mutant "(w2) broad-copy match case-sensitive"        tierb    's/select\(\(ascii_upcase \| contains\(\$stem\)\) and/select(contains(\$stem) and/' p_r2i_8
+r2_mutant "(w3) broad-copy warning names only the first" tierb   's/^(\s*\| tr -c .*) \| paste -sd, -\)"$/$1 | head -1)"/' p_r2i_8
+r2_mutant "(w4) broad-copy warning only on opt-in"      tierb    's/^(\s*)\[\[ -z "\$r2_broad_present" \]\] \|\|/$1\[\[ -z "\$r2_broad_present" || "\$r2_opted" != true \]\] ||/' p_r2i_8
+r2_mutant "(w5) broad-copy warning prints the value"    tierb    's/ and \$p\[\.\] != ""\)\x27 \\$/ and \$p[.] != "") | \$p[.]\x27 \\/' p_r2i_8
+r2_mutant "(w6) broad-copy warning counts an empty value" tierb  's/ and \$p\[\.\] != ""\)\x27/)\x27/' p_r2i_8
+r2_mutant "(w7) broad-copy warning always on opt-in"    tierb    's/^(\s*)\[\[ -z "\$r2_broad_present" \]\] \|\|/$1\[\[ -z "\$r2_broad_present" && "\$r2_opted" != true \]\] ||/' p_r2i_7
+r2_mutant "(w9) alias exclusion case-sensitive again"   tierb    's/\(\.key \| ascii_upcase \| contains\(\$stem\) \| not\)/(.key | contains(\$stem) | not)/' p_r2i_7
+# (#13623 Q7) The stem rule at its three other sites, each back to the two exact names, and the exclusion by prefix.
+r2_mutant "(w10) export skip back to the exact names"   tierb    's/^(\s*)\[\[ "\$\{k\^\^\}" == \*"\$R2_NAME_STEM"\* \]\] && continue$/$1\[\[ " \$\{R2_NAMES[*]\} " == *" \$\{k^^\} "* \]\] && continue/' p_r2i_8
+r2_mutant "(w11) alias exclusion back to the exact names" tierb  's/\(\.key \| ascii_upcase \| contains\(\$stem\) \| not\)/(.key | ascii_upcase | IN("CF_API_TOKEN_R2_SOLEUR", "CF_API_TOKEN_R2") | not)/' p_r2i_7
+r2_mutant "(w12) compared set back to the exact names"  tierb    's/select\(\.key \| ascii_upcase \| contains\(\$stem\)\) \| \.value/select(.key | IN("CF_API_TOKEN_R2_SOLEUR", "CF_API_TOKEN_R2")) | .value/' p_r2_13
+r2_mutant "(w13) alias exclusion by prefix"             tierb    's/\| contains\(\$stem\) \| not\)/| startswith("CF_API_TOKEN_R2") | not)/' p_r2_10
+# (#13623 review round 2) The narrow arm's twin of w10; the stem's last character; the compared set by
+# prefix; the self-check deleted; an empty value let into the compared set.
+r2_mutant "(w10n) narrow export skip back to the exact names" narrow 's/^(\s*)\[\[ "\$\{k\^\^\}" == \*"\$R2_NAME_STEM"\* \]\] && continue$/$1\[\[ " \$\{R2_NAMES[*]\} " == *" \$\{k^^\} "* \]\] && continue/' p_r2_5
+r2_mutant "(w14) stem truncated to CF_API_TOKEN_R"      inputs   's/^(\s*readonly R2_NAME_STEM=)CF_API_TOKEN_R2$/$1CF_API_TOKEN_R/' p_r2i_8
+r2_mutant "(w15) compared set by prefix"                tierb    's/select\(\.key \| ascii_upcase \| contains\(\$stem\)\) \| \.value/select(.key | ascii_upcase | startswith(\$stem)) | .value/' p_r2_13
+r2_mutant "(sd1) stem self-check deleted"               inputs   's/^(\s*)for r2n in "\$\{R2_NAMES\[@\]\}"; do \[\[ "\$r2n" == \*"\$R2_NAME_STEM"\* \]\] \|\| r2_refuse_stem_drift; done$/$1:/' p_r2_14
+# (#13623 review round 3) The self-check over R2_NAMES[0] only; the stem's first character dropped.
+r2_mutant "(sd2) stem self-check reads only R2_NAMES[0]" inputs  's/^(\s*for r2n in ")\$\{R2_NAMES\[@\]\}("; do \[\[ "\$r2n" == \*"\$R2_NAME_STEM"\* \]\] \|\| r2_refuse_stem_drift; done)$/$1\${R2_NAMES[0]}$2/' p_r2_14
+r2_mutant "(w14l) stem front truncated to F_API_TOKEN_R2" inputs 's/^(\s*readonly R2_NAME_STEM=)CF_API_TOKEN_R2$/$1F_API_TOKEN_R2/' p_r2i_8
+r2_mutant "(w16) compared set keeps empty values"       tierb    's/ \| select\(\. != ""\)(\)\) as \$vals)$/$1/' p_r2i_8
+r2_mutant "(w17) warning names left unsanitised"        tierb    's/^(\s*)\| tr -c .A-Za-z0-9_\\n. .\?. (\| paste -sd, -\)"$)/$1$2/' p_r2i_8
+# (#13909) one mutant per trailing-newline normalisation: nl1/nl2 in r2_aliased, nl3/nl4 in dtf_aliased.
+r2_mutant "(nl1) alias candidate compared raw"          tierb    's/and \(\(\.value \| sub\("\\n\+\$"; ""\)\) as \$v/and (.value as \$v/' p_r2i_19
+r2_mutant "(nl2) R2 compared set kept raw"              tierb    's/\| map\(sub\("\\n\+\$"; ""\) \| select/| map(select/' p_r2i_19
+dtf_mutant "(nl3) DOPPLER_TOKEN_TF compared raw"        tierb    's/\(\.\[\$k\] \/\/ "" \| sub\("\\n\+\$"; ""\)\) as \$t/(.[\$k] \/\/ "") as \$t/' p_dtf_7
+dtf_mutant "(nl4) DOPPLER_TOKEN_TF alias candidate compared raw" tierb 's/\(\.value \| sub\("\\n\+\$"; ""\)\) == \$t/.value == \$t/' p_dtf_7
+# (#13909 post-final-panel) nl5: every normalisation strips one newline, not all (3 lines: both r2_aliased
+# lines and the dtf_aliased line); ord1/ord2: the empty filter runs before the normalisation, or not at all.
+MUT_LINES=3 r2_mutant "(nl5) one trailing newline stripped, not all" tierb 's/"\\n\+\$"/"\\n\$"/g' p_r2i_19
+r2_mutant "(ord1) R2 compared set filtered before normalising" tierb 's/map\(sub\("\\n\+\$"; ""\) \| select\(\. != ""\)\)/map(select(. != "") | sub("\\n+\$"; ""))/' p_r2i_8
+dtf_mutant "(ord2) DOPPLER_TOKEN_TF empty filter deleted" tierb 's/ as \$t \| select\(\$t != ""\) \|/ as \$t |/' p_dtf_7
 # Guard 3 #2, #3, #4, #6.
 dtf_mutant "(G3.2) DOPPLER_TOKEN_TF skip case-sensitive" tierb   's/"\$\{k\^\^\}" == "\$DTF_NAME"/"\$k" == "\$DTF_NAME"/' p_dtf_8
 dtf_mutant "(G3.3) pre-split stand-in export deleted"    presplit 's/^(\s*)export_pair "\$DTF_NAME" "\$DTF_STANDIN"$/$1:/' p_dtf_5
 dtf_mutant "(G3.4) opt-in accepts yes"                   inputs  's/^(\s*case "\$\{DOPPLER_TOKEN_TF_OPT_IN:-\}" in true\|false)\)/$1|yes)/' p_dtf_4
 dtf_mutant "(G3.6) empty stand-in"                       presplit "s/^(\\s*readonly DTF_STANDIN=)'[^']*'\$/\$1''/" p_dtf_0
-# (m7) Guard 1 #6, the REORDER: the whole isolated-read block moved after the generic export loop.
-# r2i.5 must then see a non-stand-in line written to $GITHUB_ENV before the refusal.
-r2_block_mutant() { # <id> <predicate>
+# (m7, w8) A block MOVE, not a one-line edit: the lines from <begin> to <end> (each the one line whose
+# stripped text starts with that prefix) are moved to just before the anti-vacuity floor comment
+# (<before>) or to just after the floor's closing `fi` (<after>), and the predicate must turn red.
+r2_move_mutant() { # <id> <predicate> <begin-prefix> <end-prefix> <before|after> <what moved, for the SURVIVED line>
   local mut="$WORK/action.r2move.yml" msh="$WORK/loader.r2move.sh" out
   declare -F "$2" >/dev/null || { fail "HARNESS-BLIND: r2 mutant $1: predicate $2 is not a defined function"; return 0; }
   assert_fixture_dir "$WORK"
-  out="$(python3 -I - "$ACTION_YML" "$mut" <<'PY'
+  out="$(python3 -I - "$ACTION_YML" "$mut" "$3" "$4" "$5" <<'PY'
 import sys
-lines = open(sys.argv[1]).read().split("\n")
-b = [i for i, l in enumerate(lines) if "# ---- #13623-B: the isolated R2 read (BEGIN)" in l]
-e = [i for i, l in enumerate(lines) if "# ---- #13623-B: the isolated R2 read (END)" in l]
-a = [i for i, l in enumerate(lines) if l.strip().startswith("# Anti-vacuity floor. An empty project")]
-if len(b) != 1 or len(e) != 1 or len(a) != 1 or not (b[0] < e[0] < a[0]):
-    print("anchors b=%s e=%s a=%s" % (b, e, a)); sys.exit(0)
+src, dst, bp, ep, dest = sys.argv[1:6]
+FLOOR = "# Anti-vacuity floor. An empty project"
+lines = open(src).read().split("\n")
+b = [i for i, l in enumerate(lines) if l.strip().startswith(bp)]
+e = [i for i, l in enumerate(lines) if l.strip().startswith(ep)]
+a = [i for i, l in enumerate(lines) if l.strip().startswith(FLOOR)]
+if len(b) != 1 or len(e) != 1 or len(a) != 1 or not (b[0] < e[0] < a[0]) or dest not in ("before", "after"):
+    print("anchors b=%s e=%s a=%s dest=%s" % (b, e, a, dest)); sys.exit(0)
 block = lines[b[0]:e[0] + 1]
 rest = lines[:b[0]] + lines[e[0] + 1:]
-at = [i for i, l in enumerate(rest) if l.strip().startswith("# Anti-vacuity floor. An empty project")][0]
-open(sys.argv[2], "w").write("\n".join(rest[:at] + block + rest[at:]))
+at = [i for i, l in enumerate(rest) if l.strip().startswith(FLOOR)][0]
+if dest == "after":
+    fi = [i for i in range(at, len(rest)) if rest[i].strip() == "fi"]
+    if not fi:
+        print("no fi after the floor"); sys.exit(0)
+    at = fi[0] + 1
+open(dst, "w").write("\n".join(rest[:at] + block + rest[at:]))
 print("OK")
 PY
 )"
   if [[ "$out" != OK ]]; then fail "r2 mutant $1: the block move did not land ($out)"; return 0; fi
   if ! extract_loader "$mut" "$msh" 2>/dev/null; then fail "r2 mutant $1: extraction failed"; return 0; fi
   R2_WHY=""
-  if LOADER_SH="$msh" "$2"; then fail "r2 mutant $1: SURVIVED -- $2 is still green with the isolated read moved after the generic export"
+  if LOADER_SH="$msh" "$2"; then fail "r2 mutant $1: SURVIVED -- $2 is still green with $6"
   else pass "r2 mutant $1: caught by $2 (${R2_WHY})"; fi
 }
-r2_block_mutant "(m7) isolated read moved after the generic export" p_r2i_5
+# (m7) Guard 1 #6, the REORDER: the whole isolated-read block moved after the generic export loop.
+# r2i.5 must then see a non-stand-in line written to $GITHUB_ENV before the refusal.
+r2_move_mutant "(m7) isolated read moved after the generic export" p_r2i_5 \
+  "# ---- #13623-B: the isolated R2 read (BEGIN)" "# ---- #13623-B: the isolated R2 read (END)" before \
+  "the isolated read moved after the generic export"
+# (w8, pattern F2) The r2_broad_copy_present block (its jq and its echo) moved to just after the
+# privileged_empty floor: r2.6d's payload of only R2 copies then exits unnamed.
+r2_move_mutant "(w8) broad-copy warning moved after the privileged_empty floor" p_r2_6d \
+  'r2_broad_present="$(' '[[ -z "$r2_broad_present" ]] || echo' after \
+  "the warning moved after the privileged_empty floor"
 
 # ---- review round 2 mutants: each must turn its NAMED new row red.
 dtf_mutant "(G3.2n) narrow DOPPLER_TOKEN_TF skip case-sensitive" narrow 's/"\$\{k\^\^\}" == "\$DTF_NAME"/"\$k" == "\$DTF_NAME"/' p_dtf_8
@@ -3462,8 +4984,32 @@ fi
 # 402 -> 411 (2026-12-09, #13623-B/#13626 review round 3): an.6, cl.1 (2), mutants G3.f, G3.t, sh.l, c.d,
 # cl.b, an6 (6), HX.r2-lines-dispatch (1). r2i.14/r2i.15/F1/F2/sh.1/sh.2 widened in place (net 0).
 # Measured: 411 ran, rows 8.8 and 9 skipped.
+# 411 -> 419 (2026-12-10, #13623 R2-O4 follow-up): mutants w1-w7, w9 (8); r2.6, r2.6d, r2.10, r2i.1, r2i.7,
+# r2i.8, r2i.17 reshaped in place (net 0). Measured: 419 ran, rows 8.8 and 9 skipped.
+# 419 -> 424 (2026-12-10, #13623 review round 1: Q7 stem, a key whose upper-cased name contains
+# CF_API_TOKEN_R2 is an R2 copy): r2.13, r2i.18 (2), mutants w8, w10-w13 (5); w1 deleted (w4 covers it)
+# and r2.6d folded into one predicate row (-2); r2.10, r2.8, r2i.7, r2i.8 and mutants a, e, k, l, w2, w5,
+# w6, w9 reshaped in place (net 0). Measured: 424 ran, rows 8.8 and 9 skipped.
+# 424 -> 430 (2026-12-10, #13623 review round 2: the stem's boundary, its narrow-arm skip and its self-check
+# pinned): r2.14 (1), mutants w10n, w14, w15, sd1, w16 (5); r2.5, r2.13, r2i.8 widened in place and m7/w8
+# moved onto one r2_move_mutant helper (net 0). Measured: 430 ran, rows 8.8 and 9 skipped.
+# 430 -> 432 (2026-12-10, #13623 review round 3: both R2_NAMES indices and the stem's front pinned):
+# mutants sd2, w14l (2); r2.14 and r2i.8 widened in place (net 0). Measured: 432 ran, rows 8.8 and 9 skipped.
+# 432 -> 438 (2026-12-10, #13623 review round 4: trailing newlines in the alias checks, the warning's name
+# sanitiser): r2i.19 (1), mutants nl1-nl4, w17 (5); dtf.7, r2i.8, r2i.18, r2.14 widened in place, w16 re-aimed
+# and the w1 tombstone deleted (net 0). Measured: 438 ran, rows 8.8 and 9 skipped.
+# 438 -> 441 (2026-12-10, #13623 post-final-panel fixes: multi-newline stripping and normalise-then-filter
+# order): mutants nl5, ord1, ord2 (3); r2i.19, dtf.7, r2i.8, r2.13, r2i.18 widened in place (net 0).
+# Measured: 441 ran, rows 8.8 and 9 skipped.
+# 441 -> 508 (2026-12-12, #13696 loader residual routes): H2c (8), H2d (1), H5b (1), new-9 M5.* (9),
+# G2.2e.* (+4 net), G1.5.* (+9), G1.8-curl (1), S4.paths-mint (1), S2.* wrapper/trap/tar/proc-subst/vacuity/mustpass (18),
+# S3.exec.* clean + 6 failure arms + 9 deletion/comment mutants (16). Measured: 508 real (509 passed - 1 selftest), rows 8.8 and 9 skipped.
+# 508 -> 552 (2026-12-12, #13696 review fix rounds 1-5): +4 H2c DNS/curl vars, +1 G2.2d-empty, +1 G3.legacy,
+# +36 S2.* closed-subset & cause-asserted parser mutants (incl. param-exp, flat adjacent-)) (( ))/$(( )),
+# for((, ANSI-C/locale quoting, closed sed s/// allow-list, nested-dq-subst-case), +1 S3.exec.authrc0
+# (+1 pre-existing headroom = +44). Measured: 552 real.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=411
+MIN_ASSERTIONS=552
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2

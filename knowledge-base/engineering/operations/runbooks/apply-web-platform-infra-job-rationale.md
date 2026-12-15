@@ -366,6 +366,10 @@ later merge-to-main apply arms them. The Dispatch summary says so explicitly.
 
 ```
 
+### keyward B-2 steps (#13890)
+
+Same preconditions step, readback step and `timeout-minutes` 50 -> 105 as `git_data_host_replace` (see its "keyward B-2 steps" subsection). A birth enrolls a label for the first time, so the window it waits for is the first `prd` window (no `--expect-kek`).
+
 ## web_host_create
 
 See also: knowledge-base/engineering/operations/runbooks/web-host-birth.md
@@ -695,7 +699,7 @@ job, and `registry_store_restore`.
 side of the file. The per-merge `apply` job went 15 → 41 and gained a `notify-apply-failure`
 sibling at 5, so the routine-merge arm of this group now has a run-level worst case of
 preflight 1 + apply 41 + notify 5 = 47 min rather than 15 (as of 2026-10-22 apply is 53 and the sum 59 min:
-see the addendum under `## apply`) (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum). (`preflight` is chained by `needs:`
+see the addendum under `## apply`) (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67). (`preflight` is chained by `needs:`
 and was uncounted in the first version of this paragraph, which said 40 for what was then 41.)
 This job is dispatch-only and runs by deliberate action — but "deliberate" governs when a
 dispatch is ISSUED, not whether a merge apply is already in flight, and the measurement below
@@ -703,7 +707,7 @@ says it queues: over 80 completed runs of the shared group across 35 days the ov
 was {0 concurrent: 69, 1 concurrent: 11}, i.e. 11 of 80 runs DID queue. Observed queue depth
 never exceeded 1 and the longest run took 23.7 min. Priced consequence, because it lands on the
 dispatches issued during an outage: worst-case wait for an emergency dispatch stuck behind a
-routine merge apply moves from 16 min to 47 min (59 min since 2026-10-22) (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum), and this group covers `ci_ssh_token_replace`
+routine merge apply moves from 16 min to 47 min (59 min since 2026-10-22) (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67), and this group covers `ci_ssh_token_replace`
 — described in this same file as "the ONE arm that can run while the SSH bridge is dead".
 
 ### Retired job: `inngest_backstop_retire` (formerly `inngest_volume_recut`)
@@ -804,45 +808,13 @@ scope — the sourced git_data_host_replace_gate's luks_passphrase_touched backs
 The sourced git_data_host_replace_gate (no [ack-destroy] bypass) reads the STRUCTURED plan
 JSON and ABORTS unless the plan is EXACTLY this scoped recreate with the LUKS volume preserved.
 
-## ci_ssh_token_replace
+### keyward B-2 steps (#13890, ADR-341 amendment 2026-12-14)
 
-See also: knowledge-base/engineering/operations/runbooks/ci-ssh-token-replace.md
+The same additions sit in `git_data_host_create`; read this subsection for both jobs.
 
-── #7095: re-mint the CF Access ci_ssh service token ──────────────────────
-
-WHY THIS ARM EXISTS. On 2026-07-28 the ci_ssh Access service token was rotated
-out-of-band during incident response. Cloudflare never returns `client_secret`
-after creation, so `terraform plan` stayed clean while the credential was dead —
-and every remote write path to web-1 runs over the SSH bridge that authenticates
-with it. Production could not be redeployed for three days.
-
-The repair is `terraform apply -replace=` on ONE resource. Before this arm, no
-workflow could run a `-replace`, so the documented recovery was a laptop-local
-`terraform apply` outside CI — i.e. exactly the out-of-band infra step this repo's rules forbid
-(hr-all-infrastructure-provisioning-servers). This is the in-band replacement.
-
-WHY IT IS NARROW, not a general `-replace` input. A free-text `-replace` would let
-a typo destroy an hcloud_server, and the dispatch-input budget is near its 10-input
-cap. The -target set below is TWO addresses and is enumerated in full; the gate
-then re-reads the PLAN and refuses anything outside it. Membership is asserted
-against the plan, not against the flag list — a `-target` is transitive on
-dependencies, so the written flags are a request, never a proof of blast radius.
-
-WHY `.deploy` IS ABSENT AND MUST STAY ABSENT. The sibling
-`cloudflare_zero_trust_access_service_token.deploy` is the only OTHER remote write
-path to web-1. web-1 sits on a cx33, which has been out of stock in all six Hetzner
-datacenters — so the host cannot be replaced if it is stranded. Replacing both
-tokens in one apply means any failure between destroy and Doppler republish leaves
-an unreachable, unreplaceable host. `check-cloudflare-token-drift.test.sh` (W7)
-asserts no `-replace` in this repo ever names `.deploy`.
-
-NO `environment:` REVIEWER GATE, deliberately. This arm's purpose is to restore a
-DEAD control plane; gating recovery behind a reviewer click is how a three-day
-outage becomes a four-day one. It matches the `apply` job's posture (PR #4220
-removed that gate for the same reason). The authorization is the dispatch itself
-plus the typo-guard below, per hr-menu-option-ack-not-prod-write-auth. The
-workflow-level `concurrency:` group still serializes it against every other
-terraform apply, which is the property the lockless R2 backend actually needs.
+- **`Keyward preconditions (assets, B-3, pin, window)` step (T4, T5, PR-C1, PR-C8).** Sources `scripts/lib/git-data-keyward-preconditions.sh` and calls `kw_preconditions "$APPLY_TARGET"` after the plan and destroy-guard and before the boot-trail anchor, so the anchor is never stale; `timeout-minutes: 30` covers the 20-minute window poll. It is unconditional (no `if:`): the G5c census forbids `if:` on gate steps, so `plan_only` runs it too, where it runs every static check, reads `window-open` once, prints what it would decide and exits 0. Order is cheapest first and the window poll last, so a refusal never spends a single-use window: the pinned release assets and their sha256, then the B-3 check (the running web build must contain `apps/web-platform/server/git-data-availability.ts` and the Sentry rule `git-data-unavailable` must be live and enabled; the build-file arm, the `/health` arms and a missing, disabled or duplicated rule have no bypass, but a failed Sentry rule read is `b3_rule_unreadable`, which the override below bypasses, D-2), then the primary-IPv4 printout (a read-only Hetzner read of `hcloud_primary_ip.git_data_v4`, printed with the exact `keyward-window-line.ts` command at the `polling window-open` line; `verdict=pin_unreadable` if it cannot be read), then the window poll (`/v1/window-open?label=prd` every 15 s for up to 20 minutes, `verdict=no_window` on timeout; an override run reads it once, D-7). The pinned-asset check refuses `verdict=asset_missing`. The only bypass is `unpaired_replace=true` with an `unpaired_reason` that starts with `UNPAIRED-REPLACE:`, and it bypasses `no_window` and `b3_rule_unreadable` (D-2): it first sends the `keyward_unpaired_replace` audit to Sentry (`git-data-keyward-unpaired`) and Better Stack (tagged `b3_rule=unreadable` for the second bypass), writes `::error UNAUDITED` and proceeds if one sink fails (D-4 upholds D3a), and refuses `verdict=audit_unsent` when neither took it (no GitHub-issue sink: the job token is `contents: read` + `actions: read` only, decision-challenges D3a). The decisions live in the lib, driven by `tests/scripts/test-git-data-keyward-preconditions.sh`; the workflow holds a thin call. Inputs reach it only through `env:`.
+- **Keyward enroll readback step (T7, PR-D3).** `if: ${{ !cancelled() && steps.apply.outcome == 'success' }}`, after the boot poll. It sources `scripts/lib/keyward-enroll-readback.sh` and calls `keyward_enroll_readback_step prd "$SINCE"` with the boot anchor's epoch, reading the new host's `keyward_enroll_ok` row from Better Stack (field-scoped on stage, label and server id; anchored on the ingest clock) and printing the exact `ack-recovery` command. It returns 0 on every outcome: a missing or failed enroll leaves the host on the Doppler path, which still opens the volume, so it must not red a replace whose volume is mounted. `DOPPLER_TOKEN` is the same `prd_terraform` binding the boot poll uses.
+- **`timeout-minutes` 50 -> 105 (S19; re-priced in review, K2.6 and fix round 1).** The preconditions step is priced at its own 30-minute step cap (asset GETs, B-3, the 20-minute window poll and the audit) and the readback at its 600 s wall-clock deadline plus one 50 s read (11 minutes). The floor also counts the `Load the rotated git-data pin` step (its `REDEPLOY_TIMEOUT_S` of 1,200 s) and its 20 s server-id lookup, which the first floor left out. With the 27-minute boot poll, 10 minutes for plan and apply and 5 for the steps before plan, the floor is about 104. The window poll runs before the delete and the readback after pin-load, so neither adds downtime.
 
 ## registry_store_restore
 
@@ -1259,7 +1231,7 @@ workflow-injection guidance. All action references are SHA-pinned.
     HISTORICAL FIGURES BELOW (2026-08-20): the derivation that follows is kept as the record of how the terms were
     chosen. The numbers it ends on (six arms, 2020 < 2100 < 2460, a 47-minute mutex) are superseded by the
     `### Addendum — 2026-10-22 (#10455)` at the end of this section (eight arms, 2790 < 2820 < 3180, a 59-minute mutex)
-    (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum).
+    (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67).
 
     The replacement is a two-part inequality, every term measured or derived from the shipped
     script, and both asserted by the `the ARM gate's deadlines fit its job` describe in
@@ -1360,7 +1332,7 @@ that stays paused is NOT watched by a post-merge check (none exists). The nets a
 Decision record: ADR-079 addendum 2026-10-22.
 
 The `soleur:postmerge` bound for watching this workflow moved with it: it must stay above the 53-minute job ceiling (about 65 minutes
-with queueing), because a bound below the ceiling reads a healthy slow run as "not delivered". (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; the watch bound
+with queueing), because a bound below the ceiling reads a healthy slow run as "not delivered". (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67; the watch bound
 and its reasoning now live only in `soleur:postmerge` Phase 5.7 step 2).
 
 Bridge-apply refusals (#13737, ruling E1, 2026-12-09; reshaped by #12867 J-a): the `Terraform apply (SSH-provisioned resources,
@@ -1395,6 +1367,31 @@ bridge apply and every graded apply line (each right after `ci_key_rotation_boun
 key set, env and runner, and the workflow's keys, env names and INFRA_DIR value. C2's placement and blocking grammar is owned by
 `tests/scripts/test-jump-holder-gate.sh`; the parity test's BRIDGE_GATE and MAIN_GATE_TAIL deliberately freeze J-a's in-step
 shape, so a change to a J-a call line edits both suites.
+
+### Addendum — 2026-12-13 (#14073)
+
+#13782 D13 (review round Q7) added a pre-ARM term. After its first deploy-status 200, the `Verify tunnel ingress origins`
+step waits 60 s for the connector to pick up the config push, then makes 3 more deploy-status reads 10 s apart, each
+bounded by the probe's `curl --max-time 15`: 60 + 2 × 10 + 3 × 15 = 125 s. The 111 s pre-gate maximum was measured before
+D13 existed, so the 125 s is a separate term of (2), as the bridge cap is:
+
+      (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + D13 pickup wait + bridge step cap + post-gate budget
+          → 3660 − 2820 = 840 ≥ 111 + 125 + 360 + 210 = 806                          ✓ slack 34 s
+
+At the old 59 minutes, (2) read 720 < 806, so the job goes from 59 to 61 minutes. Term (1) and the ARM step's 47 minutes
+do not change. The mutex sum is now preflight 1 + apply 61 + notify-apply-failure 5 = 67 min, so the worst-case apply-lock
+hold, and the wait for an emergency dispatch issued behind a merge apply, goes from 65 to 67 minutes.
+`terraform-target-parity.test.ts` parses the three numbers out of `verify-tunnel-ingress-origin.sh` (`d13PickupWaitS`:
+the `sleep` before the post-pickup loop, the loop's interval and read count, and the one `--max-time` in
+`deploy_status_probe`), so changing any of them moves the ladder. A conditional wait was rejected (it needs a new pre-apply
+read that fails open exactly when it matters). The paragraphs above are left as written.
+
+The `soleur:postmerge` watch bound for this workflow moves with the job: Phase 5.7 step 2, the one statement of that
+bound, now reads "about 72 min from its start (job `timeout-minutes` 61 + notify 5 + margin)".
+
+### keyward B-2: the git-data primary IPv4 (#13890, T4, PR-D2)
+
+`-target=hcloud_primary_ip.git_data_v4` joins the per-merge allow-list. The resource has no `assignee_id`, so creating it cannot pull `hcloud_server.git_data` into a per-merge plan; the server takes it only in the next `git-data-host-replace` workflow run. The step summary prints `git_data_primary_ipv4` (or `unreadable`) so the address keyward's `prd` window pins is in the run record before the first replace. Cost: about EUR 0.50 a month from the merge apply (`knowledge-base/operations/expenses.md`).
 
 ## registry-host scoped -replace
 
@@ -1588,7 +1585,7 @@ The safe resolution is to skip THAT merge's apply and let the supervised operato
 
 ## workspaces_luks_recut
 
-*(Relocated 2026-11-19 from the job's header comment, #12866, byte gate. The job is HARD-RETIRED by #6604 step 7: its first step exits 1 on every dispatch. This is its design as it stood.)*
+*(Relocated 2026-11-19 from the job's header comment, #12866, byte gate. On 2026-12-12, #8385 slice 3 / #13782 extracted the retired job body to the reusable callee `.github/workflows/workspaces-luks-recut.yml` (`on: workflow_call` only), leaving a thin caller in `apply-web-platform-infra.yml` that retains `concurrency: web-1-swap` and explicit named secrets; Guard 3 in `tests/scripts/test-workspaces-luks-recut-gate.sh` pins the split wiring. The job remains HARD-RETIRED by #6604 step 7: its first step exits 1 on every dispatch. This is its design as it stood.)*
 
 Selected by `-f apply_target=workspaces-luks-recut` (#6855, #6812). A scoped `terraform -replace=hcloud_volume.workspaces_luks` (+ its attachment) that DESTROYS the dead-man-orphaned LUKS volume (Hetzner id 106406962, already crypto_LUKS, holding the operator-ACCEPTED-discarded 2026-07-20 27-min window) and creates a genuinely RAW replacement with the SAME name — so the existing cutover resolves the new device by name (workspaces-luks-cutover.yml queries the Hetzner API `?name=soleur-web-platform-data-luks`), hits the raw→luksFormat arm, and copies from the then-serving plaintext /mnt/data. UNLIKE workspaces-luks-cutover (an ADDITIVE first provision, un-gated), THIS is DESTRUCTIVE on sole-copy data, so it carries an `environment:` reviewer gate — the sole human authorization (DP-11 F8) — plus a typed confirm token. The passphrase is REUSED (never re-minted); the sourced workspaces_luks_recut_gate ABORTS unless the plan is EXACTLY {volume REPLACE + attachment CREATE} with the then-serving plaintext volume/attachment + web-1 + passphrase all untouched. NO [ack-destroy] bypass. Zero downtime (then): /mnt/data served from the untouched /dev/sdb throughout; attach/detach is a hot Hetzner-API operation.
 
@@ -1701,3 +1698,19 @@ every edit produced an unreviewable whole-line diff. (Evidence that it went unre
 registry-region-migrate clause carried the "re-fills from GHCR" wording corrected
 elsewhere in this very change.) Per-target detail now lives in each job's header
 comment and in knowledge-base/engineering/operations/runbooks/.
+
+## F8 connector guards
+
+*(Written 2026-12-10 for #12867 C-a, #13894 review ruling E; byte gate, ADR-231 2026-11-28 addendum. The workflow carries one header pointer here instead of a comment on each guarded apply.)*
+
+Every saved-plan apply step in this workflow runs
+`bash tests/scripts/lib/bastion-host-replace-gate.sh connector-guard-plan <plan> || exit 1` before
+`terraform apply`. The guard refuses a plan that deletes the host of the only live tunnel connector, and
+reads nothing unless the plan deletes a bastion or web server. Its sent-id read (`conns[].client_id`
+matched against the infra-only `bastion-identity` Sentry project) needs `SENTRY_ACTIONS_RO_TOKEN`, so
+the steps that run it carry that secret; a step without it fails closed when a delete is planned while
+exactly one connector is live.
+
+The web-host replace job also runs Guard 4 (`connector-guard "${WEB_HOST_KEY}" -`) as a command, not
+sourced: see the library's `bastion_connector_guard_live` header (`HCLOUD_TOKEN` is exported in that
+step).

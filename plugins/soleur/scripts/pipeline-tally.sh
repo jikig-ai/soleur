@@ -38,6 +38,12 @@
 #                       skill-to-skill handoff; argv dies at skill boundaries)
 #     warned_<dim>=N   (level at which WARN first fired, ask included; 0 = never)
 #     capped=<dim>     (empty, or the dim that hit its hard cap)
+#     cap_escalations=N  CAP-ONLY key (#13922): the review escalation cap read by
+#                     skills/review/scripts/fix-round-cap.sh. Set by
+#                     `init --max-escalations N`, ratcheted and shown like the
+#                     other caps, but never a counted dim: absent from the
+#                     tally: line, never `capped=`, refused by gate/incr, no
+#                     warned_ key. The cap-only set is _TALLY_CAP_ONLY.
 #
 # CANONICAL PER-SKILL CALL-OUT BLOCK — the literal invocation every
 # instrumented SKILL.md carries (the components.test.ts sentinel anchors on
@@ -142,6 +148,10 @@
 #     or defaulted flag must not silently tighten the branch's budget.
 #     Armed caps print as `armed: cap:<dim>=<n> …` on every init — a persisted
 #     budget is never invisible.
+#     --max-escalations N sets the CAP-ONLY key cap_escalations (ratcheted the
+#     same way) but does NOT count as new caps for the capped-reset rule: a
+#     defaulted escalation cap must never lift another dim's latch and refund
+#     its budget.
 #     Flag validation: values must match ^[1-9][0-9]{0,9}$ — non-numeric,
 #     negative, zero, leading-zero forms (`08`), and digit strings that would
 #     wrap mod-2^64 are rejected with SOLEUR_TALLY_ERROR reason=bad-flag on
@@ -266,6 +276,11 @@ _tally_paths_err() { case "$1" in 1) _tally_err bad-branch ;; *) _tally_err lib-
 # per-run key), so init scopes them to one run and show discloses it.
 _tally_is_default_branch() { [[ "${T_BRANCH:-}" == "main" || "${T_BRANCH:-}" == "master" ]]; }
 
+# Cap-only keys (#13922): cap_<name> is loaded, written, ratcheted and shown,
+# but <name> is never a counted dim — _tally_dim refuses it, so gate/incr are
+# impossible, and the capped= whitelist below stays the five counted dims.
+_TALLY_CAP_ONLY="escalations"
+
 # Canonicalize a dim token -> seats|ci_cycles|fix_rounds|agent_rounds|ci_wall_s, or fail.
 _tally_dim() {
   case "$1" in
@@ -355,6 +370,7 @@ _tally_load() {
   local k v
   for k in seats ci_cycles fix_rounds agent_rounds ci_wall_s \
            cap_seats cap_ci_cycles cap_fix_rounds cap_agent_rounds cap_ci_wall_s \
+           $(printf 'cap_%s ' $_TALLY_CAP_ONLY) \
            warned_seats warned_ci_cycles warned_fix_rounds warned_agent_rounds warned_ci_wall_s; do
     v=""
     [[ -r "$1" ]] && v=$(_tally_field "$1" "$k")
@@ -392,6 +408,7 @@ cap_ci_cycles=$(_tally_getf cap_ci_cycles)
 cap_fix_rounds=$(_tally_getf cap_fix_rounds)
 cap_agent_rounds=$(_tally_getf cap_agent_rounds)
 cap_ci_wall_s=$(_tally_getf cap_ci_wall_s)
+$(for _k in $_TALLY_CAP_ONLY; do printf 'cap_%s=%s\n' "$_k" "$(_tally_getf "cap_$_k")"; done)
 warned_seats=$(_tally_getf warned_seats)
 warned_ci_cycles=$(_tally_getf warned_ci_cycles)
 warned_fix_rounds=$(_tally_getf warned_fix_rounds)
@@ -471,7 +488,7 @@ _tally_norm_cap() {
 
 _tally_init_locked() {
   local reset="$1" caps_given="$2"
-  local n_seats="$3" n_ci="$4" n_fix="$5" n_agent="$6" n_wall="$7"
+  local n_seats="$3" n_ci="$4" n_fix="$5" n_agent="$6" n_wall="$7" n_esc="${8:-}"
   local existed=0 ok=0 outcome
   [[ -f "$T_FILE" ]] && existed=1
   if (( existed )) && _tally_ledger_ok "$T_FILE"; then ok=1; fi
@@ -563,6 +580,7 @@ _tally_init_locked() {
   _tally_merge_cap fix_rounds "$n_fix" "$reset"
   _tally_merge_cap agent_rounds "$n_agent" "$reset"
   _tally_merge_cap ci_wall_s "$n_wall" "$reset"
+  _tally_merge_cap escalations "$n_esc" "$reset"
 
   _tally_write "$T_FILE" || { _tally_err write-failed; printf 'UNKNOWN\n'; return 0; }
   _tally_sweep
@@ -579,7 +597,7 @@ _tally_init_locked() {
 # armed: line and show's cap: line so the two renderings cannot drift.
 _tally_cap_tokens() {
   local _d _c out=""
-  for _d in seats ci_cycles fix_rounds agent_rounds ci_wall_s; do
+  for _d in seats ci_cycles fix_rounds agent_rounds ci_wall_s $_TALLY_CAP_ONLY; do
     _c=$(_tally_getf "cap_$_d")
     (( _c > 0 )) && out="${out}cap:${_d}=${_c} "
   done
@@ -602,7 +620,7 @@ _tally_merge_cap() {
 
 cmd_init() {
   local reset=0 caps_given=0 branch="" flag=""
-  local n_seats="" n_ci="" n_fix="" n_agent="" n_wall="" v=""
+  local n_seats="" n_ci="" n_fix="" n_agent="" n_wall="" n_esc="" v=""
   while [[ $# -gt 0 ]]; do
     # Underscored spellings of a flag alias to its hyphenated form —
     # `--max-ci_cycles` would otherwise silently bad-flag the operator's budget.
@@ -628,11 +646,15 @@ cmd_init() {
       --max-ci-wall-s)
         v=$(_tally_norm_cap "${2:-}") || { _tally_err bad-flag; printf 'UNKNOWN\n'; return 0; }
         n_wall=$v; caps_given=1; shift 2 ;;
+      --max-escalations)
+        # Cap-only: deliberately NOT caps_given (see CAP SEMANTICS).
+        v=$(_tally_norm_cap "${2:-}") || { _tally_err bad-flag; printf 'UNKNOWN\n'; return 0; }
+        n_esc=$v; shift 2 ;;
       *) _tally_err bad-flag; printf 'UNKNOWN\n'; return 0 ;;
     esac
   done
   _tally_paths "$branch" || { _tally_paths_err $?; printf 'UNKNOWN\n'; return 0; }
-  _tally_locked _tally_init_locked "$reset" "$caps_given" "$n_seats" "$n_ci" "$n_fix" "$n_agent" "$n_wall" || true
+  _tally_locked _tally_init_locked "$reset" "$caps_given" "$n_seats" "$n_ci" "$n_fix" "$n_agent" "$n_wall" "$n_esc" || true
   return 0
 }
 
@@ -814,6 +836,7 @@ usage: pipeline-tally.sh <subcommand> [args]
 
   init [--reset] [--branch <b>] [--max-seats N] [--max-ci-cycles N]
        [--max-fix-rounds N] [--max-agent-rounds N] [--max-ci-wall-s N]
+       [--max-escalations N]   (cap-only: review escalation cap, #13922)
   incr <dim> [n] [--branch <b>]
   show [--branch <b>]
   gate <dim> [n] [--branch <b>]

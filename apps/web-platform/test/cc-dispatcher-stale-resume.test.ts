@@ -593,7 +593,7 @@ describe("dispatchSoleurGo — onStaleResume recovery (#9538)", () => {
     expect(detach).toHaveBeenCalledTimes(1);
     // #9534: every close path tears the session's forwarder down — the token
     // file's lifetime must equal the session's (no credential outlives it).
-    expect(mockTeardownEgressForwarder).toHaveBeenCalledWith("conv-stale");
+    expect(mockTeardownEgressForwarder).toHaveBeenCalledWith("conv-stale", "session-end");
   });
 
   it("handleCcCloseQuery detaches (not releases) the worktree lease on auth-failed (#11086)", async () => {
@@ -614,6 +614,24 @@ describe("dispatchSoleurGo — onStaleResume recovery (#9538)", () => {
     expect(detach).toHaveBeenCalledTimes(1);
   });
 
+  it("handleCcCloseQuery detaches (not releases) the worktree lease on workspace-recloned (#13891 D7)", async () => {
+    const release = vi.fn().mockResolvedValue(undefined);
+    const detach = vi.fn();
+    __registerCcWorktreeLeaseForTests("u-reclone", "conv-reclone", {
+      leaseGeneration: 1,
+      release,
+      detach,
+    });
+
+    handleCcCloseQuery({ conversationId: "conv-reclone", userId: "u-reclone", reason: "workspace-recloned" });
+    await flushMicrotasks(20);
+
+    // The warm Query is closed so the SAME turn's runner.dispatch starts cold and re-acquires the lease: a deferred
+    // release would tombstone the row under the fresh handle, exactly as on the dead-resume re-dispatch.
+    expect(release).not.toHaveBeenCalled();
+    expect(detach).toHaveBeenCalledTimes(1);
+  });
+
   it("control: a non-stale close still releases the worktree lease", async () => {
     const release = vi.fn().mockResolvedValue(undefined);
     __registerCcWorktreeLeaseForTests("u-ctl", "conv-ctl", {
@@ -626,7 +644,7 @@ describe("dispatchSoleurGo — onStaleResume recovery (#9538)", () => {
     await flushMicrotasks(20);
 
     expect(release).toHaveBeenCalledTimes(1);
-    expect(mockTeardownEgressForwarder).toHaveBeenCalledWith("conv-ctl");
+    expect(mockTeardownEgressForwarder).toHaveBeenCalledWith("conv-ctl", "session-end");
   });
 
   it("#9544: !isToolOrphan with prior DB messages replays context, suppresses context_reset, and emits stale-resume-history-rebuilt", async () => {

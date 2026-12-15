@@ -21,9 +21,13 @@
 # headroom measured with `-9`; the real figure at that commit was 9,052 B. On a hard gate
 # an optimistic measurement is worse than none.
 #
-# Exit 0 under cap, 1 over, 2 if the render itself failed.
+# Exit 0 under cap (and at or over --min-headroom), 1 over, 2 if the render itself failed.
 #
-# Usage: bash apps/web-platform/infra/git-data-userdata-budget.sh [--json] [out-rendered] [out-raw]
+# Usage: bash apps/web-platform/infra/git-data-userdata-budget.sh [--json] [--min-headroom N] [out-rendered] [out-raw]
+#   --min-headroom N  (B-2, Guard 2) also exit 1 when headroom < N bytes. The suites that run
+#                this pass 512 on the real render: a template that still fits by 40 B is one
+#                edit from a failing birth apply, and the cap alone reports it green. N must be
+#                a non-negative integer; anything else exits 2.
 #   out-rendered receives the STRIPPED render — the bytes the host is actually given, after
 #                local.git_data_template_rationale_strip. This is the host-truth artifact and
 #                is what every boot-fidelity predicate must read.
@@ -38,7 +42,20 @@ set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 JSON=0
-[ "${1:-}" = "--json" ] && { JSON=1; shift; }
+MIN_HEADROOM=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --json) JSON=1; shift ;;
+    --min-headroom)
+      [[ "${2:-}" =~ ^[0-9]{1,5}$ ]] || { echo "git-data-userdata-budget: --min-headroom needs a non-negative integer (got [${2:-}])" >&2; exit 2; }
+      MIN_HEADROOM=$2; shift 2 ;;
+    *) break ;;
+  esac
+done
+# (B-2) Test seam for the keyward-host pin file, so the budget can be measured with a pin
+# present before the real one is committed (its random sha gzips worse than the all-zero
+# sentinel the absent branch renders). Default: the repo's pin, exactly as the module reads it.
+KW_PIN="${GIT_DATA_BUDGET_KEYWARD_PIN:-${DIR}/../../keyward/host/keyward-host.sha256}"
 OUT="${1:-}"
 RAW_OUT="${2:-}"
 
@@ -105,9 +122,19 @@ locals {
     git_data_luks_reopen_service     = replace(file("${DIR}/git-data-luks-reopen.service"), local.git_data_rationale_strip, "")
     git_data_luks_reopen_failure_service = replace(file("${DIR}/git-data-luks-reopen-failure.service"), local.git_data_rationale_strip, "")
     git_data_luks_reopen_timer           = replace(file("${DIR}/git-data-luks-reopen.timer"), local.git_data_rationale_strip, "")
-    git_data_liveness                    = replace(file("${DIR}/git-data-liveness.sh"), local.git_data_rationale_strip, "")
-    git_data_liveness_service            = replace(file("${DIR}/git-data-liveness.service"), local.git_data_rationale_strip, "")
-    git_data_liveness_timer              = replace(file("${DIR}/git-data-liveness.timer"), local.git_data_rationale_strip, "")
+    # (B-2, T1) The liveness trio is fetched at birth: only {url, sha256} per file is rendered.
+    git_data_liveness_sha256             = filesha256("${DIR}/git-data-liveness.sh")
+    git_data_liveness_service_sha256     = filesha256("${DIR}/git-data-liveness.service")
+    git_data_liveness_timer_sha256       = filesha256("${DIR}/git-data-liveness.timer")
+    git_data_liveness_url                = "https://github.com/jikig-ai/soleur/releases/download/git-data-asset-\${substr(filesha256("${DIR}/git-data-liveness.sh"), 0, 16)}-g\${trimspace(file("${DIR}/modules/git-data-userdata/asset-generation"))}/git-data-liveness.sh"
+    git_data_liveness_service_url        = "https://github.com/jikig-ai/soleur/releases/download/git-data-asset-\${substr(filesha256("${DIR}/git-data-liveness.service"), 0, 16)}-g\${trimspace(file("${DIR}/modules/git-data-userdata/asset-generation"))}/git-data-liveness.service"
+    git_data_liveness_timer_url          = "https://github.com/jikig-ai/soleur/releases/download/git-data-asset-\${substr(filesha256("${DIR}/git-data-liveness.timer"), 0, 16)}-g\${trimspace(file("${DIR}/modules/git-data-userdata/asset-generation"))}/git-data-liveness.timer"
+    # (B-2) keyward enroll payloads, and the keyward-host pin (fileexists-guarded like the module).
+    keyward_enroll                       = replace(file("${DIR}/keyward-enroll.sh"), local.git_data_rationale_strip, "")
+    keyward_enroll_service               = replace(file("${DIR}/keyward-enroll@.service"), local.git_data_rationale_strip, "")
+    keyward_host_sha256                  = fileexists("${KW_PIN}") ? regex("([0-9a-f]{64})  keyward-host-linux-amd64\\n", file("${KW_PIN}"))[0] : "0000000000000000000000000000000000000000000000000000000000000000"
+    keyward_host_url                     = fileexists("${KW_PIN}") ? "https://github.com/jikig-ai/soleur/releases/download/keyward-host-\${substr(filesha256("${KW_PIN}"), 0, 16)}-g\${trimspace(file("${DIR}/../../keyward/host/release-generation"))}/keyward-host-linux-amd64" : "https://github.com/jikig-ai/soleur/releases/download/keyward-host-pin-absent/keyward-host-linux-amd64"
+    keyward_label                        = "rehearsal"
     git_transport_pubkey             = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISTUBTRANSPORTKEYAAAAAAAAAAAAAAAAAAAAA"
     git_provision_pubkey             = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISTUBPROVISIONKEYAAAAAAAAAAAAAAAAAAAAA"
     git_remove_pubkey                = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISTUBREMOVEKEYAAAAAAAAAAAAAAAAAAAAAAAA"
@@ -205,5 +232,10 @@ fi
 
 if [ "$stored_bytes" -ge "$cap" ]; then
   echo "git-data-userdata-budget: OVER CAP by $(( -headroom )) bytes — the birth apply would fail." >&2
+  exit 1
+fi
+
+if [ "$headroom" -lt "$MIN_HEADROOM" ]; then
+  echo "git-data-userdata-budget: headroom ${headroom} B is under --min-headroom ${MIN_HEADROOM} B — one more edit and the birth apply fails. Move a payload out (fallback C9: the gc set as pinned assets)." >&2
   exit 1
 fi

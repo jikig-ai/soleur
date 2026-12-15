@@ -405,7 +405,7 @@ if [ "$MODE" = format ]; then
   _nu=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || true)
   [[ "$_nu" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fatal format 14 "cannot generate the volume UUID"
   printf '%s %s %s\n' "$DEV" "$_nu" "$(date +%s)" | _install_file "$INTENT" 600 || fatal format 14 "cannot install the format intent file${_IF_WHY:+: $_IF_WHY}"
-  printf '%s' "$KEY" | cryptsetup luksFormat --batch-mode --type luks2 --label "$LABEL_FORMATTING" --uuid "$_nu" --key-file - "$DEV" >/dev/null 2>"$ERRF" \
+  printf '%s' "$KEY" | cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --label "$LABEL_FORMATTING" --uuid "$_nu" --key-file - "$DEV" >/dev/null 2>"$ERRF" \
     || fatal format 14 "luksFormat failed$(_cause)"
   [ "$(cryptsetup luksUUID "$DEV" 2>/dev/null)" = "$_nu" ] || fatal format 14 "the formatted volume does not carry the UUID the intent file recorded"
   printf '%s' "$KEY" | cryptsetup luksOpen --key-file - "$DEV" "$MAPPER_NAME" >/dev/null 2>"$ERRF" \

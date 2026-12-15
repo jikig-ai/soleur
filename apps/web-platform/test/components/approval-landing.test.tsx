@@ -248,6 +248,46 @@ describe("ApprovalLanding, credential vend row", () => {
     expect(screen.queryByTestId("approval-decide-error")).toBeNull();
   });
 
+  it("a 403 { outcome: broker_off } shows the broker alert, removes Approve and keeps Deny; the row stays pending (frame 03C-L)", async () => {
+    fetchMock.mockResolvedValue(json({ outcome: "broker_off" }, false, 403));
+    render(<ApprovalLanding approvalId={ID} view={vendView} initial={initial} requestCount={1} actionSha256={HASH} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    });
+    await waitFor(() => expect(screen.getByTestId("vend-broker-off")).toBeTruthy());
+    expect(screen.getByTestId("vend-broker-off").getAttribute("role")).toBe("alert");
+    expect(state()).toBe("pending_owner");
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
+    // Frame 03C-L: focus lands on Deny once Approve is gone (nextjs P3-2; the chat card pins the same).
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Deny" })));
+    expect(screen.queryByTestId("vend-reload")).toBeNull();
+    expect(screen.queryByTestId("approval-decide-error")).toBeNull();
+    expect(screen.queryByTestId("approval-info")).toBeNull();
+  });
+
+  it("a 403 without the broker_off outcome (the CSRF refusal) is the static decide error (fail closed)", async () => {
+    fetchMock.mockResolvedValue(json({ error: "Forbidden" }, false, 403));
+    render(<ApprovalLanding approvalId={ID} view={vendView} initial={initial} requestCount={1} actionSha256={HASH} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-decide-error")).toBeTruthy());
+    expect(screen.queryByTestId("vend-broker-off")).toBeNull();
+  });
+
+  it("canApprove false: Approve is absent at render, Deny is present and still decides (frame 03D)", async () => {
+    fetchMock.mockResolvedValue(json({ outcome: "decided", approval: { status: "rejected", decided_at: "2026-10-28T12:00:00Z" } }));
+    render(<ApprovalLanding approvalId={ID} view={vendView} initial={initial} requestCount={1} actionSha256={HASH} canApprove={false} />);
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    });
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({ decision: "deny" });
+    await waitFor(() => expect(state()).toBe("denied"));
+  });
+
   it("a 409 without the stale outcome is the static decide error (fail closed)", async () => {
     fetchMock.mockResolvedValue(json({ error: "x" }, false, 409));
     render(<ApprovalLanding approvalId={ID} view={vendView} initial={initial} requestCount={1} actionSha256={HASH} />);

@@ -47,9 +47,9 @@ printf '%s\n' \
   '' \
   '- Re-mint the token before 2027-03-02. The mint and the Doppler write are owner actions, each with its' \
   '  own typed go naming the exact command.' \
-  '- Write the new value to soleur-r2-account-tokens/prd: that copy is the authoritative one, and the infra' \
-  '  jobs read it. Until R2-O4 (#13623) deletes the broad copy, also set CF_API_TOKEN_R2_SOLEUR in' \
-  '  soleur-infra-privileged/prd to the same value, or delete it there.' \
+  '- Write the new value to soleur-r2-account-tokens/prd only: it is the one copy, and the infra jobs' \
+  '  read it. Never re-create CF_API_TOKEN_R2_SOLEUR in soleur-infra-privileged/prd (R2-O4, #13623,' \
+  '  deleted it there).' \
   '- Then open one PR that records the new expiry date everywhere `git grep 2027-03-02 -- scripts apps`' \
   '  finds it, including scripts/followthroughs/r2-soleur-token-expiry-13505.sh and its .test.sh.' \
   '- Then edit the directive in the body of #13505 so its earliest= is about a month before the new expiry.' \
@@ -118,8 +118,8 @@ mutate exit1     's/^exit 5$/exit 1/'                              'rc 1 (want 5
 mutate shebang   '1s/bash$/bashh/'                                 'rc 127 (want 5)'
 mutate earliest  's/^(exit 5)$/[ -n "${SOLEUR_FT_EARLIEST:-}" ] \&\& exit 0\n\1/' 'rc 0 (want 5)'
 mutate stderr    's/^(exit 5)$/printf "note\\n" >\&2\n\1/'          'writes to stderr'
-# Exactly 3500 bytes with the probe's 1257: the boundary itself.
-mutate long      's/^(exit 5)$/printf "%02242d\\n" 0\n\1/'         'output of 3500 bytes or more'
+# Exactly 3500 bytes with the probe's 1204: the boundary itself.
+mutate long      's/^(exit 5)$/printf "%02295d\\n" 0\n\1/'         'output of 3500 bytes or more'
 mutate mention   "s/^  'From that date/  '@ From that date/"        'output has an @ (a mention)'
 mutate comment   's/^(exit 5)$/printf "<!--\\n"\n\1/'              'output has <!--'
 mutate plusline  's/^(exit 5)$/printf "+\\n"\n\1/'                 'output has a line the sweeper strips as trace'

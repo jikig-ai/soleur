@@ -137,6 +137,22 @@ Re-evaluation triggers (canonical list):
 4. Founder needs multiple independent tenant stacks → `founder_id ↔ tenant` 1:1 model extension.
 5. Any ToS amendment from {Hetzner, Cloudflare, Doppler, GitHub} affects agent-provisioning posture (per Phase 0 ToS-research artifact).
 
+## Addendum 2026-12-14 — Soleur-owned provider API keys (customer sandbox execution)
+
+Adopted per CTO ruling DC-2 (`knowledge-base/project/specs/archive/20261214-182458-feat-cloud-harness-sandbox-eligibility/decision-challenges.md`): the drafted addendum text (`exploration/adr-030-amendment-draft.md`, same archive) is adopted for Model-1 per-tenant Soleur-owned keys via credential-injecting proxy. Adoption of this text does **not** enable any Model-1 route: a route additionally requires its register cell CONFIRMED, the harness credential gauntlet green, and the #9773 boundary (or CTO-recorded equivalent) — see ADR-349.
+
+> **Addendum — Soleur-owned provider API keys (customer sandbox execution).** The hard constraint above governs *tenant* cloud-account credentials and is unchanged: Soleur holds zero long-lived tenant cloud credentials in steady state. Soleur-owned *model-provider* API keys used to power customer sandbox execution are a distinct credential class, permitted only under all of the following:
+>
+> 1. **Per-tenant keys, never shared.** Each tenant's sandbox jobs authenticate with a key minted for that tenant under Soleur's vendor organization (sub-org, project, or key scope as the vendor supports). No key serves two tenants; revoking one tenant's key affects no other tenant.
+> 2. **Leased, not ambient.** Keys are injected per job by the credential broker/lease path (ADR-272 pattern generalized; #9773 Stage 1 executor when available) and denied to sandboxed shell tools by the measured mechanism for that harness — never present in tenant-readable environment, files, or logs.
+> 3. **Spend-bounded.** Every key carries a per-tenant hard cap checked before every call (founder-set monthly ceiling, kill-switch ledger per Epic #13980 Wave 3). A compromised key's blast radius is capped at that tenant's monthly ceiling.
+> 4. **Vendor-terms-gated.** A provider key may power customer execution only for routes whose register cell is CONFIRMED (see the harness-eligibility register); pooled/subscription credentials are prohibited by construction, not merely by policy.
+> 5. **Revocable and rotatable per tenant** at the vendor console without affecting other tenants; rotation does not require redeploy.
+>
+> A Soleur-side compromise under this shape can abuse at most each tenant's capped, per-tenant key — the aggregation point ADR-030 exists to prevent (one credential matrix authorizing action across all tenants' infrastructure) is not recreated: these keys authorize only model inference, metered per tenant, and nothing in tenant cloud accounts.
+
+Boundaries (from the draft, unchanged): this addendum does not relax the tenant-cloud-credential constraint in any part; BYOK (Model 2) needs no addendum; a vendor that cannot issue per-tenant-scoped keys keeps its Model 1 route disabled until it can (or a proxy/broker pattern provides equivalent per-tenant attribution).
+
 ## References
 
 - Plan: `knowledge-base/project/plans/2026-05-14-feat-soleur-managed-deploy-substrate-v1-scaffolding-plan.md`

@@ -409,7 +409,7 @@ merge proves nothing about it. Otherwise record `Sole-copy read-back: SKIPPED (n
    While its status is `queued`, `pending` or `waiting` it is behind the `terraform-apply-web-platform-host` concurrency
    group: keep watching, with no cap beyond GitHub's own queue limit; if the wait is long, report which run holds the
    group (`gh run list --status in_progress --limit 20 --json databaseId,workflowName,createdAt`; other workflows share
-   it). Once it is `in_progress`, bound the run at about 70 min from its start (job `timeout-minutes` 59 + notify 5 +
+   it). Once it is `in_progress`, bound the run at about 72 min from its start (job `timeout-minutes` 61 + notify 5 +
    margin). This is the one statement of this watch bound; runbooks point here. `success` is read back. `cancelled`, `timed_out`, `startup_failure`, `skipped`,
    `failure` or no run within the bound mean **not delivered or superseded**: read back anyway (a merge-SHA run can be
    `cancelled` by the shared concurrency group and still have delivered); the read-back is the arbiter.
@@ -441,7 +441,7 @@ gh issue create --label type/chore --milestone "Post-MVP / Later" \
    `gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='deliver sole-copy protection'`.
    After a go-ahead and the dispatch: note the newest run id first, then
    `gh run list --workflow apply-web-platform-infra.yml --event workflow_dispatch --limit 1 --json databaseId,status`
-   (an empty or unchanged id is stale: retry), watch it under Monitor as in step 2 (no cap while it is queued; about 70 min from its start once `in_progress`), then read back again.
+   (an empty or unchanged id is stale: retry), watch it under Monitor as in step 2 (no cap while it is queued; about 72 min from its start once `in_progress`), then read back again.
    `success` is read back; `cancelled`, `timed_out`, `startup_failure`, `skipped` or no run within the bound mean not
    delivered or superseded: read back anyway, and if it is still `not-protected` recommend the dispatch again (go-ahead).
 6. **On a `protected` read-back that matches the expected word, and only while ADR-282's status is still `adopting`, file ONE tracking issue** so the status flip does not depend
@@ -624,6 +624,7 @@ per-prerequisite behaviour (skip / warn / poll).
 ## Notes
 
 - Always read merged files out of git by **merge commit SHA** (`git show <merge-sha>:<path>`), never the local `main` ref — and `git fetch origin main` FIRST (the merge object may be absent locally, and git's `exists on disk, but not in <sha>` wording reads like a file verdict). See Phase 4 for the full doctrine.
+- `gh run view <id> --log` echoes each `run:` step's script source as `ESC[36;1m` lines before its output, so a verdict grep also matches the script's own `echo "verdict=ok"`: pipe through `grep -vF '36;1m'` first. See `knowledge-base/project/learnings/2026-12-14-r2-p3-pilot-leak-free-mint-and-unmeasured-runbook-claims.md`.
 - MCP tools resolve paths from the repo root. Use absolute paths when in a worktree.
 - This skill is designed to run after `soleur:merge-pr` completes. It can also be invoked standalone with a PR number.
 - **Sharp edge:** once the PR is MERGED its worktree is reapable, so run every Monitor and every `gh`/`git` command from the repo root (the parent of `git rev-parse --git-common-dir`), never `cd` into the worktree.

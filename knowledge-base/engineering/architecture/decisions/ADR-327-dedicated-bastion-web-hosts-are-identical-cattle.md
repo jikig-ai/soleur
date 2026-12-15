@@ -382,7 +382,12 @@ workflow or Terraform changes here. The query, the per-red table and the method 
     bastion replace and a replace of the other connector's holder start only when that read shows both connectors
     active. A bastion recovery is exempt.
   - **CI dial change.** A change to what CI dials takes the jump PR's conditions. In place of the jump drain, its own
-    revert PR is open with green checks, and that revert's apply does not need the path it reverts.
+    revert PR is open with green checks, and that revert's apply does not need the path it reverts. Amended 2026-12-10
+    (#12867, ruled by CTO agent): CI's first SSH hop is `Host jump`, which follows `local.jump_holder`, so J-b's flip
+    of the holder to the bastion (J-b2 in the J-b plan; see "The split") is itself a CI dial change, and no separate
+    CI-key PR exists. J-b2 carries this condition in addition to the jump PR's own: its revert PR is its jump drain
+    PR, which keeps every drain requirement in "Jump PR" above. web-1's remaining direct CI SSH destinations (listed
+    on #12871) leave in step 7, beside the two moves the "Step 7" rule names, under "Sole path".
   - **Sole path.** 14 days and 50 executions stay for any merge or dispatch after which a caller has no path but the
     bastion and no one-merge fallback: `tunnel_connector_holders` is the bastion alone; the jump drain target is removed,
     retired or re-targeted (web-1, its jump config or its CI key removed; step 7, #12871, included, beside criterion 4);
@@ -576,8 +581,7 @@ comments 7338248949, 7360545736 and 7360579857; F1-F4 in its decision-challenges
 
 ## Addendum — 2026-12-07 (#12867 jump PR, J-a)
 
-**Status: adopting until J-b merges.** At J-a's merge the holder is still web-1 and every gate below is armed. The
-bastion path goes live only with J-b's flip of the holder. Plan:
+**Status: accepted (2026-12-12, #12867 J-b2).** At J-a's merge the holder stayed web-1 with every gate below armed; J-b2 flips `local.jump_holder` to `"bastion"` with stacked drain PR J-c returning it to `"web-1"`. Plan:
 `knowledge-base/project/plans/archive/20261209-175649-2026-12-07-feat-jump-holder-role-map-and-generator-j-a-plan.md` (rulings T1-T9 and R1-R12,
 Ruled by CTO agent, 2026-12-07, in its decision-challenges file). Acts are in `bastion-host.md`, "The jump holder".
 
@@ -595,8 +599,10 @@ Ruled by CTO agent, 2026-12-07, in its decision-challenges file). Acts are in `b
   ssh_config writer. One holder table maps a holder to its jump login, alias, algorithm and pin. It emits `Host jump` and
   one `ProxyJump jump` block per other target, each with its own login and pin. The holder's own name and address are
   aliases of `Host jump`, so the holder is never a hop to itself. Bash callers get `ssh -F <config>`, with no NAT. In
-  Terraform mode the bridge NATs the holder's public IP to the jump listener and each other web host's public IP to a
-  `-L` forward through `jump`. git-data's key and pin are bridge inputs, so one file serves `WEB_HOST_SSH` and
+  Terraform mode, when the holder is a web host, the bridge NATs that holder's public IP to the jump listener and each
+  non-holder web host's public IP to a `-L` forward through `jump`; when the holder is `bastion`, Terraform dials no
+  bastion public IP and every web host's public IP (both web-1 and web-2) is NATted to a `-L` forward through `jump`
+  (corrected 2026-12-12, #12867 J-b2 / CTO triage on #13764). git-data's key and pin are bridge inputs, so one file serves `WEB_HOST_SSH` and
   `GIT_DATA_SSH`. A dropped forward fails loud and is not respawned (R5). `teardown.sh` undoes the bridge on every exit.
 - **The pin (F5, T2, R10, R11).** `apps/web-platform/infra/bastion-ssh-host-key.pub` pins the Terraform host key, written
   by `scripts/capture-bastion-host-key.sh` after a three-way fingerprint match. A precondition on `hcloud_server.bastion`
@@ -695,3 +701,125 @@ This amends the fix-round-2 entries "C2's scope" and "The sweep's contract" abov
   (`terraform "apply"`, `ap""ply`, `\apply`, `"terraform" apply`); an apply seen only after quote removal is a
   violation, and a command naming terraform that cannot be split into words is an unreadable apply. The full text is
   in the sweep's header in `tests/scripts/test-jump-holder-gate.sh`.
+
+## Addendum — 2026-12-07 (#12867 connector PR)
+
+**Status: adopting until C-b's activation replace passes its after-read.** The connector PR is two PRs. C-a adds
+`var.tunnel_connector_holders` (default `["web-2"]`), the census model, the replace guard and the bastion's connector
+code, rendered off: the bastion's off render is byte-identical, so C-a needs no replace and takes the "No re-read"
+clause. C-b flips the holders to `["web-2", "bastion"]`; nothing changes live until the bastion replace that follows it.
+Plan: `knowledge-base/project/plans/archive/20261210-221015-2026-12-07-feat-bastion-tunnel-connector-registry-dialer-pr-plan.md` (rulings F1-F17,
+R1-R14, Ruled by CTO agent, 2026-12-07; F15 re-ruled 2026-12-09; the #13894 review's rulings A-H and R10, Ruled by CTO
+agent, 2026-12-10). Acts are in `bastion-host.md`, "The tunnel connector".
+
+This addendum amends five things in the text above:
+
+- **Identity, not origin address.** The 2026-12-07 amendment's "Connector PR" bullet (in the 2026-12-01 addendum)
+  matched each connection's `origin_ip` to a holder's public IPv4. Cloudflare returns `origin_ip` null, so that check
+  cannot be asserted. The bastion instead reads its connector id from cloudflared's `/diag/tunnel` and sends it as
+  Sentry stage `tunnel_connector connector_id=<id>`, on every cloudflared start and once a day. It is matched against
+  the connections API's `conns[].client_id`. The web host's connector is identified by elimination.
+- **Where the two-connector read happens.** It moves from "at its merge" to the after-read that follows C-b's activation
+  replace: census `ok 2` with the bastion's sent id among the live ids, `paused=false status=up`, and dials of
+  `deploy.`, `ssh.` and `registry.`, 10 runs each.
+- **The jump account's `from=`.** While the bastion is a holder, the key `from=` gains 10.0.1.70, because a dial through
+  the bastion's own connector reaches sshd over loopback with that source. The nft input row is unchanged.
+- **Decision wording.** "Through the bastion's connector" (Decision, deploys and Inngest) reads "through the tunnel's
+  connectors": one tunnel has no traffic steering, so a request reaches whichever holder's connector Cloudflare picks.
+- **Replace gating.** The last two sentences of the 2026-12-07 amendment's "Connector PR" bullet ("After it merges, a
+  bastion replace and a replace of the other connector's holder start only when that read shows both connectors active.
+  A bastion recovery is exempt.") are replaced by the rule "No replace takes the last connector" below. The old rule
+  would forbid re-birthing a bastion whose connector is dead.
+
+Field note: the `tunnel_connector` role field named in "Roles are fields" and in "Derived inputs and their owner" does
+not exist. The holders are `var.tunnel_connector_holders`, a set, and the one-holder validation on it reads "exactly one
+`var.web_hosts` key plus an optional `bastion`".
+
+Rules that hold from C-a on:
+
+- **Sole path.** Holders are exactly one `var.web_hosts` key plus an optional `bastion`; the bastion is never the only
+  connector. The bastion is never the only committed holder; it can be the only live connector while the web host's is
+  down. A variable validation checks the shape; preconditions on the tunnel config and the bastion check membership.
+- **Holder-free origins.** The bastion connector's output rows come from `local.bastion_connector_origins`, which never
+  reads the jump holder, so a jump move never changes the bastion's rows. While the bastion is a connector holder, the
+  jump holder must be web-1 or the bastion (a precondition on both the tunnel config and the bastion, not a validation:
+  Terraform 1.10.5 skips a validation under a `-target` that does not reach it). `bastion-origins-holder-swap.test.sh`
+  proves it with the holder rewritten in a sandbox.
+- **No replace takes the last connector.** A guard in `tests/scripts/lib/bastion-host-replace-gate.sh`, called by the
+  bastion replace route and the web-host replace job, refuses a replace whose target holds the sole live connector.
+  Zero live passes; an unreadable census or Sentry read refuses; recovery is exempt. The same library's plan guard runs
+  on the saved plan before every CI apply in the web-platform root, and refuses a plan deleting two or more holder
+  candidates while any connector is live. The bastion's id goes to an infra-only Sentry project, `bastion-identity`.
+  Not covered: an operator-local apply (#13914) and the boot-verify poweroff (#13915).
+- **A new plan dependency.** `hcloud_server.bastion` references the tunnel's token, so a `-target` plan of the bastion
+  now pulls in the Cloudflare tunnel even with the connector off. A Cloudflare API failure fails a bastion birth or
+  replace plan; it fails safe.
+- **Census against the holders.** The census verdict is `ok` only when the live count equals the committed holders count
+  (`tunnel-connector-holders.lock`); `under_expected` pages.
+- **The drain is a revert.** There is no watchdog. Reversal is a revert of C-b plus a bastion replace.
+- **Step 7 (#12871).** Before web-1 is removed, both the `deploy.` origin and the jump drain target must move off it.
+
+### Addendum: 2026-12-10, J-b1 (#12867)
+
+J-b1 adds one owner-dispatched dial and changes no status above: `jump-dial-probe.yml` `arm=via-web-2` writes a second
+config with `write-ssh-config.sh --rehearsal-via web-2` and logs in to the bastion as `soleur-jump` through web-1 and
+web-2 (its one admitted source), refusing unless `local.jump_holder` is web-1, so the bastion hop is proven before J-b2
+makes it CI's jump; the reasons it reports and their next acts are in `bastion-host.md`.
+
+### Addendum: 2026-12-12, J-b2 (#12867)
+
+J-b2 flips `local.jump_holder` in `apps/web-platform/infra/tunnel.tf` from `"web-1"` to `"bastion"` (repointing the
+`ssh.` tunnel ingress to `ssh://10.0.1.70:22`), discharging both the "Jump PR" move and the "CI dial change" move
+(#14009) and moving the J-a addendum above to `accepted`. All architecture records (ADR-220, ADR-114, C4, encryption
+posture ledger, breach runbook) are worded against `local.jump_holder` (`web-1` or `bastion`) so the stacked drain PR
+J-c stays minimal (R3).
+
+- **Rehearsal evidence (R6).** `knowledge-base/engineering/operations/jump-flip-evidence.md` carries the verbatim
+  `JB_ARM_RUN` record for `jump-dial-probe.yml` `arm=via-web-2` run `48910818094` (`verdict=PASS`, `hops=3 targets=3 ok=3`).
+- **Drain-PR keeper (R13).** Under the 2026-12-07 amendment ("At every later merge or dispatch while `jump_holder` is the
+  bastion, the drain PR is rebased on `main` with green checks"), `.github/workflows/jump-drain-keeper.yml` runs on
+  every push to `main` (and `workflow_dispatch` on `main`): inert unless `local.jump_holder == "bastion"`, cleanly
+  defers on the initial flip push (`HEAD~1 != bastion`, awaiting the R3 `rebase --onto` rebuild), and otherwise checks
+  that the single same-repo J-c/J-e drain PR is open and non-draft on `main`, its diff sets `web-1`, and its checks
+  have no failures, then runs `gh pr update-branch` with a scoped `soleur-infra` App token (`contents:write`,
+  `pull_requests:write`, revoked on exit) so PR checks trigger, and opens or updates one deduplicated `action-required`
+  issue on conflict, empty diff, or red checks. **Crons and dispatches do not move `main`, so the last keeper run covers
+  them** (any post-update check regression surfaces on the next push to `main`, via manual `workflow_dispatch`, and
+  before any `#12867` merge or F7 dispatch via `--act later-act` `it_jc_green`).
+- **Guard 2, R11, R12.** `terraform-target-parity.test.ts` pins that `cloudflare_zero_trust_tunnel_cloudflared_config.web`'s
+  dependency closure reaches no bastion resource and that the non-SSH plan/apply steps precede and are ungated by the
+  SSH bridge (R5). `bastion.test.sh` enforces the R11/U7 birth-input freeze (`jump_holder_committed`) while
+  `local.jump_holder == "bastion"`, pinning both `bastion-jump-inputs.lock`'s sha256 and `tls_private_key.ci_ssh`'s
+  block sha256 in `ci-ssh-key.tf` (inert while web-1 holds the jump). The narrow J-c dispatch route (R12) is tracked
+  in #14046.
+- **Bastion `PerSourcePenalties` at OpenSSH ≥ 9.8 (not set now).** Because every CI SSH session reaches the bastion's
+  `sshd` from the connector holder (`10.0.1.11`, web-2), OpenSSH ≥ 9.8 `PerSourcePenalties` would penalize `10.0.1.11`
+  on repeated unauthenticated banner probes (`jump_up`). Ubuntu 24.04 ships OpenSSH 9.6, so `PerSourcePenaltyExemptList
+  10.0.1.11` is **not set now**; setting it is a `user_data` edit and requires a bastion replace when the base image
+  moves to OpenSSH ≥ 9.8.
+
+J-c (#12867) returns the jump to web-1; the merge commit dates it.
+
+### Addendum: 2026-12-13, CI key custody move (#12867 step 3, #13786)
+
+The CI SSH key leaves the main root, whose state Tier A can read (ADR-320 decision 3). A new root,
+`apps/web-platform/infra/ci-ssh-key-root/`, holds the key (`tls_private_key.ci_ssh`), a narrow Doppler project
+(`soleur-ci-ssh`, config `prd`) that receives the private key and the Access token pair, and its own Access service
+token. That token gets a zone-scoped, non-identity policy at precedence 2 on the existing `ssh.` application. State sits
+in `soleur-terraform-state-privileged` and is read by the `GIT_DATA_ROOT_STATE_*` pair, which now guards two roots.
+`apply-ci-ssh-key-root.yml` is dispatch-only behind `web-platform-infra-apply`. It refuses any plan except creates and
+no-ops, and it runs the rotation gate (`ci_key_rotation_gate`) before the apply.
+
+- **Order, inside the web-1 window.** The steps run after #14049 merges and before J-d, and each merge needs its own typed go:
+  - M1 adds the root and its workflow (no caller changes).
+  - M2 accepts the new public key on web-1 and web-2 and mints the narrow project's read token.
+  - M3 cuts every caller over to the narrow project.
+  - M4 rebuilds the bastion with only the new key, deletes the three old keys from `prd_terraform`, and destroys the old `ci_ssh` Access token and its precedence-1 policy. Until then the main root's ssh. application carries `prevent_destroy` (a replace would delete the new root's policy with it), and the new root's plan compares its committed application id with the live application (CTO V1, 2026-12-13); M4 moves the application into the new root or keeps that guard.
+  - The J-d plan is gated on M4 (CTO E5).
+- **Endpoint.** The root's backend names the Soleur account's R2 host: the same host, privileged bucket and
+  `GIT_DATA_ROOT_STATE_AWS_*` pair as `git-data-root-key` after #13199 P3 (#14068, runbook step 11). CTO ruling
+  2026-12-14, superseding the 2026-12-13 ruling that made the root a member of `r2-legacy-endpoint-shrink.test.ts`:
+  the legacy pair was revoked at step 8, so a legacy host cannot be reached. The root is not in that test's lists and
+  `CAPS.roots` stays 10. `ci-ssh-key-root.test.sh` pins the host equal to `git-data-root-key`'s.
+- **F3 residual.** The Tier-A `cf_api_token` can still create Access service tokens until #9294 moves it, so the move
+  narrows who can read the CI key, not who can mint an Access credential.

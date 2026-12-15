@@ -63,6 +63,7 @@
   "hcloud_network",
   "hcloud_network_subnet",
   "hcloud_placement_group",
+  "hcloud_primary_ip",
   "hcloud_server",
   "hcloud_server_network",
   "hcloud_ssh_key",
@@ -76,15 +77,21 @@
   "sentry_alert",
   "sentry_cron_monitor",
   "sentry_issue_alert",
+  "sentry_key",
+  "sentry_project",
   "sentry_uptime_monitor",
   "supabase_project",
   "terraform_data",
   "tls_private_key",
   "tls_self_signed_cert",
   "cloudflare_account_token",
+  "cloudflare_queue",
+  "cloudflare_queue_consumer",
+  "cloudflare_r2_bucket_lifecycle",
   "cloudflare_workers_custom_domain",
   "cloudflare_workers_script",
-  "cloudflare_workers_script_subdomain"
+  "cloudflare_workers_script_subdomain",
+  "cloudflare_workflow"
  ],
  "non_iac_stores": [
   "supabase.prd",
@@ -93,6 +100,7 @@
   "betterstack.logs",
   "r2.terraform_state_backend",
   "keyward.durable_objects",
+  "factory_orchestrator.durable_objects",
   "web_host.container_writable_layer",
   "byok.encryption_envelope"
  ],
@@ -110,6 +118,38 @@
     "disclosed_as": "not-publicly-claimed",
     "live_verification": "unavailable:named SOC 2 attestation formalization pending; tracked #6911",
     "pqc_status": "unverified"
+   }
+  },
+  {
+   "store": "cloudflare_r2_bucket.factory_artifact_store_eu",
+   "kind": "provider-bucket",
+   "at_rest": {
+    "mechanism": "provider-managed:Cloudflare-R2-SOC2-Type-II",
+    "evidence": "apps/factory-orchestrator/infra/storage.tf resource \"cloudflare_r2_bucket\" \"factory_artifact_store_eu\" (jurisdiction = \"eu\", location = \"weur\") + lifecycle TTL rules (30d v1/forensic-transcripts/, 90d v1/structured-evidence/ and v1/stage-manifests/). Cloudflare R2 encrypts stored objects at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/) and holds an AICPA SOC 2 Type II attestation in scope per Cloudflare Trust Hub. Gate 2 staging root (synthetic test artifacts only; pre-LLM redacted before put by apps/factory-orchestrator/worker/src/compounding-pipeline.ts).",
+    "attestation_url": "https://www.cloudflare.com/trust-hub/compliance-resources/soc-2/",
+    "retrieved_on": "2026-12-13",
+    "defends_against": "Cloudflare-managed at-rest encryption of stored pre-redacted factory artifacts against physical-media compromise in Cloudflare EU infrastructure",
+    "does_not_defend": "a leaked R2/Workers API token, an application-layer read via the bound Worker, or Cloudflare US corporate importer Chapter V posture (pre-Gate-3 L1a verification tracked on #14053); provider-managed keys are not customer-held keys",
+    "disclosed_as": "not-publicly-claimed",
+    "live_verification": "unavailable:provider-managed at-rest encryption; SOC 2 Type II report is NDA-gated",
+    "symmetric_key_bits": 256,
+    "pqc_status": "symmetric-256-grover-safe"
+   }
+  },
+  {
+   "store": "factory_orchestrator.durable_objects",
+   "kind": "provider-db",
+   "at_rest": {
+    "mechanism": "provider-managed:Cloudflare-Durable-Objects-LUKS-AES-256",
+    "evidence": "MainGuardDOEntrypoint and CallbackInboxDOEntrypoint SQLite storage in EU jurisdiction (apps/factory-orchestrator/infra/worker.tf new_sqlite_classes, pinned via .jurisdiction(\"eu\") in apps/factory-orchestrator/worker/src/main-guard-do.ts and cf-adapters.ts). Holds ephemeral coordination state only (1-row repo_guard_state fencing/health signals and bounded TTL-pruned nonce/callback dedup keys) — zero customer source code, zero PII, and zero credentials.",
+    "attestation_url": "https://developers.cloudflare.com/durable-objects/reference/data-security/",
+    "retrieved_on": "2026-12-13",
+    "defends_against": "physical-media compromise of retired or seized Cloudflare disks holding Durable Object SQLite storage",
+    "does_not_defend": "a compromised Worker deployment or Cloudflare API token with Workers Scripts Write, or Cloudflare itself as operator of the edge runtime",
+    "disclosed_as": "not-publicly-claimed",
+    "live_verification": "unavailable:Cloudflare exposes no at-rest attestation API for Durable Object storage",
+    "symmetric_key_bits": 256,
+    "pqc_status": "symmetric-256-grover-safe"
    }
   },
   {
@@ -186,7 +226,7 @@
    },
    "at_rest": {
     "mechanism": "luks",
-    "evidence": "apps/web-platform/infra/cloud-init-git-data.yml, anchored on content not line numbers (cq-cite-content-anchor-not-line-number): the `cryptsetup luksFormat --batch-mode --type luks2 --key-file -` and `cryptsetup luksOpen --key-file - \"$DEV\" git-data` calls, and the `/dev/mapper/git-data /mnt/git-data-luks ext4` fstab line. Key: random_password.git_data_luks + doppler_secret.git_data_luks_key (git-data-luks.tf)",
+    "evidence": "apps/web-platform/infra/cloud-init-git-data.yml, anchored on content not line numbers (cq-cite-content-anchor-not-line-number): the `cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file -` and `cryptsetup luksOpen --key-file - \"$DEV\" git-data` calls, and the `/dev/mapper/git-data /mnt/git-data-luks ext4` fstab line. Key: random_password.git_data_luks + doppler_secret.git_data_luks_key (git-data-luks.tf)",
     "defends_against": "a seized/RMA'd or snapshot-imaged git-data block volume: unreadable without the Doppler-held passphrase",
     "does_not_defend": "a leaked credential, an app-layer read on the unlocked host, or exfiltration via a compromised git-data process. ALSO, by design since the ADR-198 Addendum of 2026-09-18 (#8210): the Doppler service token baked into the git-data host's user_data (/etc/default/git-data-doppler at 0600 root, and readable by root from the Hetzner metadata endpoint) fetches GIT_DATA_LUKS_KEY at every boot through apps/web-platform/infra/git-data-luks-reopen.service (ExecStart: `doppler run … --only-secrets GIT_DATA_LUKS_KEY … --no-fallback -- git-data-luks-reopen.sh`), so this volume's encryption does NOT defend (i) a joint seizure of the host's root disk (or a root-disk snapshot) together with this volume, while that token is valid or, after it is revoked, from any image that holds or can recover the encrypted fallback file the two first-boot runcmd `doppler run` calls in cloud-init-git-data.yml write without --no-fallback under DOPPLER_CONFIG_DIR=/tmp/.doppler (Doppler CLI default: every prd_git_data secret, GIT_DATA_LUKS_KEY included, encrypted under a passphrase derived from the token, project and config, all on that same disk, so revoking the token does not lock it unless GIT_DATA_LUKS_KEY is also rotated on the volume; whether that file persists on the current host is not measured; #13634), or (ii) root on the running host. The disclosed_as anchor's 'does not by itself resist a compromise of that server' is read to include seizure of that server's system disk (CLO, 2026-12-06). Residual risk accepted by the owner on 2026-12-06 (#8620 comment 7455216936, after the CTO ruling in comment 7455177067), no expiry; re-evaluated if a PR closing #13620 (network-bound unlock) merges, if the Doppler token's scope changes (#6167), at the first arms-length user (tracked #13635), if #13634 reaches a replaced host, or on any compromise of the git-data host. Recorded here in does_not_defend rather than under an exception, where the ledger's LUKS rows record their residuals. Moved here on 2026-12-06 from git_data.baked_credentials_on_host, which carried it under an expiring plaintext exception. SUPERSEDED 2026-12-06 (#8620), as to disclosed_as 'not-publicly-claimed': until 2026-12-06 this row's disclosed_as read not-publicly-claimed, although the privacy policy has claimed LUKS for this store since 2026-12-02 (#8620).",
     "disclosed_as": "docs/legal/privacy-policy.md:the passphrase is reachable through a credential held on the server that uses it, so the at-rest encryption does not by itself resist a compromise of that server",
@@ -204,7 +244,7 @@
    },
    "at_rest": {
     "mechanism": "luks",
-    "evidence": "apps/web-platform/infra/inngest-redis-luks.tf, resource \"hcloud_volume\" \"inngest_redis_luks\"; apparatus: cloud-init-inngest.yml's `cryptsetup luksFormat` plus `cryptsetup luksOpen --key-file - \"$DEV\" inngest-redis` (the boot-time reopen resolves the same mapper, inngest-redis, which device_binding.mapper names); key: resource \"random_password\" \"inngest_redis_luks\" + resource \"doppler_secret\" \"inngest_redis_luks_key\", co-located in inngest-redis-luks.tf. OBSERVED 2026-09-20 (#8296): the terminal SOLEUR_INNGEST_LUKS_CUTOVER row at 15:29:10Z (reason=cutover-complete, flag=done, phase=swapped, exit_code=0, k_freeze=1366, e_freeze=1355) and the post-cutover SOLEUR_INNGEST_SERVER_PROBE row at 15:36:40Z from host_role=dedicated (data_mount_src=/dev/mapper/inngest-redis, data_mount_devid=scsi-0HC_Volume_106903269, redis_active, 1437 keys). The detector for a return to the plaintext volume, logtail_exploration_alert.inngest_luks_wrong_volume, armed on the push apply of b53173a04 (run 35605929787) and read back paused=false at 2026-09-21T14:18:56Z; this row flipped only after that read-back, so the claim never outran its detector. Content anchors only, never line numbers (cq-cite-content-anchor-not-line-number).",
+    "evidence": "apps/web-platform/infra/inngest-redis-luks.tf, resource \"hcloud_volume\" \"inngest_redis_luks\"; apparatus: cloud-init-inngest.yml's `cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file -` plus `cryptsetup luksOpen --key-file - \"$DEV\" inngest-redis` (the boot-time reopen resolves the same mapper, inngest-redis, which device_binding.mapper names); key: resource \"random_password\" \"inngest_redis_luks\" + resource \"doppler_secret\" \"inngest_redis_luks_key\", co-located in inngest-redis-luks.tf. OBSERVED 2026-09-20 (#8296): the terminal SOLEUR_INNGEST_LUKS_CUTOVER row at 15:29:10Z (reason=cutover-complete, flag=done, phase=swapped, exit_code=0, k_freeze=1366, e_freeze=1355) and the post-cutover SOLEUR_INNGEST_SERVER_PROBE row at 15:36:40Z from host_role=dedicated (data_mount_src=/dev/mapper/inngest-redis, data_mount_devid=scsi-0HC_Volume_106903269, redis_active, 1437 keys). The detector for a return to the plaintext volume, logtail_exploration_alert.inngest_luks_wrong_volume, armed on the push apply of b53173a04 (run 35605929787) and read back paused=false at 2026-09-21T14:18:56Z; this row flipped only after that read-back, so the claim never outran its detector. Content anchors only, never line numbers (cq-cite-content-anchor-not-line-number).",
     "defends_against": "a seized, RMA'd or snapshot-imaged Hetzner block volume: the Inngest queue and run-state AOF (in-flight job payloads, i.e. user prompts and agent output) are unreadable without the Doppler-held LUKS passphrase",
     "does_not_defend": "a leaked credential; an app-layer read on the unlocked dedicated host; exfiltration through a compromised redis or inngest process; and a dead probe pipeline, which the wrong-volume alert reads as healthy under on_missing_data = treat_as_zero (D1, #8516). ALSO, and this is the one a reader must not miss: this volume is now the ONLY copy of the Inngest store, and the Doppler key INNGEST_REDIS_LUKS_KEY is the only copy of the passphrase the host reads; an independent second copy of the passphrase exists in Terraform state (the R2 backend, with no versioning), so losing the volume is data loss with no second copy, and losing both passphrase copies is the same. Hetzner delete protection on the volume and prevent_destroy on the volume, the passphrase pair and the two Doppler cascade parents were declared in Terraform by #9879 (ADR-282) and merged in PR #9925 (2026-10-11); the Hetzner delete-protection flag was read back as `protected` on 2026-10-15 (point-in-time; `prevent_destroy` is a plan-time control and is not read back); they defend against mistaken deletes, NOT against a holder of the read/write Hetzner token (which can lift protection), or the three writers of the Doppler copy (the inngest cutover arm token, the workplace Doppler token DOPPLER_TOKEN_TF, which the loader delivers only to opted-in jobs since #13626 (and, via soleur-infra-privileged/prd, any DOPPLER_TOKEN_INFRA_PRIVILEGED holder until #13790), and the host boot token inngest-boot), and neither the ciphertext nor the LUKS header has a backup (no escrow copy exists by decision, ADR-142). The plaintext copy that once sat beside it, hcloud_volume.inngest_redis, was destroyed on 2026-10-09 (Hetzner GET /v1/volumes/106261946 answered 404 at 16:21:26Z; destroy run 37958051426); that erasure is logical, guest-side and self-attested, not physical",
     "disclosed_as": "not-publicly-claimed",
@@ -225,7 +265,7 @@
    },
    "at_rest": {
     "mechanism": "luks",
-    "evidence": "apps/web-platform/infra/cloud-init-registry.yml — content anchors: `cryptsetup luksFormat --batch-mode --type luks2 --key-file - \"$DEV\"`, `cryptsetup luksOpen --key-file - \"$DEV\" registry`, fstab `/dev/mapper/registry /var/lib/zot ext4 defaults,nofail 0 2`, and the registry-luks-open.sh write_files block (the boot-time reopen); key: random_password.registry_luks + doppler_secret.registry_luks_key (zot-registry.tf). CORRECTED 2026-09-19 (#8386): the previous citation addressed this file by line number, which the dispatcher-era edits had already moved; anchors are content, never coordinates. HONESTY NOTE, carried forward from the live_verification prose this row's 2026-09-20 flip replaced: disclosed_as is ASSERTED rather than linted for a luks row — check_at_rest hands mechanism=luks to check_luks_row, which returns before check_disclosed_as_not_encrypted ever runs, so the `not-publicly-claimed` value below is verified by no gate. And the apparatus behind live_verification carried a broken discriminator until #8417: store_probe_rc emitted a PID rather than an exit code (fixed; store_probe_rc=cs0.bk0 on boot 5639cc07). Neither affects this row's at-rest evidence. THE OBSERVATION ITSELF, recorded here because live_verification's grammar has no room for it and the rehearsal_luks row sets the precedent: boot b3ec6c3b-e25d-4786-8c2e-66621e2de8aa, delivered by registry-host-replace run 35489418603 (2026-09-20T04:33Z, zot store volume preserved) carrying the emitter merged at e193d7b8b; measured across 120 SOLEUR_ZOT_DISK rows as of 2026-09-20T14:31Z, every one reading store_luks=yes with store_mount_src=/dev/mapper/registry and store_mount_devid == store_expected_devid == scsi-0HC_Volume_106585109; graded by scripts/followthroughs/registry-luks-live-8386.sh. WHAT THAT PROBE DOES NOT ESTABLISH, stated so the word `available` is not read as stronger than it is: it omits luks-monitor.sh's passphrase re-test and header-UUID read, deliberately, because a per-tick `doppler secrets get` on a */5 cron is a different risk posture (cloud-init-registry.yml, anchor 'store_luks=yes means'). So store_luks=yes means the store SITS ON a LUKS container, never that we can still unlock it; the unlock half is now re-tested daily by the escrow re-test (#8408). hcloud_volume.workspaces_luks, the other `available` row, is backed by the five-step daily probe; the two share the word and not the strength.",
+    "evidence": "apps/web-platform/infra/cloud-init-registry.yml — content anchors: `cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - \"$DEV\"`, `cryptsetup luksOpen --key-file - \"$DEV\" registry`, fstab `/dev/mapper/registry /var/lib/zot ext4 defaults,nofail 0 2`, and the registry-luks-open.sh write_files block (the boot-time reopen); key: random_password.registry_luks + doppler_secret.registry_luks_key (zot-registry.tf). CORRECTED 2026-09-19 (#8386): the previous citation addressed this file by line number, which the dispatcher-era edits had already moved; anchors are content, never coordinates. HONESTY NOTE, carried forward from the live_verification prose this row's 2026-09-20 flip replaced: disclosed_as is ASSERTED rather than linted for a luks row — check_at_rest hands mechanism=luks to check_luks_row, which returns before check_disclosed_as_not_encrypted ever runs, so the `not-publicly-claimed` value below is verified by no gate. And the apparatus behind live_verification carried a broken discriminator until #8417: store_probe_rc emitted a PID rather than an exit code (fixed; store_probe_rc=cs0.bk0 on boot 5639cc07). Neither affects this row's at-rest evidence. THE OBSERVATION ITSELF, recorded here because live_verification's grammar has no room for it and the rehearsal_luks row sets the precedent: boot b3ec6c3b-e25d-4786-8c2e-66621e2de8aa, delivered by registry-host-replace run 35489418603 (2026-09-20T04:33Z, zot store volume preserved) carrying the emitter merged at e193d7b8b; measured across 120 SOLEUR_ZOT_DISK rows as of 2026-09-20T14:31Z, every one reading store_luks=yes with store_mount_src=/dev/mapper/registry and store_mount_devid == store_expected_devid == scsi-0HC_Volume_106585109; graded by scripts/followthroughs/registry-luks-live-8386.sh. WHAT THAT PROBE DOES NOT ESTABLISH, stated so the word `available` is not read as stronger than it is: it omits luks-monitor.sh's passphrase re-test and header-UUID read, deliberately, because a per-tick `doppler secrets get` on a */5 cron is a different risk posture (cloud-init-registry.yml, anchor 'store_luks=yes means'). So store_luks=yes means the store SITS ON a LUKS container, never that we can still unlock it; the unlock half is now re-tested daily by the escrow re-test (#8408). hcloud_volume.workspaces_luks, the other `available` row, is backed by the five-step daily probe; the two share the word and not the strength.",
     "defends_against": "a seized/RMA'd or snapshot-imaged Hetzner block volume: OCI blobs + cosign signatures are unreadable without the Doppler-held LUKS passphrase",
     "does_not_defend": "a leaked credential, an app-layer read on the unlocked live registry host, or exfiltration via a compromised zot process. The reboot window in which zot could serve a root-fs directory is closed by the #8408 launch gate (zot's start requires the LUKS filesystem's sentinel, on every container start), delivered on boot 5639cc07 by registry-host-replace run 35672138112 (2026-09-22T00:30:15Z). The window stays MEASURABLE via the store_luks field #8386 delivered (first observed on boot b3ec6c3b, 2026-09-20; 342 of 342 rows on that boot read yes, none absent) and GRADED by the registry_store_not_luks alert, which pages on any trusted head lacking store_luks=yes. A passphrase that no longer opens the header is likewise graded by the daily escrow re-test (store_escrow= on the same heartbeat; first read ok on boot 5639cc07, observed 2026-09-22T00:50:02Z).",
     "disclosed_as": "not-publicly-claimed",
@@ -268,7 +308,7 @@
    },
    "at_rest": {
     "mechanism": "luks",
-    "evidence": "apps/web-platform/infra/cloud-init-git-data.yml, anchored on content not line numbers (cq-cite-content-anchor-not-line-number): the SAME `cryptsetup luksFormat --batch-mode --type luks2 --key-file -` and `cryptsetup luksOpen --key-file - \"$DEV\" git-data` calls the production host runs, because the rehearsal renders from modules/git-data-userdata and boots the identical template. Key: random_password.rehearsal_luks + doppler_secret.rehearsal_luks_key (rung2-rehearsal/rehearsal.tf), written into a SCRATCH Doppler config, never prd_git_data. Observed twice: rung-2 rehearsal run 34768256297 (2026-09-13, evidence PR #8126) and the production host (born run 34836141887, re-birthed by git-data-host-replace run 34861860722 after the first host died in cloud-init; `boot_complete` 2026-09-14T15:27:24Z from the replaced host, `luks_mounted=yes`, Better Stack table t520508_soleur_git_data_prd_logs, host_name soleur-git-data) — the same rendered template's luksOpen stage on real hardware. scripts/followthroughs/git-data-rung2-evidence-capture.sh refuses to write evidence if any boot_complete boolean reads `no`; the presence-of-`yes` check lives in the birth workflow's poll step.",
+    "evidence": "apps/web-platform/infra/cloud-init-git-data.yml, anchored on content not line numbers (cq-cite-content-anchor-not-line-number): the SAME `cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file -` and `cryptsetup luksOpen --key-file - \"$DEV\" git-data` calls the production host runs, because the rehearsal renders from modules/git-data-userdata and boots the identical template. Key: random_password.rehearsal_luks + doppler_secret.rehearsal_luks_key (rung2-rehearsal/rehearsal.tf), written into a SCRATCH Doppler config, never prd_git_data. Observed twice: rung-2 rehearsal run 34768256297 (2026-09-13, evidence PR #8126) and the production host (born run 34836141887, re-birthed by git-data-host-replace run 34861860722 after the first host died in cloud-init; `boot_complete` 2026-09-14T15:27:24Z from the replaced host, `luks_mounted=yes`, Better Stack table t520508_soleur_git_data_prd_logs, host_name soleur-git-data) — the same rendered template's luksOpen stage on real hardware. scripts/followthroughs/git-data-rung2-evidence-capture.sh refuses to write evidence if any boot_complete boolean reads `no`; the presence-of-`yes` check lives in the birth workflow's poll step.",
     "defends_against": "a seized/RMA'd or snapshot-imaged rehearsal block volume between creation and teardown: unreadable without the throwaway Doppler-held passphrase",
     "does_not_defend": "anything readable while the rehearsal host is up and the mapper is open; and the passphrase in the rehearsal root's terraform.tfstate (distinct R2 key, so it is not prod material)",
     "disclosed_as": "not-publicly-claimed",
@@ -286,7 +326,7 @@
    },
    "at_rest": {
     "mechanism": "luks",
-    "evidence": "apps/web-platform/infra/cloud-init-inngest.yml, content anchors: `cryptsetup luksFormat --batch-mode` and `cryptsetup luksOpen` against the volume resolved from inngest_luks_volume_id, opening mapper inngest-redis (MAPPER=/dev/mapper/inngest-redis, fstab /mnt/data) — the SAME rendered template the production inngest host boots, so the apparatus citation is prod's own. Key: random_password.rehearsal_redis_password -> doppler_secret.rehearsal_redis_password (inngest-provision-rehearsal/rehearsal.tf), staged into a NON-inheriting scratch doppler_environment (rehearsal_<runid>), never prd.",
+    "evidence": "apps/web-platform/infra/cloud-init-inngest.yml, content anchors: `cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file -` and `cryptsetup luksOpen` against the volume resolved from inngest_luks_volume_id, opening mapper inngest-redis (MAPPER=/dev/mapper/inngest-redis, fstab /mnt/data) — the SAME rendered template the production inngest host boots, so the apparatus citation is prod's own. Key: random_password.rehearsal_redis_password -> doppler_secret.rehearsal_redis_password (inngest-provision-rehearsal/rehearsal.tf), staged into a NON-inheriting scratch doppler_environment (rehearsal_<runid>), never prd.",
     "defends_against": "a seized, detached, or snapshot-imaged volume carrying the rehearsal host's Redis AOF scratch",
     "does_not_defend": "in-flight compromise of a live boot; the volume's whole life is one throwaway boot, destroyed by the workflow teardown",
     "disclosed_as": "not-publicly-claimed",
@@ -311,7 +351,7 @@
    },
    "at_rest": {
     "mechanism": "luks",
-    "evidence": "apps/web-platform/infra/server.tf — resource hcloud_volume.workspaces and hcloud_volume_attachment.workspaces share one for_each (content anchor: `for_each = local.plaintext_workspaces_hosts`, every web host except web-1: web-2 only). The volume declares no `format`, so it is born raw and the baked apps/web-platform/infra/workspaces-luks-provision.sh formats it at first boot (`cryptsetup luksFormat`, then `luksOpen`, mapper `workspaces`); the passphrase is the web-class key pair (random_password.workspaces_luks_web written to doppler_secret.workspaces_luks_web_key, read by the instance through doppler_service_token.workspaces_luks_fresh_boot_web). Observed 2026-10-10 and re-read 2026-10-11: volume 107059048 (soleur-web-platform-data-web-2, born raw 2026-10-06T18:21Z by the gated rebirth, apply run 37508997529) is attached to web-2; the running instance's readiness row reads `luks=1 luks_arm=opened escrow=ok` (boot dd08ac9d, 2026-10-07T20:07Z); the daily luks-monitor probe rows read `device_type=crypto_LUKS mount_source=/dev/mapper/workspaces` on three distinct days, and the #6931 grader returned PASS (sweeper run 38083925201). `available` here means: the probe is host-side luks-monitor rows read from Better Stack and judged daily by the `web2_marker` job of workspaces-luks-verify.yml (the web-1 SSH probe does not cover web-2). It establishes that the volume sits on a LUKS container the instance opened; it does not establish that the volume reopens after a reboot, and web-2 is not routed workspace data (serving weight 0; its volume contents are not probed). The static chain describes the declared configuration of new hosts (user_data is under ignore_changes); the running web-2 is covered by the probe rows alone. The hcloud_volume.registry row makes the same distinction: the two share the word and not the strength. #13365 (PR #13677 + PR #13701, deployed 2026-12-07, release run 47941271063): this volume also backs web_host.container_writable_layer on soleur-web-2 via per-container-generation bind-mounts (/mnt/data/worktrees/<gen>/worktrees -> /var/lib/soleur/worktrees and <gen>/claude -> /home/soleur/.claude), verified live on soleur-web-2 (WORKTREES_LUKS_CHECK: ok, WORKTREES_LUKS_CANARY: ok http=503, WORKTREES_REAP, worktrees_luks_probe enforced=1 with all 4 LUKS booleans true).",
+    "evidence": "apps/web-platform/infra/server.tf — resource hcloud_volume.workspaces and hcloud_volume_attachment.workspaces share one for_each (content anchor: `for_each = local.plaintext_workspaces_hosts`, every web host except web-1: web-2 only). The volume declares no `format`, so it is born raw and the baked apps/web-platform/infra/workspaces-luks-provision.sh formats it at first boot (`cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512`, then `luksOpen`, mapper `workspaces`); the passphrase is the web-class key pair (random_password.workspaces_luks_web written to doppler_secret.workspaces_luks_web_key, read by the instance through doppler_service_token.workspaces_luks_fresh_boot_web). Observed 2026-10-10 and re-read 2026-10-11: volume 107059048 (soleur-web-platform-data-web-2, born raw 2026-10-06T18:21Z by the gated rebirth, apply run 37508997529) is attached to web-2; the running instance's readiness row reads `luks=1 luks_arm=opened escrow=ok` (boot dd08ac9d, 2026-10-07T20:07Z); the daily luks-monitor probe rows read `device_type=crypto_LUKS mount_source=/dev/mapper/workspaces` on three distinct days, and the #6931 grader returned PASS (sweeper run 38083925201). `available` here means: the probe is host-side luks-monitor rows read from Better Stack and judged daily by the `web2_marker` job of workspaces-luks-verify.yml (the web-1 SSH probe does not cover web-2). It establishes that the volume sits on a LUKS container the instance opened; it does not establish that the volume reopens after a reboot, and web-2 is not routed workspace data (serving weight 0; its volume contents are not probed). The static chain describes the declared configuration of new hosts (user_data is under ignore_changes); the running web-2 is covered by the probe rows alone. The hcloud_volume.registry row makes the same distinction: the two share the word and not the strength. #13365 (PR #13677 + PR #13701, deployed 2026-12-07, release run 47941271063): this volume also backs web_host.container_writable_layer on soleur-web-2 via per-container-generation bind-mounts (/mnt/data/worktrees/<gen>/worktrees -> /var/lib/soleur/worktrees and <gen>/claude -> /home/soleur/.claude), verified live on soleur-web-2 (WORKTREES_LUKS_CHECK: ok, WORKTREES_LUKS_CANARY: ok http=503, WORKTREES_REAP, worktrees_luks_probe enforced=1 with all 4 LUKS booleans true).",
     "defends_against": "a seized, RMA'd or snapshot-imaged Hetzner block volume of web-2: workspace working copies (WORKTREE_ROOT), CLI session transcripts ($HOME/.claude), DSAR export temp workspace copies (<raw WORKTREE_ROOT>/.dsar-export-*), and /workspaces data (if routed on failover or weight>0) are unreadable without the Doppler-held web-class LUKS passphrase",
     "does_not_defend": "weight-0 failover traffic may still reach web-2 (#12983, ADR-068 addendum 2026-11-29); a compromise of the serving host (#8624: passphrase reachable through a credential held on the host); a leaked credential; any read on the host while the mapper is open; reopen after a reboot (not graded); recovery from loss of the passphrase is not verified (two copies, Doppler and unversioned Terraform state; header restore never exercised, #9948); the escrow has no re-escrow step (#9949); the volume has no Hetzner delete protection; a future web host key is covered by static evidence only until its own probe exists. Deleting/reaping generations or workspaces on ext4 does not overwrite freed blocks on the encrypted volume. Historical D38 residual: pre-2026-12-07 unencrypted writes to soleur-web-2's root disk (server 178132793, created 2026-11-28) clear on its next server replace. Container /tmp is mounted --tmpfs /tmp (RAM-backed; host swap posture unmeasured).",
     "disclosed_as": "docs/legal/privacy-policy.md:Encrypted workspace storage",
@@ -329,7 +369,7 @@
    },
    "at_rest": {
     "mechanism": "luks",
-    "evidence": "apps/web-platform/infra/workspaces-cutover.sh:2030,2041 (cryptsetup luksFormat/luksOpen, MAPPER_NAME=${WORKSPACES_MAPPER_NAME:-workspaces}); key: random_password.workspaces_luks + doppler_secret.workspaces_luks_key (workspaces-luks.tf); mount gate: soleur-host-bootstrap.sh:759-760; #13365 (PR #13677 + PR #13701, deployed 2026-12-07, release run 47941271063): this volume also backs web_host.container_writable_layer on soleur-web-platform via per-container-generation bind-mounts (/mnt/data/worktrees/<gen>/worktrees -> /var/lib/soleur/worktrees and <gen>/claude -> /home/soleur/.claude), verified live on soleur-web-platform (WORKTREES_LUKS_CHECK: ok, WORKTREES_LUKS_CANARY: ok http=200, WORKTREES_REAP, worktrees_luks_probe enforced=1 with all 4 LUKS booleans true)",
+    "evidence": "apps/web-platform/infra/workspaces-cutover.sh, content anchors: `cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - \"$FRESH_DEV\"`, `cryptsetup luksOpen --key-file - \"$FRESH_DEV\" \"$MAPPER_NAME\"`, `MAPPER_NAME=${WORKSPACES_MAPPER_NAME:-workspaces}`; key: random_password.workspaces_luks + doppler_secret.workspaces_luks_key (workspaces-luks.tf); mount gate: soleur-host-bootstrap.sh (`WORKSPACES_MOUNT=\"${WORKSPACES_MOUNT:-/mnt/data}\"`, `LUKS_MAPPER=\"${LUKS_MAPPER:-/dev/mapper/workspaces}\"`); live cryptsetup status cipher/keysize verification added in luks-monitor.sh + .github/workflows/workspaces-luks-verify.yml (#13772; pqc_status stays unverified until live post-merge observation on web-1, promotion tracked #14020); #13365 (PR #13677 + PR #13701, deployed 2026-12-07, release run 47941271063): this volume also backs web_host.container_writable_layer on soleur-web-platform via per-container-generation bind-mounts (/mnt/data/worktrees/<gen>/worktrees -> /var/lib/soleur/worktrees and <gen>/claude -> /home/soleur/.claude), verified live on soleur-web-platform (WORKTREES_LUKS_CHECK: ok, WORKTREES_LUKS_CANARY: ok http=200, WORKTREES_REAP, worktrees_luks_probe enforced=1 with all 4 LUKS booleans true)",
     "defends_against": "a seized/RMA'd or snapshot-imaged Hetzner block volume: workspace working copies (WORKTREE_ROOT), CLI session transcripts ($HOME/.claude), DSAR export temp workspace copies (<raw WORKTREE_ROOT>/.dsar-export-*), and legacy /workspaces data are unreadable without the Doppler-held LUKS passphrase",
     "does_not_defend": "a leaked service-role credential, an RLS bypass, an SSRF reaching the store, any read on the live host where the mapper is already unlocked, or a compromise of the serving host (#8624: passphrase is reachable through a credential held on the server). Deleting/reaping generations or workspaces on ext4 does not overwrite freed blocks on the encrypted volume. Historical D38 residual: pre-2026-12-07 unencrypted copies written to soleur-web-platform's root disk (server 123931471, created 2026-03-17; working copies 2026-11-05..2026-12-07, transcripts 2026-03-18..2026-12-07, export temp copies 2026-12-04..2026-12-07) may persist in unoverwritten root-disk blocks until reused or that server is next replaced. Container /tmp (used by buildArchiveToDisk ZIP staging, pdf-linearize, and inflight-checkpoint temp index) is mounted --tmpfs /tmp (RAM-backed; host swap posture unmeasured).",
     "disclosed_as": "docs/legal/privacy-policy.md:Encrypted workspace storage",
@@ -342,11 +382,11 @@
    "kind": "provider-bucket",
    "at_rest": {
     "mechanism": "provider-managed:Cloudflare-R2-SOC2-Type-II",
-    "evidence": "Cloudflare R2 stores objects encrypted at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/); Cloudflare holds an AICPA SOC 2 Type II attestation (Security/Confidentiality/Availability) with R2 in scope per the Cloudflare Trust Hub — the report is available under NDA, the attestation's existence and scope are public; the R2-backed Terraform state bucket (soleur-terraform-state, main.tf:2-6) — in-repo comments in doppler-write-token.tf:23 / ghcr-minter-doppler-token.tf:36 (that file was deleted by #8714 task 5.4) previously asserted 'encrypted' with no attestation, now substantiated",
+    "evidence": "Cloudflare R2 stores objects encrypted at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/); Cloudflare holds an AICPA SOC 2 Type II attestation (Security/Confidentiality/Availability) with R2 in scope per the Cloudflare Trust Hub — the report is available under NDA, the attestation's existence and scope are public; the R2-backed Terraform state bucket (soleur-terraform-state, main.tf:2-6) — in-repo comments in doppler-write-token.tf:23 / ghcr-minter-doppler-token.tf:36 (that file was deleted by #8714 task 5.4) previously asserted 'encrypted' with no attestation, now substantiated From the merge of PR #14137 (#13199 P4; conditioned on the merge and the per-object proof in the receipt on #13199) soleur-terraform-state is read and written on the Soleur Cloudflare account (66d4f93f…), bootstrapped outside Terraform with locationHint weur and the default jurisdiction; it holds the nine moved roots plus the factory-orchestrator root's own key. The legacy-account bucket of the same name keeps stale read-only copies until the T+30 deletion issue runs. Same vendor and attestation.",
     "attestation_url": "https://www.cloudflare.com/trust-hub/compliance-resources/soc-2/",
     "retrieved_on": "2026-07-24",
     "defends_against": "physical-media compromise of the Terraform state store",
-    "does_not_defend": "a leaked R2 token; Terraform state contains resource metadata and any non-sensitive-marked values",
+    "does_not_defend": "a leaked TF_STATE_AWS_* pair (bucket-scoped Object Read & Write on soleur-terraform-state, exported by the loader to every Tier-B job), the Tier-A prd_terraform AWS_* pair (bucket-scoped Object Read) or a leaked CF_API_TOKEN_R2_SOLEUR (account-wide; S3 pairs derivable): each reads every shared state, which holds the LUKS passphrases (random_password), SSH keys and provider tokens of the web-platform root, and the first and last can also overwrite it; a provider-managed key is not customer-held; R2 keeps no versions (#7992), so an overwrite or delete has no vendor undo; until the T+30 deletion the legacy-account stale copies stay readable with the legacy CF_API_TOKEN_R2 and the Terraform-managed cla_evidence_state_write token",
     "disclosed_as": "not-publicly-claimed",
     "live_verification": "unavailable:provider-managed at-rest; SOC 2 Type II report is NDA-gated — public attestation cited via mechanism/attestation_url; no customer-side live probe of Cloudflare disk encryption",
     "symmetric_key_bits": 256,
@@ -358,11 +398,11 @@
    "kind": "provider-bucket",
    "at_rest": {
     "mechanism": "provider-managed:Cloudflare-R2-SOC2-Type-II",
-    "evidence": "Cloudflare R2 stores objects encrypted at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/); Cloudflare holds an AICPA SOC 2 Type II attestation (Security/Confidentiality/Availability) with R2 in scope per the Cloudflare Trust Hub — the report is available under NDA, the attestation's existence and scope are public. This is the TIER-B state bucket (soleur-terraform-state-privileged, infra-privileged-environment.tf) introduced by #8209/ADR-241: its read/write keys live only in the soleur-infra-privileged Doppler project and reach a job only as a main-only GitHub environment secret, so unlike r2.terraform_state_backend its credentials are not reachable from a branch workflow. Same provider mechanism, narrower credential exposure.",
+    "evidence": "Cloudflare R2 stores objects encrypted at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/); Cloudflare holds an AICPA SOC 2 Type II attestation (Security/Confidentiality/Availability) with R2 in scope per the Cloudflare Trust Hub — the report is available under NDA, the attestation's existence and scope are public. This is the TIER-B state bucket (soleur-terraform-state-privileged, infra-privileged-environment.tf) introduced by #8209/ADR-241: until the #13199 P3 revoke its read/write keys lived only in the soleur-infra-privileged Doppler project and reach a job only as a main-only GitHub environment secret, so unlike r2.terraform_state_backend its credentials are not reachable from a branch workflow. Same provider mechanism, narrower credential exposure. Since #13199 P3 (merge of #14068) the git-data root-key state is read from the same-named bucket on the Soleur account (terraform_state_privileged_soleur); this bucket keeps a stale copy with no minted S3 write pair until its dated deletion issue.",
     "attestation_url": "https://www.cloudflare.com/trust-hub/compliance-resources/soc-2/",
     "retrieved_on": "2026-09-23",
     "defends_against": "physical-media compromise of the privileged Terraform state store",
-    "does_not_defend": "a leaked Tier-B R2 token; Terraform state contains resource metadata and any non-sensitive-marked values. At-rest encryption is not the control #8209 relies on — the control is that no branch-reachable credential can read this bucket.",
+    "does_not_defend": "a leaked legacy-account CF_API_TOKEN_R2, which reaches objects here through the R2 object REST API and can be turned into an S3 pair, so it reads the stale root-key copy until that copy is deleted (#13199 P3 deletion issue); Terraform state contains resource metadata and any non-sensitive-marked values. At-rest encryption is not the control #8209 relies on — the control is that no branch-reachable credential can read this bucket.",
     "disclosed_as": "not-publicly-claimed",
     "live_verification": "unavailable:provider-managed at-rest; SOC 2 Type II report is NDA-gated — public attestation cited via mechanism/attestation_url; no customer-side live probe of Cloudflare disk encryption",
     "symmetric_key_bits": 256,
@@ -374,11 +414,11 @@
    "kind": "provider-bucket",
    "at_rest": {
     "mechanism": "provider-managed:Cloudflare-R2-SOC2-Type-II",
-    "evidence": "Cloudflare R2 stores objects encrypted at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/); Cloudflare holds an AICPA SOC 2 Type II attestation (Security/Confidentiality/Availability) with R2 in scope per the Cloudflare Trust Hub - the report is available under NDA, the attestation's existence and scope are public. On the Soleur account (r2-soleur-account.tf, provider cloudflare.r2_soleur); empty until its group's cutover (#13199), when it becomes the Tier-B privileged state bucket.",
+    "evidence": "Cloudflare R2 stores objects encrypted at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/); Cloudflare holds an AICPA SOC 2 Type II attestation (Security/Confidentiality/Availability) with R2 in scope per the Cloudflare Trust Hub - the report is available under NDA, the attestation's existence and scope are public. On the Soleur account (r2-soleur-account.tf, provider cloudflare.r2_soleur). From the merge of #14068 (#13199 P3) it is the Tier-B privileged state bucket: it holds the git-data root-key state (web-platform/git-data-root-key/terraform.tfstate), copied from the legacy-account bucket of the same name and proven equal by SHA-256, serial and lineage before the merge.",
     "attestation_url": "https://www.cloudflare.com/trust-hub/compliance-resources/soc-2/",
     "retrieved_on": "2026-12-02",
     "defends_against": "physical-media compromise of stored objects in Cloudflare's infrastructure",
-    "does_not_defend": "a leaked CF_API_TOKEN_R2_SOLEUR (read, write and delete on every R2 bucket of the Soleur account through derived S3 credentials, not bucket-scoped; re-evaluate with bucket-scoped credentials at this group's #13199 cutover); after cutover that reach includes this state bucket, so P3 must re-evaluate before the privileged state moves in; a provider-managed key is not customer-held; WEUR is a placement hint, not a jurisdiction: custody by Cloudflare, Inc. (US) is a Chapter V transfer wherever the bytes rest. The infra-credentials loader delivers this token only to apply-web-platform-infra.yml::apply, apply-deploy-pipeline-fix.yml::apply and the apps/web-platform/infra leg of scheduled-terraform-drift.yml::drift-check (#13199 P3), reading it from the isolated Doppler project soleur-r2-account-tokens/prd with the read token DOPPLER_TOKEN_R2_ACCOUNT_TOKENS (#13623-B); every other loader job gets an inert stand-in. It stays readable by any holder of DOPPLER_TOKEN_TF, which reads every project (the 35 loader jobs opted in with doppler-token-tf, #13626); by any holder of DOPPLER_TOKEN_INFRA_PRIVILEGED (the broad copy in soleur-infra-privileged/prd until R2-O4, then a two-hop route through DOPPLER_TOKEN_TF until #13790); and by workplace members. Exact reach: ADR-241 amendment 2026-12-08.",
+    "does_not_defend": "a leaked CF_API_TOKEN_R2_SOLEUR (read, write and delete on every R2 bucket of the Soleur account through derived S3 credentials, not bucket-scoped), which since #13199 P3 reads the git-data root key in this bucket; a leaked bucket-scoped GIT_DATA_ROOT_STATE_AWS_* pair (a Soleur-account token since #13199 P3), which the infra-credentials loader exports to every Tier-B job and which reads and writes the root key (re-evaluated at P3, 2026-12-13); a provider-managed key is not customer-held; WEUR is a placement hint, not a jurisdiction: custody by Cloudflare, Inc. (US) is a Chapter V transfer wherever the bytes rest. The infra-credentials loader delivers this token only to apply-web-platform-infra.yml::apply, apply-deploy-pipeline-fix.yml::apply and the apps/web-platform/infra leg of scheduled-terraform-drift.yml::drift-check (#13199 P3), reading it from the isolated Doppler project soleur-r2-account-tokens/prd with the read token DOPPLER_TOKEN_R2_ACCOUNT_TOKENS (#13623-B); every other loader job gets an inert stand-in. It stays readable by any holder of DOPPLER_TOKEN_TF, which reads every project (the 35 loader jobs opted in with doppler-token-tf, #13626); by any holder of DOPPLER_TOKEN_INFRA_PRIVILEGED (the broad copy in soleur-infra-privileged/prd until R2-O4, then a two-hop route through DOPPLER_TOKEN_TF until #13790); and by workplace members. Exact reach: ADR-241 amendment 2026-12-08.",
     "disclosed_as": "not-publicly-claimed",
     "live_verification": "unavailable:provider-managed at-rest; SOC 2 Type II report is NDA-gated - public attestation cited via mechanism/attestation_url; no customer-side live probe of Cloudflare disk encryption",
     "symmetric_key_bits": 256,
@@ -584,9 +624,9 @@
    "kind": "secret-store",
    "at_rest": {
     "mechanism": "app-layer-envelope:aes-256-gcm-hkdf-sha256",
-    "evidence": "apps/web-platform/server/byok.ts:const ALGORITHM = \"aes-256-gcm\" && hkdfSync(\"sha256\", && createCipheriv(ALGORITHM, key, iv, { authTagLength: 16 })",
-    "defends_against": "a Supabase database dump or SQL read without the Doppler-held 256-bit BYOK_ENCRYPTION_KEY; AES-256-GCM + HKDF-SHA256 provides ~128-bit post-quantum symmetric security under Grover",
-    "does_not_defend": "a compromised web-platform container holding BYOK_ENCRYPTION_KEY in process memory, V8 string internment after buffer-to-string conversion for SDK calls, or single-master-key rotation without KMS envelope versioning (tracked #2612)",
+    "evidence": "apps/web-platform/server/byok.ts:const ALGORITHM = \"aes-256-gcm\" && hkdfSync(\"sha256\", && createCipheriv(ALGORITHM, key, iv, { authTagLength: 16 }) && BYOK_ENVELOPE_MAGIC && cipher.setAAD(header) && decipher.setAAD(header) && inspectByokEnvelope(encrypted) && hasByokEnvelopeMagic(encrypted)",
+    "defends_against": "a Supabase database dump or SQL read without the Doppler-held 256-bit BYOK_ENCRYPTION_KEY, plus header tampering or algorithm confusion on SBYK-versioned rows; AES-256-GCM + HKDF-SHA256 provides ~128-bit post-quantum symmetric security under Grover",
+    "does_not_defend": "a compromised web-platform container holding BYOK_ENCRYPTION_KEY in process memory, V8 string internment after buffer-to-string conversion for SDK calls, or single-master-key rotation without KMS envelope versioning (tracked #2612); SBYK envelope writer stays gated behind BYOK_ENVELOPE_V1=1 for one release cycle (expand/contract rollout, #13772; default-ON activation tracked #14019)",
     "disclosed_as": "docs/legal/privacy-policy.md:User API keys are encrypted using AES-256-GCM before storage",
     "live_verification": "unavailable:code-verified app-layer envelope; master-key KMS envelope tracked #2612",
     "symmetric_key_bits": 256,
@@ -731,49 +771,43 @@
   },
   {
    "connection": "web-2 cloudflared connector -> Cloudflare edge (soleur-web-platform tunnel)",
-   "enforced_at": "apps/web-platform/infra/soleur-host-bootstrap.sh (/etc/systemd/system/cloudflared.service.d/10-post-quantum.conf Environment=TUNNEL_POST_QUANTUM=true); apps/web-platform/infra/cloud-init.yml (pinned cloudflared 2026.10.4 .deb + web_tunnel_connector gate); apps/web-platform/infra/tunnel.tf; scripts/tunnel-connector-census.sh (classify_conn_pqc)",
+   "enforced_at": "apps/web-platform/infra/soleur-host-bootstrap.sh (/etc/systemd/system/cloudflared.service.d/10-post-quantum.conf Environment=TUNNEL_POST_QUANTUM=true + TimeoutStartSec=60); apps/web-platform/infra/cloud-init.yml (pinned cloudflared 2026.10.4 .deb + web_tunnel_connector gate); apps/web-platform/infra/tunnel.tf; scripts/tunnel-connector-census.sh (classify_conn_pqc)",
    "in_transit": {
-    "tls": "TLS 1.2+ pre-replace (QUIC UDP/7844 TLS 1.3 or HTTP/2 TCP/7844 fallback); transitions to TLS 1.3 PostQuantumStrict (TUNNEL_POST_QUANTUM=true: X25519MLKEM768 / P256Kyber768Draft00 only, no classical fallback) once web-2 completes web_host_replace",
+    "tls": "TLS 1.3 PostQuantumStrict (TUNNEL_POST_QUANTUM=true: X25519MLKEM768 / P256Kyber768Draft00 only, no classical fallback, over QUIC UDP/7844 or HTTP/2 TCP/7844)",
     "cert_verification": "on",
-    "does_not_defend": "Cloudflare terminating the tunnel at the edge (disclosed processor); final private-network hops beyond web-2 (webhook :9000 tracked #13782, zot :5000 accepted under #10136); a compromised web-2 host or leaked tunnel token; pre-replace classical fallback until web-2 web_host_replace completes and live census proves postquantum",
+    "does_not_defend": "Cloudflare terminating the tunnel at the edge (disclosed processor); a compromised connector host (web-2) or leaked tunnel token, which sees request plaintext after cloudflared terminates the edge tunnel; the connector->origin hop for deploy. is now TLS 1.3 to web-1 stunnel4 :9443 with a pinned CA (see row deploy.soleur.ai -> web-1 webhook (stunnel4 :9443 -> :9000)), but web-host peer deploy fan-out remains cleartext on :9000 until #14081; zot :5000 accepted under #10136",
     "disclosed_as": "not-publicly-claimed",
-    "min_tls_version": "1.2",
-    "pqc_kex": "classical-exception",
-    "pqc_evidence": "TUNNEL_POST_QUANTUM=true systemd drop-in committed in soleur-host-bootstrap.sh (#13770); awaiting post-merge web-platform release + web-2 web_host_replace and live /connections .features postquantum verification via scripts/followthroughs/cloudflared-pq-tunnel-13770.sh",
-    "pqc_exception": {
-     "justification": "PostQuantumStrict drop-in activates on web-2 only after immutable cattle replace (web_host_replace); held at min_tls_version 1.2 + classical-exception until live control-plane census verifies FeaturePostQuantum=postquantum per ADR-343 C1.",
-     "tracking_issue": "#13923",
-     "reevaluate_when": "scripts/followthroughs/cloudflared-pq-tunnel-13770.sh emits VERIFIED_READY_FOR_LEDGER_FLIP after web-2 web_host_replace (verdict=ok count=1 version_verdict=versions_ok pqc_verdict=pq_strict) or expires_on is reached",
-     "expires_on": "2027-03-06"
-    }
+    "min_tls_version": "1.3",
+    "pqc_kex": "hybrid-mlkem",
+    "pqc_evidence": "Verified live post-replace on 2026-12-10: web_host_replace run 48632060209 (v0.433.5, hcloud_server.web[\"web-2\"] id=179983042) reached cloudflared_ready (19:53:20Z) and fresh_boot_ready (19:53:57Z); scheduled-inngest-health.yml run 48635143036 (20:03:12Z) emitted SOLEUR_ORIGIN_HOST_CHURN verdict=ok count=1 version_verdict=versions_ok pqc_verdict=pq_strict pq_connectors=1 non_pq_connectors=0 unreadable_pq_connectors=0 (connector 16a97b8e, 4 active conns across hel02/dme05), confirmed by cloudflared-pq-tunnel-13770.sh exit 5 VERIFIED_READY_FOR_LEDGER_FLIP (#13770 / #13923)."
    }
   },
   {
-   "connection": "GitHub Actions runner -> web-1 sshd (bash callers of the CF tunnel SSH bridge, via cloudflared access tcp)",
-   "enforced_at": ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh, the bridge's only ssh_config writer (#12867 J-a): its Host jump is the jump holder (web-1 today: tunnel.tf's local.jump_holder, read by scripts/lib/jump-holder.sh) with StrictHostKeyChecking yes and the holder's own HostKeyAlias, HostKeyAlgorithms (ECDSA P-256 for web-1) and pin, and web-1's private address is an alias of Host jump, so there is no self-hop; WEB_HOST_SSH is ssh -F <the generated config>, with no NAT in bash mode; the bridge's up-check (scripts/lib/jump-dial.sh jump_dial_check) proves the holder's pin before any caller dials; every pin goes through .github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh; pin: apps/web-platform/infra/web-1-ssh-host-key.pub (ADR-237); .github/actions/cf-tunnel-ssh-bridge/teardown.sh shreds the key, the generated config and its known_hosts on every exit",
+   "connection": "GitHub Actions runner -> jump holder sshd (local.jump_holder: web-1 or bastion; bash callers of the CF tunnel SSH bridge, via cloudflared access tcp)",
+   "enforced_at": ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh, the bridge's only ssh_config writer (#12867 J-a/J-b2): its Host jump is the jump holder (tunnel.tf's local.jump_holder: web-1 or bastion, read by scripts/lib/jump-holder.sh) with StrictHostKeyChecking yes and the holder's own HostKeyAlias, HostKeyAlgorithms (ECDSA P-256 for web-1; ED25519 for bastion) and pin; when the holder is a web host its private address is an alias of Host jump so there is no self-hop, and when the holder is bastion every web host is reached through Host jump; WEB_HOST_SSH is ssh -F <the generated config>, with no NAT in bash mode; the bridge's up-check (scripts/lib/jump-dial.sh jump_dial_check) proves the holder's pin before any caller dials; every pin goes through .github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh; pins: apps/web-platform/infra/web-1-ssh-host-key.pub (web-1) and apps/web-platform/infra/bastion-ssh-host-key.pub (bastion) (ADR-237/ADR-327); .github/actions/cf-tunnel-ssh-bridge/teardown.sh shreds the key, the generated config and its known_hosts on every exit; hybrid-PQ-first KexAlgorithms in .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh (common() and Host *, filtered via ssh -Q kex, failing closed kex_pq_unavailable), scripts/lib/jump-dial.sh (jump_dial_check JUMP_DIAL_KEX), .github/actions/cf-tunnel-ssh-bridge/action.yml (Step 7 jump_up kex=<alg>), apps/web-platform/infra/scripts/jump-dial-probe.sh (SOLEUR_JUMP_DIAL kex=<alg>), and apps/web-platform/infra/cloud-init.yml (01-hardening.conf KexAlgorithms for cattle web hosts)",
    "in_transit": {
-    "tls": "SSH-2 inside a Cloudflare-verified TLS tunnel (runner<->CF edge<->origin connector); web-1 authenticated by its committed ECDSA-P256 host key",
+    "tls": "SSH-2 inside a Cloudflare-verified TLS tunnel (runner<->CF edge<->origin connector); jump holder (local.jump_holder: web-1 or bastion) authenticated by its committed host key (ECDSA-P256 for web-1, ED25519 for bastion)",
     "cert_verification": "on",
-    "does_not_defend": "a compromised web-1 (it holds the real host key); a stolen CI SSH key plus a CF Access service token (that authenticates as CI, not as the host); a wrong committed pin is caught only by the pre-merge and merge-time probes, not by this connection",
+    "does_not_defend": "a compromised jump holder (web-1 or bastion holds the real host key); a stolen CI SSH key plus a CF Access service token (that authenticates as CI, not as the host); a wrong committed pin is caught only by the pre-merge and merge-time probes, not by this connection",
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "OpenSSH KEXAlgorithms on CF tunnel SSH bridge not yet pinned to hybrid mlkem768x25519-sha256 / sntrup761x25519-sha512@openssh.com (#13771)",
+    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh filters mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com ahead of classical EC fallback via ssh -Q kex; apps/web-platform/infra/cloud-init.yml pins 01-hardening.conf for cattle web hosts while web-1 stays on stock Ubuntu 24.04 OpenSSH_9.6p1 defaults per Scope #4; scripts/lib/jump-dial.sh and apps/web-platform/infra/scripts/jump-dial-probe.sh log negotiated kex=<alg>). Remains classical-exception per ADR-343 C1 awaiting post-merge cattle replaces and live jump-dial-probe.yml verification graded by scripts/followthroughs/ssh-pq-kex-13771.sh (tracked #13989, exit 5 VERIFIED_READY_FOR_LEDGER_FLIP) before flipping to hybrid-sntrup; classical EC fallback stays enabled for Terraform Go crypto/ssh.",
     "pqc_exception": {
-     "justification": "OpenSSH client/server KEXAlgorithms on the CI SSH bridge have not yet been pinned and verified for hybrid PQC KEX in Wave 1.4 (#13771); classical fallback stays enabled for Terraform Go crypto/ssh.",
-     "tracking_issue": "#13771",
-     "reevaluate_when": "OpenSSH hybrid PQC KEX is pinned and verified live on the web-host SSH bridge (#13771) or expires_on is reached",
+     "justification": "Hybrid-PQ-first OpenSSH KexAlgorithms are committed in Wave 1.4 (#13771), awaiting post-merge cattle host replaces and live jump-dial-probe.yml verification before promoting to hybrid-sntrup per ADR-343 C1; classical EC fallback stays enabled for Terraform Go crypto/ssh.",
+     "tracking_issue": "#13989",
+     "reevaluate_when": "scripts/followthroughs/ssh-pq-kex-13771.sh emits VERIFIED_READY_FOR_LEDGER_FLIP (exit 5) confirming live hybrid-PQ KEX on jump-dial-probe.yml post-replace (#13989 / #13771) or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
   },
   {
-   "connection": "GitHub Actions runner / operator -> web-1 sshd (Terraform connection blocks through the same bridge)",
-   "enforced_at": "apps/web-platform/infra/server.tf locals web_1_ssh_host_key + host_key in every connection block (server.tf, ci-ssh-key.tf); terraform_data.web_1_host_key_probe re-runs on a pin or terraform_version change. Route (#12867 J-a): in Terraform mode .github/actions/cf-tunnel-ssh-bridge/action.yml NATs the holder's public IP :22 (web-1 today) to the jump listener and each non-holder web host's public IP :22 to a local -L forward through Host jump of the config that .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh generates; the forwards add no trust, because Terraform's host_key check still authenticates each host end to end; .github/actions/cf-tunnel-ssh-bridge/teardown.sh removes the recorded NAT rules and kills the forward on every exit",
+   "connection": "GitHub Actions runner / operator -> web host sshd via jump holder (local.jump_holder: web-1 or bastion; Terraform connection blocks through the same bridge)",
+   "enforced_at": "apps/web-platform/infra/server.tf locals web_1_ssh_host_key + web_2_ssh_host_key + host_key in every connection block (server.tf, ci-ssh-key.tf); terraform_data.web_1_host_key_probe re-runs on a pin or terraform_version change. Route (#12867 J-a/J-b2): in Terraform mode, when local.jump_holder is a web host .github/actions/cf-tunnel-ssh-bridge/action.yml NATs that holder's public IP :22 to the jump listener and each non-holder web host's public IP :22 to a local -L forward through Host jump; when local.jump_holder is bastion, every web host's public IP :22 (both web-1 and web-2) is NATted to a local -L forward through Host jump of the config that .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh generates; the forwards add no trust, because Terraform's host_key check still authenticates each target web host end to end; .github/actions/cf-tunnel-ssh-bridge/teardown.sh removes the recorded NAT rules and kills the forwards on every exit",
    "in_transit": {
-    "tls": "SSH-2 (Terraform's Go crypto/ssh client), web-1 authenticated by its committed ECDSA-P256 host key",
+    "tls": "SSH-2 (Terraform's Go crypto/ssh client), each target web host authenticated end to end by its committed host key (ECDSA-P256 for web-1 and web-2), transported through the pinned jump holder (local.jump_holder: web-1 ECDSA-P256 or bastion ED25519)",
     "cert_verification": "on",
-    "does_not_defend": "a compromised web-1 (it holds the real host key); a stolen CI SSH key plus a CF Access service token; an operator-local apply that edits the pin file to whatever it observes",
+    "does_not_defend": "a compromised target web host (it holds the real host key); a stolen CI SSH key plus a CF Access service token; an operator-local apply that edits the pin file to whatever it observes",
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "vendor-blocked",
@@ -781,27 +815,27 @@
    }
   },
   {
-   "connection": "GitHub Actions runner -> git-data sshd (direct-tcpip through web-1, git-data-cutover.yml)",
-   "enforced_at": ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh, fed by the bridge's git-data-key and git-data-pin inputs (#12867 J-a, R8): the git-data block has its own HostKeyAlias, ED25519 algorithm and pin and reaches git-data by ProxyJump through Host jump, which is the jump holder (web-1 today) under its own pin; GIT_DATA_SSH is ssh -F <the generated config>, the same file as WEB_HOST_SSH; pins go through .github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh; .github/actions/cf-tunnel-ssh-bridge/teardown.sh shreds the key, the generated config and its known_hosts on every exit; apps/web-platform/infra/git-data-flag-precheck.sh (GIT_DATA_SSH_HOST_KEY read, fails closed when absent)",
+   "connection": "GitHub Actions runner -> git-data sshd (direct-tcpip through jump holder local.jump_holder: web-1 or bastion, git-data-cutover.yml)",
+   "enforced_at": ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh, fed by the bridge's git-data-key and git-data-pin inputs (#12867 J-a/J-b2, R3/R8): the git-data block has its own HostKeyAlias, ED25519 algorithm and pin and reaches git-data by ProxyJump through Host jump, which is the jump holder (local.jump_holder in apps/web-platform/infra/tunnel.tf: web-1 or bastion) under its own committed pin (apps/web-platform/infra/web-1-ssh-host-key.pub or apps/web-platform/infra/bastion-ssh-host-key.pub); GIT_DATA_SSH is ssh -F <the generated config>, the same file as WEB_HOST_SSH; pins go through .github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh; .github/actions/cf-tunnel-ssh-bridge/teardown.sh shreds the key, the generated config and its known_hosts on every exit; apps/web-platform/infra/git-data-flag-precheck.sh (GIT_DATA_SSH_HOST_KEY read, fails closed when absent); hybrid-PQ-first KexAlgorithms in .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh (common() and Host *), apps/web-platform/infra/cloud-init-git-data.yml (01-hardening.conf KexAlgorithms and _sshd_absent warning), scripts/lib/jump-dial.sh (jump_dial_check JUMP_DIAL_KEX), and apps/web-platform/infra/scripts/jump-dial-probe.sh (SOLEUR_JUMP_DIAL kex=<alg>)",
    "in_transit": {
-    "tls": "SSH-2 end to end runner<->git-data (ED25519 host key, Terraform-minted and rotated on every replace), nested inside the pinned web-1 session",
+    "tls": "SSH-2 end to end runner<->git-data (ED25519 host key, Terraform-minted and rotated on every replace), nested inside the pinned jump holder session (local.jump_holder: web-1 or bastion)",
     "cert_verification": "on",
     "does_not_defend": "a reader of main-root Terraform state (which holds the host private key, also embedded in git-data's user_data) who also holds a network position (#8209); a rooted git-data host answering falsely (a pinned key authenticates the host, not its answers)",
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "OpenSSH direct-tcpip hop to git-data sshd not yet pinned to hybrid PQC KEX; tracked #13771",
+    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh ssh -Q kex filtering and apps/web-platform/infra/cloud-init-git-data.yml 01-hardening.conf pinning sntrup761x25519-sha512@openssh.com ahead of classical EC fallback). Remains classical-exception per ADR-343 C1 awaiting post-merge git-data-rung2-rehearsal.yml + git-data-host-replace and live jump-dial-probe.yml verification graded by scripts/followthroughs/ssh-pq-kex-13771.sh (tracked #13989, exit 5 VERIFIED_READY_FOR_LEDGER_FLIP) before flipping to hybrid-sntrup.",
     "pqc_exception": {
-     "justification": "OpenSSH KEXAlgorithms for direct-tcpip sessions to git-data have not yet been pinned and verified for hybrid PQC KEX in Wave 1.4 (#13771).",
-     "tracking_issue": "#13771",
-     "reevaluate_when": "git-data sshd hybrid PQC KEX is pinned and verified live (#13771) or expires_on is reached",
+     "justification": "Hybrid-PQ-first OpenSSH KexAlgorithms for direct-tcpip sessions to git-data are committed in Wave 1.4 (#13771), awaiting post-merge git-data-host-replace and live jump-dial-probe.yml verification before promoting to hybrid-sntrup per ADR-343 C1.",
+     "tracking_issue": "#13989",
+     "reevaluate_when": "scripts/followthroughs/ssh-pq-kex-13771.sh emits VERIFIED_READY_FOR_LEDGER_FLIP (exit 5) confirming live hybrid-PQ KEX to git-data post-replace (#13989 / #13771) or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
   },
   {
    "connection": "web-1 app container -> git-data sshd (Hetzner private network, 10.0.1.20:22)",
-   "enforced_at": "apps/web-platform/server/git-auth.ts gitDataHostKeyTrust (gitWithPrivateKeyAuth / sshWithPrivateKeyAuth); apps/web-platform/server/git-data-replication.ts resolveGitDataHostKeyPin",
+   "enforced_at": "apps/web-platform/server/git-auth.ts (resolveSshKexAlgorithms, gitDataHostKeyTrust, gitWithPrivateKeyAuth, sshWithPrivateKeyAuth); apps/web-platform/infra/git-data-container-probe.sh (static -o KexAlgorithms hybrid-PQ-first option); apps/web-platform/server/git-data-replication.ts (resolveGitDataHostKeyPin); apps/web-platform/infra/cloud-init-git-data.yml (01-hardening.conf KexAlgorithms)",
    "in_transit": {
     "tls": "SSH-2 over the Hetzner private network; git-data authenticated by its Terraform-minted ED25519 host key (GIT_DATA_SSH_HOST_KEY), pinned on every dial; an absent or malformed pin refuses. Unpinned fallback arm deleted by PR #9096, #5914; ADR-237 Addendum",
     "cert_verification": "on",
@@ -809,11 +843,11 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "OpenSSH client/sshd KEXAlgorithms between web hosts and git-data not yet pinned to hybrid PQC KEX; tracked #13771",
+    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (apps/web-platform/server/git-auth.ts resolveSshKexAlgorithms lazily filters mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com ahead of classical EC fallback via ssh -Q kex with reportSilentFallback mirroring; apps/web-platform/infra/git-data-container-probe.sh passes static hybrid-PQ-first -o KexAlgorithms; apps/web-platform/infra/cloud-init-git-data.yml pins 01-hardening.conf). Remains classical-exception per ADR-343 C1 awaiting post-merge web-platform-release.yml deploy, git-data-host-replace, and live jump-dial-probe.yml verification graded by scripts/followthroughs/ssh-pq-kex-13771.sh (tracked #13989, exit 5 VERIFIED_READY_FOR_LEDGER_FLIP) before flipping to hybrid-sntrup (proof boundary per CTO ruling: release + git-auth client tests + live git-data KEX probe; mlkem768x25519-sha256 negotiates once git-data upgrades to Ubuntu 26.04 in W3.1 #13777).",
     "pqc_exception": {
-     "justification": "OpenSSH KEXAlgorithms on the web-host to git-data private-network SSH link have not yet been pinned and verified for hybrid PQC KEX in Wave 1.4 (#13771).",
-     "tracking_issue": "#13771",
-     "reevaluate_when": "OpenSSH hybrid PQC KEX between web hosts and git-data is pinned and verified live (#13771) or expires_on is reached",
+     "justification": "Hybrid-PQ-first OpenSSH KexAlgorithms on the web-host container to git-data private-network SSH link are committed in Wave 1.4 (#13771), awaiting post-merge web-platform-release.yml deploy, git-data-host-replace, and live jump-dial-probe.yml verification before promoting to hybrid-sntrup per ADR-343 C1.",
+     "tracking_issue": "#13989",
+     "reevaluate_when": "scripts/followthroughs/ssh-pq-kex-13771.sh emits VERIFIED_READY_FOR_LEDGER_FLIP (exit 5) confirming post-release and post-replace live git-data hybrid-PQ KEX (#13989 / #13771) or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
@@ -833,26 +867,45 @@
   },
   {
    "connection": "jump client -> bastion sshd (tcp/22 from the connector holder's private address, #12867 PR B)",
-   "enforced_at": "apps/web-platform/infra/bastion-cloud-init.yml: 01-hardening.conf (key-only, PermitRootLogin no) and 02-jump.conf (AllowUsers soleur-jump, PermitOpen), and the nft input row admitting only the connector holder's address",
+   "enforced_at": "apps/web-platform/infra/bastion-cloud-init.yml: 01-hardening.conf (key-only, PermitRootLogin no, hybrid-PQ-first KexAlgorithms with classical EC fallback) and 02-jump.conf (AllowUsers soleur-jump, PermitOpen), apps/web-platform/infra/bastion-hostkey-proof.sh (bastion_kex_proof fail-closed kex_not_pq inside bastion_proof), apps/web-platform/infra/lib/bastion-lint.py (HARDENING_TEXT), and the nft input row admitting only the connector holder's address",
    "in_transit": {
     "tls": "SSH (OpenSSH, public-key only)",
     "cert_verification": "on",
-    "does_not_defend": "B ships no client: host-key verification is the jump PR's pin of the Terraform-minted key, which the bastion's host-key proof makes true on the host, and `on` here holds only once that client pins it (the jump PR re-verifies this row: the client pins the host key, never trust-on-first-use); a stolen CI private key used from the connector holder's address",
+    "does_not_defend": "the client is .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh (#12867 J-a): its bastion holder row pins the Terraform-minted key committed as apps/web-platform/infra/bastion-ssh-host-key.pub (StrictHostKeyChecking yes, host-key alias `bastion`, ED25519 only, never trust-on-first-use), and J-b1's rehearsal jump block reuses the same pin settings; a stolen CI private key used from the connector holder's address",
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "Bastion sshd KEXAlgorithms not yet pinned to hybrid mlkem768x25519-sha256 / sntrup761x25519-sha512@openssh.com (#13771)",
+    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (apps/web-platform/infra/bastion-cloud-init.yml 01-hardening.conf pinning sntrup761x25519-sha512@openssh.com ahead of classical EC fallback; apps/web-platform/infra/bastion-hostkey-proof.sh bastion_kex_proof fail-closed kex_not_pq gate enforced by ssh.service ExecStartPre). Per CTO ruling on ADR-343 C1 wire proof boundary, remains classical-exception until live jump-dial-probe.yml wire-verifies holder=bastion after J-b2 (#12867) flips local.jump_holder to bastion in apps/web-platform/infra/tunnel.tf (reversible to web-1 via J-c; tracked #13989).",
     "pqc_exception": {
-     "justification": "Bastion sshd hardening config has not yet been updated to prioritize hybrid PQC KEXAlgorithms in Wave 1.4 (#13771).",
+     "justification": "Bastion sshd hybrid-PQ-first KexAlgorithms and bastion_kex_proof gate are committed in Wave 1.4 (#13771), and J-b2 (#12867) flips local.jump_holder to bastion in tunnel.tf (reversible to web-1 via J-c); remains classical-exception per ADR-343 C1 CTO ruling until post-flip live jump-dial-probe.yml wire-verifies holder=bastion.",
+     "tracking_issue": "#13989",
+     "reevaluate_when": "after J-b2 (#12867) merges and post-flip live jump-dial-probe.yml wire-verifies holder=bastion (#13989), or expires_on is reached",
+     "expires_on": "2027-03-06"
+    }
+   }
+  },
+  {
+   "connection": "GitHub Actions runner -> web-1 -> web-2 -> bastion sshd (soleur-jump; the jump-dial-probe via-web-2 rehearsal, #12867 J-b1)",
+   "enforced_at": "dispatch-only .github/workflows/jump-dial-probe.yml (arm=via-web-2, refused unless the committed holder is web-1) writes a second config with .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh in its rehearsal mode: Host jump is the bastion's private address with its own pin (host-key alias `bastion`, ED25519, StrictHostKeyChecking yes), reached through the via-web-2 hop (web-2's pin), itself reached through via-entry (web-1's pin, the tunnel landing); tests/scripts/test-no-tofu-ssh.sh guard 8 keeps every other caller off the flag; apps/web-platform/infra/scripts/jump-dial-probe.sh dials it and teardown.sh shreds it",
+   "in_transit": {
+    "tls": "SSH-2 inside a Cloudflare-verified TLS tunnel to web-1, then an SSH-2 hop to web-2 and one to the bastion, each hop authenticated by its own committed host key (web-1 and web-2 ECDSA-P256, the bastion ED25519)",
+    "cert_verification": "on",
+    "does_not_defend": "a compromised web-1 or web-2 (each holds a real host key and relays only the next hop's ciphertext, but can drop or delay it); a stolen CI SSH key plus a CF Access service token; the rehearsal proves the hop only at its dispatch, so a later bastion change is caught by the next dial, not by this row",
+    "disclosed_as": "not-publicly-claimed",
+    "min_tls_version": "ssh-2",
+    "pqc_kex": "classical-exception",
+    "pqc_evidence": "OpenSSH KEXAlgorithms on the CF tunnel SSH bridge and the bastion sshd not yet pinned to hybrid mlkem768x25519-sha256 / sntrup761x25519-sha512@openssh.com (#13771)",
+    "pqc_exception": {
+     "justification": "The rehearsal reuses the bridge's and the bastion's SSH configuration, neither of which pins hybrid PQC KEXAlgorithms yet in Wave 1.4 (#13771).",
      "tracking_issue": "#13771",
-     "reevaluate_when": "Bastion sshd hybrid PQC KEX is pinned and verified live (#13771) or expires_on is reached",
+     "reevaluate_when": "OpenSSH hybrid PQC KEX is pinned and verified live on the web-host SSH bridge and the bastion sshd (#13771), the via-web-2 arm is removed (#12871), or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
   },
   {
    "connection": "bastion soleur-jump forward -> web hosts and git-data tcp/22 (#12867 PR B)",
-   "enforced_at": "apps/web-platform/infra/bastion-cloud-init.yml: 02-jump.conf PermitOpen (the rendered jump set) and the nft output row bound to meta skuid soleur-jump",
+   "enforced_at": "apps/web-platform/infra/bastion-cloud-init.yml: 02-jump.conf PermitOpen (the rendered jump set), apps/web-platform/infra/cloud-init.yml (01-hardening.conf KexAlgorithms), apps/web-platform/infra/cloud-init-git-data.yml (01-hardening.conf KexAlgorithms), .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh (KexAlgorithms), and the nft output row bound to meta skuid soleur-jump",
    "in_transit": {
     "tls": "SSH end to end between the client and the destination; the bastion relays ciphertext",
     "cert_verification": "on",
@@ -860,11 +913,11 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "Forwarded end-to-end OpenSSH session KEXAlgorithms not yet pinned to hybrid PQC KEX; tracked #13771",
+    "pqc_evidence": "Destination 01-hardening.conf hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 across apps/web-platform/infra/cloud-init.yml (cattle web hosts), apps/web-platform/infra/cloud-init-git-data.yml (git-data), and .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh. Per CTO ruling on ADR-343 C1 wire proof boundary, remains classical-exception until live jump-dial-probe.yml wire-verifies forwarded targets through holder=bastion after J-b2 (#12867) flips local.jump_holder to bastion in apps/web-platform/infra/tunnel.tf (reversible to web-1 via J-c; tracked #13989).",
     "pqc_exception": {
-     "justification": "Destination web-host and git-data sshd configs have not yet been pinned to hybrid PQC KEXAlgorithms in Wave 1.4 (#13771).",
-     "tracking_issue": "#13771",
-     "reevaluate_when": "Destination sshd hybrid PQC KEX is pinned and verified live (#13771) or expires_on is reached",
+     "justification": "Destination web-host and git-data sshd hybrid-PQ-first KexAlgorithms are committed in Wave 1.4 (#13771), and J-b2 (#12867) flips local.jump_holder to bastion in tunnel.tf (reversible to web-1 via J-c); remains classical-exception per ADR-343 C1 CTO ruling until post-flip live jump-dial-probe.yml wire-verifies forwarded targets through holder=bastion.",
+     "tracking_issue": "#13989",
+     "reevaluate_when": "after J-b2 (#12867) merges and post-flip live jump-dial-probe.yml wire-verifies forwarded targets through holder=bastion (#13989), or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
@@ -914,7 +967,7 @@
    "in_transit": {
     "tls": "https / TLS 1.2+ at the Cloudflare edge of the dedicated keyward account; the CLI's Bun fetch and curl/OpenSSL 3.5+ negotiate TLS 1.3 with hybrid X25519MLKEM768 by default",
     "cert_verification": "on",
-    "does_not_defend": "a compromised operator machine; Cloudflare terminates TLS and sees admin envelopes (signed, not secret) and, for ack-recovery, nothing secret (R is decrypted locally); a classical-only admin call: the edge also accepts TLS 1.2 and classical groups, and ordinary admin calls are not forced to PQ per call (only deploy and smoke check the group); a runtime upgrade that drops the hybrid group, caught only at the next deploy; Terraform's connection to api.cloudflare.com, which carries the deploy token and the script, and slice B's host release call, which keeps its own requirement (#13762)",
+    "does_not_defend": "a compromised operator machine; Cloudflare terminates TLS and sees admin envelopes (signed, not secret) and, for ack-recovery, nothing secret (R is decrypted locally); a classical-only admin call: the edge also accepts TLS 1.2 and classical groups, and ordinary admin calls are not forced to PQ per call (only deploy and smoke check the group); a runtime upgrade that drops the hybrid group, caught only at the next deploy; Terraform's connection to api.cloudflare.com, which carries the deploy token and the script, and the git-data host's release and enroll calls, which are fail-closed PQ on the client and have their own row (git-data host -> keyward.soleur-keyward.workers.dev, #13890)",
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "1.2",
     "pqc_kex": "classical-exception",
@@ -927,6 +980,32 @@
     }
    }
   },
+ {
+  "connection": "git-data host -> keyward.soleur-keyward.workers.dev",
+  "enforced_at": "apps/keyward/host/internal/wire/transport.go (keyward-host's TLS client: TLS 1.3 only, CurvePreferences X25519MLKEM768 only, the negotiated group checked before any request byte, IPv4-only dial to the config ORIGIN) and apps/keyward/host/internal/wire/roots.go (RootCAs = the embedded roots only); run by apps/web-platform/infra/git-data-luks-reopen.sh (unlock) and apps/web-platform/infra/keyward-enroll.sh (enroll) under env -i, the binary sha256-checked against the committed keyward-host pin before every run",
+  "in_transit": {
+   "tls": "TLS 1.3 with hybrid X25519MLKEM768 only (client-enforced: no classical group is offered, so a classical-only edge fails the handshake with pq_refused, exit 10, and the host falls back to Doppler in the same boot)",
+   "cert_verification": "on",
+   "does_not_defend": "Cloudflare, which terminates TLS and runs keyward (it sees the signed release requests and, at enrollment, the age_r ciphertext; deploy custody is KEK custody, ADR-341); the phase-1 Doppler fallback, which still opens the volume over the Doppler CLI's classical TLS on any keyward failure (pages git-data-keyward) until slice C removes it; root on the running host; a substituted binary only if the pin in main is itself substituted (review and the ruleset are that control)",
+   "disclosed_as": "not-publicly-claimed",
+   "min_tls_version": "1.3",
+   "pqc_kex": "hybrid-mlkem",
+   "pqc_evidence": "[prod-unmeasured] Client-enforced by construction (the keyward-host wire tests pin TLS 1.3, the single X25519MLKEM768 curve preference and the pre-write group check); the edge offered kex=X25519MLKEM768 tls=TLSv1.3 on 2026-12-09 (#13799), and the daily chain probe (scheduled-keyward-host-watch.yml chain-probe job, go test -tags liveprobe -run TestLiveChain) re-dials it with the production client config. Not yet measured from the git-data host itself: the rung-2 rehearsal's keyward_enroll_ok and unlock_path=keyward rows (#13890 handover O3/O4) are that evidence and replace this marker."
+  }
+ },
+ {
+  "connection": "git-data host -> github.com (keyward-host and liveness release assets at first boot)",
+  "enforced_at": "apps/web-platform/infra/cloud-init-git-data.yml (bounded curl --proto =https under env -i, then sha256sum -c against the committed keyward-host pin and the git-data-userdata module's filesha256() values before install; stages keyward_host_dl and liveness_fetch page git-data-boot-fatal)",
+  "in_transit": {
+   "tls": "https / TLS 1.2+ (stock Ubuntu 24.04 curl/OpenSSL 3.0, classical groups; integrity of the downloaded bytes comes from the committed sha256, not from the transport)",
+   "cert_verification": "on",
+   "does_not_defend": "availability: a GitHub outage at birth leaves the host on the Doppler path without keyward or the liveness timer (paged); confidentiality of which public release assets the host fetched; a substituted asset only if the committed pin is itself substituted (review and the ruleset are that control)",
+   "disclosed_as": "not-publicly-claimed",
+   "min_tls_version": "1.2",
+   "pqc_kex": "vendor-blocked",
+   "pqc_evidence": "[prod-unmeasured] github.com and objects.githubusercontent.com HTTPS TLS termination is vendor-managed and classical (providers[] tls_endpoints: api.github.com expected_kex_group classical); live KEX probing tracked #13768. The assets are public and sha256-pinned, so a harvest-now-decrypt-later capture reveals nothing secret; measured from the host by the rung-2 rehearsal (#13890 handover O3/O4)."
+  }
+ },
   {
    "connection": "keyward Worker -> Sentry ingest",
    "enforced_at": "apps/keyward/worker/src/telemetry.js parseDsn() accepts only an https:// DSN; buildEvent() is an allowlist",
@@ -967,20 +1046,20 @@
    }
   },
   {
-   "connection": "deploy.soleur.ai -> web-1 webhook (:9000)",
-   "enforced_at": "apps/web-platform/infra/tunnel.tf (deploy ingress_rule); apps/web-platform/infra/webhook.service; apps/web-platform/infra/hooks.json.tmpl (payload-hmac-sha256 X-Signature-256)",
+   "connection": "deploy.soleur.ai -> web-1 webhook (stunnel4 :9443 -> :9000)",
+   "enforced_at": "apps/web-platform/infra/tunnel.tf (deploy ingress_rule: service https://<web-1 private_ip>:9443, origin_request ca_pool=/etc/soleur/webhook-tls-ca.pem, no_tls_verify=false); apps/web-platform/infra/webhook-tls.conf.tmpl (stunnel4 sslVersionMin = TLSv1.3, accept <web-1 private_ip>:9443, connect 127.0.0.1:9000); apps/web-platform/infra/soleur-webhook-tls.service; apps/web-platform/infra/webhook-tls.tf (leaf-as-trust-anchor certificate, WEBHOOK_TLS_CA); apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh (post-apply live caPool / noTLSVerify / originServerName / httpHostHeader read-back); apps/web-platform/infra/webhook.service; apps/web-platform/infra/hooks.json.tmpl (payload-hmac-sha256 X-Signature-256)",
    "in_transit": {
-    "tls": "runner<->CF edge and CF edge<->origin connector: TLS 1.2+; origin connector<->var.web_hosts[web-1].private_ip:9000 final hop: plain HTTP on Hetzner private network 10.0.1.0/24 authenticated by HMAC-SHA256 (X-Signature-256)",
-    "cert_verification": "off",
-    "does_not_defend": "a passive on-net observer on 10.0.1.0/24 reading webhook payloads on the final hop (including /hooks/infra-config base64 Doppler tokens); HMAC-SHA256 defends integrity and authenticity only, not confidentiality",
+    "tls": "runner<->CF edge: TLS 1.2+; CF edge<->origin connector: PQ-strict TLS 1.3 tunnel; origin connector<->var.web_hosts[web-1].private_ip:9443 final hop on Hetzner private network 10.0.1.0/24: TLS 1.3 only (stunnel4 sslVersionMin = TLSv1.3, TLS 1.2 refused), certificate verified by the connector against the web-1 certificate at /etc/soleur/webhook-tls-ca.pem, which cloudflared adds to its trust pool (not an exclusive pin), with no TLS-name override (IP-SAN verification); stunnel4 forwards to webhook.service over loopback 127.0.0.1:9000; every hook still authenticated by HMAC-SHA256 (X-Signature-256)",
+    "cert_verification": "on",
+    "does_not_defend": "host root or root-equivalent User=deploy on web-1 (the terminator key sits in tmpfs and its Doppler token in /etc/default/webhook-tls-doppler); a reader of the R2 Terraform state, which holds the private key, combined with a 10.0.1.0/24 position; any 10.0.1.0/24 sibling opening TCP to :9443 (no source-IP allowlist; HMAC still gates every hook); classical X25519 key exchange on the final hop (harvest-now-decrypt-later) until Ubuntu 26.04 / OpenSSL 3.5+ (#13777 / #13778); web-host peer deploy fan-out still cleartext on :9000 (ci-deploy.sh deploy-peer, cat-deploy-state.sh deploy-status) and webhook.service still bound to 0.0.0.0:9000, tracked by #14081; a compromised connector host (web-2, or the bastion once it holds a connector) seeing request plaintext after cloudflared terminates the edge tunnel; a certificate for web-1's private IP issued by any CA in cloudflared's system or Cloudflare root pool, which cloudflared also accepts because ca_pool adds to that pool rather than replacing it; a forged SOLEUR_WEBHOOK_TLS_HEALTH row, which keeps the webhook_tls_probe_silent and webhook_tls_peer_absent alerts quiet: any local user on web-1 (the syslog tag is caller-set), and any holder of the shared Better Stack Logs ingest token (BETTERSTACK_LOGS_TOKEN in soleur/prd; among its holders the app container on either web host, every Vector host, the registry host, and CI through the BETTERSTACK_LOGS_TOKEN repo secret and the workflows that read soleur/prd), which can post a row with any host_name; and any process on a watched holder's IP completing a TLS session with data to :9443, which counts as that holder's session whether or not its connector serves deploy.",
     "disclosed_as": "not-publicly-claimed",
-    "min_tls_version": "none",
-    "pqc_kex": "n/a-plaintext-exception",
-    "pqc_evidence": "Final origin-connector to webhook.service:9000 hop is plain HTTP on 10.0.1.0/24; TLS termination tracked #13782",
-    "exception": {
-     "justification": "Pre-existing origin-relative Cloudflare Tunnel ingress (ADR-114 I2, #6425 / #6441) terminates on webhook.service:9000 over the 6-host Jikigai-only Hetzner private segment (web-1, web-2, git-data, registry, inngest, bastion) with public port 9000 firewalled deny-all and HMAC-SHA256 X-Signature-256 authentication on every hook; Wave 0 ledgers this gap honestly rather than leaving it unrecorded.",
-     "tracking_issue": "#13782",
-     "reevaluate_when": "a dedicated TLS terminator fronts webhook.service:9000 (#13782), a non-Jikigai host joins 10.0.1.0/24, or expires_on is reached",
+    "min_tls_version": "1.3",
+    "pqc_kex": "classical-exception",
+    "pqc_evidence": "Cut over by #13782 PR 2 (ADR-346). Terminator staged and verified live by PR 1 (#14027): apply run 49059146124 (2026-12-13T03:05Z) logged WEBHOOK_TLS_INSTALL_OK bind=<web-1 private_ip>:9443 fetch_rc=0 and WEBHOOK_TLS_WEB2_VERIFY_OK legA=403 legB_rc=60 legC_rc=35 tls12_rc=1 from web-2, the sole connector (verified 403 through the pinned anchor, curl 60 with the anchor withheld, TLS 1.2 refused); Better Stack SOLEUR_WEBHOOK_TLS_HEALTH rows read tls13_ok=1 tls12_refused=1 served_sha256=cert_sha256. The server side is stunnel4 on Ubuntu 24.04 OpenSSL 3.0, so the key exchange is classical X25519 even though the Go client in cloudflared offers ML-KEM; that each connector-holder IP reaches :9443 is proven by the post-merge peer_sessions readback (SOLEUR_WEBHOOK_TLS_HEALTH, AC10) and watched by the webhook_tls_peer_absent alert, which pages only when every watched holder is absent (per holder only while there is one holder).",
+    "pqc_exception": {
+     "justification": "stunnel4 on Ubuntu 24.04 links OpenSSL 3.0, which has no ML-KEM group, so the TLS 1.3 final hop negotiates classical X25519; the hop is private-network only (10.0.1.0/24) and carries the deploy control plane, not end-user traffic.",
+     "tracking_issue": "#13778",
+     "reevaluate_when": "stunnel4 links an OpenSSL with X25519MLKEM768 (Ubuntu 26.04 / OpenSSL 3.5+, #13777), or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
@@ -1022,6 +1101,25 @@
      "expires_on": "2027-03-06"
     }
    }
+  },
+  {
+   "connection": "factory-orchestrator / staging-smoke -> dispatch-staging.soleur.ai",
+   "enforced_at": "apps/factory-orchestrator/infra/dispatch-sink.tf (cloudflare_workers_custom_domain + workers.dev disabled); apps/factory-orchestrator/infra/access.tf (non_identity service-token Access policy); apps/web-platform/infra/cloudflare-settings.tf (soleur.ai min_tls_version=1.2, tls_1_3=on, zero_rtt=off); apps/factory-orchestrator/worker/src/workflow.ts (dispatchStageOverTunnel); apps/factory-orchestrator/worker/src/dispatch-sink.ts (verifyAccessJwtAssertion + verifyCanonicalHmacHeader); apps/factory-orchestrator/worker/scripts/live-staging-smoke.ts (assertStagingSmokeSafe)",
+   "in_transit": {
+    "tls": "HTTPS / TLS 1.2+ at Cloudflare edge on soleur.ai (tls_1_3=on, zero_rtt=off) with Cloudflare Access service token and 9-field directional HMAC-SHA256",
+    "cert_verification": "on",
+    "does_not_defend": "Cloudflare edge TLS termination, a leaked FACTORY_STAGING_ACCESS_CLIENT_SECRET + FACTORY_DISPATCH_HMAC_SECRET pair, classical TLS 1.2 fallback on soleur.ai, or cross-isolate nonce replay within the 300s skew window on the stateless Gate 2 staging sink",
+    "disclosed_as": "not-publicly-claimed",
+    "min_tls_version": "1.2",
+    "pqc_kex": "classical-exception",
+    "pqc_evidence": "soleur.ai zone pins min_tls_version=1.2 with tls_1_3=on (apps/web-platform/infra/cloudflare-settings.tf); Bun/workerd clients negotiate TLS 1.3 X25519MLKEM768 by default, awaiting live staging probe after custom domain apply (#14038)",
+    "pqc_exception": {
+     "justification": "Staging dispatch-staging.soleur.ai inherits soleur.ai zone min_tls_version=1.2 for Gate 2 synthetic smoke (zero customer data) and is retired when the Gate 3 Hetzner runner tunnel lands (#14038).",
+     "tracking_issue": "#14038",
+     "reevaluate_when": "Gate 2 staging dispatch sink is retired at Gate 3 or soleur.ai zone min_tls_version is raised to 1.3 and live X25519MLKEM768 is measured",
+     "expires_on": "2027-03-06"
+    }
+   }
   }
  ],
  "asymmetric_primitives": [
@@ -1031,10 +1129,10 @@
    "algorithm": "age v1.3+ hybrid ML-KEM-768+X25519 (age1pq1 recipient; merged in PR #13760, ADR-341)",
    "pqc_status": "hybrid-pqc",
    "enforced_at": "apps/keyward/bin/keyward-admin.ts (AGE_RECIPIENT_RE); apps/keyward/worker/src/label-do.js (age_r); apps/keyward/worker/src/config.js (LIMITS.maxAgeRBytes)",
-   "does_not_defend": "slice B release-client PQ TLS negotiation (passphrase rides TLS alone until #13762 / #13772), compromised operator offline age identity, or a future break of both ML-KEM-768 and X25519",
+   "does_not_defend": "slice B release-client PQ TLS negotiation (passphrase rides TLS alone until #13762 / #13889 / #13890), compromised operator offline age identity, or a future break of both ML-KEM-768 and X25519",
    "disclosed_as": "not-publicly-claimed",
    "tracking_issue": "#13762",
-   "notes": "PR #13760 merged age1pq1 hybrid ML-KEM-768+X25519 recovery recipient enforcement (AGE_RECIPIENT_RE = /^age1pq1[02-9ac-hj-np-z]{1952}$/, LIMITS.maxAgeRBytes = 4096, maxBodyBytes = 8192); slice B PQ TLS and ML-DSA/keygen coupling tracked in #13762 and Wave 1.5 #13772."
+   "notes": "PR #13760 merged age1pq1 hybrid ML-KEM-768+X25519 recovery recipient enforcement (AGE_RECIPIENT_RE = /^age1pq1[02-9ac-hj-np-z]{1952}$/, LIMITS.maxAgeRBytes = 4096, maxBodyBytes = 8192) and PR #13884 merged slice B-1a host client; verified against apps/keyward/worker/test/ in Wave 1.5 #13772 with zero redundant Keyward code churn. Remaining slice B PQ TLS, admin-key rotation, and host wiring tracked in #13762, #13889, and #13890."
   },
   {
    "primitive": "keyward.ed25519_envelopes",
@@ -1189,8 +1287,8 @@
    "retrieved_on": "2026-12-09",
    "verify_by": "2027-06-07",
    "contract_renewal_date": "2028-02-16",
-   "tracking_issue": "#13923",
-   "notes": "CDN, Tunnel, R2, Workers/DO, Load Balancing; Wave 1.3 cloudflare-settings.tf pinned (min_tls_version=1.2, tls_1_3=on, zero_rtt=off) and web-2 tunnel TUNNEL_POST_QUANTUM=true drop-in committed awaiting post-replace live verification (#13770 / #13923); soleur.ai 2-year domain renewal 2028-02-16."
+   "tracking_issue": "#13779",
+   "notes": "CDN, Tunnel, R2, Workers/DO, Load Balancing; Wave 1.3 complete (#13770 / #13923): cloudflare-settings.tf pinned (min_tls_version=1.2, tls_1_3=on, zero_rtt=off) and web-2 tunnel PostQuantumStrict (TUNNEL_POST_QUANTUM=true) live-verified (pqc_verdict=pq_strict, run 48635143036); soleur.ai 2-year domain renewal 2028-02-16."
   },
   {
    "provider": "Resend",
@@ -1455,8 +1553,8 @@
    "provider": "Buttondown",
    "tier": "tier-2",
    "procurement_status": "probe-only",
-   "compliance_posture_key": "not-in-dpa-table",
-   "dpa_status": "not-in-dpa-table",
+   "compliance_posture_key": "Buttondown LLC",
+   "dpa_status": "auto",
    "tls_endpoints": [
     { "host": "api.buttondown.com", "port": 443, "expected_kex_group": "X25519MLKEM768" }
    ],
@@ -1468,7 +1566,7 @@
    "retrieved_on": "2026-12-09",
    "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
-   "notes": "Newsletter and waitlist platform (free tier); disclosed GDPR Art. 28 processor (docs/legal/privacy-policy.md §5.3, docs/legal/gdpr-policy.md §3.6/§6/§10 item 6, Art. 30 PA-6); pre-existing omission from compliance-posture.md Vendor DPA Status table tracked under 2026-10-counsel-review-9579.md C5; tier-2 operational probe."
+   "notes": "Newsletter and waitlist/beta-update platform (free tier); disclosed GDPR Art. 28 processor (docs/legal/privacy-policy.md §5.3, docs/legal/gdpr-policy.md §3.6/§6/§10 item 6, Art. 30 PA-6); Vendor DPA Status row added in compliance-posture.md (AUTO, EU SCCs Module 2 only — not DPF; #13980); tier-2 operational probe."
   },
   {
    "provider": "Squarespace",
@@ -1646,6 +1744,15 @@
    "expected_kex_group": "X25519MLKEM768",
    "probe_status": "active",
    "notes": "Cloudflare Access Zot registry tunnel bridge edge (cf-tunnel-registry-bridge); live-measured X25519MLKEM768 on 2026-12-10 (#13770)."
+  },
+  {
+   "host": "dispatch-staging.soleur.ai",
+   "port": 443,
+   "protocol": "tls",
+   "expected_kex_group": "X25519MLKEM768",
+   "probe_status": "not-yet-deployed",
+   "tracking_issue": "#14038",
+   "notes": "ADR-344 Gate 2 isolated Cloudflare Access + Workers Custom Domain staging dispatch sink (apps/factory-orchestrator/infra/dispatch-sink.tf); flip to active or remove at Gate 3."
   }
  ]
 }

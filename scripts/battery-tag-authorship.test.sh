@@ -170,7 +170,7 @@ _excluded() {
 # Each entry MUST cite an OPEN tracking issue or a stated re-review trigger — `#7917` is closed
 # by the PR that adds this file, so citing it would leave every entry pointing at a dead ref.
 # CEILING: raising it is an ADR-207 edit, not a local decision.
-LEDGER_CEILING=16
+LEDGER_CEILING=17
 LEDGER=(
   # scripts/lib/repo-write-boundary.test.sh — 11 deliberate probe-tag creations. This is the
   # suite that TESTS the refs/tags boundary, so it is the one place a real tag author belongs;
@@ -209,6 +209,10 @@ LEDGER=(
   # either site stops tagging inside a fixture root the suite itself created.
   'plugins/soleur/test/ship-local-merge-no-remote.test.sh|git -C "$BD/b.git" tag main'
   'plugins/soleur/test/ship-local-merge-no-remote.test.sh|git -C "$TG/wt" tag feat'
+  # .claude/hooks/ship-unpushed-commits-gate.test.sh — T-merged-10's impostor tag `origin/<b>` inside the
+  # row's own mktemp fixture repo (#13974): the stranded-commit count must not treat it as on origin.
+  # Re-review trigger: void if the site stops tagging inside a fixture root the suite itself created.
+  '.claude/hooks/ship-unpushed-commits-gate.test.sh|git -C "$work" tag "origin/feat-merged-10" HEAD'
 )
 
 # --- out-of-class registration ledger (Stage A, AC6) ----------------------------------------

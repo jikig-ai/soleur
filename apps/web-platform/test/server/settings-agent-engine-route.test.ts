@@ -64,6 +64,8 @@ describe("agent engine settings route", () => {
       engines: expect.arrayContaining([
         expect.objectContaining({ id: "claude-code", rolloutEnabled: true }),
         expect.objectContaining({ id: "codex", rolloutEnabled: false }),
+        // #14181: read-only eligibility deny reason mirrors rolloutEnabled.
+        expect.objectContaining({ id: "opencode", eligibilityDenyReason: "register_unverified" }),
       ]),
     }));
   });

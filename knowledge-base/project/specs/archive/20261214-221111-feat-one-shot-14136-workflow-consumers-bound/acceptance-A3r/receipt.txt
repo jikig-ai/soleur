@@ -1,0 +1,23 @@
+RATCHET_LANE merge=ok base=6e23cef493614c0cfff1f6a140f8ae7025c8d705
+RATCHET_LANE member=lint-trap-tempfile-ownership tier=fast verdict=PASS seconds=7
+RATCHET_LANE member=lint-supabase-deprecated-endpoints tier=fast verdict=PASS seconds=2
+RATCHET_LANE member=lint-diagnosis-claims tier=fast verdict=PASS seconds=3
+RATCHET_LANE member=lint-cve-safe-status-live tier=fast verdict=PASS seconds=5
+RATCHET_LANE member=alarm-issue-filing-guard tier=fast verdict=PASS seconds=2
+RATCHET_LANE member=lint-workflow-step-env-refs tier=fast verdict=PASS seconds=3
+RATCHET_LANE member=plugin-root-anchor-debt tier=fast verdict=PASS seconds=0
+RATCHET_LANE member=fixture-relative-assert tier=fast verdict=PASS seconds=63
+RATCHET_LANE member=fixture-dir-operand-assert tier=fast verdict=PASS seconds=41
+RATCHET_LANE member=fixture-cd-containment tier=fast verdict=PASS seconds=6
+RATCHET_LANE member=skill-body-budget tier=fast verdict=PASS seconds=0
+RATCHET_LANE member=rule-bodies tier=fast verdict=PASS seconds=1
+RATCHET_LANE member=test-all-corpus-weight-budget tier=fast verdict=PASS seconds=2
+RATCHET_LANE member=context-sanitize tier=fast verdict=PASS seconds=0
+RATCHET_LANE member=test-affected-kb-consumers tier=conditional verdict=PASS seconds=865 trigger=input-moved:.github/actions/cf-tunnel-ssh-bridge/action.yml
+RATCHET_LANE member=grep-q-pipe-guard tier=conditional verdict=SKIP seconds=0 reason=no-trigger
+RATCHET_LANE member=workflow-consumers tier=conditional verdict=PASS seconds=608 trigger=workflow-moved:.github/workflows/ci.yml
+RATCHET_LANE member=workflow-consumers retained-log=/data/git-repositories/jikig-ai/soleur/.git/ratchet-lane/20261214-194224-workflow-consumers.log
+RATCHET_LANE member=test-suite-lanes tier=branch verdict=SKIP seconds=0 reason=lib-not-registered
+RATCHET_LANE member=pre-push-ratchet-lane.test tier=branch verdict=PASS seconds=281
+RATCHET_LANE budget=exceeded cap=1800s — remaining branch members not dispatched
+RATCHET_LANE verdict=ABORT members=17 red=0 seconds=1904 reason=budget-exceeded

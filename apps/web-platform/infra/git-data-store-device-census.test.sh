@@ -167,8 +167,13 @@ _nonacting="$(printf '%s\n' "$PAYLOADS" | grep '\.sh$' | grep -vxF -e git-data-b
 # a mount-source and a df read) and never reads, writes or erases a bare repo, so it neither reads the
 # GIT_DATA_REPO_ROOT seam nor needs the C1 marker assertion. Pinned as the exact pair so a THIRD
 # non-acting script still has to be named here on purpose.
-if [ "${_nonacting% }" = "git-data-liveness.sh git-data-luks-reopen.sh" ]; then pass "A4: the only script payloads excluded as not store-acting are git-data-liveness.sh (observes mount state only) and git-data-luks-reopen.sh (it mounts the store)"
-else fail "A4: the not-store-acting exclusion covers '${_nonacting% }', expected exactly git-data-liveness.sh git-data-luks-reopen.sh"; fi
+# (B-2) git-data-liveness.sh LEFT the render: it is fetched at birth as a pinned release asset and
+# bound by filesha256(), which this file()-scoped derivation does not read (the fetched bytes are
+# not user_data). keyward-enroll.sh joined: it runs `keyward-host enroll` against the LUKS HEADER
+# (a keyslot add, or a no-secret reprint) and reads cryptsetup luksDump; it never opens, reads,
+# writes or erases a bare repo, so it has no GIT_DATA_REPO_ROOT seam to read.
+if [ "${_nonacting% }" = "git-data-luks-reopen.sh keyward-enroll.sh" ]; then pass "A4: the only script payloads excluded as not store-acting are git-data-luks-reopen.sh (it mounts the store) and keyward-enroll.sh (LUKS header only)"
+else fail "A4: the not-store-acting exclusion covers '${_nonacting% }', expected exactly git-data-luks-reopen.sh keyward-enroll.sh"; fi
 
 EXPECTED_SET="$(printf '%s\n' git-data-gc.sh git-data-provision.sh git-data-remove.sh git-data-transport-wrapper.sh | sort)"
 STORE_SET="$(derive_store_set "$MAIN_TF" "$DIR")"

@@ -7,13 +7,16 @@
                          <time datetime>. Set `date:` to the same value so the existing
                          base.njk WebPage.dateModified JSON-LD + sitemap lastmod align.
      - summaryRegister : optional "technical" to select the technical-register summary
-                         variant (#3169 wants Technical register on Vision/Agents);
-                         anything else (or unset) → the general register. Both variants
-                         are built from live stats.* so the proof points never go stale.
-     - summaryCounts   : optional "computed" to render the live stats.* agent and skill
-                         counts instead of the soft floor. Opt-in, homepage only: pricing,
-                         about, vision, agents and skills stay on the floor their drift guards
-                         pin. Do not flip the default.
+                         variant, used by the Phase 2+ vision and plugin-catalogue pages
+                         (Vision/Agents/Skills): it frames the page as the source-available
+                         plugin and the Phase 2+ vision. Anything else (or unset) -> the
+                         general-register Segment B summary.
+     - summaryCounts   : optional "computed" selects the homepage variant (opt-in, homepage
+                         only). Since Wave 2b (#13980) NO variant renders agent, skill or
+                         department counts: the brand guide bans counts and the
+                         Company-as-a-Service pitch outside the vision pages, so the
+                         variants carry the AI Engineering Department positioning with its
+                         claim-plus-control pair instead. Do not flip the default.
      - pageSummary     : optional literal override (plain text, NO {{ }} template syntax —
                          frontmatter strings are not re-rendered). Wins over the variants.
 
@@ -21,11 +24,11 @@
 {% if pageSummary %}
   {% set _summary = pageSummary %}
 {% elif summaryCounts == "computed" %}
-  {% set _summary = "Soleur is the Company-as-a-Service platform: " + stats.agents + " AI agents and " + stats.skills + " skills across " + stats.departments + " departments — engineering, marketing, legal, finance, operations, product, sales, and support — source-available (BSL 1.1), built on the Model Context Protocol (MCP)." %}
+  {% set _summary = "Soleur is your AI Engineering Department: an AI CTO and AI engineering team that ships, operates and maintains your SaaS, while you approve every production release through a pull request in your own GitHub repository. During the hand-picked beta the Soleur team reviews the work, you set the spending limits, and your code, cloud accounts and domains stay in your name. The self-hosted plugin is source-available (BSL 1.1) and built on the Model Context Protocol (MCP)." %}
 {% elif summaryRegister == "technical" %}
-  {% set _summary = "Soleur is a model-agnostic Company-as-a-Service orchestration engine: 60+ specialist AI agents and 60+ workflow skills across " + stats.departments + " departments, coordinated through one shared compounding knowledge base. Source-available (BSL 1.1), built on the Model Context Protocol (MCP)." %}
+  {% set _summary = "This page describes the source-available Soleur plugin and the Phase 2+ vision: specialist AI agents and workflow skills that share one compounding, git-tracked knowledge base, self-hosted in your own coding harness under BSL 1.1 and built on the Model Context Protocol (MCP). Today Soleur's managed offer is the AI Engineering Department, an AI CTO for SaaS founders in a hand-picked beta." %}
 {% else %}
-  {% set _summary = "Soleur is the Company-as-a-Service platform: 60+ AI agents and 60+ skills across " + stats.departments + " departments — engineering, marketing, legal, finance, operations, product, sales, and support — source-available (BSL 1.1), built on the Model Context Protocol (MCP)." %}
+  {% set _summary = "Soleur is your AI Engineering Department: the technical co-founder you never had to hire, an AI CTO and AI engineering team that ships, operates and maintains your SaaS. You approve every production release through a pull request in your own GitHub repository, with human review by the Soleur team during the beta. Developers can self-host the source-available Soleur plugin (BSL 1.1), built on the Model Context Protocol (MCP)." %}
 {% endif %}
 <section class="page-freshness" aria-label="Page summary and last updated">
   <div class="container">

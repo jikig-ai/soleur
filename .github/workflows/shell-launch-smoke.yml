@@ -22,6 +22,7 @@ on:
   pull_request:
     paths:
       - ".github/actions/infra-credentials/**"
+      - ".github/actions/mint-infra-app-token/**"
       - ".github/actions/shell-launch-smoke/**"
       - ".github/workflows/shell-launch-smoke.yml"
 

@@ -113,6 +113,7 @@ write_files:
       MaxSessions 4
       AuthorizedKeysFile .ssh/authorized_keys
       HostKey /etc/ssh/ssh_host_ed25519_key
+      KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521
     owner: root:root
     permissions: '0644'
 
@@ -199,6 +200,8 @@ write_files:
       DOPPLER_ENABLE_VERSION_CHECK=false
       GIT_DATA_LUKS_DEV=/dev/disk/by-id/scsi-0HC_Volume_${git_data_luks_volume_id}
       GIT_DATA_DOPPLER_CONFIG=${doppler_config_name}
+      KEYWARD_LABEL=${keyward_label}
+      KEYWARD_HOST_SHA256=${keyward_host_sha256}
     owner: root:root
     permissions: '0600'
 
@@ -551,24 +554,20 @@ write_files:
     owner: root:root
     permissions: '0644'
 
-  # (#9438) The host-originated liveness feeder. A 60 s timer runs the script, which pings a
-  # dedicated Better Stack heartbeat only when the host's own checks pass; the URL is read at
-  # runtime from the scoped Doppler config, never baked here. Armed by the last runcmd item.
-  - path: /usr/local/bin/git-data-liveness.sh
+  # (B-2) keyward enroll: the wrapper and its hardened template unit (instances `birth`, started
+  # by the runcmd item after the reopen arm, and `reprint`, enabled for every later boot). The
+  # host's keyward label and keyward-host pin reach both through /etc/default/git-data-doppler.
+  # (#9438 -> B-2 T1) The liveness trio is no longer written here: runcmd stage liveness_fetch
+  # downloads the pinned release assets.
+  - path: /usr/local/bin/keyward-enroll.sh
     content: |
-      ${indent(6, git_data_liveness)}
+      ${indent(6, keyward_enroll)}
     owner: root:root
     permissions: '0755'
 
-  - path: /etc/systemd/system/git-data-liveness.service
+  - path: /etc/systemd/system/keyward-enroll@.service
     content: |
-      ${indent(6, git_data_liveness_service)}
-    owner: root:root
-    permissions: '0644'
-
-  - path: /etc/systemd/system/git-data-liveness.timer
-    content: |
-      ${indent(6, git_data_liveness_timer)}
+      ${indent(6, keyward_enroll_service)}
     owner: root:root
     permissions: '0644'
 
@@ -858,7 +857,7 @@ runcmd:
     # /run/sshd down on a failed start, and a probe placed after the action would exit 255
     # ("Missing privilege separation directory") in exactly the failure it exists to catch.
     # (The client-environment directives are ENFORCED below, with the host-key proof — #8211.)
-    # Only the two directives whose absence is dangerous are compared, as whole lowercase
+    # Only the three directives whose absence is dangerous are compared, as whole lowercase
     # lines against the lowercased dump — walking all nine would import three normalization
     # traps (`prohibit-password` renders as `without-password`; `AcceptEnv LANG LC_*` prints as
     # two lines; keywords are lowercased) for no additional property. A -T that could not run
@@ -873,6 +872,7 @@ runcmd:
       _sshd_absent=""
       printf '%s\n' "$_sshd_T_dump" | grep -qx "passwordauthentication no" || _sshd_absent="passwordauthentication no; "
       printf '%s\n' "$_sshd_T_dump" | grep -qxE "permitrootlogin (prohibit-password|without-password)" || _sshd_absent="$${_sshd_absent}permitrootlogin prohibit-password; "
+      printf '%s\n' "$_sshd_T_dump" | grep -cE '^kexalgorithms (sntrup761x25519-sha512(@openssh\.com)?|mlkem768x25519-sha256)(,[a-z0-9@._-]+)*$' >/dev/null || _sshd_absent="$${_sshd_absent}kexalgorithms hybrid-pq-first; "
       if [ -n "$_sshd_absent" ]; then
         _sshd_T_detail=/run/git-data-sshd-T.err
         ( umask 077; printf 'absent from sshd -T effective config: %s\n' "$_sshd_absent" > "$_sshd_T_detail" ) 2>/dev/null || true
@@ -1025,6 +1025,47 @@ runcmd:
     tar xzf /tmp/doppler.tar.gz -C /usr/local/bin doppler
     chmod +x /usr/local/bin/doppler
     rm /tmp/doppler.tar.gz
+
+  # (B-2, T2) keyward-host, fetched once at birth and installed only after an EXPLICIT
+  # `sha256sum -c` against the pin rendered from apps/keyward/host/keyward-host.sha256 (never a
+  # hash fetched beside the asset). MUST-TOLERATE like the liveness fetch: a failure emits this
+  # stage at FATAL (git-data-boot-fatal) and the boot continues, because the reopen and every
+  # later boot open the volume from Doppler without the binary (C2). An all-zero pin (the pin
+  # file absent at plan time) is refused BY VALUE before any fetch: fail closed, never skipped.
+  # gd_fetch is shared with the liveness_fetch stage below (one runcmd script): bounded curl
+  # under `env -i` so no earlier export reaches it, a root 0700 mktemp dir deleted on every
+  # branch, and nothing at the final path unless the check passed. Defined in its OWN item,
+  # ahead of the stage, so each reporting emit's window is its STAGE (the R3(3b) analyzer
+  # binds a guard to the nearest enclosing function-or-STAGE line above the emit).
+  - |
+    gd_fetch() {
+      _gd_d=$(mktemp -d) || return 1
+      _gd_rc=0
+      env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/nonexistent curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-max-time 120 --proto =https --proto-redir =https -o "$_gd_d/f" "$1" 2>>"$GIT_DATA_RUNCMD_DETAIL" || _gd_rc=$?
+      if [ "$_gd_rc" -eq 0 ]; then
+        printf '%s  %s\n' "$2" "$_gd_d/f" | sha256sum -c - >/dev/null 2>>"$GIT_DATA_RUNCMD_DETAIL" || _gd_rc=$?
+      fi
+      if [ "$_gd_rc" -eq 0 ]; then
+        install -m "$4" "$_gd_d/f" "$3" 2>>"$GIT_DATA_RUNCMD_DETAIL" || _gd_rc=$?
+      fi
+      rm -rf "$_gd_d"
+      return "$_gd_rc"
+    }
+  - |
+    STAGE=keyward_host_dl
+    ( : > "$GIT_DATA_RUNCMD_DETAIL" ) 2>/dev/null || true
+    install -d -m 0700 /var/lib/keyward 2>>"$GIT_DATA_RUNCMD_DETAIL" || true
+    _kh_rc=0
+    case "${keyward_host_sha256}" in
+      *[!0]*) gd_fetch "${keyward_host_url}" "${keyward_host_sha256}" /usr/local/bin/keyward-host 0755 || _kh_rc=$? ;;
+      *) _kh_rc=pin_absent; echo "keyward-host pin absent at render: refusing to fetch an unpinned binary" >>"$GIT_DATA_RUNCMD_DETAIL" ;;
+    esac
+    if [ "$_kh_rc" != 0 ]; then
+      _kh_detail="$GIT_DATA_RUNCMD_DETAIL"
+      [ -s "$_kh_detail" ] || _kh_detail="keyward-host fetch failed (rc=$_kh_rc): no stderr captured"
+      /usr/local/bin/git-data-emit "git-data keyward-host fetch FAILED" keyward_host_dl fatal \
+        "$_kh_detail" "keyward_host=absent" "rc=$_kh_rc" || true
+    fi
   # /etc/default/git-data-doppler is created in write_files at 0600 (#7460) — it used to be
   # a printf-then-chmod pair here, which left the token at 0644 in between.
 
@@ -1171,7 +1212,7 @@ runcmd:
         _blk_rc=0; _blk_type="$(/usr/sbin/blkid -o value -s TYPE "$DEV" 2>/dev/null)" || _blk_rc=$?
         { [ "$_blk_rc" -eq 0 ] || [ "$_blk_rc" -eq 2 ]; } || { echo "[git-data-luks] FATAL: blkid could not read the device (rc=$_blk_rc) — refusing to write to a device whose contents are unknown" | tee -a "$GIT_DATA_LUKS_DETAIL"; exit 1; }
         [ "$_blk_type" != "crypto_LUKS" ] || { echo "[git-data-luks] FATAL: status probe rc=1 but blkid still reports crypto_LUKS — a DAMAGED header, not a blank volume. Refusing to overwrite a populated store." | tee -a "$GIT_DATA_LUKS_DETAIL"; exit 1; }
-        printf '%s' "$GIT_DATA_LUKS_KEY" | cryptsetup luksFormat --batch-mode --type luks2 --key-file - "$DEV" 2>>"$GIT_DATA_LUKS_DETAIL"
+        printf '%s' "$GIT_DATA_LUKS_KEY" | cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$DEV" 2>>"$GIT_DATA_LUKS_DETAIL"
         _luks_created_now=1 ;;
       *) { echo "[git-data-luks] FATAL: the LUKS-status probe could not run (rc=$_isluks_rc; 4=device absent, 126/127=cryptsetup unusable) — refusing to write to a device whose status is unknown" | tee -a "$GIT_DATA_LUKS_DETAIL"; exit 1; } ;;
     esac
@@ -1242,7 +1283,7 @@ runcmd:
   # poll, so a birth or replace whose unit did not arm FAILS its gate. Its own detail variable
   # (_reopen_arm_detail): two emit windows sharing one name fails R3(3b)(iii).
   # --no-block on both starts: under RestartMode=direct the unit reads `activating` for its
-  # WHOLE restart ladder (up to 5x300 + 4x60 s), and a blocking `enable --now` would hold
+  # WHOLE restart ladder (up to 5x430 + 4x60 s), and a blocking `enable --now` would hold
   # cloud-final for all of it. The arm's verdict is "did it ENABLE"; whether it CONVERGED is
   # git-data-bootstrap.sh's measurement, bounded there at 420 s, which is the single bound on
   # reopen convergence (the attach waits are separate, earlier bounds: #10138).
@@ -1262,6 +1303,22 @@ runcmd:
       [ -s "$_reopen_arm_detail" ] || _reopen_arm_detail="git-data LUKS reopen unit failed to arm (rc=$_arm_rc): no stderr captured"
       /usr/local/bin/git-data-emit "SOLEUR_GIT_DATA_LUKS_REOPEN unit failed to arm" "$${STAGE}_warn" warning \
         "$_reopen_arm_detail" "luks_reopen_unit=unarmed" || true
+    fi
+
+  # (B-2, T7/C3/A4) keyward enroll at birth: the ONLY key-bearing enroll, started --no-block so
+  # it never delays boot_complete (it runs After= the reopen unit, for up to RuntimeMaxSec) and
+  # reports itself (keyward_enroll_ok / keyward_enroll). The reprint instance is enabled, not
+  # started: from the next boot it emits the no-secret keyward_enroll_ok. A failure to launch
+  # either is a keyward_enroll error row — enroll failures stay off git-data-boot-fatal.
+  - |
+    _kw_sid=$(cat /var/lib/cloud/data/instance-id 2>/dev/null) || _kw_sid=unknown
+    [ -n "$_kw_sid" ] || _kw_sid=unknown
+    systemctl start --no-block keyward-enroll@birth.service || /usr/local/bin/git-data-emit "git-data keyward enroll launch FAILED" keyward_enroll error "" "reason=launch_failed" "op=launch" "mode=birth" "label=${keyward_label}" "server_id=$_kw_sid" || true
+    _kwe_rc=0
+    _kwe_err="$(systemctl enable keyward-enroll@reprint.service 2>&1)" || _kwe_rc=$?
+    if [ "$_kwe_rc" -ne 0 ]; then
+      /usr/local/bin/git-data-emit "git-data keyward reprint unit failed to enable" keyward_enroll error \
+        "$_kwe_err" "reason=reprint_enable_failed" "op=launch" "mode=reprint" "label=${keyward_label}" "server_id=$_kw_sid" || true
     fi
 
   # (#7772 item 2) Arm the metadata-endpoint drop. PLACED BEFORE THE BOOTSTRAP ITEM, and the
@@ -1381,17 +1438,40 @@ runcmd:
   # a reason to abort a boot, and the missing beat is the alert. It is REPORTED, at info: an
   # unrouted stage, so this adds no Sentry rule and no routed stage. Same substitution-plus-`if`
   # shape as the gc_timer item above.
+  # (B-2, T1) Fetch the liveness trio as pinned release assets (gd_fetch, defined in the
+  # keyward_host_dl item). MUST-TOLERATE: a failed fetch or checksum emits liveness_fetch at FATAL
+  # (git-data-boot-fatal) and skips ONLY the timer arm below; the boot continues, and the
+  # soleur-git-data-host-prd heartbeat's silence is the standing backstop.
+  - |
+    STAGE=liveness_fetch
+    ( : > "$GIT_DATA_RUNCMD_DETAIL" ) 2>/dev/null || true
+    _lf_rc=0
+    gd_fetch "${git_data_liveness_url}" "${git_data_liveness_sha256}" /usr/local/bin/git-data-liveness.sh 0755 || _lf_rc=$?
+    if [ "$_lf_rc" -eq 0 ]; then
+      gd_fetch "${git_data_liveness_service_url}" "${git_data_liveness_service_sha256}" /etc/systemd/system/git-data-liveness.service 0644 || _lf_rc=$?
+    fi
+    if [ "$_lf_rc" -eq 0 ]; then
+      gd_fetch "${git_data_liveness_timer_url}" "${git_data_liveness_timer_sha256}" /etc/systemd/system/git-data-liveness.timer 0644 || _lf_rc=$?
+    fi
+    if [ "$_lf_rc" -ne 0 ]; then
+      _lf_detail="$GIT_DATA_RUNCMD_DETAIL"
+      [ -s "$_lf_detail" ] || _lf_detail="liveness asset fetch failed (rc=$_lf_rc): no stderr captured"
+      /usr/local/bin/git-data-emit "git-data liveness asset fetch FAILED" liveness_fetch fatal \
+        "$_lf_detail" "liveness_timer=unarmed" "rc=$_lf_rc" || true
+    fi
   - |
     STAGE=liveness_timer
     ( : > "$GIT_DATA_RUNCMD_DETAIL" ) 2>/dev/null || true
-    systemctl daemon-reload || true
-    _lv_rc=0
-    _lv_err="$(systemctl enable --now git-data-liveness.timer 2>&1)" || _lv_rc=$?
-    if [ "$_lv_rc" -ne 0 ]; then
-      _lv_detail=/run/git-data-liveness-timer.err
-      [ -z "$_lv_err" ] || ( umask 077; printf '%s\n' "$_lv_err" > "$_lv_detail" ) 2>/dev/null || true
-      [ -s "$_lv_detail" ] || _lv_detail="git-data liveness timer failed to arm (rc=$_lv_rc): no stderr captured"
-      /usr/local/bin/git-data-emit "SOLEUR_GIT_DATA_LIVENESS timer failed to arm" "$STAGE" info \
-        "$_lv_detail" "liveness_timer=unarmed" || true
+    if [ "$_lf_rc" -eq 0 ]; then
+      systemctl daemon-reload || true
+      _lv_rc=0
+      _lv_err="$(systemctl enable --now git-data-liveness.timer 2>&1)" || _lv_rc=$?
+      if [ "$_lv_rc" -ne 0 ]; then
+        _lv_detail=/run/git-data-liveness-timer.err
+        [ -z "$_lv_err" ] || ( umask 077; printf '%s\n' "$_lv_err" > "$_lv_detail" ) 2>/dev/null || true
+        [ -s "$_lv_detail" ] || _lv_detail="git-data liveness timer failed to arm (rc=$_lv_rc): no stderr captured"
+        /usr/local/bin/git-data-emit "SOLEUR_GIT_DATA_LIVENESS timer failed to arm" "$STAGE" info \
+          "$_lv_detail" "liveness_timer=unarmed" || true
+      fi
     fi
 

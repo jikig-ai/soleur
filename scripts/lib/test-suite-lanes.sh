@@ -37,15 +37,16 @@
 # not fall back. Every override entry carries a machine-checked `reason`, the
 # exclusion shape scripts/lint-orphan-test-suites.sh already uses (#7076).
 #
-# CONSUMERS. scripts/test-all.sh calls lane_tokens_for at dispatch. The census
-# (scripts/lib/test-suite-lanes.test.sh) walks the same entries against
-# --enumerate output: every emitted label resolves, every override names an
-# emitted label, every override carries a non-empty reason.
+# CONSUMERS. scripts/test-all.sh and scripts/workflow-consumer-suites.sh call
+# lane_tokens_for at dispatch. The census (scripts/lib/test-suite-lanes.test.sh)
+# walks the same entries against --enumerate output: every emitted label
+# resolves, every override names an emitted label, every override carries a
+# non-empty reason.
 #
 # BASH 3.2. No `declare -A`: the runner indexes by linear scan over parallel
 # arrays, the same idiom as _SHARD_M_* in test-all.sh. This file may execute no
 # command at source time beyond array assignments and function definitions —
-# both consumers source it, and a side effect in one lands in the other.
+# every consumer sources it, and a side effect in one lands in all of them.
 
 LANE_OVERRIDE_LABELS=()
 LANE_OVERRIDE_TOKENS=()
@@ -110,7 +111,7 @@ lane_declare "apps/web-platform [unit]" "fs:node_modules_vite" \
 lane_declare "blog-link-validation" "artifact:_site" \
   "C3: builds the Eleventy _site/ output the bun-side suites can also touch"
 lane_declare "plugins/soleur" "artifact:_site" \
-  "C3: the bun-test recursion covers seo-aeo-drift-guard.test.ts, which touches repo _site/ under SEO_AEO_SKIP_BUILD=1"
+  "C3: the bun-test recursion covers the built-site suites (seo-aeo-drift-guard, segment-b-positioning-guard, apply-form-contract via test/lib/built-site.ts), which read repo _site/ under SEO_AEO_SKIP_BUILD=1"
 
 # #6496: the corpus's one wall-clock ASSERTION — `elapsedMs < 500` inside
 # scripts/md-to-mrkdwn.test.mjs. Concurrent load is the exact input that fires
@@ -131,6 +132,12 @@ lane_declare "scripts/test-all-parallel-contention" "lock:test-all" \
   "self-SUT: drives the advisory-lock and token-serialization arms"
 lane_declare "scripts/test-all-parallel-benchmark" "lock:test-all" \
   "self-SUT: times sandboxed runner arms — wall-clock is the measurement"
+
+# #14136 (R10/R11 contingent remedy after #14157 repriced durations and pushed census-wall to 143755 ms > 142000 ms):
+# grep-false-positive lock:test-all — only mentions test-all.sh in a header comment ("scripts/test-all.sh's scripts
+# group"), never invokes the runner, and writes only inside its own mktemp directory.
+lane_declare "tests/scripts/git-data-root-token-census" "" \
+  "#14136: grep-false-positive lock:test-all — comment-only mention of test-all.sh; pure read-only census + mktemp mutations"
 
 
 # --- The classifier ----------------------------------------------------------

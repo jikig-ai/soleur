@@ -95,7 +95,7 @@ describe("POST /api/workspace/web-egress value=false (#12585 AC24)", () => {
   });
 
   afterEach(async () => {
-    for (const c of ["conv-a", "conv-b"]) teardownEgressForwarder(c);
+    for (const c of ["conv-a", "conv-b"]) teardownEgressForwarder(c, "session-end");
     await new Promise<void>((r) => gw.close(() => r()));
     vi.unstubAllEnvs();
     rmSync(tokenDir, { recursive: true, force: true });

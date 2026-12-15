@@ -648,6 +648,48 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
+      # Installed here, ahead of the injector fetch below (which verifies with it) and of the image signing step
+      # (which signs with it), on the build's own gate (PR-3b2 of #11637, CTO R22). Pin the cosign TOOL version to
+      # match the verify-side container (ci-deploy.sh COSIGN_IMAGE cosign v3.1.1) — no sign/verify version skew.
+      - name: Install cosign
+        if: steps.version.outputs.next != '' && inputs.docker_image != ''
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.1.1
+
+      # Egress credential injector bake (PR-3b2 of #11637; CTO R17, R22; CLO L13). Before the build, fetch the
+      # pinned iron-proxy binary in RELEASE mode: by digest from the private GHCR mirror (never a tag, never
+      # Docker Hub), `cosign verify --offline` with the identities in apps/web-platform/infra/iron-proxy-cosign.env,
+      # sha256 against the committed constant. The directory becomes the `egress-injector` named build context;
+      # the Dockerfile re-checks the sha256. Any failure fails the release with no fallback, printing
+      # `SOLEUR_IRON_PROXY_FETCH_FAILED stage=<stage>` and writing `fetch_failed_stage`, which the failure email and
+      # the Slack BLOCKED message name (a `verify` failure is labelled a possible tamper). crane is installed here,
+      # pinned and sha256-checked, into this step's own PATH (the zot mirror step installs its own later).
+      # The script's test mode (Docker Hub) belongs to egress-chain-measure.yml only; iron-proxy-image-pin.test.ts
+      # reds if this workflow selects it or names Docker Hub.
+      - name: Fetch and verify the egress injector binary
+        id: iron_proxy_fetch
+        if: steps.version.outputs.next != '' && inputs.docker_image != ''
+        timeout-minutes: 10
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CRANE_VERSION: v0.20.2
+          CRANE_SHA256: c14340087103ba9dadf61d45acd20675490fd0ccbd56ac7901fc1b502137f44b
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/iron-proxy-fetch-tools"
+          mkdir -p "$tools"
+          url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+          if ! { curl --proto '=https' -fsSL --retry 3 --retry-all-errors -m 120 -o "$tools/crane.tgz" "$url" \
+            && echo "${CRANE_SHA256}  $tools/crane.tgz" | sha256sum -c - \
+            && tar -xzf "$tools/crane.tgz" -C "$tools" crane; }; then
+            echo "::error::SOLEUR_IRON_PROXY_FETCH_FAILED stage=setup mode=release crane could not be installed (runner or network problem; re-run the job)" >&2
+            printf 'fetch_failed_stage=%s\n' setup >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          PATH="$tools:$PATH" bash apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode release --out "$RUNNER_TEMP/egress-injector"
+          printf 'dir=%s\n' "$RUNNER_TEMP/egress-injector" >> "$GITHUB_OUTPUT"
+
       # Mirrored regex sites (edit together):
       #   - apps/web-platform/lib/supabase/validate-url.ts (CANONICAL_HOSTNAME + PROD_ALLOWED_HOSTS)
       #   - apps/web-platform/scripts/verify-required-secrets.sh (SUPABASE_URL_RE)
@@ -829,6 +871,10 @@ jobs:
           # it is (#7389). No `type=gha` fallback: a second backend would keep exporting.
           cache-from: type=registry,ref=${{ inputs.docker_image }}:latest
           cache-to: type=inline
+          # The fetched, verified injector binary (step iron_proxy_fetch above); replaces the Dockerfile's empty
+          # `egress-injector` placeholder stage. Without it the runner build fails (no fallback).
+          build-contexts: |
+            egress-injector=${{ steps.iron_proxy_fetch.outputs.dir }}
           provenance: false
           # `:latest` is also the cache source (cache-from above), so only a run on main may advance it.
           # A workflow_dispatch from a branch used to push `:latest`; the old gha cache was ref-scoped, so
@@ -935,13 +981,7 @@ jobs:
       # (`cosign verify --offline`, ci-deploy.sh) using the registry-attached bundle
       # — no live Rekor/Fulcio call, required because the container egress firewall
       # (#5046 / cron-egress-allowlist.txt) does not allowlist the sigstore hosts.
-      - name: Install cosign
-        if: steps.docker_build.outcome == 'success'
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
-        with:
-          # Pin the cosign TOOL version to match the verify-side container
-          # (ci-deploy.sh COSIGN_IMAGE cosign v3.1.1) — no sign/verify version skew.
-          cosign-release: v3.1.1
+      # cosign is installed before the injector fetch (step "Install cosign" above, PR-3b2).
       - name: Sign image (cosign keyless)
         if: steps.docker_build.outcome == 'success'
         env:
@@ -1774,7 +1814,7 @@ jobs:
           # the run actually delivers instead: what was measured, and what that rules out.
           # `verdict` rides in the body so the first touchpoint is triageable without
           # opening the run at all.
-          body: '<p><strong>The ${{ inputs.component_display }} release job failed, so no release was published and no deploy ran.</strong></p><p>zot mirror stage: <code>${{ (steps.zot_mirror.outputs.mirror_reason == ''killed'' || steps.zot_mirror.outcome == ''failure'' && steps.zot_mirror.outputs.mirror_reason == '''') && ''none recorded — the mirror step was killed by its timeout (or aborted) before it named a stage'' || steps.zot_mirror.outputs.mirror_reason || ''n/a — the job failed before or outside the mirror step'' }}</code><br>registry-push token verdict: <code>${{ steps.token_preflight.outputs.verdict || ''unmeasured — the preflight did not run'' }}</code></p>${{ steps.zot_mirror.outputs.bridge_marker != '''' && format(''<p>Bridge marker: <code>{0}</code></p>'', steps.zot_mirror.outputs.bridge_marker) || '''' }}${{ steps.docker_build.outcome == ''failure'' && format(''<p>Image step failed (class <code>{0}</code>, attempt <code>{1}</code>); see the runbook <code>web-platform-release-image-push-failed.md</code>. For <code>push_denied</code>, start at its section <code>First read, before anything else</code> (the read-only Packages budget and usage reads). <code>not_push</code> means the error was not classified as an image-push failure; if the step log shows <code>denied:</code>, follow the runbook anyway.</p>'', steps.push_failed_marker.outputs.class || ''unmeasured — the marker step did not report'', steps.push_failed_marker.outputs.attempt || ''unmeasured'') || '''' }}<p>Nothing was half-shipped: no version was consumed, no git tag was created and no release notes were sent, so re-running is safe: ''Re-run failed jobs'' on ${{ inputs.docker_image != '''' && github.event_name == ''push'' && ''this release run first, then, once it succeeds, on the deploy-arm (workflow_run) run for the same SHA'' || ''this run'' }}. A fresh ''Run workflow'' dispatch is not safe (it loses the semver label). <a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open the run</a> — the failing step reports what it MEASURED and what that rules in or out. Where it could not measure a cause it says so rather than naming one.</p>'
+          body: '<p><strong>The ${{ inputs.component_display }} release job failed, so no release was published and no deploy ran.</strong></p><p>zot mirror stage: <code>${{ (steps.zot_mirror.outputs.mirror_reason == ''killed'' || steps.zot_mirror.outcome == ''failure'' && steps.zot_mirror.outputs.mirror_reason == '''') && ''none recorded — the mirror step was killed by its timeout (or aborted) before it named a stage'' || steps.zot_mirror.outputs.mirror_reason || ''n/a — the job failed before or outside the mirror step'' }}</code><br>registry-push token verdict: <code>${{ steps.token_preflight.outputs.verdict || ''unmeasured — the preflight did not run'' }}</code></p>${{ steps.zot_mirror.outputs.bridge_marker != '''' && format(''<p>Bridge marker: <code>{0}</code></p>'', steps.zot_mirror.outputs.bridge_marker) || '''' }}${{ steps.docker_build.outcome == ''failure'' && format(''<p>Image step failed (class <code>{0}</code>, attempt <code>{1}</code>); see the runbook <code>web-platform-release-image-push-failed.md</code>. For <code>push_denied</code>, start at its section <code>First read, before anything else</code> (the read-only Packages budget and usage reads). <code>not_push</code> means the error was not classified as an image-push failure; if the step log shows <code>denied:</code>, follow the runbook anyway.</p>'', steps.push_failed_marker.outputs.class || ''unmeasured — the marker step did not report'', steps.push_failed_marker.outputs.attempt || ''unmeasured'') || '''' }}${{ steps.iron_proxy_fetch.outcome == ''failure'' && format(''<p>Egress injector fetch failed before the build: <code>SOLEUR_IRON_PROXY_FETCH_FAILED stage={0}</code>, so no image was built.{1}</p>'', steps.iron_proxy_fetch.outputs.fetch_failed_stage || ''unmeasured — the step did not report'', steps.iron_proxy_fetch.outputs.fetch_failed_stage == ''verify'' && '' This is a possible tamper: the pinned GHCR copy did not verify with the pinned signing identity. Do not re-run until iron-proxy-image-mirror.yml verify has re-checked it.'' || '''') || '''' }}<p>Nothing was half-shipped: no version was consumed, no git tag was created and no release notes were sent, so re-running is safe: ''Re-run failed jobs'' on ${{ inputs.docker_image != '''' && github.event_name == ''push'' && ''this release run first, then, once it succeeds, on the deploy-arm (workflow_run) run for the same SHA'' || ''this run'' }}. A fresh ''Run workflow'' dispatch is not safe (it loses the semver label). <a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open the run</a> — the failing step reports what it MEASURED and what that rules in or out. Where it could not measure a cause it says so rather than naming one.</p>'
           resend-api-key: ${{ secrets.RESEND_API_KEY }}
 
       # Inline step required: GITHUB_TOKEN-created releases don't fire
@@ -1927,6 +1967,8 @@ jobs:
           # Set only when the image step failed: the marker's class and attempt, as in the failure email.
           IMAGE_CLASS: ${{ steps.docker_build.outcome == 'failure' && (steps.push_failed_marker.outputs.class || 'unmeasured') || '' }}
           IMAGE_ATTEMPT: ${{ steps.docker_build.outcome == 'failure' && (steps.push_failed_marker.outputs.attempt || 'unmeasured') || '' }}
+          # Set only when the injector fetch failed (PR-3b2, CTO R22): its closed stage, as in the failure email.
+          FETCH_STAGE: ${{ steps.iron_proxy_fetch.outcome == 'failure' && (steps.iron_proxy_fetch.outputs.fetch_failed_stage || 'unmeasured') || '' }}
         run: |
           WEBHOOK="${SLACK_RELEASES_WEBHOOK_URL:-}"
           if [ -z "$WEBHOOK" ]; then
@@ -1957,6 +1999,14 @@ jobs:
           if [ -n "${IMAGE_CLASS:-}" ]; then
             MESSAGE=$(printf "%s\n\nImage step failed (class \`%s\`, attempt \`%s\`); see the runbook web-platform-release-image-push-failed.md." \
               "$MESSAGE" "$(esc "$IMAGE_CLASS")" "$(esc "${IMAGE_ATTEMPT:-unmeasured}")")
+          fi
+
+          if [ -n "${FETCH_STAGE:-}" ]; then
+            FETCH_LINE="Egress injector fetch failed before the build: \`SOLEUR_IRON_PROXY_FETCH_FAILED stage=$(esc "$FETCH_STAGE")\`, so no image was built."
+            if [ "$FETCH_STAGE" = "verify" ]; then
+              FETCH_LINE="$FETCH_LINE This is a possible tamper: the pinned GHCR copy did not verify with the pinned signing identity. Do not re-run until iron-proxy-image-mirror.yml verify has re-checked it."
+            fi
+            MESSAGE=$(printf "%s\n\n%s" "$MESSAGE" "$FETCH_LINE")
           fi
 
           MESSAGE=$(printf '%s\n\nTo retry with the same version, use "Re-run failed jobs" on %s. A fresh "Run workflow" dispatch recomputes the version.\n\nRun: %s' \

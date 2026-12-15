@@ -577,7 +577,10 @@ pre-push:
     # and performs its own fetch/scratch merge, so a file-list binding would be
     # both wrong-scoped and unused. Receipt contract: per-member
     # name/tier/verdict/seconds lines and a terminal RATCHET_LANE verdict=
-    # PASS|RED|MERGE_CONFLICT|ABORT. This is the cheap local net; the required
+    # PASS|RED|UNMEASURED|MERGE_CONFLICT|ABORT (UNMEASURED, exit 3: only members
+    # killed at their timeout on an overloaded host; it blocks the push like RED;
+    # a push is not retried, ship's ready block retries once with raised bounds).
+    # This is the cheap local net; the required
     # `test` context remains the merge gate (ADR-183). scripts/hooks/pre-push
     # runs the same script as its first stage for non-lefthook invocations.
     ratchet-lane:

@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Egress chain measurement (PR-3b2 of #11637; CTO G11; plan Phases 1.5 and 10). Test path only; not a battery suite:
+# it needs the pinned injector binary, so it runs in egress-chain-measure.yml and locally on demand.
+#
+# Two suites:
+#   premise (Phase 1.5, the default): premise-probe.mjs against the REAL pinned binary with a stub transform hook.
+#   session (Phase 10): session-rows.ts drives the PRODUCTION chain (egress-forwarder.ts + infra/egress-forwarder.mjs in chain
+#            mode, spawnEgressChain called directly (R14), the hook bundle built by scripts/build-egress-bundles.mjs, the
+#            injector at the constant /app/bin/egress-injector) against a stub gateway and a stub upstream; the P-c rows
+#            reach real GitHub with EGRESS_MEASURE_GITHUB_TOKEN (the workflow's own token; never printed).
+#
+# Usage: measure.test.sh [--suite premise|session] [--rows <a,b,...>] [--binary <path>] [--out <results.json>]
+#   --binary  the injector binary (default: $IRON_PROXY_BIN, else fetched here with
+#             apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode test, which needs crane on PATH)
+#   --rows    a subset of the suite's rows (default: all)
+#   --out     where to write the JSON results (default: printed)
+# The binary must hash to the fetch script's committed constant: the probe measures the bytes the release bakes.
+# Needs: node >= 18, git, gh, curl, openssl, bwrap (one row each suite). The session suite also needs the app's
+# node_modules (tsx, esbuild) and root (or passwordless sudo) to install the binary at /app/bin/egress-injector and a
+# throwaway stub CA into the system trust store (the injector's Go TLS trusts the system roots only; removed on exit).
+# Exit: the suite's (0 every row matches its recorded expectation, 1 a row differs, 2 harness error), 64 usage.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WP="$(cd "$HERE/../../.." && pwd)"
+FETCH="$WP/infra/fetch-iron-proxy-binary.sh"
+
+SUITE="premise"
+ROWS=""
+BINARY="${IRON_PROXY_BIN:-}"
+OUT=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --suite) SUITE="${2:?--suite needs a value}"; shift 2 ;;
+    --rows) ROWS="${2:?--rows needs a value}"; shift 2 ;;
+    --binary) BINARY="${2:?--binary needs a value}"; shift 2 ;;
+    --out) OUT="${2:?--out needs a value}"; shift 2 ;;
+    *) echo "usage: measure.test.sh [--suite premise|session] [--rows <a,b>] [--binary <path>] [--out <results.json>]" >&2; exit 64 ;;
+  esac
+done
+[[ "$SUITE" == "premise" || "$SUITE" == "session" ]] || { echo "measure.test.sh: --suite is premise or session" >&2; exit 64; }
+
+for tool in node git gh curl openssl sha256sum; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup missing tool: $tool" >&2; exit 2; }
+done
+
+# shellcheck disable=SC2329  # called from cleanup, which the EXIT trap invokes
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+# Root for the session suite's two system writes (the constant injector path, the stub CA), without a prompt.
+as_root() { if [[ "$(id -u)" -eq 0 ]]; then "$@"; else sudo -n "$@"; fi; }
+STUB_TRUST="/usr/local/share/ca-certificates/soleur-egress-chain-measure.crt"
+TRUST_INSTALLED=0
+BUNDLE_BUILT=0
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/egress-chain-measure.XXXXXXXX")"
+# shellcheck disable=SC2329  # invoked by the EXIT trap
+cleanup() {
+  # The bundle is a gitignored build artifact; a census scan of infra/ must not find one this run left behind.
+  if [[ "$BUNDLE_BUILT" -eq 1 ]]; then rm -f "$WP/infra/egress-hook.mjs"; fi
+  if [[ "$TRUST_INSTALLED" -eq 1 ]]; then as_root rm -f "$STUB_TRUST" && as_root update-ca-certificates --fresh >/dev/null 2>&1 || true; fi
+  assert_fixture_dir "$WORK"
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+if [[ -z "$BINARY" ]]; then
+  bash "$FETCH" --mode test --out "$WORK/bin" >&2
+  BINARY="$WORK/bin/iron-proxy"
+fi
+[[ -f "$BINARY" && -x "$BINARY" ]] || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup not an executable file: $BINARY" >&2; exit 2; }
+
+# The committed constant, read from the fetch script (the one production file that names it besides the Dockerfile).
+want="$(sed -n 's/^IRON_PROXY_BINARY_SHA256="\([0-9a-f]\{64\}\)"$/\1/p' "$FETCH")"
+[[ "$want" =~ ^[0-9a-f]{64}$ ]] || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup cannot read the binary sha256 constant from the fetch script" >&2; exit 2; }
+got="$(sha256sum "$BINARY" | cut -d' ' -f1)"
+[[ "$got" == "$want" ]] || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup the binary hashes to $got, not the committed constant" >&2; exit 2; }
+echo "EGRESS_CHAIN_MEASURE row=binary sha256=$got"
+
+if [[ "$SUITE" == "session" ]]; then
+  # The constant spawn path (the hook spawns nothing else): the same bytes, root-owned 0755, as the runner image bakes them.
+  inst="/app/bin/egress-injector"
+  if [[ ! -f "$inst" ]] || [[ "$(sha256sum "$inst" | cut -d' ' -f1)" != "$want" ]]; then
+    as_root install -D -o 0 -g 0 -m 0755 "$BINARY" "$inst" || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup cannot install $inst (needs root or sudo -n)" >&2; exit 2; }
+  fi
+  # The production hook bundle, from the one options object the Dockerfile uses (Guard 10).
+  [[ -e "$WP/infra/egress-hook.mjs" ]] || BUNDLE_BUILT=1
+  (cd "$WP" && node scripts/build-egress-bundles.mjs) || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup the hook bundle did not build" >&2; exit 2; }
+  # A throwaway stub CA for the stub upstream (inject hosts and other.example.test), trusted system-wide for this run only.
+  ca="$WORK/stub-ca"
+  mkdir -m 0700 "$ca"
+  openssl ecparam -name prime256v1 -genkey -noout -out "$ca/ca.key" 2>/dev/null
+  openssl req -x509 -new -key "$ca/ca.key" -sha256 -days 1 -subj "/CN=soleur egress chain measure stub ca" \
+    -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" -out "$ca/ca.pem" 2>/dev/null
+  openssl ecparam -name prime256v1 -genkey -noout -out "$ca/leaf.key" 2>/dev/null
+  openssl req -new -key "$ca/leaf.key" -subj "/CN=github.com" -out "$ca/leaf.csr" 2>/dev/null
+  printf 'subjectAltName=DNS:github.com,DNS:api.github.com,DNS:uploads.github.com,DNS:codeload.github.com,DNS:other.example.test\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\n' > "$ca/leaf.ext"
+  openssl x509 -req -in "$ca/leaf.csr" -CA "$ca/ca.pem" -CAkey "$ca/ca.key" -CAcreateserial -days 1 -sha256 -extfile "$ca/leaf.ext" -out "$ca/leaf.pem" 2>/dev/null \
+    || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup cannot mint the stub CA" >&2; exit 2; }
+  TRUST_INSTALLED=1
+  { as_root install -m 0644 "$ca/ca.pem" "$STUB_TRUST" && as_root update-ca-certificates >/dev/null 2>&1; } \
+    || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup cannot trust the stub CA (needs root or sudo -n, update-ca-certificates)" >&2; exit 2; }
+  mkdir -m 0700 "$WORK/session"
+  sargs=(--work "$WORK/session" --stub-ca "$ca")
+  [[ -n "$ROWS" ]] && sargs+=(--rows "$ROWS")
+  [[ -n "$OUT" ]] && sargs+=(--out "$OUT")
+  # A clean environment plus two synthesized markers the hook must never receive (AC-B11, AC-L3), and, when the caller set
+  # them, the P-c token's file and the require-real switch. xtrace stays off: nothing here echoes the token.
+  senv=(PATH="$PATH" HOME="$WORK/session-home" TMPDIR="${TMPDIR:-/tmp}" NODE_ENV=test LOG_LEVEL=warn
+    SENTRY_USERID_PEPPER="measure-pepper-marker-$(openssl rand -hex 12)" SUPABASE_SERVICE_ROLE_KEY="measure-supabase-marker-$(openssl rand -hex 12)")
+  # The token goes through a 0600 file (printf is a builtin: no argv carries it), never through env -i's argv.
+  if [[ -n "${EGRESS_MEASURE_GITHUB_TOKEN:-}" ]]; then
+    (umask 077 && printf '%s' "$EGRESS_MEASURE_GITHUB_TOKEN" > "$WORK/github-token")
+    senv+=(EGRESS_MEASURE_GITHUB_TOKEN_FILE="$WORK/github-token")
+  fi
+  [[ -n "${EGRESS_MEASURE_REQUIRE_REAL:-}" ]] && senv+=(EGRESS_MEASURE_REQUIRE_REAL="$EGRESS_MEASURE_REQUIRE_REAL")
+  rc=0
+  (cd "$WP" && env -i "${senv[@]}" "$WP/node_modules/.bin/tsx" "$HERE/session-rows.ts" "${sargs[@]}") || rc=$?
+  echo "EGRESS_CHAIN_MEASURE row=session-rows rc=$rc"
+  exit "$rc"
+fi
+
+mkdir -m 0700 "$WORK/probe"
+args=(--binary "$BINARY" --work "$WORK/probe")
+[[ -n "$ROWS" ]] && args+=(--rows "$ROWS")
+[[ -n "$OUT" ]] && args+=(--out "$OUT")
+# A clean environment: no inherited proxy, git-location or credential variable reaches the probe or its children.
+rc=0
+env -i PATH="$PATH" HOME="$WORK/probe-home" TMPDIR="${TMPDIR:-/tmp}" node "$HERE/premise-probe.mjs" "${args[@]}" || rc=$?
+echo "EGRESS_CHAIN_MEASURE row=premise-probe rc=$rc"
+exit "$rc"

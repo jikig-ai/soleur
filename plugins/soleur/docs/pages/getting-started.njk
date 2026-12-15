@@ -1,25 +1,24 @@
 ---
 title: Getting Started with Soleur
 seoTitle: "Get Started with Soleur — Install Your AI Organization in Two Commands"
-description: "Install Soleur in two commands and run a full AI organization — marketing, legal, finance, operations, sales, and support — without hiring anyone."
+description: "Install the source-available Soleur plugin in two commands and run its AI agents and workflow skills in your own coding harness. The developer path to Soleur."
 layout: base.njk
 permalink: getting-started/
-date: 2026-10-22
-last_updated: 2026-10-22
+date: 2026-12-14
+last_updated: 2026-12-14
 ---
 
     <!-- Hero -->
     <section class="page-hero">
       <div class="container">
         <p class="section-label">Getting Started</p>
-        <h1>The AI that already knows your business.</h1>
-        <p>Soleur remembers every decision, customer, and context &mdash; so your next prompt starts where the last one ended. Ship faster because the AI already caught up.</p>
+        <h1>Run the self-hosted Soleur plugin.</h1>
+        <p>The developer path to Soleur: a free, source-available plugin (BSL 1.1) that runs in your own coding harness &mdash; Claude Code, Grok Build, Codex, Devin CLI, or OpenCode. It remembers every decision in a knowledge base inside your own repository, so your next prompt starts where the last one ended. You pay your own model usage.</p>
         <div class="hero-cta">
-          <a href="/pricing/#waitlist" class="cta-button">Join the waitlist</a>
-          <a href="#self-hosted" class="cta-link">Run the self-hosted version today <span aria-hidden="true">&rarr;</span></a>
+          <a href="#self-hosted" class="cta-button">Install the plugin</a>
+          <a href="/agents/" class="cta-link">See what the plugin contains <span aria-hidden="true">&rarr;</span></a>
         </div>
-        <p class="cta-helper">Takes 30 seconds. We&rsquo;ll email you Soleur updates, including when hosted access opens.</p>
-        <p class="hero-meta"><a href="mailto:ops@jikigai.com?subject=Soleur%20founding%20cohort%20intro">Founding cohort &mdash; limited to 10. Book intro <span aria-hidden="true">&rarr;</span></a><span class="hero-meta-fallback">(or email <code>ops@jikigai.com</code>)</span></p>
+        <p class="hero-meta"><strong>Not a developer?</strong> Soleur is also your AI Engineering Department: an AI CTO and AI engineering team that ships, operates and maintains your SaaS, with you approving every production release through a pull request in your own GitHub repository. We are hand-picking 3 to 5 SaaS founders for the beta. <a href="/pricing/#apply">Apply as a Beta Tester <span aria-hidden="true">&rarr;</span></a></p>
         <p class="hero-meta"><a href="/changelog/">Shipping weekly <span aria-hidden="true">&rarr;</span></a></p>
       </div>
     </section>
@@ -29,7 +28,7 @@ last_updated: 2026-10-22
     <!-- Plain-language definition + external citations (#4410) -->
     <section class="page-freshness" aria-label="What Soleur is">
       <div class="container">
-        <p class="page-definition">Soleur is a source-available platform that turns a solo founder into a full company: {{ stats.agents }} AI agents and {{ stats.skills }} workflow skills across {{ stats.departments }} departments, all sharing one knowledge base. You delegate work in plain language; the agents execute and remember every decision.</p>
+        <p class="page-definition">The Soleur plugin is the source-available, self-hosted edition of Soleur: {{ stats.agents }} AI agents and {{ stats.skills }} workflow skills that share one knowledge base and run in your own coding harness. You describe the work in plain language; the agents plan, build and review it, and remember every decision. The managed AI Engineering Department for SaaS founders is a separate offer, in a hand-picked beta.</p>
         <div class="page-citations">
           <p>Built on open standards:</p>
           <ul>
@@ -47,7 +46,7 @@ last_updated: 2026-10-22
         <p class="section-label">Source-available. Install in your own harness.</p>
         <h2 class="section-title">Run it yourself</h2>
 
-        <p>Prefer to run it yourself? Soleur is source-available and runs self-hosted on Claude Code, Grok Build, Codex, Devin CLI, OpenCode, and Google Antigravity CLI today &mdash; the same {{ stats.agents }} agents and {{ stats.skills }} skills on each. Keep your knowledge base as plain files on your own machine, and join the waitlist if you want the hosted version when it opens.</p>
+        <p>The Soleur plugin is source-available and runs self-hosted on Claude Code, Grok Build, Codex, Devin CLI, OpenCode, and Google Antigravity CLI today &mdash; the same {{ stats.agents }} agents and {{ stats.skills }} skills on each. Keep your knowledge base as plain files on your own machine, and pay your own model usage. Founders who would rather have Soleur run their SaaS engineering for them, with their approval on every production release, can <a href="/pricing/#apply">apply as a Beta Tester</a> instead.</p>
 
         <p>The blocks below install Soleur on each harness. The <a href="https://docs.claude.com/en/docs/claude-code" rel="noopener noreferrer">Claude Code</a> path is the one with a published marketplace; the other five install from this repository and each has its own setup guide. Every harness needs its own session: nothing is shared between them.</p>
 
@@ -242,7 +241,7 @@ npx @soleur/opencode install --check    # prints opencode-install ok when the tr
           </div>
           <div class="command-item">
             <code>Fixing a Bug</code>
-            <p>/soleur:go fix [bug] &rarr; autonomous fix from plan to PR</p>
+            <p>/soleur:go fix [bug] &rarr; automated fix from plan to a PR you review</p>
           </div>
           <div class="command-item">
             <code>Defining Your Brand</code>
@@ -280,19 +279,19 @@ npx @soleur/opencode install --check    # prints opencode-install ok when the tr
         <div class="faq-list">
           <details class="faq-item">
             <summary class="faq-question">What do I need to run Soleur?</summary>
-            <p class="faq-answer">Nothing to install. The hosted version runs in your browser once your access opens -- bring a workspace and your team. Prefer to self-host? The self-hosted version runs inside your own agentic harness -- Claude Code, Grok Build, Codex, Devin CLI, OpenCode, or Google Antigravity CLI. Setup is two commands on Claude Code; the other harnesses install from this repository and each has its own setup guide.</p>
+            <p class="faq-answer">For the self-hosted plugin, one agentic coding harness: Claude Code, Grok Build, Codex, Devin CLI, OpenCode, or Google Antigravity CLI. Setup is two commands on Claude Code; the other harnesses install from this repository and each has its own setup guide. You pay your own model usage. The hosted AI Engineering Department is in a hand-picked beta for 3 to 5 SaaS founders by application &mdash; no public prices during beta; scope and terms are agreed on a call before any paid work. It needs nothing installed: the AI CTO works in your own GitHub repository and you approve each production release there.</p>
           </details>
           <details class="faq-item">
-            <summary class="faq-question">Why a waitlist?</summary>
-            <p class="faq-answer">We're onboarding a founding cohort of 10 teams by hand so every workflow lands right. Access opens in waves as the hosted infrastructure matures -- we ship weekly and move people off the list as capacity grows. Want to skip the line? Run the self-hosted version today.</p>
+            <summary class="faq-question">I run a SaaS but I am not a developer. Is this for me?</summary>
+            <p class="faq-answer">The self-hosted plugin is the developer path: you install it and run it yourself. If you run a SaaS without a developer, <a href="/pricing/#apply">apply to the Beta Tester program</a> instead. We are hand-picking 3 to 5 SaaS founders, pre-revenue or early revenue (up to 10K MRR), in the EU or US, for the managed AI Engineering Department: an AI CTO and AI engineering team that ships, operates and maintains your SaaS. You approve every production release through a pull request in your own GitHub repository, and the Soleur team reviews the work during the beta.</p>
           </details>
           <details class="faq-item">
             <summary class="faq-question">Does Soleur work on Windows, Linux, and macOS?</summary>
-            <p class="faq-answer">The self-hosted version runs anywhere its harnesses run: Claude Code, Grok Build, Codex, and Devin CLI all support Linux, macOS, and Windows via WSL, and OpenCode follows its own platform support &mdash; install inside whichever one you already use. The hosted version will be accessible from any browser on any operating system.</p>
+            <p class="faq-answer">The self-hosted version runs anywhere its harnesses run: Claude Code, Grok Build, Codex, and Devin CLI all support Linux, macOS, and Windows via WSL, and OpenCode follows its own platform support &mdash; install inside whichever one you already use. The hosted AI Engineering Department is in a hand-picked beta for 3 to 5 SaaS founders by application &mdash; no public prices during beta; scope and terms are agreed on a call before any paid work. You review and approve pull requests in GitHub from any browser on any operating system.</p>
           </details>
           <details class="faq-item">
             <summary class="faq-question">How much does Soleur cost?</summary>
-            <p class="faq-answer">See the <a href="/pricing/">pricing page</a> for hosted plans (coming soon; join the waitlist) -- founder pricing starts at $49/month. The self-hosted version is free; your costs depend entirely on the model provider you use through your harness.</p>
+            <p class="faq-answer">The self-hosted plugin is free under BSL 1.1; your costs depend on the model provider you use through your harness. The hosted AI Engineering Department is in a hand-picked beta for 3 to 5 SaaS founders by application &mdash; no public prices during beta; scope and terms are agreed on a call before any paid work. See the <a href="/pricing/">pricing page</a>.</p>
           </details>
           <details class="faq-item">
             <summary class="faq-question">What is the difference between /soleur:go and individual skills?</summary>
@@ -304,7 +303,7 @@ npx @soleur/opencode install --check    # prints opencode-install ok when the tr
           </details>
           <details class="faq-item">
             <summary class="faq-question">What is the difference between the hosted version and self-hosted?</summary>
-            <p class="faq-answer">Both versions ship the same agents and skills. The self-hosted version runs inside your own harness &mdash; Claude Code, Grok Build, Codex, Devin CLI, or OpenCode &mdash; with full access to your own files. The hosted version (coming soon) adds a web dashboard, managed infrastructure, real-time agent orchestration, team collaboration, and email support. Both access the same {{ stats.agents }} agents and {{ stats.skills }} skills.</p>
+            <p class="faq-answer">The self-hosted version runs inside your own harness &mdash; Claude Code, Grok Build, Codex, Devin CLI, or OpenCode &mdash; with full access to your own files, and you operate it yourself. The hosted AI Engineering Department is in a hand-picked beta for 3 to 5 SaaS founders by application &mdash; no public prices during beta; scope and terms are agreed on a call before any paid work. You get an AI CTO and AI engineering team that ships, operates and maintains your SaaS, with you approving every production release through a pull request in your own GitHub repository and human review by the Soleur team. Both build on the same {{ stats.agents }} agents and {{ stats.skills }} skills.</p>
           </details>
         </div>
       </div>
@@ -320,15 +319,15 @@ npx @soleur/opencode install --check    # prints opencode-install ok when the tr
           "name": "What do I need to run Soleur?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Nothing to install. The hosted version runs in your browser once your access opens -- bring a workspace and your team. Prefer to self-host? The self-hosted version runs inside your own agentic harness -- Claude Code, Grok Build, Codex, Devin CLI, OpenCode, or Google Antigravity CLI. Setup is two commands on Claude Code; the other harnesses install from this repository and each has its own setup guide."
+            "text": "For the self-hosted plugin, one agentic coding harness: Claude Code, Grok Build, Codex, Devin CLI, OpenCode, or Google Antigravity CLI. Setup is two commands on Claude Code; the other harnesses install from this repository and each has its own setup guide. You pay your own model usage. The hosted AI Engineering Department is in a hand-picked beta for 3 to 5 SaaS founders by application — no public prices during beta; scope and terms are agreed on a call before any paid work. It needs nothing installed: the AI CTO works in your own GitHub repository and you approve each production release there."
           }
         },
         {
           "@type": "Question",
-          "name": "Why a waitlist?",
+          "name": "I run a SaaS but I am not a developer. Is this for me?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "We're onboarding a founding cohort of 10 teams by hand so every workflow lands right. Access opens in waves as the hosted infrastructure matures -- we ship weekly and move people off the list as capacity grows. Want to skip the line? Run the self-hosted version today."
+            "text": "The self-hosted plugin is the developer path: you install it and run it yourself. If you run a SaaS without a developer, apply to the Beta Tester program instead. We are hand-picking 3 to 5 SaaS founders, pre-revenue or early revenue (up to 10K MRR), in the EU or US, for the managed AI Engineering Department: an AI CTO and AI engineering team that ships, operates and maintains your SaaS. You approve every production release through a pull request in your own GitHub repository, and the Soleur team reviews the work during the beta."
           }
         },
         {
@@ -336,7 +335,7 @@ npx @soleur/opencode install --check    # prints opencode-install ok when the tr
           "name": "Does Soleur work on Windows, Linux, and macOS?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "The self-hosted version runs anywhere its harnesses run: Claude Code, Grok Build, Codex, and Devin CLI all support Linux, macOS, and Windows via WSL, and OpenCode follows its own platform support — install inside whichever one you already use. The hosted version will be accessible from any browser on any operating system."
+            "text": "The self-hosted version runs anywhere its harnesses run: Claude Code, Grok Build, Codex, and Devin CLI all support Linux, macOS, and Windows via WSL, and OpenCode follows its own platform support — install inside whichever one you already use. The hosted AI Engineering Department is in a hand-picked beta for 3 to 5 SaaS founders by application — no public prices during beta; scope and terms are agreed on a call before any paid work. You review and approve pull requests in GitHub from any browser on any operating system."
           }
         },
         {
@@ -344,7 +343,7 @@ npx @soleur/opencode install --check    # prints opencode-install ok when the tr
           "name": "How much does Soleur cost?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "See the pricing page for hosted plans (coming soon; join the waitlist) -- founder pricing starts at $49/month. The self-hosted version is free; your costs depend entirely on the model provider you use through your harness."
+            "text": "The self-hosted plugin is free under BSL 1.1; your costs depend on the model provider you use through your harness. The hosted AI Engineering Department is in a hand-picked beta for 3 to 5 SaaS founders by application — no public prices during beta; scope and terms are agreed on a call before any paid work. See the pricing page."
           }
         },
         {
@@ -368,7 +367,7 @@ npx @soleur/opencode install --check    # prints opencode-install ok when the tr
           "name": "What is the difference between the hosted version and self-hosted?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": {{ ("Both versions ship the same agents and skills. The self-hosted version runs inside your own harness — Claude Code, Grok Build, Codex, Devin CLI, or OpenCode — with full access to your own files. The hosted version (coming soon) adds a web dashboard, managed infrastructure, real-time agent orchestration, team collaboration, and email support. Both access the same " + stats.agents + " agents and " + stats.skills + " skills.") | jsonLdSafe | safe }}
+            "text": {{ ("The self-hosted version runs inside your own harness — Claude Code, Grok Build, Codex, Devin CLI, or OpenCode — with full access to your own files, and you operate it yourself. The hosted AI Engineering Department is in a hand-picked beta for 3 to 5 SaaS founders by application — no public prices during beta; scope and terms are agreed on a call before any paid work. You get an AI CTO and AI engineering team that ships, operates and maintains your SaaS, with you approving every production release through a pull request in your own GitHub repository and human review by the Soleur team. Both build on the same " + stats.agents + " agents and " + stats.skills + " skills.") | jsonLdSafe | safe }}
           }
         }
       ]

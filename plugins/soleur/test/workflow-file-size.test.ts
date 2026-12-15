@@ -49,18 +49,31 @@ const LIVE_SENTINEL = "apply-web-platform-infra.yml";
 // 200,000 stays decoy-proof and survives the planned per-target split (ADR-231 §3) taking the
 // file well below its current size; retune if the split ever halves it again.
 const LIVE_SENTINEL_MIN_BYTES = 200_000;
-// The sentinel's own ceiling, below the shared gate (#12879 Q-R5; ADR-231 2026-11-28 addendum). The
-// #8385 counter has tripped, so the next PR that adds caller bytes to this file takes the split rather
-// than another relocation round or a raised ceiling.
+// The sentinel's own ceiling, below the shared gate (#12879 Q-R5; ADR-231 2026-11-28 addendum). Slice 3
+// (#14027) discharged the #8385 split duty; the counter re-arms at 485,000 B (ADR-231 2026-12-14 addendum):
+// a PR that takes this file to 485,000 B or more takes the next split slice, never a raised ceiling.
 const APPLY_WEB_PLATFORM_INFRA_CEILING_BYTES = 488_000;
+// The re-arm point (ADR-231 2026-12-14 addendum, ruling C10): the file must stay strictly under it. Reaching it
+// means this PR takes the next split slice; it sits under the ceiling so the slice lands before the ceiling does.
+const APPLY_WEB_PLATFORM_INFRA_REARM_BYTES = 485_000;
 
 /** The sentinel's per-file ceiling verdict: [] under it, else one operator-readable line. */
 function ceilingOverage(size: number): string[] {
   if (size <= APPLY_WEB_PLATFORM_INFRA_CEILING_BYTES) return [];
   return [
     `${LIVE_SENTINEL} is ${size} bytes, ${size - APPLY_WEB_PLATFORM_INFRA_CEILING_BYTES} bytes over its ` +
-      `${APPLY_WEB_PLATFORM_INFRA_CEILING_BYTES}-byte per-file ceiling. The #8385 counter has tripped: ` +
-      `the next caller-byte PR takes the split (#8385, ADR-231 2026-11-28 addendum), not a relocation round or a raised ceiling.`,
+      `${APPLY_WEB_PLATFORM_INFRA_CEILING_BYTES}-byte per-file ceiling, and past the ${APPLY_WEB_PLATFORM_INFRA_REARM_BYTES}-byte ` +
+      `re-arm point: this PR takes the next split slice (#8385, ADR-231 2026-12-14 addendum), not a relocation round or a raised ceiling.`,
+  ];
+}
+
+/** The re-arm verdict: [] strictly under 485,000 bytes, else one operator-readable line. */
+function rearmOverage(size: number): string[] {
+  if (size < APPLY_WEB_PLATFORM_INFRA_REARM_BYTES) return [];
+  return [
+    `${LIVE_SENTINEL} is ${size} bytes, at or over the ${APPLY_WEB_PLATFORM_INFRA_REARM_BYTES}-byte re-arm point ` +
+      `(ADR-231 2026-12-14 addendum): this PR takes the next split slice (#8385) in the same PR; it does not raise the ` +
+      `${APPLY_WEB_PLATFORM_INFRA_CEILING_BYTES}-byte ceiling or run another relocation round.`,
   ];
 }
 
@@ -141,7 +154,20 @@ describe("oversizedWorkflows (fixtures — one temp dir per row)", () => {
     const over = ceilingOverage(C + 1);
     expect(over).toHaveLength(1);
     expect(over[0]).toMatch(
-      /^apply-web-platform-infra\.yml is 488001 bytes, 1 bytes over its 488000-byte per-file ceiling\. .*the next caller-byte PR takes the split \(#8385, /,
+      /^apply-web-platform-infra\.yml is 488001 bytes, 1 bytes over its 488000-byte per-file ceiling, and past the 485000-byte re-arm point: this PR takes the next split slice \(#8385, ADR-231 2026-12-14 addendum\)/,
+    );
+    // The counter re-armed (slice 3 discharged it); the message must not claim it has tripped.
+    expect(over[0]).not.toMatch(/counter has tripped/);
+  });
+
+  test("row 7: the re-arm point is exclusive, sits under the ceiling, and names the split slice", () => {
+    const R = APPLY_WEB_PLATFORM_INFRA_REARM_BYTES;
+    expect(R).toBeLessThan(APPLY_WEB_PLATFORM_INFRA_CEILING_BYTES);
+    expect(rearmOverage(R - 1)).toEqual([]);
+    const hit = rearmOverage(R);
+    expect(hit).toHaveLength(1);
+    expect(hit[0]).toMatch(
+      /^apply-web-platform-infra\.yml is 485000 bytes, at or over the 485000-byte re-arm point \(ADR-231 2026-12-14 addendum\): this PR takes the next split slice \(#8385\)/,
     );
   });
 
@@ -199,6 +225,10 @@ describe("live .github/workflows", () => {
 
   test("apply-web-platform-infra.yml stays under its 488,000-byte per-file ceiling (#8385)", () => {
     expect(ceilingOverage(statSync(join(WORKFLOWS_DIR, LIVE_SENTINEL)).size)).toEqual([]);
+  });
+
+  test("apply-web-platform-infra.yml stays under the 485,000-byte re-arm point (ADR-231 2026-12-14 addendum)", () => {
+    expect(rearmOverage(statSync(join(WORKFLOWS_DIR, LIVE_SENTINEL)).size)).toEqual([]);
   });
 
   test("no workflow file exceeds the gate", () => {

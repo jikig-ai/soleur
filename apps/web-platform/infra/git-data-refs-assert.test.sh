@@ -1098,8 +1098,12 @@ if par "ROSTER_FILE False"; then ok "PAR5 git-data-refs-assert is named by no fi
 _n="$(grep -o 'file("${path.module}/../../[^"]*")' "$USERDATA_TF" | wc -l)"
 # 16 is the plan's AC1 constant (the rung-2 evidence hash binds exactly these payloads); a different count means the roster
 # changed under this PR, and AC1 and the hash-bound intersection must be re-run before the number is restated here.
+# 2026-12-14 (#13890, keyward B-2): restated 16 -> 17. B-2 drops the three git-data-liveness payloads (now a published
+# asset) and binds keyward-enroll.sh, keyward-enroll@.service, keyward/host/keyward-host.sha256 and
+# keyward/host/release-generation. The rung-2 evidence hash binds every file()-bound payload (evidence-capture header),
+# so the new roster is hashed by construction; the rehearsal this PR requires re-runs AC1 against it.
 _missing=""; while IFS= read -r _f; do [ -f "$DIR/modules/git-data-userdata/$_f" ] || _missing="$_missing $_f"; done < <(grep -o 'file("${path.module}/../../[^"]*")' "$USERDATA_TF" | sed -E 's#^file\("\$\{path.module\}/##; s#"\)$##')
-if [ "$_n" = 16 ] && [ -z "$_missing" ]; then ok "PAR6 the hash roster is 16 file() bindings (the plan's AC1 constant), and every bound payload exists"; else no "PAR6 the roster size is $_n (the plan counted 16) or a bound payload is missing:$_missing"; fi
+if [ "$_n" = 17 ] && [ -z "$_missing" ]; then ok "PAR6 the hash roster is 17 file() bindings, and every bound payload exists"; else no "PAR6 the roster size is $_n (expected 17) or a bound payload is missing:$_missing"; fi
 if [ -z "$(grep -vE '^[[:space:]]*#' "$SCRIPT" | grep -E '\b(STORE_DEVICE|STORE_VERIFIED|cutover_freeze|MOUNT_ROOT|GIT_DATA_ROOT|REPO_ROOT)=')" ]; then ok "PAR7 the script assigns none of STORE_DEVICE, STORE_VERIFIED, cutover_freeze, MOUNT_ROOT, GIT_DATA_ROOT, REPO_ROOT (the P3 definer population is unchanged)"; else no "PAR7 the script assigns a P3 definer variable"; fi
 # the format string pin, literal
 if grep -qF -- "--format='%(refname)%09%(objectname)%09%(objecttype)%09<%(*objecttype)>%09<%(symref)>'" "$SCRIPT" && grep -qF -- '--count=$((RA_BOUND + 1))' "$SCRIPT" && grep -qxF '  readonly RA_BOUND=200' "$SCRIPT" && grep -qF -- ' GIT_NO_LAZY_FETCH=1 ' "$SCRIPT"; then ok "PAR8 the for-each-ref format (both optional fields in a non-whitespace sentinel) and the bound (RA_BOUND=200, count RA_BOUND+1 = 201 in the modeled argv) are pinned literally in the script, with GIT_NO_LAZY_FETCH=1 in the env -i list"; else no "PAR8 the format/bound literal is absent"; fi

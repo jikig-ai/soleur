@@ -1,18 +1,19 @@
 ---
 title: "AI CTO"
-seoTitle: "AI CTO: What an AI Engineering Leader Actually Does (2026) | Soleur"
-description: "An AI CTO handles code review, architecture, security, and deployment for a fraction of a $280K human CTO. What it does, where the human stays, and the real cost comparison."
+seoTitle: "AI CTO for Your SaaS: Ships, Operates and Maintains It, With Your Approval | Soleur"
+description: "Soleur's AI CTO assesses your SaaS, plans the work and ships fixes you approve in your own GitHub repo. Written service boundaries, spending limits, human review in beta."
 permalink: ai-cto/
 layout: base.njk
 ogType: article
 ogImage: "og-image.png"
+date: 2026-12-14
 ---
 
 <article class="content-page">
   <header class="content-page-header">
-    <p class="section-label">Role Cluster</p>
-    <h1>AI CTO: What an AI Engineering Leader Actually Does</h1>
-    <p class="hero-tagline">Senior engineering leadership without the $280K total-comp package.</p>
+    <p class="section-label">Your AI Engineering Department</p>
+    <h1>Your AI CTO and AI engineering team: ships, operates and maintains your SaaS</h1>
+    <p class="hero-tagline">The technical co-founder you never had to hire, with every production release waiting for your approval.</p>
     <div class="blog-post-meta">
       <span class="blog-post-author">by <a href="{{ site.author.url }}" rel="author">{{ site.author.name }}</a>, {{ site.author.role }} of {{ site.name }}</span>
     </div>
@@ -20,83 +21,94 @@ ogImage: "og-image.png"
 
   <div class="content-page-body">
 
-  <p><strong>An AI CTO is a set of engineering-leadership agents that handle code review, architecture decisions, security audits, and deployment under a founder's direction -- delivering the technical judgment of a chief technology officer without the salary.</strong> A human CTO in the US averages $224,550 in base salary and $280,985 in total compensation, according to <a href="https://builtin.com/salaries/us/cto-chief-technology-officer" rel="noopener noreferrer">Built In's 2026 salary data</a>. For a solo founder, that hire is impossible long before it is unwise.</p>
+  <p><strong>Soleur's AI CTO is a persistent engineering lead for your SaaS: it reads your code and setup, plans the work, has specialist agents build and test each change, and ships production releases only after you approve them in your own GitHub repo.</strong> It is the core of Soleur's AI Engineering Department, built for non-technical SaaS founders who have a live product and no one to look after it.</p>
 
-  <p>This page explains what a human CTO actually does day to day, which of those jobs an AI CTO can take, where the founder must stay in the loop, and the cost comparison the <a href="{{ site.url }}/pricing/">Soleur pricing page</a> is built on.</p>
+  <p>During the beta we are hand-picking 3 to 5 founders: SaaS products, pre-revenue to $10K MRR, in the EU or US. The Soleur team reviews every Beta Tester&rsquo;s project alongside the AI CTO. <a href="/pricing/#apply">Apply as a Beta Tester</a>.</p>
 
-  <h2>The $280K Problem</h2>
+  <h2 id="what-it-does">What your AI CTO does</h2>
 
-  <p>The CTO is usually the most expensive early hire a technical company makes, and the one a solo founder can least afford. Built In puts median CTO total compensation at $212,000, with average total compensation near $281,000; <a href="https://www.payscale.com/research/US/Job=Chief_Technology_Officer_(CTO)/Salary" rel="noopener noreferrer">PayScale's CTO research</a> confirms the same band before equity. The pricing page lists the role conservatively at $18,000/mo as a fractional-leadership figure -- still $216,000 a year. That is the gap an AI CTO closes.</p>
+  <ol>
+    <li><strong>Assesses your product, read-only.</strong> It reads your code, dependencies and hosting setup without changing anything, then shows you what is risky and what to fix first, with what each piece of work will cost.</li>
+    <li><strong>Plans the work with you.</strong> Each fix or feature becomes a written plan you can read in minutes. Nothing starts until you agree to it.</li>
+    <li><strong>Has specialist agents build and test each change.</strong> Review, security, testing and deployment agents work on a copy of your app. Every change is tested before you see it.</li>
+    <li><strong>Ships when you approve.</strong> Every production release is a pull request in your GitHub repo. It merges and deploys only after you approve it.</li>
+    <li><strong>Keeps watch.</strong> It watches your app and fixes what breaks, with your approval. During beta the Soleur team responds Mon&ndash;Fri, CET business hours.</li>
+  </ol>
 
-  <h2>What a Human CTO Does</h2>
+  <h2 id="how-approval-works">How your approval works</h2>
 
-  <p>Strip away the title and a CTO does five things: reviews code for correctness and security, makes architecture decisions, owns deployment and reliability, sets engineering standards, and -- at scale -- hires and manages a team. The first four are execution. The fifth is judgment and headcount, which a solo founder does not yet have.</p>
+  <p>Your approval is not a checkbox inside our product: it is the pull-request review in your own GitHub repository. We set this up with you during onboarding, so that changes reach production only through a pull request you approve. Fix plans and extra spend go through the same approval step before any work starts. During the beta, a person on the Soleur team also reviews your project, so you are never relying on the AI CTO alone.</p>
 
-  <h2>What an AI CTO Does</h2>
+  <p>You can see every step. Each change comes with a diff, a written rationale and test results you can read, rather than an opaque &ldquo;done&rdquo;.</p>
 
-  <p>Soleur's engineering agents cover the execution half directly. The code-review agents inspect every diff for correctness, security, and simplicity before merge. Architecture agents evaluate design decisions against documented conventions. Security agents run audits and dependency checks. Deployment skills handle the ship path. Each agent applies the same standards every time, recorded in a knowledge base so the bar rises rather than drifts. Explore the <a href="{{ site.url }}/agents/">{{ stats.agents }} agents</a> behind this.</p>
+  <h2 id="service-boundaries">Service boundaries and security</h2>
 
-  <p>The work is verifiable: every action produces a diff, a report, or a test result you can inspect -- not an opaque approval. That is the difference between an AI CTO and a tool that simply writes code.</p>
+  <p>Every Beta Tester gets these boundaries in writing before any paid work.</p>
 
-  <h2>Where the Human Stays in the Loop</h2>
-
-  <p>An AI CTO does not make the bets. The founder still owns the big architectural calls, the build-versus-buy decisions, the strategic technical direction, and -- when the time comes -- hiring. The model is delegation of engineering execution, not abdication of engineering strategy. The agent reviews the code; the founder decides what to build. This is the <a href="{{ site.url }}/glossary/#human-in-the-loop">human-in-the-loop</a> pattern, and it is what keeps an AI CTO trustworthy.</p>
-
-  <h2>A Day in the Life of an AI CTO</h2>
-
-  <p>Concretely, what does delegating engineering leadership look like over a week? A pull request opens; a review agent inspects the diff for correctness, flags a missing null check and an unhandled error path, and writes its rationale inline -- before the founder ever looks. A new dependency is proposed; a security agent checks it against known advisories and the project's existing tree, surfacing a license conflict the founder would have missed. An architecture question comes up; the founder asks for the trade-offs, gets a structured comparison against the documented conventions, and makes the call themselves.</p>
-
-  <p>None of this is the agent acting alone. Each step produces an artifact the founder can read in minutes instead of the hours it would take to do the review from scratch. The founder's time concentrates on the decisions -- the architecture bet, the build-versus-buy call -- while the mechanical rigor of review, security, and standards runs continuously underneath. That is the leverage: not fewer decisions, but no time wasted on the work between decisions.</p>
-
-  <h2>Cost Comparison</h2>
-
-  <div class="pricing-table-wrap">
-    <table class="pricing-table">
-      <thead>
-        <tr>
-          <th>Path</th>
-          <th>Typical Cost</th>
-          <th class="pricing-table-highlight">Coverage</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr><td><strong>Full-time CTO (total comp)</strong></td><td>~$281,000/yr</td><td class="pricing-table-highlight">Full role, plus equity</td></tr>
-        <tr><td><strong>Fractional CTO</strong></td><td>~$216,000/yr</td><td class="pricing-table-highlight">Part-time judgment</td></tr>
-        <tr><td><strong>AI CTO (Soleur)</strong></td><td class="pricing-table-highlight"><strong>Fraction of one role</strong></td><td class="pricing-table-highlight">Review, architecture, security, deploy</td></tr>
-      </tbody>
-    </table>
+  <div class="boundary-columns">
+    <div>
+      <h3>We do</h3>
+      <ul>
+        <li>Fix bugs and ship features you approve.</li>
+        <li>Watch your app and fix what breaks, with your approval (Mon&ndash;Fri, CET business hours).</li>
+        <li>Start with a read-only assessment. Production access needs a signed agreement first.</li>
+        <li>Work through accounts you own and access you can revoke at any time.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>We never</h3>
+      <ul>
+        <li>Ship a production release without your pull-request approval.</li>
+        <li>Spend over the monthly limit you set.</li>
+        <li>Take ownership of your code, cloud or accounts.</li>
+        <li>Promise round-the-clock cover: escalation runs in business hours, not 24/7.</li>
+      </ul>
+    </div>
   </div>
 
-  <p>The comparison is not labor-for-labor. An AI CTO removes the engineering-leadership hire for the execution work, while the founder keeps the strategic calls. See the full eight-role math on the <a href="{{ site.url }}/pricing/">pricing page</a>.</p>
+  <p><strong>What security means here.</strong> Your code stays in your GitHub account, and your cloud, domains and email stay in your name. The AI CTO reviews every change for security issues before you see it and checks new dependencies against known advisories. We do not claim any compliance certification during the beta, and we do not take on products that handle government, health, fintech or crypto data yet. If a customer sends you a security questionnaire, we help you answer it accurately from what is actually in place.</p>
+
+  <h2 id="you-stay-in-charge">Where you stay in charge</h2>
+
+  <p>The AI CTO does the engineering execution. You keep the decisions: what to build, which trade-offs to accept, when to release, and how much to spend. It brings you a structured choice with the trade-offs written down; you make the call.</p>
+
+  <h2 id="pricing">How pricing works</h2>
+
+  <p>One monthly plan includes a set amount of AI CTO work. Extra work is billed by use, only after you approve it, and never above the monthly limit you set. Hosting, domains and email services stay in your name, or pass through at cost. There are no public prices during the beta: we agree scope and terms with you on a call, before any paid work.</p>
+
+  <h2 id="self-hosted">Have a developer?</h2>
+
+  <p>The agents behind the AI CTO also ship as a free, source-available plugin (BSL 1.1) that a developer can run in their own coding tool. See the <a href="/getting-started/">self-hosted plugin docs</a>.</p>
 
   <h2>Frequently Asked Questions</h2>
 
   <div class="faq-list">
     <details class="faq-item">
       <summary class="faq-question">What is an AI CTO?</summary>
-      <p class="faq-answer">An AI CTO is a set of engineering-leadership agents that handle code review, architecture decisions, security audits, and deployment under a founder's direction. It delivers the execution half of a chief technology officer's role without the salary, while the founder keeps the strategic technical calls. Every action produces an inspectable diff, report, or test result.</p>
+      <p class="faq-answer">An AI CTO is a persistent AI engineering lead for your product. Soleur's AI CTO assesses your code and setup read-only, plans the work, has specialist agents build and test each change, and ships production releases only after you approve them in your own GitHub repo.</p>
     </details>
     <details class="faq-item">
-      <summary class="faq-question">Can an AI CTO replace a human CTO?</summary>
-      <p class="faq-answer">It replaces the execution work a CTO does -- code review, architecture evaluation, security audits, deployment -- but not the judgment work, such as major architectural bets, build-versus-buy decisions, and hiring. The model is delegation of engineering execution, not abdication of engineering strategy. For a solo founder who cannot afford the hire, that coverage closes the most expensive gap.</p>
+      <summary class="faq-question">Do I still need a human CTO?</summary>
+      <p class="faq-answer">Not to keep your product running and improving during the beta. The AI CTO does the engineering execution, the Soleur team reviews your project too, and you keep the decisions: what to build, what to spend and when to release. Many founders also use it to get an outside view on a developer&rsquo;s work.</p>
     </details>
     <details class="faq-item">
-      <summary class="faq-question">How much does an AI CTO cost versus hiring one?</summary>
-      <p class="faq-answer">A human CTO averages about 281,000 dollars in total compensation per year according to Built In, and a fractional CTO still runs around 216,000 dollars. An AI CTO inside a single platform costs a fraction of one of those roles. The comparison assumes execution coverage rather than strategic judgment, which stays with the founder.</p>
+      <summary class="faq-question">How do I approve changes?</summary>
+      <p class="faq-answer">Every production release is a pull request in your own GitHub repo, and it merges only after you approve it. Fix plans and extra spend also wait for your approval before any work starts.</p>
     </details>
     <details class="faq-item">
-      <summary class="faq-question">Can I trust AI code review?</summary>
-      <p class="faq-answer">AI code review is trustworthy because it is verifiable, not opaque. Every review produces a diff and a written rationale the founder can inspect, applies the same documented standards every time, and improves as conventions are recorded in a knowledge base. A separate human checkpoint before merge keeps the founder in the loop on anything consequential.</p>
+      <summary class="faq-question">How much does it cost?</summary>
+      <p class="faq-answer">One monthly plan includes a set amount of AI CTO work; extra work is billed by use, only after you approve it, and never above the monthly limit you set. There are no public prices during the beta. We agree scope and terms with you on a call, before any paid work.</p>
     </details>
   </div>
+
+  <p class="content-page-cta"><a href="/pricing/#apply" class="btn btn-primary">Apply as a Beta Tester</a></p>
 
   <h2>Related Reading</h2>
 
   <ul class="compare-strip">
-    <li><a href="{{ site.url }}/pricing/">Pricing: the full eight-role comparison</a></li>
-    <li><a href="{{ site.url }}/ai-cmo/">AI CMO: marketing leadership</a></li>
-    <li><a href="{{ site.url }}/solo-founder-ai-stack/">The Solo Founder AI Stack</a></li>
+    <li><a href="{{ site.url }}/pricing/">Apply as a Beta Tester</a></li>
     <li><a href="{{ site.url }}/agentic-engineering/">Agentic Engineering</a></li>
+    <li><a href="{{ site.url }}/getting-started/">Self-hosted plugin docs</a></li>
     <li><a href="{{ site.url }}/glossary/">Glossary</a></li>
   </ul>
 
@@ -138,31 +150,31 @@ ogImage: "og-image.png"
       "name": "What is an AI CTO?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "An AI CTO is a set of engineering-leadership agents that handle code review, architecture decisions, security audits, and deployment under a founder's direction. It delivers the execution half of a chief technology officer's role without the salary, while the founder keeps the strategic technical calls. Every action produces an inspectable diff, report, or test result."
+        "text": "An AI CTO is a persistent AI engineering lead for your product. Soleur's AI CTO assesses your code and setup read-only, plans the work, has specialist agents build and test each change, and ships production releases only after you approve them in your own GitHub repo."
       }
     },
     {
       "@type": "Question",
-      "name": "Can an AI CTO replace a human CTO?",
+      "name": "Do I still need a human CTO?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "It replaces the execution work a CTO does -- code review, architecture evaluation, security audits, deployment -- but not the judgment work, such as major architectural bets, build-versus-buy decisions, and hiring. The model is delegation of engineering execution, not abdication of engineering strategy. For a solo founder who cannot afford the hire, that coverage closes the most expensive gap."
+        "text": "Not to keep your product running and improving during the beta. The AI CTO does the engineering execution, the Soleur team reviews your project too, and you keep the decisions: what to build, what to spend and when to release. Many founders also use it to get an outside view on a developer’s work."
       }
     },
     {
       "@type": "Question",
-      "name": "How much does an AI CTO cost versus hiring one?",
+      "name": "How do I approve changes?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "A human CTO averages about 281,000 dollars in total compensation per year according to Built In, and a fractional CTO still runs around 216,000 dollars. An AI CTO inside a single platform costs a fraction of one of those roles. The comparison assumes execution coverage rather than strategic judgment, which stays with the founder."
+        "text": "Every production release is a pull request in your own GitHub repo, and it merges only after you approve it. Fix plans and extra spend also wait for your approval before any work starts."
       }
     },
     {
       "@type": "Question",
-      "name": "Can I trust AI code review?",
+      "name": "How much does it cost?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "AI code review is trustworthy because it is verifiable, not opaque. Every review produces a diff and a written rationale the founder can inspect, applies the same documented standards every time, and improves as conventions are recorded in a knowledge base. A separate human checkpoint before merge keeps the founder in the loop on anything consequential."
+        "text": "One monthly plan includes a set amount of AI CTO work; extra work is billed by use, only after you approve it, and never above the monthly limit you set. There are no public prices during the beta. We agree scope and terms with you on a call, before any paid work."
       }
     }
   ]

@@ -20,6 +20,19 @@ import { fetchFromGitData } from "@/server/git-data-client";
 import { resolveWorktreeId } from "@/server/worktree-write-lease";
 import { seedWorktreeConfig } from "@/server/worktree-config-seed";
 import { runWorkspaceLocalGit } from "@/server/workspace-local-git";
+import {
+  FULL_SHA_RE,
+  isFirstSessionStoreMiss,
+  preserveStoreTip as preserveStoreTipWith,
+} from "@/server/git-data-rescue";
+import { clearGitDataMarker, writeGitDataMarker } from "@/server/git-data-markers";
+import {
+  classifyGitDataUnavailable,
+  reportGitDataStoreTipRescued,
+  reportGitDataUnavailable,
+} from "@/server/git-data-availability";
+import { gitErrorFacts, gitErrorName } from "@/server/git-error-facts";
+import { classifyGitDataPinFault } from "@/server/git-data-pin-fault";
 
 const log = createChildLogger("ensure-workspace-repo");
 
@@ -51,70 +64,56 @@ export function __setLocalGitForTests(fn: LocalGitFn): void {
   localGitFn = fn;
 }
 
-// #11704 (CTO F5) — the EXPECTED first-session store miss. The bound transport wrapper
-// refuses a fetch of a never-provisioned store repository with
-// `reject "repo does not exist (provision it first): '<path>'"`, relayed through ssh as
-// `remote: git-data transport: ...`, after which git exits 128. The store repository is
-// created by the session-end provision that precedes the replication push, so this miss
-// self-heals at the first session end and is not a fault. Info ONLY when BOTH the numeric
-// exit code is 128 AND the phrase is on `err.stderr` (falling back to `err.message` only
-// when stderr is absent or empty); anything else stays a level-50 silent fallback.
-// The phrase is owned by git-data-transport-wrapper.sh; a test greps that source for it.
-// Only a string `err.stderr` is read. The phrase comes from the store fetch, not from the local
-// overlay verbs; those run through the shared runner, which reads git as a Buffer (#12600 D21),
-// and a Buffer stderr falls back to `err.message` (which embeds the same stderr text).
-const FIRST_SESSION_MISS_RE = /does not exist \(provision it first\)/;
+// #11704 / #13891 (CTO V2 (9)) — the rescue helpers and the first-session-miss classifier live in the
+// leaf module git-data-rescue.ts, shared with the session-end pre-push check.
 
-export function isFirstSessionStoreMiss(err: unknown): boolean {
-  if (typeof err !== "object" || err === null) return false;
-  const e = err as { code?: unknown; stderr?: unknown; message?: unknown };
-  if (e.code !== 128) return false;
-  const stderr = typeof e.stderr === "string" ? e.stderr : "";
-  const text = stderr.length > 0 ? stderr : typeof e.message === "string" ? e.message : "";
-  return FIRST_SESSION_MISS_RE.test(text);
+const preserveStoreTip = (workspacePath: string, dataRef: string): Promise<void> =>
+  preserveStoreTipWith(localGitFn, workspacePath, dataRef);
+
+// (#13891, CTO R7) A `--depth 1` clone cannot tell "store behind the clone" (the user's GitHub branch moved on, e.g. a
+// PR merged on GitHub) from "diverged": both answer exit 1. On that branch only, the clone is deepened once by a bounded
+// number of commits over the authed origin, then asked whether the store tip is an ancestor of HEAD. The deeper history
+// also lets the session-end pre-push check see the same ancestry. Past N commits behind it stays "set aside"
+// (deferred: a --shallow-since/unshallow fallback).
+export const GIT_DATA_OVERLAY_DEEPEN_COMMITS = 200;
+type DeepenFn = (workspacePath: string, installationId: number, commits: number) => Promise<void>;
+const realDeepen: DeepenFn = async (workspacePath, installationId, commits) => {
+  await gitWithInstallationAuth(["fetch", `--deepen=${commits}`, "--no-tags", "origin"], installationId, {
+    cwd: workspacePath,
+    timeout: 30_000,
+  });
+};
+let deepenFn: DeepenFn = realDeepen;
+let deepenCommits = GIT_DATA_OVERLAY_DEEPEN_COMMITS;
+
+/** @internal test seam: the overlay's bounded deepen and its commit count; `null` restores production's. */
+export function __setOverlayDeepenForTests(fn: DeepenFn | null, commits: number = GIT_DATA_OVERLAY_DEEPEN_COMMITS): void {
+  deepenFn = fn ?? realDeepen;
+  deepenCommits = commits;
 }
 
-// #11704 (CTO F7/F11/F12) — `git branch` on a name that already exists exits 128. An existing
-// rescue branch at the SAME full sha is the idempotent retry of an earlier skip: success.
-// The branch is created FROM the full sha that names it (not from the ref name), so the name
-// and the commit cannot disagree if the remote-tracking ref moves in between.
-async function createRescueBranch(
-  workspacePath: string,
-  fullSha: string,
-  branch: string,
-): Promise<void> {
+/**
+ * True only when, after the bounded deepen, the store tip is an ancestor of HEAD (the store is behind the clone). A
+ * deepen failure or timeout, or any ancestry answer but exit 0, is false: the caller sets the store tip aside as before.
+ * Never throws.
+ */
+async function storeTipBehindClone(workspacePath: string, dataRef: string, installationId: number): Promise<boolean> {
   try {
-    await localGitFn(["branch", branch, fullSha], workspacePath);
+    await deepenFn(workspacePath, installationId, deepenCommits);
   } catch (err) {
-    let existing = "";
-    try {
-      const { stdout } = await localGitFn(
-        ["rev-parse", "--verify", `refs/heads/${branch}`],
-        workspacePath,
-      );
-      existing = stdout.trim();
-    } catch {
-      // not resolvable → the original failure stands
-    }
-    if (existing !== fullSha) throw err;
+    // Path-free: the error embeds the clone's argv and paths. The store tip is set aside, as before R7.
+    log.warn(
+      { op: "git-data-overlay-deepen-failed", errName: gitErrorName(err), ...gitErrorFacts(err) },
+      "git-data overlay: could not deepen the fresh clone to compare it with the store tip; the store tip is set aside",
+    );
+    return false;
   }
-}
-
-const FULL_SHA_RE = /^[0-9a-f]{40,64}$/;
-
-// #11704 (CTO F12/F14) — keep the store tip reachable from a LOCAL branch. The session-end push
-// force-overwrites the user's own store namespace from refs/heads/*, so a store tip that exists
-// only in the store would become unreferenced at the next push. The branch is FLAT
-// (`soleur-store-tip-<12 hex>`): a `soleur/` prefix would let a store head named `soleur` make
-// every later atomic push for that user fail on a refname conflict. Plain `git branch`, never -f.
-// Throws when the tip does not resolve to a full commit id or the branch cannot be created.
-async function preserveStoreTip(workspacePath: string, dataRef: string): Promise<void> {
-  const { stdout } = await localGitFn(["rev-parse", dataRef], workspacePath);
-  const fullSha = stdout.trim();
-  if (!FULL_SHA_RE.test(fullSha)) {
-    throw new Error("git-data overlay: store tip did not resolve to a commit id");
+  try {
+    await localGitFn(["merge-base", "--is-ancestor", dataRef, "HEAD"], workspacePath);
+    return true;
+  } catch {
+    return false;
   }
-  await createRescueBranch(workspacePath, fullSha, `soleur-store-tip-${fullSha.slice(0, 12)}`);
 }
 
 // Strict github.com HTTPS allowlist. The clone arg is also `--`-guarded against
@@ -245,6 +244,13 @@ export async function ensureWorkspaceDirExists(
  * (never in a remote URL, never logged) — `hr-github-app-auth-not-pat`.
  * The clone is shallow (`--depth 1`) — a deliberate first-slice limitation
  * (full-history / branch checkout is follow-up scope).
+ *
+ * CONCURRENCY (#14085): the entire decision, heal, graft, config-seed, and
+ * git-data overlay runs under ONE outer `withWorkspacePermissionLock(workspacePath)`
+ * so concurrent cold dispatches never interleave working-tree `cp`,
+ * `git fetch --update-shallow` (`.git/shallow` rewrite race), or `reset --hard`.
+ * Callers MUST NOT hold `withWorkspacePermissionLock(workspacePath)` when calling
+ * `ensureWorkspaceRepoCloned` (the lock is non-re-entrant FIFO).
  */
 export async function ensureWorkspaceRepoCloned(
   args: EnsureWorkspaceRepoArgs,
@@ -256,41 +262,38 @@ export async function ensureWorkspaceRepoCloned(
   // would delete the new clone). Honest-blocking for the moment; the next boot finds the settled state.
   if (isWorkspaceBeingReaped(basename(workspacePath))) return "failed";
 
-  // #5733 — STRANDING gitdir-POINTER heal (BEFORE the validity no-op below). A
-  // `.git` FILE at a workspace ROOT is never a legitimate linked-worktree (a
-  // personal workspace is always a top-level clone), yet `isValidGitWorkTree`
-  // treats it as VALID (git-worktree-validity.ts:60). When that pointer's
-  // `gitdir:` target ESCAPES the workspace (unreadable under the sandbox's
-  // `denyRead:["/workspaces"]`), the agent's IN-BWRAP `git rev-parse` strands.
-  // Only the ESCAPING/unclassifiable pointer is healed (`isStrandingFilePointer`)
-  // — a non-escaping in-workspace pointer is readable in-sandbox, does NOT
-  // strand, and is left untouched (never needlessly re-cloned, never risks user
-  // work). Remove the stale pointer FILE and fall through to a fresh
-  // self-contained clone from origin HEAD. This is NOT a widening of the
-  // empty-corrupt rm fingerprint (a RECURSIVE `.git` DIR removal of an
-  // object-bearing dir); a `.git` FILE is a single pointer with NO objects —
-  // nothing to lose. Lock-guarded with an under-lock re-check (a racer that
-  // grafted a valid dir wins); the emit fires ONLY after a confirmed unlink.
-  if (isStrandingFilePointer(probeGitWorktreeShape(workspacePath))) {
-    let removedPointer = false;
-    try {
-      await withWorkspacePermissionLock(workspacePath, async () => {
-        if (isStrandingFilePointer(probeGitWorktreeShape(workspacePath))) {
-          await rm(join(workspacePath, ".git"), { force: true }); // single FILE, NOT recursive
-          removedPointer = true;
-        }
-      });
-    } catch (err) {
-      reportSilentFallback(err, {
-        feature: "ensure-workspace-repo",
-        op: "gitdir-pointer-rm",
-        extra: { userId, hasInstallation: true },
-        message:
-          "failed to remove stale gitdir pointer under lock; honest-blocking",
-      });
-      return "failed";
-    }
-    if (removedPointer) {
+  return await withWorkspacePermissionLock(workspacePath, async () => {
+    // Re-check under lock in case a reap began while this caller was queued.
+    if (isWorkspaceBeingReaped(basename(workspacePath))) return "failed";
+
+    // #5733 — STRANDING gitdir-POINTER heal (BEFORE the validity no-op below). A
+    // `.git` FILE at a workspace ROOT is never a legitimate linked-worktree (a
+    // personal workspace is always a top-level clone), yet `isValidGitWorkTree`
+    // treats it as VALID (`git-worktree-validity.ts › isValidGitWorkTree()`). When that pointer's
+    // `gitdir:` target ESCAPES the workspace (unreadable under the sandbox's
+    // `denyRead:["/workspaces"]`), the agent's IN-BWRAP `git rev-parse` strands.
+    // Only the ESCAPING/unclassifiable pointer is healed (`isStrandingFilePointer`)
+    // — a non-escaping in-workspace pointer is readable in-sandbox, does NOT
+    // strand, and is left untouched (never needlessly re-cloned, never risks user
+    // work). Remove the stale pointer FILE and fall through to a fresh
+    // self-contained clone from origin HEAD. This is NOT a widening of the
+    // empty-corrupt rm fingerprint (a RECURSIVE `.git` DIR removal of an
+    // object-bearing dir); a `.git` FILE is a single pointer with NO objects —
+    // nothing to lose. Serialized by the outer `withWorkspacePermissionLock`;
+    // the emit fires ONLY after a confirmed unlink.
+    if (isStrandingFilePointer(probeGitWorktreeShape(workspacePath))) {
+      try {
+        await rm(join(workspacePath, ".git"), { force: true }); // single FILE, NOT recursive
+      } catch (err) {
+        reportSilentFallback(err, {
+          feature: "ensure-workspace-repo",
+          op: "gitdir-pointer-rm",
+          extra: { userId, hasInstallation: true },
+          message:
+            "failed to remove stale gitdir pointer under lock; honest-blocking",
+        });
+        return "failed";
+      }
       reportSilentFallback(new Error("workspace .git was a stale gitdir pointer"), {
         feature: "ensure-workspace-repo",
         op: "gitdir-pointer-reclone",
@@ -298,154 +301,148 @@ export async function ensureWorkspaceRepoCloned(
         message:
           "personal workspace .git was an escaping FILE pointer (strands the agent's in-bwrap git rev-parse); removed the pointer and re-cloning a self-contained repo",
       });
+      // Pointer removed → fall through to the validity gate + clone below.
     }
-    // Pointer removed (or a racer landed a valid `.git`) → fall through to the
-    // validity gate + clone below, which re-checks the now-absent/now-valid state.
-  }
 
-  // NEVER touch a VALID repo (Start-Fresh, already-cloned, or a different origin
-  // the user is intentionally using). Validity — not mere presence — is the
-  // no-op gate (2026-06-19): a `.git` that exists but is corrupt must NOT mask
-  // the heal the way bare `existsSync` did. (A STRANDING `.git` FILE pointer was
-  // handled and removed just above; a non-stranding in-workspace pointer is a
-  // valid linked tree we intentionally preserve here.)
-  if (isValidGitWorkTree(workspacePath)) {
-    // #4826 — HEAL the worktree git config HOST-SIDE on every session boot of an EXISTING
-    // valid workspace. Workspaces damaged by the earlier (#6064/#6068) seed carry a
-    // persisted `extensions.worktreeConfig=true` that makes in-sandbox git fatal on the
-    // masked/unreadable `.git/config.worktree`; this unsets it (host-side, where that path
-    // is readable) so git works and `git worktree add` runs natively. Idempotent +
-    // best-effort (never throws); a no-op on an already-healthy workspace.
-    seedWorktreeConfig(workspacePath);
-    return "ok";
-  }
-
-  // `.git` EXISTS but is INVALID. The destructive removal is authorized ONLY by
-  // the POSITIVE empty-corrupt fingerprint (`.git` dir + HEAD ENOENT + objects
-  // ENOENT — no objects = no commits to lose). A populated-but-broken `.git`, an
-  // EACCES/EIO blip, or a `.git` FILE does NOT match → honest-block ("failed"),
-  // NEVER rm (deepen-plan F2: never destroy on the negation of validity).
-  if (existsSync(join(workspacePath, ".git"))) {
-    if (!isEmptyCorruptGitDir(workspacePath)) {
-      reportSilentFallback(
-        new Error("corrupt .git not safely removable"),
-        {
-          feature: "ensure-workspace-repo",
-          op: "corrupt-worktree-block",
-          extra: { userId, hasInstallation: true },
-          message:
-            "workspace .git exists but is invalid and does NOT match the empty-corrupt fingerprint (populated-broken / EACCES / gitdir-file); honest-blocking, NOT removing",
-        },
-      );
-      return "failed";
+    // NEVER touch a VALID repo (Start-Fresh, already-cloned, or a different origin
+    // the user is intentionally using). Validity — not mere presence — is the
+    // no-op gate (2026-06-19): a `.git` that exists but is corrupt must NOT mask
+    // the heal the way bare `existsSync` did. (A STRANDING `.git` FILE pointer was
+    // handled and removed just above; a non-stranding in-workspace pointer is a
+    // valid linked tree we intentionally preserve here.)
+    // Evaluated under the outer lock (#14085) so a queued cold caller wakes up
+    // ONLY after the winner's clone + git-data overlay has finished.
+    if (isValidGitWorkTree(workspacePath)) {
+      // #4826 — HEAL the worktree git config HOST-SIDE on every session boot of an EXISTING
+      // valid workspace. Workspaces damaged by the earlier (#6064/#6068) seed carry a
+      // persisted `extensions.worktreeConfig=true` that makes in-sandbox git fatal on the
+      // masked/unreadable `.git/config.worktree`; this unsets it (host-side, where that path
+      // is readable) so git works and `git worktree add` runs natively. Idempotent +
+      // best-effort (never throws); a no-op on an already-healthy workspace.
+      seedWorktreeConfig(workspacePath);
+      return "ok";
     }
-    // Empty-corrupt fingerprint matched → remove `.git` UNDER THE WORKSPACE LOCK
-    // (F3: the rm is a second `.git` writer the graft sentinel never guarded; a
-    // racer must not delete a winner's freshly-valid `.git`). Re-check validity
-    // inside the lock so the loser no-ops on the winner's result.
-    try {
-      await withWorkspacePermissionLock(workspacePath, async () => {
-        if (isValidGitWorkTree(workspacePath)) return; // racer already grafted
-        if (isEmptyCorruptGitDir(workspacePath)) {
-          await rm(join(workspacePath, ".git"), { recursive: true, force: true });
-        }
-      });
-    } catch (err) {
-      reportSilentFallback(err, {
-        feature: "ensure-workspace-repo",
-        op: "corrupt-worktree-rm",
-        extra: { userId, hasInstallation: true },
-        message: "failed to remove empty-corrupt .git under lock; honest-blocking",
-      });
-      return "failed";
-    }
-    // `.git` removed (or a racer already landed a valid one) → fall through to
-    // the clone below, which re-checks the (now-absent / now-valid) sentinel.
-  }
 
-  if (!GITHUB_HTTPS_REPO_RE.test(repoUrl)) {
-    reportSilentFallback(new Error("repo_url failed github-https allowlist"), {
-      feature: "ensure-workspace-repo",
-      op: "validate-repo-url",
-      extra: { userId, hasInstallation: true },
-      message: "connected repo_url is not a github.com HTTPS URL; skipping self-heal",
-    });
-    return "ok"; // benign skip — a malformed URL is NOT a recovery failure
-  }
-
-  try {
-    await graftFn(workspacePath, repoUrl, installationId);
-
-    // #4826 — heal worktree git config on the freshly-grafted `.git` (host-side),
-    // same as the provision-time clone path. A no-op on a clean clone.
-    seedWorktreeConfig(workspacePath);
-
-    // Sub-PR 3.D (#5274 Phase 3, ADR-068) — clone-from-git-data read-source
-    // OVERLAY. Rehydration = clone(GitHub) → overlay(git-data). git-data ⊇ the
-    // GitHub origin in committed-ref completeness (syncPush only auto-commits
-    // knowledge-base/** + reroutes protected-branch pushes to a PR branch, while
-    // replicateToGitData force-pushes ALL refs), so a fresh GitHub clone can be
-    // strictly BEHIND the user's latest committed tip on git-data. After a fresh
-    // graft we fetch the user's worktree namespace into refs/remotes/git-data/*
-    // and, if the primary branch has a git-data tip that DESCENDS from the clone tip
-    // (ancestry gate, #11704) and the clone is not already at it, reset --hard onto it.
-    // A tip that does not descend is preserved on a local `soleur-store-tip-<sha12>`
-    // branch and the clone stands; an indeterminate ancestry result is preserved the
-    // same way (best-effort) and then reported at level 50 with no reset.
-    //
-    // SAFETY INVARIANT (the CTO's proof): this block is reachable ONLY on the
-    // fresh-graft path, which sits AFTER the early-return
-    // `if (isValidGitWorkTree(workspacePath)) return "ok"` above. Any LIVE
-    // worktree that could hold local-only commits returns BEFORE reaching here —
-    // by construction zero local-only commits exist at the reset point, so the
-    // reset can never discard user work.
-    //
-    // FAIL-SOFT: git-data is an OVERLAY, not a hard dependency — the GitHub clone
-    // is a valid standalone fallback. A git-data reachability blip must NEVER
-    // fail the clone, so the whole overlay is wrapped and any error is mirrored
-    // to Sentry (cq-silent-fallback-must-mirror-to-sentry) while we still
-    // `return "ok"`.
-    if (isGitDataStoreEnabled()) {
-      try {
-        const workspaceId = basename(workspacePath);
-        const worktreeId = resolveWorktreeId(userId); // validates + returns per-user id
-        await fetchFromGitData({ userId, workspaceId, worktreeId, workspacePath });
-
-        // Resolve the freshly-cloned primary branch (LOCAL, network-free).
-        const { stdout } = await localGitFn(
-          ["rev-parse", "--abbrev-ref", "HEAD"],
-          workspacePath,
+    // `.git` EXISTS but is INVALID. The destructive removal is authorized ONLY by
+    // the POSITIVE empty-corrupt fingerprint (`.git` dir + HEAD ENOENT + objects
+    // ENOENT — no objects = no commits to lose). A populated-but-broken `.git`, an
+    // EACCES/EIO blip, or a `.git` FILE does NOT match → honest-block ("failed"),
+    // NEVER rm (deepen-plan F2: never destroy on the negation of validity).
+    if (existsSync(join(workspacePath, ".git"))) {
+      if (!isEmptyCorruptGitDir(workspacePath)) {
+        reportSilentFallback(
+          new Error("corrupt .git not safely removable"),
+          {
+            feature: "ensure-workspace-repo",
+            op: "corrupt-worktree-block",
+            extra: { userId, hasInstallation: true },
+            message:
+              "workspace .git exists but is invalid and does NOT match the empty-corrupt fingerprint (populated-broken / EACCES / gitdir-file); honest-blocking, NOT removing",
+          },
         );
-        const primary = stdout.trim();
-        const dataRef = `refs/remotes/git-data/${primary}`;
+        return "failed";
+      }
+      // Empty-corrupt fingerprint matched → remove `.git` under the outer workspace lock.
+      try {
+        await rm(join(workspacePath, ".git"), { recursive: true, force: true });
+      } catch (err) {
+        reportSilentFallback(err, {
+          feature: "ensure-workspace-repo",
+          op: "corrupt-worktree-rm",
+          extra: { userId, hasInstallation: true },
+          message: "failed to remove empty-corrupt .git under lock; honest-blocking",
+        });
+        return "failed";
+      }
+    }
 
-        // Does git-data hold a tip for this branch? `show-ref --verify --quiet`
-        // exits non-zero (rejects) when the ref is absent (empty git-data /
-        // first-ever session) — in which case we keep the GitHub clone as-is.
-        let refPresent = true;
+    if (!GITHUB_HTTPS_REPO_RE.test(repoUrl)) {
+      reportSilentFallback(new Error("repo_url failed github-https allowlist"), {
+        feature: "ensure-workspace-repo",
+        op: "validate-repo-url",
+        extra: { userId, hasInstallation: true },
+        message: "connected repo_url is not a github.com HTTPS URL; skipping self-heal",
+      });
+      return "ok"; // benign skip — a malformed URL is NOT a recovery failure
+    }
+
+    try {
+      await graftFn(workspacePath, repoUrl, installationId);
+
+      // #4826 — heal worktree git config on the freshly-grafted `.git` (host-side),
+      // same as the provision-time clone path. A no-op on a clean clone.
+      seedWorktreeConfig(workspacePath);
+
+      // Sub-PR 3.D (#5274 Phase 3, ADR-068) — clone-from-git-data read-source
+      // OVERLAY. Rehydration = clone(GitHub) → overlay(git-data). git-data ⊇ the
+      // GitHub origin in committed-ref completeness (syncPush only auto-commits
+      // knowledge-base/** + reroutes protected-branch pushes to a PR branch, while
+      // replicateToGitData pushes every differing local head and tag under a per-ref
+      // `--force-with-lease`), so a fresh GitHub clone can be
+      // strictly BEHIND the user's latest committed tip on git-data. After a fresh
+      // graft we fetch the user's worktree namespace into refs/remotes/git-data/*
+      // and, if the primary branch has a git-data tip that DESCENDS from the clone tip
+      // (ancestry gate, #11704) and the clone is not already at it, reset --hard onto it.
+      // A tip that does not descend is preserved on a local `soleur-store-tip-<hex>`
+      // branch and the clone stands; an indeterminate ancestry result is preserved the
+      // same way (best-effort) and then reported at level 50 with no reset.
+      //
+      // SAFETY INVARIANT (the CTO's proof): this block is reachable ONLY on the
+      // fresh-graft path, which sits AFTER the early-return
+      // `if (isValidGitWorkTree(workspacePath)) return "ok"` above. Any LIVE
+      // worktree that could hold local-only commits returns BEFORE reaching here —
+      // by construction zero local-only commits exist at the reset point, so the
+      // reset can never discard user work.
+      //
+      // FAIL-SOFT: git-data is an OVERLAY, not a hard dependency — the GitHub clone
+      // is a valid standalone fallback. A git-data reachability blip must NEVER
+      // fail the clone, so the whole overlay is wrapped and any error is mirrored
+      // to Sentry (cq-silent-fallback-must-mirror-to-sentry) while we still
+      // `return "ok"`.
+      if (isGitDataStoreEnabled()) {
+        const workspaceId = basename(workspacePath);
+        // (#13891, CTO V1) The overlay-pending marker is written BEFORE the fetch, so a process killed
+        // mid-fetch still leaves it; it is cleared on every clean overlay outcome below. It drives only the
+        // user's `stale_workspace` card and the agent directive; data safety is the session-end pre-push
+        // check, which runs whether or not the marker exists.
+        let worktreeId: string | null = null;
         try {
-          await localGitFn(["show-ref", "--verify", "--quiet", dataRef], workspacePath);
-        } catch {
-          refPresent = false;
-        }
+          worktreeId = resolveWorktreeId(userId); // validates + returns per-user id
+          writeGitDataMarker("overlay-pending", workspaceId, worktreeId);
+          const rescueHeadsLocal = await fetchFromGitData({ userId, workspaceId, worktreeId, workspacePath });
+          let storeTipSetAside = false;
 
-        if (refPresent) {
-          // Overlay the git-data tip. Re-check validity UNDER THE WORKSPACE LOCK
-          // (mirror the corrupt-rm block above) as defense-in-depth against a
-          // concurrent graft: only reset a still-valid worktree.
-          await withWorkspacePermissionLock(workspacePath, async () => {
-            if (!isValidGitWorkTree(workspacePath)) return;
+          // Resolve the freshly-cloned primary branch (LOCAL, network-free).
+          const { stdout } = await localGitFn(
+            ["rev-parse", "--abbrev-ref", "HEAD"],
+            workspacePath,
+          );
+          const primary = stdout.trim();
+          const dataRef = `refs/remotes/git-data/${primary}`;
 
+          // Does git-data hold a tip for this branch? `show-ref --verify --quiet`
+          // exits non-zero (rejects) when the ref is absent (empty git-data /
+          // first-ever session) — in which case we keep the GitHub clone as-is.
+          let refPresent = true;
+          try {
+            await localGitFn(["show-ref", "--verify", "--quiet", dataRef], workspacePath);
+          } catch {
+            refPresent = false;
+          }
+
+          if (refPresent && isValidGitWorkTree(workspacePath)) {
             // #11704 (CTO F4/F7/F11/F14) — ANCESTRY GATE. Adopt the store tip only when it
             // descends from the fresh clone tip. Exit 0 = descends (reset); exit 1 = it
-            // does not (skip, store tip preserved on a rescue branch). Any other exit (e.g.
+            // does not (skip; the store tip is preserved on a rescue branch unless the
+            // deepened clone shows it is merely behind). Any other exit (e.g.
             // 128 on a missing object) is INDETERMINATE: not an answer. Behaviour (F14,
             // amends F4/F7): the store tip is still preserved best-effort (a failure of that
             // secondary step is swallowed), then the ORIGINAL error is rethrown into the
-            // level-50 catch below, and the reset never runs. Without the rescue, the next
-            // session-end push would force-overwrite the store tip with the clone line.
-            // The clone is `--depth 1` and the store is shallow, so exit 1 cannot tell
-            // "store behind the clone" from "diverged": one reason, rescued either way.
+            // level-50 catch below, and the reset never runs. Without the rescue, no local branch
+            // would hold the store tip, and only the next session-end push's pre-push check would
+            // keep its per-ref lease push from replacing that tip with the clone line.
+            // The clone is `--depth 1` and the store is shallow, so exit 1 alone cannot tell
+            // "store behind the clone" from "diverged": the bounded deepen below decides (CTO R7).
             let descends = false;
             try {
               await localGitFn(
@@ -465,107 +462,144 @@ export async function ensureWorkspaceRepoCloned(
             }
 
             if (!descends) {
-              // Preserve the store tip on a local branch FIRST (the next push carries it into
-              // the store as a head); any failure here (unresolvable tip, branch cannot be
-              // created) rethrows into the level-50 catch before anything is skipped, and
-              // the reset path is never reached.
-              await preserveStoreTip(workspacePath, dataRef);
-              // Counts-only: no user id, workspace id, path or commit id in the line.
-              // Key naming: this WARN carries `op:` (the same key the level-50 fallback below
-              // uses for `git-data-overlay`), while the info breadcrumbs in this file
-              // (`git-data-overlay-first-session-miss`, `cloned`) carry `action:`. The two keys are
-              // pinned by tests (ensure-workspace-repo*.test.ts), so renaming one is a breaking change.
-              log.warn(
-                { op: "git-data-overlay-not-descendant" },
-                "git-data overlay skipped: store tip is not a descendant of the fresh clone tip; preserved on a local rescue branch",
-              );
-              return;
+              // (CTO R7) The store is only behind the clone: nothing newer is saved there, so nothing is set aside,
+              // nothing is reset, no page; the marker clears below. Counts only.
+              if (await storeTipBehindClone(workspacePath, dataRef, installationId)) {
+                log.info(
+                  { action: "git-data-overlay-store-behind", deepen: deepenCommits },
+                  "git-data overlay: the store tip is an ancestor of the fresh clone tip; keeping the clone",
+                );
+              } else {
+                // Preserve the store tip on a local branch FIRST (the next push carries it into
+                // the store as a head); any failure here (unresolvable tip, branch cannot be
+                // created) rethrows into the level-50 catch before anything is skipped, and
+                // the reset path is never reached.
+                await preserveStoreTip(workspacePath, dataRef);
+                storeTipSetAside = true;
+                // Counts-only: no user id, workspace id, path or commit id in the line.
+                // Key naming: this WARN carries `op:` (the same key the level-50 fallback below
+                // uses for `git-data-overlay`), while the info breadcrumbs in this file
+                // (`git-data-overlay-first-session-miss`, `cloned`) carry `action:`. The two keys are
+                // pinned by tests (ensure-workspace-repo*.test.ts), so renaming one is a breaking change.
+                log.warn(
+                  { op: "git-data-overlay-not-descendant" },
+                  "git-data overlay skipped: store tip is not a descendant of the fresh clone tip; preserved on a local rescue branch",
+                );
+              }
+            } else {
+              // N27: when the workspace already sits at the store tip there is
+              // nothing to overlay, and `reset --hard` would be redundant/unsafe.
+              // Only a valid full sha on BOTH sides counts as "equal"; any
+              // failure of this optimisation falls back to the unconditional reset.
+              let alreadyAtStoreTip = false;
+              try {
+                const head = (await localGitFn(["rev-parse", "HEAD"], workspacePath)).stdout.trim();
+                const tip = (await localGitFn(["rev-parse", dataRef], workspacePath)).stdout.trim();
+                alreadyAtStoreTip = FULL_SHA_RE.test(tip) && head === tip;
+              } catch {
+                // fall through to the reset
+              }
+              if (!alreadyAtStoreTip) {
+                await localGitFn(["reset", "--hard", dataRef], workspacePath);
+              }
             }
-
-            // N27: when a concurrent racer's clone already sits at the store tip there is
-            // nothing to overlay, and `reset --hard` would wipe whatever that session has
-            // since edited. Only a valid full sha on BOTH sides counts as "equal"; any
-            // failure of this optimisation falls back to the unconditional reset.
-            let alreadyAtStoreTip = false;
-            try {
-              const head = (await localGitFn(["rev-parse", "HEAD"], workspacePath)).stdout.trim();
-              const tip = (await localGitFn(["rev-parse", dataRef], workspacePath)).stdout.trim();
-              alreadyAtStoreTip = FULL_SHA_RE.test(tip) && head === tip;
-            } catch {
-              // fall through to the reset
-            }
-            if (alreadyAtStoreTip) return;
-
-            await localGitFn(["reset", "--hard", dataRef], workspacePath);
-          });
+          }
+          // Clean outcome (adopted, already at the tip, or no store ref) with every store rescue head local: the latest
+          // saved work is here. A store tip set aside on a rescue branch keeps the card (review B3): paged here, and
+          // cleared by the next clean session-end save. Rescue heads that did not land keep it too (already paged).
+          if (storeTipSetAside) {
+            reportGitDataStoreTipRescued({ phase: "session_start", userId, count: 1 });
+          } else if (rescueHeadsLocal) {
+            clearGitDataMarker("overlay-pending", workspaceId, worktreeId);
+          }
+        } catch (err) {
+          // A first-session miss is clean (nothing saved yet). An authorization refusal KEEPS the marker (review D4):
+          // authorizeGitDataAccess also refuses on an indeterminate membership check, so the user's saved history may
+          // exist and this tree is stale; it is not paged (the refusal is already reported by git-data-authz).
+          // By name, like classifyGitDataPinFault: a module loaded twice defeats `instanceof`.
+          const authzRefusal = (err as { name?: unknown } | null)?.name === "GitDataAuthorizationError";
+          if (worktreeId !== null && isFirstSessionStoreMiss(err)) {
+            clearGitDataMarker("overlay-pending", workspaceId, worktreeId);
+          } else if (worktreeId !== null && !authzRefusal && classifyGitDataPinFault(err, "git") === null) {
+            // (#13891, CTO V4) The marker stays: this user's session runs on a stale workspace. Page now, so the
+            // card's "We've been alerted" is true. A pin fault keeps the marker but sends nothing here
+            // (`git_data_host_key_pin_fault` already pages). Paged at the retained marker, not at the pre-fetch
+            // write, which every session makes.
+            reportGitDataUnavailable({
+              reason: classifyGitDataUnavailable(err, "git") ?? "other",
+              phase: "session_start",
+              userId,
+            });
+          }
+          if (isFirstSessionStoreMiss(err)) {
+            // Expected, self-healing (see isFirstSessionStoreMiss): info, no identifiers.
+            log.info(
+              { action: "git-data-overlay-first-session-miss" },
+              "git-data overlay: store repository not provisioned yet (first session); keeping the GitHub clone",
+            );
+          } else {
+            // MESSAGE PATH (#8629), path-free: the fetch error embeds its argv (the store URL names the workspace id,
+            // === auth.users.id, and the refspec the user's namespace). The default message stays the runbook's phrase.
+            reportSilentFallback(null, {
+              feature: "ensure-workspace-repo",
+              op: "git-data-overlay",
+              extra: { userId, errName: gitErrorName(err), ...gitErrorFacts(err) },
+            });
+          }
+          // fall through — the GitHub clone stands; overlay is best-effort.
         }
-      } catch (err) {
-        if (isFirstSessionStoreMiss(err)) {
-          // Expected, self-healing (see isFirstSessionStoreMiss): info, no identifiers.
-          log.info(
-            { action: "git-data-overlay-first-session-miss" },
-            "git-data overlay: store repository not provisioned yet (first session); keeping the GitHub clone",
-          );
-        } else {
-          reportSilentFallback(err, {
-            feature: "ensure-workspace-repo",
-            op: "git-data-overlay",
-            extra: { userId },
-          });
-        }
-        // fall through — the GitHub clone stands; overlay is best-effort.
       }
-    }
-    // No raw `userId` on this direct-logger breadcrumb — the advisory
-    // userid-bypass-lint guard (#3698) scans source for `logger({ userId })`
-    // sites. Runtime is already safe (pino formatters.log hashes top-level
-    // userId), so this is source-hygiene. The two reportSilentFallback sites
-    // are guard-allowlisted (they hash via hashExtraUserId) and keep userId.
-    log.info({ action: "cloned" }, "ensure-workspace-repo: cloned connected repo");
-    return "ok";
-  } catch (err) {
-    // Fail-soft: surface to Sentry, never crash the conversation. The token is
-    // env-only inside gitWithInstallationAuth (never in argv/URL/stderr), so it
-    // cannot ride `err`; the format-validated repoUrl is non-sensitive.
-    // #5733 P2 (review) — sanitize the exception VALUE before capture: the
-    // execFile rejection `.message` is `Command failed: git … <workspacePath>
-    // <repoUrl>\n<stderr>`, carrying the absolute `/workspaces/<uuid>` path
-    // (== solo userId) + repo URL, which the key-based `scrubSentryEvent` does
-    // NOT scrub from `event.exception.values[].value`. Mirror the sibling
-    // `reportRepoCloneFailed` sanitization so this op:clone breadcrumb does not
-    // defeat the PR's own redaction in the same catch.
-    const safeCloneErr =
-      err instanceof Error
-        ? new Error(sanitizeGitStderr(err.message))
-        : new Error(sanitizeGitStderr(String(err)));
-    reportSilentFallback(safeCloneErr, {
-      feature: "ensure-workspace-repo",
-      op: "clone",
-      extra: { userId, hasInstallation: true },
-      message: "ensure-workspace-repo clone failed; Concierge proceeds degraded (no clone)",
-    });
-    // #5733 D0 — also emit the DISTINCT, queryable + paging `repo_clone_failed`
-    // event so the previously SWALLOWED clone failure is loud for EVERY caller
-    // (cold/warm/reconcile). The reason is sanitized at the reporter's write
-    // boundary (no token — askpass env; no absolute path / repo URL). The
-    // workspace id is `basename(workspacePath)` (`<root>/<uuid>`), pre-hashed in
-    // the reporter (== raw userId for a solo workspace). DEFENSIVE: a telemetry
-    // failure must NEVER escape this catch and convert a graceful `"failed"`
-    // clone outcome into an uncaught exception that crashes the dispatch.
-    try {
-      reportRepoCloneFailed({
-        userId,
-        activeWorkspaceId: basename(workspacePath),
-        reason: err instanceof Error ? err.message : String(err),
+      // No raw `userId` on this direct-logger breadcrumb — the advisory
+      // userid-bypass-lint guard (#3698) scans source for `logger({ userId })`
+      // sites. Runtime is already safe (pino formatters.log hashes top-level
+      // userId), so this is source-hygiene. The two reportSilentFallback sites
+      // are guard-allowlisted (they hash via hashExtraUserId) and keep userId.
+      log.info({ action: "cloned" }, "ensure-workspace-repo: cloned connected repo");
+      return "ok";
+    } catch (err) {
+      // Fail-soft: surface to Sentry, never crash the conversation. The token is
+      // env-only inside gitWithInstallationAuth (never in argv/URL/stderr), so it
+      // cannot ride `err`; the format-validated repoUrl is non-sensitive.
+      // #5733 P2 (review) — sanitize the exception VALUE before capture: the
+      // execFile rejection `.message` is `Command failed: git … <workspacePath>
+      // <repoUrl>\n<stderr>`, carrying the absolute `/workspaces/<uuid>` path
+      // (== solo userId) + repo URL, which the key-based `scrubSentryEvent` does
+      // NOT scrub from `event.exception.values[].value`. Mirror the sibling
+      // `reportRepoCloneFailed` sanitization so this op:clone breadcrumb does not
+      // defeat the PR's own redaction in the same catch.
+      const safeCloneErr =
+        err instanceof Error
+          ? new Error(sanitizeGitStderr(err.message))
+          : new Error(sanitizeGitStderr(String(err)));
+      reportSilentFallback(safeCloneErr, {
+        feature: "ensure-workspace-repo",
+        op: "clone",
+        extra: { userId, hasInstallation: true },
+        message: "ensure-workspace-repo clone failed; Concierge proceeds degraded (no clone)",
       });
-    } catch {
-      // swallow — the op:clone mirror above already recorded the failure.
+      // #5733 D0 — also emit the DISTINCT, queryable + paging `repo_clone_failed`
+      // event so the previously SWALLOWED clone failure is loud for EVERY caller
+      // (cold/warm/reconcile). The reason is sanitized at the reporter's write
+      // boundary (no token — askpass env; no absolute path / repo URL). The
+      // workspace id is `basename(workspacePath)` (`<root>/<uuid>`), pre-hashed in
+      // the reporter (== raw userId for a solo workspace). DEFENSIVE: a telemetry
+      // failure must NEVER escape this catch and convert a graceful `"failed"`
+      // clone outcome into an uncaught exception that crashes the dispatch.
+      try {
+        reportRepoCloneFailed({
+          userId,
+          activeWorkspaceId: basename(workspacePath),
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      } catch {
+        // swallow — the op:clone mirror above already recorded the failure.
+      }
+      // The ONLY non-benign outcome: a genuine clone failure (token expired /
+      // network / repo gone). This is the post-recovery-failure signal the cc
+      // reconnect path threads to the honest "workspace reclaimed" message.
+      return "failed";
     }
-    // The ONLY non-benign outcome: a genuine clone failure (token expired /
-    // network / repo gone). This is the post-recovery-failure signal the cc
-    // reconnect path threads to the honest "workspace reclaimed" message.
-    return "failed";
-  }
+  });
 }
 
 /**
@@ -577,22 +611,13 @@ export async function ensureWorkspaceRepoCloned(
  * `gitWithInstallationAuth`, never embedded in the remote URL, and `--` guards
  * the URL arg against flag-smuggling.
  *
- * CONCURRENCY (review PR #4890 follow-up): the temp dir is unique per attempt
- * (`randomUUID` suffix), NOT a fixed `.ensure-repo-tmp`. Two cold dispatches for
- * the SAME user (two tabs / a rapid re-open) can both observe no `.git` and run
- * this concurrently against the shared `workspacePath`. The unique dir isolates
- * each attempt's clone + cleanup `rm` (a fixed dir let one attempt's `rm` nuke
- * the other's in-flight clone), and the `.git` sentinel move is guarded by a
- * re-check (below) so the loser no-ops instead of `rename`-ing onto the winner's
- * populated `.git` (ENOTEMPTY).
- *   NOTE: the working-tree `cp` loop below is NOT serialized — both racers may
- *   materialize their tree over `workspacePath`. That is benign here ONLY because
- *   both clone the same `repoUrl` at the same shallow HEAD, so the bytes are
- *   identical and `{force:true}` overwrites converge. This holds because the
- *   function acts only on a `.git`-less workspace (no local edits to lose) and
- *   repo *reconnect* (a different origin) is `/api/repo/setup`'s job, never this
- *   self-heal. If that premise ever changes, serialize via the existing
- *   `withWorkspacePermissionLock(workspacePath, …)` instead.
+ * CONCURRENCY (#14085): `ensureWorkspaceRepoCloned` now serializes all callers
+ * for a given `workspacePath` under ONE outer `withWorkspacePermissionLock`
+ * (including `graftFn`, `seedWorktreeConfig`, and `fetchFromGitData` + overlay).
+ * `realGraftRepoClone` MUST NOT re-acquire `withWorkspacePermissionLock`
+ * (non-re-entrant FIFO). It retains per-attempt unique `.ensure-repo-tmp-<uuid>`
+ * directories and the pre-rename `isValidGitWorkTree` sentinel re-check as
+ * defense-in-depth for direct callers/tests.
  */
 /** @internal — exported only for the direct concurrency unit test (graft-race). */
 export async function realGraftRepoClone(

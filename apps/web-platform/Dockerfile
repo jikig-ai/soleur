@@ -44,6 +44,30 @@ RUN ./node_modules/.bin/esbuild next.config.ts --bundle --format=esm --platform=
 # synthetic skips the run). node_modules stays external (all prod deps), so the bundle is ~26 kB of app code. An image that predates
 # it is `no_ping reason=probe_absent`, never a `fail`. test/resolve-sandbox-selector.test.ts builds it with THIS line and runs it.
 RUN ./node_modules/.bin/esbuild server/resolve-sandbox-selector-cli.ts --bundle --format=esm --platform=node --target=node24 --packages=external --outfile=infra/lib/resolve-sandbox-selector.mjs
+# The egress chain's per-session hook (PR-3b2 of #11637; Guard 10, AC-L13b): ONE bundle, infra/egress-hook.mjs, built only by
+# this script from the options object it exports, which test/egress-adapters/iron-proxy/hook-closure.test.ts scans (its
+# metafile inputs must sit on a path-keyed allowlist: no Sentry, logger, service-role, Flagsmith or token module). Every
+# package is inlined, so the runner needs no devDependency to run it.
+RUN node scripts/build-egress-bundles.mjs
+
+# Egress credential injector bake (PR-3b2 of #11637, CTO R17, CLO L13; ADR-325). Two stages, then ONE COPY into
+# `runner` at the constant spawn path /app/bin/egress-injector (root-owned, 0755: the uid-1001 app cannot replace it).
+#
+# `egress-injector` is an empty placeholder. The release (reusable-release.yml) and the measure workflow
+# (egress-chain-measure.yml) build with the named context `egress-injector=<dir>`, which REPLACES this stage: <dir>
+# holds only `iron-proxy`, fetched by digest and checked by infra/fetch-iron-proxy-binary.sh (release: private
+# GHCR mirror, cosign verify --offline, committed sha256). A build without that context fails at the COPY below
+# (lstat /iron-proxy: no such file), with no registry fallback. The `builder` and `cli-tools` targets ci.yml
+# builds never reach these stages, so they need no context.
+#
+# `egress-injector-verified` re-checks the sha256 inside the build (the same constant as the fetch script; Guard 5
+# in test/infra/iron-proxy-image-pin.test.ts pins both). Only the binary crosses into `runner`, never the image's
+# Alpine userland (CLO L2). Image structure: test/c4-likec4-version-pin.test.ts.
+FROM scratch AS egress-injector
+
+FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS egress-injector-verified
+COPY --from=egress-injector /iron-proxy /out/egress-injector
+RUN echo "ffc438b55c104b896a918dca74fb8b016d0b5e84bf12349586d50e07ea5c9b1f  /out/egress-injector" | sha256sum -c - && chmod 0755 /out/egress-injector
 
 # Stage 3: Global CLI tools (the three `npm install -g` layers the runner needs).
 # A stage of their own, FROM the pinned base image (never from `builder`, whose build ARGs
@@ -107,6 +131,26 @@ RUN npm install -g likec4@1.60.0 --before=2026-10-16 --ignore-scripts
 # transitive tree to the day after vitest 4.1.12's publish date (2026-10-15);
 # `--ignore-scripts` matches the likec4 install mode.
 RUN npm install -g vitest@4.1.12 --before=2026-10-16 --ignore-scripts
+
+# OpenCode CLI (ADR-349, feat-cloud-harness-sandbox-eligibility): the pinned
+# self-hosted binary the sandbox opencode adapter spawns (server/opencode-launcher.ts).
+# The npm `opencode-ai` package tops out at the 1.x line, so the pin follows the
+# GitHub release asset for the exact probed version instead, SHA256-verified
+# against OPENCODE_SHA256 below (the release's SHA256SUMS digest for
+# opencode-linux-x64.tar.gz). KEEP IN SYNC with OPENCODE_BINARY_VERSION /
+# OPENCODE_BINARY_SHA256 in server/opencode-route-config.ts — asserted by
+# test/opencode-binary-pin.test.ts.
+ARG OPENCODE_VERSION=2.5.1
+ARG OPENCODE_SHA256=44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && curl -fsSL "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.tar.gz" \
+       -o /tmp/opencode.tar.gz \
+    && echo "${OPENCODE_SHA256}  /tmp/opencode.tar.gz" | sha256sum -c - \
+    && mkdir -p /tmp/opencode-extract \
+    && tar -xzf /tmp/opencode.tar.gz -C /tmp/opencode-extract \
+    && install -m 0755 /tmp/opencode-extract/opencode /usr/local/bin/opencode \
+    && rm -rf /tmp/opencode.tar.gz /tmp/opencode-extract /var/lib/apt/lists/* \
+    && opencode --version | grep -F "v${OPENCODE_VERSION}"
 
 # Stage 4: Production image with only runtime artifacts
 FROM cli-tools AS runner
@@ -245,6 +289,21 @@ COPY scripts/bake-kb-semantic-weights.mjs /tmp/kb-bake/scripts/bake-kb-semantic-
 COPY lib/kb-semantic/embedder.mjs lib/kb-semantic/paths.mjs lib/kb-semantic/NOTICE /tmp/kb-bake/lib/kb-semantic/
 RUN node /tmp/kb-bake/scripts/bake-kb-semantic-weights.mjs /usr/local/share/soleur/models && rm -rf /tmp/kb-bake
 
+# Multi-provider external skill packs (#14052, ADR-347): hydrate SHA256-verified,
+# markdown-only, feedback-stripped upstream provider packs at image-build time
+# and bake read-only (0555/0444, root-owned) under /usr/local/share/soleur/providers/
+# (inside agent-outer-wrap's /usr ro-bind; zero runtime egress). Kept ABOVE
+# WORKDIR /app and ARG BUILD_VERSION/BUILD_SHA per CACHE-ORDERING INVARIANT so
+# this layer stays cached across releases unless providers.lock.json or
+# sync-providers.mjs changes (both are copied in below).
+COPY _plugin-vendored/providers.lock.json /tmp/providers-bake/providers.lock.json
+COPY _plugin-vendored/scripts/sync-providers.mjs /tmp/providers-bake/sync-providers.mjs
+RUN node /tmp/providers-bake/sync-providers.mjs hydrate \
+      --dest /usr/local/share/soleur/providers \
+      --lock /tmp/providers-bake/providers.lock.json \
+    && chmod -R a+rX,a-w /usr/local/share/soleur/providers \
+    && rm -rf /tmp/providers-bake
+
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
@@ -316,6 +375,14 @@ COPY --from=builder /app/infra/sandbox-canary-argv.json ./infra/sandbox-canary-a
 # zero egress (fail-closed, silent).
 COPY --from=builder /app/infra/egress-forwarder.mjs ./infra/egress-forwarder.mjs
 
+# The egress chain hook bundle (PR-3b2 of #11637), built in the builder stage above; server/egress-chain.ts spawns it as
+# process.cwd()/infra/egress-hook.mjs only for a session whose chain the B-1 seam admits (none until PR-3c).
+COPY --from=builder /app/infra/egress-hook.mjs ./infra/egress-hook.mjs
+
+# The egress credential injector binary (PR-3b2 of #11637, CTO R17), sha256-checked twice (the fetch script before
+# the build, the egress-injector-verified stage inside it). The hook spawns it by this absolute constant only.
+COPY --from=egress-injector-verified --chown=0:0 --chmod=0755 /out/egress-injector /app/bin/egress-injector
+
 # Cross-workspace isolation canary payload (#2640). Three exact files — the
 # deterministic direct-bwrap tier of test/sandbox-isolation.test.ts runs inside
 # the canary via `docker exec … vitest run` (SOLEUR_ISOLATION_TIERS=direct keeps
@@ -379,6 +446,8 @@ COPY --from=builder /app/next.config.mjs ./next.config.mjs
 # The bind-mount /mnt/data/plugins/soleur is seeded from this path by ci-deploy.sh
 # via `docker cp <ephemeral>:/opt/soleur/plugin/. /mnt/data/plugins/soleur/`.
 COPY _plugin-vendored /opt/soleur/plugin
+# Build-time provider hydrator is baked above; keep it out of the runtime plugin tree (mirrors bake-kb-semantic-weights.mjs).
+RUN rm -f /opt/soleur/plugin/scripts/sync-providers.mjs
 
 # Fresh-host bootstrap scripts + hooks template baked for cloud-init extraction (#5921).
 # These 22 scripts + hooks.json.tmpl were REMOVED from cloud-init.yml write_files: as
@@ -462,6 +531,11 @@ COPY --from=builder \
   /app/infra/luks-monitor.sh \
   /app/infra/luks-monitor.service \
   /app/infra/luks-monitor.timer \
+  /app/infra/webhook-tls.conf.tmpl \
+  /app/infra/soleur-webhook-tls.sh \
+  /app/infra/soleur-webhook-tls.service \
+  /app/infra/soleur-webhook-tls-health.service \
+  /app/infra/soleur-webhook-tls-health.timer \
   /opt/soleur/host-scripts/
 RUN chown -R 1001:1001 /opt/soleur
 
@@ -479,7 +553,7 @@ RUN set -e; \
 
 # Non-root user (UID 1001 avoids collision with node:24-trixie-slim's built-in node user at UID 1000)
 # With GIT_DATA_STORE_ENABLED=true a workspace's working tree lives at <WORKTREE_ROOT>/<id>, and WORKTREE_ROOT
-# defaults to /var/lib/soleur/worktrees (server/workspace-resolver.ts). On prod/first-boot hosts (#13365,
+# defaults to /var/lib/soleur/worktrees (server/worktree-root-default.ts). On prod/first-boot hosts (#13365,
 # R-PR3-CLAUDE-MOUNT), /var/lib/soleur/worktrees and /home/soleur/.claude are bind-mounted from disjoint
 # sibling directories on the host LUKS volume (/mnt/data/worktrees/<gen>/worktrees and
 # /mnt/data/worktrees/<gen>/claude). Pre-creating, chowning to 1001:1001, and chmod 0700 on

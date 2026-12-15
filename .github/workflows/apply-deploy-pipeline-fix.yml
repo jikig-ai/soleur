@@ -330,6 +330,7 @@ jobs:
       - name: CF Tunnel SSH bridge
         uses: ./.github/actions/cf-tunnel-ssh-bridge
         with:
+          doppler-token-ssh-bridge: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}
           doppler-token: ${{ secrets.DOPPLER_TOKEN }}
           infra-dir: ${{ env.INFRA_DIR }}
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
@@ -409,7 +410,7 @@ jobs:
           fi
           if [[ "$host_creates" -gt 0 ]]; then
             echo "::error::deploy-pipeline-fix plan would CREATE ${host_creates} hcloud_server resource(s). This path must never birth a host: it passes no -var image_name, so the host would boot against the mutable ':latest' tag and cloud-init's host_scripts_content_hash re-verify would abort the entire runcmd at stage=verify (no cloudflared, no webhook, no monitors, no egress firewall) — once per instance, unrepairable by reboot. (hcloud_volume creates are NOT counted since #6919/T55 — a for_each volume fan-out for a legitimate web host is routine, not a host birth.)"
-            echo "::error::ROUTING — do NOT re-run. A legitimate web-host birth needs an image pinned to a repo@sha256 digest, which THIS path does not perform: dispatch apply-web-platform-infra.yml with -f apply_target=web-host-create -f web_host_key=<key> -f confirm=BIRTH-<key> (#6730, ADR-145), which resolves a digest, runs the coherence preflight and grades the plan with an inverted birth gate. The operator-local full apply per the OPERATOR_APPLIED_EXCLUSIONS contract (ADR-096) with -var image_name=<pinned digest> remains the break-glass fallback; abort it if its plan touches the app.soleur.ai load balancer (cf-lb-a-record-gaplessness-verify.md, Pre-step for any local full-root run)."
+            echo "::error::ROUTING — do NOT re-run. A legitimate web-host birth needs an image pinned to a repo@sha256 digest, which THIS path does not perform: dispatch apply-web-platform-infra.yml with -f apply_target=web-host-create -f web_host_key=<key> -f confirm=BIRTH-<key> (#6730, ADR-145), which resolves a digest, runs the coherence preflight and grades the plan with an inverted birth gate. The operator-local full apply per the OPERATOR_APPLIED_EXCLUSIONS contract (ADR-096) with -var image_name=<pinned digest> remains the break-glass fallback; abort it if its plan touches the app.soleur.ai load balancer (cf-lb-a-record-gaplessness-verify.md, Pre-step for any local full-root run); abort if it replaces hcloud_server.git_data or touches hcloud_volume.git_data_luks or hcloud_primary_ip.git_data_v4 (apply_target=git-data-host-replace only, ADR-341)."
             echo "::error::NO BYPASS on this path — there is no ack token here to type past."
             terraform show -no-color tfplan > tfplan.txt || true
             grep -E 'will be created|Plan:' tfplan.txt | head -20 >&2 || true
@@ -506,7 +507,7 @@ jobs:
           # cleartext. Both readers (the destroy-guard filter and the sensor) are in THIS step,
           # so it never needs to outlive it. Gitignored and the runner is ephemeral, but the
           # window costs nothing to close.
-          rm -f tfplan.json
+          shred -u tfplan.json 2>/dev/null || rm -f tfplan.json
           if [[ "$PLAN_CHANGED_COUNT" -gt 0 ]]; then
             echo "PLAN_HAS_CHANGES=true" >> "$GITHUB_ENV"
           else
@@ -710,11 +711,15 @@ jobs:
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          # F8 (#12867 C-a, #13894 review ruling E): refuses deleting the host of the only live tunnel connector; reads nothing unless the plan deletes a bastion or web server.
+          bash "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh" connector-guard-plan tfplan || exit 1
           ci_key_rotation_bound tfplan || exit 1
           bash "${GITHUB_WORKSPACE}/scripts/lib/doppler-read.sh" tf apply -auto-approve -input=false tfplan 2>&1 | tf_redact_random_ids
 
       - name: Tear down cloudflared SSH bridge
         if: always()
+        env:
+          BRIDGE_SCRUB_FILES: "${{ github.workspace }}/apps/web-platform/infra/tfplan ${{ github.workspace }}/apps/web-platform/infra/tfplan.json ${{ github.workspace }}/apps/web-platform/infra/tfplan.txt"
         # Remove the NAT redirects + kill the forward and cloudflared as soon as
         # the apply is done (the post-apply verifies below are HTTPS, not SSH):
         # the bridge's own teardown.sh (T9, #12867 J-a). `if: always()` so a failed
@@ -936,7 +941,7 @@ jobs:
           # tfplan-repush.json carries the live prd Doppler token and the webhook HMAC in
           # CLEARTEXT (terraform's JSON serialization ignores `sensitive`). The trap is the
           # only form that survives all of the exits below.
-          trap 'rm -f tfplan-repush.json' EXIT
+          trap 'shred -u tfplan-repush.json 2>/dev/null || rm -f tfplan-repush.json' EXIT
 
           if [[ -z "${AWS_ACCESS_KEY_ID:-}" || -z "${AWS_SECRET_ACCESS_KEY:-}" ]]; then
             echo "::error::S3 backend credentials are empty — the re-push plan would run against no state at all."
@@ -1097,9 +1102,11 @@ jobs:
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           # C2: refuses unless tfplan-repush is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          # F8 (#12867 C-a, #13894 review ruling E): refuses deleting the host of the only live tunnel connector; reads nothing unless the plan deletes a bastion or web server.
+          bash "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh" connector-guard-plan tfplan-repush || exit 1
           ci_key_rotation_bound tfplan-repush || exit 1
           terraform apply -no-color -input=false -lock-timeout=120s tfplan-repush 2>&1 | tf_redact_random_ids || rc=$?
-          rm -f tfplan-repush
+          shred -u tfplan-repush 2>/dev/null || rm -f tfplan-repush
           if [[ "$rc" -ne 0 ]]; then
             echo "::error::The bounded re-push apply FAILED (rc=$rc). The recovery is spent; pass 2 will render the terminal verdict."
             exit 1
@@ -1278,7 +1285,9 @@ jobs:
         working-directory: ${{ env.INFRA_DIR }}
         run: |
           set -uo pipefail
-          rm -f tfplan-repush tfplan-repush.json tfplan tfplan.json tfplan.txt
+          for _pf in tfplan-repush tfplan-repush.json tfplan tfplan.json tfplan.txt; do
+            shred -u "$_pf" 2>/dev/null || rm -f "$_pf"
+          done
           exit 0
 
       # THE BACKSTOP. Pass 1's soft-fail is only safe because of this step.
@@ -2525,6 +2534,10 @@ jobs:
         run: |
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # drift.tfplan/drift-plan.json hold cleartext secrets (same shape as
+          # the targeted tfplan.json above) — trap EXIT so a mid-step failure
+          # never leaves either file unshredded.
+          trap 'for _pf in drift.tfplan drift-plan.json; do shred -u "$_pf" 2>/dev/null || rm -f "$_pf"; done' EXIT
           set +e
           PLAN_OUTPUT=$(bash "${GITHUB_WORKSPACE}/scripts/lib/doppler-read.sh" tf plan -detailed-exitcode -no-color -input=false \
             -out=drift.tfplan \
@@ -2552,7 +2565,9 @@ jobs:
             fi
             # drift.tfplan/drift-plan.json hold cleartext secrets (same shape as
             # the targeted tfplan.json above) — they never outlive this step.
-            rm -f drift.tfplan drift-plan.json
+            for _pf in drift.tfplan drift-plan.json; do
+              shred -u "$_pf" 2>/dev/null || rm -f "$_pf"
+            done
           fi
           printf '%s\n' "$PLAN_OUTPUT" | grep -E '^(Plan: [0-9]+ to |Error:)' \
             >> "$GITHUB_STEP_SUMMARY" || true

@@ -119,7 +119,7 @@ function readEnv(name: string): string {
  * Intentionally omits the audit-writer hooks attached by
  * `createGitHubAppClient`. See file header for rationale.
  */
-export async function createProbeOctokit() {
+export async function createProbeOctokit(opts?: { signal?: AbortSignal }) {
   async function attempt() {
     const app = new App({
       appId: readAppId(readEnv(APP_ID_ENV)),
@@ -127,7 +127,11 @@ export async function createProbeOctokit() {
     });
     const { data: installation } = await app.octokit.request(
       "GET /repos/{owner}/{repo}/installation",
-      { owner: PROBE_ISSUE_OWNER, repo: PROBE_ISSUE_REPO },
+      {
+        owner: PROBE_ISSUE_OWNER,
+        repo: PROBE_ISSUE_REPO,
+        ...(opts?.signal ? { request: { signal: opts.signal } } : {}),
+      },
     );
     return app.getInstallationOctokit(installation.id);
   }
@@ -154,6 +158,9 @@ export async function createProbeOctokit() {
       return await attempt();
     } catch (err) {
       const status = (err as { status?: number }).status;
+      if (opts?.signal?.aborted) {
+        captureAndRethrow(err, i + 1);
+      }
       // Retry the transient JWT-replication 401 class AND any transient network
       // cause octokit buried in the error chain (connect timeout / ECONNRESET).
       // Anything else (404/403/non-transient 5xx) captures + rethrows now.

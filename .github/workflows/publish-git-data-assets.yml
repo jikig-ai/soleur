@@ -1,0 +1,85 @@
+# Publish the git-data liveness trio as pinned prerelease assets (keyward slice B-2, #13890;
+# CTO rulings T1, A6, C5, D2).
+#
+# The liveness files left user_data to make room for B-2 (T1). The git-data host now fetches each
+# one at boot from
+#   https://github.com/jikig-ai/soleur/releases/download/git-data-asset-<sha256(file)[:16]>-g<N>/<basename>
+# and checks it against filesha256() of the same file in modules/git-data-userdata/main.tf. This
+# workflow publishes that release for every file: one release per file, the asset is the file
+# unstripped, the tag is content-addressed, and <N> is
+# apps/web-platform/infra/modules/git-data-userdata/asset-generation (the module reads the same file
+# with trimspace(file(...)), so both derive the same tag).
+#
+# Triggers: push to main on any of the three files, the module, the generation file, the shared lib
+# or this workflow (A6: B-2's own merge publishes), and workflow_dispatch from main. The job runs
+# under environment release-publish (main-only, secrets-free; ADR-241 D2) with contents: write on
+# this job only. An existing tag is downloaded and compared, never re-uploaded (releases are
+# immutable); a mismatch fails naming the release author. Squat runbook: delete that release, then
+# bump asset-generation in a reviewed PR so the merge publishes under -g<N+1>.
+name: publish git-data liveness assets
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/web-platform/infra/git-data-liveness.sh"
+      - "apps/web-platform/infra/git-data-liveness.service"
+      - "apps/web-platform/infra/git-data-liveness.timer"
+      - "apps/web-platform/infra/modules/git-data-userdata/main.tf"
+      - "apps/web-platform/infra/modules/git-data-userdata/asset-generation"
+      - "scripts/lib/publish-pinned-release.sh"
+      - ".github/workflows/publish-git-data-assets.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-publish
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-git-data-assets
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Publish or verify each liveness asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: >-
+            Infrastructure artifact, not a Soleur release. The git-data host fetches this file at
+            boot and checks it against filesha256() in
+            apps/web-platform/infra/modules/git-data-userdata/main.tf (keyward slice B-2, #13890).
+            Do not delete or replace it.
+        run: |
+          set -euo pipefail
+          gen_file=apps/web-platform/infra/modules/git-data-userdata/asset-generation
+          [[ -f "$gen_file" ]] || { echo "::error::$gen_file is missing"; exit 1; }
+          gen=$(cat "$gen_file")
+          [[ "$gen" =~ ^[1-9][0-9]*$ ]] || { echo "::error::$gen_file must be a positive integer (got [$gen])"; exit 1; }
+          {
+            echo "### git-data liveness assets"
+            echo
+            echo "| file | tag | sha256 |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for f in apps/web-platform/infra/git-data-liveness.sh \
+                   apps/web-platform/infra/git-data-liveness.service \
+                   apps/web-platform/infra/git-data-liveness.timer; do
+            [[ -f "$f" ]] || { echo "::error::$f is missing"; exit 1; }
+            b=$(basename "$f")
+            sum=$(sha256sum "$f" | cut -d' ' -f1)
+            [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::sha256 of $f failed"; exit 1; }
+            tag="git-data-asset-${sum:0:16}-g${gen}"
+            pin="$RUNNER_TEMP/$b.sha256"
+            printf '%s  %s\n' "$sum" "$b" > "$pin"
+            RELEASE_TITLE="git-data asset $b (infrastructure artifact)" \
+              bash scripts/lib/publish-pinned-release.sh "$tag" "$pin" "$f"
+            echo "| \`$b\` | \`$tag\` | \`$sum\` |" >> "$GITHUB_STEP_SUMMARY"
+          done

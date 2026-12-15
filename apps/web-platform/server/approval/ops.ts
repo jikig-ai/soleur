@@ -15,6 +15,8 @@
  * Ops fired by the expiry cron are registered here too so the uniqueness check covers the whole family.
  */
 
+import { isUuid } from "@/lib/is-uuid";
+
 import { createChildLogger } from "../logger";
 import { reportSilentFallback, warnSilentFallback } from "../observability";
 
@@ -26,6 +28,12 @@ export interface ApprovalOp {
   readonly op: string;
   readonly message: string;
   readonly level: "error" | "warn";
+  /**
+   * #11637 PR-3b2 (CTO G9): set the Sentry fingerprint `[op, <ctx value>]` so each value is its own issue (an alert that
+   * counts per row). Only `"approvalId"` (a row UUID, CLO L6), and only when the context's id is a UUID; otherwise the
+   * event keeps Sentry's default grouping. Unset on every op but `vendUnshown`.
+   */
+  readonly fingerprintBy?: "approvalId";
 }
 
 export const APPROVAL_OPS = {
@@ -86,12 +94,25 @@ export const APPROVAL_OPS = {
   /**
    * #11637 PR-3a (mig 198): a credential vend approve was refused (AP409) because the card or landing page that sent it
    * did not show the current request (a stale tab, or an old client that sends no hash). Nothing was recorded. Carries
-   * the approval id so PR-3b can count per row; every event has this one static message (one Sentry issue, level warning),
-   * so that rule must fingerprint or count on the approval_id tag, not on events.
+   * the approval id; every event has this one static message, so `fingerprintBy` makes each row its own Sentry issue
+   * (`["approval-vend-unshown", approvalId]`) and the approval-vend-unshown alert (issue-alerts.tf) pages per row
+   * (#11637 PR-3b2, CTO G9).
    */
   vendUnshown: {
     op: "approval-vend-unshown",
     message: "Approval gate: a credential vend approve was refused because the approver was not shown the current request",
+    level: "warn",
+    fingerprintBy: "approvalId",
+  },
+  /**
+   * #11637 PR-3b2 (AC-B16, CTO G10): the `credential-broker` flag could not be read definitively (Flagsmith failed, threw, or
+   * the env mirror answered) where a human surface had to decide whether a vend row may be approved: the decide route or the
+   * WebSocket decide (the approve was refused with `broker_off`), the landing page (Approve not drawn) or reattach (the vend
+   * card not re-sent). Fails closed every time; warn level, Sentry's default grouping, no alert of its own.
+   */
+  vendFlagReadFailed: {
+    op: "approval-vend-flag-read-failed",
+    message: "Approval gate: the credential broker flag could not be read, so a credential vend approval was not offered",
     level: "warn",
   },
   /** Re-sending live approval cards on session attach failed. */
@@ -256,10 +277,12 @@ function describeError(err: unknown): { code?: string; fn?: string; errName?: st
  */
 export function reportApprovalOp(key: ApprovalOpKey, err: unknown, ctx: ApprovalOpContext = {}): void {
   const def: ApprovalOp = APPROVAL_OPS[key];
+  const fingerprint = def.fingerprintBy === "approvalId" && isUuid(ctx.approvalId) ? [def.op, ctx.approvalId] : undefined;
   const options = {
     feature: FEATURE,
     op: def.op,
     message: def.message,
+    ...(fingerprint ? { fingerprint } : {}),
     tags: ctx.approvalId || ctx.tags ? { ...(ctx.approvalId ? { approval_id: ctx.approvalId } : {}), ...ctx.tags } : undefined,
     extra: {
       ...(ctx.toolName ? { tool: ctx.toolName } : {}),

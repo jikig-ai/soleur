@@ -203,6 +203,10 @@ ALLOWLIST: dict[str, str] = {
     "/etc/systemd/system/inngest-redis.service.d/10-inngest-redis-doppler-token.conf":
         "FILE_MAP running-host artifact (#9151): never on the bake path; a rebuilt web-2 "
         "receives it via the sibling's host-id re-fire, not cloud-init.",
+    "/etc/default/webhook-tls-doppler":
+        "web-1-only role credential (#13782, ADR-346): carries the isolated "
+        "doppler_service_token.webhook_tls_web read token for soleur-webhook-tls.service on "
+        "web-1 only; fresh cattle web hosts and web-2 never receive this token.",
 }
 
 # ── §0. Parse the three fresh-boot channels ──────────────────────────────────────────
@@ -287,7 +291,7 @@ for name, body in hcl_blocks(srv, "terraform_data"):
                "two terraform_data resources must not resolve to one identity")
         ssh_resources[nk] = body
 
-FLOOR_RESOURCES = 29  # +1 #13311: disk_monitor_install_web2; +2 #12007: host_kernel_marker_install + host_kernel_marker_install_web2; +2 #12167 PR-G: nonlocal_bind_sysctl + nonlocal_bind_sysctl_web2; +1 #9151: deploy_pipeline_fix_web2; +2 #9534: egress_gateway + egress_gateway_web2; +1 journald_persistent_web2; +2 #10455: web_bash_synthetic_install + web_bash_synthetic_install_web2
+FLOOR_RESOURCES = 31  # +2 #13782: webhook_tls_install + webhook_tls_ca_web2; +1 #13311: disk_monitor_install_web2; +2 #12007: host_kernel_marker_install + host_kernel_marker_install_web2; +2 #12167 PR-G: nonlocal_bind_sysctl + nonlocal_bind_sysctl_web2; +1 #9151: deploy_pipeline_fix_web2; +2 #9534: egress_gateway + egress_gateway_web2; +1 journald_persistent_web2; +2 #10455: web_bash_synthetic_install + web_bash_synthetic_install_web2
 if len(ssh_resources) >= FLOOR_RESOURCES:
     ok(f"1: swept {len(ssh_resources)} SSH-connected terraform_data resources (floor {FLOOR_RESOURCES})")
 else:
@@ -340,7 +344,7 @@ else:
 # carries all three — the failure that puts the prd credential on a host the issue
 # explicitly scopes out of this change.
 W2_DIALERS = [n for n, b in ssh_resources.items() if re.search(DIAL_W2, b)]
-W2_ALLOWED = {"deploy_pipeline_fix_web2", "disk_monitor_install_web2", "egress_gateway_web2", "host_kernel_marker_install_web2", "journald_persistent_web2", "nonlocal_bind_sysctl_web2", "web_bash_synthetic_install_web2"}
+W2_ALLOWED = {"deploy_pipeline_fix_web2", "disk_monitor_install_web2", "egress_gateway_web2", "host_kernel_marker_install_web2", "journald_persistent_web2", "nonlocal_bind_sysctl_web2", "web_bash_synthetic_install_web2", "webhook_tls_ca_web2"}
 w2_bad_key = [n for n in W2_DIALERS
               if not re.search(r'host_key\s*=\s*local\.web_2_ssh_host_key', ssh_resources[n])]
 # Credential-boundary token set, widened at review: a bare `doppler_token` covers
@@ -412,6 +416,8 @@ ONLY_JUSTIFIED = {
     "resource_monitor_install@web-2": "birth-covered: predates web-2 birth",
     "send_failed_alert_probe@web-2": "birth-covered: predates web-2 birth",
     "web_1_host_key_probe@web-2": "role-only: probes web-1's own committed host key; web-2's is local.web_2_ssh_host_key",
+    "webhook_tls_ca_web2@web-1": "role-only: web-1 already receives /etc/soleur/webhook-tls-ca.pem via webhook_tls_install (#13782)",
+    "webhook_tls_install@web-2": "role-only: web-2 is the tunnel connector client, not the deploy.soleur.ai TLS terminator origin, and carries zero webhook_tls_web credential material (#13782)",
     "zot_consumer_probe_install@web-2": "birth-covered: predates web-2 birth",
 }
 _sib_suffix = {h: h.replace("-", "") for h in FLEET_SSH_HOSTS}  # web-2 -> _web2
@@ -834,7 +840,7 @@ for dest in sorted(all_dests):
 # extractor is fail-closed by over-extraction by design, and the path is genuinely installed
 # on the fresh-boot path by soleur-host-bootstrap.sh, so it clears §2 truthfully rather than
 # needing an exception. Measured, not assumed: origin/main sweeps 57, this tree sweeps 59.
-FLOOR_DESTS = 89  # +1 #12742: /usr/local/bin/inngest-archive-stale-apps.sh (FILE_MAP running-host artifact; measured, margin-zero); +3 #12007: /usr/local/bin/host-kernel-marker.sh and its .service/.timer (fresh-boot writer = soleur-host-bootstrap.sh install loops; measured, margin-zero); +1 #12167 PR-G: /etc/sysctl.d/99-soleur-nonlocal-bind.conf (web-1 and web-2 share it; fresh-boot writer = cloud-init write_files; measured, margin-zero); +5 #10455: the web_bash_synthetic_install_web2 destinations not already swept (measured, margin-zero); +16 #9151: the web-2 sibling's destinations not already swept via the web-1 bridge (7 FILE_MAP scripts, 4 drop-in confs, 5 others — measured, margin-zero); +4 #9534: egress_gateway writes (squid.conf, auth helper, deny CIDRs, bootstrap script)
+FLOOR_DESTS = 96  # +7 #13782: webhook_tls_install (6) + webhook_tls_ca_web2 (1, /etc/soleur/webhook-tls-ca.pem) + ALLOWLISTed webhook-tls-doppler env file — measured, margin-zero; +1 #12742: /usr/local/bin/inngest-archive-stale-apps.sh (FILE_MAP running-host artifact; measured, margin-zero); +3 #12007: /usr/local/bin/host-kernel-marker.sh and its .service/.timer (fresh-boot writer = soleur-host-bootstrap.sh install loops; measured, margin-zero); +1 #12167 PR-G: /etc/sysctl.d/99-soleur-nonlocal-bind.conf (web-1 and web-2 share it; fresh-boot writer = cloud-init write_files; measured, margin-zero); +5 #10455: the web_bash_synthetic_install_web2 destinations not already swept (measured, margin-zero); +16 #9151: the web-2 sibling's destinations not already swept via the web-1 bridge (7 FILE_MAP scripts, 4 drop-in confs, 5 others — measured, margin-zero); +4 #9534: egress_gateway writes (squid.conf, auth helper, deny CIDRs, bootstrap script)
 if len(all_dests) >= FLOOR_DESTS:
     if not uncovered:
         ok(f"2: all {len(all_dests)} SSH-written destinations have a fresh-boot writer "
@@ -1377,7 +1383,7 @@ else:
        "inherit an EXT_RESIDENCE member's exemption: " + ", ".join(dup_addrs))
 
 ssh_blocks = [(loc, b, a) for loc, b, a, _k in blocks if not is_winrm(b)]
-FLOOR_BLOCKS = 31  # +2 #12007 (host_kernel_marker_install + _web2); +2 #12167 PR-G (nonlocal_bind_sysctl + _web2; the pre-existing one-block slack is preserved, measured 32 vs floor 31 after both). floor = census: 23 server.tf + 1 ci-ssh-key.tf + 3 workspaces-luks.tf (#8632/#8706/#9123/#9151/#9529/#10455); slack below census lets blocks vanish unflagged
+FLOOR_BLOCKS = 32  # +1 #10582 G1b PR-C (terraform_data.root_authorized_keys_web2 in ci-ssh-key.tf; was 31). +2 #12007 (host_kernel_marker_install + _web2); +2 #12167 PR-G (nonlocal_bind_sysctl + _web2; the pre-existing one-block slack is preserved, measured 32 vs floor 31 after both). floor = census: 23 server.tf + 2 ci-ssh-key.tf + 3 workspaces-luks.tf (#8632/#8706/#9123/#9151/#9529/#10455); slack below census lets blocks vanish unflagged
 if len(ssh_blocks) >= FLOOR_BLOCKS:
     ok(f"G2: swept {len(ssh_blocks)} SSH connection blocks (floor {FLOOR_BLOCKS})")
 else:
@@ -1499,12 +1505,16 @@ EXT_RESIDENCE = {
     "apps/web-platform/infra/ci-ssh-key.tf": {
         "terraform_data.root_authorized_keys": {
             "hosts": frozenset({"web-1"}),
-            # wiring-level pin (--target presence + exclusion allowlist), not a
-            # body pin -- the asymmetry is declared, not hidden (#10147)
+            # wiring-level pin (--target presence in Stage 2 + C2 gate), plus reconciler pin
             "pin": "plugins/soleur/test/terraform-target-parity.test.ts",
-            "reason": "operator-local one-off authorized_keys install on web-1 "
-                      "(the file's own header scopes it to operator-local apply), "
-                      "not fleet provisioning",
+            "reason": "managed CI SSH authorized_keys reconciler on web-1 "
+                      "(#10582 G1b PR-C; public keys only, zero secrets)",
+        },
+        "terraform_data.root_authorized_keys_web2": {
+            "hosts": frozenset({"web-2"}),
+            "pin": "plugins/soleur/test/terraform-target-parity.test.ts",
+            "reason": "managed CI SSH authorized_keys reconciler twin on web-2 "
+                      "(#10582 G1b PR-C; public keys only, zero secrets)",
         },
     },
     "apps/web-platform/infra/workspaces-luks.tf": {
@@ -1804,4 +1814,170 @@ print(f"=== web-host-provisioner-parity Guard 2: {npass} passed, {nfail} failed 
 sys.exit(1 if nfail else 0)
 G2EOF
 g2_rc=$?
-[[ "$main_rc" -eq 0 && "$g2_rc" -eq 0 ]]
+
+# ── Guard 3 (#10582 G1b PR-C): live POSIX /bin/sh execution of ci-ssh-key.tf's managed authorized_keys reconciler ──
+g3_rc=0
+python3 - "$INFRA/ci-ssh-key.tf" <<'G3EOF' || g3_rc=1
+import os, re, shutil, stat, subprocess, sys, tempfile
+
+tf_path = sys.argv[1]
+npass = nfail = 0
+def ok(msg):
+    global npass; npass += 1; print(f"[ok] {msg}")
+def no(msg):
+    global nfail; nfail += 1; print(f"[FAIL] {msg}", file=sys.stderr)
+
+if not os.path.isfile(tf_path):
+    no(f"G3: missing {tf_path} — cannot validate CI SSH authorized_keys reconciler")
+    sys.exit(1)
+
+src = open(tf_path, encoding="utf-8").read()
+m = re.search(r'ci_ssh_authorized_keys_reconcile_script\s*=\s*<<-RECONCILE\n(.*?)\nRECONCILE\b', src, re.S)
+if not m:
+    no("G3: ci_ssh_authorized_keys_reconcile_script heredoc not found in ci-ssh-key.tf")
+    sys.exit(1)
+tmpl = m.group(1)
+
+# G3-0: Terraform remote-exec inline always runs under /bin/sh (dash 0.5.12 on Ubuntu 24.04);
+# reject pipefail and bash-only syntax before executing fixtures under /bin/sh.
+bashisms = [tok for tok in ("pipefail", "[[", "<<<", "local ", "source ") if tok in tmpl]
+if not bashisms:
+    ok("G3-0: reconciler script is POSIX /bin/sh clean (no pipefail or bashisms)")
+else:
+    no(f"G3-0: reconciler script contains non-POSIX bashisms incompatible with Ubuntu /bin/sh (dash): {bashisms}")
+
+OLD_K = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOldSynthKey00000000000000000000000000000001"
+NEW_K = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINewSynthKey00000000000000000000000000000002"
+OP_K  = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOpSynthKey000000000000000000000000000000003 op@host"
+
+def render(sshdir, keys):
+    if "SSHDIR=/root/.ssh" not in tmpl:
+        raise AssertionError("G3 render(): SSHDIR=/root/.ssh anchor missing from reconciler script")
+    body = tmpl.replace("SSHDIR=/root/.ssh", f"SSHDIR={sshdir}", 1)
+    body, n = re.subn(r'\$\{join\([^}]+\)\}', "\n".join(keys), body, count=1)
+    if n != 1:
+        raise AssertionError(f"G3 render(): expected 1 HCL join() interpolation, replaced {n}")
+    return body
+
+def run_sh(script):
+    return subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True)
+
+td = tempfile.mkdtemp(prefix="ci-ssh-reconcile-g3.")
+try:
+    # G3-1: Stage A overlap absorbs bare OLD_K (incl. trailing comment/spaces), preserves OP_K, writes 0600 managed block
+    s1 = os.path.join(td, "s1"); os.makedirs(s1, mode=0o700)
+    af = os.path.join(s1, "authorized_keys")
+    open(af, "w").write(OP_K + "\n" + OLD_K + "  legacy-comment\n")
+    os.chmod(af, 0o600)
+    r = run_sh(render(s1, [OLD_K, NEW_K]))
+    got = open(af).read().splitlines()
+    mode = stat.S_IMODE(os.stat(af).st_mode)
+    if r.returncode == 0 and got == [OP_K, "# BEGIN SOLEUR-CI-SSH-KEYS", OLD_K, NEW_K, "# END SOLEUR-CI-SSH-KEYS"] and mode == 0o600:
+        ok("G3-1: Stage A overlap absorbs legacy bare old_pub (incl. trailing comment), preserves operator key, writes 0600 managed block")
+    else:
+        no(f"G3-1: rc={r.returncode} mode={oct(mode)} got={got} err={r.stderr}")
+
+    # G3-2: Idempotence: re-running Stage A is byte-identical
+    before_bytes = open(af, "rb").read()
+    r2 = run_sh(render(s1, [OLD_K, NEW_K]))
+    if r2.returncode == 0 and open(af, "rb").read() == before_bytes:
+        ok("G3-2: Stage A reconcile is idempotent")
+    else:
+        no(f"G3-2: rc={r2.returncode} err={r2.stderr}")
+
+    # G3-3: Stage C shrink removes OLD_K completely while keeping OP_K and NEW_K
+    r3 = run_sh(render(s1, [NEW_K]))
+    got3 = open(af).read().splitlines()
+    if r3.returncode == 0 and got3 == [OP_K, "# BEGIN SOLEUR-CI-SSH-KEYS", NEW_K, "# END SOLEUR-CI-SSH-KEYS"] and OLD_K not in got3:
+        ok("G3-3: Stage C shrink removes old_pub completely and preserves operator key")
+    else:
+        no(f"G3-3: rc={r3.returncode} got={got3} err={r3.stderr}")
+
+    # G3-4: authorized_keys symlink refused with exact stderr anchor without modifying target
+    s4 = os.path.join(td, "s4"); os.makedirs(s4, mode=0o700)
+    tgt = os.path.join(td, "target"); open(tgt, "w").write("untouched\n")
+    os.symlink(tgt, os.path.join(s4, "authorized_keys"))
+    r4 = run_sh(render(s4, [NEW_K]))
+    if r4.returncode != 0 and "refusing symlink:" in r4.stderr and open(tgt).read() == "untouched\n":
+        ok("G3-4: symlink authorized_keys is refused with refusing symlink stderr without modifying target")
+    else:
+        no(f"G3-4: expected symlink refusal, rc={r4.returncode} err={r4.stderr!r} tgt={open(tgt).read()!r}")
+
+    # G3-5: Unbalanced BEGIN marker refused with exact stderr anchor and file intact
+    s5 = os.path.join(td, "s5"); os.makedirs(s5, mode=0o700)
+    af5 = os.path.join(s5, "authorized_keys")
+    orig5 = OP_K + "\n# BEGIN SOLEUR-CI-SSH-KEYS\n" + OLD_K + "\n"
+    open(af5, "w").write(orig5)
+    r5 = run_sh(render(s5, [NEW_K]))
+    if r5.returncode != 0 and "refusing unbalanced or duplicate SOLEUR-CI-SSH-KEYS markers" in r5.stderr and open(af5).read() == orig5:
+        ok("G3-5: unbalanced SOLEUR-CI-SSH-KEYS marker is refused with marker-error stderr without clobbering authorized_keys")
+    else:
+        no(f"G3-5: expected unbalanced marker refusal, rc={r5.returncode} err={r5.stderr!r}")
+
+    # G3-6: Empty desired key list refused fail-closed without overwriting authorized_keys
+    s6 = os.path.join(td, "s6"); os.makedirs(s6, mode=0o700)
+    af6 = os.path.join(s6, "authorized_keys")
+    orig6 = OP_K + "\n" + OLD_K + "\n"
+    open(af6, "w").write(orig6)
+    r6 = run_sh(render(s6, []))
+    if r6.returncode != 0 and "refusing empty desired CI SSH key list" in r6.stderr and open(af6).read() == orig6:
+        ok("G3-6: empty desired CI SSH key list is refused fail-closed without touching authorized_keys")
+    else:
+        no(f"G3-6: expected empty-key refusal, rc={r6.returncode} err={r6.stderr!r} content={open(af6).read()!r}")
+
+    # G3-7: $SSHDIR symlink refused with exact stderr anchor
+    real_d = os.path.join(td, "real-ssh"); os.makedirs(real_d, mode=0o700)
+    s7 = os.path.join(td, "s7-link")
+    os.symlink(real_d, s7)
+    r7 = run_sh(render(s7, [NEW_K]))
+    if r7.returncode != 0 and "refusing symlink:" in r7.stderr and not os.path.exists(os.path.join(real_d, "authorized_keys")):
+        ok("G3-7: symlink SSHDIR is refused with refusing symlink stderr")
+    else:
+        no(f"G3-7: expected SSHDIR symlink refusal, rc={r7.returncode} err={r7.stderr!r}")
+
+    # G3-8: Non-regular authorized_keys (directory) refused with exact stderr anchor
+    s8 = os.path.join(td, "s8"); os.makedirs(os.path.join(s8, "authorized_keys"), mode=0o700)
+    r8 = run_sh(render(s8, [NEW_K]))
+    if r8.returncode != 0 and "refusing non-regular file:" in r8.stderr:
+        ok("G3-8: non-regular authorized_keys (directory) is refused with non-regular stderr")
+    else:
+        no(f"G3-8: expected non-regular file refusal, rc={r8.returncode} err={r8.stderr!r}")
+
+    # G3-9: Duplicate marker blocks and END-before-BEGIN both refused without clobbering
+    s9a = os.path.join(td, "s9a"); os.makedirs(s9a, mode=0o700)
+    af9a = os.path.join(s9a, "authorized_keys")
+    orig9a = (OP_K + "\n# BEGIN SOLEUR-CI-SSH-KEYS\n" + OLD_K + "\n# END SOLEUR-CI-SSH-KEYS\n"
+              "# BEGIN SOLEUR-CI-SSH-KEYS\n" + NEW_K + "\n# END SOLEUR-CI-SSH-KEYS\n")
+    open(af9a, "w").write(orig9a)
+    r9a = run_sh(render(s9a, [NEW_K]))
+    s9b = os.path.join(td, "s9b"); os.makedirs(s9b, mode=0o700)
+    af9b = os.path.join(s9b, "authorized_keys")
+    orig9b = OP_K + "\n# END SOLEUR-CI-SSH-KEYS\n# BEGIN SOLEUR-CI-SSH-KEYS\n"
+    open(af9b, "w").write(orig9b)
+    r9b = run_sh(render(s9b, [NEW_K]))
+    if (r9a.returncode != 0 and "refusing unbalanced or duplicate SOLEUR-CI-SSH-KEYS markers" in r9a.stderr and open(af9a).read() == orig9a
+        and r9b.returncode != 0 and "refusing unbalanced or duplicate SOLEUR-CI-SSH-KEYS markers" in r9b.stderr and open(af9b).read() == orig9b):
+        ok("G3-9: duplicate marker blocks and END-before-BEGIN are both refused without clobbering")
+    else:
+        no(f"G3-9: dup rc={r9a.returncode} err={r9a.stderr!r}; rev rc={r9b.returncode} err={r9b.stderr!r}")
+
+    # G3-10: Fresh host with missing authorized_keys creates 0600 file cleanly
+    s10 = os.path.join(td, "s10")
+    r10 = run_sh(render(s10, [OLD_K, NEW_K]))
+    af10 = os.path.join(s10, "authorized_keys")
+    got10 = open(af10).read().splitlines() if os.path.isfile(af10) else []
+    mode10 = stat.S_IMODE(os.stat(af10).st_mode) if os.path.isfile(af10) else 0
+    if r10.returncode == 0 and got10 == ["# BEGIN SOLEUR-CI-SSH-KEYS", OLD_K, NEW_K, "# END SOLEUR-CI-SSH-KEYS"] and mode10 == 0o600:
+        ok("G3-10: fresh host with missing authorized_keys creates 0600 managed file cleanly")
+    else:
+        no(f"G3-10: rc={r10.returncode} mode={oct(mode10)} got={got10} err={r10.stderr!r}")
+finally:
+    shutil.rmtree(td, ignore_errors=True)
+
+G3_FLOOR = 11
+if npass + nfail < G3_FLOOR:
+    no(f"G3-floor: only {npass + nfail} Guard 3 rows ran (floor {G3_FLOOR})")
+print(f"=== web-host-provisioner-parity Guard 3 (reconciler): {npass} passed, {nfail} failed ===")
+sys.exit(1 if nfail else 0)
+G3EOF
+[[ "$main_rc" -eq 0 && "$g2_rc" -eq 0 && "$g3_rc" -eq 0 ]]

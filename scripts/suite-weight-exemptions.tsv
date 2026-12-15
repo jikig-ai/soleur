@@ -3,7 +3,10 @@
 # Minimal-ledger invariant: a row whose suite fits the default cap reds.
 # Slack bound: cap_ms must stay <= ~1.3x the row's current committed weight.
 # Stale-key parity: a row keyed on a label no durations table carries reds.
-scripts/test-all-infra-coverage-notice	838050	atomic coverage-notice suite; re-priced over the default cap by the #12964 K=12 merge_group medians; reduction tracked in #11679
 tests/scripts/registry-gate-mutation-battery	961014	atomic mutation battery (heavy leg 0); re-priced over the default cap by the #12964 K=12 merge_group medians; reduction tracked in #11679
 apps/web-platform/infra/workspaces-boot-unlock.test.sh	859950	infra workspaces boot+unlock provision rehearsal; reduction tracked in #11679
 apps/web-platform/infra/ci-deploy.test.sh	900000	infra ci-deploy battery, re-priced to its 878 s worst CI sample by #13052; split tracked in #13062
+scripts/test-all-affected-c	1196214	bounded temporary exemption (~1.14x of 1049311 ms 2026-12-14 merge_group median, CTO ruling T1 on #14042); arm re-split/reduction tracked in #14159
+scripts/test-all-affected-d	987719	bounded temporary exemption (~1.14x of 866420 ms 2026-12-14 merge_group median, CTO ruling T1 on #14042); arm re-split/reduction tracked in #14159
+scripts/test-all-group-affected	722329	bounded temporary exemption (~1.14x of 633622 ms 2026-12-14 merge_group median, CTO ruling T1 on #14042); reduction tracked in #14159
+scripts/battery-tag-authorship-mutations	800212	bounded temporary exemption (~1.14x of 701940 ms 2026-12-14 heavy merge_group median, CTO ruling T1 on #14042); reduction tracked in #14159

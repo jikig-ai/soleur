@@ -50,6 +50,8 @@ export interface ApprovalCardStateInput {
 }
 
 export function deriveApprovalCardState(i: ApprovalCardStateInput): ApprovalCardState {
+  // `stale` (AP409) and `broker_off` (#11637 PR-3b2, AC-B16: the credential broker is off for the workspace) record nothing:
+  // they fall through to the row's own status (still `pending`), and the card itself hides Approve for them.
   if (i.detailsRemoved) return "details_removed";
   if (i.decideOutcome === "closed") return "conversation_closed";
   // A conflict on a request that was meanwhile used is not a lost race the Owner needs explained: it was released.

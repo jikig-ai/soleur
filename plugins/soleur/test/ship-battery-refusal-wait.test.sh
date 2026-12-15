@@ -607,7 +607,7 @@ recipe_scn false 1;                         assert_eq "BATTERY DONE, aff=1 afffu
 
 # --- F. parity + wiring ----------------------------------------------------------------------
 assert_eq "1" "$(grep -cF 'sibling full-gate run(s) already in flight' "$LIVE_RUNNER" | awk '{print ($1>=1)}')" "F1 the live runner carries the sibling-refusal clause"
-for lit in 'apps/web-platform/infra/' '.github/workflows/apply-web-platform-infra.yml'; do
+for lit in 'apps/web-platform/infra/' '.github/workflows/apply-web-platform-infra.yml' 'tests/scripts/lib/apply-refusals.sh'; do
   assert_eq "1" "$(grep -cF -- "'$lit'" "$LIVE_RUNNER" | awk '{print ($1>=1)}')" "F infra literal in the live runner: $lit"
   assert_eq "1" "$(grep -cF -- "'$lit'" "$REAL_SCRIPT" | awk '{print ($1>=1)}')" "F infra literal in the script's CODE (quoted, not the header prose): $lit"
 done
@@ -863,4 +863,4 @@ assert_eq "$(( PASS + FAIL + 1 ))" "$H1_FLOOR" "H1b the numeric PASS floor equal
 
 # The floor counts the instrument self-test's two rows plus every row above. Set EQUAL to the
 # current count, not below it: slack is budget for a silently deleted row.
-print_results 226
+print_results 228

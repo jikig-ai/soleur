@@ -3222,7 +3222,60 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} for `workspace_tree_orphan_sweep` stdout rows from `soleur-web-platform`.
   // NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and per-host orphan-sweep reap telemetry is
   // emitted only to container stdout shipped there. Genuine.
-  const BASELINE_DECLARED_PROBES = 113;
+  // 113 -> 114 on 2026-12-11 (#13981, PR #13984; measured at merge base c6f86f6397: Expected 113, Received 114):
+  // the new entry is `2026-12-11-fix-content-generator-open-pr-dedupe-plan.md`. PLACEMENT: a correctly-indented child
+  // of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/betterstack-query.sh --grep SOLEUR_CRON_OPEN_PR_SKIP --since 7d`) queries the Better Stack
+  // ClickHouse warehouse with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} for WARN-level `SOLEUR_CRON_OPEN_PR_SKIP`
+  // markers emitted by `cron-content-generator`. NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read
+  // surface, and `SOLEUR_CRON_OPEN_PR_SKIP` markers are emitted only to container stdout shipped there. Genuine.
+  // 114 -> 115 on 2026-12-11 at the origin/main merge (#12867, PR #13763 J-b/J-c jump-flip plan, first declared 2026-12-09): the new entry is
+  // `2026-12-08-feat-jump-holder-flip-j-b-and-drain-j-c-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`bash scripts/bastion-jump-log-read.sh`)
+  // reads the bastion's J-log lines through `scripts/betterstack-query.sh` with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}.
+  // NO SUBSTITUTE: the jump log lives only in the bastion's Better Stack source, which has no unauthenticated read. Genuine.
+  // 115 -> 116 on 2026-12-12 (#13782, PR #14027): the new entry is
+  // `2026-12-12-feat-13782-webhook-tls-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/betterstack-query.sh --since 30m --grep SOLEUR_WEBHOOK_TLS_HEALTH --limit 3`)
+  // queries the Better Stack ClickHouse warehouse with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}
+  // from Doppler soleur/prd_terraform for `SOLEUR_WEBHOOK_TLS_HEALTH` emitted on private-network
+  // web-1 via journald -> Vector -> Better Stack Logs source 2457081. NO SUBSTITUTE: Better Stack
+  // Logs exposes no unauthenticated read surface, and no public endpoint exposes host-local TLS
+  // terminator liveness or cert-expiry telemetry without SSH. Genuine.
+  // 116 -> 117 on 2026-12-13 (#13347, #14085, PR #14088): the new entry is
+  // `2026-12-13-fix-13347-14085-git-dir-shape-overlay-plan.md`. PLACEMENT: a correctly-indented
+  // child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep "git-dir-shape|git-data-overlay|git_data_replication_success"`)
+  // queries the Better Stack ClickHouse warehouse with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}
+  // from Doppler soleur/prd_terraform for host-git refusal, overlay, and replication telemetry
+  // shipped from web-1/web-2. NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read
+  // surface, and no public endpoint exposes fleet host-git/overlay/replication logs without SSH. Genuine.
+  // 117 -> 118 on 2026-12-14 (#13881, PR #14184): the new entry is
+  // `archive/20261214-195049-2026-12-14-perf-reduce-no-tofu-ssh-mutation-runtime-plan.md`.
+  // PLACEMENT: a correctly-indented child of its `discoverability_test:` sub-block, value on one line.
+  // TRUTH: the probe (`bash scripts/followthroughs/no-tofu-ssh-mutation-runtime-13881.sh`) enforces
+  // `[[ -n "${GH_TOKEN:-}" ]]` and downloads post-merge `merge_group` ci.yml `suite-timings-scripts-*`
+  // artifact zips via `gh api` (actions:read + pull-requests:read). NO SUBSTITUTE: GitHub Actions
+  // artifact downloads require authentication even on public repositories, and no unauthenticated local
+  // surface holds post-merge `merge_group` timing artifacts. Genuine.
+  // 118 -> 119 on 2026-12-14 (#13782 PR 2, merged after PR #14184 took 118): the new entry is
+  // `2026-12-13-feat-13782-webhook-tls-tunnel-cutover-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the same probe as the 115 -> 116 entry
+  // (`bash scripts/betterstack-query.sh --since 30m --grep SOLEUR_WEBHOOK_TLS_HEALTH --limit 3`), now proving the
+  // terminator that serves deploy. after the tunnel cutover, with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from
+  // Doppler soleur/prd_terraform. NO SUBSTITUTE: deploy.soleur.ai is CF-Access-gated and the terminator lives on
+  // private-network web-1, so no unauthenticated surface reports its health. Genuine.
+  // 119 -> 120 on 2026-12-15 (#14165; renumbered at rebase onto main after #13782 PR2
+  // took 118 -> 119): the new entry is
+  // `plans/archive/20261214-182458-2026-12-14-feat-opencode-cloud-sandbox-plan.md`.
+  // PLACEMENT: a correctly-indented child of its `discoverability_test:` sub-block, value
+  // on one line. TRUTH: the probe is a Better Stack log search for per-dispatch
+  // `opencode-harness` route-decision events (BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}
+  // from Doppler soleur/prd_terraform); the credential-free grep proves only the emission
+  // site exists. NO SUBSTITUTE: no unauthenticated live signal proves per-run routing
+  // fired. Genuine.
+  const BASELINE_DECLARED_PROBES = 120;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

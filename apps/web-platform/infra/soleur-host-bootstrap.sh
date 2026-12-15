@@ -69,6 +69,9 @@ _sentry_emit() {
 emit_fail() {
   trap - EXIT
   [ -z "${CFPQ_TMP:-}" ] || rm -f "$CFPQ_TMP" 2>/dev/null || true
+  [ -z "${WTLS_CA_TMP:-}" ] || rm -f "$WTLS_CA_TMP" 2>/dev/null || true
+  [ -z "${WTLS_CA_NORM:-}" ] || rm -f "$WTLS_CA_NORM" 2>/dev/null || true
+  [ -z "${_wtls_err_file:-}" ] || rm -f "$_wtls_err_file" 2>/dev/null || true
   _sentry_emit "$(printf '{"message":"soleur-host-bootstrap failed","level":"fatal","tags":{"stage":"%s","failed_file":"%s","host_id":"%s"}}' "$STAGE" "$FAILED_FILE" "$HOST_ID")"
   exit 1
 }
@@ -108,6 +111,9 @@ install -D -m 0755 -o root -g root "$SEED/infra-config-install.sh" /usr/local/bi
 # (#9294 PR-B, D-2).
 FAILED_FILE=soleur-doppler-fetch
 install -D -m 0755 -o root -g root "$SEED/soleur-doppler-fetch.sh" /usr/local/bin/soleur-doppler-fetch
+# Deploy webhook TLS 1.3 terminator fetch/health helper (#13782, ADR-346), installed WITHOUT .sh suffix.
+FAILED_FILE=soleur-webhook-tls
+install -D -m 0755 -o root -g root "$SEED/soleur-webhook-tls.sh" /usr/local/bin/soleur-webhook-tls
 for f in container-restart-monitor.service container-restart-monitor.timer \
          cron-egress-firewall.service cron-egress-resolve.service cron-egress-resolve.timer \
          cron-egress-alarm@.service \
@@ -119,6 +125,7 @@ for f in container-restart-monitor.service container-restart-monitor.timer \
          web-git-data-probe.service web-git-data-probe.timer \
          inngest-consumer-probe.service inngest-consumer-probe.timer \
          workspaces-luks-reopen.service workspaces-luks-reopen.timer workspaces-luks-reopen-failure.service \
+         soleur-webhook-tls.service soleur-webhook-tls-health.service soleur-webhook-tls-health.timer \
          luks-monitor.service luks-monitor.timer; do
   FAILED_FILE="$f"; install -D -m 0644 -o root -g root "$SEED/$f" "/etc/systemd/system/$f"
 done
@@ -130,6 +137,13 @@ done
 # reads the mount source, so deploy-user readability is not required.
 FAILED_FILE=cosign-trusted-root.json
 install -D -m 0644 -o root -g root "$SEED/cosign-trusted-root.json" /etc/soleur/cosign-trusted-root.json
+# Deploy webhook TLS 1.3 stunnel4 config (#13782, ADR-346). Rendered on fresh boots with the
+# host's private IP (units remain disabled on fresh hosts until role-activated).
+FAILED_FILE=webhook-tls.conf
+install -d -o root -g root -m 0755 /etc/soleur
+sed "s|\${bind_ip}|${SOLEUR_PRIVATE_IP:-127.0.0.1}|g" "$SEED/webhook-tls.conf.tmpl" > /etc/soleur/webhook-tls.conf
+chown root:root /etc/soleur/webhook-tls.conf
+chmod 0644 /etc/soleur/webhook-tls.conf
 # Squid gateway config (#9534) — mounted :ro into soleur-egress-gw; the deny
 # list lives at /etc/soleur (loop above) so nftables reads the same copy.
 install -D -m 0644 -o root -g root "$SEED/egress-gateway-squid.conf" /usr/local/bin/egress-gateway-squid.conf
@@ -252,6 +266,7 @@ FAILED_FILE=apparmor-loaded; aa-status 2>/dev/null | grep -cE '^[[:space:]]+sole
 
 STAGE=reload
 systemctl daemon-reload
+systemctl disable --now stunnel4.service 2>/dev/null || true
 
 # Make systemd-journald persistent + bounded (moved here from the early runcmd, #5921). Safe
 # ordering: the only --log-driver journald consumer is the terminal app container, which
@@ -846,6 +861,10 @@ FAILED_FILE=soleur-doppler-fetch
 test -x /usr/local/bin/soleur-doppler-fetch
 FAILED_FILE=soleur-github-app-key-check
 test -x /usr/local/bin/soleur-github-app-key-check
+FAILED_FILE=soleur-webhook-tls
+test -x /usr/local/bin/soleur-webhook-tls
+FAILED_FILE=webhook-tls.conf
+test -f /etc/soleur/webhook-tls.conf
 FAILED_FILE=cloudflared-10-post-quantum.conf
 [ ! -L /etc/systemd/system/cloudflared.service.d ]
 [ ! -L /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf ]
@@ -853,6 +872,68 @@ test -f /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf
 [ "$(stat -c %a /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf)" = 644 ]
 [ "$(find /etc/systemd/system/cloudflared.service.d -maxdepth 1 -type f -name '*.conf' | wc -l)" -eq 1 ]
 [ "$(cat /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf)" = "$(printf '[Service]\nEnvironment=TUNNEL_POST_QUANTUM=true\nTimeoutStartSec=60')" ]
+
+# (#13782, ADR-346) Public CA trust anchor for deploy.soleur.ai -> web-1:9443 TLS 1.3.
+# Fetched from soleur/prd (public base64 cert only, never private key) before cloudflared starts.
+# FAIL-CLOSED on every branch since the #13782 cutover (D3): an absent secret, a failed fetch or a
+# malformed PEM exits 1 (the EXIT trap sends the fatal stage event), because the tunnel's deploy.
+# rule verifies against this file and a connector without it cannot serve deploy. The fail-closed
+# property: every failure path in this stage reaches `exit 1`, either directly or through a bare
+# gate line that `set -e` stops on (the EXIT trap then exits 1). Each gate is its own line: in
+# `a && b` a failing `a` does not trip `set -e`, so the byte-count bounds are two lines. No pipefail
+# is set, so a `base64 -d` error in the decode pipeline is masked (tr's status wins); the byte-count
+# and PEM gates then judge whatever bytes were decoded. The cert is checked once (the
+# `-checkend 86400` on the temp file) before it is normalised and installed.
+# webhook-tls.test.sh T3n runs this block with plain `sh`, behind this file's own `set` lines above
+# it (so the top-level `set -e` is what arms the gates), on synthesized certs (behavioural rows).
+STAGE=webhook_tls_ca; FAILED_FILE=webhook-tls-ca.pem
+[ ! -L /etc/soleur ]
+install -d -o root -g root -m 0755 /etc/soleur
+[ ! -L /etc/soleur/webhook-tls-ca.pem ]
+WTLS_TOK=$(sed -n 's/^DOPPLER_TOKEN=//p' /etc/default/webhook-deploy 2>/dev/null | tail -n 1 || true)
+[ -n "$WTLS_TOK" ]
+WTLS_B64=""
+: "${HOME:=/root}"; export HOME
+_wtls_try=0
+while [ "$_wtls_try" -lt 3 ]; do
+  _wtls_try=$((_wtls_try + 1))
+  if WTLS_B64=$( (DOPPLER_TOKEN="$WTLS_TOK" timeout -k 5 15 doppler secrets get WEBHOOK_TLS_CA --plain --raw --project soleur --config prd) ) && [ -n "$WTLS_B64" ]; then
+    break
+  fi
+  WTLS_B64=""
+  if [ "$_wtls_try" -lt 3 ]; then sleep 3; fi
+done
+if [ -n "$WTLS_B64" ]; then
+  WTLS_CA_TMP=$(mktemp /etc/soleur/.webhook-tls-ca.XXXXXX)
+  printf '%s' "$WTLS_B64" | base64 -d | tr -d '\r' > "$WTLS_CA_TMP"
+  WTLS_CA_BYTES=$(wc -c < "$WTLS_CA_TMP")
+  [ "$WTLS_CA_BYTES" -gt 0 ]
+  [ "$WTLS_CA_BYTES" -le 16384 ]
+  if grep -q 'PRIVATE KEY' "$WTLS_CA_TMP"; then
+    rm -f "$WTLS_CA_TMP"
+    exit 1
+  fi
+  [ "$(grep -c -- '-----BEGIN ' "$WTLS_CA_TMP")" -eq 1 ]
+  [ "$(grep -c -- '-----END ' "$WTLS_CA_TMP")" -eq 1 ]
+  [ "$(grep -c 'BEGIN CERTIFICATE' "$WTLS_CA_TMP")" -eq 1 ]
+  [ "$(grep -c 'END CERTIFICATE' "$WTLS_CA_TMP")" -eq 1 ]
+  openssl x509 -in "$WTLS_CA_TMP" -noout -checkend 86400 >/dev/null
+  WTLS_CA_TEXT=$(openssl x509 -in "$WTLS_CA_TMP" -noout -text)
+  case "$WTLS_CA_TEXT" in
+    *'CA:TRUE'*|*'Certificate Sign'*)
+      rm -f "$WTLS_CA_TMP"
+      exit 1
+      ;;
+  esac
+  WTLS_CA_NORM=$(mktemp /etc/soleur/.webhook-tls-ca-norm.XXXXXX)
+  openssl x509 -in "$WTLS_CA_TMP" -out "$WTLS_CA_NORM"
+  install -D -m 0644 -o root -g root "$WTLS_CA_NORM" /etc/soleur/webhook-tls-ca.pem
+  rm -f "$WTLS_CA_TMP" "$WTLS_CA_NORM"
+  WTLS_CA_TMP=""
+  WTLS_CA_NORM=""
+else
+  exit 1
+fi
 
 # Bounded private-NIC wait (#6441, ADR-114 I1) — baked (0 user_data; the call site is the
 # only inline cost). DELIBERATELY fail-OPEN, unlike its fail-CLOSED neighbour

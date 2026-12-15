@@ -604,6 +604,7 @@ describe("Guard 3 — forwarder wire fidelity (end-to-end through the real recei
       "x-request-id": "rid-9",
       "content-type": "application/json",
       "content-length": String(body.length),
+      "accept-encoding": "gzip, br",
       connection: "keep-alive, x-hop-token",
       "x-hop-token": "drop-me",
       "keep-alive": "timeout=5",
@@ -612,67 +613,80 @@ describe("Guard 3 — forwarder wire fidelity (end-to-end through the real recei
       upgrade: "websocket",
       host: "app.soleur.ai",
     };
-    const req = new Request(
-      "https://app.soleur.ai/api/inngest?fnId=soleur-runtime-agent-on-spawn-requested&stepId=s&deployId=d",
-      { method: "POST", headers: inboundHeaders, body },
-    );
-    const res = await forwardStepCall(req, {
-      ca: tls.CERT,
-      target: `https://127.0.0.1:${port}`,
-    });
+    try {
+      const req = new Request(
+        "https://app.soleur.ai/api/inngest?fnId=soleur-runtime-agent-on-spawn-requested&stepId=s&deployId=d",
+        { method: "POST", headers: inboundHeaders, body },
+      );
+      const res = await forwardStepCall(req, {
+        ca: tls.CERT,
+        target: `https://127.0.0.1:${port}`,
+      });
 
-    // must-PASS row: forwarded response bytes + status identical — and
-    // STREAMED: the first chunk resolves before the upstream completes.
-    expect(res.status).toBe(201);
-    const reader = res.body!.getReader();
-    const first = await reader.read();
-    expect(new TextDecoder().decode(first.value)).toContain("chunk-1");
-    const rest: Buffer[] = [];
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) rest.push(Buffer.from(value));
+      // must-PASS row: forwarded response bytes + status identical — and
+      // STREAMED: the first chunk resolves before the upstream completes.
+      expect(res.status).toBe(201);
+      const reader = res.body!.getReader();
+      const first = await reader.read();
+      expect(new TextDecoder().decode(first.value)).toContain("chunk-1");
+      const rest: Buffer[] = [];
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) rest.push(Buffer.from(value));
+      }
+      expect(Buffer.concat(rest).toString()).toContain("chunk-2");
+
+      expect(seen).toHaveLength(1);
+      const got = seen[0];
+      expect(got.method).toBe("POST");
+      expect(got.url).toBe(
+        "/api/inngest?fnId=soleur-runtime-agent-on-spawn-requested&stepId=s&deployId=d",
+      );
+      expect(got.body.toString()).toBe(body);
+
+      // Header-set equality modulo Host + the marker + the RFC 7230 hop-by-hop
+      // set (incl. Connection-named tokens). A dropped end-to-end header is RED.
+      const inboundEndToEnd = new Set(
+        Object.keys(inboundHeaders)
+          .map((n) => n.toLowerCase())
+          .filter(
+            (n) => !HOP_BY_HOP.has(n) && !connTokens(inboundHeaders.connection).has(n),
+          ),
+      );
+      const receivedEndToEnd = new Set(
+        Object.keys(got.headers)
+          .map((n) => n.toLowerCase())
+          .filter((n) => n && !HOP_BY_HOP.has(n)),
+      );
+      expect(receivedEndToEnd).toEqual(
+        new Set([...inboundEndToEnd, EXEC_FORWARD_HEADER]),
+      );
+      for (const name of inboundEndToEnd) {
+        if (name === "accept-encoding") {
+          // Per-side control (#14207): inbound gzip/br must be rewritten to identity
+          // on the internal hop so web-1 never pre-compresses a response Next.js on
+          // web-2 would double-gzip.
+          expect(
+            got.headers["accept-encoding"],
+            "internal hop must request identity encoding (#14207)",
+          ).toBe("identity");
+          continue;
+        }
+        const want =
+          inboundHeaders[name as keyof typeof inboundHeaders] ??
+          inboundHeaders[
+            Object.keys(inboundHeaders).find(
+              (k) => k.toLowerCase() === name,
+            ) as keyof typeof inboundHeaders
+          ];
+        expect(got.headers[name], `header ${name} must arrive verbatim`).toBe(want);
+      }
+      expect(got.headers[EXEC_FORWARD_HEADER]).toBe("1");
+      expect(got.headers.host).toBe(`127.0.0.1:${port}`); // the target's own Host
+    } finally {
+      await closeAll(receiver, app);
     }
-    expect(Buffer.concat(rest).toString()).toContain("chunk-2");
-
-    expect(seen).toHaveLength(1);
-    const got = seen[0];
-    expect(got.method).toBe("POST");
-    expect(got.url).toBe(
-      "/api/inngest?fnId=soleur-runtime-agent-on-spawn-requested&stepId=s&deployId=d",
-    );
-    expect(got.body.toString()).toBe(body);
-
-    // Header-set equality modulo Host + the marker + the RFC 7230 hop-by-hop
-    // set (incl. Connection-named tokens). A dropped end-to-end header is RED.
-    const inboundEndToEnd = new Set(
-      Object.keys(inboundHeaders)
-        .map((n) => n.toLowerCase())
-        .filter(
-          (n) => !HOP_BY_HOP.has(n) && !connTokens(inboundHeaders.connection).has(n),
-        ),
-    );
-    const receivedEndToEnd = new Set(
-      Object.keys(got.headers)
-        .map((n) => n.toLowerCase())
-        .filter((n) => n && !HOP_BY_HOP.has(n)),
-    );
-    expect(receivedEndToEnd).toEqual(
-      new Set([...inboundEndToEnd, EXEC_FORWARD_HEADER]),
-    );
-    for (const name of inboundEndToEnd) {
-      const want =
-        inboundHeaders[name as keyof typeof inboundHeaders] ??
-        inboundHeaders[
-          Object.keys(inboundHeaders).find(
-            (k) => k.toLowerCase() === name,
-          ) as keyof typeof inboundHeaders
-        ];
-      expect(got.headers[name], `header ${name} must arrive verbatim`).toBe(want);
-    }
-    expect(got.headers[EXEC_FORWARD_HEADER]).toBe("1");
-    expect(got.headers.host).toBe(`127.0.0.1:${port}`); // the target's own Host
-    await closeAll(receiver, app);
   });
 
   it("an untrusted CA fails closed with placement.forward_failed — and the dial pins ca + rejectUnauthorized: true literally", async () => {
@@ -708,13 +722,19 @@ describe("Guard 3 — forwarder wire fidelity (end-to-end through the real recei
 
   it("the marker header is stamped on the forward (omitting it is RED at the app side)", () => {
     // RED row: marker omitted on forward — covered end-to-end above; this pins
-    // the builder itself so the mutation fails fast and named.
+    // the builder itself so the mutation fails fast and named. Also pins
+    // accept-encoding: identity directly on buildForwardHeaders so the receiver's
+    // rolling-deploy guard cannot mask a client-side regression (#14207).
     const req = new Request("https://app.soleur.ai/api/inngest?fnId=x", {
       method: "POST",
-      headers: { "x-inngest-signature": "t=1&s=a" },
+      headers: {
+        "x-inngest-signature": "t=1&s=a",
+        "accept-encoding": "gzip, br",
+      },
     });
     const out = buildForwardHeaders(req);
     expect(out[EXEC_FORWARD_HEADER]).toBe("1");
+    expect(out["accept-encoding"]).toBe("identity");
   });
 
   it("the forward target is the literal https://10.0.1.10:8445 pin — never request-Host- or env-derived", () => {

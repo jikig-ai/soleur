@@ -101,7 +101,7 @@ import { assertNoUrlRewrite, GitDataUrlRewriteError } from "@/server/git-data-ur
 import { ensureGitDataRemote } from "@/server/git-data-replication";
 import { checkpointInflightWork, checkpointRefName } from "@/server/inflight-checkpoint";
 import { gitDataFetchRefspecs } from "@/server/git-data-client";
-import { gitDataPushRefspecs } from "@/server/git-data-replication";
+import { fixtureStorePushRefspecs } from "./helpers/git-data-real-git-fixture";
 
 useSharedFixtureEnv(gitFixtureEnv);
 
@@ -224,7 +224,7 @@ const overlayDriver: Driver = {
     w.git(user, "add", "--", "b.txt");
     w.git(user, "commit", "-q", "-m", "user");
     const storeTip = w.git(user, "rev-parse", "HEAD");
-    w.git(user, "push", "-q", "--force", `file://${store}`, gitDataPushRefspecs(H.WT).heads);
+    w.git(user, "push", "-q", "--force", `file://${store}`, fixtureStorePushRefspecs(H.WT).heads);
     const ws = join(w.root, "workspaces", WS_ID);
     mkdirSync(join(w.root, "workspaces"));
     H.fetchImpl = async ({ workspacePath }) => {
@@ -796,10 +796,12 @@ describe("a .git naming another tenant's repository (gitfile, symlink, commondir
       H.reportSilentFallback.mockClear();
       await syncPush(USER, ws, {} as never, WS_ID).catch(() => {});
       canaryCheckedRuns++;
-      // the refusal is REPORTED once (reason only), not swallowed as "no remote"
+      // the refusal is REPORTED once (reason only in message, closed detail in extra), not swallowed as "no remote"
       const refused = H.reportSilentFallback.mock.calls.filter(([, ctx]) => (ctx as { op?: string }).op === "git-refused");
       expect(refused, `a refused ${name} workspace was not reported`).toHaveLength(1);
       expect((refused[0][0] as Error).message).toBe("session-sync refused: git-dir-shape");
+      const expectedDetail = name === "gitfile" ? "not-dir" : name === "commondir" ? "redirect-commondir" : "symlink";
+      expect((refused[0][1] as { extra?: { detail?: string } }).extra?.detail).toBe(expectedDetail);
       expect(w.git(foreign.ws, "-c", "core.fsmonitor=false", "rev-list", "--all", "--count")).toBe(before);
       expect(w.git(foreign.ws, "-c", "core.fsmonitor=false", "count-objects", "-v")).toBe(objectsBefore);
       expect(refsSnapshot(foreign.ws)).toBe(refsBefore);
@@ -820,6 +822,60 @@ describe("the auto-commit Sentry mirror carries a classified failure, never the 
     expect(reported.message).not.toContain("note.md");
     expect(reported.message).not.toContain(ws);
     expect(JSON.stringify(calls[0][1])).not.toContain(ws);
+  });
+
+  it("auto-commit refusal on a mid-turn commondir reports op auto-commit-push with closed extra.detail (#13347)", async () => {
+    const { ws } = newWorkspace(w);
+    dirty(ws);
+    // Let hasRemote + readStatus succeed on the clean repo, then plant commondir right before `git add`
+    // so autoCommit's own catch (session-sync.ts) handles HostGitRefusedError and propagates extra.detail.
+    const connectedRepo = await import("@/server/connected-repo-git");
+    const origRun = connectedRepo.runConnectedRepoGitAsync;
+    const { HostGitRefusedError } = await import("@/server/host-git");
+    const spy = vi.spyOn(connectedRepo, "runConnectedRepoGitAsync").mockImplementation(async (argv, opts) => {
+      if (argv[0] === "add") {
+        throw new HostGitRefusedError("git-dir-shape", "redirect-commondir");
+      }
+      return origRun(argv, opts);
+    });
+    try {
+      await syncPush(USER, ws, {} as never, WS_ID).catch(() => {});
+    } finally {
+      spy.mockRestore();
+    }
+    const calls = H.reportSilentFallback.mock.calls.filter(([, ctx]) => (ctx as { op?: string }).op === "auto-commit-push");
+    expect(calls).toHaveLength(1);
+    expect((calls[0][0] as Error).message).toBe("auto-commit-push refused: git-dir-shape");
+    expect((calls[0][1] as { extra?: { detail?: string } }).extra?.detail).toBe("redirect-commondir");
+  });
+});
+
+describe("post-SDK bwrap .git layout passes real-git host consumers (#13347)", () => {
+  function plantSdkLayout(ws: string): void {
+    mkdirSync(join(ws, ".git", "branches"), { recursive: true });
+    mkdirSync(join(ws, ".git", "remotes"), { recursive: true });
+    mkdirSync(join(ws, ".git", "info", ".claude-sandbox-noreplace"), { recursive: true });
+    mkdirSync(join(ws, ".git", "objects", "info", ".claude-sandbox-noreplace"), { recursive: true });
+    mkdirSync(join(ws, ".git", "objects", "info", "commit-graphs", ".claude-sandbox-noreplace"), { recursive: true });
+    writeFileSync(join(ws, ".git", "config.worktree"), "", { mode: 0o644 });
+    writeFileSync(join(ws, ".git", "objects", "info", "alternates"), "", { mode: 0o644 });
+  }
+
+  it("ensureGitDataRemote, checkpointInflightWork, and syncPush succeed on a workspace carrying CLI 2.1.321 bwrap artifacts", async () => {
+    const { ws } = newWorkspace(w);
+    dirty(ws);
+    plantSdkLayout(ws);
+
+    expect(() => ensureGitDataRemote(ws, WS_ID)).not.toThrow();
+    expect(w.git(ws, "remote", "get-url", "git-data")).toContain(WS_ID);
+
+    await checkpointInflightWork(ws, CONV, USER);
+    expect(w.git(ws, "rev-parse", "--verify", checkpointRefName(CONV))).toMatch(/^[0-9a-f]{40}$/);
+
+    await syncPush(USER, ws, {} as never, WS_ID);
+    expect(w.git(ws, "log", "-1", "--format=%s")).toBe("Auto-commit after session");
+    const refused = H.reportSilentFallback.mock.calls.filter(([, ctx]) => (ctx as { op?: string }).op === "git-refused");
+    expect(refused).toHaveLength(0);
   });
 });
 

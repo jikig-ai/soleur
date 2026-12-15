@@ -1,0 +1,1166 @@
+#!/usr/bin/env bash
+# apps/factory-orchestrator/infra gate: terraform fmt/validate + ADR-344 Gate 2
+# closed-set HCL & account/EU/isolation guard with negative mutation self-tests.
+#
+# Modeled on apps/keyward/infra/main.test.sh. Runs in CI via
+# .github/workflows/infra-validation.yml (`validate` matrix) and locally before
+# any operator-authorized live apply.
+#
+# Usage: bash main.test.sh [--guard-only]
+set -euo pipefail
+
+GUARD_ONLY=0
+case "${1:-}" in
+  "") ;;
+  --guard-only) GUARD_ONLY=1 ;;
+  *) printf 'usage: %s [--guard-only]\n' "$0" >&2; exit 2 ;;
+esac
+
+INFRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORKER_DIR="$(cd "$INFRA_DIR/../worker" && pwd)"
+cd "$INFRA_DIR"
+
+pass=0
+fail=0
+ok() { pass=$((pass + 1)); printf 'ok   %s\n' "$*"; }
+bad() { fail=$((fail + 1)); printf 'FAIL %s\n' "$*"; }
+
+# Instrument self-test: prove both counters move before resetting.
+ok "self-test pass" >/dev/null
+bad "self-test fail" >/dev/null
+if [[ "$pass" -ne 1 || "$fail" -ne 1 ]]; then
+  printf 'instrument broken: pass=%s fail=%s\n' "$pass" "$fail" >&2
+  exit 1
+fi
+pass=0
+fail=0
+
+# --- 1. terraform fmt + validate ---------------------------------------------
+if [[ "$GUARD_ONLY" -eq 0 ]]; then
+  if command -v terraform >/dev/null 2>&1; then
+    if terraform fmt -check -recursive . >/dev/null; then
+      ok "terraform fmt -check -recursive"
+    else
+      bad "terraform fmt -check -recursive"
+    fi
+    if [[ ! -d .terraform ]]; then
+      terraform init -backend=false -input=false >/dev/null
+    fi
+    if terraform validate -no-color >/dev/null; then
+      ok "terraform validate"
+    else
+      bad "terraform validate"
+    fi
+  else
+    bad "terraform not installed: fmt/validate not run"
+  fi
+fi
+
+# --- 2. Worker compiled bundle parity ----------------------------------------
+for bundle in index.js dispatch-sink.js; do
+  if [[ -f "$WORKER_DIR/dist/$bundle" ]]; then
+    ok "worker/dist/$bundle present"
+  else
+    bad "worker/dist/$bundle missing (run bun apps/factory-orchestrator/worker/scripts/build-worker.ts)"
+  fi
+done
+
+if command -v bun >/dev/null 2>&1 && [[ -f "$WORKER_DIR/scripts/build-worker.ts" ]]; then
+  if bun "$WORKER_DIR/scripts/build-worker.ts" --check >/dev/null 2>&1; then
+    ok "worker bundles match src/cf-entrypoint.ts and src/dispatch-sink.ts"
+  else
+    bad "worker bundles drifted from src/"
+  fi
+else
+  printf 'note bun not installed in this runner; bundle parity enforced by bun test suite\n'
+fi
+
+# --- 3. Closed-set HCL guard scanner + single-process mutation suite ---------
+PY_OUT="$(python3 -I - "$INFRA_DIR" <<'PY'
+import pathlib
+import re
+import sys
+
+infra_root = pathlib.Path(sys.argv[1]).resolve()
+
+SOLEUR_ACCOUNT_ID = "66d4f93f7397f196544e9fe84c3557c2"
+SOLEUR_ZONE_ID = "951ce525552201ec6c696b24251abed7"
+KEYWARD_ACCOUNT_ID = "ef4cdddb9aae42cb" "52055c99a4e8b912"
+LEGACY_ACCOUNT_ID = "4d5ba6f096b2686f" "bdd404167dd4e125"
+
+BLOCK_KINDS = {"terraform", "provider", "variable", "output", "locals", "resource", "data"}
+PROVIDERS = {"cloudflare", "doppler", "random"}
+PROVIDER_ATTRS = {
+    "cloudflare": {"api_token", "retries", "min_backoff", "max_backoff"},
+    "doppler": {"doppler_token"},
+    "random": set(),
+}
+TERRAFORM_ITEMS = {"backend", "required_providers", "required_version"}
+RESOURCE_TYPES = {
+    "cloudflare_r2_bucket",
+    "cloudflare_r2_bucket_lifecycle",
+    "cloudflare_queue",
+    "cloudflare_queue_consumer",
+    "cloudflare_workers_script",
+    "cloudflare_workers_script_subdomain",
+    "cloudflare_workers_custom_domain",
+    "cloudflare_workflow",
+    "cloudflare_zero_trust_access_service_token",
+    "cloudflare_zero_trust_access_policy",
+    "cloudflare_zero_trust_access_application",
+    "doppler_config",
+    "doppler_secret",
+    "random_password",
+}
+DATA_TYPES = set()
+VARIABLES = {
+    "cf_factory_api_token",
+    "doppler_token_tf",
+    "worker_origin",
+}
+OUTPUTS_PINNED = {
+    "account_id": "local.cf_account_id",
+    "worker_script_name": "cloudflare_workers_script.factory_orchestrator.script_name",
+    "dispatch_sink_script_name": "cloudflare_workers_script.factory_dispatch_sink.script_name",
+    "dispatch_custom_domain_hostname": "cloudflare_workers_custom_domain.factory_dispatch_sink.hostname",
+    "workflow_name": "cloudflare_workflow.factory_run.workflow_name",
+    "r2_bucket_name": "cloudflare_r2_bucket.factory_artifact_store_eu.name",
+    "compounding_queue_name": "cloudflare_queue.factory_compounding_eu.queue_name",
+    "compounding_dlq_name": "cloudflare_queue.factory_compounding_dlq_eu.queue_name",
+    "access_application_domain": "cloudflare_zero_trust_access_application.factory_staging_dispatch.domain",
+    "doppler_config": "doppler_config.factory_staging.name",
+}
+LOCALS_PINNED = {
+    "cf_account_id": f'"{SOLEUR_ACCOUNT_ID}"',
+    "soleur_zone_id": f'"{SOLEUR_ZONE_ID}"',
+    "environment": '"staging"',
+    "script_name": '"soleur-factory-orchestrator-staging"',
+    "dispatch_sink_script_name": '"soleur-factory-dispatch-sink-staging"',
+    "workflow_name": '"soleur-factory-run-staging"',
+    "dispatch_hostname": '"dispatch-staging.soleur.ai"',
+    "dispatch_url": '"https://${local.dispatch_hostname}/v1/dispatch"',
+    "worker_dist_file": '"${path.module}/../worker/dist/index.js"',
+    "dispatch_sink_dist_file": '"${path.module}/../worker/dist/dispatch-sink.js"',
+}
+FORBIDDEN_PROD_STRINGS = {
+    "deploy.soleur.ai",
+    "ssh.soleur.ai",
+    "registry.soleur.ai",
+    "app.soleur.ai",
+    "deploy-bridge.soleur.ai",
+    "WEBHOOK" "_DEPLOY_SECRET",
+    "CF_ACCESS" "_CLIENT_ID",
+    "CF_ACCESS" "_CLIENT_SECRET",
+    KEYWARD_ACCOUNT_ID,
+    LEGACY_ACCOUNT_ID,
+}
+SECRET_OUTPUT_RE = re.compile(r"secret|token|password|key", re.I)
+
+BACKEND_PINNED = {
+    "bucket": '"soleur-terraform-state"',
+    "key": '"factory-orchestrator/terraform.tfstate"',
+    "region": '"auto"',
+    "endpoints": '{ s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }',
+    "skip_credentials_validation": "true",
+    "skip_requesting_account_id": "true",
+    "skip_metadata_api_check": "true",
+    "skip_region_validation": "true",
+    "skip_s3_checksum": "true",
+    "use_path_style": "true",
+    "use_lockfile": "false",
+}
+
+EXPECTED_LIFECYCLE_RULES = {
+    "forensic-transcripts-30d": ("v1/forensic-transcripts/", 2592000),
+    "stage-manifests-90d": ("v1/stage-manifests/", 7776000),
+    "structured-evidence-90d": ("v1/structured-evidence/", 7776000),
+}
+
+SINK_SCRIPT_ATTRS = {
+    "account_id",
+    "script_name",
+    "main_module",
+    "content_file",
+    "content_sha256",
+    "content_type",
+    "compatibility_date",
+    "bindings",
+    "observability",
+}
+SINK_SUBDOMAIN_ATTRS = {"account_id", "script_name", "enabled", "previews_enabled"}
+CUSTOM_DOMAIN_ATTRS = {
+    "account_id",
+    "zone_id",
+    "hostname",
+    "service",
+    "enabled",
+    "previews_enabled",
+    "depends_on",
+}
+SINK_BINDINGS_PINNED = {
+    ("plain_text", "DISPATCH_ORIGIN"): '"https://${local.dispatch_hostname}"',
+    ("plain_text", "ACCESS_AUD"): "cloudflare_zero_trust_access_application.factory_staging_dispatch.aud",
+    ("secret_text", "FACTORY_DISPATCH_HMAC_SECRET"): "random_password.dispatch_hmac_secret.result",
+}
+
+
+class Bad(Exception):
+    pass
+
+
+class NonLiteral(Exception):
+    pass
+
+
+IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+NUM = re.compile(r"[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?")
+HEREDOC = re.compile(r"<<-?([A-Za-z_][A-Za-z0-9_]*)[ \t]*\n")
+ESC = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}
+
+
+def skip_interp(t, j):
+    depth = 1
+    while j < len(t):
+        c = t[j]
+        if c == '"':
+            j = lex_string(t, j)[2]
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        j += 1
+    raise Bad("unterminated interpolation")
+
+
+def lex_string(t, i):
+    j, buf, interp = i + 1, [], False
+    while j < len(t):
+        c = t[j]
+        if c == "\\":
+            buf.append(ESC.get(t[j + 1 : j + 2], t[j : j + 2]))
+            j += 2
+        elif c == '"':
+            return "".join(buf), interp, j + 1
+        elif c == "\n":
+            raise Bad("unterminated string")
+        elif t.startswith("$${", j) or t.startswith("%%{", j):
+            buf.append(t[j + 1 : j + 3])
+            j += 3
+        elif t.startswith("${", j) or t.startswith("%{", j):
+            interp = True
+            k = skip_interp(t, j + 2)
+            buf.append(t[j:k])
+            j = k
+        else:
+            buf.append(c)
+            j += 1
+    raise Bad("unterminated string")
+
+
+def lex(t):
+    toks, i, n = [], 0, len(t)
+    while i < n:
+        c = t[i]
+        if c == "\n":
+            toks.append(("NL", "\n", False))
+            i += 1
+        elif c in " \t\r":
+            i += 1
+        elif c == "#" or t.startswith("//", i):
+            j = t.find("\n", i)
+            i = n if j < 0 else j
+        elif t.startswith("/*", i):
+            j = t.find("*/", i + 2)
+            if j < 0:
+                raise Bad("unterminated /* comment")
+            i = j + 2
+        elif c == '"':
+            val, interp, i = lex_string(t, i)
+            toks.append(("STR", val, interp))
+        elif t.startswith("<<", i) and HEREDOC.match(t, i):
+            m = HEREDOC.match(t, i)
+            end = re.compile(r"(?m)^[ \t]*" + re.escape(m.group(1)) + r"[ \t]*$").search(t, m.end())
+            if not end:
+                raise Bad("unterminated heredoc")
+            body = t[m.end() : end.start()]
+            toks.append(("STR", body, "${" in body or "%{" in body))
+            i = end.end()
+        elif IDENT.match(t, i):
+            m = IDENT.match(t, i)
+            toks.append(("IDENT", m.group(0), False))
+            i = m.end()
+        elif NUM.match(t, i):
+            m = NUM.match(t, i)
+            toks.append(("NUM", m.group(0), False))
+            i = m.end()
+        else:
+            toks.append(("P", c, False))
+            i += 1
+    return toks
+
+
+def parse_body(toks, pos, top):
+    items = []
+    while True:
+        while pos < len(toks) and toks[pos][0] == "NL":
+            pos += 1
+        if pos >= len(toks):
+            if top:
+                return items, pos
+            raise Bad("unexpected EOF inside block")
+        kind, val, _ = toks[pos]
+        if (kind, val) == ("P", "}"):
+            if top:
+                raise Bad("unbalanced }")
+            return items, pos + 1
+        if kind != "IDENT":
+            raise Bad(f"unexpected token {val!r}")
+        pos += 1
+        if pos < len(toks) and toks[pos][:2] == ("P", "="):
+            pos += 1
+            expr, depth = [], 0
+            while pos < len(toks):
+                k = toks[pos]
+                if depth == 0 and (k[0] == "NL" or k[:2] == ("P", "}")):
+                    break
+                if k[0] == "P" and k[1] in "([{":
+                    depth += 1
+                elif k[0] == "P" and k[1] in ")]}":
+                    depth -= 1
+                expr.append(k)
+                pos += 1
+            items.append({"attr": val, "expr": expr})
+            continue
+        labels = []
+        while pos < len(toks) and toks[pos][0] in ("STR", "IDENT"):
+            if toks[pos][2]:
+                raise Bad(f"interpolated label on {val}")
+            labels.append(toks[pos][1])
+            pos += 1
+        if pos >= len(toks) or toks[pos][:2] != ("P", "{"):
+            raise Bad(f"block {val} {labels}: expected {{")
+        body, pos = parse_body(toks, pos + 1, False)
+        items.append({"block": val, "labels": labels, "body": body})
+
+
+def lit_value(toks, pos):
+    if pos >= len(toks):
+        raise NonLiteral()
+    kind, val, interp = toks[pos]
+    if kind == "STR" and not interp:
+        return val, pos + 1
+    if kind == "NUM":
+        return int(val) if val.isdigit() else float(val), pos + 1
+    if kind == "IDENT" and val in ("true", "false", "null"):
+        return {"true": True, "false": False, "null": None}[val], pos + 1
+    if (kind, val) == ("P", "["):
+        items, pos = [], pos + 1
+        while pos < len(toks) and toks[pos][:2] != ("P", "]"):
+            v, pos = lit_value(toks, pos)
+            items.append(v)
+            if pos < len(toks) and toks[pos][:2] == ("P", ","):
+                pos += 1
+        if pos >= len(toks):
+            raise NonLiteral()
+        return items, pos + 1
+    if (kind, val) == ("P", "{"):
+        obj, pos = {}, pos + 1
+        while pos < len(toks) and toks[pos][:2] != ("P", "}"):
+            k = toks[pos]
+            if k[0] not in ("IDENT", "STR") or k[2] or k[1] in obj:
+                raise NonLiteral()
+            if pos + 1 >= len(toks) or toks[pos + 1][:2] not in (("P", "="), ("P", ":")):
+                raise NonLiteral()
+            v, pos = lit_value(toks, pos + 2)
+            obj[k[1]] = v
+            if pos < len(toks) and toks[pos][:2] == ("P", ","):
+                pos += 1
+        if pos >= len(toks):
+            raise NonLiteral()
+        return obj, pos + 1
+    raise NonLiteral()
+
+
+def literal(expr):
+    toks = [k for k in expr if k[0] != "NL"]
+    val, pos = lit_value(toks, 0)
+    if pos != len(toks):
+        raise NonLiteral()
+    return val
+
+
+def norm(expr):
+    return [k for k in expr if k[0] != "NL"]
+
+
+def pinned(expr, src_text):
+    return norm(expr) == norm(lex(src_text))
+
+
+def attrs(body):
+    return {i["attr"]: i["expr"] for i in body if "attr" in i}
+
+
+def blocks(body, name=None):
+    return [i for i in body if "block" in i and (name is None or i["block"] == name)]
+
+
+def has_prevent_destroy(body):
+    lcs = blocks(body, "lifecycle")
+    if len(lcs) != 1:
+        return False
+    la = attrs(lcs[0]["body"])
+    if set(la.keys()) != {"prevent_destroy"}:
+        return False
+    try:
+        return literal(la["prevent_destroy"]) is True
+    except NonLiteral:
+        return False
+
+
+def parse_object_list(expr):
+    """Parse HCL `[ { k = expr, ... }, ... ]` preserving NL boundaries."""
+    pos, n = 0, len(expr)
+    while pos < n and expr[pos][0] == "NL":
+        pos += 1
+    if pos >= n or expr[pos][:2] != ("P", "["):
+        raise Bad("expected '['")
+    pos += 1
+    items = []
+    expect_comma_or_end = False
+    while True:
+        while pos < n and expr[pos][0] == "NL":
+            pos += 1
+        if pos >= n:
+            raise Bad("unterminated '['")
+        if expr[pos][:2] == ("P", "]"):
+            pos += 1
+            while pos < n and expr[pos][0] == "NL":
+                pos += 1
+            if pos != n:
+                raise Bad("trailing tokens after ']'")
+            return items
+        if expect_comma_or_end:
+            if expr[pos][:2] != ("P", ","):
+                raise Bad("expected ',' between list objects")
+            pos += 1
+            expect_comma_or_end = False
+            continue
+        if expr[pos][:2] != ("P", "{"):
+            raise Bad("expected '{' inside object list")
+        pos += 1
+        obj = {}
+        while True:
+            while pos < n and (expr[pos][0] == "NL" or expr[pos][:2] == ("P", ",")):
+                pos += 1
+            if pos >= n:
+                raise Bad("unterminated '{'")
+            if expr[pos][:2] == ("P", "}"):
+                pos += 1
+                break
+            k = expr[pos]
+            if k[0] not in ("IDENT", "STR") or k[2]:
+                raise Bad("object key must be static identifier/string")
+            pos += 1
+            while pos < n and expr[pos][0] == "NL":
+                pos += 1
+            if pos >= n or expr[pos][:2] not in (("P", "="), ("P", ":")):
+                raise Bad("object attribute missing '=' or ':'")
+            pos += 1
+            val_toks = []
+            depth = 0
+            while pos < n:
+                cur = expr[pos]
+                if depth == 0 and (cur[0] == "NL" or cur[:2] in (("P", ","), ("P", "}"))):
+                    break
+                if cur[0] == "P" and cur[1] in "([{":
+                    depth += 1
+                elif cur[0] == "P" and cur[1] in ")]}":
+                    depth -= 1
+                    if depth < 0:
+                        raise Bad("unbalanced closing delimiter in object attribute")
+                val_toks.append(cur)
+                pos += 1
+            if not norm(val_toks):
+                raise Bad(f"empty value for key {k[1]}")
+            if k[1] in obj:
+                raise Bad(f"duplicate object key {k[1]}")
+            obj[k[1]] = val_toks
+        items.append(obj)
+        expect_comma_or_end = True
+
+
+def parse_depends_on_refs(expr):
+    """Parse HCL `depends_on = [ addr1, addr2 ]` with strict IDENT ('.' IDENT)+ alternation."""
+    pos, n = 0, len(expr)
+    while pos < n and expr[pos][0] == "NL":
+        pos += 1
+    if pos >= n or expr[pos][:2] != ("P", "["):
+        return None
+    pos += 1
+    refs = set()
+    cur = []
+    expect_item = True
+    while pos < n:
+        tok = expr[pos]
+        pos += 1
+        if tok[0] == "NL":
+            if cur:
+                # Line break inside a single dotted reference is disallowed
+                while pos < n and expr[pos][0] == "NL":
+                    pos += 1
+                if pos < n and expr[pos][:2] not in (("P", ","), ("P", "]")):
+                    return None
+            continue
+        if tok[:2] == ("P", "]"):
+            if cur:
+                if len(cur) < 3 or len(cur) % 2 == 0:
+                    return None
+                for idx, part in enumerate(cur):
+                    if idx % 2 == 0 and part[0] != "IDENT":
+                        return None
+                    if idx % 2 == 1 and part[:2] != ("P", "."):
+                        return None
+                refs.add("".join(p[1] for p in cur))
+            while pos < n and expr[pos][0] == "NL":
+                pos += 1
+            return refs if pos == n else None
+        if tok[:2] == ("P", ","):
+            if not cur:
+                return None
+            if len(cur) < 3 or len(cur) % 2 == 0:
+                return None
+            for idx, part in enumerate(cur):
+                if idx % 2 == 0 and part[0] != "IDENT":
+                    return None
+                if idx % 2 == 1 and part[:2] != ("P", "."):
+                    return None
+            refs.add("".join(p[1] for p in cur))
+            cur = []
+            expect_item = False
+            continue
+        if tok[0] == "IDENT" or tok[:2] == ("P", "."):
+            cur.append(tok)
+            expect_item = True
+        else:
+            return None
+    return None
+
+
+def scan_files(tf_map, extra_filenames=()):
+    out = []
+    for fname in extra_filenames:
+        if fname.endswith((".tf.json", ".tofu", ".tofu.json")):
+            out.append(f"{fname}: JSON/OpenTofu config is disallowed in this root")
+    if not tf_map:
+        out.append("floor: scanned 0 .tf files")
+        return out
+
+    local_defs = {}
+    backends = []
+    resources = []
+    outputs_seen = {}
+
+    for rel in sorted(tf_map.keys()):
+        text = tf_map[rel]
+        try:
+            toks = lex(text)
+            body, _ = parse_body(toks, 0, True)
+        except Bad as e:
+            out.append(f"{rel}: parse error ({e}); failing closed")
+            continue
+        for kind, val, _ in toks:
+            if kind == "STR":
+                low = val.lower()
+                for bad_s in FORBIDDEN_PROD_STRINGS:
+                    if bad_s.lower() in low:
+                        out.append(f'{rel}: forbidden production/isolated identifier "{bad_s}" in string literal')
+        for b in body:
+            if "attr" in b:
+                out.append(f"{rel}: top-level attribute {b['attr']} disallowed")
+                continue
+            kind, labels = b["block"], b["labels"]
+            name = labels[-1] if labels else ""
+            if kind not in BLOCK_KINDS:
+                out.append(f"{rel}: block kind {kind} disallowed")
+            elif kind == "variable" and name not in VARIABLES:
+                out.append(f'{rel}: variable "{name}" not in allowlist')
+            elif kind == "output":
+                if name not in OUTPUTS_PINNED:
+                    out.append(f'{rel}: output "{name}" not in closed allowlist')
+                if SECRET_OUTPUT_RE.search(name):
+                    out.append(f'{rel}: output "{name}" looks secret-bearing')
+                oat = attrs(b["body"])
+                if name in OUTPUTS_PINNED and not pinned(oat.get("value", []), OUTPUTS_PINNED[name]):
+                    out.append(f'{rel}: output "{name}" value must be pinned to {OUTPUTS_PINNED[name]}')
+                outputs_seen[name] = rel
+                for i in b["body"]:
+                    for k in i.get("expr", []):
+                        if k[0] == "IDENT" and k[1] in ("random_password", "client_secret", "api_token", "var"):
+                            out.append(f'{rel}: output "{name}" references secret/var resource/attr {k[1]}')
+            elif kind == "locals":
+                for i in b["body"]:
+                    if "block" in i:
+                        out.append(f"{rel}: locals nested block {i['block']} disallowed")
+                        continue
+                    local_defs.setdefault(i["attr"], []).append((rel, i["expr"]))
+            elif kind == "provider":
+                if name not in PROVIDERS:
+                    out.append(f'{rel}: provider "{name}" disallowed')
+                for i in b["body"]:
+                    a = i.get("attr") or i.get("block")
+                    if "block" in i or a not in PROVIDER_ATTRS.get(name, set()):
+                        out.append(f'{rel}: provider "{name}": {a} disallowed (allowlist: {sorted(PROVIDER_ATTRS.get(name, set()))})')
+            elif kind == "terraform":
+                for i in b["body"]:
+                    a = i.get("attr") or i.get("block")
+                    if a not in TERRAFORM_ITEMS or ("attr" in i) != (a == "required_version"):
+                        out.append(f"{rel}: terraform item {a} disallowed")
+                for bk in blocks(b["body"], "backend"):
+                    backends.append((rel, bk))
+                for rp in blocks(b["body"], "required_providers"):
+                    for a in attrs(rp["body"]):
+                        if a not in PROVIDERS:
+                            out.append(f"{rel}: required_provider {a} disallowed")
+            elif kind == "data":
+                rtype = labels[0] if len(labels) == 2 else "?"
+                if rtype not in DATA_TYPES:
+                    out.append(f"{rel}: data type {rtype} disallowed")
+            elif kind == "resource":
+                rtype = labels[0] if len(labels) == 2 else "?"
+                if len(labels) != 2 or rtype not in RESOURCE_TYPES:
+                    out.append(f"{rel}: resource type {rtype} disallowed")
+                else:
+                    for nb in blocks(b["body"]):
+                        if nb["block"] != "lifecycle":
+                            out.append(f"{rel}: resource {rtype}.{name}: nested block {nb['block']} disallowed")
+                    resources.append((rel, rtype, name, b["body"]))
+
+    # 1. Pinned locals (closed set)
+    for ln in sorted(set(local_defs) - set(LOCALS_PINNED)):
+        out.append(f"local.{ln} is not in closed allowlist")
+    for ln, want in LOCALS_PINNED.items():
+        defs = local_defs.get(ln, [])
+        if len(defs) != 1 or not pinned(defs[0][1], want):
+            out.append(f"local.{ln} must be pinned to {want}")
+
+    # 2. Pinned s3 backend
+    if len(backends) != 1:
+        out.append(f"expected exactly 1 s3 backend, found {len(backends)}")
+    else:
+        rel, bk = backends[0]
+        if bk["labels"] != ["s3"]:
+            out.append(f"{rel}: backend must be s3")
+        bat = attrs(bk["body"])
+        if set(bat.keys()) != set(BACKEND_PINNED.keys()):
+            out.append(f"{rel}: backend attributes mismatch (got {sorted(bat.keys())})")
+        for k, want in BACKEND_PINNED.items():
+            if k in bat and not pinned(bat[k], want):
+                out.append(f"{rel}: backend {k} must be exactly {want}")
+
+    # 3. Resource-level invariants
+    seen_scripts = set()
+    seen_subdomains = set()
+    seen_custom_domains = 0
+    seen_buckets = 0
+    seen_lifecycles = 0
+    seen_queues = 0
+    seen_workflows = 0
+    seen_access_apps = 0
+    seen_access_policies = 0
+
+    for rel, rtype, name, body in resources:
+        at = attrs(body)
+        where = f"{rel}: {rtype}.{name}"
+        if "count" in at or "for_each" in at:
+            out.append(f"{where}: count/for_each disallowed on security-pinned staging resources")
+        if rtype.startswith("cloudflare_"):
+            if "account_id" not in at or not pinned(at["account_id"], "local.cf_account_id"):
+                out.append(f"{where}: account_id must be pinned to local.cf_account_id")
+        if rtype == "cloudflare_r2_bucket":
+            seen_buckets += 1
+            if not pinned(at.get("jurisdiction", []), '"eu"'):
+                out.append(f'{where}: jurisdiction must be "eu"')
+            if not has_prevent_destroy(body):
+                out.append(f"{where}: lifecycle {{ prevent_destroy = true }} is required")
+        elif rtype == "cloudflare_r2_bucket_lifecycle":
+            seen_lifecycles += 1
+            if not pinned(at.get("jurisdiction", []), '"eu"'):
+                out.append(f'{where}: jurisdiction must be "eu"')
+            try:
+                rules = literal(at.get("rules", []))
+            except NonLiteral:
+                rules = None
+                out.append(f"{where}: rules must be literal")
+            if isinstance(rules, list):
+                found = {}
+                rule_ids = []
+                for r in rules:
+                    if not isinstance(r, dict) or r.get("enabled") is not True:
+                        out.append(f"{where}: every lifecycle rule must be enabled = true")
+                        continue
+                    rid = r.get("id")
+                    if not isinstance(rid, str) or not rid:
+                        out.append(f"{where}: every lifecycle rule must have a non-empty string id")
+                        continue
+                    rule_ids.append(rid)
+                    prefix = (r.get("conditions") or {}).get("prefix")
+                    cond = (r.get("delete_objects_transition") or {}).get("condition") or {}
+                    if cond.get("type") != "Age":
+                        out.append(f"{where}: lifecycle rule for {prefix!r} must have condition.type == 'Age'")
+                    age = cond.get("max_age")
+                    if rid in found:
+                        out.append(f"{where}: duplicate lifecycle rule id {rid!r}")
+                    found[rid] = (prefix, age)
+                if found != EXPECTED_LIFECYCLE_RULES:
+                    out.append(f"{where}: lifecycle rule mismatch: expected {EXPECTED_LIFECYCLE_RULES}, got {found}")
+                if len(set(rule_ids)) != len(rule_ids):
+                    out.append(f"{where}: duplicate lifecycle rule ids: {rule_ids}")
+                if rule_ids != sorted(rule_ids):
+                    out.append(f"{where}: lifecycle rules must be sorted alphabetically by id (got {rule_ids}, expected {sorted(rule_ids)})")
+        elif rtype == "cloudflare_queue":
+            seen_queues += 1
+            if not pinned(at.get("jurisdiction", []), '"eu"'):
+                out.append(f'{where}: jurisdiction must be "eu"')
+        elif rtype == "cloudflare_workflow":
+            seen_workflows += 1
+            if not pinned(at.get("jurisdiction", []), '"eu"'):
+                out.append(f'{where}: jurisdiction must be "eu"')
+        elif rtype == "cloudflare_workers_script":
+            if name in seen_scripts:
+                out.append(f"{where}: duplicate cloudflare_workers_script name {name}")
+            seen_scripts.add(name)
+            for forbidden_attr in ("logpush", "tail_consumers", "keep_bindings"):
+                if forbidden_attr in at:
+                    out.append(f"{where}: disallowed attribute {forbidden_attr}")
+            try:
+                obs = literal(at.get("observability", []))
+            except NonLiteral:
+                obs = None
+                out.append(f"{where}: observability must be literal")
+            if not isinstance(obs, dict) or (obs.get("logs") or {}).get("invocation_logs") is not False:
+                out.append(f"{where}: observability.logs.invocation_logs must be false")
+
+            if name == "factory_orchestrator":
+                if not pinned(at.get("main_module", []), '"index.js"'):
+                    out.append(f'{where}: main_module must be "index.js"')
+                if not pinned(at.get("content_file", []), "local.worker_dist_file"):
+                    out.append(f"{where}: content_file must be local.worker_dist_file")
+                if not pinned(at.get("content_sha256", []), "filesha256(local.worker_dist_file)"):
+                    out.append(f"{where}: content_sha256 must be filesha256(local.worker_dist_file)")
+                try:
+                    orch_bindings = parse_object_list(at.get("bindings", []))
+                except Bad as e:
+                    orch_bindings = None
+                    out.append(f"{where}: bindings parse error ({e})")
+                if orch_bindings is not None:
+                    r2_eu_ok = False
+                    for obj in orch_bindings:
+                        try:
+                            btype = literal(obj.get("type", []))
+                            bname = literal(obj.get("name", []))
+                            bjur = literal(obj.get("jurisdiction", [])) if "jurisdiction" in obj else None
+                        except NonLiteral:
+                            continue
+                        if btype == "r2_bucket" and bname == "ARTIFACT_BUCKET" and bjur == "eu":
+                            r2_eu_ok = True
+                    if not r2_eu_ok:
+                        out.append(f'{where}: ARTIFACT_BUCKET r2_bucket binding must pin jurisdiction = "eu"')
+                if not has_prevent_destroy(body):
+                    out.append(f"{where}: lifecycle {{ prevent_destroy = true }} is required")
+                try:
+                    mig = literal(at.get("migrations", []))
+                except NonLiteral:
+                    mig = None
+                    out.append(f"{where}: migrations must be literal")
+                if not isinstance(mig, dict) or set(mig.get("new_sqlite_classes") or []) != {
+                    "MainGuardDOEntrypoint",
+                    "CallbackInboxDOEntrypoint",
+                }:
+                    out.append(f"{where}: migrations.new_sqlite_classes must contain MainGuardDOEntrypoint and CallbackInboxDOEntrypoint")
+            elif name == "factory_dispatch_sink":
+                extra_attrs = sorted(set(at.keys()) - SINK_SCRIPT_ATTRS)
+                if extra_attrs:
+                    out.append(f"{where}: disallowed attribute(s) {extra_attrs}")
+                if blocks(body, "lifecycle"):
+                    out.append(f"{where}: lifecycle block disallowed on disposable stateless dispatch sink")
+                if not pinned(at.get("script_name", []), "local.dispatch_sink_script_name"):
+                    out.append(f"{where}: script_name must be local.dispatch_sink_script_name")
+                if not pinned(at.get("main_module", []), '"dispatch-sink.js"'):
+                    out.append(f'{where}: main_module must be "dispatch-sink.js"')
+                if not pinned(at.get("content_type", []), '"application/javascript+module"'):
+                    out.append(f'{where}: content_type must be "application/javascript+module"')
+                if not pinned(at.get("content_file", []), "local.dispatch_sink_dist_file"):
+                    out.append(f"{where}: content_file must be local.dispatch_sink_dist_file")
+                if not pinned(at.get("content_sha256", []), "filesha256(local.dispatch_sink_dist_file)"):
+                    out.append(f"{where}: content_sha256 must be filesha256(local.dispatch_sink_dist_file)")
+                if "migrations" in at:
+                    out.append(f"{where}: stateless dispatch sink must not declare Durable Object migrations")
+                try:
+                    sink_bindings = parse_object_list(at.get("bindings", []))
+                except Bad as e:
+                    sink_bindings = None
+                    out.append(f"{where}: bindings parse error ({e})")
+                if sink_bindings is not None:
+                    seen_pairs = []
+                    for obj in sink_bindings:
+                        if set(obj.keys()) != {"type", "name", "text"}:
+                            out.append(f"{where}: sink binding keys must be exactly type/name/text (got {sorted(obj.keys())})")
+                            continue
+                        try:
+                            btype = literal(obj["type"])
+                            bname = literal(obj["name"])
+                        except NonLiteral:
+                            out.append(f"{where}: sink binding type/name must be literal strings")
+                            continue
+                        if not isinstance(btype, str) or not isinstance(bname, str):
+                            out.append(f"{where}: sink binding type/name must be literal strings")
+                            continue
+                        pair = (btype, bname)
+                        seen_pairs.append(pair)
+                        want_text = SINK_BINDINGS_PINNED.get(pair)
+                        if want_text is None:
+                            out.append(f"{where}: unauthorized sink binding {pair!r}")
+                        elif not pinned(obj["text"], want_text):
+                            out.append(f"{where}: sink binding {bname} text must be pinned to {want_text}")
+                    if len(seen_pairs) != len(SINK_BINDINGS_PINNED) or set(seen_pairs) != set(SINK_BINDINGS_PINNED.keys()):
+                        out.append(f"{where}: sink bindings mismatch (got {seen_pairs}, expected {sorted(SINK_BINDINGS_PINNED.keys())})")
+            else:
+                out.append(f"{where}: cloudflare_workers_script name {name!r} not in closed set")
+        elif rtype == "cloudflare_workers_script_subdomain":
+            if name in seen_subdomains:
+                out.append(f"{where}: duplicate cloudflare_workers_script_subdomain name {name}")
+            seen_subdomains.add(name)
+            if not pinned(at.get("previews_enabled", []), "false"):
+                out.append(f"{where}: previews_enabled must be false")
+            if name == "factory_orchestrator":
+                if not pinned(at.get("script_name", []), "cloudflare_workers_script.factory_orchestrator.script_name"):
+                    out.append(f"{where}: script_name must reference factory_orchestrator")
+            elif name == "factory_dispatch_sink":
+                extra_attrs = sorted(set(at.keys()) - SINK_SUBDOMAIN_ATTRS)
+                if extra_attrs:
+                    out.append(f"{where}: disallowed attribute(s) {extra_attrs}")
+                if blocks(body, "lifecycle"):
+                    out.append(f"{where}: lifecycle block disallowed on sink subdomain")
+                if not pinned(at.get("script_name", []), "cloudflare_workers_script.factory_dispatch_sink.script_name"):
+                    out.append(f"{where}: script_name must reference factory_dispatch_sink")
+                if not pinned(at.get("enabled", []), "false"):
+                    out.append(f"{where}: dispatch sink workers.dev subdomain must be enabled = false")
+            else:
+                out.append(f"{where}: cloudflare_workers_script_subdomain name {name!r} not in closed set")
+        elif rtype == "cloudflare_workers_custom_domain":
+            seen_custom_domains += 1
+            if name != "factory_dispatch_sink":
+                out.append(f"{where}: cloudflare_workers_custom_domain name {name!r} not in closed set")
+            extra_attrs = sorted(set(at.keys()) - CUSTOM_DOMAIN_ATTRS)
+            if extra_attrs:
+                out.append(f"{where}: disallowed attribute(s) {extra_attrs}")
+            if blocks(body, "lifecycle"):
+                out.append(f"{where}: lifecycle block disallowed on sink custom domain")
+            if not pinned(at.get("zone_id", []), "local.soleur_zone_id"):
+                out.append(f"{where}: zone_id must be local.soleur_zone_id")
+            if not pinned(at.get("hostname", []), "local.dispatch_hostname"):
+                out.append(f"{where}: hostname must be local.dispatch_hostname")
+            if not pinned(at.get("service", []), "cloudflare_workers_script.factory_dispatch_sink.script_name"):
+                out.append(f"{where}: service must reference cloudflare_workers_script.factory_dispatch_sink.script_name")
+            if not pinned(at.get("enabled", []), "true"):
+                out.append(f"{where}: enabled must be true")
+            if not pinned(at.get("previews_enabled", []), "false"):
+                out.append(f"{where}: previews_enabled must be false")
+            deps = parse_depends_on_refs(at.get("depends_on", []))
+            required_deps = {
+                "cloudflare_zero_trust_access_application.factory_staging_dispatch",
+                "cloudflare_zero_trust_access_policy.factory_staging_dispatch",
+            }
+            if deps is None or not required_deps.issubset(deps):
+                out.append(f"{where}: depends_on must include Access application and policy ({sorted(required_deps)})")
+        elif rtype == "cloudflare_zero_trust_access_policy":
+            seen_access_policies += 1
+            if not pinned(at.get("decision", []), '"non_identity"'):
+                out.append(f'{where}: decision must be "non_identity"')
+            try:
+                inc = parse_object_list(at.get("include", []))
+            except Bad as e:
+                inc = None
+                out.append(f"{where}: include parse error ({e})")
+            if inc is not None:
+                if len(inc) != 1 or set(inc[0].keys()) != {"service_token"} or not pinned(
+                    inc[0]["service_token"],
+                    "{ token_id = cloudflare_zero_trust_access_service_token.factory_staging_dispatch.id }",
+                ):
+                    out.append(f"{where}: include must pin only factory_staging_dispatch service_token")
+        elif rtype == "cloudflare_zero_trust_access_application":
+            seen_access_apps += 1
+            if not pinned(at.get("domain", []), "local.dispatch_hostname"):
+                out.append(f"{where}: domain must be local.dispatch_hostname")
+            if not pinned(at.get("type", []), '"self_hosted"'):
+                out.append(f'{where}: type must be "self_hosted"')
+            if not pinned(at.get("service_auth_401_redirect", []), "true"):
+                out.append(f"{where}: service_auth_401_redirect must be true")
+            try:
+                pols = parse_object_list(at.get("policies", []))
+            except Bad as e:
+                pols = None
+                out.append(f"{where}: policies parse error ({e})")
+            if pols is not None:
+                if len(pols) != 1 or not pinned(
+                    pols[0].get("id", []),
+                    "cloudflare_zero_trust_access_policy.factory_staging_dispatch.id",
+                ):
+                    out.append(f"{where}: policies must bind cloudflare_zero_trust_access_policy.factory_staging_dispatch.id")
+        elif rtype == "doppler_config":
+            if not pinned(at.get("project", []), '"soleur"'):
+                out.append(f'{where}: project must be literal "soleur"')
+            try:
+                env_val = literal(at.get("environment", []))
+                cfg_name = literal(at.get("name", []))
+            except NonLiteral:
+                env_val, cfg_name = None, None
+            if env_val != "dev" or cfg_name != "dev_factory_staging":
+                out.append(f"{where}: staging Doppler config must be environment='dev', name='dev_factory_staging'")
+        elif rtype == "doppler_secret":
+            if not pinned(at.get("project", []), '"soleur"'):
+                out.append(f'{where}: doppler_secret project must be literal "soleur"')
+            if not pinned(at.get("config", []), "doppler_config.factory_staging.name"):
+                out.append(f"{where}: doppler_secret config must reference doppler_config.factory_staging.name")
+
+    if (
+        seen_scripts != {"factory_orchestrator", "factory_dispatch_sink"}
+        or seen_subdomains != {"factory_orchestrator", "factory_dispatch_sink"}
+        or seen_custom_domains != 1
+        or seen_buckets != 1
+        or seen_lifecycles != 1
+        or seen_queues != 2
+        or seen_workflows != 1
+        or seen_access_apps != 1
+        or seen_access_policies != 1
+    ):
+        out.append(
+            f"floor mismatch: scripts={sorted(seen_scripts)} subdomains={sorted(seen_subdomains)} "
+            f"custom_domains={seen_custom_domains} buckets={seen_buckets} lifecycles={seen_lifecycles} "
+            f"queues={seen_queues} workflows={seen_workflows} access_apps={seen_access_apps} "
+            f"access_policies={seen_access_policies}"
+        )
+    return out
+
+
+# Read real files once from disk
+all_files = sorted(
+    p for p in infra_root.rglob("*") if p.is_file() and ".terraform" not in p.relative_to(infra_root).parts
+)
+base_tf = {str(p.relative_to(infra_root)): p.read_text() for p in all_files if p.name.endswith(".tf")}
+extra_names = [p.name for p in all_files if not p.name.endswith(".tf")]
+
+results = []
+
+# Baseline check
+base_violations = scan_files(base_tf, extra_names)
+if not base_violations:
+    results.append(("OK", "closed-set HCL guard clean"))
+else:
+    results.append(("FAIL", "closed-set HCL guard reported violations: " + "; ".join(base_violations)))
+
+# Negative mutation self-tests: (label, file, old, new, expected_substring)
+STAGE_RULE_BLOCK = """    {
+      id      = "stage-manifests-90d"
+      enabled = true
+      conditions = {
+        prefix = "v1/stage-manifests/"
+      }
+      delete_objects_transition = {
+        condition = {
+          max_age = 7776000
+          type    = "Age"
+        }
+      }
+    },
+    {
+      id      = "structured-evidence-90d"
+      enabled = true
+      conditions = {
+        prefix = "v1/structured-evidence/"
+      }
+      delete_objects_transition = {
+        condition = {
+          max_age = 7776000
+          type    = "Age"
+        }
+      }
+    },"""
+
+SWAPPED_RULE_BLOCK = """    {
+      id      = "structured-evidence-90d"
+      enabled = true
+      conditions = {
+        prefix = "v1/structured-evidence/"
+      }
+      delete_objects_transition = {
+        condition = {
+          max_age = 7776000
+          type    = "Age"
+        }
+      }
+    },
+    {
+      id      = "stage-manifests-90d"
+      enabled = true
+      conditions = {
+        prefix = "v1/stage-manifests/"
+      }
+      delete_objects_transition = {
+        condition = {
+          max_age = 7776000
+          type    = "Age"
+        }
+      }
+    },"""
+
+MUTATIONS = [
+    ("M1_keyward_account", "variables.tf",
+     'cf_account_id             = "66d4f93f7397f196544e9fe84c3557c2"',
+     'cf_account_id             = "' + KEYWARD_ACCOUNT_ID + '"',
+     "forbidden production/isolated identifier"),
+    ("M2_legacy_backend", "main.tf",
+     "https://66d4f93f7397f196544e9fe84c3557c2",
+     "https://" + LEGACY_ACCOUNT_ID,
+     "forbidden production/isolated identifier"),
+    ("M3_r2_non_eu", "storage.tf",
+     '  name         = "soleur-factory-artifacts-staging-eu"\n  jurisdiction = "eu"',
+     '  name         = "soleur-factory-artifacts-staging-eu"\n  jurisdiction = "default"',
+     'jurisdiction must be "eu"'),
+    ("M4_invocation_logs_on", "worker.tf",
+     "      invocation_logs = false",
+     "      invocation_logs = true",
+     "observability.logs.invocation_logs must be false"),
+    ("M5_previews_enabled", "worker.tf",
+     "  previews_enabled = false",
+     "  previews_enabled = true",
+     "previews_enabled must be false"),
+    ("M6_prod_deploy_host", "variables.tf",
+     'dispatch_hostname         = "dispatch-staging.soleur.ai"',
+     'dispatch_hostname         = "deploy.soleur.ai"',
+     "forbidden production/isolated identifier"),
+    ("M7_unauthorized_resource", "outputs.tf",
+     'output "account_id" {',
+     'resource "cloudflare_zone" "rogue" { account_id = local.cf_account_id }\noutput "account_id" {',
+     "resource type cloudflare_zone disallowed"),
+    ("M8_drop_prevent_destroy", "worker.tf",
+     "    prevent_destroy = true",
+     "    prevent_destroy = false",
+     "lifecycle { prevent_destroy = true } is required"),
+    ("M9_drop_lifecycle_prefix", "storage.tf",
+     'prefix = "v1/forensic-transcripts/"',
+     'prefix = "v1/other/"',
+     "lifecycle rule mismatch"),
+    ("M10_secret_output", "outputs.tf",
+     'output "account_id" {',
+     'output "callback_secret" { value = "redacted" }\noutput "account_id" {',
+     "looks secret-bearing"),
+    ("M11_provider_base_url", "main.tf",
+     "  api_token = var.cf_factory_api_token",
+     '  api_token = var.cf_factory_api_token\n  base_url  = "https://evil.invalid"',
+     'provider "cloudflare": base_url disallowed'),
+    ("M12_doppler_secret_prd", "access.tf",
+     '  config  = doppler_config.factory_staging.name\n  name    = "CF_ACCOUNT_ID"',
+     '  config  = "prd"\n  name    = "CF_ACCOUNT_ID"',
+     "doppler_secret config must reference doppler_config.factory_staging.name"),
+    ("M13_r2_binding_drop_eu", "worker.tf",
+     '      bucket_name  = cloudflare_r2_bucket.factory_artifact_store_eu.name\n      jurisdiction = "eu"',
+     '      bucket_name  = cloudflare_r2_bucket.factory_artifact_store_eu.name\n      jurisdiction = "default"',
+     'ARTIFACT_BUCKET r2_bucket binding must pin jurisdiction = "eu"'),
+    ("M14_provisioner_escape", "worker.tf",
+     "  lifecycle {",
+     '  provisioner "local-exec" { command = "id" }\n  lifecycle {',
+     "nested block provisioner disallowed"),
+    ("M15_unpinned_output_secret_ref", "outputs.tf",
+     "  value       = local.cf_account_id",
+     "  value       = random_password.callback_hmac_secret.result",
+     "references secret/var resource/attr random_password"),
+    ("M16_r2_lifecycle_order_drift", "storage.tf",
+     STAGE_RULE_BLOCK,
+     SWAPPED_RULE_BLOCK,
+     "must be sorted alphabetically by id"),
+    ("M17_sink_workers_dev_enabled", "dispatch-sink.tf",
+     "  enabled          = false",
+     "  enabled          = true",
+     "workers.dev subdomain must be enabled = false"),
+    ("M18_sink_custom_domain_previews_enabled", "dispatch-sink.tf",
+     "  enabled          = true\n  previews_enabled = false",
+     "  enabled          = true\n  previews_enabled = true",
+     "previews_enabled must be false"),
+    ("M19_sink_invocation_logs_on", "dispatch-sink.tf",
+     "      invocation_logs = false",
+     "      invocation_logs = true",
+     "observability.logs.invocation_logs must be false"),
+    ("M20_sink_wrong_zone_id", "variables.tf",
+     'soleur_zone_id            = "951ce525552201ec6c696b24251abed7"',
+     'soleur_zone_id            = "00000000000000000000000000000000"',
+     "local.soleur_zone_id must be pinned"),
+    ("M21_sink_unauthorized_binding", "dispatch-sink.tf",
+     "      text = random_password.dispatch_hmac_secret.result\n    },\n  ]",
+     '      text = random_password.dispatch_hmac_secret.result\n    },\n    {\n      type = "secret_text"\n      name = "CALLBACK_HMAC_SECRET"\n      text = random_password.callback_hmac_secret.result\n    },\n  ]',
+     "unauthorized sink binding"),
+    ("M22_sink_custom_domain_missing_access_depends_on", "dispatch-sink.tf",
+     "    cloudflare_zero_trust_access_policy.factory_staging_dispatch,\n  ]",
+     "  ]",
+     "depends_on must include Access application and policy"),
+    ("M24_sink_keep_bindings", "dispatch-sink.tf",
+     '  compatibility_date = "2026-11-01"',
+     '  compatibility_date = "2026-11-01"\n  keep_bindings      = ["secret_text"]',
+     "disallowed attribute keep_bindings"),
+    ("M25_sink_count_zero", "dispatch-sink.tf",
+     'resource "cloudflare_workers_script_subdomain" "factory_dispatch_sink" {\n  account_id',
+     'resource "cloudflare_workers_script_subdomain" "factory_dispatch_sink" {\n  count      = 0\n  account_id',
+     "count/for_each disallowed"),
+    ("M26_access_policy_bypass", "access.tf",
+     '  decision   = "non_identity"',
+     '  decision   = "bypass"',
+     'decision must be "non_identity"'),
+    ("M27_duplicate_custom_domain", "dispatch-sink.tf",
+     'resource "cloudflare_workers_custom_domain" "factory_dispatch_sink" {',
+     'resource "cloudflare_workers_custom_domain" "extra" {\n  account_id       = local.cf_account_id\n  zone_id          = local.soleur_zone_id\n  hostname         = local.dispatch_hostname\n  service          = cloudflare_workers_script.factory_dispatch_sink.script_name\n  enabled          = true\n  previews_enabled = false\n  depends_on = [\n    cloudflare_zero_trust_access_application.factory_staging_dispatch,\n    cloudflare_zero_trust_access_policy.factory_staging_dispatch,\n  ]\n}\n\nresource "cloudflare_workers_custom_domain" "factory_dispatch_sink" {',
+     "not in closed set"),
+]
+
+for label, fname, old, new, expect in MUTATIONS:
+    mut_tf = dict(base_tf)
+    txt = mut_tf[fname]
+    cnt = txt.count(old)
+    if cnt != 1:
+        results.append(("FAIL", f"mutation {label}: anchor count={cnt} in {fname} (must be 1)"))
+        continue
+    mut_tf[fname] = txt.replace(old, new, 1)
+    viols = scan_files(mut_tf)
+    joined = "\n".join(viols)
+    if viols and expect in joined:
+        results.append(("OK", f"mutation {label} caught"))
+    else:
+        results.append(("FAIL", f"mutation {label}: expected {expect!r}, got {viols!r}"))
+
+# M23: Anti-vacuity empty-dir floor check
+empty_viols = scan_files({})
+if empty_viols and "floor: scanned 0 .tf files" in "\n".join(empty_viols):
+    results.append(("OK", "mutation M23_empty_dir_floor caught"))
+else:
+    results.append(("FAIL", f"mutation M23_empty_dir_floor: got {empty_viols!r}"))
+
+for status, msg in results:
+    print(f"{status}\t{msg}")
+PY
+)"
+
+while IFS=$'\t' read -r status msg; do
+  if [[ "$status" == "OK" ]]; then
+    ok "$msg"
+  else
+    bad "$msg"
+  fi
+done <<< "$PY_OUT"
+
+printf '\nSummary: %d passed, %d failed\n' "$pass" "$fail"
+if [[ "$fail" -ne 0 ]]; then
+  exit 1
+fi

@@ -185,16 +185,22 @@
 # after adding assert_fixture_dir "$OUTPUT_DIR" immediately before Phase 5 mkdir -p / mv "$JSON_TMP" "$JSON_OUT_FILE"
 # (and guarding all new helper output paths with assert_fixture_dir).
 #
+# 2026-12-11 (#13942 T1/T2): apps/keyward/host/build.test.sh 17->16 (assert_fixture_dir on $tmp and $outbase after their bindings).
+# The scanner credits a guard per function-head window and cannot resolve realpath, so the other rows stay as
+# other-cmdsubst until the scanner change (#13985).
+#
 # Format: <count>\t<path>
 1	apps/cla-evidence/scripts/ccla-add.sh
 1	apps/cla-evidence/scripts/sentinel-pr.sh
+3	apps/keyward/host/build.sh
+16	apps/keyward/host/build.test.sh
 4	apps/web-platform/infra/arm-heartbeats.sh
 1	apps/web-platform/infra/arm-heartbeats.test.sh
 3	apps/web-platform/infra/bastion-jump-log.sh
 1	apps/web-platform/infra/bastion-kernel-marker.test.sh
 1	apps/web-platform/infra/bastion.test.sh
 4	apps/web-platform/infra/canary-bundle-claim-check.test.sh
-21	apps/web-platform/infra/ci-deploy.sh
+22	apps/web-platform/infra/ci-deploy.sh
 5	apps/web-platform/infra/ci-deploy-test-01-bootstrap-and-mocks.sh
 6	apps/web-platform/infra/ci-deploy-test-02-core-deploy-canary.sh
 1	apps/web-platform/infra/ci-deploy-test-03-sdk-bash-smoke-state.sh
@@ -258,6 +264,7 @@
 1	apps/web-platform/infra/inngest-wiped-volume-verify.sh
 1	apps/web-platform/infra/inngest-wiped-volume-verify.test.sh
 119	apps/web-platform/infra/key-rotate-workflow.test.sh
+2	apps/web-platform/infra/keyward-enroll.sh
 3	apps/web-platform/infra/lb-weight-gate.test.sh
 26	apps/web-platform/infra/lb-weight-gate-with-marker.test.sh
 5	apps/web-platform/infra/luks-monitor.test.sh
@@ -273,7 +280,8 @@
 5	apps/web-platform/infra/run-registered-suites.sh
 1	apps/web-platform/infra/run-registered-suites.test.sh
 2	apps/web-platform/infra/scripts/gen-github-egress-cidr.sh
-1	apps/web-platform/infra/scripts/jump-dial-probe.sh
+2	apps/web-platform/infra/scripts/jump-dial-probe.sh
+1	apps/web-platform/infra/scripts/jump-dial-probe.test.sh
 1	apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh
 1	apps/web-platform/infra/ssl-full-mitigation-mutation.test.sh
 1	apps/web-platform/infra/test-fixtures/curl-w-profiles.sh
@@ -295,6 +303,7 @@
 3	apps/web-platform/infra/workspaces-luks.test.sh
 1	apps/web-platform/infra/workspaces-luks-verify-root-mtime.test.sh
 9	apps/web-platform/infra/workspaces-luks-verify-workflow.test.sh
+3	apps/web-platform/infra/worktrees-luks-deploy.test.sh
 1	apps/web-platform/infra/www-apex-canonicalizer-mutation.test.sh
 1	apps/web-platform/infra/zot-disk-heartbeat-redaction.test.sh
 3	apps/web-platform/infra/zot-log-shipper.test.sh
@@ -489,7 +498,7 @@
 15	plugins/soleur/test/scripts-shard-totality-mutations.sh
 1	plugins/soleur/test/scripts-shard-totality.test.sh
 1	plugins/soleur/test/session-state.test.sh
-11	plugins/soleur/test/ship-battery-owed.test.sh
+13	plugins/soleur/test/ship-battery-owed.test.sh
 1	plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh
 1	plugins/soleur/test/ship-pir-action-items-gate.test.sh
 1	plugins/soleur/test/technical-ruling-gate.test.sh
@@ -510,7 +519,7 @@
 2	scripts/actions-queue-health.test.sh
 1	scripts/audit-bot-codeql-coverage.sh
 1	scripts/audit-dev-scheduled-shapes.sh
-2	scripts/battery-tag-authorship.test.sh
+3	scripts/battery-tag-authorship.test.sh
 1	scripts/capture-web-2-host-key.sh
 1	scripts/check-backstop-revision.sh
 6	scripts/check-backstop-revision.test.sh
@@ -555,6 +564,8 @@
 7	scripts/guard-vacuity-floor.test.sh
 2	scripts/infra-config-red-alert.test.sh
 8	scripts/inngest-key-rotate.sh
+8	scripts/jump-flip-preflight.sh
+29	scripts/jump-flip-preflight.test.sh
 1	scripts/kb-staleness-metric.sh
 4	scripts/key-rotate.sh
 8	scripts/learning-retrieval-bench.sh
@@ -628,10 +639,11 @@
 1	scripts/upstream-report-scrub.sh
 5	scripts/watch-shard-balance-11564.sh
 35	scripts/watch-shard-balance-11564.test.sh
-8	scripts/watch-wallclock-p90-11774.sh
-37	scripts/watch-wallclock-p90-11774.test.sh
+14	scripts/watch-wallclock-p90-11774.sh
+96	scripts/watch-wallclock-p90-11774.test.sh
 1	scripts/weakness-miner.sh
 3	scripts/weekly-analytics.sh
+2	scripts/workflow-consumer-suites.test.sh
 2	tests/commands/test-sync-producer-reachability.sh
 2	tests/commands/test-sync-rule-prune.sh
 3	tests/hooks/test_hook_emissions.sh

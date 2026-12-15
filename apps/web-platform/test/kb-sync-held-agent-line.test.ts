@@ -419,7 +419,7 @@ describe("grep row: the held line, ccPushPromptAddendum, the push tool descripti
   });
 
   it("no agent string says 'not on GitHub' (V6, D23) or 'Nothing is lost' (V7)", () => {
-    for (const t of [...variants, ...merges, addendum, ccGithubReadPromptAddendum(), toolDescription, GH_AUTH_STATUS_GUIDANCE_DIRECTIVE, src("server/kb-sync-held-agent-line.ts")]) {
+    for (const t of [...variants, ...merges, addendum, ccGithubReadPromptAddendum("off"), toolDescription, GH_AUTH_STATUS_GUIDANCE_DIRECTIVE, src("server/kb-sync-held-agent-line.ts")]) {
       expect(t).not.toMatch(/not on GitHub/i);
       expect(t).not.toMatch(/Nothing is lost/i);
     }

@@ -1111,9 +1111,61 @@ assert_eq "tally: seats=3 ci_cycles=2 fix_rounds=0 agent_rounds=1 ci_wall_s=60" 
   "post-write render carries the measured count"
 echo ""
 
+# --- Test 36: cap_escalations is a cap-only key (#13922, Guard 2) --------------
+echo "Test 36: cap:escalations is persisted, ratcheted and shown, never counted or gated"
+R36=$(new_repo r36); S36="$TMP/s36"; C36=$(cf_path "$S36")
+run_tally "$R36" "$S36" init --max-escalations 2
+assert_contains "$OUT" "armed: cap:escalations=2" "init --max-escalations 2 arms cap:escalations=2"
+assert_eq "1" "$(grep -c '^cap_escalations=2$' "$C36" 2>/dev/null)" "H1: the ledger carries exactly one cap_escalations=2 line"
+run_tally "$R36" "$S36" incr seats
+run_tally "$R36" "$S36" incr seats
+run_tally "$R36" "$S36" incr seats
+run_tally "$R36" "$S36" show
+assert_line "$OUT" "tally: seats=3 ci_cycles=0 fix_rounds=0 agent_rounds=0 ci_wall_s=unmeasured" \
+  "row 5: the tally: line never renders escalations"
+assert_contains "$OUT" "cap:escalations=2" "row 1: the cap survives later writes (incr seats then show)"
+assert_eq "" "$(grep '^warned_escalations' "$C36" 2>/dev/null)" "row 8: no warned_escalations key is ever written"
+LEDGER36=$(cat "$C36")
+run_tally "$R36" "$S36" gate escalations
+assert_eq "UNKNOWN" "$OUT" "row 2: gate escalations is refused"
+assert_contains "$ERR" "reason=bad-flag" "row 2: gate escalations -> reason=bad-flag"
+run_tally "$R36" "$S36" incr escalations
+assert_eq "UNKNOWN" "$OUT" "row 2: incr escalations is refused"
+assert_eq "$LEDGER36" "$(cat "$C36")" "row 2: a refused gate/incr leaves the ledger unchanged"
+run_tally "$R36" "$S36" init --max-escalations 1
+assert_contains "$OUT" "cap-kept: escalations=2" "row 4: a lower --max-escalations is refused (ratchet)"
+assert_eq "2" "$(cf_get "$C36" cap_escalations)" "row 4: the persisted escalation cap is kept"
+run_tally "$R36" "$S36" init --max-escalations 3
+run_tally "$R36" "$S36" show
+assert_contains "$OUT" "cap:escalations=3" "H2: a higher --max-escalations raises the cap"
+
+R36b=$(new_repo r36b); S36b="$TMP/s36b"
+run_tally "$R36b" "$S36b" init --max-seats 10 --max-escalations 2
+assert_line "$OUT" "armed: cap:seats=10 cap:escalations=2" "row 6: both cap tokens render on armed:"
+
+R36c=$(new_repo r36c); S36c="$TMP/s36c"; C36c=$(cf_path "$S36c")
+run_tally "$R36c" "$S36c" init --max-seats 2
+sed -i 's/^capped=$/capped=seats/' "$C36c"
+run_tally "$R36c" "$S36c" init --max-escalations 2
+assert_contains "$OUT" "continued capped=seats" "row 3: --max-escalations never triggers capped-reset"
+assert_eq "seats" "$(cf_get "$C36c" capped)" "row 3: the seats latch survives a --max-escalations init"
+
+sed -i 's/^capped=seats$/capped=escalations/' "$C36c"
+run_tally "$R36c" "$S36c" show
+assert_eq "UNKNOWN" "$OUT" "row 7: a hand-written capped=escalations makes the ledger unreadable"
+assert_contains "$ERR" "reason=unreadable" "row 7: capped=escalations -> reason=unreadable"
+
+R36d=$(new_repo r36d); S36d="$TMP/s36d"
+run_tally "$R36d" "$S36d" init --max-escalations 2
+assert_fixture_dir "$R36d"
+MARK36=$(cd "$R36d" && SOLEUR_SESSION_STATE_ROOT="$S36d" bash "$DIR/write-budget-marker.sh" escalations 2>/dev/null; echo "rc=$?")
+assert_eq "rc=2" "$MARK36" "row 9: write-budget-marker.sh refuses the cap-only escalations dim (rc 2)"
+assert_eq "" "$(cd "$R36d" && ls knowledge-base 2>/dev/null)" "row 9: the refusal writes no marker"
+echo ""
+
 # --- Summary -------------------------------------------------------------------
-# Anti-vacuity floor: 288 assertions pass on a full run (flock and orphan arms
+# Anti-vacuity floor: 307 assertions pass on a full run (flock and orphan arms
 # may each skip ~4-5 on hosts lacking flock or with a live orphan root), so the
 # floor sits 2 below that. Derive it from a green run, never from the number you
 # expected, and raise it in the same edit that adds an assertion.
-print_results 286
+print_results 305

@@ -19,7 +19,7 @@ import {
 } from "./git-auth";
 import { generateInstallationToken, checkRepoAccess } from "./github-app";
 import { getPluginPath } from "./plugin-path";
-import { reportSilentFallback } from "./observability";
+import { hashUserId, reportSilentFallback } from "./observability";
 import { idHashPrefix } from "./workspace-tree-erasure-ledger";
 import { ALLOW_PROTOCOL_NONE, assertWorkspaceGitShape, HostGitRefusedError, hostGitInvocation } from "./host-git";
 import { seedWorktreeConfig } from "./worktree-config-seed";
@@ -44,6 +44,7 @@ import {
 import { claudeProjectSlug } from "./agent-outer-wrap";
 import { sessionTranscriptDirs } from "./agent-runner-sandbox-config";
 import { DSAR_EXPORT_TEMP_PREFIX } from "./dsar-workspace-source";
+import { removeWorkspaceGitDataMarkers, writeWorkspaceErasureTombstone } from "./git-data-markers";
 
 // Minimal structural type for the Storage remove path — avoids dragging the
 // full SupabaseClient generic into this FS/git-focused module.
@@ -162,13 +163,14 @@ export async function provisionWorkspace(workspaceId: string): Promise<string> {
     runGit(["add", "."], true);
     runGit(["commit", "-m", "Initial workspace"], true);
   } catch (err) {
-    log.warn({ err, workspaceId }, "Git init failed");
+    log.warn({ err, workspaceIdHash: hashUserId(workspaceId) }, "Git init failed");
     // A refused `.git` (gitfile, symlink, commondir, redirecting entry) leaves a workspace that session-sync will also
     // refuse; the warn above is a breadcrumb only, so raise it (reason only: no path, no id).
     if (err instanceof HostGitRefusedError) {
       reportSilentFallback(new Error(`provisionWorkspace refused: ${err.reason}`), {
         feature: "workspace-provision",
         op: "git-refused",
+        ...(err.detail ? { extra: { detail: err.detail } } : {}),
         message: "Host git refused the workspace .git shape during provisioning",
       });
     }
@@ -480,11 +482,13 @@ async function reapWorkspace(id: string, opts: { tenantArtifacts: boolean }): Pr
   // the cwd: a relative root is a fault, not a path.
   let roots: { label: ReapRootLabel; root: string }[] = [];
   let resolverFaults = 0;
+  let worktreeRootFault = false;
   try {
     const resolved = workspaceReapRoots();
     roots = resolved.roots;
     for (const f of resolved.faults) {
       resolverFaults += 1;
+      if (f.label === "worktree") worktreeRootFault = true;
       fail("resolver", "error", f.err, f.label);
     }
   } catch (err) {
@@ -582,6 +586,29 @@ async function reapWorkspace(id: string, opts: { tenantArtifacts: boolean }): Pr
     }
   }
 
+  // (#13891, CTO V1, CLO L1) The workspace's host-only git-data markers (`<raw WORKTREE_ROOT>/.soleur-markers/<id>`):
+  // per-user, pseudonymous file names, erased with the workspace. Not a reap unit (it is not a tree and has no
+  // move-aside); a failure is still recorded, path-free, under the worktree label. The removal is ALWAYS attempted (a
+  // worktree root that fails canonicalization, or resolves to `/` through a symlink, can still hold removable markers
+  // under the raw path). The one record dropped is the same-cause duplicate: the worktree root already faulted AND the
+  // marker root refused the same raw text (`gitDataMarkerRoot()` throws a plain Error, no errno). An I/O failure (an
+  // errno `code`) is a different cause and is recorded. A recorded marker failure counts as its own reap target.
+  let markerFailureRecorded = 0;
+  try {
+    removeWorkspaceGitDataMarkers(id);
+  } catch (err) {
+    const sameCause = worktreeRootFault && typeof (err as NodeJS.ErrnoException | null)?.code !== "string";
+    if (!sameCause) {
+      fail("worktree", "error", err, "worktree");
+      markerFailureRecorded = 1;
+    }
+  }
+
+  // (#13975, CLO M2) An erased id never comes back, so leave a tombstone: the redeploy reap deletes any copy of this
+  // workspace that an earlier generation retained (backup-pending). Never throws, never fails the reap (it reports).
+  // Not on a tree-only delete (repo disconnect): that id lives on, and its later retained copy must stay.
+  if (opts.tenantArtifacts) writeWorkspaceErasureTombstone(id);
+
   if (removed.length > 0) {
     await new Promise<void>((r) => setTimeout(r, REAP_RECHECK_DELAY_MS));
     for (const t of removed) {
@@ -594,7 +621,7 @@ async function reapWorkspace(id: string, opts: { tenantArtifacts: boolean }): Pr
   }
 
   if (failures.length > 0) {
-    throw new WorkspaceReapError(failures, errors, units.length + resolverFaults);
+    throw new WorkspaceReapError(failures, errors, units.length + resolverFaults + markerFailureRecorded);
   }
 }
 

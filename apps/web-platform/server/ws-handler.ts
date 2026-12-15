@@ -23,7 +23,8 @@ import { getCurrentRepoUrl } from "@/server/current-repo-url";
 import type { DomainLeaderId } from "@/server/domain-leaders";
 import { TC_VERSION } from "@/lib/legal/tc-version";
 import { MAX_SELECTION_LENGTH } from "./review-gate";
-import { ApprovalVendUnshownError, decideApproval } from "./approval/decide";
+import { ApprovalBrokerOffError, ApprovalVendUnshownError, decideApproval } from "./approval/decide";
+import { decideTargetReader, resolveVendGate } from "./approval/vend-gate";
 import { isVerifiedRequester } from "./approval/card-visibility";
 import { reemitLiveApprovals } from "./approval/reattach";
 import { createRequesterLabeler, type RequesterQueryClient } from "./approval/requester-label";
@@ -80,6 +81,7 @@ import {
   workspacePathForWorkspaceId,
   isGitDataStoreEnabled,
 } from "./workspace-resolver";
+import { sendWorkspaceStorageNotice } from "./workspace-storage-notice";
 import { resolveHostId } from "./host-identity";
 import { resolveSessionRoute } from "./session-router";
 import { proxyClientToOwner } from "./session-proxy";
@@ -379,6 +381,7 @@ export interface ClientSession {
  *  so `/health` and session-metrics can read `.size` without pulling the full
  *  ws-handler graph. Re-exported here for backwards compatibility. */
 import { sessions } from "./session-registry";
+import { gitErrorName } from "./git-error-facts";
 export { sessions };
 
 /**
@@ -1645,6 +1648,9 @@ async function handleResumeStream(
       fallback(msg.conversationId);
       return;
     }
+    // #13891 (B14, B15) — the attaching session's workspace, resolved ONCE for both live-card re-sends and started now so
+    // it overlaps the ownership reads below. Never rejects (a failure is carried, and reported by the re-sends).
+    const attachWorkspacePending = resolveAttachWorkspace(userId, tenant);
     // visibility-sweep-audit: owner-scoped — WS replay binds to the user's own conversation.
     //
     // Deliberate asymmetry with the sibling `resume_session` lookup (which uses
@@ -1731,6 +1737,8 @@ async function handleResumeStream(
       fallback(verifiedConvId);
       return;
     }
+    // Awaited BEFORE the slot check below, so nothing yields between that check and the replay.
+    const attachWorkspace = await attachWorkspacePending;
     // Single-session-per-userId: if a second tab took the slot for a DIFFERENT
     // conversation, do not interleave two conversations' streams — fall back.
     if (session.conversationId && session.conversationId !== verifiedConvId) {
@@ -1739,7 +1747,11 @@ async function handleResumeStream(
     }
 
     // #4672 — approval cards are not in the replay ring; re-send the live ones from the table.
-    reattachApprovals(userId, verifiedConvId, { tenant });
+    reattachApprovals(userId, verifiedConvId, attachWorkspace);
+    // #13891 — the workspace storage card is not in the replay ring either (live-only); re-send the current state. Sent
+    // synchronously BEFORE the replay, so a card that arrives during the disconnect is in place before the replay sets
+    // `resumedAt` and the reconnect strip renders (CPO C9: never "workspace restored" next to a stale card).
+    reattachWorkspaceStorageNotice(userId, verifiedConvId, attachWorkspace);
 
     const { frames, status } = streamReplayBuffer.replayFrom(verifiedConvId, ackSeq);
     if (status === "incomplete") {
@@ -1802,6 +1814,42 @@ function replayBufferedDebugEvents(
 }
 
 /**
+ * #13891 (B15) — the attaching session's workspace for the live-card re-sends: given by the site that already knows it,
+ * or resolved ONCE with the site's tenant client and shared by both re-sends. A failed resolution is carried, never
+ * thrown: each re-send reports it under its own op and sends nothing.
+ */
+type AttachWorkspace = { workspaceId: string } | { resolveError: unknown };
+
+function resolveAttachWorkspace(
+  userId: string,
+  tenant: Parameters<typeof resolveCurrentWorkspaceId>[1],
+): Promise<AttachWorkspace> {
+  return resolveCurrentWorkspaceId(userId, tenant).then(
+    (workspaceId): AttachWorkspace => ({ workspaceId }),
+    (resolveError: unknown): AttachWorkspace => ({ resolveError }),
+  );
+}
+
+/**
+ * #13891 (keyward B-3, CTO V7) — send the workspace storage state (the card, or `null`) on every session start and
+ * reattach, AFTER `session_started` / `session_resumed` went out (the client binds the conversation there and drops an
+ * earlier frame). Synchronous and never throws: a workspace-resolution failure is reported and never delays or fails
+ * the attach. Reads nothing while the git-data store is disabled.
+ */
+function reattachWorkspaceStorageNotice(userId: string, conversationId: string, workspace: AttachWorkspace): void {
+  if (!isGitDataStoreEnabled()) return;
+  if ("resolveError" in workspace) {
+    reportSilentFallback(workspace.resolveError, {
+      feature: "git-data-availability",
+      op: "storage-notice-reattach-failed",
+      extra: { conversationId },
+    });
+    return;
+  }
+  sendWorkspaceStorageNotice(sendToClient, { userId, conversationId, workspaceId: workspace.workspaceId });
+}
+
+/**
  * #4672 — re-send the conversation's live approval cards on attach (resume_session, context_path resume,
  * resume_stream). Fire-and-forget: a failure is one Sentry op inside `reemitLiveApprovals` and must never delay or
  * fail the attach. While the approval flag is off the only reads are the attaching session's workspace resolution (and
@@ -1810,11 +1858,17 @@ function replayBufferedDebugEvents(
 function reattachApprovals(
   userId: string,
   conversationId: string,
-  /** The attaching session's workspace: given by the site that already knows it, else resolved with the site's tenant client. */
-  workspace: { workspaceId: string } | { tenant: Parameters<typeof resolveCurrentWorkspaceId>[1] },
+  /** The attaching session's workspace, resolved once per attach by the site (resolveAttachWorkspace). */
+  workspace: AttachWorkspace,
 ): void {
+  if ("resolveError" in workspace) {
+    // The carried workspace-resolution failure: reported, never swallowed. The attach is unaffected and the inbox row
+    // remains the fallback surface for the card.
+    reportApprovalOp("reattachFailed", workspace.resolveError, { conversationId, userId, extra: { stage: "resolve-workspace" } });
+    return;
+  }
+  const workspaceId = workspace.workspaceId;
   void (async () => {
-    const workspaceId = "workspaceId" in workspace ? workspace.workspaceId : await resolveCurrentWorkspaceId(userId, workspace.tenant);
     return reemitLiveApprovals({
       userId,
       conversationId,
@@ -1835,11 +1889,12 @@ function reattachApprovals(
         if (typeof data !== "boolean") throw new Error("viewer role read failed");
         return data ? "owner" : "member";
       },
+      // AC-B16 (#11637 PR-3b2): a vend card is re-sent only while the credential broker is on for its workspace.
+      vendGate: resolveVendGate,
     });
   })().catch((err) => {
-    // Only the workspace resolution can reject here (`reemitLiveApprovals` never throws): report it, never swallow it. The
-    // attach is unaffected and the inbox row remains the fallback surface for the card.
-    reportApprovalOp("reattachFailed", err, { conversationId, userId, extra: { stage: "resolve-workspace" } });
+    // `reemitLiveApprovals` never throws; a rejection here is a defect, reported rather than left unhandled.
+    reportApprovalOp("reattachFailed", err, { conversationId, userId, extra: { stage: "reemit" } });
   });
 }
 
@@ -2030,7 +2085,30 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
             // leave-and-return rebind (buffered frames only; no-op when the
             // ring is gone).
             replayBufferedDebugEvents(userId, row.id);
-            reattachApprovals(userId, row.id, { tenant: tenantResume });
+            void resolveAttachWorkspace(userId, tenantResume)
+              .then((attachWorkspace) => {
+                reattachApprovals(userId, row.id, attachWorkspace);
+                reattachWorkspaceStorageNotice(userId, row.id, attachWorkspace);
+              })
+              .catch((err: unknown) => {
+                // An unhandled rejection exits the process (crash-handlers): report it, the attach stands. The reporter is
+                // itself guarded, so a throwing reporter cannot turn this catch into an unhandled rejection.
+                try {
+                  reportSilentFallback(null, {
+                    feature: "ws-handler",
+                    op: "attach-resend-failed",
+                    message: "start_session resume: the live-card re-sends failed; the attach stands",
+                    extra: { userId, conversationId: row.id, errName: gitErrorName(err) },
+                  });
+                } catch (reportErr) {
+                  // Reporting failed too: leave a WARN line instead (op and error class names only, no raw ids). The
+                  // attach still stands.
+                  log.warn(
+                    { op: "attach-resend-failed", errName: gitErrorName(err), reportErrName: gitErrorName(reportErr) },
+                    "start_session resume: the live-card re-sends failed and so did their report; the attach stands",
+                  );
+                }
+              });
 
             log.info({ userId, conversationId: row.id }, "start_session resumed by context_path");
             break;
@@ -2182,6 +2260,8 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           conversationId: session.pending.id,
           capabilities: WS_CAPABILITIES,
         });
+        // #13891 — a new conversation still shows the user's workspace storage state (e.g. an unsaved earlier session).
+        reattachWorkspaceStorageNotice(userId, session.pending.id, { workspaceId: slotWorkspaceId });
         resetIdleTimer(userId, session);
         log.debug("session_started sent to client");
       } catch (err) {
@@ -2404,6 +2484,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
         // frames (marked `replayed`; no-op when the ring is gone).
         replayBufferedDebugEvents(userId, msg.conversationId);
         reattachApprovals(userId, msg.conversationId, { workspaceId: resumeWorkspaceId });
+        reattachWorkspaceStorageNotice(userId, msg.conversationId, { workspaceId: resumeWorkspaceId });
       } catch (err) {
         Sentry.captureException(err);
         log.error({ userId, err }, "resume_session error");
@@ -2958,11 +3039,16 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
         return;
       }
       try {
+        // AC-B16 (#11637 PR-3b2): the pre-read runs on the RAW tenant client (the socket user's RLS), never the narrowed one.
+        const decideGate = {
+          readTarget: decideTargetReader(tenantDecide),
+          vendGate: resolveVendGate,
+        };
         const result = await decideApproval(toApprovalRpcClient(tenantDecide), {
           id: msg.approvalId,
           decision: msg.decision,
           shownActionSha256: msg.shownActionSha256,
-        });
+        }, decideGate);
         const row = result.approval;
         logApprovalMarker("SOLEUR_APPROVAL_DECIDED", {
           approval_id: row.id,
@@ -2987,6 +3073,21 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           sendToClient(row.requested_by_user_id, statusFrame);
         }
       } catch (err) {
+        // AC-B16 (#11637 PR-3b2): the credential broker is off for the row's workspace. Refused before the RPC: nothing was
+        // recorded, the row is still pending, no marker, no waiter is woken. The card shows the broker alert with Deny only.
+        if (err instanceof ApprovalBrokerOffError) {
+          if (err.readFailed) {
+            reportApprovalOp("vendFlagReadFailed", null, { approvalId: msg.approvalId, conversationId: session.conversationId, userId });
+          }
+          sendToClient(userId, {
+            type: "approval_status",
+            approvalId: msg.approvalId,
+            conversationId: session.conversationId,
+            status: "pending",
+            outcome: "broker_off",
+          });
+          break;
+        }
         // AP409 (#11637, mig 198): the card did not show the current credential vend request. Nothing was recorded and
         // the row is still pending: the card shows its out-of-date state ("stale") in place; no waiter is woken.
         if (err instanceof ApprovalVendUnshownError) {
@@ -3143,6 +3244,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
     case "usage_update":
     case "fanout_truncated":
     case "context_reset":
+    case "workspace_storage_notice": // #13891 — workspace storage state frame (server→client only)
     case "c4_diagram_saved": // #8739 — Concierge diagram-save notice (server→client only)
     case "upgrade_pending":
     case "interactive_prompt":

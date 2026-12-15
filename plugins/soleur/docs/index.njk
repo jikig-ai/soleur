@@ -1,348 +1,92 @@
 ---
 title: Soleur
-seoTitle: "Soleur — AI Agents for Solo Founders | Every Department, One Platform"
-description: "Company-as-a-Service for solo founders. AI agents across 8 departments — engineering, marketing, legal, finance, operations, product, sales, support."
+seoTitle: "Soleur — Your AI Engineering Department | An AI CTO for Your SaaS"
+description: "An AI CTO and AI engineering team that ships, operates and maintains your SaaS. You approve every production release. Beta for 3 to 5 SaaS founders."
 layout: base.njk
 permalink: index.html
-date: 2026-10-22
-last_updated: 2026-10-22
+date: 2026-12-14
+last_updated: 2026-12-14
 summaryCounts: computed
+hideNewsletter: true
 ---
 
-    <!-- Hero -->
+    <!-- Hero (homepage-hero-ai-engineering-department.pen, updated 2026-12-14, #14090) -->
     <section class="landing-hero">
-      <p class="section-label">Company-as-a-Service</p>
-      <h1>Stop hiring. Start delegating.</h1>
-      <p class="hero-tagline">The Company-as-a-Service platform that already knows your business. Build a billion-dollar company &mdash; alone.</p>
-      <p class="hero-sub">Soleur is the source-available Company-as-a-Service platform: {{ stats.agents }} AI agents and {{ stats.skills }} skills across {{ stats.departments }} business departments &mdash; engineering, marketing, legal, finance, operations, product, sales, and support &mdash; giving one founder the operational capacity of a full organization. Every agent shares a compounding knowledge base that grows with your business.</p>
-      <p class="hero-trust">Human-in-the-loop. Your expertise, amplified.</p>
-      <div class="landing-hero-install">
-        <a href="/getting-started/#self-hosted" class="btn btn-primary plausible-event-name=Hero+Self-host+Click">Get the self-hosted version</a>
-        <p class="landing-hero-install-note">Source-available. Runs inside your own coding harness &mdash; Claude Code, Grok Build, Codex, Devin CLI, or OpenCode; you pay for your own model usage.</p>
-      </div>
-      <div class="hero-waitlist-form-card" role="group" aria-labelledby="homepage-hosted-label">
-        <p class="hero-waitlist-form-label" id="homepage-hosted-label">Hosted version (coming soon)</p>
-        <form class="newsletter-form hero-waitlist-form" id="homepage-waitlist-form"
-          action="https://buttondown.com/api/emails/embed-subscribe/soleur"
-          method="post">
-          <label for="newsletter-email-homepage-waitlist" class="sr-only">Email address</label>
-          <input type="email" name="email" id="newsletter-email-homepage-waitlist"
-            placeholder="Enter your email address" required autocomplete="email" inputmode="email"
-            aria-describedby="homepage-waitlist-privacy" />
-          <input type="hidden" name="embed" value="1" />
-          <input type="hidden" name="tag" value="homepage-waitlist" />
-          <input type="hidden" name="url" value="" />
-          <button type="submit" class="btn btn-secondary">Join the waitlist</button>
-          <p id="homepage-waitlist-privacy" class="newsletter-privacy">We&rsquo;ll email you Soleur updates, including when hosted access opens. Unsubscribe any time. Sent through Buttondown. <a href="/legal/privacy-policy/">Privacy Policy</a>.</p>
-          <div class="newsletter-status" id="homepage-waitlist-status" aria-live="polite" role="status"></div>
-        </form>
-      </div>
-      <div class="landing-hero-plan">
-        <p>Self-hosted runs inside your own Claude Code, Grok Build, Codex, Devin CLI, or OpenCode &mdash; signed in with your Claude plan or an Anthropic API key on Claude Code, and with whichever provider you configure on the others; each harness has its own setup guide on the <a href="/getting-started/">getting started page</a>.</p>
-        <p>Hosted version (coming soon): bring your own Anthropic API key, billed by Anthropic to you.</p>
-      </div>
+      <h1>Your AI Engineering Department</h1>
+      <p class="hero-sub">The technical co-founder you never had to hire: an AI CTO and AI engineering team that ships, operates and maintains your SaaS. You approve every production release before it ships and keep everything you own.</p>
       <div class="hero-cta">
-        <a href="/compare/soleur-vs-cursor/" class="cta-link">Compare Soleur with Cursor <span aria-hidden="true">&rarr;</span></a>
+        <a href="/pricing/#apply" class="btn btn-primary plausible-event-name=Hero+Apply+Click">Apply as a Beta Tester</a>
+        <a href="#how-it-works" class="btn btn-secondary">How it works <span aria-hidden="true">&darr;</span></a>
       </div>
+      <p class="hero-microcopy">Beta: we are hand-picking 3 to 5 founders. SaaS, pre-revenue to $10K MRR, EU or US.</p>
+      <ul class="control-tiles" role="list" aria-label="What stays in your control">
+        <li class="control-tile">
+          <h2 class="control-tile-title">You approve every change before it ships</h2>
+          <p class="control-tile-body">Every production release waits for your pull-request approval in your GitHub repo.</p>
+        </li>
+        <li class="control-tile">
+          <h2 class="control-tile-title">Spending limits you set</h2>
+          <p class="control-tile-body">A monthly cap. Extra spend needs your approval.</p>
+        </li>
+        <li class="control-tile">
+          <h2 class="control-tile-title">Human review during beta</h2>
+          <p class="control-tile-body">The Soleur team reviews your project too.</p>
+        </li>
+        <li class="control-tile">
+          <h2 class="control-tile-title">Your code and accounts stay yours</h2>
+          <p class="control-tile-body">GitHub, cloud and domains stay in your name.</p>
+        </li>
+      </ul>
     </section>
 
     {% include "page-freshness.njk" %}
 
-    <!-- Stats Strip -->
-    <section class="landing-stats" aria-label="Platform statistics">
-      <div class="landing-stat">
-        <div class="landing-stat-value">{{ stats.departments }}</div>
-        <div class="landing-stat-label">Departments</div>
-      </div>
-      <a class="landing-stat" href="/agents/">
-        <div class="landing-stat-value" data-last-verified="{{ site.statsLastVerified }}">{{ stats.agents }}</div>
-        <div class="landing-stat-label">AI Agents</div>
-      </a>
-      <a class="landing-stat" href="/skills/">
-        <div class="landing-stat-value" data-last-verified="{{ site.statsLastVerified }}">{{ stats.skills }}</div>
-        <div class="landing-stat-label">Skills</div>
-      </a>
-    </section>
-
-    <!-- Problem Section -->
-    <section class="landing-section">
+    <!-- How it works -->
+    <section class="landing-section" id="how-it-works">
       <div class="landing-section-inner">
-        <p class="section-label">This Is the Way</p>
-        <h2 class="section-title">The Company-as-a-Service platform that already knows your business.</h2>
-        <p class="section-desc">Every time you use Soleur, it learns more about your company &mdash; your brand guide, your compliance requirements, your competitive landscape. One compounding knowledge base across {{ stats.departments }} departments.</p>
-        <div class="problem-cards">
-          <div class="problem-card">
-            <div class="problem-card-icon" aria-hidden="true">&#x1F9E0;</div>
-            <h3>You Decide</h3>
-            <p>Taste, vision, and timing. The things no machine can replace. You set the direction &mdash; everything else follows.</p>
-          </div>
-          <div class="problem-card">
-            <div class="problem-card-icon" aria-hidden="true">&#x26A1;</div>
-            <h3>Agents Execute</h3>
-            <p>{{ agents.departmentList | lower }} &mdash; every department, running autonomously on your command.</p>
-          </div>
-          <div class="problem-card">
-            <div class="problem-card-icon" aria-hidden="true">&#x1F504;</div>
-            <h3>Knowledge Compounds</h3>
-            <p>Your marketing agent references last quarter&rsquo;s campaign data. Your legal agent cites your existing contracts. Every department builds on what came before &mdash; permanently.</p>
-          </div>
+        <p class="section-label">How it works</p>
+        <h2 class="section-title">We operate the agentic software factory for you</h2>
+        <ol class="how-steps">
+          <li class="how-step">
+            <span class="how-step-num" aria-hidden="true">1</span>
+            <h3 class="how-step-title">Your AI CTO assesses your product and plans the work</h3>
+            <p class="how-step-body">It reads your code and setup without changing anything, then shows you what to fix first and what it will cost.</p>
+          </li>
+          <li class="how-step">
+            <span class="how-step-num" aria-hidden="true">2</span>
+            <h3 class="how-step-title">Specialist agents build and test each change</h3>
+            <p class="how-step-body">Every fix or feature is built on a copy of your app and tested before you see it.</p>
+          </li>
+          <li class="how-step">
+            <span class="how-step-num" aria-hidden="true">3</span>
+            <h3 class="how-step-title">You approve, it ships, and your AI CTO keeps watch</h3>
+            <p class="how-step-body">Watches your app and fixes what breaks, with your approval. During beta the Soleur team responds Mon&ndash;Fri, CET business hours.</p>
+          </li>
+        </ol>
+        <div class="how-steps-cta">
+          <a href="/pricing/#apply" class="btn btn-primary">Apply as a Beta Tester</a>
+          <p class="how-steps-more"><a href="/ai-cto/">What the AI CTO does, and what it never does <span aria-hidden="true">&rarr;</span></a></p>
         </div>
       </div>
     </section>
 
-    {# One brief reaching the departments (#9577): a labelled, static illustration. Rows come from _data/fanoutDemo.js, which fails the build on bad input. No button, event or product-surface wording here; plugins/soleur/test/fanout-demo-drift.test.ts pins that. #}
-    <section class="landing-section fanout-section">
-      <div class="landing-section-inner">
-        <p class="section-label">{{ fanoutDemo.label }}</p>
-        <h2 class="section-title">{{ fanoutDemo.heading }}</h2>
-        <figure class="fanout-figure" aria-label="{{ fanoutDemo.figureName }}">
-          <p class="fanout-tag">{{ fanoutDemo.tag }}</p>
-          <div class="fanout-brief">
-            <p class="fanout-brief-label">{{ fanoutDemo.briefEyebrow }}</p>
-            <p class="fanout-brief-text">{{ fanoutDemo.briefText }}</p>
-          </div>
-          <ul class="fanout-rows" role="list">
-            {%- for row in fanoutDemo.rows %}
-            <li class="fanout-row" data-status="{{ row.status }}">
-              <div class="fanout-row-head">
-                <span class="fanout-dept">{{ row.name }}</span><span class="fanout-colon sr-only">:</span>
-                <span class="fanout-chip"><span class="fanout-glyph" aria-hidden="true"></span>{{ row.label }}</span>
-              </div>
-              <p class="fanout-line">{{ row.line }}</p>
-            </li>
-            {%- endfor %}
-          </ul>
-          <figcaption class="fanout-caption">
-            {%- for line in fanoutDemo.captionLines %}
-            <p>{{ line }}</p>
-            {%- endfor %}
-          </figcaption>
-        </figure>
-        <p class="fanout-link-wrap"><a class="fanout-link" href="#departments">{{ fanoutDemo.linkText }} <span aria-hidden="true">&darr;</span></a></p>
-      </div>
-    </section>
-
-    <!-- Attribution: dated paraphrase of what was said, with the source. No verbatim quotation marks (fact-checked, see #9579). -->
-    <section class="landing-quote">
-      <p class="landing-quote-text">In May 2025, at Anthropic&rsquo;s Code with Claude developer conference in San Francisco, Anthropic CEO Dario Amodei was asked whether a billion-dollar company run by one person using AI could be built. He said it would certainly happen, as soon as 2026. Inc. reported that in a later press Q&amp;A he slightly walked back that prediction, putting the chance at 70&ndash;80 percent.</p>
-      <p class="landing-quote-source"><a href="https://www.inc.com/ben-sherry/anthropic-ceo-dario-amodei-predicts-the-first-billion-dollar-solopreneur-by-2026/91193609" rel="noopener noreferrer">Inc. report by Ben Sherry, May 23, 2025</a></p>
-      <p class="landing-quote-note">Soleur is an independent product, not affiliated with, sponsored by, or endorsed by Anthropic.</p>
-    </section>
-
-    <!-- Features Section (id is the link target of the fan-out demo section above) -->
-    <section class="landing-section" id="departments">
-      <div class="landing-section-inner">
-        <p class="section-label">Your AI Organization</p>
-        <h2 class="section-title">{{ stats.departments }} departments. One knowledge base. Your expertise, amplified.</h2>
-        <div class="feature-grid-departments">
-          {%- for domain in agents.domains %}
-          <div class="feature-card">
-            <div class="feature-card-icon" aria-hidden="true">{{ domain.icon | safe }}</div>
-            <h3>{{ domain.name }}</h3>
-            <p>{{ domain.cardDescription | safe }}</p>
-          </div>
-          {%- endfor %}
+    <!-- Not ready yet: one quiet line for beta updates (Buttondown, tag beta-updates) -->
+    <section class="beta-updates-line" id="beta-updates" tabindex="-1" aria-labelledby="beta-updates-label">
+      <form class="newsletter-form waitlist-form beta-updates-form" id="homepage-beta-updates"
+        action="https://buttondown.com/api/emails/embed-subscribe/{{ site.newsletter.username }}"
+        method="post">
+        <p class="beta-updates-label" id="beta-updates-label">Not ready to apply yet? Get beta updates</p>
+        <label for="beta-updates-email" class="sr-only">Email address</label>
+        <input type="email" name="email" id="beta-updates-email"
+          placeholder="you@company.com" required autocomplete="email" inputmode="email"
+          aria-describedby="beta-updates-privacy" />
+        <input type="hidden" name="embed" value="1" />
+        <input type="hidden" name="tag" value="beta-updates" />
+        <div class="honeypot-trap" aria-hidden="true">
+          <input type="text" name="sol_b7k2" tabindex="-1" autocomplete="off" />
         </div>
-        <h2 class="feature-grid-sublabel">The Workflow</h2>
-        <div class="feature-grid-workflow">
-          <div class="feature-card">
-            <div class="feature-card-icon" aria-hidden="true">&#x1F4A1;</div>
-            <h3>Think</h3>
-            <p>Brainstorm, explore, challenge assumptions. Structured dialogue before any commitment.</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-card-icon" aria-hidden="true">&#x1F9ED;</div>
-            <h3>Plan</h3>
-            <p>Specs, architecture, task breakdowns. Every detail mapped before execution begins.</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-card-icon" aria-hidden="true">&#x1F528;</div>
-            <h3>Build</h3>
-            <p>Parallel agents writing, reviewing, and refining code. Production-grade engineering on your command.</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-card-icon" aria-hidden="true">&#x1F50D;</div>
-            <h3>Review</h3>
-            <p>Multi-agent code review catches what humans miss. Security, performance, and style &mdash; checked in parallel.</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-card-icon" aria-hidden="true">&#x1F680;</div>
-            <h3>Ship</h3>
-            <p>One command. Tests, version bump, commit, deploy, announce. Done.</p>
-          </div>
-          <div class="feature-card">
-            <div class="feature-card-icon" aria-hidden="true">&#x1F4C8;</div>
-            <h3>Compound</h3>
-            <p>Every decision captured, every insight retained. Context from one department flows to all the others. Your organization gets smarter &mdash; permanently.</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Soleur vs. coding copilots — promoted from FAQ <details> for AEO/SEO extractability (#3996) -->
-    <section class="landing-section" id="soleur-vs-copilots">
-      <div class="landing-section-inner">
-        <p class="section-label">How Soleur Compares</p>
-        <h2 class="section-title">Soleur vs. Cursor and GitHub Copilot</h2>
-        <p class="section-desc">Cursor and Copilot help you write code. Soleur helps you run a company. Soleur includes agents for marketing strategy, legal compliance, financial planning, sales pipeline analysis, and more &mdash; not just engineering.</p>
-        <p class="section-desc">The core difference is memory. Soleur maintains a persistent, compounding knowledge base across every department: your marketing agent knows your brand voice, your legal agent knows your compliance posture, your finance agent references your actual revenue data.</p>
-        <p class="section-desc">Soleur ships as a plugin for your own coding harness &mdash; Claude Code, Grok Build, Codex, Devin CLI, or OpenCode &mdash; and is built on the <a href="https://modelcontextprotocol.io/" rel="noopener noreferrer">Model Context Protocol (MCP)</a>, the open standard for connecting AI to external tools.</p>
-      </div>
-    </section>
-
-    <!-- Go deeper — entry-point link rail to the pillar/cluster pages (#8143) -->
-    <section class="landing-section" id="go-deeper">
-      <div class="landing-section-inner">
-        <p class="section-label">Go Deeper</p>
-        <h2 class="section-title">The concepts behind the platform</h2>
-        <p class="section-desc">Pillar guides, working playbooks, and honest comparisons — the long-form reference set behind everything on this page.</p>
-        <div class="go-deeper-grid">
-          <div class="go-deeper-group">
-            <h3 class="go-deeper-heading">Pillars</h3>
-            <ul class="go-deeper-list">
-              <li><a href="/company-as-a-service/">Company-as-a-Service</a><span class="go-deeper-desc">The category Soleur created: a company run by AI departments under one founder.</span></li>
-              <li><a href="/agentic-engineering/">Agentic Engineering</a><span class="go-deeper-desc">How autonomous agents plan, build, review, and ship real software.</span></li>
-            </ul>
-          </div>
-          <div class="go-deeper-group">
-            <h3 class="go-deeper-heading">Guides</h3>
-            <ul class="go-deeper-list">
-              <li><a href="/ai-agents-for-solo-founders/">AI Agents for Solo Founders</a><span class="go-deeper-desc">What a one-person company can delegate to AI departments today.</span></li>
-              <li><a href="/solo-founder-ai-stack/">Solo Founder AI Stack</a><span class="go-deeper-desc">The tools and architecture behind a one-person billion-dollar company.</span></li>
-              <li><a href="/ai-cto/">AI CTO</a><span class="go-deeper-desc">Your engineering department, on demand.</span></li>
-              <li><a href="/ai-cmo/">AI CMO</a><span class="go-deeper-desc">Marketing strategy and execution without a marketing hire.</span></li>
-              <li><a href="/claude-code-plugins/">Claude Code Plugins</a><span class="go-deeper-desc">What the Soleur plugin adds to your coding harness.</span></li>
-              <li><a href="/glossary/">Glossary</a><span class="go-deeper-desc">Canonical definitions for the terms used across this site.</span></li>
-              <li><a href="/goal-primitive/">The /goal primitive</a><span class="go-deeper-desc">Completion conditions that hold autonomous work to account.</span></li>
-            </ul>
-          </div>
-          <div class="go-deeper-group">
-            <h3 class="go-deeper-heading">Comparisons</h3>
-            <ul class="go-deeper-list">
-              <li><a href="/compare/soleur-vs-cursor/">Soleur vs. Cursor</a><span class="go-deeper-desc">A coding copilot versus a company of agents.</span></li>
-              <li><a href="/compare/soleur-vs-devin/">Soleur vs. Devin</a><span class="go-deeper-desc">Two different bets on autonomous software engineering.</span></li>
-            </ul>
-          </div>
-          <div class="go-deeper-group">
-            <h3 class="go-deeper-heading">From the blog</h3>
-            <ul class="go-deeper-list">
-              <li><a href="/blog/soleur-vs-polsia/">Soleur vs. Polsia</a><span class="go-deeper-desc">Two architectures for running a company with AI.</span></li>
-              <li><a href="/blog/why-most-agentic-tools-plateau/">Why most agentic tools plateau</a><span class="go-deeper-desc">Where autonomous engineering tools stall, and why.</span></li>
-              <li><a href="/blog/ai-agents-for-solo-founders/">AI agents for solo founders</a><span class="go-deeper-desc">The definitive guide, from the Soleur blog.</span></li>
-            </ul>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- FAQ Section -->
-    <section class="landing-section">
-      <div class="landing-section-inner">
-        <p class="section-label">Common Questions</p>
-        <h2 class="section-title">Frequently Asked Questions</h2>
-        <div class="faq-list">
-          <details class="faq-item">
-            <summary class="faq-question">What is Soleur?</summary>
-            <p class="faq-answer">Soleur deploys {{ stats.agents }} AI agents and {{ stats.skills }} skills across {{ stats.departments }} business departments &mdash; engineering, marketing, legal, finance, operations, product, sales, and support &mdash; giving a single founder the capacity of a full organization. Every agent shares a compounding knowledge base, so your marketing agent knows what your legal agent decided, and your finance agent references your actual revenue data. Your expertise stays in the loop: agents provide starting points, you make the final call.</p>
-          </details>
-          <details class="faq-item">
-            <summary class="faq-question">What is company-as-a-service?</summary>
-            <p class="faq-answer">Company-as-a-service means delegating business functions to AI agents instead of hiring for each department. You provide the decisions and judgment &mdash; agents execute across engineering, marketing, legal, sales, and every other department. The key difference from individual AI tools: a shared knowledge base that compounds across all departments over time.</p>
-          </details>
-          <details class="faq-item">
-            <summary class="faq-question">How does Soleur differ from Cursor or GitHub Copilot?</summary>
-            <p class="faq-answer">Cursor and Copilot help you write code. Soleur helps you run a company. It includes agents for marketing strategy, legal compliance, financial planning, sales pipeline analysis, and more. The core difference: Soleur maintains a persistent knowledge base across every department. Your marketing agent knows your brand voice. Your legal agent knows your compliance posture. Soleur ships as a plugin for your own coding harness &mdash; Claude Code, Grok Build, Codex, Devin CLI, or OpenCode &mdash; and is built on the <a href="https://modelcontextprotocol.io/" rel="noopener noreferrer">Model Context Protocol (MCP)</a>, the open standard for connecting AI to external tools.</p>
-          </details>
-          <details class="faq-item">
-            <summary class="faq-question">What if the AI output is wrong?</summary>
-            <p class="faq-answer">Soleur is human-in-the-loop by design. Every agent output is a starting point, not a final answer. You review, edit, and approve before anything ships. Your expertise drives the decisions &mdash; agents handle the execution. Think of it as a draft from a competent team member, not an autonomous system.</p>
-          </details>
-          <details class="faq-item">
-            <summary class="faq-question">Is Soleur free?</summary>
-            <p class="faq-answer">Soleur offers two paths. The self-hosted version is free and source-available under BSL 1.1 (it converts to Apache-2.0 four years after each release) &mdash; every agent, every skill, every department. It runs inside your own coding harness &mdash; Claude Code, Grok Build, Codex, Devin CLI, or OpenCode &mdash; so you pay for your own model usage. The hosted version (coming soon) adds managed infrastructure, a web dashboard, and email support; <a href="/pricing/">see pricing</a> for plan details. Hosted plans use your own Anthropic API key, billed by Anthropic to you.</p>
-          </details>
-          <details class="faq-item">
-            <summary class="faq-question">Who is Soleur for?</summary>
-            <p class="faq-answer">Solopreneurs and solo founders wearing 9 hats who want to hand off 8 of them. Especially founders at the hire-or-don't-hire decision point &mdash; Soleur gives you the capacity of a team before you have the budget for one. Your knowledge compounds across departments and sessions, so the more you use it, the more it knows about your business.</p>
-          </details>
-          <details class="faq-item">
-            <summary class="faq-question">How do I get started?</summary>
-            <p class="faq-answer">Get the self-hosted version and run <code>/soleur:go</code> inside your own harness &mdash; Claude Code, Grok Build, Codex, Devin CLI, or OpenCode; signed in with your Claude plan or an Anthropic API key on Claude Code, and with whichever provider you configure on the others. Each harness uses its own entry command, shown in the <a href="/getting-started/">setup guide</a>. Or join the waitlist for the hosted version, which takes your own Anthropic API key. Describe what you need &mdash; build a feature, validate a business idea, generate legal documents, run a competitive analysis &mdash; and Soleur routes to the right workflow.</p>
-          </details>
-        </div>
-        <p class="faq-community">Questions we didn&rsquo;t cover? <a href="{{ site.discord }}" rel="noopener noreferrer">Ask in the Soleur Discord</a>.</p>
-      </div>
-    </section>
-
-    <script type="application/ld+json">
-    {
-      "@context": "https://schema.org",
-      "@type": "FAQPage",
-      "mainEntity": [
-        {
-          "@type": "Question",
-          "name": "What is Soleur?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": {{ ("Soleur deploys " + stats.agents + " AI agents and " + stats.skills + " skills across " + stats.departments + " business departments — engineering, marketing, legal, finance, operations, product, sales, and support — giving a single founder the capacity of a full organization. Every agent shares a compounding knowledge base, so your marketing agent knows what your legal agent decided, and your finance agent references your actual revenue data. Your expertise stays in the loop: agents provide starting points, you make the final call.") | jsonLdSafe | safe }}
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "What is company-as-a-service?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Company-as-a-service means delegating business functions to AI agents instead of hiring for each department. You provide the decisions and judgment — agents execute across engineering, marketing, legal, sales, and every other department. The key difference from individual AI tools: a shared knowledge base that compounds across all departments over time."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "How does Soleur differ from Cursor or GitHub Copilot?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Cursor and Copilot help you write code. Soleur helps you run a company. It includes agents for marketing strategy, legal compliance, financial planning, sales pipeline analysis, and more. The core difference: Soleur maintains a persistent knowledge base across every department. Your marketing agent knows your brand voice. Your legal agent knows your compliance posture. Soleur ships as a plugin for your own coding harness — Claude Code, Grok Build, Codex, Devin CLI, or OpenCode — and is built on the Model Context Protocol (MCP), the open standard for connecting AI to external tools."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "What if the AI output is wrong?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Soleur is human-in-the-loop by design. Every agent output is a starting point, not a final answer. You review, edit, and approve before anything ships. Your expertise drives the decisions — agents handle the execution. Think of it as a draft from a competent team member, not an autonomous system."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "Is Soleur free?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Soleur offers two paths. The self-hosted version is free and source-available under BSL 1.1 (it converts to Apache-2.0 four years after each release) — every agent, every skill, every department. It runs inside your own coding harness — Claude Code, Grok Build, Codex, Devin CLI, or OpenCode — so you pay for your own model usage. The hosted version (coming soon) adds managed infrastructure, a web dashboard, and email support; see pricing for plan details. Hosted plans use your own Anthropic API key, billed by Anthropic to you."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "Who is Soleur for?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Solopreneurs and solo founders wearing 9 hats who want to hand off 8 of them. Especially founders at the hire-or-don't-hire decision point — Soleur gives you the capacity of a team before you have the budget for one. Your knowledge compounds across departments and sessions, so the more you use it, the more it knows about your business."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "How do I get started?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Get the self-hosted version and run /soleur:go inside your own harness — Claude Code, Grok Build, Codex, Devin CLI, or OpenCode; signed in with your Claude plan or an Anthropic API key on Claude Code, and with whichever provider you configure on the others. Each harness uses its own entry command, shown in the setup guide. Or join the waitlist for the hosted version, which takes your own Anthropic API key. Describe what you need — build a feature, validate a business idea, generate legal documents, run a competitive analysis — and Soleur routes to the right workflow."
-          }
-        }
-      ]
-    }
-    </script>
-
-    <!-- Final CTA -->
-    <section class="landing-cta">
-      <h2>The team you can&rsquo;t afford to hire is already built.</h2>
-      <p>{{ stats.agents }} agents and {{ stats.skills }} skills across {{ stats.departments }} departments. One knowledge base that remembers everything.</p>
-      <a href="/pricing/" class="btn btn-primary">See Pricing &amp; Join Waitlist</a>
-      <p class="waitlist-secondary"><a href="/getting-started/">Or start with the free self-hosted version &rarr;</a></p>
+        <button type="submit" class="btn btn-secondary">Get beta updates</button>
+        <p id="beta-updates-privacy" class="newsletter-privacy">Occasional Soleur beta updates by email. Unsubscribe any time. Sent through Buttondown. <a href="/legal/privacy-policy/">Privacy Policy</a>.</p>
+        <div class="newsletter-status" aria-live="polite" role="status"></div>
+      </form>
     </section>

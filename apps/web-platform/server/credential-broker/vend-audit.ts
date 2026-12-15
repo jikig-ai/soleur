@@ -1,6 +1,6 @@
 import * as Sentry from "@sentry/nextjs";
 import logger from "@/server/logger";
-import { safeVendFields, VEND_REFUSED_MESSAGE, VEND_VENDED_MESSAGE, type VendAuditFields, type VendReason } from "./vend-audit-keys";
+import { safeVendFields, VEND_REFUSED_MESSAGE, VEND_VENDED_MESSAGE, vendRefusalFingerprint, type VendAuditFields, type VendReason } from "./vend-audit-keys";
 
 /**
  * The credential broker's action line `credential-vend` (#11637, CLO B-3/B-4): ids and closed-set tokens only. Every field is
@@ -44,6 +44,8 @@ export function reportVendRefusal(fields: VendAuditFields & { reason: VendReason
       level: "warning",
       tags: { ...(safe.reason ? { reason: safe.reason } : {}), ...(safe.subreason ? { subreason: safe.subreason } : {}) },
       extra: { ...safe },
+      // One issue per (reason, subreason) (CTO G9): the credential-vend-refused alert throttles each pair on its own.
+      fingerprint: vendRefusalFingerprint(safe),
     });
   });
   lastReportedAt.set(key, now);

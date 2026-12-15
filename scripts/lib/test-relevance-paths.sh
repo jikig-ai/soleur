@@ -185,6 +185,7 @@ LINT_ORPHAN_BATTERY_PATHS=(
   "scripts/lib/repo-write-boundary.sh"                      # copied into the sandbox
   "apps/web-platform/infra/run-registered-suites.sh"        # copied; a REQUIRED_RUNNERS registration
   # --- consumed workflows, byte-identical to scripts/lint-orphan-consumed-workflows.txt (#9340) ---
+  ".github/workflows/apply-ci-ssh-key-root.yml"
   ".github/workflows/apply-delivery-gap-follower.yml"
   ".github/workflows/apply-deploy-pipeline-fix.yml"
   ".github/workflows/apply-git-data-root-key.yml"
@@ -205,9 +206,11 @@ LINT_ORPHAN_BATTERY_PATHS=(
   ".github/workflows/cutover-inngest.yml"
   ".github/workflows/deploy-docs.yml"
   ".github/workflows/diagnose-inngest-verify.yml"
+  ".github/workflows/egress-chain-measure.yml"
   ".github/workflows/egress-injector-spike.yml"
   ".github/workflows/gdpr-gate-self-test.yml"
   ".github/workflows/git-data-cutover.yml"
+  ".github/workflows/git-data-host-reboot.yml"
   ".github/workflows/git-data-rung2-rehearsal.yml"
   ".github/workflows/image-cve-scan.yml"
   ".github/workflows/image-cve-verdict.yml"
@@ -378,6 +381,7 @@ GIT_DATA_BIRTH_READINESS_GATE_PATHS=(
   "apps/web-platform/infra/cloud-init-git-data.yml"        # the live fixture the gate hashes and interlocks on
   "apps/web-platform/infra/git-data.tf"                    # the plaintext-id interlock fixture
   "apps/web-platform/infra/modules/git-data-userdata"      # the render-module corpus the bound-file digest quantifies over (derived from dirname(cloud-init) — invisible to the operand extraction)
+  "apps/keyward/host/keyward-host.sha256"                  # live B2j pin-existence probe (${ROOT}/apps/keyward/host/keyward-host.sha256)
   ".claude/hooks/grep-q-pipe-guard.test.sh"                # canonical W2_PATTERN source
   "${PR_GATE_MACHINERY_PATHS[@]}"
   "tests/scripts/test-git-data-birth-readiness-gate.sh"    # SELF — see the note above
@@ -606,6 +610,7 @@ webplat_related_files() {
 
 TEST_RELEVANCE_PREFIXES=(
   "apps/web-platform"
+  "apps/keyward"
   "scripts"
   "tests/scripts"
   ".github"

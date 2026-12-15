@@ -182,6 +182,10 @@ export function startInngestExecReceiver(params: {
 
   httpsServer.on("request", (req: IncomingMessage, res: ServerResponse) => {
     if (isForwardedStepCall(req)) {
+      // Force uncompressed internal-hop responses on :8445 so an older web-2
+      // peer forwarding `accept-encoding: gzip` during web-1-first rolling
+      // deploys cannot trigger double-gzip (#14207).
+      req.headers["accept-encoding"] = "identity";
       // The origin-tls pattern: re-emit on the app's own server so the request
       // runs the SAME handler graph — Next, /api/inngest, the SDK HMAC check —
       // as a public call. The marker is trusted because it arrived here, on

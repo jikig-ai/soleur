@@ -6,6 +6,15 @@
 #
 # Usage:
 #   fix-round-seats.sh --files <newline-or-comma file list> [--finding-seats <seat,...>]
+#   fix-round-seats.sh --print-registry
+#   fix-round-seats.sh --resolve-seat <token>
+#
+# The two read-only accessors are how review-seats-token.sh (the Review-Evidence
+# `seats=` generator and post-time check) reads the registry: one source of truth,
+# no copied seat list. `--print-registry` prints one leaf per line in registry order
+# (exit 0). `--resolve-seat` normalizes a token (a `soleur:...:leaf` id or a workflow
+# dimension key) and prints the registry leaf with exit 0; for any other token it prints NOTHING and exits 1 — a
+# model-emitted token is never echoed. Exit 2 when --resolve-seat has no value.
 #
 # stdout: one seat leaf-name per line, deduped, deterministic order (the
 # never-shed safety floor seats emit first).
@@ -42,6 +51,11 @@ fix never resolves empty — unmatched source files emit the code-quality-analys
 floor. An empty --files list emits nothing plus a `note: empty fix diff` stderr
 line (a zero-change round legitimately spawns zero seats).
 
+Read-only accessors (no --files needed):
+  --print-registry       print every registry leaf, one per line, in registry order
+  --resolve-seat <tok>   print the leaf <tok> normalizes to and exit 0; print nothing and exit 1
+                         when it is not a registry leaf
+
 Exit 0 on valid input; exit 2 on usage error.
 EOF
 }
@@ -51,6 +65,17 @@ EOF
 # plugins/soleur/test/review-tier-parity.test.ts pins this set against
 # review.workflow.js DIMENSIONS/agentType — extend both, never one.
 SEAT_REGISTRY='security-sentinel code-quality-analyst git-history-analyzer pattern-recognition-specialist architecture-strategist performance-oracle data-integrity-guardian agent-native-reviewer user-impact-reviewer data-migration-expert deployment-verification-agent code-simplicity-reviewer kieran-rails-reviewer dhh-rails-reviewer typescript-reviewer test-design-reviewer structural-enumeration semgrep-sast shellcheck anti-slop gdpr-gate'
+
+# resolve_leaf <token>: print the registry leaf <token> normalizes to (exit 0); print
+# nothing and exit 1 otherwise, so a model-emitted token is never echoed.
+resolve_leaf() {
+  local t s
+  t="$(dim_to_leaf "${1##*:}")"
+  for s in $SEAT_REGISTRY; do
+    if [[ "$t" == "$s" ]]; then printf '%s\n' "$s"; return 0; fi
+  done
+  return 1
+}
 
 # --finding-seats vocabulary: callers may report seats by workflow DIMENSION
 # key or canonical agent id; both normalize to the leaf name here.
@@ -111,6 +136,13 @@ while [[ $# -gt 0 ]]; do
     --finding-seats)
       [[ $# -ge 2 ]] || { echo "fix-round-seats: --finding-seats needs a value" >&2; exit 2; }
       FINDING_SEATS="$2"; shift 2 ;;
+    --print-registry)
+      for _s in $SEAT_REGISTRY; do printf '%s\n' "$_s"; done
+      exit 0 ;;
+    --resolve-seat)
+      [[ $# -ge 2 ]] || { echo "fix-round-seats: --resolve-seat needs a value" >&2; exit 2; }
+      # Silent on a miss: the token is model-emitted text and must never reach stdout or stderr.
+      resolve_leaf "$2"; exit $? ;;
     -h|--help) usage; exit 0 ;;
     *) echo "fix-round-seats: unknown argument '$1'" >&2; exit 2 ;;
   esac
@@ -189,10 +221,8 @@ declare -F soleur_ctx_sanitize >/dev/null 2>&1 \
 if [[ -n "$FINDING_SEATS" ]]; then
   set -f
   for tok in $(printf '%s' "$FINDING_SEATS" | tr ',' ' '); do
+    if leaf="$(resolve_leaf "$tok")"; then add "$leaf"; continue; fi
     tok="$(dim_to_leaf "${tok##*:}")"
-    for s in $SEAT_REGISTRY; do
-      if [[ "$tok" == "$s" ]]; then add "$tok"; continue 2; fi
-    done
     printf 'unknown-seat: %s\n' "$(printf '%s' "$tok" | soleur_ctx_sanitize)" >&2
   done
   set +f

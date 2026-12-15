@@ -1,6 +1,6 @@
 {
   "name": "soleur",
-  "description": "A full AI organization across engineering, finance, marketing, legal, operations, product, sales, and support that compounds your company knowledge over time.",
+  "description": "Your AI Engineering Department — an AI CTO and specialized engineering workflows with compounding git-tracked memory, plus optional multi-domain specialists.",
   "author": {
     "name": "Jean Deruelle",
     "email": "jean.deruelle@jikigai.com",
@@ -16,7 +16,8 @@
     "soleur",
     "claude-code",
     "ai-agents",
-    "company-as-a-service",
+    "ai-cto",
+    "ai-engineering",
     "solo-founder",
     "orchestration",
     "ux-audit"

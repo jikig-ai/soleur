@@ -64,9 +64,9 @@ after the merge.
    done
    ```
 
-3. **Approve or cancel — never leave a dispatch pending.** This job needs a deployment approval (`environment: web-platform-infra-apply`), and a run held in `waiting` **already holds the `web-1-swap` mutex**. `timeout-minutes` does not bound that: it starts when the job begins executing, and a pending approval survives for up to 30 days. An abandoned dispatch therefore blocks `ci-ssh-token-replace` — the arm deliberately built with no approval gate so credential recovery is never behind a click — as well as the LUKS cutover arms. If you are not going to complete a dispatch, cancel the run.
+3. **Approve or cancel — never leave a dispatch pending.** This job needs a deployment approval (`environment: web-platform-infra-apply`), and a run held in `waiting` **already holds the `web-1-swap` mutex**. `timeout-minutes` does not bound that: it starts when the job begins executing, and a pending approval survives for up to 30 days. An abandoned dispatch therefore blocks other `web-1-swap` jobs (releases, deploy-pipeline-fix, LUKS cutover arms). If you are not going to complete a dispatch, cancel the run.
 
-4. **The CF Access `ci_ssh` credential must be live.** The bridge asserts this itself and fails with a named reason (`ci_ssh_access_denied`) before anything is planned, so you do not need to pre-check it — but if it is dead, the remedy is `apply_target=ci-ssh-token-replace` first (see [ci-ssh-token-replace.md](ci-ssh-token-replace.md)).
+4. **The CF Access `ci_ssh` credential must be live.** The bridge asserts this itself and fails with a named reason (`ci_ssh_access_denied`) before anything is planned, so you do not need to pre-check it — but if it is dead, rotate it out-of-band via `apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret` first (see [cloudflare-service-token-rotation.md](cloudflare-service-token-rotation.md#ci_ssh-service-token---target-ci-ssh-10582)).
 
 ## Fire it
 
@@ -148,7 +148,7 @@ Read that plan first and identify the out-of-scope address. Clear it through the
 
 Triage in **L3 → L7 order** (`hr-ssh-diagnosis-verify-firewall`). The inverted order — opening with an sshd or fail2ban hypothesis — is the #2654→#2681 mistake this ordering exists to prevent.
 
-1. **L3 — credential.** Did the bridge fail with `ci_ssh_access_denied`? Then CF Access is rejecting the `ci_ssh` service token and the remedy is `apply_target=ci-ssh-token-replace` ([runbook](ci-ssh-token-replace.md)) — not anything on this host. `ci_ssh_liveness_unverifiable` / `ci_ssh_liveness_unavailable` mean **nothing was measured**; re-run the drift detector, do not re-mint.
+1. **L3 — credential.** Did the bridge fail with `ci_ssh_access_denied`? Then CF Access is rejecting the `ci_ssh` service token and the remedy is `cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret` ([runbook](cloudflare-service-token-rotation.md#ci_ssh-service-token---target-ci-ssh-10582)) — not anything on this host. `ci_ssh_liveness_unverifiable` / `ci_ssh_liveness_unavailable` mean **nothing was measured**; re-run the drift detector, do not rotate.
 2. **L3 — firewall.** Applies to the operator-local apply path only, **not** to this CI arm — CI reaches web-1 through the tunnel, not through `var.admin_ips`. If you are seeing `connection reset by peer` from a **local** terraform run, that is admin-IP drift (`/soleur:admin-ip-refresh`, [admin-ip-drift.md](admin-ip-drift.md)), not an sshd fault.
 3. **L3 — tunnel / routing.** Read the teardown step's `=== /tmp/cloudflared.log (last 200 lines) ===` block. An unhealthy tunnel or a mismatched pinned binary shows here. The version and SHA-256 are pinned in the workflow env (`CLOUDFLARED_VERSION` / `CLOUDFLARED_SHA256`).
 4. **L7 — service.** Only after all three L3 checks are verified green. sshd config drift or a fail2ban ban on the runner's tunnel-side address. The no-SSH read that actually tests *this* hypothesis is a Better Stack query on the `sshd` identifier — it is in Source 4's allow-list precisely so `Accepted publickey` / `Failed publickey` are answerable off-box:
@@ -169,7 +169,7 @@ Verify **off-host**. No SSH (`hr-no-ssh-fallback-in-runbooks`).
 
 1. **The apply asserted it already.** The provisioner greps the delivered `/etc/vector/vector.toml` for its expected Source-4 tags and asserts `vector.service` is active, so a green run is already evidence the file landed and the agent came back. The checks below are the independent confirmation.
 
-2. **Deploy-status webhook** — single authenticated GET, no SSH. This is one tunnel with **multiple connector replicas** and Cloudflare load-balances across them (`tunnel.tf:32`, `:79`), so the connector that answers is not pinned — but the `deploy.` ingress rule's *service* is origin-relative and pinned to `var.web_hosts["web-1"].private_ip:9000` (`tunnel.tf:53-54`, #6594). Whichever replica answers therefore proxies to web-1:
+2. **Deploy-status webhook** — single authenticated GET, no SSH. This is one tunnel with **multiple connector replicas** and Cloudflare load-balances across them (`tunnel.tf:32`, `:79`), so the connector that answers is not pinned — but the `deploy.` ingress rule's *service* is origin-relative: it goes to web-1's stunnel `:9443`, which proxies to webhook on loopback `:9000` (`tunnel.tf` `local.tunnel_origin_deploy`, #6594; ADR-346). Whichever replica answers therefore proxies to web-1:
 
    ```bash
    WS=$(doppler secrets get WEBHOOK_DEPLOY_SECRET -p soleur -c prd_terraform --plain)

@@ -1307,15 +1307,181 @@ _t_pr5_case() { # <label> <unpushed: 0|1>
   fi
   local head; head=$(git -C "$wt" rev-parse HEAD)
   _prf_advance_main "$tmp" file.txt
+  # State O is never asked whether the branch is gone (#13974): a probe answering rc 2 here would skip
+  # the sync, so this shim makes the state-L-only restriction observable.
+  _prf_lsremote_shim "$tmp" "$wt" feat-x 2
   _prf_run "$tmp" "$wt" "gh pr merge 4242 --squash"
   _assert_allowed "$label"
   local ok=1
   [[ "$(_prf_context)" == *"merged origin/main into feat-x and pushed"* ]] || ok=0
   git -C "$tmp/origin.git" merge-base --is-ancestor "$head" refs/heads/feat-x 2>/dev/null || ok=0
-  _verdict "$label: synced and pushed" "$ok" "context=$(_prf_context)"
+  [[ ! -e "$tmp/ls-remote.calls" ]] || ok=0
+  _verdict "$label: synced and pushed, origin never probed" "$ok" "context=$(_prf_context) calls=$(cat "$tmp/ls-remote.calls" 2>/dev/null || echo none)"
 }
 t_pr5_own_checkout_syncs() { _t_pr5_case "T-PR5 own checkout at PR head → allowed" 0; }
 t_pr5b_own_checkout_unpushed_trailer() { _t_pr5_case "T-PR5b own checkout, unpushed trailer commit → allowed" 1; }
+
+# --- T-GONE1-5: state L on a squash-merged branch never pushes it back (#13974 review A2) ---------------
+# A target-less merge (state L) from a branch whose PR squash-merged and whose remote branch was deleted:
+# main advanced past the merge-base (the squash itself), so the sync would `git merge origin/main` and
+# `git push origin HEAD`, recreating the deleted branch on origin. The hook asks
+# `ls-remote --exit-code origin refs/heads/<b>` before the sync: rc 2 (gone) skips it and says why, rc 0
+# keeps it, and any other rc is inconclusive and skips it with its own note (CTO ruling G1).
+# Modes:
+#   stale   — plain push, remote branch deleted, the stale refs/remotes/origin/<b> survives.
+#   pruned  — `push -u`, remote branch deleted, then `fetch --prune` (what cleanup-merged runs) removes
+#             the tracking ref; only the configured upstream says the branch was pushed (CTO ruling F5, fork A).
+#   dirty   — stale, plus a tracked edit: the rc-2 exit sits ABOVE the uncommitted-changes check, so a
+#             gone branch is reported as gone, not as dirty.
+#   rc:<n>  — the remote branch still exists and a git shim answers the probe with rc <n>: rc 0 keeps the
+#             sync; 128 (a read failure) and 124 (a timeout) skip it with the inconclusive note. The shim
+#             also records that the probe ran bounded and prompt-free (the row exports GIT_TERMINAL_PROMPT=1).
+#   rcdirty — rc 128 plus a tracked edit: the inconclusive skip sits BELOW the uncommitted-changes check,
+#             so a live branch with a dirty tree is still denied (#13974 panel 2, A1).
+_prf_lsremote_shim() { # <tmp> <work> <branch> <rc>
+  local tmp="$1" work="$2" b="$3" rc="$4" real_git
+  assert_fixture_dir "$tmp"
+  real_git=$(command -v git)
+  cat > "$tmp/stub/git" <<SH
+#!/usr/bin/env bash
+for a in "\$@"; do
+  if [[ "\$a" == ls-remote ]]; then
+    if [[ \$# -eq 6 && "\$1" == -C && "\$2" == "$work" && "\$3" == ls-remote && "\$4" == --exit-code && "\$5" == origin && "\$6" == "refs/heads/$b" ]]; then
+      echo "called GTP=\${GIT_TERMINAL_PROMPT-unset} parent=\$(ps -o comm= -p "\$PPID" 2>/dev/null | tr -d ' ')" >> "$tmp/ls-remote.calls"
+      exit $rc
+    fi
+    echo "unmodeled: \$*" >> "$tmp/ls-remote.calls"
+    exit 64
+  fi
+done
+exec "$real_git" "\$@"
+SH
+  chmod +x "$tmp/stub/git"
+}
+_prf_expected_lsremote_call() {
+  # Arm guard (#8616): the bound is observed only through a timeout parent, so with no
+  # timeout binary this arm is not run and the row reports UNRESOLVED, never green.
+  if command -v timeout >/dev/null 2>&1; then echo "called GTP=0 parent=timeout"
+  else
+    echo "UNRESOLVED: timeout missing — the bounded ls-remote probe arm not run; put a timeout binary on PATH (macOS Homebrew coreutils: its gnubin directory first)" >&2
+    echo "unresolved: no timeout binary on PATH"
+  fi
+}
+_t_gone_case() { # <label> <stale|pruned|dirty|rc:N|rcdirty>
+  local label="$1" mode="$2"
+  local tmp; tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _prf_setup "$tmp"
+  _prf_wt "$tmp" feat-x
+  local wt="$tmp/wt-feat-x"
+  sed -i '1s/.*/branch-l1/' "$wt/file.txt"
+  git -C "$wt" commit -aq -m "feat: file change" -m "Reviewed-By-Soleur: soleur:review"
+  if [[ "$mode" == pruned ]]; then git -C "$wt" push -q -u origin feat-x
+  else git -C "$wt" push -q origin feat-x; fi
+  # The squash-merge lands the branch's change on main.
+  git -C "$tmp/root" worktree add -q --detach "$tmp/sq" main
+  sed -i '1s/.*/branch-l1/' "$tmp/sq/file.txt"
+  git -C "$tmp/sq" commit -aq -m "feat: file change (#4250)"
+  git -C "$tmp/sq" push -q origin HEAD:main
+  git -C "$tmp/root" worktree remove --force "$tmp/sq"
+  local head; head=$(git -C "$wt" rev-parse HEAD)
+  local ok=1
+  case "$mode" in
+    stale|pruned|dirty)
+      git -C "$tmp/origin.git" update-ref -d refs/heads/feat-x
+      # dirty: a tracked edit pins the probe ABOVE the uncommitted-changes check (G12 row 1).
+      if [[ "$mode" == dirty ]]; then
+        printf 'dirty\n' >> "$wt/file.txt"
+        git -C "$wt" diff --quiet HEAD && { printf 'FATAL: %s fixture tree is not dirty\n' "$label" >&2; exit 1; }
+      fi
+      if [[ "$mode" == pruned ]]; then
+        git -C "$wt" fetch -q --no-tags --prune origin
+        # Precondition: the fixture is the pruned state, with only the upstream config left.
+        if git -C "$wt" rev-parse --verify -q refs/remotes/origin/feat-x >/dev/null \
+          || [[ "$(git -C "$wt" for-each-ref --format='%(upstream)' refs/heads/feat-x)" != refs/remotes/origin/feat-x ]]; then
+          printf 'FATAL: %s fixture is not the pruned state\n' "$label" >&2; exit 1
+        fi
+      fi
+      _prf_run "$tmp" "$wt" "gh pr merge --squash"
+      _assert_allowed "$label → allowed"
+      git -C "$tmp/origin.git" rev-parse --verify -q refs/heads/feat-x >/dev/null && ok=0
+      [[ "$(git -C "$wt" rev-parse HEAD)" == "$head" ]] || ok=0
+      [[ "$(_prf_context)" == "Pre-merge hook: origin/feat-x no longer exists (the PR merged or its branch was deleted); skipped the origin/main sync so no push recreates it. Run post-merge steps from a fresh worktree on origin/main. If the PR was closed without merging, push the work under a NEW branch name and open a new PR." ]] || ok=0
+      [[ "$PRF_REASON" != *"Uncommitted changes"* ]] || ok=0
+      _verdict "$label: no sync merge, no push recreating origin/feat-x, and the skip is reported" "$ok" \
+        "context=$(_prf_context) origin_feat_x=$(git -C "$tmp/origin.git" rev-parse --verify -q refs/heads/feat-x || echo absent) head_moved=$([[ "$(git -C "$wt" rev-parse HEAD)" == "$head" ]] && echo no || echo yes)"
+      ;;
+    rc:0)
+      _prf_lsremote_shim "$tmp" "$wt" feat-x 0
+      local GIT_TERMINAL_PROMPT=1; export GIT_TERMINAL_PROMPT
+      _prf_run "$tmp" "$wt" "gh pr merge --squash"
+      _assert_allowed "$label → allowed"
+      [[ "$(_prf_context)" == *"merged origin/main into feat-x and pushed"* ]] || ok=0
+      [[ "$(git -C "$wt" rev-parse HEAD)" != "$head" ]] || ok=0
+      [[ "$(cat "$tmp/ls-remote.calls" 2>/dev/null)" == "$(_prf_expected_lsremote_call)" ]] || ok=0
+      _verdict "$label: rc 0 (present) keeps the sync; the probe ran once, bounded and prompt-free" "$ok" \
+        "context=$(_prf_context) calls=$(cat "$tmp/ls-remote.calls" 2>/dev/null || echo none)"
+      ;;
+    rcdirty)
+      # A1: the inconclusive skip must not bypass the uncommitted-changes deny on a live branch.
+      _prf_lsremote_shim "$tmp" "$wt" feat-x 128
+      printf 'dirty\n' >> "$wt/file.txt"
+      git -C "$wt" diff --quiet HEAD && { printf 'FATAL: %s fixture tree is not dirty\n' "$label" >&2; exit 1; }
+      _prf_run "$tmp" "$wt" "gh pr merge --squash"
+      [[ "$(_prf_decision)" == deny ]] || ok=0
+      [[ "$PRF_REASON" == "BLOCKED: Uncommitted changes detected. Commit before merging."* ]] || ok=0
+      [[ "$(_prf_context)" != *"could not confirm"* ]] || ok=0
+      [[ "$(git -C "$wt" rev-parse HEAD)" == "$head" ]] || ok=0
+      _verdict "$label: an inconclusive probe on a live branch with a dirty tree is denied as dirty" "$ok" \
+        "decision=$(_prf_decision) reason=${PRF_REASON:0:300} context=$(_prf_context)"
+      ;;
+    rc:*)
+      # CTO ruling G1: an inconclusive probe (timeout, read failure) skips the sync too.
+      _prf_lsremote_shim "$tmp" "$wt" feat-x "${mode#rc:}"
+      local GIT_TERMINAL_PROMPT=1; export GIT_TERMINAL_PROMPT
+      _prf_run "$tmp" "$wt" "gh pr merge --squash"
+      _assert_allowed "$label → allowed"
+      [[ "$(_prf_context)" == "Pre-merge hook: origin could not confirm origin/feat-x exists (the probe timed out or failed); skipped the origin/main sync so no push can recreate a deleted branch. The merge itself is not blocked; if the PR already merged, run post-merge steps from a fresh worktree on origin/main." ]] || ok=0
+      [[ "$(git -C "$wt" rev-parse HEAD)" == "$head" ]] || ok=0
+      [[ "$(cat "$tmp/ls-remote.calls" 2>/dev/null)" == "$(_prf_expected_lsremote_call)" ]] || ok=0
+      _verdict "$label: an inconclusive probe skips the sync and says so; the probe ran once, bounded and prompt-free" "$ok" \
+        "context=$(_prf_context) head_moved=$([[ "$(git -C "$wt" rev-parse HEAD)" == "$head" ]] && echo no || echo yes) calls=$(cat "$tmp/ls-remote.calls" 2>/dev/null || echo none)"
+      ;;
+  esac
+}
+t_gone1_state_l_no_push_after_remote_delete() { _t_gone_case "T-GONE1 state L, remote branch deleted, stale tracking ref" stale; }
+t_gone2_pruned_tracking_ref_no_push() { _t_gone_case "T-GONE2 state L, remote branch deleted and the tracking ref pruned" pruned; }
+t_gone3_probe_read_failure_skips_sync() { _t_gone_case "T-GONE3 state L, probe rc 128" rc:128; }
+t_gone3b_probe_timeout_skips_sync() { _t_gone_case "T-GONE3b state L, probe rc 124" rc:124; }
+t_gone3c_probe_present_keeps_sync() { _t_gone_case "T-GONE3c state L, probe rc 0" rc:0; }
+t_gone3d_probe_failure_dirty_tree_denied() { _t_gone_case "T-GONE3d state L, probe rc 128, dirty tree" rcdirty; }
+t_gone4_dirty_tree_reports_gone() { _t_gone_case "T-GONE4 state L, remote branch deleted, dirty tree" dirty; }
+# T-GONE5 (G12 row 2): a never-pushed branch whose upstream is origin/main (worktree add
+# --track origin/main) is not probed; only the exact refs/remotes/origin/<b> upstream counts.
+t_gone5_upstream_main_never_pushed_not_probed() {
+  local tmp; tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _prf_setup "$tmp"
+  git -C "$tmp/root" fetch -q --no-tags origin
+  git -C "$tmp/root" worktree add -q --track -b feat-y "$tmp/wt-feat-y" origin/main
+  local wt="$tmp/wt-feat-y"
+  if [[ "$(git -C "$wt" for-each-ref --format='%(upstream)' refs/heads/feat-y)" != refs/remotes/origin/main ]]; then
+    printf 'FATAL: T-GONE5 fixture upstream is not origin/main\n' >&2; exit 1
+  fi
+  sed -i '1s/.*/branch-y/' "$wt/file.txt"
+  git -C "$wt" commit -aq -m "feat: y" -m "Reviewed-By-Soleur: soleur:review"
+  _prf_advance_main "$tmp" file.txt   # overlapping, so the sync merges rather than taking the disjoint-delta exit
+  local head; head=$(git -C "$wt" rev-parse HEAD)
+  _prf_lsremote_shim "$tmp" "$wt" feat-y 2
+  _prf_run "$tmp" "$wt" "gh pr merge --squash"
+  _assert_allowed "T-GONE5 never-pushed branch with upstream origin/main → allowed"
+  local ok=1
+  [[ "$(_prf_context)" == *"merged origin/main into feat-y and pushed"* ]] || ok=0
+  [[ "$(git -C "$wt" rev-parse HEAD)" != "$head" ]] || ok=0
+  [[ ! -e "$tmp/ls-remote.calls" ]] || ok=0
+  _verdict "T-GONE5 the sync ran and origin was never asked" "$ok" \
+    "context=$(_prf_context) calls=$(cat "$tmp/ls-remote.calls" 2>/dev/null || echo none)"
+}
 
 # --- T-PR6: a non-hex headRefOid never becomes a revision ---------------------
 t_pr6_non_hex_oid() {
@@ -1562,19 +1728,54 @@ t_pr18_fork_pr() {
   _verdict "T-PR18 reason names the fork" "$ok" "reason=${PRF_REASON:0:200}"
 }
 
-# --- T-PR19: a PR that is not OPEN lends no evidence -----------------------------
-t_pr19_not_open() {
+# --- T-PR19-19d: a PR that is not OPEN (MERGED, CLOSED) lends no evidence and gets no same-branch push advice
+_t_pr19_case() { # <label> <state> [fetchfail]
+  local label="$1" st="$2" fetch="${3:-}"
   local tmp; tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"; trap - RETURN' RETURN
   _prf_setup "$tmp"
   _prf_wt "$tmp" feat-x
   _prf_commit "$tmp/wt-feat-x" "chore: merged work" "Reviewed-By-Soleur: soleur:review"
-  _prf_pr "$tmp" 4242 feat-x "$(git -C "$tmp/wt-feat-x" rev-parse HEAD)" false MERGED
+  _prf_pr "$tmp" 4242 feat-x "$(git -C "$tmp/wt-feat-x" rev-parse HEAD)" false "$st"
+  # fetchfail: origin/main cannot be fetched, so the fetch-failure note would fire (G7).
+  [[ "$fetch" == fetchfail ]] && git -C "$tmp/root" remote set-url origin "$tmp/absent-origin.git"
   _prf_run "$tmp" "$tmp/root" "gh pr merge 4242 --squash"
-  assert_deny "T-PR19 MERGED PR's evidence is not borrowed" "$tmp/incidents" \
+  assert_deny "$label $st PR's evidence is not borrowed" "$tmp/incidents" \
     "$PRF_OUT" "$PRF_RC" "rf-never-skip-qa-review-before-merging"
-  local ok=1; [[ "$PRF_REASON" == *"is MERGED, not OPEN"* ]] || ok=0
-  _verdict "T-PR19 reason names the state" "$ok" "reason=${PRF_REASON:0:200}"
+  local ok=1 tail
+  if [[ "$st" == CLOSED ]]; then
+    tail=" PR #4242 is CLOSED without merging: do not push its branch and do not re-issue gh pr merge for it. Push the work under a NEW branch name and open a new PR. "
+  else
+    tail=" PR #4242 is $st, so there is nothing left to merge: do not push its branch (if origin deleted it, a push recreates it) and do not re-issue gh pr merge for it. Run post-merge steps, or the merge of another PR, from a fresh worktree on origin/main. "
+  fi
+  [[ "$PRF_REASON" == *"is $st, not OPEN"* ]] || ok=0
+  [[ "$PRF_REASON" == *"$tail"* ]] || ok=0
+  [[ "$PRF_REASON" != *"then git push"* && "$PRF_REASON" != *"Run the trailer script and the push"* && "$PRF_REASON" != *"emit-review-trailer"* ]] || ok=0
+  [[ "$PRF_REASON" != *"re-issue."* && "$PRF_REASON" != *"could not be fetched"* ]] || ok=0
+  if [[ "$fetch" == fetchfail ]]; then
+    [[ "$PRF_REASON" == *"none (local signals skipped)"* ]] || ok=0   # the fetch really failed
+  fi
+  _verdict "$label reason names the state and gives no review, same-branch push or re-issue advice" "$ok" "reason=${PRF_REASON:0:600}"
+}
+t_pr19_not_open() { _t_pr19_case "T-PR19" MERGED; }
+t_pr19b_closed() { _t_pr19_case "T-PR19b" CLOSED; }
+t_pr19c_merged_fetch_failed() { _t_pr19_case "T-PR19c" MERGED fetchfail; }
+# T-PR19d: a PR read with no state field keeps the default advice (the "-" sentinel is not a state).
+t_pr19d_stateless_keeps_default() {
+  local tmp; tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _prf_setup "$tmp"
+  _prf_wt "$tmp" feat-x
+  _prf_commit "$tmp/wt-feat-x" "chore: work" "Reviewed-By-Soleur: soleur:review"
+  jq -nc --arg o "$(git -C "$tmp/wt-feat-x" rev-parse HEAD)" \
+    '{headRefName: "feat-x", headRefOid: $o, isCrossRepository: false}' > "$tmp/stub/pr-4242.json"
+  _prf_run "$tmp" "$tmp/root" "gh pr merge 4242 --squash"
+  assert_deny "T-PR19d state-less PR read → denied" "$tmp/incidents" \
+    "$PRF_OUT" "$PRF_RC" "rf-never-skip-qa-review-before-merging"
+  local ok=1
+  [[ "$PRF_REASON" == *" Run the trailer script as its own command, then git push, then re-issue gh pr merge"* ]] || ok=0
+  [[ "$PRF_REASON" != *"nothing left to merge"* && "$PRF_REASON" != *"CLOSED without merging"* ]] || ok=0
+  _verdict "T-PR19d no state field keeps the default tail" "$ok" "reason=${PRF_REASON:0:600}"
 }
 
 # --- T-PR20: cd into a checkout of ANOTHER repository → legacy -------------------
@@ -4193,6 +4394,14 @@ for _case in \
   t_pr4_no_sync_on_other_branch \
   t_pr5_own_checkout_syncs \
   t_pr5b_own_checkout_unpushed_trailer \
+  t_gone1_state_l_no_push_after_remote_delete \
+  t_gone2_pruned_tracking_ref_no_push \
+  t_gone3_probe_read_failure_skips_sync \
+  t_gone3b_probe_timeout_skips_sync \
+  t_gone3c_probe_present_keeps_sync \
+  t_gone3d_probe_failure_dirty_tree_denied \
+  t_gone4_dirty_tree_reports_gone \
+  t_gone5_upstream_main_never_pushed_not_probed \
   t_pr6_non_hex_oid \
   t_pr7_gh_fails_legacy \
   t_pr8_same_name_diverged \
@@ -4207,6 +4416,9 @@ for _case in \
   t_pr17_donor_pr_refused \
   t_pr18_fork_pr \
   t_pr19_not_open \
+  t_pr19b_closed \
+  t_pr19c_merged_fetch_failed \
+  t_pr19d_stateless_keeps_default \
   t_pr20_cd_other_repo \
   t_pr21_own_branch_behind \
   t_q1_queued_skips_sync \
@@ -4338,7 +4550,7 @@ echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL CASES=$CASES"
 # Anti-vacuity floor (ADR-193): the bound is a literal directly above its `if`,
 # and the report is printf + exit, not a helper the floor exists to backstop.
-EXPECTED_CASES=155
+EXPECTED_CASES=166
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: anti-vacuity: %d case(s) executed, floor is %d. The suite ran but did not assert what it claims to.\n' \
     "$CASES" "$EXPECTED_CASES" >&2

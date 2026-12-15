@@ -556,6 +556,14 @@ else
   no "the workflow's positive-control anchor [$wf_anchor] does NOT match the emitted verdict line — the workflow would fail closed on every run: ${MON_OUT:0:200}"
 fi
 
+# (y2) #13772 OK-line cipher/keysize anchor parity against workspaces-luks-verify.yml
+wf_cipher_anchor="$(grep -v '^[[:space:]]*#' "$VERIFY_WF" | grep -oE "grep -cE '\^\\\\\[luks-monitor\\\\\] OK: /mnt/data is LUKS-backed [^']+'" | sed -n '1p' | sed -E "s/^grep -cE '//; s/'$//")"
+if [ -n "$wf_cipher_anchor" ] && printf '%s\n' "$MON_OUT" | grep -cE "$wf_cipher_anchor" >/dev/null; then
+  ok "#13772 verify workflow OK-line cipher/keysize anchor matches emitted OK line (producer/consumer pinned)"
+else
+  no "#13772 workflow OK-line cipher/keysize anchor [$wf_cipher_anchor] does NOT match emitted OK line: ${MON_OUT:0:300}"
+fi
+
 # ===========================================================================
 # (t) #6808 — THE HEARTBEAT PUSH, both arms fatal.
 #
@@ -1193,10 +1201,166 @@ else
   no "#13702 workspaces_luks_emit unset default tags wrong: $(cat "$_sbody_13702_unk" 2>/dev/null || echo '<absent>')"
 fi
 
+# ===========================================================================
+# #13772 — Active LUKS cipher & keysize verification (cryptsetup status)
+# ===========================================================================
+
+# (13772-a) Healthy 512 bits (default stub) emits cipher=aes-xts-plain64 keysize=512 before boot_id=
+mon_prepare "$PROBE"
+mon_run
+if [ "$MON_RC" -eq 0 ] && monOut 'header=readable cipher=aes-xts-plain64 keysize=512 boot_id='; then
+  ok "#13772 healthy 512 bits emits cipher=aes-xts-plain64 keysize=512 before boot_id="
+else
+  no "#13772 healthy 512 bits OK line wrong (rc=$MON_RC): ${MON_OUT:0:300}"
+fi
+
+# (13772-b) Healthy 512 [bits] (cryptsetup 2.7+ bracket format) exits 0 and emits keysize=512
+mon_prepare "$PROBE"
+mon_run "MON_KEYSIZE=512 [bits]"
+if [ "$MON_RC" -eq 0 ] && monOut 'header=readable cipher=aes-xts-plain64 keysize=512 boot_id='; then
+  ok "#13772 healthy 512 [bits] bracket format exits 0 and emits keysize=512"
+else
+  no "#13772 512 [bits] format failed (rc=$MON_RC): ${MON_OUT:0:300}"
+fi
+
+# (13772-c) Wrong unit (512 bytes) -> rc=1, FAIL (cipher_unreadable), 0 heartbeats
+mon_prepare "$PROBE"
+mon_run "MON_KEYSIZE=512 bytes"
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (cipher_unreadable):'; then
+  ok "#13772 wrong keysize unit (512 bytes) fails closed as cipher_unreadable with 0 heartbeats"
+else
+  no "#13772 wrong keysize unit failed wrong (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+
+# (13772-d) Absent cipher line -> rc=1, FAIL (cipher_unreadable), 0 heartbeats
+mon_prepare "$PROBE"
+mon_run "MON_CIPHER="
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (cipher_unreadable):'; then
+  ok "#13772 absent cipher line fails closed as cipher_unreadable with 0 heartbeats"
+else
+  no "#13772 absent cipher line failed wrong (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+
+# (13772-e) Absent keysize line -> rc=1, FAIL (cipher_unreadable), 0 heartbeats
+mon_prepare "$PROBE"
+mon_run "MON_KEYSIZE="
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (cipher_unreadable):'; then
+  ok "#13772 absent keysize line fails closed as cipher_unreadable with 0 heartbeats"
+else
+  no "#13772 absent keysize line failed wrong (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+
+# (13772-f) Weak cipher (aes-cbc-essiv:sha256) -> rc=1, FAIL (cipher_weak), 0 heartbeats, Sentry JSON carries cipher+keysize tags
+mon_prepare "$PROBE"
+_sbody_13772="$MON_DIR/sentry-body-13772.json"
+mon_run "MON_CIPHER=aes-cbc-essiv:sha256" "MON_SENTRY_DSN=$EM_FAKE_DSN" "MON_SENTRY_BODY_FILE=$_sbody_13772"
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (cipher_weak):' && monOut 'cipher=aes-cbc-essiv:sha256 keysize=512'; then
+  ok "#13772 weak cipher fails closed as cipher_weak with 0 heartbeats and cipher/keysize log fields"
+else
+  no "#13772 weak cipher failed wrong (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+if [ -s "$_sbody_13772" ] && jq -e '
+  .tags.feature == "workspaces-luks"
+  and .tags.op == "workspaces-luks-drift"
+  and .tags.reason == "cipher_weak"
+  and .tags.cipher == "aes-cbc-essiv:sha256"
+  and .tags.keysize == "512"
+' "$_sbody_13772" >/dev/null 2>&1; then
+  ok "#13772 Sentry envelope JSON carries scrubbed cipher and keysize tags on cipher_weak"
+else
+  no "#13772 Sentry envelope JSON missing cipher/keysize tags: $(cat "$_sbody_13772" 2>/dev/null || echo '<absent>')"
+fi
+
+# (13772-g) Weak keysize (256 bits) -> rc=1, FAIL (cipher_weak), 0 heartbeats
+mon_prepare "$PROBE"
+mon_run "MON_KEYSIZE=256 bits"
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (cipher_weak):' && monOut 'cipher=aes-xts-plain64 keysize=256'; then
+  ok "#13772 weak keysize (256 bits) fails closed as cipher_weak with 0 heartbeats"
+else
+  no "#13772 weak keysize failed wrong (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+
+# (13772-h) Non-zero cryptsetup status exit (rc=4 with stdout) -> FAIL (cryptsetup_status_missing)
+mon_prepare "$PROBE"
+mon_run "MON_STATUS_RC=4" "MON_STATUS_OUT=workspaces is inactive."
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (cryptsetup_status_missing):'; then
+  ok "#13772 non-zero cryptsetup status exit with non-empty stdout still fails as cryptsetup_status_missing"
+else
+  no "#13772 non-zero cryptsetup status exit failed wrong (rc=$MON_RC): ${MON_OUT:0:300}"
+fi
+
+# (13772-i) P0-over-P1 precedence: weak cipher + device_not_luks -> emits device_not_luks (never masked by cipher_weak) while carrying cipher/keysize tags
+mon_prepare "$PROBE"
+mon_run "MON_CIPHER=aes-cbc-essiv:sha256" "MON_DEV_TYPE=ext4"
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (device_not_luks):' && monOut 'cipher=aes-cbc-essiv:sha256 keysize=512'; then
+  ok "#13772 P0 device_not_luks is never masked by P1 cipher_weak and still logs cipher/keysize"
+else
+  no "#13772 P0-over-P1 precedence broken (rc=$MON_RC): ${MON_OUT:0:300}"
+fi
+
+# (13772-j) Static & behavioral unset-default pins on workspaces-luks-emit.sh cipher/keysize Sentry tags
+_missing_13772_tags=""
+for _t in cipher keysize; do
+  have '^[[:space:]]*body=\$\(printf.*'"\"$_t\":\"%s\"" "$EMIT" || _missing_13772_tags="$_missing_13772_tags $_t"
+done
+if [ -z "$_missing_13772_tags" ]; then
+  ok "#13772 workspaces-luks-emit.sh Sentry envelope printf template carries cipher and keysize tags"
+else
+  no "#13772 workspaces-luks-emit.sh Sentry envelope printf template missing tag(s):$_missing_13772_tags"
+fi
+mon_prepare "$PROBE"
+_sbody_13772_unk="$MON_DIR/sentry-body-13772-unk.json"
+env -u WL_CIPHER -u WL_KEYSIZE \
+  PATH="$MON_DIR/bin:$PATH" CALLS="$CALLS" MARKER_LOG="$MARKER_LOG" \
+  MON_SENTRY_DSN="$EM_FAKE_DSN" MON_SENTRY_BODY_FILE="$_sbody_13772_unk" \
+  WL_REASON=mapper_absent EMIT="$EMIT" \
+  bash -c '. "$EMIT"; workspaces_luks_emit' >/dev/null 2>&1 || true
+if [ -s "$_sbody_13772_unk" ] && jq -e '.tags.cipher == "unknown" and .tags.keysize == "unknown"' "$_sbody_13772_unk" >/dev/null 2>&1; then
+  ok "#13772 workspaces_luks_emit defaults cipher and keysize Sentry tags to unknown when unset"
+else
+  no "#13772 workspaces_luks_emit unset cipher/keysize default wrong: $(cat "$_sbody_13772_unk" 2>/dev/null || echo '<absent>')"
+fi
+
+# (13772-k) Unscrubbed validation invariant: tainted cipher with trailing quote fails closed as cipher_weak while logging scrubbed value
+mon_prepare "$PROBE"
+mon_run 'MON_CIPHER=aes-xts-plain64"'
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (cipher_weak):' && monOut 'cipher=aes-xts-plain64 keysize=512'; then
+  ok "#13772 tainted cipher value fails unscrubbed validation as cipher_weak while logging scrubbed cipher=aes-xts-plain64"
+else
+  no "#13772 tainted cipher validation broken (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+
+# (13772-l) Step-6 precedence: P0 workspace_count_shortfall is never masked by Step-6b P1 cipher_weak
+mon_prepare "$PROBE"; mkdir -p "$WSDIR/ws-a"; seed_count 8
+mon_run LUKS_MONITOR_ASSERT_READYZ=1 "MON_CIPHER=aes-cbc-essiv:sha256"
+if [ "$MON_RC" -eq 3 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (workspace_count_shortfall):' && ! monOut 'FAIL (cipher_weak):'; then
+  ok "#13772 Step-6 P0 workspace_count_shortfall is never masked by Step-6b P1 cipher_weak"
+else
+  no "#13772 Step-6 over Step-6b precedence broken (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+
+# (13772-m) Provably weak cipher + unparseable keysize emits cipher_weak (never downgraded to cipher_unreadable)
+mon_prepare "$PROBE"
+mon_run "MON_CIPHER=aes-cbc-essiv:sha256" "MON_KEYSIZE=512 bytes"
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (cipher_weak):'; then
+  ok "#13772 provably weak cipher with unparseable keysize emits cipher_weak (not downgraded to cipher_unreadable)"
+else
+  no "#13772 weak-over-unreadable precedence broken (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+
+# (13772-n) cipher_unreadable logs scrubbed raw cryptsetup status cipher/keysize snippet (no-SSH diagnostic)
+mon_prepare "$PROBE"
+mon_run "MON_KEYSIZE=512 bytes"
+if [ "$MON_RC" -eq 1 ] && monOut 'cipher unreadable: raw=' && monOut 'keysize: 512 bytes'; then
+  ok "#13772 cipher_unreadable logs scrubbed raw cryptsetup status snippet before exiting"
+else
+  no "#13772 cipher_unreadable raw diagnostic snippet missing (rc=$MON_RC): ${MON_OUT:0:300}"
+fi
+
 # Anti-vacuity: an EXACT assertion count (deleting a block of cases, e.g. (t5)/(t6), must not leave the suite
 # green; adding one means moving the number). A host with a readable /etc/default/luks-monitor reports the
 # three emit-skip cases as one skip line, hence the adjustment.
-EXPECTED_PASSES=168
+EXPECTED_PASSES=185
 [ -r /etc/default/luks-monitor ] && EXPECTED_PASSES=$((EXPECTED_PASSES - 2))
 if [ "$passes" -ne "$EXPECTED_PASSES" ]; then no "count: ${passes} assertions passed, expected exactly ${EXPECTED_PASSES} — a block of cases was deleted or added without moving the number"; fi
 
@@ -1207,7 +1371,7 @@ echo "=== luks-monitor.test.sh: ${passes} passed, ${fails} failed ==="
 # counting. It reports through printf + exit 1, never through no() (ADR-193), and its bound is the
 # literal on the line directly above the `if`, so guard-vacuity-floor can mutation-test it. Raise it
 # when adding rows.
-LUKS_MONITOR_MIN_PASS=166
+LUKS_MONITOR_MIN_PASS=183
 if [ "$passes" -lt "$LUKS_MONITOR_MIN_PASS" ]; then
   printf '[FATAL] luks-monitor.test.sh: only %s assertions passed (floor %s) — a case was dropped, stopped dispatching, or its verdict was discarded\n' "$passes" "$LUKS_MONITOR_MIN_PASS" >&2
   exit 1

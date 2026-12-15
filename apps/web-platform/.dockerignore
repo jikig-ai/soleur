@@ -129,6 +129,12 @@ infra/
 !infra/luks-monitor.sh
 !infra/luks-monitor.service
 !infra/luks-monitor.timer
+# (#13782, ADR-346) Deploy webhook TLS 1.3 terminator + health timer (3-way lockstep with Dockerfile + server.tf).
+!infra/webhook-tls.conf.tmpl
+!infra/soleur-webhook-tls.sh
+!infra/soleur-webhook-tls.service
+!infra/soleur-webhook-tls-health.service
+!infra/soleur-webhook-tls-health.timer
 scripts/
 # Allow the post-build dev-signin grep gate (R3 / feat-dev-signin-bypass).
 # The Dockerfile builder stage runs `bash scripts/assert-dev-signin-eliminated.sh`
@@ -148,6 +154,9 @@ scripts/
 # #5863 outer-wrap canary shared payload — baked for the `--replay-outer`
 # arm (the probe content is piped into the realized mountns via `bash -s`).
 !scripts/tenant-isolation-inner-probe.sh
+# #11637 PR-3b2: the builder stage runs `node scripts/build-egress-bundles.mjs` to bundle the per-session
+# egress hook (infra/egress-hook.mjs); without this re-include the RUN step fails with MODULE_NOT_FOUND.
+!scripts/build-egress-bundles.mjs
 # Stage 3 KB semantic (#13311, ADR-337): build-time SHA256 weight baker (run
 # inside /tmp/kb-bake and deleted before runner finalizes) and weight-free
 # deploy-time canary probe (`COPY --from=builder` into /app/scripts/).
@@ -260,6 +269,9 @@ _plugin-vendored/**
 !_plugin-vendored/**/*.yaml
 !_plugin-vendored/**/*.sh
 !_plugin-vendored/**/*.txt
+# Exact-path bang for the zero-dep Node ESM provider-pack hydrator (#14052, ADR-347).
+# Never widen to `!**/*.mjs` (dockerfile-kb-semantic-weights.test.ts + cron-write-execute-census.test.ts).
+!_plugin-vendored/scripts/sync-providers.mjs
 # The workflows also `rm -f` this file after vendoring; last-match-wins makes
 # this line the in-context backstop (the **/*.json bang above would match it).
 _plugin-vendored/.mcp.json

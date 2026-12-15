@@ -1999,9 +1999,10 @@ _provisional_append() {  # _provisional_append <label> <rc>
 #   ("" under parallel — the delta is unattributable whenever a sibling was in
 #   flight, so the caller passes the override instead), $5 suite_log,
 #   $6 optional tmp_delta override value (e.g. `unattributed`),
-#   $7 optional end (parallel passes the reap stamp; serial computes now).
+#   $7 optional end (parallel passes the reap stamp; serial computes now),
+#   $8 optional runner drain signal name (set by _pj_drain when it sent SIGTERM to this live worker).
 _run_suite_verdict() {
-  local label="$1" rc="$2" start="${3:-}" tmp_before="${4:-}" _suite_log="${5:-}" _tmp_ov="${6:-}" _vend="${7:-}"
+  local label="$1" rc="$2" start="${3:-}" tmp_before="${4:-}" _suite_log="${5:-}" _tmp_ov="${6:-}" _vend="${7:-}" _runner_drain_sig="${8:-}"
   # An ABORTING classifier is its own degradation and must not be absorbed into
   # the ordinary `failed` bucket: that would make a broken classifier — which can
   # mis-bucket every subsequent suite — indistinguishable from one honest test
@@ -2095,7 +2096,12 @@ _run_suite_verdict() {
     local _kb; _kb="$(_suite_budget_ms "$label")"
     local _bnote=""
     [[ -n "$_kb" ]] && _bnote=" This suite declares a ${_kb}ms budget, so compare the elapsed above against it before treating the duration as anomalous."
-    echo "[KILLED] $label (exit=$rc, signal-shaped 128+$(( rc - 128 )) = SIG$(kill -l $(( rc - 128 )) 2>/dev/null), ${elapsed_ms}ms) — UNRESOLVED, not a failure: this runner did not measure what terminated it, and exit $rc is also what a suite calling exit($rc) reports.${_bnote}${_log_field}" >&2
+    local _sig_name; _sig_name="$(kill -l $(( rc - 128 )) 2>/dev/null)" || _sig_name=""
+    if [[ -n "$_runner_drain_sig" ]]; then
+      echo "[KILLED] $label (exit=$rc, signal-shaped 128+$(( rc - 128 )) = SIG${_sig_name}, ${elapsed_ms}ms) — UNRESOLVED, not a failure: runner received ${_runner_drain_sig} and _pj_drain issued SIGTERM to this live worker (an outer wrapper may also have signalled the process group).${_bnote}${_log_field}" >&2
+    else
+      echo "[KILLED] $label (exit=$rc, signal-shaped 128+$(( rc - 128 )) = SIG${_sig_name}, ${elapsed_ms}ms) — UNRESOLVED, not a failure: this runner did not measure what terminated it, and exit $rc is also what a suite calling exit($rc) reports.${_bnote}${_log_field}" >&2
+    fi
     printf '%s\t%d\tKILLED%s\n' "$label" "$elapsed_ms" "$tmp_field" >> "${TEST_TIMING_LOG:-/dev/null}"
   else
     # rc 97 is the git-location tripwire (#7833), not an assertion failure. It means the runner
@@ -2175,13 +2181,14 @@ _pj_submitted=0       # jobs the chokepoint handed the scheduler
 _pj_rendered=0        # jobs whose verdict was printed at drain
 _pj_unaccounted=0     # jobs submitted but never measured (UNACCOUNTED class)
 _pj_sig=0             # set by the INT/TERM trap armed with parallel mode
+_pj_sig_name=""       # first signal name caught by the parallel INT/TERM trap (empty on torn wait -n)
 _pj_fifo=0            # 1 = strict FIFO launch (SOLEUR_PJ_FIFO=1, the A/B control); 0 = conservative backfill
 _pj_draining=0        # set once by _pj_drain; until then a parked `*` suite is never released (#12231)
 _pj_cap=""            # per-run capture dir for <idx>.out/.err files
 _pj_queue=()          # FIFO of unlaunched job indices
 _pj_live_pids=()      # pids currently live (kept in sync with _pj_state)
 declare -a _pj_pid=() _pj_label=() _pj_tok=() _pj_argvs=() _pj_state=() _pj_star=()
-declare -a _pj_rc=() _pj_start=() _pj_end=() _pj_solo=() _pj_tmp0=() _pj_tmpdelta=()
+declare -a _pj_rc=() _pj_start=() _pj_end=() _pj_solo=() _pj_tmp0=() _pj_tmpdelta=() _pj_term_by_runner=()
 # Width inputs, overridable for host classes the measured defaults misfit.
 _PJ_MEM_PER_SUITE_MB="${SOLEUR_TEST_SUITE_MEM_MB:-512}"
 [[ "$_PJ_MEM_PER_SUITE_MB" =~ ^[0-9]+$ ]] && (( 10#$_PJ_MEM_PER_SUITE_MB >= 64 )) || _PJ_MEM_PER_SUITE_MB=512
@@ -2285,7 +2292,11 @@ _pj_resolve_run_mode() {
   _pj_mode=1
   # A signal must stop dispatch and drain or reap the pool — armed only when
   # parallel engages so the serial path's signal behaviour is unchanged.
-  trap '_pj_sig=1' INT TERM
+  # Lock first-signal capture so a second signal arriving mid-drain cannot
+  # overwrite the signal name between RUNNER_SIGNAL_DRAIN and verdict render.
+  _pj_sig_name=""
+  trap '_pj_sig=1; : "${_pj_sig_name:=SIGINT}"' INT
+  trap '_pj_sig=1; : "${_pj_sig_name:=SIGTERM}"' TERM
   printf '[parallel] mode engaged — width=%s (nproc=%s, avail_mem_mb=%s, per_suite_mb=%s, cap=%s). SOLEUR_TEST_JOBS=1 or --jobs=1 forces serial.\n' \
     "$width" "$nproc_v" "$mem_mb" "$_PJ_MEM_PER_SUITE_MB" "$_PJ_HARD_CAP" >&2
   return 0
@@ -2419,6 +2430,7 @@ _pj_fill() {  # launch what may launch, in registration order (conservative back
 }
 
 _pj_reap() {  # reap ONE completed worker; returns 1 when nothing live/observeable.
+  (( _pj_sig == 1 )) && return 1
   (( _pj_live_n == 0 )) && return 1
   local rp="" rc=0
   wait -n -p rp -- "${_pj_live_pids[@]}" || rc=$?
@@ -2524,7 +2536,7 @@ _pj_render() {  # _pj_render <idx> — print one suite's block in registration o
   fi
   local _tov="unattributed"
   (( ${_pj_solo[idx]:-0} == 1 )) && _tov="${_pj_tmpdelta[idx]:-0}"
-  _run_suite_verdict "$label" "${_pj_rc[idx]:-1}" "${_pj_start[idx]:-}" "" "$_suite_log" "$_tov" "${_pj_end[idx]:-}"
+  _run_suite_verdict "$label" "${_pj_rc[idx]:-1}" "${_pj_start[idx]:-}" "" "$_suite_log" "$_tov" "${_pj_end[idx]:-}" "${_pj_term_by_runner[idx]:-}"
 }
 
 _pj_drain() {
@@ -2544,23 +2556,42 @@ _pj_drain() {
     (( _pj_live_n > 0 )) || break
   done
   if (( _pj_sig == 1 )); then
-    # Interrupted: TERM live workers explicitly — a signal targeted at the
-    # runner (kill -TERM <runner-pid>) never reaches them the way a
-    # group-directed SIGINT does. Bound the reap to a fixed window and KILL
-    # what survives it: `wait -n` blocks until the NEXT natural completion,
-    # so a reap-only loop cannot bound itself — poll with kill -0 instead.
+    # Interrupted: emit RUNNER_SIGNAL_DRAIN on stdout and stderr, then TERM live
+    # workers explicitly — a signal targeted at the runner (kill -TERM <runner-pid>)
+    # never reaches them the way a group-directed SIGINT does. Bound the reap to a
+    # fixed window and KILL what survives it: `wait -n` blocks until the NEXT natural
+    # completion, so a reap-only loop cannot bound itself — poll with kill -0 instead.
     # Everything still unmeasured after the window is UNACCOUNTED, never a
     # guessed class.
+    local _drain_sig="${_pj_sig_name:-unknown}"
+    local _pj_drain_live=0 _pj_drain_queued=0 _pj_drain_unacc=0 _pj_drain_msg=""
     local j d=0
     for (( j = 0; j < _pj_next; j++ )); do
-      [[ "${_pj_state[j]:-}" == "live" ]] && kill -TERM "${_pj_pid[j]}" 2>/dev/null || true
+      case "${_pj_state[j]:-}" in
+        live)        _pj_drain_live=$(( _pj_drain_live + 1 )) ;;
+        queued)      _pj_drain_queued=$(( _pj_drain_queued + 1 )) ;;
+        unaccounted) _pj_drain_unacc=$(( _pj_drain_unacc + 1 )) ;;
+      esac
+    done
+    _pj_drain_msg="[parallel] RUNNER_SIGNAL_DRAIN signal=${_drain_sig} runner_pid=$$ live=${_pj_drain_live} queued=${_pj_drain_queued} unaccounted=${_pj_drain_unacc} — runner interrupted; issuing SIGTERM to live workers and marking queued suites UNACCOUNTED"
+    printf '%s\n' "$_pj_drain_msg"
+    printf '%s\n' "$_pj_drain_msg" >&2
+    for (( j = 0; j < _pj_next; j++ )); do
+      if [[ "${_pj_state[j]:-}" == "live" ]] && [[ ! -f "${_pj_cap}/${j}.rc" ]]; then
+        if kill -TERM "${_pj_pid[j]}" 2>/dev/null; then
+          _pj_term_by_runner[j]="$_drain_sig"
+        fi
+      fi
     done
     while (( _pj_live_n > 0 && d < 50 )); do
-      sleep 0.1; d=$(( d + 1 ))
+      sleep 0.1 || true; d=$(( d + 1 ))
       for (( j = 0; j < _pj_next; j++ )); do
         if [[ "${_pj_state[j]:-}" == "live" ]] && ! kill -0 "${_pj_pid[j]}" 2>/dev/null; then
           if [[ -f "${_pj_cap}/${j}.rc" ]]; then
             _pj_rc[j]="$(<"${_pj_cap}/${j}.rc")"
+            # Worker finished and wrote its own .rc sidecar before SIGTERM took effect:
+            # clear drain attribution so a natural signal-shaped exit is not misattributed.
+            _pj_term_by_runner[j]=""
           elif wait "${_pj_pid[j]}" 2>/dev/null; then
             _pj_rc[j]=0
           else
@@ -4390,7 +4421,9 @@ _aff_runner_banner() {
 # #12494: +1 always-on (scripts/allowlist-diff, the .gitleaks.toml pathspec read; repo-global like its rename-guard sibling); count 120.
 # #11556: -1 always-on (image-cve-public-claim-guard withdrawn to edge-selection when the Lever-A
 # 5-run re-price put its measured median over the 10s fast-tier cap); count 119, floor re-pinned at 119-5.
-_MIN_ALWAYS_ON_DECLARED=114
+# #13849: -1 always-on (scripts/rename-guard re-priced to 13,568 ms, >10s on 5/5 runs, withdrawn
+# to edge-selection per CTO ruling 2026-12-10); count 118, floor re-pinned at 118-5.
+_MIN_ALWAYS_ON_DECLARED=113
 # An explicit non-`all` TEST_GROUP ask scopes the walk itself — every
 # registration that reaches the chokepoint is in the named group and the
 # classifier's `group` rung selects it unconditionally. The nested enumerate
@@ -6879,6 +6912,10 @@ if want_scripts; then
   # infra-validation.yml dispatches only apps/web-platform/infra/*.test.sh (via the runner glob). Without this line
   # the gate that stands between a -replace and a stranded fleet ships with zero coverage.
   run_suite "tests/scripts/stock-preflight-gate" bash tests/scripts/test-stock-preflight-gate.sh
+  # (#13890, keyward B-2 C5) The shared immutable-release publisher both B-2 publish jobs call
+  # (keyward-host.yml `publish`, publish-git-data-assets.yml). Same reason: tests/scripts/ is
+  # outside both auto-globs, so this line is its only registration.
+  run_suite "tests/scripts/publish-pinned-release" bash tests/scripts/test-publish-pinned-release.sh
 
   # (#6977) The git-data birth route's gates. NOTHING else runs these:
   # lint-orphan-test-suites.sh's producer is `git ls-files '*.test.sh'`, which the
@@ -6894,6 +6931,10 @@ if want_scripts; then
   run_suite "tests/scripts/git-data-host-birth-gate" bash tests/scripts/test-git-data-host-birth-gate.sh
   run_suite "tests/scripts/betterstack-read-classify" bash tests/scripts/test-betterstack-read-classify.sh
   run_suite "tests/scripts/git-data-boot-signal-poll" bash tests/scripts/test-git-data-boot-signal-poll.sh
+  # (keyward B-2, #13890) The replace dispatch's keyward preconditions (Guard 3) and the post-replace enroll
+  # readback; tests/scripts/ is outside both auto-globs, so these lines are their only registration.
+  run_suite "tests/scripts/git-data-keyward-preconditions" bash tests/scripts/test-git-data-keyward-preconditions.sh
+  run_suite "tests/scripts/keyward-enroll-readback" bash tests/scripts/test-keyward-enroll-readback.sh
   # #8385 slice 2: the birth disclosure's caller, needs: edge and reusable-file pins; same reason.
   run_suite "tests/scripts/git-data-birth-disclosure-wiring" bash tests/scripts/test-git-data-birth-disclosure-wiring.sh
   # #12866 (ADR-327 step 2a): the bastion birth gate and its boot-verify decision; same
@@ -7502,8 +7543,15 @@ if want_scripts; then
   run_suite "scripts/followthroughs/soleur-repo-owner-13473" bash scripts/followthroughs/soleur-repo-owner-13473.test.sh
   # #13769 / ADR-343: exit-code harness for notify-only web-platform Node 24 PQC post-deploy probe ({2,3,5,78}; never 0/1).
   run_suite "scripts/followthroughs/web-platform-node24-pqc-13769" bash scripts/followthroughs/web-platform-node24-pqc-13769.test.sh
-  # #13770 / ADR-343: exit-code harness for notify-only cloudflared PostQuantumStrict post-replace probe ({2,3,5,78}; never 0/1).
-  run_suite "scripts/followthroughs/cloudflared-pq-tunnel-13770" bash scripts/followthroughs/cloudflared-pq-tunnel-13770.test.sh
+  # #13771 / ADR-343: exit-code harness for notify-only hybrid PQ SSH KEX post-replace probe ({2,3,5,78}; never 0/1).
+  run_suite "scripts/followthroughs/ssh-pq-kex-13771" bash scripts/followthroughs/ssh-pq-kex-13771.test.sh
+  # #13762 retro: Guard 2 battery for the workflow-consumer selector (the ratchet lane's workflow-consumers
+  # member). Explicit (no scripts/*.test.sh glob); seated just above the -live line, which must stay last.
+  run_suite "scripts/workflow-consumer-suites" bash scripts/workflow-consumer-suites.test.sh
+  # #13882: post-merge 5-run merge_group fast-tier budget probe for debug-probe-residue.test.sh.
+  run_suite "scripts/followthroughs/debug-probe-residue-budget-13882" bash scripts/followthroughs/debug-probe-residue-budget-13882.test.sh
+  # #13881: post-merge 5-run merge_group timing & ADR-242 repricing probe for no-tofu-ssh-mutation.
+  run_suite "scripts/followthroughs/no-tofu-ssh-mutation-runtime-13881" bash scripts/followthroughs/no-tofu-ssh-mutation-runtime-13881.test.sh
   run_suite "scripts/lint-cve-safe-status-live" python3 -I scripts/lint-cve-safe-status.py
   
 fi
@@ -7518,6 +7566,13 @@ if want_bun; then
   # (no package lock), so the bun shard's toolchain is all it needs. Guard 3 (apps/keyward/infra/main.test.sh)
   # is registered in the scripts shard below as `--guard3-only`; its terraform half runs in infra-validation.yml.
   run_suite "apps/keyward/worker" bun test apps/keyward/worker/
+  run_suite "apps/factory-orchestrator/worker" bun test apps/factory-orchestrator/worker/
+  # keyward-host (#13762, ADR-341 slice B): the git-data host's Go client. go vet, go mod verify and go test
+  # (canonical parity and the policy.js oracle need bun, hence this shard); build.test.sh (build.sh refusals,
+  # one --check build, test.sh's tool gates) is its own registration. Both fail closed under CI without go;
+  # ci.yml test-bun and main-health-monitor's bun leg run actions/setup-go.
+  run_suite "apps/keyward/host" bash apps/keyward/host/test.sh
+  run_suite "apps/keyward/host/build.test.sh" bash apps/keyward/host/build.test.sh
 fi
 
 # Vitest in apps/web-platform — webplat shard.
@@ -7782,6 +7837,11 @@ if want_scripts; then
   run_suite "scripts/betterstack-assert-absence" bash scripts/betterstack-assert-absence.test.sh
   # #12867 J-log: the read-only jump login log reader (bash + jq, no network under BJR_TEST).
   run_suite "scripts/bastion-jump-log-read" bash scripts/bastion-jump-log-read.test.sh
+  # #12867 J-b: the read-only jump-flip preflight (bash + jq + python3 yaml; gh, Better Stack and the heartbeat
+  # reader are stubs under JFP_TEST, so no network).
+  run_suite "scripts/jump-flip-preflight" bash scripts/jump-flip-preflight.test.sh
+  # #12867 J-b2 (R13): push-to-main jump-drain PR keeper (stubbed gh under JDK_TEST, no network).
+  run_suite "scripts/jump-drain-keeper" bash scripts/jump-drain-keeper.test.sh
   run_suite "scripts/digest-oracle-guard" bash scripts/digest-oracle-guard.test.sh
   # Sandbox-only: copies scripts/ and .github/ into a mktemp -d, mutates the copies, and asserts
   # the working tree is unchanged when it finishes.

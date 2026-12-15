@@ -138,7 +138,7 @@ value was printed. Ids here are non-secret 8-character prefixes.
 | `86aa993e` | soleur-pagerules-read | `CF_API_TOKEN_PAGERULES_READ` in `soleur/prd_terraform` | `pagerules-ssl` -> `unverified - token-lacks-scope` (reads as unknown, not as "no page rules") | Re-mint, then the post-swap fate read (`P5-PAGERULES-FATE`). |
 | `9e4ce00e` | soleur-purge-shared-tokens | `CF_API_TOKEN_PURGE_PREV` in `soleur/prd_terraform` | Not read in this slice. The 0b `CF_API_TOKEN_PURGE` replaced it; v0.415.1 and later load the new value (inferred until a share revoke answers `200`). | Revoked 2026-11-29 after the share-revoke proof; `_PREV` key deleted. Historical procedure: section 8. |
 | `34acd675` | soleur-origin-ca | `CF_API_TOKEN_ORIGIN_CA_PREV` in `soleur-infra-privileged/prd` (user token, `status=active expires=none`, read 2026-11-29) | `GET /zones/<new zone>` is refused (9109) and `GET /certificates/<id>` is refused (1101) for the old and the new certificate; the certificate list is not a scope instrument. | Revoked 2026-11-29 after the section 9 census and `OCA-REVOKED` record; `_PREV` key deleted. Superseded 2026-11-28 by the account-owned `433ca7e7` (expires 2027-02-20, #12931 comment 7254443759), not re-scoped (comment 7247665496). Historical procedure: section 9. |
-| `bb4a334a` | soleur-workspaces-luks-header-r2 | `CF_API_TOKEN_R2` in `soleur-r2-account-tokens/prd` (a user token, `status=active expires=none`); a copy, digest-equal at R2-O3 (2026-12-08), is also in `soleur-infra-privileged/prd` until R2-O4 (#13623) deletes it | Not applicable: R2 stays on the old account (ADR-329). | Keep. |
+| `bb4a334a` | soleur-workspaces-luks-header-r2 | `CF_API_TOKEN_R2` in `soleur-r2-account-tokens/prd` (a user token, `status=active expires=none`); the copy in `soleur-infra-privileged/prd` (digest-equal at R2-O3, 2026-12-08) was deleted at R2-O4 on 2026-12-10 (#13623) | Not applicable: R2 stays on the old account (ADR-329). | Keep. |
 
 Holder search scope (read 2026-11-28): a names-only census of all nine Doppler projects the agent's identity then
 listed. `CF_API_TOKEN*` names existed only in `soleur` (16 configs) and in `soleur-infra-privileged/prd`
@@ -625,7 +625,7 @@ read the broad copy). Run it unchanged before and after any later old-login revo
   2. `Operator-authorizes:` the section 6 hold: the migration runbook's `## Revoke recipe` step 3 only, with prefix
      `34acd675`. The list must hold exactly one such token, named `soleur-origin-ca`; otherwise return
      `{matches: <n>, named: false}` and stop. Refuse any id that starts `bb4a334a` (R2, kept, a user token held in
-     `soleur-r2-account-tokens/prd` and, until R2-O4, in this config) or `433ca7e7`. The recipe's steps 1, 2 and 4 do not apply here: they name project `soleur`, and their
+     `soleur-r2-account-tokens/prd`; the copy in this config was deleted at R2-O4, 2026-12-10) or `433ca7e7`. The recipe's steps 1, 2 and 4 do not apply here: they name project `soleur`, and their
      inventory cannot see this project. Only on `{status: 200, success: true}`, post at once a #12931 comment whose first
      line is `OCA-REVOKED id8=34acd675 status=200 success=true`.
   3. `Agent:` re-run the census. Step 3, the section 6 key delete and any resume require that exact line, unedited, by
@@ -695,10 +695,10 @@ read the broad copy). Run it unchanged before and after any later old-login revo
 
   A copy of the value under another key name is not searched for (CTO F2').
 - **R2** (`bb4a334a`): the census reads it as `CF_API_TOKEN_R2` in `soleur-r2-account-tokens/prd` (since #13873; that copy
-  exists since R2-O3, 2026-12-08). The `CF_API_TOKEN_R2` in `soleur-infra-privileged/prd` is removed at R2-O4 (#13623).
-  While it still exists, the census lists it as a `SOLEUR_OCA_KEY` row and requires it, like every key named
+  exists since R2-O3, 2026-12-08). The `CF_API_TOKEN_R2` in `soleur-infra-privileged/prd` was deleted at R2-O4 on 2026-12-10 (#13623).
+  Before then the census listed it as a `SOLEUR_OCA_KEY` row and required it, like every key named
   `CF_API_TOKEN_R2`, to answer `bb4a334a:active` at the user endpoint, so a copy a rotation left stale, or a third holder
-  of another token, stops the census; a read failure and the `34acd675` scan also apply, and its absence after R2-O4 is
+  of another token, stopped the census; a read failure and the `34acd675` scan also applied. Its absence after R2-O4 is
   not a stop. The token `bb4a334a` itself stays: the old account keeps R2 (ADR-329).
 
 No stage writes `soleur-infra-privileged`.

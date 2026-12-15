@@ -19,7 +19,7 @@ import {
 
 const VALID_MODELS = ["inherit", "haiku", "sonnet", "opus", "fable"];
 const KEBAB_CASE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-const SKILL_DESCRIPTION_WORD_BUDGET = 2587; // +21 for soleur:ai-elements (its own 21-word description measured through discoverSkills()/parseComponent(), 2545 -> 2566; headroom stays 21). Earlier: // measured through discoverSkills()/parseComponent() after merging #12528 feature-orchestrator (+18 words) with main's typescript-node (+19), nextjs-react (+16), and mastra (+24) skills: current model-visible total 2545; the cap remains total_after + 21 because soleur:compound-promote's dry-render test offers a 20-word skill. Earlier: // raised +19 for the typescript-node skill (its own 19-word description measured through discoverSkills()/parseComponent(), 2469 -> 2488; headroom stays 21 because soleur:compound-promote's dry-render test offers a 20-word skill). Earlier: // raised +16 for #12912 (#12670 added session-retrospective-compound, 16 words measured through discoverSkills()/parseComponent(), 2453 -> 2469, without moving the cap, which left 5 words of headroom and turned soleur:compound-promote's 20-word dry-render offer red on main; the cap is total + 21 again). Earlier: // raised +20 for #12006 (cve-exposure: its own 20-word description measured through discoverSkills()/parseComponent(), 2433 -> 2453; headroom stays 21 because soleur:compound-promote's dry-render test offers a 20-word skill, so the cap is total_after + 21). Earlier: // raised +18 for PR #11867 (launch-check: its own 18-word description; headroom stays at main's 21 because soleur:compound-promote's dry-render test offers a 20-word skill). Earlier: // lowered -7 for #10550 (WikiSkill Phase 2: five human-reviewed description trims on invoice, drain-prs, trigger-cron, reproduce-bug and docs-site free 30 words, 2436 -> 2406 measured through discoverSkills()/parseComponent(); the cap is LOWERED to the pre-trim measured total so the freed 30 words are a reserve for gated new-skill creation and total words never exceed 2436; 2443 -> 2436). Earlier history: // bumped +30 for #10404 (verification-scaffold skill description, 28 words measured through discoverSkills()/parseComponent(), +2 headroom, against a 2413/2413 zero-headroom baseline). Earlier history: // bumped +24 for #8880 (cohort-status skill description, 24 words measured through discoverSkills()/parseComponent(), against a 2389/2389 zero-headroom baseline). Earlier history: // see #618; bumped +50 for #2725, bumped +100 for #4341, bumped +34 for #4742 (trigger-cron skill description, 34 words, against a 1950/1950 zero-headroom baseline), bumped +25 for #5021 (feature-tweet skill description, 25 words, against a 1984/1984 zero-headroom baseline), bumped +32 for #5100 (model-launch-review skill description, 33 words, against a 2008/2009 one-word-headroom baseline), bumped +30 for #5085 (operator-digest skill description, 30 words, against a 2041/2041 zero-headroom baseline), bumped +126 for #5318 (flag-list/flag-delete/cron-list/cron-delete skill descriptions, 33+37+27+29 words, against a 2071/2071 zero-headroom baseline), bumped +25 for #5349 (harvest-debt skill description, 25 words, against a 2197/2197 zero-headroom baseline), bumped +28 for #5358 (eval-harness skill description, 28 words, against a 2222/2222 zero-headroom baseline), bumped +18 for #5755 (product-roadmap validate/next sub-command routing, against a 2250/2250 zero-headroom baseline), bumped +24 for #5765 (constraint-scaffold skill description, 24 words, against a 2268/2268 zero-headroom baseline), bumped +35 for #5810 (drain-prs skill description, 35 words, against a 2292/2292 zero-headroom baseline), bumped +39 for #6260 (invoice skill description, 39 words, against a 2327/2327 zero-headroom baseline), bumped +34 for #6755 (cf-token-scope skill description, 34 words, against a 2366/2366 zero-headroom baseline), bumped +42 for Devin entry-command skill descriptions (go 17 + sync 15 + help 10 words, against a 2400/2400 zero-headroom baseline), bumped +27 for #8287 (operator-rephrase skill description, 27 words measured through discoverSkills()/parseComponent(), against a 2442/2442 zero-headroom baseline), bumped +30 for #8287 (operator-bootstrap skill description, 30 words measured the same way, against a 2469/2469 zero-headroom baseline), bumped +62 for #8289 (kb-glossary 28 + questionnaire-generate 34 words measured through discoverSkills()/parseComponent(), against a 2499/2499 zero-headroom baseline), lowered -172 for #8290 (8 skills moved to disable-model-invocation; flag-create, flag-set-role, cron-list and cron-delete stay model-invocable per review; counted words are model-visible only, ADR-236; 2561 -> 2389 measured through discoverSkills()/parseComponent())
+const SKILL_DESCRIPTION_WORD_BUDGET = 2605; // +18 for soleur:provider-skills (#14052, its own 18-word description measured through discoverSkills()/parseComponent(), 2566 -> 2584; headroom stays 21). Earlier: // +21 for soleur:ai-elements (its own 21-word description measured through discoverSkills()/parseComponent(), 2545 -> 2566; headroom stays 21). Earlier: // measured through discoverSkills()/parseComponent() after merging #12528 feature-orchestrator (+18 words) with main's typescript-node (+19), nextjs-react (+16), and mastra (+24) skills: current model-visible total 2545; the cap remains total_after + 21 because soleur:compound-promote's dry-render test offers a 20-word skill. Earlier: // raised +19 for the typescript-node skill (its own 19-word description measured through discoverSkills()/parseComponent(), 2469 -> 2488; headroom stays 21 because soleur:compound-promote's dry-render test offers a 20-word skill). Earlier: // raised +16 for #12912 (#12670 added session-retrospective-compound, 16 words measured through discoverSkills()/parseComponent(), 2453 -> 2469, without moving the cap, which left 5 words of headroom and turned soleur:compound-promote's 20-word dry-render offer red on main; the cap is total + 21 again). Earlier: // raised +20 for #12006 (cve-exposure: its own 20-word description measured through discoverSkills()/parseComponent(), 2433 -> 2453; headroom stays 21 because soleur:compound-promote's dry-render test offers a 20-word skill, so the cap is total_after + 21). Earlier: // raised +18 for PR #11867 (launch-check: its own 18-word description; headroom stays at main's 21 because soleur:compound-promote's dry-render test offers a 20-word skill). Earlier: // lowered -7 for #10550 (WikiSkill Phase 2: five human-reviewed description trims on invoice, drain-prs, trigger-cron, reproduce-bug and docs-site free 30 words, 2436 -> 2406 measured through discoverSkills()/parseComponent(); the cap is LOWERED to the pre-trim measured total so the freed 30 words are a reserve for gated new-skill creation and total words never exceed 2436; 2443 -> 2436). Earlier history: // bumped +30 for #10404 (verification-scaffold skill description, 28 words measured through discoverSkills()/parseComponent(), +2 headroom, against a 2413/2413 zero-headroom baseline). Earlier history: // bumped +24 for #8880 (cohort-status skill description, 24 words measured through discoverSkills()/parseComponent(), against a 2389/2389 zero-headroom baseline). Earlier history: // see #618; bumped +50 for #2725, bumped +100 for #4341, bumped +34 for #4742 (trigger-cron skill description, 34 words, against a 1950/1950 zero-headroom baseline), bumped +25 for #5021 (feature-tweet skill description, 25 words, against a 1984/1984 zero-headroom baseline), bumped +32 for #5100 (model-launch-review skill description, 33 words, against a 2008/2009 one-word-headroom baseline), bumped +30 for #5085 (operator-digest skill description, 30 words, against a 2041/2041 zero-headroom baseline), bumped +126 for #5318 (flag-list/flag-delete/cron-list/cron-delete skill descriptions, 33+37+27+29 words, against a 2071/2071 zero-headroom baseline), bumped +25 for #5349 (harvest-debt skill description, 25 words, against a 2197/2197 zero-headroom baseline), bumped +28 for #5358 (eval-harness skill description, 28 words, against a 2222/2222 zero-headroom baseline), bumped +18 for #5755 (product-roadmap validate/next sub-command routing, against a 2250/2250 zero-headroom baseline), bumped +24 for #5765 (constraint-scaffold skill description, 24 words, against a 2268/2268 zero-headroom baseline), bumped +35 for #5810 (drain-prs skill description, 35 words, against a 2292/2292 zero-headroom baseline), bumped +39 for #6260 (invoice skill description, 39 words, against a 2327/2327 zero-headroom baseline), bumped +34 for #6755 (cf-token-scope skill description, 34 words, against a 2366/2366 zero-headroom baseline), bumped +42 for Devin entry-command skill descriptions (go 17 + sync 15 + help 10 words, against a 2400/2400 zero-headroom baseline), bumped +27 for #8287 (operator-rephrase skill description, 27 words measured through discoverSkills()/parseComponent(), against a 2442/2442 zero-headroom baseline), bumped +30 for #8287 (operator-bootstrap skill description, 30 words measured the same way, against a 2469/2469 zero-headroom baseline), bumped +62 for #8289 (kb-glossary 28 + questionnaire-generate 34 words measured through discoverSkills()/parseComponent(), against a 2499/2499 zero-headroom baseline), lowered -172 for #8290 (8 skills moved to disable-model-invocation; flag-create, flag-set-role, cron-list and cron-delete stay model-invocable per review; counted words are model-visible only, ADR-236; 2561 -> 2389 measured through discoverSkills()/parseComponent())
 const SKILL_DESCRIPTION_CHAR_LIMIT = 1024;
 
 // ---------------------------------------------------------------------------
@@ -782,11 +782,11 @@ describe("Class R read-only ownership wiring (Ref #10205)", () => {
     [SD, "sd9", "forces a `Problem found` line"],
     [SD, "sd9", "is never reused as evidence for a go or a tick"],
     [SD, "sd9", "the exact parsed hostnames of items 2 and 3"],
-    // Cloudflare as a Class R vendor (Ref #10479, #12441, #12846): one wrapper, four GET reads and three fixed read-only POST reads.
+    // Cloudflare as a Class R vendor (Ref #10479, #12441, #12846, #13859): one wrapper, five GET reads and three fixed read-only POST reads.
     [SD, "sd9", "plugins/soleur/scripts/cloudflare-readonly.sh"],
     [SD, "sd9", "the exact parsed `api.cloudflare.com`"],
-    [SD, "sd9", "`ssl-mode`, `config-entrypoint`, `pagerules-ssl`, `change-history`, `analytics-health`, `analytics-edge-errors` or `analytics-health-colo`"],
-    [SD, "sd9", "the wrapper sends GET only on its four configuration subcommands"],
+    [SD, "sd9", "`ssl-mode`, `config-entrypoint`, `pagerules-ssl`, `change-history`, `tunnel-connections`, `analytics-health`, `analytics-edge-errors` or `analytics-health-colo`"],
+    [SD, "sd9", "the wrapper sends GET only on its five GET subcommands"],
     [SD, "sd9", "the three analytics subcommands each send one POST of a fixed GraphQL query compiled into the script"],
     [SD, "sd9", "this is the one stated departure from the Boundary paragraph's sentence that none of a read's text is copied into a transcript"],
     [SD, "sd9", "never prints a rule `expression`"],
@@ -894,7 +894,7 @@ describe("Class R read-only ownership wiring (Ref #10205)", () => {
         "never `--latest-event`",
         "the `--table` and `--grep` flag forms",
         "plugins/soleur/scripts/cloudflare-readonly.sh",
-        "the wrapper sends GET only on its four configuration subcommands",
+        "the wrapper sends GET only on its five GET subcommands",
         "the three analytics subcommands each send one POST",
         "this is the one stated departure from the Boundary paragraph's sentence",
         // the drift guard: a wrapper runs only from a checkout that matches a freshly fetched origin/main
@@ -925,7 +925,7 @@ describe("Class R read-only ownership wiring (Ref #10205)", () => {
   // is that at least the item-scoped REQUIRED test or one of these goes red.
   const WRAPPER = resolve(PLUGIN_ROOT, "scripts/cloudflare-readonly.sh");
   // The closed set, sorted; every count below is derived from its length (CTO T4: a count in a name goes stale).
-  const CF_SUBCOMMANDS = ["analytics-edge-errors", "analytics-health", "analytics-health-colo", "change-history", "config-entrypoint", "pagerules-ssl", "ssl-mode"];
+  const CF_SUBCOMMANDS = ["analytics-edge-errors", "analytics-health", "analytics-health-colo", "change-history", "config-entrypoint", "pagerules-ssl", "ssl-mode", "tunnel-connections"];
   const CF_COUNT_WORD = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"][CF_SUBCOMMANDS.length];
   const sdItems = () => sectionRaw(readRel(SD), "## 9.").split("\n").filter((l) => /^\d+\. /.test(l));
   const sdItem = (n: number) => flatten(sdItems().find((l) => l.startsWith(`${n}. `)) ?? "");
@@ -962,15 +962,39 @@ describe("Class R read-only ownership wiring (Ref #10205)", () => {
   });
 
   test("the CLO qualifiers and the attribution reach every site, and the runbook and wrapper reason tables list the same reasons", () => {
+    const sd9Raw = sectionRaw(readRel(SD), "## 9.");
     const sd9 = flatten(readRel(SD));
     expect(sd9, "section 9 Credentials qualifier").toContain("as described by the owner and not verified by this pull request");
     expect(sd9, "section 9 Boundary attribution").toContain("a CLO-agent ruling of 2026-11-09 that the POST read stays Class R");
     expect(sd9, "section 9 must not assert the token cannot write").not.toContain("cannot write");
-    const adr = flatten(readFileSync(resolve(REPO, "knowledge-base/engineering/architecture/decisions/ADR-289-standing-delegation-and-production-envelope.md"), "utf-8"));
+    const sdBoundaryTunnel = slice(paragraph(sd9Raw, "Boundary."), "and to a tunnel-connections GET read", ";");
+    expect(sdBoundaryTunnel, "section 9 Boundary 2026-12-12 clause").not.toBe("");
+    expect(sdBoundaryTunnel, "section 9 Boundary 2026-12-12 attribution").toContain("a CLO-agent ruling of 2026-12-12 that it stays Class R");
+    expect(sdBoundaryTunnel, "section 9 Boundary 2026-12-12 owner review qualifier").toContain("both of which the owner reviews on the draft pull request");
+    const sdCredTunnel = slice(paragraph(sd9Raw, "Credentials."), "`tunnel-connections` uses only", ";");
+    expect(sdCredTunnel, "section 9 Credentials 2026-12-12 tunnel-connections clause").not.toBe("");
+    expect(sdCredTunnel, "section 9 Credentials 2026-12-12 qualifier").toContain("as described by the owner and not verified by this pull request");
+    const adrRaw = readFileSync(resolve(REPO, "knowledge-base/engineering/architecture/decisions/ADR-289-standing-delegation-and-production-envelope.md"), "utf-8");
+    const adr = flatten(adrRaw);
     expect(adr, "ADR-289 attribution").toContain("a CLO-agent ruling of 2026-11-09 that the POST read stays Class R");
     expect(adr, "ADR-289 owner-supplied description").toContain("owner-supplied description");
     expect(adr, "ADR-289 structural fence").toContain("the compiled-in query is the structural fence");
     expect(adr, "ADR-289 must not assert the token cannot write").not.toContain("the token `CF_API_TOKEN_ANALYTICS_READ` (Analytics:Read, zone soleur.ai only, read-only, no fallback) cannot write");
+    const adr20261212 = section(adrRaw, "## Addendum 2026-12-12 (Ref #13859, #12867)");
+    expect(adr20261212, "ADR-289 2026-12-12 addendum").not.toBe("");
+    expect(adr20261212, "ADR-289 2026-12-12 attribution").toContain("a CLO-agent ruling of 2026-12-12 that it stays Class R");
+    expect(adr20261212, "ADR-289 2026-12-12 owner review qualifier").toContain("both of which the owner reviews on the draft pull request");
+    expect(adr20261212, "ADR-289 2026-12-12 owner-supplied description").toContain("owner-supplied description");
+    expect(adr20261212, "ADR-289 2026-12-12 not verified qualifier").toContain("not verified by this pull request");
+    expect(adr20261212, "ADR-289 2026-12-12 must not assert the token cannot write").not.toContain("cannot write");
+    const adr20261212T1 = slice(adr20261212, "**T1", "- **T2");
+    expect(adr20261212T1, "ADR-289 2026-12-12 T1 clause").not.toBe("");
+    expect(adr20261212T1, "ADR-289 2026-12-12 T1 owner-supplied description").toContain("owner-supplied description");
+    expect(adr20261212T1, "ADR-289 2026-12-12 T1 not verified qualifier").toContain("not verified by this pull request");
+    const adr20261212Item2 = slice(adr20261212, "2. Binding a sixth read-only token variable", "3. ");
+    expect(adr20261212Item2, "ADR-289 2026-12-12 owner-review item 2").not.toBe("");
+    expect(adr20261212Item2, "ADR-289 2026-12-12 item 2 owner-supplied description").toContain("owner-supplied description");
+    expect(adr20261212Item2, "ADR-289 2026-12-12 item 2 not verified qualifier").toContain("not verified by this pull request");
     const runbook = readFileSync(resolve(REPO, "knowledge-base/engineering/operations/runbooks/origin-tls-strict-flip.md"), "utf-8");
     const header = readFileSync(WRAPPER, "utf-8").split("\n").filter((l) => l.startsWith("#")).join("\n");
     const fromRunbook = new Set([...runbook.matchAll(/^\| `unverified - ([a-z-]+)/gm)].map((m) => m[1]));
@@ -1007,19 +1031,19 @@ describe("Class R read-only ownership wiring (Ref #10205)", () => {
     expect(adr, "the ADR-289 addendum span bound vs the wrapper MAX_HOURS + MAX_OFFSET").toContain(`with the two numbers together at most ${span}`);
   });
 
-  test("Cloudflare Credentials clause names exactly the five bound token variables, and CF_API_TOKEN is never one of them", () => {
+  test("Cloudflare Credentials clause names exactly the six bound token variables, and CF_API_TOKEN is never one of them", () => {
     const cred = paragraph(sectionRaw(readRel(SD), "## 9."), "Credentials.");
     const clause = slice(cred, "Cloudflare reads use only the token variable bound to the subcommand", "An absent bound token makes the read `unverified`.");
     expect(clause, "the Credentials paragraph lost the Cloudflare clause (or its closing sentence)").not.toBe("");
     const vars = backticked(clause).filter((t) => /^CF_[A-Z_]+$/.test(t));
-    expect([...new Set(vars.filter((v) => v !== "CF_API_TOKEN"))].sort()).toEqual(["CF_API_TOKEN_ANALYTICS_READ", "CF_API_TOKEN_AUDIT", "CF_API_TOKEN_PAGERULES_READ", "CF_API_TOKEN_RULESETS", "CF_API_TOKEN_ZONE_SETTINGS"]);
+    expect([...new Set(vars.filter((v) => v !== "CF_API_TOKEN"))].sort()).toEqual(["CF_API_TOKEN_ANALYTICS_READ", "CF_API_TOKEN_AUDIT", "CF_API_TOKEN_PAGERULES_READ", "CF_API_TOKEN_RULESETS", "CF_API_TOKEN_TUNNEL_READ", "CF_API_TOKEN_ZONE_SETTINGS"]);
     expect(clause.includes("`CF_API_TOKEN` is never used"), "the Credentials clause lost `CF_API_TOKEN` is never used").toBe(true);
-    // The first (binding) sentence lists only the five; the bare CF_API_TOKEN belongs to the prohibition after it.
+    // The first (binding) sentence lists only the six; the bare CF_API_TOKEN belongs to the prohibition after it.
     const binding = slice(clause, "Cloudflare reads use only", ");");
     expect(binding.includes("`CF_API_TOKEN`"), "the binding list names the bare `CF_API_TOKEN`").toBe(false);
     // The doc's names are compared with what the WRAPPER binds (its TOKVAR assignments), not with a literal in this test.
     const bound = [...new Set([...codeOnly(readFileSync(WRAPPER, "utf-8")).matchAll(/\bTOKVAR=(CF_[A-Z_]+)/g)].map((m) => m[1]))].sort();
-    expect(bound.length, "the wrapper must bind five token variables (TOKVAR=CF_...)").toBe(5);
+    expect(bound.length, "the wrapper must bind six token variables (TOKVAR=CF_...)").toBe(6);
     expect([...new Set(vars.filter((v) => v !== "CF_API_TOKEN"))].sort(), "doc token variables vs the wrapper's TOKVAR assignments").toEqual(bound);
     expect(bound.includes("CF_API_TOKEN"), "the wrapper binds the bare CF_API_TOKEN").toBe(false);
   });
@@ -1027,7 +1051,8 @@ describe("Class R read-only ownership wiring (Ref #10205)", () => {
   const VENDOR_SENTENCE =
     "Class R is read-only on the operator's own vendor accounts (Sentry, Better Stack and Cloudflare, the last added by a CTO-agent ruling of 2026-11-04 that the owner reviews on the draft pull request, " +
     "and widened to two analytics reads by a CTO-agent ruling of 2026-11-09 on the mechanism and a CLO-agent ruling of 2026-11-09 that the POST read stays Class R, both of which the owner reviews on the draft pull request, " +
-    "and to a third analytics read by a CTO-agent ruling of 2026-11-19 on the mechanism and a CLO-agent ruling of 2026-11-19 that it stays Class R, both of which the owner reviews on the draft pull request; any further vendor still needs a CTO ruling and a test row)";
+    "and to a third analytics read by a CTO-agent ruling of 2026-11-19 on the mechanism and a CLO-agent ruling of 2026-11-19 that it stays Class R, both of which the owner reviews on the draft pull request, " +
+    "and to a tunnel-connections GET read by a CTO-agent ruling of 2026-12-12 on the mechanism and a CLO-agent ruling of 2026-12-12 that it stays Class R, both of which the owner reviews on the draft pull request; any further vendor still needs a CTO ruling and a test row)";
 
   test("the Boundary sentence pins the vendor list whole: exactly Sentry, Better Stack, Cloudflare, a CTO-agent ruling the owner reviews, and the further-vendor gate", () => {
     const b = paragraph(sectionRaw(readRel(SD), "## 9."), "Boundary.");
@@ -1090,7 +1115,7 @@ describe("Class R read-only ownership wiring (Ref #10205)", () => {
     const clause = slice(sdItem(2), "Cloudflare through", "are not Class R");
     expect(clause, "item 2 lost the Cloudflare clause (`Cloudflare through` ... `are not Class R`)").not.toBe("");
     expect(/\b(permits?|except|unless|but)\b/.test(clause), "the Cloudflare clause carries a negating word").toBe(false);
-    for (const m of ["sends GET only on its four configuration subcommands", "each send one POST", "never prints a rule `expression`", "never answered by widening a token"]) {
+    for (const m of ["sends GET only on its five GET subcommands", "each send one POST", "never prints a rule `expression`", "never answered by widening a token"]) {
       expect(clause.includes(m), `the Cloudflare clause lost "${m}"`).toBe(true);
     }
   });

@@ -106,10 +106,14 @@ resource "doppler_environment" "infra_privileged_prd" {
 
 # --- The privileged state bucket ---------------------------------------------
 #
-# The git-data root-key state object moves here (operator step O8). Today it sits in
-# `soleur-terraform-state`, which the Tier-A `prd_terraform` AWS_* keys read -- so the
-# root key that is root on the host storing every connected user's repositories is
-# reachable from any branch workflow. The Tier-A keys are BUCKET-SCOPED (M7:
+# The git-data root-key state object moved out of the shared `soleur-terraform-state`
+# (operator step O8, #8209), which the Tier-A `prd_terraform` AWS_* keys read -- there the
+# root key that is root on the host storing every connected user's repositories was
+# reachable from any branch workflow. This legacy-account bucket is no longer that object's
+# home: #13199 P3 moved it to terraform_state_privileged_soleur (r2-soleur-account.tf), and
+# P4 moved the shared bucket's state to the Soleur host too, so both state buckets now sit on
+# the Soleur host; this one stays until P7 (`removed { destroy = false }`). The Tier-A keys
+# are BUCKET-SCOPED (M7:
 # ListBuckets returns AccessDenied), so a bucket they are not scoped to is genuinely
 # out of reach rather than merely un-referenced.
 #
