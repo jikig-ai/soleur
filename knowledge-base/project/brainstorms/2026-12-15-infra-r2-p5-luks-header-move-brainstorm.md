@@ -14,7 +14,7 @@ brand_survival_threshold: single-user incident
 ## User-Brand Impact
 
 - **Artifact:** The two LUKS2 header escrow R2 buckets (`soleur-workspaces-luks-header` for web-1 `/workspaces` and `soleur-workspaces-luks-header-web` for web-class hosts), their Doppler credential/endpoint wiring (`soleur/prd_workspaces_luks` and `soleur/prd_workspaces_luks_web`), and the zero-SSH LUKS header restore proof from the Soleur account.
-- **Vector:** Silent failure — corrupted, missing, or unrestorable header copy on the Soleur bucket, or mismatched endpoint/token pair leaving newly provisioned web-class hosts at `escrow=missing` (withholding soak markers and causing permanent loss of uncommitted founder `/workspaces` state if a volume header later corrupts). Loud failure — a Terraform plan/apply accidentally recreating `random_password.workspaces_luks{,_web}` or rotating `WORKSPACES_LUKS_KEY`, locking out live `/workspaces` mounts on reboot and causing a platform outage and permanent data loss.
+- **Vector:** Silent failure — corrupted, missing, or unrestorable header copy on the Soleur bucket, or mismatched endpoint/token pair leaving newly provisioned web-class hosts at `escrow=missing` (withholding soak markers and causing permanent loss of uncommitted founder `/workspaces` state if a volume header later corrupts). Loud failure — an unintended CI deployment recreating `random_password.workspaces_luks{,_web}` or rotating `WORKSPACES_LUKS_KEY`, preventing live `/workspaces` mounts from unlocking on next start and causing a platform outage and permanent data loss.
 - **Threshold:** `single-user incident`
 
 ## What We're Building
