@@ -7,7 +7,12 @@
  * importing each other's module graphs or top-level runtime state.
  */
 
-import type { TelemetryEvent, TelemetrySink } from "./contracts.ts";
+import {
+  CONTROL_OR_SEP_RE,
+  FORBIDDEN_PROTO_KEYS,
+  type TelemetryEvent,
+  type TelemetrySink,
+} from "./contracts.ts";
 
 /** Structured Sentry-compatible telemetry payload with allowlisted fields only. */
 export interface SentryCompatibleEvent {
@@ -20,27 +25,37 @@ export interface SentryCompatibleEvent {
   readonly extra: Readonly<Record<string, string | number | boolean>>;
 }
 
+const TELEMETRY_CONTROL_SEP_RE = new RegExp(CONTROL_OR_SEP_RE.source, "g");
+
+function sanitizeTelemetryString(value: string, maxLen: number): string {
+  return value.slice(0, maxLen).replace(TELEMETRY_CONTROL_SEP_RE, " ");
+}
+
 /** Builds an allowlisted Sentry-compatible event payload without echoing secrets or PII. */
 export function buildSentryCompatibleEvent(
   event: TelemetryEvent,
   nowMs: number,
   component = "factory-orchestrator",
 ): SentryCompatibleEvent {
-  const safeComponent = component.slice(0, 64);
+  const safeComponent = sanitizeTelemetryString(component, 64);
   const tags: Record<string, string> = {
     component: safeComponent,
-    event: event.event.slice(0, 100),
+    event: sanitizeTelemetryString(event.event, 100),
   };
-  if (event.reason !== undefined) tags["reason"] = event.reason.slice(0, 100);
-  if (event.surface !== undefined) tags["surface"] = event.surface.slice(0, 64);
+  if (event.reason !== undefined) tags["reason"] = sanitizeTelemetryString(event.reason, 100);
+  if (event.surface !== undefined) tags["surface"] = sanitizeTelemetryString(event.surface, 64);
 
   const extra: Record<string, string | number | boolean> = {};
-  if (event.runId !== undefined) extra["runId"] = event.runId.slice(0, 64);
-  if (event.repoId !== undefined) extra["repoId"] = event.repoId.slice(0, 64);
-  if (event.tenantId !== undefined) extra["tenantId"] = event.tenantId.slice(0, 64);
+  if (event.runId !== undefined) extra["runId"] = sanitizeTelemetryString(event.runId, 64);
+  if (event.repoId !== undefined) extra["repoId"] = sanitizeTelemetryString(event.repoId, 64);
+  if (event.tenantId !== undefined) extra["tenantId"] = sanitizeTelemetryString(event.tenantId, 64);
   if (event.extra !== undefined) {
-    for (const [k, v] of Object.entries(event.extra)) {
-      extra[k] = typeof v === "string" ? v.slice(0, 128) : v;
+    for (const [rawKey, v] of Object.entries(event.extra)) {
+      const safeKey = sanitizeTelemetryString(rawKey, 64);
+      if (safeKey.length === 0 || FORBIDDEN_PROTO_KEYS.has(safeKey)) {
+        continue;
+      }
+      extra[safeKey] = typeof v === "string" ? sanitizeTelemetryString(v, 128) : v;
     }
   }
 
