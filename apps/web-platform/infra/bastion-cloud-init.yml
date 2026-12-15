@@ -497,6 +497,13 @@ write_files:
     owner: root:root
     permissions: '0644'
 %{ if bastion_tunnel_connector ~}
+  # (#13782 D4/D10) The deploy. origin's trust anchor (the webhook TLS leaf, public), the tunnel's caPool: the probe
+  # refuses to start the connector without it. Not deferred: root-owned, so it needs no user from later stages.
+  - path: /etc/soleur/webhook-tls-ca.pem
+    encoding: b64
+    content: ${bastion_webhook_tls_ca_b64}
+    owner: root:root
+    permissions: '0644'
   # (#12867 C-a, F2-F5) The connector: the token only via EnvironmentFile (never argv), the id sender on each start.
   - path: /etc/soleur/bastion-tunnel.env
     encoding: b64

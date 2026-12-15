@@ -50,7 +50,8 @@ the baseline fail loudly.
 - Attest every escalated round when it closes, with its seat counts:
   `emit-review-trailer.sh --fix-round --since <base> --mode escalated --agents-ran <N> --agents-expected <M>`.
   `fix-round-cap.sh` counts only escalated attestations that carry seat counts; a bare `escalated`
-  value never counts. Rounds 1 to 4 were never attested, so the cap later read `escalations=1` while five
+  value on the `Reviewed-Fix-Round:` key never counts. The emitter's `Reviewed-Fix-Panel: escalated` line, written
+  whenever at least one seat ran, is counted. Rounds 1 to 4 were never attested, so the cap later read `escalations=1` while five
   panels had run. Run the copy in the branch's own tree: the installed plugin root predated the cap
   script.
 
