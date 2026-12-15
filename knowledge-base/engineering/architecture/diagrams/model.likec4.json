@@ -1736,6 +1736,17 @@
 "id": "17avbtslz2b32",
 "title": "Gated-tool gate creates, polls and consumes an approval request (service-role RPCs); the Owner decides via decide_approval as the authenticated user (chat card, inbox landing page, decide route). Card frames to a non-Owner, non-requester member carry no action text and the requester label is read at render time from the auth record (auth.admin) and workspace_members (service role, membership-scoped, not persisted) (ADR-309 addendum 2026-11-07). Flag-gated, default off (ADR-309)"
 },
+"17c78su29e2ru": {
+"technology": "Terraform (cloudflare provider)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "cloudflare"
+},
+"id": "17c78su29e2ru",
+"title": "CI key custody (#13786): apply-ci-ssh-key-root.yml creates the root's own Access service token (github-actions-ci-ssh-key-root, 8760 h) and a zone-scoped non-identity policy at precedence 2 that includes only that token, on the existing ssh. Access application. The plan is refused unless it is creates and no-ops only."
+},
 "189i3k1f8wlqb": {
 "technology": "Conversation",
 "source": {
@@ -2528,17 +2539,6 @@
 "id": "2biic4s31s209",
 "title": "keyward, read-only and unauthenticated (#13890): the git-data replace and create jobs poll GET /v1/window-open?label=prd every 15 s for up to 20 min before apply, once on an unpaired_replace override run (scripts/lib/git-data-keyward-preconditions.sh; a boolean, no key material, classical TLS); keyward-host.yml's chain-probe job and the daily scheduled-keyward-host-watch.yml dial the workers.dev ORIGIN with keyward-host's production client config (go test -tags liveprobe -run TestLiveChain) and fail when the edge stops offering TLS 1.3, X25519MLKEM768 or a chain inside the embedded roots"
 },
-"2bp83d48msay5": {
-"technology": "HTTPS (Resend API, inline curl from the runner)",
-"source": {
-"model": "github"
-},
-"target": {
-"model": "resend"
-},
-"id": "2bp83d48msay5",
-"title": "The release-outcome operator email: an inline `curl` to the Resend API from the runner (NOT via webapp/api, which carry the statutory-triage edges), one of fifteen Resend emitters under .github/ (#14052 added the fifteenth, scheduled-provider-skills-sync.yml's notify job via notify-ops-email; #8211 added the fourteenth, git-data-cutover.yml's notify-failure job, which emails a failed, stranded or cancelled cutover through the notify-ops-email composite and files a ci/git-data-cutover issue as the primary channel; before it, #7539 added the thirteenth: apply-web-platform-infra.yml's SSH-stage-skipped arm, which gives the ssh_token_gate green-skip a consumer — a green apply that delivered nothing is the failure mode that PR exists to close; #8189 added a fourteenth: apply-git-data-root-key.yml's notify-root-key-apply job, which emails on any non-success root-key apply; #8377 then removed one, taking the count back to thirteen — rule-metrics-aggregate.yml was deleted when rule-metrics.json became an untracked cache under ADR-235; #8511 added a fourteenth, git-data-pin-redeploy.yml, and #8211 PR2 removed it again, taking the count back to thirteen — the pin load is now the apply job's inline pin_load step, which needs no email arm because a skipped/failed pin_load reds the job itself) and the only one that fires regardless of which job in the release graph failed — `deploy`'s inline email and `reusable-release.yml`'s `notify-ops-email` step are job-scoped, so they are structurally silent for a failure outside their own job (#7138)"
-},
 "2ckn9umyvfiqq": {
 "technology": "crane digest + crane copy (GHCR read, packages: read)",
 "source": {
@@ -3171,6 +3171,17 @@
 "id": "3an6790vo2eq8",
 "title": "Optional passive phase-boundary recall (adrs, specs) via kb-semantic-recall.sh (--no-embed-sync, silent if empty)"
 },
+"3b54vqw2a18tg": {
+"technology": "Terraform (doppler provider)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "doppler"
+},
+"id": "3b54vqw2a18tg",
+"title": "CI key custody (#13786, ADR-327 addendum 2026-12-13, ADR-320 decision 2b): apply-ci-ssh-key-root.yml (job `apply`, environment web-platform-infra-apply, dispatch-only) applies the privileged root apps/web-platform/infra/ci-ssh-key-root, whose state sits in soleur-terraform-state-privileged. It WRITES the CI SSH private key and the root's own Access service-token pair into the NARROW Doppler project soleur-ci-ssh (config prd) through the Tier-B DOPPLER_TOKEN_TF, and reads four named values from prd_terraform through the legacy DOPPLER_TOKEN by explicit masked reads, never `doppler run`: three Terraform inputs (CF_API_TOKEN, CF_ACCOUNT_ID, CF_ZONE_ID) and CF_TUNNEL_ID for the C2 gate, whose library also reads CF_API_TOKEN itself. Callers move to the narrow project at M3; until then nothing reads it."
+},
 "3c6kfm3l8vxav": {
 "technology": "PostgreSQL session pooler :5432",
 "source": {
@@ -3450,6 +3461,17 @@
 },
 "id": "3q854svtnsms8",
 "title": "Fetches the sha256-pinned keyward-host release asset at first boot (prerelease keyward-host-<sha256(pin file)[:16]>-g<N>, one asset per arch; stage keyward_host_dl) and its three liveness files (prereleases git-data-asset-<sha256(file)[:16]>-g<N>; stage liveness_fetch, CTO T1), each with a bounded curl under env -i and an explicit sha256sum -c against the pin committed in the repo before install (#13890, ADR-341 amendment 2026-12-14; live on prd from the first B-2 replace, O5). Both fetches are non-blocking: a failure pages git-data-boot-fatal and the boot continues on the Doppler path, without the liveness timer. The reopen re-checks the installed binary against the same pin before every run (binary_mismatch falls back)"
+},
+"3qdah7xkfxtng": {
+"technology": "HTTPS (Resend API, inline curl from the runner)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "resend"
+},
+"id": "3qdah7xkfxtng",
+"title": "The release-outcome operator email: an inline `curl` to the Resend API from the runner (NOT via webapp/api, which carry the statutory-triage edges), one of sixteen Resend emitters under .github/ (#13786 added the sixteenth, apply-ci-ssh-key-root.yml's notify-ci-ssh-key-root-apply job, which emails on any non-success apply of the ci-ssh key root via notify-ops-email; #14052 added the fifteenth, scheduled-provider-skills-sync.yml's notify job via notify-ops-email; #8211 added the fourteenth, git-data-cutover.yml's notify-failure job, which emails a failed, stranded or cancelled cutover through the notify-ops-email composite and files a ci/git-data-cutover issue as the primary channel; before it, #7539 added the thirteenth: apply-web-platform-infra.yml's SSH-stage-skipped arm, which gives the ssh_token_gate green-skip a consumer — a green apply that delivered nothing is the failure mode that PR exists to close; #8189 added a fourteenth: apply-git-data-root-key.yml's notify-root-key-apply job, which emails on any non-success root-key apply; #8377 then removed one, taking the count back to thirteen — rule-metrics-aggregate.yml was deleted when rule-metrics.json became an untracked cache under ADR-235; #8511 added a fourteenth, git-data-pin-redeploy.yml, and #8211 PR2 removed it again, taking the count back to thirteen — the pin load is now the apply job's inline pin_load step, which needs no email arm because a skipped/failed pin_load reds the job itself) and the only one that fires regardless of which job in the release graph failed — `deploy`'s inline email and `reusable-release.yml`'s `notify-ops-email` step are job-scoped, so they are structurally silent for a failure outside their own job (#7138)"
 },
 "3qo86o01npyts": {
 "technology": "HTTPS (Web Push / VAPID)",
@@ -9834,6 +9856,7 @@
 },
 "parent": null,
 "relations": [
+"17c78su29e2ru",
 "2biic4s31s209",
 "3nqc0rugp8d4f"
 ],
@@ -9924,6 +9947,7 @@
 "1fon4941kkcvm",
 "32q0mefae0wq7",
 "34d7zguvzk8er",
+"3b54vqw2a18tg",
 "3j05altb1wez",
 "b5wqsiskal5e"
 ],
@@ -9935,7 +9959,7 @@
 "id": "vmg8ck",
 "source": "github",
 "target": "resend",
-"label": "The release-outcome operator email: an \ninline `curl` to the Resend API from the \nrunner (NOT via webapp/api, which carry \nthe statutory-triage edges), one of \nfifteen Resend emitters under .github/ ",
+"label": "The release-outcome operator email: an \ninline `curl` to the Resend API from the \nrunner (NOT via webapp/api, which carry \nthe statutory-triage edges), one of \nsixteen Resend emitters under .github/ ",
 "points": [
 [
 9387,
@@ -10010,7 +10034,7 @@
 },
 "parent": null,
 "relations": [
-"2bp83d48msay5"
+"3qdah7xkfxtng"
 ],
 "color": "gray",
 "line": "dashed",
@@ -15384,6 +15408,7 @@
 },
 "parent": null,
 "relations": [
+"17c78su29e2ru",
 "2biic4s31s209",
 "3nqc0rugp8d4f"
 ],
@@ -15660,6 +15685,7 @@
 "1fon4941kkcvm",
 "32q0mefae0wq7",
 "34d7zguvzk8er",
+"3b54vqw2a18tg",
 "3j05altb1wez",
 "b5wqsiskal5e"
 ],
@@ -16356,7 +16382,7 @@
 "id": "vmg8ck",
 "source": "github",
 "target": "resend",
-"label": "The release-outcome operator email: an \ninline `curl` to the Resend API from the \nrunner (NOT via webapp/api, which carry \nthe statutory-triage edges), one of \nfifteen Resend emitters under .github/ ",
+"label": "The release-outcome operator email: an \ninline `curl` to the Resend API from the \nrunner (NOT via webapp/api, which carry \nthe statutory-triage edges), one of \nsixteen Resend emitters under .github/ ",
 "points": [
 [
 10695,
@@ -16419,7 +16445,7 @@
 },
 "parent": null,
 "relations": [
-"2bp83d48msay5"
+"3qdah7xkfxtng"
 ],
 "color": "gray",
 "line": "dashed",
@@ -25936,6 +25962,7 @@
 },
 "parent": null,
 "relations": [
+"17c78su29e2ru",
 "2biic4s31s209",
 "3nqc0rugp8d4f"
 ],
@@ -26138,6 +26165,7 @@
 "1fon4941kkcvm",
 "32q0mefae0wq7",
 "34d7zguvzk8er",
+"3b54vqw2a18tg",
 "3j05altb1wez",
 "b5wqsiskal5e"
 ],
@@ -26779,7 +26807,7 @@
 "id": "vmg8ck",
 "source": "github",
 "target": "resend",
-"label": "The release-outcome operator email: an \ninline `curl` to the Resend API from the \nrunner (NOT via webapp/api, which carry \nthe statutory-triage edges), one of \nfifteen Resend emitters under .github/ ",
+"label": "The release-outcome operator email: an \ninline `curl` to the Resend API from the \nrunner (NOT via webapp/api, which carry \nthe statutory-triage edges), one of \nsixteen Resend emitters under .github/ ",
 "points": [
 [
 4695,
@@ -26854,7 +26882,7 @@
 },
 "parent": null,
 "relations": [
-"2bp83d48msay5"
+"3qdah7xkfxtng"
 ],
 "color": "gray",
 "line": "dashed",

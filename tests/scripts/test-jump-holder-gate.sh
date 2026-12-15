@@ -106,9 +106,19 @@ OTHER_ROOTS = frozenset([
     "infra/github",
     "infra/rundevoo-run",
 ])
+# The KEY roots (#13786, plan Guard 2): committed terraform roots other than ROOT_DIR that declare the CI key set
+# (tls_private_key.ci_ssh or doppler_secret.deploy_ssh_private_key). They are NEVER exempt: an apply resolving to one is
+# a C2 site like ROOT_DIR's, because nothing below skips a directory that is not in OTHER_ROOTS. Disjoint from
+# OTHER_ROOTS; the tree's roots equal OTHER_ROOTS | KEY_ROOTS (row R4-roots-drift), and the declaring roots equal
+# KEY_ROOTS | {ROOT_DIR} (row K1-keyroots-declared).
+KEY_ROOTS = frozenset([
+    "apps/web-platform/infra/ci-ssh-key-root",
+])
 mode, wfdir = sys.argv[1], sys.argv[2]
 if mode == "roots":
     print("\n".join(sorted(OTHER_ROOTS))); sys.exit(0)
+if mode == "keyroots":
+    print("\n".join(sorted(KEY_ROOTS))); sys.exit(0)
 MARK = re.compile(r"""-replace=['"]?(hcloud_server\.bastion|tls_private_key\.bastion_host_ssh)\b"""
                   r"""|(^|[\s;&|(])(source|\.)\s+\S*bastion-host-replace-gate\.sh""", re.M)
 HEREDOC = re.compile(r"""(?<!<)<<-?(?!<)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1""")
@@ -2030,25 +2040,149 @@ swrow "R4-rsync: rsync of this root over a listed root" c2 "$(s2 'rsync -a apps/
 swrow "R4-cpfile (must-PASS): a plain file cp leaves a listed root's apply certain (not a site)" c2 "$(s2 'cp README.md infra/github/' 'terraform -chdir=infra/github apply tfplan')" 0 "SITES=1 " "VIOLATION "
 swrow "R4-listed (must-PASS): an apply of a listed other root (infra/github) is not a site" c2 "$(s2 'terraform -chdir=infra/github apply tfplan')" 0 "SITES=1 " "VIOLATION "
 swrow "R4-unlisted: an apply of a directory that is no listed root (a module dir) is a site" c2 "$(s2 'terraform -chdir=apps/web-platform/infra/modules/git-data-userdata apply tfplanM')" 1 "applies apps/web-platform/infra/modules/git-data-userdata/tfplanM: ${R4D} (a site by ruling 4: apps/web-platform/infra/modules/git-data-userdata is not a listed other terraform root)"
-cases=$((cases + 1))
-roots_tree="$(python3 -I - "$ROOT" <<'PY'
-import os, re, sys
-root, out = sys.argv[1], set()
-for d, dirs, fs in os.walk(root):
-    dirs[:] = [x for x in dirs if x not in (".git", "node_modules", ".terraform", ".worktrees")]
-    for f in fs:
+# Roots and key roots (#13786, plan Guard 2). keyroots.py reads a sweep file's OTHER_ROOTS and KEY_ROOTS and a tree:
+#   drift <sweep.py> <tree>  -> "ok", or "drift: ..." (the tree's backend roots minus ROOT_DIR != OTHER | KEY), or
+#                               "overlap: ..." (a root in both lists). Equality, never a subset.
+#   decl  <sweep.py> <tree>  -> "ok N", or "decl: ..." when the directories whose *.tf or *.tf.json declare
+#                               tls_private_key.ci_ssh or doppler_secret.deploy_ssh_private_key are not exactly
+#                               KEY_ROOTS | {ROOT_DIR}, or "floor: ..." when fewer than KEY_FLOOR declare (own dispatch:
+#                               an empty scan is not a clean scan). KEY_FLOOR is 2 (the main root and ci-ssh-key-root);
+#                               M4 lowers it to 1 when the main root's copy goes.
+KEYROOTS="$WORK/keyroots.py"
+cat > "$KEYROOTS" <<'PY'
+import json, os, re, subprocess, sys
+KEY_FLOOR = 2
+mode, sweep, tree = sys.argv[1], sys.argv[2], sys.argv[3]
+SKIP = (".git", "node_modules", ".terraform", ".worktrees")
+def lst(m):
+    r = subprocess.run([sys.executable, "-I", sweep, m, "-"], capture_output=True, text=True)
+    if r.returncode != 0: print("unreadable: sweep %s rc=%d" % (m, r.returncode)); sys.exit(0)
+    return set(x for x in r.stdout.split("\n") if x)
+def walk():
+    for d, dirs, fs in os.walk(tree):
+        dirs[:] = [x for x in dirs if x not in SKIP]
+        for f in fs:
+            yield d, f
+other, key = lst("roots"), lst("keyroots")
+if mode == "drift":
+    roots = set()
+    for d, f in walk():
         if f.endswith(".tf") and re.search(r'^\s*backend\s+"', open(os.path.join(d, f), errors="replace").read(), re.M):
-            out.add(os.path.relpath(d, root))
-out.discard("apps/web-platform/infra")
-print("\n".join(sorted(out)))
+            roots.add(os.path.relpath(d, tree))
+    roots.discard("apps/web-platform/infra")
+    if other & key: print("overlap: %s" % ",".join(sorted(other & key))); sys.exit(0)
+    union = other | key
+    if roots != union:
+        print("drift: tree-only=%s lists-only=%s" % (",".join(sorted(roots - union)) or "-", ",".join(sorted(union - roots)) or "-"))
+        sys.exit(0)
+    print("ok %d" % len(roots)); sys.exit(0)
+HCL = re.compile(r'^\s*resource\s+"(tls_private_key"\s+"ci_ssh|doppler_secret"\s+"deploy_ssh_private_key)"', re.M)
+def json_declares(doc):
+    rs = doc.get("resource") if isinstance(doc, dict) else None
+    for r in (rs if isinstance(rs, list) else [rs]):
+        if not isinstance(r, dict): continue
+        for ty, nm in (("tls_private_key", "ci_ssh"), ("doppler_secret", "deploy_ssh_private_key")):
+            v = r.get(ty)
+            for b in (v if isinstance(v, list) else [v]):
+                if isinstance(b, dict) and nm in b: return True
+    return False
+found = set()
+for d, f in walk():
+    p = os.path.join(d, f)
+    if f.endswith(".tf"):
+        if HCL.search(open(p, errors="replace").read()): found.add(os.path.relpath(d, tree))
+    elif f.endswith(".tf.json"):
+        try: doc = json.load(open(p))
+        except ValueError: print("decl: unparseable %s" % os.path.relpath(p, tree)); sys.exit(0)
+        if json_declares(doc): found.add(os.path.relpath(d, tree))
+want = key | {"apps/web-platform/infra"}
+if len(found) < KEY_FLOOR: print("floor: %d declaring root(s), floor %d" % (len(found), KEY_FLOOR)); sys.exit(0)
+if found != want:
+    print("decl: declaring=%s want=%s" % (",".join(sorted(found)), ",".join(sorted(want)))); sys.exit(0)
+print("ok %d" % len(found))
 PY
-)"
-roots_sweep="$(python3 -I "$SWEEP" roots - 2>&1)"
-if [[ -n "$roots_tree" && "$roots_tree" == "$roots_sweep" ]]; then
-  pass "R4-roots-drift: the sweep's OTHER_ROOTS equals the tree's terraform roots with a backend, minus this root ($(wc -l <<<"$roots_tree") roots)"
+krow() { # <label> <mode> <sweep.py> <tree> <want-prefix> [keyroots.py]
+  local out
+  cases=$((cases + 1))
+  out="$(python3 -I "${6:-$KEYROOTS}" "$2" "$3" "$4" 2>&1)"
+  if [[ "$out" == "$5"* ]]; then pass "$1"; else fail "$1 (want '$5...')" "$out"; fi
+}
+krow "R4-roots-drift: the tree's terraform roots with a backend, minus this root, equal OTHER_ROOTS | KEY_ROOTS, and the two lists are disjoint" drift "$SWEEP" "$ROOT" "ok "
+krow "K1-keyroots-declared: the roots declaring tls_private_key.ci_ssh or doppler_secret.deploy_ssh_private_key (*.tf and *.tf.json) are exactly KEY_ROOTS plus this root (floor 2)" decl "$SWEEP" "$ROOT" "ok "
+cases=$((cases + 1))
+if grep -qE '^resource "tls_private_key" "ci_ssh" \{$' "$ROOT/apps/web-platform/infra/ci-ssh-key-root/key.tf" \
+   && grep -qE '^resource "doppler_secret" "deploy_ssh_private_key" \{$' "$ROOT/apps/web-platform/infra/ci-ssh-key-root/key.tf" \
+   && [[ "${JUMP_GATE_CI_KEY_ADDR:-}" == tls_private_key.ci_ssh && "${JUMP_GATE_CI_SECRET_ADDR:-}" == doppler_secret.deploy_ssh_private_key ]]; then
+  pass "K2-name-pin: ci-ssh-key-root/key.tf declares the gate's JUMP_GATE_CI_KEY_ADDR and JUMP_GATE_CI_SECRET_ADDR by the same names (A3 pins the main root)"
 else
-  fail "R4-roots-drift: OTHER_ROOTS drifted from the tree (tree < >, sweep); re-derive it as the sweep's comment says" "$(diff <(printf '%s\n' "$roots_tree") <(printf '%s\n' "$roots_sweep"))"
+  fail "K2-name-pin: ci-ssh-key-root/key.tf must declare resource \"tls_private_key\" \"ci_ssh\" and resource \"doppler_secret\" \"deploy_ssh_private_key\", the names the gate matches"
 fi
+# Guard 2 mutation rows. sweepmut <python edit of s> copies the sweep with one edit (which must land). Its own mktemp
+# directory, never fxdir: fxdir's counter does not survive the $( ) subshell, so the next fixture row would reuse (and
+# inherit) whatever was left in the directory.
+sweepmut() {
+  local d; d="$(mktemp -d "$WORK/g2sw.XXXXXXXX")" || harness "mktemp"
+  python3 -I - "$SWEEP" "$d/sweep.py" "$1" <<'PY' || harness "sweep edit did not land: $1"
+import sys
+src, dst, code = sys.argv[1:4]
+s = open(src).read(); before = s
+exec(code)
+if s == before: sys.exit(1)
+open(dst, "w").write(s)
+PY
+  printf '%s' "$d/sweep.py"
+}
+krow "G2-1: ci-ssh-key-root added to OTHER_ROOTS too reds the drift row (disjointness)" drift \
+  "$(sweepmut 's = s.replace("    \"infra/rundevoo-run\",\n])", "    \"infra/rundevoo-run\",\n    \"apps/web-platform/infra/ci-ssh-key-root\",\n])", 1)')" "$ROOT" "overlap: apps/web-platform/infra/ci-ssh-key-root"
+SW_NOKEY="$(sweepmut 's = s.replace("    \"apps/web-platform/infra/ci-ssh-key-root\",\n])", "])", 1)')"
+krow "G2-2: ci-ssh-key-root removed from KEY_ROOTS reds the drift row (tree == OTHER | KEY)" drift "$SW_NOKEY" "$ROOT" "drift: tree-only=apps/web-platform/infra/ci-ssh-key-root"
+KR_SUBSET="$WORK/keyroots-subset.py"
+python3 -I - "$KEYROOTS" "$KR_SUBSET" <<'PY' || harness "keyroots subset edit did not land"
+import sys
+s = open(sys.argv[1]).read(); t = s.replace("    if roots != union:", "    if not union.issubset(roots):", 1)
+if t == s: sys.exit(1)
+open(sys.argv[2], "w").write(t)
+PY
+krow "G2-2-harness: with the drift comparison weakened to issubset, KEY_ROOTS without ci-ssh-key-root still reds through the declaration row" decl "$SW_NOKEY" "$ROOT" "decl: declaring=apps/web-platform/infra,apps/web-platform/infra/ci-ssh-key-root" "$KR_SUBSET"
+# A synthesized tree (cq-test-fixtures-synthesized-only): the main root and ci-ssh-key-root declaring the key, each with
+# a backend, plus every OTHER_ROOTS directory with a backend so the drift row has a whole tree to compare.
+KT="$WORK/ktree"
+mkdir -p "$KT/apps/web-platform/infra/ci-ssh-key-root"
+printf 'terraform {\n  backend "s3" {}\n}\nresource "tls_private_key" "ci_ssh" {\n  algorithm = "ED25519"\n}\n' > "$KT/apps/web-platform/infra/main.tf"
+printf 'terraform {\n  backend "s3" {}\n}\nresource "doppler_secret" "deploy_ssh_private_key" {\n  name = "X"\n}\n' > "$KT/apps/web-platform/infra/ci-ssh-key-root/main.tf"
+while IFS= read -r r; do mkdir -p "$KT/$r"; printf 'terraform {\n  backend "s3" {}\n}\n' > "$KT/$r/main.tf"; done < <(python3 -I "$SWEEP" roots -)
+krow "G2-3-control (must-PASS): the synthesized tree with only the two key roots declaring passes" decl "$SWEEP" "$KT" "ok 2"
+printf 'resource "tls_private_key" "ci_ssh" {\n  algorithm = "ED25519"\n}\n' > "$KT/apps/keyward/infra/extra.tf"
+krow "G2-3-tf: tls_private_key.ci_ssh declared in a second root listed in OTHER_ROOTS (extra.tf) reds the declaration row" decl "$SWEEP" "$KT" "decl: declaring=apps/keyward/infra,"
+rm -f "$KT/apps/keyward/infra/extra.tf"
+printf '{"resource": {"tls_private_key": {"ci_ssh": {"algorithm": "ED25519"}}}}\n' > "$KT/apps/keyward/infra/extra.tf.json"
+krow "G2-3-json: the same declaration as extra.tf.json reds the declaration row" decl "$SWEEP" "$KT" "decl: declaring=apps/keyward/infra,"
+rm -f "$KT/apps/keyward/infra/extra.tf.json"
+KR_EMPTY="$WORK/keyroots-empty.py"
+python3 -I - "$KEYROOTS" "$KR_EMPTY" <<'PY' || harness "keyroots empty edit did not land"
+import sys
+s = open(sys.argv[1]).read(); t = s.replace("want = key | {", "found = set()\nwant = key | {", 1)
+if t == s: sys.exit(1)
+open(sys.argv[2], "w").write(t)
+PY
+krow "G2-5: a declaration scan that returns the empty set reds on its floor (own dispatch)" decl "$SWEEP" "$ROOT" "floor: 0 declaring root(s), floor 2" "$KR_EMPTY"
+mkdir -p "$KT/apps/newthing/infra"; printf 'terraform {\n  backend "s3" {}\n}\n' > "$KT/apps/newthing/infra/main.tf"
+krow "G2-mustpass: an unrelated new root with a backend, added to OTHER_ROOTS, passes the drift row" drift \
+  "$(sweepmut 's = s.replace("    \"infra/rundevoo-run\",\n])", "    \"infra/rundevoo-run\",\n    \"apps/newthing/infra\",\n])", 1)')" "$KT" "ok "
+krmut() { # <python edit of s over a copy of apply-ci-ssh-key-root.yml> -> dir (its own mktemp dir, as sweepmut's)
+  local d; d="$(mktemp -d "$WORK/g2wf.XXXXXXXX")" || harness "mktemp"
+  cp "$WFDIR/apply-ci-ssh-key-root.yml" "$d/" || harness "copy apply-ci-ssh-key-root.yml"
+  python3 -I - "$d/apply-ci-ssh-key-root.yml" "$1" <<'PY' || harness "key-root workflow edit did not land: $1"
+import sys
+p, code = sys.argv[1], sys.argv[2]
+s = open(p).read(); before = s
+exec(code)
+if s == before: sys.exit(1)
+open(p, "w").write(s)
+PY
+  printf '%s' "$d"
+}
+swrow "G2-4: apply-ci-ssh-key-root.yml without its gate line reds (the key root's apply is a site, never exempt)" c2 "$(krmut 'import re; s = re.sub(r"\n *ci_key_rotation_gate \"\$RUNNER_TEMP/tfplan\" \|\| exit 1", "", s, count=1)')" 1 "apply-ci-ssh-key-root.yml job=apply"
 swrow "R4-plaincd (must-PASS): a plain relative cd into another root is tracked, not a site" c2 "$(s2 'cd apps/web-platform/infra/sentry' 'terraform apply tfplan')" 0 "SITES=1 " "VIOLATION "
 # Ruling 6 (fix round 5, security P2): shell quote removal on the command word and the subcommand.
 R6W='wd=${{ env.INFRA_DIR }}'
@@ -2265,7 +2399,7 @@ if [[ "$(h1_replay 0)" == "0 ${#RED_ROWS[@]}" ]]; then
 fi
 
 echo
-MIN_CASES=366  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10; fix round 2026-12-08: +19 (C-bnet, C-bfwa, C-rcnull, C-rcfalse, LM11, LM12, and 13 C2 contract rows)); fix round 2 of 2026-12-08: 139 -> 158 (+8 gate rows: C-state, C-kmoved, C-kforget, C-bmoved, C-bhk, C-annot, V-cause-bcommitted, V-cause-reader; +11 sweep rows: C2-bang..C2-hdtimeout, DR-gateif, DR-always); then +1 RB2 (the runbook holds no second rotation recipe) -> 159; fix round 3: +5 (C2-ifbashc, C2-bracebashc, C2-timeeval, C2-execbashc, C2-planredir) -> 164; verification pass: +3 (C2-samelinecp, C2-stderrnull, C2-negdep) -> 167, +1 C2-backtick -> 168, +1 V-tmpdir -> 169, +1 V-errexit -> 170; fix round 4 (run-time binding, rulings 1-5): -5 retired with the JSON/write modelling (C2-cpswap, C2-jsonswap, C2-planredir, C2-samelinecp, C2-stderrnull; their run-time equivalents are B-cpswap, B-redir, B-changed), +68: 15 gate-library (K-secret, K-authkeys, K-noop, B-json, B-dash, B-showfail, B-changed, B-record, B-bound, B-cpswap, B-redir, B-unbound, B-refusal-clears, B-unrecorded, B-chdir), C-bvol, V-cause-sanitize, 9 binding sweep rows (C2-cp-runtime, C2-nobound, C2-boundgap, C2-boundother, C2-boundtrue, C2-boundstep, C2-boundchain, C2-boundcomment, C2-real-nobound), 8 ruling-1 (R1-eqfalse x5, R1-and, R1-wrapped, R1-or), 5 ruling-2 (R2 x3, R2-successand, R2-successand-status), 12 ruling-3 (R3-bracehd, R3-timehd, R3-echopipe, R3-qbash, R3-bsbash, R3-shellc, R3-echo-qbash, R3-echo-bsbash, R3-echo-shellc, R3-notify, R3-msg, R3-catassign), 11 ruling-4 (R4-subcd, R4-subcd-only, R4-parencd, R4-pushdpopd, R4-abschdir, R4-abschdir-root, R4-globchdir, R4-varchdir, R4-cdvar, R4-plaincd, R4-condcd), 2 ruling-5 (R5-python, R5-default), 3 DR-1 (DR-eqfalse, DR-dep, DR-notsuccess), G5-6c -> 233; then +9 from the mutation check (each row the only one telling a guard from its mutant): R1-andor, R3-echopipe-py, R3-bt-bash, R3-bt-qbash, R3-bt-bsbash, R3-bt-shellc, R4-pushd-only, R4-subcd-semi, R4-subcd-semi-stay -> 242; fix round 5 (rulings 6 and reversed 4, case-insensitive status functions, test-design gaps): +37 -> 279: 4 gate-library (K-secret-repl, K-secret-read, K-authkeys-moved, K-secret-moved; C-missing and C-unread now name their verdict, no count change), C2-boundexit0, 6 case-insensitive (R2-ci-always, R2-ci-failure, R2-ci-depalways, R2-ci-success, R2-ci-successand, DR-ci-always), 11 reversed ruling-4 (R4-cdpath, R4-cdpath-env, R4-ln-cd, R4-ln-chdir, R4-cpr, R4-cpa, R4-rsync, R4-cpfile, R4-listed, R4-unlisted, R4-roots-drift), 15 ruling-6 (R6-dq, R6-sq, R6-bs, R6-concat, R6-qword, R6-chdir, R6-tofu, R6-evalq, R6-subst, R6-heredoc, R6-dread, R6-computed, R6-ansic, R6-unsplit, R6-msg); J-a retro bundle (ja-te-04 part A): +1 H-resolve (the three PATH stubs resolve from $WORK/bin) -> 280; #13894 review (ruling E): +10, F8 plan-guard sweep rows C2-noguard..C2-guardcomment and C2-real-noguard -> 290; #13764 P3 sweep (R3 G1-G6 closed, CTO Ruling T3): +37 (R3-G1 x5, R3-G2 x4, R3-G3 x18, R3-G4 x3, R3-G5 x3, R3-G6 x4) -> 327; #13764 fix round 1 (GH-1, SEC-01/02, CQ-3/4/5/7, TD-1/7): +25 (R3-G1 x3, R3-G2 x2, R3-G3 x17, R3-G4 x1, R3-G5 x1, R3-G6 x1; R3-G2-even-bs made non-vacuous) -> 352; #13764 fix round 2 (SEC-F1-01/02, VER-2/3, CQ-F1-2): +14 (R3-G1 x2, R3-G3 x8, R3-G5 x2, R3-G6 x2) -> 366
+MIN_CASES=377  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10; fix round 2026-12-08: +19 (C-bnet, C-bfwa, C-rcnull, C-rcfalse, LM11, LM12, and 13 C2 contract rows)); fix round 2 of 2026-12-08: 139 -> 158 (+8 gate rows: C-state, C-kmoved, C-kforget, C-bmoved, C-bhk, C-annot, V-cause-bcommitted, V-cause-reader; +11 sweep rows: C2-bang..C2-hdtimeout, DR-gateif, DR-always); then +1 RB2 (the runbook holds no second rotation recipe) -> 159; fix round 3: +5 (C2-ifbashc, C2-bracebashc, C2-timeeval, C2-execbashc, C2-planredir) -> 164; verification pass: +3 (C2-samelinecp, C2-stderrnull, C2-negdep) -> 167, +1 C2-backtick -> 168, +1 V-tmpdir -> 169, +1 V-errexit -> 170; fix round 4 (run-time binding, rulings 1-5): -5 retired with the JSON/write modelling (C2-cpswap, C2-jsonswap, C2-planredir, C2-samelinecp, C2-stderrnull; their run-time equivalents are B-cpswap, B-redir, B-changed), +68: 15 gate-library (K-secret, K-authkeys, K-noop, B-json, B-dash, B-showfail, B-changed, B-record, B-bound, B-cpswap, B-redir, B-unbound, B-refusal-clears, B-unrecorded, B-chdir), C-bvol, V-cause-sanitize, 9 binding sweep rows (C2-cp-runtime, C2-nobound, C2-boundgap, C2-boundother, C2-boundtrue, C2-boundstep, C2-boundchain, C2-boundcomment, C2-real-nobound), 8 ruling-1 (R1-eqfalse x5, R1-and, R1-wrapped, R1-or), 5 ruling-2 (R2 x3, R2-successand, R2-successand-status), 12 ruling-3 (R3-bracehd, R3-timehd, R3-echopipe, R3-qbash, R3-bsbash, R3-shellc, R3-echo-qbash, R3-echo-bsbash, R3-echo-shellc, R3-notify, R3-msg, R3-catassign), 11 ruling-4 (R4-subcd, R4-subcd-only, R4-parencd, R4-pushdpopd, R4-abschdir, R4-abschdir-root, R4-globchdir, R4-varchdir, R4-cdvar, R4-plaincd, R4-condcd), 2 ruling-5 (R5-python, R5-default), 3 DR-1 (DR-eqfalse, DR-dep, DR-notsuccess), G5-6c -> 233; then +9 from the mutation check (each row the only one telling a guard from its mutant): R1-andor, R3-echopipe-py, R3-bt-bash, R3-bt-qbash, R3-bt-bsbash, R3-bt-shellc, R4-pushd-only, R4-subcd-semi, R4-subcd-semi-stay -> 242; fix round 5 (rulings 6 and reversed 4, case-insensitive status functions, test-design gaps): +37 -> 279: 4 gate-library (K-secret-repl, K-secret-read, K-authkeys-moved, K-secret-moved; C-missing and C-unread now name their verdict, no count change), C2-boundexit0, 6 case-insensitive (R2-ci-always, R2-ci-failure, R2-ci-depalways, R2-ci-success, R2-ci-successand, DR-ci-always), 11 reversed ruling-4 (R4-cdpath, R4-cdpath-env, R4-ln-cd, R4-ln-chdir, R4-cpr, R4-cpa, R4-rsync, R4-cpfile, R4-listed, R4-unlisted, R4-roots-drift), 15 ruling-6 (R6-dq, R6-sq, R6-bs, R6-concat, R6-qword, R6-chdir, R6-tofu, R6-evalq, R6-subst, R6-heredoc, R6-dread, R6-computed, R6-ansic, R6-unsplit, R6-msg); J-a retro bundle (ja-te-04 part A): +1 H-resolve (the three PATH stubs resolve from $WORK/bin) -> 280; #13894 review (ruling E): +10, F8 plan-guard sweep rows C2-noguard..C2-guardcomment and C2-real-noguard -> 290; #13764 P3 sweep (R3 G1-G6 closed, CTO Ruling T3): +37 (R3-G1 x5, R3-G2 x4, R3-G3 x18, R3-G4 x3, R3-G5 x3, R3-G6 x4) -> 327; #13764 fix round 1 (GH-1, SEC-01/02, CQ-3/4/5/7, TD-1/7): +25 (R3-G1 x3, R3-G2 x2, R3-G3 x17, R3-G4 x1, R3-G5 x1, R3-G6 x1; R3-G2-even-bs made non-vacuous) -> 352; #13764 fix round 2 (SEC-F1-01/02, VER-2/3, CQ-F1-2): +14 (R3-G1 x2, R3-G3 x8, R3-G5 x2, R3-G6 x2) -> 366; #13786 (plan Guard 2, KEY_ROOTS): +11 (K1-keyroots-declared, K2-name-pin, G2-1, G2-2, G2-2-harness, G2-3-control, G2-3-tf, G2-3-json, G2-4, G2-5, G2-mustpass; R4-roots-drift rewritten in place) -> 377
 if [[ "$cases" -ne "$MIN_CASES" ]]; then
   printf '%s: FAIL (%d assertions ran; want exactly %d)\n' "$NAME" "$cases" "$MIN_CASES" >&2
   exit 1

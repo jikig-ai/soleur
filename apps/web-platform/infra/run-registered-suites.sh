@@ -135,12 +135,12 @@
 #                   workspaces-luks-t2-rehearsal (added 2026-10-02, #9357: absent terraform or jq
 #                   exits non-zero when CI is set, exits 0 loudly otherwise; under CI it also
 #                   requires the installed version to equal TERRAFORM_VERSION)
-#   python3     7   canary-bundle-claim-check, git-data-emit,
+#   python3     8   canary-bundle-claim-check, ci-ssh-key-root, git-data-emit,
 #                   git-data-render-strip-parity, git-data-root-key,
 #                   git-data-runcmd-rehearsal, git-data-rung2-rehearsal,
 #                   workspaces-luks-g4-mutation
 #   cloud-init  1   cloud-init-inngest-bootstrap
-#   jq          9   canary-bundle-claim-check, ci-deploy,
+#   jq         10   canary-bundle-claim-check, ci-deploy, ci-ssh-key-root,
 #                   cosign-trusted-root-staleness, doppler-download-error-channel,
 #                   git-data-root-key, inngest, registry-boot-guard, zot-log-shipper,
 #                   workspaces-luks-t2-rehearsal
@@ -151,7 +151,7 @@
 #    only suites that gate the tool behind `command -v`.)
 #
 # Most of those self-skip locally when their tool is absent — loud exceptions like
-# git-data-rung2-rehearsal and git-data-root-key fail by design — and every CI-gated
+# git-data-rung2-rehearsal, git-data-root-key and ci-ssh-key-root fail by design — and every CI-gated
 # skip fails closed under CI. Per the paragraph above, this runner prints PASS for
 # a local skip, so on a bare checkout a green run here can be hiding a substantial
 # share of the suite set. The table is the curated precondition set: a raw
