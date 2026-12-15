@@ -2,12 +2,13 @@
 category: operations
 tags: [sentry, better-stack, credential-broker, egress-chain, approval-queue, issue-11637]
 date: 2026-12-11
+updated: 2026-12-15
 ---
 
 # Credential broker alerts (#11637)
 
-Three Sentry issue alerts cover the credential broker. This runbook has one section for each, plus a section for the
-`egress-chain` Sentry issues that have no alert rule. All three rules are in
+Four Sentry issue alerts cover the credential broker. This runbook has one section for each, plus a section for the
+`egress-chain` Sentry issues that have no alert rule. All four rules are in
 `apps/web-platform/infra/sentry/issue-alerts.tf` and `alert-reference.json`. The push to `main` applies them
 (`apply-sentry-infra.yml`).
 
@@ -16,9 +17,10 @@ Three Sentry issue alerts cover the credential broker. This runbook has one sect
 | `credential-vend-refused` | a vend refusal for an alerted reason | Sentry (issue alert) + Better Stack (the `credential-vend refused` warn line) | `reportVendRefusal`, `server/credential-broker/vend-audit.ts` |
 | `approval-vend-unshown` | an Owner's approve refused with AP409 (the card did not show the current request) | Sentry (issue alert) + Better Stack (the op's warn line) | `APPROVAL_OPS.vendUnshown`, `server/approval/ops.ts` |
 | `egress-chain-dead` | a live credential chain stopped | Sentry (issue alert) + Better Stack (`SOLEUR_EGRESS_CHAIN_DEAD`) | `markChainDead`, `server/egress-chain.ts` |
+| `egress-chain-refused` | a B-1-admitted session got no chain (`mint-failed` or `spawn-failed`) | Sentry (issue alert) + Better Stack (`spawn-step-failed`) | `reportEgressChainRefused`, `server/egress-chain.ts` |
 
 Each rule has an empty trigger group, so every matching event sends an email. The throttle is `frequency_minutes` per
-Sentry issue (52, 53 and 51). Every emitter sets a fingerprint, so each discriminator gets its own issue:
+Sentry issue (52, 53, 51 and 54). Every emitter sets a fingerprint, so each discriminator gets its own issue:
 (reason, subreason), the approval row, or the chain stage. **Resolve an issue after triage. Never archive it:** an
 archived issue stops paging.
 
@@ -153,17 +155,71 @@ stage across several conversations after a release is a regression in the image:
 the latest deploy and roll back through the normal release path if they line up. If the token revoke failed during the
 dispose, a separate `feature:github-app op:revoke-installation-token` issue appears. The token still expires within its one hour.
 
+## egress-chain-refused
+
+**Layer:** Sentry, the error event with `feature:egress-chain`, `op:chain-refused`, the tag `stage` (`mint-failed` or
+`spawn-failed`), and the fingerprint `["egress-chain-refused", <stage>]` (one issue per stage, so non-paging `b1-refused`
+cannot starve the throttle for `mint-failed` or `spawn-failed`). `extra` holds `conversationId`, plus `step` on pre-spawn
+`spawn-failed` refusals (`posture`, `admission`, `no-channel-deps`, `channel-deps`, `hash-key`, `forwarder-spawn`).
+**Better Stack:** for failures inside `spawnEgressChain`, search `op:spawn-step-failed` (warn level; carries `step` from
+`root`, `tmpfs`, `certs`, `render`, `hook`, `handshake`, `readiness`, `probe`, `arm`) and the session's scrubbed child
+lines (`egress chain child line`):
+
+```bash
+doppler run -p soleur -c prd -- sh -c 'curl -sS -H "Authorization: Bearer $SENTRY_ISSUE_RO_TOKEN" \
+  "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?query=feature:egress-chain+op:chain-refused&field=id&field=timestamp&field=stage&statsPeriod=24h"'
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep 'spawn-step-failed'
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep '<conversationId>'
+```
+
+**Meaning.** A cold-dispatched session had `FLAG_CREDENTIAL_BROKER` on and passed B-1/B-11 admission, but no credential
+chain started. The session took the mint-failed posture (no in-sandbox GitHub egress; platform tools and running sessions
+are unaffected), and the agent received a one-time refusal notice. Non-paging `b1-refused` events reach Sentry under
+their own `["egress-chain-refused", "b1-refused"]` issue and are excluded from this alert; `scope-empty`, `web-off`, and
+`flag-unreadable` are pino info lines only (`flag-unreadable` at `mirror:1` has its own section below).
+
+| Stage | What failed | Read first / Action |
+|---|---|---|
+| `mint-failed` | The scoped GitHub App installation token could not be minted (or failed repository-scope readback). | Check GitHub's status and `feature:github-app` Sentry issues from the same window (private key, installation access, or GitHub API 5xx). If the GitHub App installation lost access to a listed repo, fix the installation; do not fall back to an unscoped token. |
+| `spawn-failed` (pre-spawn, `extra.step` set) | `startBrokerChain` refused before invoking `spawnEgressChain`: `hash-key` (`SENTRY_USERID_PEPPER` unset/empty), `channel-deps` / `no-channel-deps`, `forwarder-spawn`, `posture`, or `admission`. | For `hash-key`, restore `SENTRY_USERID_PEPPER` in Doppler `prd` and redeploy (same root cause as `approval-key-unavailable`). For `forwarder-spawn` or `channel-deps`, search Better Stack for `<conversationId>` and compare against the latest deploy (`gh run list --workflow web-platform-release.yml --event workflow_run -L 5`). |
+| `spawn-failed` (in-spawn, `op:spawn-step-failed` in Better Stack) | `spawnEgressChain` failed at step `root`, `tmpfs`, `certs`, `render`, `hook`, `handshake`, `readiness`, `probe`, or `arm`, and tore down its group, token, and tmpfs dir cleanly. | Read the `step` field on `op:spawn-step-failed` and the session's `egress chain child line` entries in Better Stack. `tmpfs`/`root` points to `/dev/shm` mount or quota; `hook`/`handshake`/`readiness`/`probe` right after a release points to a broken hook bundle or `iron-proxy` binary in the image. |
+
+**Action.** One event is one session; a new conversation retries cold dispatch cleanly. Repeated `mint-failed` or
+`spawn-failed` events across sessions after a release indicate a deploy regression or broken dependency: compare the first
+event's timestamp with the latest `web-platform-release.yml` deploy, turn off `credential-broker` for the affected
+workspace (`soleur:flag-set-role`) if needed, and roll back through the normal release path. Resolve the Sentry issue
+after triage; never archive it.
+
 ## Egress-chain Sentry issues with no alert rule
 
 These events reach Sentry under `feature:egress-chain` but page nobody. Read them with the events endpoint above
 (`query=feature:egress-chain op:<op>`).
 
-- **`chain-refused`** (tag `stage`). The flag is on but the session got no chain and took the mint-failed posture (no
-  GitHub egress, platform tools unaffected). `b1-refused`: expected while the B-1 seam refuses every chain, which it
-  does until PR-3c. `mint-failed`: the scoped installation token could not be minted (GitHub App). `spawn-failed`: the
-  chain did not start. Which spawn step failed is in the `spawn-step-failed` pino line (warn level, so it reaches Better
-  Stack: search `op:spawn-step-failed` and read its `step` field, one of a closed set); a `spawn-failed` refusal raised before any spawn carries the pre-spawn step in `extra.step` instead. `scope-empty`, `web-off` (the flag is on but the session's web access is off or its read failed) and `flag-unreadable` (the flag read failed or fell back while the `FLAG_CREDENTIAL_BROKER` mirror reads 1) are per-session info lines only: the session took the no-token posture by design (CTO review R1). While the mirror reads 0, a read that fails or falls back resolves off and the session gets today's token. An unreadable flag is also reported, with no workspace or conversation id, as `feature:egress-chain op:flag-unreadable` (tags `mirror` and `subreason`; `extra.flagsmith_configured`), once per process per mirror value per subreason per 5-minute window: error level while the mirror reads 1, a warning for a failed read while it reads 0, nothing for a fallen-back read at mirror 0 (CTO fix-round R2, fix-round-2 R2). Only `mirror:1` is an outage. `flagsmith_configured: false` means the process has no Flagsmith client, so every read falls back. The rule for
-  `mint-failed` and `spawn-failed` lands with PR-3c (#13946).
+- **`chain-refused` (`stage: b1-refused`)** (fingerprint `["egress-chain-refused", "b1-refused"]`). The broker flag is on
+  for the workspace, but B-1/B-11 admission refused the session before chain spawn; the session took the mint-failed
+  posture. `extra.workspaceId` and `extra.condition` carry the closed-set reason (`store-absent`, `store-unreadable`,
+  `workspace-not-listed`, `no-members`, `non-personnel-member`, `notice-missing`, or `repo-not-allowlisted` — never a
+  user id or repository name). `store-absent` means migration 202 has not reached the database; `store-unreadable` means
+  the admission RPC errored or timed out (3 s). Policy conditions (`workspace-not-listed`, `no-members`,
+  `non-personnel-member`, `notice-missing`, `repo-not-allowlisted`) mean a workspace with the flag on does not meet all
+  State-B B-1/B-11 preconditions. Alerted stages (`mint-failed` and `spawn-failed`) are covered under
+  `## egress-chain-refused` above. `scope-empty`, `web-off` (the flag is on but the session's web access is off or its
+  read failed), and `flag-unreadable` (the flag read failed or fell back while the `FLAG_CREDENTIAL_BROKER` mirror reads
+  1) are per-session info lines only: the session took the no-token posture by design (CTO review R1). While the mirror
+  reads 0, a read that fails or falls back resolves off and the session gets today's token. An unreadable flag is also
+  reported, with no workspace or conversation id, as `feature:egress-chain op:flag-unreadable` (tags `mirror` and
+  `subreason`; `extra.flagsmith_configured`), once per process per mirror value per subreason per 5-minute window: error
+  level while the mirror reads 1, a warning for a failed read while it reads 0, nothing for a fallen-back read at mirror 0
+  (CTO fix-round R2, fix-round-2 R2). Only `mirror:1` is an outage. `flagsmith_configured: false` means the process has no
+  Flagsmith client, so every read falls back.
+- **`channel-dep-failed`** (tags `request` and `code` from closed sets; fingerprint
+  `["egress-chain-channel-dep-failed", <request>, <code>]`; `extra.conversationId`). A non-timeout failure inside one of
+  the dispatcher-side socketpair channel dependencies (`readFlag`, `readWebAccess`, `listLive`, `consume`, `createVend`),
+  debounced per `(conversationId, request)` (`MIRROR_DEBOUNCE_MS`). Timeouts are not reported here: `egress-chain.ts`
+  logs `op:channel-dep-timeout` at warn level (visible in Better Stack) and counts repeats in `dep_timeouts` on the chain
+  end line. Concurrent hook requests beyond `MAX_CHANNEL_IN_FLIGHT_REQUESTS` (64) are rejected immediately with
+  `too_many_requests`, logged once per chain at warn level as `op:channel-in-flight-cap` in Better Stack, and counted in
+  `in_flight_cap_hits` on the chain end line.
 - **`hook-fault`** (tag `fault_op`, one of `handler-catch`, `uncaught`, `reply-guard`, `header-strip-empty`,
   `connect-refused`, `server-bind`; fingerprint `["egress-chain-hook-fault", <fault_op>]`). A fault notice from the hook.
   It carries no message and no stack by design. Each chain reports a fault op at most once per 5 minutes; the rest are
