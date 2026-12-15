@@ -515,9 +515,9 @@ for w in sorted(sys.argv[2:]):
 SJPY
 swap_jobs() { python3 "$TMP/swapjobs.py" "$REPO_ROOT/.github/workflows" "$@"; }
 mapfile -t SWAP_WFS < <(tr ' ' '\n' <<<"$INF" | sort)
-SWAP_JOBS_LIT="apply-deploy-pipeline-fix.yml:apply apply-web-platform-infra.yml:ci_ssh_token_replace,vector_redeliver,web_host_create,web_host_replace,workspaces_luks_cutover,workspaces_luks_recut web-platform-release.yml:deploy"
+SWAP_JOBS_LIT="apply-deploy-pipeline-fix.yml:apply apply-web-platform-infra.yml:vector_redeliver,web_host_create,web_host_replace,workspaces_luks_cutover,workspaces_luks_recut web-platform-release.yml:deploy"
 PARITY="$REPO_ROOT/apps/web-platform/infra/web-1-swap-concurrency-parity.test.sh"
-eq "B37 N3 the web-1-swap members the redeploy poll skips equal the literal pair; the per-JOB map of the in-flight workflows (parsed from the yml) equals the literal map: the pipeline-fix apply job, six apply-web-platform-infra jobs and the release deploy job; the parity test enrols both members" \
+eq "B37 N3 the web-1-swap members the redeploy poll skips equal the literal pair; the per-JOB map of the in-flight workflows (parsed from the yml) equals the literal map: the pipeline-fix apply job, five apply-web-platform-infra jobs and the release deploy job; the parity test enrols both members" \
   "$(swap_probe "$BODY")|$(swap_jobs "${SWAP_WFS[@]}" | tr '\n' ' ' | sed 's/ $//')|$(grep -cE 'assert_member "\$(RELEASE|PIPELINE_FIX)_WF"' "$PARITY")" "$SWAP_LIT|$SWAP_JOBS_LIT|2"
 eq "B37b N3 the redeploy poll skips web-platform-release.yml and apply-deploy-pipeline-fix.yml but NOT apply-web-platform-infra.yml although that file carries six swap jobs: the conservative side (a queued swap job of that file blocks the poll for the wait and ends rotated_redeploy_failed; UNVERIFIED live; since #11927 a dev rotation runs no redeploy, so the first prd-class rotate settles it); its routine apply job is not in the group (the parity test pins that)" \
   "$(swap_probe "$BODY" | grep -c 'apply-web-platform-infra.yml' || true)|$(grep -c 'routine .apply. job in apply-web-platform-infra.yml is enrolled' "$PARITY")" '0|1'
