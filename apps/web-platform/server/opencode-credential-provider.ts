@@ -131,7 +131,14 @@ export function isBrandedOpencodeModel1Provider(value: unknown): boolean {
   return typeof value === "object" && value !== null && brandedModel1Providers.has(value);
 }
 
-export function createOpencodeModel1Provider(options: {
+/**
+ * Module-private brand mint (#14228 F-02): NOT exported — no importer can
+ * brand a provider around an arbitrary cap callback. The only branded
+ * Model-1 providers are minted by `buildDispatchBrandedModel1Provider`
+ * below, called solely from dispatch prepare with the derived memoized
+ * cap callback (`facts.capCallback`).
+ */
+function createOpencodeModel1Provider(options: {
   providerId: string;
   loadKey: () => Promise<string | null>;
   capWithinLimit: () => Promise<boolean>;
@@ -155,5 +162,29 @@ export function createOpencodeModel1Provider(options: {
     },
   });
   brandedModel1Providers.add(provider);
-  return provider;
+  // Frozen at mint (#14228): branding must not survive post-brand mutation
+  // of `acquire`/`mode` on the returned provider object.
+  return Object.freeze(provider);
+}
+
+/**
+ * Dispatch-seam Model-1 construction (#14228): the ONLY branded mint path,
+ * called solely by `prepareOpencodeRuntimeForBinding` with the single
+ * derived (memoized) cap callback. Census-pinned to that one importer in
+ * opencode-production-seams.test.ts.
+ */
+export function buildDispatchBrandedModel1Provider(options: {
+  providerId: string;
+  loadKey: () => Promise<string | null>;
+  derivedCapCallback: () => Promise<boolean>;
+  now?: () => number;
+  leaseTtlMs?: number;
+}): OpencodeAuthProvider {
+  return createOpencodeModel1Provider({
+    providerId: options.providerId,
+    loadKey: options.loadKey,
+    capWithinLimit: options.derivedCapCallback,
+    now: options.now,
+    leaseTtlMs: options.leaseTtlMs,
+  });
 }

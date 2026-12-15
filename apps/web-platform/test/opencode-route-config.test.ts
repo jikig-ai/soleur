@@ -89,10 +89,12 @@ describe("opencode route config — default-deny chokepoint (Guard 1)", () => {
 
   it("#14225 production route rows are deep-frozen (array, row, egressHosts)", () => {
     expect(Object.isFrozen(OPENCODE_PRODUCTION_ROUTES)).toBe(true);
-    const row = OPENCODE_PRODUCTION_ROUTES[0]!;
-    expect(Object.isFrozen(row)).toBe(true);
-    expect(Object.isFrozen(row.egressHosts)).toBe(true);
-    expect(() => { (row as { registerCellState: string }).registerCellState = "CONFIRMED"; }).toThrow();
+    // #14228 TD-F02: every row + egressHosts, not a row-0 sample.
+    for (const row of OPENCODE_PRODUCTION_ROUTES) {
+      expect(Object.isFrozen(row), row.routeId).toBe(true);
+      expect(Object.isFrozen(row.egressHosts), row.routeId).toBe(true);
+      expect(() => { (row as { registerCellState: string }).registerCellState = "CONFIRMED"; }).toThrow();
+    }
     expect(OPENCODE_PRODUCTION_ROUTES[0]!.registerCellState).toBe("UNVERIFIED");
   });
 

@@ -1,8 +1,11 @@
-import { readFileSync, readdirSync } from "fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "fs";
+import { tmpdir } from "os";
 import { join } from "path";
+import { buildOpencodeSandboxConfig } from "@/server/opencode-conversation-dispatch";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createOpencodeWebEngineFactories,
+  createOpencodeWebEngineFactoriesForBindingPrepared,
   createOpencodeWebEngineFactoriesForTest,
 } from "@/server/opencode-web-runtime";
 import type { OpencodeRoute } from "@/server/opencode-route-config";
@@ -70,8 +73,17 @@ describe("opencode production seams (#14188 Phase 1)", () => {
   });
 
   it("production defaults intact: fixture model resolves only against the production table", () => {
-    expect(() => createOpencodeWebEngineFactories({ ...base }))
-      .toThrowError(expect.objectContaining({ code: "opencode_route_unavailable" }));
+    // #14228: supply the now-required branded sandboxConfig so the row
+    // reaches the resolver (absent-config refusal is pinned above).
+    const tmpBase = mkdtempSync(join(tmpdir(), "opencode-seams-defaults-"));
+    try {
+      const sandboxConfig = buildOpencodeSandboxConfig(join(tmpBase, "ws"), { tenantBase: tmpBase, tenantKey: "tenant-1" });
+      expect(() => createOpencodeWebEngineFactories({
+        ...base, tenantBase: () => tmpBase, cwd: tmpBase, sandboxConfig,
+      })).toThrowError(expect.objectContaining({ code: "opencode_route_unavailable" }));
+    } finally {
+      rmSync(tmpBase, { recursive: true, force: true });
+    }
   });
 
   // #14219: every fabrication key alone is runtime-rejected in production.
@@ -87,6 +99,20 @@ describe("opencode production seams (#14188 Phase 1)", () => {
   ])("smuggled %s alone throws opencode_test_seam_forbidden in production", (_label, seam) => {
     expect(() => createOpencodeWebEngineFactories({ ...base, ...seam } as never))
       .toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
+  });
+
+  // #14228 round 2 (F-01): absent sandboxConfig refuses fail-closed on
+  // production and prepared construction (ForTest + injected transport is
+  // the only exemption, pinned in opencode-web-runtime.test.ts).
+  it("production factory without sandboxConfig refuses typed", () => {
+    expect(() => createOpencodeWebEngineFactories({ ...base }))
+      .toThrowError(expect.objectContaining({ code: "opencode_sandbox_config_invalid" }));
+  });
+
+  it("prepared factory without sandboxConfig refuses typed", () => {
+    expect(() => createOpencodeWebEngineFactoriesForBindingPrepared({
+      ...base, binding: { engineId: "opencode", authMode: "byok" },
+    } as never)).toThrowError(expect.objectContaining({ code: "opencode_sandbox_config_invalid" }));
   });
 
   it("ForTest factories refuse outside a test environment", () => {
@@ -109,22 +135,43 @@ describe("opencode production seams (#14188 Phase 1)", () => {
   });
 
   it("import census: only files under test/ may import *ForTest factory symbols", () => {
-    // Import-declaration census (not bare substring): the defining module
-    // mentions its own exports without importing them.
-    const importPattern = /import[^;]*\b(createOpencodeWebEngineFactoriesForTest|createOpencodeWebEngineFactoriesForBindingForTest)\b[^;]*from/;
+    // #14228 TD-F02: widened beyond static import declarations — any
+    // reference to a ForTest symbol (namespace access, re-export, dynamic
+    // import, require) in server/ or app/ hits, except the defining module.
+    const symbolPattern = /\b(createOpencodeWebEngineFactoriesForTest|createOpencodeWebEngineFactoriesForBindingForTest)\b/;
     const hits: string[] = [];
     const walk = (dir: string): void => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {
         const p = join(dir, e.name);
         if (e.isDirectory()) walk(p);
         else if (e.isFile() && (e.name.endsWith(".ts") || e.name.endsWith(".tsx"))) {
-          if (importPattern.test(readFileSync(p, "utf8"))) hits.push(p);
+          if (p.endsWith(join("server", "opencode-web-runtime.ts"))) continue;
+          if (symbolPattern.test(readFileSync(p, "utf8"))) hits.push(p);
         }
       }
     };
     walk(join(__dirname, "..", "server"));
     walk(join(__dirname, "..", "app"));
     expect(hits).toEqual([]);
+  });
+
+  // #14228 F-02: brand mints stay confined — the sandbox brand helper is
+  // module-private to opencode-sandbox.ts, the Model-1 mint to
+  // opencode-credential-provider.ts, and the dispatch builder is imported
+  // only by dispatch prepare.
+  it("mint census: brand/mint helpers stay confined to their defining modules", () => {
+    const serverDir = join(__dirname, "..", "server");
+    const read = (name: string) => readFileSync(join(serverDir, name), "utf8");
+    const files = readdirSync(serverDir).filter((f) => f.endsWith(".ts"));
+    const importersOf = (symbol: string, excluding: string) => files.filter((f) =>
+      f !== excluding && new RegExp(`import[^;]*\\b${symbol}\\b[^;]*from`).test(read(f)));
+    expect(importersOf("brandOpencodeSandboxConfig", "opencode-sandbox.ts")).toEqual([]);
+    expect(importersOf("createOpencodeModel1Provider", "opencode-credential-provider.ts")).toEqual([]);
+    expect(importersOf("buildDispatchBrandedModel1Provider", "opencode-credential-provider.ts"))
+      .toEqual(["opencode-conversation-dispatch.ts"]);
+    // Mint definitions themselves are not exported.
+    expect(read("opencode-sandbox.ts")).toMatch(/^function brandOpencodeSandboxConfig/m);
+    expect(read("opencode-credential-provider.ts")).toMatch(/^function createOpencodeModel1Provider/m);
   });
 });
 

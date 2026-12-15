@@ -26,7 +26,6 @@ import {
   buildOpencodeRunArgs,
   createOpencodeTenantRoots,
   eraseOpencodeTenantRoots,
-  isBrandedOpencodeSandboxConfig,
   registerLiveOpencodeRun,
   stopLiveOpencodeRunsOnTenantRoot,
   unregisterLiveOpencodeRun,
@@ -35,6 +34,7 @@ import {
   type OpencodeTenantRoots,
 } from "./opencode-launcher";
 import type { AgentSandboxConfig } from "./agent-runner-sandbox-config";
+import { denyReadRootsForTenantRoots, isBrandedOpencodeSandboxConfig } from "./opencode-sandbox";
 import { warnSilentFallback } from "./observability";
 
 export interface OpencodeCredentialLease {
@@ -310,10 +310,16 @@ export interface OpencodeRunTransportOptions {
   /** Builds the launcher for one spawn; tests inject a fake binary process. */
   launcherFor: (args: readonly string[], env: Record<string, string>, roots: OpencodeTenantRoots) => OpencodeLauncher;
   rootsFor?: (base: string, tenantKey: string) => OpencodeTenantRoots;
-  /** Branded dispatch-built sandbox config (#14220): when present, spawn
-   *  refuses unless its denyRead exactly covers every derived tenant root
-   *  for THIS transport's tenantKey. Unbranded configs refuse at creation. */
-  sandboxConfig?: AgentSandboxConfig;
+  /** Branded dispatch-built sandbox config (#14220/#14228): REQUIRED —
+   *  absent or unbranded configs refuse at creation (fail-closed; the
+   *  ForTest factory's injected-transport path is the only exemption).
+   *  Spawn refuses unless denyRead covers every tenant root for THIS
+   *  transport's tenantKey. */
+  sandboxConfig: AgentSandboxConfig;
+  /** Pre-derived tenant roots (#14228 PERF-04): when dispatch prepare
+   *  supplies them, spawn/erase reuse them instead of re-deriving
+   *  (mkdir/chmod/realpath) per run. */
+  tenantRoots?: OpencodeTenantRoots;
 }
 
 /**
@@ -322,7 +328,7 @@ export interface OpencodeRunTransportOptions {
  * emitted pre-spawn. Continue resumes via `--session <nativeId>`.
  */
 export function createOpencodeRunTransport(options: OpencodeRunTransportOptions): OpencodeCodeAdapterTransport {
-  if (options.sandboxConfig !== undefined && !isBrandedOpencodeSandboxConfig(options.sandboxConfig)) {
+  if (!isBrandedOpencodeSandboxConfig(options.sandboxConfig)) {
     throw opencodeError(
       "OpenCode sandbox config is not a dispatch-built branded config",
       "opencode_sandbox_config_invalid",
@@ -386,24 +392,23 @@ export function createOpencodeRunTransport(options: OpencodeRunTransportOptions)
     }
     // NOTE (#14182): the proxy endpoint assertion runs ONCE, in the launcher
     // spawn path (`createOpencodeLauncher` endpoint opt) — not again here.
-    routeDecision(context, lease, true);
-    const roots = rootsFor(options.tenantBase(), options.tenantKey);
-    // Sandbox consumption (#14220): a dispatch-built config must deny-read
-    // EVERY derived root for this tenantKey exactly — a sibling tenant's
-    // roots (or a config built for another tenant) refuse before spawn.
-    if (options.sandboxConfig) {
-      const denyRead = options.sandboxConfig.filesystem.denyRead;
-      const derivedRoots = [
-        roots.tenantRoot, roots.home, roots.configHome, roots.dataHome,
-        roots.cacheHome, roots.stateHome, roots.configDir, roots.dataDir,
-      ];
-      if (!derivedRoots.every((root) => denyRead.includes(root))) {
-        throw opencodeError(
+    // Sandbox consumption (#14220/#14228): the deny-read gate runs BEFORE
+    // the ALLOW route-decision (FIX-1/DI-F2) — a dispatch-built config must
+    // deny-read EVERY tenant root for this tenantKey; a sibling tenant's
+    // roots refuse through the DENY audit path, never after an ALLOW.
+    // Roots are the prepare-derived ones when supplied (#14228 PERF-04).
+    const roots = options.tenantRoots ?? rootsFor(options.tenantBase(), options.tenantKey);
+    const denyRead = options.sandboxConfig.filesystem.denyRead;
+    if (!denyReadRootsForTenantRoots(roots).every((root) => denyRead.includes(root))) {
+      denySpawn(
+        "sandbox_deny_read_incomplete",
+        opencodeError(
           "OpenCode sandbox denyRead does not cover every derived tenant root",
           "opencode_sandbox_deny_read_incomplete",
-        );
-      }
+        ),
+      );
     }
+    routeDecision(context, lease, true);
     const args = buildOpencodeRunArgs({
       model: route.modelId, message: input.text, sessionId,
     });
@@ -468,7 +473,7 @@ export function createOpencodeRunTransport(options: OpencodeRunTransportOptions)
       // Kill + await ALL live runs on this tenant root before deleting
       // (#14182): a sibling transport's run holding the session DB open
       // could resurrect transcripts (WAL rewrite) after a "confirmed" erase.
-      const roots = rootsFor(options.tenantBase(), options.tenantKey);
+      const roots = options.tenantRoots ?? rootsFor(options.tenantBase(), options.tenantKey);
       await stopLiveOpencodeRunsOnTenantRoot(roots.tenantRoot);
       const proc = active.get(context.runId);
       if (proc) {

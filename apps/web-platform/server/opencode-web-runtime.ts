@@ -19,10 +19,11 @@ import {
 } from "./opencode-route-config";
 import {
   createOpencodeLauncher,
-  isBrandedOpencodeSandboxConfig,
   resolveOpencodeBinary,
   type OpencodeSpawnFn,
+  type OpencodeTenantRoots,
 } from "./opencode-launcher";
+import { isBrandedOpencodeSandboxConfig } from "./opencode-sandbox";
 import {
   createOpencodeByokProviderForUser,
   isBrandedOpencodeModel1Provider,
@@ -81,6 +82,9 @@ export interface OpencodeWebRuntimeInternalOptions extends OpencodeWebRuntimeOpt
   createOpencode?: (transport: OpencodeCodeAdapterTransport, auth: OpencodeAuthBoundary) => EngineAdapter;
   /** Test seam: replace the node spawn used by the default launcher. */
   spawnImpl?: typeof spawn;
+  /** Pre-derived tenant roots (prepared path supplies the runtime's own
+   *  derivation, #14228 PERF-04; production mode rejects this key). */
+  tenantRoots?: OpencodeTenantRoots;
 }
 
 /**
@@ -91,6 +95,12 @@ export interface OpencodeWebRuntimeInternalOptions extends OpencodeWebRuntimeOpt
  */
 export interface OpencodeWebRuntimePreparedOptions extends OpencodeWebRuntimeOptions {
   model1Provider?: OpencodeAuthProvider;
+  /** REQUIRED at runtime on the prepared path (#14228 F-01): dispatch-built
+   *  branded sandbox config; absent/unbranded refuses at construction
+   *  (typed `opencode_sandbox_config_invalid`, guard-first). */
+  sandboxConfig?: AgentSandboxConfig;
+  /** Prepare-derived tenant roots threaded to transport spawn (#14228). */
+  tenantRoots?: OpencodeTenantRoots;
 }
 
 export interface OpencodeWebBinding {
@@ -129,14 +139,27 @@ function assertNoProductionTestSeams(
       seamForbidden();
     }
     if (mode === "production" && "model1Provider" in options) seamForbidden();
+    if (mode === "production" && "tenantRoots" in options) seamForbidden();
     if (mode === "prepared" && "model1Provider" in options && !isBrandedOpencodeModel1Provider(options.model1Provider)) {
       seamForbidden();
+    }
+    assertNoSmuggledOpencodeFactory(options);
+    // Fail-closed sandbox gate (#14228 F-01/FIX-1): production/prepared
+    // construction REQUIRES a branded dispatch-built sandboxConfig —
+    // absence refuses typed here, never spawns sandbox-free downstream.
+    // The ForTest path (mode "test", injected transport) is the only
+    // exemption; even there a present-but-unbranded config refuses below.
+    if (options.sandboxConfig === undefined) {
+      throw opencodeError(
+        "OpenCode production construction requires a dispatch-built branded sandbox config",
+        "opencode_sandbox_config_invalid",
+      );
     }
   }
   if (options.sandboxConfig !== undefined && !isBrandedOpencodeSandboxConfig(options.sandboxConfig)) {
     seamForbidden();
   }
-  assertNoSmuggledOpencodeFactory(options);
+  if (mode === "test") assertNoSmuggledOpencodeFactory(options);
 }
 
 /** A caller-supplied `opencode` factory is refused on every construction path. */
@@ -270,7 +293,8 @@ function createOpencodeWebEngineFactoriesInternal(
     tenantBase: options.tenantBase!,
     tenantKey: options.tenantKey ?? options.userId,
     dataClass,
-    sandboxConfig: options.sandboxConfig,
+    sandboxConfig: options.sandboxConfig!,
+    tenantRoots: options.tenantRoots,
     onRouteDecision: options.onRouteDecision,
     launcherFor: (args, env) => createOpencodeLauncher({
       command: resolveOpencodeBinary({ binaryPath: options.binaryPath }),

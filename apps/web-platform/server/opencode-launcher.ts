@@ -46,20 +46,9 @@ export function opencodeTenantSegment(tenantKey: string): string {
   return createHash("sha256").update(tenantKey).digest("hex").slice(0, 16);
 }
 
-/**
- * Branded OpenCode sandbox config (#14220): only a config minted by
- * `buildOpencodeSandboxConfig` (dispatch seam) is a member — a caller-
- * supplied raw look-alike is rejected at production construction and at
- * transport spawn. WeakSet brand mirrors the route-verdict brand.
- */
-const brandedSandboxConfigs = new WeakSet<object>();
-export function brandOpencodeSandboxConfig<T extends object>(config: T): T {
-  brandedSandboxConfigs.add(config);
-  return config;
-}
-export function isBrandedOpencodeSandboxConfig(value: unknown): boolean {
-  return typeof value === "object" && value !== null && brandedSandboxConfigs.has(value);
-}
+// Branded sandbox config (#14220/#14228): brand registry + mint live in
+// opencode-sandbox.ts (module-private mint, frozen products); this module
+// only derives tenant roots.
 
 /**
  * Per-tenant HOME + all four XDG roots (measured necessity: setting only

@@ -219,6 +219,7 @@ export type OpencodeRouteDenyReason =
   | "qualification_unavailable"
   | "lease_mismatch"
   | "flag_off"
+  | "sandbox_deny_read_incomplete"
   | "verdict_invalid";
 
 /**

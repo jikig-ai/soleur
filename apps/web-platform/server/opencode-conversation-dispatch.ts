@@ -2,15 +2,15 @@ import type { EngineEvent, EngineInput, EngineRunContext, EngineSelection } from
 import { dispatchConversationEngineRun } from "./agent-engine-dispatch";
 import type { EngineDataEgressEvidence } from "./agent-engine-data-egress-policy";
 import type { ReviewedEngineRegistry } from "./agent-engine-adapter-factory";
-import { buildAgentSandboxConfig, type AgentSandboxConfig } from "./agent-runner-sandbox-config";
 import {
   createOpencodeWebEngineFactoriesForBindingPrepared,
   type OpencodeWebBinding,
   type OpencodeWebRuntimeOptions,
   type OpencodeWebRuntimePreparedOptions,
 } from "./opencode-web-runtime";
-import { brandOpencodeSandboxConfig, createOpencodeTenantRoots } from "./opencode-launcher";
-import { createOpencodeModel1Provider } from "./opencode-credential-provider";
+import { createOpencodeTenantRoots } from "./opencode-launcher";
+import { buildDispatchBrandedModel1Provider } from "./opencode-credential-provider";
+import { buildOpencodeSandboxConfig, denyReadRootsForTenantRoots } from "./opencode-sandbox";
 import {
   OPENCODE_ENGINE_ID,
   isOpencodeCodedError,
@@ -97,26 +97,13 @@ export async function deriveOpencodeRequestFacts(
  * tenant base is known — never at the generic query-options seam.
  */
 export function deriveOpencodeDenyReadRoots(tenantBase: string, tenantKey: string): string[] {
-  const roots = createOpencodeTenantRoots(tenantBase, tenantKey);
-  return [
-    roots.tenantRoot, roots.home, roots.configHome, roots.dataHome,
-    roots.cacheHome, roots.stateHome, roots.configDir, roots.dataDir,
-  ];
+  return denyReadRootsForTenantRoots(createOpencodeTenantRoots(tenantBase, tenantKey));
 }
 
-/** Sandbox config for an OpenCode run: every derived tenant root deny-read.
- *  The returned config is BRANDED (#14220) — the only sandbox configs
- *  production construction and transport spawn accept. */
-export function buildOpencodeSandboxConfig(
-  workspacePath: string,
-  opts: { tenantBase: string; tenantKey: string; allowGithubEgress?: boolean; allowWebEgress?: boolean },
-): AgentSandboxConfig {
-  return brandOpencodeSandboxConfig(buildAgentSandboxConfig(workspacePath, {
-    allowGithubEgress: opts.allowGithubEgress,
-    allowWebEgress: opts.allowWebEgress,
-    denyReadExtra: deriveOpencodeDenyReadRoots(opts.tenantBase, opts.tenantKey),
-  }));
-}
+// Sandbox config builder (#14220/#14228): the brand mint is module-private
+// in opencode-sandbox.ts; this re-export is the dispatch-seam mint path
+// (existing importers keep working, the mint itself is not exported).
+export { buildOpencodeSandboxConfig };
 
 export type OpencodeDispatchRuntimeOptions = Omit<
   OpencodeWebRuntimeOptions, "authMode" | "euTenant" | "capWithinLimit" | "sandboxConfig"
@@ -156,17 +143,21 @@ export async function prepareOpencodeRuntimeForBinding(
   // lease from the single derived (memoized) cap snapshot. A caller-
   // supplied model1Provider was rejected above.
   const model1Provider = binding.authMode === "model1"
-    ? createOpencodeModel1Provider({
+    ? buildDispatchBrandedModel1Provider({
         providerId: rest.providerId,
         loadKey: factLoaders?.loadModel1Key ?? (async () => null),
-        capWithinLimit: facts.capCallback,
+        derivedCapCallback: facts.capCallback,
       })
     : undefined;
-  // Deny-read wiring (#14220): built here from the runtime's tenant base
-  // with tenantKey BOUND to the persisted workspaceId, branded, and
-  // consumed by the transport spawn gate.
-  const sandboxConfig = rest.tenantBase && rest.cwd
-    ? buildOpencodeSandboxConfig(rest.cwd, { tenantBase: rest.tenantBase(), tenantKey: workspaceId })
+  // Deny-read wiring (#14220/#14228): tenant roots derived ONCE here
+  // (PERF-04) with tenantKey BOUND to the persisted workspaceId; the same
+  // derivation feeds the branded sandbox config AND transport spawn, so
+  // spawn pays no second create/mkdir/chmod/realpath cycle.
+  const tenantRoots = rest.tenantBase && rest.cwd
+    ? createOpencodeTenantRoots(rest.tenantBase(), workspaceId)
+    : undefined;
+  const sandboxConfig = tenantRoots
+    ? buildOpencodeSandboxConfig(rest.cwd!, { tenantBase: rest.tenantBase!(), tenantKey: workspaceId, tenantRoots })
     : undefined;
   return {
     ...rest,
@@ -174,6 +165,7 @@ export async function prepareOpencodeRuntimeForBinding(
     workspaceId,
     ...(model1Provider ? { model1Provider } : {}),
     ...(sandboxConfig ? { sandboxConfig } : {}),
+    ...(tenantRoots ? { tenantRoots } : {}),
     euTenant: facts.euTenant,
     capWithinLimit: facts.capWithinLimit,
     binding,

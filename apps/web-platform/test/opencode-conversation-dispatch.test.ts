@@ -250,9 +250,10 @@ describe("dispatchOpencodeConversationRun (#14188 Phase 4)", () => {
       authModes: ["byok"],
       qualifications: [{ authMode: "byok", adapterVersion: "opencode-v1", workflow: "conversation", dataClass: "synthetic", expiresAt: 1_800_000_100_000, evidenceRef: "test", capabilities: {} }],
     }]);
-    // The production route table has no CONFIRMED route for this fixture
-    // model, so factory construction refuses at the resolver first with a
-    // typed route denial — selection gating itself is pinned in
+    // The production route table has no candidate row for this fixture
+    // model (route_missing: candidate lookup fails before blockers), so
+    // factory construction refuses at the resolver first with a typed
+    // route denial — selection gating itself is pinned in
     // agent-engine-dispatch.test.ts (engine_disabled / engine_unqualified).
     await expect(drain(dispatchOpencodeConversationRun({
       repository: repositoryFor(persisted),
@@ -261,6 +262,6 @@ describe("dispatchOpencodeConversationRun (#14188 Phase 4)", () => {
       input: { text: "hi", attachmentIds: [] },
       context: contextFor(),
       selection, evidence, registry,
-    }))).rejects.toMatchObject({ code: "opencode_route_unavailable" });
+    }))).rejects.toMatchObject({ code: "opencode_route_unavailable", reason: "route_missing" });
   });
 });

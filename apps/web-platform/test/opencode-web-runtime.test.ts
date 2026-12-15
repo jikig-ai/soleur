@@ -1,4 +1,8 @@
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import { describe, expect, it, vi } from "vitest";
+import { buildOpencodeSandboxConfig } from "@/server/opencode-conversation-dispatch";
 import {
   createOpencodeWebEngineFactoriesForTest,
   createOpencodeWebEngineFactoriesForBindingForTest,
@@ -157,6 +161,44 @@ describe("OpenCode Web runtime composition (Guard 1)", () => {
       // forged CONFIRMED route passed as a stray field — must be ignored
       route: route(),
     } as never)).toThrowError(expect.objectContaining({ code: "opencode_route_unavailable", reason: "route_missing" }));
+  });
+
+  // #14228 TD-F01: the factory→transport sandboxConfig pass-through is
+  // pinned — a sibling-tenant branded config supplied to the factory must
+  // reach the internally-constructed transport and refuse spawn typed
+  // before any spawn. Deleting `sandboxConfig: options.sandboxConfig` in
+  // the web-runtime internal makes factory construction throw
+  // opencode_sandbox_config_invalid instead, reddening this row.
+  it("#14228 factory forwards sandboxConfig to the constructed transport (sibling refuses pre-spawn)", async () => {
+    const tmpBase = mkdtempSync(join(tmpdir(), "opencode-tdf01-"));
+    try {
+      const siblingConfig = buildOpencodeSandboxConfig(join(tmpBase, "ws-own"), { tenantBase: tmpBase, tenantKey: "tenant-2" });
+      const spawnImpl = vi.fn(() => { throw new Error("must not spawn"); });
+      let capturedTransport: { start: (...args: never[]) => AsyncIterable<unknown> } | undefined;
+      const factories = createOpencodeWebEngineFactoriesForTest({
+        ...base,
+        transport: undefined,
+        tenantBase: () => tmpBase,
+        tenantKey: "tenant-1",
+        cwd: tmpBase,
+        authMode: "byok",
+        byokProvider: providerFor("byok"),
+        binaryPath: process.execPath,
+        spawnImpl: spawnImpl as never,
+        sandboxConfig: siblingConfig,
+        createOpencode: ((transport: never) => { capturedTransport = transport; return {} as never; }) as never,
+      });
+      expect(factories.opencode).toBeTypeOf("function");
+      factories.opencode!();
+      expect(capturedTransport).toBeDefined();
+      const lease = { accessToken: "tok", expiresAt: Date.now() + 60_000, credentialSource: "byok" as const, providerId: "openai" };
+      await expect((async () => {
+        for await (const _e of capturedTransport!.start({ runId: "run-tdf01" } as never, { text: "hi", attachmentIds: [] } as never, lease as never)) { /* drain */ }
+      })()).rejects.toMatchObject({ code: "opencode_sandbox_deny_read_incomplete" });
+      expect(spawnImpl).not.toHaveBeenCalled();
+    } finally {
+      rmSync(tmpBase, { recursive: true, force: true });
+    }
   });
 
   it("#14182 euTenant omission repro: CONFIRMED euEligible:false route + omitted euTenant denies residency, zero construction", () => {
