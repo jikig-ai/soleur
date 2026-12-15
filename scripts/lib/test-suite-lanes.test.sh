@@ -197,16 +197,20 @@ py_check() {  # <want> <argv...>
     py_ok=0
   fi
 }
-py_check "scripts/lint-cve-safe-status.py" python3 -I scripts/lint-cve-safe-status.py
-py_check "scripts/lint-cve-safe-status.py" python3 -I -B scripts/lint-cve-safe-status.py
+py_check "scripts/synthetic-py-target.py" python3 -I scripts/synthetic-py-target.py
+py_check "scripts/synthetic-py-target.py" python3 -I -B scripts/synthetic-py-target.py
 py_check "scripts/foo.py" python3 -I -m unittest scripts.foo
 py_check "tests/foo.py" python3 -m pytest tests/foo.py
 py_check "" python3 -c "pass"
 py_check "" python3 -W ignore scripts/foo.py
 py_check "" python3 -m pytest
-cve_toks="$(lane_tokens_for "scripts/lint-cve-safe-status-live" python3 -I scripts/lint-cve-safe-status.py)"
-if lane_tokens_has_star "$cve_toks"; then
-  printf '  7 row wrong: scripts/lint-cve-safe-status-live derived star tokens=%q\n' "$cve_toks"
+# Use Section 1's enumerated tok_of entry rather than spelling the script path literal
+# (a path literal would pull its knowledge-base/ reads into test-affected-kb-consumers).
+if [[ -z "${seen_label[scripts/lint-cve-safe-status-live]:-}" ]]; then
+  printf '  7 row wrong: scripts/lint-cve-safe-status-live absent from enumerated census\n'
+  py_ok=0
+elif lane_tokens_has_star "${tok_of[scripts/lint-cve-safe-status-live]-*}"; then
+  printf '  7 row wrong: scripts/lint-cve-safe-status-live derived star tokens=%q\n' "${tok_of[scripts/lint-cve-safe-status-live]-}"
   py_ok=0
 fi
 for bad_case in "c" "W" "bare"; do

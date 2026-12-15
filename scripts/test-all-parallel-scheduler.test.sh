@@ -36,8 +36,8 @@
 #   A12 (#14131) CI parallel opt-in & hygiene: CI with unset/1 width stays silent
 #       serial, CI with explicit width engages parallel even with _pj_lock_held=0
 #       (unless SOLEUR_DISABLE_SESSION_STATE=1), TEST_TIMING_LOG is demoted from
-#       child env while both outer rows still record, and GIT_OPTIONAL_LOCKS=0 is
-#       exported when parallel mode engages.
+#       child env while both outer rows still record, and GIT_OPTIONAL_LOCKS is
+#       NOT exported globally (operator-bootstrap scripts refuse unknown GIT_*).
 #
 # The sandbox follows the killed-classification convention: copy the runner,
 # assert each splice anchor occurs exactly once, neuter the advisory lock and
@@ -1473,10 +1473,10 @@ if [[ "$ARM_RC" == "0" && "$(sed -n 4p "$A12E_PROBE" 2>/dev/null)" == "absent" ]
 else
   fail "A12e — TEST_TIMING_LOG leaked into spawned suite (rc=$ARM_RC, line4='$(sed -n 4p "$A12E_PROBE" 2>/dev/null || true)')"; dump "$ARM_OUT"
 fi
-if [[ "$ARM_RC" == "0" && "$(sed -n 5p "$A12E_PROBE" 2>/dev/null)" == "0" ]]; then
-  pass "A12e — GIT_OPTIONAL_LOCKS=0 is exported to spawned suites when parallel mode engages"
+if [[ "$ARM_RC" == "0" && "$(sed -n 5p "$A12E_PROBE" 2>/dev/null)" == "absent" ]]; then
+  pass "A12e — GIT_OPTIONAL_LOCKS is not exported globally by parallel mode (preserves operator-bootstrap GIT_* refusal)"
 else
-  fail "A12e — GIT_OPTIONAL_LOCKS was not 0 in parallel worker (rc=$ARM_RC, line5='$(sed -n 5p "$A12E_PROBE" 2>/dev/null || true)')"; dump "$ARM_OUT"
+  fail "A12e — GIT_OPTIONAL_LOCKS leaked into parallel worker (rc=$ARM_RC, line5='$(sed -n 5p "$A12E_PROBE" 2>/dev/null || true)')"; dump "$ARM_OUT"
 fi
 if awk -F'\t' '$1=="envprobe" && $2 ~ /^[0-9]+$/ {e=1} $1=="okfixture" && $2 ~ /^[0-9]+$/ {o=1} END {exit !(e && o)}' "$A12E_TIMING"; then
   pass "A12e — outer CI parallel runner recorded valid numeric-ms timing rows for both envprobe and okfixture"

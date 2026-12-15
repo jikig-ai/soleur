@@ -121,6 +121,12 @@ lane_declare "plugins/soleur" "artifact:_site" \
 lane_declare "scripts/md-to-mrkdwn" "*" \
   "#6496: asserts elapsed_ms < 500 — a wall-clock verdict, not a safety bound"
 
+# #14131: asserts parser execution finishes under a tight wall-clock bound (RS-PARSE:bound
+# M40 nest-xargs explicitly fails on CPU load rather than a catch; observed in W=4 smoke run
+# 49515382807 Leg 2/12).
+lane_declare "plugins/soleur/test/review-seat-guard-hook.test.sh" "*" \
+  "#14131: asserts RS-PARSE:bound M40 parser wall-clock budget — fails under concurrent CPU load (smoke run 49515382807 Leg 2/12)"
+
 # The scheduler's own suites. They drive sandboxed copies of the runner through
 # fixture registrations; the fixtures' scheduling assertions are meaningless if
 # the suites themselves are scheduled beside arbitrary load. Keep them on the

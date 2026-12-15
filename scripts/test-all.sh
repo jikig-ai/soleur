@@ -2300,10 +2300,6 @@ _pj_resolve_run_mode() {
   fi
   _pj_jobs=$width
   _pj_mode=1
-  # #14131: read-only live-repo git status/diff callers in untagged suites refresh
-  # .git/index opportunistically and fail under concurrent .git/index.lock contention;
-  # disabling optional locks avoids false flakes without affecting fixture git writes.
-  export GIT_OPTIONAL_LOCKS=0
   # A signal must stop dispatch and drain or reap the pool — armed only when
   # parallel engages so the serial path's signal behaviour is unchanged.
   # Lock first-signal capture so a second signal arriving mid-drain cannot
