@@ -21,7 +21,6 @@ import {
   createOpencodeLauncher,
   resolveOpencodeBinary,
   type OpencodeSpawnFn,
-  type OpencodeTenantRoots,
 } from "./opencode-launcher";
 import { isBrandedOpencodeSandboxConfig } from "./opencode-sandbox";
 import {
@@ -82,9 +81,9 @@ export interface OpencodeWebRuntimeInternalOptions extends OpencodeWebRuntimeOpt
   createOpencode?: (transport: OpencodeCodeAdapterTransport, auth: OpencodeAuthBoundary) => EngineAdapter;
   /** Test seam: replace the node spawn used by the default launcher. */
   spawnImpl?: typeof spawn;
-  /** Pre-derived tenant roots (prepared path supplies the runtime's own
-   *  derivation, #14228 PERF-04; production mode rejects this key). */
-  tenantRoots?: OpencodeTenantRoots;
+  // SEC-F1 (#14228): NO tenantRoots/rootsFor field here — roots derive
+  // inside the transport from (tenantBase, tenantKey); smuggled keys are
+  // runtime-rejected on every mode by assertNoProductionTestSeams.
 }
 
 /**
@@ -99,8 +98,6 @@ export interface OpencodeWebRuntimePreparedOptions extends OpencodeWebRuntimeOpt
    *  branded sandbox config; absent/unbranded refuses at construction
    *  (typed `opencode_sandbox_config_invalid`, guard-first). */
   sandboxConfig?: AgentSandboxConfig;
-  /** Prepare-derived tenant roots threaded to transport spawn (#14228). */
-  tenantRoots?: OpencodeTenantRoots;
 }
 
 export interface OpencodeWebBinding {
@@ -131,6 +128,9 @@ function assertNoProductionTestSeams(
       "opencode_test_seam_forbidden",
     );
   };
+  // SEC-F1 (#14228): roots-override keys are refused on EVERY mode —
+  // transport roots derive from (tenantBase, tenantKey) only.
+  if ("tenantRoots" in options || "rootsFor" in options) seamForbidden();
   if (mode !== "test") {
     if (
       "routeTable" in options || "binaryPath" in options || "transport" in options ||
@@ -139,7 +139,6 @@ function assertNoProductionTestSeams(
       seamForbidden();
     }
     if (mode === "production" && "model1Provider" in options) seamForbidden();
-    if (mode === "production" && "tenantRoots" in options) seamForbidden();
     if (mode === "prepared" && "model1Provider" in options && !isBrandedOpencodeModel1Provider(options.model1Provider)) {
       seamForbidden();
     }
@@ -294,7 +293,6 @@ function createOpencodeWebEngineFactoriesInternal(
     tenantKey: options.tenantKey ?? options.userId,
     dataClass,
     sandboxConfig: options.sandboxConfig!,
-    tenantRoots: options.tenantRoots,
     onRouteDecision: options.onRouteDecision,
     launcherFor: (args, env) => createOpencodeLauncher({
       command: resolveOpencodeBinary({ binaryPath: options.binaryPath }),

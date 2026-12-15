@@ -326,11 +326,48 @@ describe("OpenCode run transport (fake launcher)", () => {
       expect(Object.isFrozen(sandboxConfig.filesystem.denyRead)).toBe(true);
       expect(() => { sandboxConfig.filesystem.denyRead.push("/etc/passwd"); }).toThrow();
       expect(() => { (sandboxConfig.filesystem as { denyRead: string[] }).denyRead = []; }).toThrow();
+      // #14228 SEC-F2: remaining branded fields frozen at mint.
+      expect(Object.isFrozen(sandboxConfig.filesystem.allowWrite)).toBe(true);
+      expect(Object.isFrozen(sandboxConfig.network)).toBe(true);
+      expect(Object.isFrozen(sandboxConfig.network.allowedDomains)).toBe(true);
+      expect(Object.isFrozen(sandboxConfig.credentials)).toBe(true);
+      expect(Object.isFrozen(sandboxConfig.credentials.envVars)).toBe(true);
+      expect(sandboxConfig.credentials.envVars.length).toBeGreaterThan(0);
+      expect(Object.isFrozen(sandboxConfig.credentials.envVars[0])).toBe(true);
+      expect(() => { sandboxConfig.filesystem.allowWrite.push("/etc"); }).toThrow();
+      expect(() => { sandboxConfig.network.allowedDomains.push("evil.example"); }).toThrow();
+      expect(() => { sandboxConfig.credentials.envVars.push({ name: "X", mode: "deny" }); }).toThrow();
+      expect(() => { sandboxConfig.credentials.envVars[0].name = "PWNED"; }).toThrow();
+      expect(() => { (sandboxConfig.network as { allowManagedDomainsOnly: boolean }).allowManagedDomainsOnly = false; }).toThrow();
       const launcher = await import("@/server/opencode-launcher") as unknown as Record<string, unknown>;
       expect(launcher.brandOpencodeSandboxConfig).toBeUndefined();
     } finally {
       rmSync(tenantBase, { recursive: true, force: true });
     }
+  });
+
+  // #14228 SEC-F1: transport construction rejects smuggled tenantRoots /
+  // rootsFor override seams; spawn/erase roots derive from tenantKey only.
+  it("SEC-F1 transport rejects smuggled tenantRoots/rootsFor at construction", async () => {
+    const tenantBase = mkdtempSync(join(tmpdir(), "opencode-secf1-"));
+    try {
+      const sandboxConfig = sandboxFor(tenantBase, "tenant-1");
+      const fabricated = createOpencodeTenantRoots(tenantBase, "tenant-2");
+      expect(() => createOpencodeRunTransport({
+        verdict: verdictOf(route), tenantBase: () => tenantBase, tenantKey: "tenant-1",
+        launcherFor: () => { throw new Error("must not construct"); }, dataClass: "synthetic",
+        sandboxConfig, tenantRoots: fabricated,
+      } as never)).toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
+      expect(() => createOpencodeRunTransport({
+        verdict: verdictOf(route), tenantBase: () => tenantBase, tenantKey: "tenant-1",
+        launcherFor: () => { throw new Error("must not construct"); }, dataClass: "synthetic",
+        sandboxConfig, rootsFor: () => fabricated,
+      } as never)).toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
+      // Fabricated self-consistent pair cannot mint either.
+      expect(() => buildOpencodeSandboxConfig(join(tenantBase, "ws-own"), {
+        tenantBase, tenantKey: "tenant-1", tenantRoots: fabricated,
+      } as never)).toThrowError(expect.objectContaining({ code: "opencode_sandbox_config_invalid" }));
+    } finally { rmSync(tenantBase, { recursive: true, force: true }); }
   });
 
   it("abandoning iteration kills the subprocess (#14179)", async () => {

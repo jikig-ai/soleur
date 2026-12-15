@@ -1,3 +1,4 @@
+import { spawn as realSpawn } from "child_process";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -199,6 +200,41 @@ describe("OpenCode Web runtime composition (Guard 1)", () => {
     } finally {
       rmSync(tmpBase, { recursive: true, force: true });
     }
+  });
+
+  // #14228 TD-R2-01: factory-level matching-config positive control — a
+  // branded config for THIS tenantKey must reach spawn through the factory
+  // (an always-refuse factory mutant reds here).
+  it("#14228 TD-R2-01 factory matching-config positive control spawns via fake proc", async () => {
+    const tmpBase = mkdtempSync(join(tmpdir(), "opencode-tdr201-"));
+    try {
+      const matchingConfig = buildOpencodeSandboxConfig(join(tmpBase, "ws-own"), { tenantBase: tmpBase, tenantKey: "tenant-1" });
+      const script = "process.stdout.write(JSON.stringify({type:'text',part:{id:'p1',type:'text',text:'ok'}})+'\\n')";
+      const spawnImpl = vi.fn((_cmd: string, _args: string[], opts: never) =>
+        realSpawn(process.execPath, ["-e", script], opts));
+      let capturedTransport: { start: (...args: never[]) => AsyncIterable<unknown> } | undefined;
+      const factories = createOpencodeWebEngineFactoriesForTest({
+        ...base,
+        transport: undefined,
+        tenantBase: () => tmpBase,
+        tenantKey: "tenant-1",
+        cwd: tmpBase,
+        authMode: "byok",
+        byokProvider: providerFor("byok"),
+        binaryPath: process.execPath,
+        spawnImpl: spawnImpl as never,
+        sandboxConfig: matchingConfig,
+        createOpencode: ((transport: never) => { capturedTransport = transport; return {} as never; }) as never,
+      });
+      expect(factories.opencode).toBeTypeOf("function");
+      factories.opencode!();
+      expect(capturedTransport).toBeDefined();
+      const lease = { accessToken: "tok", expiresAt: Date.now() + 60_000, credentialSource: "byok" as const, providerId: "openai" };
+      const events: unknown[] = [];
+      for await (const e of capturedTransport!.start({ runId: "run-tdr201" } as never, { text: "hi", attachmentIds: [] } as never, lease as never)) events.push(e);
+      expect(events).toContainEqual(expect.objectContaining({ payload: { type: "text", text: "ok" } }));
+      expect(spawnImpl).toHaveBeenCalledTimes(1);
+    } finally { rmSync(tmpBase, { recursive: true, force: true }); }
   });
 
   it("#14182 euTenant omission repro: CONFIRMED euEligible:false route + omitted euTenant denies residency, zero construction", () => {

@@ -114,6 +114,7 @@ export type OpencodeDispatchRuntimeOptions = Omit<
 const DISPATCH_SEAM_KEYS = [
   "routeTable", "binaryPath", "transport", "spawnImpl", "createOpencode",
   "byokProvider", "model1Provider", "sandboxConfig", "euTenant", "capWithinLimit", "authMode",
+  "tenantRoots", "rootsFor",
 ] as const;
 
 function assertNoDispatchSeams(runtime: OpencodeDispatchRuntimeOptions): void {
@@ -149,15 +150,12 @@ export async function prepareOpencodeRuntimeForBinding(
         derivedCapCallback: facts.capCallback,
       })
     : undefined;
-  // Deny-read wiring (#14220/#14228): tenant roots derived ONCE here
-  // (PERF-04) with tenantKey BOUND to the persisted workspaceId; the same
-  // derivation feeds the branded sandbox config AND transport spawn, so
-  // spawn pays no second create/mkdir/chmod/realpath cycle.
-  const tenantRoots = rest.tenantBase && rest.cwd
-    ? createOpencodeTenantRoots(rest.tenantBase(), workspaceId)
-    : undefined;
-  const sandboxConfig = tenantRoots
-    ? buildOpencodeSandboxConfig(rest.cwd!, { tenantBase: rest.tenantBase!(), tenantKey: workspaceId, tenantRoots })
+  // Deny-read wiring (#14220/#14228 SEC-F1): tenantKey BOUND to the
+  // persisted workspaceId; the branded sandbox builder derives roots
+  // from (tenantBase, tenantKey) itself — no caller-supplied roots seam
+  // is threaded to the transport, which re-derives from the same pair.
+  const sandboxConfig = rest.tenantBase && rest.cwd
+    ? buildOpencodeSandboxConfig(rest.cwd, { tenantBase: rest.tenantBase(), tenantKey: workspaceId })
     : undefined;
   return {
     ...rest,
@@ -165,7 +163,6 @@ export async function prepareOpencodeRuntimeForBinding(
     workspaceId,
     ...(model1Provider ? { model1Provider } : {}),
     ...(sandboxConfig ? { sandboxConfig } : {}),
-    ...(tenantRoots ? { tenantRoots } : {}),
     euTenant: facts.euTenant,
     capWithinLimit: facts.capWithinLimit,
     binding,

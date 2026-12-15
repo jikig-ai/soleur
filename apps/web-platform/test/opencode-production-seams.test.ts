@@ -10,6 +10,7 @@ import {
 } from "@/server/opencode-web-runtime";
 import type { OpencodeRoute } from "@/server/opencode-route-config";
 import type { OpencodeAuthProvider } from "@/server/opencode-code-adapter";
+import { createOpencodeTenantRoots } from "@/server/opencode-launcher";
 
 // #14188 Phase 1 RED-first evidence: run against the pre-change factory
 // on 2026-12-15 — rc=1, 3 failed / 1 passed (routeTable, binaryPath, and
@@ -109,6 +110,52 @@ describe("opencode production seams (#14188 Phase 1)", () => {
       .toThrowError(expect.objectContaining({ code: "opencode_sandbox_config_invalid" }));
   });
 
+  // #14228 SEC-F1: tenantRoots/rootsFor override seam removed from
+  // production/prepared construction — a smuggled key refuses typed.
+  it("smuggled tenantRoots in production mode throws opencode_test_seam_forbidden", () => {
+    const tmpBase = mkdtempSync(join(tmpdir(), "opencode-seams-roots-"));
+    try {
+      expect(() => createOpencodeWebEngineFactories({
+        ...base, tenantRoots: createOpencodeTenantRoots(tmpBase, "tenant-1"),
+      } as never)).toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
+      expect(() => createOpencodeWebEngineFactories({ ...base, rootsFor: () => ({}) } as never))
+        .toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
+    } finally { rmSync(tmpBase, { recursive: true, force: true }); }
+  });
+
+  it("SEC-F1: smuggled tenantRoots in prepared mode throws opencode_test_seam_forbidden", () => {
+    const tmpBase = mkdtempSync(join(tmpdir(), "opencode-seams-roots-"));
+    try {
+      expect(() => createOpencodeWebEngineFactoriesForBindingPrepared({
+        ...base, binding: { engineId: "opencode", authMode: "byok" },
+        tenantRoots: createOpencodeTenantRoots(tmpBase, "tenant-1"),
+      } as never)).toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
+    } finally { rmSync(tmpBase, { recursive: true, force: true }); }
+  });
+
+  // #14228 SEC-F1: fabricated self-consistent (tenantKey, roots) pair cannot
+  // mint — build derives roots from (tenantBase, tenantKey) and refuses
+  // supplied roots that differ from the derivation, typed.
+  it("SEC-F1: build refuses supplied roots mismatched vs derived (fabricated pair)", () => {
+    const tmpBase = mkdtempSync(join(tmpdir(), "opencode-seams-fab-"));
+    try {
+      const otherRoots = createOpencodeTenantRoots(tmpBase, "tenant-2");
+      expect(() => buildOpencodeSandboxConfig(join(tmpBase, "ws"), {
+        tenantBase: tmpBase, tenantKey: "tenant-1", tenantRoots: otherRoots,
+      } as never)).toThrowError(expect.objectContaining({ code: "opencode_sandbox_config_invalid" }));
+    } finally { rmSync(tmpBase, { recursive: true, force: true }); }
+  });
+
+  // #14228 TD-R2-02: prepared-mode smuggled additionalFactories.opencode.
+  it("TD-R2-02 prepared smuggled opencode factory refuses, rogue not called", () => {
+    const rogue = vi.fn(() => ({}) as never);
+    expect(() => createOpencodeWebEngineFactoriesForBindingPrepared({
+      ...base, binding: { engineId: "opencode", authMode: "byok" },
+      additionalFactories: { opencode: rogue },
+    } as never)).toThrowError(expect.objectContaining({ code: "opencode_test_seam_forbidden" }));
+    expect(rogue).not.toHaveBeenCalled();
+  });
+
   it("prepared factory without sandboxConfig refuses typed", () => {
     expect(() => createOpencodeWebEngineFactoriesForBindingPrepared({
       ...base, binding: { engineId: "opencode", authMode: "byok" },
@@ -160,18 +207,36 @@ describe("opencode production seams (#14188 Phase 1)", () => {
   // opencode-credential-provider.ts, and the dispatch builder is imported
   // only by dispatch prepare.
   it("mint census: brand/mint helpers stay confined to their defining modules", () => {
-    const serverDir = join(__dirname, "..", "server");
-    const read = (name: string) => readFileSync(join(serverDir, name), "utf8");
-    const files = readdirSync(serverDir).filter((f) => f.endsWith(".ts"));
-    const importersOf = (symbol: string, excluding: string) => files.filter((f) =>
-      f !== excluding && new RegExp(`import[^;]*\\b${symbol}\\b[^;]*from`).test(read(f)));
-    expect(importersOf("brandOpencodeSandboxConfig", "opencode-sandbox.ts")).toEqual([]);
-    expect(importersOf("createOpencodeModel1Provider", "opencode-credential-provider.ts")).toEqual([]);
-    expect(importersOf("buildDispatchBrandedModel1Provider", "opencode-credential-provider.ts"))
-      .toEqual(["opencode-conversation-dispatch.ts"]);
-    // Mint definitions themselves are not exported.
-    expect(read("opencode-sandbox.ts")).toMatch(/^function brandOpencodeSandboxConfig/m);
-    expect(read("opencode-credential-provider.ts")).toMatch(/^function createOpencodeModel1Provider/m);
+    // #14228 TD-F02 residual: recursive server/** + app/** *.ts/*.tsx
+    // substring census — catches static imports, namespace access, dynamic
+    // import, require, and `export { … }` re-export list forms alike.
+    const root = join(__dirname, "..");
+    const rel = (p: string) => p.slice(root.length + 1);
+    const allFiles: string[] = [];
+    const walk = (dir: string): void => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (e.isFile() && (e.name.endsWith(".ts") || e.name.endsWith(".tsx"))) allFiles.push(p);
+      }
+    };
+    walk(join(root, "server"));
+    walk(join(root, "app"));
+    const mentionsOf = (symbol: string, excludingRel: string) => allFiles
+      .filter((p) => rel(p) !== excludingRel && new RegExp(`\\b${symbol}\\b`).test(readFileSync(p, "utf8")))
+      .map(rel)
+      .sort();
+    expect(mentionsOf("brandOpencodeSandboxConfig", join("server", "opencode-sandbox.ts"))).toEqual([]);
+    expect(mentionsOf("createOpencodeModel1Provider", join("server", "opencode-credential-provider.ts"))).toEqual([]);
+    expect(mentionsOf("buildDispatchBrandedModel1Provider", join("server", "opencode-credential-provider.ts")))
+      .toEqual([join("server", "opencode-conversation-dispatch.ts")]);
+    // Mint definitions themselves are not exported (also via export lists).
+    const sandboxSrc = readFileSync(join(root, "server", "opencode-sandbox.ts"), "utf8");
+    const providerSrc = readFileSync(join(root, "server", "opencode-credential-provider.ts"), "utf8");
+    expect(sandboxSrc).toMatch(/^function brandOpencodeSandboxConfig/m);
+    expect(sandboxSrc).not.toMatch(new RegExp(`export\\s*\\{[^}]*\\bbrandOpencodeSandboxConfig\\b`));
+    expect(providerSrc).toMatch(/^function createOpencodeModel1Provider/m);
+    expect(providerSrc).not.toMatch(new RegExp(`export\\s*\\{[^}]*\\bcreateOpencodeModel1Provider\\b`));
   });
 });
 
