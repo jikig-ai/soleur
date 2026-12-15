@@ -2144,6 +2144,13 @@ jobs:
         with:
           bun-version-file: ".bun-version"
 
+      # #13199 P5 — plugins/soleur/test/r2-luks-header-move.test.sh drives non-root
+      # /dev/shm cryptsetup luksHeaderRestore + luksDump + open --test-passphrase.
+      # ubuntu-24.04 does not ship cryptsetup; installed in both test-scripts and
+      # test-scripts-heavy for toolchain parity (scripts-shard-runtime-coverage.test.sh).
+      - name: Install cryptsetup-bin (LUKS2 header restore-proof real-tool arm, #13199 P5)
+        run: sudo apt-get update -qq -o Acquire::Retries=5 && sudo apt-get install -y -qq --no-install-recommends -o Acquire::Retries=5 cryptsetup-bin
+
       # scripts/audit-suite-reads.test.sh (#9307) drives the read-recorder inside an unprivileged
       # network namespace (`unshare -cn`, `unshare -rn` or bwrap), and under CI it FAILS rather than skips when
       # none that keeps the invoking uid works (`-rn` alone and uid 0 count as none), so its rows cannot silently go unrun. ubuntu-24.04 restricts unprivileged user
@@ -2272,6 +2279,10 @@ jobs:
           chmod +x "$RUNNER_TEMP/rg"
           sudo mv "$RUNNER_TEMP/rg" /usr/local/bin/rg
           rg --version
+
+      # #13199 P5 — toolchain parity with test-scripts (scripts-shard-runtime-coverage.test.sh).
+      - name: Install cryptsetup-bin (LUKS2 header restore-proof real-tool arm, #13199 P5)
+        run: sudo apt-get update -qq -o Acquire::Retries=5 && sudo apt-get install -y -qq --no-install-recommends -o Acquire::Retries=5 cryptsetup-bin
 
       # No likec4 install in this job: no registration it runs invokes likec4, and every
       # consumer falls back to `npx`. c4-likec4-version-pin.test.ts pins the install count.

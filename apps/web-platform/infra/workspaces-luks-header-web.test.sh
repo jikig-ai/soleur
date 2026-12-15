@@ -302,10 +302,10 @@ assert_mutation_append "W8 (an output naming web-1's password)" p_never_names_we
   'output "leak" { value = random_password.workspaces_luks.result }'
 
 # --- Minimum-cardinality guard (a silent-empty harness must fail loud) ---------------------------
-# W1 1+5, W2 1+8, W3 1+6, W4 1+3, W5 1+2, W6 1+1, W7 1+14, W8 1+2 = 6 + 9 + 7 + 4 + 3 + 2 + 15 + 3 = 49.
+# W1 1+5, W2 1+9, W3 1+6, W4 1+3, W5 1+2, W6 1+1, W7 1+14, W8 1+2 = 6 + 10 + 7 + 4 + 3 + 2 + 15 + 3 = 50.
 total=$((passes + fails))
-if [ "$total" -lt 49 ]; then
-  echo "FAIL: ran only ${total} assertions (<49) — suite did not execute fully" >&2
+if [ "$total" -lt 50 ]; then
+  echo "FAIL: ran only ${total} assertions (<50) — suite did not execute fully" >&2
   exit 1
 fi
 

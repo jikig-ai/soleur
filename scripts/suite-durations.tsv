@@ -1,7 +1,7 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=local:49216741884,49206999248,49201971520,49195417995,49188793201
-# default-weight-ms=1746
+# default-weight-ms=1740
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=7f7af42fe44528dc6feeb4a4733b0760e0e10062e3143e3a8af8609982870bbf
@@ -332,7 +332,7 @@ plugins/soleur/test/pr-fanout-ledger.test.sh	40969	measured
 plugins/soleur/test/pr-overlap-preflight.test.sh	97805	measured
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	29355	measured
 plugins/soleur/test/proc.test.sh	2819	measured
-plugins/soleur/test/r2-luks-header-move.test.sh	45000	measured
+plugins/soleur/test/r2-luks-header-move.test.sh	1740	floor
 plugins/soleur/test/r2-mint-receive.test.sh	1746	floor
 plugins/soleur/test/r2-p4-fence.test.sh	1746	floor
 plugins/soleur/test/r2-state-move.test.sh	28236	measured

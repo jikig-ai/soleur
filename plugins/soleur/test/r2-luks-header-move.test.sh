@@ -1,28 +1,36 @@
 #!/usr/bin/env bash
-# plugins/soleur/test/r2-luks-header-move.test.sh
+# plugins/soleur/test/r2-luks-header-move.test.sh — TDD suite for scripts/r2-luks-header-move.sh
+# (#13199 P5: LUKS2 header escrow R2 move, 4-target C4 scope probe, non-root /dev/shm cryptsetup
+# restore-proof, Doppler overwrite, and P4-28 rollback wrapper).
 #
-# Deterministic TDD + hardening + real non-root /dev/shm cryptsetup round-trip suite
-# for scripts/r2-luks-header-move.sh (#13199 P5, CTO rulings P5-1..P5-7, CLO redaction).
-#
-# Rows:
-#   LH1-LH5   Hardening: xtrace, -p, BASH_XTRACEFD, REDIRECT_ENV, bb4a334a refusal, zero-leak scan
-#   LH6-LH14  Fake-R2 inventory, copy, verify, tamper refusal, boundary-check, delete-destination
-#   LH15-LH17 4-target C4 probe-scope + per-target over-scope mutation failures
-#   LH18-LH24 Real non-root /dev/shm cryptsetup restore-proof (N=1, N=2 historical rc=2, 0/2 fail,
-#             corrupt fail, uppercase UUID normalization, non-tmpfs refusal, /dev/shm cleanup)
-#   LH25-LH28 overwrite-doppler secret-first order, --config resume, written= sentinel,
-#             #14209 real CLI activity string + prd_workspaces_luks vs _web prefix isolation, retry
-#   LH29      Runbook ## P5 subcommand parity
-#
-# Needs only bash >= 5, python3, coreutils, jq, cryptsetup (no network, no sudo, no live Doppler).
+# AP-023 compliant: instrument self-test, call-site PASS/FAIL counters, column-0 anti-vacuity
+# floor reporting via printf >&2 + exit 1 (never through fail()).
+# Zero network calls, zero sudo, zero real credentials (all fixture keys start with f170f170f170).
 
-set -uo pipefail
-export LC_ALL=C
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+case "$SCRIPT_DIR" in
+  /|//|/.|"") echo "FATAL: SCRIPT_DIR resolves to filesystem root; refusing" >&2; exit 2 ;;
+  */plugins/soleur/test) ;;
+  *) echo "FATAL: unexpected SCRIPT_DIR=$SCRIPT_DIR" >&2; exit 2 ;;
+esac
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+case "$REPO_ROOT" in
+  /|//|/.|"") echo "FATAL: REPO_ROOT resolves to filesystem root; refusing" >&2; exit 2 ;;
+esac
+
 SUT="$REPO_ROOT/scripts/r2-luks-header-move.sh"
 RUNBOOK="$REPO_ROOT/knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md"
+
+CRYPTSETUP_BIN="/usr/sbin/cryptsetup"
+if [[ ! -x "$CRYPTSETUP_BIN" && -x "/usr/bin/cryptsetup" ]]; then
+  CRYPTSETUP_BIN="/usr/bin/cryptsetup"
+fi
+if [[ ! -x "$CRYPTSETUP_BIN" ]]; then
+  printf 'FATAL: cryptsetup not found at /usr/sbin/cryptsetup or /usr/bin/cryptsetup\n' >&2
+  exit 2
+fi
 
 assert_fixture_dir() {
   case "${1-}" in
@@ -35,9 +43,11 @@ assert_fixture_dir() {
   esac
 }
 
-SUITE_ROOT="$(mktemp -d "${TMPDIR:-/var/tmp}/r2lhm.XXXXXXXX")"
+SUITE_ROOT="$(mktemp -d /var/tmp/r2lhm.XXXXXXXX)"
 assert_fixture_dir "$SUITE_ROOT"
-trap 'rm -rf "${SUITE_ROOT:?}"' EXIT
+# Private per-run tmpfs dir under /dev/shm so LH18 residue check is atomic under parallel runs
+SHM_TEST="$(mktemp -d "/dev/shm/r2lhm-suite.XXXXXXXX")"
+trap 'rm -rf "${SUITE_ROOT:?}" "${SHM_TEST:?}"' EXIT
 
 PASS=0
 FAIL=0
@@ -83,303 +93,295 @@ assert_lack() {
   fi
 ) || exit 2
 
-# --- Synthetic fixture credentials (prefix f170 enables test seam; never real creds) -------------
-readonly KID_SOL_W1="f1701111aaaaaaaaaaaaaaaaaaaaaaaa"
-readonly SEC_SOL_W1="f1701111bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-readonly KID_LEG_W1="f1702222aaaaaaaaaaaaaaaaaaaaaaaa"
-readonly SEC_LEG_W1="f1702222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-readonly KID_OLD_W1="f1703333aaaaaaaaaaaaaaaaaaaaaaaa"
-readonly SEC_OLD_W1="f1703333bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+# --- Synthetic fixture credentials (64-bit f170...f170f170f170 sentinel, distinct 8-hex prefixes)
+readonly KID_SOL_W1="f1701111aaaaaaaaaaaaf170f170f170"
+readonly SEC_SOL_W1="f1701111bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbf170f170f170"
+readonly KID_LEG_W1="f1702222aaaaaaaaaaaaf170f170f170"
+readonly SEC_LEG_W1="f1702222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbf170f170f170"
+readonly KID_OLD_W1="f1703333aaaaaaaaaaaaf170f170f170"
+readonly SEC_OLD_W1="f1703333bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbf170f170f170"
 
-readonly KID_SOL_WEB="f1704444aaaaaaaaaaaaaaaaaaaaaaaa"
-readonly SEC_SOL_WEB="f1704444bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-readonly KID_OLD_WEB="f1706666aaaaaaaaaaaaaaaaaaaaaaaa"
-readonly SEC_OLD_WEB="f1706666bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+readonly KID_SOL_WEB="f1704444aaaaaaaaaaaaf170f170f170"
+readonly SEC_SOL_WEB="f1704444bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbf170f170f170"
+readonly KID_LEG_WEB="f1705555aaaaaaaaaaaaf170f170f170"
+readonly SEC_LEG_WEB="f1705555bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbf170f170f170"
+readonly KID_OLD_WEB="f1706666aaaaaaaaaaaaf170f170f170"
+readonly SEC_OLD_WEB="f1706666bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbf170f170f170"
+
+# Non-fixture key ID (must refuse test seam with exit 78)
+readonly NONFIX_KID="a1b2c3d4e5f61111aaaaaaaaaaaaaaaa"
+readonly NONFIX_SEC="a1b2c3d4e5f61111bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 readonly BAD_ADMIN_KID="bb4a334aaaaaaaaaaaaaaaaaaaaaaaaa"
 readonly BAD_ADMIN_SEC="bb4a334abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
-readonly FAKE_PASS_LIVE="syntheticLivePassphraseForLuksTest000001"
-readonly FAKE_PASS_HIST="syntheticOldHistoricalPassphraseTest0002"
+readonly UUID_W1_LIVE="11111111-2222-4333-8444-555555555555"
+readonly UUID_W1_HIST="22222222-3333-4444-8555-666666666666"
+readonly UUID_WEB_LIVE="33333333-4444-4555-8666-777777777777"
+readonly UUID_WEB_UPPER="33333333-4444-4555-8666-777777777777"
 
-# --- Fake tool directory: fake curl (S3 R2 state on disk) + fake doppler -------------------------
-TOOLDIR="$SUITE_ROOT/tooldir"
-R2_STORE="$SUITE_ROOT/r2store"
-DOP_STORE="$SUITE_ROOT/dopstore"
+# Synthetic passphrases also carry f170...f170f170f170 sentinel so resolve_tools validates every loaded secret
+readonly FAKE_PASS_LIVE="f170SyntheticTestPassphraseLive01f170f170f170"
+readonly FAKE_PASS_HIST="f170SyntheticTestPassphraseHist02f170f170f170"
+readonly FAKE_PASS_WRONG="f170WrongPassphraseNeitherHeader0f170f170f170"
+
+# --- Fake tool directory (curl + doppler backed by local state in $SUITE_ROOT) -------------------
+TOOLDIR="$SUITE_ROOT/bin"
+R2_STORE="$SUITE_ROOT/r2"
+DOP_STORE="$SUITE_ROOT/doppler"
 mkdir -p "$TOOLDIR" "$R2_STORE" "$DOP_STORE"
-assert_fixture_dir "$TOOLDIR"
-assert_fixture_dir "$R2_STORE"
-assert_fixture_dir "$DOP_STORE"
-
-# Link real core utilities into TOOLDIR so SUT can use TOOLDIR cleanly under fixture creds
-for util in cryptsetup sha256sum md5sum jq stat truncate findmnt df rm shred base64 dd; do
-  p="$(command -v "$util" 2>/dev/null || true)"
-  if [[ -n "$p" ]]; then ln -sf "$p" "$TOOLDIR/$util"; fi
-done
 
 cat > "$TOOLDIR/curl" <<'PYEOF'
 #!/usr/bin/env python3
-"""Fake SigV4 R2 curl for r2-luks-header-move.test.sh (state in FAKE_R2_STORE)."""
-import base64, hashlib, json, os, re, sys, time
-from email.utils import formatdate
-from pathlib import Path
-from urllib.parse import urlparse, parse_qs
+"""Fake S3 SigV4 curl for r2-luks-header-move.test.sh."""
+import base64, email.utils, hashlib, json, os, pathlib, re, sys, time
 
-store = Path(os.environ["FAKE_R2_STORE"])
-cfg_file = None
-method = "GET"
-out_file = None
-dump_hdr = None
-write_out = ""
-upload_file = None
-headers = {}
-url = None
+store = pathlib.Path(os.environ["FAKE_R2_STORE"])
+policy = json.loads((store / "policy.json").read_text())
 
 args = sys.argv[1:]
+method = "GET"
+hdr_out = None
+body_out = None
+write_fmt = None
+upload_file = None
+cfg_path = None
+headers_in = {}
+url = None
+
 i = 0
 while i < len(args):
     a = args[i]
-    if a in ("-K", "--config"):
-        cfg_file = args[i + 1]; i += 2
-    elif a == "-X":
+    if a == "-X":
         method = args[i + 1]; i += 2
-    elif a == "-I":
-        method = "HEAD"; i += 1
-    elif a == "-o":
-        out_file = args[i + 1]; i += 2
     elif a == "-D":
-        dump_hdr = args[i + 1]; i += 2
+        hdr_out = args[i + 1]; i += 2
+    elif a == "-o":
+        body_out = args[i + 1]; i += 2
     elif a == "-w":
-        write_out = args[i + 1]; i += 2
+        write_fmt = args[i + 1]; i += 2
     elif a == "-T":
-        method = "PUT"; upload_file = args[i + 1]; i += 2
+        upload_file = args[i + 1]; i += 2
+    elif a == "-K":
+        cfg_path = args[i + 1]; i += 2
     elif a == "-H":
         k, _, v = args[i + 1].partition(":")
-        headers[k.strip().lower()] = v.strip(); i += 2
-    elif a in ("--aws-sigv4", "--max-time", "--connect-timeout", "--retry"):
+        headers_in[k.strip().lower()] = v.strip()
         i += 2
-    elif a.startswith("-"):
+    elif a in ("--proto", "--proto-redir", "--noproxy", "--max-time", "--connect-timeout", "--aws-sigv4"):
+        i += 2
+    elif a in ("--disable", "--silent", "--show-error", "-s", "-S", "-f"):
         i += 1
-    else:
+    elif a.startswith("http"):
         url = a; i += 1
-
-kid = ""
-sec = ""
-if cfg_file:
-    txt = Path(cfg_file).read_text(encoding="utf-8")
-    m = re.search(r'user\s*=\s*"([^:"]+):([^"]+)"', txt)
-    if m:
-        kid, sec = m.group(1), m.group(2)
-
-# Record call (never record secret)
-with (store / "calls.log").open("a", encoding="utf-8") as fh:
-    fh.write(f"{method} {url} kid_prefix={kid[:8]}\n")
-
-parsed = urlparse(url or "")
-host = parsed.netloc
-path = parsed.path.lstrip("/")
-qs = parse_qs(parsed.query)
-parts = path.split("/", 1)
-bucket = parts[0] if parts else ""
-key = parts[1] if len(parts) > 1 else ""
-
-side = "soleur" if host.startswith("66d4f93f") else ("legacy" if host.startswith("4d5ba6f0") else "other")
-
-policy_path = store / "policy.json"
-policy = json.loads(policy_path.read_text()) if policy_path.exists() else {}
-
-def respond(code, body=b"", extra_hdrs=None):
-    date_hdr = policy.get("date_override", formatdate(time.time(), usegmt=True))
-    hdr_lines = [f"HTTP/1.1 {code} OK", f"Date: {date_hdr}"]
-    if extra_hdrs:
-        for k, v in extra_hdrs.items():
-            hdr_lines.append(f"{k}: {v}")
-    hdr_lines.append("")
-    if dump_hdr:
-        Path(dump_hdr).write_text("\r\n".join(hdr_lines) + "\r\n", encoding="utf-8")
-    if out_file:
-        if out_file == "/dev/null":
-            pass
-        else:
-            Path(out_file).write_bytes(body)
     else:
-        sys.stdout.buffer.write(body)
-    if write_out:
-        out = write_out.replace("%{http_code}", str(code))
-        sys.stdout.write(out)
-    sys.exit(0)
+        i += 1
 
-# Authorization check via policy.allow map: { "<kid_prefix>": [ "<side>:<bucket>", ... ] }
-allow_map = policy.get("allow", {})
-allowed = allow_map.get(kid[:8], [])
-if f"{side}:{bucket}" not in allowed:
-    respond(403, b"<Error><Code>AccessDenied</Code></Error>")
+if cfg_path is None:
+    sys.stderr.write("missing -K\n")
+    sys.exit(2)
+cfg_text = pathlib.Path(cfg_path).read_text()
+m_user = re.search(r'user\s*=\s*"([^"]+):([^"]+)"', cfg_text)
+if not m_user:
+    sys.stderr.write("bad -K user\n")
+    sys.exit(2)
+kid, _sec = m_user.group(1), m_user.group(2)
 
+m_url = re.match(r'^https://([0-9a-f]{32})\.r2\.cloudflarestorage\.com/([^/?]+)(/[^?]*)?(\?.*)?$', url or "")
+if not m_url:
+    sys.stderr.write(f"bad url {url}\n")
+    sys.exit(2)
+acct, bucket, key_path, query = m_url.group(1), m_url.group(2), (m_url.group(3) or "").lstrip("/"), (m_url.group(4) or "")
+
+LEGACY = "4d5ba6f096b2686fbdd404167dd4e125"
+SOLEUR = "66d4f93f7397f196544e9fe84c3557c2"
+side = "legacy" if acct == LEGACY else ("soleur" if acct == SOLEUR else "other")
 bdir = store / side / bucket
 bdir.mkdir(parents=True, exist_ok=True)
 
-if method == "GET" and not key and qs.get("list-type") == ["2"]:
-    keys = sorted([p.name for p in bdir.iterdir() if p.is_file()])
+date_hdr = policy.get("date_override")
+if date_hdr is None:
+    date_hdr = email.utils.formatdate(time.time(), usegmt=True)
+
+def emit(code, body=b"", extra_hdrs=None):
+    hdrs = [f"HTTP/1.1 {code} TEST"]
+    if date_hdr != "__OMIT__":
+        hdrs.append(f"Date: {date_hdr}")
+    for hk, hv in (extra_hdrs or {}).items():
+        hdrs.append(f"{hk}: {hv}")
+    hdrs.append("")
+    if hdr_out:
+        pathlib.Path(hdr_out).write_text("\r\n".join(hdrs) + "\r\n")
+    if body_out:
+        pathlib.Path(body_out).write_bytes(body)
+    if write_fmt == "%{http_code}":
+        sys.stdout.write(str(code))
+    sys.exit(0)
+
+# Global forced status override (e.g., 503 transient failure test)
+forced_status = policy.get("status_override")
+if forced_status is not None:
+    emit(int(forced_status), b"<Error><Code>ServiceUnavailable</Code></Error>")
+
+# Authorization check against policy["allow"] (keyed by first 8 hex chars of kid)
+kid_key = kid[:8]
+allowed = policy.get("allow", {}).get(kid_key, [])
+revoked = set(policy.get("revoked", []))
+target_id = f"{side}:{bucket}"
+if kid_key in revoked or target_id not in allowed:
+    emit(403, b"<Error><Code>AccessDenied</Code></Error>")
+
+# Read-only tokens cannot PUT or DELETE
+ro_set = set(policy.get("readonly", []))
+if method in ("PUT", "DELETE") and kid_key in ro_set:
+    emit(403, b"<Error><Code>AccessDenied</Code></Error>")
+
+# ListObjectsV2
+if method == "GET" and not key_path and "list-type=2" in query:
+    if policy.get("malformed_list_xml"):
+        emit(200, policy["malformed_list_xml"].encode())
+    keys = sorted(p.name for p in bdir.iterdir() if p.is_file())
     trunc = "true" if policy.get("force_truncated") else "false"
-    items = []
-    for k in keys:
-        data = (bdir / k).read_bytes()
-        etag = hashlib.md5(data).hexdigest()
-        items.append(
-            f"<Contents><Key>{k}</Key><Size>{len(data)}</Size><ETag>\"{etag}\"</ETag></Contents>"
-        )
+    items = "".join(
+        f"<Contents><Key>{k}</Key><Size>{(bdir/k).stat().st_size}</Size></Contents>"
+        for k in keys
+    )
     xml = (
         f'<?xml version="1.0" encoding="UTF-8"?>'
         f'<ListBucketResult><Name>{bucket}</Name><KeyCount>{len(keys)}</KeyCount>'
-        f'<IsTruncated>{trunc}</IsTruncated>{"".join(items)}</ListBucketResult>'
-    ).encode("utf-8")
-    respond(200, xml, {"Content-Type": "application/xml"})
+        f'<IsTruncated>{trunc}</IsTruncated>{items}</ListBucketResult>'
+    ).encode()
+    emit(200, xml, {"Content-Type": "application/xml"})
 
-if method == "HEAD" and not key:
-    respond(200, b"")
+def etag_for(side_name, data_bytes):
+    if side_name == "legacy" and policy.get("legacy_multipart_etag"):
+        return policy["legacy_multipart_etag"]
+    return hashlib.md5(data_bytes).hexdigest()
 
-obj = bdir / key
-if method == "HEAD":
-    if not obj.exists():
-        respond(404, b"")
+# HEAD object
+if method == "HEAD" and key_path:
+    obj = bdir / key_path
+    if not obj.is_file():
+        emit(404, b"")
     data = obj.read_bytes()
-    etag = hashlib.md5(data).hexdigest()
-    respond(200, b"", {"Content-Length": str(len(data)), "ETag": f'"{etag}"'})
+    et = etag_for(side, data)
+    emit(200, b"", {"ETag": f'"{et}"', "Content-Length": str(len(data))})
 
-if method == "GET":
-    if not obj.exists():
-        respond(404, b"")
+# GET object
+if method == "GET" and key_path:
+    obj = bdir / key_path
+    if not obj.is_file():
+        emit(404, b"<Error><Code>NoSuchKey</Code></Error>")
     data = obj.read_bytes()
-    etag = hashlib.md5(data).hexdigest()
-    respond(200, data, {"Content-Length": str(len(data)), "ETag": f'"{etag}"'})
+    et = etag_for(side, data)
+    emit(200, data, {"ETag": f'"{et}"'})
 
-if method == "PUT":
-    if headers.get("if-none-match") == "*" and obj.exists():
-        respond(412, b"<Error><Code>PreconditionFailed</Code></Error>")
-    if upload_file == "-":
-        data = sys.stdin.buffer.read()
-    else:
-        data = Path(upload_file).read_bytes()
-    want_md5 = headers.get("content-md5", "")
-    if want_md5:
-        got_md5 = base64.b64encode(hashlib.md5(data).digest()).decode("ascii")
-        if got_md5 != want_md5:
-            respond(400, b"<Error><Code>BadDigest</Code></Error>")
-    obj.write_bytes(data)
-    etag = hashlib.md5(data).hexdigest()
-    respond(200, b"", {"ETag": f'"{etag}"'})
+# PUT object
+if method == "PUT" and key_path:
+    if side == "legacy":
+        emit(403, b"WRITE TO LEGACY FORBIDDEN")
+    data = pathlib.Path(upload_file).read_bytes()
+    md5_b64 = base64.b64encode(hashlib.md5(data).digest()).decode()
+    if "content-md5" in headers_in and headers_in["content-md5"] != md5_b64:
+        emit(400, b"<Error><Code>BadDigest</Code></Error>")
+    sha = hashlib.sha256(data).hexdigest()
+    if "x-amz-content-sha256" in headers_in and headers_in["x-amz-content-sha256"] != sha:
+        emit(400, b"<Error><Code>XAmzContentSHA256Mismatch</Code></Error>")
+    (bdir / key_path).write_bytes(data)
+    md5_hex = hashlib.md5(data).hexdigest()
+    emit(200, b"", {"ETag": f'"{md5_hex}"'})
 
-if method == "DELETE":
-    if obj.exists():
+# DELETE object
+if method == "DELETE" and key_path:
+    if side == "legacy":
+        emit(403, b"DELETE ON LEGACY FORBIDDEN")
+    obj = bdir / key_path
+    if obj.is_file():
         obj.unlink()
-    respond(204, b"")
+    emit(204, b"")
 
-respond(405, b"")
+emit(400, b"unsupported")
 PYEOF
 chmod +x "$TOOLDIR/curl"
 
 cat > "$TOOLDIR/doppler" <<'PYEOF'
 #!/usr/bin/env python3
-"""Fake doppler CLI for r2-luks-header-move.test.sh (state in FAKE_DOP_STORE)."""
-import json, os, sys
-from pathlib import Path
+"""Fake Doppler CLI for r2-luks-header-move.test.sh (strictly mirrors real CLI flags)."""
+import json, os, pathlib, sys
 
-store = Path(os.environ["FAKE_DOP_STORE"])
-state_file = store / "state.json"
-state = json.loads(state_file.read_text()) if state_file.exists() else {"secrets": {}, "calls": [], "activity": [], "fail_on": ""}
-
+st_path = pathlib.Path(os.environ["FAKE_DOPPLER_STATE"])
+st = json.loads(st_path.read_text())
 args = sys.argv[1:]
-state["calls"].append(args)
+st.setdefault("calls", []).append(args)
 
-def save():
-    state_file.write_text(json.dumps(state))
-
-def get_flag(name, default=""):
-    for idx, a in enumerate(args):
-        if a == name and idx + 1 < len(args):
+def get_flag(flag):
+    if flag in args:
+        idx = args.index(flag)
+        if idx + 1 < len(args):
             return args[idx + 1]
-    return default
-
-if len(args) >= 2 and args[0] == "secrets" and args[1] == "set":
-    name = args[2]
-    proj = get_flag("-p")
-    cfg = get_flag("-c")
-    val = sys.stdin.read()
-    if state.get("fail_on") == f"{cfg}:{name}":
-        save()
-        sys.stderr.write("simulated doppler set failure\n")
-        sys.exit(1)
-    k = f"{proj}/{cfg}/{name}"
-    prev = state["secrets"].get(k)
-    state["secrets"][k] = val
-    if prev != val:
-        # Exact live Doppler CLI activity text format (#14209)
-        state["activity"].insert(0, {
-            "id": f"act-{len(state['activity'])+1}",
-            "project": proj,
-            "created_at": "2026-12-15T14:00:00.000Z",
-            "text": f"Modified secrets in {cfg} of {proj} project with 1 updated"
-        })
-    save()
-    sys.exit(0)
+    return None
 
 if len(args) >= 2 and args[0] == "secrets" and args[1] == "get":
     name = args[2]
     proj = get_flag("-p")
     cfg = get_flag("-c")
-    k = f"{proj}/{cfg}/{name}"
-    save()
-    if k not in state["secrets"]:
+    val = st.get("secrets", {}).get(f"{proj}/{cfg}/{name}", "")
+    st_path.write_text(json.dumps(st))
+    sys.stdout.write(val)
+    sys.exit(0)
+
+if len(args) >= 2 and args[0] == "secrets" and args[1] == "set":
+    name = args[2]
+    proj = get_flag("-p")
+    cfg = get_flag("-c")
+    fail_on = st.get("fail_on")
+    if fail_on == f"{cfg}:{name}":
+        st_path.write_text(json.dumps(st))
+        sys.stderr.write("injected doppler write failure\n")
         sys.exit(1)
-    sys.stdout.write(state["secrets"][k])
+    val = sys.stdin.read()
+    key = f"{proj}/{cfg}/{name}"
+    old = st.get("secrets", {}).get(key)
+    st.setdefault("secrets", {})[key] = val
+    if old != val:
+        seq = st.get("act_seq", 10) + 1
+        st["act_seq"] = seq
+        st.setdefault("activity", []).insert(0, {
+            "id": f"act_{seq}",
+            "project": proj,
+            "text": f"Modified secrets in {cfg} of {proj} project with 1 updated",
+            "created_at": "2026-12-15T12:00:00Z",
+        })
+    st_path.write_text(json.dumps(st))
     sys.exit(0)
 
 if len(args) >= 1 and args[0] == "activity":
-    proj = get_flag("-p")
-    save()
-    rows = [r for r in state["activity"] if r.get("project") == proj]
-    sys.stdout.write(json.dumps(rows))
+    # Real `doppler activity` is workplace-wide and REJECTS -p / --project!
+    if "-p" in args or "--project" in args:
+        st_path.write_text(json.dumps(st))
+        sys.stderr.write("Error: unknown shorthand flag: 'p' in -p\n")
+        sys.exit(1)
+    st_path.write_text(json.dumps(st))
+    if st.get("activity_wrapped"):
+        sys.stdout.write(json.dumps({"logs": st.get("activity", [])}))
+    else:
+        sys.stdout.write(json.dumps(st.get("activity", [])))
     sys.exit(0)
 
-save()
+st_path.write_text(json.dumps(st))
 sys.exit(2)
 PYEOF
 chmod +x "$TOOLDIR/doppler"
 
-# --- Build 2 real synthetic LUKS2 header backups in SUITE_ROOT (one live key, one historical) ---
-HDR_BUILD="$SUITE_ROOT/hdrs"
-mkdir -p "$HDR_BUILD"
-assert_fixture_dir "$HDR_BUILD"
-
-make_synth_luks_header() {
-  local pass="$1" out_img="$2"
-  local backing="$HDR_BUILD/back.$$.$RANDOM.img"
-  truncate -s 32M "$backing"
-  printf '%s' "$pass" | /usr/bin/cryptsetup luksFormat --type luks2 --pbkdf pbkdf2 \
-    --pbkdf-force-iterations 1000 --cipher aes-xts-plain64 --key-size 512 \
-    --batch-mode --disable-locks --key-file - "$backing" >/dev/null 2>&1
-  local uuid
-  uuid="$(/usr/bin/cryptsetup luksUUID "$backing")"
-  /usr/bin/cryptsetup luksHeaderBackup "$backing" --header-backup-file "$out_img" >/dev/null 2>&1
-  rm -f "$backing"
-  printf '%s' "$uuid"
-}
-
-UUID_W1_LIVE="$(make_synth_luks_header "$FAKE_PASS_LIVE" "$HDR_BUILD/w1-live.img")"
-UUID_W1_HIST="$(make_synth_luks_header "$FAKE_PASS_HIST" "$HDR_BUILD/w1-hist.img")"
-UUID_WEB_LIVE="$(make_synth_luks_header "$FAKE_PASS_LIVE" "$HDR_BUILD/web-live.img")"
-# Uppercase version of UUID_WEB_LIVE to verify case-insensitive UUID matching
-UUID_WEB_UPPER="$(printf '%s' "$UUID_WEB_LIVE" | tr 'a-f' 'A-F')"
-
 reset_r2() {
-  rm -rf "$R2_STORE"
+  rm -rf "$R2_STORE/legacy" "$R2_STORE/soleur"
   mkdir -p "$R2_STORE/legacy/soleur-workspaces-luks-header" \
            "$R2_STORE/legacy/soleur-workspaces-luks-header-web" \
            "$R2_STORE/soleur/soleur-workspaces-luks-header" \
            "$R2_STORE/soleur/soleur-workspaces-luks-header-web" \
            "$R2_STORE/soleur/soleur-terraform-state" \
            "$R2_STORE/soleur/soleur-terraform-state-privileged"
-  cat > "$R2_STORE/policy.json" <<JSONEOF
+  cat > "$R2_STORE/policy.json" <<'JSON'
 {
   "allow": {
     "f1701111": ["soleur:soleur-workspaces-luks-header"],
@@ -388,15 +390,15 @@ reset_r2() {
     "f1704444": ["soleur:soleur-workspaces-luks-header-web"],
     "f1705555": ["legacy:soleur-workspaces-luks-header-web"],
     "f1706666": ["legacy:soleur-workspaces-luks-header-web"]
-  }
+  },
+  "readonly": ["f1702222", "f1705555"],
+  "revoked": []
 }
-JSONEOF
+JSON
 }
 
 reset_doppler() {
-  rm -rf "$DOP_STORE"
-  mkdir -p "$DOP_STORE"
-  cat > "$DOP_STORE/state.json" <<JSONEOF
+  cat > "$DOP_STORE/state.json" <<JSON
 {
   "secrets": {
     "soleur/prd_workspaces_luks/WORKSPACES_HEADER_R2_ACCESS_KEY_ID": "$KID_OLD_W1",
@@ -404,124 +406,166 @@ reset_doppler() {
     "soleur/prd_workspaces_luks_web/WORKSPACES_HEADER_R2_ACCESS_KEY_ID": "$KID_OLD_WEB",
     "soleur/prd_workspaces_luks_web/WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY": "$SEC_OLD_WEB"
   },
-  "calls": [],
+  "act_seq": 10,
   "activity": [
     {
-      "id": "act-pre-web",
+      "id": "act_seed_web",
       "project": "soleur",
-      "created_at": "2026-12-15T13:55:00.000Z",
-      "text": "Modified secrets in prd_workspaces_luks_web of soleur project with 1 updated"
+      "text": "Modified secrets in prd_workspaces_luks_web of soleur project with 1 updated",
+      "created_at": "2026-12-14T10:00:00Z"
+    },
+    {
+      "id": "act_seed_w1",
+      "project": "soleur",
+      "text": "Modified secrets in prd_workspaces_luks of soleur project with 1 updated",
+      "created_at": "2026-12-14T09:00:00Z"
     }
   ],
-  "fail_on": ""
+  "calls": []
 }
-JSONEOF
+JSON
 }
 
-OUT=""
-ERR=""
-RRC=0
+# Build real non-root synthetic LUKS2 header backups once in $SUITE_ROOT/headers
+HDR_BUILD="$SUITE_ROOT/headers"
+mkdir -p "$HDR_BUILD"
+make_synth_luks_header() {
+  local uuid="$1" pass_str="$2" out_img="$3"
+  local tmp_dev="$HDR_BUILD/dev_${uuid}.img"
+  truncate -s 32M "$tmp_dev"
+  printf '%s' "$pass_str" | "$CRYPTSETUP_BIN" luksFormat --type luks2 --batch-mode --disable-locks \
+    --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --cipher aes-xts-plain64 --key-size 512 \
+    --uuid "$uuid" --key-file - "$tmp_dev" >/dev/null 2>&1
+  "$CRYPTSETUP_BIN" luksHeaderBackup "$tmp_dev" --header-backup-file "$out_img" --disable-locks >/dev/null 2>&1
+  rm -f "$tmp_dev"
+}
+
+make_synth_luks_header "$UUID_W1_LIVE"  "$FAKE_PASS_LIVE" "$HDR_BUILD/w1-live.img"
+make_synth_luks_header "$UUID_W1_HIST"  "$FAKE_PASS_HIST" "$HDR_BUILD/w1-hist.img"
+make_synth_luks_header "$UUID_WEB_LIVE" "$FAKE_PASS_LIVE" "$HDR_BUILD/web-live.img"
+
+# Helper to invoke SUT under hardened env -u ... bash --noprofile --norc -p
+SUT_ARGS=()
+OUT="" ERR="" RRC=0
 run_sut() {
-  local outf="$SUITE_ROOT/out.txt" errf="$SUITE_ROOT/err.txt"
-  : > "$outf"; : > "$errf"
+  local out_f="$SUITE_ROOT/sut.out" err_f="$SUITE_ROOT/sut.err"
   RRC=0
-  /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 \
-    R2_LUKS_MOVE_TOOLDIR="$TOOLDIR" \
+  /usr/bin/env -i \
+    PATH="/usr/bin:/bin" \
     FAKE_R2_STORE="$R2_STORE" \
-    FAKE_DOP_STORE="$DOP_STORE" \
-    "$@" /usr/bin/bash --noprofile --norc -p "$SUT" "${SUT_ARGS[@]}" >"$outf" 2>"$errf" || RRC=$?
-  OUT="$(cat "$outf")"
-  ERR="$(cat "$errf")"
+    FAKE_DOPPLER_STATE="$DOP_STORE/state.json" \
+    R2_LUKS_MOVE_TOOLDIR="$TOOLDIR" \
+    R2_LUKS_MOVE_SHM_DIR="$SHM_TEST" \
+    "$@" \
+    /usr/bin/bash --noprofile --norc -p "$SUT" "${SUT_ARGS[@]}" \
+    >"$out_f" 2>"$err_f" || RRC=$?
+  OUT="$(cat "$out_f")"
+  ERR="$(cat "$err_f")"
 }
 
 # ==================================================================================================
-echo "--- LH1-LH5: Hardening & token safety ---"
+echo "--- LH1-LH5: Hardening, test-seam, flag validation & token safety ---"
 # ==================================================================================================
 
-# LH1: xtrace refusal (rc=78)
-rc=0
-/usr/bin/bash --noprofile --norc -px "$SUT" --help >"$SUITE_ROOT/lh1.out" 2>"$SUITE_ROOT/lh1.err" || rc=$?
-assert_eq 78 "$rc" "LH1: xtrace refuses with exit 78"
+# LH1: BASH_XTRACEFD refused with exit 78
+SUT_ARGS=(key-prefixes --bucket-class web1)
+run_sut BASH_XTRACEFD=2 \
+  WORKSPACES_HEADER_R2_ACCESS_KEY_ID="$KID_OLD_W1" \
+  WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY="$SEC_OLD_W1"
+assert_eq 78 "$RRC" "LH1: BASH_XTRACEFD refused with exit 78"
 
-# LH2: missing -p refusal (rc=78)
-rc=0
-/usr/bin/bash --noprofile --norc "$SUT" --help >"$SUITE_ROOT/lh2.out" 2>"$SUITE_ROOT/lh2.err" || rc=$?
-assert_eq 78 "$rc" "LH2: non-privileged bash (no -p) refuses with exit 78"
+# LH2: bash -x refused with exit 78
+rc_x=0
+/usr/bin/env -i PATH="/usr/bin:/bin" /usr/bin/bash --noprofile --norc -p -x "$SUT" key-prefixes --bucket-class web1 >/dev/null 2>&1 || rc_x=$?
+assert_eq 78 "$rc_x" "LH2: bash -x refused with exit 78"
 
-# LH3: BASH_XTRACEFD refusal (rc=78)
-rc=0
-BASH_XTRACEFD=2 /usr/bin/bash --noprofile --norc -p "$SUT" --help >"$SUITE_ROOT/lh3.out" 2>"$SUITE_ROOT/lh3.err" || rc=$?
-assert_eq 78 "$rc" "LH3: BASH_XTRACEFD refuses with exit 78"
+# LH3: non-privileged (no -p) bash refused with exit 78
+rc_nop=0
+/usr/bin/env -i PATH="/usr/bin:/bin" /usr/bin/bash --noprofile --norc "$SUT" key-prefixes --bucket-class web1 >/dev/null 2>&1 || rc_nop=$?
+assert_eq 78 "$rc_nop" "LH3: non-privileged bash (no -p) refused with exit 78"
 
-# LH4: bb4a334a (CF_API_TOKEN_R2) hard refusal on key-prefixes and probe-legacy
-reset_r2
+# LH4: forbidden admin token bb4a334a refused in key-prefixes & probe-legacy
 SUT_ARGS=(key-prefixes --bucket-class web1)
 run_sut \
   WORKSPACES_HEADER_R2_ACCESS_KEY_ID="$BAD_ADMIN_KID" \
   WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY="$BAD_ADMIN_SEC"
-assert_eq 2 "$RRC" "LH4a: key-prefixes refuses bb4a334a with exit 2"
+assert_eq 2 "$RRC" "LH4a: bb4a334a refused in key-prefixes (exit 2)"
 assert_has "$OUT$ERR" "forbidden-admin-token" "LH4a: names forbidden-admin-token"
+assert_lack "$OUT$ERR" "$BAD_ADMIN_SEC" "LH4a: never echoes secret"
 
 SUT_ARGS=(probe-legacy --bucket-class web1 --expect open)
 run_sut \
   WORKSPACES_HEADER_R2_ACCESS_KEY_ID="$BAD_ADMIN_KID" \
   WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY="$BAD_ADMIN_SEC"
-assert_eq 2 "$RRC" "LH4b: probe-legacy refuses bb4a334a with exit 2"
+assert_eq 2 "$RRC" "LH4b: bb4a334a refused in probe-legacy (exit 2)"
+assert_has "$OUT$ERR" "forbidden-admin-token" "LH4b: probe-legacy names forbidden-admin-token"
 
-# LH5: REDIRECT_ENV refusal on overwrite-doppler
-reset_doppler
-SUT_ARGS=(overwrite-doppler --config prd_workspaces_luks)
+# LH4c: non-fixture key ID refuses R2_LUKS_MOVE_TOOLDIR test seam with exit 78
+SUT_ARGS=(key-prefixes --bucket-class web1)
 run_sut \
-  DOPPLER_API_HOST="https://evil.example" \
+  WORKSPACES_HEADER_R2_ACCESS_KEY_ID="$NONFIX_KID" \
+  WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY="$NONFIX_SEC"
+assert_eq 78 "$RRC" "LH4c: non-fixture key ID refuses test seam (exit 78)"
+assert_has "$OUT$ERR" "test-seam-refused" "LH4c: names test-seam-refused"
+
+# LH5: global REDIRECT_ENV refusal in both overwrite-doppler AND S3 modes (including DOPPLER_NO_VERIFY_TLS & CURL_CA_BUNDLE)
+SUT_ARGS=(overwrite-doppler --config prd_workspaces_luks)
+run_sut DOPPLER_NO_VERIFY_TLS=1 \
   P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
   P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1"
-assert_eq 2 "$RRC" "LH5: overwrite-doppler refuses DOPPLER_API_HOST with exit 2"
+assert_eq 78 "$RRC" "LH5a: DOPPLER_NO_VERIFY_TLS refused globally (exit 78)"
+assert_has "$OUT$ERR" "redirect-env" "LH5a: names redirect-env"
+
+SUT_ARGS=(key-prefixes --bucket-class web1)
+run_sut CURL_CA_BUNDLE=/tmp/fake.pem \
+  WORKSPACES_HEADER_R2_ACCESS_KEY_ID="$KID_OLD_W1" \
+  WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY="$SEC_OLD_W1"
+assert_eq 78 "$RRC" "LH5b: CURL_CA_BUNDLE refused in S3 modes (exit 78)"
+assert_has "$OUT$ERR" "redirect-env" "LH5b: names redirect-env"
+
+# LH5c: per-mode only_flags rejects illegal flag combinations (overwrite-doppler --bucket-class, probe-legacy --expect open --poll)
+SUT_ARGS=(overwrite-doppler --bucket-class web1)
+run_sut \
+  P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
+  P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1"
+assert_eq 2 "$RRC" "LH5c: overwrite-doppler rejects illegal --bucket-class (exit 2)"
+
+SUT_ARGS=(probe-legacy --bucket-class web1 --expect open --poll 10)
+run_sut \
+  WORKSPACES_HEADER_R2_ACCESS_KEY_ID="$KID_OLD_W1" \
+  WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY="$SEC_OLD_W1"
+assert_eq 2 "$RRC" "LH5d: probe-legacy --expect open rejects --poll (exit 2)"
 
 # ==================================================================================================
-echo "--- LH6-LH14: Inventory, copy, verify, tamper, boundary-check, delete-destination ---"
+echo "--- LH6-LH14: Inventory, copy, verify (incl. multipart ETag), tamper, boundary, delete ---"
 # ==================================================================================================
 
 reset_r2
 cp "$HDR_BUILD/w1-live.img" "$R2_STORE/legacy/soleur-workspaces-luks-header/workspaces-luks-header-${UUID_W1_LIVE}.img"
 cp "$HDR_BUILD/w1-hist.img" "$R2_STORE/legacy/soleur-workspaces-luks-header/workspaces-luks-header-${UUID_W1_HIST}.img"
 
-# LH6: key-prefixes prints 8-hex prefix and never leaks full ID or secret
-SUT_ARGS=(key-prefixes --bucket-class web1)
-run_sut \
-  WORKSPACES_HEADER_R2_ACCESS_KEY_ID="$KID_OLD_W1" \
-  WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY="$SEC_OLD_W1"
-assert_eq 0 "$RRC" "LH6: key-prefixes exits 0"
-assert_has "$OUT" "key_prefix=f1703333" "LH6: emits 8-hex key_prefix"
-assert_lack "$OUT$ERR" "$KID_OLD_W1" "LH6: never prints full key ID"
-assert_lack "$OUT$ERR" "$SEC_OLD_W1" "LH6: never prints secret"
-
-# LH7: inventory discovers 2 valid headers, opaque indices, never prints full UUID
+# LH6: inventory on legacy prints opaque index + 8-hex uuid_prefix only, never full UUID
 SUT_ARGS=(inventory --bucket-class web1 --side legacy --staged)
 run_sut \
-  P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
-  P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1" \
   P5_WEB1_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_W1" \
   P5_WEB1_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_W1"
-assert_eq 0 "$RRC" "LH7: inventory exits 0"
-assert_has "$OUT" "count=2" "LH7: reports count=2"
-assert_has "$OUT" "index=1" "LH7: reports index=1"
-assert_has "$OUT" "index=2" "LH7: reports index=2"
-assert_lack "$OUT$ERR" "$UUID_W1_LIVE" "LH7: never prints full UUID"
-assert_lack "$OUT$ERR" "workspaces-luks-header-${UUID_W1_LIVE}.img" "LH7: never prints full object key"
+assert_eq 0 "$RRC" "LH6: inventory exits 0"
+assert_has "$OUT" "count=2" "LH6: reports count=2"
+assert_has "$OUT" "uuid_prefix=11111111" "LH6: emits 8-hex uuid_prefix"
+assert_lack "$OUT$ERR" "$UUID_W1_LIVE" "LH6: never emits full UUID"
+assert_lack "$OUT$ERR" "workspaces-luks-header-" "LH6: never emits full object key"
 
-# LH8: inventory fails closed on unexpected key (.probe/123)
-printf 'probe' > "$R2_STORE/legacy/soleur-workspaces-luks-header/.probe-123"
+# LH7: unknown key outside strict allowlist fails closed
+printf 'junk' > "$R2_STORE/legacy/soleur-workspaces-luks-header/other-file.txt"
 SUT_ARGS=(inventory --bucket-class web1 --side legacy --staged)
 run_sut \
-  P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
-  P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1" \
   P5_WEB1_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_W1" \
   P5_WEB1_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_W1"
-assert_eq 1 "$RRC" "LH8: unexpected key fails closed (exit 1)"
-assert_has "$OUT$ERR" "unexpected-key" "LH8: names unexpected-key"
-rm -f "$R2_STORE/legacy/soleur-workspaces-luks-header/.probe-123"
+assert_eq 1 "$RRC" "LH7: unknown key fails closed (exit 1)"
+assert_has "$OUT$ERR" "unknown-key" "LH7: names unknown-key"
+rm -f "$R2_STORE/legacy/soleur-workspaces-luks-header/other-file.txt"
 
-# LH9: inventory fails closed on IsTruncated=true
+# LH8: IsTruncated=true fails closed
 python3 -c '
 import json, pathlib
 p = pathlib.Path("'"$R2_STORE"'/policy.json")
@@ -529,32 +573,79 @@ d = json.loads(p.read_text()); d["force_truncated"] = True; p.write_text(json.du
 '
 SUT_ARGS=(inventory --bucket-class web1 --side legacy --staged)
 run_sut \
-  P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
-  P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1" \
   P5_WEB1_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_W1" \
   P5_WEB1_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_W1"
-assert_eq 1 "$RRC" "LH9: truncated listing fails closed (exit 1)"
-assert_has "$OUT$ERR" "truncated" "LH9: names truncated"
+assert_eq 1 "$RRC" "LH8a: truncated listing fails closed (exit 1)"
+assert_has "$OUT$ERR" "truncated" "LH8a: names truncated"
+
+# LH8b: malformed HTTP 200 XML fails closed even when allow_empty=yes (soleur inventory / copy precondition)
 python3 -c '
 import json, pathlib
 p = pathlib.Path("'"$R2_STORE"'/policy.json")
-d = json.loads(p.read_text()); d["force_truncated"] = False; p.write_text(json.dumps(d))
+d = json.loads(p.read_text())
+d.pop("force_truncated", None)
+d["malformed_list_xml"] = "<Error><Code>InternalError</Code></Error>"
+p.write_text(json.dumps(d))
+'
+SUT_ARGS=(inventory --bucket-class web1 --side soleur --staged)
+run_sut \
+  P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
+  P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1"
+assert_eq 2 "$RRC" "LH8b: malformed 200 XML fails closed under allow_empty=yes (exit 2)"
+assert_has "$OUT$ERR" "malformed-listing" "LH8b: names malformed-listing"
+
+python3 -c '
+import json, pathlib
+p = pathlib.Path("'"$R2_STORE"'/policy.json")
+d = json.loads(p.read_text()); d.pop("malformed_list_xml", None); p.write_text(json.dumps(d))
 '
 
-# LH10: copy streams both objects to Soleur and emits deterministic manifest
+# LH9: copy succeeds on empty Soleur destination, verifies ETag == MD5, emits manifest
 SUT_ARGS=(copy --bucket-class web1)
 run_sut \
   P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
   P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1" \
   P5_WEB1_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_W1" \
   P5_WEB1_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_W1"
-assert_eq 0 "$RRC" "LH10: copy exits 0"
-assert_has "$OUT" "copied bucket_class=web1 count=2" "LH10: emits copied summary"
-MANIFEST_W1="$(printf '%s\n' "$OUT" | sed -nE 's/.*manifest=([0-9a-f]{64}).*/\1/p' | tail -n 1)"
-assert_eq 64 "${#MANIFEST_W1}" "LH10: manifest is 64-hex"
-assert_lack "$OUT$ERR" "$UUID_W1_LIVE" "LH10: copy never leaks full UUID"
+assert_eq 0 "$RRC" "LH9: copy exits 0"
+assert_has "$OUT" "copied bucket_class=web1 count=2 manifest=" "LH9: emits manifest"
+assert_lack "$OUT$ERR" "$SEC_SOL_W1" "LH9: never echoes Soleur secret"
+assert_lack "$OUT$ERR" "$UUID_W1_LIVE" "LH9: never echoes full UUID"
+MANIFEST_W1="$(printf '%s\n' "$OUT" | awk '/^copied bucket_class=web1 count=2/{for(i=1;i<=NF;i++) if($i~/^manifest=/){sub(/^manifest=/,"",$i); print $i}}')"
 
-# LH11: second copy fails closed (non-empty Soleur destination)
+# LH10: verify passes against receipt manifest
+SUT_ARGS=(verify --bucket-class web1 --receipt-manifest "$MANIFEST_W1")
+run_sut \
+  P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
+  P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1" \
+  P5_WEB1_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_W1" \
+  P5_WEB1_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_W1"
+assert_eq 0 "$RRC" "LH10: verify exits 0"
+assert_has "$OUT" "verified bucket_class=web1 count=2 manifest=$MANIFEST_W1" "LH10: manifest matches"
+
+# LH10b: verify passes when legacy returns a multipart ETag (<32hex>-2 from aws s3 cp on 16 MiB header)
+python3 -c '
+import json, pathlib
+p = pathlib.Path("'"$R2_STORE"'/policy.json")
+d = json.loads(p.read_text())
+d["legacy_multipart_etag"] = "0123456789abcdef0123456789abcdef-2"
+p.write_text(json.dumps(d))
+'
+SUT_ARGS=(verify --bucket-class web1 --receipt-manifest "$MANIFEST_W1")
+run_sut \
+  P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
+  P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1" \
+  P5_WEB1_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_W1" \
+  P5_WEB1_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_W1"
+assert_eq 0 "$RRC" "LH10b: verify passes on multipart legacy ETag (<32hex>-2)"
+assert_has "$OUT" "legacy_etag=0123456789abcdef0123456789abcdef-2" "LH10b: records multipart legacy_etag"
+python3 -c '
+import json, pathlib
+p = pathlib.Path("'"$R2_STORE"'/policy.json")
+d = json.loads(p.read_text()); d.pop("legacy_multipart_etag", None); p.write_text(json.dumps(d))
+'
+
+# LH11: copy refuses non-empty Soleur destination
 SUT_ARGS=(copy --bucket-class web1)
 run_sut \
   P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
@@ -562,31 +653,51 @@ run_sut \
   P5_WEB1_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_W1" \
   P5_WEB1_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_W1"
 assert_eq 2 "$RRC" "LH11: copy refuses non-empty Soleur destination (exit 2)"
+assert_has "$OUT$ERR" "destination-not-empty" "LH11: names destination-not-empty"
 
-# LH12: verify confirms exact bytes/sha256/etag/manifest parity; tamper fails closed
+# LH12: 1-byte tamper on Soleur fails verify
+python3 -c '
+import pathlib
+p = pathlib.Path("'"$R2_STORE"'/soleur/soleur-workspaces-luks-header/workspaces-luks-header-'"$UUID_W1_LIVE"'.img")
+b = bytearray(p.read_bytes()); b[0] ^= 0xFF; p.write_bytes(bytes(b))
+'
 SUT_ARGS=(verify --bucket-class web1 --receipt-manifest "$MANIFEST_W1")
 run_sut \
   P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
   P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1" \
   P5_WEB1_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_W1" \
   P5_WEB1_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_W1"
-assert_eq 0 "$RRC" "LH12a: verify exits 0 on matching copies"
-assert_has "$OUT" "verified bucket_class=web1 count=2 manifest=$MANIFEST_W1" "LH12a: emits verified receipt"
+assert_eq 1 "$RRC" "LH12: 1-byte tamper fails verify (exit 1)"
+assert_has "$OUT$ERR" "reason=differ" "LH12: names reason=differ"
 
-# Tamper 1 byte in Soleur copy -> verify MUST exit 1
-cp "$R2_STORE/soleur/soleur-workspaces-luks-header/workspaces-luks-header-${UUID_W1_LIVE}.img" "$SUITE_ROOT/save.img"
-printf 'X' | dd of="$R2_STORE/soleur/soleur-workspaces-luks-header/workspaces-luks-header-${UUID_W1_LIVE}.img" bs=1 seek=4096 conv=notrunc 2>/dev/null
-SUT_ARGS=(verify --bucket-class web1 --receipt-manifest "$MANIFEST_W1")
+# LH14a: two-pass delete-destination refuses tampered index 1/2 WITHOUT deleting the other object!
+# Swap tamper to index 2 (UUID_W1_HIST) and restore index 1 (UUID_W1_LIVE) so index 1 matches while index 2 differs!
+rm -f "$R2_STORE/soleur/soleur-workspaces-luks-header/workspaces-luks-header-${UUID_W1_LIVE}.img"
+cp "$R2_STORE/legacy/soleur-workspaces-luks-header/workspaces-luks-header-${UUID_W1_LIVE}.img" \
+   "$R2_STORE/soleur/soleur-workspaces-luks-header/workspaces-luks-header-${UUID_W1_LIVE}.img"
+python3 -c '
+import pathlib
+p = pathlib.Path("'"$R2_STORE"'/soleur/soleur-workspaces-luks-header/workspaces-luks-header-'"$UUID_W1_HIST"'.img")
+b = bytearray(p.read_bytes()); b[0] ^= 0xFF; p.write_bytes(bytes(b))
+'
+SUT_ARGS=(delete-destination --bucket-class web1)
 run_sut \
   P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
   P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1" \
   P5_WEB1_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_W1" \
   P5_WEB1_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_W1"
-assert_eq 1 "$RRC" "LH12b: 1-byte tamper fails verify (exit 1)"
-assert_has "$OUT$ERR" "differ" "LH12b: reports differ"
-mv "$SUITE_ROOT/save.img" "$R2_STORE/soleur/soleur-workspaces-luks-header/workspaces-luks-header-${UUID_W1_LIVE}.img"
+assert_eq 2 "$RRC" "LH14a: two-pass delete-destination refuses when index 2 differs (exit 2)"
+assert_has "$OUT$ERR" "destination-differs-from-legacy" "LH14a: names destination-differs-from-legacy"
+idx1_survives="no"
+[[ -f "$R2_STORE/soleur/soleur-workspaces-luks-header/workspaces-luks-header-${UUID_W1_LIVE}.img" ]] && idx1_survives="yes"
+assert_eq "yes" "$idx1_survives" "LH14a: index 1 was NOT deleted before index 2 failed verification"
 
-# LH13: boundary-check prints before-boundary when equal, after-boundary when new object added
+# Restore clean Soleur copy for boundary-check & delete-destination tests
+rm -f "$R2_STORE/soleur/soleur-workspaces-luks-header/workspaces-luks-header-${UUID_W1_HIST}.img"
+cp "$R2_STORE/legacy/soleur-workspaces-luks-header/workspaces-luks-header-${UUID_W1_HIST}.img" \
+   "$R2_STORE/soleur/soleur-workspaces-luks-header/workspaces-luks-header-${UUID_W1_HIST}.img"
+
+# LH13a: boundary-check reports before-boundary when unchanged
 SUT_ARGS=(boundary-check --bucket-class web1 --side soleur --staged --receipt-manifest "$MANIFEST_W1")
 run_sut \
   P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
@@ -594,6 +705,7 @@ run_sut \
 assert_eq 0 "$RRC" "LH13a: boundary-check exits 0 when unchanged"
 assert_has "$OUT" "before-boundary bucket_class=web1 side=soleur" "LH13a: emits before-boundary"
 
+# LH13b: boundary-check reports after-boundary when a key is added
 cp "$HDR_BUILD/web-live.img" "$R2_STORE/soleur/soleur-workspaces-luks-header/workspaces-luks-header-${UUID_WEB_LIVE}.img"
 SUT_ARGS=(boundary-check --bucket-class web1 --side soleur --staged --receipt-manifest "$MANIFEST_W1")
 run_sut \
@@ -601,61 +713,160 @@ run_sut \
   P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1"
 assert_eq 1 "$RRC" "LH13b: boundary-check exits 1 on added object"
 assert_has "$OUT" "after-boundary bucket_class=web1 side=soleur" "LH13b: emits after-boundary"
-rm -f "$R2_STORE/soleur/soleur-workspaces-luks-header/workspaces-luks-header-${UUID_WEB_LIVE}.img"
 
-# LH14: delete-destination requires legacy sha256 equality and leaves KeyCount=0
+# LH14b: delete-destination refuses legacy-missing WITHOUT deleting earlier matching objects
 SUT_ARGS=(delete-destination --bucket-class web1)
 run_sut \
   P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
   P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1" \
   P5_WEB1_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_W1" \
   P5_WEB1_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_W1"
-assert_eq 0 "$RRC" "LH14: delete-destination exits 0"
-assert_has "$OUT" "deleted bucket_class=web1 count=2" "LH14: reports deleted count=2"
-assert_has "$OUT" "listing-empty side=soleur" "LH14: confirms KeyCount=0"
+assert_eq 2 "$RRC" "LH14b: delete-destination refuses legacy-missing (exit 2)"
+assert_has "$OUT$ERR" "legacy-missing" "LH14b: names legacy-missing"
+idx1_survives2="no"
+[[ -f "$R2_STORE/soleur/soleur-workspaces-luks-header/workspaces-luks-header-${UUID_W1_LIVE}.img" ]] && idx1_survives2="yes"
+assert_eq "yes" "$idx1_survives2" "LH14b: earlier object survives legacy-missing refusal"
+rm -f "$R2_STORE/soleur/soleur-workspaces-luks-header/workspaces-luks-header-${UUID_WEB_LIVE}.img"
 
-# ==================================================================================================
-echo "--- LH15-LH17: 4-target C4 probe-scope + over-scope mutations ---"
-# ==================================================================================================
+# LH14c: delete-destination --live-soleur succeeds (Branch B2/C rollback path) and leaves KeyCount=0
+SUT_ARGS=(delete-destination --bucket-class web1 --live-soleur)
+run_sut \
+  WORKSPACES_HEADER_R2_ACCESS_KEY_ID="$KID_SOL_W1" \
+  WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY="$SEC_SOL_W1" \
+  P5_WEB1_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_W1" \
+  P5_WEB1_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_W1"
+assert_eq 0 "$RRC" "LH14c: delete-destination --live-soleur exits 0"
+assert_has "$OUT" "deleted bucket_class=web1 count=2" "LH14c: reports deleted count=2"
+assert_has "$OUT" "listing-empty side=soleur" "LH14c: confirms KeyCount=0"
 
-# LH15: properly scoped Soleur web1 pair passes all 4 negative targets + 200 own bucket
-SUT_ARGS=(probe-scope --bucket-class web1 --staged)
+# LH14d: delete-destination on already-empty Soleur bucket is idempotent (exit 0)
+SUT_ARGS=(delete-destination --bucket-class web1)
 run_sut \
   P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
-  P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1"
-assert_eq 0 "$RRC" "LH15: probe-scope exits 0 when isolated"
-assert_has "$OUT" "scope-ok bucket_class=web1" "LH15: prints scope-ok"
+  P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1" \
+  P5_WEB1_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_W1" \
+  P5_WEB1_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_W1"
+assert_eq 0 "$RRC" "LH14d: delete-destination on empty bucket exits 0"
+assert_has "$OUT" "listing-empty side=soleur" "LH14d: prints listing-empty"
 
-# LH16: over-scoped mutation on sibling header bucket fails probe-scope (closes #9377 C1)
-python3 -c '
-import json, pathlib
-p = pathlib.Path("'"$R2_STORE"'/policy.json")
-d = json.loads(p.read_text())
-d["allow"]["f1701111"].append("soleur:soleur-workspaces-luks-header-web")
-p.write_text(json.dumps(d))
-'
-SUT_ARGS=(probe-scope --bucket-class web1 --staged)
-run_sut \
-  P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
-  P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1"
-assert_eq 1 "$RRC" "LH16: over-scoped sibling header bucket fails probe-scope (exit 1)"
-assert_has "$OUT$ERR" "UNEXPECTED-OPEN" "LH16: reports UNEXPECTED-OPEN"
+# ==================================================================================================
+echo "--- LH15-LH17: probe-legacy matrix + 4-target C4 probe-scope mutations ---"
+# ==================================================================================================
 
-# LH17: over-scoped mutation on soleur-terraform-state fails probe-scope (ADR-119 C4)
 reset_r2
+
+# LH15a: probe-legacy --expect open (200 pass) & --expect refused (STILL-OPEN on 200)
+SUT_ARGS=(probe-legacy --bucket-class web1 --expect open --expect-key-prefix "${KID_OLD_W1:0:8}")
+run_sut \
+  WORKSPACES_HEADER_R2_ACCESS_KEY_ID="$KID_OLD_W1" \
+  WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY="$SEC_OLD_W1"
+assert_eq 0 "$RRC" "LH15a: probe-legacy --expect open passes on 200"
+assert_has "$OUT" "open bucket_class=web1" "LH15a: prints open"
+
+SUT_ARGS=(probe-legacy --bucket-class web1 --expect refused)
+run_sut \
+  WORKSPACES_HEADER_R2_ACCESS_KEY_ID="$KID_OLD_W1" \
+  WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY="$SEC_OLD_W1"
+assert_eq 1 "$RRC" "LH15b: probe-legacy --expect refused emits STILL-OPEN on 200 (exit 1)"
+assert_has "$OUT" "STILL-OPEN" "LH15b: prints STILL-OPEN"
+
+# LH15c: revoked legacy token -> open emits UNEXPECTED-REFUSED, refused exits 0; skewed Date -> reason=clock
 python3 -c '
 import json, pathlib
 p = pathlib.Path("'"$R2_STORE"'/policy.json")
+d = json.loads(p.read_text()); d["revoked"] = ["f1703333"]; p.write_text(json.dumps(d))
+'
+SUT_ARGS=(probe-legacy --bucket-class web1 --expect open)
+run_sut \
+  WORKSPACES_HEADER_R2_ACCESS_KEY_ID="$KID_OLD_W1" \
+  WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY="$SEC_OLD_W1"
+assert_eq 1 "$RRC" "LH15c: probe-legacy --expect open on revoked emits UNEXPECTED-REFUSED"
+assert_has "$OUT" "UNEXPECTED-REFUSED" "LH15c: prints UNEXPECTED-REFUSED"
+
+SUT_ARGS=(probe-legacy --bucket-class web1 --expect refused)
+run_sut \
+  WORKSPACES_HEADER_R2_ACCESS_KEY_ID="$KID_OLD_W1" \
+  WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY="$SEC_OLD_W1"
+assert_eq 0 "$RRC" "LH15d: probe-legacy --expect refused exits 0 on revoked 403"
+assert_has "$OUT" "refused bucket_class=web1" "LH15d: prints refused"
+
+python3 -c '
+import json, pathlib
+p = pathlib.Path("'"$R2_STORE"'/policy.json")
+d = json.loads(p.read_text()); d["date_override"] = "Mon, 01 Jan 2020 00:00:00 GMT"; p.write_text(json.dumps(d))
+'
+SUT_ARGS=(probe-legacy --bucket-class web1 --expect refused)
+run_sut \
+  WORKSPACES_HEADER_R2_ACCESS_KEY_ID="$KID_OLD_W1" \
+  WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY="$SEC_OLD_W1"
+assert_eq 2 "$RRC" "LH15e: skewed Date header fails closed with reason=clock (exit 2)"
+assert_has "$OUT$ERR" "reason=clock" "LH15e: names reason=clock"
+
+# LH15f: transient 503 fails closed with reason=probe-failed (NOT STILL-OPEN)
+python3 -c '
+import json, pathlib
+p = pathlib.Path("'"$R2_STORE"'/policy.json")
+d = json.loads(p.read_text()); d.pop("date_override", None); d["status_override"] = 503; p.write_text(json.dumps(d))
+'
+SUT_ARGS=(probe-legacy --bucket-class web1 --expect refused)
+run_sut \
+  WORKSPACES_HEADER_R2_ACCESS_KEY_ID="$KID_OLD_W1" \
+  WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY="$SEC_OLD_W1"
+assert_eq 2 "$RRC" "LH15f: transient 503 exits 2 probe-failed (not STILL-OPEN)"
+assert_has "$OUT$ERR" "probe-failed" "LH15f: names probe-failed"
+
+# LH16: properly scoped Soleur web1 pair passes all 4 negative targets (both --staged and live mode)
+reset_r2
+SUT_ARGS=(probe-scope --bucket-class web1 --staged)
+run_sut \
+  P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
+  P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1"
+assert_eq 0 "$RRC" "LH16a: probe-scope --staged exits 0 when isolated"
+assert_has "$OUT" "scope-ok bucket_class=web1" "LH16a: prints scope-ok"
+
+SUT_ARGS=(probe-scope --bucket-class web1)
+run_sut \
+  WORKSPACES_HEADER_R2_ACCESS_KEY_ID="$KID_SOL_W1" \
+  WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY="$SEC_SOL_W1"
+assert_eq 0 "$RRC" "LH16b: probe-scope live mode exits 0 when isolated"
+assert_has "$OUT" "scope-ok bucket_class=web1" "LH16b: live mode prints scope-ok"
+
+# LH16c: own-bucket positive control failure -> exit 2 reason=control
+python3 -c '
+import json, pathlib
+p = pathlib.Path("'"$R2_STORE"'/policy.json")
+d = json.loads(p.read_text()); d["allow"]["f1701111"] = []; p.write_text(json.dumps(d))
+'
+SUT_ARGS=(probe-scope --bucket-class web1 --staged)
+run_sut \
+  P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
+  P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1"
+assert_eq 2 "$RRC" "LH16c: own-bucket 403 fails positive control (exit 2)"
+assert_has "$OUT$ERR" "reason=control" "LH16c: names reason=control"
+
+# LH17: ALL 4 negative scope targets individually mutated -> each MUST exit 1 UNEXPECTED-OPEN
+for target_spec in \
+  "legacy:soleur-workspaces-luks-header|legacy-own" \
+  "soleur:soleur-workspaces-luks-header-web|soleur-sibling" \
+  "soleur:soleur-terraform-state|soleur-tfstate" \
+  "soleur:soleur-terraform-state-privileged|soleur-tfstate-priv"; do
+  t_bucket="${target_spec%%|*}"
+  t_name="${target_spec#*|}"
+  reset_r2
+  python3 -c '
+import json, pathlib
+p = pathlib.Path("'"$R2_STORE"'/policy.json")
 d = json.loads(p.read_text())
-d["allow"]["f1704444"].append("soleur:soleur-terraform-state")
+d["allow"]["f1701111"].append("'"$t_bucket"'")
 p.write_text(json.dumps(d))
 '
-SUT_ARGS=(probe-scope --bucket-class web --staged)
-run_sut \
-  P5_WEB_SOLEUR_ACCESS_KEY_ID="$KID_SOL_WEB" \
-  P5_WEB_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_WEB"
-assert_eq 1 "$RRC" "LH17: over-scoped tfstate bucket fails probe-scope (exit 1)"
-assert_has "$OUT$ERR" "UNEXPECTED-OPEN" "LH17: reports UNEXPECTED-OPEN"
+  SUT_ARGS=(probe-scope --bucket-class web1 --staged)
+  run_sut \
+    P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
+    P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1"
+  assert_eq 1 "$RRC" "LH17 ($t_name): over-scoped target fails probe-scope (exit 1)"
+  assert_has "$OUT$ERR" "target=$t_name" "LH17 ($t_name): names target=$t_name"
+done
 
 # ==================================================================================================
 echo "--- LH18-LH24: Real non-root /dev/shm cryptsetup restore-proof ---"
@@ -666,61 +877,70 @@ cp "$HDR_BUILD/w1-live.img" "$R2_STORE/soleur/soleur-workspaces-luks-header/work
 cp "$HDR_BUILD/w1-hist.img" "$R2_STORE/soleur/soleur-workspaces-luks-header/workspaces-luks-header-${UUID_W1_HIST}.img"
 cp "$HDR_BUILD/web-live.img" "$R2_STORE/soleur/soleur-workspaces-luks-header-web/workspaces-luks-header-${UUID_WEB_UPPER}.img"
 
-# LH18: N=2 (1 live match + 1 historical rc=2 mismatch) passes P5-6 bar, zero /dev/shm residue
-before_shm="$(find /dev/shm -maxdepth 1 -name 'r2lhm-*' 2>/dev/null | wc -l)"
-SUT_ARGS=(restore-proof --bucket-class web1 --staged)
+# LH18: N=2 (1 live match + 1 historical rc=2 mismatch) passes P5-6 bar, zero residue in private $SHM_TEST
+SUT_ARGS=(restore-proof --bucket-class web1 --staged --receipt-manifest "$MANIFEST_W1")
 run_sut \
   P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
   P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1" \
   WORKSPACES_LUKS_KEY="$FAKE_PASS_LIVE"
-after_shm="$(find /dev/shm -maxdepth 1 -name 'r2lhm-*' 2>/dev/null | wc -l)"
-assert_eq 0 "$RRC" "LH18: N=2 restore-proof (1 match + 1 historical rc=2) exits 0"
+leftover_shm="$(find "$SHM_TEST" -mindepth 1 2>/dev/null | wc -l)"
+assert_eq 0 "$RRC" "LH18: N=2 restore-proof (1 match + 1 historical rc=2 + receipt-manifest) exits 0"
 assert_has "$OUT" "restore_proof=ok bucket_class=web1 count=2 matched_count=1" "LH18: emits restore_proof=ok matched_count=1"
 assert_has "$OUT" "header_restore=ok" "LH18: emits header_restore=ok"
 assert_has "$OUT" "uuid_match=equal" "LH18: emits uuid_match=equal"
 assert_has "$OUT" "passphrase_test=ok" "LH18: emits passphrase_test=ok"
 assert_has "$OUT" "passphrase_test=mismatch" "LH18: records historical rc=2 as mismatch"
 assert_has "$OUT" "neg_control=refused" "LH18: emits neg_control=refused"
-assert_eq "$before_shm" "$after_shm" "LH18: zero leftover scratch dirs under /dev/shm"
+assert_eq "0" "$leftover_shm" "LH18: zero leftover scratch dirs under private SHM_TEST"
 assert_lack "$OUT$ERR" "$FAKE_PASS_LIVE" "LH18: never leaks passphrase"
 assert_lack "$OUT$ERR" "$UUID_W1_LIVE" "LH18: never leaks full UUID"
 
-# LH19: N=1 with uppercase UUID key + live env + Soleur WORKSPACES_HEADER_R2_ENDPOINT passes
+# LH19: N=1 live env + Soleur WORKSPACES_HEADER_R2_ENDPOINT passes
 SUT_ARGS=(restore-proof --bucket-class web)
 run_sut \
   WORKSPACES_HEADER_R2_ACCESS_KEY_ID="$KID_SOL_WEB" \
   WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY="$SEC_SOL_WEB" \
   WORKSPACES_HEADER_R2_ENDPOINT="https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" \
   WORKSPACES_LUKS_KEY="$FAKE_PASS_LIVE"
-assert_eq 0 "$RRC" "LH19: N=1 live env restore-proof (uppercase UUID) exits 0"
+assert_eq 0 "$RRC" "LH19: N=1 live env restore-proof exits 0"
 assert_has "$OUT" "restore_proof=ok bucket_class=web count=1 matched_count=1" "LH19: emits matched_count=1"
 
-# LH20: live env with legacy WORKSPACES_HEADER_R2_ENDPOINT fails closed
+# LH20a: live env with legacy WORKSPACES_HEADER_R2_ENDPOINT fails closed
 SUT_ARGS=(restore-proof --bucket-class web)
 run_sut \
   WORKSPACES_HEADER_R2_ACCESS_KEY_ID="$KID_SOL_WEB" \
   WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY="$SEC_SOL_WEB" \
   WORKSPACES_HEADER_R2_ENDPOINT="https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com" \
   WORKSPACES_LUKS_KEY="$FAKE_PASS_LIVE"
-assert_eq 2 "$RRC" "LH20: live restore-proof refuses legacy endpoint (exit 2)"
-assert_has "$OUT$ERR" "endpoint-mismatch" "LH20: names endpoint-mismatch"
+assert_eq 2 "$RRC" "LH20a: live restore-proof refuses legacy endpoint (exit 2)"
+assert_has "$OUT$ERR" "endpoint-mismatch" "LH20a: names endpoint-mismatch"
 
-# LH21: N=2 with matched_count=0 (wrong passphrase for both) fails closed
+# LH20b: live env with UNSET WORKSPACES_HEADER_R2_ENDPOINT fails closed (never vacuous!)
+SUT_ARGS=(restore-proof --bucket-class web)
+run_sut \
+  WORKSPACES_HEADER_R2_ACCESS_KEY_ID="$KID_SOL_WEB" \
+  WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY="$SEC_SOL_WEB" \
+  WORKSPACES_LUKS_KEY="$FAKE_PASS_LIVE"
+assert_eq 2 "$RRC" "LH20b: live restore-proof refuses unset WORKSPACES_HEADER_R2_ENDPOINT (exit 2)"
+assert_has "$OUT$ERR" "endpoint-mismatch" "LH20b: names endpoint-mismatch"
+
+# LH21: N=2 with matched_count=0 fails closed
 SUT_ARGS=(restore-proof --bucket-class web1 --staged)
 run_sut \
   P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
   P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1" \
-  WORKSPACES_LUKS_KEY="wrongPassphraseMatchingNeitherHeader0000"
+  WORKSPACES_LUKS_KEY="$FAKE_PASS_WRONG"
 assert_eq 1 "$RRC" "LH21: N=2 with matched_count=0 fails closed (exit 1)"
 assert_has "$OUT$ERR" "zero-passphrase-matches" "LH21: names zero-passphrase-matches"
 
-# LH22: N=1 mismatch fails closed
+# LH22: N=1 mismatch fails closed with zero-passphrase-matches
 SUT_ARGS=(restore-proof --bucket-class web --staged)
 run_sut \
   P5_WEB_SOLEUR_ACCESS_KEY_ID="$KID_SOL_WEB" \
   P5_WEB_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_WEB" \
   WORKSPACES_LUKS_KEY="$FAKE_PASS_HIST"
 assert_eq 1 "$RRC" "LH22: N=1 mismatch fails closed (exit 1)"
+assert_has "$OUT$ERR" "zero-passphrase-matches" "LH22: names zero-passphrase-matches"
 
 # LH23: corrupt header fails closed (not masked as historical rc=2)
 rm -f "$R2_STORE/soleur/soleur-workspaces-luks-header/workspaces-luks-header-${UUID_W1_HIST}.img"
@@ -744,10 +964,10 @@ assert_eq 2 "$RRC" "LH24: non-tmpfs scratch dir refused (exit 2)"
 assert_has "$OUT$ERR" "not-tmpfs" "LH24: names not-tmpfs"
 
 # ==================================================================================================
-echo "--- LH25-LH28: overwrite-doppler secret-first, resume, sentinel, #14209 regex ---"
+echo "--- LH25-LH28: overwrite-doppler secret-first, --source legacy, baseline ID, #14209 regex ---"
 # ==================================================================================================
 
-# LH25: happy path writes secret FIRST then key ID SECOND into both configs, verifies real CLI activity text
+# LH25: happy path writes secret FIRST then key ID SECOND into both configs, verifies activity without -p
 reset_doppler
 SUT_ARGS=(overwrite-doppler)
 run_sut \
@@ -756,8 +976,8 @@ run_sut \
   P5_WEB_SOLEUR_ACCESS_KEY_ID="$KID_SOL_WEB" \
   P5_WEB_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_WEB"
 assert_eq 0 "$RRC" "LH25: overwrite-doppler exits 0"
-assert_has "$OUT" "overwritten config=prd_workspaces_luks key_prefix=f1701111" "LH25: web1 overwritten"
-assert_has "$OUT" "overwritten config=prd_workspaces_luks_web key_prefix=f1704444" "LH25: web overwritten"
+assert_has "$OUT" "overwritten config=prd_workspaces_luks source=soleur key_prefix=${KID_SOL_W1:0:8} activity_at=" "LH25: web1 overwritten with new activity_at"
+assert_has "$OUT" "overwritten config=prd_workspaces_luks_web source=soleur key_prefix=${KID_SOL_WEB:0:8} activity_at=" "LH25: web overwritten with new activity_at"
 assert_lack "$OUT$ERR" "$SEC_SOL_W1" "LH25: never echoes secret"
 
 order_ok="$(python3 -c '
@@ -774,13 +994,12 @@ print("yes" if sets == want else f"no:{sets}")
 ')"
 assert_eq "yes" "$order_ok" "LH25: secret-first write order verified across both configs"
 
-# LH26: #14209 prefix-isolation negative fixture: prd_workspaces_luks_web activity MUST NOT satisfy prd_workspaces_luks
+# LH26: idempotent retry on already-equal secret emits activity=unchanged EVEN WITH historical activity rows present!
 reset_doppler
 python3 -c '
 import json, pathlib
 p = pathlib.Path("'"$DOP_STORE"'/state.json")
 d = json.loads(p.read_text())
-# Set secrets already equal so no new activity is appended for prd_workspaces_luks, while prd_workspaces_luks_web has an activity row
 d["secrets"]["soleur/prd_workspaces_luks/WORKSPACES_HEADER_R2_ACCESS_KEY_ID"] = "'"$KID_SOL_W1"'"
 d["secrets"]["soleur/prd_workspaces_luks/WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY"] = "'"$SEC_SOL_W1"'"
 p.write_text(json.dumps(d))
@@ -790,7 +1009,7 @@ run_sut \
   P5_WEB1_SOLEUR_ACCESS_KEY_ID="$KID_SOL_W1" \
   P5_WEB1_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_W1"
 assert_eq 0 "$RRC" "LH26: idempotent retry on already-equal secret exits 0"
-assert_has "$OUT" "activity=unchanged" "LH26: prd_workspaces_luks does not falsely match prd_workspaces_luks_web activity row"
+assert_has "$OUT" "activity=unchanged" "LH26: pre-write baseline ID yields activity=unchanged despite historical rows"
 
 # LH27: partial failure (secret written, key-ID fails) emits written=WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY sentinel
 reset_doppler
@@ -808,18 +1027,30 @@ run_sut \
 assert_eq 2 "$RRC" "LH27: partial write failure exits 2"
 assert_has "$OUT$ERR" "written=WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY" "LH27: emits partial written= sentinel"
 
-# LH28: --config prd_workspaces_luks_web touches only web config (single-config resume)
+# LH28a: --config prd_workspaces_luks_web touches only web config (single-config resume)
 reset_doppler
 SUT_ARGS=(overwrite-doppler --config prd_workspaces_luks_web)
 run_sut \
   P5_WEB_SOLEUR_ACCESS_KEY_ID="$KID_SOL_WEB" \
   P5_WEB_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL_WEB"
-assert_eq 0 "$RRC" "LH28: --config prd_workspaces_luks_web exits 0"
-assert_has "$OUT" "overwritten config=prd_workspaces_luks_web" "LH28: overwrites web config"
-assert_lack "$OUT" "overwritten config=prd_workspaces_luks " "LH28: does not touch web1 config"
+assert_eq 0 "$RRC" "LH28a: --config prd_workspaces_luks_web exits 0"
+assert_has "$OUT" "overwritten config=prd_workspaces_luks_web" "LH28a: overwrites web config"
+assert_lack "$OUT" "overwritten config=prd_workspaces_luks " "LH28a: does not touch web1 config"
+
+# LH28b: --source legacy (Branch B/C rollback overwrite using P5_*_LEGACY_READ_* staged pairs)
+reset_doppler
+SUT_ARGS=(overwrite-doppler --source legacy)
+run_sut \
+  P5_WEB1_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_W1" \
+  P5_WEB1_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_W1" \
+  P5_WEB_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_WEB" \
+  P5_WEB_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_WEB"
+assert_eq 0 "$RRC" "LH28b: overwrite-doppler --source legacy exits 0"
+assert_has "$OUT" "overwritten config=prd_workspaces_luks source=legacy key_prefix=${KID_LEG_W1:0:8}" "LH28b: writes legacy web1 pair"
+assert_has "$OUT" "overwritten config=prd_workspaces_luks_web source=legacy key_prefix=${KID_LEG_WEB:0:8}" "LH28b: writes legacy web pair"
 
 # ==================================================================================================
-echo "--- LH29: Runbook ## P5 subcommand parity ---"
+echo "--- LH29: Runbook ## P5 subcommand parity (scoped to # --- Dispatch case block) ---"
 # ==================================================================================================
 
 if grep -q '^## P5:' "$RUNBOOK"; then
@@ -827,27 +1058,28 @@ if grep -q '^## P5:' "$RUNBOOK"; then
 else
   fail "LH29: ## P5: section missing from runbook"
 fi
+dispatch_block="$(awk '/^# --- Dispatch/{p=1} p{print} p && /^esac$/{exit}' "$SUT")"
 p5_cmds="$(awk '/^## P5:/{p=1} p && /^## (P[67]:|Related)/{p=0} p' "$RUNBOOK" \
-  | grep -oE 'r2-luks-header-move\.sh [a-z-]+' | awk '{print $2}' | sort -u)"
+  | grep -oE 'r2-luks-header-move\.sh [a-z-]+' | awk '{print $2}' | sort -u || true)"
 missing_cmds=""
 for cmd in $p5_cmds; do
-  if ! grep -Eq "(^|[[:space:]|])${cmd}([[:space:]|)])" "$SUT"; then
+  if ! grep -Eq "^[[:space:]]+${cmd}\)" <<<"$dispatch_block"; then
     missing_cmds="${missing_cmds} ${cmd}"
   fi
 done
-assert_eq "" "$missing_cmds" "LH29: every P5 runbook subcommand exists in scripts/r2-luks-header-move.sh"
+assert_eq "" "$missing_cmds" "LH29: every P5 runbook subcommand exists in scripts/r2-luks-header-move.sh dispatch table"
 for cmd in key-prefixes inventory copy verify boundary-check probe-legacy probe-scope restore-proof overwrite-doppler delete-destination; do
-  if grep -Fxq "$cmd" <<<"$p5_cmds" && grep -Eq "(^|[[:space:]|])${cmd}([[:space:]|)])" "$SUT"; then
+  if grep -Fxq "$cmd" <<<"$p5_cmds" && grep -Eq "^[[:space:]]+${cmd}\)" <<<"$dispatch_block"; then
     pass
   else
-    fail "LH29: mode $cmd missing from ## P5: runbook or SUT"
+    fail "LH29: mode $cmd missing from ## P5: runbook or dispatch table"
   fi
 done
 
 # --- Anti-vacuity floor (AP-023: column-0 if, printf >&2, exit 1) --------------------------------
 # shellcheck disable=SC2031
 lh_ran=$((PASS + FAIL))
-LH_FLOOR=88
+LH_FLOOR=131
 if ((lh_ran < LH_FLOOR)); then
   printf 'FLOOR TRIPPED: only %s assertions ran, expected at least %s; this is NOT a pass\n' "$lh_ran" "$LH_FLOOR" >&2
   exit 1

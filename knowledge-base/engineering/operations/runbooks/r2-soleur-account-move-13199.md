@@ -1138,9 +1138,10 @@ Doppler CLI, and non-root RAM-only `/dev/shm` `cryptsetup` (`--disable-locks`).
 #### Step 0: pre-flight (Class R) and T+30 deletion issue
 
 1. Confirm zero in-flight runs of `workspaces-luks-cutover.yml`, `workspaces-luks-recut.yml`, and
-   `apply-web-platform-infra.yml`, confirm a `web-platform-infra-apply` environment reviewer is available
-   (30-minute stall bound), confirm `workspaces-luks-verify.yml` recent run is green, and confirm Better
-   Stack heartbeat `soleur-git-data-prd` is `up`.
+   `apply-web-platform-infra.yml`, confirm `workspaces-luks-verify.yml` recent run is green, and confirm
+   Better Stack heartbeat `soleur-workspaces-luks-prd` (`betteruptime_heartbeat.workspaces_luks`) is `up`.
+   (Note: `apply-web-platform-infra.yml::apply` runs on `environment: infra-privileged` with no reviewer gate;
+   `web-platform-infra-apply` only gates `web-host-create` / `web-host-replace`.)
 2. Run the Class R bucket-posture REST GETs (`curl -K /dev/fd/N`, matching P3/P4) on all 4 buckets
    (Soleur and legacy `soleur-workspaces-luks-header` and `soleur-workspaces-luks-header-web`):
    `managed=false` (`r2.dev` off), `custom_domains=0`, D9-amended lifecycle (empty or default
@@ -1172,6 +1173,12 @@ Expected: two distinct 8-hex prefixes (`<old_web1_prefix>`, `<old_web_prefix>`),
    - `P5_WEB_SOLEUR_ACCESS_KEY_ID` / `_SECRET_ACCESS_KEY` (Soleur `66d4f93f...`, Object R&W, `soleur-workspaces-luks-header-web` only);
    - `P5_WEB1_LEGACY_READ_ACCESS_KEY_ID` / `_SECRET_ACCESS_KEY` (Legacy `4d5ba6f0...`, Object Read only, `soleur-workspaces-luks-header` only, TTL 1 day);
    - `P5_WEB_LEGACY_READ_ACCESS_KEY_ID` / `_SECRET_ACCESS_KEY` (Legacy `4d5ba6f0...`, Object Read only, `soleur-workspaces-luks-header-web` only, TTL 1 day).
+3. Verify all 4 staged prefixes are distinct and differ from `<old_web1_prefix>` / `<old_web_prefix>`:
+
+```bash
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P5_WEB1_SOLEUR_ACCESS_KEY_ID,P5_WEB1_SOLEUR_SECRET_ACCESS_KEY,P5_WEB1_LEGACY_READ_ACCESS_KEY_ID,P5_WEB1_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-luks-header-move.sh key-prefixes --bucket-class web1 --staged --reject-key-prefix <old_web1_prefix>
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P5_WEB_SOLEUR_ACCESS_KEY_ID,P5_WEB_SOLEUR_SECRET_ACCESS_KEY,P5_WEB_LEGACY_READ_ACCESS_KEY_ID,P5_WEB_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-luks-header-move.sh key-prefixes --bucket-class web --staged --reject-key-prefix <old_web_prefix>
+```
 
 #### Step 2: positive controls, inventory, copy, verify, pre-cutover scope and restore proof
 
@@ -1183,6 +1190,8 @@ doppler run --no-fallback -p soleur -c prd_workspaces_luks --only-secrets WORKSP
 doppler run --no-fallback -p soleur -c prd_workspaces_luks_web --only-secrets WORKSPACES_HEADER_R2_ACCESS_KEY_ID,WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-luks-header-move.sh probe-legacy --bucket-class web --expect open --expect-key-prefix <old_web_prefix>
 doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P5_WEB1_SOLEUR_ACCESS_KEY_ID,P5_WEB1_SOLEUR_SECRET_ACCESS_KEY,P5_WEB1_LEGACY_READ_ACCESS_KEY_ID,P5_WEB1_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-luks-header-move.sh inventory --bucket-class web1 --side legacy --staged
 doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P5_WEB_SOLEUR_ACCESS_KEY_ID,P5_WEB_SOLEUR_SECRET_ACCESS_KEY,P5_WEB_LEGACY_READ_ACCESS_KEY_ID,P5_WEB_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-luks-header-move.sh inventory --bucket-class web --side legacy --staged
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P5_WEB1_SOLEUR_ACCESS_KEY_ID,P5_WEB1_SOLEUR_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-luks-header-move.sh inventory --bucket-class web1 --side soleur --staged
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P5_WEB_SOLEUR_ACCESS_KEY_ID,P5_WEB_SOLEUR_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-luks-header-move.sh inventory --bucket-class web --side soleur --staged
 ```
 
 2. `copy` (hold; on partial failure run `delete-destination` then a single recopy), `verify`, `probe-scope`
@@ -1206,6 +1215,8 @@ Expected: `restore_proof=ok` on both buckets (`matched_count=1` on `N=1`; `match
 
 1. Owner revokes ONLY the 2 legacy S3 tokens matching `<old_web1_prefix>` and `<old_web_prefix>` in
    Cloudflare dashboard. **NEVER revoke `bb4a334a` (`soleur-workspaces-luks-header-r2` / `CF_API_TOKEN_R2`).**
+   From T0 through Step 6 completion, do NOT dispatch `web-host-create`, `web-host-replace`, or
+   `workspaces-luks-cutover.yml` (running hosts, reboots, and `workspaces-luks-verify.yml` do not touch R2).
 2. Confirm both live pairs are refused (`--poll 300`), then re-run `verify` on both buckets against the
    now-frozen legacy buckets:
 
@@ -1224,7 +1235,7 @@ doppler run --no-fallback -p soleur -c prd_workspaces_luks_web --only-secrets WO
 
 Expected: `overwritten` with verified `activity_at` (or `activity=unchanged` on idempotent retry) for both
 configs; `scope-ok` on both live configs (closes `#9377` C1). On partial write failure (`written=WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY`),
-resume with `--config <cfg>`. Do not dispatch any web-host birth or `workspaces-luks-cutover.yml` until Step 6 finishes.
+resume with `--config <cfg>`.
 
 #### Step 5: cleanup temporary tokens and staging config (holds)
 
@@ -1262,7 +1273,7 @@ LUKS UUIDs / object keys. Only these bounded fields may appear in `#13199` comme
 | `uuid_prefix` | 8 lowercase hex chars only |
 | `bytes` | integer byte length |
 | `sha256` / `manifest` | 64 lowercase hex chars |
-| `etag` | 32 lowercase hex chars |
+| `etag` / `legacy_etag` | 32 lowercase hex chars (optional `-N` multipart suffix on `legacy_etag`) |
 | `key_prefix` | 8 lowercase hex chars |
 | `luks_version` / `header_restore` / `uuid_match` / `passphrase_test` / `neg_control` | `2` / `ok\|fail` / `equal\|differ` / `ok\|mismatch\|fail` / `refused\|UNEXPECTED-OK` |
 
@@ -1272,16 +1283,18 @@ Never leave live Doppler configs pointing at emptied buckets while a working key
 credentials before `delete-destination` completes, and never repoint back if `boundary-check` reports
 `after-boundary` or `unknown` (stop and fix forward).
 
-- **Branch A (before T0):** Disarm PR #14210 (R-10) -> `scripts/r2-luks-header-move.sh delete-destination --bucket-class <web1|web>` on both Soleur buckets under
-  `prd_r2_move_13199` (`listing-empty side=soleur`) -> revoke the 4 newly minted tokens -> delete
-  `prd_r2_move_13199` + `doppler run clean --all`.
-- **Branch B (after T0, before PR #14210 merge):** Disarm PR #14210 -> run `scripts/r2-luks-header-move.sh boundary-check --bucket-class <web1|web> --side soleur --receipt-manifest <hex>` on both buckets. If both `before-boundary`: recreate `prd_r2_move_13199` (if torn down) and mint 2 fresh legacy R&W pairs into `prd_r2_move_13199` (keeping live Soleur pairs intact in `soleur/prd_workspaces_luks{,_web}`) -> prove legacy `boundary-check` == `before-boundary` -> run `scripts/r2-luks-header-move.sh delete-destination --bucket-class <web1|web> --live-soleur` on both Soleur buckets (`listing-empty side=soleur`) -> overwrite `soleur/prd_workspaces_luks{,_web}` with the re-minted legacy pairs -> prove `probe-legacy --expect open` -> revoke Soleur tokens + delete `prd_r2_move_13199`.
-- **Branch C (after PR #14210 merge):** Run `scripts/r2-luks-header-move.sh boundary-check --bucket-class <web1|web> --side soleur --receipt-manifest <hex>` on both
-  buckets first (using live Soleur pairs). If both `before-boundary`: recreate `prd_r2_move_13199` and mint
-  2 fresh legacy R&W pairs into it (keeping live Soleur pairs intact) -> **revert PR #14210 FIRST** and wait
-  for `MERGED` + `apply-web-platform-infra.yml` push-apply restoring `WORKSPACES_HEADER_R2_ENDPOINT` to
-  legacy -> run `scripts/r2-luks-header-move.sh delete-destination --bucket-class <web1|web> --live-soleur` on both Soleur buckets (`listing-empty side=soleur`) ->
-  overwrite `soleur/prd_workspaces_luks{,_web}` with the re-minted legacy pairs -> prove `probe-legacy --expect open` -> revoke Soleur tokens + delete `prd_r2_move_13199`.
+- **Branch A (before Step 3 T0):** Disarm PR #14210 (R-10; if merged early, revert PR #14210 first and wait for `MERGED` + push-apply with `resource_deletes=0`, `luks_passphrase_rotations=0`) -> run `scripts/r2-luks-header-move.sh delete-destination --bucket-class <web1|web>` on both Soleur buckets under `prd_r2_move_13199` (`listing-empty side=soleur`) -> revoke the 4 newly minted tokens -> delete `prd_r2_move_13199` + `doppler run clean --all`.
+- **Branch B1 (after Step 3 T0, before Step 4 Doppler overwrite):** `soleur/prd_workspaces_luks{,_web}` still hold the revoked legacy pairs while `prd_r2_move_13199` holds `P5_*_SOLEUR_*` + `P5_*_LEGACY_READ_*`. Disarm PR #14210 (R-10) -> run `scripts/r2-luks-header-move.sh boundary-check --bucket-class <web1|web> --side soleur --staged --receipt-manifest <hex>` under `prd_r2_move_13199`. If both `before-boundary`: mint 2 fresh legacy R&W pairs into `prd_r2_move_13199` overwriting `P5_WEB1_LEGACY_READ_*` and `P5_WEB_LEGACY_READ_*` -> prove legacy `boundary-check --side legacy --staged` == `before-boundary` -> run `scripts/r2-luks-header-move.sh delete-destination --bucket-class <web1|web>` under `prd_r2_move_13199` (`listing-empty side=soleur`) -> run `scripts/r2-luks-header-move.sh overwrite-doppler --source legacy` under `prd_r2_move_13199` -> prove live `probe-legacy --expect open` + live `boundary-check --side legacy` -> revoke Soleur tokens + the 2 temporary 1-day legacy read tokens -> delete `prd_r2_move_13199` + `doppler run clean --all`.
+- **Branch B2 (after Step 4 Doppler overwrite, before Step 6 PR #14210 merge):** `soleur/prd_workspaces_luks{,_web}` hold the live Soleur pairs. Disarm PR #14210 (R-10) -> run live `scripts/r2-luks-header-move.sh boundary-check --bucket-class <web1|web> --side soleur --receipt-manifest <hex>` under `soleur/prd_workspaces_luks{,_web}`. If both `before-boundary`: recreate `prd_r2_move_13199` (if torn down) and mint 2 fresh legacy R&W pairs into `prd_r2_move_13199` as `P5_WEB1_LEGACY_READ_*` and `P5_WEB_LEGACY_READ_*` (keeping live Soleur pairs intact in `soleur/prd_workspaces_luks{,_web}`) -> prove legacy `boundary-check --side legacy --staged` == `before-boundary` -> empty both Soleur buckets via nested dual-config `delete-destination --live-soleur` (`listing-empty side=soleur`):
+
+```bash
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P5_WEB1_LEGACY_READ_ACCESS_KEY_ID,P5_WEB1_LEGACY_READ_SECRET_ACCESS_KEY -- doppler run --no-fallback -p soleur -c prd_workspaces_luks --only-secrets WORKSPACES_HEADER_R2_ACCESS_KEY_ID,WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-luks-header-move.sh delete-destination --bucket-class web1 --live-soleur
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P5_WEB_LEGACY_READ_ACCESS_KEY_ID,P5_WEB_LEGACY_READ_SECRET_ACCESS_KEY -- doppler run --no-fallback -p soleur -c prd_workspaces_luks_web --only-secrets WORKSPACES_HEADER_R2_ACCESS_KEY_ID,WORKSPACES_HEADER_R2_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-luks-header-move.sh delete-destination --bucket-class web --live-soleur
+doppler run --no-fallback -p soleur-infra-privileged -c prd_r2_move_13199 --only-secrets P5_WEB1_LEGACY_READ_ACCESS_KEY_ID,P5_WEB1_LEGACY_READ_SECRET_ACCESS_KEY,P5_WEB_LEGACY_READ_ACCESS_KEY_ID,P5_WEB_LEGACY_READ_SECRET_ACCESS_KEY -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p scripts/r2-luks-header-move.sh overwrite-doppler --source legacy
+```
+
+  Then prove live `probe-legacy --expect open` + live `boundary-check --side legacy` on both configs -> revoke Soleur tokens (and temporary 1-day legacy read tokens if Step 5 had not yet deleted them) -> delete `prd_r2_move_13199` + `doppler run clean --all`.
+- **Branch C (after Step 6 PR #14210 merge):** Run live `scripts/r2-luks-header-move.sh boundary-check --bucket-class <web1|web> --side soleur --receipt-manifest <hex>` on both buckets first (using live Soleur pairs). If both `before-boundary`: recreate `prd_r2_move_13199` and mint 2 fresh legacy R&W pairs into `prd_r2_move_13199` as `P5_WEB1_LEGACY_READ_*` and `P5_WEB_LEGACY_READ_*` (keeping live Soleur pairs intact) -> **revert PR #14210 FIRST** and wait for `MERGED` + `apply-web-platform-infra.yml::apply` restoring `WORKSPACES_HEADER_R2_ENDPOINT` to legacy (asserting `conclusion=success`, `resource_deletes=0`, `luks_passphrase_rotations=0`, CTO `P4-22`) -> re-run live `boundary-check --side soleur` AND staged `boundary-check --side legacy --staged` (both must print `before-boundary`) -> run the exact Branch B2 nested `delete-destination --live-soleur` commands (`listing-empty side=soleur`) -> run `overwrite-doppler --source legacy` -> prove live `probe-legacy --expect open` + live `boundary-check --side legacy` -> revoke Soleur tokens -> delete `prd_r2_move_13199` + `doppler run clean --all`.
 
 ## Related
 
