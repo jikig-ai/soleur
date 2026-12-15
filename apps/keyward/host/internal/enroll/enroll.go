@@ -119,13 +119,30 @@ var bytesRefusal = map[string]bool{"body": true, "age_r_too_large": true, "signa
 
 // bodyHostPub returns the host_pub a pending body was signed for ("" if unparseable).
 func bodyHostPub(body string) string {
-	var b struct {
-		HostPub string `json:"host_pub"`
-	}
-	if json.Unmarshal([]byte(body), &b) != nil {
+	b, ok := parseBody(body)
+	if !ok {
 		return ""
 	}
 	return b.HostPub
+}
+
+// pendingBody is the part of a pending body Run compares with the pending's fields.
+type pendingBody struct {
+	HostPub string `json:"host_pub"`
+	AgeR    string `json:"age_r"`
+}
+
+// parseBody parses a pending body; ok is false when it does not parse.
+func parseBody(body string) (b pendingBody, ok bool) {
+	return b, json.Unmarshal([]byte(body), &b) == nil
+}
+
+// ageRDiffers reports whether p's body parses and carries another age_r than
+// p's own: the string hashed into age_r_sha256 would then not be the one the
+// body escrowed. A body that does not parse is not compared.
+func ageRDiffers(p *Pending) bool {
+	b, ok := parseBody(p.Body)
+	return ok && b.AgeR != p.AgeR
 }
 
 // discard is every delete of the pending file in Run. It prints pending_kept
@@ -455,9 +472,12 @@ func (e Enroll) warn(w *wire.Error) {
 // pending whose label is not this run's (pending_label), a phase=enrolled one
 // whose host_key_fp is not this host key's (pending_host_key, whatever the
 // body holds), or one whose recipient_sha256 is not the sha256 of e.Recipient
-// (pending_recipient) is refused and kept. At phase=enrolled the body is never
-// resent, so a body that does not parse there is not damage: the run goes on
-// with the pending's R.
+// (pending_recipient) is refused and kept, as is a phase=enrolled one whose
+// age_r is empty or differs from the age_r of a body that parses
+// (pending_age_r, #13942); at phase=posted that age_r mismatch is discarded
+// (warn pending_discarded). At phase=enrolled the body is never resent, so a
+// body that does not parse there is not damage: the run goes on with the
+// pending's R.
 func (e Enroll) Run() (err *wire.Error) {
 	defer func() {
 		if err != nil {
@@ -493,6 +513,11 @@ func (e Enroll) Run() (err *wire.Error) {
 	case !errors.Is(serr, fs.ErrNotExist):
 		return state.WireError(serr, wire.OpEnroll)
 	}
+	// An empty stdin (no existing key) is accepted only by the D3 reprint above;
+	// past it, refuse before a host key, a pending R or a request exists.
+	if len(e.Existing) == 0 {
+		return fail(wire.ClassUsage, "stdin")
+	}
 
 	key, kerr := e.Store.HostKeyOrCreate()
 	if kerr != nil {
@@ -525,12 +550,21 @@ func (e Enroll) Run() (err *wire.Error) {
 	case lerr2 == nil && p.Phase == PhasePosted && (bodyHostPub(p.Body) != wire.HostPub(pub) || p.HostKeyFP != hostFP):
 		clear(p.R) // phase=posted for a key this host no longer holds: no keyslot yet
 		e.discard(true)
+	case lerr2 == nil && p.Phase == PhasePosted && ageRDiffers(p):
+		clear(p.R) // phase=posted, age_r is not the one its body escrows: no keyslot yet
+		e.discard(true)
 	case lerr2 == nil && p.HostKeyFP != hostFP:
 		clear(p.R) // phase=enrolled for another host key, body parsed or not: R may be in a keyslot
 		return fail(wire.ClassState, "pending_host_key")
 	case lerr2 == nil && p.RecipientSHA256 != recipientSHA256(e.Recipient):
 		clear(p.R) // age_r was encrypted to another recipient than this binary's
 		return fail(wire.ClassUsage, "pending_recipient")
+	case lerr2 == nil && (p.AgeR == "" || ageRDiffers(p)):
+		// #13942: phase=enrolled (posted with an empty age_r is damaged in
+		// readPending). enrolled.json would record age_r_sha256 for a string
+		// keyward never escrowed, and R may be in a keyslot: refuse and keep.
+		clear(p.R)
+		return fail(wire.ClassState, "pending_age_r")
 	case lerr2 == nil:
 		pend = p
 	case errors.Is(lerr2, state.ErrDamaged):

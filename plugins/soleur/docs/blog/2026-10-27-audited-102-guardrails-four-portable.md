@@ -93,7 +93,7 @@ The same question transfers to whatever automated checks protect your own work t
 
 This post expands one section of [the build log we published last week]({{ site.url }}/blog/agentic-verification-checklist-shipped/) — the day-by-day account of shipping the trust machinery this audit was part of.
 
-For the full technical write-up — every check named, every verdict explained — see [the audit itself, on GitHub](https://github.com/jikig-ai/soleur/blob/main/plugins/soleur/skills/verification-scaffold/references/guardrail-audit.md). And if this is the kind of safety you want wrapped around your own AI work, [join the waitlist](https://soleur.ai/pricing/#waitlist).
+For the full technical write-up — every check named, every verdict explained — see [the audit itself, on GitHub](https://github.com/jikig-ai/soleur/blob/main/plugins/soleur/skills/verification-scaffold/references/guardrail-audit.md). And if this is the kind of safety you want wrapped around your own AI work, [get beta updates](https://soleur.ai/#beta-updates).
 
 ## Frequently Asked Questions
 

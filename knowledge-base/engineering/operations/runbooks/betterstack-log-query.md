@@ -50,6 +50,53 @@ Live standing alarms over this source:
   self-health via the `logs_alert` arm of `reconcile-live-heartbeats.ts`. Runbook:
   [`monitor-send-failed-alert.md`](./monitor-send-failed-alert.md). Readback (never
   `--grep PRIORITY=2`): the runbook's step-1 SQL with `JSONExtractString(raw,'PRIORITY') = '2'`.
+- **`logtail_exploration_alert.webhook_tls_probe_silent`** (#13782 / ADR-346 / ADR-218, evaluated every 300 s over a
+  900 s window) — `soleur-webhook-tls-probe-silent-prd`. **What it means:** `web-1` (`host_name=soleur-web-platform`)
+  shipped no `SOLEUR_WEBHOOK_TLS_HEALTH` row in 15 minutes. The value is ADR-218's inverted missing-host scalar over a
+  roster of one (`0` healthy, `1` silent), so a fully dark window still reads `1`. While it fires, the `deploy.` TLS
+  terminator (`stunnel4` `<web-1 private_ip>:9443`) is unobserved, and `monitor_send_failed` cannot page its refusals
+  either. The alert does not say `deploy.` is down. **First read:** the latest health row, with the pinned raw SQL in
+  §"Querying `SOLEUR_WEBHOOK_TLS_HEALTH`" (never a bare `--grep`). To split by host, run the same query with only the
+  `host_name` condition dropped, keeping the `SYSLOG_IDENTIFIER` and `startsWith` conditions, and add `host_name` to the
+  selected columns. Rows from `web-1` in
+  the window mean the evaluator is wrong, not the host. No rows from any host mean Vector or the source is wrong. Rows
+  only from another host mean `web-1`'s timer or journal is wrong. Then read the newest `SOLEUR_WEBHOOK_TLS_REFUSED` row
+  and a `deploy-status` 200 through `deploy.`. **Remediation, no SSH:** bump `reinstall_generation` on
+  `terraform_data.webhook_tls_install` (`server.tf`) in a PR. Its Leg 2 apply reinstalls the terminator and the
+  health timer from the repo. The bump restarts `stunnel4` and its merge starts a release, so follow §"No-SSH reinstall" (its post-cutover procedure). If `web-1` itself
+  is unhealthy, the web-host replace path does not help: it refuses web-1 (#6964). Recovering web-1 is outside this
+  runbook (its tracker is #6964), and the partial revert does not restore `deploy.` either: it routes to `web-1:9000`
+  on the same host. A silent emitter does not justify reverting the #13782 cutover; only a
+  missing connector IP in `peer_sessions` does (ADR-346 "PR 2 Cutover"). The `:9000` peer fan-out residual is #14081.
+- **`logtail_exploration_alert.webhook_tls_peer_absent`** (#13782 / ADR-346, evaluated every 300 s over a 900 s window,
+  1800 s confirmation) — `soleur-webhook-tls-peer-absent-prd`. **What it means:** no watched connector holder (the holders
+  in `var.tunnel_connector_holders`, the terminator host excluded) had a `peer_sessions` token with n>=1 in `web-1`'s
+  health rows: no process on any watched holder's IP completed a TLS session with data to `web-1:9443` (normally its
+  connector). It pages about 55-70 min after the last session (56-66 min derived, plus ingest lag; about 26-36 min if
+  Better Stack does not honour `confirmation_period`). Causes: a connector rejected the config push and kept the old
+  `:9000` rule (a missing anchor file lands here), a holder's anchor does not verify `web-1`'s certificate (wrong or
+  stale CA), or no `deploy.` traffic reached a connector in the
+  window. The routine traffic is the in-app watchdog dispatch clock (`watchdog-dispatch-clock.ts`, every 15 min, on both
+  web hosts) driving `scheduled-inngest-health.yml`; GitHub's own cron for it is a fallback delivered every 2-7 h, so an
+  app outage on both hosts also reads as absent. With two holders, one can be absent from routine traffic alone, so the
+  alert reads 1 only when every holder is absent; the per-holder proof is the AC10 holder verdict, which needs a single
+  holder. A second holder needs per-holder test traffic or a fresh ruling before a per-holder page is trusted.
+  `peer_sessions=err` (a failed journal read) also reads as every holder absent: re-read later, never revert on `err`.
+  A holder swap can page too: the alert follows `var.tunnel_connector_holders` at merge, but a connector moves only when
+  its host is reborn, so the new holder reads absent until its connector serves. Within about 70 min of a holder-set
+  change with no rebirth yet, finish the replace (web-host-replace); never revert.
+  **First read:** that `scheduled-inngest-health.yml` ran in the last hour and its log shows a request reached a
+  connector (the grep in §"`peer_sessions` and `self_sessions`"); then the trailing 45 minutes of
+  `SOLEUR_WEBHOOK_TLS_HEALTH` rows with the pinned SQL there, read with the holder verdict's PASS/REVERT rules.
+  **Remediation:** if the watchdog did not run, start it (`gh workflow run scheduled-inngest-health.yml`) and re-read
+  after it does; never revert on a window with no traffic. 530 only, or zero connectors (the watchdog log's
+  only results are 530s, `gh run view <id> --log | grep -E 'liveness probe path unavailable \(HTTP 530'`, so no connector
+  took a request): re-bake the connector
+  with `gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=web-host-replace -f web_host_key=web-2
+  -f confirm=REPLACE-web-2 -f reason='re-bake dead connector'` (reviewer-gated: the owner approves the run), never
+  revert. Its F8 guard refuses only while a live connector would be lost, so it runs when none is live. If a
+  valid read shows every holder missing, run the partial revert in ADR-346 "Rollback" and reopen #13782. The revert
+  pauses this alert (`paused = true`), so a page after a revert means the revert's apply did not land.
 - **`logtail_exploration_alert.inngest_luks_wrong_volume`** (#6894 / ADR-142, evaluated every 300 s
   over a 5400 s window) — `soleur-inngest-luks-wrong-volume-prd`. Pages when the dedicated Inngest
   host's hourly `SOLEUR_INNGEST_SERVER_PROBE` row reports `/mnt/data` backed by a by-id alias that
@@ -2022,6 +2069,10 @@ Read fields as `key=` tokens. New fields are only ever added at the end of the l
 
 ### `peer_sessions` and `self_sessions` (the TLS-path proof, D12)
 
+A standing `webhook_tls_peer_absent` page is handled in its own entry under
+[Standing alarms over this source](#standing-alarms-over-this-source-log-content-recurrence-alarms); this section is the
+field reference and the one-off post-merge holder verdict.
+
 These two fields exist only once PR 2a's apply (#14086) has run Leg 2. A row without them means the older script is still
 installed (the pinned query below shows the two columns as empty strings). That is a different state from `none`:
 confirm `WEBHOOK_TLS_INSTALL_OK` in that apply's log.
@@ -2056,8 +2107,10 @@ confirm `WEBHOOK_TLS_INSTALL_OK` in that apply's log.
   20000-line cap (for example a flood of connections that send nothing), which the row cannot show; or the parser does not
   match this host's stunnel wording, or the webhook behind stunnel (`127.0.0.1:9000`) did not answer. Tell them apart with
   the deploy-status probe, or with the `webhook` identifier query below. If the webhook is up, the parser in
-  `soleur-webhook-tls.sh` is the likely cause; the per-connection lines are not shipped, so the line cap cannot be ruled
-  out from Better Stack. Never conclude "no peer traffic" from `peer_sessions` while `self_sessions=0`.
+  `soleur-webhook-tls.sh` or the line cap is the cause. Only the routine NOTICE/INFO accept and close lines are left
+  unshipped; stunnel's warning and error rows (PRIORITY 3-4) do ship, so count web-1's stunnel error rows in the 16
+  minutes before each health row: a burst points at the cap. A flood logged only at NOTICE stays invisible (the level
+  the host logs a zero-byte connection at is unmeasured). Never conclude "no peer traffic" from `peer_sessions` while `self_sessions=0`.
 - **The baseline anchor.** web-2's 3-leg check (`terraform_data.webhook_tls_ca_web2`) sends a request from `10.0.1.11`
   that counts as a session. It runs after the install when its triggers change, and alone when web-2 is replaced. Read
   the apply's markers with `gh run view <id> --log | grep -E 'WEBHOOK_TLS_(INSTALL_OK|WEB2_VERIFY_OK)' | head -n 4`. The
@@ -2065,11 +2118,13 @@ confirm `WEBHOOK_TLS_INSTALL_OK` in that apply's log.
   ISO timestamp after the job and step columns of its log line. A web-2-only run (`WEBHOOK_TLS_WEB2_VERIFY_OK` with no
   install marker) also needs 17 minutes before any `peer_sessions` read; if one lands between the anchor and 40 minutes
   after it, redo the baseline from that run's marker. To find such runs, list
-  `gh run list --workflow apply-web-platform-infra.yml --created '>=<anchor date minus 1 day>' --limit 50 --json databaseId,createdAt`
-  and run the marker grep on each; judge a run by its marker's log timestamp, never by `createdAt` (applies queue, so a
+  `gh run list --workflow apply-web-platform-infra.yml --created '<anchor date minus 7 days>..<anchor date plus 1 day>' --limit 50 --json databaseId,createdAt,status`
+  and run the marker grep on each (a run whose `status` is not `completed` has no log yet: check it again once it
+  finishes); judge a run by its marker's log timestamp, never by `createdAt` (applies queue, so a
   run created before the anchor can print its marker after it).
-- **Calling the parser or the webhook wrong.** Only on two consecutive rows (no row between them, about 5 minutes apart,
-  never the two simultaneous rows a reinstall writes) that both show `tls13_ok=1` and `self_sessions=0`: the later row's
+- **Calling the parser or the webhook wrong.** Only on two consecutive rows (no row between them, at most 10 minutes
+  apart by `dt`, never the two simultaneous rows a reinstall writes; a wider gap means the host or shipping was down,
+  so take the next pair) that both show `tls13_ok=1` and `self_sessions=0`: the later row's
   16-minute window then holds the earlier run's probe with about 10 minutes to spare, unless the read hit its line cap. A
   single such row is not a verdict. Its own probe's close line can reach the journal after the read, and its window holds
   an earlier probe only if a run with `tls13_ok=1` happened in the previous 16 minutes, which is not the case right after
@@ -2080,10 +2135,28 @@ confirm `WEBHOOK_TLS_INSTALL_OK` in that apply's log.
   `unknown`.)
 - **Expected values before the cutover (the PR 2a baseline).** Take the first 3 consecutive rows at least 17 minutes after
   the anchor above, with the fixed-time query below. Each must show `tls13_ok=1`, `self_sessions>=2` and
-  `peer_sessions=none`. The rules for a post-cutover holder verdict (span, traffic, restarts, and the full holder-set
-  precondition; the web-1 note above applies now) land here with the cutover PR (#14073). Until then they are AC10 of
-  `knowledge-base/project/plans/2026-12-13-feat-13782-webhook-tls-tunnel-cutover-plan.md` on that PR's branch
-  (`gh pr view 14073`).
+  `peer_sessions=none`.
+- **The post-cutover holder verdict (the post-merge readback, plan AC10).** Run it once after the cutover merge.
+  - *Precondition.* The committed `var.tunnel_connector_holders` is exactly one web host, not `web-1` (see the web-1
+    note above), and holds no `bastion`. Any other holder set is not a verdict: it needs a fresh ruling first.
+  - *Rows.* Let V be the end of the verify step in the merge's `apply-web-platform-infra.yml` run. Read
+    `V < dt <= V + 35 minutes` with the fixed-time form of the query below. Skip rows up to 17 minutes after the end of
+    any run that replaced `terraform_data.webhook_tls_ca_web2` (its web-2 request counts as a session).
+  - *Valid read.* All of these: at least 6 rows; every row has `tls13_ok=1` and a numeric `self_sessions>=1`; and real
+    `deploy.` traffic in the window, followed by at least two health rows dated at least 9 minutes after that traffic
+    ended (cloudflared holds the connection open for about 90 s, so stunnel logs the close late). Real traffic is the
+    verify step's post-pickup requests; a `scheduled-inngest-health.yml` run whose log shows a request reached a connector
+    (`gh run view <id> --log | grep -m1 -E 'Inngest healthy on attempt [0-9]/3: functions=[0-9]|attempt [0-9]/3: liveness hook HTTP (50[0-9]|[1-4][0-9]{2}) inngest unreachable|\(HTTP 50[0-9]|attempt [0-9]/3: liveness 200 but|attempt [0-9]/3: /v0/gql functions transiently unreachable but /health=200|web scheduler QUIESCED since ([0-9]|unknown)'`.
+    Every alternative needs an expanded value: GitHub prints each step's `run:` script into the log, so a bare phrase from
+    that script matches every run, even one that sent no request. A 500-509 counts (a connector took the request and the origin failed); a 000, a 403
+    or a Cloudflare 530 alone does not: a 530 means no connector took the request); or a release whose deploy POST to last poll took 9 minutes or less.
+  - *PASS.* Every holder IP in `var.tunnel_connector_holders` appears with n > 0 in at least one row. Take the union
+    across rows; never add counts.
+  - *REVERT.* After a valid read, a holder IP that is missing from every row, or never above 0: run the partial revert in
+    ADR-346 "Rollback" and reopen #13782.
+  - *Re-read later, never revert.* No `deploy.` traffic in the window (start some with
+    `gh workflow run scheduled-inngest-health.yml`); a row with `self_sessions=0` or `err`; or fewer than 6 rows (that is
+    the silence path: `webhook_tls_probe_silent` above).
 
 Never read these fields with a bare `--grep peer_sessions` or `--grep SOLEUR_WEBHOOK_TLS_HEALTH`: issue, plan and
 Doppler-change text that quotes the field also matches. Use raw SQL pinned to web-1's host name and to the health identifier:
@@ -2110,7 +2183,9 @@ No rows at all is the silence path: the emitter, Vector or the host is dark. Tre
 
 For the baseline, read fixed times instead of the trailing window: replace the `WHERE dt > now() - INTERVAL 45 MINUTE`
 line with `WHERE dt BETWEEN parseDateTimeBestEffort('<anchor UTC>') + INTERVAL 17 MINUTE AND parseDateTimeBestEffort('<anchor UTC>') + INTERVAL 40 MINUTE`
-and `ORDER BY dt DESC` with `ORDER BY dt ASC`.
+and `ORDER BY dt DESC` with `ORDER BY dt ASC`. For the post-cutover holder verdict, use
+`WHERE dt > parseDateTimeBestEffort('<V UTC>') AND dt <= parseDateTimeBestEffort('<V UTC>') + INTERVAL 35 MINUTE`
+instead, with the same `ORDER BY dt ASC`.
 
 To check that the probe's request writes no `webhook` rows, and to see what the webhook did log in a window, run the
 query below. `scheduled-inngest-health.yml` calls `deploy.soleur.ai/hooks/inngest-liveness` every 15 minutes, so a
@@ -2155,8 +2230,8 @@ health rows before bumping again.
 
 **Every bump restarts `soleur-webhook-tls.service` (stunnel on `:9443`), and the bump's merge starts a release.**
 These facts are read from `server.tf` (`webhook_tls_install`), `tunnel.tf` and `web-platform-release.yml` (its deploy
-and verify steps). The step-by-step procedure for a bump after the cutover lands with the cutover PR (#14073),
-and it must meet the constraints listed after the facts.
+and verify steps). The step-by-step procedure for a bump after the cutover follows the constraints listed after the
+facts.
 
 - `web-platform-release.yml` triggers on `apps/web-platform/**`, which includes `infra/`. The deploy runs in the
   release's `workflow_run` run, which starts when main CI (`ci.yml`) finishes for the merge commit; the push-triggered run
@@ -2175,6 +2250,32 @@ Constraints for the post-cutover procedure:
 4. Before re-running a failed deploy, read the live state with the no-SSH GET in
    `plugins/soleur/skills/postmerge/references/deploy-status-debugging.md`. If it reports the new tag with `exit_code` 0,
    do not re-run. Re-run only after `WEBHOOK_TLS_INSTALL_OK`.
+5. The bump PR's merge also fires a release, and nothing orders that release's deploy against Leg 2. This procedure
+   accepts that race. If the deploy POST lands on the stunnel restart and goes red, constraint 4 is the recovery.
+6. A red run with no `WEBHOOK_TLS_INSTALL_OK` marker, while the health rows show `tls13_ok=0`, is treated like
+   `WEBHOOK_TLS_INSTALL_NOT_READY`: `:9443` is down. Run the partial revert in ADR-346 "Rollback". Never bump again.
+
+Post-cutover procedure:
+
+1. Check that nothing is in flight (constraint 1):
+   `gh run list --workflow web-platform-release.yml --event push --limit 5 --json databaseId,status`,
+   `gh run list --workflow web-platform-release.yml --event workflow_run --limit 5 --json databaseId,status`,
+   `gh run list --workflow web-platform-release.yml --event workflow_dispatch --limit 5 --json databaseId,status` (each
+   merge starts the push and `workflow_run` arms, the `workflow_run` one deploys, and a manual dispatch also deploys) and
+   `gh run list --workflow ci.yml --branch main --limit 5 --json databaseId,status`. Every `status` must be `completed`.
+2. Open a one-line PR that increments `reinstall_generation` on `webhook_tls_install` in
+   `apps/web-platform/infra/server.tf` (a string: `"1"` -> `"2"`). Re-check step 1 just before merging.
+3. After the merge, list its runs with the constraint 2 command. Note the `apply-web-platform-infra.yml` run and the
+   `web-platform-release.yml` run whose `event` is `workflow_run` (the one that deploys).
+4. When the apply run completes, read its marker:
+   `gh run view <apply-id> --log | grep -m1 -E 'WEBHOOK_TLS_INSTALL_(OK|NOT_READY)'`.
+   - `WEBHOOK_TLS_INSTALL_OK`: the reinstall is done (constraint 3). Confirm the next health row shows `tls13_ok=1`
+     with the pinned query above.
+   - `WEBHOOK_TLS_INSTALL_NOT_READY`, or a red run with neither marker and `tls13_ok=0` rows: revert (constraint 6).
+   - A red run with neither marker and `tls13_ok=1` rows: read the failed step's error before doing anything else.
+   - A green run with neither marker: Leg 2 did not run, so nothing was reinstalled (see above).
+5. If the release's deploy went red, read the live state first (constraint 4). Re-run it only if the GET does not
+   report the new tag with `exit_code` 0, and only after `WEBHOOK_TLS_INSTALL_OK`.
 
 Any other change to a `triggers_replace` input restarts stunnel in the same way, with the same release interaction when the
 change is under `apps/web-platform/`: an edit to any file in `files_hash` (`webhook-tls.conf.tmpl`, `soleur-webhook-tls.sh`,

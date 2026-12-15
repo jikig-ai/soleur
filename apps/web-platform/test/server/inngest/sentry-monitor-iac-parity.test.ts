@@ -915,3 +915,78 @@ describe("Watchdog dispatch clock parity (#8495)", () => {
     expect(offenders).toEqual([]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// keyward slice B-2 (#13890, CTO ruling T9): scheduled-keyward-host-watch.yml.
+// One Sentry cron monitor covers the watcher: a failed chain probe, a tool error
+// or an unfinished run must check in `error` or miss. The generic guards above
+// quantify over the cohort; this block pins the one monitor and workflow B-2
+// adds, so the exact properties the ruling names cannot be satisfied by a
+// sibling: the slug, the crontab equal to the workflow cron STRING (not merely
+// one of several), a margin sized for the measured GHA schedule lateness, the
+// heartbeat in its own `needs: [watch, chain-probe]` job, and the two-PR
+// routing state (unrouted until the first apply, README "Adding or removing a
+// cron monitor").
+// ---------------------------------------------------------------------------
+describe("scheduled-keyward-host-watch monitor (keyward B-2, #13890)", () => {
+  const SLUG = "scheduled-keyward-host-watch";
+  const FILE = `${SLUG}.yml`;
+  const LABEL = "scheduled_keyward_host_watch";
+
+  function monitorBlock(tf: string): string {
+    const m = tf.match(
+      new RegExp(`^resource\\s+"sentry_cron_monitor"\\s+"${LABEL}"\\s*\\{([\\s\\S]*?)^\\}`, "m"),
+    );
+    return m ? m[1] : "";
+  }
+
+  it("declares the monitor under its label with the workflow's slug", () => {
+    const block = monitorBlock(readFileSync(MONITORS_TF, "utf-8"));
+    expect(block, `sentry_cron_monitor.${LABEL} missing`).not.toBe("");
+    expect(block).toMatch(new RegExp(`\\n\\s*name\\s*=\\s*"${SLUG}"\\s*\\n`));
+    expect(block).toMatch(/\n\s*timezone\s*=\s*"UTC"\s*\n/);
+    expect(block).toMatch(/\n\s*failure_issue_threshold\s*=\s*1\s*\n/);
+  });
+
+  it("the monitor crontab equals the workflow's single cron string exactly", () => {
+    const crons = workflowCrons(FILE);
+    expect(crons).toHaveLength(1);
+    expect(monitorCrontabBySlug(readFileSync(MONITORS_TF, "utf-8")).get(SLUG)).toBe(crons[0]);
+  });
+
+  it("the margin absorbs the measured lateness (18.5 h max) and stays under the daily interval", () => {
+    const tf = readFileSync(MONITORS_TF, "utf-8");
+    const margin = monitorFieldBySlug(tf, SLUG, "checkin_margin_minutes");
+    expect(margin).toBeDefined();
+    expect(margin!).toBeGreaterThanOrEqual(1110 + 15);
+    expect(margin!).toBeLessThan(1440);
+  });
+
+  it("the heartbeat is the terminal step of a `needs: [watch, chain-probe]` job and reads both results", () => {
+    const steps = heartbeatSteps().filter((s) => s.file === FILE);
+    expect(steps).toHaveLength(1);
+    const [s] = steps;
+    expect(s.job).toBe("heartbeat");
+    expect(s.monitorSlug).toBe(SLUG);
+    expect(s.isLastInJob).toBe(true);
+    expect(s.continueOnError).toBe(true);
+    expect(s.ifExpr ?? "").toContain("always()");
+    const expr = s.statusExpr ?? "";
+    expect(expr).toMatch(/needs\.watch\.result\s*==\s*'success'/);
+    expect(expr).toMatch(/needs\.chain-probe\.result\s*==\s*'success'/);
+    expect(expr).toMatch(/&&\s*'ok'\s*\|\|\s*'error'/);
+    expect(expr).not.toMatch(/!=/);
+    const job = (workflowDoc(FILE).jobs as Record<string, { needs?: string[]; if?: string }>).heartbeat;
+    expect([...(job.needs ?? [])].sort()).toEqual(["chain-probe", "watch"]);
+    expect(String(job.if)).toContain("always()");
+  });
+
+  it("is unrouted until its first apply (two-PR rule): an unrouted-map entry, not a monitor_ids element", () => {
+    const alerts = readFileSync(
+      resolve(__dirname, "../../../infra/sentry/cron-monitor-alerts.tf"),
+      "utf-8",
+    );
+    expect(alerts).toMatch(new RegExp(`^\\s*${LABEL}\\s*=\\s*"route after first apply \\(#\\d+\\)"\\s*$`, "m"));
+    expect(alerts).not.toMatch(new RegExp(`sentry_cron_monitor\\.${LABEL}\\.id`));
+  });
+});

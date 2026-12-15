@@ -127,6 +127,69 @@ Doppler config — a fail-open shape that widening does not change. The fix that
 shape is narrowing the config this step runs under; it is tracked, not done. Treat the
 artifact as sensitive.
 
+## keyward on the rehearsal host (B-2, #13890)
+
+Since B-2 the rehearsal host boots the pinned `keyward-host` binary under the label `rehearsal`
+(ADR-341 amendment 2026-12-14). A real run adds four keyward facts to the evidence, and two
+keyward custody acts by you. Of the git-data Sentry rules only `git-data-boot-fatal` pages for the
+label `rehearsal`: it has no label filter, and its stages include the post-boot `luks_reopen` fatal
+as well as the birth stages. Every keyward rule filters on `label=prd`. See
+"Paging during the rehearsal" below.
+
+**Before dispatch.**
+
+- **The watcher interlock (B10).** The run refuses (`watcher_absent`, `watcher_stale`) unless
+  the newest completed scheduled run of `scheduled-keyward-host-watch.yml` on `main` concluded
+  `success` within 48 hours. The watcher runs daily; GitHub has started scheduled runs here up to
+  about 18 hours late (measured on `workspaces-luks-verify`, last 30 runs), so one late run still
+  leaves a green run inside 48 hours, and two missed days mean the daily run has stopped. Restore
+  the watcher; do not re-dispatch until it is green.
+- **The pinned assets.** The run refuses before any plan when the `keyward-host` asset for the
+  host's arch or a liveness asset is not published or does not match its pin.
+- **The first window.** Open a `rehearsal` window before or right after the dispatch (`--no-pin` is
+  accepted for `rehearsal` only). Boot #1's enroll waits up to 25 minutes for it.
+
+  <!-- lint-infra-ignore start: keyward custody act, operator-typed only (ADR-341); never run by an agent -->
+  ```bash
+  bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin
+  # then type the window line it prints
+  ```
+  <!-- lint-infra-ignore end -->
+
+**What the run asserts.** Each is a FAIL, never a warning:
+
+| Step | Passes when |
+|---|---|
+| Boot #1 enrolled through keyward | a `keyward_enroll_ok` row, label `rehearsal`, from this server after this apply (waits up to 26 minutes) |
+| The reboot opened through keyward | the reopen row after the reset (`luks_reopen_ok`, sent once the store is mounted) carries `unlock_path=keyward`; its `unlock_ms` goes into the evidence. A `luks_reopen_fallback` row fails the run and names its class |
+| Boot #2 enrolled in the second window | a `keyward_enroll_ok` row from the new server after the replace apply, within 30 minutes. A failure row or no row (no second window) fails the run, and teardown still destroys the host |
+
+**The second window (replace arm).** Boot #1's window is single-use. Before the replace arm spends
+its host, the job prints `bun apps/keyward/bin/keyward-window-line.ts --label rehearsal --no-pin`:
+run it, then type the window line it prints. The helper reads keyward's signed status and adds
+`--expect-kek` and `--discard-unacked-recovery` when boot #1 left a KEK and an unacknowledged R
+(D-3), so a wrong flag cannot refuse the window and waste the host. This is a custody act and stays
+operator-typed.
+
+**What `unlock_ms` measures.** It is the wall time of the whole `keyward-host unlock` run on the
+reboot: the state lock, one signed release round trip, and `cryptsetup open`, whose cost is the
+argon2id derivation for each keyslot it tries. The rehearsal host is the same server type as prd
+(`cpx22` default in both roots), so this is the plan's stand-in for the argon2id cost: an upper
+bound, not a per-slot figure. Memory is not measured: a cryptsetup killed for memory would show up
+as a `luks_reopen_fallback` row with `fallback_class=cryptsetup`, not as a number.
+
+**After boot #2: acknowledge within 24 hours.** On success the job prints the exact
+`ack-recovery` line and the ack deadline (enroll + 24 h). Run it before the deadline: an
+unacknowledged R degrades keyward's `/health` for every label after 24 hours, and Better Stack pages
+on that. Take the values only from that printout (never from boot #1, never from `status`).
+
+**Paging during the rehearsal.** A rehearsal keyward failure reaches you through two channels only:
+the failing workflow run itself (the run's own failure notification), and `git-data-boot-fatal`
+for any of its stages on the rehearsal host, which pages regardless of label: the birth stages
+(including `keyward_host_dl` and `liveness_fetch`) and the post-boot `luks_reopen` fatal, which the
+failure reporter sends when a reopen fails, for example on the reset. keyward's own Worker-side Sentry events (vendor-default issue alerts on
+`component=keyward`) still fire for a refusal on the `rehearsal` label.
+
 ## After a PASS
 
 The workflow is `permissions: contents: read` and **cannot commit its own evidence**. That is

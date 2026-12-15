@@ -51,6 +51,16 @@ on:
         required: false
         default: false
         type: boolean
+      # (keyward B-2, #13890, D3, D-2) Bypasses ONLY no_window and b3_rule_unreadable of the keyward preconditions; pages.
+      unpaired_replace:
+        description: "[git-data-host-replace/-rotate/-create] Proceed WITHOUT a keyward prd window (keyward unreachable only) or past an unreadable Sentry B-3 rule. Audited (Sentry or Better Stack) and pages; no window resets slice C's clock. Needs unpaired_reason."
+        required: false
+        default: false
+        type: boolean
+      unpaired_reason:
+        description: "With unpaired_replace: must start with UNPAIRED-REPLACE: then why (typo-guard, not the authorization)."
+        required: false
+        type: string
       confirm:
         description: "Typo-guard for destructive/creative targets. NOT the authorization. REVIEWER-gated: web-host-create, web-host-replace, git-data-host-create, bastion-host-create, bastion-host-replace, vector-redeliver (workspaces-luks-recut is RETIRED -- its first step exits 1 on every dispatch). Since #8209 every OTHER target carries environment: infra-privileged -- no reviewer, but main-only, so a branch dispatch is refused; for those the gate chain, destroy-guard and id-pin are the rest of the protection. The exact token is in that target's job header and runbook (inngest-host-replace: REPLACE-INNGEST-HOST; inngest-host takes none). Birth and replace tokens are always distinct, so a token typed for a birth cannot authorize a destroy."
         required: false
@@ -261,16 +271,20 @@ jobs:
     #   (1) arm_step_timeout ≥ Σ over call sites of
     #       (deadline_i + poll_interval + (3 + rollback_attempts) × curl_max_time)
     #       → 2820 ≥ (200+440+200+440+200+300+300+30) + 8 × 85 = 2110 + 680 = 2790      ✓ slack 30 s
-    #   (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + bridge step cap + post-gate budget
-    #       → 3540 − 2820 = 720 ≥ 111 + 360 + 210 = 681                         ✓ slack 39 s
+    #   (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + D13 pickup wait + bridge step cap + post-gate budget
+    #       → 3660 − 2820 = 840 ≥ 111 + 125 + 360 + 210 = 806                   ✓ slack 34 s
+    #   (2026-12-13, #14073 / #13782 D13: the tunnel verify now waits 60 s for the connector to pick up a config push, then
+    #    makes 3 deploy-status reads 10 s apart, each --max-time 15: 60 + 2 × 10 + 3 × 15 = 125 s before the ARM step,
+    #    on top of the measured pre-gate maximum (measured before D13). Parsed from verify-tunnel-ingress-origin.sh by the
+    #    ladder guard. 59 -> 61 min; rationale addendum dated 2026-12-13.)
     #   (2026-12-09, #12867 J-a: the generated bridge's worst case (jump check retries, forwards, logins before NAT) is
     #    about 343 s of bounded terms (derivation: apply-web-platform-infra-job-rationale.md, 2026-12-09 addendum) against
     #    ~75 s before; the bridge step now carries timeout-minutes: 6 and its full 360 s is a term of its own, on top of the
     #    measured pre-gate maximum, so a slow bridge cannot eat the ARM step's room. 53 -> 59 min.)
     #   (2026-10-22, #10455 b: two web-bash-synthetic arms at 300 s each took the ladder from 2020 < 2100 < 2460 to 2790 < 2820 < 3180;
     #    runbooks/apply-web-platform-infra-job-rationale.md carries the dated addendum.)
-    #   Mutex sum (three push-chain jobs): preflight 1 + apply 59 + notify-apply-failure 5 = 65 min.
-    timeout-minutes: 59
+    #   Mutex sum (three push-chain jobs): preflight 1 + apply 61 + notify-apply-failure 5 = 67 min.
+    timeout-minutes: 61
     # No `environment:` reviewer gate. PR #4220 removed it: the per-apply
     # reviewer click was duplicative friction on top of the PR-merge gate,
     # and was blocking apply runs for up to 13h (#4204 on 2026-05-20). The
@@ -317,21 +331,21 @@ jobs:
       # TWO-TOKEN MODEL (post-#4195). This workflow consumes two distinct
       # Doppler service tokens via separate GH Actions secrets:
       #
-      #   - `secrets.DOPPLER_TOKEN`        — `prd_terraform` READ-only.
-      #                                       Used by every step that only
-      #                                       READS Doppler secrets (init,
-      #                                       plan, apply).
-      #   - `secrets.DOPPLER_TOKEN_WRITE`  — `prd_terraform` READ/WRITE.
-      #                                       Used by the post-apply sync
-      #                                       step that WRITES the
-      #                                       CI_SSH_ACCESS_TOKEN_*
-      #                                       outputs back into Doppler.
+      #   - `secrets.DOPPLER_TOKEN`            — `prd_terraform` READ-only.
+      #                                          Used by steps that only READ
+      #                                          Tier-A Doppler secrets (init,
+      #                                          plan, apply).
+      #   - `secrets.DOPPLER_TOKEN_SSH_BRIDGE` — `soleur-ssh-bridge/prd` READ-only.
+      #                                          Used by `ssh_token_gate` and the
+      #                                          CF Tunnel SSH bridge (#10582).
+      #   - `secrets.DOPPLER_TOKEN_WRITE`      — `prd_terraform` READ/WRITE.
+      #                                          Reserved for explicit write jobs
+      #                                          (`inngest_link_flag`, legacy
+      #                                          `ci_ssh_token_replace` until PR-C).
       #
       # New steps that need write access MUST use `DOPPLER_TOKEN_WRITE`;
       # do NOT copy the `secrets.DOPPLER_TOKEN` line below without
-      # confirming the step only reads. The `--silent` + `add-mask`
-      # discipline in the sync step (~line 367-368) is the leak-defense
-      # for the write-scoped token.
+      # confirming the step only reads.
       - name: Verify required secrets present
         env:
           DOPPLER_TOKEN_CHECK: ${{ secrets.DOPPLER_TOKEN }}
@@ -374,6 +388,13 @@ jobs:
         # provider version. Verified present:
         # `apps/web-platform/infra/.terraform.lock.hcl`.
         run: terraform init -input=false -lockfile=readonly
+
+      # (#14198) One-time guarded recovery for hcloud_primary_ip.git_data_v4 tainted in run 49387383838;
+      # removed by #14200 once Apply web-platform infra converges on main.
+      - name: Untaint git-data primary IP if tainted (#14198)
+        working-directory: ${{ env.INFRA_DIR }}
+        timeout-minutes: 1
+        run: bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh"
 
       # The pages_apex record address in the list below is PRE-ADDED AT PR3
       # and is INERT until PR4 declares that resource — a -target for an address not in
@@ -606,6 +627,7 @@ jobs:
               -target=doppler_secret.git_data_heartbeat_url_prd \
               -target=betteruptime_heartbeat.git_data_host_prd \
               -target=doppler_secret.git_data_host_heartbeat_url_prd \
+              -target=hcloud_primary_ip.git_data_v4 \
               -target=betteruptime_heartbeat.bastion \
               -target=doppler_secret.zot_heartbeat_url_prd \
               -target=random_password.inngest_redis_password_prd \
@@ -677,6 +699,10 @@ jobs:
               -target=logtail_exploration_alert.relay_probe_silent \
               -target=logtail_exploration.relay_peer_probe_failed \
               -target=logtail_exploration_alert.relay_peer_probe_failed \
+              -target=logtail_exploration.webhook_tls_probe_silent \
+              -target=logtail_exploration_alert.webhook_tls_probe_silent \
+              -target=logtail_exploration.webhook_tls_peer_absent \
+              -target=logtail_exploration_alert.webhook_tls_peer_absent \
               -target=tls_private_key.proxy_server \
               -target=tls_self_signed_cert.proxy_server \
               -target=doppler_secret.proxy_tls_key \
@@ -824,7 +850,7 @@ jobs:
             echo "::error::    PINNED=\"ghcr.io/jikig-ai/soleur-web-platform@\${DIGEST}\""
             echo "::error::    doppler run -p soleur -c prd_terraform --name-transformer tf-var -- env -u HOST_SCRIPTS_WANT_HASH -u INFRA_DIR -u HOST_SCRIPTS_SEED_DIR PINNED=\"\$PINNED\" bash apps/web-platform/infra/scripts/host-image-coherence-preflight.sh   # docker-cp the pinned image's baked host-scripts out, recompute their combined sha256 byte-identically to the cloud-init boot check, and compare against 'terraform console local.host_scripts_content_hash' evaluated here (env -u drops a stale WANT, INFRA_DIR or seed; read its 'WANT source:'/'GOT source:' lines). exit 0 = coherent, non-zero = do NOT apply."
             echo "::error::    test -n \"\$(doppler secrets get SENTRY_DSN -p soleur -c prd_terraform --plain)\" || { echo 'EMPTY SENTRY_DSN — do NOT create the host'; exit 1; }   # MANDATORY (#6575, ADR-128 R1). The pre-extraction boot stages read ONLY the baked \${sentry_dsn}; doppler is not installed yet, so its fallback is dead. An empty DSN means the host boots DARK: no telemetry, no page, no signal that it died. The web-host-create job asserts this automatically — this line exists for the break-glass path, where nothing does."
-            echo "::error::    cd apps/web-platform/infra && doppler run -p soleur -c prd_terraform --name-transformer tf-var -- terraform apply -var image_name=\"\$PINNED\"   # full apply per the OPERATOR_APPLIED_EXCLUSIONS contract (ADR-096); abort if it replaces hcloud_server.inngest (#12742) or births or replaces the bastion (#12866); abort if it creates, changes or deletes the app.soleur.ai load balancer, its pool, monitor or health alert (cf-lb-overlay.yml only), except a pool origin address after a web-2 replace"
+            echo "::error::    cd apps/web-platform/infra && doppler run -p soleur -c prd_terraform --name-transformer tf-var -- terraform apply -var image_name=\"\$PINNED\"   # full apply per the OPERATOR_APPLIED_EXCLUSIONS contract (ADR-096); abort if it replaces hcloud_server.inngest (#12742) or births or replaces the bastion (#12866); abort if it creates, changes or deletes the app.soleur.ai load balancer, its pool, monitor or health alert (cf-lb-overlay.yml only), except a pool origin address after a web-2 replace; abort if it replaces hcloud_server.git_data or touches hcloud_volume.git_data_luks or hcloud_primary_ip.git_data_v4 (apply_target=git-data-host-replace only, ADR-341)"
             echo "::error::    Do not substitute 'just run the preflight' for this chain: the preflight REFUSES a mutable tag by design, so it is only actionable once DIGEST is resolved. And do not skip it — an incoherent pin destroys nothing at plan time, it strands you with a booted host that never passes verify."
             echo "::error::    hcloud_server.web carries lifecycle ignore_changes = [user_data, ssh_keys, image, placement_group_id] (server.tf). Two consequences: the pin is honoured ONLY at create, and a later routine merge apply passing ':latest' will NOT drift it back; conversely, editing user_data or image is INERT for an already-running host, so this chain matters only on the create path."
             echo "::error::UNWEDGE (immediate): add a line containing exactly '[skip-web-platform-apply]' to the merge commit message. That is the only bypass — [ack-destroy] deliberately does NOT reach this HALT. Use it to unblock merges while the correct dispatch/apply above is arranged; it skips the apply, it does not perform it."
@@ -967,6 +993,7 @@ jobs:
           bash "${GITHUB_WORKSPACE}/tests/scripts/lib/preapply-entrypoint-gate.sh" --gate tfplan.json
 
       - name: Terraform apply
+        id: leg1_apply
         working-directory: ${{ env.INFRA_DIR }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
@@ -982,48 +1009,6 @@ jobs:
           ci_key_rotation_bound tfplan || exit 1
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -auto-approve -input=false tfplan 2>&1 | tf_redact_random_ids
-
-      # Before the tunnel verify, so its red cannot skip the sync. Bootstrap-cycle guard (#4195): re-fire `apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun`.
-      - name: Verify DOPPLER_TOKEN_WRITE present
-        id: doppler_write_check
-        env:
-          DOPPLER_TOKEN_WRITE_CHECK: ${{ secrets.DOPPLER_TOKEN_WRITE }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$DOPPLER_TOKEN_WRITE_CHECK" ]]; then
-            echo "::warning::DOPPLER_TOKEN_WRITE not yet present — expected on the first apply that creates it; if seen again, follow Re-running in apply-web-platform-infra-red-run.md."
-            echo "skip_sync=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip_sync=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Sync CF Access CI-SSH service token to Doppler
-        # Publishes the ci_ssh outputs to Doppler (#4177) with the write token.
-        if: steps.doppler_write_check.outputs.skip_sync != 'true'
-        working-directory: ${{ env.INFRA_DIR }}
-        env:
-          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_WRITE }}
-        run: |
-          set -euo pipefail
-          CLIENT_ID=$(terraform output -raw ci_ssh_access_service_token_client_id 2>/dev/null || true)
-          CLIENT_SECRET=$(terraform output -raw ci_ssh_access_service_token_client_secret 2>/dev/null || true)
-          if [[ -z "$CLIENT_ID" || -z "$CLIENT_SECRET" ]]; then
-            minted=$(jq '[.resource_changes[]? | select(.address | startswith("cloudflare_zero_trust_access_service_token.ci_ssh")) | select((.change.actions // []) | index("create"))] | length' tfplan.json 2>/dev/null || echo unreadable)
-            if [[ "$minted" != "0" ]]; then
-              echo "::error::ci_ssh outputs are empty but this plan mints a ci_ssh Access token (minted=${minted}); the new pair would never reach Doppler. Do not re-run; follow Re-running in apply-web-platform-infra-red-run.md."
-              exit 1
-            fi
-            echo "::warning::ci_ssh_access_service_token outputs empty and this plan minted no ci_ssh token (a -target= run); nothing to sync."
-            exit 0
-          fi
-          printf '::add-mask::%s\n' "$CLIENT_ID"
-          printf '::add-mask::%s\n' "$CLIENT_SECRET"
-          # 2>&1 too: Doppler prints the config table (#7133); a refusal surfaces as ::error:: (#4195).
-          pub() { doppler secrets set "$1" --silent --no-interactive -p soleur -c prd_terraform >/dev/null 2>&1 || { echo "::error::Doppler refused the $1 write (stderr dropped: it prints the config table)"; exit 1; }; }
-          printf '%s' "$CLIENT_ID" | pub CI_SSH_ACCESS_TOKEN_ID
-          printf '%s' "$CLIENT_SECRET" | pub CI_SSH_ACCESS_TOKEN_SECRET
-          unset CLIENT_ID CLIENT_SECRET
-          echo "Synced CI_SSH_ACCESS_TOKEN_ID/_SECRET to Doppler prd_terraform."
 
       # #9294 PR-2 (Ruled by CTO agent, 2026-10-23): the apply is `-target`ed, and a targeted plan does not prune the
       # two deleted deploy-token root outputs, so their stored values may stay in state. Observe only (boolean, no
@@ -1057,53 +1042,65 @@ jobs:
 
       - name: Verify tunnel ingress origins are live and origin-relative
         id: tunnel_verify
-        if: success()
+        # (#13782 D14) Also after a failed Leg 1 apply: a partial apply can push the tunnel config.
+        if: always() && steps.leg1_apply.outcome != 'skipped' && steps.leg1_apply.outcome != 'cancelled'
         working-directory: ${{ env.INFRA_DIR }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          # The verify script prints it, so a red verify after a failed Leg 1 apply says which one failed first.
+          LEG1_OUTCOME: ${{ steps.leg1_apply.outcome }}
         run: |
           set -euo pipefail
           export APP_DOMAIN_BASE="$(bash "${GITHUB_WORKSPACE}/scripts/derive-app-domain-base.sh")"
           bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh"
 
-      # --- #4844: token-gated SSH apply of the SSH-provisioned server.tf set ---
-      # Runs AFTER the post-apply token sync above (shape B) so a from-scratch
-      # rebuild self-heals: the bridge needs the CF Access ci_ssh token that the
-      # sync step produces, so on the very first apply (tokens absent) this step
-      # `::warning::`-skips and the next run lands the 8 once the token exists.
+      # --- #4844 / #10582: token-gated SSH apply of the SSH-provisioned server.tf set ---
+      # Checks Tier-B `soleur-ssh-bridge/prd` via `DOPPLER_TOKEN_SSH_BRIDGE` (zero `prd_terraform`
+      # fallback). If absent/empty/unreadable, `::warning::`-skips and alerts ops so the operator
+      # can seed or repair `soleur-ssh-bridge/prd`.
+      # Bootstrap-cycle guard (#4195): re-fire `apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun`.
       - name: Check CI-SSH token presence (gates the SSH apply)
         id: ssh_token_gate
         env:
-          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
-          DOPPLER_PROJECT: soleur
-          DOPPLER_CONFIG: prd_terraform
-        # Mirrors the skip_sync bootstrap-cycle guard above. `doppler secrets get
-        # --plain` returns rc=1 when the key is absent and rc=0 + empty stdout
-        # when present-but-empty; the `-z` guard catches both.
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}
+          DOPPLER_PROJECT: soleur-ssh-bridge
+          DOPPLER_CONFIG: prd
+        # `doppler secrets get --plain` returns rc=1 when the key is absent and rc=0 + empty
+        # stdout when present-but-empty; the `-z` guard catches both.
         run: |
           set -euo pipefail
-          # #7539: `|| true` collapsed EVERY failure — expired DOPPLER_TOKEN, wrong
+          # #7539: `|| true` collapsed EVERY failure — expired DOPPLER_TOKEN_SSH_BRIDGE, wrong
           # config, network fault, Doppler outage — into "the secret is absent", and
           # the notification below then stated that as fact and prescribed a re-dispatch
           # that cannot fix an auth fault. `doppler secrets get --plain` rc is itself
           # ambiguous (rc=1 for absent, rc=0+empty for present-but-empty), so the
           # discriminator is a separate reachability probe, not the rc alone.
           rc=0
-          TOKEN_ID=$(doppler secrets get CI_SSH_ACCESS_TOKEN_ID --plain 2>/dev/null) || rc=$?
           SKIP_CAUSE=none
-          if [[ "$rc" -ne 0 ]]; then
-            if doppler secrets --only-names -p soleur -c prd_terraform >/dev/null 2>&1; then
-              SKIP_CAUSE=absent
-            else
-              SKIP_CAUSE=unreadable
+          if [[ -z "${DOPPLER_TOKEN:-}" ]]; then
+            SKIP_CAUSE=unreadable
+          else
+            _gate_home="$(mktemp -d "${RUNNER_TEMP:?}/ssh-gate-home.XXXXXX")"
+            trap 'rm -rf -- "$_gate_home"' EXIT
+            HOME="$_gate_home"
+            DOPPLER_CONFIG_DIR="$_gate_home/.doppler"
+            DOPPLER_ENABLE_VERSION_CHECK=false
+            export HOME DOPPLER_CONFIG_DIR DOPPLER_ENABLE_VERSION_CHECK
+            TOKEN_ID=$(doppler secrets get CI_SSH_ACCESS_TOKEN_ID -p soleur-ssh-bridge -c prd --plain 2>/dev/null) || rc=$?
+            if [[ "$rc" -ne 0 ]]; then
+              if doppler secrets --only-names -p soleur-ssh-bridge -c prd >/dev/null 2>&1; then
+                SKIP_CAUSE=absent
+              else
+                SKIP_CAUSE=unreadable
+              fi
+            elif [[ -z "$TOKEN_ID" ]]; then
+              SKIP_CAUSE=empty
             fi
-          elif [[ -z "$TOKEN_ID" ]]; then
-            SKIP_CAUSE=empty
           fi
           echo "ssh_skip_cause=${SKIP_CAUSE}" >> "$GITHUB_OUTPUT"
           if [[ "$SKIP_CAUSE" != "none" ]]; then
             echo "ssh_apply_skip=true" >> "$GITHUB_OUTPUT"
-            echo "::warning::first-bootstrap: CI_SSH_ACCESS_TOKEN_ID absent in Doppler prd_terraform — every SSH-provisioned resource is deferred to the next run after the token sync lands. The non-SSH apply + token sync above still succeeded."
+            echo "::warning::ssh_token_gate (${SKIP_CAUSE}): CI_SSH_ACCESS_TOKEN_ID unavailable in Doppler soleur-ssh-bridge/prd — every SSH-provisioned resource is deferred until soleur-ssh-bridge/prd is seeded via g1b-ssh-trio-bootstrap.sh --stage seed (or DOPPLER_TOKEN_SSH_BRIDGE is repaired). The non-SSH apply above still succeeded."
           else
             echo "ssh_apply_skip=false" >> "$GITHUB_OUTPUT"
           fi
@@ -1115,6 +1112,7 @@ jobs:
         timeout-minutes: 6
         uses: ./.github/actions/cf-tunnel-ssh-bridge
         with:
+          doppler-token-ssh-bridge: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}
           doppler-token: ${{ secrets.DOPPLER_TOKEN }}
           infra-dir: ${{ env.INFRA_DIR }}
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
@@ -1222,7 +1220,7 @@ jobs:
             <code>${{ steps.ssh_token_gate.outputs.ssh_skip_cause }}</code> —
             <code>absent</code> means the secret is missing; <code>empty</code> means it holds no
             value; <code>unreadable</code> means Doppler could not be reached or the workflow's
-            <code>DOPPLER_TOKEN</code> is expired or mis-scoped. In every case your agent must fix
+            <code>DOPPLER_TOKEN_SSH_BRIDGE</code> is expired or mis-scoped. In every case your agent must fix
             this before anything runs again. The CF Tunnel SSH bridge, the post-bridge terraform
             apply, and the Better Stack heartbeat ARM gate were all skipped.</p>
             <p><strong>What did NOT land:</strong> every <code>terraform_data.*</code> resource in
@@ -1264,7 +1262,7 @@ jobs:
         if: always() && steps.ssh_token_gate.outputs.ssh_apply_skip != 'true'
         # STEP-LEVEL CEILING (#7587), the lower rung of the ladder documented on the job's own
         # `timeout-minutes` above: 2790 (the script's worst-case wall clock) < 2820 (this step)
-        # < 3540 (the job). It is what makes an over-running ARM gate fail INSIDE the job — where
+        # < 3660 (the job, 61 min since #13782 D13). It is what makes an over-running ARM gate fail INSIDE the job — where
         # the `if: always()` re-pause sweep below and the post-apply summary still run — instead
         # of being cancelled WITH the job, which is #7587's shape: the in-script rollback never
         # runs and a heartbeat is left unpaused-and-unfed until its grace window expires and it
@@ -1371,15 +1369,19 @@ jobs:
           # #7539: a green run that SKIPPED the SSH stage delivered nothing. Surface
           # it here -- `job.status` alone reads `success` in exactly that case.
           SSH_SKIP: ${{ steps.ssh_token_gate.outputs.ssh_apply_skip }}
+          SSH_SKIP_CAUSE: ${{ steps.ssh_token_gate.outputs.ssh_skip_cause }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ "${SSH_SKIP}" = "true" ]; then
-            SSH_STAGE="SKIPPED — CI_SSH_ACCESS_TOKEN_ID absent in Doppler prd_terraform; no SSH-provisioned resource was applied"
+            SSH_STAGE="SKIPPED (${SSH_SKIP_CAUSE:-unknown}) — CI_SSH_ACCESS_TOKEN_ID unavailable in Doppler soleur-ssh-bridge/prd; no SSH-provisioned resource was applied"
           elif [ -z "${SSH_SKIP}" ]; then
             SSH_STAGE="not reached (the job ended before the token gate)"
           else
             SSH_STAGE="ran"
           fi
+          # (keyward B-2 PR-D2) the address keyward's prd window pins; copied into the tracking issue's O5 row.
+          ip=$(terraform -chdir="$INFRA_DIR" output -raw git_data_primary_ipv4 2>/dev/null) || ip=""
+          [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || ip="unreadable"
           {
             echo "## Apply web-platform infra"
             echo ""
@@ -1388,6 +1390,7 @@ jobs:
             echo "**Reason (manual only):** ${REASON:-n/a}"
             echo "**Status:** ${JOB_STATUS}"
             echo "**SSH stage:** ${SSH_STAGE}"
+            echo "**git-data primary IPv4:** ${ip}"
             echo "**Run:** ${RUN_URL}"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -1409,7 +1412,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Bounds the fleet-mutex hold this job adds; GitHub's default is 360 minutes. The
     # `concurrency` group is WORKFLOW-level, so the run-level worst case is the SUM across every
-    # job that can execute on a push, chained by `needs:`: preflight 1 + apply 59 + this 5 = 65 min.
+    # job that can execute on a push, chained by `needs:`: preflight 1 + apply 61 + this 5 = 67 min.
     # `preflight` is counted — it was omitted from the earlier "40 min" arithmetic, which was 41.
     # Pinned to exactly 5 by the guard suite (raising it silently falsifies all three copies of the
     # sum, so the guard asserts the literal rather than a ceiling).
@@ -1523,9 +1526,9 @@ jobs:
           # The cause picks a sentence; never interpolated.
           case "${TUNNEL_VERIFY_CAUSE:-}" in
             no-connector)
-              action_msg="${action_msg} <strong>Cause: no-connector.</strong> 0 tunnel connections, so deploy./ssh./registry. are dark; the change applied. Expected on the first apply after the tunnel moved; otherwise the connector is down." ;;
+              action_msg="${action_msg} <strong>Cause: no-connector.</strong> 0 tunnel connections, so deploy./ssh./registry. are dark (the verify runs even when the Leg 1 apply failed: read its outcome in the job log). Expected on the first apply after the tunnel moved; otherwise the connector is down." ;;
             origin-not-serving)
-              action_msg="${action_msg} <strong>Cause: origin-not-serving.</strong> The tunnel has a connector, but web-1's webhook (:9000) did not answer 200." ;;
+              action_msg="${action_msg} <strong>Cause: origin-not-serving.</strong> The tunnel has a connector, but the deploy origin configured in tunnel.tf (see ADR-346) did not answer 200; a certificate-verify failure on a TLS origin lands here too." ;;
             connections-unreadable)
               action_msg="${action_msg} <strong>Cause: connections-unreadable.</strong> deploy-status failed and the connection count could not be read." ;;
             access-refused)
@@ -3038,7 +3041,7 @@ jobs:
 
   # Selected by `-f apply_target=registry-luks-recut` (#6929, ADR-096 amendment 2026-07-24).
   # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §registry_luks_recut (test-anchored lines kept below)
-  # preflight 1 + apply 59 + notify 5 = 65 min rather than 15. (`preflight` is chained by `needs:`
+  # preflight 1 + apply 61 + notify 5 = 67 min rather than 15. (`preflight` is chained by `needs:`
   registry_luks_recut:
     environment: infra-privileged
     if: github.event_name == 'workflow_dispatch' && inputs.apply_target == 'registry-luks-recut'
@@ -3677,7 +3680,8 @@ jobs:
     # runs before `Terraform plan`, and overrunning it cancels the job MID-POLL with no
     # VERDICT line — the "could not tell" state this PR removes. Pinned by the `need` floor
     # in tests/scripts/test-git-data-boot-signal-poll.sh (S19); raise both or neither.
-    timeout-minutes: 50
+    # 105 (keyward B-2; S19 need 104): pre-plan 5 + plan/apply 10 + boot poll 27 + window step 30 + readback 12 + pin-load 20.
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -4032,6 +4036,22 @@ jobs:
           echo "git-data-host-replace plan is the exact scoped recreate. Plan summary:"
           grep -E '^Plan:' tfplan.txt || true
 
+      # (keyward B-2, #13890, Guard 3) Assets, B-3, live pin, then the prd window (last, so a refusal never
+      # spends it). No `if:` (G5c): under plan_only it reads the window once and prints the decision.
+      - name: Keyward preconditions (assets, B-3, pin, window)
+        timeout-minutes: 30
+        env:
+          APPLY_TARGET: ${{ inputs.apply_target }}
+          KW_PRE_PLAN_ONLY: ${{ inputs.plan_only }}
+          UNPAIRED_REPLACE: ${{ inputs.unpaired_replace }}
+          UNPAIRED_REASON: ${{ inputs.unpaired_reason }}
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}
+        run: |
+          set -euo pipefail
+          source "${GITHUB_WORKSPACE}/scripts/lib/git-data-keyward-preconditions.sh"
+          kw_preconditions "$APPLY_TARGET"
+
       - name: Stamp boot-trail run anchor (git-data replace)
         if: inputs.plan_only != true
         id: boot_anchor
@@ -4140,7 +4160,7 @@ jobs:
         env:
           WEB_HOST_PRIVATE_IPS: "10.0.1.10,10.0.1.11"
           # The webhook swap is minutes; 1200 s bounds the poll well inside the
-          # 50-min job budget — a wedged status read becomes verdict=redeploy_timeout,
+          # 105-min job budget (an S19 term) — a wedged status read becomes verdict=redeploy_timeout,
           # never a mid-read runner kill.
           REDEPLOY_TIMEOUT_S: "1200"
         run: |
@@ -4167,6 +4187,17 @@ jobs:
             echo ""
             echo "Not yet checked: that git transport SERVES. The web-host \`git ls-remote\` probe is #5274 PR C; the existing web-host probe only proves :22 is open. git-data is a deny-all blind host (no SSH)."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # (keyward B-2, T7/PR-D3) Prints the ack-recovery line; never fails. scripts/lib/keyward-enroll-readback.sh.
+      - name: Keyward enroll readback (prints the ack-recovery line; never fails)
+        if: ${{ !cancelled() && steps.apply.outcome == 'success' }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          SINCE: ${{ steps.boot_anchor.outputs.epoch }}
+        run: |
+          set -euo pipefail
+          source "${GITHUB_WORKSPACE}/scripts/lib/keyward-enroll-readback.sh"
+          keyward_enroll_readback_step prd "${SINCE:-}"
 
       - name: Dispatch summary
         if: always()
@@ -5361,7 +5392,8 @@ jobs:
     # reads as "the poll did not run", i.e. NOT YET forever. The margin is pinned by the
     # `need` floor in tests/scripts/test-git-data-boot-signal-poll.sh (S19); raise both or
     # neither.
-    timeout-minutes: 50
+    # 105 (keyward B-2; S19 need 104): pre-plan 5 + plan/apply 10 + boot poll 27 + window step 30 + readback 12 + pin-load 20.
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -5639,6 +5671,22 @@ jobs:
           echo "birth gate + stock preflight PASSED. Plan summary:"
           grep -E '^Plan:' tfplan.txt || true
 
+      # (keyward B-2, #13890, Guard 3) Assets, B-3, live pin, then the prd window (last, so a refusal never
+      # spends it). No `if:` (G5c): under plan_only it reads the window once and prints the decision.
+      - name: Keyward preconditions (assets, B-3, pin, window)
+        timeout-minutes: 30
+        env:
+          APPLY_TARGET: git-data-host-create
+          KW_PRE_PLAN_ONLY: "false"
+          UNPAIRED_REPLACE: ${{ inputs.unpaired_replace }}
+          UNPAIRED_REASON: ${{ inputs.unpaired_reason }}
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}
+        run: |
+          set -euo pipefail
+          source "${GITHUB_WORKSPACE}/scripts/lib/git-data-keyward-preconditions.sh"
+          kw_preconditions git-data-host-create
+
       - name: Stamp boot-trail run anchor (git-data create)
         id: boot_anchor
         # (#8178) STAMPED BEFORE APPLY, DELIBERATELY. The poll's predicate becomes
@@ -5737,7 +5785,7 @@ jobs:
         env:
           WEB_HOST_PRIVATE_IPS: "10.0.1.10,10.0.1.11"
           # The webhook swap is minutes; 1200 s bounds the poll well inside the
-          # 50-min job budget — a wedged status read becomes verdict=redeploy_timeout,
+          # 105-min job budget (an S19 term) — a wedged status read becomes verdict=redeploy_timeout,
           # never a mid-read runner kill.
           REDEPLOY_TIMEOUT_S: "1200"
         run: |
@@ -5746,6 +5794,17 @@ jobs:
           # The Tier-B loader step above exported (and masked) the trio into this job's env; track.sh refuses
           # (verdict=redeploy_credential_absent) when it is missing, and there is no fallback read (#9294).
           bash .github/actions/dispatch-web-redeploy/track.sh
+
+      # (keyward B-2, T7/PR-D3) Prints the ack-recovery line; never fails. scripts/lib/keyward-enroll-readback.sh.
+      - name: Keyward enroll readback (prints the ack-recovery line; never fails)
+        if: ${{ !cancelled() && steps.apply.outcome == 'success' }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          SINCE: ${{ steps.boot_anchor.outputs.epoch }}
+        run: |
+          set -euo pipefail
+          source "${GITHUB_WORKSPACE}/scripts/lib/keyward-enroll-readback.sh"
+          keyward_enroll_readback_step prd "${SINCE:-}"
 
       - name: Dispatch summary
         if: always()
@@ -6527,6 +6586,7 @@ jobs:
         # must follow `terraform init`.
         uses: ./.github/actions/cf-tunnel-ssh-bridge
         with:
+          doppler-token-ssh-bridge: ${{ secrets.DOPPLER_TOKEN_SSH_BRIDGE }}
           doppler-token: ${{ secrets.DOPPLER_TOKEN }}
           infra-dir: ${{ env.INFRA_DIR }}
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}

@@ -4,6 +4,7 @@
 # shard). Refusal rows run on a copy of the module under a fresh mktemp dir
 # outside the repo, so the tracked slot is never edited; the one real build runs
 # --check --host-arch-only on the tracked module and asserts it changed nothing.
+# Last: the D-6 O1 merge gate (recipient-pin-gate.sh), red until O1 by design.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -147,7 +148,11 @@ else ko "--check changed apps/keyward"; fi
 # build command written out below (census_test.go's buildShExport and
 # buildShGoBuild), from the same tracked files and test slot, and require the
 # same bytes as build.sh's. A build.sh whose go build runs anything else (a shell
-# function or alias named go, another flag, another file) builds other bytes.
+# function or alias named go, another flag, another file) builds other bytes for
+# the host architecture. This compares the host architecture only (#13942): a
+# change confined to the other architecture's build passes here and is caught by
+# keyward-host.yml's two-runner repro-compare and, once the slot is filled, by its
+# byte equality with the committed pin (keyward-host.sha256, both arches).
 hostarch=$(go env GOHOSTARCH)
 gobin=$(type -P go)
 ref="$tmp/ref"
@@ -221,6 +226,53 @@ if [[ -x "$bin" ]]; then
 else
   ko "no binary at $bin (info, enroll, DefaultGODEBUG and build-settings rows not run)"
 fi
+
+# --- D-6: the O1 merge gate (recipient-pin-gate.sh) -----------------------------
+# Fixture rows prove the gate both ways on synthesized dirs; the last row runs it on
+# this directory and stays red until operator act O1 commits the recipient and the pin.
+pg="$HERE/recipient-pin-gate.sh"
+pd="$tmp/pin-gate"
+zh=$(printf '0%.0s' {1..64})
+h1=$(printf 'kh-a' | sha256sum | cut -d' ' -f1) h2=$(printf 'kh-b' | sha256sum | cut -d' ' -f1)
+h3=$(printf 'kh-r' | sha256sum | cut -d' ' -f1)
+pin_fx() { # pin_fx <slot: full|empty> <pin text, or - for no pin file>
+  assert_fixture_dir "$pd" || exit 2
+  rm -rf "$pd"; mkdir -p "$pd"
+  if [[ $1 == full ]]; then printf 'fixture-slot-not-a-recipient\n' >"$pd/recipient.txt"; else : >"$pd/recipient.txt"; fi
+  if [[ $2 != - ]]; then printf '%s' "$2" >"$pd/keyward-host.sha256"; fi
+}
+pin_row() { # pin_row <name> <want_rc> <needle> ; runs the gate on $pd
+  assert_fixture_dir "$log" || exit 2
+  local rc; bash "$pg" "$pd" >"$log" 2>&1; rc=$?
+  if ((rc == $2)) && grep -qF -- "$3" "$log"; then ok "$1"; else ko "$1 (rc=$rc: $(tr '\n' ' ' <"$log"))"; fi
+}
+good="$h1  keyward-host-linux-amd64
+$h2  keyward-host-linux-arm64
+recipient_sha256 $h3
+"
+pin_fx full "$good"; pin_row "D-6 gate: filled slot + build.sh-shaped pin passes" 0 "ok   O1 done"
+pin_fx empty "$good"; pin_row "D-6 gate: empty recipient.txt fails" 1 "FAIL O1 pending: recipient.txt empty"
+pin_fx full -; pin_row "D-6 gate: missing pin fails" 1 "FAIL O1 pending: keyward-host.sha256 absent"
+pin_fx full "$h1  keyward-host-linux-amd64
+$h2  keyward-host-linux-arm64
+"; pin_row "D-6 gate: two-line pin fails" 1 "want exactly three newline-terminated lines, got 2"
+pin_fx full "${good}out /tmp/x
+"; pin_row "D-6 gate: pin with build.sh's out line fails" 1 "got 4"
+pin_fx full "${good%$'\n'}"; pin_row "D-6 gate: pin without a final newline fails" 1 "newline-terminated"
+pin_fx full "$h2  keyward-host-linux-arm64
+$h1  keyward-host-linux-amd64
+recipient_sha256 $h3
+"; pin_row "D-6 gate: reordered arches fail" 1 "line 1 is not"
+pin_fx full "${good/$h1/${h1^^}}"; pin_row "D-6 gate: uppercase hex fails" 1 "line 1 is not"
+pin_fx full "${good/linux-arm64/linux-arm}"; pin_row "D-6 gate: a wrong line-2 name fails" 1 "line 2 is not"
+pin_fx full "${good/recipient_sha256 /recipient_sha256: }"; pin_row "D-6 gate: a 'recipient_sha256:' line 3 fails" 1 "line 3 is not"
+pin_fx full "${good/$h1/$zh}"; pin_row "D-6 gate: an all-zero amd64 hash fails" 1 "carries an all-zero hash"
+pin_fx full "${good/$h2/$zh}"; pin_row "D-6 gate: an all-zero arm64 hash fails" 1 "carries an all-zero hash"
+pin_fx full "${good/$h3/$zh}"; pin_row "D-6 gate: an all-zero recipient hash fails" 1 "carries an all-zero hash"
+# The real slot and pin. Red until O1 (CTO ruling D-6): blocks merge until the operator acts.
+assert_fixture_dir "$log" || exit 2
+if bash "$pg" >"$log" 2>&1; then ok "D-6 O1 gate: recipient.txt and keyward-host.sha256 committed and well-formed"
+else ko "D-6 O1 gate: $(tr '\n' ';' <"$log")"; fi
 
 echo "build.test.sh: $pass passed, $fail failed"
 ((fail == 0))

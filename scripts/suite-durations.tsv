@@ -262,6 +262,7 @@ plugins/soleur/test/flip-update-existing-override.test.sh	602	measured
 plugins/soleur/test/gdpr-gate-glob-liveness.test.sh	7	measured
 plugins/soleur/test/gdpr-gate-self-test.test.sh	317	measured
 plugins/soleur/test/generate-kb-index.test.sh	601	measured
+plugins/soleur/test/git-data-host-reboot.test.sh	1746	floor
 plugins/soleur/test/git-data-root-key-state-account.test.sh	397	measured
 plugins/soleur/test/git-env-list-parity.test.sh	54	measured
 plugins/soleur/test/git-fixture-containment.test.sh	804	measured
@@ -289,6 +290,7 @@ plugins/soleur/test/kb-search-lockstep.test.sh	56	measured
 plugins/soleur/test/kb-search-support-path.test.sh	33	measured
 plugins/soleur/test/kb-semantic-guards.test.sh	1068	measured
 plugins/soleur/test/kb-semantic-stage2.test.sh	5175	measured
+plugins/soleur/test/keyward-host-publish-workflow.test.sh	1746	floor
 plugins/soleur/test/lane-frontmatter.test.sh	36	measured
 plugins/soleur/test/lefthook-bun-test-merge-skip.test.sh	54	measured
 plugins/soleur/test/lefthook-typecheck-heap.test.sh	52	measured
@@ -356,6 +358,7 @@ plugins/soleur/test/roadmap-reconcile.test.sh	6846	measured
 plugins/soleur/test/rtk-grammar-parity.test.sh	70	measured
 plugins/soleur/test/schedule-skill-once.test.sh	85	measured
 plugins/soleur/test/schedule-task-design.test.sh	96	measured
+plugins/soleur/test/scheduled-keyward-host-watch.test.sh	1746	floor
 plugins/soleur/test/scheduled-realtime-probe-guard.test.sh	424	measured
 plugins/soleur/test/scripts-shard-manifest.test.sh	739	measured
 plugins/soleur/test/scripts-shard-runtime-coverage.test.sh	4106	measured
@@ -499,6 +502,7 @@ scripts/followthroughs/inngest-provision-rehearsal-capture	2823	measured
 scripts/followthroughs/kb-semantic-oom-soak-13311	913	measured
 scripts/followthroughs/main-health-monitor-mutations-12626	835	measured
 scripts/followthroughs/mq-lever-e-verdict-12269	765	measured
+scripts/followthroughs/no-tofu-ssh-mutation-runtime-13881	1746	floor
 scripts/followthroughs/parked-green-synthesis-11362	139	measured
 scripts/followthroughs/placement-decision-forward-9137	397	measured
 scripts/followthroughs/post-deploy-incident-soak	1170	measured
@@ -729,7 +733,7 @@ scripts/web-fresh-boot-zot-8651	606	measured
 scripts/web-host-escrow-preflight	960	measured
 scripts/web2-luks-live-6931	27180	measured
 scripts/web2-plugin-seed-8743	225	measured
-scripts/workflow-consumer-suites	63290	measured
+scripts/workflow-consumer-suites	167939	estimate
 scripts/workspaces-plaintext-hold-9348	2084	measured
 scripts/zot-fill-rate-probe	3568	measured
 scripts/zot-fill-rate-standing-wiring	122774	measured
@@ -782,6 +786,7 @@ tests/scripts/git-data-birth-readiness-gate	146505	measured
 tests/scripts/git-data-boot-signal-poll	3172	measured
 tests/scripts/git-data-host-birth-gate	17537	measured
 tests/scripts/git-data-host-replace-gate	3354	measured
+tests/scripts/git-data-keyward-preconditions	1746	floor
 tests/scripts/git-data-root-key-arm	5334	measured
 tests/scripts/git-data-root-token-census	34932	measured
 tests/scripts/git-data-rung2-evidence-capture	13720	measured
@@ -796,6 +801,7 @@ tests/scripts/inngest-host-shape-gate	4965	measured
 tests/scripts/inngest-provision-plan-shape	809	measured
 tests/scripts/jump-holder-gate	32912	measured
 tests/scripts/kb-drift-walker	66	measured
+tests/scripts/keyward-enroll-readback	1746	floor
 tests/scripts/keyward-mint-browser	2792	measured
 tests/scripts/lint-ratchet	17223	measured
 tests/scripts/lint-rule-bodies	3440	measured
@@ -805,6 +811,7 @@ tests/scripts/no-tofu-ssh	2717	measured
 tests/scripts/no-tofu-ssh-mutation	337702	measured
 tests/scripts/plan-gate-preamble	161	measured
 tests/scripts/preapply-entrypoint-gate	1645	measured
+tests/scripts/publish-pinned-release	1746	floor
 tests/scripts/registry-d10-workflow-wiring	23301	measured
 tests/scripts/registry-delivery-change	1710	measured
 tests/scripts/registry-delivery-change-mutation-battery	34375	measured

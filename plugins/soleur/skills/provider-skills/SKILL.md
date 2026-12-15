@@ -17,8 +17,8 @@ Load up-to-date, read-only upstream third-party provider skill documentation pin
 
 | Provider ID | Upstream Repository | License | Covers |
 |---|---|---|---|
-| `cloudflare` | [cloudflare/skills](https://github.com/cloudflare/skills) | Apache-2.0 | Workers, Wrangler, `cf` CLI, Durable Objects, Agents SDK, Next.js/Frameworks on Cloudflare, Turnstile, Email, Sandbox, Web Perf, Cloudflare One (25 skills) |
-| `aws-core` | [aws/agent-toolkit-for-aws](https://github.com/aws/agent-toolkit-for-aws) | Apache-2.0 | AWS Core (`plugins/aws-core`): CDK, CloudFormation, Lambda, ECS/Fargate, IAM, Bedrock, databases, observability, messaging, SDKs, billing, Well-Architected (29 skills) |
+| `cloudflare` | [cloudflare/skills](https://github.com/cloudflare/skills) | Apache-2.0 | Workers, Wrangler, `cf` CLI, Durable Objects, Agents SDK, Next.js/Frameworks on Cloudflare, Turnstile, Email, Sandbox, Web Perf, Cloudflare One |
+| `aws-core` | [aws/agent-toolkit-for-aws](https://github.com/aws/agent-toolkit-for-aws) | Apache-2.0 | AWS Core (`plugins/aws-core`): CDK, CloudFormation, Lambda, ECS/Fargate, IAM, Bedrock, databases, observability, messaging, SDKs, billing, Well-Architected |
 | `google-cloud` | [google/skills](https://github.com/google/skills) | Apache-2.0 | Google Cloud (`skills/cloud`): GKE, Cloud Run, Compute Engine, BigQuery, Cloud Storage, networking, IAM, Agent Platform, SecOps, observability (no umbrella router) |
 | `azure` | [microsoft/azure-skills](https://github.com/microsoft/azure-skills) | MIT | Azure (`skills/`): App Service, Container Apps, Functions, AKS, Compute, Storage, Messaging, AI services, Foundry, Entra ID, deployment, diagnostics, quotas, reliability, compliance (no umbrella router; plugin bundles not included) |
 | `terraform` | [hashicorp/agent-skills](https://github.com/hashicorp/agent-skills) | MPL-2.0 | Terraform (`plugins/terraform`): HCL style, modules and refactoring, testing, Stacks, Search/import, Terraform Policy, provider development (Plugin Framework), Azure Verified Modules (no umbrella router; Packer not included) |
