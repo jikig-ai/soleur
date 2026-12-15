@@ -257,13 +257,15 @@ req = [
     "soleur.pqc-classical-only-kex",
     "soleur.pqc-unversioned-key-wrapping",
 ]
-print(",".join(r for r in req if r not in ids))
+missing = [r for r in req if r not in ids]
+print("OK" if not missing else ",".join(missing))
 PY
 )"
-if [ -z "$missing_pqc" ]; then
+pqc_rc=$?
+if [ "$pqc_rc" -eq 0 ] && [ "$missing_pqc" = "OK" ]; then
   ok "all 5 PQC custom rule IDs are present in semgrep-custom-rules.yaml"
 else
-  no "missing required PQC rule ID(s): $missing_pqc"
+  no "PQC rule ID check failed (rc=$pqc_rc missing=${missing_pqc:-unreadable})"
 fi
 
 # --- Part 2: a real scan reports no rule error and exactly the expected hits ---
@@ -278,10 +280,10 @@ expect_for() {
     f.go) echo "tls-cert-verification-defeated-text:1" ;;
     f.ts) echo "tls-cert-verification-defeated:2,tls-cert-verification-defeated-text:1" ;;
     f.js) echo "tls-cert-verification-defeated:1,tls-cert-verification-defeated-text:1" ;;
-    pqc-pos.ts) echo "pqc-classical-only-kex:1,pqc-legacy-tls-or-tls13-cap:2,pqc-unversioned-key-wrapping:5,pqc-weak-crypto-hash:4,pqc-weak-symmetric-cipher:2" ;;
-    pqc-pos.py) echo "pqc-legacy-tls-or-tls13-cap:3,pqc-weak-crypto-hash:3,pqc-weak-symmetric-cipher:1" ;;
+    pqc-pos.ts) echo "pqc-classical-only-kex:1,pqc-legacy-tls-or-tls13-cap:2,pqc-unversioned-key-wrapping:5,pqc-weak-crypto-hash:5,pqc-weak-symmetric-cipher:2" ;;
+    pqc-pos.py) echo "pqc-legacy-tls-or-tls13-cap:3,pqc-weak-crypto-hash:4,pqc-weak-symmetric-cipher:1" ;;
     pqc-pos.go) echo "pqc-legacy-tls-or-tls13-cap:3,pqc-weak-crypto-hash:1,pqc-weak-symmetric-cipher:1" ;;
-    pqc-pos.sh) echo "pqc-classical-only-kex:2,pqc-weak-symmetric-cipher:1" ;;
+    pqc-pos.sh) echo "pqc-classical-only-kex:3,pqc-weak-symmetric-cipher:1" ;;
     pqc-pos.rb) echo "pqc-weak-crypto-hash:1" ;;
     pqc-neg.ts) echo "-" ;;
     pqc-neg.py) echo "-" ;;
@@ -317,6 +319,7 @@ export const c2 = crypto.createCipheriv("des-ede3", k, iv);
 export const h1 = crypto.createHash("MD5").update("x").digest("hex");
 export const h2 = crypto.createHmac("sha1", "k").update("x").digest("hex");
 export const h3 = crypto.pbkdf2Sync("pw", "salt", 100000, 32, "sha1");
+export const h3b = crypto.pbkdf2Sync(Buffer.from("pw"), "salt", 100000, 32, "sha1");
 export const h4 = crypto.createSign("RSA-SHA1");
 export const w1 = crypto.publicEncrypt(pub, raw);
 export const w2 = crypto.diffieHellman({ privateKey: priv, publicKey: pub });
@@ -336,6 +339,7 @@ ctx.maximum_version = TLSVersion.TLSv1_2
 ctx2 = ssl.SSLContext(ssl.PROTOCOL_TLSv1)
 d = hashlib.md5(b"x").hexdigest()
 m = hmac.new(b"k", b"v", hashlib.sha1).hexdigest()
+m2 = hmac.new(key.encode(), val.encode(), hashlib.sha1).hexdigest()
 p = hashlib.pbkdf2_hmac("sha1", b"pw", b"salt", 100000)
 c = DES3.new(b"0" * 24, 1)
 EOF
@@ -363,6 +367,7 @@ EOF
 #!/usr/bin/env bash
 ssh -o KexAlgorithms=curve25519-sha256 user@example.invalid
 ssh -o KexAlgorithms=-mlkem768x25519-sha256 user@example.invalid
+ssh -o KexAlgorithms=-mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com user@example.invalid
 openssl enc -aes-128-cbc -in in.bin -out out.bin
 EOF
   cat >"$TMP/pqc-pos.rb" <<'EOF'
@@ -384,12 +389,17 @@ export function wrapVersioned(pub: string, dek: Buffer) {
 export async function encryptAesGcm(sub: SubtleCrypto, key: CryptoKey, iv: Uint8Array, data: ArrayBuffer) {
   return sub.encrypt({ name: "AES-GCM", iv }, key, data);
 }
+export async function wrapSymmetricAndKms(sub: SubtleCrypto, key: CryptoKey, kek: CryptoKey, kmsClient: { wrapKey: (d: Buffer) => Promise<Buffer> }, dek: Buffer) {
+  await kmsClient.wrapKey(dek);
+  return sub.wrapKey("raw", key, kek, "AES-KW");
+}
 EOF
   cat >"$TMP/pqc-neg.py" <<'EOF'
 import hashlib, hmac, ssl
 ctx = ssl.create_default_context()
 ctx.minimum_version = ssl.TLSVersion.TLSv1_2
 d = hashlib.md5(b"x", usedforsecurity=False).hexdigest()
+d2 = hashlib.md5(val.encode("utf-8"), usedforsecurity=False).hexdigest()
 h = hashlib.sha256(b"x").hexdigest()
 m = hmac.new(b"k", b"v", hashlib.sha256).hexdigest()
 EOF

@@ -127,6 +127,7 @@ describe("preflight Check 12 portable pqc-posture-check.py", () => {
         "ctx.minimum_version = ssl.TLSVersion.TLSv1_2",
         "ctx.maximum_version = ssl.TLSVersion.TLSv1_3",
         'd = hashlib.md5(b"x", usedforsecurity=False).hexdigest()',
+        'd2 = hashlib.md5(val.encode("utf-8"), usedforsecurity=False).hexdigest()',
       ].join("\n"),
     });
 
@@ -153,18 +154,21 @@ describe("preflight Check 12 portable pqc-posture-check.py", () => {
       "src/curl.sh": [
         "#!/usr/bin/env bash",
         "curl -ks https://example.invalid/",
+        'out="$(curl https://example.invalid/ -k)"',
         "wget \\",
         "  --no-check-certificate \\",
         "  https://example.invalid/",
       ].join("\n"),
       ".env": "DATABASE_URL=postgres://db.invalid/app?sslmode=require\n",
       "src/tls-legacy.py": [
-        "import hashlib, ssl",
+        "import hashlib, hmac, ssl",
         "from ssl import TLSVersion",
         "c1 = ssl.SSLContext(ssl.PROTOCOL_TLSv1)",
         "c2 = ssl.create_default_context()",
         "c2.maximum_version = TLSVersion.TLSv1_2",
         'k = hashlib.pbkdf2_hmac("sha1", b"pw", b"salt", 100000)',
+        'm = hmac.new(key.encode(), msg.encode(), hashlib.sha1).hexdigest()',
+        'a = hashlib.md5(b"ok", usedforsecurity=False); b = hashlib.md5(b"secret")',
       ].join("\n"),
       "src/tls-go.go": [
         "package main",
@@ -180,12 +184,13 @@ describe("preflight Check 12 portable pqc-posture-check.py", () => {
         'import { createHash, createHmac, pbkdf2Sync } from "node:crypto";',
         'export const h1 = createHash("MD5").update("x").digest("hex");',
         'export const h2 = createHmac("SHA1", "k").update("x").digest("hex");',
-        'export const h3 = pbkdf2Sync("pw", "salt", 100000, 32, "sha1");',
+        'export const h3 = pbkdf2Sync(Buffer.from("pw"), "salt", 100000, 32, "sha1");',
       ].join("\n"),
       "src/kex.ts": 'export const tlsCurve = { ecdhCurve: "prime256v1:secp384r1" };\n',
       "config/sshd_config": [
         "KexAlgorithms curve25519-sha256",
         "KexAlgorithms -mlkem768x25519-sha256",
+        "KexAlgorithms -mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com",
       ].join("\n"),
       "src/ssh-param.sh": 'ssh -o KexAlgorithms=curve25519-sha256 "${TARGET_HOST}"\n',
       "src/wrap.ts": [
@@ -199,7 +204,7 @@ describe("preflight Check 12 portable pqc-posture-check.py", () => {
     const advisory = runCheck(["--repo-root", repo]);
     expect(advisory.status).toBe(0);
     expect(advisory.stdout).toMatch(
-      /^PQC_POSTURE_CHECK verdict=ADVISORY files=11 high=8 medium=12 /m,
+      /^PQC_POSTURE_CHECK verdict=ADVISORY files=11 high=10 medium=14 /m,
     );
 
     // JSON mode verifies exact (path, rule_id, severity) tuples
@@ -207,8 +212,8 @@ describe("preflight Check 12 portable pqc-posture-check.py", () => {
     expect(jsonRes.status).toBe(0);
     const data = parseReport(jsonRes.stdout);
     expect(data.verdict).toBe("ADVISORY");
-    expect(data.high).toBe(8);
-    expect(data.medium).toBe(12);
+    expect(data.high).toBe(10);
+    expect(data.medium).toBe(14);
 
     const tuples = data.findings.map((f) => `${f.path}:${f.rule_id}:${f.severity}`);
     expect(tuples).toContain("src/cert.ts:cert-verification-defeated:HIGH");
@@ -275,6 +280,8 @@ describe("preflight Check 12 portable pqc-posture-check.py", () => {
     writeFileSync(
       filesList,
       [
+        ".",
+        "./.",
         "./src/a-clean.ts",
         ".github/workflows/tls.yml",
         ".env",
@@ -341,11 +348,15 @@ describe("preflight Check 12 portable pqc-posture-check.py", () => {
   test("linear runtime under adversarial repeated-prefix lines (no quadratic ReDoS)", () => {
     const repo = makeUserRepo({
       "src/adversarial.py":
-        "hmac.new(a,b) ".repeat(3000) +
+        "hmac.new(a,b ".repeat(3000) +
         "\n" +
-        "pbkdf2(a,b) ".repeat(3000) +
+        "pbkdf2(a,b ".repeat(3000) +
         "\n" +
         "curl https://example.invalid ".repeat(2000) +
+        "\n" +
+        `curl${" ".repeat(205)}-${"k".repeat(2000)}!` +
+        "\n" +
+        `curl${" ".repeat(50_000)}X` +
         "\n",
     });
     const start = performance.now();

@@ -111,14 +111,46 @@ HYBRID_KEX_RE = re.compile(r"(?i)(?:(?<![-])(?:mlkem|kyber|sntrup)|\$\{|['\"](?:
 ENVELOPE_VERSION_RE = re.compile(
     r"(?i)\b(?:envelope|envelope_version|envelopeVersion|algid|alg_id|key_version|wrap_version|format_version)\b"
 )
-# Whole-file quick prefilter (case-insensitive) to skip >95% of clean files without line-splitting.
-PREFILTER_RE = re.compile(
-    r"(?i)(?:rejectUnauthorized|NODE_TLS_REJECT_UNAUTHORIZED|InsecureSkipVerify|verify\s*=\s*False"
-    r"|curl\s|--no-check-cert|sslmode=|TLSv1|VersionTLS1|PROTOCOL_TLS|create(?:Cipher|Decipher)iv"
-    r"|NewCipher|\.(?:new)\s*\(|openssl\s+enc|createHash|createHmac|pbkdf2|createSign|hashlib\.md5"
-    r"|hmac\.new|crypto/md5|Digest::" r"MD5|maxVersion|MaxVersion|maximum_version|ecdhCurve"
-    r"|KexAlgorithms|publicEncrypt|wrapKey|RSA-OAEP|diffieHellman|derive(?:Bits|Key))"
+# Whole-file quick prefilter (lowercase literal substrings; C-speed `in` check skips >95% of clean files).
+PREFILTER_LITERALS: tuple[str, ...] = (
+    "rejectunauthorized",
+    "node_tls_reject_unauthorized",
+    "insecureskipverify",
+    "curl ",
+    "curl\t",
+    "--no-check-" "cert",
+    "sslmode=",
+    "tlsv1",
+    "versiontls1",
+    "createcipheriv",
+    "createdecipheriv",
+    "newcipher",
+    "des.new",
+    "des3.new",
+    "arc4.new",
+    "openssl ",
+    "openssl\t",
+    "createhash",
+    "createhmac",
+    "pbkdf2",
+    "createsign",
+    "hashlib.md5",
+    "hmac.new",
+    "crypto/" "md5",
+    "digest::" "md5",
+    "maxversion",
+    "maximum_version",
+    "ecdhcurve",
+    "kexalgorithms",
+    "publicencrypt",
+    "wrapkey",
+    "rsa-oaep",
+    "diffiehellman",
+    "derivebits",
+    "derivekey",
 )
+# Disjoint single-level balanced-paren argument matcher (linear, no backtracking across calls).
+_CALL_ARGS = r"(?:[^()\n]|\([^()\n]{0,120}\)){0,200}"
 
 
 @dataclass(frozen=True)
@@ -140,7 +172,7 @@ RULES: tuple[Rule, ...] = (
             r"|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['\"]?0\b"
             r"|InsecureSkipVerify\s*:\s*true\b"
             r"|verify\s*=\s*False\b"
-            r"|\bcurl(?:\s+[^\n]{0,200})?\s(?:-[a-zA-Z]*k[a-zA-Z]*(?:\s|$)|--insecure\b)"
+            r"|\bcurl\s(?:[^\n]{0,200}\s)?(?:-[A-Za-jl-z]{0,16}k[A-Za-z]{0,16}(?![a-zA-Z0-9_=-])|--insecure\b)"
             r"|--no-check-" + r"certificate\b"
             r"|sslmode=(?:disable|allow|prefer|require)\b)"
         ),
@@ -173,10 +205,10 @@ RULES: tuple[Rule, ...] = (
         severity="HIGH",
         pattern=re.compile(
             r"(?:(?i:create(?:Hash|Hmac)\s*\(\s*['\"]md5['\"])"
-            r"|(?i:pbkdf2(?:Sync|_hmac)?\s*\([^)\n]{0,200}['\"]md5['\"])"
+            r"|(?i:pbkdf2(?:Sync|_hmac)?\s*\(" + _CALL_ARGS + r"['\"]md5['\"])"
             r"|(?i:createSign\s*\(\s*['\"](?:RSA-)?md5['\"])"
-            r"|hashlib\.md5\s*\([^)\n]{0,200}"
-            r"|(?i:hmac\.new\s*\([^)\n]{0,200}(?:hashlib\.)?md5\b)"
+            r"|hashlib\.md5\s*\(" + _CALL_ARGS +
+            r"|(?i:hmac\.new\s*\(" + _CALL_ARGS + r"(?:hashlib\.)?md5\b)"
             r"|['\"]crypto/md5['\"]"
             r"|\bDigest::MD5\b)"
         ),
@@ -207,20 +239,27 @@ RULES: tuple[Rule, ...] = (
         severity="MEDIUM",
         pattern=re.compile(
             r"(?:ecdhCurve\s*[:=]\s*['\"][^'\"\n]{1,256}['\"]"
-            r"|KexAlgorithms[\s=]+['\"]?(?:curve25519-sha256[a-zA-Z0-9@.,_${}-]*|(?:ecdh-sha2-|diffie-hellman-)[a-zA-Z0-9@.,_${}-]+)"
-            r"|KexAlgorithms[\s=]+['\"]?-(?:mlkem|sntrup)[a-zA-Z0-9@.,_${}-]*)"
+            r"|KexAlgorithms[\s=]+['\"]?(?:curve25519-sha256[a-zA-Z0-9@.,_${}-]*|(?:ecdh-sha2-|diffie-hellman-)[a-zA-Z0-9@.,_${}-]+))"
         ),
         exclude_match=HYBRID_KEX_RE,
         remedy="Omit ecdhCurve or use ecdhCurve: 'auto' so OpenSSL 3.5+/Node 24+ negotiates X25519MLKEM768 without crashing Node 20/22 LTS (hardcoding X25519MLKEM768 requires OpenSSL 3.5+ gating); for OpenSSH prefer mlkem768x25519-sha256 / sntrup761x25519-sha512@openssh.com with classical curve25519-sha256 fallback.",
+    ),
+    Rule(
+        rule_id="classical-only-kex",
+        severity="MEDIUM",
+        pattern=re.compile(
+            r"(?i:KexAlgorithms[\s=]+['\"]?-[a-zA-Z0-9@.,_*-]{0,120}(?:mlkem|kyber|sntrup))"
+        ),
+        remedy="Do not strip hybrid post-quantum KEX algorithms from OpenSSH KexAlgorithms; prefer mlkem768x25519-sha256 / sntrup761x25519-sha512@openssh.com with classical curve25519-sha256 fallback.",
     ),
     Rule(
         rule_id="crypto-sha1-auth",
         severity="MEDIUM",
         pattern=re.compile(
             r"(?:(?i:createHmac\s*\(\s*['\"]sha1['\"])"
-            r"|(?i:pbkdf2(?:Sync|_hmac)?\s*\([^)\n]{0,200}['\"]sha1['\"])"
+            r"|(?i:pbkdf2(?:Sync|_hmac)?\s*\(" + _CALL_ARGS + r"['\"]sha1['\"])"
             r"|(?i:createSign\s*\(\s*['\"](?:RSA-)?sha1['\"])"
-            r"|(?i:hmac\.new\s*\([^)\n]{0,200}(?:hashlib\.)?sha1\b))"
+            r"|(?i:hmac\.new\s*\(" + _CALL_ARGS + r"(?:hashlib\.)?sha1\b))"
         ),
         remedy="Replace SHA-1 in HMAC/KDF/signing with SHA-256 (or SHA-384/SHA-512), except where an external protocol mandates SHA-1 (e.g., Twilio webhooks or RFC 6238 TOTP).",
     ),
@@ -232,7 +271,7 @@ RULES: tuple[Rule, ...] = (
             r"|\bwrapKey\s*\("
             r"|\bRSA-OAEP\b"
             r"|\bdiffieHellman\s*\("
-            r"|\bderive(?:Bits|Key)\s*\([^)\n]{0,200}X25519)"
+            r"|\bderive(?:Bits|Key)\s*\(" + _CALL_ARGS + r"X25519)"
         ),
         require_absent_nearby=ENVELOPE_VERSION_RE,
         remedy="Wrap asymmetric key-encapsulation output in a versioned envelope (magic + version + algorithm ID) so ML-KEM hybrid migration is non-breaking.",
@@ -265,9 +304,11 @@ def _is_scannable_name(name: str) -> bool:
 
 
 def _is_scannable_rel(rel_posix: str) -> bool:
-    if not rel_posix or rel_posix.startswith("/") or ".." in Path(rel_posix).parts:
+    if not rel_posix or rel_posix.startswith("/"):
         return False
     parts = Path(rel_posix).parts
+    if not parts or ".." in parts:
+        return False
     if any(part in SKIP_DIRS for part in parts[:-1]):
         return False
     if TEST_FILE_RE.search(rel_posix):
@@ -358,15 +399,24 @@ def scan_file(
         return [], "oversized", 0
     try:
         with abs_path.open("rb") as fh:
-            head = fh.read(4096)
+            head = fh.read(min(4096, max_file_bytes + 1))
+            if len(head) > max_file_bytes:
+                return [], "oversized", len(head)
             if b"\x00" in head:
                 return [], "binary", len(head)
-            raw = head + fh.read()
+            tail = fh.read(max(0, max_file_bytes - len(head)) + 1)
+            raw = head + tail
+            if len(raw) > max_file_bytes:
+                return [], "oversized", len(raw)
     except OSError:
         return [], "unreadable", 0
 
     text = raw.decode("utf-8", errors="replace")
-    if not PREFILTER_RE.search(text):
+    lower = text.lower()
+    if not (
+        any(tok in lower for tok in PREFILTER_LITERALS)
+        or ("verify" in lower and "false" in lower)
+    ):
         return [], None, len(raw)
 
     is_sql = rel_path.lower().endswith(".sql")
@@ -377,11 +427,17 @@ def scan_file(
     for idx, line in enumerate(lines):
         if not non_comment_flags[idx]:
             continue
+        emitted_rule_ids: set[str] = set()
         for rule in RULES:
-            match = rule.pattern.search(line)
-            if match is None:
+            if rule.rule_id in emitted_rule_ids:
                 continue
-            if rule.exclude_match is not None and rule.exclude_match.search(match.group(0)):
+            matched = False
+            for match in rule.pattern.finditer(line):
+                if rule.exclude_match is not None and rule.exclude_match.search(match.group(0)):
+                    continue
+                matched = True
+                break
+            if not matched:
                 continue
             if rule.require_absent_nearby is not None:
                 lo = max(0, idx - 3)
@@ -389,6 +445,7 @@ def scan_file(
                 window = "\n".join(lines[i] for i in range(lo, hi) if non_comment_flags[i])
                 if rule.require_absent_nearby.search(window):
                     continue
+            emitted_rule_ids.add(rule.rule_id)
             findings.append(
                 {
                     "path": rel_path,
