@@ -1,16 +1,18 @@
 # TLS for the deploy.soleur.ai final hop on the Hetzner private network (#13782, Epic #13780 Wave 1).
 #
-# The Cloudflare Tunnel connector (web-2, 10.0.1.11; and optional bastion, 10.0.1.70) proxies
-# deploy.soleur.ai to web-1's stunnel :9443, which proxies to webhook on loopback :9000 (ADR-346).
+# The Cloudflare Tunnel connector (web-2, 10.0.1.11; and optional bastion, 10.0.1.70) currently
+# proxies deploy.soleur.ai to web-1 over plain HTTP :9000 on 10.0.1.0/24. Because
+# /hooks/infra-config carries base64-encoded Doppler prd tokens and HMAC secrets, HMAC protects
+# integrity/authenticity only, not confidentiality.
 #
-# Per CTO Rulings T1-T3 (2026-12-12) and ADR-346 (accepted):
+# Per CTO Rulings T1-T3 (2026-12-12) and ADR-346 (provisional):
 #   - A dedicated stunnel4 TLS 1.3 terminator (soleur-webhook-tls.service) listens on
 #     <web-1 private_ip>:9443 and forwards to 127.0.0.1:9000 (webhook.service stays untouched).
 #   - This file owns the ECDSA P-256 leaf-as-trust-anchor keypair and its isolated Doppler project
 #     (soleur-webhook-tls/prd) so the Next.js container (soleur/prd, UID 1001) and web-2 never
 #     receive WEBHOOK_TLS_KEY.
-#   - PR 1 staged these resources and proved web-2 -> web-1:9443 live; PR 2 moved tunnel.tf's
-#     deploy. route to https://<web-1 private_ip>:9443 + ca_pool (ADR-346 "PR 2 Cutover").
+#   - PR 1 stages these resources and proves web-2 -> web-1:9443 live while tunnel.tf stays on
+#     http://<web-1 private_ip>:9000; PR 2 flips tunnel.tf to https://<web-1 private_ip>:9443 + ca_pool.
 #
 # FOUR INVARIANTS (mirroring inngest-tls.tf / ADR-294):
 #   1. Isolated doppler_project.webhook_tls + doppler_environment.webhook_tls_prd both carry
@@ -60,7 +62,6 @@ resource "tls_private_key" "webhook_tls" {
   ecdsa_curve = "P256"
 
   lifecycle {
-    # Never re-issue in place: rotate through ADR-346 "Trust-anchor rotation" (three PRs, a separate _next pair).
     prevent_destroy = true
   }
 }
@@ -89,7 +90,6 @@ resource "tls_self_signed_cert" "webhook_tls" {
   ]
 
   lifecycle {
-    # Never re-issue in place: rotate through ADR-346 "Trust-anchor rotation" (three PRs, a separate _next pair).
     prevent_destroy = true
     # (#6964 / #13782) Prevent ForceNew plan failures when var.web_hosts evolves (web-1 retirement
     # or web-3 addition); re-issuing SANs is a deliberate coordinated rotation, never an apply error.

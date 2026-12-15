@@ -583,7 +583,7 @@ VTIO="$INFRA_SCRIPTS/verify-tunnel-ingress-origin.sh"
 [[ -f "$FHBT" && -f "$VTIO" ]] || fatal "stage 3: the live-in-apply scripts are missing ($FHBT, $VTIO)"
 printf '%s' '[]' > "$BODIES/empty_array.json"
 printf '%s' '{"data":[{"timestamp":"2026-10-01T00:00:00+00:00","stage":"app_zot","host_name":"soleur-web-9","detail":"synthetic"}]}' > "$BODIES/origin_event.json"
-printf '%s' '{"success":true,"result":{"config":{"ingress":[{"hostname":"deploy.soleur.example","service":"https://10.0.1.12:9443","originRequest":{"caPool":"/etc/soleur/webhook-tls-ca.pem"}},{"hostname":"ssh.soleur.example","service":"ssh://10.0.1.12:22"},{"hostname":"registry.soleur.example","service":"tcp://10.0.1.30:5000"},{"service":"http_status:404"}]}}}' > "$BODIES/cf_tunnel_cfg.json"
+printf '%s' '{"success":true,"result":{"config":{"ingress":[{"hostname":"deploy.soleur.example","service":"http://10.0.1.12:9000"},{"hostname":"ssh.soleur.example","service":"ssh://10.0.1.12:22"},{"hostname":"registry.soleur.example","service":"tcp://10.0.1.30:5000"},{"service":"http_status:404"}]}}}' > "$BODIES/cf_tunnel_cfg.json"
 
 # mutated_copy <script> <outfile> <from-literal> <to-literal>: a copy with ONE literal replaced;
 # FATAL if the literal is absent (a mutation that does not land reports the baseline, which is
@@ -710,7 +710,7 @@ vt_run() { # <rowname> <script> [env...] -- runs under the stub set; CF token de
   RUN_EXTRA_PATH="$VT_STUBS"
   run_probe "$name" "$script" "VT_CF_API_TOKEN=$FIXTURE_TOKEN" "SHIM_BODY_FILE=$BODIES/cf_tunnel_cfg.json" SHIM_MODE=noauth "$@" \
     "WEBHOOK_DEPLOY_SECRET=webhook-secret-0001" "CF_ACCESS_CLIENT_ID=$acc_id" "CF_ACCESS_CLIENT_SECRET=$acc_sec" \
-    "APP_DOMAIN_BASE=soleur.example"
+    "APP_DOMAIN_BASE=example.invalid"
   RUN_EXTRA_PATH=""
 }
 vt_stdin() { cat "$ROWS/$1/shim/calls/$2.stdin" 2>/dev/null; }
@@ -725,13 +725,12 @@ vt_argv_has() { local f; for f in "$ROWS/$1"/shim/calls/*.argv; do [[ -e "$f" ]]
 vt_run v1-ok "$VTIO"
 v_rc=$RUN_RC; count_calls "$RUN_ROW"
 v_hmac="$(printf '' | openssl dgst -sha256 -hmac webhook-secret-0001 | sed 's/.*= //')"
-v_s1="$(vt_stdin v1-ok 1)"
+v_s1="$(vt_stdin v1-ok 1)"; v_s2="$(vt_stdin v1-ok 2)"
 v_want2="$(printf 'header = "X-Signature-256: sha256=%s"\nheader = "CF-Access-Client-Id: cfid0001"\nheader = "CF-Access-Client-Secret: cfsecret0001"' "$v_hmac")"
 v_bad=""
-# 1 Cloudflare read + 1 reachability deploy-status read + 3 D13 post-pickup reads (#14073); every deploy-status read carries the same three stdin headers.
-[[ "$v_rc" -eq 0 && "$EV_CALLS" -eq 5 ]] || v_bad+=" rc=$v_rc calls=$EV_CALLS"
+[[ "$v_rc" -eq 0 && "$EV_CALLS" -eq 2 ]] || v_bad+=" rc=$v_rc calls=$EV_CALLS"
 [[ "$v_s1" == "header = \"Authorization: Bearer $FIXTURE_TOKEN\"" ]] || v_bad+=" call1-stdin"
-for v_n in 2 3 4 5; do [[ "$(vt_stdin v1-ok "$v_n")" == "$v_want2" ]] || v_bad+=" call${v_n}-stdin"; done
+[[ "$v_s2" == "$v_want2" ]] || v_bad+=" call2-stdin"
 for needle in "$FIXTURE_TOKEN" cfid0001 cfsecret0001 "$v_hmac" webhook-secret-0001; do vt_argv_has v1-ok "$needle" && v_bad+=" argv-has-credential"; done
 for f in "$ROWS"/v1-ok/shim/calls/*.injected; do [[ -s "$f" ]] && v_bad+=" injected"; done
 [[ ! -e "$ROWS/v1-ok/shim/unexpected" && ! -e "$ROWS/v1-ok/shim/unmodelled" ]] || v_bad+=" stub-called"

@@ -1474,9 +1474,9 @@ for ok in ('peer_sessions=10.0.1.1:1', 'peer_sessions=10.0.1.0:2,10.0.1.1:12 sel
 for bad in ('peer_sessions=10.0.1.12:3', 'peer_sessions=110.0.1.1:3', 'peer_sessions=10.0.1.1:0', 'peer_sessions=10.0.1.1:3x',
             'peer_sessions=10.0.111:3', 'bind=10.0.1.1:9443 peer_sessions=none', 'peer_sessions=none self_sessions=10.0.1.1:3'):
     assert not re.search(rx, H + bad), f"(b) holder 10.0.1.1 must NOT match {bad!r} (prefix collision / boundary / escape)"
-# 3. the alert, its runbook anchor and the Leg-1 targets.
+# 3. the alert, its runbook anchor and the Leg-1 targets. paused is 'true': the #13782 partial revert pauses it (R2).
 want = {'operator': '"higher_than"', 'value': '0', 'check_period': '300', 'query_period': '900', 'confirmation_period': '1800',
-        'recovery_period': '900', 'on_missing_data': '"treat_as_zero"', 'alert_type': '"threshold"', 'paused': 'false',
+        'recovery_period': '900', 'on_missing_data': '"treat_as_zero"', 'alert_type': '"threshold"', 'paused': 'true',
         'email': 'true', 'push': 'false', 'call': 'false', 'sms': 'false', 'critical_alert': 'false',
         'name': '"soleur-webhook-tls-peer-absent-prd"', 'exploration_id': f'logtail_exploration.{N}.id'}
 for k, v in want.items():

@@ -140,7 +140,7 @@ swap web-2 holder-web2.tftest.hcl holder_is_web2 reject_web2_and_bastion_while_j
 move() {
   local rc r
   cp "$DIR/tunnel.tf" "$WORK/tunnel.before"
-  sed -E 's/^(  tunnel_origin_deploy[ \t]*=[ \t]*"https:\/\/\$\{var\.web_hosts\["web-1"\]\.private_ip\}):9443"$/\1:9001"/' "$WORK/tunnel.before" > "$SBI/tunnel.tf"
+  sed -E 's/^(  tunnel_origin_deploy[ \t]*=[ \t]*"http:\/\/\$\{var\.web_hosts\["web-1"\]\.private_ip\}):9000"$/\1:9001"/' "$WORK/tunnel.before" > "$SBI/tunnel.tf"
   eq "origin moved: the rewrite changes exactly the one tunnel_origin_deploy line" "$(diff "$WORK/tunnel.before" "$SBI/tunnel.tf" | grep -c '^>' || true)" 1
   rm -f "$SBI"/tests/*.tftest.hcl
   cat "$PREAMBLE" "$FIX/origin-moved.tftest.hcl" > "$SBI/tests/origin-moved.tftest.hcl"

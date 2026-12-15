@@ -102,7 +102,6 @@ A Layer A PASS does **NOT** grade:
 - Every Wave 1–4 component migration (`#13768`–`#13779`) operates under a single machine-verified ledger schema, explicit HNDL triage, and hermetic Layer A anti-overclaim enforcement.
 - Pre-existing gaps (`byok.encryption_envelope` tracked `#2612`, `deploy.soleur.ai -> web-1 webhook (:9000)` tracked `#13782`, and the 5 open Art. 28(3) vendor DPAs) are surfaced honestly in CI without false greenwashing.
 - Because `jikig-ai/soleur` is public, ledgering `#13782` makes the plain-HTTP private-network `/hooks/infra-config` hop searchable; `#13782` must be remediated rather than rolling-renewed past `2027-03-06`.
-- Addendum (2026-12-13): the `#13782` plaintext exception above is closed by ADR-346's cutover, pending the post-merge `peer_sessions` readback; the cutover moved the hop to TLS 1.3 (`deploy.soleur.ai -> web-1 webhook (stunnel4 :9443 -> :9000)`, `pqc_kex: classical-exception` tracking `#13778`); the historical text above is kept as written.
 
 ## C4 Impact
 

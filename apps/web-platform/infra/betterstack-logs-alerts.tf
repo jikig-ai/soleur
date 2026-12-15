@@ -1800,7 +1800,8 @@ resource "logtail_exploration_alert" "webhook_tls_peer_absent" {
   recovery_period     = 900
   on_missing_data     = "treat_as_zero"
 
-  paused = false
+  # Paused by the #13782 partial revert (ADR-346 Rollback, ruling R2): no :9443 sessions exist to watch.
+  paused = true
 
   email          = true
   push           = false

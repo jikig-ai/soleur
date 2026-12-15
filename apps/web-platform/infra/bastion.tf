@@ -73,12 +73,11 @@ locals {
   # which iif/oif "lo" accept already admit. The two web-1 rows exist only while web-1 is a var.web_hosts key (the
   # filters yield nothing once it leaves; Step 7, #12871, moves deploy. and the drain target off web-1 first). The
   # deploy. row reads var.web_hosts, not local.tunnel_origin_deploy, because that local fails to evaluate once web-1
-  # leaves the map. The ports are tunnel.tf's literals: deploy. is the stunnel4 TLS 1.3 terminator on :9443 since #13782
-  # (D4), never webhook.service's :9000. bastion-connector-origins.lock records the value;
+  # leaves the map. The ports are tunnel.tf's literals. bastion-connector-origins.lock records the value;
   # tests/bastion-jump-locals.tftest.hcl and bastion-origins-holder-swap.test.sh hold the two equal.
   bastion_connector_origins = sort(concat(
     [for k, ip in local.jump_role_private_ips : "${ip}:22" if k == "web-1"],
-    [for k, h in var.web_hosts : "${h.private_ip}:9443" if k == "web-1"],
+    [for k, h in var.web_hosts : "${h.private_ip}:9000" if k == "web-1"],
     [local.registry_endpoint],
   ))
   # Joined here, not inside the precondition message: a quote nested in an interpolation inside an

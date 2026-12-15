@@ -335,12 +335,11 @@ else
   fail "AC5 name mutation did not land or was not caught"
 fi
 
-# --- AC6 (#12867 C-a, F10): the three origins are named locals, each pinned to its expression ----------------------
-# Each route's service is exactly its local, and each local is assigned exactly once to the expression below. ssh. and
-# registry. are byte-for-byte the inline services C-a replaced. deploy. is the one deliberate change since: #13782 PR 2
-# moved it from plain HTTP :9000 to web-1's stunnel4 TLS 1.3 terminator on :9443 (ADR-346), still origin-relative.
+# --- AC6 (#12867 C-a, F10): the three origins are named locals and the rendered config is unchanged ----------------
+# Each route's service is exactly its local, each local is assigned exactly once, and its expression is byte-for-byte
+# the inline service it replaced, so the resolved records above (and so every AC) read the pre-C-a config.
 declare -A WANT_ORIGIN=(
-  [deploy]='https://${var.web_hosts["web-1"].private_ip}:9443'
+  [deploy]='http://${var.web_hosts["web-1"].private_ip}:9000'
   [ssh]='ssh://${local.jump_holder_private_ip}:22'
   [registry]='tcp://${local.registry_endpoint}'
 )
@@ -354,7 +353,7 @@ for want in deploy ssh registry; do
   fi
   defs="$(awk -F'\t' -v n="tunnel_origin_$want" '$1 == n' <<<"$OL")"
   if [[ "$(grep -c . <<<"$defs")" -eq 1 && "$(cut -f2 <<<"$defs")" == "${WANT_ORIGIN[$want]}" ]]; then
-    pass "AC6: local.tunnel_origin_$want is assigned once, to ${WANT_ORIGIN[$want]}"
+    pass "AC6: local.tunnel_origin_$want is assigned once, to the unchanged ${WANT_ORIGIN[$want]}"
   else
     fail "AC6: local.tunnel_origin_$want must be assigned exactly once to ${WANT_ORIGIN[$want]} (found: ${defs:-none})"
   fi

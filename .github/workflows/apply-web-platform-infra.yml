@@ -271,20 +271,16 @@ jobs:
     #   (1) arm_step_timeout ≥ Σ over call sites of
     #       (deadline_i + poll_interval + (3 + rollback_attempts) × curl_max_time)
     #       → 2820 ≥ (200+440+200+440+200+300+300+30) + 8 × 85 = 2110 + 680 = 2790      ✓ slack 30 s
-    #   (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + D13 pickup wait + bridge step cap + post-gate budget
-    #       → 3660 − 2820 = 840 ≥ 111 + 125 + 360 + 210 = 806                   ✓ slack 34 s
-    #   (2026-12-13, #14073 / #13782 D13: the tunnel verify now waits 60 s for the connector to pick up a config push, then
-    #    makes 3 deploy-status reads 10 s apart, each --max-time 15: 60 + 2 × 10 + 3 × 15 = 125 s before the ARM step,
-    #    on top of the measured pre-gate maximum (measured before D13). Parsed from verify-tunnel-ingress-origin.sh by the
-    #    ladder guard. 59 -> 61 min; rationale addendum dated 2026-12-13.)
+    #   (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + bridge step cap + post-gate budget
+    #       → 3540 − 2820 = 720 ≥ 111 + 360 + 210 = 681                         ✓ slack 39 s
     #   (2026-12-09, #12867 J-a: the generated bridge's worst case (jump check retries, forwards, logins before NAT) is
     #    about 343 s of bounded terms (derivation: apply-web-platform-infra-job-rationale.md, 2026-12-09 addendum) against
     #    ~75 s before; the bridge step now carries timeout-minutes: 6 and its full 360 s is a term of its own, on top of the
     #    measured pre-gate maximum, so a slow bridge cannot eat the ARM step's room. 53 -> 59 min.)
     #   (2026-10-22, #10455 b: two web-bash-synthetic arms at 300 s each took the ladder from 2020 < 2100 < 2460 to 2790 < 2820 < 3180;
     #    runbooks/apply-web-platform-infra-job-rationale.md carries the dated addendum.)
-    #   Mutex sum (three push-chain jobs): preflight 1 + apply 61 + notify-apply-failure 5 = 67 min.
-    timeout-minutes: 61
+    #   Mutex sum (three push-chain jobs): preflight 1 + apply 59 + notify-apply-failure 5 = 65 min.
+    timeout-minutes: 59
     # No `environment:` reviewer gate. PR #4220 removed it: the per-apply
     # reviewer click was duplicative friction on top of the PR-merge gate,
     # and was blocking apply runs for up to 13h (#4204 on 2026-05-20). The
@@ -1040,8 +1036,6 @@ jobs:
         working-directory: ${{ env.INFRA_DIR }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
-          # The verify script prints it, so a red verify after a failed Leg 1 apply says which one failed first.
-          LEG1_OUTCOME: ${{ steps.leg1_apply.outcome }}
         run: |
           set -euo pipefail
           export APP_DOMAIN_BASE="$(bash "${GITHUB_WORKSPACE}/scripts/derive-app-domain-base.sh")"
@@ -1405,7 +1399,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Bounds the fleet-mutex hold this job adds; GitHub's default is 360 minutes. The
     # `concurrency` group is WORKFLOW-level, so the run-level worst case is the SUM across every
-    # job that can execute on a push, chained by `needs:`: preflight 1 + apply 61 + this 5 = 67 min.
+    # job that can execute on a push, chained by `needs:`: preflight 1 + apply 59 + this 5 = 65 min.
     # `preflight` is counted — it was omitted from the earlier "40 min" arithmetic, which was 41.
     # Pinned to exactly 5 by the guard suite (raising it silently falsifies all three copies of the
     # sum, so the guard asserts the literal rather than a ceiling).
@@ -1521,7 +1515,7 @@ jobs:
             no-connector)
               action_msg="${action_msg} <strong>Cause: no-connector.</strong> 0 tunnel connections, so deploy./ssh./registry. are dark (the verify runs even when the Leg 1 apply failed: read its outcome in the job log). Expected on the first apply after the tunnel moved; otherwise the connector is down." ;;
             origin-not-serving)
-              action_msg="${action_msg} <strong>Cause: origin-not-serving.</strong> The tunnel has a connector, but the deploy origin configured in tunnel.tf (see ADR-346) did not answer 200; a certificate-verify failure on a TLS origin lands here too." ;;
+              action_msg="${action_msg} <strong>Cause: origin-not-serving.</strong> The tunnel has a connector, but web-1's webhook (:9000) did not answer 200." ;;
             connections-unreadable)
               action_msg="${action_msg} <strong>Cause: connections-unreadable.</strong> deploy-status failed and the connection count could not be read." ;;
             access-refused)
@@ -3034,7 +3028,7 @@ jobs:
 
   # Selected by `-f apply_target=registry-luks-recut` (#6929, ADR-096 amendment 2026-07-24).
   # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §registry_luks_recut (test-anchored lines kept below)
-  # preflight 1 + apply 61 + notify 5 = 67 min rather than 15. (`preflight` is chained by `needs:`
+  # preflight 1 + apply 59 + notify 5 = 65 min rather than 15. (`preflight` is chained by `needs:`
   registry_luks_recut:
     environment: infra-privileged
     if: github.event_name == 'workflow_dispatch' && inputs.apply_target == 'registry-luks-recut'

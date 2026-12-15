@@ -2,8 +2,7 @@
 # bastion-connector.sh (#12867): install <ver> <sha256> | probe | id. Never reads the token. Contract: bastion-connector.test.sh.
 # probe (#13782 D4/D10): the trust anchor C must be one non-CA certificate valid > 1 day (why=no_ca / why=bad_ca), every
 # origin must accept TCP as the cloudflared uid, and every :9443 origin must complete a TLS 1.3 handshake verified against
-# C with -partial_chain -verify_ip <ip> (why=tls_unverified <ip>:9443); origins with no :9443 row handshake nothing and are
-# refused (why=no_tls_origin), never a TCP-only ok. Any failure leaves soleur-cloudflared.service stopped.
+# C with -partial_chain -verify_ip <ip> (why=tls_unverified <ip>:9443). Any failure leaves soleur-cloudflared.service stopped.
 set -uo pipefail
 unset TUNNEL_TOKEN
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -38,13 +37,10 @@ case "${1:-} $#" in
       setpriv --reuid=cloudflared --regid=cloudflared --clear-groups timeout 5 bash -c ': < "/dev/tcp/${0%:*}/${0#*:}"' "$t" >/dev/null 2>&1 || b+=" $t"
     done
     [[ -z "$b" ]] || { echo "why=unreachable$b"; exit 1; }
-    n=0
     for t in $o; do [[ "${t#*:}" == 9443 ]] || continue
-      n=$((n + 1))
       setpriv --reuid=cloudflared --regid=cloudflared --clear-groups timeout 10 openssl s_client -tls1_3 -connect "$t" -CAfile "$C" -partial_chain -verify_return_error -verify_ip "${t%:*}" </dev/null >/dev/null 2>&1 \
         || { echo "why=tls_unverified $t"; exit 1; }
     done
-    [[ "$n" -gt 0 ]] || { echo why=no_tls_origin; exit 1; }
     echo ok ;;
   "id 1")
     for _ in 1 2 3 4 5 6 7 8 9 10; do j=$(curl -fsS -m 3 http://127.0.0.1:20241/diag/tunnel 2>/dev/null) && break; sleep 2; done

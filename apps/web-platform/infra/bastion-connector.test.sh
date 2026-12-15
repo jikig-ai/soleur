@@ -10,8 +10,7 @@
 #            anchor /etc/soleur/webhook-tls-ca.pem: readable, exactly one certificate, not a CA, valid for > 1 day
 #            (why=no_ca / why=bad_ca). After the dials, every :9443 row must complete a TLS 1.3 handshake verified
 #            against that anchor, as the cloudflared uid, with -partial_chain and -verify_ip <ip>
-#            (why=tls_unverified <ip>:9443); origins with no :9443 row are why=no_tls_origin (zero handshakes is
-#            never ok). The x509 checks run the real openssl on certificates synthesized here;
+#            (why=tls_unverified <ip>:9443). The x509 checks run the real openssl on certificates synthesized here;
 #            the handshake is shimmed per row, plus one real s_server/s_client case on an ephemeral loopback port.
 #   ID       `id` reads the connector id from /diag/tunnel and sends _emit's event shape (stage tunnel_connector,
 #            detail connector_id=<uuid>) to the env file's SENTRY_ID_DSN (the infra-only identity project, #13894
@@ -63,7 +62,6 @@ NFT
 grep -v 'ip daddr \. tcp dport' "$WORK/nft.conf" > "$WORK/nft-norow.conf"
 sed 's/10\.0\.1\.12 \. 9443, /10.0.1.12 . 9443, 10.0.1.13 . 9443, /' "$WORK/nft.conf" > "$WORK/nft-two.conf"
 sed 's/10\.0\.1\.12 \. 9443, /10.0.1.99 . 9443, /' "$WORK/nft.conf" > "$WORK/nft-wrongip.conf"
-sed 's/10\.0\.1\.12 \. 9443, /10.0.1.12 . 9000, /' "$WORK/nft.conf" > "$WORK/nft-no9443.conf"
 
 # (#13782 Guard 4) Synthesized trust anchors (cq-test-fixtures-synthesized-only): a CA:FALSE P-256 IP-SAN leaf (the shape
 # webhook-tls.tf issues), the same leaf twice, a CA:TRUE cert, a 1-day leaf (fails -checkend 86400), a PEM that does not
@@ -204,18 +202,14 @@ row "G4.R3 (real openssl): a different anchor is why=tls_unverified, s_server st
 FAKE_REAL_TLS=1 FAKE_REAL_CONNECT="127.0.0.1:$SRV_PORT" run "$SUT" probe
 row "G4.R1b (real openssl): R1 re-run after R2/R3 is still ok (the server that refused them was live)" eval '[[ $RC -eq 0 && "$OUT" == ok ]] && no_unexpected'
 kill "$SRV_PID" 2>/dev/null; wait "$SRV_PID" 2>/dev/null
-NFT_FILE="$WORK/nft-no9443.conf" run "$SUT" probe
-row "G4.5: origins present but none on :9443 is why=no_tls_origin, rc 1, every origin dialled, no handshake" eval '[[ $RC -eq 1 && "$OUT" == why=no_tls_origin && $(wc -l < "$FAKE_DIALS") -eq 3 && ! -s "$FAKE_TLS" ]] && no_unexpected'
-# Mutants: the probe without its handshake loop (and its zero-handshake floor), without its anchor gate, or without the
-# zero-handshake floor alone, turns G4.3 / G4.2 / G4.5 green.
-python3 - "$SUT" "$WORK/mut-notls.sh" "$WORK/mut-noca.sh" "$WORK/mut-nofloor.sh" <<'PY'
+# Mutants: the probe without its handshake loop, or without its anchor gate, turns G4.3 / G4.2 green.
+python3 - "$SUT" "$WORK/mut-notls.sh" "$WORK/mut-noca.sh" <<'PY'
 import re, sys
 s = open(sys.argv[1]).read()
-f = s.replace('\n    [[ "$n" -gt 0 ]] || { echo why=no_tls_origin; exit 1; }', '', 1)
-a = re.sub(r'\n\s*for t in \$o; do \[\[ "\$\{t#\*:\}" == 9443 \]\][^\n]*\n(?:[^\n]*\n)*?\s*done\n', '\n', f, count=1)
+a = re.sub(r'\n\s*for t in \$o; do \[\[ "\$\{t#\*:\}" == 9443 \]\][^\n]*\n(?:[^\n]*\n)*?\s*done\n', '\n', s, count=1)
 b = s.replace('[[ -r "$C" ]] || { echo why=no_ca; exit 1; }', ':', 1)
 b = re.sub(r'\n[^\n]*why=bad_ca[^\n]*', '', b)
-open(sys.argv[2], 'w').write(a); open(sys.argv[3], 'w').write(b); open(sys.argv[4], 'w').write(f)
+open(sys.argv[2], 'w').write(a); open(sys.argv[3], 'w').write(b)
 PY
 cases=$((cases + 1))
 FAKE_TLS_FAIL="10.0.1.12:9443" run "$WORK/mut-notls.sh" probe
@@ -223,9 +217,6 @@ if ! cmp -s "$SUT" "$WORK/mut-notls.sh" && [[ $RC -eq 0 ]]; then pass "G4 mutant
 cases=$((cases + 1))
 CA_FILE="$WORK/catrue.pem" run "$WORK/mut-noca.sh" probe
 if ! cmp -s "$SUT" "$WORK/mut-noca.sh" && [[ $RC -eq 0 ]]; then pass "G4 mutant: without the anchor gate a CA:TRUE anchor is accepted (G4.2 depends on it)"; else fail "G4 mutant: the anchor-gate mutant did not land or did not turn G4.2 green"; fi
-cases=$((cases + 1))
-NFT_FILE="$WORK/nft-no9443.conf" run "$WORK/mut-nofloor.sh" probe
-if ! cmp -s "$SUT" "$WORK/mut-nofloor.sh" && [[ $RC -eq 0 && "$OUT" == ok ]]; then pass "G4 mutant: without the zero-handshake floor no :9443 origin is a TCP-only ok (G4.5 depends on it)"; else fail "G4 mutant: the floor mutant did not land or did not turn G4.5 green"; fi
 NFT_FILE="$WORK/nft-norow.conf" run "$SUT" probe
 row "probe: a baseline with no origin row is why=no_origins, never ok" eval '[[ $RC -eq 1 && "$OUT" == why=no_origins && ! -s "$FAKE_DIALS" ]]'
 mv "$BIN/cloudflared" "$WORK/cloudflared.off"
@@ -269,10 +260,10 @@ else
 fi
 
 echo
-# Floor: INSTALL, PROBE (incl. the #13782 CA gate, :9443 handshake, zero-handshake floor, real s_server rows incl. the R1
-# re-run, and their 3 mutants), ID, USAGE and the token mutant = 42 rows (measured).
+# Floor: INSTALL, PROBE (incl. the #13782 CA gate, :9443 handshake, real s_server rows incl. the R1 re-run, and their 2
+# mutants), ID, USAGE and the token mutant = 40 rows (measured).
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=42
+MIN_ASSERTIONS=40
 if [[ $((passes + fails - SELFTEST_PASSES)) -lt "$MIN_ASSERTIONS" ]]; then
   printf 'bastion-connector: FAIL (only %d assertions ran; floor %d)\n' "$((passes + fails - SELFTEST_PASSES))" "$MIN_ASSERTIONS" >&2
   exit 1

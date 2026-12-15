@@ -690,9 +690,6 @@ The `tunnel_connector_probe` warning's `detail` tag carries the probe's `why=` (
   the anchor, failed after TCP connected. web-1's `:9443` terminator is down, refuses TLS 1.3, or serves another certificate. Read web-1's health rows
   first (`betterstack-log-query.md`, "Querying `SOLEUR_WEBHOOK_TLS_HEALTH`"). If web-1 is healthy, the bastion's anchor
   is stale: replace the bastion to render the current one.
-- `why=no_tls_origin`: the probe found bastion origins, but none on `:9443`. It ran no TLS handshake, so it refuses to
-  start the connector. Check that the nft origin set (`bastion_connector_origins` in `bastion.tf`) and
-  `bastion-connector-origins.lock` match the deploy origin in `tunnel.tf` (`web-1:9443`), then replace the bastion.
 
 **Which connector is the bastion's.** The bastion sends its connector id (event stage `tunnel_connector`, detail
 `connector_id=<id>`) on every cloudflared start and once a day, to the infra-only Sentry identity project whose DSN no
