@@ -542,7 +542,7 @@ _bhrg_cg_sent_id() {
   tmp="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bhrg-sentry.XXXXXXXX")" || { echo "${m} cause=mktemp_failed" >&2; echo unread; return 1; }  # lint-trap-ownership: ok sourced lib (a trap would clobber the caller's); rm -f on every return path; RUNNER_TEMP is wiped at job end
   enc="$(printf '%s' "project:${_BHRG_ID_PROJECT} stage:tunnel_connector host_name:soleur-bastion host_id:${sid}" | jq -sRr @uri)"
   code="$(bc_curl bastion-connector-guard 'Authorization:Bearer :SENTRY_ACTIONS_RO_TOKEN' -- -sS --max-time 20 -o "$tmp" -w '%{http_code}' \
-    "https://de.sentry.io/api/0/organizations/jikigai-eu/events/?query=${enc}&statsPeriod=48h&per_page=100&sort=-timestamp&field=timestamp&field=stage&field=host_name&field=host_id&field=detail" 2>/dev/null)" || true
+    "https://de.sentry.io/api/0/organizations/jikigai-eu/events/?query=${enc}&statsPeriod=48h&dataset=errors&per_page=100&sort=-timestamp&field=timestamp&field=stage&field=host_name&field=host_id&field=detail" 2>/dev/null)" || true
   [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
   if [[ "$code" != 200 ]] || ! jq -e '.data | arrays' < "$tmp" >/dev/null 2>&1; then
     rm -f -- "$tmp"; echo "${m} cause=http_${code}_or_no_data_array" >&2; echo unread; return 1
