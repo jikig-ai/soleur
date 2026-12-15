@@ -94,6 +94,8 @@ lane_declare "scripts/test-all-capacity-signal" "*" \
 # of load, and it is the suite #7376 names. A drain barrier bounds it honestly.
 lane_declare "apps/web-platform/infra/run-registered-suites.sh" "*" \
   "C6: carries its own xargs -P min(nproc,6) inner pool — a slot still oversubscribes by its inner width"
+lane_declare "plugins/soleur/test/apply-delivery-gap-follower.test.sh" "*" \
+  "C6 (#14131): carries its own xargs -P 8 inner pool — starved scripts/test-all-parallel-scheduler on Leg 12/12 (run 49551880375)"
 
 # C7: the two vitest registrations share apps/web-platform's node_modules/.vite
 # cache and working directory. Mutual exclusion between the pair; the rest of
@@ -129,15 +131,16 @@ lane_declare "plugins/soleur/test/review-seat-guard-hook.test.sh" "*" \
 
 # The scheduler's own suites. They drive sandboxed copies of the runner through
 # fixture registrations; the fixtures' scheduling assertions are meaningless if
-# the suites themselves are scheduled beside arbitrary load. Keep them on the
-# self-SUT lane the classifier would also derive (test-all.sh is in their
-# source) — declared so the intent is written, not only grepped.
-lane_declare "scripts/test-all-parallel-scheduler" "lock:test-all" \
-  "self-SUT: drives sandboxed test-all.sh copies through fixture registrations"
+# the suites themselves are scheduled beside arbitrary load (#14131: bf5's 50ms
+# S:indB<E:holdT overlap window missed by 16ms beside apply-delivery-gap-follower
+# on Leg 12/12 in run 49551880375). Keep contention on lock:test-all and drain-
+# isolate the timing-sensitive scheduler and benchmark suites with `*`.
+lane_declare "scripts/test-all-parallel-scheduler" "*" \
+  "self-SUT (#14131): drives 50ms overlap fixtures in sandboxed test-all.sh copies (flaked beside xargs -P 8 load in run 49551880375 Leg 12/12)"
 lane_declare "scripts/test-all-parallel-contention" "lock:test-all" \
   "self-SUT: drives the advisory-lock and token-serialization arms"
-lane_declare "scripts/test-all-parallel-benchmark" "lock:test-all" \
-  "self-SUT: times sandboxed runner arms — wall-clock is the measurement"
+lane_declare "scripts/test-all-parallel-benchmark" "*" \
+  "self-SUT (#14131): times sandboxed runner arms — wall-clock is the measurement and requires a quiet host"
 
 # #14136 (R10/R11 contingent remedy after #14157 repriced durations and pushed census-wall to 143755 ms > 142000 ms):
 # grep-false-positive lock:test-all — only mentions test-all.sh in a header comment ("scripts/test-all.sh's scripts
