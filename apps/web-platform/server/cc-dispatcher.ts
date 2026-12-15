@@ -4223,7 +4223,7 @@ export const realSdkQueryFactory: QueryFactory = async (
             spawnForwarder: () => spawnEgressForwarder(args.conversationId, activeWorkspaceId, egressEpochAtGrant, { chain: true }),
             armForwarder: armEgressForwarder,
             channelDepsFactory: createBrokerChannelDepsFactory({
-              allowedRepositories: brokerPosture.admission.scope.repositories,
+              allowedRepositories: brokerPosture.admission.scope?.repositories ?? [],
               sendToClient: defaultSendToClient,
             }),
           });

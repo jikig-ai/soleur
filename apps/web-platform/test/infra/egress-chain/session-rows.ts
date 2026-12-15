@@ -608,7 +608,7 @@ ROWS["core-dump-limits"] = async ({ main: c }) => {
 
 /**
  * Gate B-3 item 13(a) (PR-3c #11637, CTO T6, CLO L-3c-5, Guard 5):
- * Taps the production `server/logger.ts` stream at `debug` level while driving real `iron-proxy` traffic carrying unique
+ * Taps the production `server/logger.ts` stream at `debug` level while driving real egress-injector traffic carrying unique
  * path/query sentinels across an allowlisted read, a refused off-allowlist request, and stub upstream errors (502 and
  * socket reset) through `pipeScrubbedLines`. Asserts non-vacuously >= 1 `child-line` captured, closed B-4 keys only on
  * every `child-line`, and zero sentinel/token/stand-in leakage at any log level.
