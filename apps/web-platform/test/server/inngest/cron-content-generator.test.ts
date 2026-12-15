@@ -299,6 +299,30 @@ describe("CONTENT_GENERATOR_PROMPT — STEP 4 CI-deferred validation (#4987)", (
   });
 });
 
+describe("CONTENT_GENERATOR_PROMPT — blog slug & pillar parity guardrails (Ref #13980)", () => {
+  const step2 =
+    CONTENT_GENERATOR_PROMPT.match(/^STEP 2 —[\s\S]*?(?=\n\nSTEP 3 —)/m)?.[0] ?? "";
+
+  it("STEP 2 enforces slug-only blog filename with no YYYY-MM-DD- prefix and unquoted date", () => {
+    expect(step2.length).toBeGreaterThan(0);
+    expect(step2).toMatch(
+      /^Write the blog file as plugins\/soleur\/docs\/blog\/<slug>\.md with NO YYYY-MM-DD- filename prefix\b/m,
+    );
+    expect(step2).toContain("unquoted frontmatter date: YYYY-MM-DD");
+    expect(step2).toContain("blog_redirect_pairs");
+    expect(step2).not.toContain("YYYY-MM-DD-<slug>");
+    expect(step2).not.toContain('date: "YYYY-MM-DD"');
+  });
+
+  it("STEP 2 forbids unregistered pillar: frontmatter keys", () => {
+    expect(step2.length).toBeGreaterThan(0);
+    expect(step2).toMatch(
+      /^Do NOT set a pillar: frontmatter key on generated posts\b/m,
+    );
+    expect(step2).toContain("plugins/soleur/docs/_data/pillars.js");
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Silence-hole fallback guard (#4960). The handler can terminate without the
 // prompt's STEP 6 audit issue (mid-eval crash / API 500 / max-turns kill); the
