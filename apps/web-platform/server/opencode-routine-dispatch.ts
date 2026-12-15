@@ -4,10 +4,11 @@ import type { EngineDataEgressEvidence } from "./agent-engine-data-egress-policy
 import type { ReviewedEngineRegistry } from "./agent-engine-adapter-factory";
 import { OPENCODE_ENGINE_ID, opencodeError } from "./opencode-route-config";
 import {
-  createOpencodeWebEngineFactoriesForBinding,
+  createOpencodeWebEngineFactoriesForBindingPrepared,
 } from "./opencode-web-runtime";
 import {
   prepareOpencodeRuntimeForBinding,
+  readOpencodePersistedBinding,
   type OpencodeDispatchRuntimeOptions,
 } from "./opencode-conversation-dispatch";
 
@@ -27,7 +28,6 @@ export interface OpencodeRoutineDispatchOptions {
   /** Required (#14188 Phase 3): no selection-less OpenCode dispatch path. */
   selection: EngineSelection;
   evidence: EngineDataEgressEvidence;
-  workspaceId?: string;
   registry?: ReviewedEngineRegistry;
 }
 
@@ -36,21 +36,13 @@ export async function* dispatchOpencodeRoutineRun(
   options: OpencodeRoutineDispatchOptions,
 ): AsyncGenerator<EngineEvent> {
   const persisted = await options.repository.getRoutineRun(options.routineId, options.routineRunId);
-  const binding = persisted && typeof persisted === "object" && "binding" in persisted
-    ? (persisted as { binding: { engineId?: unknown; authMode?: unknown; workspaceId?: unknown } }).binding
-    : null;
-  if (!binding || binding.engineId !== OPENCODE_ENGINE_ID || typeof binding.authMode !== "string") {
-    throw opencodeError("persisted routine is not OpenCode-bound", "opencode_binding_mismatch");
-  }
-  const workspaceId = typeof binding.workspaceId === "string" && binding.workspaceId
-    ? binding.workspaceId
-    : (options.workspaceId ?? options.runtime.workspaceId ?? "");
+  const binding = readOpencodePersistedBinding(persisted, options.context.binding?.workspaceId);
   const runtime = await prepareOpencodeRuntimeForBinding(
     options.runtime,
     { engineId: OPENCODE_ENGINE_ID, authMode: binding.authMode },
-    workspaceId,
+    binding.workspaceId,
   );
-  const factories = createOpencodeWebEngineFactoriesForBinding(runtime);
+  const factories = createOpencodeWebEngineFactoriesForBindingPrepared(runtime);
   if (!factories.opencode) {
     throw opencodeError("OpenCode adapter factory is unavailable", "opencode_adapter_unavailable");
   }

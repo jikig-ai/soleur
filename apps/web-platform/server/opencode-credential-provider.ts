@@ -122,6 +122,15 @@ export function createOpencodeByokProviderForUser(userId: string, providerId: st
  * DC-2/DC-9: cap values are operator-set per tenant; this code wires the
  * check and invents no numbers.
  */
+/** Branded Model-1 providers (#14219): only providers minted by
+ *  `createOpencodeModel1Provider` (derived-cap lease) are members — a
+ *  caller-supplied look-alike is rejected at prepared production
+ *  construction. WeakSet brand mirrors the route-verdict brand. */
+const brandedModel1Providers = new WeakSet<object>();
+export function isBrandedOpencodeModel1Provider(value: unknown): boolean {
+  return typeof value === "object" && value !== null && brandedModel1Providers.has(value);
+}
+
 export function createOpencodeModel1Provider(options: {
   providerId: string;
   loadKey: () => Promise<string | null>;
@@ -129,7 +138,7 @@ export function createOpencodeModel1Provider(options: {
   now?: () => number;
   leaseTtlMs?: number;
 }): OpencodeAuthProvider {
-  return createOpencodeLeaseProvider({
+  const provider = createOpencodeLeaseProvider({
     mode: "model1",
     providerId: options.providerId,
     now: options.now,
@@ -145,4 +154,6 @@ export function createOpencodeModel1Provider(options: {
       return accessToken;
     },
   });
+  brandedModel1Providers.add(provider);
+  return provider;
 }

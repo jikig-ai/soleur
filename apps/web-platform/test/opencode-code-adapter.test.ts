@@ -13,6 +13,7 @@ import {
 } from "@/server/opencode-code-adapter";
 import { OPENCODE_ENGINE_ID, resolveOpencodeRoute, type OpencodeRoute } from "@/server/opencode-route-config";
 import { createOpencodeTenantRoots, type OpencodeRunProcess } from "@/server/opencode-launcher";
+import { buildOpencodeSandboxConfig } from "@/server/opencode-conversation-dispatch";
 
 const provider = (mode: "byok" | "model1"): OpencodeAuthProvider => ({
   mode,
@@ -261,6 +262,28 @@ describe("OpenCode run transport (fake launcher)", () => {
       .rejects.toMatchObject({ code: "opencode_route_verdict_invalid" });
     expect(launcherFor).not.toHaveBeenCalled();
     expect(decisions).toEqual([expect.objectContaining({ enabled: false, reason: "verdict_invalid" })]);
+  });
+
+  it("#14220 transport consumes a branded sandboxConfig: sibling tenantKey refuses before spawn, matching passes", async () => {
+    const tenantBase = mkdtempSync(join(tmpdir(), "opencode-sandbox-transport-"));
+    const sandboxConfig = buildOpencodeSandboxConfig(join(tenantBase, "ws-own"), { tenantBase, tenantKey: "tenant-1" });
+    const launcherFor = vi.fn(() => ({ spawnRun: () => fakeProc([]) }) as never);
+    const sibling = createOpencodeRunTransport({
+      verdict: verdictOf(route), tenantBase: () => tenantBase, tenantKey: "tenant-2",
+      launcherFor, dataClass: "synthetic", sandboxConfig,
+    });
+    const gen = sibling.start({ runId: "run-1" } as never, { text: "hi", attachmentIds: [] }, lease);
+    await expect((async () => { for await (const _e of gen) { /* drain */ } })())
+      .rejects.toMatchObject({ code: "opencode_sandbox_deny_read_incomplete" });
+    expect(launcherFor).not.toHaveBeenCalled();
+
+    const matching = createOpencodeRunTransport({
+      verdict: verdictOf(route), tenantBase: () => tenantBase, tenantKey: "tenant-1",
+      launcherFor, dataClass: "synthetic", sandboxConfig,
+    });
+    for await (const _e of matching.start({ runId: "run-2" } as never, { text: "hi", attachmentIds: [] }, lease)) { /* drain */ }
+    expect(launcherFor).toHaveBeenCalledTimes(1);
+    rmSync(tenantBase, { recursive: true, force: true });
   });
 
   it("abandoning iteration kills the subprocess (#14179)", async () => {

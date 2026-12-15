@@ -16,11 +16,9 @@ const baseRuntime = (over: Partial<OpencodeDispatchRuntimeOptions> = {}): Openco
   userId: "user-1",
   providerId: "openai",
   modelId: "openai/gpt-synthetic#default",
-  transport: {} as never,
   tenantBase: () => "/tmp/opencode-routine-test",
   tenantKey: "tenant-1",
   cwd: "/srv/opencode-routine-test",
-  byokProvider,
   factLoaders: {
     loadEuTenant: async () => false,
     checkCapWithinLimit: async () => true,
@@ -65,13 +63,20 @@ async function drain(gen: AsyncGenerator<unknown>): Promise<unknown[]> {
   return events;
 }
 
+const contextFor = (workspaceId = "ws-1") => ({
+  runId: "run-1",
+  binding: { workspaceId, execution: { kind: "routine" as const, routineId: "routine-1", routineRunId: "routine-run-1" }, engineId: "opencode", authMode: "byok", adapterVersion: "opencode-v1", boundAt: "2026-12-15T00:00:00Z" },
+  idempotencyKey: "idem-1",
+  signal: new AbortController().signal,
+});
+
 const baseOptions = (persisted: unknown, runtime: OpencodeDispatchRuntimeOptions) => ({
   repository: repositoryFor(persisted),
   runtime,
   routineId: "routine-1",
   routineRunId: "routine-run-1",
   input: { text: "hi", attachmentIds: [] },
-  context: {} as never,
+  context: contextFor(),
   selection, evidence,
 });
 
@@ -97,6 +102,26 @@ describe("dispatchOpencodeRoutineRun (#14188 Phase 4)", () => {
         checkCapWithinLimit: async () => { throw new Error("cap store down"); },
       },
     }))))).rejects.toMatchObject({ code: "opencode_cap_check_failed" });
+  });
+
+  it("refuses a persisted binding with no workspaceId typed (no caller substitution)", async () => {
+    const persisted = { id: "run-1", binding: binding({ workspaceId: undefined }) };
+    await expect(drain(dispatchOpencodeRoutineRun({
+      ...baseOptions(persisted, baseRuntime()), workspaceId: "ws-1",
+    } as never))).rejects.toMatchObject({ code: "opencode_binding_mismatch" });
+  });
+
+  it("refuses when persisted workspaceId differs from context binding workspaceId", async () => {
+    const persisted = { id: "run-1", binding: binding({ workspaceId: "ws-other" }) };
+    await expect(drain(dispatchOpencodeRoutineRun(baseOptions(persisted, baseRuntime()))))
+      .rejects.toMatchObject({ code: "opencode_binding_mismatch" });
+  });
+
+  it("smuggled spawnImpl alone is rejected by production dispatch", async () => {
+    const persisted = { id: "run-1", binding: binding() };
+    await expect(drain(dispatchOpencodeRoutineRun(baseOptions(persisted, baseRuntime({
+      enabled: true, spawnImpl: vi.fn(),
+    } as never))))).rejects.toMatchObject({ code: "opencode_test_seam_forbidden" });
   });
 
   it("smuggled binaryPath runtime option is rejected by the production factory", async () => {

@@ -26,6 +26,7 @@ import {
   buildOpencodeRunArgs,
   createOpencodeTenantRoots,
   eraseOpencodeTenantRoots,
+  isBrandedOpencodeSandboxConfig,
   registerLiveOpencodeRun,
   stopLiveOpencodeRunsOnTenantRoot,
   unregisterLiveOpencodeRun,
@@ -33,6 +34,7 @@ import {
   type OpencodeRunProcess,
   type OpencodeTenantRoots,
 } from "./opencode-launcher";
+import type { AgentSandboxConfig } from "./agent-runner-sandbox-config";
 import { warnSilentFallback } from "./observability";
 
 export interface OpencodeCredentialLease {
@@ -308,6 +310,10 @@ export interface OpencodeRunTransportOptions {
   /** Builds the launcher for one spawn; tests inject a fake binary process. */
   launcherFor: (args: readonly string[], env: Record<string, string>, roots: OpencodeTenantRoots) => OpencodeLauncher;
   rootsFor?: (base: string, tenantKey: string) => OpencodeTenantRoots;
+  /** Branded dispatch-built sandbox config (#14220): when present, spawn
+   *  refuses unless its denyRead exactly covers every derived tenant root
+   *  for THIS transport's tenantKey. Unbranded configs refuse at creation. */
+  sandboxConfig?: AgentSandboxConfig;
 }
 
 /**
@@ -316,6 +322,12 @@ export interface OpencodeRunTransportOptions {
  * emitted pre-spawn. Continue resumes via `--session <nativeId>`.
  */
 export function createOpencodeRunTransport(options: OpencodeRunTransportOptions): OpencodeCodeAdapterTransport {
+  if (options.sandboxConfig !== undefined && !isBrandedOpencodeSandboxConfig(options.sandboxConfig)) {
+    throw opencodeError(
+      "OpenCode sandbox config is not a dispatch-built branded config",
+      "opencode_sandbox_config_invalid",
+    );
+  }
   const route: OpencodeRoute = options.verdict?.route;
   const rootsFor = options.rootsFor ?? createOpencodeTenantRoots;
   const active = new Map<string, OpencodeRunProcess>();
@@ -376,6 +388,22 @@ export function createOpencodeRunTransport(options: OpencodeRunTransportOptions)
     // spawn path (`createOpencodeLauncher` endpoint opt) — not again here.
     routeDecision(context, lease, true);
     const roots = rootsFor(options.tenantBase(), options.tenantKey);
+    // Sandbox consumption (#14220): a dispatch-built config must deny-read
+    // EVERY derived root for this tenantKey exactly — a sibling tenant's
+    // roots (or a config built for another tenant) refuse before spawn.
+    if (options.sandboxConfig) {
+      const denyRead = options.sandboxConfig.filesystem.denyRead;
+      const derivedRoots = [
+        roots.tenantRoot, roots.home, roots.configHome, roots.dataHome,
+        roots.cacheHome, roots.stateHome, roots.configDir, roots.dataDir,
+      ];
+      if (!derivedRoots.every((root) => denyRead.includes(root))) {
+        throw opencodeError(
+          "OpenCode sandbox denyRead does not cover every derived tenant root",
+          "opencode_sandbox_deny_read_incomplete",
+        );
+      }
+    }
     const args = buildOpencodeRunArgs({
       model: route.modelId, message: input.text, sessionId,
     });

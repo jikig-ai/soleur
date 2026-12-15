@@ -224,10 +224,10 @@ describe("opencode sandbox deny-read of tenant roots (Phase 4.3)", () => {
     expect(cfg.filesystem.denyRead).not.toContain(own);
   });
 
-  it("real-sandbox arm attempted and recorded blocked (Stage-1 gated); env-shape approved set stays empty (#14188 Phase 5)", () => {
-    // Attempted 2026-12-15 at the base-owning seam above; the live bwrap
-    // arm remains gated on the Stage-1 sandbox epic, so it is recorded
-    // blocked here and no provider is approved.
+  it("env-shape approved set stays empty (real-sandbox arm recorded blocked, Stage-1 gated) (#14188 Phase 5)", () => {
+    // The live bwrap arm remains gated on the Stage-1 sandbox epic and is
+    // recorded blocked in the design doc; this row pins only the invariant
+    // asserted here: no provider is gauntlet-approved for env shape.
     expect(OPENCODE_ENV_SHAPE_GAUNTLET_APPROVED_PROVIDERS.size).toBe(0);
   });
 });

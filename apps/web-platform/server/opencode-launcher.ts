@@ -47,11 +47,29 @@ export function opencodeTenantSegment(tenantKey: string): string {
 }
 
 /**
+ * Branded OpenCode sandbox config (#14220): only a config minted by
+ * `buildOpencodeSandboxConfig` (dispatch seam) is a member — a caller-
+ * supplied raw look-alike is rejected at production construction and at
+ * transport spawn. WeakSet brand mirrors the route-verdict brand.
+ */
+const brandedSandboxConfigs = new WeakSet<object>();
+export function brandOpencodeSandboxConfig<T extends object>(config: T): T {
+  brandedSandboxConfigs.add(config);
+  return config;
+}
+export function isBrandedOpencodeSandboxConfig(value: unknown): boolean {
+  return typeof value === "object" && value !== null && brandedSandboxConfigs.has(value);
+}
+
+/**
  * Per-tenant HOME + all four XDG roots (measured necessity: setting only
  * HOME lets XDG_CACHE_HOME etc. resolve back to a shared host dir).
  * Every root is created 0700 — the opencode data dir holds the session DB
- * and logs and must be deny-read from the tenant's own tools; that wiring is
- * a recorded residual at the future production-caller seam (#14182).
+ * and logs and must be deny-read from the tenant's own tools. Wiring
+ * (#14220): the dispatch seam builds a branded sandbox config from these
+ * roots and the transport refuses spawn unless denyRead exactly covers
+ * them; OS-level bwrap enforcement on the second-order subprocess remains
+ * the recorded #9773 residual.
  * A missing/relative base fails closed typed (#14178): no silent /tmp.
  */
 export function createOpencodeTenantRoots(base: string, tenantKey: string): OpencodeTenantRoots {

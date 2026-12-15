@@ -25,11 +25,9 @@ const baseRuntime = (over: Partial<OpencodeDispatchRuntimeOptions> = {}): Openco
   userId: "user-1",
   providerId: "openai",
   modelId: "openai/gpt-synthetic#default",
-  transport: {} as never,
   tenantBase: () => "/tmp/opencode-dispatch-test",
   tenantKey: "tenant-1",
   cwd: "/srv/opencode-dispatch-test",
-  byokProvider,
   factLoaders: {
     loadEuTenant: async () => false,
     checkCapWithinLimit: async () => true,
@@ -68,6 +66,13 @@ const evidence = {
   approvalRequired: false,
 };
 
+const contextFor = (workspaceId = "ws-1") => ({
+  runId: "run-1",
+  binding: { workspaceId, execution: { kind: "conversation" as const, conversationId: "conv-1" }, engineId: "opencode", authMode: "byok", adapterVersion: "opencode-v1", boundAt: "2026-12-15T00:00:00Z" },
+  idempotencyKey: "idem-1",
+  signal: new AbortController().signal,
+});
+
 async function drain(gen: AsyncGenerator<unknown>): Promise<unknown[]> {
   const events: unknown[] = [];
   for await (const event of gen) events.push(event);
@@ -101,6 +106,78 @@ describe("deriveOpencodeRequestFacts (#14188 Phase 2)", () => {
     expect(prepared.euTenant).toBe(true);
     expect(prepared.capWithinLimit).toBe(false);
   });
+
+  // #14223 TD-02: derived cap feeds the Model-1 lease (single derivation).
+  const preparedModel1 = (checkCapWithinLimit: () => Promise<boolean>) => prepareOpencodeRuntimeForBinding(
+    baseRuntime({
+      providerId: "openai",
+      factLoaders: {
+        loadEuTenant: async () => false,
+        checkCapWithinLimit: vi.fn(checkCapWithinLimit),
+        loadModel1Key: async () => "synthetic-model1-key",
+      },
+    }),
+    { engineId: "opencode", authMode: "model1" },
+    "ws-1",
+  );
+
+  it("cap false: prepared Model-1 lease acquire refuses typed", async () => {
+    const prepared = await preparedModel1(async () => false);
+    await expect(prepared.model1Provider!.acquire()).rejects.toMatchObject({ code: "opencode_cap_exceeded" });
+  });
+
+  it("cap throw: derivation refuses typed before any lease can acquire", async () => {
+    await expect(preparedModel1(async () => { throw new Error("cap store down"); }))
+      .rejects.toMatchObject({ code: "opencode_cap_check_failed" });
+  });
+
+  it("cap true control: prepared Model-1 lease acquire succeeds", async () => {
+    const prepared = await preparedModel1(async () => true);
+    await expect(prepared.model1Provider!.acquire()).resolves.toMatchObject({ accessToken: "synthetic-model1-key", credentialSource: "model1" });
+  });
+
+  it("cap derivation is single: loader runs once across resolver snapshot and lease acquire", async () => {
+    let calls = 0;
+    const prepared = await preparedModel1(async () => { calls += 1; return true; });
+    await prepared.model1Provider!.acquire();
+    await prepared.model1Provider!.acquire();
+    expect(calls).toBe(1);
+  });
+
+  it("smuggled model1Provider in dispatch runtime is rejected in prepare", async () => {
+    await expect(prepareOpencodeRuntimeForBinding(
+      baseRuntime({ model1Provider: byokProvider, factLoaders: { loadEuTenant: async () => false, checkCapWithinLimit: async () => true } } as never),
+      { engineId: "opencode", authMode: "model1" },
+      "ws-1",
+    )).rejects.toMatchObject({ code: "opencode_test_seam_forbidden" });
+  });
+
+  it.each([
+    ["transport", { transport: {} as never }],
+    ["spawnImpl", { spawnImpl: vi.fn() }],
+    ["byokProvider", { byokProvider }],
+    ["createOpencode", { createOpencode: vi.fn(() => ({}) as never) }],
+  ])("smuggled %s in dispatch runtime is rejected in prepare", async (_label, seam) => {
+    await expect(prepareOpencodeRuntimeForBinding(
+      baseRuntime(seam as never),
+      { engineId: "opencode", authMode: "byok" },
+      "ws-1",
+    )).rejects.toMatchObject({ code: "opencode_test_seam_forbidden" });
+  });
+
+  // #14220: dispatch-path sandbox config deny-reads roots bound to persisted workspaceId.
+  it("prepared sandboxConfig deny-reads every root derived for the persisted workspace (tenantKey bound)", async () => {
+    const { createOpencodeTenantRoots } = await import("@/server/opencode-launcher");
+    const prepared = await prepareOpencodeRuntimeForBinding(baseRuntime(), { engineId: "opencode", authMode: "byok" }, "ws-1");
+    expect(prepared.tenantKey).toBe("ws-1");
+    expect(prepared.sandboxConfig).toBeDefined();
+    const roots = createOpencodeTenantRoots("/tmp/opencode-dispatch-test", "ws-1");
+    for (const root of [roots.tenantRoot, roots.home, roots.configHome, roots.dataHome, roots.cacheHome, roots.stateHome, roots.configDir, roots.dataDir]) {
+      expect(prepared.sandboxConfig!.filesystem.denyRead, root).toContain(root);
+    }
+    const sibling = createOpencodeTenantRoots("/tmp/opencode-dispatch-test", "ws-2");
+    expect(prepared.sandboxConfig!.filesystem.denyRead).not.toContain(sibling.tenantRoot);
+  });
 });
 
 describe("dispatchOpencodeConversationRun (#14188 Phase 4)", () => {
@@ -111,7 +188,7 @@ describe("dispatchOpencodeConversationRun (#14188 Phase 4)", () => {
       runtime: baseRuntime(),
       conversationId: "conv-1",
       input: { text: "hi", attachmentIds: [] },
-      context: {} as never,
+      context: contextFor(),
       selection, evidence,
     }))).rejects.toMatchObject({ code: "opencode_binding_mismatch" });
   });
@@ -123,7 +200,7 @@ describe("dispatchOpencodeConversationRun (#14188 Phase 4)", () => {
       runtime: baseRuntime({ enabled: undefined }),
       conversationId: "conv-1",
       input: { text: "hi", attachmentIds: [] },
-      context: {} as never,
+      context: contextFor(),
       selection, evidence,
     }))).rejects.toMatchObject({ code: "opencode_adapter_unavailable" });
   });
@@ -135,12 +212,37 @@ describe("dispatchOpencodeConversationRun (#14188 Phase 4)", () => {
       runtime: baseRuntime({ enabled: true, routeTable: [] } as never),
       conversationId: "conv-1",
       input: { text: "hi", attachmentIds: [] },
-      context: {} as never,
+      context: contextFor(),
       selection, evidence,
     }))).rejects.toMatchObject({ code: "opencode_test_seam_forbidden" });
   });
 
-  it("selection flows to registry.resolve: disabled definition throws engine_disabled", async () => {
+  it("refuses a persisted binding with no workspaceId typed (no caller substitution)", async () => {
+    const persisted = { id: "run-1", binding: binding({ workspaceId: undefined }) };
+    await expect(drain(dispatchOpencodeConversationRun({
+      repository: repositoryFor(persisted),
+      runtime: baseRuntime(),
+      conversationId: "conv-1",
+      input: { text: "hi", attachmentIds: [] },
+      context: contextFor("ws-1"),
+      selection, evidence,
+      workspaceId: "ws-1",
+    } as never))).rejects.toMatchObject({ code: "opencode_binding_mismatch" });
+  });
+
+  it("refuses when persisted workspaceId differs from context binding workspaceId", async () => {
+    const persisted = { id: "run-1", binding: binding({ workspaceId: "ws-other" }) };
+    await expect(drain(dispatchOpencodeConversationRun({
+      repository: repositoryFor(persisted),
+      runtime: baseRuntime(),
+      conversationId: "conv-1",
+      input: { text: "hi", attachmentIds: [] },
+      context: contextFor("ws-1"),
+      selection, evidence,
+    }))).rejects.toMatchObject({ code: "opencode_binding_mismatch" });
+  });
+
+  it("fixture model refuses at the production resolver before dispatch (selection gating pinned in agent-engine-dispatch.test.ts)", async () => {
     const persisted = { id: "run-1", binding: binding() };
     const registry = createEngineRegistry([{
       id: "opencode", version: "opencode-v1", transport: "remote",
@@ -157,7 +259,7 @@ describe("dispatchOpencodeConversationRun (#14188 Phase 4)", () => {
       runtime: baseRuntime({ enabled: true }),
       conversationId: "conv-1",
       input: { text: "hi", attachmentIds: [] },
-      context: {} as never,
+      context: contextFor(),
       selection, evidence, registry,
     }))).rejects.toMatchObject({ code: "opencode_route_unavailable" });
   });

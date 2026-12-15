@@ -19,18 +19,27 @@ import {
 } from "./opencode-route-config";
 import {
   createOpencodeLauncher,
+  isBrandedOpencodeSandboxConfig,
   resolveOpencodeBinary,
   type OpencodeSpawnFn,
 } from "./opencode-launcher";
-import { createOpencodeByokProviderForUser } from "./opencode-credential-provider";
+import {
+  createOpencodeByokProviderForUser,
+  isBrandedOpencodeModel1Provider,
+} from "./opencode-credential-provider";
+import type { AgentSandboxConfig } from "./agent-runner-sandbox-config";
 import { warnSilentFallback } from "./observability";
 import type { OpencodeAuthMode } from "./opencode-route-config";
 
 /**
- * Production options (#14188 Phase 1): no route table, no binary path.
- * Production resolves only against `OPENCODE_PRODUCTION_ROUTES` and the
- * pin-only binary; smuggled keys are runtime-rejected typed. Fixture
- * injection lives on `createOpencodeWebEngineFactoriesForTest` only.
+ * Production options (#14188 Phase 1, #14219): no route table, binary
+ * path, transport, spawn, adapter-construction, or credential-provider
+ * injection. Production resolves only against `OPENCODE_PRODUCTION_ROUTES`
+ * and the pin-only binary; smuggled keys are runtime-rejected typed.
+ * Fixture injection lives on the internal options
+ * (`OpencodeWebRuntimeInternalOptions`, ForTest factories only); the
+ * dispatch-prepared path (`OpencodeWebRuntimePreparedOptions`) carries
+ * only dispatch-minted branded artifacts (Model-1 lease, sandbox config).
  */
 export interface OpencodeWebRuntimeOptions {
   userId: string;
@@ -52,18 +61,36 @@ export interface OpencodeWebRuntimeOptions {
   runId?: string;
   /** Synthetic-only until Phase 5 criteria are recorded (default synthetic). */
   dataClass?: "synthetic" | "customer";
-  transport?: OpencodeCodeAdapterTransport;
   tenantBase?: () => string;
   tenantKey?: string;
   cwd?: string;
   onRouteDecision?: (event: OpencodeRouteDecisionEvent) => void;
   workspaceId?: string;
+  additionalFactories?: Readonly<Record<string, EngineAdapterFactory>>;
+  /** Dispatch-built branded sandbox config (#14220); raw configs reject. */
+  sandboxConfig?: AgentSandboxConfig;
+}
+
+/** Internal construction options: test-seam keys exist ONLY here. */
+export interface OpencodeWebRuntimeInternalOptions extends OpencodeWebRuntimeOptions {
+  routeTable?: readonly OpencodeRoute[];
+  binaryPath?: string;
+  transport?: OpencodeCodeAdapterTransport;
   byokProvider?: OpencodeAuthProvider;
   model1Provider?: OpencodeAuthProvider;
-  additionalFactories?: Readonly<Record<string, EngineAdapterFactory>>;
   createOpencode?: (transport: OpencodeCodeAdapterTransport, auth: OpencodeAuthBoundary) => EngineAdapter;
   /** Test seam: replace the node spawn used by the default launcher. */
   spawnImpl?: typeof spawn;
+}
+
+/**
+ * Prepared production options (#14219): the dispatch seam's own output —
+ * public fields plus a dispatch-constructed BRANDED Model-1 provider
+ * (derived-cap lease). Caller-supplied providers are not admitted here:
+ * prepare builds the provider, this entry only verifies the brand.
+ */
+export interface OpencodeWebRuntimePreparedOptions extends OpencodeWebRuntimeOptions {
+  model1Provider?: OpencodeAuthProvider;
 }
 
 export interface OpencodeWebBinding {
@@ -75,24 +102,39 @@ function routeUnavailable(reason: OpencodeRouteDenyReason): Error {
   return opencodeError(`OpenCode route unavailable (${reason})`, "opencode_route_unavailable", { reason });
 }
 
-/** Internal construction options: test-seam keys exist ONLY here. */
-interface OpencodeWebRuntimeInternalOptions extends OpencodeWebRuntimeOptions {
-  routeTable?: readonly OpencodeRoute[];
-  binaryPath?: string;
-}
-
 /**
- * Production seam guard (#14188 Phase 1): runs FIRST, before candidate
- * lookup or transport construction. TypeScript removal alone is bypassable
- * by JS callers, so smuggled `routeTable`/`binaryPath` keys and a smuggled
- * `opencode` factory via `additionalFactories` fail typed here.
+ * Production seam guard (#14188 Phase 1, #14219): runs FIRST, before
+ * candidate lookup or transport construction. TypeScript removal alone
+ * is bypassable by JS callers, so every fabrication key is runtime-
+ * rejected typed per mode: production admits none; prepared admits only
+ * a branded dispatch-minted Model-1 provider; test admits fixtures.
+ * A raw (unbranded) sandboxConfig and a smuggled `opencode` factory are
+ * refused on every path.
  */
-function assertNoProductionTestSeams(options: OpencodeWebRuntimeInternalOptions): void {
-  if ("routeTable" in options || "binaryPath" in options) {
+function assertNoProductionTestSeams(
+  options: OpencodeWebRuntimeInternalOptions,
+  mode: "production" | "prepared" | "test",
+): void {
+  const seamForbidden = () => {
     throw opencodeError(
-      "OpenCode production construction forbids routeTable/binaryPath seams",
+      "OpenCode production construction forbids fabrication seams",
       "opencode_test_seam_forbidden",
     );
+  };
+  if (mode !== "test") {
+    if (
+      "routeTable" in options || "binaryPath" in options || "transport" in options ||
+      "spawnImpl" in options || "createOpencode" in options || "byokProvider" in options
+    ) {
+      seamForbidden();
+    }
+    if (mode === "production" && "model1Provider" in options) seamForbidden();
+    if (mode === "prepared" && "model1Provider" in options && !isBrandedOpencodeModel1Provider(options.model1Provider)) {
+      seamForbidden();
+    }
+  }
+  if (options.sandboxConfig !== undefined && !isBrandedOpencodeSandboxConfig(options.sandboxConfig)) {
+    seamForbidden();
   }
   assertNoSmuggledOpencodeFactory(options);
 }
@@ -107,6 +149,15 @@ function assertNoSmuggledOpencodeFactory(options: OpencodeWebRuntimeInternalOpti
   }
 }
 
+/** ForTest gate (#14219): fixture construction refuses outside tests. */
+function assertTestEnvironment(): void {
+  if (process.env.VITEST || process.env.NODE_ENV === "test") return;
+  throw opencodeError(
+    "OpenCode ForTest factories are test-only",
+    "opencode_test_seam_forbidden",
+  );
+}
+
 /**
  * Factory wiring (codex-web-runtime mirror). Fail-closed at construction
  * through the ONE resolver (#14176): residency, founder cap, billing,
@@ -118,10 +169,9 @@ function assertNoSmuggledOpencodeFactory(options: OpencodeWebRuntimeInternalOpti
  */
 function createOpencodeWebEngineFactoriesInternal(
   options: OpencodeWebRuntimeInternalOptions,
-  allowTestSeams: boolean,
+  mode: "production" | "prepared" | "test",
 ): Partial<Record<string, EngineAdapterFactory>> {
-  if (allowTestSeams) assertNoSmuggledOpencodeFactory(options);
-  else assertNoProductionTestSeams(options);
+  assertNoProductionTestSeams(options, mode);
   const dataClass = options.dataClass ?? "synthetic";
   const routeTable = options.routeTable ?? OPENCODE_PRODUCTION_ROUTES;
   const candidate = routeTable.find(
@@ -220,6 +270,7 @@ function createOpencodeWebEngineFactoriesInternal(
     tenantBase: options.tenantBase!,
     tenantKey: options.tenantKey ?? options.userId,
     dataClass,
+    sandboxConfig: options.sandboxConfig,
     onRouteDecision: options.onRouteDecision,
     launcherFor: (args, env) => createOpencodeLauncher({
       command: resolveOpencodeBinary({ binaryPath: options.binaryPath }),
@@ -245,19 +296,20 @@ function createOpencodeWebEngineFactoriesInternal(
 export function createOpencodeWebEngineFactories(
   options: OpencodeWebRuntimeOptions,
 ): Partial<Record<string, EngineAdapterFactory>> {
-  return createOpencodeWebEngineFactoriesInternal(options, false);
+  return createOpencodeWebEngineFactoriesInternal(options, "production");
 }
 
 /**
- * TEST-ONLY construction path (#14188 Phase 1): fixture route table and
- * binary injection for existing unit fixtures. Production dispatch modules
- * must never call this — the production-seams suite pins the public
- * factory's runtime rejection of the same keys.
+ * TEST-ONLY construction path (#14188 Phase 1, #14219): fixture route
+ * table and binary injection for unit fixtures. Runtime-gated to a test
+ * environment; production dispatch modules must never call this — the
+ * production-seams suite pins both the gate and an import census.
  */
 export function createOpencodeWebEngineFactoriesForTest(
   options: OpencodeWebRuntimeInternalOptions,
 ): Partial<Record<string, EngineAdapterFactory>> {
-  return createOpencodeWebEngineFactoriesInternal(options, true);
+  assertTestEnvironment();
+  return createOpencodeWebEngineFactoriesInternal(options, "test");
 }
 
 function resolveBindingAuthMode(binding: OpencodeWebBinding): OpencodeAuthMode {
@@ -276,14 +328,32 @@ export function createOpencodeWebEngineFactoriesForBinding(
 ): Partial<Record<string, EngineAdapterFactory>> {
   const authMode = resolveBindingAuthMode(options.binding);
   const { binding: _binding, ...runtime } = options;
-  return createOpencodeWebEngineFactoriesInternal({ ...runtime, authMode }, false);
+  return createOpencodeWebEngineFactoriesInternal({ ...runtime, authMode }, "production");
+}
+
+/**
+ * Prepared production entry (#14219): the ONLY path by which a Model-1
+ * provider reaches construction — the dispatch seam constructs it from
+ * the single derived cap snapshot and it arrives branded. Every other
+ * fabrication key is rejected exactly as in production mode.
+ */
+export function createOpencodeWebEngineFactoriesForBindingPrepared(
+  options: Omit<OpencodeWebRuntimePreparedOptions, "authMode"> & { binding: OpencodeWebBinding },
+): Partial<Record<string, EngineAdapterFactory>> {
+  const authMode = resolveBindingAuthMode(options.binding);
+  const { binding: _binding, ...runtime } = options;
+  return createOpencodeWebEngineFactoriesInternal(
+    { ...runtime, authMode } as OpencodeWebRuntimeInternalOptions,
+    "prepared",
+  );
 }
 
 /** TEST-ONLY binding variant of `createOpencodeWebEngineFactoriesForTest`. */
 export function createOpencodeWebEngineFactoriesForBindingForTest(
   options: Omit<OpencodeWebRuntimeInternalOptions, "authMode"> & { binding: OpencodeWebBinding },
 ): Partial<Record<string, EngineAdapterFactory>> {
+  assertTestEnvironment();
   const authMode = resolveBindingAuthMode(options.binding);
   const { binding: _binding, ...runtime } = options;
-  return createOpencodeWebEngineFactoriesInternal({ ...runtime, authMode }, true);
+  return createOpencodeWebEngineFactoriesInternal({ ...runtime, authMode }, "test");
 }
