@@ -6,11 +6,11 @@
       "display_name": "Cloudflare",
       "repo": "cloudflare/skills",
       "license": "Apache-2.0",
-      "commit_sha": "a1a43d22585ad23bc4e51dc45dd70be030315939",
-      "archive_sha256": "0b90590610450ec6d249f5be1055e67a123dd4b77d806ad6ac03beee89e0df63",
+      "commit_sha": "26a7b484ceb2a820a38febe110d190e8cefc7913",
+      "archive_sha256": "99a54a2724012c96a23263338cda4632570fae30454385fde083568f0cbc94b2",
       "license_sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
       "notice_sha256": null,
-      "last_verified": "2026-12-12",
+      "last_verified": "2026-12-15",
       "include_globs": [
         "skills/**/*.md"
       ],
@@ -191,8 +191,8 @@
       "id": "google-cloud",
       "display_name": "Google Cloud",
       "repo": "google/skills",
-      "commit_sha": "b1e44180e3f334c1df0124e1eefdba3dc6508ffd",
-      "archive_sha256": "86457762bdacb1677fa6aac6cdf96fc13d9a9b591b74966a25a00193e39afa0a",
+      "commit_sha": "2a7e990315e95c9d68ea0898e268faeefa08713f",
+      "archive_sha256": "6f5b5c03ca05853a26a833f6188f1acc9730eed37857d57d3c3f221d0866cefa",
       "license": "Apache-2.0",
       "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
       "notice_sha256": null,
@@ -211,7 +211,7 @@
         "google-reporting-issues-sections"
       ],
       "entry_skill": null,
-      "last_verified": "2026-12-13",
+      "last_verified": "2026-12-15",
       "scan_allowlist": [
         {
           "path": "skills/cloud/agent-platform-tuning/references/hf_datasets.md",
