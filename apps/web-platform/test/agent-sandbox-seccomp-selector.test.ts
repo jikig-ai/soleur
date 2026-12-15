@@ -389,8 +389,9 @@ describe("call-site census", () => {
       "scripts/plugin-root-sandbox-propagation-probe.mjs",
       "scripts/sandbox-canary.mjs",
       "server/agent-runner-query-options.ts",
+      "server/opencode-sandbox.ts",
     ]);
-    expect(f.length).toBe(3); // floor: an empty grep must not pass
+    expect(f.length).toBe(4); // floor: an empty grep must not pass
   });
   it("buildAgentQueryOptions is called from the two runners and the dev probe", () => {
     const lines = grep("\\bbuildAgentQueryOptions\\(", ["server", "scripts"]);

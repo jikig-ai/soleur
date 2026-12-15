@@ -1,9 +1,26 @@
 import { describe, expect, it } from "vitest";
 import { encryptKey } from "@/server/byok";
-import {
-  createOpencodeByokProvider,
-  createOpencodeModel1Provider,
-} from "@/server/opencode-credential-provider";
+import { createOpencodeByokProvider } from "@/server/opencode-credential-provider";
+import { prepareOpencodeRuntimeForBinding } from "@/server/opencode-conversation-dispatch";
+
+// #14228: branded Model-1 providers are minted only by dispatch prepare
+// (derived memoized cap callback) — these rows drive that path, not the
+// former directly-exported mint.
+const preparedModel1Provider = async (cap: boolean, key: string | null) => {
+  const prepared = await prepareOpencodeRuntimeForBinding(
+    {
+      userId: "user-1", providerId: "openai", modelId: "openai/gpt-synthetic#default",
+      factLoaders: {
+        loadEuTenant: async () => false,
+        checkCapWithinLimit: async () => cap,
+        loadModel1Key: async () => key,
+      },
+    },
+    { engineId: "opencode", authMode: "model1" },
+    "ws-1",
+  );
+  return prepared.model1Provider!;
+};
 
 const encryptedRow = (secret: string, userId = "user-1") => {
   const encrypted = encryptKey(secret, userId);
@@ -47,35 +64,33 @@ describe("OpenCode BYOK credential provider (codex provider mirror)", () => {
 });
 
 describe("OpenCode Model-1 (Soleur-owned per-tenant) credential provider", () => {
+  // #14228 (F-02): the branding mint is module-private — no exported helper
+  // brands a caller-supplied cap callback; branded providers come only from
+  // dispatch prepare (pinned in opencode-conversation-dispatch.test.ts).
+  it("#14228 createOpencodeModel1Provider mint is not exported", async () => {
+    const credentialModule = await import("@/server/opencode-credential-provider") as unknown as Record<string, unknown>;
+    expect(credentialModule.createOpencodeModel1Provider).toBeUndefined();
+  });
+
   it("leases the per-tenant Soleur key only when the founder cap check passes", async () => {
-    const provider = createOpencodeModel1Provider({
-      providerId: "openai",
-      loadKey: async () => "sk-per-tenant-model1",
-      capWithinLimit: async () => true,
-      now: () => 1_000, leaseTtlMs: 60_000,
-    });
+    const provider = await preparedModel1Provider(true, "sk-per-tenant-model1");
     expect(provider.mode).toBe("model1");
+    // #14228: branded provider is frozen at mint — post-brand mutation fails.
+    expect(Object.isFrozen(provider)).toBe(true);
+    expect(() => { (provider as { mode: string }).mode = "byok"; }).toThrow();
     const lease = await provider.acquire();
     expect(lease.accessToken).toBe("sk-per-tenant-model1");
     expect(lease.credentialSource).toBe("model1");
-    expect(lease.expiresAt).toBe(61_000);
+    expect(lease.expiresAt).toBeGreaterThan(Date.now());
   });
 
   it("fails closed when the cap check fails — no lease, no fallback", async () => {
-    const provider = createOpencodeModel1Provider({
-      providerId: "openai",
-      loadKey: async () => "sk-per-tenant-model1",
-      capWithinLimit: async () => false,
-    });
+    const provider = await preparedModel1Provider(false, "sk-per-tenant-model1");
     await expect(provider.acquire()).rejects.toMatchObject({ code: "opencode_cap_exceeded" });
   });
 
   it("fails closed with a typed error when no Model-1 key is minted for the tenant", async () => {
-    const provider = createOpencodeModel1Provider({
-      providerId: "openai",
-      loadKey: async () => null,
-      capWithinLimit: async () => true,
-    });
+    const provider = await preparedModel1Provider(true, null);
     await expect(provider.acquire()).rejects.toMatchObject({ code: "opencode_model1_key_missing" });
   });
 });
