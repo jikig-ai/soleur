@@ -944,6 +944,33 @@ describe("reset-label (#13895)", () => {
       expect([r1.status, r2.status, r2.json.reason]).toEqual([200, 503, "conflict"]);
       expect(r2.json.passphrase).toBeUndefined();
     }
+    // Reset commits between release's decide(control) and s.get("kek") -> 503 conflict, NOT 500 kek_missing
+    {
+      const { env, admin, host } = await enrolledEnv();
+      const s = env.__storage("prd");
+      const sentBefore = cap.sent.length;
+      const origGet = s.get.bind(s);
+      let resetDone = false;
+      let resetRes;
+      s.get = async (k) => {
+        if (k === "kek" && !resetDone) {
+          resetDone = true;
+          resetRes = await reset(env, admin, { expect_kek_version: 1 });
+        }
+        return origGet(k);
+      };
+      let rel;
+      try {
+        rel = await release(env, host, { counter: 1 });
+      } finally {
+        s.get = origGet;
+      }
+      expect([resetRes.status, rel.status, rel.json.reason]).toEqual([200, 503, "conflict"]);
+      expect(rel.json.passphrase).toBeUndefined();
+      const evs = cap.events().slice(sentBefore);
+      expect(evs.some((e) => e.tags.event === "refusal" && e.tags.reason === "conflict")).toBe(true);
+      expect(evs.some((e) => e.tags.reason === "kek_missing")).toBe(false);
+    }
   });
 
   test("concurrent enroll (first) + reset-label (expect_kek_version: null) refuses 409 kek_version_mismatch with nonce unconsumed", async () => {

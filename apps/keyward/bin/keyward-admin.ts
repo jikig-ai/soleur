@@ -1080,7 +1080,7 @@ const HEX16_RE = /^[0-9a-f]{16}$/;
 /** Parse and validate `reset-label` CLI flags into the signed Worker request body (exit 64 on error). */
 export function resetLabelBody(f: Readonly<Record<string, string | true>>): ResetLabelBody {
   const label = flagStr(f, "label");
-  if (!label || !(LABELS as readonly string[]).includes(label)) {
+  if (!label || !LABELS.includes(label)) {
     throw new UsageError(`reset-label: --label is required and must be one of ${LABELS.join(", ")}`);
   }
   const rawVer = flagStr(f, "expect-kek-version");

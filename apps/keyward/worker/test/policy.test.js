@@ -206,8 +206,9 @@ describe("validateResetLabel & decideResetLabel (#13895)", () => {
     ["version mismatch (v1 vs expect null)", { meta: { has_kek: true, kek_version: 1 }, hasKekKey: true, expectKekVersion: null }, 409, "kek_version_mismatch"],
     ["orphan kek with non-null expectKekVersion", { meta: null, hasKekKey: true, expectKekVersion: 1 }, 409, "kek_version_mismatch"],
     ["corrupt meta kek_version (0) with non-null expectKekVersion", { meta: { has_kek: true, kek_version: 0 }, hasKekKey: true, expectKekVersion: 1 }, 409, "kek_version_mismatch"],
+    ["corrupt meta kek_version (MAX_SAFE_INTEGER) with non-null expectKekVersion", { meta: { has_kek: true, kek_version: Number.MAX_SAFE_INTEGER }, hasKekKey: true, expectKekVersion: Number.MAX_SAFE_INTEGER }, 409, "kek_version_mismatch"],
   ];
-  test("decideResetLabel refusal table is non-empty (anti-vacuity)", () => expect(refusals.length).toBe(7));
+  test("decideResetLabel refusal table is non-empty (anti-vacuity)", () => expect(refusals.length).toBe(8));
   for (const [name, input, status, reason] of refusals) {
     test(`decideResetLabel refuses ${name}`, () => {
       const d = decideResetLabel(input);
@@ -240,6 +241,11 @@ describe("validateResetLabel & decideResetLabel (#13895)", () => {
       decision: "allow",
       previous_kek_version: null,
       next_kek_version: 5,
+    });
+    expect(decideResetLabel({ meta: { has_kek: true, kek_version: Number.MAX_SAFE_INTEGER }, hasKekKey: true, expectKekVersion: null })).toEqual({
+      decision: "allow",
+      previous_kek_version: null,
+      next_kek_version: 2,
     });
   });
 });
