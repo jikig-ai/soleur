@@ -71,7 +71,7 @@ The `\x1f` byte is the gzip magic header (`0x1f 0x8b`). `cron-content-generator`
 ## Lessons Learned
 
 1. **Next.js Route Handler `Response` objects must carry decoded bytes:** `sendResponse` strips `Content-Encoding` unconditionally; any `node:http`/`node:https` stream proxied into `new Response(...)` MUST negotiate `accept-encoding: identity` upstream and decode any compressed upstream response before returning it.
-2. **`stream.compose` deadlocks on 0-byte compressed streams in Node 26; `stream.pipeline` + `consumerCancelled` handles every lifecycle cleanly:** tracking explicit consumer cancellation inside the Web `ReadableStream` `cancel(reason)` callback prevents custom cancel reasons from firing false-positive Sentry decode errors.
+2. **`stream.compose` deadlocks on 0-byte compressed streams in local Node 26 (prod runs Node 24 LTS); `stream.pipeline` + `consumerCancelled` handles every lifecycle cleanly:** tracking explicit consumer cancellation inside the Web `ReadableStream` `cancel(reason)` callback prevents custom cancel reasons from firing false-positive Sentry decode errors, and sharing an idempotent error reporter across `pipeline` and `webBody.pull()` captures readable-side `Z_BUF_ERROR` on truncated compressed streams.
 
 ## Action Items & Follow-ups
 

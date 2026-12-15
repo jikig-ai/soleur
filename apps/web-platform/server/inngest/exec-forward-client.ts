@@ -2,10 +2,13 @@
 // Inngest step calls (#9137, CTO ruling T3).
 //
 // When decidePlacement returns `forward`, this module replays the step POST
-// verbatim — method, path, full query (fnId/stepId), headers (minus the
-// RFC 7230 hop-by-hop set and Host), raw body — to the exec host's private-TLS
+// — method, path, full query (fnId/stepId), headers (minus the RFC 7230
+// hop-by-hop set, Host, and inbound Accept-Encoding, forcing
+// `accept-encoding: identity`), raw body — to the exec host's private-TLS
 // receiver (EXEC_FORWARD_URL, the literal pin — never request-Host- or
-// env-derived) and streams the response back.
+// env-derived) and streams a decoded Web Response back (stripping upstream
+// `content-encoding`, streaming decompression as defense-in-depth, and failing
+// closed on unsupported/stacked encodings, #14207).
 //
 // Transport: `https.request` with `ca` + `rejectUnauthorized: true` — the same
 // dial shape the session relay uses (session-proxy.ts, NEVER false — that
@@ -31,7 +34,7 @@
 import { request as httpsRequest } from "node:https";
 import { Readable, pipeline, type Transform } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import type { IncomingMessage } from "node:http";
+import type { ClientRequest, IncomingMessage } from "node:http";
 import type { TLSSocket } from "node:tls";
 import {
   constants as zlibConstants,
@@ -40,6 +43,7 @@ import {
   createInflate,
 } from "node:zlib";
 
+import { readHostPrivateIp } from "../host-private-ip";
 import { createChildLogger } from "../logger";
 import { reportSilentFallback } from "../observability";
 import {
@@ -107,11 +111,32 @@ function connectionTokens(raw: string | null | undefined): Set<string> {
   return out;
 }
 
+/** Single-layer upstream `Content-Encoding` algorithms decoded defensively (#14207). */
 export type SupportedUpstreamEncoding = "gzip" | "deflate" | "br";
+
+/** Normalized classification of an upstream `Content-Encoding` header (#14207). */
 export type ResolvedUpstreamEncoding =
   | { kind: "identity" }
   | { kind: "decompress"; encoding: SupportedUpstreamEncoding }
   | { kind: "unsupported"; raw: string };
+
+/** Upper bound on cumulative decompressed bytes for defense-in-depth decoding (#14207). */
+const MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
+const MAX_ENCODING_ERROR_LEN = 64;
+
+function sanitizeEncodingForError(raw: string): string {
+  const cleaned = raw.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, " ").trim();
+  if (cleaned.length <= MAX_ENCODING_ERROR_LEN) return cleaned;
+  return `${cleaned.slice(0, MAX_ENCODING_ERROR_LEN)}...`;
+}
+
+function readErrorCode(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null || !("code" in value)) {
+    return undefined;
+  }
+  const code: unknown = Reflect.get(value, "code");
+  return typeof code === "string" ? code : undefined;
+}
 
 /**
  * Normalize an upstream `Content-Encoding` header for the pinned internal hop.
@@ -156,6 +181,144 @@ function createResponseDecoder(encoding: SupportedUpstreamEncoding): Transform {
       throw new Error(`unexpected encoding: ${String(_exhaustive)}`);
     }
   }
+}
+
+function buildForwardResponseHeaders(
+  res: IncomingMessage,
+  resolved: ResolvedUpstreamEncoding,
+): Headers {
+  const connTokens = connectionTokens(
+    typeof res.headers.connection === "string"
+      ? res.headers.connection
+      : undefined,
+  );
+  const headers = new Headers();
+  for (let i = 0; i + 1 < res.rawHeaders.length; i += 2) {
+    const name = res.rawHeaders[i];
+    const lower = name.toLowerCase();
+    if (HOP_BY_HOP.has(lower) || connTokens.has(lower)) continue;
+    if (lower === "content-encoding") continue;
+    if (lower === "content-length" && resolved.kind === "decompress") continue;
+    headers.append(name, res.rawHeaders[i + 1]);
+  }
+  return headers;
+}
+
+function createDecompressedWebBody(
+  res: IncomingMessage,
+  upstream: ClientRequest,
+  encoding: SupportedUpstreamEncoding,
+  meta: { fnId: string | null; hostIp: string | null },
+): ReadableStream<Uint8Array> {
+  let consumerCancelled = false;
+  let failureReported = false;
+  let readerReleased = false;
+  let decompressedBytes = 0;
+
+  const decoder = createResponseDecoder(encoding);
+
+  const reportDecodeFailure = (err: unknown): void => {
+    if (failureReported || consumerCancelled) return;
+    const code = readErrorCode(err);
+    const decoderErrCode = readErrorCode(decoder.errored);
+    if (code === "ABORT_ERR" || decoderErrCode === "ABORT_ERR") {
+      return;
+    }
+    failureReported = true;
+    if (!upstream.destroyed) upstream.destroy();
+    const errName = err instanceof Error ? err.name : typeof err;
+    const errMessage = err instanceof Error ? err.message : String(err);
+    // Log primitive error fields (not a live `err` Error instance) so pino-mirror
+    // does not emit a second untagged Sentry issue alongside reportSilentFallback (#8629).
+    log.error(
+      {
+        op: EXEC_PLACEMENT_FEATURE,
+        event: "exec_forward_decompress_failed",
+        fnId: meta.fnId,
+        host_ip: meta.hostIp,
+        encoding,
+        statusCode: res.statusCode,
+        errName,
+        errCode: code ?? null,
+        errMessage,
+      },
+      "placement_decision: forward_decompress_failed",
+    );
+    reportSilentFallback(null, {
+      feature: EXEC_PLACEMENT_FEATURE,
+      op: "placement.forward_decompress_failed",
+      message: "inngest exec forward mid-stream decompression failed",
+      extra: {
+        fnId: meta.fnId,
+        hostIp: meta.hostIp,
+        encoding,
+        statusCode: res.statusCode,
+        errCode: code ?? null,
+        errMessage,
+      },
+    });
+  };
+
+  pipeline(res, decoder, (err) => {
+    if (!err) return;
+    if (!upstream.destroyed) upstream.destroy();
+    reportDecodeFailure(err);
+  });
+
+  // Node's `node:stream/web` ReadableStream type is structurally compatible at
+  // runtime with the global Fetch `ReadableStream<Uint8Array>` expected by `new Response(...)`.
+  const inner = Readable.toWeb(decoder) as unknown as ReadableStream<Uint8Array>;
+  const innerReader = inner.getReader();
+  const releaseReader = (): void => {
+    if (readerReleased) return;
+    readerReleased = true;
+    innerReader.releaseLock();
+  };
+
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          const { value, done } = await innerReader.read();
+          if (consumerCancelled) return;
+          if (done) {
+            releaseReader();
+            controller.close();
+            return;
+          }
+          decompressedBytes += value.byteLength;
+          if (decompressedBytes > MAX_DECOMPRESSED_BYTES) {
+            const capErr = new PlacementForwardError(
+              `placement.forward_failed: decompressed response exceeded ${MAX_DECOMPRESSED_BYTES} bytes`,
+            );
+            reportDecodeFailure(capErr);
+            decoder.destroy(capErr);
+            releaseReader();
+            controller.error(capErr);
+            return;
+          }
+          controller.enqueue(value);
+        } catch (err) {
+          if (consumerCancelled) return;
+          // Captures readable-side flush errors (e.g. Z_BUF_ERROR on truncated
+          // compressed payloads) that surface after pipeline()'s writable callback
+          // has already completed with err === undefined.
+          reportDecodeFailure(err);
+          releaseReader();
+          throw err;
+        }
+      },
+      async cancel(reason) {
+        consumerCancelled = true;
+        try {
+          await innerReader.cancel(reason);
+        } finally {
+          releaseReader();
+        }
+      },
+    },
+    { highWaterMark: 0 },
+  );
 }
 
 /**
@@ -206,6 +369,8 @@ export async function forwardStepCall(
   }
   // Origin from the literal pin; path + query verbatim from the request.
   const inbound = new URL(req.url);
+  const fnId = inbound.searchParams.get("fnId");
+  const hostIp = readHostPrivateIp();
   const target = new URL(deps.target ?? EXEC_FORWARD_URL);
   target.pathname = inbound.pathname;
   target.search = inbound.search;
@@ -219,6 +384,7 @@ export async function forwardStepCall(
     const fail = (err: unknown): void => {
       if (settled) return;
       settled = true;
+      bodyStream?.destroy();
       reject(
         err instanceof PlacementForwardError
           ? err
@@ -252,28 +418,14 @@ export async function forwardStepCall(
           const resolved = resolveUpstreamEncoding(res.headers["content-encoding"]);
           if (resolved.kind === "unsupported") {
             throw new PlacementForwardError(
-              `placement.forward_failed: unsupported upstream content-encoding: ${resolved.raw}`,
+              `placement.forward_failed: unsupported upstream content-encoding: ${sanitizeEncodingForError(resolved.raw)}`,
             );
           }
 
           // Per-chunk idle bound is the socket inactivity timer armed below —
           // heartbeats keep a live step's socket busy. Stream pass-through —
           // never buffer (ADR-243: buffered steps re-ran whole under CF 524).
-          const connTokens = connectionTokens(
-            typeof res.headers.connection === "string"
-              ? res.headers.connection
-              : undefined,
-          );
-          const headers = new Headers();
-          for (let i = 0; i + 1 < res.rawHeaders.length; i += 2) {
-            const name = res.rawHeaders[i];
-            const lower = name.toLowerCase();
-            if (HOP_BY_HOP.has(lower) || connTokens.has(lower)) continue;
-            if (lower === "content-encoding") continue;
-            if (lower === "content-length" && resolved.kind === "decompress") continue;
-            headers.append(name, res.rawHeaders[i + 1]);
-          }
-
+          const headers = buildForwardResponseHeaders(res, resolved);
           const status = res.statusCode ?? 502;
           const isNullBody =
             req.method.toUpperCase() === "HEAD" ||
@@ -290,83 +442,40 @@ export async function forwardStepCall(
               headers,
             });
           } else if (resolved.kind === "decompress") {
-            let consumerCancelled = false;
-            const decoder = createResponseDecoder(resolved.encoding);
-            pipeline(res, decoder, (err) => {
-              if (!err) return;
-              if (!upstream.destroyed) upstream.destroy();
-              const code = (err as NodeJS.ErrnoException).code;
-              const decoderErrCode = (decoder.errored as NodeJS.ErrnoException | null)?.code;
-              // Normal consumer reader.cancel(reason) sets consumerCancelled before
-              // destroying decoder (even when reason is a custom string/Error that
-              // does not carry ABORT_ERR).
-              if (
-                consumerCancelled ||
-                code === "ERR_STREAM_PREMATURE_CLOSE" ||
-                code === "ABORT_ERR" ||
-                decoderErrCode === "ABORT_ERR"
-              ) {
-                return;
-              }
-              log.error(
-                {
-                  op: EXEC_PLACEMENT_FEATURE,
-                  event: "exec_forward_decompress_failed",
-                  encoding: resolved.encoding,
-                  statusCode: res.statusCode,
-                  err,
-                },
-                "placement_decision: forward_decompress_failed",
-              );
-              reportSilentFallback(null, {
-                feature: EXEC_PLACEMENT_FEATURE,
-                op: "placement.forward_decompress_failed",
-                message: "inngest exec forward mid-stream decompression failed",
-                extra: {
-                  encoding: resolved.encoding,
-                  statusCode: res.statusCode,
-                  errCode: code ?? null,
-                  errMessage: err instanceof Error ? err.message : String(err),
-                },
-              });
-            });
-            const inner = Readable.toWeb(decoder) as unknown as ReadableStream<Uint8Array>;
-            const innerReader = inner.getReader();
-            const webBody = new ReadableStream<Uint8Array>({
-              async pull(controller) {
-                const { value, done } = await innerReader.read();
-                if (done) {
-                  controller.close();
-                  return;
-                }
-                controller.enqueue(value);
-              },
-              async cancel(reason) {
-                consumerCancelled = true;
-                await innerReader.cancel(reason);
-              },
-            });
+            const webBody = createDecompressedWebBody(
+              res,
+              upstream,
+              resolved.encoding,
+              { fnId, hostIp },
+            );
             response = new Response(webBody, {
               status,
               statusText: res.statusMessage,
               headers,
             });
-          } else {
+          } else if (resolved.kind === "identity") {
+            // Node's `node:stream/web` ReadableStream type is structurally compatible
+            // with the global Fetch `ReadableStream` expected by `new Response(...)`.
             const webBody = Readable.toWeb(res) as unknown as ReadableStream;
             response = new Response(webBody, {
               status,
               statusText: res.statusMessage,
               headers,
             });
+          } else {
+            const _exhaustive: never = resolved;
+            throw new PlacementForwardError(
+              `placement.forward_failed: unexpected upstream encoding state: ${String(_exhaustive)}`,
+            );
           }
 
           settled = true;
           resolve(response);
         } catch (err) {
+          fail(err);
           res.destroy();
           bodyStream?.destroy();
           if (!upstream.destroyed) upstream.destroy();
-          fail(err);
         }
       },
     );

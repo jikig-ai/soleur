@@ -4583,12 +4583,12 @@ pinned fn locally. Recovery is a re-deploy AFTER the NIC is up — PRIMARY actio
      | jq -R -r 'fromjson? | .raw? | fromjson? | select(type=="object") | "\(.dt) \(.host) \(.message)"'
    ```
 
-### `placement.forward_failed` — two named causes
+### `placement.forward_failed` — three named causes
 
-A `placement.forward_failed` row on a non-exec host means the pinned-TLS dial to
+A `placement.forward_failed` row on a non-exec host means the pinned-TLS forward to
 `10.0.1.10:8445` failed — the FORWARD failed, not the function and not the signature (the
 `x-inngest-signature` presence gate runs before any dial; a missing header is refused, never
-forwarded). Diagnose the two named causes in order:
+forwarded). Diagnose the three named causes in order:
 
 1. **The 8445 publish state degraded to loopback.** web-1 publishes the exec listener as
    `-p "${RELAY_PUBLISH_BIND:-127.0.0.1}:8445:8445"`: `RELAY_PUBLISH_BIND` is `PROXY_BIND` only when
@@ -4617,12 +4617,34 @@ forwarded). Diagnose the two named causes in order:
    watches expiry. Remedy is the IaC path: rotate/replace the material through `proxy-tls.tf` and
    re-deploy BOTH web hosts (the cert must match on dialer and listener). The forwarder NEVER dials
    with verification disabled — do not work around an expired cert by weakening the pin.
+3. **Unsupported or stacked upstream `Content-Encoding` (`unsupported upstream content-encoding: ...`, `#14207`).**
+   The forward client (`exec-forward-client.ts`) always requests `accept-encoding: identity` on
+   the internal `:8445` hop and the `:8445` receiver (`inngest-exec-receiver.ts`) rewrites
+   `req.headers["accept-encoding"] = "identity"` as well. If `:8445` still returns a stacked
+   (`>1` non-identity token, e.g. `gzip, br`) or unsupported (`zstd`, `compress`, etc.)
+   `Content-Encoding`, `forwardStepCall` fails closed with `PlacementForwardError` before
+   returning a `Response` so Next.js `sendResponse` cannot emit a corrupt or double-compressed
+   step stream. Check whether `web-1` and `web-2` are on mismatched deploy versions or whether
+   new middleware on `:8445` is injecting an unsupported encoding.
 
 What it is NOT: a `placement.forward_failed` is not an exec-identity problem (that refuses before
 any dial as `placement.exec_identity_missing`) and not an Inngest-host outage — the dedicated
-scheduler at 10.0.1.40 is not on this path. If BOTH causes read clean, the residual is the exec
+scheduler at 10.0.1.40 is not on this path. If ALL THREE causes read clean, the residual is the exec
 host's listener itself (web-1 app container down) — read `.services` via
 [§ Reading host state without SSH](#reading-host-state-without-ssh) on web-1.
+
+### `placement.forward_decompress_failed` — defense-in-depth stream decode failure
+
+If a `:8445` response arrives with a single supported compression header (`gzip`, `x-gzip`,
+`deflate`, or `br`) despite `accept-encoding: identity` negotiation (for example during a
+rolling deploy or upstream middleware drift) and fails mid-stream decompression (corrupt
+bytes `Z_DATA_ERROR`, truncated stream `Z_BUF_ERROR`, abrupt upstream close, or >64 MiB
+decompressed cap), `forwardStepCall` destroys the upstream request, rejects the consumer
+stream (fail-closed — Inngest retries the step), logs `event="exec_forward_decompress_failed"`
+(with `fnId`, `host_ip`, `encoding`, `statusCode`, `errCode`, `errMessage`), and reports
+Sentry `feature=inngest-exec-placement`, `op=placement.forward_decompress_failed`. Normal
+consumer cancellations (`reader.cancel()`) are suppressed and never fire this signal. Verify
+`web-1` / `web-2` deploy alignment and check Better Stack for `exec_forward_decompress_failed`.
 
 ## Concurrency conventions
 

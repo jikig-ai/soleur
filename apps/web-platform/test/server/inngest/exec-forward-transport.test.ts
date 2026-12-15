@@ -21,7 +21,7 @@ import {
   gunzipSync,
   gzipSync,
 } from "node:zlib";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { makeProxyTestTls, type ProxyTestTls } from "../../helpers/proxy-test-tls";
 
 const { mockReport, mockLogWarn } = vi.hoisted(() => ({
@@ -70,6 +70,10 @@ import { startInngestExecReceiver } from "@/server/inngest-exec-receiver";
 let tls: ProxyTestTls;
 beforeAll(() => {
   tls = makeProxyTestTls();
+});
+
+afterAll(() => {
+  tls.cleanup();
 });
 
 afterEach(() => {
@@ -147,13 +151,16 @@ describe("buildForwardHeaders", () => {
 });
 
 describe("resolveUpstreamEncoding (#14207)", () => {
-  it("classifies identity, single supported, stacked, and unknown Content-Encoding headers", () => {
+  it("classifies identity, single supported, stacked, whitespace, and unknown Content-Encoding headers", () => {
     expect(resolveUpstreamEncoding(undefined)).toEqual({ kind: "identity" });
     expect(resolveUpstreamEncoding("")).toEqual({ kind: "identity" });
+    expect(resolveUpstreamEncoding("   ")).toEqual({ kind: "identity" });
+    expect(resolveUpstreamEncoding(", , ")).toEqual({ kind: "identity" });
     expect(resolveUpstreamEncoding("identity")).toEqual({ kind: "identity" });
     expect(resolveUpstreamEncoding("IDENTITY, identity")).toEqual({ kind: "identity" });
 
     expect(resolveUpstreamEncoding("gzip")).toEqual({ kind: "decompress", encoding: "gzip" });
+    expect(resolveUpstreamEncoding("\tgzip\t")).toEqual({ kind: "decompress", encoding: "gzip" });
     expect(resolveUpstreamEncoding("GZIP")).toEqual({ kind: "decompress", encoding: "gzip" });
     expect(resolveUpstreamEncoding("x-gzip")).toEqual({ kind: "decompress", encoding: "gzip" });
     expect(resolveUpstreamEncoding("gzip, identity")).toEqual({ kind: "decompress", encoding: "gzip" });
@@ -163,7 +170,9 @@ describe("resolveUpstreamEncoding (#14207)", () => {
 
     expect(resolveUpstreamEncoding("zstd")).toEqual({ kind: "unsupported", raw: "zstd" });
     expect(resolveUpstreamEncoding("compress")).toEqual({ kind: "unsupported", raw: "compress" });
+    expect(resolveUpstreamEncoding("gzip;q=1")).toEqual({ kind: "unsupported", raw: "gzip;q=1" });
     expect(resolveUpstreamEncoding("gzip, gzip")).toEqual({ kind: "unsupported", raw: "gzip, gzip" });
+    expect(resolveUpstreamEncoding(["gzip", "gzip"])).toEqual({ kind: "unsupported", raw: "gzip, gzip" });
     expect(resolveUpstreamEncoding("gzip, br")).toEqual({ kind: "unsupported", raw: "gzip, br" });
     expect(resolveUpstreamEncoding(["gzip", "br"])).toEqual({ kind: "unsupported", raw: "gzip, br" });
   });
@@ -351,6 +360,10 @@ describe("forwardStepCall", () => {
   });
 
   it("defense-in-depth stream-decompresses gzip with Z_SYNC_FLUSH before upstream ends and strips content-encoding (#14207)", async () => {
+    let releaseChunk2!: () => void;
+    const chunk2Gate = new Promise<void>((r) => {
+      releaseChunk2 = r;
+    });
     const upstream = createHttpsServer({ key: tls.KEY, cert: tls.CERT }, (_req, res) => {
       res.writeHead(201, {
         "content-type": "application/json",
@@ -359,9 +372,9 @@ describe("forwardStepCall", () => {
       const gz = createGzip({ flush: zlibConstants.Z_SYNC_FLUSH });
       gz.pipe(res);
       gz.write("chunk-1 ");
-      setTimeout(() => {
+      void chunk2Gate.then(() => {
         gz.end("chunk-2");
-      }, 120);
+      });
     });
     await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
     const port = (upstream.address() as AddressInfo).port;
@@ -376,12 +389,14 @@ describe("forwardStepCall", () => {
       expect(res.headers.get("content-length")).toBeNull();
 
       const reader = res.body!.getReader();
-      const t0 = Date.now();
+      // Deterministic streaming gate: chunk-1 must arrive while chunk-2 is still held.
       const first = await reader.read();
+      expect(first.done).toBe(false);
       const firstText = new TextDecoder().decode(first.value);
       expect(firstText).toContain("chunk-1");
-      expect(Date.now() - t0).toBeLessThan(110);
+      expect(firstText).not.toContain("chunk-2");
 
+      releaseChunk2();
       const rest: Uint8Array[] = [];
       for (;;) {
         const { value, done } = await reader.read();
@@ -391,45 +406,16 @@ describe("forwardStepCall", () => {
       const full = firstText + Buffer.concat(rest.map((c) => Buffer.from(c))).toString();
       expect(full).toBe("chunk-1 chunk-2");
     } finally {
+      releaseChunk2();
       await closeAll(upstream);
     }
   });
 
-  it("defense-in-depth decompresses gzip, x-gzip, deflate, br (including flushed streaming br), and GZIP, identity and strips content-length (#14207)", async () => {
-    const payload = '{"ok":true,"encoding":"tested"}';
-    const cases: Array<{ header: string; body: Buffer }> = [
-      { header: "gzip", body: gzipSync(payload) },
-      { header: "x-gzip", body: gzipSync(payload) },
-      { header: "deflate", body: deflateSync(payload) },
-      { header: "br", body: brotliCompressSync(payload) },
-      { header: "GZIP, identity", body: gzipSync(payload) },
-    ];
-
-    for (const c of cases) {
-      const upstream = createHttpsServer({ key: tls.KEY, cert: tls.CERT }, (_req, res) => {
-        res.writeHead(201, {
-          "content-type": "application/json",
-          "content-encoding": c.header,
-          "content-length": String(c.body.length),
-        });
-        res.end(c.body);
-      });
-      await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
-      const port = (upstream.address() as AddressInfo).port;
-      try {
-        const res = await forwardStepCall(
-          new Request("https://app.soleur.ai/api/inngest?fnId=x", { method: "POST" }),
-          { ca: tls.CERT, target: `https://127.0.0.1:${port}/api/inngest` },
-        );
-        expect(res.headers.get("content-encoding"), c.header).toBeNull();
-        expect(res.headers.get("content-length"), c.header).toBeNull();
-        expect(await res.text(), c.header).toBe(payload);
-      } finally {
-        await closeAll(upstream);
-      }
-    }
-
-    // Streaming brotli with BROTLI_OPERATION_FLUSH
+  it("defense-in-depth stream-decompresses brotli with BROTLI_OPERATION_FLUSH before upstream ends (#14207)", async () => {
+    let releaseChunk2!: () => void;
+    const chunk2Gate = new Promise<void>((r) => {
+      releaseChunk2 = r;
+    });
     const brStreamUpstream = createHttpsServer({ key: tls.KEY, cert: tls.CERT }, (_req, res) => {
       res.writeHead(201, { "content-type": "application/json", "content-encoding": "br" });
       const br = createBrotliCompress({
@@ -438,7 +424,9 @@ describe("forwardStepCall", () => {
       });
       br.pipe(res);
       br.write("br-1 ");
-      setTimeout(() => br.end("br-2"), 120);
+      void chunk2Gate.then(() => {
+        br.end("br-2");
+      });
     });
     await new Promise<void>((r) => brStreamUpstream.listen(0, "127.0.0.1", r));
     const brPort = (brStreamUpstream.address() as AddressInfo).port;
@@ -447,10 +435,17 @@ describe("forwardStepCall", () => {
         new Request("https://app.soleur.ai/api/inngest?fnId=x", { method: "POST" }),
         { ca: tls.CERT, target: `https://127.0.0.1:${brPort}/api/inngest` },
       );
+      expect(res.headers.get("content-encoding")).toBeNull();
+      expect(res.headers.get("content-length")).toBeNull();
       const reader = res.body!.getReader();
+      // Deterministic streaming gate: fails if BROTLI_OPERATION_FLUSH is removed.
       const first = await reader.read();
+      expect(first.done).toBe(false);
       const firstText = new TextDecoder().decode(first.value);
       expect(firstText).toContain("br-1");
+      expect(firstText).not.toContain("br-2");
+
+      releaseChunk2();
       const rest: Uint8Array[] = [];
       for (;;) {
         const { value, done } = await reader.read();
@@ -459,9 +454,45 @@ describe("forwardStepCall", () => {
       }
       expect(firstText + Buffer.concat(rest.map((b) => Buffer.from(b))).toString()).toBe("br-1 br-2");
     } finally {
+      releaseChunk2();
       await closeAll(brStreamUpstream);
     }
   });
+
+  it.each([
+    { header: "gzip", compress: (s: string) => gzipSync(s) },
+    { header: "x-gzip", compress: (s: string) => gzipSync(s) },
+    { header: "deflate", compress: (s: string) => deflateSync(s) },
+    { header: "br", compress: (s: string) => brotliCompressSync(s) },
+    { header: "GZIP, identity", compress: (s: string) => gzipSync(s) },
+  ])(
+    "defense-in-depth decompresses $header and strips content-encoding + content-length (#14207)",
+    async ({ header, compress }) => {
+      const payload = '{"ok":true,"encoding":"tested"}';
+      const body = compress(payload);
+      const upstream = createHttpsServer({ key: tls.KEY, cert: tls.CERT }, (_req, res) => {
+        res.writeHead(201, {
+          "content-type": "application/json",
+          "content-encoding": header,
+          "content-length": String(body.length),
+        });
+        res.end(body);
+      });
+      await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
+      const port = (upstream.address() as AddressInfo).port;
+      try {
+        const res = await forwardStepCall(
+          new Request("https://app.soleur.ai/api/inngest?fnId=x", { method: "POST" }),
+          { ca: tls.CERT, target: `https://127.0.0.1:${port}/api/inngest` },
+        );
+        expect(res.headers.get("content-encoding")).toBeNull();
+        expect(res.headers.get("content-length")).toBeNull();
+        expect(await res.text()).toBe(payload);
+      } finally {
+        await closeAll(upstream);
+      }
+    },
+  );
 
   it("strips content-encoding: identity while preserving accurate content-length (#14207)", async () => {
     const payload = '{"identity":true}';
@@ -489,23 +520,22 @@ describe("forwardStepCall", () => {
     }
   });
 
-  it("fails closed with PlacementForwardError on unsupported or stacked Content-Encoding (including on 204) (#14207)", async () => {
-    const badCases: Array<{ status: number; encoding: string }> = [
-      { status: 201, encoding: "zstd" },
-      { status: 201, encoding: "compress" },
-      { status: 201, encoding: "bogus" },
-      { status: 201, encoding: "gzip, gzip" },
-      { status: 201, encoding: "gzip, br" },
-      { status: 204, encoding: "zstd" },
-    ];
-
-    for (const c of badCases) {
+  it.each([
+    { status: 201, encoding: "zstd" },
+    { status: 201, encoding: "compress" },
+    { status: 201, encoding: "bogus" },
+    { status: 201, encoding: "gzip, gzip" },
+    { status: 201, encoding: "gzip, br" },
+    { status: 204, encoding: "zstd" },
+  ])(
+    "fails closed with PlacementForwardError on unsupported/stacked Content-Encoding ($status $encoding) (#14207)",
+    async ({ status, encoding }) => {
       const upstream = createHttpsServer({ key: tls.KEY, cert: tls.CERT }, (_req, res) => {
-        res.writeHead(c.status, {
+        res.writeHead(status, {
           "content-type": "application/json",
-          "content-encoding": c.encoding,
+          "content-encoding": encoding,
         });
-        res.end(c.status === 204 ? undefined : "raw");
+        res.end(status === 204 ? undefined : "raw");
       });
       await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
       const port = (upstream.address() as AddressInfo).port;
@@ -513,26 +543,29 @@ describe("forwardStepCall", () => {
       try {
         await expect(
           forwardStepCall(
-            new Request("https://app.soleur.ai/api/inngest?fnId=x", { method: "POST" }),
+            new Request("https://app.soleur.ai/api/inngest?fnId=x", {
+              method: "POST",
+              body: '{"step":"payload"}',
+            }),
             { ca: tls.CERT, target: `https://127.0.0.1:${port}/api/inngest` },
           ),
-          `${c.status} ${c.encoding}`,
         ).rejects.toBeInstanceOf(PlacementForwardError);
       } finally {
         await closeAll(upstream);
       }
-    }
-  });
+    },
+  );
 
-  it("handles null-body responses (204, 304, HEAD) with supported Content-Encoding: gzip cleanly (#14207)", async () => {
-    const cases: Array<{ method: string; status: number }> = [
-      { method: "POST", status: 204 },
-      { method: "POST", status: 304 },
-      { method: "HEAD", status: 200 },
-    ];
-    for (const c of cases) {
+  it.each([
+    { method: "POST", status: 204 },
+    { method: "POST", status: 205 },
+    { method: "POST", status: 304 },
+    { method: "HEAD", status: 200 },
+  ])(
+    "handles null-body response ($method $status) with supported Content-Encoding: gzip cleanly (#14207)",
+    async ({ method, status }) => {
       const upstream = createHttpsServer({ key: tls.KEY, cert: tls.CERT }, (_req, res) => {
-        res.writeHead(c.status, {
+        res.writeHead(status, {
           "content-encoding": "gzip",
           "content-length": "42",
         });
@@ -542,21 +575,20 @@ describe("forwardStepCall", () => {
       const port = (upstream.address() as AddressInfo).port;
       try {
         const res = await forwardStepCall(
-          new Request("https://app.soleur.ai/api/inngest?fnId=x", { method: c.method }),
+          new Request("https://app.soleur.ai/api/inngest?fnId=x", { method }),
           { ca: tls.CERT, target: `https://127.0.0.1:${port}/api/inngest` },
         );
-        expect(res.status).toBe(c.status);
+        expect(res.status).toBe(status);
         expect(res.body).toBeNull();
         expect(res.headers.get("content-encoding")).toBeNull();
         expect(res.headers.get("content-length")).toBeNull();
       } finally {
         await closeAll(upstream);
       }
-    }
-  });
+    },
+  );
 
-  it("reports mid-stream corrupt gzip error to Sentry without crashing, and suppresses consumer reader.cancel() (#14207)", async () => {
-    // 1. Corrupt compressed bytes mid-stream -> rejects reader + calls reportSilentFallback(null, ...)
+  it("reports mid-stream corrupt gzip (Z_DATA_ERROR) with fnId to Sentry without crashing (#14207)", async () => {
     const corruptUpstream = createHttpsServer({ key: tls.KEY, cert: tls.CERT }, (_req, res) => {
       res.writeHead(201, {
         "content-type": "application/json",
@@ -568,26 +600,73 @@ describe("forwardStepCall", () => {
     const corruptPort = (corruptUpstream.address() as AddressInfo).port;
     try {
       const res = await forwardStepCall(
-        new Request("https://app.soleur.ai/api/inngest?fnId=x", { method: "POST" }),
+        new Request(
+          "https://app.soleur.ai/api/inngest?fnId=soleur-runtime-cron-content-generator",
+          { method: "POST" },
+        ),
         { ca: tls.CERT, target: `https://127.0.0.1:${corruptPort}/api/inngest` },
       );
-      await expect(res.text()).rejects.toThrow();
+      await expect(res.text()).rejects.toMatchObject({ code: "Z_DATA_ERROR" });
       await vi.waitFor(() => {
+        expect(mockReport).toHaveBeenCalledTimes(1);
         expect(mockReport).toHaveBeenCalledWith(
           null,
           expect.objectContaining({
             feature: "inngest-exec-placement",
             op: "placement.forward_decompress_failed",
+            extra: expect.objectContaining({
+              fnId: "soleur-runtime-cron-content-generator",
+              encoding: "gzip",
+              errCode: "Z_DATA_ERROR",
+            }),
           }),
         );
       });
     } finally {
       await closeAll(corruptUpstream);
     }
+  });
 
-    vi.clearAllMocks();
+  it("reports truncated gzip stream (Z_BUF_ERROR) once with fnId to Sentry (#14207)", async () => {
+    const validGzip = gzipSync('{"status":200,"body":"hello-world-truncated"}');
+    const truncated = validGzip.subarray(0, validGzip.length - 6);
+    const truncUpstream = createHttpsServer({ key: tls.KEY, cert: tls.CERT }, (_req, res) => {
+      res.writeHead(201, {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+      });
+      res.end(truncated);
+    });
+    await new Promise<void>((r) => truncUpstream.listen(0, "127.0.0.1", r));
+    const truncPort = (truncUpstream.address() as AddressInfo).port;
+    try {
+      const res = await forwardStepCall(
+        new Request(
+          "https://app.soleur.ai/api/inngest?fnId=soleur-runtime-cron-content-generator",
+          { method: "POST" },
+        ),
+        { ca: tls.CERT, target: `https://127.0.0.1:${truncPort}/api/inngest` },
+      );
+      await expect(res.text()).rejects.toMatchObject({ code: "Z_BUF_ERROR" });
+      expect(mockReport).toHaveBeenCalledTimes(1);
+      expect(mockReport).toHaveBeenCalledWith(
+        null,
+        expect.objectContaining({
+          feature: "inngest-exec-placement",
+          op: "placement.forward_decompress_failed",
+          extra: expect.objectContaining({
+            fnId: "soleur-runtime-cron-content-generator",
+            encoding: "gzip",
+            errCode: "Z_BUF_ERROR",
+          }),
+        }),
+      );
+    } finally {
+      await closeAll(truncUpstream);
+    }
+  });
 
-    // 2. Consumer reader.cancel() on a live compressed stream -> clean close, ZERO reportSilentFallback
+  it("suppresses consumer reader.cancel() on a live compressed stream with zero Sentry noise (#14207)", async () => {
     let upstreamClosed = false;
     const cancelUpstream = createHttpsServer({ key: tls.KEY, cert: tls.CERT }, (_req, res) => {
       res.writeHead(201, {
@@ -612,12 +691,14 @@ describe("forwardStepCall", () => {
       const reader = res.body!.getReader();
       const first = await reader.read();
       expect(new TextDecoder().decode(first.value)).toContain("first-chunk");
+      // Cancel while a second read is suspended (the heartbeat-stream case).
+      const pendingRead = reader.read();
       await reader.cancel("consumer-done");
+      await expect(pendingRead).resolves.toEqual({ value: undefined, done: true });
       await vi.waitFor(() => {
         expect(upstreamClosed).toBe(true);
       });
-      // Give pipeline callback a tick to settle and confirm zero false-positive Sentry reports.
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise<void>((r) => setImmediate(r));
       expect(mockReport).not.toHaveBeenCalled();
     } finally {
       await closeAll(cancelUpstream);
@@ -740,16 +821,17 @@ describe("startInngestExecReceiver", () => {
         res.end('{"ok":true}');
       });
     });
-    await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
-    const receiver = startInngestExecReceiver({
-      httpServer: app,
-      port: 0,
-      privateBindPrefix: "127.0.0.",
-    });
-    await new Promise<void>((r) => receiver!.once("listening", r));
-    const port = (receiver!.address() as AddressInfo).port;
-
+    let receiver: ReturnType<typeof startInngestExecReceiver> = null;
     try {
+      await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+      receiver = startInngestExecReceiver({
+        httpServer: app,
+        port: 0,
+        privateBindPrefix: "127.0.0.",
+      });
+      await new Promise<void>((r) => receiver!.once("listening", r));
+      const port = (receiver!.address() as AddressInfo).port;
+
       const status = await new Promise<number>((resolve, reject) => {
         const r = httpsRequest(
           `https://127.0.0.1:${port}/api/inngest?fnId=soleur-runtime-cron-content-generator`,

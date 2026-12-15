@@ -11,7 +11,7 @@
 # bun-eval shape as agent-outer-wrap-debug.sh). Vitest-free, network-free,
 # env-free: every fact is fed in literally, so the probe verifies the decision
 # TABLE's rows in <15 s on a cold checkout. Non-zero exit names the row that
-# broke; only the ok line goes to stdout on success.
+# broke; only the ok lines go to stdout on success.
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,7 +32,7 @@ const {
   gatherPlacementFacts,
   refuseResponse,
 } = await import("./server/inngest/exec-placement.ts");
-const { buildForwardHeaders } = await import("./server/inngest/exec-forward-client.ts");
+const { buildForwardHeaders, resolveUpstreamEncoding } = await import("./server/inngest/exec-forward-client.ts");
 
 const facts = (over) => ({
   method: "POST",
@@ -101,6 +101,14 @@ const fwdHeaders = buildForwardHeaders(
 );
 if (fwdHeaders["accept-encoding"] !== "identity") {
   fail("forward-identity", fwdHeaders["accept-encoding"]);
+}
+const gzipEnc = resolveUpstreamEncoding("gzip");
+const stackedEnc = resolveUpstreamEncoding("gzip, br");
+if (gzipEnc.kind !== "decompress" || gzipEnc.encoding !== "gzip") {
+  fail("resolve-encoding-gzip", gzipEnc);
+}
+if (stackedEnc.kind !== "unsupported") {
+  fail("resolve-encoding-stacked", stackedEnc);
 }
 
 if (failed) {
