@@ -68,7 +68,7 @@ Parse the arguments provided after the skill name:
 - `--path <output-path>` (optional): where to write the file
 - `--audience "technical|general"` (optional): audience register from brand guide. `technical` uses engineering vocabulary and developer proof points. `general` uses plain language and business-outcome proof points. Blog posts use the register the brand guide's `## Channel Notes > ### Blog` note names. Without a Blog note, or when the note names no register, they default to `technical`, as before. Landing pages and onboarding content default to `general`. An explicit `--audience` is honored as given.
 
-**Default output path** (if `--path` not provided): auto-generate from topic slug as `plugins/soleur/docs/blog/<slug>.md` (no `YYYY-MM-DD-` filename prefix; record the publication date in unquoted frontmatter `date: YYYY-MM-DD` only — date-prefixed filenames are reserved for legacy redirected posts pinned in `apps/web-platform/infra/seo-bulk-redirects.tf` `local.blog_redirect_pairs` and fail `scripts/validate-blog-links.sh` without a matching redirect entry).
+**Default output path** (if `--path` not provided): auto-generate from topic slug as `plugins/soleur/docs/blog/<slug>.md` (no `YYYY-MM-DD-` filename prefix; record the publication date in unquoted frontmatter `date: YYYY-MM-DD` only — date-prefixed filenames are reserved for legacy redirected posts pinned in `apps/web-platform/infra/seo-bulk-redirects.tf` `local.blog_redirect_pairs` and fail [validate-blog-links.sh](../../../../scripts/validate-blog-links.sh) without a matching redirect entry).
 
 ## Phase 2: Generate Draft
 
