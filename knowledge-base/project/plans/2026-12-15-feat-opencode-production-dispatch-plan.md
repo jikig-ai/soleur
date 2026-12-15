@@ -487,6 +487,7 @@ bodies mention `opencode-web-runtime`, `opencode-route-config`,
 
 ## User-Brand Impact
 
+- **Brand-survival threshold:** none
 - threshold: none, reason: the change wires a flag-OFF engine behind existing fail-closed gates (registry disabled, resolver default-deny, flag default 0); no user-facing surface changes and no tenant becomes able to reach OpenCode through it.
 - Scope-out for sensitive paths (`apps/web-platform/server`, `app/api`): reason — every touched path either already ships fail-closed (resolver, registry, sandbox builder) or gains a refusal (seam rejection, egress gate); the diff removes caller capabilities rather than adding any, and the engine remains unreachable until the separate blocked enablement step.
 
