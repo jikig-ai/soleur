@@ -31,7 +31,7 @@ Decisions: `knowledge-base/project/specs/feat-13199-p5-luks-header-r2-move/decis
 - [x] 3.4 Update `knowledge-base/engineering/architecture/diagrams/model.c4` (`cloudflare` description + `hetzner -> cloudflare` edge), regenerate `model.likec4.json`, and run `c4-code-syntax.test.ts`, `c4-render.test.ts`, and `plugins/soleur/test/c4-count-parity.test.sh`.
 - [x] 3.5 Apply append-only merge-conditioned updates to `knowledge-base/legal/article-30-register.md` and `knowledge-base/legal/compliance-posture.md` (preserving Vendor table cols 1–4; zero `docs/legal/*` edits; `#7671`/`#9948`/`#9949`/`#7992`/`#14038` remain OPEN).
 - [x] 3.6 Run `soleur:gdpr-gate` (work Phase 2 exit), `python3 scripts/lint-infra-no-human-steps.py`, and obtain `soleur:legal:clo` v1 counsel-review attestation in `knowledge-base/legal/audits/2026-12-15-counsel-review-13199-p5.md`.
-- [ ] 3.7 Run `soleur:review`, resolve findings, archive planning artifacts via `archive-kb.sh`, push, verify CI's required `test` check on the pushed head, and mark PR `#14210` ready WITHOUT arming `--auto` (CTO Q-I).
+- [x] 3.7 Run `soleur:review`, resolve findings, archive planning artifacts via `archive-kb.sh`, push, verify CI's required `test` check on the pushed head, and mark PR `#14210` ready WITHOUT arming `--auto` (CTO Q-I).
 
 ## Phase 4: Fence-Day Cutover, Live Restore Proof & Receipt
 
