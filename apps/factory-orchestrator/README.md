@@ -21,12 +21,13 @@ Zero-dependency TypeScript Cloudflare Worker, staging Cloudflare Terraform v5 (`
 - `worker/src/index.ts` — Worker `export default { fetch, queue }` + named exports `FactoryRunWorkflow`, `MainGuardDO` (wired to optional durable cross-isolate `DurableCallbackInboxPort`).
 - `worker/src/cf-adapters.ts` — pure `workerd` runtime storage/step adapters + `DoStorageCallbackInbox` / `CallbackInboxDO` / `CloudflareDurableCallbackInboxClient` (EU-pinned cross-isolate nonce & callback dedup).
 - `worker/src/cf-entrypoint.ts` — thin Cloudflare Workers runtime entrypoint (`MainGuardDOEntrypoint`, `CallbackInboxDOEntrypoint`, `FactoryRunWorkflowEntrypoint`) compiled deterministically to `worker/dist/index.js` by `worker/scripts/build-worker.ts`.
+- `worker/src/dispatch-sink.ts` — isolated Gate 2 staging dispatch sink Worker (`soleur-factory-dispatch-sink-staging`, zero DO/R2/Queue bindings, compiled deterministically to `worker/dist/dispatch-sink.js`) enforcing pinned origin/path/method, `Cf-Access-Jwt-Assertion` `aud`/`exp`, 64 KiB streaming cap, 9-field directional `worker-to-runner` HMAC-SHA256 + nonce replay protection, and `assertMinimalOrchestratorPayload()` before returning HTTP 202.
 - `worker/src/github-merge-queue-client.ts` — production GitHub App HTTP client implementing all 8 methods of `GitHubMergeQueuePort` (`redirect: "error"`, PAT refusal, HTTP 422 `LOCKED`-window classification).
 - `worker/src/workflow-validator.ts` — machine-readable ADR-344 §1 reference workflow compiler, static validator, and deterministic transition evaluator.
 - `worker/src/conformance-engine.ts` — provider-agnostic ADR-344 §1.5–§2.3 domain primitives (`AtomicApprovalAndIntentService`, `AtomicBudgetLedger`, `admitsRuntime()`, `EnforcedReadOnlyReviewBoundary`, `TransactionalCallbackProcessor`, `reconcileCancellation`, `verifyRunReleaseCompletion`).
 - `worker/scripts/probe-health.ts` — read-only, zero-network Node-erasable Check 10 health probe.
 - `worker/scripts/live-staging-smoke.ts` — opt-in `--live` Gate 2 staging smoke script with strict positive allowlist.
-- `infra/` — staging Cloudflare Terraform v5 (`cloudflare ~> 5.30`) root (`main.tf`, `variables.tf`, `storage.tf`, `worker.tf`, `access.tf`, `outputs.tf`, `.pr-plan-skip`, `.terraform.lock.hcl`, `main.test.sh`) modeled on `apps/keyward/infra/`.
+- `infra/` — staging Cloudflare Terraform v5 (`cloudflare ~> 5.30`) root (`main.tf`, `variables.tf`, `storage.tf`, `worker.tf`, `dispatch-sink.tf`, `access.tf`, `outputs.tf`, `.pr-plan-skip`, `.terraform.lock.hcl`, `main.test.sh`) modeled on `apps/keyward/infra/`.
 
 ## Scripts & Verification
 
@@ -43,7 +44,7 @@ apps/web-platform/node_modules/.bin/tsc --noEmit -p apps/factory-orchestrator/wo
 # Read-only Check 10 discoverability probe (/usr/bin/node compatible)
 node apps/factory-orchestrator/worker/scripts/probe-health.ts
 
-# Terraform v5 fmt, validate, bundle parity, closed-set HCL guard & 15 negative mutation tests
+# Terraform v5 fmt, validate, bundle parity, closed-set HCL guard & 23 negative mutation tests
 bash apps/factory-orchestrator/infra/main.test.sh
 ```
 
@@ -73,8 +74,9 @@ The dedicated staging Terraform v5 root lives under `apps/factory-orchestrator/i
 
 - `main.tf` — R2 remote backend + `cloudflare ~> 5.30`, `doppler ~> 1.21`, `random ~> 3.6`.
 - `variables.tf` — pinned `local.cf_account_id`, staging identifiers, and provider-side `random_password` HMAC secret minting.
-- `storage.tf` — EU-pinned `cloudflare_r2_bucket.factory_artifact_store_eu` (`jurisdiction = "eu"`, `location = "weur"`), 30d/90d `cloudflare_r2_bucket_lifecycle`, EU-pinned `cloudflare_queue.factory_compounding_eu` + DLQ + `cloudflare_queue_consumer`.
+- `storage.tf` — EU-pinned `cloudflare_r2_bucket.factory_artifact_store_eu` (`jurisdiction = "eu"`, `location = "weur"`), alphabetically ordered 30d/90d `cloudflare_r2_bucket_lifecycle` (matching Cloudflare API response order for zero drift), EU-pinned `cloudflare_queue.factory_compounding_eu` + DLQ + `cloudflare_queue_consumer`.
 - `worker.tf` — `cloudflare_workers_script.factory_orchestrator` deploying `worker/dist/index.js` (`MainGuardDOEntrypoint` + `CallbackInboxDOEntrypoint` SQLite DOs, `invocation_logs = false`, `prevent_destroy = true`), EU-pinned `cloudflare_workflow.factory_run`, and `cloudflare_workers_script_subdomain` (`previews_enabled = false`).
+- `dispatch-sink.tf` — isolated staging dispatch sink `cloudflare_workers_script.factory_dispatch_sink` deploying `worker/dist/dispatch-sink.js` (least-privilege 3 bindings only, `invocation_logs = false`, zero DO/R2/Queue bindings), disabled `workers.dev` subdomain (`enabled = false`, `previews_enabled = false`), and `cloudflare_workers_custom_domain.factory_dispatch_sink` binding `dispatch-staging.soleur.ai` behind the Access app (`depends_on` Access app + policy).
 - `access.tf` — isolated staging Access service token, policy, and application (`dispatch-staging.soleur.ai`) plus isolated Doppler `dev_factory_staging` config/secrets.
 
 > Live provisioning and `worker/scripts/live-staging-smoke.ts --live` remain gated on explicit per-command approval before agent execution (`hr-menu-option-ack-not-prod-write-auth`, Ref `#14038`, `#14053`).

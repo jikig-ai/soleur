@@ -1,8 +1,9 @@
 /**
  * Deterministic zero-dependency Cloudflare Worker bundle builder.
  *
- * Compiles `src/cf-entrypoint.ts` -> `dist/index.js` (ESM, externalizing
- * `cloudflare:workers`) for `apps/factory-orchestrator/infra/worker.tf`.
+ * Compiles:
+ * - `src/cf-entrypoint.ts` -> `dist/index.js` (for `apps/factory-orchestrator/infra/worker.tf`)
+ * - `src/dispatch-sink.ts` -> `dist/dispatch-sink.js` (for `apps/factory-orchestrator/infra/dispatch-sink.tf`)
  *
  * Usage:
  *   bun apps/factory-orchestrator/worker/scripts/build-worker.ts
@@ -12,16 +13,23 @@
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 
-const WORKER_ROOT = resolve(import.meta.dir, "..");
-const ENTRY_PATH = resolve(WORKER_ROOT, "src/cf-entrypoint.ts");
-const OUT_FILE = resolve(WORKER_ROOT, "dist/index.js");
+interface BuildTarget {
+  readonly entryRel: string;
+  readonly outRel: string;
+}
 
-async function buildBundle(): Promise<string> {
+const WORKER_ROOT = resolve(import.meta.dir, "..");
+const TARGETS: ReadonlyArray<BuildTarget> = [
+  { entryRel: "src/cf-entrypoint.ts", outRel: "dist/index.js" },
+  { entryRel: "src/dispatch-sink.ts", outRel: "dist/dispatch-sink.js" },
+];
+
+async function buildBundle(target: BuildTarget): Promise<string> {
   // Normalize CWD to WORKER_ROOT so Bun's module comment headers are byte-identical
   // regardless of the caller's working directory (repo root, infra/, or worker/).
   process.chdir(WORKER_ROOT);
   const result = await Bun.build({
-    entrypoints: [ENTRY_PATH],
+    entrypoints: [resolve(WORKER_ROOT, target.entryRel)],
     root: WORKER_ROOT,
     target: "browser",
     format: "esm",
@@ -32,12 +40,12 @@ async function buildBundle(): Promise<string> {
 
   if (!result.success) {
     const details = result.logs.map((l) => l.message).join("\n");
-    throw new Error(`Worker bundle build failed:\n${details}`);
+    throw new Error(`Worker bundle build failed (${target.entryRel}):\n${details}`);
   }
 
   const output = result.outputs[0];
   if (output === undefined) {
-    throw new Error("Worker bundle produced zero outputs");
+    throw new Error(`Worker bundle produced zero outputs (${target.entryRel})`);
   }
 
   const rawText = await output.text();
@@ -46,29 +54,33 @@ async function buildBundle(): Promise<string> {
 
 async function main(): Promise<void> {
   const checkOnly = process.argv.includes("--check");
-  const built = await buildBundle();
 
-  if (checkOnly) {
-    let existing = "";
-    try {
-      existing = await readFile(OUT_FILE, "utf8");
-    } catch {
-      process.stderr.write(`FAIL: ${OUT_FILE} is missing; run bun scripts/build-worker.ts\n`);
-      process.exit(1);
+  for (const target of TARGETS) {
+    const outFile = resolve(WORKER_ROOT, target.outRel);
+    const built = await buildBundle(target);
+
+    if (checkOnly) {
+      let existing = "";
+      try {
+        existing = await readFile(outFile, "utf8");
+      } catch {
+        process.stderr.write(`FAIL: ${outFile} is missing; run bun scripts/build-worker.ts\n`);
+        process.exit(1);
+      }
+      if (existing !== built) {
+        process.stderr.write(
+          `FAIL: ${outFile} is out of date with src/; run bun apps/factory-orchestrator/worker/scripts/build-worker.ts\n`,
+        );
+        process.exit(1);
+      }
+      process.stdout.write(`ok   ${target.outRel} matches ${target.entryRel}\n`);
+      continue;
     }
-    if (existing !== built) {
-      process.stderr.write(
-        `FAIL: ${OUT_FILE} is out of date with src/; run bun apps/factory-orchestrator/worker/scripts/build-worker.ts\n`,
-      );
-      process.exit(1);
-    }
-    process.stdout.write("ok   dist/index.js matches src/cf-entrypoint.ts\n");
-    return;
+
+    await mkdir(dirname(outFile), { recursive: true });
+    await writeFile(outFile, built, "utf8");
+    process.stdout.write(`Built ${outFile} (${Buffer.byteLength(built, "utf8")} bytes)\n`);
   }
-
-  await mkdir(dirname(OUT_FILE), { recursive: true });
-  await writeFile(OUT_FILE, built, "utf8");
-  process.stdout.write(`Built ${OUT_FILE} (${Buffer.byteLength(built, "utf8")} bytes)\n`);
 }
 
 if (import.meta.main) {

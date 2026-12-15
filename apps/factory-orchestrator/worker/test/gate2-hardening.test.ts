@@ -976,15 +976,17 @@ describe("Gate 2 Hardening #4: Empirical G4 Run-Profile Telemetry Calibration", 
   });
 });
 
-describe("Gate 2 Build Artifact Parity: dist/index.js matches build-worker.ts --check", () => {
-  test("committed Worker bundle exists and is reproducible with zero drift", () => {
+describe("Gate 2 Build Artifact Parity: dist/index.js & dist/dispatch-sink.js match build-worker.ts --check", () => {
+  test("committed Worker bundles exist and are reproducible with zero drift", () => {
     const workerRoot = resolve(import.meta.dir, "..");
-    const bundlePath = resolve(workerRoot, "dist/index.js");
-    expect(existsSync(bundlePath)).toBe(true);
+    expect(existsSync(resolve(workerRoot, "dist/index.js"))).toBe(true);
+    expect(existsSync(resolve(workerRoot, "dist/dispatch-sink.js"))).toBe(true);
     const res = spawnSync(process.execPath, [resolve(workerRoot, "scripts/build-worker.ts"), "--check"], {
       cwd: workerRoot,
       encoding: "utf8",
     });
     expect(res.status).toBe(0);
+    expect(res.stdout).toContain("dist/index.js matches src/cf-entrypoint.ts");
+    expect(res.stdout).toContain("dist/dispatch-sink.js matches src/dispatch-sink.ts");
   });
 });

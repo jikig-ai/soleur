@@ -57,17 +57,19 @@ if [[ "$GUARD_ONLY" -eq 0 ]]; then
 fi
 
 # --- 2. Worker compiled bundle parity ----------------------------------------
-if [[ -f "$WORKER_DIR/dist/index.js" ]]; then
-  ok "worker/dist/index.js present"
-else
-  bad "worker/dist/index.js missing (run bun apps/factory-orchestrator/worker/scripts/build-worker.ts)"
-fi
+for bundle in index.js dispatch-sink.js; do
+  if [[ -f "$WORKER_DIR/dist/$bundle" ]]; then
+    ok "worker/dist/$bundle present"
+  else
+    bad "worker/dist/$bundle missing (run bun apps/factory-orchestrator/worker/scripts/build-worker.ts)"
+  fi
+done
 
 if command -v bun >/dev/null 2>&1 && [[ -f "$WORKER_DIR/scripts/build-worker.ts" ]]; then
   if bun "$WORKER_DIR/scripts/build-worker.ts" --check >/dev/null 2>&1; then
-    ok "worker/dist/index.js matches src/cf-entrypoint.ts"
+    ok "worker bundles match src/cf-entrypoint.ts and src/dispatch-sink.ts"
   else
-    bad "worker/dist/index.js drifted from src/cf-entrypoint.ts"
+    bad "worker bundles drifted from src/"
   fi
 else
   printf 'note bun not installed in this runner; bundle parity enforced by bun test suite\n'
@@ -84,6 +86,7 @@ infra = pathlib.Path(sys.argv[1]).resolve()
 out = []
 
 SOLEUR_ACCOUNT_ID = "66d4f93f7397f196544e9fe84c3557c2"
+SOLEUR_ZONE_ID = "951ce525552201ec6c696b24251abed7"
 KEYWARD_ACCOUNT_ID = "ef4cdddb9aae42cb" "52055c99a4e8b912"
 LEGACY_ACCOUNT_ID = "4d5ba6f096b2686f" "bdd404167dd4e125"
 
@@ -102,6 +105,7 @@ RESOURCE_TYPES = {
     "cloudflare_queue_consumer",
     "cloudflare_workers_script",
     "cloudflare_workers_script_subdomain",
+    "cloudflare_workers_custom_domain",
     "cloudflare_workflow",
     "cloudflare_zero_trust_access_service_token",
     "cloudflare_zero_trust_access_policy",
@@ -119,6 +123,8 @@ VARIABLES = {
 OUTPUTS = {
     "account_id",
     "worker_script_name",
+    "dispatch_sink_script_name",
+    "dispatch_custom_domain_hostname",
     "workflow_name",
     "r2_bucket_name",
     "compounding_queue_name",
@@ -128,12 +134,15 @@ OUTPUTS = {
 }
 LOCALS_PINNED = {
     "cf_account_id": f'"{SOLEUR_ACCOUNT_ID}"',
+    "soleur_zone_id": f'"{SOLEUR_ZONE_ID}"',
     "environment": '"staging"',
     "script_name": '"soleur-factory-orchestrator-staging"',
+    "dispatch_sink_script_name": '"soleur-factory-dispatch-sink-staging"',
     "workflow_name": '"soleur-factory-run-staging"',
     "dispatch_hostname": '"dispatch-staging.soleur.ai"',
     "dispatch_url": '"https://${local.dispatch_hostname}/v1/dispatch"',
     "worker_dist_file": '"${path.module}/../worker/dist/index.js"',
+    "dispatch_sink_dist_file": '"${path.module}/../worker/dist/dispatch-sink.js"',
 }
 FORBIDDEN_PROD_STRINGS = {
     "deploy.soleur.ai",
@@ -477,14 +486,90 @@ else:
         if k in bat and not pinned(bat[k], want):
             out.append(f"{rel}: backend {k} must be exactly {want}")
 
+def parse_binding_objects(expr):
+    """Parse HCL `bindings = [ { ... }, ... ]` into a list of {key: token_list} dicts."""
+    toks = norm(expr)
+    if len(toks) < 2 or toks[0][:2] != ("P", "[") or toks[-1][:2] != ("P", "]"):
+        raise Bad("bindings must be a list")
+    items = []
+    pos = 1
+    end = len(toks) - 1
+    while pos < end:
+        if toks[pos][:2] == ("P", ","):
+            pos += 1
+            continue
+        if toks[pos][:2] != ("P", "{"):
+            raise Bad("binding entry must be an object")
+        pos += 1
+        obj = {}
+        while pos < end and toks[pos][:2] != ("P", "}"):
+            if toks[pos][:2] == ("P", ","):
+                pos += 1
+                continue
+            k = toks[pos]
+            if k[0] not in ("IDENT", "STR") or k[2]:
+                raise Bad("binding key must be a static identifier/string")
+            if pos + 1 >= end or toks[pos + 1][:2] not in (("P", "="), ("P", ":")):
+                raise Bad("binding attribute missing '='")
+            pos += 2
+            val_toks = []
+            depth = 0
+            while pos < end:
+                cur = toks[pos]
+                if depth == 0 and cur[:2] in (("P", ","), ("P", "}")):
+                    break
+                if depth == 0 and cur[0] in ("IDENT", "STR") and pos + 1 < end and toks[pos + 1][:2] == ("P", "=") and val_toks:
+                    break
+                if cur[0] == "P" and cur[1] in "([{":
+                    depth += 1
+                elif cur[0] == "P" and cur[1] in ")]}":
+                    depth -= 1
+                val_toks.append(cur)
+                pos += 1
+            if k[1] in obj:
+                raise Bad(f"duplicate binding key {k[1]}")
+            obj[k[1]] = val_toks
+        if pos >= end or toks[pos][:2] != ("P", "}"):
+            raise Bad("unterminated binding object")
+        pos += 1
+        items.append(obj)
+    return items
+
+def parse_depends_on_refs(expr):
+    """Parse HCL `depends_on = [ addr1, addr2 ]` into a set of dotted resource addresses."""
+    toks = norm(expr)
+    if len(toks) < 2 or toks[0][:2] != ("P", "[") or toks[-1][:2] != ("P", "]"):
+        return None
+    refs = set()
+    cur = []
+    for tok in toks[1:-1]:
+        if tok[:2] == ("P", ","):
+            if cur:
+                refs.add("".join(cur))
+                cur = []
+        elif tok[0] == "IDENT" or tok[:2] == ("P", "."):
+            cur.append(tok[1])
+        else:
+            return None
+    if cur:
+        refs.add("".join(cur))
+    return refs
+
 # 3. Resource-level invariants
-seen_scripts = 0
-seen_subdomains = 0
+seen_scripts = set()
+seen_subdomains = set()
+seen_custom_domains = 0
 seen_buckets = 0
 seen_lifecycles = 0
 seen_queues = 0
 seen_workflows = 0
 seen_access_apps = 0
+
+SINK_BINDINGS_PINNED = {
+    ("plain_text", "DISPATCH_ORIGIN"): '"https://${local.dispatch_hostname}"',
+    ("plain_text", "ACCESS_AUD"): "cloudflare_zero_trust_access_application.factory_staging_dispatch.aud",
+    ("secret_text", "FACTORY_DISPATCH_HMAC_SECRET"): "random_password.dispatch_hmac_secret.result",
+}
 
 for rel, rtype, name, body in resources:
     at = attrs(body)
@@ -509,10 +594,16 @@ for rel, rtype, name, body in resources:
             out.append(f"{where}: rules must be literal")
         if isinstance(rules, list):
             found = {}
+            rule_ids = []
             for r in rules:
                 if not isinstance(r, dict) or r.get("enabled") is not True:
                     out.append(f"{where}: every lifecycle rule must be enabled = true")
                     continue
+                rid = r.get("id")
+                if not isinstance(rid, str) or not rid:
+                    out.append(f"{where}: every lifecycle rule must have a non-empty string id")
+                else:
+                    rule_ids.append(rid)
                 prefix = (r.get("conditions") or {}).get("prefix")
                 cond = (r.get("delete_objects_transition") or {}).get("condition") or {}
                 if cond.get("type") != "Age":
@@ -524,6 +615,8 @@ for rel, rtype, name, body in resources:
                     found[prefix] = age
             if found != EXPECTED_LIFECYCLE_RULES:
                 out.append(f"{where}: lifecycle prefix/max_age mismatch: expected {EXPECTED_LIFECYCLE_RULES}, got {found}")
+            if rule_ids != sorted(rule_ids):
+                out.append(f"{where}: lifecycle rules must be sorted alphabetically by id (got {rule_ids}, expected {sorted(rule_ids)})")
     elif rtype == "cloudflare_queue":
         seen_queues += 1
         if not pinned(at.get("jurisdiction", []), '"eu"'):
@@ -533,20 +626,9 @@ for rel, rtype, name, body in resources:
         if not pinned(at.get("jurisdiction", []), '"eu"'):
             out.append(f'{where}: jurisdiction must be "eu"')
     elif rtype == "cloudflare_workers_script":
-        seen_scripts += 1
-        if not pinned(at.get("main_module", []), '"index.js"'):
-            out.append(f'{where}: main_module must be "index.js"')
-        if not pinned(at.get("content_file", []), "local.worker_dist_file"):
-            out.append(f"{where}: content_file must be local.worker_dist_file")
-        if not pinned(at.get("content_sha256", []), "filesha256(local.worker_dist_file)"):
-            out.append(f"{where}: content_sha256 must be filesha256(local.worker_dist_file)")
-        # Verify ARTIFACT_BUCKET R2 binding carries jurisdiction = "eu"
-        bindings_toks = norm(at.get("bindings", []))
-        bindings_str = " ".join(k[1] for k in bindings_toks)
-        if 'ARTIFACT_BUCKET' not in bindings_str or 'r2_bucket' not in bindings_str or 'jurisdiction = eu' not in bindings_str:
-            out.append(f'{where}: ARTIFACT_BUCKET r2_bucket binding must pin jurisdiction = "eu"')
-        if not has_prevent_destroy(body):
-            out.append(f"{where}: lifecycle {{ prevent_destroy = true }} is required")
+        if name in seen_scripts:
+            out.append(f"{where}: duplicate cloudflare_workers_script name {name}")
+        seen_scripts.add(name)
         try:
             obs = literal(at.get("observability", []))
         except NonLiteral:
@@ -554,20 +636,107 @@ for rel, rtype, name, body in resources:
             out.append(f"{where}: observability must be literal")
         if not isinstance(obs, dict) or (obs.get("logs") or {}).get("invocation_logs") is not False:
             out.append(f"{where}: observability.logs.invocation_logs must be false")
-        try:
-            mig = literal(at.get("migrations", []))
-        except NonLiteral:
-            mig = None
-            out.append(f"{where}: migrations must be literal")
-        if not isinstance(mig, dict) or set(mig.get("new_sqlite_classes") or []) != {
-            "MainGuardDOEntrypoint",
-            "CallbackInboxDOEntrypoint",
-        }:
-            out.append(f"{where}: migrations.new_sqlite_classes must contain MainGuardDOEntrypoint and CallbackInboxDOEntrypoint")
+
+        if name == "factory_orchestrator":
+            if not pinned(at.get("main_module", []), '"index.js"'):
+                out.append(f'{where}: main_module must be "index.js"')
+            if not pinned(at.get("content_file", []), "local.worker_dist_file"):
+                out.append(f"{where}: content_file must be local.worker_dist_file")
+            if not pinned(at.get("content_sha256", []), "filesha256(local.worker_dist_file)"):
+                out.append(f"{where}: content_sha256 must be filesha256(local.worker_dist_file)")
+            # Verify ARTIFACT_BUCKET R2 binding carries jurisdiction = "eu"
+            bindings_toks = norm(at.get("bindings", []))
+            bindings_str = " ".join(k[1] for k in bindings_toks)
+            if 'ARTIFACT_BUCKET' not in bindings_str or 'r2_bucket' not in bindings_str or 'jurisdiction = eu' not in bindings_str:
+                out.append(f'{where}: ARTIFACT_BUCKET r2_bucket binding must pin jurisdiction = "eu"')
+            if not has_prevent_destroy(body):
+                out.append(f"{where}: lifecycle {{ prevent_destroy = true }} is required")
+            try:
+                mig = literal(at.get("migrations", []))
+            except NonLiteral:
+                mig = None
+                out.append(f"{where}: migrations must be literal")
+            if not isinstance(mig, dict) or set(mig.get("new_sqlite_classes") or []) != {
+                "MainGuardDOEntrypoint",
+                "CallbackInboxDOEntrypoint",
+            }:
+                out.append(f"{where}: migrations.new_sqlite_classes must contain MainGuardDOEntrypoint and CallbackInboxDOEntrypoint")
+        elif name == "factory_dispatch_sink":
+            if not pinned(at.get("script_name", []), "local.dispatch_sink_script_name"):
+                out.append(f"{where}: script_name must be local.dispatch_sink_script_name")
+            if not pinned(at.get("main_module", []), '"dispatch-sink.js"'):
+                out.append(f'{where}: main_module must be "dispatch-sink.js"')
+            if not pinned(at.get("content_file", []), "local.dispatch_sink_dist_file"):
+                out.append(f"{where}: content_file must be local.dispatch_sink_dist_file")
+            if not pinned(at.get("content_sha256", []), "filesha256(local.dispatch_sink_dist_file)"):
+                out.append(f"{where}: content_sha256 must be filesha256(local.dispatch_sink_dist_file)")
+            if "migrations" in at:
+                out.append(f"{where}: stateless dispatch sink must not declare Durable Object migrations")
+            try:
+                sink_bindings = parse_binding_objects(at.get("bindings", []))
+            except Bad as e:
+                sink_bindings = None
+                out.append(f"{where}: bindings parse error ({e})")
+            if sink_bindings is not None:
+                seen_pairs = []
+                for obj in sink_bindings:
+                    if set(obj.keys()) != {"type", "name", "text"}:
+                        out.append(f"{where}: sink binding keys must be exactly type/name/text (got {sorted(obj.keys())})")
+                        continue
+                    try:
+                        btype = literal(obj["type"])
+                        bname = literal(obj["name"])
+                    except NonLiteral:
+                        out.append(f"{where}: sink binding type/name must be literal strings")
+                        continue
+                    pair = (btype, bname)
+                    seen_pairs.append(pair)
+                    want_text = SINK_BINDINGS_PINNED.get(pair)
+                    if want_text is None:
+                        out.append(f"{where}: unauthorized sink binding {pair!r}")
+                    elif not pinned(obj["text"], want_text):
+                        out.append(f"{where}: sink binding {bname} text must be pinned to {want_text}")
+                if len(seen_pairs) != len(SINK_BINDINGS_PINNED) or set(seen_pairs) != set(SINK_BINDINGS_PINNED.keys()):
+                    out.append(f"{where}: sink bindings mismatch (got {seen_pairs}, expected {sorted(SINK_BINDINGS_PINNED.keys())})")
+        else:
+            out.append(f"{where}: cloudflare_workers_script name {name!r} not in closed set")
     elif rtype == "cloudflare_workers_script_subdomain":
-        seen_subdomains += 1
+        if name in seen_subdomains:
+            out.append(f"{where}: duplicate cloudflare_workers_script_subdomain name {name}")
+        seen_subdomains.add(name)
         if not pinned(at.get("previews_enabled", []), "false"):
             out.append(f"{where}: previews_enabled must be false")
+        if name == "factory_orchestrator":
+            if not pinned(at.get("script_name", []), "cloudflare_workers_script.factory_orchestrator.script_name"):
+                out.append(f"{where}: script_name must reference factory_orchestrator")
+        elif name == "factory_dispatch_sink":
+            if not pinned(at.get("script_name", []), "cloudflare_workers_script.factory_dispatch_sink.script_name"):
+                out.append(f"{where}: script_name must reference factory_dispatch_sink")
+            if not pinned(at.get("enabled", []), "false"):
+                out.append(f"{where}: dispatch sink workers.dev subdomain must be enabled = false")
+        else:
+            out.append(f"{where}: cloudflare_workers_script_subdomain name {name!r} not in closed set")
+    elif rtype == "cloudflare_workers_custom_domain":
+        seen_custom_domains += 1
+        if name != "factory_dispatch_sink":
+            out.append(f"{where}: cloudflare_workers_custom_domain name {name!r} not in closed set")
+        if not pinned(at.get("zone_id", []), "local.soleur_zone_id"):
+            out.append(f"{where}: zone_id must be local.soleur_zone_id")
+        if not pinned(at.get("hostname", []), "local.dispatch_hostname"):
+            out.append(f"{where}: hostname must be local.dispatch_hostname")
+        if not pinned(at.get("service", []), "cloudflare_workers_script.factory_dispatch_sink.script_name"):
+            out.append(f"{where}: service must reference cloudflare_workers_script.factory_dispatch_sink.script_name")
+        if not pinned(at.get("enabled", []), "true"):
+            out.append(f"{where}: enabled must be true")
+        if not pinned(at.get("previews_enabled", []), "false"):
+            out.append(f"{where}: previews_enabled must be false")
+        deps = parse_depends_on_refs(at.get("depends_on", []))
+        required_deps = {
+            "cloudflare_zero_trust_access_application.factory_staging_dispatch",
+            "cloudflare_zero_trust_access_policy.factory_staging_dispatch",
+        }
+        if deps is None or not required_deps.issubset(deps):
+            out.append(f"{where}: depends_on must include Access application and policy ({sorted(required_deps)})")
     elif rtype == "cloudflare_zero_trust_access_application":
         seen_access_apps += 1
         if not pinned(at.get("domain", []), "local.dispatch_hostname"):
@@ -590,9 +759,19 @@ for rel, rtype, name, body in resources:
         if not pinned(at.get("config", []), "doppler_config.factory_staging.name"):
             out.append(f"{where}: doppler_secret config must reference doppler_config.factory_staging.name")
 
-if seen_scripts != 1 or seen_subdomains != 1 or seen_buckets != 1 or seen_lifecycles != 1 or seen_queues != 2 or seen_workflows != 1 or seen_access_apps != 1:
+if (
+    seen_scripts != {"factory_orchestrator", "factory_dispatch_sink"}
+    or seen_subdomains != {"factory_orchestrator", "factory_dispatch_sink"}
+    or seen_custom_domains != 1
+    or seen_buckets != 1
+    or seen_lifecycles != 1
+    or seen_queues != 2
+    or seen_workflows != 1
+    or seen_access_apps != 1
+):
     out.append(
-        f"floor mismatch: scripts={seen_scripts} subdomains={seen_subdomains} buckets={seen_buckets} "
+        f"floor mismatch: scripts={sorted(seen_scripts)} subdomains={sorted(seen_subdomains)} "
+        f"custom_domains={seen_custom_domains} buckets={seen_buckets} "
         f"lifecycles={seen_lifecycles} queues={seen_queues} workflows={seen_workflows} access_apps={seen_access_apps}"
     )
 
@@ -636,7 +815,7 @@ PY
 }
 
 assert_mutation_caught "M1_keyward_account" "variables.tf" \
-  'cf_account_id     = "66d4f93f7397f196544e9fe84c3557c2"|||cf_account_id     = "ef4cdddb9aae42cb52055c99a4e8b912"'
+  'cf_account_id             = "66d4f93f7397f196544e9fe84c3557c2"|||cf_account_id             = "ef4cdddb9aae42cb52055c99a4e8b912"'
 assert_mutation_caught "M2_legacy_backend" "main.tf" \
   'https://66d4f93f7397f196544e9fe84c3557c2|||https://4d5ba6f096b2686f''bdd404167dd4e125'
 assert_mutation_caught "M3_r2_non_eu" "storage.tf" \
@@ -669,6 +848,42 @@ assert_mutation_caught "M14_provisioner_escape" "worker.tf" \
   lifecycle {'
 assert_mutation_caught "M15_unpinned_output_secret_ref" "outputs.tf" \
   'value       = local.cf_account_id|||value       = random_password.callback_hmac_secret.result'
+assert_mutation_caught "M16_r2_lifecycle_order_drift" "storage.tf" \
+  '      id      = "stage-manifests-90d"|||      id      = "z-stage-manifests-90d"'
+assert_mutation_caught "M17_sink_workers_dev_enabled" "dispatch-sink.tf" \
+  '  enabled          = false|||  enabled          = true'
+assert_mutation_caught "M18_sink_custom_domain_previews_enabled" "dispatch-sink.tf" \
+  '  enabled          = true
+  previews_enabled = false|||  enabled          = true
+  previews_enabled = true'
+assert_mutation_caught "M19_sink_invocation_logs_on" "dispatch-sink.tf" \
+  '      invocation_logs = false|||      invocation_logs = true'
+assert_mutation_caught "M20_sink_wrong_zone_id" "variables.tf" \
+  'soleur_zone_id            = "951ce525552201ec6c696b24251abed7"|||soleur_zone_id            = "00000000000000000000000000000000"'
+assert_mutation_caught "M21_sink_unauthorized_binding" "dispatch-sink.tf" \
+  '      text = random_password.dispatch_hmac_secret.result
+    },
+  ]|||      text = random_password.dispatch_hmac_secret.result
+    },
+    {
+      type = "secret_text"
+      name = "CALLBACK_HMAC_SECRET"
+      text = random_password.callback_hmac_secret.result
+    },
+  ]'
+assert_mutation_caught "M22_sink_custom_domain_missing_access_depends_on" "dispatch-sink.tf" \
+  '  depends_on = [
+    cloudflare_zero_trust_access_application.factory_staging_dispatch,
+    cloudflare_zero_trust_access_policy.factory_staging_dispatch,
+  ]|||  depends_on = []'
+
+# Anti-vacuity floor: empty directory with 0 .tf files must fail closed
+mkdir -p "$TMP_MUT/M23_empty_dir_floor"
+if guard_hcl "$TMP_MUT/M23_empty_dir_floor" >/dev/null 2>&1; then
+  bad "mutation M23_empty_dir_floor NOT caught by guard"
+else
+  ok "mutation M23_empty_dir_floor caught"
+fi
 
 printf '\nSummary: %d passed, %d failed\n' "$pass" "$fail"
 if [[ "$fail" -ne 0 ]]; then
