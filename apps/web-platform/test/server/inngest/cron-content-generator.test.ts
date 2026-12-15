@@ -303,14 +303,22 @@ describe("CONTENT_GENERATOR_PROMPT — blog slug & pillar parity guardrails (Ref
   const step2 =
     CONTENT_GENERATOR_PROMPT.match(/^STEP 2 —[\s\S]*?(?=\n\nSTEP 3 —)/m)?.[0] ?? "";
 
-  it("STEP 2 enforces slug-only blog filename with no YYYY-MM-DD- prefix", () => {
-    expect(step2).toContain("plugins/soleur/docs/blog/<slug>.md");
-    expect(step2).toMatch(/NO YYYY-MM-DD-/);
+  it("STEP 2 enforces slug-only blog filename with no YYYY-MM-DD- prefix and unquoted date", () => {
+    expect(step2.length).toBeGreaterThan(0);
+    expect(step2).toMatch(
+      /^Write the blog file as plugins\/soleur\/docs\/blog\/<slug>\.md with NO YYYY-MM-DD- filename prefix\b/m,
+    );
+    expect(step2).toContain("unquoted frontmatter date: YYYY-MM-DD");
     expect(step2).toContain("blog_redirect_pairs");
+    expect(step2).not.toContain("YYYY-MM-DD-<slug>");
+    expect(step2).not.toContain('date: "YYYY-MM-DD"');
   });
 
   it("STEP 2 forbids unregistered pillar: frontmatter keys", () => {
-    expect(step2).toMatch(/Do NOT set a pillar: frontmatter key/);
+    expect(step2.length).toBeGreaterThan(0);
+    expect(step2).toMatch(
+      /^Do NOT set a pillar: frontmatter key on generated posts\b/m,
+    );
     expect(step2).toContain("plugins/soleur/docs/_data/pillars.js");
   });
 });
