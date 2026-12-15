@@ -308,26 +308,15 @@ resource "cloudflare_zero_trust_access_application" "ssh" {
   }
 }
 
-# The CI SSH Access service token is no longer a Terraform resource (#10582 G1b PR-C, ADR-241 D10, ADR-320).
+# The CI SSH Access service token is no longer a Terraform resource (#10582 G1b PR-C/PR-D, ADR-241 D10, ADR-320).
 # Its client_id/client_secret were sensitive attributes of this resource, so they sat in the
 # Tier-A-readable state. They now live only in Doppler (Tier B, soleur-ssh-bridge/prd); the
 # token itself is rotated in place by apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh
 # --target ci-ssh --rotate-secret (runbook cloudflare-service-token-rotation.md).
 #
-# `removed { destroy = false }` FORGETS the resource: the token in Cloudflare is untouched and keeps
-# working, only the state entry (and the secret in it) goes. NEVER `-replace` or `destroy` it, and
-# NEVER re-declare the resource: that creates a NEW token whose secret is in no Doppler project, so
-# this change is forward-fix only (no revert).
-#
-# The `-target=cloudflare_zero_trust_access_service_token.ci_ssh` line in apply-web-platform-infra.yml
-# stays through PR-C so Terraform plans the `removed` block (G4b), then leaves in PR-D.
-removed {
-  from = cloudflare_zero_trust_access_service_token.ci_ssh
-
-  lifecycle {
-    destroy = false
-  }
-}
+# The `removed { from = cloudflare_zero_trust_access_service_token.ci_ssh; lifecycle { destroy = false } }`
+# block converged in PR-C (run 49559314961) and was cleaned up in PR-D. NEVER re-declare the resource:
+# that creates a NEW token whose secret is in no Doppler project, so this change is forward-fix only.
 
 locals {
   # The live ci_ssh token on the Soleur account (#10582 G1b PR-C); /rotate leaves the UUID unchanged.

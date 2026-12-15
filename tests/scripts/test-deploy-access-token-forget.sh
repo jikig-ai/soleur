@@ -53,7 +53,7 @@ source "$ROOT/tests/scripts/lib/hcl-effective-text.sh"
 # shellcheck source=lib/deploy-policy-gate.sh
 source "$GATE"
 
-MIN_ASSERTIONS=239  # #10582 G1b PR-C (+21: F6b, F7b, H7c, R5b, C1b..h, C2c, C2d, C9b, MG1c, MG3b, S1b, S2b, S6c, Q7b, MQ7b; merged onto main=218 after #13786 +3)
+MIN_ASSERTIONS=240  # #10582 G1b PR-D (+1: M1b negative mutant for S2b across $INFRA/*.tf)
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; }
@@ -91,7 +91,7 @@ p_locals_once()   { [[ "$(eff "$1" | grep -cE '^[[:space:]]*deploy_service_token
 # no `variable "deploy_service_token_ids"` in ANY .tf of the root dir (arg 1), and no override/JSON config that could re-add one
 p_no_variable()   { local f; for f in "$1"/*.tf; do if grep -qE '^variable[[:space:]]+"deploy_service_token_ids"' <<<"$(eff "$f")"; then return 1; fi; done; [[ "$(p_b4_no_override_files "$1")" == "1" ]]; }
 p_ci_no_resource() { ! grep -qE '^resource[[:space:]]+"cloudflare_zero_trust_access_service_token"[[:space:]]+"ci_ssh"' <<<"$(eff "$1")"; }
-p_ci_removed()     { grep -qE 'removed[[:space:]]*\{[[:space:]]*from[[:space:]]*=[[:space:]]*cloudflare_zero_trust_access_service_token\.ci_ssh[[:space:]]*lifecycle[[:space:]]*\{[[:space:]]*destroy[[:space:]]*=[[:space:]]*false[[:space:]]*\}' <<<"$(eff "$1" | tr -d '\n')"; }
+p_ci_no_removed()  { local f; for f in "$1"/*.tf; do [[ -f "$f" ]] || continue; if grep -qE 'removed[[:space:]]*\{([^{}]|\{[^}]*\})*from[[:space:]]*=[[:space:]]*cloudflare_zero_trust_access_service_token\.ci_ssh\b' <<<"$(eff "$f" | tr '\n' ' ')"; then return 1; fi; done; }
 p_ci_no_variable() { local f; for f in "$1"/*.tf; do if grep -qE '^variable[[:space:]]+"ci_ssh_service_token_ids"' <<<"$(eff "$f")"; then return 1; fi; done; [[ "$(p_b4_no_override_files "$1")" == "1" ]]; }
 
 echo "=== deploy Access token forget (G1, PR-2; #9294) ==="
@@ -99,7 +99,7 @@ echo "=== deploy Access token forget (G1, PR-2; #9294) ==="
 check     "S1: the deploy token is not a declared resource any more (re-declaring it would mint a token no Doppler project holds)" p_no_resource "$TF"
 check     "S1b (#10582): the ci_ssh token is not a declared resource any more (evicted via removed {})" p_ci_no_resource "$TF"
 check     "S2: a removed block forgets the deploy token with destroy = false (effective text, all three comment forms stripped)" p_removed "$TF"
-check     "S2b (#10582): a removed block forgets the ci_ssh token with destroy = false (effective text)" p_ci_removed "$TF"
+check     "S2b (#10582 PR-D): the converged ci_ssh removed block is cleaned up across the root after PR-C state eviction" p_ci_no_removed "$INFRA"
 check     "S3: the deploy policy admits local.deploy_service_token_ids inside its own resource block" p_policy_local "$TF"
 check     "S4: the policy carries a precondition refusing an empty or non-UUID list" p_precondition "$TF"
 check     "S5: no output block reads the deploy token (its client_id/client_secret sat in Tier-A-readable state)" p_no_outputs "$TF"
@@ -196,6 +196,9 @@ PY
 }
 mtf m_comment 's = s.replace("\nremoved {\n", "\n/* removed {\n", 1).replace("destroy = false\n  }\n}\n", "destroy = false\n  }\n} */\n", 1)' || bad "M-landing: m_comment"
 check_not "M1: wrapping the removed block in a /* */ comment fails S2" p_removed "$SBX/m_comment.tf"
+mkdir -p "$SBX/ci-rem"; cp "$INFRA"/*.tf "$SBX/ci-rem/"
+printf '\nremoved {\n  lifecycle { destroy = false }\n  from = cloudflare_zero_trust_access_service_token.ci_ssh\n}\n' > "$SBX/ci-rem/zz-rem.tf"
+check_not "M1b (#10582 PR-D): re-adding a ci_ssh removed block in any root .tf fails S2b" p_ci_no_removed "$SBX/ci-rem"
 mtf m_noprecond 's = s.replace("precondition {\n      condition     = length(local.deploy_service_token_ids) >", "unused_block {\n      condition     = length(local.deploy_service_token_ids) >", 1)' || bad "M-landing: m_noprecond"
 check_not "M2: deleting the policy precondition fails S4" p_precondition "$SBX/m_noprecond.tf"
 mtf m_resource 's += "\nresource \"cloudflare_zero_trust_access_service_token\" \"deploy\" {\n  account_id = var.cf_account_id\n  name       = \"x\"\n}\n"' || bad "M-landing: m_resource"

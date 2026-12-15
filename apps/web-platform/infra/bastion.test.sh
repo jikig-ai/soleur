@@ -2218,7 +2218,7 @@ source "$ROOT/scripts/lib/jump-holder.sh" || harness "jump-holder.sh did not loa
 # shellcheck source=../../../tests/scripts/lib/hcl-effective-text.sh
 source "$ROOT/tests/scripts/lib/hcl-effective-text.sh" || harness "hcl-effective-text.sh did not load"
 R11_LOCK_SHA256="20506d46e55a7a55e8b8cfe8d6ab154f07f8845022f3ed4c526e32b938ae532a"
-R11_CISSH_SHA256="17cf201e829197bfb178ad4bd691d4b49bb63baf56ed28bddd43ad6c8161d8ba"
+R11_CISSH_SHA256="3e84750ebda6bae12ba52612d00263654a4cbfc43feb0e043f956ef204af9527"
 r11_lock_freeze() { # <repo-root> <infra-dir> <lock-file>
   local h lock_sha ci_block ci_sha n_keys n_pub f eff_f
   h="$(jump_holder_committed "$1")" || { echo "r11: jump_holder_committed refused"; return 1; }
