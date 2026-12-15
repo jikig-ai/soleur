@@ -12,10 +12,11 @@
 #   4. No label appears in the override table twice.
 #   5. The two contract edges: lane_tokens_conflict says `*` conflicts with
 #      everything (the drain barrier) and disjoint token sets do not conflict.
-#   6. The replay arms' explicit override: empty tokens, equal to the derived set
-#      minus lock:test-all (#12013).
-#   7. Start-first order (#12013): the replay arms start with the pool, in the
-#      runner's real registration stream (see the section for the contract).
+#   6. Empty-token override masking guard (#12013 pattern, restored by #14136):
+#      empty-token overrides only mask comment-only lock:test-all hits.
+#   7. Python interpreter option-skipping & fail-closed contract in
+#      _lane_suite_file (#14131): skips safe leading flags (-I, -B, etc.) while
+#      failing closed to empty (`*`) on -c, unknown flags, and bare `-m pytest`.
 
 set -euo pipefail
 
@@ -185,9 +186,49 @@ else
   fail "empty-token override masking violation: ${empty_mask_bad[*]}"
 fi
 
+# 7. Python interpreter flag-skipping & fail-closed contract in _lane_suite_file (#14131).
+py_ok=1
+py_check() {  # <want> <argv...>
+  local want="$1"; shift
+  local got
+  got="$(_lane_suite_file "$@")"
+  if [[ "$got" != "$want" ]]; then
+    printf '  7 row wrong: argv=(%s) got=%q want=%q\n' "$*" "$got" "$want"
+    py_ok=0
+  fi
+}
+py_check "scripts/lint-cve-safe-status.py" python3 -I scripts/lint-cve-safe-status.py
+py_check "scripts/lint-cve-safe-status.py" python3 -I -B scripts/lint-cve-safe-status.py
+py_check "scripts/foo.py" python3 -I -m unittest scripts.foo
+py_check "tests/foo.py" python3 -m pytest tests/foo.py
+py_check "" python3 -c "pass"
+py_check "" python3 -W ignore scripts/foo.py
+py_check "" python3 -m pytest
+cve_toks="$(lane_tokens_for "scripts/lint-cve-safe-status-live" python3 -I scripts/lint-cve-safe-status.py)"
+if lane_tokens_has_star "$cve_toks"; then
+  printf '  7 row wrong: scripts/lint-cve-safe-status-live derived star tokens=%q\n' "$cve_toks"
+  py_ok=0
+fi
+for bad_case in "c" "W" "bare"; do
+  case "$bad_case" in
+    c)    bad_toks="$(lane_tokens_for "synthetic/py-c" python3 -c "pass")" ;;
+    W)    bad_toks="$(lane_tokens_for "synthetic/py-W" python3 -W ignore scripts/foo.py)" ;;
+    bare) bad_toks="$(lane_tokens_for "synthetic/py-bare" python3 -m pytest)" ;;
+  esac
+  if ! lane_tokens_has_star "$bad_toks"; then
+    printf '  7 row wrong: fail-closed case %s did not derive * (got=%q)\n' "$bad_case" "$bad_toks"
+    py_ok=0
+  fi
+done
+if (( py_ok == 1 )); then
+  pass "_lane_suite_file skips safe python3 flags (-I, -B) and fails closed to * on -c, unknown flags, and bare -m pytest"
+else
+  fail "_lane_suite_file python3 flag-skipping / fail-closed contract violated"
+fi
+
 # Dispatch floor, reported directly (never through fail()): deleting a block of assertions lowers PASSES.
-# 8 assertions from sections 0-6 (census + six lane contracts).
-(( PASSES < 8 )) && { printf '[FATAL] only %s assertions passed, expected at least 8\n' "$PASSES"; exit 1; }
+# 9 assertions from sections 0-7 (census + seven lane contracts).
+(( PASSES < 9 )) && { printf '[FATAL] only %s assertions passed, expected at least 9\n' "$PASSES"; exit 1; }
 echo ""
 echo "=== test-suite-lanes: $PASSES passed, $FAILURES failed ==="
 (( FAILURES == 0 )) || exit 1

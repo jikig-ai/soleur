@@ -162,23 +162,31 @@ _lane_suite_file() {
       return 0
       ;;
     python3|python|pytest)
-      if [[ "${2:-}" == "-m" ]]; then
-        case "${3:-}" in
-          unittest)
-            local mod="${4:-}"
-            [[ -n "$mod" ]] && printf '%s\n' "${mod//.//}.py"
+      shift
+      while [[ $# -gt 0 ]]; do
+        case "$1" in
+          -m)
+            case "${2:-}" in
+              unittest)
+                local mod="${3:-}"
+                [[ -n "$mod" ]] && printf '%s\n' "${mod//.//}.py"
+                return 0
+                ;;
+              pytest)
+                # pytest [flags] <path> — the path is the last argument; bare `-m pytest` fails closed.
+                local last="${!#}"
+                [[ "$last" != "pytest" && "$last" != "-m" && "$last" != -* && -n "$last" ]] && printf '%s\n' "$last"
+                return 0
+                ;;
+            esac
             return 0
             ;;
-          pytest)
-            # pytest [flags] <path> — the path is the last argument.
-            local last="${!#}"
-            [[ "$last" != "-m" && -n "$last" ]] && printf '%s\n' "$last"
-            return 0
-            ;;
+          -I|-B|-u|-s|-S|-E|-O|-OO) shift ;;
+          # `-c` (inline code) and unknown options (e.g. `-W <arg>`) fail closed to empty -> `*`.
+          -*) return 0 ;;
+          *) printf '%s\n' "$1"; return 0 ;;
         esac
-        return 0
-      fi
-      [[ -n "${2:-}" ]] && printf '%s\n' "$2"
+      done
       return 0
       ;;
     node|bun)
