@@ -540,21 +540,53 @@ function assertMinimalOrchestratorPayload(raw, surface, telemetry) {
   }
 }
 
-// src/cf-adapters.ts
-var INBOX_MAX_BODY_BYTES = 16 * 1024;
-var MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-var MAX_LEASE_MS = 10 * 60 * 1000;
-var INBOX_KEY_CACHE = new Map;
-var CHECK_NONCE_KEYS = new Set(["op", "scope", "nonce", "nowMs", "ttlMs"]);
-var CLAIM_CALLBACK_KEYS = new Set(["op", "dedupKey", "nowMs", "leaseMs"]);
-var COMPLETE_CALLBACK_KEYS = new Set(["op", "dedupKey", "nowMs", "ttlMs"]);
-var RELEASE_CALLBACK_KEYS = new Set(["op", "dedupKey"]);
-
-// src/compounding-pipeline.ts
-var REDACTION_RULES = SECRET_PATTERNS.filter((p) => p.kind !== "pem_private_key").map((p) => ({
-  kind: p.kind,
-  re: p.replaceRe
-}));
+// src/telemetry.ts
+function buildSentryCompatibleEvent(event, nowMs, component = "factory-orchestrator") {
+  const safeComponent = component.slice(0, 64);
+  const tags = {
+    component: safeComponent,
+    event: event.event.slice(0, 100)
+  };
+  if (event.reason !== undefined)
+    tags["reason"] = event.reason.slice(0, 100);
+  if (event.surface !== undefined)
+    tags["surface"] = event.surface.slice(0, 64);
+  const extra = {};
+  if (event.runId !== undefined)
+    extra["runId"] = event.runId.slice(0, 64);
+  if (event.repoId !== undefined)
+    extra["repoId"] = event.repoId.slice(0, 64);
+  if (event.tenantId !== undefined)
+    extra["tenantId"] = event.tenantId.slice(0, 64);
+  if (event.extra !== undefined) {
+    for (const [k, v] of Object.entries(event.extra)) {
+      extra[k] = typeof v === "string" ? v.slice(0, 128) : v;
+    }
+  }
+  return {
+    event_id: crypto.randomUUID().replace(/-/g, ""),
+    timestamp: nowMs / 1000,
+    platform: "javascript",
+    logger: safeComponent,
+    level: event.level,
+    tags,
+    extra
+  };
+}
+function createDefaultSentrySink(nowMs, component = "factory-orchestrator") {
+  return {
+    emit(event) {
+      const payload = JSON.stringify(buildSentryCompatibleEvent(event, nowMs(), component));
+      if (event.level === "error") {
+        console.error(payload);
+      } else if (event.level === "warning") {
+        console.warn(payload);
+      } else {
+        console.info(payload);
+      }
+    }
+  };
+}
 
 // src/workflow.ts
 var TIMESTAMP_SKEW_MS = 300000;
@@ -682,156 +714,14 @@ async function verifyCanonicalHmacHeader(input) {
   return { ok: true };
 }
 
-// src/main-guard-do.ts
-var MAIN_GUARD_MAX_BODY_BYTES = 16 * 1024;
-var HEALTH_SIGNAL_KEYS = new Set([
-  "source",
-  "verdict",
-  "observedAtIso",
-  "ttlSeconds",
-  "commitSha",
-  "deployedSha"
-]);
-var STATE_KEYS = new Set(["repoId"]);
-var HEALTH_KEYS = new Set([
-  "repoId",
-  "signal",
-  "currentMainSha",
-  "allowPipelinedDeploys"
-]);
-var ACQUIRE_KEYS = new Set([
-  "repoId",
-  "lane",
-  "runId",
-  "prNumber",
-  "ttlSeconds"
-]);
-var VERIFY_KEYS = new Set([
-  "repoId",
-  "lane",
-  "fencingToken",
-  "guardEpoch",
-  "runId",
-  "prNumber",
-  "repairAttestationMac"
-]);
-var TRIP_KEYS = new Set(["repoId", "reason", "failingSignal"]);
-var CLEAR_KEYS = new Set(["repoId", "currentMainSha", "releaseRepairRunId"]);
-var ALLOWED_GUARD_REFUSAL_REASONS = new Map([
-  ["unknown_envelope_field_refused", "unknown_envelope_field_refused"],
-  ["prototype_pollution_refused", "prototype_pollution_refused"],
-  ["envelope_too_large", "envelope_too_large"],
-  ["invalid_envelope_value", "invalid_envelope_value"],
-  ["unredacted_payload_refused", "unredacted_payload_refused"],
-  ["unredacted_artifact_refused", "unredacted_artifact_refused"],
-  ["artifact_too_large", "artifact_too_large"],
-  ["invalid_segment_id", "invalid_segment_id"],
-  ["cross_tenant_read_refused", "cross_tenant_read_refused"],
-  ["cross_repo_mismatch", "cross_repo_mismatch"],
-  ["tenant_erased", "tenant_erased"],
-  ["invalid_event_type", "invalid_event_type"],
-  ["event_type_too_long", "event_type_too_long"],
-  ["invalid_signature", "invalid_signature"],
-  ["timestamp_out_of_window", "timestamp_out_of_window"],
-  ["nonce_replay", "nonce_replay"],
-  ["payload_too_large", "payload_too_large"],
-  ["stale_execution_epoch", "stale_execution_epoch"],
-  ["run_already_terminal", "run_already_terminal"],
-  ["callback_field_mismatch", "callback_field_mismatch"],
-  ["stale_fencing_token", "stale_fencing_token"],
-  ["stale_guard_epoch", "stale_guard_epoch"],
-  ["repair_lane_unauthorized", "repair_lane_unauthorized"],
-  ["unsafe_auto_revert_refused", "unsafe_auto_revert_refused"],
-  ["main_guard_paused", "main_guard_paused"],
-  ["main_guard_unhealthy", "main_guard_unhealthy"],
-  ["merge_queue_entry_missing", "merge_queue_entry_missing"],
-  ["merge_queue_direct_merge_refused", "merge_queue_direct_merge_refused"],
-  ["ruleset_preflight_unavailable", "ruleset_preflight_unavailable"],
-  ["merge_queue_not_serialized_for_tier2", "merge_queue_not_serialized_for_tier2"],
-  ["tier2_deployment_approval_required", "tier2_deployment_approval_required"],
-  ["expected_head_oid_mismatch", "expected_head_oid_mismatch"],
-  ["andon_clear_precondition_failed", "andon_clear_precondition_failed"],
-  ["invalid_url_scheme", "invalid_url_scheme"],
-  ["dispatch_timeout", "dispatch_timeout"],
-  ["live_flag_required", "live_flag_required"],
-  ["keyward_account_forbidden", "keyward_account_forbidden"],
-  ["legacy_account_forbidden", "legacy_account_forbidden"],
-  ["account_not_in_staging_allowlist", "account_not_in_staging_allowlist"],
-  ["production_tunnel_forbidden", "production_tunnel_forbidden"],
-  ["host_not_in_staging_allowlist", "host_not_in_staging_allowlist"],
-  ["https_required", "https_required"],
-  ["missing_required_secret", "missing_required_secret"],
-  ["non_eu_jurisdiction_refused", "non_eu_jurisdiction_refused"]
-]);
-
-// src/index.ts
-var CALLBACK_MAX_BYTES = 64 * 1024;
-var MAIN_GUARD_MAX_BYTES = 16 * 1024;
-var CALLBACK_DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
-var TERMINAL_RUN_STATUSES = new Set([
-  "succeeded",
-  "failed",
-  "timed_out",
-  "cancelled"
-]);
-function buildSentryCompatibleEvent(event, nowMs) {
-  const tags = {
-    component: "factory-orchestrator",
-    event: event.event.slice(0, 100)
-  };
-  if (event.reason !== undefined)
-    tags["reason"] = event.reason.slice(0, 100);
-  if (event.surface !== undefined)
-    tags["surface"] = event.surface.slice(0, 64);
-  const extra = {};
-  if (event.runId !== undefined)
-    extra["runId"] = event.runId.slice(0, 64);
-  if (event.repoId !== undefined)
-    extra["repoId"] = event.repoId.slice(0, 64);
-  if (event.tenantId !== undefined)
-    extra["tenantId"] = event.tenantId.slice(0, 64);
-  if (event.extra !== undefined) {
-    for (const [k, v] of Object.entries(event.extra)) {
-      extra[k] = typeof v === "string" ? v.slice(0, 128) : v;
-    }
-  }
-  return {
-    event_id: crypto.randomUUID().replace(/-/g, ""),
-    timestamp: nowMs / 1000,
-    platform: "javascript",
-    logger: "factory-orchestrator",
-    level: event.level,
-    tags,
-    extra
-  };
-}
-function createWorkerRuntimeState() {
-  return {
-    callbackNonceStore: new BoundedNonceStore(1e4),
-    mainGuardEdgeNonceStore: new BoundedNonceStore(1e4),
-    processedCallbacks: new BoundedNonceStore(1e4),
-    inFlightCallbacks: new Set
-  };
-}
-var DEFAULT_ISOLATE_STATE = createWorkerRuntimeState();
-
 // src/dispatch-sink.ts
 var BASE64URL_SEGMENT_RE = /^[A-Za-z0-9_-]+$/;
+var MAX_ACCESS_JWT_BYTES = 8 * 1024;
+var MIN_ACCESS_JWT_SIG_CHARS = 32;
+var NBF_SKEW_MS = 60000;
+var ALLOWED_SYNTHETIC_STAGING_TENANT_ID = "tenant-staging-synthetic";
+var STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 var DEFAULT_SINK_NONCE_STORE = new BoundedNonceStore(1e4);
-function createDefaultSinkTelemetry(nowMs) {
-  return {
-    emit(event) {
-      const payload = JSON.stringify(buildSentryCompatibleEvent(event, nowMs()));
-      if (event.level === "error") {
-        console.error(payload);
-      } else if (event.level === "warning") {
-        console.warn(payload);
-      } else {
-        console.info(payload);
-      }
-    }
-  };
-}
 function jsonResponse(body, status) {
   return new Response(JSON.stringify(body), {
     status,
@@ -842,7 +732,7 @@ function jsonResponse(body, status) {
   });
 }
 function decodeBase64UrlToUtf8(segment) {
-  if (segment.length === 0 || !BASE64URL_SEGMENT_RE.test(segment) || segment.length % 4 === 1) {
+  if (segment.length === 0 || segment.length % 4 === 1 || !BASE64URL_SEGMENT_RE.test(segment)) {
     return null;
   }
   const normalized = segment.replace(/-/g, "+").replace(/_/g, "/");
@@ -859,86 +749,131 @@ function decodeBase64UrlToUtf8(segment) {
     bytes[i] = binary.charCodeAt(i);
   }
   try {
-    return UTF8_DECODER.decode(bytes);
+    return STRICT_UTF8_DECODER.decode(bytes);
   } catch {
     return null;
   }
 }
-function verifyAccessJwtAssertion(rawJwt, expectedAud, nowMs) {
-  if (rawJwt === null || rawJwt.length === 0) {
-    return false;
-  }
-  const parts = rawJwt.split(".");
-  if (parts.length !== 3) {
-    return false;
-  }
-  const headerPart = parts[0];
-  const payloadPart = parts[1];
-  const sigPart = parts[2];
-  if (headerPart === undefined || payloadPart === undefined || sigPart === undefined || !BASE64URL_SEGMENT_RE.test(headerPart) || !BASE64URL_SEGMENT_RE.test(payloadPart) || !BASE64URL_SEGMENT_RE.test(sigPart)) {
-    return false;
-  }
-  const decoded = decodeBase64UrlToUtf8(payloadPart);
+function decodeJwtJsonRecord(segment) {
+  const decoded = decodeBase64UrlToUtf8(segment);
   if (decoded === null) {
-    return false;
+    return null;
   }
   let parsed;
   try {
     parsed = JSON.parse(decoded);
   } catch {
-    return false;
+    return null;
   }
-  if (!isRecord(parsed)) {
-    return false;
+  return isRecord(parsed) ? parsed : null;
+}
+function verifyAccessJwtAssertion(rawJwt, expectedAud, nowMs) {
+  if (rawJwt === null || rawJwt.length === 0) {
+    return { ok: false, check: "missing_header" };
+  }
+  if (rawJwt.length > MAX_ACCESS_JWT_BYTES || !Number.isFinite(nowMs)) {
+    return { ok: false, check: "malformed_jwt" };
+  }
+  const parts = rawJwt.split(".", 4);
+  if (parts.length !== 3) {
+    return { ok: false, check: "malformed_jwt" };
+  }
+  const headerPart = parts[0];
+  const payloadPart = parts[1];
+  const sigPart = parts[2];
+  if (headerPart === undefined || payloadPart === undefined || sigPart === undefined || sigPart.length < MIN_ACCESS_JWT_SIG_CHARS || sigPart.length % 4 === 1 || !BASE64URL_SEGMENT_RE.test(sigPart)) {
+    return { ok: false, check: "malformed_jwt" };
+  }
+  const header = decodeJwtJsonRecord(headerPart);
+  if (header === null || !Object.hasOwn(header, "alg") || header["alg"] !== "RS256" || !Object.hasOwn(header, "kid") || typeof header["kid"] !== "string" || header["kid"].length === 0) {
+    return { ok: false, check: "malformed_jwt" };
+  }
+  const parsed = decodeJwtJsonRecord(payloadPart);
+  if (parsed === null || !Object.hasOwn(parsed, "aud") || !Object.hasOwn(parsed, "exp")) {
+    return { ok: false, check: "malformed_jwt" };
   }
   const aud = parsed["aud"];
   const audMatches = typeof aud === "string" && aud === expectedAud || Array.isArray(aud) && aud.some((item) => typeof item === "string" && item === expectedAud);
   if (!audMatches) {
-    return false;
+    return { ok: false, check: "aud_mismatch" };
   }
   const exp = parsed["exp"];
-  if (typeof exp !== "number" || !Number.isFinite(exp) || exp * 1000 <= nowMs) {
-    return false;
+  if (typeof exp !== "number" || !Number.isSafeInteger(exp) || !Number.isFinite(exp * 1000)) {
+    return { ok: false, check: "malformed_jwt" };
   }
-  return true;
+  if (!(exp * 1000 > nowMs)) {
+    return { ok: false, check: "expired" };
+  }
+  if (Object.hasOwn(parsed, "nbf")) {
+    const nbf = parsed["nbf"];
+    if (typeof nbf !== "number" || !Number.isSafeInteger(nbf) || !Number.isFinite(nbf * 1000) || nbf * 1000 > nowMs + NBF_SKEW_MS) {
+      return { ok: false, check: "expired" };
+    }
+  }
+  return { ok: true };
 }
 function buildDispatchSinkHandler(env, nonceStore) {
   const nowMs = env.nowMs ?? (() => Date.now());
-  const sink = env.telemetry ?? createDefaultSinkTelemetry(nowMs);
+  const sink = env.telemetry ?? createDefaultSentrySink(nowMs, "factory-dispatch-sink-staging");
   return {
     async fetch(request) {
+      const dispatchOrigin = env.DISPATCH_ORIGIN;
+      if (typeof dispatchOrigin !== "string" || dispatchOrigin.length === 0) {
+        sink.emit({
+          event: "dispatch_sink_not_configured",
+          level: "error",
+          reason: "sink_not_configured",
+          surface: "dispatch_sink"
+        });
+        return jsonResponse({ reason: "sink_not_configured" }, 503);
+      }
       const url = new URL(request.url);
-      if (url.origin !== env.DISPATCH_ORIGIN) {
+      if (url.origin !== dispatchOrigin) {
         return jsonResponse({ reason: "origin_not_found" }, 404);
       }
-      if (url.pathname !== "/v1/dispatch") {
+      if (url.pathname !== "/v1/dispatch" || url.search !== "") {
         return jsonResponse({ reason: "not_found" }, 404);
       }
       if (request.method !== "POST") {
         return jsonResponse({ reason: "method_not_allowed" }, 405);
       }
-      if (env.FACTORY_DISPATCH_HMAC_SECRET.length === 0 || env.ACCESS_AUD.length === 0) {
+      const hmacSecret = env.FACTORY_DISPATCH_HMAC_SECRET;
+      const accessAud = env.ACCESS_AUD;
+      if (typeof hmacSecret !== "string" || hmacSecret.length === 0 || typeof accessAud !== "string" || accessAud.length === 0) {
+        sink.emit({
+          event: "dispatch_sink_not_configured",
+          level: "error",
+          reason: "sink_not_configured",
+          surface: "dispatch_sink"
+        });
         return jsonResponse({ reason: "sink_not_configured" }, 503);
       }
       const currentNowMs = nowMs();
-      const accessAssertion = request.headers.get("cf-access-jwt-assertion");
-      if (!verifyAccessJwtAssertion(accessAssertion, env.ACCESS_AUD, currentNowMs)) {
+      const accessCheck = verifyAccessJwtAssertion(request.headers.get("cf-access-jwt-assertion"), accessAud, currentNowMs);
+      if (!accessCheck.ok) {
         sink.emit({
           event: "dispatch_access_refusal",
           level: "warning",
           reason: "access_assertion_invalid",
-          surface: "dispatch_sink"
+          surface: "dispatch_sink",
+          extra: { check: accessCheck.check }
         });
         return jsonResponse({ reason: "access_assertion_invalid" }, 401);
       }
       const read = await readCapped(request, MAX_ORCHESTRATOR_ENVELOPE_BYTES);
       if (!read.ok) {
-        return jsonResponse({ reason: "payload_too_large" }, 413);
+        sink.emit({
+          event: "dispatch_payload_refusal",
+          level: "warning",
+          reason: read.reason,
+          surface: "dispatch_sink"
+        });
+        return jsonResponse({ reason: read.reason }, 413);
       }
       const opKey = request.headers.get("soleur-op-key") ?? "";
       const headerEpoch = request.headers.get("x-soleur-execution-epoch") ?? "";
       const auth = await verifyCanonicalHmacHeader({
-        secret: env.FACTORY_DISPATCH_HMAC_SECRET,
+        secret: hmacSecret,
         direction: "worker-to-runner",
         method: "POST",
         path: url.pathname,
@@ -960,32 +895,59 @@ function buildDispatchSinkHandler(env, nonceStore) {
         });
         return jsonResponse({ reason: auth.reason }, 401);
       }
-      if (opKey.length === 0) {
+      if (opKey.length === 0 || opKey.length > 128 || CONTROL_OR_SEP_RE.test(opKey)) {
         return jsonResponse({ reason: "invalid_envelope_value" }, 400);
       }
+      const opKeySensitive = detectSensitivePatternClass(opKey);
+      if (opKeySensitive !== null) {
+        sink.emit({
+          event: "redaction_refusal",
+          level: "error",
+          reason: "unredacted_payload_refused",
+          surface: "dispatch_sink",
+          extra: { patternClass: opKeySensitive }
+        });
+        return jsonResponse({ reason: "unredacted_payload_refused" }, 422);
+      }
+      if (!OP_KEY_RE.test(opKey)) {
+        return jsonResponse({ reason: "invalid_envelope_value" }, 400);
+      }
+      let bodyText;
       let parsed;
       try {
-        parsed = JSON.parse(UTF8_DECODER.decode(read.bytes));
+        bodyText = STRICT_UTF8_DECODER.decode(read.bytes);
+        parsed = JSON.parse(bodyText);
       } catch {
         return jsonResponse({ reason: "invalid_envelope_value" }, 400);
       }
       let cleanPayload;
       try {
-        cleanPayload = assertMinimalOrchestratorPayload(parsed, "workflow", sink);
+        cleanPayload = assertMinimalOrchestratorPayload(parsed, "dispatch_sink", sink);
       } catch (err) {
         if (err instanceof GuardRefusalError) {
           return jsonResponse({ reason: err.reason }, err.statusCode);
         }
         return jsonResponse({ reason: "invalid_envelope_value" }, 400);
       }
-      if (cleanPayload.opKey !== undefined && cleanPayload.opKey !== opKey || String(cleanPayload.executionEpoch ?? 0) !== headerEpoch) {
+      const expectedOpKey = cleanPayload.opKey ?? `${cleanPayload.runId}:${cleanPayload.stage ?? "stage"}:${cleanPayload.stageAttempt ?? 1}`;
+      if (expectedOpKey !== opKey || String(cleanPayload.executionEpoch ?? 0) !== headerEpoch) {
         return jsonResponse({ reason: "invalid_envelope_value" }, 400);
+      }
+      if (cleanPayload.tenantId !== ALLOWED_SYNTHETIC_STAGING_TENANT_ID) {
+        sink.emit({
+          event: "dispatch_tenant_refusal",
+          level: "warning",
+          reason: "synthetic_tenant_required",
+          surface: "dispatch_sink",
+          runId: cleanPayload.runId
+        });
+        return jsonResponse({ reason: "synthetic_tenant_required" }, 403);
       }
       return jsonResponse({
         accepted: true,
         surface: "factory-dispatch-sink-staging",
         runId: cleanPayload.runId,
-        opKey
+        opKey: expectedOpKey
       }, 202);
     }
   };

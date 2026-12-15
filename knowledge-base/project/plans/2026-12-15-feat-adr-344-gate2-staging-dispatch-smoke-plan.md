@@ -169,8 +169,11 @@ cd apps/factory-orchestrator/infra && terraform apply tfplan
 # 2. Post-apply idempotency check (must show 0 to add, 0 to change, 0 to destroy)
 cd apps/factory-orchestrator/infra && terraform plan -detailed-exitcode
 
-# 3. Negative Access check (unauthenticated POST must fail closed with HTTP 401)
-curl -sS -o /dev/null -w '%{http_code}\n' -X POST https://dispatch-staging.soleur.ai/v1/dispatch
+# 3. Negative Access check (proves Cloudflare Access rejected BEFORE the Worker ran:
+#    GET / returns 401 from Access rather than 404 from dispatch-sink.ts, and
+#    unauthenticated POST /v1/dispatch returns 401 whose body does NOT contain access_assertion_invalid)
+curl -sS -o /dev/null -w 'GET_ROOT_HTTP=%{http_code}\n' https://dispatch-staging.soleur.ai/
+curl -sS -w '\nPOST_DISPATCH_HTTP=%{http_code}\n' -X POST https://dispatch-staging.soleur.ai/v1/dispatch
 
 # 4. Positive Gate 2 live staging smoke (must return outcome.kind=accepted, status=202)
 doppler run -p soleur -c dev_factory_staging -- \
@@ -223,7 +226,7 @@ failure_modes:
     detection: "apps/factory-orchestrator/infra/main.test.sh alphabetical id assertion (M16) + post-apply terraform plan -detailed-exitcode"
     alert_route: "CI infra-validation.yml failure on PR"
   - mode: "Staging dispatch sink exposed on workers.dev or missing Cloudflare Access depends_on"
-    detection: "apps/factory-orchestrator/infra/main.test.sh closed-set HCL guard (M17, M18, M22) + post-apply unauthenticated curl HTTP 401 negative probe"
+    detection: "apps/factory-orchestrator/infra/main.test.sh closed-set HCL guard (M17, M18, M22) + post-apply unauthenticated GET / HTTP 401 & POST /v1/dispatch non-worker-body HTTP 401 negative probes"
     alert_route: "CI infra-validation.yml failure + live smoke abort"
   - mode: "Unauthorized secret/store binding or invocation_logs=true added to staging dispatch sink"
     detection: "apps/factory-orchestrator/infra/main.test.sh per-script least-privilege guard (M19, M21)"
@@ -368,7 +371,7 @@ in_transit:
 - [ ] **AC3 — Staging Terraform v5 dispatch-sink resources & closed-set HCL guard:** `apps/factory-orchestrator/infra/dispatch-sink.tf`, `variables.tf`, and `outputs.tf` declare `cloudflare_workers_script.factory_dispatch_sink` (least-privilege 3 bindings only, `invocation_logs = false`, zero DO/R2/Queue/Workflow bindings), `cloudflare_workers_script_subdomain.factory_dispatch_sink` (`enabled = false`, `previews_enabled = false`), and `cloudflare_workers_custom_domain.factory_dispatch_sink` (`hostname = local.dispatch_hostname`, `zone_id = local.soleur_zone_id`, `enabled = true`, `previews_enabled = false`, `depends_on` on Access app & policy); `bash apps/factory-orchestrator/infra/main.test.sh` passes all fmt/validate/bundle/HCL/mutation checks (`M1..M22`) with `0 failed`.
 - [ ] **AC4 — Encryption posture ledger & `PQC-PARITY` green:** `scripts/encryption-posture-ledger.json` adds the `factory-orchestrator / staging-smoke -> dispatch-staging.soleur.ai` `connections[]` row (`pqc_kex: "classical-exception"`, `min_tls_version: "1.2"`, `cert_verification: "on"`, `disclosed_as: "not-publicly-claimed"`, `pqc_exception` with `#14038` and `expires_on: "2027-03-06"`) and `soleur_endpoints[]` row (`probe_status: "not-yet-deployed"`, `tracking_issue: "#14038"`); `scripts/lib/test-affected-paths.sh` covers every cited `enforced_at` path; `python3 scripts/lint-encryption-posture.py` and `bash scripts/lint-encryption-posture.test.sh` exit `0`.
 - [ ] **AC5 — Strict blast-radius isolation:** Zero edits to `apps/web-platform/infra/tunnel.tf`, `docs/legal/*`, `plugins/soleur/docs/pages/legal/*`, `Soleur Keyward` (`ef4cdddb9aae42cb52055c99a4e8b912`), or the retiring legacy account (`4d5ba6f096b2686fbdd404167dd4e125`); `plugins/soleur/test/infra-validation-detect.test.sh` and `plugins/soleur/test/c4-count-parity.test.sh` pass cleanly.
-- [ ] **AC6 — Live apply, smoke, and receipt staged behind per-command go-ahead:** Zero live Cloudflare mutations run autonomously before explicit per-command go-ahead (`hr-menu-option-ack-not-prod-write-auth`); once authorized, live `terraform apply` converges with 0 drift on re-plan, unauthenticated `POST https://dispatch-staging.soleur.ai/v1/dispatch` returns HTTP 401, `live-staging-smoke.ts --live` returns `{ outcome: { kind: "accepted", status: 202 } }`, and Gate 2 receipt comments are posted to `#14038` and `#14053` (keeping both issues open for Gate 3 / `L1a`).
+- [ ] **AC6 — Live apply, smoke, and receipt staged behind per-command go-ahead:** Zero live Cloudflare mutations run autonomously before explicit per-command go-ahead (`hr-menu-option-ack-not-prod-write-auth`); once authorized, live `terraform apply` converges with 0 drift on re-plan, unauthenticated `GET https://dispatch-staging.soleur.ai/` returns HTTP 401 (not Worker 404) and unauthenticated `POST https://dispatch-staging.soleur.ai/v1/dispatch` returns HTTP 401 without `"access_assertion_invalid"` in the response body (proving edge Access enforcement), `live-staging-smoke.ts --live` returns `{ outcome: { kind: "accepted", status: 202 } }`, and Gate 2 receipt comments are posted to `#14038` and `#14053` (keeping both issues open for Gate 3 / `L1a`).
 
 ### Quality Gates
 
@@ -420,7 +423,7 @@ in_transit:
 
 ### Live Verification (Post-Authorization `e2e` — `pyramid-justified: verifies real Cloudflare Access + Workers Custom Domain TLS/DNS/edge behavior impossible to emulate locally`)
 
-- **T12 (`e2e`):** After explicit per-command go-ahead and live `terraform apply`, `terraform plan -detailed-exitcode` exits `0` (0 changes), unauthenticated `POST https://dispatch-staging.soleur.ai/v1/dispatch` returns HTTP `401`, and `doppler run -p soleur -c dev_factory_staging -- bun apps/factory-orchestrator/worker/scripts/live-staging-smoke.ts --live` prints `{"verifiedAccount":"66d4f93f7397f196544e9fe84c3557c2","outcome":{"kind":"accepted","status":202}}` and exits `0`.
+- **T12 (`e2e`):** After explicit per-command go-ahead and live `terraform apply`, `terraform plan -detailed-exitcode` exits `0` (0 changes), unauthenticated `GET https://dispatch-staging.soleur.ai/` returns HTTP `401` (distinguishing Access from Worker `404`) and unauthenticated `POST https://dispatch-staging.soleur.ai/v1/dispatch` returns HTTP `401` without `"access_assertion_invalid"` in the response body, and `doppler run -p soleur -c dev_factory_staging -- bun apps/factory-orchestrator/worker/scripts/live-staging-smoke.ts --live` prints `{"verifiedAccount":"66d4f93f7397f196544e9fe84c3557c2","outcome":{"kind":"accepted","status":202}}` and exits `0`.
 
 ## Files to Create & Edit
 
@@ -450,7 +453,7 @@ None — queried `gh issue list --label code-review --state open --limit 200` an
 ## Risks & Mitigations
 
 1. **Cloudflare API token scope on `PUT /accounts/.../workers/domains`:** `CF_FACTORY_API_TOKEN` returned `200` on `GET /accounts/.../workers/domains` and `GET /zones/.../workers/routes`, and `403/10000` on `GET /zones/.../dns_records`. *Mitigation:* Fail closed if live apply returns `403/10000` (sink stays unreachable on both `workers.dev` and custom domain), add `Zone: DNS: Edit` scoped strictly to zone `soleur.ai` (`951ce525552201ec6c696b24251abed7`), and re-run idempotent apply.
-2. **Cloudflare Access enforcement on Workers Custom Domains:** Verified in Cloudflare docs, `unverified` live until post-apply. *Mitigation:* Post-apply live verification includes a mandatory negative unauthenticated `POST https://dispatch-staging.soleur.ai/v1/dispatch` probe asserting HTTP `401` before certifying Gate 2.
+2. **Cloudflare Access enforcement on Workers Custom Domains:** Verified in Cloudflare docs, `unverified` live until post-apply. *Mitigation:* Post-apply live verification includes mandatory negative probes (`GET https://dispatch-staging.soleur.ai/` -> HTTP `401` vs bypassed Worker `404`, and unauthenticated `POST https://dispatch-staging.soleur.ai/v1/dispatch` -> HTTP `401` with body excluding `"access_assertion_invalid"`) proving edge Access rejected before the Worker executed, prior to certifying Gate 2.
 3. **Gate 3 cleanup:** Removing `cloudflare_workers_custom_domain.factory_dispatch_sink` at Gate 3 detaches DNS but may leave an edge certificate entry in Cloudflare SSL/TLS inventory and requires updating/removing the `dispatch-staging.soleur.ai` row in `scripts/encryption-posture-ledger.json` so `pqc-provider-probe` does not page on an intentionally removed hostname.
 4. **Precedent diff:** `apps/keyward/infra/` deliberately forbids `cloudflare_workers_custom_domain` (`main.test.sh` mutation 66) because Keyward serves `workers.dev` only; `apps/factory-orchestrator/infra/` intentionally differs for the Access-gated staging dispatch sink while keeping `workers.dev` disabled on the sink and pinning `soleur_zone_id` + `depends_on` on Access (mirroring `#12937` in `apps/web-platform/infra/dns.tf:42-43`).
 

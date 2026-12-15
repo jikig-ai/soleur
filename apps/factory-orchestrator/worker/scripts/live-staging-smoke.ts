@@ -128,6 +128,33 @@ export function assertStagingSmokeSafe(input: {
   };
 }
 
+const ALLOWLISTED_REASON_RE = /^[a-z0-9_]{1,64}$/;
+
+async function extractAllowlistedSinkReason(res: Response): Promise<string | undefined> {
+  const ct = res.headers.get("content-type") ?? "";
+  if (!ct.toLowerCase().includes("application/json")) {
+    return undefined;
+  }
+  try {
+    const text = (await res.clone().text()).slice(0, 1024);
+    const parsed: unknown = JSON.parse(text);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      !Array.isArray(parsed) &&
+      Object.hasOwn(parsed, "reason")
+    ) {
+      const reason = (parsed as Record<string, unknown>)["reason"];
+      if (typeof reason === "string" && ALLOWLISTED_REASON_RE.test(reason)) {
+        return reason;
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 async function runCli(): Promise<void> {
   const args = process.argv.slice(2);
   const liveFlag = args.includes("--live");
@@ -144,8 +171,17 @@ async function runCli(): Promise<void> {
     );
     process.exit(1);
   }
+  let sinkReason: string | undefined;
   const outcome = await dispatchStageOverTunnel({
-    fetcher: { fetch: (input, init) => fetch(input, { ...init, redirect: "error" }) },
+    fetcher: {
+      fetch: async (input, init) => {
+        const res = await fetch(input, { ...init, redirect: "error" });
+        if (res.status !== 202) {
+          sinkReason = await extractAllowlistedSinkReason(res);
+        }
+        return res;
+      },
+    },
     dispatchUrl: verified.url,
     accessClientId,
     accessClientSecret,
@@ -163,7 +199,13 @@ async function runCli(): Promise<void> {
     },
   });
 
-  process.stdout.write(`${JSON.stringify({ verifiedAccount: verified.accountId, outcome })}\n`);
+  process.stdout.write(
+    `${JSON.stringify({
+      verifiedAccount: verified.accountId,
+      outcome,
+      ...(sinkReason !== undefined ? { sinkReason } : {}),
+    })}\n`,
+  );
   if (outcome.kind !== "accepted") {
     process.exit(1);
   }

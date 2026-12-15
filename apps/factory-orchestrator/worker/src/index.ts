@@ -41,13 +41,14 @@ import {
   type R2BucketPort,
 } from "./compounding-pipeline.ts";
 import { MAIN_GUARD_HMAC_DOMAIN, MainGuardDO, type MainGuardDONamespace } from "./main-guard-do.ts";
+import { buildSentryCompatibleEvent, createDefaultSentrySink } from "./telemetry.ts";
 import {
   BoundedNonceStore,
   FactoryRunWorkflow,
   verifyCanonicalHmacHeader,
 } from "./workflow.ts";
 
-export { FactoryRunWorkflow, MainGuardDO, readCapped };
+export { FactoryRunWorkflow, MainGuardDO, buildSentryCompatibleEvent, readCapped };
 
 const CALLBACK_MAX_BYTES = 64 * 1024;
 const MAIN_GUARD_MAX_BYTES = 16 * 1024;
@@ -71,59 +72,6 @@ export interface FactoryWorkerEnv {
   readonly durableInbox?: DurableCallbackInboxPort;
   readonly telemetry?: TelemetrySink;
   readonly nowMs?: () => number;
-}
-
-/** Allowlisted Sentry-compatible event builder (mirrors apps/keyward/worker/src/telemetry.js). */
-export function buildSentryCompatibleEvent(event: TelemetryEvent, nowMs: number): Readonly<{
-  readonly event_id: string;
-  readonly timestamp: number;
-  readonly platform: "javascript";
-  readonly logger: "factory-orchestrator";
-  readonly level: TelemetryEvent["level"];
-  readonly tags: Readonly<Record<string, string>>;
-  readonly extra: Readonly<Record<string, string | number | boolean>>;
-}> {
-  const tags: Record<string, string> = {
-    component: "factory-orchestrator",
-    event: event.event.slice(0, 100),
-  };
-  if (event.reason !== undefined) tags["reason"] = event.reason.slice(0, 100);
-  if (event.surface !== undefined) tags["surface"] = event.surface.slice(0, 64);
-
-  const extra: Record<string, string | number | boolean> = {};
-  if (event.runId !== undefined) extra["runId"] = event.runId.slice(0, 64);
-  if (event.repoId !== undefined) extra["repoId"] = event.repoId.slice(0, 64);
-  if (event.tenantId !== undefined) extra["tenantId"] = event.tenantId.slice(0, 64);
-  if (event.extra !== undefined) {
-    for (const [k, v] of Object.entries(event.extra)) {
-      extra[k] = typeof v === "string" ? v.slice(0, 128) : v;
-    }
-  }
-
-  return {
-    event_id: crypto.randomUUID().replace(/-/g, ""),
-    timestamp: nowMs / 1000,
-    platform: "javascript",
-    logger: "factory-orchestrator",
-    level: event.level,
-    tags,
-    extra,
-  };
-}
-
-function createDefaultSentrySink(nowMs: () => number): TelemetrySink {
-  return {
-    emit(event: TelemetryEvent): void {
-      const payload = JSON.stringify(buildSentryCompatibleEvent(event, nowMs()));
-      if (event.level === "error") {
-        console.error(payload);
-      } else if (event.level === "warning") {
-        console.warn(payload);
-      } else {
-        console.info(payload);
-      }
-    },
-  };
 }
 
 function jsonResponse(body: unknown, status = 200): Response {

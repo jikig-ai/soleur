@@ -131,7 +131,7 @@
     "defends_against": "Cloudflare-managed at-rest encryption of stored pre-redacted factory artifacts against physical-media compromise in Cloudflare EU infrastructure",
     "does_not_defend": "a leaked R2/Workers API token, an application-layer read via the bound Worker, or Cloudflare US corporate importer Chapter V posture (pre-Gate-3 L1a verification tracked on #14053); provider-managed keys are not customer-held keys",
     "disclosed_as": "not-publicly-claimed",
-    "live_verification": "unavailable:provider-managed at-rest; staging root not yet live-applied (gated on operator per-command go-ahead, Ref #14038/#14053); SOC 2 Type II report is NDA-gated",
+    "live_verification": "unavailable:provider-managed at-rest encryption; SOC 2 Type II report is NDA-gated",
     "symmetric_key_bits": 256,
     "pqc_status": "symmetric-256-grover-safe"
    }
@@ -147,7 +147,7 @@
     "defends_against": "physical-media compromise of retired or seized Cloudflare disks holding Durable Object SQLite storage",
     "does_not_defend": "a compromised Worker deployment or Cloudflare API token with Workers Scripts Write, or Cloudflare itself as operator of the edge runtime",
     "disclosed_as": "not-publicly-claimed",
-    "live_verification": "unavailable:Cloudflare exposes no at-rest attestation API for Durable Object storage; staging root not yet live-applied (Ref #14038/#14053)",
+    "live_verification": "unavailable:Cloudflare exposes no at-rest attestation API for Durable Object storage",
     "symmetric_key_bits": 256,
     "pqc_status": "symmetric-256-grover-safe"
    }

@@ -54,5 +54,5 @@ lane: cross-domain
 ## Phase 5: Live Apply, Smoke Verification & Gate 2 Receipt (Gated on Explicit Per-Command Go-Ahead)
 
 - [ ] **5.1** Obtain explicit per-command go-ahead (`hr-menu-option-ack-not-prod-write-auth`) before running live `terraform plan` / `terraform apply` on `apps/factory-orchestrator/infra/`, then verify post-apply `terraform plan -detailed-exitcode` exits `0`.
-- [ ] **5.2** Obtain explicit per-command go-ahead to run the negative unauthenticated `POST https://dispatch-staging.soleur.ai/v1/dispatch` probe (must return HTTP `401`) and `doppler run -p soleur -c dev_factory_staging -- bun apps/factory-orchestrator/worker/scripts/live-staging-smoke.ts --live` (must return HTTP `202` `outcome.kind === "accepted"`).
+- [ ] **5.2** Obtain explicit per-command go-ahead to run the negative unauthenticated edge Access probes (`GET https://dispatch-staging.soleur.ai/` -> HTTP `401` vs bypassed Worker `404`, and `POST https://dispatch-staging.soleur.ai/v1/dispatch` -> HTTP `401` with body excluding `"access_assertion_invalid"`) and `doppler run -p soleur -c dev_factory_staging -- bun apps/factory-orchestrator/worker/scripts/live-staging-smoke.ts --live` (must return HTTP `202` `outcome.kind === "accepted"`).
 - [ ] **5.3** Post Gate 2 live staging smoke receipt comments on `#14038` and `#14053` (keeping both issues OPEN for Gate 3 / `L1a`).

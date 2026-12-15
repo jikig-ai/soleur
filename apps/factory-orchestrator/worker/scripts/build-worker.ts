@@ -54,6 +54,7 @@ async function buildBundle(target: BuildTarget): Promise<string> {
 
 async function main(): Promise<void> {
   const checkOnly = process.argv.includes("--check");
+  let failed = false;
 
   for (const target of TARGETS) {
     const outFile = resolve(WORKER_ROOT, target.outRel);
@@ -64,14 +65,18 @@ async function main(): Promise<void> {
       try {
         existing = await readFile(outFile, "utf8");
       } catch {
-        process.stderr.write(`FAIL: ${outFile} is missing; run bun scripts/build-worker.ts\n`);
-        process.exit(1);
+        process.stderr.write(
+          `FAIL: ${outFile} is missing; run bun apps/factory-orchestrator/worker/scripts/build-worker.ts\n`,
+        );
+        failed = true;
+        continue;
       }
       if (existing !== built) {
         process.stderr.write(
           `FAIL: ${outFile} is out of date with src/; run bun apps/factory-orchestrator/worker/scripts/build-worker.ts\n`,
         );
-        process.exit(1);
+        failed = true;
+        continue;
       }
       process.stdout.write(`ok   ${target.outRel} matches ${target.entryRel}\n`);
       continue;
@@ -80,6 +85,10 @@ async function main(): Promise<void> {
     await mkdir(dirname(outFile), { recursive: true });
     await writeFile(outFile, built, "utf8");
     process.stdout.write(`Built ${outFile} (${Buffer.byteLength(built, "utf8")} bytes)\n`);
+  }
+
+  if (failed) {
+    process.exit(1);
   }
 }
 

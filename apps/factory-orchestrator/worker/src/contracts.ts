@@ -812,7 +812,7 @@ export const FORBIDDEN_PROTO_KEYS: ReadonlySet<string> = new Set([
   "prototype",
 ]);
 
-const OP_KEY_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
+export const OP_KEY_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
 const OUTCOME_RE = /^[a-z0-9_:-]{1,64}$/;
 const EVENT_TYPE_ENVELOPE_RE = /^[a-zA-Z0-9_.-]{1,100}$/;
 
@@ -883,7 +883,7 @@ export function isRetentionClass(value: unknown): value is ArtifactRetentionClas
  */
 export function assertMinimalOrchestratorPayload(
   raw: unknown,
-  surface: "workflow" | "coordinator" | "queue",
+  surface: "workflow" | "coordinator" | "queue" | "dispatch_sink",
   telemetry?: TelemetrySink,
 ): MinimalOrchestratorEnvelope {
   if (!isRecord(raw)) {

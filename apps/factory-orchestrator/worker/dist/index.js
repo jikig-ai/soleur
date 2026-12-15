@@ -2709,19 +2709,11 @@ var ALLOWED_GUARD_REFUSAL_REASONS = new Map([
   ["non_eu_jurisdiction_refused", "non_eu_jurisdiction_refused"]
 ]);
 
-// src/index.ts
-var CALLBACK_MAX_BYTES = 64 * 1024;
-var MAIN_GUARD_MAX_BYTES = 16 * 1024;
-var CALLBACK_DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
-var TERMINAL_RUN_STATUSES = new Set([
-  "succeeded",
-  "failed",
-  "timed_out",
-  "cancelled"
-]);
-function buildSentryCompatibleEvent(event, nowMs) {
+// src/telemetry.ts
+function buildSentryCompatibleEvent(event, nowMs, component = "factory-orchestrator") {
+  const safeComponent = component.slice(0, 64);
   const tags = {
-    component: "factory-orchestrator",
+    component: safeComponent,
     event: event.event.slice(0, 100)
   };
   if (event.reason !== undefined)
@@ -2744,16 +2736,16 @@ function buildSentryCompatibleEvent(event, nowMs) {
     event_id: crypto.randomUUID().replace(/-/g, ""),
     timestamp: nowMs / 1000,
     platform: "javascript",
-    logger: "factory-orchestrator",
+    logger: safeComponent,
     level: event.level,
     tags,
     extra
   };
 }
-function createDefaultSentrySink(nowMs) {
+function createDefaultSentrySink(nowMs, component = "factory-orchestrator") {
   return {
     emit(event) {
-      const payload = JSON.stringify(buildSentryCompatibleEvent(event, nowMs()));
+      const payload = JSON.stringify(buildSentryCompatibleEvent(event, nowMs(), component));
       if (event.level === "error") {
         console.error(payload);
       } else if (event.level === "warning") {
@@ -2764,6 +2756,17 @@ function createDefaultSentrySink(nowMs) {
     }
   };
 }
+
+// src/index.ts
+var CALLBACK_MAX_BYTES = 64 * 1024;
+var MAIN_GUARD_MAX_BYTES = 16 * 1024;
+var CALLBACK_DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
+var TERMINAL_RUN_STATUSES = new Set([
+  "succeeded",
+  "failed",
+  "timed_out",
+  "cancelled"
+]);
 function jsonResponse2(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
