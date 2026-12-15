@@ -643,7 +643,7 @@
 96	scripts/watch-wallclock-p90-11774.test.sh
 1	scripts/weakness-miner.sh
 3	scripts/weekly-analytics.sh
-3	scripts/workflow-consumer-suites.test.sh
+2	scripts/workflow-consumer-suites.test.sh
 2	tests/commands/test-sync-producer-reachability.sh
 2	tests/commands/test-sync-rule-prune.sh
 3	tests/hooks/test_hook_emissions.sh

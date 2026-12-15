@@ -79,7 +79,7 @@ First: what evidence will you show me that the new system does what the old one 
 
 And ask the question this whole arc hangs on: can the check go red? "It applied cleanly" could not. A side-by-side comparison can.
 
-For the full technical recipe — the normalization contract, the replayed-traffic corpus, the approved-changes ledger, and the delete-the-old exit criterion — see [the reference document on GitHub](https://github.com/jikig-ai/soleur/blob/main/plugins/soleur/skills/plan/references/differential-migration-testing.md). And if this is the discipline you want wrapped around the AI work in your own company, [join the waitlist](https://soleur.ai/pricing/#waitlist).
+For the full technical recipe — the normalization contract, the replayed-traffic corpus, the approved-changes ledger, and the delete-the-old exit criterion — see [the reference document on GitHub](https://github.com/jikig-ai/soleur/blob/main/plugins/soleur/skills/plan/references/differential-migration-testing.md). And if this is the discipline you want wrapped around the AI work in your own company, [get beta updates](https://soleur.ai/#beta-updates).
 
 ## Frequently Asked Questions
 

@@ -798,6 +798,8 @@ J-c stays minimal (R3).
   10.0.1.11` is **not set now**; setting it is a `user_data` edit and requires a bastion replace when the base image
   moves to OpenSSH ≥ 9.8.
 
+J-c (#12867) returns the jump to web-1; the merge commit dates it.
+
 ### Addendum: 2026-12-13, CI key custody move (#12867 step 3, #13786)
 
 The CI SSH key leaves the main root, whose state Tier A can read (ADR-320 decision 3). A new root,

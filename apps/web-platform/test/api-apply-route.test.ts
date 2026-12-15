@@ -284,7 +284,7 @@ describe("POST /api/apply", () => {
     const res = await POST(
       makeFormRequest({
         fields: {
-          url: "https://spam.example",
+          sol_b7k2: "https://spam.example",
           product_name: "",
           stage: "invalid_stage",
           email: "not-an-email",
@@ -1050,4 +1050,24 @@ describe("POST /api/apply", () => {
       }),
     );
   });
+
+  test.each([
+    ["empty retired url", ""],
+    ["autofilled retired url", "https://autofilled.example"],
+  ])(
+    "#14090 T5: stale-tab %s with valid application → 303 received, 1 insert, zero honeypot/unknown_field warn",
+    async (_label, urlValue) => {
+      const { POST } = await importRoute();
+      const res = await POST(
+        makeFormRequest({
+          fields: validFields({ url: urlValue }),
+          cfConnectingIp: "203.0.113.209",
+        }),
+      );
+      await assertRedirect(res, RECEIVED_URL);
+      expect(mockInsert).toHaveBeenCalledTimes(1);
+      expect(mockSendBetaApplicationOpsNotice).toHaveBeenCalledTimes(1);
+      expect(mockWarnSilentFallback).not.toHaveBeenCalled();
+    },
+  );
 });

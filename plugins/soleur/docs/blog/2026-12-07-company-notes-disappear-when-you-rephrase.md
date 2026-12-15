@@ -87,7 +87,7 @@ The wider lesson transfers to any tool you evaluate for your company: before pay
 
 For the technical write-up, see [how we measured three approaches and built local meaning-based search](https://github.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/architecture/decisions/ADR-337-adopt-local-hybrid-kb-semantic-retrieval.md).
 
-Running a company alone should not mean re-learning the same lessons every quarter. Soleur gives you a full AI team that shares your company's institutional memory, stays on plain files you own, and gets sharper every time you work together. [Join the waitlist](https://soleur.ai/pricing/#waitlist).
+Running a company alone should not mean re-learning the same lessons every quarter. Soleur gives you a full AI team that shares your company's institutional memory, stays on plain files you own, and gets sharper every time you work together. [Get beta updates](https://soleur.ai/#beta-updates).
 
 ## Frequently Asked Questions
 

@@ -52,7 +52,7 @@ We want you to know exactly what this does and where its edges are:
 
 ## Ready for an AI team that remembers?
 
-Explore Soleur and join the hosted workspace rollout at [soleur.ai](https://soleur.ai/pricing/#waitlist).
+Explore Soleur and [get beta updates](https://soleur.ai/#beta-updates).
 
 For engineers who want the full design, benchmark methodology, and security boundaries, see [how we built meaning-based search](https://github.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/architecture/decisions/ADR-337-adopt-local-hybrid-kb-semantic-retrieval.md).
 

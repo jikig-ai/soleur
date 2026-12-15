@@ -148,14 +148,46 @@ else
   fail "lane_tokens_has_star contract violated"
 fi
 
-# Sections 6 and 7 (the replay arms' empty-override reservation and their start-first order, #12013) retired
-# with the S4 evidence layer on 2026-11-09: the arm suite, its lane_declare overrides and its registrations are
-# all gone, so the checks had nothing left to pin. The lane table's remaining override set is verified by
-# sections 1-5 above (resolve, label-membership, reason, uniqueness, conflict contract).
+# 6. Empty-token override masking guard (#12013 pattern, restored by #14136): because lane_declare replaces the full
+#    derived token set, every entry declaring `""` must derive strictly `lock:test-all` (no repo:index, cpu:pool,
+#    artifact:_site, or `*`) and its suite file's non-comment lines must contain no `test-all.sh` reference.
+empty_mask_bad=()
+declare -A argv_of=()
+for r in "${rows[@]}"; do
+  IFS=$'\t' read -ra fields <<<"$r"
+  [[ -n "${argv_of[${fields[1]}]:-}" ]] && continue
+  argv_of[${fields[1]}]="$r"
+done
+for (( i = 0; i < ${#LANE_OVERRIDE_LABELS[@]}; i++ )); do
+  [[ -z "${LANE_OVERRIDE_TOKENS[i]//[[:space:]]/}" ]] || continue
+  lbl="${LANE_OVERRIDE_LABELS[i]}"
+  rec="${argv_of[$lbl]:-}"
+  if [[ -z "$rec" ]]; then empty_mask_bad+=("$lbl:not-enumerated"); continue; fi
+  IFS=$'\t' read -ra fields <<<"$rec"
+  derived="$(_lane_derive "${fields[@]:2}")"
+  if [[ "$derived" != "lock:test-all" ]]; then
+    empty_mask_bad+=("$lbl:derived=[$derived]")
+    continue
+  fi
+  sf="$(_lane_suite_file "${fields[@]:2}")"
+  if [[ -z "$sf" || ! -r "$sf" ]]; then
+    empty_mask_bad+=("$lbl:unreadable($sf)")
+  else
+    _body="$(grep -v '^[[:space:]]*#' "$sf" || true)"
+    if grep -qE 'test-all\.sh' <<<"$_body"; then
+      empty_mask_bad+=("$lbl:non-comment-test-all-hit($sf)")
+    fi
+  fi
+done
+if (( ${#empty_mask_bad[@]} == 0 )); then
+  pass "empty-token overrides mask only comment-only lock:test-all false positives (no other derived tokens or code hits)"
+else
+  fail "empty-token override masking violation: ${empty_mask_bad[*]}"
+fi
 
 # Dispatch floor, reported directly (never through fail()): deleting a block of assertions lowers PASSES.
-# 7 assertions from sections 0-5 (census + five lane contracts). The replay-arm sections retired with S4.
-(( PASSES < 7 )) && { printf '[FATAL] only %s assertions passed, expected at least 7\n' "$PASSES"; exit 1; }
+# 8 assertions from sections 0-6 (census + six lane contracts).
+(( PASSES < 8 )) && { printf '[FATAL] only %s assertions passed, expected at least 8\n' "$PASSES"; exit 1; }
 echo ""
 echo "=== test-suite-lanes: $PASSES passed, $FAILURES failed ==="
 (( FAILURES == 0 )) || exit 1

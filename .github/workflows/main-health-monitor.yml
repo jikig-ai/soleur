@@ -134,7 +134,7 @@ permissions:
 # the skipped arms) and c4-model-freshness self-skips without likec4 — and a
 # self-skip reads as PASS.
 #
-# Two of the three literals ALREADY have a mechanical pin-parity guard, and this
+# Two of the four literals ALREADY have a mechanical pin-parity guard, and this
 # workflow is registered with both rather than documented as an exception — an
 # earlier revision of this comment claimed "nothing mechanically couples them",
 # which was false for gitleaks and likec4 and would have sent a future bumper
@@ -145,6 +145,10 @@ permissions:
 #                        and here. Guarded by Test 5 of
 #                        plugins/soleur/test/required-checks-canonical-parity.test.sh
 #                        (this file added to its list by #7307).
+#   RIPGREP_*         -> 3 peer declarations across .github/workflows/: ci.yml
+#                        (test-scripts + test-scripts-heavy) and here, ALL "16.0.0"
+#                        (#13881, PR #14184); no mechanical parity guard — a bump
+#                        must sweep all 3 declarations.
 #   LIKEC4_VERSION    -> sites: Dockerfile, package.json (x2),
 #                        plugins/soleur/scripts/render-c4-model.sh,
 #                        ci.yml (test-webplat + test-scripts),
@@ -163,6 +167,8 @@ permissions:
 env:
   GITLEAKS_VERSION: "8.24.2"
   GITLEAKS_SHA256: "fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e"
+  RIPGREP_VERSION: "16.0.0"
+  RIPGREP_SHA256: "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0"
   LIKEC4_VERSION: "1.60.0"
   TERRAFORM_VERSION: "1.10.5"
 
@@ -575,6 +581,19 @@ jobs:
           sudo mv gitleaks /usr/local/bin/gitleaks
           gitleaks version
 
+      - name: Install ripgrep (pinned, sha-verified)
+        run: |
+          set -euo pipefail
+          curl --fail --retry 5 --retry-all-errors -sSLo "$RUNNER_TEMP/ripgrep.tgz" \
+            "https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_VERSION}/ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${RIPGREP_SHA256}  $RUNNER_TEMP/ripgrep.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/ripgrep.tgz" --strip-components=1 -C "$RUNNER_TEMP" \
+            "ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl/rg"
+          rm -f "$RUNNER_TEMP/ripgrep.tgz"
+          chmod +x "$RUNNER_TEMP/rg"
+          sudo mv "$RUNNER_TEMP/rg" /usr/local/bin/rg
+          rg --version
+
       - name: Install likec4 CLI (pinned — matches Dockerfile/package.json)
         run: |
           set -euo pipefail
@@ -670,6 +689,19 @@ jobs:
           chmod +x gitleaks
           sudo mv gitleaks /usr/local/bin/gitleaks
           gitleaks version
+
+      - name: Install ripgrep (pinned, sha-verified)
+        run: |
+          set -euo pipefail
+          curl --fail --retry 5 --retry-all-errors -sSLo "$RUNNER_TEMP/ripgrep.tgz" \
+            "https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_VERSION}/ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${RIPGREP_SHA256}  $RUNNER_TEMP/ripgrep.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/ripgrep.tgz" --strip-components=1 -C "$RUNNER_TEMP" \
+            "ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl/rg"
+          rm -f "$RUNNER_TEMP/ripgrep.tgz"
+          chmod +x "$RUNNER_TEMP/rg"
+          sudo mv "$RUNNER_TEMP/rg" /usr/local/bin/rg
+          rg --version
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@3d267786b128fe76c2f16a390aa2448b815359f3 # v2.1.2
