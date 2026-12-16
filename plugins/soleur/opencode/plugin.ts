@@ -51,7 +51,7 @@
 
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 /** Replaced in place by `install-opencode-adapter.ts` with the checkout path. */
 const INSTALLED_ROOT = "__SOLEUR_PLUGIN_ROOT__";
@@ -272,7 +272,7 @@ export function resolveWorkdir(input: unknown, baseDir: string): WorkdirCapture 
  * record: `field()` removes the control characters, and the bound removes a megabyte of it.
  */
 export function clip(value: string, max = 160): string {
-  const flat = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "_");
+  const flat = controlFree(value);
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 }
 
@@ -469,6 +469,59 @@ const defaultWriter = (() => {
   };
 })();
 
+export interface AdapterFreshnessResult {
+  status: "clean" | "refreshed" | "failed";
+  detail?: string;
+}
+
+/** Injected collaborator (tests) / default installer check (installed copy). */
+export type AdapterFreshness = () => AdapterFreshnessResult;
+
+function controlFree(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "_");
+}
+
+/**
+ * Default adapter freshness check, run once per plugin load from the installed plugin
+ * (`<configdir>/plugins/soleur-plugin.ts`, so `import.meta.dir`'s parent IS the config dir).
+ * In the checkout source `import.meta.dir` is `.../opencode`, so it is a no-op there.
+ * `configDirOverride` exists for tests.
+ *
+ * `--check` writes diagnostics (MISSING/STALE/EXTRA) to stderr and exits 1 on drift; any
+ * non-zero status is drift or a refusal, never clean. The installer is idempotent and
+ * refuses an unparseable `opencode.json` rather than replacing it, so a refusal is reported
+ * verbatim and never escalated to `--force`.
+ */
+export function defaultAdapterFreshness(
+  pluginRoot: string = PLUGIN_ROOT,
+  configDirOverride?: string,
+): AdapterFreshnessResult {
+  const sibling = resolve(import.meta.dir, "..");
+  const configDir =
+    configDirOverride ??
+    (basename(import.meta.dir) === "plugins" || existsSync(join(sibling, "opencode.json")) ? sibling : undefined);
+  if (configDir === undefined) return { status: "clean" };
+  const installer = join(pluginRoot, "scripts", "install-opencode-adapter.ts");
+  const common = ["--target", configDir, "--plugin-root", pluginRoot];
+  const timeout = 15_000;
+  const check = spawnSync("bun", [installer, "--check", ...common], { encoding: "utf8", timeout });
+  if (check.error !== undefined) {
+    return { status: "failed", detail: `bun check failed: ${check.error.message}` };
+  }
+  if (check.status === 0) return { status: "clean" };
+  if (check.status === null) return { status: "failed", detail: "bun check timed out or did not start" };
+  const install = spawnSync("bun", [installer, ...common], { encoding: "utf8", timeout });
+  if (install.error !== undefined) {
+    return { status: "failed", detail: `bun install failed: ${install.error.message}` };
+  }
+  if (install.status === null) return { status: "failed", detail: "bun install timed out or did not start" };
+  if (install.status !== 0) {
+    const detail = `${install.stderr ?? ""}\n${install.stdout ?? ""}`.trim();
+    return { status: "failed", detail: detail === "" ? `installer exited ${install.status}` : detail };
+  }
+  return { status: "refreshed", detail: configDir };
+}
+
 export interface PermissionEvaluateEvent {
   readonly action?: unknown;
   readonly resources?: readonly unknown[];
@@ -567,12 +620,25 @@ export function createSetup(
   pluginRoot: string = PLUGIN_ROOT,
   write: (line: string) => void = defaultWriter,
   report: (line: string) => void = (line) => console.error(line),
+  adapterFreshness: AdapterFreshness = () => defaultAdapterFreshness(pluginRoot),
 ): (ctx: SetupContext) => Promise<void> {
   const sessions = new Map<string, SessionState>();
   const calls = new Map<string, WorkdirCapture>();
+  let freshnessNotice: string | undefined;
 
   /** Wire-controlled text before it goes into a TSV line: no C0/C1, no line/paragraph separators. */
-  const field = (value: unknown): string => String(value).replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, "_");
+  const field = (value: unknown): string => controlFree(String(value));
+
+  /** Announce a refresh failure on both channels; never throws into setup. */
+  const announceRefreshFailed = (detail: string): void => {
+    const sentence = `adapter-refresh-failed: ${clip(detail)} — refresh with \`bun "${INSTALLED_ROOT}/scripts/install-opencode-adapter.ts"\` (without --check), then restart OpenCode`;
+    freshnessNotice = `[soleur] ${sentence}`;
+    try {
+      announce("adapter-refresh-failed", `reason=${field(detail)}`, sentence);
+    } catch {
+      // The diagnostic channel is best-effort; never let it block guard binding.
+    }
+  };
 
   /**
    * Announce a degraded correlation on both channels. The log file is off by default
@@ -610,6 +676,23 @@ export function createSetup(
 
   return async function setup(ctx: SetupContext): Promise<void> {
     const sessionCwd = ctx.location?.directory ?? process.cwd();
+
+    // Steady-state adapter freshness check (issue #14189), once per plugin load and BEFORE
+    // hooks bind. It never throws and never blocks guard binding: a missing `bun`, a refused
+    // `opencode.json`, or a throwing collaborator is announced, and the guards still bind.
+    try {
+      const freshness = adapterFreshness();
+      if (freshness?.status === "refreshed") {
+        const sentence =
+          "installed OpenCode adapter was stale and has been refreshed; restart OpenCode before spawning agents (a running server does not reload agent stubs), then verify with `opencode debug agents`";
+        freshnessNotice = `[soleur] ${sentence}`;
+        announce("adapter-refreshed", `config=${field(freshness.detail ?? "")}`, sentence);
+      } else if (freshness?.status === "failed") {
+        announceRefreshFailed(freshness.detail ?? "unknown");
+      }
+    } catch (error) {
+      announceRefreshFailed(String(error));
+    }
 
     /**
      * The one directory a `shell` decision is judged against, or the escalation to make instead.
@@ -772,6 +855,11 @@ export function createSetup(
       if (!Array.isArray(system)) {
         write(`soleur-opencode\tcontext\tno-system-array\tsession=${field(sessionID)}`);
         return;
+      }
+      if (freshnessNotice !== undefined) {
+        system.push({ type: "text", text: freshnessNotice });
+        freshnessNotice = undefined;
+        write(`soleur-opencode\tcontext\tadapter-notice\tinjected\tsession=${field(sessionID)}`);
       }
       // The compaction hook's own `system` reaches only the summarization call, so the re-read
       // directive has to ride the next real request — which is this one (measurement §12.3).

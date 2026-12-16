@@ -28,6 +28,19 @@ immediately and notifies the parent when the child finishes.
 step says *the leader spawns X*, the leader is the session that invoked the skill. A child
 that finds it needs a specialist reports back instead of delegating.
 
+## Adapter freshness
+
+The installed `agents/`, `commands/`, `plugins/soleur-plugin.ts` and `soleur/INSTRUCTIONS.md`
+are a snapshot of this checkout. A stale installed copy omits newer agents and a spawn fails
+with `Unknown agent: <path-derived-id>`. The canonical go command body is read fresh from the
+checkout and runs `install-opencode-adapter.ts --check` (then the idempotent installer on
+drift); the installed plugin's `setup` hook runs the same check each time the plugin loads
+and injects a session notice. After a refresh, restart OpenCode before spawning agents — a
+running server does not reload agent stubs. Check with
+`bun "${CLAUDE_PLUGIN_ROOT}/scripts/install-opencode-adapter.ts" --check` (it reports
+`MISSING`/`STALE`/`EXTRA`); refresh with the same command WITHOUT `--check`, or run
+`opencode debug agents` to list registered ids.
+
 ## Commands
 
 `/go`, `/help`, `/sync` and `/version` register from the **config directory's** `commands/`
