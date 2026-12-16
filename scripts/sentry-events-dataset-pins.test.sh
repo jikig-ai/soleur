@@ -7,13 +7,21 @@
 # the endpoint-paired curl -G builder shape) in one file from the post-rebase census. The suite
 # is a migration regression corpus, not a future-caller lint.
 #
+# The scanner is constructor-bound rather than raw-text-bound: shell comments and here-doc
+# bodies do not count, continuation folding follows backslash-immediately-before-newline,
+# direct URL assignments must be consumed later by a command-position curl/helper path without
+# an intervening reassignment, --data-urlencode builders must carry -G, and dataset cardinality
+# counts wrong or conflicting values too. It remains a finite-corpus scanner, not a general
+# shell parser or a future-caller lint.
+#
 # Values are synthesized; this suite reads source text only and never uses the network or a
 # credential.
 
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="${SENTRY_PINS_ROOT:-$(cd "$HERE/.." && pwd)}"
+REPO_ROOT="$(cd "$HERE/.." && pwd)"
+SCANNER="$REPO_ROOT/scripts/lib/sentry-events-dataset-scan.py"
 
 fails=0
 passes=0
@@ -51,26 +59,7 @@ assert_fixture_dir "$WORK"
 readonly WORK
 trap 'rm -rf -- "$WORK"' EXIT INT TERM
 
-# Normalize shell line continuations before matching. Several constructors are one logical curl
-# command spread over physical lines; matching physical lines would either miss the endpoint or
-# detach the dataset argument from it.
-logical_lines() {
-  awk '
-    {
-      line=$0
-      if (incont) buf=buf " " line; else buf=line
-      if (buf ~ /\\[[:space:]]*$/) {
-        sub(/\\[[:space:]]*$/, "", buf)
-        incont=1
-        next
-      }
-      print buf
-      buf=""
-      incont=0
-    }
-    END { if (incont) print buf }
-  ' "$1"
-}
+[[ -f "$SCANNER" ]] || { echo "FATAL: scanner not found at $SCANNER" >&2; exit 1; }
 
 resolve_path() {
   case "$1" in
@@ -79,162 +68,8 @@ resolve_path() {
   esac
 }
 
-count_literal() { # <file> <literal> — occurrence count over logical lines
-  local file="$1" needle="$2" lines n
-  lines="$(logical_lines "$file")"
-  n="$(printf '%s\n' "$lines" | grep -oF -- "$needle" | wc -l | tr -d '[:space:]')"
-  printf '%s\n' "${n:-0}"
-}
-
-check_direct() { # <file> <needle> <wanted-count> <label> — print errors, rc 1 on mismatch
-  local file="$1" needle="$2" want="$3" label="$4" n
-  n="$(count_literal "$file" "$needle")"
-  if [[ "$n" != "$want" ]]; then
-    printf '%s: wanted %s occurrence(s) of exact endpoint fragment %s, found %s\n' "$label" "$want" "$needle" "$n"
-    return 1
-  fi
-  return 0
-}
-
-eval_fresh() { # <file> <needle> <want>
-  local file="$1" needle="$2" want="$3" errs=0 lines project_lines
-  check_direct "$file" "$needle" "$want" "fresh-host-boot-trail org events row" || errs=$((errs + 1))
-  lines="$(logical_lines "$file")"
-  project_lines="$(printf '%s\n' "$lines" | grep -F "/api/0/projects/\${SENTRY_ORG}/\${SENTRY_PROJECT}/events/" || true)"
-  if [[ -z "$project_lines" ]]; then
-    printf 'fresh-host-boot-trail project-events negative control: project-scoped fallback endpoint missing\n'
-    errs=$((errs + 1))
-  elif grep -qF 'dataset=' <<< "$project_lines"; then
-    printf 'fresh-host-boot-trail project-events negative control: project-scoped fallback gained dataset=\n'
-    errs=$((errs + 1))
-  fi
-  (( errs == 0 ))
-}
-
-eval_rotate() { # <file>
-  local file="$1" errs=0 lines org_count project_lines
-  lines="$(logical_lines "$file")"
-  org_count="$(printf '%s\n' "$lines" | grep -oF "/organizations/\${ORG}/events/?dataset=errors&" | wc -l | tr -d '[:space:]')"
-  if [[ "${org_count:-0}" != "2" ]]; then
-    printf 'rotate-sentry-actions-ro-token org rows: wanted exactly 2 organization /events/ URLs with dataset=errors, found %s\n' "${org_count:-0}"
-    errs=$((errs + 1))
-  fi
-  project_lines="$(printf '%s\n' "$lines" | grep -F "/projects/\${ORG}/\${PROJECT}/events/?per_page=1" || true)"
-  if [[ -z "$project_lines" ]]; then
-    printf 'rotate-sentry-actions-ro-token project row: project-scoped /events/ probe missing\n'
-    errs=$((errs + 1))
-  elif grep -qF 'dataset=' <<< "$project_lines"; then
-    printf 'rotate-sentry-actions-ro-token project row: project-scoped /events/ probe gained dataset=\n'
-    errs=$((errs + 1))
-  fi
-  (( errs == 0 ))
-}
-
-eval_builder() { # <file> <dataset> — curl -G endpoint-paired --data-urlencode row
-  local file="$1" dataset="$2" errs=0 lines endpoint_lines sq dq n
-  lines="$(logical_lines "$file")"
-  endpoint_lines="$(printf '%s\n' "$lines" | grep -F '/api/0/organizations/' | grep -F '/events/' || true)"
-  if [[ -z "$endpoint_lines" ]]; then
-    printf '%s: curl -G organization /events/ endpoint constructor missing\n' "$file"
-    return 1
-  fi
-  sq="--data-urlencode 'dataset=${dataset}'"
-  dq='--data-urlencode "dataset=DATASET"'
-  dq="${dq/DATASET/$dataset}"
-  sq_n="$(printf '%s\n' "$endpoint_lines" | grep -oF -- "$sq" | wc -l | tr -d '[:space:]')"
-  dq_n="$(printf '%s\n' "$endpoint_lines" | grep -oF -- "$dq" | wc -l | tr -d '[:space:]')"
-  n=$(( ${sq_n:-0} + ${dq_n:-0} ))
-  if [[ "$n" -ne 1 ]]; then
-    printf '%s: endpoint-paired curl -G builder does not carry exactly one --data-urlencode dataset=%s entry\n' "$file" "$dataset"
-    errs=$((errs + 1))
-  fi
-  (( errs == 0 ))
-}
-
-eval_sentry_issue() { # <file>
-  python3 - "$file" <<'PY'
-import sys
-
-path = sys.argv[1]
-s = open(path, encoding='utf-8').read()
-errs = []
-path_literal = 'PATH_PART="/api/0/organizations/${PINNED_ORG}/events/"'
-if s.count(path_literal) != 1:
-    errs.append(f"wanted exactly one pinned organization-events PATH_PART, found {s.count(path_literal)}")
-needle = '--data-urlencode "dataset=errors"'
-if s.count(needle) != 1:
-    errs.append(f"wanted exactly one dataset=errors QARGS entry, found {s.count(needle)}")
-outer = 'if [[ "$MODE" == "host-events" || "$MODE" == "liveness" ]]; then'
-first = s.find(outer)
-second = s.find(outer, first + len(outer)) if first >= 0 else -1
-if second < 0:
-    errs.append('could not find the second outer host-events|liveness mode gate')
-else:
-    inner = s.find('if [[ "$MODE" == "host-events" ]]; then', second)
-    qpos = s.find('QARGS=(--data-urlencode', second)
-    if qpos < 0 or inner < 0 or not second < qpos < inner:
-        errs.append('initial QARGS assignment is not inside the outer mode gate before the inner host-events split')
-    else:
-        line = s[qpos:s.find('\n', qpos)]
-        if line.count(needle) != 1:
-            errs.append('dataset=errors is not on the initial shared QARGS assignment feeding both modes')
-        if 'dataset=errors' not in line.split('--data-urlencode "project=', 1)[0]:
-            errs.append('dataset=errors is not ahead of the project entry on the shared QARGS assignment')
-for mode in ('issue)              PATH_PART=', 'latest-event)       PATH_PART=', 'tag-values)         PATH_PART='):
-    pos = s.find(mode)
-    if pos >= 0:
-        line_end = s.find('\n', pos)
-        if 'dataset=' in s[pos:line_end]:
-            errs.append(f'{mode.split(")", 1)[0]} mode PATH_PART gained dataset=')
-if errs:
-    print('sentry-issue.sh organization-events builder: ' + '; '.join(errs))
-    sys.exit(1)
-PY
-}
-
-eval_spans() { # <file> <needle> <want>
-  local file="$1" needle="$2" want="$3" base errs=0 n
-  base="$(basename "$file")"
-  check_direct "$file" "$needle" "$want" "$base spans org events row" || errs=$((errs + 1))
-  n="$(count_literal "$file" 'is_transaction:true')"
-  [[ "$n" == "1" ]] || { printf '%s: wanted exactly one is_transaction:true query term, found %s\n' "$base" "$n"; errs=$((errs + 1)); }
-  n="$(count_literal "$file" 'field=title')"
-  [[ "$n" == "0" ]] || { printf '%s: retired field=title remains (%s occurrence(s))\n' "$base" "$n"; errs=$((errs + 1)); }
-  case "$base" in
-    cwv-field-rum-9178.sh)
-      check_direct "$file" 'field=transaction&field=timestamp&field=transaction.op' 1 "$base transaction field shape" || errs=$((errs + 1))
-      local field
-      for field in measurements.lcp measurements.fcp measurements.cls measurements.inp measurements.ttfb; do
-        check_direct "$file" "field=${field}" 1 "$base measurement ${field}" || errs=$((errs + 1))
-      done
-      ;;
-    dashboard-cold-tiers-8978.sh)
-      check_direct "$file" 'field=transaction&field=timestamp&field=span.duration' 1 "$base transaction/duration field shape" || errs=$((errs + 1))
-      n="$(count_literal "$file" 'transaction.duration')"
-      [[ "$n" == "0" ]] || { printf '%s: retired transaction.duration remains (%s occurrence(s))\n' "$base" "$n"; errs=$((errs + 1)); }
-      ;;
-    *)
-      printf '%s: unknown spans manifest file\n' "$base"
-      errs=$((errs + 1))
-      ;;
-  esac
-  (( errs == 0 ))
-}
-
-eval_control() { # <file> <needle> <want> — compliant controls are pinned as-is
-  local file="$1" needle="$2" want="$3" base errs=0
-  base="$(basename "$file")"
-  case "$base" in
-    dispatch-recovery-sweeper-11211.sh)
-      check_direct "$file" "/organizations/jikigai-eu/events/?query=feature%3Aspawn-agent%20op%3Ainngest-enqueue&start=2026-10-26T00%3A00%3A00&end=\${END_ISO}&dataset=errors" 1 'dispatch-recovery control enqueue URL' || errs=$((errs + 1))
-      check_direct "$file" "/organizations/jikigai-eu/events/?query=feature%3Aspawn-agent%20op%3Ainngest-replay-stale&start=2026-10-26T00%3A00%3A00&end=\${END_ISO}&dataset=errors" 1 'dispatch-recovery control stale URL' || errs=$((errs + 1))
-      ;;
-    *)
-      check_direct "$file" "$needle" "$want" "$base control row" || errs=$((errs + 1))
-      ;;
-  esac
-  (( errs == 0 ))
-}
+scan_accepts() { python3 "$SCANNER" "$@" >/dev/null 2>&1; }
+scan_rejects() { ! python3 "$SCANNER" "$@" >/dev/null 2>&1; }
 
 eval_row() { # <manifest row>
   local row="$1" type rel needle want file
@@ -245,13 +80,9 @@ eval_row() { # <manifest row>
     return 1
   fi
   case "$type" in
-    fresh) eval_fresh "$file" "$needle" "$want" ;;
-    direct) check_direct "$file" "$needle" "$want" "$rel" ;;
-    control) eval_control "$file" "$needle" "$want" ;;
-    rotate) eval_rotate "$file" ;;
-    builder) eval_builder "$file" "$needle" ;;
-    sentry) eval_sentry_issue "$file" ;;
-    spans) eval_spans "$file" "$needle" "$want" ;;
+    fresh|direct|control|spans) python3 "$SCANNER" "$type" "$file" "$needle" "$want" ;;
+    builder) python3 "$SCANNER" builder "$file" "$needle" ;;
+    rotate|sentry) python3 "$SCANNER" "$type" "$file" ;;
     *) printf '%s: unknown manifest row type %s\n' "$rel" "$type"; return 1 ;;
   esac
 }
@@ -314,17 +145,75 @@ check_true() { # <name> <test-command...>
   fi
 }
 
+# Compare the fixed manifest census with the affected-runner edge census. The three meta entries
+# are intentional: the suite itself, the scanner implementation, and the declarations file.
+parity_exact_files() { # <manifest-file> <test-affected-paths.sh>
+  python3 - "$1" "$2" <<'PY'
+import sys
+
+manifest_path, edge_path = sys.argv[1:3]
+meta = {
+    "scripts/sentry-events-dataset-pins.test.sh",
+    "scripts/lib/sentry-events-dataset-scan.py",
+    "scripts/lib/test-affected-paths.sh",
+}
+manifest = []
+for raw in open(manifest_path, encoding="utf-8"):
+    row = raw.rstrip("\n")
+    if not row:
+        continue
+    parts = row.split("|")
+    if len(parts) >= 2:
+        manifest.append(parts[1])
+
+in_array = False
+edges = []
+for raw in open(edge_path, encoding="utf-8"):
+    line = raw.strip()
+    if line == "AFFECTED_SCRIPTS_SENTRY_EVENTS_DATASET_PINS_PATHS=(":
+        in_array = True
+        continue
+    if in_array and line == ")":
+        break
+    if in_array and line.startswith('"') and line.endswith('"'):
+        edges.append(line[1:-1])
+
+errors = []
+if len(manifest) != len(set(manifest)):
+    errors.append("manifest contains duplicate subject paths")
+if len(edges) != len(set(edges)):
+    errors.append("affected edge array contains duplicate paths")
+extra_meta = sorted(set(edges) - set(manifest))
+if extra_meta != sorted(meta):
+    errors.append("affected edge meta entries are %r, wanted %r" % (extra_meta, sorted(meta)))
+subjects = sorted(set(edges) - meta)
+if sorted(manifest) != subjects:
+    errors.append("manifest subjects and affected edge subjects differ")
+if errors:
+    print("; ".join(errors), file=sys.stderr)
+    sys.exit(1)
+PY
+}
+parity_mismatches() { ! parity_exact_files "$@" >/dev/null 2>&1; }
+
 echo "== sentry organization events dataset pins =="
 manifest_rows > "$WORK/manifest.rows"
 eval_manifest "$WORK/manifest.rows"
 
 check_true "manifest contains exactly the 20 post-rebase census rows" test "$em_rows" -eq 20
+check_true "manifest subjects and affected-runner edges are in exact parity" parity_exact_files "$WORK/manifest.rows" "$REPO_ROOT/scripts/lib/test-affected-paths.sh"
 
 # Ordering/self-test rows: a compliant first row must not let a later noncompliant row escape,
 # and the reverse order must evaluate past the first failure too. The checker is driven in a
 # subshell so these synthetic verdicts do not enter the real totals.
-printf '/organizations/example/events/?dataset=errors&query=x\n' > "$WORK/compliant.sh"
-printf '/organizations/example/events/?query=x\n' > "$WORK/noncompliant.sh"
+cat > "$WORK/compliant.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+curl --config - "$URL"
+EOF
+cat > "$WORK/noncompliant.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?query=x"
+curl --config - "$URL"
+EOF
 printf 'direct|%s|/organizations/example/events/?dataset=errors&query=x|1\n' "$WORK/compliant.sh" > "$WORK/syn-forward.rows"
 printf 'direct|%s|/organizations/example/events/?dataset=errors&query=x|1\n' "$WORK/noncompliant.sh" >> "$WORK/syn-forward.rows"
 printf 'direct|%s|/organizations/example/events/?dataset=errors&query=x|1\n' "$WORK/noncompliant.sh" > "$WORK/syn-reverse.rows"
@@ -341,16 +230,293 @@ check_true "noncompliant-first then compliant-second evaluates both rows and red
 empty_summary="$(eval_summary "$WORK/empty.rows")"
 check_true "empty manifest yields zero rows so the row-count/anti-vacuity floors reject it" test "$empty_summary" = "0 0"
 
-# Builder cardinality self-tests: grep -q can prove presence but not exact occurrence count.
+# Constructor-binding self-tests: comments, inert assignments, here-doc text, contradictory
+# duplicates, non-continuation whitespace, and missing -G must not satisfy the wire contract.
+cat > "$WORK/direct-comment-copy.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=spans&query=x" # /organizations/example/events/?dataset=errors&query=x
+curl --config - "$URL"
+EOF
+check_true "a compliant trailing comment cannot satisfy a reverted executable constructor" scan_rejects direct "$WORK/direct-comment-copy.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-inert-copy.sh" <<'EOF'
+INERT="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=spans&query=x"
+curl --config - "$URL"
+EOF
+check_true "an orphaned compliant assignment cannot satisfy the executable constructor pin" scan_rejects direct "$WORK/direct-inert-copy.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-heredoc-copy.sh" <<'EOF'
+cat <<'TXT'
+curl "https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+TXT
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=spans&query=x"
+curl --config - "$URL"
+EOF
+check_true "a compliant here-doc copy cannot satisfy the executable constructor pin" scan_rejects direct "$WORK/direct-heredoc-copy.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-conflicting-duplicate.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x&dataset=discover"
+curl --config - "$URL"
+EOF
+check_true "a direct constructor rejects a conflicting duplicate dataset key" scan_rejects direct "$WORK/direct-conflicting-duplicate.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-echo-copy.sh" <<'EOF'
+echo 'curl "https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"'
+EOF
+check_true "a compliant string inside echo cannot pose as a curl constructor" scan_rejects direct "$WORK/direct-echo-copy.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-producer-strip.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+URL="${URL/dataset=errors&/}"
+curl --config - "$URL"
+EOF
+check_true "reassigning the producer variable before curl reddens even when source text remains" scan_rejects direct "$WORK/direct-producer-strip.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-producer-printf-strip.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+printf -v URL '%s' "${URL/dataset=errors&/}"
+curl --config - "$URL"
+EOF
+check_true "printf -v reassignment of the producer variable before curl reddens" scan_rejects direct "$WORK/direct-producer-printf-strip.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-producer-array-strip.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+URL[0]="${URL/dataset=errors&/}"
+curl --config - "$URL"
+EOF
+check_true "array-element reassignment of the producer variable before curl reddens" scan_rejects direct "$WORK/direct-producer-array-strip.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-producer-read-strip.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+read -r URL <<<"${URL/dataset=errors&/}"
+curl --config - "$URL"
+EOF
+check_true "read reassignment of the producer variable before curl reddens" scan_rejects direct "$WORK/direct-producer-read-strip.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-producer-unset.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+unset URL
+curl --config - "$URL"
+EOF
+check_true "unsetting the producer variable before curl reddens" scan_rejects direct "$WORK/direct-producer-unset.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-consumer-before-assignment.sh" <<'EOF'
+curl --config - "$URL"
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+EOF
+check_true "a consumer before the assignment cannot bind the producer backwards in time" scan_rejects direct "$WORK/direct-consumer-before-assignment.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-header-reference.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+curl --config - -H "X-Endpoint:$URL"
+EOF
+check_true "a producer reference inside a header value cannot pose as the curl URL operand" scan_rejects direct "$WORK/direct-header-reference.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cp "$REPO_ROOT/scripts/followthroughs/cwv-field-rum-9178.sh" "$WORK/cwv-query-rebound.sh"
+python3 - "$WORK/cwv-query-rebound.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = "QUERY='transaction:/dashboard is_transaction:true (transaction.op:pageload OR transaction.op:navigation)'\n"
+s = s.replace(needle, needle + "QUERY='transaction:/other'\n", 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # the needle is literal shell source text; its expansions must not expand here
+check_true "spans rejects rebinding QUERY before the shared QUERY_ENC derivation" scan_rejects spans "$WORK/cwv-query-rebound.sh" '/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&start=${START}&end=${END}' 1
+
+cp "$REPO_ROOT/scripts/followthroughs/cwv-field-rum-9178.sh" "$WORK/cwv-query-enc-mutated.sh"
+python3 - "$WORK/cwv-query-enc-mutated.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = 'QUERY_ENC=$(printf \'%s\' "$QUERY" | jq -sRr @uri)\n'
+s = s.replace(needle, needle + 'QUERY_ENC="${QUERY_ENC//%20/}"\n', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # the needle is literal shell source text; its expansions must not expand here
+check_true "spans rejects mutating QUERY_ENC before the organization events constructor" scan_rejects spans "$WORK/cwv-query-enc-mutated.sh" '/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&start=${START}&end=${END}' 1
+
+# Builder cardinality and transport self-tests: grep -q can prove presence but not exact
+# occurrence count, and --data-urlencode becomes query text only under curl -G.
 printf '%s\n' 'curl -G --data-urlencode '"'"'dataset=errors'"'"' "https://sentry.io/api/0/organizations/acme/events/"' > "$WORK/builder-compliant.sh"
 printf '%s\n' 'curl -G --data-urlencode '"'"'dataset=errors'"'"' --data-urlencode '"'"'dataset=errors'"'"' "https://sentry.io/api/0/organizations/acme/events/"' > "$WORK/builder-duplicate.sh"
-check_true "curl -G builder self-test accepts exactly one endpoint-paired dataset entry" eval_builder "$WORK/builder-compliant.sh" errors
-eval_builder_rejects() { ! eval_builder "$1" "$2" >/dev/null 2>&1; }
-check_true "curl -G builder self-test rejects a duplicated dataset entry" eval_builder_rejects "$WORK/builder-duplicate.sh" errors
+printf '%s\n' 'curl -G --data-urlencode '"'"'dataset=errors'"'"' --data-urlencode '"'"'dataset=spans'"'"' "https://sentry.io/api/0/organizations/acme/events/"' > "$WORK/builder-conflicting-spans.sh"
+printf '%s\n' 'curl -G --data-urlencode '"'"'dataset=errors'"'"' --data-urlencode '"'"'dataset=discover'"'"' "https://sentry.io/api/0/organizations/acme/events/"' > "$WORK/builder-conflicting-discover.sh"
+printf '%s\n' 'curl --data-urlencode '"'"'dataset=errors'"'"' "https://sentry.io/api/0/organizations/acme/events/"' > "$WORK/builder-no-g.sh"
+printf '%s\\ \n  --data-urlencode '"'"'dataset=errors'"'"' \\\n  "https://sentry.io/api/0/organizations/acme/events/"\n' 'curl -G' > "$WORK/builder-trailing-whitespace.sh"
+check_true "curl -G builder self-test accepts exactly one endpoint-paired dataset entry" scan_accepts builder "$WORK/builder-compliant.sh" errors
+check_true "curl -G builder self-test rejects a duplicated dataset entry" scan_rejects builder "$WORK/builder-duplicate.sh" errors
+check_true "curl -G builder self-test rejects an errors+spans contradictory pair" scan_rejects builder "$WORK/builder-conflicting-spans.sh" errors
+check_true "curl -G builder self-test rejects an errors+discover contradictory pair" scan_rejects builder "$WORK/builder-conflicting-discover.sh" errors
+check_true "--data-urlencode without -G is rejected as body data, not query text" scan_rejects builder "$WORK/builder-no-g.sh" errors
+check_true "backslash followed by trailing whitespace is not folded as shell continuation" scan_rejects builder "$WORK/builder-trailing-whitespace.sh" errors
+
+# Fixed-member and negative-control self-tests against mutated copies. These copies stay under
+# the guarded scratch root; production files are never mutated by the suite.
+cp "$REPO_ROOT/scripts/followthroughs/dispatch-recovery-sweeper-11211.sh" "$WORK/dispatch-producer-strip.sh"
+python3 - "$WORK/dispatch-producer-strip.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace(
+    'read_sentry "$ENQ_URL"; ENQ="$COUNT"',
+    'ENQ_URL="${ENQ_URL/dataset=errors&/}"\nread_sentry "$ENQ_URL"; ENQ="$COUNT"',
+    1,
+)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "dispatch rejects stripping dataset from a producer before the read_sentry consumer" scan_rejects control "$WORK/dispatch-producer-strip.sh"
+
+cp "$REPO_ROOT/scripts/rotate-sentry-actions-ro-token.sh" "$WORK/rotate-duplicate-probe.sh"
+python3 - "$WORK/rotate-duplicate-probe.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace(
+    '${ORG_HOST}/api/0/organizations/${ORG}/events/?dataset=errors&field=count()&statsPeriod=1h',
+    '${CONTROL_HOST}/api/0/organizations/${ORG}/events/?dataset=errors&per_page=1&field=title&field=timestamp',
+    1,
+)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "rotate rejects duplicating one organization probe over the distinct second probe" scan_rejects rotate "$WORK/rotate-duplicate-probe.sh"
+
+cp "$REPO_ROOT/scripts/rotate-sentry-actions-ro-token.sh" "$WORK/rotate-unused-probes.sh"
+python3 - "$WORK/rotate-unused-probes.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace('for u in "${probes[@]}"; do', 'for u in "${unused_probes[@]}"; do', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "rotate rejects probe URLs that are not iterated by the probe loop" scan_rejects rotate "$WORK/rotate-unused-probes.sh"
+
+cp "$REPO_ROOT/scripts/rotate-sentry-actions-ro-token.sh" "$WORK/rotate-no-readonly.sh"
+python3 - "$WORK/rotate-no-readonly.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace('readonly PROFILE SECRET_NAME INTEGRATION EXPECTED_SCOPES probes\n', '', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "rotate rejects dropping the readonly seal over the probe table" scan_rejects rotate "$WORK/rotate-no-readonly.sh"
+
+cp "$REPO_ROOT/scripts/rotate-sentry-actions-ro-token.sh" "$WORK/rotate-after-seal-probes.sh"
+python3 - "$WORK/rotate-after-seal-probes.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace(
+    'readonly PROFILE SECRET_NAME INTEGRATION EXPECTED_SCOPES probes\n',
+    'readonly PROFILE SECRET_NAME INTEGRATION EXPECTED_SCOPES probes\nprobes=()\n',
+    1,
+)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "rotate rejects a probes reassignment after the readonly seal" scan_rejects rotate "$WORK/rotate-after-seal-probes.sh"
+
+cp "$REPO_ROOT/scripts/sentry-issue.sh" "$WORK/sentry-no-g.sh"
+python3 - "$WORK/sentry-no-g.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace(' --max-time 30 -G -o ', ' --max-time 30 -o ', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "sentry-issue rejects removing -G from the QARGS curl invocation" scan_rejects sentry "$WORK/sentry-no-g.sh"
+
+cp "$REPO_ROOT/scripts/sentry-issue.sh" "$WORK/sentry-negative-dataset.sh"
+python3 - "$WORK/sentry-negative-dataset.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace(
+    'issue)              PATH_PART="/api/0/organizations/${ORG}/issues/${ISSUE_ID}/"',
+    'issue) PATH_PART="/api/0/organizations/${ORG}/issues/${ISSUE_ID}/?dataset=errors"',
+    1,
+)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "sentry-issue rejects dataset on a non-events mode even when spacing changes" scan_rejects sentry "$WORK/sentry-negative-dataset.sh"
+
+cp "$REPO_ROOT/scripts/sentry-issue.sh" "$WORK/sentry-negative-missing.sh"
+python3 - "$WORK/sentry-negative-missing.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace('  issue)              PATH_PART="/api/0/organizations/${ORG}/issues/${ISSUE_ID}/" ;;', '', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "sentry-issue rejects deletion of a negative mode control" scan_rejects sentry "$WORK/sentry-negative-missing.sh"
+
+cp "$REPO_ROOT/scripts/sentry-issue.sh" "$WORK/sentry-qargs-reset.sh"
+python3 - "$WORK/sentry-qargs-reset.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace('  _body_f="$(mktemp -t sentry-disc.XXXXXXXX.json)"', '  QARGS=()\n  _body_f="$(mktemp -t sentry-disc.XXXXXXXX.json)"', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "sentry-issue rejects resetting QARGS after the initial dataset binding" scan_rejects sentry "$WORK/sentry-qargs-reset.sh"
+
+cp "$REPO_ROOT/scripts/sentry-issue.sh" "$WORK/sentry-qargs-printf-overwrite.sh"
+python3 - "$WORK/sentry-qargs-printf-overwrite.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace('  _body_f="$(mktemp -t sentry-disc.XXXXXXXX.json)"', '  printf -v QARGS "%s" "--data-urlencode project=x"\n  _body_f="$(mktemp -t sentry-disc.XXXXXXXX.json)"', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "sentry-issue rejects printf -v overwrite of QARGS before curl" scan_rejects sentry "$WORK/sentry-qargs-printf-overwrite.sh"
+
+cp "$REPO_ROOT/scripts/sentry-issue.sh" "$WORK/sentry-qargs-element-overwrite.sh"
+python3 - "$WORK/sentry-qargs-element-overwrite.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace('  _body_f="$(mktemp -t sentry-disc.XXXXXXXX.json)"', '  QARGS[0]="--data-urlencode project=x"\n  _body_f="$(mktemp -t sentry-disc.XXXXXXXX.json)"', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "sentry-issue rejects array-element overwrite of the dataset-bearing QARGS entry" scan_rejects sentry "$WORK/sentry-qargs-element-overwrite.sh"
+
+cp "$REPO_ROOT/scripts/sentry-issue.sh" "$WORK/sentry-url-late-rewrite.sh"
+python3 - "$WORK/sentry-url-late-rewrite.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace('  _body_f="$(mktemp -t sentry-disc.XXXXXXXX.json)"', '  URL="https://example.invalid/api/0/organizations/jikigai-eu/events/?dataset=errors"\n  _body_f="$(mktemp -t sentry-disc.XXXXXXXX.json)"', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "sentry-issue rejects rewriting URL inside the organization-events construction window" scan_rejects sentry "$WORK/sentry-url-late-rewrite.sh"
+
+# Manifest/affected-edge drift self-tests. A duplicate manifest row cannot replace an audited
+# file unnoticed, and an edge-only or manifest-only subject is a hard mismatch.
+cp "$WORK/manifest.rows" "$WORK/manifest-duplicate.rows"
+python3 - "$WORK/manifest-duplicate.rows" <<'PY'
+import sys
+p = sys.argv[1]
+rows = open(p, encoding="utf-8").read().splitlines()
+for i, row in enumerate(rows):
+    if "ac8-founder-ambiguous-soak-5673.sh" in row:
+        rows[i] = row.replace("ac8-founder-ambiguous-soak-5673.sh", "ac10-workspace-reconcile-sentry-4246.sh")
+        break
+open(p, "w", encoding="utf-8").write("\n".join(rows) + "\n")
+PY
+check_true "parity self-test rejects a duplicate manifest path replacing an audited file" parity_mismatches "$WORK/manifest-duplicate.rows" "$REPO_ROOT/scripts/lib/test-affected-paths.sh"
+
+cp "$REPO_ROOT/scripts/lib/test-affected-paths.sh" "$WORK/test-affected-missing-edge.sh"
+python3 - "$WORK/test-affected-missing-edge.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace('  "scripts/followthroughs/ac8-founder-ambiguous-soak-5673.sh"\n', '', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "parity self-test rejects an audited manifest row missing from affected edges" parity_mismatches "$WORK/manifest.rows" "$WORK/test-affected-missing-edge.sh"
 
 # FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
 # back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
-MIN_CASES=26
+MIN_CASES=59
 if (( cases < MIN_CASES )); then
   printf 'FATAL: only %d cases ran, floor is %d (a gutted manifest reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1

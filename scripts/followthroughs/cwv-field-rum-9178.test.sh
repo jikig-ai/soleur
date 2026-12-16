@@ -31,8 +31,21 @@ SUT="$HERE/cwv-field-rum-9178.sh"
 [[ -x "$SUT" ]] || { echo "FATAL: SUT not executable at $SUT" >&2; exit 1; }
 
 fails=0
-pass() { printf '  PASS: %s\n' "$1"; }
-fail() { printf '  FAIL: %s\n' "$1" >&2; fails=$((fails + 1)); }
+passes=0
+cases=0
+pass() { printf '  PASS: %s\n' "$1"; passes=$((passes + 1)); cases=$((cases + 1)); }
+fail() { printf '  FAIL: %s\n' "$1" >&2; fails=$((fails + 1)); cases=$((cases + 1)); }
+
+# Instrument self-test (ADR-193): drive both verdict helpers once and refuse to continue unless
+# both counters moved. The two calls are undone so they do not count as cases.
+p0=$passes; f0=$fails; c0=$cases
+pass "instrument self-test (pass)" >/dev/null
+fail "instrument self-test (fail, expected)" 2>/dev/null
+if (( passes != p0 + 1 || fails != f0 + 1 || cases != c0 + 2 )); then
+  printf 'FATAL: verdict helpers did not move their counters (passes %d->%d, fails %d->%d, cases %d->%d)\n' "$p0" "$passes" "$f0" "$fails" "$c0" "$cases" >&2
+  exit 1
+fi
+passes=$p0; fails=$f0; cases=$c0
 
 # Byte-for-byte copy of the canonical assertion in plugins/soleur/test/test-helpers.sh
 # (fixture-dir-operand-assert.test.sh drift-checks every copy). Guards the scratch root
@@ -205,6 +218,11 @@ fi
 #     the op scoping + measurement fields the grading depends on.
 run_probe "$WORK/f1" > "$WORK/rc"
 expect "earliest-pin window -> PASS" 0 "PASS: 1 vital-bearing"
+if grep -qF '  - pageload /dashboard @ 2026-09-30T09:00:00+00:00' "$WORK/out"; then
+  pass "PASS detail renders the migrated transaction field beside the op"
+else
+  fail "PASS detail renders the migrated transaction field beside the op :: $(cat "$WORK/out")"
+fi
 if grep -qF 'start=2026-09-27T18:00:00' "$WORK/last-argv"; then
   pass "SOLEUR_FT_EARLIEST reached the URL as start=2026-09-27T18:00:00 (post-deploy pin)"
 else
@@ -271,8 +289,16 @@ else
   sed 's/^/        | /' "$WORK/out" >&2
 fi
 
-if [[ "$fails" -gt 0 ]]; then
-  echo "FAILED: $fails case(s)" >&2
+# FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
+# back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
+MIN_CASES=29
+if (( cases < MIN_CASES )); then
+  printf 'FATAL: only %d cases ran, floor is %d (a gutted harness reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1
 fi
-echo "OK: all cwv-field-rum-9178 arms passed"
+if (( passes + fails != cases )); then
+  printf 'FATAL: conservation broken: passes=%d fails=%d cases=%d (a verdict helper was neutered)\n' "$passes" "$fails" "$cases" >&2
+  exit 1
+fi
+printf '\ncwv-field-rum-9178: %d passed, %d failed, cases=%d (floor %d)\n' "$passes" "$fails" "$cases" "$MIN_CASES"
+(( fails == 0 ))

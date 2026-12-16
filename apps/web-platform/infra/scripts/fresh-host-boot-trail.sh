@@ -109,11 +109,13 @@ SINCE_OK=1
 readonly SENTRY_ORG="jikigai-eu"
 readonly SENTRY_PROJECT="web-platform"
 # (#8651) IMAGE ORIGIN — which registry served a fresh web boot. Read SERVER-SIDE from the org
-# events endpoint (Discover), filtered on host_name + stage over 14 days: the unfiltered
-# 1h/100-event read below is on a SHARED project and a healthy boot's early `app_zot` falls off
-# both its page and its printed 8-event slice. Measured 2026-09-23 against jikigai-eu: this
-# endpoint honours `stage:[a,b]`, `host_name:` and `message:"…"` (the project endpoint the loop
-# uses ignores `message:` — R4 below). Prints "stage=<s> host=<h> time=<iso Z> detail=<d>" for the
+# events endpoint with explicit `dataset=errors`, filtered on host_name + stage over 14 days:
+# the unfiltered 1h/100-event read below is on a SHARED project and a healthy boot's early
+# `app_zot` falls off both its page and its printed 8-event slice. Measured 2026-09-23 against
+# jikigai-eu before the explicit-dataset migration: the endpoint honours `stage:[a,b]`,
+# `host_name:` and `message:"…"` (the project endpoint the loop uses ignores `message:` — R4
+# below); that measurement is filter-syntax evidence, not a fresh live measurement of the
+# post-migration dataset. Prints "stage=<s> host=<h> time=<iso Z> detail=<d>" for the
 # newest match at/after <since-epoch> ("stage=none …" when there is none); on a non-200, a
 # non-array answer or a FULL page it prints the reason and returns 2 — never a bare miss.
 # One script-owned tempfile, removed by the EXIT trap: origin_query runs inside $(…), so a

@@ -6195,6 +6195,7 @@ AFFECTED_SCRIPTS_DECOMPOSE_CHECK_LATENCY_14041_PATHS=(
 # the manifest in scripts/sentry-events-dataset-pins.test.sh.
 AFFECTED_SCRIPTS_SENTRY_EVENTS_DATASET_PINS_PATHS=(
   "scripts/sentry-events-dataset-pins.test.sh"
+  "scripts/lib/sentry-events-dataset-scan.py"
   "apps/web-platform/infra/scripts/fresh-host-boot-trail.sh"
   "scripts/sentry-issue.sh"
   "scripts/rotate-sentry-actions-ro-token.sh"

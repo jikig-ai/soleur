@@ -363,6 +363,16 @@ if [[ -e "$d/curl.argv.0" ]] && [[ "$(tr '\0' '\n' < "$d/curl.argv.0" | head -1)
 else
   fail "curl keeps --disable first and reads --config - — argv shape wrong"
 fi
+if [[ -e "$d/curl.argv.0" ]] && tr '\0' '\n' < "$d/curl.argv.0" | awk '
+  $0 == "-G" { g = 1 }
+  prev == "--data-urlencode" && $0 == "dataset=errors" { pair = 1 }
+  { prev = $0 }
+  END { exit !(g && pair) }
+'; then
+  pass "dataset=errors reaches curl as a -G --data-urlencode pair"
+else
+  fail "dataset=errors reaches curl as a -G --data-urlencode pair — missing -G or payload adjacency"
+fi
 
 # 10c — a token with a newline (curl config-directive injection) or an unset token yields ZERO curl
 #       calls and the cross-check is skipped; the verdict stays TRANSIENT (exit 2), never PASS.

@@ -477,6 +477,7 @@ scripts/cosign-verify-live-8037	900	measured
 scripts/cpx22-invoice-reconcile-7431	785	measured
 scripts/cron-artifact-age	99	measured
 scripts/cwv-field-rum-9178	346	measured
+scripts/dashboard-cold-tiers-8978	1740	floor
 scripts/decompose-check-latency-14041	1740	floor
 scripts/deploy-channel-first-run-log-13587	6152	measured
 scripts/deploy-script-tests-legs-8736	1594	measured
@@ -690,6 +691,7 @@ scripts/run-report-exit-first-contact-8076	829	measured
 scripts/seccomp-unenforced-alert	228	measured
 scripts/secret-scan-smoke-gate	13330	measured
 scripts/send-failed-alert-probe-8097	2359	measured
+scripts/sentry-events-dataset-pins	1740	floor
 scripts/sentry-issue	341	measured
 scripts/sentry-issue-discover	181	measured
 scripts/sentry-uptime-billing-12911	1590	measured

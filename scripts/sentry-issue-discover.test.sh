@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Tests for scripts/sentry-issue.sh's DISCOVER modes (--host-events / --liveness), added by
-# #7481 and reviewed into existence: those ~200 lines shipped with zero behavioural coverage,
+# Tests for scripts/sentry-issue.sh's organization-events modes (--host-events / --liveness),
+# added by #7481 and reviewed into existence: those ~200 lines shipped with zero behavioural coverage,
 # and eight independent mutations of them left every other suite in the PR fully green —
 # including dropping `level:fatal` (which reopens #7481 defect 1, false-FAILing every
 # rehearsal), dropping `field=detail` (the verdict-without-a-cause incident this route exists
@@ -87,6 +87,11 @@ if argv | grep -cF >/dev/null -- 'dataset=errors'; then
 else
   fail "host-events selects the errors dataset explicitly (#14247)" "$(argv | head -1)"
 fi
+if grep -qE -- '(^| )-G( |$)' < <(argv) && argv | grep -cF >/dev/null -- '--data-urlencode dataset=errors'; then
+  pass "host-events sends dataset=errors through curl -G query encoding"
+else
+  fail "host-events sends dataset=errors through curl -G query encoding" "$(argv | head -1)"
+fi
 if argv | grep -cF >/dev/null -- "query=host_name:${H} level:fatal"; then
   pass "host-events filters on level:fatal AT THE EVENT LEVEL (#7481 defect 1)"
 else
@@ -168,6 +173,11 @@ if argv | grep -cF >/dev/null -- 'dataset=errors'; then
   pass "liveness selects the errors dataset explicitly (#14247)"
 else
   fail "liveness selects the errors dataset explicitly (#14247)" "$(argv | head -1)"
+fi
+if grep -qE -- '(^| )-G( |$)' < <(argv) && argv | grep -cF >/dev/null -- '--data-urlencode dataset=errors'; then
+  pass "liveness sends dataset=errors through curl -G query encoding"
+else
+  fail "liveness sends dataset=errors through curl -G query encoding" "$(argv | head -1)"
 fi
 if argv | grep -cF >/dev/null -- "query=!host_name:${H}"; then
   pass "liveness EXCLUDES the anchored host (a bare host_name: makes it vacuous)"

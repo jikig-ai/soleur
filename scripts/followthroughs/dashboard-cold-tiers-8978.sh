@@ -71,7 +71,7 @@ if [[ "$HTTP_STATUS" != "200" ]]; then
   exit 2
 fi
 
-COUNT=$(printf '%s' "$BODY" | jq 'if type == "array" then length else (.data | length) end' 2>/dev/null || echo "-1")
+COUNT=$(printf '%s' "$BODY" | jq 'if type == "array" then length elif type == "object" and (.data | type) == "array" then .data | length else -1 end' 2>/dev/null || echo "-1")
 if [[ "$COUNT" == "-1" ]]; then
   echo "TRANSIENT: unparseable Sentry response" >&2
   printf '%s\n' "$BODY" | head -c 500 >&2

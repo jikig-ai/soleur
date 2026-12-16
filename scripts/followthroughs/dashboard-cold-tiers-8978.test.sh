@@ -66,6 +66,7 @@ case "\${CURL_STUB_MODE:-200}" in
   200) cat "$fixture"; printf '\nHTTP_STATUS:200\n' ;;
   410) printf '{"detail":"dataset retired"}\nHTTP_STATUS:410\n' ;;
   borked) printf 'this is not json\nHTTP_STATUS:200\n' ;;
+  wrongshape) printf '{}\nHTTP_STATUS:200\n' ;;
 esac
 STUB
   chmod +x "$WORK/bin/curl"
@@ -143,6 +144,11 @@ expect "HTTP 410 -> TRANSIENT" 2 "TRANSIENT: Sentry API returned 410"
 run_probe "$WORK/slow.json" CURL_STUB_MODE=borked > "$WORK/rc"
 expect "malformed body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
 
+# 5b — valid JSON with no .data array is also TRANSIENT. jq's `null | length` is 0,
+#      so shape must be proved before count; otherwise `{}` false-PASSes as zero rows.
+run_probe "$WORK/slow.json" CURL_STUB_MODE=wrongshape > "$WORK/rc"
+expect "valid wrong-shape body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
+
 # 6 — invalid token shape refuses before curl.
 rm -f "$WORK/last-argv"
 run_probe "$WORK/slow.json" SENTRY_ACTIONS_RO_TOKEN="$(printf 'stub\nurl = evil')" > "$WORK/rc"
@@ -163,7 +169,7 @@ fi
 
 # FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
 # back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
-MIN_CASES=19
+MIN_CASES=20
 if (( cases < MIN_CASES )); then
   printf 'FATAL: only %d cases ran, floor is %d (a gutted harness reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1
