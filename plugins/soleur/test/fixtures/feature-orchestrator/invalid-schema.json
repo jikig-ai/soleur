@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "origin": {
+    "design_path": "plugins/soleur/test/fixtures/feature-orchestrator/design.md",
+    "design_sha256": "175d5be0fedfc5eda4816b64eafc4607265eef1daae98755e5f4364f55a8ce2f",
+    "parent_issue": 12528
+  },
+  "nodes": [
+    {
+      "id": "bad;rm",
+      "title": "Unsafe",
+      "scope": "Unsafe id",
+      "exclusions": [],
+      "depends_on": [],
+      "file_hints": [],
+      "acceptance": [
+        "none"
+      ],
+      "shared_resources": []
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "name": "kb-semantic",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@huggingface/transformers": "^4.3.2"
+  },
+  "overrides": {
+    "sharp": "^0.35.5"
+  }
+}

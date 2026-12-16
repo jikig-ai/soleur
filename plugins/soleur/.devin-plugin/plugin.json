@@ -1,0 +1,44 @@
+{
+  "name": "soleur",
+  "description": "Your AI Engineering Department — an AI CTO and specialized engineering workflows with compounding git-tracked memory, plus optional multi-domain specialists.",
+  "author": {
+    "name": "Jean Deruelle",
+    "email": "jean.deruelle@jikigai.com",
+    "url": "https://github.com/deruelle"
+  },
+  "homepage": "https://soleur.ai",
+  "repository": "https://github.com/jikig-ai/soleur",
+  "license": "BUSL-1.1",
+  "keywords": [
+    "soleur",
+    "devin",
+    "claude-code",
+    "codex",
+    "grok-build",
+    "ai-agents",
+    "ai-cto",
+    "ai-engineering",
+    "solo-founder",
+    "orchestration",
+    "ux-audit"
+  ],
+  "mcpServers": {
+    "context7": {
+      "url": "https://mcp.context7.com/mcp",
+      "transport": "http"
+    },
+    "cloudflare": {
+      "url": "https://mcp.cloudflare.com/mcp",
+      "transport": "http"
+    },
+    "vercel": {
+      "url": "https://mcp.vercel.com",
+      "transport": "http"
+    },
+    "stripe": {
+      "url": "https://mcp.stripe.com",
+      "transport": "http"
+    }
+  },
+  "skills": ["./skills", "./devin/skills"]
+}

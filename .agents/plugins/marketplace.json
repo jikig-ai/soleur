@@ -1,0 +1,32 @@
+{
+  "name": "soleur-codex",
+  "interface": {
+    "displayName": "Soleur for Codex"
+  },
+  "plugins": [
+    {
+      "name": "soleur",
+      "source": {
+        "source": "local",
+        "path": "./plugins/soleur"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    },
+    {
+      "name": "soleur-hooks",
+      "source": {
+        "source": "local",
+        "path": "./plugins/soleur-hooks"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

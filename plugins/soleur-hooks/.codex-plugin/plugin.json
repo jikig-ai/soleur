@@ -1,0 +1,4 @@
+{
+  "name": "soleur-hooks",
+  "description": "Soleur lifecycle hooks and command guards. Review them in /hooks before using Soleur."
+}

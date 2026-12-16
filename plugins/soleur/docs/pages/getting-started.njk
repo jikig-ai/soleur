@@ -1,0 +1,381 @@
+---
+title: Getting Started with Soleur
+seoTitle: "Get Started with Soleur — Install Your AI Organization in Two Commands"
+description: "Install the source-available Soleur plugin in two commands and run its AI agents and workflow skills in your own coding harness. The developer path to Soleur."
+layout: base.njk
+permalink: getting-started/
+date: 2026-12-14
+last_updated: 2026-12-14
+---
+
+    <!-- Hero -->
+    <section class="page-hero">
+      <div class="container">
+        <p class="section-label">Getting Started</p>
+        <h1>Run the self-hosted Soleur plugin.</h1>
+        <p>The developer path to Soleur: a free, source-available plugin (BSL 1.1) that runs in your own coding harness &mdash; Claude Code, Grok Build, Codex, Devin CLI, or OpenCode. It remembers every decision in a knowledge base inside your own repository, so your next prompt starts where the last one ended. You pay your own model usage.</p>
+        <div class="hero-cta">
+          <a href="#self-hosted" class="cta-button">Install the plugin</a>
+          <a href="/agents/" class="cta-link">See what the plugin contains <span aria-hidden="true">&rarr;</span></a>
+        </div>
+        <p class="hero-meta"><strong>Not a developer?</strong> Soleur is also your AI Engineering Department: an AI CTO and AI engineering team that ships, operates and maintains your SaaS, with you approving every production release through a pull request in your own GitHub repository. We are hand-picking 3 to 5 SaaS founders for the beta. <a href="/pricing/#apply">Apply as a Beta Tester <span aria-hidden="true">&rarr;</span></a></p>
+        <p class="hero-meta"><a href="/changelog/">Shipping weekly <span aria-hidden="true">&rarr;</span></a></p>
+      </div>
+    </section>
+
+    {% include "page-freshness.njk" %}
+
+    <!-- Plain-language definition + external citations (#4410) -->
+    <section class="page-freshness" aria-label="What Soleur is">
+      <div class="container">
+        <p class="page-definition">The Soleur plugin is the source-available, self-hosted edition of Soleur: {{ stats.agents }} AI agents and {{ stats.skills }} workflow skills that share one knowledge base and run in your own coding harness. You describe the work in plain language; the agents plan, build and review it, and remember every decision. The managed AI Engineering Department for SaaS founders is a separate offer, in a hand-picked beta.</p>
+        <div class="page-citations">
+          <p>Built on open standards:</p>
+          <ul>
+            <li>Source-available under the <a href="{{ site.github }}/blob/main/LICENSE" rel="noopener noreferrer">Business Source License 1.1</a> &mdash; free to use, modify, and self-host; converts to Apache-2.0 four years after each release.</li>
+            <li>Runs on agentic coding harnesses &mdash; self-hosted today on <a href="https://docs.claude.com/en/docs/claude-code" rel="noopener noreferrer">Claude Code</a>, Grok Build, Codex, Devin CLI, OpenCode, and Google Antigravity CLI, each with its own setup guide below.</li>
+            <li>Connects tools and context through the <a href="https://modelcontextprotocol.io" rel="noopener noreferrer">Model Context Protocol (MCP)</a> open specification.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Run it yourself (self-hosted) -->
+    <section class="landing-section" id="self-hosted">
+      <div class="landing-section-inner">
+        <p class="section-label">Source-available. Install in your own harness.</p>
+        <h2 class="section-title">Run it yourself</h2>
+
+        <p>The Soleur plugin is source-available and runs self-hosted on Claude Code, Grok Build, Codex, Devin CLI, OpenCode, and Google Antigravity CLI today &mdash; the same {{ stats.agents }} agents and {{ stats.skills }} skills on each. Keep your knowledge base as plain files on your own machine, and pay your own model usage. Founders who would rather have Soleur run their SaaS engineering for them, with their approval on every production release, can <a href="/pricing/#apply">apply as a Beta Tester</a> instead.</p>
+
+        <p>Choose your harness below. <a href="https://docs.claude.com/en/docs/claude-code" rel="noopener noreferrer">Claude Code</a> and Codex each have a dedicated marketplace. The other four install from this repository. Start a separate session for each harness.</p>
+
+        <h3 class="section-subtitle">Claude Code</h3>
+
+        <p>For self-hosted Soleur in Claude Code, sign in with your Claude plan or an Anthropic API key, then run these <strong>two commands</strong>.</p>
+
+        <!-- verified: 2026-08-12 source: https://code.claude.com/docs/en/plugins -->
+        <div class="quickstart-code">
+          <pre><code>claude plugin marketplace add jikig-ai/soleur-marketplace
+claude plugin install soleur@soleur-marketplace</code></pre>
+        </div>
+
+        <h3 class="section-subtitle">Grok Build</h3>
+
+        <p>Soleur loads from this repository as a Grok Build plugin. Check it loaded first, then start a session:</p>
+
+        <!-- verified: 2026-09-21 source: knowledge-base/engineering/grok-onboarding.md -->
+        <div class="quickstart-code">
+          <pre><code>grok inspect    # the soleur plugin, skills, agents, and MCP servers must appear
+grok            # interactive session</code></pre>
+        </div>
+
+        <p>Full setup &mdash; subagent spawning, trust, and the command names Grok Build uses instead of Claude Code&rsquo;s &mdash; is in the <a href="{{ site.github }}/blob/main/knowledge-base/engineering/grok-onboarding.md" rel="noopener noreferrer">Grok Build onboarding guide</a>.</p>
+
+        <h3 class="section-subtitle">Codex</h3>
+
+        <p>The Codex marketplace delivers the latest tested skills and hooks separately. If you already use Soleur, follow the <a href="{{ site.github }}/blob/main/knowledge-base/engineering/codex-onboarding.md#migrate-an-existing-installation" rel="noopener noreferrer">migration guide</a> first.</p>
+
+        <!-- verified: 2026-12-14 source: knowledge-base/engineering/codex-onboarding.md -->
+        <div class="quickstart-code">
+          <pre><code>codex plugin marketplace add \
+  jikig-ai/soleur \
+  --ref codex-marketplace \
+  --sparse .agents/plugins \
+  --sparse plugins &amp;&amp;
+  codex plugin add \
+    soleur-hooks@soleur-codex &amp;&amp;
+  codex plugin add soleur@soleur-codex</code></pre>
+        </div>
+
+        <p>Start a new session and review <code>soleur-hooks</code> in <code>/hooks</code>. Skill updates keep those approvals. The <a href="{{ site.github }}/blob/main/knowledge-base/engineering/codex-onboarding.md" rel="noopener noreferrer">Codex setup guide</a> shows how to verify the installation and review changes to the hooks.</p>
+
+        <h3 class="section-subtitle">Devin CLI</h3>
+
+        <!-- verified: 2026-08-12 source: https://docs.devin.ai/cli -->
+        <div class="quickstart-code">
+          <pre><code>devin plugins install jikig-ai/soleur#plugins/soleur -y</code></pre>
+        </div>
+
+        <p>Use <code>-y</code> to skip the confirmation prompt. Devin <strong>Cloud</strong> sessions run under Soleur Cloud Mode &mdash; skills, rules, and MCP carry, but plugin subagents and session hooks do not. See the <a href="{{ site.github }}/blob/main/plugins/soleur/devin/INSTRUCTIONS.md" rel="noopener noreferrer">Devin compatibility instructions</a> for the cloud-vs-local capability matrix.</p>
+
+        <h3 class="section-subtitle">OpenCode</h3>
+
+        <p>Install Soleur into your OpenCode config directory via npm (this needs <code>bun</code> on <code>PATH</code>), then start a session. The installer vendors the payload into <code>~/.config/opencode/soleur/</code> (or run <code>bun plugins/soleur/scripts/install-opencode-adapter.ts</code> from a local checkout).</p>
+
+        <!-- verified: 2026-10-22 source: plugins/soleur/opencode/INSTRUCTIONS.md -->
+        <div class="quickstart-code">
+          <pre><code>npx @soleur/opencode install
+# or: bunx @soleur/opencode install
+npx @soleur/opencode install --check    # prints opencode-install ok when the tree matches</code></pre>
+        </div>
+
+        <p>Commands are bare (<code>/go</code>, <code>/sync</code>, <code>/help</code>) and skills are invoked by bare id (<code>plan</code>, not <code>soleur:plan</code>), because OpenCode has no <code>soleur:</code> namespace. Two guards decide shell commands on OpenCode, and both run for real &mdash; a <code>deny</code> blocks the call, an <code>ask</code> opens a prompt &mdash; but they decide shell calls only: actions taken through OpenCode&rsquo;s code-mode <code>execute</code> are not covered. Soleur&rsquo;s operator-stage approval gate is not wired on OpenCode: those flows refuse rather than approve. OpenCode has no Stop hook, so the pipeline&rsquo;s <code>&lt;promise&gt;DONE&lt;/promise&gt;</code> completion marker is advisory: a finished gate sequence is reported rather than hard-stopped, and autonomous skills rely on their own structural checks. <code>/version</code> is installed but reports an unknown version, because the canonical command resolves the plugin through <code>CLAUDE_PLUGIN_ROOT</code>, which this harness does not set. Full routing rules and the remaining capability differences: <a href="{{ site.github }}/blob/main/plugins/soleur/opencode/INSTRUCTIONS.md" rel="noopener noreferrer">OpenCode instructions</a>.</p>
+
+        <h3 class="section-subtitle">Google Antigravity CLI</h3>
+
+        <p>Soleur loads as an Antigravity plugin via <code>.antigravity-plugin/plugin.json</code>. From a repository containing the plugin manifest:</p>
+
+        <!-- verified: 2026-10-26 source: plugins/soleur/antigravity/INSTRUCTIONS.md -->
+        <div class="quickstart-code">
+          <pre><code>agy            # start an interactive session</code></pre>
+        </div>
+
+        <p>Commands use the <code>/soleur:</code> prefix (<code>/soleur:go</code>, <code>/soleur:sync</code>, <code>/soleur:help</code>). Tool calls are translated natively to Antigravity primitives (<code>view_file</code>, <code>write_to_file</code>, <code>replace_file_content</code>, <code>run_command</code>, <code>invoke_subagent</code>), with background watches and CI polling handled reactively through <code>schedule</code> rather than blocking loops. For dynamic subagent registration and translation tables, see the <a href="{{ site.github }}/blob/main/plugins/soleur/antigravity/INSTRUCTIONS.md" rel="noopener noreferrer">Antigravity instructions</a>.</p>
+
+        <p>Claude Code: <code>/soleur:go</code>. Grok Build: <code>/go</code>. Codex: <code>$soleur:go</code>. Devin CLI: <code>/soleur:go</code>. OpenCode: <code>/go</code>. Google Antigravity: <code>/soleur:go</code>.</p>
+        <table>
+          <thead>
+            <tr>
+              <th>Step</th>
+              <th>Claude Code</th>
+              <th>Grok Build</th>
+              <th>Codex</th>
+              <th>Devin CLI</th>
+              <th>OpenCode</th>
+              <th>Google Antigravity</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Entry</td>
+              <td><code>/soleur:go</code></td>
+              <td><code>/go</code></td>
+              <td><code>$soleur:go</code></td>
+              <td><code>/soleur:go</code></td>
+              <td><code>/go</code></td>
+              <td><code>/soleur:go</code></td>
+            </tr>
+            <tr>
+              <td>Sync</td>
+              <td><code>/soleur:sync</code></td>
+              <td><code>/sync</code></td>
+              <td><code>$soleur:sync</code></td>
+              <td><code>/soleur:sync</code></td>
+              <td><code>/sync</code></td>
+              <td><code>/soleur:sync</code></td>
+            </tr>
+            <tr>
+              <td>Help</td>
+              <td><code>/soleur:help</code></td>
+              <td><code>/local:help</code></td>
+              <td><code>$soleur:help</code></td>
+              <td><code>/soleur:help</code></td>
+              <td><code>/help</code></td>
+              <td><code>/soleur:help</code></td>
+            </tr>
+            <tr>
+              <td>Next skill</td>
+              <td>Skill tool <code>soleur:&lt;skill&gt;</code></td>
+              <td>Read <code>SKILL.md</code> in this process (<code>/&lt;skill&gt;</code>)</td>
+              <td>Load <code>$soleur:&lt;skill&gt;</code>, or read <code>SKILL.md</code></td>
+              <td>Slash <code>/soleur:&lt;skill&gt;</code></td>
+              <td><code>skill</code> tool, bare id (<code>plan</code>)</td>
+              <td>Slash <code>/soleur:&lt;skill&gt;</code></td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="callout">
+          <strong>Existing project?</strong> Claude Code, Devin CLI, and Google Antigravity: <code>/soleur:sync</code>. Grok Build and OpenCode: <code>/sync</code>. Codex: <code>$soleur:sync</code>. Analyze the codebase and populate the knowledge base.<br>
+          <strong>Starting fresh?</strong> Claude Code, Devin CLI, and Google Antigravity: <code>/soleur:go</code>. Grok Build and OpenCode: <code>/go</code>. Codex: <code>$soleur:go</code>. Describe what you need.
+        </div>
+
+        <div class="callout">
+          <strong>Updating later?</strong> It takes two commands, and the first one looks like enough on its own. <code>claude plugin marketplace update soleur-marketplace</code> advances the marketplace checkout; <code>claude plugin update soleur@soleur-marketplace</code> updates the plugin you actually run. Name the marketplace in both halves &mdash; on current releases the bare plugin name can fail with <code>Plugin not found</code>, and if you added this repository directly the id is <code>soleur</code>, so run <code>claude plugin list</code> and use whatever it prints beside Soleur. Skipping the second command leaves you on the old version while the new one looks installed &mdash; and if a fix still isn&rsquo;t taking effect, <code>claude plugin uninstall soleur@soleur-marketplace &amp;&amp; claude plugin install soleur@soleur-marketplace</code> is the step guaranteed to converge them.
+        </div>
+
+        <h3 class="section-subtitle" style="margin-top: var(--space-8);">The Workflow</h3>
+        <p>Soleur follows a structured 6-step workflow for software development:</p>
+
+        <p>The 6-step workflow (each harness invokes it with its own entry command &mdash; see the table above):</p>
+
+        <div class="commands-list">
+          <div class="command-item">
+            <code>1. brainstorm</code>
+            <p>Explore what to build</p>
+          </div>
+          <div class="command-item">
+            <code>2. plan</code>
+            <p>Create a structured implementation plan</p>
+          </div>
+          <div class="command-item">
+            <code>3. work</code>
+            <p>Execute the plan with quality checks</p>
+          </div>
+          <div class="command-item">
+            <code>4. review</code>
+            <p>Run multi-agent code review</p>
+          </div>
+          <div class="command-item">
+            <code>5. compound</code>
+            <p>Document learnings for future reference</p>
+          </div>
+          <div class="command-item">
+            <code>6. ship</code>
+            <p>Prepare the feature for production deployment</p>
+          </div>
+        </div>
+
+        <h3 class="section-subtitle" style="margin-top: var(--space-8);">Commands</h3>
+
+        <div class="commands-list">
+          <div class="command-item">
+            <code>/soleur:go</code>
+            <p>Unified entry point &mdash; routes to the right workflow skill</p>
+          </div>
+          <div class="command-item">
+            <code>/soleur:sync</code>
+            <p>Analyze and document your codebase</p>
+          </div>
+          <div class="command-item">
+            <code>/soleur:help</code>
+            <p>List all available components</p>
+          </div>
+        </div>
+
+        <h3 class="section-subtitle" style="margin-top: var(--space-8);">Example Workflows</h3>
+
+        <div class="commands-list">
+          <div class="command-item">
+            <code>Building a Feature</code>
+            <p>/soleur:go build [feature] &rarr; brainstorm &rarr; plan &rarr; work &rarr; review &rarr; compound &rarr; ship</p>
+          </div>
+          <div class="command-item">
+            <code>Generating Legal Documents</code>
+            <p>/soleur:go generate legal documents &rarr; Terms, Privacy Policy, GDPR Policy, and more</p>
+          </div>
+          <div class="command-item">
+            <code>Fixing a Bug</code>
+            <p>/soleur:go fix [bug] &rarr; automated fix from plan to a PR you review</p>
+          </div>
+          <div class="command-item">
+            <code>Defining Your Brand</code>
+            <p>/soleur:go define our brand identity &rarr; interactive workshop producing a brand guide</p>
+          </div>
+          <div class="command-item">
+            <code>Reviewing a PR</code>
+            <p>/soleur:go review &rarr; multi-agent review on existing PR</p>
+          </div>
+          <div class="command-item">
+            <code>Validating a Business Idea</code>
+            <p>/soleur:go validate our business idea &rarr; 6-gate validation workshop</p>
+          </div>
+          <div class="command-item">
+            <code>Tracking Expenses</code>
+            <p>/soleur:go review our expenses &rarr; routed to ops-advisor agent</p>
+          </div>
+        </div>
+
+        <h3 class="section-subtitle" style="margin-top: var(--space-8);">Learn More</h3>
+
+        <ul class="learn-more-links">
+          <li><a href="/agents/">Agents <span class="learn-more-desc">AI agents across engineering, finance, marketing, legal, operations, product, sales, and support</span></a></li>
+          <li><a href="/skills/">Skills <span class="learn-more-desc">Multi-step skills for complex workflows</span></a></li>
+          <li><a href="/changelog/">Changelog <span class="learn-more-desc">All notable changes to Soleur</span></a></li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- FAQ Section -->
+    <section class="landing-section">
+      <div class="landing-section-inner">
+        <p class="section-label">Common Questions</p>
+        <h2 class="section-title">Frequently Asked Questions</h2>
+        <div class="faq-list">
+          <details class="faq-item">
+            <summary class="faq-question">What do I need to run Soleur?</summary>
+            <p class="faq-answer">For the self-hosted plugin, one agentic coding harness: Claude Code, Grok Build, Codex, Devin CLI, OpenCode, or Google Antigravity CLI. Setup is two commands on Claude Code; the other harnesses install from this repository and each has its own setup guide. You pay your own model usage. The hosted AI Engineering Department is in a hand-picked beta for 3 to 5 SaaS founders by application &mdash; no public prices during beta; scope and terms are agreed on a call before any paid work. It needs nothing installed: the AI CTO works in your own GitHub repository and you approve each production release there.</p>
+          </details>
+          <details class="faq-item">
+            <summary class="faq-question">I run a SaaS but I am not a developer. Is this for me?</summary>
+            <p class="faq-answer">The self-hosted plugin is the developer path: you install it and run it yourself. If you run a SaaS without a developer, <a href="/pricing/#apply">apply to the Beta Tester program</a> instead. We are hand-picking 3 to 5 SaaS founders, pre-revenue or early revenue (up to 10K MRR), in the EU or US, for the managed AI Engineering Department: an AI CTO and AI engineering team that ships, operates and maintains your SaaS. You approve every production release through a pull request in your own GitHub repository, and the Soleur team reviews the work during the beta.</p>
+          </details>
+          <details class="faq-item">
+            <summary class="faq-question">Does Soleur work on Windows, Linux, and macOS?</summary>
+            <p class="faq-answer">The self-hosted version runs anywhere its harnesses run: Claude Code, Grok Build, Codex, and Devin CLI all support Linux, macOS, and Windows via WSL, and OpenCode follows its own platform support &mdash; install inside whichever one you already use. The hosted AI Engineering Department is in a hand-picked beta for 3 to 5 SaaS founders by application &mdash; no public prices during beta; scope and terms are agreed on a call before any paid work. You review and approve pull requests in GitHub from any browser on any operating system.</p>
+          </details>
+          <details class="faq-item">
+            <summary class="faq-question">How much does Soleur cost?</summary>
+            <p class="faq-answer">The self-hosted plugin is free under BSL 1.1; your costs depend on the model provider you use through your harness. The hosted AI Engineering Department is in a hand-picked beta for 3 to 5 SaaS founders by application &mdash; no public prices during beta; scope and terms are agreed on a call before any paid work. See the <a href="/pricing/">pricing page</a>.</p>
+          </details>
+          <details class="faq-item">
+            <summary class="faq-question">What is the difference between /soleur:go and individual skills?</summary>
+            <p class="faq-answer"><code>/soleur:go</code> (Claude Code and Devin CLI), <code>/go</code> (Grok Build and OpenCode), or <code>$soleur:go</code> (Codex) is the unified entry point that classifies your intent and routes to the right workflow automatically. Individual skills like brainstorm, plan, work, and review can be invoked directly when you know exactly which stage you need &mdash; Skill tool <code>soleur:&lt;skill&gt;</code> on Claude Code; Read that skill&rsquo;s <code>SKILL.md</code> in this process on Grok Build; the skill tool with the bare id on OpenCode.</p>
+          </details>
+          <details class="faq-item">
+            <summary class="faq-question">Can I use Soleur with an existing project?</summary>
+            <p class="faq-answer">Yes. Claude Code and Devin CLI: <code>/soleur:sync</code>. Grok Build and OpenCode: <code>/sync</code>. Codex: <code>$soleur:sync</code>. Analyze the codebase and populate the knowledge base with your project's conventions, architecture, and patterns. Soleur adapts to your existing codebase rather than requiring a fresh start.</p>
+          </details>
+          <details class="faq-item">
+            <summary class="faq-question">What is the difference between the hosted version and self-hosted?</summary>
+            <p class="faq-answer">The self-hosted version runs inside your own harness &mdash; Claude Code, Grok Build, Codex, Devin CLI, or OpenCode &mdash; with full access to your own files, and you operate it yourself. The hosted AI Engineering Department is in a hand-picked beta for 3 to 5 SaaS founders by application &mdash; no public prices during beta; scope and terms are agreed on a call before any paid work. You get an AI CTO and AI engineering team that ships, operates and maintains your SaaS, with you approving every production release through a pull request in your own GitHub repository and human review by the Soleur team. Both build on the same {{ stats.agents }} agents and {{ stats.skills }} skills.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "What do I need to run Soleur?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "For the self-hosted plugin, one agentic coding harness: Claude Code, Grok Build, Codex, Devin CLI, OpenCode, or Google Antigravity CLI. Setup is two commands on Claude Code; the other harnesses install from this repository and each has its own setup guide. You pay your own model usage. The hosted AI Engineering Department is in a hand-picked beta for 3 to 5 SaaS founders by application — no public prices during beta; scope and terms are agreed on a call before any paid work. It needs nothing installed: the AI CTO works in your own GitHub repository and you approve each production release there."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "I run a SaaS but I am not a developer. Is this for me?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The self-hosted plugin is the developer path: you install it and run it yourself. If you run a SaaS without a developer, apply to the Beta Tester program instead. We are hand-picking 3 to 5 SaaS founders, pre-revenue or early revenue (up to 10K MRR), in the EU or US, for the managed AI Engineering Department: an AI CTO and AI engineering team that ships, operates and maintains your SaaS. You approve every production release through a pull request in your own GitHub repository, and the Soleur team reviews the work during the beta."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does Soleur work on Windows, Linux, and macOS?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The self-hosted version runs anywhere its harnesses run: Claude Code, Grok Build, Codex, and Devin CLI all support Linux, macOS, and Windows via WSL, and OpenCode follows its own platform support — install inside whichever one you already use. The hosted AI Engineering Department is in a hand-picked beta for 3 to 5 SaaS founders by application — no public prices during beta; scope and terms are agreed on a call before any paid work. You review and approve pull requests in GitHub from any browser on any operating system."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How much does Soleur cost?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The self-hosted plugin is free under BSL 1.1; your costs depend on the model provider you use through your harness. The hosted AI Engineering Department is in a hand-picked beta for 3 to 5 SaaS founders by application — no public prices during beta; scope and terms are agreed on a call before any paid work. See the pricing page."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What is the difference between /soleur:go and individual skills?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "/soleur:go (Claude Code and Devin CLI), /go (Grok Build and OpenCode), or $soleur:go (Codex) is the unified entry point that classifies your intent and routes to the right workflow automatically. Individual skills like brainstorm, plan, work, and review can be invoked directly when you know exactly which stage you need — Skill tool soleur:<skill> on Claude Code; Read that skill's SKILL.md in this process on Grok Build; the skill tool with the bare id on OpenCode."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I use Soleur with an existing project?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Claude Code and Devin CLI: /soleur:sync. Grok Build and OpenCode: /sync. Codex: $soleur:sync. Analyze the codebase and populate the knowledge base with your project's conventions, architecture, and patterns. Soleur adapts to your existing codebase rather than requiring a fresh start."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What is the difference between the hosted version and self-hosted?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": {{ ("The self-hosted version runs inside your own harness — Claude Code, Grok Build, Codex, Devin CLI, or OpenCode — with full access to your own files, and you operate it yourself. The hosted AI Engineering Department is in a hand-picked beta for 3 to 5 SaaS founders by application — no public prices during beta; scope and terms are agreed on a call before any paid work. You get an AI CTO and AI engineering team that ships, operates and maintains your SaaS, with you approving every production release through a pull request in your own GitHub repository and human review by the Soleur team. Both build on the same " + stats.agents + " agents and " + stats.skills + " skills.") | jsonLdSafe | safe }}
+          }
+        }
+      ]
+    }
+    </script>

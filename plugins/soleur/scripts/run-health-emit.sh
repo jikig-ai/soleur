@@ -1,0 +1,407 @@
+#!/usr/bin/env bash
+# run-health-emit.sh — upsert a phase entry into run_health.json + snapshot prompt text.
+# Usage:
+#   run-health-emit.sh --discover
+#   run-health-emit.sh --run-dir <dir> --status <completed|failed|budget-capped> --seal
+#                      [--session-state <path>] [--import-tally]
+#   run-health-emit.sh --run-dir <dir> [--run-id <id>] [--issue <N>] [--branch <b>] [--harness <h>]
+#                     --phase <name> --status <token>
+#                     [--prompt-file <path>] [--error <msg>] [--reviewed-coverage <v>] [--seal]
+# Idempotent: re-invoking with the same phase updates the existing entry rather than duplicating.
+# --seal sets sealed only with a terminal status. A phase name never seals by itself.
+# After the seal, sealed, completed_at, status, goto_count, tally_show, unclosed_phases and
+# phases[] keep the first seal's values: a --phase write goes into the open resumes[-1].phases
+# (opening an entry when none is open), a later terminal --seal sets that entry's resealed_at
+# and status, and a post-seal failed/budget-capped emit also appends ONE errors[] row tagged
+# with resume and status (an identical re-emit, or a message-less one whose resume already
+# holds a row with that status, adds none). The first seal records unclosed_phases (non-terminal phase names).
+# Storage is under .soleur/runs/<run-id>/ (gitignored). Emission failures are non-fatal: the
+# script exits 0 on best-effort write errors after printing a warning to stderr.
+set -u
+
+unset SOLEUR_RUN_HEALTH_SEAL SOLEUR_RUN_HEALTH_SESSION_STATE \
+  SOLEUR_RUN_HEALTH_IMPORT_TALLY SOLEUR_RUN_HEALTH_TALLY_SHOW
+
+RUN_DIR=""
+RUN_ID=""
+ISSUE=""
+BRANCH=""
+HARNESS="${SOLEUR_HARNESS:-unknown}"
+PHASE=""
+STATUS=""
+PROMPT_FILE=""
+ERROR_MSG=""
+REVIEWED_COVERAGE=""
+SEAL=0
+IMPORT_TALLY=0
+SESSION_STATE=""
+DISCOVER=0
+
+say() {
+  python3 -c 'import sys; s=sys.argv[1]
+for ch in ("\n","\r","\u2028","\u2029"):
+    s=s.replace(ch,"")
+sys.stderr.write("run-health-emit: %s\n" % s)' "$1"
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --run-dir) [[ $# -ge 2 ]] || { echo "run-health-emit: --run-dir requires a value" >&2; exit 0; }; RUN_DIR="$2"; shift 2 ;;
+    --run-id) [[ $# -ge 2 ]] || { echo "run-health-emit: --run-id requires a value" >&2; exit 0; }; RUN_ID="$2"; shift 2 ;;
+    --issue) [[ $# -ge 2 ]] || { echo "run-health-emit: --issue requires a value" >&2; exit 0; }; ISSUE="$2"; shift 2 ;;
+    --branch) [[ $# -ge 2 ]] || { echo "run-health-emit: --branch requires a value" >&2; exit 0; }; BRANCH="$2"; shift 2 ;;
+    --harness) [[ $# -ge 2 ]] || { echo "run-health-emit: --harness requires a value" >&2; exit 0; }; HARNESS="$2"; shift 2 ;;
+    --phase) [[ $# -ge 2 ]] || { echo "run-health-emit: --phase requires a value" >&2; exit 0; }; PHASE="$2"; shift 2 ;;
+    --status) [[ $# -ge 2 ]] || { echo "run-health-emit: --status requires a value" >&2; exit 0; }; STATUS="$2"; shift 2 ;;
+    --prompt-file) [[ $# -ge 2 ]] || { echo "run-health-emit: --prompt-file requires a value" >&2; exit 0; }; PROMPT_FILE="$2"; shift 2 ;;
+    --error) [[ $# -ge 2 ]] || { echo "run-health-emit: --error requires a value" >&2; exit 0; }; ERROR_MSG="$2"; shift 2 ;;
+    --reviewed-coverage) [[ $# -ge 2 ]] || { echo "run-health-emit: --reviewed-coverage requires a value" >&2; exit 0; }; REVIEWED_COVERAGE="$2"; shift 2 ;;
+    --session-state) [[ $# -ge 2 ]] || { echo "run-health-emit: --session-state requires a value" >&2; exit 0; }; SESSION_STATE="$2"; shift 2 ;;
+    --seal) SEAL=1; shift ;;
+    --import-tally) IMPORT_TALLY=1; shift ;;
+    --discover) DISCOVER=1; shift ;;
+    *) say "unknown arg $1"; shift ;;
+  esac
+done
+
+if [[ "$DISCOVER" == "1" ]]; then
+  d="$(mktemp -d -t runhealth-discover.XXXXXXXX)" || { echo "run-health-emit: mktemp failed" >&2; exit 0; }
+  trap 'rm -rf -- "${d:-/nonexistent}"' EXIT
+  printf 'discover\n' > "$d/prompt.md"
+  bash "$0" --run-dir "$d/run" --phase 0 --status started --prompt-file "$d/prompt.md" >/dev/null
+  bash "$0" --run-dir "$d/run" --status completed --seal >/dev/null
+  if python3 - "$d/run/run_health.json" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(1)
+ok = (
+    data.get("sealed") is True
+    and type(data.get("schema_version")) is int
+    and data.get("schema_version") == 1
+    and len(data.get("phases") or []) == 1
+)
+sys.exit(0 if ok else 1)
+PY
+  then
+    echo ok
+  else
+    echo "run-health-emit: discover failed" >&2
+  fi
+  rm -rf "$d"
+  exit 0
+fi
+
+# Refuse before mkdir. A Python-only check would already have created the directory,
+# and the heredoc discards Python stderr.
+if [[ -n "$PHASE" ]]; then
+  if [[ "$PHASE" == "." || "$PHASE" == ".." || "$PHASE" == *..* || "$PHASE" == *.attempt-* || ! "$PHASE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "run-health-emit: refused phase token" >&2
+    exit 0
+  fi
+fi
+
+if [[ "$SEAL" == "1" ]]; then
+  if [[ -z "$RUN_DIR" || -z "$STATUS" ]]; then
+    echo "run-health-emit: --run-dir and --status required with --seal" >&2
+    exit 0
+  fi
+elif [[ -z "$RUN_DIR" || -z "$PHASE" || -z "$STATUS" ]]; then
+  echo "run-health-emit: --run-dir, --phase, --status required" >&2
+  exit 0
+fi
+
+if [[ -L "$RUN_DIR" ]]; then
+  echo "run-health-emit: refused symlink run-dir" >&2
+  exit 0
+fi
+
+TALLY_SHOW=""
+if [[ "$IMPORT_TALLY" == "1" ]]; then
+  _tally_dir="$(cd "$(dirname "$0")" && pwd)"
+  if ! TALLY_SHOW="$(PATH="${PATH}:${_tally_dir}" pipeline-tally.sh show 2>/dev/null)"; then
+    echo "run-health-emit: tally show failed" >&2
+    TALLY_SHOW=""
+  fi
+fi
+
+if [[ -n "$SESSION_STATE" && ! -f "$SESSION_STATE" ]]; then
+  echo "run-health-emit: session-state missing" >&2
+fi
+
+mkdir -p "$RUN_DIR/phase_prompts" 2>/dev/null || { say "cannot create $RUN_DIR"; exit 0; }
+chmod 700 "$RUN_DIR" "$RUN_DIR/phase_prompts" 2>/dev/null || true
+
+HEALTH="$RUN_DIR/run_health.json"
+NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+# Resolve run metadata: prefer existing file, then args, then defaults.
+if [[ -z "$RUN_ID" ]]; then
+  if [[ -f "$HEALTH" ]]; then
+    RUN_ID="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("run_id",""))' "$HEALTH" 2>/dev/null)" || RUN_ID=""
+  fi
+  [[ -z "$RUN_ID" ]] && RUN_ID="$(basename "$RUN_DIR")"
+fi
+[[ -z "$BRANCH" ]] && BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+[[ -z "$ISSUE" ]] && ISSUE=""
+
+SOLEUR_RUN_HEALTH_SEAL="$SEAL" \
+SOLEUR_RUN_HEALTH_SESSION_STATE="$SESSION_STATE" \
+SOLEUR_RUN_HEALTH_IMPORT_TALLY="$IMPORT_TALLY" \
+SOLEUR_RUN_HEALTH_TALLY_SHOW="$TALLY_SHOW" \
+python3 - "$HEALTH" "$RUN_ID" "$ISSUE" "$BRANCH" "$HARNESS" "$PHASE" "$STATUS" "$NOW" "$ERROR_MSG" "$REVIEWED_COVERAGE" "$PROMPT_FILE" "$RUN_DIR" <<'PY' 2>/dev/null || echo "run-health-emit: python write failed (non-fatal)" >&2
+import json, os, re, sys
+
+(health, run_id, issue, branch, harness, phase, status, now, err, rcov, prompt_file, run_dir) = sys.argv[1:13]
+seal = os.environ.get("SOLEUR_RUN_HEALTH_SEAL", "") == "1"
+session_state = os.environ.get("SOLEUR_RUN_HEALTH_SESSION_STATE", "")
+import_tally = os.environ.get("SOLEUR_RUN_HEALTH_IMPORT_TALLY", "") == "1"
+tally_show = os.environ.get("SOLEUR_RUN_HEALTH_TALLY_SHOW", "")
+terminal = ("completed", "failed", "budget-capped")
+
+def goto_count(path):
+    if not path or not os.path.isfile(path):
+        return 0
+    n = 0
+    try:
+        with open(path) as handle:
+            for line in handle:
+                if line.rstrip("\r\n") == "verb: goto":
+                    n += 1
+    except OSError:
+        return 0
+    return n
+
+SECRET_RE = re.compile(
+    r"BEGIN [A-Z ]*PRIVATE KEY|sk-ant-[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9._~+/=-]{16,}|"
+    r"github_pat_[A-Za-z0-9._~+/=-]{16,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|"
+    r"dp\.(?:pt|st|sa|ct)\.[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}"
+)
+
+data = {}
+if os.path.islink(health):
+    sys.exit(2)
+if os.path.exists(health):
+    try:
+        with open(health) as f:
+            loaded = json.load(f)
+            if not isinstance(loaded, dict):
+                sys.exit(2)
+            data = loaded
+    except Exception:
+        sys.exit(2)
+if not isinstance(data, dict):
+    sys.exit(2)
+
+was_sealed = bool(data.get("sealed"))
+saved_status = data.get("status")
+saved_completed = data.get("completed_at")
+
+data["schema_version"] = 1
+data.setdefault("run_id", run_id)
+data.setdefault("issue", issue)
+data.setdefault("branch", branch)
+data.setdefault("harness", harness)
+data.setdefault("started_at", now)
+data.setdefault("phases", [])
+data.setdefault("errors", [])
+data.setdefault("sealed", False)
+if rcov:
+    data["reviewed_coverage"] = rcov
+
+# The reader computes sealed-then-resumed from the resume entries; no seal state is stored.
+def open_resume():
+    resumes = data.get("resumes")
+    if not isinstance(resumes, list):
+        resumes = []
+        data["resumes"] = resumes
+    if not resumes or not isinstance(resumes[-1], dict) or "resealed_at" in resumes[-1]:
+        resumes.append({"opened_at": now, "phases": []})
+    if not isinstance(resumes[-1].get("phases"), list):
+        resumes[-1]["phases"] = []
+    return len(resumes) - 1
+
+phase_rows = data["phases"]
+resume_index = None
+if phase and was_sealed:
+    resume_index = open_resume()
+    phase_rows = data["resumes"][resume_index]["phases"]
+
+clean_err = ""
+if err:
+    clean_err = SECRET_RE.sub("[REDACTED]", err)
+    clean_err = re.sub(r"[\x00-\x1f\x7f\u0085\u2028\u2029]", " ", clean_err)[:512]
+top_err = None
+
+# A post-seal failure records ONE errors[] row per resume, not one per emit (DIG-E1): an
+# identical re-emit (same resume, status, phase and message) adds nothing, and an emit with no
+# --error adds nothing when that resume already holds a row with its status (and its phase,
+# when --phase names one).
+post_seal_fail = was_sealed and status in ("failed", "budget-capped")
+def post_seal_dup(resume, phase_name, msg):
+    for e in data["errors"]:
+        if not isinstance(e, dict) or e.get("resume") != resume or e.get("status") != status:
+            continue
+        if msg is None:
+            if phase_name is None or e.get("phase") == phase_name:
+                return True
+        elif e.get("phase") == phase_name and e.get("msg") == msg:
+            return True
+    return False
+
+if phase:
+    entry = None
+    for p in phase_rows:
+        if isinstance(p, dict) and p.get("phase") == phase:
+            entry = p
+            break
+    if entry is None:
+        entry = {"phase": phase, "started_at": now}
+        phase_rows.append(entry)
+    entry["status"] = status
+    if status in terminal:
+        entry["ended_at"] = now
+    else:
+        entry.pop("ended_at", None)
+        if "started_at" not in entry:
+            entry["started_at"] = now
+    if err and post_seal_fail and post_seal_dup(resume_index, phase, clean_err):
+        top_err = {}  # already recorded for this resume: no second row
+    elif err:
+        entry.setdefault("errors", []).append({"at": now, "msg": clean_err})
+        top_err = {"phase": phase, "at": now, "msg": clean_err}
+        if resume_index is not None:
+            top_err["resume"] = resume_index
+        data["errors"].append(top_err)
+    if prompt_file and os.path.isfile(prompt_file) and not os.path.islink(prompt_file):
+        pp_dir = os.path.join(run_dir, "phase_prompts")
+        os.makedirs(pp_dir, exist_ok=True)
+        try:
+            os.chmod(pp_dir, 0o700)
+        except OSError:
+            pass
+        base = os.path.join(pp_dir, "%s.md" % phase)
+        if os.path.islink(base):
+            sys.exit(2)
+        if os.path.exists(base):
+            n = 2
+            while True:
+                dest = os.path.join(pp_dir, "%s.attempt-%d.md" % (phase, n))
+                if os.path.islink(dest):
+                    sys.exit(2)
+                if not os.path.exists(dest):
+                    break
+                n += 1
+        else:
+            dest = base
+        with open(prompt_file, "rb") as src:
+            blob = src.read()
+        try:
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except OSError:
+            sys.exit(2)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(blob)
+        entry["prompt_snapshot"] = os.path.relpath(dest, run_dir)
+
+if (not was_sealed) and seal and status in terminal:
+    data["sealed"] = True
+    data["completed_at"] = now
+    data["status"] = status
+    data["goto_count"] = goto_count(session_state)
+    if import_tally:
+        data["tally_show"] = tally_show
+    data["unclosed_phases"] = [
+        p.get("phase")
+        for p in data["phases"]
+        if isinstance(p, dict) and p.get("status") not in terminal
+    ]
+# A post-seal failed/budget-capped emit (with or without --seal, with or without --phase)
+# must reach the readers: the top-level status keeps the first seal's value, so the failure
+# lands in errors[] (which triage-session counts) tagged with its resume index and status.
+if post_seal_fail:
+    if resume_index is None:
+        resume_index = open_resume()
+    if top_err is None:
+        msg = clean_err or ("resume ended %s" % status)
+        if not post_seal_dup(resume_index, phase or None, clean_err or None):
+            top_err = {"at": now, "msg": msg, "resume": resume_index}
+            if phase:
+                top_err["phase"] = phase
+            data["errors"].append(top_err)
+    if top_err:
+        top_err["status"] = status
+if was_sealed and seal and status in terminal:
+    resumes = data.get("resumes")
+    if isinstance(resumes, list) and resumes and isinstance(resumes[-1], dict) and "resealed_at" not in resumes[-1]:
+        resumes[-1]["resealed_at"] = now
+        resumes[-1]["status"] = status
+if was_sealed:
+    data["sealed"] = True
+    if saved_completed is not None:
+        data["completed_at"] = saved_completed
+    if saved_status is not None:
+        data["status"] = saved_status
+
+# Summarize per-seat liveness records when <run_dir>/seats/*.json exist (#12524).
+seats_dir = os.path.join(run_dir, "seats")
+if os.path.isdir(seats_dir) and not os.path.islink(seats_dir):
+    total = 0
+    active = 0
+    completed = 0
+    recovered = 0
+    escalated = 0
+    degraded = 0
+    for name in sorted(os.listdir(seats_dir)):
+        if not name.endswith(".json"):
+            continue
+        sp = os.path.join(seats_dir, name)
+        if os.path.islink(sp):
+            continue
+        try:
+            with open(sp) as sf:
+                srec = json.load(sf)
+            if not isinstance(srec, dict):
+                continue
+            total += 1
+            st = srec.get("status", "running")
+            if st == "running":
+                active += 1
+            elif st == "completed":
+                completed += 1
+            elif st == "recovered":
+                recovered += 1
+            elif st == "escalated":
+                escalated += 1
+            if srec.get("reviewed_coverage") == "degraded":
+                degraded += 1
+        except Exception:
+            continue
+    data["seats_summary"] = {
+        "total": total,
+        "active": active,
+        "completed": completed,
+        "recovered": recovered,
+        "escalated": escalated,
+    }
+    if (escalated > 0 or degraded > 0) and not rcov and data.get("reviewed_coverage") in (None, "", "full"):
+        data["reviewed_coverage"] = "degraded"
+
+tmp = f"{health}.{os.getpid()}.tmp"
+try:
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        json.dump(data, handle, indent=2)
+        handle.write("\n")
+    os.replace(tmp, health)
+except OSError:
+    if os.path.exists(tmp):
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    sys.exit(2)
+PY
+
+exit 0

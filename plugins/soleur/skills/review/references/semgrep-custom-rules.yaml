@@ -1,0 +1,382 @@
+# Custom semgrep rules that mirror CodeQL queries we care about but which are
+# NOT covered by the public rule packs (p/javascript, p/owasp-top-ten,
+# p/security-audit, --config=auto). Loaded alongside the stock rule packs.
+#
+# Coverage goal: close the "CI CodeQL surprises us after push" gap for
+# JS/TS patterns we've already been burned by.
+#
+# Rule numbering: prefix every rule ID with `soleur.` so they are visibly
+# distinct from upstream rules in semgrep output.
+#
+# After any edit run plugins/soleur/skills/review/test/semgrep-custom-rules.test.sh: one
+# rule semgrep cannot load for a language it lists fails the WHOLE config (#13241). Keep
+# code (non-regex) patterns in javascript/typescript-only rules.
+#
+# Starter file — add a new rule any time CodeQL flags a pattern in CI that
+# semgrep didn't catch locally. The rule does not have to be perfect; it
+# only has to catch the exact shape of the real violation so we regress-
+# test future changes against our own past mistakes.
+
+rules:
+  # Mirrors CodeQL js/file-system-race.
+  # Origin: PR #2463 flagged stat + readFile on the same path as a TOCTOU.
+  # The fix is O_NOFOLLOW + fstat on an fd handle.
+  - id: soleur.js-file-system-race-stat-then-readfile
+    patterns:
+      - pattern-inside: |
+          function $F(...) {
+            ...
+          }
+      - pattern-either:
+          - pattern: |
+              await fs.promises.stat($PATH)
+              ...
+              await fs.promises.readFile($PATH)
+          - pattern: |
+              fs.statSync($PATH)
+              ...
+              fs.readFileSync($PATH)
+    message: |
+      Possible TOCTOU race: fs.promises.stat($PATH) followed by
+      fs.promises.readFile($PATH) on the same path (CodeQL js/file-system-race).
+      An attacker can swap the file between the two syscalls. Switch to an
+      fd-based read: fs.promises.open(path, O_RDONLY | O_NOFOLLOW) then
+      handle.stat() and handle.readFile().
+    severity: WARNING
+    languages: [javascript, typescript]
+    metadata:
+      category: security
+      cwe: "CWE-367: Time-of-check to Time-of-use"
+      owasp: "A01:2021 - Broken Access Control"
+      mirrors: "CodeQL: js/file-system-race"
+      soleur-origin: "PR #2463"
+
+  # Mirrors CodeQL js/file-system-race variant with an lstat pre-check that
+  # is superseded by an O_NOFOLLOW fd path. The pre-check is dead code and
+  # widens the TOCTOU window.
+  - id: soleur.js-file-system-race-lstat-before-open
+    patterns:
+      - pattern-inside: |
+          function $F(...) {
+            ...
+          }
+      - pattern: |
+          await fs.promises.lstat($PATH)
+          ...
+          await fs.promises.open($PATH, ...)
+    message: |
+      Redundant lstat pre-check ahead of fs.promises.open($PATH). The open
+      call with O_NOFOLLOW and the subsequent fd-level fstat are the
+      authoritative checks; the lstat only widens the TOCTOU window.
+      Remove the lstat and rely on the fd path (CodeQL js/file-system-race).
+    severity: WARNING
+    languages: [javascript, typescript]
+    metadata:
+      category: security
+      cwe: "CWE-367: Time-of-check to Time-of-use"
+      mirrors: "CodeQL: js/file-system-race"
+      soleur-origin: "PR #2463"
+
+  # Mirrors CodeQL js/file-system-race for the SYNC, named-import, module-scope shape the two rules above miss
+  # (they need the `fs.` namespace, the async API, or an enclosing `function`).
+  # Origin: PR #12536 — `try { st = lstatSync(p) } catch { continue }` then `readFileSync(p)` inside a top-level
+  # `for` loop in a test file; CodeQL flagged it high in CI, local semgrep (custom + p/javascript + p/typescript)
+  # reported 0. Measured when added: 1 finding on the pre-fix file, 0 on the fixed one, 0 across apps/web-platform,
+  # plugins/soleur, scripts and .github (1185 files). `existsSync`/`accessSync` and `createReadStream` were left
+  # out on purpose: including them added 13 hits CodeQL does not raise on main.
+  - id: soleur.js-file-system-race-sync-check-then-read
+    patterns:
+      - pattern: $READ($PATH, ...)
+      - pattern-either:
+          - pattern-inside: |
+              try { ... $X = $CHECK($PATH, ...); ... } catch ($E) { ... }
+              ...
+          - pattern-inside: |
+              try { ... $X = $CHECK($PATH, ...); ... } catch { ... }
+              ...
+          - pattern-inside: |
+              <... $CHECK($PATH, ...) ...>;
+              ...
+          - pattern-inside: |
+              if (<... $CHECK($PATH, ...) ...>) { ... }
+          - pattern-inside: |
+              if (<... $CHECK($PATH, ...) ...>) $S;
+      - metavariable-regex:
+          metavariable: $CHECK
+          regex: ^(fs\.)?l?statSync$
+      - metavariable-regex:
+          metavariable: $READ
+          regex: ^(fs\.)?(readFileSync|openSync)$
+    message: |
+      Possible TOCTOU race: $CHECK($PATH) then $READ($PATH) on the same path (CodeQL js/file-system-race).
+      The file can be swapped between the check and the read. Open once with
+      openSync(path, O_RDONLY | O_NOFOLLOW), then fstatSync and readFileSync on that descriptor.
+    severity: WARNING
+    languages: [javascript, typescript]
+    metadata:
+      category: security
+      cwe: "CWE-367: Time-of-check to Time-of-use"
+      mirrors: "CodeQL: js/file-system-race"
+      soleur-origin: "PR #12536"
+
+  # Mirrors CodeQL js/incomplete-url-substring-sanitization.
+  # Origin: PR #4573 — a test assertion `html.includes("https://soleur.ai")`
+  # tripped CodeQL in CI (local semgrep auto/p-packs did not catch it). Checking
+  # whether a string contains a scheme-bearing URL via a substring method is the
+  # canonical incomplete-host-sanitization anti-pattern: "https://soleur.ai" can
+  # appear anywhere (e.g. https://soleur.ai.evil.com). Use URL parsing + exact
+  # host comparison in prod code, or an anchored HTML-element regex in tests.
+  - id: soleur.js-incomplete-url-substring-sanitization
+    patterns:
+      - pattern-either:
+          - pattern: $X.includes($URL)
+          - pattern: $X.startsWith($URL)
+          - pattern: $X.endsWith($URL)
+          - pattern: $X.indexOf($URL)
+      - metavariable-regex:
+          metavariable: $URL
+          regex: ^"https?://
+    message: |
+      Substring check against a scheme-bearing URL literal ($URL). A host
+      embedded in a substring test can be bypassed (the literal may appear
+      anywhere in the string). In production code, parse the URL and compare
+      .host exactly; in tests, match an anchored HTML-element regex via
+      toMatch(...) instead of .includes("https://..."). Mirrors CodeQL
+      js/incomplete-url-substring-sanitization.
+    severity: WARNING
+    languages: [javascript, typescript]
+    metadata:
+      category: security
+      cwe: "CWE-20: Improper Input Validation"
+      mirrors: "CodeQL: js/incomplete-url-substring-sanitization"
+      soleur-origin: "PR #4573"
+
+  # In-transit half of the encryption-posture ledger (R6): moved here from the
+  # hand-rolled lint-encryption-posture.py detector rather than a bespoke
+  # connection-surface recognizer, because CodeQL/Semgrep already cover this shape
+  # and a fail-closed-on-indeterminate branch in the Python detector would fire on
+  # the whole connection surface (52+ sites source their DSN from Doppler at
+  # runtime with no scheme string in the code at all).
+  - id: soleur.tls-cert-verification-defeated
+    patterns:
+      - pattern-either:
+          # AST patterns: both key orders of the object-literal defeat. JS/TS only:
+          # semgrep 1.188.0 rejects the object-literal arms for Bash ("Invalid pattern
+          # for Bash"), and that one rule error made it exit 2 with zero results for the
+          # whole custom config (#13241). The text arms live in the rule below.
+          - pattern: $OPTS.rejectUnauthorized = false
+          - pattern: |
+              {rejectUnauthorized: false, ...}
+          - pattern: |
+              {..., rejectUnauthorized: false, ...}
+    message: |
+      This defeats TLS certificate verification (rejectUnauthorized: false).
+      Encryption in transit without certificate verification lets an attacker on
+      the network path present their own certificate undetected -- "TLS is on" is
+      not "TLS is verified". See the encryption-posture ledger
+      (scripts/encryption-posture-ledger.json) and ADR-140: the connection's
+      in_transit.cert_verification must be "on" with a resolvable anchor, or the
+      row is an exception with a named justification and tracking_issue. Known
+      dev-only exceptions (e.g. the byok-*.tenant-isolation.test.ts fixtures) are
+      test-path-excluded, not silenced here.
+      Fix: remove the override and pass the server's CA instead (the `ca:` TLS
+      option, or NODE_EXTRA_CA_CERTS).
+    severity: ERROR
+    languages: [typescript, javascript]
+    metadata:
+      category: security
+      cwe: "CWE-295: Improper Certificate Validation"
+      mirrors: "encryption-posture ledger R6 (in-transit)"
+      soleur-origin: "feat-one-shot-encryption-at-rest-in-transit-design-default"
+
+  # The text half of the rule above (#13241): regex arms only, so it parses for every
+  # language it lists, like soleur.postgres-sslmode-unverified. Same defeat class, same
+  # ledger row. review-scan-gate.sh sends .sh files to shellcheck, not semgrep, so the
+  # bash entry applies to direct semgrep runs only (#8398).
+  - id: soleur.tls-cert-verification-defeated-text
+    patterns:
+      - pattern-either:
+          - pattern-regex: 'NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*.?0'
+          - pattern-regex: '(^|\s)curl\s[^\n]*(-k\b|--insecure\b)'
+          - pattern-regex: '--no-check-certificate\b'
+          - pattern-regex: 'verify\s*=\s*False\b'
+          - pattern-regex: 'InsecureSkipVerify\s*:\s*true'
+    message: |
+      This defeats TLS certificate verification (NODE_TLS_REJECT_UNAUTHORIZED=0,
+      --no-check-certificate, curl -k/--insecure, verify=False, or
+      InsecureSkipVerify: true). Encryption in transit without certificate
+      verification lets an attacker on the network path present their own
+      certificate undetected. See the encryption-posture ledger
+      (scripts/encryption-posture-ledger.json) and ADR-140: the connection's
+      in_transit.cert_verification must be "on" with a resolvable anchor, or the row
+      is an exception with a named justification and tracking_issue.
+      Fix: drop the flag and trust the CA explicitly (curl --cacert,
+      wget --ca-certificate, verify="/path/ca.pem", tls.Config RootCAs,
+      NODE_EXTRA_CA_CERTS).
+    severity: ERROR
+    languages: [typescript, javascript, bash, python, go]
+    metadata:
+      category: security
+      cwe: "CWE-295: Improper Certificate Validation"
+      mirrors: "encryption-posture ledger R6 (in-transit)"
+      soleur-origin: "#13241"
+
+  # Postgres sslmode: `require`/`allow`/`prefer` encrypt the connection but do NOT
+  # verify the presented certificate; `disable` skips TLS entirely. This is the
+  # in-transit analogue of the hcloud_volume attribute trap -- the thing that
+  # *looks* like the check is not the check. Advisory (WARNING) because the
+  # Supabase-pooler self-signed-chain exception (sslmode=require against the
+  # pooler) is a known, ledgered exception -- do not try to encode it here.
+  - id: soleur.postgres-sslmode-unverified
+    patterns:
+      - pattern-either:
+          - pattern-regex: 'sslmode=(require|allow|prefer|disable)\b'
+    message: |
+      This Postgres connection string uses sslmode=require/allow/prefer/disable,
+      which encrypts-without-verifying (require/allow/prefer) or does not encrypt
+      at all (disable). Use sslmode=verify-full so the presented certificate is
+      checked against a trusted CA and the hostname. The known Supabase-pooler
+      self-signed-chain exception (sslmode=require against the connection pooler)
+      is recorded in scripts/encryption-posture-ledger.json with its own
+      tracking_issue -- do not treat this WARNING as blocking without checking the
+      ledger first. See ADR-140.
+    severity: WARNING
+    languages: [typescript, javascript, bash, python]
+    metadata:
+      category: security
+      cwe: "CWE-295: Improper Certificate Validation"
+      mirrors: "encryption-posture ledger R6 (in-transit)"
+      soleur-origin: "feat-one-shot-encryption-at-rest-in-transit-design-default"
+
+  # Hybrid PQC transport hygiene (Epic #13780 / #13773 / ADR-343):
+  # Flags legacy TLS 1.0/1.1 AND explicit TLS 1.2 maximum-version caps that prevent
+  # TLS 1.3 + X25519MLKEM768 negotiation. Intentionally does NOT flag minVersion: "TLSv1.2"
+  # so classical fallback remains intact for compatibility.
+  - id: soleur.pqc-legacy-tls-or-tls13-cap
+    patterns:
+      - pattern-either:
+          - pattern-regex: '(?:minVersion|maxVersion|secureProtocol|ssl_protocols|TLSVersion)[^\n]{0,60}(?:TLSv1(?:\.0|\.1)?(?![.\\0-9_])|TLSv1_0\b|TLSv1_1\b|TLSv1_1_method\b|TLSv1_method\b)'
+          - pattern-regex: '\bPROTOCOL_TLSv1(?:_0|_1)?\b'
+          - pattern-regex: '\btls\.VersionTLS1[01]\b'
+          - pattern-regex: 'maxVersion\s*[:=]\s*[''"]TLSv1\.2[''"]'
+          - pattern-regex: 'MaxVersion\s*[:=]\s*tls\.VersionTLS12\b'
+          - pattern-regex: 'maximum_version\s*=\s*(?:ssl\.)?TLSVersion\.TLSv1_2\b'
+    message: |
+      Legacy TLS (1.0/1.1) or explicit TLS 1.2 maximum-version cap blocks TLS 1.3
+      and hybrid post-quantum key exchange (X25519MLKEM768). Drop TLS 1.0/1.1 and
+      remove maxVersion TLS 1.2 caps; preserve minVersion TLS 1.2 fallback only where
+      legacy peer compatibility requires it (ADR-343).
+    severity: WARNING
+    languages: [typescript, javascript, python, go, bash]
+    metadata:
+      category: security
+      cwe: "CWE-327: Use of a Broken or Risky Cryptographic Algorithm"
+      soleur-origin: "#13773"
+
+  # Class A symmetric floor (ADR-343): reject broken DES/3DES/RC4 and 128-bit symmetric
+  # ciphers (64-bit Grover PQ floor). Do NOT churn already-compliant AES-256 / ChaCha20-Poly1305.
+  - id: soleur.pqc-weak-symmetric-cipher
+    patterns:
+      - pattern-either:
+          - pattern-regex: '(?i:create(?:Cipher|Decipher)iv\s*\(\s*[''"](?:aes-128-[a-z0-9-]+|des(?:-[a-z0-9-]+)?|rc4(?:-[a-z0-9-]+)?)[''"])'
+          - pattern-regex: '\b(?:des|rc4)\.NewCipher\s*\('
+          - pattern-regex: '\b(?:DES|DES3|ARC4)\.new\s*\('
+          - pattern-regex: '\bopenssl\s+enc\b[^\n]{0,200}\s-(?:aes-128-[a-z0-9-]+|des(?:-ede3)?|rc4)\b'
+    message: |
+      Weak or broken symmetric cipher (AES-128, DES, 3DES, or RC4). AES-128 leaves
+      only a 64-bit Grover post-quantum margin and DES/3DES/RC4 are classically broken.
+      Use AES-256-GCM or ChaCha20-Poly1305 (ADR-343 Class A); preserve legacy decrypt
+      paths until existing ciphertexts are re-encrypted.
+    severity: WARNING
+    languages: [typescript, javascript, python, go, bash]
+    metadata:
+      category: security
+      cwe: "CWE-327: Use of a Broken or Risky Cryptographic Algorithm"
+      soleur-origin: "#13773"
+
+  # Weak cryptographic hashes (ADR-343 / #13773): unconditional MD5 across hash/HMAC/KDF/signing
+  # APIs, plus context-anchored SHA-1 in HMAC/PBKDF2/signing so protocol-mandated SHA-1
+  # (Git blob/tree OIDs, RFC 4122 UUIDv5) produces zero false positives.
+  - id: soleur.pqc-weak-crypto-hash
+    patterns:
+      - pattern-either:
+          - pattern-regex: '(?i:create(?:Hash|Hmac)\s*\(\s*[''"]md5[''"])'
+          - pattern-regex: '(?i:createHmac\s*\(\s*[''"]sha1[''"])'
+          - pattern-regex: '(?i:pbkdf2(?:Sync|_hmac)?\s*\((?:[^()\n]|\([^()\n]{0,120}\)){0,200}[''"](?:md5|sha1)[''"])'
+          - pattern-regex: '(?i:createSign\s*\(\s*[''"](?:RSA-)?(?:md5|sha1)[''"])'
+          - pattern-regex: 'hashlib\.md5\s*\((?:[^()\n]|\([^()\n]{0,120}\)){0,200}'
+          - pattern-regex: '(?i:hmac\.new\s*\((?:[^()\n]|\([^()\n]{0,120}\)){0,200}(?:hashlib\.)?(?:md5|sha1)\b)'
+          - pattern-regex: '[''"]crypto/md5[''"]'
+          - pattern-regex: '\bDigest::MD5\b'
+      - pattern-not-regex: 'usedforsecurity\s*=\s*False'
+    message: |
+      Weak cryptographic hash (MD5, or SHA-1 in HMAC/PBKDF2/signing). Use SHA-256
+      (or SHA-384/SHA-512) for cryptographic hashing, MACs, key derivation, and
+      signatures (ADR-343 Class A), except where an external protocol mandates SHA-1
+      (e.g., Twilio webhooks or RFC 6238 TOTP).
+    severity: WARNING
+    languages: [typescript, javascript, python, go, bash, ruby]
+    metadata:
+      category: security
+      cwe: "CWE-328: Use of Weak Hash"
+      soleur-origin: "#13773"
+
+  # Class B asymmetric KEX (ADR-343): flag hardcoded classical-only ecdhCurve or SSH
+  # KexAlgorithms lists that omit hybrid PQ algorithms (X25519MLKEM768 / mlkem768 / sntrup)
+  # while ignoring dynamic interpolation and Node's safe ecdhCurve: "auto" default.
+  - id: soleur.pqc-classical-only-kex
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern-regex: 'ecdhCurve\s*[:=]\s*[''"][^''"\n]{1,256}[''"]'
+                  - pattern-regex: 'KexAlgorithms[\s=]+[''"]?(?:curve25519-sha256[a-zA-Z0-9@.,_${}-]*|(?:ecdh-sha2-|diffie-hellman-)[a-zA-Z0-9@.,_${}-]+)'
+              - pattern-not-regex: '(?i)(?:mlkem|kyber|sntrup|\$\{|[''"](?:auto|default)[''"])'
+          - pattern-regex: '(?i)KexAlgorithms[\s=]+[''"]?-[a-zA-Z0-9@.,_*-]{0,120}(?:mlkem|kyber|sntrup)'
+    message: |
+      Hardcoded classical-only key exchange (ecdhCurve or SSH KexAlgorithms) without
+      a hybrid post-quantum algorithm. Omit ecdhCurve or set ecdhCurve: "auto" so
+      OpenSSL 3.5+/Node 24+ negotiates X25519MLKEM768 automatically without crashing
+      Node 20/22 LTS (OpenSSL 3.0); hardcoding X25519MLKEM768 requires OpenSSL 3.5+
+      runtime gating. For OpenSSH prefer mlkem768x25519-sha256 / sntrup761x25519-sha512@openssh.com
+      while preserving classical curve25519-sha256 fallback (ADR-343 Class B).
+    severity: WARNING
+    languages: [typescript, javascript, python, go, bash]
+    metadata:
+      category: security
+      cwe: "CWE-327: Use of a Broken or Risky Cryptographic Algorithm"
+      soleur-origin: "#13773"
+
+  # Crypto-agility advisory for asymmetric RSA-OAEP / X25519 key-wrapping (ADR-343 / #13773).
+  # JS/TS AST-only per #13241 policy. Excludes calls already wrapped in a versioned envelope
+  # object (envelopeVersion / algId).
+  - id: soleur.pqc-unversioned-key-wrapping
+    patterns:
+      - pattern-either:
+          - pattern: crypto.publicEncrypt(...)
+          - pattern: publicEncrypt(...)
+          - pattern: '$S.wrapKey($FMT, $KEY, $WKEY, { name: "RSA-OAEP", ... })'
+          - pattern: '$S.wrapKey($FMT, $KEY, $WKEY, "RSA-OAEP")'
+          - pattern: '$S.encrypt({ name: "RSA-OAEP", ... }, ...)'
+          - pattern: '$S.encrypt("RSA-OAEP", ...)'
+          - pattern: crypto.diffieHellman(...)
+          - pattern: diffieHellman(...)
+          - pattern: '$S.deriveBits({ name: "X25519", ... }, ...)'
+          - pattern: '$S.deriveKey({ name: "X25519", ... }, ...)'
+      - pattern-not-inside: |
+          { ..., envelopeVersion: ..., ... }
+      - pattern-not-inside: |
+          { ..., algId: ..., ... }
+    message: |
+      Asymmetric key-wrapping / key-agreement (RSA-OAEP or X25519) should emit a
+      versioned envelope (magic + version + algorithm ID header) so migrating to
+      hybrid ML-KEM encapsulation does not break decryption of stored ciphertexts
+      (ADR-343 Class B/C crypto-agility). Callers already returning an explicit
+      versioned envelope or ephemeral handshake may annotate with
+      `// nosemgrep: soleur.pqc-unversioned-key-wrapping`.
+    severity: WARNING
+    languages: [typescript, javascript]
+    metadata:
+      category: security
+      cwe: "CWE-327: Use of a Broken or Risky Cryptographic Algorithm"
+      soleur-origin: "#13773"

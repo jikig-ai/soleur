@@ -1,0 +1,84 @@
+[
+  [
+    {
+      "type": "required_status_checks",
+      "ruleset_id": 14145388,
+      "parameters": {
+        "required_status_checks": [
+          {
+            "context": "guards-ruleset",
+            "integration_id": 15368
+          },
+          {
+            "context": "quality-guards",
+            "integration_id": 15368
+          },
+          {
+            "context": "secret-guards",
+            "integration_id": 15368
+          },
+          {
+            "context": "tenant-integration-required",
+            "integration_id": 15368
+          },
+          {
+            "context": "e2e",
+            "integration_id": 15368
+          },
+          {
+            "context": "skill-security-scan PR gate",
+            "integration_id": 15368
+          },
+          {
+            "context": "vendor-pin-required",
+            "integration_id": 15368
+          },
+          {
+            "context": "CodeQL",
+            "integration_id": 57789
+          },
+          {
+            "context": "test",
+            "integration_id": 15368
+          },
+          {
+            "context": "dependency-review",
+            "integration_id": 15368
+          },
+          {
+            "context": "sentry-destroy-required",
+            "integration_id": 15368
+          },
+          {
+            "context": "oracle-review-required",
+            "integration_id": 15368
+          }
+        ]
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "ruleset_id": 13304872,
+      "parameters": {
+        "required_status_checks": [
+          {
+            "context": "cla-check",
+            "integration_id": 15368
+          },
+          {
+            "context": "cla-evidence",
+            "integration_id": 15368
+          }
+        ]
+      }
+    },
+    {
+      "type": "deletion",
+      "ruleset_id": 13044280
+    },
+    {
+      "type": "non_fast_forward",
+      "ruleset_id": 13044280
+    }
+  ]
+]

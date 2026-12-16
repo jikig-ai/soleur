@@ -1,0 +1,43 @@
+{# page-freshness.njk — shared AEO freshness + authority block for evergreen pages.
+   Closes #3169 (stat-led summary), #3170 (last-updated + byline), #3994 (Presence gate).
+
+   Drivers (per-page frontmatter — NOT site.*, to keep the jsonld-escaping fixture stub
+   minimal; this partial is included ONLY by real page templates, never by base.njk):
+     - last_updated    : date string (e.g. 2026-06-01). Visible "Last updated" line +
+                         <time datetime>. Set `date:` to the same value so the existing
+                         base.njk WebPage.dateModified JSON-LD + sitemap lastmod align.
+     - summaryRegister : optional "technical" to select the technical-register summary
+                         variant, used by the Phase 2+ vision and plugin-catalogue pages
+                         (Vision/Agents/Skills): it frames the page as the source-available
+                         plugin and the Phase 2+ vision. Anything else (or unset) -> the
+                         general-register Segment B summary.
+     - summaryCounts   : optional "computed" selects the homepage variant (opt-in, homepage
+                         only). Since Wave 2b (#13980) NO variant renders agent, skill or
+                         department counts: the brand guide bans counts and the
+                         Company-as-a-Service pitch outside the vision pages, so the
+                         variants carry the AI Engineering Department positioning with its
+                         claim-plus-control pair instead. Do not flip the default.
+     - pageSummary     : optional literal override (plain text, NO {{ }} template syntax —
+                         frontmatter strings are not re-rendered). Wins over the variants.
+
+   Reads site.author.name only (present in the fixture stub) for the byline. #}
+{% if pageSummary %}
+  {% set _summary = pageSummary %}
+{% elif summaryCounts == "computed" %}
+  {% set _summary = "Soleur is your AI Engineering Department: an AI CTO and AI engineering team that ships, operates and maintains your SaaS, while you approve every production release through a pull request in your own GitHub repository. During the hand-picked beta the Soleur team reviews the work, you set the spending limits, and your code, cloud accounts and domains stay in your name. The self-hosted plugin is source-available (BSL 1.1) and built on the Model Context Protocol (MCP)." %}
+{% elif summaryRegister == "technical" %}
+  {% set _summary = "This page describes the source-available Soleur plugin and the Phase 2+ vision: specialist AI agents and workflow skills that share one compounding, git-tracked knowledge base, self-hosted in your own coding harness under BSL 1.1 and built on the Model Context Protocol (MCP). Today Soleur's managed offer is the AI Engineering Department, an AI CTO for SaaS founders in a hand-picked beta." %}
+{% else %}
+  {% set _summary = "Soleur is your AI Engineering Department: the technical co-founder you never had to hire, an AI CTO and AI engineering team that ships, operates and maintains your SaaS. You approve every production release through a pull request in your own GitHub repository, with human review by the Soleur team during the beta. Developers can self-host the source-available Soleur plugin (BSL 1.1), built on the Model Context Protocol (MCP)." %}
+{% endif %}
+<section class="page-freshness" aria-label="Page summary and last updated">
+  <div class="container">
+    <p class="page-summary">{{ _summary | safe }}</p>
+    {% if last_updated %}
+    <p class="page-meta">
+      <span class="page-meta-updated">Last updated <time datetime="{{ last_updated | dateToShort }}">{{ last_updated | readableDate }}</time></span>
+      <span class="page-meta-byline">By <a href="/about/" rel="author">{{ site.author.name }}</a></span>
+    </p>
+    {% endif %}
+  </div>
+</section>

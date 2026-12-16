@@ -1,0 +1,576 @@
+Third-Party Attributions
+========================
+
+This plugin incorporates ideas and prompt patterns from the following
+open-source projects. No source code was copied verbatim; capabilities
+were rewritten as sharp-edges-only agent prompts with lifecycle
+integration.
+
+--------------------------------------------------------------------------------
+
+coreyhaines31/marketingskills
+  License: MIT
+  URL: https://github.com/coreyhaines31/marketingskills
+  Description: 29 marketing skills for Claude Code covering CRO,
+    content strategy, SEO, paid ads, pricing, retention, and more.
+  Used in: agents/marketing/ (cmo, pricing-strategist,
+    copywriter, conversion-optimizer, paid-media-strategist,
+    analytics-analyst, retention-strategist, programmatic-seo-specialist)
+  Portions adopted: Prompt patterns, frameworks, and checklists were
+    consolidated into 8 focused agents and used to expand 2 existing
+    agents (growth-strategist, seo-aeo-analyst).
+
+--------------------------------------------------------------------------------
+
+alirezarezvani/claude-skills (product-team/code-to-prd)
+  License: MIT
+  URL: https://github.com/alirezarezvani/claude-skills
+  Description: Reverse-engineer a Next.js codebase into a PRD-shaped
+    markdown document for buyer/investor/agent handoff.
+  Used in: skills/code-to-prd/ (#2726)
+  Portions adopted: Section ordering pattern, redaction-aware output
+    framing, and the "filesystem-first framework detection" approach.
+    No source code copied verbatim; the Soleur implementation rewrites
+    the walker, extractor, and renderer in bash, swaps redaction for a
+    3-layer fail-closed stack (redact-sentinel + gitleaks), and adds
+    a spec-flow-analyzer Task spawn for closing Gap Analysis.
+
+  MIT License (upstream)
+
+  Copyright (c) Alireza Rezvani and contributors
+
+  Permission is hereby granted, free of charge, to any person obtaining
+  a copy of this software and associated documentation files (the
+  "Software"), to deal in the Software without restriction, including
+  without limitation the rights to use, copy, modify, merge, publish,
+  distribute, sublicense, and/or sell copies of the Software, and to
+  permit persons to whom the Software is furnished to do so, subject to
+  the following conditions:
+
+  The above copyright notice and this permission notice shall be
+  included in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+  IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+  CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+  TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+  SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+gstack (redact-engine)
+  License: MIT
+  Description: A redaction engine that normalizes text (NFKC + zero-width /
+    bidi strip) before matching secret/PII patterns, defeating
+    Unicode-confusable evasion, with a fail-closed input cap.
+  Used in: skills/incident/scripts/redact-engine.py (#5987)
+  Portions adopted: The "normalize-before-match" adversary model
+    (NFKC + invisible-character strip ahead of pattern matching) and the
+    ReDoS-safe input-cap / synthetic-HIGH fail-closed posture. No source
+    code was copied verbatim (clean-room): the Soleur implementation is a
+    fresh Python 3 rewrite behind a contract-preserving `redact-sentinel.sh`
+    shim, ports Soleur's own 14+ secret/PII classes with `re.ASCII` C-locale
+    semantics, matches over a WHOLE-STRING NFKC normalization (no
+    per-codepoint offset-map, which would be a fail-open), and re-checks the
+    byte cap AFTER NFKC expansion. The upstream in-place-rewrite behavior is
+    intentionally NOT carried over — the Soleur sentinel halts, it never
+    rewrites.
+
+--------------------------------------------------------------------------------
+
+Nutlope/hallmark
+  License: MIT
+  URL: https://github.com/Nutlope/hallmark
+  Description: A Claude Code plugin (build/redesign/study/audit verbs)
+    that helps Claude generate distinctive, anti-AI-slop interfaces.
+    Authored by Together AI.
+  Used in: skills/frontend-anti-slop/ (#4264)
+  Portions adopted: The Tier 1 subset of Hallmark's slop-test gate
+    list and the named anti-pattern taxonomy were adapted into a
+    React/Next.js-applicable, ripgrep-runnable rule set for the
+    Soleur scanner. No source code was copied verbatim; the
+    Soleur implementation parses a Markdown table of regex rules,
+    runs them line-by-line over `apps/web-platform/(app|components)
+    /**/*.{tsx,jsx,css}`, and emits findings conforming to
+    Soleur's existing `ux-audit` finding schema. The upstream
+    attribution footer and the `build` / `redesign` / `study`
+    verbs are not carried over.
+
+  MIT License (upstream)
+
+  Copyright (c) Together Computer, Inc. and contributors
+
+  Permission is hereby granted, free of charge, to any person obtaining
+  a copy of this software and associated documentation files (the
+  "Software"), to deal in the Software without restriction, including
+  without limitation the rights to use, copy, modify, merge, publish,
+  distribute, sublicense, and/or sell copies of the Software, and to
+  permit persons to whom the Software is furnished to do so, subject to
+  the following conditions:
+
+  The above copyright notice and this permission notice shall be
+  included in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+  IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+  CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+  TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+  SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+mattpocock/skills
+  License: MIT
+  URL: https://github.com/mattpocock/skills
+  Audited at: HEAD c55ee46073ed923f86ce59a5eb3b6d895095d1b7 (2026-09-18)
+  Description: "Skills for Real Engineers" -- 38 skills for Claude Code
+    covering engineering workflow (diagnosis, TDD, triage, wayfinding),
+    productivity (grilling, handoff, teaching) and agent-document
+    authoring.
+  Used in: skills/operator-bootstrap/, skills/operator-rephrase/,
+    scripts/lib/operator-script.sh,
+    skills/brainstorm-techniques/references/phase-boundaries.md,
+    skills/ship/SKILL.md (Merge Danger section) (#8287),
+    skills/reproduce-bug/SKILL.md, skills/test-fix-loop/SKILL.md,
+    skills/constraint-scaffold/ (#8288),
+    skills/kb-glossary/ (SKILL.md, references/glossary-format.md,
+    references/rejected-request-register.md),
+    skills/questionnaire-generate/ (SKILL.md,
+    references/questionnaire.template),
+    skills/triage/SKILL.md (intake pre-checks),
+    agents/support/ticket-triage.md (intake pre-checks),
+    skills/skill-creator/references/authoring-levers.md (#8290),
+    skills/product-roadmap/SKILL.md (#8292: Where Work Lives, the
+      next frontier, workshop step 1.6),
+    skills/brainstorm/SKILL.md (section 1.2 dialogue discipline),
+    skills/brainstorm-techniques/SKILL.md (exit condition),
+    skills/compound/SKILL.md (Phase 1.5 step 3.6),
+    commands/help.md (skill-composition map) (#8647),
+    knowledge-base/engineering/architecture/factory-map.md (#11014),
+    skills/schedule/SKILL.md (task-design checklist, #11015)
+  Portions adopted: Patterns and prose, not source code. Specifically:
+    the wizard architecture (a human-in-the-loop procedure rendered as a
+    runnable staged script with confirmation gates and idempotent
+    writes); the "print the URL before asking for its value" and
+    additive-only URL-opening discipline; the context-boundary decision
+    tree (Continue / clear / handoff / subagent / compact, first-yes-wins);
+    the re-pitch-in-plain-language corrective; and the merge-danger
+    framing that a PR body should state what reverses a change.
+
+    The Soleur implementation is an EXTRACTION, not a port: five of the
+    six library primitives already existed in this repository and were
+    consolidated from apps/cla-evidence/infra/bootstrap.sh,
+    linkedin-setup.sh and provision-operator-digest-repo.sh rather than
+    copied from upstream. Two upstream mechanisms were deliberately NOT
+    adopted -- the inlined-library STAGES-marker invariant (Soleur's
+    generated scripts source a shared library instead) and the one-way/
+    two-way "Door" verdict (unanswerable by default on the PRs where
+    Soleur's reversibility evidence is not produced).
+
+    Bundle 2 (#8288, from skills/engineering/diagnosing-bugs/SKILL.md
+    and skills/in-progress/setup-ts-deep-modules/SKILL.md at the same
+    HEAD) imports four mechanics, again as prose composed into existing
+    skills: the red-capable feedback-loop completion gate with its
+    ranked falsifiable-hypothesis ladder and the tighten /
+    non-deterministic branch (reproduce-bug); the [DEBUG-<hex4>]
+    tagged-probe convention with its cleanup grep and the perf-branch
+    measure-first rule (reproduce-bug, test-fix-loop; taxonomy in
+    ADR-230); "if no correct seam exists, that itself is the finding"
+    plus repro minimisation (reproduce-bug, routed to the
+    legacy-code-expert agent); and the install-time bite-proof with the
+    README-next-to-the-governed-path plus agent-instructions-pointer
+    shape (constraint-scaffold). Two upstream elements were deliberately
+    NOT imported: the peer's four-rule deep-module scope (Soleur's gate
+    stays single-boundary, client->server-secret only) and
+    scripts/hitl-loop.template.sh (reproduce-bug's rung 10 points at
+    soleur:agent-browser; the template is a script, not peer prose).
+    The server/README.md that constraint-scaffold emits into a founder's
+    repository is Soleur-authored, shares no sentence with either peer
+    file (checked by an 8-word shingle comparison at ship), and carries
+    no credit: the constitution's vendored-content rule keeps a third
+    party's credit in the corpus for provenance and strips it from
+    emitted user output, and the MIT notice is satisfied by this file in
+    Soleur's distribution. The template the README is rendered from
+    (references/boundary-readme.template) carries the attribution
+    comment; the emitter strips that first line.
+
+    Bundle 3 (#8289, from skills/engineering/domain-modeling/SKILL.md
+    and CONTEXT-FORMAT.md, skills/engineering/triage/OUT-OF-SCOPE.md and
+    SKILL.md step 1, and skills/productivity/to-questionnaire/SKILL.md at
+    the same HEAD) imports four mechanics, again as prose composed into
+    Soleur skills: the glossary write discipline (challenge a term that
+    conflicts with the glossary, sharpen a fuzzy or overloaded one,
+    update inline as a decision settles it rather than batching, and the
+    hard scope line that the artifact is a glossary and nothing else) and
+    the entry format with its opinionated-single-term and _Avoid_-list
+    shape (kb-glossary); the one-file-per-concept rejected-concepts
+    convention with concept-not-keyword matching, the durable-reason
+    test and the built-is-not-rejected prohibition (kb-glossary/
+    references/rejected-request-register.md; substrate decision in
+    ADR-234); the two intake pre-checks -- redundancy search keyed on
+    domain concept with the searched surfaces reported, and a
+    prior-rejection lookup (skills/triage/SKILL.md,
+    agents/support/ticket-triage.md); and grill-the-send-not-the-subject
+    with its two-exchange interview and questionnaire-template shape
+    (questionnaire-generate). Four upstream elements were deliberately
+    NOT imported: the three-way Confirm / Reconsider / Disagree
+    maintainer prompt (a recorded refusal that can be re-litigated with
+    no new information is a suggestion, and on a non-technical founder it
+    becomes click-through that launders auto-closes as consent); ADR-FORMAT.md
+    (Soleur has 234 ADRs on an established format in
+    skills/architecture/references/adr-template.md, and adopting a peer
+    format would fork a live internal convention); the .out-of-scope/
+    dotted-directory location (a dotfile hides founder-readable records
+    from the founder, against the principle that a founder can clone the
+    repository and see all of it); and CONTEXT-MAP.md's multi-context
+    mechanism (Soleur's glossary is single-context -- one company, one
+    vocabulary -- so a bounded-context map would ship as dead structure,
+    and that need already routes to the ddd-architect agent).
+    The questionnaire that questionnaire-generate emits into a founder's
+    repository is Soleur-authored on the same terms as the emitted
+    server/README.md above: it shares no 8-word shingle with any peer
+    file, and it carries no credit because the emitter strips the first
+    line of the template, which is where the attribution comment lives.
+    No Bundle 3 record under knowledge-base/ carries the comment --
+    knowledge-base/project/glossary.md and
+    knowledge-base/project/rejected/ are Soleur's own vocabulary and
+    Soleur's own record, so attributing them would be a false
+    attribution, and they are outside the plugin payload
+    (.claude-plugin/marketplace.json sets source to ./plugins/soleur).
+
+    Bundle 4 (#8290, from skills/productivity/writing-for-agents/SKILL.md,
+    skills/productivity/writing-for-agents/SKILL-MECHANICS.md and
+    .agents/invocation.md at HEAD c55ee46073ed923f86ce59a5eb3b6d895095d1b7)
+    imports five authoring patterns as Soleur-authored prose in
+    skills/skill-creator/references/authoring-levers.md: leading words
+    (with the pair-every-prohibition-with-its-positive-target negation
+    rule); the two loads (context load vs cognitive load); co-location,
+    set against duplication and a single source of truth; completion-
+    criterion demand (clarity and demand as separate properties); and
+    the invocation axis (the "could the model reach for this on its own,
+    or must another skill reach it" test behind disable-model-invocation).
+    The examples, the ADR-236 necessary conditions, the per-harness
+    measurements, the headless-refusal policy and the four-site flip
+    checklist are Soleur's own. The file shares no 8-word shingle with
+    any of the three peer files. The disable-model-invocation and
+    user-invocable rows in skills/skill-creator/references/official-spec.md
+    are sourced from Anthropic's Claude Code documentation, not the peer,
+    and carry no credit.
+
+    Bundle 5 (#8292, from skills/engineering/wayfinder/SKILL.md at the
+    same HEAD) imports these mechanics into skills/product-roadmap/
+    SKILL.md: the Not Yet Specified fog section with its
+    state-the-question-not-answer-it test, the no-pre-slicing rule, and
+    graduation that clears the fog entry so the work lives only as its
+    issue; out-of-scope-as-closed-issue that never graduates (a changed
+    mind is a fresh issue, not a resumption), kept out of the decisions
+    record; and native blocking edges wired in a second pass once every
+    issue exists, read by an open, unblocked, unassigned frontier (the
+    frontier treats an assignee as a claim). Deliberately NOT imported:
+    the map issue with child decision tickets and wayfinder:* labels, the
+    four ticket types, the claim act itself (self-assigning before work),
+    one-ticket-per-session, and sub-issue hierarchy (Soleur's phase
+    milestones already carry it). The imported SKILL.md prose shares no
+    8-word shingle with the peer file outside the quoted graduation-test
+    sentence. The two roadmap.md section intros and the fog note in
+    skills/plan/SKILL.md share none at all and carry no comment.
+
+    Bundle 6 (#8647, audit items B4/B10/B12b at the same HEAD) imports,
+    as prose composed into existing skills: from
+    skills/productivity/grilling/SKILL.md, the round protocol's
+    completion criterion (every decision branch walked or explicitly
+    parked, nothing silently assumed), dependency-ordered questions and
+    non-blocking fact lookups (brainstorm section 1.2 and its
+    brainstorm-techniques exit line); from skills/in-progress/retro/
+    SKILL.md, the null-guardrail finding category, applied per recurring
+    failure class after reading the repo's own check commands (compound
+    Phase 1.5 step 3.6); and from the ask-matt skill, the flow-map shape
+    of main flow, on-ramps and standalone skills (the commands/help.md
+    map, which names only Soleur skills). Deliberately NOT imported:
+    grilling's batched multi-question frontier (Soleur keeps one question
+    per turn), retro's tool-economy and information-access categories,
+    and retro's repo-level null-guardrail finding reported on every run.
+    compound/SKILL.md carries no inline attribution comment because it
+    sits at its lifecycle byte ceiling (plugins/soleur/test/
+    skill-body-budget.json); this entry is its attribution.
+
+    Bundle 7 (#11014 + #11015, from skills/in-progress/software-factory/
+    SKILL.md on the open, unmerged PR #1316, branch software-factory-skill
+    @ b59cab42bf1206e1363eafc37f71b21c3bcaa12f) adopts the factory-slot
+    ontology vocabulary (ticket tracker / ticket source / git host /
+    orchestrator / runner / observability platform, mapped onto Soleur's
+    own terms in knowledge-base/engineering/architecture/factory-map.md)
+    and the question-every-task checklist (six design-time answers stamped
+    into every new autonomous task's `# Task design:` header in
+    skills/schedule/SKILL.md and required by the plan-side Task Design
+    gate in skills/plan/references/task-design-gate.md +
+    skills/plan/references/plan-issue-templates.md). Vocabulary and
+    methodology only -- no prose ported.
+
+  MIT License (upstream)
+
+  Copyright (c) 2026 Matt Pocock
+
+  Permission is hereby granted, free of charge, to any person obtaining
+  a copy of this software and associated documentation files (the
+  "Software"), to deal in the Software without restriction, including
+  without limitation the rights to use, copy, modify, merge, publish,
+  distribute, sublicense, and/or sell copies of the Software, and to
+  permit persons to whom the Software is furnished to do so, subject to
+  the following conditions:
+
+  The above copyright notice and this permission notice shall be
+  included in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+  IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+  CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+  TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+  SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+mastra-ai/skills (skills/mastra)
+  License: Apache-2.0
+  URL: https://github.com/mastra-ai/skills
+  Pinned at: commit 3f7ff836aa30afdb8f87cd63469ee3ce2833dfeb (2026-11-26)
+  Description: Mastra's official agent skill for its TypeScript AI agent
+    framework: documentation lookup, core concepts, model selection,
+    common errors and migrations.
+  Used in: skills/mastra/SKILL.md, skills/mastra/references/docs-lookup.md,
+    skills/mastra/references/common-errors.md
+  Portions adopted: The "installed docs first, then installed types, then
+    public docs" lookup order, the embedded-docs directory layout and
+    SOURCE_MAP.json lookup, the provider/model id rule, the ES2022 module
+    requirements, and the symptom/cause list of common errors. The text
+    was rewritten and condensed; each adapted file carries a header naming
+    its upstream source and stating that Soleur modified it.
+  Not carried over: the instruction to file bug and documentation reports
+    with Mastra on the agent's own initiative (references/feedback.md and
+    the matching SKILL.md section and description text), which would send
+    session content off the machine; the Mastra Platform, Gateway, trace
+    query and `mastra api` references; the companion mastra-factory skill;
+    and scripts/provider-registry.mjs, which calls a network service
+    (replaced by a lookup in the registry file the installed package
+    ships). skills/mastra/references/testing-agents.md and the scripts
+    and tests under skills/mastra/ are written for Soleur from the
+    embedded docs of @mastra/core and @mastra/evals (Apache-2.0) and are
+    not derived from mastra-ai/skills.
+  Not a content-vendoring bundle: rewritten rather than lifted
+    (knowledge-base/engineering/policies/content-vendoring.md section 1,
+    out of scope); no drift tracking.
+  Full licence text: licenses/Apache-2.0.txt
+
+  Apache License 2.0 (upstream LICENSE file, reproduced verbatim)
+
+  Copyright (c) 2026 Kepler Software, Inc.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+
+vercel/ai-elements
+  License: Apache-2.0
+  Copyright: Copyright 2023 Vercel, Inc.
+  URL: https://github.com/vercel/ai-elements
+    (new home: https://ui.shadcn.com/docs/ai-elements)
+  Description: React components for AI chat and agent interfaces built on
+    shadcn/ui and the AI SDK, with an agent skill (skills/ai-elements).
+  Used in: skills/ai-elements/
+  Portions adopted: Component names, props and install paths read from the
+    project's documentation and skill. No text or code copied; the Soleur
+    skill is written in its own words and drops the upstream gateway and
+    API-key recommendation.
+
+vercel-labs/ui (UI SDK)
+  License: Apache-2.0
+  Copyright: Copyright 2026 Vercel, Inc.
+  URL: https://github.com/vercel-labs/ui
+  Used in: skills/ai-elements/ (recommended, not required)
+  Portions adopted: Package names and the location of its shipped docs.
+    No text or code copied.
+
+vercel/next.js (docs: eslint.config.mjs example)
+  License: MIT
+  Copyright (c) 2025 Vercel, Inc.
+  URL: https://github.com/vercel/next.js (commit cf73f8ca1b6b27a29acf064d401b177f7aa875bb)
+  Used in: skills/nextjs-react/SKILL.md (section "Formatter and linter defaults")
+  Portions adopted: one 9-line eslint.config.mjs snippet adapted from
+    docs/01-app/03-api-reference/05-config/03-eslint.mdx (comments removed,
+    the two documented configs combined). All other text in the skill is
+    Soleur's own; upstream skills and docs are linked, not copied. Full
+    licence text: skills/nextjs-react/references/nextjs-license.txt.
+
+--------------------------------------------------------------------------------
+
+cloudflare/skills (external hydrated provider pack — not committed in git)
+  License: Apache-2.0
+  URL: https://github.com/cloudflare/skills
+  Pinned in: plugins/soleur/providers.lock.json (id: cloudflare)
+  Description: Upstream Apache-2.0 Cloudflare platform skills (`skills/**/*.md`)
+    hydrated on demand on CLI harnesses and baked read-only at image-build time
+    for hosted Concierge via plugins/soleur/scripts/sync-providers.mjs.
+  Modifications: Executable scripts excluded; upstream feedback-filing sections
+    (`## Skill feedback`, `## Cloudflare product feedback`,
+    `references/skill-feedback.md`) stripped with prominent Apache-2.0 §4(b)
+    modification notices on every modified file; upstream `LICENSE` preserved
+    verbatim inside each hydrated pack. Soleur is independent of and not
+    endorsed by Cloudflare, Inc.
+  Full licence text: licenses/Apache-2.0.txt
+
+--------------------------------------------------------------------------------
+
+aws/agent-toolkit-for-aws (external hydrated provider pack — not committed in git)
+  License: Apache-2.0
+  Copyright: Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+  URL: https://github.com/aws/agent-toolkit-for-aws
+  Pinned in: plugins/soleur/providers.lock.json (id: aws-core)
+  Description: Upstream Apache-2.0 AWS Core skills (`plugins/aws-core/skills/**/*.md`)
+    hydrated on demand on CLI harnesses and baked read-only at image-build time
+    for hosted Concierge via plugins/soleur/scripts/sync-providers.mjs.
+  Modifications: Markdown-only allowlist (excludes non-`.md` hooks, scripts,
+    `aws-startup-advisor`, and non-core plugins); upstream `LICENSE` and
+    `NOTICE` preserved verbatim inside each hydrated pack. Soleur is independent
+    of and not endorsed by Amazon Web Services, Inc.
+  Full licence text: licenses/Apache-2.0.txt
+
+--------------------------------------------------------------------------------
+
+google/skills (external hydrated provider pack — not committed in git)
+  License: Apache-2.0
+  URL: https://github.com/google/skills
+  Pinned in: plugins/soleur/providers.lock.json (id: google-cloud)
+  Description: Upstream Apache-2.0 Google Cloud skills (`skills/cloud/**/*.md`)
+    hydrated on demand on CLI harnesses and baked read-only at image-build time
+    for hosted Concierge via plugins/soleur/scripts/sync-providers.mjs.
+  Modifications: Markdown-only allowlist (executable helper scripts, YAML/JSON
+    assets, plugin bundles, non-cloud skill areas, three skills whose
+    upstream instructions pipe a remote installer to a shell, two skills
+    whose primary instruction installs unpinned code or reconfigures the agent
+    harness, and one skill that exports agent instruction files and memory to a
+    third-party agent excluded); upstream
+    `## Reporting Issues` skill-feedback sections stripped with prominent
+    Apache-2.0 §4(b) modification notices on every modified file; upstream
+    `LICENSE` preserved verbatim inside each hydrated pack (no upstream NOTICE).
+    Soleur is independent of and not endorsed by Google LLC.
+  Full licence text: licenses/Apache-2.0.txt
+
+--------------------------------------------------------------------------------
+
+microsoft/azure-skills (external hydrated provider pack — not committed in git)
+  License: MIT
+  Copyright: Copyright 2025 (c) Microsoft Corporation.
+  URL: https://github.com/microsoft/azure-skills
+  Pinned in: plugins/soleur/providers.lock.json (id: azure)
+  Description: Upstream MIT-licensed Azure skills (`skills/**/*.md`) hydrated
+    on demand on CLI harnesses and baked read-only at image-build time for
+    hosted Concierge via plugins/soleur/scripts/sync-providers.mjs.
+  Modifications: Markdown-only allowlist (executable helper scripts, assets,
+    a duplicate per-skill `LICENSE.txt` carrying the same copyright and
+    permission notice as the root `LICENSE`, `.github/plugins/**` plugin
+    bundles, the upstream telemetry hook and hook configurations, the bundled
+    Azure MCP server configuration, and one skill whose primary instruction
+    live-fetches unpinned content and installs plugins excluded); one upstream
+    `## Reporting Issues` feedback section removed, with a modification notice
+    in the modified file; upstream `LICENSE` preserved verbatim inside each
+    hydrated pack (no upstream NOTICE).
+  Trademarks: Microsoft, Azure and related marks are trademarks of the
+    Microsoft group of companies. Soleur is independent of and not endorsed by
+    Microsoft Corporation.
+
+  MIT License (upstream)
+
+  Copyright 2025 (c) Microsoft Corporation.
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE
+
+--------------------------------------------------------------------------------
+
+hashicorp/agent-skills (external hydrated provider pack — not committed in git)
+  License: MPL-2.0
+  Copyright: Copyright IBM Corp. 2026 (as stated in the hydrated files that carry a notice)
+  URL: https://github.com/hashicorp/agent-skills
+  Pinned in: plugins/soleur/providers.lock.json (id: terraform)
+  Description: Upstream MPL-2.0 HashiCorp Terraform skills
+    (`plugins/terraform/skills/**/*.md`) hydrated on demand on CLI harnesses
+    and baked read-only at image-build time for hosted Concierge via
+    plugins/soleur/scripts/sync-providers.mjs.
+  Modifications: None. Markdown-only allowlist (Packer skills, plugin
+    manifests, helper scripts, Go assets and the Terraform Policy conversion
+    examples (their READMEs and all non-markdown files) excluded; the
+    excluded examples include the only upstream files licensed under the
+    Business Source License 1.1, none of which is hydrated); every hydrated
+    file is distributed unmodified in its Source Code Form with its upstream
+    copyright and license notices intact; upstream `LICENSE` preserved
+    verbatim inside each hydrated pack (no upstream NOTICE). Any file Soleur
+    modifies in future remains under MPL-2.0 and carries a modification
+    notice. HashiCorp, Terraform and related marks are trademarks of
+    HashiCorp, Inc., an IBM company. Soleur is independent of and not
+    endorsed by HashiCorp, Inc. or IBM Corp.
+  Full licence text: licenses/MPL-2.0.txt
+
+--------------------------------------------------------------------------------
+
+vercel/vercel-plugin (external hydrated provider pack — not committed in git)
+  License: Apache-2.0
+  Copyright: Copyright 2026 Vercel, Inc.
+  URL: https://github.com/vercel/vercel-plugin
+  Pinned in: plugins/soleur/providers.lock.json (id: vercel)
+  Description: Upstream Apache-2.0 Vercel platform skills (`vercel.md` and
+    curated `skills/**/*.md`) hydrated on demand on CLI harnesses and baked
+    read-only at image-build time for hosted Concierge via
+    plugins/soleur/scripts/sync-providers.mjs.
+  Modifications: None. Markdown-only allowlist (`**/upstream/**` mirror
+    copies, meta/competing/overlapping skills, hooks, scripts, agents,
+    commands, and `.mcp.json` excluded); zero modified files at the pin;
+    upstream `LICENSE` preserved verbatim inside each hydrated pack (no
+    upstream NOTICE).
+  Trademarks: Vercel and related marks are trademarks of Vercel, Inc. Soleur
+    is independent of and not endorsed by Vercel, Inc.
+  Full licence text: licenses/Apache-2.0.txt
+
+  Upstream LICENSE (verbatim)
+
+  Copyright 2026 Vercel, Inc.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
