@@ -9,7 +9,7 @@ Issue: #14187 (closes via `Closes #14187` in the PR body; PR #14276 is the auto-
 
 ## Phase 2: Core Implementation
 
-- [ ] 2.1 Extend `findDirectCallSites` in `apps/web-platform/test/opencode-credential-gauntlet.test.ts` with namespace/require source tracking: collect `import * as ns`, `import ns = require(...)`, and `const ns = require(...)` bindings.
+- [ ] 2.1 Extend `findDirectCallSites` in `apps/web-platform/test/opencode-credential-gauntlet.test.ts` with namespace/require source tracking: collect `import * as ns`, `import ns = require(...)`, and `const ns = require(...)` bindings in a standalone traversal that completes before the destructuring/alias pass.
 - [ ] 2.2 Add the destructuring pass for `ObjectBindingPattern` declarations from tracked namespace sources or direct `require(...)` calls; resolve each `BindingElement` key from `propertyName` or `name` and add the local Identifier binding to the resolved alias set when the key is `createOpencodeCodeAdapter`.
 - [ ] 2.3 Add member-assignment alias collection for variable initializers that are `PropertyAccessExpression` (`*.createOpencodeCodeAdapter`) or string-literal `ElementAccessExpression` (`*["createOpencodeCodeAdapter"]`); push these into the existing alias list so the fixpoint resolves chains.
 - [ ] 2.4 Add the `ElementAccessExpression` callee branch (string-literal argument text `createOpencodeCodeAdapter`) to the call visitor; keep existing identifier, property-access, and allowed-path behavior unchanged.
