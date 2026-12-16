@@ -35,7 +35,13 @@ fi
 pass=0
 fail=0
 
-# --- 1. terraform fmt + validate ---------------------------------------------
+# --- 1. terraform fmt + validate + test --------------------------------------
+if [[ -f "$INFRA_DIR/tests/supabase-pin.tftest.hcl" ]]; then
+  ok "tests/supabase-pin.tftest.hcl present"
+else
+  bad "tests/supabase-pin.tftest.hcl missing"
+fi
+
 if [[ "$GUARD_ONLY" -eq 0 ]]; then
   if command -v terraform >/dev/null 2>&1; then
     if terraform fmt -check -recursive . >/dev/null; then
@@ -51,8 +57,21 @@ if [[ "$GUARD_ONLY" -eq 0 ]]; then
     else
       bad "terraform validate"
     fi
+    TF_TEST_RC=0
+    TF_TEST_OUT="$(
+      (
+        unset "${!TF_VAR_@}" "${!TF_CLI_ARGS@}" CLOUDFLARE_API_TOKEN DOPPLER_TOKEN
+        terraform test -no-color
+      ) 2>&1
+    )" || TF_TEST_RC=$?
+    if [[ "$TF_TEST_RC" -eq 0 ]] && grep -qE '^Success![[:space:]]+[1-9][0-9]*[[:space:]]+passed,[[:space:]]+0[[:space:]]+failed\.$' <<<"$TF_TEST_OUT"; then
+      ok "terraform test -no-color (scrubbed env)"
+    else
+      bad "terraform test -no-color failed (rc=$TF_TEST_RC)"
+      printf '%s\n' "$TF_TEST_OUT" >&2
+    fi
   else
-    bad "terraform not installed: fmt/validate not run"
+    bad "terraform not installed: fmt/validate/test not run"
   fi
 fi
 
@@ -87,6 +106,8 @@ SOLEUR_ACCOUNT_ID = "66d4f93f7397f196544e9fe84c3557c2"
 SOLEUR_ZONE_ID = "951ce525552201ec6c696b24251abed7"
 KEYWARD_ACCOUNT_ID = "ef4cdddb9aae42cb" "52055c99a4e8b912"
 LEGACY_ACCOUNT_ID = "4d5ba6f096b2686f" "bdd404167dd4e125"
+PROD_WEB_SUPABASE_REF = "ifsccnjhym" "dmidffkzhl"
+PROD_INNGEST_SUPABASE_REF = "pigsfuxrui" "opinouvjwy"
 
 BLOCK_KINDS = {"terraform", "provider", "variable", "output", "locals", "resource", "data"}
 PROVIDERS = {"cloudflare", "doppler", "random"}
@@ -117,6 +138,34 @@ VARIABLES = {
     "cf_factory_api_token",
     "doppler_token_tf",
     "worker_origin",
+    "factory_supabase_url",
+    "factory_supabase_service_role_key",
+}
+SENSITIVE_REQUIRED_VARS = {
+    "cf_factory_api_token",
+    "doppler_token_tf",
+    "factory_supabase_service_role_key",
+}
+SENSITIVE_PLAIN_TEXT_IDENTS = {
+    "factory_supabase_service_role_key",
+    "cf_factory_api_token",
+    "doppler_token_tf",
+    "random_password",
+    "client_secret",
+}
+FORBIDDEN_DOPPLER_EXFIL_IDENTS = {
+    "doppler_token_tf",
+    "cf_factory_api_token",
+}
+ORCH_PINNED_BINDINGS = {
+    "PRIVACY_HMAC_SECRET": ("secret_text", "random_password.privacy_hmac_secret.result"),
+    "FACTORY_SUPABASE_URL": ("plain_text", "var.factory_supabase_url"),
+    "FACTORY_SUPABASE_SERVICE_ROLE_KEY": ("secret_text", "var.factory_supabase_service_role_key"),
+}
+DOPPLER_PINNED_SECRETS = {
+    "privacy_hmac_secret": ('"PRIVACY_HMAC_SECRET"', "random_password.privacy_hmac_secret.result"),
+    "factory_supabase_url": ('"FACTORY_SUPABASE_URL"', "var.factory_supabase_url"),
+    "factory_supabase_service_role_key": ('"FACTORY_SUPABASE_SERVICE_ROLE_KEY"', "var.factory_supabase_service_role_key"),
 }
 OUTPUTS_PINNED = {
     "account_id": "local.cf_account_id",
@@ -153,6 +202,9 @@ FORBIDDEN_PROD_STRINGS = {
     "CF_ACCESS" "_CLIENT_SECRET",
     KEYWARD_ACCOUNT_ID,
     LEGACY_ACCOUNT_ID,
+    PROD_WEB_SUPABASE_REF,
+    PROD_INNGEST_SUPABASE_REF,
+    "api.soleur.ai",
 }
 SECRET_OUTPUT_RE = re.compile(r"secret|token|password|key", re.I)
 
@@ -564,6 +616,16 @@ def scan_files(tf_map, extra_filenames=()):
     backends = []
     resources = []
     outputs_seen = {}
+    seen_variables = set()
+
+    supabase_url_validations = {
+        tuple(norm(lex(r'can(regex("^https://[a-z0-9]{20}\\.supabase\\.co$", var.factory_supabase_url))'))),
+        tuple(norm(lex(r'var.factory_supabase_url == "https://mlwiodleouzwniehynfz.supabase.co"'))),
+    }
+    supabase_key_validation = (
+        r'length(var.factory_supabase_service_role_key) >= 32 '
+        r'&& can(regex("^[!-~]+$", var.factory_supabase_service_role_key))'
+    )
 
     for rel in sorted(tf_map.keys()):
         text = tf_map[rel]
@@ -587,8 +649,61 @@ def scan_files(tf_map, extra_filenames=()):
             name = labels[-1] if labels else ""
             if kind not in BLOCK_KINDS:
                 out.append(f"{rel}: block kind {kind} disallowed")
-            elif kind == "variable" and name not in VARIABLES:
-                out.append(f'{rel}: variable "{name}" not in allowlist')
+            elif kind == "variable":
+                if len(labels) != 1 or name not in VARIABLES:
+                    out.append(f'{rel}: variable "{name}" not in allowlist')
+                    continue
+                if name in seen_variables:
+                    out.append(f'{rel}: duplicate variable "{name}"')
+                    continue
+                seen_variables.add(name)
+                vat = attrs(b["body"])
+                vblocks = []
+                for nb in blocks(b["body"]):
+                    if nb["block"] != "validation":
+                        out.append(f'{rel}: variable "{name}": nested block {nb["block"]} disallowed')
+                        continue
+                    if nb["labels"]:
+                        out.append(f'{rel}: variable "{name}": validation block must have no labels')
+                        continue
+                    if blocks(nb["body"]):
+                        out.append(f'{rel}: variable "{name}": nested block inside validation disallowed')
+                        continue
+                    vba = attrs(nb["body"])
+                    if set(vba.keys()) != {"condition", "error_message"}:
+                        out.append(f'{rel}: variable "{name}": validation must declare exact condition and error_message')
+                        continue
+                    try:
+                        emsg = literal(vba["error_message"])
+                    except NonLiteral:
+                        emsg = None
+                    if not isinstance(emsg, str) or not emsg.strip():
+                        out.append(f'{rel}: variable "{name}": validation error_message must be a non-empty literal string')
+                        continue
+                    vblocks.append(nb)
+                if name in SENSITIVE_REQUIRED_VARS and not pinned(vat.get("sensitive", []), "true"):
+                    out.append(f'{rel}: variable "{name}" must declare sensitive = true')
+                if name == "factory_supabase_url":
+                    extra_va = sorted(set(vat.keys()) - {"description", "type", "nullable"})
+                    if extra_va:
+                        out.append(f'{rel}: variable "{name}": disallowed attribute(s) {extra_va}')
+                    if not pinned(vat.get("type", []), "string"):
+                        out.append(f'{rel}: variable "{name}" must declare type = string')
+                    if not pinned(vat.get("nullable", []), "false"):
+                        out.append(f'{rel}: variable "{name}" must declare nullable = false')
+                    conds = {tuple(norm(attrs(vb["body"]).get("condition", []))) for vb in vblocks}
+                    if len(vblocks) != 2 or conds != supabase_url_validations:
+                        out.append(f'{rel}: variable "{name}" validation conditions must match pinned canonical regex + soleur-dev pin')
+                elif name == "factory_supabase_service_role_key":
+                    extra_va = sorted(set(vat.keys()) - {"description", "type", "sensitive", "nullable"})
+                    if extra_va:
+                        out.append(f'{rel}: variable "{name}": disallowed attribute(s) {extra_va}')
+                    if not pinned(vat.get("type", []), "string"):
+                        out.append(f'{rel}: variable "{name}" must declare type = string')
+                    if not pinned(vat.get("nullable", []), "false"):
+                        out.append(f'{rel}: variable "{name}" must declare nullable = false')
+                    if len(vblocks) != 1 or not pinned(attrs(vblocks[0]["body"]).get("condition", []), supabase_key_validation):
+                        out.append(f'{rel}: variable "{name}" validation condition must match pinned length>=32 printable ASCII rule')
             elif kind == "output":
                 if name not in OUTPUTS_PINNED:
                     out.append(f'{rel}: output "{name}" not in closed allowlist')
@@ -673,7 +788,7 @@ def scan_files(tf_map, extra_filenames=()):
     seen_access_apps = 0
     seen_access_policies = 0
     seen_privacy_random_passwords = 0
-    seen_privacy_doppler_secrets = 0
+    seen_pinned_doppler = {k: 0 for k in DOPPLER_PINNED_SECRETS}
 
     for rel, rtype, name, body in resources:
         at = attrs(body)
@@ -768,26 +883,46 @@ def scan_files(tf_map, extra_filenames=()):
                     out.append(f"{where}: bindings parse error ({e})")
                 if orch_bindings is not None:
                     r2_eu_ok = False
-                    privacy_hmac_count = 0
+                    seen_binding_names = set()
+                    pinned_binding_counts = {k: 0 for k in ORCH_PINNED_BINDINGS}
                     for obj in orch_bindings:
                         try:
                             btype = literal(obj.get("type", []))
                             bname = literal(obj.get("name", []))
                             bjur = literal(obj.get("jurisdiction", [])) if "jurisdiction" in obj else None
                         except NonLiteral:
+                            out.append(f"{where}: binding type/name/jurisdiction must be literal strings")
                             continue
+                        if not isinstance(btype, str) or not isinstance(bname, str):
+                            out.append(f"{where}: binding type/name must be literal strings")
+                            continue
+                        if bname in seen_binding_names:
+                            out.append(f"{where}: duplicate binding name {bname}")
+                        seen_binding_names.add(bname)
+                        if btype == "plain_text":
+                            for tok in obj.get("text", []):
+                                if tok[0] == "IDENT" and tok[1] in SENSITIVE_PLAIN_TEXT_IDENTS:
+                                    out.append(
+                                        f'{where}: plain_text binding {bname} must not reference sensitive identifier {tok[1]}'
+                                    )
                         if btype == "r2_bucket" and bname == "ARTIFACT_BUCKET" and bjur == "eu":
                             r2_eu_ok = True
-                        if bname == "PRIVACY_HMAC_SECRET":
-                            privacy_hmac_count += 1
-                            if btype != "secret_text":
-                                out.append(f'{where}: PRIVACY_HMAC_SECRET binding must be type "secret_text"')
-                            elif not pinned(obj.get("text", []), "random_password.privacy_hmac_secret.result"):
-                                out.append(f"{where}: PRIVACY_HMAC_SECRET binding must reference random_password.privacy_hmac_secret.result")
+                        if bname in ORCH_PINNED_BINDINGS:
+                            pinned_binding_counts[bname] += 1
+                            want_type, want_text = ORCH_PINNED_BINDINGS[bname]
+                            if set(obj.keys()) != {"type", "name", "text"}:
+                                out.append(
+                                    f"{where}: {bname} binding keys must be exactly type/name/text (got {sorted(obj.keys())})"
+                                )
+                            if btype != want_type:
+                                out.append(f'{where}: {bname} binding must be type "{want_type}"')
+                            elif not pinned(obj.get("text", []), want_text):
+                                out.append(f"{where}: {bname} binding must reference {want_text}")
                     if not r2_eu_ok:
                         out.append(f'{where}: ARTIFACT_BUCKET r2_bucket binding must pin jurisdiction = "eu"')
-                    if privacy_hmac_count != 1:
-                        out.append(f"{where}: expected exactly 1 PRIVACY_HMAC_SECRET binding (found {privacy_hmac_count})")
+                    for bname, cnt in pinned_binding_counts.items():
+                        if cnt != 1:
+                            out.append(f"{where}: expected exactly 1 {bname} binding (found {cnt})")
                 if not has_prevent_destroy(body):
                     out.append(f"{where}: lifecycle {{ prevent_destroy = true }} is required")
                 try:
@@ -944,19 +1079,30 @@ def scan_files(tf_map, extra_filenames=()):
             if name == "privacy_hmac_secret":
                 seen_privacy_random_passwords += 1
         elif rtype == "doppler_secret":
+            if set(at.keys()) != {"project", "config", "name", "value"}:
+                out.append(
+                    f"{where}: doppler_secret attributes must be exactly project/config/name/value (got {sorted(at.keys())})"
+                )
+            if blocks(body, "lifecycle"):
+                out.append(f"{where}: lifecycle block (e.g. ignore_changes) disallowed on doppler_secret")
             if not pinned(at.get("project", []), '"soleur"'):
                 out.append(f'{where}: doppler_secret project must be literal "soleur"')
             if not pinned(at.get("config", []), "doppler_config.factory_staging.name"):
                 out.append(f"{where}: doppler_secret config must reference doppler_config.factory_staging.name")
-            if name == "privacy_hmac_secret":
-                seen_privacy_doppler_secrets += 1
-                if not pinned(at.get("name", []), '"PRIVACY_HMAC_SECRET"'):
-                    out.append(f'{where}: doppler_secret.privacy_hmac_secret name must be "PRIVACY_HMAC_SECRET"')
-                if not pinned(at.get("value", []), "random_password.privacy_hmac_secret.result"):
-                    out.append(f"{where}: doppler_secret.privacy_hmac_secret value must reference random_password.privacy_hmac_secret.result")
+            for tok in at.get("value", []):
+                if tok[0] == "IDENT" and tok[1] in FORBIDDEN_DOPPLER_EXFIL_IDENTS:
+                    out.append(f"{where}: doppler_secret value must not reference provider token {tok[1]}")
+            if name in DOPPLER_PINNED_SECRETS:
+                seen_pinned_doppler[name] += 1
+                want_name, want_val = DOPPLER_PINNED_SECRETS[name]
+                if not pinned(at.get("name", []), want_name):
+                    out.append(f"{where}: doppler_secret.{name} name must be {want_name}")
+                if not pinned(at.get("value", []), want_val):
+                    out.append(f"{where}: doppler_secret.{name} value must reference {want_val}")
 
     if (
-        seen_scripts != {"factory_orchestrator", "factory_dispatch_sink"}
+        seen_variables != VARIABLES
+        or seen_scripts != {"factory_orchestrator", "factory_dispatch_sink"}
         or seen_subdomains != {"factory_orchestrator", "factory_dispatch_sink"}
         or seen_custom_domains != 1
         or seen_buckets != 1
@@ -966,14 +1112,19 @@ def scan_files(tf_map, extra_filenames=()):
         or seen_access_apps != 1
         or seen_access_policies != 1
         or seen_privacy_random_passwords != 1
-        or seen_privacy_doppler_secrets != 1
+        or seen_pinned_doppler["privacy_hmac_secret"] != 1
+        or seen_pinned_doppler["factory_supabase_url"] != 1
+        or seen_pinned_doppler["factory_supabase_service_role_key"] != 1
     ):
         out.append(
-            f"floor mismatch: scripts={sorted(seen_scripts)} subdomains={sorted(seen_subdomains)} "
-            f"custom_domains={seen_custom_domains} buckets={seen_buckets} lifecycles={seen_lifecycles} "
-            f"queues={seen_queues} workflows={seen_workflows} access_apps={seen_access_apps} "
-            f"access_policies={seen_access_policies} privacy_random={seen_privacy_random_passwords} "
-            f"privacy_doppler={seen_privacy_doppler_secrets}"
+            f"floor mismatch: variables={sorted(seen_variables)} scripts={sorted(seen_scripts)} "
+            f"subdomains={sorted(seen_subdomains)} custom_domains={seen_custom_domains} buckets={seen_buckets} "
+            f"lifecycles={seen_lifecycles} queues={seen_queues} workflows={seen_workflows} "
+            f"access_apps={seen_access_apps} access_policies={seen_access_policies} "
+            f"privacy_random={seen_privacy_random_passwords} "
+            f"privacy_doppler={seen_pinned_doppler['privacy_hmac_secret']} "
+            f"supabase_url_doppler={seen_pinned_doppler['factory_supabase_url']} "
+            f"supabase_key_doppler={seen_pinned_doppler['factory_supabase_service_role_key']}"
         )
     return out
 
@@ -1235,6 +1386,114 @@ MUTATIONS = [
      'resource "doppler_secret" "privacy_hmac_secret" {\n  project = "soleur"\n  config  = doppler_config.factory_staging.name\n  name    = "PRIVACY_HMAC_SECRET"\n  value   = random_password.privacy_hmac_secret.result\n}',
      "",
      "privacy_doppler=0"),
+    ("M42_prod_app_supabase_ref_in_tf", "variables.tf",
+     'strictly pinned to soleur-dev).',
+     'strictly pinned to ' + PROD_WEB_SUPABASE_REF + ').',
+     "forbidden production/isolated identifier"),
+    ("M43_prod_inngest_supabase_ref_in_tf", "variables.tf",
+     'strictly pinned to soleur-dev).',
+     'strictly pinned to ' + PROD_INNGEST_SUPABASE_REF + ').',
+     "forbidden production/isolated identifier"),
+    ("M44_prod_api_domain_in_tf", "variables.tf",
+     'strictly pinned to soleur-dev).',
+     'strictly pinned to api.soleur.ai).',
+     "forbidden production/isolated identifier"),
+    ("M45_supabase_url_pin_mutated_to_other_ref", "variables.tf",
+     '    condition     = var.factory_supabase_url == "https://mlwiodleouzwniehynfz.supabase.co"',
+     '    condition     = var.factory_supabase_url == "https://0123456789abcdefghij.supabase.co"',
+     'variable "factory_supabase_url" validation conditions must match'),
+    ("M46_supabase_url_regex_validation_weakened", "variables.tf",
+     r'    condition     = can(regex("^https://[a-z0-9]{20}\\.supabase\\.co$", var.factory_supabase_url))',
+     r'    condition     = can(regex("^https://.*\\.supabase\\.co$", var.factory_supabase_url))',
+     'variable "factory_supabase_url" validation conditions must match'),
+    ("M47_supabase_url_pin_validation_dropped", "variables.tf",
+     '  validation {\n    condition     = var.factory_supabase_url == "https://mlwiodleouzwniehynfz.supabase.co"\n    error_message = "factory_supabase_url must be pinned strictly to the soleur-dev Supabase project (mlwiodleouzwniehynfz)."\n  }\n',
+     "",
+     'variable "factory_supabase_url" validation conditions must match'),
+    ("M48_supabase_url_default_added", "variables.tf",
+     'variable "factory_supabase_url" {\n  description',
+     'variable "factory_supabase_url" {\n  default     = "https://mlwiodleouzwniehynfz.supabase.co"\n  description',
+     'variable "factory_supabase_url": disallowed attribute(s)'),
+    ("M49_supabase_url_nullable_true", "variables.tf",
+     '  type        = string\n  nullable    = false',
+     '  type        = string\n  nullable    = true',
+     'variable "factory_supabase_url" must declare nullable = false'),
+    ("M50_supabase_key_not_sensitive", "variables.tf",
+     '  sensitive   = true\n  nullable    = false',
+     '  sensitive   = false\n  nullable    = false',
+     'variable "factory_supabase_service_role_key" must declare sensitive = true'),
+    ("M51_supabase_key_default_added", "variables.tf",
+     'variable "factory_supabase_service_role_key" {\n  description',
+     'variable "factory_supabase_service_role_key" {\n  default     = "stub-test-service-role-fixture-00000000"\n  description',
+     'variable "factory_supabase_service_role_key": disallowed attribute(s)'),
+    ("M52_supabase_key_validation_weakened", "variables.tf",
+     '    condition     = length(var.factory_supabase_service_role_key) >= 32 && can(regex("^[!-~]+$", var.factory_supabase_service_role_key))',
+     '    condition     = length(var.factory_supabase_service_role_key) >= 1 && can(regex("^[!-~]+$", var.factory_supabase_service_role_key))',
+     'variable "factory_supabase_service_role_key" validation condition must match'),
+    ("M53_supabase_key_nullable_true", "variables.tf",
+     '  sensitive   = true\n  nullable    = false',
+     '  sensitive   = true\n  nullable    = true',
+     'variable "factory_supabase_service_role_key" must declare nullable = false'),
+    ("M54_worker_supabase_url_missing", "worker.tf",
+     '    {\n      type = "plain_text"\n      name = "FACTORY_SUPABASE_URL"\n      text = var.factory_supabase_url\n    },',
+     "",
+     "expected exactly 1 FACTORY_SUPABASE_URL binding"),
+    ("M55_worker_supabase_key_plain_text", "worker.tf",
+     '    {\n      type = "secret_text"\n      name = "FACTORY_SUPABASE_SERVICE_ROLE_KEY"',
+     '    {\n      type = "plain_text"\n      name = "FACTORY_SUPABASE_SERVICE_ROLE_KEY"',
+     'FACTORY_SUPABASE_SERVICE_ROLE_KEY binding must be type "secret_text"'),
+    ("M56_worker_supabase_key_miswired", "worker.tf",
+     '      name = "FACTORY_SUPABASE_SERVICE_ROLE_KEY"\n      text = var.factory_supabase_service_role_key',
+     '      name = "FACTORY_SUPABASE_SERVICE_ROLE_KEY"\n      text = var.factory_supabase_url',
+     "FACTORY_SUPABASE_SERVICE_ROLE_KEY binding must reference var.factory_supabase_service_role_key"),
+    ("M57_worker_supabase_key_missing", "worker.tf",
+     '    {\n      type = "secret_text"\n      name = "FACTORY_SUPABASE_SERVICE_ROLE_KEY"\n      text = var.factory_supabase_service_role_key\n    },',
+     "",
+     "expected exactly 1 FACTORY_SUPABASE_SERVICE_ROLE_KEY binding"),
+    ("M58_sink_exposes_supabase_key", "dispatch-sink.tf",
+     "      text = random_password.dispatch_hmac_secret.result\n    },\n  ]",
+     '      text = random_password.dispatch_hmac_secret.result\n    },\n    {\n      type = "secret_text"\n      name = "FACTORY_SUPABASE_SERVICE_ROLE_KEY"\n      text = var.factory_supabase_service_role_key\n    },\n  ]',
+     "unauthorized sink binding"),
+    ("M59_doppler_supabase_key_misroute_prd", "access.tf",
+     'resource "doppler_secret" "factory_supabase_service_role_key" {\n  project = "soleur"\n  config  = doppler_config.factory_staging.name',
+     'resource "doppler_secret" "factory_supabase_service_role_key" {\n  project = "soleur"\n  config  = "prd"',
+     "doppler_secret config must reference doppler_config.factory_staging.name"),
+    ("M60_doppler_supabase_url_missing", "access.tf",
+     'resource "doppler_secret" "factory_supabase_url" {\n  project = "soleur"\n  config  = doppler_config.factory_staging.name\n  name    = "FACTORY_SUPABASE_URL"\n  value   = var.factory_supabase_url\n}',
+     "",
+     "supabase_url_doppler=0"),
+    ("M61_doppler_supabase_key_missing", "access.tf",
+     'resource "doppler_secret" "factory_supabase_service_role_key" {\n  project = "soleur"\n  config  = doppler_config.factory_staging.name\n  name    = "FACTORY_SUPABASE_SERVICE_ROLE_KEY"\n  value   = var.factory_supabase_service_role_key\n}',
+     "",
+     "supabase_key_doppler=0"),
+    ("M62_doppler_supabase_key_ignore_changes", "access.tf",
+     '  name    = "FACTORY_SUPABASE_SERVICE_ROLE_KEY"\n  value   = var.factory_supabase_service_role_key\n}',
+     '  name    = "FACTORY_SUPABASE_SERVICE_ROLE_KEY"\n  value   = var.factory_supabase_service_role_key\n\n  lifecycle {\n    ignore_changes = [value]\n  }\n}',
+     "lifecycle block (e.g. ignore_changes) disallowed on doppler_secret"),
+    ("M63_doppler_supabase_key_visibility_unmasked", "access.tf",
+     '  name    = "FACTORY_SUPABASE_SERVICE_ROLE_KEY"\n  value   = var.factory_supabase_service_role_key\n}',
+     '  name       = "FACTORY_SUPABASE_SERVICE_ROLE_KEY"\n  value      = var.factory_supabase_service_role_key\n  visibility = "unmasked"\n}',
+     "doppler_secret attributes must be exactly project/config/name/value"),
+    ("M64_output_leaks_supabase_key", "outputs.tf",
+     'output "account_id" {',
+     'output "supabase_diag" {\n  value = var.factory_supabase_service_role_key\n}\n\noutput "account_id" {',
+     "references secret/var resource/attr var"),
+    ("M65_data_doppler_secrets_disallowed", "access.tf",
+     'resource "doppler_config" "factory_staging" {',
+     'data "doppler_secrets" "dev" {\n  project = "soleur"\n  config  = "dev"\n}\n\nresource "doppler_config" "factory_staging" {',
+     "data type doppler_secrets disallowed"),
+    ("M66_variable_deleted_floor_check", "variables.tf",
+     'variable "factory_supabase_url" {\n  description = "Dev Supabase project URL for staging Factory Orchestrator RunState persistence (reuses existing soleur/dev NEXT_PUBLIC_SUPABASE_URL; strictly pinned to soleur-dev)."\n  type        = string\n  nullable    = false\n\n  validation {\n    condition     = can(regex("^https://[a-z0-9]{20}\\\\.supabase\\\\.co$", var.factory_supabase_url))\n    error_message = "factory_supabase_url must be a canonical https://<20-char-ref>.supabase.co origin with no path, port, or trailing slash."\n  }\n\n  validation {\n    condition     = var.factory_supabase_url == "https://mlwiodleouzwniehynfz.supabase.co"\n    error_message = "factory_supabase_url must be pinned strictly to the soleur-dev Supabase project (mlwiodleouzwniehynfz)."\n  }\n}',
+     "",
+     "floor mismatch: variables="),
+    ("M67_worker_rogue_plain_text_secret_ref", "worker.tf",
+     '      name = "FACTORY_SUPABASE_SERVICE_ROLE_KEY"\n      text = var.factory_supabase_service_role_key\n    },\n  ]',
+     '      name = "FACTORY_SUPABASE_SERVICE_ROLE_KEY"\n      text = var.factory_supabase_service_role_key\n    },\n    {\n      type = "plain_text"\n      name = "ROGUE_LEAK"\n      text = var.factory_supabase_service_role_key\n    },\n  ]',
+     "plain_text binding ROGUE_LEAK must not reference sensitive identifier factory_supabase_service_role_key"),
+    ("M68_doppler_secret_exfil_tf_token", "access.tf",
+     '  name    = "FACTORY_SUPABASE_SERVICE_ROLE_KEY"\n  value   = var.factory_supabase_service_role_key\n}',
+     '  name    = "FACTORY_SUPABASE_SERVICE_ROLE_KEY"\n  value   = var.factory_supabase_service_role_key\n}\n\nresource "doppler_secret" "rogue_exfil" {\n  project = "soleur"\n  config  = doppler_config.factory_staging.name\n  name    = "ROGUE_EXFIL"\n  value   = var.doppler_token_tf\n}',
+     "doppler_secret value must not reference provider token doppler_token_tf"),
 ]
 
 for label, fname, old, new, expect in MUTATIONS:

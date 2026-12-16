@@ -90,6 +90,16 @@ resource "cloudflare_workers_script" "factory_orchestrator" {
       name = "FACTORY_STAGING_ACCESS_CLIENT_SECRET"
       text = cloudflare_zero_trust_access_service_token.factory_staging_dispatch.client_secret
     },
+    {
+      type = "plain_text"
+      name = "FACTORY_SUPABASE_URL"
+      text = var.factory_supabase_url
+    },
+    {
+      type = "secret_text"
+      name = "FACTORY_SUPABASE_SERVICE_ROLE_KEY"
+      text = var.factory_supabase_service_role_key
+    },
   ]
 
   migrations = {
