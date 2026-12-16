@@ -146,7 +146,9 @@ export type GuardRefusalReason =
   | "host_not_in_staging_allowlist"
   | "https_required"
   | "missing_required_secret"
-  | "non_eu_jurisdiction_refused";
+  | "non_eu_jurisdiction_refused"
+  | "run_repo_not_configured"
+  | "invalid_dispatch_mode";
 
 export interface HealthSignal {
   readonly source: "ci" | "deploy" | "service_health";
@@ -279,6 +281,81 @@ export interface RunStateRepository {
     expectedVersion: number,
     patch: Partial<Omit<RunState, "runId" | "tenantId" | "projectId" | "repoId" | "version">>,
   ): Promise<{ readonly ok: true; readonly state: RunState } | { readonly ok: false; readonly reason: string }>;
+  listActiveRunsByTenant?(tenantId: string, limit?: number): Promise<readonly RunState[]>;
+  eraseTenantState?(tenantId: string): Promise<{
+    readonly deletedRuns: number;
+    readonly deletedApprovals: number;
+    readonly deletedIntents: number;
+  }>;
+}
+
+export type FactoryActionType = "merge_pr" | "deploy_release" | "raise_spend_cap";
+export type FactoryActionIntentStatus = "pending" | "dispatched" | "reconciled" | "cancelled";
+
+export interface FactoryActionIntentRecord {
+  readonly operationId: string;
+  readonly approvalId: string;
+  readonly tenantId: string;
+  readonly projectId: string;
+  readonly runId: string;
+  readonly actionType: FactoryActionType;
+  readonly artifactDigest?: string;
+  readonly headSha?: string | null;
+  readonly policyVersion?: string;
+  readonly status: FactoryActionIntentStatus;
+  readonly fencingSeq: number | null;
+  readonly guardEpoch: number | null;
+  readonly createdAtIso?: string;
+}
+
+export interface FactoryApprovalPersistencePort {
+  createApproval(input: {
+    readonly approvalId: string;
+    readonly tenantId: string;
+    readonly projectId: string;
+    readonly runId: string;
+    readonly approvalType: ApprovalType;
+    readonly artifactDigest: string;
+    readonly headSha: string | null;
+    readonly policyVersion: string;
+    readonly requestedBy: string;
+    readonly expiresAtIso: string;
+  }): Promise<{ readonly ok: true; readonly approval: ApprovalRecord } | { readonly ok: false; readonly reason: string }>;
+  decideApproval(
+    approvalId: string,
+    decision: "approved" | "rejected",
+    decidedBy: string,
+    nowIso?: string,
+  ): Promise<{ readonly ok: true; readonly approval: ApprovalRecord } | { readonly ok: false; readonly reason: string }>;
+  invalidateOnHeadShaChange(
+    runId: string,
+    newHeadSha: string,
+    nowIso?: string,
+  ): Promise<{ readonly ok: true; readonly invalidatedCount: number } | { readonly ok: false; readonly reason: string }>;
+  consumeApprovalAndCreateIntent(input: {
+    readonly approvalId: string;
+    readonly operationId: string;
+    readonly tenantId: string;
+    readonly projectId: string;
+    readonly runId: string;
+    readonly approvalType: ApprovalType;
+    readonly actionType: FactoryActionType;
+    readonly artifactDigest: string;
+    readonly headSha: string | null;
+    readonly policyVersion: string;
+    readonly fencingSeq?: number | null;
+    readonly guardEpoch?: number | null;
+    readonly nowIso?: string;
+  }): Promise<{ readonly ok: true; readonly intent: FactoryActionIntentRecord } | { readonly ok: false; readonly reason: string }>;
+  transitionActionIntent(
+    operationId: string,
+    nextStatus: FactoryActionIntentStatus,
+    fencingSeq?: number | null,
+    guardEpoch?: number | null,
+  ): Promise<
+    | { readonly ok: true; readonly idempotentReplay: boolean; readonly intent: FactoryActionIntentRecord }
+    | { readonly ok: false; readonly reason: string }
+  >;
 }
 
 /** Provider-agnostic durable workflow orchestrator port (ADR-344 §2.2). */
@@ -413,6 +490,8 @@ export interface PrivacyEraseResponse {
   readonly verifiedEmpty: boolean;
   readonly tombstoneInstalled: true;
   readonly tombstoneExpiresAtIso: string;
+  readonly cancelledRunCount?: number;
+  readonly postgresRowsDeleted?: number;
 }
 
 /** Provider-agnostic pre-redacted artifact storage port (ADR-344 §1.8). */

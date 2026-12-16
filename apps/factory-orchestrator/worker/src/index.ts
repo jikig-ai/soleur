@@ -78,6 +78,7 @@ export interface FactoryWorkerEnv {
   readonly CALLBACK_HMAC_SECRET: string;
   readonly MAIN_GUARD_INTERNAL_SECRET: string;
   readonly PRIVACY_HMAC_SECRET?: string;
+  readonly requireRunRepoForErase?: boolean;
   readonly orchestrator?: OrchestratorProvider;
   readonly runRepo?: RunStateRepository;
   readonly mainGuardNamespace?: MainGuardDONamespace;
@@ -332,6 +333,126 @@ async function handlePrivacyRequest(
 
     switch (privacyRoute.action) {
       case "erase": {
+        if (
+          env.requireRunRepoForErase === true &&
+          (env.runRepo === undefined ||
+            env.runRepo.listActiveRunsByTenant === undefined ||
+            env.runRepo.eraseTenantState === undefined)
+        ) {
+          sink.emit({
+            event: "run_repo_not_configured",
+            level: "error",
+            reason: "run_repo_not_configured",
+            surface: "privacy_api",
+            extra: { route: routeTag, tenantIdHash },
+          });
+          return jsonResponse({ status: "error", reason: "run_repo_not_configured" }, 503);
+        }
+
+        // 1. Install 30d tombstone FIRST so concurrent dispatches & callbacks fail closed.
+        const tombstone = await store.installTenantTombstone(tenantId);
+
+        let cancelledRunCount: number | undefined;
+        let postgresRowsDeleted: number | undefined;
+
+        // 2. If runRepo is bound, cancel active workflows in bounded batches & erase Postgres rows.
+        if (env.runRepo !== undefined) {
+          let cancelled = 0;
+          if (env.runRepo.listActiveRunsByTenant !== undefined) {
+            const MAX_CANCEL_BATCHES = 20;
+            const CANCEL_BATCH_SIZE = 100;
+            const seenRunIds = new Set<string>();
+            let cancelIncomplete = false;
+
+            for (let batchIdx = 0; batchIdx < MAX_CANCEL_BATCHES; batchIdx += 1) {
+              const activeRuns = await env.runRepo.listActiveRunsByTenant(tenantId, CANCEL_BATCH_SIZE);
+              if (activeRuns.length === 0) {
+                break;
+              }
+              if (env.orchestrator === undefined) {
+                cancelIncomplete = true;
+                break;
+              }
+              let progressed = false;
+              for (const run of activeRuns) {
+                if (seenRunIds.has(run.runId)) {
+                  continue;
+                }
+                seenRunIds.add(run.runId);
+                try {
+                  await env.orchestrator.cancelRun(run.runId);
+                  cancelled += 1;
+                  progressed = true;
+                } catch {
+                  cancelIncomplete = true;
+                  break;
+                }
+              }
+              if (cancelIncomplete || !progressed) {
+                cancelIncomplete = true;
+                break;
+              }
+              if (batchIdx === MAX_CANCEL_BATCHES - 1) {
+                const remaining = await env.runRepo.listActiveRunsByTenant(tenantId, 1);
+                if (remaining.length > 0) {
+                  cancelIncomplete = true;
+                }
+              }
+            }
+
+            if (cancelIncomplete) {
+              sink.emit({
+                event: "art17_purge_incomplete",
+                level: "error",
+                reason: "art17_purge_incomplete",
+                surface: "privacy_api",
+                extra: { route: routeTag, tenantIdHash, cancelledRunCount: cancelled, phase: "cancel_runs" },
+              });
+              const incompleteBody: PrivacyEraseResponse = {
+                status: "incomplete",
+                reason: "art17_purge_incomplete",
+                tenantId,
+                deletedCount: 0,
+                pagesScanned: 0,
+                verifiedEmpty: false,
+                tombstoneInstalled: true,
+                tombstoneExpiresAtIso: tombstone.tombstoneExpiresAtIso,
+                cancelledRunCount: cancelled,
+              };
+              return jsonResponse(incompleteBody, 503);
+            }
+          }
+          cancelledRunCount = cancelled;
+
+          if (env.runRepo.eraseTenantState !== undefined) {
+            try {
+              const pgRes = await env.runRepo.eraseTenantState(tenantId);
+              postgresRowsDeleted = pgRes.deletedRuns + pgRes.deletedApprovals + pgRes.deletedIntents;
+            } catch {
+              sink.emit({
+                event: "art17_purge_incomplete",
+                level: "error",
+                reason: "art17_purge_incomplete",
+                surface: "privacy_api",
+                extra: { route: routeTag, tenantIdHash, cancelledRunCount: cancelled, phase: "postgres_erase" },
+              });
+              const incompleteBody: PrivacyEraseResponse = {
+                status: "incomplete",
+                reason: "art17_purge_incomplete",
+                tenantId,
+                deletedCount: 0,
+                pagesScanned: 0,
+                verifiedEmpty: false,
+                tombstoneInstalled: true,
+                tombstoneExpiresAtIso: tombstone.tombstoneExpiresAtIso,
+                cancelledRunCount: cancelled,
+              };
+              return jsonResponse(incompleteBody, 503);
+            }
+          }
+        }
+
+        // 3. Purge R2 objects across all retention classes (preserves tombstone TTL) & verify empty.
         const purge = await store.purgeTenantArtifacts(tenantId);
         if (!purge.verifiedEmpty) {
           const incompleteBody: PrivacyEraseResponse = {
@@ -343,6 +464,8 @@ async function handlePrivacyRequest(
             verifiedEmpty: false,
             tombstoneInstalled: true,
             tombstoneExpiresAtIso: purge.tombstoneExpiresAtIso,
+            ...(cancelledRunCount !== undefined ? { cancelledRunCount } : {}),
+            ...(postgresRowsDeleted !== undefined ? { postgresRowsDeleted } : {}),
           };
           return jsonResponse(incompleteBody, 503);
         }
@@ -355,6 +478,8 @@ async function handlePrivacyRequest(
             tenantIdHash,
             deletedCount: purge.deletedCount,
             pagesScanned: purge.pagesScanned,
+            ...(cancelledRunCount !== undefined ? { cancelledRunCount } : {}),
+            ...(postgresRowsDeleted !== undefined ? { postgresRowsDeleted } : {}),
           },
         });
         const okBody: PrivacyEraseResponse = {
@@ -365,6 +490,8 @@ async function handlePrivacyRequest(
           verifiedEmpty: true,
           tombstoneInstalled: true,
           tombstoneExpiresAtIso: purge.tombstoneExpiresAtIso,
+          ...(cancelledRunCount !== undefined ? { cancelledRunCount } : {}),
+          ...(postgresRowsDeleted !== undefined ? { postgresRowsDeleted } : {}),
         };
         return jsonResponse(okBody, 200);
       }

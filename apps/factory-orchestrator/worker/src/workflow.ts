@@ -679,9 +679,27 @@ export class FactoryRunWorkflow {
       }
     }
 
+    let effectiveStatus = targetStatus;
+    let effectiveReason = terminationReason;
+    if (
+      effectiveStatus !== "cancelled" &&
+      this.isTenantErased !== undefined &&
+      (await this.isTenantErased(params.tenantId))
+    ) {
+      this.telemetry.emit({
+        event: "workflow_tenant_erased_cancelled",
+        level: "warning",
+        reason: "tenant_erased",
+        surface: "workflow",
+        runId: params.runId,
+      });
+      effectiveStatus = "cancelled";
+      effectiveReason = "tenant_erased";
+    }
+
     const res = await this.runRepo.transitionRun(params.runId, current.version, {
-      status: targetStatus,
-      ...(terminationReason !== undefined ? { terminationReason } : {}),
+      status: effectiveStatus,
+      ...(effectiveReason !== undefined ? { terminationReason: effectiveReason } : {}),
       updatedAtIso: new Date(this.nowMs()).toISOString(),
     });
     if (!res.ok) {
@@ -694,7 +712,7 @@ export class FactoryRunWorkflow {
       });
       throw new Error(`RunStateRepository OCC conflict on ${params.runId}: ${res.reason}`);
     }
-    return targetStatus;
+    return effectiveStatus;
   }
 
   async run(params: FactoryRunParams, step: WorkflowStepPort): Promise<FactoryRunResult> {
@@ -1141,8 +1159,23 @@ export class CloudflareOrchestratorAdapter implements OrchestratorProvider {
         }
       }
     }
-    const instance = await this.binding.get(runId);
-    await instance.terminate();
+    try {
+      const instance = await this.binding.get(runId);
+      await instance.terminate();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/not[_ ]found|already[_ ]terminated|cannot terminate/i.test(msg)) {
+        this.telemetry?.emit({
+          event: "workflow_cancel_already_absent",
+          level: "warning",
+          reason: "workflow_instance_absent",
+          surface: "workflow",
+          runId,
+        });
+        return;
+      }
+      throw err;
+    }
   }
 }
 
