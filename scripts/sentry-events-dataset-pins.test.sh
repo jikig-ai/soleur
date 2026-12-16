@@ -100,7 +100,7 @@ eval_fresh() { # <file> <needle> <want>
   local file="$1" needle="$2" want="$3" errs=0 lines project_lines
   check_direct "$file" "$needle" "$want" "fresh-host-boot-trail org events row" || errs=$((errs + 1))
   lines="$(logical_lines "$file")"
-  project_lines="$(printf '%s\n' "$lines" | grep -F '/api/0/projects/${SENTRY_ORG}/${SENTRY_PROJECT}/events/' || true)"
+  project_lines="$(printf '%s\n' "$lines" | grep -F "/api/0/projects/\${SENTRY_ORG}/\${SENTRY_PROJECT}/events/" || true)"
   if [[ -z "$project_lines" ]]; then
     printf 'fresh-host-boot-trail project-events negative control: project-scoped fallback endpoint missing\n'
     errs=$((errs + 1))
@@ -114,12 +114,12 @@ eval_fresh() { # <file> <needle> <want>
 eval_rotate() { # <file>
   local file="$1" errs=0 lines org_count project_lines
   lines="$(logical_lines "$file")"
-  org_count="$(printf '%s\n' "$lines" | grep -oF '/organizations/${ORG}/events/?dataset=errors&' | wc -l | tr -d '[:space:]')"
+  org_count="$(printf '%s\n' "$lines" | grep -oF "/organizations/\${ORG}/events/?dataset=errors&" | wc -l | tr -d '[:space:]')"
   if [[ "${org_count:-0}" != "2" ]]; then
     printf 'rotate-sentry-actions-ro-token org rows: wanted exactly 2 organization /events/ URLs with dataset=errors, found %s\n' "${org_count:-0}"
     errs=$((errs + 1))
   fi
-  project_lines="$(printf '%s\n' "$lines" | grep -F '/projects/${ORG}/${PROJECT}/events/?per_page=1' || true)"
+  project_lines="$(printf '%s\n' "$lines" | grep -F "/projects/\${ORG}/\${PROJECT}/events/?per_page=1" || true)"
   if [[ -z "$project_lines" ]]; then
     printf 'rotate-sentry-actions-ro-token project row: project-scoped /events/ probe missing\n'
     errs=$((errs + 1))
@@ -141,9 +141,9 @@ eval_builder() { # <file> <dataset> — curl -G endpoint-paired --data-urlencode
   sq="--data-urlencode 'dataset=${dataset}'"
   dq='--data-urlencode "dataset=DATASET"'
   dq="${dq/DATASET/$dataset}"
-  n=0
-  grep -qF -- "$sq" <<< "$endpoint_lines" && n=$((n + 1))
-  grep -qF -- "$dq" <<< "$endpoint_lines" && n=$((n + 1))
+  sq_n="$(printf '%s\n' "$endpoint_lines" | grep -oF -- "$sq" | wc -l | tr -d '[:space:]')"
+  dq_n="$(printf '%s\n' "$endpoint_lines" | grep -oF -- "$dq" | wc -l | tr -d '[:space:]')"
+  n=$(( ${sq_n:-0} + ${dq_n:-0} ))
   if [[ "$n" -ne 1 ]]; then
     printf '%s: endpoint-paired curl -G builder does not carry exactly one --data-urlencode dataset=%s entry\n' "$file" "$dataset"
     errs=$((errs + 1))
@@ -226,8 +226,8 @@ eval_control() { # <file> <needle> <want> — compliant controls are pinned as-i
   base="$(basename "$file")"
   case "$base" in
     dispatch-recovery-sweeper-11211.sh)
-      check_direct "$file" '/organizations/jikigai-eu/events/?query=feature%3Aspawn-agent%20op%3Ainngest-enqueue&start=2026-10-26T00%3A00%3A00&end=${END_ISO}&dataset=errors' 1 'dispatch-recovery control enqueue URL' || errs=$((errs + 1))
-      check_direct "$file" '/organizations/jikigai-eu/events/?query=feature%3Aspawn-agent%20op%3Ainngest-replay-stale&start=2026-10-26T00%3A00%3A00&end=${END_ISO}&dataset=errors' 1 'dispatch-recovery control stale URL' || errs=$((errs + 1))
+      check_direct "$file" "/organizations/jikigai-eu/events/?query=feature%3Aspawn-agent%20op%3Ainngest-enqueue&start=2026-10-26T00%3A00%3A00&end=\${END_ISO}&dataset=errors" 1 'dispatch-recovery control enqueue URL' || errs=$((errs + 1))
+      check_direct "$file" "/organizations/jikigai-eu/events/?query=feature%3Aspawn-agent%20op%3Ainngest-replay-stale&start=2026-10-26T00%3A00%3A00&end=\${END_ISO}&dataset=errors" 1 'dispatch-recovery control stale URL' || errs=$((errs + 1))
       ;;
     *)
       check_direct "$file" "$needle" "$want" "$base control row" || errs=$((errs + 1))
@@ -341,9 +341,16 @@ check_true "noncompliant-first then compliant-second evaluates both rows and red
 empty_summary="$(eval_summary "$WORK/empty.rows")"
 check_true "empty manifest yields zero rows so the row-count/anti-vacuity floors reject it" test "$empty_summary" = "0 0"
 
+# Builder cardinality self-tests: grep -q can prove presence but not exact occurrence count.
+printf '%s\n' 'curl -G --data-urlencode '"'"'dataset=errors'"'"' "https://sentry.io/api/0/organizations/acme/events/"' > "$WORK/builder-compliant.sh"
+printf '%s\n' 'curl -G --data-urlencode '"'"'dataset=errors'"'"' --data-urlencode '"'"'dataset=errors'"'"' "https://sentry.io/api/0/organizations/acme/events/"' > "$WORK/builder-duplicate.sh"
+check_true "curl -G builder self-test accepts exactly one endpoint-paired dataset entry" eval_builder "$WORK/builder-compliant.sh" errors
+eval_builder_rejects() { ! eval_builder "$1" "$2" >/dev/null 2>&1; }
+check_true "curl -G builder self-test rejects a duplicated dataset entry" eval_builder_rejects "$WORK/builder-duplicate.sh" errors
+
 # FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
 # back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
-MIN_CASES=24
+MIN_CASES=26
 if (( cases < MIN_CASES )); then
   printf 'FATAL: only %d cases ran, floor is %d (a gutted manifest reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1
