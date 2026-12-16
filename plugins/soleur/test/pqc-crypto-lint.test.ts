@@ -962,12 +962,7 @@ describe("pqc-crypto-lint --staged blob scanning, symlink confinement, and ReDoS
       "-".repeat(200_000) + "\nmlkem\n" + "-".repeat(200_000) + "mlkem\n",
     );
 
-    const pyCheck = spawnSync(
-      "python3",
-      [
-        "-I",
-        "-c",
-        `import importlib.util, time, pathlib, sys
+    const redosBenchScript = `import importlib.util, time, pathlib, sys
 spec = importlib.util.spec_from_file_location("lint", sys.argv[1])
 mod = importlib.util.module_from_spec(spec); sys.modules["lint"] = mod; spec.loader.exec_module(mod)
 root = pathlib.Path(sys.argv[2])
@@ -984,12 +979,12 @@ for p in sorted(root.iterdir()):
         assert len(findings) >= 1, f"{p.name} expected >=1 finding, got 0"
     scanned += 1
 assert scanned == 10, f"expected 10 files, got {scanned}"
-print("OK")`,
-        script,
-        repo,
-      ],
-      { encoding: "utf8", env: gitCleanEnv(), timeout: SPAWN_TIMEOUT_MS },
-    );
+print("OK")`;
+    const pyCheck = spawnSync("python3", ["-I", "-c", redosBenchScript, script, repo], {
+      encoding: "utf8",
+      env: gitCleanEnv(),
+      timeout: SPAWN_TIMEOUT_MS,
+    });
     if (pyCheck.error || pyCheck.status !== 0) {
       throw new Error(
         `ReDoS benchmark failed (status=${String(pyCheck.status)}, err=${pyCheck.error?.message ?? "none"}): ${pyCheck.stderr ?? ""}`,
