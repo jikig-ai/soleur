@@ -40,4 +40,7 @@
 | ARCH-1/GH-1/CQ stale session-state/decision-challenges prose | stale-doc-after-T1-T2-rulings | architecture, git-history, code-quality | review fix commit |
 | ARCH-2/CQ/GH-2 stale plan preamble/provenance wording | stale-plan-placeholder-wording | architecture, code-quality, git-history | review fix commit |
 | TS-P3-1/CS-3 dead isStringLiteral(el.name) narrowing | dead-binding-name-narrowing | typescript, code-simplicity | review fix commit |
-| CS-2/CS-4/CS-5 duplicate predicate/ordering/quote rows | visitor-helper-dedup | code-simplicity | review fix commit |
+| CS-2/CS-4/CS-5 duplicate predicate/ordering/quote rows | visitor-helper-dedup | code-simplicity | review fix commit + fix-round 2 |
+| SE-R1/R2/R3/R4/TD-4 conditional/logical/sequence/param-default/chained/computed wrappers + unpinned `!`/`satisfies`/`<T>`/whenFalse | syntactic-wrapper-family-incomplete | structural-enumeration, test-design, code-quality, pattern-recognition, architecture, git-history, security | fix-round 2 commit |
+| SEC-1 walk `.ts`-only vs "Every server file" wording | census-scope-wording | security | fix-round 2 commit |
+| GH-4 tasks 2.1 stale variable-only wording | stale-doc-after-T2-r | git-history | fix-round 2 commit |
