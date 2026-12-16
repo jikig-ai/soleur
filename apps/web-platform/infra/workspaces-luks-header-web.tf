@@ -97,7 +97,7 @@ resource "doppler_secret" "workspaces_luks_web_header_bucket" {
   project    = "soleur"
   config     = doppler_config.workspaces_luks_web.name
   name       = "WORKSPACES_HEADER_BUCKET"
-  value      = cloudflare_r2_bucket.workspaces_luks_header_web.name
+  value      = cloudflare_r2_bucket.workspaces_luks_header_web_soleur.name
   visibility = "masked"
 }
 

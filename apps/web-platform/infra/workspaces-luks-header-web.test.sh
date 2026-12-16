@@ -73,7 +73,7 @@ attr() {
 # The three secrets: <resource name> <secret NAME> <value reference>
 SECRETS=(
   'workspaces_luks_web_key|WORKSPACES_LUKS_KEY|random_password.workspaces_luks_web.result'
-  'workspaces_luks_web_header_bucket|WORKSPACES_HEADER_BUCKET|cloudflare_r2_bucket.workspaces_luks_header_web.name'
+  'workspaces_luks_web_header_bucket|WORKSPACES_HEADER_BUCKET|cloudflare_r2_bucket.workspaces_luks_header_web_soleur.name'
   'workspaces_luks_web_header_r2_endpoint|WORKSPACES_HEADER_R2_ENDPOINT|local.r2_s3_endpoint'
 )
 
@@ -247,8 +247,9 @@ assert_holds "W2 the three secrets carry the right NAME, value reference, masked
 assert_mutation "W2 (key secret re-pointed to a literal)" p_secret_shape "$TF" 's/value([[:space:]]*)=([[:space:]]*)random_password\.workspaces_luks_web\.result/value\1=\2"hunter2"/'
 assert_mutation "W2 (key secret re-pointed to web-1's password)" p_secret_shape "$TF" 's/random_password\.workspaces_luks_web\.result/random_password.workspaces_luks.result/'
 assert_mutation "W2 (key secret name changed)" p_secret_shape "$TF" 's/"WORKSPACES_LUKS_KEY"/"WORKSPACES_LUKS_KEY_X"/'
-assert_mutation "W2 (bucket secret value is a literal, not the bucket reference)" p_secret_shape "$TF" 's/value([[:space:]]*)=([[:space:]]*)cloudflare_r2_bucket\.workspaces_luks_header_web\.name/value\1=\2"soleur-terraform-state"/'
-assert_mutation "W2 (bucket secret points at the WEB-1 bucket)" p_secret_shape "$TF" 's/value([[:space:]]*)=([[:space:]]*)cloudflare_r2_bucket\.workspaces_luks_header_web\.name/value\1=\2cloudflare_r2_bucket.workspaces_luks_header.name/'
+assert_mutation "W2 (bucket secret value is a literal, not the bucket reference)" p_secret_shape "$TF" 's/value([[:space:]]*)=([[:space:]]*)cloudflare_r2_bucket\.workspaces_luks_header_web_soleur\.name/value\1=\2"soleur-terraform-state"/'
+assert_mutation "W2 (bucket secret points at the WEB-1 bucket)" p_secret_shape "$TF" 's/value([[:space:]]*)=([[:space:]]*)cloudflare_r2_bucket\.workspaces_luks_header_web_soleur\.name/value\1=\2cloudflare_r2_bucket.workspaces_luks_header_soleur.name/'
+assert_mutation "W2 (bucket secret reverted to legacy bucket)" p_secret_shape "$TF" 's/value([[:space:]]*)=([[:space:]]*)cloudflare_r2_bucket\.workspaces_luks_header_web_soleur\.name/value\1=\2cloudflare_r2_bucket.workspaces_luks_header_web.name/'
 assert_mutation "W2 (endpoint secret value changed)" p_secret_shape "$TF" 's/value([[:space:]]*)=([[:space:]]*)local\.r2_s3_endpoint/value\1=\2"https:\/\/example.test"/'
 assert_mutation "W2 (config becomes a string literal)" p_secret_shape "$TF" '/"workspaces_luks_web_key"/,/^}/ s/config([[:space:]]*)=([[:space:]]*)doppler_config\.workspaces_luks_web\.name/config\1=\2"prd_workspaces_luks_web"/'
 assert_mutation "W2 (project changed)" p_secret_shape "$TF" '/"workspaces_luks_web_header_bucket"/,/^}/ s/project([[:space:]]*)=([[:space:]]*)"soleur"/project\1=\2"other"/'
@@ -301,10 +302,10 @@ assert_mutation_append "W8 (an output naming web-1's password)" p_never_names_we
   'output "leak" { value = random_password.workspaces_luks.result }'
 
 # --- Minimum-cardinality guard (a silent-empty harness must fail loud) ---------------------------
-# W1 1+5, W2 1+8, W3 1+6, W4 1+3, W5 1+2, W6 1+1, W7 1+14, W8 1+2 = 6 + 9 + 7 + 4 + 3 + 2 + 15 + 3 = 49.
+# W1 1+5, W2 1+9, W3 1+6, W4 1+3, W5 1+2, W6 1+1, W7 1+14, W8 1+2 = 6 + 10 + 7 + 4 + 3 + 2 + 15 + 3 = 50.
 total=$((passes + fails))
-if [ "$total" -lt 49 ]; then
-  echo "FAIL: ran only ${total} assertions (<49) — suite did not execute fully" >&2
+if [ "$total" -lt 50 ]; then
+  echo "FAIL: ran only ${total} assertions (<50) — suite did not execute fully" >&2
   exit 1
 fi
 

@@ -81,12 +81,23 @@ p_bucket_distinct() {
   echo 1
 }
 
-# H2 — WORKSPACES_HEADER_BUCKET's value is a REFERENCE to the bucket resource, never a string
-# literal (spec-flow F9: at PR time nothing "resolves" — assert the argument FORM).
+# H2 — WORKSPACES_HEADER_BUCKET's value is a REFERENCE to the Soleur-account bucket resource
+# (#13199 P5, CTO ruling P5-2), never a string literal or legacy bucket reference.
 p_bucket_is_reference() {
   local b; b="$(block_of "$1" doppler_secret workspaces_luks_header_bucket)"
   [ -n "$b" ] || { echo 0; return; }
-  grep -Eq '^[[:space:]]*value[[:space:]]*=[[:space:]]*cloudflare_r2_bucket\.workspaces_luks_header\.name[[:space:]]*$' <<<"$b" && echo 1 || echo 0
+  grep -Eq '^[[:space:]]*value[[:space:]]*=[[:space:]]*cloudflare_r2_bucket\.workspaces_luks_header_soleur\.name[[:space:]]*$' <<<"$b" && echo 1 || echo 0
+}
+
+# H21 — local.r2_s3_endpoint derives from var.cf_account_id (Soleur account, #13199 P5, CTO P5-2)
+# and doppler_secret.workspaces_luks_header_r2_endpoint references local.r2_s3_endpoint.
+p_endpoint_soleur() {
+  local f="$1" code eb
+  code="$(strip_comments "$f")"
+  grep -Eq '^[[:space:]]*r2_s3_endpoint[[:space:]]*=[[:space:]]*"https://\$\{var\.cf_account_id\}\.r2\.cloudflarestorage\.com"[[:space:]]*$' <<<"$code" || { echo 0; return; }
+  eb="$(block_of "$f" doppler_secret workspaces_luks_header_r2_endpoint)"
+  [ -n "$eb" ] || { echo 0; return; }
+  grep -Eq '^[[:space:]]*value[[:space:]]*=[[:space:]]*local\.r2_s3_endpoint[[:space:]]*$' <<<"$eb" && echo 1 || echo 0
 }
 
 # H3 — addition-blind guard on the escrow file: no `config = "prd"` (end-anchored — a naive
@@ -213,9 +224,11 @@ assert_holds "H1 bucket exists + distinct from tfstate (name literal)" p_bucket_
 assert_mutation "H1 (bucket renamed to the tfstate bucket)" p_bucket_distinct "$TF" \
   's~"soleur-workspaces-luks-header"~"soleur-terraform-state"~'
 
-assert_holds "H2 WORKSPACES_HEADER_BUCKET value is a resource reference" p_bucket_is_reference "$TF"
+assert_holds "H2 WORKSPACES_HEADER_BUCKET value is a Soleur bucket resource reference" p_bucket_is_reference "$TF"
 assert_mutation "H2 (reference replaced by a string literal)" p_bucket_is_reference "$TF" \
-  's~value([[:space:]]*)=([[:space:]]*)cloudflare_r2_bucket\.workspaces_luks_header\.name~value\1=\2"soleur-workspaces-luks-header"~'
+  's~value([[:space:]]*)=([[:space:]]*)cloudflare_r2_bucket\.workspaces_luks_header_soleur\.name~value\1=\2"soleur-workspaces-luks-header"~'
+assert_mutation "H2 (reference reverted to legacy bucket)" p_bucket_is_reference "$TF" \
+  's~value([[:space:]]*)=([[:space:]]*)cloudflare_r2_bucket\.workspaces_luks_header_soleur\.name~value\1=\2cloudflare_r2_bucket.workspaces_luks_header.name~'
 
 assert_holds "H3 no config=prd + escrow secrets masked (addition-blind)" p_no_prd_and_masked "$TF"
 # Test Scenario 1: escrow file's parallel guard reddens on a config="prd" addition.
@@ -666,6 +679,14 @@ assert_mutation "H19 (reviewers emptied → auto-approve)" p_reviewers_nonempty 
 assert_holds "H20 verify.yml uses file-execution + stdin token (no sudo binary)" p_verify_file_execution "$YML_VERIFY"
 assert_mutation_append "H20 (old sudo /usr/local/bin/luks-monitor re-introduced)" p_verify_file_execution "$YML_VERIFY" \
   '          ${WEB_HOST_SSH} "$WEB_HOST" "sudo /usr/local/bin/luks-monitor"'
+
+assert_holds "H21 local.r2_s3_endpoint derives from var.cf_account_id and endpoint secret references it (#13199 P5)" p_endpoint_soleur "$TF"
+assert_mutation "H21 (endpoint reverted to legacy var.cf_r2_account_id)" p_endpoint_soleur "$TF" \
+  's~var\.cf_account_id~var.cf_r2_account_id~'
+assert_mutation "H21 (endpoint hardcoded as literal)" p_endpoint_soleur "$TF" \
+  's~https://\$\{var\.cf_account_id\}\.r2\.cloudflarestorage\.com~https://example.r2.cloudflarestorage.com~'
+assert_mutation "H21 (endpoint secret value detached from local.r2_s3_endpoint)" p_endpoint_soleur "$TF" \
+  's~value([[:space:]]*)=([[:space:]]*)local\.r2_s3_endpoint~value\1=\2"https://example.test"~'
 
 # --- Summary ------------------------------------------------------------------
 echo "workspaces-luks-header.test.sh: $passes passed, $fails failed"
