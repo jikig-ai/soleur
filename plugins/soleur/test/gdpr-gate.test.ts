@@ -54,11 +54,15 @@ const LIFTED_REFS = [
 const SCRATCH_REFS = [
   "references/non-negotiables.md",
   "references/legal-consent.md",
+  "references/layers/crypto-pqc.md",
 ];
 
 // Soleur-authored layers (post-v2 promotion) — must carry the Soleur
 // attribution header on line 1 and a layer-shape body.
-const SOLEUR_AUTHORED_LAYERS = ["references/legal-consent.md"];
+const SOLEUR_AUTHORED_LAYERS = [
+  "references/legal-consent.md",
+  "references/layers/crypto-pqc.md",
+];
 
 const LEGACY_ARCHIVE = "references/legacy/legal-consent-v1-prose.md";
 
@@ -89,7 +93,7 @@ describe("gdpr-gate skill scaffold (AC1-AC5)", () => {
     }
   });
 
-  test("2 written-from-scratch reference files exist", () => {
+  test("all written-from-scratch reference files exist", () => {
     for (const f of SCRATCH_REFS) {
       expect(existsSync(resolve(SKILL_DIR, f))).toBe(true);
     }
@@ -618,6 +622,31 @@ describe("gdpr-gate Soleur-authored layers (AC-PROMOTE-1)", () => {
     expect(content).toMatch(/Flag when:/);
     expect(content).toMatch(/Fix pattern:/);
     expect(content).toMatch(/Regulation:/);
+  });
+
+  test("crypto-pqc.md is layer-shaped (PQC-01..PQC-03, freshness stamp, strictly non-Critical)", () => {
+    const content = readFileSync(
+      resolve(SKILL_DIR, "references/layers/crypto-pqc.md"),
+      "utf8",
+    );
+    const lines = content.split("\n");
+    expect(lines[0]).toBe(SOLEUR_AUTHORED_HEADER);
+    expect(lines[1]).toMatch(/^<!-- last-verified: \d{4}-\d{2}-\d{2} -->$/);
+    expect(content).toContain("## When This Layer Loads");
+    for (const id of ["PQC-01", "PQC-02", "PQC-03"]) {
+      expect(content).toContain(`## ${id}:`);
+    }
+    expect(content).toMatch(/What to grep:/);
+    expect(content).toMatch(/Flag when:/);
+    expect(content).toMatch(/Why it matters:/);
+    expect(content).toMatch(/Fix pattern:/);
+    expect(content).toMatch(/Regulation:/);
+    // Exact check severities: PQC-01 Important, PQC-02 Suggestion, PQC-03 Important; zero Critical.
+    const severities = [...content.matchAll(/^\*\*Severity:\*\*\s+(\w+)/gm)].map(
+      (m) => m[1],
+    );
+    expect(severities).toEqual(["Important", "Suggestion", "Important"]);
+    expect(content).not.toMatch(/^\*\*Severity:\*\*\s+Critical\b/m);
   });
 });
 
