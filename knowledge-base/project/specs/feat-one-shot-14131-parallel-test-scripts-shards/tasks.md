@@ -4,37 +4,37 @@ Derived from finalized & deepened plan: `knowledge-base/project/plans/2026-12-15
 
 ## Phase 1: Runner Unblocking, Isolation Hygiene & Unit Guards (TDD RED -> GREEN)
 
-- [ ] 1.1 Write failing unit/contract tests first (RED):
-  - [ ] 1.1.1 In `scripts/test-all-parallel-scheduler.test.sh`, parameterize `build_sandbox` (optional `lock_held`, default `1`) and `run_arm` (optional `ARM_CI` / `ARM_DISABLE_SS`), append `TEST_TIMING_LOG` (line 4) and `GIT_OPTIONAL_LOCKS` (line 5) to `envprobe.sh` (keeping lines 1–3 untouched for A8/A9/A10), add `A12a–A12e` assertions (CI + unset silent serial; CI + `_pj_lock_held=0` + `SOLEUR_TEST_JOBS=2` parallel overlap; CI + `SOLEUR_DISABLE_SESSION_STATE=1` -> `reason=lock-not-held`; CI + `SOLEUR_TEST_JOBS=1` silent serial; `^export -n TEST_TIMING_LOG$` count == 1 + 2-suite real-file `$TMP/a12e-timing.tsv` parity + `TEST_TIMING_LOG=absent` + `GIT_OPTIONAL_LOCKS=0`), and bump `MIN_PASSES_FLOOR` in the same edit.
-  - [ ] 1.1.2 In `scripts/lib/test-suite-lanes.test.sh`, update stale header comments (`:15-18`), add Section 7 asserting `_lane_suite_file` skips single/multiple safe leading Python flags (`-I`, `-B`) for `scripts/lint-cve-safe-status-live` while failing closed to empty (`*`) on `-c`, unrecognized `-*` flags (`-W ignore`), and bare `-m pytest`, and bump the `PASSES` dispatch floor (`8 -> 9`).
-- [ ] 1.2 Implement minimal runner & lane-classifier changes (GREEN):
-  - [ ] 1.2.1 In `scripts/test-all.sh`, add `export -n TEST_TIMING_LOG` immediately after `export -n SOLEUR_PJ_FIFO` (`:1485`, strictly before `:5042` so `test-all-weight-drift.test.sh` M6 stays intact).
-  - [ ] 1.2.2 In `scripts/test-all.sh` `_pj_resolve_run_mode()` (`:2245-2302`), remove the unconditional `CI` serial fallback (`:2248`), move explicit `want == 1` (`:2252`) above `bash < 5.1` (`:2249`), allow `_pj_lock_held != 1` to proceed only when `[[ -n "${CI:-}" && "${SOLEUR_DISABLE_SESSION_STATE:-}" != "1" ]]`, export `GIT_OPTIONAL_LOCKS=0` when `_pj_mode=1` engages (`:2292`), and update `--help` (`:428-438`) and `:256` comment.
-  - [ ] 1.2.3 In `scripts/lib/test-suite-lanes.sh` `_lane_suite_file()` (`:164-183`), replace the `python3|python|pytest` arm with the fail-closed option-skipping loop (skip `-I|-B|-u|-s|-S|-E|-O|-OO`, fail closed on `-*` including `-c`/`-W`, and guard `-m pytest` against bare `pytest` / `-*` last arg).
-- [ ] 1.3 Run Phase 1 local verification gates (affected suites + Guards 1–2 mutation checks):
-  - [ ] 1.3.1 `bash scripts/test-all-parallel-scheduler.test.sh` (last measured ~64s)
-  - [ ] 1.3.2 `bash scripts/test-all-parallel-contention.test.sh` (last measured ~15s)
-  - [ ] 1.3.3 `bash scripts/test-all-parallel-benchmark.test.sh`
-  - [ ] 1.3.4 `bash scripts/test-all-weight-drift.test.sh`
-  - [ ] 1.3.5 `bash scripts/lib/test-suite-lanes.test.sh`
-  - [ ] 1.3.6 `bash scripts/workflow-consumer-suites.sh --census-check`
-  - [ ] 1.3.7 `bash plugins/soleur/test/scripts-shard-manifest.test.sh`, `bash plugins/soleur/test/scripts-shard-totality.test.sh`, `bash plugins/soleur/test/scripts-shard-runtime-coverage.test.sh`, and `bun test plugins/soleur/test/terraform-target-parity.test.ts`
+- [x] 1.1 Write failing unit/contract tests first (RED):
+  - [x] 1.1.1 In `scripts/test-all-parallel-scheduler.test.sh`, parameterized `build_sandbox` (`lock_held`) and `run_arm` (`ARM_CI`/`ARM_DISABLE_SS`), extended `envprobe.sh` with `TEST_TIMING_LOG` (line 4) and `GIT_OPTIONAL_LOCKS` (line 5), added `A12a–A12e`, and bumped `MIN_PASSES_FLOOR=109` (`742ca72273`; A12e updated to assert `GIT_OPTIONAL_LOCKS=absent` after smoke1 `49515382807` in `50ec2b92c9`).
+  - [x] 1.1.2 In `scripts/lib/test-suite-lanes.test.sh`, updated header comments, added Section 7 `_lane_suite_file` Python flag-skipping & fail-closed checks (using synthetic path `scripts/synthetic-py-target.py` + census map lookup in `50ec2b92c9`), and bumped `PASSES` floor `8 -> 9`.
+- [x] 1.2 Implement minimal runner & lane-classifier changes (GREEN):
+  - [x] 1.2.1 Added `export -n TEST_TIMING_LOG` immediately after `export -n SOLEUR_PJ_FIFO` in `scripts/test-all.sh` (`742ca72273`).
+  - [x] 1.2.2 Updated `_pj_resolve_run_mode()`, `--help`, and `:256` comment in `scripts/test-all.sh` (`742ca72273`; removed global `export GIT_OPTIONAL_LOCKS=0` in `50ec2b92c9` after empirical smoke1 `SOLEUR_P5_ENV_REFUSED` discovery).
+  - [x] 1.2.3 Replaced `python3|python|pytest` arm in `scripts/lib/test-suite-lanes.sh` `_lane_suite_file()` with fail-closed option-skipping loop (`742ca72273`).
+- [x] 1.3 Run Phase 1 local verification gates (all 14 suites green):
+  - [x] 1.3.1 `bash scripts/test-all-parallel-scheduler.test.sh` (109/109)
+  - [x] 1.3.2 `bash scripts/test-all-parallel-contention.test.sh` (21/21)
+  - [x] 1.3.3 `bash scripts/test-all-parallel-benchmark.test.sh` (4/4)
+  - [x] 1.3.4 `bash scripts/test-all-weight-drift.test.sh` (52/52)
+  - [x] 1.3.5 `bash scripts/lib/test-suite-lanes.test.sh` (9/9)
+  - [x] 1.3.6 `bash scripts/workflow-consumer-suites.sh --census-check` (`121808 / 142000 ms`)
+  - [x] 1.3.7 `scripts-shard-manifest`, `scripts-shard-totality`, `scripts-shard-runtime-coverage`, `terraform-target-parity`
 
 ## Phase 2: Pre-Flight Smoke & Controlled 3-Arm × 5-Run Real-CI A/B Experiment
 
-- [ ] 2.1 Push Phase 1 commit to PR `#14206` and create 3 disposable per-arm branches from that exact commit SHA (`ab-14131-w1` with `SOLEUR_TEST_JOBS: "1"`, `ab-14131-w2` with `SOLEUR_TEST_JOBS: "2"`, `ab-14131-w4` with `SOLEUR_TEST_JOBS: "4"` in `.github/workflows/ci.yml`'s `test-scripts` step `env:`); initialize append-only `<scratch>/runs.tsv` ledger.
-- [ ] 2.2 Run pre-flight 1-run `W=4` flake smoke (`gh workflow run ci.yml --ref ab-14131-w4`), wait for `status == completed`, verify all 12 `test-scripts` legs log `[parallel] mode engaged — width=4` and upload 12/12 `suite-timings-scripts-0..11` artifacts; root-cause and tag any deterministic parallel-only failure in `scripts/lib/test-suite-lanes.sh` (re-running `bash scripts/workflow-consumer-suites.sh --census-check` + `bash scripts/lib/test-suite-lanes.test.sh` and refreshing arm branches) before proceeding.
-- [ ] 2.3 Execute 5 interleaved rounds (`ab-14131-w1 -> ab-14131-w2 -> ab-14131-w4` × 5 = 15 runs), strictly 1 full workflow run (`status == completed`) in flight at a time, recording every run ID (including any discarded infra-flake retries, capped at 2/arm) in `<scratch>/runs.tsv`.
-- [ ] 2.4 Triage any parallel-only suite failure (`w2`/`w4` fail while `w1` passes): root-cause from job log, add `lane_declare` override in `scripts/lib/test-suite-lanes.sh` with root-cause + run-ID citation, verify `bash scripts/workflow-consumer-suites.sh --census-check` (`<= 142000 ms`) and `bash scripts/lib/test-suite-lanes.test.sh`, and re-verify all 5 × 12 = 60 shard legs green for the affected parallel arm.
-- [ ] 2.5 Collect job timings (`duration_s = completed_at - started_at`, `latency_s = completed_at - run.created_at`, `queue_wait_s`) via `gh api /repos/jikig-ai/soleur/actions/runs/<id>/jobs?per_page=100 --paginate`, download `suite-timings-scripts-*` artifacts per kept run, verify 12/12 artifact count + raw-TSV label completeness against `GITHUB_EVENT_NAME=workflow_dispatch SCRIPTS_SHARD=k/12 bash scripts/test-all.sh --enumerate scripts` + 0 `FAIL`/`KILLED`/`TRIPWIRE`/`skip=` rows on winning-arm replicates.
-- [ ] 2.6 Compute per-shard and slowest-leg `duration_s` p50/p90 (`v[max(0, ceil(q*n)-1)]`), `latency_s` p50/p90, serial noise floor (`max - min` & `IQR`), and run light-scoped `python3 scripts/regenerate-shard-manifest.py --drift-report --group light --manifest scripts/suite-shard-legs.tsv --durations scripts/suite-durations.tsv --timings-dir ...` on the 5 winning-arm artifact dirs, verifying `PRICE_DRIFT_ROW light` count == `0` and `max(LEG_OBSERVED light) / BOUND_PERFECT light <= 1.30`.
-- [ ] 2.7 Delete all 3 disposable remote/local branches (`git push origin --delete ab-14131-w1 ab-14131-w2 ab-14131-w4`) and verify `git ls-remote --heads origin 'ab-14131-*'` returns empty.
-- [ ] 2.8 Write complete A/B evidence record to `knowledge-base/project/specs/feat-one-shot-14131-parallel-test-scripts-shards/ab-measurements.md`.
+- [x] 2.1 Pushed Phase 1 commit, created disposable `ab-14131-w{1,2,4}` branches, initialized append-only `runs.tsv` ledger.
+- [x] 2.2 Ran pre-flight `W=4` smokes (`49515382807` -> fixed `50ec2b92c9`; `49521414077` 12/12 GREEN, `[parallel] mode engaged — width=4`, 12/12 timing artifacts).
+- [x] 2.3 Executed 5 interleaved rounds (`w1`/`w2`/`w4` × 5 = 15 final runs, strictly 1 full run in flight at a time, plus 1 transparently logged `#13330` `scratch-residue` retry `49610045238`).
+- [x] 2.4 Triaged and resolved all `W=2` parallel-only failures: `route-budget-fit.test.sh` `SIGPIPE` fix (`e3ae880e1d`), `apply-delivery-gap-follower` + scheduler/benchmark self-SUT `*` tags (`4efd5f2394`), `keyward-enroll-readback` `*` tag (`f4bc08f31d`); verified `W=2` 60/60 legs GREEN and `--census-check` ok.
+- [x] 2.5 Collected job timings via GitHub Actions jobs API, downloaded 12/12 `suite-timings-scripts-*` artifacts per kept run, verified 856/856 exact label parity (`0` issues on `W=1` and `W=2`).
+- [x] 2.6 Computed per-shard and slowest-leg `duration_s` p50/p90, `latency_s` p50/p90, serial noise floor (`spread=832s`, `IQR=200s`), and light-scoped `--drift-report` (`W=1`: `1.2399`, `W=2`: `1.3017`, `W=4`: `1.5694`).
+- [x] 2.7 Deleted all 3 disposable remote/local `ab-14131-w{1,2,4}` branches and verified `git ls-remote --heads origin 'ab-14131-*'` is empty.
+- [x] 2.8 Wrote complete A/B evidence record to `knowledge-base/project/specs/feat-one-shot-14131-parallel-test-scripts-shards/ab-measurements.md`.
 
 ## Phase 3: Conditional Rollout, Documentation, ADR Amendment & Final Verification
 
-- [ ] 3.1 Conditional rollout (CTO T1/T3): If winning fixed width `W*` passes all 4 CTO T1 gates (preferring `W=2` on slowest-leg `duration_s` p90 tie within serial noise), add `SOLEUR_TEST_JOBS: "<W*>"` to `.github/workflows/ci.yml`'s `test-scripts` step `env:` (keeping `run: bash scripts/test-all.sh scripts` verbatim and `.github/workflows/main-health-monitor.yml` serial). If no parallel arm passes all 4 gates, leave `.github/workflows/ci.yml` serial.
-- [ ] 3.2 Append compact `2026-12-15` summary + link to `ab-measurements.md` and CTO T5 non-repricing policy in `knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md` (`## Measured history`).
-- [ ] 3.3 Append `## Amendment — 2026-12-15 (#14131)` at EOF of `knowledge-base/engineering/architecture/decisions/ADR-238-test-group-taxonomy-carries-the-ci-matrix-topology.md` resolving deferred intra-leg parallelism (`:90-91`).
-- [ ] 3.4 File follow-up GitHub issue under epic `#11556` (labels `domain/engineering`, `meta/machinery`, `priority/p3-low`, `type/chore`, milestone `"Phase 4: Validate + Scale"`) to strip comment-only `lock:test-all` false positives in `scripts/lib/test-suite-lanes.sh:250` and re-evaluate `suite-shard-legs.tsv` after 5 post-merge parallel `merge_group` runs (CTO T2).
-- [ ] 3.5 Run final local verification gates (`bash scripts/pre-push-ratchet-lane.sh`, `bash scripts/workflow-consumer-suites.sh --census-check`, `bash scripts/test-all-weight-drift.test.sh`, `bun test plugins/soleur/test/terraform-target-parity.test.ts`, `bash plugins/soleur/test/main-health-monitor-workflow.test.sh`, `bash plugins/soleur/test/c4-count-parity.test.sh`, and Phase 1 suites), confirm `git ls-remote --heads origin 'ab-14131-*'` is empty, and verify CI's required `test` check is green on PR `#14206`'s pushed head.
+- [x] 3.1 Conditional rollout evaluated mechanically (CTO T1): NO-ROLLOUT on `.github/workflows/ci.yml` today (neither `W=2` nor `W=4` passed all 4 gates — `W=2` blocked solely by Leg 8/12 `#14159`, `W=4` failed Gates 1/2/3); `.github/workflows/ci.yml` and `.github/workflows/main-health-monitor.yml` stay serial.
+- [x] 3.2 Appended compact `2026-12-15` summary + pointer to `ab-measurements.md` and CTO T5 non-repricing policy in `knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md`.
+- [x] 3.3 Appended `## Amendment — 2026-12-15 (#14131)` at EOF of `knowledge-base/engineering/architecture/decisions/ADR-238-test-group-taxonomy-carries-the-ci-matrix-topology.md`.
+- [x] 3.4 Filed follow-up GitHub issue `#14252` under epic `#11556` (labels `domain/engineering`, `meta/machinery`, `priority/p3-low`, `type/chore`, milestone `"Phase 4: Validate + Scale"`).
+- [x] 3.5 Run final Phase 3 local verification gates (`pre-push-ratchet-lane.sh` 18/18 PASS, `--census-check`, `test-all-weight-drift`, `terraform-target-parity` 641/641, `main-health-monitor-workflow`, `c4-count-parity`, Phase 1 suites, `route-budget-fit.test.sh`), commit & push to PR `#14206`, verified `git ls-remote --heads origin 'ab-14131-*'` is empty.

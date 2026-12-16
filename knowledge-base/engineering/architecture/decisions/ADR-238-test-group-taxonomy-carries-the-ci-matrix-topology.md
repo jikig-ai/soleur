@@ -101,3 +101,44 @@ be a second, driftable copy of the suite registry.
 - **Splitting the battery internally.** Its green-baseline preflight re-runs
   ~2×5 min of subject suites per leg, so splitting multiplies fixed cost —
   the carve-out gets the same tail reduction without it.
+
+## Amendment — 2026-12-15 (#14131): Intra-shard parallel execution in `test-scripts`
+
+Resolves the deferred `intra-leg parallelism (#8231)` item recorded in
+Consequences above.
+
+### Decision
+
+1. **Opt-in CI parallel scheduling unblocked in `scripts/test-all.sh`.**
+   `_pj_resolve_run_mode()` no longer forces serial mode unconditionally when
+   `CI` is set: `CI` + unset `SOLEUR_TEST_JOBS` remains silent serial (`want=1`),
+   while explicit `CI` + `SOLEUR_TEST_JOBS > 1` engages the pooled lane
+   scheduler without a local session-state lock (unless
+   `SOLEUR_DISABLE_SESSION_STATE=1` is set). `export -n TEST_TIMING_LOG` keeps
+   nested child-suite runners from appending into the shard's own timing file,
+   and `_lane_suite_file()` in `scripts/lib/test-suite-lanes.sh` skips safe
+   leading `python3` flags (`-I`, `-B`, `-u`, `-s`, `-S`, `-E`, `-O`, `-OO`)
+   while failing closed to `*` on `-c`, unknown flags, and bare `-m pytest`.
+2. **Global `export GIT_OPTIONAL_LOCKS=0` rejected empirically.** Exporting
+   `GIT_OPTIONAL_LOCKS=0` into suite child environments caused archived
+   operator-bootstrap scripts with strict `GIT_*` allowlists to refuse exit 64
+   (`SOLEUR_P5_ENV_REFUSED`, smoke run `49515382807`). Across all 180 subsequent
+   A/B shard legs without it, zero `.git/index.lock` errors occurred; the
+   existing `repo:index` lane token provides sufficient isolation.
+3. **`.github/workflows/ci.yml` remains serial today (negative A/B rollout
+   verdict); `.github/workflows/main-health-monitor.yml` remains serial.** A
+   controlled 3-arm × 5-run interleaved real-CI A/B (`W=1` vs `W=2` vs `W=4`,
+   60 legs/arm, 856 suites/run) showed:
+   - `W=4` failed reliability (`2/60` 4-wide CPU-starvation flakes) and shard
+     balance (`obs_max / BOUND_PERFECT = 1.5694 > 1.30`).
+   - `W=2` passed reliability (`0/60` flakes, `856/856` exact `suite-timings.tsv`
+     parity) and cut p50 by `-11.5%` to `-43.0%` on 11/12 shards, but missed the
+     rollout gates (`-10.7%` overall slowest-leg p50 vs `>= 15%`, and `1.3017 >
+     1.30` balance ratio) solely because Leg 8/12 hosts monolithic
+     `scripts/test-all-affected-c` (`1,147–1,963 s`, `#14159`).
+4. **Serial `suite-durations.tsv` baseline preserved; rollout sequenced behind
+   `#14159`.** Serial suite durations remain the canonical manifest baseline
+   (no re-pricing from parallel timings). Follow-up `#14252` tracks flipping
+   `SOLEUR_TEST_JOBS: "2"` in `ci.yml` once `#14159` splits Leg 8/12 below 600 s
+   and stripping comment-only `lock:test-all` derivations in
+   `scripts/lib/test-suite-lanes.sh`.

@@ -875,6 +875,44 @@ span to the NEXT registered mark.
     `scripts/regenerate-shard-manifest.py` and `scripts/watch-shard-balance-11564.sh`
     with artifact-bearing over-fetch (`max(4*N, 20)` / `SAMPLE * 4`) and
     `GROUP_SHAPE`-gated `leg-predicted` packability (CTO ruling T3).
+- **2026-12-15 intra-shard parallel execution A/B & runner unblocking (#14131,
+  epic #11556 Lever A — NO-ROLLOUT on `ci.yml` until `#14159`):** unblocked
+  opt-in CI parallel scheduling in `scripts/test-all.sh` (explicit
+  `SOLEUR_TEST_JOBS > 1` under `CI` without session lock unless
+  `SOLEUR_DISABLE_SESSION_STATE=1`, `export -n TEST_TIMING_LOG` child-process
+  isolation, and fail-closed `python3` flag-skipping in
+  `scripts/lib/test-suite-lanes.sh`), fixed the `route-budget-fit.test.sh`
+  `SIGPIPE`/`awk {exit}` pipe race, and serialized 5 wall-clock/pool-sensitive
+  suites as `*` in `scripts/lib/test-suite-lanes.sh` (`review-seat-guard-hook`,
+  `apply-delivery-gap-follower`, `test-all-parallel-scheduler`,
+  `test-all-parallel-benchmark`, `keyward-enroll-readback`). Controlled 3-arm ×
+  5-run interleaved real-CI `workflow_dispatch` A/B on `ubuntu-24.04` (60 legs/arm,
+  856 suites/run; full 24-run ledger, 12-shard table, and flake triage in
+  `feat-one-shot-14131-parallel-test-scripts-shards/ab-measurements.md` under
+  `knowledge-base/project/specs/archive/`):
+  - **`W=1` (serial control):** slowest-leg `duration_s` **p50 `2,158 s` (36.0 m) /
+    p90 `2,664 s` (44.4 m)**, spread `832 s` (`IQR 200 s`), `0/60` failed legs,
+    light `--drift-report` `obs_max / BOUND_PERFECT = 1.2399`.
+  - **`W=2` (`SOLEUR_TEST_JOBS=2`):** slowest-leg `duration_s` **p50 `1,928 s`
+    (32.1 m, `-10.7%`) / p90 `2,334 s` (38.9 m, `-12.4%`)**, **`0/60` failed legs**,
+    `856/856` exact `suite-timings.tsv` parity across all 5 runs, light
+    `obs_max / BOUND_PERFECT = 1.3017` (missed `<= 1.30` by `0.0017`). **11 of 12
+    shards sped up `-11.5%` to `-43.0%` p50** (max p50 among those 11 = `1,379 s`);
+    **only Leg 8/12 regressed (`1,655 s -> 1,928 s`, `+16.5%`)** because it hosts
+    monolithic `scripts/test-all-affected-c` (`1,147–1,963 s`, tracked in `#14159`).
+  - **`W=4` (`SOLEUR_TEST_JOBS=4`):** slowest-leg `duration_s` **p50 `1,642 s`
+    (`-23.9%` / `-516 s < 832 s` spread) / p90 `1,948 s` (`-26.9%`)**, failed
+    Gate 2 (`2/60` 4-wide CPU-starvation failures: `filing-shape.test.sh`,
+    `cf-token-scope.test.sh`) and Gate 3 (`obs_max / BOUND_PERFECT = 1.5694`).
+  - **Decision & non-repricing policy (CTO rulings T1/T5):** `.github/workflows/ci.yml`
+    and `.github/workflows/main-health-monitor.yml` remain serial today, and
+    `scripts/suite-durations.tsv` / `scripts/suite-shard-legs.tsv` are NOT
+    re-priced from parallel timings (serial durations remain the canonical
+    manifest baseline; when parallel rollout lands, re-seating `suite-shard-legs.tsv`
+    triggers only if post-merge `max(LEG_OBSERVED) / BOUND_PERFECT > 1.30`).
+    Follow-up `#14252` tracks flipping `SOLEUR_TEST_JOBS: "2"` after `#14159`
+    splits Leg 8/12 plus stripping comment-only `lock:test-all` derivations in
+    `scripts/lib/test-suite-lanes.sh`.
 
 ## Runner-availability data (why extra legs are not free)
 
