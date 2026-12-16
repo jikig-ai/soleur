@@ -1223,6 +1223,18 @@ MUTATIONS = [
      'resource "doppler_secret" "privacy_hmac_secret" {\n  project = "soleur"\n  config  = doppler_config.factory_staging.name',
      'resource "doppler_secret" "privacy_hmac_secret" {\n  project = "soleur"\n  config  = "prd"',
      "doppler_secret config must reference doppler_config.factory_staging.name"),
+    ("M39_privacy_hmac_plain_text", "worker.tf",
+     '    {\n      type = "secret_text"\n      name = "PRIVACY_HMAC_SECRET"',
+     '    {\n      type = "plain_text"\n      name = "PRIVACY_HMAC_SECRET"',
+     'PRIVACY_HMAC_SECRET binding must be type "secret_text"'),
+    ("M40_privacy_hmac_doppler_wrong_value", "access.tf",
+     '  name    = "PRIVACY_HMAC_SECRET"\n  value   = random_password.privacy_hmac_secret.result',
+     '  name    = "PRIVACY_HMAC_SECRET"\n  value   = random_password.main_guard_internal_secret.result',
+     "doppler_secret.privacy_hmac_secret value must reference random_password.privacy_hmac_secret.result"),
+    ("M41_privacy_hmac_doppler_missing", "access.tf",
+     'resource "doppler_secret" "privacy_hmac_secret" {\n  project = "soleur"\n  config  = doppler_config.factory_staging.name\n  name    = "PRIVACY_HMAC_SECRET"\n  value   = random_password.privacy_hmac_secret.result\n}',
+     "",
+     "privacy_doppler=0"),
 ]
 
 for label, fname, old, new, expect in MUTATIONS:

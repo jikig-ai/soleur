@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createHmac, createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import {
+  FACTORY_RETENTION_CLASSES,
+  PRIVACY_HMAC_DIRECTION,
+  PRIVACY_HMAC_DOMAIN,
+  PRODUCTION_FORBIDDEN_HOSTS,
+  SEGMENT_ID_RE,
   buildFactoryOrchestratorDsarArtifact,
   eraseFactoryTenant,
   exportFactoryTenantManifest,
@@ -33,6 +40,7 @@ describe("factory-orchestrator-privacy 3-state config gating", () => {
     expect(resolveFactoryPrivacyConfig()).toEqual({
       state: "misconfigured",
       reason: "factory_privacy_half_configured",
+      missingVar: "PRIVACY_HMAC_SECRET",
     });
     expect(await eraseFactoryTenant("tenant-1")).toEqual({
       status: "error",
@@ -45,6 +53,7 @@ describe("factory-orchestrator-privacy 3-state config gating", () => {
     expect(resolveFactoryPrivacyConfig()).toEqual({
       state: "misconfigured",
       reason: "factory_privacy_half_configured",
+      missingVar: "FACTORY_ORCHESTRATOR_URL",
     });
 
     vi.stubEnv("FACTORY_ORCHESTRATOR_URL", "http://insecure.example.com");
@@ -65,6 +74,7 @@ describe("eraseFactoryTenant", () => {
     vi.stubEnv("FACTORY_ORCHESTRATOR_URL", `${WORKER_ORIGIN}/`);
     vi.stubEnv("PRIVACY_HMAC_SECRET", PRIVACY_SECRET);
 
+    const nonces: string[] = [];
     let attempts = 0;
     const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
       attempts += 1;
@@ -73,6 +83,7 @@ describe("eraseFactoryTenant", () => {
       const headers = new Headers(init?.headers);
       const ts = headers.get("x-soleur-timestamp") ?? "";
       const nonce = headers.get("x-soleur-nonce") ?? "";
+      nonces.push(nonce);
       const opKey = headers.get("soleur-op-key") ?? "";
       const epoch = headers.get("x-soleur-execution-epoch") ?? "";
       const sig = headers.get("x-soleur-signature") ?? "";
@@ -89,7 +100,7 @@ describe("eraseFactoryTenant", () => {
         epoch,
         bodySha,
       ].join("\n");
-      const expectedSig = createHmac("sha256", PRIVACY_SECRET).update(canonical).digest("hex");
+      const expectedSig = createHmac("sha256", Buffer.from(PRIVACY_SECRET, "utf8")).update(canonical).digest("hex");
       expect(sig).toBe(expectedSig);
 
       if (attempts < 3) {
@@ -126,21 +137,66 @@ describe("eraseFactoryTenant", () => {
     const res = await eraseFactoryTenant("tenant-1", { fetcher, retryDelayMs: 0 });
     expect(res.status).toBe("erased");
     expect(attempts).toBe(3);
+    expect(new Set(nonces).size).toBe(3);
   });
 
-  test("fails closed if 503 art17_purge_incomplete persists past retry budget", async () => {
+  test("fails closed if 503 art17_purge_incomplete persists past retry budget, does not retry 401, and refuses malformed 200 or private/prod SSRF hosts", async () => {
     vi.stubEnv("FACTORY_ORCHESTRATOR_URL", WORKER_ORIGIN);
     vi.stubEnv("PRIVACY_HMAC_SECRET", PRIVACY_SECRET);
 
-    const fetcher = vi.fn(async () =>
+    const fetcher503 = vi.fn(async () =>
       new Response(
         JSON.stringify({ status: "incomplete", reason: "art17_purge_incomplete", verifiedEmpty: false }),
         { status: 503, headers: { "content-type": "application/json" } },
       ),
     );
-    const res = await eraseFactoryTenant("tenant-1", { fetcher, retryDelayMs: 0 });
-    expect(res).toEqual({ status: "error", reason: "art17_purge_incomplete" });
-    expect(fetcher).toHaveBeenCalledTimes(4); // initial + 3 retries
+    const res503 = await eraseFactoryTenant("tenant-1", { fetcher: fetcher503, retryDelayMs: 0 });
+    expect(res503).toEqual({
+      status: "error",
+      reason: "art17_purge_incomplete",
+      attempts: 4,
+      httpStatus: 503,
+    });
+    expect(fetcher503).toHaveBeenCalledTimes(4);
+
+    // Non-retryable 401 fails on first attempt and sanitizes untrusted upstream reason.
+    const fetcher401 = vi.fn(async () =>
+      new Response(JSON.stringify({ reason: "bad reason with PII tenant-1!" }), { status: 401 }),
+    );
+    const res401 = await eraseFactoryTenant("tenant-1", { fetcher: fetcher401, retryDelayMs: 0 });
+    expect(res401).toEqual({
+      status: "error",
+      reason: "factory_privacy_http_401",
+      attempts: 1,
+      httpStatus: 401,
+    });
+    expect(fetcher401).toHaveBeenCalledTimes(1);
+
+    // Malformed 200 (verifiedEmpty: false) fails closed.
+    const fetcherBad200 = vi.fn(async () =>
+      new Response(JSON.stringify({ status: "erased", verifiedEmpty: false, tenantId: "tenant-1" }), { status: 200 }),
+    );
+    const resBad200 = await eraseFactoryTenant("tenant-1", { fetcher: fetcherBad200, retryDelayMs: 0 });
+    expect(resBad200).toEqual({
+      status: "error",
+      reason: "factory_privacy_malformed_response",
+      attempts: 1,
+      httpStatus: 200,
+    });
+
+    // SSRF: refuses metadata IP, production Soleur hosts, and non-443 ports.
+    for (const badOrigin of [
+      "https://169.254.169.254",
+      "https://deploy.soleur.ai",
+      "https://soleur-factory-orchestrator-staging.soleur.workers.dev:8443",
+      "https://soleur-factory-orchestrator-staging.soleur.workers.dev/custom?x=1",
+    ]) {
+      vi.stubEnv("FACTORY_ORCHESTRATOR_URL", badOrigin);
+      expect(resolveFactoryPrivacyConfig()).toEqual({
+        state: "misconfigured",
+        reason: "factory_privacy_invalid_url",
+      });
+    }
   });
 });
 
@@ -256,6 +312,28 @@ describe("exportFactoryTenantManifest & buildFactoryOrchestratorDsarArtifact", (
       }),
     ).rejects.toThrow(/stalled_cursor|cursor/i);
 
+    // 2-step cursor cycle (c1 -> c2 -> c1) fails closed with stalled_cursor.
+    let cycleCall = 0;
+    await expect(
+      exportFactoryTenantManifest("tenant-1", {
+        fetcher: async () => {
+          cycleCall += 1;
+          return new Response(
+            JSON.stringify({
+              schemaVersion: "1.0",
+              tenantId: "tenant-1",
+              erased: false,
+              truncated: true,
+              nextCursor: cycleCall % 2 === 1 ? "v1:0:c1" : "v1:0:c2",
+              artifacts: [],
+            }),
+            { status: 200 },
+          );
+        },
+      }),
+    ).rejects.toThrow(/stalled_cursor/i);
+    expect(cycleCall).toBe(3);
+
     // Cross-tenant artifact key
     await expect(
       exportFactoryTenantManifest("tenant-1", {
@@ -282,5 +360,26 @@ describe("exportFactoryTenantManifest & buildFactoryOrchestratorDsarArtifact", (
           ),
       }),
     ).rejects.toThrow(/cross_tenant/i);
+  });
+
+  test("cross-package parity: protocol constants match Worker index.ts and contracts.ts verbatim", () => {
+    const repoRoot = path.resolve(__dirname, "../../../..");
+    const workerIndex = readFileSync(
+      path.join(repoRoot, "apps/factory-orchestrator/worker/src/index.ts"),
+      "utf8",
+    );
+    const workerContracts = readFileSync(
+      path.join(repoRoot, "apps/factory-orchestrator/worker/src/contracts.ts"),
+      "utf8",
+    );
+    expect(workerIndex).toContain(`export const PRIVACY_HMAC_DOMAIN = "${PRIVACY_HMAC_DOMAIN}"`);
+    expect(workerIndex).toContain(`direction: "${PRIVACY_HMAC_DIRECTION}"`);
+    expect(workerContracts).toContain(`export const SEGMENT_ID_RE = ${SEGMENT_ID_RE.toString()};`);
+    for (const cls of FACTORY_RETENTION_CLASSES) {
+      expect(workerContracts).toContain(`"${cls}"`);
+    }
+    for (const host of PRODUCTION_FORBIDDEN_HOSTS) {
+      expect(workerContracts).toContain(`"${host}"`);
+    }
   });
 });
