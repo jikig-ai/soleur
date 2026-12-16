@@ -9,6 +9,7 @@ URL assignment must be referenced by a known curl/helper consumer before it coun
 """
 
 import re
+import shlex
 import sys
 
 # A token inside an echo/printf argument is text, not a producer. The fixed corpus invokes curl
@@ -35,8 +36,36 @@ EXPLICIT_POST_RE = re.compile(
     re.IGNORECASE,
 )
 BODY_WRITE_RE = re.compile(
-    r"(?:^|\s)(?:--data(?:\s|=)|--data-binary(?:\s|=)|--data-raw(?:\s|=)|--data-ascii(?:\s|=)|--form(?:\s|=))"
+    r"(?:^|\s)(?:--data(?:\s|=)|--data-binary(?:\s|=)|--data-raw(?:\s|=)|--data-ascii(?:\s|=)|--form(?:\s|=)|-d(?:\s|=)|-F(?:\s|=))"
 )
+
+DATASET_VALUE_RE = re.compile(r"dataset=([^\s&;`]+)")
+COMMAND_NAMES = ("curl", "bc_curl", "_sentry_get", "read_sentry")
+CURL_LIKE_NAMES = ("curl", "bc_curl")
+SHELL_BOUNDARY_TOKENS = {
+    ";", "&&", "||", "|", "(", ")", "<", ">", "<<", ">>", "<(", ">(",
+    "if", "then", "else", "elif", "fi", "while", "until", "do", "done", "!", "time",
+}
+CURL_VALUE_OPTIONS = {
+    "--output", "-o", "--max-time", "--connect-timeout", "--retry", "--noproxy",
+    "--config", "-H", "--header", "-w", "--write-out", "--data", "-d",
+    "--data-binary", "--data-raw", "--data-ascii", "--data-urlencode", "--url-query",
+    "--form", "-F", "--request", "-X", "--user-agent", "-A", "--referer", "-e",
+    "--user", "-u", "--proxy", "-x", "--resolve", "--cookie", "-b", "--cert",
+    "--key", "--cacert", "--upload-file", "-T",
+}
+CURL_BODY_OPTIONS = {
+    "--data", "-d", "--data-binary", "--data-raw", "--data-ascii", "--form", "-F",
+}
+CURL_FLAG_OPTIONS = {
+    "--disable", "--fail", "-s", "-S", "-sS", "--silent", "--show-error",
+    "--include", "-i", "--verbose", "-v", "--location", "-L", "--insecure", "-k",
+    "--compressed", "--http1.1", "--http2", "--http3", "--ipv4", "-4", "--ipv6", "-6",
+}
+
+
+class ScannerGrammarError(ValueError):
+    pass
 
 
 def _explicit_non_query_write(line):
@@ -83,11 +112,66 @@ def _odd_trailing_backslashes(s):
     return n % 2 == 1
 
 
-def _heredoc_delimiter(line):
-    match = HEREDOC_RE.search(line)
-    if not match:
-        return None
-    return (match.group(3) or match.group(4), bool(match.group(1)))
+def _heredoc_marker(line):
+    """Return (delimiter, strip_tabs, recognized) for an UNQUOTED heredoc operator.
+
+    The finite corpus uses identifier delimiters. A delimiter outside that grammar is
+    reported as unrecognized so the scan fails closed instead of guessing whether the
+    following lines are executable shell or heredoc data. `<<<` is a here-string, not a
+    heredoc, and quoted text containing `<<EOF` is only text.
+    """
+    single = False
+    double = False
+    escaped = False
+    i = 0
+    while i + 1 < len(line):
+        ch = line[i]
+        if escaped:
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\" and not single:
+            escaped = True
+            i += 1
+            continue
+        if ch == "'" and not double:
+            single = not single
+            i += 1
+            continue
+        if ch == '"' and not single:
+            double = not double
+            i += 1
+            continue
+        if single or double or line[i : i + 2] != "<<":
+            i += 1
+            continue
+        if i + 2 < len(line) and line[i + 2] == "<":
+            i += 2
+            continue
+
+        j = i + 2
+        strip_tabs = False
+        if j < len(line) and line[j] == "-":
+            strip_tabs = True
+            j += 1
+        while j < len(line) and line[j] in " \t":
+            j += 1
+        if j >= len(line):
+            return (None, strip_tabs, False)
+        if line[j] in "'\"":
+            quote = line[j]
+            end = line.find(quote, j + 1)
+            if end < 0:
+                return (None, strip_tabs, False)
+            word = line[j + 1 : end]
+        else:
+            end = j
+            while end < len(line) and line[end] not in " \t;&|()":
+                end += 1
+            word = line[j:end]
+        recognized = re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", word) is not None
+        return (word if recognized else None, strip_tabs, recognized)
+    return None
 
 
 def logical_lines(path):
@@ -135,12 +219,17 @@ def logical_lines(path):
         buf = ""
         continuing = False
 
-        marker = _heredoc_delimiter(lines[-1])
+        marker = _heredoc_marker(lines[-1])
         if marker is not None:
-            heredoc = marker
+            delimiter, strip_tabs, recognized = marker
+            if not recognized:
+                raise ScannerGrammarError("%s: unrecognized here-doc delimiter at logical line %s" % (path, len(lines)))
+            heredoc = (delimiter, strip_tabs)
 
     if continuing:
         lines.append(buf)
+    if heredoc is not None:
+        raise ScannerGrammarError("%s: unterminated here-doc body" % path)
     return lines
 
 
@@ -155,12 +244,245 @@ def _var_operand_re(var):
     )
 
 
+def _surface_command_substitution_quotes(line):
+    """Remove quotes whose only shell role is to surround a command substitution.
+
+    Python shlex does not parse shell command substitution inside double quotes. Bash does.
+    For a fixed-corpus shape such as `CODE="$(curl ... )"`, surface the command text by
+    dropping the opening quote before `"$(` and the matching quote after its closing paren.
+    Quotes inside the command are left untouched.
+    """
+    out = []
+    i = 0
+    while i < len(line):
+        if not line.startswith('"$(', i):
+            out.append(line[i])
+            i += 1
+            continue
+        out.append("$(")
+        depth = 1
+        j = i + 3
+        single = double = False
+        escaped = False
+        while j < len(line) and depth:
+            ch = line[j]
+            if escaped:
+                escaped = False
+            elif ch == "\\" and not single:
+                escaped = True
+            elif ch == "'" and not double:
+                single = not single
+            elif ch == '"' and not single:
+                double = not double
+            elif not single and not double and ch == "(":
+                depth += 1
+            elif not single and not double and ch == ")":
+                depth -= 1
+            out.append(ch)
+            j += 1
+        if depth == 0 and j < len(line) and line[j] == '"':
+            j += 1
+        i = j
+    return "".join(out)
+
+
+def _shell_tokens(line):
+    try:
+        surfaced = _surface_command_substitution_quotes(line.replace("$'", "'"))
+        lexer = shlex.shlex(surfaced, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        return list(lexer)
+    except ValueError:
+        return None
+
+
+def _assignment_token_parts(token):
+    match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^]]+\])?(\+?)=", token)
+    if not match:
+        return None
+    return (match.group(1), match.group(2))
+
+
+def _assignment_token(token):
+    return _assignment_token_parts(token) is not None
+
+
+def _command_start_index(tokens, index):
+    start = 0
+    for k in range(index):
+        if tokens[k] in SHELL_BOUNDARY_TOKENS:
+            start = k + 1
+    prefix = list(tokens[start:index])
+    j = 0
+    while j < len(prefix):
+        token = prefix[j]
+        if _assignment_token(token) or token in ("command", "builtin"):
+            j += 1
+            continue
+        if token == "env":
+            j += 1
+            while j < len(prefix):
+                env_token = prefix[j]
+                if env_token in ("-i", "-0", "--ignore-environment", "--null"):
+                    j += 1
+                elif env_token in ("-u", "--unset", "-C", "--chdir"):
+                    j += 2
+                elif env_token.startswith("--unset=") or env_token.startswith("--chdir="):
+                    j += 1
+                elif _assignment_token(env_token):
+                    j += 1
+                else:
+                    return None
+            continue
+        return None
+    return start
+
+
+def _invocations(tokens, names):
+    wanted = set(names)
+    out = []
+    for i, token in enumerate(tokens):
+        if token not in wanted:
+            continue
+        start = _command_start_index(tokens, i)
+        if start is None:
+            continue
+        conditional = start > 0 and tokens[start - 1] in ("&&", "||")
+        out.append({"index": i, "start": start, "conditional": conditional})
+    return out
+
+
+def _line_invocations(line, names=COMMAND_NAMES):
+    tokens = _shell_tokens(line)
+    if tokens is None:
+        return []
+    return [(tokens, invocation) for invocation in _invocations(tokens, names)]
+
+
+def _command_args(tokens, command_index):
+    args = []
+    for token in tokens[command_index + 1 :]:
+        if token in (";", "&&", "||", "|", "<", ">", "<<", ">>", "(", ")"):
+            break
+        args.append(token)
+    return args
+
+
+def _curl_shape(tokens, command_index):
+    args = _command_args(tokens, command_index)
+    if tokens[command_index] == "bc_curl" and "--" in args:
+        args = args[args.index("--") + 1 :]
+    get_count = 0
+    explicit_post = False
+    body_write = False
+    i = 0
+    long_value_prefixes = tuple(opt + "=" for opt in CURL_VALUE_OPTIONS if opt.startswith("--"))
+    while i < len(args):
+        token = args[i]
+        if token == "--":
+            break
+        if token in CURL_VALUE_OPTIONS:
+            value = args[i + 1] if i + 1 < len(args) else ""
+            if token in CURL_BODY_OPTIONS:
+                body_write = True
+            if token in ("-X", "--request") and value.upper() == "POST":
+                explicit_post = True
+            i += 2
+            continue
+        if token.startswith(long_value_prefixes):
+            option, value = token.split("=", 1)
+            if option in CURL_BODY_OPTIONS:
+                body_write = True
+            if option == "--request" and value.upper() == "POST":
+                explicit_post = True
+            i += 1
+            continue
+        if token in ("-G", "--get"):
+            get_count += 1
+            i += 1
+            continue
+        if re.match(r"^-X.+", token):
+            if token[2:].upper() == "POST":
+                explicit_post = True
+            i += 1
+            continue
+        if re.match(r"^-[dF].+", token):
+            body_write = True
+            i += 1
+            continue
+        if re.match(r"^-[oHwAeuxbT].+", token):
+            i += 1
+            continue
+        if token in CURL_FLAG_OPTIONS:
+            i += 1
+            continue
+        if token.startswith("-"):
+            # Curl has many value-taking options. Treat an unrecognized option as
+            # value-taking rather than letting it hide `-G` as its operand; a boolean
+            # outside the finite allowlist fails closed by desynchronizing this parse.
+            i += 2
+            continue
+        i += 1
+    return {"get_count": get_count, "explicit_post": explicit_post, "body_write": body_write, "args": args}
+
+
+def _curl_shapes_on_line(line):
+    out = []
+    for tokens, invocation in _line_invocations(line, CURL_LIKE_NAMES):
+        shape = _curl_shape(tokens, invocation["index"])
+        shape["conditional"] = invocation["conditional"]
+        out.append(shape)
+    return out
+
+
+def _line_has_curl_operand(lines, operand):
+    for line in lines:
+        for tokens, invocation in _line_invocations(line, CURL_LIKE_NAMES):
+            if invocation["conditional"]:
+                continue
+            if operand in _command_args(tokens, invocation["index"]):
+                return True
+    return False
+
+
+def _shellish_text(line):
+    # Deliberately lossy shell-word normalization for fixed literal selectors: remove ANSI-C
+    # quote markers, quote characters, and backslash escapes so concatenated shell words are
+    # counted as the bytes Bash concatenates. This is not used as a general shell parser.
+    normalized = line.replace("$'", "'")
+    normalized = re.sub(r"\\(.)", r"\1", normalized)
+    return normalized.replace('"', "").replace("'", "")
+
+
+def _dataset_values(lines):
+    values = []
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        values.extend(DATASET_VALUE_RE.findall(_shellish_text(line)))
+    return values
+
+
+def _check_dataset_cardinality(lines, expected, wanted_count, errors, label):
+    values = _dataset_values(lines)
+    if len(values) != wanted_count:
+        errors.append("%s: executable lines carry dataset values %r; exactly %s selector(s) required" % (label, values, wanted_count))
+    wrong = [value for value in values if value != expected]
+    if wrong:
+        errors.append("%s: executable lines carry dataset value(s) %r, wanted only %r" % (label, wrong, expected))
+
+
 def _consumer_reference_index(lines, var, own_index):
-    operand = _var_operand_re(var)
+    operands = {"$" + var, "${" + var + "}"}
     for i in range(own_index + 1, len(lines)):
         line = lines[i]
-        if INVOCATION_COMMAND_RE.search(line) and operand.search(line):
-            return i
+        for tokens, invocation in _line_invocations(line):
+            if invocation["conditional"]:
+                continue
+            args = _command_args(tokens, invocation["index"])
+            if any(token in operands for token in args):
+                return i
     return None
 
 
@@ -169,7 +491,10 @@ def _executable_constructor(lines, index):
     if not line.strip() or line.lstrip().startswith("#"):
         return False
     if INVOCATION_COMMAND_RE.search(line):
-        return True
+        invocations = _line_invocations(line)
+        if invocations:
+            return any(not invocation["conditional"] for _tokens, invocation in invocations)
+        return False
     match = ASSIGN_RE.match(line)
     if match:
         return _consumer_reference_index(lines, match.group(1), index) is not None
@@ -196,13 +521,56 @@ def _unset_variable_re(var):
     )
 
 
+def _command_args_for(line, command):
+    out = []
+    for tokens, invocation in _line_invocations(line, (command,)):
+        out.append(_command_args(tokens, invocation["index"]))
+    return out
+
+
+def _printf_assigns_variable(line, var):
+    for args in _command_args_for(line, "printf"):
+        if not args:
+            continue
+        if args[0] == "-v" and len(args) > 1 and args[1] == var:
+            return True
+        if args[0] == "-v" + var:
+            return True
+    return False
+
+
+def _unset_assigns_variable(line, var):
+    for args in _command_args_for(line, "unset"):
+        rest = [token for token in args if not token.startswith("-")]
+        if var in rest:
+            return True
+    return False
+
+
 def _read_assigns_variable(line, var):
-    stripped = line.strip()
-    if not re.match(r"^read(?:\s|$)", stripped):
-        return False
-    # A shell word named exactly like the variable is a read target in this finite corpus.
-    # Quoted prompt text normally retains quote characters in this deliberately simple split.
-    return any(token == var for token in stripped.split()[1:])
+    for args in _command_args_for(line, "read"):
+        if var in args:
+            return True
+    return False
+
+
+def _midline_assignment_mutates(line, var, allow_append=False):
+    tokens = _shell_tokens(line)
+    if tokens is None:
+        return True
+    start = 0
+    for i, token in enumerate(tokens):
+        if token in SHELL_BOUNDARY_TOKENS:
+            start = i + 1
+            continue
+        parts = _assignment_token_parts(token)
+        if not parts or parts[0] != var or i < start:
+            continue
+        prefix = tokens[start:i]
+        if all(_assignment_token(prev) or prev in ("command", "builtin") for prev in prefix):
+            if not (allow_append and parts[1] == "+"):
+                return True
+    return False
 
 
 def _is_variable_mutation(line, var, allow_append=False):
@@ -211,8 +579,9 @@ def _is_variable_mutation(line, var, allow_append=False):
         return not (allow_append and match.group(2) == "+")
     return (
         _array_assignment_re(var).match(line) is not None
-        or _printf_assignment_re(var).match(line) is not None
-        or _unset_variable_re(var).match(line) is not None
+        or _midline_assignment_mutates(line, var, allow_append=allow_append)
+        or _printf_assigns_variable(line, var)
+        or _unset_assigns_variable(line, var)
         or _read_assigns_variable(line, var)
     )
 
@@ -263,6 +632,9 @@ def _dataset_key_count(line):
 def _scan_direct(path, needle, want):
     lines = logical_lines(path)
     errors = []
+    expected_match = re.search(r"[?&]dataset=([^&\s]+)", needle)
+    if expected_match:
+        _check_dataset_cardinality(lines, expected_match.group(1), int(want), errors, path)
     constructors = _org_events_constructors(lines)
     matches = [i for i in constructors if needle in lines[i]]
     exact_count = sum(lines[i].count(needle) for i in matches)
@@ -284,6 +656,9 @@ def _scan_direct(path, needle, want):
                 % (i + 1, count)
             )
         errors.extend(_producer_binding_errors(lines, i))
+    if any(re.search(r"_sentry_get\s*\(\)\s*\{", line) for line in lines):
+        if not _line_has_curl_operand(lines, "$@"):
+            errors.append("_sentry_get does not forward its variadic arguments to curl as exact $@")
     return errors
 
 
@@ -298,6 +673,7 @@ def scan_control(path, needle, want):
 
     lines = logical_lines(path)
     errors = []
+    _check_dataset_cardinality(lines, "errors", 2, errors, path)
     constructors = _org_events_constructors(lines)
     if len(constructors) != 2:
         errors.append(
@@ -305,8 +681,8 @@ def scan_control(path, needle, want):
             % len(constructors)
         )
     exact = [
-        "/organizations/jikigai-eu/events/?query=feature%3Aspawn-agent%20op%3Ainngest-enqueue&start=2026-10-26T00%3A00%3A00&end=${END_ISO}&dataset=errors",
-        "/organizations/jikigai-eu/events/?query=feature%3Aspawn-agent%20op%3Ainngest-replay-stale&start=2026-10-26T00%3A00%3A00&end=${END_ISO}&dataset=errors",
+        "/organizations/jikigai-eu/events/?query=feature%3Aspawn-agent%20op%3Ainngest-enqueue&start=2026-10-26T00%3A00%3A00&end=${END_ISO}&dataset=errors&per_page=100&field=id&field=timestamp",
+        "/organizations/jikigai-eu/events/?query=feature%3Aspawn-agent%20op%3Ainngest-replay-stale&start=2026-10-26T00%3A00%3A00&end=${END_ISO}&dataset=errors&per_page=100&field=id&field=timestamp",
     ]
     for fragment in exact:
         count = sum(1 for i in constructors if fragment in lines[i])
@@ -317,6 +693,8 @@ def scan_control(path, needle, want):
         if count != 1:
             errors.append("dispatch constructor line %s has %s dataset query keys" % (i + 1, count))
         errors.extend(_producer_binding_errors(lines, i))
+    if not _line_has_curl_operand(lines, "$2"):
+        errors.append("dispatch fetch does not pass its positional URL to curl as exact $2")
     return errors
 
 
@@ -364,6 +742,7 @@ def _array_assignment_bodies(lines, var):
 def scan_rotate(path):
     lines = logical_lines(path)
     errors = []
+    _check_dataset_cardinality(lines, "errors", 2, errors, path)
     org_lines = [
         line
         for line in lines
@@ -445,12 +824,28 @@ def scan_rotate(path):
         ]
         if early_mutations:
             errors.append("rotate probes array is overwritten outside its ro/iac table assignments at logical line(s) %s" % ", ".join(str(i + 1) for i in early_mutations))
+    if not _line_has_curl_operand(lines, "$1"):
+        errors.append("rotate get helper does not pass its positional URL to curl as exact $1")
+    if len(loop_indexes) == 1:
+        loop_index = loop_indexes[0]
+        done_index = next((i for i in range(loop_index + 1, len(lines)) if lines[i].strip() == "done"), None)
+        if done_index is None:
+            errors.append("rotate probe loop has no done terminator")
+        else:
+            loop_mutations = [
+                i
+                for i in range(loop_index + 1, done_index)
+                if _is_variable_mutation(lines[i], "u")
+            ]
+            if loop_mutations:
+                errors.append("rotate loop variable u is rewritten inside the probe loop at logical line(s) %s" % ", ".join(str(i + 1) for i in loop_mutations))
     return errors
 
 
 def scan_builder(path, dataset):
     lines = logical_lines(path)
     errors = []
+    _check_dataset_cardinality(lines, dataset, 1, errors, path)
     constructors = _org_events_constructors(lines)
     if len(constructors) != 1:
         return [
@@ -460,11 +855,15 @@ def scan_builder(path, dataset):
     line = lines[constructors[0]]
     if not re.search(r"(?:^|[;|&]|\$\()\s*[\"']?\s*(?:curl|bc_curl)(?![A-Za-z0-9_])", line):
         errors.append("%s: organization /events/ --data-urlencode constructor is not a command-position curl/helper invocation" % path)
-    g_count = len(G_RE.findall(line))
-    if g_count != 1:
-        errors.append("%s: organization /events/ --data-urlencode constructor carries curl -G/--get %s time(s), wanted exactly one" % (path, g_count))
-    if _explicit_non_query_write(line):
-        errors.append("%s: organization /events/ constructor carries an explicit POST/body-write mode" % path)
+    shapes = [shape for shape in _curl_shapes_on_line(line) if not shape["conditional"]]
+    if len(shapes) != 1:
+        errors.append("%s: organization /events/ constructor does not have exactly one executable curl/helper invocation (found %s)" % (path, len(shapes)))
+    else:
+        g_count = shapes[0]["get_count"]
+        if g_count != 1:
+            errors.append("%s: organization /events/ --data-urlencode constructor carries curl -G/--get %s time(s), wanted exactly one" % (path, g_count))
+        if shapes[0]["explicit_post"] or shapes[0]["body_write"]:
+            errors.append("%s: organization /events/ constructor carries an explicit POST/body-write mode" % path)
     entries = URLENCODE_DATASET_RE.findall(line)
     if len(entries) != 1:
         errors.append(
@@ -481,6 +880,7 @@ def scan_sentry(path):
     lines = logical_lines(path)
     text = "\n".join(lines)
     errors = []
+    _check_dataset_cardinality(lines, "errors", 1, errors, path)
 
     path_literal = 'PATH_PART="/api/0/organizations/${PINNED_ORG}/events/"'
     if text.count(path_literal) != 1:
@@ -542,10 +942,14 @@ def scan_sentry(path):
     ]
     if len(curl_indexed) != 1:
         errors.append("wanted exactly one curl invocation consuming QARGS and URL, found %s" % len(curl_indexed))
-    elif not G_RE.search(curl_indexed[0][1]):
-        errors.append("sentry-issue organization-events curl invocation is missing -G")
-    elif _explicit_non_query_write(curl_indexed[0][1]):
-        errors.append("sentry-issue organization-events curl invocation carries an explicit POST/body-write mode")
+    else:
+        shapes = [shape for shape in _curl_shapes_on_line(curl_indexed[0][1]) if not shape["conditional"]]
+        if len(shapes) != 1:
+            errors.append("sentry-issue organization-events curl invocation shape is not exactly one executable curl command")
+        elif shapes[0]["get_count"] != 1:
+            errors.append("sentry-issue organization-events curl invocation does not carry exactly one curl -G/--get option")
+        elif shapes[0]["explicit_post"] or shapes[0]["body_write"]:
+            errors.append("sentry-issue organization-events curl invocation carries an explicit POST/body-write mode")
 
     qargs_entries = _assignment_entries(lines, "QARGS")
     nonappend_qargs = []
@@ -644,10 +1048,13 @@ def scan_spans(path, needle, want):
     errors = _scan_direct(path, needle, int(want))
     lines = logical_lines(path)
     base = path.rsplit("/", 1)[-1]
-    executable_text = "\n".join(line for line in lines if line.strip() and not line.lstrip().startswith("#"))
+    executable_text = "\n".join(
+        _shellish_text(line) for line in lines if line.strip() and not line.lstrip().startswith("#")
+    )
 
     constructors = _org_events_constructors(lines)
     constructor_index = constructors[0] if len(constructors) == 1 else None
+    constructor_text = _shellish_text(lines[constructor_index]) if constructor_index is not None else ""
     _bound_query_assignment(lines, errors, constructor_index)
 
     count = executable_text.count("is_transaction:true")
@@ -659,16 +1066,16 @@ def scan_spans(path, needle, want):
 
     if base == "cwv-field-rum-9178.sh":
         fragment = "field=transaction&field=timestamp&field=transaction.op"
-        if executable_text.count(fragment) != 1:
-            errors.append("%s: transaction field shape is not present exactly once" % base)
+        if constructor_text.count(fragment) != 1:
+            errors.append("%s: transaction field shape is not present exactly once on the organization-events constructor" % base)
         for field in ("measurements.lcp", "measurements.fcp", "measurements.cls", "measurements.inp", "measurements.ttfb"):
             token = "field=" + field
-            if executable_text.count(token) != 1:
-                errors.append("%s: measurement %s is not present exactly once" % (base, field))
+            if constructor_text.count(token) != 1:
+                errors.append("%s: measurement %s is not present exactly once on the organization-events constructor" % (base, field))
     elif base == "dashboard-cold-tiers-8978.sh":
         fragment = "field=transaction&field=timestamp&field=span.duration"
-        if executable_text.count(fragment) != 1:
-            errors.append("%s: transaction/duration field shape is not present exactly once" % base)
+        if constructor_text.count(fragment) != 1:
+            errors.append("%s: transaction/duration field shape is not present exactly once on the organization-events constructor" % base)
         count = executable_text.count("transaction.duration")
         if count != 0:
             errors.append("%s: retired transaction.duration remains (%s occurrence(s))" % (base, count))
@@ -709,7 +1116,11 @@ def main(argv):
         print("%s scan takes no needle arguments" % kind, file=sys.stderr)
         return 2
 
-    errors = SCANNERS[kind](path, *args)
+    try:
+        errors = SCANNERS[kind](path, *args)
+    except ScannerGrammarError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     if errors:
         print("\n".join(errors))
         return 1

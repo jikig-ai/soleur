@@ -364,10 +364,22 @@ else
   fail "curl keeps --disable first and reads --config - — argv shape wrong"
 fi
 if [[ -e "$d/curl.argv.0" ]] && tr '\0' '\n' < "$d/curl.argv.0" | awk '
-  $0 == "-G" { g = 1 }
+  function consumes(x) {
+    return x == "--output" || x == "-o" || x == "--max-time" || x == "--connect-timeout" ||
+      x == "--retry" || x == "--noproxy" || x == "--config" || x == "-H" || x == "--header" ||
+      x == "-w" || x == "--write-out" || x == "--data" || x == "-d" ||
+      x == "--data-binary" || x == "--data-raw" || x == "--data-ascii" ||
+      x == "--data-urlencode" || x == "--url-query" || x == "--form" || x == "-F" ||
+      x == "--request" || x == "-X" || x == "--user-agent" || x == "-A" ||
+      x == "--referer" || x == "-e" || x == "--user" || x == "-u" || x == "--proxy" ||
+      x == "-x" || x == "--resolve" || x == "--cookie" || x == "-b" || x == "--cert" ||
+      x == "--key" || x == "--cacert" || x == "--upload-file" || x == "-T"
+  }
+  ($0 == "-G" || $0 == "--get") && consumes(prev) { operand = 1 }
+  ($0 == "-G" || $0 == "--get") && !consumes(prev) { g++ }
   prev == "--data-urlencode" && $0 == "dataset=errors" { pair = 1 }
   { prev = $0 }
-  END { exit !(g && pair) }
+  END { exit !(g == 1 && pair && !operand) }
 '; then
   pass "dataset=errors reaches curl as a -G --data-urlencode pair"
 else

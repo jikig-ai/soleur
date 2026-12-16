@@ -74,6 +74,10 @@ row() { # <op> <measurements-json-fragment-or-empty>
   local m=""; [[ -n "${2:-}" ]] && m=", $2"
   printf '{"transaction":"/dashboard","timestamp":"2026-09-30T09:00:00+00:00","transaction.op":"%s"%s}\n' "$1" "$m"
 }
+legacy_title_row() { # <op> <measurements-json-fragment-or-empty>
+  local m=""; [[ -n "${2:-}" ]] && m=", $2"
+  printf '{"transaction":"/dashboard","title":"LEGACY-TITLE","timestamp":"2026-09-30T09:00:00+00:00","transaction.op":"%s"%s}\n' "$1" "$m"
+}
 rows_doc() { # rows on stdin -> {"data":[...]}
   printf '{"data":['; paste -sd, -; printf ']}\n'
 }
@@ -167,6 +171,26 @@ expect "dark pageload + vital nav -> FAIL" 1 "FAIL: 1 /dashboard pageload"
 printf '{"data":[%s,%s]}\n' "$(row pageload)" "$(row pageload '"measurements.fcp":540')" > "$WORK/f6"
 run_probe "$WORK/f6" > "$WORK/rc"
 expect "one vital-bearing among vital-less -> PASS" 0 "PASS: 1 vital-bearing"
+
+# 6c — a retired title key beside the migrated transaction key must not win PASS rendering.
+printf '{"data":[%s]}\n' "$(legacy_title_row pageload '"measurements.fcp":540')" > "$WORK/f6c-pass"
+run_probe "$WORK/f6c-pass" > "$WORK/rc"
+expect "legacy-title vital pageload -> PASS" 0 "PASS: 1 vital-bearing"
+if grep -qF '  - pageload /dashboard @ 2026-09-30T09:00:00+00:00' "$WORK/out" && ! grep -qF 'LEGACY-TITLE' "$WORK/out"; then
+  pass "PASS detail prefers the migrated transaction over a legacy title sibling"
+else
+  fail "PASS detail prefers the migrated transaction over a legacy title sibling :: $(cat "$WORK/out")"
+fi
+
+# 6d — the same sibling key must not win FAIL rendering.
+printf '{"data":[%s]}\n' "$(legacy_title_row pageload)" > "$WORK/f6d-fail"
+run_probe "$WORK/f6d-fail" > "$WORK/rc"
+expect "legacy-title dark pageload -> FAIL" 1 "FAIL: 1 /dashboard pageload"
+if grep -qF '  - pageload /dashboard @ 2026-09-30T09:00:00+00:00' "$WORK/out" && ! grep -qF 'LEGACY-TITLE' "$WORK/out"; then
+  pass "FAIL detail prefers the migrated transaction over a legacy title sibling"
+else
+  fail "FAIL detail prefers the migrated transaction over a legacy title sibling :: $(cat "$WORK/out")"
+fi
 
 # 7 — TRANSIENT: Sentry auth failure (401) is never a verdict.
 run_probe "$WORK/f1" CURL_STUB_MODE=401 > "$WORK/rc"
@@ -296,7 +320,7 @@ fi
 
 # FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
 # back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
-MIN_CASES=30
+MIN_CASES=34
 if (( cases < MIN_CASES )); then
   printf 'FATAL: only %d cases ran, floor is %d (a gutted harness reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1

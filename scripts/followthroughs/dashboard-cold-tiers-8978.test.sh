@@ -52,6 +52,8 @@ trap 'rm -rf -- "$WORK"' EXIT INT TERM
 # Synthesized spans-shaped rows. The durations and route names are fabricated here.
 printf '{"data":[]}\n' > "$WORK/zero.json"
 printf '{"data":[{"transaction":"GET /dashboard","timestamp":"2026-09-30T09:00:00+00:00","span.duration":23000}]}\n' > "$WORK/slow.json"
+printf '[{"transaction":"GET /dashboard","timestamp":"2026-09-30T09:00:00+00:00","span.duration":23000}]\n' > "$WORK/bare-slow.json"
+printf '{"data":[{"transaction":"GET /dashboard","title":"LEGACY-TITLE","timestamp":"2026-09-30T09:00:00+00:00","span.duration":23000}]}\n' > "$WORK/legacy-title-slow.json"
 
 # run_probe <fixture-file> [NAME=val ...] — installs a strict-PATH curl stub, runs the SUT under
 # env -i, prints its exit code. Output lands in $WORK/out; curl argv/stdin land beside it.
@@ -69,6 +71,10 @@ case "\${CURL_STUB_MODE:-200}" in
   wrongshape) printf '{}\nHTTP_STATUS:200\n' ;;
   datanull) printf '{"data":null}\nHTTP_STATUS:200\n' ;;
   dataobject) printf '{"data":{"detail":"schema changed"}}\nHTTP_STATUS:200\n' ;;
+  dataemptystring) printf '{"data":""}\nHTTP_STATUS:200\n' ;;
+  datazero) printf '{"data":0}\nHTTP_STATUS:200\n' ;;
+  dataemptyobject) printf '{"data":{}}\nHTTP_STATUS:200\n' ;;
+  topnull) printf 'null\nHTTP_STATUS:200\n' ;;
 esac
 STUB
   chmod +x "$WORK/bin/curl"
@@ -102,6 +108,8 @@ check_true() { # <name> <test-command...>
     fail "$name"
   fi
 }
+
+out_lacks() { ! grep -qF -- "$1" "$WORK/out"; }
 
 argv_has() { grep -qF -- "$1" "$WORK/last-argv"; }
 argv_lacks() { ! grep -qF -- "$1" "$WORK/last-argv"; }
@@ -154,6 +162,24 @@ run_probe "$WORK/slow.json" CURL_STUB_MODE=datanull > "$WORK/rc"
 expect "valid null data body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
 run_probe "$WORK/slow.json" CURL_STUB_MODE=dataobject > "$WORK/rc"
 expect "valid non-array data body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
+run_probe "$WORK/slow.json" CURL_STUB_MODE=dataemptystring > "$WORK/rc"
+expect "length-zero string data body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
+run_probe "$WORK/slow.json" CURL_STUB_MODE=datazero > "$WORK/rc"
+expect "length-zero numeric data body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
+run_probe "$WORK/slow.json" CURL_STUB_MODE=dataemptyobject > "$WORK/rc"
+expect "length-zero object data body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
+run_probe "$WORK/slow.json" CURL_STUB_MODE=topnull > "$WORK/rc"
+expect "top-level null body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
+
+# A top-level array is an accepted events shape; a slow row there must still grade FAIL.
+run_probe "$WORK/bare-slow.json" > "$WORK/rc"
+expect "bare-array positive row -> FAIL" 1 "FAIL: 1 'GET /dashboard' transaction(s) >15s"
+check_true "bare-array detail prints the migrated span.duration value" grep -qF '23000' "$WORK/out"
+
+# A legacy title key beside the migrated transaction key must not win rendering.
+run_probe "$WORK/legacy-title-slow.json" > "$WORK/rc"
+expect "legacy-title sibling row -> FAIL" 1 "FAIL: 1 'GET /dashboard' transaction(s) >15s"
+check_true "legacy title does not replace the migrated transaction in FAIL detail" out_lacks 'LEGACY-TITLE'
 
 # 6 — invalid token shape refuses before curl.
 rm -f "$WORK/last-argv"
@@ -175,7 +201,7 @@ fi
 
 # FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
 # back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
-MIN_CASES=22
+MIN_CASES=30
 if (( cases < MIN_CASES )); then
   printf 'FATAL: only %d cases ran, floor is %d (a gutted harness reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1

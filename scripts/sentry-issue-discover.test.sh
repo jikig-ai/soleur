@@ -39,6 +39,7 @@ mkdir -p "$TMP/bin"
 cat > "$TMP/bin/curl" <<'SPY'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SPY_ARGV"
+printf '%s\n' "$@" >> "${SPY_ARGV}.lines"
 # stdin carries the curl config (the bearer header); record it beside argv.
 [ -t 0 ] || cat >> "${SPY_ARGV}.stdin"
 _out=""; _prev=""
@@ -53,12 +54,33 @@ ARGV="$TMP/argv.txt"
 run() {  # $1 = SPY_HTTP, rest = SUT args
   local http="$1"; shift
   : > "$ARGV"
+  : > "${ARGV}.lines"
   PATH="$TMP/bin:$PATH" SPY_ARGV="$ARGV" SPY_HTTP="$http" \
     SENTRY_ISSUE_RO_TOKEN='ro-fake-not-a-credential' \
     bash "$SUT" "$@" 2>"$TMP/err" ; echo $? > "$TMP/rc"
 }
 rc() { cat "$TMP/rc"; }
 argv() { cat "$ARGV" 2>/dev/null; }
+argv_get_mode_ok() {
+  [[ -f "${ARGV}.lines" ]] || return 1
+  awk '
+    function consumes(x) {
+      return x == "--output" || x == "-o" || x == "--max-time" || x == "--connect-timeout" ||
+        x == "--retry" || x == "--noproxy" || x == "--config" || x == "-H" || x == "--header" ||
+        x == "-w" || x == "--write-out" || x == "--data" || x == "-d" ||
+        x == "--data-binary" || x == "--data-raw" || x == "--data-ascii" ||
+        x == "--data-urlencode" || x == "--url-query" || x == "--form" || x == "-F" ||
+        x == "--request" || x == "-X" || x == "--user-agent" || x == "-A" ||
+        x == "--referer" || x == "-e" || x == "--user" || x == "-u" || x == "--proxy" ||
+        x == "-x" || x == "--resolve" || x == "--cookie" || x == "-b" || x == "--cert" ||
+        x == "--key" || x == "--cacert" || x == "--upload-file" || x == "-T"
+    }
+    ($0 == "-G" || $0 == "--get") && consumes(prev) { operand = 1 }
+    ($0 == "-G" || $0 == "--get") && !consumes(prev) { get_count++ }
+    { prev = $0 }
+    END { exit !(get_count == 1 && !operand) }
+  ' "${ARGV}.lines"
+}
 
 H=soleur-git-data-rehearsal-30649892865
 
@@ -87,7 +109,7 @@ if argv | grep -cF >/dev/null -- 'dataset=errors'; then
 else
   fail "host-events selects the errors dataset explicitly (#14247)" "$(argv | head -1)"
 fi
-if grep -qE -- '(^| )-G( |$)' < <(argv) && argv | grep -cF >/dev/null -- '--data-urlencode dataset=errors'; then
+if argv_get_mode_ok && argv | grep -cF >/dev/null -- '--data-urlencode dataset=errors'; then
   pass "host-events sends dataset=errors through curl -G query encoding"
 else
   fail "host-events sends dataset=errors through curl -G query encoding" "$(argv | head -1)"
@@ -174,7 +196,7 @@ if argv | grep -cF >/dev/null -- 'dataset=errors'; then
 else
   fail "liveness selects the errors dataset explicitly (#14247)" "$(argv | head -1)"
 fi
-if grep -qE -- '(^| )-G( |$)' < <(argv) && argv | grep -cF >/dev/null -- '--data-urlencode dataset=errors'; then
+if argv_get_mode_ok && argv | grep -cF >/dev/null -- '--data-urlencode dataset=errors'; then
   pass "liveness sends dataset=errors through curl -G query encoding"
 else
   fail "liveness sends dataset=errors through curl -G query encoding" "$(argv | head -1)"
@@ -250,11 +272,11 @@ fi
 # it was written to backstop, so it exits 0 under a neutered assertion machinery. This suite
 # was written to close a vacuity and shipped carrying one.
 _ran=$((passes + fails))
-if [[ "$_ran" -lt 25 ]]; then
-  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 25.\n' "$_ran" >&2
+if [[ "$_ran" -lt 37 ]]; then
+  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 37.\n' "$_ran" >&2
   exit 1
 fi
-printf '  ok   anti-vacuity floor: %s assertions ran (floor 25)\n' "$_ran"
+printf '  ok   anti-vacuity floor: %s assertions ran (floor 37)\n' "$_ran"
 # Same discipline: the reconciliation exits directly rather than recording a failure through
 # the mechanism whose tampering it is detecting.
 if [[ "${#FAILURES[@]}" -ne "$fails" ]]; then
