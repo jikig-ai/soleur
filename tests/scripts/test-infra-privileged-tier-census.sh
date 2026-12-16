@@ -452,7 +452,7 @@ missing = [t for t in tracked if os.path.realpath(os.path.join(REPO, t)) not in 
 # Global flags before `secrets`, flags before the name, and a quoted name are all the same
 # read (#9360 review): `doppler -p soleur secrets get --plain "GITHUB_APP_PRIVATE_KEY"`. The
 # argument runs stop at a shell separator, so a later command on the line is not absorbed.
-APP_PEM_READ = re.compile(r"doppler\s+(?:[^\s;|&)]+\s+)*?secrets\s+get\s+(?:[^\s;|&)]+\s+)*?[\"']?(GITHUB_APP_PRIVATE_KEY)\b")
+APP_PEM_READ = re.compile(r"doppler\s+(?:[^\s;|&)]+\s+)*?secrets\s+get\s+(?:[^\s;|&)]+\s+)*?[\"']?((?:CUSTOMER_)?GITHUB_APP_PRIVATE_KEY)\b")
 # Anchored on the `if`, not on the `[[`: cmd_sites tests what precedes the MATCH START for a
 # command boundary, and a bare `[[` is preceded by `if ` -- which is a keyword, not a boundary
 # token, so the match was rejected at all four live sites. Starting at `if` puts the match at
@@ -2227,6 +2227,19 @@ check("G6c: no root declares a doppler_secret / doppler_service_token / data dop
       "tf=%d bad=%s" % (len(g6_tf), g6_bad_c[:5]))
 check("G6c2: no terraform_data stores the token -- no `input` naming it and no `triggers_replace` "
       "naming it outside sha256(...)", not g6_bad_c2, g6_bad_c2[:5])
+
+# G6c3 (ADR-350) -- customer GitHub App signing key and App ID never enter Terraform state.
+G6_CUST_IDENTITY = re.compile(r'^\s*name\s*=\s*"CUSTOMER_GITHUB_APP_(?:PRIVATE_KEY|ID)"\s*$', re.M)
+g6_bad_c3 = []
+for rel, t in g6_tf:
+    for m, b in block_bodies(t, RES_OPEN) + block_bodies(t, DATA_OPEN):
+        typ, nm = m.group(1), m.group(2)
+        kind = "data" if m.group(0).startswith("data") else "resource"
+        if G6_STATEFUL.match(typ) and G6_CUST_IDENTITY.search(b):
+            g6_bad_c3.append("%s %s %s.%s" % (rel, kind, typ, nm))
+check("G6c3: no root declares CUSTOMER_GITHUB_APP_PRIVATE_KEY or CUSTOMER_GITHUB_APP_ID in Terraform "
+      "(customer PEM lives in Tier-B soleur-github-app/prd; ADR-350) [%d .tf files]" % len(g6_tf),
+      len(g6_tf) >= 1 and not g6_bad_c3, g6_bad_c3[:5])
 
 # G6d -- nothing in CI mints a token on the project (runbook R2 is the one, operator-run, mint).
 G6_MINT = re.compile(r"doppler\s+(?:configs\s+tokens|service-tokens)\s+create\b")

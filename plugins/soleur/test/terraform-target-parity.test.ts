@@ -11957,7 +11957,7 @@ describe("#10136 inngest link TLS: key material, merge targets, flag actuator", 
 // (rows, copies, hcl texts) so the mutation rows can feed synthetic inputs through the same code the real rows use.
 const KEY_ROTATE_WORKFLOW = resolve(REPO_ROOT, ".github/workflows/key-rotate.yml");
 const KEY_ROTATE_SCRIPT = resolve(REPO_ROOT, "scripts/key-rotate.sh");
-const KR_OUT_OF_SCOPE_RANDOM_IDS = ["tunnel_secret", "inngest_signing_key_prd", "inngest_event_key_prd"]; // tunnel: ADR-307 amendment; the _prd pair is RETIRED state-only (#11293)
+const KR_OUT_OF_SCOPE_RANDOM_IDS = ["tunnel_secret", "inngest_signing_key_prd", "inngest_event_key_prd", "customer_github_webhook_secret"]; // tunnel: ADR-307 amendment; _prd pair: RETIRED state-only (#11293); customer_github_webhook_secret: ADR-350 PR 1 pre-provisioned (route activates + rotation enrolls in Wave 3B PR 2)
 
 interface KrRow { phase: string; key: string; address: string; flag: string; actions: string }
 interface KrCopy { key: string; project: string; config: string; name: string; address: string }

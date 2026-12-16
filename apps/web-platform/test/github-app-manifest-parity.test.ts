@@ -35,18 +35,25 @@ const MANIFEST_PATH = path.join(
   REPO_ROOT,
   "apps/web-platform/infra/github-app-manifest.json",
 );
+const CUSTOMER_MANIFEST_PATH = path.join(
+  REPO_ROOT,
+  "apps/web-platform/infra/github-app-customer-manifest.json",
+);
 const TF_PATH = path.join(
   REPO_ROOT,
   "apps/web-platform/infra/github-app.tf",
 );
 
 // PR #4150 deleted `github_app_client_id` + `github_app_client_secret` as dead
-// plumbing (zero TS consumers). Post-#4150, github-app.tf declares only 3
-// doppler_secret resources for the App identity material.
+// plumbing (zero TS consumers). Post-#4150 + ADR-350, github-app.tf accounts for
+// the ops App identity/webhook names plus CUSTOMER_GITHUB_APP_WEBHOOK_SECRET.
+// CUSTOMER_GITHUB_APP_PRIVATE_KEY (soleur-github-app/prd) and CUSTOMER_GITHUB_APP_ID
+// (soleur/prd) are intentionally excluded from Terraform state (ADR-241 D10, ADR-350).
 const EXPECTED_TF_SECRETS = [
   "GITHUB_APP_ID",
   "GITHUB_APP_PRIVATE_KEY",
   "GITHUB_APP_WEBHOOK_SECRET",
+  "CUSTOMER_GITHUB_APP_WEBHOOK_SECRET",
 ];
 
 // (#8209, ADR-241) The two App-IDENTITY names are no longer Terraform-MANAGED. Their
@@ -59,8 +66,9 @@ const EXPECTED_TF_SECRETS = [
 // loop asserts over EXPECTED_TF_SECRETS and looks the mode up here, so a name with no
 // entry fails rather than being skipped.
 const TF_SECRET_MODE: Record<string, "managed" | "forgotten"> = {
-  // Soleur-generated from random_id; Terraform owns it and must keep owning it.
+  // Soleur-generated from random_id; Terraform owns them and must keep owning them.
   GITHUB_APP_WEBHOOK_SECRET: "managed",
+  CUSTOMER_GITHUB_APP_WEBHOOK_SECRET: "managed",
   // Operator-supplied App identity: forgotten, never destroyed. Doppler `prd` keeps the
   // live values, which is what the web app mints installation tokens with.
   GITHUB_APP_ID: "forgotten",
@@ -294,7 +302,7 @@ describe("github-app-manifest.json symbol parity", () => {
       ...tf.matchAll(/resource\s+"doppler_secret"\s+"[A-Za-z0-9_]+"\s*\{/g),
     ].length;
     const namedSecrets = [
-      ...tf.matchAll(/^\s*name\s*=\s*"(GITHUB_APP_[A-Z0-9_]+)"/gm),
+      ...tf.matchAll(/^\s*name\s*=\s*"((?:CUSTOMER_)?GITHUB_APP_[A-Z0-9_]+)"/gm),
     ].map((x) => x[1]);
     // Set EQUALITY against the MANAGED subset — not `toContain`, and not against the full
     // expected list (the forgotten two are deliberately no longer named here). Equality
@@ -400,5 +408,73 @@ describe("github-app-manifest.json symbol parity", () => {
     const m = JSON.parse(readFileSync(MANIFEST_PATH, "utf-8")) as Manifest;
     const actual = Object.keys(m.default_permissions).sort();
     expect(actual).toEqual([...EXPECTED_PERMISSION_KEYS].sort());
+  });
+});
+
+// ADR-350: Least-privilege customer-facing GitHub App manifest parity.
+// Strictly forbids permissions that could weaken GitHub Environment protections
+// (ADR-030 Approach A / CLO condition C3) or expose org/repo secrets.
+const EXPECTED_CUSTOMER_PERMISSIONS: Record<string, string> = {
+  actions: "write",
+  administration: "read",
+  checks: "write",
+  contents: "write",
+  issues: "write",
+  metadata: "read",
+  pull_requests: "write",
+};
+
+const FORBIDDEN_CUSTOMER_WRITE_PERMISSIONS = [
+  "administration",
+  "secrets",
+  "workflows",
+  "pages",
+  "organization_projects",
+  "packages",
+  "members",
+];
+
+describe("github-app-customer-manifest.json least-privilege parity (ADR-350)", () => {
+  test("customer manifest file exists and parses as JSON", () => {
+    expect(
+      existsSync(CUSTOMER_MANIFEST_PATH),
+      `missing ${CUSTOMER_MANIFEST_PATH}`,
+    ).toBe(true);
+    const raw = readFileSync(CUSTOMER_MANIFEST_PATH, "utf-8");
+    expect(() => JSON.parse(raw)).not.toThrow();
+  });
+
+  test("customer manifest is non-public, setup_on_update=true, and targets /api/webhooks/github-customer", () => {
+    const m = JSON.parse(
+      readFileSync(CUSTOMER_MANIFEST_PATH, "utf-8"),
+    ) as Manifest;
+    expect(m.public).toBe(false);
+    expect(m.setup_on_update).toBe(true);
+    expect(m.hook_attributes?.url).toBe(
+      `https://${APP_DOMAIN_PLACEHOLDER}/api/webhooks/github-customer`,
+    );
+    expect(m.setup_url).toContain(APP_DOMAIN_PLACEHOLDER);
+    expect(m.redirect_url).toContain(APP_DOMAIN_PLACEHOLDER);
+  });
+
+  test("customer default_permissions EXACTLY match the approved least-privilege set", () => {
+    const m = JSON.parse(
+      readFileSync(CUSTOMER_MANIFEST_PATH, "utf-8"),
+    ) as Manifest;
+    expect(m.default_permissions).toEqual(EXPECTED_CUSTOMER_PERMISSIONS);
+    for (const forbidden of FORBIDDEN_CUSTOMER_WRITE_PERMISSIONS) {
+      expect(
+        m.default_permissions[forbidden],
+        `customer manifest MUST NOT grant ${forbidden}:write (ADR-350 / CLO C3)`,
+      ).not.toBe("write");
+    }
+  });
+
+  test("github-app.tf never declares CUSTOMER_GITHUB_APP_PRIVATE_KEY or CUSTOMER_GITHUB_APP_ID as doppler_secret", () => {
+    const tf = stripHclComments(readFileSync(TF_PATH, "utf-8"));
+    expect(tf).not.toMatch(/name\s*=\s*"CUSTOMER_GITHUB_APP_PRIVATE_KEY"/);
+    expect(tf).not.toMatch(/name\s*=\s*"CUSTOMER_GITHUB_APP_ID"/);
+    expect(tf).toMatch(/name\s*=\s*"CUSTOMER_GITHUB_APP_WEBHOOK_SECRET"/);
+    expect(tf).toMatch(/random_id\.customer_github_webhook_secret\.hex/);
   });
 });

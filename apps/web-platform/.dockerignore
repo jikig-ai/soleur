@@ -16,6 +16,9 @@ infra/
 # FS read. Excluding the JSON file shrinks the build context by 28 lines —
 # leaving it in is harmless to the runtime image.
 !infra/github-app-manifest.json
+# Re-include the least-privilege customer GitHub App manifest (ADR-350 / Wave 3B PR 1)
+# so Dockerfile runner COPYs it in for cron-github-app-drift-guard.ts.
+!infra/github-app-customer-manifest.json
 # Re-include the faithful sandbox canary argv fixture (#5875 / ADR-079). The
 # Dockerfile runner stage bakes it in (`COPY --from=builder
 # /app/infra/sandbox-canary-argv.json`) so ci-deploy.sh's in-container replay

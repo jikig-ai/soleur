@@ -519,6 +519,32 @@ if [[ "${1:-}" == "secrets" && "${2:-}" == "get" ]]; then
       [[ "${MOCK_ZOT_CONFIGURED:-}" == "1" ]] && echo "mock-${3}"
       exit 0 ;;
   esac
+  if [[ "${3:-}" == "CUSTOMER_GITHUB_APP_PRIVATE_KEY" ]]; then
+    _dp=""; _dprev=""
+    for _a in "$@"; do
+      [[ "$_dprev" == "--project" ]] && _dp="$_a"
+      _dprev="$_a"
+    done
+    if [[ "$_dp" == "soleur-github-app" ]]; then
+      if [[ -n "${MOCK_DOPPLER_CALL_LOG:-}" ]]; then
+        _dc=""; _dprev=""
+        for _a in "$@"; do
+          [[ "$_dprev" == "--config" ]] && _dc="$_a"
+          _dprev="$_a"
+        done
+        printf 'project=%s config=%s secret=%s token=%s\n' "$_dp" "$_dc" "CUSTOMER_GITHUB_APP_PRIVATE_KEY" "${DOPPLER_TOKEN:-}" >> "$MOCK_DOPPLER_CALL_LOG"
+      fi
+      if [[ "${MOCK_GAK_CUST_FAIL:-}" == "1" ]]; then
+        printf 'Doppler Error: customer key fetch failed %s\n' "${MOCK_GAK_STDERR_CANARY:-}" >&2
+        exit 1
+      fi
+      if [[ -n "${MOCK_GAK_CUST_BODY:-}" ]]; then
+        grep -m1 '^CUSTOMER_GITHUB_APP_PRIVATE_KEY=' "$MOCK_GAK_CUST_BODY" | awk '{sub(/^CUSTOMER_GITHUB_APP_PRIVATE_KEY=/,""); gsub(/\\n/,"\n"); printf "%s\n", $0}'
+        exit 0
+      fi
+      exit 1
+    fi
+  fi
   if [[ "${3:-}" == "GITHUB_APP_PRIVATE_KEY" ]]; then
     # Guard 7's boot overlay now reads the single key with `secrets get --raw` rather than bulk-downloading
     # the isolated project. Serve the same fixture key, undoing the docker-format literal `\n` join.

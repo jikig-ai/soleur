@@ -44,6 +44,7 @@ const existsSpyValue = { value: false };
 const existsSyncSpy = vi.fn((p: string) => {
   if (p.includes("MANIFEST_DRIFT_SUPPRESS_UNTIL")) return existsSpyValue.value;
   if (p.includes("github-app-manifest.json")) return true;
+  if (p.includes("github-app-customer-manifest.json")) return true;
   return false;
 });
 vi.mock("node:fs/promises", () => ({
@@ -111,6 +112,8 @@ const ORIGINAL_ENV = {
   OAUTH_PROBE_GITHUB_CLIENT_ID: process.env.OAUTH_PROBE_GITHUB_CLIENT_ID,
   GITHUB_APP_ID: process.env.GITHUB_APP_ID,
   GITHUB_APP_PRIVATE_KEY: process.env.GITHUB_APP_PRIVATE_KEY,
+  CUSTOMER_GITHUB_APP_ID: process.env.CUSTOMER_GITHUB_APP_ID,
+  CUSTOMER_GITHUB_APP_PRIVATE_KEY: process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY,
   RESEND_API_KEY: process.env.RESEND_API_KEY,
   INNGEST_SIGNING_KEY: process.env.INNGEST_SIGNING_KEY,
   INNGEST_EVENT_KEY: process.env.INNGEST_EVENT_KEY,
@@ -165,6 +168,7 @@ beforeEach(() => {
   existsSyncSpy.mockImplementation((p: string) => {
     if (p.includes("MANIFEST_DRIFT_SUPPRESS_UNTIL")) return existsSpyValue.value;
     if (p.includes("github-app-manifest.json")) return true;
+    if (p.includes("github-app-customer-manifest.json")) return true;
     return false;
   });
   logger.info.mockReset();
@@ -1234,5 +1238,209 @@ describe("cronGithubAppDriftGuard — registration", () => {
     };
     const id = typeof fn.id === "function" ? fn.id() : fn.opts.id;
     expect(id).toContain("cron-github-app-drift-guard");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ADR-350: Dual-App customer target + exact-title non-collision
+// ---------------------------------------------------------------------------
+
+describe("cronGithubAppDriftGuardHandler — dual-App customer target (ADR-350)", () => {
+  const CUSTOMER_MANIFEST = JSON.stringify({
+    default_permissions: {
+      actions: "write",
+      administration: "read",
+      checks: "write",
+      contents: "write",
+      issues: "write",
+      metadata: "read",
+      pull_requests: "write",
+    },
+    default_events: ["issues", "pull_request", "push", "workflow_run"],
+  });
+
+  const healthyCustomerApp = {
+    id: 54321,
+    client_id: "Iv23liCustomer00001",
+    permissions: {
+      actions: "write",
+      administration: "read",
+      checks: "write",
+      contents: "write",
+      issues: "write",
+      metadata: "read",
+      pull_requests: "write",
+    },
+    events: ["issues", "pull_request", "push", "workflow_run"],
+  };
+
+  beforeEach(() => {
+    delete process.env.CUSTOMER_GITHUB_APP_ID;
+    delete process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY;
+    readFileSpy.mockImplementation(async (p: string) => {
+      if (typeof p === "string" && p.includes("github-app-customer-manifest.json")) {
+        return CUSTOMER_MANIFEST;
+      }
+      if (typeof p === "string" && p.includes("github-app-manifest.json")) {
+        return DEFAULT_MANIFEST;
+      }
+      return "";
+    });
+  });
+
+  afterEach(() => {
+    restoreEnv("CUSTOMER_GITHUB_APP_ID");
+    restoreEnv("CUSTOMER_GITHUB_APP_PRIVATE_KEY");
+  });
+
+  it("skips customer pass cleanly when BOTH CUSTOMER_GITHUB_APP_ID and CUSTOMER_GITHUB_APP_PRIVATE_KEY are unset", async () => {
+    const { cronGithubAppDriftGuardHandler } = await importHandler();
+    const step = makeStep();
+    const out = await cronGithubAppDriftGuardHandler({ step, logger });
+    expect(out.failureMode).toBe("");
+    expect(out.leakDetected).toBe(false);
+    expect(out.customerStatus).toBe("unprovisioned");
+    expect(step.calls.some((c) => c.name === "drift-check-customer")).toBe(true);
+  });
+
+  it("fails loud (ci/guard-broken) on half-provisioned customer config (ID set without key)", async () => {
+    process.env.CUSTOMER_GITHUB_APP_ID = "54321";
+    const { cronGithubAppDriftGuardHandler } = await importHandler();
+    const step = makeStep();
+    const out = await cronGithubAppDriftGuardHandler({ step, logger });
+    expect(out.failureMode).toBe("customer_missing_private_key");
+    expect(out.failureLabel).toBe("ci/guard-broken");
+    const createdIssue = octokitRequestSpy.mock.calls.find(
+      ([route]) => route === "POST /repos/{owner}/{repo}/issues",
+    );
+    expect(createdIssue).toBeDefined();
+    expect((createdIssue?.[1] as { title: string }).title).toBe(
+      "[ci/guard-broken] Customer GitHub App drift-guard malfunctioned",
+    );
+  });
+
+  it("passes both ops and customer when customer is provisioned and matches manifest", async () => {
+    process.env.CUSTOMER_GITHUB_APP_ID = "54321";
+    process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY = "dummy-customer-key";
+    createAppJwtOctokitSpy.mockImplementation(
+      async (opts?: { appIdEnv?: string }) => ({
+        octokit: {
+          request: async (route: string) => {
+            if (opts?.appIdEnv === "CUSTOMER_GITHUB_APP_ID") {
+              if (route === "GET /app") {
+                return { status: 200, data: healthyCustomerApp, headers: {} };
+              }
+              if (route === "GET /app/installations") {
+                return { status: 200, data: [], headers: { link: "" } };
+              }
+            }
+            return octokitRequestSpy(route);
+          },
+        },
+      }),
+    );
+
+    const { cronGithubAppDriftGuardHandler } = await importHandler();
+    const step = makeStep();
+    const out = await cronGithubAppDriftGuardHandler({ step, logger });
+    expect(out.failureMode).toBe("");
+    expect(out.customerStatus).toBe("ok");
+  });
+
+  it("files distinct customer issue on permission drift AND green ops run does NOT auto-close it", async () => {
+    process.env.CUSTOMER_GITHUB_APP_ID = "54321";
+    process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY = "dummy-customer-key";
+    const driftedCustomer = {
+      ...healthyCustomerApp,
+      permissions: { ...healthyCustomerApp.permissions, secrets: "write" },
+    };
+    createAppJwtOctokitSpy.mockImplementation(
+      async (opts?: { appIdEnv?: string }) => ({
+        octokit: {
+          request: async (route: string) => {
+            if (opts?.appIdEnv === "CUSTOMER_GITHUB_APP_ID") {
+              if (route === "GET /app") {
+                return { status: 200, data: driftedCustomer, headers: {} };
+              }
+              if (route === "GET /app/installations") {
+                return { status: 200, data: [], headers: { link: "" } };
+              }
+            }
+            return octokitRequestSpy(route);
+          },
+        },
+      }),
+    );
+    // Simulate an already-open customer drift issue returned by GitHub's broad substring search
+    octokitRequestSpy.mockImplementation(async (route: string, params?: Record<string, unknown>) => {
+      if (route === "GET /app") {
+        return { status: 200, data: healthyAppResponse, headers: {} };
+      }
+      if (route === "GET /app/installations") {
+        return {
+          status: 200,
+          data: healthyInstallationsResponse.data,
+          headers: healthyInstallationsResponse.headers,
+        };
+      }
+      if (route === "GET /search/issues") {
+        return {
+          data: {
+            items: [
+              {
+                number: 777,
+                title: "[ci/auth-broken] Customer GitHub App drift-guard fired",
+              },
+            ],
+          },
+        };
+      }
+      void params;
+      return { data: {} };
+    });
+
+    const { cronGithubAppDriftGuardHandler } = await importHandler();
+    const step = makeStep();
+    const out = await cronGithubAppDriftGuardHandler({ step, logger });
+    expect(out.failureMode).toBe("permission_unexpected_grant");
+    // Green ops auto-close pass MUST NOT close issue #777 (customer title != ops title)
+    const closedCustomer = octokitRequestSpy.mock.calls.find(
+      ([route, p]) =>
+        route === "PATCH /repos/{owner}/{repo}/issues/{issue_number}" &&
+        (p as { issue_number?: number })?.issue_number === 777,
+    );
+    expect(closedCustomer).toBeUndefined();
+    // Customer failure pass opens/comments with exact Customer title
+    const customerCommentOrIssue = octokitRequestSpy.mock.calls.find(
+      ([route, p]) =>
+        route === "POST /repos/{owner}/{repo}/issues" &&
+        (p as { title?: string })?.title ===
+          "[ci/guard-broken] Customer GitHub App drift-guard malfunctioned",
+    );
+    expect(customerCommentOrIssue).toBeDefined();
+  });
+
+  it("triggers leak tripwire when customer drift probe leaks PEM material", async () => {
+    process.env.CUSTOMER_GITHUB_APP_ID = "54321";
+    process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY = "dummy-customer-key";
+    createAppJwtOctokitSpy.mockImplementation(
+      async (opts?: { appIdEnv?: string }) => ({
+        octokit: {
+          request: async (route: string) => {
+            if (opts?.appIdEnv === "CUSTOMER_GITHUB_APP_ID") {
+              throw new Error("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAK");
+            }
+            return octokitRequestSpy(route);
+          },
+        },
+      }),
+    );
+
+    const { cronGithubAppDriftGuardHandler } = await importHandler();
+    const step = makeStep();
+    const out = await cronGithubAppDriftGuardHandler({ step, logger });
+    expect(out.leakDetected).toBe(true);
+    expect(out.failureMode).toBe("leak_tripwire_fired");
+    expect(out.failureLabel).toBe("security/leak-suspected");
   });
 });

@@ -1,0 +1,28 @@
+{
+  "name": "Soleur Customer",
+  "url": "https://soleur.ai",
+  "description": "Least-privilege Soleur GitHub App for Design Partner repositories (ADR-350): plans, PRs, checks, and workflow dispatch without admin or secret access.",
+  "public": false,
+  "redirect_url": "https://${app_domain}/internal/github-app-init",
+  "hook_attributes": {
+    "url": "https://${app_domain}/api/webhooks/github-customer",
+    "active": true
+  },
+  "setup_url": "https://${app_domain}/dashboard/repos",
+  "setup_on_update": true,
+  "default_permissions": {
+    "actions": "write",
+    "administration": "read",
+    "checks": "write",
+    "contents": "write",
+    "issues": "write",
+    "metadata": "read",
+    "pull_requests": "write"
+  },
+  "default_events": [
+    "issues",
+    "pull_request",
+    "push",
+    "workflow_run"
+  ]
+}
