@@ -161,11 +161,16 @@ fi
 # --- pqc-crypto-lint (skipped without python3) ------------------------------------
 PQC_CHECK="$FX/scripts/verification/pqc-crypto-lint.py"
 if command -v python3 >/dev/null 2>&1; then
+  # Self-scan check on the freshly scaffolded repo itself (CI invocation parity)
+  OUT="$(python3 -I "$PQC_CHECK" --repo-root "$FX" --strict 2>&1)" \
+    && pass "pqc-crypto-lint: freshly scaffolded repo passes --strict (no self-scan FP)" \
+    || fail "pqc-crypto-lint self-scan on scaffolded repo: $OUT"
   PQC_FX="$TMPROOT/pqc-consumer"; assert_fixture_dir "$PQC_FX"
   mkdir -p "$PQC_FX"
   printf 'export const ok = { minVersion: "TLSv1.2", ecdhCurve: "auto" };\n' > "$PQC_FX/app.ts"
   OUT="$(python3 -I "$PQC_CHECK" --repo-root "$PQC_FX" --strict 2>&1)" \
-    && pass "pqc-crypto-lint: clean tree passes" \
+    && [[ "$OUT" == *"files=1"* ]] \
+    && pass "pqc-crypto-lint: clean tree passes (files=1)" \
     || fail "pqc-crypto-lint clean tree: $OUT"
   printf 'export const cap = { maxVersion: "TLSv1.2" };\n' > "$PQC_FX/bad.ts"
   RC=0; OUT="$(python3 -I "$PQC_CHECK" --repo-root "$PQC_FX" 2>&1)" || RC=$?
@@ -182,11 +187,15 @@ if command -v python3 >/dev/null 2>&1; then
   fi
   # Enforce flip is one line: DEFAULT_MODE = "enforce" exits 1 without --strict.
   sed 's/^DEFAULT_MODE = "advisory"$/DEFAULT_MODE = "enforce"/' "$PQC_CHECK" > "$TMPROOT/pqc-enf.py"
-  RC=0; OUT="$(python3 -I "$TMPROOT/pqc-enf.py" --repo-root "$PQC_FX" 2>&1)" || RC=$?
-  if [[ "$RC" -eq 1 && "$OUT" == *"verdict=FAIL"* ]]; then
-    pass "pqc-crypto-lint: DEFAULT_MODE=enforce flip exits 1 (one-line promotion)"
+  if cmp -s "$PQC_CHECK" "$TMPROOT/pqc-enf.py"; then
+    fail "pqc-crypto-lint enforce flip sed was a no-op"
   else
-    fail "pqc-crypto-lint enforce flip: rc=$RC out=$OUT"
+    RC=0; OUT="$(python3 -I "$TMPROOT/pqc-enf.py" --repo-root "$PQC_FX" 2>&1)" || RC=$?
+    if [[ "$RC" -eq 1 && "$OUT" == *"verdict=FAIL"* ]]; then
+      pass "pqc-crypto-lint: DEFAULT_MODE=enforce flip exits 1 (one-line promotion)"
+    else
+      fail "pqc-crypto-lint enforce flip: rc=$RC out=$OUT"
+    fi
   fi
   # Reasoned waiver passes; reasonless waiver fails closed.
   printf 'export const cap = { maxVersion: "TLSv1.2" }; // pqc-crypto-lint:allow legacy-partner-gw\n' > "$PQC_FX/bad.ts"
@@ -202,7 +211,8 @@ if command -v python3 >/dev/null 2>&1; then
   fi
   rm -f -- "$PQC_FX/bad.ts"
   OUT="$(python3 -I "$PQC_CHECK" --repo-root "$PQC_FX" --strict 2>&1)" \
-    && pass "pqc-crypto-lint: reverted tree passes again" \
+    && [[ "$OUT" == *"files=1"* ]] \
+    && pass "pqc-crypto-lint: reverted tree passes again (files=1)" \
     || fail "pqc-crypto-lint revert arm: $OUT"
 else
   pass "pqc-crypto-lint arms skipped (no python3 on PATH — CI still scans)"

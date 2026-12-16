@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Portable, offline, advisory-first post-quantum cryptography (PQC) & crypto linter.
 
-Self-contained Python 3.9+ stdlib validator designed for external repositories
-(zero network egress, zero third-party dependencies).
+Emitted by soleur:verification-scaffold. Self-contained Python 3.9+ stdlib
+validator targeting external repositories (zero network egress, zero third-party
+dependencies).
 
 Exit codes:
   0  PASS (0 findings) or ADVISORY (>0 findings in advisory mode)
@@ -25,6 +26,11 @@ DEFAULT_MODE = "@MODE@"
 DEFAULT_MAX_FILE_BYTES = 1024 * 1024  # 1 MiB per file
 DEFAULT_MAX_FILES = 10_000
 DEFAULT_MAX_TOTAL_BYTES = 100 * 1024 * 1024  # 100 MiB total scan cap
+
+try:
+    SELF_PATH: Path | None = Path(__file__).resolve(strict=True)
+except OSError:
+    SELF_PATH = None
 
 SKIP_DIRS = frozenset(
     {
@@ -111,6 +117,7 @@ SCANNABLE_EXTS = frozenset(
     }
 )
 
+# Language-scoped comment-syntax sets (prevents cross-language stripping bypasses/FPs).
 C_BLOCK_EXTS = frozenset(
     {
         ".c",
@@ -131,8 +138,46 @@ C_BLOCK_EXTS = frozenset(
         ".sql",
     }
 )
-
-C_FAMILY_EXTS = frozenset({".c", ".h", ".cc", ".cpp", ".hpp"})
+SLASH_COMMENT_EXTS = frozenset(
+    {
+        ".c",
+        ".h",
+        ".cc",
+        ".cpp",
+        ".hpp",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".cjs",
+        ".go",
+        ".tf",
+        ".tfvars",
+        ".hcl",
+        ".json",
+    }
+)
+NO_HASH_COMMENT_EXTS = frozenset(
+    {
+        ".c",
+        ".h",
+        ".cc",
+        ".cpp",
+        ".hpp",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".cjs",
+        ".go",
+        ".sql",
+        ".json",
+    }
+)
+SHELL_EXTS = frozenset({".sh", ".bash", ".zsh"})
+BACKTICK_ML_EXTS = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go"})
 
 SCANNABLE_NAMES = frozenset({"sshd_config", "ssh_config", "Dockerfile", "Caddyfile", ".env"})
 MINIFIED_JS_RE = re.compile(r"\.min\.(?:js|mjs|cjs)$", re.IGNORECASE)
@@ -140,15 +185,17 @@ TEST_FILE_RE = re.compile(
     r"(?:^|/)(?:[^/]+\.(?:test|spec)\.[^/]+|test_[^/]+\.py|[^/]+_test\.(?:go|rb|py|sh|ts|js)|[^/]+_spec\.rb)$",
     re.IGNORECASE,
 )
+_SHA_HEX_RE = re.compile(r"^[0-9a-f]{40,64}$")
+_CTRL_SANITIZE_RE = re.compile(r"[\x00-\x1f\x7f\u2028\u2029]")
 
 # Disjoint 2-level balanced-paren call argument matcher (linear, no backtracking across calls).
 _CALL_ARGS = r"(?:[^()\n]|\((?:[^()\n]|\([^()\n]{0,80}\)){0,40}\)){0,200}"
 
 HYBRID_KEX_RE = re.compile(
-    r"(?i)(?:(?<![A-Za-z0-9_!-])[A-Za-z0-9_]{0,16}(?:ml-?kem|kyber|sntrup)"
-    r"|(?<![A-Za-z0-9_!-])(?:x25519|p-?256|p-?384|secp256r1|secp384r1)-ml-?kem"
+    r"(?i)(?:(?<![A-Za-z0-9_!*?-])[A-Za-z0-9_]{0,16}(?:ml-?kem|kyber|sntrup)"
+    r"|(?<![A-Za-z0-9_!*?-])(?:x25519|p-?256|p-?384|secp256r1|secp384r1)-ml-?kem"
     r"|\$\{|\$[A-Z_][A-Z0-9_]*"
-    r"|(?<![A-Za-z0-9_-])(?:auto|default)(?![A-Za-z0-9_-]))"
+    r"|(?<![A-Za-z0-9_:,!-])(?:auto|default)(?![A-Za-z0-9_:,!-]))"
 )
 
 AGE_PQ_NEARBY_RE = re.compile(r"(?i)(?<![A-Za-z0-9_-])age1pq1[02-9ac-hj-np-z]{16,}")
@@ -156,81 +203,17 @@ ENVELOPE_VERSION_RE = re.compile(
     r"(?i)\b(?:envelope|envelope_version|envelopeVersion|algid|alg_id|key_version|wrap_version|format_version)\b"
 )
 WAIVER_RE = re.compile(
-    r"(?<![A-Za-z0-9_-])pqc-crypto-lint:allow(?:\[([^\]]*)\])?(?:[ \t]+(.*))?$"
+    r"(?<![A-Za-z0-9_-])pqc-crypto-lint:allow(?:\[([^\]]{0,64})\])?(?:[ \t]+(.*))?$"
 )
 _ALNUM_RE = re.compile(r"[A-Za-z0-9]")
 
-# Multi-line helper triggers
+# Multi-line helper triggers (bounded to prevent quadratic backtracking).
 _ENVOY_BLOCK_START_RE = re.compile(r"(?i)\becdh_curves[ \t]*:[ \t]*$")
-_GO_CURVES_START_RE = re.compile(r"\bCurvePreferences[ \t]*:[ \t]*\[\][ \t]*tls\.CurveID[ \t]*\{([^}\n]*)$")
+_GO_CURVES_START_RE = re.compile(
+    r"\bCurvePreferences[ \t]*:[ \t]*\[\][ \t]*tls\.CurveID[ \t]*\{([^}\n]{0,256})$"
+)
 _HASHLIB_MD5_CALL_RE = re.compile(r"(?i:\bhashlib\.(?:md5|new)[ \t]*\()")
 _USEDFORSECURITY_FALSE_RE = re.compile(r"usedforsecurity[ \t]*=[ \t]*False\b")
-
-# Whole-file quick prefilter (lowercase literal substrings; C-speed `in` check skips clean files).
-PREFILTER_LITERALS: tuple[str, ...] = (
-    "tlsv1",
-    "versiontls1",
-    "tls1_version",
-    "tls1_1_version",
-    "tls1_2_version",
-    "no-tlsv13",
-    "ecdhcurve",
-    "ssl_ecdh_curve",
-    "set1_groups_list",
-    "set1_curves_list",
-    "set_ecdh_curve",
-    "ecdh_curves",
-    "curvepreferences",
-    "ssl-default-bind-curves",
-    "ssl-default-server-curves",
-    "x25519",
-    "x448",
-    "p-256",
-    "p-384",
-    "p-521",
-    "prime256v1",
-    "secp256r1",
-    "secp384r1",
-    "secp521r1",
-    "kexalgorithms",
-    "createcipheriv",
-    "createdecipheriv",
-    "newcipher",
-    "des.new",
-    "des3.new",
-    "arc4.new",
-    "algorithms.tripledes",
-    "algorithms.arc4",
-    "algorithms.aes128",
-    "openssl::cipher",
-    "openssl::hmac",
-    "openssl ",
-    "openssl\t",
-    "aes-gcm",
-    "aes-cbc",
-    "aes-ctr",
-    "aes-kw",
-    "createhash",
-    "createhmac",
-    "pbkdf2",
-    "hkdf",
-    "createsign",
-    "hashlib.md5",
-    "hashlib.new",
-    "hmac.new",
-    "crypto/md5",
-    "digest::md5",
-    "sha-1",
-    "age1",
-    "publicencrypt",
-    "wrapkey",
-    "rsa-oaep",
-    "diffiehellman",
-    "derivebits",
-    "derivekey",
-    "padding.oaep",
-    "encryptoaep",
-)
 
 _TLS_KEX_REMEDY = (
     "Omit ecdhCurve/groups or use 'auto' so OpenSSL 3.5+/Node 24+ negotiates "
@@ -250,6 +233,7 @@ class Rule:
     severity: str  # "HIGH" | "MEDIUM"
     pattern: re.Pattern[str]
     remedy: str
+    prefilter: tuple[str, ...]
     exclude_match: re.Pattern[str] | None = None
     require_absent_nearby: re.Pattern[str] | None = None
 
@@ -267,6 +251,7 @@ RULES: tuple[Rule, ...] = (
             r"|\btls\.VersionTLS1[01]\b"
             r"|\bTLS1(?:_1)?_VERSION\b)"
         ),
+        prefilter=("tlsv1", "versiontls1", "tls1_version", "tls1_1_version"),
         remedy=(
             "Drop TLS 1.0/1.1; prefer TLS 1.3 with hybrid PQC KEX (X25519MLKEM768) "
             "and keep TLS 1.2+ classical fallback only when required."
@@ -283,12 +268,13 @@ RULES: tuple[Rule, ...] = (
             r"|\bssl-max-ver[ \t]+TLSv1\.2\b"
             r"|\bno-tlsv13\b"
             r"|\btls_maximum_protocol_version[ \t]*:[ \t]*TLSv1_2\b"
-            r"|\bSSL_(?:CTX_)?set_max_proto_version[ \t]*\([^)\n]{0,80}\bTLS1_2_VERSION\b"
+            r"|\bSSL_(?:CTX_)?set_max_proto_version[ \t]*\(" + _CALL_ARGS + r"\bTLS1_2_VERSION\b"
             r"|\bmax_version[ \t]*=[ \t]*(?:OpenSSL::SSL::)?TLS1_2_VERSION\b"
             r"|\bPROTOCOL_TLSv1_2\b"
             r"|\bTLSv1_2(?:_(?:client|server))?_method\b"
             r"|\bssl_version[ \t]*=[ \t]*(?::TLSv1_2\b|['\"]TLSv1_2['\"]))"
         ),
+        prefilter=("tlsv1", "versiontls12", "tls1_2_version", "no-tlsv13"),
         remedy=(
             "Remove the TLS 1.2 maximum-version cap so TLS 1.3 and hybrid X25519MLKEM768 "
             "can negotiate while preserving TLS 1.2 classical fallback."
@@ -298,6 +284,7 @@ RULES: tuple[Rule, ...] = (
         rule_id="tls13-cap",
         severity="MEDIUM",
         pattern=re.compile(r"\bssl_protocols[ \t](?:[^\n;#]{0,60}[ \t])?TLSv1\.2\b[^\n;#]{0,60}"),
+        prefilter=("ssl_protocols",),
         exclude_match=re.compile(r"TLSv1\.3\b"),
         remedy=(
             "Include TLSv1.3 alongside TLSv1.2 in ssl_protocols so TLS 1.3 and hybrid "
@@ -310,7 +297,7 @@ RULES: tuple[Rule, ...] = (
         pattern=re.compile(
             r"(?:\becdhCurve[ \t]*[:=][ \t]*['\"][^'\"\n]{1,256}['\"]"
             r"|\bssl_ecdh_curve[ \t]+[^;\n]{1,256}"
-            r"|\bSSL_(?:CTX_)?set1_(?:groups|curves)_list[ \t]*\([ \t]*[^,\n]{1,80},[ \t]*['\"][^'\"\n]{1,256}['\"]"
+            r"|\bSSL_(?:CTX_)?set1_(?:groups|curves)_list[ \t]*\([ \t]*[^ \t,\n][^,\n]{0,79},[ \t]*['\"][^'\"\n]{1,256}['\"]"
             r"|^[ \t]*(?i:Groups)[ \t]*=[ \t]*(?:[A-Za-z0-9_-]{1,48}[: \t]){0,6}"
             r"(?i:X25519|X448|P-?256|P-?384|P-?521|prime256v1|secp256r1|secp384r1|secp521r1)\b[^\n]{0,160}"
             r"|\bset_ecdh_curve[ \t]*\([ \t]*['\"][^'\"\n]{1,128}['\"]"
@@ -319,10 +306,48 @@ RULES: tuple[Rule, ...] = (
             r"|\bCurvePreferences[ \t]*:[ \t]*\[\][ \t]*tls\.CurveID[ \t]*\{[ \t]*[^}\s\n][^}\n]{0,255}\}"
             r"|\bssl-default-(?:bind|server)-curves[ \t]+[^\n]{1,256}"
             r"|\bcurves[ \t]+(?:[A-Za-z0-9_-]{1,48}:){0,6}"
-            r"(?i:X25519|X448|P-?256|P-?384|P-?521|prime256v1|secp256r1|secp384r1|secp521r1)\b[^\n]{0,160})"
+            r"(?i:X25519|X448|P-?256|P-?384|P-?521|prime256v1|secp256r1|secp384r1|secp521r1)\b[^ \t\n]{0,160})"
+        ),
+        prefilter=(
+            "ecdhcurve",
+            "ssl_ecdh_curve",
+            "set1_groups_list",
+            "set1_curves_list",
+            "set_ecdh_curve",
+            "ecdh_curves",
+            "curvepreferences",
+            "ssl-default-bind-curves",
+            "ssl-default-server-curves",
+            "x25519",
+            "x448",
+            "p-256",
+            "p-384",
+            "p-521",
+            "p256",
+            "p384",
+            "p521",
+            "prime256v1",
+            "secp256r1",
+            "secp384r1",
+            "secp521r1",
         ),
         exclude_match=HYBRID_KEX_RE,
         remedy=_TLS_KEX_REMEDY,
+    ),
+    Rule(
+        rule_id="classical-tls-kex",
+        severity="MEDIUM",
+        pattern=re.compile(
+            r"(?i:\b(?:ecdhCurve|ssl_ecdh_curve|SSL_(?:CTX_)?set1_(?:groups|curves)_list"
+            r"|set_ecdh_curve|ecdh_curves|ssl-default-(?:bind|server)-curves|Groups|curves)"
+            r"[^\n]{0,200}[!-][*?]?(?:[A-Za-z0-9_]{0,16}(?:ml-?kem|kyber|sntrup)"
+            r"|(?:x25519|p-?256|p-?384|secp256r1|secp384r1)-ml-?kem))"
+        ),
+        prefilter=("mlkem", "ml-kem", "kyber", "sntrup"),
+        remedy=(
+            "Do not negate or strip hybrid post-quantum TLS groups (e.g. -X25519MLKEM768); "
+            + _TLS_KEX_REMEDY
+        ),
     ),
     Rule(
         rule_id="classical-ssh-kex",
@@ -332,6 +357,7 @@ RULES: tuple[Rule, ...] = (
             r"(?:curve25519-sha256[a-zA-Z0-9@.,_${}-]{0,256}"
             r"|(?:ecdh-sha2-|diffie-hellman-)[a-zA-Z0-9@.,_${}-]{1,256})"
         ),
+        prefilter=("kexalgorithms",),
         exclude_match=HYBRID_KEX_RE,
         remedy=_SSH_KEX_REMEDY,
     ),
@@ -339,8 +365,9 @@ RULES: tuple[Rule, ...] = (
         rule_id="classical-ssh-kex",
         severity="MEDIUM",
         pattern=re.compile(
-            r"(?i:\bKexAlgorithms[ \t=]{1,8}['\"]?-[a-zA-Z0-9@.,_*-]{0,256}(?:ml-?kem|kyber|sntrup))"
+            r"(?i:\bKexAlgorithms[ \t=]{1,8}['\"]?-[a-zA-Z0-9@.,_*?-]{0,256}(?:ml-?kem|kyber|sntrup))"
         ),
+        prefilter=("kexalgorithms",),
         remedy=_SSH_KEX_REMEDY,
     ),
     Rule(
@@ -353,6 +380,19 @@ RULES: tuple[Rule, ...] = (
             r"|\balgorithms\.(?:TripleDES|ARC4)[ \t]*\("
             r"|(?i:\bOpenSSL::Cipher(?:\.new[ \t]*\([ \t]*['\"](?:des3?|3des|des-[a-z0-9-]+|rc4(?:-[a-z0-9-]+)?)['\"]|::(?:DES3?|RC4)\b))"
             r"|(?i:\bopenssl[ \t]+enc\b(?:[ \t]+[^ \t\n;&|]{1,64}){0,12}[ \t]+['\"]?-(?:des(?:3|-[a-z0-9-]+)?|rc4(?:-[a-z0-9-]+)?)\b))"
+        ),
+        prefilter=(
+            "createcipheriv",
+            "createdecipheriv",
+            "newcipher",
+            "des.new",
+            "des3.new",
+            "arc4.new",
+            "algorithms.tripledes",
+            "algorithms.arc4",
+            "openssl::cipher",
+            "openssl ",
+            "openssl\t",
         ),
         remedy=(
             "Replace broken DES/3DES/RC4 ciphers with AES-256-GCM or ChaCha20-Poly1305 "
@@ -369,6 +409,18 @@ RULES: tuple[Rule, ...] = (
             r"|(?i:\bOpenSSL::Cipher(?:\.new[ \t]*\([ \t]*['\"]aes-?128(?:-[a-z0-9-]+)?['\"]|::AES128\b))"
             r"|(?i:\{[^{}\n]{0,120}\bname[ \t]*:[ \t]*['\"]AES-(?:GCM|CBC|CTR|KW)['\"][^{}\n]{0,120}\blength[ \t]*:[ \t]*128\b)"
             r"|(?i:\{[^{}\n]{0,120}\blength[ \t]*:[ \t]*128\b[^{}\n]{0,120}\bname[ \t]*:[ \t]*['\"]AES-(?:GCM|CBC|CTR|KW)['\"]))"
+        ),
+        prefilter=(
+            "createcipheriv",
+            "createdecipheriv",
+            "openssl ",
+            "openssl\t",
+            "algorithms.aes128",
+            "openssl::cipher",
+            "aes-gcm",
+            "aes-cbc",
+            "aes-ctr",
+            "aes-kw",
         ),
         remedy=(
             "Upgrade 128-bit symmetric encryption (64-bit Grover PQ floor) to 256-bit "
@@ -388,8 +440,23 @@ RULES: tuple[Rule, ...] = (
             r"|['\"]crypto/md5['\"]"
             r"|\bDigest::MD5\b)"
         ),
+        prefilter=(
+            "createhash",
+            "createhmac",
+            "pbkdf2",
+            "hkdf",
+            "createsign",
+            "hashlib.md5",
+            "hashlib.new",
+            "hmac.new",
+            "crypto/md5",
+            "digest::md5",
+        ),
         exclude_match=_USEDFORSECURITY_FALSE_RE,
-        remedy="Replace MD5 with SHA-256 (or SHA-384/SHA-512), or pass usedforsecurity=False for non-security checksums.",
+        remedy=(
+            "Replace MD5 with SHA-256 (or SHA-384/SHA-512); for non-security checksums pass "
+            "usedforsecurity=False in Python or waive with pqc-crypto-lint:allow <reason>."
+        ),
     ),
     Rule(
         rule_id="crypto-sha1-auth",
@@ -400,8 +467,17 @@ RULES: tuple[Rule, ...] = (
             r"|(?i:createSign[ \t]*\([ \t]*['\"](?:RSA-)?sha-?1['\"])"
             r"|(?i:\bhmac\.new[ \t]*\(" + _CALL_ARGS + r"(?:hashlib\.)?sha1\b)"
             r"|(?i:\bOpenSSL::HMAC\.(?:digest|hexdigest)[ \t]*\([ \t]*['\"]sha-?1['\"])"
-            r"|(?i:\{[^{}\n]{0,120}\bname[ \t]*:[ \t]*['\"](?:HMAC|PBKDF2|HKDF|RSASSA-PKCS1-v1_5|RSA-PSS|ECDSA)['\"][^{}\n]{0,120}\bhash[ \t]*:[ \t]*(?:\{[^{}\n]{0,40}\bname[ \t]*:[ \t]*)?['\"]SHA-1['\"])"
-            r"|(?i:\{[^{}\n]{0,120}\bhash[ \t]*:[ \t]*(?:\{[^{}\n]{0,40}\bname[ \t]*:[ \t]*)?['\"]SHA-1['\"][^{}\n]{0,120}\bname[ \t]*:[ \t]*['\"](?:HMAC|PBKDF2|HKDF|RSASSA-PKCS1-v1_5|RSA-PSS|ECDSA)['\"]))"
+            r"|(?i:\{[^{}\n]{0,120}\bname[ \t]*:[ \t]*['\"](?:HMAC|PBKDF2|HKDF|RSASSA-PKCS1-v1_5|RSA-PSS|ECDSA)['\"][^{}\n]{0,120}\bhash[ \t]*:[ \t]*(?:\{[^{}\n]{0,40}\bname[ \t]*:[ \t]*['\"]SHA-1['\"][^{}\n]{0,40}\}|['\"]SHA-1['\"]))"
+            r"|(?i:\{[^{}\n]{0,120}\bhash[ \t]*:[ \t]*(?:\{[^{}\n]{0,40}\bname[ \t]*:[ \t]*['\"]SHA-1['\"][^{}\n]{0,40}\}|['\"]SHA-1['\"])[^{}\n]{0,120}\bname[ \t]*:[ \t]*['\"](?:HMAC|PBKDF2|HKDF|RSASSA-PKCS1-v1_5|RSA-PSS|ECDSA)['\"]))"
+        ),
+        prefilter=(
+            "createhmac",
+            "pbkdf2",
+            "hkdf",
+            "createsign",
+            "hmac.new",
+            "openssl::hmac",
+            "sha-1",
         ),
         remedy=(
             "Replace SHA-1 in HMAC/KDF/signing with SHA-256 (or SHA-384/SHA-512), "
@@ -414,6 +490,7 @@ RULES: tuple[Rule, ...] = (
         pattern=re.compile(
             r"(?<![A-Za-z0-9_-])(?:age1[02-9ac-hj-np-z]{58}|AGE1[02-9AC-HJ-NP-Z]{58})(?![A-Za-z0-9_-])"
         ),
+        prefilter=("age1",),
         require_absent_nearby=AGE_PQ_NEARBY_RE,
         remedy=(
             "Migrate long-lived age encryption recipients to hybrid PQ age1pq1... "
@@ -427,11 +504,21 @@ RULES: tuple[Rule, ...] = (
         pattern=re.compile(
             r"(?:\bpublicEncrypt[ \t]*\("
             r"|\bwrapKey[ \t]*\(" + _CALL_ARGS + r"['\"](?:RSA-OAEP|X25519)['\"]"
-            r"|\bRSA-OAEP\b"
+            r"|\bencrypt[ \t]*\(" + _CALL_ARGS + r"['\"]RSA-OAEP['\"]"
             r"|\bpadding\.OAEP[ \t]*\("
             r"|\brsa\.EncryptOAEP[ \t]*\("
             r"|\bdiffieHellman[ \t]*\("
             r"|\bderive(?:Bits|Key)[ \t]*\(" + _CALL_ARGS + r"X25519)"
+        ),
+        prefilter=(
+            "publicencrypt",
+            "wrapkey",
+            "rsa-oaep",
+            "padding.oaep",
+            "encryptoaep",
+            "diffiehellman",
+            "derivebits",
+            "derivekey",
         ),
         require_absent_nearby=ENVELOPE_VERSION_RE,
         remedy=(
@@ -442,6 +529,16 @@ RULES: tuple[Rule, ...] = (
 )
 
 KNOWN_RULE_IDS: frozenset[str] = frozenset(r.rule_id for r in RULES)
+PREFILTER_LITERALS: tuple[str, ...] = tuple(
+    sorted(
+        {tok for rule in RULES for tok in rule.prefilter}
+        | {"ecdh_curves", "curvepreferences"}
+    )
+)
+
+
+def _sanitize_display(value: str) -> str:
+    return _CTRL_SANITIZE_RE.sub("?", value)
 
 
 def _resolve_within_root(root_resolved: Path, candidate: Path) -> Path | None:
@@ -492,20 +589,37 @@ def _split_code_and_comment(
     line: str,
     is_sql: bool,
     allow_c_block: bool,
+    allow_slash_comment: bool,
     allow_hash_comment: bool,
+    hash_word_start_only: bool,
+    allow_backtick_ml: bool,
+    go_raw_backtick: bool,
     in_block_comment: bool = False,
-) -> tuple[str, list[str], bool]:
-    """Linear O(n) quote-aware code/comment splitter."""
+    in_backtick: bool = False,
+) -> tuple[str, list[str], bool, bool]:
+    """Linear O(n) quote-aware, language-scoped code/comment splitter."""
+    # C-speed fast path when no active comment/backtick delimiter exists on this line.
+    if not in_block_comment and not in_backtick:
+        has_delim = (
+            (allow_slash_comment and "//" in line)
+            or (allow_c_block and "/*" in line)
+            or (allow_hash_comment and "#" in line)
+            or (is_sql and "--" in line)
+            or (allow_backtick_ml and "`" in line)
+        )
+        if not has_delim:
+            return line, [], False, False
+
     n = len(line)
     i = 0
-    in_quote: str | None = None
+    in_quote: str | None = "`" if in_backtick else None
     code_chars: list[str] = []
     comments: list[str] = []
 
     if in_block_comment:
         end = line.find("*/")
         if end == -1:
-            return "", [line], True
+            return "", [line], True, False
         comments.append(line[:end])
         code_chars.append(" ")
         i = end + 2
@@ -515,7 +629,7 @@ def _split_code_and_comment(
         ch = line[i]
         if in_quote is not None:
             code_chars.append(ch)
-            if ch == "\\" and i + 1 < n:
+            if ch == "\\" and i + 1 < n and not (go_raw_backtick and in_quote == "`"):
                 code_chars.append(line[i + 1])
                 i += 2
                 continue
@@ -541,13 +655,24 @@ def _split_code_and_comment(
             i = end + 2
             continue
 
-        if ch == "/" and i + 1 < n and line[i + 1] == "/" and (i == 0 or line[i - 1] != ":"):
+        if (
+            allow_slash_comment
+            and ch == "/"
+            and i + 1 < n
+            and line[i + 1] == "/"
+            and (i == 0 or line[i - 1] != ":")
+        ):
             comments.append(line[i + 2 :])
             break
 
-        if allow_hash_comment and ch == "#" and (i == 0 or line[i - 1] not in (".", "$")):
-            comments.append(line[i + 1 :])
-            break
+        if allow_hash_comment and ch == "#":
+            if hash_word_start_only:
+                is_comment_start = i == 0 or line[i - 1] in (" ", "\t", ";", "&", "|", "(", ")")
+            else:
+                is_comment_start = i == 0 or line[i - 1] not in (".", "$")
+            if is_comment_start:
+                comments.append(line[i + 1 :])
+                break
 
         if is_sql and ch == "-" and i + 1 < n and line[i + 1] == "-":
             comments.append(line[i + 2 :])
@@ -556,47 +681,44 @@ def _split_code_and_comment(
         code_chars.append(ch)
         i += 1
 
-    return "".join(code_chars), comments, in_block_comment
+    next_backtick = allow_backtick_ml and in_quote == "`"
+    return "".join(code_chars), comments, in_block_comment, next_backtick
 
 
 def _parse_waivers_for_comments(
     comments: list[str],
     rel_path: str,
     line_no: int,
+    warnings: list[str],
 ) -> tuple[bool, set[str]]:
-    """Return (waive_all, waived_rule_ids) from comments on one line; warn on invalid."""
+    """Return (waive_all, waived_rule_ids) from comments on one line; record warnings on invalid."""
     waive_all = False
     waived_rules: set[str] = set()
+    safe_path = _sanitize_display(rel_path)
     for raw_comment in comments:
+        if "pqc-crypto-lint:allow" not in raw_comment:
+            continue
         m = WAIVER_RE.search(raw_comment)
         if not m:
             continue
         bracket_val = m.group(1)
         reason_raw = (m.group(2) or "").strip()
-        if reason_raw.endswith("*/"):
-            reason_raw = reason_raw[:-2].strip()
+        rule_token: str | None = None
         if bracket_val is not None:
             rule_token = bracket_val.strip()
             if not rule_token or rule_token not in KNOWN_RULE_IDS:
-                print(
-                    f"WARN: unknown rule_id in pqc-crypto-lint:allow at {rel_path}:{line_no}",
-                    file=sys.stderr,
-                )
+                msg = f"WARN: unknown rule_id in pqc-crypto-lint:allow at {safe_path}:{line_no}"
+                warnings.append(msg)
+                print(msg, file=sys.stderr)
                 continue
-            if len(reason_raw) < 3 or not _ALNUM_RE.search(reason_raw):
-                print(
-                    f"WARN: ignoring reasonless pqc-crypto-lint:allow at {rel_path}:{line_no}",
-                    file=sys.stderr,
-                )
-                continue
+        if len(reason_raw) < 3 or not _ALNUM_RE.search(reason_raw):
+            msg = f"WARN: ignoring reasonless pqc-crypto-lint:allow at {safe_path}:{line_no}"
+            warnings.append(msg)
+            print(msg, file=sys.stderr)
+            continue
+        if rule_token is not None:
             waived_rules.add(rule_token)
         else:
-            if len(reason_raw) < 3 or not _ALNUM_RE.search(reason_raw):
-                print(
-                    f"WARN: ignoring reasonless pqc-crypto-lint:allow at {rel_path}:{line_no}",
-                    file=sys.stderr,
-                )
-                continue
             waive_all = True
     return waive_all, waived_rules
 
@@ -617,51 +739,95 @@ def _is_waived(
     return False
 
 
-def _multiline_hashlib_usedforsecurity_false(
+def _compute_multiline_md5_exclusions(
     code_lines: list[str],
     idx: int,
-    match_start: int,
-) -> bool:
-    """Check paren-depth-bounded slice up to 4 forward lines for usedforsecurity=False."""
-    line = code_lines[idx]
-    open_pos = line.find("(", match_start)
-    if open_pos == -1:
-        return False
-    depth = 0
-    for ch in line[open_pos:]:
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return False
-    if depth <= 0:
-        return False
+) -> set[int]:
+    """Return set of '(' indices on code_lines[idx] whose multiline call carries usedforsecurity=False.
 
-    collected: list[str] = [line[open_pos:]]
+    Runs in O(len(line) + len(next_4_lines)) total per line (quote-aware, zero per-match slicing).
+    """
+    line = code_lines[idx]
+    # Collect unclosed '(' positions on this line using a quote-aware stack.
+    stack: list[int] = []
+    in_quote: str | None = None
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if in_quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_quote = ch
+        elif ch == "(":
+            stack.append(i)
+        elif ch == ")" and stack:
+            stack.pop()
+        i += 1
+
+    if not stack:
+        return set()
+
+    # Single quote-aware forward scan over at most 4 subsequent code lines.
+    # stack[-1] is innermost open (depth = len(stack)), stack[0] is outermost (depth = 1).
+    excluded_opens: set[int] = set()
+    # Map stack depth -> list of fragments seen while open at or below that depth
+    # Track the line index and char offset where each remaining stack entry closes.
+    depth = len(stack)
+    close_loc: dict[int, tuple[int, int]] = {}
+    uf_locs: list[tuple[int, int]] = []
     limit = min(len(code_lines), idx + 5)
+
     for j in range(idx + 1, limit):
         nxt = code_lines[j]
-        buf: list[str] = []
-        closed = False
-        for ch in nxt:
-            buf.append(ch)
-            if ch == "(":
+        for m in _USEDFORSECURITY_FALSE_RE.finditer(nxt):
+            uf_locs.append((j, m.start()))
+        q: str | None = None
+        k = 0
+        m_len = len(nxt)
+        while k < m_len and depth > 0:
+            ch = nxt[k]
+            if q is not None:
+                if ch == "\\" and k + 1 < m_len:
+                    k += 2
+                    continue
+                if ch == q:
+                    q = None
+                k += 1
+                continue
+            if ch in ("'", '"'):
+                q = ch
+            elif ch == "(":
                 depth += 1
             elif ch == ")":
+                if depth <= len(stack) and depth not in close_loc:
+                    close_loc[depth] = (j, k)
                 depth -= 1
-                if depth == 0:
-                    closed = True
-                    break
-        collected.append("".join(buf))
-        if closed:
+            k += 1
+        if depth == 0:
             break
-    return bool(_USEDFORSECURITY_FALSE_RE.search("\n".join(collected)))
+
+    if not uf_locs:
+        return set()
+
+    first_uf = uf_locs[0]
+    for stack_idx, open_pos in enumerate(stack):
+        d = stack_idx + 1
+        end_loc = close_loc.get(d)
+        if end_loc is None or first_uf < end_loc:
+            excluded_opens.add(open_pos)
+    return excluded_opens
 
 
 def _check_multiline_envoy_curves(code_lines: list[str], idx: int) -> bool:
     line = code_lines[idx]
-    if not _ENVOY_BLOCK_START_RE.search(line):
+    if "ecdh_curves" not in line.lower() or not _ENVOY_BLOCK_START_RE.search(line):
         return False
     base_indent = len(line) - len(line.lstrip(" "))
     items: list[str] = []
@@ -686,6 +852,8 @@ def _check_multiline_envoy_curves(code_lines: list[str], idx: int) -> bool:
 
 def _check_multiline_go_curves(code_lines: list[str], idx: int) -> bool:
     line = code_lines[idx]
+    if "CurvePreferences" not in line:
+        return False
     m = _GO_CURVES_START_RE.search(line)
     if not m:
         return False
@@ -711,41 +879,52 @@ def _check_multiline_go_curves(code_lines: list[str], idx: int) -> bool:
     return not bool(HYBRID_KEX_RE.search(combined))
 
 
-def scan_text(rel_path: str, text: str) -> list[dict[str, object]]:
+def scan_text(
+    rel_path: str,
+    text: str,
+    warnings: list[str] | None = None,
+) -> list[dict[str, object]]:
     lower = text.lower()
-    if not (
-        any(tok in lower for tok in PREFILTER_LITERALS)
-        or ("hash" in lower and "sha1" in lower)
-    ):
+    active_rules = [r for r in RULES if any(tok in lower for tok in r.prefilter)]
+    check_envoy = "ecdh_curves" in lower
+    check_go = "curvepreferences" in lower
+    if not active_rules and not check_envoy and not check_go:
         return []
+    del lower
 
     ext = Path(rel_path).suffix.lower()
     is_sql = ext == ".sql"
     allow_c_block = ext in C_BLOCK_EXTS
-    allow_hash_comment = ext not in C_FAMILY_EXTS
+    allow_slash_comment = ext in SLASH_COMMENT_EXTS
+    allow_hash_comment = ext not in NO_HASH_COMMENT_EXTS
+    hash_word_start_only = ext in SHELL_EXTS
+    allow_backtick_ml = ext in BACKTICK_ML_EXTS
+    go_raw_backtick = ext == ".go"
 
+    warn_sink = warnings if warnings is not None else []
     raw_lines = text.splitlines()
     code_lines: list[str] = []
-    comment_lists: list[list[str]] = []
+    line_waivers: list[tuple[bool, set[str]]] = []
     is_standalone_comment: list[bool] = []
     in_block_comment = False
+    in_backtick = False
 
-    for ln in raw_lines:
-        code_part, comments, in_block_comment = _split_code_and_comment(
+    for idx, ln in enumerate(raw_lines):
+        code_part, comments, in_block_comment, in_backtick = _split_code_and_comment(
             ln,
             is_sql=is_sql,
             allow_c_block=allow_c_block,
+            allow_slash_comment=allow_slash_comment,
             allow_hash_comment=allow_hash_comment,
+            hash_word_start_only=hash_word_start_only,
+            allow_backtick_ml=allow_backtick_ml,
+            go_raw_backtick=go_raw_backtick,
             in_block_comment=in_block_comment,
+            in_backtick=in_backtick,
         )
         code_lines.append(code_part)
-        comment_lists.append(comments)
         is_standalone_comment.append(code_part.strip() == "" and bool(comments))
-
-    line_waivers: list[tuple[bool, set[str]]] = [
-        _parse_waivers_for_comments(comment_lists[i], rel_path, i + 1)
-        for i in range(len(raw_lines))
-    ]
+        line_waivers.append(_parse_waivers_for_comments(comments, rel_path, idx + 1, warn_sink))
 
     findings: list[dict[str, object]] = []
     n_lines = len(code_lines)
@@ -754,8 +933,9 @@ def scan_text(rel_path: str, text: str) -> list[dict[str, object]]:
         if code_line.strip() == "":
             continue
         emitted_rule_ids: set[str] = set()
+        md5_excluded_opens: set[int] | None = None
 
-        for rule in RULES:
+        for rule in active_rules:
             if rule.rule_id in emitted_rule_ids:
                 continue
             matched = False
@@ -763,12 +943,12 @@ def scan_text(rel_path: str, text: str) -> list[dict[str, object]]:
                 matched_text = match.group(0)
                 if rule.exclude_match is not None and rule.exclude_match.search(matched_text):
                     continue
-                if (
-                    rule.rule_id == "crypto-md5"
-                    and _HASHLIB_MD5_CALL_RE.match(matched_text)
-                    and _multiline_hashlib_usedforsecurity_false(code_lines, idx, match.start())
-                ):
-                    continue
+                if rule.rule_id == "crypto-md5" and _HASHLIB_MD5_CALL_RE.match(matched_text):
+                    if md5_excluded_opens is None:
+                        md5_excluded_opens = _compute_multiline_md5_exclusions(code_lines, idx)
+                    open_pos = code_line.find("(", match.start())
+                    if open_pos in md5_excluded_opens:
+                        continue
                 matched = True
                 break
             if not matched:
@@ -792,12 +972,11 @@ def scan_text(rel_path: str, text: str) -> list[dict[str, object]]:
                 }
             )
 
-        if "classical-tls-kex" not in emitted_rule_ids:
-            if _check_multiline_envoy_curves(code_lines, idx) or _check_multiline_go_curves(
-                code_lines, idx
+        if "classical-tls-kex" not in emitted_rule_ids and (check_envoy or check_go):
+            if (check_envoy and _check_multiline_envoy_curves(code_lines, idx)) or (
+                check_go and _check_multiline_go_curves(code_lines, idx)
             ):
                 if not _is_waived(idx, "classical-tls-kex", line_waivers, is_standalone_comment):
-                    emitted_rule_ids.add("classical-tls-kex")
                     findings.append(
                         {
                             "path": rel_path,
@@ -815,6 +994,7 @@ def scan_bytes(
     rel_path: str,
     raw: bytes,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    warnings: list[str] | None = None,
 ) -> tuple[list[dict[str, object]], str | None, int]:
     """Scan raw bytes. Returns (findings, skip_reason, bytes_read)."""
     if len(raw) == 0:
@@ -822,15 +1002,16 @@ def scan_bytes(
     if len(raw) > max_file_bytes:
         return [], "oversized", len(raw)
     if b"\x00" in raw[:4096]:
-        return [], "binary", len(raw)
+        return [], "binary", min(len(raw), 4096)
     text = raw.decode("utf-8", errors="replace")
-    return scan_text(rel_path, text), None, len(raw)
+    return scan_text(rel_path, text, warnings=warnings), None, len(raw)
 
 
 def scan_file(
     rel_path: str,
     abs_path: Path,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    warnings: list[str] | None = None,
 ) -> tuple[list[dict[str, object]], str | None, int]:
     try:
         st = abs_path.stat()
@@ -849,11 +1030,9 @@ def scan_file(
                 return [], "binary", len(head)
             tail = fh.read(max(0, max_file_bytes - len(head)) + 1)
             raw = head + tail
-            if len(raw) > max_file_bytes:
-                return [], "oversized", len(raw)
     except OSError:
         return [], "unreadable", 0
-    return scan_bytes(rel_path, raw, max_file_bytes)
+    return scan_bytes(rel_path, raw, max_file_bytes, warnings=warnings)
 
 
 def collect_files(
@@ -875,11 +1054,14 @@ def collect_files(
             if not _is_scannable_rel(rel):
                 continue
             resolved = _resolve_within_root(root_resolved, root_resolved / rel)
-            if resolved is None:
+            if resolved is None or (SELF_PATH is not None and resolved == SELF_PATH):
                 continue
+            if len(results) >= max_files:
+                truncated = True
+                break
             seen.add(rel)
             results.append((rel, resolved))
-        return sorted(results, key=lambda item: item[0]), False
+        return sorted(results, key=lambda item: item[0]), truncated
 
     for dirpath, dirnames, filenames in os.walk(root_resolved, followlinks=False):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
@@ -900,6 +1082,8 @@ def collect_files(
                 if not candidate.is_file():
                     continue
                 resolved = candidate
+            if SELF_PATH is not None and resolved == SELF_PATH:
+                continue
             if len(results) >= max_files:
                 truncated = True
                 return results, truncated
@@ -908,13 +1092,24 @@ def collect_files(
     return results, truncated
 
 
+def _self_rel_path(root_resolved: Path) -> str | None:
+    if SELF_PATH is None:
+        return None
+    try:
+        return SELF_PATH.relative_to(root_resolved).as_posix()
+    except ValueError:
+        return None
+
+
 def scan_staged_blobs(
     repo_root: Path,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     max_files: int = DEFAULT_MAX_FILES,
+    warnings: list[str] | None = None,
 ) -> tuple[list[dict[str, object]], int, int, bool]:
-    """Scan staged regular-file git index blobs via raw -z + cat-file."""
+    """Scan staged regular-file git index blobs via raw -z + batched cat-file."""
     root_resolved = repo_root.resolve(strict=True)
+    self_rel = _self_rel_path(root_resolved)
     try:
         probe = subprocess.run(
             ["git", "-C", str(root_resolved), "rev-parse", "--is-inside-work-tree"],
@@ -936,8 +1131,10 @@ def scan_staged_blobs(
             "--raw",
             "-z",
             "--no-renames",
+            "--no-abbrev",
+            "--no-color",
             "--relative",
-            "--diff-filter=ACM",
+            "--diff-filter=ACMT",
         ],
         capture_output=True,
         check=False,
@@ -966,12 +1163,14 @@ def scan_staged_blobs(
             continue
         new_mode = fields[1]
         new_sha = fields[3]
-        if new_mode not in ("100644", "100755"):
+        if new_mode not in ("100644", "100755") or not _SHA_HEX_RE.match(new_sha):
             continue
         rel = path_bytes.decode("utf-8", errors="replace")
         while rel.startswith("./"):
             rel = rel[2:]
-        if not rel or rel in seen or not _is_scannable_rel(rel):
+        if not rel or rel in seen or (self_rel is not None and rel == self_rel):
+            continue
+        if not _is_scannable_rel(rel):
             continue
         if len(entries) >= max_files:
             truncated = True
@@ -979,47 +1178,96 @@ def scan_staged_blobs(
         seen.add(rel)
         entries.append((rel, new_sha))
 
+    if not entries:
+        return [], 0, 0, truncated
+
     entries.sort(key=lambda item: item[0])
+
+    # Batch size check in a single git cat-file --batch-check invocation.
+    sha_stdin = ("\n".join(sha for _, sha in entries) + "\n").encode("ascii")
+    size_proc = subprocess.run(
+        ["git", "-C", str(root_resolved), "cat-file", "--batch-check=%(objecttype) %(objectsize)"],
+        input=sha_stdin,
+        capture_output=True,
+        check=False,
+    )
+    if size_proc.returncode != 0:
+        err_msg = size_proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"git cat-file --batch-check failed: {err_msg}")
+    size_lines = size_proc.stdout.decode("ascii", errors="replace").splitlines()
+    if len(size_lines) != len(entries):
+        raise RuntimeError("git cat-file --batch-check line count mismatch")
+
     all_findings: list[dict[str, object]] = []
     files_scanned = 0
     skipped_oversized = 0
     total_bytes = 0
+    to_fetch: list[tuple[str, str]] = []
 
-    for rel, new_sha in entries:
-        if total_bytes >= DEFAULT_MAX_TOTAL_BYTES:
-            truncated = True
-            break
-        size_proc = subprocess.run(
-            ["git", "-C", str(root_resolved), "cat-file", "-s", new_sha],
-            capture_output=True,
-            check=False,
-        )
-        if size_proc.returncode != 0:
-            continue
+    for (rel, sha), line in zip(entries, size_lines):
+        parts = line.split()
+        if len(parts) < 2 or parts[0] != "blob":
+            raise RuntimeError(f"staged object is not a readable blob: {sha}")
         try:
-            blob_size = int(size_proc.stdout.strip())
-        except ValueError:
-            continue
+            blob_size = int(parts[1])
+        except ValueError as exc:
+            raise RuntimeError(f"unparseable blob size for {sha}: {line}") from exc
         if blob_size == 0:
             files_scanned += 1
             continue
         if blob_size > max_file_bytes:
             skipped_oversized += 1
             continue
-        blob_proc = subprocess.run(
-            ["git", "-C", str(root_resolved), "cat-file", "blob", new_sha],
-            capture_output=True,
-            check=False,
-        )
-        if blob_proc.returncode != 0:
-            continue
-        file_findings, skip_reason, nbytes = scan_bytes(rel, blob_proc.stdout, max_file_bytes)
-        total_bytes += nbytes
-        if skip_reason == "oversized":
-            skipped_oversized += 1
-        elif skip_reason is None:
-            files_scanned += 1
-        all_findings.extend(file_findings)
+        to_fetch.append((rel, sha))
+
+    if not to_fetch:
+        return all_findings, files_scanned, skipped_oversized, truncated
+
+    # Stream blobs in a single git cat-file --batch invocation.
+    batch_proc = subprocess.Popen(
+        ["git", "-C", str(root_resolved), "cat-file", "--batch"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert batch_proc.stdin is not None and batch_proc.stdout is not None and batch_proc.stderr is not None
+    try:
+        for _, sha in to_fetch:
+            batch_proc.stdin.write((sha + "\n").encode("ascii"))
+        batch_proc.stdin.close()
+
+        for rel, sha in to_fetch:
+            header = batch_proc.stdout.readline()
+            if not header:
+                raise RuntimeError(f"unexpected EOF from git cat-file --batch at {sha}")
+            hparts = header.decode("ascii", errors="replace").strip().split()
+            if len(hparts) < 3 or hparts[1] != "blob":
+                raise RuntimeError(f"unexpected git cat-file --batch header for {sha}: {hparts}")
+            bsize = int(hparts[2])
+            raw = batch_proc.stdout.read(bsize)
+            nl = batch_proc.stdout.read(1)
+            if len(raw) != bsize or nl != b"\n":
+                raise RuntimeError(f"truncated blob read from git cat-file --batch for {sha}")
+            if total_bytes >= DEFAULT_MAX_TOTAL_BYTES:
+                truncated = True
+                break
+            file_findings, skip_reason, nbytes = scan_bytes(
+                rel, raw, max_file_bytes, warnings=warnings
+            )
+            total_bytes += nbytes
+            if skip_reason == "oversized":
+                skipped_oversized += 1
+            elif skip_reason is None:
+                files_scanned += 1
+            all_findings.extend(file_findings)
+    finally:
+        batch_proc.stdout.close()
+        stderr_data = batch_proc.stderr.read()
+        batch_proc.stderr.close()
+        rc = batch_proc.wait()
+        if rc != 0 and not truncated:
+            err_msg = stderr_data.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"git cat-file --batch failed ({rc}): {err_msg}")
 
     return all_findings, files_scanned, skipped_oversized, truncated
 
@@ -1091,6 +1339,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     all_findings: list[dict[str, object]] = []
+    warnings: list[str] = []
     files_scanned = 0
     skipped_oversized = 0
     truncated = False
@@ -1098,7 +1347,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.staged:
         try:
             all_findings, files_scanned, skipped_oversized, truncated = scan_staged_blobs(
-                repo_root, args.max_file_bytes
+                repo_root, args.max_file_bytes, warnings=warnings
             )
         except (OSError, RuntimeError) as exc:
             print(f"pqc-crypto-lint: --staged failed: {exc}", file=sys.stderr)
@@ -1121,13 +1370,19 @@ def main(argv: list[str] | None = None) -> int:
 
         total_bytes = 0
         for rel_path, abs_path in targets:
-            if files_from is None and total_bytes >= DEFAULT_MAX_TOTAL_BYTES:
+            if total_bytes >= DEFAULT_MAX_TOTAL_BYTES:
                 truncated = True
                 break
-            file_findings, skip_reason, nbytes = scan_file(rel_path, abs_path, args.max_file_bytes)
+            file_findings, skip_reason, nbytes = scan_file(
+                rel_path, abs_path, args.max_file_bytes, warnings=warnings
+            )
             total_bytes += nbytes
             if skip_reason == "oversized":
                 skipped_oversized += 1
+            elif skip_reason == "unreadable":
+                msg = f"WARN: unreadable file skipped: {_sanitize_display(rel_path)}"
+                warnings.append(msg)
+                print(msg, file=sys.stderr)
             elif skip_reason is None:
                 files_scanned += 1
             all_findings.extend(file_findings)
@@ -1147,9 +1402,10 @@ def main(argv: list[str] | None = None) -> int:
             "truncated": truncated,
             "high": high_count,
             "medium": medium_count,
+            "warnings": warnings,
             "findings": all_findings,
         }
-        print(json.dumps(payload, indent=2))
+        print(json.dumps(payload, indent=2, ensure_ascii=True))
     else:
         print(
             f"PQC_CRYPTO_LINT mode={effective_mode} verdict={verdict} files={files_scanned} "
@@ -1157,8 +1413,9 @@ def main(argv: list[str] | None = None) -> int:
             f"skipped_oversized={skipped_oversized} truncated={str(truncated).lower()}"
         )
         for finding in all_findings:
+            safe_path = _sanitize_display(str(finding["path"]))
             print(
-                f"{finding['path']}:{finding['line']} "
+                f"{safe_path}:{finding['line']} "
                 f"[{finding['severity']}] {finding['rule_id']}: {finding['remedy']}"
             )
 

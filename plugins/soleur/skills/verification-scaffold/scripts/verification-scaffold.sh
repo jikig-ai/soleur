@@ -112,13 +112,23 @@ if [[ "$DO_LIST" -eq 0 ]]; then
 fi
 
 # --- --list ---------------------------------------------------------------------
+_path_installed_for_guard() { # _path_installed_for_guard <guard> <rel-path>
+  local g="$1" p="$2" f="$TARGET/$2"
+  if [[ "$p" == ".github/workflows/verification-gates.yml" ]]; then
+    [[ -f "$f" && ! -L "$f" ]] \
+      && grep -qE "^[[:space:]]*# verification-scaffold:begin:${g}([[:space:]#]|$)" "$f"
+  else
+    [[ -e "$f" ]]
+  fi
+}
+
 if [[ "$DO_LIST" -eq 1 ]]; then
   awk -F'\t' '$1 !~ /^#/ && $1 != "name" { printf "%-16s %-4s %-7s emits: %s\n", $1, $9, $3, $8 }' "$GUARDS_TSV"
   if [[ -n "$TARGET" && -d "$TARGET/.git" || -f "$TARGET/.git" ]]; then
     for g in $GUARDS; do
       inst=""
       IFS=';' read -ra ep <<<"$(_guard_field "$g" 8)"
-      for p in "${ep[@]}"; do [[ -e "$TARGET/$p" ]] && { inst="$inst $p"; }; done
+      for p in "${ep[@]}"; do _path_installed_for_guard "$g" "$p" && { inst="$inst $p"; }; done
       [[ -n "$inst" ]] && say "installed:$g →${inst}"
     done
   fi
@@ -189,6 +199,17 @@ backup_settings() {
   SETTINGS_BACKED_UP=1
 }
 
+WORKFLOW="$TARGET/.github/workflows/verification-gates.yml"
+WORKFLOW_BACKED_UP=0
+backup_workflow() {
+  [[ "$WORKFLOW_BACKED_UP" -eq 1 ]] && return 0
+  if [[ -f "$WORKFLOW" ]]; then
+    assert_fixture_dir "$TARGET"
+    cp "$WORKFLOW" "$WORK/verification-gates.yml.bak"
+    WORKFLOW_BACKED_UP=1
+  fi
+}
+
 CLEANUP_ARMED=0
 _vs_cleanup() {
   local why="${1:-run aborted}"
@@ -201,6 +222,10 @@ _vs_cleanup() {
     if [[ "$SETTINGS_BACKED_UP" -eq 1 ]]; then
       if [[ -f "$WORK/settings.json.bak" ]]; then cp "$WORK/settings.json.bak" "$SETTINGS" && removed="$removed .claude/settings.json(restored)"
       else rm -f -- "$SETTINGS" && removed="$removed .claude/settings.json"; fi
+    fi
+    if [[ "$WORKFLOW_BACKED_UP" -eq 1 && -f "$WORK/verification-gates.yml.bak" ]]; then
+      assert_fixture_dir "$TARGET"
+      cat "$WORK/verification-gates.yml.bak" > "$WORKFLOW" && removed="$removed .github/workflows/verification-gates.yml(restored)"
     fi
     # DIRS_LOG is recorded shallowest-first; remove deepest-first via a portable
     # reverse (neither tac nor tail -r exists on both GNU and BSD).
@@ -366,33 +391,122 @@ NODE
   fi
 }
 
-# --- workflow render -----------------------------------------------------------
-# Keep the marker block only for selected ci guards; stamp continue-on-error.
-render_workflow() {
-  local tpl="$REF_DIR/guards/verification-gates.yml.template" out="$1"
-  awk -v selected=" $GUARDS " -v cie="$CI_CONTINUE_ON_ERROR" '
+# --- workflow render & incremental merge ---------------------------------------
+# Verify an existing verification-gates.yml is scaffold-owned, balanced, has
+# top-level `jobs:` preceding its marker blocks with no trailing column-0 key,
+# and contains none of the selected CI guards yet. Returns 0 if safe to merge.
+workflow_can_merge() {
+  local wf="$1" ci_guards="$2"
+  [[ -f "$wf" && ! -L "$wf" ]] || return 1
+  awk -v selected=" $ci_guards " '
+    { sub(/\r$/, "") }
+    /^jobs:[ \t]*(#.*)?$/ { saw_jobs = 1; after_end_col0 = 0; next }
     /^[ \t]*# verification-scaffold:begin:/ {
-      if (skip) next
+      if (!saw_jobs || in_block) exit 1
       name = $0
       sub(/^[ \t]*# verification-scaffold:begin:/, "", name)
       sub(/[ \t#].*$/, "", name)
-      if (name == "" || index(selected, " " name " ") == 0) {
-        skip = 1; skip_guard = name; next
-      }
+      if (name == "") exit 1
+      if (index(selected, " " name " ") > 0) exit 1
+      in_block = 1; open_guard = name; blocks++
+      next
     }
     /^[ \t]*# verification-scaffold:end:/ {
       name = $0
       sub(/^[ \t]*# verification-scaffold:end:/, "", name)
       sub(/[ \t#].*$/, "", name)
-      if (skip) {
-        if (name == skip_guard) { skip = 0; skip_guard = "" }
+      if (!in_block || name != open_guard) exit 1
+      in_block = 0; open_guard = ""; last_end = NR; after_end_col0 = 0
+      next
+    }
+    {
+      if (saw_jobs && !in_block && /^  [A-Za-z0-9_-]+:[ \t]*(#.*)?$/) {
+        key = $0
+        sub(/^  /, "", key)
+        sub(/:.*$/, "", key)
+        if (index(selected, " " key " ") > 0) exit 1
+      }
+      if (last_end > 0 && /^[^ \t#]/) after_end_col0 = 1
+    }
+    END {
+      if (!saw_jobs || in_block || blocks == 0 || after_end_col0) exit 1
+    }
+  ' "$wf"
+}
+
+# Keep the marker block only for selected ci guards; stamp continue-on-error.
+# Renders atomically via $WORK before touching $out; when $out already exists as
+# a scaffold-owned workflow, backs it up and splices only the newly selected CI
+# job blocks immediately after the last `# verification-scaffold:end:` marker.
+render_workflow() {
+  local tpl="$REF_DIR/guards/verification-gates.yml.template" out="$1"
+  local stage="$WORK/verification-gates.yml"
+  assert_fixture_dir "$TARGET"
+  if [[ -f "$out" ]]; then
+    local snippet="$WORK/verification-gates.snippet"
+    awk -v selected=" $GUARDS " -v cie="$CI_CONTINUE_ON_ERROR" '
+      { sub(/\r$/, "") }
+      /^[ \t]*# verification-scaffold:begin:/ {
+        if (in_block) exit 1
+        name = $0
+        sub(/^[ \t]*# verification-scaffold:begin:/, "", name)
+        sub(/[ \t#].*$/, "", name)
+        if (name == "") exit 1
+        in_block = 1; open_guard = name
+        keep = (index(selected, " " name " ") > 0) ? 1 : 0
+        if (keep) { matched++; print }
         next
       }
-    }
-    !skip { gsub(/@CI_CONTINUE_ON_ERROR@/, cie); print }
-    END { if (skip) exit 1 }
-  ' "$tpl" > "$out"
-  record_emit "$out"
+      /^[ \t]*# verification-scaffold:end:/ {
+        name = $0
+        sub(/^[ \t]*# verification-scaffold:end:/, "", name)
+        sub(/[ \t#].*$/, "", name)
+        if (!in_block || name != open_guard) exit 1
+        if (keep) print
+        in_block = 0; open_guard = ""; keep = 0
+        next
+      }
+      keep { gsub(/@CI_CONTINUE_ON_ERROR@/, cie); print }
+      END { if (in_block || matched == 0) exit 1 }
+    ' "$tpl" > "$snippet" || die "failed to extract workflow job blocks for merge" 69
+    backup_workflow
+    local last_end
+    last_end="$(awk '/^[ \t]*# verification-scaffold:end:/ { n = NR } END { print n + 0 }' "$out")"
+    [[ "$last_end" -gt 0 ]] || die "cannot locate workflow marker anchor for merge" 69
+    awk -v ins="$last_end" -v sfile="$snippet" '
+      { print }
+      NR == ins {
+        while ((getline line < sfile) > 0) print line
+        close(sfile)
+      }
+    ' "$out" > "$stage" || die "failed to merge workflow job blocks" 69
+  else
+    awk -v selected=" $GUARDS " -v cie="$CI_CONTINUE_ON_ERROR" '
+      { sub(/\r$/, "") }
+      /^[ \t]*# verification-scaffold:begin:/ {
+        if (in_block) exit 1
+        name = $0
+        sub(/^[ \t]*# verification-scaffold:begin:/, "", name)
+        sub(/[ \t#].*$/, "", name)
+        if (name == "") exit 1
+        in_block = 1; open_guard = name
+        skip = (index(selected, " " name " ") == 0) ? 1 : 0
+        if (skip) next
+      }
+      /^[ \t]*# verification-scaffold:end:/ {
+        name = $0
+        sub(/^[ \t]*# verification-scaffold:end:/, "", name)
+        sub(/[ \t#].*$/, "", name)
+        if (!in_block || name != open_guard) exit 1
+        in_block = 0; open_guard = ""
+        if (skip) { skip = 0; next }
+      }
+      !skip { gsub(/@CI_CONTINUE_ON_ERROR@/, cie); print }
+      END { if (in_block || skip) exit 1 }
+    ' "$tpl" > "$stage" || die "failed to render workflow template" 69
+    record_emit "$out"
+  fi
+  cat "$stage" > "$out"
 }
 
 # --- default-branch detection (SpecFlow #1) --------------------------------------
@@ -431,6 +545,11 @@ prove_bite() {
       if [[ -x "$f" ]]; then chmod +x "$WT/$rel"; fi
     fi
   done < "$EMITTED_LOG"
+  if [[ "$WORKFLOW_BACKED_UP" -eq 1 && -f "$WORKFLOW" ]]; then
+    assert_fixture_dir "$WT"
+    mkdir -p "$WT/.github/workflows"
+    cat "$WORKFLOW" > "$WT/.github/workflows/verification-gates.yml"
+  fi
 
   for g in $GUARDS; do
     case "$g" in
@@ -593,9 +712,21 @@ assert_fixture_dir() {
   esac
 }
 
+_python39_available() {
+  local pybin
+  pybin="$(command -v python3 2>/dev/null || true)"
+  [[ -n "$pybin" ]] || return 1
+  # On stock macOS without Xcode CLT, /usr/bin/python3 is an interactive stub
+  # that pops a GUI prompt and exits non-zero; skip cleanly before invoking it.
+  if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" && "$pybin" == "/usr/bin/python3" ]]; then
+    xcode-select -p >/dev/null 2>&1 || return 1
+  fi
+  python3 -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1
+}
+
 bite_pqc_crypto_lint() {
-  if ! command -v python3 >/dev/null 2>&1; then
-    say "bite-proof pqc-crypto-lint: SKIP — python3 is not on PATH (the CI job still scans). Install Python 3.9+ to prove this arm locally."
+  if ! _python39_available; then
+    say "bite-proof pqc-crypto-lint: SKIP — Python 3.9+ is not available on PATH (the CI job still scans). Install Python 3.9+ to prove this arm locally."
     return 0
   fi
   local check="$WT/scripts/verification/pqc-crypto-lint.py"
@@ -615,15 +746,11 @@ bite_pqc_crypto_lint() {
     bite_fail 72 pqc-crypto-lint "injected footgun did not fail under --strict (rc=$rc): $out"
   fi
   # stamped default mode contract check (advisory -> exit 0 ADVISORY; enforce -> exit 1 FAIL)
+  local want_rc=0 want_verdict="verdict=ADVISORY"
+  if [[ "$MODE" == "enforce" ]]; then want_rc=1; want_verdict="verdict=FAIL"; fi
   rc=0; out="$(python3 -I "$check" --repo-root "$fx" 2>&1)" || rc=$?
-  if [[ "$MODE" == "advisory" ]]; then
-    if [[ "$rc" -ne 0 ]] || ! grep -qF 'verdict=ADVISORY' <<<"$out" || ! grep -qF 'scratch-pqc-bite.js' <<<"$out"; then
-      bite_fail 72 pqc-crypto-lint "advisory default did not exit 0 with verdict=ADVISORY (rc=$rc): $out"
-    fi
-  else
-    if [[ "$rc" -ne 1 ]] || ! grep -qF 'verdict=FAIL' <<<"$out" || ! grep -qF 'scratch-pqc-bite.js' <<<"$out"; then
-      bite_fail 72 pqc-crypto-lint "enforce default did not exit 1 with verdict=FAIL (rc=$rc): $out"
-    fi
+  if [[ "$rc" -ne "$want_rc" ]] || ! grep -qF "$want_verdict" <<<"$out" || ! grep -qF 'scratch-pqc-bite.js' <<<"$out"; then
+    bite_fail 72 pqc-crypto-lint "$MODE default did not exit $want_rc with $want_verdict (rc=$rc): $out"
   fi
   # pass again: revert injected footgun
   rm -f -- "$fx/scratch-pqc-bite.js"
@@ -677,9 +804,10 @@ if [[ -n "$UNINSTALL" ]]; then
     f="$TARGET/$p"
     case "$p" in
       .github/workflows/verification-gates.yml)
-        # Shared artifact: inspect workflow markers directly so leftover files
-        # (e.g. a custom .gitleaks.toml) never leave an empty `jobs:` workflow.
-        if [[ -f "$f" ]] && grep -qE "^[[:space:]]*# verification-scaffold:begin:${g}([[:space:]#]|$)" "$f"; then
+        # Shared artifact: inspect workflow markers directly via one POSIX awk
+        # pass matching render_workflow's grammar (fail-closed on missing/inverted
+        # end marker or symlinks; never leaves an empty `jobs:` workflow).
+        if [[ -f "$f" && ! -L "$f" ]] && grep -qE "^[[:space:]]*# verification-scaffold:begin:${g}([[:space:]#]|$)" "$f"; then
           other_ci=0
           for og in $(v1_guards); do
             [[ "$og" == "$g" ]] && continue
@@ -690,11 +818,34 @@ if [[ -n "$UNINSTALL" ]]; then
           done
           if [[ "$other_ci" -eq 0 ]]; then
             rm -f -- "$f"; removed="$removed $p"
-          elif grep -qE "^[[:space:]]*# verification-scaffold:end:${g}([[:space:]#]|$)" "$f"; then
-            sed "/^[[:space:]]*# verification-scaffold:begin:${g}\$/,/^[[:space:]]*# verification-scaffold:end:${g}\$/d" "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+          elif awk -v target="$g" '
+            { line = $0; sub(/\r$/, "", line) }
+            line ~ /^[ \t]*# verification-scaffold:begin:/ {
+              name = line
+              sub(/^[ \t]*# verification-scaffold:begin:/, "", name)
+              sub(/[ \t#].*$/, "", name)
+              if (name == target) {
+                if (in_block) exit 1
+                in_block = 1; saw_begin = 1; next
+              }
+            }
+            line ~ /^[ \t]*# verification-scaffold:end:/ {
+              name = line
+              sub(/^[ \t]*# verification-scaffold:end:/, "", name)
+              sub(/[ \t#].*$/, "", name)
+              if (name == target) {
+                if (!in_block) exit 1
+                in_block = 0; next
+              }
+            }
+            !in_block { print }
+            END { if (!saw_begin || in_block) exit 1 }
+          ' "$f" > "$WORK/wfstrip"; then
+            mv "$WORK/wfstrip" "$f"
             removed="$removed $p($g-job-stripped)"
           else
-            warn "leaving $p untouched (missing matching # verification-scaffold:end:$g marker)"
+            rm -f -- "$WORK/wfstrip"
+            warn "leaving $p untouched (missing or unbalanced # verification-scaffold:end:$g marker)"
           fi
         fi ;;
       .gitleaks.toml)
@@ -745,7 +896,7 @@ if [[ -n "$UNINSTALL" ]]; then
     for og in $(v1_guards); do
       inst=""
       IFS=';' read -ra ep <<<"$(_guard_field "$og" 8)"
-      for p in "${ep[@]}"; do [[ -e "$TARGET/$p" ]] && inst="$inst $p"; done
+      for p in "${ep[@]}"; do _path_installed_for_guard "$og" "$p" && inst="$inst $p"; done
       [[ -n "$inst" ]] && say "installed:$og →${inst}"
     done
     exit 0
@@ -777,6 +928,14 @@ fi
 
 # Refuse-if-exists over every emit path (deduped), BEFORE anything is written.
 # .claude/settings.json is merged, never refused. Doc files are append-once.
+# An existing scaffold-owned .github/workflows/verification-gates.yml is merged
+# incrementally when none of the selected CI guards are already present.
+ci_selected=""
+for g in $GUARDS; do
+  case "$(_guard_field "$g" 3)" in *ci*) ci_selected="$ci_selected $g" ;; esac
+done
+ci_selected="${ci_selected# }"
+workflow_will_merge=0
 collide="" seen=""
 for g in $GUARDS; do
   IFS=';' read -ra ep <<<"$(_guard_field "$g" 8)"
@@ -784,7 +943,15 @@ for g in $GUARDS; do
     [[ "$p" == ".claude/settings.json" ]] && continue
     case " $seen " in *" $p "*) continue ;; esac
     seen="$seen $p"
-    [[ -e "$TARGET/$p" ]] && collide="$collide $p"
+    if [[ "$p" == ".github/workflows/verification-gates.yml" && -e "$TARGET/$p" ]]; then
+      if workflow_can_merge "$TARGET/$p" "$ci_selected"; then
+        workflow_will_merge=1
+      else
+        collide="$collide $p"
+      fi
+    elif [[ -e "$TARGET/$p" ]]; then
+      collide="$collide $p"
+    fi
   done
 done
 [[ -n "$collide" ]] && die "refuse-if-exists:${collide} already present (no --force). Remove or --uninstall the owning guard first." 66
@@ -794,7 +961,13 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   for g in $GUARDS; do
     say "  [$g]"
     IFS=';' read -ra ep <<<"$(_guard_field "$g" 8)"
-    for p in "${ep[@]}"; do say "    $p"; done
+    for p in "${ep[@]}"; do
+      if [[ "$p" == ".github/workflows/verification-gates.yml" && "$workflow_will_merge" -eq 1 ]]; then
+        say "    $p (merge job block into existing scaffold-owned workflow)"
+      else
+        say "    $p"
+      fi
+    done
   done
   if [[ "$need_merge" -eq 1 ]]; then
     say "  merge .claude/settings.json (PreToolUse Bash):"

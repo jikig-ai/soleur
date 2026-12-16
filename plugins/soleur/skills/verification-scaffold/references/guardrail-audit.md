@@ -163,7 +163,7 @@ template rather than shipping the monolith.
 | `commit-on-main` | `plugins/soleur/scripts/precommit-guard.sh` + `lib/wrapper-boundary.sh` | Already self-contained by design (the near-verbatim emit). |
 | `block-stash` | `guardrails.sh` `block-stash-in-worktrees` arm | Small extractable arm; boundary-regex detection generalizes. |
 | `orphan-test` | `lint-orphan-test-suites.sh` | The meta-guard: a scaffolded suite that is never wired invisibly does nothing; generalizes to user-declared runner surfaces. |
-| `pqc-crypto-lint` | `plugins/soleur/skills/preflight/scripts/pqc-posture-check.py` | Offline, zero-coupling PQC and legacy-crypto linter for external user repos (TLS/SSH KEX, TLS <=1.2 caps, weak symmetric/MD5/SHA-1 auth, classical age1/unversioned key wraps); advisory-first with hybrid-first Node 20/22 LTS-safe remediation (ADR-343). |
+| `pqc-crypto-lint` | `plugins/soleur/skills/preflight/scripts/pqc-posture-check.py` | Offline, zero-coupling PQC and legacy-crypto linter for external user repos (TLS/SSH KEX, TLS <=1.2 caps, weak symmetric/MD5/SHA-1 auth, classical age1/unversioned key wraps); advisory-first with hybrid-first Node 20/22 LTS-safe remediation (ADR-343). **Known divergences from source:** omits `cert-verification-defeated` (no egress tokens), splits `classical-only-kex` into `classical-tls-kex` and `classical-ssh-kex`, adds `classical-age-recipient`, `--staged` blob scanning, stamped `DEFAULT_MODE`, and fail-closed inline waivers, and makes `--strict` fail on both HIGH and MEDIUM findings. |
 
 `block-rm-rf` was audited for v1 promotion and stays v2: the
 `block-rm-rf-worktrees`/`block-recursive-delete` arms read freeze-lock state and

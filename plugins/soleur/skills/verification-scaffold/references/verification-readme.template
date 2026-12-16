@@ -33,7 +33,9 @@ has never run green is a wall, not a floor.
   `commit-on-main`/`block-stash` are hook-only — branch protection on the remote
   is the enforcement floor for the *default branch itself*.
 - Re-running the scaffold NEVER overwrites your edits: re-install refuses on
-  any existing artifact (there is no `--force`).
+  any existing guard artifact (there is no `--force`); installing a new CI guard
+  merges only its job block into an existing scaffold-owned `verification-gates.yml`
+  without touching existing jobs.
 
 ### Uninstall
 
@@ -62,8 +64,8 @@ is pruned (a file that held only this block is removed).
   `git add -u` instead of `-a`), then run a plain `git commit`.
 - `pqc-crypto-lint` requires `python3` (3.9+ stdlib only, no third-party packages
   or network access). GitHub Actions `ubuntu-latest` provides it in CI; run
-  `python3 scripts/verification/pqc-crypto-lint.py --staged` locally or from a
-  pre-commit hook.
+  `python3 -I scripts/verification/pqc-crypto-lint.py --staged` locally or from a
+  pre-commit hook (pass `--json` for structured machine-readable output).
 - `.claude/settings.json` hook entries serve Claude-Code-compatible agent
   sessions; the workflow is the floor for everyone else.
 <!-- verification-scaffold:readme:end -->

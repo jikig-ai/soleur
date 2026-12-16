@@ -1,6 +1,6 @@
 ---
 name: verification-scaffold
-description: "This skill should be used when installing the generic guardrail set (secret-scan, commit-on-main, block-stash, orphan-test) into a user repository's hooks and CI, advisory-first."
+description: "This skill should be used when installing generic guardrails (secret-scan, commit-on-main, block-stash, orphan-test, pqc-crypto-lint) into a user repository's hooks and CI, advisory-first."
 ---
 
 <!-- grok-harness-invoke:start -->
@@ -45,11 +45,15 @@ at repo ROOT — a nested `.github/workflows/` is dormant.
 ## Advisory-first contract
 
 Every guard installs **advisory**: identical predicates, different decision verb
-— hooks warn+allow (`ask` only on a REAL secret-scan finding), CI jobs carry
-`continue-on-error: true`. Promotion is the one-line flip the emitted
-`VERIFICATION.md` documents (`MODE="enforce"`, `continue-on-error: false`), and
-it requires ≥1 observed clean advisory run first. Non-destructive: any existing
-artifact is a refusal — there is no `--force`.
+— hooks warn+allow (`ask` only on a REAL secret-scan finding), local
+`pqc-crypto-lint` exits `0` with `verdict=ADVISORY` (and supports `--json` and
+`--staged`), and CI jobs carry `continue-on-error: true`. Promotion is the
+one-line flip the emitted `VERIFICATION.md` documents (`MODE="enforce"`,
+`DEFAULT_MODE = "enforce"`, `continue-on-error: false`), and it requires ≥1
+observed clean advisory run first. Non-destructive: existing user artifacts are
+refused with exit 66 (no `--force`); an existing scaffold-owned
+`.github/workflows/verification-gates.yml` merges only newly selected CI job
+blocks cleanly when that guard is not already present.
 
 ## Agent-owns-gates
 
