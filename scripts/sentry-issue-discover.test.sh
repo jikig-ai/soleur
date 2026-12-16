@@ -64,22 +64,39 @@ argv() { cat "$ARGV" 2>/dev/null; }
 argv_get_mode_ok() {
   [[ -f "${ARGV}.lines" ]] || return 1
   awk '
-    function consumes(x) {
-      return x == "--output" || x == "-o" || x == "--max-time" || x == "--connect-timeout" ||
-        x == "--retry" || x == "--noproxy" || x == "--config" || x == "-H" || x == "--header" ||
-        x == "-w" || x == "--write-out" || x == "--data" || x == "-d" ||
-        x == "--data-binary" || x == "--data-raw" || x == "--data-ascii" ||
-        x == "--data-urlencode" || x == "--url-query" || x == "--form" || x == "-F" ||
-        x == "--request" || x == "-X" || x == "--user-agent" || x == "-A" ||
-        x == "--referer" || x == "-e" || x == "--user" || x == "-u" || x == "--proxy" ||
-        x == "-x" || x == "--resolve" || x == "--cookie" || x == "-b" || x == "--cert" ||
-        x == "--key" || x == "--cacert" || x == "--upload-file" || x == "-T"
-    }
-    ($0 == "-G" || $0 == "--get") && consumes(prev) { operand = 1 }
-    ($0 == "-G" || $0 == "--get") && !consumes(prev) { get_count++ }
-    { prev = $0 }
-    END { exit !(get_count == 1 && !operand) }
-  ' "${ARGV}.lines"
+  function consumes(x) {
+    return x == "--output" || x == "-o" || x == "--max-time" || x == "--connect-timeout" ||
+      x == "--retry" || x == "--noproxy" || x == "--config" || x == "-H" || x == "--header" ||
+      x == "-w" || x == "--write-out" || x == "--data" || x == "-d" ||
+      x == "--data-binary" || x == "--data-raw" || x == "--data-ascii" ||
+      x == "--data-urlencode" || x == "--url-query" || x == "--form" || x == "-F" ||
+      x == "--request" || x == "-X" || x == "--user-agent" || x == "-A" ||
+      x == "--referer" || x == "-e" || x == "--user" || x == "-u" || x == "--proxy" ||
+      x == "-x" || x == "--resolve" || x == "--cookie" || x == "-b" || x == "--cert" ||
+      x == "--key" || x == "--cacert" || x == "--upload-file" || x == "-T" ||
+      x == "--retry-max-time" || x == "--dump-header" || x == "-D" || x == "--proto"
+  }
+  function boolean_opt(x) {
+    return x == "--disable" || x == "--fail" || x == "-s" || x == "-S" || x == "-sS" ||
+      x == "--silent" || x == "--show-error" || x == "--include" || x == "-i" ||
+      x == "--verbose" || x == "-v" || x == "--location" || x == "-L" ||
+      x == "--insecure" || x == "-k" || x == "--compressed" || x == "--http1.1" ||
+      x == "--http2" || x == "--http3" || x == "--ipv4" || x == "-4" ||
+      x == "--ipv6" || x == "-6" || x == "-G" || x == "--get"
+  }
+  function attached_value(x) {
+    return x ~ /^--[^=]+=/ || x ~ /^-[oHwAeuxbTdFDX].+/
+  }
+  function takes_value(x) {
+    return consumes(x) || (x ~ /^-/ && !boolean_opt(x) && !attached_value(x))
+  }
+  endopts { next }
+  skip { skip = 0; next }
+  $0 == "--" { endopts = 1; next }
+  $0 == "-G" || $0 == "--get" { get_count++ }
+  takes_value($0) { skip = 1 }
+  END { exit !(get_count == 1) }
+' "${ARGV}.lines"
 }
 
 H=soleur-git-data-rehearsal-30649892865
@@ -114,6 +131,22 @@ if argv_get_mode_ok && argv | grep -cF >/dev/null -- '--data-urlencode dataset=e
 else
   fail "host-events sends dataset=errors through curl -G query encoding" "$(argv | head -1)"
 fi
+
+# Oracle self-tests: -G must be an option, not another option's operand or text after `--`.
+cp "${ARGV}.lines" "$TMP/argv.lines.good"
+printf '%s\n' --disable --retry-max-time -G --data-urlencode dataset=errors --config - 'https://example.invalid/events/' > "${ARGV}.lines"
+if ! argv_get_mode_ok; then
+  pass "the -G oracle rejects -G consumed as --retry-max-time's operand"
+else
+  fail "the -G oracle rejects -G consumed as --retry-max-time's operand"
+fi
+printf '%s\n' --disable -- --get --data-urlencode dataset=errors --config - 'https://example.invalid/events/' > "${ARGV}.lines"
+if ! argv_get_mode_ok; then
+  pass "the -G oracle rejects --get after the end-of-options marker"
+else
+  fail "the -G oracle rejects --get after the end-of-options marker"
+fi
+cp "$TMP/argv.lines.good" "${ARGV}.lines"
 if argv | grep -cF >/dev/null -- "query=host_name:${H} level:fatal"; then
   pass "host-events filters on level:fatal AT THE EVENT LEVEL (#7481 defect 1)"
 else
@@ -272,11 +305,11 @@ fi
 # it was written to backstop, so it exits 0 under a neutered assertion machinery. This suite
 # was written to close a vacuity and shipped carrying one.
 _ran=$((passes + fails))
-if [[ "$_ran" -lt 37 ]]; then
-  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 37.\n' "$_ran" >&2
+if [[ "$_ran" -lt 39 ]]; then
+  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 39.\n' "$_ran" >&2
   exit 1
 fi
-printf '  ok   anti-vacuity floor: %s assertions ran (floor 37)\n' "$_ran"
+printf '  ok   anti-vacuity floor: %s assertions ran (floor 39)\n' "$_ran"
 # Same discipline: the reconciliation exits directly rather than recording a failure through
 # the mechanism whose tampering it is detecting.
 if [[ "${#FAILURES[@]}" -ne "$fails" ]]; then

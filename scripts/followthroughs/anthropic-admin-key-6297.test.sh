@@ -74,6 +74,56 @@ check() { # check <actual> <expected> <label>
   if [[ "$1" == "$2" ]]; then pass "$3"; else fail "$3 — expected exit $2, got $1"; fi
 }
 
+
+# Curl argv contract for the Sentry cross-check: exactly one real -G/--get option,
+# the dataset=errors payload adjacent to --data-urlencode, and no dataset key hidden on
+# the request URL. This mirrors the scanner's fail-closed option subset: `--` ends option
+# recognition and an unrecognized option is treated as value-taking.
+sentry_argv_contract_ok() { # <nul-separated-argv-file>
+  tr '\0' '\n' < "$1" | awk '
+  function consumes(x) {
+    return x == "--output" || x == "-o" || x == "--max-time" || x == "--connect-timeout" ||
+      x == "--retry" || x == "--noproxy" || x == "--config" || x == "-H" || x == "--header" ||
+      x == "-w" || x == "--write-out" || x == "--data" || x == "-d" ||
+      x == "--data-binary" || x == "--data-raw" || x == "--data-ascii" ||
+      x == "--data-urlencode" || x == "--url-query" || x == "--form" || x == "-F" ||
+      x == "--request" || x == "-X" || x == "--user-agent" || x == "-A" ||
+      x == "--referer" || x == "-e" || x == "--user" || x == "-u" || x == "--proxy" ||
+      x == "-x" || x == "--resolve" || x == "--cookie" || x == "-b" || x == "--cert" ||
+      x == "--key" || x == "--cacert" || x == "--upload-file" || x == "-T" ||
+      x == "--retry-max-time" || x == "--dump-header" || x == "-D" || x == "--proto"
+  }
+  function boolean_opt(x) {
+    return x == "--disable" || x == "--fail" || x == "-s" || x == "-S" || x == "-sS" ||
+      x == "--silent" || x == "--show-error" || x == "--include" || x == "-i" ||
+      x == "--verbose" || x == "-v" || x == "--location" || x == "-L" ||
+      x == "--insecure" || x == "-k" || x == "--compressed" || x == "--http1.1" ||
+      x == "--http2" || x == "--http3" || x == "--ipv4" || x == "-4" ||
+      x == "--ipv6" || x == "-6" || x == "-G" || x == "--get"
+  }
+  function attached_value(x) {
+    return x ~ /^--[^=]+=/ || x ~ /^-[oHwAeuxbTdFDX].+/
+  }
+  function takes_value(x) {
+    return consumes(x) || (x ~ /^-/ && !boolean_opt(x) && !attached_value(x))
+  }
+  endopts { next }
+  skip {
+    if (prev == "--data-urlencode" && $0 == "dataset=errors") pair = 1
+    skip = 0
+    prev = $0
+    next
+  }
+  $0 == "--" { endopts = 1; next }
+  $0 == "-G" || $0 == "--get" { get_count++ }
+  takes_value($0) { skip = 1 }
+  prev == "--data-urlencode" && $0 == "dataset=errors" { pair = 1 }
+  $0 ~ /\/organizations\/[^\/]+\/events\/\?/ { url_dataset += split($0, pieces, /dataset=/) - 1 }
+  { prev = $0 }
+  END { exit !(get_count == 1 && pair && url_dataset == 0) }
+'
+}
+
 # Build a sandbox git repo with a stubbed betterstack-query.sh that replays a
 # fixture file, so the probe runs its real logic against synthetic rows.
 # `mktemp -d` (not a name derived from this script) — parallel worktrees are
@@ -363,27 +413,32 @@ if [[ -e "$d/curl.argv.0" ]] && [[ "$(tr '\0' '\n' < "$d/curl.argv.0" | head -1)
 else
   fail "curl keeps --disable first and reads --config - — argv shape wrong"
 fi
-if [[ -e "$d/curl.argv.0" ]] && tr '\0' '\n' < "$d/curl.argv.0" | awk '
-  function consumes(x) {
-    return x == "--output" || x == "-o" || x == "--max-time" || x == "--connect-timeout" ||
-      x == "--retry" || x == "--noproxy" || x == "--config" || x == "-H" || x == "--header" ||
-      x == "-w" || x == "--write-out" || x == "--data" || x == "-d" ||
-      x == "--data-binary" || x == "--data-raw" || x == "--data-ascii" ||
-      x == "--data-urlencode" || x == "--url-query" || x == "--form" || x == "-F" ||
-      x == "--request" || x == "-X" || x == "--user-agent" || x == "-A" ||
-      x == "--referer" || x == "-e" || x == "--user" || x == "-u" || x == "--proxy" ||
-      x == "-x" || x == "--resolve" || x == "--cookie" || x == "-b" || x == "--cert" ||
-      x == "--key" || x == "--cacert" || x == "--upload-file" || x == "-T"
-  }
-  ($0 == "-G" || $0 == "--get") && consumes(prev) { operand = 1 }
-  ($0 == "-G" || $0 == "--get") && !consumes(prev) { g++ }
-  prev == "--data-urlencode" && $0 == "dataset=errors" { pair = 1 }
-  { prev = $0 }
-  END { exit !(g == 1 && pair && !operand) }
-'; then
+if [[ -e "$d/curl.argv.0" ]] && sentry_argv_contract_ok "$d/curl.argv.0"; then
   pass "dataset=errors reaches curl as a -G --data-urlencode pair"
 else
   fail "dataset=errors reaches curl as a -G --data-urlencode pair — missing -G or payload adjacency"
+fi
+
+# Oracle self-tests for the sibling curl spellings: -G must be a real option, and the
+# dataset pair must be the only dataset the request carries.
+argv_mut="$d/curl.argv.mutant"
+printf '%s\0' --disable --retry-max-time -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "$argv_mut"
+if ! sentry_argv_contract_ok "$argv_mut"; then
+  pass "the pair oracle rejects -G consumed as --retry-max-time's operand"
+else
+  fail "the pair oracle rejects -G consumed as --retry-max-time's operand"
+fi
+printf '%s\0' --disable -- --get --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "$argv_mut"
+if ! sentry_argv_contract_ok "$argv_mut"; then
+  pass "the pair oracle rejects --get after the end-of-options marker"
+else
+  fail "the pair oracle rejects --get after the end-of-options marker"
+fi
+printf '%s\0' --disable -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/?dataset=spans' > "$argv_mut"
+if ! sentry_argv_contract_ok "$argv_mut"; then
+  pass "the pair oracle rejects a second dataset on the request URL"
+else
+  fail "the pair oracle rejects a second dataset on the request URL"
 fi
 
 # 10c — a token with a newline (curl config-directive injection) or an unset token yields ZERO curl

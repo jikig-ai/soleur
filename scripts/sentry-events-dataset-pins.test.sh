@@ -14,6 +14,14 @@
 # counts wrong or conflicting values too. It remains a finite-corpus scanner, not a general
 # shell parser or a future-caller lint.
 #
+# Threat model: accidental regressions and ordinary, non-generated shell/curl edits in this
+# fixed corpus. The scanner confines helper positional parameters, literal --data-urlencode
+# keys, curl stdin config query writes, simple control-flow nesting, ANSI-C quote decoding,
+# and same-command producer rewrites. Deliberate concealment through eval, aliases, indirect
+# expansion, generated printf keys, or runtime-computed control flow is a stated residual,
+# not a silently claimed guarantee; this is a migration regression corpus, not a security
+# boundary.
+#
 # Values are synthesized; this suite reads source text only and never uses the network or a
 # credential.
 
@@ -85,6 +93,20 @@ scan_rejects() {
 }
 scanner_crash_is_not_a_rejection() {
   ! scan_rejects direct "$WORK" '/organizations/example/events/?dataset=errors&query=x' 1
+}
+
+scan_rejects_matching() { # <required diagnostic substring> <scanner args...>
+  local expected="$1" out rc
+  shift
+  if out="$(python3 "$SCANNER" "$@" 2>&1)"; then
+    return 1
+  else
+    rc=$?
+  fi
+  (( rc == 1 )) || return 1
+  [[ -n "$out" ]] || return 1
+  [[ "$out" != *Traceback* ]] || return 1
+  [[ "$out" == *"$expected"* ]]
 }
 
 eval_row() { # <manifest row>
@@ -165,6 +187,7 @@ check_true() { # <name> <test-command...>
 # are intentional: the suite itself, the scanner implementation, and the declarations file.
 parity_exact_files() { # <manifest-file> <test-affected-paths.sh>
   python3 - "$1" "$2" <<'PY'
+import re
 import sys
 
 manifest_path, edge_path = sys.argv[1:3]
@@ -185,27 +208,45 @@ for raw in open(manifest_path, encoding="utf-8"):
 arrays = []
 current = None
 unterminated = False
+assignments = 0
+array_start_re = re.compile(
+    r"^\s*(?:(?:declare|local|readonly|typeset|export)(?:\s+-[A-Za-z]+)*\s+)?"
+    r"AFFECTED_SCRIPTS_SENTRY_EVENTS_DATASET_PINS_PATHS\s*=\s*\("
+)
 for raw in open(edge_path, encoding="utf-8"):
     line = raw.strip()
-    if line == "AFFECTED_SCRIPTS_SENTRY_EVENTS_DATASET_PINS_PATHS=(":
+    # The edge file's array elements are plain double-quoted paths; none carries `#`, so
+    # stripping trailing shell comments here is enough for the opener spellings this audit
+    # must count. Full shell parsing stays out of scope for this parity checker too.
+    code = line.split("#", 1)[0].rstrip()
+    match = array_start_re.match(code)
+    if match:
+        assignments += 1
         if current is not None:
             unterminated = True
         current = []
+        rest = code[match.end():]
+        current.extend(re.findall(r'"([^"]+)"', rest))
+        if re.search(r"\)\s*$", rest):
+            arrays.append(current)
+            current = None
         continue
-    if current is not None and line == ")":
+    if current is not None and code == ")":
         arrays.append(current)
         current = None
         continue
-    if current is not None and line.startswith('"') and line.endswith('"'):
-        current.append(line[1:-1])
+    if current is not None:
+        element = re.fullmatch(r'"([^"]+)"', code)
+        if element:
+            current.append(element.group(1))
 if current is not None:
     unterminated = True
 
 errors = []
 if unterminated:
     errors.append("affected edge array assignment is unterminated or nested")
-if len(arrays) != 1:
-    errors.append("affected edge array is assigned %s time(s), wanted exactly one" % len(arrays))
+if assignments != 1 or len(arrays) != 1:
+    errors.append("affected edge array is assigned %s time(s) and closed %s time(s), wanted exactly one" % (assignments, len(arrays)))
 edges = arrays[-1] if arrays else []
 if len(manifest) != len(set(manifest)):
     errors.append("manifest contains duplicate subject paths")
@@ -614,6 +655,150 @@ curl --config - "$URL" < <(printf 'data-urlencode = "dataset=spans"
 EOF
 check_true "a direct constructor rejects a dataset selector injected through curl config text" scan_rejects direct "$WORK/direct-config-data-urlencode.sh" '/organizations/example/events/?dataset=errors&query=x' 1
 
+
+# Scanner class-lock fixtures from the second targeted review. These use rewrites that do
+# NOT spell dataset= again, so cardinality cannot be the reason they go red.
+cat > "$WORK/direct-producer-line-rewrite.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"; URL="${URL/errors/spans}"
+curl --config - "$URL"
+EOF
+check_true "a direct constructor rejects a producer rewrite on the constructor line" scan_rejects_matching 'logical line(s) 1' direct "$WORK/direct-producer-line-rewrite.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-consumer-line-rewrite.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+RESP=$(URL="${URL/errors/spans}"; curl --config - "$URL")
+EOF
+check_true "a direct constructor rejects a producer rewrite inside the consumer command" scan_rejects_matching 'logical line(s) 2' direct "$WORK/direct-consumer-line-rewrite.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-newline-shortcircuit-and.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+false &&
+curl --config - "$URL"
+URL="${URL/errors/spans}"
+curl --config - "$URL"
+EOF
+check_true "a direct constructor rejects a newline after a short-circuit AND decoy" scan_rejects direct "$WORK/direct-newline-shortcircuit-and.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-newline-shortcircuit-or.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+true ||
+curl --config - "$URL"
+URL="${URL/errors/spans}"
+curl --config - "$URL"
+EOF
+check_true "a direct constructor rejects a newline after a short-circuit OR decoy" scan_rejects direct "$WORK/direct-newline-shortcircuit-or.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-dead-if-consumer.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+if false; then curl --config - "$URL"; fi
+URL="${URL/errors/spans}"
+curl --config - "$URL"
+EOF
+check_true "a direct constructor rejects a dead if-body consumer as binding evidence" scan_rejects direct "$WORK/direct-dead-if-consumer.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-dead-while-consumer.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+while false; do
+  curl --config - "$URL"
+done
+URL="${URL/errors/spans}"
+curl --config - "$URL"
+EOF
+check_true "a direct constructor rejects a dead while-body consumer as binding evidence" scan_rejects direct "$WORK/direct-dead-while-consumer.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-command-p-printf.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+command -p printf -v URL '%s' "${URL/errors/spans}"
+curl --config - "$URL"
+EOF
+check_true "a direct constructor rejects command -p printf rewriting its producer" scan_rejects_matching 'reassigned before consumption' direct "$WORK/direct-command-p-printf.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-command-dashdash-printf.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+command -- printf -v URL '%s' "${URL/errors/spans}"
+curl --config - "$URL"
+EOF
+check_true "a direct constructor rejects command -- printf rewriting its producer" scan_rejects_matching 'reassigned before consumption' direct "$WORK/direct-command-dashdash-printf.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-command-p-read.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+command -p read -r URL <<<"${URL/errors/spans}"
+curl --config - "$URL"
+EOF
+check_true "a direct constructor rejects command -p read rewriting its producer" scan_rejects_matching 'reassigned before consumption' direct "$WORK/direct-command-p-read.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-command-p-unset.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+command -p unset URL
+curl --config - "$URL"
+EOF
+check_true "a direct constructor rejects command -p unset clearing its producer" scan_rejects_matching 'reassigned before consumption' direct "$WORK/direct-command-p-unset.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-export-midline.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+true; export URL="${URL/errors/spans}"
+curl --config - "$URL"
+EOF
+check_true "a direct constructor rejects an export assignment after a command boundary" scan_rejects_matching 'reassigned before consumption' direct "$WORK/direct-export-midline.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-command-p-export.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+command -p export URL="${URL/errors/spans}"
+curl --config - "$URL"
+EOF
+check_true "a direct constructor rejects command -p export rewriting its producer" scan_rejects_matching 'reassigned before consumption' direct "$WORK/direct-command-p-export.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-multiline-quote-heredoc-marker.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+curl --config - "$URL"
+echo "note
+<<true
+"
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=spans&query=x"
+curl --config - "$URL"
+true
+EOF
+check_true "a direct constructor is not hidden by a heredoc marker inside a multiline quote" scan_rejects direct "$WORK/direct-multiline-quote-heredoc-marker.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-ansi-c-second-dataset.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"$'&data\x73et=spans'
+curl --config - "$URL"
+EOF
+check_true "a direct constructor rejects an ANSI-C encoded second dataset selector" scan_rejects direct "$WORK/direct-ansi-c-second-dataset.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-ansi-c-octal-dataset.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"$'&\144ataset=spans'
+curl --config - "$URL"
+EOF
+check_true "a direct constructor rejects an ANSI-C octal-encoded second dataset selector" scan_rejects direct "$WORK/direct-ansi-c-octal-dataset.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-ansi-c-unicode-dataset.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"$'&data\u0073et=spans'
+curl --config - "$URL"
+EOF
+check_true "a direct constructor rejects an ANSI-C unicode-encoded second dataset selector" scan_rejects direct "$WORK/direct-ansi-c-unicode-dataset.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-config-at-file.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+curl -G --config - "$URL" < <(printf 'data-urlencode = "dataset@/tmp/span-value"\n')
+EOF
+check_true "a direct constructor rejects curl config data-urlencode even in opaque @file form" scan_rejects_matching 'stdin config carries a query-producing directive' direct "$WORK/direct-config-at-file.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-config-heredoc.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+curl -G --config - "$URL" <<'CFG'
+data-urlencode = "dataset=spans"
+CFG
+EOF
+check_true "a direct constructor rejects a dataset selector in a curl config heredoc" scan_rejects_matching 'here-doc config carries a query-producing directive' direct "$WORK/direct-config-heredoc.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-opaque-urlencode-pair.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+PAIR='dataset=spans'
+curl -G --data-urlencode "$PAIR" --config - "$URL"
+EOF
+check_true "a constructor rejects an opaque whole-pair data-urlencode operand" scan_rejects_matching 'no literal key=value shape' direct "$WORK/direct-opaque-urlencode-pair.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
 # Fixed-member and negative-control self-tests against mutated copies. These copies stay under
 # the guarded scratch root; production files are never mutated by the suite.
 mkdir -p "$WORK/dispatch-producer-strip"
@@ -637,21 +822,22 @@ python3 - "$WORK/dispatch-fetch-positional-rewrite/dispatch-recovery-sweeper-112
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
-s = s.replace(' --config - "$2" 2>/dev/null ', ' --config - "${2/dataset=errors/dataset=spans}" 2>/dev/null ', 1)
+s = s.replace(' --config - "$2" 2>/dev/null ', ' --config - "${2//errors/spans}" 2>/dev/null ', 1)
 open(p, "w", encoding="utf-8").write(s)
 PY
-check_true "dispatch rejects rewriting the positional URL inside fetch before curl" scan_rejects control "$WORK/dispatch-fetch-positional-rewrite/dispatch-recovery-sweeper-11211.sh" '/organizations/jikigai-eu/events/?query=feature%3Aspawn-agent' 2
+# shellcheck disable=SC2016 # scanner needle/diagnostic text is literal shell source, not an expansion here
+check_true "dispatch rejects rewriting the positional URL inside fetch before curl" scan_rejects_matching 'exact $2' control "$WORK/dispatch-fetch-positional-rewrite/dispatch-recovery-sweeper-11211.sh" '/organizations/jikigai-eu/events/?query=feature%3Aspawn-agent' 2
 
 cp "$REPO_ROOT/scripts/followthroughs/cron-machinery-soak-9272.sh" "$WORK/cron-helper-varargs-rewrite.sh"
 python3 - "$WORK/cron-helper-varargs-rewrite.sh" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
-s = s.replace(' -sS "$@" --config - ', ' -sS "${@/dataset=errors/dataset=spans}" --config - ', 1)
+s = s.replace(' -sS "$@" --config - ', ' -sS "${@//errors/spans}" --config - ', 1)
 open(p, "w", encoding="utf-8").write(s)
 PY
 # shellcheck disable=SC2016 # the needle is literal shell source text; its expansions must not expand here
-check_true "a _sentry_get helper rewrite of its variadic URL arguments reddens the direct pin" scan_rejects direct "$WORK/cron-helper-varargs-rewrite.sh" '/organizations/${ORG}/events/?dataset=errors&query=${QUERY_ENC}&statsPeriod=${WINDOW_DAYS}d' 1
+check_true "a _sentry_get helper rewrite of its variadic URL arguments reddens the direct pin" scan_rejects_matching 'exact $@' direct "$WORK/cron-helper-varargs-rewrite.sh" '/organizations/${ORG}/events/?dataset=errors&query=${QUERY_ENC}&statsPeriod=${WINDOW_DAYS}d' 1
 
 mkdir -p "$WORK/fresh-project-concatenated-dataset"
 cp "$REPO_ROOT/apps/web-platform/infra/scripts/fresh-host-boot-trail.sh" "$WORK/fresh-project-concatenated-dataset/fresh-host-boot-trail.sh"
@@ -758,12 +944,12 @@ p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
 s = s.replace(
     'for u in "${probes[@]}"; do\n  code="$(get "$u")"',
-    'for u in "${probes[@]}"; do\n  u="${u/dataset=errors/dataset=spans}"\n  code="$(get "$u")"',
+    'for u in "${probes[@]}"; do\n  u="${u//errors/spans}"\n  code="$(get "$u")"',
     1,
 )
 open(p, "w", encoding="utf-8").write(s)
 PY
-check_true "rotate rejects rewriting the loop variable before the credentialed get" scan_rejects rotate "$WORK/rotate-loop-variable-rewrite/rotate-sentry-actions-ro-token.sh"
+check_true "rotate rejects rewriting the loop variable before the credentialed get" scan_rejects_matching 'rotate loop variable u is rewritten' rotate "$WORK/rotate-loop-variable-rewrite/rotate-sentry-actions-ro-token.sh"
 
 mkdir -p "$WORK/rotate-get-positional-rewrite"
 cp "$REPO_ROOT/scripts/rotate-sentry-actions-ro-token.sh" "$WORK/rotate-get-positional-rewrite/rotate-sentry-actions-ro-token.sh"
@@ -771,10 +957,11 @@ python3 - "$WORK/rotate-get-positional-rewrite/rotate-sentry-actions-ro-token.sh
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
-s = s.replace(' -H @"$HDR" "$1" 2>"$TOKEN_DIR/curl.err")', ' -H @"$HDR" "${1/dataset=errors/dataset=spans}" 2>"$TOKEN_DIR/curl.err")', 1)
+s = s.replace(' -H @"$HDR" "$1" 2>"$TOKEN_DIR/curl.err")', ' -H @"$HDR" "${1//errors/spans}" 2>"$TOKEN_DIR/curl.err")', 1)
 open(p, "w", encoding="utf-8").write(s)
 PY
-check_true "rotate rejects rewriting the positional URL inside get before curl" scan_rejects rotate "$WORK/rotate-get-positional-rewrite/rotate-sentry-actions-ro-token.sh"
+# shellcheck disable=SC2016 # scanner needle/diagnostic text is literal shell source, not an expansion here
+check_true "rotate rejects rewriting the positional URL inside get before curl" scan_rejects_matching 'exact $1' rotate "$WORK/rotate-get-positional-rewrite/rotate-sentry-actions-ro-token.sh"
 
 mkdir -p "$WORK/sentry-no-g"
 cp "$REPO_ROOT/scripts/sentry-issue.sh" "$WORK/sentry-no-g/sentry-issue.sh"
@@ -958,6 +1145,490 @@ open(p, "w", encoding="utf-8").write(s)
 PY
 check_true "sentry-issue rejects a QARGS reset hidden behind a quoted heredoc marker" scan_rejects sentry "$WORK/sentry-quoted-heredoc-qargs/sentry-issue.sh"
 
+# Fixed-corpus copies for the second-review scanner classes. Each mutation is applied to
+# a scratch copy and must turn the member-specific scan red for the stated reason.
+mkdir -p "$WORK/cron-helper-set-positional"
+cp "$REPO_ROOT/scripts/followthroughs/cron-machinery-soak-9272.sh" "$WORK/cron-helper-set-positional.sh"
+python3 - "$WORK/cron-helper-set-positional.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = '_sentry_get() {\n  curl --disable'
+replacement = '_sentry_get() {\n  set -- "${@//errors/spans}"\n  curl --disable'
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # scanner needle/diagnostic text is literal shell source, not an expansion here
+check_true "cron rejects set rewriting _sentry_get positional arguments" scan_rejects_matching 'rewrites positional parameters with set' direct "$WORK/cron-helper-set-positional.sh" '/organizations/${ORG}/events/?dataset=errors&query=${QUERY_ENC}&statsPeriod=${WINDOW_DAYS}d' 1
+
+mkdir -p "$WORK/discord-helper-set-positional"
+cp "$REPO_ROOT/scripts/followthroughs/discord-blog-webhook-fallback.sh" "$WORK/discord-helper-set-positional/discord-blog-webhook-fallback.sh"
+python3 - "$WORK/discord-helper-set-positional/discord-blog-webhook-fallback.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = '_sentry_get() {\n  curl --disable'
+replacement = '_sentry_get() {\n  set -- "${@//errors/spans}"\n  curl --disable'
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # scanner needle/diagnostic text is literal shell source, not an expansion here
+check_true "discord rejects set rewriting _sentry_get positional arguments" scan_rejects_matching 'rewrites positional parameters with set' direct "$WORK/discord-helper-set-positional/discord-blog-webhook-fallback.sh" '/organizations/${ORG}/events/?dataset=errors&query=${QUERY_ENC}&statsPeriod=30d' 1
+
+mkdir -p "$WORK/dispatch-fetch-set-positional"
+cp "$REPO_ROOT/scripts/followthroughs/dispatch-recovery-sweeper-11211.sh" "$WORK/dispatch-fetch-set-positional/dispatch-recovery-sweeper-11211.sh"
+python3 - "$WORK/dispatch-fetch-set-positional/dispatch-recovery-sweeper-11211.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = 'fetch() {\n'
+replacement = 'fetch() {\n  set -- "$1" "${2//errors/spans}" "${@:3}"\n'
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "dispatch rejects set rewriting fetch positional arguments" scan_rejects_matching 'rewrites positional parameters with set' control "$WORK/dispatch-fetch-set-positional/dispatch-recovery-sweeper-11211.sh" '/organizations/jikigai-eu/events/?query=feature%3Aspawn-agent' 2
+
+mkdir -p "$WORK/rotate-get-set-positional"
+cp "$REPO_ROOT/scripts/rotate-sentry-actions-ro-token.sh" "$WORK/rotate-get-set-positional/rotate-sentry-actions-ro-token.sh"
+python3 - "$WORK/rotate-get-set-positional/rotate-sentry-actions-ro-token.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = 'get() { # get <url> -> prints http code'
+replacement = 'get() { # get <url> -> prints http code\n  set -- "${1//errors/spans}"'
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "rotate rejects set rewriting get positional arguments" scan_rejects_matching 'rewrites positional parameters with set' rotate "$WORK/rotate-get-set-positional/rotate-sentry-actions-ro-token.sh"
+
+mkdir -p "$WORK/cron-helper-operand-decoy"
+cp "$REPO_ROOT/scripts/followthroughs/cron-machinery-soak-9272.sh" "$WORK/cron-helper-operand-decoy.sh"
+python3 - "$WORK/cron-helper-operand-decoy.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = ' -sS "$@" --config - '
+replacement = ' -sS --referer "$@" "${@//errors/spans}" --config - '
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # scanner needle/diagnostic text is literal shell source, not an expansion here
+check_true "cron rejects a decoy exact variadic token before the rewritten URL operand" scan_rejects_matching 'exact $@' direct "$WORK/cron-helper-operand-decoy.sh" '/organizations/${ORG}/events/?dataset=errors&query=${QUERY_ENC}&statsPeriod=${WINDOW_DAYS}d' 1
+
+mkdir -p "$WORK/dispatch-fetch-operand-decoy"
+cp "$REPO_ROOT/scripts/followthroughs/dispatch-recovery-sweeper-11211.sh" "$WORK/dispatch-fetch-operand-decoy/dispatch-recovery-sweeper-11211.sh"
+python3 - "$WORK/dispatch-fetch-operand-decoy/dispatch-recovery-sweeper-11211.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = ' --config - "$2" 2>/dev/null '
+replacement = ' --config - --referer "$2" "${2//errors/spans}" 2>/dev/null '
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # scanner needle/diagnostic text is literal shell source, not an expansion here
+check_true "dispatch rejects a decoy exact positional token before the rewritten URL operand" scan_rejects_matching 'exact $2' control "$WORK/dispatch-fetch-operand-decoy/dispatch-recovery-sweeper-11211.sh" '/organizations/jikigai-eu/events/?query=feature%3Aspawn-agent' 2
+
+mkdir -p "$WORK/rotate-get-operand-decoy"
+cp "$REPO_ROOT/scripts/rotate-sentry-actions-ro-token.sh" "$WORK/rotate-get-operand-decoy/rotate-sentry-actions-ro-token.sh"
+python3 - "$WORK/rotate-get-operand-decoy/rotate-sentry-actions-ro-token.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = ' -H @"$HDR" "$1" 2>"$TOKEN_DIR/curl.err")'
+replacement = ' -H @"$HDR" --referer "$1" "${1//errors/spans}" 2>"$TOKEN_DIR/curl.err")'
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # scanner needle/diagnostic text is literal shell source, not an expansion here
+check_true "rotate rejects a decoy exact positional token before the rewritten URL operand" scan_rejects_matching 'exact $1' rotate "$WORK/rotate-get-operand-decoy/rotate-sentry-actions-ro-token.sh"
+
+mkdir -p "$WORK/rotate-get-decoy-indirect"
+cp "$REPO_ROOT/scripts/rotate-sentry-actions-ro-token.sh" "$WORK/rotate-get-decoy-indirect/rotate-sentry-actions-ro-token.sh"
+python3 - "$WORK/rotate-get-decoy-indirect/rotate-sentry-actions-ro-token.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = 'get() { # get <url> -> prints http code'
+replacement = 'get() { # get <url> -> prints http code\n  if false; then curl "$1"; fi\n  indirect="$1"'
+assert needle in s
+s = s.replace(needle, replacement, 1)
+needle = ' -H @"$HDR" "$1" 2>"$TOKEN_DIR/curl.err")'
+replacement = ' -H @"$HDR" "$indirect" 2>"$TOKEN_DIR/curl.err")'
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "rotate rejects a decoy helper curl while the real curl consumes an indirect value" scan_rejects_matching 'instead of exactly one' rotate "$WORK/rotate-get-decoy-indirect/rotate-sentry-actions-ro-token.sh"
+
+mkdir -p "$WORK/rotate-get-shift-positional"
+cp "$REPO_ROOT/scripts/rotate-sentry-actions-ro-token.sh" "$WORK/rotate-get-shift-positional/rotate-sentry-actions-ro-token.sh"
+python3 - "$WORK/rotate-get-shift-positional/rotate-sentry-actions-ro-token.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = 'get() { # get <url> -> prints http code'
+replacement = 'get() { # get <url> -> prints http code\n  shift'
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "rotate rejects shift rewriting get positional arguments" scan_rejects_matching 'rewrites positional parameters with shift' rotate "$WORK/rotate-get-shift-positional/rotate-sentry-actions-ro-token.sh"
+
+mkdir -p "$WORK/rotate-loop-operand-decoy"
+cp "$REPO_ROOT/scripts/rotate-sentry-actions-ro-token.sh" "$WORK/rotate-loop-operand-decoy/rotate-sentry-actions-ro-token.sh"
+python3 - "$WORK/rotate-loop-operand-decoy/rotate-sentry-actions-ro-token.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = 'for u in "${probes[@]}"; do\n  code="$(get "$u")"'
+replacement = 'for u in "${probes[@]}"; do\n  code="$(get "${u//errors/spans}")"\n  : get "$u"'
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # scanner needle/diagnostic text is literal shell source, not an expansion here
+check_true "rotate rejects a decoy get operand while the loop curl consumes a rewritten value" scan_rejects_matching 'not consumed as get "$u" inside' rotate "$WORK/rotate-loop-operand-decoy/rotate-sentry-actions-ro-token.sh"
+
+mkdir -p "$WORK/anthropic-ansi-c-extra-dataset"
+cp "$REPO_ROOT/scripts/followthroughs/anthropic-admin-key-6297.sh" "$WORK/anthropic-ansi-c-extra-dataset/anthropic-admin-key-6297.sh"
+python3 - "$WORK/anthropic-ansi-c-extra-dataset/anthropic-admin-key-6297.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = "      --data-urlencode 'dataset=errors' \\\n"
+ansi = "$" + chr(39) + r"data\x73et=spans" + chr(39)
+replacement = needle + "      --data-urlencode " + ansi + " \\\n"
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "anthropic rejects an ANSI-C hex-encoded second dataset urlencode entry" scan_rejects builder "$WORK/anthropic-ansi-c-extra-dataset/anthropic-admin-key-6297.sh" errors
+
+mkdir -p "$WORK/anthropic-dataset-at-file"
+cp "$REPO_ROOT/scripts/followthroughs/anthropic-admin-key-6297.sh" "$WORK/anthropic-dataset-at-file/anthropic-admin-key-6297.sh"
+python3 - "$WORK/anthropic-dataset-at-file/anthropic-admin-key-6297.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = "      --data-urlencode 'dataset=errors' \\\n"
+replacement = needle + "      --data-urlencode 'dataset@/tmp/spans' \\\n"
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "anthropic rejects curl's opaque dataset@file urlencode form" scan_rejects_matching 'no literal key=value shape' builder "$WORK/anthropic-dataset-at-file/anthropic-admin-key-6297.sh" errors
+
+cp "$REPO_ROOT/scripts/followthroughs/anthropic-admin-key-6297.sh" "$WORK/anthropic-url-query-at-file.sh"
+python3 - "$WORK/anthropic-url-query-at-file.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = "      --data-urlencode 'dataset=errors' \\\n"
+replacement = needle + "      --url-query 'dataset@/tmp/spans' \\\n"
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "anthropic rejects curl's opaque dataset@file url-query form" scan_rejects_matching 'no literal key=value shape' builder "$WORK/anthropic-url-query-at-file.sh" errors
+
+mkdir -p "$WORK/anthropic-config-heredoc"
+cp "$REPO_ROOT/scripts/followthroughs/anthropic-admin-key-6297.sh" "$WORK/anthropic-config-heredoc/anthropic-admin-key-6297.sh"
+python3 - "$WORK/anthropic-config-heredoc/anthropic-admin-key-6297.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = '      < <(printf \'header = "Authorization: Bearer %s"\\n\' "$SENTRY_ACTIONS_RO_TOKEN") \\\n'
+replacement = "      <<'CFG' \\\n"
+assert needle in s, repr(needle)
+s = s.replace(needle, replacement, 1)
+jqline = '''      | jq -r '(.data[0]["count()"] // 0) | tostring' 2>/dev/null || echo "")
+'''
+assert jqline in s, repr(jqline)
+open_jqline = jqline.replace('")\n', '"\n')
+s = s.replace(jqline, open_jqline + 'data-urlencode = "dataset=spans"\nCFG\n)\n', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "anthropic rejects a dataset selector in a curl config heredoc" scan_rejects_matching 'here-doc config carries a query-producing directive' builder "$WORK/anthropic-config-heredoc/anthropic-admin-key-6297.sh" errors
+
+mkdir -p "$WORK/fresh-project-ansi-c-dataset"
+cp "$REPO_ROOT/apps/web-platform/infra/scripts/fresh-host-boot-trail.sh" "$WORK/fresh-project-ansi-c-dataset/fresh-host-boot-trail.sh"
+python3 - "$WORK/fresh-project-ansi-c-dataset/fresh-host-boot-trail.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = '/projects/${SENTRY_ORG}/${SENTRY_PROJECT}/events/" 2>/dev/null'
+ansi = "$" + chr(39) + r"/?data\x73et=errors" + chr(39)
+replacement = '/projects/${SENTRY_ORG}/${SENTRY_PROJECT}/events/"' + ansi + ' 2>/dev/null'
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # scanner needle/diagnostic text is literal shell source, not an expansion here
+check_true "fresh-host rejects an ANSI-C encoded dataset on the project negative control" scan_rejects_matching 'project-scoped constructor gained dataset=' fresh "$WORK/fresh-project-ansi-c-dataset/fresh-host-boot-trail.sh" '/organizations/${SENTRY_ORG}/events/?dataset=errors&query=project%3A${SENTRY_PROJECT}' 1
+
+mkdir -p "$WORK/rotate-project-ansi-c-dataset"
+cp "$REPO_ROOT/scripts/rotate-sentry-actions-ro-token.sh" "$WORK/rotate-project-ansi-c-dataset/rotate-sentry-actions-ro-token.sh"
+python3 - "$WORK/rotate-project-ansi-c-dataset/rotate-sentry-actions-ro-token.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = '/projects/${ORG}/${PROJECT}/events/?per_page=1"'
+ansi = "$" + chr(39) + r"&data\x73et=errors" + chr(39)
+replacement = '/projects/${ORG}/${PROJECT}/events/?per_page=1"' + ansi
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "rotate rejects an ANSI-C encoded dataset on the project negative control" scan_rejects_matching 'project-scoped /events/ probe gained dataset=' rotate "$WORK/rotate-project-ansi-c-dataset/rotate-sentry-actions-ro-token.sh"
+
+mkdir -p "$WORK/sentry-qargs-ansi-c-dataset"
+cp "$REPO_ROOT/scripts/sentry-issue.sh" "$WORK/sentry-qargs-ansi-c-dataset/sentry-issue.sh"
+python3 - "$WORK/sentry-qargs-ansi-c-dataset/sentry-issue.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = '--data-urlencode "dataset=errors"'
+ansi = "$" + chr(39) + r"data\x73et=errors" + chr(39)
+replacement = '--data-urlencode ' + ansi
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "sentry-issue rejects an ANSI-C encoded dataset-bearing QARGS entry" scan_rejects sentry "$WORK/sentry-qargs-ansi-c-dataset/sentry-issue.sh"
+
+mkdir -p "$WORK/cwv-ansi-c-retired-title"
+cp "$REPO_ROOT/scripts/followthroughs/cwv-field-rum-9178.sh" "$WORK/cwv-ansi-c-retired-title/cwv-field-rum-9178.sh"
+python3 - "$WORK/cwv-ansi-c-retired-title/cwv-field-rum-9178.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = 'field=measurements.ttfb"'
+ansi = "$" + chr(39) + r"&fie\x6cd=title" + chr(39)
+replacement = 'field=measurements.ttfb"' + ansi
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # scanner needle/diagnostic text is literal shell source, not an expansion here
+check_true "cwv rejects an ANSI-C encoded retired field=title selector" scan_rejects spans "$WORK/cwv-ansi-c-retired-title/cwv-field-rum-9178.sh" '/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&start=${START}&end=${END}' 1
+
+mkdir -p "$WORK/cwv-strip-transaction-field"
+cp "$REPO_ROOT/scripts/followthroughs/cwv-field-rum-9178.sh" "$WORK/cwv-strip-transaction-field/cwv-field-rum-9178.sh"
+python3 - "$WORK/cwv-strip-transaction-field/cwv-field-rum-9178.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = '&field=transaction&field=timestamp'
+replacement = '&field=timestamp'
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # scanner needle/diagnostic text is literal shell source, not an expansion here
+check_true "cwv rejects stripping field=transaction from the spans constructor" scan_rejects spans "$WORK/cwv-strip-transaction-field/cwv-field-rum-9178.sh" '/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&start=${START}&end=${END}' 1
+
+mkdir -p "$WORK/dashboard-ansi-c-retired-title"
+cp "$REPO_ROOT/scripts/followthroughs/dashboard-cold-tiers-8978.sh" "$WORK/dashboard-ansi-c-retired-title/dashboard-cold-tiers-8978.sh"
+python3 - "$WORK/dashboard-ansi-c-retired-title/dashboard-cold-tiers-8978.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = 'field=span.duration&sort=-timestamp"'
+ansi = "$" + chr(39) + r"&fie\x6cd=title" + chr(39)
+replacement = 'field=span.duration&sort=-timestamp"' + ansi
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # scanner needle/diagnostic text is literal shell source, not an expansion here
+check_true "dashboard rejects an ANSI-C encoded retired field=title selector" scan_rejects spans "$WORK/dashboard-ansi-c-retired-title/dashboard-cold-tiers-8978.sh" '/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&statsPeriod=24h' 1
+
+mkdir -p "$WORK/dashboard-strip-transaction-field"
+cp "$REPO_ROOT/scripts/followthroughs/dashboard-cold-tiers-8978.sh" "$WORK/dashboard-strip-transaction-field/dashboard-cold-tiers-8978.sh"
+python3 - "$WORK/dashboard-strip-transaction-field/dashboard-cold-tiers-8978.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = '&field=transaction&field=timestamp'
+replacement = '&field=timestamp'
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # scanner needle/diagnostic text is literal shell source, not an expansion here
+check_true "dashboard rejects stripping field=transaction from the spans constructor" scan_rejects spans "$WORK/dashboard-strip-transaction-field/dashboard-cold-tiers-8978.sh" '/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&statsPeriod=24h' 1
+
+mkdir -p "$WORK/dashboard-strip-duration-field"
+cp "$REPO_ROOT/scripts/followthroughs/dashboard-cold-tiers-8978.sh" "$WORK/dashboard-strip-duration-field/dashboard-cold-tiers-8978.sh"
+python3 - "$WORK/dashboard-strip-duration-field/dashboard-cold-tiers-8978.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = '&field=span.duration'
+replacement = ''
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # scanner needle/diagnostic text is literal shell source, not an expansion here
+check_true "dashboard rejects stripping field=span.duration from the spans constructor" scan_rejects spans "$WORK/dashboard-strip-duration-field/dashboard-cold-tiers-8978.sh" '/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&statsPeriod=24h' 1
+
+# The stdin config producer is part of the fixed subset. Splitting the directive across
+# printf pieces is valid shell/curl but opaque to the finite scanner, so it must fail closed.
+cat > "$WORK/direct-config-printf-split.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+P1='data'
+P2='urlencode = "dataset=spans"'
+curl --config - "$URL" < <(printf '%s%s\n' "$P1" "$P2")
+EOF
+check_true "a direct constructor rejects printf pieces that hide curl config text" scan_rejects_matching 'outside the fixed literal bearer-header printf subset' direct "$WORK/direct-config-printf-split.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-config-extra-printf.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+TOKEN=fake
+curl --config - "$URL" < <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN"; printf 'data-%s\n' 'urlencode = "dataset=spans"')
+EOF
+check_true "a direct constructor rejects extra config output beside the bearer printf" scan_rejects_matching 'outside the fixed literal bearer-header printf subset' direct "$WORK/direct-config-extra-printf.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+mkdir -p "$WORK/sentry-qargs-command-p-printf"
+cp "$REPO_ROOT/scripts/sentry-issue.sh" "$WORK/sentry-qargs-command-p-printf/sentry-issue.sh"
+python3 - "$WORK/sentry-qargs-command-p-printf/sentry-issue.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = '  _body_f="$(mktemp -t sentry-disc.XXXXXXXX.json)"'
+replacement = '  command -p printf -v QARGS "%s" "--data-urlencode project=x"\n' + needle
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "sentry-issue rejects command -p printf overwriting QARGS before curl" scan_rejects sentry "$WORK/sentry-qargs-command-p-printf/sentry-issue.sh"
+
+mkdir -p "$WORK/git-data-ansi-c-extra-dataset"
+cp "$REPO_ROOT/scripts/followthroughs/git-data-rehearsal-evidence.sh" "$WORK/git-data-ansi-c-extra-dataset/git-data-rehearsal-evidence.sh"
+python3 - "$WORK/git-data-ansi-c-extra-dataset/git-data-rehearsal-evidence.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = '    --data-urlencode "dataset=errors" --data-urlencode "project=${SENTRY_PROJECT_ID}" --data-urlencode "start=${S_START}" --data-urlencode "end=${S_END}" \\\n'
+ansi = "$" + chr(39) + r"data\x73et=spans" + chr(39)
+replacement = needle + '    --data-urlencode ' + ansi + ' \\\n'
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "git-data rejects an ANSI-C hex-encoded second dataset urlencode entry" scan_rejects builder "$WORK/git-data-ansi-c-extra-dataset/git-data-rehearsal-evidence.sh" errors
+
+mkdir -p "$WORK/fresh-config-heredoc"
+cp "$REPO_ROOT/apps/web-platform/infra/scripts/fresh-host-boot-trail.sh" "$WORK/fresh-config-heredoc/fresh-host-boot-trail.sh"
+python3 - "$WORK/fresh-config-heredoc/fresh-host-boot-trail.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = '    < <(printf \'header = "Authorization: Bearer %s"\\n\' "$SENTRY_ACTIONS_RO_TOKEN") || echo "000")\n'
+replacement = '    <<\'CFG\' || echo "000"\n'
+assert needle in s, repr(needle)
+s = s.replace(needle, replacement + 'data-urlencode = "dataset=errors"\nCFG\n)\n', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # scanner needle/diagnostic text is literal shell source, not an expansion here
+check_true "fresh-host rejects a dataset selector in the project curl config heredoc" scan_rejects_matching 'here-doc config carries a query-producing directive' fresh "$WORK/fresh-config-heredoc/fresh-host-boot-trail.sh" '/organizations/${SENTRY_ORG}/events/?dataset=errors&query=project%3A${SENTRY_PROJECT}' 1
+
+mkdir -p "$WORK/ac10-consumer-line-rewrite"
+cp "$REPO_ROOT/scripts/followthroughs/ac10-workspace-reconcile-sentry-4246.sh" "$WORK/ac10-consumer-line-rewrite/ac10-workspace-reconcile-sentry-4246.sh"
+python3 - "$WORK/ac10-consumer-line-rewrite/ac10-workspace-reconcile-sentry-4246.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = "RESP=$(curl --disable"
+replacement = 'RESP=$(URL="${URL/errors/spans}"; curl --disable'
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # scanner needle/diagnostic text is literal shell source, not an expansion here
+check_true "ac10 rejects a producer rewrite inside the consumer command substitution" scan_rejects_matching 'reassigned before consumption' direct "$WORK/ac10-consumer-line-rewrite/ac10-workspace-reconcile-sentry-4246.sh" '/organizations/${ORG}/events/?dataset=errors&query=${QUERY_ENC}&statsPeriod=24h' 1
+
+mkdir -p "$WORK/cwv-consumer-line-field-strip"
+cp "$REPO_ROOT/scripts/followthroughs/cwv-field-rum-9178.sh" "$WORK/cwv-consumer-line-field-strip/cwv-field-rum-9178.sh"
+python3 - "$WORK/cwv-consumer-line-field-strip/cwv-field-rum-9178.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = "RESP=$(curl --disable"
+replacement = 'RESP=$(URL="${URL%%&field=*}"; curl --disable'
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # scanner needle/diagnostic text is literal shell source, not an expansion here
+check_true "cwv rejects stripping fields inside the consumer command substitution" scan_rejects_matching 'reassigned before consumption' spans "$WORK/cwv-consumer-line-field-strip/cwv-field-rum-9178.sh" '/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&start=${START}&end=${END}' 1
+
+mkdir -p "$WORK/dashboard-consumer-line-field-strip"
+cp "$REPO_ROOT/scripts/followthroughs/dashboard-cold-tiers-8978.sh" "$WORK/dashboard-consumer-line-field-strip/dashboard-cold-tiers-8978.sh"
+python3 - "$WORK/dashboard-consumer-line-field-strip/dashboard-cold-tiers-8978.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = "RESP=$(curl --disable"
+replacement = 'RESP=$(URL="${URL%%&field=*}"; curl --disable'
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+# shellcheck disable=SC2016 # scanner needle/diagnostic text is literal shell source, not an expansion here
+check_true "dashboard rejects stripping fields inside the consumer command substitution" scan_rejects_matching 'reassigned before consumption' spans "$WORK/dashboard-consumer-line-field-strip/dashboard-cold-tiers-8978.sh" '/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&statsPeriod=24h' 1
+
+# Manifest/affected-edge parity accepts the fixed shell spellings of the same single array
+# assignment; the checker is not allowed to recognize only one cosmetic opener layout.
+cp "$REPO_ROOT/scripts/lib/test-affected-paths.sh" "$WORK/test-affected-readonly-edge.sh"
+python3 - "$WORK/test-affected-readonly-edge.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = 'AFFECTED_SCRIPTS_SENTRY_EVENTS_DATASET_PINS_PATHS=(\n'
+assert needle in s
+s = s.replace(needle, 'readonly AFFECTED_SCRIPTS_SENTRY_EVENTS_DATASET_PINS_PATHS=(\n', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "parity accepts a readonly-prefixed affected-edge array assignment" parity_exact_files "$WORK/manifest.rows" "$WORK/test-affected-readonly-edge.sh"
+
+cp "$REPO_ROOT/scripts/lib/test-affected-paths.sh" "$WORK/test-affected-one-line-edge.sh"
+python3 - "$WORK/test-affected-one-line-edge.sh" <<'PY'
+import re
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+match = re.search(r'AFFECTED_SCRIPTS_SENTRY_EVENTS_DATASET_PINS_PATHS=\(\n(.*?)\n\)', s, re.S)
+assert match
+items = re.findall(r'"([^"]+)"', match.group(1))
+assert len(items) > 20
+one_line = 'AFFECTED_SCRIPTS_SENTRY_EVENTS_DATASET_PINS_PATHS=( ' + ' '.join('"%s"' % item for item in items) + ' )'
+s = s[:match.start()] + one_line + s[match.end():]
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "parity accepts a one-line affected-edge array assignment" parity_exact_files "$WORK/manifest.rows" "$WORK/test-affected-one-line-edge.sh"
+
+cp "$REPO_ROOT/scripts/lib/test-affected-paths.sh" "$WORK/test-affected-declare-comment-edge.sh"
+python3 - "$WORK/test-affected-declare-comment-edge.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = 'AFFECTED_SCRIPTS_SENTRY_EVENTS_DATASET_PINS_PATHS=(\n'
+assert needle in s
+s = s.replace(needle, 'declare -a AFFECTED_SCRIPTS_SENTRY_EVENTS_DATASET_PINS_PATHS=( # rebound\n', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "parity accepts a declare-prefixed array with a trailing opener comment" parity_exact_files "$WORK/manifest.rows" "$WORK/test-affected-declare-comment-edge.sh"
+
 # Manifest/affected-edge drift self-tests. A duplicate manifest row cannot replace an audited
 # file unnoticed, and an edge-only or manifest-only subject is a hard mismatch.
 cp "$WORK/manifest.rows" "$WORK/manifest-duplicate.rows"
@@ -996,7 +1667,7 @@ check_true "a parity checker traceback or crash is never accepted as a mismatch 
 
 # FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
 # back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
-MIN_CASES=109
+MIN_CASES=161
 if (( cases < MIN_CASES )); then
   printf 'FATAL: only %d cases ran, floor is %d (a gutted manifest reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1
