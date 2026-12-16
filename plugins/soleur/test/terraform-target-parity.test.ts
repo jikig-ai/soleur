@@ -5260,15 +5260,70 @@ const G2_DESTROY_CMD = new RegExp(
 const G2_DESTROY_FLAG = /(?<![\w-])-destroy(?![\w-])/;
 
 /**
- * Is this step's `working-directory` a rehearsal SUB-ROOT (its own state)? The path is NORMALISED first: `apps/web-platform/infra/.`
- * and `.../infra/./` are the main root itself, and `.../infra/sub/..` is too, so none of them is an exemption. `[ \t]*` (never `\s*`)
- * keeps the scan linear: `\s*` with /m crosses newlines and goes quadratic on a whitespace-only input.
+ * Extract effective per-job `env` maps via YAML parsing (`parseYaml`), merging workflow-level `env:` with job-level
+ * `env:` (GHA precedence: job overrides workflow). Fails closed (`{}`) on parse error or non-object root; any non-string
+ * job override stores `""` so a job override always shadows a workflow-level sub-root value instead of falling through.
  */
-function g2IsSubRoot(step: string): boolean {
+function g2WorkflowJobEnvs(text: string): { wfEnv: Record<string, string>; jobEnvs: Map<string, Record<string, string>> } {
+  const wfEnv: Record<string, string> = {};
+  const jobEnvs = new Map<string, Record<string, string>>();
+  let doc: unknown;
+  try {
+    doc = parseYaml(text);
+  } catch {
+    return { wfEnv, jobEnvs };
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return { wfEnv, jobEnvs };
+  const root = doc as Record<string, unknown>;
+  const rawWfEnv = root.env;
+  if (rawWfEnv && typeof rawWfEnv === "object" && !Array.isArray(rawWfEnv)) {
+    for (const [k, v] of Object.entries(rawWfEnv as Record<string, unknown>)) {
+      wfEnv[k] = typeof v === "string" ? v.trim() : "";
+    }
+  }
+  const rawJobs = root.jobs;
+  if (rawJobs && typeof rawJobs === "object" && !Array.isArray(rawJobs)) {
+    for (const [jobName, jobVal] of Object.entries(rawJobs as Record<string, unknown>)) {
+      const merged: Record<string, string> = { ...wfEnv };
+      if (jobVal && typeof jobVal === "object" && !Array.isArray(jobVal)) {
+        const rawJobEnv = (jobVal as Record<string, unknown>).env;
+        if (rawJobEnv && typeof rawJobEnv === "object" && !Array.isArray(rawJobEnv)) {
+          for (const [k, v] of Object.entries(rawJobEnv as Record<string, unknown>)) {
+            merged[k] = typeof v === "string" ? v.trim() : "";
+          }
+        }
+      }
+      jobEnvs.set(jobName, merged);
+    }
+  }
+  return { wfEnv, jobEnvs };
+}
+
+/**
+ * Is this step's `working-directory` a rehearsal or isolated SUB-ROOT (its own state)? The path is NORMALISED first:
+ * `apps/web-platform/infra/.` and `.../infra/./` are the main root itself, and `.../infra/sub/..` is too, so none of
+ * them is an exemption. `[ \t]*` (never `\s*`) keeps the scan linear: `\s*` with /m crosses newlines and goes quadratic
+ * on a whitespace-only input.
+ */
+function g2IsSubRoot(step: string, jobEnv?: Record<string, string>): boolean {
   const m = /^[ \t]*(?:-[ \t]+)?working-directory:[ \t]*(.*)$/m.exec(step); // greedy then trim: a lazy `(.*?)[ \t]*$` is quadratic on a long whitespace run
   if (!m) return false;
-  const v = m[1].replace(/^(["'])(.*)\1$/, "$2").trim();
+  let v = m[1].replace(/^(["'])(.*)\1$/, "$2").trim();
   if (/^\$\{\{\s*env\.REHEARSAL_DIR\s*\}\}$/.test(v)) return true;
+  const envRef = /^\$\{\{[ \t]*env\.(CI_SSH_KEY_DIR)[ \t]*\}\}$/.exec(v);
+  if (envRef) {
+    // Fail closed if the step itself overrides CI_SSH_KEY_DIR or if no resolved jobEnv was supplied.
+    if (!jobEnv || /^[ \t]+CI_SSH_KEY_DIR[ \t]*:/m.test(step)) return false;
+    v = jobEnv[envRef[1]] ?? "";
+    if (!v || /[\s#]/.test(v) || v.includes("${{")) return false;
+    const stripped = v.replace(/^\.\//, "");
+    const root = "apps/web-platform/infra/";
+    if (!stripped.startsWith(root)) return false;
+    const rest = posix.normalize(stripped);
+    if (!rest.startsWith(root)) return false;
+    const seg = rest.slice(root.length).split("/")[0];
+    return seg !== "";
+  }
   const root = "apps/web-platform/infra/";
   const i = v.indexOf(root);
   if (i < 0) return false;
@@ -5279,17 +5334,17 @@ function g2IsSubRoot(step: string): boolean {
 }
 
 /** Every (verb, address) a job's code reaches: -target/-replace in `=`/space/quoted/escaped-quote spellings, destroy, state writes. */
-function g2JobVerbs(code: string): Array<[string, string]> {
+function g2JobVerbs(code: string, jobEnv?: Record<string, string>): Array<[string, string]> {
   const out: Array<[string, string]> = [];
   const flag = new RegExp(`-(target|replace)(?:=|\\s+)[\\\\'"]*(?:module\\.[A-Za-z0-9_-]+\\.)*(${G2_ADDR_ALT})(?![A-Za-z0-9_])`, "g");
   for (const m of code.matchAll(flag)) out.push([m[1], m[2]]);
-  // Destroy, judged per STEP: a step whose `working-directory` is a rehearsal SUB-ROOT (its own state; the two rehearsal
-  // workflows and their teardown steps) is out of scope unless it also names a sole-copy address (the flag scan above and
-  // the state-write scan below already see that). Every other destroy is a hit. `[ack-destroy]` has a word char before the
-  // dash, and prose `terraform destroy` sits behind a backtick/quote, so neither is the command.
+  // Destroy, judged per STEP: a step whose `working-directory` is a rehearsal or isolated SUB-ROOT (its own state; the two
+  // rehearsal workflows and ci-ssh-key-root's teardown arm) is out of scope unless it also names a sole-copy address (the
+  // flag scan above and the state-write scan below already see that). Every other destroy is a hit. `[ack-destroy]` has a
+  // word char before the dash, and prose `terraform destroy` sits behind a backtick/quote, so neither is the command.
   for (const step of code.split(/\n(?= {6}- )/)) {
     const isDestroy = G2_DESTROY_FLAG.test(step) || G2_DESTROY_CMD.test(step);
-    if (isDestroy && !g2IsSubRoot(step)) out.push(["destroy", "*"]);
+    if (isDestroy && !g2IsSubRoot(step, jobEnv)) out.push(["destroy", "*"]);
   }
   out.push(...g2StateWriteHits(code));
   return out;
@@ -5299,8 +5354,10 @@ function g2JobVerbs(code: string): Array<[string, string]> {
 function g2Census(files: Record<string, string>): string[] {
   const set = new Set<string>();
   for (const [name, text] of Object.entries(files)) {
+    const { wfEnv, jobEnvs } = g2WorkflowJobEnvs(text);
     for (const [job, block] of g2Jobs(text)) {
-      for (const [verb, addr] of g2JobVerbs(g2Code(block))) set.add(`${name}|${job}|${verb}|${addr}`);
+      const env = jobEnvs.get(job) ?? wfEnv;
+      for (const [verb, addr] of g2JobVerbs(g2Code(block), env)) set.add(`${name}|${job}|${verb}|${addr}`);
     }
   }
   return [...set].sort();
@@ -6053,9 +6110,27 @@ describe("inngest dispatch surfaces after the backstop retirement (#8285 PR B)",
       ["apps/web-platform/infra/sub", true],
       ["apps/web-platform/infra/./sub", true],
       ["${{ env.REHEARSAL_DIR }}", true],
+      ["${{ env.CI_SSH_KEY_DIR }}", false],
       ["apps/other/infra/sub", false],
     ] as const) {
       expect(g2IsSubRoot(`        working-directory: ${dir}`), `working-directory: ${dir}`).toBe(want);
+    }
+    // CI_SSH_KEY_DIR resolution via g2WorkflowJobEnvs + g2IsSubRoot + g2Census: valid sub-root GREEN;
+    // main root, traversal, inline comment spoof, job-level override, and step-level override all RED.
+    const ciDirWf = (topEnv: string, jobExtra = "", stepExtra = "") =>
+      `name: x\n${topEnv}jobs:\n  apply:\n${jobExtra}    steps:\n      - name: p\n        working-directory: \${{ env.CI_SSH_KEY_DIR }}\n${stepExtra}        run: terraform plan -destroy\n`;
+    expect(g2Census({ "zz.yml": ciDirWf("env:\n  CI_SSH_KEY_DIR: apps/web-platform/infra/ci-ssh-key-root\n") }), "valid CI_SSH_KEY_DIR sub-root").toEqual([]);
+    expect(g2Census({ "zz.yml": ciDirWf('env:\n  CI_SSH_KEY_DIR: "apps/web-platform/infra/ci-ssh-key-root" # sub-root\n') }), "quoted CI_SSH_KEY_DIR + inline comment").toEqual([]);
+    for (const [label, wfText] of [
+      ["missing env", ciDirWf("")],
+      ["main root", ciDirWf("env:\n  CI_SSH_KEY_DIR: apps/web-platform/infra\n")],
+      ["main root dot", ciDirWf("env:\n  CI_SSH_KEY_DIR: apps/web-platform/infra/.\n")],
+      ["sub/.. traversal", ciDirWf("env:\n  CI_SSH_KEY_DIR: apps/web-platform/infra/ci-ssh-key-root/..\n")],
+      ["inline comment spoof", ciDirWf("env:\n  CI_SSH_KEY_DIR: apps/web-platform/infra # apps/web-platform/infra/sub\n")],
+      ["job-level override to main root", ciDirWf("env:\n  CI_SSH_KEY_DIR: apps/web-platform/infra/ci-ssh-key-root\n", "    env:\n      CI_SSH_KEY_DIR: apps/web-platform/infra\n")],
+      ["step-level override to main root", ciDirWf("env:\n  CI_SSH_KEY_DIR: apps/web-platform/infra/ci-ssh-key-root\n", "", "        env:\n          CI_SSH_KEY_DIR: apps/web-platform/infra\n")],
+    ] as const) {
+      expect(g2Census({ "zz.yml": wfText }), `CI_SSH_KEY_DIR ${label} must be RED`).toEqual(["zz.yml|apply|destroy|*"]);
     }
     // The existing per-job path agrees: the same insertion into a live non-expected job is RED for the new spellings.
     const live = { [G2_WORKFLOW]: wf };
@@ -6093,6 +6168,7 @@ describe("inngest dispatch surfaces after the backstop retirement (#8285 PR B)",
       const verbs = g2JobVerbs(g2Code(text));
       const hits = g2ScriptHits("h.sh", text);
       g2IsSubRoot(text);
+      g2WorkflowJobEnvs(text);
       const ms = performance.now() - t0;
       expect(ms, `${name}: ${ms.toFixed(0)} ms`).toBeLessThan(2000);
       expect([name, verbs, hits]).toEqual([name, [], []]); // nothing real in the text: the fast path is also the correct path

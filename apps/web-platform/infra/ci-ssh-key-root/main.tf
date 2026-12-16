@@ -8,7 +8,9 @@
 #     creates and no-ops, the C2 rotation gate). The main root's push apply excludes this directory.
 #   - No output block, no nonsensitive(), no local_file, no local-exec, no provisioner, no terraform_remote_state, no
 #     doppler_service_token, no github or hcloud resource: ci-ssh-key-root.test.sh censuses all of them.
-#   - prevent_destroy on every key holder and on the token. A rotation is a reviewed PR (M3 adds the remint path).
+#   - Decommission PR A (2026-12-15, ADR-327 addendum): prevent_destroy removed on the 7 guarded resources here so the
+#     precondition-checked teardown arm in apply-ci-ssh-key-root.yml can destroy this superseded root; prevent_destroy
+#     remains true on cloudflare_zero_trust_access_application.ssh in apps/web-platform/infra/tunnel.tf.
 terraform {
   backend "s3" {
     # PARTIAL BACKEND: the bucket arrives at init as -backend-config=bucket=<the loader's privileged bucket>, checked
