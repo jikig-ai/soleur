@@ -1104,7 +1104,7 @@
   },
   {
    "connection": "factory-orchestrator / staging-smoke -> dispatch-staging.soleur.ai",
-   "enforced_at": "apps/factory-orchestrator/infra/dispatch-sink.tf (cloudflare_workers_custom_domain + workers.dev disabled); apps/factory-orchestrator/infra/access.tf (non_identity service-token Access policy); apps/web-platform/infra/cloudflare-settings.tf (soleur.ai min_tls_version=1.2, tls_1_3=on, zero_rtt=off); apps/factory-orchestrator/worker/src/workflow.ts (dispatchStageOverTunnel); apps/factory-orchestrator/worker/src/dispatch-sink.ts (verifyAccessJwtAssertion + verifyCanonicalHmacHeader); apps/factory-orchestrator/worker/scripts/live-staging-smoke.ts (assertStagingSmokeSafe)",
+   "enforced_at": "apps/factory-orchestrator/infra/dispatch-sink.tf (cloudflare_workers_custom_domain + workers.dev disabled); apps/factory-orchestrator/infra/access.tf (non_identity service-token Access policy); apps/web-platform/infra/cloudflare-settings.tf (soleur.ai min_tls_version=1.2, tls_1_3=on, zero_rtt=off); apps/factory-orchestrator/worker/src/workflow.ts (dispatchStageOverTunnel); apps/factory-orchestrator/worker/src/runner-tunnel-bridge.ts (createRunnerTunnelBridge); apps/factory-orchestrator/worker/src/dispatch-sink.ts (verifyAccessJwtAssertion + verifyCanonicalHmacHeader); apps/factory-orchestrator/worker/scripts/live-staging-smoke.ts (assertStagingSmokeSafe)",
    "in_transit": {
     "tls": "HTTPS / TLS 1.2+ at Cloudflare edge on soleur.ai (tls_1_3=on, zero_rtt=off) with Cloudflare Access service token and 9-field directional HMAC-SHA256",
     "cert_verification": "on",
@@ -1119,6 +1119,38 @@
      "reevaluate_when": "Gate 2 staging dispatch sink is retired at Gate 3 or soleur.ai zone min_tls_version is raised to 1.3 and live X25519MLKEM768 is measured",
      "expires_on": "2027-03-06"
     }
+   }
+  },
+  {
+   "connection": "web-platform server -> factory-orchestrator Worker (privacy API)",
+   "enforced_at": "apps/web-platform/server/factory-orchestrator-privacy.ts (eraseFactoryTenant + exportFactoryTenantManifest); apps/web-platform/server/account-delete.ts (deleteAccount); apps/factory-orchestrator/worker/src/index.ts (handlePrivacyRequest); apps/factory-orchestrator/infra/worker.tf (PRIVACY_HMAC_SECRET)",
+   "in_transit": {
+    "tls": "HTTPS / TLS 1.2+ to Cloudflare Workers edge with 9-field directional HMAC-SHA256 (soleur-factory/v1/privacy) and redirect: error",
+    "cert_verification": "on",
+    "does_not_defend": "Cloudflare edge TLS termination, a leaked PRIVACY_HMAC_SECRET, or classical TLS 1.2 fallback on workers.dev edge",
+    "disclosed_as": "not-publicly-claimed",
+    "min_tls_version": "1.2",
+    "pqc_kex": "classical-exception",
+    "pqc_evidence": "Cloudflare Workers edge negotiates TLS 1.3 when client supports it while workers.dev retains TLS 1.2 minimum; disabled no-op while PA-42 remains NOT LIVE (#14038)",
+    "pqc_exception": {
+     "justification": "PA-42 privacy client is disabled in dev/prd until Gate 3 activation and targets workers.dev staging origin where min_tls_version=1.2 cannot be raised per-worker without a TLS 1.3 custom domain (#14038).",
+     "tracking_issue": "#14038",
+     "reevaluate_when": "Gate 3 binds Factory Orchestrator to a TLS 1.3 custom domain with live X25519MLKEM768 probe or expires_on is reached",
+     "expires_on": "2027-03-06"
+    }
+   }
+  },
+  {
+   "connection": "factory-orchestrator Worker -> Supabase PostgREST (factory_* RPCs)",
+   "enforced_at": "apps/factory-orchestrator/worker/src/supabase-run-repo.ts (SupabasePostgrestRunStateRepository); apps/factory-orchestrator/worker/src/cf-runtime.ts (resolveSupabaseRunRepo); apps/web-platform/supabase/migrations/204_factory_orchestrator_state.sql",
+   "in_transit": {
+    "tls": "HTTPS / TLS 1.2+ to Supabase PostgREST edge with Bearer service_role auth and redirect: error",
+    "cert_verification": "on",
+    "does_not_defend": "A leaked FACTORY_SUPABASE_SERVICE_ROLE_KEY, Supabase edge TLS termination, or classical TLS KEX while Supabase edge lacks ML-KEM",
+    "disclosed_as": "not-publicly-claimed",
+    "min_tls_version": "1.2",
+    "pqc_kex": "vendor-blocked",
+    "pqc_evidence": "Supabase managed PostgREST edge terminates TLS 1.2/1.3 with classical KEX only (no ML-KEM support announced as of 2026-12-16; ADR-343)"
    }
   }
  ],
