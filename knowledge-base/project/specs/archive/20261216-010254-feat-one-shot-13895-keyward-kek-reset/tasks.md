@@ -1,6 +1,6 @@
 # Tasks: keyward label KEK reset (`reset-label`, #13895)
 
-Plan: [2026-12-15-feat-keyward-kek-reset-plan.md](../../plans/2026-12-15-feat-keyward-kek-reset-plan.md)
+Plan: [2026-12-15-feat-keyward-kek-reset-plan.md](../../../plans/2026-12-15-feat-keyward-kek-reset-plan.md)
 Decision ledger: [decision-challenges.md](./decision-challenges.md)
 
 ## Phase 1: TDD Test Scaffolding (RED)
