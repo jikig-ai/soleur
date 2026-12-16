@@ -54,14 +54,17 @@ OUT="$(bash "$GEN" --target "$FX" --headless 2>&1)" || { fail "install failed: $
 grep -q 'bite-proof' <<<"$OUT" \
   && pass "install reports the internal bite-proof per guard" \
   || fail "install output carries no bite-proof lines: $OUT"
-# The internal bite must have run all four arms (a SKIP is a failure HERE —
-# gitleaks is expected on this host; on a host without it the arm prints SKIP).
-for g in secret-scan commit-on-main block-stash orphan-test; do
+# The internal bite must have run all five arms (a SKIP is a failure HERE —
+# gitleaks and python3 are expected on this host; on a host without them the arm prints SKIP).
+for g in secret-scan commit-on-main block-stash orphan-test pqc-crypto-lint; do
   if grep -q "bite-proof $g: pass -> fail" <<<"$OUT"; then
     pass "internal bite-proof: $g pass -> fail -> pass"
   elif [[ "$g" == "secret-scan" ]] && ! command -v gitleaks >/dev/null 2>&1 \
        && grep -q "bite-proof secret-scan: SKIP" <<<"$OUT"; then
     pass "internal bite-proof: secret-scan SKIP (no gitleaks on PATH — documented)"
+  elif [[ "$g" == "pqc-crypto-lint" ]] && ! command -v python3 >/dev/null 2>&1 \
+       && grep -q "bite-proof pqc-crypto-lint: SKIP" <<<"$OUT"; then
+    pass "internal bite-proof: pqc-crypto-lint SKIP (no python3 on PATH — documented)"
   else
     fail "internal bite-proof arm missing or failed for $g: $(grep 'bite-proof' <<<"$OUT" | tr '\n' ';')"
   fi
@@ -153,6 +156,56 @@ if command -v gitleaks >/dev/null 2>&1; then
     || fail "secret-scan revert arm: $OUT"
 else
   pass "secret-scan arms skipped (no gitleaks on PATH — the hook warns+allows per commit)"
+fi
+
+# --- pqc-crypto-lint (skipped without python3) ------------------------------------
+PQC_CHECK="$FX/scripts/verification/pqc-crypto-lint.py"
+if command -v python3 >/dev/null 2>&1; then
+  PQC_FX="$TMPROOT/pqc-consumer"; assert_fixture_dir "$PQC_FX"
+  mkdir -p "$PQC_FX"
+  printf 'export const ok = { minVersion: "TLSv1.2", ecdhCurve: "auto" };\n' > "$PQC_FX/app.ts"
+  OUT="$(python3 -I "$PQC_CHECK" --repo-root "$PQC_FX" --strict 2>&1)" \
+    && pass "pqc-crypto-lint: clean tree passes" \
+    || fail "pqc-crypto-lint clean tree: $OUT"
+  printf 'export const cap = { maxVersion: "TLSv1.2" };\n' > "$PQC_FX/bad.ts"
+  RC=0; OUT="$(python3 -I "$PQC_CHECK" --repo-root "$PQC_FX" 2>&1)" || RC=$?
+  if [[ "$RC" -eq 0 && "$OUT" == *"verdict=ADVISORY"* && "$OUT" == *"bad.ts"* ]]; then
+    pass "pqc-crypto-lint: default advisory mode exits 0 with verdict=ADVISORY"
+  else
+    fail "pqc-crypto-lint advisory arm: rc=$RC out=$OUT"
+  fi
+  RC=0; OUT="$(python3 -I "$PQC_CHECK" --repo-root "$PQC_FX" --strict 2>&1)" || RC=$?
+  if [[ "$RC" -eq 1 && "$OUT" == *"tls13-cap"* && "$OUT" == *"bad.ts"* ]]; then
+    pass "pqc-crypto-lint: --strict exits 1 naming bad.ts and tls13-cap"
+  else
+    fail "pqc-crypto-lint --strict arm: rc=$RC out=$OUT"
+  fi
+  # Enforce flip is one line: DEFAULT_MODE = "enforce" exits 1 without --strict.
+  sed 's/^DEFAULT_MODE = "advisory"$/DEFAULT_MODE = "enforce"/' "$PQC_CHECK" > "$TMPROOT/pqc-enf.py"
+  RC=0; OUT="$(python3 -I "$TMPROOT/pqc-enf.py" --repo-root "$PQC_FX" 2>&1)" || RC=$?
+  if [[ "$RC" -eq 1 && "$OUT" == *"verdict=FAIL"* ]]; then
+    pass "pqc-crypto-lint: DEFAULT_MODE=enforce flip exits 1 (one-line promotion)"
+  else
+    fail "pqc-crypto-lint enforce flip: rc=$RC out=$OUT"
+  fi
+  # Reasoned waiver passes; reasonless waiver fails closed.
+  printf 'export const cap = { maxVersion: "TLSv1.2" }; // pqc-crypto-lint:allow legacy-partner-gw\n' > "$PQC_FX/bad.ts"
+  OUT="$(python3 -I "$PQC_CHECK" --repo-root "$PQC_FX" --strict 2>&1)" \
+    && pass "pqc-crypto-lint: reasoned inline waiver passes" \
+    || fail "pqc-crypto-lint reasoned waiver: $OUT"
+  printf 'export const cap = { maxVersion: "TLSv1.2" }; // pqc-crypto-lint:allow\n' > "$PQC_FX/bad.ts"
+  RC=0; OUT="$(python3 -I "$PQC_CHECK" --repo-root "$PQC_FX" --strict 2>&1)" || RC=$?
+  if [[ "$RC" -eq 1 && "$OUT" == *"tls13-cap"* ]]; then
+    pass "pqc-crypto-lint: reasonless inline waiver fails closed"
+  else
+    fail "pqc-crypto-lint reasonless waiver: rc=$RC out=$OUT"
+  fi
+  rm -f -- "$PQC_FX/bad.ts"
+  OUT="$(python3 -I "$PQC_CHECK" --repo-root "$PQC_FX" --strict 2>&1)" \
+    && pass "pqc-crypto-lint: reverted tree passes again" \
+    || fail "pqc-crypto-lint revert arm: $OUT"
+else
+  pass "pqc-crypto-lint arms skipped (no python3 on PATH — CI still scans)"
 fi
 
 printf '\n%d pass(es), %d fail(s)\n' "$passes" "$fails"

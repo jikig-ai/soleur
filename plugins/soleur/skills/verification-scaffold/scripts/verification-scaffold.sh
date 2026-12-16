@@ -113,7 +113,7 @@ fi
 
 # --- --list ---------------------------------------------------------------------
 if [[ "$DO_LIST" -eq 1 ]]; then
-  awk -F'\t' '$1 !~ /^#/ && $1 != "name" { printf "%-14s %-4s %-7s emits: %s\n", $1, $9, $3, $8 }' "$GUARDS_TSV"
+  awk -F'\t' '$1 !~ /^#/ && $1 != "name" { printf "%-16s %-4s %-7s emits: %s\n", $1, $9, $3, $8 }' "$GUARDS_TSV"
   if [[ -n "$TARGET" && -d "$TARGET/.git" || -f "$TARGET/.git" ]]; then
     for g in $GUARDS; do
       inst=""
@@ -262,6 +262,9 @@ emit_guard() {
       emit_tpl "guards/orphan-test-check.sh.template" "scripts/verification/orphan-test-check.sh" 0755
       emit_known_orphans
       ;;
+    pqc-crypto-lint)
+      emit_tpl "guards/pqc-crypto-lint.py.template" "scripts/verification/pqc-crypto-lint.py" 0755
+      ;;
     *) die "no emitter for guard: $g" 64 ;;
   esac
 }
@@ -367,17 +370,28 @@ NODE
 # Keep the marker block only for selected ci guards; stamp continue-on-error.
 render_workflow() {
   local tpl="$REF_DIR/guards/verification-gates.yml.template" out="$1"
-  local keep_secret=0 keep_orphan=0 g
-  for g in $GUARDS; do
-    case "$g" in secret-scan) keep_secret=1 ;; orphan-test) keep_orphan=1 ;; esac
-  done
-  awk -v ks="$keep_secret" -v ko="$keep_orphan" '
-    /^  # verification-scaffold:begin:secret-scan$/ { skip = (ks ? 0 : 1); if (skip) next }
-    /^  # verification-scaffold:end:secret-scan$/   { if (skip) { skip=0; next } }
-    /^  # verification-scaffold:begin:orphan-test$/ { skip = (ko ? 0 : 1); if (skip) next }
-    /^  # verification-scaffold:end:orphan-test$/   { if (skip) { skip=0; next } }
-    !skip { print }
-  ' "$tpl" | sed -e "s|@CI_CONTINUE_ON_ERROR@|$CI_CONTINUE_ON_ERROR|g" > "$out"
+  awk -v selected=" $GUARDS " -v cie="$CI_CONTINUE_ON_ERROR" '
+    /^[ \t]*# verification-scaffold:begin:/ {
+      if (skip) next
+      name = $0
+      sub(/^[ \t]*# verification-scaffold:begin:/, "", name)
+      sub(/[ \t#].*$/, "", name)
+      if (name == "" || index(selected, " " name " ") == 0) {
+        skip = 1; skip_guard = name; next
+      }
+    }
+    /^[ \t]*# verification-scaffold:end:/ {
+      name = $0
+      sub(/^[ \t]*# verification-scaffold:end:/, "", name)
+      sub(/[ \t#].*$/, "", name)
+      if (skip) {
+        if (name == skip_guard) { skip = 0; skip_guard = "" }
+        next
+      }
+    }
+    !skip { gsub(/@CI_CONTINUE_ON_ERROR@/, cie); print }
+    END { if (skip) exit 1 }
+  ' "$tpl" > "$out"
   record_emit "$out"
 }
 
@@ -412,15 +426,19 @@ prove_bite() {
   while IFS= read -r f; do
     local rel="${f#"$TARGET"/}"
     mkdir -p "$WT/$(dirname "$rel")"
-    [[ -f "$f" ]] && cp "$f" "$WT/$rel" && [[ "$f" == *.sh ]] && chmod +x "$WT/$rel"
+    if [[ -f "$f" ]]; then
+      cp "$f" "$WT/$rel"
+      if [[ -x "$f" ]]; then chmod +x "$WT/$rel"; fi
+    fi
   done < "$EMITTED_LOG"
 
   for g in $GUARDS; do
     case "$g" in
-      secret-scan)    bite_secret_scan ;;
-      commit-on-main) bite_commit_on_main ;;
-      block-stash)    bite_block_stash ;;
-      orphan-test)    bite_orphan_test ;;
+      secret-scan)     bite_secret_scan ;;
+      commit-on-main)  bite_commit_on_main ;;
+      block-stash)     bite_block_stash ;;
+      orphan-test)     bite_orphan_test ;;
+      pqc-crypto-lint) bite_pqc_crypto_lint ;;
     esac
   done
   git -C "$TARGET" worktree remove --force "$WT" >/dev/null 2>&1 || true
@@ -563,6 +581,59 @@ bite_orphan_test() {
   say "bite-proof orphan-test: pass -> fail(named scratch-bite.test.sh) -> pass"
 }
 
+# The body below is the CANONICAL copy of assert_fixture_dir (#7652) — do not reword.
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' "$1" >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
+bite_pqc_crypto_lint() {
+  if ! command -v python3 >/dev/null 2>&1; then
+    say "bite-proof pqc-crypto-lint: SKIP — python3 is not on PATH (the CI job still scans). Install Python 3.9+ to prove this arm locally."
+    return 0
+  fi
+  local check="$WT/scripts/verification/pqc-crypto-lint.py"
+  local fx="$BITE_DIR/fx-pqc" out rc
+  assert_fixture_dir "$fx"
+  mkdir -p "$fx"
+  # pass: clean hermetic fixture (pre-existing repo debt never blocks advisory install)
+  printf 'const tlsOpts = { minVersion: "TLSv1.2", ecdhCurve: "auto" };\n' > "$fx/app.js"
+  rc=0; out="$(python3 -I "$check" --repo-root "$fx" --strict 2>&1)" || rc=$?
+  if [[ "$rc" -ne 0 ]] || ! grep -qF 'files=1' <<<"$out"; then
+    bite_fail 71 pqc-crypto-lint "clean fixture did not pass with files=1 (rc=$rc): $out"
+  fi
+  # fail: injected TLS 1.2 cap footgun
+  printf 'const tlsOpts = { maxVersion: "TLSv1.2" };\n' > "$fx/scratch-pqc-bite.js"
+  rc=0; out="$(python3 -I "$check" --repo-root "$fx" --strict 2>&1)" || rc=$?
+  if [[ "$rc" -ne 1 ]] || ! grep -qF 'scratch-pqc-bite.js' <<<"$out" || ! grep -qF 'tls13-cap' <<<"$out"; then
+    bite_fail 72 pqc-crypto-lint "injected footgun did not fail under --strict (rc=$rc): $out"
+  fi
+  # stamped default mode contract check (advisory -> exit 0 ADVISORY; enforce -> exit 1 FAIL)
+  rc=0; out="$(python3 -I "$check" --repo-root "$fx" 2>&1)" || rc=$?
+  if [[ "$MODE" == "advisory" ]]; then
+    if [[ "$rc" -ne 0 ]] || ! grep -qF 'verdict=ADVISORY' <<<"$out" || ! grep -qF 'scratch-pqc-bite.js' <<<"$out"; then
+      bite_fail 72 pqc-crypto-lint "advisory default did not exit 0 with verdict=ADVISORY (rc=$rc): $out"
+    fi
+  else
+    if [[ "$rc" -ne 1 ]] || ! grep -qF 'verdict=FAIL' <<<"$out" || ! grep -qF 'scratch-pqc-bite.js' <<<"$out"; then
+      bite_fail 72 pqc-crypto-lint "enforce default did not exit 1 with verdict=FAIL (rc=$rc): $out"
+    fi
+  fi
+  # pass again: revert injected footgun
+  rm -f -- "$fx/scratch-pqc-bite.js"
+  rc=0; out="$(python3 -I "$check" --repo-root "$fx" --strict 2>&1)" || rc=$?
+  if [[ "$rc" -ne 0 ]] || ! grep -qF 'files=1' <<<"$out"; then
+    bite_fail 73 pqc-crypto-lint "did not return to green after probe revert (rc=$rc): $out"
+  fi
+  say "bite-proof pqc-crypto-lint: pass -> fail($MODE) -> pass"
+}
+
 # --- doc block (append-once, written LAST) -----------------------------------------
 emit_doc() {
   local guard_list="${GUARDS// /, }" guard_rows="" g surfaces artifacts decides
@@ -572,8 +643,9 @@ emit_doc() {
     case "$g" in
       secret-scan)    decides="secret-shaped strings staged for commit" ;;
       commit-on-main) decides="commits on the default branch(es): $DEFAULT_BRANCHES" ;;
-      block-stash)    decides="every git stash except list/show" ;;
-      orphan-test)    decides="tracked *.test.sh named by no runner surface" ;;
+      block-stash)     decides="every git stash except list/show" ;;
+      orphan-test)     decides="tracked *.test.sh named by no runner surface" ;;
+      pqc-crypto-lint) decides="classical-only TLS/SSH KEX, TLS <=1.2 caps, weak symmetric/MD5/SHA-1 auth, and classical age1/unversioned key wraps" ;;
     esac
     guard_rows="$guard_rows| \`$g\` ($surfaces) | \`$artifacts\` | $decides |"$'\n'
   done
@@ -605,26 +677,25 @@ if [[ -n "$UNINSTALL" ]]; then
     f="$TARGET/$p"
     case "$p" in
       .github/workflows/verification-gates.yml)
-        # Shared artifact: strip only this guard's job block; delete only when no
-        # other selected-capable ci guard remains installed.
-        other_ci=0
-        for og in $(v1_guards); do
-          [[ "$og" == "$g" ]] && continue
-          case "$(_guard_field "$og" 3)" in *ci*)
-            IFS=';' read -ra op <<<"$(_guard_field "$og" 8)"
-            for q in "${op[@]}"; do [[ "$q" == "scripts/verification/orphan-test-check.sh" || "$q" == ".claude/hooks/secret-scan.sh" ]] && [[ -e "$TARGET/$q" ]] && other_ci=1; done
-          esac
-        done
-        if [[ -f "$f" ]]; then
+        # Shared artifact: inspect workflow markers directly so leftover files
+        # (e.g. a custom .gitleaks.toml) never leave an empty `jobs:` workflow.
+        if [[ -f "$f" ]] && grep -qE "^[[:space:]]*# verification-scaffold:begin:${g}([[:space:]#]|$)" "$f"; then
+          other_ci=0
+          for og in $(v1_guards); do
+            [[ "$og" == "$g" ]] && continue
+            if grep -qE "^[[:space:]]*# verification-scaffold:begin:${og}([[:space:]#]|$)" "$f"; then
+              other_ci=1
+              break
+            fi
+          done
           if [[ "$other_ci" -eq 0 ]]; then
             rm -f -- "$f"; removed="$removed $p"
-          elif grep -qF "# verification-scaffold:begin:$g" "$f"; then
-            sed "/# verification-scaffold:begin:$g/,/# verification-scaffold:end:$g/d" "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+          elif grep -qE "^[[:space:]]*# verification-scaffold:end:${g}([[:space:]#]|$)" "$f"; then
+            sed "/^[[:space:]]*# verification-scaffold:begin:${g}\$/,/^[[:space:]]*# verification-scaffold:end:${g}\$/d" "$f" > "$f.tmp" && mv "$f.tmp" "$f"
             removed="$removed $p($g-job-stripped)"
+          else
+            warn "leaving $p untouched (missing matching # verification-scaffold:end:$g marker)"
           fi
-          # other_ci=1 with no begin:$g marker: this guard's job block was never
-          # emitted (subset install) — the shared file stays byte-identical and
-          # nothing is reported (#10759 phantom-job-strip).
         fi ;;
       .gitleaks.toml)
         if [[ -f "$f" ]]; then

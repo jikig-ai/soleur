@@ -22,6 +22,10 @@ The canonical emit pair `plugins/soleur/scripts/precommit-guard.sh` +
 `plugins/soleur/scripts/lib/wrapper-boundary.sh` is NOT in the census set (it
 lives under `plugins/`, not `.claude/hooks/` or `scripts/lint-*`); it is the
 source the v1 `commit-on-main` guard emits near-verbatim. Likewise
+`plugins/soleur/skills/preflight/scripts/pqc-posture-check.py` lives under
+`plugins/` (outside the census set) and is the portable provenance source for
+the v1 `pqc-crypto-lint` guard (while `scripts/lint-encryption-posture.py` stays
+`soleur-coupled` to Soleur's internal ledger under ADR-343). Likewise
 `.claude/hooks/guardrails.sh` is classified as a whole file; the v1 `block-stash`
 guard extracts its `block-stash-in-worktrees` arm (guardrails.sh:471) as a
 template rather than shipping the monolith.
@@ -159,6 +163,7 @@ template rather than shipping the monolith.
 | `commit-on-main` | `plugins/soleur/scripts/precommit-guard.sh` + `lib/wrapper-boundary.sh` | Already self-contained by design (the near-verbatim emit). |
 | `block-stash` | `guardrails.sh` `block-stash-in-worktrees` arm | Small extractable arm; boundary-regex detection generalizes. |
 | `orphan-test` | `lint-orphan-test-suites.sh` | The meta-guard: a scaffolded suite that is never wired invisibly does nothing; generalizes to user-declared runner surfaces. |
+| `pqc-crypto-lint` | `plugins/soleur/skills/preflight/scripts/pqc-posture-check.py` | Offline, zero-coupling PQC and legacy-crypto linter for external user repos (TLS/SSH KEX, TLS <=1.2 caps, weak symmetric/MD5/SHA-1 auth, classical age1/unversioned key wraps); advisory-first with hybrid-first Node 20/22 LTS-safe remediation (ADR-343). |
 
 `block-rm-rf` was audited for v1 promotion and stays v2: the
 `block-rm-rf-worktrees`/`block-recursive-delete` arms read freeze-lock state and

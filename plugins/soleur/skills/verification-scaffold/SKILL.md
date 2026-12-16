@@ -35,6 +35,7 @@ cwd), `--guards a,b` / `--all` (default: all v1 rows of [guards.tsv](references/
 | `commit-on-main` | hook | `.claude/hooks/commit-on-main.sh` → [scripts/verification/precommit-guard.sh](references/guards/precommit-guard.sh.template) + [lib/wrapper-boundary.sh](references/guards/wrapper-boundary.sh.template) (the near-verbatim canonical emit, default-branch set stamped) |
 | `block-stash` | hook | `.claude/hooks/block-stash.sh` (chain-boundary `git stash`; `list`/`show` are documented read-only exceptions) |
 | `orphan-test` | CI | [scripts/verification/orphan-test-check.sh](references/guards/orphan-test-check.sh.template) + the `orphan-test` job + `.github/verification-known-orphans.txt` (reason-required exclusion manifest, seeded with grandfathered rows) |
+| `pqc-crypto-lint` | CI | [scripts/verification/pqc-crypto-lint.py](references/guards/pqc-crypto-lint.py.template) (Python 3.9+ stdlib offline PQC/legacy-crypto scanner with `--staged` local hook support and fail-closed inline waivers) + the `pqc-crypto-lint` job in `.github/workflows/verification-gates.yml` |
 
 Hooks are registered as `PreToolUse` `Bash` entries in `.claude/settings.json`
 (node-first, `jq` fallback — a repo with neither is refused with the dependency
@@ -63,11 +64,13 @@ VERIFICATION.md/README.md once no guard artifact remains.
 Every install proves each selected guard **pass → fail → pass** on a detached
 worktree under TMPDIR (a TMPDIR inside the repo is refused, exit 69) before the
 doc block is written; a mid-install failure removes exactly the files that run
-emitted. The `secret-scan` arm requires `gitleaks` on PATH and is reported as a
-loud SKIP when absent — an advisory hook that cannot scan is a tool error, not
-a silent guard.
+emitted. The `secret-scan` arm requires `gitleaks` on PATH and the `pqc-crypto-lint` arm
+requires `python3` (3.9+) on PATH; either is reported as a loud SKIP when absent
+— an advisory guard that cannot scan is a tool error, not a silent guard.
 
 ## Requirements
 
-bash + POSIX tools on the target host (stock macOS included). Emitted artifacts
-carry no Soleur couplings and zero network egress; `manifest.test.sh` pins both.
+bash + POSIX tools on the target host (stock macOS included), plus `python3`
+(3.9+) for local `pqc-crypto-lint` runs (GitHub Actions `ubuntu-latest` provides
+it in CI). Emitted artifacts carry no Soleur couplings and zero network egress;
+`manifest.test.sh` pins both.

@@ -137,19 +137,20 @@ RC="$(run_gen "$FX" --headless)"
 G=1
 for p in .claude/hooks/secret-scan.sh .claude/hooks/commit-on-main.sh .claude/hooks/block-stash.sh \
          scripts/verification/precommit-guard.sh scripts/verification/lib/wrapper-boundary.sh \
-         scripts/verification/orphan-test-check.sh .gitleaks.toml \
-         .github/workflows/verification-gates.yml .github/verification-known-orphans.txt \
-         .claude/settings.json VERIFICATION.md; do
+         scripts/verification/orphan-test-check.sh scripts/verification/pqc-crypto-lint.py \
+         .gitleaks.toml .github/workflows/verification-gates.yml \
+         .github/verification-known-orphans.txt .claude/settings.json VERIFICATION.md; do
   [[ -f "$FX/$p" ]] || { G=0; fail "missing emitted artifact: $p"; }
 done
 [[ "$G" == "1" ]] && pass "advisory install emits all v1 artifacts"
 grep -q 'MODE="advisory"' "$FX/.claude/hooks/secret-scan.sh" \
   && grep -q 'MODE="advisory"' "$FX/.claude/hooks/commit-on-main.sh" \
   && grep -q 'MODE="advisory"' "$FX/.claude/hooks/block-stash.sh" \
-  && pass "advisory install stamps MODE=advisory in every hook" \
-  || fail "MODE=advisory stamp missing in an emitted hook"
-test "$(grep -c 'continue-on-error: true' "$FX/.github/workflows/verification-gates.yml")" = 2 \
-  && pass "advisory workflow carries continue-on-error: true on both jobs" \
+  && grep -q 'DEFAULT_MODE = "advisory"' "$FX/scripts/verification/pqc-crypto-lint.py" \
+  && pass "advisory install stamps advisory mode in every hook and pqc-crypto-lint" \
+  || fail "advisory mode stamp missing in an emitted guard"
+test "$(grep -c 'continue-on-error: true' "$FX/.github/workflows/verification-gates.yml")" = 3 \
+  && pass "advisory workflow carries continue-on-error: true on all three CI jobs" \
   || fail "advisory workflow continue-on-error wrong: $(grep -c 'continue-on-error' "$FX/.github/workflows/verification-gates.yml")"
 if grep -rqE '@(MODE|CI_CONTINUE_ON_ERROR|DEFAULT_BRANCHES|GUARD_LIST|GUARD_TABLE|DATE)@' \
      "$FX/.claude/hooks" "$FX/scripts/verification" "$FX/.github/workflows/verification-gates.yml" "$FX/VERIFICATION.md" 2>/dev/null; then
@@ -176,8 +177,9 @@ FX="$(mkrepo enforce)"; assert_fixture_dir "$FX"
 RC="$(run_gen "$FX" --mode enforce --headless)"
 if [[ "$RC" == "0" ]]; then
   grep -q 'MODE="enforce"' "$FX/.claude/hooks/block-stash.sh" \
-    && grep -q 'continue-on-error: false' "$FX/.github/workflows/verification-gates.yml" \
-    && pass "enforce install stamps MODE=enforce + continue-on-error: false" \
+    && grep -q 'DEFAULT_MODE = "enforce"' "$FX/scripts/verification/pqc-crypto-lint.py" \
+    && test "$(grep -c 'continue-on-error: false' "$FX/.github/workflows/verification-gates.yml")" = 3 \
+    && pass "enforce install stamps enforce mode + continue-on-error: false on all three CI jobs" \
     || fail "enforce stamps wrong"
 else
   fail "enforce install failed rc=$RC"
@@ -313,6 +315,45 @@ if [[ "$RC" == "0" ]] && ! grep -qF '@DEFAULT_BRANCHES@' "$FX/scripts/verificati
   pass "default branch 'a&b': emitted regex is literal — enforce install + bite green"
 else
   fail "a&b default-branch arm: rc=$RC"
+fi
+
+# --- --guards pqc-crypto-lint: subset install (no settings.json, legacy debt safe) -
+FX="$(mkrepo pqconly)"; assert_fixture_dir "$FX"
+printf 'const legacy = { maxVersion: "TLSv1.2" };\n' > "$FX/legacy.js"
+git -C "$FX" add legacy.js
+git -C "$FX" commit -q -m "pre-existing legacy tls"
+RC="$(run_gen "$FX" --guards pqc-crypto-lint --headless)"
+if [[ "$RC" == "0" && -x "$FX/scripts/verification/pqc-crypto-lint.py" \
+   && -f "$FX/.github/workflows/verification-gates.yml" \
+   && ! -e "$FX/.claude/settings.json" ]] \
+   && grep -qF '# verification-scaffold:begin:pqc-crypto-lint' "$FX/.github/workflows/verification-gates.yml" \
+   && ! grep -qF '# verification-scaffold:begin:secret-scan' "$FX/.github/workflows/verification-gates.yml" \
+   && ! grep -qF '# verification-scaffold:begin:orphan-test' "$FX/.github/workflows/verification-gates.yml"; then
+  pass "--guards pqc-crypto-lint installs cleanly on repo with pre-existing legacy crypto debt (no settings.json)"
+else
+  fail "pqc-crypto-lint subset/legacy-debt arm: rc=$RC"
+fi
+
+# --- shared workflow uninstall with pqc-crypto-lint + leftover custom .gitleaks.toml
+FX="$(mkrepo pqcuninstall)"; assert_fixture_dir "$FX"
+RC="$(run_gen "$FX" --guards secret-scan,pqc-crypto-lint --headless)"
+[[ "$RC" == "0" ]] || fail "secret-scan+pqc-crypto-lint install failed rc=$RC"
+printf '# user-customized gitleaks\n' >> "$FX/.gitleaks.toml"
+OUT="$(run_gen_out "$FX" --uninstall secret-scan)"
+WF="$FX/.github/workflows/verification-gates.yml"
+if [[ "${OUT%%|*}" == "0" && -f "$WF" && -f "$FX/.gitleaks.toml" ]] \
+   && grep -qF '# verification-scaffold:begin:pqc-crypto-lint' "$WF" \
+   && ! grep -qF '# verification-scaffold:begin:secret-scan' "$WF"; then
+  pass "--uninstall secret-scan preserves pqc-crypto-lint job and modified .gitleaks.toml"
+else
+  fail "pqc shared-workflow uninstall arm 1: rc=${OUT%%|*} out=${OUT#*|}"
+fi
+OUT="$(run_gen_out "$FX" --uninstall pqc-crypto-lint)"
+if [[ "${OUT%%|*}" == "0" && ! -e "$WF" && ! -e "$FX/scripts/verification/pqc-crypto-lint.py" \
+   && -f "$FX/.gitleaks.toml" ]]; then
+  pass "--uninstall pqc-crypto-lint deletes verification-gates.yml cleanly even when custom .gitleaks.toml remains"
+else
+  fail "pqc shared-workflow uninstall arm 2: rc=${OUT%%|*} wf_exists=$(test -e "$WF" && echo yes || echo no)"
 fi
 
 printf '\n%d pass(es), %d fail(s)\n' "$passes" "$fails"

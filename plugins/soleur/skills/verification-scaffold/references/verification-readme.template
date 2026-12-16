@@ -21,11 +21,17 @@ Promote only after **at least one observed clean advisory run** — a gate that
 has never run green is a wall, not a floor.
 
 - Hooks (`.claude/hooks/<guard>.sh`): change `MODE="advisory"` to `MODE="enforce"`.
+- Local `pqc-crypto-lint` (`scripts/verification/pqc-crypto-lint.py`): change
+  `DEFAULT_MODE = "advisory"` to `DEFAULT_MODE = "enforce"`, or pass `--strict`
+  (run with `--staged` in a local pre-commit hook to scan staged blobs only).
+  Use `# pqc-crypto-lint:allow <reason>` or `# pqc-crypto-lint:allow[<rule-id>] <reason>`
+  for documented legacy exceptions (reasonless or unknown-rule waivers fail closed).
 - CI (`.github/workflows/verification-gates.yml`): set the job's
   `continue-on-error` to `false` (or remove the line), then add the check to
-  the branch's required status checks. Note `commit-on-main`/`block-stash` are
-  hook-only — branch protection on the remote is the enforcement floor for the
-  *default branch itself*.
+  the branch's required status checks. (`pqc-crypto-lint` runs with `--strict` in
+  CI so flipping `continue-on-error: false` is the single CI promotion step.) Note
+  `commit-on-main`/`block-stash` are hook-only — branch protection on the remote
+  is the enforcement floor for the *default branch itself*.
 - Re-running the scaffold NEVER overwrites your edits: re-install refuses on
   any existing artifact (there is no `--force`).
 
@@ -54,6 +60,10 @@ is pruned (a file that held only this block is removed).
   covered: `git add ... && git commit`, `git commit -a` / `-am` and
   `git commit -- <path>`. Stage in a separate call (`git add <paths>`, or
   `git add -u` instead of `-a`), then run a plain `git commit`.
+- `pqc-crypto-lint` requires `python3` (3.9+ stdlib only, no third-party packages
+  or network access). GitHub Actions `ubuntu-latest` provides it in CI; run
+  `python3 scripts/verification/pqc-crypto-lint.py --staged` locally or from a
+  pre-commit hook.
 - `.claude/settings.json` hook entries serve Claude-Code-compatible agent
   sessions; the workflow is the floor for everyone else.
 <!-- verification-scaffold:readme:end -->
