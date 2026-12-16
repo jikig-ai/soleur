@@ -316,3 +316,27 @@ name the Soleur account (CTO P4-11, CLO L6a).
   plan: the file ending in `2026-12-14-infra-r2-p4-shared-state-move-plan.md` (archived in PR #14137 under `knowledge-base/project/plans/archive/`, timestamp-prefixed).
 
 No status change.
+
+### 2026-12-15 (#13199 P5): the LUKS header escrow buckets are cut over
+
+This takes effect at the merge of PR #14210 (conditioned on that merge, the pre-cutover and post-cutover
+per-object digest and `/dev/shm` `cryptsetup luksHeaderRestore` + `open --test-passphrase` proofs, and the
+redacted receipt on #13199; void if unmerged). From the merge on, both LUKS2 header escrow buckets —
+`soleur-workspaces-luks-header` (web-1, `cloudflare_r2_bucket.workspaces_luks_header_soleur` in
+`apps/web-platform/infra/r2-soleur-account.tf`) and `soleur-workspaces-luks-header-web` (web-class,
+`cloudflare_r2_bucket.workspaces_luks_header_web_soleur`) — are read and written on the Soleur Cloudflare
+account (`66d4f93f7397f196544e9fe84c3557c2`). `local.r2_s3_endpoint` in
+`apps/web-platform/infra/workspaces-luks-header.tf` derives from `var.cf_account_id`, and the Doppler
+`WORKSPACES_HEADER_BUCKET` / `WORKSPACES_HEADER_R2_ENDPOINT` secrets in `soleur/prd_workspaces_luks` and
+`soleur/prd_workspaces_luks_web` point to the Soleur buckets and host (CTO rulings `P5-1`..`P5-7`).
+
+- The legacy-account buckets (`cloudflare_r2_bucket.workspaces_luks_header` and `workspaces_luks_header_web`)
+  stay managed in Terraform with `prevent_destroy = true`, holding stale read-only copies (their legacy S3
+  pairs revoked at T0) until their combined T+30 deletion issue runs and P7 retires them via `removed {}`.
+- `var.cf_r2_account_id` and `provider "cloudflare" { alias = "r2" }` stay pinned to the legacy account
+  until P6 (`soleur-cla-evidence`, separately gated on CLO Gate A clearance) and P7 (cleanup).
+- Procedure and rollback: `knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md`
+  (`## P5: the LUKS header-escrow buckets`); plan archived in PR #14210 under
+  `knowledge-base/project/plans/archive/`.
+
+No status change.
