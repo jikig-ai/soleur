@@ -520,18 +520,15 @@ if [[ "${1:-}" == "secrets" && "${2:-}" == "get" ]]; then
       exit 0 ;;
   esac
   if [[ "${3:-}" == "CUSTOMER_GITHUB_APP_PRIVATE_KEY" ]]; then
-    _dp=""; _dprev=""
+    _dp=""; _dc=""; _draw=0; _dprev=""
     for _a in "$@"; do
       [[ "$_dprev" == "--project" ]] && _dp="$_a"
+      [[ "$_dprev" == "--config" ]] && _dc="$_a"
+      [[ "$_a" == "--raw" ]] && _draw=1
       _dprev="$_a"
     done
-    if [[ "$_dp" == "soleur-github-app" ]]; then
+    if [[ "$_dp" == "soleur-github-app" && "$_dc" == "prd" && "$_draw" == 1 ]]; then
       if [[ -n "${MOCK_DOPPLER_CALL_LOG:-}" ]]; then
-        _dc=""; _dprev=""
-        for _a in "$@"; do
-          [[ "$_dprev" == "--config" ]] && _dc="$_a"
-          _dprev="$_a"
-        done
         printf 'project=%s config=%s secret=%s token=%s\n' "$_dp" "$_dc" "CUSTOMER_GITHUB_APP_PRIVATE_KEY" "${DOPPLER_TOKEN:-}" >> "$MOCK_DOPPLER_CALL_LOG"
       fi
       if [[ "${MOCK_GAK_CUST_FAIL:-}" == "1" ]]; then

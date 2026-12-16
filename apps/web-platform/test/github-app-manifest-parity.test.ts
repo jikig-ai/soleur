@@ -444,17 +444,29 @@ describe("github-app-customer-manifest.json least-privilege parity (ADR-350)", (
     expect(() => JSON.parse(raw)).not.toThrow();
   });
 
-  test("customer manifest is non-public, setup_on_update=true, and targets /api/webhooks/github-customer", () => {
+  test("customer manifest is installable by external partners (public=true), setup_on_update=true, and targets /api/webhooks/github-customer", () => {
     const m = JSON.parse(
       readFileSync(CUSTOMER_MANIFEST_PATH, "utf-8"),
-    ) as Manifest;
-    expect(m.public).toBe(false);
+    ) as Manifest & {
+      default_events?: string[];
+      hook_attributes?: { url?: string; active?: boolean };
+    };
+    expect(m.public).toBe(true);
     expect(m.setup_on_update).toBe(true);
+    expect(m.hook_attributes?.active).toBe(true);
     expect(m.hook_attributes?.url).toBe(
       `https://${APP_DOMAIN_PLACEHOLDER}/api/webhooks/github-customer`,
     );
-    expect(m.setup_url).toContain(APP_DOMAIN_PLACEHOLDER);
-    expect(m.redirect_url).toContain(APP_DOMAIN_PLACEHOLDER);
+    expect(m.setup_url).toBe(`https://${APP_DOMAIN_PLACEHOLDER}/dashboard/repos`);
+    expect(m.redirect_url).toBe(
+      `https://${APP_DOMAIN_PLACEHOLDER}/internal/github-app-init`,
+    );
+    expect(m.default_events).toEqual([
+      "issues",
+      "pull_request",
+      "push",
+      "workflow_run",
+    ]);
   });
 
   test("customer default_permissions EXACTLY match the approved least-privilege set", () => {
@@ -476,5 +488,33 @@ describe("github-app-customer-manifest.json least-privilege parity (ADR-350)", (
     expect(tf).not.toMatch(/name\s*=\s*"CUSTOMER_GITHUB_APP_ID"/);
     expect(tf).toMatch(/name\s*=\s*"CUSTOMER_GITHUB_APP_WEBHOOK_SECRET"/);
     expect(tf).toMatch(/random_id\.customer_github_webhook_secret\.hex/);
+  });
+
+  test("3-way Docker manifest wire: .dockerignore, Dockerfile runner COPY, and drift-guard runner paths agree", () => {
+    const dockerignore = readFileSync(
+      path.join(REPO_ROOT, "apps/web-platform/.dockerignore"),
+      "utf-8",
+    );
+    const dockerfile = readFileSync(
+      path.join(REPO_ROOT, "apps/web-platform/Dockerfile"),
+      "utf-8",
+    );
+    const driftGuard = readFileSync(
+      path.join(
+        REPO_ROOT,
+        "apps/web-platform/server/inngest/functions/cron-github-app-drift-guard.ts",
+      ),
+      "utf-8",
+    );
+    for (const file of [
+      "github-app-manifest.json",
+      "github-app-customer-manifest.json",
+    ]) {
+      expect(dockerignore).toContain(`!infra/${file}`);
+      expect(dockerfile).toContain(
+        `COPY --from=builder /app/infra/${file} ./infra/${file}`,
+      );
+      expect(driftGuard).toContain(`"infra/${file}"`);
+    }
   });
 });

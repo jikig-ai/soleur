@@ -2,7 +2,7 @@
   "name": "Soleur Customer",
   "url": "https://soleur.ai",
   "description": "Least-privilege Soleur GitHub App for Design Partner repositories (ADR-350): plans, PRs, checks, and workflow dispatch without admin or secret access.",
-  "public": false,
+  "public": true,
   "redirect_url": "https://${app_domain}/internal/github-app-init",
   "hook_attributes": {
     "url": "https://${app_domain}/api/webhooks/github-customer",

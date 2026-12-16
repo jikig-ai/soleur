@@ -15,7 +15,7 @@ status: draft
 
 Soleur has merged Segment B Waves 1, 2a, 2b, 3A-1 (`#14226`), and 3A-2 (`#14267`), leaving three operational and security blockers before Design Partner #1 can be safely onboarded:
 
-1. **Over-privileged shared GitHub App:** The live `soleur-ai` GitHub App (`apps/web-platform/infra/github-app-manifest.json`) is used for both Soleur's internal ops crons and customer repository flows, and holds `administration: write`, `secrets: write`, `pages: write`, and `organization_projects: write`. Installing it on a Design Partner's repository lets compromised credentials bypass the GitHub Environment protections required by `ADR-030` Approach A and CLO condition C3 (`single-user incident` threshold).
+1. **Over-privileged shared GitHub App:** The live `soleur-ai` GitHub App (`apps/web-platform/infra/github-app-manifest.json`) is used for both Soleur's internal ops crons and customer repository flows, and holds `administration: write`, `secrets: write`, and `pages: write`. Installing it on a Design Partner's repository lets compromised credentials bypass the GitHub Environment protections required by `ADR-030` Approach A and CLO condition C3 (`single-user incident` threshold).
 2. **Missing Segment B operational runbook:** Existing `tenant-offboarding.md` assumes `#3723` Soleur-provisioned 3P accounts and `tenant-dpa-register.md`, whereas Segment B partners hold 100% direct founder-owned 3P infrastructure, execute Gate A bilateral agreements recorded in `customer-dpa-register.md` / `article-30-2-register.md` `P-4`, and operate under Mon–Fri 09:00–18:00 CET *obligation de moyens* boundaries.
 3. **Unresolved `#14006` triage ownership:** Issue `#14006` requires a named owner and SOP for reviewing `public.beta_applications` rows and fulfilling the `/apply/received/` 2-business-day CET reply promise before Design Partner #1.
 
@@ -38,7 +38,7 @@ Soleur has merged Segment B Waves 1, 2a, 2b, 3A-1 (`#14226`), and 3A-2 (`#14267`
 ## Functional Requirements
 
 ### FR1: Least-Privilege Customer GitHub App Manifest & Parity Guard (PR 1)
-- Commit `apps/web-platform/infra/github-app-customer-manifest.json` (`public: false`, templated `${app_domain}`, webhook pointing to `https://${app_domain}/api/webhooks/github-customer`) granting only `contents: write`, `pull_requests: write`, `issues: write`, `checks: write`, `actions: write` (workflow dispatch), `administration: read`, and `metadata: read`.
+- Commit `apps/web-platform/infra/github-app-customer-manifest.json` (`public: true` so external Design Partner orgs can install it — not Marketplace-listed; templated `${app_domain}`, webhook pointing to `https://${app_domain}/api/webhooks/github-customer`) granting only `contents: write`, `pull_requests: write`, `issues: write`, `checks: write`, `actions: write` (workflow dispatch), `administration: read`, and `metadata: read`.
 - Add parity tests pinning exact allowed keys/values and explicitly asserting absence/non-write for `administration: write`, `secrets: write`, `workflows: write`, `pages: write`, and `organization_projects: write`, while preserving existing `soleur-ai` ops manifest tests untouched.
 
 ### FR2: Tier-B Key Isolation, Terraform Webhook Secret & Staged Bootstrap (PR 1)
@@ -63,6 +63,7 @@ Soleur has merged Segment B Waves 1, 2a, 2b, 3A-1 (`#14226`), and 3A-2 (`#14267`
 - Refactor `apps/web-platform/server/github-app.ts` to require an explicit `appKind: "ops" | "customer"` parameter folded into `tokenCache` and `cachedSlug`, reading `CUSTOMER_GITHUB_APP_*` fail-closed with **zero** fallback to `GITHUB_APP_*`.
 - Bind `apps/web-platform/server/github/app-client.ts` and all verified customer callers (`app/api/repo/*`, `cc-dispatcher.ts`, `cc-effective-installation.ts`, `egress-chain.ts`, `git-auth.ts`, `github-api.ts`, `github-tools.ts`, `workspace.ts`, `reachable-installations.ts`, `cron-workspace-sync-health.ts`) to `appKind: "customer"`, keeping all internal ops crons (`probe-octokit.ts`, `cron-bug-fixer.ts`, `cron-community-monitor.ts`, `cron-content-generator.ts`, `cron-kb-template-health.ts`, `cron-oauth-probe.ts`, `cron-stale-deferred-scope-outs.ts`, `_cron-shared.ts`, `watchdog-dispatch-clock.ts`) on `appKind: "ops"`.
 - Add `apps/web-platform/app/api/webhooks/github-customer/route.ts` reusing the shared HMAC `timingSafeEqual` (1 MiB cap) and `ADR-036` drop-before-dedup helpers against `CUSTOMER_GITHUB_APP_WEBHOOK_SECRET` (never trial-HMACing both secrets on `/api/webhooks/github`).
+- Remove `"customer_github_webhook_secret"` from `KR_OUT_OF_SCOPE_RANDOM_IDS` in `plugins/soleur/test/terraform-target-parity.test.ts` and enroll `random_id.customer_github_webhook_secret` in `scripts/key-rotate.sh` and `.github/workflows/key-rotate.yml`.
 
 ## Technical Requirements
 

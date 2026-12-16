@@ -2229,16 +2229,26 @@ check("G6c2: no terraform_data stores the token -- no `input` naming it and no `
       "naming it outside sha256(...)", not g6_bad_c2, g6_bad_c2[:5])
 
 # G6c3 (ADR-350) -- customer GitHub App signing key and App ID never enter Terraform state.
-G6_CUST_IDENTITY = re.compile(r'^\s*name\s*=\s*"CUSTOMER_GITHUB_APP_(?:PRIVATE_KEY|ID)"\s*$', re.M)
+# Scans comment-scrubbed *.tf (catching inline comments, locals, for_each, github_actions_secret,
+# output, terraform_data, doppler_*) AND *.tf.json across all Terraform roots.
+G6_CUST_IDENTITY = re.compile(r'"CUSTOMER_GITHUB_APP_(?:PRIVATE_KEY|ID)"')
 g6_bad_c3 = []
-for rel, t in g6_tf:
-    for m, b in block_bodies(t, RES_OPEN) + block_bodies(t, DATA_OPEN):
-        typ, nm = m.group(1), m.group(2)
-        kind = "data" if m.group(0).startswith("data") else "resource"
-        if G6_STATEFUL.match(typ) and G6_CUST_IDENTITY.search(b):
-            g6_bad_c3.append("%s %s %s.%s" % (rel, kind, typ, nm))
+for r, fl in sorted(tf_root_files.items()):
+    for p in fl:
+        rel = os.path.relpath(p, REPO)
+        scrubbed = hcl_code_only(open(p, encoding="utf-8", errors="replace").read())
+        if G6_CUST_IDENTITY.search(scrubbed):
+            g6_bad_c3.append(rel)
+    root_dir = os.path.join(REPO, r)
+    if os.path.isdir(root_dir):
+        for f in sorted(os.listdir(root_dir)):
+            if not f.endswith(".tf.json"):
+                continue
+            raw = open(os.path.join(root_dir, f), encoding="utf-8", errors="replace").read()
+            if G6_CUST_IDENTITY.search(raw):
+                g6_bad_c3.append("%s/%s" % (r, f))
 check("G6c3: no root declares CUSTOMER_GITHUB_APP_PRIVATE_KEY or CUSTOMER_GITHUB_APP_ID in Terraform "
-      "(customer PEM lives in Tier-B soleur-github-app/prd; ADR-350) [%d .tf files]" % len(g6_tf),
+      "(.tf or .tf.json; customer PEM lives in Tier-B soleur-github-app/prd; ADR-350) [%d .tf files]" % len(g6_tf),
       len(g6_tf) >= 1 and not g6_bad_c3, g6_bad_c3[:5])
 
 # G6d -- nothing in CI mints a token on the project (runbook R2 is the one, operator-run, mint).
@@ -9113,9 +9123,31 @@ fi
 
 mutant_red g8h-ssh-empty-scan wf_row "$T/empty-gh.tsv" "G8h-ssh:"
 
+# G6c3 / G4e customer-key mutation controls (ADR-350): inline comment in .tf, .tf.json, and workflow PEM read.
+MUTDIR="$(fixcopy g6c3-tf-comment)"; assert_fixture_dir "$MUTDIR"
+printf '\nresource "doppler_secret" "zz_cust" {\n  project = "soleur"\n  config  = "prd"\n  name    = "CUSTOMER_GITHUB_APP_PRIVATE_KEY" # inline comment\n  value   = "x"\n}\n' >> "$MUTDIR/tree/apps/web-platform/infra/github-app.tf"
+if fixture_written g6c3-tf-inline-comment "$MUTDIR/tree/apps/web-platform/infra/github-app.tf"; then
+  fixcensus "$MUTDIR" "$T/mut/g6c3-tf-comment.tsv" ""
+  mutant_red g6c3-tf-inline-comment wf_row "$T/mut/g6c3-tf-comment.tsv" "G6c3:"
+fi
+
+MUTDIR="$(fixcopy g6c3-tfjson)"; assert_fixture_dir "$MUTDIR"
+printf '{"resource":{"doppler_secret":{"zz_cust":{"project":"soleur","config":"prd","name":"CUSTOMER_GITHUB_APP_PRIVATE_KEY","value":"x"}}}}\n' > "$MUTDIR/tree/apps/web-platform/infra/zz-cust.tf.json"
+if fixture_written g6c3-tfjson "$MUTDIR/tree/apps/web-platform/infra/zz-cust.tf.json"; then
+  fixcensus "$MUTDIR" "$T/mut/g6c3-tfjson.tsv" ""
+  mutant_red g6c3-tfjson wf_row "$T/mut/g6c3-tfjson.tsv" "G6c3:"
+fi
+
+MUTDIR="$(fixcopy g4e-cust-pem)"; assert_fixture_dir "$MUTDIR"
+printf 'name: zz\non: workflow_dispatch\njobs:\n  read:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: doppler secrets get CUSTOMER_GITHUB_APP_PRIVATE_KEY --project soleur-github-app --config prd --plain\n' > "$MUTDIR/tree/.github/workflows/zz-cust-pem.yml"
+if fixture_written g4e-customer-pem "$MUTDIR/tree/.github/workflows/zz-cust-pem.yml"; then
+  fixcensus "$MUTDIR" "$T/mut/g4e-cust-pem.tsv" ""
+  mutant_red g4e-customer-pem wf_row "$T/mut/g4e-cust-pem.tsv" "G4e:"
+fi
+
 # G6h2 — PRESENCE of every named G6 row (a count floor cannot tell a renamed or dropped row from
 # a duplicated one). Positive on the live and control TSVs, negative on a control with one removed.
-G6_ROW_IDS="G6a G6a2 G6a3 G6b G6c G6c2 G6d G6e G6m G6n G6l G6o G6q G6s G6u"
+G6_ROW_IDS="G6a G6a2 G6a3 G6b G6c G6c2 G6c3 G6d G6e G6m G6n G6l G6o G6q G6s G6u"
 g6_present() { rows_present "$1" "$G6_ROW_IDS"; }
 # The presence helpers get the same third direction as wf_row (a missing or empty TSV is UNRESOLVED, rc 2, never the
 # "a row is absent" verdict that mutant_red reads as RED); subshells roll the counters back, printf + exit on a miss.
@@ -9276,7 +9308,7 @@ fi
 # 319 -> 328 (#10582 G1b PR-A + review): +9 ssh-bridge G7/G1d mutants (g7c-ssh, g7d-ssh, g7e-ssh, g7c2-ssh-sib, g7c2-ssh-js, g7k-ssh-env, g1d-ssh-pol, g7d-ssh-bootstrap-repo-level, g7c2-ssh-prefix-exclusion).
 # 328 -> 346 (#10582 G1b PR-B + review): +18 ssh-bridge G1g/G1l/G1j-ssh/G8h-ssh/G8j mutants.
 # 346 -> 358 (#13786 + review rounds 1-2): +12 ci-ssh-key-root CK/G7c mutants (g1-ck1..7, g7c-owned-project-secret-outside-owner, g7c-owner-root-aliased-local-project, g7c-owner-root-secrets-sync, g7c-owner-root-subdirectory-secret, g7c-owned-project-declared-outside-owner).
-MUTANT_FLOOR=358
+MUTANT_FLOOR=361
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1

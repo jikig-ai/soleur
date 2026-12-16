@@ -6104,3 +6104,12 @@ AFFECTED_SCRIPTS_LINT_SUBPROCESSORS_PARITY_LIVE_PATHS=(
   "plugins/soleur/docs/pages/legal/sub-processors.md"
   "scripts/lib/test-affected-paths.sh"
 )
+
+# scripts/bootstrap-customer-github-app (Wave 3B PR 1, ADR-350): reads and asserts the
+# committed customer manifest alongside the bootstrap script and test.
+AFFECTED_SCRIPTS_BOOTSTRAP_CUSTOMER_GITHUB_APP_PATHS=(
+  "scripts/bootstrap-customer-github-app.sh"
+  "scripts/bootstrap-customer-github-app.test.sh"
+  "apps/web-platform/infra/github-app-customer-manifest.json"
+  "scripts/lib/test-affected-paths.sh"
+)
