@@ -514,6 +514,26 @@ def scan_sentry(path):
     if len(url_entries) != 2 or text.count(pinned_url_literal) != 1 or text.count(unpinned_url_literal) != 1:
         errors.append("organization-events URL producer shape is not exactly the pinned/unpinned host alternatives")
 
+    case_path_re = re.compile(r"^\s*(?:issue|latest-event|tag-values|host-events\|liveness)\)\s+PATH_PART=")
+    path_entries = []
+    for i, line in enumerate(lines):
+        match = ASSIGN_RE.match(line)
+        if case_path_re.search(line) or (match and match.group(1) == "PATH_PART"):
+            path_entries.append((i, line))
+    if len(path_entries) != 4:
+        errors.append("wanted exactly four mode-case PATH_PART assignments, found %s" % len(path_entries))
+    if path_entries and url_entries:
+        path_assignment_indexes = {i for i, _line in path_entries}
+        first_path_index = min(path_assignment_indexes)
+        first_url_index = min(i for i, _line in url_entries)
+        path_mutations = [
+            i
+            for i in range(first_path_index + 1, first_url_index)
+            if i not in path_assignment_indexes and _is_variable_mutation(lines[i], "PATH_PART")
+        ]
+        if path_mutations:
+            errors.append("PATH_PART producer is overwritten before URL construction at logical line(s) %s" % ", ".join(str(i + 1) for i in path_mutations))
+
     curl_indexed = [
         (i, line) for i, line in enumerate(lines) if "curl" in line and "${QARGS[@]}" in line and '"$URL"' in line
     ]
@@ -551,17 +571,17 @@ def scan_sentry(path):
                     % ", ".join(str(i + 1) for i in qargs_mutations)
                 )
 
-    outer_indexes = [i for i, line in enumerate(lines) if line.strip() == outer]
-    if len(curl_indexed) == 1 and len(outer_indexes) >= 2:
-        construction_gate_index = outer_indexes[-1]
+    if len(curl_indexed) == 1 and url_entries:
         curl_index = curl_indexed[0][0]
+        url_assignment_indexes = {i for i, _line in url_entries}
+        first_url_index = min(url_assignment_indexes)
         late_url = [
             i
-            for i in range(construction_gate_index + 1, curl_index)
-            if _is_variable_mutation(lines[i], "URL")
+            for i in range(first_url_index + 1, curl_index)
+            if i not in url_assignment_indexes and _is_variable_mutation(lines[i], "URL")
         ]
         if late_url:
-            errors.append("URL producer is reassigned inside the organization-events construction window at logical line(s) %s" % ", ".join(str(i + 1) for i in late_url))
+            errors.append("URL producer is overwritten after the pinned/unpinned host selection before curl at logical line(s) %s" % ", ".join(str(i + 1) for i in late_url))
 
     modes = {
         "issue": re.compile(r"^\s*issue\)\s+PATH_PART="),

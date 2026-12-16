@@ -69,7 +69,23 @@ resolve_path() {
 }
 
 scan_accepts() { python3 "$SCANNER" "$@" >/dev/null 2>&1; }
-scan_rejects() { ! python3 "$SCANNER" "$@" >/dev/null 2>&1; }
+scan_rejects() {
+  local out rc
+  if out="$(python3 "$SCANNER" "$@" 2>&1)"; then
+    return 1
+  else
+    rc=$?
+  fi
+  # A validation failure is rc 1 with scanner-owned diagnostic text. A traceback,
+  # usage error, missing interpreter, or empty abnormal exit is a harness/scanner
+  # fault, never proof that the mutation was intentionally rejected.
+  (( rc == 1 )) || return 1
+  [[ -n "$out" ]] || return 1
+  [[ "$out" != *Traceback* ]] || return 1
+}
+scanner_crash_is_not_a_rejection() {
+  ! scan_rejects direct "$WORK" '/organizations/example/events/?dataset=errors&query=x' 1
+}
 
 eval_row() { # <manifest row>
   local row="$1" type rel needle want file
@@ -202,6 +218,7 @@ eval_manifest "$WORK/manifest.rows"
 
 check_true "manifest contains exactly the 20 post-rebase census rows" test "$em_rows" -eq 20
 check_true "manifest subjects and affected-runner edges are in exact parity" parity_exact_files "$WORK/manifest.rows" "$REPO_ROOT/scripts/lib/test-affected-paths.sh"
+check_true "a scanner traceback or crash is never accepted as a mutation rejection" scanner_crash_is_not_a_rejection
 
 # Ordering/self-test rows: a compliant first row must not let a later noncompliant row escape,
 # and the reverse order must evaluate past the first failure too. The checker is driven in a
@@ -397,7 +414,7 @@ s = s.replace(
 )
 open(p, "w", encoding="utf-8").write(s)
 PY
-check_true "dispatch rejects stripping dataset from a producer before the read_sentry consumer" scan_rejects control "$WORK/dispatch-producer-strip.sh"
+check_true "dispatch rejects stripping dataset from a producer before the read_sentry consumer" scan_rejects control "$WORK/dispatch-producer-strip.sh" '/organizations/jikigai-eu/events/?query=feature%3Aspawn-agent' 2
 
 cp "$REPO_ROOT/scripts/rotate-sentry-actions-ro-token.sh" "$WORK/rotate-duplicate-probe.sh"
 python3 - "$WORK/rotate-duplicate-probe.sh" <<'PY'
@@ -542,6 +559,28 @@ open(p, "w", encoding="utf-8").write(s)
 PY
 check_true "sentry-issue rejects array-element overwrite of the dataset-bearing QARGS entry" scan_rejects sentry "$WORK/sentry-qargs-element-overwrite.sh"
 
+cp "$REPO_ROOT/scripts/sentry-issue.sh" "$WORK/sentry-path-part-rewrite.sh"
+python3 - "$WORK/sentry-path-part-rewrite.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = 'esac\nif [[ "$MODE" == "host-events" || "$MODE" == "liveness" ]]; then\n  URL="https://${PINNED_HOST}${PATH_PART}"\n'
+s = s.replace(needle, 'esac\nprintf -v PATH_PART "%s" "/api/0/projects/${ORG}/${PROJECT}/events/"\nif [[ "$MODE" == "host-events" || "$MODE" == "liveness" ]]; then\n  URL="https://${PINNED_HOST}${PATH_PART}"\n', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "sentry-issue rejects overwriting PATH_PART before URL construction" scan_rejects sentry "$WORK/sentry-path-part-rewrite.sh"
+
+cp "$REPO_ROOT/scripts/sentry-issue.sh" "$WORK/sentry-url-pregate-rewrite.sh"
+python3 - "$WORK/sentry-url-pregate-rewrite.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = 'fi\n\n# ── the organization-events modes (#7481) ──────────────────────────────────────────────────\n'
+s = s.replace(needle, 'fi\nprintf -v URL "%s" "https://example.invalid/api/0/organizations/jikigai-eu/events/?dataset=errors"\n\n# ── the organization-events modes (#7481) ──────────────────────────────────────────────────\n', 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "sentry-issue rejects rewriting URL after host selection before the organization-events gate" scan_rejects sentry "$WORK/sentry-url-pregate-rewrite.sh"
+
 cp "$REPO_ROOT/scripts/sentry-issue.sh" "$WORK/sentry-url-late-rewrite.sh"
 python3 - "$WORK/sentry-url-late-rewrite.sh" <<'PY'
 import sys
@@ -599,7 +638,7 @@ check_true "parity self-test rejects an audited manifest row missing from affect
 
 # FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
 # back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
-MIN_CASES=67
+MIN_CASES=70
 if (( cases < MIN_CASES )); then
   printf 'FATAL: only %d cases ran, floor is %d (a gutted manifest reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1
