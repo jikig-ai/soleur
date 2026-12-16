@@ -103,7 +103,7 @@ Reference layers:
 - [leakage-vectors.md](./references/leakage-vectors.md) — PII vector catalogue (verbatim from upstream).
 - [non-negotiables.md](./references/non-negotiables.md) — GDPR-first regulatory framing.
 
-The 5 mandatory v1 checks (FR4 above) fire on every gate invocation. `--repo-scan` (see `## --repo-scan mode` above) additionally fires every layer-id check across all 8 active layers (`Critical` remains strictly reserved for `GDPR-Art-9`).
+The 5 mandatory v1 checks (FR4 above) fire on every gate invocation. When a diff or plan touches asymmetric key-wrapping/escrow, TLS/SSH config, or legal/copy PQC claims, also read [layers/crypto-pqc.md](./references/layers/crypto-pqc.md) inline and evaluate `PQC-01`..`PQC-03` (`Important`/`Suggestion` only, never `Critical`). `--repo-scan` (see `## --repo-scan mode` above) additionally fires every layer-id check across all 8 active layers over paths matching the canonical regex (`Critical` remains strictly reserved for `GDPR-Art-9`).
 
 ## Output format
 

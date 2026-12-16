@@ -71,7 +71,7 @@ soleur-authored:
     local-blob-sha: 239bc26f02098f2bb59eb1e961f92ef128094c7b
     status: soleur-authored-archived
   - path: references/layers/crypto-pqc.md
-    local-blob-sha: c2ec3ed03c2e3cdb2a19fdf420e6f5929ef023ed
+    local-blob-sha: 5b37d7579f6912eb398b7cac5f13d84d0b459722
     status: soleur-authored
     last-verified: 2026-12-16
 ---

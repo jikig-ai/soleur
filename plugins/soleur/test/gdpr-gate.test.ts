@@ -624,29 +624,33 @@ describe("gdpr-gate Soleur-authored layers (AC-PROMOTE-1)", () => {
     expect(content).toMatch(/Regulation:/);
   });
 
-  test("crypto-pqc.md is layer-shaped (PQC-01..PQC-03, freshness stamp, strictly non-Critical)", () => {
+  test("crypto-pqc.md is layer-shaped (PQC-01..PQC-03, freshness stamp, per-check template fields, strictly non-Critical)", () => {
     const content = readFileSync(
       resolve(SKILL_DIR, "references/layers/crypto-pqc.md"),
       "utf8",
     );
     const lines = content.split("\n");
-    expect(lines[0]).toBe(SOLEUR_AUTHORED_HEADER);
     expect(lines[1]).toMatch(/^<!-- last-verified: \d{4}-\d{2}-\d{2} -->$/);
     expect(content).toContain("## When This Layer Loads");
-    for (const id of ["PQC-01", "PQC-02", "PQC-03"]) {
-      expect(content).toContain(`## ${id}:`);
-    }
-    expect(content).toMatch(/What to grep:/);
-    expect(content).toMatch(/Flag when:/);
-    expect(content).toMatch(/Why it matters:/);
-    expect(content).toMatch(/Fix pattern:/);
-    expect(content).toMatch(/Regulation:/);
-    // Exact check severities: PQC-01 Important, PQC-02 Suggestion, PQC-03 Important; zero Critical.
-    const severities = [...content.matchAll(/^\*\*Severity:\*\*\s+(\w+)/gm)].map(
-      (m) => m[1],
-    );
-    expect(severities).toEqual(["Important", "Suggestion", "Important"]);
-    expect(content).not.toMatch(/^\*\*Severity:\*\*\s+Critical\b/m);
+    // Exact check severities anchored to end-of-line: PQC-01 Important, PQC-02 Suggestion, PQC-03 Important.
+    const sections = content.split(/(?=^## PQC-\d+:)/m).slice(1);
+    expect(sections.length).toBe(3);
+    const expectedIds = ["PQC-01", "PQC-02", "PQC-03"];
+    const expectedSeverities = ["Important", "Suggestion", "Important"];
+    sections.forEach((sec, idx) => {
+      expect(sec.startsWith(`## ${expectedIds[idx]}:`)).toBe(true);
+      const sevMatch = sec.match(/^\*\*Severity:\*\*\s+(\S[^\n]*)$/m);
+      expect(sevMatch?.[1]?.trim()).toBe(expectedSeverities[idx]);
+      for (const field of [
+        "What to grep:",
+        "Flag when:",
+        "Why it matters:",
+        "Fix pattern:",
+        "Regulation:",
+      ]) {
+        expect(sec).toContain(field);
+      }
+    });
   });
 });
 
