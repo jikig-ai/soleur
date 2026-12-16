@@ -45,7 +45,7 @@ BIN="$WORK/bin"; mkdir -p "$BIN"
 cp "$ROOT/scripts/lib/bearer-curl.sh" "$WORK/bearer-curl.sh" || harness "cannot stage bearer-curl.sh beside the mutants"
 # Synthesized workspaces for #13915 connector-guard checks (so existing rows are invariant across C-b's lock flip).
 _mkws() {
-  local d="$1" lock_line="$2"
+  local d="$WORK/$1" lock_line="$2"
   mkdir -p "$d/apps/web-platform/infra" "$d/scripts" "$d/tests/scripts/lib"
   cp "$ROOT/scripts/tunnel-connector-census.sh" "$d/scripts/tunnel-connector-census.sh" || harness "cannot stage tunnel-connector-census.sh"
   printf '%s\n' "$lock_line" > "$d/apps/web-platform/infra/tunnel-connector-holders.lock"
@@ -56,11 +56,11 @@ exit "${BBV_GATE_RC:-0}"
 GATE
   chmod +x "$d/tests/scripts/lib/bastion-host-replace-gate.sh"
 }
-WS1="$WORK/ws1"; _mkws "$WS1" "tunnel_connector_holders 1"
-WS2="$WORK/ws2"; _mkws "$WS2" "tunnel_connector_holders 2"
-WSBAD="$WORK/wsbad"; _mkws "$WSBAD" "tunnel_connector_holders bogus"
-WSNOLOCK="$WORK/wsnolock"; _mkws "$WSNOLOCK" "tunnel_connector_holders 1"; rm -f "$WSNOLOCK/apps/web-platform/infra/tunnel-connector-holders.lock"
-WSNOGATE="$WORK/wsnogate"; _mkws "$WSNOGATE" "tunnel_connector_holders 2"; rm -f "$WSNOGATE/tests/scripts/lib/bastion-host-replace-gate.sh"
+WS1="$WORK/ws1"; _mkws ws1 "tunnel_connector_holders 1"
+WS2="$WORK/ws2"; _mkws ws2 "tunnel_connector_holders 2"
+WSBAD="$WORK/wsbad"; _mkws wsbad "tunnel_connector_holders bogus"
+WSNOLOCK="$WORK/wsnolock"; _mkws wsnolock "tunnel_connector_holders 1"; rm -f "$WSNOLOCK/apps/web-platform/infra/tunnel-connector-holders.lock"
+WSNOGATE="$WORK/wsnogate"; _mkws wsnogate "tunnel_connector_holders 2"; rm -f "$WSNOGATE/tests/scripts/lib/bastion-host-replace-gate.sh"
 
 # Reader stub: prints $BBV_READER_OUT and exits $BBV_READER_RC; records its env.
 cat > "$WORK/reader.sh" <<'STUB'
