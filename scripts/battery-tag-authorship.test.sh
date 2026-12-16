@@ -394,14 +394,22 @@ MIN_ROOTS=400
 
 # --- Stage B: closure to fixpoint -----------------------------------------------------------
 declare -A CLOSURE=()
-for r in "${!ROOTS[@]}"; do CLOSURE["$r"]=1; done
+FRONTIER=()
+while IFS= read -r r; do
+  [[ -n "$r" ]] || continue
+  CLOSURE["$r"]=1
+  FRONTIER+=("$r")
+done < <(printf '%s\n' "${!ROOTS[@]}" | LC_ALL=C sort)
 
 DEPTH_BOUND=6
 depth=0
 while (( depth < DEPTH_BOUND )); do
-  added=0
-  for f in "${!CLOSURE[@]}"; do
-    [[ -f "$REPO_ROOT/$f" ]] || continue
+  _batch=()
+  for f in ${FRONTIER[@]+"${FRONTIER[@]}"}; do
+    [[ -f "$REPO_ROOT/$f" ]] && _batch+=("$f")
+  done
+  NEXT_FRONTIER=()
+  if (( ${#_batch[@]} > 0 )); then
     while IFS= read -r cand; do
       cand="${cand#./}"
       [[ -n "$cand" ]] || continue
@@ -427,7 +435,8 @@ while (( depth < DEPTH_BOUND )); do
       case "$cand" in *..*) continue ;; esac
       [[ -n "${CLOSURE[$cand]:-}" ]] && continue
       [[ -f "$REPO_ROOT/$cand" ]] || continue
-      CLOSURE["$cand"]=1; added=$((added + 1))
+      CLOSURE["$cand"]=1
+      NEXT_FRONTIER+=("$cand")
     done < <(
       # NO DIRECTORY ALLOWLIST. An earlier revision enumerated top-level dirs
       # (scripts|plugins|apps|tests|.github|.claude) and therefore could not reach a hook a
@@ -440,12 +449,19 @@ while (( depth < DEPTH_BOUND )); do
       # `-a`: GNU grep suppresses matching lines in a file containing NUL, so a NUL byte
       # would make a real tag author invisible to BOTH stages with rc=1 — indistinguishable
       # from a clean file once `|| true` swallows it.
-      { grep -aoE '(\$\{CLAUDE_PLUGIN_ROOT:-[^}]*\}/|"\$REPO_ROOT"/|\$REPO_ROOT/|"\$GIT_ROOT"/)?[A-Za-z0-9._][A-Za-z0-9._/-]*\.(sh|py|ts|mjs|cjs)' \
-        "$REPO_ROOT/$f" || true; } \
-      | sed -E 's#^.*\}/##; s#^"?\$[A-Za-z_]+"?/##'
+      # Frontier-only batched scan (#14159): each closure file is scanned once (at the depth
+      # where it enters FRONTIER) via xargs -0 grep -aoEh; empty-batch guard avoids GNU-only -r.
+      cd "$REPO_ROOT" && {
+        printf '%s\0' "${_batch[@]}" \
+          | xargs -0 grep -aoEh -e '(\$\{CLAUDE_PLUGIN_ROOT:-[^}]*\}/|"\$REPO_ROOT"/|\$REPO_ROOT/|"\$GIT_ROOT"/)?[A-Za-z0-9._][A-Za-z0-9._/-]*\.(sh|py|ts|mjs|cjs)' -- \
+          | sed -E 's#^.*\}/##; s#^"?\$[A-Za-z_]+"?/##' \
+          | LC_ALL=C sort -u \
+          || true
+      }
     )
-  done
-  (( added == 0 )) && { converged=1; break; }
+  fi
+  (( ${#NEXT_FRONTIER[@]} == 0 )) && { converged=1; break; }
+  FRONTIER=( "${NEXT_FRONTIER[@]}" )
   depth=$((depth + 1))
 done
 closure_count=${#CLOSURE[@]}
@@ -615,13 +631,23 @@ _split_commands() {
   return 0
 }
 
-for f in $(printf '%s\n' "${!CLOSURE[@]}" | LC_ALL=C sort); do
+# Batched Stage C scan (#14159): xargs -0 grep -anHE collapses ~2,000 per-file grep forks
+# into 1-2 forks while keeping <file>:<ln>:<code> exact (relative paths under cd "$REPO_ROOT").
+_scan_files=()
+while IFS= read -r f; do
+  [[ -n "$f" ]] || continue
   _excluded "$f" && continue
   [[ -f "$REPO_ROOT/$f" ]] || continue
+  _scan_files+=("$f")
+done < <(printf '%s\n' "${!CLOSURE[@]}" | LC_ALL=C sort)
+
+if (( ${#_scan_files[@]} > 0 )); then
   while IFS= read -r hit; do
     [[ -n "$hit" ]] || continue
-    ln="${hit%%:*}"
-    code="${hit#*:}"
+    f="${hit%%:*}"
+    rest="${hit#*:}"
+    ln="${rest%%:*}"
+    code="${rest#*:}"
     # DECLARED APPROXIMATION 1: full-line comments only.
     #
     # THREE comment openers, not one. The shell-only `#` form graded a PROSE line in a TypeScript
@@ -637,9 +663,12 @@ for f in $(printf '%s\n' "${!CLOSURE[@]}" | LC_ALL=C sort); do
     [[ "$code" =~ ^[[:space:]]*(#|//|\*) ]] && continue
     # The LEDGER key stays derived from the whole LINE, deliberately: re-keying it to the
     # segment would orphan every existing entry at once. Two commands on one line therefore
-    # share a key, which the ledger already tolerates.
-    cmd_key="$(printf '%s' "$code" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
-    ctx="$({ grep -n -B2 -E "$VERB_RE|$ARRAY_RE" "$REPO_ROOT/$f" || true; } | awk -v L="$ln" -F'[-:]' '$1>=L-2 && $1<=L')"
+    # share a key, which the ledger already tolerates. Both cmd_key and the -B2 marker
+    # context are computed lazily — only for segments that survive class/literal/suppression
+    # checks — avoiding ~1,000 unnecessary grep/awk forks on out-of-class and suppressed lines.
+    cmd_key=""
+    ctx_loaded=0
+    ctx=""
     while IFS= read -r seg; do
     [[ -n "$seg" ]] || continue
     [[ "$seg" =~ $VERB_RE || "$seg" =~ $ARRAY_RE ]] || continue
@@ -648,25 +677,40 @@ for f in $(printf '%s\n' "${!CLOSURE[@]}" | LC_ALL=C sort); do
     if ! [[ "$seg" =~ $ARRAY_RE ]]; then
       _in_string_literal "$seg" "git" && continue
     fi
+    if [[ -z "$cmd_key" ]]; then
+      cmd_key="$(printf '%s' "$code" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+    fi
     occurrences=$((occurrences + 1))
     if _suppresses "$seg"; then
       verdict=SUPPRESSED; suppressed=$((suppressed + 1))
-    elif [[ "$ctx" =~ repo-boundary-tag-exempt: ]]; then
-      key="$f|$cmd_key"
-      in_ledger=0
-      for e in ${LEDGER[@]+"${LEDGER[@]}"}; do [[ "$e" == "$key" ]] && in_ledger=1; done
-      if (( in_ledger )); then
-        verdict=EXEMPT; exempt=$((exempt + 1)); EXEMPT_SEEN["$key"]=1
+    else
+      if (( ctx_loaded == 0 )); then
+        ctx="$({ grep -n -B2 -E "$VERB_RE|$ARRAY_RE" "$REPO_ROOT/$f" || true; } | awk -v L="$ln" -F'[-:]' '$1>=L-2 && $1<=L')"
+        ctx_loaded=1
+      fi
+      if [[ "$ctx" =~ repo-boundary-tag-exempt: ]]; then
+        key="$f|$cmd_key"
+        in_ledger=0
+        for e in ${LEDGER[@]+"${LEDGER[@]}"}; do [[ "$e" == "$key" ]] && in_ledger=1; done
+        if (( in_ledger )); then
+          verdict=EXEMPT; exempt=$((exempt + 1)); EXEMPT_SEEN["$key"]=1
+        else
+          verdict=OFFENDER; offenders=$((offenders + 1))
+        fi
       else
         verdict=OFFENDER; offenders=$((offenders + 1))
       fi
-    else
-      verdict=OFFENDER; offenders=$((offenders + 1))
     fi
     printf '%s:%s\t%s\t%s\t%s\n' "$f" "$ln" "$verdict" "battery-reachable" "$cmd_key" >> "$CENSUS"
     done < <(_split_commands "$code")
-  done < <( { grep -anE "$VERB_RE|$ARRAY_RE" "$REPO_ROOT/$f" || true; } )
-done
+  done < <(
+    cd "$REPO_ROOT" && {
+      printf '%s\0' "${_scan_files[@]}" \
+        | xargs -0 grep -anHE -e "$VERB_RE|$ARRAY_RE" -- \
+        || true
+    }
+  )
+fi
 
 # --- assertions -----------------------------------------------------------------------------
 printf '\n=== battery tag-authorship census ===\n'

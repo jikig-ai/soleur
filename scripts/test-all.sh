@@ -4010,7 +4010,10 @@ _affected_file_edges_uncached() {
     # `/`-or-`$` early-out keeps the per-token substitution chain off the ~95%
     # of argv that are flags, numbers and keywords.
     local -a _toks=()
-    IFS=' ' read -ra _toks <<< "$_l"
+    # Split on both spaces and tabs (#14159): space-only IFS left tab-separated literals
+    # intact as single tokens, poisoning _ADC_REC_BAD=1 in _affected_probe and preventing
+    # scripts/lint-orphan-test-suites from ever caching across runs.
+    IFS=$' \t' read -ra _toks <<< "$_l"
     for _tok in ${_toks[@]+"${_toks[@]}"}; do
       [[ "$_tok" == */* || "$_tok" == *\$* ]] || continue
       _affected_edge_token "$_tok"
@@ -6453,6 +6456,8 @@ if want_scripts; then
   # #13706: exit-code harness for the live-verify runner-pin probe (0 on a pinned RESULT: PASS, else 2; never 1;
   # a strict gh stub refuses any argv the probe is not specified to send). Registered explicitly (orphan-suite class above).
   run_suite "scripts/live-verify-runner-pin-13706" bash scripts/followthroughs/live-verify-runner-pin-13706.test.sh
+  # #14159: post-merge 5-run merge_group verification probe for the 4 over-cap suites.
+  run_suite "scripts/overcap-suites-14159" bash scripts/followthroughs/overcap-suites-14159.test.sh
   # #12008: exit-code harness for the host kernel cadence probe (notify-only; exits 2, 3 or 5, never 0 or 1).
   # Registered explicitly (orphan-suite class above); an unknown row read as within-cadence would turn the
   # tracker's all-clear into a false assurance about host patching.
@@ -7928,8 +7933,8 @@ if want_scripts; then
   if _diff_touches --pr-gated "${TEST_ALL_AFFECTED_BATTERY_PATHS[@]}"; then
     run_suite "scripts/test-all-affected-a" bash scripts/test-all-affected.test.sh --rows 1-13
     run_suite "scripts/test-all-affected-b" bash scripts/test-all-affected.test.sh --rows 14-32
-    run_suite "scripts/test-all-affected-c" bash scripts/test-all-affected.test.sh --rows 33-36
-    run_suite "scripts/test-all-affected-d" bash scripts/test-all-affected.test.sh --rows 37-38
+    run_suite "scripts/test-all-affected-c" bash scripts/test-all-affected.test.sh --rows 33-35
+    run_suite "scripts/test-all-affected-d" bash scripts/test-all-affected.test.sh --rows 36-38
   else
     _relevance_declined=$((_relevance_declined + 4))
     skip_suite "scripts/test-all-affected-a" "relevance" \
@@ -7937,9 +7942,9 @@ if want_scripts; then
     skip_suite "scripts/test-all-affected-b" "relevance" \
       "bash scripts/test-all-affected.test.sh --rows 14-32"
     skip_suite "scripts/test-all-affected-c" "relevance" \
-      "bash scripts/test-all-affected.test.sh --rows 33-36"
+      "bash scripts/test-all-affected.test.sh --rows 33-35"
     skip_suite "scripts/test-all-affected-d" "relevance" \
-      "bash scripts/test-all-affected.test.sh --rows 37-38"
+      "bash scripts/test-all-affected.test.sh --rows 36-38"
   fi
   # TEST_GROUP=affected (#8621) — the compat alias of the --affected axis
   # (the #8591 heuristic it replaced was folded in). Registered explicitly beside

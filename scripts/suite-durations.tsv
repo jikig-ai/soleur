@@ -660,6 +660,7 @@ scripts/monitor-streak-state	11222	measured
 scripts/no-dangling-committed-symlinks	20	measured
 scripts/orphan-process-reaper	8515	measured
 scripts/orphan-process-reaper-mutations	86243	measured
+scripts/overcap-suites-14159	1740	floor
 scripts/plugin-delivery-canary	3009	measured
 scripts/plugin-legacy-resolver-probe	1093	measured
 scripts/pre-push-ratchet-lane	107995	measured
