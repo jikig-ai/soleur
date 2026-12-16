@@ -553,29 +553,30 @@ fi
 if [ -n "${OPENCODE:-}" ]; then
   if [ "$VERIFIED" = true ]; then
     OC_ADAPTER_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
-    OC_ADAPTER_INSTALLER="${ROOT}/scripts/install-opencode-adapter.ts"
-    if ! command -v bun >/dev/null 2>&1; then
+    if command -v bun >/dev/null 2>&1; then
+      if [ -f "${ROOT}/scripts/install-opencode-adapter.ts" ]; then
+        OC_CHECK_OUT="$(bun "${ROOT}/scripts/install-opencode-adapter.ts" --check --target "$OC_ADAPTER_CONFIG" --plugin-root "$ROOT" 2>&1)"
+        OC_CHECK_RC=$?
+        if [ "$OC_CHECK_RC" -ne 0 ]; then
+          OC_INSTALL_OUT="$(bun "${ROOT}/scripts/install-opencode-adapter.ts" --target "$OC_ADAPTER_CONFIG" --plugin-root "$ROOT" 2>&1)"
+          OC_INSTALL_RC=$?
+          if [ "$OC_INSTALL_RC" -eq 0 ]; then
+            echo "SOLEUR_OPENCODE_ADAPTER refreshed=1"
+            printf '%s\n' "$OC_CHECK_OUT" | head -n 20
+            echo "SOLEUR_OPENCODE_ADAPTER_STOP OpenCode's installed adapter was stale and has been refreshed; restart OpenCode and re-run the go command."
+          else
+            echo "SOLEUR_OPENCODE_ADAPTER refreshed=0 reason=refused"
+            printf '%s\n' "$OC_INSTALL_OUT" | head -n 20
+            echo "SOLEUR_OPENCODE_ADAPTER_STOP the installer refused the refresh; fix the output above and re-run the go command."
+          fi
+        fi
+      else
+        echo "SOLEUR_OPENCODE_ADAPTER refreshed=0 reason=unavailable missing=installer"
+        echo "SOLEUR_OPENCODE_ADAPTER_STOP the adapter installer is missing at ${ROOT}/scripts/install-opencode-adapter.ts; reinstall or update the Soleur plugin, then re-run the go command."
+      fi
+    else
       echo "SOLEUR_OPENCODE_ADAPTER refreshed=0 reason=unavailable missing=bun"
       echo "SOLEUR_OPENCODE_ADAPTER_STOP bun is not on PATH; install bun, then re-run the go command."
-    elif [ ! -f "$OC_ADAPTER_INSTALLER" ]; then
-      echo "SOLEUR_OPENCODE_ADAPTER refreshed=0 reason=unavailable missing=installer"
-      echo "SOLEUR_OPENCODE_ADAPTER_STOP the adapter installer is missing at ${OC_ADAPTER_INSTALLER}; reinstall or update the Soleur plugin, then re-run the go command."
-    else
-      OC_CHECK_OUT="$(bun "${ROOT}/scripts/install-opencode-adapter.ts" --check --target "$OC_ADAPTER_CONFIG" --plugin-root "$ROOT" 2>&1)"
-      OC_CHECK_RC=$?
-      if [ "$OC_CHECK_RC" -ne 0 ]; then
-        OC_INSTALL_OUT="$(bun "${ROOT}/scripts/install-opencode-adapter.ts" --target "$OC_ADAPTER_CONFIG" --plugin-root "$ROOT" 2>&1)"
-        OC_INSTALL_RC=$?
-        if [ "$OC_INSTALL_RC" -eq 0 ]; then
-          echo "SOLEUR_OPENCODE_ADAPTER refreshed=1"
-          printf '%s\n' "$OC_CHECK_OUT" | head -n 20
-          echo "SOLEUR_OPENCODE_ADAPTER_STOP OpenCode's installed adapter was stale and has been refreshed; restart OpenCode and re-run the go command."
-        else
-          echo "SOLEUR_OPENCODE_ADAPTER refreshed=0 reason=refused"
-          printf '%s\n' "$OC_INSTALL_OUT" | head -n 20
-          echo "SOLEUR_OPENCODE_ADAPTER_STOP the installer refused the refresh; fix the output above and re-run the go command."
-        fi
-      fi
     fi
   else
     echo "SOLEUR_OPENCODE_ADAPTER refreshed=0 reason=root-unverified"
