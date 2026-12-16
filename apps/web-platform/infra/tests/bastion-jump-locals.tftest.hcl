@@ -182,8 +182,8 @@ run "jump_locals_default" {
     error_message = "The default ssh source must equal bastion-jump-inputs.lock's ssh_source_ip (the web-host connector holder)."
   }
   assert {
-    condition     = local.bastion_tunnel_connector == false
-    error_message = "The committed holder set must leave the bastion's connector off (C-a renders it off)."
+    condition     = local.bastion_tunnel_connector == true
+    error_message = "The committed holder set includes bastion (C-b flips the bastion's connector on)."
   }
 }
 
@@ -392,6 +392,9 @@ run "identity_dsn_not_read_while_off" {
   command = plan
   plan_options {
     target = [hcloud_server.bastion]
+  }
+  variables {
+    tunnel_connector_holders = ["web-2"]
   }
   assert {
     condition     = length(data.terraform_remote_state.sentry) == 0 && local.bastion_identity_dsn == ""

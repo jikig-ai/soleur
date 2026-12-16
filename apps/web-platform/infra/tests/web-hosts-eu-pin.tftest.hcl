@@ -143,6 +143,9 @@ variables {
   # fixture (content is irrelevant — the hcloud provider is mocked). Path is
   # CWD-relative (terraform test runs from the infra dir in CI + locally).
   ssh_key_path = "tests/dummy-id_ed25519.pub"
+  # (#12867 C-b) Keep bastion out of the connector set in this EU-pin suite so untargeted validation runs stay
+  # offline without instantiating data.terraform_remote_state.sentry (tested in bastion-jump-locals.tftest.hcl).
+  tunnel_connector_holders = ["web-2"]
 }
 
 # A non-EU location (ash = US) MUST be rejected (GDPR residency).

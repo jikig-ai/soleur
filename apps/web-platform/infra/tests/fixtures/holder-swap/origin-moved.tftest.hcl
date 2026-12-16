@@ -18,6 +18,9 @@ run "accept_moved_deploy_origin_without_bastion" {
   plan_options {
     target = [cloudflare_zero_trust_tunnel_cloudflared_config.web, hcloud_server.bastion]
   }
+  variables {
+    tunnel_connector_holders = ["web-2"]
+  }
   assert {
     condition     = endswith(local.tunnel_origin_deploy, ":9001") && !contains(local.bastion_connector_origins, trimprefix(local.tunnel_origin_deploy, "https://"))
     error_message = "The sandbox's deploy. origin must be the rewritten :9001, outside the bastion's origins."

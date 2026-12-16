@@ -2197,12 +2197,12 @@ if jump_infra "$WEB2_LINE" "$WEB2_LINE
   BASTION_LINT_INFRA="$JI" EXPECT="is not exactly" check "jump: the real render against a widened web_hosts (the egress lint derives the set)" RED python3 "$LINT" egress "$WORK/real.raw" "$TF"
   BASTION_LINT_INFRA="$JI" EXPECT="PermitOpen is not exactly" check "jump: the real render against a widened web_hosts (the sshd lint derives PermitOpen)" RED python3 "$LINT" sshd "$WORK/real.raw" "$TF"
 else cases=$((cases + 1)); fail "jump: a web host added (did not land)" "$(cat "$WORK/ji.out")"; fi
-# (#12867 C-a) The source is the one web-host member of var.tunnel_connector_holders: the bastion alone holds none.
-if jump_infra '  default     = ["web-2"]' '  default     = ["bastion"]' > "$WORK/ji.out"; then
+# (#12867 C-a/C-b) The source is the one web-host member of var.tunnel_connector_holders: the bastion alone holds none.
+if jump_infra '  default     = ["web-2", "bastion"]' '  default     = ["bastion"]' > "$WORK/ji.out"; then
   EXPECT="ssh_source_ip" check "jump: the web holder removed from tunnel_connector_holders without updating the lock" RED python3 "$LINT" jump "$JI" "$JUMP_LOCK"
   BASTION_LINT_INFRA="$JI" EXPECT="no single connector row" check "jump: zero web-host connector holders (egress)" RED python3 "$LINT" egress "$WORK/real.raw" "$TF"
 else cases=$((cases + 1)); fail "jump: the web holder removed (did not land)" "$(cat "$WORK/ji.out")"; fi
-if jump_infra '  default     = ["web-2"]' '  default     = ["web-1", "bastion"]' > "$WORK/ji.out"; then
+if jump_infra '  default     = ["web-2", "bastion"]' '  default     = ["web-1", "bastion"]' > "$WORK/ji.out"; then
   EXPECT="ssh_source_ip" check "jump: the web holder moved to web-1 without updating the lock" RED python3 "$LINT" jump "$JI" "$JUMP_LOCK"
 else cases=$((cases + 1)); fail "jump: the web holder moved (did not land)" "$(cat "$WORK/ji.out")"; fi
 sed 's/^ssh_source_ip .*/ssh_source_ip 10.0.1.12/' "$JUMP_LOCK" > "$WORK/lock.bad"
@@ -2398,7 +2398,7 @@ assert tok not in body, "the token appears in clear in the render"
 assert body.count(w["content"]) == 1, "the token's base64 appears outside its file"
 u = [x for x in doc["write_files"] if x["path"] == "/etc/systemd/system/soleur-cloudflared.service"]
 assert len(u) == 1 and "EnvironmentFile=/etc/soleur/bastion-tunnel.env\n" in u[0]["content"] and "--token" not in u[0]["content"], "the unit does not read the token from its EnvironmentFile"
-for k in ("User=cloudflared", "--no-autoupdate", "--grace-period 30s", "TimeoutStopSec=45", "Restart=on-failure", "RestartSec=10", "StartLimitIntervalSec=0", "RestartSteps=5\n", "RestartMaxDelaySec=10min\n", "ExecStartPost=-+/usr/local/sbin/bastion-connector.sh id"):
+for k in ("User=cloudflared", "Environment=TUNNEL_POST_QUANTUM=true\n", "--no-autoupdate", "--grace-period 30s", "TimeoutStopSec=45", "Restart=on-failure", "RestartSec=10", "StartLimitIntervalSec=0", "RestartSteps=5\n", "RestartMaxDelaySec=10min\n", "ExecStartPost=-+/usr/local/sbin/bastion-connector.sh id"):
     assert k in u[0]["content"], "the unit lacks %s" % k
 PY
 }
