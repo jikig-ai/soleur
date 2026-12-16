@@ -101,8 +101,9 @@ else
 fi
 
 # Oracle self-tests: the runtime-artifact oracle must reject option-operand slides,
-# end-of-options text, duplicate datasets on every curl query channel, and encoded or
-# endpoint-misspelled dataset URLs. The positive row proves it is not a constant reject.
+# end-of-options text, duplicate datasets on every curl query channel, encoded or opaque
+# curl operand forms, explicit method/body-write overrides, and endpoint-misspelled URLs.
+# The positive row proves it is not a constant reject.
 cp "${ARGV}.lines" "$TMP/argv.lines.good"
 printf '%s\n' --disable --noproxy '*' -sS --max-time 30 -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
 if argv_contract_ok; then
@@ -157,6 +158,42 @@ if ! argv_contract_ok; then
   pass "the curl argv oracle rejects a percent-encoded second dataset key"
 else
   fail "the curl argv oracle rejects a percent-encoded second dataset key"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --data-urlencode '%64ataset=spans' --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects a percent-encoded dataset key in --data-urlencode"
+else
+  fail "the curl argv oracle rejects a percent-encoded dataset key in --data-urlencode"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --url-query '%64ataset=spans' --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects a percent-encoded dataset key in --url-query"
+else
+  fail "the curl argv oracle rejects a percent-encoded dataset key in --url-query"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --url-query '+dataset=spans' --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects curl's opaque plus-prefixed url-query form"
+else
+  fail "the curl argv oracle rejects curl's opaque plus-prefixed url-query form"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --data-urlencode 'dataset@/tmp/spans' --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects curl's opaque dataset@file urlencode form"
+else
+  fail "the curl argv oracle rejects curl's opaque dataset@file urlencode form"
+fi
+printf '%s\n' --disable -G --data-urlencode dataset=errors --data dataset=spans --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects raw --data as a second query channel"
+else
+  fail "the curl argv oracle rejects raw --data as a second query channel"
+fi
+printf '%s\n' --disable -G -X PUT --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "${ARGV}.lines"
+if ! argv_contract_ok; then
+  pass "the curl argv oracle rejects an explicit method override beside -G"
+else
+  fail "the curl argv oracle rejects an explicit method override beside -G"
 fi
 printf '%s\n' --disable -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' 'https://example.invalid/not-events' > "${ARGV}.lines"
 if ! argv_contract_ok; then
@@ -323,11 +360,11 @@ fi
 # it was written to backstop, so it exits 0 under a neutered assertion machinery. This suite
 # was written to close a vacuity and shipped carrying one.
 _ran=$((passes + fails))
-if [[ "$_ran" -lt 47 ]]; then
-  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 47.\n' "$_ran" >&2
+if [[ "$_ran" -lt 53 ]]; then
+  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 53.\n' "$_ran" >&2
   exit 1
 fi
-printf '  ok   anti-vacuity floor: %s assertions ran (floor 47)\n' "$_ran"
+printf '  ok   anti-vacuity floor: %s assertions ran (floor 53)\n' "$_ran"
 # Same discipline: the reconciliation exits directly rather than recording a failure through
 # the mechanism whose tampering it is detecting.
 if [[ "${#FAILURES[@]}" -ne "$fails" ]]; then

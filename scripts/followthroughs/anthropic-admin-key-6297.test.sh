@@ -76,8 +76,9 @@ check() { # check <actual> <expected> <label>
 
 
 # Curl argv contract for the Sentry cross-check: exactly one real -G/--get option,
-# exactly one organization-events URL, and exactly one dataset key across the URL,
-# --data-urlencode, and --url-query channels: the --data-urlencode dataset=errors pair.
+# exactly one organization-events URL, exactly one literal dataset key across the URL,
+# --data-urlencode, and --url-query channels, and no explicit method or raw body/write
+# override: the --data-urlencode dataset=errors pair.
 # The oracle reads the spy's post-expansion argv through the shared runtime parser; it
 # does not grep a space-joined line, so an option operand cannot masquerade as an option.
 sentry_argv_contract_ok() { # <nul-separated-argv-file>
@@ -413,10 +414,22 @@ printf '%s\0' --disable -G --data-urlencode dataset=errors --config - 'https://e
 oracle_expect_reject "the pair oracle rejects a dataset on an events URL without the pinned slash" "$argv_mut"
 printf '%s\0' --disable -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/?%64ataset=spans' > "$argv_mut"
 oracle_expect_reject "the pair oracle rejects a percent-encoded second dataset key" "$argv_mut"
+printf '%s\0' --disable -G --data-urlencode dataset=errors --data-urlencode '%64ataset=spans' --config - 'https://example.invalid/api/0/organizations/example/events/' > "$argv_mut"
+oracle_expect_reject "the pair oracle rejects a percent-encoded dataset key in --data-urlencode" "$argv_mut"
+printf '%s\0' --disable -G --data-urlencode dataset=errors --url-query '%64ataset=spans' --config - 'https://example.invalid/api/0/organizations/example/events/' > "$argv_mut"
+oracle_expect_reject "the pair oracle rejects a percent-encoded dataset key in --url-query" "$argv_mut"
+printf '%s\0' --disable -G --data-urlencode dataset=errors --url-query '+dataset=spans' --config - 'https://example.invalid/api/0/organizations/example/events/' > "$argv_mut"
+oracle_expect_reject "the pair oracle rejects curl's opaque plus-prefixed url-query form" "$argv_mut"
+printf '%s\0' --disable -G --data-urlencode dataset=errors --data-urlencode 'dataset@/tmp/spans' --config - 'https://example.invalid/api/0/organizations/example/events/' > "$argv_mut"
+oracle_expect_reject "the pair oracle rejects curl's opaque dataset@file urlencode form" "$argv_mut"
+printf '%s\0' --disable -G --data-urlencode dataset=errors --data dataset=spans --config - 'https://example.invalid/api/0/organizations/example/events/' > "$argv_mut"
+oracle_expect_reject "the pair oracle rejects raw --data as a second query channel" "$argv_mut"
+printf '%s\0' --disable -G -X PUT --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "$argv_mut"
+oracle_expect_reject "the pair oracle rejects an explicit method override beside -G" "$argv_mut"
 printf '%s\0' --disable -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' 'https://example.invalid/not-events' > "$argv_mut"
 oracle_expect_reject "the pair oracle rejects a second non-events request URL" "$argv_mut"
-if (( oracle_rows < 10 )); then
-  printf 'FATAL: only %d curl-argv oracle rows ran, floor is 10\n' "$oracle_rows" >&2
+if (( oracle_rows < 16 )); then
+  printf 'FATAL: only %d curl-argv oracle rows ran, floor is 16\n' "$oracle_rows" >&2
   exit 1
 fi
 

@@ -41,6 +41,7 @@ HEREDOC_RE = re.compile(
     r"(?<!<)<<(-?)\s*(?:(['\"])([A-Za-z_][A-Za-z0-9_]*)\2|([A-Za-z_][A-Za-z0-9_]*))"
 )
 DATASET_RE = re.compile(r"[?&]dataset=")
+ORG_EVENTS_URL_RE = re.compile(r"/organizations/[^/]+/events/(?:[?#]|$)")
 URLENCODE_DATASET_RE = re.compile(
     r"--data-urlencode(?:\s+|=)([\"']?)dataset=([^\"'\s]+)\1"
 )
@@ -69,7 +70,7 @@ CURL_VALUE_OPTIONS = {
     "--dump-header", "-D", "--proto", "--url",
 }
 CURL_BODY_OPTIONS = {
-    "--data", "-d", "--data-binary", "--data-raw", "--data-ascii", "--form", "-F",
+    "--data", "-d", "--data-binary", "--data-raw", "--data-ascii", "--form", "-F", "--upload-file", "-T",
 }
 CURL_FLAG_OPTIONS = {
     "--disable", "--fail", "-s", "-S", "-sS", "--silent", "--show-error",
@@ -532,7 +533,7 @@ def _curl_shape(tokens, command_index):
     if tokens[command_index] == "bc_curl" and "--" in args:
         args = args[args.index("--") + 1 :]
     get_count = 0
-    explicit_post = False
+    explicit_method = False
     body_write = False
     url_option_count = 0
     positional = []
@@ -549,8 +550,8 @@ def _curl_shape(tokens, command_index):
                 body_write = True
             if token == "--url":
                 url_option_count += 1
-            if token in ("-X", "--request") and value.upper() == "POST":
-                explicit_post = True
+            if token in ("-X", "--request"):
+                explicit_method = True
             i += 2
             continue
         if token.startswith(long_value_prefixes):
@@ -559,20 +560,23 @@ def _curl_shape(tokens, command_index):
                 body_write = True
             if option == "--url":
                 url_option_count += 1
-            if option == "--request" and value.upper() == "POST":
-                explicit_post = True
+            if option == "--request":
+                explicit_method = True
             i += 1
             continue
         if token in ("-G", "--get"):
             get_count += 1
             i += 1
             continue
-        if re.match(r"^-X.+", token):
-            if token[2:].upper() == "POST":
-                explicit_post = True
+        if token in ("-I", "--head"):
+            explicit_method = True
             i += 1
             continue
-        if re.match(r"^-[dF].+", token):
+        if re.match(r"^-X.+", token):
+            explicit_method = True
+            i += 1
+            continue
+        if re.match(r"^-[dFT].+", token):
             body_write = True
             i += 1
             continue
@@ -592,7 +596,7 @@ def _curl_shape(tokens, command_index):
         i += 1
     return {
         "get_count": get_count,
-        "explicit_post": explicit_post,
+        "explicit_method": explicit_method,
         "body_write": body_write,
         "url_option_count": url_option_count,
         "args": args,
@@ -914,6 +918,40 @@ def _control_conditional_map(lines):
     return out
 
 
+def _nested_control_conditional_map(lines, start, end, names=COMMAND_NAMES):
+    """Return invocation conditionality for control nesting inside [start, end).
+
+    Unlike _control_conditional_map, the enclosing fixed loop is the evidence context rather
+    than a conditional opener. This lets rotate require its one get witness inside the probe
+    loop while still rejecting a witness hidden inside an additional if/loop/case body.
+    """
+    openers = {"if": "if", "while": "loop", "until": "loop", "for": "loop", "case": "case"}
+    closers = {"fi": "if", "done": "loop", "esac": "case"}
+    out = {}
+    stack = []
+    for line_index in range(start, end):
+        tokens = _shell_tokens(lines[line_index])
+        if tokens is None:
+            continue
+        invocation_indexes = {
+            invocation["index"] for _tokens, invocation in _line_invocations(lines[line_index], names)
+        }
+        line_map = {}
+        for token_index, token in enumerate(tokens):
+            if token in openers:
+                stack.append(openers[token])
+            elif token in closers:
+                wanted = closers[token]
+                for depth in range(len(stack) - 1, -1, -1):
+                    if stack[depth] == wanted:
+                        del stack[depth]
+                        break
+            if token_index in invocation_indexes:
+                line_map[token_index] = bool(stack)
+        out[line_index] = line_map
+    return out
+
+
 def _function_ranges(lines):
     """Return fixed-corpus simple-function ranges as (name, start, end)."""
     pattern = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{")
@@ -1230,6 +1268,11 @@ def _simple_assignment_events(line):
                 elif depth:
                     refs.update(_var_refs_in_text(tokens[j]))
                 j += 1
+        if rhs.startswith("`") and not (len(rhs) > 1 and rhs.endswith("`")):
+            for token in tokens[i + 1 :]:
+                refs.update(_var_refs_in_text(token))
+                if "`" in token:
+                    break
         events.append((name, op == "+", refs))
     return events
 
@@ -1240,7 +1283,8 @@ def _producer_dataflow_rewrite_errors(lines, var, assignment_index):
     Independent reuse of a short shell variable is legitimate in this corpus. The first
     assignment that derives from the producer (including through an intermediate variable),
     appends to it, or writes it through printf/read/unset is therefore outside the accepted
-    subset; the first independent overwrite ends the original producer generation instead.
+    subset. An independent overwrite ends the producer variable's own pinned generation, but
+    intermediates derived before that overwrite remain tainted if they are reintroduced.
     """
     tainted = {var}
     for i in range(assignment_index + 1, len(lines)):
@@ -1262,8 +1306,11 @@ def _producer_dataflow_rewrite_errors(lines, var, assignment_index):
                         "producer variable %s is rewritten through its own expansion or fixed-corpus dataflow at logical line %d"
                         % (var, i + 1)
                     ]
-                return []
-            if derives:
+                # An independent overwrite ends the pinned generation of the producer variable
+                # itself, but it does not launder intermediates already derived from that
+                # generation. Keep scanning so T=rewrite; URL=static; URL="$T" stays outside.
+                tainted.discard(var)
+            elif derives:
                 tainted.add(name)
             elif name in tainted and not append:
                 tainted.remove(name)
@@ -1307,7 +1354,41 @@ def _dataset_key_count(line):
     return len(DATASET_RE.findall(_selector_text(line)))
 
 
-def _inline_constructor_shape_errors(lines, constructor_index, label):
+def _producer_assignment_endpoint_errors(lines, constructor_index, label, needle):
+    """Require an assignment-only producer constructor to carry the needle in its own RHS.
+
+    Command-output assignments such as code=$(curl ...) are inline constructors and are
+    checked against their positional curl operand instead. Without this distinction, text in
+    a sibling echo/printf argument on the assignment line could masquerade as the producer's
+    endpoint while the variable consumed by curl carried a different URL.
+    """
+    match = ASSIGN_RE.match(lines[constructor_index])
+    if not match or _curl_shapes_on_line(lines[constructor_index]):
+        return []
+    var = match.group(1)
+    tokens = _shell_tokens(lines[constructor_index])
+    if tokens is None:
+        return ["%s: producer assignment is outside the fixed shell token subset" % label]
+    assignments = [
+        token
+        for token in tokens
+        if (_assignment_token_parts(token) or (None, None))[0] == var
+    ]
+    if len(assignments) != 1:
+        return [
+            "%s: producer variable %s is assigned %d time(s) on its constructor line; exactly one fixed assignment is required"
+            % (label, var, len(assignments))
+        ]
+    rhs = assignments[0].split("=", 1)[1]
+    if needle not in rhs:
+        return [
+            "%s: producer variable %s does not carry the pinned organization-events endpoint in its assignment RHS"
+            % (label, var)
+        ]
+    return []
+
+
+def _inline_constructor_shape_errors(lines, constructor_index, label, needle):
     """Confine an inline constructor invocation to one positional request URL.
 
     Variable producers are bound by _producer_reference_errors. Inline constructors need the
@@ -1327,12 +1408,19 @@ def _inline_constructor_shape_errors(lines, constructor_index, label):
     shape = shapes[0]
     if shape["conditional"]:
         errors.append("%s: inline constructor curl invocation is conditional" % label)
+    if shape["explicit_method"] or shape["body_write"]:
+        errors.append("%s: inline constructor carries an explicit method/body-write mode" % label)
     if shape["url_option_count"]:
         errors.append("%s: inline constructor carries --url outside the fixed positional-URL subset" % label)
     if len(shape["positional"]) != 1:
         errors.append(
             "%s: inline constructor carries %d positional URL operand(s); exactly one is required"
             % (label, len(shape["positional"]))
+        )
+    elif needle not in shape["positional"][0]:
+        errors.append(
+            "%s: inline constructor's sole positional operand is not the pinned organization-events URL"
+            % label
         )
     return errors
 
@@ -1364,7 +1452,8 @@ def _scan_direct(path, needle, want):
                 % (i + 1, count)
             )
         errors.extend(_producer_binding_errors(lines, i))
-        errors.extend(_inline_constructor_shape_errors(lines, i, path))
+        errors.extend(_producer_assignment_endpoint_errors(lines, i, path, needle))
+        errors.extend(_inline_constructor_shape_errors(lines, i, path, needle))
     if any(re.search(r"_sentry_get\s*\(\)\s*\{", line) for line in lines):
         errors.extend(
             _helper_positional_errors(
@@ -1408,7 +1497,8 @@ def scan_control(path, needle, want):
         if count != 1:
             errors.append("dispatch constructor line %s has %s dataset query keys" % (i + 1, count))
         errors.extend(_producer_binding_errors(lines, i))
-        errors.extend(_inline_constructor_shape_errors(lines, i, "dispatch control"))
+        errors.extend(_producer_assignment_endpoint_errors(lines, i, "dispatch control", needle))
+        errors.extend(_inline_constructor_shape_errors(lines, i, "dispatch control", needle))
     errors.extend(
         _helper_positional_errors(
             lines,
@@ -1561,9 +1651,11 @@ def scan_rotate(path):
             errors.append("rotate probe loop has no done terminator")
         else:
             get_refs = []
+            nested_control = _nested_control_conditional_map(lines, loop_index + 1, done_index, ("get",))
             for i in range(loop_index + 1, done_index):
                 for tokens, invocation in _line_invocations(lines[i], ("get",)):
-                    get_refs.append((i, _command_args(tokens, invocation["index"]), invocation["conditional"]))
+                    conditional = invocation["conditional"] or nested_control.get(i, {}).get(invocation["index"], False)
+                    get_refs.append((i, _command_args(tokens, invocation["index"]), conditional))
             if len(get_refs) != 1:
                 errors.append('rotate probe loop carries %d get invocations; exactly one get "$u" is required' % len(get_refs))
             else:
@@ -1600,12 +1692,14 @@ def scan_builder(path, dataset):
         g_count = shapes[0]["get_count"]
         if g_count != 1:
             errors.append("%s: organization /events/ --data-urlencode constructor carries curl -G/--get %s time(s), wanted exactly one" % (path, g_count))
-        if shapes[0]["explicit_post"] or shapes[0]["body_write"]:
-            errors.append("%s: organization /events/ constructor carries an explicit POST/body-write mode" % path)
+        if shapes[0]["explicit_method"] or shapes[0]["body_write"]:
+            errors.append("%s: organization /events/ constructor carries an explicit method/body-write mode" % path)
         if shapes[0]["url_option_count"]:
             errors.append("%s: organization /events/ constructor carries --url outside the fixed positional-URL subset" % path)
         if len(shapes[0]["positional"]) != 1:
             errors.append("%s: organization /events/ constructor carries %d positional URL operand(s), wanted exactly one" % (path, len(shapes[0]["positional"])))
+        elif not ORG_EVENTS_URL_RE.search(shapes[0]["positional"][0]):
+            errors.append("%s: organization /events/ constructor's sole positional operand is not an organization-events URL" % path)
     entries = URLENCODE_DATASET_RE.findall(line)
     if len(entries) != 1:
         errors.append(
@@ -1690,8 +1784,8 @@ def scan_sentry(path):
             errors.append("sentry-issue organization-events curl invocation shape is not exactly one executable curl command")
         elif shapes[0]["get_count"] != 1:
             errors.append("sentry-issue organization-events curl invocation does not carry exactly one curl -G/--get option")
-        elif shapes[0]["explicit_post"] or shapes[0]["body_write"]:
-            errors.append("sentry-issue organization-events curl invocation carries an explicit POST/body-write mode")
+        elif shapes[0]["explicit_method"] or shapes[0]["body_write"]:
+            errors.append("sentry-issue organization-events curl invocation carries an explicit method/body-write mode")
         elif shapes[0]["url_option_count"]:
             errors.append("sentry-issue organization-events curl invocation carries --url outside the fixed positional-URL subset")
         elif shapes[0]["positional"] != ["${QARGS[@]}", "$URL"]:

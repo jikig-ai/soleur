@@ -4,12 +4,14 @@
 Input is a curl spy capture: NUL-separated argv when available, otherwise one argv word per
 line. This is a runtime-artifact oracle for the fixed test corpus, not a general curl parser:
 unknown options are treated as value-taking so a spelling outside the corpus desynchronizes the
-parse and fails closed instead of being mistaken for the request.
+parse and fails closed instead of being mistaken for the request. Explicit method overrides,
+raw body/write channels, and opaque plus/bare/@file data operand forms are outside the fixed
+contract even when curl -G would otherwise move them into the query.
 """
 
 import re
 import sys
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, unquote_plus, urlsplit
 
 VALUE_OPTIONS = {
     "--output", "-o", "--max-time", "--connect-timeout", "--retry", "--noproxy",
@@ -43,6 +45,8 @@ def parse_argv(words):
         "data_values": [],
         "url_query_values": [],
         "urls": [],
+        "explicit_method_count": 0,
+        "body_write_count": 0,
         "errors": [],
     }
     end_options = False
@@ -62,6 +66,10 @@ def parse_argv(words):
             state["get_count"] += 1
             i += 1
             continue
+        if token in ("-I", "--head"):
+            state["explicit_method_count"] += 1
+            i += 1
+            continue
         if token in VALUE_OPTIONS:
             if i + 1 >= len(words):
                 state["errors"].append("option %s has no operand" % token)
@@ -73,6 +81,10 @@ def parse_argv(words):
                 state["url_query_values"].append(value)
             elif token == "--url":
                 state["urls"].append(value)
+            if token in ("--request", "-X"):
+                state["explicit_method_count"] += 1
+            elif token in ("--data", "-d", "--data-binary", "--data-raw", "--data-ascii", "--form", "-F", "--upload-file", "-T"):
+                state["body_write_count"] += 1
             i += 2
             continue
         if token.startswith(long_value_prefixes):
@@ -83,9 +95,20 @@ def parse_argv(words):
                 state["url_query_values"].append(value)
             elif option == "--url":
                 state["urls"].append(value)
+            if option == "--request":
+                state["explicit_method_count"] += 1
+            elif option in ("--data", "--data-binary", "--data-raw", "--data-ascii", "--form", "--upload-file"):
+                state["body_write_count"] += 1
             i += 1
             continue
-        if SHORT_ATTACHED_RE.match(token) or token in FLAG_OPTIONS:
+        if SHORT_ATTACHED_RE.match(token):
+            if token.startswith("-X"):
+                state["explicit_method_count"] += 1
+            elif token.startswith(("-d", "-F", "-T")):
+                state["body_write_count"] += 1
+            i += 1
+            continue
+        if token in FLAG_OPTIONS:
             i += 1
             continue
         if token.startswith("-"):
@@ -107,9 +130,28 @@ def url_dataset_values(url):
     return [value for key, value in parse_qsl(query, keep_blank_values=True) if key == "dataset"]
 
 
+def literal_operand_key_value(value):
+    """Return the fixed-corpus literal key/value pair, or None for opaque operand forms.
+
+    curl does not URL-encode the key before '=' in these operands, so a percent-encoded
+    dataset key reaches Sentry decoded as a real duplicate key. Values are intentionally
+    left undecoded: curl encodes value percent signs before sending, so an input value of
+    sp%61ns is not the literal dataset value spans. Bare operands and @file indirection are
+    outside the fixed contract because argv alone cannot prove what query they produce.
+    """
+    if not value or value.startswith(("+", "@")) or "=" not in value:
+        return None
+    key, operand_value = value.split("=", 1)
+    return (unquote_plus(key), operand_value)
+
+
 def operand_dataset_values(value):
-    if value == "dataset" or value.startswith("dataset="):
-        return [value.split("=", 1)[1] if "=" in value else ""]
+    parts = literal_operand_key_value(value)
+    if parts is None:
+        return []
+    key, operand_value = parts
+    if key == "dataset":
+        return [operand_value]
     return []
 
 
@@ -129,7 +171,18 @@ def contract_errors(words):
     url_dataset = [value for url in state["urls"] for value in url_dataset_values(url)]
     all_dataset = data_dataset + url_query_dataset + url_dataset
     events_urls = [url for url in state["urls"] if EVENTS_URL_RE.search(url)]
+    opaque_count = sum(
+        1
+        for operand in state["data_values"] + state["url_query_values"]
+        if literal_operand_key_value(operand) is None
+    )
 
+    if state["explicit_method_count"]:
+        errors.append("curl carries %d explicit method override(s), outside the fixed GET contract" % state["explicit_method_count"])
+    if state["body_write_count"]:
+        errors.append("curl carries %d raw body/write option(s), outside the fixed query contract" % state["body_write_count"])
+    if opaque_count:
+        errors.append("curl carries %d opaque plus/bare/@file data/url-query operand(s), outside the fixed literal query contract" % opaque_count)
     if state["get_count"] != 1:
         errors.append("curl carries effective -G/--get %d time(s), wanted exactly one" % state["get_count"])
     if len(state["urls"]) != 1:

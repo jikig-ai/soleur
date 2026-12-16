@@ -1907,9 +1907,75 @@ open(p, "w", encoding="utf-8").write(s)
 PY
 check_true "anthropic rejects a second positional URL beside the pinned events endpoint" scan_rejects_matching 'positional URL operand' builder "$WORK/anthropic-extra-positional-url/anthropic-admin-key-6297.sh" errors
 
+
+cat > "$WORK/direct-intermediate-reset-rewrite.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+curl --config - "$URL" < <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN")
+T="${URL/errors/spans}"
+URL="https://example.invalid/"
+URL="$T"
+curl --config - "$URL" < <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN")
+EOF
+check_true "an independent overwrite cannot launder a tainted intermediate producer rewrite" scan_rejects_matching 'fixed-corpus dataflow' direct "$WORK/direct-intermediate-reset-rewrite.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-backtick-intermediate-rewrite.sh" <<'EOF'
+URL="https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x"
+curl --config - "$URL" < <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN")
+T=`printf '%s' "${URL/errors/spans}"`
+URL="$T"
+curl --config - "$URL" < <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN")
+EOF
+check_true "backtick command substitution cannot launder an intermediate producer rewrite" scan_rejects_matching 'fixed-corpus dataflow' direct "$WORK/direct-backtick-intermediate-rewrite.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/direct-inline-referer-decoy.sh" <<'EOF'
+curl --config - --referer 'https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x' 'https://example.invalid/not-events' < <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN")
+EOF
+check_true "an inline constructor rejects pinned endpoint evidence carried only by --referer" scan_rejects_matching 'sole positional operand is not the pinned organization-events URL' direct "$WORK/direct-inline-referer-decoy.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/builder-referer-decoy.sh" <<'EOF'
+curl --disable --noproxy '*' -sS --fail --max-time 25 -G \
+  --data-urlencode "dataset=errors" \
+  --config - --referer 'https://example.invalid/api/0/organizations/example/events/' \
+  'https://example.invalid/not-events' \
+  < <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN")
+EOF
+check_true "a builder constructor rejects organization-events evidence carried only by --referer" scan_rejects_matching 'sole positional operand is not an organization-events URL' builder "$WORK/builder-referer-decoy.sh" errors
+
+mkdir -p "$WORK/rotate-dead-if-only-witness"
+cp "$REPO_ROOT/scripts/rotate-sentry-actions-ro-token.sh" "$WORK/rotate-dead-if-only-witness/rotate-sentry-actions-ro-token.sh"
+python3 - "$WORK/rotate-dead-if-only-witness/rotate-sentry-actions-ro-token.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+needle = 'code="$(get "$u")"'
+replacement = 'if false; then\n    get "$u"\n  fi\n  code=000'
+assert needle in s
+s = s.replace(needle, replacement, 1)
+open(p, "w", encoding="utf-8").write(s)
+PY
+check_true "rotate rejects a dead-if exact-get witness when it is the only get invocation" scan_rejects_matching "unconditional get \"\$u\"" rotate "$WORK/rotate-dead-if-only-witness/rotate-sentry-actions-ro-token.sh"
+
+
+cat > "$WORK/direct-assignment-printf-decoy.sh" <<'EOF'
+URL="https://example.invalid/not-events"; printf '%s\n' '/organizations/example/events/?dataset=errors&query=x'
+curl --config - "$URL" < <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN")
+EOF
+check_true "producer endpoint evidence cannot come from a sibling printf argument" scan_rejects_matching 'does not carry the pinned organization-events endpoint in its assignment RHS' direct "$WORK/direct-assignment-printf-decoy.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+
+cat > "$WORK/direct-head-method.sh" <<'EOF'
+curl --config - --head 'https://sentry.io/api/0/organizations/example/events/?dataset=errors&query=x' < <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN")
+EOF
+check_true "a direct constructor rejects curl's boolean HEAD method override" scan_rejects_matching 'explicit method/body-write mode' direct "$WORK/direct-head-method.sh" '/organizations/example/events/?dataset=errors&query=x' 1
+
+cat > "$WORK/builder-upload-file.sh" <<'EOF'
+curl --disable -G --upload-file /tmp/body --data-urlencode "dataset=errors" --config - 'https://sentry.io/api/0/organizations/example/events/' < <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN")
+EOF
+check_true "a builder constructor rejects curl's upload-file body-write mode" scan_rejects_matching 'explicit method/body-write mode' builder "$WORK/builder-upload-file.sh" errors
+
 # FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
 # back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
-MIN_CASES=184
+MIN_CASES=192
 if (( cases < MIN_CASES )); then
   printf 'FATAL: only %d cases ran, floor is %d (a gutted manifest reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1
