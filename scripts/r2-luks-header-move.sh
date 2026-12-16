@@ -326,6 +326,8 @@ resolve_tools() {
       T_DOPPLER="/usr/bin/doppler"
     elif [[ -x "/usr/local/bin/doppler" ]]; then
       T_DOPPLER="/usr/local/bin/doppler"
+    elif [[ -n "${HOME:-}" && -f "${HOME}/.local/bin/doppler" && ! -L "${HOME}/.local/bin/doppler" && -O "${HOME}/.local/bin/doppler" && -x "${HOME}/.local/bin/doppler" ]]; then
+      T_DOPPLER="${HOME}/.local/bin/doppler"
     fi
   fi
   PATH="/usr/bin:/bin"
