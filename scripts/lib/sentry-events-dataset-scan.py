@@ -29,7 +29,7 @@ DATASET_RE = re.compile(r"[?&]dataset=")
 URLENCODE_DATASET_RE = re.compile(
     r"--data-urlencode(?:\s+|=)([\"']?)dataset=([^\"'\s]+)\1"
 )
-G_RE = re.compile(r"(?:^|\s)(?:-G|--get)(?:\s|$)")
+G_RE = re.compile(r"(?<!\S)(?:-G|--get)(?=\s|$)")
 EXPLICIT_POST_RE = re.compile(
     r"(?:^|\s)(?:-XPOST|-X\s+POST|--request(?:=|\s+)POST)(?=\s|$)",
     re.IGNORECASE,
@@ -458,8 +458,11 @@ def scan_builder(path, dataset):
             % (path, len(constructors))
         ]
     line = lines[constructors[0]]
-    if not G_RE.search(line):
-        errors.append("%s: organization /events/ --data-urlencode constructor is missing curl -G" % path)
+    if not re.search(r"(?:^|[;|&]|\$\()\s*[\"']?\s*(?:curl|bc_curl)(?![A-Za-z0-9_])", line):
+        errors.append("%s: organization /events/ --data-urlencode constructor is not a command-position curl/helper invocation" % path)
+    g_count = len(G_RE.findall(line))
+    if g_count != 1:
+        errors.append("%s: organization /events/ --data-urlencode constructor carries curl -G/--get %s time(s), wanted exactly one" % (path, g_count))
     if _explicit_non_query_write(line):
         errors.append("%s: organization /events/ constructor carries an explicit POST/body-write mode" % path)
     entries = URLENCODE_DATASET_RE.findall(line)

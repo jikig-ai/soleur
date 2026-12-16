@@ -391,6 +391,7 @@ printf '%s\n' 'curl -G --data-urlencode '"'"'dataset=errors'"'"' --data-urlencod
 printf '%s\n' 'curl -G --data-urlencode '"'"'dataset=errors'"'"' --data-urlencode '"'"'dataset=discover'"'"' "https://sentry.io/api/0/organizations/acme/events/"' > "$WORK/builder-conflicting-discover.sh"
 printf '%s\n' 'curl --data-urlencode '"'"'dataset=errors'"'"' "https://sentry.io/api/0/organizations/acme/events/"' > "$WORK/builder-no-g.sh"
 printf '%s\n' 'curl -G -X POST --data-urlencode '"'"'dataset=errors'"'"' "https://sentry.io/api/0/organizations/acme/events/"' > "$WORK/builder-explicit-post.sh"
+printf '%s\n' 'curl -G -G --data-urlencode '"'"'dataset=errors'"'"' "https://sentry.io/api/0/organizations/acme/events/"' > "$WORK/builder-duplicate-g.sh"
 printf '%s\\ \n  --data-urlencode '"'"'dataset=errors'"'"' \\\n  "https://sentry.io/api/0/organizations/acme/events/"\n' 'curl -G' > "$WORK/builder-trailing-whitespace.sh"
 check_true "curl -G builder self-test accepts exactly one endpoint-paired dataset entry" scan_accepts builder "$WORK/builder-compliant.sh" errors
 check_true "curl -G builder self-test rejects a duplicated dataset entry" scan_rejects builder "$WORK/builder-duplicate.sh" errors
@@ -398,6 +399,7 @@ check_true "curl -G builder self-test rejects an errors+spans contradictory pair
 check_true "curl -G builder self-test rejects an errors+discover contradictory pair" scan_rejects builder "$WORK/builder-conflicting-discover.sh" errors
 check_true "--data-urlencode without -G is rejected as body data, not query text" scan_rejects builder "$WORK/builder-no-g.sh" errors
 check_true "curl -G with an explicit POST override is rejected as non-query transport" scan_rejects builder "$WORK/builder-explicit-post.sh" errors
+check_true "a duplicated -G token is rejected rather than counted as method presence" scan_rejects builder "$WORK/builder-duplicate-g.sh" errors
 check_true "backslash followed by trailing whitespace is not folded as shell continuation" scan_rejects builder "$WORK/builder-trailing-whitespace.sh" errors
 
 # Fixed-member and negative-control self-tests against mutated copies. These copies stay under
@@ -638,7 +640,7 @@ check_true "parity self-test rejects an audited manifest row missing from affect
 
 # FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
 # back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
-MIN_CASES=70
+MIN_CASES=71
 if (( cases < MIN_CASES )); then
   printf 'FATAL: only %d cases ran, floor is %d (a gutted manifest reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1

@@ -129,6 +129,11 @@ expect "vital-bearing pageload -> PASS" 0 "PASS: 1 vital-bearing"
 { row pageload; row pageload; } | rows_doc > "$WORK/f2"
 run_probe "$WORK/f2" > "$WORK/rc"
 expect "pageloads without any vital -> FAIL" 1 "FAIL: 2 /dashboard pageload"
+if grep -qF '  - pageload /dashboard @ 2026-09-30T09:00:00+00:00' "$WORK/out"; then
+  pass "FAIL detail renders the migrated transaction field beside the op"
+else
+  fail "FAIL detail renders the migrated transaction field beside the op :: $(cat "$WORK/out")"
+fi
 
 # 3 — NOT YET: zero rows at all. Absence of a sampled pageload is not evidence
 #    of a broken pipeline (0.1 sampling + a quiet day) — must never read as FAIL
@@ -291,7 +296,7 @@ fi
 
 # FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
 # back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
-MIN_CASES=29
+MIN_CASES=30
 if (( cases < MIN_CASES )); then
   printf 'FATAL: only %d cases ran, floor is %d (a gutted harness reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1
