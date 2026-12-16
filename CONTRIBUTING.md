@@ -25,7 +25,12 @@ Harness setup below covers Codex and Grok next; OpenCode is at the end of this s
 
 ### Codex
 
-From the repository or feature worktree root:
+For the [published Codex installation](knowledge-base/engineering/codex-onboarding.md), run
+`bash scripts/setup-codex.sh --project-only` from this checkout to add the two repository
+guards. The setup script also preserves a cached `soleur-codex` installation by default.
+
+To develop the plugin itself, use a separate Codex home without the published
+plugins. Run these commands from the repository or feature worktree root.
 
 ```bash
 bash scripts/setup-codex.sh
@@ -34,10 +39,10 @@ codex
 
 Review the project and plugin hooks in `/hooks`, then use `$soleur:go <intent>`.
 After plugin edits, repeat `codex plugin add soleur@soleur` and start a new
-session: Codex runs the installed cache, not the source directory.
-Run `node scripts/codex-plugin-smoke.mjs` to verify native discovery without
-model calls. See [Codex onboarding](knowledge-base/engineering/codex-onboarding.md)
-for the supported repository guards and remaining harness differences.
+session to refresh the local cache. Run `node scripts/codex-plugin-smoke.mjs`
+to check actual discovery and approval state without model calls.
+Run `bun scripts/test-codex-marketplace.ts` to exercise the published layout
+with temporary Codex homes and a local Git remote.
 
 With [Grok Build](https://docs.x.ai/build/overview), the same in-repo plugin loads automatically via the committed `.grok/config.toml` (project plugin path + Claude-compat hooks/MCP). From the repo root:
 

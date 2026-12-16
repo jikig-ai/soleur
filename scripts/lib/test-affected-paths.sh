@@ -1756,6 +1756,8 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "scripts/lib/git-data-rotate-stamp.sh"
   "scripts/lib/git-data-store-dirty-scan.sh"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
+  "scripts/build-codex-marketplace.mjs"
+  "scripts/publish-codex-marketplace.sh"
   "scripts/setup-codex.sh"
   "scripts/setup-cursor.sh"
   "scripts/setup-devin.sh"
