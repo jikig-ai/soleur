@@ -501,6 +501,7 @@ jobs:
           SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         run: |
           set -uo pipefail
           # shellcheck source=scripts/lib/bastion-boot-verify.sh
@@ -520,6 +521,10 @@ jobs:
         id: cancel_poweroff
         if: ${{ cancelled() && steps.apply.outcome != 'skipped' && steps.verify.outcome != 'success' && inputs.plan_only != true }}
         env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}
           PRE_IDS: ${{ steps.toctou.outputs.pre_ids }}
         run: |
           set -uo pipefail
@@ -529,11 +534,14 @@ jobs:
             echo "::error::could not load scripts/lib/bastion-boot-verify.sh — the replacement was NOT powered off. Power it off in the Hetzner console now."
             exit 1
           }
-          # The library's own verdict on both arms (Q-R7): a refusal (refused_no_preids) is not a failure.
+          # The library's own verdict on both arms (Q-R7): a refusal (refused_no_preids / refused_connector_guard) is not a failure.
           if _bbv_poweroff "${PRE_IDS:-}"; then
             echo "result=${_BBV_POWEROFF}" >> "$GITHUB_OUTPUT"
           else
             echo "result=${_BBV_POWEROFF:-failed}" >> "$GITHUB_OUTPUT"
+            if [[ "${_BBV_POWEROFF:-}" == refused_connector_guard ]]; then
+              _bbv_file_alert bastion-host-replace "cancelled run: connector guard REFUSED power-off — server ${_BBV_SERVER_ID:-unread} was left running to protect the sole live tunnel connector" "Do NOT power off soleur-bastion until web-2's connector is live; then replace." cancel-poweroff
+            fi
             exit 1
           fi
 
@@ -578,6 +586,8 @@ jobs:
           POWEROFF_RESULT: ${{ steps.verify.outputs.poweroff_result }}
           COMMENT_TARGET: ${{ steps.verify.outputs.comment_target }}
           COMMENT_RESULT: ${{ steps.verify.outputs.comment_result }}
+          CANCEL_COMMENT_TARGET: ${{ steps.cancel_poweroff.outputs.comment_target }}
+          CANCEL_COMMENT_RESULT: ${{ steps.cancel_poweroff.outputs.comment_result }}
           CANCEL_POWEROFF: ${{ steps.cancel_poweroff.outputs.result }}
         run: |
           # The power-off line states what the library REPORTED, never what it was meant to do.
@@ -586,11 +596,16 @@ jobs:
             absent) po="Not ready: no soleur-bastion server exists, so there was nothing to power off." ;;
             old_untouched) po="Not ready: the only soleur-bastion is the pre-apply server; it was left untouched (the apply did not replace it)." ;;
             refused_no_preids) po="**power-off REFUSED: the pre-apply id set was missing or malformed.** Check the Hetzner project for which soleur-bastion is this run's." ;;
+            refused_connector_guard) po="**power-off REFUSED by connector guard: the replacement was left running to protect the sole live tunnel connector.** Do NOT power it off until web-2's connector is live." ;;
             failed) po="**power-off FAILED — the replacement may be running.** Power it off in the Hetzner console now (Servers > soleur-bastion > Power > Power off)." ;;
             not_needed) po="Ready: no power-off was needed." ;;
             "") po="Power-off: no verdict recorded (boot-verify did not run to completion)." ;;
             *) po="**power-off: UNKNOWN verdict (boot-verify recorded a result this summary does not map) — the replacement may be running.** Power it off in the Hetzner console now." ;;
           esac
+          if [[ -n "${CANCEL_COMMENT_RESULT}" ]]; then
+            COMMENT_TARGET="${CANCEL_COMMENT_TARGET}"
+            COMMENT_RESULT="${CANCEL_COMMENT_RESULT}"
+          fi
           case "${COMMENT_RESULT}" in
             posted) cm="A new issue was filed: ${COMMENT_TARGET} (label action-required)." ;;
             failed) cm="**The issue \"${COMMENT_TARGET}\" was NOT filed**; file it by hand with the run URL and label action-required." ;;
@@ -604,6 +619,7 @@ jobs:
             absent) po="Cancelled: no soleur-bastion server exists (the apply did not create one), so there was nothing to power off." ;;
             old_untouched) po="Cancelled: only the pre-apply soleur-bastion exists; it was left untouched." ;;
             refused_no_preids) po="**power-off after a cancel REFUSED: the pre-apply id set was missing or malformed, so nothing was powered off.** Check the Hetzner project for which soleur-bastion is this run's." ;;
+            refused_connector_guard) po="**power-off after a cancel REFUSED by connector guard: the replacement was left running to protect the sole live tunnel connector.** Do NOT power it off until web-2's connector is live." ;;
             failed) po="**power-off FAILED after a cancel — the replacement may be running.** Power it off in the Hetzner console now." ;;
             "") ;;
             *) po="**power-off after a cancel: UNKNOWN verdict (the cancel step recorded a result this summary does not map) — the replacement may be running.** Power it off in the Hetzner console now." ;;
@@ -656,7 +672,11 @@ jobs:
             success/success) ;;
             */failure) ;;
             skipped/skipped) echo "::notice::no apply ran (an earlier step failed or the run was cancelled); this is not a verdict on the host. ${next}" ;;
-            success/*) echo "::error::apply succeeded but boot-verify did not reach a verdict (outcome '${VERIFY_OUTCOME}') — the replacement is UNVERIFIED and may be running; power it off in the Hetzner console and read the runbook"; exit 1 ;;
+            success/*)
+              if [[ "${CANCEL_POWEROFF}" == refused_connector_guard ]]; then
+                echo "::error::apply succeeded, boot-verify did not reach a verdict (outcome '${VERIFY_OUTCOME}'), and connector guard REFUSED power-off — do NOT power it off in the Hetzner console until web-2's connector is live; read the runbook"; exit 1
+              fi
+              echo "::error::apply succeeded but boot-verify did not reach a verdict (outcome '${VERIFY_OUTCOME}') — the replacement is UNVERIFIED and may be running; power it off in the Hetzner console and read the runbook"; exit 1 ;;
             cancelled/*) echo "::warning::apply was cancelled mid-flight — inspect Terraform state and the Hetzner project before any re-dispatch. ${po} ${next}" ;;
             *) echo "::error::unrecognised outcome pair '${APPLY_OUTCOME}/${VERIFY_OUTCOME}' — do not treat this run as verified"; exit 1 ;;
           esac
