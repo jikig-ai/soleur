@@ -30,7 +30,16 @@ RECUT_RUNBOOK="${ROOT}/knowledge-base/engineering/operations/runbooks/registry-l
 TMP="$(mktemp -d)"
 trap 'rm -rf -- "$TMP"' EXIT
 
-assert_fixture_dir() { case "${1-}" in /*) : ;; *) exit 2 ;; esac; }
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
 
 passes=0
 fails=0
@@ -749,14 +758,13 @@ if [[ -x "$WRAPPER" ]]; then
     _bg_fail "TS-5 CDPATH immunity" "$_rc" "$_out"
   fi
 
-  _rel_parent="$(mktemp -d "/tmp/bg-rel-test.XXXXXXXX")"
+  _rel_parent="${TMP}/bg-rel-parent"
   mkdir -p "${_rel_parent}/reltmp"
   _log="${TMP}/ts5-reltmp.log"
   _out=""
   _rc=0
   _out="$(BG_TEST_TMPDIR="reltmp" _bg_exec_wrapper "$WRAPPER" "$_rel_parent" "line" "yes" "$_clean_p" "$_log")" || _rc=$?
   _rel_left="$(find "${_rel_parent}/reltmp" -mindepth 1 -maxdepth 1 2>/dev/null || true)"
-  rm -rf -- "$_rel_parent"
   if [[ "$_rc" -eq 0 && "$(cat "$_log")" == *"CALL apply"* && -z "$_rel_left" ]]; then
     _bg_pass "TS-5 relative TMPDIR canonicalizes before cd INFRA_DIR and cleans up"
   else
