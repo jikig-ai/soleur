@@ -239,35 +239,69 @@ describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => 
 
   /**
    * AST census on the TypeScript compiler API: a direct call site is a
-   * CallExpression whose callee identifier resolves — directly, via an
-   * import alias, or via simple identifier-assignment aliases
-   * (`const make = createOpencodeCodeAdapter`) — to the adapter factory.
-   * Comment-proof and multiline-proof by construction (the parser owns
-   * both); recursive over server/ in the real-tree row below.
+   * CallExpression whose callee resolves to the adapter factory — directly,
+   * via an import alias, an identifier-assignment alias, an ObjectBindingPattern
+   * destructuring binding (source-agnostic key match, CTO T1), a member-assignment
+   * alias (`const m = oc.createOpencodeCodeAdapter` or `oc["..."]`) including
+   * alias chains, a property-access callee, or a string-literal element-access
+   * callee. Comment-proof and multiline-proof by construction (the parser owns
+   * both). This is a tripwire with a stated shape envelope, not shape
+   * completeness: `.call`/`.apply`/`.bind`, dynamic computed keys, parenthesized
+   * callees, and re-export indirection are named residuals; the spawn-time
+   * branded-verdict re-check in the adapter path remains the runtime mitigation.
+   * Recursive over server/ in the real-tree row below.
    */
   function findDirectCallSites(files: { path: string; content: string }[]): string[] {
+    const FACTORY = "createOpencodeCodeAdapter";
     const hits: string[] = [];
     for (const f of files) {
       if (ALLOWED_PATH.test(f.path.replaceAll("\\", "/"))) continue;
       const sf = ts.createSourceFile(f.path, f.content, ts.ScriptTarget.Latest, true);
-      const resolved = new Set<string>(["createOpencodeCodeAdapter"]);
+      const resolved = new Set<string>([FACTORY]);
       // Pass 1: import bindings (`{ createOpencodeCodeAdapter as makeOc }`,
       // plus any import of that name from the adapter module under its own name).
       const visitImports = (node: ts.Node): void => {
         if (ts.isImportDeclaration(node) && node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings)) {
           for (const el of node.importClause.namedBindings.elements) {
             const imported = el.propertyName?.text ?? el.name.text;
-            if (imported === "createOpencodeCodeAdapter") resolved.add(el.name.text);
+            if (imported === FACTORY) resolved.add(el.name.text);
           }
         }
         ts.forEachChild(node, visitImports);
       };
       visitImports(sf);
-      // Pass 2 (fixpoint): identifier-assignment aliases of a resolved name.
+      // Pass 2 (CTO T1): source-agnostic destructuring of the factory name;
+      // any ObjectBindingPattern binding keyed FACTORY resolves its local name.
+      const visitDestructure = (node: ts.Node): void => {
+        if (ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name)) {
+          for (const el of node.name.elements) {
+            const key = el.propertyName
+              ? (ts.isIdentifier(el.propertyName) || ts.isStringLiteral(el.propertyName) ? el.propertyName.text : undefined)
+              : (ts.isIdentifier(el.name) || ts.isStringLiteral(el.name) ? el.name.text : undefined);
+            if (key === FACTORY && ts.isIdentifier(el.name)) resolved.add(el.name.text);
+          }
+        }
+        ts.forEachChild(node, visitDestructure);
+      };
+      visitDestructure(sf);
+      // Pass 3 (fixpoint): identifier-assignment aliases of a resolved name, and
+      // member-assignment aliases whose initializer is a PropertyAccess or a
+      // string-literal ElementAccess naming the factory.
       const aliases: [string, string][] = [];
       const visitVars = (node: ts.Node): void => {
-        if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isIdentifier(node.initializer)) {
-          aliases.push([node.name.text, node.initializer.text]);
+        if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+          const init = node.initializer;
+          if (ts.isIdentifier(init)) {
+            aliases.push([node.name.text, init.text]);
+          } else if (ts.isPropertyAccessExpression(init) && init.name.text === FACTORY) {
+            aliases.push([node.name.text, FACTORY]);
+          } else if (
+            ts.isElementAccessExpression(init)
+            && ts.isStringLiteral(init.argumentExpression)
+            && init.argumentExpression.text === FACTORY
+          ) {
+            aliases.push([node.name.text, FACTORY]);
+          }
         }
         ts.forEachChild(node, visitVars);
       };
@@ -282,16 +316,28 @@ describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => 
       let found = false;
       const visitCalls = (node: ts.Node): void => {
         if (found) return;
-        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && resolved.has(node.expression.text)) {
-          found = true;
-          return;
-        }
-        // Namespace-member callee (`oc.createOpencodeCodeAdapter(...)`): the
-        // member name is this module's factory name; flag it regardless of the
-        // origin object (a false positive here costs a rename, a miss costs Guard 1).
-        if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "createOpencodeCodeAdapter") {
-          found = true;
-          return;
+        if (ts.isCallExpression(node)) {
+          const callee = node.expression;
+          if (ts.isIdentifier(callee) && resolved.has(callee.text)) {
+            found = true;
+            return;
+          }
+          // Namespace-member callee (`oc.createOpencodeCodeAdapter(...)`): the
+          // member name is this module's factory name; flag it regardless of the
+          // origin object (a false positive here costs a rename, a miss costs Guard 1).
+          if (ts.isPropertyAccessExpression(callee) && callee.name.text === FACTORY) {
+            found = true;
+            return;
+          }
+          // String-literal element-access callee (`oc["createOpencodeCodeAdapter"](...)`).
+          if (
+            ts.isElementAccessExpression(callee)
+            && ts.isStringLiteral(callee.argumentExpression)
+            && callee.argumentExpression.text === FACTORY
+          ) {
+            found = true;
+            return;
+          }
         }
         ts.forEachChild(node, visitCalls);
       };
@@ -354,6 +400,83 @@ describe("Guard 1 harness row 5 — direct-adapter census (AST, #14182)", () => 
     }];
     expect(findDirectCallSites(subdirBasename)).toEqual(["server/zz-probe-base/opencode-code-adapter.ts"]);
     expect(findDirectCallSites([])).toEqual([]);
+  });
+
+  it("new shapes: destructured/member-assignment/element-access rows redden; unrelated controls stay green", () => {
+    // Must-RED: destructuring of the factory name (CTO T1: source-agnostic key match).
+    const destructuredNamespace = [{
+      path: "server/destructured-namespace.ts",
+      content: "import * as oc from './opencode-code-adapter'; const { createOpencodeCodeAdapter } = oc; const a = createOpencodeCodeAdapter(t, a2);",
+    }];
+    expect(findDirectCallSites(destructuredNamespace)).toEqual(["server/destructured-namespace.ts"]);
+    const destructuredRenamed = [{
+      path: "server/destructured-renamed.ts",
+      content: "import * as oc from './opencode-code-adapter'; const { createOpencodeCodeAdapter: makeOc } = oc; const a = makeOc(t, a2);",
+    }];
+    expect(findDirectCallSites(destructuredRenamed)).toEqual(["server/destructured-renamed.ts"]);
+    const destructuredRequire = [{
+      path: "server/destructured-require.ts",
+      content: "const { createOpencodeCodeAdapter } = require('./opencode-code-adapter'); const a = createOpencodeCodeAdapter(t, a2);",
+    }];
+    expect(findDirectCallSites(destructuredRequire)).toEqual(["server/destructured-require.ts"]);
+    const destructuredRequireBound = [{
+      path: "server/destructured-require-bound.ts",
+      content: "const oc = require('./opencode-code-adapter'); const { createOpencodeCodeAdapter } = oc; const a = createOpencodeCodeAdapter(t, a2);",
+    }];
+    expect(findDirectCallSites(destructuredRequireBound)).toEqual(["server/destructured-require-bound.ts"]);
+    const destructuredAnySource = [{
+      path: "server/destructured-any-source.ts",
+      content: "const alias = oc; const { createOpencodeCodeAdapter } = alias; const a = createOpencodeCodeAdapter(t, a2);",
+    }];
+    expect(findDirectCallSites(destructuredAnySource)).toEqual(["server/destructured-any-source.ts"]);
+    // Must-RED: member-assignment aliases (property access / string-literal element access) and chains.
+    const memberPropertyAlias = [{
+      path: "server/member-property-alias.ts",
+      content: "import * as oc from './opencode-code-adapter'; const m = oc.createOpencodeCodeAdapter; const a = m(t, a2);",
+    }];
+    expect(findDirectCallSites(memberPropertyAlias)).toEqual(["server/member-property-alias.ts"]);
+    const memberElementAlias = [{
+      path: "server/member-element-alias.ts",
+      content: "import * as oc from './opencode-code-adapter'; const m = oc[\"createOpencodeCodeAdapter\"]; const a = m(t, a2);",
+    }];
+    expect(findDirectCallSites(memberElementAlias)).toEqual(["server/member-element-alias.ts"]);
+    const chainedMemberAlias = [{
+      path: "server/chained-member-alias.ts",
+      content: "import * as oc from './opencode-code-adapter'; const m = oc.createOpencodeCodeAdapter; const n = m; const a = n(t, a2);",
+    }];
+    expect(findDirectCallSites(chainedMemberAlias)).toEqual(["server/chained-member-alias.ts"]);
+    // Must-RED: string-literal element-access callees (both quote spellings).
+    const elementCalleeDouble = [{
+      path: "server/element-callee-double.ts",
+      content: "import * as oc from './opencode-code-adapter'; const a = oc[\"createOpencodeCodeAdapter\"](t, a2);",
+    }];
+    expect(findDirectCallSites(elementCalleeDouble)).toEqual(["server/element-callee-double.ts"]);
+    const elementCalleeSingle = [{
+      path: "server/element-callee-single.ts",
+      content: "import * as oc from './opencode-code-adapter'; const a = oc['createOpencodeCodeAdapter'](t, a2);",
+    }];
+    expect(findDirectCallSites(elementCalleeSingle)).toEqual(["server/element-callee-single.ts"]);
+    // Must-PASS: unrelated destructuring/element access, dynamic key, destructuring without a call.
+    const unrelatedDestructure = [{
+      path: "server/unrelated-destructure.ts",
+      content: "import * as oc from './opencode-code-adapter'; const { other } = oc; other(t, a2);",
+    }];
+    expect(findDirectCallSites(unrelatedDestructure)).toEqual([]);
+    const unrelatedElement = [{
+      path: "server/unrelated-element.ts",
+      content: "import * as oc from './opencode-code-adapter'; const a = oc[\"other\"](t, a2);",
+    }];
+    expect(findDirectCallSites(unrelatedElement)).toEqual([]);
+    const dynamicElement = [{
+      path: "server/dynamic-element.ts",
+      content: "import * as oc from './opencode-code-adapter'; const key = 'createOpencodeCodeAdapter'; const a = oc[key](t, a2);",
+    }];
+    expect(findDirectCallSites(dynamicElement)).toEqual([]);
+    const destructureNoCall = [{
+      path: "server/destructure-no-call.ts",
+      content: "import * as oc from './opencode-code-adapter'; const { createOpencodeCodeAdapter } = oc;",
+    }];
+    expect(findDirectCallSites(destructureNoCall)).toEqual([]);
   });
 
   it("real tree: recursive scan finds no direct call site outside the allowed files", () => {
