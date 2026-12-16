@@ -14,11 +14,13 @@ const h = vi.hoisted(() => ({
   flag: { on: false } as { on: boolean; subreason?: string },
   flagReads: 0,
   mirror: false,
+  mirrorThrows: false,
   refusals: [] as Array<[string, string, unknown]>,
   spawns: 0,
   generation: 0,
   flagThrows: false,
   configured: false,
+  configuredThrows: false,
   notices: [] as Array<[string, string, unknown]>,
   errorReports: [] as unknown[][],
   warnReports: [] as unknown[][],
@@ -40,11 +42,17 @@ vi.mock("@/server/credential-broker/flag", () => ({
     if (h.flagThrows) throw new Error("synthetic flag reader fault");
     return h.flag;
   }),
-  credentialBrokerMirrorOn: () => h.mirror,
+  credentialBrokerMirrorOn: () => {
+    if (h.mirrorThrows) throw new Error("synthetic mirror read fault");
+    return h.mirror;
+  },
 }));
 vi.mock("@/lib/feature-flags/server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/feature-flags/server")>()),
-  flagsmithClientConfigured: () => h.configured,
+  flagsmithClientConfigured: () => {
+    if (h.configuredThrows) throw new Error("synthetic flagsmithConfigured fault");
+    return h.configured;
+  },
 }));
 // CTO R2: the unreadable-flag report, debounced as the real mirrors are (one claim per key and class).
 vi.mock("@/server/observability", async (importOriginal) => {
@@ -86,6 +94,7 @@ import {
   resolveBrokerPosture,
   __sessionScopeOrRefuseForTests as sessionScopeOrRefuse,
   startBrokerChain,
+  verifyBrokerMirrorBootPosture,
 } from "@/server/credential-broker/b1-seam";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
 import { BROKER_TOKEN_PERMISSIONS } from "@/server/credential-broker/session-scope";
@@ -112,8 +121,10 @@ beforeEach(() => {
   h.flag = { on: false, subreason: "off" };
   h.flagReads = 0;
   h.mirror = false;
+  h.mirrorThrows = false;
   h.flagThrows = false;
   h.configured = false;
+  h.configuredThrows = false;
   h.refusals.length = 0;
   h.notices.length = 0;
   h.errorReports.length = 0;
@@ -252,6 +263,25 @@ describe("the cold-dispatch posture", () => {
     expect(second).toMatchObject({ kind: "refused", stage: "spawn-failed" });
     expect(h.refusals.at(-1)).toEqual([CONV, "spawn-failed", { step: "admission" }]);
   });
+
+  // CPO P6-d (#13946): a conversation refused at flag-unreadable must not stay wedged once Flagsmith answers.
+  it.each(["read-failed", "fell-back"] as const)(
+    "CPO P6-d: after flag-unreadable (%s) refusal at mirror 1, next cold dispatch resolves fresh off and admitted postures once Flagsmith answers",
+    async (subreason) => {
+      h.mirror = true;
+      const first = await resolveBrokerPosture(session(), reads({ on: false, subreason }));
+      expect(first).toEqual({ kind: "refused", stage: "flag-unreadable", generation: h.generation });
+
+      // Recovery 1: non-broker workspace gets fresh kind: "off" once Flagsmith returns definite off.
+      const recoveredOff = await resolveBrokerPosture(session(), reads({ on: false, subreason: "off" }));
+      expect(recoveredOff).toEqual({ kind: "off" });
+
+      // Recovery 2: B-1-admitted workspace gets fresh kind: "admitted" once Flagsmith returns on.
+      h.b1Decision = { admit: true };
+      const recoveredAdmitted = await resolveBrokerPosture(session(), reads(ON));
+      expect(recoveredAdmitted.kind).toBe("admitted");
+    },
+  );
 });
 
 describe("the gated spawn (Guard 12 row 2)", () => {
@@ -497,6 +527,63 @@ describe("the unreadable-flag report (CTO R2)", () => {
     await unreadable("no-workspace");
     expect(h.errorReports).toEqual([]);
     expect(h.warnReports).toEqual([]);
+  });
+});
+
+// CPO P6-a / CTO-2 limb (1) (#13946): boot-time mirror self-check fires reportBrokerFlagUnreadable("fell-back", true)
+// iff mirror === true && !flagsmithClientConfigured(), never throws, and is wired non-blockingly at server.listen.
+describe("CPO P6-a boot-time mirror posture self-check (CTO-2 limb 1)", () => {
+  it.each([
+    [false, false, 0],
+    [false, true, 0],
+    [true, true, 0],
+    [true, false, 1],
+  ] as const)("mirror=%s, flagsmithClientConfigured=%s -> errorReports=%d, warnReports=0", (mirror, configured, expectedErrors) => {
+    h.mirror = mirror;
+    h.configured = configured;
+    expect(() => verifyBrokerMirrorBootPosture()).not.toThrow();
+    expect(h.warnReports).toEqual([]);
+    expect(h.errorReports).toHaveLength(expectedErrors);
+    if (expectedErrors === 1) {
+      expect(h.errorReports[0]![0]).toBeNull();
+      expect(h.errorReports[0]![1]).toMatchObject({
+        feature: "egress-chain",
+        op: "flag-unreadable",
+        tags: { mirror: "1", subreason: "fell-back" },
+        extra: { flagsmith_configured: false },
+        fingerprint: ["egress-chain-flag-unreadable", "mirror-1", "fell-back"],
+      });
+    }
+  });
+
+  it("never throws when flagsmithClientConfigured() throws, and fails closed by emitting mirror=1 fell-back report", () => {
+    h.mirror = true;
+    h.configuredThrows = true;
+    expect(() => verifyBrokerMirrorBootPosture()).not.toThrow();
+    expect(h.warnReports).toEqual([]);
+    expect(h.errorReports).toHaveLength(1);
+    expect(h.errorReports[0]![1]).toMatchObject({
+      feature: "egress-chain",
+      op: "flag-unreadable",
+      tags: { mirror: "1", subreason: "fell-back" },
+      extra: { flagsmith_configured: false },
+    });
+  });
+
+  it("never throws when credentialBrokerMirrorOn() throws", () => {
+    h.mirrorThrows = true;
+    expect(() => verifyBrokerMirrorBootPosture()).not.toThrow();
+    expect(h.errorReports).toEqual([]);
+    expect(h.warnReports).toEqual([]);
+  });
+
+  it("server/index.ts invokes verifyBrokerMirrorBootPosture() non-blockingly inside server.listen", () => {
+    const src = readFileSync(join(APP, "server/index.ts"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    const listenIdx = src.indexOf("server.listen(");
+    expect(listenIdx).toBeGreaterThan(-1);
+    const afterListen = src.slice(listenIdx);
+    expect(afterListen).toMatch(/verifyBrokerMirrorBootPosture\s*\(\s*\)|\.then\(\s*verifyBrokerMirrorBootPosture\s*\)/);
+    expect(afterListen).not.toMatch(/await\s+verifyBrokerMirrorBootPosture\b/);
   });
 });
 

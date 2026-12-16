@@ -67,6 +67,7 @@ import { verifyC4RenderSandboxOnce } from "./c4-render";
 import { verifyAgentSandboxHardening } from "./agent-runner-sandbox-config";
 import { verifyOuterWrapInterpose } from "./agent-runner-query-options";
 import { verifyOuterWrapRealizedIsolation } from "./agent-outer-wrap";
+import { verifyBrokerMirrorBootPosture } from "./credential-broker/b1-seam";
 import { startWatchdogDispatchClock } from "./watchdog-dispatch-clock";
 import { startWorkspaceTreeErasureReconciler } from "./workspace-tree-erasure-reconciler";
 import { startWorkspaceTreeOrphanSweep } from "./workspace-tree-orphan-sweep";
@@ -464,6 +465,11 @@ app.prepare().then(() => {
             extra: { err: String(err) },
           }),
         );
+      // #13946 CPO P6-a / CTO-2 limb (1): if the broker env mirror is 1 while no
+      // Flagsmith client is configured, emit reportBrokerFlagUnreadable("fell-back", true)
+      // at boot so Sentry pages immediately instead of waiting for a live dispatch.
+      // Report-only and non-throwing; /health stays untouched.
+      void Promise.resolve().then(verifyBrokerMirrorBootPosture);
     }
   });
 

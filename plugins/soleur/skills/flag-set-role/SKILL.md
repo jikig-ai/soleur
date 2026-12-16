@@ -108,11 +108,11 @@ After the operator reports the flip ran, verify it without asking them to open a
 the web app. Walk the ladder in order; rungs 0 to 2 each end in an action you take, and rung 3
 is the closed operator-only list:
 
-0. **Read the flip back.** For a prd role flip, run `soleur:flag-list` (`--json`) and confirm
+0. **Read the flip back.** For a prd role flip (and for `--org` flips of `ORG_MIRROR_FLAGS` flags such as `credential-broker`), run `soleur:flag-list` (`--json`) and confirm
    Flagsmith, `server.ts` and Doppler agree on the new state. A Doppler-only flip does not
    reach the running container until a redeploy (the "Doppler env values on prd" bullet under
-   `postmerge` Production Debugging); do not smoke-test before it. An `--org` flip and a
-   non-prd flip have no Doppler mirror: their read-back is `flip.sh`'s own eval re-verify plus
+   `postmerge` Production Debugging); do not smoke-test before it. Other `--org` flips and
+   non-prd flips have no Doppler mirror: their read-back is `flip.sh`'s own eval re-verify plus
    the `<flag>-orgs` segment membership in `flag-list --json`.
 1. **LLM-free behaviour in trigger paths** (the conversation-in-rail flow): run the harness
    yourself with the `postmerge` Phase 5.5 step 2 command. Or read CI's verdict, but only from
@@ -173,7 +173,7 @@ The script (full procedure in [scripts/flip.sh](./scripts/flip.sh)):
 5. **Print pre/post matrix.** Show current (env × segment) enablement table and the proposed delta.
 6. **Operator ack.** Wait for a typed `yes` at the terminal prompt (per `hr-menu-option-ack-not-prod-write-auth`); anything else exits `1`. No flag skips it, and with no TTY the script already stopped at exit `64` before step 2.
 7. **Flip Flagsmith.** For each env, POST to `/api/v1/environments/{env_id}/features/{feature_id}/versions/` with `feature_states_to_create` (first-time) OR `feature_states_to_update` (subsequent), `publish_immediately: true`.
-8. **Mirror Doppler (only on `role=prd` flip).** Run `doppler secrets set FLAG_<X>=<0|1> -p soleur -c dev` AND `-c prd` via stdin-piped 0600 temp file (no CLI-arg leak).
+8. **Mirror Doppler (only on `role=prd` flip).** Run `doppler secrets set FLAG_<X>=<0|1> -p soleur -c dev` AND `-c prd` via stdin (no CLI-arg leak), followed by mandatory post-write `doppler secrets get --plain` read-back (exits `4` on mismatch). For `ORG_MIRROR_FLAGS` flags (`credential-broker`), `role=prd on` also verifies non-empty `FLAGSMITH_ENVIRONMENT_KEY` in Doppler `prd` first.
 9. **Re-verify.** Re-fetch state in both envs and assert matches proposed.
 
 **Org targeting (when `--org <orgId>` is provided):**
@@ -187,7 +187,7 @@ The script (full procedure in [scripts/flip.sh](./scripts/flip.sh)):
 7. **Write membership.** Re-read the segment immediately before the PUT (shrinks the read-modify-write window), then PUT the conditions array rebuilt from the fresh read (one `EQUAL` condition per org).
 8. **Eval-layer re-verify (the load-bearing check).** Evaluate the flag for a transient identity carrying the `orgId` trait (the production `getIdentityFlags("org:<orgId>:<role>", {role, orgId}, transient)` path, against `edge.api.flagsmith.com`): assert the **target** org resolves `enabled == (on)` AND the **control** org resolves `enabled == false`. Membership-set equality alone is NOT sufficient — a missing override, or an override present in only one env, leaves the flag OFF while the org is "in" the segment. Eval propagation is polled (eventual, completes within seconds).
 
-No Doppler mirror runs for org-targeting (segment membership is not reflected in env vars per ADR-038/ADR-043 — a per-org-only flag falls back **OFF** on a Flagsmith outage). No fallback-fidelity check applies (org-targeting modifies segment rule definitions, not per-env role overrides).
+No Doppler mirror runs for ordinary org-targeting flags (segment membership is not reflected in env vars per ADR-038/ADR-043 — a per-org-only flag falls back **OFF** on a Flagsmith outage). **Exception (`ORG_MIRROR_FLAGS`, currently `credential-broker`, #13946 D1(i) / CTO-3):** because `credential-broker` must fail closed rather than fall back to unscoped tokens on a Flagsmith outage, `--org on` verifies non-empty `FLAGSMITH_ENVIRONMENT_KEY` in Doppler `prd` and writes + reads back `FLAG_CREDENTIAL_BROKER=1` in Doppler `dev` and `prd` **before** the Flagsmith segment PUT; `--org off` runs Flagsmith PUT + eval-verify first and clears Doppler to `0` **only** when post-PUT org membership is empty and `role-prd` is not `true` in either env (failing closed to `1` if `role-prd` cannot be read). No fallback-fidelity check applies (org-targeting modifies segment rule definitions, not per-env role overrides).
 
 **Detach from the shared segment (when `--detach-shared` is provided):**
 
@@ -205,7 +205,7 @@ This is the migration verb (#4617), not a routine flip — it moves a feature of
 - `1` — fallback-fidelity rule violated (caller error), or the operator did not type `yes` (`SOLEUR_BOOTSTRAP_ABORTED stage=ack`; nothing written).
 - `2` — prerequisite missing (Doppler not authed, FLAGSMITH_MANAGEMENT_API_KEY unset, flag not in RUNTIME_FLAGS), a usage error, or an unknown flag (including the removed prompt-skip flag).
 - `3` — Flagsmith API error (network, 5xx, auth). On a write run this can fire AFTER the WORM audit row was appended (append-before-flip), so a failed write leaves an audit row with no matching change, and the dev env may already be flipped when the prd call fails: read the state back with `soleur:flag-list --json`, then re-run the same command (a retry appends a second, later audit row) and record the orphan row (what, when, why) in the issue. A `feature_states_to_update … segment: This field is required` response on an existing-override flip means a checkout older than the 2026-10-23 fix: update the branch and re-run.
-- `4` — Doppler write failed (skill aborts — Flagsmith state is now ahead of Doppler; operator must reconcile), or the WORM audit append failed before any write.
+- `4` — Doppler write or mandatory post-write read-back failed (or `FLAGSMITH_ENVIRONMENT_KEY` missing/empty in `prd` for an `ORG_MIRROR_FLAGS` enable), or the WORM audit append failed before any write.
 - `64` — a write run with no TTY (`SOLEUR_BOOTSTRAP_INPUT_REQUIRED`): nothing was fetched or changed; hand the command to the operator (above).
 
 ## Sharp edges
@@ -215,7 +215,7 @@ This is the migration verb (#4617), not a routine flip — it moves a feature of
 - The `dev off` rejection (Step 4) catches the case where prd is currently on AND you want to remove the dev cohort's preview. The correct sequence is: flip `prd off` first (which auto-flips both segments off via env-var mirror semantics, sort of), then leave dev where you want it. The plan's `dev off / prd on` case is intentionally unreachable.
 - Doppler mirror writes (Step 8) happen sequentially: dev first, then prd. If dev write fails, prd is not attempted (avoids cross-config divergence). Exit code 4.
 - The `<flag>-orgs` segment is project-level in Flagsmith, not environment-level. A membership (conditions) change affects all environments; the ON feature-state override is applied per-env to both. This is by design (ADR-043: the segment rule is the per-org gate, the override makes the flag ON for matched orgs).
-- No Doppler mirror runs for `--org` operations — per-org segment membership is not reflected in env vars, so a per-org-only flag falls back **OFF** on a Flagsmith outage (env-var = 0). Verify `FLAG_<X>` is `0` in prd Doppler before relying on this for a legally-sensitive flag.
+- No Doppler mirror runs for ordinary `--org` operations — per-org segment membership is not reflected in env vars, so a per-org-only flag falls back **OFF** on a Flagsmith outage (env-var = 0). Opt-in `ORG_MIRROR_FLAGS` (`credential-broker`) is the explicit exception: `flip.sh` mirrors `FLAG_CREDENTIAL_BROKER` to both `dev` and `prd` with pre-PUT enable ordering, `FLAGSMITH_ENVIRONMENT_KEY` pre-check, fail-closed `role-prd` check on disable, and mandatory post-write read-back (covered by `plugins/soleur/test/flip-credential-broker-org-mirror.test.sh`).
 - The segment uses `EQUAL` conditions (one per org) inside an `ANY` rule, not a single `IN` condition. Matching is case-sensitive. An empty `<flag>-orgs` (last org removed) matches nobody → the flag is OFF for all via that segment.
 - Re-verify is at the **evaluation** layer (identity + orgId trait), not segment membership: a correct membership set with a missing/one-env override silently leaves the flag OFF. The control-org assertion catches a leak to a non-targeted org.
 - `resolve_segment_id` uses `GET /segments/` without pagination. Safe with a handful of segments; may need pagination as the per-feature segment count grows.

@@ -2,13 +2,13 @@
 category: operations
 tags: [sentry, better-stack, credential-broker, egress-chain, approval-queue, issue-11637]
 date: 2026-12-11
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
 # Credential broker alerts (#11637)
 
-Four Sentry issue alerts cover the credential broker. This runbook has one section for each, plus a section for the
-`egress-chain` Sentry issues that have no alert rule. All four rules are in
+Five Sentry issue alerts cover the credential broker. This runbook has one section for each, plus a section for the
+`egress-chain` Sentry issues that have no alert rule. All five rules are in
 `apps/web-platform/infra/sentry/issue-alerts.tf` and `alert-reference.json`. The push to `main` applies them
 (`apply-sentry-infra.yml`).
 
@@ -18,9 +18,10 @@ Four Sentry issue alerts cover the credential broker. This runbook has one secti
 | `approval-vend-unshown` | an Owner's approve refused with AP409 (the card did not show the current request) | Sentry (issue alert) + Better Stack (the op's warn line) | `APPROVAL_OPS.vendUnshown`, `server/approval/ops.ts` |
 | `egress-chain-dead` | a live credential chain stopped | Sentry (issue alert) + Better Stack (`SOLEUR_EGRESS_CHAIN_DEAD`) | `markChainDead`, `server/egress-chain.ts` |
 | `egress-chain-refused` | a B-1-admitted session got no chain (`mint-failed` or `spawn-failed`) | Sentry (issue alert) + Better Stack (`spawn-step-failed`) | `reportEgressChainRefused`, `server/egress-chain.ts` |
+| `egress-chain-flag-unreadable` | the broker flag is unreadable while the env mirror reads 1 (or boot detects `FLAG_CREDENTIAL_BROKER=1` with no Flagsmith client) | Sentry (issue alert) | `reportBrokerFlagUnreadable` / `verifyBrokerMirrorBootPosture`, `server/credential-broker/b1-seam.ts` |
 
 Each rule has an empty trigger group, so every matching event sends an email. The throttle is `frequency_minutes` per
-Sentry issue (52, 53, 51 and 54). Every emitter sets a fingerprint, so each discriminator gets its own issue:
+Sentry issue (52, 53, 51, 54 and 55). Every emitter sets a fingerprint, so each discriminator gets its own issue:
 (reason, subreason), the approval row, or the chain stage. **Resolve an issue after triage. Never archive it:** an
 archived issue stops paging.
 
@@ -162,7 +163,7 @@ dispose, a separate `feature:github-app op:revoke-installation-token` issue appe
 cannot starve the throttle for `mint-failed` or `spawn-failed`). `extra` holds `conversationId`, plus `step` on pre-spawn
 `spawn-failed` refusals (`posture`, `admission`, `no-channel-deps`, `channel-deps`, `hash-key`, `forwarder-spawn`).
 **Better Stack:** for failures inside `spawnEgressChain`, search `op:spawn-step-failed` (warn level; carries `step` from
-`root`, `tmpfs`, `certs`, `render`, `hook`, `handshake`, `readiness`, `probe`, `arm`) and the session's scrubbed child
+`chain-cap`, `root`, `tmpfs`, `certs`, `render`, `hook`, `handshake`, `readiness`, `probe`, `arm`) and the session's scrubbed child
 lines (`egress chain child line`):
 
 ```bash
@@ -176,13 +177,13 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2
 chain started. The session took the mint-failed posture (no in-sandbox GitHub egress; platform tools and running sessions
 are unaffected), and the agent received a one-time refusal notice. Non-paging `b1-refused` events reach Sentry under
 their own `["egress-chain-refused", "b1-refused"]` issue and are excluded from this alert; `scope-empty`, `web-off`, and
-`flag-unreadable` are pino info lines only (`flag-unreadable` at `mirror:1` has its own section below).
+`flag-unreadable` are pino info lines only (`flag-unreadable` at `mirror:1` pages via `## egress-chain-flag-unreadable` below).
 
 | Stage | What failed | Read first / Action |
 |---|---|---|
 | `mint-failed` | The scoped GitHub App installation token could not be minted (or failed repository-scope readback). | Check GitHub's status and `feature:github-app` Sentry issues from the same window (private key, installation access, or GitHub API 5xx). If the GitHub App installation lost access to a listed repo, fix the installation; do not fall back to an unscoped token. |
 | `spawn-failed` (pre-spawn, `extra.step` set) | `startBrokerChain` refused before invoking `spawnEgressChain`: `hash-key` (`SENTRY_USERID_PEPPER` unset/empty), `channel-deps` / `no-channel-deps`, `forwarder-spawn`, `posture`, or `admission`. | For `hash-key`, restore `SENTRY_USERID_PEPPER` in Doppler `prd` and redeploy (same root cause as `approval-key-unavailable`). For `forwarder-spawn` or `channel-deps`, search Better Stack for `<conversationId>` and compare against the latest deploy (`gh run list --workflow web-platform-release.yml --event workflow_run -L 5`). |
-| `spawn-failed` (in-spawn, `op:spawn-step-failed` in Better Stack) | `spawnEgressChain` failed at step `root`, `tmpfs`, `certs`, `render`, `hook`, `handshake`, `readiness`, `probe`, or `arm`, and tore down its group, token, and tmpfs dir cleanly. | Read the `step` field on `op:spawn-step-failed` and the session's `egress chain child line` entries in Better Stack. `tmpfs`/`root` points to `/dev/shm` mount or quota; `hook`/`handshake`/`readiness`/`probe` right after a release points to a broken hook bundle or `iron-proxy` binary in the image. |
+| `spawn-failed` (in-spawn, `op:spawn-step-failed` in Better Stack) | `spawnEgressChain` failed at step `chain-cap`, `root`, `tmpfs`, `certs`, `render`, `hook`, `handshake`, `readiness`, `probe`, or `arm`, and tore down its group, token, and tmpfs dir cleanly. | Read the `step` field on `op:spawn-step-failed` and the session's `egress chain child line` entries in Better Stack. `chain-cap` means the host hit its 4-chain concurrency cap (`MAX_CONCURRENT_EGRESS_CHAINS`); the conversation recovers on next cold dispatch once a slot frees. `tmpfs`/`root` points to `/dev/shm` mount or quota; `hook`/`handshake`/`readiness`/`probe` right after a release points to a broken hook bundle or `iron-proxy` binary in the image. |
 
 **Action.** One event is one session; a new conversation retries cold dispatch cleanly. Repeated `mint-failed` or
 `spawn-failed` events across sessions after a release indicate a deploy regression or broken dependency: compare the first
@@ -209,9 +210,9 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   reads 0, a read that fails or falls back resolves off and the session gets today's token. An unreadable flag is also
   reported, with no workspace or conversation id, as `feature:egress-chain op:flag-unreadable` (tags `mirror` and
   `subreason`; `extra.flagsmith_configured`), once per process per mirror value per subreason per 5-minute window: error
-  level while the mirror reads 1, a warning for a failed read while it reads 0, nothing for a fallen-back read at mirror 0
-  (CTO fix-round R2, fix-round-2 R2). Only `mirror:1` is an outage. `flagsmith_configured: false` means the process has no
-  Flagsmith client, so every read falls back.
+  level while the mirror reads 1 (paged by `egress-chain-flag-unreadable`, below), a non-paging warning for a failed read
+  while it reads 0, nothing for a fallen-back read at mirror 0 (CTO fix-round R2, fix-round-2 R2, CTO-4). Only `mirror:1`
+  is an outage. `flagsmith_configured: false` means the process has no Flagsmith client, so every read falls back.
 - **`channel-dep-failed`** (tags `request` and `code` from closed sets; fingerprint
   `["egress-chain-channel-dep-failed", <request>, <code>]`; `extra.conversationId`). A failure inside one of the
   dispatcher-side socketpair channel dependencies (`readFlag`, `readWebAccess`, `listLive`, `consume`, `createVend`),
@@ -266,20 +267,23 @@ gh run view <run-id> --log-failed | grep SOLEUR_IRON_PROXY_FETCH_FAILED
 | `verify` | The offline signature check failed: a possible tamper | Do not bypass, and do not re-run the release until `iron-proxy-image-mirror.yml` in `verify` mode has re-checked the pinned GHCR copy against `iron-proxy-cosign.env`. Open a security issue with the run link. |
 | `extract`, `sha256` | The binary is missing from the image or its sha256 differs from the committed constant | Do not bypass. Treat it as a supply-chain event: open a security issue with the run link. |
 
-## The broker flag is unreadable while the mirror reads 1 (`flag-unreadable`)
+## egress-chain-flag-unreadable
 
-**Layer:** Sentry, `feature:egress-chain op:flag-unreadable` with tag `mirror:1`, at error level. It is reported at most
-once per 5 minutes per process per subreason, and `extra.flagsmith_configured` says whether the process has a
-Flagsmith client.
-The per-session `chain-refused` lines at stage `flag-unreadable` are info only.
+**Layer:** Sentry issue alert (`frequency_minutes = 55`, `trigger_conditions = []`), matching `feature:egress-chain`,
+`op:flag-unreadable`, and tag `mirror:1`, at error level (`fingerprint: ["egress-chain-flag-unreadable", "mirror-1", <subreason>]`).
+It is reported at most once per 5 minutes per process per subreason on cold dispatch (`resolveBrokerPosture`) and once at
+container boot (`verifyBrokerMirrorBootPosture` when `FLAG_CREDENTIAL_BROKER=1` and no Flagsmith client is configured).
+`extra.flagsmith_configured` says whether the process has a Flagsmith client. `mirror:0` warnings are excluded from this
+alert. The per-session `chain-refused` lines at stage `flag-unreadable` are info only.
 
-**User effect.** New repository sessions lose in-sandbox `git`/`gh` to GitHub. The push, pull request and read
-tools keep working, and running sessions are unaffected (CPO fix-round-2 P6).
+**User effect.** New repository sessions lose in-sandbox `git`/`gh` to GitHub. The push and read tools keep working, and
+running sessions are unaffected (CPO fix-round-2 P6, P6-c).
 
 **Fix.** Restore Flagsmith reads: check Flagsmith's status and the shared reader's own Sentry issue from the same
 window. With `flagsmith_configured: false`, the process has no Flagsmith client, so every read falls back. Restore
-the client configuration and redeploy. Setting the mirror `FLAG_CREDENTIAL_BROKER` to 0 is not an outage fix while
-any production workspace has the flag on: it hands every session today's unscoped token (CTO R1).
+the client configuration (`FLAGSMITH_ENVIRONMENT_KEY` in Doppler `prd`) and redeploy. Setting the mirror
+`FLAG_CREDENTIAL_BROKER` to 0 is not an outage fix while any production workspace has the flag on: it hands every
+session today's unscoped token (CTO R1). Resolve the Sentry issue after triage; never archive it.
 
 **If the window passes 30 minutes,** the incident owner posts the user-effect sentence above on the support channel
 in force.
