@@ -111,20 +111,25 @@ Consequences above.
 
 1. **Opt-in CI parallel scheduling unblocked in `scripts/test-all.sh`.**
    `_pj_resolve_run_mode()` no longer forces serial mode unconditionally when
-   `CI` is set: `CI` + unset `SOLEUR_TEST_JOBS` remains silent serial (`want=1`),
-   while explicit `CI` + `SOLEUR_TEST_JOBS > 1` engages the pooled lane
-   scheduler without a local session-state lock (unless
-   `SOLEUR_DISABLE_SESSION_STATE=1` is set). `export -n TEST_TIMING_LOG` keeps
+   `CI` is set: `CI` with unset (`want=""`) or explicit `1` (`want=1`, checked
+   before `bash < 5.1`) `--jobs`/`SOLEUR_TEST_JOBS` remains silent serial,
+   while explicit truthy `CI=true`/`CI=1` + `--jobs`/`SOLEUR_TEST_JOBS` `> 1` or
+   `auto` engages the pooled lane scheduler without a local session-state lock
+   (unless `SOLEUR_DISABLE_SESSION_STATE=1` is set; falsy `CI=false`/`CI=0`
+   fails closed to `reason=lock-not-held`). `export -n TEST_TIMING_LOG` keeps
    nested child-suite runners from appending into the shard's own timing file,
    and `_lane_suite_file()` in `scripts/lib/test-suite-lanes.sh` skips safe
    leading `python3` flags (`-I`, `-B`, `-u`, `-s`, `-S`, `-E`, `-O`, `-OO`)
-   while failing closed to `*` on `-c`, unknown flags, and bare `-m pytest`.
+   while failing closed to `*` on `-c`, unknown flags, and unsafe `-m pytest`
+   shapes (bare, value-taking flags, or multi-target).
 2. **Global `export GIT_OPTIONAL_LOCKS=0` rejected empirically.** Exporting
    `GIT_OPTIONAL_LOCKS=0` into suite child environments caused archived
    operator-bootstrap scripts with strict `GIT_*` allowlists to refuse exit 64
-   (`SOLEUR_P5_ENV_REFUSED`, smoke run `49515382807`). Across all 180 subsequent
-   A/B shard legs without it, zero `.git/index.lock` errors occurred; the
-   existing `repo:index` lane token provides sufficient isolation.
+   (`SOLEUR_P5_ENV_REFUSED`, smoke run `49515382807`). Across all 180 kept A/B
+   shard legs (276 subsequent legs total) without it, zero `.git/index.lock`
+   errors occurred; if an untagged live-repo `git` caller ever flakes in a
+   future parallel run, isolate that suite with `repo:index` rather than
+   exporting `GIT_*` globally.
 3. **`.github/workflows/ci.yml` remains serial today (negative A/B rollout
    verdict); `.github/workflows/main-health-monitor.yml` remains serial.** A
    controlled 3-arm × 5-run interleaved real-CI A/B (`W=1` vs `W=2` vs `W=4`,
@@ -132,13 +137,22 @@ Consequences above.
    - `W=4` failed reliability (`2/60` 4-wide CPU-starvation flakes) and shard
      balance (`obs_max / BOUND_PERFECT = 1.5694 > 1.30`).
    - `W=2` passed reliability (`0/60` flakes, `856/856` exact `suite-timings.tsv`
-     parity) and cut p50 by `-11.5%` to `-43.0%` on 11/12 shards, but missed the
-     rollout gates (`-10.7%` overall slowest-leg p50 vs `>= 15%`, and `1.3017 >
-     1.30` balance ratio) solely because Leg 8/12 hosts monolithic
-     `scripts/test-all-affected-c` (`1,147–1,963 s`, `#14159`).
-4. **Serial `suite-durations.tsv` baseline preserved; rollout sequenced behind
-   `#14159`.** Serial suite durations remain the canonical manifest baseline
-   (no re-pricing from parallel timings). Follow-up `#14252` tracks flipping
-   `SOLEUR_TEST_JOBS: "2"` in `ci.yml` once `#14159` splits Leg 8/12 below 600 s
-   and stripping comment-only `lock:test-all` derivations in
+     parity) and cut p50 by `-11.5%` to `-43.0%` on 11/12 shards (`-23.0%` to
+     `-43.0%` on 9/12), but missed Gate 1 (`-10.7%` overall slowest-leg p50 vs
+     `>= 15%`) and Gate 3 (`1.3017 > 1.30` balance ratio) because Leg 8/12
+     hosts monolithic `scripts/test-all-affected-c` (`1,147–1,963 s`, `#14159`),
+     where a `3/5` vs `2/5` slow-VM draw swung Leg 8/12's `N=5` median even as
+     its p90 improved `-12.4%` (`2,664 -> 2,334 s`).
+4. **Serial `suite-durations.tsv` baseline preserved while `ci.yml` stays
+   serial; rollout sequenced behind `#14159`.** No re-pricing from A/B parallel
+   timings lands in `#14131` (CTO T5). Follow-up `#14252` tracks: (a) flipping a
+   fixed integer `SOLEUR_TEST_JOBS: "2"` (not `auto`, per `ADR-133`/`ADR-242`)
+   via `ci.yml` step `env:` (preserving `run: bash scripts/test-all.sh scripts`
+   verbatim for `terraform-target-parity.test.ts` G2f) once `#14159` splits Leg
+   8/12 below 600 s; (b) settling the post-rollout ADR-240 provenance split
+   (`main-health-monitor.yml` does not upload `suite-timings-scripts-*`, and
+   `W=2` inflates per-suite concurrent walls by `+18.2%` `BOUND_PERFECT`, so
+   `#14252` must choose between adopting `W=2` `merge_group` timings with
+   one-time G1/census reconciliation vs emitting serial timing artifacts from a
+   serial source); and (c) stripping comment-only `lock:test-all` derivations in
    `scripts/lib/test-suite-lanes.sh`.

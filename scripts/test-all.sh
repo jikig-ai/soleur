@@ -2259,11 +2259,12 @@ _pj_resolve_run_mode() {
   if ! declare -F lane_tokens_for >/dev/null 2>&1 || ! declare -F lane_tokens_has_star >/dev/null 2>&1; then
     _pj_say_serial "lane-table-unavailable (scripts/lib/test-suite-lanes.sh)"; return 0
   fi
-  # Under CI, each matrix shard runs on an isolated ephemeral runner VM where
-  # tc_acquire intentionally skips the cross-worktree advisory lock (LOCK_SKIPPED_CI,
-  # ADR-133 Decision 3). Honor SOLEUR_DISABLE_SESSION_STATE=1 uniformly in both local
-  # and CI runs (matching tc_acquire's precedence in scripts/lib/test-contention.sh).
-  if (( _pj_lock_held != 1 )) && [[ -z "${CI:-}" || "${SOLEUR_DISABLE_SESSION_STATE:-}" == "1" ]]; then
+  # Under CI (truthy CI=true or CI=1 — never falsy CI=false/CI=0), each matrix
+  # shard runs on an isolated ephemeral runner VM where tc_acquire intentionally
+  # skips the cross-worktree advisory lock (LOCK_SKIPPED_CI, ADR-133 Decision 3).
+  # Honor SOLEUR_DISABLE_SESSION_STATE=1 uniformly in both local and CI runs
+  # (matching tc_acquire's precedence in scripts/lib/test-contention.sh).
+  if (( _pj_lock_held != 1 )) && [[ ( "${CI:-}" != "true" && "${CI:-}" != "1" ) || "${SOLEUR_DISABLE_SESSION_STATE:-}" == "1" ]]; then
     _pj_say_serial "lock-not-held (the advisory lock was skipped, unavailable or contended)"; return 0
   fi
   local nproc_v mem_mb per_cap ceiling width

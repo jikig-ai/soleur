@@ -197,13 +197,24 @@ py_check() {  # <want> <argv...>
     py_ok=0
   fi
 }
-py_check "scripts/synthetic-py-target.py" python3 -I scripts/synthetic-py-target.py
+for _pf in -I -B -u -s -S -E -O -OO; do
+  py_check "scripts/synthetic-py-target.py" python3 "$_pf" scripts/synthetic-py-target.py
+done
 py_check "scripts/synthetic-py-target.py" python3 -I -B scripts/synthetic-py-target.py
+py_check "scripts/synthetic-py-target.py" python -B scripts/synthetic-py-target.py
 py_check "scripts/foo.py" python3 -I -m unittest scripts.foo
 py_check "tests/foo.py" python3 -m pytest tests/foo.py
+py_check "tests/foo.py" python3 -I -m pytest -q tests/foo.py
+py_check "tests/foo.py" python3 -m pytest tests/foo.py -q
 py_check "" python3 -c "pass"
 py_check "" python3 -W ignore scripts/foo.py
+py_check "" python3 -I
+py_check "" python3 -- scripts/foo.py
+py_check "" python3 -m http.server
 py_check "" python3 -m pytest
+py_check "" python3 -m pytest -q
+py_check "" python3 -m pytest -c pyproject.toml
+py_check "" python3 -m pytest tests/a.py tests/b.py
 # Use Section 1's enumerated tok_of entry rather than spelling the script path literal
 # (a path literal would pull its knowledge-base/ reads into test-affected-kb-consumers).
 if [[ -z "${seen_label[scripts/lint-cve-safe-status-live]:-}" ]]; then
@@ -213,11 +224,18 @@ elif lane_tokens_has_star "${tok_of[scripts/lint-cve-safe-status-live]-*}"; then
   printf '  7 row wrong: scripts/lint-cve-safe-status-live derived star tokens=%q\n' "${tok_of[scripts/lint-cve-safe-status-live]-}"
   py_ok=0
 fi
-for bad_case in "c" "W" "bare"; do
+# Real readable empty file so any parser leak derives "" instead of passing vacuously on ! -r.
+_PY_S7_DIR="$(mktemp -d)"
+trap 'rm -rf "$_PY_S7_DIR"' EXIT
+_PY_S7_FILE="$_PY_S7_DIR/clean.py"
+: > "$_PY_S7_FILE"
+for bad_case in "c" "W" "bare" "pt-c" "pt-multi"; do
   case "$bad_case" in
-    c)    bad_toks="$(lane_tokens_for "synthetic/py-c" python3 -c "pass")" ;;
-    W)    bad_toks="$(lane_tokens_for "synthetic/py-W" python3 -W ignore scripts/foo.py)" ;;
-    bare) bad_toks="$(lane_tokens_for "synthetic/py-bare" python3 -m pytest)" ;;
+    c)        bad_toks="$(lane_tokens_for "synthetic/py-c" python3 -c "$_PY_S7_FILE")" ;;
+    W)        bad_toks="$(lane_tokens_for "synthetic/py-W" python3 -W ignore "$_PY_S7_FILE")" ;;
+    bare)     bad_toks="$(lane_tokens_for "synthetic/py-bare" python3 -m pytest)" ;;
+    pt-c)     bad_toks="$(lane_tokens_for "synthetic/py-pt-c" python3 -m pytest -c "$_PY_S7_FILE")" ;;
+    pt-multi) bad_toks="$(lane_tokens_for "synthetic/py-pt-multi" python3 -m pytest "$_PY_S7_FILE" "$_PY_S7_FILE")" ;;
   esac
   if ! lane_tokens_has_star "$bad_toks"; then
     printf '  7 row wrong: fail-closed case %s did not derive * (got=%q)\n' "$bad_case" "$bad_toks"
@@ -225,7 +243,7 @@ for bad_case in "c" "W" "bare"; do
   fi
 done
 if (( py_ok == 1 )); then
-  pass "_lane_suite_file skips safe python3 flags (-I, -B) and fails closed to * on -c, unknown flags, and bare -m pytest"
+  pass "_lane_suite_file skips all 8 safe python3 flags and fails closed to * on -c, unknown flags, and unsafe -m pytest shapes"
 else
   fail "_lane_suite_file python3 flag-skipping / fail-closed contract violated"
 fi

@@ -54,7 +54,7 @@ REPO_ROOT="$(pwd)"
 export REPO_ROOT
 
 PASSES=0; FAILURES=0
-MIN_PASSES_FLOOR=109  # the full green count (100 + 9 for A12 #14131); raise it in the same edit that adds an arm
+MIN_PASSES_FLOOR=111  # the full green count (100 + 11 for A12 #14131); raise it in the same edit that adds an arm
 pass() { PASSES=$((PASSES + 1)); printf '[pass] %s\n' "$1"; }
 fail() { FAILURES=$((FAILURES + 1)); printf '[FAIL] %s\n' "$1"; }
 dump() { sed 's/^/    /' <<<"${1:-}"; }
@@ -1404,8 +1404,8 @@ fi
 
 # --- A12: CI parallel opt-in, TEST_TIMING_LOG demotion & GIT_OPTIONAL_LOCKS (#14131) ---
 # A12a: CI=true with _pj_lock_held=0 and unset SOLEUR_TEST_JOBS stays silent serial.
-ARM_CI=true ARM_LOCK_HELD=0 run_arm clean "" || true
-if [[ "$ARM_RC" == "0" ]] && ! grep -q '\[parallel\] mode engaged' <<<"$ARM_OUT" && ! grep -q 'serial fallback' <<<"$ARM_OUT"; then
+ARM_CI=true ARM_LOCK_HELD=0 run_arm one "" || true
+if [[ "$ARM_RC" == "0" ]] && grep -qE '^=== 1/1 suites passed ===$' <<<"$ARM_OUT" && ! grep -q '\[parallel\] mode engaged' <<<"$ARM_OUT" && ! grep -q 'serial fallback' <<<"$ARM_OUT"; then
   pass "A12a — CI=true with _pj_lock_held=0 and unset SOLEUR_TEST_JOBS runs silent serial"
 else
   fail "A12a — CI unset-width arm wrong (rc=$ARM_RC)"; dump "$ARM_OUT"
@@ -1438,28 +1438,37 @@ else
   fail "A12b — CI=true parallel opt-in did not overlap independent fixtures"; dump "$(cat "$FIXTURES/timeline.log" 2>/dev/null || true)"
 fi
 
-# A12c: CI=true with SOLEUR_DISABLE_SESSION_STATE=1 honors the emergency kill-switch and falls back to serial.
-ARM_CI=true ARM_LOCK_HELD=0 ARM_DISABLE_SS=1 run_arm clean 2 || true
-if [[ "$ARM_RC" == "0" ]] && grep -q 'serial fallback — reason=lock-not-held' <<<"$ARM_OUT" && ! grep -q '\[parallel\] mode engaged' <<<"$ARM_OUT"; then
+# A12c: CI=true with SOLEUR_DISABLE_SESSION_STATE=1 honors the emergency kill-switch and falls back to serial;
+# falsy CI=false with _pj_lock_held=0 also fails closed to serial (reason=lock-not-held).
+ARM_CI=true ARM_LOCK_HELD=0 ARM_DISABLE_SS=1 run_arm one 2 || true
+if [[ "$ARM_RC" == "0" ]] && grep -qE '^=== 1/1 suites passed ===$' <<<"$ARM_OUT" && grep -q 'serial fallback — reason=lock-not-held' <<<"$ARM_OUT" && ! grep -q '\[parallel\] mode engaged' <<<"$ARM_OUT"; then
   pass "A12c — CI=true with SOLEUR_DISABLE_SESSION_STATE=1 falls back to serial (reason=lock-not-held)"
 else
   fail "A12c — SOLEUR_DISABLE_SESSION_STATE=1 kill-switch did not hold under CI (rc=$ARM_RC)"; dump "$ARM_OUT"
 fi
+ARM_CI=false ARM_LOCK_HELD=0 run_arm one 2 || true
+if [[ "$ARM_RC" == "0" ]] && grep -qE '^=== 1/1 suites passed ===$' <<<"$ARM_OUT" && grep -q 'serial fallback — reason=lock-not-held' <<<"$ARM_OUT" && ! grep -q '\[parallel\] mode engaged' <<<"$ARM_OUT"; then
+  pass "A12c — falsy CI=false with _pj_lock_held=0 fails closed to serial (reason=lock-not-held)"
+else
+  fail "A12c — falsy CI=false bypassed advisory-lock guard (rc=$ARM_RC)"; dump "$ARM_OUT"
+fi
 
 # A12d: CI=true with explicit SOLEUR_TEST_JOBS=1 resolves silent serial.
-ARM_CI=true ARM_LOCK_HELD=0 run_arm clean 1 || true
-if [[ "$ARM_RC" == "0" ]] && ! grep -q '\[parallel\] mode engaged' <<<"$ARM_OUT" && ! grep -q 'serial fallback' <<<"$ARM_OUT"; then
+ARM_CI=true ARM_LOCK_HELD=0 run_arm one 1 || true
+if [[ "$ARM_RC" == "0" ]] && grep -qE '^=== 1/1 suites passed ===$' <<<"$ARM_OUT" && ! grep -q '\[parallel\] mode engaged' <<<"$ARM_OUT" && ! grep -q 'serial fallback' <<<"$ARM_OUT"; then
   pass "A12d — CI=true with explicit SOLEUR_TEST_JOBS=1 runs silent serial"
 else
   fail "A12d — CI explicit jobs=1 arm wrong (rc=$ARM_RC)"; dump "$ARM_OUT"
 fi
 
-# A12e: TEST_TIMING_LOG demotion, GIT_OPTIONAL_LOCKS=0 export in parallel mode, and dual-row timing parity.
-n_tldem="$(grep -c '^export -n TEST_TIMING_LOG$' "$TARGET" || true)"
-if [[ "$n_tldem" == "1" ]]; then
-  pass "A12e — scripts/test-all.sh carries exactly one 'export -n TEST_TIMING_LOG'"
+# A12e: TEST_TIMING_LOG demotion, GIT_OPTIONAL_LOCKS absence (not exported globally), and dual-row timing parity.
+n_tldem="$(sed 's/#.*$//' "$TARGET" | grep -cE '^[[:space:]]*export -n TEST_TIMING_LOG[[:space:]]*$' || true)"
+tldem_ln="$(sed 's/#.*$//' "$TARGET" | grep -nE '^[[:space:]]*export -n TEST_TIMING_LOG[[:space:]]*$' | head -n1 | cut -d: -f1 || true)"
+wd_ln="$(grep -n '# wd-default-arm-begin' "$TARGET" | head -n1 | cut -d: -f1 || true)"
+if [[ "$n_tldem" == "1" && -n "$tldem_ln" && -n "$wd_ln" && "$tldem_ln" -lt "$wd_ln" ]]; then
+  pass "A12e — scripts/test-all.sh carries exactly one 'export -n TEST_TIMING_LOG' before # wd-default-arm-begin"
 else
-  fail "A12e — expected one 'export -n TEST_TIMING_LOG', found $n_tldem"
+  fail "A12e — expected one 'export -n TEST_TIMING_LOG' before # wd-default-arm-begin (count=$n_tldem ln=${tldem_ln:-none} wd=${wd_ln:-none})"
 fi
 assert_fixture_dir "$TMP"
 A12E_PROBE="$TMP/envprobe.a12e"
@@ -1468,6 +1477,11 @@ rm -f "$A12E_PROBE" "$A12E_TIMING"; : > "$A12E_TIMING"
 export PROBE_OUT="$A12E_PROBE"
 TIMING_FILE="$A12E_TIMING" ARM_CI=true ARM_LOCK_HELD=0 run_arm envprobe2 2 || true
 unset PROBE_OUT
+if [[ "$ARM_RC" == "0" ]] && grep -q '\[parallel\] mode engaged — width=2 ' <<<"$ARM_OUT"; then
+  pass "A12e — envprobe2 actually engaged CI parallel mode (width=2)"
+else
+  fail "A12e — envprobe2 did not engage CI parallel mode (rc=$ARM_RC)"; dump "$ARM_OUT"
+fi
 if [[ "$ARM_RC" == "0" && "$(sed -n 4p "$A12E_PROBE" 2>/dev/null)" == "absent" ]]; then
   pass "A12e — TEST_TIMING_LOG is not in the environment of a suite spawned under CI parallel mode"
 else
@@ -1478,10 +1492,10 @@ if [[ "$ARM_RC" == "0" && "$(sed -n 5p "$A12E_PROBE" 2>/dev/null)" == "absent" ]
 else
   fail "A12e — GIT_OPTIONAL_LOCKS leaked into parallel worker (rc=$ARM_RC, line5='$(sed -n 5p "$A12E_PROBE" 2>/dev/null || true)')"; dump "$ARM_OUT"
 fi
-if awk -F'\t' '$1=="envprobe" && $2 ~ /^[0-9]+$/ {e=1} $1=="okfixture" && $2 ~ /^[0-9]+$/ {o=1} END {exit !(e && o)}' "$A12E_TIMING"; then
-  pass "A12e — outer CI parallel runner recorded valid numeric-ms timing rows for both envprobe and okfixture"
+if awk -F'\t' '$1=="envprobe" && $2 ~ /^[0-9]+$/ {e++} $1=="okfixture" && $2 ~ /^[0-9]+$/ {o++} END {exit !(e==1 && o==1 && NR==2)}' "$A12E_TIMING"; then
+  pass "A12e — outer CI parallel runner recorded exactly 2 valid numeric-ms timing rows (envprobe and okfixture)"
 else
-  fail "A12e — timing log missing envprobe or okfixture row: $(tr '\t\n' '>|' < "$A12E_TIMING" 2>/dev/null || true)"; dump "$ARM_OUT"
+  fail "A12e — timing log missing or duplicated envprobe/okfixture rows: $(tr '\t\n' '>|' < "$A12E_TIMING" 2>/dev/null || true)"; dump "$ARM_OUT"
 fi
 
 # --- Done --------------------------------------------------------------------

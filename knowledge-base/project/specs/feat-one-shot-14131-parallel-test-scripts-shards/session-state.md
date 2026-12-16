@@ -21,3 +21,10 @@ None
 
 - constraint: Verify git config user.name and git config user.email before committing (Jean Deruelle, jean.deruelle at jikigai.com).
 - constraint: Prefer targeted suites plus scripts/pre-push-ratchet-lane.sh when --capacity reports a sibling gate in flight.
+
+## Work Phase (2026-12-15)
+
+- Status: complete (supersedes Plan Phase line 12 coordinates/decisions where empirically amended)
+- `export -n TEST_TIMING_LOG` landed in `scripts/test-all.sh` top-level `export -n` block (before `# wd-default-arm-begin`); global `export GIT_OPTIONAL_LOCKS=0` was empirically rejected and removed in `50ec2b92c9` after smoke1 (`49515382807`) triggered `SOLEUR_P5_ENV_REFUSED` in `operator-agent-runnable.test.sh` (0 `.git/index.lock` errors across 180 kept A/B legs / 276 subsequent legs total).
+- Parallel-only flake fixes landed: `route-budget-fit.test.sh` `region()` `awk` stdin drain (`e3ae880e1d`) and 5 `*` overrides in `scripts/lib/test-suite-lanes.sh` (`review-seat-guard-hook`, `apply-delivery-gap-follower`, `test-all-parallel-scheduler`, `test-all-parallel-benchmark`, `keyward-enroll-readback`).
+- 3-arm × 5-run A/B verdict (CTO T1): NO-ROLLOUT on `.github/workflows/ci.yml` (`W=2` passed Gate 2 0/60 and sped up 11/12 shards `-11.5%` to `-43.0%` p50 but missed Gates 1 & 3 due to Leg 8/12 `#14159`; `W=4` failed Gates 1/2/3). Follow-up filed as `#14252`.

@@ -11,7 +11,7 @@ Derived from finalized & deepened plan: `knowledge-base/project/plans/2026-12-15
   - [x] 1.2.1 Added `export -n TEST_TIMING_LOG` immediately after `export -n SOLEUR_PJ_FIFO` in `scripts/test-all.sh` (`742ca72273`).
   - [x] 1.2.2 Updated `_pj_resolve_run_mode()`, `--help`, and `:256` comment in `scripts/test-all.sh` (`742ca72273`; removed global `export GIT_OPTIONAL_LOCKS=0` in `50ec2b92c9` after empirical smoke1 `SOLEUR_P5_ENV_REFUSED` discovery).
   - [x] 1.2.3 Replaced `python3|python|pytest` arm in `scripts/lib/test-suite-lanes.sh` `_lane_suite_file()` with fail-closed option-skipping loop (`742ca72273`).
-- [x] 1.3 Run Phase 1 local verification gates (all 14 suites green):
+- [x] 1.3 Run Phase 1 local verification gates (all 10 gates green):
   - [x] 1.3.1 `bash scripts/test-all-parallel-scheduler.test.sh` (109/109)
   - [x] 1.3.2 `bash scripts/test-all-parallel-contention.test.sh` (21/21)
   - [x] 1.3.3 `bash scripts/test-all-parallel-benchmark.test.sh` (4/4)

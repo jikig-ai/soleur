@@ -161,14 +161,14 @@ lane_declare "tests/scripts/git-data-root-token-census" "" \
 # source file. Prints the repo-relative path on success, nothing on failure.
 #
 # Covers the measured argv shapes in --enumerate-commands output:
-#   bash <path>                      -> $2
-#   python3 <path>.py                -> $2
-#   python3 -m unittest <a.b.c>      -> a/b/c.py
-#   python3 -m pytest <path>         -> $4
-#   node --test <path>               -> last element
-#   bun test <path-or-dir>           -> last element (a directory maps to itself)
-#   env [VAR= ...] bash <script>     -> the bash operand
-#   <direct-path>                    -> $1
+#   bash <path>                          -> $2
+#   python3 [safe-flags] <path>.py       -> <path>.py (skips -I|-B|-u|-s|-S|-E|-O|-OO; other -* fails closed)
+#   python3 [safe-flags] -m unittest m   -> m with . -> / + .py
+#   python3 [safe-flags] -m pytest [0-arg flags] <single-path> -> <single-path> (fails closed on bare/multi/unknown -*)
+#   node --test <path>                   -> last element
+#   bun test <path-or-dir>               -> last element (a directory maps to itself)
+#   env [VAR= ...] bash <script>         -> the bash operand
+#   <direct-path>                        -> $1
 _lane_suite_file() {
   local a0="${1:-}"
   case "$a0" in
@@ -188,9 +188,23 @@ _lane_suite_file() {
                 return 0
                 ;;
               pytest)
-                # pytest [flags] <path> — the path is the last argument; bare `-m pytest` fails closed.
-                local last="${!#}"
-                [[ "$last" != "pytest" && "$last" != "-m" && "$last" != -* && -n "$last" ]] && printf '%s\n' "$last"
+                # pytest [0-arg flags] <single-path> — fail closed on bare `-m pytest`,
+                # unknown/value-taking flags (`-c`, `-k`, `--ignore`), or multiple targets.
+                shift 2
+                local _pt_target="" _pt_n=0
+                while [[ $# -gt 0 ]]; do
+                  case "$1" in
+                    -q|-v|-vv|-vvv|-s|-x|--quiet|--verbose|--no-header) shift ;;
+                    -*) return 0 ;;
+                    *)
+                      _pt_target="$1"
+                      _pt_n=$(( _pt_n + 1 ))
+                      (( _pt_n > 1 )) && return 0
+                      shift
+                      ;;
+                  esac
+                done
+                [[ $_pt_n -eq 1 ]] && printf '%s\n' "$_pt_target"
                 return 0
                 ;;
             esac
