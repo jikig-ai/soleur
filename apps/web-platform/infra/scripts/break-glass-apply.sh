@@ -57,7 +57,6 @@ on stdin, and applies the exact graded plan file.
 
 Allowed plan-only flags (single or double dash):
   -var KEY=VALUE       | -var=KEY=VALUE
-  -var-file FILE       | -var-file=FILE  (relative paths resolve against apps/web-platform/infra)
   -target ADDR         | -target=ADDR
   -replace ADDR        | -replace=ADDR
   -refresh=true|false  | -concise
@@ -89,7 +88,7 @@ APPLY_ARGS=()
 _bg_validate_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      -var|--var|-var-file|--var-file|-target|--target|-replace|--replace)
+      -var|--var|-target|--target|-replace|--replace)
         if [[ $# -lt 2 || -z "$2" ]]; then
           printf 'break-glass-apply.sh: ABORT — flag %q requires a non-empty value (exit 2).\n' "$1" >&2
           return 2
@@ -104,7 +103,7 @@ _bg_validate_args() {
         APPLY_ARGS+=("$1" "$2")
         shift 2
         ;;
-      -var=*|--var=*|-var-file=*|--var-file=*|-target=*|--target=*|-replace=*|--replace=*)
+      -var=*|--var=*|-target=*|--target=*|-replace=*|--replace=*)
         local _val="${1#*=}"
         local _flag="${1%%=*}"
         if [[ -z "$_val" ]]; then
