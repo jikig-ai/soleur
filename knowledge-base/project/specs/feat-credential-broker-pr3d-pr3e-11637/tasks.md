@@ -37,4 +37,4 @@ Rulings: `knowledge-base/project/specs/feat-credential-broker-pr3d-pr3e-11637/de
 
 - [x] 5.1 Run `tsc --noEmit`, targeted vitest & shell suites, `c4-count-parity.test.sh`, `lint-guard-contract.py`, `lint-infra-no-human-steps.py`, and `markdownlint-cli2`
 - [x] 5.2 Confirm dark posture (`FLAG_CREDENTIAL_BROKER=0`, zero overrides, zero seed rows) and zero Gate A-4 legal edits
-- [ ] 5.3 Run `soleur:review` (including `user-impact-reviewer` per `requires_cpo_signoff: true`), fix findings inline, run `soleur:compound`, and hand off to `soleur:ship` (standing hold: `Operator-authorizes: merging PR-3d1`)
+- [x] 5.3 Run `soleur:review` (including `user-impact-reviewer` per `requires_cpo_signoff: true`), fix findings inline, run `soleur:compound`, and hand off to `soleur:ship` (standing hold: `Operator-authorizes: merging PR-3d1`)
