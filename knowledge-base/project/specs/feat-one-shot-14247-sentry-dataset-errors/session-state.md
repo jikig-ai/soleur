@@ -23,3 +23,9 @@ None. Non-blocking research limitation: no read-only Sentry credential was avail
 
 ## Operator Constraints
 
+
+## Post-Planning Collision Re-probe
+
+- Issue #14247 remains OPEN with no closing PR; linked and body-text PR probes returned no collision candidates.
+- Anchor probe over the 24 planned files found shared-file overlap with open PRs #6778, #7390, #9051, #9640, and #13557. `pr-overlap-preflight.sh --mode start --files <planned files>` exited 13: overlap is by filename only at this stage, carry on and do not touch those branches; the edit check runs again before merge.
+- Duplicate open-issue probe found #14247 plus non-duplicate contextual issues #10582 and #9178. Sentry-named worktree probe found only this branch plus the already-merged `feat-sentry-cost-consolidation` worktree; capacity probe reported `CAPACITY_OK measured_runs=0`.
