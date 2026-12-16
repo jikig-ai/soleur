@@ -1,6 +1,8 @@
 # Offline Terraform validation suite for dev-only Supabase staging pin (Ref #14038).
 # Runs credential-free under mock providers with command = plan so prevent_destroy
-# resources are never created or destroyed.
+# resources are never created or destroyed. Note: Validation 1's canonical regex is
+# independently mutation-guarded by main.test.sh M46; the URL-shape negative runs
+# below provide forward runtime defense if the exact soleur-dev pin is ever widened.
 
 mock_provider "cloudflare" {}
 mock_provider "doppler" {}
@@ -39,10 +41,18 @@ run "accept_dev_url_and_sb_secret_key" {
 
   assert {
     condition = [
-      for b in cloudflare_workers_script.factory_orchestrator.bindings : b.type
+      for b in cloudflare_workers_script.factory_orchestrator.bindings : {
+        type = b.type
+        text = b.text
+      }
       if b.name == "FACTORY_SUPABASE_SERVICE_ROLE_KEY"
-    ] == ["secret_text"]
-    error_message = "factory_orchestrator must bind FACTORY_SUPABASE_SERVICE_ROLE_KEY as secret_text."
+      ] == [
+      {
+        type = "secret_text"
+        text = var.factory_supabase_service_role_key
+      }
+    ]
+    error_message = "factory_orchestrator must bind FACTORY_SUPABASE_SERVICE_ROLE_KEY as secret_text wired to var.factory_supabase_service_role_key."
   }
 
   assert {
@@ -59,7 +69,7 @@ run "accept_dev_url_and_sb_secret_key" {
   }
 
   assert {
-    condition     = doppler_secret.factory_supabase_service_role_key.project == "soleur" && doppler_secret.factory_supabase_service_role_key.config == "dev_factory_staging" && doppler_secret.factory_supabase_service_role_key.name == "FACTORY_SUPABASE_SERVICE_ROLE_KEY"
+    condition     = doppler_secret.factory_supabase_service_role_key.project == "soleur" && doppler_secret.factory_supabase_service_role_key.config == "dev_factory_staging" && doppler_secret.factory_supabase_service_role_key.name == "FACTORY_SUPABASE_SERVICE_ROLE_KEY" && doppler_secret.factory_supabase_service_role_key.value == var.factory_supabase_service_role_key
     error_message = "doppler_secret.factory_supabase_service_role_key must mirror FACTORY_SUPABASE_SERVICE_ROLE_KEY into soleur/dev_factory_staging."
   }
 }
