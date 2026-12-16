@@ -33,6 +33,11 @@
 #       counts, measured drain [KILLED] wording (preserving non-drain selfterm
 #       and pre-written-.rc workers byte-for-byte), first-signal lock, and
 #       main-health-monitor.yml regex parity.
+#   A12 (#14131) CI parallel opt-in & hygiene: CI with unset/1 width stays silent
+#       serial, CI with explicit width engages parallel even with _pj_lock_held=0
+#       (unless SOLEUR_DISABLE_SESSION_STATE=1), TEST_TIMING_LOG is demoted from
+#       child env while both outer rows still record, and GIT_OPTIONAL_LOCKS is
+#       NOT exported globally (operator-bootstrap scripts refuse unknown GIT_*).
 #
 # The sandbox follows the killed-classification convention: copy the runner,
 # assert each splice anchor occurs exactly once, neuter the advisory lock and
@@ -49,7 +54,7 @@ REPO_ROOT="$(pwd)"
 export REPO_ROOT
 
 PASSES=0; FAILURES=0
-MIN_PASSES_FLOOR=100  # the full green count (85 + 15 for A11 #12728); raise it in the same edit that adds an arm
+MIN_PASSES_FLOOR=111  # the full green count (100 + 11 for A12 #14131); raise it in the same edit that adds an arm
 pass() { PASSES=$((PASSES + 1)); printf '[pass] %s\n' "$1"; }
 fail() { FAILURES=$((FAILURES + 1)); printf '[FAIL] %s\n' "$1"; }
 dump() { sed 's/^/    /' <<<"${1:-}"; }
@@ -122,11 +127,13 @@ assert_fixture_dir() {
 assert_fixture_dir "$FIXTURES"
 cat > "$FIXTURES/envprobe.sh" <<'EOF'
 #!/usr/bin/env bash
-# Records whether SOLEUR_TEST_JOBS is in this process's environment (#12013).
+# Records runner-carrier demotions and parallel hygiene env vars (#12013, #14131).
 if [ -n "${SOLEUR_TEST_JOBS+x}" ]; then own=set; else own=absent; fi
 if [ -n "${SOLEUR_PJ_PROVISIONAL_FILE+x}" ]; then pj=set; else pj=absent; fi
 if [ -n "${SOLEUR_PJ_FIFO+x}" ]; then ff=set; else ff=absent; fi
-printf '%s\n%s\n%s\n' "$own" "$pj" "$ff" > "${PROBE_OUT:?PROBE_OUT is not set}"
+if [ -n "${TEST_TIMING_LOG+x}" ]; then tl=set; else tl=absent; fi
+if [ -n "${GIT_OPTIONAL_LOCKS+x}" ]; then gl="$GIT_OPTIONAL_LOCKS"; else gl=absent; fi
+printf '%s\n%s\n%s\n%s\n%s\n' "$own" "$pj" "$ff" "$tl" "$gl" > "${PROBE_OUT:?PROBE_OUT is not set}"
 exit 0
 EOF
 cat > "$FIXTURES/ok.sh" <<'EOF'
@@ -235,9 +242,9 @@ started_order() { grep -oE '^\[run\] [^ ]+ started' <<<"$1" | awk '{print $2}' |
 run_pos() { grep -nE "^\[run\] $1 $2" <<<"$ARM_OUT" | head -1 | cut -d: -f1 || true; }
 
 # --- Sandbox builder --------------------------------------------------------
-# $1 = out path, $2 = arm name.
+# $1 = out path, $2 = arm name, $3 = lock_held (default 1; 0 omits lock-held marker).
 build_sandbox() {
-  local out="$1" arm="$2"
+  local out="$1" arm="$2" lock_held="${3:-1}"
   cp "$TARGET" "$out" || return 1
   mkdir -p "$(dirname "$out")/lib" || return 1
   # repo-write-boundary.sh stays a literal cp — the boundary-relocator census
@@ -247,9 +254,9 @@ build_sandbox() {
   for _lib in test-relevance-paths.sh test-suite-lanes.sh; do
     cp "$REPO_ROOT/scripts/lib/$_lib" "$(dirname "$out")/lib/" || return 1
   done
-  python3 - "$out" "$arm" "$FIXTURES" <<'PY'
+  python3 - "$out" "$arm" "$FIXTURES" "$lock_held" <<'PY'
 import shlex, sys
-path, arm, fixtures = sys.argv[1:4]
+path, arm, fixtures, lock_held = sys.argv[1:5]
 s = open(path).read()
 
 def sub_once(hay, old, new, what):
@@ -263,13 +270,20 @@ assert s.count(end_anchor) == 1, "end anchor not unique"
 i = s.index(start_anchor) + len(start_anchor)
 j = s.index(end_anchor)
 
-# Fixture body: fake the lock-held verdict (the sandbox neutered tc_acquire),
+# Fixture body: fake (or clear) the lock-held verdict (the sandbox neutered tc_acquire),
 # resolve the run mode, register the arm's fixtures, drain. _pj_resolve_run_mode
 # reads SOLEUR_TEST_JOBS from the environment the arm invocation exports.
-prelude = '''
+if lock_held == "1":
+    lock_setup = """
 declare -gA _SESSION_LOCK_ACQUIRED 2>/dev/null || true
 _SESSION_LOCK_ACQUIRED[test-all]=1
 _pj_lock_held=1
+"""
+else:
+    lock_setup = """
+_pj_lock_held=0
+"""
+prelude = lock_setup + '''
 _pj_resolve_run_mode
 lane_declare "tokA" "artifact:fixture-shared" "fixture token pair A"
 lane_declare "tokB" "artifact:fixture-shared" "fixture token pair B"
@@ -313,6 +327,7 @@ calls = {
     "order":     [("first","indC.sh"),("second","indB.sh"),("third","indA.sh")],
     "one":       [("okfixture","ok.sh")],
     "envprobe":  [("envprobe","envprobe.sh")],
+    "envprobe2": [("envprobe","envprobe.sh"),("okfixture","ok.sh")],
     "livered":   [("slowL","slowL.sh"),("bad","fail.sh")],
     "sigred":    [("sigred","sigred.sh"),("indA","indA.sh")],
     "rcs":       [("bad","fail.sh"),("r128","exit128.sh"),("r255","exit255.sh"),("r160","exit160.sh"),("r130","exit130.sh"),("r137","exit137.sh")],
@@ -463,12 +478,14 @@ PY
 ts_filter() { local l; while IFS= read -r l; do printf '%s\t%s\n' "$(date +%s%N)" "$l"; done; }
 
 run_arm() {  # <arm> [jobs-env] — an EMPTY second arg leaves the knob unset (serial arm)
-  local arm="$1" jobs="${2-4}"
-  local sb="$TMP/runner-${arm}-${jobs}.sh"
+  local arm="$1" jobs="${2-4}" lock_held="${ARM_LOCK_HELD:-1}"
+  local sb="$TMP/runner-${arm}-${jobs}-lh${lock_held}.sh"
   ARM_OUT=""; ARM_RC=-1
   rm -f "$FIXTURES/timeline.log"
-  build_sandbox "$sb" "$arm" >/dev/null || { fail "sandbox build failed: $arm"; return 1; }
-  if ARM_OUT=$(cd "$REPO_ROOT" && env -u CI -u SOLEUR_PJ_FIFO SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
+  build_sandbox "$sb" "$arm" "$lock_held" >/dev/null || { fail "sandbox build failed: $arm"; return 1; }
+  if ARM_OUT=$(cd "$REPO_ROOT" && env -u CI -u SOLEUR_PJ_FIFO -u SOLEUR_DISABLE_SESSION_STATE -u GIT_OPTIONAL_LOCKS \
+            SOLEUR_SUBAGENT= SOLEUR_ALLOW_FULL_GATE= \
+            ${ARM_CI:+CI="$ARM_CI"} ${ARM_DISABLE_SS:+SOLEUR_DISABLE_SESSION_STATE="$ARM_DISABLE_SS"} \
             ${ARM_FIFO:+SOLEUR_PJ_FIFO="$ARM_FIFO"} TEST_TIMING_LOG="${TIMING_FILE:-/dev/null}" TEST_GROUP=all \
             ${jobs:+SOLEUR_TEST_JOBS="$jobs"} timeout 120 bash "$sb" 2>&1 | { if [[ "${ARM_TS:-}" == 1 ]]; then ts_filter; else cat; fi; }); then
     ARM_RC=0
@@ -1383,6 +1400,102 @@ if [[ "$ARM_RC" == "1" ]] \
   pass "A11e — live worker with pre-written .rc is not sent SIGTERM by _pj_drain and keeps did-not-measure wording"
 else
   fail "A11e — live worker with pre-written .rc was signalled or misattributed (rc=$ARM_RC)"; dump "$ARM_STDERR"
+fi
+
+# --- A12: CI parallel opt-in, TEST_TIMING_LOG demotion & GIT_OPTIONAL_LOCKS (#14131) ---
+# A12a: CI=true with _pj_lock_held=0 and unset SOLEUR_TEST_JOBS stays silent serial.
+ARM_CI=true ARM_LOCK_HELD=0 run_arm one "" || true
+if [[ "$ARM_RC" == "0" ]] && grep -qE '^=== 1/1 suites passed ===$' <<<"$ARM_OUT" && ! grep -q '\[parallel\] mode engaged' <<<"$ARM_OUT" && ! grep -q 'serial fallback' <<<"$ARM_OUT"; then
+  pass "A12a — CI=true with _pj_lock_held=0 and unset SOLEUR_TEST_JOBS runs silent serial"
+else
+  fail "A12a — CI unset-width arm wrong (rc=$ARM_RC)"; dump "$ARM_OUT"
+fi
+
+# A12b: CI=true with _pj_lock_held=0 and explicit SOLEUR_TEST_JOBS=2 engages parallel and overlaps independent fixtures.
+ARM_CI=true ARM_LOCK_HELD=0 run_arm clean 2 || true
+if [[ "$ARM_RC" == "0" ]] && grep -q '\[parallel\] mode engaged — width=2 ' <<<"$ARM_OUT"; then
+  pass "A12b — CI=true with _pj_lock_held=0 and SOLEUR_TEST_JOBS=2 engages parallel mode (width=2)"
+else
+  fail "A12b — CI parallel opt-in failed (rc=$ARM_RC)"; dump "$ARM_OUT"
+fi
+if python3 - "$FIXTURES/timeline.log" <<'PY'
+import sys
+wins = {}
+for line in open(sys.argv[1]):
+    k, label, ns = line.split()
+    wins.setdefault(label, {})[k] = int(ns)
+labels = sorted(wins)
+overlap = any(
+    wins[a]['S'] < wins[b]['E'] and wins[b]['S'] < wins[a]['E']
+    for i, a in enumerate(labels) for b in labels[i+1:]
+    if 'S' in wins[a] and 'E' in wins[a] and 'S' in wins[b] and 'E' in wins[b]
+)
+sys.exit(0 if overlap else 1)
+PY
+then
+  pass "A12b — CI=true parallel opt-in actually overlapped independent fixture windows"
+else
+  fail "A12b — CI=true parallel opt-in did not overlap independent fixtures"; dump "$(cat "$FIXTURES/timeline.log" 2>/dev/null || true)"
+fi
+
+# A12c: CI=true with SOLEUR_DISABLE_SESSION_STATE=1 honors the emergency kill-switch and falls back to serial;
+# falsy CI=false with _pj_lock_held=0 also fails closed to serial (reason=lock-not-held).
+ARM_CI=true ARM_LOCK_HELD=0 ARM_DISABLE_SS=1 run_arm one 2 || true
+if [[ "$ARM_RC" == "0" ]] && grep -qE '^=== 1/1 suites passed ===$' <<<"$ARM_OUT" && grep -q 'serial fallback — reason=lock-not-held' <<<"$ARM_OUT" && ! grep -q '\[parallel\] mode engaged' <<<"$ARM_OUT"; then
+  pass "A12c — CI=true with SOLEUR_DISABLE_SESSION_STATE=1 falls back to serial (reason=lock-not-held)"
+else
+  fail "A12c — SOLEUR_DISABLE_SESSION_STATE=1 kill-switch did not hold under CI (rc=$ARM_RC)"; dump "$ARM_OUT"
+fi
+ARM_CI=false ARM_LOCK_HELD=0 run_arm one 2 || true
+if [[ "$ARM_RC" == "0" ]] && grep -qE '^=== 1/1 suites passed ===$' <<<"$ARM_OUT" && grep -q 'serial fallback — reason=lock-not-held' <<<"$ARM_OUT" && ! grep -q '\[parallel\] mode engaged' <<<"$ARM_OUT"; then
+  pass "A12c — falsy CI=false with _pj_lock_held=0 fails closed to serial (reason=lock-not-held)"
+else
+  fail "A12c — falsy CI=false bypassed advisory-lock guard (rc=$ARM_RC)"; dump "$ARM_OUT"
+fi
+
+# A12d: CI=true with explicit SOLEUR_TEST_JOBS=1 resolves silent serial.
+ARM_CI=true ARM_LOCK_HELD=0 run_arm one 1 || true
+if [[ "$ARM_RC" == "0" ]] && grep -qE '^=== 1/1 suites passed ===$' <<<"$ARM_OUT" && ! grep -q '\[parallel\] mode engaged' <<<"$ARM_OUT" && ! grep -q 'serial fallback' <<<"$ARM_OUT"; then
+  pass "A12d — CI=true with explicit SOLEUR_TEST_JOBS=1 runs silent serial"
+else
+  fail "A12d — CI explicit jobs=1 arm wrong (rc=$ARM_RC)"; dump "$ARM_OUT"
+fi
+
+# A12e: TEST_TIMING_LOG demotion, GIT_OPTIONAL_LOCKS absence (not exported globally), and dual-row timing parity.
+n_tldem="$(sed 's/#.*$//' "$TARGET" | grep -cE '^[[:space:]]*export -n TEST_TIMING_LOG[[:space:]]*$' || true)"
+tldem_ln="$(sed 's/#.*$//' "$TARGET" | grep -nE '^[[:space:]]*export -n TEST_TIMING_LOG[[:space:]]*$' | head -n1 | cut -d: -f1 || true)"
+wd_ln="$(grep -n '# wd-default-arm-begin' "$TARGET" | head -n1 | cut -d: -f1 || true)"
+if [[ "$n_tldem" == "1" && -n "$tldem_ln" && -n "$wd_ln" && "$tldem_ln" -lt "$wd_ln" ]]; then
+  pass "A12e — scripts/test-all.sh carries exactly one 'export -n TEST_TIMING_LOG' before # wd-default-arm-begin"
+else
+  fail "A12e — expected one 'export -n TEST_TIMING_LOG' before # wd-default-arm-begin (count=$n_tldem ln=${tldem_ln:-none} wd=${wd_ln:-none})"
+fi
+assert_fixture_dir "$TMP"
+A12E_PROBE="$TMP/envprobe.a12e"
+A12E_TIMING="$TMP/a12e-timing.tsv"
+rm -f "$A12E_PROBE" "$A12E_TIMING"; : > "$A12E_TIMING"
+export PROBE_OUT="$A12E_PROBE"
+TIMING_FILE="$A12E_TIMING" ARM_CI=true ARM_LOCK_HELD=0 run_arm envprobe2 2 || true
+unset PROBE_OUT
+if [[ "$ARM_RC" == "0" ]] && grep -q '\[parallel\] mode engaged — width=2 ' <<<"$ARM_OUT"; then
+  pass "A12e — envprobe2 actually engaged CI parallel mode (width=2)"
+else
+  fail "A12e — envprobe2 did not engage CI parallel mode (rc=$ARM_RC)"; dump "$ARM_OUT"
+fi
+if [[ "$ARM_RC" == "0" && "$(sed -n 4p "$A12E_PROBE" 2>/dev/null)" == "absent" ]]; then
+  pass "A12e — TEST_TIMING_LOG is not in the environment of a suite spawned under CI parallel mode"
+else
+  fail "A12e — TEST_TIMING_LOG leaked into spawned suite (rc=$ARM_RC, line4='$(sed -n 4p "$A12E_PROBE" 2>/dev/null || true)')"; dump "$ARM_OUT"
+fi
+if [[ "$ARM_RC" == "0" && "$(sed -n 5p "$A12E_PROBE" 2>/dev/null)" == "absent" ]]; then
+  pass "A12e — GIT_OPTIONAL_LOCKS is not exported globally by parallel mode (preserves operator-bootstrap GIT_* refusal)"
+else
+  fail "A12e — GIT_OPTIONAL_LOCKS leaked into parallel worker (rc=$ARM_RC, line5='$(sed -n 5p "$A12E_PROBE" 2>/dev/null || true)')"; dump "$ARM_OUT"
+fi
+if awk -F'\t' '$1=="envprobe" && $2 ~ /^[0-9]+$/ {e++} $1=="okfixture" && $2 ~ /^[0-9]+$/ {o++} END {exit !(e==1 && o==1 && NR==2)}' "$A12E_TIMING"; then
+  pass "A12e — outer CI parallel runner recorded exactly 2 valid numeric-ms timing rows (envprobe and okfixture)"
+else
+  fail "A12e — timing log missing or duplicated envprobe/okfixture rows: $(tr '\t\n' '>|' < "$A12E_TIMING" 2>/dev/null || true)"; dump "$ARM_OUT"
 fi
 
 # --- Done --------------------------------------------------------------------

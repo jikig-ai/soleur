@@ -94,6 +94,8 @@ lane_declare "scripts/test-all-capacity-signal" "*" \
 # of load, and it is the suite #7376 names. A drain barrier bounds it honestly.
 lane_declare "apps/web-platform/infra/run-registered-suites.sh" "*" \
   "C6: carries its own xargs -P min(nproc,6) inner pool — a slot still oversubscribes by its inner width"
+lane_declare "plugins/soleur/test/apply-delivery-gap-follower.test.sh" "*" \
+  "C6 (#14131): carries its own xargs -P 8 inner pool — starved scripts/test-all-parallel-scheduler on Leg 12/12 (run 49551880375)"
 
 # C7: the two vitest registrations share apps/web-platform's node_modules/.vite
 # cache and working directory. Mutual exclusion between the pair; the rest of
@@ -121,17 +123,30 @@ lane_declare "plugins/soleur" "artifact:_site" \
 lane_declare "scripts/md-to-mrkdwn" "*" \
   "#6496: asserts elapsed_ms < 500 — a wall-clock verdict, not a safety bound"
 
+# #14131: asserts parser execution finishes under a tight wall-clock bound (RS-PARSE:bound
+# M40 nest-xargs explicitly fails on CPU load rather than a catch; observed in W=4 smoke run
+# 49515382807 Leg 2/12).
+lane_declare "plugins/soleur/test/review-seat-guard-hook.test.sh" "*" \
+  "#14131: asserts RS-PARSE:bound M40 parser wall-clock budget — fails under concurrent CPU load (smoke run 49515382807 Leg 2/12)"
+
+# #14131: R3g/R3h asserts exact poll count (2 reads) inside a 4s integer-second wall-clock
+# budget with 2s delays + 1s interval; CPU scheduling jitter under W=4 drops reads from 2 to 1
+# (observed in r1 w4 run 49583068436 Leg 6/12).
+lane_declare "tests/scripts/keyward-enroll-readback" "*" \
+  "#14131: asserts R3g/R3h exact read count inside 4s real-time budget — fails under concurrent CPU load (run 49583068436 Leg 6/12)"
+
 # The scheduler's own suites. They drive sandboxed copies of the runner through
 # fixture registrations; the fixtures' scheduling assertions are meaningless if
-# the suites themselves are scheduled beside arbitrary load. Keep them on the
-# self-SUT lane the classifier would also derive (test-all.sh is in their
-# source) — declared so the intent is written, not only grepped.
-lane_declare "scripts/test-all-parallel-scheduler" "lock:test-all" \
-  "self-SUT: drives sandboxed test-all.sh copies through fixture registrations"
+# the suites themselves are scheduled beside arbitrary load (#14131: bf5's 50ms
+# S:indB<E:holdT overlap window missed by 16ms beside apply-delivery-gap-follower
+# on Leg 12/12 in run 49551880375). Keep contention on lock:test-all and drain-
+# isolate the timing-sensitive scheduler and benchmark suites with `*`.
+lane_declare "scripts/test-all-parallel-scheduler" "*" \
+  "self-SUT (#14131): drives 50ms overlap fixtures in sandboxed test-all.sh copies (flaked beside xargs -P 8 load in run 49551880375 Leg 12/12)"
 lane_declare "scripts/test-all-parallel-contention" "lock:test-all" \
   "self-SUT: drives the advisory-lock and token-serialization arms"
-lane_declare "scripts/test-all-parallel-benchmark" "lock:test-all" \
-  "self-SUT: times sandboxed runner arms — wall-clock is the measurement"
+lane_declare "scripts/test-all-parallel-benchmark" "*" \
+  "self-SUT (#14131): times sandboxed runner arms — wall-clock is the measurement and requires a quiet host"
 
 # #14136 (R10/R11 contingent remedy after #14157 repriced durations and pushed census-wall to 143755 ms > 142000 ms):
 # grep-false-positive lock:test-all — only mentions test-all.sh in a header comment ("scripts/test-all.sh's scripts
@@ -146,14 +161,14 @@ lane_declare "tests/scripts/git-data-root-token-census" "" \
 # source file. Prints the repo-relative path on success, nothing on failure.
 #
 # Covers the measured argv shapes in --enumerate-commands output:
-#   bash <path>                      -> $2
-#   python3 <path>.py                -> $2
-#   python3 -m unittest <a.b.c>      -> a/b/c.py
-#   python3 -m pytest <path>         -> $4
-#   node --test <path>               -> last element
-#   bun test <path-or-dir>           -> last element (a directory maps to itself)
-#   env [VAR= ...] bash <script>     -> the bash operand
-#   <direct-path>                    -> $1
+#   bash <path>                          -> $2
+#   python3 [safe-flags] <path>.py       -> <path>.py (skips -I|-B|-u|-s|-S|-E|-O|-OO; other -* fails closed)
+#   python3 [safe-flags] -m unittest m   -> m with . -> / + .py
+#   python3 [safe-flags] -m pytest [0-arg flags] <single-path> -> <single-path> (fails closed on bare/multi/unknown -*)
+#   node --test <path>                   -> last element
+#   bun test <path-or-dir>               -> last element (a directory maps to itself)
+#   env [VAR= ...] bash <script>         -> the bash operand
+#   <direct-path>                        -> $1
 _lane_suite_file() {
   local a0="${1:-}"
   case "$a0" in
@@ -162,23 +177,45 @@ _lane_suite_file() {
       return 0
       ;;
     python3|python|pytest)
-      if [[ "${2:-}" == "-m" ]]; then
-        case "${3:-}" in
-          unittest)
-            local mod="${4:-}"
-            [[ -n "$mod" ]] && printf '%s\n' "${mod//.//}.py"
+      shift
+      while [[ $# -gt 0 ]]; do
+        case "$1" in
+          -m)
+            case "${2:-}" in
+              unittest)
+                local mod="${3:-}"
+                [[ -n "$mod" ]] && printf '%s\n' "${mod//.//}.py"
+                return 0
+                ;;
+              pytest)
+                # pytest [0-arg flags] <single-path> — fail closed on bare `-m pytest`,
+                # unknown/value-taking flags (`-c`, `-k`, `--ignore`), or multiple targets.
+                shift 2
+                local _pt_target="" _pt_n=0
+                while [[ $# -gt 0 ]]; do
+                  case "$1" in
+                    -q|-v|-vv|-vvv|-s|-x|--quiet|--verbose|--no-header) shift ;;
+                    -*) return 0 ;;
+                    *)
+                      _pt_target="$1"
+                      _pt_n=$(( _pt_n + 1 ))
+                      (( _pt_n > 1 )) && return 0
+                      shift
+                      ;;
+                  esac
+                done
+                [[ $_pt_n -eq 1 ]] && printf '%s\n' "$_pt_target"
+                return 0
+                ;;
+            esac
             return 0
             ;;
-          pytest)
-            # pytest [flags] <path> — the path is the last argument.
-            local last="${!#}"
-            [[ "$last" != "-m" && -n "$last" ]] && printf '%s\n' "$last"
-            return 0
-            ;;
+          -I|-B|-u|-s|-S|-E|-O|-OO) shift ;;
+          # `-c` (inline code) and unknown options (e.g. `-W <arg>`) fail closed to empty -> `*`.
+          -*) return 0 ;;
+          *) printf '%s\n' "$1"; return 0 ;;
         esac
-        return 0
-      fi
-      [[ -n "${2:-}" ]] && printf '%s\n' "$2"
+      done
       return 0
       ;;
     node|bun)
