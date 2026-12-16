@@ -4,6 +4,7 @@
 # scripts/always-on-ledger.test.sh. Backfilled from the array's
 # section headers and per-entry provenance comments.
 apps/web-platform/scripts/seed-live-verify-user.test.sh	always-on class: repo-global scanners: -live convention
+plugins/soleur/test/ci-buildx-mirror-pin-live.test.sh	#14288 Guard 1: every tracked setup-buildx step must pin the one mirror BuildKit image, and a buildx create or BuildKit registry override anywhere in the tracked tree breaks it, so the verdict is repo-global (CTO T1).
 plugins/soleur/test/gdpr-gate-glob-liveness.test.sh	always-on class: repo-global scanners: -live convention
 scripts/assert-dependabot-drain-live	always-on class: repo-global scanners: -live convention
 scripts/betterstack-emitter-read-live	#8875: the emitter-selection census walks the whole tracked tree — repo-global by construction (git ls-files + per-file comment-stripped invocation discovery).

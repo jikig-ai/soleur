@@ -217,6 +217,8 @@ plugins/soleur/test/cf-token-scope.test.sh	38160	measured
 plugins/soleur/test/changed-path-readers.test.sh	20478	measured
 plugins/soleur/test/check-deps-adapter-drift.test.sh	25812	measured
 plugins/soleur/test/check-red-on-main.test.sh	1464	measured
+plugins/soleur/test/ci-buildx-mirror-pin-live.test.sh	1740	floor
+plugins/soleur/test/ci-buildx-mirror-pin.test.sh	1740	floor
 plugins/soleur/test/ci-classify-step-exec.test.sh	11180	measured
 plugins/soleur/test/ci-concurrency-key.test.sh	1620	measured
 plugins/soleur/test/ci-e2e-skip-anchors.test.sh	330	measured
