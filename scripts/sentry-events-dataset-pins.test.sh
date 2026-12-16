@@ -104,7 +104,7 @@ eval_fresh() { # <file> <needle> <want>
   if [[ -z "$project_lines" ]]; then
     printf 'fresh-host-boot-trail project-events negative control: project-scoped fallback endpoint missing\n'
     errs=$((errs + 1))
-  elif printf '%s\n' "$project_lines" | grep -qF 'dataset='; then
+  elif grep -qF 'dataset=' <<< "$project_lines"; then
     printf 'fresh-host-boot-trail project-events negative control: project-scoped fallback gained dataset=\n'
     errs=$((errs + 1))
   fi
@@ -123,7 +123,7 @@ eval_rotate() { # <file>
   if [[ -z "$project_lines" ]]; then
     printf 'rotate-sentry-actions-ro-token project row: project-scoped /events/ probe missing\n'
     errs=$((errs + 1))
-  elif printf '%s\n' "$project_lines" | grep -qF 'dataset='; then
+  elif grep -qF 'dataset=' <<< "$project_lines"; then
     printf 'rotate-sentry-actions-ro-token project row: project-scoped /events/ probe gained dataset=\n'
     errs=$((errs + 1))
   fi
@@ -142,8 +142,8 @@ eval_builder() { # <file> <dataset> — curl -G endpoint-paired --data-urlencode
   dq='--data-urlencode "dataset=DATASET"'
   dq="${dq/DATASET/$dataset}"
   n=0
-  printf '%s\n' "$endpoint_lines" | grep -qF -- "$sq" && n=$((n + 1))
-  printf '%s\n' "$endpoint_lines" | grep -qF -- "$dq" && n=$((n + 1))
+  grep -qF -- "$sq" <<< "$endpoint_lines" && n=$((n + 1))
+  grep -qF -- "$dq" <<< "$endpoint_lines" && n=$((n + 1))
   if [[ "$n" -ne 1 ]]; then
     printf '%s: endpoint-paired curl -G builder does not carry exactly one --data-urlencode dataset=%s entry\n' "$file" "$dataset"
     errs=$((errs + 1))
@@ -259,7 +259,7 @@ eval_row() { # <manifest row>
 em_rows=0
 em_failures=0
 eval_manifest() { # <manifest-file> — every row is evaluated; no first-hit short circuit
-  local row label type0 rel0 rest0 fails_before
+  local row label type0 rel0 _rest0 fails_before
   fails_before=$fails
   em_rows=0
   em_failures=0
@@ -267,8 +267,8 @@ eval_manifest() { # <manifest-file> — every row is evaluated; no first-hit sho
     [[ -n "$row" ]] || continue
     em_rows=$((em_rows + 1))
     cases=$((cases + 1))
-    IFS='|' read -r type0 rel0 rest0 <<< "$row"
-    label="$rel0"
+    IFS='|' read -r type0 rel0 _rest0 <<< "$row"
+    label="${type0}:${rel0}"
     if eval_row "$row" >"$WORK/row.out" 2>&1; then
       pass "manifest row: $label"
     else
