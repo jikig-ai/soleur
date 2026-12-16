@@ -83,7 +83,7 @@ export function stripHtmlComments(markdown: string): string {
  * Extract the slice of a markdown document starting at a heading line matching `headingPrefix`
  * through the line before the next heading of equal or higher level (outside fenced blocks).
  */
-// window-assembly: extractSection — slices one target markdown heading through the next equal-or-higher-level heading (outside fenced code blocks); cross-section relocation is pinned by the cto.md Rule-interface relocation mutation test.
+// window-assembly: extractSection — slices one target markdown heading through the next equal-or-higher-level heading (outside backtick code fences); used solely to narrow positive (!mustNotMatch) rules (fail-closed; cross-section relocation pinned by the cto.md Rule-interface mutation test), while negative mustNotMatch rules reject section scoping and scan the full rawBody.
 export function extractSection(markdown: string, headingPrefix: string): string {
   const lines = markdown.split("\n");
   const levelMatch = headingPrefix.match(/^(#{1,6})\s+/);
@@ -487,8 +487,12 @@ export function evaluatePqcAgentContracts(
 
     const liveBody = stripHtmlComments(rawBody);
     for (const rule of rules) {
+      if (rule.mustNotMatch && rule.section) {
+        throw new Error(`negative rule ${rule.id} must not be section-scoped`);
+      }
       rulesEvaluated += 1;
-      let haystack = rule.section ? extractSection(liveBody, rule.section) : liveBody;
+      const baseBody = rule.mustNotMatch ? rawBody : liveBody;
+      let haystack = rule.section ? extractSection(baseBody, rule.section) : baseBody;
       if (rule.bashFenceCommandsOnly) {
         haystack = extractBashFenceCommands(haystack);
       } else if (rule.joinContinuations) {
@@ -584,9 +588,18 @@ describe("PQC engineering & infra agent contracts (#13774 / ADR-343)", () => {
   test("mutation (empty/whitespace body): whitespace-only body fails non-empty-body without short-circuiting later agents", () => {
     const mutated = loadLiveAgentBodies();
     mutated.set("agents/engineering/infra/platform-strategist.md", "   \n\t\n");
-    const { failures } = evaluatePqcAgentContracts(mutated);
+    mutated.set(
+      "agents/engineering/cto.md",
+      (mutated.get("agents/engineering/cto.md") ?? "").replace("FIPS 140-3 IG D.S", "FIPS 140-3"),
+    );
+    const { failures, rulesEvaluated } = evaluatePqcAgentContracts(mutated);
+    const expectedRemaining =
+      Object.values(MIN_RULES_PER_AGENT).reduce((sum, n) => sum + n, 0) -
+      MIN_RULES_PER_AGENT["agents/engineering/infra/platform-strategist.md"];
+    expect(rulesEvaluated).toBe(expectedRemaining);
     expect(failures.map((f) => [f.agent, f.rule])).toEqual([
       ["agents/engineering/infra/platform-strategist.md", "non-empty-body"],
+      ["agents/engineering/cto.md", "fips-140-3-ig-ds-module-boundary"],
     ]);
   });
 
@@ -693,6 +706,10 @@ describe("PQC engineering & infra agent contracts (#13774 / ADR-343)", () => {
     [
       "native --oauth2-bearer flag",
       ['curl -sS --oauth2-bearer ', '"$TOKEN" https://api.cloudflare.com/client/v4/zones'].join(""),
+    ],
+    [
+      "HTML-commented --oauth2-bearer flag",
+      ['<!-- curl -sS --oauth2-bearer ', '"$TOKEN" https://api.cloudflare.com/client/v4/zones -->'].join(""),
     ],
   ])("mutation (infra-security negative guard): %s fails no-argv-bearer-curl", (_label, forbiddenLine) => {
     const mutated = loadLiveAgentBodies();
