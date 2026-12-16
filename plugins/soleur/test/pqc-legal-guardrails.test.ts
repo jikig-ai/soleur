@@ -263,7 +263,7 @@ const ARTIFACT_RULES: Record<PqcLegalArtifactPath, readonly GuardrailRule[]> = {
     },
     {
       id: "forbid-pqc-critical-in-fr4-table",
-      pattern: /^\|[ \t]*`?PQC-\d+[^`\n]*`?[^\n]{0,160}\bCritical\b/im,
+      pattern: /^\|[ \t]*`?\bPQC-\d+(?!\d)[^\n]{0,160}\bCritical\b/im,
       mustNotMatch: true,
       reason: "SKILL.md must NEVER list any PQC check at Critical severity",
     },
