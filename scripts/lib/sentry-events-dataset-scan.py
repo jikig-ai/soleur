@@ -10,16 +10,21 @@ a known curl/helper consumer before it counts.
 
 Threat model: accidental regressions and ordinary, non-generated shell/curl edits in this
 fixed corpus. The scanner deliberately confines the accepted subset: helper positional
-parameters cannot be rewritten with `set`/`shift` or braced substitutions, query operands
-must expose literal `key=` names, and curl stdin config channels may not produce query data.
-It is not a security boundary against deliberate concealment through eval, aliases, indirect
-expansion, generated printf keys, or runtime-computed control flow; those forms are residual
-rather than silently claimed as covered.
+parameters cannot be rewritten with `set`/`shift` or braced substitutions, `read_sentry` must
+forward its exact positional URL to the fixed `fetch` call, query operands must expose
+literal `key=` names, a credentialed producer must be exactly one unconditional positional
+request URL (never a sibling or `--url` operand), function-body references count only for
+declared-local producers, direct and intermediate producer dataflow rewrites are rejected,
+selector keys are compared after the fixed ANSI-C/percent decoding curl and Sentry apply,
+and curl stdin config is limited to the fixed bearer-header process substitution. It is not a security boundary against deliberate concealment through eval,
+aliases, indirect expansion, generated printf keys, or runtime-computed control flow; those
+forms are residual rather than silently claimed as covered.
 """
 
 import re
 import shlex
 import sys
+from urllib.parse import unquote
 
 # A token inside an echo/printf argument is text, not a producer. The fixed corpus invokes curl
 # and helpers at command position: logical start, after a shell separator, or inside command
@@ -39,7 +44,6 @@ DATASET_RE = re.compile(r"[?&]dataset=")
 URLENCODE_DATASET_RE = re.compile(
     r"--data-urlencode(?:\s+|=)([\"']?)dataset=([^\"'\s]+)\1"
 )
-G_RE = re.compile(r"(?<!\S)(?:-G|--get)(?=\s|$)")
 EXPLICIT_POST_RE = re.compile(
     r"(?:^|\s)(?:-XPOST|-X\s+POST|--request(?:=|\s+)POST)(?=\s|$)",
     re.IGNORECASE,
@@ -57,12 +61,12 @@ SHELL_BOUNDARY_TOKENS = {
 }
 CURL_VALUE_OPTIONS = {
     "--output", "-o", "--max-time", "--connect-timeout", "--retry", "--noproxy",
-    "--config", "-H", "--header", "-w", "--write-out", "--data", "-d",
+    "--config", "-K", "-H", "--header", "-w", "--write-out", "--data", "-d",
     "--data-binary", "--data-raw", "--data-ascii", "--data-urlencode", "--url-query",
     "--form", "-F", "--request", "-X", "--user-agent", "-A", "--referer", "-e",
     "--user", "-u", "--proxy", "-x", "--resolve", "--cookie", "-b", "--cert",
     "--key", "--cacert", "--upload-file", "-T", "--retry-max-time",
-    "--dump-header", "-D", "--proto",
+    "--dump-header", "-D", "--proto", "--url",
 }
 CURL_BODY_OPTIONS = {
     "--data", "-d", "--data-binary", "--data-raw", "--data-ascii", "--form", "-F",
@@ -77,9 +81,6 @@ CURL_FLAG_OPTIONS = {
 class ScannerGrammarError(ValueError):
     pass
 
-
-def _explicit_non_query_write(line):
-    return EXPLICIT_POST_RE.search(line) is not None or BODY_WRITE_RE.search(line) is not None
 
 
 def _strip_comment(raw, state):
@@ -278,12 +279,6 @@ def _var_ref_re(var):
     return re.compile(r"\$(?:\{%s\}|%s(?![A-Za-z0-9_]))" % (re.escape(var), re.escape(var)))
 
 
-def _var_operand_re(var):
-    return re.compile(
-        r"(?:^|[\s(;&|])[\"']?\$(?:\{%s\}|%s(?![A-Za-z0-9_]))[\"']?(?=$|[\s);;&|])"
-        % (re.escape(var), re.escape(var))
-    )
-
 
 def _surface_command_substitution_quotes(line):
     """Remove quotes whose only shell role is to surround a command substitution.
@@ -346,13 +341,21 @@ def _decode_ansi_c_escape(text, index):
         return (simple[ch], index + 2)
     if ch == "x":
         j = index + 2
+        if j < len(text) and text[j] == "{":
+            end = text.find("}", j + 1)
+            if end != -1:
+                digits = text[j + 1 : end]
+                if 1 <= len(digits) <= 8 and re.fullmatch(r"[0-9a-fA-F]+", digits):
+                    value = int(digits, 16)
+                    if value <= sys.maxunicode:
+                        return (chr(value), end + 1)
+            return ("\\x", index + 2)
         digits = []
         while j < len(text) and len(digits) < 2 and text[j] in "0123456789abcdefABCDEF":
             digits.append(text[j])
             j += 1
         if digits:
             return (chr(int("".join(digits), 16)), j)
-        return ("\\x", index + 2)
     if ch in "01234567":
         j = index + 1
         digits = []
@@ -364,10 +367,9 @@ def _decode_ansi_c_escape(text, index):
         width = 4 if ch == "u" else 8
         digits = text[index + 2 : index + 2 + width]
         if len(digits) == width and re.fullmatch(r"[0-9a-fA-F]+", digits):
-            try:
-                return (chr(int(digits, 16)), index + 2 + width)
-            except ValueError:
-                pass
+            value = int(digits, 16)
+            if value <= sys.maxunicode:
+                return (chr(value), index + 2 + width)
         return ("\\" + ch, index + 2)
     if ch == "c" and index + 2 < len(text):
         return (chr(ord(text[index + 2].upper()) & 0x1F), index + 3)
@@ -487,15 +489,41 @@ def _line_invocations(line, names=COMMAND_NAMES):
 
 
 def _command_args(tokens, command_index):
+    """Return argv words before the next command boundary, skipping redirections.
+
+    Redirections are not argument terminators in shell. The fixed corpus puts them after the
+    curl arguments, but skipping their targets (including a process-substitution body) keeps a
+    later positional URL visible instead of letting the redirection hide it from the prefilter.
+    """
     args = []
-    redirections = ("<", ">", "<<", ">>")
+    redirections = {"<", ">", "<<", ">>"}
+    boundaries = {";", "&&", "||", "|", "(", ")"}
     raw = tokens[command_index + 1 :]
-    for i, token in enumerate(raw):
-        if token in (";", "&&", "||", "|", "<", ">", "<<", ">>", "(", ")"):
+    i = 0
+    while i < len(raw):
+        token = raw[i]
+        if token in boundaries:
             break
         if re.fullmatch(r"[0-9]+", token) and i + 1 < len(raw) and raw[i + 1] in redirections:
-            break
+            i += 1
+            continue
+        if token in redirections:
+            if i + 1 < len(raw) and raw[i + 1] in ("<(", ">("):
+                depth = 1
+                i += 2
+                while i < len(raw) and depth:
+                    if raw[i] in ("<(", ">("):
+                        depth += 1
+                    elif raw[i] == "(":
+                        depth += 1
+                    elif raw[i] == ")":
+                        depth -= 1
+                    i += 1
+                continue
+            i += 2
+            continue
         args.append(token)
+        i += 1
     return args
 
 
@@ -506,6 +534,7 @@ def _curl_shape(tokens, command_index):
     get_count = 0
     explicit_post = False
     body_write = False
+    url_option_count = 0
     positional = []
     i = 0
     long_value_prefixes = tuple(opt + "=" for opt in CURL_VALUE_OPTIONS if opt.startswith("--"))
@@ -518,6 +547,8 @@ def _curl_shape(tokens, command_index):
             value = args[i + 1] if i + 1 < len(args) else ""
             if token in CURL_BODY_OPTIONS:
                 body_write = True
+            if token == "--url":
+                url_option_count += 1
             if token in ("-X", "--request") and value.upper() == "POST":
                 explicit_post = True
             i += 2
@@ -526,6 +557,8 @@ def _curl_shape(tokens, command_index):
             option, value = token.split("=", 1)
             if option in CURL_BODY_OPTIONS:
                 body_write = True
+            if option == "--url":
+                url_option_count += 1
             if option == "--request" and value.upper() == "POST":
                 explicit_post = True
             i += 1
@@ -543,7 +576,7 @@ def _curl_shape(tokens, command_index):
             body_write = True
             i += 1
             continue
-        if re.match(r"^-[oHwAeuxbT].+", token):
+        if re.match(r"^-[oHwAeuxbTDK].+", token):
             i += 1
             continue
         if token in CURL_FLAG_OPTIONS:
@@ -561,6 +594,7 @@ def _curl_shape(tokens, command_index):
         "get_count": get_count,
         "explicit_post": explicit_post,
         "body_write": body_write,
+        "url_option_count": url_option_count,
         "args": args,
         "positional": positional,
     }
@@ -648,20 +682,63 @@ def _helper_positional_errors(lines, name, operand, missing_message, allowed_bra
             % (name, len(shapes), ", ".join(str(i + 1) for i in sorted(set(curl_lines))))
         )
     else:
-        positional = shapes[0].get("positional", [])
-        if not positional or positional[-1] != operand:
+        shape = shapes[0]
+        positional = shape.get("positional", [])
+        if shape.get("url_option_count"):
+            errors.append("%s helper carries --url; the fixed corpus uses exactly one positional URL operand" % name)
+        expected_positional = [operand]
+        if operand == "$2" and "${@:3}" in allowed:
+            expected_positional = ["${@:3}", operand]
+        if positional != expected_positional:
             errors.append(missing_message)
     return errors
 
 
-def _line_has_curl_operand(lines, operand):
-    for line in lines:
-        for tokens, invocation in _line_invocations(line, CURL_LIKE_NAMES):
-            if invocation["conditional"]:
-                continue
-            if operand in _command_args(tokens, invocation["index"]):
-                return True
-    return False
+def _read_sentry_positional_errors(lines):
+    """Confine dispatch's read_sentry facade to its one fixed fetch call."""
+    errors = []
+    body = _function_body_indexes(lines, "read_sentry")
+    if body is None:
+        return ["read_sentry helper body is not present exactly once in the fixed simple-function shape"]
+    rewrite_lines = []
+    set_lines = []
+    shift_lines = []
+    fetch_refs = []
+    for i in body:
+        line = lines[i]
+        if _line_invocations(line, ("set",)):
+            set_lines.append(i)
+        if _line_invocations(line, ("shift",)):
+            shift_lines.append(i)
+        for ref in re.findall(r"\$\{(?:[0-9]+|@)[^}]*\}", line):
+            if ref != "${1}":
+                rewrite_lines.append(i)
+                break
+        for tokens, invocation in _line_invocations(line, ("fetch",)):
+            fetch_refs.append((i, _command_args(tokens, invocation["index"]), invocation["conditional"]))
+    for label, lines_found in (("set", set_lines), ("shift", shift_lines)):
+        if lines_found:
+            errors.append(
+                "read_sentry helper rewrites positional parameters with %s at logical line(s) %s"
+                % (label, ", ".join(str(i + 1) for i in sorted(set(lines_found))))
+            )
+    if rewrite_lines:
+        errors.append(
+            "read_sentry helper carries an unsupported braced positional rewrite at logical line(s) %s"
+            % ", ".join(str(i + 1) for i in sorted(set(rewrite_lines)))
+        )
+    if len(fetch_refs) != 1:
+        errors.append("read_sentry helper carries %d fetch invocations instead of exactly one" % len(fetch_refs))
+    else:
+        i, args, conditional = fetch_refs[0]
+        if conditional:
+            errors.append("read_sentry helper fetch invocation is conditional")
+        if args != ["$SENTRY_ACTIONS_RO_TOKEN", "$1", "-H", "Accept: application/json"]:
+            errors.append(
+                "read_sentry helper does not pass the exact positional URL as fetch's second argument in the fixed shape at logical line %d"
+                % (i + 1)
+            )
+    return errors
 
 
 def _shellish_text(line):
@@ -673,12 +750,23 @@ def _shellish_text(line):
     return normalized.replace('"', "").replace("'", "")
 
 
+
+def _selector_text(line):
+    """Normalize fixed literal selector text before dataset-key accounting.
+
+    curl/Sentry query parsing percent-decodes keys before matching them. The scanner is still
+    not a general shell evaluator; this only applies the request layer's own percent decoding
+    after the deliberately lossy shell-word normalization above.
+    """
+    return unquote(_shellish_text(line), errors="replace")
+
+
 def _dataset_values(lines):
     values = []
     for line in lines:
         if not line.strip() or line.lstrip().startswith("#"):
             continue
-        values.extend(DATASET_VALUE_RE.findall(_shellish_text(line)))
+        values.extend(DATASET_VALUE_RE.findall(_selector_text(line)))
     return values
 
 
@@ -723,9 +811,9 @@ def _line_uses_stdin_config(line):
     for tokens, invocation in _line_invocations(line, CURL_LIKE_NAMES):
         args = _command_args(tokens, invocation["index"])
         for i, token in enumerate(args):
-            if token == "--config" and i + 1 < len(args) and args[i + 1] == "-":
+            if token in ("--config", "-K") and i + 1 < len(args) and args[i + 1] == "-":
                 return True
-            if token == "--config=-":
+            if token in ("--config=-", "-K-"):
                 return True
     return False
 
@@ -753,7 +841,6 @@ def _config_query_write_errors(lines, heredoc_bodies, label):
         for i, line in enumerate(lines)
         if _line_uses_stdin_config(line)
         and i not in heredoc_bodies
-        and "<(" in line
         and CONFIG_BEARER_PROCESS_SUB_RE.search(line) is None
     ]
     if opaque_lines:
@@ -765,11 +852,14 @@ def _config_query_write_errors(lines, heredoc_bodies, label):
     for owner, body in heredoc_bodies.items():
         if owner >= len(lines) or not _line_uses_stdin_config(lines[owner]):
             continue
-        if any(CONFIG_QUERY_WRITE_RE.search(_shellish_text(body_line)) for body_line in body):
-            heredoc_lines.append(owner)
+        # The fixed corpus does not use here-doc curl configs at all. Heredoc bodies are not
+        # shell tokens, and curl's config grammar admits spelling variants (whitespace, colons,
+        # dashed aliases, and url-producing directives) outside the scanner's accepted subset.
+        # Reject the channel wholesale rather than recognizing one directive spelling.
+        heredoc_lines.append(owner)
     if heredoc_lines:
         errors.append(
-            "%s: curl stdin here-doc config carries a query-producing directive at logical line(s) %s"
+            "%s: curl stdin here-doc config is outside the fixed literal bearer-header process-substitution subset at logical line(s) %s"
             % (label, ", ".join(str(i + 1) for i in sorted(heredoc_lines)))
         )
     return errors
@@ -824,18 +914,155 @@ def _control_conditional_map(lines):
     return out
 
 
+def _function_ranges(lines):
+    """Return fixed-corpus simple-function ranges as (name, start, end)."""
+    pattern = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{")
+    ranges = []
+    for start, line in enumerate(lines):
+        match = pattern.match(line)
+        if not match:
+            continue
+        end = start if line.rstrip().endswith("}") else None
+        if end is None:
+            for j in range(start + 1, len(lines)):
+                if lines[j].strip() == "}":
+                    end = j
+                    break
+        if end is not None:
+            ranges.append((match.group(1), start, end))
+    return ranges
+
+
+def _containing_function(ranges, index):
+    for name, start, end in ranges:
+        if start <= index <= end:
+            return (name, start, end)
+    return None
+
+
+def _function_declares_local(lines, function_range, var):
+    _name, start, end = function_range
+    for i in range(start, end + 1):
+        for args in _command_args_for(lines[i], "local"):
+            positional = [token for token in args if not token.startswith("-")]
+            if var in positional or any(token.startswith(var + "=") for token in positional):
+                return True
+    return False
+
+
+def _function_reference_is_valid(lines, ranges, index, var):
+    """A producer reference inside a function is evidence only for a local producer.
+
+    Bash reaches function bodies only when the function is invoked, and a nonlocal global
+    reference inside a dead or never-reached body cannot bind a producer. The fixed corpus's
+    in-function producers (zot/accounted sentry_count) declare the URL local; global-producer
+    consumers are top-level in this corpus. Dynamic invocation analysis is outside the subset.
+    """
+    function_range = _containing_function(ranges, index)
+    if function_range is None:
+        return True
+    return _function_declares_local(lines, function_range, var)
+
+
 def _consumer_reference_index(lines, var, own_index):
     operands = {"$" + var, "${" + var + "}"}
     control_map = _control_conditional_map(lines)
+    function_ranges = _function_ranges(lines)
     for i in range(own_index + 1, len(lines)):
         line = lines[i]
         for tokens, invocation in _line_invocations(line):
             if invocation["conditional"] or control_map[i].get(invocation["index"], False):
                 continue
+            if not _function_reference_is_valid(lines, function_ranges, i, var):
+                continue
             args = _command_args(tokens, invocation["index"])
             if any(token in operands for token in args):
                 return i
     return None
+
+
+def _producer_consumer_references(lines, var, own_index):
+    """Return every fixed-corpus curl/helper argv reference to a producer variable.
+
+    This is intentionally more stringent than evidence lookup: conditional references count as
+    references even though they cannot count as evidence. The accepted subset permits exactly
+    one unconditional reference, as the sole positional URL operand of the consuming request.
+    """
+    operands = {"$" + var, "${" + var + "}"}
+    ref_re = _var_ref_re(var)
+    control_map = _control_conditional_map(lines)
+    function_ranges = _function_ranges(lines)
+    references = []
+    for i in range(own_index + 1, len(lines)):
+        line = lines[i]
+        for tokens, invocation in _line_invocations(line):
+            if not _function_reference_is_valid(lines, function_ranges, i, var):
+                continue
+            args = _command_args(tokens, invocation["index"])
+            ref_indexes = [j for j, token in enumerate(args) if ref_re.search(token)]
+            if not ref_indexes:
+                continue
+            exact_indexes = [j for j, token in enumerate(args) if token in operands]
+            shape = _curl_shape(tokens, invocation["index"])
+            references.append(
+                {
+                    "line": i,
+                    "command": tokens[invocation["index"]],
+                    "args": args,
+                    "ref_count": len(ref_indexes),
+                    "exact_count": len(exact_indexes),
+                    "exact": operands,
+                    "conditional": invocation["conditional"] or control_map[i].get(invocation["index"], False),
+                    "positional": shape["positional"],
+                    "url_option_count": shape["url_option_count"],
+                }
+            )
+        if _is_variable_mutation(line, var):
+            break
+    return references
+
+
+def _producer_reference_errors(lines, var, assignment_index):
+    references = _producer_consumer_references(lines, var, assignment_index)
+    if not references:
+        return []
+    errors = []
+    if len(references) != 1:
+        errors.append(
+            "producer variable %s has %d curl/helper argv references; exactly one unconditional exact consumption is required (logical line(s) %s)"
+            % (var, len(references), ", ".join(str(ref["line"] + 1) for ref in references))
+        )
+        return errors
+    ref = references[0]
+    exact = next((token for token in ref["args"] if token in ref["exact"]), sorted(ref["exact"])[0])
+    if ref["conditional"]:
+        errors.append(
+            "producer variable %s is consumed only conditionally at logical line %d; the exact producer must be the sole unconditional fetched URL"
+            % (var, ref["line"] + 1)
+        )
+    if ref["ref_count"] != 1 or ref["exact_count"] != 1:
+        errors.append(
+            "producer variable %s is referenced through a rewritten or repeated shell expansion at logical line %d"
+            % (var, ref["line"] + 1)
+        )
+    if ref["command"] == "read_sentry":
+        if ref["args"] != [exact]:
+            errors.append(
+                "producer variable %s is not the sole argument of its read_sentry consumption at logical line %d"
+                % (var, ref["line"] + 1)
+            )
+    else:
+        if ref["url_option_count"]:
+            errors.append(
+                "producer variable %s consumption carries --url at logical line %d; the fixed corpus uses exactly one positional URL"
+                % (var, ref["line"] + 1)
+            )
+        if ref["positional"] != [exact]:
+            errors.append(
+                "producer variable %s is not the sole positional URL operand of its credentialed consumer at logical line %d"
+                % (var, ref["line"] + 1)
+            )
+    return errors
 
 
 def _executable_constructor(lines, index):
@@ -860,17 +1087,6 @@ def _array_assignment_re(var):
     )
 
 
-def _printf_assignment_re(var):
-    return re.compile(
-        r"^\s*printf\s+-v(?:\s+%s|%s)(?![A-Za-z0-9_])"
-        % (re.escape(var), re.escape(var))
-    )
-
-
-def _unset_variable_re(var):
-    return re.compile(
-        r"^\s*unset(?:\s+-[A-Za-z]+)*\s+%s(?![A-Za-z0-9_])" % re.escape(var)
-    )
 
 
 def _command_args_for(line, command):
@@ -975,12 +1191,93 @@ def _producer_mutations(lines, var, assignment_index, consumer_index, allow_appe
     return mutations
 
 
+GENERAL_VAR_EXPANSION_RE = re.compile(
+    r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?=[^A-Za-z0-9_])|([A-Za-z_][A-Za-z0-9_]*))"
+)
+
+
+def _var_refs_in_text(text):
+    return {plain or braced for braced, plain in GENERAL_VAR_EXPANSION_RE.findall(text)}
+
+
+def _simple_assignment_events(line):
+    """Extract simple shell assignment dataflow from one logical line.
+
+    The returned events are (name, append, referenced-names) triples in token order. This is
+    deliberately fixed-corpus lexical dataflow: unparseable lines and shell write builtins are
+    handled by the conservative producer-mutation gates, while ordinary assignments here let
+    the scanner distinguish independent variable reuse from derivation of the pinned producer.
+    """
+    tokens = _shell_tokens(line)
+    if tokens is None:
+        return []
+    events = []
+    for i, token in enumerate(tokens):
+        parts = _assignment_token_parts(token)
+        if not parts:
+            continue
+        name, op = parts
+        rhs = token.split("=", 1)[1]
+        refs = set(_var_refs_in_text(rhs))
+        if rhs == "$" and i + 1 < len(tokens) and tokens[i + 1] == "(":
+            depth = 1
+            j = i + 2
+            while j < len(tokens) and depth:
+                if tokens[j] in ("$(", "<(", ">(", "("):
+                    depth += 1
+                elif tokens[j] == ")":
+                    depth -= 1
+                elif depth:
+                    refs.update(_var_refs_in_text(tokens[j]))
+                j += 1
+        events.append((name, op == "+", refs))
+    return events
+
+
+def _producer_dataflow_rewrite_errors(lines, var, assignment_index):
+    """Reject direct or intermediate dataflow rewrites of a pinned producer.
+
+    Independent reuse of a short shell variable is legitimate in this corpus. The first
+    assignment that derives from the producer (including through an intermediate variable),
+    appends to it, or writes it through printf/read/unset is therefore outside the accepted
+    subset; the first independent overwrite ends the original producer generation instead.
+    """
+    tainted = {var}
+    for i in range(assignment_index + 1, len(lines)):
+        line = lines[i]
+        if (
+            _printf_assigns_variable(line, var)
+            or _unset_assigns_variable(line, var)
+            or _read_assigns_variable(line, var)
+        ):
+            return [
+                "producer variable %s is rewritten through its own expansion or fixed-corpus dataflow at logical line %d"
+                % (var, i + 1)
+            ]
+        for name, append, refs in _simple_assignment_events(line):
+            derives = bool(refs & tainted)
+            if name == var:
+                if append or derives:
+                    return [
+                        "producer variable %s is rewritten through its own expansion or fixed-corpus dataflow at logical line %d"
+                        % (var, i + 1)
+                    ]
+                return []
+            if derives:
+                tainted.add(name)
+            elif name in tainted and not append:
+                tainted.remove(name)
+    return []
+
+
 def _producer_binding_errors(lines, constructor_index):
     errors = []
     match = ASSIGN_RE.match(lines[constructor_index])
     if not match:
         return errors
     var = match.group(1)
+    errors.extend(_producer_reference_errors(lines, var, constructor_index))
+    errors.extend(_producer_dataflow_rewrite_errors(lines, var, constructor_index))
     consumer = _consumer_reference_index(lines, var, constructor_index)
     if consumer is None:
         return errors
@@ -1007,7 +1304,37 @@ def _org_events_constructors(lines, require_consumer=True):
 
 
 def _dataset_key_count(line):
-    return len(DATASET_RE.findall(_shellish_text(line)))
+    return len(DATASET_RE.findall(_selector_text(line)))
+
+
+def _inline_constructor_shape_errors(lines, constructor_index, label):
+    """Confine an inline constructor invocation to one positional request URL.
+
+    Variable producers are bound by _producer_reference_errors. Inline constructors need the
+    analogous check on their own line: --url and additional positional URL operands are both
+    request-producing channels in curl, so neither is part of the fixed accepted subset.
+    """
+    errors = []
+    shapes = _curl_shapes_on_line(lines[constructor_index])
+    if not shapes:
+        return errors
+    if len(shapes) != 1:
+        errors.append(
+            "%s: inline constructor carries %d curl/helper invocations; exactly one is required"
+            % (label, len(shapes))
+        )
+        return errors
+    shape = shapes[0]
+    if shape["conditional"]:
+        errors.append("%s: inline constructor curl invocation is conditional" % label)
+    if shape["url_option_count"]:
+        errors.append("%s: inline constructor carries --url outside the fixed positional-URL subset" % label)
+    if len(shape["positional"]) != 1:
+        errors.append(
+            "%s: inline constructor carries %d positional URL operand(s); exactly one is required"
+            % (label, len(shape["positional"]))
+        )
+    return errors
 
 
 def _scan_direct(path, needle, want):
@@ -1037,6 +1364,7 @@ def _scan_direct(path, needle, want):
                 % (i + 1, count)
             )
         errors.extend(_producer_binding_errors(lines, i))
+        errors.extend(_inline_constructor_shape_errors(lines, i, path))
     if any(re.search(r"_sentry_get\s*\(\)\s*\{", line) for line in lines):
         errors.extend(
             _helper_positional_errors(
@@ -1080,6 +1408,7 @@ def scan_control(path, needle, want):
         if count != 1:
             errors.append("dispatch constructor line %s has %s dataset query keys" % (i + 1, count))
         errors.extend(_producer_binding_errors(lines, i))
+        errors.extend(_inline_constructor_shape_errors(lines, i, "dispatch control"))
     errors.extend(
         _helper_positional_errors(
             lines,
@@ -1089,6 +1418,7 @@ def scan_control(path, needle, want):
             allowed_braced=("${@:3}",),
         )
     )
+    errors.extend(_read_sentry_positional_errors(lines))
     return errors
 
 
@@ -1106,7 +1436,7 @@ def scan_fresh(path, needle, want):
             "fresh-host project-events negative control: wanted exactly one executable project-scoped constructor, found %s"
             % len(project)
         )
-    elif "dataset=" in _shellish_text(lines[project[0]]):
+    elif "dataset=" in _selector_text(lines[project[0]]):
         errors.append("fresh-host project-events negative control: project-scoped constructor gained dataset=")
     return errors
 
@@ -1164,7 +1494,7 @@ def scan_rotate(path):
     ]
     if len(project) != 1:
         errors.append("rotate project row: wanted exactly one project-scoped /events/ probe, found %s" % len(project))
-    elif "dataset=" in _shellish_text(project[0]):
+    elif "dataset=" in _selector_text(project[0]):
         errors.append("rotate project row: project-scoped /events/ probe gained dataset=")
 
     loop_indexes = [
@@ -1230,13 +1560,16 @@ def scan_rotate(path):
         if done_index is None:
             errors.append("rotate probe loop has no done terminator")
         else:
-            exact_get = False
+            get_refs = []
             for i in range(loop_index + 1, done_index):
                 for tokens, invocation in _line_invocations(lines[i], ("get",)):
-                    if _command_args(tokens, invocation["index"]) == ["$u"]:
-                        exact_get = True
-            if not exact_get:
-                errors.append('rotate probe loop variable is not consumed as get "$u" inside the probe loop')
+                    get_refs.append((i, _command_args(tokens, invocation["index"]), invocation["conditional"]))
+            if len(get_refs) != 1:
+                errors.append('rotate probe loop carries %d get invocations; exactly one get "$u" is required' % len(get_refs))
+            else:
+                i, args, conditional = get_refs[0]
+                if conditional or args != ["$u"]:
+                    errors.append('rotate probe loop variable is not consumed exactly once as unconditional get "$u" inside the probe loop')
             loop_mutations = [
                 i
                 for i in range(loop_index + 1, done_index)
@@ -1269,6 +1602,10 @@ def scan_builder(path, dataset):
             errors.append("%s: organization /events/ --data-urlencode constructor carries curl -G/--get %s time(s), wanted exactly one" % (path, g_count))
         if shapes[0]["explicit_post"] or shapes[0]["body_write"]:
             errors.append("%s: organization /events/ constructor carries an explicit POST/body-write mode" % path)
+        if shapes[0]["url_option_count"]:
+            errors.append("%s: organization /events/ constructor carries --url outside the fixed positional-URL subset" % path)
+        if len(shapes[0]["positional"]) != 1:
+            errors.append("%s: organization /events/ constructor carries %d positional URL operand(s), wanted exactly one" % (path, len(shapes[0]["positional"])))
     entries = URLENCODE_DATASET_RE.findall(line)
     if len(entries) != 1:
         errors.append(
@@ -1355,6 +1692,10 @@ def scan_sentry(path):
             errors.append("sentry-issue organization-events curl invocation does not carry exactly one curl -G/--get option")
         elif shapes[0]["explicit_post"] or shapes[0]["body_write"]:
             errors.append("sentry-issue organization-events curl invocation carries an explicit POST/body-write mode")
+        elif shapes[0]["url_option_count"]:
+            errors.append("sentry-issue organization-events curl invocation carries --url outside the fixed positional-URL subset")
+        elif shapes[0]["positional"] != ["${QARGS[@]}", "$URL"]:
+            errors.append("sentry-issue organization-events curl invocation does not carry exactly the QARGS expansion and sole positional $URL")
 
     qargs_entries = _assignment_entries(lines, "QARGS")
     nonappend_qargs = []
@@ -1454,12 +1795,12 @@ def scan_spans(path, needle, want):
     lines, heredoc_bodies = _logical_lines_and_heredocs(path)
     base = path.rsplit("/", 1)[-1]
     executable_text = "\n".join(
-        _shellish_text(line) for line in lines if line.strip() and not line.lstrip().startswith("#")
+        _selector_text(line) for line in lines if line.strip() and not line.lstrip().startswith("#")
     )
 
     constructors = _org_events_constructors(lines)
     constructor_index = constructors[0] if len(constructors) == 1 else None
-    constructor_text = _shellish_text(lines[constructor_index]) if constructor_index is not None else ""
+    constructor_text = _selector_text(lines[constructor_index]) if constructor_index is not None else ""
     _bound_query_assignment(lines, errors, constructor_index)
 
     count = executable_text.count("is_transaction:true")

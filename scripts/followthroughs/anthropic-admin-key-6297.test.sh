@@ -76,52 +76,12 @@ check() { # check <actual> <expected> <label>
 
 
 # Curl argv contract for the Sentry cross-check: exactly one real -G/--get option,
-# the dataset=errors payload adjacent to --data-urlencode, and no dataset key hidden on
-# the request URL. This mirrors the scanner's fail-closed option subset: `--` ends option
-# recognition and an unrecognized option is treated as value-taking.
+# exactly one organization-events URL, and exactly one dataset key across the URL,
+# --data-urlencode, and --url-query channels: the --data-urlencode dataset=errors pair.
+# The oracle reads the spy's post-expansion argv through the shared runtime parser; it
+# does not grep a space-joined line, so an option operand cannot masquerade as an option.
 sentry_argv_contract_ok() { # <nul-separated-argv-file>
-  tr '\0' '\n' < "$1" | awk '
-  function consumes(x) {
-    return x == "--output" || x == "-o" || x == "--max-time" || x == "--connect-timeout" ||
-      x == "--retry" || x == "--noproxy" || x == "--config" || x == "-H" || x == "--header" ||
-      x == "-w" || x == "--write-out" || x == "--data" || x == "-d" ||
-      x == "--data-binary" || x == "--data-raw" || x == "--data-ascii" ||
-      x == "--data-urlencode" || x == "--url-query" || x == "--form" || x == "-F" ||
-      x == "--request" || x == "-X" || x == "--user-agent" || x == "-A" ||
-      x == "--referer" || x == "-e" || x == "--user" || x == "-u" || x == "--proxy" ||
-      x == "-x" || x == "--resolve" || x == "--cookie" || x == "-b" || x == "--cert" ||
-      x == "--key" || x == "--cacert" || x == "--upload-file" || x == "-T" ||
-      x == "--retry-max-time" || x == "--dump-header" || x == "-D" || x == "--proto"
-  }
-  function boolean_opt(x) {
-    return x == "--disable" || x == "--fail" || x == "-s" || x == "-S" || x == "-sS" ||
-      x == "--silent" || x == "--show-error" || x == "--include" || x == "-i" ||
-      x == "--verbose" || x == "-v" || x == "--location" || x == "-L" ||
-      x == "--insecure" || x == "-k" || x == "--compressed" || x == "--http1.1" ||
-      x == "--http2" || x == "--http3" || x == "--ipv4" || x == "-4" ||
-      x == "--ipv6" || x == "-6" || x == "-G" || x == "--get"
-  }
-  function attached_value(x) {
-    return x ~ /^--[^=]+=/ || x ~ /^-[oHwAeuxbTdFDX].+/
-  }
-  function takes_value(x) {
-    return consumes(x) || (x ~ /^-/ && !boolean_opt(x) && !attached_value(x))
-  }
-  endopts { next }
-  skip {
-    if (prev == "--data-urlencode" && $0 == "dataset=errors") pair = 1
-    skip = 0
-    prev = $0
-    next
-  }
-  $0 == "--" { endopts = 1; next }
-  $0 == "-G" || $0 == "--get" { get_count++ }
-  takes_value($0) { skip = 1 }
-  prev == "--data-urlencode" && $0 == "dataset=errors" { pair = 1 }
-  $0 ~ /\/organizations\/[^\/]+\/events\/\?/ { url_dataset += split($0, pieces, /dataset=/) - 1 }
-  { prev = $0 }
-  END { exit !(get_count == 1 && pair && url_dataset == 0) }
-'
+  python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/sentry-curl-argv-contract.py" "$1" >/dev/null 2>&1
 }
 
 # Build a sandbox git repo with a stubbed betterstack-query.sh that replays a
@@ -420,25 +380,44 @@ else
 fi
 
 # Oracle self-tests for the sibling curl spellings: -G must be a real option, and the
-# dataset pair must be the only dataset the request carries.
+# dataset pair must be the only dataset the request carries. These rows run the same
+# runtime-artifact oracle the live spy assertion uses; oracle_rows has a floor because
+# deleting the negative rows must not leave the suite green.
+oracle_rows=0
+oracle_expect_accept() { # <label> <argv-file>
+  local label="$1" file="$2"
+  oracle_rows=$((oracle_rows + 1))
+  if sentry_argv_contract_ok "$file"; then pass "$label"; else fail "$label"; fi
+}
+oracle_expect_reject() { # <label> <argv-file>
+  local label="$1" file="$2"
+  oracle_rows=$((oracle_rows + 1))
+  if ! sentry_argv_contract_ok "$file"; then pass "$label"; else fail "$label"; fi
+}
 argv_mut="$d/curl.argv.mutant"
+printf '%s\0' --disable --noproxy '*' -sS --fail --max-time 25 -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "$argv_mut"
+oracle_expect_accept "the pair oracle accepts the compliant argv shape" "$argv_mut"
 printf '%s\0' --disable --retry-max-time -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "$argv_mut"
-if ! sentry_argv_contract_ok "$argv_mut"; then
-  pass "the pair oracle rejects -G consumed as --retry-max-time's operand"
-else
-  fail "the pair oracle rejects -G consumed as --retry-max-time's operand"
-fi
+oracle_expect_reject "the pair oracle rejects -G consumed as --retry-max-time's operand" "$argv_mut"
 printf '%s\0' --disable -- --get --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' > "$argv_mut"
-if ! sentry_argv_contract_ok "$argv_mut"; then
-  pass "the pair oracle rejects --get after the end-of-options marker"
-else
-  fail "the pair oracle rejects --get after the end-of-options marker"
-fi
+oracle_expect_reject "the pair oracle rejects --get after the end-of-options marker" "$argv_mut"
+printf '%s\0' --disable --retry-max-time --data-urlencode dataset=errors -G --config - 'https://example.invalid/api/0/organizations/example/events/' > "$argv_mut"
+oracle_expect_reject "the pair oracle rejects --data-urlencode consumed as --retry-max-time's operand" "$argv_mut"
 printf '%s\0' --disable -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/?dataset=spans' > "$argv_mut"
-if ! sentry_argv_contract_ok "$argv_mut"; then
-  pass "the pair oracle rejects a second dataset on the request URL"
-else
-  fail "the pair oracle rejects a second dataset on the request URL"
+oracle_expect_reject "the pair oracle rejects a second dataset on the request URL" "$argv_mut"
+printf '%s\0' --disable -G --data-urlencode dataset=errors --data-urlencode dataset=spans --config - 'https://example.invalid/api/0/organizations/example/events/' > "$argv_mut"
+oracle_expect_reject "the pair oracle rejects a second dataset in --data-urlencode" "$argv_mut"
+printf '%s\0' --disable -G --data-urlencode dataset=errors --url-query dataset=spans --config - 'https://example.invalid/api/0/organizations/example/events/' > "$argv_mut"
+oracle_expect_reject "the pair oracle rejects a second dataset in --url-query" "$argv_mut"
+printf '%s\0' --disable -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events?dataset=spans' > "$argv_mut"
+oracle_expect_reject "the pair oracle rejects a dataset on an events URL without the pinned slash" "$argv_mut"
+printf '%s\0' --disable -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/?%64ataset=spans' > "$argv_mut"
+oracle_expect_reject "the pair oracle rejects a percent-encoded second dataset key" "$argv_mut"
+printf '%s\0' --disable -G --data-urlencode dataset=errors --config - 'https://example.invalid/api/0/organizations/example/events/' 'https://example.invalid/not-events' > "$argv_mut"
+oracle_expect_reject "the pair oracle rejects a second non-events request URL" "$argv_mut"
+if (( oracle_rows < 10 )); then
+  printf 'FATAL: only %d curl-argv oracle rows ran, floor is 10\n' "$oracle_rows" >&2
+  exit 1
 fi
 
 # 10c — a token with a newline (curl config-directive injection) or an unset token yields ZERO curl

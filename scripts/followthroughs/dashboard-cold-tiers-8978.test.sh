@@ -73,11 +73,17 @@ case "\${CURL_STUB_MODE:-200}" in
   dataobject) printf '{"data":{"detail":"schema changed"}}\nHTTP_STATUS:200\n' ;;
   dataemptystring) printf '{"data":""}\nHTTP_STATUS:200\n' ;;
   datazero) printf '{"data":0}\nHTTP_STATUS:200\n' ;;
+  dataone) printf '{"data":1}\nHTTP_STATUS:200\n' ;;
+  datatrue) printf '{"data":true}\nHTTP_STATUS:200\n' ;;
+  datafalse) printf '{"data":false}\nHTTP_STATUS:200\n' ;;
   dataemptyobject) printf '{"data":{}}\nHTTP_STATUS:200\n' ;;
   datastring) printf '{"data":"schema changed"}\nHTTP_STATUS:200\n' ;;
   topnull) printf 'null\nHTTP_STATUS:200\n' ;;
   topemptystring) printf '""\nHTTP_STATUS:200\n' ;;
   topzero) printf '0\nHTTP_STATUS:200\n' ;;
+  topone) printf '1\nHTTP_STATUS:200\n' ;;
+  toptrue) printf 'true\nHTTP_STATUS:200\n' ;;
+  topfalse) printf 'false\nHTTP_STATUS:200\n' ;;
 esac
 STUB
   chmod +x "$WORK/bin/curl"
@@ -169,6 +175,12 @@ run_probe "$WORK/slow.json" CURL_STUB_MODE=dataemptystring > "$WORK/rc"
 expect "length-zero string data body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
 run_probe "$WORK/slow.json" CURL_STUB_MODE=datazero > "$WORK/rc"
 expect "length-zero numeric data body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
+run_probe "$WORK/slow.json" CURL_STUB_MODE=dataone > "$WORK/rc"
+expect "nonzero numeric data body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
+run_probe "$WORK/slow.json" CURL_STUB_MODE=datatrue > "$WORK/rc"
+expect "true boolean data body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
+run_probe "$WORK/slow.json" CURL_STUB_MODE=datafalse > "$WORK/rc"
+expect "false boolean data body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
 run_probe "$WORK/slow.json" CURL_STUB_MODE=dataemptyobject > "$WORK/rc"
 expect "length-zero object data body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
 run_probe "$WORK/slow.json" CURL_STUB_MODE=datastring > "$WORK/rc"
@@ -179,6 +191,12 @@ run_probe "$WORK/slow.json" CURL_STUB_MODE=topemptystring > "$WORK/rc"
 expect "top-level empty-string body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
 run_probe "$WORK/slow.json" CURL_STUB_MODE=topzero > "$WORK/rc"
 expect "top-level numeric body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
+run_probe "$WORK/slow.json" CURL_STUB_MODE=topone > "$WORK/rc"
+expect "top-level nonzero numeric body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
+run_probe "$WORK/slow.json" CURL_STUB_MODE=toptrue > "$WORK/rc"
+expect "top-level true boolean body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
+run_probe "$WORK/slow.json" CURL_STUB_MODE=topfalse > "$WORK/rc"
+expect "top-level false boolean body -> TRANSIENT" 2 "TRANSIENT: unparseable Sentry response"
 
 # A top-level array is an accepted events shape; a slow row there must still grade FAIL.
 run_probe "$WORK/bare-slow.json" > "$WORK/rc"
@@ -210,7 +228,7 @@ fi
 
 # FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
 # back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
-MIN_CASES=33
+MIN_CASES=39
 if (( cases < MIN_CASES )); then
   printf 'FATAL: only %d cases ran, floor is %d (a gutted harness reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1

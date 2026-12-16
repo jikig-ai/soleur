@@ -1959,9 +1959,19 @@ AFFECTED_TESTS_HOOKS_INCIDENTS_PATHS=(
 # scripts/sentry-issue-discover — derived edges could not reach its subject; declared from the
 # repo paths its suite file names.
 AFFECTED_SCRIPTS_SENTRY_ISSUE_DISCOVER_PATHS=(
+  "scripts/lib/sentry-curl-argv-contract.py"
   "scripts/lib/test-affected-paths.sh"
   "scripts/sentry-issue-discover.test.sh"
   "scripts/sentry-issue.sh"
+)
+
+# scripts/anthropic-admin-key-6297 — the test reaches the shared curl argv oracle through a
+# computed ../lib path, so declare the runtime dependency instead of relying on token derivation.
+AFFECTED_SCRIPTS_ANTHROPIC_ADMIN_KEY_6297_PATHS=(
+  "scripts/followthroughs/anthropic-admin-key-6297.sh"
+  "scripts/followthroughs/anthropic-admin-key-6297.test.sh"
+  "scripts/lib/sentry-curl-argv-contract.py"
+  "scripts/lib/test-affected-paths.sh"
 )
 
 # scripts/orphan-process-reaper-mutations — declared in scripts/lib/test-relevance-paths.sh since

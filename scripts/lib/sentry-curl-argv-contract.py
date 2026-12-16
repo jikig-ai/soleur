@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Validate the fixed Sentry organization-events curl argv contract.
+
+Input is a curl spy capture: NUL-separated argv when available, otherwise one argv word per
+line. This is a runtime-artifact oracle for the fixed test corpus, not a general curl parser:
+unknown options are treated as value-taking so a spelling outside the corpus desynchronizes the
+parse and fails closed instead of being mistaken for the request.
+"""
+
+import re
+import sys
+from urllib.parse import parse_qsl, urlsplit
+
+VALUE_OPTIONS = {
+    "--output", "-o", "--max-time", "--connect-timeout", "--retry", "--noproxy",
+    "--config", "-K", "-H", "--header", "-w", "--write-out", "--data", "-d",
+    "--data-binary", "--data-raw", "--data-ascii", "--data-urlencode", "--url-query",
+    "--form", "-F", "--request", "-X", "--user-agent", "-A", "--referer", "-e",
+    "--user", "-u", "--proxy", "-x", "--resolve", "--cookie", "-b", "--cert",
+    "--key", "--cacert", "--upload-file", "-T", "--retry-max-time", "--dump-header",
+    "-D", "--proto", "--url",
+}
+FLAG_OPTIONS = {
+    "--disable", "--fail", "-s", "-S", "-sS", "--silent", "--show-error",
+    "--include", "-i", "--verbose", "-v", "--location", "-L", "--insecure", "-k",
+    "--compressed", "--http1.1", "--http2", "--http3", "--ipv4", "-4", "--ipv6", "-6",
+}
+SHORT_ATTACHED_RE = re.compile(r"^-[oHwAeuxbTdFDXK].+")
+EVENTS_URL_RE = re.compile(r"/organizations/[^/]+/events/(?:[?#]|$)")
+
+
+def read_words(path):
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if b"\0" in data:
+        return [part.decode("utf-8", "replace") for part in data.split(b"\0") if part]
+    return data.decode("utf-8", "replace").splitlines()
+
+
+def parse_argv(words):
+    state = {
+        "get_count": 0,
+        "data_values": [],
+        "url_query_values": [],
+        "urls": [],
+        "errors": [],
+    }
+    end_options = False
+    i = 0
+    long_value_prefixes = tuple(opt + "=" for opt in VALUE_OPTIONS if opt.startswith("--"))
+    while i < len(words):
+        token = words[i]
+        if end_options:
+            state["urls"].append(token)
+            i += 1
+            continue
+        if token == "--":
+            end_options = True
+            i += 1
+            continue
+        if token in ("-G", "--get"):
+            state["get_count"] += 1
+            i += 1
+            continue
+        if token in VALUE_OPTIONS:
+            if i + 1 >= len(words):
+                state["errors"].append("option %s has no operand" % token)
+                return state
+            value = words[i + 1]
+            if token == "--data-urlencode":
+                state["data_values"].append(value)
+            elif token == "--url-query":
+                state["url_query_values"].append(value)
+            elif token == "--url":
+                state["urls"].append(value)
+            i += 2
+            continue
+        if token.startswith(long_value_prefixes):
+            option, value = token.split("=", 1)
+            if option == "--data-urlencode":
+                state["data_values"].append(value)
+            elif option == "--url-query":
+                state["url_query_values"].append(value)
+            elif option == "--url":
+                state["urls"].append(value)
+            i += 1
+            continue
+        if SHORT_ATTACHED_RE.match(token) or token in FLAG_OPTIONS:
+            i += 1
+            continue
+        if token.startswith("-"):
+            if i + 1 >= len(words):
+                state["errors"].append("unknown option %s has no operand" % token)
+                return state
+            i += 2
+            continue
+        state["urls"].append(token)
+        i += 1
+    return state
+
+
+def url_dataset_values(url):
+    try:
+        query = urlsplit(url).query
+    except ValueError:
+        return ["<unparseable>"]
+    return [value for key, value in parse_qsl(query, keep_blank_values=True) if key == "dataset"]
+
+
+def operand_dataset_values(value):
+    if value == "dataset" or value.startswith("dataset="):
+        return [value.split("=", 1)[1] if "=" in value else ""]
+    return []
+
+
+def contract_errors(words):
+    state = parse_argv(words)
+    errors = list(state["errors"])
+    data_dataset = [
+        value
+        for operand in state["data_values"]
+        for value in operand_dataset_values(operand)
+    ]
+    url_query_dataset = [
+        value
+        for operand in state["url_query_values"]
+        for value in operand_dataset_values(operand)
+    ]
+    url_dataset = [value for url in state["urls"] for value in url_dataset_values(url)]
+    all_dataset = data_dataset + url_query_dataset + url_dataset
+    events_urls = [url for url in state["urls"] if EVENTS_URL_RE.search(url)]
+
+    if state["get_count"] != 1:
+        errors.append("curl carries effective -G/--get %d time(s), wanted exactly one" % state["get_count"])
+    if len(state["urls"]) != 1:
+        errors.append("curl carries %d request URL operand(s), wanted exactly one" % len(state["urls"]))
+    if len(events_urls) != 1:
+        errors.append("curl carries %d organization-events URL(s), wanted exactly one" % len(events_urls))
+    if len(data_dataset) != 1 or data_dataset != ["errors"]:
+        errors.append("--data-urlencode carries dataset values %r, wanted exactly ['errors']" % data_dataset)
+    if len(all_dataset) != 1 or all_dataset != ["errors"]:
+        errors.append("request carries dataset values %r across URL, --data-urlencode, and --url-query; wanted exactly ['errors']" % all_dataset)
+    return errors
+
+
+def main(argv):
+    if len(argv) != 2:
+        print("usage: sentry-curl-argv-contract.py <argv-capture>", file=sys.stderr)
+        return 2
+    try:
+        words = read_words(argv[1])
+    except OSError as exc:
+        print("argv capture unreadable: %s" % exc, file=sys.stderr)
+        return 2
+    errors = contract_errors(words)
+    if errors:
+        for error in errors:
+            print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
