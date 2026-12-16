@@ -1119,7 +1119,7 @@
 },
 "technology": "Guardrail Corpus Generator",
 "description": {
-"txt": "Generates the generic guardrail set (secret-scan, commit-on-main, block-stash, orphan-test) into a user repo's .claude/hooks + settings.json and repo-root .github/workflows/verification-gates.yml, advisory-first (ADR-295)"
+"txt": "Generates the generic guardrail set (secret-scan, commit-on-main, block-stash, orphan-test, pqc-crypto-lint) into a user repo's .claude/hooks + settings.json and repo-root .github/workflows/verification-gates.yml, advisory-first (ADR-295)"
 },
 "title": "verification-scaffold skill",
 "kind": "component",
@@ -32035,20 +32035,20 @@
 "size": "md"
 },
 "description": {
-"txt": "Generates the generic guardrail set (secret-scan, commit-on-main, block-stash, orphan-test) into a user repo's .claude/hooks + settings.json and repo-root .github/workflows/verification-gates.yml, advisory-first (ADR-295)"
+"txt": "Generates the generic guardrail set (secret-scan, commit-on-main, block-stash, orphan-test, pqc-crypto-lint) into a user repo's .claude/hooks + settings.json and repo-root .github/workflows/verification-gates.yml, advisory-first (ADR-295)"
 },
 "tags": [],
 "notation": "Component",
 "technology": "Guardrail Corpus Generator",
 "kind": "component",
-"x": 794,
+"x": 799,
 "y": 3056,
-"width": 376,
+"width": 366,
 "height": 180,
 "labelBBox": {
 "x": 38,
 "y": 19,
-"width": 300,
+"width": 291,
 "height": 139
 }
 },

@@ -452,7 +452,7 @@
 2	plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh
 3	plugins/soleur/skills/skill-security-scan/scripts/run-scan.sh
 1	plugins/soleur/skills/skill-security-scan/scripts/run-self-test.sh
-29	plugins/soleur/skills/verification-scaffold/scripts/verification-scaffold.sh
+25	plugins/soleur/skills/verification-scaffold/scripts/verification-scaffold.sh
 11	plugins/soleur/test/bearer-fetch.test.sh
 1	plugins/soleur/test/boundary-prefix.test.sh
 1	plugins/soleur/test/c4-from-components.test.sh
