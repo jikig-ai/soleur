@@ -85,6 +85,7 @@ apps/keyward/infra/main-guard3	5565	measured
 apps/web-platform/infra/inngest-luks-sole-copy	24697	measured
 apps/web-platform/scripts/anthropic-key-distinctness.test.sh	449	measured
 apps/web-platform/scripts/assert-byok-rules-exist.test.sh	278	measured
+apps/web-platform/scripts/buildkit-cache-ab.test.sh	1740	floor
 apps/web-platform/scripts/dev-ledger-parity.test.sh	41830	measured
 apps/web-platform/scripts/home-census-trigger.test.sh	12879	measured
 apps/web-platform/scripts/lib/in-image-copy-src.test.sh	198	measured

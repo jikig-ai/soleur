@@ -456,6 +456,13 @@ AFFECTED_APPS_WEB_PLATFORM_SCRIPTS_LINT_MIGRATION_IMMUTABILITY_TEST_SH_PATHS=(
   "apps/web-platform/scripts/lint-migration-immutability.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+# The suite's walks (find / grep -r) are scoped to its own mktemp fixture, never the tree: its
+# verdict is a property of the script under test and the suite itself.
+AFFECTED_APPS_WEB_PLATFORM_SCRIPTS_BUILDKIT_CACHE_AB_TEST_SH_PATHS=(
+  "apps/web-platform/scripts/buildkit-cache-ab.sh"
+  "apps/web-platform/scripts/buildkit-cache-ab.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_CLAUDE_HOOKS_IAC_PLAN_WRITE_GUARD_TEST_SH_PATHS=(
   ".claude/hooks/iac-plan-write-guard.test.sh"
   ".claude/settings.json"  # .claude/hooks/iac-plan-write-guard.test.sh:235
