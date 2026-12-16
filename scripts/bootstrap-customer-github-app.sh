@@ -200,7 +200,7 @@ cleanup() {
     for f in "$WORK_DIR"/*; do
       shred_file "$f"
     done
-    rm -rf "$WORK_DIR"
+    rmdir "$WORK_DIR" 2>/dev/null || true
   fi
 }
 trap cleanup EXIT

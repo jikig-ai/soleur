@@ -654,13 +654,10 @@ overlay_github_app_key() {
     else
       _cgak_grc=0
       _cgak_rest=$(grep -vE '^CUSTOMER_GITHUB_APP_PRIVATE_KEY=' "$1") || _cgak_grc=$?
-      if [ "$_cgak_grc" -le 1 ] && _gak_tmp=$(mktemp "$1.cgak.XXXXXX") \
-        && printf '%s\n%s\n' "$_cgak_rest" "$_cgak_line" > "$_gak_tmp" && mv -f "$_gak_tmp" "$1"; then
-        _gak_tmp=
+      if [ "$_cgak_grc" -le 1 ] \
+        && printf '%s\n%s\n' "$_cgak_rest" "$_cgak_line" | _gak_write_env_atomic "$1"; then
         github_app_key_emit customer_ok info "len=${#_cgak_line} attempts=$_cgak_try"
       else
-        if [ -n "$_gak_tmp" ]; then rm -f "$_gak_tmp"; fi
-        _gak_tmp=
         _gak_strip_customer_key "$1"
         github_app_key_emit customer_merge_failed error "grep_rc=$_cgak_grc"
       fi
@@ -673,6 +670,27 @@ overlay_github_app_key() {
   return 0
 }
 
+# _gak_write_env_atomic <env-file>: atomically replaces <env-file> from stdin via 0600 same-dir tempfile.
+_gak_write_env_atomic() {
+  python3 -I -c 'import os, sys, tempfile
+target = sys.argv[1]
+data = sys.stdin.buffer.read()
+d = os.path.dirname(os.path.abspath(target))
+fd, tmp = tempfile.mkstemp(prefix=".cgak.", dir=d)
+try:
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, target)
+except Exception:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+' "$1" 2>/dev/null
+}
+
 # _gak_strip_customer_key <env-file>: fail-closed strip of any soleur/prd-planted
 # CUSTOMER_GITHUB_APP_PRIVATE_KEY when Tier-B overlay is skipped or failed (ADR-350).
 # No-op (zero writes) when the env-file contains no CUSTOMER_GITHUB_APP_PRIVATE_KEY line.
@@ -680,12 +698,8 @@ _gak_strip_customer_key() {
   grep -qE '^CUSTOMER_GITHUB_APP_PRIVATE_KEY=' "$1" 2>/dev/null || return 0
   _sgak_grc=0
   _sgak_rest=$(grep -vE '^CUSTOMER_GITHUB_APP_PRIVATE_KEY=' "$1") || _sgak_grc=$?
-  if [ "$_sgak_grc" -le 1 ] && _gak_tmp=$(mktemp "$1.cgak.XXXXXX") \
-    && printf '%s\n' "$_sgak_rest" > "$_gak_tmp" && mv -f "$_gak_tmp" "$1"; then
-    _gak_tmp=
-  else
-    if [ -n "$_gak_tmp" ]; then rm -f "$_gak_tmp"; fi
-    _gak_tmp=
+  if [ "$_sgak_grc" -le 1 ]; then
+    printf '%s\n' "$_sgak_rest" | _gak_write_env_atomic "$1" || true
   fi
   unset _sgak_rest _sgak_grc
 }
