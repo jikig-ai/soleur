@@ -8,7 +8,7 @@ permalink: legal/sub-processors/
 <section class="page-hero">
   <div class="container">
     <h1>Sub-processors</h1>
-    <p>Effective December 15, 2026 | Last Updated December 15, 2026</p>
+    <p>Effective December 15, 2026 | Last Updated December 16, 2026</p>
   </div>
 </section>
 
@@ -20,7 +20,7 @@ permalink: legal/sub-processors/
 
 **Effective Date:** December 15, 2026
 
-**Last Updated:** December 15, 2026
+**Last Updated:** December 16, 2026
 
 ---
 
@@ -50,7 +50,7 @@ The following sub-processors support hosting, data storage, edge routing, Jikiga
 | Sentry (Functional Software GmbH) | Application error tracking and scheduled-job monitoring | European Union (Frankfurt, Germany, `eu.sentry.io`) | Intra-EU processing; EU Standard Contractual Clauses incorporated as belt-and-suspenders | Auto-incorporated — [Sentry DPA](https://sentry.io/legal/dpa/) | Web Platform |
 | Bullet Train Limited (Flagsmith) | Runtime feature-flag evaluation (transient identity traits; no server-side identity persistence) | United Kingdom and global AWS edge network | UK Adequacy Decision + UK IDTA + EU Standard Contractual Clauses (Modules 2 and 3) | Auto-incorporated — [Flagsmith Terms of Service](https://www.flagsmith.com/terms-of-service) ([Sub-processors](https://www.flagsmith.com/gdpr-sub-processor-list)) | Web Platform |
 | Doppler Inc | Secrets management and configuration delivery for operational infrastructure | United States | EU-US Data Privacy Framework | Verification pending — [Doppler Security](https://www.doppler.com/security) | Operations & Infra |
-| Better Stack s.r.o. | Off-host operational log aggregation (operational log streams with boundary scrubbing and pseudonymisation; see Privacy Policy §5.14, 90-day retention) | European Union (`eu-central-1a`; entity and locality attestation open) | Intra-EU under verification (no SCCs in force) | Not executed (no Article 28 DPA in force) — [Better Stack DPA](https://betterstack.com/dpa) | Web Platform |
+| Better Stack, Inc. | Off-host operational log aggregation (operational log streams with boundary scrubbing and pseudonymisation; see Privacy Policy §5.14, 90-day retention) | United States (EU log storage region `eu-central-1a`) | EU-US Data Privacy Framework + EU Standard Contractual Clauses (Decision (EU) 2021/914) | Auto-incorporated — [Better Stack DPA](https://betterstack.com/dpa) | Web Platform |
 
 ## 3. Operational, Documentation & Communications Providers
 

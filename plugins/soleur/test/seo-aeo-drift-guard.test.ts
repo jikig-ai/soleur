@@ -1222,7 +1222,7 @@ describe("#3165/#3166/#3167/#3168/#3996 marketing copy invariants", () => {
     const sub = html.match(/<p class="hero-sub">([\s\S]*?)<\/p>/);
     expect(sub, "homepage has a hero-sub line").not.toBeNull();
     const text = sub![1];
-    expect(text).toContain("an AI CTO and AI engineering team that ships, operates and maintains your SaaS");
+    expect(text).toContain("an AI CTO and AI engineering team that help you ship, operate and maintain your SaaS");
     expect(text, "control sentence scoped to production releases (C2)").toContain(
       "You approve every production release before it ships",
     );
