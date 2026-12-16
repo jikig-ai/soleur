@@ -205,6 +205,9 @@ SHAPE_IV = {  # TOM 4 shape (iv): RLS enabled, ZERO policies, Customer Data
     "legal_acceptance_ack",  # pseudonymous personal data (acceptance id + time; no founder id, but joins to legal_acceptance.founder_id); zero-policy, service-role RPCs only (migration 185, #12011)
     "workspace_tree_erasure_requests",  # workspace-id-keyed cross-host erasure request ledger (migration 195, #13364)
     "workspace_tree_erasure_done",  # per-(workspace id, web host key) erasure confirmation rows (migration 195, #13364)
+    "factory_runs",  # ADR-344 Factory Orchestrator run state, dark zero-row while PA-42 is NOT LIVE (migration 204, Ref #14038, CLO L-G3P-4)
+    "factory_approvals",  # ADR-309/ADR-344 typed factory approval records, dark zero-row while PA-42 is NOT LIVE (migration 204, Ref #14038, CLO L-G3P-4)
+    "factory_action_intents",  # ADR-344 AuthorizedActionIntent records, dark zero-row while PA-42 is NOT LIVE (migration 204, Ref #14038, CLO L-G3P-4)
 }
 # Zero-policy tables that hold no Customer Data. Assertion 4 requires every
 # zero-policy table to sit in exactly one of these two lists, so a NEW

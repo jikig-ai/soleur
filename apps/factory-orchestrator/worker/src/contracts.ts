@@ -9,6 +9,17 @@
 /** Strict identifier segment regex for tenant/project/run/artifact/repo path segments. */
 export const SEGMENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
+/** Single-source-of-truth Gate 2/3 staging sink host and forbidden production Soleur hosts. */
+export const ALLOWED_STAGING_HOST = "dispatch-staging.soleur.ai";
+export const PRODUCTION_FORBIDDEN_HOSTS: ReadonlySet<string> = new Set([
+  "deploy.soleur.ai",
+  "ssh.soleur.ai",
+  "registry.soleur.ai",
+  "app.soleur.ai",
+  "deploy-bridge.soleur.ai",
+]);
+export const RAW_DOT_SEGMENT_RE = /(?:^|[\\/])(?:\.|%2e){1,2}(?:[\\/]|$)/i;
+
 /** Control characters (C0 + C1) and Unicode line/paragraph separators (escape-only form). */
 export const CONTROL_OR_SEP_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
 
@@ -146,7 +157,11 @@ export type GuardRefusalReason =
   | "host_not_in_staging_allowlist"
   | "https_required"
   | "missing_required_secret"
-  | "non_eu_jurisdiction_refused";
+  | "non_eu_jurisdiction_refused"
+  | "run_repo_not_configured"
+  | "run_repo_misconfigured"
+  | "invalid_dispatch_mode"
+  | "tenant_erase_refused";
 
 export interface HealthSignal {
   readonly source: "ci" | "deploy" | "service_health";
@@ -279,6 +294,82 @@ export interface RunStateRepository {
     expectedVersion: number,
     patch: Partial<Omit<RunState, "runId" | "tenantId" | "projectId" | "repoId" | "version">>,
   ): Promise<{ readonly ok: true; readonly state: RunState } | { readonly ok: false; readonly reason: string }>;
+  listActiveRunsByTenant?(tenantId: string, limit?: number): Promise<readonly RunState[]>;
+  canEraseTenant?(tenantId: string): Promise<boolean>;
+  eraseTenantState?(tenantId: string): Promise<{
+    readonly deletedRuns: number;
+    readonly deletedApprovals: number;
+    readonly deletedIntents: number;
+  }>;
+}
+
+export type FactoryActionType = "merge_pr" | "deploy_release" | "raise_spend_cap";
+export type FactoryActionIntentStatus = "pending" | "dispatched" | "reconciled" | "cancelled";
+
+export interface FactoryActionIntentRecord {
+  readonly operationId: string;
+  readonly approvalId: string;
+  readonly tenantId: string;
+  readonly projectId: string;
+  readonly runId: string;
+  readonly actionType: FactoryActionType;
+  readonly artifactDigest?: string;
+  readonly headSha?: string | null;
+  readonly policyVersion?: string;
+  readonly status: FactoryActionIntentStatus;
+  readonly fencingSeq: number | null;
+  readonly guardEpoch: number | null;
+  readonly createdAtIso?: string;
+}
+
+export interface FactoryApprovalPersistencePort {
+  createApproval(input: {
+    readonly approvalId: string;
+    readonly tenantId: string;
+    readonly projectId: string;
+    readonly runId: string;
+    readonly approvalType: ApprovalType;
+    readonly artifactDigest: string;
+    readonly headSha: string | null;
+    readonly policyVersion: string;
+    readonly requestedBy: string;
+    readonly expiresAtIso: string;
+  }): Promise<{ readonly ok: true; readonly approval: ApprovalRecord } | { readonly ok: false; readonly reason: string }>;
+  decideApproval(
+    approvalId: string,
+    decision: "approved" | "rejected",
+    decidedBy: string,
+    nowIso?: string,
+  ): Promise<{ readonly ok: true; readonly approval: ApprovalRecord } | { readonly ok: false; readonly reason: string }>;
+  invalidateOnHeadShaChange(
+    runId: string,
+    newHeadSha: string,
+    nowIso?: string,
+  ): Promise<{ readonly ok: true; readonly invalidatedCount: number } | { readonly ok: false; readonly reason: string }>;
+  consumeApprovalAndCreateIntent(input: {
+    readonly approvalId: string;
+    readonly operationId: string;
+    readonly tenantId: string;
+    readonly projectId: string;
+    readonly runId: string;
+    readonly approvalType: ApprovalType;
+    readonly actionType: FactoryActionType;
+    readonly artifactDigest: string;
+    readonly headSha: string | null;
+    readonly policyVersion: string;
+    readonly fencingSeq?: number | null;
+    readonly guardEpoch?: number | null;
+    readonly nowIso?: string;
+  }): Promise<{ readonly ok: true; readonly intent: FactoryActionIntentRecord } | { readonly ok: false; readonly reason: string }>;
+  transitionActionIntent(
+    operationId: string,
+    nextStatus: FactoryActionIntentStatus,
+    fencingSeq?: number | null,
+    guardEpoch?: number | null,
+  ): Promise<
+    | { readonly ok: true; readonly idempotentReplay: boolean; readonly intent: FactoryActionIntentRecord }
+    | { readonly ok: false; readonly reason: string }
+  >;
 }
 
 /** Provider-agnostic durable workflow orchestrator port (ADR-344 §2.2). */
@@ -395,6 +486,8 @@ export type TenantManifestExport =
 
 export interface TenantPurgeOptions {
   readonly maxPages?: number;
+  readonly skipTombstoneInstall?: boolean;
+  readonly existingTombstoneExpiresAtIso?: string;
 }
 
 export interface TenantPurgeResult {
@@ -407,12 +500,15 @@ export interface TenantPurgeResult {
 export interface PrivacyEraseResponse {
   readonly status: "erased" | "incomplete";
   readonly reason?: "art17_purge_incomplete";
+  readonly phase?: "cancel_runs" | "postgres_erase" | "r2_purge";
   readonly tenantId: string;
   readonly deletedCount: number;
   readonly pagesScanned: number;
   readonly verifiedEmpty: boolean;
   readonly tombstoneInstalled: true;
   readonly tombstoneExpiresAtIso: string;
+  readonly cancelledRunCount?: number;
+  readonly postgresRowsDeleted?: number;
 }
 
 /** Provider-agnostic pre-redacted artifact storage port (ADR-344 §1.8). */
@@ -546,6 +642,65 @@ export async function readCapped(
     offset += chunk.byteLength;
   }
   return { ok: true, bytes: merged };
+}
+
+const RESPONSE_TEXT_DECODER = new TextDecoder();
+
+/**
+ * Streams an outbound HTTP `Response` body up to `maxBytes` UTF-8 bytes without
+ * buffering unbounded chunked or compressed payloads into memory.
+ */
+export async function readBoundedResponseText(
+  res: Pick<Response, "headers" | "body">,
+  maxBytes: number,
+): Promise<
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly reason: "response_too_large" | "body_read_error"; readonly errName?: string }
+> {
+  const cl = res.headers.get("content-length");
+  if (cl !== null) {
+    const declared = Number(cl);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await res.body?.cancel().catch(() => undefined);
+      return { ok: false, reason: "response_too_large" };
+    }
+  }
+  const stream = res.body;
+  if (stream === null) {
+    return { ok: true, text: "" };
+  }
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value === undefined) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, reason: "response_too_large" };
+      }
+      chunks.push(value);
+    }
+  } catch (err) {
+    await reader.cancel().catch(() => undefined);
+    return {
+      ok: false,
+      reason: "body_read_error",
+      errName: err instanceof Error ? err.name : typeof err,
+    };
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, text: RESPONSE_TEXT_DECODER.decode(merged) };
 }
 
 /**
@@ -809,7 +964,7 @@ export function detectSensitivePatternClass(input: string): SensitivePatternClas
   return null;
 }
 
-const ALLOWED_STAGES: ReadonlySet<string> = new Set<Stage>([
+export const ALLOWED_STAGES: ReadonlySet<string> = new Set<Stage>([
   "brainstorm",
   "plan",
   "implement",
@@ -820,12 +975,19 @@ const ALLOWED_STAGES: ReadonlySet<string> = new Set<Stage>([
   "main_repair",
 ]);
 
-const ALLOWED_RUN_STATUSES: ReadonlySet<string> = new Set<RunStatus>([
+export const ALLOWED_RUN_STATUSES: ReadonlySet<string> = new Set<RunStatus>([
   "pending",
   "running",
   "waiting_approval",
   "waiting_stage",
   "queued_merge",
+  "succeeded",
+  "failed",
+  "timed_out",
+  "cancelled",
+]);
+
+export const TERMINAL_RUN_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>([
   "succeeded",
   "failed",
   "timed_out",

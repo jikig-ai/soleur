@@ -3,7 +3,7 @@ title: "Your Freelancer or Agency Just Handed Over the Codebase. Here Is What to
 type: pillar
 publish_date: 2026-12-15
 channels: discord, x, bluesky, linkedin-company
-status: scheduled
+status: stale
 ---
 
 ## Discord

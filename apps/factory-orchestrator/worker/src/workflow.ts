@@ -13,6 +13,7 @@ import {
   bytesToHex,
   hexToBytes,
   isRecord,
+  readBoundedResponseText,
   type MinimalOrchestratorEnvelope,
   type OrchestratorFactory,
   type OrchestratorProvider,
@@ -437,28 +438,43 @@ export async function dispatchStageOverTunnel(input: {
 
   switch (res.status) {
     case 202:
+      await res.body?.cancel().catch(() => undefined);
       return { kind: "accepted", status: 202 };
     case 200:
+      await res.body?.cancel().catch(() => undefined);
       return { kind: "unexpected_sync_200", status: 200 };
     case 401:
+      await res.body?.cancel().catch(() => undefined);
       return { kind: "auth_rejected", status: 401 };
     case 403:
+      await res.body?.cancel().catch(() => undefined);
       return { kind: "access_or_waf_blocked", status: 403 };
     case 409: {
       let code = "";
-      try {
-        const parsed: unknown = await res.json();
-        if (isRecord(parsed) && typeof parsed["code"] === "string") {
-          code = parsed["code"];
+      const bodyRead = await readBoundedResponseText(res, 64 * 1024);
+      if (bodyRead.ok) {
+        try {
+          const parsed: unknown = JSON.parse(bodyRead.text);
+          if (isRecord(parsed) && typeof parsed["code"] === "string") {
+            code = parsed["code"];
+          }
+        } catch {
+          input.telemetry?.emit({
+            event: "dispatch_409_unparseable_body",
+            level: "warning",
+            surface: "workflow",
+            runId: cleanEnvelope.runId,
+          });
+          code = "";
         }
-      } catch {
+      } else {
         input.telemetry?.emit({
           event: "dispatch_409_unparseable_body",
           level: "warning",
+          reason: bodyRead.reason,
           surface: "workflow",
           runId: cleanEnvelope.runId,
         });
-        code = "";
       }
       if (code === "stale_execution_epoch") {
         return { kind: "stale_epoch_rejected", status: 409 };
@@ -466,16 +482,22 @@ export async function dispatchStageOverTunnel(input: {
       return { kind: "duplicate_in_flight", status: 409 };
     }
     case 429:
+      await res.body?.cancel().catch(() => undefined);
       return { kind: "retryable_upstream", status: 429 };
     case 502:
+      await res.body?.cancel().catch(() => undefined);
       return { kind: "retryable_upstream", status: 502 };
     case 503:
+      await res.body?.cancel().catch(() => undefined);
       return { kind: "retryable_upstream", status: 503 };
     case 504:
+      await res.body?.cancel().catch(() => undefined);
       return { kind: "reconcile_by_op_key", status: 504, reason: "gateway_timeout" };
     case 524:
+      await res.body?.cancel().catch(() => undefined);
       return { kind: "reconcile_by_op_key", status: 524, reason: "cloudflare_edge_timeout_524" };
     default:
+      await res.body?.cancel().catch(() => undefined);
       return { kind: "unexpected_status", status: res.status };
   }
 }
@@ -679,9 +701,27 @@ export class FactoryRunWorkflow {
       }
     }
 
+    let effectiveStatus = targetStatus;
+    let effectiveReason = terminationReason;
+    if (
+      effectiveStatus !== "cancelled" &&
+      this.isTenantErased !== undefined &&
+      (await this.isTenantErased(params.tenantId))
+    ) {
+      this.telemetry.emit({
+        event: "workflow_tenant_erased_cancelled",
+        level: "warning",
+        reason: "tenant_erased",
+        surface: "workflow",
+        runId: params.runId,
+      });
+      effectiveStatus = "cancelled";
+      effectiveReason = "tenant_erased";
+    }
+
     const res = await this.runRepo.transitionRun(params.runId, current.version, {
-      status: targetStatus,
-      ...(terminationReason !== undefined ? { terminationReason } : {}),
+      status: effectiveStatus,
+      ...(effectiveReason !== undefined ? { terminationReason: effectiveReason } : {}),
       updatedAtIso: new Date(this.nowMs()).toISOString(),
     });
     if (!res.ok) {
@@ -694,7 +734,7 @@ export class FactoryRunWorkflow {
       });
       throw new Error(`RunStateRepository OCC conflict on ${params.runId}: ${res.reason}`);
     }
-    return targetStatus;
+    return effectiveStatus;
   }
 
   async run(params: FactoryRunParams, step: WorkflowStepPort): Promise<FactoryRunResult> {
@@ -1117,6 +1157,27 @@ export class CloudflareOrchestratorAdapter implements OrchestratorProvider {
   }
 
   async cancelRun(runId: string): Promise<void> {
+    // 1. Terminate the live Cloudflare Workflow instance FIRST so a transient terminate
+    //    error never leaves Postgres marked 'cancelled' while the workflow keeps running.
+    try {
+      const instance = await this.binding.get(runId);
+      await instance.terminate();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/not[_ ]found|already[_ ]terminated|cannot terminate/i.test(msg)) {
+        this.telemetry?.emit({
+          event: "workflow_cancel_already_absent",
+          level: "warning",
+          reason: "workflow_instance_absent",
+          surface: "workflow",
+          runId,
+        });
+      } else {
+        throw err;
+      }
+    }
+
+    // 2. Transition durable RunState to terminal 'cancelled' AFTER terminate succeeds.
     if (this.runRepo !== undefined) {
       const current = await this.runRepo.getRun(runId);
       if (current !== null && !TERMINAL_STATUSES.has(current.status)) {
@@ -1141,8 +1202,6 @@ export class CloudflareOrchestratorAdapter implements OrchestratorProvider {
         }
       }
     }
-    const instance = await this.binding.get(runId);
-    await instance.terminate();
   }
 }
 

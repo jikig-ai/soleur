@@ -77,6 +77,11 @@ resource "cloudflare_workers_script" "factory_orchestrator" {
     },
     {
       type = "secret_text"
+      name = "PRIVACY_HMAC_SECRET"
+      text = random_password.privacy_hmac_secret.result
+    },
+    {
+      type = "secret_text"
       name = "FACTORY_STAGING_ACCESS_CLIENT_ID"
       text = cloudflare_zero_trust_access_service_token.factory_staging_dispatch.client_id
     },

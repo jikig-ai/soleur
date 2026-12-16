@@ -20,6 +20,8 @@
 import {
   FORBIDDEN_PROTO_KEYS,
   GuardRefusalError,
+  RAW_DOT_SEGMENT_RE,
+  TERMINAL_RUN_STATUSES,
   UTF8_DECODER,
   assertMinimalOrchestratorPayload,
   assertSegmentId,
@@ -30,7 +32,6 @@ import {
   type MinimalOrchestratorEnvelope,
   type OrchestratorProvider,
   type PrivacyEraseResponse,
-  type RunState,
   type RunStateRepository,
   type TelemetryEvent,
   type TelemetrySink,
@@ -66,18 +67,13 @@ const MAIN_GUARD_MAX_BYTES = 16 * 1024;
 const PRIVACY_MAX_BYTES = 16 * 1024;
 const CALLBACK_DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
 const EXPORT_MANIFEST_ALLOWED_BODY_KEYS: ReadonlySet<string> = new Set(["maxItems", "cursor"]);
-const TERMINAL_RUN_STATUSES: ReadonlySet<RunState["status"]> = new Set([
-  "succeeded",
-  "failed",
-  "timed_out",
-  "cancelled",
-]);
 
 export interface FactoryWorkerEnv {
   readonly WORKER_ORIGIN: string;
   readonly CALLBACK_HMAC_SECRET: string;
   readonly MAIN_GUARD_INTERNAL_SECRET: string;
   readonly PRIVACY_HMAC_SECRET?: string;
+  readonly requireRunRepoForErase?: boolean;
   readonly orchestrator?: OrchestratorProvider;
   readonly runRepo?: RunStateRepository;
   readonly mainGuardNamespace?: MainGuardDONamespace;
@@ -128,8 +124,6 @@ function parsePrivacyRoute(
   }
   return { rawTenantId, action };
 }
-
-const RAW_DOT_SEGMENT_RE = /(?:^|[\\/])(?:\.|%2e){1,2}(?:[\\/]|$)/i;
 
 function hasRawDotSegment(rawUrl: string): boolean {
   const qIdx = rawUrl.indexOf("?");
@@ -332,19 +326,253 @@ async function handlePrivacyRequest(
 
     switch (privacyRoute.action) {
       case "erase": {
-        const purge = await store.purgeTenantArtifacts(tenantId);
-        if (!purge.verifiedEmpty) {
-          const incompleteBody: PrivacyEraseResponse = {
+        if (
+          env.requireRunRepoForErase === true &&
+          (env.runRepo === undefined ||
+            env.runRepo.canEraseTenant === undefined ||
+            env.runRepo.listActiveRunsByTenant === undefined ||
+            env.runRepo.eraseTenantState === undefined)
+        ) {
+          sink.emit({
+            event: "run_repo_not_configured",
+            level: "error",
+            reason: "run_repo_not_configured",
+            surface: "privacy_api",
+            extra: { route: routeTag, tenantIdHash },
+          });
+          return jsonResponse({ reason: "run_repo_not_configured" }, 503);
+        }
+
+        // 0. Pre-flight memberless/allowlist check BEFORE writing a 30d tombstone,
+        //    cancelling active Workflows, or wiping R2 artifacts (CLO L-G3P-2).
+        if (env.runRepo?.canEraseTenant !== undefined) {
+          let canErase: boolean;
+          try {
+            canErase = await env.runRepo.canEraseTenant(tenantId);
+          } catch (err) {
+            const errName = err instanceof Error ? err.name : typeof err;
+            sink.emit({
+              event: "art17_purge_incomplete",
+              level: "error",
+              reason: "art17_purge_incomplete",
+              surface: "privacy_api",
+              extra: { route: routeTag, tenantIdHash, phase: "postgres_erase", cause: "preflight_failed", errName },
+            });
+            return jsonResponse({ reason: "art17_purge_incomplete" }, 503);
+          }
+          if (!canErase) {
+            sink.emit({
+              event: "tenant_erase_refused",
+              level: "warning",
+              reason: "tenant_erase_refused",
+              surface: "privacy_api",
+              extra: { route: routeTag, tenantIdHash },
+            });
+            return jsonResponse({ reason: "tenant_erase_refused" }, 409);
+          }
+        }
+
+        // 1. Install 30d tombstone FIRST so concurrent dispatches & callbacks fail closed.
+        const tombstone = await store.installTenantTombstone(tenantId);
+
+        const incompleteEraseResponse = (opts: {
+          readonly phase: "cancel_runs" | "postgres_erase" | "r2_purge";
+          readonly cause?: string;
+          readonly errName?: string;
+          readonly deletedCount: number;
+          readonly pagesScanned: number;
+          readonly tombstoneExpiresAtIso: string;
+          readonly cancelledRunCount?: number;
+          readonly postgresRowsDeleted?: number;
+        }): Response => {
+          sink.emit({
+            event: "art17_purge_incomplete",
+            level: "error",
+            reason: "art17_purge_incomplete",
+            surface: "privacy_api",
+            extra: {
+              route: routeTag,
+              tenantIdHash,
+              phase: opts.phase,
+              ...(opts.cause !== undefined ? { cause: opts.cause } : {}),
+              ...(opts.errName !== undefined ? { errName: opts.errName } : {}),
+              ...(opts.cancelledRunCount !== undefined
+                ? { cancelledRunCount: opts.cancelledRunCount }
+                : {}),
+              ...(opts.postgresRowsDeleted !== undefined
+                ? { postgresRowsDeleted: opts.postgresRowsDeleted }
+                : {}),
+            },
+          });
+          const body: PrivacyEraseResponse = {
             status: "incomplete",
             reason: "art17_purge_incomplete",
+            phase: opts.phase,
             tenantId,
-            deletedCount: purge.deletedCount,
-            pagesScanned: purge.pagesScanned,
+            deletedCount: opts.deletedCount,
+            pagesScanned: opts.pagesScanned,
             verifiedEmpty: false,
             tombstoneInstalled: true,
-            tombstoneExpiresAtIso: purge.tombstoneExpiresAtIso,
+            tombstoneExpiresAtIso: opts.tombstoneExpiresAtIso,
+            ...(opts.cancelledRunCount !== undefined
+              ? { cancelledRunCount: opts.cancelledRunCount }
+              : {}),
+            ...(opts.postgresRowsDeleted !== undefined
+              ? { postgresRowsDeleted: opts.postgresRowsDeleted }
+              : {}),
           };
-          return jsonResponse(incompleteBody, 503);
+          return jsonResponse(body, 503);
+        };
+
+        let cancelledRunCount: number | undefined;
+        let postgresRowsDeleted: number | undefined;
+
+        // 2. If runRepo is bound, cancel active workflows in bounded chunks (under CF 1,000-subrequest
+        //    cap and 6-connection pool) & erase Postgres rows.
+        if (env.runRepo !== undefined) {
+          let cancelled = 0;
+          if (env.runRepo.listActiveRunsByTenant !== undefined) {
+            const MAX_CANCEL_BATCHES = 1;
+            const CANCEL_BATCH_SIZE = 50;
+            const CANCEL_CONCURRENCY = 4;
+            const seenRunIds = new Set<string>();
+            let cancelIncomplete = false;
+            let cancelCause: string | undefined;
+            let cancelErrName: string | undefined;
+
+            for (let batchIdx = 0; batchIdx < MAX_CANCEL_BATCHES; batchIdx += 1) {
+              let activeRuns;
+              try {
+                activeRuns = await env.runRepo.listActiveRunsByTenant(tenantId, CANCEL_BATCH_SIZE);
+              } catch (err) {
+                cancelIncomplete = true;
+                cancelCause = "list_active_runs_threw";
+                cancelErrName = err instanceof Error ? err.name : typeof err;
+                break;
+              }
+              if (activeRuns.length === 0) {
+                break;
+              }
+              const orchestrator = env.orchestrator;
+              if (orchestrator === undefined) {
+                cancelIncomplete = true;
+                cancelCause = "orchestrator_not_configured";
+                break;
+              }
+              const batchTargets = activeRuns.filter((run) => {
+                if (seenRunIds.has(run.runId)) return false;
+                seenRunIds.add(run.runId);
+                return true;
+              });
+              if (batchTargets.length === 0) {
+                cancelIncomplete = true;
+                cancelCause = "cancel_no_progress";
+                break;
+              }
+              let progressed = false;
+              for (let i = 0; i < batchTargets.length; i += CANCEL_CONCURRENCY) {
+                const chunk = batchTargets.slice(i, i + CANCEL_CONCURRENCY);
+                const settled = await Promise.allSettled(
+                  chunk.map((run) => orchestrator.cancelRun(run.runId)),
+                );
+                for (const outcome of settled) {
+                  if (outcome.status === "fulfilled") {
+                    cancelled += 1;
+                    progressed = true;
+                  } else if (!cancelIncomplete) {
+                    cancelIncomplete = true;
+                    cancelCause = "cancel_run_threw";
+                    cancelErrName =
+                      outcome.reason instanceof Error
+                        ? outcome.reason.name
+                        : typeof outcome.reason;
+                  }
+                }
+                if (cancelIncomplete) {
+                  break;
+                }
+              }
+              if (cancelIncomplete || !progressed) {
+                cancelIncomplete = true;
+                cancelCause ??= "cancel_no_progress";
+                break;
+              }
+              if (batchIdx === MAX_CANCEL_BATCHES - 1) {
+                try {
+                  const remaining = await env.runRepo.listActiveRunsByTenant(tenantId, 1);
+                  if (remaining.length > 0) {
+                    cancelIncomplete = true;
+                    cancelCause = "cancel_batch_cap_exceeded";
+                  }
+                } catch (err) {
+                  cancelIncomplete = true;
+                  cancelCause = "list_active_runs_threw";
+                  cancelErrName = err instanceof Error ? err.name : typeof err;
+                }
+              }
+            }
+
+            if (cancelIncomplete) {
+              return incompleteEraseResponse({
+                phase: "cancel_runs",
+                ...(cancelCause !== undefined ? { cause: cancelCause } : {}),
+                ...(cancelErrName !== undefined ? { errName: cancelErrName } : {}),
+                deletedCount: 0,
+                pagesScanned: 0,
+                tombstoneExpiresAtIso: tombstone.tombstoneExpiresAtIso,
+                cancelledRunCount: cancelled,
+              });
+            }
+          }
+          cancelledRunCount = cancelled;
+
+          if (env.runRepo.eraseTenantState !== undefined) {
+            try {
+              const pgRes = await env.runRepo.eraseTenantState(tenantId);
+              postgresRowsDeleted = pgRes.deletedRuns + pgRes.deletedApprovals + pgRes.deletedIntents;
+            } catch (err) {
+              return incompleteEraseResponse({
+                phase: "postgres_erase",
+                cause: "postgres_erase_threw",
+                errName: err instanceof Error ? err.name : typeof err,
+                deletedCount: 0,
+                pagesScanned: 0,
+                tombstoneExpiresAtIso: tombstone.tombstoneExpiresAtIso,
+                cancelledRunCount: cancelled,
+              });
+            }
+          }
+        }
+
+        // 3. Purge R2 objects across all retention classes (reusing installed tombstone) & verify empty.
+        let purge;
+        try {
+          purge = await store.purgeTenantArtifacts(tenantId, {
+            skipTombstoneInstall: true,
+            existingTombstoneExpiresAtIso: tombstone.tombstoneExpiresAtIso,
+          });
+        } catch (err) {
+          return incompleteEraseResponse({
+            phase: "r2_purge",
+            cause: "r2_purge_threw",
+            errName: err instanceof Error ? err.name : typeof err,
+            deletedCount: 0,
+            pagesScanned: 0,
+            tombstoneExpiresAtIso: tombstone.tombstoneExpiresAtIso,
+            ...(cancelledRunCount !== undefined ? { cancelledRunCount } : {}),
+            ...(postgresRowsDeleted !== undefined ? { postgresRowsDeleted } : {}),
+          });
+        }
+        if (!purge.verifiedEmpty) {
+          return incompleteEraseResponse({
+            phase: "r2_purge",
+            cause: "r2_residual_objects",
+            deletedCount: purge.deletedCount,
+            pagesScanned: purge.pagesScanned,
+            tombstoneExpiresAtIso: purge.tombstoneExpiresAtIso,
+            ...(cancelledRunCount !== undefined ? { cancelledRunCount } : {}),
+            ...(postgresRowsDeleted !== undefined ? { postgresRowsDeleted } : {}),
+          });
         }
         sink.emit({
           event: "privacy_erase_completed",
@@ -355,6 +583,8 @@ async function handlePrivacyRequest(
             tenantIdHash,
             deletedCount: purge.deletedCount,
             pagesScanned: purge.pagesScanned,
+            ...(cancelledRunCount !== undefined ? { cancelledRunCount } : {}),
+            ...(postgresRowsDeleted !== undefined ? { postgresRowsDeleted } : {}),
           },
         });
         const okBody: PrivacyEraseResponse = {
@@ -365,6 +595,8 @@ async function handlePrivacyRequest(
           verifiedEmpty: true,
           tombstoneInstalled: true,
           tombstoneExpiresAtIso: purge.tombstoneExpiresAtIso,
+          ...(cancelledRunCount !== undefined ? { cancelledRunCount } : {}),
+          ...(postgresRowsDeleted !== undefined ? { postgresRowsDeleted } : {}),
         };
         return jsonResponse(okBody, 200);
       }
@@ -530,12 +762,45 @@ function buildWorkerHandler(
             return jsonResponse({ reason: "invalid_envelope_value" }, 400);
           }
 
-          if (env.runRepo === undefined || env.orchestrator === undefined) {
+          if (env.runRepo === undefined) {
+            sink.emit({
+              event: "run_repo_not_configured",
+              level: "error",
+              reason: "run_repo_not_configured",
+              surface: "worker_callback",
+              runId: cleanPayload.runId,
+            });
+            return jsonResponse({ reason: "run_repo_not_configured" }, 503);
+          }
+
+          if (env.orchestrator === undefined) {
+            sink.emit({
+              event: "orchestrator_not_configured",
+              level: "error",
+              reason: "orchestrator_not_configured",
+              surface: "worker_callback",
+              runId: cleanPayload.runId,
+            });
             return jsonResponse({ reason: "orchestrator_not_configured" }, 503);
           }
 
           const run = await env.runRepo.getRun(cleanPayload.runId);
           if (run === null) {
+            // Art. 17 erased tenants have their Postgres rows deleted alongside the 30d R2 tombstone;
+            // return 410 tenant_erased before 404 run_not_found so late callbacks receive the contracted status.
+            if (env.artifactBucket !== undefined) {
+              const store = new CloudflareR2ArtifactStore(env.artifactBucket, sink, nowMs);
+              if (await store.isTenantErased(cleanPayload.tenantId)) {
+                sink.emit({
+                  event: "callback_refusal",
+                  level: "warning",
+                  reason: "tenant_erased",
+                  surface: "worker_callback",
+                  runId: cleanPayload.runId,
+                });
+                return jsonResponse({ reason: "tenant_erased" }, 410);
+              }
+            }
             return jsonResponse({ reason: "run_not_found" }, 404);
           }
 
@@ -649,6 +914,12 @@ function buildWorkerHandler(
               return jsonResponse({ reason: read.reason }, 413);
             }
             if (env.mainGuardNamespace === undefined) {
+              sink.emit({
+                event: "main_guard_not_configured",
+                level: "error",
+                reason: "main_guard_not_configured",
+                surface: "main_guard_do",
+              });
               return jsonResponse({ reason: "main_guard_not_configured" }, 503);
             }
 

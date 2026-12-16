@@ -130,6 +130,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/seo-config-rules.test.ts",
   "test/seo-page-redirects-ruleset.test.ts",
   "test/seo-rulesets-noindex.test.ts",
+  "test/server/factory-orchestrator-privacy.test.ts",
   "test/server/health-keyword-monitor-contract.test.ts",
   "test/server/inngest/claude-cli-pin-knows-models.test.ts",
   "test/server/inngest/cron-claude-eval-mcp-flags.test.ts",

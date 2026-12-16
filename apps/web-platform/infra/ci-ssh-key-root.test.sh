@@ -5,18 +5,23 @@
 # WHAT THIS PROTECTS (plan 2026-12-13-feat-ci-key-custody-move-plan.md, Guard Contract):
 #   - apps/web-platform/infra/ci-ssh-key-root/ declares exactly the eight addresses of M1 (compared by identity, derived
 #     from every file Terraform loads there, *.tf.json and auto-loaded inputs included), keeps a partial backend with its
-#     own state key and no bucket literal, prevent_destroy on every key holder and on the Access token, mints only into
-#     the narrow Doppler project soleur-ci-ssh (config prd), wires the Access client id (not the token UUID) into the
-#     Doppler copy, and includes its OWN token in its Access policy by reference; and none of: output, nonsensitive(,
-#     local_file, local-exec, provisioner, terraform_remote_state, doppler_service_token, github_*, hcloud,
+#     own state key and no bucket literal, drops prevent_destroy on the 7 guarded resources in PR A (2026-12-15, Track B
+#     decommission) so teardown can destroy them while keeping prevent_destroy = true on tunnel.tf's ssh application,
+#     mints only into the narrow Doppler project soleur-ci-ssh (config prd), wires the Access client id (not the token
+#     UUID) into the Doppler copy, and includes its OWN token in its Access policy by reference; and none of: output,
+#     nonsensitive(, local_file, local-exec, provisioner, terraform_remote_state, doppler_service_token, github_*, hcloud,
 #     ignore_changes, import/moved/removed/module/check, and any data block but the ONE
 #     data "cloudflare_zero_trust_access_application" "ssh" whose .id the policy's precondition compares to the committed
 #     application-id literal (CTO V1). The main root's ssh application (tunnel.tf) carries prevent_destroy.
 #   - .github/workflows/apply-ci-ssh-key-root.yml stays dispatch-only, SHA-pinned, reviewer-gated
 #     (web-platform-infra-apply), serialized on ci-ssh-key-state, refuses a redirected backend (apply-refusals.sh and a
-#     bucket check before and after init), reads Terraform's three inputs by name from prd_terraform in the tfvars step
-#     (never `doppler run`; the gate step reads a fourth name, CF_TUNNEL_ID, for the jump-holder read), applies only a plan the allowlist accepts (a create of a declared address or a no-op), runs every terraform step
-#     in its own working-directory, publishes exactly two marker lines, shreds the plan and mails ops on any non-success.
+#     bucket check before and after init), mode-switches via confirm (APPLY-CI-SSH-KEY-ROOT -> apply,
+#     TEARDOWN-CI-SSH-KEY-ROOT -> teardown), checks teardown preconditions (0 Doppler service tokens via bc_curl +
+#     DOPPLER_TOKEN_TF, 0 repo callers on HEAD), reads Terraform's three inputs by name from prd_terraform in the tfvars
+#     step (never `doppler run`; the gate step reads a fourth name, CF_TUNNEL_ID, for the jump-holder read), applies only
+#     a plan the unconditional mode-aware allowlist accepts (creates/no-ops in apply mode; deletes/no-ops with >=1 delete
+#     in teardown mode), runs every terraform step in its own working-directory, publishes two marker lines (apply) or
+#     verifies empty state (teardown), shreds the plan and temp files and mails ops on any non-success.
 #   Properties pinned elsewhere are not repeated here: the gate/bound adjacency, the connector-guard line and BLOCK_A
 #   shape (tests/scripts/test-jump-holder-gate.sh, Guard 2) and the Tier-B backend pair precedence (census G1i-ck). The
 #   endpoint host is chained, not written in this suite: ROOT.endpoint pins main.tf's endpoint equal to
@@ -24,10 +29,11 @@
 #   WF.endpoint-pin pins the bucket-post step's want_endpoint literal equal to main.tf's. The static rows are a
 #   pre-filter; the bucket-post step judges, refusing at run time any endpoint init really used but that literal.
 #
-# THE STEP BODIES ARE EXECUTED, NOT RE-DECLARED. The validate, extract, bucket-pre, bucket-post, tfvars, allowlist and
-# publish step bodies are extracted by step id (the extract step by its name, PyYAML) and run with PATH-stubbed terraform/doppler that serve synthesized
-# fixtures (cq-test-fixtures-synthesized-only: every value is a fabricated placeholder or an ED25519 key generated into
-# the scratch dir at test time). A stub exits 64 on any invocation it was not written for.
+# THE STEP BODIES ARE EXECUTED, NOT RE-DECLARED. The validate, extract, bucket-pre, bucket-post, teardown-preconditions,
+# tfvars, plan, allowlist, publish and verify-teardown step bodies are extracted by step id (the extract and plan steps
+# by name, PyYAML) and run with PATH-stubbed terraform/doppler/curl that serve synthesized fixtures
+# (cq-test-fixtures-synthesized-only: every value is a fabricated placeholder or an ED25519 key generated into the
+# scratch dir at test time). A stub exits 64 on any invocation it was not written for.
 #
 # MUTATION BATTERY (harness of git-data-root-key.test.sh). Every code row copies the file under test, applies one sed
 # edit, asserts it landed on exactly the expected deleted/added line counts, points an override (CSK_ROOT_DIR,
@@ -43,8 +49,10 @@
 #   G3.6 G3     fixture  ["no-op"] with change.importing                                    G3.fixture-importing
 #   G3.7 G3     fixture  ["no-op"] with a previous_address outside the set (moved)          G3.fixture-moved
 #   G3.8 G3     fixture  ["no-op"] with a previous_address INSIDE the set (moved)           G3.fixture-moved-within
+#   G3.9 G3     fixture  teardown all-no-op plan (0 deletes)                                G3.fixture-teardown-all-noop
+#   G3.10 G3    fixture  teardown create of doppler_secret.deploy_ssh_private_key           G3.fixture-teardown-create
 #   M1   G1     code     output in a NEW file extra.tf                                       ROOT.census
-#   M2   G1     code     prevent_destroy dropped from doppler_secret.ci_ssh_access_token_secret ROOT.prevent-destroy.<it>
+#   M2   G1     code     prevent_destroy = true added to doppler_secret.ci_ssh_access_token_secret ROOT.prevent-destroy.<it>
 #   M3   G1     code     bucket literal in the backend                                       ROOT.backend
 #   M4   G1     code     project = "soleur" on one doppler_secret                            ROOT.narrow-project
 #   M5   G1     code     tls_private_key.ci_ssh renamed ci_ssh_v2                            ROOT.address-set
@@ -77,6 +85,14 @@
 #   M32  G1     code     a second endpoints token inside a locals block (extra.tf)           ROOT.endpoint
 #   M33  G1     code     an extra -backend-config flag appended to terraform init            WF.env-refusal
 #   M34  G1     code     bucket-post's want_endpoint 32-hex label changed to all-zeros       WF.endpoint-pin
+#   M35  G1     code     TEARDOWN_PRECONDITIONS_OK check weakened in Terraform plan          WF.plan-teardown-no-precond
+#   M36  G1     code     MODE env wiring dropped from Terraform plan                         WF.plan-env
+#   M37  G1     code     TEARDOWN_PRECONDITIONS_OK env wiring dropped from allowlist         WF.allowlist-env
+#   M38  G1     code     if: gate dropped from teardown-preconditions                        WF.teardown-preconditions
+#   M39  G1     code     if: gate dropped from verify-teardown                               WF.verify-teardown-gate
+#   M40  G1     code     csk-tokens.* dropped from Shred sweep                               WF.shred
+#   M41  G1     code     -destroy flag added outside Terraform plan (inside publish)         WF.bans
+#   M42  G1     code     planned_values check dropped from verify-teardown                   WF.verify-teardown-plan-json
 #   H1   harn   code     fail() redefined as a no-op                                         [FATAL] instrument
 #   H2   harn   self     expect_red: pristine must NOT count, M8's mutant MUST, a wrong row id must NOT [FATAL] expect_red
 #   P1   must-PASS       the root's resources in one file, reversed, extra comments/whitespace (child green)
@@ -89,6 +105,9 @@ export TMPDIR="${TMPDIR:-/var/tmp}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${DIR}/../../.." && pwd)"
 SELF="${DIR}/$(basename "${BASH_SOURCE[0]}")"
+# Guard 5 (#7849): arm the git-location tripwire and import git_fixture_env before creating fixtures.
+# shellcheck source=plugins/soleur/test/lib/git-fixture-env.sh
+source "${ROOT}/plugins/soleur/test/lib/git-fixture-env.sh"
 
 CSK_DIR="${CSK_ROOT_DIR:-${DIR}/ci-ssh-key-root}"
 PARENT_LOCK="${DIR}/.terraform.lock.hcl"
@@ -98,7 +117,7 @@ TUNNEL_TF="${CSK_TUNNEL_TF:-${DIR}/tunnel.tf}"
 INFRA_VALIDATION_WF="${ROOT}/.github/workflows/infra-validation.yml"
 CHILD="${CSK_CHILD:-0}"
 
-MUTANT_FLOOR=44
+MUTANT_FLOOR=54
 
 passes=0
 fails=0
@@ -140,6 +159,8 @@ assert_fixture_dir() {
 
 WORK="$(mktemp -d -t csk.XXXXXXXX)" || { printf '[FATAL] mktemp failed\n' >&2; exit 2; }
 trap 'rm -rf "$WORK"' EXIT
+assert_fixture_dir "$WORK"
+git_fixture_env "$WORK" || { printf '[FATAL] git_fixture_env refused %s\n' "$WORK" >&2; exit 2; }
 
 for f in "$WF" "$APPLY_WF" "$INFRA_VALIDATION_WF" "$PARENT_LOCK" "$TUNNEL_TF"; do
   cases=$((cases + 1))
@@ -460,10 +481,10 @@ for _a in tls_private_key.ci_ssh doppler_project.ci_ssh doppler_environment.ci_s
           doppler_secret.ci_ssh_access_token_id doppler_secret.ci_ssh_access_token_secret \
           cloudflare_zero_trust_access_service_token.ci_ssh; do
   cases=$((cases + 1))
-  if [[ "$(fact "$ROOT_FACTS" "PD_${_a}")" == "1" ]]; then
-    pass "ROOT.prevent-destroy.${_a}: lifecycle prevent_destroy = true"
+  if [[ "$(fact "$ROOT_FACTS" "PD_${_a}")" == "0" ]]; then
+    pass "ROOT.prevent-destroy.${_a}: prevent_destroy removed for Track B decommission PR A"
   else
-    fail "ROOT.prevent-destroy.${_a}: prevent_destroy = true is missing from its lifecycle block"
+    fail "ROOT.prevent-destroy.${_a}: prevent_destroy = true still present (blocks Track B teardown)"
   fi
 done
 
@@ -585,6 +606,13 @@ pinned = [l for l in remote if re.search(r"uses:\s*[^@\s]+@[0-9a-f]{40} # v", l)
 print("PINS=%d|%d" % (len(remote), len(pinned)))
 
 runs = [str(s.get("run", "")) for j in jobs.values() for s in (j.get("steps") or [])]
+def code_of(run):
+    return "\n".join(l for l in str(run).splitlines() if not re.match(r"^\s*#", l))
+destroy_re = re.compile(r"(?<![\w-])-destroy\b")
+destroy_in_plan = sum(len(destroy_re.findall(code_of(s.get("run", "")))) for s in steps if s.get("name") == "Terraform plan")
+destroy_outside_plan = sum(len(destroy_re.findall(code_of(s.get("run", ""))))
+                           for j in jobs.values() for s in (j.get("steps") or [])
+                           if s.get("name") != "Terraform plan")
 bans = {
     "upload-artifact": code.count("upload-artifact"),
     "terraform_output": len(re.findall(r"\bterraform output\b", code)),
@@ -594,18 +622,21 @@ bans = {
     "chdir": code.count("-chdir"),
     "JUMP_GATE_CHDIR": code.count("JUMP_GATE_CHDIR"),
     "defaults": (1 if "defaults" in wf else 0) + sum(1 for j in jobs.values() if "defaults" in j),
-    # No state surgery, adoption or destroy from this workflow: any of these is a reviewed operator action, never a step.
+    # No state surgery, adoption or bare destroy from this workflow: any of these is a reviewed operator action, never a step.
     # Any spelling of the command word: bare, quoted ("terraform", 'terraform') or escaped (\terraform), global flags
     # (-chdir=, -no-color) before the subcommand included.
     "tf_state_cmds": len(re.findall(r"(?<![\w./-])[\"'\\]?terraform[\"']?\s+(?:-\S+\s+)*(state|import|destroy|taint|untaint|force-unlock)\b", code)),
-    "destroy_flag": len(re.findall(r"(?<![\w-])-destroy\b", code)),
+    # -destroy is admitted ONLY on the mode-gated plan_flags=(-destroy) inside "Terraform plan" (never elsewhere).
+    "destroy_flag": destroy_outside_plan,
 }
 print("BANS=%s" % ",".join("%s:%d" % kv for kv in sorted(bans.items())))
+print("DESTROY_IN_PLAN=%d" % destroy_in_plan)
 
 val = next((s for s in steps if s.get("id") == "validate"), None)
 print("VALIDATE_FIRST=%d" % (1 if steps and steps[0] is val else 0))
 print("CONFIRM_ENV=%d" % (1 if ((val or {}).get("env") or {}) == {"CONFIRM_RAW": "${{ inputs.confirm }}"}
-                            and '"APPLY-CI-SSH-KEY-ROOT"' in str((val or {}).get("run", "")) else 0))
+                            and '"APPLY-CI-SSH-KEY-ROOT"' in str((val or {}).get("run", ""))
+                            and '"TEARDOWN-CI-SSH-KEY-ROOT"' in str((val or {}).get("run", "")) else 0))
 cr = next((s for s in steps if s.get("id") == "creds"), None)
 print("LOADER=%d" % (1 if cr and cr.get("uses") == "./.github/actions/infra-credentials" and (cr.get("with") or {}) == {
     "doppler-token-infra-privileged": "${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}",
@@ -690,22 +721,42 @@ if len(gt) == 1:
                               and g.count("::add-mask::") == 1 and "printf '::add-mask::%s\\n' \"$TUNNEL_ID\"" in g
                               and re.search(r"""if \[\[ -z "\$TUNNEL_ID" \|\| "\$TUNNEL_ID" == \*\$'\\n'\* \]\]; then\n(?:[ \t]*(?!fi\b)[^\n]*\n)*?[ \t]*exit 1\n[ \t]*fi\n""", g)
                               else 0))
-for x in ("validate", "bucket-pre", "bucket-post", "tfvars", "publish"):
+for x in ("validate", "bucket-pre", "bucket-post", "teardown-preconditions", "tfvars", "publish", "verify-teardown"):
     s = sid(x)
     if len(s) == 1:
         open(os.path.join(work, x + ".sh"), "w").write(str(steps[s[0]].get("run", "")))
 ex = idx(lambda s: s.get("name") == "Extract R2 backend credentials")
 if len(ex) == 1:
     open(os.path.join(work, "extract.sh"), "w").write(str(steps[ex[0]].get("run", "")))
-# FAIL-LOUD: every refusal step (and the init, whose sourced refusal library is one) runs unconditionally, cannot be
+pl = idx(lambda s: s.get("name") == "Terraform plan")
+if len(pl) == 1:
+    open(os.path.join(work, "plan.sh"), "w").write(str(steps[pl[0]].get("run", "")))
+# FAIL-LOUD: every refusal step (and the init + plan) runs unconditionally, cannot be
 # continued past, and runs under the default bash shell (-e). Each must exist exactly once.
 loud = {x: sid(x) for x in ("validate", "bucket-pre", "bucket-post", "tfvars", "allowlist", "gate")}
 loud["extract"] = ex
 loud["init"] = init
+loud["plan"] = pl
 loud_bad = sorted(k for k, v in loud.items()
                   if len(v) != 1 or "if" in steps[v[0]] or "continue-on-error" in steps[v[0]]
                   or steps[v[0]].get("shell", "bash") != "bash")
 print("FAIL_LOUD=%d|%s" % (len(loud), ",".join(loud_bad)))
+want_mode_env = {"MODE": "${{ steps.validate.outputs.mode }}", "TEARDOWN_PRECONDITIONS_OK": "${{ steps.teardown-preconditions.outputs.ok }}"}
+print("PLAN_ENV=%d" % (1 if len(pl) == 1 and (steps[pl[0]].get("env") or {}) == want_mode_env
+                       and steps[pl[0]].get("working-directory") == "${{ env.CI_SSH_KEY_DIR }}" else 0))
+print("ALLOW_ENV=%d" % (1 if len(al) == 1 and (steps[al[0]].get("env") or {}) == want_mode_env else 0))
+tp = sid("teardown-preconditions")
+print("TP_STEP=%d" % (1 if len(tp) == 1 and len(post) == 1 and len(pl) == 1 and post[0] < tp[0] < pl[0]
+                      and str(steps[tp[0]].get("if", "")).strip() == "steps.validate.outputs.mode == 'teardown'"
+                      and "continue-on-error" not in steps[tp[0]]
+                      and steps[tp[0]].get("shell", "bash") == "bash" else 0))
+vt = sid("verify-teardown")
+print("VT_STEP=%d" % (1 if len(vt) == 1 and len(ap) == 1 and vt[0] > ap[0]
+                      and str(steps[vt[0]].get("if", "")).strip() == "steps.validate.outputs.mode == 'teardown'"
+                      and "continue-on-error" not in steps[vt[0]]
+                      and steps[vt[0]].get("shell", "bash") == "bash"
+                      and (steps[vt[0]].get("env") or {}) == {"CHANGES": "${{ steps.allowlist.outputs.changes }}"}
+                      and steps[vt[0]].get("working-directory") == "${{ env.CI_SSH_KEY_DIR }}" else 0))
 # CLOSED STEP SET: the apply job's steps (id|name|action, in order) are exactly this reviewed list. Any step added,
 # removed, renamed or reordered reds here, whatever it runs and however it is spelled.
 WANT_STEPS = [
@@ -717,12 +768,14 @@ WANT_STEPS = [
     "bucket-pre|Refuse any bucket but the privileged one (before init)|",
     "|Terraform init (readonly lock, privileged bucket)|",
     "bucket-post|Refuse any bucket but the privileged one (after init)|",
+    "teardown-preconditions|Check teardown preconditions (0 Doppler service tokens, 0 repo callers)|",
     "tfvars|Read Terraform inputs (three named values)|",
     "|Terraform plan|",
-    "allowlist|Refuse any plan but creates and no-ops (allowlist)|",
+    "allowlist|Refuse any plan outside the mode allowlist (allowlist)|",
     "gate|CI key rotation gate (C2)|",
     "|Terraform apply (saved plan, gated)|",
     "publish|Publish the CI public key (two marker lines)|",
+    "verify-teardown|Verify empty state after teardown|",
     "|Shred the saved plan and the gate's binding records|",
 ]
 def stepkey(x):
@@ -757,8 +810,6 @@ print("GATE_BODY=%d|%s" % (1 if gbody == WANT_GATE else 0,
 # ONE PLAN: across every run body of every job, exactly one terraform plan invocation in any spelling, and it is in
 # the step named "Terraform plan".
 TFPLAN = re.compile(r"(?<![\w./-])[\"'\\]?terraform[\"']?\s+(?:-\S+\s+)*plan\b")
-def code_of(run):
-    return "\n".join(l for l in str(run).splitlines() if not re.match(r"^\s*#", l))
 plan_sites = [(str(x.get("name", "")), len(TFPLAN.findall(code_of(x.get("run", "")))))
               for j in jobs.values() for x in (j.get("steps") or [])]
 plan_sites = [(n, c) for n, c in plan_sites if c]
@@ -774,9 +825,14 @@ pb = sid("publish")
 print("PUBLISH_ENV=%d" % (1 if len(pb) == 1 and len(ap) == 1 and pb[0] > ap[0]
                           and (steps[pb[0]].get("env") or {}) == {"CHANGES": "${{ steps.allowlist.outputs.changes }}"}
                           and steps[pb[0]].get("working-directory") == "${{ env.CI_SSH_KEY_DIR }}" else 0))
+print("PUB_STEP=%d" % (1 if len(pb) == 1 and str(steps[pb[0]].get("if", "")).strip() == "steps.validate.outputs.mode == 'apply'"
+                       and "continue-on-error" not in steps[pb[0]]
+                       and steps[pb[0]].get("shell", "bash") == "bash" else 0))
 
-shred = [s for s in steps if str(s.get("if", "")).strip() == "always()" and "shred" in str(s.get("run", ""))
-         and "$RUNNER_TEMP/tfplan" in str(s.get("run", "")) and "$RUNNER_TEMP/jump-gate-bind" in str(s.get("run", ""))]
+shred = [s for s in steps if str(s.get("if", "")).strip() == "always()" and "shred" in code_of(s.get("run", ""))
+         and "$RUNNER_TEMP/tfplan" in code_of(s.get("run", "")) and "$RUNNER_TEMP/jump-gate-bind" in code_of(s.get("run", ""))
+         and '"$RUNNER_TEMP"/csk-tokens.*' in code_of(s.get("run", ""))
+         and '"$RUNNER_TEMP"/csk-callers.*' in code_of(s.get("run", ""))]
 always_steps = [s for s in steps if "always()" in str(s.get("if", ""))]
 print("SHRED=%d|%d" % (len(shred), len(always_steps)))
 
@@ -788,10 +844,14 @@ mail = [s for s in nsteps if s.get("uses") == "./.github/actions/notify-ops-emai
         and (s.get("with") or {}).get("resend-api-key") == "${{ secrets.RESEND_API_KEY }}"]
 mail_ok = len(mail) == 1 and all(("if" not in m or str(m.get("if")).strip() == "always()") and "continue-on-error" not in m for m in mail)
 body = str(((mail[0].get("with") or {}).get("body")) if mail else "")
+body_norm = re.sub(r"\s+", " ", body)
 print("NOTIFY=%d|%d|%d|%d|%d|%d" % (1 if notify else 0, 1 if "apply" in needs else 0,
       1 if str(notify.get("if", "")).strip() == "always() && needs.apply.result != 'success'" else 0,
       1 if "environment" not in notify else 0, 1 if mail_ok else 0,
-      1 if "not successful (failed, cancelled or rejected); a partial apply is possible; read the refusal verdict, then re-dispatch" in re.sub(r"\s+", " ", body) else 0))
+      1 if ("not successful (failed, cancelled or rejected); a partial apply is possible; read the refusal verdict, then re-dispatch" in body_norm
+            and "soleur-ssh-bridge/prd" in body_norm
+            and "infra-credential-tiers-8209.md" in body_norm
+            and "until M3" not in body_norm) else 0))
 
 aw = yaml.safe_load(open(apply_path))
 aon = aw.get(True) or aw.get("on") or {}
@@ -858,7 +918,7 @@ fi
 cases=$((cases + 1))
 _want_bans="JUMP_GATE_CHDIR:0,TF_LOG:0,chdir:0,defaults:0,destroy_flag:0,replace_flag:0,run_inputs_interp:0,terraform_output:0,tf_state_cmds:0,upload-artifact:0"
 if [[ "$(fact "$WF_FACTS" BANS)" == "$_want_bans" ]]; then
-  pass "WF.bans: no upload-artifact, terraform output, TF_LOG, \${{ inputs. }} in a run, -replace, -destroy, -chdir, JUMP_GATE_CHDIR, defaults, or terraform state/import/destroy/taint/untaint/force-unlock"
+  pass "WF.bans: no upload-artifact, terraform output, TF_LOG, \${{ inputs. }} in a run, -replace, -destroy (outside Terraform plan), -chdir, JUMP_GATE_CHDIR, defaults, or terraform state/import/destroy/taint/untaint/force-unlock"
 else
   fail "WF.bans: a banned construct appears" "$(fact "$WF_FACTS" BANS)"
 fi
@@ -939,7 +999,7 @@ fi
 
 cases=$((cases + 1))
 if [[ "$(fact "$WF_FACTS" STEPSET)" == "1|" ]]; then
-  pass "WF.step-set: the apply job's steps are exactly the reviewed fifteen (id|name|action), in order"
+  pass "WF.step-set: the apply job's steps are exactly the reviewed seventeen (id|name|action), in order"
 else
   fail "WF.step-set: a step was added, removed, renamed or reordered (position:got-key where it differs)" "$(fact "$WF_FACTS" STEPSET)"
 fi
@@ -966,10 +1026,45 @@ else
 fi
 
 cases=$((cases + 1))
-if [[ "$(fact "$WF_FACTS" FAIL_LOUD)" == "8|" ]]; then
-  pass "WF.fail-loud: validate, extract, bucket-pre, init, bucket-post, tfvars, allowlist and gate each exist once, with no if:, no continue-on-error, and the default bash shell"
+if [[ "$(fact "$WF_FACTS" FAIL_LOUD)" == "9|" ]]; then
+  pass "WF.fail-loud: validate, extract, bucket-pre, init, bucket-post, tfvars, plan, allowlist and gate each exist once, with no if:, no continue-on-error, and the default bash shell"
 else
   fail "WF.fail-loud: a refusal step is missing, conditional, continuable or on another shell (steps|offenders)" "$(fact "$WF_FACTS" FAIL_LOUD)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" PLAN_ENV)" == "1" && "$(fact "$WF_FACTS" DESTROY_IN_PLAN)" == "1" ]]; then
+  pass "WF.plan-env: Terraform plan pins MODE and TEARDOWN_PRECONDITIONS_OK env, per-step wd, and exactly one mode-gated -destroy flag"
+else
+  fail "WF.plan-env: Terraform plan env or -destroy pin drifted (plan-env|destroy-in-plan)" "$(fact "$WF_FACTS" PLAN_ENV)|$(fact "$WF_FACTS" DESTROY_IN_PLAN)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" ALLOW_ENV)" == "1" ]]; then
+  pass "WF.allowlist-env: allowlist pins MODE and TEARDOWN_PRECONDITIONS_OK env"
+else
+  fail "WF.allowlist-env: allowlist env wiring drifted" "$(fact "$WF_FACTS" ALLOW_ENV)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" TP_STEP)" == "1" ]]; then
+  pass "WF.teardown-preconditions: teardown-preconditions sits between bucket-post and plan, gated on mode == 'teardown', fail-loud under bash"
+else
+  fail "WF.teardown-preconditions: teardown-preconditions step wiring drifted" "$(fact "$WF_FACTS" TP_STEP)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" PUB_STEP)" == "1" ]]; then
+  pass "WF.publish-gate: publish is gated on mode == 'apply', fail-loud under bash"
+else
+  fail "WF.publish-gate: publish step gating drifted" "$(fact "$WF_FACTS" PUB_STEP)"
+fi
+
+cases=$((cases + 1))
+if [[ "$(fact "$WF_FACTS" VT_STEP)" == "1" ]]; then
+  pass "WF.verify-teardown-gate: verify-teardown runs after apply, gated on mode == 'teardown', fail-loud under bash with CHANGES env and root wd"
+else
+  fail "WF.verify-teardown-gate: verify-teardown step wiring drifted" "$(fact "$WF_FACTS" VT_STEP)"
 fi
 
 cases=$((cases + 1))
@@ -981,7 +1076,7 @@ fi
 
 cases=$((cases + 1))
 if [[ "$(fact "$WF_FACTS" SHRED)" == "1|1" ]]; then
-  pass "WF.shred: one if: always() step (the only one) shreds \$RUNNER_TEMP/tfplan and removes \$RUNNER_TEMP/jump-gate-bind"
+  pass "WF.shred: one if: always() step (the only one) shreds \$RUNNER_TEMP/tfplan, csk-tokens.*, csk-callers.*, and removes \$RUNNER_TEMP/jump-gate-bind"
 else
   fail "WF.shred: (shred-steps|always-steps)" "$(fact "$WF_FACTS" SHRED)"
 fi
@@ -1013,8 +1108,9 @@ mkdir -p "$STUB"
 cat > "$STUB/terraform" <<'SH'
 #!/usr/bin/env bash
 # Synthesized-fixture stub. `terraform show -json <saved plan>` serves $FIXTURE; `terraform show -json` with no operand
-# (state) serves $STATE_FIXTURE. STUB_SHOW_RC exits before printing; STUB_POST_RC prints the fixture, THEN exits with it
-# (only the pipeline's own status can catch that). Anything else is an unexpected invocation.
+# (state) serves $STATE_FIXTURE; `terraform plan ...` logs args to $STUB_PLAN_LOG when set. STUB_SHOW_RC exits before
+# printing; STUB_POST_RC prints the fixture, THEN exits with it (only the pipeline's own status can catch that).
+# Anything else is an unexpected invocation.
 if [[ "${1:-}" == "show" && "${2:-}" == "-json" ]]; then
   if [[ $# -eq 3 && "$3" == "${RUNNER_TEMP:-}/tfplan" ]]; then
     [[ "${STUB_SHOW_RC:-0}" -eq 0 ]] || exit "$STUB_SHOW_RC"
@@ -1023,6 +1119,10 @@ if [[ "${1:-}" == "show" && "${2:-}" == "-json" ]]; then
   if [[ $# -eq 2 && -n "${STATE_FIXTURE:-}" ]]; then
     cat "$STATE_FIXTURE"; exit "${STUB_POST_RC:-0}"
   fi
+fi
+if [[ "${1:-}" == "plan" && -n "${STUB_PLAN_LOG:-}" ]]; then
+  printf '%s\n' "$*" >> "$STUB_PLAN_LOG"
+  exit "${STUB_PLAN_RC:-0}"
 fi
 echo "terraform stub: unexpected invocation: $*" >&2
 exit 64
@@ -1040,30 +1140,98 @@ case "$*" in
   *) echo "doppler stub: unexpected invocation" >&2; exit 64 ;;
 esac
 SH
-chmod +x "$STUB/terraform" "$STUB/doppler"
+cat > "$STUB/curl" <<'SH'
+#!/usr/bin/env bash
+# Strict synthesized-fixture curl stub for bc_curl: drains stdin, records argv/stdin/count, refuses any token in argv
+# or missing --config - / GET / HTTPS / -o / -w flags with exit 64.
+set -euo pipefail
+n=0
+if [[ -f "${STUB_CURL_COUNT:-}" ]]; then
+  n="$(cat "$STUB_CURL_COUNT")"
+fi
+printf '%d\n' "$((n + 1))" > "${STUB_CURL_COUNT:?}"
+stdin_data="$(cat)"
+printf '%s\n' "$stdin_data" > "${STUB_CURL_STDIN:?}"
+printf '%s\0' "$@" > "${STUB_CURL_ARGV:?}"
+has_cfg=0; has_get=0; has_proto=0; has_redir=0; out_file=""; has_w=0; url=""
+i=1
+while [[ $i -le $# ]]; do
+  a="${!i}"
+  if [[ "$a" == *SYNTH_DTF* || "$a" == *SYNTH_CANARY* ]]; then
+    echo "curl stub: token leaked into argv" >&2
+    exit 64
+  fi
+  case "$a" in
+    --config)
+      j=$((i + 1))
+      [[ $j -le $# && "${!j}" == "-" ]] && has_cfg=1
+      i=$((i + 2)); continue ;;
+    -X)
+      j=$((i + 1))
+      [[ $j -le $# && "${!j}" == "GET" ]] && has_get=1
+      i=$((i + 2)); continue ;;
+    --proto)
+      j=$((i + 1))
+      [[ $j -le $# && "${!j}" == "=https" ]] && has_proto=1
+      i=$((i + 2)); continue ;;
+    --proto-redir)
+      j=$((i + 1))
+      [[ $j -le $# && "${!j}" == "=https" ]] && has_redir=1
+      i=$((i + 2)); continue ;;
+    -o)
+      j=$((i + 1))
+      [[ $j -le $# ]] && out_file="${!j}"
+      i=$((i + 2)); continue ;;
+    -w)
+      j=$((i + 1))
+      [[ $j -le $# && "${!j}" == '%{http_code}' ]] && has_w=1
+      i=$((i + 2)); continue ;;
+    https://*)
+      url="$a" ;;
+  esac
+  i=$((i + 1))
+done
+if [[ "$has_cfg" -ne 1 || "$has_get" -ne 1 || "$has_proto" -ne 1 || "$has_redir" -ne 1 || -z "$out_file" || "$has_w" -ne 1 || -z "$url" ]]; then
+  echo "curl stub: unexpected invocation shape: $*" >&2
+  exit 64
+fi
+if [[ "$url" != "https://api.doppler.com/v3/configs/config/tokens?project=soleur-ci-ssh&config=prd" ]]; then
+  echo "curl stub: unexpected url: $url" >&2
+  exit 64
+fi
+printf '%s' "${STUB_CURL_BODY:-}" > "$out_file"
+printf '%s' "${STUB_CURL_HTTP:-200}"
+exit "${STUB_CURL_RC:-0}"
+SH
+chmod +x "$STUB/terraform" "$STUB/doppler" "$STUB/curl"
 
-for _x in validate extract bucket-pre bucket-post tfvars allowlist publish; do
+for _x in validate extract bucket-pre bucket-post teardown-preconditions tfvars plan allowlist publish verify-teardown; do
   cases=$((cases + 1))
-  if [[ -s "$WORK/$_x.sh" ]]; then pass "EXTRACT.$_x: the $_x step body extracted (by step id; extract by its name)"; else fail "EXTRACT.$_x: no such step"; fi
+  if [[ -s "$WORK/$_x.sh" ]]; then pass "EXTRACT.$_x: the $_x step body extracted (by step id; extract/plan by name)"; else fail "EXTRACT.$_x: no such step"; fi
 done
 
-# validate
-# <confirm>|<GITHUB_REF, or UNSET>|<want>. Only the exact confirm dispatched from main is accepted.
-for _c in "APPLY-CI-SSH-KEY-ROOT|refs/heads/main|0" "apply-ci-ssh-key-root|refs/heads/main|1" \
-          "APPLY-CI-SSH-KEY-ROOT |refs/heads/main|1" "|refs/heads/main|1" "APPLY-GIT-DATA-ROOT-KEY|refs/heads/main|1" \
-          "APPLY-CI-SSH-KEY-ROOT|refs/heads/feat-x|1" "APPLY-CI-SSH-KEY-ROOT|refs/heads/main-x|1" \
-          "APPLY-CI-SSH-KEY-ROOT|refs/tags/main|1" "APPLY-CI-SSH-KEY-ROOT|UNSET|1"; do
-  IFS='|' read -r _in _ref _want <<<"$_c"
+# validate (TS2)
+# <confirm>|<GITHUB_REF, or UNSET>|<want 0|1>|<want mode or ''>. Only exact confirm tokens dispatched from main are accepted.
+for _c in "APPLY-CI-SSH-KEY-ROOT|refs/heads/main|0|apply" "TEARDOWN-CI-SSH-KEY-ROOT|refs/heads/main|0|teardown" \
+          "apply-ci-ssh-key-root|refs/heads/main|1|" "teardown-ci-ssh-key-root|refs/heads/main|1|" \
+          "APPLY-CI-SSH-KEY-ROOT |refs/heads/main|1|" "|refs/heads/main|1|" "APPLY-GIT-DATA-ROOT-KEY|refs/heads/main|1|" \
+          "APPLY-CI-SSH-KEY-ROOT|refs/heads/feat-x|1|" "TEARDOWN-CI-SSH-KEY-ROOT|refs/heads/feat-x|1|" \
+          "APPLY-CI-SSH-KEY-ROOT|refs/heads/main-x|1|" \
+          "APPLY-CI-SSH-KEY-ROOT|refs/tags/main|1|" "APPLY-CI-SSH-KEY-ROOT|UNSET|1|"; do
+  IFS='|' read -r _in _ref _want _want_mode <<<"$_c"
+  _vgho="$WORK/vgho-$RANDOM"; : > "$_vgho"
   if [[ "$_ref" == UNSET ]]; then
-    _out="$(cd "$WORK" && env -u GITHUB_REF CONFIRM_RAW="$_in" bash -e "$WORK/validate.sh" 2>&1)"; _rc=$?
+    _out="$(cd "$WORK" && env -u GITHUB_REF GITHUB_OUTPUT="$_vgho" CONFIRM_RAW="$_in" bash -e "$WORK/validate.sh" 2>&1)"; _rc=$?
   else
-    _out="$(cd "$WORK" && env GITHUB_REF="$_ref" CONFIRM_RAW="$_in" bash -e "$WORK/validate.sh" 2>&1)"; _rc=$?
+    _out="$(cd "$WORK" && env GITHUB_REF="$_ref" GITHUB_OUTPUT="$_vgho" CONFIRM_RAW="$_in" bash -e "$WORK/validate.sh" 2>&1)"; _rc=$?
   fi
+  _vg="$(cat "$_vgho")"
   cases=$((cases + 1))
-  if [[ ( "$_want" == 0 && "$_rc" -eq 0 ) || ( "$_want" == 1 && "$_rc" -ne 0 ) ]]; then
-    pass "WF.validate: confirm '${_in}' ref '${_ref}' -> $([[ "$_want" == 0 ]] && echo accepted || echo refused)"
+  if [[ ( "$_want" == 0 && "$_rc" -eq 0 && "$_vg" == "mode=${_want_mode}" ) \
+        || ( "$_want" == 1 && "$_rc" -ne 0 && -z "$_vg" ) ]]; then
+    pass "WF.validate: confirm '${_in}' ref '${_ref}' -> $([[ "$_want" == 0 ]] && echo "accepted mode=${_want_mode}" || echo refused)"
   else
-    fail "WF.validate: confirm '${_in}' ref '${_ref}' rc=$_rc (want $([[ "$_want" == 0 ]] && echo 0 || echo non-zero))" "$_out"
+    fail "WF.validate: confirm '${_in}' ref '${_ref}' rc=$_rc gho='${_vg}' (want rc=$([[ "$_want" == 0 ]] && echo 0 || echo non-zero) mode='${_want_mode}')" "$_out"
   fi
 done
 
@@ -1184,10 +1352,245 @@ else
   fail "WF.tfvars-multiline: a multi-line read was accepted or leaked (rc=$_rc)" "$(head -3 <<<"$_out")"
 fi
 
+# teardown-preconditions (TS3 Check 1 Doppler API & TS4 Check 2 repo caller scan)
+_make_tp_repo() {  # <dir> [extra-relpath extra-content]
+  local repo="$1" extra_path="${2:-}" extra_content="${3:-}"
+  assert_fixture_dir "$repo"
+  if [[ -n "$extra_path" && -d "${TP_REPO_CLEAN:-}" ]]; then
+    cp -a "$TP_REPO_CLEAN" "$repo"
+    mkdir -p "$repo/$(dirname "$extra_path")"
+    printf '%s\n' "$extra_content" > "$repo/$extra_path"
+    git -C "$repo" add -A
+    git -C "$repo" commit -q --no-verify -m "caller"
+    return 0
+  fi
+  mkdir -p "$repo/scripts/lib" \
+           "$repo/apps/web-platform/infra/ci-ssh-key-root" \
+           "$repo/apps/web-platform/infra/scripts" \
+           "$repo/.github/workflows" \
+           "$repo/tests/scripts" \
+           "$repo/knowledge-base/docs"
+  cp "$ROOT/scripts/lib/bearer-curl.sh" "$repo/scripts/lib/bearer-curl.sh"
+  printf 'name = "soleur-ci-ssh"\n' > "$repo/apps/web-platform/infra/ci-ssh-key-root/access.tf"
+  printf '# soleur-ci-ssh test\n' > "$repo/apps/web-platform/infra/ci-ssh-key-root.test.sh"
+  printf '# soleur-ci-ssh workflow\n' > "$repo/.github/workflows/apply-ci-ssh-key-root.yml"
+  printf '# soleur-ci-ssh census\n' > "$repo/tests/scripts/test-infra-privileged-tier-census.sh"
+  printf 'soleur-ci-ssh doc\n' > "$repo/knowledge-base/docs/note.md"
+  # Non-caller control using synthesized path (never literal g1b-ssh-trio-bootstrap.sh -> avoids PJ_TRIPLES churn).
+  printf 'exec -C "soleur-ci-ssh-10582"\n' > "$repo/apps/web-platform/infra/scripts/synth-ssh-trio-bootstrap.sh"
+  git -C "$repo" init -q -b main
+  git -C "$repo" add -A
+  git -C "$repo" commit -q --no-verify -m "fixture"
+}
+TP_REPO_CLEAN="$WORK/tp-repo-clean"
+_make_tp_repo "$TP_REPO_CLEAN"
+TP_REPO_WF="$WORK/tp-repo-wf"
+_make_tp_repo "$TP_REPO_WF" ".github/workflows/caller.yml" 'doppler secrets get X -p soleur-ci-ssh -c prd'
+TP_REPO_SCRIPT="$WORK/tp-repo-script"
+_make_tp_repo "$TP_REPO_SCRIPT" "apps/web-platform/infra/scripts/synth-ssh-trio-bootstrap.sh" 'PROJECT="soleur-ci-ssh"'
+TP_REPO_NOGIT="$WORK/tp-repo-nogit"
+assert_fixture_dir "$TP_REPO_NOGIT"
+mkdir -p "$TP_REPO_NOGIT/scripts/lib"
+cp "$ROOT/scripts/lib/bearer-curl.sh" "$TP_REPO_NOGIT/scripts/lib/bearer-curl.sh"
+
+_run_tp() {  # <label> <repo> <token> <http> <body> <curl-rc> [bash-flag] -> TP_RC TP_OUT TP_GHO TP_CALLS TP_ARGV TP_STDIN TP_LEFTOVER
+  local lbl="$1" repo="$2" tok="$3" http="$4" body="$5" crc="$6" bflag="${7:--e}"
+  local rt="$WORK/tprt-$lbl" gho="$WORK/tpgho-$lbl" cnt="$WORK/tpcnt-$lbl" argv="$WORK/tpargv-$lbl" stin="$WORK/tpstin-$lbl"
+  mkdir -p "$rt"; : > "$gho"; printf '0\n' > "$cnt"; : > "$argv"; : > "$stin"
+  TP_OUT="$(env PATH="$STUB:$PATH" GITHUB_WORKSPACE="$repo" RUNNER_TEMP="$rt" GITHUB_OUTPUT="$gho" \
+              DOPPLER_TOKEN_TF="$tok" TF_VAR_doppler_token_tf="$tok" \
+              STUB_CURL_HTTP="$http" STUB_CURL_BODY="$body" STUB_CURL_RC="$crc" \
+              STUB_CURL_COUNT="$cnt" STUB_CURL_ARGV="$argv" STUB_CURL_STDIN="$stin" \
+              bash "$bflag" "$WORK/teardown-preconditions.sh" 2>&1)"
+  TP_RC=$?
+  TP_GHO="$(cat "$gho")"
+  TP_CALLS="$(cat "$cnt")"
+  TP_ARGV="$(tr '\0' ' ' < "$argv")"
+  TP_STDIN="$(cat "$stin")"
+  TP_LEFTOVER="$(find "$rt" -maxdepth 1 -name 'csk-*' | wc -l | tr -d ' ')"
+}
+
+_DTF_OK="SYNTH_DTF_VALID_0123456789abcdef"
+_DTF_STANDIN='dp.pt.tierAplaceholderNotARealToken0000000000'
+_run_tp pass "$TP_REPO_CLEAN" "$_DTF_OK" 200 '{"tokens":[]}' 0
+cases=$((cases + 1))
+if [[ "$TP_RC" -eq 0 && "$TP_GHO" == "ok=true" && "$TP_CALLS" -eq 1 && "$TP_ARGV" != *"$_DTF_OK"* && "$TP_STDIN" == "header = \"Authorization: Bearer ${_DTF_OK}\"" && "$TP_OUT" != *"$_DTF_OK"* && "$TP_LEFTOVER" -eq 0 ]]; then
+  pass "WF.teardown-preconditions.pass: HTTP 200 empty tokens + 0 callers (with 5 exclusions & soleur-ci-ssh-10582 control) -> ok=true, token on stdin only, temps shredded"
+else
+  fail "WF.teardown-preconditions.pass: rc=$TP_RC gho='$TP_GHO' calls=$TP_CALLS leftover=$TP_LEFTOVER" "$(head -3 <<<"$TP_OUT")"
+fi
+
+_run_tp xtrace "$TP_REPO_CLEAN" "$_DTF_OK" 200 '{"tokens":[]}' 0 -ex
+cases=$((cases + 1))
+if [[ "$TP_RC" -ne 0 && "$TP_OUT" == *"verdict=ci_ssh_key_root_teardown_xtrace_refused"* && "$TP_CALLS" -eq 0 && -z "$TP_GHO" ]]; then
+  pass "WF.teardown-preconditions.xtrace: xtrace on refuses with 0 curl calls"
+else
+  fail "WF.teardown-preconditions.xtrace: rc=$TP_RC calls=$TP_CALLS" "$(head -3 <<<"$TP_OUT")"
+fi
+
+_run_tp empty-tok "$TP_REPO_CLEAN" "" 200 '{"tokens":[]}' 0
+cases=$((cases + 1))
+if [[ "$TP_RC" -ne 0 && "$TP_OUT" == *"verdict=ci_ssh_key_root_teardown_token_unavailable"* && "$TP_CALLS" -eq 0 && -z "$TP_GHO" ]]; then
+  pass "WF.teardown-preconditions.empty-token: empty DOPPLER_TOKEN_TF refuses with 0 curl calls"
+else
+  fail "WF.teardown-preconditions.empty-token: rc=$TP_RC calls=$TP_CALLS" "$(head -3 <<<"$TP_OUT")"
+fi
+
+_run_tp standin "$TP_REPO_CLEAN" "$_DTF_STANDIN" 200 '{"tokens":[]}' 0
+cases=$((cases + 1))
+if [[ "$TP_RC" -ne 0 && "$TP_OUT" == *"verdict=ci_ssh_key_root_teardown_token_unavailable"* && "$TP_CALLS" -eq 0 && -z "$TP_GHO" ]]; then
+  pass "WF.teardown-preconditions.standin: DTF_STANDIN refuses with 0 curl calls"
+else
+  fail "WF.teardown-preconditions.standin: rc=$TP_RC calls=$TP_CALLS" "$(head -3 <<<"$TP_OUT")"
+fi
+
+_run_tp standin-nl "$TP_REPO_CLEAN" "${_DTF_STANDIN}"$'\n' 200 '{"tokens":[]}' 0
+cases=$((cases + 1))
+if [[ "$TP_RC" -ne 0 && "$TP_OUT" == *"verdict=ci_ssh_key_root_teardown_token_unavailable"* && "$TP_CALLS" -eq 0 && -z "$TP_GHO" ]]; then
+  pass "WF.teardown-preconditions.standin-nl: DTF_STANDIN with trailing newline refuses with 0 curl calls"
+else
+  fail "WF.teardown-preconditions.standin-nl: rc=$TP_RC calls=$TP_CALLS" "$(head -3 <<<"$TP_OUT")"
+fi
+
+_HOSTILE='SYNTH_CANARY"x'
+_run_tp hostile "$TP_REPO_CLEAN" "$_HOSTILE" 200 '{"tokens":[]}' 0
+cases=$((cases + 1))
+if [[ "$TP_RC" -ne 0 && "$TP_OUT" == *"SOLEUR_CREDENTIAL_REFUSED script=apply-ci-ssh-key-root"* && "$TP_OUT" != *"$_HOSTILE"* && "$TP_OUT" != *"SYNTH_CANARY"* && "$TP_GHO" != *"$_HOSTILE"* && "$TP_GHO" != *"SYNTH_CANARY"* && -z "$TP_GHO" && "$TP_CALLS" -eq 0 ]]; then
+  pass "WF.teardown-preconditions.hostile-canary: hostile token triggers SOLEUR_CREDENTIAL_REFUSED, 0 curl calls, canary absent from output"
+else
+  fail "WF.teardown-preconditions.hostile-canary: rc=$TP_RC calls=$TP_CALLS" "$(head -3 <<<"$TP_OUT")"
+fi
+
+_run_tp curl-rc "$TP_REPO_CLEAN" "$_DTF_OK" 000 '' 28
+cases=$((cases + 1))
+if [[ "$TP_RC" -ne 0 && "$TP_OUT" == *"verdict=ci_ssh_key_root_teardown_tokens_transport_failed"* && -z "$TP_GHO" ]]; then
+  pass "WF.teardown-preconditions.transport-fail: bc_curl non-zero rc refuses (transport_failed)"
+else
+  fail "WF.teardown-preconditions.transport-fail: rc=$TP_RC" "$(head -3 <<<"$TP_OUT")"
+fi
+
+for _hc in 401 403 500; do
+  _run_tp "http-${_hc}" "$TP_REPO_CLEAN" "$_DTF_OK" "$_hc" '{"message":"SYNTH_BODY_SECRET"}' 0
+  cases=$((cases + 1))
+  if [[ "$TP_RC" -ne 0 && "$TP_OUT" == *"verdict=ci_ssh_key_root_teardown_tokens_http_error"* && "$TP_OUT" != *"SYNTH_BODY_SECRET"* && -z "$TP_GHO" && "$TP_LEFTOVER" -eq 0 ]]; then
+    pass "WF.teardown-preconditions.http-${_hc}: HTTP ${_hc} refuses, raw body not echoed, temps shredded"
+  else
+    fail "WF.teardown-preconditions.http-${_hc}: rc=$TP_RC" "$(head -3 <<<"$TP_OUT")"
+  fi
+done
+
+_run_tp http-404 "$TP_REPO_CLEAN" "$_DTF_OK" 404 '{"message":"SYNTH_BODY_SECRET"}' 0
+cases=$((cases + 1))
+if [[ "$TP_RC" -ne 0 && "$TP_OUT" == *"verdict=ci_ssh_key_root_teardown_tokens_http_404"* && "$TP_OUT" != *"SYNTH_BODY_SECRET"* && -z "$TP_GHO" && "$TP_LEFTOVER" -eq 0 ]]; then
+  pass "WF.teardown-preconditions.http-404: HTTP 404 fails closed (CTO T3b), raw body not echoed"
+else
+  fail "WF.teardown-preconditions.http-404: rc=$TP_RC" "$(head -3 <<<"$TP_OUT")"
+fi
+
+for _jc in \
+  'truncated|{"tokens":[SYNTH_BODY_SECRET|ci_ssh_key_root_teardown_tokens_invalid' \
+  'dupkey|{"tokens":[],"tokens":["SYNTH_BODY_SECRET"]}|ci_ssh_key_root_teardown_tokens_invalid' \
+  'nan|{"tokens":[],"n":NaN}|ci_ssh_key_root_teardown_tokens_invalid' \
+  'page|{"tokens":[],"page":1}|ci_ssh_key_root_teardown_tokens_invalid' \
+  'next-page|{"tokens":[],"next_page":2}|ci_ssh_key_root_teardown_tokens_invalid' \
+  'cursor|{"tokens":[],"cursor":"SYNTH_BODY_SECRET"}|ci_ssh_key_root_teardown_tokens_invalid' \
+  'null|{"tokens":null}|ci_ssh_key_root_teardown_tokens_invalid' \
+  'false|{"tokens":false}|ci_ssh_key_root_teardown_tokens_invalid' \
+  'obj|{"tokens":{}}|ci_ssh_key_root_teardown_tokens_invalid' \
+  'absent|{"success":true}|ci_ssh_key_root_teardown_tokens_invalid' \
+  'nonzero|{"tokens":[{"slug":"SYNTH_BODY_SECRET"}]}|ci_ssh_key_root_teardown_tokens_nonzero'; do
+  IFS='|' read -r _jlbl _jbody _jverd <<<"$_jc"
+  _run_tp "json-${_jlbl}" "$TP_REPO_CLEAN" "$_DTF_OK" 200 "$_jbody" 0
+  cases=$((cases + 1))
+  if [[ "$TP_RC" -ne 0 && "$TP_OUT" == *"verdict=${_jverd}"* && "$TP_OUT" != *"SYNTH_BODY_SECRET"* && -z "$TP_GHO" && "$TP_LEFTOVER" -eq 0 ]]; then
+    pass "WF.teardown-preconditions.json-${_jlbl}: refuses (${_jverd}), raw body not echoed, temps shredded"
+  else
+    fail "WF.teardown-preconditions.json-${_jlbl}: rc=$TP_RC want=${_jverd}" "$(head -3 <<<"$TP_OUT")"
+  fi
+done
+
+_run_tp caller-wf "$TP_REPO_WF" "$_DTF_OK" 200 '{"tokens":[]}' 0
+cases=$((cases + 1))
+if [[ "$TP_RC" -ne 0 && "$TP_OUT" == *"verdict=ci_ssh_key_root_teardown_callers_present"* && "$TP_OUT" == *".github/workflows/caller.yml"* && "$TP_OUT" != *"HEAD?"* && -z "$TP_GHO" ]]; then
+  pass "WF.teardown-preconditions.caller-wf: workflow caller refuses naming .github/workflows/caller.yml (HEAD: stripped)"
+else
+  fail "WF.teardown-preconditions.caller-wf: rc=$TP_RC" "$(head -3 <<<"$TP_OUT")"
+fi
+
+_run_tp caller-script "$TP_REPO_SCRIPT" "$_DTF_OK" 200 '{"tokens":[]}' 0
+cases=$((cases + 1))
+if [[ "$TP_RC" -ne 0 && "$TP_OUT" == *"verdict=ci_ssh_key_root_teardown_callers_present"* && "$TP_OUT" == *"apps/web-platform/infra/scripts/synth-ssh-trio-bootstrap.sh"* && "$TP_OUT" != *"HEAD?"* && -z "$TP_GHO" ]]; then
+  pass "WF.teardown-preconditions.caller-script: script caller refuses naming synth-ssh-trio-bootstrap.sh (HEAD: stripped)"
+else
+  fail "WF.teardown-preconditions.caller-script: rc=$TP_RC" "$(head -3 <<<"$TP_OUT")"
+fi
+
+_run_tp caller-nogit "$TP_REPO_NOGIT" "$_DTF_OK" 200 '{"tokens":[]}' 0
+cases=$((cases + 1))
+if [[ "$TP_RC" -ne 0 && "$TP_OUT" == *"verdict=ci_ssh_key_root_teardown_callers_scan_failed"* && -z "$TP_GHO" ]]; then
+  pass "WF.teardown-preconditions.caller-nogit: non-git workspace fails closed (callers_scan_failed)"
+else
+  fail "WF.teardown-preconditions.caller-nogit: rc=$TP_RC" "$(head -3 <<<"$TP_OUT")"
+fi
+
+# Terraform plan step (TS4b)
+_run_plan() {  # <label> <mode> <tp-ok> -> PL_RC PL_OUT PL_LOG
+  local lbl="$1" mode="$2" tpok="$3"
+  local plog="$WORK/plog-$lbl"; : > "$plog"
+  PL_OUT="$(cd "$WORK" && env PATH="$STUB:$PATH" RUNNER_TEMP="$WORK" STUB_PLAN_LOG="$plog" \
+              MODE="$mode" TEARDOWN_PRECONDITIONS_OK="$tpok" bash -e "$WORK/plan.sh" 2>&1)"
+  PL_RC=$?
+  PL_LOG="$(cat "$plog")"
+}
+_run_plan apply apply ""
+cases=$((cases + 1))
+if [[ "$PL_RC" -eq 0 && "$PL_LOG" == "plan -input=false -no-color -out ${WORK}/tfplan" && "$PL_LOG" != *"-destroy"* ]]; then
+  pass "WF.plan-apply: MODE=apply invokes terraform plan without -destroy"
+else
+  fail "WF.plan-apply: rc=$PL_RC log='$PL_LOG'" "$(head -3 <<<"$PL_OUT")"
+fi
+
+_run_plan teardown-ok teardown true
+cases=$((cases + 1))
+if [[ "$PL_RC" -eq 0 && "$PL_LOG" == "plan -destroy -input=false -no-color -out ${WORK}/tfplan" ]]; then
+  pass "WF.plan-teardown: MODE=teardown + ok=true invokes terraform plan -destroy"
+else
+  fail "WF.plan-teardown: rc=$PL_RC log='$PL_LOG'" "$(head -3 <<<"$PL_OUT")"
+fi
+
+_run_plan teardown-unset teardown ""
+cases=$((cases + 1))
+if [[ "$PL_RC" -ne 0 && "$PL_OUT" == *"verdict=ci_ssh_key_root_teardown_preconditions_skipped"* && -z "$PL_LOG" ]]; then
+  pass "WF.plan-teardown-no-precond: MODE=teardown without ok=true refuses with 0 terraform calls"
+else
+  fail "WF.plan-teardown-no-precond: rc=$PL_RC log='$PL_LOG'" "$(head -3 <<<"$PL_OUT")"
+fi
+
+_run_plan teardown-false teardown false
+cases=$((cases + 1))
+if [[ "$PL_RC" -ne 0 && "$PL_OUT" == *"verdict=ci_ssh_key_root_teardown_preconditions_skipped"* && -z "$PL_LOG" ]]; then
+  pass "WF.plan-teardown-false-precond: MODE=teardown with ok=false refuses with 0 terraform calls"
+else
+  fail "WF.plan-teardown-false-precond: rc=$PL_RC log='$PL_LOG'" "$(head -3 <<<"$PL_OUT")"
+fi
+
+for _bm in "" "bogus"; do
+  _run_plan "bad-${_bm:-empty}" "$_bm" true
+  cases=$((cases + 1))
+  if [[ "$PL_RC" -ne 0 && "$PL_OUT" == *"verdict=ci_ssh_key_root_mode_invalid"* && -z "$PL_LOG" ]]; then
+    pass "WF.plan-bad-mode.${_bm:-empty}: MODE='${_bm}' refuses (mode_invalid) with 0 terraform calls"
+  else
+    fail "WF.plan-bad-mode.${_bm:-empty}: rc=$PL_RC log='$PL_LOG'" "$(head -3 <<<"$PL_OUT")"
+  fi
+done
+
 # allowlist (Guard 3)
 run_allowlist() {  # <fixture-file> [show-rc] [post-rc] -> sets A_RC A_OUT A_GHO; $ALLOW_BODY overrides the body (self-test)
-  local gho="$WORK/gho-$RANDOM"; : > "$gho"
+  local gho="$WORK/gho-$RANDOM"
+  assert_fixture_dir "$gho"
+  : > "$gho"
   A_OUT="$(cd "$WORK" && env PATH="$STUB:$PATH" FIXTURE="$1" STUB_SHOW_RC="${2:-0}" STUB_POST_RC="${3:-0}" RUNNER_TEMP="$WORK" \
+             MODE="${ALLOW_MODE:-apply}" TEARDOWN_PRECONDITIONS_OK="${ALLOW_TP_OK:-}" \
              GITHUB_OUTPUT="$gho" bash -e "${ALLOW_BODY:-$WORK/allowlist.sh}" 2>&1)"
   A_RC=$?
   A_GHO="$(cat "$gho")"
@@ -1324,6 +1727,50 @@ _refused "G3.fixture-moved" "a no-op whose previous_address is outside the decla
 _refused "G3.fixture-moved-within" "a no-op whose previous_address is another declared address (any move is refused)" \
   "$(fixture movedin "[$(rc_entry doppler_secret.deploy_ssh_private_key '["no-op"]' '"previous_address":"doppler_secret.ci_ssh_access_token_id"')]")" \
   ci_ssh_key_root_non_additive "refused doppler_secret.deploy_ssh_private_key no-op moved" row
+_refused "G3.fixture-apply-delete" "apply mode refuses a delete of tls_private_key.ci_ssh" \
+  "$(fixture applydel "$(all8 '["no-op"]' tls_private_key.ci_ssh '["delete"]')")" \
+  ci_ssh_key_root_non_additive "refused tls_private_key.ci_ssh delete"
+ALLOW_MODE="bogus" _refused "G3.fixture-mode-invalid" "invalid MODE refuses before grading plan" \
+  "$FX_CREATE" ci_ssh_key_root_mode_invalid ""
+ALLOW_MODE="teardown" ALLOW_TP_OK="" _refused "G3.fixture-teardown-no-precond" "teardown mode without TEARDOWN_PRECONDITIONS_OK=true refuses" \
+  "$(fixture tddelall "$(all8 '["delete"]')")" ci_ssh_key_root_teardown_preconditions_skipped ""
+
+# Teardown mode allowlist cases (TS5)
+ALLOW_MODE="teardown" ALLOW_TP_OK="true" _ok "G3.pass-teardown-all8" "teardown full 8-delete set" \
+  "$(fixture tdall8 "$(all8 '["delete"]')")" 8
+ALLOW_MODE="teardown" ALLOW_TP_OK="true" _ok "G3.pass-teardown-partial" "teardown partial (3 delete + 5 no-op, reversed)" \
+  "$(ORDER=reverse; fixture tdpart "$(ORDER=reverse all8 '["no-op"]' doppler_project.ci_ssh '["delete"]' tls_private_key.ci_ssh '["delete"]' cloudflare_zero_trust_access_policy.ci_ssh_service_token '["delete"]')")" 3
+ALLOW_MODE="teardown" ALLOW_TP_OK="true" _refused "G3.fixture-teardown-all-noop" "teardown all-no-op plan refused with 2nd detail line" \
+  "$(fixture tdnoop "$(all8 '["no-op"]')")" \
+  ci_ssh_key_root_non_additive "refused all-no-op teardown plan (0 deletes)" row
+ALLOW_MODE="teardown" ALLOW_TP_OK="true" _refused "G3.fixture-teardown-create" "teardown refuses a create" \
+  "$(fixture tdcreate "[$(rc_entry tls_private_key.ci_ssh '["delete"]'),$(rc_entry doppler_secret.deploy_ssh_private_key '["create"]')]")" \
+  ci_ssh_key_root_non_additive "refused doppler_secret.deploy_ssh_private_key create" row
+ALLOW_MODE="teardown" ALLOW_TP_OK="true" _refused "G3.fixture-teardown-update" "teardown refuses an update" \
+  "$(fixture tdupdate "[$(rc_entry tls_private_key.ci_ssh '["delete"]'),$(rc_entry doppler_secret.deploy_ssh_private_key '["update"]')]")" \
+  ci_ssh_key_root_non_additive "refused doppler_secret.deploy_ssh_private_key update"
+ALLOW_MODE="teardown" ALLOW_TP_OK="true" _refused "G3.fixture-teardown-delete-create" "teardown refuses delete,create replace" \
+  "$(fixture tddelcr "$(all8 '["delete"]' tls_private_key.ci_ssh '["delete","create"]')")" \
+  ci_ssh_key_root_non_additive "refused tls_private_key.ci_ssh delete,create"
+ALLOW_MODE="teardown" ALLOW_TP_OK="true" _refused "G3.fixture-teardown-create-delete" "teardown refuses create,delete replace" \
+  "$(fixture tdcrdel "$(all8 '["delete"]' cloudflare_zero_trust_access_service_token.ci_ssh '["create","delete"]')")" \
+  ci_ssh_key_root_non_additive "refused cloudflare_zero_trust_access_service_token.ci_ssh create,delete"
+ALLOW_MODE="teardown" ALLOW_TP_OK="true" _refused "G3.fixture-teardown-forget" "teardown refuses forget" \
+  "$(fixture tdforget "$(all8 '["delete"]' doppler_project.ci_ssh '["forget"]')")" \
+  ci_ssh_key_root_non_additive "refused doppler_project.ci_ssh forget"
+ALLOW_MODE="teardown" ALLOW_TP_OK="true" _refused "G3.fixture-teardown-undeclared" "teardown refuses undeclared address" \
+  "$(fixture tdundecl "[$(rc_entry tls_private_key.ci_ssh '["delete"]'),$(rc_entry doppler_secret.extra '["delete"]')]")" \
+  ci_ssh_key_root_non_additive "refused doppler_secret.extra delete"
+ALLOW_MODE="teardown" ALLOW_TP_OK="true" _refused "G3.fixture-teardown-importing" "teardown refuses importing" \
+  "$(fixture tdimp "$(all8 '["delete"]' | sed 's|"address":"doppler_project.ci_ssh","mode":"managed","change":{"actions":\["delete"\]|&,"importing":{"id":"SYNTH-ID"}|')")" \
+  ci_ssh_key_root_non_additive "refused doppler_project.ci_ssh delete importing"
+ALLOW_MODE="teardown" ALLOW_TP_OK="true" _refused "G3.fixture-teardown-moved" "teardown refuses moved previous_address" \
+  "$(fixture tdmov "[$(rc_entry tls_private_key.ci_ssh '["delete"]' '"previous_address":"tls_private_key.old"')]")" \
+  ci_ssh_key_root_non_additive "refused tls_private_key.ci_ssh delete moved"
+ALLOW_MODE="teardown" ALLOW_TP_OK="true" _refused "G3.fixture-teardown-empty-rc" "teardown refuses empty resource_changes" \
+  "$WORK/fx-norc.json" ci_ssh_key_root_plan_unreadable "is not one plan document"
+ALLOW_MODE="teardown" ALLOW_TP_OK="true" _refused "G3.fixture-teardown-show-post-fail" "teardown refuses non-zero terraform show PIPESTATUS" \
+  "$(fixture tdpostfail "$(all8 '["delete"]')")" ci_ssh_key_root_plan_unreadable "(rc=3,0: terraform show, then jq)" "" 0 3
 
 cases=$((cases + 1))
 _av_seen="$(printf '%s' "$ALLOW_VERDICTS_SEEN" | sed '/^$/d' | sort -u | paste -sd, -)"
@@ -1380,6 +1827,99 @@ if [[ "$P_RC" -ne 0 && "$P_OUT" == *"verdict=ci_ssh_key_root_publish_refused rea
 else
   fail "WF.publish-state-fail: rc=$P_RC" "$(head -c 400 <<<"$P_OUT")"
 fi
+
+# verify-teardown (TS6): strict empty-state verification; emits SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN only on verified empty state.
+_vtrun() {  # <label> <state-json> <changes> [post-rc] -> VT_RC VT_OUT VT_SUM
+  local lbl="$1" json="$2" chg="$3" prc="${4:-0}"
+  local sf="$WORK/vt-state-$lbl.json" sum="$WORK/vt-sum-$lbl"
+  printf '%s\n' "$json" > "$sf"
+  : > "$sum"
+  VT_OUT="$(cd "$WORK" && env PATH="$STUB:$PATH" STATE_FIXTURE="$sf" STUB_POST_RC="$prc" CHANGES="$chg" GITHUB_STEP_SUMMARY="$sum" \
+              bash -e "$WORK/verify-teardown.sh" 2>&1)"
+  VT_RC=$?
+  VT_SUM="$(cat "$sum")"
+}
+_vtrun omitted-values '{"format_version":"1.0"}' 8
+cases=$((cases + 1))
+if [[ "$VT_RC" -eq 0 && "$VT_OUT" == "SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN result=destroyed deleted=8 remaining=0" && "$VT_SUM" == "$VT_OUT" ]]; then
+  pass "WF.verify-teardown-omitted-values: omitted .values passes and emits exact SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN marker"
+else
+  fail "WF.verify-teardown-omitted-values: rc=$VT_RC out='$VT_OUT' sum='$VT_SUM'"
+fi
+
+_vtrun empty-root '{"format_version":"1.0","values":{"outputs":{},"root_module":{"resources":[],"child_modules":[]}}}' 3
+cases=$((cases + 1))
+if [[ "$VT_RC" -eq 0 && "$VT_OUT" == "SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN result=destroyed deleted=3 remaining=0" && "$VT_SUM" == "$VT_OUT" ]]; then
+  pass "WF.verify-teardown-empty-root: empty root_module & outputs passes and emits deleted=3 remaining=0"
+else
+  fail "WF.verify-teardown-empty-root: rc=$VT_RC out='$VT_OUT' sum='$VT_SUM'"
+fi
+
+_vtrun rem-res '{"format_version":"1.0","values":{"root_module":{"resources":[{"address":"tls_private_key.ci_ssh"}]}}}' 7
+cases=$((cases + 1))
+if [[ "$VT_RC" -ne 0 && "$VT_OUT" == *"verdict=ci_ssh_key_root_teardown_incomplete"* && -z "$VT_SUM" ]]; then
+  pass "WF.verify-teardown-remaining-resource: remaining resource refuses (teardown_incomplete)"
+else
+  fail "WF.verify-teardown-remaining-resource: rc=$VT_RC" "$(head -3 <<<"$VT_OUT")"
+fi
+
+_vtrun rem-child '{"format_version":"1.0","values":{"root_module":{"resources":[],"child_modules":[{"address":"module.x"}]}}}' 8
+cases=$((cases + 1))
+if [[ "$VT_RC" -ne 0 && "$VT_OUT" == *"verdict=ci_ssh_key_root_teardown_incomplete"* && -z "$VT_SUM" ]]; then
+  pass "WF.verify-teardown-remaining-child: non-empty child_modules refuses (teardown_incomplete)"
+else
+  fail "WF.verify-teardown-remaining-child: rc=$VT_RC" "$(head -3 <<<"$VT_OUT")"
+fi
+
+_vtrun rem-out '{"format_version":"1.0","values":{"outputs":{"k":{"value":"v"}},"root_module":{"resources":[]}}}' 8
+cases=$((cases + 1))
+if [[ "$VT_RC" -ne 0 && "$VT_OUT" == *"verdict=ci_ssh_key_root_teardown_incomplete"* && -z "$VT_SUM" ]]; then
+  pass "WF.verify-teardown-remaining-outputs: non-empty .values.outputs refuses (teardown_incomplete)"
+else
+  fail "WF.verify-teardown-remaining-outputs: rc=$VT_RC" "$(head -3 <<<"$VT_OUT")"
+fi
+
+_vtrun plan-json '{"format_version":"1.2","planned_values":{}}' 8
+cases=$((cases + 1))
+if [[ "$VT_RC" -ne 0 && "$VT_OUT" == *"verdict=ci_ssh_key_root_teardown_verify_failed"* && -z "$VT_SUM" ]]; then
+  pass "WF.verify-teardown-plan-json: plan JSON (planned_values) masquerade refuses"
+else
+  fail "WF.verify-teardown-plan-json: rc=$VT_RC" "$(head -3 <<<"$VT_OUT")"
+fi
+
+for _vbad in \
+  'configuration|{"format_version":"1.0","configuration":{}}' \
+  'prior-state|{"format_version":"1.0","prior_state":{}}' \
+  'errored|{"format_version":"1.0","errored":true}' \
+  'values-null|{"format_version":"1.0","values":null}' \
+  'garbage|not json {'; do
+  IFS='|' read -r _vlbl _vjson <<<"$_vbad"
+  _vtrun "bad-${_vlbl}" "$_vjson" 8
+  cases=$((cases + 1))
+  if [[ "$VT_RC" -ne 0 && "$VT_OUT" == *"verdict=ci_ssh_key_root_teardown_verify_failed"* && -z "$VT_SUM" ]]; then
+    pass "WF.verify-teardown-bad.${_vlbl}: refuses (teardown_verify_failed)"
+  else
+    fail "WF.verify-teardown-bad.${_vlbl}: rc=$VT_RC" "$(head -3 <<<"$VT_OUT")"
+  fi
+done
+
+_vtrun show-fail '{"format_version":"1.0"}' 8 3
+cases=$((cases + 1))
+if [[ "$VT_RC" -ne 0 && "$VT_OUT" == *"verdict=ci_ssh_key_root_teardown_verify_failed reason=state_read_failed"* && -z "$VT_SUM" ]]; then
+  pass "WF.verify-teardown-show-fail: non-zero terraform show PIPESTATUS refuses (state_read_failed)"
+else
+  fail "WF.verify-teardown-show-fail: rc=$VT_RC" "$(head -3 <<<"$VT_OUT")"
+fi
+
+for _vc in "0" ""; do
+  _vtrun "chg-${_vc:-empty}" '{"format_version":"1.0"}' "$_vc"
+  cases=$((cases + 1))
+  if [[ "$VT_RC" -ne 0 && "$VT_OUT" == *"verdict=ci_ssh_key_root_teardown_verify_failed reason=changes_invalid"* && -z "$VT_SUM" ]]; then
+    pass "WF.verify-teardown-changes.${_vc:-empty}: CHANGES='${_vc}' refuses (changes_invalid)"
+  else
+    fail "WF.verify-teardown-changes.${_vc:-empty}: rc=$VT_RC" "$(head -3 <<<"$VT_OUT")"
+  fi
+done
 
 # ── 4. MUTATION BATTERY (parent run only) ──────────────────────────────────────────
 MUTANT=""
@@ -1506,8 +2046,8 @@ PY
   if mutate extra-tf-output "$CSK_DIR/extra.tf" "0/1" 'output "x" { value = tls_private_key.ci_ssh.public_key_openssh }' rootnew; then
     expect_red extra-tf-output ROOT.census CSK_ROOT_DIR="$MUTANT"
   fi
-  # M2 prevent_destroy dropped from the SECOND key holder in access.tf order (the token secret)
-  if mutate pd-token-secret "$CSK_DIR/access.tf" "1/0" '/^resource "doppler_secret" "ci_ssh_access_token_secret"/,/^}/{/prevent_destroy = true/d}' root; then
+  # M2 (inverse for PR A) prevent_destroy re-added to doppler_secret.ci_ssh_access_token_secret
+  if mutate pd-token-secret "$CSK_DIR/access.tf" "0/3" '/^resource "doppler_secret" "ci_ssh_access_token_secret"/,/^}/{s/^  visibility = "masked"$/&\n  lifecycle {\n    prevent_destroy = true\n  }/}' root; then
     expect_red pd-token-secret ROOT.prevent-destroy.doppler_secret.ci_ssh_access_token_secret CSK_ROOT_DIR="$MUTANT"
   fi
   # M3 bucket literal
@@ -1534,8 +2074,8 @@ PY
   if mutate allowlist-always "$WF" "0/1" 's/^        id: allowlist$/&\n        if: always()/'; then
     expect_red allowlist-always WF.allowlist-gates-apply CSK_WORKFLOW="$MUTANT"
   fi
-  # M9 the publish jq prints .values whole
-  if mutate publish-values "$WF" "1/1" 's/^          state="\$(terraform show -json | jq -c .*$/          state="$(terraform show -json | jq -c ".values")"/'; then
+  # M9 the publish jq prints .values whole (scoped strictly to id: publish)
+  if mutate publish-values "$WF" "1/1" '/^        id: publish$/,/^      - name:/ s/^          state="\$(terraform show -json | jq -c .*$/          state="$(terraform show -json | jq -c ".values")"/' ; then
     expect_red publish-values WF.publish-exact CSK_WORKFLOW="$MUTANT"
   fi
   # M10 ROOT_DIR at an empty directory (own dispatch: zero files is a FATAL, not a pass)
@@ -1637,6 +2177,38 @@ PY
   if mutate bucket-post-wrong-endpoint "$WF" "1/1" 's|^\(          want_endpoint="https://\)[0-9a-f]\{32\}\.|\100000000000000000000000000000000.|'; then
     expect_red bucket-post-wrong-endpoint WF.endpoint-pin CSK_WORKFLOW="$MUTANT"
   fi
+  # M35 drop TEARDOWN_PRECONDITIONS_OK check in Terraform plan
+  if mutate plan-no-precond-check "$WF" "1/1" '/^      - name: Terraform plan$/,/^      - name:/ s|^              if \[\[ "\${TEARDOWN_PRECONDITIONS_OK:-}" != "true" \]\]; then$|              if false; then|'; then
+    expect_red plan-no-precond-check WF.plan-teardown-no-precond CSK_WORKFLOW="$MUTANT"
+  fi
+  # M36 drop MODE env wiring from Terraform plan
+  if mutate plan-no-mode-env "$WF" "1/0" '/^      - name: Terraform plan$/,/^        run: |$/{/^          MODE: \${{ steps\.validate\.outputs\.mode }}$/d}'; then
+    expect_red plan-no-mode-env WF.plan-env CSK_WORKFLOW="$MUTANT"
+  fi
+  # M37 drop TEARDOWN_PRECONDITIONS_OK env wiring from allowlist
+  if mutate allowlist-no-precond-env "$WF" "1/0" '/^        id: allowlist$/,/^        run: |$/{/^          TEARDOWN_PRECONDITIONS_OK: \${{ steps\.teardown-preconditions\.outputs\.ok }}$/d}'; then
+    expect_red allowlist-no-precond-env WF.allowlist-env CSK_WORKFLOW="$MUTANT"
+  fi
+  # M38 drop if: gate from teardown-preconditions
+  if mutate tp-no-if "$WF" "1/0" '/^        id: teardown-preconditions$/,/^        run: |$/{/^        if: steps\.validate\.outputs\.mode == '\''teardown'\''$/d}'; then
+    expect_red tp-no-if WF.teardown-preconditions CSK_WORKFLOW="$MUTANT"
+  fi
+  # M39 drop if: gate from verify-teardown
+  if mutate vt-no-if "$WF" "1/0" '/^        id: verify-teardown$/,/^        run: |$/{/^        if: steps\.validate\.outputs\.mode == '\''teardown'\''$/d}'; then
+    expect_red vt-no-if WF.verify-teardown-gate CSK_WORKFLOW="$MUTANT"
+  fi
+  # M40 drop csk-tokens.* from Shred sweep
+  if mutate shred-no-csk-tokens "$WF" "1/1" 's| "\$RUNNER_TEMP"/csk-tokens\.\*||'; then
+    expect_red shred-no-csk-tokens WF.shred CSK_WORKFLOW="$MUTANT"
+  fi
+  # M41 add -destroy flag outside Terraform plan (inside publish run body)
+  if mutate destroy-outside-plan "$WF" "0/1" '/^        id: publish$/,/^      - name:/ s|^          set -euo pipefail$|&\n          true -destroy|'; then
+    expect_red destroy-outside-plan WF.bans CSK_WORKFLOW="$MUTANT"
+  fi
+  # M42 weaken verify-teardown to stop rejecting planned_values
+  if mutate vt-allow-plan-json "$WF" "1/0" '/^        id: verify-teardown$/,/^      # The plan embeds/{/^             or (\.\[0\] | has("planned_values"))$/d}'; then
+    expect_red vt-allow-plan-json WF.verify-teardown-plan-json CSK_WORKFLOW="$MUTANT"
+  fi
   # H1 fail() redefined as a no-op: the instrument self-test must stop the suite.
   declared=$((declared + 1))
   _h1="$WORK/h1-self.sh"
@@ -1671,11 +2243,11 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
   printf '\n=== ci-ssh-key-root: %d passed, %d failed, %d skipped ===\n\n' "$passes" "$fails" "$skips"
   exit 1
 fi
-# ZERO SLACK (measured 2026-12-13, +1/+2 for M30 and +5/+8 for WF.endpoint-pin, endpoint _bp rows and M31-M34 on 2026-12-14): BASE is the case count of a child run; MUTANTS the parent-only cases (control,
-# P1, 33 code rows x (landing + expect_red), M10's expect_red, H1's two; H2's three are rolled back). Raised in the same
-# edit that adds a row.
-ASSERT_FLOOR_BASE=112
-ASSERT_FLOOR_MUTANTS=71
+# ZERO SLACK (measured 2026-12-15, Track B decommission PR A): BASE is the case count of a child run (184);
+# MUTANTS the parent-only cases (control, P1, 41 code rows x (landing + expect_red), M10's expect_red, H1's two;
+# H2's three are rolled back). Raised in the same edit that adds a row.
+ASSERT_FLOOR_BASE=184
+ASSERT_FLOOR_MUTANTS=87
 _floor=$((ASSERT_FLOOR_BASE + ASSERT_FLOOR_MUTANTS * (${CHILD:-0} != 1)))
 if [[ "$cases" -lt "$_floor" ]]; then
   printf '\n[FATAL] assertion floor: only %d assertion(s) ran, floor is %d. Arms were deleted, skipped, or the suite exited early.\n' \

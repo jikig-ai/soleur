@@ -136,8 +136,16 @@ function setupSupabaseMocks(overrides: {
     }),
   }));
 
-  // anonymise_dsar_export_audit_pii RPC default — success.
-  mockRpc.mockResolvedValue({ data: 0, error: null });
+  // Default RPC mock: factory_erase_tenant_state returns fail-closed plain object,
+  // anonymise_dsar_export_audit_pii and other scalar RPCs return 0.
+  mockRpc.mockImplementation(async (name: string) => defaultRpcResult(name));
+}
+
+function defaultRpcResult(name: string): { data: unknown; error: null } {
+  if (name === "factory_erase_tenant_state") {
+    return { data: { tenantErased: true }, error: null };
+  }
+  return { data: 0, error: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -235,7 +243,7 @@ describe("deleteAccount", () => {
       } else if (name === "anonymise_byok_delegation_withdrawals") {
         callOrder.push("anonymise-byok-withdrawals");
       }
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       callOrder.push("auth");
@@ -762,7 +770,7 @@ describe("deleteAccount", () => {
       } else if (name === "anonymise_byok_delegation_withdrawals") {
         callOrder.push("anonymise-byok-withdrawals");
       }
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       callOrder.push("auth");
@@ -804,7 +812,7 @@ describe("deleteAccount", () => {
 
     mockRpc.mockImplementation(async (name: string) => {
       callOrder.push(`rpc:${name}`);
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       callOrder.push("auth.deleteUser");
@@ -848,7 +856,7 @@ describe("deleteAccount", () => {
     mockRpc.mockImplementation(async (name: string, args?: unknown) => {
       callOrder.push(`rpc:${name}`);
       if (name === "erase_egress_audit_rollup") erasedWith = args;
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       callOrder.push("auth.deleteUser");
@@ -931,7 +939,7 @@ describe("deleteAccount", () => {
     mockRpc.mockImplementation(async (name: string, args?: unknown) => {
       callOrder.push(`rpc:${name}`);
       if (name === "anonymise_approval_request") anonymisedWith = args;
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       callOrder.push("auth.deleteUser");
@@ -1016,7 +1024,7 @@ describe("deleteAccount", () => {
     mockRpc.mockImplementation(async (name: string, args?: unknown) => {
       callOrder.push(`rpc:${name}`);
       if (name === "erase_credential_broker_b1_b11_user") erasedWith = args;
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       callOrder.push("auth.deleteUser");
@@ -1090,13 +1098,230 @@ describe("deleteAccount", () => {
     expect(JSON.stringify(call![1])).not.toContain("network down");
   });
 
+  test("Art. 17 — ADR-344 Factory disabled (env unset) runs factory_erase_tenant_state with p_erase_tenant:true, skips HTTP, and returns exact { success: true }", async () => {
+    vi.stubEnv("FACTORY_ORCHESTRATOR_URL", "");
+    vi.stubEnv("PRIVACY_HMAC_SECRET", "");
+    setupSupabaseMocks();
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    let factoryRpcArgs: unknown = null;
+    const callOrder: string[] = [];
+
+    mockRpc.mockImplementation(async (name: string, args?: unknown) => {
+      callOrder.push(`rpc:${name}`);
+      if (name === "factory_erase_tenant_state") factoryRpcArgs = args;
+      return defaultRpcResult(name);
+    });
+    mockAuth.admin.deleteUser.mockImplementation(async () => {
+      callOrder.push("auth.deleteUser");
+      return { data: {}, error: null };
+    });
+
+    try {
+      const result = await deleteAccount("user-123", "test@example.com");
+      expect(result).toEqual({ success: true });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(factoryRpcArgs).toEqual({
+        p_user_id: "user-123",
+        p_tenant_id: "user-123",
+        p_erase_tenant: true,
+      });
+      const brokerIdx = callOrder.indexOf("rpc:erase_credential_broker_b1_b11_user");
+      const factoryIdx = callOrder.indexOf("rpc:factory_erase_tenant_state");
+      const authIdx = callOrder.indexOf("auth.deleteUser");
+      expect(brokerIdx).toBeLessThan(factoryIdx);
+      expect(factoryIdx).toBeLessThan(authIdx);
+    } finally {
+      fetchSpy.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  test("Art. 17 — ADR-344 Factory armed solo workspace calls Worker erase BEFORE factory_erase_tenant_state, and fails closed on half-config/error before auth-delete", async () => {
+    vi.stubEnv("FACTORY_ORCHESTRATOR_URL", "https://soleur-factory-orchestrator-staging.soleur.workers.dev");
+    vi.stubEnv("PRIVACY_HMAC_SECRET", "privacy-hmac-secret-test-32-chars-minimum");
+    setupSupabaseMocks();
+    const callOrder: string[] = [];
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      callOrder.push("worker:erase");
+      return new Response(
+        JSON.stringify({
+          status: "erased",
+          tenantId: "user-123",
+          deletedCount: 1,
+          pagesScanned: 3,
+          verifiedEmpty: true,
+          tombstoneInstalled: true,
+          tombstoneExpiresAtIso: "2027-01-15T00:00:00.000Z",
+          cancelledRunCount: 1,
+          postgresRowsDeleted: 2,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    mockRpc.mockImplementation(async (name: string) => {
+      callOrder.push(`rpc:${name}`);
+      return defaultRpcResult(name);
+    });
+    mockAuth.admin.deleteUser.mockImplementation(async () => {
+      callOrder.push("auth.deleteUser");
+      return { data: {}, error: null };
+    });
+
+    try {
+      const okRes = await deleteAccount("user-123", "test@example.com");
+      expect(okRes).toEqual({ success: true });
+      expect(callOrder.indexOf("worker:erase")).toBeGreaterThan(-1);
+      expect(callOrder.indexOf("worker:erase")).toBeLessThan(callOrder.indexOf("rpc:factory_erase_tenant_state"));
+
+      // Half-configured fails closed before DB erase and auth-delete
+      vi.stubEnv("PRIVACY_HMAC_SECRET", "");
+      mockAuth.admin.deleteUser.mockClear();
+      mockReportSilentFallback.mockClear();
+      const failRes = await deleteAccount("user-123", "test@example.com");
+      expect(failRes.success).toBe(false);
+      expect(failRes.error).toBe("Account deletion failed. Please try again.");
+      expect(mockAuth.admin.deleteUser).not.toHaveBeenCalled();
+      const call = mockReportSilentFallback.mock.calls.find(
+        (c) => (c[1] as { op?: string })?.op === "factory-orchestrator-erasure",
+      );
+      expect(call).toBeDefined();
+      expect(call![0]).toBeNull();
+      expect(JSON.stringify(call![1])).not.toContain("user-123");
+    } finally {
+      fetchSpy.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  test("Art. 17 — ADR-344 Factory co-member workspace (membersRemain=true) skips Worker erase and runs factory_erase_tenant_state with p_erase_tenant:false", async () => {
+    vi.stubEnv("FACTORY_ORCHESTRATOR_URL", "https://soleur-factory-orchestrator-staging.soleur.workers.dev");
+    vi.stubEnv("PRIVACY_HMAC_SECRET", "privacy-hmac-secret-test-32-chars-minimum");
+    setupSupabaseMocks();
+    mockFrom.mockImplementation((table: string) => {
+      if (table === "workspace_members") {
+        return {
+          select: () => ({
+            eq: () =>
+              Promise.resolve({
+                count: 2,
+                data: [{ user_id: "user-123" }, { user_id: "co-member-456" }],
+                error: null,
+              }),
+          }),
+        };
+      }
+      return {
+        update: () => ({ eq: () => ({ in: () => Promise.resolve({ error: null }) }) }),
+        delete: () => ({ eq: () => Promise.resolve({ error: null }) }),
+        select: () => ({ eq: () => Promise.resolve({ count: 1, data: [], error: null }) }),
+      };
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    let factoryRpcArgs: unknown = null;
+
+    mockRpc.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === "factory_erase_tenant_state") factoryRpcArgs = args;
+      return { data: 0, error: null };
+    });
+
+    try {
+      const result = await deleteAccount("user-123", "test@example.com");
+      expect(result).toEqual({ success: true });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(factoryRpcArgs).toEqual({
+        p_user_id: "user-123",
+        p_tenant_id: "user-123",
+        p_erase_tenant: false,
+      });
+    } finally {
+      fetchSpy.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  test("Art. 17 — ADR-344 Factory Worker 503 aborts before factory_erase_tenant_state and deleteUser; DB error/throw/refusal also abort fail-closed", async () => {
+    // 1. Worker 503 art17_purge_incomplete aborts before DB RPC and auth.deleteUser.
+    vi.stubEnv("FACTORY_ORCHESTRATOR_URL", "https://soleur-factory-orchestrator-staging.soleur.workers.dev");
+    vi.stubEnv("PRIVACY_HMAC_SECRET", "privacy-hmac-secret-test-32-chars-minimum");
+    setupSupabaseMocks();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ status: "incomplete", reason: "art17_purge_incomplete" }), { status: 503 }),
+    );
+    let factoryDbCalled = false;
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === "factory_erase_tenant_state") factoryDbCalled = true;
+      return { data: { tenantErased: true }, error: null };
+    });
+    try {
+      const res503 = await deleteAccount("user-123", "test@example.com");
+      expect(res503.success).toBe(false);
+      expect(factoryDbCalled).toBe(false);
+      expect(mockAuth.admin.deleteUser).not.toHaveBeenCalled();
+      expect(fetchSpy).toHaveBeenCalledTimes(4);
+      const workerErrCall = mockReportSilentFallback.mock.calls.find(
+        (c) => (c[1] as { op?: string })?.op === "factory-orchestrator-erasure",
+      );
+      expect(workerErrCall).toBeDefined();
+      expect((workerErrCall?.[1] as { tags?: Record<string, string> })?.tags?.erasure_outcome).toBe(
+        "art17_purge_incomplete",
+      );
+    } finally {
+      fetchSpy.mockRestore();
+      vi.unstubAllEnvs();
+    }
+
+    // 2. factory_erase_tenant_state SQL error aborts before deleteUser with PII-free Sentry fallback.
+    setupSupabaseMocks();
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === "factory_erase_tenant_state") {
+        return { data: null, error: { code: "XX000", message: "boom" } };
+      }
+      return { data: 0, error: null };
+    });
+    const resDbErr = await deleteAccount("user-123", "test@example.com");
+    expect(resDbErr.success).toBe(false);
+    expect(mockAuth.admin.deleteUser).not.toHaveBeenCalled();
+    const dbErrCall = mockReportSilentFallback.mock.calls.find(
+      (c) => (c[1] as { op?: string })?.op === "factory-orchestrator-db-erasure",
+    );
+    expect(dbErrCall).toBeDefined();
+    expect(dbErrCall![0]).toBeNull();
+    expect(JSON.stringify(dbErrCall![1])).not.toContain("user-123");
+
+    // 3. factory_erase_tenant_state throw aborts before deleteUser.
+    setupSupabaseMocks();
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === "factory_erase_tenant_state") {
+        throw new Error("network reset");
+      }
+      return { data: 0, error: null };
+    });
+    const resDbThrow = await deleteAccount("user-123", "test@example.com");
+    expect(resDbThrow.success).toBe(false);
+    expect(mockAuth.admin.deleteUser).not.toHaveBeenCalled();
+
+    // 4. factory_erase_tenant_state returning tenantErased: false on solo user aborts fail-closed.
+    setupSupabaseMocks();
+    mockRpc.mockImplementation(async (name: string) => {
+      if (name === "factory_erase_tenant_state") {
+        return { data: { tenantErased: false, deletedRuns: 0, deletedApprovals: 0, deletedIntents: 0 }, error: null };
+      }
+      return { data: 0, error: null };
+    });
+    const resRefused = await deleteAccount("user-123", "test@example.com");
+    expect(resRefused.success).toBe(false);
+    expect(mockAuth.admin.deleteUser).not.toHaveBeenCalled();
+  });
+
   test("Art. 17 — anonymise_tc_acceptances precedes auth.admin.deleteUser (FK ON DELETE RESTRICT)", async () => {
     setupSupabaseMocks();
     const callOrder: string[] = [];
 
     mockRpc.mockImplementation(async (name: string) => {
       callOrder.push(`rpc:${name}`);
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       callOrder.push("auth.deleteUser");
@@ -1187,7 +1412,7 @@ describe("deleteAccount", () => {
         anonymiseCallCount++;
         return { data: anonymiseCallCount === 1 ? 5 : 0, error: null };
       }
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
 
     // First attempt: anonymise runs, auth-delete fails.

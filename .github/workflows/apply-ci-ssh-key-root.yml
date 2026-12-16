@@ -1,32 +1,37 @@
-# (#13786, epic #12867 step 3, ADR-327 addendum 2026-12-13) Apply the ci-ssh privileged root
+# (#13786, epic #12867 step 3, ADR-327 addendum 2026-12-13 & 2026-12-15) Apply or tear down the ci-ssh privileged root
 # (apps/web-platform/infra/ci-ssh-key-root): the CI SSH key and its Cloudflare Access service token, minted into the
 # narrow Doppler project soleur-ci-ssh and the privileged state bucket, never into prd_terraform.
 #
-#   - Dispatch only, typed confirm first, environment reviewer (web-platform-infra-apply), serialized on
-#     ci-ssh-key-state. The main root's push apply excludes this root's directory.
+#   - Dispatch only, typed confirm first (APPLY-CI-SSH-KEY-ROOT -> mode=apply, TEARDOWN-CI-SSH-KEY-ROOT -> mode=teardown),
+#     environment reviewer (web-platform-infra-apply), serialized on ci-ssh-key-state. The main root's push apply excludes
+#     this root's directory.
 #   - The backend cannot be redirected: apply-refusals.sh refuses any exported TF_* outside its allow-set and any
 #     auto-loaded input before init, and the bucket is checked before init (the loader's output) and after it
 #     (.terraform/terraform.tfstate). The backend pair is the loader's GIT_DATA_ROOT_STATE_* pair only.
+#   - Teardown mode runs teardown-preconditions before plan: fails closed unless soleur-ci-ssh/prd holds 0 Doppler service
+#     tokens (live REST check via bc_curl + DOPPLER_TOKEN_TF, refusing stand-in / non-200 / pagination / malformed JSON)
+#     AND HEAD holds 0 callers referencing soleur-ci-ssh outside the five allowed self/test/KB paths.
 #   - Terraform's inputs are three values read BY NAME from prd_terraform (no `doppler run`, no name transformer), so
 #     the main root's DEPLOY_SSH_PRIVATE_KEY and the rest of that config never enter this job's Terraform environment.
 #     The gate step reads a fourth name, CF_TUNNEL_ID, and the gate library reads CF_API_TOKEN again itself: four names,
 #     five reads, all with the legacy DOPPLER_TOKEN, which reaches prd_terraform only.
-#   - The allowlist admits a create of a declared address or a no-op, nothing else; the C2 rotation gate grades the
-#     saved plan (the first apply creates the key, so it needs the jump holder on a web host: run it in the web-1
-#     window); the apply is bound to the graded bytes.
-#   - The publish step prints exactly two marker lines (the public key and the fingerprint) for M2; the plan file is
-#     shredded; a non-success mails ops.
+#   - The unconditional mode-aware allowlist admits creates/no-ops in apply mode and deletes/no-ops (with >=1 delete) in
+#     teardown mode across the exact eight declared addresses, nothing else; the C2 rotation gate grades the saved plan;
+#     the apply is bound to the graded bytes.
+#   - Post-apply: apply mode publishes the two public-key marker lines; teardown mode verifies 0 resources remain in state
+#     and emits SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN; the plan and temp files are shredded; a non-success mails ops.
 #
-# Guarded by apps/web-platform/infra/ci-ssh-key-root.test.sh (it EXECUTES the validate, bucket-pre, bucket-post,
-# tfvars, allowlist and publish step bodies) and tests/scripts/test-jump-holder-gate.sh (the gate/bound/guard lines).
-# Orphan recovery after a partial apply: knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md.
+# Guarded by apps/web-platform/infra/ci-ssh-key-root.test.sh (it EXECUTES validate, extract, bucket-pre, bucket-post,
+# teardown-preconditions, tfvars, plan, allowlist, publish and verify-teardown step bodies) and
+# tests/scripts/test-jump-holder-gate.sh (the gate/bound/guard lines).
+# Orphan/teardown recovery: knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md.
 name: Apply ci-ssh key root (#13786)
 
 on:
   workflow_dispatch:
     inputs:
       confirm:
-        description: "Type APPLY-CI-SSH-KEY-ROOT to confirm. Typo-guard only; the environment reviewer is the authorization."
+        description: "Type APPLY-CI-SSH-KEY-ROOT (apply) or TEARDOWN-CI-SSH-KEY-ROOT (precondition-checked teardown). Typo-guard only; the environment reviewer is the authorization."
         required: true
         type: string
 
@@ -53,17 +58,26 @@ jobs:
           CONFIRM_RAW: ${{ inputs.confirm }}
         run: |
           set -euo pipefail
-          if [[ "$CONFIRM_RAW" != "APPLY-CI-SSH-KEY-ROOT" ]]; then
-            echo "::error::verdict=confirm_mismatch confirm must be exactly APPLY-CI-SSH-KEY-ROOT. Typo-guard only; the environment reviewer is the authorization."
-            exit 1
-          fi
+          case "$CONFIRM_RAW" in
+            "APPLY-CI-SSH-KEY-ROOT")
+              mode="apply"
+              ;;
+            "TEARDOWN-CI-SSH-KEY-ROOT")
+              mode="teardown"
+              ;;
+            *)
+              echo "::error::verdict=confirm_mismatch confirm must be exactly APPLY-CI-SSH-KEY-ROOT or TEARDOWN-CI-SSH-KEY-ROOT. Typo-guard only; the environment reviewer is the authorization."
+              exit 1
+              ;;
+          esac
           # GITHUB_REF is the runner's default env (no env: key). A branch dispatch would run that branch's HCL,
           # allowlist and gate against the privileged state, with only the environment reviewer in the way.
           if [[ "${GITHUB_REF:-}" != "refs/heads/main" ]]; then
             echo "::error::verdict=ref_not_main dispatch from refs/heads/main only (got '${GITHUB_REF:-unset}')."
             exit 1
           fi
-          echo "dispatch validated (create-or-no-op apply)"
+          echo "mode=${mode}" >> "${GITHUB_OUTPUT:?}"
+          echo "dispatch validated (mode=${mode})"
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
@@ -157,6 +171,162 @@ jobs:
           fi
           echo "::notice::ci_ssh_key_root_state_endpoint=${want_endpoint#https://}"
 
+      # Teardown preconditions (CTO T3a/T3b): fail closed unless soleur-ci-ssh/prd has 0 Doppler service tokens
+      # (live REST check via bc_curl + DOPPLER_TOKEN_TF) AND HEAD has 0 repo-wide callers outside the five allowed
+      # self/test/KB paths. Runs only in teardown mode; Terraform plan and allowlist both refuse teardown mode unless
+      # this step emitted ok=true.
+      - name: Check teardown preconditions (0 Doppler service tokens, 0 repo callers)
+        id: teardown-preconditions
+        if: steps.validate.outputs.mode == 'teardown'
+        run: |
+          set -euo pipefail
+          case "$-" in *x*) echo "::error::verdict=ci_ssh_key_root_teardown_xtrace_refused refusing to read DOPPLER_TOKEN_TF while xtrace is on."; exit 1 ;; esac
+          export LC_ALL=C
+          readonly DTF_STANDIN='dp.pt.tierAplaceholderNotARealToken0000000000'
+          dtf_val="${DOPPLER_TOKEN_TF:-}"
+          dtf_val="${dtf_val%"${dtf_val##*[![:space:]]}"}"
+          if [[ -z "$dtf_val" || "$dtf_val" == "$DTF_STANDIN" ]]; then
+            echo "::error::verdict=ci_ssh_key_root_teardown_token_unavailable DOPPLER_TOKEN_TF is empty or the inert Tier-A stand-in."
+            exit 1
+          fi
+          unset dtf_val
+          unset TF_VAR_doppler_token_tf
+          readonly target_project="soleur-ci-ssh"
+          # shellcheck source=scripts/lib/bearer-curl.sh
+          source "${GITHUB_WORKSPACE:?}/scripts/lib/bearer-curl.sh" || {
+            echo "::error::verdict=ci_ssh_key_root_teardown_bearer_lib_missing bearer-curl.sh could not be sourced."
+            exit 1
+          }
+          tokens_body="$(umask 077; mktemp "${RUNNER_TEMP:?}/csk-tokens.XXXXXXXX")"
+          callers_out="$(umask 077; mktemp "${RUNNER_TEMP:?}/csk-callers.XXXXXXXX")"
+          cleanup() {
+            local f
+            for f in "${tokens_body:-}" "${callers_out:-}"; do
+              if [[ -n "$f" && -f "$f" && ! -L "$f" ]]; then
+                shred -u "$f" || rm -f "$f" || true
+              fi
+            done
+          }
+          trap cleanup EXIT INT TERM HUP
+          bc_rc=0
+          http_code="$(bc_curl apply-ci-ssh-key-root 'Authorization:Bearer :DOPPLER_TOKEN_TF' -- -sS -X GET --proto '=https' --proto-redir '=https' --max-time 10 -o "$tokens_body" -w '%{http_code}' "https://api.doppler.com/v3/configs/config/tokens?project=${target_project}&config=prd")" || bc_rc=$?
+          unset DOPPLER_TOKEN_TF
+          [[ "$http_code" =~ ^[0-9]{3}$ ]] || http_code="invalid"
+          if [[ "$bc_rc" -ne 0 ]]; then
+            echo "::error::verdict=ci_ssh_key_root_teardown_tokens_transport_failed Doppler service-token API check failed (bc_rc=${bc_rc} http=${http_code})."
+            exit 1
+          fi
+          if [[ "$http_code" == "404" ]]; then
+            echo "::error::verdict=ci_ssh_key_root_teardown_tokens_http_404 Doppler service-token list returned HTTP 404 (wrong workplace token scope, slug mismatch, or a prior partial teardown already deleted the Doppler project — see infra-credential-tiers-8209.md Case A recovery)."
+            exit 1
+          fi
+          if [[ "$http_code" != "200" ]]; then
+            echo "::error::verdict=ci_ssh_key_root_teardown_tokens_http_error Doppler service-token list returned HTTP ${http_code}, expected 200."
+            exit 1
+          fi
+          parse_rc=0
+          parse_out="$(python3 -I - "$tokens_body" <<'PY'
+          import json, os, stat, sys
+          path = sys.argv[1]
+          MAX_BYTES = 1048576
+          def reject_const(_val):
+              raise ValueError("non_finite_constant")
+          def unique_keys(pairs):
+              d = {}
+              for k, v in pairs:
+                  if k in d:
+                      raise ValueError("duplicate_key")
+                  d[k] = v
+              return d
+          try:
+              st = os.lstat(path)
+              if not stat.S_ISREG(st.st_mode):
+                  print("reason=body_not_regular_file")
+                  sys.exit(1)
+              if st.st_size > MAX_BYTES:
+                  print("reason=body_too_large")
+                  sys.exit(1)
+              with open(path, "rb") as fh:
+                  raw = fh.read(MAX_BYTES + 1)
+              if len(raw) > MAX_BYTES:
+                  print("reason=body_too_large")
+                  sys.exit(1)
+              doc = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys, parse_constant=reject_const)
+          except ValueError as exc:
+              tag = exc.args[0] if exc.args and exc.args[0] in ("duplicate_key", "non_finite_constant") else "json_parse_error"
+              print(f"reason={tag}")
+              sys.exit(1)
+          except Exception:
+              print("reason=body_read_error")
+              sys.exit(1)
+          if not isinstance(doc, dict):
+              print("reason=root_not_object")
+              sys.exit(1)
+          for pk in ("page", "next_page", "cursor"):
+              if pk in doc:
+                  print(f"reason=pagination_key_{pk}")
+                  sys.exit(1)
+          if "tokens" not in doc or not isinstance(doc["tokens"], list):
+              print("reason=tokens_not_array")
+              sys.exit(1)
+          n = len(doc["tokens"])
+          if n != 0:
+              print(f"reason=tokens_nonzero count={n}")
+              sys.exit(1)
+          print("ok count=0")
+          PY
+          )" || parse_rc=$?
+          if [[ -f "$tokens_body" && ! -L "$tokens_body" ]]; then
+            shred -u "$tokens_body" || rm -f "$tokens_body" || true
+          fi
+          if [[ "$parse_rc" -ne 0 || "$parse_out" != "ok count=0" ]]; then
+            if [[ "$parse_out" == reason=tokens_nonzero* ]]; then
+              echo "::error::verdict=ci_ssh_key_root_teardown_tokens_nonzero ${target_project}/prd still holds active Doppler service token(s) (${parse_out}). Revoke all service tokens before teardown."
+            else
+              echo "::error::verdict=ci_ssh_key_root_teardown_tokens_invalid Doppler service-token response failed closed (${parse_out:-parse_failed})."
+            fi
+            exit 1
+          fi
+          grep_rc=0
+          git -C "${GITHUB_WORKSPACE:?}" -c core.quotePath=true grep -z -lE '(^|[^A-Za-z0-9_-])soleur-ci-ssh([^A-Za-z0-9_-]|$)' HEAD -- . \
+            ':(exclude)apps/web-platform/infra/ci-ssh-key-root/**' \
+            ':(exclude)apps/web-platform/infra/ci-ssh-key-root.test.sh' \
+            ':(exclude).github/workflows/apply-ci-ssh-key-root.yml' \
+            ':(exclude)tests/scripts/test-infra-privileged-tier-census.sh' \
+            ':(exclude)knowledge-base/**' > "$callers_out" || grep_rc=$?
+          if [[ "$grep_rc" -eq 0 ]]; then
+            safe_callers="$(python3 -I - "$callers_out" <<'PY'
+          import os, re, stat, sys
+          path = sys.argv[1]
+          MAX_BYTES = 1048576
+          st = os.lstat(path)
+          if not stat.S_ISREG(st.st_mode):
+              print("<non-regular>")
+              sys.exit(0)
+          with open(path, "rb") as fh:
+              raw = fh.read(MAX_BYTES)
+          items = [p for p in raw.split(b"\x00") if p]
+          out = []
+          for p in items[:20]:
+              if p.startswith(b"HEAD:"):
+                  p = p[5:]
+              s = re.sub(r"[^A-Za-z0-9._/@-]", "?", p.decode("utf-8", errors="replace"))[:160]
+              out.append(s)
+          msg = ", ".join(out)
+          if len(items) > 20:
+              msg += f" (+{len(items) - 20} more)"
+          print(msg or "<unknown>")
+          PY
+          )"
+            echo "::error::verdict=ci_ssh_key_root_teardown_callers_present repository HEAD still references ${target_project} outside the five allowed paths: ${safe_callers}"
+            exit 1
+          elif [[ "$grep_rc" -ne 1 ]]; then
+            echo "::error::verdict=ci_ssh_key_root_teardown_callers_scan_failed git caller scan failed closed (grep_rc=${grep_rc})."
+            exit 1
+          fi
+          echo "ok=true" >> "${GITHUB_OUTPUT:?}"
+          echo "teardown preconditions passed (0 Doppler service tokens, 0 repo callers)"
+
       # Exactly three named values, each masked before it is written. No `doppler run`: nothing else in prd_terraform
       # (the main root's DEPLOY_SSH_PRIVATE_KEY included) reaches this job's Terraform.
       - name: Read Terraform inputs (three named values)
@@ -192,22 +362,59 @@ jobs:
 
       - name: Terraform plan
         working-directory: ${{ env.CI_SSH_KEY_DIR }}
+        env:
+          MODE: ${{ steps.validate.outputs.mode }}
+          TEARDOWN_PRECONDITIONS_OK: ${{ steps.teardown-preconditions.outputs.ok }}
         run: |
           set -euo pipefail
-          terraform plan -input=false -no-color -out "$RUNNER_TEMP/tfplan"
+          plan_flags=()
+          case "${MODE:-}" in
+            apply)
+              ;;
+            teardown)
+              if [[ "${TEARDOWN_PRECONDITIONS_OK:-}" != "true" ]]; then
+                echo "::error::verdict=ci_ssh_key_root_teardown_preconditions_skipped teardown mode requires teardown-preconditions ok=true before planning."
+                exit 1
+              fi
+              plan_flags=(-destroy)
+              ;;
+            *)
+              echo "::error::verdict=ci_ssh_key_root_mode_invalid MODE must be apply or teardown."
+              exit 1
+              ;;
+          esac
+          terraform plan ${plan_flags[@]+"${plan_flags[@]}"} -input=false -no-color -out "$RUNNER_TEMP/tfplan"
 
       # THE ALLOWLIST REFUSAL, judged per element. `terraform show -json` goes straight into jq and never to stdout:
       # the plan carries the private key and the plan inputs. The program reads only .resource_changes[] .address,
       # .change.actions, .change.importing and .previous_address, and prints only addresses and action words.
-      # Accepted: a create of a declared address, or a no-op (a re-run after a partial apply passes). Refused: any
-      # update, delete, replace or forget, any undeclared address (a data.* read included), an import, and any
-      # previous_address (a moved address, even between two declared addresses). create_addrs equals the root's addresses (ci-ssh-key-root.test.sh).
+      # Accepted: in apply mode, create of a declared address or no-op; in teardown mode, delete of a declared address
+      # or no-op with at least one delete (after teardown-preconditions ok=true). Refused: any update, replace, forget,
+      # undeclared address (a data.* read included), import, previous_address (moved), empty/omitted resource_changes,
+      # or all-no-op teardown plan. create_addrs equals the root's addresses (ci-ssh-key-root.test.sh).
       # NO `if:` and NO `continue-on-error` from here through the apply (pinned by the suite).
-      - name: Refuse any plan but creates and no-ops (allowlist)
+      - name: Refuse any plan outside the mode allowlist (allowlist)
         id: allowlist
         working-directory: ${{ env.CI_SSH_KEY_DIR }}
+        env:
+          MODE: ${{ steps.validate.outputs.mode }}
+          TEARDOWN_PRECONDITIONS_OK: ${{ steps.teardown-preconditions.outputs.ok }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
+          case "${MODE:-}" in
+            apply)
+              ;;
+            teardown)
+              if [[ "${TEARDOWN_PRECONDITIONS_OK:-}" != "true" ]]; then
+                echo "::error::verdict=ci_ssh_key_root_teardown_preconditions_skipped teardown mode requires teardown-preconditions ok=true before grading the plan."
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::verdict=ci_ssh_key_root_mode_invalid MODE must be apply or teardown."
+              exit 1
+              ;;
+          esac
           program="$(cat <<'JQ'
           def create_addrs: [
             "cloudflare_zero_trust_access_policy.ci_ssh_service_token",
@@ -221,9 +428,11 @@ jobs:
           ];
           def declared($a): any(create_addrs[]; . == $a);
           def allowed: declared(.[0]) and .[2] == null and .[3] == null
-                       and (.[1] == ["no-op"] or .[1] == ["create"]);
+                       and (($mode == "apply" and (.[1] == ["no-op"] or .[1] == ["create"]))
+                            or ($mode == "teardown" and (.[1] == ["no-op"] or .[1] == ["delete"])));
           if length != 1 or (.[0] | type) != "object" or (.[0] | has("format_version") | not)
              or (.[0].resource_changes | type) != "array" or (.[0].resource_changes | length) == 0
+             or any(.[0].resource_changes[]; (type != "object") or (.change | type) != "object")
           then "verdict=ci_ssh_key_root_plan_unreadable"
           else
             [.[0].resource_changes[] | [.address, .change.actions, .change.importing, .previous_address]] as $c
@@ -231,10 +440,14 @@ jobs:
               then "verdict=ci_ssh_key_root_plan_unreadable"
               else
                 [$c[] | select(allowed | not)] as $bad
-                | if ($bad | length) == 0
-                  then "verdict=ok", ($c[] | select(.[1] != ["no-op"]) | "change \(.[0]) \(.[1] | join(","))")
-                  else "verdict=ci_ssh_key_root_non_additive",
-                       ($bad[] | "refused \(.[0]) \(.[1] | join(","))\(if .[2] != null then " importing" else "" end)\(if .[3] != null then " moved" else "" end)")
+                | if ($bad | length) > 0 then
+                    "verdict=ci_ssh_key_root_non_additive",
+                    ($bad[] | "refused \(.[0]) \(.[1] | join(","))\(if .[2] != null then " importing" else "" end)\(if .[3] != null then " moved" else "" end)")
+                  elif $mode == "teardown" and (any($c[]; .[1] == ["delete"]) | not) then
+                    "verdict=ci_ssh_key_root_non_additive",
+                    "refused all-no-op teardown plan (0 deletes)"
+                  else
+                    "verdict=ok", ($c[] | select(.[1] != ["no-op"]) | "change \(.[0]) \(.[1] | join(","))")
                   end
               end
           end
@@ -242,7 +455,7 @@ jobs:
           )"
           set +e
           report="$(
-            terraform show -json "$RUNNER_TEMP/tfplan" | jq -r -s "$program"
+            terraform show -json "$RUNNER_TEMP/tfplan" 2>/dev/null | jq -r -s --arg mode "$MODE" "$program" 2>/dev/null
             echo "rc=${PIPESTATUS[0]},${PIPESTATUS[1]}"
           )"
           set -e
@@ -265,7 +478,11 @@ jobs:
               exit 1
               ;;
             verdict=ci_ssh_key_root_non_additive)
-              echo "::error::${verdict} this root applies only a create of one of its eight declared addresses or a no-op: never an update, delete, replace, forget, import, moved address or undeclared address. Any other change is a reviewed PR (M3 adds the remint path)."
+              if [[ "$MODE" == "teardown" ]]; then
+                echo "::error::${verdict} teardown mode applies only deletes of the eight declared addresses (plus no-ops, with at least one delete): never a create, update, replace, forget, import, moved address, undeclared address, or all-no-op plan."
+              else
+                echo "::error::${verdict} apply mode applies only creates of the eight declared addresses or no-ops: never an update, delete, replace, forget, import, moved address or undeclared address."
+              fi
               printf '%s\n' "${report#*$'\n'}"
               exit 1
               ;;
@@ -275,11 +492,11 @@ jobs:
               ;;
           esac
 
-      # C2 (ADR-327): the plan creates tls_private_key.ci_ssh and doppler_secret.deploy_ssh_private_key on the first
-      # apply, so the gate reads the live jump holder and passes only on `clear` (the holder on a web host). The tunnel
-      # ids are read as scripts/jump-flip-preflight.sh reads them (CF_TUNNEL_ID, and CF_ACCOUNT_ID, already read
-      # above); the library reads CF_API_TOKEN itself and fails closed on any failed read. Its cause and remedy lines
-      # are the only verdict text.
+      # C2 (ADR-327): the plan creates (apply mode) or deletes (teardown mode) tls_private_key.ci_ssh and
+      # doppler_secret.deploy_ssh_private_key, so the gate reads the live jump holder and passes only on `clear` (the
+      # holder on a web host: run inside the web-1 window). The tunnel ids are read as scripts/jump-flip-preflight.sh
+      # reads them (CF_TUNNEL_ID, and CF_ACCOUNT_ID, already read above); the library reads CF_API_TOKEN itself and
+      # fails closed on any failed read. Its cause and remedy lines are the only verdict text.
       - name: CI key rotation gate (C2)
         id: gate
         working-directory: ${{ env.CI_SSH_KEY_DIR }}
@@ -313,9 +530,10 @@ jobs:
           ci_key_rotation_bound "$RUNNER_TEMP/tfplan" || exit 1
           terraform apply -input=false "$RUNNER_TEMP/tfplan"
 
-      # The handoff to M2: the public key and its fingerprint, from STATE (no plan file), and nothing else.
+      # Apply-mode only (historical M2 handoff; superseded by Track A): the public key and its fingerprint, from STATE (no plan file), and nothing else.
       - name: Publish the CI public key (two marker lines)
         id: publish
+        if: steps.validate.outputs.mode == 'apply'
         working-directory: ${{ env.CI_SSH_KEY_DIR }}
         env:
           CHANGES: ${{ steps.allowlist.outputs.changes }}
@@ -332,18 +550,94 @@ jobs:
           { printf 'SOLEUR_CI_SSH_KEY_ROOT_PUBKEY=%s\n' "$pub"
             printf 'SOLEUR_CI_SSH_KEY_ROOT_APPLY result=%s fingerprint=%s\n' "$result" "$fp"; } | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # Teardown verification (CTO T6): require a real state document with 0 remaining resources, child modules, and
+      # outputs (rejecting plan/errored JSON and non-zero terraform show exit), then emit the teardown marker.
+      - name: Verify empty state after teardown
+        id: verify-teardown
+        if: steps.validate.outputs.mode == 'teardown'
+        working-directory: ${{ env.CI_SSH_KEY_DIR }}
+        env:
+          CHANGES: ${{ steps.allowlist.outputs.changes }}
+        run: |
+          set -euo pipefail
+          refuse() { echo "::error::verdict=ci_ssh_key_root_teardown_verify_failed reason=$1"; exit 1; }
+          case "${CHANGES:-}" in ''|0*|*[!0-9]*) refuse changes_invalid ;; esac
+          program="$(cat <<'JQ'
+          if length != 1 or (.[0] | type) != "object"
+             or (.[0] | has("format_version") | not)
+             or (.[0].format_version | type) != "string"
+             or (.[0].format_version | length) == 0
+             or (.[0] | has("planned_values"))
+             or (.[0] | has("resource_changes"))
+             or (.[0] | has("configuration"))
+             or (.[0] | has("prior_state"))
+             or (.[0] | has("errored"))
+          then "verdict=state_invalid"
+          elif (.[0] | has("values") | not) then
+            "verdict=empty"
+          elif (.[0].values | type) != "object" then
+            "verdict=state_invalid"
+          elif (.[0].values | has("outputs")) and (.[0].values.outputs | type) != "object" then
+            "verdict=state_invalid"
+          elif (.[0].values | has("outputs")) and (.[0].values.outputs | length) != 0 then
+            "verdict=remaining_outputs"
+          elif (.[0].values | has("root_module") | not) then
+            "verdict=empty"
+          elif (.[0].values.root_module | type) != "object" then
+            "verdict=state_invalid"
+          elif (.[0].values.root_module | has("resources")) and (.[0].values.root_module.resources | type) != "array" then
+            "verdict=state_invalid"
+          elif (.[0].values.root_module | has("child_modules")) and (.[0].values.root_module.child_modules | type) != "array" then
+            "verdict=state_invalid"
+          elif (.[0].values.root_module | has("resources")) and (.[0].values.root_module.resources | length) > 0 then
+            "verdict=remaining_resources count=\(.[0].values.root_module.resources | length)"
+          elif (.[0].values.root_module | has("child_modules")) and (.[0].values.root_module.child_modules | length) > 0 then
+            "verdict=remaining_child_modules count=\(.[0].values.root_module.child_modules | length)"
+          else
+            "verdict=empty"
+          end
+          JQ
+          )"
+          set +e
+          report="$(
+            terraform show -json 2>/dev/null | jq -r -s "$program" 2>/dev/null
+            echo "rc=${PIPESTATUS[0]},${PIPESTATUS[1]}"
+          )"
+          set -e
+          rcs="${report##*$'\n'}"
+          report="${report%$'\n'*}"
+          [[ "$report" == "$rcs" ]] && report=""
+          if [[ "$rcs" != "rc=0,0" || -z "$report" ]]; then
+            refuse "state_read_failed"
+          fi
+          case "$report" in
+            verdict=empty)
+              printf 'SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN result=destroyed deleted=%s remaining=0\n' "$CHANGES" | tee -a "$GITHUB_STEP_SUMMARY"
+              ;;
+            verdict=remaining_resources*|verdict=remaining_child_modules*|verdict=remaining_outputs)
+              echo "::error::verdict=ci_ssh_key_root_teardown_incomplete ${report}"
+              exit 1
+              ;;
+            *)
+              refuse "state_shape_invalid"
+              ;;
+          esac
+
       # The plan embeds TF_VAR_doppler_token_tf. Hygiene; the ephemeral VM is the control. The only always() step.
       - name: Shred the saved plan and the gate's binding records
         if: always()
         run: |
-          if [[ -f "$RUNNER_TEMP/tfplan" ]]; then
-            shred -u "$RUNNER_TEMP/tfplan" || rm -f "$RUNNER_TEMP/tfplan"
+          if [[ -f "$RUNNER_TEMP/tfplan" && ! -L "$RUNNER_TEMP/tfplan" ]]; then
+            shred -u "$RUNNER_TEMP/tfplan" || rm -f "$RUNNER_TEMP/tfplan" || true
           fi
-          rm -rf "$RUNNER_TEMP/jump-gate-bind"
-          # The gate's own temp files (it shreds or removes them on every return; a killed job leaves them), and
-          # Terraform's errored.tfstate, written when a state save fails mid-apply (it holds the key and the token secret).
-          for f in "$RUNNER_TEMP"/jhg-show.* "$RUNNER_TEMP"/jhg-cfg.* "${GITHUB_WORKSPACE}/${CI_SSH_KEY_DIR}/errored.tfstate"; do
-            [[ -f "$f" ]] && { shred -u "$f" || rm -f "$f"; }
+          rm -rf "$RUNNER_TEMP/jump-gate-bind" || true
+          # The gate's own temp files (it shreds or removes them on every return; a killed job leaves them),
+          # teardown precondition response/caller temps, and Terraform's errored.tfstate, written when a state
+          # save fails mid-apply (it holds the key and the token secret).
+          for f in "$RUNNER_TEMP"/jhg-show.* "$RUNNER_TEMP"/jhg-cfg.* "$RUNNER_TEMP"/csk-tokens.* "$RUNNER_TEMP"/csk-callers.* "${GITHUB_WORKSPACE}/${CI_SSH_KEY_DIR}/errored.tfstate"; do
+            if [[ -f "$f" && ! -L "$f" ]]; then
+              shred -u "$f" || rm -f "$f" || true
+            fi
           done
           true
 
@@ -368,5 +662,8 @@ jobs:
             <p>The <strong>Apply ci-ssh key root</strong> run for <code>${{ github.sha }}</code> was
             not successful (failed, cancelled or rejected); a partial apply is possible; read the refusal verdict,
             then re-dispatch (apply result <code>${{ needs.apply.result }}</code>).</p>
-            <p>Nothing is down: the callers still use the main root's key and token until M3.</p>
+            <p>For a partial teardown (or HTTP 404 after Doppler project deletion), follow
+            <code>knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md</code>
+            (do not re-run apply mode to recreate the superseded root).</p>
+            <p>Nothing is down: live CI SSH callers use Track A (<code>soleur-ssh-bridge/prd</code>, #10582).</p>
             <p>Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}</p>
