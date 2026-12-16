@@ -1103,7 +1103,7 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     }
   });
 
-  test("Gate 3 atomic /erase installs tombstone first, cancels active runs, erases Postgres, purges R2, and fails closed when requireRunRepoForErase is unset", async () => {
+  test("Gate 3 atomic /erase installs tombstone first, cancels active runs, erases Postgres, purges R2, and fails closed when requireRunRepoForErase is set and runRepo is absent", async () => {
     const clock = new FakeClock("2026-12-16T00:00:00.000Z");
     const bucket = new FakeR2Bucket(clock);
     const telemetry = new InMemoryTelemetrySink();
@@ -1135,7 +1135,7 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     });
     const resMissing = await missingRepoHandler.fetch(reqMissing);
     expect(resMissing.status).toBe(503);
-    expect(await resMissing.json()).toEqual({ status: "error", reason: "run_repo_not_configured" });
+    expect(await resMissing.json()).toEqual({ reason: "run_repo_not_configured" });
 
     // Full atomic erase ordering: tombstone -> cancel active runs -> erase Postgres -> purge R2
     const order: string[] = [];
@@ -1201,6 +1201,142 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     expect(body["deletedCount"]).toBe(1);
     expect(body["verifiedEmpty"]).toBe(true);
     expect(order).toEqual(["cancel:run-a", "cancel:run-b", "pg_erase"]);
+  });
+
+  test("Gate 3 /erase refuses membered workspace via canEraseTenant before tombstoning, maps cancel/erase throws to 503 with phase, and /v1/callbacks/stage returns 410 for erased tenant even after Postgres row deletion", async () => {
+    const clock = new FakeClock("2026-12-16T00:00:00.000Z");
+    const bucket = new FakeR2Bucket(clock);
+    const telemetry = new InMemoryTelemetrySink();
+    const store = new CloudflareR2ArtifactStore(bucket, telemetry, () => clock.nowMs());
+    await store.writeArtifact({
+      tenantId: "tenant-membered",
+      projectId: "proj-1",
+      runId: "run-m",
+      artifactId: "art-1",
+      retentionClass: "structured-evidence",
+      rawContent: "Co-member artifact",
+    });
+
+    // 1. canEraseTenant=false refuses 409 with zero tombstone and zero R2 deletion.
+    const refusedHandler = createWorkerFetchHandler({
+      WORKER_ORIGIN,
+      CALLBACK_HMAC_SECRET: CALLBACK_SECRET,
+      MAIN_GUARD_INTERNAL_SECRET: INTERNAL_SECRET,
+      PRIVACY_HMAC_SECRET: PRIVACY_SECRET,
+      requireRunRepoForErase: true,
+      artifactBucket: bucket,
+      telemetry,
+      nowMs: () => clock.nowMs(),
+      runRepo: {
+        getRun: async () => null,
+        createRun: async () => {},
+        transitionRun: async () => ({ ok: false, reason: "run_not_found" }),
+        listActiveRunsByTenant: async () => [],
+        canEraseTenant: async () => false,
+        eraseTenantState: async () => ({ deletedRuns: 0, deletedApprovals: 0, deletedIntents: 0 }),
+      },
+    });
+    const reqRefused = await buildSignedPrivacyRequest({
+      path: "/v1/privacy/tenants/tenant-membered/erase",
+      clock,
+      nonce: "g3-refused-membered",
+    });
+    const resRefused = await refusedHandler.fetch(reqRefused);
+    expect(resRefused.status).toBe(409);
+    expect(await resRefused.json()).toEqual({ reason: "tenant_erase_refused" });
+    expect(await store.isTenantErased("tenant-membered")).toBe(false);
+
+    // 2. eraseTenantState throw -> 503 art17_purge_incomplete with phase="postgres_erase".
+    const pgErrHandler = createWorkerFetchHandler({
+      WORKER_ORIGIN,
+      CALLBACK_HMAC_SECRET: CALLBACK_SECRET,
+      MAIN_GUARD_INTERNAL_SECRET: INTERNAL_SECRET,
+      PRIVACY_HMAC_SECRET: PRIVACY_SECRET,
+      requireRunRepoForErase: true,
+      artifactBucket: bucket,
+      telemetry,
+      nowMs: () => clock.nowMs(),
+      runRepo: {
+        getRun: async () => null,
+        createRun: async () => {},
+        transitionRun: async () => ({ ok: false, reason: "run_not_found" }),
+        listActiveRunsByTenant: async () => [],
+        canEraseTenant: async () => true,
+        eraseTenantState: async () => {
+          throw new Error("factory_erase_tenant_state refused tenant erasure");
+        },
+      },
+    });
+    const reqPgErr = await buildSignedPrivacyRequest({
+      path: "/v1/privacy/tenants/tenant-pg-err/erase",
+      clock,
+      nonce: "g3-pg-err",
+    });
+    const resPgErr = await pgErrHandler.fetch(reqPgErr);
+    expect(resPgErr.status).toBe(503);
+    const pgErrBody = (await resPgErr.json()) as Record<string, unknown>;
+    expect(pgErrBody["reason"]).toBe("art17_purge_incomplete");
+    expect(pgErrBody["phase"]).toBe("postgres_erase");
+
+    // 3. Late callback for erased tenant whose Postgres run row was deleted returns 410 tenant_erased (not 404).
+    const cbBody = JSON.stringify({
+      runId: "run-deleted",
+      tenantId: "tenant-pg-err",
+      projectId: "proj-1",
+      stage: "implement",
+      stageAttempt: 1,
+      executionEpoch: 1,
+      opKey: "run-deleted:implement:1",
+      outcome: "succeeded",
+    });
+    const cbTs = String(Math.floor(clock.nowMs() / 1000));
+    const cbNonce = "cb-after-pg-delete";
+    const cbSig = await createCanonicalHmacHeader({
+      secret: CALLBACK_SECRET,
+      direction: "runner-to-worker",
+      method: "POST",
+      path: "/v1/callbacks/stage",
+      timestampSec: cbTs,
+      nonce: cbNonce,
+      opKey: "run-deleted:implement:1",
+      executionEpoch: "1",
+      bodyBytes: UTF8_ENCODER.encode(cbBody),
+    });
+    const cbHandler = createWorkerFetchHandler({
+      WORKER_ORIGIN,
+      CALLBACK_HMAC_SECRET: CALLBACK_SECRET,
+      MAIN_GUARD_INTERNAL_SECRET: INTERNAL_SECRET,
+      artifactBucket: bucket,
+      telemetry,
+      nowMs: () => clock.nowMs(),
+      orchestrator: {
+        providerId: "test",
+        startRun: async () => ({ instanceId: "x" }),
+        deliverEvent: async () => ({}),
+        cancelRun: async () => {},
+      },
+      runRepo: {
+        getRun: async () => null,
+        createRun: async () => {},
+        transitionRun: async () => ({ ok: false, reason: "run_not_found" }),
+      },
+    });
+    const cbRes = await cbHandler.fetch(
+      new Request(`${WORKER_ORIGIN}/v1/callbacks/stage`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "soleur-op-key": "run-deleted:implement:1",
+          "x-soleur-timestamp": cbTs,
+          "x-soleur-nonce": cbNonce,
+          "x-soleur-execution-epoch": "1",
+          "x-soleur-signature": cbSig,
+        },
+        body: cbBody,
+      }),
+    );
+    expect(cbRes.status).toBe(410);
+    expect(await cbRes.json()).toEqual({ reason: "tenant_erased" });
   });
 
   test("Gate 3 commitTerminalOutcome cancels waking workflow when tenant tombstone exists even if runRepo row still exists", async () => {

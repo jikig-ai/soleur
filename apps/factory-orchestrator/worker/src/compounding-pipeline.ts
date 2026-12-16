@@ -705,7 +705,22 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
       });
     }
 
-    const { cleanTenant, tombstoneExpiresAtIso, tenantIdHash } = await this.installTenantTombstone(tenantId);
+    let cleanTenant: string;
+    let tombstoneExpiresAtIso: string;
+    let tenantIdHash: string;
+    if (
+      options.skipTombstoneInstall === true &&
+      options.existingTombstoneExpiresAtIso !== undefined
+    ) {
+      cleanTenant = assertSegmentId(tenantId, "tenantId");
+      tombstoneExpiresAtIso = options.existingTombstoneExpiresAtIso;
+      tenantIdHash = await sha256HexString(cleanTenant);
+    } else {
+      const installed = await this.installTenantTombstone(tenantId);
+      cleanTenant = installed.cleanTenant;
+      tombstoneExpiresAtIso = installed.tombstoneExpiresAtIso;
+      tenantIdHash = installed.tenantIdHash;
+    }
 
     let deletedCount = 0;
     let pagesScanned = 0;

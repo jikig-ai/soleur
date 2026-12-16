@@ -6,6 +6,15 @@ import {
 
 // src/contracts.ts
 var SEGMENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+var ALLOWED_STAGING_HOST = "dispatch-staging.soleur.ai";
+var PRODUCTION_FORBIDDEN_HOSTS = new Set([
+  "deploy.soleur.ai",
+  "ssh.soleur.ai",
+  "registry.soleur.ai",
+  "app.soleur.ai",
+  "deploy-bridge.soleur.ai"
+]);
+var RAW_DOT_SEGMENT_RE = /(?:^|[\\/])(?:\.|%2e){1,2}(?:[\\/]|$)/i;
 var CONTROL_OR_SEP_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
 var SHA_RE = /^[a-f0-9]{7,64}$/;
 var R2_ARTIFACT_KEY_RE = /^v1\/(forensic-transcripts|structured-evidence|stage-manifests)\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}\.json$/;
@@ -285,6 +294,12 @@ var ALLOWED_RUN_STATUSES = new Set([
   "waiting_approval",
   "waiting_stage",
   "queued_merge",
+  "succeeded",
+  "failed",
+  "timed_out",
+  "cancelled"
+]);
+var TERMINAL_RUN_STATUSES = new Set([
   "succeeded",
   "failed",
   "timed_out",
@@ -1378,7 +1393,19 @@ class CloudflareR2ArtifactStore {
         field: "maxPages"
       });
     }
-    const { cleanTenant, tombstoneExpiresAtIso, tenantIdHash } = await this.installTenantTombstone(tenantId);
+    let cleanTenant;
+    let tombstoneExpiresAtIso;
+    let tenantIdHash;
+    if (options.skipTombstoneInstall === true && options.existingTombstoneExpiresAtIso !== undefined) {
+      cleanTenant = assertSegmentId(tenantId, "tenantId");
+      tombstoneExpiresAtIso = options.existingTombstoneExpiresAtIso;
+      tenantIdHash = await sha256HexString(cleanTenant);
+    } else {
+      const installed = await this.installTenantTombstone(tenantId);
+      cleanTenant = installed.cleanTenant;
+      tombstoneExpiresAtIso = installed.tombstoneExpiresAtIso;
+      tenantIdHash = installed.tenantIdHash;
+    }
     let deletedCount = 0;
     let pagesScanned = 0;
     let budgetExhausted = false;
@@ -1955,12 +1982,24 @@ async function dispatchStageOverTunnel(input) {
   }
   switch (res.status) {
     case 202:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
       return { kind: "accepted", status: 202 };
     case 200:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
       return { kind: "unexpected_sync_200", status: 200 };
     case 401:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
       return { kind: "auth_rejected", status: 401 };
     case 403:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
       return { kind: "access_or_waf_blocked", status: 403 };
     case 409: {
       let code = "";
@@ -1984,16 +2023,34 @@ async function dispatchStageOverTunnel(input) {
       return { kind: "duplicate_in_flight", status: 409 };
     }
     case 429:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
       return { kind: "retryable_upstream", status: 429 };
     case 502:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
       return { kind: "retryable_upstream", status: 502 };
     case 503:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
       return { kind: "retryable_upstream", status: 503 };
     case 504:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
       return { kind: "reconcile_by_op_key", status: 504, reason: "gateway_timeout" };
     case 524:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
       return { kind: "reconcile_by_op_key", status: 524, reason: "cloudflare_edge_timeout_524" };
     default:
+      await res.body?.cancel().catch(() => {
+        return;
+      });
       return { kind: "unexpected_status", status: res.status };
   }
 }
@@ -2407,6 +2464,23 @@ class CloudflareOrchestratorAdapter {
     return { normalizedType };
   }
   async cancelRun(runId) {
+    try {
+      const instance = await this.binding.get(runId);
+      await instance.terminate();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/not[_ ]found|already[_ ]terminated|cannot terminate/i.test(msg)) {
+        this.telemetry?.emit({
+          event: "workflow_cancel_already_absent",
+          level: "warning",
+          reason: "workflow_instance_absent",
+          surface: "workflow",
+          runId
+        });
+      } else {
+        throw err;
+      }
+    }
     if (this.runRepo !== undefined) {
       const current = await this.runRepo.getRun(runId);
       if (current !== null && !TERMINAL_STATUSES.has(current.status)) {
@@ -2430,23 +2504,6 @@ class CloudflareOrchestratorAdapter {
           throw new Error(`cancelRun OCC conflict for ${runId}: ${res.reason}`);
         }
       }
-    }
-    try {
-      const instance = await this.binding.get(runId);
-      await instance.terminate();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/not[_ ]found|already[_ ]terminated|cannot terminate/i.test(msg)) {
-        this.telemetry?.emit({
-          event: "workflow_cancel_already_absent",
-          level: "warning",
-          reason: "workflow_instance_absent",
-          surface: "workflow",
-          runId
-        });
-        return;
-      }
-      throw err;
     }
   }
 }
@@ -3163,7 +3220,9 @@ var ALLOWED_GUARD_REFUSAL_REASONS = new Map([
   ["missing_required_secret", "missing_required_secret"],
   ["non_eu_jurisdiction_refused", "non_eu_jurisdiction_refused"],
   ["run_repo_not_configured", "run_repo_not_configured"],
-  ["invalid_dispatch_mode", "invalid_dispatch_mode"]
+  ["run_repo_misconfigured", "run_repo_misconfigured"],
+  ["invalid_dispatch_mode", "invalid_dispatch_mode"],
+  ["tenant_erase_refused", "tenant_erase_refused"]
 ]);
 
 // src/telemetry.ts
@@ -3229,12 +3288,6 @@ var MAIN_GUARD_MAX_BYTES = 16 * 1024;
 var PRIVACY_MAX_BYTES = 16 * 1024;
 var CALLBACK_DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
 var EXPORT_MANIFEST_ALLOWED_BODY_KEYS = new Set(["maxItems", "cursor"]);
-var TERMINAL_RUN_STATUSES = new Set([
-  "succeeded",
-  "failed",
-  "timed_out",
-  "cancelled"
-]);
 function jsonResponse2(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -3256,7 +3309,6 @@ function parsePrivacyRoute(pathname) {
   }
   return { rawTenantId, action };
 }
-var RAW_DOT_SEGMENT_RE = /(?:^|[\\/])(?:\.|%2e){1,2}(?:[\\/]|$)/i;
 function hasRawDotSegment(rawUrl) {
   const qIdx = rawUrl.indexOf("?");
   const hIdx = rawUrl.indexOf("#");
@@ -3427,73 +3479,154 @@ async function handlePrivacyRequest(request, url, env, state, sink, nowMs) {
             surface: "privacy_api",
             extra: { route: routeTag, tenantIdHash }
           });
-          return jsonResponse2({ status: "error", reason: "run_repo_not_configured" }, 503);
+          return jsonResponse2({ reason: "run_repo_not_configured" }, 503);
+        }
+        if (env.runRepo?.canEraseTenant !== undefined) {
+          let canErase;
+          try {
+            canErase = await env.runRepo.canEraseTenant(tenantId);
+          } catch (err) {
+            const errName = err instanceof Error ? err.name : typeof err;
+            sink.emit({
+              event: "art17_purge_incomplete",
+              level: "error",
+              reason: "art17_purge_incomplete",
+              surface: "privacy_api",
+              extra: { route: routeTag, tenantIdHash, phase: "postgres_erase", cause: "preflight_failed", errName }
+            });
+            return jsonResponse2({ reason: "art17_purge_incomplete" }, 503);
+          }
+          if (!canErase) {
+            sink.emit({
+              event: "tenant_erase_refused",
+              level: "warning",
+              reason: "tenant_erase_refused",
+              surface: "privacy_api",
+              extra: { route: routeTag, tenantIdHash }
+            });
+            return jsonResponse2({ reason: "tenant_erase_refused" }, 409);
+          }
         }
         const tombstone = await store.installTenantTombstone(tenantId);
+        const incompleteEraseResponse = (opts) => {
+          sink.emit({
+            event: "art17_purge_incomplete",
+            level: "error",
+            reason: "art17_purge_incomplete",
+            surface: "privacy_api",
+            extra: {
+              route: routeTag,
+              tenantIdHash,
+              phase: opts.phase,
+              ...opts.cause !== undefined ? { cause: opts.cause } : {},
+              ...opts.errName !== undefined ? { errName: opts.errName } : {},
+              ...opts.cancelledRunCount !== undefined ? { cancelledRunCount: opts.cancelledRunCount } : {},
+              ...opts.postgresRowsDeleted !== undefined ? { postgresRowsDeleted: opts.postgresRowsDeleted } : {}
+            }
+          });
+          const body = {
+            status: "incomplete",
+            reason: "art17_purge_incomplete",
+            phase: opts.phase,
+            tenantId,
+            deletedCount: opts.deletedCount,
+            pagesScanned: opts.pagesScanned,
+            verifiedEmpty: false,
+            tombstoneInstalled: true,
+            tombstoneExpiresAtIso: opts.tombstoneExpiresAtIso,
+            ...opts.cancelledRunCount !== undefined ? { cancelledRunCount: opts.cancelledRunCount } : {},
+            ...opts.postgresRowsDeleted !== undefined ? { postgresRowsDeleted: opts.postgresRowsDeleted } : {}
+          };
+          return jsonResponse2(body, 503);
+        };
         let cancelledRunCount;
         let postgresRowsDeleted;
         if (env.runRepo !== undefined) {
           let cancelled = 0;
           if (env.runRepo.listActiveRunsByTenant !== undefined) {
-            const MAX_CANCEL_BATCHES = 20;
-            const CANCEL_BATCH_SIZE = 100;
+            const MAX_CANCEL_BATCHES = 1;
+            const CANCEL_BATCH_SIZE = 50;
+            const CANCEL_CONCURRENCY = 4;
             const seenRunIds = new Set;
             let cancelIncomplete = false;
+            let cancelCause;
+            let cancelErrName;
             for (let batchIdx = 0;batchIdx < MAX_CANCEL_BATCHES; batchIdx += 1) {
-              const activeRuns = await env.runRepo.listActiveRunsByTenant(tenantId, CANCEL_BATCH_SIZE);
+              let activeRuns;
+              try {
+                activeRuns = await env.runRepo.listActiveRunsByTenant(tenantId, CANCEL_BATCH_SIZE);
+              } catch (err) {
+                cancelIncomplete = true;
+                cancelCause = "list_active_runs_threw";
+                cancelErrName = err instanceof Error ? err.name : typeof err;
+                break;
+              }
               if (activeRuns.length === 0) {
                 break;
               }
               if (env.orchestrator === undefined) {
                 cancelIncomplete = true;
+                cancelCause = "orchestrator_not_configured";
+                break;
+              }
+              const batchTargets = activeRuns.filter((run) => {
+                if (seenRunIds.has(run.runId))
+                  return false;
+                seenRunIds.add(run.runId);
+                return true;
+              });
+              if (batchTargets.length === 0) {
+                cancelIncomplete = true;
+                cancelCause = "cancel_no_progress";
                 break;
               }
               let progressed = false;
-              for (const run of activeRuns) {
-                if (seenRunIds.has(run.runId)) {
-                  continue;
+              for (let i = 0;i < batchTargets.length; i += CANCEL_CONCURRENCY) {
+                const chunk = batchTargets.slice(i, i + CANCEL_CONCURRENCY);
+                const settled = await Promise.allSettled(chunk.map((run) => env.orchestrator.cancelRun(run.runId)));
+                for (const outcome of settled) {
+                  if (outcome.status === "fulfilled") {
+                    cancelled += 1;
+                    progressed = true;
+                  } else if (!cancelIncomplete) {
+                    cancelIncomplete = true;
+                    cancelCause = "cancel_run_threw";
+                    cancelErrName = outcome.reason instanceof Error ? outcome.reason.name : typeof outcome.reason;
+                  }
                 }
-                seenRunIds.add(run.runId);
-                try {
-                  await env.orchestrator.cancelRun(run.runId);
-                  cancelled += 1;
-                  progressed = true;
-                } catch {
-                  cancelIncomplete = true;
+                if (cancelIncomplete) {
                   break;
                 }
               }
               if (cancelIncomplete || !progressed) {
                 cancelIncomplete = true;
+                cancelCause ??= "cancel_no_progress";
                 break;
               }
-              if (batchIdx === MAX_CANCEL_BATCHES - 1) {
-                const remaining = await env.runRepo.listActiveRunsByTenant(tenantId, 1);
-                if (remaining.length > 0) {
+              if (batchIdx === MAX_CANCEL_BATCHES - 1 && activeRuns.length >= CANCEL_BATCH_SIZE) {
+                try {
+                  const remaining = await env.runRepo.listActiveRunsByTenant(tenantId, 1);
+                  if (remaining.length > 0) {
+                    cancelIncomplete = true;
+                    cancelCause = "cancel_batch_cap_exceeded";
+                  }
+                } catch (err) {
                   cancelIncomplete = true;
+                  cancelCause = "list_active_runs_threw";
+                  cancelErrName = err instanceof Error ? err.name : typeof err;
                 }
               }
             }
             if (cancelIncomplete) {
-              sink.emit({
-                event: "art17_purge_incomplete",
-                level: "error",
-                reason: "art17_purge_incomplete",
-                surface: "privacy_api",
-                extra: { route: routeTag, tenantIdHash, cancelledRunCount: cancelled, phase: "cancel_runs" }
-              });
-              const incompleteBody = {
-                status: "incomplete",
-                reason: "art17_purge_incomplete",
-                tenantId,
+              return incompleteEraseResponse({
+                phase: "cancel_runs",
+                ...cancelCause !== undefined ? { cause: cancelCause } : {},
+                ...cancelErrName !== undefined ? { errName: cancelErrName } : {},
                 deletedCount: 0,
                 pagesScanned: 0,
-                verifiedEmpty: false,
-                tombstoneInstalled: true,
                 tombstoneExpiresAtIso: tombstone.tombstoneExpiresAtIso,
                 cancelledRunCount: cancelled
-              };
-              return jsonResponse2(incompleteBody, 503);
+              });
             }
           }
           cancelledRunCount = cancelled;
@@ -3501,44 +3634,47 @@ async function handlePrivacyRequest(request, url, env, state, sink, nowMs) {
             try {
               const pgRes = await env.runRepo.eraseTenantState(tenantId);
               postgresRowsDeleted = pgRes.deletedRuns + pgRes.deletedApprovals + pgRes.deletedIntents;
-            } catch {
-              sink.emit({
-                event: "art17_purge_incomplete",
-                level: "error",
-                reason: "art17_purge_incomplete",
-                surface: "privacy_api",
-                extra: { route: routeTag, tenantIdHash, cancelledRunCount: cancelled, phase: "postgres_erase" }
-              });
-              const incompleteBody = {
-                status: "incomplete",
-                reason: "art17_purge_incomplete",
-                tenantId,
+            } catch (err) {
+              return incompleteEraseResponse({
+                phase: "postgres_erase",
+                cause: "postgres_erase_threw",
+                errName: err instanceof Error ? err.name : typeof err,
                 deletedCount: 0,
                 pagesScanned: 0,
-                verifiedEmpty: false,
-                tombstoneInstalled: true,
                 tombstoneExpiresAtIso: tombstone.tombstoneExpiresAtIso,
                 cancelledRunCount: cancelled
-              };
-              return jsonResponse2(incompleteBody, 503);
+              });
             }
           }
         }
-        const purge = await store.purgeTenantArtifacts(tenantId);
+        let purge;
+        try {
+          purge = await store.purgeTenantArtifacts(tenantId, {
+            skipTombstoneInstall: true,
+            existingTombstoneExpiresAtIso: tombstone.tombstoneExpiresAtIso
+          });
+        } catch (err) {
+          return incompleteEraseResponse({
+            phase: "r2_purge",
+            cause: "r2_purge_threw",
+            errName: err instanceof Error ? err.name : typeof err,
+            deletedCount: 0,
+            pagesScanned: 0,
+            tombstoneExpiresAtIso: tombstone.tombstoneExpiresAtIso,
+            ...cancelledRunCount !== undefined ? { cancelledRunCount } : {},
+            ...postgresRowsDeleted !== undefined ? { postgresRowsDeleted } : {}
+          });
+        }
         if (!purge.verifiedEmpty) {
-          const incompleteBody = {
-            status: "incomplete",
-            reason: "art17_purge_incomplete",
-            tenantId,
+          return incompleteEraseResponse({
+            phase: "r2_purge",
+            cause: "r2_residual_objects",
             deletedCount: purge.deletedCount,
             pagesScanned: purge.pagesScanned,
-            verifiedEmpty: false,
-            tombstoneInstalled: true,
             tombstoneExpiresAtIso: purge.tombstoneExpiresAtIso,
             ...cancelledRunCount !== undefined ? { cancelledRunCount } : {},
             ...postgresRowsDeleted !== undefined ? { postgresRowsDeleted } : {}
-          };
-          return jsonResponse2(incompleteBody, 503);
+          });
         }
         sink.emit({
           event: "privacy_erase_completed",
@@ -3695,11 +3831,41 @@ function buildWorkerHandler(env, state) {
           if (cleanPayload.opKey !== undefined && cleanPayload.opKey !== opKey) {
             return jsonResponse2({ reason: "invalid_envelope_value" }, 400);
           }
-          if (env.runRepo === undefined || env.orchestrator === undefined) {
+          if (env.runRepo === undefined) {
+            sink.emit({
+              event: "run_repo_not_configured",
+              level: "error",
+              reason: "run_repo_not_configured",
+              surface: "worker_callback",
+              runId: cleanPayload.runId
+            });
+            return jsonResponse2({ reason: "run_repo_not_configured" }, 503);
+          }
+          if (env.orchestrator === undefined) {
+            sink.emit({
+              event: "orchestrator_not_configured",
+              level: "error",
+              reason: "orchestrator_not_configured",
+              surface: "worker_callback",
+              runId: cleanPayload.runId
+            });
             return jsonResponse2({ reason: "orchestrator_not_configured" }, 503);
           }
           const run = await env.runRepo.getRun(cleanPayload.runId);
           if (run === null) {
+            if (env.artifactBucket !== undefined) {
+              const store = new CloudflareR2ArtifactStore(env.artifactBucket, sink, nowMs);
+              if (await store.isTenantErased(cleanPayload.tenantId)) {
+                sink.emit({
+                  event: "callback_refusal",
+                  level: "warning",
+                  reason: "tenant_erased",
+                  surface: "worker_callback",
+                  runId: cleanPayload.runId
+                });
+                return jsonResponse2({ reason: "tenant_erased" }, 410);
+              }
+            }
             return jsonResponse2({ reason: "run_not_found" }, 404);
           }
           if (TERMINAL_RUN_STATUSES.has(run.status)) {
@@ -3789,6 +3955,12 @@ function buildWorkerHandler(env, state) {
               return jsonResponse2({ reason: read.reason }, 413);
             }
             if (env.mainGuardNamespace === undefined) {
+              sink.emit({
+                event: "main_guard_not_configured",
+                level: "error",
+                reason: "main_guard_not_configured",
+                surface: "main_guard_do"
+              });
               return jsonResponse2({ reason: "main_guard_not_configured" }, 503);
             }
             let repoId;
@@ -3873,23 +4045,15 @@ function createWorkerFetchHandler(env) {
 var DEFAULT_ISOLATE_STATE = createWorkerRuntimeState();
 
 // src/runner-tunnel-bridge.ts
-var STAGING_SINK_HOST = "dispatch-staging.soleur.ai";
+var STAGING_SINK_HOST = ALLOWED_STAGING_HOST;
 var HETZNER_TUNNEL_HOST_RE = /^factory-runner(?:-staging)?\.soleur\.ai$/;
-var PRODUCTION_FORBIDDEN_HOSTS = new Set([
-  "deploy.soleur.ai",
-  "ssh.soleur.ai",
-  "registry.soleur.ai",
-  "app.soleur.ai",
-  "deploy-bridge.soleur.ai"
-]);
-var PRIVATE_OR_METADATA_HOST_RE = /^(?:localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.0\.0\.0|\[?::1\]?|\[?fe80:|\[?fc|\[?fd)/i;
-var RAW_DOT_SEGMENT_RE2 = /(?:^|[\\/])(?:\.|%2e){1,2}(?:[\\/]|$)/i;
 var DEFAULT_RECONCILE_TIMEOUT_MS = 1e4;
+var MAX_RECONCILE_RESPONSE_BYTES = 64 * 1024;
 function assertRunnerEndpointAllowed(rawUrl, mode, expectedPath) {
   if (rawUrl === undefined || rawUrl.trim().length === 0) {
     throw new GuardRefusalError("host_not_in_staging_allowlist", 400, `Runner endpoint URL is required for mode=${mode}`);
   }
-  if (rawUrl.includes("?") || rawUrl.includes("#") || RAW_DOT_SEGMENT_RE2.test(rawUrl)) {
+  if (rawUrl.includes("?") || rawUrl.includes("#") || RAW_DOT_SEGMENT_RE.test(rawUrl)) {
     throw new GuardRefusalError("host_not_in_staging_allowlist", 400, "Runner endpoint URL must not contain query, fragment, or dot-segments");
   }
   let parsed;
@@ -3908,15 +4072,21 @@ function assertRunnerEndpointAllowed(rawUrl, mode, expectedPath) {
   if (PRODUCTION_FORBIDDEN_HOSTS.has(normalizedHost)) {
     throw new GuardRefusalError("production_tunnel_forbidden", 403, "Refusing production Soleur host in runner tunnel bridge");
   }
-  if (PRIVATE_OR_METADATA_HOST_RE.test(normalizedHost)) {
-    throw new GuardRefusalError("host_not_in_staging_allowlist", 403, "Refusing loopback, private, or metadata host in runner tunnel bridge");
-  }
-  if (mode === "staging_sink") {
-    if (normalizedHost !== STAGING_SINK_HOST) {
-      throw new GuardRefusalError("host_not_in_staging_allowlist", 403, "staging_sink mode permits dispatch-staging.soleur.ai only");
+  switch (mode) {
+    case "staging_sink":
+      if (normalizedHost !== STAGING_SINK_HOST) {
+        throw new GuardRefusalError("host_not_in_staging_allowlist", 403, "staging_sink mode permits dispatch-staging.soleur.ai only");
+      }
+      break;
+    case "hetzner_tunnel":
+      if (!HETZNER_TUNNEL_HOST_RE.test(normalizedHost)) {
+        throw new GuardRefusalError("host_not_in_staging_allowlist", 403, "hetzner_tunnel mode permits factory-runner(-staging).soleur.ai only");
+      }
+      break;
+    default: {
+      const _exhaustive = mode;
+      throw new GuardRefusalError("invalid_dispatch_mode", 400, `Unsupported dispatch mode: ${String(_exhaustive)}`);
     }
-  } else if (!HETZNER_TUNNEL_HOST_RE.test(normalizedHost)) {
-    throw new GuardRefusalError("host_not_in_staging_allowlist", 403, "hetzner_tunnel mode permits factory-runner(-staging).soleur.ai only");
   }
   if (parsed.pathname !== expectedPath) {
     throw new GuardRefusalError("invalid_envelope_value", 400, `Runner endpoint path must equal ${expectedPath}`);
@@ -3933,8 +4103,12 @@ function resolveRunnerBridgeConfig(env) {
     }
     case "hetzner_tunnel": {
       const dispatchUrl = assertRunnerEndpointAllowed(env.FACTORY_RUNNER_TUNNEL_URL, "hetzner_tunnel", "/v1/dispatch");
-      const rawReconcile = env.FACTORY_RUNNER_RECONCILE_URL !== undefined && env.FACTORY_RUNNER_RECONCILE_URL.trim().length > 0 ? env.FACTORY_RUNNER_RECONCILE_URL : `${new URL(dispatchUrl).origin}/v1/reconcile`;
+      const dispatchOrigin = new URL(dispatchUrl).origin;
+      const rawReconcile = env.FACTORY_RUNNER_RECONCILE_URL !== undefined && env.FACTORY_RUNNER_RECONCILE_URL.trim().length > 0 ? env.FACTORY_RUNNER_RECONCILE_URL : `${dispatchOrigin}/v1/reconcile`;
       const reconcileUrl = assertRunnerEndpointAllowed(rawReconcile, "hetzner_tunnel", "/v1/reconcile");
+      if (new URL(reconcileUrl).origin !== dispatchOrigin) {
+        throw new GuardRefusalError("host_not_in_staging_allowlist", 403, "Reconcile origin must match dispatch origin");
+      }
       return { mode: "hetzner_tunnel", dispatchUrl, reconcileUrl };
     }
     default:
@@ -3944,140 +4118,135 @@ function resolveRunnerBridgeConfig(env) {
 function createRunnerTunnelBridge(deps) {
   const nowMs = deps.nowMs ?? (() => Date.now());
   const reconcileTimeoutMs = deps.reconcileTimeoutMs ?? DEFAULT_RECONCILE_TIMEOUT_MS;
-  const reconciler = deps.config.mode === "hetzner_tunnel" ? {
-    async reconcileByOpKey(params) {
-      const reconcileUrl = deps.config.mode === "hetzner_tunnel" ? deps.config.reconcileUrl : "";
-      const url = new URL(reconcileUrl);
-      const timestampSec = String(Math.floor(nowMs() / 1000));
-      const nonce = crypto.randomUUID();
-      const bodyText = JSON.stringify({
-        runId: params.runId,
-        tenantId: params.tenantId,
-        projectId: params.projectId,
-        repoId: params.repoId,
-        stage: params.stage,
-        stageAttempt: params.stageAttempt,
-        executionEpoch: params.executionEpoch,
-        opKey: params.opKey
-      });
-      const bodyBytes = UTF8_ENCODER.encode(bodyText);
-      const signature = await createCanonicalHmacHeader({
-        secret: deps.hmacSecret,
-        direction: "worker-to-runner",
-        method: "POST",
-        path: url.pathname,
-        timestampSec,
-        nonce,
-        opKey: params.opKey,
-        executionEpoch: String(params.executionEpoch),
-        bodyBytes
-      });
-      let res;
-      try {
-        res = await deps.fetcher.fetch(reconcileUrl, {
-          method: "POST",
-          redirect: "error",
-          signal: AbortSignal.timeout(reconcileTimeoutMs),
-          headers: {
-            "content-type": "application/json",
-            "cf-access-client-id": deps.accessClientId,
-            "cf-access-client-secret": deps.accessClientSecret,
-            "soleur-op-key": params.opKey,
-            "x-soleur-timestamp": timestampSec,
-            "x-soleur-nonce": nonce,
-            "x-soleur-execution-epoch": String(params.executionEpoch),
-            "x-soleur-signature": signature
-          },
-          body: bodyText
+  let reconciler;
+  if (deps.config.mode === "hetzner_tunnel") {
+    const reconcileUrl = deps.config.reconcileUrl;
+    const reconcilePath = new URL(reconcileUrl).pathname;
+    reconciler = {
+      async reconcileByOpKey(params) {
+        const timestampSec = String(Math.floor(nowMs() / 1000));
+        const nonce = crypto.randomUUID();
+        const bodyText = JSON.stringify({
+          runId: params.runId,
+          tenantId: params.tenantId,
+          projectId: params.projectId,
+          repoId: params.repoId,
+          stage: params.stage,
+          stageAttempt: params.stageAttempt,
+          executionEpoch: params.executionEpoch,
+          opKey: params.opKey
         });
-      } catch (err) {
-        return {
-          kind: "probe_error",
-          reason: err instanceof Error ? err.name : "reconcile_transport_error"
-        };
-      }
-      if (res.status !== 200) {
-        return { kind: "probe_error", reason: `reconcile_http_${res.status}` };
-      }
-      let parsed;
-      try {
-        parsed = await res.json();
-      } catch {
-        return { kind: "probe_error", reason: "reconcile_invalid_json" };
-      }
-      if (!isRecord(parsed)) {
-        return { kind: "probe_error", reason: "reconcile_malformed_body" };
-      }
-      const kind = parsed["kind"];
-      const opKey = parsed["opKey"];
-      if (typeof opKey !== "string" || opKey !== params.opKey) {
-        return { kind: "probe_error", reason: "reconcile_op_key_mismatch" };
-      }
-      switch (kind) {
-        case "found_running":
-          return { kind: "found_running", opKey };
-        case "not_found":
-          return { kind: "not_found", opKey };
-        case "found_completed": {
-          const outcome = parsed["outcome"];
-          const headSha = parsed["headSha"];
-          if (outcome !== "succeeded" && outcome !== "failed") {
-            return { kind: "probe_error", reason: "reconcile_invalid_outcome" };
-          }
+        const bodyBytes = UTF8_ENCODER.encode(bodyText);
+        const signature = await createCanonicalHmacHeader({
+          secret: deps.hmacSecret,
+          direction: "worker-to-runner",
+          method: "POST",
+          path: reconcilePath,
+          timestampSec,
+          nonce,
+          opKey: params.opKey,
+          executionEpoch: String(params.executionEpoch),
+          bodyBytes
+        });
+        let res;
+        try {
+          res = await deps.fetcher.fetch(reconcileUrl, {
+            method: "POST",
+            redirect: "error",
+            signal: AbortSignal.timeout(reconcileTimeoutMs),
+            headers: {
+              "content-type": "application/json",
+              "cf-access-client-id": deps.accessClientId,
+              "cf-access-client-secret": deps.accessClientSecret,
+              "soleur-op-key": params.opKey,
+              "x-soleur-timestamp": timestampSec,
+              "x-soleur-nonce": nonce,
+              "x-soleur-execution-epoch": String(params.executionEpoch),
+              "x-soleur-signature": signature
+            },
+            body: bodyText
+          });
+        } catch (err) {
           return {
-            kind: "found_completed",
-            opKey,
-            outcome,
-            ...typeof headSha === "string" && headSha.length > 0 ? { headSha } : {}
+            kind: "probe_error",
+            reason: err instanceof Error ? err.name : "reconcile_transport_error"
           };
         }
-        default:
-          return { kind: "probe_error", reason: "reconcile_unknown_kind" };
+        if (res.status !== 200) {
+          await res.body?.cancel().catch(() => {
+            return;
+          });
+          return { kind: "probe_error", reason: `reconcile_http_${res.status}` };
+        }
+        const contentLengthHeader = res.headers.get("content-length");
+        if (contentLengthHeader !== null) {
+          const declaredBytes = Number(contentLengthHeader);
+          if (Number.isFinite(declaredBytes) && declaredBytes > MAX_RECONCILE_RESPONSE_BYTES) {
+            await res.body?.cancel().catch(() => {
+              return;
+            });
+            return { kind: "probe_error", reason: "reconcile_response_too_large" };
+          }
+        }
+        let rawText;
+        try {
+          rawText = await res.text();
+        } catch {
+          return { kind: "probe_error", reason: "reconcile_body_read_error" };
+        }
+        if (rawText.length > MAX_RECONCILE_RESPONSE_BYTES) {
+          return { kind: "probe_error", reason: "reconcile_response_too_large" };
+        }
+        let parsed;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          return { kind: "probe_error", reason: "reconcile_invalid_json" };
+        }
+        if (!isRecord(parsed)) {
+          return { kind: "probe_error", reason: "reconcile_malformed_body" };
+        }
+        const kind = parsed["kind"];
+        const opKey = parsed["opKey"];
+        if (typeof opKey !== "string" || opKey !== params.opKey) {
+          return { kind: "probe_error", reason: "reconcile_op_key_mismatch" };
+        }
+        switch (kind) {
+          case "found_running":
+            return { kind: "found_running", opKey };
+          case "not_found":
+            return { kind: "not_found", opKey };
+          case "found_completed": {
+            const outcome = parsed["outcome"];
+            const headSha = parsed["headSha"];
+            if (outcome !== "succeeded" && outcome !== "failed") {
+              return { kind: "probe_error", reason: "reconcile_invalid_outcome" };
+            }
+            return {
+              kind: "found_completed",
+              opKey,
+              outcome,
+              ...typeof headSha === "string" && headSha.length > 0 ? { headSha } : {}
+            };
+          }
+          default:
+            return { kind: "probe_error", reason: "reconcile_unknown_kind" };
+        }
       }
-    }
-  } : undefined;
+    };
+  }
   return {
     mode: deps.config.mode,
     dispatchUrl: deps.config.dispatchUrl,
-    reconciler,
-    dispatchStage: (input) => dispatchStageOverTunnel({
-      fetcher: deps.fetcher,
-      dispatchUrl: deps.config.dispatchUrl,
-      accessClientId: deps.accessClientId,
-      accessClientSecret: deps.accessClientSecret,
-      hmacSecret: deps.hmacSecret,
-      nonce: input.nonce ?? crypto.randomUUID(),
-      nowMs: nowMs(),
-      ...input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {},
-      payload: input.payload,
-      ...deps.telemetry !== undefined ? { telemetry: deps.telemetry } : {}
-    })
+    reconciler
   };
 }
 
 // src/supabase-run-repo.ts
 var DEFAULT_TIMEOUT_MS = 1e4;
-var RUN_STATUSES = new Set([
-  "pending",
-  "running",
-  "waiting_approval",
-  "waiting_stage",
-  "queued_merge",
-  "succeeded",
-  "failed",
-  "timed_out",
-  "cancelled"
-]);
-var STAGES = new Set([
-  "brainstorm",
-  "plan",
-  "implement",
-  "ci_gate",
-  "review",
-  "approval_wait",
-  "ship",
-  "main_repair"
-]);
+var MAX_RPC_RESPONSE_BYTES = 2 * 1024 * 1024;
+var RUN_STATUSES = ALLOWED_RUN_STATUSES;
+var STAGES = ALLOWED_STAGES;
 var SHIP_SUBSTATES = new Set([
   "none",
   "evaluating_admission",
@@ -4275,16 +4444,20 @@ class SupabasePostgrestRunStateRepository {
         body: JSON.stringify(payload)
       });
     } catch (err) {
+      const errName = err instanceof Error ? err.name : "unknown";
       this.telemetry?.emit({
         event: "supabase_rpc_error",
         level: "error",
         reason: "supabase_rpc_transport_error",
         surface: "supabase_run_repo",
-        extra: { rpc: fnName }
+        extra: { rpc: fnName, errName }
       });
-      throw new Error(`Supabase RPC ${fnName} transport error: ${err instanceof Error ? err.name : "unknown"}`);
+      throw new Error(`Supabase RPC ${fnName} transport error: ${errName}`);
     }
     if (!res.ok) {
+      await res.body?.cancel().catch(() => {
+        return;
+      });
       this.telemetry?.emit({
         event: "supabase_rpc_error",
         level: "error",
@@ -4294,15 +4467,72 @@ class SupabasePostgrestRunStateRepository {
       });
       throw new Error(`Supabase RPC ${fnName} failed with HTTP ${res.status}`);
     }
-    const text = await res.text();
+    const contentLengthHeader = res.headers.get("content-length");
+    if (contentLengthHeader !== null) {
+      const declaredBytes = Number(contentLengthHeader);
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_RPC_RESPONSE_BYTES) {
+        await res.body?.cancel().catch(() => {
+          return;
+        });
+        this.telemetry?.emit({
+          event: "supabase_rpc_error",
+          level: "error",
+          reason: "supabase_response_too_large",
+          surface: "supabase_run_repo",
+          extra: { rpc: fnName }
+        });
+        throw new Error(`Supabase RPC ${fnName} response exceeds byte limit`);
+      }
+    }
+    let text;
+    try {
+      text = await res.text();
+    } catch (err) {
+      const errName = err instanceof Error ? err.name : "unknown";
+      this.telemetry?.emit({
+        event: "supabase_rpc_error",
+        level: "error",
+        reason: "supabase_rpc_transport_error",
+        surface: "supabase_run_repo",
+        extra: { rpc: fnName, errName }
+      });
+      throw new Error(`Supabase RPC ${fnName} body read error: ${errName}`);
+    }
+    if (text.length > MAX_RPC_RESPONSE_BYTES) {
+      this.telemetry?.emit({
+        event: "supabase_rpc_error",
+        level: "error",
+        reason: "supabase_response_too_large",
+        surface: "supabase_run_repo",
+        extra: { rpc: fnName }
+      });
+      throw new Error(`Supabase RPC ${fnName} response exceeds byte limit`);
+    }
     if (text.trim().length === 0) {
       return null;
     }
     try {
       return JSON.parse(text);
     } catch {
+      this.telemetry?.emit({
+        event: "supabase_rpc_error",
+        level: "error",
+        reason: "supabase_invalid_json",
+        surface: "supabase_run_repo",
+        extra: { rpc: fnName }
+      });
       throw new Error(`Supabase RPC ${fnName} returned invalid JSON`);
     }
+  }
+  async rpcRecord(fnName, payload) {
+    const raw = await this.rpc(fnName, payload);
+    if (!isRecord(raw)) {
+      throw new Error(`${fnName} returned non-object payload`);
+    }
+    return raw;
+  }
+  extractReason(raw, fallback) {
+    return typeof raw["reason"] === "string" ? raw["reason"] : fallback;
   }
   async getRun(runId) {
     const raw = await this.rpc("factory_get_run", { p_run_id: runId });
@@ -4319,20 +4549,17 @@ class SupabasePostgrestRunStateRepository {
     }
   }
   async transitionRun(runId, expectedVersion, patch) {
-    const raw = await this.rpc("factory_transition_run", {
+    const raw = await this.rpcRecord("factory_transition_run", {
       p_run_id: runId,
       p_expected_version: expectedVersion,
       p_patch: patch
     });
-    if (!isRecord(raw)) {
-      throw new Error("factory_transition_run returned non-object payload");
-    }
     if (raw["ok"] === true) {
       return { ok: true, state: parseRunState(raw["state"]) };
     }
     return {
       ok: false,
-      reason: typeof raw["reason"] === "string" ? raw["reason"] : "transition_failed"
+      reason: this.extractReason(raw, "transition_failed")
     };
   }
   async listActiveRunsByTenant(tenantId, limit = 100) {
@@ -4343,16 +4570,34 @@ class SupabasePostgrestRunStateRepository {
     if (!Array.isArray(raw)) {
       throw new Error("factory_list_active_runs_by_tenant returned non-array payload");
     }
-    return raw.map((item) => parseRunState(item));
+    return raw.map((item) => {
+      const parsed = parseRunState(item);
+      if (parsed.tenantId !== tenantId) {
+        throw new Error("factory_list_active_runs_by_tenant cross_tenant_mismatch");
+      }
+      return parsed;
+    });
+  }
+  async canEraseTenant(tenantId) {
+    const raw = await this.rpc("factory_can_erase_tenant", {
+      p_tenant_id: tenantId
+    });
+    if (typeof raw !== "boolean") {
+      throw new Error("factory_can_erase_tenant returned non-boolean payload");
+    }
+    return raw;
   }
   async eraseTenantState(tenantId) {
-    const raw = await this.rpc("factory_erase_tenant_state", {
+    const raw = await this.rpcRecord("factory_erase_tenant_state", {
       p_user_id: null,
       p_tenant_id: tenantId,
       p_erase_tenant: true
     });
-    if (!isRecord(raw) || typeof raw["deletedRuns"] !== "number" || typeof raw["deletedApprovals"] !== "number" || typeof raw["deletedIntents"] !== "number") {
+    if (typeof raw["deletedRuns"] !== "number" || typeof raw["deletedApprovals"] !== "number" || typeof raw["deletedIntents"] !== "number" || typeof raw["tenantErased"] !== "boolean") {
       throw new Error("factory_erase_tenant_state returned malformed payload");
+    }
+    if (raw["tenantErased"] !== true) {
+      throw new Error("factory_erase_tenant_state refused tenant erasure");
     }
     return {
       deletedRuns: raw["deletedRuns"],
@@ -4361,76 +4606,61 @@ class SupabasePostgrestRunStateRepository {
     };
   }
   async createApproval(input) {
-    const raw = await this.rpc("factory_create_approval", { p_approval: input });
-    if (!isRecord(raw)) {
-      throw new Error("factory_create_approval returned non-object payload");
-    }
+    const raw = await this.rpcRecord("factory_create_approval", { p_approval: input });
     if (raw["ok"] === true) {
       return { ok: true, approval: parseApprovalRecord(raw["approval"]) };
     }
     return {
       ok: false,
-      reason: typeof raw["reason"] === "string" ? raw["reason"] : "create_approval_failed"
+      reason: this.extractReason(raw, "create_approval_failed")
     };
   }
   async decideApproval(approvalId, decision, decidedBy, nowIso) {
-    const raw = await this.rpc("factory_decide_approval", {
+    const raw = await this.rpcRecord("factory_decide_approval", {
       p_approval_id: approvalId,
       p_decision: decision,
       p_decided_by: decidedBy,
       ...nowIso !== undefined ? { p_now: nowIso } : {}
     });
-    if (!isRecord(raw)) {
-      throw new Error("factory_decide_approval returned non-object payload");
-    }
     if (raw["ok"] === true) {
       return { ok: true, approval: parseApprovalRecord(raw["approval"]) };
     }
     return {
       ok: false,
-      reason: typeof raw["reason"] === "string" ? raw["reason"] : "decide_approval_failed"
+      reason: this.extractReason(raw, "decide_approval_failed")
     };
   }
   async invalidateOnHeadShaChange(runId, newHeadSha, nowIso) {
-    const raw = await this.rpc("factory_invalidate_approvals_on_head_sha_change", {
+    const raw = await this.rpcRecord("factory_invalidate_approvals_on_head_sha_change", {
       p_run_id: runId,
       p_new_head_sha: newHeadSha,
       ...nowIso !== undefined ? { p_now: nowIso } : {}
     });
-    if (!isRecord(raw)) {
-      throw new Error("factory_invalidate_approvals_on_head_sha_change returned non-object payload");
-    }
     if (raw["ok"] === true && typeof raw["invalidatedCount"] === "number") {
       return { ok: true, invalidatedCount: raw["invalidatedCount"] };
     }
     return {
       ok: false,
-      reason: typeof raw["reason"] === "string" ? raw["reason"] : "invalidate_failed"
+      reason: this.extractReason(raw, "invalidate_failed")
     };
   }
   async consumeApprovalAndCreateIntent(input) {
-    const raw = await this.rpc("factory_consume_approval_and_create_intent", { p_input: input });
-    if (!isRecord(raw)) {
-      throw new Error("factory_consume_approval_and_create_intent returned non-object payload");
-    }
+    const raw = await this.rpcRecord("factory_consume_approval_and_create_intent", { p_input: input });
     if (raw["ok"] === true) {
       return { ok: true, intent: parseActionIntentRecord(raw["intent"]) };
     }
     return {
       ok: false,
-      reason: typeof raw["reason"] === "string" ? raw["reason"] : "consume_approval_failed"
+      reason: this.extractReason(raw, "consume_approval_failed")
     };
   }
   async transitionActionIntent(operationId, nextStatus, fencingSeq, guardEpoch) {
-    const raw = await this.rpc("factory_transition_action_intent", {
+    const raw = await this.rpcRecord("factory_transition_action_intent", {
       p_operation_id: operationId,
       p_next_status: nextStatus,
       p_fencing_seq: fencingSeq ?? null,
       p_guard_epoch: guardEpoch ?? null
     });
-    if (!isRecord(raw)) {
-      throw new Error("factory_transition_action_intent returned non-object payload");
-    }
     if (raw["ok"] === true) {
       return {
         ok: true,
@@ -4440,7 +4670,7 @@ class SupabasePostgrestRunStateRepository {
     }
     return {
       ok: false,
-      reason: typeof raw["reason"] === "string" ? raw["reason"] : "transition_intent_failed"
+      reason: this.extractReason(raw, "transition_intent_failed")
     };
   }
 }
@@ -4452,12 +4682,22 @@ function resolveSupabaseRunRepo(env, deps = {}) {
   if (url.length === 0 || key.length === 0) {
     return;
   }
-  return new SupabasePostgrestRunStateRepository({
-    supabaseUrl: url,
-    serviceRoleKey: key,
-    ...deps.telemetry !== undefined ? { telemetry: deps.telemetry } : {},
-    ...deps.fetcher !== undefined ? { fetcher: deps.fetcher } : {}
-  });
+  try {
+    return new SupabasePostgrestRunStateRepository({
+      supabaseUrl: url,
+      serviceRoleKey: key,
+      ...deps.telemetry !== undefined ? { telemetry: deps.telemetry } : {},
+      ...deps.fetcher !== undefined ? { fetcher: deps.fetcher } : {}
+    });
+  } catch (err) {
+    deps.telemetry?.emit({
+      event: "run_repo_misconfigured",
+      level: "error",
+      reason: err instanceof GuardRefusalError ? err.reason : "run_repo_misconfigured",
+      surface: "cf_runtime"
+    });
+    return;
+  }
 }
 function toWorkerEnv(env, deps = {}) {
   const nowMs = deps.nowMs ?? (() => Date.now());
@@ -4512,14 +4752,25 @@ async function runFactoryWorkflowEntrypoint(env, event, step, deps = {}) {
   const tunnelFetcher = deps.tunnelFetcher ?? {
     fetch: (input, init) => fetch(input, { ...init, redirect: "error" })
   };
-  const bridgeConfig = resolveRunnerBridgeConfig(env);
+  let bridgeConfig;
+  try {
+    bridgeConfig = resolveRunnerBridgeConfig(env);
+  } catch (err) {
+    telemetry.emit({
+      event: "runner_bridge_config_refused",
+      level: "error",
+      reason: err instanceof GuardRefusalError ? err.reason : "invalid_dispatch_mode",
+      surface: "workflow",
+      runId: event.payload.runId
+    });
+    throw err;
+  }
   const bridge = createRunnerTunnelBridge({
     config: bridgeConfig,
     accessClientId: env.FACTORY_STAGING_ACCESS_CLIENT_ID,
     accessClientSecret: env.FACTORY_STAGING_ACCESS_CLIENT_SECRET,
     hmacSecret: env.FACTORY_DISPATCH_HMAC_SECRET,
     fetcher: tunnelFetcher,
-    telemetry,
     nowMs
   });
   const artifactStore = new CloudflareR2ArtifactStore(adaptCfR2Bucket(env.ARTIFACT_BUCKET, "eu"), telemetry, nowMs);
@@ -4573,7 +4824,19 @@ class FactoryRunWorkflowEntrypoint extends WorkflowEntrypoint {
 }
 var cf_entrypoint_default = {
   async fetch(request, env) {
-    return createCfRuntimeHandler(env).fetch(request);
+    try {
+      return await createCfRuntimeHandler(env).fetch(request);
+    } catch (err) {
+      const status = err instanceof GuardRefusalError ? err.statusCode : 500;
+      const reason = err instanceof GuardRefusalError ? err.reason : "internal_error";
+      return new Response(JSON.stringify({ reason }), {
+        status,
+        headers: {
+          "content-type": "application/json",
+          "cache-control": "no-store"
+        }
+      });
+    }
   },
   async queue(batch, env) {
     return createCfRuntimeHandler(env).queue(batch);

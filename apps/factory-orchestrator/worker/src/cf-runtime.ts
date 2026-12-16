@@ -77,12 +77,22 @@ export function resolveSupabaseRunRepo(
   if (url.length === 0 || key.length === 0) {
     return undefined;
   }
-  return new SupabasePostgrestRunStateRepository({
-    supabaseUrl: url,
-    serviceRoleKey: key,
-    ...(deps.telemetry !== undefined ? { telemetry: deps.telemetry } : {}),
-    ...(deps.fetcher !== undefined ? { fetcher: deps.fetcher } : {}),
-  });
+  try {
+    return new SupabasePostgrestRunStateRepository({
+      supabaseUrl: url,
+      serviceRoleKey: key,
+      ...(deps.telemetry !== undefined ? { telemetry: deps.telemetry } : {}),
+      ...(deps.fetcher !== undefined ? { fetcher: deps.fetcher } : {}),
+    });
+  } catch (err) {
+    deps.telemetry?.emit({
+      event: "run_repo_misconfigured",
+      level: "error",
+      reason: err instanceof GuardRefusalError ? err.reason : "run_repo_misconfigured",
+      surface: "cf_runtime",
+    });
+    return undefined;
+  }
 }
 
 export function toWorkerEnv(
@@ -191,14 +201,25 @@ export async function runFactoryWorkflowEntrypoint(
   const tunnelFetcher: TunnelFetcher = deps.tunnelFetcher ?? {
     fetch: (input, init) => fetch(input, { ...init, redirect: "error" }),
   };
-  const bridgeConfig = resolveRunnerBridgeConfig(env);
+  let bridgeConfig;
+  try {
+    bridgeConfig = resolveRunnerBridgeConfig(env);
+  } catch (err) {
+    telemetry.emit({
+      event: "runner_bridge_config_refused",
+      level: "error",
+      reason: err instanceof GuardRefusalError ? err.reason : "invalid_dispatch_mode",
+      surface: "workflow",
+      runId: event.payload.runId,
+    });
+    throw err;
+  }
   const bridge = createRunnerTunnelBridge({
     config: bridgeConfig,
     accessClientId: env.FACTORY_STAGING_ACCESS_CLIENT_ID,
     accessClientSecret: env.FACTORY_STAGING_ACCESS_CLIENT_SECRET,
     hmacSecret: env.FACTORY_DISPATCH_HMAC_SECRET,
     fetcher: tunnelFetcher,
-    telemetry,
     nowMs,
   });
 

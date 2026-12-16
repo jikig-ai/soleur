@@ -5,15 +5,19 @@
  * Safety invariants:
  * - Refuses execution without explicit `--live` CLI flag.
  * - Imports positive-allowlist account/host constants from `./live-staging-smoke.ts`
- *   (single source of truth; bans Soleur Keyward and retiring legacy accounts).
+ *   and `../src/contracts.ts` (single source of truth; bans Soleur Keyward, retiring
+ *   legacy accounts, and production Soleur hosts).
  * - Enforces synthetic tenant allowlist `^tenant-staging-(synthetic|dr-[a-z0-9-]{1,32})$`
- *   matching migration `204_factory_orchestrator_state.sql`.
- * - Runs mandatory `finally` cleanup deleting synthetic Postgres rows & erasing R2.
+ *   matching migration `204_factory_orchestrator_state.sql` / `205_factory_orchestrator_state_hardening.sql`.
+ * - Runs mandatory `finally` cleanup deleting synthetic Postgres rows & erasing R2,
+ *   surfacing explicit `cleanup` status in `DrDrillVerdict`.
  */
 
 import {
   GuardRefusalError,
+  PRODUCTION_FORBIDDEN_HOSTS,
   UTF8_ENCODER,
+  isRecord,
   type FactoryApprovalPersistencePort,
   type RunStateRepository,
 } from "../src/contracts.ts";
@@ -30,14 +34,8 @@ import {
 const WORKER_STAGING_HOST_RE = /^soleur-factory-orchestrator-staging\.[a-z0-9-]+\.workers\.dev$/;
 const SUPABASE_HOST_RE = /^([a-z0-9-]+)\.supabase\.co$/;
 const SYNTHETIC_DR_TENANT_RE = /^tenant-staging-(?:synthetic|dr-[a-z0-9-]{1,32})$/;
-const PRODUCTION_FORBIDDEN_HOSTS: ReadonlySet<string> = new Set([
-  "deploy.soleur.ai",
-  "ssh.soleur.ai",
-  "registry.soleur.ai",
-  "app.soleur.ai",
-  "deploy-bridge.soleur.ai",
-]);
 
+const DR_FETCH_TIMEOUT_MS = 15_000;
 const DR3_TELEMETRY_RPO_MAX_MS = 300_000; // 5 min
 const DR4_WORKFLOW_RTO_MAX_MS = 900_000; // 15 min
 const DR5_SUBSTRATE_RTO_MAX_MS = 3_600_000; // 60 min
@@ -119,12 +117,14 @@ export function assertStagingDrDrillSafe(
     );
   }
 
-  const workerUrl = parseHttpsUrlNoCreds(env["FACTORY_WORKER_URL"], "FACTORY_WORKER_URL");
+  // Match Doppler `dev_factory_staging` key (`WORKER_ORIGIN`) while keeping `FACTORY_WORKER_URL` as fallback.
+  const rawWorkerOrigin = env["WORKER_ORIGIN"] ?? env["FACTORY_WORKER_URL"];
+  const workerUrl = parseHttpsUrlNoCreds(rawWorkerOrigin, "WORKER_ORIGIN");
   if (!WORKER_STAGING_HOST_RE.test(workerUrl.hostname.toLowerCase())) {
     throw new GuardRefusalError(
       "host_not_in_staging_allowlist",
       403,
-      "FACTORY_WORKER_URL must target soleur-factory-orchestrator-staging.*.workers.dev",
+      "WORKER_ORIGIN must target soleur-factory-orchestrator-staging.*.workers.dev",
     );
   }
 
@@ -183,9 +183,16 @@ export interface DrCheckOutcome {
   readonly detail: string;
 }
 
+export interface DrCleanupOutcome {
+  readonly postgresOk: boolean;
+  readonly r2Ok: boolean;
+  readonly errors: readonly string[];
+}
+
 export interface DrDrillVerdict {
   readonly ok: boolean;
   readonly checks: readonly DrCheckOutcome[];
+  readonly cleanup: DrCleanupOutcome;
 }
 
 export interface StagingDrDrillDeps {
@@ -196,16 +203,22 @@ export interface StagingDrDrillDeps {
   readonly runRepo: RunStateRepository & FactoryApprovalPersistencePort;
   readonly fetcher: { fetch(input: string, init?: RequestInit): Promise<Response> };
   readonly nowMs?: () => number;
+  readonly requestTimeoutMs?: number;
 }
 
 export async function runStagingDrDrill(deps: StagingDrDrillDeps): Promise<DrDrillVerdict> {
   const nowMs = deps.nowMs ?? (() => Date.now());
-  const checks: DrCheckOutcome[] = [];
-  const runId = "dr-run-1";
-  const approvalId = "dr-appr-1";
-  const operationId = "dr-op-1";
+  const timeoutMs = deps.requestTimeoutMs ?? DR_FETCH_TIMEOUT_MS;
+  const checksById = new Map<DrCheckOutcome["id"], DrCheckOutcome>();
+  const suffix = crypto.randomUUID().replace(/-/g, "").slice(0, 8);
+  const runId = `dr-run-${suffix}`;
+  const approvalId = `dr-appr-${suffix}`;
+  const operationId = `dr-op-${suffix}`;
   const digest = "a".repeat(64);
   const headSha = "b".repeat(40);
+  const cleanupErrors: string[] = [];
+  let postgresCleanupOk = true;
+  let r2CleanupOk = true;
 
   async function callSignedErase(): Promise<Response> {
     const path = `/v1/privacy/tenants/${deps.tenantId}/erase`;
@@ -227,6 +240,7 @@ export async function runStagingDrDrill(deps: StagingDrDrillDeps): Promise<DrDri
     return deps.fetcher.fetch(`${deps.workerOrigin}${path}`, {
       method: "POST",
       redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
       headers: {
         "content-type": "application/json",
         "soleur-op-key": `dr-erase:${nonce}`,
@@ -260,6 +274,12 @@ export async function runStagingDrDrill(deps: StagingDrDrillDeps): Promise<DrDri
     const reread = await deps.runRepo.getRun(runId);
     const dr2Ok = tr.ok && reread !== null && reread.version === 2 && reread.executionEpoch === 2;
     const dr2Elapsed = Math.max(0, nowMs() - dr2Start);
+    checksById.set("DR-2", {
+      id: "DR-2",
+      passed: dr2Ok,
+      elapsedMs: dr2Elapsed,
+      detail: dr2Ok ? "run_state_rpo_zero" : "run_state_occ_mismatch",
+    });
 
     // DR-1: Committed approvals & AuthorizedActionIntent RPO = 0
     const dr1Start = nowMs();
@@ -295,18 +315,11 @@ export async function runStagingDrDrill(deps: StagingDrDrillDeps): Promise<DrDri
         })
       : { ok: false as const, reason: "decide_failed" };
     const dr1Elapsed = Math.max(0, nowMs() - dr1Start);
-    checks.push({
+    checksById.set("DR-1", {
       id: "DR-1",
       passed: createdAppr.ok && decidedAppr.ok && consumedIntent.ok,
       elapsedMs: dr1Elapsed,
       detail: consumedIntent.ok ? "approval_and_intent_rpo_zero" : "approval_or_intent_failed",
-    });
-
-    checks.push({
-      id: "DR-2",
-      passed: dr2Ok,
-      elapsedMs: dr2Elapsed,
-      detail: dr2Ok ? "run_state_rpo_zero" : "run_state_occ_mismatch",
     });
 
     // DR-3: Diagnostic telemetry RPO <= 5 min + Worker /health liveness
@@ -314,10 +327,12 @@ export async function runStagingDrDrill(deps: StagingDrDrillDeps): Promise<DrDri
     const healthRes = await deps.fetcher.fetch(`${deps.workerOrigin}/health`, {
       method: "GET",
       redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
     });
+    await healthRes.body?.cancel().catch(() => undefined);
     const dr3Elapsed = Math.max(0, nowMs() - dr3Start);
     const dr3Ok = healthRes.status === 200 && dr3Elapsed <= DR3_TELEMETRY_RPO_MAX_MS;
-    checks.push({
+    checksById.set("DR-3", {
       id: "DR-3",
       passed: dr3Ok,
       elapsedMs: dr3Elapsed,
@@ -328,32 +343,18 @@ export async function runStagingDrDrill(deps: StagingDrDrillDeps): Promise<DrDri
     const dr4Start = nowMs();
     const staleReject = await deps.runRepo.transitionRun(runId, 2, { executionEpoch: 1 });
     const dr4Elapsed = Math.max(0, nowMs() - dr4Start);
-    const dr4Ok = !staleReject.ok && staleReject.reason === "stale_execution_epoch" && dr4Elapsed <= DR4_WORKFLOW_RTO_MAX_MS;
-    checks.push({
+    const dr4Ok =
+      !staleReject.ok &&
+      staleReject.reason === "stale_execution_epoch" &&
+      dr4Elapsed <= DR4_WORKFLOW_RTO_MAX_MS;
+    checksById.set("DR-4", {
       id: "DR-4",
       passed: dr4Ok,
       elapsedMs: dr4Elapsed,
       detail: dr4Ok ? "workflow_recovery_and_epoch_fence_ok" : "workflow_rto_or_epoch_failed",
     });
 
-    // DR-5: Substrate recovery RTO <= 60 min + Art. 17 erase/tombstone verifiedEmpty
-    const dr5Start = nowMs();
-    const eraseRes = await callSignedErase();
-    let eraseVerified = false;
-    if (eraseRes.status === 200) {
-      const eraseBody = (await eraseRes.json()) as Record<string, unknown>;
-      eraseVerified = eraseBody["status"] === "erased" && eraseBody["verifiedEmpty"] === true;
-    }
-    const dr5Elapsed = Math.max(0, nowMs() - dr5Start);
-    const dr5Ok = eraseVerified && dr5Elapsed <= DR5_SUBSTRATE_RTO_MAX_MS;
-    checks.push({
-      id: "DR-5",
-      passed: dr5Ok,
-      elapsedMs: dr5Elapsed,
-      detail: dr5Ok ? "substrate_rto_and_erase_verified" : `erase_status_${eraseRes.status}`,
-    });
-
-    // DR-6: Zero duplicate deploy/charge on reconciled AuthorizedActionIntent replay
+    // DR-6 runs BEFORE DR-5 so `operationId` still exists in Postgres before Art. 17 erase purges it.
     const dr6Start = nowMs();
     const firstReconcile = await deps.runRepo.transitionActionIntent(operationId, "reconciled", 1, 1);
     const replayReconcile = await deps.runRepo.transitionActionIntent(operationId, "reconciled", 1, 1);
@@ -362,11 +363,40 @@ export async function runStagingDrDrill(deps: StagingDrDrillDeps): Promise<DrDri
       firstReconcile.ok &&
       replayReconcile.ok &&
       replayReconcile.idempotentReplay === true;
-    checks.push({
+    checksById.set("DR-6", {
       id: "DR-6",
       passed: dr6Ok,
       elapsedMs: dr6Elapsed,
       detail: dr6Ok ? "intent_replay_idempotent" : "intent_replay_not_idempotent",
+    });
+
+    // DR-5: Substrate recovery RTO <= 60 min + Art. 17 erase/tombstone verifiedEmpty
+    const dr5Start = nowMs();
+    const eraseRes = await callSignedErase();
+    let eraseVerified = false;
+    let eraseDetail = `erase_status_${eraseRes.status}`;
+    if (eraseRes.status === 200) {
+      try {
+        const parsed: unknown = await eraseRes.json();
+        if (isRecord(parsed) && parsed["status"] === "erased" && parsed["verifiedEmpty"] === true) {
+          eraseVerified = true;
+          eraseDetail = "substrate_rto_and_erase_verified";
+        } else {
+          eraseDetail = "erase_body_not_verified_empty";
+        }
+      } catch {
+        eraseDetail = "erase_invalid_json";
+      }
+    } else {
+      await eraseRes.body?.cancel().catch(() => undefined);
+    }
+    const dr5Elapsed = Math.max(0, nowMs() - dr5Start);
+    const dr5Ok = eraseVerified && dr5Elapsed <= DR5_SUBSTRATE_RTO_MAX_MS;
+    checksById.set("DR-5", {
+      id: "DR-5",
+      passed: dr5Ok,
+      elapsedMs: dr5Elapsed,
+      detail: eraseDetail,
     });
 
     // DR-7: Zero unauthorized side effects (bad HMAC -> 401; erased-tenant callback -> 410)
@@ -374,6 +404,7 @@ export async function runStagingDrDrill(deps: StagingDrDrillDeps): Promise<DrDri
     const badHmacRes = await deps.fetcher.fetch(`${deps.workerOrigin}/v1/callbacks/stage`, {
       method: "POST",
       redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
       headers: {
         "content-type": "application/json",
         "soleur-op-key": "dr-bad-hmac",
@@ -384,6 +415,8 @@ export async function runStagingDrDrill(deps: StagingDrDrillDeps): Promise<DrDri
       },
       body: "{}",
     });
+    await badHmacRes.body?.cancel().catch(() => undefined);
+
     const cbBody = JSON.stringify({
       runId,
       tenantId: deps.tenantId,
@@ -410,6 +443,7 @@ export async function runStagingDrDrill(deps: StagingDrDrillDeps): Promise<DrDri
     const erasedCbRes = await deps.fetcher.fetch(`${deps.workerOrigin}/v1/callbacks/stage`, {
       method: "POST",
       redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
       headers: {
         "content-type": "application/json",
         "soleur-op-key": `${runId}:implement:1`,
@@ -420,9 +454,10 @@ export async function runStagingDrDrill(deps: StagingDrDrillDeps): Promise<DrDri
       },
       body: cbBody,
     });
+    await erasedCbRes.body?.cancel().catch(() => undefined);
     const dr7Elapsed = Math.max(0, nowMs() - dr7Start);
     const dr7Ok = badHmacRes.status === 401 && erasedCbRes.status === 410;
-    checks.push({
+    checksById.set("DR-7", {
       id: "DR-7",
       passed: dr7Ok,
       elapsedMs: dr7Elapsed,
@@ -432,14 +467,53 @@ export async function runStagingDrDrill(deps: StagingDrDrillDeps): Promise<DrDri
     });
   } finally {
     if (deps.runRepo.eraseTenantState !== undefined) {
-      await deps.runRepo.eraseTenantState(deps.tenantId).catch(() => undefined);
+      try {
+        await deps.runRepo.eraseTenantState(deps.tenantId);
+      } catch (err) {
+        postgresCleanupOk = false;
+        cleanupErrors.push(`postgres_cleanup:${err instanceof Error ? err.name : typeof err}`);
+      }
     }
-    await callSignedErase().catch(() => undefined);
+    try {
+      const cleanupRes = await callSignedErase();
+      await cleanupRes.body?.cancel().catch(() => undefined);
+      if (cleanupRes.status !== 200) {
+        r2CleanupOk = false;
+        cleanupErrors.push(`r2_cleanup:http_${cleanupRes.status}`);
+      }
+    } catch (err) {
+      r2CleanupOk = false;
+      cleanupErrors.push(`r2_cleanup:${err instanceof Error ? err.name : typeof err}`);
+    }
   }
 
+  const orderedIds: readonly DrCheckOutcome["id"][] = [
+    "DR-1",
+    "DR-2",
+    "DR-3",
+    "DR-4",
+    "DR-5",
+    "DR-6",
+    "DR-7",
+  ];
+  const checks = orderedIds
+    .map((id) => checksById.get(id))
+    .filter((c): c is DrCheckOutcome => c !== undefined);
+
+  const cleanup: DrCleanupOutcome = {
+    postgresOk: postgresCleanupOk,
+    r2Ok: r2CleanupOk,
+    errors: cleanupErrors,
+  };
+
   return {
-    ok: checks.length === 7 && checks.every((c) => c.passed),
+    ok:
+      checks.length === 7 &&
+      checks.every((c) => c.passed) &&
+      cleanup.postgresOk &&
+      cleanup.r2Ok,
     checks,
+    cleanup,
   };
 }
 
@@ -465,7 +539,13 @@ async function runCli(): Promise<void> {
     privacyHmacSecret,
     callbackHmacSecret,
     runRepo,
-    fetcher: { fetch: (input, init) => fetch(input, init) },
+    fetcher: {
+      fetch: (input, init) =>
+        fetch(input, {
+          ...init,
+          signal: init?.signal ?? AbortSignal.timeout(DR_FETCH_TIMEOUT_MS),
+        }),
+    },
   });
   process.stdout.write(`${JSON.stringify(verdict)}\n`);
   if (!verdict.ok) {
@@ -475,8 +555,15 @@ async function runCli(): Promise<void> {
 
 if (import.meta.main) {
   runCli().catch((err: unknown) => {
-    const msg = err instanceof GuardRefusalError ? err.reason : "dr_drill_failed";
-    process.stderr.write(`${JSON.stringify({ ok: false, reason: msg })}\n`);
+    const payload =
+      err instanceof GuardRefusalError
+        ? { ok: false, reason: err.reason, detail: err.message }
+        : {
+            ok: false,
+            reason: "dr_drill_failed",
+            errName: err instanceof Error ? err.name : typeof err,
+          };
+    process.stderr.write(`${JSON.stringify(payload)}\n`);
     process.exitCode = 1;
   });
 }

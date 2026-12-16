@@ -23,7 +23,7 @@ import {
   runFactoryWorkflowEntrypoint,
   type CfRuntimeEnv,
 } from "./cf-runtime.ts";
-import type { CompoundingMessage } from "./contracts.ts";
+import { GuardRefusalError, type CompoundingMessage } from "./contracts.ts";
 import type { QueueBatchPort } from "./compounding-pipeline.ts";
 import { MainGuardDO } from "./main-guard-do.ts";
 import type { FactoryRunParams } from "./workflow.ts";
@@ -95,7 +95,19 @@ export class FactoryRunWorkflowEntrypoint extends WorkflowEntrypoint<
 
 export default {
   async fetch(request: Request, env: CfRuntimeEnv): Promise<Response> {
-    return createCfRuntimeHandler(env).fetch(request);
+    try {
+      return await createCfRuntimeHandler(env).fetch(request);
+    } catch (err) {
+      const status = err instanceof GuardRefusalError ? err.statusCode : 500;
+      const reason = err instanceof GuardRefusalError ? err.reason : "internal_error";
+      return new Response(JSON.stringify({ reason }), {
+        status,
+        headers: {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        },
+      });
+    }
   },
   async queue(batch: QueueBatchPort<CompoundingMessage>, env: CfRuntimeEnv): Promise<void> {
     return createCfRuntimeHandler(env).queue(batch);

@@ -9,6 +9,17 @@
 /** Strict identifier segment regex for tenant/project/run/artifact/repo path segments. */
 export const SEGMENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
+/** Single-source-of-truth Gate 2/3 staging sink host and forbidden production Soleur hosts. */
+export const ALLOWED_STAGING_HOST = "dispatch-staging.soleur.ai";
+export const PRODUCTION_FORBIDDEN_HOSTS: ReadonlySet<string> = new Set([
+  "deploy.soleur.ai",
+  "ssh.soleur.ai",
+  "registry.soleur.ai",
+  "app.soleur.ai",
+  "deploy-bridge.soleur.ai",
+]);
+export const RAW_DOT_SEGMENT_RE = /(?:^|[\\/])(?:\.|%2e){1,2}(?:[\\/]|$)/i;
+
 /** Control characters (C0 + C1) and Unicode line/paragraph separators (escape-only form). */
 export const CONTROL_OR_SEP_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
 
@@ -148,7 +159,9 @@ export type GuardRefusalReason =
   | "missing_required_secret"
   | "non_eu_jurisdiction_refused"
   | "run_repo_not_configured"
-  | "invalid_dispatch_mode";
+  | "run_repo_misconfigured"
+  | "invalid_dispatch_mode"
+  | "tenant_erase_refused";
 
 export interface HealthSignal {
   readonly source: "ci" | "deploy" | "service_health";
@@ -282,6 +295,7 @@ export interface RunStateRepository {
     patch: Partial<Omit<RunState, "runId" | "tenantId" | "projectId" | "repoId" | "version">>,
   ): Promise<{ readonly ok: true; readonly state: RunState } | { readonly ok: false; readonly reason: string }>;
   listActiveRunsByTenant?(tenantId: string, limit?: number): Promise<readonly RunState[]>;
+  canEraseTenant?(tenantId: string): Promise<boolean>;
   eraseTenantState?(tenantId: string): Promise<{
     readonly deletedRuns: number;
     readonly deletedApprovals: number;
@@ -472,6 +486,8 @@ export type TenantManifestExport =
 
 export interface TenantPurgeOptions {
   readonly maxPages?: number;
+  readonly skipTombstoneInstall?: boolean;
+  readonly existingTombstoneExpiresAtIso?: string;
 }
 
 export interface TenantPurgeResult {
@@ -484,6 +500,7 @@ export interface TenantPurgeResult {
 export interface PrivacyEraseResponse {
   readonly status: "erased" | "incomplete";
   readonly reason?: "art17_purge_incomplete";
+  readonly phase?: "cancel_runs" | "postgres_erase" | "r2_purge";
   readonly tenantId: string;
   readonly deletedCount: number;
   readonly pagesScanned: number;
@@ -888,7 +905,7 @@ export function detectSensitivePatternClass(input: string): SensitivePatternClas
   return null;
 }
 
-const ALLOWED_STAGES: ReadonlySet<string> = new Set<Stage>([
+export const ALLOWED_STAGES: ReadonlySet<string> = new Set<Stage>([
   "brainstorm",
   "plan",
   "implement",
@@ -899,12 +916,19 @@ const ALLOWED_STAGES: ReadonlySet<string> = new Set<Stage>([
   "main_repair",
 ]);
 
-const ALLOWED_RUN_STATUSES: ReadonlySet<string> = new Set<RunStatus>([
+export const ALLOWED_RUN_STATUSES: ReadonlySet<string> = new Set<RunStatus>([
   "pending",
   "running",
   "waiting_approval",
   "waiting_stage",
   "queued_merge",
+  "succeeded",
+  "failed",
+  "timed_out",
+  "cancelled",
+]);
+
+export const TERMINAL_RUN_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>([
   "succeeded",
   "failed",
   "timed_out",

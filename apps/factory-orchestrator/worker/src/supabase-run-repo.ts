@@ -11,6 +11,8 @@
  */
 
 import {
+  ALLOWED_RUN_STATUSES,
+  ALLOWED_STAGES,
   GuardRefusalError,
   isRecord,
   type ApprovalRecord,
@@ -42,29 +44,10 @@ export interface SupabaseRunRepoConfig {
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+const MAX_RPC_RESPONSE_BYTES = 2 * 1024 * 1024;
 
-const RUN_STATUSES: ReadonlySet<string> = new Set<RunStatus>([
-  "pending",
-  "running",
-  "waiting_approval",
-  "waiting_stage",
-  "queued_merge",
-  "succeeded",
-  "failed",
-  "timed_out",
-  "cancelled",
-]);
-
-const STAGES: ReadonlySet<string> = new Set<Stage>([
-  "brainstorm",
-  "plan",
-  "implement",
-  "ci_gate",
-  "review",
-  "approval_wait",
-  "ship",
-  "main_repair",
-]);
+const RUN_STATUSES = ALLOWED_RUN_STATUSES;
+const STAGES = ALLOWED_STAGES;
 
 const SHIP_SUBSTATES: ReadonlySet<string> = new Set<ShipSubstate>([
   "none",
@@ -363,19 +346,19 @@ export class SupabasePostgrestRunStateRepository
         body: JSON.stringify(payload),
       });
     } catch (err) {
+      const errName = err instanceof Error ? err.name : "unknown";
       this.telemetry?.emit({
         event: "supabase_rpc_error",
         level: "error",
         reason: "supabase_rpc_transport_error",
         surface: "supabase_run_repo",
-        extra: { rpc: fnName },
+        extra: { rpc: fnName, errName },
       });
-      throw new Error(
-        `Supabase RPC ${fnName} transport error: ${err instanceof Error ? err.name : "unknown"}`,
-      );
+      throw new Error(`Supabase RPC ${fnName} transport error: ${errName}`);
     }
 
     if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
       this.telemetry?.emit({
         event: "supabase_rpc_error",
         level: "error",
@@ -386,15 +369,76 @@ export class SupabasePostgrestRunStateRepository
       throw new Error(`Supabase RPC ${fnName} failed with HTTP ${res.status}`);
     }
 
-    const text = await res.text();
+    const contentLengthHeader = res.headers.get("content-length");
+    if (contentLengthHeader !== null) {
+      const declaredBytes = Number(contentLengthHeader);
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_RPC_RESPONSE_BYTES) {
+        await res.body?.cancel().catch(() => undefined);
+        this.telemetry?.emit({
+          event: "supabase_rpc_error",
+          level: "error",
+          reason: "supabase_response_too_large",
+          surface: "supabase_run_repo",
+          extra: { rpc: fnName },
+        });
+        throw new Error(`Supabase RPC ${fnName} response exceeds byte limit`);
+      }
+    }
+
+    let text: string;
+    try {
+      text = await res.text();
+    } catch (err) {
+      const errName = err instanceof Error ? err.name : "unknown";
+      this.telemetry?.emit({
+        event: "supabase_rpc_error",
+        level: "error",
+        reason: "supabase_rpc_transport_error",
+        surface: "supabase_run_repo",
+        extra: { rpc: fnName, errName },
+      });
+      throw new Error(`Supabase RPC ${fnName} body read error: ${errName}`);
+    }
+    if (text.length > MAX_RPC_RESPONSE_BYTES) {
+      this.telemetry?.emit({
+        event: "supabase_rpc_error",
+        level: "error",
+        reason: "supabase_response_too_large",
+        surface: "supabase_run_repo",
+        extra: { rpc: fnName },
+      });
+      throw new Error(`Supabase RPC ${fnName} response exceeds byte limit`);
+    }
     if (text.trim().length === 0) {
       return null;
     }
     try {
       return JSON.parse(text) as unknown;
     } catch {
+      this.telemetry?.emit({
+        event: "supabase_rpc_error",
+        level: "error",
+        reason: "supabase_invalid_json",
+        surface: "supabase_run_repo",
+        extra: { rpc: fnName },
+      });
       throw new Error(`Supabase RPC ${fnName} returned invalid JSON`);
     }
+  }
+
+  private async rpcRecord(
+    fnName: string,
+    payload: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const raw = await this.rpc(fnName, payload);
+    if (!isRecord(raw)) {
+      throw new Error(`${fnName} returned non-object payload`);
+    }
+    return raw;
+  }
+
+  private extractReason(raw: Record<string, unknown>, fallback: string): string {
+    return typeof raw["reason"] === "string" ? raw["reason"] : fallback;
   }
 
   async getRun(runId: string): Promise<RunState | null> {
@@ -421,20 +465,17 @@ export class SupabasePostgrestRunStateRepository
     expectedVersion: number,
     patch: Partial<Omit<RunState, "runId" | "tenantId" | "projectId" | "repoId" | "version">>,
   ): Promise<{ readonly ok: true; readonly state: RunState } | { readonly ok: false; readonly reason: string }> {
-    const raw = await this.rpc("factory_transition_run", {
+    const raw = await this.rpcRecord("factory_transition_run", {
       p_run_id: runId,
       p_expected_version: expectedVersion,
       p_patch: patch,
     });
-    if (!isRecord(raw)) {
-      throw new Error("factory_transition_run returned non-object payload");
-    }
     if (raw["ok"] === true) {
       return { ok: true, state: parseRunState(raw["state"]) };
     }
     return {
       ok: false,
-      reason: typeof raw["reason"] === "string" ? raw["reason"] : "transition_failed",
+      reason: this.extractReason(raw, "transition_failed"),
     };
   }
 
@@ -446,7 +487,23 @@ export class SupabasePostgrestRunStateRepository
     if (!Array.isArray(raw)) {
       throw new Error("factory_list_active_runs_by_tenant returned non-array payload");
     }
-    return raw.map((item) => parseRunState(item));
+    return raw.map((item) => {
+      const parsed = parseRunState(item);
+      if (parsed.tenantId !== tenantId) {
+        throw new Error("factory_list_active_runs_by_tenant cross_tenant_mismatch");
+      }
+      return parsed;
+    });
+  }
+
+  async canEraseTenant(tenantId: string): Promise<boolean> {
+    const raw = await this.rpc("factory_can_erase_tenant", {
+      p_tenant_id: tenantId,
+    });
+    if (typeof raw !== "boolean") {
+      throw new Error("factory_can_erase_tenant returned non-boolean payload");
+    }
+    return raw;
   }
 
   async eraseTenantState(tenantId: string): Promise<{
@@ -454,18 +511,21 @@ export class SupabasePostgrestRunStateRepository
     readonly deletedApprovals: number;
     readonly deletedIntents: number;
   }> {
-    const raw = await this.rpc("factory_erase_tenant_state", {
+    const raw = await this.rpcRecord("factory_erase_tenant_state", {
       p_user_id: null,
       p_tenant_id: tenantId,
       p_erase_tenant: true,
     });
     if (
-      !isRecord(raw) ||
       typeof raw["deletedRuns"] !== "number" ||
       typeof raw["deletedApprovals"] !== "number" ||
-      typeof raw["deletedIntents"] !== "number"
+      typeof raw["deletedIntents"] !== "number" ||
+      typeof raw["tenantErased"] !== "boolean"
     ) {
       throw new Error("factory_erase_tenant_state returned malformed payload");
+    }
+    if (raw["tenantErased"] !== true) {
+      throw new Error("factory_erase_tenant_state refused tenant erasure");
     }
     return {
       deletedRuns: raw["deletedRuns"],
@@ -486,16 +546,13 @@ export class SupabasePostgrestRunStateRepository
     readonly requestedBy: string;
     readonly expiresAtIso: string;
   }): Promise<{ readonly ok: true; readonly approval: ApprovalRecord } | { readonly ok: false; readonly reason: string }> {
-    const raw = await this.rpc("factory_create_approval", { p_approval: input });
-    if (!isRecord(raw)) {
-      throw new Error("factory_create_approval returned non-object payload");
-    }
+    const raw = await this.rpcRecord("factory_create_approval", { p_approval: input });
     if (raw["ok"] === true) {
       return { ok: true, approval: parseApprovalRecord(raw["approval"]) };
     }
     return {
       ok: false,
-      reason: typeof raw["reason"] === "string" ? raw["reason"] : "create_approval_failed",
+      reason: this.extractReason(raw, "create_approval_failed"),
     };
   }
 
@@ -505,21 +562,18 @@ export class SupabasePostgrestRunStateRepository
     decidedBy: string,
     nowIso?: string,
   ): Promise<{ readonly ok: true; readonly approval: ApprovalRecord } | { readonly ok: false; readonly reason: string }> {
-    const raw = await this.rpc("factory_decide_approval", {
+    const raw = await this.rpcRecord("factory_decide_approval", {
       p_approval_id: approvalId,
       p_decision: decision,
       p_decided_by: decidedBy,
       ...(nowIso !== undefined ? { p_now: nowIso } : {}),
     });
-    if (!isRecord(raw)) {
-      throw new Error("factory_decide_approval returned non-object payload");
-    }
     if (raw["ok"] === true) {
       return { ok: true, approval: parseApprovalRecord(raw["approval"]) };
     }
     return {
       ok: false,
-      reason: typeof raw["reason"] === "string" ? raw["reason"] : "decide_approval_failed",
+      reason: this.extractReason(raw, "decide_approval_failed"),
     };
   }
 
@@ -528,20 +582,17 @@ export class SupabasePostgrestRunStateRepository
     newHeadSha: string,
     nowIso?: string,
   ): Promise<{ readonly ok: true; readonly invalidatedCount: number } | { readonly ok: false; readonly reason: string }> {
-    const raw = await this.rpc("factory_invalidate_approvals_on_head_sha_change", {
+    const raw = await this.rpcRecord("factory_invalidate_approvals_on_head_sha_change", {
       p_run_id: runId,
       p_new_head_sha: newHeadSha,
       ...(nowIso !== undefined ? { p_now: nowIso } : {}),
     });
-    if (!isRecord(raw)) {
-      throw new Error("factory_invalidate_approvals_on_head_sha_change returned non-object payload");
-    }
     if (raw["ok"] === true && typeof raw["invalidatedCount"] === "number") {
       return { ok: true, invalidatedCount: raw["invalidatedCount"] };
     }
     return {
       ok: false,
-      reason: typeof raw["reason"] === "string" ? raw["reason"] : "invalidate_failed",
+      reason: this.extractReason(raw, "invalidate_failed"),
     };
   }
 
@@ -560,16 +611,13 @@ export class SupabasePostgrestRunStateRepository
     readonly guardEpoch?: number | null;
     readonly nowIso?: string;
   }): Promise<{ readonly ok: true; readonly intent: FactoryActionIntentRecord } | { readonly ok: false; readonly reason: string }> {
-    const raw = await this.rpc("factory_consume_approval_and_create_intent", { p_input: input });
-    if (!isRecord(raw)) {
-      throw new Error("factory_consume_approval_and_create_intent returned non-object payload");
-    }
+    const raw = await this.rpcRecord("factory_consume_approval_and_create_intent", { p_input: input });
     if (raw["ok"] === true) {
       return { ok: true, intent: parseActionIntentRecord(raw["intent"]) };
     }
     return {
       ok: false,
-      reason: typeof raw["reason"] === "string" ? raw["reason"] : "consume_approval_failed",
+      reason: this.extractReason(raw, "consume_approval_failed"),
     };
   }
 
@@ -582,15 +630,12 @@ export class SupabasePostgrestRunStateRepository
     | { readonly ok: true; readonly idempotentReplay: boolean; readonly intent: FactoryActionIntentRecord }
     | { readonly ok: false; readonly reason: string }
   > {
-    const raw = await this.rpc("factory_transition_action_intent", {
+    const raw = await this.rpcRecord("factory_transition_action_intent", {
       p_operation_id: operationId,
       p_next_status: nextStatus,
       p_fencing_seq: fencingSeq ?? null,
       p_guard_epoch: guardEpoch ?? null,
     });
-    if (!isRecord(raw)) {
-      throw new Error("factory_transition_action_intent returned non-object payload");
-    }
     if (raw["ok"] === true) {
       return {
         ok: true,
@@ -600,7 +645,7 @@ export class SupabasePostgrestRunStateRepository
     }
     return {
       ok: false,
-      reason: typeof raw["reason"] === "string" ? raw["reason"] : "transition_intent_failed",
+      reason: this.extractReason(raw, "transition_intent_failed"),
     };
   }
 }

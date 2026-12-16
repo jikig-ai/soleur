@@ -8,7 +8,7 @@ import {
   runFactoryWorkflowEntrypoint,
   type CfRuntimeEnv,
 } from "../src/cf-runtime.ts";
-import { FakeClock, FakeR2Bucket } from "./helpers.ts";
+import { FakeClock, FakeR2Bucket, InMemoryTelemetrySink } from "./helpers.ts";
 
 const SUPABASE_URL = "https://abcdefghij1234567890.supabase.co";
 const SERVICE_KEY = "test-service-role-key-not-live";
@@ -109,6 +109,7 @@ describe("SupabasePostgrestRunStateRepository", () => {
           const path = new URL(String(input)).pathname;
           const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
           if (path.endsWith("/factory_create_run")) {
+            expect((body["p_run"] as Record<string, unknown>)["runId"]).toBe("run-1");
             return new Response(JSON.stringify({ ok: true, state: makeRunState() }), { status: 200 });
           }
           if (path.endsWith("/factory_transition_run")) {
@@ -131,9 +132,15 @@ describe("SupabasePostgrestRunStateRepository", () => {
             );
           }
           if (path.endsWith("/factory_list_active_runs_by_tenant")) {
+            expect(body["p_tenant_id"]).toBe("tenant-staging-synthetic");
+            expect(body["p_limit"]).toBe(100);
             return new Response(JSON.stringify([makeRunState({ runId: "run-a" }), makeRunState({ runId: "run-b" })]), {
               status: 200,
             });
+          }
+          if (path.endsWith("/factory_can_erase_tenant")) {
+            expect(body["p_tenant_id"]).toBe("tenant-staging-synthetic");
+            return new Response(JSON.stringify(true), { status: 200 });
           }
           if (path.endsWith("/factory_erase_tenant_state")) {
             expect(body["p_user_id"]).toBeNull();
@@ -169,8 +176,62 @@ describe("SupabasePostgrestRunStateRepository", () => {
     const active = await repo.listActiveRunsByTenant("tenant-staging-synthetic");
     expect(active.map((r) => r.runId)).toEqual(["run-a", "run-b"]);
 
+    const canErase = await repo.canEraseTenant("tenant-staging-synthetic");
+    expect(canErase).toBe(true);
+
     const erased = await repo.eraseTenantState("tenant-staging-synthetic");
     expect(erased).toEqual({ deletedRuns: 2, deletedApprovals: 1, deletedIntents: 1 });
+  });
+
+  test("fails closed when eraseTenantState returns tenantErased: false, listActiveRunsByTenant returns wrong tenant, or RPC returns invalid JSON", async () => {
+    const telemetry = new InMemoryTelemetrySink();
+    const refusedRepo = new SupabasePostgrestRunStateRepository({
+      supabaseUrl: SUPABASE_URL,
+      serviceRoleKey: SERVICE_KEY,
+      telemetry,
+      fetcher: {
+        fetch: async (input) => {
+          const path = new URL(String(input)).pathname;
+          if (path.endsWith("/factory_erase_tenant_state")) {
+            return new Response(
+              JSON.stringify({
+                scrubbedApprovals: 0,
+                expiredApprovals: 0,
+                deletedRuns: 0,
+                deletedApprovals: 0,
+                deletedIntents: 0,
+                tenantErased: false,
+              }),
+              { status: 200 },
+            );
+          }
+          if (path.endsWith("/factory_list_active_runs_by_tenant")) {
+            return new Response(JSON.stringify([makeRunState({ tenantId: "other-tenant" })]), { status: 200 });
+          }
+          if (path.endsWith("/factory_get_run")) {
+            return new Response("not-json{", { status: 200 });
+          }
+          return new Response("not found", { status: 404 });
+        },
+      },
+    });
+
+    await expect(refusedRepo.eraseTenantState("tenant-staging-synthetic")).rejects.toThrow(/refused tenant erasure/);
+    await expect(refusedRepo.listActiveRunsByTenant("tenant-staging-synthetic")).rejects.toThrow(/cross_tenant_mismatch/);
+    await expect(refusedRepo.getRun("run-1")).rejects.toThrow(/invalid JSON/);
+    expect(telemetry.events.some((e) => e.reason === "supabase_invalid_json")).toBe(true);
+
+    // Half-configured and malformed FACTORY_SUPABASE_* fail closed cleanly without crashing /health.
+    expect(resolveSupabaseRunRepo({ FACTORY_SUPABASE_URL: SUPABASE_URL })).toBeUndefined();
+    expect(resolveSupabaseRunRepo({ FACTORY_SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY })).toBeUndefined();
+    const badUrlTelemetry = new InMemoryTelemetrySink();
+    expect(
+      resolveSupabaseRunRepo(
+        { FACTORY_SUPABASE_URL: "http://insecure.supabase.co", FACTORY_SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY },
+        { telemetry: badUrlTelemetry },
+      ),
+    ).toBeUndefined();
+    expect(badUrlTelemetry.events.some((e) => e.event === "run_repo_misconfigured")).toBe(true);
   });
 
   test("ADR-309 approval lifecycle RPCs (createApproval, decideApproval, invalidateOnHeadShaChange, consumeApprovalAndCreateIntent, transitionActionIntent)", async () => {
@@ -178,9 +239,11 @@ describe("SupabasePostgrestRunStateRepository", () => {
       supabaseUrl: SUPABASE_URL,
       serviceRoleKey: SERVICE_KEY,
       fetcher: {
-        fetch: async (input) => {
+        fetch: async (input, init) => {
           const path = new URL(String(input)).pathname;
+          const reqBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
           if (path.endsWith("/factory_create_approval")) {
+            expect((reqBody["p_approval"] as Record<string, unknown>)["approvalId"]).toBe("appr-1");
             return new Response(
               JSON.stringify({
                 ok: true,
