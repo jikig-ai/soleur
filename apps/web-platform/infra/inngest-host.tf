@@ -587,7 +587,7 @@ resource "hcloud_server" "inngest" {
     # indistinguishable from success.
     precondition {
       condition     = length(local.inngest_user_data_b64gz) <= 32768 && startswith(local.inngest_user_data_plain, "#cloud-config\n")
-      error_message = "inngest user_data is ${length(local.inngest_user_data_b64gz)} B base64gzip'd against Hetzner's 32,768 B cap, or has lost its #cloud-config header. Refusing to plan: a -replace would DESTROY the host and then fail the create (this is exactly what happened 2026-09-08). Shed payload — prose is stripped for free by local.inngest_rationale_strip, so what remains is code."
+      error_message = "inngest user_data is ${nonsensitive(length(local.inngest_user_data_b64gz))} B base64gzip'd against Hetzner's 32,768 B cap, or has lost its #cloud-config header. Refusing to plan: a -replace would DESTROY the host and then fail the create (this is exactly what happened 2026-09-08). Shed payload — prose is stripped for free by local.inngest_rationale_strip, so what remains is code."
     }
     # #6500: var.sentry_dsn is interpolated raw into a YAML block scalar. A trailing newline makes
     # the whole cloud-config unparseable (measured with PyYAML), so the replacement boots with

@@ -61,7 +61,7 @@ const TABLE_FN = functionBody(CODE, "exportSqlTable");
 
 // One entry per table read in `exportSqlTable`. Adding a table read means
 // bumping this on purpose; a site that stops matching fails the count below.
-const EXPECTED_TABLE_READ_SITES = 42;
+const EXPECTED_TABLE_READ_SITES = 44;
 
 const CALL_RE =
   /^describeDbError\(\s*([\w.]+)\s*,\s*([\w.]+)\s*,\s*([\w.]+)\s*\)$/;

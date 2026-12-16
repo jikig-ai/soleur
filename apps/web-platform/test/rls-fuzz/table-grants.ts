@@ -205,6 +205,8 @@ const INTERNAL: Record<string, string> = {
   legal_reauth_event: "service-role RPC-only single-use challenge (migration 184, #12011): no api-role table privilege, reached only via issue/claim/mark SECURITY DEFINER RPCs and record_legal_acceptance",
   // Migration 185 (#12011 PR-D): the acknowledgement marker behind the row_without_event reconciliation. RLS on, no policy, every api role revoked.
   legal_acceptance_ack: "service-role RPC-only acknowledgement marker (migration 185, #12011): no api-role table privilege, written only by ack_legal_acceptance, read only by legal_acceptance_ack_state",
+  // Migration 202 (#11637 PR-3c): B-1 internal-test workspace allowlist. RLS on, zero policies, all api roles revoked; reached only via SECURITY DEFINER RPCs.
+  credential_broker_b1_workspaces: "service-role RPC-only B-1 workspace allowlist (migration 202, #11637 PR-3c): no api-role table privilege, access only via check/upsert/remove/erase SECURITY DEFINER RPCs",
 };
 
 /**
@@ -286,6 +288,10 @@ const OVERRIDES: Record<string, RegistryEntry> = {
   // Migration 200 (Ref #13980, ADR-345): Segment B Beta Tester application intake table.
   // RLS enabled with zero policies; PUBLIC, anon, and authenticated revoked; service_role-only table access.
   "beta_applications": exposed({ service_role: ["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] }, { provenance: "migration 200 (Ref #13980, ADR-345): service_role table access only (RLS enabled with zero policies; PUBLIC, anon, and authenticated revoked)" }),
+  // Migration 202 (#11637 PR-3c): B-1 personnel list & B-11 notice record store.
+  // RLS enabled with zero policies; PUBLIC, anon, authenticated revoked; service_role holds SELECT ONLY for Art. 15 DSAR export (mutations strictly via SECURITY DEFINER RPCs).
+  "credential_broker_b1_personnel": exposed({ service_role: ["SELECT"] }, { provenance: "migration 202 (#11637 PR-3c): service_role SELECT only for Art. 15 DSAR export (dsar-export.ts); mutations strictly via SECURITY DEFINER RPCs; anon/authenticated revoked" }),
+  "credential_broker_b11_notices": exposed({ service_role: ["SELECT"] }, { provenance: "migration 202 (#11637 PR-3c): service_role SELECT only for Art. 15 DSAR export (dsar-export.ts); mutations strictly via SECURITY DEFINER RPCs; anon/authenticated revoked" }),
 };
 
 const SNAPSHOT_GRANTS = parseSnapshotGrants(readFileSync(SNAPSHOT_PATH, "utf8"));

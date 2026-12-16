@@ -279,8 +279,12 @@ describe("one emitter", () => {
     const files = readdirSync(DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts"));
     // PR-3b1 (#11637) adds the interceptor and its pure leaves; none of them logs or captures (the second assertion).
     expect(files.sort()).toEqual([
+      // PR-3c (#11637, CTO T2/T3): B-11 notice version leaf, B-1 store reader, and production channelDepsFactory.
+      "b1-notice-version.ts",
       // PR-3b2 Phase 6 (#11637): the B-1 seam and the posture; its refusals report through egress-chain.ts.
       "b1-seam.ts",
+      "b1-store.ts",
+      "channel-deps.ts",
       "classify.ts",
       "egress-policy.ts",
       "fast-forward.ts",
@@ -300,14 +304,20 @@ describe("one emitter", () => {
       "vend-limits.ts",
       "vend-rpc.ts",
     ]);
-    // CTO fix-round R2 (2026-12-11): the B-1 seam reports exactly one family, an unreadable broker flag read, through the two
-    // debounced observability mirrors, with no vend field and no id (pinned in b1-seam.test.ts). Nothing else in it emits.
-    expect(files.filter((f) => emits(readFileSync(join(DIR, f), "utf8")))).toEqual(["b1-seam.ts", "vend-audit.ts"]);
+    // CTO fix-round R2 (2026-12-11) & PR-3c (CTO T3/R6): b1-seam reports unreadable broker flag reads and channel-deps reports
+    // closed-set non-timeout channel dep failures through the debounced observability mirrors, with no vend field and literal
+    // null first arg. Nothing else in server/credential-broker/ emits except vend-audit.ts.
+    expect(files.filter((f) => emits(readFileSync(join(DIR, f), "utf8")))).toEqual(["b1-seam.ts", "channel-deps.ts", "vend-audit.ts"]);
     const seam = stripComments(readFileSync(join(DIR, "b1-seam.ts"), "utf8"));
     expect(seam).not.toMatch(/\blogger\b|\bSentry\b|@sentry\/|console\./);
     expect([...seam.matchAll(/\b(\w+)\(null, ctx,/g)].map((m) => m[1]).sort()).toEqual(["mirrorWarnWithDebounce", "mirrorWithDebounce"]);
     expect(seam.match(/\bop: "[a-z-]+"/g)).toEqual(['op: "flag-unreadable"']);
     expect(seam.match(/^import \{[^}]*\} from "@\/server\/observability";$/gm)).toEqual(['import { mirrorWarnWithDebounce, mirrorWithDebounce } from "@/server/observability";']);
+    const chDeps = stripComments(readFileSync(join(DIR, "channel-deps.ts"), "utf8"));
+    expect(chDeps).not.toMatch(/\blogger\b|\bSentry\b|@sentry\/|console\./);
+    expect(chDeps.match(/\bop: "[a-z-]+"/g)).toEqual(['op: "channel-dep-failed"']);
+    expect(chDeps.match(/^import \{[^}]*\} from "@\/server\/observability";$/gm)).toEqual(['import { mirrorWithDebounce } from "@/server/observability";']);
+    expect(chDeps).toMatch(/mirrorWithDebounce\(\s*null,/);
     expect(emits('import logger from "@/server/logger";')).toBe(true);
     expect(emits("// logger is not used here")).toBe(false);
   });

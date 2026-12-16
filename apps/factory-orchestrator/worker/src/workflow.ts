@@ -35,7 +35,11 @@ const TERMINAL_STATUSES: ReadonlySet<RunState["status"]> = new Set([
   "cancelled",
 ]);
 
-export type HmacDirection = "worker-to-runner" | "runner-to-worker" | "worker-to-do";
+export type HmacDirection =
+  | "worker-to-runner"
+  | "runner-to-worker"
+  | "worker-to-do"
+  | "control-plane-to-worker";
 
 /**
  * Bijectively encodes a dotted domain event name into Cloudflare Workflows'
@@ -292,7 +296,9 @@ export async function verifyCanonicalHmacHeader(input: {
     !/^\d{9,12}$/.test(input.timestampSec) ||
     input.nonce.length === 0 ||
     input.nonce.length > 128 ||
-    CONTROL_OR_SEP_RE.test(input.nonce)
+    CONTROL_OR_SEP_RE.test(input.nonce) ||
+    CONTROL_OR_SEP_RE.test(input.opKey) ||
+    CONTROL_OR_SEP_RE.test(input.executionEpoch)
   ) {
     return { ok: false, reason: "invalid_signature" };
   }
@@ -351,6 +357,7 @@ export type DispatchOutcome =
   | { readonly kind: "retryable_upstream"; readonly status: 429 | 502 | 503 }
   | { readonly kind: "reconcile_by_op_key"; readonly status: 504 | 524 | 0; readonly reason: string }
   | { readonly kind: "transport_or_redirect_error"; readonly reason: string }
+  | { readonly kind: "tenant_erased"; readonly status: 410 }
   | { readonly kind: "unexpected_status"; readonly status: number };
 
 /**
@@ -583,6 +590,7 @@ export class FactoryRunWorkflow {
   private readonly runRepo: RunStateRepository;
   private readonly telemetry: TelemetrySink;
   private readonly reconciler: ExternalReconcilePort | undefined;
+  private readonly isTenantErased: ((tenantId: string) => Promise<boolean>) | undefined;
   private readonly nowMs: () => number;
 
   constructor(deps: {
@@ -594,6 +602,7 @@ export class FactoryRunWorkflow {
     readonly runRepo: RunStateRepository;
     readonly telemetry?: TelemetrySink;
     readonly reconciler?: ExternalReconcilePort;
+    readonly isTenantErased?: (tenantId: string) => Promise<boolean>;
     readonly nowMs?: () => number;
   }) {
     this.tunnelFetcher = deps.tunnelFetcher;
@@ -604,6 +613,7 @@ export class FactoryRunWorkflow {
     this.runRepo = deps.runRepo;
     this.telemetry = deps.telemetry ?? NOOP_TELEMETRY;
     this.reconciler = deps.reconciler;
+    this.isTenantErased = deps.isTenantErased;
     this.nowMs = deps.nowMs ?? (() => Date.now());
   }
 
@@ -613,11 +623,28 @@ export class FactoryRunWorkflow {
    */
   private async commitTerminalOutcome(
     params: FactoryRunParams,
-    targetStatus: "succeeded" | "timed_out" | "failed",
+    targetStatus: "succeeded" | "timed_out" | "failed" | "cancelled",
     terminationReason?: string,
   ): Promise<"succeeded" | "timed_out" | "failed" | "cancelled"> {
     const current = await this.runRepo.getRun(params.runId);
     if (current === null) {
+      if (
+        (targetStatus === "cancelled" && terminationReason === "tenant_erased") ||
+        (this.isTenantErased !== undefined && (await this.isTenantErased(params.tenantId)))
+      ) {
+        // Control-plane Art. 17 cascade may delete the Postgres run row concurrently
+        // (including while parked in waitForEvent); terminate gracefully as cancelled.
+        if (targetStatus !== "cancelled") {
+          this.telemetry.emit({
+            event: "workflow_tenant_erased_cancelled",
+            level: "warning",
+            reason: "tenant_erased",
+            surface: "workflow",
+            runId: params.runId,
+          });
+        }
+        return "cancelled";
+      }
       this.telemetry.emit({
         event: "run_state_missing",
         level: "error",
@@ -693,8 +720,11 @@ export class FactoryRunWorkflow {
         ? "commit-run-outcome"
         : `commit-run-outcome-attempt-${params.stageAttempt}`;
 
-    const dispatchOutcome = await step.do(dispatchStepName, async () =>
-      dispatchStageOverTunnel({
+    const dispatchOutcome = await step.do<DispatchOutcome>(dispatchStepName, async () => {
+      if (this.isTenantErased !== undefined && (await this.isTenantErased(params.tenantId))) {
+        return { kind: "tenant_erased", status: 410 };
+      }
+      return dispatchStageOverTunnel({
         fetcher: this.tunnelFetcher,
         dispatchUrl: this.dispatchUrl,
         accessClientId: this.accessClientId,
@@ -714,8 +744,8 @@ export class FactoryRunWorkflow {
           timeoutMs: params.timeoutMs,
         },
         telemetry: this.telemetry,
-      }),
-    );
+      });
+    });
 
     let effectiveDispatchOutcome: DispatchOutcome = dispatchOutcome;
     let recordedReconcileResult: ExternalReconcileResult | undefined;
@@ -802,8 +832,11 @@ export class FactoryRunWorkflow {
               params.stageAttempt === 1
                 ? "redispatch-stage-after-reconcile"
                 : `redispatch-stage-after-reconcile-attempt-${params.stageAttempt}`;
-            const retryOutcome = await step.do(retryStepName, async () =>
-              dispatchStageOverTunnel({
+            const retryOutcome = await step.do<DispatchOutcome>(retryStepName, async () => {
+              if (this.isTenantErased !== undefined && (await this.isTenantErased(params.tenantId))) {
+                return { kind: "tenant_erased", status: 410 };
+              }
+              return dispatchStageOverTunnel({
                 fetcher: this.tunnelFetcher,
                 dispatchUrl: this.dispatchUrl,
                 accessClientId: this.accessClientId,
@@ -823,9 +856,22 @@ export class FactoryRunWorkflow {
                   timeoutMs: params.timeoutMs,
                 },
                 telemetry: this.telemetry,
-              }),
-            );
+              });
+            });
             effectiveDispatchOutcome = retryOutcome;
+            if (retryOutcome.kind === "tenant_erased") {
+              this.telemetry.emit({
+                event: "workflow_tenant_erased_cancelled",
+                level: "warning",
+                reason: "tenant_erased",
+                surface: "workflow",
+                runId: params.runId,
+              });
+              const finalStatus = await step.do(commitStepName, async () =>
+                this.commitTerminalOutcome(params, "cancelled", "tenant_erased"),
+              );
+              return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
+            }
             if (
               retryOutcome.kind === "accepted" ||
               retryOutcome.kind === "duplicate_in_flight" ||
@@ -865,6 +911,23 @@ export class FactoryRunWorkflow {
           }
         }
         break;
+      }
+      case "tenant_erased": {
+        this.telemetry.emit({
+          event: "workflow_tenant_erased_cancelled",
+          level: "warning",
+          reason: "tenant_erased",
+          surface: "workflow",
+          runId: params.runId,
+        });
+        const finalStatus = await step.do(commitStepName, async () =>
+          this.commitTerminalOutcome(params, "cancelled", "tenant_erased"),
+        );
+        return {
+          status: finalStatus,
+          dispatchOutcome: effectiveDispatchOutcome,
+          ...(recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}),
+        };
       }
       case "unexpected_sync_200":
       case "auth_rejected":

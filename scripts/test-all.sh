@@ -253,8 +253,8 @@ _PRINT_PATHS_REQ=0
 # enum, or a non-affected TEST_GROUP (post-parse validation below).
 _AFF_SCOPE=branch
 _AFF_SCOPE_REQ=0
-# --jobs=N / SOLEUR_TEST_JOBS (#8231): the local parallel-scheduler width.
-# Unset resolves to SERIAL — the explicit, measured default (see the mode
+# --jobs=N / SOLEUR_TEST_JOBS (#8231, #14131): the parallel-scheduler width (local
+# and opt-in CI). Unset resolves to SERIAL — the explicit, measured default (see the mode
 # resolution block and knowledge-base/project/plans/2026-10-27-fix-8231-parallel-testall-plan.md).
 # `auto` resolves the width from measured host capacity; an explicit N is
 # validated (exit 2 on a malformed value) and clamped to that capacity. The
@@ -425,17 +425,17 @@ declines fifteen self-test mutation batteries whose subject the diff does not to
                         staged (the index — what the pre-commit hook gates on).
                         Selects on the INDEX only: committed edits are not in that
                         window, and a NEW suite is selected only if its files are staged.
-  --jobs=N|auto         parallel suite scheduling width (#8231). SOLEUR_TEST_JOBS
-                        is the env spelling; the flag wins. Unset runs serial —
-                        the measured default while the #7376 interference
-                        diagnosis is open. `auto` measures the host
+  --jobs=N|auto         parallel suite scheduling width (#8231, #14131). SOLEUR_TEST_JOBS
+                        is the env spelling; the flag wins. Unset or jobs=1 runs
+                        silent serial (local and CI). `auto` measures the host
                         (nproc + MemAvailable) and resolves a capped width; an
                         explicit N is clamped to that capacity. Only suite-body
                         execution is concurrent: verdict lines print in
                         registration order after drain, and the exit contract
-                        is unchanged. Serial fallback (announced) on: CI,
-                        bash < 5.1, jobs=1, the advisory lock not held, the
-                        lane table unreadable, or a resolved width of 1.
+                        is unchanged. Serial fallback (announced) on: bash < 5.1,
+                        the advisory lock not held (local runs, or CI with
+                        SOLEUR_DISABLE_SESSION_STATE=1), the lane table
+                        unreadable, or a resolved width of 1.
   --enumerate           emit the leg's assigned registration labels; runs nothing.
   --enumerate-commands  emit each registration's argv as SUITE_COMMAND records.
   --capacity            report whether the box can absorb another full gate.
@@ -1484,6 +1484,13 @@ export -n SOLEUR_PJ_PROVISIONAL_FILE
 # inherit the control and run FIFO, turning its backfill arms red and mislabelling the control reading.
 export -n SOLEUR_PJ_FIFO
 
+# #14131: ci.yml exports TEST_TIMING_LOG into the step env. Keep the shell variable
+# readable by this outer runner while preventing spawned suites (which may invoke a
+# nested test-all.sh) from inheriting the path and appending concurrently into the
+# outer shard's suite-timings.tsv. Placed before the local weight-drift default so
+# test-all-weight-drift.test.sh M6 continues to guard that site independently.
+export -n TEST_TIMING_LOG
+
 # `_ENUMERATE == 0` is a genuine exemption, not a hole: this refusal exists because concurrent
 # full-gate runs inflate each other's timings, and an enumerate pass starts NO suite and takes
 # NO lock, so it can inflate nothing. Without the exemption the shard-totality guard could not
@@ -2245,15 +2252,19 @@ _pj_resolve_run_mode() {
   # Enumerate/print paths never execute a suite — resolve silently.
   (( _ENUMERATE == 1 || _PRINT_SELECTION == 1 )) && return 0
   # Fallback precedence — the FIRST matching condition names the banner.
-  if [[ -n "${CI:-}" ]]; then _pj_say_serial "ci (shards already isolate the battery)"; return 0; fi
+  if [[ "$want" != "auto" ]] && (( 10#$want == 1 )); then return 0; fi  # explicit serial, silent
   if (( BASH_VERSINFO[0] < 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] < 1) )); then
     _pj_say_serial "bash<5.1 (wait -n -p unavailable)"; return 0
   fi
-  if [[ "$want" != "auto" ]] && (( 10#$want == 1 )); then return 0; fi  # explicit serial, silent
   if ! declare -F lane_tokens_for >/dev/null 2>&1 || ! declare -F lane_tokens_has_star >/dev/null 2>&1; then
     _pj_say_serial "lane-table-unavailable (scripts/lib/test-suite-lanes.sh)"; return 0
   fi
-  if (( _pj_lock_held != 1 )); then
+  # Under CI (truthy CI=true or CI=1 — never falsy CI=false/CI=0), each matrix
+  # shard runs on an isolated ephemeral runner VM where tc_acquire intentionally
+  # skips the cross-worktree advisory lock (LOCK_SKIPPED_CI, ADR-133 Decision 3).
+  # Honor SOLEUR_DISABLE_SESSION_STATE=1 uniformly in both local and CI runs
+  # (matching tc_acquire's precedence in scripts/lib/test-contention.sh).
+  if (( _pj_lock_held != 1 )) && [[ ( "${CI:-}" != "true" && "${CI:-}" != "1" ) || "${SOLEUR_DISABLE_SESSION_STATE:-}" == "1" ]]; then
     _pj_say_serial "lock-not-held (the advisory lock was skipped, unavailable or contended)"; return 0
   fi
   local nproc_v mem_mb per_cap ceiling width

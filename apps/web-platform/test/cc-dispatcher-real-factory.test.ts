@@ -509,12 +509,12 @@ vi.mock("@/server/credential-broker/b1-seam", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/credential-broker/b1-seam")>();
   return {
     ...actual,
-    resolveBrokerPosture: ((...a: Parameters<typeof actual.resolveBrokerPosture>) => {
+    resolveBrokerPosture: (async (...a: Parameters<typeof actual.resolveBrokerPosture>) => {
       if (brokerRow.scopeAfterSeam) {
         const scope = actual.__sessionScopeOrRefuseForTests(a[0]);
         return "kind" in scope ? scope : { kind: "admitted", admission: {} };
       }
-      return brokerRow.posture ?? actual.resolveBrokerPosture(...a);
+      return brokerRow.posture ?? (await actual.resolveBrokerPosture(...a));
     }) as typeof actual.resolveBrokerPosture,
     startBrokerChain: (async (...a: Parameters<typeof actual.startBrokerChain>) =>
       brokerRow.chain ?? actual.startBrokerChain(...a)) as typeof actual.startBrokerChain,

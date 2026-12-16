@@ -237,6 +237,7 @@ import { createEgressChainNoticeHook } from "./egress-chain-notice-hook";
 import {
   BROKER_LIVE_PROMPT_ADDENDUM,
   brokerFlagReadsOff,
+  createBrokerChannelDepsFactory,
   readBrokerFlagForDispatch,
   resolveBrokerPosture,
   startBrokerChain,
@@ -3237,7 +3238,7 @@ export const realSdkQueryFactory: QueryFactory = async (
     const brokerPosture: BrokerPosture =
       // (`runRepoLifecycle` already implies a writable sandbox: the mode type has no read-only repo-lifecycle arm.)
       mode.runRepoLifecycle && brokerFlagRead !== null
-        ? resolveBrokerPosture(
+        ? await resolveBrokerPosture(
             {
               conversationId: args.conversationId,
               workspaceId: activeWorkspaceId,
@@ -4221,6 +4222,10 @@ export const realSdkQueryFactory: QueryFactory = async (
           const started = await startBrokerChain(brokerPosture.admission, {
             spawnForwarder: () => spawnEgressForwarder(args.conversationId, activeWorkspaceId, egressEpochAtGrant, { chain: true }),
             armForwarder: armEgressForwarder,
+            channelDepsFactory: createBrokerChannelDepsFactory({
+              allowedRepositories: brokerPosture.admission.scope?.repositories ?? [],
+              sendToClient: defaultSendToClient,
+            }),
           });
           brokerNoticeGeneration = started.generation;
           if (started.kind === "live") {

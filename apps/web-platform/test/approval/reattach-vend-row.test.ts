@@ -255,7 +255,7 @@ describe("founder-facing readers of a vend row (CPO, W2)", () => {
     expect(src).not.toMatch(/canonical_action|requested_by_user_id|\.select\(\s*["'`]\*/);
   });
 
-  it("the readers of stored approval rows are exactly the four covered here", () => {
+  it("the readers of stored approval rows are exactly the five covered here", () => {
     const root = join(__dirname, "..", "..");
     const walk = (d: string): string[] =>
       readdirSync(d, { withFileTypes: true }).flatMap((e) =>
@@ -277,6 +277,9 @@ describe("founder-facing readers of a vend row (CPO, W2)", () => {
       "server/approval/inbox-enrich.ts",
       "server/approval/reattach.ts",
       "server/approval/vend-gate.ts",
+      // #11637 PR-3c (CLO L28(b)): production channelDepsFactory listLive reader, strictly filtered to
+      // CREDENTIAL_VEND_TOOL + binding.{conversationId,workspaceId,requesterUserId} and renders nothing.
+      "server/credential-broker/channel-deps.ts",
     ]);
   });
 });

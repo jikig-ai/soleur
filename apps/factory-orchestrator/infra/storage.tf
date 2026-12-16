@@ -26,6 +26,19 @@ resource "cloudflare_r2_bucket_lifecycle" "factory_artifact_store_eu" {
 
   rules = [
     {
+      id      = "erased-tenants-30d"
+      enabled = true
+      conditions = {
+        prefix = "v1/erased-tenants/"
+      }
+      delete_objects_transition = {
+        condition = {
+          max_age = 2592000
+          type    = "Age"
+        }
+      }
+    },
+    {
       id      = "forensic-transcripts-30d"
       enabled = true
       conditions = {

@@ -449,3 +449,12 @@ apps/web-platform/server/kb-sync-held-refresh.ts
 # logs an id: 8-hex hash prefixes only (CLO L1).
 apps/web-platform/server/workspace-tree-erasure-reconciler.ts
 apps/web-platform/server/workspace-tree-orphan-sweep.ts
+
+# 2026-12-15 (#11637 PR-3c, CTO T2/T3) — Credential broker B-1/B-11 admission store reader and production
+# egress-chain channel dependencies. PERMANENT: both call strictly service-role-only SECURITY DEFINER RPCs
+# (`check_credential_broker_b1_admission` in migration 202; `list_live_approvals`, `consume_approval`, and
+# `create_vend_approval_request` in migrations 180/198) through `toApprovalRpcClient(createServiceClient())` —
+# same posture as `server/approval/gate.ts`. Neither reads any table directly and neither imports `decide.ts`
+# or `ws-handler.ts`.
+apps/web-platform/server/credential-broker/b1-store.ts
+apps/web-platform/server/credential-broker/channel-deps.ts

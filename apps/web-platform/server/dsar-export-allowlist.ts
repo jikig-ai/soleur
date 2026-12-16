@@ -354,6 +354,17 @@ export const DSAR_TABLE_ALLOWLIST: Readonly<Record<string, DsarTableSpec>> = {
   // (contact_id, user_id) ON DELETE CASCADE (swept with the contact).
   beta_contact_access_log: { ownerField: "user_id", article: "15" },
 
+  // Credential broker PR-3c (#11637, migration 202, PA-43, AC-C1 / AC-L10) —
+  // internal State-B Jikigai personnel list and per-(member, workspace) B-11
+  // prior-information notice record store (Art. 6(1)(f) GDPR). Both tables
+  // grant SELECT ONLY to service_role so the DSAR worker reads them cleanly
+  // without breaking exports for non-personnel users (0 rows). Art. 15 ACCESS
+  // only (controller-maintained eligibility and compliance notice records, not
+  // Art. 20 user-provided portable content). Art. 17 erasure runs explicitly
+  // via erase_credential_broker_b1_b11_user (account-delete.ts step 5.17) plus
+  // ON DELETE CASCADE from public.users.
+  credential_broker_b1_personnel: { ownerField: "user_id", article: "15" },
+  credential_broker_b11_notices: { ownerField: "user_id", article: "15" },
 };
 
 /**
@@ -632,6 +643,18 @@ export const DSAR_TABLE_EXCLUSIONS: Readonly<Record<string, string>> = {
     "access is answered through legal@jikigai.com, and the matching ack rows can be produced " +
     "on request with the legal_acceptance rows (procedure: the DSAR and notice note, " +
     "Addendum 2026-11-06).",
+  // #11637 PR-3c (migration 202, PA-43, AC-C1 / AC-L10): internal-test B-1 workspace & repository
+  // allowlist. Holds (workspace_id, allowed_repositories, added_at) with no user_id column and zero
+  // api-role table privileges (service_role RPC-only). Solo memberless workspace rows are cleaned up
+  // by erase_credential_broker_b1_b11_user (account-delete.ts step 5.17) plus ON DELETE CASCADE.
+  credential_broker_b1_workspaces:
+    "Migration 202 internal-test B-1 workspace and Jikigai-owned repository allowlist " +
+    "(#11637 PR-3c, PA-43, Art. 6(1)(f)). Keyed solely on workspace_id with no user_id " +
+    "column and zero table privileges for any api role (service_role RPC-only); " +
+    "personal-data stores credential_broker_b1_personnel and credential_broker_b11_notices " +
+    "are exported in DSAR_TABLE_ALLOWLIST under Art. 15. Art. 17 cleans memberless solo " +
+    "workspace rows via erase_credential_broker_b1_b11_user (account-delete.ts step 5.17) " +
+    "plus ON DELETE CASCADE from public.workspaces.",
 };
 
 /**

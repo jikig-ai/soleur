@@ -6,7 +6,7 @@
 |---|---|
 | `soleur:ship` / `soleur:work` affected gate (`plugins/soleur/scripts/affected-tests.sh`, local) | Nothing — since #12013 the gate hands the runner `SOLEUR_TEST_JOBS=4` itself (not for `--full`, not under `CI`, never over a width you set). A bare `bash scripts/test-all.sh` is still serial. |
 | A long local `--full` or big affected run on a developer workstation with headroom | `SOLEUR_TEST_JOBS=auto bash scripts/test-all.sh --full` (or `--jobs=N`). |
-| CI | Never — CI already parallelizes by shard (`SCRIPTS_SHARD`, `test-scripts N/8`). The `CI` env var forces the serial fallback; a local-style pool inside a shard would oversubscribe the runner. |
+| CI | Serial by default — unset `SOLEUR_TEST_JOBS` stays silent serial. Explicit `SOLEUR_TEST_JOBS=N` (or `--jobs=N`) is opt-in under truthy `CI=true`/`CI=1` (honored without the cross-worktree advisory lock unless `SOLEUR_DISABLE_SESSION_STATE=1`). `.github/workflows/ci.yml` currently remains serial pending `#14159` + `#14252` (see `ci-test-scripts-sharding.md` and `ADR-238`). |
 | Sharing the host with heavy work, or an unexplained flake you suspect is scheduling | `SOLEUR_TEST_JOBS=1` (or just unset it) — the serial fallback is always one knob away. |
 
 ## What parallel mode guarantees
@@ -16,13 +16,13 @@
 - Concurrency is capped from **measured** host capacity: `min(nproc, MemAvailable/512MB, 8)`, clamped further if you ask for more.
 - Shared-resource suites serialize by resource token (`scripts/lib/test-suite-lanes.sh`); a `*` suite runs alone, at the drain.
 - Launch order is a conservative **backfill** (#12013): a suite blocked on a token no longer idles free slots; a later suite launches only if it conflicts with no live suite and with nothing still queued ahead of it, so suites that share a token keep registration order. A `*` suite is **parked** (#12231): it holds nothing back, and launches alone at the drain, after every non-`*` suite and in registration order among the `*` suites (a budget kill before the drain leaves it unrun; CI still runs it). `SOLEUR_PJ_FIFO=1` restores the previous strict FIFO (the A/B control of a timing measurement; not a tuning knob). Finished workers are reaped only when the pool saturates or at drain, so a stale token holder can delay later suites until then (known limit, tracked under #12013).
-- A run goes wide **only while holding the repo-global advisory lock** — cross-worktree serialization is never weakened.
+- Locally, a run goes wide **only while holding the repo-global advisory lock** — cross-worktree serialization is never weakened. Under truthy `CI=true`/`CI=1` (ephemeral isolated runner VM where `tc_acquire` skips the cross-worktree lock), explicit width opt-in engages the pool without the local lock unless `SOLEUR_DISABLE_SESSION_STATE=1` is set (which forces `reason=lock-not-held` in both local and CI runs).
 
 ## Serial fallback — every way to get it
 
 1. `SOLEUR_TEST_JOBS=1` / `--jobs=1` — explicit serial.
 2. Unset the knob when calling the runner directly — the runner's own default stays serial (the #7376 interference diagnosis closed 2026-10-20; flipping the runner default is a separate decision with no tracker yet, so it stays serial). The affected gate in `affected-tests.sh` supplies width 4 itself; to opt that out, set `SOLEUR_TEST_JOBS=1` (an operator `--jobs` flag cannot reach the runner through that script).
-3. Requested-but-denied conditions degrade automatically with a named banner (`[parallel] serial fallback — reason=...`): `CI` set, bash < 5.1, lane table missing, advisory lock not held, resolved width 1, or an unwritable capture dir.
+3. Requested-but-denied conditions degrade automatically with a named banner (`[parallel] serial fallback — reason=...`): bash < 5.1, lane table missing, advisory lock not held (locally, under falsy `CI=false`/`CI=0`, or when `SOLEUR_DISABLE_SESSION_STATE=1` is set), resolved width 1, or an unwritable capture dir.
 
 ## Tuning
 
