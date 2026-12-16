@@ -1222,7 +1222,7 @@ describe("#3165/#3166/#3167/#3168/#3996 marketing copy invariants", () => {
     const sub = html.match(/<p class="hero-sub">([\s\S]*?)<\/p>/);
     expect(sub, "homepage has a hero-sub line").not.toBeNull();
     const text = sub![1];
-    expect(text).toContain("an AI CTO and AI engineering team that ships, operates and maintains your SaaS");
+    expect(text).toContain("an AI CTO and AI engineering team that help you ship, operate and maintain your SaaS");
     expect(text, "control sentence scoped to production releases (C2)").toContain(
       "You approve every production release before it ships",
     );
@@ -3195,6 +3195,33 @@ describe("pillar/cluster link graph — entry-point + mesh coverage", () => {
     ]) {
       expect(hasHref(ae, url), `agentic-engineering links ${url}`).toBe(true);
     }
+  });
+  test("retired Wave 2b 'operates' / 'We operate' hero copy stays absent across core marketing pages", () => {
+    const corePages = [
+      "index.html",
+      "ai-cto/index.html",
+      "about/index.html",
+      "getting-started/index.html",
+      "vision/index.html",
+      "company-as-a-service/index.html",
+      "claude-code-plugins/index.html",
+      "pricing/index.html",
+      "llms.txt",
+    ];
+    for (const rel of corePages) {
+      const content = readSite(rel);
+      expect(
+        content,
+        `${rel} still contains retired 'We operate the agentic software factory for you'`,
+      ).not.toMatch(/We\s+operate\s+the\s+agentic\s+software\s+factory\s+for\s+you/i);
+      expect(
+        content,
+        `${rel} still contains retired 'ships, operates and maintains'`,
+      ).not.toMatch(/\bships,\s+operates,?\s+and\s+maintains\b/i);
+    }
+    const home = readSite("index.html");
+    expect(home).toContain("help you ship, operate and maintain your SaaS");
+    expect(home).toContain("Get access to an agentic software factory");
   });
 });
 

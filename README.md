@@ -1,6 +1,6 @@
 # soleur
 
-Your AI Engineering Department: the technical co-founder you never had to hire, an AI CTO and AI engineering team that ships, operates and maintains your SaaS, while you approve every production release through a pull request in your own GitHub repository. Hand-picked beta for SaaS founders: [apply as a Beta Tester](https://soleur.ai/pricing/#apply).
+Your AI Engineering Department: the technical co-founder you never had to hire, an AI CTO and AI engineering team that help you ship, operate and maintain your SaaS, while you approve every production release through a pull request in your own GitHub repository. Hand-picked beta for SaaS founders: [apply as a Beta Tester](https://soleur.ai/pricing/#apply).
 
 This repository holds the self-hosted Soleur plugin, the developer path: free and source-available under BSL 1.1, running in your own coding harness (Claude Code, Grok Build, Codex, Devin CLI, or OpenCode), with you paying your own model usage.
 

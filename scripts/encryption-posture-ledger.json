@@ -1414,8 +1414,8 @@
    "provider": "Better Stack",
    "tier": "tier-1",
    "procurement_status": "active",
-   "compliance_posture_key": "Better Stack s.r.o.",
-   "dpa_status": "not-executed",
+   "compliance_posture_key": "Better Stack, Inc.",
+   "dpa_status": "auto",
    "tls_endpoints": [
     { "host": "in.logs.betterstack.com", "port": 443, "expected_kex_group": "X25519MLKEM768" },
     { "host": "uptime.betterstack.com", "port": 443, "expected_kex_group": "X25519MLKEM768" }
@@ -1425,10 +1425,10 @@
    "signing_pqc_status": "n/a-no-signing",
    "roadmap_url": "none-published",
    "target_date": "unannounced",
-   "retrieved_on": "2026-12-09",
-   "verify_by": "2027-06-07",
-   "tracking_issue": "#7529",
-   "notes": "Uptime/heartbeats and EU Logs; open Art. 28(3) DPA #3/5 (#7529 / #7825); at-rest encryption cipher/attestation tracked as unverified in stores[].betterstack.logs (#6911)."
+   "retrieved_on": "2026-12-16",
+   "verify_by": "2027-06-14",
+   "tracking_issue": "#6911",
+   "notes": "Uptime/heartbeats and EU Logs (90-day retention, eu-central-1a); Art. 28(3) DPA closed 2026-12-16 (#7529/#7825) as AUTO via betterstack.com/terms -> betterstack.com/dpa with US contracting entity Better Stack, Inc. (Delaware) under EU-US DPF + EU SCCs (Decision (EU) 2021/914); at-rest encryption cipher/attestation remains tracked as unverified in stores[].betterstack.logs (#6911)."
   },
   {
    "provider": "Proton AG",

@@ -44,7 +44,7 @@ The blog is written for non-technical founders by default (see `### Blog` under 
 
 **Tagline (primary):** Your AI Engineering Department
 
-**Hero sub-line:** The technical co-founder you never had to hire: an AI CTO and AI engineering team that ships, operates and maintains your SaaS. *(Updated 2026-12-14 by founder decision with CLO-recommended `"AI engineering team"` repeat; `"operates"` explicitly logged for Wave 3 external French-counsel review on obligation de moyens framing.)*
+**Hero sub-line:** The technical co-founder you never had to hire: an AI CTO and AI engineering team that help you ship, operate and maintain your SaaS. *(Updated 2026-12-16 by founder decision: shifted actor to `"help you ship, operate and maintain your SaaS"` and replaced `"We operate the agentic software factory for you"` with `"Get access to an agentic software factory"` to align with French-law obligation de moyens; logged for Wave 3 external French-counsel confirmation.)*
 
 **Control line:** You approve every change before it ships. *(Conditionally approved by `soleur:legal:clo` 2026-12-12 in `signoffs.md`, subject to binding conditions C1–C4: (C1) Wave 2b public copy must explain the PR/founder-repo approval mechanism without implying unmeasured `A1`–`A12` runtime ledger rows as infallible guarantees; (C2) scope `"ships"` clearly to production releases rather than local branch edits; (C3) pre-Partner #1 GitHub branch protection requiring founder merge approval; (C4) Beta Agreement drafted under French-law obligation de moyens with no silent emergency-fix bypass.)*
 
@@ -100,7 +100,7 @@ Grounded, reassuring, concrete, and precise. We speak like a seasoned CTO who re
 - `"replace your CTO"` — position as *"the technical co-founder you never had to hire"* or *"your AI Engineering Department"*, not replacing a human executive.
 - `"automatic rollback"` — Soleur uses feature flags and fix-forward in founder UX; backend safety nets are not promised as founder-facing automatic rollback.
 - Compliance certifications (`"SOC 2 certified"`, `"ISO 27001"`, `"HIPAA compliant"`, `"GDPR certified"`) — Soleur identifies technical readiness gaps and never certifies legal or regulatory compliance.
-- Uncontrolled absolute verbs (`"secures your SaaS"`, `"runs your company"` / `"runs your SaaS"`) — use scoped verbs (`"ships, operates and maintains your SaaS"`, with `"operates"` paired to founder release approval and Mon–Fri CET business-hours boundaries and logged for Wave 3 French-counsel review).
+- Uncontrolled absolute verbs (`"secures your SaaS"`, `"runs your company"` / `"runs your SaaS"`) — use founder-directed assistance verbs (`"help you ship, operate and maintain your SaaS"`, paired to founder release approval and Mon–Fri CET business-hours boundaries and logged for Wave 3 French-counsel confirmation).
 - Legacy CaaS primary copy on non-vision pages: `"billion-dollar"`, `"Stop hiring"`, `"8 departments"`, `"60+ agents"`, `"Company-as-a-Service"` presented as the current beta offer.
 - Public prices (`$49`, `$149`, `$499`, `$95,000/mo`, `"founder pricing"`) — no public prices during beta; commercial terms are agreed per partner.
 
@@ -127,7 +127,7 @@ Grounded, reassuring, concrete, and precise. We speak like a seasoned CTO who re
 - Make unbacked autonomy, uptime, security, or compliance promises (see **Banned claims** above)
 - Use `"terminal-first"` or `"CLI-native"` as a primary positioning asset
 - Call the hosted product a `"plugin"` or `"tool"` in public-facing Segment B copy. **Exception:** `"plugin"` is permitted for the self-hosted BSL 1.1 CLI library (footer/GitHub links, `/getting-started/`, `/claude-code-plugins/`, literal CLI install commands, and legal documents where `"Plugin"` is a defined term)
-- Use `"agentic software factory"` in the homepage hero or first-contact sales headlines — Segment B founders do not search for that phrase. **Exception:** `"agentic software factory"` is permitted for search/explanatory framing in the How it works section heading (`"We operate the agentic software factory for you"`) and methodology articles
+- Use `"agentic software factory"` in the homepage hero or first-contact sales headlines — Segment B founders do not search for that phrase. **Exception:** `"agentic software factory"` is permitted for search/explanatory framing in the How it works section heading (`"Get access to an agentic software factory"`) and methodology articles
 - Assert a competitor's revenue, ARR, or customer count as fact in published copy [added 2026-07-20, per #6768]. Cite verifiable signals instead (funding rounds, headcount, public pricing), or attribute vendor-reported metrics explicitly. Applies to rendered copy **and** JSON-LD / meta tags
 - Use emojis in formal marketing copy (sparingly acceptable in Discord)
 
@@ -173,7 +173,7 @@ Two registers share the same brand identity (grounded, accountable, clear). They
 **Hero & product descriptions:**
 
 - "Your AI Engineering Department."
-- "The technical co-founder you never had to hire: an AI CTO and AI engineering team that ships, operates and maintains your SaaS."
+- "The technical co-founder you never had to hire: an AI CTO and AI engineering team that help you ship, operate and maintain your SaaS."
 - "You approve every change before it ships."
 - "Watches your app and fixes what breaks, with your approval. During beta the Soleur team responds Mon–Fri, CET business hours."
 - "No public prices during beta. We agree scope and terms with you on a call, before any paid work."
@@ -366,7 +366,7 @@ These guardrails apply in both automatic mode (fetch-mentions) and manual mode. 
 
 #### Profile Banner
 
-- File: `plugins/soleur/docs/images/x-banner-1500x500.png` (1500x500px; refreshed for Segment B: `"Your AI Engineering Department."` / `"An AI CTO and AI engineering team that ships, operates and maintains your SaaS"`).
+- File: `plugins/soleur/docs/images/x-banner-1500x500.png` (1500x500px; refreshed for Segment B: `"Your AI Engineering Department."` / `"An AI CTO and AI engineering team that help you ship, operate and maintain your SaaS"`).
 
 ### LinkedIn Personal
 
@@ -380,7 +380,7 @@ These guardrails apply in both automatic mode (fetch-mentions) and manual mode. 
 - Official third-person company voice for product updates, readiness guides, and milestone announcements.
 - ~1,300 chars optimal, 3,000 max; 1–2 hashtags max.
 - Cross-reference `### LinkedIn Personal` and `### X/Twitter` for cadence, skip rules, and banned-claims guardrails.
-- Cover file: `plugins/soleur/docs/images/linkedin-cover-1128x191.png` (2256x382px 2x Retina for 1128x191px LinkedIn Company cover; refreshed for Segment B alongside the X banner: `"Your AI Engineering Department."` / `"An AI CTO and AI engineering team that ships, operates and maintains your SaaS"`).
+- Cover file: `plugins/soleur/docs/images/linkedin-cover-1128x191.png` (2256x382px 2x Retina for 1128x191px LinkedIn Company cover; refreshed for Segment B alongside the X banner: `"Your AI Engineering Department."` / `"An AI CTO and AI engineering team that help you ship, operate and maintain your SaaS"`).
 
 ### Bluesky
 
@@ -397,9 +397,9 @@ These guardrails apply in both automatic mode (fetch-mentions) and manual mode. 
 ### Website / Landing Page
 
 - Lead with **Segment B: Your AI Engineering Department** on `/`, `/pricing/` (Beta Tester application), `/ai-cto/`, and `/about/`.
-- **Hero pattern (Wave 2b):** Headline (`"Your AI Engineering Department"`) > Sub-line (`"The technical co-founder you never had to hire: an AI CTO and AI engineering team that ships, operates and maintains your SaaS."`) > Control line (`"You approve every change before it ships"`) > Primary CTA (`"Apply as a Beta Tester"` → `/pricing/#apply`) + secondary scroll link (`"How it works"`). No audience-filter label and no sample approval card in the hero.
-- **How it works:** Uses `"We operate the agentic software factory for you"` (the sole approved search-oriented placement of `"agentic software factory"`), paired with business-hours escalation copy: `"Watches your app and fixes what breaks, with your approval. During beta the Soleur team responds Mon–Fri, CET business hours."`
-- **Pricing (`/pricing/`):** No public prices during beta. Describes the three-part commercial model in plain words (monthly AI CTO plan, capped metered execution only after approval, founder-owned or pass-through third-party costs) and hosts the Beta Tester application form plus an `#existing-customers` line for existing accounts.
+- **Hero pattern (Wave 2b / Wave 3A-2):** Headline (`"Your AI Engineering Department"`) > Sub-line (`"The technical co-founder you never had to hire: an AI CTO and AI engineering team that help you ship, operate and maintain your SaaS."`) > Control line (`"You approve every change before it ships"`) > Primary CTA (`"Apply as a Beta Tester"` → `/pricing/#apply`) + secondary scroll link (`"How it works"`). No audience-filter label and no sample approval card in the hero.
+- **How it works:** Uses `"Get access to an agentic software factory"` (the sole approved search-oriented placement of `"agentic software factory"`), paired with business-hours escalation copy: `"Watches your app and fixes what breaks, with your approval. During beta the Soleur team responds Mon–Fri, CET business hours."`
+- **Pricing (`/pricing/`):** No public prices during beta. Describes the three-part commercial model in plain words (monthly AI CTO plan, capped metered execution only after approval, 100% direct founder-owned third-party infrastructure accounts with zero pass-through billing) and hosts the Beta Tester application form plus an `#existing-customers` line for existing accounts.
 - **Phase 2+ vision pages (`/vision/`, `/company-as-a-service/`, `/agents/`, `/skills/`):** Keep existing URLs and H1s; display a Phase 2+ long-term vision banner linking to `/ai-cto/`.
 - **Self-hosted CLI (`/getting-started/`, `/claude-code-plugins/`):** Demoted to footer (`"Developers: self-hosted plugin docs"`) and GitHub; accurate BSL 1.1 license.
 - **No public prices, no agent counts on homepage, no banned claims.**
