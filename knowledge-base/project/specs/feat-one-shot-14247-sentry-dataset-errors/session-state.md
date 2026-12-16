@@ -21,6 +21,18 @@ None. Non-blocking research limitation: no read-only Sentry credential was avail
 - soleur:deepen-plan
 - local repository census and GitHub/Sentry/upstream verification (sequential-fallback research execution disclosed in the plan)
 
+## Work Phase
+
+- Status: implementation complete; final review/ship verification in progress.
+- Implementation commits on this branch include the caller migration, test harnesses/registrations, and `a45106652d test: keep sentry dataset pins shellcheck-clean`; inspect `git log --oneline origin/main..HEAD` for the authoritative ordered list.
+- RED evidence was captured before caller edits: the new pins suite failed the two unmigrated spans rows for the expected missing `dataset=spans` / migrated-field reasons, while the focused behavior harnesses exposed the pre-migration request-shape failures.
+- GREEN focused evidence after migration: `sentry-events-dataset-pins: 24 passed, 0 failed, cases=24`; `dashboard-cold-tiers-8978: 19 passed, 0 failed, cases=19`; `OK: all cwv-field-rum-9178 arms passed`; `sentry-issue-discover: 35 passed, 0 failed`; rotate `cases=178 failures=0`.
+- Additional affected suites already green: fresh-host boot trail `PASS (86 assertions, 0 failed)`, Discord fallback `34 assertions, 0 failure(s)`, KB semantic OOM soak `25/25 passed`, git-data rehearsal `194 assertions, 0 failed`, Zot soak `OK: all soak arm exit codes correct`, and dispatch recovery sweeper `277 passed, 0 failed`.
+- Final census green: 16/16 error caller files carry `dataset=errors`; 2/2 spans callers carry `dataset=spans`; neither spans caller carries `field=title`; dashboard carries no `transaction.duration`; project-scoped controls are unchanged.
+- `bash scripts/guard-vacuity-floor.test.sh` is green (`32 passed, 0 failed`; 495 covered floors firing, deferred ledger closed).
+- `bash scripts/test-all.sh --print-selection` completed green after a cold derive under heavy sibling load. It classified the runner diff as `registration-only` and printed `AFFECTED_SUMMARY selected=612 of=887 always_on=118 edge=494 fallback=none`; telemetry: `AFFECTED_DERIVE_CACHE state=on hits=394 misses=492 derived=1`.
+- The initial review scan invocation was misdirected at a nonexistent plugin path and then a corrected scan reached ShellCheck but `scripts/test-all.sh` was unscannable under high load; this is a verification-environment blocker being rerun, not a product-code verdict.
+
 ## Operator Constraints
 
 
