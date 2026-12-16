@@ -96,7 +96,7 @@ SELECT 'factory_rpcs_definer_search_path_and_service_only',
                  AND EXISTS (SELECT 1 FROM unnest(p.proconfig) c WHERE c = 'search_path=public, pg_temp')
                  AND strpos(p.prosrc, 'auth.uid() IS NOT NULL') > 0
                  AND NOT EXISTS (
-                   SELECT 1 FROM aclexplode(p.proacl) a
+                   SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
                     WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'
                  )
                  AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
@@ -119,5 +119,12 @@ SELECT 'factory_read_rpcs_are_stable',
             THEN 0 ELSE 1 END::int
 UNION ALL
 SELECT 'factory_purge_rpc_granted_to_postgres',
-       CASE WHEN has_function_privilege('postgres', to_regprocedure('public.purge_expired_factory_orchestrator_state(integer)'), 'EXECUTE')
+       CASE WHEN EXISTS (
+              SELECT 1
+                FROM pg_proc p
+                CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+               WHERE p.oid = to_regprocedure('public.purge_expired_factory_orchestrator_state(integer)')
+                 AND a.grantee = 'postgres'::regrole
+                 AND a.privilege_type = 'EXECUTE'
+            )
             THEN 0 ELSE 1 END::int;

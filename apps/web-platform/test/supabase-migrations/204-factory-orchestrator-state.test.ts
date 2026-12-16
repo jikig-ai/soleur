@@ -233,18 +233,16 @@ describe("migration 204_factory_orchestrator_state", () => {
       const consume = fnBlock("factory_consume_approval_and_create_intent");
       const erase = fnBlock("factory_erase_tenant_state");
 
-      expect(decide).toMatch(/\bFOR\s+UPDATE\b/i);
-      expect(decide).toMatch(/public\.is_workspace_owner\(/i);
-      expect(decide).toContain("^tenant-staging-(synthetic|dr-[a-z0-9-]{1,32})$");
+      expect(decide).toMatch(/FOR\s+UPDATE/i);
+      expect(decide).toMatch(/IF\s+v_row\.tenant_id\s+~\*\s+v_uuid_re\s+THEN[\s\S]*?IF\s+NOT\s+public\.is_workspace_owner\(\s*v_row\.tenant_id::uuid\s*,\s*p_decided_by::uuid\s*\)/i);
+      expect(decide).toMatch(/ELSIF\s+v_row\.tenant_id\s+~\s+v_staging_re\s+THEN[\s\S]*?ELSE\s+RETURN\s+jsonb_build_object\('ok',\s*false,\s*'reason',\s*'invalid_tenant_scope'\)/i);
 
-      expect(consume).toMatch(/\bFOR\s+UPDATE\b/i);
-      expect(consume).toMatch(/public\.is_workspace_owner\(/i);
-      expect(consume).toMatch(/public\.is_workspace_member\(/i);
-      expect(consume).toContain("^tenant-staging-(synthetic|dr-[a-z0-9-]{1,32})$");
+      expect(consume).toMatch(/FOR\s+UPDATE/i);
+      expect(consume).toMatch(/IF\s+v_row\.tenant_id\s+~\*\s+v_uuid_re\s+THEN[\s\S]*?public\.is_workspace_owner\(\s*v_row\.tenant_id::uuid\s*,\s*v_row\.approved_by::uuid\s*\)[\s\S]*?public\.is_workspace_member\(\s*v_row\.tenant_id::uuid\s*,\s*v_row\.requested_by::uuid\s*\)/i);
+      expect(consume).toMatch(/ELSIF\s+v_row\.tenant_id\s+~\s+v_staging_re\s+THEN[\s\S]*?ELSE\s+RETURN\s+jsonb_build_object\('ok',\s*false,\s*'reason',\s*'invalid_tenant_scope'\)/i);
 
-      expect(erase).toMatch(/status\s+IN\s*\(\s*'pending'\s*,\s*'approved'\s*\)/i);
-      expect(erase).toMatch(/NOT\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+public\.workspace_members\b/i);
-      expect(erase).toContain("^tenant-staging-(synthetic|dr-[a-z0-9-]{1,32})$");
+      expect(erase).toMatch(/UPDATE\s+public\.factory_approvals\s+a[\s\S]*?SET\s+status\s*=\s*'expired'[\s\S]*?WHERE\s+a\.requested_by\s*=\s*p_user_id\s+AND\s+a\.status\s+IN\s*\(\s*'pending'\s*,\s*'approved'\s*\)/i);
+      expect(erase).toMatch(/ELSIF\s+p_tenant_id\s+~\*\s+v_uuid_re\s+THEN[\s\S]*?IF\s+NOT\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+public\.workspace_members\s+wm\s+WHERE\s+wm\.workspace_id\s*=\s*p_tenant_id::uuid\s*\)/i);
     });
 
     it("grants purge_expired_factory_orchestrator_state EXECUTE to postgres in addition to service_role", () => {
@@ -270,11 +268,17 @@ describe("migration 204_factory_orchestrator_state", () => {
     });
 
     it("verify sentinel is ASCII-only, free of double-quotes and E-strings, and checks all tables, RLS, grants, and 12 RPCs", () => {
-      const { verify } = load();
-      expect(verify).not.toContain('"');
-      expect(verify).not.toMatch(/\bE'/);
-      expect(verify).not.toMatch(/[^\x00-\x7f]/);
+      const { rawVerify, verify } = load();
+      expect(rawVerify).not.toContain('"');
+      expect(rawVerify).not.toMatch(/\bE'/);
+      const hasNonAscii = Array.from(rawVerify).some((ch) => ch.charCodeAt(0) > 0x7f);
+      expect(hasNonAscii).toBe(false);
       expect(verify).toMatch(/\bAS\s+bad\b/i);
+      expect(verify).toMatch(/relrowsecurity\s*=\s*true[\s\S]*?relforcerowsecurity\s*=\s*false[\s\S]*?=\s*3/i);
+      expect(verify).toMatch(/FROM\s+pg_policies[\s\S]*?=\s*0/i);
+      expect(verify).toMatch(/has_table_privilege\(r\.role,\s*t\.rel,\s*p\.priv\)/i);
+      expect(verify).toMatch(/prosecdef\s*=\s*true[\s\S]*?search_path=public, pg_temp[\s\S]*?aclexplode\(COALESCE\(p\.proacl,\s*acldefault\('f',\s*p\.proowner\)\)\)[\s\S]*?=\s*12/i);
+      expect(verify).toMatch(/a\.grantee\s*=\s*'postgres'::regrole\s+AND\s+a\.privilege_type\s*=\s*'EXECUTE'/i);
       for (const t of TABLES) {
         expect(verify).toContain(`public.${t}`);
       }

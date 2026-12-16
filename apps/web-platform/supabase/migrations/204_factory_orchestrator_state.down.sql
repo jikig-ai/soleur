@@ -5,6 +5,8 @@
 -- REFUSES while any row exists in any of the three tables so durable run state, ADR-309 approvals,
 -- and AuthorizedActionIntent records are never dropped silently.
 --
+-- Order: revert app callers (account-delete.ts step 3.9996), run 205_factory_orchestrator_state_hardening.down.sql,
+-- and delete supabase/verify/204_factory_orchestrator_state.sql first, then run:
 -- APPLY WITH: psql -v ON_ERROR_STOP=1 -f 204_factory_orchestrator_state.down.sql
 -- After a hand-run down, reload PostgREST schema cache: NOTIFY pgrst, 'reload schema';
 
