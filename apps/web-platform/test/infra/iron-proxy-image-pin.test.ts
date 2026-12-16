@@ -2481,7 +2481,11 @@ describe("AC-B22 — the fetch script, test mode (the measure workflow's Docker 
 function dockerfileBakeProblems(text: string, sha: string): string[] {
   const lines = text.split("\n").map((l) => l.trim());
   const problems: string[] = [];
-  const nodeFrom = /^FROM (node:24-trixie-slim@sha256:[0-9a-f]{64}) AS deps$/.exec(lines.find((l) => / AS deps$/.test(l)) ?? "")?.[1];
+  // The deps base must be the mirror-pinned node image, never bare Docker Hub (#14288).
+  const nodeFrom = /^FROM (mirror\.gcr\.io\/library\/node:24-trixie-slim@sha256:[0-9a-f]{64}) AS deps$/.exec(lines.find((l) => / AS deps$/.test(l)) ?? "")?.[1];
+  if (nodeFrom === undefined) {
+    problems.push("deps is not FROM the mirror-pinned node base (expected FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:<64hex> AS deps). Fix: restore the mirror.gcr.io/library/ prefix; do not loosen this test. Rotation: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md");
+  }
   const want = [
     "FROM scratch AS egress-injector",
     `FROM ${nodeFrom} AS egress-injector-verified`,
@@ -2513,6 +2517,7 @@ describe("Guard 5 / AC-L9 — the Dockerfile bake and the constant spawn path", 
     ["a writable binary", (t: string) => t.replace("--chown=0:0 --chmod=0755 /out/egress-injector", "--chown=1001:1001 --chmod=0755 /out/egress-injector")],
     ["the Alpine userland copied", (t: string) => t.replace(/^FROM cli-tools AS runner$/m, "FROM cli-tools AS runner\nCOPY --from=egress-injector / /opt/iron")],
     ["a registry fallback for the context", (t: string) => t.replace(/^FROM scratch AS egress-injector$/m, "FROM docker.io/ironsh/iron-proxy@sha256:x AS egress-injector")],
+    ["the deps base reverts to Docker Hub", (t: string) => t.replace(/^FROM mirror\.gcr\.io\/library\/(node:\S+) AS deps$/m, "FROM $1 AS deps")],
   ])("reds when the Dockerfile mutant does: %s", (_label, mutate) => {
     const text = read(DOCKERFILE);
     const mutant = mutate(text);

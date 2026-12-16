@@ -11,7 +11,9 @@ import path from "node:path";
 const dockerfile = readFileSync(path.resolve(__dirname, "..", "Dockerfile"), "utf8");
 
 const PACKAGE_MANAGER_RE = /\b(npm|npx|pnpm|yarn|bun|bunx|corepack)\b/i;
-const TRIXIE_PIN_RE = /^node:24-trixie-slim@sha256:[0-9a-f]{64}$/;
+// Every external FROM pulls from mirror.gcr.io, never bare Docker Hub (#14288). The digest decides
+// the image; the tag is informational. Rotation: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md
+const TRIXIE_PIN_RE = /^mirror\.gcr\.io\/library\/node:24-trixie-slim@sha256:[0-9a-f]{64}$/;
 // PR-3b2 of #11637 (CTO R17): the one stage the release replaces with a BuildKit named context
 // (`--build-context egress-injector=<dir>`). `scratch` pulls no base image, so it is not an external
 // image to pin; it is admitted only under this exact alias, and nothing may descend from it.
@@ -67,7 +69,7 @@ function checkBaseImageCensus(src: string): BaseImageCheckResult {
       if (!TRIXIE_PIN_RE.test(st.image)) {
         return {
           ok: false,
-          reason: `external base image '${st.image}' is not a digest-pinned node:24-trixie-slim image`,
+          reason: `external base image '${st.image}' is not a digest-pinned mirror.gcr.io/library/node:24-trixie-slim image. Fix: restore the mirror.gcr.io/library/ prefix; do not loosen this test. Rotation: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md`,
           digests: externalRefs,
         };
       }
@@ -109,7 +111,7 @@ function checkBaseImageCensus(src: string): BaseImageCheckResult {
   if (!cur || !TRIXIE_PIN_RE.test(cur)) {
     return {
       ok: false,
-      reason: `runner stage does not descend from pinned node:24-trixie-slim (root='${cur ?? "none"}')`,
+      reason: `runner stage does not descend from pinned mirror.gcr.io/library/node:24-trixie-slim (root='${cur ?? "none"}')`,
       digests: unique,
     };
   }
@@ -175,7 +177,7 @@ function runPqcFloorWithShims(
 }
 
 describe("Guard 1: Dockerfile base-image Trixie Node 24 digest pin census & final runner lineage (#13769)", () => {
-  it("pins every external FROM stage to the same node:24-trixie-slim@sha256 digest and proves runner is the final stage descending from it", () => {
+  it("pins every external FROM stage to the same mirror.gcr.io/library/node:24-trixie-slim@sha256 digest and proves runner is the final stage descending from it", () => {
     const result = checkBaseImageCensus(dockerfile);
     expect(result.ok, result.reason).toBe(true);
     expect(result.digests).toHaveLength(1);
@@ -186,11 +188,11 @@ describe("Guard 1: Dockerfile base-image Trixie Node 24 digest pin census & fina
   it("rejects Bookworm bare node:24-slim, node:22-slim, registry-qualified, ARG, lowercase, and non-runner final stages", () => {
     const h = "a".repeat(64);
     const cases: Array<[string, string]> = [
-      ["bare node:24-slim", `FROM node:24-slim@sha256:${h} AS deps\nFROM deps AS runner\n`],
-      ["node:22-slim", `FROM node:22-slim@sha256:${h} AS deps\nFROM deps AS runner\n`],
+      ["bare node:24-slim", `FROM mirror.gcr.io/library/node:24-slim@sha256:${h} AS deps\nFROM deps AS runner\n`],
+      ["node:22-slim", `FROM mirror.gcr.io/library/node:22-slim@sha256:${h} AS deps\nFROM deps AS runner\n`],
       ["registry-qualified docker.io/library/node", `FROM docker.io/library/node:24-bookworm-slim@sha256:${h} AS runner\n`],
       ["ARG indirection FROM $BASE", `ARG BASE=node:22-slim\nFROM $BASE AS runner\n`],
-      ["lowercase indented from", `  from node:22-slim@sha256:${h} as deps\n  from deps as runner\n`],
+      ["lowercase indented from", `  from mirror.gcr.io/library/node:22-slim@sha256:${h} as deps\n  from deps as runner\n`],
       ["appended non-runner final stage", `${dockerfile}\nFROM debian:bookworm-slim\n`],
     ];
     for (const [label, src] of cases) {
@@ -200,12 +202,12 @@ describe("Guard 1: Dockerfile base-image Trixie Node 24 digest pin census & fina
 
   it("admits `scratch` only as the egress-injector named-context placeholder, which nothing descends from (PR-3b2)", () => {
     const h = "a".repeat(64);
-    const ok = `FROM node:24-trixie-slim@sha256:${h} AS deps\nFROM scratch AS egress-injector\nFROM deps AS runner\n`;
+    const ok = `FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:${h} AS deps\nFROM scratch AS egress-injector\nFROM deps AS runner\n`;
     expect(checkBaseImageCensus(ok).ok, checkBaseImageCensus(ok).reason).toBe(true);
     const cases: Array<[string, string]> = [
-      ["scratch under another alias", `FROM node:24-trixie-slim@sha256:${h} AS deps\nFROM scratch AS tools\nFROM deps AS runner\n`],
-      ["scratch with no alias", `FROM node:24-trixie-slim@sha256:${h} AS deps\nFROM scratch\nFROM deps AS runner\n`],
-      ["runner descending from the placeholder", `FROM node:24-trixie-slim@sha256:${h} AS deps\nFROM scratch AS egress-injector\nFROM egress-injector AS runner\n`],
+      ["scratch under another alias", `FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:${h} AS deps\nFROM scratch AS tools\nFROM deps AS runner\n`],
+      ["scratch with no alias", `FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:${h} AS deps\nFROM scratch\nFROM deps AS runner\n`],
+      ["runner descending from the placeholder", `FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:${h} AS deps\nFROM scratch AS egress-injector\nFROM egress-injector AS runner\n`],
       ["the placeholder alone", `FROM scratch AS egress-injector\nFROM egress-injector AS runner\n`],
     ];
     for (const [label, src] of cases) {
@@ -215,26 +217,47 @@ describe("Guard 1: Dockerfile base-image Trixie Node 24 digest pin census & fina
 
   it("rejects second-member digest divergence across stages", () => {
     const mutated =
-      `FROM node:24-trixie-slim@sha256:${"a".repeat(64)} AS deps\n` +
-      `FROM node:24-trixie-slim@sha256:${"b".repeat(64)} AS cli-tools\n` +
+      `FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:${"a".repeat(64)} AS deps\n` +
+      `FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:${"b".repeat(64)} AS cli-tools\n` +
       `FROM cli-tools AS runner\n`;
-    expect(checkBaseImageCensus(mutated).ok).toBe(false);
+    const res = checkBaseImageCensus(mutated);
+    expect(res.ok).toBe(false);
+    expect(res.reason).toMatch(/digest divergence/);
+  });
+
+  // Guard 2 matrix (#14288): a stage that drops the mirror prefix is rejected for exactly that reason.
+  const BARE_PIN = /^FROM mirror\.gcr\.io\/library\/(node:\S+) AS (\S+)$/gm;
+  const revertCliTools = dockerfile.replace(/^FROM mirror\.gcr\.io\/library\/(node:\S+) AS cli-tools$/m, "FROM $1 AS cli-tools");
+  it("the cli-tools revert fixture differs from the real Dockerfile", () => {
+    expect(revertCliTools).not.toBe(dockerfile);
+  });
+  it.each<[string, string]>([
+    ["every stage reverts to bare Docker Hub", dockerfile.replace(BARE_PIN, "FROM $1 AS $2")],
+    ["explicit docker.io/library/ prefix", dockerfile.replace(BARE_PIN, "FROM docker.io/library/$1 AS $2")],
+    ["only cli-tools reverts (third external FROM)", revertCliTools],
+    ["tag-only mirror reference", `FROM mirror.gcr.io/library/node:24-trixie-slim AS deps\nFROM deps AS runner\n`],
+    ["unescaped-dot host mirrorXgcrXio", `FROM mirrorXgcrXio/library/node:24-trixie-slim@sha256:${"a".repeat(64)} AS deps\nFROM deps AS runner\n`],
+    ["mirror without library/", `FROM mirror.gcr.io/node:24-trixie-slim@sha256:${"a".repeat(64)} AS deps\nFROM deps AS runner\n`],
+  ])("rejects %s", (_label, src) => {
+    const res = checkBaseImageCensus(src);
+    expect(res.ok).toBe(false);
+    expect(res.reason).toMatch(/is not a digest-pinned/);
   });
 
   it("rejects an empty Dockerfile or comment-only FROM (anti-vacuity)", () => {
     expect(checkBaseImageCensus("").ok).toBe(false);
-    expect(checkBaseImageCensus("# FROM node:24-trixie-slim@sha256:" + "a".repeat(64)).ok).toBe(false);
+    expect(checkBaseImageCensus("# FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:" + "a".repeat(64)).ok).toBe(false);
   });
 
   it("passes on a non-canonical compliant Dockerfile with a rotated valid 64-hex digest and runner final stage", () => {
     const rotated = "1".repeat(64);
     const nonCanonical =
-      `FROM node:24-trixie-slim@sha256:${rotated} AS deps\n` +
-      `FROM node:24-trixie-slim@sha256:${rotated} AS cli-tools\n` +
+      `FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:${rotated} AS deps\n` +
+      `FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:${rotated} AS cli-tools\n` +
       `FROM cli-tools AS runner\n`;
     const res = checkBaseImageCensus(nonCanonical);
     expect(res.ok, res.reason).toBe(true);
-    expect(res.digests).toEqual([`node:24-trixie-slim@sha256:${rotated}`]);
+    expect(res.digests).toEqual([`mirror.gcr.io/library/node:24-trixie-slim@sha256:${rotated}`]);
   });
 });
 

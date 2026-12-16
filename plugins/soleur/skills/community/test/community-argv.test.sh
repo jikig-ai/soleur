@@ -30,7 +30,7 @@ DISCORD_SETUP="$HERE/discord-setup.sh"
 BSKY_COMMUNITY="$HERE/bsky-community.sh"
 BSKY_SETUP="$HERE/bsky-setup.sh"
 HMAC_LIB="$HERE/lib/hmac-sha1-b64.sh"
-PINNED_IMAGE='node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143'
+PINNED_IMAGE='mirror.gcr.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143'
 
 # ===================================================================================
 # HMAC-SHA1 oracle (S2, #9597). The plugin signs OAuth 1.0a in bash because the hosted runner
@@ -2871,30 +2871,36 @@ else
   check "oracle under a real bash 3.2: not exercised on this host, and the image is still the 3.2 line (a different tag would silently run another bash)" \
     bash -c '[[ "$1" =~ ^bash:3\.2$ ]]' _ "$BASH32_IMAGE"
   check "oracle inside the pinned image: not exercised on this host, and the image reference is still digest-pinned (a floating tag would silently change the bash the oracle runs under)" \
-    bash -c '[[ "$1" =~ ^node:24-trixie-slim@sha256:[0-9a-f]{64}$ ]]' _ "$PINNED_IMAGE"
+    bash -c '[[ "$1" =~ ^mirror\.gcr\.io/library/node:24-trixie-slim@sha256:[0-9a-f]{64}$ ]]' _ "$PINNED_IMAGE"
 fi
 # The image this oracle runs in is the image the repo BUILDS: compare PINNED_IMAGE with the FROM line(s)
 # of apps/web-platform/Dockerfile (read-only here), so a Dockerfile bump cannot leave the oracle on the
 # old image with a green row, and a different 64-hex digest cannot satisfy it.
 DOCKERFILE_REL="../../../../../apps/web-platform/Dockerfile"
-dockerfile_pins_image() { # <Dockerfile>: every `FROM node:24-trixie-slim@sha256:...` line carries exactly PINNED_IMAGE, and there is at least one
-  local imgs; imgs="$(awk '/^FROM node:24-trixie-slim@sha256:/ { print $2 }' "$1" 2>/dev/null | sort -u)"
+dockerfile_pins_image() { # <Dockerfile>: every `FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:...` line carries exactly PINNED_IMAGE, and there is at least one
+  local imgs; imgs="$(awk '/^FROM mirror\.gcr\.io\/library\/node:24-trixie-slim@sha256:/ { print $2 }' "$1" 2>/dev/null | sort -u)"
   [[ -n "$imgs" && "$imgs" == "$PINNED_IMAGE" ]]
 }
-check "pinned image: PINNED_IMAGE equals the node:24-trixie-slim digest of every FROM line in apps/web-platform/Dockerfile (not a literal that only this file checks)" \
+check "pinned image: PINNED_IMAGE equals the mirror.gcr.io/library/node:24-trixie-slim digest of every FROM line in apps/web-platform/Dockerfile (not a literal that only this file checks)" \
   dockerfile_pins_image "$HERE/$DOCKERFILE_REL"
 mkdir -p "$SANDBOX/dockerfile"
 # The tamper rewrites the FIRST digest character of every FROM line to a different one, whatever it is
 # (a digest bump changes the leading character, and a tamper keyed on one hard-coded character would then
 # read RED as an instrument error). 0 becomes 1; any other character becomes 0.
 tamper_digest() { # <in> <out>
-  sed -E -e 's/^(FROM node:24-trixie-slim@sha256:)0/\11/' -e t -e 's/^(FROM node:24-trixie-slim@sha256:)[^0]/\10/' "$1" > "$2"
+  sed -E -e 's/^(FROM mirror\.gcr\.io\/library\/node:24-trixie-slim@sha256:)0/\11/' -e t -e 's/^(FROM mirror\.gcr\.io\/library\/node:24-trixie-slim@sha256:)[^0]/\10/' "$1" > "$2"
+  # Harness precondition, not a counted row: the doctored file must still carry a mirror-anchored FROM, so
+  # "digest moved on is RED" fails for a digest mismatch and never for a missing prefix (#14288).
+  if ! grep -qE '^FROM mirror\.gcr\.io/library/node:24-trixie-slim@sha256:[0-9a-f]{64}' "$2"; then
+    printf 'HARNESS FAIL: tamper_digest output %s has no FROM mirror.gcr.io/library/node:24-trixie-slim@sha256 line (restore the mirror prefix; rotation: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md)\n' "$2" >&2
+    exit 2
+  fi
 }
 tamper_digest "$HERE/$DOCKERFILE_REL" "$SANDBOX/dockerfile/Dockerfile.bumped"
 tamper_all_hex() { # every leading hex digit is changed by tamper_digest, on a synthetic one-line Dockerfile
   local c n=0
   for c in 0 1 2 3 4 5 6 7 8 9 a b c d e f; do
-    printf 'FROM node:24-trixie-slim@sha256:%s%s AS base\n' "$c" "$(printf '%063d' 0)" > "$SANDBOX/dockerfile/lead.in"
+    printf 'FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:%s%s AS base\n' "$c" "$(printf '%063d' 0)" > "$SANDBOX/dockerfile/lead.in"
     tamper_digest "$SANDBOX/dockerfile/lead.in" "$SANDBOX/dockerfile/lead.out"
     cmp -s "$SANDBOX/dockerfile/lead.in" "$SANDBOX/dockerfile/lead.out" && return 1
     n=$((n + 1))
@@ -2904,7 +2910,7 @@ tamper_all_hex() { # every leading hex digit is changed by tamper_digest, on a s
 check "pinned image: the tamper changes the leading digest character for each of the sixteen hex digits (it does not depend on the current digest)" tamper_all_hex
 check "pinned image: the doctored Dockerfile (one digest character changed on every FROM line) differs from the real one" not cmp -s "$HERE/$DOCKERFILE_REL" "$SANDBOX/dockerfile/Dockerfile.bumped"
 check "pinned image: a Dockerfile whose digest moved on is RED (PINNED_IMAGE no longer matches)" not dockerfile_pins_image "$SANDBOX/dockerfile/Dockerfile.bumped"
-check "pinned image: a Dockerfile with no node:24-trixie-slim FROM line is RED (an empty comparison cannot pass)" not dockerfile_pins_image /dev/null
+check "pinned image: a Dockerfile with no mirror.gcr.io/library/node:24-trixie-slim FROM line is RED (an empty comparison cannot pass)" not dockerfile_pins_image /dev/null
 echo
 echo "community-argv.test.sh: $PASS passed, $FAIL failed"
 # Exact count, in the pre-existing guard-invisible form: a lower-case `-lt` floor would make this

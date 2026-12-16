@@ -4,7 +4,7 @@ The Soleur Command Center — a Next.js 16 web app that hosts the chat router (`
 
 ## Requirements
 
-- **Node.js ≥ 24.5** (`engines.node` in `package.json`). The production Dockerfile uses `node:24-trixie-slim` (Node `24.23.0`), so the floor keeps contributor and runtime matrices aligned (the deployed image pins a patched Node by digest). Run `nvm use` (or `fnm use` / `asdf install`) from `apps/web-platform/` to land on the deployed Node line — this directory's `.nvmrc` pins `24.23.0`.
+- **Node.js ≥ 24.5** (`engines.node` in `package.json`). The production Dockerfile uses `node:24-trixie-slim` (Node `24.23.0`), so the floor keeps contributor and runtime matrices aligned (the deployed image pins a patched Node by digest). Run `nvm use` (or `fnm use` / `asdf install`) from `apps/web-platform/` to land on the deployed Node line — this directory's `.nvmrc` pins `24.23.0`. Docker builds pull that base image from `mirror.gcr.io` (digest-pinned), never from anonymous Docker Hub; on a network that blocks `mirror.gcr.io`, add `--build-context mirror.gcr.io/library/node:24-trixie-slim@sha256:<digest>=docker-image://docker.io/library/node@sha256:<the same digest>` to `docker buildx build` (rotation: `knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md`).
 
 ## Running locally
 
