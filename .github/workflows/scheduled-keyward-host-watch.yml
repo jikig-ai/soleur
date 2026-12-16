@@ -77,6 +77,10 @@ jobs:
           }
           newer() { [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" == "$1" ]]; }
           fetch() { curl -fsSL --proto =https --proto-redir =https --max-time 30 --retry 2 "$1" -o "$2"; }
+          log_err_tail() {
+            tail -c 2000 "$1" | LC_ALL=C tr -d '\000-\010\013-\037\177' \
+              | LC_ALL=C sed -e 's/\xe2\x80\xa8//g; s/\xe2\x80\xa9//g; s/^/  | /'
+          }
           GO_RE='^go1\.[0-9]+\.[0-9]+$'
           MOD_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
           OSV_RE='^GO-[0-9]{4}-[0-9]{4,}$'
@@ -120,19 +124,22 @@ jobs:
             > "$out/govulncheck-install.err" 2>&1 || install_rc=$?
           if [[ "$install_rc" -ne 0 ]]; then
             echo "::error::go install govulncheck exited $install_rc"
-            tail -c 2000 "$out/govulncheck-install.err" | LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C sed 's/^/  | /'
+            log_err_tail "$out/govulncheck-install.err"
             exit 1
           fi
-          [[ -f "$out/bin/govulncheck" && -x "$out/bin/govulncheck" ]] \
-            || { echo "::error::go install govulncheck produced no executable at $out/bin/govulncheck"; exit 1; }
+          if [[ ! ( -f "$out/bin/govulncheck" && -x "$out/bin/govulncheck" ) ]]; then
+            echo "::error::go install govulncheck produced no executable at $out/bin/govulncheck"
+            log_err_tail "$out/govulncheck-install.err"
+            exit 1
+          fi
           : > "$out/osv-raw.txt"
           for arch in amd64 arm64; do
             rc=0
-            GOOS=linux GOARCH="$arch" "$out/bin/govulncheck" -scan symbol -format json ./... \
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" "$out/bin/govulncheck" -scan symbol -format json ./... \
               > "$out/vuln-$arch.json" 2> "$out/vuln-$arch.err" || rc=$?
             if [[ "$rc" -ne 0 ]]; then
               echo "::error::govulncheck linux/$arch exited $rc"
-              tail -c 2000 "$out/vuln-$arch.err" | LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C sed 's/^/  | /'
+              log_err_tail "$out/vuln-$arch.err"
               exit 1
             fi
             jq -e -s 'any(.[]; type == "object" and has("config"))' "$out/vuln-$arch.json" >/dev/null 2>&1 \
