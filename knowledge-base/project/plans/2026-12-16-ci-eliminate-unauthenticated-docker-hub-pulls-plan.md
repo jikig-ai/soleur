@@ -14,6 +14,34 @@ lane: cross-domain
 
 # ci: pull BuildKit and the node base image from mirror.gcr.io (digest-pinned), not anonymous Docker Hub
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-16
+**Sections enhanced:** 9 (Research Insights, Phase 4, Phase 4b, Guard Contract, Encryption Posture,
+Observability, Technical Considerations, Acceptance Criteria, Test Scenarios)
+**Agents used:** general-purpose verify-the-negative/attribution pass, soleur:engineering:review:security-sentinel,
+soleur:engineering:review:test-design-reviewer, soleur:engineering:cto (rulings T1, T2, tag amendment).
+Context7 was unavailable (monthly quota); the action's inputs were read from its pinned `action.yml` instead.
+
+### Key Improvements
+
+1. Guard 1 is step-scoped with an indentation-aware boundary, split into a synthetic-fixture unit suite
+   and an always-on live suite, with 23 mutation rows, six must-PASS shapes and a checker-mutant audit.
+2. The cache A/B script no longer runs `docker login` (a fresh config can write the token into the OS
+   keyring); it uses a ghcr-only credential helper in a script-owned scratch dir, `git archive` contexts,
+   a digest-pinned `--cache-from`, a foreground timeout, ordered single-run cleanup, and refuses CI.
+3. A broken cache import is now an error (exit 3), not INCONCLUSIVE; AC12's log grep strips GitHub's
+   line prefixes so it can match.
+4. The discoverability probe is a 2-second public API read instead of a test suite (4.7 cap).
+
+### New Considerations Discovered
+
+- The tag in a `name:tag@digest` pin is ignored for content (Measurement 7), so the runbook must
+  confirm tag/digest agreement with `imagetools inspect` at rotation time.
+- The pinned `setup-buildx-action` still accepts the deprecated `config` / `config-inline` aliases of
+  the buildkitd config inputs (Measurement 6); Guard 1 forbids them too.
+- Mirror blobs are served from `mirror.gcr.io` itself (no third-party redirect host).
+
 ## Overview
 
 A merge-queue run of the required `web-platform-build` leg (it feeds the required `test` aggregator)
@@ -105,6 +133,21 @@ none decides the base-image or BuildKit source, and none rejects a mirror.
 5. **PQC transit** — `openssl s_client -groups X25519MLKEM768 -tls1_3 -connect mirror.gcr.io:443` →
    `Negotiated TLS1.3 group: X25519MLKEM768` (same as `registry-1.docker.io`).
 
+6. **The pinned action's inputs** — `gh api "repos/docker/setup-buildx-action/contents/action.yml?ref=8d2750c68a42422c14e847fe6c8ac0403b4cbd6f" --jq .content | base64 -d`
+   (the SHA equals the `v3.12.0` tag: `gh api repos/docker/setup-buildx-action/git/refs/tags/v3.12.0 --jq .object.sha`
+   → `8d2750c68a42422c14e847fe6c8ac0403b4cbd6f`, 40 chars). Inputs: `version driver driver-opts
+   buildkitd-flags buildkitd-config buildkitd-config-inline use name endpoint platforms append keep-state
+   cache-binary cleanup config config-inline install`; `config`/`config-inline` carry
+   `deprecationMessage: 'Use buildkitd-config[-inline] instead'`; `driver` defaults to
+   `docker-container`; `driver-opts` is documented as "List of additional driver-specific options. (eg.
+   image=moby/buildkit:master)".
+
+7. **The tag is ignored for content; blobs stay on the mirror host** (2026-12-16, local Docker 29.9.2):
+   `docker buildx create --driver docker-container --driver-opt image=mirror.gcr.io/moby/buildkit:v0.0.0-nonexistent@sha256:806a47f6… --bootstrap`
+   → `BuildKit version: v0.35.2`; `docker run --rm mirror.gcr.io/library/node:does-not-exist@sha256:83079001… true`
+   → `Pulling from library/node … Digest: sha256:83079001…`, rc 0. A ranged blob GET with `curl -L -w '%{url_effective}'`
+   ends on `https://mirror.gcr.io/artifacts-downloads/…` (same host, no third-party redirect host).
+
 ### Pin census (every consumer of the base-image string; repo-research sweep + own greps)
 
 | # | File:anchor | Pattern today | On the mirror prefix | Plan |
@@ -171,14 +214,15 @@ registries queried; nothing installed).
 ### Phase 1 — Buildx steps pull BuildKit from the mirror (four workflows)
 
 In each of `.github/workflows/ci.yml` (job `web-platform-build`, step "Set up Docker Buildx"),
-`.github/workflows/reusable-release.yml` ("Set up Docker Buildx"; keep its `if:` and its v0116-1
-comment), `.github/workflows/build-inngest-config-bundle.yml` ("Set up Buildx") and
+`.github/workflows/reusable-release.yml` ("Set up Docker Buildx"; keep its `if:`, and extend its
+v0116-1 comment by one line: the BuildKit release is pinned, not floated), `.github/workflows/build-inngest-config-bundle.yml` ("Set up Buildx") and
 `.github/workflows/egress-chain-measure.yml` ("Set up Buildx"), add:
 
 ```yaml
         with:
-          # BuildKit from mirror.gcr.io, not anonymous Docker Hub (#14288). Pinned: same digest as
-          # moby/buildkit:v0.35.2 on Docker Hub; identical in every setup-buildx step.
+          # BuildKit from mirror.gcr.io, not anonymous Docker Hub (#14288). The digest decides the
+          # image (the tag is informational); same digest as moby/buildkit:v0.35.2 on Docker Hub,
+          # identical in every setup-buildx step.
           # To rotate: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md
           driver-opts: image=mirror.gcr.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 ```
@@ -194,7 +238,7 @@ on the release). No change to any `docker/build-push-action` step (the `c4-likec
 `apps/web-platform/Dockerfile` lines 3, 68, 79: replace `FROM node:24-trixie-slim@sha256:830790…`
 with `FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:830790…` (same digest, same `AS` alias).
 Keep the line-2 comment's Node/OpenSSL facts and replace only its tail with: `Pulled from mirror.gcr.io,
-never bare Docker Hub. To rotate (6 follower sites, all test-checked):
+never bare Docker Hub; the digest decides the image, the tag is informational. To rotate (6 follower sites, all test-checked):
 knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md`. The comment must NOT contain
 the substring `docker.io`: `iron-proxy-image-pin.test.ts` bans it on every Dockerfile line, comments
 included (say "Docker Hub"). No other Dockerfile line changes.
@@ -235,11 +279,13 @@ Per-file detail the census table does not carry (typescript-reviewer):
 
 ### Phase 4 — Regression guards (write each guard's mutation matrix first — see Guard Contract)
 
-- Guard 1: new `plugins/soleur/test/ci-buildx-mirror-pin.test.sh` (picked up by `scripts/test-all.sh`
-  `SUITE_GLOBS`), and classify it in `scripts/lib/test-affected-paths.sh` by adding its label to
-  `ALWAYS_ON_SUITES` (it is a whole-tree census of every workflow, so no fixed path list covers a new
-  workflow file); run `bash scripts/lint-orphan-test-suites.sh` once the file is tracked. Expect the
-  local `--affected` gate to fall back to the full battery; CI's full battery is the gate.
+- Guard 1: the checker `plugins/soleur/test/lib/check-buildx-pins.sh` plus the unit suite
+  `plugins/soleur/test/ci-buildx-mirror-pin.test.sh` and the live suite
+  `plugins/soleur/test/ci-buildx-mirror-pin-live.test.sh` (both picked up by `scripts/test-all.sh`
+  `SUITE_GLOBS`). In `scripts/lib/test-affected-paths.sh`, add the LIVE label to `ALWAYS_ON_SUITES` and
+  give the unit label an `AFFECTED_*_PATHS` declaration on the `.github/workflows/` and
+  `.github/actions/` prefixes plus its own files (CTO T1); run `bash scripts/lint-orphan-test-suites.sh`
+  once the files are tracked.
 - Guard 2: `TRIXIE_PIN_RE` in `dockerfile-pqc-runtime-floor.test.ts` requires the mirror prefix, written
   as the regex literal `/^mirror\.gcr\.io\/library\/node:24-trixie-slim@sha256:[0-9a-f]{64}$/` (escaped dots).
 
@@ -251,36 +297,78 @@ code). The script varies ONE axis per run: `--dockerfile-control <git-ref>` (thi
 the working tree, same BuildKit pin) or `--buildkit-control <img> --buildkit-treatment <img>` (future
 BuildKit bumps, same Dockerfile — CTO A4). It never runs on node digest rotations.
 
-- **Isolation.** `export DOCKER_CONFIG="$(mktemp -d)"`, then `gh auth token | docker login ghcr.io -u x
-  --password-stdin` into THAT config only: the operator's `~/.docker/config.json` is never read or
-  written and no `docker logout` runs. Precondition `gh auth status` lists `read:packages` (exit 3 if
-  not). Never `--push`, never `--cache-to`.
-- **Preflight (exit 3, nothing created).** `docker buildx version` works; free space on the scratch dir
-  (`--scratch`, default a new dir under `$HOME/.cache`, never tmpfs) and on the docker root is at least
-  3x the summed layer size of `ghcr.io/jikig-ai/soleur-web-platform:latest`
-  (`docker buildx imagetools inspect --raw`); print both numbers.
+- **Refuses CI.** Exit 3 when `CI` or `GITHUB_ACTIONS` is set (its test runs in CI test legs via
+  `SUITE_GLOBS` and must never reach a real `gh`/`docker`). Never `set -x`.
+- **Scratch.** `--scratch <parent>` names a PARENT directory (default `$HOME/.cache`, never tmpfs); the
+  script always creates `SCRATCH="$(mktemp -d "<parent>/buildkit-cache-ab.XXXXXX")"` under `umask 077`,
+  prints its path at start, and only ever deletes that path
+  (`[[ -n "${SCRATCH:-}" && "$SCRATCH" == */buildkit-cache-ab.* ]] && rm -rf -- "$SCRATCH"`). Every
+  resource variable starts empty before the trap is installed; cleanup skips empty ones.
+- **Isolation, no `docker login`, no token at rest** (security-sentinel P1-1: `docker login` into an
+  empty config can write the token into the OS keyring through the default credential store, which
+  outlives the temp dir). Before switching, capture `DOCKER_HOST` from
+  `docker context inspect --format '{{.Endpoints.docker.Host}}'` and export it, and record
+  `docker buildx version`. Then `DOCKER_CONFIG="$SCRATCH/docker-config"` with `config.json` =
+  `{"credHelpers":{"ghcr.io":"soleurab"}}` and a helper `$SCRATCH/bin/docker-credential-soleurab`
+  prepended to `PATH`: on `get` it refuses any server other than `ghcr.io` (exit 1) and prints
+  `{"ServerURL":"ghcr.io","Username":"x","Secret":"<gh auth token>"}`; `store`/`erase` exit 0 and write
+  nothing. Assert `jq -e '(.credsStore // "") == "" and (.auths // {}) == {}'` on that config and that
+  `docker buildx version` is unchanged (exit 3 otherwise). Precondition: `gh api -i /user` →
+  `X-OAuth-Scopes` contains `read:packages` (exit 3; print the scopes, never the token). Never `--push`,
+  never `--cache-to`.
+- **Preflight (exit 3, nothing created outside `$SCRATCH`).** Free space on `$SCRATCH` and on the docker
+  root (`docker info --format '{{.DockerRootDir}}'`) is at least 3x the summed layer size of
+  `ghcr.io/jikig-ai/soleur-web-platform:latest` (`docker buildx imagetools inspect --raw`); print both
+  numbers. Resolve `:latest` to its digest ONCE here; both arms use
+  `--cache-from type=registry,ref=ghcr.io/jikig-ai/soleur-web-platform@sha256:<resolved>` (if BuildKit
+  refuses a digest ref for a cache import, keep `:latest`, re-resolve after the treatment arm and exit 2
+  when it moved).
+- **Contexts.** Validate each ref with `git rev-parse --verify --end-of-options "<ref>^{commit}"` and
+  materialise BOTH arms with `git archive <commit> apps/web-platform | tar -x -C "$SCRATCH/<arm>-ctx"`
+  (treatment = `HEAD`, so the change is committed first; untracked files never enter a context).
 - **Builder.** A uniquely named `docker-container` builder per arm with
   `--driver-opt image=<the arm's BuildKit pin>`, pruned/recreated between arms.
-- **Build, per arm.** `docker buildx build --builder <b> --progress plain --target cli-tools
-  --cache-from type=registry,ref=ghcr.io/jikig-ai/soleur-web-platform:latest
-  --output type=oci,dest=<scratch>/<arm>,tar=false apps/web-platform` under `timeout 45m` (no
-  build-contexts, no secrets, no `--no-cache`); the log is teed to `<scratch>/<arm>.log`.
+- **Build, per arm.** `timeout --foreground --kill-after=30s 45m docker buildx build --builder <b>
+  --progress plain --target cli-tools --cache-from <as above>
+  --output type=oci,dest=$SCRATCH/<arm>,tar=false $SCRATCH/<arm>-ctx/apps/web-platform` (no
+  build-contexts, no secrets, no `--no-cache`); the log is teed to `$SCRATCH/<arm>.log`.
 - **Compare.** Per arm, the set of CACHED step descriptions:
   `awk '/^#[0-9]+ \[/{d[$1]=$0} /^#[0-9]+ CACHED/{print d[$1]}' <arm>.log | grep -vE '\] FROM |\[internal\]' | sed -E 's/^#[0-9]+ //' | sort -u`
   (step ids are not joinable across logs, and the FROM / `[internal] load metadata` lines differ by
   construction, so they are excluded); and the layer digests of each OCI layout
   (`index.json` → manifest blob → `.layers[].digest`).
 - **Exit codes.** 0 PASS: identical CACHED sets, which include every `RUN npm install -g` step of
-  `cli-tools`, and identical layer digests. 1 FAIL. 2 INCONCLUSIVE: the control arm itself missed the
-  cache (stale `:latest`, other BuildKit) or a timeout. 3 preflight/environment.
-- **Cleanup.** `trap … EXIT INT TERM`: `docker buildx rm -f <builders>`, `rm -rf` the scratch dir and
-  `$DOCKER_CONFIG`.
+  `cli-tools`, and identical layer digests. 1 FAIL. 2 INCONCLUSIVE: the control arm's log shows
+  `importing cache manifest from ghcr.io/jikig-ai/soleur-web-platform` without a `401`/`403`/`failed to`
+  on that import, and still missed the cache (stale `:latest`, other BuildKit) — or a timeout. 3
+  preflight/environment/ERROR, INCLUDING a cache-import auth or fetch error and a control-arm log with
+  no `importing cache manifest from` line at all (so a broken `--cache-from` cannot masquerade as
+  INCONCLUSIVE — CTO, 2026-12-16).
+- **Cleanup.** `trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP`;
+  `cleanup` runs once: `docker buildx rm -f <builders>` FIRST (buildx keeps builder metadata under
+  `$DOCKER_CONFIG/buildx`), then `rm -rf` of the script-created `$SCRATCH` (which holds `DOCKER_CONFIG`).
 - **Output.** Both arms' CACHED lists and layer digests in a fenced block for the PR body.
 
 On exit 2 the script prints `INCONCLUSIVE: control arm missed ghcr :latest; the next release is cold
 regardless of this change; AC12 decides` and nothing else — no seeded-registry fallback (CTO 4b-F,
 amending A2). An INCONCLUSIVE result is recorded in the PR body, and because the next release is then
 cold, AC12 also watches that release's deploy pull and duration (the v0116-1 timeout risk).
+
+**`buildkit-cache-ab.test.sh` minimum cases** (strict-argv `docker`/`gh` stubs on `PATH`: any argv not
+modeled exits 64 into a refusal log the suite asserts empty; `GH_TOKEN`/`GITHUB_TOKEN` unset; the
+suite asserts `command -v gh`/`docker` resolve to the stubs before every case; the stub token is the
+sentinel `ghs_SENTINEL_ab_14288`): (1) PASS → 0 with differing step ids and differing `[internal]`
+lines; (2) FAIL → 1 twice (an `npm install -g` step not CACHED in treatment; equal CACHED sets but one
+layer digest differs); (3) INCONCLUSIVE → 2 (control miss, exact message; stub rc 124); (4) exit 3 for
+no `read:packages`, low disk, `buildx version` failing, `CI=true`, and a cache-import `401` — each with
+zero `create` calls; (5) isolation: a sentinel `$HOME/.docker/config.json` is byte-identical after
+every case, no `login`/`logout`/`--push`/`--cache-to` in the argv log, and the token sentinel appears
+nowhere in stdout, stderr, `<arm>.log` or `$SCRATCH` outside the helper's output; (6) INT and TERM to a
+stubbed long build (synchronised on a FIFO the stub writes, never `sleep`): cleanup runs exactly once,
+`buildx rm` before the directory removal, within 5 s; (7) argument validation (both axes, neither, a
+control without a treatment); (8) selector mutants (drop `--driver-opt image=` or `--cache-from`) are
+refused by the stubs and the suite goes RED. If the suite backgrounds the script, add its `floor` row to
+`scripts/suite-durations.tsv`.
 
 If the work environment has no docker or the script exits 3, record
 `technical: unverified - no-tool: <reason>` and keep the PR in draft: AC11 is a hold, not a skip.
@@ -289,16 +377,20 @@ If the work environment has no docker or the script exits 3, record
 
 - Runbook `knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md` (frontmatter
   `category: infrastructure`, `tags: [docker, digest, buildkit, rotation, runbook]`), the ONE home of
-  the rotation procedure (CTO devex P1-1). **Node base digest:** (1) HEAD the new index digest on
-  `mirror.gcr.io/library/node` and `registry-1.docker.io` and require the same `Docker-Content-Digest`
-  (command inline); not on the mirror yet → wait, never fall back; (2) edit every follower by content
+  the rotation procedure (CTO devex P1-1). **Node base digest:** (1) resolve the new TAG on
+  `registry-1.docker.io` (the source of truth), then HEAD that digest on `mirror.gcr.io/library/node`
+  and require the same `Docker-Content-Digest` (commands inline) — the mirror check is availability
+  only, never take a digest from a mirror tag lookup; not on the mirror yet → wait, never fall back; (2) edit every follower by content
   anchor: the 3 `FROM mirror.gcr.io/library/node:` lines, the `IMG=` default of both
   `*-verify-in-image.sh` helpers, `PINNED_IMAGE=` in `community-argv.test.sh`; (3) run the census suites
-  (named); (4) no cache A/B (a node rotation invalidates the base layer by design); (5) the PR body
-  lists the six follower sites with before/after digests. **BuildKit pin:** (1) same two-registry HEAD
-  for `moby/buildkit:vX.Y.Z`; (2) edit the `driver-opts: image=` line of every setup-buildx step (Guard 1
-  requires them identical — use Guard 1 as the check, not a literal-digest grep); (3) run
-  `buildkit-cache-ab.sh --buildkit-control <old> --buildkit-treatment <new>` and paste its output.
+  (named); (4) no cache A/B (a node rotation invalidates the base layer by design); (5) confirm tag/digest agreement —
+  `docker buildx imagetools inspect mirror.gcr.io/library/node:24-trixie-slim` reports the new digest —
+  and paste the output; (6) the PR body lists the six follower sites with before/after digests. **BuildKit pin:** (1) the same
+  Docker-Hub-resolves, mirror-confirms check for `moby/buildkit:vX.Y.Z`; (2) edit the `driver-opts: image=` line of every setup-buildx step (Guard 1
+  requires them identical — use Guard 1 as the check, not a literal-digest grep); (3) confirm
+  `docker buildx imagetools inspect mirror.gcr.io/moby/buildkit:vX.Y.Z` reports the pinned digest and
+  paste the output; (4) run `buildkit-cache-ab.sh --buildkit-control <old> --buildkit-treatment <new>`
+  and paste its output.
 - ADR-351 (provisional: ADR-350 is already used on the pushed branch
   `feat-wave-3b-ops-security-github-app`; re-probe every remote ref immediately before merge with
   `for r in $(git for-each-ref --format='%(refname)' refs/remotes/origin); do git ls-tree --name-only $r knowledge-base/engineering/architecture/decisions/; done | grep -oE 'ADR-3[5-9][0-9]' | sort -u`;
@@ -362,8 +454,12 @@ edge) is acknowledged, not deferred: it exists by design (ADR-325).
   AC6 proves the change on `web-platform-build`'s runner image; only AC12 covers the release runner.
 - **Guard 2 residual.** External images can also enter a Dockerfile via `COPY --from=<image-ref>`,
   `RUN --mount=…,from=<image-ref>` or a `# syntax=` frontend line. None exists today (every
-  `COPY --from=` names a stage alias: `egress-injector`, `builder`; no `# syntax=` line); Guard 2 does
-  not cover them and the property is narrowed to `FROM` lines.
+  `COPY --from=` names a stage alias: `egress-injector`, `egress-injector-verified`, `builder`; no
+  `# syntax=` line); Guard 2 does not cover them and the property is narrowed to `FROM` lines. Likewise a
+  `build-contexts` / `--build-context` entry keyed on the node base ref would replace the image without a
+  digest check; today the only one is the release's `egress-injector=…`. The README escape line therefore
+  uses exactly `docker-image://docker.io/library/node@sha256:<the same digest>`, never a tag, a dir or an
+  `oci-layout`.
 - **No new secret, no new permission, no new workflow, no new job.**
 - **NFR impact:** availability of CI and release builds (positive); supply-chain integrity unchanged
   (digest pins are the integrity anchor; the mirror is transport only).
@@ -409,8 +505,11 @@ logs:
   retention: "GitHub default for this repo (90 days)"
 
 discoverability_test:
-  command: bash plugins/soleur/test/ci-buildx-mirror-pin.test.sh
-  expected_output: "Failed: 0"
+  # The smallest unauthenticated read of the liveness signal (the repo is public); runs in < 2 s.
+  # Guard 1 itself (bash plugins/soleur/test/ci-buildx-mirror-pin.test.sh, prints "Failed: 0") is the
+  # test of the property, not the discovery probe (deepen-plan 4.7 15-second cap).
+  command: curl -fsS "https://api.github.com/repos/jikig-ai/soleur/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=1"
+  expected_output: "success or failure"
 ```
 
 ## Encryption Posture
@@ -419,10 +518,16 @@ discoverability_test:
 at_rest: []   # no persistent store is introduced or changed
 in_transit:
   - connection: "GitHub-hosted runner (dockerd and the docker-container BuildKit) -> mirror.gcr.io:443"
-    enforced_at: "BuildKit and dockerd registry resolver defaults; Guard 1 rejects any buildkitd-config / buildkitd-config-inline / buildkitd-flags key and any driver-opts other than the single image= pin, so no insecure-registry setting can be added to a setup-buildx step"
-    tls: "TLS 1.3, measured hybrid group X25519MLKEM768"
+    enforced_at: "BuildKit and dockerd registry resolver defaults; Guard 1 rejects any driver / append / endpoint / buildkitd-config / buildkitd-config-inline / buildkitd-flags / config / config-inline key in a file that sets up buildx, and any driver-opts other than the single image= pin, so no insecure-registry setting can be added to a setup-buildx step"
+    tls: "TLS 1.3; the server supports X25519MLKEM768 (openssl s_client, Measurement 5); dockerd and BuildKit offer it by default when built with Go >= 1.24 — client-side negotiation not measured"
     cert_verification: on
-    does_not_defend: "a compromised or wrong mirror serving different bytes (defended separately by the sha256 digest pins, which BuildKit verifies), and mirror unavailability"
+    does_not_defend: "mirror unavailability; disclosure of the runner IP and pulled digests to Google; provenance (the digest pin gives INTEGRITY only: dockerd verifies the BuildKit image, BuildKit verifies the node index, manifest, config and layers; no signature is verified); base-image freshness (#7288); runner-level configuration outside .github/ (e.g. /etc/docker/daemon.json)"
+    disclosed_as: not-publicly-claimed
+  - connection: "operator workstation (buildkit-cache-ab.sh, BuildKit) -> ghcr.io:443, read-only, the gh token supplied per request by a scoped credential helper"
+    enforced_at: "BuildKit registry resolver defaults; the helper refuses any host other than ghcr.io; the script never runs docker login, so no token is written to disk or to an OS keyring"
+    tls: "TLS 1.3 (GitHub Container Registry default)"
+    cert_verification: on
+    does_not_defend: "a compromised operator workstation (the token is readable by the operator's own processes while the script runs); a SIGKILL leaves $SCRATCH (no token in it) behind"
     disclosed_as: not-publicly-claimed
 ```
 
@@ -464,29 +569,63 @@ None — the decision is true at merge.
 
 ### Guard 1 — setup-buildx steps bootstrap BuildKit only from the pinned mirror
 
-Shape ruled by CTO G1 (2026-12-16): grep-level bash, deny-by-default, no YAML parser (the cut-back the
-R6 dissent anticipated).
+Shape ruled by CTO G1, T1 and T2 (2026-12-16): line-based bash, deny-by-default, no YAML parser;
+step-scoped with an indentation-aware step boundary; a synthetic-fixture unit suite plus a live suite.
 
-**Property.** Over every `.github/workflows/*.yml`, `*.yaml` and `.github/actions/*/action.yml`,
-`action.yaml` (comment lines excluded):
+**Property.** Over every tracked `*.yml` / `*.yaml` under `.github/workflows/` and `.github/actions/`
+(recursive; a line whose first non-space character is `#` is excluded everywhere; trailing `\` lines are
+joined before clause 5):
 
-1. per file, the number of lines matching `uses:\s*docker/setup-buildx-action@` (case-insensitive)
-   equals the number of lines matching
-   `^\s*driver-opts:\s*image=mirror\.gcr\.io/moby/buildkit:v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}\s*$`;
-2. every `driver-opts:` line in the tree has exactly that single-line form (a block scalar, a list, or
-   any extra option such as `network=host` is a violation);
-3. the set of pinned values across the tree has exactly one member, and the step total is `>= 1`;
+1. **Step-scoped.** A setup-buildx step is found from a line matching
+   `uses:\s*['"]?[^'"#[:space:]]*setup-buildx-action@` (case-insensitive). Its boundary comes from
+   indentation, never from every dash-space (`-\s`) line (a dash-space line inside a `run: |` block is not a step): it starts at
+   the nearest line above matching `^(\s*)-\s` with less indentation than the `uses:` line, and ends
+   before the next line whose indentation is at or below that dash. Each such step contains exactly one
+   line matching
+   `^\s*driver-opts:\s*image=mirror\.gcr\.io/moby/buildkit:v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}\s*$`
+   (case-sensitive), and every `driver-opts:` line in the scanned files sits inside a setup-buildx step
+   found the same way;
+2. every `driver-opts:` line has exactly that single-line form (a block scalar, a list, or any extra
+   option such as `network=host` is a violation);
+3. the set of full `image=` values (trailing whitespace stripped) has exactly one member, and the step
+   total is `>= 1`;
 4. a file that contains a setup-buildx step contains no line
-   `^\s*(driver|append|endpoint|buildkitd-config|buildkitd-config-inline|buildkitd-flags):`
-   (measured 0 today; accepted cost: an unrelated future key of those names in the same file fails
-   loudly, naming file, line and key);
-5. `git grep -nE 'buildx[[:space:]]+create' -- ':!knowledge-base' ':!plugins/soleur/test/ci-buildx-mirror-pin.test.sh'`
-   is empty (measured empty), so a hand-rolled builder cannot bypass the step check.
+   `^\s*(driver|append|endpoint|buildkitd-config|buildkitd-config-inline|buildkitd-flags|config|config-inline):`
+   — `config`/`config-inline` are the action's deprecated aliases of `buildkitd-config`/`-inline`
+   (Measurement 6) (measured 0 today; accepted cost: an unrelated future key of those names in the same
+   file fails loudly, naming file, line and key);
+5. no tracked file outside `knowledge-base/` and this guard's own files matches
+   `buildx[[:space:]]+create` (measured empty with `git grep -nE 'buildx[[:space:]]+create' -- ':!knowledge-base'`),
+   so a hand-rolled builder cannot bypass the step check (residual: a command assembled from variables);
+6. no non-comment line under `.github/` outside `.github/scripts/test/fixtures-*` matches
+   `buildkitd\.default\.toml|BUILDX_CONFIG|insecure-registries|registry-mirrors` (measured: today's only
+   hits are two lines in `.github/scripts/test/fixtures-validate-infra-templates.sh`), so no workflow can
+   relax registry TLS for BuildKit outside the step inputs (security-sentinel P1-3).
 
-**Assembly.** One bash suite sourcing `plugins/soleur/test/test-helpers.sh`; the checker is a function
-taking a root directory, run once on the real tree and once per mutation on a copy of the real tree
-with the mutation applied (table-driven, not hand-written YAML fixtures). Today's population: 4 steps
-(ci.yml, reusable-release.yml, build-inngest-config-bundle.yml, egress-chain-measure.yml).
+The tag inside the pin is informational: Measurement 7 shows the digest alone decides the image, and
+nothing offline can check that `v0.35.2` belongs to `sha256:806a47…`. The runbook therefore confirms
+tag/digest agreement at rotation time (`docker buildx imagetools inspect mirror.gcr.io/moby/buildkit:vX.Y.Z`
+and `… mirror.gcr.io/library/node:24-trixie-slim` must report the pinned digest; output goes in the
+rotation PR body), and the comments beside each pin say the tag is informational (CTO, 2026-12-16).
+
+**Assembly.** One checker function `check_buildx_pins <root> <file>...` in
+`plugins/soleur/test/lib/check-buildx-pins.sh` (paths reported relative to `<root>`), sourced by two
+registrations:
+
+- **Unit suite** `plugins/soleur/test/ci-buildx-mirror-pin.test.sh` — runs the checker over heredoc-built
+  synthetic mini-trees generated from one compliant step template with a synthetic digest
+  (`sha256:` + 64 × `a`) and tag `v0.0.0`, so the suite is not a rotation follower and no row breaks on
+  an unrelated workflow edit; plus ONE integration row over copies of only the four real files that
+  carry a setup-buildx step (delete one pin, assert the violation names that file). Selected by its
+  prefix edges (`.github/workflows/`, `.github/actions/`) plus its own and the checker's files; it fails
+  if any row did not run (`print_results <floor>`).
+- **Live suite** `plugins/soleur/test/ci-buildx-mirror-pin-live.test.sh` — runs the checker over
+  `git ls-files` plus clauses 5–6 via `git grep`; prints `<N> setup-buildx steps checked`; fails when it
+  finds no setup-buildx step. It is the ONLY label added to `ALWAYS_ON_SUITES` (precedent:
+  `scripts/lint-guard-contract` / `scripts/lint-guard-contract-live` in `scripts/test-all.sh`).
+
+Today's live population: 4 steps (ci.yml, reusable-release.yml, build-inngest-config-bundle.yml,
+egress-chain-measure.yml).
 
 **Failure-message contract** (this guard, Guard 2, and census readers rows 2–9; from the CTO devex
 plan-review): one line per violation —
@@ -494,29 +633,44 @@ plan-review): one line per violation —
 For "not identical", `Expected:` names `.github/workflows/reusable-release.yml`'s value; for Guard 2
 and the census readers, `Fix:` says "restore the mirror.gcr.io/library/ prefix; do not loosen this test".
 
-**Mutation matrix:**
+**Mutation matrix** (unit rows on synthetic trees unless marked):
 
-| # | Mutation (applied to a copy of the real tree) | Expected |
+| # | Mutation | Expected |
 |---|---|---|
-| 1 | Delete `driver-opts` from the reusable-release.yml step | RED (count mismatch) |
-| 2 | One image becomes `moby/buildkit:v0.35.2@sha256:806a47…` (implicit docker.io) | RED |
-| 3 | One image becomes tag-only `mirror.gcr.io/moby/buildkit:buildx-stable-1` | RED |
-| 4 | Add a second setup-buildx step without `driver-opts` to ci.yml | RED |
-| 5 | Dispatch: scan an empty directory (0 steps) | RED (floor) |
-| 6 | egress-chain-measure.yml gets a different well-formed mirror digest | RED (2 distinct values) |
-| 7 | Add `driver: docker` to one step | RED |
-| 8 | Add `uses: Docker/Setup-Buildx-Action@<sha>` (mixed case) without a pin | RED |
-| 9 | One step's `driver-opts` becomes a `|` block scalar with the pinned image plus `network=host` | RED |
-| 10 | Add `buildkitd-config-inline:` to one step | RED |
-| 11 | Add `append:` with a second node to one step | RED |
-| 12 | Add a composite `.github/actions/x/action.yml` with an unpinned setup-buildx step | RED |
-| 13 | Add a `scripts/x.sh` containing `docker buildx create --use` | RED |
+| 1 | Delete `driver-opts` from one of two pinned files | RED |
+| 2 | Image becomes `moby/buildkit:v0.0.0@sha256:<synthetic>` (implicit docker.io) | RED |
+| 3 | Image becomes tag-only `mirror.gcr.io/moby/buildkit:buildx-stable-1` | RED |
+| 4 | A second setup-buildx step without `driver-opts` in a file that already has a pinned one | RED |
+| 5 | Dispatch: empty file list / no setup-buildx step (unit and live) | RED (floor) |
+| 6 | One file gets a different well-formed digest | RED (2 distinct values) |
+| 7 | `driver: docker` added to one step | RED |
+| 8 | `uses: Docker/Setup-Buildx-Action@<sha>` (mixed case) without a pin | RED |
+| 9 | `driver-opts: \|` block scalar with the pinned image plus `network=host` | RED |
+| 10 | `buildkitd-config-inline:`; separately `config-inline:`, `config:`, `buildkitd-config:`, `buildkitd-flags:`, `endpoint:` (one row each) | RED (each) |
+| 11 | `append:` with a second node | RED |
+| 12 | An unpinned step in `.github/actions/a/b/action.yaml` (nested, `.yaml`); separately in `.github/workflows/x.yaml` | RED (each) |
+| 13 | `docker buildx create --use` in `scripts/x.sh`; separately in `plugins/soleur/test/other.test.sh`; separately split across a trailing `\` | RED (each) |
+| 14 | Pin removed from file A's buildx step and placed under a non-buildx step in file B (tree counts stay equal) | RED, names A |
+| 15 | Same file: buildx step unpinned, pin placed under the NEXT step's `with:` | RED |
+| 16 | Two pin lines in one step | RED |
+| 17 | `uses: "docker/setup-buildx-action@<sha>"` (quoted) without a pin | RED |
+| 18 | One step keeps the digest but changes the tag (`v0.0.1@sha256:<same>`) | RED (2 distinct values) |
+| 19 | The pin line commented out (`# driver-opts: image=…`) | RED |
+| 20 | `image=mirrorXgcrXio/moby/buildkit:v0.0.0@sha256:<64hex>` (kills an unescaped-dot regex) | RED |
+| 21 | 65-hex digest; separately an uppercase-hex digest | RED (each) |
+| 22 | A `run: \|` step writing `buildkitd.default.toml`; separately an `env:` entry `BUILDX_CONFIG: …` | RED (each) |
+| 23 | Integration row: copies of the four real files with one pin deleted | RED, names that file |
 
-**Harness rows:** (a) every mutation row asserts that the mutated file's path and the runbook path
-appear in the violation text, so a checker that silently reads the real tree instead of the copy goes
-RED; (b) must-PASS: the real tree plus a commented-out `# uses: docker/setup-buildx-action@…` line and an
-`install: false` input on a pinned step → PASS; (c) `print_results <floor>` with floor = assertion
-count, so neutered assertions (`Passed: 0`, `Failed: 0`) exit non-zero.
+**Harness rows:** (a) every RED row asserts the mutated file's path and the runbook path appear in the
+violation text; (b) must-PASS: a commented-out `# uses: docker/setup-buildx-action@…` line; an
+`install: false` input on a pinned step; the real `uses: …@<sha> # v3.12.0` trailing-comment shape; a
+file with two pinned steps; a step listing `with:` before `uses:`; a dash-space (`-\s`) line inside a `run: |` block
+between `uses:` and `driver-opts:` — each PASS; (c) `print_results <floor>` with floor = assertion count,
+so neutered assertions (`Passed: 0`, `Failed: 0`) exit non-zero; (d) checker-mutant audit recorded in the
+suite header: neutering each of clauses 1–6 in turn, and each wrong implementation (case-sensitive
+`uses:`, per-tree counting, digest-only set key, `*.yml`-only glob, split on every dash-space (`-\s`) line), turns at
+least one row RED, and the pristine checker exits 0 (instrument control), as
+`plugins/soleur/test/reusable-release-push-failed-marker.test.sh` records its own.
 
 **Anchor.** The stored value is the BuildKit digest, edited in the same diff as the steps, so the guard
 proves consistency, not integrity. Integrity is anchored outside the commit by the registry: the
@@ -577,12 +731,13 @@ body, not by the test.
 - `plugins/soleur/skills/community/test/community-argv.test.sh` — `PINNED_IMAGE`, `dockerfile_pins_image`, `tamper_digest`, `tamper_all_hex`, not-exercised regex
 - `knowledge-base/engineering/architecture/diagrams/model.c4` — `gcrMirror` system + edge
 - `knowledge-base/engineering/architecture/diagrams/views.c4` — include `gcrMirror`
-- `scripts/lib/test-affected-paths.sh` — add the Guard 1 suite to `ALWAYS_ON_SUITES`
+- `scripts/lib/test-affected-paths.sh` — Guard 1 live label in `ALWAYS_ON_SUITES`; unit label edge-declared
 - `apps/web-platform/README.md` — one line on the mirror source and the blocked-network escape
 
 ## Files to Create
 
-- `plugins/soleur/test/ci-buildx-mirror-pin.test.sh` — Guard 1
+- `plugins/soleur/test/ci-buildx-mirror-pin.test.sh`, `plugins/soleur/test/ci-buildx-mirror-pin-live.test.sh`
+  and the shared checker `plugins/soleur/test/lib/check-buildx-pins.sh` — Guard 1
 - `apps/web-platform/scripts/buildkit-cache-ab.sh` and `apps/web-platform/scripts/buildkit-cache-ab.test.sh` — Phase 4b
 - `knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md` — the rotation runbook
 - `knowledge-base/engineering/architecture/decisions/ADR-351-ci-pulls-docker-official-images-and-buildkit-from-mirror-gcr.md` — via `soleur:architecture` (provisional ordinal)
@@ -624,28 +779,30 @@ path in Files to Edit / Files to Create; zero matches.
 ### Split Assessment
 
 - Subsystems touched: 4 — `.github`, `apps/web-platform`, `plugins/soleur`, `knowledge-base`
-- Planned files: 22 | Estimated changed lines: ~520 (cache A/B script + test ~200, guard suite ~120, runbook ~60, ADR ~30, the rest one- to fifteen-line edits)
+- Planned files: 24 | Estimated changed lines: ~700 (cache A/B script + test ~260, Guard 1 checker + two suites ~220, runbook ~70, ADR ~30, the rest one- to fifteen-line edits)
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR — the subsystem count trips only because the parity tests live beside the
   files they pin; splitting the Dockerfile from its parity tests would land a red `test` aggregator, and
-  the ADR/C4 must ship with the change (Phase 2.10).
+  the ADR/C4 must ship with the change (`soleur:plan` skill Phase 2.10).
 
 ## Acceptance Criteria
 
 ### Pre-merge (PR)
 
-- [ ] AC1: `bash plugins/soleur/test/ci-buildx-mirror-pin.test.sh` prints `4 setup-buildx steps checked`
-      and `Failed: 0`, and the four steps' pinned value is
-      `image=mirror.gcr.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c`.
+- [ ] AC1: Guard 1's live run prints `4 setup-buildx steps checked` and `Failed: 0`, and
+      `git grep -hoE 'image=mirror\.gcr\.io/moby/buildkit:[^[:space:]]+' -- .github | sort | uniq -c`
+      prints exactly one line:
+      `4 image=mirror.gcr.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c`.
 - [ ] AC2: `grep -cE '^FROM mirror\.gcr\.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS ' apps/web-platform/Dockerfile`
       prints `3`, and `grep -ciE '^\s*FROM\s+(--\S+\s+)*((index\.|registry-1\.)?docker\.io/)?(library/)?node:' apps/web-platform/Dockerfile` prints `0`.
 - [ ] AC3: `git grep -lE '83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143' -- ':!knowledge-base'`
       lists exactly `apps/web-platform/Dockerfile`, the two `*-verify-in-image.sh` helpers and
       `community-argv.test.sh` (measured: these 4 today), and
       `git grep -nE '83079001d4ca6bf2' -- ':!knowledge-base' | grep -vcF 'mirror.gcr.io/library/node:24-trixie-slim@sha256:83079001'` prints `0`.
-- [ ] AC4: Guard 1 exits 0 printing `Failed: 0` and calls `print_results <floor>` with floor = its
-      assertion count; each mutation row is a fixture assertion whose violation text names the fixture
-      path and the runbook path.
+- [ ] AC4: both Guard 1 suites exit 0 printing `Failed: 0` through `print_results <floor>`; every
+      mutation row's violation text names the fixture path and the runbook path; the suite header
+      records the checker-mutant audit (each neutered clause and each wrong implementation turns >= 1
+      row RED; the pristine checker exits 0).
 - [ ] AC5: these pass — `dockerfile-pqc-runtime-floor.test.ts`, `infra/iron-proxy-image-pin.test.ts`,
       `c4-likec4-version-pin.test.ts` (vitest), `in-image-copy-src.test.sh`, `community-argv.test.sh`
       (still `expected exactly 1596`), `reusable-release-push-failed-marker.test.sh`,
@@ -660,24 +817,28 @@ path in Files to Edit / Files to Create; zero matches.
 - [ ] AC7: ADR-351 (or its re-probed ordinal) exists with `## Decision`, `## Alternatives Considered`
       and the AP-012 line; C4 adds `gcrMirror` + the `github -> gcrMirror` edge and includes it in
       `views.c4`; `c4-code-syntax`, `c4-render`, `c4-count-parity` and `c4-model-freshness` pass.
-- [ ] AC8: the runbook exists, and `grep -c 'build-image-pin-rotation.md'` is >= 1 in the Dockerfile,
-      each of the four workflows and each guard suite's failure text (counts in the PR body).
+- [ ] AC8: the runbook exists; `grep -c 'build-image-pin-rotation.md'` is >= 1 in the Dockerfile and in
+      each of the four workflows (counts in the PR body); Guard 1 harness row (a) asserts at runtime that
+      the runbook path appears in every violation line.
 - [ ] AC9: The PR body records the two-registry digest-identity measurement (command + output) for both
       images, and `Closes #14288`.
 - [ ] AC10: A comment on #7288 links the runbook and records the BuildKit pin; ONE deferral tracker
       issue lists the CTO R7 rows (plus the ledger note and the BuildKit pin-freshness poll) and is
       linked from the PR body.
 - [ ] AC11: `buildkit-cache-ab.sh --dockerfile-control origin/main` exited 0 — or exited 2
-      (INCONCLUSIVE) and the PR body says so — its output block is in the PR body, and the operator's
-      `~/.docker/config.json` checksum is unchanged across the run.
+      (INCONCLUSIVE) and the PR body says so — its output block is in the PR body, and
+      `{ sha256sum ~/.docker/config.json 2>/dev/null || echo ABSENT; }` plus the
+      `secret-tool search server ghcr.io` / `pass ls` listing (whichever exists) are identical before and
+      after the run.
 
 ### Post-merge (release)
 
 - [ ] AC12: The merge's `web-platform-release.yml` run
       (`gh run list --workflow web-platform-release.yml --branch main --limit 6 --json databaseId,headSha,conclusion`,
       selected by the merge SHA) is green; its log contains `pulling image mirror.gcr.io/moby/buildkit:v0.35.2`;
-      `gh run view <id> --log | grep -cE '^#[0-9]+ CACHED'` shows the `cli-tools` `npm install -g` steps
-      CACHED; and the deploy job's duration
+      `gh run view <id> --log | cut -f3- | sed -E 's/^[0-9T:.Z-]+ //' | awk '/^#[0-9]+ \[/{d[$1]=$0} /^#[0-9]+ CACHED/{print d[$1]}' | grep -c 'RUN npm install -g'`
+      (GitHub prefixes every log line with job, step and timestamp, so a `^#` anchor never matches raw)
+      is >= `awk '/AS cli-tools$/,/^FROM /' apps/web-platform/Dockerfile | grep -c 'RUN npm install -g'`; and the deploy job's duration
       (`gh run view <id> --json jobs --jq '.jobs[]|{name,startedAt,completedAt}'`) is <= the maximum of
       the previous five web-platform deploy durations; if AC11 was INCONCLUSIVE, the deploy step's
       image-pull log lines are read as well, and a duration above that maximum opens an incident
@@ -703,8 +864,8 @@ Product/UX Gate: not applicable — no UI surface (no file matches the UI-surfac
 
 ## Test Scenarios
 
-- Given the four edited workflows, when Guard 1 runs, then it reports 4 steps checked and `Failed: 0` (unit).
-- Given each Guard 1 mutation fixture, when Guard 1 runs on it, then it reports a violation naming the fixture path and the runbook path (unit).
+- Given the four edited workflows, when the Guard 1 live suite runs, then it reports 4 setup-buildx steps checked and `Failed: 0` (unit, live tree).
+- Given each Guard 1 synthetic mutation tree, when the checker runs on it, then it reports a violation naming the mutated file and the runbook path; given each must-PASS tree, it passes (unit).
 - Given the edited Dockerfile, when `dockerfile-pqc-runtime-floor.test.ts` runs, then the census is `ok` with one digest; given each Guard 2 matrix fixture, then it is rejected with `/is not a digest-pinned/` (unit).
 - Given stubbed `docker`/`gh` on `PATH`, when `buildkit-cache-ab.sh` runs to PASS, FAIL, INCONCLUSIVE and preflight failure, then it exits 0/1/2/3, removes its builders and scratch dir, and never writes the real `DOCKER_CONFIG` (unit).
 - Given the edited Dockerfile and helpers, when `in-image-copy-src.test.sh` assertion 9 runs, then all three pin sites agree on the whole mirror string; given a helper on the bare form, then it fails (unit).
@@ -738,8 +899,10 @@ Product/UX Gate: not applicable — no UI surface (no file matches the UI-surfac
 - Do not touch any `docker/build-push-action` step: `c4-likec4-version-pin.test.ts` allowlists the
   cli-tools step's `with:` keys exactly, and the release's comments pin attestation/cache behaviour.
 - `community-argv.test.sh` prints an exact assertion total (1596); change patterns, not row counts.
-- Never `docker login ghcr.io` into the operator's default `DOCKER_CONFIG`: the A/B script logs in to a
-  throwaway config dir so an existing (possibly write-scoped) login is neither overwritten nor logged out.
+- The A/B script never runs `docker login` at all: even into a throwaway `DOCKER_CONFIG`, an empty config
+  lets docker pick the OS keyring as the default credential store, which overwrites an existing
+  (possibly write-scoped) ghcr.io credential and outlives the temp dir. It uses a ghcr-only credential
+  helper instead (Phase 4b).
 - Run `markdownlint-cli2` on this plan and on `tasks.md` before committing.
 
 ## References & Research
