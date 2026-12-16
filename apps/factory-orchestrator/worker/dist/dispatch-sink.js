@@ -92,6 +92,7 @@ async function readCapped(request, maxBytes) {
   }
   return { ok: true, bytes: merged };
 }
+var RESPONSE_TEXT_DECODER = new TextDecoder;
 function assertSegmentId(value, fieldName) {
   if (typeof value !== "string" || CONTROL_OR_SEP_RE.test(value) || !SEGMENT_ID_RE.test(value)) {
     throw new GuardRefusalError("invalid_segment_id", 400, `Invalid segment identifier for ${fieldName}`, { field: fieldName });

@@ -26,6 +26,7 @@ import {
 import { GuardRefusalError, type CompoundingMessage } from "./contracts.ts";
 import type { QueueBatchPort } from "./compounding-pipeline.ts";
 import { MainGuardDO } from "./main-guard-do.ts";
+import { createDefaultSentrySink } from "./telemetry.ts";
 import type { FactoryRunParams } from "./workflow.ts";
 
 export type { CfRuntimeEnv };
@@ -100,6 +101,14 @@ export default {
     } catch (err) {
       const status = err instanceof GuardRefusalError ? err.statusCode : 500;
       const reason = err instanceof GuardRefusalError ? err.reason : "internal_error";
+      const errName = err instanceof Error ? err.name : typeof err;
+      createDefaultSentrySink(() => Date.now()).emit({
+        event: "cf_entrypoint_unhandled_error",
+        level: "error",
+        reason,
+        surface: "cf_entrypoint",
+        extra: { status, errName },
+      });
       return new Response(JSON.stringify({ reason }), {
         status,
         headers: {

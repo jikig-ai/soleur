@@ -1165,6 +1165,7 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
         getRun: async () => null,
         createRun: async () => {},
         transitionRun: async () => ({ ok: false, reason: "run_not_found" }),
+        canEraseTenant: async () => true,
         listActiveRunsByTenant: async () =>
           activeRuns.map((r) => ({
             runId: r.runId,

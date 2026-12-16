@@ -644,6 +644,65 @@ export async function readCapped(
   return { ok: true, bytes: merged };
 }
 
+const RESPONSE_TEXT_DECODER = new TextDecoder();
+
+/**
+ * Streams an outbound HTTP `Response` body up to `maxBytes` UTF-8 bytes without
+ * buffering unbounded chunked or compressed payloads into memory.
+ */
+export async function readBoundedResponseText(
+  res: Pick<Response, "headers" | "body">,
+  maxBytes: number,
+): Promise<
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly reason: "response_too_large" | "body_read_error"; readonly errName?: string }
+> {
+  const cl = res.headers.get("content-length");
+  if (cl !== null) {
+    const declared = Number(cl);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await res.body?.cancel().catch(() => undefined);
+      return { ok: false, reason: "response_too_large" };
+    }
+  }
+  const stream = res.body;
+  if (stream === null) {
+    return { ok: true, text: "" };
+  }
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value === undefined) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, reason: "response_too_large" };
+      }
+      chunks.push(value);
+    }
+  } catch (err) {
+    await reader.cancel().catch(() => undefined);
+    return {
+      ok: false,
+      reason: "body_read_error",
+      errName: err instanceof Error ? err.name : typeof err,
+    };
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, text: RESPONSE_TEXT_DECODER.decode(merged) };
+}
+
 /**
  * Validates an identifier segment against SEGMENT_ID_RE and rejects path traversal or control chars.
  */

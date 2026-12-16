@@ -329,6 +329,7 @@ async function handlePrivacyRequest(
         if (
           env.requireRunRepoForErase === true &&
           (env.runRepo === undefined ||
+            env.runRepo.canEraseTenant === undefined ||
             env.runRepo.listActiveRunsByTenant === undefined ||
             env.runRepo.eraseTenantState === undefined)
         ) {
@@ -452,7 +453,8 @@ async function handlePrivacyRequest(
               if (activeRuns.length === 0) {
                 break;
               }
-              if (env.orchestrator === undefined) {
+              const orchestrator = env.orchestrator;
+              if (orchestrator === undefined) {
                 cancelIncomplete = true;
                 cancelCause = "orchestrator_not_configured";
                 break;
@@ -471,7 +473,7 @@ async function handlePrivacyRequest(
               for (let i = 0; i < batchTargets.length; i += CANCEL_CONCURRENCY) {
                 const chunk = batchTargets.slice(i, i + CANCEL_CONCURRENCY);
                 const settled = await Promise.allSettled(
-                  chunk.map((run) => env.orchestrator!.cancelRun(run.runId)),
+                  chunk.map((run) => orchestrator.cancelRun(run.runId)),
                 );
                 for (const outcome of settled) {
                   if (outcome.status === "fulfilled") {
@@ -495,7 +497,7 @@ async function handlePrivacyRequest(
                 cancelCause ??= "cancel_no_progress";
                 break;
               }
-              if (batchIdx === MAX_CANCEL_BATCHES - 1 && activeRuns.length >= CANCEL_BATCH_SIZE) {
+              if (batchIdx === MAX_CANCEL_BATCHES - 1) {
                 try {
                   const remaining = await env.runRepo.listActiveRunsByTenant(tenantId, 1);
                   if (remaining.length > 0) {

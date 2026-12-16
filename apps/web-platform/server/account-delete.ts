@@ -1686,10 +1686,10 @@ export async function deleteAccount(
     }
     const soloEraseRefused =
       !membersRemain &&
-      (factoryDbData === null ||
-        factoryDbData === undefined ||
-        (typeof factoryDbData === "object" &&
-          (factoryDbData as { tenantErased?: unknown }).tenantErased !== true));
+      (typeof factoryDbData !== "object" ||
+        factoryDbData === null ||
+        Array.isArray(factoryDbData) ||
+        (factoryDbData as { tenantErased?: unknown }).tenantErased !== true);
     if (soloEraseRefused) {
       reportSilentFallback(null, {
         feature: "account-delete",

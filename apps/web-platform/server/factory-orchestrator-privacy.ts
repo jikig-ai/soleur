@@ -33,7 +33,8 @@ export const PRODUCTION_FORBIDDEN_HOSTS: ReadonlySet<string> = new Set([
 ]);
 
 const PRIVATE_OR_METADATA_HOST_RE =
-  /^(?:localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.0\.0\.0|\[?::1\]?|\[?fe80:|\[?fc|\[?fd)/i;
+  /^(?:localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.0\.0\.0|\[)/i;
+const RESPONSE_TEXT_DECODER = new TextDecoder();
 const SAFE_REASON_RE = /^[a-z0-9_]{1,64}$/;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_ERASE_TOTAL_TIMEOUT_MS = 20_000;
@@ -50,8 +51,12 @@ export type FactoryPrivacyConfig =
   | { readonly state: "disabled" }
   | {
       readonly state: "misconfigured";
-      readonly reason: "factory_privacy_half_configured" | "factory_privacy_invalid_url";
-      readonly missingVar?: "FACTORY_ORCHESTRATOR_URL" | "PRIVACY_HMAC_SECRET";
+      readonly reason: "factory_privacy_half_configured";
+      readonly missingVar: "FACTORY_ORCHESTRATOR_URL" | "PRIVACY_HMAC_SECRET";
+    }
+  | {
+      readonly state: "misconfigured";
+      readonly reason: "factory_privacy_invalid_url";
     }
   | {
       readonly state: "enabled";
@@ -254,13 +259,37 @@ async function readBoundedJson(
     }
   }
   let text: string;
-  try {
-    text = await res.text();
-  } catch {
-    return { ok: false, reason: "body_read_error" };
-  }
-  if (text.length > maxBytes) {
-    return { ok: false, reason: "response_too_large" };
+  if (res.body !== null) {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value === undefined) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return { ok: false, reason: "response_too_large" };
+        }
+        chunks.push(value);
+      }
+    } catch {
+      await reader.cancel().catch(() => undefined);
+      return { ok: false, reason: "body_read_error" };
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    text = RESPONSE_TEXT_DECODER.decode(merged);
+  } else {
+    text = "";
   }
   try {
     return { ok: true, data: JSON.parse(text) as unknown };
@@ -385,6 +414,14 @@ export async function eraseFactoryTenant(
 
     lastHttpStatus = res.status;
     const jsonRes = await readBoundedJson(res, MAX_PRIVACY_RESPONSE_BYTES);
+    if (res.status === 200 && !jsonRes.ok) {
+      return {
+        status: "error",
+        reason: `factory_privacy_${jsonRes.reason}`,
+        attempts,
+        httpStatus: 200,
+      };
+    }
     const parsed = jsonRes.ok ? jsonRes.data : null;
 
     if (res.status === 200 && isRecord(parsed)) {

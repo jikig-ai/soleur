@@ -62,6 +62,22 @@ describe("factory-orchestrator-privacy 3-state config gating", () => {
       state: "misconfigured",
       reason: "factory_privacy_invalid_url",
     });
+
+    // Public DNS hostnames starting with fc/fd are allowed; IPv6/IPv4-mapped metadata literals are rejected.
+    vi.stubEnv("FACTORY_ORCHESTRATOR_URL", "https://fc-factory.soleur.workers.dev");
+    expect(resolveFactoryPrivacyConfig().state).toBe("enabled");
+    for (const blockedUrl of [
+      "https://[::ffff:169.254.169.254]",
+      "https://[::ffff:127.0.0.1]",
+      "https://[::]",
+      "https://[fe80::1]",
+    ]) {
+      vi.stubEnv("FACTORY_ORCHESTRATOR_URL", blockedUrl);
+      expect(resolveFactoryPrivacyConfig()).toEqual({
+        state: "misconfigured",
+        reason: "factory_privacy_invalid_url",
+      });
+    }
   });
 });
 
@@ -375,11 +391,20 @@ describe("exportFactoryTenantManifest & buildFactoryOrchestratorDsarArtifact", (
     expect(workerIndex).toContain(`export const PRIVACY_HMAC_DOMAIN = "${PRIVACY_HMAC_DOMAIN}"`);
     expect(workerIndex).toContain(`direction: "${PRIVACY_HMAC_DIRECTION}"`);
     expect(workerContracts).toContain(`export const SEGMENT_ID_RE = ${SEGMENT_ID_RE.toString()};`);
-    for (const cls of FACTORY_RETENTION_CLASSES) {
-      expect(workerContracts).toContain(`"${cls}"`);
-    }
-    for (const host of PRODUCTION_FORBIDDEN_HOSTS) {
-      expect(workerContracts).toContain(`"${host}"`);
-    }
+    const extractQuotedLiterals = (src: string, anchor: string): string[] => {
+      const idx = src.indexOf(anchor);
+      expect(idx).toBeGreaterThan(-1);
+      const start = src.indexOf("[", idx);
+      const end = src.indexOf("]", start);
+      expect(start).toBeGreaterThan(idx);
+      expect(end).toBeGreaterThan(start);
+      return Array.from(src.slice(start, end).matchAll(/"([^"]+)"/g), (m) => m[1]!).sort();
+    };
+    expect(extractQuotedLiterals(workerContracts, "const ALLOWED_RETENTION_CLASSES")).toEqual(
+      [...FACTORY_RETENTION_CLASSES].sort(),
+    );
+    expect(extractQuotedLiterals(workerContracts, "export const PRODUCTION_FORBIDDEN_HOSTS")).toEqual(
+      [...PRODUCTION_FORBIDDEN_HOSTS].sort(),
+    );
   });
 });

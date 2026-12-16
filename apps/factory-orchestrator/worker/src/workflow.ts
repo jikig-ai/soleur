@@ -13,6 +13,7 @@ import {
   bytesToHex,
   hexToBytes,
   isRecord,
+  readBoundedResponseText,
   type MinimalOrchestratorEnvelope,
   type OrchestratorFactory,
   type OrchestratorProvider,
@@ -450,19 +451,30 @@ export async function dispatchStageOverTunnel(input: {
       return { kind: "access_or_waf_blocked", status: 403 };
     case 409: {
       let code = "";
-      try {
-        const parsed: unknown = await res.json();
-        if (isRecord(parsed) && typeof parsed["code"] === "string") {
-          code = parsed["code"];
+      const bodyRead = await readBoundedResponseText(res, 64 * 1024);
+      if (bodyRead.ok) {
+        try {
+          const parsed: unknown = JSON.parse(bodyRead.text);
+          if (isRecord(parsed) && typeof parsed["code"] === "string") {
+            code = parsed["code"];
+          }
+        } catch {
+          input.telemetry?.emit({
+            event: "dispatch_409_unparseable_body",
+            level: "warning",
+            surface: "workflow",
+            runId: cleanEnvelope.runId,
+          });
+          code = "";
         }
-      } catch {
+      } else {
         input.telemetry?.emit({
           event: "dispatch_409_unparseable_body",
           level: "warning",
+          reason: bodyRead.reason,
           surface: "workflow",
           runId: cleanEnvelope.runId,
         });
-        code = "";
       }
       if (code === "stale_execution_epoch") {
         return { kind: "stale_epoch_rejected", status: 409 };

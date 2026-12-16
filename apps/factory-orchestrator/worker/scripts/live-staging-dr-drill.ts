@@ -158,7 +158,11 @@ export function assertStagingDrDrillSafe(
     );
   }
 
-  const tenantId = (env["FACTORY_DR_TENANT_ID"] ?? "tenant-staging-synthetic").trim();
+  const explicitTenant = env["FACTORY_DR_TENANT_ID"]?.trim();
+  const tenantId =
+    explicitTenant !== undefined && explicitTenant.length > 0
+      ? explicitTenant
+      : `tenant-staging-dr-${crypto.randomUUID().slice(0, 8)}`;
   if (!SYNTHETIC_DR_TENANT_RE.test(tenantId)) {
     throw new GuardRefusalError(
       "invalid_segment_id",

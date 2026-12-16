@@ -1,6 +1,7 @@
 import "./no-network.ts";
 import { describe, expect, test } from "bun:test";
 import { GuardRefusalError, UTF8_ENCODER } from "../src/contracts.ts";
+import { PRIVACY_HMAC_DOMAIN } from "../src/index.ts";
 import { BoundedNonceStore, verifyCanonicalHmacHeader } from "../src/workflow.ts";
 import {
   ALLOWED_STAGING_ACCOUNT_ID,
@@ -52,15 +53,20 @@ describe("live-staging-dr-drill safety allowlist", () => {
     expect(safe.tenantId).toBe("tenant-staging-dr-20261216");
     expect(safe.workerOrigin).toBe(VALID_ENV.WORKER_ORIGIN);
 
-    // Fallback FACTORY_WORKER_URL still works when WORKER_ORIGIN is absent.
-    const fallbackSafe = assertStagingDrDrillSafe(["--live"], {
+    // Fallback FACTORY_WORKER_URL works when WORKER_ORIGIN is absent, and omitting
+    // FACTORY_DR_TENANT_ID generates unique per-run synthetic DR tenant IDs (never static smoke ID).
+    const fallbackEnv = {
       CF_ACCOUNT_ID: VALID_ENV.CF_ACCOUNT_ID,
       FACTORY_WORKER_URL: VALID_ENV.WORKER_ORIGIN,
       FACTORY_STAGING_DISPATCH_URL: VALID_ENV.FACTORY_STAGING_DISPATCH_URL,
       FACTORY_SUPABASE_URL: VALID_ENV.FACTORY_SUPABASE_URL,
-      FACTORY_DR_TENANT_ID: VALID_ENV.FACTORY_DR_TENANT_ID,
-    });
-    expect(fallbackSafe.workerOrigin).toBe(VALID_ENV.WORKER_ORIGIN);
+    };
+    const fallbackA = assertStagingDrDrillSafe(["--live"], fallbackEnv);
+    const fallbackB = assertStagingDrDrillSafe(["--live"], fallbackEnv);
+    expect(fallbackA.workerOrigin).toBe(VALID_ENV.WORKER_ORIGIN);
+    expect(fallbackA.tenantId).toMatch(/^tenant-staging-dr-[a-f0-9]{8}$/);
+    expect(fallbackB.tenantId).toMatch(/^tenant-staging-dr-[a-f0-9]{8}$/);
+    expect(fallbackA.tenantId).not.toBe(fallbackB.tenantId);
   });
 });
 
@@ -80,6 +86,10 @@ describe("runStagingDrDrill 7-check ADR-344 §2.3 harness", () => {
     let eraseCalls = 0;
 
     const callbackSecret = "callback-secret-32-chars-minimum";
+    const privacySecret = "privacy-secret-32-chars-minimum";
+    const tenantId = `tenant-staging-dr-${crypto.randomUUID().slice(0, 8)}`;
+    const privacyNonceStore = new BoundedNonceStore();
+    const callbackNonceStore = new BoundedNonceStore();
 
     const eraseTenantState = async () => {
       cleaned.count += 1;
@@ -90,8 +100,8 @@ describe("runStagingDrDrill 7-check ADR-344 §2.3 harness", () => {
 
     const deps: StagingDrDrillDeps = {
       workerOrigin: VALID_ENV.WORKER_ORIGIN,
-      tenantId: VALID_ENV.FACTORY_DR_TENANT_ID,
-      privacyHmacSecret: "privacy-secret-32-chars-minimum",
+      tenantId,
+      privacyHmacSecret: privacySecret,
       callbackHmacSecret: callbackSecret,
       nowMs: () => {
         const cur = clock.nowMs();
@@ -107,7 +117,7 @@ describe("runStagingDrDrill 7-check ADR-344 §2.3 harness", () => {
           if (!r) return null;
           return {
             runId,
-            tenantId: VALID_ENV.FACTORY_DR_TENANT_ID,
+            tenantId,
             projectId: "dr-proj",
             repoId: "dr-repo",
             status: r.status as "running" | "succeeded",
@@ -244,7 +254,28 @@ describe("runStagingDrDrill 7-check ADR-344 §2.3 harness", () => {
           if (pathname === "/health") {
             return new Response(JSON.stringify({ status: "ok", mode: "staging-qualified" }), { status: 200 });
           }
-          if (pathname.endsWith("/erase")) {
+          if (pathname === `/v1/privacy/tenants/${tenantId}/erase`) {
+            const hdrs = new Headers(init?.headers);
+            const sig = hdrs.get("x-soleur-signature") ?? "";
+            const bodyBytes = UTF8_ENCODER.encode(String(init?.body ?? ""));
+            const validEraseSig = await verifyCanonicalHmacHeader({
+              domain: PRIVACY_HMAC_DOMAIN,
+              secret: privacySecret,
+              direction: "control-plane-to-worker",
+              method: "POST",
+              path: pathname,
+              timestampSec: hdrs.get("x-soleur-timestamp") ?? "",
+              nonce: hdrs.get("x-soleur-nonce") ?? "",
+              opKey: hdrs.get("soleur-op-key") ?? "",
+              executionEpoch: hdrs.get("x-soleur-execution-epoch") ?? "",
+              bodyBytes,
+              signatureHex: sig,
+              nowMs: clock.nowMs(),
+              nonceStore: privacyNonceStore,
+            });
+            if (!validEraseSig.ok) {
+              return new Response(JSON.stringify({ reason: "invalid_signature" }), { status: 401 });
+            }
             eraseCalls += 1;
             if (opts.failCleanupErase === true && eraseCalls > 1) {
               return new Response(JSON.stringify({ reason: "art17_purge_incomplete" }), { status: 503 });
@@ -255,7 +286,7 @@ describe("runStagingDrDrill 7-check ADR-344 §2.3 harness", () => {
             return new Response(
               JSON.stringify({
                 status: "erased",
-                tenantId: VALID_ENV.FACTORY_DR_TENANT_ID,
+                tenantId,
                 deletedCount: 0,
                 pagesScanned: 3,
                 verifiedEmpty: true,
@@ -281,7 +312,7 @@ describe("runStagingDrDrill 7-check ADR-344 §2.3 harness", () => {
               bodyBytes,
               signatureHex: sig,
               nowMs: clock.nowMs(),
-              nonceStore: new BoundedNonceStore(),
+              nonceStore: callbackNonceStore,
             });
             if (!validSig.ok) {
               return new Response(JSON.stringify({ reason: "invalid_signature" }), {

@@ -15,6 +15,7 @@ import {
   ALLOWED_STAGES,
   GuardRefusalError,
   isRecord,
+  readBoundedResponseText,
   type ApprovalRecord,
   type ApprovalStatus,
   type ApprovalType,
@@ -369,11 +370,9 @@ export class SupabasePostgrestRunStateRepository
       throw new Error(`Supabase RPC ${fnName} failed with HTTP ${res.status}`);
     }
 
-    const contentLengthHeader = res.headers.get("content-length");
-    if (contentLengthHeader !== null) {
-      const declaredBytes = Number(contentLengthHeader);
-      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_RPC_RESPONSE_BYTES) {
-        await res.body?.cancel().catch(() => undefined);
+    const bodyRead = await readBoundedResponseText(res, MAX_RPC_RESPONSE_BYTES);
+    if (!bodyRead.ok) {
+      if (bodyRead.reason === "response_too_large") {
         this.telemetry?.emit({
           event: "supabase_rpc_error",
           level: "error",
@@ -383,13 +382,7 @@ export class SupabasePostgrestRunStateRepository
         });
         throw new Error(`Supabase RPC ${fnName} response exceeds byte limit`);
       }
-    }
-
-    let text: string;
-    try {
-      text = await res.text();
-    } catch (err) {
-      const errName = err instanceof Error ? err.name : "unknown";
+      const errName = bodyRead.errName ?? "unknown";
       this.telemetry?.emit({
         event: "supabase_rpc_error",
         level: "error",
@@ -399,16 +392,7 @@ export class SupabasePostgrestRunStateRepository
       });
       throw new Error(`Supabase RPC ${fnName} body read error: ${errName}`);
     }
-    if (text.length > MAX_RPC_RESPONSE_BYTES) {
-      this.telemetry?.emit({
-        event: "supabase_rpc_error",
-        level: "error",
-        reason: "supabase_response_too_large",
-        surface: "supabase_run_repo",
-        extra: { rpc: fnName },
-      });
-      throw new Error(`Supabase RPC ${fnName} response exceeds byte limit`);
-    }
+    const text = bodyRead.text;
     if (text.trim().length === 0) {
       return null;
     }

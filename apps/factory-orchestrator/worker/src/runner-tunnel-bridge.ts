@@ -16,6 +16,7 @@ import {
   RAW_DOT_SEGMENT_RE,
   UTF8_ENCODER,
   isRecord,
+  readBoundedResponseText,
 } from "./contracts.ts";
 import {
   createCanonicalHmacHeader,
@@ -277,24 +278,17 @@ export function createRunnerTunnelBridge(deps: {
           return { kind: "probe_error", reason: `reconcile_http_${res.status}` };
         }
 
-        const contentLengthHeader = res.headers.get("content-length");
-        if (contentLengthHeader !== null) {
-          const declaredBytes = Number(contentLengthHeader);
-          if (Number.isFinite(declaredBytes) && declaredBytes > MAX_RECONCILE_RESPONSE_BYTES) {
-            await res.body?.cancel().catch(() => undefined);
-            return { kind: "probe_error", reason: "reconcile_response_too_large" };
-          }
+        const bodyRead = await readBoundedResponseText(res, MAX_RECONCILE_RESPONSE_BYTES);
+        if (!bodyRead.ok) {
+          return {
+            kind: "probe_error",
+            reason:
+              bodyRead.reason === "response_too_large"
+                ? "reconcile_response_too_large"
+                : "reconcile_body_read_error",
+          };
         }
-
-        let rawText: string;
-        try {
-          rawText = await res.text();
-        } catch {
-          return { kind: "probe_error", reason: "reconcile_body_read_error" };
-        }
-        if (rawText.length > MAX_RECONCILE_RESPONSE_BYTES) {
-          return { kind: "probe_error", reason: "reconcile_response_too_large" };
-        }
+        const rawText = bodyRead.text;
 
         let parsed: unknown;
         try {

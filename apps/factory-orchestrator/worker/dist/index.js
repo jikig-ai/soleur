@@ -99,6 +99,61 @@ async function readCapped(request, maxBytes) {
   }
   return { ok: true, bytes: merged };
 }
+var RESPONSE_TEXT_DECODER = new TextDecoder;
+async function readBoundedResponseText(res, maxBytes) {
+  const cl = res.headers.get("content-length");
+  if (cl !== null) {
+    const declared = Number(cl);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await res.body?.cancel().catch(() => {
+        return;
+      });
+      return { ok: false, reason: "response_too_large" };
+    }
+  }
+  const stream = res.body;
+  if (stream === null) {
+    return { ok: true, text: "" };
+  }
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;; ) {
+      const { done, value } = await reader.read();
+      if (done)
+        break;
+      if (value === undefined)
+        continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {
+          return;
+        });
+        return { ok: false, reason: "response_too_large" };
+      }
+      chunks.push(value);
+    }
+  } catch (err) {
+    await reader.cancel().catch(() => {
+      return;
+    });
+    return {
+      ok: false,
+      reason: "body_read_error",
+      errName: err instanceof Error ? err.name : typeof err
+    };
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, text: RESPONSE_TEXT_DECODER.decode(merged) };
+}
 function assertSegmentId(value, fieldName) {
   if (typeof value !== "string" || CONTROL_OR_SEP_RE.test(value) || !SEGMENT_ID_RE.test(value)) {
     throw new GuardRefusalError("invalid_segment_id", 400, `Invalid segment identifier for ${fieldName}`, { field: fieldName });
@@ -2003,19 +2058,30 @@ async function dispatchStageOverTunnel(input) {
       return { kind: "access_or_waf_blocked", status: 403 };
     case 409: {
       let code = "";
-      try {
-        const parsed = await res.json();
-        if (isRecord(parsed) && typeof parsed["code"] === "string") {
-          code = parsed["code"];
+      const bodyRead = await readBoundedResponseText(res, 64 * 1024);
+      if (bodyRead.ok) {
+        try {
+          const parsed = JSON.parse(bodyRead.text);
+          if (isRecord(parsed) && typeof parsed["code"] === "string") {
+            code = parsed["code"];
+          }
+        } catch {
+          input.telemetry?.emit({
+            event: "dispatch_409_unparseable_body",
+            level: "warning",
+            surface: "workflow",
+            runId: cleanEnvelope.runId
+          });
+          code = "";
         }
-      } catch {
+      } else {
         input.telemetry?.emit({
           event: "dispatch_409_unparseable_body",
           level: "warning",
+          reason: bodyRead.reason,
           surface: "workflow",
           runId: cleanEnvelope.runId
         });
-        code = "";
       }
       if (code === "stale_execution_epoch") {
         return { kind: "stale_epoch_rejected", status: 409 };
@@ -3471,7 +3537,7 @@ async function handlePrivacyRequest(request, url, env, state, sink, nowMs) {
     const tenantIdHash = await sha256HexString(tenantId);
     switch (privacyRoute.action) {
       case "erase": {
-        if (env.requireRunRepoForErase === true && (env.runRepo === undefined || env.runRepo.listActiveRunsByTenant === undefined || env.runRepo.eraseTenantState === undefined)) {
+        if (env.requireRunRepoForErase === true && (env.runRepo === undefined || env.runRepo.canEraseTenant === undefined || env.runRepo.listActiveRunsByTenant === undefined || env.runRepo.eraseTenantState === undefined)) {
           sink.emit({
             event: "run_repo_not_configured",
             level: "error",
@@ -3564,7 +3630,8 @@ async function handlePrivacyRequest(request, url, env, state, sink, nowMs) {
               if (activeRuns.length === 0) {
                 break;
               }
-              if (env.orchestrator === undefined) {
+              const orchestrator = env.orchestrator;
+              if (orchestrator === undefined) {
                 cancelIncomplete = true;
                 cancelCause = "orchestrator_not_configured";
                 break;
@@ -3583,7 +3650,7 @@ async function handlePrivacyRequest(request, url, env, state, sink, nowMs) {
               let progressed = false;
               for (let i = 0;i < batchTargets.length; i += CANCEL_CONCURRENCY) {
                 const chunk = batchTargets.slice(i, i + CANCEL_CONCURRENCY);
-                const settled = await Promise.allSettled(chunk.map((run) => env.orchestrator.cancelRun(run.runId)));
+                const settled = await Promise.allSettled(chunk.map((run) => orchestrator.cancelRun(run.runId)));
                 for (const outcome of settled) {
                   if (outcome.status === "fulfilled") {
                     cancelled += 1;
@@ -3603,7 +3670,7 @@ async function handlePrivacyRequest(request, url, env, state, sink, nowMs) {
                 cancelCause ??= "cancel_no_progress";
                 break;
               }
-              if (batchIdx === MAX_CANCEL_BATCHES - 1 && activeRuns.length >= CANCEL_BATCH_SIZE) {
+              if (batchIdx === MAX_CANCEL_BATCHES - 1) {
                 try {
                   const remaining = await env.runRepo.listActiveRunsByTenant(tenantId, 1);
                   if (remaining.length > 0) {
@@ -4178,25 +4245,14 @@ function createRunnerTunnelBridge(deps) {
           });
           return { kind: "probe_error", reason: `reconcile_http_${res.status}` };
         }
-        const contentLengthHeader = res.headers.get("content-length");
-        if (contentLengthHeader !== null) {
-          const declaredBytes = Number(contentLengthHeader);
-          if (Number.isFinite(declaredBytes) && declaredBytes > MAX_RECONCILE_RESPONSE_BYTES) {
-            await res.body?.cancel().catch(() => {
-              return;
-            });
-            return { kind: "probe_error", reason: "reconcile_response_too_large" };
-          }
+        const bodyRead = await readBoundedResponseText(res, MAX_RECONCILE_RESPONSE_BYTES);
+        if (!bodyRead.ok) {
+          return {
+            kind: "probe_error",
+            reason: bodyRead.reason === "response_too_large" ? "reconcile_response_too_large" : "reconcile_body_read_error"
+          };
         }
-        let rawText;
-        try {
-          rawText = await res.text();
-        } catch {
-          return { kind: "probe_error", reason: "reconcile_body_read_error" };
-        }
-        if (rawText.length > MAX_RECONCILE_RESPONSE_BYTES) {
-          return { kind: "probe_error", reason: "reconcile_response_too_large" };
-        }
+        const rawText = bodyRead.text;
         let parsed;
         try {
           parsed = JSON.parse(rawText);
@@ -4467,13 +4523,9 @@ class SupabasePostgrestRunStateRepository {
       });
       throw new Error(`Supabase RPC ${fnName} failed with HTTP ${res.status}`);
     }
-    const contentLengthHeader = res.headers.get("content-length");
-    if (contentLengthHeader !== null) {
-      const declaredBytes = Number(contentLengthHeader);
-      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_RPC_RESPONSE_BYTES) {
-        await res.body?.cancel().catch(() => {
-          return;
-        });
+    const bodyRead = await readBoundedResponseText(res, MAX_RPC_RESPONSE_BYTES);
+    if (!bodyRead.ok) {
+      if (bodyRead.reason === "response_too_large") {
         this.telemetry?.emit({
           event: "supabase_rpc_error",
           level: "error",
@@ -4483,12 +4535,7 @@ class SupabasePostgrestRunStateRepository {
         });
         throw new Error(`Supabase RPC ${fnName} response exceeds byte limit`);
       }
-    }
-    let text;
-    try {
-      text = await res.text();
-    } catch (err) {
-      const errName = err instanceof Error ? err.name : "unknown";
+      const errName = bodyRead.errName ?? "unknown";
       this.telemetry?.emit({
         event: "supabase_rpc_error",
         level: "error",
@@ -4498,16 +4545,7 @@ class SupabasePostgrestRunStateRepository {
       });
       throw new Error(`Supabase RPC ${fnName} body read error: ${errName}`);
     }
-    if (text.length > MAX_RPC_RESPONSE_BYTES) {
-      this.telemetry?.emit({
-        event: "supabase_rpc_error",
-        level: "error",
-        reason: "supabase_response_too_large",
-        surface: "supabase_run_repo",
-        extra: { rpc: fnName }
-      });
-      throw new Error(`Supabase RPC ${fnName} response exceeds byte limit`);
-    }
+    const text = bodyRead.text;
     if (text.trim().length === 0) {
       return null;
     }
@@ -4829,6 +4867,14 @@ var cf_entrypoint_default = {
     } catch (err) {
       const status = err instanceof GuardRefusalError ? err.statusCode : 500;
       const reason = err instanceof GuardRefusalError ? err.reason : "internal_error";
+      const errName = err instanceof Error ? err.name : typeof err;
+      createDefaultSentrySink(() => Date.now()).emit({
+        event: "cf_entrypoint_unhandled_error",
+        level: "error",
+        reason,
+        surface: "cf_entrypoint",
+        extra: { status, errName }
+      });
       return new Response(JSON.stringify({ reason }), {
         status,
         headers: {

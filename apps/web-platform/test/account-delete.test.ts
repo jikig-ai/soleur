@@ -136,8 +136,16 @@ function setupSupabaseMocks(overrides: {
     }),
   }));
 
-  // anonymise_dsar_export_audit_pii RPC default — success.
-  mockRpc.mockResolvedValue({ data: 0, error: null });
+  // Default RPC mock: factory_erase_tenant_state returns fail-closed plain object,
+  // anonymise_dsar_export_audit_pii and other scalar RPCs return 0.
+  mockRpc.mockImplementation(async (name: string) => defaultRpcResult(name));
+}
+
+function defaultRpcResult(name: string): { data: unknown; error: null } {
+  if (name === "factory_erase_tenant_state") {
+    return { data: { tenantErased: true }, error: null };
+  }
+  return { data: 0, error: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -235,7 +243,7 @@ describe("deleteAccount", () => {
       } else if (name === "anonymise_byok_delegation_withdrawals") {
         callOrder.push("anonymise-byok-withdrawals");
       }
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       callOrder.push("auth");
@@ -762,7 +770,7 @@ describe("deleteAccount", () => {
       } else if (name === "anonymise_byok_delegation_withdrawals") {
         callOrder.push("anonymise-byok-withdrawals");
       }
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       callOrder.push("auth");
@@ -804,7 +812,7 @@ describe("deleteAccount", () => {
 
     mockRpc.mockImplementation(async (name: string) => {
       callOrder.push(`rpc:${name}`);
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       callOrder.push("auth.deleteUser");
@@ -848,7 +856,7 @@ describe("deleteAccount", () => {
     mockRpc.mockImplementation(async (name: string, args?: unknown) => {
       callOrder.push(`rpc:${name}`);
       if (name === "erase_egress_audit_rollup") erasedWith = args;
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       callOrder.push("auth.deleteUser");
@@ -931,7 +939,7 @@ describe("deleteAccount", () => {
     mockRpc.mockImplementation(async (name: string, args?: unknown) => {
       callOrder.push(`rpc:${name}`);
       if (name === "anonymise_approval_request") anonymisedWith = args;
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       callOrder.push("auth.deleteUser");
@@ -1016,7 +1024,7 @@ describe("deleteAccount", () => {
     mockRpc.mockImplementation(async (name: string, args?: unknown) => {
       callOrder.push(`rpc:${name}`);
       if (name === "erase_credential_broker_b1_b11_user") erasedWith = args;
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       callOrder.push("auth.deleteUser");
@@ -1101,7 +1109,7 @@ describe("deleteAccount", () => {
     mockRpc.mockImplementation(async (name: string, args?: unknown) => {
       callOrder.push(`rpc:${name}`);
       if (name === "factory_erase_tenant_state") factoryRpcArgs = args;
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       callOrder.push("auth.deleteUser");
@@ -1153,7 +1161,7 @@ describe("deleteAccount", () => {
     });
     mockRpc.mockImplementation(async (name: string) => {
       callOrder.push(`rpc:${name}`);
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       callOrder.push("auth.deleteUser");
@@ -1237,8 +1245,9 @@ describe("deleteAccount", () => {
     vi.stubEnv("FACTORY_ORCHESTRATOR_URL", "https://soleur-factory-orchestrator-staging.soleur.workers.dev");
     vi.stubEnv("PRIVACY_HMAC_SECRET", "privacy-hmac-secret-test-32-chars-minimum");
     setupSupabaseMocks();
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ status: "incomplete", reason: "art17_purge_incomplete" }), { status: 503 }),
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ status: "incomplete", reason: "art17_purge_incomplete" }), { status: 503 }),
     );
     let factoryDbCalled = false;
     mockRpc.mockImplementation(async (name: string) => {
@@ -1250,6 +1259,14 @@ describe("deleteAccount", () => {
       expect(res503.success).toBe(false);
       expect(factoryDbCalled).toBe(false);
       expect(mockAuth.admin.deleteUser).not.toHaveBeenCalled();
+      expect(fetchSpy).toHaveBeenCalledTimes(4);
+      const workerErrCall = mockReportSilentFallback.mock.calls.find(
+        (c) => (c[1] as { op?: string })?.op === "factory-orchestrator-erasure",
+      );
+      expect(workerErrCall).toBeDefined();
+      expect((workerErrCall?.[1] as { tags?: Record<string, string> })?.tags?.erasure_outcome).toBe(
+        "art17_purge_incomplete",
+      );
     } finally {
       fetchSpy.mockRestore();
       vi.unstubAllEnvs();
@@ -1304,7 +1321,7 @@ describe("deleteAccount", () => {
 
     mockRpc.mockImplementation(async (name: string) => {
       callOrder.push(`rpc:${name}`);
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
     mockAuth.admin.deleteUser.mockImplementation(async () => {
       callOrder.push("auth.deleteUser");
@@ -1395,7 +1412,7 @@ describe("deleteAccount", () => {
         anonymiseCallCount++;
         return { data: anonymiseCallCount === 1 ? 5 : 0, error: null };
       }
-      return { data: 0, error: null };
+      return defaultRpcResult(name);
     });
 
     // First attempt: anonymise runs, auth-delete fails.

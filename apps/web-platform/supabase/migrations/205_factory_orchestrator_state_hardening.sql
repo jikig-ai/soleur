@@ -58,6 +58,10 @@ CREATE INDEX IF NOT EXISTS factory_approvals_terminal_updated_at_idx
   ON public.factory_approvals (updated_at)
   WHERE status IN ('consumed', 'rejected', 'expired');
 
+CREATE INDEX IF NOT EXISTS factory_approvals_active_expires_at_idx
+  ON public.factory_approvals (expires_at)
+  WHERE status IN ('pending', 'approved');
+
 -- =============================================================================
 -- 2. New pre-flight RPC: factory_can_erase_tenant(text)
 -- =============================================================================
@@ -818,19 +822,19 @@ BEGIN
     WITH to_update AS (
       SELECT a.approval_id,
              (
-               (lower(coalesce(a.requested_by, '')) = v_user_id AND a.status IN ('pending', 'approved'))
-               OR (lower(coalesce(a.approved_by, '')) = v_user_id AND a.status = 'approved')
+               (a.requested_by = v_user_id AND a.status IN ('pending', 'approved'))
+               OR (a.approved_by = v_user_id AND a.status = 'approved')
              ) AS should_expire
         FROM public.factory_approvals a
-       WHERE lower(coalesce(a.requested_by, '')) = v_user_id
-          OR lower(coalesce(a.approved_by, '')) = v_user_id
+       WHERE a.requested_by = v_user_id
+          OR a.approved_by = v_user_id
        FOR UPDATE
     ),
     updated AS (
       UPDATE public.factory_approvals a
          SET status = CASE WHEN t.should_expire THEN 'expired' ELSE a.status END,
-             requested_by = CASE WHEN lower(coalesce(a.requested_by, '')) = v_user_id THEN NULL ELSE a.requested_by END,
-             approved_by = CASE WHEN lower(coalesce(a.approved_by, '')) = v_user_id THEN NULL ELSE a.approved_by END,
+             requested_by = CASE WHEN a.requested_by = v_user_id THEN NULL ELSE a.requested_by END,
+             approved_by = CASE WHEN a.approved_by = v_user_id THEN NULL ELSE a.approved_by END,
              updated_at = v_now
         FROM to_update t
        WHERE a.approval_id = t.approval_id
@@ -989,8 +993,8 @@ BEGIN
     SELECT a.*
       FROM public.factory_approvals a
      WHERE (v_is_solo_workspace AND a.tenant_id = v_user_id)
-        OR lower(coalesce(a.requested_by, '')) = v_user_id
-        OR lower(coalesce(a.approved_by, '')) = v_user_id
+        OR a.requested_by = v_user_id
+        OR a.approved_by = v_user_id
      ORDER BY a.created_at ASC, a.approval_id ASC
      LIMIT v_max_rows + 1
   )
@@ -1110,40 +1114,75 @@ BEGIN
 
   DELETE FROM public.factory_action_intents i
    WHERE i.ctid IN (
-     SELECT i2.ctid
-       FROM public.factory_action_intents i2
-      WHERE (i2.terminal_at IS NOT NULL AND i2.terminal_at < v_cutoff)
-         OR EXISTS (
-           SELECT 1
-             FROM public.factory_runs r
-            WHERE r.run_id = i2.run_id
-              AND r.terminal_at IS NOT NULL
-              AND r.terminal_at < v_cutoff
+     SELECT ctid
+       FROM (
+         (
+           SELECT i2.ctid
+             FROM public.factory_action_intents i2
+            WHERE i2.terminal_at IS NOT NULL
+              AND i2.terminal_at < v_cutoff
+            LIMIT v_batch_limit
          )
+         UNION
+         (
+           SELECT i2.ctid
+             FROM public.factory_runs r
+             JOIN public.factory_action_intents i2
+               ON i2.run_id = r.run_id
+            WHERE r.terminal_at IS NOT NULL
+              AND r.terminal_at < v_cutoff
+            LIMIT v_batch_limit
+         )
+       ) expired_intents
       LIMIT v_batch_limit
    );
   GET DIAGNOSTICS v_deleted_intents = ROW_COUNT;
 
   DELETE FROM public.factory_approvals a
    WHERE a.ctid IN (
-     SELECT a2.ctid
-       FROM public.factory_approvals a2
-      WHERE (
-        (a2.status IN ('consumed', 'rejected', 'expired') AND a2.updated_at < v_cutoff)
-        OR (a2.status IN ('pending', 'approved') AND a2.expires_at < v_cutoff)
-        OR EXISTS (
-          SELECT 1
-            FROM public.factory_runs r
-           WHERE r.run_id = a2.run_id
-             AND r.terminal_at IS NOT NULL
-             AND r.terminal_at < v_cutoff
-        )
-      )
-        AND NOT EXISTS (
-          SELECT 1
-            FROM public.factory_action_intents i
-           WHERE i.approval_id = a2.approval_id
-        )
+     SELECT ctid
+       FROM (
+         (
+           SELECT a2.ctid
+             FROM public.factory_approvals a2
+            WHERE a2.status IN ('consumed', 'rejected', 'expired')
+              AND a2.updated_at < v_cutoff
+              AND NOT EXISTS (
+                SELECT 1
+                  FROM public.factory_action_intents i
+                 WHERE i.approval_id = a2.approval_id
+              )
+            LIMIT v_batch_limit
+         )
+         UNION
+         (
+           SELECT a2.ctid
+             FROM public.factory_approvals a2
+            WHERE a2.status IN ('pending', 'approved')
+              AND a2.expires_at < v_cutoff
+              AND NOT EXISTS (
+                SELECT 1
+                  FROM public.factory_action_intents i
+                 WHERE i.approval_id = a2.approval_id
+              )
+            LIMIT v_batch_limit
+         )
+         UNION
+         (
+           SELECT a2.ctid
+             FROM public.factory_runs r
+             JOIN public.factory_approvals a2
+               ON a2.run_id = r.run_id
+            WHERE r.terminal_at IS NOT NULL
+              AND r.terminal_at < v_cutoff
+              AND NOT EXISTS (
+                SELECT 1
+                  FROM public.factory_action_intents i
+                 WHERE i.approval_id = a2.approval_id
+              )
+            LIMIT v_batch_limit
+         )
+       ) expired_approvals
       LIMIT v_batch_limit
    );
   GET DIAGNOSTICS v_deleted_approvals = ROW_COUNT;
