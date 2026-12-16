@@ -561,10 +561,10 @@ if [ -n "${OPENCODE:-}" ]; then
       echo "SOLEUR_OPENCODE_ADAPTER refreshed=0 reason=unavailable missing=installer"
       echo "SOLEUR_OPENCODE_ADAPTER_STOP the adapter installer is missing at ${OC_ADAPTER_INSTALLER}; reinstall or update the Soleur plugin, then re-run the go command."
     else
-      OC_CHECK_OUT="$(bun "$OC_ADAPTER_INSTALLER" --check --target "$OC_ADAPTER_CONFIG" --plugin-root "$ROOT" 2>&1)"
+      OC_CHECK_OUT="$(bun "${ROOT}/scripts/install-opencode-adapter.ts" --check --target "$OC_ADAPTER_CONFIG" --plugin-root "$ROOT" 2>&1)"
       OC_CHECK_RC=$?
       if [ "$OC_CHECK_RC" -ne 0 ]; then
-        OC_INSTALL_OUT="$(bun "$OC_ADAPTER_INSTALLER" --target "$OC_ADAPTER_CONFIG" --plugin-root "$ROOT" 2>&1)"
+        OC_INSTALL_OUT="$(bun "${ROOT}/scripts/install-opencode-adapter.ts" --target "$OC_ADAPTER_CONFIG" --plugin-root "$ROOT" 2>&1)"
         OC_INSTALL_RC=$?
         if [ "$OC_INSTALL_RC" -eq 0 ]; then
           echo "SOLEUR_OPENCODE_ADAPTER refreshed=1"
