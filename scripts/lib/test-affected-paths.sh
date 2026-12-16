@@ -2033,6 +2033,21 @@ AFFECTED_TESTS_SCRIPTS_GIT_DATA_BIRTH_DISCLOSURE_WIRING_PATHS=(
   "tests/scripts/test-git-data-birth-disclosure-wiring.sh"
 )
 
+# tests/scripts/break-glass-git-data-refusal (#14149, ADR-341 D-9(ii)) — unit, behavioral,
+# static wiring parity, and mutation suite for the break-glass git-data refusal wrapper and gate.
+AFFECTED_TESTS_SCRIPTS_BREAK_GLASS_GIT_DATA_REFUSAL_PATHS=(
+  ".github/workflows/apply-deploy-pipeline-fix.yml"
+  ".github/workflows/apply-web-platform-infra.yml"
+  "apps/web-platform/infra/git-data.tf"
+  "apps/web-platform/infra/scripts/break-glass-apply.sh"
+  "knowledge-base/engineering/operations/runbooks/web-host-birth.md"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/lib/break-glass-git-data-gate.sh"
+  "tests/scripts/lib/plan-gate-preamble.sh"
+  "tests/scripts/lib/tf-redact-random-ids.sh"
+  "tests/scripts/test-break-glass-git-data-refusal.sh"
+)
+
 # tests/scripts/workspaces-luks-recut-gate (#8385 slice 3, #13782) — the suite parses caller/callee
 # workflow files, sweeps .github/workflows/*.{yml,yaml} for stray callers, and sources the gate library.
 AFFECTED_TESTS_SCRIPTS_WORKSPACES_LUKS_RECUT_GATE_PATHS=(

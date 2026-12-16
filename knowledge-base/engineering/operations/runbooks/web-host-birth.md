@@ -334,12 +334,10 @@ would find out when a user tells you `app.soleur.ai` is down.
 ```bash
 cd apps/web-platform/infra
 doppler run -p soleur -c prd_terraform --name-transformer tf-var -- \
-  terraform apply -var image_name="$PINNED"
+  bash scripts/break-glass-apply.sh -var image_name="$PINNED"
 ```
 
-Read the plan before confirming. Expect a create of `hcloud_server.web[<key>]` **and its private
-NIC** — a server create without `hcloud_server_network.web[<key>]` is the #6416 shape. Anything
-touching another host's data volume is a stop signal.
+`scripts/break-glass-apply.sh` plans to a private temp file, grades the plan with `break_glass_git_data_gate` (mechanically refusing any mutation, import, or move of `hcloud_server.git_data`, `hcloud_volume.git_data_luks`, `hcloud_primary_ip.git_data_v4`, `random_password.git_data_luks`, or `doppler_secret.git_data_luks_key` per ADR-341 before prompting), requires literal `yes` confirmation on stdin, and applies that exact graded plan file. Expect a create of `hcloud_server.web[<key>]` **and its private NIC** — a server create without `hcloud_server_network.web[<key>]` is the #6416 shape. Anything touching another host's data volume is a stop signal.
 
 ### 5. Verify the boot — MANDATORY
 

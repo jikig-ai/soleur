@@ -1,0 +1,272 @@
+#!/usr/bin/env bash
+# Zero-TOCTOU break-glass full-apply wrapper for apps/web-platform/infra (#14149, ADR-341 D-9(ii)).
+#
+# Linear fail-closed flow:
+#   1. Refuse shell xtrace / SHELLOPTS=xtrace / TF_LOG* (exit 78) and TF_CLI_ARGS* (exit 2).
+#   2. Enforce a closed positive CLI flag allow-list (exit 2 on any unknown/forbidden flag or positional).
+#   3. Resolve symlink-safe INFRA_DIR and REPO_ROOT; verify dependencies and source libs.
+#   4. Plan (`-out=<private-plan>`) inside umask 077 mktemp dir with tf_redact_random_ids output filtering.
+#   5. Export JSON (`terraform show -json`, stderr redacted) and run break_glass_git_data_gate BEFORE prompting.
+#   6. Short-circuit cleanly (exit 0) on validated zero-changes plans; fail closed on malformed output_changes.
+#   7. Require literal `yes` on stdin, then apply the exact graded plan file with tf_redact_random_ids filtering.
+#
+# Zero bypass flags or environment variables exist by design (CTO rulings T1-T3).
+
+set -uo pipefail
+case "$-" in
+  *x*) printf '[FATAL] break-glass-apply.sh: refusing to run under xtrace (exit 78)\n' >&2; exit 78 ;;
+esac
+
+if [[ ":${SHELLOPTS:-}:" == *":xtrace:"* ]]; then
+  printf '[FATAL] break-glass-apply.sh: refusing to run with SHELLOPTS containing xtrace (exit 78)\n' >&2
+  exit 78
+fi
+
+while IFS= read -r _env_name; do
+  case "$_env_name" in
+    TF_LOG|TF_LOG_*)
+      if [[ -n "${!_env_name:-}" ]]; then
+        printf '[FATAL] break-glass-apply.sh: refusing to run with %s set (prevents unredacted Terraform debug dumps; exit 78)\n' "$_env_name" >&2
+        exit 78
+      fi
+      ;;
+    TF_CLI_ARGS|TF_CLI_ARGS_*)
+      if [[ -n "${!_env_name:-}" ]]; then
+        printf 'break-glass-apply.sh: ABORT — refusing to run with %s set (env-injected Terraform CLI flags are forbidden; exit 2)\n' "$_env_name" >&2
+        exit 2
+      fi
+      ;;
+  esac
+done < <(compgen -e)
+
+_bg_usage() {
+  cat <<'EOF'
+Usage: break-glass-apply.sh [allowed-terraform-plan-flags...]
+
+Zero-TOCTOU break-glass apply wrapper for apps/web-platform/infra (ADR-341 D-9(ii)).
+Plans to a private temp file, grades the plan with break_glass_git_data_gate before
+prompting, requires literal 'yes' on stdin, and applies the exact graded plan file.
+
+Allowed flags:
+  -var KEY=VALUE | -var=KEY=VALUE
+  -var-file FILE | -var-file=FILE  (relative paths resolve against apps/web-platform/infra)
+  -target ADDR   | -target=ADDR
+  -replace ADDR  | -replace=ADDR
+  -lock-timeout D | -lock-timeout=D
+  -parallelism N  | -parallelism=N
+  -no-color, -compact-warnings, -concise, -lock=true|false, -refresh=true|false
+  -h, -help, --help
+EOF
+}
+
+if [[ $# -eq 1 ]]; then
+  case "$1" in
+    -h|-help|--help)
+      _bg_usage
+      exit 0
+      ;;
+  esac
+fi
+
+# Closed positive CLI argument allow-list (fail-closed; never echo -var values on error).
+_bg_validate_args() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -var|--var|-var-file|--var-file|-target|--target|-replace|--replace|-lock-timeout|--lock-timeout|-parallelism|--parallelism)
+        if [[ $# -lt 2 || -z "$2" ]]; then
+          printf 'break-glass-apply.sh: ABORT — flag %s requires a non-empty value (exit 2).\n' "$1" >&2
+          return 2
+        fi
+        shift 2
+        ;;
+      -var=*|--var=*|-var-file=*|--var-file=*|-target=*|--target=*|-replace=*|--replace=*|-lock-timeout=*|--lock-timeout=*|-parallelism=*|--parallelism=*)
+        local _val="${1#*=}"
+        local _flag="${1%%=*}"
+        if [[ -z "$_val" ]]; then
+          printf 'break-glass-apply.sh: ABORT — flag %s= requires a non-empty value (exit 2).\n' "$_flag" >&2
+          return 2
+        fi
+        shift 1
+        ;;
+      -no-color|--no-color|-compact-warnings|--compact-warnings|-concise|--concise|-lock=true|--lock=true|-lock=false|--lock=false|-refresh=true|--refresh=true|-refresh=false|--refresh=false)
+        shift 1
+        ;;
+      *)
+        local _bad_token="${1%%=*}"
+        if [[ -z "$1" ]]; then
+          _bad_token="<empty>"
+        fi
+        printf 'break-glass-apply.sh: ABORT — refused CLI argument %s (only allowlisted plan flags are accepted; exit 2).\n' "$_bad_token" >&2
+        return 2
+        ;;
+    esac
+  done
+  return 0
+}
+
+_bg_validate_args "$@" || exit $?
+
+# Resolve BASH_SOURCE[0] through symlinks to pin INFRA_DIR and REPO_ROOT.
+_bg_src="${BASH_SOURCE[0]}"
+while [[ -L "$_bg_src" ]]; do
+  _bg_link_dir="$(cd -P "$(dirname "$_bg_src")" && pwd)" || {
+    echo "break-glass-apply.sh: ABORT — failed to resolve script directory." >&2
+    exit 1
+  }
+  _bg_target="$(readlink "$_bg_src")" || {
+    echo "break-glass-apply.sh: ABORT — failed to readlink script path." >&2
+    exit 1
+  }
+  if [[ "$_bg_target" == /* ]]; then
+    _bg_src="$_bg_target"
+  else
+    _bg_src="${_bg_link_dir}/${_bg_target}"
+  fi
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$_bg_src")" && pwd)" || {
+  echo "break-glass-apply.sh: ABORT — failed to resolve SCRIPT_DIR." >&2
+  exit 1
+}
+INFRA_DIR="$(cd -P "${SCRIPT_DIR}/.." && pwd)" || {
+  echo "break-glass-apply.sh: ABORT — failed to resolve INFRA_DIR." >&2
+  exit 1
+}
+REPO_ROOT="$(cd -P "${INFRA_DIR}/../../.." && pwd)" || {
+  echo "break-glass-apply.sh: ABORT — failed to resolve REPO_ROOT." >&2
+  exit 1
+}
+
+if [[ ! -f "${INFRA_DIR}/git-data.tf" ]]; then
+  echo "break-glass-apply.sh: ABORT — expected ${INFRA_DIR}/git-data.tf not found." >&2
+  exit 1
+fi
+
+command -v terraform >/dev/null 2>&1 || {
+  echo "break-glass-apply.sh: ABORT — terraform not found in PATH." >&2
+  exit 1
+}
+command -v jq >/dev/null 2>&1 || {
+  echo "break-glass-apply.sh: ABORT — jq not found in PATH." >&2
+  exit 1
+}
+
+GATE_LIB="${REPO_ROOT}/tests/scripts/lib/break-glass-git-data-gate.sh"
+REDACT_LIB="${REPO_ROOT}/tests/scripts/lib/tf-redact-random-ids.sh"
+
+# shellcheck source=/dev/null
+source "$GATE_LIB" || {
+  echo "break-glass-apply.sh: ABORT — failed to source ${GATE_LIB}." >&2
+  exit 1
+}
+# shellcheck source=/dev/null
+source "$REDACT_LIB" || {
+  echo "break-glass-apply.sh: ABORT — failed to source ${REDACT_LIB}." >&2
+  exit 1
+}
+
+declare -F break_glass_git_data_gate break_glass_plan_has_changes tf_redact_random_ids >/dev/null 2>&1 || {
+  echo "break-glass-apply.sh: ABORT — required helper functions missing after sourcing libraries." >&2
+  exit 1
+}
+
+umask 077
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/soleur-break-glass-apply.XXXXXXXX")" || {
+  echo "break-glass-apply.sh: ABORT — failed to create private temp directory." >&2
+  exit 1
+}
+chmod 700 "$TMP_DIR" || {
+  rm -rf -- "$TMP_DIR"
+  echo "break-glass-apply.sh: ABORT — failed to chmod 700 temp directory." >&2
+  exit 1
+}
+
+# shellcheck disable=SC2329 # invoked via trap below
+_bg_cleanup() {
+  if [[ -n "${TMP_DIR:-}" && -d "${TMP_DIR}" ]]; then
+    rm -rf -- "${TMP_DIR}"
+  fi
+}
+trap '_bg_cleanup' EXIT
+trap '_bg_cleanup; exit 130' INT
+trap '_bg_cleanup; exit 143' TERM
+trap '_bg_cleanup; exit 129' HUP
+
+PLAN_BIN="${TMP_DIR}/tfplan"
+PLAN_JSON="${TMP_DIR}/tfplan.json"
+SHOW_ERR="${TMP_DIR}/show.err"
+
+cd "$INFRA_DIR" || {
+  echo "break-glass-apply.sh: ABORT — cannot cd to ${INFRA_DIR}." >&2
+  exit 1
+}
+
+terraform plan -no-color -input=false -out="$PLAN_BIN" "$@" </dev/null 2>&1 | tf_redact_random_ids
+pipe_rc=("${PIPESTATUS[@]}")
+plan_rc="${pipe_rc[0]}"
+redact_rc="${pipe_rc[1]}"
+
+if [[ "$plan_rc" -ne 0 || "$redact_rc" -ne 0 || ! -s "$PLAN_BIN" ]]; then
+  echo "break-glass-apply.sh: ABORT — terraform plan failed (plan_rc=${plan_rc}, redact_rc=${redact_rc})." >&2
+  if [[ "$plan_rc" -ne 0 ]]; then
+    exit "$plan_rc"
+  fi
+  exit 1
+fi
+
+show_rc=0
+terraform show -json -no-color "$PLAN_BIN" </dev/null > "$PLAN_JSON" 2> "$SHOW_ERR" || show_rc=$?
+if [[ -s "$SHOW_ERR" ]]; then
+  tf_redact_random_ids < "$SHOW_ERR" >&2 || true
+fi
+if [[ "$show_rc" -ne 0 || ! -s "$PLAN_JSON" ]]; then
+  echo "break-glass-apply.sh: ABORT — terraform show -json failed (show_rc=${show_rc})." >&2
+  exit 1
+fi
+
+if ! break_glass_git_data_gate "$PLAN_JSON"; then
+  exit 1
+fi
+
+hc_rc=0
+break_glass_plan_has_changes "$PLAN_JSON" || hc_rc=$?
+if [[ "$hc_rc" -eq 1 ]]; then
+  echo "break-glass-apply.sh: No changes to apply."
+  exit 0
+fi
+if [[ "$hc_rc" -ne 0 ]]; then
+  echo "break-glass-apply.sh: ABORT — could not classify plan changes (malformed output_changes or resource_changes). Refusing to apply." >&2
+  exit 1
+fi
+
+{
+  echo ""
+  echo "break-glass-apply.sh: git-data refusal gate PASSED. Review the plan above carefully (also verify inngest, bastion, and app.soleur.ai load balancer per ADR-096 / cf-lb-a-record-gaplessness-verify.md)."
+  echo "Only 'yes' will be accepted to approve."
+  echo ""
+  printf 'Enter a value: '
+} >&2
+
+reply=""
+if ! IFS= read -r reply; then
+  echo "break-glass-apply.sh: Apply cancelled (EOF)." >&2
+  exit 1
+fi
+if [[ "$reply" != "yes" ]]; then
+  echo "break-glass-apply.sh: Apply cancelled." >&2
+  exit 1
+fi
+
+terraform apply -no-color -input=false "$PLAN_BIN" </dev/null 2>&1 | tf_redact_random_ids
+pipe_rc=("${PIPESTATUS[@]}")
+apply_rc="${pipe_rc[0]}"
+redact_rc="${pipe_rc[1]}"
+
+if [[ "$apply_rc" -ne 0 || "$redact_rc" -ne 0 ]]; then
+  echo "break-glass-apply.sh: ABORT — terraform apply failed (apply_rc=${apply_rc}, redact_rc=${redact_rc})." >&2
+  if [[ "$apply_rc" -ne 0 ]]; then
+    exit "$apply_rc"
+  fi
+  exit 1
+fi
+
+exit 0

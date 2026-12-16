@@ -6948,6 +6948,9 @@ if want_scripts; then
   # readback; tests/scripts/ is outside both auto-globs, so these lines are their only registration.
   run_suite "tests/scripts/git-data-keyward-preconditions" bash tests/scripts/test-git-data-keyward-preconditions.sh
   run_suite "tests/scripts/keyward-enroll-readback" bash tests/scripts/test-keyward-enroll-readback.sh
+  # (#14149, ADR-341 D-9(ii)) Break-glass full-apply mechanical refusal gate + wrapper + printed-text wiring;
+  # tests/scripts/ is outside both auto-globs, so this line is its only registration.
+  run_suite "tests/scripts/break-glass-git-data-refusal" bash tests/scripts/test-break-glass-git-data-refusal.sh
   # #8385 slice 2: the birth disclosure's caller, needs: edge and reusable-file pins; same reason.
   run_suite "tests/scripts/git-data-birth-disclosure-wiring" bash tests/scripts/test-git-data-birth-disclosure-wiring.sh
   # #12866 (ADR-327 step 2a): the bastion birth gate and its boot-verify decision; same
