@@ -18,7 +18,7 @@ audience: "Internal working brief for Jikigai SARL gérant — retained for Paid
 
 ## 1. Engagement Objective & Gate A / Gate B Staging
 
-Jikigai SARL (`RCS Paris 927 585 729`) is repositioning Soleur from an open-source/BYOK developer plugin to **Segment B**: an **AI Engineering Department led by a persistent AI CTO for solo SaaS founders** (recurring subscription with included AI usage allowance, optional Readiness Assessment, and 100% direct founder-owned third-party infrastructure accounts).
+Jikigai SARL (`RCS Paris 927 585 729`) is repositioning Soleur from an open-source/BYOK developer plugin to **Segment B**: an **AI Engineering Department led by a persistent AI CTO for solo SaaS founders** (recurring subscription with included monthly technical usage quota (*quota d'utilisation technique*), optional Readiness Assessment, and 100% direct founder-owned third-party infrastructure accounts).
 
 To avoid paying external legal fees at 0 customers while eliminating every known drafting ambiguity up front, Wave 3A (`2026-12-16` founder decision) hardens the Gate A instruments directly under French statutory rules and peer French B2B SaaS benchmarks (e.g., BWorlds SAS) and stages execution in two clear gates:
 
@@ -87,12 +87,12 @@ Updating the hero/tagline phrase requires a single coordinated PR touching the e
 1. **EU B2B VAT Reverse-Charge & B2B-Only Gate:** Required mandatory invoice mentions (*autoliquidation* — CGI Art. 283-2 / Directive 2006/112/EC Art. 44 & 196), VAT ID validation (VIES) before invoicing, *État récapitulatif TVA* (DES) filing obligations for Jikigai SARL, and Stripe Tax vs. manual invoice validation.
 2. **US Customer Billing & Sales-Tax Economic Nexus:** French VAT treatment (*hors champ TVA française*, CGI Art. 259-1°), US state SaaS sales-tax economic nexus monitoring thresholds (e.g., `$100k` / `200` transactions per state), and whether line-item separation (engineering services vs. SaaS access) affects US taxability.
 3. **Third-Party Infrastructure Pass-Through Eliminated (CGI Art. 267-II-2° *débours*):** Operator decided **100% direct founder-owned third-party infrastructure accounts** (embedded in `segment-b-design-partner-agreement-draft.md` §3). Confirm zero *débours* accounting or VAT resale exposure remains under this model.
-4. **Monthly Included AI Credit Allowance (Non-E-Money / Revenue Recognition):** Confirm that a monthly included AI usage allowance that expires monthly with no rollover, zero cash value, hard-cap pause (no silent overages), and tooling-fault retry exclusion is accounted for as bundled SaaS/service revenue (not e-money / ACPR payment instrument and not deferred liability across periods) and how any optional top-up pack is recognized.
+4. **Monthly Technical Usage Quota (*Quota d'Utilisation Technique* — Non-E-Money / Revenue Recognition):** Confirm that a monthly technical usage quota (*quota d'utilisation technique*) that expires monthly with no rollover, zero monetary or cash value, hard-cap pause (no silent overages), and tooling-fault retry exclusion is accounted for as bundled SaaS/service revenue (not e-money / ACPR payment instrument under CMF Art. L.521-3 / ACPR Position `2022-P-01` and not deferred liability across periods) and how any optional quota extension is recognized.
 5. **Readiness Assessment Accounting (*Prestation d'Audit* vs. *Acompte*):** Confirm invoicing and revenue recognition for a standalone fixed-fee Readiness Assessment report (recognized upon delivery, non-refundable, distinct from the monthly subscription rather than a refundable *acompte*).
 6. **Pre-Sign Vendor Cost Gates (Operator Internal Checklist):**
    - Anthropic ZDR: confirm `$0` fixed annual minimum commit and prompt-caching preservation before signing.
-   - Better Stack `#7529` / `#7825`: confirm written EU locality attestation does not force an unbudgeted Enterprise tier upgrade.
-   - External French counsel engagement: request a single fixed-fee or capped quote covering Gate A + Gate B bundled together.
+   - Better Stack `#7529` / `#7825`: **CLOSED `2026-12-16`** — Pay-as-you-go billing confirms `Better Stack, Inc.` (Delaware, US) with auto-incorporated DPA (`https://betterstack.com/terms` -> `https://betterstack.com/dpa`), Europe log storage (`eu-central-1a`, 90d), and EU-US DPF + EU SCCs fallback; no Enterprise upgrade required.
+   - External French counsel engagement (deferred to Paid Customer #2 / first enterprise DPA request): request a single fixed-fee or capped quote covering Gate A + Gate B bundled together when that trigger fires.
 
 ---
 
@@ -113,7 +113,8 @@ Updating the hero/tagline phrase requires a single coordinated PR touching the e
 11. **Standing pre-external-tenant GDPR backlog (`#7670`):** Confirm which standing Art. 30(1) / 30(2) counsel items MUST close before multi-user / self-serve scale:
     - `approval-queue` (PA-38 — live in prod; 30-day action-text scrub + 5-year / Art. 17(3)(e) retention on founder acceptance records PA-40, `#12365` / `#12197`);
     - `git-data` bare-repo store (PA-36 / PA-39 — third-party commit-author personal data basis: Art. 6(1)(f) LIA vs. Customer-as-controller under Art. 30(2) `P-4`, plus `web-2` D31);
-    - `kb-semantic-search` & `workspace_egress_audit_rollup` (PA-37 / `P-3` — stays OFF for external workspaces);
+    - `kb-semantic-search` (enabled by default since `2026-12-08`, PA-2 amended; external-counsel Trigger #1 deferred under recorded founder risk-acceptance in `2026-12-counsel-review-13311.md`);
+    - `workspace_egress_audit_rollup` (PA-37 / `P-3` — stays OFF for external workspaces);
     - `PA-32` community observation / republication DPIA & remediation status (`#7100`);
     - `PA-7` indefinite CLA archive retention vs. 10-year R2 Lock Rule floor (`#7668`).
 

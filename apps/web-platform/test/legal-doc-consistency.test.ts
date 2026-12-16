@@ -251,6 +251,30 @@ describe("legal-doc consistency: source ↔ Eleventy mirror", () => {
             "utf-8",
           ),
       },
+      {
+        label: "customer-dpa-register frontmatter",
+        load: () =>
+          readFileSync(
+            resolve(REPO_ROOT, "knowledge-base/legal/customer-dpa-register.md"),
+            "utf-8",
+          ),
+      },
+      {
+        label: "data-processing-agreement-template frontmatter",
+        load: () =>
+          readFileSync(
+            resolve(REPO_ROOT, "knowledge-base/legal/data-processing-agreement-template.md"),
+            "utf-8",
+          ),
+      },
+      {
+        label: "segment-b-design-partner-agreement-draft party block",
+        load: () =>
+          readFileSync(
+            resolve(REPO_ROOT, "knowledge-base/legal/segment-b-design-partner-agreement-draft.md"),
+            "utf-8",
+          ),
+      },
     ];
 
     // Extract every "RCS <City>" token across all sites. Match the
@@ -434,9 +458,20 @@ describe("legal-doc consistency: source ↔ Eleventy mirror", () => {
       ).not.toContain("betterstack.com/legal/dpa");
     }
     const LIVE_LINK = "[Better Stack DPA](https://betterstack.com/dpa)";
-    for (const doc of ["privacy-policy", "data-protection-disclosure", "sub-processors"] as const) {
+    for (const doc of [
+      "privacy-policy",
+      "data-protection-disclosure",
+      "gdpr-policy",
+      "sub-processors",
+    ] as const) {
       expect(loadSource(doc), `source ${doc} missing live ${LIVE_LINK}`).toContain(LIVE_LINK);
       expect(loadMirror(doc), `mirror ${doc} missing live ${LIVE_LINK}`).toContain(LIVE_LINK);
+      expect(loadSource(doc), `source ${doc} missing verified entity Better Stack, Inc.`).toContain(
+        "Better Stack, Inc.",
+      );
+      expect(loadMirror(doc), `mirror ${doc} missing verified entity Better Stack, Inc.`).toContain(
+        "Better Stack, Inc.",
+      );
     }
   });
 

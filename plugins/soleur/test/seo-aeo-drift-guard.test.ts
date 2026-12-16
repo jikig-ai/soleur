@@ -3196,6 +3196,33 @@ describe("pillar/cluster link graph — entry-point + mesh coverage", () => {
       expect(hasHref(ae, url), `agentic-engineering links ${url}`).toBe(true);
     }
   });
+  test("retired Wave 2b 'operates' / 'We operate' hero copy stays absent across core marketing pages", () => {
+    const corePages = [
+      "index.html",
+      "ai-cto/index.html",
+      "about/index.html",
+      "getting-started/index.html",
+      "vision/index.html",
+      "company-as-a-service/index.html",
+      "claude-code-plugins/index.html",
+      "pricing/index.html",
+      "llms.txt",
+    ];
+    for (const rel of corePages) {
+      const content = readSite(rel);
+      expect(
+        content,
+        `${rel} still contains retired 'We operate the agentic software factory for you'`,
+      ).not.toMatch(/We operate the agentic software factory for you/i);
+      expect(
+        content,
+        `${rel} still contains retired 'that ships, operates and maintains'`,
+      ).not.toMatch(/that ships, operates and maintains/i);
+    }
+    const home = readSite("index.html");
+    expect(home).toContain("help you ship, operate and maintain your SaaS");
+    expect(home).toContain("Get access to an agentic software factory");
+  });
 });
 
 describe("site validators on the built site", () => {

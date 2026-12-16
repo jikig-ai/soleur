@@ -82,7 +82,7 @@ The instrument now being put in place is effective **forward**. A recital acknow
   PA-37 here: Art. 30(2) carries no purposes, data-subject, personal-data-category, retention or
   DSAR limbs and the move would silently drop them. Sources: `knowledge-base/legal/audits/2026-10-15-dpia-screening-addendum-egress-audit-rollup.md` (section 6 and section 8,
   inconsistency 2) and `knowledge-base/engineering/architecture/decisions/ADR-288-aggregated-egress-audit-spool-via-vector-to-app-ingest.md`.
-- **`P-4` — RESERVED, not yet open (2026-12-15, Wave 3A-2, Ref `#13980` / `#4330`).** Reserved for
+- **`P-4` — RESERVED, not yet open (2026-12-16, Wave 3A-2, Ref `#13980` / `#4330`).** Reserved for
   **Segment B Design Partner #1+ managed AI Engineering Department processing** (repository code,
   specifications, conversation prompts/outputs, and operational telemetry processed on behalf of an
   arms-length B2B SaaS founder under a bilateral Segment B Design Partner Agreement + Customer Art.

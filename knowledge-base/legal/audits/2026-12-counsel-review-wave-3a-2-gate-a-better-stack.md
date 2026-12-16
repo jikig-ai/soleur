@@ -1,11 +1,16 @@
 ---
 title: "CLO Counsel-Review Attestation — Wave 3A-2 Better Stack #7529/#7825 Closure, Tagline Refresh & French-Law Gate A Hardenings"
-type: counsel-review-audit
+type: counsel-review
 date: 2026-12-16
+issue: 7529
 epic: 13980
 related_issues: [7529, 7825, 13980, 4330, 7670]
-reviewer: "CLO agent (internal v1 operator-attested; not external French counsel)"
-disposition: DISCHARGED-INTERNAL-V1
+pr: 14267
+status: "SIGNED-OFF (CLO-agent-attested, Soleur-as-tenant-zero v1 — conditioned on merge of PR #14267)"
+signed_off_at: 2026-12-16
+signed_off_by: "CLO agent function (attestation authority for the Soleur-as-tenant-zero v1 posture; the operator retains an optional veto; not external French counsel)"
+disposition: "DISCHARGED for the merge of PR #14267 (void if unmerged). Not external counsel."
+re_evaluation_triggers: "1. Design Partner #1 pre-execution gate (Anthropic Commercial Terms + ZDR verification and bilateral Design Partner Agreement + Customer DPA execution opening P-4 and Row 1 in customer-dpa-register.md) OR 2. Paid Customer #2 or first enterprise DPA request (whichever comes first — triggers external French avocat review of Gate A templates, Gate B ToS v3.0.0 retiring EU ODR link, and standing #7670 items) OR 3. Any change to Better Stack's contracting entity, auto-incorporated DPA terms, EU log storage region, or EU-US DPF / EU SCCs posture"
 brand_survival_threshold: single-user-incident
 ---
 

@@ -425,6 +425,16 @@ run_case "malformed public table row cell mismatch exits rc=2" 2 \
   --public "$C24/sub-processors.md" \
   --mirror "$C24/mirror-sub-processors.md"
 
+# 25. Auto DPA vendor falsely marked Not executed in public table -> rc=1
+C25="$TMP/c25-auto-claims-not-executed"
+write_clean_fixture "$C25"
+mutate_file "$C25/sub-processors.md" 's/Stripe Inc | Billing | United States | EU-US DPF + SCCs | Auto-incorporated/Stripe Inc | Billing | United States | EU-US DPF + SCCs | Not executed/'
+run_case "auto DPA vendor claiming Not executed fails rc=1" 1 \
+  "auto DPA vendor 'Stripe Inc' \(posture=auto\) contradicts status" \
+  --posture "$C25/compliance-posture.md" \
+  --public "$C25/sub-processors.md" \
+  --mirror "$C25/mirror-sub-processors.md"
+
 # shellcheck disable=SC2031
 printf 'passed: %d  failed: %d  cases: %d\n' "$passes" "$fails" "$cases"
 
@@ -435,7 +445,7 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
   printf '[FATAL] accounting: passes(%d) + fails(%d) != cases(%d)\n' "$passes" "$fails" "$cases" >&2
   exit 1
 fi
-MIN_CASES=29
+MIN_CASES=30
 if (( cases < MIN_CASES )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$MIN_CASES" >&2
   exit 1

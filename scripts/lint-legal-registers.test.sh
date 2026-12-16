@@ -94,8 +94,8 @@ mkcorpus() {
   mkdir -p "$d/apps/cla-evidence/roster" || return 2
   ccla_fixture "$d" '| (none yet) | | | | | | |' '{"schema_version":"1.0","organizations":[]}' || return 2
 
-  # The three other register files the token scan requires.
-  for f in article-30-register article-30-2-register compliance-posture; do
+  # The four other register files the token scan requires.
+  for f in article-30-register article-30-2-register compliance-posture customer-dpa-register; do
     printf -- '---\ntitle: "synthetic %s"\n---\n\nNo markers here.\n' "$f" \
       > "$d/knowledge-base/legal/$f.md" || return 2
   done
@@ -653,11 +653,11 @@ fi
 # new lines left the suite 44/44 green. Fixture a marker into the new member so
 # the generic scans actually see it.
 D="$(mkcorpus)" || exit 2
-_n_before="$( ( cd "$D" && bash scripts/lint-legal-registers.sh 2>&1 || true ) | grep -c 'registers=5' )"
+_n_before="$( ( cd "$D" && bash scripts/lint-legal-registers.sh 2>&1 || true ) | grep -c 'registers=6' )"
 if [[ "$_n_before" -ge 1 ]]; then
-  pass "(f) ccla-register.md is inside REGISTER_FILES (the scan reports 5 registers, not 4)"
+  pass "(f) ccla-register.md and customer-dpa-register.md are inside REGISTER_FILES (the scan reports 6 registers)"
 else
-  fail "(f) ccla-register.md is not being scanned as a register -- the REGISTER_FILES addition is unsampled"
+  fail "(f) REGISTER_FILES count mismatch (expected registers=6)"
 fi
 
 echo "passed: $((checks - fails)) failed: $fails total: $checks"

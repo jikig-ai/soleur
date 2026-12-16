@@ -1,8 +1,10 @@
 ---
-title: "Segment B Design Partner Agreement (DRAFT — DO NOT SEND)"
+title: "Segment B Design Partner Agreement (Pre-Execution Gate A Template)"
 type: design-partner-agreement-draft
-status: draft-do-not-send-pending-french-counsel
+status: draft-gate-a-operator-risk-accepted-dp1
 not_yet_executed: true
+pre_execution_blockers: [anthropic-commercial-zdr]
+counsel_review_trigger: paid-customer-2-or-enterprise-dpa
 custodian: clo
 date: 2026-12-16
 epic: 13980
@@ -21,7 +23,7 @@ entity: "Jikigai SARL, 25 rue de Ponthieu, 75008 Paris, France — RCS Paris 927
 *(Accompanies the bilateral Agreement below so a solo SaaS founder can understand every key term in two minutes before legal review. In case of conflict, the executed Agreement in Part 2 governs.)*
 
 - **Who this is for:** A solo SaaS founder operating through a registered business entity (B2B only — company registration number required; not a consumer) engaging Jikigai SARL to provide access to an AI Engineering Department (an AI CTO and AI engineering team that help you ship, operate, and maintain your SaaS) with founder-directed human oversight.
-- **You own 100% of your code, data, domain, and cloud accounts:** Every line of code, migration, test, and documentation produced specifically for your product is assigned to you upon payment under French copyright law (CPI Art. L.131-3). You hold 100% of your own third-party infrastructure accounts (cloud hosting, database, domain/DNS, payment processor, email, analytics) directly in your own company's name and pay those vendors directly — Jikigai never resells or passes through your hosting bills.
+- **You own 100% of your code, data, domain, and cloud accounts:** Every line of custom code, migration, test, and documentation produced specifically for your product is assigned to you as created and paid for under French copyright law (CPI Art. L.131-3; noting AI-generated output copyrightability varies by jurisdiction under §5.2, and any generic Jikigai CI/config helper embedded in deliverables carries a perpetual, royalty-free license under §5.3). You hold 100% of your own third-party infrastructure accounts (cloud hosting, database, domain/DNS, payment processor, email, analytics) directly in your own company's name and pay those vendors directly — Jikigai never resells or passes through your hosting bills.
 - **How work gets shipped:** You describe what you need; Jikigai's AI engineering system plans, writes, tests, and opens pull requests on your GitHub repository through a scoped GitHub App installation. Plans, reports, and AI-generated outputs are engineering aids — you review and approve every production release and hold final authority over your product, repository permissions, and deployments.
 - **Best-efforts engineering (*obligation de moyens*), not an uptime guarantee:** Jikigai provides ongoing engineering capacity and maintenance during **Monday–Friday, 09:00–18:00 CET (Paris business hours, excluding French public holidays)**. This is **not** a 24/7 on-call SRE contract and carries no guaranteed uptime SLA or guaranteed commercial outcome.
 - **How pricing and monthly usage quotas work:**
@@ -29,7 +31,8 @@ entity: "Jikigai SARL, 25 rue de Ponthieu, 75008 Paris, France — RCS Paris 927
   2. **Monthly Subscription** (recurring engineering access plus a **monthly technical usage quota (*quota d'utilisation technique*)** that resets each billing cycle, has zero monetary or cash value, and pauses cleanly at 100% rather than generating surprise overages; automated retries caused by Jikigai tooling faults do not consume your quota).
 - **Data protection & AI models:** Covered by the attached GDPR Article 28 Data Processing Agreement (DPA). Under Jikigai-keyed plans, AI inference runs on Anthropic PBC under Commercial Terms with Zero Data Retention (no training on your code) — verified prior to launch. You may revoke GitHub App access at any time.
 - **Strict data boundary:** Do not submit healthcare records, regulated financial/payment-card data, or GDPR Article 9 special-category personal data during the Design Partner phase.
-- **Clean exit:** Either party may terminate on 30 days' written notice (or immediately for uncured material breach). Upon termination, you keep your repository, your cloud accounts, and all deliverables paid for, and Jikigai deletes or returns your workspace data within 30 days per the DPA.
+- **Liability & disputes:** Each party's aggregate liability is capped at the greater of EUR 1,000 or 12 months' fees (with mandatory French-law carve-outs for wilful misconduct, gross negligence, confidentiality breach, payment obligations, and GDPR Art. 82 under §8). Governed by French law; exclusive jurisdiction of the Paris Commercial Court (*Tribunal des activités économiques de Paris*, §10).
+- **Clean exit:** Month-to-month (or optional `[3]`-month initial cohort); either party may terminate for convenience on 30 days' written notice effective at the end of the then-current billing cycle (§9.2), or immediately for material breach uncured after 15 days' written notice (§9.3). Upon termination, you keep your repository, your cloud accounts, and all deliverables paid for, and Jikigai deletes or returns your workspace data within 30 days per the DPA.
 
 ---
 
@@ -48,7 +51,7 @@ entity: "Jikigai SARL, 25 rue de Ponthieu, 75008 Paris, France — RCS Paris 927
 
 1.2 **Scope.** Jikigai provides Customer with access to its agentic software factory and AI-assisted engineering service (an AI CTO and AI engineering team that help Customer ship, operate, and maintain Customer's SaaS through automated planning, code generation, verification, pull-request delivery, and founder-directed maintenance workflows) as further specified in **Schedule A (Access & Service Boundaries)** (the "**Services**").
 
-1.3 **Order of precedence.** In the event of conflict between documents forming the contractual envelope, the following order applies: (1) Standard Contractual Clauses incorporated in the DPA; (2) the executed Data Processing Agreement ("**DPA**"); (3) this Design Partner Agreement and Schedule A; (4) any published Acceptable Use Policy (`https://soleur.ai/legal/acceptable-use-policy/`). During the Term, this Agreement supersedes `docs/legal/terms-and-conditions.md` (`TC_VERSION 2.6.2`) for the Services covered herein.
+1.3 **Order of precedence.** In the event of conflict between documents forming the contractual envelope, the following order applies: (1) Standard Contractual Clauses incorporated in the DPA; (2) the executed Data Processing Agreement ("**DPA**"); (3) this Design Partner Agreement and Schedule A; (4) any published Acceptable Use Policy (`https://soleur.ai/legal/acceptable-use-policy/`). During the Term, this Agreement supersedes the published Soleur Terms & Conditions (`https://soleur.ai/legal/terms-and-conditions/`, v2.6.2) for the Services covered herein.
 
 ## 2. Nature of Obligation (*Obligation de Moyens*) & Service Boundaries
 
@@ -82,7 +85,7 @@ entity: "Jikigai SARL, 25 rue de Ponthieu, 75008 Paris, France — RCS Paris 927
 
 ## 5. Intellectual Property
 
-5.1 **Customer Pre-Existing IP & Customer Deliverables (French CPI Art. L.131-3 explicit assignment).** Customer retains all right, title, and interest in Customer's pre-existing codebases, data, trademarks, and documentation ("**Customer Pre-Existing IP**"). Subject to full payment of applicable fees, Jikigai hereby assigns to Customer on an exclusive basis all assignable economic intellectual-property rights (*droits patrimoniaux*) in custom source code, migrations, tests, and documentation authored specifically for Customer under the Services ("**Customer Deliverables**"), specified in accordance with Article L.131-3 of the French *Code de la propriété intellectuelle* as follows:
+5.1 **Customer Pre-Existing IP & Customer Deliverables (French CPI Art. L.131-3 explicit assignment).** Customer retains all right, title, and interest in Customer's pre-existing codebases, data, trademarks, and documentation ("**Customer Pre-Existing IP**"). Subject to full payment of applicable fees, Jikigai hereby assigns to Customer on an exclusive basis, as and when created and delivered (*au fur et à mesure de leur création et livraison*, in accordance with Article L.131-1 of the French *Code de la propriété intellectuelle*), all assignable economic intellectual-property rights (*droits patrimoniaux*) in custom source code, migrations, tests, and documentation authored specifically for Customer under the Services ("**Customer Deliverables**"), specified in accordance with Article L.131-3 of the French *Code de la propriété intellectuelle* as follows:
 
 - (a) **Assigned rights (*droits cédés*):** the rights of reproduction (on any current or future digital, cloud, or physical medium, in source or object code form), representation and public communication (by any electronic network or SaaS delivery channel), adaptation, modification, correction, integration, translation (including into any programming or natural language), and commercial exploitation or sublicensing;
 - (b) **Scope & purpose (*étendue et destination*):** full unrestricted use, operation, hosting, distribution, commercialization, and further development of Customer's software products and business;
@@ -104,7 +107,7 @@ entity: "Jikigai SARL, 25 rue de Ponthieu, 75008 Paris, France — RCS Paris 927
 
 ## 7. Data Protection
 
-7.1 **Attached DPA.** To the extent Jikigai processes Personal Data on Customer's behalf in performing the Services, the Parties execute and incorporate Jikigai's GDPR Article 28 Data Processing Agreement (`knowledge-base/legal/data-processing-agreement-template.md`, attached at signing).
+7.1 **Attached DPA.** To the extent Jikigai processes Personal Data on Customer's behalf in performing the Services, the Parties execute and incorporate the attached GDPR Article 28 Data Processing Agreement.
 
 7.2 **Sub-processors.** Jikigai's current sub-processor register is published at `https://soleur.ai/legal/sub-processors/`. Any addition or replacement of an Authorized Sub-processor requires 30 days' prior written notice under the DPA.
 

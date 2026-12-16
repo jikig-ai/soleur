@@ -2,7 +2,7 @@
 title: "Sub-processors"
 type: sub-processors
 jurisdiction: FR, EU
-generated-date: 2026-12-16
+generated-date: 2026-12-15
 ---
 
 # Sub-processors
@@ -11,7 +11,7 @@ generated-date: 2026-12-16
 
 **Effective Date:** December 15, 2026
 
-**Last Updated:** December 16, 2026
+**Last Updated:** December 16, 2026 *(Updated Better Stack entry to verified contracting entity Better Stack, Inc., Europe log storage region eu-central-1a, auto-incorporated DPA via Terms of Service, and EU-US Data Privacy Framework + EU Standard Contractual Clauses transfer mechanism.)* Previous: December 15, 2026
 
 ---
 

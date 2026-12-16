@@ -141,6 +141,8 @@ REGISTER_FILES=(
   # #7909: the CCLA register is now joined against the public coverage map by
   # block (f) below, so it must also be inside the generic register scans.
   "knowledge-base/legal/ccla-register.md"
+  # Wave 3A-2 (#4330 / Ref #13980): customer DPA register (separate from #3723 tenant-dpa-register.md).
+  "knowledge-base/legal/customer-dpa-register.md"
 )
 
 # Determination-shaped pattern for (c). Pinned literally: its cardinality decides the gate's

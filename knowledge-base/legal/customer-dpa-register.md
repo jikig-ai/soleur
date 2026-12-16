@@ -5,6 +5,8 @@ date: 2026-12-16
 epic: 13980
 related_issues: [4330, 13980]
 status: draft-empty-template
+not_yet_executed: true
+executed_rows: 0
 processor: "Jikigai SARL (France; 25 rue de Ponthieu, 75008 Paris; RCS Paris 927 585 729)"
 ---
 
