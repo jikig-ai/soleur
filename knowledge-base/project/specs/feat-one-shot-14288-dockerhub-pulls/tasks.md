@@ -32,7 +32,7 @@ Plan: `knowledge-base/project/plans/2026-12-16-ci-eliminate-unauthenticated-dock
 
 - [ ] 3.1 Affected gate: Guard 1, the vitest files above, `in-image-copy-src.test.sh`, `community-argv.test.sh`, `reusable-release-push-failed-marker.test.sh`, `scripts/ci-draft-light.test.sh`, `buildkit-cache-ab.test.sh`, the four C4 suites
 - [x] 3.2 Reverse-mutation check: revert each strict regex once and confirm its new row goes RED (record in PR body)
-- [x] 3.3 Commit, then run `buildkit-cache-ab.sh --dockerfile-control origin/main`; paste output (exit 2 → record INCONCLUSIVE); check `~/.docker/config.json` and keyring listings unchanged; keep PR draft if it cannot run
+- [x] 3.3 Commit, then run `buildkit-cache-ab.sh --dockerfile-control origin/main`; paste output (exit 2 → record INCONCLUSIVE); check the Docker client config hash and keyring listings unchanged; keep PR draft if it cannot run
 - [x] 3.4 Simulate the full `git revert` in a scratch worktree; Guard 1, Guard 2 and census suites green
 - [ ] 3.5 CI's required `test` check on the pushed head; read this PR's `web-platform-build` log per AC6
 - [x] 3.6 #7288 comment (runbook link, BuildKit pin) and ONE deferral tracker issue; link from PR body

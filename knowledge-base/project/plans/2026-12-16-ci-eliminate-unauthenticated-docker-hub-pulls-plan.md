@@ -361,7 +361,7 @@ sentinel `ghs_SENTINEL_ab_14288`): (1) PASS → 0 with differing step ids and di
 lines; (2) FAIL → 1 twice (an `npm install -g` step not CACHED in treatment; equal CACHED sets but one
 layer digest differs); (3) INCONCLUSIVE → 2 (control miss, exact message; stub rc 124); (4) exit 3 for
 no `read:packages`, low disk, `buildx version` failing, `CI=true`, and a cache-import `401` — each with
-zero `create` calls; (5) isolation: a sentinel `$HOME/.docker/config.json` is byte-identical after
+zero `create` calls; (5) isolation: a sentinel Docker client config under the stub `$HOME` is byte-identical after
 every case, no `login`/`logout`/`--push`/`--cache-to` in the argv log, and the token sentinel appears
 nowhere in stdout, stderr, `<arm>.log` or `$SCRATCH` outside the helper's output; (6) INT and TERM to a
 stubbed long build (synchronised on a FIFO the stub writes, never `sleep`): cleanup runs exactly once,
@@ -827,7 +827,7 @@ path in Files to Edit / Files to Create; zero matches.
       linked from the PR body.
 - [ ] AC11: `buildkit-cache-ab.sh --dockerfile-control origin/main` exited 0 — or exited 2
       (INCONCLUSIVE) and the PR body says so — its output block is in the PR body, and
-      `{ sha256sum ~/.docker/config.json 2>/dev/null || echo ABSENT; }` plus the
+      the sha256 of the operator's Docker client config (or ABSENT) plus the
       `secret-tool search server ghcr.io` / `pass ls` listing (whichever exists) are identical before and
       after the run.
 
