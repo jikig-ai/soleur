@@ -1,5 +1,5 @@
 import { describe, test, expect, vi, beforeEach } from "vitest";
-import { REVOKE_READ_RPC, REVOKE_READ_SOLO } from "../helpers/account-delete-ledger-fakes";
+import { FACTORY_ERASE_RPC, FACTORY_ERASE_SOLO, REVOKE_READ_RPC, REVOKE_READ_SOLO } from "../helpers/account-delete-ledger-fakes";
 
 // PR-I (#4078) Phase 9.4 — account-delete cascade with template_authorizations.
 //
@@ -71,6 +71,7 @@ vi.mock("@/lib/supabase/service", () => ({
     },
     rpc: (name: string, args: unknown) => {
       if (name === REVOKE_READ_RPC) return Promise.resolve(REVOKE_READ_SOLO); // step 3.0 (R4-2), not under test here
+      if (name === FACTORY_ERASE_RPC) return Promise.resolve(FACTORY_ERASE_SOLO); // step 3.9996 (ADR-344), not under test here
       callOrder.push(name);
       return mockRpc(name, args);
     },
