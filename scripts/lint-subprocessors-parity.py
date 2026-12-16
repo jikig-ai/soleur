@@ -261,11 +261,24 @@ def _check_status_cell(p_vendor: str, p_status: str, status_cell: str, fails: li
                     f"FAIL: auto DPA vendor '{p_vendor}' (posture=auto) overclaims "
                     f"'{signed_over.group(0)}' (bilateral execution) in public status cell: {status_cell!r}"
                 )
+            not_exec = _NOT_EXECUTED_CUE_RE.search(status_cell)
+            if not_exec:
+                fails.append(
+                    f"FAIL: auto DPA vendor '{p_vendor}' (posture=auto) contradicts status with "
+                    f"'{not_exec.group(0)}' in public status cell: {status_cell!r}"
+                )
     elif p_status == "signed":
         if not status_cell.strip():
             fails.append(
                 f"FAIL: signed DPA vendor '{p_vendor}' has an empty public status cell"
             )
+        else:
+            not_exec = _NOT_EXECUTED_CUE_RE.search(status_cell)
+            if not_exec:
+                fails.append(
+                    f"FAIL: signed DPA vendor '{p_vendor}' (posture=signed) contradicts status with "
+                    f"'{not_exec.group(0)}' in public status cell: {status_cell!r}"
+                )
 
 
 def main(argv: list[str]) -> int:

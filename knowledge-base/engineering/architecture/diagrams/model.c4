@@ -524,6 +524,19 @@ model {
         technology "Self-hosted Redis — TLS, EU (Phase 4a)"
         description "Self-hosted EU Redis — ADR-059 replay buffer + session/control state; network-reachable, per-workspace key namespacing, TLS + requirepass. DISTINCT node from the loopback Inngest Redis (ADR-068 Phase 4a). AT REST: DESIGNED (ADR-068 Phase 4a), not provisioned; see encryption-posture-audit-2026-07-23.md"
       }
+      // ---- ADR-344 Factory Loop Orchestrator (status: adopting; PA-42 NOT LIVE) ----
+      factoryOrchestrator = container "Factory Orchestrator Worker (Staging)" {
+        technology "Cloudflare Workers + Workflows (EU) + SQLite Durable Objects + Queues (EU)"
+        description "ADR-344 Gate 3 runtime prep (Ref #14038, Ref #14053): durable multi-day Factory execution orchestrator with EU-pinned MainGuardDO, 64-way sharded CallbackInboxDO, and EC-4 Art. 17/15 privacy endpoints (PRIVACY_HMAC_SECRET). PA-42 remains NOT LIVE for customer personal data pending external counsel EC-1..EC-5 sign-off and Gate 3 cutover; the ~74 legacy internal Inngest crons remain untouched (ADR-344 §2.4)."
+      }
+      factoryArtifactStore = database "Factory Artifact Store (R2 EU)" {
+        technology "Cloudflare R2 (EU — soleur-factory-artifacts-staging-eu)"
+        description "EU-pinned R2 bucket storing pre-redacted Factory evidence with 30d/90d lifecycle rules and 30d SHA-256 erased-tenant tombstones (erased-tenants-30d). Synthetic staging data only while PA-42 remains NOT LIVE."
+      }
+      factoryStateStore = database "Factory State Store" {
+        technology "Supabase EU Postgres (migrations 204–205 — SHAPE_IV RPC-only)"
+        description "Dark, zero-row strict-RLS tables (factory_runs, factory_approvals, factory_action_intents) accessed solely via service_role-only SECURITY DEFINER RPCs for durable RunState OCC and ADR-309 typed approvals + AuthorizedActionIntent records (PA-42 NOT LIVE)."
+      }
     }
   }
 
@@ -538,6 +551,12 @@ model {
   platform.engine.opencodeEngine.opencodeAdapter -> platform.engine.opencodeEngine.opencodeRouteConfig "Web-runtime factory resolves provider/model/billing ids against the production route table (single Guard-1 resolver); transport spawn re-checks the branded verdict before spawn"
   platform.engine.opencodeEngine.opencodeAdapter -> platform.engine.opencodeEngine.opencodeLauncher "Spawns the pinned binary per turn (run --standalone --format json)"
   platform.engine.opencodeEngine.opencodeLauncher -> platform.engine.opencodeEngine.opencodeTenantRoots "Per-tenant HOME/XDG roots: session DB, logs, config" { technology "File I/O" }
+  // ADR-344 Factory Orchestrator edges (Ref #14038, CTO T4/T5; all endpoints included in view containers of platform, #7332).
+  platform.webapp.api -> platform.infra.factoryOrchestrator "Art. 17 solo-workspace erasure & active-run cancel via 9-field PRIVACY_HMAC_SECRET (disabled no-op while PA-42 NOT LIVE; Art. 15 manifest client staged in factory-orchestrator-privacy.ts)" { technology "HTTPS + HMAC-SHA256" }
+  platform.infra.factoryOrchestrator -> platform.infra.factoryArtifactStore "Writes pre-redacted evidence & 30d SHA-256 erased-tenant tombstones" { technology "Cloudflare R2 EU binding" }
+  platform.infra.factoryOrchestrator -> platform.infra.factoryStateStore "Persists RunState OCC and ADR-309 approvals/action intents via service_role-only SECURITY DEFINER RPCs (fail-closed 503 when unbound)" { technology "HTTPS PostgREST" }
+  platform.infra.factoryOrchestrator -> cloudflare "Gate 2/3 staging dispatch targets disposable Cloudflare-fronted dispatch-staging.soleur.ai; runner-tunnel-bridge.ts /v1/reconcile seam is prepared offline and isolated from production tunnel.tf until Gate 3 cutover" { technology "HTTPS + CF Access + HMAC-SHA256" }
+  platform.infra.factoryOrchestrator -> sentry "Emits allowlisted structured telemetry (zero secrets, hashed tenant IDs)" { technology "HTTPS" }
 
   // ---- External systems (third-party, outside the platform boundary) ------
   anthropic = system "Anthropic API" {

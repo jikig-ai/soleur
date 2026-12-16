@@ -25,6 +25,7 @@ import {
   WorkspaceTreeLedgerRpcError,
 } from "@/server/workspace-tree-erasure-ledger";
 import { createChildLogger } from "./logger";
+import { eraseFactoryTenant } from "@/server/factory-orchestrator-privacy";
 import { hashUserId, reportSilentFallback, warnSilentFallback } from "@/server/observability";
 
 /**
@@ -208,6 +209,18 @@ export interface DeleteAccountResult {
  *                             erasure per mig 065) while keeping multi-member
  *                             workspaces intact. Runs after 5.7/5.16 and before
  *                             step 6. Idempotent; failure aborts before auth-delete.
+ *   5.18 factory-orchestrator-erasure (step 3.9995) —
+ *                             Solo-only (!membersRemain) signed Worker erase
+ *                             via eraseFactoryTenant() (ADR-344, #14038, PA-42).
+ *                             Disabled no-op while PA-42 is NOT LIVE; fails
+ *                             closed if half-configured or Worker errors.
+ *   5.19 factory-orchestrator-db-erasure (step 3.9996) —
+ *                             Unconditional factory_erase_tenant_state RPC
+ *                             (migrations 204/205, CLO L-G3P-2): scrubs
+ *                             requested_by/approved_by and expires pending/
+ *                             approved approvals across all workspaces; deletes
+ *                             solo tenant rows only when !membersRemain and SQL
+ *                             confirms memberless workspace.
  *   6. auth             — auth.admin.deleteUser(); FK cascade handles
  *                         public.users and all children atomically.
  *
@@ -1595,6 +1608,112 @@ export async function deleteAccount(
       message: "erase_credential_broker_b1_b11_user threw — aborting deletion (Art. 17)",
     });
     return { success: false, error: "Account deletion failed at erase-credential-broker-b1-b11-user. Please try again." };
+  }
+
+  // 3.9995 ADR-344 Gate 3 solo-workspace Factory Orchestrator Worker erasure (Ref #14038,
+  //        CLO L-G3P-2, CTO T2). Runs STRICTLY when !membersRemain and BEFORE step 3.9996
+  //        so the Worker can install the 30-day SHA-256 tombstone, enumerate & cancel active
+  //        Cloudflare Workflows while factory_runs rows still exist in Postgres, erase Postgres
+  //        state, and purge/verify R2. Disabled no-op when FACTORY_ORCHESTRATOR_URL and
+  //        PRIVACY_HMAC_SECRET are both unset (PA-42 NOT LIVE); fails closed if half-configured
+  //        or if the Worker returns an error / persistent 503 art17_purge_incomplete.
+  if (!membersRemain) {
+    try {
+      const factoryErase = await eraseFactoryTenant(userId, { totalTimeoutMs: 20_000 });
+      if (factoryErase.status === "error") {
+        reportSilentFallback(null, {
+          feature: "account-delete",
+          op: "factory-orchestrator-erasure",
+          tags: { erasure_outcome: factoryErase.reason },
+          extra: {
+            workspaceIdHashPrefix,
+            reason: factoryErase.reason,
+            ...(factoryErase.attempts !== undefined ? { attempts: factoryErase.attempts } : {}),
+            ...(factoryErase.httpStatus !== undefined ? { httpStatus: factoryErase.httpStatus } : {}),
+            ...(factoryErase.errName !== undefined ? { errName: factoryErase.errName } : {}),
+          },
+          message: "Factory Orchestrator Art. 17 erasure failed",
+        });
+        return {
+          success: false,
+          error: "Account deletion failed. Please try again.",
+        };
+      }
+    } catch (err) {
+      reportSilentFallback(null, {
+        feature: "account-delete",
+        op: "factory-orchestrator-erasure",
+        tags: { erasure_outcome: "factory_privacy_threw" },
+        extra: { workspaceIdHashPrefix, errName: err instanceof Error ? err.name : typeof err },
+        message: "Factory Orchestrator Art. 17 erasure threw",
+      });
+      return {
+        success: false,
+        error: "Account deletion failed. Please try again.",
+      };
+    }
+  }
+
+  // 3.9996 ADR-344 Gate 3 Postgres Factory state erasure & user-principal scrub (migrations 204/205,
+  //        Ref #14038, CLO L-G3P-2). Runs unconditionally on every account deletion: nulls
+  //        requested_by / approved_by and expires pending/approved approvals referencing userId
+  //        across all workspaces (preserving co-member workspaces), and acts as an idempotent DB
+  //        backstop erasing solo tenant rows only when !membersRemain and memberless in SQL.
+  const normalizedFactoryUserId = userId.trim().toLowerCase();
+  try {
+    const { data: factoryDbData, error: factoryDbErr } = await service.rpc(
+      "factory_erase_tenant_state",
+      {
+        p_user_id: normalizedFactoryUserId,
+        p_tenant_id: normalizedFactoryUserId,
+        p_erase_tenant: !membersRemain,
+      },
+    );
+    if (factoryDbErr) {
+      reportSilentFallback(null, {
+        feature: "account-delete",
+        op: "factory-orchestrator-db-erasure",
+        extra: {
+          workspaceIdHashPrefix,
+          code: typeof factoryDbErr.code === "string" ? factoryDbErr.code : undefined,
+        },
+        message: "factory_erase_tenant_state failed — aborting deletion (Art. 17)",
+      });
+      return {
+        success: false,
+        error: "Account deletion failed. Please try again.",
+      };
+    }
+    const soloEraseRefused =
+      !membersRemain &&
+      (typeof factoryDbData !== "object" ||
+        factoryDbData === null ||
+        Array.isArray(factoryDbData) ||
+        (factoryDbData as { tenantErased?: unknown }).tenantErased !== true);
+    if (soloEraseRefused) {
+      reportSilentFallback(null, {
+        feature: "account-delete",
+        op: "factory-orchestrator-db-erasure",
+        tags: { erasure_outcome: "tenant_erase_refused" },
+        extra: { workspaceIdHashPrefix, reason: "tenant_erase_refused" },
+        message: "factory_erase_tenant_state refused solo-tenant erasure — aborting deletion (Art. 17)",
+      });
+      return {
+        success: false,
+        error: "Account deletion failed. Please try again.",
+      };
+    }
+  } catch (err) {
+    reportSilentFallback(null, {
+      feature: "account-delete",
+      op: "factory-orchestrator-db-erasure",
+      extra: { workspaceIdHashPrefix, errName: err instanceof Error ? err.name : typeof err },
+      message: "factory_erase_tenant_state threw — aborting deletion (Art. 17)",
+    });
+    return {
+      success: false,
+      error: "Account deletion failed. Please try again.",
+    };
   }
 
   // 4. Delete auth record — FK cascade handles public.users and all children

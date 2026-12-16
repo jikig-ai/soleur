@@ -1068,6 +1068,10 @@ const ALLOWED_GUARD_REFUSAL_REASONS: ReadonlyMap<string, GuardRefusalReason> = n
   ["https_required", "https_required"],
   ["missing_required_secret", "missing_required_secret"],
   ["non_eu_jurisdiction_refused", "non_eu_jurisdiction_refused"],
+  ["run_repo_not_configured", "run_repo_not_configured"],
+  ["run_repo_misconfigured", "run_repo_misconfigured"],
+  ["invalid_dispatch_mode", "invalid_dispatch_mode"],
+  ["tenant_erase_refused", "tenant_erase_refused"],
 ]);
 
 function parseOptionalReason(raw: unknown): GuardRefusalReason | undefined {

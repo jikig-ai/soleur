@@ -59,3 +59,8 @@ resource "random_password" "repair_attestation_secret" {
   length  = 48
   special = false
 }
+
+resource "random_password" "privacy_hmac_secret" {
+  length  = 48
+  special = false
+}

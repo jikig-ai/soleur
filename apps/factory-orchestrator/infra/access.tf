@@ -121,3 +121,10 @@ resource "doppler_secret" "repair_attestation_secret" {
   name    = "REPAIR_ATTESTATION_SECRET"
   value   = random_password.repair_attestation_secret.result
 }
+
+resource "doppler_secret" "privacy_hmac_secret" {
+  project = "soleur"
+  config  = doppler_config.factory_staging.name
+  name    = "PRIVACY_HMAC_SECRET"
+  value   = random_password.privacy_hmac_secret.result
+}

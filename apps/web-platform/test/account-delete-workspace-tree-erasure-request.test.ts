@@ -26,7 +26,11 @@ const mockRoster = vi.fn(() => ({}));
 vi.mock("@/lib/supabase/service", () => ({
   createServiceClient: () => ({
     from: mockFrom,
-    rpc: (name: string, args: unknown) => (name === REVOKE_RPC ? mockRevoke(name, args) : mockRpc(name, args)),
+    rpc: (name: string, args: unknown) => {
+      if (name === REVOKE_RPC) return mockRevoke(name, args);
+      if (name === "factory_erase_tenant_state") return Promise.resolve({ data: { tenantErased: true }, error: null });
+      return mockRpc(name, args);
+    },
     auth: mockAuth,
     storage: { from: mockStorageFrom },
   }),

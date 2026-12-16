@@ -328,6 +328,7 @@ scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-revi
 scripts/lint-orphan-test-suites	knowledge-base/legal/breach-register.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/ccla-register.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/compliance-posture.md
+scripts/lint-orphan-test-suites	knowledge-base/legal/customer-dpa-register.md
 scripts/lint-orphan-test-suites	knowledge-base/project
 scripts/lint-orphan-test-suites	knowledge-base/project/learnings
 scripts/lint-orphan-test-suites	knowledge-base/project/specs/archive/20261013-051752-fix-7650-sentry-alert-migration/phase34-live-workflows-capture-2026-09-09.json
