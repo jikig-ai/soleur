@@ -207,6 +207,10 @@ const INTERNAL: Record<string, string> = {
   legal_acceptance_ack: "service-role RPC-only acknowledgement marker (migration 185, #12011): no api-role table privilege, written only by ack_legal_acceptance, read only by legal_acceptance_ack_state",
   // Migration 202 (#11637 PR-3c): B-1 internal-test workspace allowlist. RLS on, zero policies, all api roles revoked; reached only via SECURITY DEFINER RPCs.
   credential_broker_b1_workspaces: "service-role RPC-only B-1 workspace allowlist (migration 202, #11637 PR-3c): no api-role table privilege, access only via check/upsert/remove/erase SECURITY DEFINER RPCs",
+  // Migration 204 (Ref #14038, PA-42 dark): ADR-344 Factory Orchestrator run state, typed approvals, and action intents. RLS on, zero policies, all api roles revoked; reached only via service_role-only SECURITY DEFINER RPCs.
+  factory_runs: "service-role RPC-only ADR-344 run state (migration 204, Ref #14038, PA-42 dark): no api-role table privilege, access only via factory_* SECURITY DEFINER RPCs",
+  factory_approvals: "service-role RPC-only ADR-309/ADR-344 factory approvals (migration 204, Ref #14038, PA-42 dark): no api-role table privilege, access only via factory_* SECURITY DEFINER RPCs",
+  factory_action_intents: "service-role RPC-only ADR-344 action intents (migration 204, Ref #14038, PA-42 dark): no api-role table privilege, access only via factory_* SECURITY DEFINER RPCs",
 };
 
 /**
