@@ -713,7 +713,7 @@ describe("pqc-crypto-lint anti-bypass: language-scoped comments, multiline backt
       [
         "location /* { return 200; }",
         "ssl_protocols TLSv1.2;",
-        "ssl_ecdh_curve !X25519MLKEM768:X25519;",
+        "ssl_ecdh_curve !X25519MLKEM768:SecP256r1MLKEM768;",
       ].join("\n") + "\n",
     );
     writeFixture(
@@ -959,7 +959,7 @@ describe("pqc-crypto-lint --staged blob scanning, symlink confinement, and ReDoS
     writeFixture(
       repo,
       "adv10.ts",
-      "-".repeat(200_000) + "\nmlkem\n",
+      "-".repeat(200_000) + "\nmlkem\n" + "-".repeat(200_000) + "mlkem\n",
     );
 
     const pyCheck = spawnSync(
