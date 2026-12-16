@@ -41,16 +41,20 @@
 # shows the trail it had read.
 #
 # Outputs, when the runner provides them:
-#   $GITHUB_OUTPUT        poweroff_result=not_needed|powered_off|absent|old_untouched|refused_no_preids|failed
+#   $GITHUB_OUTPUT        poweroff_result=not_needed|powered_off|absent|old_untouched|refused_no_preids|refused_connector_guard|failed
 #                         not ready only: comment_target=<BASTION_ALERT_TITLE>, then comment_result=posted|failed|no_token
 #   $GITHUB_STEP_SUMMARY  one line stating what actually happened to the host (never a claim the
 #                         power-off arm did not achieve)
 #
 # _bbv_poweroff <pre-ids> (also called on its own by the job's cancelled-path step): powers off the one
 # soleur-bastion OUTSIDE the pre-apply id set; sets _BBV_POWEROFF=powered_off|absent|old_untouched|
-# refused_no_preids|failed; returns 0 unless it failed or refused. The set is REQUIRED (Q-R8): no
-# argument, an empty one or a malformed one refuses with refused_no_preids (the guard lives at this
-# lowest level, so the cancel step and the failed-apply path cannot skip it).
+# refused_no_preids|refused_connector_guard|failed; returns 0 unless it failed or refused. The set is
+# REQUIRED (Q-R8): no argument, an empty one or a malformed one refuses with refused_no_preids (the guard
+# lives at this lowest level, so the cancel step and the failed-apply path cannot skip it). When
+# apps/web-platform/infra/tunnel-connector-holders.lock declares >= 2 holders (i.e. bastion is a connector
+# holder, #13915), runs the F8 connector guard (`bastion-host-replace-gate.sh connector-guard bastion <id>`)
+# as a subprocess before powering off; an unreadable lock or a guard refusal leaves the host running
+# (`refused_connector_guard`) so deploy., ssh. and registry. never go dark.
 #
 # _bbv_servers_doc <out-file>: GET /v1/servers?name=soleur-bastion into a file. Both routes' pre-apply
 # id reads and the replace route's plan-time read, TOCTOU re-read and next-dispatch read use it (the
@@ -143,6 +147,10 @@ _bbv_poweroff() {  # <pre-ids>: power off the one soleur-bastion outside the pre
     echo "::error::bastion-boot-verify: soleur-bastion could NOT be powered off (see the line above). Power it off in the Hetzner console now (Servers > soleur-bastion > Power > Power off)."
     return 1
   fi
+  if ! _bbv_connector_guard "$_BBV_SERVER_ID"; then
+    _BBV_POWEROFF=refused_connector_guard
+    return 1
+  fi
   resp="$(_bbv_call POST "https://api.hetzner.cloud/v1/servers/${_BBV_SERVER_ID}/actions/poweroff")"
   code="${resp##*$'\n'}"
   if [[ "$code" != 201 && "$code" != 200 ]]; then
@@ -174,6 +182,75 @@ _bbv_poweroff() {  # <pre-ids>: power off the one soleur-bastion outside the pre
   fi
   echo "bastion-boot-verify: soleur-bastion (server ${_BBV_SERVER_ID}) powered off; its disk is kept for the post-mortem."
   _BBV_POWEROFF=powered_off
+}
+
+# _bbv_connector_guard <server-id>: F8 sole-live-connector gate before poweroff (#13915).
+# Reads tunnel-connector-holders.lock via connector_holders_expected (Option A, CTO ruling 2026-12-16):
+# expected == 1 -> bastion cannot hold a connector (pass); expected >= 2 -> invoke bastion-host-replace-gate.sh
+# `connector-guard bastion <id>` as a subprocess (never source); unreadable lock or non-zero guard exit -> fail
+# closed (return 1, caller leaves host running as refused_connector_guard). Test-only override seams
+# (BASTION_HOLDERS_LOCK, BASTION_CONNECTOR_GUARD_CMD) are refused under GITHUB_ACTIONS=true.
+_bbv_connector_guard() {
+  local sid="${1:-}" root lock census gate expected=""
+  if [[ ( -n "${BASTION_HOLDERS_LOCK+set}" || -n "${BASTION_CONNECTOR_GUARD_CMD+set}" ) && "${GITHUB_ACTIONS:-}" == true ]]; then
+    echo "::error::bastion-boot-verify: connector guard REFUSED power-off of server ${sid} — BASTION_HOLDERS_LOCK / BASTION_CONNECTOR_GUARD_CMD are test-only overrides and are never honoured in a workflow run. Do NOT power soleur-bastion off until web-2's connector is confirmed live."
+    return 1
+  fi
+  root="${GITHUB_WORKSPACE:-$(cd "${_BBV_DIR}/../.." 2>/dev/null && pwd)}"
+  lock="${BASTION_HOLDERS_LOCK:-${root}/apps/web-platform/infra/tunnel-connector-holders.lock}"
+  census="${root}/scripts/tunnel-connector-census.sh"
+  if [[ ! -r "$census" ]]; then
+    echo "::error::bastion-boot-verify: connector guard REFUSED power-off of server ${sid} — cannot read ${census}. Do NOT power soleur-bastion off until web-2's connector is confirmed live."
+    return 1
+  fi
+  if ! expected="$(
+    # shellcheck source=scripts/tunnel-connector-census.sh
+    source "$census" && connector_holders_expected "$lock"
+  )" || [[ ! "$expected" =~ ^[1-9][0-9]*$ ]]; then
+    echo "::error::bastion-boot-verify: connector guard REFUSED power-off of server ${sid} — tunnel-connector-holders.lock (${lock}) is missing, unreadable, or malformed. Do NOT power soleur-bastion off until web-2's connector is confirmed live."
+    return 1
+  fi
+  if [[ "$expected" -lt 2 ]]; then
+    return 0
+  fi
+  gate="${BASTION_CONNECTOR_GUARD_CMD:-${root}/tests/scripts/lib/bastion-host-replace-gate.sh}"
+  if [[ ! -r "$gate" ]]; then
+    echo "::error::bastion-boot-verify: connector guard REFUSED power-off of server ${sid} — cannot read ${gate}. Do NOT power soleur-bastion off until web-2's connector is confirmed live."
+    return 1
+  fi
+  if ! "${BASH:-/usr/bin/bash}" "$gate" connector-guard bastion "$sid"; then
+    echo "::error::bastion-boot-verify: connector guard REFUSED power-off of server ${sid} (sole live tunnel connector or unreadable census/identity). The host is left running to keep deploy., ssh. and registry. online. Do NOT power it off until web-2's connector is confirmed live."
+    return 1
+  fi
+  return 0
+}
+
+# _bbv_file_alert <label> <poweroff_note> <route>: file one action-required alert issue (#13127, #13915).
+_bbv_file_alert() {
+  local label="$1" poweroff_note="$2" route="$3"
+  local repo=() url meta lvl=warning
+  local not_filed="the issue '${BASTION_ALERT_TITLE}' was NOT filed. File it by hand with the run URL and label action-required."
+  if [[ -n "${GH_TOKEN:-}" ]]; then
+    [[ -n "${GITHUB_REPOSITORY:-}" ]] && repo=(--repo "$GITHUB_REPOSITORY")
+    # A new issue per run, never a reopened one: the action-required SLA ages from created_at (#13127).
+    if url="$(gh issue create "${repo[@]}" --title "$BASTION_ALERT_TITLE" --label action-required \
+      --body "${label} did not reach ready (${poweroff_note}). Run: ${RUN_URL:-unknown}. ${route} Close when handled.")"; then
+      _bbv_record_comment posted "- boot-verify: a new issue was filed: ${BASTION_ALERT_TITLE} (label action-required): ${url}"
+      # Only the load-bearing label is on the create, and the filing is already recorded. Each edit stands alone, so
+      # a renamed label or milestone costs only itself.
+      for meta in "--add-label=priority/p1-high" "--add-label=domain/engineering" "--milestone=Post-MVP / Later"; do
+        gh issue edit "$url" "${repo[@]}" "$meta" >/dev/null \
+          || echo "::warning::bastion-boot-verify: the alert issue was filed but ${meta#--} was not set."
+      done
+    else
+      [[ "$label" != bastion-host-replace ]] || lvl=error
+      echo "::${lvl}::bastion-boot-verify: ${not_filed}"
+      _bbv_record_comment failed "- boot-verify: ${not_filed}"
+    fi
+  else
+    echo "::warning::bastion-boot-verify: GH_TOKEN is not set; ${not_filed}"
+    _bbv_record_comment no_token "- boot-verify: GH_TOKEN is not set; ${not_filed}"
+  fi
 }
 
 _bbv_record() {  # <poweroff_result> <summary line>
@@ -287,6 +364,8 @@ bastion_boot_verify() {
       _bbv_record old_untouched "- boot-verify: **NOT READY** — the only soleur-bastion is the pre-apply server ${_BBV_PRE_ID} (it existed before this apply); it was left untouched, never powered off." ;;
     refused_no_preids) poweroff_note="the pre-apply id set was missing or malformed, so nothing was powered off"
       _bbv_record refused_no_preids "- boot-verify: **NOT READY and the power-off was REFUSED** — the pre-apply id set was missing or malformed, so this run could not tell the new server from the old. Check the Hetzner project now." ;;
+    refused_connector_guard) poweroff_note="connector guard REFUSED power-off — server ${_BBV_SERVER_ID} was left running to protect the sole live tunnel connector"; next_id="$_BBV_SERVER_ID"
+      _bbv_record refused_connector_guard "- boot-verify: **NOT READY and the power-off was REFUSED by the connector guard** — soleur-bastion (server ${_BBV_SERVER_ID}) was left running so deploy., ssh. and registry. stay online. Do NOT power it off until web-2's connector is confirmed live." ;;
     *) poweroff_note="the power-off FAILED, soleur-bastion may still be running"
       _bbv_record failed "- boot-verify: **NOT READY and the power-off FAILED** — soleur-bastion may still be running. Power it off in the Hetzner console now." ;;
   esac
@@ -303,33 +382,13 @@ bastion_boot_verify() {
       recovery="::error::Recovery: the apply did not replace the pre-apply soleur-bastion ${_BBV_PRE_ID}; it is untouched and still the live bastion. Read the apply log above, then re-dispatch with the same pin: $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)" ;;
     */absent)
       recovery="::error::Recovery: no soleur-bastion server exists, so there is no disk to keep. Read the apply log above, then dispatch the recovery arm: $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)" ;;
+    */refused_connector_guard) route="Do NOT power off soleur-bastion until web-2's connector is live; then replace."
+      recovery="::error::Recovery: connector guard REFUSED power-off of server ${_BBV_SERVER_ID} to protect the sole live tunnel connector. Leave soleur-bastion running, restore web-2's connector first (bastion-host.md 'The replace guard (F8)'), then replace: $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)" ;;
     *)
       recovery="::error::Recovery: read the boot-trail stage above, fix bastion-cloud-init.yml if it is a template fault, then replace (this destroys the kept disk): $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)"
       [[ "$label" == bastion-host-create ]] && recovery="${recovery} Do not re-run bastion-host-create: the server exists, so its gate refuses." ;;
   esac
   echo "$recovery"
-  local repo=() url meta lvl=warning
-  local not_filed="the issue '${BASTION_ALERT_TITLE}' was NOT filed. File it by hand with the run URL and label action-required."
-  if [[ -n "${GH_TOKEN:-}" ]]; then
-    [[ -n "${GITHUB_REPOSITORY:-}" ]] && repo=(--repo "$GITHUB_REPOSITORY")
-    # A new issue per run, never a reopened one: the action-required SLA ages from created_at (#13127).
-    if url="$(gh issue create "${repo[@]}" --title "$BASTION_ALERT_TITLE" --label action-required \
-      --body "${label} did not reach ready (${poweroff_note}). Run: ${RUN_URL:-unknown}. ${route} Close when handled.")"; then
-      _bbv_record_comment posted "- boot-verify: a new issue was filed: ${BASTION_ALERT_TITLE} (label action-required): ${url}"
-      # Only the load-bearing label is on the create, and the filing is already recorded. Each edit stands alone, so
-      # a renamed label or milestone costs only itself.
-      for meta in "--add-label=priority/p1-high" "--add-label=domain/engineering" "--milestone=Post-MVP / Later"; do
-        gh issue edit "$url" "${repo[@]}" "$meta" >/dev/null \
-          || echo "::warning::bastion-boot-verify: the alert issue was filed but ${meta#--} was not set."
-      done
-    else
-      [[ "$label" != bastion-host-replace ]] || lvl=error
-      echo "::${lvl}::bastion-boot-verify: ${not_filed}"
-      _bbv_record_comment failed "- boot-verify: ${not_filed}"
-    fi
-  else
-    echo "::warning::bastion-boot-verify: GH_TOKEN is not set; ${not_filed}"
-    _bbv_record_comment no_token "- boot-verify: GH_TOKEN is not set; ${not_filed}"
-  fi
+  _bbv_file_alert "$label" "$poweroff_note" "$route"
   return 1
 }
