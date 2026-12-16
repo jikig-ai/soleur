@@ -127,7 +127,7 @@ origin_query() {  # <query> [since-epoch]
   _bearer_ok "${SENTRY_ACTIONS_RO_TOKEN:-}" || { echo "SENTRY_ACTIONS_RO_TOKEN failed the token-shape check"; return 2; }
   enc=$(printf '%s' "$1" | jq -sRr @uri)
   code=$(curl --disable --noproxy '*' -s --max-time 20 -o "$tmp" -w '%{http_code}' --config - \
-    "https://de.sentry.io/api/0/organizations/${SENTRY_ORG}/events/?query=project%3A${SENTRY_PROJECT}%20${enc}&statsPeriod=14d&per_page=100&sort=-timestamp&field=timestamp&field=stage&field=host_name&field=detail" 2>/dev/null \
+    "https://de.sentry.io/api/0/organizations/${SENTRY_ORG}/events/?dataset=errors&query=project%3A${SENTRY_PROJECT}%20${enc}&statsPeriod=14d&per_page=100&sort=-timestamp&field=timestamp&field=stage&field=host_name&field=detail" 2>/dev/null \
     < <(printf 'header = "Authorization: Bearer %s"\n' "$SENTRY_ACTIONS_RO_TOKEN") || echo 000)
   if [[ "$code" != "200" ]] || ! jq -e '(.data | type) == "array"' "$tmp" >/dev/null 2>&1; then
     echo "HTTP ${code} or no data array"; return 2

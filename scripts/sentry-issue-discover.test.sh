@@ -31,10 +31,10 @@ fail() {
   return 0
 }
 
-printf '\n=== sentry-issue discover modes ===\n\n'
+printf '\n=== sentry-issue organization-events modes ===\n\n'
 [[ -r "$SUT" ]] || { echo "SUT not readable at $SUT" >&2; exit 2; }
 
-# A curl spy: records the full argv, returns a canned discover body, exits with $SPY_HTTP.
+# A curl spy: records the full argv, returns a canned organization-events body, exits with $SPY_HTTP.
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/curl" <<'SPY'
 #!/usr/bin/env bash
@@ -82,6 +82,11 @@ else
 
 # ── the query composition — the half no stubbed-reader test can see ────────────────
 run 200 --host-events "$H" --stats-period 30d >/dev/null
+if argv | grep -cF >/dev/null -- 'dataset=errors'; then
+  pass "host-events selects the errors dataset explicitly (#14247)"
+else
+  fail "host-events selects the errors dataset explicitly (#14247)" "$(argv | head -1)"
+fi
 if argv | grep -cF >/dev/null -- "query=host_name:${H} level:fatal"; then
   pass "host-events filters on level:fatal AT THE EVENT LEVEL (#7481 defect 1)"
 else
@@ -152,13 +157,18 @@ PATH="$TMP/bin:$PATH" SPY_ARGV="$ARGV" SPY_HTTP=200 \
   bash "$SUT" --host-events "$H" --stats-period 30d >/dev/null 2>&1
 if argv | grep -cF >/dev/null 'jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/' \
    && ! argv | grep -cF >/dev/null 'evil.example.com' && ! argv | grep -cF >/dev/null 'attacker-org'; then
-  pass "SENTRY_ORG and SENTRY_API_HOST in the environment CANNOT redirect a discover read"
+  pass "SENTRY_ORG and SENTRY_API_HOST in the environment CANNOT redirect an organization-events read"
 else
-  fail "SENTRY_ORG and SENTRY_API_HOST in the environment CANNOT redirect a discover read" "$(argv | head -1)"
+  fail "SENTRY_ORG and SENTRY_API_HOST in the environment CANNOT redirect an organization-events read" "$(argv | head -1)"
 fi
 
 # ── the liveness anchor must EXCLUDE its host, or it is vacuous when it matters ────
 run 200 --liveness "$H" --stats-period 90d >/dev/null
+if argv | grep -cF >/dev/null -- 'dataset=errors'; then
+  pass "liveness selects the errors dataset explicitly (#14247)"
+else
+  fail "liveness selects the errors dataset explicitly (#14247)" "$(argv | head -1)"
+fi
 if argv | grep -cF >/dev/null -- "query=!host_name:${H}"; then
   pass "liveness EXCLUDES the anchored host (a bare host_name: makes it vacuous)"
 else
@@ -180,14 +190,14 @@ if [[ "$(rc)" == "78" ]]; then pass "403 exits 78 (distinct, terminal)"; else
 if grep -q 'DETERMINISTIC' "$TMP/err"; then pass "a terminal refusal SAYS it is deterministic"; else
   fail "a terminal refusal SAYS it is deterministic" "$(head -1 "$TMP/err")"; fi
 
-# ── shape before count: a 200 whose body is not a discover object must not read clean ──
+# ── shape before count: a 200 whose body is not an organization-events object must not read clean ──
 : > "$ARGV"
 PATH="$TMP/bin:$PATH" SPY_ARGV="$ARGV" SPY_HTTP=200 SPY_BODY='<html>captive portal</html>' \
   SENTRY_ISSUE_RO_TOKEN='ro-fake' bash "$SUT" --host-events "$H" --stats-period 30d >/dev/null 2>"$TMP/err"
-if [[ "$?" != "0" ]] || grep -q 'not a discover result object' "$TMP/err"; then
-  pass "an HTTP 200 with a non-discover body is refused, not read as zero events"
+if [[ "$?" != "0" ]] || grep -q 'not an organization-events result object' "$TMP/err"; then
+  pass "an HTTP 200 with a non-organization-events body is refused, not read as zero events"
 else
-  fail "an HTTP 200 with a non-discover body is refused, not read as zero events" "$(head -1 "$TMP/err")"
+  fail "an HTTP 200 with a non-organization-events body is refused, not read as zero events" "$(head -1 "$TMP/err")"
 fi
 
 # ── input validation: the host is interpolated into a search query ─────────────────
@@ -230,11 +240,11 @@ fi
 # it was written to backstop, so it exits 0 under a neutered assertion machinery. This suite
 # was written to close a vacuity and shipped carrying one.
 _ran=$((passes + fails))
-if [[ "$_ran" -lt 23 ]]; then
-  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 23.\n' "$_ran" >&2
+if [[ "$_ran" -lt 25 ]]; then
+  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 25.\n' "$_ran" >&2
   exit 1
 fi
-printf '  ok   anti-vacuity floor: %s assertions ran (floor 23)\n' "$_ran"
+printf '  ok   anti-vacuity floor: %s assertions ran (floor 25)\n' "$_ran"
 # Same discipline: the reconciliation exits directly rather than recording a failure through
 # the mechanism whose tampering it is detecting.
 if [[ "${#FAILURES[@]}" -ne "$fails" ]]; then

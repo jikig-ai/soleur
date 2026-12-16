@@ -21,7 +21,7 @@
 # construction is asserted, not assumed. No network, no creds.
 #
 # Values are synthesized (cq-test-fixtures-synthesized-only): every timestamp,
-# title and measurement is fabricated in this file.
+# transaction name and measurement is fabricated in this file.
 
 set -uo pipefail
 
@@ -59,7 +59,7 @@ EARLIEST="2026-09-27T18:00:00Z"   # fabricated post-deploy pin (deploy+1d shape)
 # probe requests; absent measurements serialize as missing keys -> jq reads null.
 row() { # <op> <measurements-json-fragment-or-empty>
   local m=""; [[ -n "${2:-}" ]] && m=", $2"
-  printf '{"title":"/dashboard","timestamp":"2026-09-30T09:00:00+00:00","transaction.op":"%s"%s}\n' "$1" "$m"
+  printf '{"transaction":"/dashboard","timestamp":"2026-09-30T09:00:00+00:00","transaction.op":"%s"%s}\n' "$1" "$m"
 }
 rows_doc() { # rows on stdin -> {"data":[...]}
   printf '{"data":['; paste -sd, -; printf ']}\n'
@@ -210,12 +210,33 @@ if grep -qF 'start=2026-09-27T18:00:00' "$WORK/last-argv"; then
 else
   fail "earliest pin missing from URL :: $(cat "$WORK/last-argv")"
 fi
-if grep -qF 'pageload' "$WORK/last-argv" && grep -qF 'navigation' "$WORK/last-argv" \
-   && grep -qF 'field=measurements.lcp' "$WORK/last-argv" \
-   && grep -qF 'end=' "$WORK/last-argv"; then
-  pass "query carries op scoping, vital fields and end="
+if grep -qF '/events/?dataset=spans&query=' "$WORK/last-argv"; then
+  pass "dataset=spans is the first query parameter after /events/?"
 else
-  fail "query construction drifted :: $(cat "$WORK/last-argv")"
+  fail "dataset=spans missing or not first :: $(cat "$WORK/last-argv")"
+fi
+if grep -qF 'is_transaction%3Atrue' "$WORK/last-argv" \
+   && grep -qF 'transaction%3A%2Fdashboard' "$WORK/last-argv" \
+   && grep -qF 'pageload' "$WORK/last-argv" && grep -qF 'navigation' "$WORK/last-argv"; then
+  pass "query carries transaction scope, is_transaction:true, and op scoping"
+else
+  fail "spans query construction drifted :: $(cat "$WORK/last-argv")"
+fi
+if grep -qF 'field=transaction&field=timestamp&field=transaction.op' "$WORK/last-argv" \
+   && ! grep -qF 'field=title' "$WORK/last-argv"; then
+  pass "request selects transaction rather than retired field=title"
+else
+  fail "transaction/title field migration drifted :: $(cat "$WORK/last-argv")"
+fi
+if grep -qF 'field=measurements.lcp' "$WORK/last-argv" \
+   && grep -qF 'field=measurements.fcp' "$WORK/last-argv" \
+   && grep -qF 'field=measurements.cls' "$WORK/last-argv" \
+   && grep -qF 'field=measurements.inp' "$WORK/last-argv" \
+   && grep -qF 'field=measurements.ttfb' "$WORK/last-argv" \
+   && grep -qF 'end=' "$WORK/last-argv"; then
+  pass "query carries all five vital measurement fields and end="
+else
+  fail "measurement field construction drifted :: $(cat "$WORK/last-argv")"
 fi
 
 # 14b — the bearer reaches curl on STDIN (--config -), never on argv (#7797: argv is world-readable
