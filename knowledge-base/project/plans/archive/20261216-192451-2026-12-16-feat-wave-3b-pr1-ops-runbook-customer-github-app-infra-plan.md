@@ -18,7 +18,7 @@ pr: 14274
 
 ## Overview
 
-This plan executes **PR 1 (Wave 3B-1)** of Approach A from the [Wave 3B Brainstorm](../brainstorms/2026-12-16-wave-3b-ops-security-github-app-brainstorm.md) and [Wave 3B Spec](../specs/feat-wave-3b-ops-security-github-app/spec.md) under Segment B epic `#13980`, and closes `#14006`.
+This plan executes **PR 1 (Wave 3B-1)** of Approach A from the [Wave 3B Brainstorm](../../brainstorms/2026-12-16-wave-3b-ops-security-github-app-brainstorm.md) and [Wave 3B Spec](../../specs/feat-wave-3b-ops-security-github-app/spec.md) under Segment B epic `#13980`, and closes `#14006`.
 
 PR 1 delivers everything required **before** the operator's single 1-click GitHub App manifest creation:
 1. Net-new **Segment B Takeover & Offboarding Runbook** (`knowledge-base/engineering/operations/runbooks/segment-b-takeover-offboarding.md`) cross-linked from `tenant-offboarding.md`, codifying Gate A pre-checks, post-Gate-A Readiness Assessment & scoped customer App onboarding, guided C3 branch-protection walkthrough, Mon–Fri 09:00–18:00 CET *obligation de moyens* support boundaries, 30-day Art. 17 offboarding & deletion proof (`customer-dpa-register.md` + `P-4`), Jean's sole-custodian Beta Application triage SOP (closing `#14006` while preserving zero-PII Resend alerts per Privacy Policy §4.18 / PA-41), and the Paid Partner #2 trigger checklist for deferred 4-seat ops/JIT upgrades (`$0` added seat burn now).
