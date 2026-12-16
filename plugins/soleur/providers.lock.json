@@ -6,11 +6,11 @@
       "display_name": "Cloudflare",
       "repo": "cloudflare/skills",
       "license": "Apache-2.0",
-      "commit_sha": "26a7b484ceb2a820a38febe110d190e8cefc7913",
-      "archive_sha256": "99a54a2724012c96a23263338cda4632570fae30454385fde083568f0cbc94b2",
+      "commit_sha": "8ebf273daf72906e3f9b2cef5ec3c3e3e3fe7d96",
+      "archive_sha256": "d29f92e4d4e1172ec645e0c8e58ec2ec80334f449bc6c701dc65765bf9c8d70c",
       "license_sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
       "notice_sha256": null,
-      "last_verified": "2026-12-15",
+      "last_verified": "2026-12-16",
       "include_globs": [
         "skills/**/*.md"
       ],
@@ -191,8 +191,8 @@
       "id": "google-cloud",
       "display_name": "Google Cloud",
       "repo": "google/skills",
-      "commit_sha": "2a7e990315e95c9d68ea0898e268faeefa08713f",
-      "archive_sha256": "6f5b5c03ca05853a26a833f6188f1acc9730eed37857d57d3c3f221d0866cefa",
+      "commit_sha": "a971ccc41adbc0dba995820afeaf496b32fb3087",
+      "archive_sha256": "76de07ba5e3e3b7f6c3eb8fdf2a8158d8d9250a763c18d76db8bc0f2bd98a528",
       "license": "Apache-2.0",
       "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
       "notice_sha256": null,
@@ -211,7 +211,7 @@
         "google-reporting-issues-sections"
       ],
       "entry_skill": null,
-      "last_verified": "2026-12-15",
+      "last_verified": "2026-12-16",
       "scan_allowlist": [
         {
           "path": "skills/cloud/agent-platform-tuning/references/hf_datasets.md",
@@ -261,8 +261,8 @@
       "id": "azure",
       "display_name": "Microsoft Azure",
       "repo": "microsoft/azure-skills",
-      "commit_sha": "6ba8673946c3571c5b0dcf51fe0422cc26d2ada6",
-      "archive_sha256": "baeaf2cb74063de2ddc5250ceba45afc10ca1842c7ddfa5c0f3d612e9a7e0f21",
+      "commit_sha": "ca66c8f7540fb71ab970dd0094551dee43453e47",
+      "archive_sha256": "3206ceb851ca99a4fe316706f500303c0eecb0b6a00e795865c9a37ed9b2aaac",
       "license": "MIT",
       "license_sha256": "8a5d8efb70942e65032f930c761d097feeb41a7517ebd04c9d2e4ec3764071c5",
       "notice_sha256": null,
@@ -276,7 +276,7 @@
         "azure-reporting-issues-sections"
       ],
       "entry_skill": null,
-      "last_verified": "2026-12-13",
+      "last_verified": "2026-12-16",
       "scan_allowlist": [
         {
           "path": "skills/azure-aigateway/SKILL.md",
