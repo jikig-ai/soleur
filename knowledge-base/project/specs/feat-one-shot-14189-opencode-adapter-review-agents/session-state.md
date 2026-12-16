@@ -27,7 +27,7 @@ None (research and plan-review fan-outs executed sequentially inline due to nest
 
 ## Review Findings — Dedup Ledger
 
-dedup: 31 raw → 18 unique
+dedup: 35 raw → 18 unique
 
 | raw finding | canonical defect key | reporting seat(s) | planned fix commit |
 |---|---|---|---|
@@ -52,3 +52,10 @@ dedup: 31 raw → 18 unique
 
 Other seats (security-sentinel, semgrep-sast): 0 findings.
 Guard: `unsupported-harness` (OpenCode); canary skipped per ADR-339; error row recorded.
+
+## Review Summary
+- Findings: 35 total — 3 P1 / 11 P2 / 21 P3 (18 unique after dedup)
+- Fixed inline: all except SE-7 (wontfix: canonical→registry is the guard property; unrelated extra agents/built-ins are not a loss)
+- Filed as scope-out: 0
+- Agents run: git-history-analyzer, pattern-recognition-specialist, architecture-strategist, security-sentinel, code-quality-analyst, agent-native-reviewer, typescript-reviewer, test-design-reviewer, semgrep-sast, structural-enumeration, code-simplicity-reviewer
+- Risk tier: none (plan); class: code; design-risk: no; guard: unsupported-harness
