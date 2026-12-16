@@ -45,14 +45,6 @@ ORG_EVENTS_URL_RE = re.compile(r"/organizations/[^/]+/events/(?:[?#]|$)")
 URLENCODE_DATASET_RE = re.compile(
     r"--data-urlencode(?:\s+|=)([\"']?)dataset=([^\"'\s]+)\1"
 )
-EXPLICIT_POST_RE = re.compile(
-    r"(?:^|\s)(?:-XPOST|-X\s+POST|--request(?:=|\s+)POST)(?=\s|$)",
-    re.IGNORECASE,
-)
-BODY_WRITE_RE = re.compile(
-    r"(?:^|\s)(?:--data(?:\s|=)|--data-binary(?:\s|=)|--data-raw(?:\s|=)|--data-ascii(?:\s|=)|--form(?:\s|=)|-d(?:\s|=)|-F(?:\s|=))"
-)
-
 DATASET_VALUE_RE = re.compile(r"dataset=([^\s&;`]+)")
 COMMAND_NAMES = ("curl", "bc_curl", "_sentry_get", "read_sentry")
 CURL_LIKE_NAMES = ("curl", "bc_curl")
