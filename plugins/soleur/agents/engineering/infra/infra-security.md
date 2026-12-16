@@ -29,16 +29,16 @@ When auditing a domain's security posture, check these areas and report findings
 
 **Critical:** SSL/TLS mode set to Off or Flexible (exposes traffic to downgrade attacks), DNSSEC disabled on domains handling authentication or payments.
 
-**High:** HSTS not enabled, Always Use HTTPS disabled, DNSSEC disabled.
+**High:** HSTS not enabled, Always Use HTTPS disabled, DNSSEC disabled, `min_tls_version` below `"1.2"` (allows TLS 1.0/1.1), or `tls_1_3` set to `"off"` (blocks TLS 1.3 and hybrid `X25519MLKEM768` KEX).
 
-**Medium:** SSL mode Full instead of Full (Strict), WAF not configured (if plan supports it), no Bot Fight Mode.
+**Medium:** SSL mode Full instead of Full (Strict), WAF not configured (if plan supports it), no Bot Fight Mode, owned edge/origin negotiating classical-only TLS 1.3 KEX (`X25519`/`P-256`) when offered `X25519MLKEM768` (label third-party SaaS origins honestly as `vendor-blocked`), or `0rtt` enabled on POST/webhook zones without verified replay protection.
 
 **Low:** Suboptimal TTL values, missing CAA records, no page rules for redirects.
 
 **MCP checks** (require authenticated Cloudflare MCP):
 
 - Use `search` to find zone settings, DNS records, and DNSSEC endpoints
-- Use `execute` to retrieve SSL mode, Always Use HTTPS, HSTS, security headers, all DNS records, and DNSSEC status
+- Use `execute` to retrieve SSL mode, `min_tls_version`, `tls_1_3`, `0rtt`, Always Use HTTPS, HSTS, security headers, all DNS records, and DNSSEC status
 
 **API token checks** (require `CF_API_TOKEN_AUDIT` in Doppler `dev` config):
 
@@ -61,6 +61,9 @@ cf() { curl --disable --proto '=https' -m 30 -sS --config - "$@" < <(printf 'hea
 
 # Zone Settings (SSL mode, security level, browser integrity, bot fight mode)
 cf "$BASE/zones/$ZONE_ID/settings" | jq '.result[] | {id, value}'
+
+# Standalone TLS / Hybrid PQC filter (subset of Zone Settings above; expect min_tls_version >= "1.2", tls_1_3 == "on", 0rtt == "off" on webhook zones)
+cf "$BASE/zones/$ZONE_ID/settings" | jq '.result[] | select(.id == "min_tls_version" or .id == "tls_1_3" or .id == "0rtt") | {id, value}'
 
 # DNS Records
 cf "$BASE/zones/$ZONE_ID/dns_records" | jq '.result[] | {name, type, content, proxied}'
@@ -100,7 +103,13 @@ Paid plan notes: `GET /zones/<id>/firewall/rules` and `GET /zones/<id>/rulesets`
 - `dig +short <domain>` -- DNS resolution verification
 - `dig +trace <domain>` -- DNS delegation chain
 - `openssl s_client -connect <domain>:443 -servername <domain>` -- SSL certificate chain
+- `openssl s_client -connect <domain>:443 -servername <domain> -tls1_3 -groups X25519MLKEM768:X25519 </dev/null` -- negotiated TLS 1.3 hybrid PQ KEX (`Negotiated TLS1.3 group: X25519MLKEM768` or `Server/Peer Temp Key:`)
 - `curl -sI https://<domain>` -- HTTP security headers (HSTS, X-Frame-Options, CSP)
+
+**Hybrid PQ probe caveats:**
+
+- **OpenSSL version check & graceful fallback:** `X25519MLKEM768` requires OpenSSL 3.5+ / 4.x (`openssl version`). On OpenSSL < 3.5 (for example OpenSSL 3.0 on Ubuntu 24.04) or macOS LibreSSL, `-groups X25519MLKEM768:X25519` fails locally with an unrecognized group error — never misreport that client error as a server missing PQC; retry with `openssl s_client -connect <domain>:443 -servername <domain> -tls1_3 </dev/null` to check TLS 1.3 + chain health and record PQC KEX as `unverified (local OpenSSL < 3.5)` (or probe using Go >= 1.25 for `tls.ConnectionState.CurveID`).
+- **Handshake parse boundary & claimability:** Parse `Protocol : TLSv1.3`, `Negotiated TLS1.3 group:`, and `Server/Peer Temp Key:` strictly before the first `Verify return code: 0 (ok)` line so post-handshake server output on OpenSSL 4.x cannot spoof a hybrid group match. Do not extrapolate public PQC claims from an ad-hoc CLI check — public claims require live `production-image` evidence plus `soleur:legal:clo` and human-principal sign-off (`disclosed_as: "not-publicly-claimed"` until then).
 
 Output all findings inline in the conversation. Never write audit results, WAF rules, Zero Trust policies, or other sensitive configuration details to files -- aggregated security findings in an open-source repository would be an attacker roadmap.
 

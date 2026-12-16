@@ -73,6 +73,17 @@ For every review, you will verify:
 - [ ] **A third-party CLI run over tenant content is audited for what it EXECUTES and from where — cwd, its ancestors, `$HOME`, rc files that redirect includes, symlink targets.** Construct its input (allowlisted committed bytes into a fresh private dir) rather than filtering the tenant tree, and pin `HOME`/cwd to that dir. **Why:** #8623 — likec4 executed `likec4.config.*` from cwd and, with cwd clean, `$HOME/.node_modules`. See `knowledge-base/project/learnings/security-issues/tenant-cli-render-executes-config-under-cwd-and-home-c4-render-20260924.md`.
 - [ ] Dependencies are up-to-date and vulnerability-free
 
+## Post-Quantum Cryptography & Crypto-Agility Checklist
+
+Pair this section with [pqc-review-rubric.md](${CLAUDE_PLUGIN_ROOT}/skills/review/references/pqc-review-rubric.md) and ADR-343 whenever a diff touches TLS/SSH configuration, key wrapping, BYOK/envelope encryption, persistent stores, or security claims:
+
+- [ ] **Flag classical-only long-lived asymmetric wrapping & escrow (High/Medium):** catch `RSA-OAEP`, raw/static `X25519` ECDH key wrapping, or classical `age` (`age1...`) protecting long-lived secrets or offline backups; require NIST FIPS 203 hybrid wrapping (`age1pq1...` ML-KEM-768+X25519 HPKE) or a versioned crypto-agile envelope.
+- [ ] **Flag 128-bit symmetric keys & weak hashes on new stores/envelopes (High):** catch `AES-128-*`, `DES`, `3DES`, `RC4`, and cryptographic `MD5` / auth-KDF-signing `SHA-1` on new write paths (allow read-only legacy decrypt paths for existing ciphertexts and protocol-mandated non-crypto SHA-1 such as Git object IDs, RFC 4122 UUIDv5, or external protocol HMAC-SHA1 like TOTP/Twilio).
+- [ ] **Flag classical-only KEX pins & TLS 1.3 caps (High/Medium):** catch `maxVersion: "TLSv1.2"`, classical-only `ecdhCurve` lists, or OpenSSH `KexAlgorithms` omitting `mlkem768x25519-sha256` / `sntrup761x25519-sha512@openssh.com` (or stripping them with leading `-`). **Node 20/22 LTS compatibility caveat:** never recommend hardcoding bare `ecdhCurve: "X25519MLKEM768"` on Node 20/22 LTS (OpenSSL 3.0 throws at startup); omit `ecdhCurve` or set `"auto"` so OpenSSL 3.0 stays compatible while OpenSSL 3.5+ negotiates `X25519MLKEM768`.
+- [ ] **Flag unversioned custom crypto/BYOK envelopes (Medium):** require every custom key-wrapping or BYOK ciphertext format to include an explicit magic/version prefix and algorithm ID header so future ML-KEM hybrid upgrades are non-breaking.
+- [ ] **Block dropped classical fallback & premature public PQC claims (High):** flag removing classical TLS 1.2+ / `X25519` / `curve25519-sha256` fallback on external or user-facing paths without an accepted closed-loop ADR, and block any PR adding public PQC claims to legal docs, trust pages, marketing copy, `README.md`, `llms.txt`, or UI without live `production-image` measurement plus `soleur:legal:clo` and human-principal sign-off (`disclosed_as: "not-publicly-claimed"` until then).
+- [ ] **Explicit anti-churn rule (Class A — do NOT flag or rewrite):** explicitly forbid churning already-safe `AES-256-GCM`, `ChaCha20-Poly1305`, LUKS2 `aes-xts-plain64 --key-size 512` (256-bit effective XTS key), `SHA-256`, `HKDF-SHA256`, and `HMAC-SHA256`. These already deliver ~128-bit Grover post-quantum security with zero HNDL exposure; verify and pin instead of rewriting working cryptography.
+
 ## Reporting Protocol
 
 Your security reports will include:

@@ -36,6 +36,7 @@ When generating Terraform configurations, produce a modular file structure:
 - Enable encryption: `storage_encrypted = true` on RDS, `encrypted = true` on EBS
 - Use `default_tags` in provider block for consistent tagging
 - Scope security group ingress rules tightly -- avoid `0.0.0.0/0` for SSH, RDP, and database ports
+- Pin ALB/NLB HTTPS listeners to TLS 1.3-capable policies that retain TLS 1.2 fallback (such as `ELBSecurityPolicy-TLS13-1-2-PQ-2025-09` where supported or `ELBSecurityPolicy-TLS13-1-2-2021-06`), never TLS 1.2-only caps and never dropping TLS 1.2 without telemetry proving zero legacy client breakage
 
 ### Hetzner/Cloudflare Encryption Requirements
 
@@ -52,8 +53,12 @@ nothing.
      passphrase via `doppler_secret`, read by a config-scoped `doppler_service_token` -- never
      the host's full-prd token, which would hand the key to anything else that reads that
      config.
-  3. `cryptsetup luksFormat` / `luksOpen` executed **in the guest** at cloud-init, bootstrap, or
-     cutover time -- never as an hcloud-side operation.
+  3. `cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$DEV"`
+     (adding `--batch-mode` in non-interactive cloud-init) and `cryptsetup luksOpen` executed
+     **in the guest** at cloud-init, bootstrap, or cutover time -- never as an hcloud-side
+     operation. Explicit 512-bit XTS yields a 256-bit effective AES-XTS key (~128-bit Grover PQ
+     security, Class A — do not churn compliant volumes); reject weak flags (`aes-cbc-*`,
+     `--key-size 256` on XTS, or `--type luks1`).
   4. A mount whose source is `/dev/mapper/<name>`, with the mapper name resolved through at most
      one level of `${VAR:-default}` shell expansion and asserted to match the `luksOpen` operand.
 
@@ -90,11 +95,36 @@ nothing.
   name). Require a **named attestation** (attestation name + URL + retrieval date) plus the
   bucket's `location`/jurisdiction field present in the `.tf`.
 
-- Cross-reference `scripts/encryption-posture-ledger.json` (the SSOT for every persistent
-  store's declared posture -- owned by the encryption-posture Layer A/B detector, do not edit
-  directly when merely generating HCL; file a row alongside the resource) and
-  [ADR-140](../../../../../knowledge-base/engineering/architecture/decisions/ADR-140-encryption-posture-as-a-design-time-default.md)
-  for the full three-layer model (design gate / static resolvable-evidence / live reconcile).
+- **Cloudflare zone & load-balancer TLS / hybrid PQC settings:** declare TLS settings explicitly
+  in HCL rather than relying on dashboard defaults. On `cloudflare/cloudflare` v4
+  (`cloudflare_zone_settings_override`), set `min_tls_version = "1.2"` (keeps classical fallback
+  for legacy webhooks and clients; reject `"1.0"`/`"1.1"`, and do not raise to `"1.3"` unless
+  live telemetry confirms zero legacy breakage), `tls_1_3 = "on"` (prevents Cloudflare's
+  automatic hybrid `X25519MLKEM768` KEX from drifting off), and `zero_rtt = "off"` on
+  POST/webhook zones to avoid 0-RTT replay. On `cloudflare/cloudflare` v5, emit equivalent
+  per-setting `cloudflare_zone_setting` resources (`setting_id = "min_tls_version"`, `"tls_1_3"`,
+  `"0rtt"`). Never publish public PQC claims from HCL config alone — keep
+  `disclosed_as: "not-publicly-claimed"` until live `production-image` measurement plus
+  `soleur:legal:clo` and human-principal sign-off.
+
+- **Long-lived (10–15yr) classical certificates:** flag `tls_self_signed_cert`,
+  `tls_locally_signed_cert`, Cloudflare Origin CA certs, or private PKI resources configured with
+  10–15 year lifetimes (`validity_period_hours >= 87600`) when no automated rotation path (ACME,
+  cert-manager, or Terraform `time_rotating` + `create_before_destroy`) or tracked crypto-agile
+  migration plan exists.
+
+- Inside `jikig-ai/soleur`, cross-reference `scripts/encryption-posture-ledger.json` (the SSOT
+  for every persistent store's declared posture -- owned by the encryption-posture Layer A/B
+  detector, do not edit directly when merely generating HCL; file a row alongside the resource);
+  external Soleur user repositories apply these HCL defaults generically without coupling to
+  Soleur's internal ledger. See
+  [pqc-posture-defaults.md](${CLAUDE_PLUGIN_ROOT}/skills/plan/references/pqc-posture-defaults.md)
+  (portable plugin reference),
+  [ADR-140](../../../../../knowledge-base/engineering/architecture/decisions/ADR-140-encryption-posture-as-a-design-time-default.md),
+  and
+  [ADR-343](../../../../../knowledge-base/engineering/architecture/decisions/ADR-343-post-quantum-cryptography-triage-claimability-and-ledger-contract.md)
+  for the full three-layer and PQC governance model (design gate / static resolvable-evidence /
+  live reconcile).
 
 ## Review Protocol
 
@@ -102,9 +132,9 @@ When reviewing existing .tf files, scan for issues and report findings grouped b
 
 **Critical (stop deployment):** Hardcoded credentials (`password =`, `AKIA*`, `ghp_*` patterns), unencrypted databases, wildcard IAM (`Action = "*"`), SSH/RDP open to `0.0.0.0/0`.
 
-**High (fix before production):** Public S3 buckets, missing Hetzner firewall attachments, unencrypted S3 storage, resources in default VPC, missing CloudTrail, HA/standby hosts pinned to the SAME DC as prod (no DC-failure resilience, and a `-replace` during a DC capacity shortage destroys-then-fails-to-recreate — see Sharp Edges).
+**High (fix before production):** Public S3 buckets, missing Hetzner firewall attachments, unencrypted S3 storage, resources in default VPC, missing CloudTrail, HA/standby hosts pinned to the SAME DC as prod (no DC-failure resilience, and a `-replace` during a DC capacity shortage destroys-then-fails-to-recreate — see Sharp Edges), `cryptsetup luksFormat` omitting `--type luks2 --cipher aes-xts-plain64 --key-size 512` or using weak LUKS ciphers/key sizes, and Cloudflare/LB configs omitting `tls_1_3 = "on"`, setting `min_tls_version` below `"1.2"`, capping listeners at TLS 1.2, or prematurely dropping TLS 1.2 fallback (`min_tls_version = "1.3"` or TLS 1.3-only LB policies without telemetry proving zero legacy breakage).
 
-**Medium (technical debt):** Missing tags, no VPC flow logs, servers without private networks, sensitive variables without `sensitive = true`, unencrypted state backend.
+**Medium (technical debt):** Missing tags, no VPC flow logs, servers without private networks, sensitive variables without `sensitive = true`, unencrypted state backend, and long-lived (10–15yr) classical certificates (`tls_self_signed_cert`, Origin CA, or private PKI) lacking an automated rotation path or crypto-agile rotation plan.
 
 **Low (nice to have):** Naming convention inconsistencies, missing variable/output descriptions, no `versions.tf`.
 
