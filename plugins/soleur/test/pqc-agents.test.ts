@@ -83,6 +83,7 @@ export function stripHtmlComments(markdown: string): string {
  * Extract the slice of a markdown document starting at a heading line matching `headingPrefix`
  * through the line before the next heading of equal or higher level (outside fenced blocks).
  */
+// window-assembly: extractSection — slices one target markdown heading through the next equal-or-higher-level heading (outside fenced code blocks); cross-section relocation is pinned by the cto.md Rule-interface relocation mutation test.
 export function extractSection(markdown: string, headingPrefix: string): string {
   const lines = markdown.split("\n");
   const levelMatch = headingPrefix.match(/^(#{1,6})\s+/);
