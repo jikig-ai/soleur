@@ -6,7 +6,7 @@
 import { SENTRY_DSN, LABELS, LIMITS } from "./config.js";
 
 const TAGS = ["event", "reason", "label"];
-const EXTRA = ["boot_id", "source_ip", "counter", "kek_version", "op", "key_role", "host_key_fp", "count", "discard_unacked_recovery"];
+const EXTRA = ["boot_id", "source_ip", "counter", "kek_version", "op", "key_role", "host_key_fp", "count", "discard_unacked_recovery", "admin_reason"];
 const WARN = new Set(["release", "enroll", "admin"]);
 
 // Refusal reasons anyone on the internet can trigger without a key keyward

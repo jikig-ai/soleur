@@ -2,13 +2,16 @@
 # mirroring apps/keyward/infra/variables.tf so no caller can accidentally target
 # `Soleur Keyward` or the retiring legacy Cloudflare account.
 locals {
-  cf_account_id     = "66d4f93f7397f196544e9fe84c3557c2"
-  environment       = "staging"
-  script_name       = "soleur-factory-orchestrator-staging"
-  workflow_name     = "soleur-factory-run-staging"
-  dispatch_hostname = "dispatch-staging.soleur.ai"
-  dispatch_url      = "https://${local.dispatch_hostname}/v1/dispatch"
-  worker_dist_file  = "${path.module}/../worker/dist/index.js"
+  cf_account_id             = "66d4f93f7397f196544e9fe84c3557c2"
+  soleur_zone_id            = "951ce525552201ec6c696b24251abed7"
+  environment               = "staging"
+  script_name               = "soleur-factory-orchestrator-staging"
+  dispatch_sink_script_name = "soleur-factory-dispatch-sink-staging"
+  workflow_name             = "soleur-factory-run-staging"
+  dispatch_hostname         = "dispatch-staging.soleur.ai"
+  dispatch_url              = "https://${local.dispatch_hostname}/v1/dispatch"
+  worker_dist_file          = "${path.module}/../worker/dist/index.js"
+  dispatch_sink_dist_file   = "${path.module}/../worker/dist/dispatch-sink.js"
 }
 
 variable "cf_factory_api_token" {

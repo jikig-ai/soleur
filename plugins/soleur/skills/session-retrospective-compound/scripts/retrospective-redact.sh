@@ -163,8 +163,8 @@ except UnicodeDecodeError:
 F = re.ASCII
 PATTERNS = [
     (re.compile(r"https://uploads\.linear\.app/[^\s)\"'>]+", F), "[linear-image: REDACTED]"),
-    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----", F), "[REDACTED]"),
-    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----", F), "[REDACTED]"),
+    (re.compile(r"-----BEGIN (?:[A-Z0-9]+(?:-[A-Z0-9]+)* ){0,4}PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9]+(?:-[A-Z0-9]+)* ){0,4}PRIVATE KEY-----", F), "[REDACTED]"),
+    (re.compile(r"-----BEGIN (?:[A-Z0-9]+(?:-[A-Z0-9]+)* ){0,4}PRIVATE KEY-----", F), "[REDACTED]"),
     (re.compile(r"\bdp\.(?:st|pt|ct|sa|scim|audit)\.[A-Za-z0-9._-]{16,}", F), "[REDACTED]"),
     (re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b", F), "[REDACTED]"),
     (re.compile(r"\bsk-soleur-[A-Za-z0-9_-]{16,}\b", F), "[REDACTED]"),

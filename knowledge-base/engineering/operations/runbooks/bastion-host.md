@@ -520,15 +520,15 @@ just before each apply, refuses unless the file still has that sha256. So the pl
 applied. Which applies carry the two calls (and which are guarded by other gates instead), what the gate grades and
 every ABORT word are stated once, in the header of `tests/scripts/lib/jump-holder-gate.sh`; the design record is the
 ADR-327 addendum of 2026-12-09, "J-a fix round 4". What matters for a rotation: a plan that touches the CI key
-(`tls_private_key.ci_ssh` or `terraform_data.root_authorized_keys` deleted, created or forgotten, or
-`doppler_secret.deploy_ssh_private_key` changed in any way) or deletes or forgets any part of the bastion passes only on
+(`tls_private_key.ci_ssh`, `terraform_data.root_authorized_keys`, or `terraform_data.root_authorized_keys_web2` deleted,
+created or forgotten, or `doppler_secret.deploy_ssh_private_key` changed in any way) or deletes or forgets any part of the bastion passes only on
 `clear`. A plan that does neither passes with no live read.
 
-The rotation recipe lives in one place, `apps/web-platform/infra/ci-ssh-key.tf`'s "Rotation" comment. It saves a plan
-scoped by `-target` to the key and the two resources that roll with it, checks that the plan touches nothing else, gates
-and binds that saved plan (`JUMP_GATE_CHDIR=apps/web-platform/infra`, so the gate's own `show` reads that root), and
-applies the same file through `scripts/lib/doppler-read.sh tfapply`. The bastion is not in that plan: it rolls in step 3
-below, through `bastion-host-replace.yml`.
+The rotation recipe lives in one place: [ci-ssh-key-rotation.md](ci-ssh-key-rotation.md) (#10582 G1b PR-C retired the
+legacy Terraform-minted `tls_private_key.ci_ssh` key; the CI SSH keypair is now minted out-of-band into Tier-B
+`soleur-ssh-bridge/prd:DEPLOY_SSH_PRIVATE_KEY` and rolled via 3-stage dual-key overlap across `root_authorized_keys`
+and `root_authorized_keys_web2`). The bastion is not in Stage 2: it rolls in step 3 below, through
+`bastion-host-replace.yml`.
 
 The input contract, for the JSON the gate's own `show` writes: a plan document has `format_version`. Its
 `resource_changes`, when present, is a list. A real zero-change plan has no `resource_changes` key but does have
@@ -539,7 +539,8 @@ The order is drain, rotate, replace, flip back:
 
 1. **Drain.** Move the holder off the bastion: merge the drain PR on the owner's typed go. Done when
    `jump_holder_verdict` prints `clear`. While the holder is web-1, this is already true.
-2. **Rotate.** The rotation in `ci-ssh-key.tf`'s "Rotation" comment. The gate and the bound pass.
+2. **Rotate.** Follow [ci-ssh-key-rotation.md](ci-ssh-key-rotation.md) (Stage A dual-key overlap -> Stage B promote &
+   verify -> Stage C shrink). C2 (`ci_key_rotation_gate` + `ci_key_rotation_bound`) passes while drained.
 3. **Replace.** "Replacing the bastion" above, so the bastion bakes the new key.
 4. **Flip back.** The merge that sets the holder to `bastion` again, on the owner's typed go.
 
@@ -574,7 +575,7 @@ host comes before it: `target=jump banner=n/a hostkey=ok kex=<alg|unknown|skippe
   local `ssh -Q kex` offered no hybrid-PQ KEX algorithm; `write-ssh-config.sh` refused before writing a config — fix the
   runner image or OpenSSH package, do not dispatch again until fixed), `jump_hostkey_mismatch` (`ssh.` lands on a host other than the
   holder: stop, breach triage per ADR-237), `jump_unreachable` or `jump_kex_closed` with `cause=cf_access_token_<v>`,
-  and, for a dead token, `ci_ssh_access_denied` with its remedy (runbooks/ci-ssh-token-replace.md). With
+  and, for a dead token, `ci_ssh_access_denied` with its remedy (`cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret`, see [cloudflare-service-token-rotation.md](cloudflare-service-token-rotation.md#ci_ssh-service-token---target-ci-ssh-10582)). With
   `cause=cf_access_token_live` (or `unverifiable`, `unavailable`) the token is not the fault: the jump itself did not
   answer. Dispatch the probe once more after 10 minutes (one typed go); a second run with no `SOLEUR_JUMP_DIAL` line
   counts as a `FAIL` for the revert trigger below.
@@ -637,9 +638,9 @@ Use this when, after J-a merges, the first push-apply is red on its SSH stage, o
 one), or once after a red `workspaces-luks-verify.yml` cron run ("The jump-dial probe" above). The positive lines are
 the check: the step's script is echoed into the log, so the absence of `forward_down` proves nothing.
 
-First read the run's `ssh_token_gate` step. With `ssh_apply_skip=true` (the CI-SSH token is absent, #7539) the bridge
+First read the run's `ssh_token_gate` step. With `ssh_apply_skip=true` (the CI-SSH token is absent from `soleur-ssh-bridge/prd`, #7539 / #10582) the bridge
 never ran, so a missing `jump_up` line is not a J-a signal: that condition has its own remedy
-(runbooks/ci-ssh-token-replace.md).
+(`g1b-ssh-trio-bootstrap.sh --stage seed` or `cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret`, see [cloudflare-service-token-rotation.md](cloudflare-service-token-rotation.md#ci_ssh-service-token---target-ci-ssh-10582)).
 
 Never revert on a host-key mismatch: `target_hostkey_mismatch`, `jump_hostkey_mismatch` or a probe line with
 `hostkey=mismatch` means a host answered with a key that is not its committed pin. Stop, freeze merges and run breach

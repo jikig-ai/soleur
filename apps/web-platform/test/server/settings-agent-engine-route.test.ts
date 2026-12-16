@@ -58,7 +58,8 @@ describe("agent engine settings route", () => {
   it("returns the workspace default and reviewed engines", async () => {
     const response = await GET(new Request("http://localhost/test"));
     expect(response!.status).toBe(200);
-    await expect(response!.json()).resolves.toEqual(expect.objectContaining({
+    const body = await response!.json();
+    expect(body).toEqual(expect.objectContaining({
       workspaceId: "ws-1", defaultEngineId: "claude-code",
       defaultAuthMode: "managed",
       engines: expect.arrayContaining([
@@ -68,6 +69,26 @@ describe("agent engine settings route", () => {
         expect.objectContaining({ id: "opencode", eligibilityDenyReason: "register_unverified" }),
       ]),
     }));
+    // #14188 Phase 6: per-route eligibility with deny reasons, no secrets.
+    const opencode = body.engines.find((e: { id: string }) => e.id === "opencode");
+    expect(opencode.routeEligibility.length).toBeGreaterThan(0);
+    expect(opencode.routeEligibility.every((r: { eligible: boolean }) => r.eligible === false)).toBe(true);
+    expect(opencode.routeEligibility[0]).toEqual(expect.objectContaining({
+      routeId: expect.any(String), eligible: false, reason: "register_unverified",
+    }));
+    // #14222: exact per-route reasons/blockers/state under settings facts.
+    expect(opencode.routeEligibility.map((r: { routeId: string; reason: string; registerCellState: string; blockers: string[] }) => [r.routeId, r.reason, r.registerCellState, r.blockers])).toEqual([
+      ["opencode-anthropic-model1", "register_unverified", "UNVERIFIED", ["register_unverified", "fixture_model", "cap_exceeded"]],
+      ["opencode-anthropic-byok", "register_unverified", "UNVERIFIED", ["register_unverified", "fixture_model", "cap_exceeded", "credential_shape_env"]],
+      ["opencode-openai-model1", "register_unverified", "UNVERIFIED", ["register_unverified", "fixture_model", "cap_exceeded"]],
+      ["opencode-openai-byok", "register_unverified", "UNVERIFIED", ["register_unverified", "fixture_model", "cap_exceeded", "credential_shape_env"]],
+      ["opencode-gemini-vertex-backstop", "register_unverified", "UNKNOWN", ["register_unverified", "fixture_model", "cap_exceeded"]],
+      ["opencode-xai-model1", "register_unverified", "UNVERIFIED", ["register_unverified", "fixture_model", "residency", "cap_exceeded"]],
+      ["opencode-deepseek-model1", "register_unverified", "EXCLUDED", ["register_unverified", "fixture_model", "residency", "cap_exceeded", "credential_shape_env"]],
+    ]);
+    // #14222: evaluation context sufficient to reproduce the rows.
+    expect(opencode.routeEligibilityContext).toEqual({ euTenant: true, capWithinLimit: false, dataClass: "synthetic" });
+    expect(JSON.stringify(opencode.routeEligibility)).not.toContain("API_KEY");
   });
 
   it("writes a validated auth mode with the owner default", async () => {

@@ -126,6 +126,8 @@ If ALL open items have a generated_date:
 
 STEP 2 — Generate article:
 Run /soleur:content-writer <topic> --headless
+Write the blog file as plugins/soleur/docs/blog/<slug>.md with NO YYYY-MM-DD- filename prefix (put the publication date in unquoted frontmatter date: YYYY-MM-DD only — date-prefixed filenames require a blog_redirect_pairs entry in apps/web-platform/infra/seo-bulk-redirects.tf, which is outside your allowlist).
+Do NOT set a pillar: frontmatter key on generated posts (plugins/soleur/docs/_data/pillars.js is outside your allowlist and Guard 3 fails on unregistered pillar keys).
 If content-writer aborts due to FAIL citations, create issue and stop.
 
 STEP 3 — Generate distribution content:

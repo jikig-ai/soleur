@@ -18,7 +18,7 @@
 # delete. The three counters come from tests/scripts/lib/destroy-guard-filter-web-platform.jq; this function only decides.
 #
 #   deploy_policy_unsafe > 0 or access_token_stray_forgets > 0  -> refuse, no ack (the lockout shape, or a forget of an
-#                                                                  Access token other than the deploy token)
+#                                                                  Access token other than the deploy/ci_ssh tokens)
 #   deploy_policy_changes > 0 and no own-line [ack-deploy-policy] -> refuse (the PR that forgets the deploy token must
 #                                                                  show the policy UNCHANGED; a rotation PR changes the
 #                                                                  include on purpose and carries the ack)
@@ -64,19 +64,43 @@ deploy_policy_committed_ids() { # <tunnel.tf>
   jq -c . <<<"$list"
 }
 
+# ci_ssh_policy_committed_ids <tunnel.tf> -> the committed `ci_ssh_service_token_ids = [...]` list as
+# compact JSON on stdout (#10582 G1b PR-C). Exactly ONE non-comment line may declare it, carrying 1 or 2
+# distinct non-nil UUIDs; a trailing `# ...` comment is allowed.
+ci_ssh_policy_committed_ids() { # <tunnel.tf>
+  local tf="$1" lines n list
+  lines="$(grep -E '^[[:space:]]*ci_ssh_service_token_ids[[:space:]]*=' "$tf" 2>/dev/null || true)"
+  n=0; [[ -n "$lines" ]] && n="$(grep -c . <<<"$lines")"
+  if [[ "$n" != "1" ]]; then
+    echo "::error::deploy policy guard: ${tf} declares ci_ssh_service_token_ids on ${n} line(s), expected exactly 1. Refusing to apply." >&2
+    return 1
+  fi
+  list="$(sed -nE 's/^[[:space:]]*ci_ssh_service_token_ids[[:space:]]*=[[:space:]]*(\[[^]#]*\])[[:space:]]*(#.*)?$/\1/p' <<<"$lines")"
+  if ! jq -ce --arg re "$UUID_ERE" 'if type == "array" and length >= 1 and length <= 2 and ((unique | length) == length) and all(.[]; type == "string" and test($re)) then . else error("bad") end' <<<"${list:-null}" >/dev/null 2>&1; then
+    echo "::error::deploy policy guard: ci_ssh_service_token_ids in ${tf} is not a 1-2 element list of distinct literal UUIDs (got '${list}'). Refusing to apply." >&2
+    return 1
+  fi
+  if jq -e --arg nil "$NIL_UUID" 'any(.[]; . == $nil)' <<<"$list" >/dev/null 2>&1; then
+    echo "::error::deploy policy guard: placeholder ci_ssh token id still committed in ${tf}. Refusing to apply." >&2
+    return 1
+  fi
+  jq -c . <<<"$list"
+}
+
 # deploy_policy_counts <tfplan.json> <tunnel.tf> <filter.jq> -> the destroy-guard counters with the committed
-# deploy id list bound as $ids. Returns 1 (with an ::error::) when either read fails.
+# deploy and ci_ssh id lists bound as $ids and $ci_ssh_ids. Returns 1 (with an ::error::) when any read fails.
 deploy_policy_counts() { # <tfplan.json> <tunnel.tf> <filter.jq>
-  local plan="$1" tf="$2" filter="$3" ids out
+  local plan="$1" tf="$2" filter="$3" ids ci_ssh_ids out
   ids="$(deploy_policy_committed_ids "$tf")" || return 1
-  if ! out="$(jq --argjson ids "$ids" -f "$filter" < "$plan" 2>/dev/null)" || [[ -z "$out" ]]; then
+  ci_ssh_ids="$(ci_ssh_policy_committed_ids "$tf")" || return 1
+  if ! out="$(jq --argjson ids "$ids" --argjson ci_ssh_ids "$ci_ssh_ids" -f "$filter" < "$plan" 2>/dev/null)" || [[ -z "$out" ]]; then
     echo "::error::deploy policy guard: the destroy-guard filter could not read ${plan} with the committed ids. Refusing to apply." >&2
     return 1
   fi
   printf '%s\n' "$out"
 }
 
-DEPLOY_POLICY_UNWEDGE="UNWEDGE: fix local.deploy_service_token_ids in tunnel.tf (it must hold the LIVE token id); if the plan creates or replaces a gated Access address, do not apply it: that change needs its own reviewed PR with a CTO ruling, never an ack or an apply override (their one-time create ran in the #12931 migration, ADR-329); or add a line containing exactly '[skip-web-platform-apply]' to the merge commit message."
+DEPLOY_POLICY_UNWEDGE="UNWEDGE: fix local.deploy_service_token_ids or local.ci_ssh_service_token_ids in tunnel.tf (each must hold the LIVE token id); if the plan creates or replaces a gated Access address, do not apply it: that change needs its own reviewed PR with a CTO ruling, never an ack or an apply override (their one-time create ran in the #12931 migration, ADR-329); or add a line containing exactly '[skip-web-platform-apply]' to the merge commit message."
 deploy_policy_gate() { # <counts-json> <combined tip+push-commit messages>
   local counts="$1" msg="${2-}" k v
   local -A n=()
@@ -89,12 +113,12 @@ deploy_policy_gate() { # <counts-json> <combined tip+push-commit messages>
     n[$k]="$v"
   done
   if [[ "${n[deploy_policy_unsafe]}" -gt 0 || "${n[access_token_stray_forgets]}" -gt 0 ]]; then
-    echo "::error::deploy policy guard: the plan would create, delete, forget or replace a gated Access policy or app (deploy, ssh/ci_ssh or registry/registry_push; their one-time create ran in the #12931 migration, ADR-329, and any later create or replace is a reviewed PR with a CTO ruling), leave an include other than ONE service_token-only block bound to its own committed token (the deploy one: exactly local.deploy_service_token_ids) with decision non_identity, change a gated app's zone_id/domain/type/policies/options_preflight_bypass/self_hosted_domains/destinations/cors_headers, change any Access app or policy whose address is not in the filter's access_family_table, or forget an Access token other than the deploy token (unsafe=${n[deploy_policy_unsafe]}, stray_forgets=${n[access_token_stray_forgets]}). That locks the deploy webhook, CI SSH or registry push out. No ack reaches this HALT." >&2
+    echo "::error::deploy policy guard: the plan would create, delete, forget or replace a gated Access policy or app (deploy, ssh/ci_ssh or registry/registry_push; their one-time create ran in the #12931 migration, ADR-329, and any later create or replace is a reviewed PR with a CTO ruling), leave an include other than ONE service_token-only block bound to its own committed token (deploy: local.deploy_service_token_ids; ci_ssh: local.ci_ssh_service_token_ids) with decision non_identity, change a gated app's zone_id/domain/type/policies/options_preflight_bypass/self_hosted_domains/destinations/cors_headers, change any Access app or policy whose address is not in the filter's access_family_table, or forget an Access token other than deploy or ci_ssh (unsafe=${n[deploy_policy_unsafe]}, stray_forgets=${n[access_token_stray_forgets]}). That locks the deploy webhook, CI SSH or registry push out. No ack reaches this HALT." >&2
     echo "::error::${DEPLOY_POLICY_UNWEDGE}" >&2
     return 1
   fi
   if [[ "${n[deploy_policy_changes]}" -gt 0 ]] && ! [[ "$msg" =~ (^|$'\n')\[ack-deploy-policy\]($|$'\n') ]]; then
-    echo "::error::deploy policy guard: the plan changes a gated Access policy or app in place, or does not plan the deploy policy at all (changes=${n[deploy_policy_changes]}). The PR that forgets the deploy token must show it UNCHANGED; a PR that updates a gated policy or app on purpose (an id rotation) adds a line containing exactly '[ack-deploy-policy]' to the merge commit message ([ack-destroy] does not count)." >&2
+    echo "::error::deploy policy guard: the plan changes a gated Access policy or app in place, or omits the deploy or ci_ssh policy from the plan (changes=${n[deploy_policy_changes]}). The PR that forgets a token must show its policy UNCHANGED; a PR that updates a gated policy or app on purpose (an id rotation) adds a line containing exactly '[ack-deploy-policy]' to the merge commit message ([ack-destroy] does not count)." >&2
     echo "::error::${DEPLOY_POLICY_UNWEDGE}" >&2
     return 1
   fi

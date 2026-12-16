@@ -6,7 +6,7 @@ import {
 
 // src/contracts.ts
 var SEGMENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-var CONTROL_OR_SEP_RE = /[\x00-\x1f\x7f\u2028\u2029]/;
+var CONTROL_OR_SEP_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
 var SHA_RE = /^[a-f0-9]{7,64}$/;
 var R2_ARTIFACT_KEY_RE = /^v1\/(forensic-transcripts|structured-evidence|stage-manifests)\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9_-]{0,63}\.json$/;
 var MAX_ORCHESTRATOR_ENVELOPE_BYTES = 64 * 1024;
@@ -554,12 +554,52 @@ function assertMinimalOrchestratorPayload(raw, surface, telemetry) {
 
 // src/cf-adapters.ts
 var CALLBACK_INBOX_HMAC_DOMAIN = "soleur-factory/v1/callback-inbox";
-var INBOX_STORAGE_KEY = "durable_callback_inbox_v1";
+var ALLOWED_NONCE_SCOPES = new Set([
+  "callback",
+  "main_guard_edge",
+  "privacy"
+]);
+function isDurableNonceScope(value) {
+  return value === "callback" || value === "main_guard_edge" || value === "privacy";
+}
+function nonceScopeToSurface(scope) {
+  switch (scope) {
+    case "callback":
+      return "worker_callback";
+    case "main_guard_edge":
+      return "main_guard_edge";
+    case "privacy":
+      return "privacy_api";
+    default: {
+      const _exhaustive = scope;
+      return String(_exhaustive);
+    }
+  }
+}
+var INBOX_STORAGE_PREFIX = "durable_callback_inbox_v2";
+var INBOX_BUCKET_COUNT = 64;
 var INBOX_MAX_ENTRIES = 1e4;
 var INBOX_MAX_BODY_BYTES = 16 * 1024;
 var MAX_KEY_LEN = 256;
 var MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 var MAX_LEASE_MS = 10 * 60 * 1000;
+function fnv1aBucket(value) {
+  let hash = 2166136261;
+  for (let i = 0;i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) % INBOX_BUCKET_COUNT;
+}
+function nonceBucketKey(scope, nonce) {
+  return `${INBOX_STORAGE_PREFIX}:nonces:${scope}:${fnv1aBucket(nonce)}`;
+}
+function processedBucketKey(dedupKey) {
+  return `${INBOX_STORAGE_PREFIX}:processed:${fnv1aBucket(dedupKey)}`;
+}
+function inFlightBucketKey(dedupKey) {
+  return `${INBOX_STORAGE_PREFIX}:inflight:${fnv1aBucket(dedupKey)}`;
+}
 var INBOX_KEY_CACHE = new Map;
 function importInboxHmacKey(secret) {
   const cached = INBOX_KEY_CACHE.get(secret);
@@ -625,48 +665,45 @@ function pruneExpired(map, nowMs, maxEntries) {
   }
   return { next: out, changed };
 }
-function emptyInboxRecord() {
-  return {
-    nonces: Object.create(null),
-    processed: Object.create(null),
-    inFlight: Object.create(null)
-  };
-}
 
 class DoStorageCallbackInbox {
   storage;
-  maxEntries;
+  bucketMaxEntries;
   constructor(storage, maxEntries = INBOX_MAX_ENTRIES) {
     this.storage = storage;
-    this.maxEntries = maxEntries;
+    this.bucketMaxEntries = Math.max(1, Math.ceil(maxEntries / INBOX_BUCKET_COUNT));
   }
-  async load(txn) {
-    const raw = await txn.get(INBOX_STORAGE_KEY);
-    if (raw === undefined) {
-      return emptyInboxRecord();
+  async loadBucket(txn, bucketKey) {
+    const raw = await txn.get(bucketKey);
+    const out = Object.create(null);
+    if (raw !== undefined) {
+      Object.assign(out, raw);
     }
-    return {
-      nonces: Object.assign(Object.create(null), raw.nonces),
-      processed: Object.assign(Object.create(null), raw.processed),
-      inFlight: Object.assign(Object.create(null), raw.inFlight)
-    };
+    return out;
+  }
+  async persistBucket(txn, bucketKey, map) {
+    if (Object.keys(map).length === 0) {
+      await txn.delete(bucketKey);
+      return;
+    }
+    await txn.put(bucketKey, map);
   }
   async checkAndRecordNonce(scope, nonce, nowMs, ttlMs) {
-    if (!isValidInboxKey(nonce) || !Number.isFinite(nowMs) || !isPositiveFiniteInt(ttlMs, MAX_TTL_MS)) {
+    if (!isDurableNonceScope(scope) || !isValidInboxKey(nonce) || !Number.isFinite(nowMs) || !isPositiveFiniteInt(ttlMs, MAX_TTL_MS)) {
       throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid inbox nonce parameters");
     }
-    const scopedKey = `${scope}:${nonce}`;
+    const bucketKey = nonceBucketKey(scope, nonce);
     return this.storage.transaction(async (txn) => {
-      const state = await this.load(txn);
-      const { next: nonces, changed } = pruneExpired(state.nonces, nowMs, this.maxEntries);
-      if (nonces[scopedKey] !== undefined) {
+      const bucket = await this.loadBucket(txn, bucketKey);
+      const { next: nonces, changed } = pruneExpired(bucket, nowMs, this.bucketMaxEntries);
+      if (nonces[nonce] !== undefined) {
         if (changed) {
-          await txn.put(INBOX_STORAGE_KEY, { ...state, nonces });
+          await this.persistBucket(txn, bucketKey, nonces);
         }
         return false;
       }
-      nonces[scopedKey] = nowMs + ttlMs;
-      await txn.put(INBOX_STORAGE_KEY, { ...state, nonces });
+      nonces[nonce] = nowMs + ttlMs;
+      await this.persistBucket(txn, bucketKey, nonces);
       return true;
     });
   }
@@ -674,18 +711,29 @@ class DoStorageCallbackInbox {
     if (!isValidInboxKey(dedupKey) || !Number.isFinite(nowMs) || !isPositiveFiniteInt(leaseMs, MAX_LEASE_MS)) {
       throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid inbox claim parameters");
     }
+    const pKey = processedBucketKey(dedupKey);
+    const fKey = inFlightBucketKey(dedupKey);
     return this.storage.transaction(async (txn) => {
-      const state = await this.load(txn);
-      const pRes = pruneExpired(state.processed, nowMs, this.maxEntries);
-      const fRes = pruneExpired(state.inFlight, nowMs, this.maxEntries);
+      const [rawP, rawF] = await Promise.all([
+        this.loadBucket(txn, pKey),
+        this.loadBucket(txn, fKey)
+      ]);
+      const pRes = pruneExpired(rawP, nowMs, this.bucketMaxEntries);
+      const fRes = pruneExpired(rawF, nowMs, this.bucketMaxEntries);
       if (pRes.next[dedupKey] !== undefined || fRes.next[dedupKey] !== undefined) {
-        if (pRes.changed || fRes.changed) {
-          await txn.put(INBOX_STORAGE_KEY, { ...state, processed: pRes.next, inFlight: fRes.next });
+        if (pRes.changed) {
+          await this.persistBucket(txn, pKey, pRes.next);
+        }
+        if (fRes.changed) {
+          await this.persistBucket(txn, fKey, fRes.next);
         }
         return "duplicate";
       }
       fRes.next[dedupKey] = nowMs + leaseMs;
-      await txn.put(INBOX_STORAGE_KEY, { ...state, processed: pRes.next, inFlight: fRes.next });
+      if (pRes.changed) {
+        await this.persistBucket(txn, pKey, pRes.next);
+      }
+      await this.persistBucket(txn, fKey, fRes.next);
       return "claimed";
     });
   }
@@ -693,27 +741,36 @@ class DoStorageCallbackInbox {
     if (!isValidInboxKey(dedupKey) || !Number.isFinite(nowMs) || !isPositiveFiniteInt(ttlMs, MAX_TTL_MS)) {
       throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid inbox complete parameters");
     }
+    const pKey = processedBucketKey(dedupKey);
+    const fKey = inFlightBucketKey(dedupKey);
     await this.storage.transaction(async (txn) => {
-      const state = await this.load(txn);
-      const pRes = pruneExpired(state.processed, nowMs, this.maxEntries);
-      const fRes = pruneExpired(state.inFlight, nowMs, this.maxEntries);
+      const [rawP, rawF] = await Promise.all([
+        this.loadBucket(txn, pKey),
+        this.loadBucket(txn, fKey)
+      ]);
+      const pRes = pruneExpired(rawP, nowMs, this.bucketMaxEntries);
+      const fRes = pruneExpired(rawF, nowMs, this.bucketMaxEntries);
+      const hadInFlight = fRes.next[dedupKey] !== undefined;
       delete fRes.next[dedupKey];
       pRes.next[dedupKey] = nowMs + ttlMs;
-      await txn.put(INBOX_STORAGE_KEY, { ...state, processed: pRes.next, inFlight: fRes.next });
+      await this.persistBucket(txn, pKey, pRes.next);
+      if (hadInFlight || fRes.changed) {
+        await this.persistBucket(txn, fKey, fRes.next);
+      }
     });
   }
   async releaseCallbackClaim(dedupKey) {
     if (!isValidInboxKey(dedupKey)) {
       return;
     }
+    const fKey = inFlightBucketKey(dedupKey);
     await this.storage.transaction(async (txn) => {
-      const state = await this.load(txn);
-      if (state.inFlight[dedupKey] === undefined) {
+      const inFlight = await this.loadBucket(txn, fKey);
+      if (inFlight[dedupKey] === undefined) {
         return;
       }
-      const inFlight = Object.assign(Object.create(null), state.inFlight);
       delete inFlight[dedupKey];
-      await txn.put(INBOX_STORAGE_KEY, { ...state, inFlight });
+      await this.persistBucket(txn, fKey, inFlight);
     });
   }
 }
@@ -775,7 +832,7 @@ class CallbackInboxDO {
     }
     const op = parsed["op"];
     if (op === "check_nonce") {
-      if (hasForbiddenKeys(parsed, CHECK_NONCE_KEYS) || parsed["scope"] !== "callback" && parsed["scope"] !== "main_guard_edge" || !isValidInboxKey(parsed["nonce"]) || typeof parsed["nowMs"] !== "number" || !Number.isFinite(parsed["nowMs"]) || !isPositiveFiniteInt(parsed["ttlMs"], MAX_TTL_MS)) {
+      if (hasForbiddenKeys(parsed, CHECK_NONCE_KEYS) || !isDurableNonceScope(parsed["scope"]) || !isValidInboxKey(parsed["nonce"]) || typeof parsed["nowMs"] !== "number" || !Number.isFinite(parsed["nowMs"]) || !isPositiveFiniteInt(parsed["ttlMs"], MAX_TTL_MS)) {
         return new Response(JSON.stringify({ reason: "invalid_envelope_value" }), {
           status: 400,
           headers: { "content-type": "application/json" }
@@ -844,7 +901,7 @@ class CloudflareDurableCallbackInboxClient {
     this.internalSecret = deps.internalSecret;
     this.telemetry = deps.telemetry;
   }
-  async rpc(payload) {
+  async rpc(payload, surface) {
     const euNs = this.namespace.jurisdiction("eu");
     const stub = euNs.get(euNs.idFromName(this.shardKey));
     const bodyText = JSON.stringify(payload);
@@ -863,7 +920,7 @@ class CloudflareDurableCallbackInboxClient {
         event: "durable_inbox_rpc_error",
         level: "error",
         reason: `http_${response.status}`,
-        surface: "worker_callback"
+        surface
       });
       if (response.status === 401 || response.status === 403) {
         throw new GuardRefusalError("invalid_signature", response.status, `Durable callback inbox RPC auth refused with HTTP ${response.status}`);
@@ -879,7 +936,7 @@ class CloudflareDurableCallbackInboxClient {
       nonce,
       nowMs,
       ttlMs
-    });
+    }, nonceScopeToSurface(scope));
     return res.fresh === true;
   }
   async claimCallback(dedupKey, nowMs, leaseMs) {
@@ -888,7 +945,7 @@ class CloudflareDurableCallbackInboxClient {
       dedupKey,
       nowMs,
       leaseMs
-    });
+    }, "worker_callback");
     return res.result === "claimed" ? "claimed" : "duplicate";
   }
   async completeCallback(dedupKey, nowMs, ttlMs) {
@@ -897,13 +954,13 @@ class CloudflareDurableCallbackInboxClient {
       dedupKey,
       nowMs,
       ttlMs
-    });
+    }, "worker_callback");
   }
   async releaseCallbackClaim(dedupKey) {
     await this.rpc({
       op: "release_callback",
       dedupKey
-    });
+    }, "worker_callback");
   }
 }
 function adaptCfDurableObjectStorage(cfStorage) {
@@ -947,17 +1004,30 @@ function adaptCfQueueBinding(queue, jurisdiction) {
 }
 
 // src/compounding-pipeline.ts
-var ALL_RETENTION_CLASSES = [
-  "forensic-transcripts",
-  "structured-evidence",
-  "stage-manifests"
-];
+var ERASED_TENANT_TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 var TOMBSTONE_PREFIX = "v1/erased-tenants/";
+var RETENTION_CLASS_WITNESS = {
+  "forensic-transcripts": true,
+  "stage-manifests": true,
+  "structured-evidence": true
+};
+var ALL_RETENTION_CLASSES = Object.keys(RETENTION_CLASS_WITNESS).sort();
+var PURGE_DEFAULT_MAX_PAGES = 200;
+var EXPORT_MAX_LIST_CALLS = 200;
 var R2_MAX_BATCH_SIZE = 1000;
+var EXPORT_MANIFEST_DEFAULT_MAX_ITEMS = 1000;
+var EXPORT_MANIFEST_HARD_MAX_ITEMS = 5000;
+var EXPORT_CURSOR_MAX_LEN = 1024;
+var EXPORT_CURSOR_RE = /^v1:(\d+)(?::(.+))?$/;
 var MAX_PEM_BLOCK_LEN = 16384;
 var PEM_BEGIN_MARKER = "-----BEGIN ";
 var PEM_PRIVATE_SUFFIX = "PRIVATE KEY-----";
 var PEM_END_MARKER = "-----END ";
+async function deriveTombstoneIdentity(tenantId) {
+  const cleanTenant = assertSegmentId(tenantId, "tenantId");
+  const tenantIdHash = await sha256HexString(cleanTenant);
+  return { cleanTenant, key: `${TOMBSTONE_PREFIX}${tenantIdHash}.tombstone`, tenantIdHash };
+}
 function buildArtifactKey(retentionClass, tenantId, projectId, runId, artifactId) {
   if (!isRetentionClass(retentionClass)) {
     throw new GuardRefusalError("invalid_segment_id", 400, "Invalid artifact retentionClass");
@@ -1122,13 +1192,70 @@ class CloudflareR2ArtifactStore {
     this.telemetry = telemetry;
     this.nowMs = nowMs ?? (() => Date.now());
   }
-  tombstoneKey(tenantId) {
-    const t = assertSegmentId(tenantId, "tenantId");
-    return `${TOMBSTONE_PREFIX}${t}.tombstone`;
+  emitTombstoneFailClosed(tenantIdHash) {
+    this.telemetry?.emit({
+      event: "tombstone_parse_fail_closed",
+      level: "error",
+      reason: "tombstone_parse_fail_closed",
+      surface: "r2_artifact_store",
+      extra: { tenantIdHash }
+    });
+    return true;
+  }
+  async readVerifiedTombstone(key, tenantIdHash) {
+    const obj = await this.bucket.get(key);
+    if (obj === null) {
+      return { state: "absent" };
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(await obj.text());
+    } catch {
+      return { state: "corrupt" };
+    }
+    if (!isRecord(parsed)) {
+      return { state: "corrupt" };
+    }
+    const storedHash = parsed["tenantIdHash"];
+    const expiresAtIso = parsed["expiresAtIso"];
+    if (storedHash !== tenantIdHash || typeof expiresAtIso !== "string" || expiresAtIso.length === 0 || expiresAtIso.length > 64 || CONTROL_OR_SEP_RE.test(expiresAtIso)) {
+      return { state: "corrupt" };
+    }
+    const expiresAtMs = Date.parse(expiresAtIso);
+    if (!Number.isFinite(expiresAtMs)) {
+      return { state: "corrupt" };
+    }
+    return { state: "valid", expiresAtIso, expiresAtMs };
+  }
+  assertCanonicalTenantKey(key, expectedClass, cleanTenant, tenantIdHash) {
+    const parts = key.split("/");
+    const projectId = parts[3];
+    const runId = parts[4];
+    const fileName = parts[5];
+    if (CONTROL_OR_SEP_RE.test(key) || !R2_ARTIFACT_KEY_RE.test(key) || parts.length !== 6 || parts[1] !== expectedClass || parts[2] !== cleanTenant || projectId === undefined || runId === undefined || fileName === undefined || !fileName.endsWith(".json")) {
+      this.telemetry?.emit({
+        event: "cross_tenant_read_refused",
+        level: "error",
+        reason: "cross_tenant_read_refused",
+        surface: "r2_artifact_store",
+        extra: { tenantIdHash, retentionClass: expectedClass }
+      });
+      throw new GuardRefusalError("cross_tenant_read_refused", 403, "Artifact key does not belong to requested tenant/retention class");
+    }
+    return { projectId, runId, artifactId: fileName.slice(0, -".json".length) };
   }
   async isTenantErased(tenantId) {
-    const obj = await this.bucket.get(this.tombstoneKey(tenantId));
-    return obj !== null;
+    const { key, tenantIdHash } = await deriveTombstoneIdentity(tenantId);
+    const res = await this.readVerifiedTombstone(key, tenantIdHash);
+    if (res.state === "absent")
+      return false;
+    if (res.state === "corrupt")
+      return this.emitTombstoneFailClosed(tenantIdHash);
+    return this.nowMs() < res.expiresAtMs;
+  }
+  async deleteDeterministicArtifact(input) {
+    const key = buildArtifactKey(input.retentionClass, input.tenantId, input.projectId, input.runId, input.artifactId);
+    await this.bucket.delete(key);
   }
   async writeArtifact(input) {
     const tenantId = assertSegmentId(input.tenantId, "tenantId");
@@ -1196,11 +1323,15 @@ class CloudflareR2ArtifactStore {
     const obj = await this.bucket.get(key);
     return obj === null ? null : obj.text();
   }
-  async sweepRetentionClass(prefix) {
+  async sweepRetentionClass(cls, cleanTenant, tenantIdHash, maxPages) {
+    const prefix = `v1/${cls}/${cleanTenant}/`;
     let deleted = 0;
     let pages = 0;
     let cursor;
     for (;; ) {
+      if (pages >= maxPages) {
+        return { deleted, pages, budgetExhausted: true };
+      }
       const page = await this.bucket.list({
         prefix,
         limit: R2_MAX_BATCH_SIZE,
@@ -1218,34 +1349,71 @@ class CloudflareR2ArtifactStore {
       if (!page.truncated) {
         break;
       }
-      if (page.cursor === undefined) {
-        throw new Error(`R2 list() returned truncated=true without cursor for prefix ${prefix}`);
+      if (page.cursor === undefined || page.cursor === cursor) {
+        throw new Error(`R2 list() returned truncated=true with missing or stalled cursor for class=${cls} tenantIdHash=${tenantIdHash}`);
       }
       cursor = page.cursor;
     }
-    return { deleted, pages };
+    return { deleted, pages, budgetExhausted: false };
   }
-  async purgeTenantArtifacts(tenantId) {
-    const cleanTenant = assertSegmentId(tenantId, "tenantId");
-    await this.bucket.put(this.tombstoneKey(cleanTenant), JSON.stringify({ tenantId: cleanTenant, erasedAtIso: new Date(this.nowMs()).toISOString() }));
+  async purgeTenantArtifacts(tenantId, options = {}) {
+    const maxPages = options.maxPages ?? PURGE_DEFAULT_MAX_PAGES;
+    if (!Number.isSafeInteger(maxPages) || maxPages < 1) {
+      throw new GuardRefusalError("invalid_envelope_value", 400, "maxPages must be a positive integer", {
+        field: "maxPages"
+      });
+    }
+    const { cleanTenant, key: tombstoneKey, tenantIdHash } = await deriveTombstoneIdentity(tenantId);
+    const now = this.nowMs();
+    const existing = await this.readVerifiedTombstone(tombstoneKey, tenantIdHash);
+    let tombstoneExpiresAtIso;
+    if (existing.state === "valid" && now < existing.expiresAtMs) {
+      tombstoneExpiresAtIso = existing.expiresAtIso;
+    } else {
+      const erasedAtIso = new Date(now).toISOString();
+      tombstoneExpiresAtIso = new Date(now + ERASED_TENANT_TOMBSTONE_TTL_MS).toISOString();
+      await this.bucket.put(tombstoneKey, JSON.stringify({ tenantIdHash, erasedAtIso, expiresAtIso: tombstoneExpiresAtIso }));
+    }
+    await this.bucket.delete(`${TOMBSTONE_PREFIX}${cleanTenant}.tombstone`);
     let deletedCount = 0;
     let pagesScanned = 0;
+    let budgetExhausted = false;
     for (const cls of ALL_RETENTION_CLASSES) {
-      const res = await this.sweepRetentionClass(`v1/${cls}/${cleanTenant}/`);
+      const remainingPages = maxPages - pagesScanned;
+      if (remainingPages <= 0) {
+        budgetExhausted = true;
+        break;
+      }
+      const res = await this.sweepRetentionClass(cls, cleanTenant, tenantIdHash, remainingPages);
       deletedCount += res.deleted;
       pagesScanned += res.pages;
+      if (res.budgetExhausted) {
+        budgetExhausted = true;
+        break;
+      }
     }
-    let verifiedEmpty = true;
-    for (const cls of ALL_RETENTION_CLASSES) {
-      const prefix = `v1/${cls}/${cleanTenant}/`;
-      const check = await this.bucket.list({ prefix, limit: 1 });
-      if (check.objects.length > 0) {
-        const resweep = await this.sweepRetentionClass(prefix);
-        deletedCount += resweep.deleted;
-        pagesScanned += resweep.pages;
-        const recheck = await this.bucket.list({ prefix, limit: 1 });
-        if (recheck.objects.length > 0) {
-          verifiedEmpty = false;
+    let verifiedEmpty = !budgetExhausted;
+    if (verifiedEmpty) {
+      for (const cls of ALL_RETENTION_CLASSES) {
+        const prefix = `v1/${cls}/${cleanTenant}/`;
+        const check = await this.bucket.list({ prefix, limit: 1 });
+        if (check.objects.length > 0) {
+          const remainingPages = maxPages - pagesScanned;
+          if (remainingPages <= 0) {
+            verifiedEmpty = false;
+            break;
+          }
+          const resweep = await this.sweepRetentionClass(cls, cleanTenant, tenantIdHash, remainingPages);
+          deletedCount += resweep.deleted;
+          pagesScanned += resweep.pages;
+          if (resweep.budgetExhausted) {
+            verifiedEmpty = false;
+            break;
+          }
+          const recheck = await this.bucket.list({ prefix, limit: 1 });
+          if (recheck.objects.length > 0) {
+            verifiedEmpty = false;
+          }
         }
       }
     }
@@ -1255,11 +1423,149 @@ class CloudflareR2ArtifactStore {
         level: "error",
         reason: "art17_purge_incomplete",
         surface: "r2_artifact_store",
-        tenantId: cleanTenant,
-        extra: { deletedCount, pagesScanned }
+        extra: { tenantIdHash, deletedCount, pagesScanned }
       });
     }
-    return { deletedCount, pagesScanned, verifiedEmpty };
+    return { deletedCount, pagesScanned, verifiedEmpty, tombstoneExpiresAtIso };
+  }
+  async exportTenantManifest(tenantId, options = {}) {
+    const { cleanTenant, tenantIdHash } = await deriveTombstoneIdentity(tenantId);
+    let maxItems = EXPORT_MANIFEST_DEFAULT_MAX_ITEMS;
+    if (options.maxItems !== undefined) {
+      if (typeof options.maxItems !== "number" || !Number.isSafeInteger(options.maxItems) || options.maxItems < 1 || options.maxItems > EXPORT_MANIFEST_HARD_MAX_ITEMS) {
+        throw new GuardRefusalError("invalid_envelope_value", 400, `maxItems must be an integer between 1 and ${EXPORT_MANIFEST_HARD_MAX_ITEMS}`, { field: "maxItems" });
+      }
+      maxItems = options.maxItems;
+    }
+    let startClassIdx = 0;
+    let startR2Cursor;
+    if (options.cursor !== undefined) {
+      if (typeof options.cursor !== "string" || options.cursor.length === 0 || options.cursor.length > EXPORT_CURSOR_MAX_LEN || CONTROL_OR_SEP_RE.test(options.cursor)) {
+        throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid export manifest cursor", {
+          field: "cursor"
+        });
+      }
+      const match = EXPORT_CURSOR_RE.exec(options.cursor);
+      if (match === null) {
+        throw new GuardRefusalError("invalid_envelope_value", 400, "Malformed export manifest cursor", {
+          field: "cursor"
+        });
+      }
+      startClassIdx = Number.parseInt(match[1] ?? "-1", 10);
+      if (!Number.isSafeInteger(startClassIdx) || startClassIdx < 0 || startClassIdx >= ALL_RETENTION_CLASSES.length) {
+        throw new GuardRefusalError("invalid_envelope_value", 400, "Out-of-range export manifest cursor", {
+          field: "cursor"
+        });
+      }
+      if (match[2] !== undefined) {
+        startR2Cursor = match[2];
+      }
+    }
+    const erasedBefore = await this.isTenantErased(cleanTenant);
+    const artifacts = [];
+    let truncated = false;
+    let nextCursor;
+    let listCalls = 0;
+    for (let classIdx = startClassIdx;classIdx < ALL_RETENTION_CLASSES.length; classIdx += 1) {
+      const cls = ALL_RETENTION_CLASSES[classIdx];
+      if (cls === undefined)
+        continue;
+      const prefix = `v1/${cls}/${cleanTenant}/`;
+      let r2Cursor = classIdx === startClassIdx ? startR2Cursor : undefined;
+      for (;; ) {
+        const remaining = maxItems - artifacts.length;
+        if (remaining <= 0)
+          break;
+        if (listCalls >= EXPORT_MAX_LIST_CALLS) {
+          truncated = true;
+          nextCursor = r2Cursor !== undefined ? `v1:${classIdx}:${r2Cursor}` : `v1:${classIdx}`;
+          break;
+        }
+        listCalls += 1;
+        const pageLimit = Math.min(R2_MAX_BATCH_SIZE, remaining);
+        const page = await this.bucket.list({
+          prefix,
+          limit: pageLimit,
+          ...r2Cursor !== undefined ? { cursor: r2Cursor } : {}
+        });
+        if (page.objects.length > pageLimit) {
+          throw new Error(`R2 list() exceeded requested limit=${pageLimit} for class=${cls} tenantIdHash=${tenantIdHash}`);
+        }
+        for (const obj of page.objects) {
+          const parsed = this.assertCanonicalTenantKey(obj.key, cls, cleanTenant, tenantIdHash);
+          artifacts.push({
+            key: obj.key,
+            retentionClass: cls,
+            projectId: parsed.projectId,
+            runId: parsed.runId,
+            artifactId: parsed.artifactId,
+            sizeBytes: obj.size,
+            uploadedAtIso: obj.uploaded.toISOString()
+          });
+          if (artifacts.length >= maxItems) {
+            break;
+          }
+        }
+        if (artifacts.length >= maxItems) {
+          if (page.truncated) {
+            if (page.cursor === undefined || page.cursor === r2Cursor) {
+              throw new Error(`R2 list() returned truncated=true with missing or stalled cursor for class=${cls} tenantIdHash=${tenantIdHash}`);
+            }
+            truncated = true;
+            nextCursor = `v1:${classIdx}:${page.cursor}`;
+            break;
+          }
+          for (let nextIdx = classIdx + 1;nextIdx < ALL_RETENTION_CLASSES.length; nextIdx += 1) {
+            const nextCls = ALL_RETENTION_CLASSES[nextIdx];
+            if (nextCls === undefined)
+              continue;
+            listCalls += 1;
+            const peek = await this.bucket.list({
+              prefix: `v1/${nextCls}/${cleanTenant}/`,
+              limit: 1
+            });
+            if (peek.objects.length > 0) {
+              const peekObj = peek.objects[0];
+              if (peekObj !== undefined) {
+                this.assertCanonicalTenantKey(peekObj.key, nextCls, cleanTenant, tenantIdHash);
+              }
+              truncated = true;
+              nextCursor = `v1:${nextIdx}`;
+              break;
+            }
+          }
+          break;
+        }
+        if (!page.truncated) {
+          break;
+        }
+        if (page.cursor === undefined || page.cursor === r2Cursor) {
+          throw new Error(`R2 list() returned truncated=true with missing or stalled cursor for class=${cls} tenantIdHash=${tenantIdHash}`);
+        }
+        r2Cursor = page.cursor;
+      }
+      if (artifacts.length >= maxItems || truncated) {
+        break;
+      }
+    }
+    const erasedAfter = erasedBefore ? true : await this.isTenantErased(cleanTenant);
+    if (truncated && nextCursor !== undefined) {
+      return {
+        schemaVersion: "1.0",
+        tenantId: cleanTenant,
+        erased: erasedAfter,
+        artifacts,
+        truncated: true,
+        nextCursor
+      };
+    }
+    return {
+      schemaVersion: "1.0",
+      tenantId: cleanTenant,
+      erased: erasedAfter,
+      artifacts,
+      truncated: false
+    };
   }
 }
 async function processCompoundingBatch(batch, deps) {
@@ -1296,14 +1602,41 @@ async function processCompoundingBatch(batch, deps) {
           break;
         }
         case "compound_event": {
-          if (await deps.artifactStore.isTenantErased(cleanEnvelope.tenantId)) {
+          const warrantsSynthesis = cleanEnvelope.novel === true || cleanEnvelope.escalated === true;
+          if (!warrantsSynthesis) {
+            skippedNovelty += 1;
             msg.ack();
             acked += 1;
             break;
           }
-          const warrantsSynthesis = cleanEnvelope.novel === true || cleanEnvelope.escalated === true;
-          if (!warrantsSynthesis) {
-            skippedNovelty += 1;
+          if (await deps.artifactStore.isTenantErased(cleanEnvelope.tenantId)) {
+            const tenantIdHash = await sha256HexString(cleanEnvelope.tenantId);
+            if (msg.attempts > 1 && deps.artifactStore instanceof CloudflareR2ArtifactStore) {
+              try {
+                await deps.artifactStore.deleteDeterministicArtifact({
+                  tenantId: cleanEnvelope.tenantId,
+                  projectId: cleanEnvelope.projectId,
+                  runId: cleanEnvelope.runId,
+                  artifactId: `compound-${msg.id}`,
+                  retentionClass: "structured-evidence"
+                });
+              } catch {
+                deps.telemetry.emit({
+                  event: "art17_purge_incomplete",
+                  level: "error",
+                  reason: "art17_orphan_cleanup_failed",
+                  surface: "compounding_queue",
+                  extra: { tenantIdHash, kind: "compound_event", attempts: msg.attempts }
+                });
+              }
+            }
+            deps.telemetry.emit({
+              event: "compounding_suppressed_erased_tenant",
+              level: "info",
+              reason: "tenant_erased",
+              surface: "compounding_queue",
+              extra: { tenantIdHash, kind: "compound_event", attempts: msg.attempts }
+            });
             msg.ack();
             acked += 1;
             break;
@@ -1339,6 +1672,46 @@ async function processCompoundingBatch(batch, deps) {
       }
     } catch (err) {
       if (err instanceof GuardRefusalError && err.reason === "tenant_erased") {
+        if (isRecord(msg.body) && isRecord(msg.body["envelope"])) {
+          const envObj = msg.body["envelope"];
+          const rawTenant = envObj["tenantId"];
+          const rawProject = envObj["projectId"];
+          const rawRun = envObj["runId"];
+          const rawKind = msg.body["kind"];
+          if (typeof rawTenant === "string" && SEGMENT_ID_RE.test(rawTenant)) {
+            const tenantIdHash = await sha256HexString(rawTenant);
+            if (msg.attempts > 1 && deps.artifactStore instanceof CloudflareR2ArtifactStore && typeof rawProject === "string" && typeof rawRun === "string" && (rawKind === "forensics_batch" || rawKind === "compound_event")) {
+              try {
+                await deps.artifactStore.deleteDeterministicArtifact({
+                  tenantId: rawTenant,
+                  projectId: rawProject,
+                  runId: rawRun,
+                  artifactId: rawKind === "forensics_batch" ? `forensics-${msg.id}` : `compound-${msg.id}`,
+                  retentionClass: "structured-evidence"
+                });
+              } catch {
+                deps.telemetry.emit({
+                  event: "art17_purge_incomplete",
+                  level: "error",
+                  reason: "art17_orphan_cleanup_failed",
+                  surface: "compounding_queue",
+                  extra: { tenantIdHash, kind: rawKind, attempts: msg.attempts }
+                });
+              }
+            }
+            deps.telemetry.emit({
+              event: "compounding_suppressed_erased_tenant",
+              level: "info",
+              reason: "tenant_erased",
+              surface: "compounding_queue",
+              extra: {
+                tenantIdHash,
+                kind: typeof rawKind === "string" ? rawKind : "unknown",
+                attempts: msg.attempts
+              }
+            });
+          }
+        }
         msg.ack();
         acked += 1;
         continue;
@@ -1492,7 +1865,7 @@ async function createCanonicalHmacHeader(input) {
   return bytesToHex(new Uint8Array(sigBuf));
 }
 async function verifyCanonicalHmacHeader(input) {
-  if (!/^\d{9,12}$/.test(input.timestampSec) || input.nonce.length === 0 || input.nonce.length > 128 || CONTROL_OR_SEP_RE.test(input.nonce)) {
+  if (!/^\d{9,12}$/.test(input.timestampSec) || input.nonce.length === 0 || input.nonce.length > 128 || CONTROL_OR_SEP_RE.test(input.nonce) || CONTROL_OR_SEP_RE.test(input.opKey) || CONTROL_OR_SEP_RE.test(input.executionEpoch)) {
     return { ok: false, reason: "invalid_signature" };
   }
   const tsMs = Number.parseInt(input.timestampSec, 10) * 1000;
@@ -1642,6 +2015,7 @@ class FactoryRunWorkflow {
   runRepo;
   telemetry;
   reconciler;
+  isTenantErased;
   nowMs;
   constructor(deps) {
     this.tunnelFetcher = deps.tunnelFetcher;
@@ -1652,11 +2026,24 @@ class FactoryRunWorkflow {
     this.runRepo = deps.runRepo;
     this.telemetry = deps.telemetry ?? NOOP_TELEMETRY;
     this.reconciler = deps.reconciler;
+    this.isTenantErased = deps.isTenantErased;
     this.nowMs = deps.nowMs ?? (() => Date.now());
   }
   async commitTerminalOutcome(params, targetStatus, terminationReason) {
     const current = await this.runRepo.getRun(params.runId);
     if (current === null) {
+      if (targetStatus === "cancelled" && terminationReason === "tenant_erased" || this.isTenantErased !== undefined && await this.isTenantErased(params.tenantId)) {
+        if (targetStatus !== "cancelled") {
+          this.telemetry.emit({
+            event: "workflow_tenant_erased_cancelled",
+            level: "warning",
+            reason: "tenant_erased",
+            surface: "workflow",
+            runId: params.runId
+          });
+        }
+        return "cancelled";
+      }
       this.telemetry.emit({
         event: "run_state_missing",
         level: "error",
@@ -1705,27 +2092,32 @@ class FactoryRunWorkflow {
     const dispatchStepName = params.stageAttempt === 1 ? "dispatch-stage" : `dispatch-stage-attempt-${params.stageAttempt}`;
     const waitStepName = params.stageAttempt === 1 ? "wait-stage-completion" : `wait-stage-completion-attempt-${params.stageAttempt}`;
     const commitStepName = params.stageAttempt === 1 ? "commit-run-outcome" : `commit-run-outcome-attempt-${params.stageAttempt}`;
-    const dispatchOutcome = await step.do(dispatchStepName, async () => dispatchStageOverTunnel({
-      fetcher: this.tunnelFetcher,
-      dispatchUrl: this.dispatchUrl,
-      accessClientId: this.accessClientId,
-      accessClientSecret: this.accessClientSecret,
-      hmacSecret: this.hmacSecret,
-      nonce: crypto.randomUUID(),
-      nowMs: this.nowMs(),
-      payload: {
-        runId: params.runId,
-        tenantId: params.tenantId,
-        projectId: params.projectId,
-        repoId: params.repoId,
-        stage: params.stage,
-        stageAttempt: params.stageAttempt,
-        executionEpoch: params.executionEpoch,
-        opKey: params.opKey,
-        timeoutMs: params.timeoutMs
-      },
-      telemetry: this.telemetry
-    }));
+    const dispatchOutcome = await step.do(dispatchStepName, async () => {
+      if (this.isTenantErased !== undefined && await this.isTenantErased(params.tenantId)) {
+        return { kind: "tenant_erased", status: 410 };
+      }
+      return dispatchStageOverTunnel({
+        fetcher: this.tunnelFetcher,
+        dispatchUrl: this.dispatchUrl,
+        accessClientId: this.accessClientId,
+        accessClientSecret: this.accessClientSecret,
+        hmacSecret: this.hmacSecret,
+        nonce: crypto.randomUUID(),
+        nowMs: this.nowMs(),
+        payload: {
+          runId: params.runId,
+          tenantId: params.tenantId,
+          projectId: params.projectId,
+          repoId: params.repoId,
+          stage: params.stage,
+          stageAttempt: params.stageAttempt,
+          executionEpoch: params.executionEpoch,
+          opKey: params.opKey,
+          timeoutMs: params.timeoutMs
+        },
+        telemetry: this.telemetry
+      });
+    });
     let effectiveDispatchOutcome = dispatchOutcome;
     let recordedReconcileResult;
     let proceedToWait = false;
@@ -1794,28 +2186,44 @@ class FactoryRunWorkflow {
           }
           case "not_found": {
             const retryStepName = params.stageAttempt === 1 ? "redispatch-stage-after-reconcile" : `redispatch-stage-after-reconcile-attempt-${params.stageAttempt}`;
-            const retryOutcome = await step.do(retryStepName, async () => dispatchStageOverTunnel({
-              fetcher: this.tunnelFetcher,
-              dispatchUrl: this.dispatchUrl,
-              accessClientId: this.accessClientId,
-              accessClientSecret: this.accessClientSecret,
-              hmacSecret: this.hmacSecret,
-              nonce: crypto.randomUUID(),
-              nowMs: this.nowMs(),
-              payload: {
-                runId: params.runId,
-                tenantId: params.tenantId,
-                projectId: params.projectId,
-                repoId: params.repoId,
-                stage: params.stage,
-                stageAttempt: params.stageAttempt,
-                executionEpoch: params.executionEpoch,
-                opKey: params.opKey,
-                timeoutMs: params.timeoutMs
-              },
-              telemetry: this.telemetry
-            }));
+            const retryOutcome = await step.do(retryStepName, async () => {
+              if (this.isTenantErased !== undefined && await this.isTenantErased(params.tenantId)) {
+                return { kind: "tenant_erased", status: 410 };
+              }
+              return dispatchStageOverTunnel({
+                fetcher: this.tunnelFetcher,
+                dispatchUrl: this.dispatchUrl,
+                accessClientId: this.accessClientId,
+                accessClientSecret: this.accessClientSecret,
+                hmacSecret: this.hmacSecret,
+                nonce: crypto.randomUUID(),
+                nowMs: this.nowMs(),
+                payload: {
+                  runId: params.runId,
+                  tenantId: params.tenantId,
+                  projectId: params.projectId,
+                  repoId: params.repoId,
+                  stage: params.stage,
+                  stageAttempt: params.stageAttempt,
+                  executionEpoch: params.executionEpoch,
+                  opKey: params.opKey,
+                  timeoutMs: params.timeoutMs
+                },
+                telemetry: this.telemetry
+              });
+            });
             effectiveDispatchOutcome = retryOutcome;
+            if (retryOutcome.kind === "tenant_erased") {
+              this.telemetry.emit({
+                event: "workflow_tenant_erased_cancelled",
+                level: "warning",
+                reason: "tenant_erased",
+                surface: "workflow",
+                runId: params.runId
+              });
+              const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "cancelled", "tenant_erased"));
+              return { status: finalStatus, dispatchOutcome: effectiveDispatchOutcome, reconcileResult };
+            }
             if (retryOutcome.kind === "accepted" || retryOutcome.kind === "duplicate_in_flight" || retryOutcome.kind === "reconcile_by_op_key") {
               proceedToWait = true;
               break;
@@ -1847,6 +2255,21 @@ class FactoryRunWorkflow {
           }
         }
         break;
+      }
+      case "tenant_erased": {
+        this.telemetry.emit({
+          event: "workflow_tenant_erased_cancelled",
+          level: "warning",
+          reason: "tenant_erased",
+          surface: "workflow",
+          runId: params.runId
+        });
+        const finalStatus = await step.do(commitStepName, async () => this.commitTerminalOutcome(params, "cancelled", "tenant_erased"));
+        return {
+          status: finalStatus,
+          dispatchOutcome: effectiveDispatchOutcome,
+          ...recordedReconcileResult !== undefined ? { reconcileResult: recordedReconcileResult } : {}
+        };
       }
       case "unexpected_sync_200":
       case "auth_rejected":
@@ -2709,51 +3132,51 @@ var ALLOWED_GUARD_REFUSAL_REASONS = new Map([
   ["non_eu_jurisdiction_refused", "non_eu_jurisdiction_refused"]
 ]);
 
-// src/index.ts
-var CALLBACK_MAX_BYTES = 64 * 1024;
-var MAIN_GUARD_MAX_BYTES = 16 * 1024;
-var CALLBACK_DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
-var TERMINAL_RUN_STATUSES = new Set([
-  "succeeded",
-  "failed",
-  "timed_out",
-  "cancelled"
-]);
-function buildSentryCompatibleEvent(event, nowMs) {
+// src/telemetry.ts
+var TELEMETRY_CONTROL_SEP_RE = new RegExp(CONTROL_OR_SEP_RE.source, "g");
+function sanitizeTelemetryString(value, maxLen) {
+  return value.slice(0, maxLen).replace(TELEMETRY_CONTROL_SEP_RE, " ");
+}
+function buildSentryCompatibleEvent(event, nowMs, component = "factory-orchestrator") {
+  const safeComponent = sanitizeTelemetryString(component, 64);
   const tags = {
-    component: "factory-orchestrator",
-    event: event.event.slice(0, 100)
+    component: safeComponent,
+    event: sanitizeTelemetryString(event.event, 100)
   };
   if (event.reason !== undefined)
-    tags["reason"] = event.reason.slice(0, 100);
+    tags["reason"] = sanitizeTelemetryString(event.reason, 100);
   if (event.surface !== undefined)
-    tags["surface"] = event.surface.slice(0, 64);
+    tags["surface"] = sanitizeTelemetryString(event.surface, 64);
   const extra = {};
   if (event.runId !== undefined)
-    extra["runId"] = event.runId.slice(0, 64);
+    extra["runId"] = sanitizeTelemetryString(event.runId, 64);
   if (event.repoId !== undefined)
-    extra["repoId"] = event.repoId.slice(0, 64);
+    extra["repoId"] = sanitizeTelemetryString(event.repoId, 64);
   if (event.tenantId !== undefined)
-    extra["tenantId"] = event.tenantId.slice(0, 64);
+    extra["tenantId"] = sanitizeTelemetryString(event.tenantId, 64);
   if (event.extra !== undefined) {
-    for (const [k, v] of Object.entries(event.extra)) {
-      extra[k] = typeof v === "string" ? v.slice(0, 128) : v;
+    for (const [rawKey, v] of Object.entries(event.extra)) {
+      const safeKey = sanitizeTelemetryString(rawKey, 64);
+      if (safeKey.length === 0 || FORBIDDEN_PROTO_KEYS.has(safeKey)) {
+        continue;
+      }
+      extra[safeKey] = typeof v === "string" ? sanitizeTelemetryString(v, 128) : v;
     }
   }
   return {
     event_id: crypto.randomUUID().replace(/-/g, ""),
     timestamp: nowMs / 1000,
     platform: "javascript",
-    logger: "factory-orchestrator",
+    logger: safeComponent,
     level: event.level,
     tags,
     extra
   };
 }
-function createDefaultSentrySink(nowMs) {
+function createDefaultSentrySink(nowMs, component = "factory-orchestrator") {
   return {
     emit(event) {
-      const payload = JSON.stringify(buildSentryCompatibleEvent(event, nowMs()));
+      const payload = JSON.stringify(buildSentryCompatibleEvent(event, nowMs(), component));
       if (event.level === "error") {
         console.error(payload);
       } else if (event.level === "warning") {
@@ -2764,16 +3187,283 @@ function createDefaultSentrySink(nowMs) {
     }
   };
 }
+
+// src/index.ts
+var PRIVACY_HMAC_DOMAIN = "soleur-factory/v1/privacy";
+var CALLBACK_MAX_BYTES = 64 * 1024;
+var MAIN_GUARD_MAX_BYTES = 16 * 1024;
+var PRIVACY_MAX_BYTES = 16 * 1024;
+var CALLBACK_DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
+var EXPORT_MANIFEST_ALLOWED_BODY_KEYS = new Set(["maxItems", "cursor"]);
+var TERMINAL_RUN_STATUSES = new Set([
+  "succeeded",
+  "failed",
+  "timed_out",
+  "cancelled"
+]);
 function jsonResponse2(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json" }
+    headers: {
+      "content-type": "application/json",
+      "cache-control": "no-store"
+    }
   });
+}
+function parsePrivacyRoute(pathname) {
+  const segments = pathname.split("/");
+  if (segments.length !== 6 || segments[0] !== "" || segments[1] !== "v1" || segments[2] !== "privacy" || segments[3] !== "tenants") {
+    return null;
+  }
+  const rawTenantId = segments[4];
+  const action = segments[5];
+  if (rawTenantId === undefined || rawTenantId.length === 0 || action !== "erase" && action !== "export-manifest") {
+    return null;
+  }
+  return { rawTenantId, action };
+}
+var RAW_DOT_SEGMENT_RE = /(?:^|[\\/])(?:\.|%2e){1,2}(?:[\\/]|$)/i;
+function hasRawDotSegment(rawUrl) {
+  const qIdx = rawUrl.indexOf("?");
+  const hIdx = rawUrl.indexOf("#");
+  const cut = qIdx === -1 ? hIdx : hIdx === -1 ? qIdx : Math.min(qIdx, hIdx);
+  const pathPart = cut === -1 ? rawUrl : rawUrl.slice(0, cut);
+  const schemeEnd = pathPart.indexOf("://");
+  const afterScheme = schemeEnd === -1 ? 0 : schemeEnd + 3;
+  const slashIdx = pathPart.indexOf("/", afterScheme);
+  const backIdx = pathPart.indexOf("\\", afterScheme);
+  const pathStart = slashIdx === -1 ? backIdx : backIdx === -1 ? slashIdx : Math.min(slashIdx, backIdx);
+  if (pathStart === -1)
+    return false;
+  return RAW_DOT_SEGMENT_RE.test(pathPart.slice(pathStart));
+}
+function parseClosedPrivacyBody(bytes, action) {
+  if (bytes.byteLength === 0) {
+    return { ok: true, exportOptions: {} };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(UTF8_DECODER.decode(bytes));
+  } catch {
+    return { ok: false, reason: "invalid_envelope_value" };
+  }
+  if (!isRecord(parsed)) {
+    return { ok: false, reason: "invalid_envelope_value" };
+  }
+  const keys = Object.getOwnPropertyNames(parsed);
+  for (const key of keys) {
+    if (FORBIDDEN_PROTO_KEYS.has(key)) {
+      return { ok: false, reason: "prototype_pollution_refused" };
+    }
+  }
+  switch (action) {
+    case "erase":
+      return keys.length === 0 ? { ok: true, exportOptions: {} } : { ok: false, reason: "unknown_envelope_field_refused" };
+    case "export-manifest": {
+      for (const key of keys) {
+        if (!EXPORT_MANIFEST_ALLOWED_BODY_KEYS.has(key)) {
+          return { ok: false, reason: "unknown_envelope_field_refused" };
+        }
+      }
+      let maxItems;
+      if (parsed["maxItems"] !== undefined) {
+        if (typeof parsed["maxItems"] !== "number") {
+          return { ok: false, reason: "invalid_envelope_value", field: "maxItems" };
+        }
+        maxItems = parsed["maxItems"];
+      }
+      let cursor;
+      if (parsed["cursor"] !== undefined) {
+        if (typeof parsed["cursor"] !== "string") {
+          return { ok: false, reason: "invalid_envelope_value", field: "cursor" };
+        }
+        cursor = parsed["cursor"];
+      }
+      return {
+        ok: true,
+        exportOptions: {
+          ...maxItems !== undefined ? { maxItems } : {},
+          ...cursor !== undefined ? { cursor } : {}
+        }
+      };
+    }
+    default: {
+      const _exhaustive = action;
+      throw new Error(`Unhandled privacy action: ${String(_exhaustive)}`);
+    }
+  }
+}
+function privacyRouteTag(action) {
+  switch (action) {
+    case "erase":
+      return "privacy_erase";
+    case "export-manifest":
+      return "privacy_export_manifest";
+    default: {
+      const _exhaustive = action;
+      throw new Error(`Unhandled privacy action: ${String(_exhaustive)}`);
+    }
+  }
+}
+async function handlePrivacyRequest(request, url, env, state, sink, nowMs) {
+  const privacyRoute = parsePrivacyRoute(url.pathname);
+  if (privacyRoute === null || request.url.includes("?") || request.url.includes("#") || hasRawDotSegment(request.url)) {
+    return jsonResponse2({ reason: "not_found" }, 404);
+  }
+  if (request.method !== "POST") {
+    return jsonResponse2({ reason: "method_not_allowed" }, 405);
+  }
+  const routeTag = privacyRouteTag(privacyRoute.action);
+  const privacySecret = env.PRIVACY_HMAC_SECRET;
+  if (privacySecret === undefined || privacySecret.length === 0) {
+    sink.emit({
+      event: "privacy_not_configured",
+      level: "error",
+      reason: "privacy_not_configured",
+      surface: "privacy_api",
+      extra: { route: routeTag }
+    });
+    return jsonResponse2({ reason: "privacy_not_configured" }, 503);
+  }
+  const read = await readCapped(request, PRIVACY_MAX_BYTES);
+  if (!read.ok) {
+    sink.emit({
+      event: "privacy_payload_refusal",
+      level: "warning",
+      reason: read.reason,
+      surface: "privacy_api",
+      extra: { route: routeTag }
+    });
+    return jsonResponse2({ reason: read.reason }, 413);
+  }
+  try {
+    const privacyNonceStore = env.durableInbox !== undefined ? createDurableNonceStoreAdapter(env.durableInbox, "privacy") : state.privacyNonceStore;
+    const privacyAuth = await verifyCanonicalHmacHeader({
+      domain: PRIVACY_HMAC_DOMAIN,
+      secret: privacySecret,
+      direction: "control-plane-to-worker",
+      method: "POST",
+      path: url.pathname,
+      timestampSec: request.headers.get("x-soleur-timestamp") ?? "",
+      nonce: request.headers.get("x-soleur-nonce") ?? "",
+      opKey: request.headers.get("soleur-op-key") ?? "",
+      executionEpoch: request.headers.get("x-soleur-execution-epoch") ?? "0",
+      bodyBytes: read.bytes,
+      signatureHex: request.headers.get("x-soleur-signature") ?? "",
+      nowMs: nowMs(),
+      nonceStore: privacyNonceStore
+    });
+    if (!privacyAuth.ok) {
+      sink.emit({
+        event: "privacy_auth_refusal",
+        level: "error",
+        reason: privacyAuth.reason,
+        surface: "privacy_api",
+        extra: { route: routeTag }
+      });
+      return jsonResponse2({ reason: privacyAuth.reason }, 401);
+    }
+    const tenantId = assertSegmentId(privacyRoute.rawTenantId, "tenantId");
+    const parsedBody = parseClosedPrivacyBody(read.bytes, privacyRoute.action);
+    if (!parsedBody.ok) {
+      return jsonResponse2({
+        reason: parsedBody.reason,
+        ...parsedBody.field !== undefined ? { field: parsedBody.field } : {}
+      }, 400);
+    }
+    if (env.artifactBucket === undefined) {
+      sink.emit({
+        event: "artifact_bucket_not_configured",
+        level: "error",
+        reason: "artifact_bucket_not_configured",
+        surface: "privacy_api",
+        extra: { route: routeTag }
+      });
+      return jsonResponse2({ reason: "artifact_bucket_not_configured" }, 503);
+    }
+    const store = new CloudflareR2ArtifactStore(env.artifactBucket, sink, nowMs);
+    const tenantIdHash = await sha256HexString(tenantId);
+    switch (privacyRoute.action) {
+      case "erase": {
+        const purge = await store.purgeTenantArtifacts(tenantId);
+        if (!purge.verifiedEmpty) {
+          const incompleteBody = {
+            status: "incomplete",
+            reason: "art17_purge_incomplete",
+            tenantId,
+            deletedCount: purge.deletedCount,
+            pagesScanned: purge.pagesScanned,
+            verifiedEmpty: false,
+            tombstoneInstalled: true,
+            tombstoneExpiresAtIso: purge.tombstoneExpiresAtIso
+          };
+          return jsonResponse2(incompleteBody, 503);
+        }
+        sink.emit({
+          event: "privacy_erase_completed",
+          level: "info",
+          surface: "privacy_api",
+          extra: {
+            route: routeTag,
+            tenantIdHash,
+            deletedCount: purge.deletedCount,
+            pagesScanned: purge.pagesScanned
+          }
+        });
+        const okBody = {
+          status: "erased",
+          tenantId,
+          deletedCount: purge.deletedCount,
+          pagesScanned: purge.pagesScanned,
+          verifiedEmpty: true,
+          tombstoneInstalled: true,
+          tombstoneExpiresAtIso: purge.tombstoneExpiresAtIso
+        };
+        return jsonResponse2(okBody, 200);
+      }
+      case "export-manifest": {
+        const manifest = await store.exportTenantManifest(tenantId, parsedBody.exportOptions);
+        sink.emit({
+          event: "privacy_export_manifest_completed",
+          level: "info",
+          surface: "privacy_api",
+          extra: {
+            route: routeTag,
+            tenantIdHash,
+            artifactCount: manifest.artifacts.length,
+            erased: manifest.erased,
+            truncated: manifest.truncated
+          }
+        });
+        return jsonResponse2(manifest, 200);
+      }
+      default: {
+        const _exhaustive = privacyRoute.action;
+        throw new Error(`Unhandled privacy action: ${String(_exhaustive)}`);
+      }
+    }
+  } catch (err) {
+    if (err instanceof GuardRefusalError) {
+      return jsonResponse2({
+        reason: err.reason,
+        ...err.safeExtra !== undefined ? err.safeExtra : {}
+      }, err.statusCode);
+    }
+    sink.emit({
+      event: "privacy_internal_error",
+      level: "error",
+      reason: "internal_error",
+      surface: "privacy_api",
+      extra: { route: routeTag }
+    });
+    return jsonResponse2({ reason: "internal_error" }, 500);
+  }
 }
 function createWorkerRuntimeState() {
   return {
     callbackNonceStore: new BoundedNonceStore(1e4),
     mainGuardEdgeNonceStore: new BoundedNonceStore(1e4),
+    privacyNonceStore: new BoundedNonceStore(1e4),
     processedCallbacks: new BoundedNonceStore(1e4),
     inFlightCallbacks: new Set
   };
@@ -2794,8 +3484,8 @@ function buildWorkerHandler(env, state) {
           }
           return jsonResponse2({
             status: "ok",
-            surface: "factory-orchestrator-gate1",
-            mode: "contract-harness"
+            surface: "factory-orchestrator-gate2",
+            mode: "staging-qualified"
           });
         }
         case "/v1/callbacks/stage": {
@@ -2887,6 +3577,19 @@ function buildWorkerHandler(env, state) {
             });
             return jsonResponse2({ reason: "stale_execution_epoch" }, 409);
           }
+          if (env.artifactBucket !== undefined) {
+            const store = new CloudflareR2ArtifactStore(env.artifactBucket, sink, nowMs);
+            if (await store.isTenantErased(run.tenantId)) {
+              sink.emit({
+                event: "callback_refusal",
+                level: "warning",
+                reason: "tenant_erased",
+                surface: "worker_callback",
+                runId: run.runId
+              });
+              return jsonResponse2({ reason: "tenant_erased" }, 410);
+            }
+          }
           const dedupKey = `${run.runId}:${opKey}:${cleanPayload.executionEpoch}`;
           if (env.durableInbox !== undefined) {
             const claim = await env.durableInbox.claimCallback(dedupKey, currentNowMs, 60000);
@@ -2929,6 +3632,9 @@ function buildWorkerHandler(env, state) {
           }
         }
         default: {
+          if (url.pathname.startsWith("/v1/privacy/")) {
+            return handlePrivacyRequest(request, url, env, state, sink, nowMs);
+          }
           if (url.pathname.startsWith("/v1/main-guard/")) {
             if (request.method !== "POST") {
               return jsonResponse2({ reason: "method_not_allowed" }, 405);
@@ -3051,11 +3757,15 @@ class CallbackInboxDOEntrypoint {
 
 class FactoryRunWorkflowEntrypoint extends WorkflowEntrypoint {
   async run(event, step) {
+    const telemetry = createDefaultSentrySink(() => Date.now());
+    const artifactStore = new CloudflareR2ArtifactStore(adaptCfR2Bucket(this.env.ARTIFACT_BUCKET, "eu"), telemetry);
     const workflow = new FactoryRunWorkflow({
       dispatchUrl: this.env.FACTORY_STAGING_DISPATCH_URL,
       accessClientId: this.env.FACTORY_STAGING_ACCESS_CLIENT_ID,
       accessClientSecret: this.env.FACTORY_STAGING_ACCESS_CLIENT_SECRET,
       hmacSecret: this.env.FACTORY_DISPATCH_HMAC_SECRET,
+      telemetry,
+      isTenantErased: (tenantId) => artifactStore.isTenantErased(tenantId),
       tunnelFetcher: {
         fetch: (input, init) => fetch(input, { ...init, redirect: "error" })
       },
@@ -3099,21 +3809,25 @@ class FactoryRunWorkflowEntrypoint extends WorkflowEntrypoint {
   }
 }
 function toWorkerEnv(env) {
+  const telemetry = createDefaultSentrySink(() => Date.now());
   const durableInbox = new CloudflareDurableCallbackInboxClient({
     namespace: env.CALLBACK_INBOX_DO,
     shardKey: "factory-inbox-eu-v1",
-    internalSecret: env.MAIN_GUARD_INTERNAL_SECRET
+    internalSecret: env.MAIN_GUARD_INTERNAL_SECRET,
+    telemetry
   });
   const orchestrator = new CloudflareOrchestratorAdapter(env.FACTORY_WORKFLOW, "eu");
   return {
     WORKER_ORIGIN: env.WORKER_ORIGIN,
     CALLBACK_HMAC_SECRET: env.CALLBACK_HMAC_SECRET,
     MAIN_GUARD_INTERNAL_SECRET: env.MAIN_GUARD_INTERNAL_SECRET,
+    ...env.PRIVACY_HMAC_SECRET !== undefined ? { PRIVACY_HMAC_SECRET: env.PRIVACY_HMAC_SECRET } : {},
     orchestrator,
     mainGuardNamespace: env.MAIN_GUARD_DO,
     compoundingQueue: adaptCfQueueBinding(env.COMPOUNDING_QUEUE, "eu"),
     artifactBucket: adaptCfR2Bucket(env.ARTIFACT_BUCKET, "eu"),
-    durableInbox
+    durableInbox,
+    telemetry
   };
 }
 var cf_entrypoint_default = {

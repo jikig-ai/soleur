@@ -48,11 +48,11 @@ last_updated: 2026-12-14
 
         <p>The Soleur plugin is source-available and runs self-hosted on Claude Code, Grok Build, Codex, Devin CLI, OpenCode, and Google Antigravity CLI today &mdash; the same {{ stats.agents }} agents and {{ stats.skills }} skills on each. Keep your knowledge base as plain files on your own machine, and pay your own model usage. Founders who would rather have Soleur run their SaaS engineering for them, with their approval on every production release, can <a href="/pricing/#apply">apply as a Beta Tester</a> instead.</p>
 
-        <p>The blocks below install Soleur on each harness. The <a href="https://docs.claude.com/en/docs/claude-code" rel="noopener noreferrer">Claude Code</a> path is the one with a published marketplace; the other five install from this repository and each has its own setup guide. Every harness needs its own session: nothing is shared between them.</p>
+        <p>Choose your harness below. <a href="https://docs.claude.com/en/docs/claude-code" rel="noopener noreferrer">Claude Code</a> and Codex each have a dedicated marketplace. The other four install from this repository. Start a separate session for each harness.</p>
 
         <h3 class="section-subtitle">Claude Code</h3>
 
-        <p>Self-hosted in Claude Code: signed in with your Claude plan or an Anthropic API key. This is the path with the published marketplace, and <strong>two commands</strong> is all it takes.</p>
+        <p>For self-hosted Soleur in Claude Code, sign in with your Claude plan or an Anthropic API key, then run these <strong>two commands</strong>.</p>
 
         <!-- verified: 2026-08-12 source: https://code.claude.com/docs/en/plugins -->
         <div class="quickstart-code">
@@ -74,15 +74,21 @@ grok            # interactive session</code></pre>
 
         <h3 class="section-subtitle">Codex</h3>
 
-        <p>Codex installs from a marketplace defined in this repository:</p>
+        <p>The Codex marketplace delivers the latest tested skills and hooks separately. If you already use Soleur, follow the <a href="{{ site.github }}/blob/main/knowledge-base/engineering/codex-onboarding.md#migrate-an-existing-installation" rel="noopener noreferrer">migration guide</a> first.</p>
 
-        <!-- verified: 2026-09-11 source: knowledge-base/engineering/codex-onboarding.md -->
+        <!-- verified: 2026-12-14 source: knowledge-base/engineering/codex-onboarding.md -->
         <div class="quickstart-code">
-          <pre><code>codex plugin marketplace add jikig-ai/soleur --sparse .agents/plugins --sparse plugins/soleur
-codex plugin add soleur@soleur</code></pre>
+          <pre><code>codex plugin marketplace add \
+  jikig-ai/soleur \
+  --ref codex-marketplace \
+  --sparse .agents/plugins \
+  --sparse plugins &amp;&amp;
+  codex plugin add \
+    soleur-hooks@soleur-codex &amp;&amp;
+  codex plugin add soleur@soleur-codex</code></pre>
         </div>
 
-        <p>Then read the <a href="{{ site.github }}/blob/main/knowledge-base/engineering/codex-onboarding.md" rel="noopener noreferrer">Codex setup guide</a> for local development, updates, and compatibility details.</p>
+        <p>Start a new session and review <code>soleur-hooks</code> in <code>/hooks</code>. Skill updates keep those approvals. The <a href="{{ site.github }}/blob/main/knowledge-base/engineering/codex-onboarding.md" rel="noopener noreferrer">Codex setup guide</a> shows how to verify the installation and review changes to the hooks.</p>
 
         <h3 class="section-subtitle">Devin CLI</h3>
 

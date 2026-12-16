@@ -2207,17 +2207,20 @@ if jump_infra '  default     = ["web-2"]' '  default     = ["web-1", "bastion"]'
 else cases=$((cases + 1)); fail "jump: the web holder moved (did not land)" "$(cat "$WORK/ji.out")"; fi
 sed 's/^ssh_source_ip .*/ssh_source_ip 10.0.1.12/' "$JUMP_LOCK" > "$WORK/lock.bad"
 EXPECT="ssh_source_ip" check "jump: a lock naming another source" RED python3 "$LINT" jump "$DIR" "$WORK/lock.bad"
-# (#12867 J-b2, R11 / U7) Birth-input freeze while local.jump_holder == bastion: while the committed holder is
+# (#12867 J-b2, R11 / U7; #10582 G1b PR-C) Birth-input freeze while local.jump_holder == bastion: while the committed holder is
 # bastion, bastion-jump-inputs.lock must match both the derived jump values AND the J-b2 pinned sha256 (so a PR cannot
-# edit variables.tf + lock together without draining via J-c first), and resource "tls_private_key" "ci_ssh" in
-# ci-ssh-key.tf must match its J-b2 pinned sha256. Inert while the committed holder is not bastion, so J-c does not
-# touch this file. scripts/jump-flip-preflight.sh it_r11_lock_row pins this file's call to jump_holder_committed.
+# edit variables.tf + lock together without draining via J-c first), and the ci_ssh_public_keys/ci_ssh_pubkey locals slice in
+# ci-ssh-key.tf (which feeds bastion.tf's jump_authorized_key; previously resource "tls_private_key" "ci_ssh") must match its
+# pinned sha256. Inert while the committed holder is not bastion, so J-c does not touch this file.
+# scripts/jump-flip-preflight.sh it_r11_lock_row pins this file's call to jump_holder_committed.
 # shellcheck source=../../../scripts/lib/jump-holder.sh
 source "$ROOT/scripts/lib/jump-holder.sh" || harness "jump-holder.sh did not load"
+# shellcheck source=../../../tests/scripts/lib/hcl-effective-text.sh
+source "$ROOT/tests/scripts/lib/hcl-effective-text.sh" || harness "hcl-effective-text.sh did not load"
 R11_LOCK_SHA256="20506d46e55a7a55e8b8cfe8d6ab154f07f8845022f3ed4c526e32b938ae532a"
-R11_CISSH_SHA256="6b7f46dfc7fa6987523d82d8724081113c297df8394a115ecd5cabfcf9b8ef42"
+R11_CISSH_SHA256="3e84750ebda6bae12ba52612d00263654a4cbfc43feb0e043f956ef204af9527"
 r11_lock_freeze() { # <repo-root> <infra-dir> <lock-file>
-  local h lock_sha ci_block ci_sha
+  local h lock_sha ci_block ci_sha n_keys n_pub f eff_f
   h="$(jump_holder_committed "$1")" || { echo "r11: jump_holder_committed refused"; return 1; }
   if [[ "$h" == bastion ]]; then
     python3 "$LINT" jump "$2" "$3" || { echo "r11: bastion holds jump and bastion-jump-inputs.lock drifted from derived values (merge J-c first)"; return 1; }
@@ -2227,11 +2230,22 @@ r11_lock_freeze() { # <repo-root> <infra-dir> <lock-file>
       return 1
     fi
     [[ -f "$2/ci-ssh-key.tf" ]] || { echo "r11: missing $2/ci-ssh-key.tf"; return 1; }
-    ci_block="$(awk '/^resource "tls_private_key" "ci_ssh" \{/{f=1} f{print} f && /^\}/{exit}' "$2/ci-ssh-key.tf")"
-    [[ -n "$ci_block" ]] || { echo "r11: resource tls_private_key.ci_ssh missing from ci-ssh-key.tf"; return 1; }
+    n_keys=0; n_pub=0
+    for f in "$2"/*.tf; do
+      [[ -f "$f" ]] || continue
+      eff_f="$(strip_comments "$f")"
+      n_keys=$((n_keys + $(grep -cE '^[[:space:]]*ci_ssh_public_keys[[:space:]]*=' <<<"$eff_f" || true)))
+      n_pub=$((n_pub + $(grep -cE '^[[:space:]]*ci_ssh_pubkey[[:space:]]*=' <<<"$eff_f" || true)))
+    done
+    if [[ "$n_keys" -ne 1 || "$n_pub" -ne 1 ]]; then
+      echo "r11: expected exactly 1 effective ci_ssh_public_keys and 1 ci_ssh_pubkey across $2/*.tf (got keys=$n_keys pub=$n_pub)"
+      return 1
+    fi
+    ci_block="$(strip_comments "$2/ci-ssh-key.tf" | awk '/^[[:space:]]*ci_ssh_public_keys[[:space:]]*=/{f=1} f && NF{print} f && /^[[:space:]]*ci_ssh_pubkey[[:space:]]*=/{exit}')"
+    [[ -n "$ci_block" ]] || { echo "r11: ci_ssh_public_keys/ci_ssh_pubkey slice missing from ci-ssh-key.tf"; return 1; }
     ci_sha="$(printf '%s\n' "$ci_block" | sha256sum | awk '{print $1}')"
     if [[ "$ci_sha" != "$R11_CISSH_SHA256" ]]; then
-      echo "r11: bastion holds jump and tls_private_key.ci_ssh block hash drifted ($ci_sha != $R11_CISSH_SHA256; merge J-c first)"
+      echo "r11: bastion holds jump and ci_ssh_public_keys/ci_ssh_pubkey slice hash drifted ($ci_sha != $R11_CISSH_SHA256; merge J-c first)"
       return 1
     fi
   fi
@@ -2251,14 +2265,38 @@ mutate "$DIR/variables.tf" "$R11_COUP/variables.tf" "$WEB2_LINE" "$WEB2_LINE
     \"web-3\" = { location = \"hel1\", private_ip = \"10.0.1.12\", lb_weight = 1 }" > "$WORK/r11-coup.out" \
   && sed 's/^jump_targets \(.*\) 10\.0\.1\.20$/jump_targets \1 10.0.1.12 10.0.1.20/' "$JUMP_LOCK" > "$WORK/lock.coup"
 EXPECT="bastion-jump-inputs.lock hash drifted" check "jump R11: co-updated variables+lock under bastion fails RED (pinned lock hash)" RED r11_lock_freeze "$R11_BASTION_ROOT" "$R11_COUP" "$WORK/lock.coup"
-# Mutated tls_private_key.ci_ssh block in ci-ssh-key.tf must RED under bastion.
+# Mutated ci_ssh_public_keys/ci_ssh_pubkey slice in ci-ssh-key.tf must RED under bastion.
 R11_CIKEY="$WORK/r11-cikey"
 mkdir -p "$R11_CIKEY"
 cp "$DIR/variables.tf" "$R11_CIKEY/variables.tf"
 cp "$DIR/git-data.tf" "$R11_CIKEY/git-data.tf"
 cp "$DIR/bastion-hostkey-proof.sh" "$R11_CIKEY/bastion-hostkey-proof.sh"
-sed 's/algorithm = "ED25519"/algorithm = "RSA"/' "$DIR/ci-ssh-key.tf" > "$R11_CIKEY/ci-ssh-key.tf"
-EXPECT="tls_private_key.ci_ssh block hash drifted" check "jump R11: mutated tls_private_key.ci_ssh block under bastion fails RED" RED r11_lock_freeze "$R11_BASTION_ROOT" "$R11_CIKEY" "$JUMP_LOCK"
+sed 's/ssh-ed25519 /ssh-rsa /' "$DIR/ci-ssh-key.tf" > "$R11_CIKEY/ci-ssh-key.tf"
+EXPECT="ci_ssh_public_keys/ci_ssh_pubkey slice hash drifted" check "jump R11: mutated ci_ssh_public_keys/ci_ssh_pubkey slice under bastion fails RED" RED r11_lock_freeze "$R11_BASTION_ROOT" "$R11_CIKEY" "$JUMP_LOCK"
+# Mutated ci_ssh_pubkey index ([0] -> [1], bastion-drift flip) must RED under bastion.
+R11_CIIDX="$WORK/r11-ciidx"
+mkdir -p "$R11_CIIDX"
+cp "$DIR/variables.tf" "$R11_CIIDX/variables.tf"
+cp "$DIR/git-data.tf" "$R11_CIIDX/git-data.tf"
+cp "$DIR/bastion-hostkey-proof.sh" "$R11_CIIDX/bastion-hostkey-proof.sh"
+sed 's/local\.ci_ssh_public_keys\[0\]/local.ci_ssh_public_keys[1]/' "$DIR/ci-ssh-key.tf" > "$R11_CIIDX/ci-ssh-key.tf"
+EXPECT="ci_ssh_public_keys/ci_ssh_pubkey slice hash drifted" check "jump R11: mutated ci_ssh_pubkey index [0]->[1] under bastion fails RED" RED r11_lock_freeze "$R11_BASTION_ROOT" "$R11_CIIDX" "$JUMP_LOCK"
+# Comment-wrapped original slice + replacement declaration below must RED under bastion (kills /* ... */ decoy bypass).
+R11_CICMT="$WORK/r11-cicmt"
+mkdir -p "$R11_CICMT"
+cp "$DIR/variables.tf" "$R11_CICMT/variables.tf"
+cp "$DIR/git-data.tf" "$R11_CICMT/git-data.tf"
+cp "$DIR/bastion-hostkey-proof.sh" "$R11_CICMT/bastion-hostkey-proof.sh"
+python3 - "$DIR/ci-ssh-key.tf" "$R11_CICMT/ci-ssh-key.tf" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+a = s.index("  ci_ssh_public_keys = [")
+b = s.index("\n", s.index("  ci_ssh_pubkey = ")) + 1
+orig = s[a:b]
+repl = '  ci_ssh_public_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMutatedKey00000000000000000000000000000000"]\n  ci_ssh_pubkey = trimspace(local.ci_ssh_public_keys[0])\n'
+open(sys.argv[2], "w").write(s[:a] + "/*\n" + orig + "*/\n" + repl + s[b:])
+PY
+EXPECT="ci_ssh_public_keys/ci_ssh_pubkey slice hash drifted" check "jump R11: /* ... */ wrapped original slice + redeclared keys under bastion fails RED" RED r11_lock_freeze "$R11_BASTION_ROOT" "$R11_CICMT" "$JUMP_LOCK"
 R11_WEB_ROOT="$WORK/r11-web"
 mkdir -p "$R11_WEB_ROOT/apps/web-platform/infra"
 printf 'locals {\n  jump_holder = "web-3"\n}\n' > "$R11_WEB_ROOT/apps/web-platform/infra/tunnel.tf"
@@ -2674,9 +2712,10 @@ echo
 # baseline's nft -c row under the same condition. +5 (CTO Q1): the connector-on stored budget row and the four
 # prose-block mutants (P1-P4). +2 (#13782 D4): the connector-on webhook TLS trust-anchor row and its deferred mutant. +2 (#13782 review F5): the rehearsal render-key parity row and its mutant.
 # +7 (#12867 J-b2 R11/U7): live freeze check, bastion+drifted lock RED, co-updated lock+vars RED, mutated ci_ssh RED, non-bastion lock/ci_ssh inert PASS, unreadable holder RED.
+# +2 (#10582 G1b PR-C review): R11 ci_ssh_pubkey index-flip RED + /* ... */ comment-wrapped decoy RED.
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((472 + 3 * NFT_RAN))
+MIN_CASES=$((474 + 3 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

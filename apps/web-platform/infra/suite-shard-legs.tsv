@@ -178,8 +178,6 @@ apps/web-platform/infra/scripts/g1b-ssh-trio-bootstrap.test.sh	1
 apps/web-platform/infra/scripts/gen-github-egress-cidr.test.sh	3
 apps/web-platform/infra/scripts/jump-dial-probe.test.sh	1
 apps/web-platform/infra/scripts/sigpipe-triage-feasibility.test.sh	1
-apps/web-platform/infra/scripts/sync-ci-ssh-access-token.test.sh	1
-apps/web-platform/infra/scripts/untaint-git-data-primary-ip.test.sh	1
 apps/web-platform/infra/seo-redirect-monitors.test.sh	3
 apps/web-platform/infra/server-tf-set-e.test.sh	3
 apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh	3

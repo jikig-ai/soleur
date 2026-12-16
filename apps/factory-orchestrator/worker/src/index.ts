@@ -1,33 +1,40 @@
 /**
- * Gate 1 FactoryOrchestratorWorker entry point (`export default { fetch, queue }`,
+ * ADR-344 FactoryOrchestratorWorker entry point (`export default { fetch, queue }`,
  * named exports `FactoryRunWorkflow` & `MainGuardDO`).
  *
  * Security & observability invariants:
  * - Pinned `WORKER_ORIGIN` verification (`404` on mismatch).
- * - Streaming `readCapped()` body limit (`64 KB` callbacks, `16 KB` main-guard)
+ * - Streaming `readCapped()` body limit (`64 KB` callbacks, `16 KB` main-guard & privacy)
  *   protecting against chunked transfer bodies without `Content-Length`.
- * - Strict auth-before-lookup ordering on `/v1/callbacks/stage` and Worker-edge
- *   HMAC verification before `idFromName(repoId)` on `/v1/main-guard/*`.
+ * - Strict auth-before-lookup ordering on `/v1/callbacks/stage`, `/v1/privacy/*`
+ *   (dedicated `PRIVACY_HMAC_SECRET`, fail-closed `503` when absent), and
+ *   Worker-edge HMAC verification before `idFromName(repoId)` on `/v1/main-guard/*`.
  * - Exact `executionEpoch === currentExecutionEpoch` + full run ownership check
- *   (`tenantId`, `projectId`, `stage`, `stageAttempt`, `opKey`), synchronous
- *   in-flight + bounded callback inbox dedup, and `409 run_already_terminal`.
- * - Allowlisted Sentry-compatible structured error telemetry (wired by default
- *   when `env.telemetry` is omitted; never echoes secrets/PII).
+ *   (`tenantId`, `projectId`, `stage`, `stageAttempt`, `opKey`), fail-closed
+ *   `isTenantErased()` check (`410 tenant_erased`), synchronous in-flight +
+ *   bounded callback inbox dedup, and `409 run_already_terminal`.
+ * - Allowlisted structured error/audit telemetry (wired by default when
+ *   `env.telemetry` is omitted; never echoes secrets or raw `tenantId` on privacy paths).
  */
 
 import {
+  FORBIDDEN_PROTO_KEYS,
   GuardRefusalError,
   UTF8_DECODER,
   assertMinimalOrchestratorPayload,
   assertSegmentId,
+  isRecord,
   readCapped,
   type CompoundingMessage,
+  type GuardRefusalReason,
   type MinimalOrchestratorEnvelope,
   type OrchestratorProvider,
+  type PrivacyEraseResponse,
   type RunState,
   type RunStateRepository,
   type TelemetryEvent,
   type TelemetrySink,
+  type TenantManifestExportOptions,
 } from "./contracts.ts";
 import {
   createDurableNonceStoreAdapter,
@@ -36,22 +43,29 @@ import {
 import {
   CloudflareR2ArtifactStore,
   processCompoundingBatch,
+  sha256HexString,
   type QueueBatchPort,
   type QueueBindingPort,
   type R2BucketPort,
 } from "./compounding-pipeline.ts";
 import { MAIN_GUARD_HMAC_DOMAIN, MainGuardDO, type MainGuardDONamespace } from "./main-guard-do.ts";
+import { buildSentryCompatibleEvent, createDefaultSentrySink } from "./telemetry.ts";
 import {
   BoundedNonceStore,
   FactoryRunWorkflow,
   verifyCanonicalHmacHeader,
 } from "./workflow.ts";
 
-export { FactoryRunWorkflow, MainGuardDO, readCapped };
+/** Dedicated cryptographic HMAC domain for Worker privacy endpoints (EC-4). */
+export const PRIVACY_HMAC_DOMAIN = "soleur-factory/v1/privacy";
+
+export { FactoryRunWorkflow, MainGuardDO, buildSentryCompatibleEvent, readCapped };
 
 const CALLBACK_MAX_BYTES = 64 * 1024;
 const MAIN_GUARD_MAX_BYTES = 16 * 1024;
+const PRIVACY_MAX_BYTES = 16 * 1024;
 const CALLBACK_DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
+const EXPORT_MANIFEST_ALLOWED_BODY_KEYS: ReadonlySet<string> = new Set(["maxItems", "cursor"]);
 const TERMINAL_RUN_STATUSES: ReadonlySet<RunState["status"]> = new Set([
   "succeeded",
   "failed",
@@ -63,6 +77,7 @@ export interface FactoryWorkerEnv {
   readonly WORKER_ORIGIN: string;
   readonly CALLBACK_HMAC_SECRET: string;
   readonly MAIN_GUARD_INTERNAL_SECRET: string;
+  readonly PRIVACY_HMAC_SECRET?: string;
   readonly orchestrator?: OrchestratorProvider;
   readonly runRepo?: RunStateRepository;
   readonly mainGuardNamespace?: MainGuardDONamespace;
@@ -73,69 +88,332 @@ export interface FactoryWorkerEnv {
   readonly nowMs?: () => number;
 }
 
-/** Allowlisted Sentry-compatible event builder (mirrors apps/keyward/worker/src/telemetry.js). */
-export function buildSentryCompatibleEvent(event: TelemetryEvent, nowMs: number): Readonly<{
-  readonly event_id: string;
-  readonly timestamp: number;
-  readonly platform: "javascript";
-  readonly logger: "factory-orchestrator";
-  readonly level: TelemetryEvent["level"];
-  readonly tags: Readonly<Record<string, string>>;
-  readonly extra: Readonly<Record<string, string | number | boolean>>;
-}> {
-  const tags: Record<string, string> = {
-    component: "factory-orchestrator",
-    event: event.event.slice(0, 100),
-  };
-  if (event.reason !== undefined) tags["reason"] = event.reason.slice(0, 100);
-  if (event.surface !== undefined) tags["surface"] = event.surface.slice(0, 64);
-
-  const extra: Record<string, string | number | boolean> = {};
-  if (event.runId !== undefined) extra["runId"] = event.runId.slice(0, 64);
-  if (event.repoId !== undefined) extra["repoId"] = event.repoId.slice(0, 64);
-  if (event.tenantId !== undefined) extra["tenantId"] = event.tenantId.slice(0, 64);
-  if (event.extra !== undefined) {
-    for (const [k, v] of Object.entries(event.extra)) {
-      extra[k] = typeof v === "string" ? v.slice(0, 128) : v;
-    }
-  }
-
-  return {
-    event_id: crypto.randomUUID().replace(/-/g, ""),
-    timestamp: nowMs / 1000,
-    platform: "javascript",
-    logger: "factory-orchestrator",
-    level: event.level,
-    tags,
-    extra,
-  };
-}
-
-function createDefaultSentrySink(nowMs: () => number): TelemetrySink {
-  return {
-    emit(event: TelemetryEvent): void {
-      const payload = JSON.stringify(buildSentryCompatibleEvent(event, nowMs()));
-      if (event.level === "error") {
-        console.error(payload);
-      } else if (event.level === "warning") {
-        console.warn(payload);
-      } else {
-        console.info(payload);
-      }
-    },
-  };
-}
-
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      "cache-control": "no-store",
+    },
   });
+}
+
+type PrivacyAction = "erase" | "export-manifest";
+
+/**
+ * Strict 6-segment route matcher for `/v1/privacy/tenants/<rawTenantId>/(erase|export-manifest)`.
+ * Deliberately skips `decodeURIComponent` so percent-encoded traversal segments fail `assertSegmentId`.
+ */
+function parsePrivacyRoute(
+  pathname: string,
+): { readonly rawTenantId: string; readonly action: PrivacyAction } | null {
+  const segments = pathname.split("/");
+  if (
+    segments.length !== 6 ||
+    segments[0] !== "" ||
+    segments[1] !== "v1" ||
+    segments[2] !== "privacy" ||
+    segments[3] !== "tenants"
+  ) {
+    return null;
+  }
+  const rawTenantId = segments[4];
+  const action = segments[5];
+  if (
+    rawTenantId === undefined ||
+    rawTenantId.length === 0 ||
+    (action !== "erase" && action !== "export-manifest")
+  ) {
+    return null;
+  }
+  return { rawTenantId, action };
+}
+
+const RAW_DOT_SEGMENT_RE = /(?:^|[\\/])(?:\.|%2e){1,2}(?:[\\/]|$)/i;
+
+function hasRawDotSegment(rawUrl: string): boolean {
+  const qIdx = rawUrl.indexOf("?");
+  const hIdx = rawUrl.indexOf("#");
+  const cut =
+    qIdx === -1 ? hIdx : hIdx === -1 ? qIdx : Math.min(qIdx, hIdx);
+  const pathPart = cut === -1 ? rawUrl : rawUrl.slice(0, cut);
+  const schemeEnd = pathPart.indexOf("://");
+  const afterScheme = schemeEnd === -1 ? 0 : schemeEnd + 3;
+  const slashIdx = pathPart.indexOf("/", afterScheme);
+  const backIdx = pathPart.indexOf("\\", afterScheme);
+  const pathStart =
+    slashIdx === -1 ? backIdx : backIdx === -1 ? slashIdx : Math.min(slashIdx, backIdx);
+  if (pathStart === -1) return false;
+  return RAW_DOT_SEGMENT_RE.test(pathPart.slice(pathStart));
+}
+
+function parseClosedPrivacyBody(
+  bytes: Uint8Array,
+  action: PrivacyAction,
+):
+  | { readonly ok: true; readonly exportOptions: TenantManifestExportOptions }
+  | { readonly ok: false; readonly reason: GuardRefusalReason; readonly field?: string } {
+  if (bytes.byteLength === 0) {
+    return { ok: true, exportOptions: {} };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(UTF8_DECODER.decode(bytes));
+  } catch {
+    return { ok: false, reason: "invalid_envelope_value" };
+  }
+  if (!isRecord(parsed)) {
+    return { ok: false, reason: "invalid_envelope_value" };
+  }
+  const keys = Object.getOwnPropertyNames(parsed);
+  for (const key of keys) {
+    if (FORBIDDEN_PROTO_KEYS.has(key)) {
+      return { ok: false, reason: "prototype_pollution_refused" };
+    }
+  }
+  switch (action) {
+    case "erase":
+      return keys.length === 0
+        ? { ok: true, exportOptions: {} }
+        : { ok: false, reason: "unknown_envelope_field_refused" };
+    case "export-manifest": {
+      for (const key of keys) {
+        if (!EXPORT_MANIFEST_ALLOWED_BODY_KEYS.has(key)) {
+          return { ok: false, reason: "unknown_envelope_field_refused" };
+        }
+      }
+      let maxItems: number | undefined;
+      if (parsed["maxItems"] !== undefined) {
+        if (typeof parsed["maxItems"] !== "number") {
+          return { ok: false, reason: "invalid_envelope_value", field: "maxItems" };
+        }
+        maxItems = parsed["maxItems"];
+      }
+      let cursor: string | undefined;
+      if (parsed["cursor"] !== undefined) {
+        if (typeof parsed["cursor"] !== "string") {
+          return { ok: false, reason: "invalid_envelope_value", field: "cursor" };
+        }
+        cursor = parsed["cursor"];
+      }
+      return {
+        ok: true,
+        exportOptions: {
+          ...(maxItems !== undefined ? { maxItems } : {}),
+          ...(cursor !== undefined ? { cursor } : {}),
+        },
+      };
+    }
+    default: {
+      const _exhaustive: never = action;
+      throw new Error(`Unhandled privacy action: ${String(_exhaustive)}`);
+    }
+  }
+}
+
+function privacyRouteTag(action: PrivacyAction): string {
+  switch (action) {
+    case "erase":
+      return "privacy_erase";
+    case "export-manifest":
+      return "privacy_export_manifest";
+    default: {
+      const _exhaustive: never = action;
+      throw new Error(`Unhandled privacy action: ${String(_exhaustive)}`);
+    }
+  }
+}
+
+async function handlePrivacyRequest(
+  request: Request,
+  url: URL,
+  env: FactoryWorkerEnv,
+  state: WorkerRuntimeState,
+  sink: TelemetrySink,
+  nowMs: () => number,
+): Promise<Response> {
+  const privacyRoute = parsePrivacyRoute(url.pathname);
+  if (
+    privacyRoute === null ||
+    request.url.includes("?") ||
+    request.url.includes("#") ||
+    hasRawDotSegment(request.url)
+  ) {
+    return jsonResponse({ reason: "not_found" }, 404);
+  }
+  if (request.method !== "POST") {
+    return jsonResponse({ reason: "method_not_allowed" }, 405);
+  }
+
+  const routeTag = privacyRouteTag(privacyRoute.action);
+  const privacySecret = env.PRIVACY_HMAC_SECRET;
+  if (privacySecret === undefined || privacySecret.length === 0) {
+    sink.emit({
+      event: "privacy_not_configured",
+      level: "error",
+      reason: "privacy_not_configured",
+      surface: "privacy_api",
+      extra: { route: routeTag },
+    });
+    return jsonResponse({ reason: "privacy_not_configured" }, 503);
+  }
+
+  const read = await readCapped(request, PRIVACY_MAX_BYTES);
+  if (!read.ok) {
+    sink.emit({
+      event: "privacy_payload_refusal",
+      level: "warning",
+      reason: read.reason,
+      surface: "privacy_api",
+      extra: { route: routeTag },
+    });
+    return jsonResponse({ reason: read.reason }, 413);
+  }
+
+  try {
+    // Auth-before-lookup: verify directional PRIVACY_HMAC_DOMAIN HMAC using dedicated
+    // PRIVACY_HMAC_SECRET before validating tenantId or touching R2.
+    const privacyNonceStore =
+      env.durableInbox !== undefined
+        ? createDurableNonceStoreAdapter(env.durableInbox, "privacy")
+        : state.privacyNonceStore;
+    const privacyAuth = await verifyCanonicalHmacHeader({
+      domain: PRIVACY_HMAC_DOMAIN,
+      secret: privacySecret,
+      direction: "control-plane-to-worker",
+      method: "POST",
+      path: url.pathname,
+      timestampSec: request.headers.get("x-soleur-timestamp") ?? "",
+      nonce: request.headers.get("x-soleur-nonce") ?? "",
+      opKey: request.headers.get("soleur-op-key") ?? "",
+      executionEpoch: request.headers.get("x-soleur-execution-epoch") ?? "0",
+      bodyBytes: read.bytes,
+      signatureHex: request.headers.get("x-soleur-signature") ?? "",
+      nowMs: nowMs(),
+      nonceStore: privacyNonceStore,
+    });
+    if (!privacyAuth.ok) {
+      sink.emit({
+        event: "privacy_auth_refusal",
+        level: "error",
+        reason: privacyAuth.reason,
+        surface: "privacy_api",
+        extra: { route: routeTag },
+      });
+      return jsonResponse({ reason: privacyAuth.reason }, 401);
+    }
+
+    const tenantId = assertSegmentId(privacyRoute.rawTenantId, "tenantId");
+
+    const parsedBody = parseClosedPrivacyBody(read.bytes, privacyRoute.action);
+    if (!parsedBody.ok) {
+      return jsonResponse(
+        {
+          reason: parsedBody.reason,
+          ...(parsedBody.field !== undefined ? { field: parsedBody.field } : {}),
+        },
+        400,
+      );
+    }
+
+    if (env.artifactBucket === undefined) {
+      sink.emit({
+        event: "artifact_bucket_not_configured",
+        level: "error",
+        reason: "artifact_bucket_not_configured",
+        surface: "privacy_api",
+        extra: { route: routeTag },
+      });
+      return jsonResponse({ reason: "artifact_bucket_not_configured" }, 503);
+    }
+
+    const store = new CloudflareR2ArtifactStore(env.artifactBucket, sink, nowMs);
+    const tenantIdHash = await sha256HexString(tenantId);
+
+    switch (privacyRoute.action) {
+      case "erase": {
+        const purge = await store.purgeTenantArtifacts(tenantId);
+        if (!purge.verifiedEmpty) {
+          const incompleteBody: PrivacyEraseResponse = {
+            status: "incomplete",
+            reason: "art17_purge_incomplete",
+            tenantId,
+            deletedCount: purge.deletedCount,
+            pagesScanned: purge.pagesScanned,
+            verifiedEmpty: false,
+            tombstoneInstalled: true,
+            tombstoneExpiresAtIso: purge.tombstoneExpiresAtIso,
+          };
+          return jsonResponse(incompleteBody, 503);
+        }
+        sink.emit({
+          event: "privacy_erase_completed",
+          level: "info",
+          surface: "privacy_api",
+          extra: {
+            route: routeTag,
+            tenantIdHash,
+            deletedCount: purge.deletedCount,
+            pagesScanned: purge.pagesScanned,
+          },
+        });
+        const okBody: PrivacyEraseResponse = {
+          status: "erased",
+          tenantId,
+          deletedCount: purge.deletedCount,
+          pagesScanned: purge.pagesScanned,
+          verifiedEmpty: true,
+          tombstoneInstalled: true,
+          tombstoneExpiresAtIso: purge.tombstoneExpiresAtIso,
+        };
+        return jsonResponse(okBody, 200);
+      }
+      case "export-manifest": {
+        const manifest = await store.exportTenantManifest(tenantId, parsedBody.exportOptions);
+        sink.emit({
+          event: "privacy_export_manifest_completed",
+          level: "info",
+          surface: "privacy_api",
+          extra: {
+            route: routeTag,
+            tenantIdHash,
+            artifactCount: manifest.artifacts.length,
+            erased: manifest.erased,
+            truncated: manifest.truncated,
+          },
+        });
+        return jsonResponse(manifest, 200);
+      }
+      default: {
+        const _exhaustive: never = privacyRoute.action;
+        throw new Error(`Unhandled privacy action: ${String(_exhaustive)}`);
+      }
+    }
+  } catch (err) {
+    if (err instanceof GuardRefusalError) {
+      return jsonResponse(
+        {
+          reason: err.reason,
+          ...(err.safeExtra !== undefined ? err.safeExtra : {}),
+        },
+        err.statusCode,
+      );
+    }
+    sink.emit({
+      event: "privacy_internal_error",
+      level: "error",
+      reason: "internal_error",
+      surface: "privacy_api",
+      extra: { route: routeTag },
+    });
+    return jsonResponse({ reason: "internal_error" }, 500);
+  }
 }
 
 interface WorkerRuntimeState {
   readonly callbackNonceStore: BoundedNonceStore;
   readonly mainGuardEdgeNonceStore: BoundedNonceStore;
+  readonly privacyNonceStore: BoundedNonceStore;
   readonly processedCallbacks: BoundedNonceStore;
   readonly inFlightCallbacks: Set<string>;
 }
@@ -144,6 +422,7 @@ function createWorkerRuntimeState(): WorkerRuntimeState {
   return {
     callbackNonceStore: new BoundedNonceStore(10_000),
     mainGuardEdgeNonceStore: new BoundedNonceStore(10_000),
+    privacyNonceStore: new BoundedNonceStore(10_000),
     processedCallbacks: new BoundedNonceStore(10_000),
     inFlightCallbacks: new Set<string>(),
   };
@@ -173,8 +452,8 @@ function buildWorkerHandler(
           }
           return jsonResponse({
             status: "ok",
-            surface: "factory-orchestrator-gate1",
-            mode: "contract-harness",
+            surface: "factory-orchestrator-gate2",
+            mode: "staging-qualified",
           });
         }
 
@@ -291,6 +570,21 @@ function buildWorkerHandler(
             return jsonResponse({ reason: "stale_execution_epoch" }, 409);
           }
 
+          // Fail-closed Art. 17 erased-tenant check BEFORE mutating CallbackInboxDO or waking the Workflow.
+          if (env.artifactBucket !== undefined) {
+            const store = new CloudflareR2ArtifactStore(env.artifactBucket, sink, nowMs);
+            if (await store.isTenantErased(run.tenantId)) {
+              sink.emit({
+                event: "callback_refusal",
+                level: "warning",
+                reason: "tenant_erased",
+                surface: "worker_callback",
+                runId: run.runId,
+              });
+              return jsonResponse({ reason: "tenant_erased" }, 410);
+            }
+          }
+
           const dedupKey = `${run.runId}:${opKey}:${cleanPayload.executionEpoch}`;
           if (env.durableInbox !== undefined) {
             const claim = await env.durableInbox.claimCallback(dedupKey, currentNowMs, 60_000);
@@ -342,6 +636,10 @@ function buildWorkerHandler(
         }
 
         default: {
+          if (url.pathname.startsWith("/v1/privacy/")) {
+            return handlePrivacyRequest(request, url, env, state, sink, nowMs);
+          }
+
           if (url.pathname.startsWith("/v1/main-guard/")) {
             if (request.method !== "POST") {
               return jsonResponse({ reason: "method_not_allowed" }, 405);

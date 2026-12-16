@@ -308,15 +308,20 @@ resource "cloudflare_zero_trust_access_application" "ssh" {
   }
 }
 
-resource "cloudflare_zero_trust_access_service_token" "ci_ssh" {
-  account_id = var.cf_account_id
-  name       = "github-actions-ci-ssh"
+# The CI SSH Access service token is no longer a Terraform resource (#10582 G1b PR-C/PR-D, ADR-241 D10, ADR-320).
+# Its client_id/client_secret were sensitive attributes of this resource, so they sat in the
+# Tier-A-readable state. They now live only in Doppler (Tier B, soleur-ssh-bridge/prd); the
+# token itself is rotated in place by apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh
+# --target ci-ssh --rotate-secret (runbook cloudflare-service-token-rotation.md).
+#
+# The `removed { from = cloudflare_zero_trust_access_service_token.ci_ssh; lifecycle { destroy = false } }`
+# block converged in PR-C (run 49559314961) and was cleaned up in PR-D. NEVER re-declare the resource:
+# that creates a NEW token whose secret is in no Doppler project, so this change is forward-fix only.
 
-  # See the rationale on `.deploy` above — destroy-then-create is rejected while
-  # `cloudflare_zero_trust_access_policy.ci_ssh_service_token` references this token.
-  lifecycle {
-    create_before_destroy = true
-  }
+locals {
+  # The live ci_ssh token on the Soleur account (#10582 G1b PR-C); /rotate leaves the UUID unchanged.
+  # Single-line literal list parsed by tests/scripts/lib/deploy-policy-gate.sh (same contract as deploy_service_token_ids).
+  ci_ssh_service_token_ids = ["72661962-376e-4f77-8b9a-5205d6bab3f4"]
 }
 
 resource "cloudflare_zero_trust_access_policy" "ci_ssh_service_token" {
@@ -327,7 +332,14 @@ resource "cloudflare_zero_trust_access_policy" "ci_ssh_service_token" {
   precedence     = 1
 
   include {
-    service_token = [cloudflare_zero_trust_access_service_token.ci_ssh.id]
+    service_token = local.ci_ssh_service_token_ids
+  }
+
+  lifecycle {
+    precondition {
+      condition     = length(local.ci_ssh_service_token_ids) >= 1 && length(local.ci_ssh_service_token_ids) <= 2 && length(distinct(local.ci_ssh_service_token_ids)) == length(local.ci_ssh_service_token_ids) && alltrue([for id in local.ci_ssh_service_token_ids : can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", id)) && id != "00000000-0000-0000-0000-000000000000"])
+      error_message = "local.ci_ssh_service_token_ids must be 1 or 2 distinct non-nil Cloudflare service-token UUIDs. An empty or malformed include would lock CI SSH out."
+    }
   }
 }
 
@@ -462,16 +474,6 @@ resource "cloudflare_notification_policy" "service_token_expiry" {
 
 output "tunnel_token" {
   value     = cloudflare_zero_trust_tunnel_cloudflared.web.tunnel_token
-  sensitive = true
-}
-
-output "ci_ssh_access_service_token_client_id" {
-  value     = cloudflare_zero_trust_access_service_token.ci_ssh.client_id
-  sensitive = true
-}
-
-output "ci_ssh_access_service_token_client_secret" {
-  value     = cloudflare_zero_trust_access_service_token.ci_ssh.client_secret
   sensitive = true
 }
 

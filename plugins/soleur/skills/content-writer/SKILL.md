@@ -68,7 +68,7 @@ Parse the arguments provided after the skill name:
 - `--path <output-path>` (optional): where to write the file
 - `--audience "technical|general"` (optional): audience register from brand guide. `technical` uses engineering vocabulary and developer proof points. `general` uses plain language and business-outcome proof points. Blog posts use the register the brand guide's `## Channel Notes > ### Blog` note names. Without a Blog note, or when the note names no register, they default to `technical`, as before. Landing pages and onboarding content default to `general`. An explicit `--audience` is honored as given.
 
-**Default output path** (if `--path` not provided): auto-generate from topic slug as `plugins/soleur/docs/blog/YYYY-MM-DD-<slug>.md`.
+**Default output path** (if `--path` not provided): auto-generate from topic slug as `plugins/soleur/docs/blog/<slug>.md` (no `YYYY-MM-DD-` filename prefix; record the publication date in unquoted frontmatter `date: YYYY-MM-DD` only — date-prefixed filenames are reserved for legacy redirected posts pinned in `apps/web-platform/infra/seo-bulk-redirects.tf` `local.blog_redirect_pairs` and fail [validate-blog-links.sh](../../../../scripts/validate-blog-links.sh) without a matching redirect entry).
 
 ## Phase 2: Generate Draft
 
@@ -90,14 +90,14 @@ Generate a full article draft that:
   ```yaml
   ---
   title: "<Article Title>"
-  date: "YYYY-MM-DD"
+  date: YYYY-MM-DD
   description: "<Meta description, 120-160 characters, includes primary keyword>"
   tags:
     - <relevant-tag>
   ---
   ```
 
-  Note: `layout: "blog-post.njk"` and `ogType: "article"` are inherited from `blog/blog.json` — do NOT add them to individual post frontmatter. The blog-post layout handles BlogPosting JSON-LD and OG meta tags automatically — do NOT generate inline JSON-LD in the post body.
+  Note: `layout: "blog-post.njk"` and `ogType: "article"` are inherited from `blog/blog.json` — do NOT add them to individual post frontmatter. The blog-post layout handles BlogPosting JSON-LD and OG meta tags automatically — do NOT generate inline JSON-LD in the post body. Do NOT add a `pillar:` frontmatter key unless that exact series key already exists in `plugins/soleur/docs/_data/pillars.js` (Guard 3 in `plugins/soleur/test/seo-aeo-drift-guard.test.ts` fails on unknown `pillar:` keys and requires every listed `members` URL to match its post; also add the post URL to `members` in the same PR if you want it rendered in the series widget).
 
 - Generates a FAQ section with FAQPage schema if the topic naturally raises 2+ questions. Include the FAQ schema inline:
 

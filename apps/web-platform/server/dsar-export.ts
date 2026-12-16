@@ -1625,6 +1625,50 @@ export async function exportSqlTable(
     });
   }
 
+  // -- credential_broker_b1_personnel (migration 202, #11637 PR-3c, PA-43)
+  {
+    const { data, error, status, statusText } = await service
+      .from("credential_broker_b1_personnel")
+      .select("user_id, added_at")
+      .eq("user_id", expectedUserId);
+    if (signal.aborted) throw new Error("aborted");
+    if (error)
+      throw new Error(
+        `credential_broker_b1_personnel read failed: ${describeDbError(error, status, statusText)}`,
+      );
+    const rows = (data ?? []) as Record<string, unknown>[];
+    assertReadScope(rows, expectedUserId, "credential_broker_b1_personnel", {
+      ownerField: "user_id",
+    });
+    results.push({
+      table: "credential_broker_b1_personnel",
+      spec: DSAR_TABLE_ALLOWLIST.credential_broker_b1_personnel,
+      rows,
+    });
+  }
+
+  // -- credential_broker_b11_notices (migration 202, #11637 PR-3c, PA-43)
+  {
+    const { data, error, status, statusText } = await service
+      .from("credential_broker_b11_notices")
+      .select("user_id, workspace_id, notice_version, recorded_at, member_left_at")
+      .eq("user_id", expectedUserId);
+    if (signal.aborted) throw new Error("aborted");
+    if (error)
+      throw new Error(
+        `credential_broker_b11_notices read failed: ${describeDbError(error, status, statusText)}`,
+      );
+    const rows = (data ?? []) as Record<string, unknown>[];
+    assertReadScope(rows, expectedUserId, "credential_broker_b11_notices", {
+      ownerField: "user_id",
+    });
+    results.push({
+      table: "credential_broker_b11_notices",
+      spec: DSAR_TABLE_ALLOWLIST.credential_broker_b11_notices,
+      rows,
+    });
+  }
+
   return results;
 }
 

@@ -3247,7 +3247,7 @@ DTF_OPTIN_EXPECTED = ({"workflows/%s::%s" % (f, jn): "true" for f, jns in (
                               "apply", "inngest_host", "inngest_host_replace", "registry_host_replace",
                               "registry_region_migrate", "registry_luks_recut", "git_data_host_replace",
                               "workspaces_luks_cutover", "web_host_create", "web_host_replace",
-                              "git_data_host_create", "ci_ssh_token_replace", "inngest_link_flag", "vector_redeliver")),
+                              "git_data_host_create", "inngest_link_flag", "vector_redeliver")),
                           ("workspaces-luks-recut.yml", ("workspaces_luks_recut",)),
                           ("bastion-host-create.yml", ("bastion_host_create",)),
                           ("bastion-host-replace.yml", ("bastion_host_replace",)),

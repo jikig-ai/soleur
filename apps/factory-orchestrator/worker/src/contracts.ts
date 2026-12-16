@@ -9,8 +9,8 @@
 /** Strict identifier segment regex for tenant/project/run/artifact/repo path segments. */
 export const SEGMENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
-/** Control characters and Unicode line/paragraph separators (escape-only form). */
-export const CONTROL_OR_SEP_RE = /[\x00-\x1f\x7f\u2028\u2029]/;
+/** Control characters (C0 + C1) and Unicode line/paragraph separators (escape-only form). */
+export const CONTROL_OR_SEP_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
 
 /** Hex git/artifact digest validation regex. */
 export const SHA_RE = /^[a-f0-9]{7,64}$/;
@@ -360,6 +360,61 @@ export interface RepositoryCoordinator {
   }): Promise<{ readonly cleared: boolean; readonly reason?: GuardRefusalReason; readonly state: RepoGuardState }>;
 }
 
+export interface TenantManifestExportOptions {
+  readonly maxItems?: number;
+  readonly cursor?: string;
+}
+
+export interface TenantManifestArtifactEntry {
+  readonly key: string;
+  readonly retentionClass: ArtifactRetentionClass;
+  readonly projectId: string;
+  readonly runId: string;
+  readonly artifactId: string;
+  readonly sizeBytes: number;
+  readonly uploadedAtIso: string;
+}
+
+export type TenantManifestExport =
+  | {
+      readonly schemaVersion: "1.0";
+      readonly tenantId: string;
+      readonly erased: boolean;
+      readonly artifacts: ReadonlyArray<TenantManifestArtifactEntry>;
+      readonly truncated: false;
+      readonly nextCursor?: undefined;
+    }
+  | {
+      readonly schemaVersion: "1.0";
+      readonly tenantId: string;
+      readonly erased: boolean;
+      readonly artifacts: ReadonlyArray<TenantManifestArtifactEntry>;
+      readonly truncated: true;
+      readonly nextCursor: string;
+    };
+
+export interface TenantPurgeOptions {
+  readonly maxPages?: number;
+}
+
+export interface TenantPurgeResult {
+  readonly deletedCount: number;
+  readonly pagesScanned: number;
+  readonly verifiedEmpty: boolean;
+  readonly tombstoneExpiresAtIso: string;
+}
+
+export interface PrivacyEraseResponse {
+  readonly status: "erased" | "incomplete";
+  readonly reason?: "art17_purge_incomplete";
+  readonly tenantId: string;
+  readonly deletedCount: number;
+  readonly pagesScanned: number;
+  readonly verifiedEmpty: boolean;
+  readonly tombstoneInstalled: true;
+  readonly tombstoneExpiresAtIso: string;
+}
+
 /** Provider-agnostic pre-redacted artifact storage port (ADR-344 §1.8). */
 export interface ArtifactStore {
   writeArtifact(input: {
@@ -372,12 +427,15 @@ export interface ArtifactStore {
     readonly redacted?: boolean;
   }): Promise<ArtifactManifest>;
   readArtifact(tenantId: string, key: string): Promise<string | null>;
-  purgeTenantArtifacts(tenantId: string): Promise<{
-    readonly deletedCount: number;
-    readonly pagesScanned: number;
-    readonly verifiedEmpty: boolean;
-  }>;
+  purgeTenantArtifacts(
+    tenantId: string,
+    options?: TenantPurgeOptions,
+  ): Promise<TenantPurgeResult>;
   isTenantErased(tenantId: string): Promise<boolean>;
+  exportTenantManifest(
+    tenantId: string,
+    options?: TenantManifestExportOptions,
+  ): Promise<TenantManifestExport>;
 }
 
 export interface CompoundingMessage {
@@ -812,7 +870,7 @@ export const FORBIDDEN_PROTO_KEYS: ReadonlySet<string> = new Set([
   "prototype",
 ]);
 
-const OP_KEY_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
+export const OP_KEY_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
 const OUTCOME_RE = /^[a-z0-9_:-]{1,64}$/;
 const EVENT_TYPE_ENVELOPE_RE = /^[a-zA-Z0-9_.-]{1,100}$/;
 
@@ -883,7 +941,7 @@ export function isRetentionClass(value: unknown): value is ArtifactRetentionClas
  */
 export function assertMinimalOrchestratorPayload(
   raw: unknown,
-  surface: "workflow" | "coordinator" | "queue",
+  surface: "workflow" | "coordinator" | "queue" | "dispatch_sink",
   telemetry?: TelemetrySink,
 ): MinimalOrchestratorEnvelope {
   if (!isRecord(raw)) {

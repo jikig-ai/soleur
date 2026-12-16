@@ -87,7 +87,8 @@ git -c core.quotePath=false diff --unified=0 --no-color --no-ext-diff --no-textc
 # One `<path>\t<line>` per added or removed line. The path comes from the `diff --git a/P b/P` header (renames are
 # off, so both sides are equal: P is the first half), never from `+++`, whose side reads /dev/null on a deletion.
 # Every line between a `diff --git` header and its first `@@` is header (index, mode, ---/+++ lines) and is skipped.
-awk -v paths="$PATHS" '
+# LC_ALL=C: the diff is bytes, and a UTF-8 locale warns `Invalid multibyte data` on a non-UTF-8 line (PR #13857).
+LC_ALL=C awk -v paths="$PATHS" '
   /^diff --git / {
     rest = substr($0, 12)
     if (substr(rest, 1, 1) == "\"") { path = rest; sub(/^"a\//, "", path); sub(/".*$/, "", path) }
@@ -111,7 +112,7 @@ while IFS=$'\t' read -r id ere scope suite anchor runner extra; do
   (( rc <= 1 )) || die "scope_ere of row '$id' does not compile"
   [[ -n "$inscope" ]] || continue
   printf '%s\n' "$inscope" > "$INSCOPE"
-  awk -F'\t' 'NR == FNR { want[$0] = 1; next } ($1 in want) { print substr($0, index($0, "\t") + 1) }' \
+  LC_ALL=C awk -F'\t' 'NR == FNR { want[$0] = 1; next } ($1 in want) { print substr($0, index($0, "\t") + 1) }' \
     "$INSCOPE" "$LINES" > "$HITLINES"
   hits="$(grep -acE -- "$ere" "$HITLINES")"; rc=$?
   (( rc <= 1 )) || die "ere of row '$id' does not compile"

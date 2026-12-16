@@ -12,10 +12,11 @@
 #   4. No label appears in the override table twice.
 #   5. The two contract edges: lane_tokens_conflict says `*` conflicts with
 #      everything (the drain barrier) and disjoint token sets do not conflict.
-#   6. The replay arms' explicit override: empty tokens, equal to the derived set
-#      minus lock:test-all (#12013).
-#   7. Start-first order (#12013): the replay arms start with the pool, in the
-#      runner's real registration stream (see the section for the contract).
+#   6. Empty-token override masking guard (#12013 pattern, restored by #14136):
+#      empty-token overrides only mask comment-only lock:test-all hits.
+#   7. Python interpreter option-skipping & fail-closed contract in
+#      _lane_suite_file (#14131): skips safe leading flags (-I, -B, etc.) while
+#      failing closed to empty (`*`) on -c, unknown flags, and bare `-m pytest`.
 
 set -euo pipefail
 
@@ -185,9 +186,71 @@ else
   fail "empty-token override masking violation: ${empty_mask_bad[*]}"
 fi
 
+# 7. Python interpreter flag-skipping & fail-closed contract in _lane_suite_file (#14131).
+py_ok=1
+py_check() {  # <want> <argv...>
+  local want="$1"; shift
+  local got
+  got="$(_lane_suite_file "$@")"
+  if [[ "$got" != "$want" ]]; then
+    printf '  7 row wrong: argv=(%s) got=%q want=%q\n' "$*" "$got" "$want"
+    py_ok=0
+  fi
+}
+for _pf in -I -B -u -s -S -E -O -OO; do
+  py_check "scripts/synthetic-py-target.py" python3 "$_pf" scripts/synthetic-py-target.py
+done
+py_check "scripts/synthetic-py-target.py" python3 -I -B scripts/synthetic-py-target.py
+py_check "scripts/synthetic-py-target.py" python -B scripts/synthetic-py-target.py
+py_check "scripts/foo.py" python3 -I -m unittest scripts.foo
+py_check "tests/foo.py" python3 -m pytest tests/foo.py
+py_check "tests/foo.py" python3 -I -m pytest -q tests/foo.py
+py_check "tests/foo.py" python3 -m pytest tests/foo.py -q
+py_check "" python3 -c "pass"
+py_check "" python3 -W ignore scripts/foo.py
+py_check "" python3 -I
+py_check "" python3 -- scripts/foo.py
+py_check "" python3 -m http.server
+py_check "" python3 -m pytest
+py_check "" python3 -m pytest -q
+py_check "" python3 -m pytest -c pyproject.toml
+py_check "" python3 -m pytest tests/a.py tests/b.py
+# Use Section 1's enumerated tok_of entry rather than spelling the script path literal
+# (a path literal would pull its knowledge-base/ reads into test-affected-kb-consumers).
+if [[ -z "${seen_label[scripts/lint-cve-safe-status-live]:-}" ]]; then
+  printf '  7 row wrong: scripts/lint-cve-safe-status-live absent from enumerated census\n'
+  py_ok=0
+elif lane_tokens_has_star "${tok_of[scripts/lint-cve-safe-status-live]-*}"; then
+  printf '  7 row wrong: scripts/lint-cve-safe-status-live derived star tokens=%q\n' "${tok_of[scripts/lint-cve-safe-status-live]-}"
+  py_ok=0
+fi
+# Real readable empty file so any parser leak derives "" instead of passing vacuously on ! -r.
+_PY_S7_DIR="$(mktemp -d)"
+trap 'rm -rf "$_PY_S7_DIR"' EXIT
+_PY_S7_FILE="$_PY_S7_DIR/clean.py"
+: > "$_PY_S7_FILE"
+for bad_case in "c" "W" "bare" "pt-c" "pt-multi"; do
+  case "$bad_case" in
+    c)        bad_toks="$(lane_tokens_for "synthetic/py-c" python3 -c "$_PY_S7_FILE")" ;;
+    W)        bad_toks="$(lane_tokens_for "synthetic/py-W" python3 -W ignore "$_PY_S7_FILE")" ;;
+    bare)     bad_toks="$(lane_tokens_for "synthetic/py-bare" python3 -m pytest)" ;;
+    pt-c)     bad_toks="$(lane_tokens_for "synthetic/py-pt-c" python3 -m pytest -c "$_PY_S7_FILE")" ;;
+    pt-multi) bad_toks="$(lane_tokens_for "synthetic/py-pt-multi" python3 -m pytest "$_PY_S7_FILE" "$_PY_S7_FILE")" ;;
+  esac
+  if ! lane_tokens_has_star "$bad_toks"; then
+    printf '  7 row wrong: fail-closed case %s did not derive * (got=%q)\n' "$bad_case" "$bad_toks"
+    py_ok=0
+  fi
+done
+if (( py_ok == 1 )); then
+  pass "_lane_suite_file skips all 8 safe python3 flags and fails closed to * on -c, unknown flags, and unsafe -m pytest shapes"
+else
+  fail "_lane_suite_file python3 flag-skipping / fail-closed contract violated"
+fi
+
 # Dispatch floor, reported directly (never through fail()): deleting a block of assertions lowers PASSES.
-# 8 assertions from sections 0-6 (census + six lane contracts).
-(( PASSES < 8 )) && { printf '[FATAL] only %s assertions passed, expected at least 8\n' "$PASSES"; exit 1; }
+# 9 assertions from sections 0-7 (census + seven lane contracts).
+(( PASSES < 9 )) && { printf '[FATAL] only %s assertions passed, expected at least 9\n' "$PASSES"; exit 1; }
 echo ""
 echo "=== test-suite-lanes: $PASSES passed, $FAILURES failed ==="
 (( FAILURES == 0 )) || exit 1

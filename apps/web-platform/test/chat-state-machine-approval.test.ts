@@ -165,6 +165,19 @@ describe("agentWaiting (honest approved states, wireframes 04C vs 04D)", () => {
     const c = applyStreamEvent(b.messages, b.activeStreams, req({ status: "approved" }));
     expect(c.messages[0]).toMatchObject({ decideOutcome: "conflict" });
   });
+
+  // #11637 PR-3b2 review (nextjs P2-1): `broker_off` reports a passing condition. Reattach re-sends a vend card only when the
+  // broker reads on again, so the re-sent card must offer Approve again instead of staying Deny-only.
+  test("a re-send drops a broker_off outcome (the broker reads on again), while a status frame without an outcome keeps it", () => {
+    const a = applyStreamEvent([], streams(), req());
+    const b = applyStreamEvent(a.messages, a.activeStreams, status("pending", "broker_off"));
+    expect(b.messages[0]).toMatchObject({ decideOutcome: "broker_off" });
+    const kept = applyStreamEvent(b.messages, b.activeStreams, status("pending"));
+    expect(kept.messages[0]).toMatchObject({ decideOutcome: "broker_off" });
+    const c = applyStreamEvent(b.messages, b.activeStreams, req());
+    expect(c.messages[0]).toMatchObject({ type: "approval_request", status: "pending" });
+    expect((c.messages[0] as { decideOutcome?: unknown }).decideOutcome).toBeUndefined();
+  });
 });
 
 describe("approval_request: withheld view and requester label (#9601)", () => {

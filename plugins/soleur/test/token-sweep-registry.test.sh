@@ -76,6 +76,8 @@ data_rows() { [[ -f "$1" ]] || return 0; awk -F'\t' 'NR == 1 && $1 == "id" { nex
 #         (lefthook.yml, scripts/test-all.sh, scripts/hooks/pre-push).
 #   a2b, a6  arm-check-sites.test.sh: the canonical `grep -rlF` and TOMB_RE both sweep plugins/soleur/skills/.
 #   cpr   changed-path-readers.test.sh: CODE_ROOTS, the tracked workflows and PROSE_FILES (skills and one agent).
+#   ipp   iron-proxy-image-pin.test.ts Guard 3: `git grep -lIiE` over every tracked file (scope `.`, one probe per root).
+#   g8    workflow-run-deploy-invariants.test.sh G8: `git grep` over plugins/ scripts/ .github/ knowledge-base/.
 SCOPE_PROBES='w4-plugin-root	plugins/soleur/commands/go.md
 w4-plugin-root	plugins/soleur/skills/review/SKILL.md
 w4-plugin-root	plugins/soleur/skills/ship/references/ready-run-wait.md
@@ -99,7 +101,17 @@ cpr-name-only	.github/scripts/x.py
 cpr-name-only	plugins/soleur/skills/ship/scripts/x.mjs
 cpr-name-only	.github/workflows/x.yml
 cpr-name-only	plugins/soleur/skills/ship/SKILL.md
-cpr-name-only	plugins/soleur/agents/engineering/review/observability-coverage-reviewer.md'
+cpr-name-only	plugins/soleur/agents/engineering/review/observability-coverage-reviewer.md
+ipp-image-scope	apps/web-platform/server/x.ts
+ipp-image-scope	knowledge-base/x.md
+ipp-image-scope	.github/workflows/x.yml
+ipp-image-scope	plugins/soleur/x.md
+ipp-image-scope	scripts/x.sh
+ipp-image-scope	Dockerfile
+g8-release-arm	plugins/soleur/skills/ship/SKILL.md
+g8-release-arm	scripts/x.sh
+g8-release-arm	.github/workflows/x.yml
+g8-release-arm	knowledge-base/engineering/operations/runbooks/x.md'
 
 # code_lines <file>: the suite's lines minus whole-line comments in its own language, so an anchor that survives only
 # in a comment (the sweep deleted, its description kept) reads as absent (PAT-3).
@@ -247,6 +259,16 @@ section_preflight() {
   run_pf "$d" --base main
   if (( PF_RC == 0 )) && [[ "$(last_line)" == "TOKEN_SWEEP selected=0" ]]; then pass "P-docs: no registered token -> TOKEN_SWEEP selected=0"
   else fail "P-docs: want selected=0; got rc=$PF_RC"; dump "$PF_OUT"; fi
+
+  # P-non-utf8: a non-UTF-8 byte line in an in-scope hunk, under a UTF-8 locale. The preflight's awk passes run with
+  # LC_ALL=C, so the token still selects and awk prints no `Invalid multibyte data` warning (dropping LC_ALL=C reds this).
+  d="$WORK/nonutf8"; mk_repo "$d" || { fail "P-non-utf8: fixture build failed"; return; }
+  printf 'route the fix-round gate through gate-or-skip, detached\nkeep this line\n\377\376 gate-or-skip latin1 bytes\n' > "$d/plugins/soleur/skills/review/SKILL.md"
+  commit_all "$d" nonutf8
+  LC_ALL=C.UTF-8 run_pf "$d" --base main
+  if (( PF_RC == 0 )) && [[ "$(last_line)" == "TOKEN_SWEEP selected=1" ]] && ! grep -qi 'multibyte' "$WORK/pf.err"; then
+    pass "P-non-utf8: a non-UTF-8 hunk under C.UTF-8 selects and awk stays silent"
+  else fail "P-non-utf8: want selected=1 and no multibyte warning; got rc=$PF_RC"; dump "$PF_OUT"; dump "$(cat "$WORK/pf.err")"; fi
 
   # P-removed: a hunk that REMOVES the T19h token from an in-scope file (R3: removed lines count).
   d="$WORK/removed"; mk_repo "$d" || { fail "P-removed: fixture build failed"; return; }

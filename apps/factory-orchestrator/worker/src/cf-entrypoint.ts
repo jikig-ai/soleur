@@ -26,9 +26,13 @@ import {
   type CfNativeR2BucketLike,
 } from "./cf-adapters.ts";
 import type { CompoundingMessage, RunState } from "./contracts.ts";
-import type { QueueBatchPort } from "./compounding-pipeline.ts";
+import {
+  CloudflareR2ArtifactStore,
+  type QueueBatchPort,
+} from "./compounding-pipeline.ts";
 import { createWorkerFetchHandler, type FactoryWorkerEnv } from "./index.ts";
 import { MainGuardDO, type MainGuardDONamespace } from "./main-guard-do.ts";
+import { createDefaultSentrySink } from "./telemetry.ts";
 import {
   CloudflareOrchestratorAdapter,
   FactoryRunWorkflow,
@@ -41,6 +45,7 @@ export interface CfRuntimeEnv {
   readonly CALLBACK_HMAC_SECRET: string;
   readonly FACTORY_DISPATCH_HMAC_SECRET: string;
   readonly MAIN_GUARD_INTERNAL_SECRET: string;
+  readonly PRIVACY_HMAC_SECRET?: string;
   readonly REPAIR_ATTESTATION_SECRET: string;
   readonly FACTORY_STAGING_DISPATCH_URL: string;
   readonly FACTORY_STAGING_ACCESS_CLIENT_ID: string;
@@ -107,11 +112,18 @@ export class FactoryRunWorkflowEntrypoint extends WorkflowEntrypoint<
     event: WorkflowEvent<FactoryRunParams>,
     step: WorkflowStep,
   ): Promise<unknown> {
+    const telemetry = createDefaultSentrySink(() => Date.now());
+    const artifactStore = new CloudflareR2ArtifactStore(
+      adaptCfR2Bucket(this.env.ARTIFACT_BUCKET, "eu"),
+      telemetry,
+    );
     const workflow = new FactoryRunWorkflow({
       dispatchUrl: this.env.FACTORY_STAGING_DISPATCH_URL,
       accessClientId: this.env.FACTORY_STAGING_ACCESS_CLIENT_ID,
       accessClientSecret: this.env.FACTORY_STAGING_ACCESS_CLIENT_SECRET,
       hmacSecret: this.env.FACTORY_DISPATCH_HMAC_SECRET,
+      telemetry,
+      isTenantErased: (tenantId) => artifactStore.isTenantErased(tenantId),
       tunnelFetcher: {
         fetch: (input, init) => fetch(input, { ...init, redirect: "error" }),
       },
@@ -163,10 +175,12 @@ export class FactoryRunWorkflowEntrypoint extends WorkflowEntrypoint<
 }
 
 function toWorkerEnv(env: CfRuntimeEnv): FactoryWorkerEnv {
+  const telemetry = createDefaultSentrySink(() => Date.now());
   const durableInbox = new CloudflareDurableCallbackInboxClient({
     namespace: env.CALLBACK_INBOX_DO,
     shardKey: "factory-inbox-eu-v1",
     internalSecret: env.MAIN_GUARD_INTERNAL_SECRET,
+    telemetry,
   });
 
   const orchestrator = new CloudflareOrchestratorAdapter(env.FACTORY_WORKFLOW, "eu");
@@ -175,11 +189,15 @@ function toWorkerEnv(env: CfRuntimeEnv): FactoryWorkerEnv {
     WORKER_ORIGIN: env.WORKER_ORIGIN,
     CALLBACK_HMAC_SECRET: env.CALLBACK_HMAC_SECRET,
     MAIN_GUARD_INTERNAL_SECRET: env.MAIN_GUARD_INTERNAL_SECRET,
+    ...(env.PRIVACY_HMAC_SECRET !== undefined
+      ? { PRIVACY_HMAC_SECRET: env.PRIVACY_HMAC_SECRET }
+      : {}),
     orchestrator,
     mainGuardNamespace: env.MAIN_GUARD_DO,
     compoundingQueue: adaptCfQueueBinding(env.COMPOUNDING_QUEUE, "eu"),
     artifactBucket: adaptCfR2Bucket(env.ARTIFACT_BUCKET, "eu"),
     durableInbox,
+    telemetry,
   };
 }
 

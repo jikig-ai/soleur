@@ -46,7 +46,7 @@ fx_healthy() {
   put "$d/.github/workflows/ci.yml" 'name: ci' 'on: [pull_request]' 'jobs:' '  t:' '    runs-on: ubuntu-latest' '    steps:' '      - run: npm test'
   put "$d/.github/dependabot.yml" 'version: 2'
   put "$d/.nvmrc" '22'
-  put "$d/docs/adr/0001-record.md" '# ADR 1'
+  put "$d/docs/adr/0001-record.md" '# ADR 1' 'Transport defaults to TLS 1.3 with classical fallback.'
   put "$d/CLAUDE.md" '# conventions'
   put "$d/docs/runbooks/db.md" 'Backup and restore: nightly snapshot.'
   put "$d/src/server.ts" 'app.get("/health", () => "ok")'

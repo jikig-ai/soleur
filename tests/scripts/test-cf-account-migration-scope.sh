@@ -401,8 +401,8 @@ mixed_bad += ["%s/%s: extras %s, but the job references %s outside NARROW_SECRET
 out("RED" if mixed_bad else "OK", "A12-mixed-ok", "; ".join(mixed_bad[:5]) if mixed_bad
     else "MIXED_OK %s: each key is a reviewed narrow row and its extras are exactly the job's other secrets" % sorted(MIXED_OK))
 out("RED" if narrow_jobs < 10 else "OK", "A12-floor", "%d narrow jobs checked (floor 10: lower it only with a reviewed removal)" % narrow_jobs)
-# 59 when measured (2026-12-01, #12931 Phase 5): the earlier 61 less the two calls the deleted migrate workflow held.
-out("RED" if calls < 59 else "OK", "A12-total", "%d loader calls read (floor 59: lower it only with a reviewed removal)" % calls)
+# 58 when measured (#10582 G1b PR-C: 59 less the 1 call the retired ci_ssh_token_replace job held; earlier 61 less 2 at #12931 Phase 5).
+out("RED" if calls < 58 else "OK", "A12-total", "%d loader calls read (floor 58: lower it only with a reviewed removal)" % calls)
 PY
 
 mkdir -p "$WORK/cache"

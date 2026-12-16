@@ -1123,7 +1123,7 @@ describe("Guard 1: Segment B positioning over the built site", () => {
         .sort()
         .map((f) => `legal/${f.slice(0, -3)}/index.html`),
     ];
-    expect(derivedLegalPages.length, "expected legal/index.html + at least 9 docs/legal/*.md pages").toBeGreaterThanOrEqual(10);
+    expect(derivedLegalPages.length, "expected legal/index.html + at least 10 docs/legal/*.md pages").toBeGreaterThanOrEqual(11);
     for (const legalPage of derivedLegalPages) {
       expect(scanned, `legal page ${legalPage} not scanned`).toContain(legalPage);
     }

@@ -128,6 +128,7 @@ async function run(o: RunOpts) {
     viewerRole,
     requesterLabel: label,
     isEnabled: async () => true,
+    vendGate: async () => ({ on: true }),
   });
   const cards = frames.filter((f): f is ApprovalFrame => f.type === "approval_request");
   return { sent, frames, cards, label, viewerRole };

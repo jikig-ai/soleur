@@ -31,18 +31,44 @@ export class MemStorage {
     return this.map.delete(k);
   }
   // Hold every transaction until `n` have been requested, so concurrent
-  // requests all take their decision before any of them commits.
+  // requests all take their decision before any of them commits. Returns
+  // `{ at(k) }` resolving once `k` transactions have entered the queue, so
+  // asymmetric races can deterministically control FIFO commit order.
   holdTransactions(n) {
     let open;
     const gate = new Promise((r) => (open = r));
-    this.txGate = { n, requested: 0, gate, open };
+    const waiters = new Map();
+    const notify = (count) => {
+      for (const [k, list] of waiters) {
+        if (count >= k) {
+          waiters.delete(k);
+          for (const r of list) r();
+        }
+      }
+    };
+    const g = { n, requested: 0, gate, open, notify };
+    this.txGate = g;
+    return {
+      at: (k) =>
+        g.requested >= k
+          ? Promise.resolve()
+          : new Promise((r) => {
+              const list = waiters.get(k) ?? [];
+              list.push(r);
+              waiters.set(k, list);
+            }),
+    };
   }
   // Transactions are serialized, as a Durable Object's are.
   transaction(fn) {
     const g = this.txGate;
-    if (g && ++g.requested >= g.n) {
-      this.txGate = null;
-      g.open();
+    if (g) {
+      const c = ++g.requested;
+      g.notify(c);
+      if (c >= g.n) {
+        this.txGate = null;
+        g.open();
+      }
     }
     const prev = this.txQueue;
     const run = Promise.all([g ? g.gate : null, prev]).then(() => this.runTransaction(fn));
@@ -88,14 +114,22 @@ export function makeEnv({ controlDown = false } = {}) {
     return storages.get(name);
   };
   const env = {};
+  const makeId = (name, jurisdiction) => ({
+    name,
+    jurisdiction,
+    equals(other) {
+      return Boolean(other) && other.name === name && other.jurisdiction === jurisdiction;
+    },
+  });
   const get = (id) => ({
+    id,
     fetch: async (req) => {
       if (env.__controlDown && id.name === "_control") throw new Error("control unreachable (injected)");
       if (env.__down.has(id.name)) throw new Error(`${id.name} unreachable (injected)`);
       // Lets a test hold a _control call to force an interleaving.
       if (id.name === "_control" && env.__beforeControl) await env.__beforeControl(new URL(req.url).pathname);
       if (!instances.has(id.name))
-        instances.set(id.name, new KeywardDO({ storage: storageFor(id.name), waitUntil: (p) => env.__pending.push(p) }, env));
+        instances.set(id.name, new KeywardDO({ id, storage: storageFor(id.name), waitUntil: (p) => env.__pending.push(p) }, env));
       return instances.get(id.name).fetch(req);
     },
   });
@@ -103,13 +137,13 @@ export function makeEnv({ controlDown = false } = {}) {
     jurisdiction(j) {
       calls.jurisdiction.push(j);
       return {
-        idFromName: (name) => ({ name, jurisdiction: j }),
+        idFromName: (name) => makeId(name, j),
         get,
       };
     },
     idFromName(name) {
       calls.bareIdFromName.push(name);
-      return { name, jurisdiction: null };
+      return makeId(name, null);
     },
     get,
   };

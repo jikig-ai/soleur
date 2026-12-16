@@ -221,6 +221,24 @@ export const VEND_CARD_COPY = {
     reload: "Reload request",
     footer: "Approve returns after a reload",
   },
+  /**
+   * #11637 PR-3b2 (AC-B16; CPO P-e and Q1, copywriter C4 2026-12-11): approving a vend request while the credential broker is
+   * off for the workspace, or its flag could not be read. Copy deck rows "Approving unavailable" (pinned by
+   * test/approval/copy-deck.test.ts). `alert` shares the out-of-date alert's slot and title; `pendingNote`, `approvedTitle` and
+   * `approvedLine` are the landing page's render-time states (`canApprove` false). `time` is the approval's expiry.
+   */
+  brokerOff: {
+    title: "Your approval was not recorded",
+    body: (what: VendWhat) =>
+      `Approving requests to use your GitHub access isn't available for this workspace right now. Your GitHub access was not used for this ${what}. You can still deny it, or let it expire on its own.`,
+    pendingNote: (what: VendWhat) =>
+      `Approving isn't available for this workspace right now, so this page shows only Deny. Your GitHub access was not used for this ${what}. If you do nothing, the request expires on its own.`,
+    // CPO review P7 (2026-12-11, supersedes Q1): no retry claim (with the flag off a retry is not refused); the approval is
+    // usable once, for this exact push or request, only in this same conversation.
+    approvedTitle: (_what: VendWhat) => "Approved. This approval can't be used right now.",
+    approvedLine: (what: VendWhat, time: string) =>
+      `Approving requests to use your GitHub access isn't available for this workspace right now, so this approval can't be used yet and has not been used. If approving becomes available again before this approval expires at ${time}, your agent can use it once, for this exact ${what}, but only in this same conversation. Revoke the approval to stop that.`,
+  },
   badge: { approved: "Approved · one use", used: "Used once" },
   approvedTitle: (what: VendWhat) => `Approved. This ${what} can use your GitHub access once.`,
   approvedLine: (what: VendWhat) =>

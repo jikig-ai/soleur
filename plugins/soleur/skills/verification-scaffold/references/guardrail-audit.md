@@ -137,6 +137,7 @@ template rather than shipping the monolith.
 | `lint-shell-trace-credential-refusal.py` | generic-after-extraction | xtrace-with-credential refusal is a universal class (v2); Soleur incidents cited are comments only, but the credential-binding corpus is repo-shaped. |
 | `lint-skill-body-budget.py` | soleur-coupled | `plugins/soleur` SKILL.md corpus + `skill-body-budget.json`. |
 | `lint-squash-ci-directives.sh` | generic | `[skip ci]` token scan of `gh pr create` bodies in workflows; token set is GitHub-documented. |
+| `lint-subprocessors-parity.py` | soleur-coupled | Public `docs/legal/sub-processors.md` + Eleventy mirror parity against `knowledge-base/legal/compliance-posture.md` (`## Vendor DPA Status`). |
 | `lint-supabase-deprecated-endpoints.sh` | soleur-coupled | Supabase endpoint corpus + `apps/web-platform/lib/supabase`. |
 | `lint-trap-tempfile-ownership.py` | generic-after-extraction | Tempfile-cleanup ownership rules are generic (v2); keys on `SOLEUR_SCRATCH_SESSION_ROOT` markers. |
 | `lint-umbrella-aggregate.sh` | soleur-coupled | Parses the Soleur umbrella-job contract (`- id:` step census, `member(` calls, `!cancelled()` isolation, verdict-flow edge) inside `.github/workflows/` — the #12089 fold topology is Soleur's own. |

@@ -816,46 +816,6 @@ The same additions sit in `git_data_host_create`; read this subsection for both 
 - **Keyward enroll readback step (T7, PR-D3).** `if: ${{ !cancelled() && steps.apply.outcome == 'success' }}`, after the boot poll. It sources `scripts/lib/keyward-enroll-readback.sh` and calls `keyward_enroll_readback_step prd "$SINCE"` with the boot anchor's epoch, reading the new host's `keyward_enroll_ok` row from Better Stack (field-scoped on stage, label and server id; anchored on the ingest clock) and printing the exact `ack-recovery` command. It returns 0 on every outcome: a missing or failed enroll leaves the host on the Doppler path, which still opens the volume, so it must not red a replace whose volume is mounted. `DOPPLER_TOKEN` is the same `prd_terraform` binding the boot poll uses.
 - **`timeout-minutes` 50 -> 105 (S19; re-priced in review, K2.6 and fix round 1).** The preconditions step is priced at its own 30-minute step cap (asset GETs, B-3, the 20-minute window poll and the audit) and the readback at its 600 s wall-clock deadline plus one 50 s read (11 minutes). The floor also counts the `Load the rotated git-data pin` step (its `REDEPLOY_TIMEOUT_S` of 1,200 s) and its 20 s server-id lookup, which the first floor left out. With the 27-minute boot poll, 10 minutes for plan and apply and 5 for the steps before plan, the floor is about 104. The window poll runs before the delete and the readback after pin-load, so neither adds downtime.
 
-## ci_ssh_token_replace
-
-See also: knowledge-base/engineering/operations/runbooks/ci-ssh-token-replace.md
-
-── #7095: re-mint the CF Access ci_ssh service token ──────────────────────
-
-WHY THIS ARM EXISTS. On 2026-07-28 the ci_ssh Access service token was rotated
-out-of-band during incident response. Cloudflare never returns `client_secret`
-after creation, so `terraform plan` stayed clean while the credential was dead —
-and every remote write path to web-1 runs over the SSH bridge that authenticates
-with it. Production could not be redeployed for three days.
-
-The repair is `terraform apply -replace=` on ONE resource. Before this arm, no
-workflow could run a `-replace`, so the documented recovery was a laptop-local
-`terraform apply` outside CI — i.e. exactly the out-of-band infra step this repo's rules forbid
-(hr-all-infrastructure-provisioning-servers). This is the in-band replacement.
-
-WHY IT IS NARROW, not a general `-replace` input. A free-text `-replace` would let
-a typo destroy an hcloud_server, and the dispatch-input budget is near its 10-input
-cap. The -target set below is TWO addresses and is enumerated in full; the gate
-then re-reads the PLAN and refuses anything outside it. Membership is asserted
-against the plan, not against the flag list — a `-target` is transitive on
-dependencies, so the written flags are a request, never a proof of blast radius.
-
-WHY `.deploy` IS ABSENT AND MUST STAY ABSENT. The sibling
-`cloudflare_zero_trust_access_service_token.deploy` is the only OTHER remote write
-path to web-1. web-1 sits on a cx33, which has been out of stock in all six Hetzner
-datacenters — so the host cannot be replaced if it is stranded. Replacing both
-tokens in one apply means any failure between destroy and Doppler republish leaves
-an unreachable, unreplaceable host. `check-cloudflare-token-drift.test.sh` (W7)
-asserts no `-replace` in this repo ever names `.deploy`.
-
-NO `environment:` REVIEWER GATE, deliberately. This arm's purpose is to restore a
-DEAD control plane; gating recovery behind a reviewer click is how a three-day
-outage becomes a four-day one. It matches the `apply` job's posture (PR #4220
-removed that gate for the same reason). The authorization is the dispatch itself
-plus the typo-guard below, per hr-menu-option-ack-not-prod-write-auth. The
-workflow-level `concurrency:` group still serializes it against every other
-terraform apply, which is the property the lockless R2 backend actually needs.
-
 ## registry_store_restore
 
 ── the chained REAL restore (#7277) ────────────────────────────────────────────────────────
@@ -1432,10 +1392,6 @@ bound, now reads "about 72 min from its start (job `timeout-minutes` 61 + notify
 ### keyward B-2: the git-data primary IPv4 (#13890, T4, PR-D2)
 
 `-target=hcloud_primary_ip.git_data_v4` joins the per-merge allow-list. The resource has no `assignee_id`, so creating it cannot pull `hcloud_server.git_data` into a per-merge plan; the server takes it only in the next `git-data-host-replace` workflow run. The step summary prints `git_data_primary_ipv4` (or `unreadable`) so the address keyward's `prd` window pins is in the run record before the first replace. Cost: about EUR 0.50 a month from the merge apply (`knowledge-base/operations/expenses.md`).
-
-### Temporary pre-plan untaint for `hcloud_primary_ip.git_data_v4` (#14198, CTO ruling T1)
-
-Post-merge run `49387383838` created `soleur-git-data-ipv4` (`id=170018211`, `5.222.97.125`) in Hetzner Cloud and recorded `hcloud_primary_ip.git_data_v4` in R2 state (serial `2978`) with `"status": "tainted"` after `hetznercloud/hcloud` `1.63.0` returned `assignee_type = "unassigned"` against the deprecated `assignee_type = "server"` attribute. Because `prevent_destroy = true` rejects a tainted destroy-and-recreate plan, `Untaint git-data primary IP if tainted (#14198)` sits strictly between `Terraform init` and `Terraform plan (allow-list, non-SSH resources only)` (`timeout-minutes: 1`) and runs `apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh`. The helper pulls state into an atomic `0600` tempfile under `$RUNNER_TEMP`, verifies root-managed v4 JSON and all nine `soleur-git-data-ipv4` safety attributes (including unassigned `assignee_id` and `assignee_type`) before calling `terraform untaint -no-color hcloud_primary_ip.git_data_v4`, and fails closed without touching state on any mismatch. This step, the helper script, its unit suite, its Guard 7 step pin, its test-registry entries (`scripts/guard-vacuity-floor.test.sh` `PROMOTED_FILES`, `apps/web-platform/infra/suite-durations.tsv`, `apps/web-platform/infra/suite-shard-legs.tsv`), and this subsection are temporary and scheduled for removal via #14200 once `Apply web-platform infra` converges green on `main`.
 
 ## registry-host scoped -replace
 

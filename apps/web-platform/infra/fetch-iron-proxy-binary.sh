@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# fetch-iron-proxy-binary.sh — fetch the pinned egress injector binary (iron-proxy) for the app image's bake
+# (PR-3b2 of #11637; CTO R17, R22; CLO L4, L13; ADR-325).
+#
+# Usage: fetch-iron-proxy-binary.sh --mode <release|test> --out <dir>
+#
+#   release  the release workflow (reusable-release.yml), before `docker build`, and the AC-R17-preflight job:
+#            log in to GHCR with GITHUB_TOKEN, pull the pinned index BY DIGEST from the private GHCR mirror, verify
+#            its signature offline with the identities in iron-proxy-cosign.env, extract the linux/amd64 binary
+#            and check its sha256 against the constant below. Under the CTO's 2026-12-10 AC-L8 ruling this is also
+#            the injector's restore path: it refuses an unsigned or wrongly signed index.
+#   test     the measure workflow only (egress-chain-measure.yml): the same digest from Docker Hub, anonymously,
+#            with no cosign, and the same sha256 check, so the bytes are identical. Not production configuration;
+#            the release workflow never selects it (asserted by iron-proxy-image-pin.test.ts).
+#
+# <dir> must not exist or be empty; on success it holds exactly one file, `iron-proxy` (0755), which the caller
+# passes to `docker build` as the named build context `egress-injector`. The Dockerfile checks the sha256 again.
+#
+# Never a tag, never a fallback: any failure exits 1 with one line
+#   ::error::SOLEUR_IRON_PROXY_FETCH_FAILED stage=<setup|login|pull|verify|extract|sha256> mode=<mode> <detail>
+# and, when $GITHUB_OUTPUT is set, `fetch_failed_stage=<stage>` for the release failure email and Slack message.
+# A `verify` failure is labelled a possible tamper. Exit codes: 0 fetched and verified; 1 failed; 64 usage;
+# 78 refused to run under xtrace (#7797: release mode handles a live token).
+# Output contract on success: one line
+#   IRON_PROXY_FETCH_OK mode=<mode> source=<repo>@<digest> platform=linux/amd64 sha256=<hex>
+set -euo pipefail
+case "$-" in
+  *x*) printf '::error::[FATAL] refusing to run under xtrace: release mode handles a live token and -x would print it (see #7797). Re-run without -x\n' >&2; exit 78 ;;
+esac
+
+usage() { echo "usage: fetch-iron-proxy-binary.sh --mode <release|test> --out <dir>" >&2; exit 64; }
+[[ $# -eq 4 && "$1" == "--mode" && "$3" == "--out" && -n "$4" ]] || usage
+MODE="$2"
+OUT="$4"
+case "$MODE" in release|test) ;; *) usage ;; esac
+
+# One annotated line; CR/LF in a message cannot forge a second line.
+fail() {
+  local stage="$1" msg="${2//[$'\r\n']/ }"
+  echo "::error::SOLEUR_IRON_PROXY_FETCH_FAILED stage=${stage} mode=${MODE} ${msg}" >&2
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then printf 'fetch_failed_stage=%s\n' "$stage" >> "$GITHUB_OUTPUT" || true; fi
+  exit 1
+}
+
+# The pins. The digest equals apps/web-platform/infra/iron-proxy-image.provenance.md's `digest`; the sha256 is the
+# linux/amd64 binary at usr/local/bin/iron-proxy inside that index, derived from the cosign-verified GHCR copy (the
+# provenance file records the command and date). The Dockerfile's egress-injector-verified stage repeats the sha256.
+IRON_PROXY_DIGEST="sha256:727da0cc35a6d73ed2913a38d56c4b9b4476c075149492e4fbf75552e83361ff"
+IRON_PROXY_BINARY_SHA256="ffc438b55c104b896a918dca74fb8b016d0b5e84bf12349586d50e07ea5c9b1f"
+IRON_PROXY_GHCR_REPO="ghcr.io/jikig-ai/iron-proxy"
+IRON_PROXY_TEST_REPO="docker.io/ironsh/iron-proxy"
+BINARY_MEMBER="usr/local/bin/iron-proxy"
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/../../.." && pwd)"
+COSIGN_ENV="$HERE/iron-proxy-cosign.env"
+
+if [[ "$MODE" == "release" ]]; then
+  REPO="$IRON_PROXY_GHCR_REPO"
+else
+  REPO="$IRON_PROXY_TEST_REPO"
+fi
+SRC="${REPO}@${IRON_PROXY_DIGEST}"
+
+# ── setup ─────────────────────────────────────────────────────────────────────────────────────────────────────
+# Tool integrity (as scripts/iron-proxy-image-mirror.sh, CTO F47): a COSIGN_*, SIGSTORE_* or TUF_* variable
+# redirects where cosign verifies or fetches its trust, and a function named like a tool replaces the binary.
+cosign_env="$(compgen -e | grep -E '^(COSIGN|SIGSTORE|TUF)_' || true)"
+[[ -z "$cosign_env" ]] || fail setup "a COSIGN_*, SIGSTORE_* or TUF_* environment variable is set (${cosign_env//$'\n'/ })"
+tools=(crane jq tar sha256sum timeout install)
+if [[ "$MODE" == "release" ]]; then tools+=(cosign); fi
+for tool in "${tools[@]}"; do
+  [[ "$(type -t "$tool" || true)" == "file" ]] || fail setup "${tool} must resolve to a binary on PATH"
+done
+if [[ -e "$OUT" ]]; then
+  [[ -d "$OUT" && -z "$(ls -A "$OUT")" ]] || fail setup "--out must not exist or be an empty directory: ${OUT}"
+fi
+
+# iron-proxy-cosign.env, parsed strictly and never sourced: known keys, once each, no quoting or expansion.
+IDENTITIES=()
+ISSUER=""
+TRUSTED_ROOT=""
+if [[ "$MODE" == "release" ]]; then
+  [[ -r "$COSIGN_ENV" ]] || fail setup "the cosign constants file is not readable: ${COSIGN_ENV}"
+  seen=" "
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "${line//[[:space:]]/}" || "$line" =~ ^[[:space:]]*# ]] && continue
+    [[ "$line" =~ ^(IRON_PROXY_COSIGN_IDENTITIES|IRON_PROXY_COSIGN_ISSUER|IRON_PROXY_TRUSTED_ROOT)=([^[:space:]\"\'\`\$\\]([^\"\'\`\$\\]*[^[:space:]\"\'\`\$\\])?)$ ]] \
+      || fail setup "iron-proxy-cosign.env has a line that is not one known KEY=value"
+    key="${BASH_REMATCH[1]}"
+    val="${BASH_REMATCH[2]}"
+    [[ "$seen" != *" ${key} "* ]] || fail setup "iron-proxy-cosign.env names ${key} twice"
+    seen+="${key} "
+    case "$key" in
+      IRON_PROXY_COSIGN_IDENTITIES) read -r -a IDENTITIES <<< "$val" ;;
+      IRON_PROXY_COSIGN_ISSUER) ISSUER="$val" ;;
+      IRON_PROXY_TRUSTED_ROOT) TRUSTED_ROOT="$ROOT/$val" ;;
+    esac
+  done < "$COSIGN_ENV"
+  (( ${#IDENTITIES[@]} >= 1 )) && [[ -n "$ISSUER" && -n "$TRUSTED_ROOT" ]] \
+    || fail setup "iron-proxy-cosign.env must set IRON_PROXY_COSIGN_IDENTITIES, IRON_PROXY_COSIGN_ISSUER and IRON_PROXY_TRUSTED_ROOT"
+  [[ "$ISSUER" == "https://token.actions.githubusercontent.com" ]] || fail setup "the cosign issuer is not the GitHub Actions OIDC issuer"
+  [[ -r "$TRUSTED_ROOT" ]] || fail setup "the cosign trusted root is not readable: ${TRUSTED_ROOT}"
+  # Each identity names its workflow repository and ref; both are passed as exact flags, as the mirror engine does.
+  WF_REPOS=()
+  for id in "${IDENTITIES[@]}"; do
+    [[ "$id" =~ ^https://github\.com/([a-z0-9-]+/[a-z0-9._-]+)/\.github/workflows/iron-proxy-image-mirror\.yml@refs/heads/main$ ]] \
+      || fail setup "a cosign identity is not the mirror workflow on refs/heads/main: ${id}"
+    WF_REPOS+=("${BASH_REMATCH[1]}")
+  done
+fi
+
+WORK="$(mktemp -d)" || fail setup "could not create a scratch directory"
+trap 'rm -rf "$WORK"' EXIT
+
+# Bounded retry for registry reads (GHCR and Docker Hub restarts); keeps the last exit status.
+retry() {
+  local n=0 rc=0
+  until "$@"; do
+    rc=$?; n=$((n + 1))
+    [[ $n -ge 3 ]] && return "$rc"
+    echo "IRON_PROXY_FETCH_RETRY attempt=${n} rc=${rc}" >&2
+    sleep $((n * 3))
+  done
+}
+
+# ── login (release only) ─────────────────────────────────────────────────────────────────────────────────────
+# The token rides stdin, never argv. crane and cosign read the same Docker config.
+if [[ "$MODE" == "release" ]]; then
+  [[ -n "${GITHUB_TOKEN:-}" && -n "${GITHUB_ACTOR:-}" ]] || fail login "GITHUB_TOKEN and GITHUB_ACTOR are required in release mode"
+  printf '%s' "$GITHUB_TOKEN" | timeout -k 5 60 crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null 2>"$WORK/login.err" \
+    || fail login "crane could not log in to ghcr.io (check the job's packages: read and the package's Actions access): $(tail -n 1 "$WORK/login.err")"
+fi
+
+# ── pull: the index by digest, its bytes hashed here, one linux/amd64 child ─────────────────────────────────
+retry timeout -k 5 120 crane manifest "$SRC" > "$WORK/index.json" 2>"$WORK/pull.err" \
+  || fail pull "could not read ${SRC}: $(tail -n 1 "$WORK/pull.err")"
+got="sha256:$(sha256sum "$WORK/index.json" | cut -d' ' -f1)"
+[[ "$got" == "$IRON_PROXY_DIGEST" ]] || fail pull "the index read from ${REPO} hashes to ${got}, not the pinned digest"
+jq -e '.mediaType == "application/vnd.oci.image.index.v1+json"' "$WORK/index.json" >/dev/null 2>&1 \
+  || fail pull "the pinned digest is not an OCI image index"
+children="$(jq -r '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64" and ((.platform.variant // "") == ""))] | map(.digest) | join(" ")' "$WORK/index.json" 2>/dev/null)" \
+  || fail pull "could not read the index's platform children"
+[[ "$children" =~ ^sha256:[0-9a-f]{64}$ ]] || fail pull "the index does not hold exactly one linux/amd64 child"
+CHILD="$children"
+
+# ── verify (release only): offline, exact identity pairs from iron-proxy-cosign.env ─────────────────────────
+# A signature verifies when ANY pair verifies. A transient answer (neither the measured unsigned answer nor an
+# identity mismatch) is retried; the reason reported is the highest-ranked answer seen: infra, then
+# identity_mismatch, then unsigned.
+if [[ "$MODE" == "release" ]]; then
+  verified=""
+  reason=""
+  for attempt in 1 2 3; do
+    reason="unsigned"
+    for i in "${!IDENTITIES[@]}"; do
+      rc=0
+      timeout -k 5 120 cosign verify --offline --trusted-root="$TRUSTED_ROOT" --certificate-identity "${IDENTITIES[$i]}" \
+        --certificate-oidc-issuer "$ISSUER" --certificate-github-workflow-repository "${WF_REPOS[$i]}" \
+        --certificate-github-workflow-ref refs/heads/main "$SRC" </dev/null >/dev/null 2>"$WORK/verify.err" || rc=$?
+      if [[ $rc -eq 0 ]]; then verified="${WF_REPOS[$i]}"; break 2; fi
+      if [[ $rc -eq 10 ]] && grep -qx 'Error: no signatures found' "$WORK/verify.err"; then
+        :
+      elif grep -q 'no matching CertificateIdentity found' "$WORK/verify.err"; then
+        [[ "$reason" == "infra" ]] || reason="identity_mismatch"
+      else
+        reason="infra"
+      fi
+    done
+    [[ "$reason" == "infra" && $attempt -lt 3 ]] || break
+    echo "IRON_PROXY_FETCH_RETRY stage=verify attempt=${attempt}" >&2
+    sleep $((attempt * 3))
+  done
+  [[ -n "$verified" ]] \
+    || fail verify "possible tamper: no pinned identity verified the signature of ${SRC} (reason=${reason}); do not re-run until the GHCR copy is re-checked with iron-proxy-image-mirror.yml verify"
+fi
+
+# ── extract: the one binary member, a regular file ──────────────────────────────────────────────────────────
+retry timeout -k 5 300 crane export "${REPO}@${CHILD}" "$WORK/fs.tar" 2>"$WORK/export.err" \
+  || fail extract "could not export ${REPO}@${CHILD}: $(tail -n 1 "$WORK/export.err")"
+mkdir -p "$WORK/fs"
+tar -xf "$WORK/fs.tar" -C "$WORK/fs" --no-same-owner --no-same-permissions "$BINARY_MEMBER" 2>"$WORK/tar.err" \
+  || fail extract "the image has no ${BINARY_MEMBER}: $(tail -n 1 "$WORK/tar.err")"
+[[ -f "$WORK/fs/$BINARY_MEMBER" && ! -L "$WORK/fs/$BINARY_MEMBER" ]] || fail extract "${BINARY_MEMBER} is not a regular file"
+
+# ── sha256 ─────────────────────────────────────────────────────────────────────────────────────────────────
+sum="$(sha256sum "$WORK/fs/$BINARY_MEMBER" | cut -d' ' -f1)"
+[[ "$sum" == "$IRON_PROXY_BINARY_SHA256" ]] || fail sha256 "the binary's sha256 is ${sum}, not the committed constant"
+
+mkdir -p "$OUT"
+install -m 0755 "$WORK/fs/$BINARY_MEMBER" "$OUT/iron-proxy"
+echo "IRON_PROXY_FETCH_OK mode=${MODE} source=${SRC} platform=linux/amd64 sha256=${sum}"

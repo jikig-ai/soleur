@@ -19,9 +19,14 @@ import {
   createOpencodeTenantRoots,
 } from "@/server/opencode-launcher";
 import {
+  OPENCODE_ENV_SHAPE_GAUNTLET_APPROVED_PROVIDERS,
   OPENCODE_PRODUCTION_ROUTES,
   type OpencodeRoute,
 } from "@/server/opencode-route-config";
+import {
+  buildOpencodeSandboxConfig,
+  deriveOpencodeDenyReadRoots,
+} from "@/server/opencode-conversation-dispatch";
 import * as ts from "typescript";
 import { sanitizeOpencodeError } from "@/server/opencode-code-adapter";
 
@@ -200,6 +205,30 @@ describe("opencode sandbox deny-read of tenant roots (Phase 4.3)", () => {
       ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES),
     ])].sort();
     expect(cfg.credentials.envVars.map((e) => e.name).sort()).toEqual(expected);
+  });
+
+  // #14188 Phase 5: deny-read wired at the base-owning dispatch seam.
+  it("OpenCode-seam config deny-reads every derived tenant root; sibling denied, own workspace re-bound writable", () => {
+    const cfg = buildOpencodeSandboxConfig(own, { tenantBase: root, tenantKey: "tenant-1" });
+    const derived = deriveOpencodeDenyReadRoots(root, "tenant-1");
+    for (const tenantRoot of derived) {
+      expect(cfg.filesystem.denyRead, tenantRoot).toContain(tenantRoot);
+    }
+    const sibling = deriveOpencodeDenyReadRoots(root, "tenant-2");
+    // Sibling tenant root is denied via the constant parent deny root.
+    expect(cfg.filesystem.denyRead).toContain(root);
+    expect(sibling[0].startsWith(`${root}/`)).toBe(true);
+    // The parent deny does not blanket-deny the own workspace: the vendor
+    // re-binds `allowWrite` after the tmpfs landing (deny-then-restore).
+    expect(cfg.filesystem.allowWrite).toContain(own);
+    expect(cfg.filesystem.denyRead).not.toContain(own);
+  });
+
+  it("env-shape approved set stays empty (real-sandbox arm recorded blocked, Stage-1 gated) (#14188 Phase 5)", () => {
+    // The live bwrap arm remains gated on the Stage-1 sandbox epic and is
+    // recorded blocked in the design doc; this row pins only the invariant
+    // asserted here: no provider is gauntlet-approved for env shape.
+    expect(OPENCODE_ENV_SHAPE_GAUNTLET_APPROVED_PROVIDERS.size).toBe(0);
   });
 });
 

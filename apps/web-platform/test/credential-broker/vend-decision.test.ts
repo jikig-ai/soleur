@@ -15,7 +15,15 @@ import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import type { BrokerFlag } from "@/server/credential-broker/flag";
 import { safeVendFields, VEND_CONSUME_SUBREASONS, VEND_REASONS, VEND_RPC_CODES, type VendReason } from "@/server/credential-broker/vend-audit-keys";
 import { type VendBinding, type VendDeps, type VendRequest, decideVend, isValidVendBinding } from "@/server/credential-broker/vend-decision";
-import { VEND_BODY_CAP_BYTES, VEND_CONSUME_DEADLINE_MS, VEND_LIST_DEADLINE_MS } from "@/server/credential-broker/vend-limits";
+import {
+  VEND_BODY_CAP_BYTES,
+  VEND_CONSUME_DEADLINE_MS,
+  VEND_CONSUME_MIN_WINDOW_MS,
+  VEND_FLAG_READ_DEADLINE_MS,
+  VEND_LIST_DEADLINE_MS,
+  VEND_REVOCATION_BUDGET_MS,
+  VEND_WEB_READ_DEADLINE_MS,
+} from "@/server/credential-broker/vend-limits";
 import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -410,7 +418,7 @@ describe("the arguments are read once, at entry", () => {
 
 describe("shape", () => {
   it("the reason, consume-subreason and RPC-code sets are closed (PR-3a widening: AC-A20, AC-A26)", () => {
-    expect(VEND_REASONS).toHaveLength(17); // PR-3b1 (F79): + session-restart-required
+    expect(VEND_REASONS).toHaveLength(18); // PR-3b1 (F79): + session-restart-required; PR-3b2 (F34): + chain-dead
     // CTO F57: `expired` and `denied` are no reason (no producer answers them); `expired` stays a consume-failed subreason
     // (the approval expired before use), and AP431 is denied-recently, not a fault code.
     expect(VEND_REASONS).not.toContain("expired");
@@ -476,6 +484,38 @@ describe("RPC deadlines (AC-A9)", () => {
     await expect(p).resolves.toEqual({ allow: true, approvalId: id(9) });
   });
 
+  // CTO 2026-12-11 (AC-B4, Phase 10): the injector sets no deadline on the transform call and git has none, so the core's own
+  // deadline on the flag re-read is the only bound on how long the agent's git waits silently (30 s measured before this).
+  it("a flag read that never answers refuses flag-off/read-failed at VEND_FLAG_READ_DEADLINE_MS, not before, and reads no approval", async () => {
+    vi.useFakeTimers();
+    const d = harness([row()]);
+    d.readFlag.mockImplementation(() => hang());
+    const p = decideVend(d, BINDING, REQUEST);
+    await vi.advanceTimersByTimeAsync(VEND_FLAG_READ_DEADLINE_MS - 1);
+    expect(d.audit.refused).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(p).resolves.toEqual({ allow: false, reason: "flag-off", subreason: "read-failed" });
+    expect(d.listLive).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a flag answer that arrives after the deadline vends nothing and leaves no timer", async () => {
+    vi.useFakeTimers();
+    const d = harness([row()]);
+    d.readFlag.mockImplementation(() => new Promise((r) => setTimeout(() => r({ on: true }), VEND_FLAG_READ_DEADLINE_MS + 10)));
+    const p = decideVend(d, BINDING, REQUEST);
+    await vi.advanceTimersByTimeAsync(VEND_FLAG_READ_DEADLINE_MS + 20);
+    await expect(p).resolves.toEqual({ allow: false, reason: "flag-off", subreason: "read-failed" });
+    expect(d.consume).not.toHaveBeenCalled();
+    expect(d.audit.vended).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("the flag and web-access read deadlines are 5 s (raising either past 5 s is RED)", () => {
+    expect(VEND_FLAG_READ_DEADLINE_MS).toBe(5_000);
+    expect(VEND_WEB_READ_DEADLINE_MS).toBe(5_000);
+  });
+
   it("the deadlines are positive and bounded, and the body cap is the 3 MiB the agent text names", () => {
     for (const ms of [VEND_LIST_DEADLINE_MS, VEND_CONSUME_DEADLINE_MS]) {
       expect(ms).toBeGreaterThan(0);
@@ -483,5 +523,81 @@ describe("RPC deadlines (AC-A9)", () => {
     }
     expect(VEND_BODY_CAP_BYTES).toBe(3 * 1024 * 1024);
     expect(vendAgentText("body-too-large", {})).toContain("3 MiB");
+  });
+});
+
+// Guard 7 (CTO 2026-12-11): the decision runs under one revocation budget. The interceptor passes the deadline its gate started;
+// a caller that passes none gets one started at this flag read, so any future caller is bounded too.
+describe("the revocation budget (Guard 7)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const after = <T,>(ms: number, v: T) => () => new Promise<T>((r) => setTimeout(() => r(v), ms));
+
+  it("with no deadline given, the budget starts at the flag read: list and consume share what is left of it", async () => {
+    vi.useFakeTimers();
+    const d = harness([row()]);
+    const realList = d.listLive.getMockImplementation()!;
+    d.readFlag.mockImplementation(after(2_000, { on: true as const }));
+    d.listLive.mockImplementation((c) => new Promise((r) => setTimeout(() => r(realList(c)), 1_000)));
+    d.consume.mockImplementation(after(1_600, { consumed: true as const }));
+    const p = decideVend(d, BINDING, REQUEST);
+    await vi.advanceTimersByTimeAsync(VEND_REVOCATION_BUDGET_MS);
+    await expect(p).resolves.toEqual({ allow: false, reason: "approval-unavailable", subreason: "consume-timeout", approvalId: id(9) });
+    expect(d.consume).toHaveBeenCalledTimes(1);
+    expect(d.audit.vended).not.toHaveBeenCalled();
+  });
+
+  it("a deadline already passed calls nothing and refuses flag-off/read-failed", async () => {
+    const d = harness([row()]);
+    await expect(decideVend(d, BINDING, REQUEST, { deadlineAt: performance.now() - 1 })).resolves.toEqual({ allow: false, reason: "flag-off", subreason: "read-failed" });
+    expect(d.readFlag).not.toHaveBeenCalled();
+    expect(d.listLive).not.toHaveBeenCalled();
+  });
+
+  it("a given deadline bounds the flag read too (the time left, not its own 5 s)", async () => {
+    vi.useFakeTimers();
+    const d = harness([row()]);
+    d.readFlag.mockImplementation(() => new Promise(() => {}));
+    const p = decideVend(d, BINDING, REQUEST, { deadlineAt: performance.now() + 1_000 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(p).resolves.toEqual({ allow: false, reason: "flag-off", subreason: "read-failed" });
+    expect(d.listLive).not.toHaveBeenCalled();
+  });
+
+  // CTO R5 (data-integrity P3-1): a consume the budget would cut short still spends the approval in the database, so with
+  // less than VEND_CONSUME_MIN_WINDOW_MS left the decision refuses without calling it; the row stays approved for the retry.
+  it.each([
+    [VEND_CONSUME_MIN_WINDOW_MS - 1, false],
+    [VEND_CONSUME_MIN_WINDOW_MS, true],
+  ])("with %i ms of the budget left at the consume step, consume is called: %s", async (left, called) => {
+    expect(VEND_CONSUME_MIN_WINDOW_MS).toBe(1_000);
+    vi.useFakeTimers();
+    const d = harness([row()]);
+    const realList = d.listLive.getMockImplementation()!;
+    // The flag read and the list (each inside its own deadline) use up all but `left` of the budget.
+    d.readFlag.mockImplementation(after(VEND_REVOCATION_BUDGET_MS - left - 2_000, { on: true as const }));
+    d.listLive.mockImplementation((c) => new Promise((r) => setTimeout(() => r(realList(c)), 2_000)));
+    d.consume.mockImplementation(async () => ({ consumed: true as const }));
+    const p = decideVend(d, BINDING, REQUEST);
+    await vi.advanceTimersByTimeAsync(VEND_REVOCATION_BUDGET_MS);
+    if (called) {
+      await expect(p).resolves.toEqual({ allow: true, approvalId: id(9) });
+      expect(d.consume).toHaveBeenCalledTimes(1);
+    } else {
+      await expect(p).resolves.toEqual({ allow: false, reason: "approval-unavailable", subreason: "consume-timeout", approvalId: id(9) });
+      expect(d.consume).not.toHaveBeenCalled();
+    }
+  });
+
+  it("must-pass: a consume answering 1 ms before the budget runs out vends (list at 1500, consume 2999 later)", async () => {
+    vi.useFakeTimers();
+    const d = harness([row()]);
+    const realList = d.listLive.getMockImplementation()!;
+    d.listLive.mockImplementation((c) => new Promise((r) => setTimeout(() => r(realList(c)), VEND_REVOCATION_BUDGET_MS - VEND_CONSUME_DEADLINE_MS)));
+    d.consume.mockImplementation(after(VEND_CONSUME_DEADLINE_MS - 1, { consumed: true as const }));
+    const p = decideVend(d, BINDING, REQUEST);
+    await vi.advanceTimersByTimeAsync(VEND_REVOCATION_BUDGET_MS);
+    await expect(p).resolves.toEqual({ allow: true, approvalId: id(9) });
   });
 });

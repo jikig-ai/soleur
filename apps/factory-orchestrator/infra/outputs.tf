@@ -11,6 +11,16 @@ output "worker_script_name" {
   value       = cloudflare_workers_script.factory_orchestrator.script_name
 }
 
+output "dispatch_sink_script_name" {
+  description = "Staging Cloudflare Worker dispatch sink script name."
+  value       = cloudflare_workers_script.factory_dispatch_sink.script_name
+}
+
+output "dispatch_custom_domain_hostname" {
+  description = "Custom domain hostname bound to the staging dispatch sink Worker."
+  value       = cloudflare_workers_custom_domain.factory_dispatch_sink.hostname
+}
+
 output "workflow_name" {
   description = "EU-pinned staging Cloudflare Workflow name."
   value       = cloudflare_workflow.factory_run.workflow_name

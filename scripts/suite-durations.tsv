@@ -632,6 +632,8 @@ scripts/lint-shell-capture-exit-live	14734	measured
 scripts/lint-shell-trace-credential-refusal	157214	measured
 scripts/lint-shell-trace-credential-refusal-repo	6946	measured
 scripts/lint-skill-body-budget	1278	measured
+scripts/lint-subprocessors-parity-live	1740	floor
+scripts/lint-subprocessors-parity-unit	1740	floor
 scripts/lint-supabase-deprecated-endpoints-unit	5308	measured
 scripts/lint-trap-tempfile-ownership	21440	measured
 scripts/lint-umbrella-aggregate	84	measured

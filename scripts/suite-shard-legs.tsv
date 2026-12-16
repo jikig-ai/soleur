@@ -634,6 +634,8 @@ scripts/lint-shell-capture-exit-live	7
 scripts/lint-shell-trace-credential-refusal	6
 scripts/lint-shell-trace-credential-refusal-repo	2
 scripts/lint-skill-body-budget	4
+scripts/lint-subprocessors-parity-live	1
+scripts/lint-subprocessors-parity-unit	1
 scripts/lint-supabase-deprecated-endpoints-unit	9
 scripts/lint-trap-tempfile-ownership	1
 scripts/lint-umbrella-aggregate	5

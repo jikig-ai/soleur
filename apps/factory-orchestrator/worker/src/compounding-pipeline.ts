@@ -12,6 +12,7 @@ import {
   MAX_ORCHESTRATOR_ENVELOPE_BYTES,
   R2_ARTIFACT_KEY_RE,
   SECRET_PATTERNS,
+  SEGMENT_ID_RE,
   UTF8_ENCODER,
   assertMinimalOrchestratorPayload,
   assertSegmentId,
@@ -27,6 +28,11 @@ import {
   type CompoundingQueue,
   type MinimalOrchestratorEnvelope,
   type TelemetrySink,
+  type TenantManifestArtifactEntry,
+  type TenantManifestExport,
+  type TenantManifestExportOptions,
+  type TenantPurgeOptions,
+  type TenantPurgeResult,
 } from "./contracts.ts";
 
 export interface R2ObjectPort {
@@ -69,18 +75,54 @@ export interface QueueBindingPort<T = unknown> {
   send(body: T): Promise<void>;
 }
 
-const ALL_RETENTION_CLASSES: ReadonlyArray<ArtifactRetentionClass> = [
-  "forensic-transcripts",
-  "structured-evidence",
-  "stage-manifests",
-];
+/** Bounded 30-day TTL for erased-tenant tombstones (matches storage.tf erased-tenants-30d). */
+export const ERASED_TENANT_TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-const TOMBSTONE_PREFIX = "v1/erased-tenants/";
+/** R2 key prefix for pseudonymous (SHA-256) erased-tenant tombstones (matches storage.tf). */
+export const TOMBSTONE_PREFIX = "v1/erased-tenants/";
+
+/** Compile-time exhaustive retention-class table (alphabetical order matches storage.tf). */
+const RETENTION_CLASS_WITNESS: Readonly<Record<ArtifactRetentionClass, true>> = {
+  "forensic-transcripts": true,
+  "stage-manifests": true,
+  "structured-evidence": true,
+};
+
+/** Exhaustive alphabetical retention-class list for sweep & DSAR manifest export. */
+export const ALL_RETENTION_CLASSES: ReadonlyArray<ArtifactRetentionClass> = (
+  Object.keys(RETENTION_CLASS_WITNESS) as Array<ArtifactRetentionClass>
+).sort();
+
+/** Default per-invocation R2 list-page budget for purgeTenantArtifacts (stays well under CF 1,000-subrequest limit). */
+export const PURGE_DEFAULT_MAX_PAGES = 200;
+
+/** Defensive upper bound on R2 list() calls per exportTenantManifest invocation. */
+const EXPORT_MAX_LIST_CALLS = 200;
 const R2_MAX_BATCH_SIZE = 1000;
+const EXPORT_MANIFEST_DEFAULT_MAX_ITEMS = 1000;
+const EXPORT_MANIFEST_HARD_MAX_ITEMS = 5000;
+const EXPORT_CURSOR_MAX_LEN = 1024;
+const EXPORT_CURSOR_RE = /^v1:(\d+)(?::(.+))?$/;
 const MAX_PEM_BLOCK_LEN = 16_384;
 const PEM_BEGIN_MARKER = "-----BEGIN ";
 const PEM_PRIVATE_SUFFIX = "PRIVATE KEY-----";
 const PEM_END_MARKER = "-----END ";
+
+async function deriveTombstoneIdentity(
+  tenantId: string,
+): Promise<{ readonly cleanTenant: string; readonly key: string; readonly tenantIdHash: string }> {
+  const cleanTenant = assertSegmentId(tenantId, "tenantId");
+  const tenantIdHash = await sha256HexString(cleanTenant);
+  return { cleanTenant, key: `${TOMBSTONE_PREFIX}${tenantIdHash}.tombstone`, tenantIdHash };
+}
+
+/**
+ * Builds the pseudonymous (GDPR Art. 4(5)) erased-tenant tombstone key using a
+ * SHA-256 digest of the validated `tenantId`, avoiding raw tenant IDs in R2 keys.
+ */
+export async function buildErasedTenantTombstoneKey(tenantId: string): Promise<string> {
+  return (await deriveTombstoneIdentity(tenantId)).key;
+}
 
 /**
  * Builds a retention-class-first R2 key compatible with Cloudflare R2 leading-prefix
@@ -103,7 +145,8 @@ export function buildArtifactKey(
   return `v1/${retentionClass}/${t}/${p}/${r}/${a}.json`;
 }
 
-async function sha256HexString(input: string): Promise<string> {
+/** Computes lowercase hex SHA-256 of a UTF-8 string (e.g. Art. 4(5) pseudonymous tenantIdHash). */
+export async function sha256HexString(input: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", UTF8_ENCODER.encode(input));
   return bytesToHex(new Uint8Array(digest));
 }
@@ -332,14 +375,128 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
     this.nowMs = nowMs ?? (() => Date.now());
   }
 
-  private tombstoneKey(tenantId: string): string {
-    const t = assertSegmentId(tenantId, "tenantId");
-    return `${TOMBSTONE_PREFIX}${t}.tombstone`;
+  private emitTombstoneFailClosed(tenantIdHash: string): true {
+    this.telemetry?.emit({
+      event: "tombstone_parse_fail_closed",
+      level: "error",
+      reason: "tombstone_parse_fail_closed",
+      surface: "r2_artifact_store",
+      extra: { tenantIdHash },
+    });
+    return true;
   }
 
+  private async readVerifiedTombstone(
+    key: string,
+    tenantIdHash: string,
+  ): Promise<
+    | { readonly state: "absent" }
+    | { readonly state: "corrupt" }
+    | { readonly state: "valid"; readonly expiresAtIso: string; readonly expiresAtMs: number }
+  > {
+    const obj = await this.bucket.get(key);
+    if (obj === null) {
+      return { state: "absent" };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await obj.text());
+    } catch {
+      return { state: "corrupt" };
+    }
+    if (!isRecord(parsed)) {
+      return { state: "corrupt" };
+    }
+    const storedHash = parsed["tenantIdHash"];
+    const expiresAtIso = parsed["expiresAtIso"];
+    if (
+      storedHash !== tenantIdHash ||
+      typeof expiresAtIso !== "string" ||
+      expiresAtIso.length === 0 ||
+      expiresAtIso.length > 64 ||
+      CONTROL_OR_SEP_RE.test(expiresAtIso)
+    ) {
+      return { state: "corrupt" };
+    }
+    const expiresAtMs = Date.parse(expiresAtIso);
+    if (!Number.isFinite(expiresAtMs)) {
+      return { state: "corrupt" };
+    }
+    return { state: "valid", expiresAtIso, expiresAtMs };
+  }
+
+  private assertCanonicalTenantKey(
+    key: string,
+    expectedClass: ArtifactRetentionClass,
+    cleanTenant: string,
+    tenantIdHash: string,
+  ): { readonly projectId: string; readonly runId: string; readonly artifactId: string } {
+    const parts = key.split("/");
+    const projectId = parts[3];
+    const runId = parts[4];
+    const fileName = parts[5];
+    if (
+      CONTROL_OR_SEP_RE.test(key) ||
+      !R2_ARTIFACT_KEY_RE.test(key) ||
+      parts.length !== 6 ||
+      parts[1] !== expectedClass ||
+      parts[2] !== cleanTenant ||
+      projectId === undefined ||
+      runId === undefined ||
+      fileName === undefined ||
+      !fileName.endsWith(".json")
+    ) {
+      this.telemetry?.emit({
+        event: "cross_tenant_read_refused",
+        level: "error",
+        reason: "cross_tenant_read_refused",
+        surface: "r2_artifact_store",
+        extra: { tenantIdHash, retentionClass: expectedClass },
+      });
+      throw new GuardRefusalError(
+        "cross_tenant_read_refused",
+        403,
+        "Artifact key does not belong to requested tenant/retention class",
+      );
+    }
+    return { projectId, runId, artifactId: fileName.slice(0, -".json".length) };
+  }
+
+  /**
+   * Checks whether a tenant holds an active erased-tenant tombstone.
+   *
+   * Fails CLOSED (`true`) on corrupt JSON, mismatched `tenantIdHash`, or missing/invalid
+   * `expiresAtIso` (never delegates to `contracts.ts › isTimestampExpiredOrInvalid()`, which
+   * fails open on malformed timestamps). Returns `false` ONLY when no tombstone exists or
+   * `this.nowMs() >= expiresAtMs` on a validly verified tombstone record.
+   */
   async isTenantErased(tenantId: string): Promise<boolean> {
-    const obj = await this.bucket.get(this.tombstoneKey(tenantId));
-    return obj !== null;
+    const { key, tenantIdHash } = await deriveTombstoneIdentity(tenantId);
+    const res = await this.readVerifiedTombstone(key, tenantIdHash);
+    if (res.state === "absent") return false;
+    if (res.state === "corrupt") return this.emitTombstoneFailClosed(tenantIdHash);
+    return this.nowMs() < res.expiresAtMs;
+  }
+
+  /**
+   * Best-effort compensating delete for a deterministic artifact key (used by
+   * queue retries on erased tenants after a Dekker post-put delete failure).
+   */
+  async deleteDeterministicArtifact(input: {
+    readonly tenantId: string;
+    readonly projectId: string;
+    readonly runId: string;
+    readonly artifactId: string;
+    readonly retentionClass: ArtifactRetentionClass;
+  }): Promise<void> {
+    const key = buildArtifactKey(
+      input.retentionClass,
+      input.tenantId,
+      input.projectId,
+      input.runId,
+      input.artifactId,
+    );
+    await this.bucket.delete(key);
   }
 
   async writeArtifact(input: {
@@ -451,13 +608,20 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
   }
 
   private async sweepRetentionClass(
-    prefix: string,
-  ): Promise<{ readonly deleted: number; readonly pages: number }> {
+    cls: ArtifactRetentionClass,
+    cleanTenant: string,
+    tenantIdHash: string,
+    maxPages: number,
+  ): Promise<{ readonly deleted: number; readonly pages: number; readonly budgetExhausted: boolean }> {
+    const prefix = `v1/${cls}/${cleanTenant}/`;
     let deleted = 0;
     let pages = 0;
     let cursor: string | undefined;
 
     for (;;) {
+      if (pages >= maxPages) {
+        return { deleted, pages, budgetExhausted: true };
+      }
       const page = await this.bucket.list({
         prefix,
         limit: R2_MAX_BATCH_SIZE,
@@ -477,56 +641,101 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
       if (!page.truncated) {
         break;
       }
-      if (page.cursor === undefined) {
-        throw new Error(`R2 list() returned truncated=true without cursor for prefix ${prefix}`);
+      if (page.cursor === undefined || page.cursor === cursor) {
+        throw new Error(
+          `R2 list() returned truncated=true with missing or stalled cursor for class=${cls} tenantIdHash=${tenantIdHash}`,
+        );
       }
       cursor = page.cursor;
     }
 
-    return { deleted, pages };
+    return { deleted, pages, budgetExhausted: false };
   }
 
   /**
-   * GDPR Art. 17 tenant erasure: installs an erased-tenant tombstone FIRST (blocking
-   * concurrent/in-flight queue resurrection), sweeps EVERY retention class using a
-   * mandatory trailing `/` prefix (`v1/${cls}/${tenantId}/`) across all cursor pages,
-   * runs a bounded re-sweep if residual objects are observed, and emits error telemetry
-   * if post-purge verification still finds residual keys.
+   * GDPR Art. 17 tenant erasure: installs a pseudonymous 30-day tombstone FIRST
+   * (preserving any existing valid, unexpired tombstone so retries never reset
+   * the Art. 5(1)(e) 30-day ceiling), removes any legacy raw-tenantId tombstone,
+   * sweeps EVERY retention class using a mandatory trailing `/` prefix within a
+   * bounded per-invocation R2 page budget (returning `verifiedEmpty: false` for
+   * idempotent `503 art17_purge_incomplete` continuation instead of risking
+   * Cloudflare Workers' 1,000-subrequest crash), and emits error telemetry if
+   * post-purge verification still observes residual keys.
    */
-  async purgeTenantArtifacts(tenantId: string): Promise<{
-    readonly deletedCount: number;
-    readonly pagesScanned: number;
-    readonly verifiedEmpty: boolean;
-  }> {
-    const cleanTenant = assertSegmentId(tenantId, "tenantId");
+  async purgeTenantArtifacts(
+    tenantId: string,
+    options: TenantPurgeOptions = {},
+  ): Promise<TenantPurgeResult> {
+    const maxPages = options.maxPages ?? PURGE_DEFAULT_MAX_PAGES;
+    if (!Number.isSafeInteger(maxPages) || maxPages < 1) {
+      throw new GuardRefusalError("invalid_envelope_value", 400, "maxPages must be a positive integer", {
+        field: "maxPages",
+      });
+    }
 
-    // Install tombstone first so concurrent queue consumers & Dekker write checks drop immediately.
-    await this.bucket.put(
-      this.tombstoneKey(cleanTenant),
-      JSON.stringify({ tenantId: cleanTenant, erasedAtIso: new Date(this.nowMs()).toISOString() }),
-    );
+    const { cleanTenant, key: tombstoneKey, tenantIdHash } = await deriveTombstoneIdentity(tenantId);
+    const now = this.nowMs();
+
+    // Preserve any existing valid, unexpired tombstone so idempotent retries do NOT reset
+    // the original erasedAtIso or R2's 30-day erased-tenants-30d Age timer.
+    const existing = await this.readVerifiedTombstone(tombstoneKey, tenantIdHash);
+    let tombstoneExpiresAtIso: string;
+    if (existing.state === "valid" && now < existing.expiresAtMs) {
+      tombstoneExpiresAtIso = existing.expiresAtIso;
+    } else {
+      const erasedAtIso = new Date(now).toISOString();
+      tombstoneExpiresAtIso = new Date(now + ERASED_TENANT_TOMBSTONE_TTL_MS).toISOString();
+      await this.bucket.put(
+        tombstoneKey,
+        JSON.stringify({ tenantIdHash, erasedAtIso, expiresAtIso: tombstoneExpiresAtIso }),
+      );
+    }
+
+    // Best-effort cleanup of any legacy pre-EC-4 raw-tenantId tombstone key.
+    await this.bucket.delete(`${TOMBSTONE_PREFIX}${cleanTenant}.tombstone`);
 
     let deletedCount = 0;
     let pagesScanned = 0;
+    let budgetExhausted = false;
 
     for (const cls of ALL_RETENTION_CLASSES) {
-      const res = await this.sweepRetentionClass(`v1/${cls}/${cleanTenant}/`);
+      const remainingPages = maxPages - pagesScanned;
+      if (remainingPages <= 0) {
+        budgetExhausted = true;
+        break;
+      }
+      const res = await this.sweepRetentionClass(cls, cleanTenant, tenantIdHash, remainingPages);
       deletedCount += res.deleted;
       pagesScanned += res.pages;
+      if (res.budgetExhausted) {
+        budgetExhausted = true;
+        break;
+      }
     }
 
     // Post-purge verification across all retention classes with one bounded re-sweep.
-    let verifiedEmpty = true;
-    for (const cls of ALL_RETENTION_CLASSES) {
-      const prefix = `v1/${cls}/${cleanTenant}/`;
-      const check = await this.bucket.list({ prefix, limit: 1 });
-      if (check.objects.length > 0) {
-        const resweep = await this.sweepRetentionClass(prefix);
-        deletedCount += resweep.deleted;
-        pagesScanned += resweep.pages;
-        const recheck = await this.bucket.list({ prefix, limit: 1 });
-        if (recheck.objects.length > 0) {
-          verifiedEmpty = false;
+    let verifiedEmpty = !budgetExhausted;
+    if (verifiedEmpty) {
+      for (const cls of ALL_RETENTION_CLASSES) {
+        const prefix = `v1/${cls}/${cleanTenant}/`;
+        const check = await this.bucket.list({ prefix, limit: 1 });
+        if (check.objects.length > 0) {
+          const remainingPages = maxPages - pagesScanned;
+          if (remainingPages <= 0) {
+            verifiedEmpty = false;
+            break;
+          }
+          const resweep = await this.sweepRetentionClass(cls, cleanTenant, tenantIdHash, remainingPages);
+          deletedCount += resweep.deleted;
+          pagesScanned += resweep.pages;
+          if (resweep.budgetExhausted) {
+            verifiedEmpty = false;
+            break;
+          }
+          const recheck = await this.bucket.list({ prefix, limit: 1 });
+          if (recheck.objects.length > 0) {
+            verifiedEmpty = false;
+          }
         }
       }
     }
@@ -537,12 +746,204 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
         level: "error",
         reason: "art17_purge_incomplete",
         surface: "r2_artifact_store",
-        tenantId: cleanTenant,
-        extra: { deletedCount, pagesScanned },
+        extra: { tenantIdHash, deletedCount, pagesScanned },
       });
     }
 
-    return { deletedCount, pagesScanned, verifiedEmpty };
+    return { deletedCount, pagesScanned, verifiedEmpty, tombstoneExpiresAtIso };
+  }
+
+  /**
+   * GDPR Art. 15 DSAR metadata-only manifest export with stateless cursor pagination
+   * (`v1:<classIdx>[:<r2Cursor>]`) across alphabetical retention classes.
+   *
+   * Never returns raw artifact bodies, never includes tombstone objects, verifies
+   * cross-tenant key ownership before any truncation or return, and ALWAYS scans
+   * R2 even when `erased: true` so surviving objects after an incomplete `503`
+   * purge are truthfully surfaced rather than silently hidden. Performs a Dekker
+   * pre- and post-scan `isTenantErased()` check to eliminate concurrent race lies.
+   */
+  async exportTenantManifest(
+    tenantId: string,
+    options: TenantManifestExportOptions = {},
+  ): Promise<TenantManifestExport> {
+    const { cleanTenant, tenantIdHash } = await deriveTombstoneIdentity(tenantId);
+
+    let maxItems = EXPORT_MANIFEST_DEFAULT_MAX_ITEMS;
+    if (options.maxItems !== undefined) {
+      if (
+        typeof options.maxItems !== "number" ||
+        !Number.isSafeInteger(options.maxItems) ||
+        options.maxItems < 1 ||
+        options.maxItems > EXPORT_MANIFEST_HARD_MAX_ITEMS
+      ) {
+        throw new GuardRefusalError(
+          "invalid_envelope_value",
+          400,
+          `maxItems must be an integer between 1 and ${EXPORT_MANIFEST_HARD_MAX_ITEMS}`,
+          { field: "maxItems" },
+        );
+      }
+      maxItems = options.maxItems;
+    }
+
+    let startClassIdx = 0;
+    let startR2Cursor: string | undefined;
+    if (options.cursor !== undefined) {
+      if (
+        typeof options.cursor !== "string" ||
+        options.cursor.length === 0 ||
+        options.cursor.length > EXPORT_CURSOR_MAX_LEN ||
+        CONTROL_OR_SEP_RE.test(options.cursor)
+      ) {
+        throw new GuardRefusalError("invalid_envelope_value", 400, "Invalid export manifest cursor", {
+          field: "cursor",
+        });
+      }
+      const match = EXPORT_CURSOR_RE.exec(options.cursor);
+      if (match === null) {
+        throw new GuardRefusalError("invalid_envelope_value", 400, "Malformed export manifest cursor", {
+          field: "cursor",
+        });
+      }
+      startClassIdx = Number.parseInt(match[1] ?? "-1", 10);
+      if (
+        !Number.isSafeInteger(startClassIdx) ||
+        startClassIdx < 0 ||
+        startClassIdx >= ALL_RETENTION_CLASSES.length
+      ) {
+        throw new GuardRefusalError("invalid_envelope_value", 400, "Out-of-range export manifest cursor", {
+          field: "cursor",
+        });
+      }
+      if (match[2] !== undefined) {
+        startR2Cursor = match[2];
+      }
+    }
+
+    const erasedBefore = await this.isTenantErased(cleanTenant);
+
+    const artifacts: TenantManifestArtifactEntry[] = [];
+    let truncated = false;
+    let nextCursor: string | undefined;
+    let listCalls = 0;
+
+    for (let classIdx = startClassIdx; classIdx < ALL_RETENTION_CLASSES.length; classIdx += 1) {
+      const cls = ALL_RETENTION_CLASSES[classIdx];
+      if (cls === undefined) continue;
+      const prefix = `v1/${cls}/${cleanTenant}/`;
+      let r2Cursor = classIdx === startClassIdx ? startR2Cursor : undefined;
+
+      for (;;) {
+        const remaining = maxItems - artifacts.length;
+        if (remaining <= 0) break;
+
+        if (listCalls >= EXPORT_MAX_LIST_CALLS) {
+          truncated = true;
+          nextCursor = r2Cursor !== undefined ? `v1:${classIdx}:${r2Cursor}` : `v1:${classIdx}`;
+          break;
+        }
+        listCalls += 1;
+
+        const pageLimit = Math.min(R2_MAX_BATCH_SIZE, remaining);
+        const page = await this.bucket.list({
+          prefix,
+          limit: pageLimit,
+          ...(r2Cursor !== undefined ? { cursor: r2Cursor } : {}),
+        });
+
+        if (page.objects.length > pageLimit) {
+          throw new Error(
+            `R2 list() exceeded requested limit=${pageLimit} for class=${cls} tenantIdHash=${tenantIdHash}`,
+          );
+        }
+
+        for (const obj of page.objects) {
+          const parsed = this.assertCanonicalTenantKey(obj.key, cls, cleanTenant, tenantIdHash);
+          artifacts.push({
+            key: obj.key,
+            retentionClass: cls,
+            projectId: parsed.projectId,
+            runId: parsed.runId,
+            artifactId: parsed.artifactId,
+            sizeBytes: obj.size,
+            uploadedAtIso: obj.uploaded.toISOString(),
+          });
+          if (artifacts.length >= maxItems) {
+            break;
+          }
+        }
+
+        if (artifacts.length >= maxItems) {
+          if (page.truncated) {
+            if (page.cursor === undefined || page.cursor === r2Cursor) {
+              throw new Error(
+                `R2 list() returned truncated=true with missing or stalled cursor for class=${cls} tenantIdHash=${tenantIdHash}`,
+              );
+            }
+            truncated = true;
+            nextCursor = `v1:${classIdx}:${page.cursor}`;
+            break;
+          }
+
+          // Peek subsequent retention classes (limit: 1) so truncated=true iff >=1 more artifact exists.
+          for (let nextIdx = classIdx + 1; nextIdx < ALL_RETENTION_CLASSES.length; nextIdx += 1) {
+            const nextCls = ALL_RETENTION_CLASSES[nextIdx];
+            if (nextCls === undefined) continue;
+            listCalls += 1;
+            const peek = await this.bucket.list({
+              prefix: `v1/${nextCls}/${cleanTenant}/`,
+              limit: 1,
+            });
+            if (peek.objects.length > 0) {
+              const peekObj = peek.objects[0];
+              if (peekObj !== undefined) {
+                this.assertCanonicalTenantKey(peekObj.key, nextCls, cleanTenant, tenantIdHash);
+              }
+              truncated = true;
+              nextCursor = `v1:${nextIdx}`;
+              break;
+            }
+          }
+          break;
+        }
+
+        if (!page.truncated) {
+          break;
+        }
+        if (page.cursor === undefined || page.cursor === r2Cursor) {
+          throw new Error(
+            `R2 list() returned truncated=true with missing or stalled cursor for class=${cls} tenantIdHash=${tenantIdHash}`,
+          );
+        }
+        r2Cursor = page.cursor;
+      }
+
+      if (artifacts.length >= maxItems || truncated) {
+        break;
+      }
+    }
+
+    const erasedAfter = erasedBefore ? true : await this.isTenantErased(cleanTenant);
+
+    if (truncated && nextCursor !== undefined) {
+      return {
+        schemaVersion: "1.0",
+        tenantId: cleanTenant,
+        erased: erasedAfter,
+        artifacts,
+        truncated: true,
+        nextCursor,
+      };
+    }
+
+    return {
+      schemaVersion: "1.0",
+      tenantId: cleanTenant,
+      erased: erasedAfter,
+      artifacts,
+      truncated: false,
+    };
   }
 }
 
@@ -652,17 +1053,44 @@ export async function processCompoundingBatch(
         }
 
         case "compound_event": {
-          // Pre-synthesis tombstone check prevents unnecessary LLM synthesis for erased tenants.
-          if (await deps.artifactStore.isTenantErased(cleanEnvelope.tenantId)) {
+          // Deterministic $0 novelty gate first so non-novel runs skip R2 tombstone lookups.
+          const warrantsSynthesis = cleanEnvelope.novel === true || cleanEnvelope.escalated === true;
+          if (!warrantsSynthesis) {
+            skippedNovelty += 1;
             msg.ack();
             acked += 1;
             break;
           }
 
-          // Deterministic $0 novelty gate
-          const warrantsSynthesis = cleanEnvelope.novel === true || cleanEnvelope.escalated === true;
-          if (!warrantsSynthesis) {
-            skippedNovelty += 1;
+          // Pre-synthesis tombstone check prevents unnecessary LLM synthesis for erased tenants.
+          if (await deps.artifactStore.isTenantErased(cleanEnvelope.tenantId)) {
+            const tenantIdHash = await sha256HexString(cleanEnvelope.tenantId);
+            if (msg.attempts > 1 && deps.artifactStore instanceof CloudflareR2ArtifactStore) {
+              try {
+                await deps.artifactStore.deleteDeterministicArtifact({
+                  tenantId: cleanEnvelope.tenantId,
+                  projectId: cleanEnvelope.projectId,
+                  runId: cleanEnvelope.runId,
+                  artifactId: `compound-${msg.id}`,
+                  retentionClass: "structured-evidence",
+                });
+              } catch {
+                deps.telemetry.emit({
+                  event: "art17_purge_incomplete",
+                  level: "error",
+                  reason: "art17_orphan_cleanup_failed",
+                  surface: "compounding_queue",
+                  extra: { tenantIdHash, kind: "compound_event", attempts: msg.attempts },
+                });
+              }
+            }
+            deps.telemetry.emit({
+              event: "compounding_suppressed_erased_tenant",
+              level: "info",
+              reason: "tenant_erased",
+              surface: "compounding_queue",
+              extra: { tenantIdHash, kind: "compound_event", attempts: msg.attempts },
+            });
             msg.ack();
             acked += 1;
             break;
@@ -703,6 +1131,54 @@ export async function processCompoundingBatch(
     } catch (err) {
       if (err instanceof GuardRefusalError && err.reason === "tenant_erased") {
         // Art. 17 erased tenants must be dropped permanently, never retried into DLQ.
+        // On retries (attempts > 1), issue a compensating delete of the deterministic key
+        // in case a prior attempt's Dekker post-put delete failed or evicted.
+        if (isRecord(msg.body) && isRecord(msg.body["envelope"])) {
+          const envObj = msg.body["envelope"];
+          const rawTenant = envObj["tenantId"];
+          const rawProject = envObj["projectId"];
+          const rawRun = envObj["runId"];
+          const rawKind = msg.body["kind"];
+          if (typeof rawTenant === "string" && SEGMENT_ID_RE.test(rawTenant)) {
+            const tenantIdHash = await sha256HexString(rawTenant);
+            if (
+              msg.attempts > 1 &&
+              deps.artifactStore instanceof CloudflareR2ArtifactStore &&
+              typeof rawProject === "string" &&
+              typeof rawRun === "string" &&
+              (rawKind === "forensics_batch" || rawKind === "compound_event")
+            ) {
+              try {
+                await deps.artifactStore.deleteDeterministicArtifact({
+                  tenantId: rawTenant,
+                  projectId: rawProject,
+                  runId: rawRun,
+                  artifactId: rawKind === "forensics_batch" ? `forensics-${msg.id}` : `compound-${msg.id}`,
+                  retentionClass: "structured-evidence",
+                });
+              } catch {
+                deps.telemetry.emit({
+                  event: "art17_purge_incomplete",
+                  level: "error",
+                  reason: "art17_orphan_cleanup_failed",
+                  surface: "compounding_queue",
+                  extra: { tenantIdHash, kind: rawKind, attempts: msg.attempts },
+                });
+              }
+            }
+            deps.telemetry.emit({
+              event: "compounding_suppressed_erased_tenant",
+              level: "info",
+              reason: "tenant_erased",
+              surface: "compounding_queue",
+              extra: {
+                tenantIdHash,
+                kind: typeof rawKind === "string" ? rawKind : "unknown",
+                attempts: msg.attempts,
+              },
+            });
+          }
+        }
         msg.ack();
         acked += 1;
         continue;

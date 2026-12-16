@@ -17,12 +17,27 @@ resource "cloudflare_r2_bucket" "factory_artifact_store_eu" {
 
 # R2 lifecycle rules match strictly on leading prefix (no mid-key wildcards),
 # matching `buildArtifactKey()` in apps/factory-orchestrator/worker/src/compounding-pipeline.ts.
+# Rules are ordered alphabetically by `id` to match Cloudflare R2 API response order
+# so `terraform plan` converges to zero drift.
 resource "cloudflare_r2_bucket_lifecycle" "factory_artifact_store_eu" {
   account_id   = local.cf_account_id
   bucket_name  = cloudflare_r2_bucket.factory_artifact_store_eu.name
   jurisdiction = "eu"
 
   rules = [
+    {
+      id      = "erased-tenants-30d"
+      enabled = true
+      conditions = {
+        prefix = "v1/erased-tenants/"
+      }
+      delete_objects_transition = {
+        condition = {
+          max_age = 2592000
+          type    = "Age"
+        }
+      }
+    },
     {
       id      = "forensic-transcripts-30d"
       enabled = true
@@ -37,10 +52,10 @@ resource "cloudflare_r2_bucket_lifecycle" "factory_artifact_store_eu" {
       }
     },
     {
-      id      = "structured-evidence-90d"
+      id      = "stage-manifests-90d"
       enabled = true
       conditions = {
-        prefix = "v1/structured-evidence/"
+        prefix = "v1/stage-manifests/"
       }
       delete_objects_transition = {
         condition = {
@@ -50,10 +65,10 @@ resource "cloudflare_r2_bucket_lifecycle" "factory_artifact_store_eu" {
       }
     },
     {
-      id      = "stage-manifests-90d"
+      id      = "structured-evidence-90d"
       enabled = true
       conditions = {
-        prefix = "v1/stage-manifests/"
+        prefix = "v1/structured-evidence/"
       }
       delete_objects_transition = {
         condition = {

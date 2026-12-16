@@ -1,0 +1,109 @@
+name: Codex marketplace
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/codex-marketplace.yml
+      - .agents/plugins/marketplace.json
+      - plugins/soleur/**
+      - scripts/*codex-marketplace.*
+      - scripts/setup-codex.sh
+      - scripts/codex-plugin-smoke.mjs
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/codex-marketplace.yml
+      - .agents/plugins/marketplace.json
+      - plugins/soleur/**
+      - scripts/*codex-marketplace.*
+      - scripts/setup-codex.sh
+      - scripts/codex-plugin-smoke.mjs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    outputs:
+      tree: ${{ steps.native.outputs.tree }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - uses: oven-sh/setup-bun@3d267786b128fe76c2f16a390aa2448b815359f3 # v2.1.2
+        with:
+          bun-version-file: .bun-version
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: bun test plugins/soleur/test/codex-*.test.ts
+      - name: Verify install, migration, rollback and updates on baseline and latest stable Codex
+        id: native
+        env:
+          BASELINE: "0.177.3"
+        shell: bash
+        run: |
+          latest=$(npm view @openai/codex@latest version)
+          [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          versions=("$BASELINE")
+          if [[ "$latest" != "$BASELINE" ]]; then versions+=("$latest"); fi
+          tested=""
+          for version in "${versions[@]}"; do
+            # Fetch just the exact Linux CLI artifact. The compatibility probe
+            # needs no unlocked npm dependency tree or package lifecycle scripts.
+            prefix=$(mktemp -d "$RUNNER_TEMP/codex-$version.XXXXXXXX")
+            archive=$(npm pack --silent --ignore-scripts --pack-destination "$prefix" "@openai/codex@${version}-linux-x64")
+            tar -xzf "$prefix/$archive" -C "$prefix" package/vendor/x86_64-unknown-linux-musl
+            export PATH="$prefix/package/vendor/x86_64-unknown-linux-musl/bin:$PATH"
+            actual=$(codex --version)
+            echo "Testing $actual"
+            [[ "$actual" == "codex-cli $version" ]]
+            GITHUB_OUTPUT="$prefix/verified" bun scripts/test-codex-marketplace.ts
+            result=$(<"$prefix/verified")
+            [[ "$result" =~ ^tree=[0-9a-f]{40}$ ]]
+            [[ -z "$tested" || "$result" == "$tested" ]]
+            tested="$result"
+          done
+          echo "$tested" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: verify
+    if: github.repository == 'jikig-ai/soleur' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release-publish
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-codex-marketplace
+      # A slower verification of an older merge must never evict a newer
+      # pending release. The publisher skips superseded source revisions.
+      queue: max
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - name: Rebuild without the vendor CLI or artifacts from the verification runner
+        run: node scripts/build-codex-marketplace.mjs "$RUNNER_TEMP/marketplace"
+      - name: Publish the verified tree
+        env:
+          TESTED_TREE: ${{ needs.verify.outputs.tree }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          bash scripts/publish-codex-marketplace.sh "$RUNNER_TEMP/marketplace" "$TESTED_TREE"

@@ -430,7 +430,7 @@ describe("dispatchSoleurGo — warm-path web-egress re-resolution (#9534)", () =
     vi.mocked(resolveWebEgressStrict).mockResolvedValue(false);
     await dispatchSoleurGo(ccDispatchArgs());
     await vi.waitFor(() =>
-      expect(teardownEgressForwarder).toHaveBeenCalledWith("conv-existing"),
+      expect(teardownEgressForwarder).toHaveBeenCalledWith("conv-existing", "web-off"),
     );
     // keyed on the FORWARDER's workspace, not the active one
     expect(resolveWebEgressStrict).toHaveBeenCalledWith(
@@ -448,7 +448,8 @@ describe("dispatchSoleurGo — warm-path web-egress re-resolution (#9534)", () =
     await dispatchSoleurGo(ccDispatchArgs());
     // give the fire-and-forget chain a tick to settle
     await new Promise((r) => setTimeout(r, 50));
-    expect(teardownEgressForwarder).not.toHaveBeenCalledWith("conv-existing");
+    // Any cause: the call now carries one (#11637 PR-3b2), so match on the conversation id alone.
+    expect(vi.mocked(teardownEgressForwarder).mock.calls.filter(([c]) => c === "conv-existing")).toEqual([]);
   });
 
   it("no registered forwarder → no resolve call at all", async () => {

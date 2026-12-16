@@ -900,11 +900,11 @@ jobs:
           BASE="$(git merge-base origin/main HEAD)"
           python3 scripts/lint-skill-body-budget.py --base "$BASE"
 
-      # ── member: tc-document-sha-guard (legal-doc SHA-pin, all 9 docs, + T&C
-      # mirror-drift guard — feat-oauth-tc-consent-3205, extended #4324). ──
+      # ── member: tc-document-sha-guard (legal-doc SHA-pin, all 10 docs, + T&C
+      # mirror-drift guard — feat-oauth-tc-consent-3205, extended #4324, #14130). ──
       - id: tc-document-sha-guard
         if: ${{ !cancelled() }}
-        name: Verify all 9 legal-doc SHAs pinned
+        name: Verify all 10 legal-doc SHAs pinned
         env:
           GITHUB_BASE_REF: ${{ github.base_ref }}
           # github.base_ref is empty on merge_group; the script falls back to

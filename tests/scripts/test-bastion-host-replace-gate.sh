@@ -713,9 +713,9 @@ cgread() {
   for u in "$@"; do grep -qF -- "$u" "$WORK/cg-url" 2>/dev/null || ok=0; done
   if [[ "$out" == "$wout" && "$rc" -eq "$wrc" && "$ok" -eq 1 ]]; then pass "$label"; else fail "$label (want '$wout' rc=$wrc; got '$out' rc=$rc, url ok=$ok)" "$(cat "$WORK/cg-url" 2>/dev/null)"; fi
 }
-cgread "F8-R1 the newest event of the current server names the id and its time; the query is the identity project, 48 h, stage, host_name, host_id" "$CID_B $(date -ud 2026-12-09T10:20:00Z +%s)" 0 200 \
+cgread "F8-R1 the newest event of the current server names the id and its time; the query is the identity project, 48 h, dataset=errors, stage, host_name, host_id" "$CID_B $(date -ud 2026-12-09T10:20:00Z +%s)" 0 200 \
   "$(SENTRY_DOC "$PIN" "connector_id=$CID_B" "$PIN" "connector_id=$CID_X")" "$PIN" \
-  "https://de.sentry.io/api/0/organizations/jikigai-eu/events/" "statsPeriod=48h" "project%3Abastion-identity%20" "stage%3Atunnel_connector" "host_name%3Asoleur-bastion" "host_id%3A$PIN"
+  "https://de.sentry.io/api/0/organizations/jikigai-eu/events/" "statsPeriod=48h" "dataset=errors" "project%3Abastion-identity%20" "stage%3Atunnel_connector" "host_name%3Asoleur-bastion" "host_id%3A$PIN"
 cgread "F8-R2 an event from another server id is never the current server's" "$CID_X $(date -ud 2026-12-09T10:19:00Z +%s)" 0 200 \
   "$(SENTRY_DOC "$OTHER" "connector_id=$CID_B" "$PIN" "connector_id=$CID_X")" "$PIN"
 cgread "F8-R3 no event within 48 h -> none (an unknown id: the bastion counts as holding no connector)" "none" 0 200 '{"data":[]}' "$PIN"

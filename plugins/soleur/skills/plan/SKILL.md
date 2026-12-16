@@ -747,28 +747,17 @@ If the plan makes or changes an **architectural decision**, the ADR write and th
 
 [skill-enforced: plan Phase 2.11 + deepen-plan Phase 4.10]
 
-Every plan that introduces a persistent data store (a Hetzner volume, an R2 bucket, a Supabase table, a queue, a cache, a backup target, a log sink) or a new cross-component/network connection MUST emit a `## Encryption Posture` section using the field set below. "The provider handles it" and "the provider supports TLS" are not postures — they are the absence of one.
+Every plan introducing a persistent data store (volume, bucket, DB table, queue, cache, backup, log sink), a new cross-component/network connection, or app-layer crypto/TLS/SSH MUST emit `## Encryption Posture` using the hybrid PQC-by-default schema in [plan-issue-templates.md](${CLAUDE_PLUGIN_ROOT}/skills/plan/references/plan-issue-templates.md) and the ADR-343 3-class triage, HNDL horizon check, exception polarity, and claimability rubric in [pqc-posture-defaults.md](${CLAUDE_PLUGIN_ROOT}/skills/plan/references/pqc-posture-defaults.md). "The provider handles it" and "supports TLS" are rejected.
 
-**Detection** (the plan's Files-to-Create/Edit match, OR the prose names a store class / a new cross-component connection):
+**Detection** (Files-to-Create/Edit match, OR prose names a store class, network connection, or crypto/TLS/SSH change):
 
-- `\.tf$`
-- `supabase/migrations/.*\.sql$`
-- `cloud-init.*\.ya?ml$`
-- `docker-compose.*\.ya?ml$`
+- `\.tf$|supabase/migrations/.*\.sql$|cloud-init.*\.ya?ml$|docker-compose.*\.ya?ml$`
+- `(^|/)[^/]*(tls|ssl|crypto|cipher|byok|ssh|kex|keyward|stunnel)[^/]*\.(ts|tsx|js|mjs|cjs|py|rb|go|sh|conf|cfg|ya?ml|json)$`
+- `(^|/)sshd?_config$|scripts/encryption-posture-ledger\.json$`
 
-**Required schema (verbatim from `plan-issue-templates.md`):**
+**Defaults & reject conditions:** Default Class B KEX to hybrid PQC (`TLS 1.3 + X25519MLKEM768`, hybrid OpenSSH KEX, `age1pq1...`) while preserving classical fallback; verify/pin Class A >=256-bit symmetric/SHA-256 without churning it; keep `disclosed_as: "not-publicly-claimed"` until live measurement + CLO sign-off. Enforced at deepen-plan Phase 4.10 per [pqc-posture-defaults.md](${CLAUDE_PLUGIN_ROOT}/skills/plan/references/pqc-posture-defaults.md) §5.
 
-```yaml
-at_rest:          # per store: mechanism / evidence / defends_against / does_not_defend / disclosed_as / live_verification
-in_transit:       # per connection: tls / cert_verification (on|off) / does_not_defend / disclosed_as
-exception:        # present ONLY when mechanism is plaintext-exception OR cert_verification is off — justification / tracking_issue / reevaluate_when / expires_on
-```
-
-**Reject conditions** (enforced at deepen-plan Phase 4.10 — see `deepen-plan/SKILL.md`): section missing entirely while detection fires; a required field empty or matching the placeholder ban-list; `mechanism` or `at_rest` prose reading "the provider handles it" / "encrypted by default" with no named attestation / "supports TLS"; `does_not_defend` empty or "none"/"n/a"; a `plaintext-exception` or `cert_verification: off` row with no `exception` block, or one missing `tracking_issue` / `expires_on`.
-
-**Skip silently** when the plan introduces no persistent store and no new cross-component connection — pure UI/docs/dependency-bump plans, or a change confined to an already-provisioned surface.
-
-**Why:** ADR-140 and `knowledge-base/project/plans/archive/20261013-041741-2026-07-23-feat-encryption-posture-design-time-default-plan.md` (Plan Review Revisions R1-R11) — a new store or connection shipped with no declared encryption posture is undetectable at review time by name-similarity alone (a plaintext `hcloud_volume.workspaces` reads identically to its LUKS-backed sibling `hcloud_volume.workspaces_luks` until the device-binding chain is actually walked). Codifying the posture as a plan deliverable, resolved against real code by `lint-encryption-posture.py` (repo-root `scripts/`), closes the gap at design time instead of at incident time.
+**Skip silently** when the plan adds no store, connection, or crypto/TLS/SSH change (pure UI/docs/dep bumps). **Why:** ADR-140 & ADR-343 — catches unencrypted stores and classical-only HNDL exposure at design time rather than incident time.
 
 ### 2.12. Guard Contract Gate
 

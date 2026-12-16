@@ -226,7 +226,7 @@ const INNGEST_KEY_ROTATE_WORKFLOW = resolve(
 // until the hold is released: a deliberate edit of BOTH sets plus that list (the pin test "host-kernel-marker installers are held"
 // fails until all three agree), followed by an apply.
 const HOST_KERNEL_MARKER_INSTALLERS = ["host_kernel_marker_install", "host_kernel_marker_install_web2"] as const;
-const EXCLUSION_ALLOWLIST = new Set<string>(["root_authorized_keys", ...HOST_KERNEL_MARKER_INSTALLERS]);
+const EXCLUSION_ALLOWLIST = new Set<string>([...HOST_KERNEL_MARKER_INSTALLERS]);
 
 // Sentinel: 8 in server.tf (7 hardening siblings + infra_config_handler_bootstrap)
 // + root_authorized_keys in ci-ssh-key.tf. `>=` (not `===`) so adding a new
@@ -246,7 +246,7 @@ const EXCLUSION_ALLOWLIST = new Set<string>(["root_authorized_keys", ...HOST_KER
 // #12167 PR-G: raised 22 -> 24 for terraform_data.nonlocal_bind_sysctl and terraform_data.nonlocal_bind_sysctl_web2 (server.tf).
 // #12007: raised 24 -> 26 for terraform_data.host_kernel_marker_install and terraform_data.host_kernel_marker_install_web2 (server.tf).
 // #13311: raised 26 -> 27 for terraform_data.disk_monitor_install_web2 (server.tf).
-const MIN_SSH_PROVISIONED = 27;
+const MIN_SSH_PROVISIONED = 28;
 
 interface TerraformDataResource {
   name: string;
@@ -1460,7 +1460,6 @@ const OPERATOR_APPLIED_EXCLUSIONS = new Set<string>([
   "hcloud_ssh_key.default",
   "hcloud_volume.workspaces",
   "hcloud_volume_attachment.workspaces",
-  "terraform_data.root_authorized_keys",
   // #12007 — the SOLEUR_HOST_KERNEL collector installers for the RUNNING web hosts: SSH-provisioned but HELD by the owner's
   // ruling (a merge must not mutate a running host, #12386); no dispatch mode targets them, so delivery needs an operator edit.
   // Releasing the hold moves both into the SSH stage of apply-web-platform-infra.yml and out of this set and EXCLUSION_ALLOWLIST.
@@ -8857,100 +8856,19 @@ function channelGuardViolations(wfText: string): string[] {
   return out;
 }
 
-describe("ci_ssh_token_replace blast-radius gate refuses a widened ci_ssh policy", () => {
-  const POLICY = "cloudflare_zero_trust_access_policy.ci_ssh_service_token";
-  const TOKEN = "cloudflare_zero_trust_access_service_token.ci_ssh";
-  const APP = "cloudflare_zero_trust_access_application.ssh";
-  const gate = (() => {
-    const doc = parseYaml(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8")) as { jobs: Record<string, { steps: Array<Record<string, unknown>> }> };
-    const step = doc.jobs.ci_ssh_token_replace.steps.find((s) => s.name === "Blast-radius gate (reads the PLAN, not the flags)");
-    const m = /<<'PY'\n([\s\S]*?)\nPY\n/.exec(String(step?.run ?? ""));
-    return m ? m[1] : "";
-  })();
-  const inc = (extra: Record<string, unknown> = {}) => ({ service_token: [null], everyone: false, email: [], group: [], ...extra });
-  const APP_NOW = { type: "ssh", domain: "ssh.soleur.ai", policies: ["p1"], options_preflight_bypass: false, session_duration: "24h" };
-  const run = (policyAfter: Record<string, unknown>, policyUnknown: Record<string, unknown> = {}, appAfter: Record<string, unknown> = APP_NOW) => {
-    const dir = mkdtempSync(join(tmpdir(), "ci-ssh-gate-"));
-    try {
-      writeFileSync(join(dir, "gate.py"), gate);
-      writeFileSync(join(dir, "plan.json"), JSON.stringify({ resource_changes: [
-        { address: TOKEN, type: "cloudflare_zero_trust_access_service_token", change: { actions: ["create", "delete"], after: {} } },
-        { address: POLICY, type: "cloudflare_zero_trust_access_policy", change: { actions: ["update"], after: policyAfter, after_unknown: policyUnknown } },
-        { address: APP, type: "cloudflare_zero_trust_access_application", change: { actions: ["update"], before: APP_NOW, after: appAfter } },
-      ] }));
-      const r = spawnSync("python3", ["-I", join(dir, "gate.py"), join(dir, "plan.json")], { encoding: "utf8" });
-      return { rc: r.status, out: `${r.stdout}${r.stderr}` };
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  };
-  test("the gate body was extracted", () => {
-    expect(gate).toContain("REPLACE_TARGET");
-  });
-  test.each([
-    ["a known one-token re-point", { decision: "non_identity", include: [inc()] }, {}],
-    ["a wholly unknown service_token (the replaced token's id)", { decision: "non_identity", include: [{ everyone: false }] }, { include: [{ service_token: true }] }],
-    ["a one-element service_token whose element is unknown", { decision: "non_identity", include: [inc()] }, { include: [{ service_token: [true] }] }],
-  ])("passes %s with an unchanged app", (_label, after, unknown) => {
-    const r = run(after as Record<string, unknown>, unknown as Record<string, unknown>);
-    expect(r.out).toContain("Blast-radius gate passed");
-    expect(r.rc).toBe(0);
-  });
-  test.each([
-    ["everyone = true", { decision: "non_identity", include: [inc({ everyone: true })] }],
-    ["an email include", { decision: "non_identity", include: [inc({ email: ["x@example.com"] })] }],
-    ["a second include block", { decision: "non_identity", include: [inc(), { everyone: true }] }],
-    ["decision = allow", { decision: "allow", include: [inc()] }],
-    ["w1: two service tokens", { decision: "non_identity", include: [inc({ service_token: ["a", "b"] })] }],
-    ["w2: a second include block holding another token", { decision: "non_identity", include: [inc(), inc()] }],
-    ["no include block", { decision: "non_identity", include: [] }],
-  ])("refuses a policy update with %s", (_label, after) => {
-    const r = run(after as Record<string, unknown>);
-    expect(r.out).toContain(`${POLICY} widens past its token`);
-    expect(r.rc).toBe(1);
-  });
-  test.each([
-    ["w3: an unknown ip include", { include: [{ service_token: [true], ip: true }] }],
-    ["an unknown everyone include", { include: [{ everyone: true }] }],
-    ["a wholly unknown include", { include: true }],
-    ["a second unknown include block", { include: [{}, { service_token: true }] }],
-  ])("refuses a policy whose after_unknown carries %s", (_label, unknown) => {
-    const r = run({ decision: "non_identity", include: [inc()] }, unknown as Record<string, unknown>);
-    expect(r.out).toContain(`${POLICY} widens past its token`);
-    expect(r.rc).toBe(1);
-  });
-  test.each([
-    ["w4: options_preflight_bypass + session_duration", { options_preflight_bypass: true, session_duration: "720h" }],
-    ["a type change", { type: "self_hosted" }],
-    ["a domain change", { domain: "*.soleur.ai" }],
-    ["a policies change", { policies: ["p1", "p2"] }],
-  ])("refuses an ssh app update with %s", (_label, change) => {
-    const r = run({ decision: "non_identity", include: [inc()] }, {}, { ...APP_NOW, ...(change as Record<string, unknown>) });
-    expect(r.out).toContain(`${APP} widens past its token`);
-    expect(r.rc).toBe(1);
-  });
-  // The publish lines drop BOTH streams (#7133: Doppler prints the config table) yet a refusal still fails loudly (#4195).
-  // #10582 G1b PR-B deleted apply::"Sync CF Access CI-SSH service token to Doppler" (ci_ssh_token_replace retains its step until PR-C retires that job).
-  test.each(["Sync the new CI-SSH service token to Doppler"])("%s: a refused write prints ::error:: and no Doppler output", (name) => {
+describe("G1b Tier-B ssh-bridge, retired ci_ssh_token_replace, and Stage 2 authorized_keys reconcilers (#10582)", () => {
+  test("ci_ssh_token_replace is retired and Stage 2 targets root_authorized_keys and root_authorized_keys_web2 (#10582 G1b PR-C)", () => {
     const doc = parseYaml(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8")) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> };
-    const body = Object.values(doc.jobs).flatMap((j) => j.steps ?? []).filter((s) => s.name === name).map((s) => String(s.run ?? ""));
-    expect(body).toHaveLength(1);
-    const pub = body[0].split("\n").filter((l) => /^\s*pub\(\) \{/.test(l));
-    expect(pub).toHaveLength(1);
-    expect(body[0].match(/\| pub CI_SSH_ACCESS_TOKEN_(ID|SECRET)$/gm)).toHaveLength(2);
-    expect(body[0]).not.toMatch(/doppler secrets set CI_SSH/);
-    const dir = mkdtempSync(join(tmpdir(), "ci-ssh-pub-"));
-    try {
-      writeFileSync(join(dir, "doppler"), '#!/usr/bin/env bash\ncat >/dev/null\necho "SYNTH_TABLE_OUT"\necho "SYNTH_TABLE_ERR" >&2\nexit 1\n', { mode: 0o755 });
-      const r = spawnSync("bash", ["-eo", "pipefail", "-c", `${pub[0]}\nprintf x | pub CI_SSH_ACCESS_TOKEN_ID\necho after`], { encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin` } });
-      const out = `${r.stdout}${r.stderr}`;
-      expect(r.status).toBe(1);
-      expect(out).toContain("::error::Doppler refused the CI_SSH_ACCESS_TOKEN_ID write");
-      expect(out).not.toContain("SYNTH_TABLE");
-      expect(out).not.toContain("after");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    expect(doc.jobs.ci_ssh_token_replace).toBeUndefined();
+    const sshStep = (doc.jobs.apply.steps ?? []).find((s) => s.name === "Terraform apply (SSH-provisioned resources, over the bridge)");
+    expect(sshStep).toBeDefined();
+    const run = String(sshStep!.run ?? "");
+    const nonCommentRun = run
+      .split("\n")
+      .filter((line) => !/^\s*#/.test(line))
+      .join("\n");
+    expect(nonCommentRun).toMatch(/(?:^|\n)\s*-target=terraform_data\.root_authorized_keys(?:\s|\\|$)/);
+    expect(nonCommentRun).toMatch(/(?:^|\n)\s*-target=terraform_data\.root_authorized_keys_web2(?:\s|\\|$)/);
   });
   test("apply::ssh_token_gate reads soleur-ssh-bridge/prd via DOPPLER_TOKEN_SSH_BRIDGE and drops retired Tier-A sync steps (#10582 G1b PR-B)", () => {
     const doc = parseYaml(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8")) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> };
@@ -13798,7 +13716,8 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
     expect(rawTfApplyCount(wfDoc)).toBe(inv.length);
     const graded = inv.filter((i) => i.graded);
     // 15 -> 14 at #13782 (#8385 slice 3 moved workspaces_luks_recut to reusable workspaces-luks-recut.yml).
-    expect(graded.length).toBeGreaterThanOrEqual(14);
+    // 14 -> 13 at #10582 G1b PR-C (ci_ssh_token_replace retired).
+    expect(graded.length).toBeGreaterThanOrEqual(13);
     expect(new Set(graded.map((i) => i.job)).size).toBe(graded.length);
     expect(inv.filter((i) => !i.graded).map((i) => `${i.job}/${i.name}`)).toEqual([`apply/${BRIDGE_NAME}`]);
   });
@@ -14805,7 +14724,8 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
   test("W4: a graded apply outside the apply job whose words drift (an added -replace) is RED; the live sites are all in GRADED_APPLY_LINES", () => {
     const inv = tfApplyInvocations(wfDoc).filter((i) => i.graded && i.job !== "apply");
     // 14 -> 13 at #13782 (#8385 slice 3 moved workspaces_luks_recut to reusable workspaces-luks-recut.yml).
-    expect(inv.length).toBeGreaterThanOrEqual(13);
+    // 13 -> 12 at #10582 G1b PR-C (ci_ssh_token_replace retired).
+    expect(inv.length).toBeGreaterThanOrEqual(12);
     expect(inv.filter((i) => !GRADED_APPLY_LINES.has(tfLineText(i)))).toEqual([]);
     const d = structuredClone(wfDoc);
     const site = inv.find((i) => i.job === "vector_redeliver") as TfCmd;
@@ -15185,65 +15105,6 @@ function gitDataIpBody(ipTf: string): { code: string; blank: string } | null {
   if (end === -1) return null;
   return { code: cleanAll.slice(open + 1, end), blank: blankAll.slice(open + 1, end) };
 }
-function isPlainRecord(x: unknown): x is Record<string, unknown> {
-  return typeof x === "object" && x !== null && !Array.isArray(x);
-}
-const UNTAINT_STEP_CACHE = new Map<string, string[]>();
-/** Temporary #14198 pre-plan untaint step order pin (removed with the untaint script in #14200). */
-function untaintStepViolations(applyJob: string): string[] {
-  return memoText(UNTAINT_STEP_CACHE, applyJob, (jobText) => {
-    const v: string[] = [];
-    let parsed: unknown;
-    try {
-      parsed = parseYaml(jobText);
-    } catch (err) {
-      v.push(`apply job YAML parse error: ${err instanceof Error ? err.message : String(err)}`);
-      return v;
-    }
-    const applyObj = isPlainRecord(parsed) ? parsed.apply : undefined;
-    const rawSteps = isPlainRecord(applyObj) ? applyObj.steps : undefined;
-    if (!Array.isArray(rawSteps) || !rawSteps.every(isPlainRecord)) {
-      v.push("apply job steps must be an array of step objects");
-      return v;
-    }
-    const UNTAINT_STEP_NAME = "Untaint git-data primary IP if tainted (#14198)";
-    const initIdx = rawSteps.findIndex((s) => s.name === "Terraform init");
-    const planIdx = rawSteps.findIndex((s) => s.name === "Terraform plan (allow-list, non-SSH resources only)");
-    const untaintIdxs = rawSteps.map((s, i) => (s.name === UNTAINT_STEP_NAME ? i : -1)).filter((i) => i >= 0);
-    if (initIdx < 0) v.push("apply job missing Terraform init step");
-    if (planIdx < 0) v.push("apply job missing Terraform plan step");
-    if (untaintIdxs.length !== 1) {
-      v.push(`apply job has ${untaintIdxs.length} '${UNTAINT_STEP_NAME}' step(s) (want 1)`);
-      return v;
-    }
-    const uIdx = untaintIdxs[0];
-    const uStep = rawSteps[uIdx];
-    if (initIdx >= 0 && planIdx >= 0 && !(initIdx < uIdx && uIdx < planIdx)) {
-      v.push(`untaint step index ${uIdx} must sit strictly between Terraform init (${initIdx}) and Terraform plan (${planIdx})`);
-    }
-    if (uStep.if !== undefined) v.push("untaint step must not declare if:");
-    if (uStep["continue-on-error"] !== undefined) v.push("untaint step must not declare continue-on-error:");
-    if (uStep.env !== undefined) v.push("untaint step must not declare env:");
-    if (uStep.shell !== undefined) v.push("untaint step must not declare shell:");
-    if (uStep.uses !== undefined) v.push("untaint step must not declare uses:");
-    if (uStep["working-directory"] !== "${{ env.INFRA_DIR }}") {
-      v.push(`untaint step working-directory is ${JSON.stringify(uStep["working-directory"])} (want "\${{ env.INFRA_DIR }}")`);
-    }
-    if (uStep["timeout-minutes"] !== 1) {
-      v.push(`untaint step timeout-minutes is ${JSON.stringify(uStep["timeout-minutes"])} (want 1)`);
-    }
-    const cmds = (typeof uStep.run === "string" ? uStep.run : "")
-      .split("\n")
-      .map((l) => l.trim())
-      .filter((l) => l !== "" && !l.startsWith("#"));
-    const EXACT_QUOTED = 'bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh"';
-    const EXACT_UNQUOTED = "bash ${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh";
-    if (cmds.length !== 1 || (cmds[0] !== EXACT_QUOTED && cmds[0] !== EXACT_UNQUOTED)) {
-      v.push(`untaint step run must be the single untaint-git-data-primary-ip.sh invocation (got ${JSON.stringify(cmds)})`);
-    }
-    return v;
-  });
-}
 function gitDataPrimaryIpViolations(t: GitDataIpTree): string[] {
   const v: string[] = [];
   const applyJob = extractJobBlock(t.wf, "apply");
@@ -15293,7 +15154,6 @@ function gitDataPrimaryIpViolations(t: GitDataIpTree): string[] {
       }
     }
   }
-  v.push(...untaintStepViolations(applyJob));
   const server = stripHclComments(t.serverTf);
   const pn = /resource\s+"hcloud_server"\s+"git_data"\s*\{[\s\S]*?\n {2}public_net\s*\{([^}]*)\}/.exec(server);
   if (!pn) v.push("hcloud_server.git_data has no public_net block");
@@ -15327,16 +15187,6 @@ describe("git-data primary IPv4: created per merge, never the server (keyward B-
 
   test("GD7-2: every mutation is RED for its own reason", () => {
     const ipBody = (from: string, to: string) => ({ ipTf: sub(tree.ipTf, from, to) });
-    const applyJobRaw = extractJobBlock(tree.wf, "apply");
-    const initStepRaw = extractStep(applyJobRaw, /- name: Terraform init$/) ?? "";
-    const untaintStepRaw = extractStep(applyJobRaw, /- name: Untaint git-data primary IP if tainted \(#14198\)$/) ?? "";
-    const planStepRaw = extractStep(applyJobRaw, /- name: Terraform plan \(allow-list, non-SSH resources only\)$/) ?? "";
-    expect(initStepRaw.length).toBeGreaterThan(0);
-    expect(untaintStepRaw.length).toBeGreaterThan(0);
-    expect(planStepRaw.length).toBeGreaterThan(0);
-    const movedBeforeInitWf = sub(sub(tree.wf, `${untaintStepRaw}\n`, ""), initStepRaw, `${untaintStepRaw}\n${initStepRaw}`);
-    const movedAfterPlanWf = sub(sub(tree.wf, `${untaintStepRaw}\n`, ""), planStepRaw, `${planStepRaw}\n${untaintStepRaw}`);
-    const untaintPatch = (from: string, to: string) => ({ wf: sub(tree.wf, untaintStepRaw, sub(untaintStepRaw, from, to)) });
     const rows: Array<[string, Partial<GitDataIpTree>, RegExp]> = [
       ["drop the per-merge -target", { wf: sub(tree.wf, TARGET, "") }, /targets hcloud_primary_ip\.git_data_v4 0 times/],
       ["comment the per-merge -target out", { wf: sub(tree.wf, TARGET, TARGET.replace("-target=", "# -target=")) }, /targets hcloud_primary_ip\.git_data_v4 0 times/],
@@ -15359,18 +15209,6 @@ describe("git-data primary IPv4: created per merge, never the server (keyward B-
       ["ignore_changes empty list", ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = []"), /ignore_changes reads \[\]/],
       ["ignore_changes empty slot", ipBody("ignore_changes  = [assignee_id, assignee_type]", "ignore_changes  = [assignee_id, , assignee_type]"), /ignore_changes reads \["assignee_id","","assignee_type"\]/],
       ["duplicate ignore_changes = all after compliant line", ipBody("    ignore_changes  = [assignee_id, assignee_type]\n", "    ignore_changes  = [assignee_id, assignee_type]\n    ignore_changes  = all\n"), /ignore_changes must be a single list assignment/],
-      ["untaint step deleted", { wf: sub(tree.wf, untaintStepRaw, "") }, /apply job has 0 'Untaint git-data primary IP if tainted \(#14198\)' step\(s\)/],
-      ["untaint step duplicated", { wf: sub(tree.wf, untaintStepRaw, `${untaintStepRaw}\n${untaintStepRaw}`) }, /apply job has 2 'Untaint git-data primary IP if tainted \(#14198\)' step\(s\)/],
-      ["untaint step moved before Terraform init", { wf: movedBeforeInitWf }, /untaint step index \d+ must sit strictly between Terraform init/],
-      ["untaint step moved after Terraform plan", { wf: movedAfterPlanWf }, /untaint step index \d+ must sit strictly between Terraform init/],
-      ["untaint step declares if:", untaintPatch("timeout-minutes: 1", "if: always()\n        timeout-minutes: 1"), /untaint step must not declare if:/],
-      ["untaint step declares continue-on-error:", untaintPatch("timeout-minutes: 1", "continue-on-error: true\n        timeout-minutes: 1"), /untaint step must not declare continue-on-error:/],
-      ["untaint step declares env:", untaintPatch("timeout-minutes: 1", "env:\n          FOO: bar\n        timeout-minutes: 1"), /untaint step must not declare env:/],
-      ["untaint step declares shell:", untaintPatch("timeout-minutes: 1", "shell: sh\n        timeout-minutes: 1"), /untaint step must not declare shell:/],
-      ["untaint step declares uses:", untaintPatch("timeout-minutes: 1", "uses: actions/checkout@v4\n        timeout-minutes: 1"), /untaint step must not declare uses:/],
-      ["untaint step changes working-directory", untaintPatch("working-directory: ${{ env.INFRA_DIR }}", "working-directory: ."), /untaint step working-directory is/],
-      ["untaint step changes timeout-minutes", untaintPatch("timeout-minutes: 1", "timeout-minutes: 2"), /untaint step timeout-minutes is 2/],
-      ["untaint step run adds extra command line", untaintPatch('run: bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh"', 'run: |\n          set -x\n          bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/untaint-git-data-primary-ip.sh"'), /untaint step run must be the single/],
       ["the IP block renamed", ipBody(GIT_DATA_IP_HEADER, GIT_DATA_IP_HEADER.replace('"git_data_v4"', '"git_data_v6"')), /primary IP block missing/],
       ["public_net.ipv4 dropped", { serverTf: sub(tree.serverTf, "    ipv4         = hcloud_primary_ip.git_data_v4.id\n", "") }, /public_net\.ipv4 is not/],
       ["public_net.ipv6_enabled dropped", { serverTf: sub(tree.serverTf, "    ipv6_enabled = true\n  }", "  }") }, /public_net\.ipv6_enabled is not true/],

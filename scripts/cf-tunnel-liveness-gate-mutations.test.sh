@@ -217,18 +217,19 @@ assert_landed "$APPLY_REL"
 arm "M4 caller membership drifts while the total count is held constant" "W7 per-file distribution" \
     "call-site DISTRIBUTION drifted"
 
-# --- M5: drop the -replace target, leaving the dispatch-input prose -------------------------
+# --- M5: re-introduce the retired ci_ssh -replace target (#10582 G1b PR-C/PR-D) ---------------
 restore
 python3 - "$SB/repo/$APPLY_REL" <<'PY'
-import sys, io, re
+import sys, io
 p = sys.argv[1]; s = io.open(p, encoding="utf-8").read()
-out, n = re.subn(r'(?m)^.*-replace=cloudflare_zero_trust_access_service_token\.ci_ssh.*\n', '', s)
-assert n > 0, "no -replace line to delete"
-io.open(p, "w", encoding="utf-8").write(out)
+anchor = "              -target=cloudflare_zero_trust_access_policy.ci_ssh_service_token \\"
+assert s.count(anchor) == 1, f"ci_ssh_service_token target anchor count={s.count(anchor)} (expected 1)"
+s = s.replace(anchor, anchor + "\n              -replace=cloudflare_zero_trust_access_service_token.ci_ssh \\", 1)
+io.open(p, "w", encoding="utf-8").write(s)
 PY
 assert_landed "$APPLY_REL"
-arm "M5 the ci_ssh -replace target is deleted (dispatch prose left behind)" "W9" \
-    "needs the ci-ssh-token-replace enum option"
+arm "M5 a retired ci_ssh -replace target is re-introduced" "W9" \
+    "must NOT carry the retired ci-ssh-token-replace option or a -replace= target on access_service_token.ci_ssh"
 
 # --- M6: retarget the escalation to a DIFFERENT verdict --------------------------------------
 # The escalation must be bound to DEAD. Pointing it at 'unverifiable' means a dead credential

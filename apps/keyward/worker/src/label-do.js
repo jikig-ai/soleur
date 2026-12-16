@@ -5,8 +5,8 @@
 
 import { LABELS, LIMITS } from "./config.js";
 import { canonical, sha256Hex, verifySignature, derivePassphrase, newKeyMaterial, fingerprint } from "./crypto.js";
-import { decideRelease, decideEnroll, decideWindow, validateWindow, LABEL_RE, SHA_RE } from "./policy.js";
-import { json, refused, nowS, emit, readControl, registerLabel, authorizeAdmin, parseJson } from "./control-do.js";
+import { decideRelease, decideEnroll, decideWindow, validateWindow, validateResetLabel, decideResetLabel, LABEL_RE, SHA_RE } from "./policy.js";
+import { json, refused, nowS, emit, readControl, registerLabel, authorizeAdmin, parseJson, isLabelInstance } from "./control-do.js";
 
 const str = (v, max) => typeof v === "string" && v.length > 0 && v.length <= max;
 
@@ -21,6 +21,13 @@ const stable = (v) => (v && typeof v === "object" ? JSON.stringify(Object.keys(v
 const same = (a, b) => stable(a) === stable(b);
 
 class Conflict extends Error {}
+class TxRefusal extends Error {
+  constructor(decision, { emitEvent = true } = {}) {
+    super(decision.reason);
+    this.decision = decision;
+    this.emitEvent = emitEvent;
+  }
+}
 
 // A placeholder for "_control said: not locked". The pre-check runs the whole
 // policy with it, so every refusal that does not depend on _control is
@@ -60,6 +67,7 @@ async function handleRelease(state, env, label, ip, sig, bodyText) {
 
   const kek = await s.get("kek");
   if (!(kek instanceof Uint8Array) || kek.length !== 32) {
+    if (!same(await s.get("meta"), meta)) return conflict();
     emit(state, env, { event: "refusal", reason: "kek_missing", ...ctx });
     return refused(500, "kek_missing");
   }
@@ -139,7 +147,8 @@ async function handleEnroll(state, env, label, ip, sig, bodyText) {
   if (v.d.decision !== "allow") return answer(v);
   const { window, meta, recovery, now } = v;
   const hasKek = Boolean(meta?.has_kek);
-  const kekVersion = hasKek ? meta.kek_version : 1;
+  const nextVersion = Number.isSafeInteger(meta?.next_kek_version) && meta.next_kek_version >= 1 ? meta.next_kek_version : 1;
+  const kekVersion = hasKek ? meta.kek_version : nextVersion;
   const discarded = Boolean(recovery && !recovery.acked_at);
   try {
     await s.transaction(async (txn) => {
@@ -203,15 +212,16 @@ async function handleWindow(state, env, label, sig, bodyText) {
     emit(state, env, { event: d.event, reason: d.reason, label, op: "window", key_role: a.role });
     return refused(d.status, d.reason);
   }
-  await s.transaction(async (txn) => {
+  const txRefusal = await adminTx(state, env, label, "window", a, async (txn) => {
+    await recordNonce(txn, a);
     await txn.put("window", {
       not_after: w.window_not_after,
       expect_kek: w.expect_kek,
       pinned_ipv4: w.pinned_ipv4,
       discard_unacked_recovery: w.discard_unacked_recovery === true,
     });
-    await txn.put("nonces", a.nonces);
   });
+  if (txRefusal) return txRefusal;
   await registerLabel(state, env, label);
   emit(state, env, {
     event: "admin",
@@ -227,22 +237,103 @@ async function handleAckRecovery(state, env, label, sig, bodyText) {
   const s = state.storage;
   const a = await authorizeAdmin(s, { op: "ack-recovery", label, sig, bodyText });
   if (a.refusal) return adminRefusal(state, env, label, "ack-recovery", a);
-  const rec = await s.get("recovery");
-  if (!rec) return refused(404, "no_recovery");
-  if (rec.acked_at) return refused(409, "already_acked");
-  if (typeof a.body.r_sha256 !== "string" || a.body.r_sha256.toLowerCase() !== rec.r_sha256) {
-    emit(state, env, { event: "refusal", reason: "hash_mismatch", label, op: "ack-recovery" });
-    return refused(409, "hash_mismatch");
-  }
-  await s.transaction(async (txn) => {
+  const txRefusal = await adminTx(state, env, label, "ack-recovery", a, async (txn) => {
+    const curNonces = await prepareNonce(txn, a);
+    const rec = await txn.get("recovery");
+    if (!rec) throw new TxRefusal({ status: 404, reason: "no_recovery" }, { emitEvent: false });
+    if (rec.acked_at) throw new TxRefusal({ status: 409, reason: "already_acked" }, { emitEvent: false });
+    if (typeof a.body.r_sha256 !== "string" || a.body.r_sha256.toLowerCase() !== rec.r_sha256) {
+      throw new TxRefusal({ status: 409, reason: "hash_mismatch" });
+    }
     await txn.put("recovery", { r_sha256: rec.r_sha256, acked_at: a.now, enrolled_at: rec.enrolled_at });
-    await txn.put("nonces", a.nonces);
+    await txn.put("nonces", curNonces);
   });
+  if (txRefusal) return txRefusal;
   // The /health escrow alarm clears by itself (it is read live); this only
   // heals a status listing an earlier failed register left out.
   await registerLabel(state, env, label);
   emit(state, env, { event: "admin", op: "ack-recovery", label, key_role: a.role });
   return json(200, { acked: true });
+}
+
+// Re-check and merge the caller's nonce inside the DO transaction so concurrent
+// label-DO admin ops (window, ack-recovery, reset-label) cannot clobber each
+// other's nonces in either commit order. Prunes with a.now (not nowS()) so a
+// 1 s tick between authorizeAdmin and s.transaction cannot drop a valid nonce.
+async function prepareNonce(txn, a) {
+  const cur = (await txn.get("nonces")) ?? {};
+  for (const [n, exp] of Object.entries(cur)) if (exp < a.now) delete cur[n];
+  if (Object.hasOwn(cur, a.body.nonce)) throw new TxRefusal({ status: 409, reason: "nonce_replay" });
+  cur[a.body.nonce] = a.body.not_after;
+  return cur;
+}
+
+async function recordNonce(txn, a) {
+  await txn.put("nonces", await prepareNonce(txn, a));
+}
+
+async function adminTx(state, env, label, op, a, fn) {
+  try {
+    await state.storage.transaction(fn);
+    return null;
+  } catch (e) {
+    if (e instanceof TxRefusal) {
+      if (e.emitEvent) emit(state, env, { event: "refusal", reason: e.decision.reason, label, op, key_role: a.role });
+      return refused(e.decision.status, e.decision.reason);
+    }
+    throw e;
+  }
+}
+
+// Reset a label's KEK, host authorization, and open enrollment window while
+// preserving recovery and release_log (ADR-341 amendment 2026-12-15, CTO T1-T5).
+// Allowed while globally locked (no _control gate) so a compromised KEK can be
+// revoked without opening an arm-to-reset release window.
+async function handleResetLabel(state, env, label, sig, bodyText) {
+  const s = state.storage;
+  const a = await authorizeAdmin(s, { op: "reset-label", label, sig, bodyText });
+  if (a.refusal) return adminRefusal(state, env, label, "reset-label", a);
+  const bad = a.body.label !== label ? "label" : validateResetLabel({ expect_kek_version: a.body.expect_kek_version, reason: a.body.reason });
+  if (bad) {
+    emit(state, env, { event: "refusal", reason: bad, label, op: "reset-label", key_role: a.role });
+    return refused(400, bad);
+  }
+  let result;
+  let prevHostPub = null;
+  const txRefusal = await adminTx(state, env, label, "reset-label", a, async (txn) => {
+    const curNonces = await prepareNonce(txn, a);
+    const meta = await txn.get("meta");
+    const hasKekKey = (await txn.get("kek")) !== undefined;
+    const d = decideResetLabel({ meta, hasKekKey, expectKekVersion: a.body.expect_kek_version });
+    if (d.decision !== "allow") throw new TxRefusal(d);
+    prevHostPub = meta?.host_pub ?? null;
+    result = d;
+    await txn.delete("kek");
+    await txn.delete("window");
+    await txn.put("meta", {
+      host_pub: null,
+      has_kek: false,
+      kek_version: null,
+      next_kek_version: d.next_kek_version,
+      pinned_ipv4: null,
+      last_counter: null,
+      last_body_sha: null,
+    });
+    await txn.put("nonces", curNonces);
+  });
+  if (txRefusal) return txRefusal;
+  const prevHostFp = prevHostPub ? await fingerprint(prevHostPub) : null;
+  await registerLabel(state, env, label);
+  emit(state, env, {
+    event: "admin",
+    op: "reset-label",
+    label,
+    key_role: a.role,
+    ...(result.previous_kek_version !== null ? { kek_version: result.previous_kek_version } : {}),
+    ...(prevHostFp ? { host_key_fp: prevHostFp } : {}),
+    ...(a.body.reason !== undefined ? { admin_reason: a.body.reason } : {}),
+  });
+  return json(200, { reset: true, previous_kek_version: result.previous_kek_version, next_kek_version: result.next_kek_version });
 }
 
 // Read-only. Called by _control with the operator's signed status envelope,
@@ -280,7 +371,7 @@ async function handleStatus(state, label, sig, bodyText) {
 
 export async function handleLabel(state, env, op, req) {
   const label = req.headers.get("x-kw-label") ?? "";
-  if (!LABEL_RE.test(label) || !LABELS.includes(label)) return refused(400, "label");
+  if (!LABEL_RE.test(label) || !LABELS.includes(label) || !isLabelInstance(state, env, label)) return refused(400, "label");
   const ip = req.headers.get("x-kw-ip") ?? "";
   const sig = req.headers.get("sig") ?? "";
   const bodyText = await req.text();
@@ -293,6 +384,8 @@ export async function handleLabel(state, env, op, req) {
       return handleWindow(state, env, label, sig, bodyText);
     case "ack-recovery":
       return handleAckRecovery(state, env, label, sig, bodyText);
+    case "reset-label":
+      return handleResetLabel(state, env, label, sig, bodyText);
     case "status":
       return handleStatus(state, label, sig, bodyText);
     case "recovery-pending": {

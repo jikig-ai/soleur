@@ -32,6 +32,7 @@ import { hasWaiter } from "./waiters";
 import { listLiveApprovals, type ApprovalRpcClient } from "./service";
 import { CREDENTIAL_VEND_TOOL, isToolCallApprovalTool } from "./tools";
 import { isObj } from "./is-obj";
+import type { VendGate } from "./vend-gate";
 
 export interface ReemitArgs {
   userId: string;
@@ -54,6 +55,13 @@ export interface ReemitArgs {
   requesterLabel: RequesterLabelFn;
   /** Test seam; defaults to the flag read for `{userId, workspaceId}`. */
   isEnabled?: (workspaceId: string) => Promise<boolean>;
+  /**
+   * #11637 PR-3b2 (AC-B16, CTO G10 and Phase 8 fork D): the credential broker flag for a vend row's workspace (REQUIRED, so a
+   * call site cannot silently show vend cards while the broker is off). Read only when a live vend row is reached, once per
+   * workspace for this attach. Not on: the vend row (pending or approved) is skipped with no frame and no chat line (CPO
+   * P-e); the inbox row and the landing page remain. A failed read also reports `vendFlagReadFailed`, once per workspace.
+   */
+  vendGate: VendGate;
 }
 
 /** The stored action when it names a tool with a card (the eight tool-call names, or the credential vend since PR-3a). */
@@ -104,6 +112,31 @@ export async function reemitLiveApprovals(a: ReemitArgs): Promise<number> {
       }
       return p;
     };
+    // The broker flag per workspace (AC-B16), memoised for this attach and read only for a live vend row. A failed read is
+    // reported once per workspace (the memoised promise) and stays closed.
+    const brokerByWorkspace = new Map<string, Promise<boolean>>();
+    const brokerOnFor = (row: { id: string; workspace_id: string }): Promise<boolean> => {
+      let p = brokerByWorkspace.get(row.workspace_id);
+      if (!p) {
+        p = (async () => {
+          let failed = false;
+          let on = false;
+          try {
+            const flag = await a.vendGate(row.workspace_id);
+            on = flag.on === true;
+            failed = flag.on === false && (flag.subreason === "read-failed" || flag.subreason === "fell-back");
+          } catch {
+            failed = true;
+          }
+          if (failed) {
+            reportApprovalOp("vendFlagReadFailed", null, { approvalId: row.id, toolName: CREDENTIAL_VEND_TOOL, conversationId: a.conversationId, extra: { stage: "reattach" } });
+          }
+          return on;
+        })();
+        brokerByWorkspace.set(row.workspace_id, p);
+      }
+      return p;
+    };
     // Dormant: zero database reads while the flag is off for the attaching session's workspace.
     if (!(await enabledFor(a.workspaceId))) return 0;
 
@@ -115,6 +148,8 @@ export async function reemitLiveApprovals(a: ReemitArgs): Promise<number> {
       // The row's own workspace decides whether the flow is on for it (a conversation's rows can sit in another workspace
       // than the one the attaching session is bound to).
       if (!(await enabledFor(approval.workspace_id))) continue;
+      // AC-B16: no vend card while the credential broker is off (or unreadable) for the row's workspace.
+      if (approval.tool_name === CREDENTIAL_VEND_TOOL && !(await brokerOnFor(approval))) continue;
       const action = asCanonical(approval.canonical_action);
       let verified = false;
       let keyUnavailable = false;
