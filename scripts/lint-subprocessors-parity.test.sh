@@ -435,6 +435,16 @@ run_case "auto DPA vendor claiming Not executed fails rc=1" 1 \
   --public "$C25/sub-processors.md" \
   --mirror "$C25/mirror-sub-processors.md"
 
+# 26. Signed DPA vendor falsely marked Not executed in public table -> rc=1
+C26="$TMP/c26-signed-claims-not-executed"
+write_clean_fixture "$C26"
+mutate_file "$C26/sub-processors.md" 's/Hetzner Online GmbH | Compute hosting | Finland (EU) | Intra-EU (no third-country transfer) | Signed/Hetzner Online GmbH | Compute hosting | Finland (EU) | Intra-EU (no third-country transfer) | Not executed/'
+run_case "signed DPA vendor claiming Not executed fails rc=1" 1 \
+  "signed DPA vendor 'Hetzner Online GmbH' \(posture=signed\) contradicts status" \
+  --posture "$C26/compliance-posture.md" \
+  --public "$C26/sub-processors.md" \
+  --mirror "$C26/mirror-sub-processors.md"
+
 # shellcheck disable=SC2031
 printf 'passed: %d  failed: %d  cases: %d\n' "$passes" "$fails" "$cases"
 
@@ -445,7 +455,7 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
   printf '[FATAL] accounting: passes(%d) + fails(%d) != cases(%d)\n' "$passes" "$fails" "$cases" >&2
   exit 1
 fi
-MIN_CASES=30
+MIN_CASES=31
 if (( cases < MIN_CASES )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$MIN_CASES" >&2
   exit 1

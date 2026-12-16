@@ -682,6 +682,20 @@ grep -q 'TODO decide' "$D/knowledge-base/legal/ccla-register.md" \
 reject_because "TD7 a marker in the CCLA register is caught by the (a) token scan (the file IS scanned)" "$D" \
   "unresolved marker in knowledge-base/legal/ccla-register.md"
 
+D="$(mkcorpus)" || exit 2
+python3 - "$D/knowledge-base/legal/customer-dpa-register.md" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+assert "No markers here." in s
+open(p, "w").write(s.replace("No markers here.", "TODO decide customer DPA notice"))
+PYEOF
+grep -q 'TODO decide' "$D/knowledge-base/legal/customer-dpa-register.md" \
+  && pass "TD7 control: the marker landed in the sandbox customer DPA register" \
+  || fail "TD7 control: the marker was not written — the arm below would be vacuous"
+reject_because "TD7 a marker in the customer DPA register is caught by the (a) token scan (the file IS scanned)" "$D" \
+  "unresolved marker in knowledge-base/legal/customer-dpa-register.md"
+
 # --- DI-F7: two counterparties cannot have executed the same bytes -----------
 # `--instrument-file` closes transcription error and cannot close SELECTION
 # error: the wrong file is hashed perfectly. A shared hash across two record_refs
@@ -707,7 +721,7 @@ reject_because "DI-F7 two coverage-map rows sharing one executed-instrument hash
   "share an executed-instrument hash"
 
 # Floor history: 34 -> 55 (block (f) join arms, the review-driven fail-closed arms, the reason-substring conversion, TD7 and DI-F7, #7909), 55 -> 59 (the four multi-source canonical-cell arms, #11294), 59 -> 61 (the labeled/unlabeled second-span pair, #11294 review). The assignment below stays comment-free: guard-vacuity-floor's backward widening rejects assignment lines containing `;`, so a semicolon in a trailing comment would unbind this threshold and score the floor CONSTRUCTION.
-MIN_ASSERTIONS=61
+MIN_ASSERTIONS=63
 if [[ $checks -lt $MIN_ASSERTIONS ]]; then
   printf '::error::lint-legal-registers.test.sh: only %d assertion(s) ran, expected >= %d\n' \
     "$checks" "$MIN_ASSERTIONS" >&2

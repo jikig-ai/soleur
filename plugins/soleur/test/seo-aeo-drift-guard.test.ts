@@ -3213,11 +3213,11 @@ describe("pillar/cluster link graph — entry-point + mesh coverage", () => {
       expect(
         content,
         `${rel} still contains retired 'We operate the agentic software factory for you'`,
-      ).not.toMatch(/We operate the agentic software factory for you/i);
+      ).not.toMatch(/We\s+operate\s+the\s+agentic\s+software\s+factory\s+for\s+you/i);
       expect(
         content,
-        `${rel} still contains retired 'that ships, operates and maintains'`,
-      ).not.toMatch(/that ships, operates and maintains/i);
+        `${rel} still contains retired 'ships, operates and maintains'`,
+      ).not.toMatch(/\bships,\s+operates,?\s+and\s+maintains\b/i);
     }
     const home = readSite("index.html");
     expect(home).toContain("help you ship, operate and maintain your SaaS");

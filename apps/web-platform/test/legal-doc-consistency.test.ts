@@ -277,14 +277,22 @@ describe("legal-doc consistency: source ↔ Eleventy mirror", () => {
       },
     ];
 
-    // Extract every "RCS <City>" token across all sites. Match the
-    // structural shape (RCS followed by a capitalized word), not a
-    // specific city, so the assertion survives any future French move.
-    const rcsTokenRe = /\bRCS\s+([A-Z][A-Za-zÀ-ÿ-]+)/g;
+    // Extract every "RCS <City>" and spelled-out French
+    // "Registre du Commerce et des Sociétés de/d' <City>" token across all
+    // sites. Match the structural shape, not a specific city, so the assertion
+    // survives any future French move. Assert >= 1 match per site so a deleted
+    // or reformatted RCS line on one enrolled document cannot pass silently.
+    const rcsTokenRe =
+      /(?:\bRCS\s+|Registre du Commerce et des Sociétés\s+(?:de|d')\s*)([A-Z][A-Za-zÀ-ÿ-]+)/g;
     const tokens = new Set<string>();
     for (const site of sites) {
       const body = site.load();
-      for (const m of body.matchAll(rcsTokenRe)) {
+      const siteMatches = [...body.matchAll(rcsTokenRe)];
+      expect(
+        siteMatches.length,
+        `${site.label} must declare an RCS jurisdiction token (non-vacuity floor)`,
+      ).toBeGreaterThanOrEqual(1);
+      for (const m of siteMatches) {
         tokens.add(m[1]);
       }
     }
@@ -306,7 +314,7 @@ describe("legal-doc consistency: source ↔ Eleventy mirror", () => {
       expect(
         site.load(),
         `${site.label} must not contain "RCS Luxembourg" (bug class closed by #4086)`,
-      ).not.toMatch(/RCS Luxembourg/);
+      ).not.toMatch(/\bRCS\s+Luxembourg|Registre du Commerce et des Sociétés\s+(?:de|d')\s*Luxembourg/);
     }
   });
 
