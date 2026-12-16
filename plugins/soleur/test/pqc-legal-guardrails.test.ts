@@ -167,13 +167,13 @@ const ARTIFACT_RULES: Record<PqcLegalArtifactPath, readonly GuardrailRule[]> = {
     },
     {
       id: "forbid-critical-severity",
-      pattern: /^\s*(?:-\s*)?(?:\*\*Severity:?\*\*:?|Severity:)\s*[^\n]{0,200}\bCritical\b/im,
+      pattern: /^[ \t]*(?:-[ \t]*)?(?:\*\*Severity:?\*\*:?|Severity:)[ \t]*[^\n]{0,200}\bCritical\b/im,
       mustNotMatch: true,
       reason: "must NEVER emit Critical severity in any declaration shape (reserved strictly for GDPR-Art-9)",
     },
     {
       id: "forbid-escalate-to-critical-prose",
-      pattern: /\bescalat(?:e|ing)\s+[^\n]{0,120}\bCritical\b/i,
+      pattern: /\bescalat(?:e|es|ed|ing)[ \t]+[^\n]{0,120}\bCritical\b/i,
       mustNotMatch: true,
       reason: "must NEVER instruct escalating any PQC check to Critical",
     },
@@ -181,7 +181,7 @@ const ARTIFACT_RULES: Record<PqcLegalArtifactPath, readonly GuardrailRule[]> = {
       id: "pqc-01-asymmetric-key-wrapping-important",
       section: "## PQC-01:",
       pattern:
-        /^\*\*Severity:\*\*\s+Important\s*$[\s\S]{0,600}^Flag when:[\s\S]{0,320}RSA-OAEP[\s\S]{0,80}X25519[\s\S]{0,80}age[\s\S]{0,80}without hybrid NIST FIPS 203 ML-KEM/m,
+        /^\*\*Severity:\*\*[ \t]+Important[ \t]*$[\s\S]{0,600}^Flag when:[\s\S]{0,320}RSA-OAEP[\s\S]{0,80}X25519[\s\S]{0,80}age[\s\S]{0,80}without hybrid NIST FIPS 203 ML-KEM/m,
       reason: "PQC-01 must be Important and flag classical asymmetric key wrapping without hybrid ML-KEM inside Flag when:",
     },
     {
@@ -195,7 +195,7 @@ const ARTIFACT_RULES: Record<PqcLegalArtifactPath, readonly GuardrailRule[]> = {
       id: "pqc-02-classical-kex-pins-suggestion",
       section: "## PQC-02:",
       pattern:
-        /^\*\*Severity:\*\*\s+Suggestion\s*$[\s\S]{0,700}^Flag when:[\s\S]{0,240}caps negotiation at `TLSv1\.2`[\s\S]{0,160}`X25519MLKEM768`[\s\S]{0,220}hardcodes a classical-only `ecdhCurve`[\s\S]{0,120}`KexAlgorithms` list that blocks hybrid PQC KEX negotiation/m,
+        /^\*\*Severity:\*\*[ \t]+Suggestion[ \t]*$[\s\S]{0,700}^Flag when:[\s\S]{0,240}caps negotiation at `TLSv1\.2`[\s\S]{0,160}`X25519MLKEM768`[\s\S]{0,220}hardcodes a classical-only `ecdhCurve`[\s\S]{0,120}`KexAlgorithms` list that blocks hybrid PQC KEX negotiation/m,
       reason: "PQC-02 must be Suggestion and flag TLSv1.2 caps and classical-only ecdhCurve/KexAlgorithms pins inside Flag when:",
     },
     {
@@ -209,7 +209,7 @@ const ARTIFACT_RULES: Record<PqcLegalArtifactPath, readonly GuardrailRule[]> = {
       id: "pqc-03-unverified-claims-important",
       section: "## PQC-03:",
       pattern:
-        /^\*\*Severity:\*\*\s+Important\s*$[\s\S]{0,700}^Flag when:[\s\S]{0,220}without a verified ledger\/evidence pointer[\s\S]{0,360}lacks live `production-image` runtime measurement[\s\S]{0,120}`CI-runner` probes never suffice[\s\S]{0,260}`disclosed_as:\s*"not-publicly-claimed"`/m,
+        /^\*\*Severity:\*\*[ \t]+Important[ \t]*$[\s\S]{0,700}^Flag when:[\s\S]{0,220}without a verified ledger\/evidence pointer[\s\S]{0,360}lacks live `production-image` runtime measurement[\s\S]{0,120}`CI-runner` probes never suffice[\s\S]{0,260}`disclosed_as:\s*"not-publicly-claimed"`/m,
       reason: "PQC-03 must be Important and flag unverified PQC claims without verified ledger/evidence pointer and live production-image measurement (CI-runner probes never suffice)",
     },
     {
@@ -263,7 +263,7 @@ const ARTIFACT_RULES: Record<PqcLegalArtifactPath, readonly GuardrailRule[]> = {
     },
     {
       id: "forbid-pqc-critical-in-fr4-table",
-      pattern: /^\|\s*`PQC-0[1-9][^`\n]*`[^\n]{0,160}\bCritical\b/im,
+      pattern: /^\|[ \t]*`?PQC-\d+[^`\n]*`?[^\n]{0,160}\bCritical\b/im,
       mustNotMatch: true,
       reason: "SKILL.md must NEVER list any PQC check at Critical severity",
     },
@@ -327,7 +327,7 @@ const ARTIFACT_RULES: Record<PqcLegalArtifactPath, readonly GuardrailRule[]> = {
       enclosingHeading: "## Claims Prohibition",
       section: "### Post-Quantum Cryptography (PQC) Claims",
       pattern:
-        /Decline blanket umbrella wording\.[\s\S]{0,120}only when the requester supplies live production runtime telemetry[\s\S]{0,520}never inject bare `\[TODO\]`\/`\[INSERT\]` brackets[\s\S]{0,260}strictly in conversation outside the generated markdown document payload \(never inside the draft body written to `\$DRAFT` or saved to `docs\/legal\/<type>\.md`\)/i,
+        /Decline blanket umbrella wording\.[\s\S]{0,120}only when the requester supplies live production runtime telemetry[\s\S]{0,320}confirms qualified legal plus principal approval prior to publication[\s\S]{0,240}never inject bare `\[TODO\]`\/`\[INSERT\]` brackets[\s\S]{0,260}strictly in conversation outside the generated markdown document payload \(never inside the draft body written to `\$DRAFT` or saved to `docs\/legal\/<type>\.md`\)/i,
       reason: "must gate explicit user PQC requests on live telemetry + legal/principal approval, forbid bare [TODO]/[INSERT] brackets, and keep missing-evidence notes out of $DRAFT / docs/legal",
     },
     {
@@ -437,7 +437,7 @@ function validateNoticeYamlAndFreshnessParity(
   // Structural check 3: cross-artifact freshness date parity across all 4 crypto-pqc.md stamp sites.
   checks += 1;
   const commentDate = layerRaw.match(/^<!-- Soleur-authored — see NOTICE -->\n<!-- last-verified: (\d{4}-\d{2}-\d{2}) -->/)?.[1] ?? null;
-  const proseDate = layerRaw.match(/^\*Last verified: (\d{4}-\d{2}-\d{2})\b/m)?.[1] ?? null;
+  const proseDate = stripHtmlComments(layerRaw).match(/^\*Last verified: (\d{4}-\d{2}-\d{2})\b/m)?.[1] ?? null;
   const authoredTableBlock = extractSection(stripHtmlComments(noticeRaw), "## Soleur-authored layers");
   const tableDate = authoredTableBlock.match(/^\|\s*`references\/layers\/crypto-pqc\.md`\s*\|[^\n]{0,240}last-verified:\s*(\d{4}-\d{2}-\d{2})/m)?.[1] ?? null;
   const allPresent =
@@ -727,8 +727,8 @@ describe("PQC legal & gdpr-gate guardrails (#13776 / ADR-343)", () => {
     // Cross-artifact freshness date drift (NOTICE frontmatter disagrees with crypto-pqc.md)
     const liveDrift = cloneLive();
     const driftedNotice = origNotice.replace(
-      "    last-verified: 2026-12-16",
-      "    last-verified: 2026-01-01",
+      /^(    last-verified: )\d{4}-\d{2}-\d{2}$/m,
+      "$12020-01-01",
     );
     expect(driftedNotice).not.toBe(origNotice);
     liveDrift.set("skills/gdpr-gate/NOTICE", driftedNotice);
@@ -934,14 +934,21 @@ describe("PQC legal & gdpr-gate guardrails (#13776 / ADR-343)", () => {
     expect(evaluatePqcLegalGuardrails(live).failures).toEqual([]);
   });
 
+  test("extractSection fails closed on invalid headingPrefix", () => {
+    expect(extractSection("## Valid Heading\ncontent\n", "")).toBe("");
+    expect(extractSection("## Valid Heading\ncontent\n", "No hashes")).toBe("");
+  });
+
   test("whitespace-only artifact fails non-empty-artifact without short-circuiting later artifacts", () => {
     const live = cloneLive();
     live.set("agents/legal/legal-compliance-auditor.md", "   \n\t\n");
     const origClo = requireArtifact(LIVE_ARTIFACTS, "agents/legal/clo.md");
-    live.set(
-      "agents/legal/clo.md",
-      origClo.replace('`disclosed_as: "not-publicly-claimed"`', '`disclosed_as: "public"`'),
+    const mutClo = origClo.replace(
+      '`disclosed_as: "not-publicly-claimed"`',
+      '`disclosed_as: "public"`',
     );
+    expect(mutClo).not.toBe(origClo);
+    live.set("agents/legal/clo.md", mutClo);
     const res = evaluatePqcLegalGuardrails(live);
     expect(
       res.failures.some(
