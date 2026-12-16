@@ -1,6 +1,6 @@
 # Tasks — `feat-one-shot-14149-break-glass-git-data-refusal`
 
-Plan: [2026-12-16-feat-14149-break-glass-git-data-refusal-plan.md](../../plans/2026-12-16-feat-14149-break-glass-git-data-refusal-plan.md)
+Plan: [2026-12-16-feat-14149-break-glass-git-data-refusal-plan.md](../../../plans/2026-12-16-feat-14149-break-glass-git-data-refusal-plan.md)
 Issue: #14149
 Branch: `feat-one-shot-14149-break-glass-git-data-refusal`
 Rulings: [decision-challenges.md](./decision-challenges.md) (CTO T1–T4; CPO C1)
