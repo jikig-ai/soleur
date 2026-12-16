@@ -2549,7 +2549,9 @@ for rel, kind, typ, nm, b in g7_blocks:
             g7_bad_k.append("%s %s.%s project is not a literal or a Doppler resource reference" % (rel, typ, nm))
 # (#13719) G7k also covers soleur-github-app: built like the G7 projects and holding the only copy of the live
 # runtime App key, but its shape differs from the narrow-D11 rows (G7c/G7d/G7e), so it joins G7k alone.
-G7K_PROJECTS = G7_PROJECTS + ("soleur-github-app",)
+# (2026-12-15, Track B decommission PR A, CTO T5) soleur-ci-ssh drops prevent_destroy here so apply-ci-ssh-key-root.yml's
+# precondition-checked teardown arm can destroy it; it stays in G7_PROJECTS / G7_OWNER_ROOTS until PR B deletes the root.
+G7K_PROJECTS = tuple(p for p in G7_PROJECTS if p != "soleur-ci-ssh") + ("soleur-github-app",)
 for p in G7K_PROJECTS:
     p_res = g7_resolve((p,))
     p_mem = [(rel, typ, nm, b) for rel, kind, typ, nm, b in g7_blocks

@@ -3,28 +3,17 @@
 resource "doppler_project" "ci_ssh" {
   name        = "soleur-ci-ssh"
   description = "Narrow custody of the CI SSH key and its Cloudflare Access service token (#13786, epic #12867). Written only by apps/web-platform/infra/ci-ssh-key-root."
-
-  lifecycle {
-    prevent_destroy = true
-  }
 }
 
 resource "doppler_environment" "ci_ssh_prd" {
   project = doppler_project.ci_ssh.name
   slug    = "prd"
   name    = "Production"
-
-  lifecycle {
-    prevent_destroy = true
-  }
 }
 
-# A NEW token, distinct by name from the main root's github-actions-ci-ssh, so both are admitted side by side until M4
-# destroys the old one. duration is set at creation. Whether changing it forces replacement in provider 4.52.7 is
-# unverified: `terraform providers schema -json` carries no ForceNew field. M3 settles it before remint, citing the
-# provider's v4.52.7 schema source or a recorded plan; until then prevent_destroy makes a replacing change fail at plan.
-# No min_days_for_renewal: renewal is M3's reviewed remint, and the account-wide
-# cloudflare_notification_policy.service_token_expiry (tunnel.tf) alerts 7 days before expiry.
+# A NEW token, distinct by name from the main root's github-actions-ci-ssh. Superseded by Track A (#10582) and scheduled
+# for teardown in PR A (2026-12-15); replacement remains blocked by the workflow allowlist while this root exists.
+# No min_days_for_renewal: the account-wide cloudflare_notification_policy.service_token_expiry (tunnel.tf) alerts 7 days before expiry.
 resource "cloudflare_zero_trust_access_service_token" "ci_ssh" {
   account_id = var.cf_account_id
   name       = "github-actions-ci-ssh-key-root"
@@ -32,7 +21,6 @@ resource "cloudflare_zero_trust_access_service_token" "ci_ssh" {
 
   lifecycle {
     create_before_destroy = true
-    prevent_destroy       = true
   }
 }
 
@@ -84,10 +72,6 @@ resource "doppler_secret" "ci_ssh_access_token_id" {
   name       = "CI_SSH_ACCESS_TOKEN_ID"
   value      = cloudflare_zero_trust_access_service_token.ci_ssh.client_id
   visibility = "masked"
-
-  lifecycle {
-    prevent_destroy = true
-  }
 }
 
 resource "doppler_secret" "ci_ssh_access_token_secret" {
@@ -96,8 +80,4 @@ resource "doppler_secret" "ci_ssh_access_token_secret" {
   name       = "CI_SSH_ACCESS_TOKEN_SECRET"
   value      = cloudflare_zero_trust_access_service_token.ci_ssh.client_secret
   visibility = "masked"
-
-  lifecycle {
-    prevent_destroy = true
-  }
 }
