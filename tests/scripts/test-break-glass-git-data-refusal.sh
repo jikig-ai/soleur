@@ -223,7 +223,7 @@ case "$sub" in
       printf '%s\n' "${BG_STUB_PLAN_BYTES:-PLAN_PAYLOAD_TOKEN}" > "$out_file"
       printf 'PLAN_OUT_PATH=%s\n' "$out_file" >> "$BG_STUB_LOG"
       plan_dir="$(dirname "$out_file")"
-      printf 'PLAN_DIR_MODE=%s\n' "$(stat -c '%a' "$plan_dir" 2>/dev/null || echo unknown)" >> "$BG_STUB_LOG"
+      printf 'PLAN_DIR_MODE=%s\n' "$(stat -c '%a' "$plan_dir" 2>/dev/null || stat -f '%Lp' "$plan_dir" 2>/dev/null || echo unknown)" >> "$BG_STUB_LOG"
     fi
     exit "${BG_STUB_PLAN_RC:-0}"
     ;;
@@ -330,9 +330,9 @@ _bg_exec_wrapper() {
       bash_opts+=("-x")
     fi
     case "$stdin_mode" in
-      devnull) "${env_cmd[@]}" bash "${bash_opts[@]}" "$wrapper_path" "$@" </dev/null ;;
-      raw)     printf '%s' "$stdin_data" | "${env_cmd[@]}" bash "${bash_opts[@]}" "$wrapper_path" "$@" ;;
-      *)       "${env_cmd[@]}" bash "${bash_opts[@]}" "$wrapper_path" "$@" <<<"$stdin_data" ;;
+      devnull) "${env_cmd[@]}" bash ${bash_opts[@]+"${bash_opts[@]}"} "$wrapper_path" "$@" </dev/null ;;
+      raw)     printf '%s' "$stdin_data" | "${env_cmd[@]}" bash ${bash_opts[@]+"${bash_opts[@]}"} "$wrapper_path" "$@" ;;
+      *)       "${env_cmd[@]}" bash ${bash_opts[@]+"${bash_opts[@]}"} "$wrapper_path" "$@" <<<"$stdin_data" ;;
     esac
   ) 2>&1 || rc=$?
   if [[ "$owns_tmp" -eq 1 ]]; then
@@ -517,6 +517,9 @@ if [[ -f "$GATE_LIB" ]]; then
 
   printf '{"format_version":"1.2","resource_changes":[{"address":123,"change":{"actions":["no-op"]}}]}\n' > "$TMP/nonstring-addr.json"
   _bg_assert_gate "TS-3k: non-string .address fails closed" "$TMP/nonstring-addr.json" 1 "ABORT"
+
+  printf '{"format_version":"1.2","resource_changes":[{"address":"","change":{"actions":["no-op"]}}]}\n' > "$TMP/empty-addr.json"
+  _bg_assert_gate "TS-3k2: empty string .address fails closed" "$TMP/empty-addr.json" 1 "ABORT"
 
   printf '{"format_version":"1.2","resource_changes":[{"address":"hcloud_server.web","type":false,"name":"web","change":{"actions":["no-op"]}}]}\n' > "$TMP/bool-type.json"
   _bg_assert_gate "TS-3l: boolean false .type fails closed (no jq // null coalescing)" "$TMP/bool-type.json" 1 "ABORT"
@@ -989,7 +992,7 @@ _bg_check_apply_wf_wiring() {
   chain_block="$(awk '/PINNED-IMAGE CHAIN/,/UNWEDGE \(immediate\)/' "$wf_file")"
   [[ -n "$chain_block" ]] || { echo "missing PINNED-IMAGE CHAIN block"; return 1; }
   [[ "$chain_block" == *"bash apps/web-platform/infra/scripts/break-glass-apply.sh"* ]] || { echo "missing break-glass-apply.sh in PINNED-IMAGE CHAIN"; return 1; }
-  if [[ "$chain_block" == *"terraform apply "* ]]; then
+  if [[ "$chain_block" == *"terraform apply"* ]]; then
     echo "raw terraform apply still present in PINNED-IMAGE CHAIN"
     return 1
   fi
@@ -1122,23 +1125,12 @@ if [[ -f "$GATE_LIB" && -x "$WRAPPER" ]]; then
   _bg_mk_plan "$_m_p" "[$(_bg_rc_entry 'hcloud_volume.git_data_luks' 'hcloud_volume' 'git_data_luks' '["forget"]')]"
   _bg_run_gate_mutant "Guard 1 M1: positive-list mutation passes forget while real gate refuses" "$_m_gate" "$_m_p" "hcloud_volume.git_data_luks"
 
-  # Guard 1 M2a: strip plan_gate_assert_readable -> resource_changes: null slips past mutated gate
+  # Guard 1 M2a: strip plan_gate_assert_readable -> object-typed resource_changes: {} passes classifiable+main jq while real gate refuses via readable preamble
   _m_gate="${TMP}/m2a-gate.sh"
-  sed -e 's/^  plan_gate_assert_readable/# stripped_readable/' -e 's/^  plan_gate_assert_classifiable/# stripped_classifiable/' "$GATE_LIB" > "$_m_gate"
-  _m_p="$TMP/m2a-null.json"
-  printf '{"format_version":"1.2","resource_changes":null}\n' > "$_m_p"
-  # Also assert real gate rejects null resource_changes specifically via readable preamble
-  _r_err=""
-  _r_rc=0
-  _r_err="$(
-    # shellcheck source=/dev/null
-    source "$GATE_LIB"; break_glass_git_data_gate "$_m_p" 2>&1 >/dev/null
-  )" || _r_rc=$?
-  if ! cmp -s "$GATE_LIB" "$_m_gate" && [[ "$_r_rc" -ne 0 && "$_r_err" == *"resource_changes array"* ]]; then
-    _bg_pass "Guard 1 M2a: real gate rejects null resource_changes via plan_gate_assert_readable (killed)"
-  else
-    _bg_fail "Guard 1 M2a readable arm" "$_r_rc" "$_r_err"
-  fi
+  sed 's/^  plan_gate_assert_readable/# stripped_readable/' "$GATE_LIB" > "$_m_gate"
+  _m_p="$TMP/m2a-obj.json"
+  printf '{"format_version":"1.2","resource_changes":{}}\n' > "$_m_p"
+  _bg_run_gate_mutant "Guard 1 M2a: stripped readable preamble passes object resource_changes while real gate refuses" "$_m_gate" "$_m_p" "resource_changes array"
 
   # Guard 1 M2b: strip plan_gate_assert_classifiable -> empty actions [] slips past mutated gate
   _m_gate="${TMP}/m2b-gate.sh"
@@ -1214,7 +1206,7 @@ PY
   _m_log="$TMP/g2-m2.log"
   _m_rc=0
   _bg_exec_wrapper "${_m_wrap_dir}/break-glass-apply.sh" "$_m_repo" "line" "yes" "$_m_p" "$_m_log" >/dev/null || _m_rc=$?
-  if [[ "$_m_rc" -eq 0 && "$(cat "$_m_log")" == *"CALL apply"* ]]; then
+  if ! cmp -s "$WRAPPER" "${_m_wrap_dir}/break-glass-apply.sh" && [[ "$_m_rc" -eq 0 && "$(cat "$_m_log")" == *"CALL apply"* ]]; then
     _bg_pass "Guard 2 M2: weakened gate-check mutation reaches terraform apply and exits 0 while real wrapper refuses (killed)"
   else
     _bg_fail "Guard 2 M2 mutation did not discriminate" "$_m_rc" "$(cat "$_m_log")"
@@ -1273,7 +1265,7 @@ PY
   _m_log="$TMP/g2-m4.log"
   _m_rc=0
   _bg_exec_wrapper "${_m_wrap_dir}/break-glass-apply.sh" "$_m_repo" "line" "yes" "$_clean_p" "$_m_log" -auto-approve >/dev/null || _m_rc=$?
-  if [[ "$_m_rc" -eq 0 && -s "$_m_log" ]]; then
+  if ! cmp -s "$WRAPPER" "${_m_wrap_dir}/break-glass-apply.sh" && [[ "$_m_rc" -eq 0 && -s "$_m_log" ]]; then
     _bg_pass "Guard 2 M4: weakened allow-list mutation lets -auto-approve invoke terraform while real wrapper exits 2 (killed)"
   else
     _bg_fail "Guard 2 M4 mutation did not discriminate" "$_m_rc" "$(cat "$_m_log")"

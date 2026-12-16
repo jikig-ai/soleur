@@ -323,7 +323,7 @@ if [[ "$reply" != "yes" ]]; then
   exit 1
 fi
 
-bash "$DOPPLER_READ" tfapply apply -no-color -input=false "${APPLY_ARGS[@]}" "$PLAN_BIN" </dev/null 2>&1 | tf_redact_random_ids
+bash "$DOPPLER_READ" tfapply apply -no-color -input=false ${APPLY_ARGS[@]+"${APPLY_ARGS[@]}"} "$PLAN_BIN" </dev/null 2>&1 | tf_redact_random_ids
 pipe_rc=("${PIPESTATUS[@]}")
 apply_rc="${pipe_rc[0]}"
 redact_rc="${pipe_rc[1]}"
