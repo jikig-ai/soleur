@@ -2210,7 +2210,6 @@ check("G6d: no workflow, action or reachable script mints a Doppler token on sol
 # remote module, an out-of-tree root, an inline `sh -c` mint). The boundary that holds for those is
 # the one ADR-241 D2/D11 state: the main-only environment policy plus review of main.
 G7_PROJECTS = ("soleur-infra-app", "soleur-deploy-channel", "soleur-r2-account-tokens", "soleur-ssh-bridge")
-G7_OWNER_ROOTS = {}
 G7_NAMES = ", ".join(G7_PROJECTS)
 G7_LIT = re.compile(r'"(?:%s)"' % "|".join(G7_PROJECTS))
 # Doppler resource types that hold a value, mint a credential, grant a reader or copy values out. The
@@ -2261,41 +2260,10 @@ def g7_resolve(projects):
         tainted |= grown
 g7_tainted = g7_resolve(G7_PROJECTS)
 g7_addr = re.compile(r"\b(?:%s)\b" % "|".join(re.escape(a) for a in sorted(g7_tainted))) if g7_tainted else None
-g7_per_project = {p: g7_resolve((p,)) for p in G7_PROJECTS}
-def g7_refs(b):
-    """The narrow projects a body names, by literal or through an address resolved from that project alone."""
-    return {p for p in G7_PROJECTS
-            if re.search(r'"%s"' % re.escape(p), b)
-            or (g7_per_project[p] and re.search(r"\b(?:%s)\b" % "|".join(re.escape(a) for a in sorted(g7_per_project[p])), b))}
-g7_owned_decl = {}
-for p, own in sorted(G7_OWNER_ROOTS.items()):
-    g7_owned_decl[p] = set()
-    for rel, kind, typ, nm, b in g7_blocks:
-        if kind == "resource" and typ == "doppler_project" and "doppler_project.%s" % nm in g7_per_project[p]:
-            if os.path.dirname(rel) != own:
-                g7_bad_c.append("%s declares the owned project %s outside its owner root %s" % (rel, p, own))
-            else:
-                g7_owned_decl[p].add("doppler_project.%s" % nm)
-def g7_owned_secret(rel, kind, typ, nm, b, refs):
-    """The one admitted shape: a doppler_secret in its owned project's root, project and config plain references
-    resolved from that project alone (read from the SCRUBBED body, as G7k does)."""
-    if kind != "resource" or typ != "doppler_secret" or len(refs) != 1:
-        return False
-    p = next(iter(refs))
-    if G7_OWNER_ROOTS.get(p) != os.path.dirname(rel):
-        return False
-    cb = g7_code.get((rel, typ, nm), b)
-    pm = re.search(r"^\s*project\s*=\s*(.+?)\s*(?:(?:#|//).*)?$", cb, re.M)
-    cm = re.search(r"^\s*config\s*=\s*(.+?)\s*(?:(?:#|//).*)?$", cb, re.M)
-    pr = re.fullmatch(r"(doppler_project\.[A-Za-z0-9_]+)\.name", pm.group(1)) if pm and G7_PLAIN_PROJECT.match(pm.group(1)) else None
-    cr = re.fullmatch(r"(doppler_(?:environment|config)\.[A-Za-z0-9_]+)\.(?:slug|name)", cm.group(1)) if cm else None
-    return bool(pr and cr and pr.group(1) in g7_owned_decl.get(p, set()) and cr.group(1) in g7_per_project[p])
 for rel, kind, typ, nm, b in g7_blocks:
     if not (G6_STATEFUL.match(typ) or G7_EXTRA.match(typ)):
         continue
     if G7_LIT.search(b) or (g7_addr and g7_addr.search(b)):
-        if g7_owned_secret(rel, kind, typ, nm, b, g7_refs(b)):
-            continue  # the owner root's own secret on its owned project (the privileged bucket holds its state)
         g7_bad_c.append("%s %s %s.%s on the project" % (rel, kind, typ, nm))
         continue
     if not G6_STATEFUL.match(typ):

@@ -842,7 +842,7 @@ service token trio into `soleur-ssh-bridge/prd`) supersedes Track B (`apps/web-p
   `teardown-preconditions` `ok=true`, keeps the mode-aware allowlist (`["delete"]`/`["no-op"]` with at least one delete
   across the exact 8 declared addresses), C2 gate (`ci_key_rotation_gate`), and `Terraform apply` strictly unconditional,
   and adds `verify-teardown` emitting `SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN` only on a verified 0-resource state.
-- **PR B (code & guard removal, completed 2026-12-16 after live teardown run `49782295370` verified `deleted=8 remaining=0`, `soleur-ci-ssh` absent, and `ssh.soleur.ai` back to precedence 1 only):** Deletes `apps/web-platform/infra/ci-ssh-key-root/`,
+- **PR B (code & guard removal, completed 2026-12-16 after live teardown run `49782295370` verified `deleted=8 remaining=0`, `soleur-ci-ssh` absent, `ssh.soleur.ai` back to precedence 1 only, and Case C R2 state object `web-platform/ci-ssh-key-root/terraform.tfstate` deleted and verified `HTTP 404` while `git-data-root-key/terraform.tfstate` remained `HTTP 200`):** Deletes `apps/web-platform/infra/ci-ssh-key-root/`,
   `.github/workflows/apply-ci-ssh-key-root.yml`, `apps/web-platform/infra/ci-ssh-key-root.test.sh`, and remaining registry
-  rows, and closes `#14105`. `prevent_destroy = true` on `cloudflare_zero_trust_access_application.ssh` in `tunnel.tf`
+  rows, and closes `#13786` and `#14105`. `prevent_destroy = true` on `cloudflare_zero_trust_access_application.ssh` in `tunnel.tf`
   stays.

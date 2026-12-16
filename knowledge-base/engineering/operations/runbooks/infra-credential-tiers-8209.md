@@ -168,17 +168,19 @@ operator authorizes the change in the App or installation settings
 
 *Dated note, 2026-12-16 (Track B decommission PR B, #13786, #14105):* Live teardown completed on 2026-12-16 in run
 `49782295370` (`SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN result=destroyed deleted=8 remaining=0`, `soleur-ci-ssh` absent,
-Cloudflare `ssh.soleur.ai` back to precedence 1 only). Track B PR B deleted `apps/web-platform/infra/ci-ssh-key-root/`,
-`.github/workflows/apply-ci-ssh-key-root.yml`, `apps/web-platform/infra/ci-ssh-key-root.test.sh`, and its census/guard
-rows; `GIT_DATA_ROOT_STATE_*` again guards `git-data-root-key` alone. The historical 2026-12-13 / 2026-12-15 notes
-below are retained for audit history.
+Cloudflare `ssh.soleur.ai` back to precedence 1 only). Under Case C, the empty 0-resource (`serial=2`, 618-byte) R2
+state object `web-platform/ci-ssh-key-root/terraform.tfstate` in `soleur-terraform-state-privileged` was deleted on
+2026-12-16 (`HEAD` verified `404` on `ci-ssh-key-root/terraform.tfstate`, `200` on `git-data-root-key/terraform.tfstate`).
+Track B PR B deleted `apps/web-platform/infra/ci-ssh-key-root/`, `.github/workflows/apply-ci-ssh-key-root.yml`,
+`apps/web-platform/infra/ci-ssh-key-root.test.sh`, and its census/guard rows; `GIT_DATA_ROOT_STATE_*` again guards
+`git-data-root-key` alone. The historical 2026-12-13 / 2026-12-15 notes below are retained for audit history.
 
 *Dated note, 2026-12-13 (#13786), on `apply-ci-ssh-key-root.yml::apply` (historical — retired 2026-12-16):* the `GIT_DATA_ROOT_STATE_*` pair now
 guards **two** roots, `git-data-root-key` and `ci-ssh-key-root`, both in `soleur-terraform-state-privileged`. Rotating
 the pair touches both: dispatch both workflows from `main` after the new pair is set, before the old one is deleted.
 The extract step reads only that pair, never the loader's `AWS_*` alias and never `prd_terraform` (census row G1i-ck).
 
-*Dated note, 2026-12-15 (Track B decommission PR A, ADR-327 addendum 2026-12-15, CTO rulings T1–T7):* Track A (G1b
+*Dated note, 2026-12-15 (Track B decommission PR A, ADR-327 addendum 2026-12-15, CTO rulings T1–T7 — historical, retired 2026-12-16):* Track A (G1b
 `#10582`, `soleur-ssh-bridge/prd`) superseded `ci-ssh-key-root`. The `apply` job now accepts either
 `APPLY-CI-SSH-KEY-ROOT` (`mode=apply`) or `TEARDOWN-CI-SSH-KEY-ROOT` (`mode=teardown`). Teardown mode runs
 `teardown-preconditions` before planning — failing closed unless `soleur-ci-ssh/prd` has 0 Doppler service tokens
@@ -188,7 +190,7 @@ outside the five allowed self/test/KB paths — then plans a destroy, enforces t
 (deletes/no-ops with at least one delete across the 8 declared addresses) and C2 rotation gate, applies the saved
 plan, and verifies 0 remaining state resources (`SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN`).
 
-**Teardown pre-dispatch & post-teardown verification (`apply-ci-ssh-key-root.yml`, Track B PR A):**
+**Teardown pre-dispatch & post-teardown verification (`apply-ci-ssh-key-root.yml`, Track B PR A — historical, retired 2026-12-16):**
 
 - **Pre-dispatch checks (read-only, before asking for typed go):**
   1. Confirm `local.jump_holder == "web-1"` in `apps/web-platform/infra/tunnel.tf` (C2 gate `ci_key_rotation_gate` requires the web-1 window when deleting `tls_private_key.ci_ssh` and `doppler_secret.deploy_ssh_private_key`).

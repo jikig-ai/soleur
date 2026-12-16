@@ -5257,7 +5257,7 @@ const G2_DESTROY_CMD = new RegExp(
 const G2_DESTROY_FLAG = /(?<![\w-])-destroy(?![\w-])/;
 
 /**
- * Is this step's `working-directory` a rehearsal or isolated SUB-ROOT (its own state)? The path is NORMALISED first:
+ * Is this step's `working-directory` a rehearsal SUB-ROOT (its own state)? The path is NORMALISED first:
  * `apps/web-platform/infra/.` and `.../infra/./` are the main root itself, and `.../infra/sub/..` is too, so none of
  * them is an exemption. `[ \t]*` (never `\s*`) keeps the scan linear: `\s*` with /m crosses newlines and goes quadratic
  * on a whitespace-only input.
