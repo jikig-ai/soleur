@@ -4059,7 +4059,7 @@ _affected_derive() {
         # set -f around the split: unquoted expansion would ALSO pathname-expand `*`/`?`/`[]`
         # tokens against cwd — a directory-listing input no recorded probe can later invalidate
         # (#9812 structural-enum review). The sibling invocation arm already splits glob-free
-        # via `IFS=' ' read -ra`; this arm matches it.
+        # via `IFS=$' \t' read -ra`; this arm matches it.
         local _w _pw="" _gw=$-
         set -f
         for _w in $_tok; do

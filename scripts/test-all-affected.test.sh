@@ -115,7 +115,11 @@ PASS=$_self_pass; FAIL=$_self_fail; cases=0
 # (every edge suite selects -> rows f/q red), SOLEUR_SUBAGENT/SOLEUR_ALLOW_FULL_GATE
 # move the refusal arms, FORCE_ALL preempts the asserted fallback reason, and
 # TEST_TIMING_LOG would write synthetic skip rows into the operator's real log.
-ENV_SCRUB="-u TEST_GROUP -u SCRIPTS_SHARD -u CI -u SOLEUR_SUBAGENT -u SOLEUR_ALLOW_FULL_GATE -u SOLEUR_TEST_FORCE_ALL -u SOLEUR_INCIDENT_SKIP -u TC_RUNTIME_CEILING_S -u SOLEUR_ENUM_DEADLINE_S -u SECONDS -u SOLEUR_AFFECTED_DERIVE_CACHE -u SANDBOX_EXTRA_KEEP -u SANDBOX_USE_CACHE -u SANDBOX_STAGED_NAMES -u SANDBOX_DIFF_NAMES -u SANDBOX_DETECT_OK -u SANDBOX_HEAD_OK -u SANDBOX_PREFIXES -u SANDBOX_LIVE_UNTRACKED -u SANDBOX_SIBLINGS -u SANDBOX_RD_ROOT -u SANDBOX_RD_DIFF -u SANDBOX_RD_HASH -u SANDBOX_RECORD"
+ENV_SCRUB="-u TEST_GROUP -u SCRIPTS_SHARD -u CI -u SOLEUR_SUBAGENT -u SOLEUR_ALLOW_FULL_GATE -u SOLEUR_TEST_FORCE_ALL -u SOLEUR_INCIDENT_SKIP -u TC_RUNTIME_CEILING_S -u SOLEUR_ENUM_DEADLINE_S -u SECONDS -u SOLEUR_AFFECTED_DERIVE_CACHE -u SANDBOX_EXTRA_KEEP -u SANDBOX_KEEP_ONLY -u SANDBOX_USE_CACHE -u SANDBOX_STAGED_NAMES -u SANDBOX_DIFF_NAMES -u SANDBOX_DETECT_OK -u SANDBOX_HEAD_OK -u SANDBOX_PREFIXES -u SANDBOX_LIVE_UNTRACKED -u SANDBOX_SIBLINGS -u SANDBOX_RD_ROOT -u SANDBOX_RD_DIFF -u SANDBOX_RD_HASH -u SANDBOX_RECORD"
+# Clear ambient sandbox-knob overrides at top level so direct build_sandbox callers
+# (rows o/u/x/tg5/th7) can never inherit SANDBOX_USE_CACHE=1 or keep-list overrides
+# from the parent environment (#14159 review).
+unset SANDBOX_USE_CACHE SANDBOX_EXTRA_KEEP SANDBOX_KEEP_ONLY
 
 # ---------------------------------------------------------------------------
 # Sandbox builder. $1 = sandbox runner path; $2 = "with-lib" | "no-lib".
@@ -127,7 +131,7 @@ ENV_SCRUB="-u TEST_GROUP -u SCRIPTS_SHARD -u CI -u SOLEUR_SUBAGENT -u SOLEUR_ALL
 # the advisory lock.
 # ---------------------------------------------------------------------------
 build_sandbox() {
-  local out="$1" with_lib="${2:-with-lib}"
+  local out="$1" with_lib="${2:-with-lib}" use_cache="${3:-0}"
   local dir; dir="$(dirname "$out")"
   mkdir -p "$dir/lib" || return 1
   cp "$RUNNER" "$out" || return 1
@@ -148,11 +152,12 @@ build_sandbox() {
     cp "$SANDBOX_MANIFEST_DIR"/*.tsv "$dir/" || return 1
   fi
   SANDBOX_EXTRA_KEEP="${SANDBOX_EXTRA_KEEP:-}" \
-  SANDBOX_USE_CACHE="${SANDBOX_USE_CACHE:-0}" \
+  SANDBOX_KEEP_ONLY="${SANDBOX_KEEP_ONLY:-}" \
+  SANDBOX_USE_CACHE="$use_cache" \
   TESTROOT="$TESTROOT" \
   REPO_ROOT="$REPO_ROOT" \
   python3 - "$out" <<'PY' || return 1
-import os, sys, re
+import os, shlex, sys, re
 path = sys.argv[1]
 s = open(path).read()
 
@@ -247,6 +252,11 @@ s = s.replace(seam_anchor, seam_anchor + (
 #    case arm immediately before `*) return 0 ;;`, keeping the preceding
 #    `scripts/lib/repo-write-boundary.test.sh) : ;;` line byte-identical for f2x/th7
 #    and keeping default of=16 unchanged for p1.
+#    Opt-in SANDBOX_KEEP_ONLY (#14159 review) replaces the default 16-suite case list
+#    with a caller-specified subset (used by Block 37 th1..th4c to keep 4 suites
+#    instead of 16, cutting slow-VM derive-cache lookup forks by 4x).
+keep_only_raw = os.environ.get("SANDBOX_KEEP_ONLY", "")
+keep_only_labels = [tok for tok in re.split(r'[\n|]+', keep_only_raw) if tok]
 extra_raw = os.environ.get("SANDBOX_EXTRA_KEEP", "")
 extra_labels = [tok for tok in re.split(r'[\n|]+', extra_raw) if tok]
 extra_arm = ""
@@ -257,7 +267,19 @@ if extra_labels:
 
 old = 'run_suite() {\n  local label="$1"; shift\n'
 assert s.count(old) == 1, f"expected exactly one run_suite head, found {s.count(old)}"
-s = s.replace(old, old + '''  # SANDBOX corpus trim (#8322 suite): only the labels the arms assert reach
+if keep_only_labels:
+    for lbl in keep_only_labels:
+        assert re.fullmatch(r'[A-Za-z0-9._/-]+', lbl), f"invalid SANDBOX_KEEP_ONLY label: {lbl!r}"
+    trim_block = (
+        '  # SANDBOX narrow keep-list (#14159): caller-scoped subset for high-iteration arms.\n'
+        '  case "$label" in\n'
+        '    ' + "|".join(keep_only_labels) + ') : ;;\n'
+        + extra_arm
+        + '    *) return 0 ;;\n'
+        '  esac\n'
+    )
+else:
+    trim_block = '''  # SANDBOX corpus trim (#8322 suite): only the labels the arms assert reach
   # the chokepoint — enumerate and dispatch skip the rest identically.
   case "$label" in
     tests/scripts/dev-suite-mutex-wiring|scripts/lint-dual-lockfile|\\
@@ -279,19 +301,22 @@ s = s.replace(old, old + '''  # SANDBOX corpus trim (#8322 suite): only the labe
     scripts/lib/repo-write-boundary.test.sh) : ;;
 ''' + extra_arm + '''    *) return 0 ;;
   esac
-''', 1)
+'''
+s = s.replace(old, old + trim_block, 1)
 
 # 4c. Opt-in isolated derive cache (#14159 CTO ruling T4): copied and patched inside
 #     this python3 heredoc (no shell cp, preserving fixture-relative-assert baseline)
-#     ONLY when SANDBOX_USE_CACHE=1. Patches BOTH _ADC_DIR (:117) and chmod (:291) so
-#     sandbox runs share $TESTROOT/adc-cache/$_ADC_SCHEMA and never touch $REPO_ROOT/.soleur.
-if os.environ.get("SANDBOX_USE_CACHE") == "1":
+#     ONLY when build_sandbox passed use_cache=1 AND REPO_ROOT/TESTROOT are bound.
+#     Patches BOTH _ADC_DIR (scripts/lib/test-affected-derive-cache.sh › _adc_init())
+#     and chmod (scripts/lib/test-affected-derive-cache.sh › _adc_store()) so sandbox
+#     runs share $TESTROOT/adc-cache/$_ADC_SCHEMA and never touch $REPO_ROOT/.soleur.
+if os.environ.get("SANDBOX_USE_CACHE") == "1" and "REPO_ROOT" in os.environ and "TESTROOT" in os.environ:
     repo_root = os.environ["REPO_ROOT"]
     testroot = os.environ["TESTROOT"]
     cache_src = os.path.join(repo_root, "scripts", "lib", "test-affected-derive-cache.sh")
     cs = open(cache_src, encoding="utf-8").read()
     old_dir = '_ADC_DIR="$_r/.soleur/cache/affected-derive/$_ADC_SCHEMA"'
-    new_dir = f'_ADC_DIR="{testroot}/adc-cache/$_ADC_SCHEMA"'
+    new_dir = f'_ADC_DIR={shlex.quote(testroot + "/adc-cache")}"/$_ADC_SCHEMA"'
     assert cs.count(old_dir) == 1, f"expected 1 _ADC_DIR anchor in cache lib, found {cs.count(old_dir)}"
     cs = cs.replace(old_dir, new_dir, 1)
     old_chmod = 'chmod 700 "$_ADC_ROOT/.soleur" "$_ADC_ROOT/.soleur/cache" "${_ADC_DIR%/*}" "$_ADC_DIR"'
@@ -307,7 +332,7 @@ PY
 }
 
 # Run one sandbox arm. Args: name=value pairs become the arm's env; everything
-# after `--` becomes the runner's argv. Sets ARM_RC / ARM_OUT / ARM_RECORD.
+# after `--` becomes the runner's argv. Sets ARM_RC / ARM_OUT / ARM_RECORD / ARM_SB.
 run_arm() {
   local sb="$TESTROOT/sb-$cases/test-all.sh" out_f="$TESTROOT/out-$cases" rec_f="$TESTROOT/rec-$cases"
   local -a env_pairs=() argv=()
@@ -331,16 +356,22 @@ run_arm() {
      && "$RUNNER" == "$REPO_ROOT/scripts/test-all.sh" ]]; then
     _can_cache=1
   fi
-  if (( _can_cache == 1 )) && [[ -z "${SANDBOX_EXTRA_KEEP:-}" ]]; then
-    sb="$TESTROOT/sb-cached-with-lib/test-all.sh"
+  if (( _can_cache == 1 )); then
+    local _sb_key="default"
+    if [[ -n "${SANDBOX_EXTRA_KEEP:-}" || -n "${SANDBOX_KEEP_ONLY:-}" ]]; then
+      _sb_key="$(printf 'extra=%s\nonly=%s\n' "${SANDBOX_EXTRA_KEEP:-}" "${SANDBOX_KEEP_ONLY:-}" | cksum | awk '{print $1 "-" $2}')"
+    fi
+    sb="$TESTROOT/sb-cached-${_sb_key}/test-all.sh"
     if [[ ! -f "$sb" ]]; then
-      SANDBOX_USE_CACHE=1 build_sandbox "$sb" "with-lib" > /dev/null || {
-        ARM_RC=97; ARM_OUT=""; ARM_RECORD=""; return 1
+      build_sandbox "$sb" "with-lib" 1 > /dev/null || {
+        rm -rf "$(dirname "$sb")"
+        ARM_RC=97; ARM_OUT=""; ARM_RECORD=""; ARM_SB=""; return 1
       }
     fi
   else
-    SANDBOX_USE_CACHE="$_can_cache" build_sandbox "$sb" "${SANDBOX_LIB:-with-lib}" > /dev/null || {
-      ARM_RC=97; ARM_OUT=""; ARM_RECORD=""; return 1
+    build_sandbox "$sb" "${SANDBOX_LIB:-with-lib}" 0 > /dev/null || {
+      rm -rf "$(dirname "$sb")"
+      ARM_RC=97; ARM_OUT=""; ARM_RECORD=""; ARM_SB=""; return 1
     }
   fi
   local rc=0
@@ -350,7 +381,7 @@ run_arm() {
   # SANDBOX_MUT2_* is the optional second exact replacement for arms whose
   # isolation fixture must change two coupled sites in the same sandbox copy.
   if [[ -n "${SANDBOX_MUT_OLD:-}" || -n "${SANDBOX_MUT2_OLD:-}" ]]; then
-    SB="$sb" python3 - <<'PY' || { ARM_RC=98; ARM_OUT="mutation did not land"; ARM_RECORD=""; return 1; }
+    SB="$sb" python3 - <<'PY' || { ARM_RC=98; ARM_OUT="mutation did not land"; ARM_RECORD=""; ARM_SB=""; return 1; }
 import os, sys
 p = os.environ["SB"]
 s = open(p).read()
@@ -3186,9 +3217,9 @@ else
 fi
 
 # f2: scripts/test-affected-kb-consumers was demoted to edge-selection by #9763 (ADR-242 decision 19's
-#     revisit trigger): DECLINED on a docs-only diff with class edge:declared, exactly once. Against the
-#     REAL runner and corpus: the sandbox arms trim the corpus to the keep-list, where this label is
-#     absent. f1 cannot catch the label being removed (the count would still meet the floor).
+#     revisit trigger): DECLINED on a docs-only diff with class edge:declared, exactly once. Checked
+#     against the REAL runner and corpus ($_q4); f1 cannot catch the label being removed (the count
+#     would still meet the floor).
 cases=$((cases + 1))
 _f2_rows=$(grep -cF "AFFECTED_SELECTED"$'\t'"scripts/test-affected-kb-consumers"$'\t'"0"$'\t'"edge:declared"$'\t' <<<"$_q4" || true)
 if [[ "$_f2_rows" == "1" ]]; then
@@ -3293,10 +3324,16 @@ if not os.path.isdir(r):
 else:
     rows = []
     for dp, _, fs in os.walk(r):
+        try:
+            dst = os.stat(dp)
+            rows.append(("D", dp, dst.st_mode, dst.st_ctime_ns))
+        except OSError:
+            pass
         for f in fs:
             p = os.path.join(dp, f)
             try:
-                rows.append((p, os.stat(p).st_mtime_ns))
+                fst = os.stat(p)
+                rows.append(("F", p, fst.st_mode, fst.st_mtime_ns))
             except OSError:
                 pass
     print(sorted(rows))
@@ -3316,15 +3353,18 @@ fi
 _soleur_after="$(_adc_snap "$REPO_ROOT/.soleur")"
 
 # adc1 (#14159 CTO T4): unmodified with-lib + SANDBOX_EXTRA_KEEP arm populates the isolated
-# $TESTROOT/adc-cache/v1/*.rec cache without creating or modifying $REPO_ROOT/.soleur.
+# $TESTROOT/adc-cache/v1/*.rec cache without creating or modifying $REPO_ROOT/.soleur, and
+# the patched sandbox cache lib contains zero .soleur references (pins both _ADC_DIR & chmod).
 cases=$((cases + 1))
 _adc_recs=$(find "$TESTROOT/adc-cache/v1" -maxdepth 1 -name '*.rec' 2>/dev/null | wc -l | tr -d ' ')
-if [[ -f "$(dirname "$ARM_SB")/lib/test-affected-derive-cache.sh" \
+if [[ -n "${ARM_SB:-}" \
+   && -f "$(dirname "$ARM_SB")/lib/test-affected-derive-cache.sh" \
    && "$_adc_recs" -ge 1 \
-   && "$_soleur_before" == "$_soleur_after" ]]; then
+   && "$_soleur_before" == "$_soleur_after" ]] \
+   && ! grep -qE '^[[:space:]]*[^#]*\.soleur' "$(dirname "$ARM_SB")/lib/test-affected-derive-cache.sh"; then
   pass "adc1: isolated sandbox derive cache populated (${_adc_recs} recs) without modifying \$REPO_ROOT/.soleur"
 else
-  fail "adc1: cache_lib=$(test -f "$(dirname "$ARM_SB")/lib/test-affected-derive-cache.sh" && echo yes || echo no) recs=${_adc_recs} soleur_unchanged=$([[ "$_soleur_before" == "$_soleur_after" ]] && echo yes || echo no)"
+  fail "adc1: cache_lib=$([[ -n "${ARM_SB:-}" ]] && test -f "$(dirname "$ARM_SB")/lib/test-affected-derive-cache.sh" && echo yes || echo no) recs=${_adc_recs} soleur_unchanged=$([[ "$_soleur_before" == "$_soleur_after" ]] && echo yes || echo no)"
 fi
 
 # m6: the paths override is dead — q2's selection must now be empty.
@@ -3350,17 +3390,19 @@ else
 fi
 
 # adc3 (#14159 CTO T4): SANDBOX_MUT2_OLD-only arm applies the mutation AND omits cache lib.
+# Uses SANDBOX_DETECT_OK=0 fast fallback so the uncached control costs <1s on slow CI VMs.
 cases=$((cases + 1))
 SANDBOX_MUT2_OLD='# aff-rd-seam-end' \
 SANDBOX_MUT2_NEW='# aff-rd-seam-end # adc3-mut2-only' \
 SANDBOX_LIB=with-lib run_arm \
-  -- --print-selection --paths=README.md
-if [[ "$ARM_RC" == "0" ]] \
+  'SANDBOX_DETECT_OK=0' \
+  -- --print-selection
+if [[ "$ARM_RC" == "0" && -n "${ARM_SB:-}" ]] \
   && grep -qF '# adc3-mut2-only' "$ARM_SB" \
   && [[ ! -f "$(dirname "$ARM_SB")/lib/test-affected-derive-cache.sh" ]]; then
   pass "adc3: SANDBOX_MUT2_OLD-only run_arm lands mutation and omits sandbox derive-cache lib"
 else
-  fail "adc3: rc=$ARM_RC mut2_landed=$(grep -cF '# adc3-mut2-only' "$ARM_SB" 2>/dev/null || echo 0) cache_lib=$(test -f "$(dirname "$ARM_SB")/lib/test-affected-derive-cache.sh" && echo yes || echo no)"
+  fail "adc3: rc=$ARM_RC mut2_landed=$([[ -n "${ARM_SB:-}" ]] && grep -cF '# adc3-mut2-only' "$ARM_SB" 2>/dev/null || echo 0) cache_lib=$([[ -n "${ARM_SB:-}" ]] && test -f "$(dirname "$ARM_SB")/lib/test-affected-derive-cache.sh" && echo yes || echo no)"
 fi
 
 # q5: `--paths` reaches the ENUMERATE child's relevance gates (#9307). On the real registration
@@ -3648,6 +3690,11 @@ _TH_ALL_THREE=(
   'scripts/lint-orphan-test-suites'
   'scripts/lib/repo-write-boundary.test.sh'
 )
+# Scope th1..th4c + th5's sandbox to the 3 asserted corpus suites plus always-on
+# lint-dual-lockfile so warm _adc_lookup runs 4 suites/call instead of ~16 (~4x
+# fewer forks on slow CI VMs). th7 still inspects build_sandbox's default
+# keep-list without SANDBOX_KEEP_ONLY.
+_TH_KEEP_ONLY='scripts/lint-dual-lockfile|scripts/guard-vacuity-floor|scripts/lint-orphan-test-suites|scripts/lib/repo-write-boundary.test.sh'
 _th_all_three_ran() { local _l; for _l in "${_TH_ALL_THREE[@]}"; do ran_exact "$_l" || return 1; done; }
 _th_none_ran() { local _l; for _l in "${_TH_ALL_THREE[@]}"; do ran_exact "$_l" && return 1; done; return 0; }
 _th_rwb_only_ran() {
@@ -3782,7 +3829,7 @@ _th6_root_covered() { # <array-name> <root> <corpus-tail> — no declare -n (mac
 # th1 — a corpus-extension file under a previously-unlisted root selects all
 #       three: x.test.sh matches the **.test.sh tails AND the rwb **.sh tail.
 cases=$((cases + 1))
-SANDBOX_LIB=with-lib run_arm \
+SANDBOX_LIB=with-lib SANDBOX_KEEP_ONLY="$_TH_KEEP_ONLY" run_arm \
   'SANDBOX_DIFF_NAMES=knowledge-base/x.test.sh' \
   -- --affected
 _rc=$ARM_RC
@@ -3797,7 +3844,7 @@ fi
 #       extension): the **.test.sh tails decline, proving the glob: kind
 #       narrows rather than relocating the over-coverage the dir prefixes had.
 cases=$((cases + 1))
-SANDBOX_LIB=with-lib run_arm \
+SANDBOX_LIB=with-lib SANDBOX_KEEP_ONLY="$_TH_KEEP_ONLY" run_arm \
   'SANDBOX_DIFF_NAMES=knowledge-base/x.sh' \
   -- --affected
 _rc=$ARM_RC
@@ -3811,7 +3858,7 @@ fi
 
 # th3 — a non-corpus extension under an unlisted root selects NONE of the three.
 cases=$((cases + 1))
-SANDBOX_LIB=with-lib run_arm \
+SANDBOX_LIB=with-lib SANDBOX_KEEP_ONLY="$_TH_KEEP_ONLY" run_arm \
   'SANDBOX_DIFF_NAMES=knowledge-base/x.md' \
   -- --affected
 _rc=$ARM_RC
@@ -3830,7 +3877,7 @@ fi
 #       exercise depth (`*` crosses `/`).
 while IFS= read -r _sandbox_probe; do
   cases=$((cases + 1))
-  SANDBOX_LIB=with-lib run_arm \
+  SANDBOX_LIB=with-lib SANDBOX_KEEP_ONLY="$_TH_KEEP_ONLY" run_arm \
     "SANDBOX_DIFF_NAMES=${_sandbox_probe}/x.test.sh" \
     -- --affected
   _rc=$ARM_RC
@@ -3842,7 +3889,7 @@ while IFS= read -r _sandbox_probe; do
 done <<<"$_TH_ROOTS"
 for _sandbox_probe in 'knowledge-base/a/b/c.test.sh' 'infra/a/b.test.sh'; do
   cases=$((cases + 1))
-  SANDBOX_LIB=with-lib run_arm \
+  SANDBOX_LIB=with-lib SANDBOX_KEEP_ONLY="$_TH_KEEP_ONLY" run_arm \
     "SANDBOX_DIFF_NAMES=${_sandbox_probe}" \
     -- --affected
   _rc=$ARM_RC
@@ -3861,7 +3908,7 @@ done
 #        prefix must flip the expectation and RED, not silently re-derive.
 while IFS= read -r _sandbox_probe; do
   cases=$((cases + 1))
-  SANDBOX_LIB=with-lib run_arm \
+  SANDBOX_LIB=with-lib SANDBOX_KEEP_ONLY="$_TH_KEEP_ONLY" run_arm \
     "SANDBOX_DIFF_NAMES=${_sandbox_probe}/x.sh" \
     -- --affected
   _rc=$ARM_RC
@@ -3878,7 +3925,7 @@ while IFS= read -r _sandbox_probe; do
 done <<<"$_TH_ROOTS"
 for _sandbox_probe in 'knowledge-base/a/b/c.sh' 'infra/a/b.sh'; do
   cases=$((cases + 1))
-  SANDBOX_LIB=with-lib run_arm \
+  SANDBOX_LIB=with-lib SANDBOX_KEEP_ONLY="$_TH_KEEP_ONLY" run_arm \
     "SANDBOX_DIFF_NAMES=${_sandbox_probe}" \
     -- --affected
   _rc=$ARM_RC
@@ -3901,7 +3948,7 @@ while IFS= read -r _sandbox_probe; do
   # excluded alongside the prefix roots, by literal, same doctrine.
   _th_is_prefix_root "$_sandbox_probe" || [[ "$_sandbox_probe" == ".claude-plugin" ]] && continue
   cases=$((cases + 1))
-  SANDBOX_LIB=with-lib run_arm \
+  SANDBOX_LIB=with-lib SANDBOX_KEEP_ONLY="$_TH_KEEP_ONLY" run_arm \
     "SANDBOX_DIFF_NAMES=${_sandbox_probe}/x.md" \
     -- --affected
   _rc=$ARM_RC
@@ -3917,7 +3964,7 @@ done <<<"$_TH_ROOTS"
 #       --print-affected-set ignores the diff, so the sandbox copy emits the
 #       identical AFFECTED_CLASS row in seconds — no ~4-min real enumerate.
 cases=$((cases + 1))
-SANDBOX_LIB=with-lib run_arm -- --print-affected-set
+SANDBOX_LIB=with-lib SANDBOX_KEEP_ONLY="$_TH_KEEP_ONLY" run_arm -- --print-affected-set
 _th5_class=$(awk -F'\t' '$1=="AFFECTED_CLASS" && $2=="scripts/lib/repo-write-boundary.test.sh" {print $3}' <<<"$ARM_OUT")
 if [[ "$_th5_class" == "edge:declared" ]]; then
   pass "th5: scripts/lib/repo-write-boundary.test.sh receipts edge:declared (was edge:derived)"

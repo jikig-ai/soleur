@@ -453,8 +453,8 @@ while (( depth < DEPTH_BOUND )); do
       # where it enters FRONTIER) via xargs -0 grep -aoEh; empty-batch guard avoids GNU-only -r.
       cd "$REPO_ROOT" && {
         printf '%s\0' "${_batch[@]}" \
-          | xargs -0 grep -aoEh -e '(\$\{CLAUDE_PLUGIN_ROOT:-[^}]*\}/|"\$REPO_ROOT"/|\$REPO_ROOT/|"\$GIT_ROOT"/)?[A-Za-z0-9._][A-Za-z0-9._/-]*\.(sh|py|ts|mjs|cjs)' -- \
-          | sed -E 's#^.*\}/##; s#^"?\$[A-Za-z_]+"?/##' \
+          | LC_ALL=C xargs -0 grep -aoEh -e '(\$\{CLAUDE_PLUGIN_ROOT:-[^}]*\}/|"\$REPO_ROOT"/|\$REPO_ROOT/|"\$GIT_ROOT"/)?[A-Za-z0-9._][A-Za-z0-9._/-]*\.(sh|py|ts|mjs|cjs)' -- \
+          | LC_ALL=C sed -E 's#^.*\}/##; s#^"?\$[A-Za-z_]+"?/##' \
           | LC_ALL=C sort -u \
           || true
       }
@@ -586,6 +586,7 @@ _suppresses() {
 # (`2>&1`) or a background operator.
 _split_commands() {
   local line="$1" i c in_s="" in_d="" cur="" n=${#1}
+  _SPLIT_SEGS=()
   for (( i=0; i<n; i++ )); do
     c="${line:i:1}"
     if [[ -n "$in_s" ]]; then
@@ -604,7 +605,7 @@ _split_commands() {
       '#')  break ;;
       '&')
         if [[ "${line:i+1:1}" == "&" ]]; then
-          printf '%s\n' "$cur"; cur=""; (( i++ ))
+          _SPLIT_SEGS+=("$cur"); cur=""; (( i++ ))
         else
           cur+="$c"
         fi
@@ -616,18 +617,18 @@ _split_commands() {
         # fragment lost the string-literal protection that had covered it and graded OFFENDER.
         # Measured: it reddened the tree. No laundering shape needs a lone-pipe split.
         if [[ "${line:i+1:1}" == "|" ]]; then
-          printf '%s\n' "$cur"; cur=""; (( i++ ))
+          _SPLIT_SEGS+=("$cur"); cur=""; (( i++ ))
         else
           cur+="$c"
         fi
         continue ;;
       ';')
-        printf '%s\n' "$cur"; cur=""
+        _SPLIT_SEGS+=("$cur"); cur=""
         continue ;;
     esac
     cur+="$c"
   done
-  [[ -n "$cur" ]] && printf '%s\n' "$cur"
+  [[ -n "$cur" ]] && _SPLIT_SEGS+=("$cur")
   return 0
 }
 
@@ -638,6 +639,10 @@ while IFS= read -r f; do
   [[ -n "$f" ]] || continue
   _excluded "$f" && continue
   [[ -f "$REPO_ROOT/$f" ]] || continue
+  if [[ "$f" == *:* ]]; then
+    fail "colon in closure path unsupported by Stage C parser: $f"
+    continue
+  fi
   _scan_files+=("$f")
 done < <(printf '%s\n' "${!CLOSURE[@]}" | LC_ALL=C sort)
 
@@ -669,7 +674,8 @@ if (( ${#_scan_files[@]} > 0 )); then
     cmd_key=""
     ctx_loaded=0
     ctx=""
-    while IFS= read -r seg; do
+    _split_commands "$code"
+    for seg in ${_SPLIT_SEGS[@]+"${_SPLIT_SEGS[@]}"}; do
     [[ -n "$seg" ]] || continue
     [[ "$seg" =~ $VERB_RE || "$seg" =~ $ARRAY_RE ]] || continue
     _is_in_class "$seg" || continue
@@ -702,7 +708,7 @@ if (( ${#_scan_files[@]} > 0 )); then
       fi
     fi
     printf '%s:%s\t%s\t%s\t%s\n' "$f" "$ln" "$verdict" "battery-reachable" "$cmd_key" >> "$CENSUS"
-    done < <(_split_commands "$code")
+    done
   done < <(
     cd "$REPO_ROOT" && {
       printf '%s\0' "${_scan_files[@]}" \
