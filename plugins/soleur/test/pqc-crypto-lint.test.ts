@@ -676,6 +676,8 @@ describe("pqc-crypto-lint anti-bypass: language-scoped comments, multiline backt
         "nested = hashlib.md5(",
         "    hashlib.md5(x, usedforsecurity=False).digest()",
         ")",
+        'outer_ok_inner_bad = hashlib.md5(hashlib.md5(b"inner").digest(), usedforsecurity=False)',
+        'triple_lit = hashlib.md5("""x " usedforsecurity=False""")',
       ].join("\n"),
     );
     writeFixture(
@@ -711,7 +713,13 @@ describe("pqc-crypto-lint anti-bypass: language-scoped comments, multiline backt
       [
         "location /* { return 200; }",
         "ssl_protocols TLSv1.2;",
+        "ssl_ecdh_curve !X25519MLKEM768:X25519;",
       ].join("\n") + "\n",
+    );
+    writeFixture(
+      repo,
+      "haproxy/neg.cfg",
+      "bind *:443 ssl crt /etc/cert.pem curves -X25519MLKEM768:auto\n",
     );
     writeFixture(
       repo,
@@ -746,6 +754,8 @@ describe("pqc-crypto-lint anti-bypass: language-scoped comments, multiline backt
       "src/bypasses.py:8:crypto-md5",
       "src/bypasses.py:9:crypto-md5",
       "src/bypasses.py:10:crypto-md5",
+      "src/bypasses.py:13:crypto-md5",
+      "src/bypasses.py:14:crypto-md5",
       "src/bypasses.ts:1:tls13-cap",
       "src/bypasses.ts:2:classical-tls-kex",
       "src/bypasses.ts:3:classical-tls-kex",
@@ -762,6 +772,8 @@ describe("pqc-crypto-lint anti-bypass: language-scoped comments, multiline backt
       "src/bypasses.ts:16:tls13-cap",
       "src/bypasses.ts:21:tls13-cap",
       "nginx/slash_star.conf:2:tls13-cap",
+      "nginx/slash_star.conf:3:classical-tls-kex",
+      "haproxy/neg.cfg:1:classical-tls-kex",
       "Dockerfile:2:broken-symmetric-cipher",
       "scripts/shell_bypass.sh:2:broken-symmetric-cipher",
       "scripts/shell_bypass.sh:3:broken-symmetric-cipher",
@@ -914,7 +926,7 @@ describe("pqc-crypto-lint --staged blob scanning, symlink confinement, and ReDoS
     writeFixture(
       repo,
       "adv4.yaml",
-      `age: ${syntheticAge1("q")}\n# ${"q".repeat(1890)}\n`,
+      `age: ${syntheticAge1("q")}\nother: ${"age1pq1qqqqqqqqqqqqqq!".repeat(2_000)}\n`,
     );
     writeFixture(
       repo,
@@ -939,6 +951,16 @@ describe("pqc-crypto-lint --staged blob scanning, symlink confinement, and ReDoS
         "-X25519ML".repeat(4_000) +
         '" };\n',
     );
+    writeFixture(
+      repo,
+      "adv9.yaml",
+      " ".repeat(20_000) + "ecdh_curves: x\n",
+    );
+    writeFixture(
+      repo,
+      "adv10.ts",
+      "-".repeat(200_000) + "\nmlkem\n",
+    );
 
     const pyCheck = spawnSync(
       "python3",
@@ -961,7 +983,7 @@ for p in sorted(root.iterdir()):
     if p.name in expected_nonempty:
         assert len(findings) >= 1, f"{p.name} expected >=1 finding, got 0"
     scanned += 1
-assert scanned == 8, f"expected 8 files, got {scanned}"
+assert scanned == 10, f"expected 10 files, got {scanned}"
 print("OK")`,
         script,
         repo,

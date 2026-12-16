@@ -430,6 +430,22 @@ else
   fail "missing-end uninstall arm failed: rc=${OUT%%|*} before=$BEFORE_LINES after=$AFTER_LINES"
 fi
 
+# --- inverted README.md doc markers fail closed without truncating trailing user content
+FX="$(mkrepo invdoc)"; assert_fixture_dir "$FX"
+cat > "$FX/README.md" <<'MD'
+# My App
+<!-- verification-scaffold:readme:end -->
+<!-- verification-scaffold:readme:start -->
+## Important User Docs After Start
+MD
+cp "$FX/README.md" "$TMPROOT/invdoc-before.md"
+RC="$(run_gen "$FX" --guards pqc-crypto-lint --headless)"
+if [[ "$RC" == "0" ]] && cmp -s "$TMPROOT/invdoc-before.md" "$FX/README.md"; then
+  pass "emit_doc with inverted readme:end before readme:start fails closed without truncating README.md"
+else
+  fail "inverted README.md markers arm failed: rc=$RC"
+fi
+
 # --- shared workflow uninstall with trailing whitespace/comment on end: marker + custom .gitleaks.toml
 FX="$(mkrepo pqcuninstall)"; assert_fixture_dir "$FX"
 RC="$(run_gen "$FX" --guards secret-scan,pqc-crypto-lint --headless)"

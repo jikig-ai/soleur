@@ -127,7 +127,7 @@ _guard_is_installed() {
   local -a ep=()
   IFS=';' read -ra ep <<<"$(_guard_field "$og" 8)"
   for p in "${ep[@]}"; do
-    [[ "$p" == ".claude/settings.json" ]] && continue
+    [[ "$p" == ".claude/settings.json" || "$p" == ".gitleaks.toml" ]] && continue
     _path_installed_for_guard "$og" "$p" && return 0
   done
   return 1
@@ -832,11 +832,15 @@ emit_doc() {
   local doc="" update_in_place=0 cand
   for cand in "$TARGET/VERIFICATION.md" "$TARGET/README.md"; do
     if [[ -f "$cand" && ! -L "$cand" ]] \
-       && grep -qF 'verification-scaffold:readme:start' "$cand" 2>/dev/null \
-       && grep -qF 'verification-scaffold:readme:end' "$cand" 2>/dev/null; then
-      doc="$cand"
-      update_in_place=1
-      break
+       && grep -qF 'verification-scaffold:readme:start' "$cand" 2>/dev/null; then
+      if grep -qF 'verification-scaffold:readme:end' "$cand" 2>/dev/null; then
+        doc="$cand"
+        update_in_place=1
+        break
+      else
+        warn "leaving ${cand#"$TARGET"/} untouched (missing verification-scaffold:readme:end marker)"
+        return 0
+      fi
     fi
   done
   if [[ "$update_in_place" -eq 1 ]]; then
@@ -845,15 +849,17 @@ emit_doc() {
     VS_DOC_BLOCK="$WORK/doc-block" awk '
       BEGIN { bfile = ENVIRON["VS_DOC_BLOCK"] }
       /verification-scaffold:readme:start/ && !replaced {
-        in_block = 1; replaced = 1
+        replaced = 1
         while ((getline line < bfile) > 0) print line
         close(bfile)
+        if (!/verification-scaffold:readme:end/) in_block = 1
         next
       }
       /verification-scaffold:readme:end/ && in_block { in_block = 0; next }
       !in_block { print }
+      END { if (!replaced || in_block) exit 1 }
     ' "$doc" > "$WORK/doc-updated" && cp "$WORK/doc-updated" "$doc" \
-      || warn "could not refresh the doc block in ${doc#"$TARGET"/}"
+      || warn "could not refresh the doc block in ${doc#"$TARGET"/} (missing or inverted markers)"
     return 0
   fi
   doc="$TARGET/VERIFICATION.md"

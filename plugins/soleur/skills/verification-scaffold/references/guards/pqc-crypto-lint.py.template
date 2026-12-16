@@ -209,7 +209,7 @@ WAIVER_RE = re.compile(
 _ALNUM_RE = re.compile(r"[A-Za-z0-9]")
 
 # Multi-line & TLS PQ-negation helper triggers (bounded to prevent quadratic backtracking).
-_ENVOY_BLOCK_START_RE = re.compile(r"(?i)(?:^|[ \t]-?[ \t]*)ecdh_curves[ \t]*:[ \t]*$")
+_ENVOY_BLOCK_START_RE = re.compile(r"(?i)^[ \t]*(?:-[ \t]+)?ecdh_curves[ \t]*:[ \t]*$")
 _GO_CURVES_START_RE = re.compile(
     r"\bCurvePreferences[ \t]*:[ \t]*\[\][ \t]*tls\.CurveID[ \t]*\{([^}\n]{0,256})$"
 )
@@ -217,7 +217,7 @@ _HASHLIB_MD5_CALL_RE = re.compile(r"(?i:\bhashlib\.(?:md5|new)[ \t]*\()")
 _USEDFORSECURITY_FALSE_RE = re.compile(r"usedforsecurity[ \t]*=[ \t]*False\b")
 _TLS_PQ_NEG_TOKENS: tuple[str, ...] = ("mlkem", "ml-kem", "kyber", "sntrup")
 _TLS_PQ_NEG_TOKEN_RE = re.compile(
-    r"(?i)(?<![A-Za-z0-9_])[!-][A-Za-z0-9_*?-]{0,24}(?:ml-?kem|kyber|sntrup)"
+    r"(?i)(?<![A-Za-z0-9_-])[!-](?![!-])[A-Za-z0-9_*?-]{0,24}(?:ml-?kem|kyber|sntrup)"
 )
 _TLS_DIRECTIVE_RE = re.compile(
     r"(?i:\b(?:ecdhCurve|ssl_ecdh_curve|SSL_(?:CTX_)?set1_(?:groups|curves)_list"
@@ -433,8 +433,8 @@ RULES: tuple[Rule, ...] = (
             r"(?:(?i:create(?:Hash|Hmac)[ \t]*\([ \t]*['\"]md5['\"])"
             r"|(?i:(?:pbkdf2(?:Sync|_hmac)?|hkdf(?:Sync)?)[ \t]*\(" + _CALL_ARGS + r"['\"]md5['\"])"
             r"|(?i:createSign[ \t]*\([ \t]*['\"](?:RSA-)?md5['\"])"
-            r"|\bhashlib\.md5[ \t]*\(" + _CALL_ARGS
-            + r"|(?i:\bhashlib\.new[ \t]*\([ \t]*['\"]md5['\"]" + _CALL_ARGS + r")"
+            r"|\bhashlib\.md5[ \t]*\("
+            r"|(?i:\bhashlib\.new[ \t]*\([ \t]*['\"]md5['\"])"
             r"|(?i:\bhmac\.new[ \t]*\(" + _CALL_ARGS + r"(?:hashlib\.)?md5\b)"
             r"|['\"]crypto/md5['\"]"
             r"|\bDigest::MD5\b)"
@@ -744,8 +744,8 @@ def _compute_md5_exclusions(
 ) -> set[int]:
     """Return set of '(' indices on code_lines[idx] whose single-line or multiline call carries usedforsecurity=False.
 
-    Runs in O(len(line) + len(next_4_lines)) total per line, quote-aware and exact-depth-scoped
-    so string literals or nested calls cannot suppress an outer vulnerable hashlib.md5(...) call.
+    Runs in O(len(line) + len(next_4_lines)) total per line, quote-aware (incl. triple quotes)
+    and exact-depth-scoped so string literals or nested calls cannot suppress an outer vulnerable hashlib.md5(...) call.
     """
     line = code_lines[idx]
     stack: list[int] = []
@@ -760,11 +760,20 @@ def _compute_md5_exclusions(
             if ch == "\\" and i + 1 < n:
                 i += 2
                 continue
-            if ch == in_quote:
+            if len(in_quote) == 3:
+                if line[i : i + 3] == in_quote:
+                    in_quote = None
+                    i += 3
+                    continue
+            elif ch == in_quote:
                 in_quote = None
             i += 1
             continue
         if ch in ("'", '"'):
+            if line[i : i + 3] in ('"""', "'''"):
+                in_quote = line[i : i + 3]
+                i += 3
+                continue
             in_quote = ch
         elif ch == "(":
             stack.append(i)
@@ -789,10 +798,15 @@ def _compute_md5_exclusions(
         d: call_chunks.get(stack[d - 1], []) for d in range(1, num_open + 1)
     }
     limit = min(len(code_lines), idx + 5)
+    q: str | None = in_quote if in_quote is not None and len(in_quote) == 3 else None
 
     for j in range(idx + 1, limit):
+        for d in range(1, num_open + 1):
+            if d not in closed_depths:
+                depth_chunks[d].append("\n")
         nxt = code_lines[j]
-        q: str | None = None
+        if q is not None and len(q) == 1:
+            q = None
         k = 0
         m_len = len(nxt)
         while k < m_len and depth > 0:
@@ -801,11 +815,20 @@ def _compute_md5_exclusions(
                 if ch == "\\" and k + 1 < m_len:
                     k += 2
                     continue
-                if ch == q:
+                if len(q) == 3:
+                    if nxt[k : k + 3] == q:
+                        q = None
+                        k += 3
+                        continue
+                elif ch == q:
                     q = None
                 k += 1
                 continue
             if ch in ("'", '"'):
+                if nxt[k : k + 3] in ('"""', "'''"):
+                    q = nxt[k : k + 3]
+                    k += 3
+                    continue
                 q = ch
             elif ch == "(":
                 depth += 1
@@ -829,8 +852,11 @@ def _check_tls_pq_negation(code_line: str) -> bool:
     """Linear check for negated PQ TLS groups (e.g. DEFAULT:-X25519MLKEM768) without FPs on X25519-ML-KEM-768."""
     if "-" not in code_line and "!" not in code_line:
         return False
+    low = code_line.lower()
+    if not any(tok in low for tok in _TLS_PQ_NEG_TOKENS):
+        return False
     for m in _TLS_PQ_NEG_TOKEN_RE.finditer(code_line):
-        seg = code_line[max(0, m.start() - 200) : m.start()].rsplit(";", 1)[-1]
+        seg = code_line[max(0, m.start() - 200) : m.start() + 1].rsplit(";", 1)[-1]
         if _TLS_DIRECTIVE_RE.search(seg):
             return True
     return False
@@ -1305,7 +1331,7 @@ def scan_staged_blobs(
                 elif skip_reason is None:
                     files_scanned += 1
                 all_findings.extend(file_findings)
-        except Exception:
+        except BaseException:
             primary_error = True
             batch_proc.kill()
             raise
