@@ -86,6 +86,7 @@ views {
       platform.infra.inngest, platform.infra.inngestPostgres, platform.infra.inngestRedis,
       platform.infra.coordinator, platform.infra.scheduler,
       platform.infra.gitDataStore, platform.infra.bastion, platform.infra.sessionStore, platform.infra.workspacesVolume,
+      platform.infra.factoryOrchestrator, platform.infra.factoryArtifactStore, platform.infra.factoryStateStore,
       anthropic, github, cloudflare, doppler, stripe, plausible, buttondown, resend, pushService, ghcr, projectZot, dockerHub, inngestReleases, anchoreGrype, zotRegistry, betterstack, sentry, systemdUser,
       // #9168/ADR-260: slack renders the betterstack -> slack -> founder wake path
       // here too — both endpoints are already included (#7332).
@@ -119,7 +120,8 @@ views {
     style element.tag == #external {
       color muted
     }
-    autoLayout TopBottom
+    // Explicit rank/node spacing (150 150) prevents the Graphviz WASM triangulation crash that silently dropped views.containers.
+    autoLayout TopBottom 150 150
   }
 
   // ---- C4 L3: Soleur Plugin components (drill-down target of `plugin`) ---

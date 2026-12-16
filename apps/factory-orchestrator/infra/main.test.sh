@@ -672,6 +672,8 @@ def scan_files(tf_map, extra_filenames=()):
     seen_workflows = 0
     seen_access_apps = 0
     seen_access_policies = 0
+    seen_privacy_random_passwords = 0
+    seen_privacy_doppler_secrets = 0
 
     for rel, rtype, name, body in resources:
         at = attrs(body)
@@ -766,6 +768,7 @@ def scan_files(tf_map, extra_filenames=()):
                     out.append(f"{where}: bindings parse error ({e})")
                 if orch_bindings is not None:
                     r2_eu_ok = False
+                    privacy_hmac_count = 0
                     for obj in orch_bindings:
                         try:
                             btype = literal(obj.get("type", []))
@@ -775,8 +778,16 @@ def scan_files(tf_map, extra_filenames=()):
                             continue
                         if btype == "r2_bucket" and bname == "ARTIFACT_BUCKET" and bjur == "eu":
                             r2_eu_ok = True
+                        if bname == "PRIVACY_HMAC_SECRET":
+                            privacy_hmac_count += 1
+                            if btype != "secret_text":
+                                out.append(f'{where}: PRIVACY_HMAC_SECRET binding must be type "secret_text"')
+                            elif not pinned(obj.get("text", []), "random_password.privacy_hmac_secret.result"):
+                                out.append(f"{where}: PRIVACY_HMAC_SECRET binding must reference random_password.privacy_hmac_secret.result")
                     if not r2_eu_ok:
                         out.append(f'{where}: ARTIFACT_BUCKET r2_bucket binding must pin jurisdiction = "eu"')
+                    if privacy_hmac_count != 1:
+                        out.append(f"{where}: expected exactly 1 PRIVACY_HMAC_SECRET binding (found {privacy_hmac_count})")
                 if not has_prevent_destroy(body):
                     out.append(f"{where}: lifecycle {{ prevent_destroy = true }} is required")
                 try:
@@ -929,11 +940,20 @@ def scan_files(tf_map, extra_filenames=()):
                 env_val, cfg_name = None, None
             if env_val != "dev" or cfg_name != "dev_factory_staging":
                 out.append(f"{where}: staging Doppler config must be environment='dev', name='dev_factory_staging'")
+        elif rtype == "random_password":
+            if name == "privacy_hmac_secret":
+                seen_privacy_random_passwords += 1
         elif rtype == "doppler_secret":
             if not pinned(at.get("project", []), '"soleur"'):
                 out.append(f'{where}: doppler_secret project must be literal "soleur"')
             if not pinned(at.get("config", []), "doppler_config.factory_staging.name"):
                 out.append(f"{where}: doppler_secret config must reference doppler_config.factory_staging.name")
+            if name == "privacy_hmac_secret":
+                seen_privacy_doppler_secrets += 1
+                if not pinned(at.get("name", []), '"PRIVACY_HMAC_SECRET"'):
+                    out.append(f'{where}: doppler_secret.privacy_hmac_secret name must be "PRIVACY_HMAC_SECRET"')
+                if not pinned(at.get("value", []), "random_password.privacy_hmac_secret.result"):
+                    out.append(f"{where}: doppler_secret.privacy_hmac_secret value must reference random_password.privacy_hmac_secret.result")
 
     if (
         seen_scripts != {"factory_orchestrator", "factory_dispatch_sink"}
@@ -945,12 +965,15 @@ def scan_files(tf_map, extra_filenames=()):
         or seen_workflows != 1
         or seen_access_apps != 1
         or seen_access_policies != 1
+        or seen_privacy_random_passwords != 1
+        or seen_privacy_doppler_secrets != 1
     ):
         out.append(
             f"floor mismatch: scripts={sorted(seen_scripts)} subdomains={sorted(seen_subdomains)} "
             f"custom_domains={seen_custom_domains} buckets={seen_buckets} lifecycles={seen_lifecycles} "
             f"queues={seen_queues} workflows={seen_workflows} access_apps={seen_access_apps} "
-            f"access_policies={seen_access_policies}"
+            f"access_policies={seen_access_policies} privacy_random={seen_privacy_random_passwords} "
+            f"privacy_doppler={seen_privacy_doppler_secrets}"
         )
     return out
 
@@ -1188,6 +1211,30 @@ MUTATIONS = [
      "  rules = [",
      "  lifecycle {\n    ignore_changes = [rules]\n  }\n  rules = [",
      "lifecycle meta-block (e.g. ignore_changes) disallowed"),
+    ("M36_drop_privacy_hmac_binding", "worker.tf",
+     '    {\n      type = "secret_text"\n      name = "PRIVACY_HMAC_SECRET"\n      text = random_password.privacy_hmac_secret.result\n    },',
+     "",
+     "expected exactly 1 PRIVACY_HMAC_SECRET binding"),
+    ("M37_alias_privacy_hmac_to_main_guard", "worker.tf",
+     '      name = "PRIVACY_HMAC_SECRET"\n      text = random_password.privacy_hmac_secret.result',
+     '      name = "PRIVACY_HMAC_SECRET"\n      text = random_password.main_guard_internal_secret.result',
+     "PRIVACY_HMAC_SECRET binding must reference random_password.privacy_hmac_secret.result"),
+    ("M38_privacy_hmac_doppler_misroute", "access.tf",
+     'resource "doppler_secret" "privacy_hmac_secret" {\n  project = "soleur"\n  config  = doppler_config.factory_staging.name',
+     'resource "doppler_secret" "privacy_hmac_secret" {\n  project = "soleur"\n  config  = "prd"',
+     "doppler_secret config must reference doppler_config.factory_staging.name"),
+    ("M39_privacy_hmac_plain_text", "worker.tf",
+     '    {\n      type = "secret_text"\n      name = "PRIVACY_HMAC_SECRET"',
+     '    {\n      type = "plain_text"\n      name = "PRIVACY_HMAC_SECRET"',
+     'PRIVACY_HMAC_SECRET binding must be type "secret_text"'),
+    ("M40_privacy_hmac_doppler_wrong_value", "access.tf",
+     '  name    = "PRIVACY_HMAC_SECRET"\n  value   = random_password.privacy_hmac_secret.result',
+     '  name    = "PRIVACY_HMAC_SECRET"\n  value   = random_password.main_guard_internal_secret.result',
+     "doppler_secret.privacy_hmac_secret value must reference random_password.privacy_hmac_secret.result"),
+    ("M41_privacy_hmac_doppler_missing", "access.tf",
+     'resource "doppler_secret" "privacy_hmac_secret" {\n  project = "soleur"\n  config  = doppler_config.factory_staging.name\n  name    = "PRIVACY_HMAC_SECRET"\n  value   = random_password.privacy_hmac_secret.result\n}',
+     "",
+     "privacy_doppler=0"),
 ]
 
 for label, fname, old, new, expect in MUTATIONS:
