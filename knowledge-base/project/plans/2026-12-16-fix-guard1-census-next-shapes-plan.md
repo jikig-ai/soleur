@@ -21,7 +21,7 @@ Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
 ## Overview
 
-Extend the Guard-1 direct-adapter AST census `findDirectCallSites` in `apps/web-platform/test/opencode-credential-gauntlet.test.ts` so three additional alias/call shapes for `createOpencodeCodeAdapter` are detected: `ObjectBindingPattern` destructuring bindings of the factory name from any source (source-agnostic per CTO ruling T1), member-assignment aliases whose initializer is a property or string-literal element access, and string-literal element-access callees. Add standing must-RED rows for each shape plus must-PASS controls for unrelated destructuring/element access. This is a test-only, defense-in-depth tripwire; the spawn-time branded-verdict re-check remains the runtime control that refuses a fabricated resolver verdict even if the census misses a shape.
+Extend the Guard-1 direct-adapter AST census `findDirectCallSites` in `apps/web-platform/test/opencode-credential-gauntlet.test.ts` so three additional alias/call shapes for `createOpencodeCodeAdapter` are detected: `ObjectBindingPattern` destructuring bindings of the factory name from any source (source-agnostic per CTO ruling T1), member-assignment aliases whose initializer is a property or string-literal element access, and string-literal element-access callees. Per CTO ruling T2-r (2026-12-16) the visitor also closes the cheap syntactic shapes: assignment-expression aliases, variable/parameter/nested destructuring bindings, transparent initializer/callee wrappers (`as`/`satisfies`/`!`/parens/conditional), template-literal element access, and `new`/tagged-template callees; remaining dataflow-shaped paths stay named residuals. Add standing must-RED rows for each shape plus must-PASS controls for unrelated destructuring/element access. This is a test-only, defense-in-depth tripwire; the spawn-time branded-verdict re-check remains the runtime control that refuses a fabricated resolver verdict even if the census misses a shape.
 
 ## Enhancement Summary
 
@@ -32,7 +32,7 @@ Extend the Guard-1 direct-adapter AST census `findDirectCallSites` in `apps/web-
 ### Key Improvements
 
 1. **Design verified against a throwaway AST prototype.** A temporary `/tmp/opencode` script using the installed `typescript` 5.9.3 `createSourceFile` API ran the planned visitor over all 17 fixture shapes (9 must-RED, 8 must-PASS) and matched every expected outcome: destructured namespace shorthand/renamed, direct `require(...)`, require-bound namespace, member-assignment property/element aliases, chained alias, single/double-quoted string-literal element-access callees, unrelated destructuring/element access, dynamic element access, destructuring without a call, allowed-path skipping, and the subdirectory basename probe. The probe was deleted after the run; no product code was written.
-2. **Declaration-order independence and CTO T1 ruling.** The prototype initially collected `namespaceSources` inside the same variable traversal that consumed it; a dedicated traversal was proposed, then CTO ruling T1 on 2026-12-16 replaced source-qualified tracking with a source-agnostic `ObjectBindingPattern` key match. No namespace-source traversal is needed; destructuring runs as its own pass before the alias fixpoint so declaration order cannot hide a binding.
+2. **Declaration-order independence and CTO T1/T2-r rulings.** The prototype initially collected `namespaceSources` inside the same variable traversal that consumed it; a dedicated traversal was proposed, then CTO ruling T1 on 2026-12-16 replaced source-qualified tracking with a source-agnostic `ObjectBindingPattern` key match, and CTO ruling T2-r (review time, 2026-12-16) closed the cheap syntactic shapes (assignment-expression aliases, parameter/nested bindings, wrapper unwrapping, template-literal element access, new/tagged-template callees) while naming dataflow residuals. No namespace-source traversal is needed; destructuring runs as its own pass before the alias fixpoint so declaration order cannot hide a binding.
 3. **Precedent diff recorded.** The sibling AST census in `apps/web-platform/test/approval/source-scan.ts` already models namespace-member and string-literal element-access detection; this plan's local helper mirrors its node-type approach while keeping the factory-specific helper inside the test file (see Risks & Mitigations).
 
 ### Halt-gate results (all pass)
@@ -51,14 +51,14 @@ Extend the Guard-1 direct-adapter AST census `findDirectCallSites` in `apps/web-
 
 ### Key verification findings
 
-- Installed TypeScript 5.9.3 (`apps/web-platform/node_modules/typescript`) exports the planned guards (`isObjectBindingPattern`, `isBindingElement`, `isPropertyAccessExpression`, `isElementAccessExpression`, `isStringLiteral`, `isImportEqualsDeclaration`, `isExternalModuleReference`, `isCallExpression`); no new dependency is required.
+- Installed TypeScript 5.9.3 (`apps/web-platform/node_modules/typescript`) exports the planned guards (`isObjectBindingPattern`, `isPropertyAccessExpression`, `isElementAccessExpression`, `isStringLiteral`, `isNoSubstitutionTemplateLiteral`, `isCallExpression`, `isNewExpression`, `isTaggedTemplateExpression`, `isParenthesizedExpression`, `isAsExpression`, `isNonNullExpression`, `isSatisfiesExpression`, `isTypeAssertionExpression`, `isConditionalExpression`, `isBinaryExpression`); no new dependency is required.
 - Archived review evidence (`review-seat-verification.md` §Q2 P2) and the current visitor body independently confirm the three missed node types; issue #14187 is open with no closing PR; #14165 is merged and #14182 is closed.
 - Targeted baseline suite passes 13/13 in 8.94s; local `tsc --noEmit` exceeded 120s (`rc=124`), recorded as an honest timing limitation rather than a pass.
-- `python3 scripts/lint-guard-contract.py` green; technical-ruling gate reports the three expected pending CTO rows, which the parent pipeline must resolve before `work`.
+- `python3 scripts/lint-guard-contract.py` green; technical-ruling gate reported the three pending CTO rows at plan time, subsequently ruled 2026-12-16 (T1/T2/T4 and review-time T2-r; gate now PASS).
 
 ### Corrections applied during deepen
 
-- FR1/Phase 1: amended by CTO ruling T1 (2026-12-16) — destructuring is matched source-agnostically on any `ObjectBindingPattern` whose key is `createOpencodeCodeAdapter`, in its own pass before the alias fixpoint; no namespace-source collection traversal is needed.
+- FR1/Phase 1: amended by CTO rulings T1 and T2-r (2026-12-16) — destructuring is matched source-agnostically on any `ObjectBindingPattern` (variable, parameter, or nested) whose key is `createOpencodeCodeAdapter`, in its own pass before the alias fixpoint; no namespace-source collection traversal is needed. T2-r also closes assignment-expression aliases, wrapper unwrapping, template-literal element access, and new/tagged-template callees while naming dataflow residuals.
 - Risks & Mitigations: added the sibling-precedent diff to `apps/web-platform/test/approval/source-scan.ts`.
 - Added the requirement to keep the discoverability probe literal (`isObjectBindingPattern`) in sync with the visitor's chosen AST guard name.
 
@@ -66,7 +66,7 @@ Extend the Guard-1 direct-adapter AST census `findDirectCallSites` in `apps/web-
 
 **Research agents used:** none spawned — `Reviewed-Coverage: sequential-fallback` (this depth-1 harness exposes no Task/subagent tool; premise validation, repo research, learnings sweep, the domain sweep, and the ADR-corpus mechanism check were executed inline by the planner).
 
-**Plan review (inline):** simplicity, TypeScript, security, test-design, spec-flow, and user-impact lenses were applied inline to the draft; mechanical improvements folded before the plan checkpoint: require-bound namespace must-RED row, residual shapes named in the docstring and Guard Contract, and CTO rulings T1/T2/T4 recorded 2026-12-16 (T1 made destructuring source-agnostic).
+**Plan review (inline):** simplicity, TypeScript, security, test-design, spec-flow, and user-impact lenses were applied inline to the draft; mechanical improvements folded before the plan checkpoint: require-bound namespace must-RED row, residual shapes named in the docstring and Guard Contract, and CTO rulings T1/T2/T4 recorded 2026-12-16 (T1 made destructuring source-agnostic). The Step 4 review's structural-enumeration seat found unlisted syntactic shapes; CTO ruling T2-r (2026-12-16) amended T2 to close SE-1/2/3/5/6 inline and name dataflow residuals.
 
 ### Premise Validation (plan Phase 0.6)
 
@@ -98,7 +98,7 @@ Extend the Guard-1 direct-adapter AST census `findDirectCallSites` in `apps/web-
 ### Cut List (plan Phase 0.6b)
 
 - **Production runtime change to the census or adapter** → buys nothing new for the spawn-denial property: the spawn-time branded-verdict re-check already refuses a direct-adapter path without a resolver-minted verdict. Cut; this change stays test-only per the issue.
-- **`.call`/`.apply`/`.bind`, dynamic computed keys (`oc[key]`), parenthesized callees, and re-export indirection** → not part of the three shapes this issue names; the runtime brand re-check still mitigates a survivor. Cut from this diff and recorded as an explicit residual (decision T2 pending; see `decision-challenges.md`).
+- **Containers/dataflow indirection, destructuring-assignment ObjectLiteralExpression LHS, dynamic computed keys (`oc[key]`), `.call`/`.apply`/`.bind`, and re-export indirection** → the runtime brand re-check still mitigates a survivor. Out of this diff and recorded as explicit residuals (CTO rulings T2/T2-r; see `decision-challenges.md`); T2-r closed the cheap syntactic shapes inline instead.
 - **Replacing the AST visitor with a regex or line scanner** → the compiler parser already owns comments/multiline/literals; a lexer would reintroduce the arms race recorded in the 2026-10-30 learning. Cut.
 - **Exporting a new helper from `server/` for the test** → would widen the production diff for a test-only need; keep the helper local to the test file. Cut.
 
@@ -127,44 +127,48 @@ Extend only `findDirectCallSites` and its test rows in `apps/web-platform/test/o
 
 ### Functional Requirements
 
-- **FR1 (source-agnostic `ObjectBindingPattern` destructuring — CTO ruling T1, 2026-12-16):** Flag destructuring of the factory name from any object binding pattern (superset of namespace/require sources; source-agnostic per CTO ruling T1):
-  - A variable declaration whose `name` is an `ObjectBindingPattern` (checked with `ts.isObjectBindingPattern`, matching the observability probe literal) qualifies regardless of its initializer's origin (namespace import, `import ns = require(...)`, `const ns = require(...)`, direct `require(...)`, or an alias chain before destructuring).
-  - For each `BindingElement`, compute the key from `propertyName` when present, else `name` (Identifier or StringLiteral); when the key text is `createOpencodeCodeAdapter`, add the local binding name (`element.name.text` when `element.name` is an Identifier) to the resolved alias set. This covers `const { createOpencodeCodeAdapter } = oc`, `const { createOpencodeCodeAdapter: m } = oc`, direct `const { createOpencodeCodeAdapter } = require(...)`, and destructuring from an alias of a namespace import.
-- **FR2 (member-assignment aliases in the fixpoint):** In the alias-collection pass, for a variable declaration whose `name` is an Identifier and whose initializer is a `PropertyAccessExpression` with `name.text === "createOpencodeCodeAdapter"` or an `ElementAccessExpression` whose `argumentExpression` is a `StringLiteral` with `text === "createOpencodeCodeAdapter"`, add `[aliasName, "createOpencodeCodeAdapter"]` to the alias list so the existing fixpoint resolves it. Keep identifier-initializer aliases and let the fixpoint iterate to closure, covering chains such as `const m = oc.createOpencodeCodeAdapter; const n = m; n(...)`.
-- **FR3 (string-literal element-access callees):** In the call visitor, flag a `CallExpression` whose `expression` is an `ElementAccessExpression` with a `StringLiteral` `argumentExpression.text === "createOpencodeCodeAdapter"`, in addition to the existing identifier-callee and `PropertyAccessExpression` member-callee branches.
+- **FR1 (source-agnostic `ObjectBindingPattern` destructuring — CTO rulings T1/T2-r, 2026-12-16):** Flag destructuring of the factory name from any object binding pattern (superset of namespace/require sources; source-agnostic per CTO ruling T1), including variable, parameter, and nested bindings per T2-r:
+  - Any `ObjectBindingPattern` node (checked with `ts.isObjectBindingPattern`, matching the observability probe literal) qualifies regardless of its initializer's origin (namespace import, `import ns = require(...)`, `const ns = require(...)`, direct `require(...)`, parameter, nested pattern, or an alias chain before destructuring).
+  - For each `BindingElement`, compute the key from `propertyName` when present (Identifier or StringLiteral), else `name` when Identifier; when the key text is `createOpencodeCodeAdapter`, add the local binding name (`element.name.text` when `element.name` is an Identifier) to the resolved alias set. This covers shorthand, renamed (`createOpencodeCodeAdapter: m`), direct `require(...)`, require-bound, parameter, and nested patterns (nested patterns are reached by traversing every `ObjectBindingPattern` node).
+- **FR2 (member-assignment and assignment-expression aliases in the fixpoint — T1/T2-r):** In the alias-collection pass, treat both `VariableDeclaration` initializers and `=` `BinaryExpression` right-hand sides (assignment-expression aliases, e.g. `let m; m = oc.createOpencodeCodeAdapter; m(...)`): unwrap transparent initializer wrappers (`ParenthesizedExpression`, `AsExpression`, `NonNullExpression`, `SatisfiesExpression`, `TypeAssertionExpression`, and both branches of a `ConditionalExpression`), then accept an Identifier alias source, a `PropertyAccessExpression` with `name.text === "createOpencodeCodeAdapter"`, or an `ElementAccessExpression` whose literal (`StringLiteral` or `NoSubstitutionTemplateLiteral`) `argumentExpression.text === "createOpencodeCodeAdapter"`, adding `[aliasName, source]` so the existing fixpoint resolves chains to closure (`const m = oc.createOpencodeCodeAdapter; const n = m; n(...)` and reverse-order chains).
+- **FR3 (element-access, new, tagged-template, and wrapped callees — T1/T2-r):** In the call visitor, flag a `CallExpression`, `NewExpression`, or `TaggedTemplateExpression` whose callee/tag — after unwrapping transparent wrappers (`as`/`satisfies`/`!`/parens/conditional) — resolves via Identifier in the resolved set, PropertyAccess with member `createOpencodeCodeAdapter`, or ElementAccess with a `StringLiteral`/`NoSubstitutionTemplateLiteral` key `createOpencodeCodeAdapter`, in addition to the existing identifier-callee and `PropertyAccessExpression` member-callee branches.
 - **FR4 (must-RED and must-PASS rows):** Add standing rows for each new shape and update the describe docstring to state the covered shape envelope and residual shapes. Rows:
-  - **Must-RED:** destructured namespace import shorthand; destructured namespace import renamed (`createOpencodeCodeAdapter: make`); destructured `require(...)` direct call; destructured require-bound namespace (`const oc = require('./opencode-code-adapter'); const { createOpencodeCodeAdapter } = oc; ...`); member-assignment alias via property access; member-assignment alias via string-literal element access; string-literal element-access callee (both `'` and `"` quote spellings exercise the same `StringLiteral` node); chained alias through a member-assignment alias.
-  - **Must-PASS:** existing compliant route config and canonical allowed-path composition remain green; unrelated destructuring from a namespace (`const { other } = oc; other(...)`), unrelated element access (`oc["other"](...)`), a dynamic element access (`oc[key](...)`), and a destructuring without a call remain non-hits; allowed basename in a subdirectory and the real-tree scan remain green.
+  - **Must-RED:** destructured namespace shorthand and renamed/string-key destructuring (renamed bindings exercise the destructuring pass; shorthand's identifier callee is baseline-covered); direct and require-bound `require(...)` destructuring; source-agnostic destructuring; nested destructuring; parameter destructuring; assignment-expression alias; wrapped initializer (`as`) and conditional aliases; member-assignment alias via property access and via string-literal element access; chained alias and reverse-order chain through a member-assignment alias; string-literal element-access callees (`'` and `"` spellings, AST-identical `StringLiteral` node) and template-literal element-access callee; `new` and tagged-template invocations; parenthesized callee.
+  - **Must-PASS:** existing compliant route config and canonical allowed-path composition remain green; unrelated destructuring from a namespace (`const { other } = oc; other(...)`), unrelated element access (`oc["other"](...)`), a dynamic element access (`oc[key](...)`), an unrelated wrapper/conditional alias, and a destructuring without a call remain non-hits; allowed basename in a subdirectory and the real-tree scan remain green.
   - Keep changes additive; do not loosen existing expectations.
 
 ### Technical Requirements
 
 - **TR1 (test-only):** Only `apps/web-platform/test/opencode-credential-gauntlet.test.ts` changes in the product tree; no `server/` or dependency changes.
-- **TR2 (parser-owned shapes):** Use `ts.isObjectBindingPattern`, `ts.isBindingElement`, `ts.isPropertyAccessExpression`, `ts.isElementAccessExpression`, `ts.isStringLiteral`, and `ts.isCallExpression` on the existing `ts.createSourceFile` output; no text regexes.
-- **TR3 (honest envelope):** The describe docstring and plan state these three shapes as added coverage, not shape-completeness; residual indirection remains mitigated by the spawn-time branded-verdict re-check.
+- **TR2 (parser-owned shapes):** Use `ts.isObjectBindingPattern`, `ts.isPropertyAccessExpression`, `ts.isElementAccessExpression`, `ts.isStringLiteral`, `ts.isNoSubstitutionTemplateLiteral`, `ts.isCallExpression`, `ts.isNewExpression`, `ts.isTaggedTemplateExpression`, `ts.isParenthesizedExpression`, `ts.isAsExpression`, `ts.isNonNullExpression`, `ts.isSatisfiesExpression`, `ts.isTypeAssertionExpression`, `ts.isConditionalExpression`, and `ts.isBinaryExpression` on the existing `ts.createSourceFile` output; no text regexes.
+- **TR3 (honest envelope):** The describe docstring and plan state the covered shapes as added coverage, not shape-completeness; dataflow-shaped residuals remain mitigated by the spawn-time branded-verdict re-check.
 - **TR4 (exemption preserved):** Keep `ALLOWED_PATH = /(^|\/)server\/(opencode-code-adapter|agent-engine-adapter-composition)\.ts$/` exact-path behavior; do not broaden to a basename match.
 
 ### AST Extension Sketch (design intent, test-local)
 
 ```ts
 const FACTORY = "createOpencodeCodeAdapter";
-// destructuring pass (CTO T1: source-agnostic): ObjectBindingPattern declaration,
-//   key from propertyName/name; when key === FACTORY add local Identifier binding to resolved.
-// alias pass: PropertyAccessExpression or string-literal ElementAccessExpression
-//   whose property is FACTORY, push [alias, FACTORY] into aliases before fixpoint.
-// call pass: Identifier callee in resolved OR PropertyAccess callee name FACTORY
-//   OR ElementAccessExpression callee with string-literal argument FACTORY.
+// unwrap: strip Parenthesized/As/NonNull/Satisfies/TypeAssertion wrappers.
+// destructuring pass (CTO T1/T2-r): any ObjectBindingPattern node,
+//   key from propertyName (Identifier/StringLiteral) or Identifier name;
+//   when key === FACTORY add local Identifier binding to resolved.
+// alias pass: VariableDeclaration initializer or `=` BinaryExpression RHS ->
+//   aliasSources (Identifier, PropertyAccess/ElementAccess naming FACTORY,
+//   conditional branches; wrappers unwrapped), push pairs before fixpoint.
+// call pass: CallExpression/NewExpression/TaggedTemplateExpression whose
+//   unwrapped callee is Identifier in resolved, PropertyAccess name FACTORY,
+//   or ElementAccess with String/NoSubstitutionTemplate literal key FACTORY.
 ```
 
 ## Implementation Phases
 
 ### Phase 1 — Extend the census visitor (FR1-FR3, TR1-TR4)
 
-Edit `findDirectCallSites` in `apps/web-platform/test/opencode-credential-gauntlet.test.ts` (amended by CTO rulings T1 and T2, 2026-12-16):
-1. Add a local `FACTORY` constant (or keep the existing literal centralized). No namespace-source traversal is needed: per CTO ruling T1, destructuring is matched source-agnostically on any `ObjectBindingPattern` whose key is `createOpencodeCodeAdapter`, in a pass before the alias fixpoint.
-2. Extend the variable pass to collect `ObjectBindingPattern` destructuring (key from `propertyName` or `name`, local Identifier binding added to `resolved`) and member-assignment aliases from property-access / string-literal element-access initializers whose property is the factory name into the alias collection; let the fixpoint iterate to closure.
-3. Extend the call visitor with the string-literal element-access callee branch; keep the existing identifier and property-access branches.
-4. Update the describe docstring to list the new shapes and the residual shapes (`.call`/`.apply`/`.bind`, dynamic computed keys, parenthesized callees, re-export indirection), naming the spawn-time branded-verdict re-check as the runtime mitigation.
+Edit `findDirectCallSites` in `apps/web-platform/test/opencode-credential-gauntlet.test.ts` (amended by CTO rulings T1, T2, and T2-r, 2026-12-16):
+1. Add a local `FACTORY` constant (or keep the existing literal centralized) plus helper predicates for wrapper unwrapping (`Parenthesized`/`As`/`NonNull`/`Satisfies`/`TypeAssertion`), literal keys (`StringLiteral`/`NoSubstitutionTemplateLiteral`), factory references, and alias sources (including conditional branches). No namespace-source traversal is needed: per CTO ruling T1, destructuring is matched source-agnostically on any `ObjectBindingPattern` whose key is `createOpencodeCodeAdapter`, in a pass before the alias fixpoint.
+2. Extend the variable/assignment pass to collect any `ObjectBindingPattern` destructuring (variable, parameter, nested; key from `propertyName` or `name`, local Identifier binding added to `resolved`) and member-assignment / assignment-expression aliases from PropertyAccess or literal ElementAccess initializers/RHS (with wrapper unwrapping) into the alias collection; let the fixpoint iterate to closure.
+3. Extend the call visitor with the unwrapped callee check and the literal/template element-access, `new`, and tagged-template branches; keep the existing identifier and property-access branches.
+4. Update the describe docstring to list the new shapes and the residual shapes (holder indirection via object properties/array elements/class fields/`for-of`; destructuring-assignment ObjectLiteralExpression LHS; dynamic computed keys; `.call`/`.apply`/`.bind`; re-export indirection), naming the spawn-time branded-verdict re-check as the runtime mitigation.
 
 ### Phase 2 — Add must-RED and must-PASS rows and verify (FR4)
 
@@ -176,7 +180,7 @@ Edit `findDirectCallSites` in `apps/web-platform/test/opencode-credential-gauntl
 
 ## Files to Edit
 
-- `apps/web-platform/test/opencode-credential-gauntlet.test.ts` — extend `findDirectCallSites` (source-agnostic `ObjectBindingPattern` destructuring, member-assignment alias fixpoint, element-access callee) and add must-RED/must-PASS rows; update its docstring envelope note.
+- `apps/web-platform/test/opencode-credential-gauntlet.test.ts` — extend `findDirectCallSites` (source-agnostic `ObjectBindingPattern` destructuring including parameter/nested, assignment-expression aliases, wrapper unwrapping, member-assignment alias fixpoint, literal/template element-access and new/tagged-template callees) and add must-RED/must-PASS rows; update its docstring envelope/residual note.
 
 ## Files to Create
 
@@ -188,7 +192,7 @@ Edit `findDirectCallSites` in `apps/web-platform/test/opencode-credential-gauntl
 |---|---|---|
 | Flag every `ObjectBindingPattern` binding named `createOpencodeCodeAdapter` regardless of source (source-agnostic) | Chosen (CTO T1 ruling, 2026-12-16) | Consistent with the existing name-based property-access posture, subsumes alias chains before destructuring, and the exact factory key does not collide in `server/`; the runtime brand re-check denies spawn regardless of census shape. |
 | Regex/line-based census over `server/` | Rejected | The compiler AST already owns comments, multiline calls, and literals; a regex would reopen the lexer arms race documented in the 2026-10-30 learning. |
-| Add `.call`/`.apply`/`.bind`, dynamic keys, and re-export tracking in this change | Rejected for this slice (T2) | The issue names exactly three shapes; expanding now grows the diff and the surface without a measured need, and the runtime brand re-check still denies spawn. Recorded as an explicit residual. |
+| Add `.call`/`.apply`/`.bind`, dynamic keys, and re-export tracking in this change | Rejected for this slice (T2, amended by T2-r) | The issue names exactly three shapes; expanding now grows the diff and the surface without a measured need, and the runtime brand re-check still denies spawn. Recorded as explicit residuals. T2-r later closed the cheap syntactic shapes (assignment-expression aliases, parameter/nested bindings, wrappers, template-literal element access, new/tagged-template callees) inline while keeping dataflow residuals out. |
 | Add a production helper or change the spawn gate | Rejected | The issue is a test-only census extension; the runtime mitigation already exists and changing it is out of scope. |
 
 ## User-Brand Impact
@@ -238,26 +242,28 @@ discoverability_test:
 
 ### Guard 1 — Guard-1 direct-adapter AST census shape coverage
 
-**Property.** No TypeScript source file under `apps/web-platform/server/` except the two allowed modules contains a direct call to `createOpencodeCodeAdapter` reached by identifier, import alias, identifier-assignment alias, `ObjectBindingPattern` destructuring binding (source-agnostic key match per CTO ruling T1), member-assignment alias (property or string-literal element initializer, including alias chains), property-access callee, or string-literal element-access callee.
+**Property.** No TypeScript source file under `apps/web-platform/server/` except the two allowed modules contains a direct call to `createOpencodeCodeAdapter` reached by identifier, import alias, identifier/assignment-expression alias, any `ObjectBindingPattern` destructuring binding (variable/parameter/nested; source-agnostic key match per CTO rulings T1/T2-r), member-assignment alias (property or literal element initializer, including alias chains and wrapper unwrapping), property-access callee, literal/template element-access callee, or `new`/tagged-template invocation.
 
-**Assembly.** Every server file flows through the real-tree recursive `readdirSync` walk into `findDirectCallSites`; within each file the TypeScript compiler API AST is the single chokepoint (`ts.createSourceFile` traversal), all alias bindings flow through the `resolved`-set fixpoint, and every call is decided by the `CallExpression` visitor's identifier / `PropertyAccessExpression` / `ElementAccessExpression` branches. The only exemption is the exact-path `ALLOWED_PATH` regex applied before parsing; the test helper is local to the test file and every shape is derived from the AST node type, not a text regex.
+**Assembly.** Every server file flows through the real-tree recursive `readdirSync` walk into `findDirectCallSites`; within each file the TypeScript compiler API AST is the single chokepoint (`ts.createSourceFile` traversal), all alias bindings flow through the `resolved`-set fixpoint, and every call is decided by the call/new/tagged-template visitor's unwrapped-callee check (identifier / `PropertyAccessExpression` / `ElementAccessExpression`). The only exemption is the exact-path `ALLOWED_PATH` regex applied before parsing; the test helper is local to the test file and every shape is derived from the AST node type, not a text regex.
 
 **Mutation matrix.**
 
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Delete the `ElementAccessExpression` callee branch from the call visitor while keeping identifier and property-access branches | RED — the planted `oc["createOpencodeCodeAdapter"](...)` row returns no hit |
-| 2 | Delete `ObjectBindingPattern` destructuring handling while keeping named-import handling | RED — the planted destructured namespace and require rows return no hit |
+| 2 | Delete `ObjectBindingPattern` destructuring handling while keeping named-import handling | RED — the planted renamed destructured namespace/require/parameter/nested rows return no hit |
 | 3 | Stop collecting property-access and element-access initializers into the alias list while keeping identifier initializer aliases | RED — the planted member-assignment alias rows return no hit |
 | 4 | Replace the body of `findDirectCallSites` with `return []` (guard's own dispatch becomes vacuous) | RED — every planted bypass row (including the pre-existing direct call, alias, namespace, and new-shape rows) fails; the real-tree expectation alone would still pass, proving the planted rows are the dispatcher |
-| 5 | Stop the alias fixpoint after a single pass (drop the `while (grew)` loop) | RED — the chained alias row (`const m = oc.createOpencodeCodeAdapter; const n = m; n(...)`) fails because the second member is missed after the compliant first alias resolves |
+| 5 | Stop the alias fixpoint after a single pass (drop the `while (grew)` loop) | RED — the reverse-order chained alias row (`const n = m; const m = oc.createOpencodeCodeAdapter; n(...)`) fails because `n` is never resolved after `m` |
+| 6 | Delete the wrapper-unwrapping / assignment-expression collection while keeping declaration initializers | RED — the wrapped-initializer and assignment-expression alias rows return no hit |
+| 7 | Delete the `new`/tagged-template call branches while keeping `CallExpression` | RED — the `new` and tagged-template rows return no hit |
 
 **Harness rows.**
 
 - **Suite-side RED row:** changing any must-RED expectation (for example, expecting `[]` for `server/some-dispatch.ts` or for the new element-access fixture) makes the suite fail against the correct visitor, proving the suite does not pass by asserting nothing.
-- **Non-canonical must-PASS row:** a namespace import with unrelated destructuring (`const { other } = oc`), unrelated string-literal element access (`oc["other"](...)`), and a dynamic element access (`oc[key](...)`) all return no hits; the compliant route-config file and the canonical allowed-path composition stay green, proving the visitor is not an accept-nothing/reject-everything stub.
+- **Non-canonical must-PASS row:** a namespace import with unrelated destructuring (`const { other } = oc`), unrelated string-literal element access (`oc["other"](...)`), a dynamic element access (`oc[key](...)`), and an unrelated wrapper/conditional alias all return no hits; the compliant route-config file and the canonical allowed-path composition stay green, proving the visitor is not an accept-nothing/reject-everything stub.
 
-**Anchor / complementary control.** This guard compares no stored value; its exemption is the exact-path allowlist and its complement is the runtime spawn-time branded-verdict re-check in the OpenCode adapter path, which refuses spawn without a resolver-minted verdict. Weakening the test alone does not grant a spawn capability; the residual untracked shapes (`.call`/`.apply`/`.bind`, dynamic computed keys, parenthesized callees, re-exports) are named beside the guard rather than claimed closed.
+**Anchor / complementary control.** This guard compares no stored value; its exemption is the exact-path allowlist and its complement is the runtime spawn-time branded-verdict re-check in the OpenCode adapter path, which refuses spawn without a resolver-minted verdict. Weakening the test alone does not grant a spawn capability; the residual untracked dataflow shapes (holder indirection via object properties/array elements/class fields/`for-of`; destructuring-assignment ObjectLiteralExpression LHS; dynamic computed keys; `.call`/`.apply`/`.bind`; re-exports) are named beside the guard rather than claimed closed (CTO T2/T2-r).
 
 ## Domain Review
 
@@ -267,7 +273,7 @@ discoverability_test:
 
 **Status:** reviewed (inline — sequential-fallback; this depth-1 harness spawns no subagent, so this assessment is the planner's carrying the CTO-lens questions: mechanism minimality, chokepoint correctness, rejected-alternative discipline; CTO rulings T1/T2/T4 recorded 2026-12-16 in `decision-challenges.md`)
 
-**Assessment:** The minimal correct mechanism is a local extension of the existing AST visitor in the test file. The compiler parser already owns comments, multiline calls, and string literals, so adding node-type handling for the three skipped shapes is cheaper and more robust than a new regex or production hook. The fixpoint extension reuses the existing alias loop rather than adding a second resolver. The runtime spawn-time branded-verdict re-check remains the control for spawn denial; the census is intentionally a defense-in-depth tripwire with a stated shape envelope, not a claimed complete closure. Residuals are named (`.call`/`.apply`/`.bind`, dynamic keys, parenthesized callees, re-exports); no production code, dependency, infrastructure, or data-model change is needed. Phase 2.10 ADR/C4 gate is silent because this makes no architectural decision; Phase 2.8 IaC and Phase 2.11 encryption gates are silent because no resource, persistence, or transport surface is introduced.
+**Assessment:** The minimal correct mechanism is a local extension of the existing AST visitor in the test file. The compiler parser already owns comments, multiline calls, and string literals, so adding node-type handling for the three skipped shapes is cheaper and more robust than a new regex or production hook. The fixpoint extension reuses the existing alias loop rather than adding a second resolver. The runtime spawn-time branded-verdict re-check remains the control for spawn denial; the census is intentionally a defense-in-depth tripwire with a stated shape envelope, not a claimed complete closure. Residuals are named (holder indirection via object properties/array elements/class fields/`for-of`, destructuring-assignment ObjectLiteralExpression LHS, dynamic keys, `.call`/`.apply`/`.bind`, re-exports); no production code, dependency, infrastructure, or data-model change is needed. Phase 2.10 ADR/C4 gate is silent because this makes no architectural decision; Phase 2.8 IaC and Phase 2.11 encryption gates are silent because no resource, persistence, or transport surface is introduced.
 
 ### Product/UX Gate
 
@@ -285,7 +291,7 @@ Checked 107 open `code-review` issues (`gh issue list --label code-review --stat
 
 | # | User ask (verbatim) | Plan item | Status |
 |---|---------------------|-----------|--------|
-| 1 | "track namespace-import bindings and flag (a) destructuring of the factory name from any namespace/require source" | FR1 / Phase 1 / `findDirectCallSites` namespace-source and destructuring pass | mapped |
+| 1 | "track namespace-import bindings and flag (a) destructuring of the factory name from any namespace/require source" | FR1 / Phase 1 / `findDirectCallSites` source-agnostic `ObjectBindingPattern` destructuring pass (variable/parameter/nested, superset per CTO T1/T2-r) | mapped |
 | 2 | "(b) variable-initializer PropertyAccess/ElementAccess whose property is the factory name (add the alias to the fixpoint set)" | FR2 / Phase 1 / alias collection into the existing fixpoint | mapped |
 | 3 | "(c) ElementAccess callees with a string-literal factory name" | FR3 / Phase 1 / element-access callee branch | mapped |
 | 4 | "Add must-RED rows for each shape." | FR4 / Phase 2 / planted must-RED and must-PASS rows in the test describe | mapped |
@@ -294,7 +300,7 @@ Checked 107 open `code-review` issues (`gh issue list --label code-review --stat
 
 | Plan item | User words cited (verbatim quote) | Verdict |
 |-----------|-----------------------------------|---------|
-| `findDirectCallSites` namespace/require tracking and destructuring handling (FR1) | "track namespace-import bindings and flag (a) destructuring of the factory name from any namespace/require source" | asked |
+| `findDirectCallSites` source-agnostic `ObjectBindingPattern` destructuring handling (FR1) | "track namespace-import bindings and flag (a) destructuring of the factory name from any namespace/require source" | asked |
 | Member-assignment alias collection into the fixpoint (FR2) | "variable-initializer PropertyAccess/ElementAccess whose property is the factory name (add the alias to the fixpoint set)" | asked |
 | String-literal element-access callee branch (FR3) | "ElementAccess callees with a string-literal factory name" | asked |
 | Planted must-RED fixture rows (FR4) | "Add must-RED rows for each shape." | asked |
@@ -310,11 +316,11 @@ Checked 107 open `code-review` issues (`gh issue list --label code-review --stat
 
 ## Acceptance Criteria
 
-- [x] `findDirectCallSites` returns a hit for each planted must-RED shape: destructured namespace import shorthand, renamed destructured namespace import, direct `require(...)` destructuring, destructured require-bound namespace, member-assignment alias via property access, member-assignment alias via string-literal element access, string-literal element-access callee, and a chained alias through a member-assignment alias.
+- [x] `findDirectCallSites` returns a hit for each planted must-RED shape: destructured namespace import shorthand, renamed/string-key destructured namespace import, direct `require(...)` destructuring, destructured require-bound namespace, source-agnostic/nested/parameter destructuring, assignment-expression and wrapped/conditional aliases, member-assignment alias via property access, member-assignment alias via string-literal element access, string- and template-literal element-access callees, `new`/tagged-template and parenthesized callees, and chained/reverse-order aliases through a member-assignment alias.
 - [x] Existing must-RED shapes remain detected: direct identifier call, multiline call, comment between callee and `(`, named-import alias, identifier-assignment alias, namespace property-access callee, and allowed-basename subdirectory probe.
-- [x] Must-PASS controls stay green: compliant route config, canonical allowed-path composition, unrelated namespace destructuring, unrelated string-literal element access, dynamic element access (`oc[key](...)`), and a destructuring without a call return no hit; the real-tree recursive scan still returns `[]`.
+- [x] Must-PASS controls stay green: compliant route config, canonical allowed-path composition, unrelated namespace destructuring, unrelated string-literal element access, dynamic element access (`oc[key](...)`), unrelated wrapper/conditional alias, and a destructuring without a call return no hit; the real-tree recursive scan still returns `[]`.
 - [x] `cd apps/web-platform && ./node_modules/.bin/vitest run test/opencode-credential-gauntlet.test.ts` passes and the test count is greater than the 13-test baseline. (14 passed)
-- [x] The describe docstring states the added shape coverage and names the residual shapes (`.call`/`.apply`/`.bind`, dynamic computed keys, parenthesized callees, re-exports) with the spawn-time branded-verdict re-check as the runtime mitigation.
+- [x] The describe docstring states the added shape coverage and names the residual dataflow shapes (holder indirection via object properties/array elements/class fields/`for-of`; destructuring-assignment ObjectLiteralExpression LHS; dynamic computed keys; `.call`/`.apply`/`.bind`; re-exports) with the spawn-time branded-verdict re-check as the runtime mitigation.
 - [x] `git diff --stat` for product files touches only `apps/web-platform/test/opencode-credential-gauntlet.test.ts`; no production source, dependency, or lockfile changes.
 - [x] `scripts/lint-guard-contract.py` passes on this plan and the Guard Contract matrix lists at least the five design-derived RED rows including the guard's own dispatch and second-member fixpoint row.
 
@@ -334,11 +340,11 @@ Checked 107 open `code-review` issues (`gh issue list --label code-review --stat
 
 The sibling AST census `apps/web-platform/test/approval/source-scan.ts` already uses the TypeScript compiler API for a namespace/alias scan: it classifies `ImportDeclaration` namespace imports, tracks aliases, flags `PropertyAccessExpression` members, and flags `ElementAccessExpression` with a string-literal property (`ts.isElementAccessExpression(node) && stringValue(node.argumentExpression) === ident`). This plan mirrors that node-type approach and its `stringValue` idea in a local, factory-specific helper instead of exporting a new shared helper; the difference is that `source-scan.ts` is a broader import/read census for approval code, while `findDirectCallSites` stays a call-site-only tripwire for `createOpencodeCodeAdapter`. No novel pattern is introduced.
 
-- **Shape-envelope overclaim:** the test docstring and comment must not call the census "shape-complete"; residual shapes (`.call`/`.apply`/`.bind`, dynamic computed keys, parenthesized callees, re-exports) are named and the runtime brand re-check is called out. Mitigation: FR4 docstring update and AC.
+- **Shape-envelope overclaim:** the test docstring and comment must not call the census "shape-complete"; residual dataflow shapes (holder indirection via object properties/array elements/class fields/`for-of`; destructuring-assignment ObjectLiteralExpression LHS; dynamic computed keys; `.call`/`.apply`/`.bind`; re-exports) are named and the runtime brand re-check is called out. Mitigation: FR4 docstring update and AC.
 - **False positives:** per CTO ruling T1 (2026-12-16), destructuring is matched source-agnostically on the exact key `createOpencodeCodeAdapter`, and member-assignment matching requires the exact property name; any false positive in a future rename is cheap (a rename) versus a missed bypass, and the exact factory key does not collide in `server/` today.
 - **Test-only release path filter:** a merge touching `apps/web-platform/test/...` still matches `.github/workflows/web-platform-release.yml`'s `apps/web-platform/**` path filter on main; this plan does not narrow that workflow and does not claim no production workflow runs. Mitigation: state the existing path-filter behavior truthfully in the PR body; no infra apply or marketplace mirror is touched.
 - **Typecheck timing:** the local `tsc --noEmit` exceeded 120s in this planning session; the implementation should run it with a longer timeout or rely on CI's required check if host load is high, and must not claim a passing typecheck without a completed run.
-- **Decision rulings:** CTO rulings recorded 2026-12-16 in `knowledge-base/project/specs/feat-one-shot-14187-guard1-census-next-shapes/decision-challenges.md` — T1 source-agnostic destructuring, T2 leave residual shapes out and name them, T4 proceed with disclosed sequential-fallback planning review and Step 4 independent seats. T1 amends FR1/Phase 1 above.
+- **Decision rulings:** CTO rulings recorded 2026-12-16 in `knowledge-base/project/specs/feat-one-shot-14187-guard1-census-next-shapes/decision-challenges.md` — T1 source-agnostic destructuring, T2 leave residual shapes out and name them, T4 proceed with disclosed sequential-fallback planning review and Step 4 independent seats, T2-r hybrid close SE-1/2/3/5/6 inline and name dataflow residuals. T1/T2-r amend FR1-FR3/Phase 1 above.
 
 ## Stack Skills
 
